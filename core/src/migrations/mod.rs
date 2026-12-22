@@ -28,6 +28,14 @@ mod m2026120501;
 mod m2026120801;
 #[path = "2026121401_remove_auto.rs"]
 mod m2026121401;
+#[path = "2026122101_compact_window.rs"]
+mod m2026122101;
+#[path = "2026122103_split_gitlab_triggers.rs"]
+mod m2026122103;
+#[path = "2026122110_remove_supervises.rs"]
+mod m2026122110;
+#[path = "2026122120_work_modes.rs"]
+mod m2026122120;
 
 /// `settings.toml` 記錄版本的欄位
 pub const VERSION_KEY: &str = "config_version";
@@ -77,6 +85,10 @@ pub const SETTINGS: &[Migration] = &[
     m2026120501::MIGRATION,
     m2026120801::MIGRATION,
     m2026121401::MIGRATION,
+    m2026122101::MIGRATION,
+    m2026122103::MIGRATION,
+    m2026122110::MIGRATION,
+    m2026122120::MIGRATION,
 ];
 
 /// 目前的設定版本 (新的 `settings.toml` 直接寫這個值)

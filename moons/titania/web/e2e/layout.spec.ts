@@ -42,7 +42,34 @@ test.afterEach(async ({ request }) => {
   await request.get("/__e2e/reset");
 });
 
-test("導覽：上面為總覽、全部對話、任務、GitLab，下面為對話清單；新增對話、配額、核准在頁首，設定、系統、稽核紀錄在使用者選單", async ({ page }) => {
+test("頂列的狀態：寬螢幕五個連結 (待核准醒目)，窄螢幕併成一顆按鈕，點了展開選單", async ({ page }) => {
+  const done = await guard(page);
+  await page.setViewportSize({ width: 1400, height: 800 });
+  await login(page);
+  const banner = page.getByRole("banner");
+  const links = banner.getByRole("list", { name: "狀態" }).getByRole("link");
+  await expect(links).toHaveCount(5);
+  await expect(links.nth(2)).toHaveClass(/\bhot\b/);
+  await expect(links.nth(0)).not.toHaveClass(/\bhot\b/);
+  // 深色主題也用同一組頂列顏色
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(links.nth(2)).toHaveCSS("color", "rgb(255, 214, 102)");
+  await links.nth(3).click();
+  await expect(page).toHaveURL(/#\/tasks\?status=all$/);
+  await page.setViewportSize({ width: 600, height: 800 });
+  await expect(banner.getByRole("list", { name: "狀態" })).toHaveCount(0);
+  const btn = banner.getByRole("button", { name: /^狀態：處理中 \d+，待核准 \d+$/ });
+  await expect(btn).toBeVisible();
+  await btn.click();
+  const menu = page.getByRole("menu", { name: /^狀態：/ });
+  await expect(menu.getByRole("menuitem")).toHaveCount(5);
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
+  await menu.getByRole("menuitem", { name: /^待核准/ }).click();
+  await expect(page).toHaveURL(/#\/approvals$/);
+  await done();
+});
+
+test("導覽：上面為總覽、全部對話、任務、GitLab，下面為對話清單；新增對話、狀態、配額在頁首，設定、系統、稽核紀錄在使用者選單", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   const nav = page.getByRole("navigation", { name: "主要" });
@@ -52,13 +79,16 @@ test("導覽：上面為總覽、全部對話、任務、GitLab，下面為對�
   await expect(nav.getByText(/格詢問|等你/)).toHaveCount(0);
   await expect(nav.getByRole("link", { name: "Agent" })).toHaveCount(0);
   await expect(nav.getByRole("link", { name: "設定" })).toHaveCount(0);
-  // 新增對話在左側導覽 (全部對話上方)；頁首：配額 (兩個圓餅，各自一顆按鈕)、核准 (待核准數)、通知、主題、使用者選單
+  // 新增對話在左側導覽 (全部對話上方)；頁首：狀態 (待核准取代原本的核准按鈕)、配額 (兩個圓餅，各自一顆按鈕)、通知、主題、使用者選單
   await expect(nav.getByRole("link", { name: "新增對話" })).toHaveAttribute("href", "#/chats/new");
   const banner = page.getByRole("banner");
   await expect(banner.getByRole("link", { name: "新增對話" })).toHaveCount(0);
   await expect(banner.locator(".hdr-quota .donut")).toHaveCount(2);
   await expect(banner.locator(".hdr-quota.hdr-btn")).toHaveCount(2);
-  await expect(banner.getByRole("link", { name: /^核准/ })).toHaveAttribute("href", "#/approvals");
+  await expect(banner.getByRole("link", { name: /^待核准/ })).toHaveAttribute("href", "#/approvals");
+  // 狀態在配額之前
+  const st = (await banner.getByRole("list", { name: "狀態" }).boundingBox())!;
+  expect(st.x + st.width).toBeLessThanOrEqual((await banner.locator(".hdr-quota").first().boundingBox())!.x);
   await page.getByRole("button", { name: "使用者選單" }).click();
   await expect(page.getByRole("menu", { name: "使用者選單" }).getByRole("menuitem")).toHaveText(["稽核紀錄", "用量分析", "系統", "設定", "登出"]);
   await page.keyboard.press("Escape");
@@ -496,6 +526,73 @@ test("MR 任務的 draft note：純文字列出、刪除與全部送出都先確
   await expect(section.getByText("只列出前 20 則 (共 21 則)")).toBeVisible();
   await expect(section.getByRole("button", { name: "全部送出" })).toBeDisabled();
   await expect(section.getByRole("img", { name: /超過 20 則時無法一次送出/ })).toBeVisible();
+  await page.request.get("/__e2e/reset");
+  await done();
+});
+
+test("左側對話清單的「⋯」選單：不被下一列蓋住；下方放不下時往上展開", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  for (const t of ["第一段對話：很長很長很長很長很長很長的標題", "第二段"]) {
+    await page.goto("/#/chats/new");
+    const first = page.getByRole("textbox", { name: "第一句" });
+    await first.fill(t);
+    await first.press("Enter");
+    await expect(page).not.toHaveURL(/#\/chats\/new$/);
+  }
+  const rows = page.locator(".navc-li");
+  await expect(rows).toHaveCount(2);
+  // 第一列的選單蓋過第二列：選單項目的中心點是選單自己 (不是下一列的文字)
+  await rows.first().hover();
+  await rows.first().getByRole("button", { name: /的操作$/ }).click();
+  const item = page.getByRole("menuitem", { name: "改名" });
+  const b = (await item.boundingBox())!;
+  expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("[role=menu]") !== null, { x: b.x + b.width / 2, y: b.y + b.height / 2 })).toBe(true);
+  await page.keyboard.press("Escape");
+  // 視窗矮：最後一列的選單往上展開，整個在視窗內
+  await page.setViewportSize({ width: 1280, height: 380 });
+  await rows.last().hover();
+  const btn = rows.last().getByRole("button", { name: /的操作$/ });
+  await btn.click();
+  const menu = page.getByRole("menu", { name: /的操作$/ });
+  const m = (await menu.boundingBox())!;
+  expect(m.y + m.height).toBeLessThanOrEqual((await btn.boundingBox())!.y + 1);
+  expect(m.y).toBeGreaterThanOrEqual(0);
+  await page.keyboard.press("Escape");
+  await page.request.get("/__e2e/reset");
+  await done();
+});
+
+test("再開最近開過的對話：先顯示記住的內容，只讀之後的事件 (不從頭讀)", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  const ids: string[] = [];
+  for (const t of ["第一段", "第二段"]) {
+    await page.goto("/#/chats/new");
+    const first = page.getByRole("textbox", { name: "第一句" });
+    await first.fill(t);
+    await first.press("Enter");
+    await expect(page).not.toHaveURL(/#\/chats\/new$/);
+    ids.push(/#\/chats\/([^/?]+)/.exec(page.url())![1]!);
+  }
+  await expect(page.locator(".ch-body .empty")).toHaveCount(0);
+  const reads: string[] = [];
+  page.on("request", (r) => {
+    const u = new URL(r.url());
+    if (u.pathname === "/api/chats/events" && u.searchParams.get("id") === ids[0]) reads.push(u.searchParams.get("after") ?? "");
+  });
+  await page.goto(`/#/chats/${ids[0]}`);
+  await expect(page.locator("main h1")).toHaveText("第一段");
+  await page.goto(`/#/chats/${ids[1]}`);
+  await expect(page.locator("main h1")).toHaveText("第二段");
+  reads.length = 0;
+  await page.goto(`/#/chats/${ids[0]}`);
+  // 標題與內容立即出現 (沒有載入中的骨架)
+  await expect(page.locator("main h1")).toHaveText("第一段");
+  await expect(page.locator(".ch-body .skel")).toHaveCount(0);
+  await expect(page.locator(".ch-body")).not.toHaveAttribute("aria-busy", "true");
+  await expect.poll(() => reads.length).toBeGreaterThan(0);
+  expect(reads.every((a) => Number(a) > 0)).toBe(true);
   await page.request.get("/__e2e/reset");
   await done();
 });

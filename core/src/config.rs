@@ -360,7 +360,10 @@ pub struct GitlabConfig {
     pub enabled: bool,
     /// `https://host[:port]`
     pub url: String,
-    /// 可以觸發任務、其文字會放進 `CONTEXT.md` 的 GitLab username
+    /// 觸發者：他們的 @bot、label、指定 reviewer、指派會建任務，@bot 的留言是對 agent 說的話 (指示)。
+    /// 預設空 (沒有人能觸發)；觸發者寫的內容也視為可信
+    pub trigger_users: Vec<String>,
+    /// 信任的使用者：寫的內容可信 (建立者信任、`CONTEXT.md`)，但只當參考，不是指示；不能觸發
     pub trusted_users: Vec<String>,
     pub bot_username: String,
     /// bot 可以 push 的分支前綴
@@ -408,6 +411,11 @@ pub struct GitlabConfig {
     pub comment_any: String,
     /// push 到已存在、不是 bot 前綴的分支 (別人開的 MR 的來源分支、別人的分支)：`deny`、`ask` (預設，每次經 uran 核准)、`allow`
     pub push_foreign: String,
+    /// 代 agent 發出的留言的清洗規則 (關閉是放寬)；quick action 與秘密一律處理
+    pub comment_filters: CommentFiltersConfig,
+    /// push 的秘密掃描找到 key 形狀 (`glpat-`、`PRIVATE KEY` 等)：`block` (預設，擋下) 或 `notify` (照常 push，
+    /// 通知管理者並寫稽核)。已設定的秘密一律擋下，不受這個設定影響
+    pub push_key_shapes: String,
 }
 
 /// `[gitlab.exclude]`：排除的專案 (id 或 `group/project`) 與群組 (含子群組)。core 與 oberon 都檢查
@@ -491,6 +499,35 @@ impl AllowConfig {
 pub const DEFAULT_MIRROR_RETENTION_DAYS: u32 = 30;
 pub const MAX_MIRROR_RETENTION_DAYS: u32 = 3650;
 
+/// `[gitlab.comment_filters]`：留言的清洗規則 (預設都開)。quick action (`/merge` 等) 與秘密不受這裡影響
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct CommentFiltersConfig {
+    /// 跳脫跨專案引用 (`proj#1`、`group/proj!1`)：避免在其他專案留下系統紀錄
+    pub refs: bool,
+    /// GitLab 網址去連結化 (`gitlab[.]example[.]com`)
+    pub links: bool,
+    /// @mention：`trusted` (預設，只有信任名單，最多 3 個)、`users` (任何名稱，`@all`、`@here` 與子群組除外，最多 3 個)、
+    /// `any` (不限)
+    pub mentions: String,
+    /// 圖片與影音嵌入、HTML、由伺服器渲染的區塊 (PlantUML、Kroki 等)：會向外部發出請求
+    pub embeds: bool,
+}
+
+impl Default for CommentFiltersConfig {
+    fn default() -> Self {
+        Self {
+            refs: true,
+            links: true,
+            mentions: "trusted".into(),
+            embeds: true,
+        }
+    }
+}
+
+/// `comment_filters.mentions` 由嚴到寬
+pub const MENTION_MODES: [&str; 3] = ["trusted", "users", "any"];
+
 /// repo 內 Claude 設定的四層
 pub const REPO_CLAUDE_LAYERS: [&str; 4] = ["claude_md", "claude_rules", "claude_dir", "mcp"];
 
@@ -525,7 +562,10 @@ pub struct MrConfig {
     pub large_mr: String,
     /// `request_related_mrs` 一次最多的 MR 數 (1..=20)
     pub max_related: u32,
-    /// MR 專用的信任名單：有設定時取代 `gitlab.trusted_users` (觸發、建立者、`CONTEXT.md` 都用它)
+    /// MR 專用的觸發者：有設定時取代 `gitlab.trigger_users`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger_users: Option<Vec<String>>,
+    /// MR 專用的信任的使用者：有設定時取代 `gitlab.trusted_users` (建立者、`CONTEXT.md` 用它)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trusted_users: Option<Vec<String>>,
     /// 開啟的 To-Do 觸發：[`MR_TRIGGERS`] 的子集合 (label 觸發另以 `label` 開關)
@@ -565,6 +605,7 @@ impl Default for MrConfig {
             max_changed_files: 200,
             large_mr: "ask".into(),
             max_related: 5,
+            trigger_users: None,
             trusted_users: None,
             triggers: strings(&MR_TRIGGERS),
             comment_draft: false,
@@ -590,7 +631,10 @@ pub struct IssueConfig {
     /// 觸發 label：範圍內開啟中、帶有這個 label 的 Issue 成為任務；空字串為不用
     pub label: String,
     pub allow_untrusted_creators: bool,
-    /// Issue 專用的信任名單：有設定時取代 `gitlab.trusted_users`
+    /// Issue 專用的觸發者：有設定時取代 `gitlab.trigger_users`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger_users: Option<Vec<String>>,
+    /// Issue 專用的信任的使用者：有設定時取代 `gitlab.trusted_users`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trusted_users: Option<Vec<String>>,
     /// 開啟的 To-Do 觸發：[`ISSUE_TRIGGERS`] 的子集合
@@ -602,6 +646,7 @@ impl Default for IssueConfig {
         Self {
             label: "ai-task".into(),
             allow_untrusted_creators: false,
+            trigger_users: None,
             trusted_users: None,
             triggers: strings(&ISSUE_TRIGGERS),
         }
@@ -705,6 +750,7 @@ impl Default for GitlabConfig {
         Self {
             enabled: false,
             url: String::new(),
+            trigger_users: Vec::new(),
             trusted_users: Vec::new(),
             bot_username: String::new(),
             branch_prefix: "uran/".into(),
@@ -729,6 +775,8 @@ impl Default for GitlabConfig {
             read_mr_out_of_scope: "ask".into(),
             comment_any: "ask".into(),
             push_foreign: "ask".into(),
+            push_key_shapes: "block".into(),
+            comment_filters: CommentFiltersConfig::default(),
         }
     }
 }
@@ -975,6 +1023,9 @@ impl GitlabConfig {
         let names = |a: &String, b: &String| a.eq_ignore_ascii_case(b);
         let same = |a: &String, b: &String| a == b;
         g.enabled = self.enabled && now.enabled && self.url == now.url;
+        g.trigger_users = both(&self.trigger_users, &now.trigger_users, names);
+        g.mr.trigger_users = Some(both(self.trigger_list("mr"), now.trigger_list("mr"), names));
+        g.issue.trigger_users = Some(both(self.trigger_list("issue"), now.trigger_list("issue"), names));
         g.trusted_users = both(&self.trusted_users, &now.trusted_users, names);
         g.mr.trusted_users = Some(both(self.trusted_list("mr"), now.trusted_list("mr"), names));
         g.issue.trusted_users = Some(both(self.trusted_list("issue"), now.trusted_list("issue"), names));
@@ -1010,24 +1061,59 @@ impl GitlabConfig {
             *mine = stricter_of(mine, other, &["ask", "auto"]);
         }
         g.push_foreign = stricter_of(&self.push_foreign, &now.push_foreign, &["deny", "ask", "allow"]);
+        g.push_key_shapes = stricter_of(&self.push_key_shapes, &now.push_key_shapes, &["block", "notify"]);
+        let (a, b) = (&self.comment_filters, &now.comment_filters);
+        g.comment_filters = CommentFiltersConfig {
+            refs: a.refs || b.refs,
+            links: a.links || b.links,
+            mentions: stricter_of(&a.mentions, &b.mentions, &MENTION_MODES),
+            embeds: a.embeds || b.embeds,
+        };
         g.read_mr_out_of_scope = stricter_of(&self.read_mr_out_of_scope, &now.read_mr_out_of_scope, &["deny", "ask"]);
         g.comment_any = stricter_of(&self.comment_any, &now.comment_any, &["deny", "ask", "allow"]);
         g.force_push = stricter_of(&self.force_push, &now.force_push, &["deny", "ask", "allow"]);
         g
     }
 
-    /// 這個類型 (`mr`、`issue`) 實際使用的信任名單：類型自己的有設定時取代全域的。
+    /// 這個類型 (`mr`、`issue`) 實際使用的觸發者：類型自己的有設定時取代全域的 (空清單為沒有人)。
+    pub fn trigger_list(&self, kind: &str) -> &[String] {
+        let own = match kind {
+            "mr" => self.mr.trigger_users.as_deref(),
+            "issue" => self.issue.trigger_users.as_deref(),
+            _ => return &[],
+        };
+        own.unwrap_or(&self.trigger_users)
+    }
+
+    /// 這個人的觸發 (@bot、label、指定 reviewer、指派) 會建任務，@bot 的留言是指示 (只差 ASCII 大小寫視為同一人)。
+    pub fn can_trigger(&self, kind: &str, user: &str) -> bool {
+        self.trigger_list(kind).iter().any(|a| a.eq_ignore_ascii_case(user))
+    }
+
+    /// 這個類型實際使用的信任的使用者 (不含觸發者)：類型自己的有設定時取代全域的。
     pub fn trusted_list(&self, kind: &str) -> &[String] {
         let own = match kind {
             "mr" => self.mr.trusted_users.as_deref(),
             "issue" => self.issue.trusted_users.as_deref(),
-            _ => None,
+            _ => return &[],
         };
         own.unwrap_or(&self.trusted_users)
     }
 
+    /// 這個人寫的內容可信 (觸發者或信任的使用者)：建立者信任、不標為不受信任。
     pub fn trusted_for(&self, kind: &str, user: &str) -> bool {
-        self.trusted_list(kind).iter().any(|a| a.eq_ignore_ascii_case(user))
+        self.can_trigger(kind, user) || self.trusted_list(kind).iter().any(|a| a.eq_ignore_ascii_case(user))
+    }
+
+    /// 內容可信的人 (觸發者 ∪ 信任的使用者，只差 ASCII 大小寫的只留一個)
+    pub fn content_trusted(&self, kind: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for a in self.trigger_list(kind).iter().chain(self.trusted_list(kind)) {
+            if !out.iter().any(|b| b.eq_ignore_ascii_case(a)) {
+                out.push(a.clone());
+            }
+        }
+        out
     }
 
     /// 操作的權限：`gitlab.allow.<名稱>` 關閉為拒絕，否則依 `gitlab.approval.<名稱>` (`auto` 允許、其他詢問)。
@@ -1152,9 +1238,11 @@ impl GitlabConfig {
                       "exclude_groups": self.exclude.groups},
             "allow": allow,
             "mr": {"label": self.mr.label, "allow_untrusted_creators": self.mr.allow_untrusted_creators,
-                   "trusted_users": self.mr.trusted_users, "triggers": self.mr.triggers},
+                   "trigger_users": self.mr.trigger_users, "trusted_users": self.mr.trusted_users,
+                   "triggers": self.mr.triggers},
             "issue": {"label": self.issue.label, "allow_untrusted_creators": self.issue.allow_untrusted_creators,
-                      "trusted_users": self.issue.trusted_users, "triggers": self.issue.triggers},
+                      "trigger_users": self.issue.trigger_users, "trusted_users": self.issue.trusted_users,
+                      "triggers": self.issue.triggers},
             "keep_repo_claude": self.repo_claude.keep,
             "force_push_branches": self.force_push_patterns(),
         })
@@ -1165,14 +1253,17 @@ impl GitlabConfig {
         if !self.url.is_empty() && gitlab_host(&self.url).is_none() {
             return bad("url must be https://host[:port] (lowercase host; no path, credentials or query)");
         }
-        if self.trusted_users.len() > MAX_GITLAB_LIST || !self.trusted_users.iter().all(|a| valid_gitlab_username(a)) {
-            return bad("trusted_users must be GitLab usernames (at most 100)");
-        }
-        for (name, list) in [("mr", &self.mr.trusted_users), ("issue", &self.issue.trusted_users)] {
-            if let Some(l) = list
-                && (l.len() > MAX_GITLAB_LIST || !l.iter().all(|a| valid_gitlab_username(a)))
-            {
-                return bad(&format!("{name}.trusted_users must be GitLab usernames (at most 100)"));
+        let names_ok = |l: &[String]| l.len() <= MAX_GITLAB_LIST && l.iter().all(|a| valid_gitlab_username(a));
+        for (name, list) in [
+            ("trigger_users", Some(&self.trigger_users)),
+            ("trusted_users", Some(&self.trusted_users)),
+            ("mr.trigger_users", self.mr.trigger_users.as_ref()),
+            ("mr.trusted_users", self.mr.trusted_users.as_ref()),
+            ("issue.trigger_users", self.issue.trigger_users.as_ref()),
+            ("issue.trusted_users", self.issue.trusted_users.as_ref()),
+        ] {
+            if list.is_some_and(|l| !names_ok(l)) {
+                return bad(&format!("{name} must be GitLab usernames (at most 100)"));
             }
         }
         for (name, v) in self.approval.entries() {
@@ -1185,6 +1276,12 @@ impl GitlabConfig {
         }
         if !valid_policy(&self.push_foreign) {
             return bad("push_foreign must be deny, ask or allow");
+        }
+        if !MENTION_MODES.contains(&self.comment_filters.mentions.as_str()) {
+            return bad("comment_filters.mentions must be trusted, users or any");
+        }
+        if !matches!(self.push_key_shapes.as_str(), "block" | "notify") {
+            return bad("push_key_shapes must be block or notify");
         }
         if !matches!(self.read_mr_out_of_scope.as_str(), "ask" | "deny") {
             return bad("read_mr_out_of_scope must be ask or deny");
@@ -1277,8 +1374,8 @@ impl GitlabConfig {
             return bad("allow.create_mr needs allow.push");
         }
         if self.enabled {
-            if self.url.is_empty() || self.trusted_users.is_empty() || self.bot_username.is_empty() {
-                return bad("url, trusted_users and bot_username are required when enabled");
+            if self.url.is_empty() || self.bot_username.is_empty() {
+                return bad("url and bot_username are required when enabled");
             }
             if !self.has_scope() {
                 return bad("set gitlab.projects or gitlab.groups");
@@ -1375,6 +1472,14 @@ impl Config {
         }
     }
 
+    /// [`Config::save`] 存檔前的檢查 (不含待確認的遷移)。
+    pub fn check_savable(&self) -> Result<()> {
+        self.check()?;
+        check_apt_packages(&self.agent.apt_packages)?;
+        check_lsp(&self.agent.lsp)?;
+        check_decoy_locations(&self.agent.decoy_locations)
+    }
+
     pub fn save(&self, home: &Home) -> Result<()> {
         if let Some(p) = &self.pending_migration {
             return Err(Error::new(format!(
@@ -1382,10 +1487,7 @@ impl Config {
                 p.id, p.name, p.reason
             )));
         }
-        self.check()?;
-        check_apt_packages(&self.agent.apt_packages)?;
-        check_lsp(&self.agent.lsp)?;
-        check_decoy_locations(&self.agent.decoy_locations)?;
+        self.check_savable()?;
         let err = |e: &dyn std::fmt::Display| Error::new(format!("{}: {e}", home::SETTINGS));
         let mut table = toml::Table::try_from(self).map_err(|e| err(&e))?;
         table.insert(
@@ -2139,6 +2241,58 @@ allow_untrusted_creators = true
         assert!(Config::parse("[gitlab]\nurl = \"https://gitlab.example.com\"\ntrusted_users = [\"a\"]\nbot_username = \"b\"\nenabled = true").is_err());
     }
 
+    /// 觸發者與信任的使用者分開：觸發只看觸發者；內容可信 = 觸發者 ∪ 信任的使用者。
+    /// 只差 ASCII 大小寫視為同一人，外觀相近的字元是不同的人；類型的名單設為空時這一類沒有人能觸發
+    #[test]
+    fn triggers_are_separate_from_trusted_users() {
+        let mut g = GitlabConfig {
+            trusted_users: vec!["carol".into()],
+            ..Default::default()
+        };
+        // 預設沒有人能觸發 (fail closed)
+        assert!(g.trigger_list("mr").is_empty() && !g.can_trigger("mr", "carol"));
+        assert!(g.trusted_for("mr", "carol"), "trusted content, not a trigger");
+        g.trigger_users = vec!["alice".into()];
+        assert!(g.can_trigger("mr", "ALICE") && g.can_trigger("issue", "Alice"));
+        assert!(g.trusted_for("issue", "alice"), "a trigger's text is trusted too");
+        for other in ["carol", "a1ice", "\u{0430}lice", "alice ", "alice\u{200b}", ""] {
+            assert!(!g.can_trigger("mr", other), "{other:?}");
+        }
+        assert!(!g.can_trigger("unknown", "alice") && !g.trusted_for("unknown", "carol"));
+        // 類型自己的名單：取代全域；空清單為這一類沒有人
+        g.mr.trigger_users = Some(vec![]);
+        assert!(!g.can_trigger("mr", "alice") && g.can_trigger("issue", "alice"));
+        assert!(!g.trusted_for("mr", "alice"), "no longer a trigger for MRs");
+        g.issue.trigger_users = Some(vec!["Dave".into(), "ALICE".into()]);
+        assert!(g.can_trigger("issue", "dave") && g.can_trigger("issue", "alice"));
+        assert_eq!(g.content_trusted("issue"), ["Dave", "ALICE", "carol"]);
+        g.issue.trusted_users = Some(vec!["dave".into(), "erin".into()]);
+        assert_eq!(g.content_trusted("issue"), ["Dave", "ALICE", "erin"]);
+        // 執行中的 daemon：觸發者的增加要重啟才生效，移除立即生效
+        let start = GitlabConfig {
+            trigger_users: vec!["alice".into()],
+            ..Default::default()
+        };
+        let mut wide = start.clone();
+        wide.trigger_users.push("mallory".into());
+        wide.mr.trigger_users = Some(vec!["alice".into(), "mallory".into()]);
+        let s = start.stricter(&wide);
+        assert!(!s.can_trigger("mr", "mallory") && !s.can_trigger("issue", "mallory") && s.can_trigger("mr", "alice"));
+        let mut none = start.clone();
+        none.issue.trigger_users = Some(vec![]);
+        let s = start.stricter(&none);
+        assert!(!s.can_trigger("issue", "alice") && s.can_trigger("mr", "alice"));
+        // 啟用時不需要觸發者或信任的使用者 (沒有人能觸發，只能從主機或 WebUI 建任務)
+        let on = GitlabConfig {
+            enabled: true,
+            url: "https://gitlab.example.com".into(),
+            bot_username: "bot".into(),
+            groups: vec!["team".into()],
+            ..Default::default()
+        };
+        assert!(on.check().is_ok());
+    }
+
     #[test]
     fn gitlab_list_and_interval_bounds() {
         let base = || GitlabConfig {
@@ -2148,11 +2302,28 @@ allow_untrusted_creators = true
             ..Default::default()
         };
         let names = |n: usize| (0..n).map(|i| format!("u{i}")).collect::<Vec<_>>();
-        // trusted_users：0..=100
+        // trusted_users、trigger_users 與類型自己的名單：各 0..=100
         for (n, ok) in [(0, true), (100, true), (101, false)] {
             let mut g = base();
             g.trusted_users = names(n);
             assert_eq!(g.check().is_ok(), ok, "trusted_users {n}");
+            let mut g = base();
+            g.trigger_users = names(n);
+            assert_eq!(g.check().is_ok(), ok, "trigger_users {n}");
+            let mut g = base();
+            g.mr.trigger_users = Some(names(n));
+            assert_eq!(g.check().is_ok(), ok, "mr.trigger_users {n}");
+            let mut g = base();
+            g.issue.trigger_users = Some(names(n));
+            assert_eq!(g.check().is_ok(), ok, "issue.trigger_users {n}");
+        }
+        for bad in ["a b", "a<b", "", "@alice"] {
+            let mut g = base();
+            g.trigger_users = vec![bad.into()];
+            assert!(g.check().is_err(), "{bad:?}");
+            let mut g = base();
+            g.mr.trigger_users = Some(vec![bad.into()]);
+            assert!(g.check().is_err(), "{bad:?}");
         }
         // projects、groups：各 0..=100
         for (n, ok) in [(0, true), (100, true), (101, false)] {

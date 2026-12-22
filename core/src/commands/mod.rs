@@ -350,7 +350,10 @@ pub fn run(command: Command) -> Result<ExitCode> {
         learn::notice(&ctx.home);
     }
     match command {
-        Command::Start { rebuild } => services::start(&ctx, rebuild),
+        Command::Start { rebuild } => {
+            agent::ensure_default_agent(&mut ctx)?;
+            services::start(&ctx, rebuild)
+        }
         Command::Stop => services::stop(&ctx),
         Command::Down => services::down(&ctx),
         Command::Agent {
@@ -372,18 +375,28 @@ pub fn run(command: Command) -> Result<ExitCode> {
             name: Some(name),
             model,
             permission_mode,
-            supervise,
             coordinate,
+            modes,
+            thread_depth,
+            effort,
             ..
-        } if model.is_some() || permission_mode.is_some() || supervise.is_some() || coordinate.is_some() => {
+        } if model.is_some()
+            || permission_mode.is_some()
+            || coordinate.is_some()
+            || modes.is_some()
+            || thread_depth.is_some()
+            || effort.is_some() =>
+        {
             agent::set_cli(
                 &mut ctx,
                 &name,
                 agent::AgentSet {
                     model: model.as_deref(),
                     permission_mode: permission_mode.as_deref(),
-                    supervise: supervise.as_deref(),
                     coordinate: coordinate.as_deref(),
+                    modes: modes.as_deref(),
+                    thread_depth,
+                    effort: effort.as_deref(),
                 },
             )
         }
@@ -395,7 +408,6 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Status => services::status(&ctx),
         Command::Task { cmd } => task::run(&ctx, cmd),
         Command::Approval { cmd } => task::approval(&ctx, cmd),
-        Command::Todo { cmd } => task::todo(&ctx, cmd),
         Command::Decoy { cmd } => match cmd {
             crate::cli::DecoyCmd::List => decoy::cli(&ctx, None),
             crate::cli::DecoyCmd::Ack { environment } if crate::agents::valid_name(&environment) => {

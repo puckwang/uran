@@ -73,16 +73,6 @@ pub struct ReviewView {
     pub tags: std::collections::BTreeMap<String, u32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct GuidanceView {
-    pub from: String,
-    pub to: String,
-    pub text: String,
-    pub created_ms: u64,
-    pub delivered: bool,
-}
-
 /// 誘餌檔被碰到而鎖住的 Environment
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -216,7 +206,6 @@ pub struct DashboardView {
     pub approvals: ApprovalStats,
     pub agents: Vec<AgentActivity>,
     pub reviews: Vec<ReviewView>,
-    pub guidance: Vec<GuidanceView>,
     /// 鎖檔讀不到時為 null (前端顯示錯誤)
     pub decoys: Option<Vec<DecoyLockView>>,
     pub agent_meta: Vec<AgentMeta>,

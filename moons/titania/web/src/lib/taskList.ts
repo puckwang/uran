@@ -1,6 +1,6 @@
 // 任務清單的排序與失敗任務的下一步 (docs/web/screens.md「任務」)
 
-import type { TaskView } from "../api/types";
+import type { ChatView, TaskView } from "../api/types";
 import type { SortValue } from "./sort";
 
 export type TaskSort = "id" | "status" | "agent" | "created";
@@ -24,18 +24,23 @@ export function taskValue(t: TaskView, k: TaskSort): SortValue {
   }
 }
 
-/** 失敗任務的下一步：重新排入、交給其他 Agent、看 log (對話或稽核) */
-export type NextStep = "requeue" | "handoff" | "log";
+/** 結束的任務的下一步：重新排入、重新開啟、交給其他 Agent、看 log (對話或稽核) */
+export type NextStep = "requeue" | "reopen" | "handoff" | "log";
 
 /**
- * 依失敗原因排的下一步 (第一個為主要動作)。
- * - 需要人接手 (`needs a human: `)：先看 log，再交給其他 Agent 或重新排入
- * - 逾時：先交給其他 Agent (同一個 Agent 可能再逾時)，再重新排入
- * - 其他 (agent 程序不見、daemon 重啟、無法啟動等暫時性的)：先重新排入
- * 沒有其他 Agent 時不提供交給其他 Agent；`failed` 與 `cancelled` 以外沒有下一步。
+ * 依狀態與失敗原因排的下一步 (第一個為主要動作)。
+ * - Thread 的任務 (`chat_id`)：只能重新開啟 (跟著 Thread)，失敗或取消時另可看 log
+ * - 其他 `done` 的任務：重新開啟 (回到佇列)
+ * - 其他失敗或取消的任務，依原因：
+ *   - 需要人接手 (`needs a human: `)：先看 log，再交給其他 Agent 或重新排入
+ *   - 逾時：先交給其他 Agent (同一個 Agent 可能再逾時)，再重新排入
+ *   - 其他 (agent 程序不見、daemon 重啟、無法啟動等暫時性的)：先重新排入
+ * 沒有其他 Agent 時不提供交給其他 Agent；`done`、`failed`、`cancelled` 以外沒有下一步。
  */
-export function nextSteps(t: Pick<TaskView, "status" | "result">, otherAgents: number): NextStep[] {
+export function nextSteps(t: Pick<TaskView, "status" | "result" | "chat_id">, otherAgents: number): NextStep[] {
+  if (t.status === "done") return ["reopen"];
   if (t.status !== "failed" && t.status !== "cancelled") return [];
+  if (t.chat_id) return ["reopen", "log"];
   const result = t.result ?? "";
   const order: NextStep[] = result.startsWith("needs a human: ")
     ? ["log", "handoff", "requeue"]
@@ -43,4 +48,87 @@ export function nextSteps(t: Pick<TaskView, "status" | "result">, otherAgents: n
       ? ["handoff", "requeue", "log"]
       : ["requeue", "handoff", "log"];
   return order.filter((s) => s !== "handoff" || otherAgents > 0);
+}
+
+/** 可以重新排入 (批次動作)：失敗或取消、不是 Thread 的任務 (Thread 的任務只能重新開啟) */
+export const canRequeueTask = (t: Pick<TaskView, "status" | "chat_id">): boolean => (t.status === "failed" || t.status === "cancelled") && !t.chat_id;
+
+// ---------------------------------------------------------------- 任務頁的總覽 (類型、來源、對話)
+
+/** clone、push 自動建立的 repo 任務 (core 的 ext.kind `repo`)：只是持有 repo，不列在任務頁 */
+export const isRepoTask = (t: Pick<TaskView, "source">): boolean => t.source === "repo";
+
+/** 類型：MR、Issue 或自訂 (core 以 ext.kind 為 source) */
+export function taskKind(t: Pick<TaskView, "source">): "MR" | "Issue" | "自訂" {
+  return t.source === "mr" ? "MR" : t.source === "issue" ? "Issue" : "自訂";
+}
+
+/** 執行任務的對話：任務帶的 chat_id 優先，否則為 claim 它的對話 (最近有活動的)；Thread 另帶開它的主對話 */
+export interface TaskChat {
+  id: string;
+  thread: boolean;
+  /** 開這段 Thread 的主對話的標題 (不在清單時為 null) */
+  parentTitle: string | null;
+}
+
+export function taskChat(t: Pick<TaskView, "id" | "chat_id" | "chat_title">, chats: readonly ChatView[]): TaskChat | null {
+  const byTask = chats.filter((c) => c.task_id === t.id).sort((a, b) => b.updated_ms - a.updated_ms)[0];
+  const c = (t.chat_id ? chats.find((x) => x.id === t.chat_id) : null) ?? byTask ?? null;
+  if (!c) return t.chat_id ? { id: t.chat_id, thread: true, parentTitle: t.chat_title ?? null } : null;
+  const parent = c.parent ? chats.find((x) => x.id === c.parent) : undefined;
+  return { id: c.id, thread: !!c.parent, parentTitle: t.chat_title ?? parent?.title ?? null };
+}
+
+/** 來源的分類 (流程列的計數)：主對話開的 Thread、GitLab 自動接單、手動新增、其他 (Agent 自己建的等) */
+export type SourceGroup = "chat" | "gitlab" | "user" | "other";
+
+export function sourceGroup(t: Pick<TaskView, "source" | "parent" | "chat_title">, chat: TaskChat | null): SourceGroup {
+  if (t.parent != null || chat?.thread || t.chat_title) return "chat";
+  if (t.source === "gitlab" || t.source === "mr" || t.source === "issue") return "gitlab";
+  return t.source === "user" ? "user" : "other";
+}
+
+/** 來源欄的文字：`Thread #<父任務>`、`主對話 · <標題>`、GitLab、手動、Agent */
+export function sourceLabel(t: Pick<TaskView, "source" | "parent" | "chat_title">, chat: TaskChat | null): string {
+  if (t.parent != null) return `Thread #${t.parent}`;
+  switch (sourceGroup(t, chat)) {
+    case "chat":
+      return chat?.parentTitle ? `主對話 · ${chat.parentTitle}` : "主對話";
+    case "gitlab":
+      return "GitLab";
+    case "user":
+      return "手動";
+    default:
+      return t.source === "agent" ? "Agent" : t.source;
+  }
+}
+
+/** Thread 的任務接在父任務下方並縮排 (父任務在清單內時)；其他照原順序 */
+export function threadOrder<T extends Pick<TaskView, "id" | "parent">>(rows: readonly T[]): { task: T; depth: number }[] {
+  const ids = new Set(rows.map((t) => t.id));
+  const children = new Map<number, T[]>();
+  for (const t of rows) if (t.parent != null && t.parent !== t.id && ids.has(t.parent)) children.set(t.parent, [...(children.get(t.parent) ?? []), t]);
+  const out: { task: T; depth: number }[] = [];
+  const seen = new Set<number>();
+  const walk = (t: T, depth: number) => {
+    if (seen.has(t.id)) return;
+    seen.add(t.id);
+    out.push({ task: t, depth });
+    for (const c of children.get(t.id) ?? []) walk(c, Math.min(depth + 1, 3));
+  };
+  for (const t of rows) if (!(t.parent != null && t.parent !== t.id && ids.has(t.parent))) walk(t, 0);
+  // 父子成環 (不應發生)：照原順序補上
+  for (const t of rows) if (!seen.has(t.id)) walk(t, 0);
+  return out;
+}
+
+/** 近 24 小時建立的任務依來源計數 (流程列) */
+export function sourceCounts(tasks: readonly TaskView[], chats: readonly ChatView[], now: number): Record<SourceGroup, number> {
+  const out: Record<SourceGroup, number> = { chat: 0, gitlab: 0, user: 0, other: 0 };
+  for (const t of tasks) {
+    const ms = Date.parse(t.created);
+    if (isRepoTask(t) || Number.isNaN(ms) || now - ms > 86_400_000) continue;
+    out[sourceGroup(t, taskChat(t, chats))] += 1;
+  }
+  return out;
 }

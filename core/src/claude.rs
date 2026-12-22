@@ -99,7 +99,7 @@ pub fn check(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
         if sub == PLUGINS && std::fs::symlink_metadata(dir.join(sub)).is_err() {
             continue;
         }
-        walk(dir, &dir.join(sub), 1, &mut files)?;
+        walk(dir, &dir.join(sub), 1, false, &mut files)?;
     }
     if files.len() > MAX_FILES + 2 {
         return Err(Error::new(format!(
@@ -123,7 +123,8 @@ pub fn check_settings(text: &str) -> Result<()> {
     }
 }
 
-fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
+/// `skip_vcs`：略過版本控制的中繼資料 (`.git` 等，資料夾或檔案皆是)，加入來源用；`~/.uran/claude/` 本身照常檢查。
+fn walk(root: &Path, dir: &Path, depth: usize, skip_vcs: bool, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
     if depth > MAX_DEPTH {
         return Err(Error::new(format!(
             "{}: nested deeper than {MAX_DEPTH} levels",
@@ -138,11 +139,14 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, Vec<u8>)>)
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
         let path = e.path();
+        if skip_vcs && is_vcs_metadata(&e.file_name()) {
+            continue;
+        }
         let ft = std::fs::symlink_metadata(&path)
             .map_err(|err| Error::io(path.display(), err))?
             .file_type();
         if ft.is_dir() {
-            walk(root, &path, depth + 1, out)?;
+            walk(root, &path, depth + 1, skip_vcs, out)?;
         } else if ft.is_file() && is_os_metadata(&e.file_name()) {
             // Finder 自動產生的中繼檔：不檢查、不納入 stamp 與複本 (取代時不寫入)
             continue;
@@ -169,6 +173,12 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, Vec<u8>)>)
 fn is_os_metadata(name: &std::ffi::OsStr) -> bool {
     let b = name.as_encoded_bytes();
     b == b".DS_Store" || (b.len() > 2 && b.starts_with(b"._"))
+}
+
+/// 版本控制的中繼資料：`.git` (資料夾，或 worktree、submodule 的指標檔)、`.hg`、`.svn`。
+/// 內容不是 Claude 設定 (`.git/index` 等為二進位)，加入來源時不讀取也不複製。
+fn is_vcs_metadata(name: &std::ffi::OsStr) -> bool {
+    matches!(name.as_encoded_bytes(), b".git" | b".hg" | b".svn")
 }
 
 /// 一般檔案 (非 symlink、非裝置或 FIFO)、擁有者正確、大小與編碼符合。
@@ -236,7 +246,7 @@ pub fn read_source(path: &Path) -> Result<Vec<(String, Vec<u8>)>> {
         return Ok(vec![(String::new(), read_file(path)?)]);
     }
     let mut out = Vec::new();
-    walk(path, path, 1, &mut out)?;
+    walk(path, path, 1, true, &mut out)?;
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
 }
@@ -822,6 +832,40 @@ mod tests {
         // symlink 不因名稱而放行
         std::fs::remove_file(d.join("skills/.DS_Store")).unwrap();
         std::os::unix::fs::symlink("/etc/passwd", d.join("skills/.DS_Store")).unwrap();
+        assert!(check(&d).is_err());
+    }
+
+    /// 加入來源：`.git` (資料夾或指標檔)、`.hg`、`.svn` 略過，不讀取也不複製；名稱不同 (大小寫、前後綴) 照常檢查；
+    /// `~/.uran/claude/` 本身的檢查不略過
+    #[test]
+    fn read_source_skips_vcs_metadata() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("skill");
+        std::fs::create_dir_all(src.join(".git/objects")).unwrap();
+        std::fs::write(src.join(".git/index"), [0x44u8, 0x49, 0x52, 0x43, 0, 0xff]).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", src.join(".git/link")).unwrap();
+        std::fs::create_dir_all(src.join("sub/.hg")).unwrap();
+        std::fs::write(src.join("sub/.hg/x"), [0xffu8]).unwrap();
+        std::fs::write(src.join("sub/.git"), "gitdir: ../.git/modules/sub\n").unwrap();
+        std::fs::create_dir_all(src.join(".svn")).unwrap();
+        std::fs::write(src.join("SKILL.md"), "s").unwrap();
+        std::fs::write(src.join(".gitignore"), "x").unwrap();
+        let rels: Vec<String> = read_source(&src).unwrap().into_iter().map(|(r, _)| r).collect();
+        assert_eq!(rels, [".gitignore", "SKILL.md"]);
+        // 另一個沒有 `.git` 的來源：macOS 的檔案系統不分大小寫，`.GIT` 會開到上面的 `.git`
+        let other = t.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("SKILL.md"), "s").unwrap();
+        for bad in [".GIT", ".git2", "x.git"] {
+            std::fs::create_dir_all(other.join(bad)).unwrap();
+            std::fs::write(other.join(bad).join("index"), [0xffu8]).unwrap();
+            assert!(read_source(&other).is_err(), "{bad}");
+            std::fs::remove_dir_all(other.join(bad)).unwrap();
+        }
+        let (_t, h) = home();
+        let d = ensure(&h).unwrap();
+        std::fs::create_dir_all(d.join("skills/.git")).unwrap();
+        std::fs::write(d.join("skills/.git/index"), [0xffu8]).unwrap();
         assert!(check(&d).is_err());
     }
 
@@ -1550,15 +1594,15 @@ pub fn session_settings(
         "statusLine": status,
         "disableAllHooks": false,
     });
-    // Agent 的自動壓縮、1M context、subagent 的模型 (`agents.<名稱>`)
-    if let Some(e) = entry {
-        if e.compact.is_some_and(|c| c > 100) {
-            return Err(bad("compact"));
-        }
-        let env = e.session_env();
-        if !env.is_empty() {
-            v["env"] = serde_json::Value::Object(env);
-        }
+    // Agent 的自動壓縮、1M context、subagent 的模型 (`agents.<名稱>`；沒有設定時用預設，仍帶壓縮容量)
+    let default = crate::agents::AgentEntry::default();
+    let e = entry.unwrap_or(&default);
+    if e.compact.is_some_and(|c| c != 0) {
+        return Err(bad("compact"));
+    }
+    let env = e.session_env();
+    if !env.is_empty() {
+        v["env"] = serde_json::Value::Object(env);
     }
     let mut out = serde_json::to_string_pretty(&v).map_err(|e| Error::new(e.to_string()))?;
     out.push('\n');
@@ -1567,14 +1611,41 @@ pub fn session_settings(
 
 /// 開 session 前產生 [`SESSION_SETTINGS`] (Agent 的 Tool 權限與目前設定合成的 managed 設定；見 [`session_settings`])
 pub fn write_session_settings(home: &Home, cfg: &crate::config::Config, agent: &str) -> Result<()> {
+    write_session_settings_for(home, cfg, agent, None)
+}
+
+/// 回合的 session 設定檔名：Thread 指定了 effort ([`crate::agents::EFFORTS`]) 時另一個檔 (env 的
+/// `CLAUDE_CODE_EFFORT_LEVEL` 換成它，其他同 [`SESSION_SETTINGS`])；其他值與省略為 [`SESSION_SETTINGS`]
+pub fn session_settings_name(effort: Option<&str>) -> String {
+    match effort.filter(|e| crate::agents::EFFORTS.contains(e)) {
+        Some(e) => format!("session-effort-{e}.json"),
+        None => SESSION_SETTINGS.to_string(),
+    }
+}
+
+/// [`write_session_settings`]，`effort` 有值時寫成 [`session_settings_name`] 的檔 (Thread 的 effort 蓋過 Agent 的)
+pub fn write_session_settings_for(
+    home: &Home,
+    cfg: &crate::config::Config,
+    agent: &str,
+    effort: Option<&str>,
+) -> Result<()> {
     let path = ensure_agent_settings(home, agent)?;
+    let effort = effort.filter(|e| crate::agents::EFFORTS.contains(e));
+    let entry = cfg.agents.get(agent).map(|a| {
+        let mut a = a.clone();
+        if let Some(e) = effort {
+            a.effort = Some(e.to_string());
+        }
+        a
+    });
     let text = session_settings(
         &read_regular(&path, MAX_FILE_BYTES)?,
         &crate::assets::render_managed_settings_claude_edit(cfg)?,
         cfg.agents.get(agent).and_then(|a| a.permission_mode.as_deref()),
-        cfg.agents.get(agent),
+        entry.as_ref(),
     )?;
-    let out = home.path(AGENTS_DIR).join(agent).join(SESSION_SETTINGS);
+    let out = home.path(AGENTS_DIR).join(agent).join(session_settings_name(effort));
     // 內容相同時不改寫 (同一個 Agent 同時開多個 session)
     if std::fs::symlink_metadata(&out).is_ok_and(|m| m.file_type().is_file())
         && read_regular(&out, MAX_FILE_BYTES).is_ok_and(|old| old == text)
@@ -1662,7 +1733,11 @@ mod agent_files {
             let out: serde_json::Value =
                 serde_json::from_str(&session_settings(agent, &managed_text, None, None).unwrap()).unwrap();
             let keys: Vec<&str> = out.as_object().unwrap().keys().map(String::as_str).collect();
-            assert_eq!(keys, ["disableAllHooks", "hooks", "permissions", "statusLine"]);
+            assert_eq!(keys, ["disableAllHooks", "env", "hooks", "permissions", "statusLine"]);
+            assert_eq!(
+                out["env"],
+                serde_json::json!({"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000"})
+            );
             assert_eq!(out["disableAllHooks"], false);
             assert_eq!(out["hooks"], managed["hooks"]);
             assert_eq!(out["statusLine"], managed["statusLine"]);
@@ -1707,9 +1782,13 @@ mod agent_files {
             serde_json::from_str(&session_settings("{}", &managed, Some("acceptEdits"), None).unwrap()).unwrap();
         assert_eq!(v["permissions"]["defaultMode"], "acceptEdits");
         assert_eq!(v["permissions"]["disableBypassPermissionsMode"], "disable");
+        // 沒有 Agent 設定時也明確帶預設的壓縮容量
         let none: serde_json::Value =
             serde_json::from_str(&session_settings("{}", &managed, None, None).unwrap()).unwrap();
-        assert!(none.get("env").is_none());
+        assert_eq!(
+            none["env"],
+            serde_json::json!({"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000"})
+        );
         let entry = |f: &dyn Fn(&mut crate::agents::AgentEntry)| {
             let mut e = crate::agents::AgentEntry::default();
             f(&mut e);
@@ -1720,14 +1799,13 @@ mod agent_files {
                 serde_json::from_str(&session_settings("{}", &managed, None, Some(e)).unwrap()).unwrap();
             v["env"].clone()
         };
-        assert_eq!(env(&entry(&|_| {})), serde_json::Value::Null);
+        assert_eq!(
+            env(&entry(&|_| {})),
+            serde_json::json!({"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000"})
+        );
         assert_eq!(
             env(&entry(&|e| e.compact = Some(0))),
             serde_json::json!({"DISABLE_AUTO_COMPACT": "1"})
-        );
-        assert_eq!(
-            env(&entry(&|e| e.compact = Some(70))),
-            serde_json::json!({"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "70"})
         );
         assert_eq!(
             env(&entry(&|e| {
@@ -1743,7 +1821,7 @@ mod agent_files {
                 "URAN_READ_GATE": "20000",
             })
         );
-        // 關閉自動壓縮時不帶容量；1M 開著時不帶；不合規則的值不帶 (即使沒經過 check)
+        // 關閉自動壓縮時不帶容量；1M 開著時不帶；不合規則的值不帶，容量退回預設 (即使沒經過 check)
         assert_eq!(
             env(&entry(&|e| {
                 e.compact = Some(0);
@@ -1755,13 +1833,19 @@ mod agent_files {
         );
         assert_eq!(
             env(&entry(&|e| {
-                e.compact_tokens = Some(1);
+                e.compact_tokens = Some(99_999);
                 e.subagent_model = Some("--help".into());
                 e.read_gate = Some(5);
             })),
-            serde_json::Value::Null
+            serde_json::json!({"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000"})
         );
-        assert!(session_settings("{}", &managed, None, Some(&entry(&|e| e.compact = Some(101)))).is_err());
+        // 百分比已移除：0 以外的 compact 拒絕 (不會變成 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE)
+        for c in [1, 70, 100, 101] {
+            assert!(
+                session_settings("{}", &managed, None, Some(&entry(&|e| e.compact = Some(c)))).is_err(),
+                "{c}"
+            );
+        }
         // 關掉的內建 tool：加在 deny (managed 的 deny 仍在、不重複)；不認得的名稱拒絕
         let tools = |list: &[&str]| entry(&|e| e.disabled_tools = list.iter().map(|t| t.to_string()).collect());
         let off_tools: serde_json::Value = serde_json::from_str(

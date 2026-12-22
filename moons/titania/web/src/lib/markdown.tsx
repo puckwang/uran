@@ -3,9 +3,11 @@
 // - 不解析 HTML (html: false)、不顯示圖片 (image 規則關閉)；只有對話 (`linkify`) 自動連結有 scheme 的網址 (不猜沒有 scheme 的網域)
 // - 只認得下面列出的標籤，其他 token 以純文字顯示
 // - 連結只接受 https:，其他 (javascript:、data:、相對路徑等) 只顯示文字；連結一律另開分頁且不帶 opener 與 referrer
+// - 程式碼區塊附「複製」按鈕 (複製區塊的原文)
 
 import MarkdownIt, { type Token } from "markdown-it";
 import { createElement, Fragment, type ReactNode } from "react";
+import { CopyButton } from "../components/ui";
 import { gitlabHref, isUpload, linkRefs } from "./gitlab";
 
 const md = new MarkdownIt({ html: false, linkify: false, typographer: false, breaks: false });
@@ -46,6 +48,11 @@ export interface GitLabContext {
   base: string | null;
   /** 專案的路徑 (`!12`、`#3` 與相對路徑的專案) */
   path: string | null;
+  /**
+   * 對話 (Agent 的回覆，不是 GitLab 的內容)：連結照 safeHref (不補相對路徑、不當附件)，不換 `@user`；
+   * `!12`、`#3` 只在 `path` (對話中最近提到的專案) 不是 null 時換
+   */
+  chat?: boolean;
 }
 
 const link = (key: number, href: string, children: ReactNode[]) => createElement("a", { key, href, rel: "noopener noreferrer", target: "_blank" }, ...children);
@@ -57,10 +64,11 @@ function element(f: Frame, key: number, gl: GitLabContext | null): ReactNode {
   if (t.hidden || !TAGS.has(tag)) return createElement(Fragment, { key }, ...f.children);
   if (tag === "a") {
     const raw = attr(t, "href");
-    const href = gl === null ? safeHref(raw) : gitlabHref(raw, gl.base, gl.path);
+    const gitlab = gl !== null && gl.chat !== true;
+    const href = gitlab ? gitlabHref(raw, gl.base, gl.path) : safeHref(raw);
     if (href === null) return createElement(Fragment, { key }, ...f.children);
     // 圖片、影片、附件：不在 uran 載入
-    if (gl !== null && raw !== null && isUpload(raw)) return link(key, href, ["在 GitLab 看 ↗"]);
+    if (gitlab && raw !== null && isUpload(raw)) return link(key, href, ["在 GitLab 看 ↗"]);
     return link(key, href, f.children);
   }
   if (tag === "ol") {
@@ -99,7 +107,7 @@ function build(tokens: Token[], gl: GitLabContext | null = null): ReactNode[] {
       case "text":
         // 連結內不再換參照 (不產生巢狀的連結)
         if (gl === null || stack.some((f) => f.token.tag === "a")) out().push(t.content);
-        else for (const seg of linkRefs(t.content, gl.base, gl.path)) out().push(typeof seg === "string" ? seg : link(key++, seg.href, [seg.text]));
+        else for (const seg of linkRefs(t.content, gl.base, gl.path, gl.chat !== true)) out().push(typeof seg === "string" ? seg : link(key++, seg.href, [seg.text]));
         break;
       case "softbreak":
         out().push("\n");
@@ -112,7 +120,14 @@ function build(tokens: Token[], gl: GitLabContext | null = null): ReactNode[] {
         break;
       case "code_block":
       case "fence":
-        out().push(createElement("pre", { key: key++ }, createElement("code", null, t.content)));
+        out().push(
+          createElement(
+            "div",
+            { key: key++, className: "md-pre" },
+            createElement("pre", null, createElement("code", null, t.content)),
+            createElement("span", { className: "md-copy" }, createElement(CopyButton, { text: t.content, label: "程式碼" })),
+          ),
+        );
         break;
       case "hr":
         out().push(createElement("hr", { key: key++ }));
@@ -147,7 +162,26 @@ export function GitLabMarkdown({ source, gl }: { source: string; gl: GitLabConte
   return <div className="md">{renderMarkdown(source, gl)}</div>;
 }
 
-/** linkify：自動連結文字中的 https 網址 (對話的回覆，例如 GitLab 的 MR 網址) */
-export function Markdown({ source, className, linkify = false }: { source: string; className?: string; linkify?: boolean }) {
-  return <div className={className ? `md ${className}` : "md"}>{renderMarkdown(source, null, linkify)}</div>;
+/**
+ * linkify：自動連結文字中的 https 網址 (對話的回覆，例如 GitLab 的 MR 網址)；
+ * gitlabUrl：另把 `group/project!12`、`group/project#3` 換成 gitlab.url 之下的連結；
+ * gitlabProject：`!12`、`#3` 的專案 (對話中最近提到的)
+ */
+export function Markdown({ source, className, linkify = false, gitlabUrl = null, gitlabProject = null }: { source: string; className?: string; linkify?: boolean; gitlabUrl?: string | null; gitlabProject?: string | null }) {
+  const base = chatGitlabBase(gitlabUrl);
+  return <div className={className ? `md ${className}` : "md"}>{renderMarkdown(source, base === null ? null : { base, path: gitlabProject, chat: true }, linkify)}</div>;
+}
+
+/** 設定的 gitlab.url → 參照連結的開頭 (去掉結尾的 `/`)；不是 http(s)、帶帳密、query 或 fragment 時為 null */
+export function chatGitlabBase(url: unknown): string | null {
+  if (typeof url !== "string") return null;
+  const t = url.trim().replace(/\/+$/, "");
+  let u: URL;
+  try {
+    u = new URL(t);
+  } catch {
+    return null;
+  }
+  if ((u.protocol !== "https:" && u.protocol !== "http:") || u.username !== "" || u.password !== "" || u.search !== "" || u.hash !== "" || /[\s?#@]/.test(t)) return null;
+  return t;
 }

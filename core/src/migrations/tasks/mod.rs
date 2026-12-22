@@ -76,6 +76,14 @@ mod m2026121703;
 mod m2026121704;
 #[path = "2026121801_chat_title_by.rs"]
 mod m2026121801;
+#[path = "2026122105_chat_model.rs"]
+mod m2026122105;
+#[path = "2026122110_drop_guidance.rs"]
+mod m2026122110;
+#[path = "2026122111_drop_todos.rs"]
+mod m2026122111;
+#[path = "2026122130_thread_tasks.rs"]
+mod m2026122130;
 
 pub struct Migration {
     pub id: i64,
@@ -119,6 +127,10 @@ pub const ALL: &[Migration] = &[
     m2026121703::MIGRATION,
     m2026121704::MIGRATION,
     m2026121801::MIGRATION,
+    m2026122105::MIGRATION,
+    m2026122110::MIGRATION,
+    m2026122111::MIGRATION,
+    m2026122130::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。
@@ -300,6 +312,26 @@ mod tests {
         );
     }
 
+    /// 移除的功能的表 (Supervisor 的 guidance、Agent 的 todos)：有資料的既有資料庫也刪除
+    #[test]
+    fn removed_tables_are_dropped() {
+        let c = Connection::open_in_memory().unwrap();
+        let before = ALL.iter().position(|m| m.name == "drop_guidance").unwrap();
+        run_list(&c, &ALL[..before]).unwrap();
+        c.execute_batch(
+            "INSERT INTO guidance (from_agent, to_agent, text, created_ms) VALUES ('a', 'b', 'x', 1);
+             INSERT INTO todos (agent, text, status, created_ms, updated_ms) VALUES ('a', 'x', 'open', 1, 1);",
+        )
+        .unwrap();
+        run(&c).unwrap();
+        for t in ["guidance", "todos"] {
+            let n: i64 = c
+                .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = ?1", [t], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{t}");
+        }
+    }
+
     /// 遷移前已在執行、由 WebUI 開始 (對話的 origin 是 web) 的執行標為使用者開始；Auto 的與已結束的不變
     #[test]
     fn running_web_started_runs_are_marked_by_user() {
@@ -435,7 +467,7 @@ mod tests {
         );
         assert!(c.execute_batch("SELECT 1 FROM slots;").is_err(), "slots dropped");
         // 之後的表也建立了
-        c.execute_batch("SELECT id FROM todos; SELECT id FROM auto_runs;")
+        c.execute_batch("SELECT id FROM checklists; SELECT id FROM auto_runs;")
             .unwrap();
     }
 

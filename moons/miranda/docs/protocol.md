@@ -8,7 +8,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 |---|---|
 | `initialize` | protocol 版本 `2025-06-18`、`2025-03-26`、`2024-11-05` |
 | `ping` | — |
-| `tools/list` | 下表的 39 個 tool 與 `permission_prompt` |
+| `tools/list` | 下表的 39 個 tool 與 `permission_prompt`；指揮用的 6 個 (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，core 沒連線、5 秒內沒回覆、拒絕或格式不對時不列 |
 | `tools/call` | 見下表 |
 | 沒有 `id` 的 notification | 回 202，不處理 |
 
@@ -18,22 +18,21 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 
 | tool | 選擇參數 | op |
 |---|---|---|
-| `todo` | `action`：`list`、`add`、`update`、`delete` | `todo_list`、`todo_add`、`todo_update`、`todo_delete` |
 | `checklist` | `action`：`gen`、`tag`、`list` | `checklist_gen`、`checklist_tag`、`checklist_list` |
 | `gitlab_list` | `kind`：`projects`、`mrs`、`issues`、`branches`、`pipelines` | `list_projects`、`list_mrs`、`list_issues`、`list_branches`、`list_pipelines`；只收該 kind 的篩選 |
 
-分頁：`read_threads`、`read_reports`、`mr_versions` (給 `from`、`to` 時)、`read_issue`、`search_code`、`checklist_list` (有 `checklist_id` 時) 一次回傳約 24 KiB，`offset` (選用，0..=1000000) 為起點，結果的 `next_offset` 不是 `null` 時以它再呼叫一次。`offset` 沒有作用的地方 (`mr_versions` 沒有 `from`、`to`，`checklist_list` 沒有 `checklist_id`) 拒絕。合併的 tool 的錯誤訊息以 tool 與選擇參數稱呼 (例：`todo action add`)。
+分頁：`read_threads`、`read_reports`、`mr_versions` (給 `from`、`to` 時)、`read_issue`、`search_code`、`checklist_list` (有 `checklist_id` 時) 一次回傳約 24 KiB，`offset` (選用，0..=1000000) 為起點，結果的 `next_offset` 不是 `null` 時以它再呼叫一次。`offset` 沒有作用的地方 (`mr_versions` 沒有 `from`、`to`，`checklist_list` 沒有 `checklist_id`) 拒絕。合併的 tool 的錯誤訊息以 tool 與選擇參數稱呼 (例：`checklist action tag`)。
 
 下表的 tool 欄為 op。
 
 | tool | 參數 | 結果 | 等 core |
 |---|---|---|---|
 | `list_tasks` | `kind`：選用，`mr`、`issue`、`repo`、`user` | 可 claim 的與自己 claim 的任務；自己 claim 中的任務有 `ask_human` 的問答時帶 `questions` (任務回合由 daemon 直接 claim，從這裡拿到回答) | |
-| | | 前者不含指定給別的 agent 的 | |
+| | | 前者不含指定給別的 agent 的；未指派的只列給開了任務佇列的 agent | |
 | | | `new_triggers`：處理中又被 @ 或再次觸發的次數 | |
 | `claim_task` | `id` | 完整任務，含內文 | |
 | | `approval_id`：選用 | 只能 claim 等待中的任務 | |
-| | | 未指派的依 `claim` 權限：詢問或不受信任時第一次回傳 `pending_approval`，拒絕時錯誤 | |
+| | | 未指派的只限開了任務佇列的 agent，再依 `claim` 權限：詢問或不受信任時第一次回傳 `pending_approval`，拒絕時錯誤 | |
 | `complete_task` | `id` | 只能完成自己 claim 的任務 | |
 | | `status`：`done`、`failed` | agent 名稱可偽造，見 [Task List](../../../docs/tasks.md) | |
 | | `result`：UTF-8 ≤ 64 KiB | | |
@@ -80,27 +79,14 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | | 別人的既有分支 (含別人 MR 的來源分支)，`gitlab.push_foreign = ask` 時 | |
 | `create_mr` | `id`、`branch`、`title`、`description` | `iid`、`web_url` | 60 秒 |
 | | `target_branch`：選用 | | |
-| `todo_list` | `all`：選用，含 done | 自己的 todo：`todo_id`、`text`、`status`、`task_id`、`created`、`updated` | |
-| | | 其他 agent 不會列出 | |
-| | | agent 名稱未認證、可偽造，不要放秘密 | |
-| `todo_add` | `text`：1..=500 字元，不可只有空白 | `todo_id` | |
-| | `task_id`：選用 | | |
-| `todo_update` | `todo_id` | | |
-| | `text`、`status`，至少一個 | | |
-| | `status`：`open`、`doing`、`done` | | |
-| `todo_delete` | `todo_id` | | |
-| `supervise_status` | `agent`：選用，Agent 名稱；省略時為全部被監督的 | `{untrusted: true, note, agents}`：每個 Agent 的 `claimed_tasks`、`todos`、`sessions`、`tools_last_hour`、`last_activity`、`undelivered_guidance` | |
-| | | 不在自己的 `supervises` 時拒絕 | |
-| `guide` | `agent`：Agent 名稱；`task_id`：選用，≥ 1，只給處理那個任務的 session | `guidance_id`、`agent`、`task_id`、`pending` | |
-| | `text`：1..=2000 字元，不可只有空白 | 不在自己的 `supervises`、未取走的超過 20 則時拒絕 | |
 | `usage_report` | `range`：選用，`5h`、`24h` (預設)、`7d`；`session`：選用，Claude Code 的 session id (小寫 hex 與 `-`，8..=64) | `untrusted: true`、`sessions` (自己的，token 多的前 10 個)、`cost_usd`、`diagnosis` (`max_context`、`compactions`、`subagents`、`findings`)、`settings` (值與可調範圍)、`tunes_left_today`、`how_to` | |
 | | | `session` 不是自己有用量紀錄的時拒絕；省略時為目前的 session，再來是 token 最多的 | |
-| `tune_self` | `setting`：`model`、`subagent_model`、`parallel`、`compact`、`compact_tokens`、`context_1m`、`read_gate` | `setting`、`before`、`after`、`tunes_left_today` | |
+| `tune_self` | `setting`：`model`、`subagent_model`、`parallel`、`compact_tokens`、`context_1m`、`read_gate` | `setting`、`before`、`after`、`tunes_left_today` | |
 | | `value`：字串 (1..=64 bytes)、非負整數、布林或 null (範圍由 core 檢查)；`reason`：1..=500 字元，不可只有空白 | 不是來自自己的 Environment、範圍外、24 小時超過 10 次時拒絕 | |
 | `draft_issue` | `title`：1..=200 字元；`body`：1..=6000 字元；都不可只有空白 | `url`：預填的 `https://github.com/puckwang/uran/issues/new?…` | |
 | | | 含秘密、主機路徑、GitLab 主機名稱，或網址超過 8000 bytes 時拒絕 | |
-| `spawn_thread` | `agent`：Agent 名稱；`text`：1..=64 KiB，不可只有空白；`title` (選填)：1..=60 字元，不可只有空白 | `thread_id`、`agent`、`state` | |
-| | | 只在 WebUI 對話的回合 (core 以 `X-Uran-Session` 與來源 IP 對到)；不在自己的 `coordinates`、超過上限時拒絕 | |
+| `spawn_thread` | `agent`：Agent 名稱；`text`：1..=64 KiB，不可只有空白；`title` (選填)：1..=60 字元，不可只有空白；`target` (選填)：3..=275 bytes，只有 ASCII 英數、`.`、`_`、`-`、`/` 與恰好一個 `!` 或 `#`；`model` (選填)：1..=64 bytes 可見 ASCII；`effort` (選填)：`low`、`medium`、`high`、`xhigh`、`max` (格式與範圍由 core 再檢查) | `thread_id`、`task_id`、`agent`、`state` | |
+| | | 只在 WebUI 對話的回合 (core 以 `X-Uran-Session` 與來源 IP 對到)；沒開 `coordinate`、不是自己也不在 `coordinates` (`["*"]` 為全部)、超過上限時拒絕 | |
 | `message_thread` | `thread_id`：小寫 UUID；`text`：同 `spawn_thread` | `thread_id`、`state` | |
 | `read_thread`、`close_thread` | `thread_id`：小寫 UUID | `read_thread`：狀態、`report`、最後 20 段文字；`close_thread`：`{}` | |
 | `list_threads` | 無 | `threads` | |
@@ -228,14 +214,6 @@ core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `app
 | core 收下，含超過每分鐘上限而丟棄的 | 204 |
 | core 沒有連線或拒絕 | 503 |
 
-`POST /hook/guidance`：hook `/opt/uran/hooks/guidance` 取得 supervisor 給自己的建議 ([uran Task List](../../../docs/tasks.md#supervisor))，交給 claude 後確認送達。入口檢查同 `/mcp`。body 為 `{}` (取得還沒確認的建議，每則有 `id`) 或 `{"ack": [id, …]}` (確認送達：1 到 5 個正整數；重複的 key、其他欄位拒絕)；其他 body 回 400。
-
-| 結果 | 回應 |
-|---|---|
-| 格式不符 | 400 |
-| 成功 | 200，`{"guidance": [{id, from, text, created, task_id?}]}`，最多 5 則，確認送達後不再回傳；指定任務的只給處理那個任務的 session (`X-Uran-Session`) |
-| core 沒有連線或拒絕 | 503 |
-
 `POST /hook/quota`：statusLine `/opt/uran/hooks/statusline` 回報的訂閱配額 ([uran Task List](../../../docs/tasks.md#訂閱配額))。入口檢查同 `/mcp`。
 
 | 欄位 | 規則 |
@@ -257,9 +235,11 @@ core → miranda  {"id":1,"ok":true,"result":{…}}
                 {"id":1,"ok":false,"error":"task 3 is not queued"}
 ```
 
+`tools/list` 對 core 是 op `agent_modes` (args 為 `{}`，不帶 `source`)，回 `{"modes": [...]}`：`X-Uran-Agent` 那個 Agent 的工作模式 (設定外的名稱為空)。不是 tool，agent 直接呼叫時拒絕。
+
 `permission_prompt` 對 core 是兩個 op：先 `permit_ask` (args 為 tool 的參數)，回 `{"request_id": …}`；之後每秒 `permit_poll` (args 為 `{"request_id": …}`)，回 `{"pending": true}` 或答案。core 只對執行中的 WebUI 對話回合 (`session`)、來自它的 Environment 的 IP (`source`) 建立詢問，一段對話一次一個；10 分鐘沒有回答時答案為 deny。miranda 只轉送 `behavior` 與 `updatedInput` (allow 時必須是 object) 或 `message`。
 
-`session` 是 `X-Uran-Session` 的值。`source` 是 MCP 連線的來源 IP (由連線取得，header 與參數都不能指定)，只有 tool 呼叫帶；core 以它確認 `checklist_gen`、`permit_ask`、`tune_self` 來自 agent 所屬 Environment 的容器 (固定 IP)，不符或沒有時拒絕。`POST /hook` 以 op `hook_event` 轉送，args 是上表的欄位；`POST /hook/guidance` 以 op `guidance_take` (args 為 `{}`) 或 `guidance_ack` (args 為 `{"ids": […]}`) 轉送；`POST /hook/quota` 以 op `quota_report` 轉送，args 是上表的欄位。
+`session` 是 `X-Uran-Session` 的值。`source` 是 MCP 連線的來源 IP (由連線取得，header 與參數都不能指定)，只有 tool 呼叫帶；core 以它確認 `checklist_gen`、`permit_ask`、`tune_self` 來自 agent 所屬 Environment 的容器 (固定 IP)，不符或沒有時拒絕。`POST /hook` 以 op `hook_event` 轉送，args 是上表的欄位；`POST /hook/quota` 以 op `quota_report` 轉送，args 是上表的欄位。
 
 ## 結果格式
 

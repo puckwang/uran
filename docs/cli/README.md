@@ -7,7 +7,7 @@
 | 文件 | 命令 |
 |---|---|
 | [agents.md](agents.md) | `uran agent`、`uran repo`、`uran forward`、`uran env`、任務回合 |
-| [tasks.md](tasks.md) | `uran task`、`uran chat`、`uran todo`、agent 之間的協作、核准 |
+| [tasks.md](tasks.md) | `uran task`、`uran chat`、agent 之間的協作、核准 |
 | [policy.md](policy.md) | `uran network`、`uran package` (含學習模式、私有套件 registry)、`uran permission` |
 | [claude.md](claude.md) | `uran claude` |
 | 本文件 | 其餘命令 |
@@ -38,6 +38,7 @@
 ## 命令一覽
 
 - `uran start [--rebuild]`：啟動 egress、portia、稽核、miranda、agent 容器與背景的 core daemon
+    - 一個 Agent 都沒有時先建立 `default` (對話＋指揮)，見 [Agent 與 Environment](../configuration.md#agent-與-environment)
     - db 依設定啟動
     - GitLab 啟用且設了 token 時另啟動 oberon、egress-oberon
     - WebUI 啟用且設了密碼時另啟動 titania
@@ -63,14 +64,19 @@
     - `default` 清除
     - 沒有設定的名稱自動建立 Agent
     - 稽核 `agents` `set`
-- `uran agent <名稱> --supervise <Agent,…>`：設定 Agent 的 [`supervises`](../configuration.md#agents名稱)，空字串清除
-    - 不符合兩層的規則時拒絕
-    - 可與 `--model` 一起用
-- `uran agent <名稱> --coordinate <Agent,…>`：設定 Agent 的 [`coordinates`](../configuration.md#agents名稱)，空字串清除
-    - 可與 `--model`、`--supervise` 一起用
-    - 稽核 `agents` `set`，新增可指揮的 Agent 時記 `loosening`
+- `uran agent <名稱> --modes <模式,…>`：設定 Agent 的[工作模式](../web/modes.md) ([`modes`](../configuration.md#agents名稱))：`chat`、`coordinate`、`tasks`
+    - `chat` 一律開，可寫可不寫；`--modes chat` 為只有對話
+    - 稽核 `agents` `set`，開了新的模式時記 `loosening`
+- `uran agent <名稱> --coordinate <Agent,…|*>`：設定開了指揮時可指揮的其他 Agent ([`coordinates`](../configuration.md#agents名稱))
+    - `*` 為全部 Agent；空字串為只有自己
+    - 稽核 `agents` `set`，新增可指揮的 Agent 或改成 `*` 時記 `loosening`
+- `uran agent <名稱> --thread-depth <N>`：設定 Thread 最多幾層 ([`thread_depth`](../configuration.md#agents名稱))，1..=3
+    - 稽核 `agents` `set`，變大時記 `loosening`
+- `uran agent <名稱> --effort <值>`：設定 [`effort`](../configuration.md#agents名稱)：`low`、`medium`、`high`、`xhigh`、`max`；`default` 清除
+    - 下一個 session 或回合生效；稽核 `agents` `set`
+- `--model`、`--permission-mode`、`--modes`、`--coordinate`、`--thread-depth`、`--effort` 可一起用，沒有設定的名稱自動建立 Agent
 - `uran agent <名稱> --permission-mode <mode>`：設定 Agent 的 [`permission_mode`](../configuration.md#agents名稱)：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`；`inherit` 清除
-    - 不接受 `bypassPermissions`；可與 `--model`、`--supervise` 一起；下一個 session 生效
+    - 不接受 `bypassPermissions`；下一個 session 生效
     - 稽核 `agents` `set`，改成較寬鬆的 mode 時記 `loosening`
 - `uran agent <名稱> --rename <新名稱>`：Agent 改名：搬移 workspace 的資料夾與 Tool 權限，改寫設定
     - [說明](agents.md#改名)
@@ -92,8 +98,6 @@
     - [說明](tasks.md#uran-task)
 - `uran chat list [--all]`、`show <id>`、`stop <id>`：WebUI 的對話，不能開始或送出
     - [說明](tasks.md#uran-chat)
-- `uran todo list [--agent 名稱] [--all]`：agent 的 todo，唯讀
-    - [說明](tasks.md#uran-todo)
 - `uran decoy list`、`ack <Environment>`：[誘餌檔](../tasks.md#誘餌檔)被碰到而鎖住的 Environment
     - `list`：Environment、時間、誘餌檔、事件
     - `ack`：解除鎖住，下一個 session 或任務回合再啟動
@@ -212,7 +216,7 @@ uran secret list
 ```
 uran config get                                        # 所有設定的實際值
 uran config set agent.memory 16g
-uran config set gitlab.trusted_users alice,bob --yes   # 清單以 `,` 分隔 (agent.apt_packages 也可用空白)
+uran config set gitlab.trigger_users alice,bob --yes   # 清單以 `,` 分隔 (agent.apt_packages 也可用空白)
 uran config unset agent.memory                         # 恢復預設值
 ```
 

@@ -77,7 +77,6 @@ export type BladeTarget =
   | { kind: "agent"; name: string }
   | { kind: "env"; name: string }
   | { kind: "row"; title: string; fields: readonly (readonly [string, string])[]; to?: string }
-  | { kind: "status"; key: "waiting" | "running" | "approvals" | "done" | "failed" }
   /** GitLab 的 MR 或 Issue (我的 GitLab、追蹤)；name 為標題 */
   | { kind: "gitlab"; name: string; ref: ItemRef };
 
@@ -700,7 +699,7 @@ export function TrendSettings({ s }: { s: Shared }) {
 // ---------------------------------------------------------------- 安全事件
 
 const SECURITY_KIND: Record<string, string> = { decoy: "讀取誘餌", watch_failed: "誘餌監看失敗", login_failed: "登入失敗", secret: "秘密掃描" };
-const SECURITY_ACTION: Record<string, string> = { stopped: "停止", stop_failed: "停止失敗", unwatched: "未監看", refused: "拒絕", blocked: "擋下" };
+const SECURITY_ACTION: Record<string, string> = { stopped: "停止", stop_failed: "停止失敗", unwatched: "未監看", refused: "拒絕", blocked: "擋下", notified: "已通知", pushed: "已推送 (要換掉)" };
 
 /** 安全事件的處置文字：停止時列出環境中被停的 Agent */
 function securityAction(e: SecurityEvent, agents: readonly AgentMeta[]): string {
@@ -1105,7 +1104,7 @@ export function ReposBody({ s, full }: { s: Shared; full: boolean }) {
   );
 }
 
-// ---------------------------------------------------------------- Review 進度、Supervisor
+// ---------------------------------------------------------------- Review 進度
 
 export function ReviewBody({ s, full }: { s: Shared; full: boolean }) {
   const list = s.dash?.reviews ?? [];
@@ -1171,69 +1170,6 @@ export function ReviewBody({ s, full }: { s: Shared; full: boolean }) {
               </tr>
             );
           })}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-export function SupervisorBody({ s, full }: { s: Shared; full: boolean }) {
-  const list = s.dash?.guidance ?? [];
-  if (s.dash && list.length === 0) return <p className="dim">{RANGE_LABEL[s.range]}內沒有指導</p>;
-  return (
-    <div className={full ? "ov-scroll full" : "ov-scroll"}>
-      <table className="mini ov-fit">
-        <thead>
-          <tr>
-            <th>Supervisor</th>
-            <th>對象</th>
-            <th>最近的指導</th>
-            <th className="col-time">時間</th>
-          </tr>
-        </thead>
-        <tbody>
-          {list.map((g, i) => (
-            <tr
-              key={`${g.created_ms}-${i}`}
-              {...rowProps(s, {
-                kind: "row",
-                title: `${g.from} → ${g.to}`,
-                fields: [
-                  ["Supervisor", g.from],
-                  ["對象", g.to],
-                  ["指導", g.text],
-                  ["送達", g.delivered ? "已送達" : "還沒送達"],
-                  ["時間", formatMs(g.created_ms)],
-                ],
-                to: "#/agents",
-              })}
-            >
-              <td>
-                <Open s={s} to={{ kind: "agent", name: g.from }}>
-                  <b>
-                    <Txt value={g.from} />
-                  </b>
-                </Open>
-              </td>
-              <td>
-                <Open s={s} to={{ kind: "agent", name: g.to }}>
-                  <Txt value={g.to} />
-                </Open>
-              </td>
-              <td className={full ? "ov-grow" : "ellipsis ov-grow"} title={clean(g.text)}>
-                {/* 未送達的標示放在文字前 (文字被截斷時仍看得到) */}
-                {!g.delivered && (
-                  <>
-                    <Tip tone="info" text="還沒送達：被監督的 Agent 下一次使用 tool 時送達" />{" "}
-                  </>
-                )}
-                <Txt value={g.text} />
-              </td>
-              <td className="dim col-time" title={formatMs(g.created_ms)}>
-                {shortTime(g.created_ms)}
-              </td>
-            </tr>
-          ))}
         </tbody>
       </table>
     </div>
@@ -1908,7 +1844,6 @@ export function AgentBlade({ s, name }: { s: Shared; name: string }) {
   if (!a) return <p className="dim">沒有這個 Agent 的資料</p>;
   const tasks = s.board.tickets.filter((t) => t.agent === name);
   const ticketState = (t: (typeof tasks)[number]) => (t.stuck ? "卡住" : t.approvals.length > 0 ? "待核准" : t.wait ? "等待中" : "處理中");
-  const guide = (s.dash?.guidance ?? []).find((g) => g.to === name);
   return (
     <>
       {(
@@ -1998,75 +1933,11 @@ export function AgentBlade({ s, name }: { s: Shared; name: string }) {
         <dt>金額</dt>
         <dd className="num">{formatUsd(act?.cost_micro_usd) ?? "—"}</dd>
       </dl>
-      {guide && (
-        <>
-          <h3 className="ov-h3">Supervisor</h3>
-          <p>
-            <Open s={s} to={{ kind: "agent", name: guide.from }}>
-              <b>
-                <Txt value={guide.from} />
-              </b>
-            </Open>
-            <span className="dim"> {shortTime(guide.created_ms)} </span>
-            {!guide.delivered && (
-              <>
-                <Tip tone="info" text="還沒送達" />{" "}
-              </>
-            )}
-            <Txt value={guide.text} />
-          </p>
-        </>
-      )}
       {a.configured && (
         <p>
           <a className="btn" href={`#/agents/${encodeURIComponent(name)}`}>
             開啟 Agent 頁 <Icon name="next" size={12} />
           </a>
-        </p>
-      )}
-    </>
-  );
-}
-
-/** 頂端列的一個狀態 (側邊欄)：該狀態的任務；點任務在任務面板開啟 */
-export function StatusBlade({ s, k }: { s: Shared; k: "waiting" | "running" | "approvals" | "done" | "failed" }) {
-  const tickets = s.board.tickets.filter((t) =>
-    k === "waiting" ? t.wait && t.approvals.length === 0 && !t.stuck : k === "approvals" ? t.approvals.length > 0 : k === "running" ? !t.wait && t.approvals.length === 0 && !t.stuck : false,
-  );
-  const done = s.board.done.filter((d) => (k === "done" ? d.outcome === "done" : k === "failed" ? d.outcome === "failed" : false));
-  const empty = tickets.length === 0 && done.length === 0;
-  const task = (id: number | null, title: string | null) =>
-    id === null ? (
-      <Txt value={title ?? "—"} />
-    ) : (
-      <a href={`#/?task=${id}`}>
-        #{id} {title ? <Txt value={title} /> : null}
-      </a>
-    );
-  return (
-    <>
-      {empty && <p className="dim">沒有任務</p>}
-      <ul className="ov-tasks">
-        {tickets.map((t) => (
-          <li key={t.key}>
-            {task(t.taskId, t.title)} <span className="dim">{t.agent === null ? "未分派" : clean(t.agent)}</span>
-            {t.stuck && (
-              <>
-                {" "}
-                <Tip tone="bad" text="卡住：任務 claim 中，但這個 Agent 沒有執行中的 session" />
-              </>
-            )}
-          </li>
-        ))}
-        {done.map((d) => (
-          <li key={d.key}>
-            {task(d.taskId, d.title)} <span className="dim">{d.agent === null ? "—" : clean(d.agent)} · {ago(d.ago)}</span>
-          </li>
-        ))}
-      </ul>
-      {(k === "done" || k === "failed") && (
-        <p className="dim ov-note">
-          最近 12 筆 <Tip tone="info" text={`最近結束的 12 筆；數字為${RANGE_LABEL[s.range]}內的合計`} />
         </p>
       )}
     </>

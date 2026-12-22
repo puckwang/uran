@@ -9,8 +9,6 @@ const HOST_EVENT: Record<string, string> = {
   settings_changed: "設定變更",
   task: "任務",
   task_added: "新增任務",
-  todo: "待辦",
-  guidance: "Supervisor 指導",
   decoy: "誘餌檔",
   chat: "對話",
   claude_marketplace_remove: "移除 Marketplace",
@@ -35,11 +33,8 @@ const TOOL: Record<string, string> = {
   complete_task: "完成任務",
   ask_human: "提問",
   request_human_takeover: "交給人處理",
-  todo: "待辦",
   list_agents: "Agent 清單",
   transfer_task: "轉移任務",
-  supervise_status: "監督狀態",
-  guide: "送出指導",
   checklist: "Review checklist",
   checkout: "取得 MR／Issue",
   fetch_discussion: "讀取討論",
@@ -114,7 +109,6 @@ export function runResultText(result: string): string {
 // ---------------------------------------------------------------- 操作失敗的訊息
 
 const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
-  [/^at most ([0-9]+) open or doing todos per agent$/, (m) => `每個 Agent 最多 ${m[1]} 個未完成的待辦`],
   [/^at most ([0-9]+) minutes$/, (m) => `最多 ${m[1]} 分鐘`],
   [/^at most ([0-9]+) forwards at a time$/, (m) => `同時最多 ${m[1]} 個轉送`],
   [/^too many requests(?:; try again in a minute)?$/, () => "請求太頻繁，請稍後再試"],
@@ -130,7 +124,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^must be a JSON object$/, () => "需為 JSON 物件"],
   [/^is not running$/, () => "沒有在執行"],
   [/^the file was changed after the page was loaded \(for example by the agent\); reload the page and apply your edits again$/, () => "檔案在開頁之後被改過 (例如 Agent 自己修改)，沒有儲存：重新載入頁面後再修改"],
-  [/^no such (agent|supervisor|question|branch or tag)$/, (m) => `找不到${({ agent: " Agent", supervisor: " Supervisor", question: "提問", "branch or tag": "分支或 tag" } as Record<string, string>)[m[1]!]}`],
+  [/^no such (agent|question|branch or tag)$/, (m) => `找不到${({ agent: " Agent", question: "提問", "branch or tag": "分支或 tag" } as Record<string, string>)[m[1]!]}`],
   [/^unknown (field|setting|parameter|task)$/, (m) => `不認得的${({ field: "欄位", setting: "設定", parameter: "參數", task: "任務" } as Record<string, string>)[m[1]!]}`],
 ];
 

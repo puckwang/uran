@@ -103,7 +103,7 @@ workspace 內的檔案由 agent 寫入，包括 `.git/config` 與 hooks。在主
 | 多個 agent 各自分工 | 「設定 → 管理 Agent」新增，任務指定給它 | [CLI](cli/agents.md#uran-agent) |
 | 不同 agent 用不同白名單 | 「設定 → 管理 Environment」新增，在 Agent 頁選用 | [Environment](cli/agents.md#uran-env) |
 | 調整 agent 的 GitLab 權限 | 「設定 → 權限」 (允許、詢問、拒絕) | [GitLab 設定](gitlab/configuration.md) |
-| 讓 agent review GitLab 的 MR | 「設定 → GitLab」 | [GitLab](gitlab/README.md) |
+| 讓 agent review GitLab 的 MR | 「設定 → GitLab」、「設定 → 任務佇列」 | [GitLab](gitlab/README.md) |
 | 加入 skill、plugin、CLAUDE.md | 「設定 → Claude」 | [Claude 設定](claude-settings.md) |
 | WebUI 各頁的操作 | | [WebUI 畫面](web/screens.md) |
 | 了解防護怎麼運作 | | [架構](architecture.md)、[安全](security.md) |

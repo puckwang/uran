@@ -6,7 +6,6 @@ import { DIFF_MAX_LINES, lineDiff, mentionsField } from "../src/lib/diff";
 import { href, navPage, parseRoute } from "../src/lib/router";
 import { FORMS, rowsOf, START_KEYS, startNeeded } from "../src/lib/settings";
 import { appliedText } from "../src/pages/System";
-import { todoCounts, todoGroups } from "../src/pages/Agents";
 
 describe("設定的層級", () => {
   it("CLAUDE.md：5 層，目前的位置依編輯的地方", () => {
@@ -111,10 +110,9 @@ describe("路由：Claude 的整頁編輯、Agent 的待辦", () => {
     for (const bad of ["#/settings/claude/Statusline", "#/settings/claude/statusline.sh", "#/settings/claude/hooks/statusline.sh", "#/settings/claude/hooks", "#/settings/claude/Memory", "#/settings/claude/x", "#/settings/claude/memory?x=1", "#/settings/claude/memory/x", "#/settings/claude/%6demory", "#/settings/general/memory"]) expect(parseRoute(bad), bad).toEqual({ page: "overview" });
     expect(href({ page: "claudeFile", file: "memory" })).toBe("#/settings/claude/memory");
     expect(navPage({ page: "claudeFile", file: "settings" })).toBe("settings");
-    expect(parseRoute("#/agents?view=todos")).toEqual({ page: "agents", todos: true });
-    expect(href({ page: "agents", todos: true })).toBe("#/agents?view=todos");
     expect(href({ page: "agents" })).toBe("#/agents");
-    for (const bad of ["#/agents?view=Todos", "#/agents?view=todos&x=1", "#/agents/main?view=todos", "#/agents?view=todos%20"]) expect(parseRoute(bad), bad).toEqual({ page: "overview" });
+    // 待辦分頁已移除
+    for (const bad of ["#/agents?view=todos", "#/agents?view=Todos", "#/agents/main?view=todos"]) expect(parseRoute(bad), bad).toEqual({ page: "overview" });
   });
 });
 
@@ -143,18 +141,5 @@ describe("系統：套用的結果", () => {
     expect(appliedText({ applied: "web" as unknown as string[], waiting: [1 as unknown as string] })).toBe("已送出套用");
     // 伺服器的文字經 clean (隱藏字元換掉)
     expect(appliedText({ applied: ["a‮b"] })).toBe("已重建 a�b");
-  });
-});
-
-describe("所有 Agent 的待辦", () => {
-  const t = (agent: string, todo_id: number, status: string) => ({ agent, todo_id, text: `t${todo_id}`, status, task_id: null, updated: "" });
-  it("依 Agent 名稱分組，組內進行中在前", () => {
-    const data = { todos: [t("reviewer", 9, "open"), t("main", 3, "open"), t("main", 4, "doing"), t("main", 1, "open")] };
-    const g = todoGroups(data);
-    expect(g.map((x) => x.agent)).toEqual(["main", "reviewer"]);
-    expect(g[0]!.todos.map((x) => x.todo_id)).toEqual([4, 1, 3]);
-    expect(todoGroups(null)).toEqual([]);
-    expect(todoCounts(data.todos)).toEqual({ doing: 1, open: 3, other: 0 });
-    expect(todoCounts([t("a", 1, "done")])).toEqual({ doing: 0, open: 0, other: 1 });
   });
 });

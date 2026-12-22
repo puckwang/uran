@@ -77,11 +77,11 @@ export const XSS_TITLE = "<img src=x onerror=alert(1)> ‮gnp.exe​尾";
 
 /** Agent 的設定 (Auto 的期間 until 為 epoch 毫秒) */
 function initialAgents() {
-  const base = (environment, extra = {}) => ({ environment, concurrency: 1, task_minutes: 15, rules: [], model: null, permission_mode: null, supervises: [], coordinates: [], memory: "", settings: '{\n  "permissions": { "allow": [], "ask": [], "deny": [] }\n}\n', until: null, ...extra });
+  const base = (environment, extra = {}) => ({ environment, concurrency: 1, task_minutes: 15, rules: [], model: null, permission_mode: null, coordinates: [], memory: "", settings: '{\n  "permissions": { "allow": [], "ask": [], "deny": [] }\n}\n', until: null, ...extra });
   return {
-    main: base("default", { memory: "# main\n\n- 先寫測試\n", sessions: 1 }),
-    "auto-1": base("default", { concurrency: 2, task_minutes: 15, rules: [{ kinds: ["mr", "issue"], projects: ["group/app"], groups: [] }], until: Date.now() + 20 * 60_000 }),
-    reviewer: base("web", { rules: [{ kinds: ["mr"], projects: [], groups: ["team"] }], stuck: 15, icon: "eye" }),
+    main: base("default", { memory: "# main\n\n- 先寫測試\n", sessions: 1, modes: ["coordinate"] }),
+    "auto-1": base("default", { concurrency: 2, task_minutes: 15, rules: [{ kinds: ["mr", "issue"], projects: ["group/app"], groups: [] }], until: Date.now() + 20 * 60_000, modes: ["tasks"], parallel: 2 }),
+    reviewer: base("web", { rules: [{ kinds: ["mr"], projects: [], groups: ["team"] }], stuck: 15, icon: "eye", modes: [] }),
   };
 }
 
@@ -122,7 +122,8 @@ const CONFIG_DEFAULTS = {
   "agent.git_discard": "ask",
   "gitlab.enabled": true,
   "gitlab.url": "https://gitlab.example.com",
-  "gitlab.trusted_users": ["alice", "bob"],
+  "gitlab.trigger_users": ["alice", "bob"],
+  "gitlab.trusted_users": ["carol"],
   "gitlab.bot_username": "uran-bot",
   "gitlab.branch_prefix": "uran/",
   "gitlab.extra_branch_prefixes": "",
@@ -150,9 +151,11 @@ const CONFIG_DEFAULTS = {
   "gitlab.mr.max_changed_files": 200,
   "gitlab.mr.large_mr": "ask",
   "gitlab.mr.max_related": 5,
+  "gitlab.mr.trigger_users": null,
   "gitlab.mr.trusted_users": null,
   "gitlab.issue.label": "agent::todo",
   "gitlab.issue.allow_untrusted_creators": false,
+  "gitlab.issue.trigger_users": null,
   "gitlab.issue.trusted_users": null,
   "gitlab.approval.push_ci": "ask",
   "gitlab.approval.approve": "ask",
@@ -253,6 +256,9 @@ const state = {
     { id: 18, title: "整理 roadmap", body: "", status: "queued", source: "user", agent: null, untrusted: false, created: iso(-300), updated: iso(-300), question: { id: 3, agent: "main", text: "要放進 Q1 嗎？", asked: iso(-20) } },
     { id: 9, title: "已完成的任務", body: "", status: "done", source: "user", agent: "auto-1", untrusted: false, created: iso(-900), updated: iso(-600), result: "LGTM" },
     { id: 7, title: "失敗的任務", body: "", status: "failed", source: "mr", agent: "reviewer", untrusted: false, created: iso(-1000), updated: iso(-950), result: "auto: the agent ended without complete_task (timeout)" },
+    // clone、push 自動建的 repo 任務 (任務頁不列)；主對話開的 Thread 的任務 (父任務 #12)
+    { id: 30, title: "clone team/app", body: "", status: "done", source: "repo", agent: "main", untrusted: false, created: iso(-60), updated: iso(-60) },
+    { id: 31, title: "補登入流程的整合測試", body: "", status: "done", source: "user", agent: "main", untrusted: false, created: iso(-80), updated: iso(-40), parent: 12, chat_title: "修登入逾時", result: "done" },
     { id: 20, title: "MR !41 review: 新增匯出功能", body: "", status: "done", source: "gitlab", agent: "reviewer", untrusted: false, created: iso(-1200), updated: iso(-1100), result: "需要修改：\n- 匯出檔名要含日期\n- 補上測試" },
   ],
   /** 不在清單 (最新 200 筆) 內的舊任務：關鍵字符合時才在清單出現，詳情讀得到 */
@@ -467,28 +473,18 @@ const INITIAL = structuredClone({
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Agent 的 todo (文字是 agent 寫的：core 已把隱藏字元換成 �，前端只以純文字顯示)
-const agentTodos = () => ({
-  todos: [
-    { agent: "main", todo_id: 3, text: "更新 CHANGELOG", status: "open", task_id: null, updated: iso(-30) },
-    { agent: "main", todo_id: 4, text: "補上登入流程的整合測試", status: "doing", task_id: 12, updated: iso(-5) },
-    { agent: "main", todo_id: 7, text: "<img src=x onerror=alert(1)> �gnp.exe�尾", status: "open", task_id: null, updated: iso(-3) },
-    { agent: "reviewer", todo_id: 9, text: "看完 MR !34 的 review 意見", status: "open", task_id: 16, updated: iso(-60) },
-  ],
-});
-
 const autoActive = (a) => a.until !== null && a.until > Date.now();
 
 /** auto-1 執行中的任務 (開始 8 分鐘前、每個任務 15 分鐘：剩 7 分) */
 const runs = () => [{ run_id: 41, agent: "auto-1", session: "3f9a2c71d04be58e", slot: 1, task_id: 16, task_title: XSS_TITLE, started_ms: Date.now() - 8 * 60_000 - 30_000, ended_ms: null, result: null, origin: { kind: "mr", project: "team/app", iid: 34, url: "https://gitlab.example.com/team/app/-/merge_requests/34" }, usage: { tools: 12, failures: 1, input_tokens: 12_345, output_tokens: 2_100, last_tool: "Bash", last_ms: Date.now() - 2 * 60_000 } }];
 
 /** 已從設定移除、但還有 claim 中任務的 Agent (core 以 configured: false 回報) */
-const removedAgents = () => [{ name: "old-bot", environment: "default", auto_until_ms: null, sessions: 1, state: "session", task_id: null, task_title: null, stuck_task: null, configured: false, supervises: [] }];
+const removedAgents = () => [{ name: "old-bot", environment: "default", auto_until_ms: null, sessions: 1, state: "session", task_id: null, task_title: null, stuck_task: null, configured: false }];
 
 const agents = () => [
   ...Object.entries(state.agents).map(([name, a]) => {
     const on = autoActive(a);
-    const base = { name, environment: a.environment, auto_until_ms: on ? a.until : null, sessions: a.sessions ?? 0, stuck_task: null, configured: true, supervises: a.supervises, icon: a.icon ?? null };
+    const base = { name, environment: a.environment, auto_until_ms: on ? a.until : null, sessions: a.sessions ?? 0, stuck_task: null, configured: true, icon: a.icon ?? null, modes: a.modes ?? [] };
     if (name === "main") return { ...base, state: "waiting", task_id: 12, task_title: state.tasks.find((t) => t.id === 12)?.title ?? null };
     if (name === "auto-1") return { ...base, state: "working", task_id: 16, task_title: XSS_TITLE };
     return { ...base, state: on ? "idle" : "off", task_id: null, task_title: null, stuck_task: on ? null : (a.stuck ?? null) };
@@ -565,10 +561,11 @@ const isoNow = (offsetMin) => new Date(Date.now() + offsetMin * 60_000).toISOStr
 // ---- 條款風險 (同 core 的 crate::terms)
 const lower = (x) => x.replace(/[A-Z]/g, (c) => c.toLowerCase());
 function triggerers(cfg) {
-  const g = cfg.get("gitlab.trusted_users") ?? [];
+  // 只算觸發者 (信任的使用者不能觸發)
+  const g = cfg.get("gitlab.trigger_users") ?? [];
   const bot = lower(cfg.get("gitlab.bot_username") ?? "");
   const out = [];
-  for (const n of [...g, ...(cfg.get("gitlab.mr.trusted_users") ?? g), ...(cfg.get("gitlab.issue.trusted_users") ?? g)]) {
+  for (const n of [...g, ...(cfg.get("gitlab.mr.trigger_users") ?? g), ...(cfg.get("gitlab.issue.trigger_users") ?? g)]) {
     if (lower(n) !== bot && !out.some((x) => lower(x) === lower(n))) out.push(n);
   }
   return out;
@@ -970,6 +967,9 @@ async function chatsApi(path, method, url, req, res) {
   }
   if (path === "/api/chats/reopen") {
     if (c.view.state !== "closed") return send(res, 409, { error: `chat ${c.view.id} is ${c.view.state}; it is not archived` });
+    // Thread 的任務已結束時一併重新開啟 (同任務頁的重新開啟)
+    const t = state.tasks.find((x) => x.chat_id === c.view.id && ["done", "failed", "cancelled"].includes(x.status));
+    if (t) Object.assign(t, { status: "claimed", result: null, updated: iso(0) });
     c.view.state = "idle";
     c.view.updated_ms = Date.now();
     return send(res, 200, {});
@@ -1072,6 +1072,22 @@ async function handleApi(req, res, url) {
     Object.assign(t, { status: "queued", agent: null, result: null });
     return send(res, 200, {});
   }
+  // 重新開啟 (core 的 tasks.reopen)：Thread 的任務取消封存那段 Thread、回到 claimed (主對話已封存時 409)；其他回到佇列
+  m = /^\/api\/tasks\/(\d+)\/reopen$/.exec(path);
+  if (m && method === "POST") {
+    const t = state.tasks.find((x) => x.id === Number(m[1]));
+    if (!t) return send(res, 409, { error: `task ${m[1]} does not exist` });
+    if (!["done", "failed", "cancelled"].includes(t.status)) return send(res, 409, { error: `task ${t.id} is ${t.status}` });
+    if (t.chat_id) {
+      const c = chatOf(t.chat_id);
+      if (!c) return send(res, 409, { error: `the thread of task ${t.id} no longer exists` });
+      const parent = c.view.parent ? chatOf(c.view.parent) : null;
+      if (c.view.state === "closed" && parent && parent.view.state === "closed") return send(res, 409, { error: `the thread of task ${t.id} cannot be unarchived: its coordinator is archived; unarchive it first` });
+      if (c.view.state === "closed") Object.assign(c.view, { state: "idle", updated_ms: Date.now() });
+      Object.assign(t, { status: "claimed", result: null, updated: iso(0) });
+    } else Object.assign(t, { status: "queued", agent: null, result: null, updated: iso(0) });
+    return send(res, 200, {});
+  }
   m = /^\/api\/tasks\/(\d+)\/cancel$/.exec(path);
   if (m && method === "POST") {
     const t = state.tasks.find((x) => x.id === Number(m[1]));
@@ -1110,7 +1126,6 @@ async function handleApi(req, res, url) {
   }
   if (path === "/api/system") return send(res, 200, system());
   if (path === "/api/agents/usage") return send(res, 200, usage());
-  if (path === "/api/agents/todos" && method === "GET") return send(res, 200, agentTodos());
   m = /^\/api\/tasks\/(\d+)\/drafts(\/publish|\/delete)?$/.exec(path);
   if (m) {
     const t = state.tasks.find((x) => x.id === Number(m[1]));
@@ -1189,8 +1204,7 @@ async function handleApi(req, res, url) {
     const name = url.searchParams.get("name") ?? "";
     const a = state.agents[name];
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
-    const supervisors = Object.entries(state.agents).filter(([, x]) => x.supervises.includes(name)).map(([n]) => n);
-    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, supervises: a.supervises, supervisors, coordinates: a.coordinates ?? [], icon: a.icon ?? null, parallel: a.parallel ?? 1, compact: a.compact ?? null, disabled_tools: a.disabled_tools ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], effort: a.effort ?? null, icon: a.icon ?? null, parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, disabled_tools: a.disabled_tools ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
   }
   if (path === "/api/agents/save" && method === "POST") {
     const b = await readBody(req);
@@ -1205,35 +1219,35 @@ async function handleApi(req, res, url) {
     b.subagent_model ??= null;
     b.read_gate ??= null;
     b.disabled_tools ??= [];
-    const keys = Object.keys(b).sort().join(",");
-    if (keys !== "compact,compact_tokens,context_1m,coordinates,disabled_tools,environment,icon,model,name,parallel,permission_mode,read_gate,subagent_model,supervises,supervisors") return send(res, 400, { error: "invalid arguments" });
-    if (b.compact_tokens !== null && !(Number.isInteger(b.compact_tokens) && b.compact_tokens >= 20000 && b.compact_tokens <= 1000000)) return send(res, 400, { error: "invalid value", field: "compact_tokens" });
+    // 工作模式的欄位 (modes、thread_depth、approves、effort) 可省略：省略時維持原值
+    const OPTIONAL = ["approves", "effort", "modes", "thread_depth"];
+    const keys = Object.keys(b).filter((k) => !OPTIONAL.includes(k)).sort().join(",");
+    if (keys !== "compact,compact_tokens,context_1m,coordinates,disabled_tools,environment,icon,model,name,parallel,permission_mode,read_gate,subagent_model") return send(res, 400, { error: "invalid arguments" });
+    if (b.modes !== undefined && !(Array.isArray(b.modes) && new Set(b.modes).size === b.modes.length && b.modes.every((m) => m === "coordinate" || m === "tasks"))) return send(res, 400, { error: "invalid value", field: "modes" });
+    if (b.thread_depth !== undefined && !(Number.isInteger(b.thread_depth) && b.thread_depth >= 1 && b.thread_depth <= 3)) return send(res, 400, { error: "invalid value", field: "thread_depth" });
+    const APPROVABLE = ["comment", "push", "create_mr", "issue_update", "mr_update", "clone", "claim", "transfer", "forward"];
+    if (b.approves !== undefined && !(Array.isArray(b.approves) && new Set(b.approves).size === b.approves.length && b.approves.every((m) => APPROVABLE.includes(m)))) return send(res, 400, { error: "invalid value", field: "approves" });
+    if (b.effort !== undefined && b.effort !== null && !["low", "medium", "high", "xhigh", "max"].includes(b.effort)) return send(res, 400, { error: "invalid value", field: "effort" });
+    if (b.compact_tokens !== null && !(Number.isInteger(b.compact_tokens) && b.compact_tokens >= 100000 && b.compact_tokens <= 1000000)) return send(res, 400, { error: "invalid value", field: "compact_tokens" });
     if (b.context_1m !== null && typeof b.context_1m !== "boolean") return send(res, 400, { error: "invalid value", field: "context_1m" });
     if (b.subagent_model !== null && !(typeof b.subagent_model === "string" && /^[a-z0-9][a-z0-9._[\]-]{0,63}$/.test(b.subagent_model))) return send(res, 400, { error: "invalid value", field: "subagent_model" });
     if (b.read_gate !== null && !(Number.isInteger(b.read_gate) && (b.read_gate === 0 || (b.read_gate >= 10000 && b.read_gate <= 1000000)))) return send(res, 400, { error: "invalid value", field: "read_gate" });
     // 同 proto 的 DisabledTools：內建 tool 名稱、不重複 (清單本身由 builtinTools.test.ts 與 proto 對照)
     if (!Array.isArray(b.disabled_tools) || b.disabled_tools.length > 30 || new Set(b.disabled_tools).size !== b.disabled_tools.length || !b.disabled_tools.every((t) => typeof t === "string" && /^[A-Z][A-Za-z]{1,31}$/.test(t))) return send(res, 400, { error: "invalid value", field: "disabled_tools" });
-    if (b.compact !== null && !(Number.isInteger(b.compact) && b.compact >= 0 && b.compact <= 100)) return send(res, 400, { error: "invalid value", field: "compact" });
+    if (b.compact !== null && b.compact !== 0) return send(res, 400, { error: "invalid value", field: "compact" });
     if (b.icon !== null && !AGENT_ICONS.includes(b.icon)) return send(res, 400, { error: "invalid value", field: "icon" });
     if (!Number.isInteger(b.parallel) || b.parallel < 1 || b.parallel > 8) return send(res, 400, { error: "invalid value", field: "parallel" });
     if (b.permission_mode !== null && !["default", "acceptEdits", "plan", "auto", "dontAsk"].includes(b.permission_mode)) return send(res, 400, { error: "invalid value", field: "permission_mode" });
     if (b.model !== null && !(typeof b.model === "string" && /^[a-z0-9][a-z0-9._[\]-]{0,63}$/.test(b.model))) return send(res, 400, { error: "invalid value", field: "model" });
     const names = (v, max) => Array.isArray(v) && v.length <= max && v.every((n) => typeof n === "string" && NAME_RE.test(n)) && new Set(v).size === v.length;
-    if (!names(b.supervises, 16) || !names(b.supervisors, 64)) return send(res, 400, { error: "invalid value", field: "supervises" });
-    if (!names(b.coordinates, 16)) return send(res, 400, { error: "invalid value", field: "coordinates" });
-    // 同 core 的 check：存在、自己、兩層
-    const exists = (n) => n in state.agents || n === b.name;
-    if (![...b.supervises, ...b.supervisors].every(exists)) return send(res, 409, { error: "no such agent" });
-    if (b.supervises.includes(b.name) || b.supervisors.includes(b.name)) return send(res, 409, { error: "itself" });
+    const all = b.coordinates.length === 1 && b.coordinates[0] === "*";
+    if (!all && !names(b.coordinates, 16)) return send(res, 400, { error: "invalid value", field: "coordinates" });
+    // 同 core 的 check：存在、自己 (「*」為全部)
+    const exists = (n) => n === "*" || n in state.agents || n === b.name;
     if (!b.coordinates.every(exists)) return send(res, 409, { error: "no such agent" });
     if (b.coordinates.includes(b.name)) return send(res, 409, { error: "itself" });
-    const next = Object.fromEntries(Object.entries(state.agents).map(([n, x]) => [n, { ...x, supervises: n === b.name ? x.supervises : x.supervises.filter((t) => t !== b.name).concat(b.supervisors.includes(n) ? [b.name] : []) }]));
-    next[b.name] = { ...(next[b.name] ?? {}), supervises: b.supervises };
-    const supervisedAll = new Set(Object.values(next).flatMap((x) => x.supervises));
-    if (Object.entries(next).some(([n, x]) => x.supervises.length > 0 && supervisedAll.has(n))) return send(res, 409, { error: "agents: only two levels" });
-    for (const [n, x] of Object.entries(next)) if (n !== b.name && state.agents[n]) state.agents[n].supervises = x.supervises;
     const prev = state.agents[b.name] ?? initialAgents().reviewer;
-    state.agents[b.name] = { ...prev, environment: b.environment, model: b.model, permission_mode: b.permission_mode, supervises: b.supervises, coordinates: b.coordinates, icon: b.icon, parallel: b.parallel, compact: b.compact, compact_tokens: b.compact_tokens, context_1m: b.context_1m, subagent_model: b.subagent_model, read_gate: b.read_gate, disabled_tools: b.disabled_tools, ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined }) };
+    state.agents[b.name] = { ...prev, environment: b.environment, model: b.model, permission_mode: b.permission_mode, coordinates: b.coordinates, icon: b.icon, parallel: b.parallel, compact: b.compact, compact_tokens: b.compact_tokens, context_1m: b.context_1m, subagent_model: b.subagent_model, read_gate: b.read_gate, disabled_tools: b.disabled_tools, ...Object.fromEntries(OPTIONAL.filter((k) => b[k] !== undefined).map((k) => [k, b[k]])), ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined, modes: [] }) };
     if (!state.auto.order.includes(b.name)) state.auto.order.push(b.name);
     return send(res, 200, {});
   }
@@ -1678,7 +1692,6 @@ async function handleApi(req, res, url) {
       approvals: { requested: 1, decided: 3, avg_response_s: 240, expired: 0 },
       agents: [{ name: "reviewer", run_ms: 1_200_000, done: 4, failed: 1, tools: 21, tool_failures: 1, input_tokens: 18_200, output_tokens: 3_100, strip: Array.from({ length: n }, (_, i) => (i === n - 1 ? 3 : i > n - 5 ? 1 : 0)) }],
       reviews: [{ agent: "reviewer", name: "mr-34", repo: "team/app", items: 20, tagged: 14, tags: { security: 9, perf: 5 } }],
-      guidance: [{ from: "lead", to: "reviewer", text: "先跑完單元測試再 push", created_ms: now - 600_000, delivered: true }],
       decoys: state.decoys,
       agent_meta: agents()
         .filter((a) => a.configured)
@@ -1967,6 +1980,23 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { main: state.chats[0].view.id });
     }
     // 測試用：收到的私有 registry 新增、repo 刪除、遷移套用
+    // Thread 的任務：封存的 Thread「調查 CI 變慢的原因」的任務 #40 (done)；Thread「審 MR !42」帶任務 #41、model、effort
+    if (url.pathname === "/__e2e/thread-tasks") {
+      if (url.searchParams.get("close_lead") === "1") {
+        state.chats[0].view.state = "closed";
+        return send(res, 200, {});
+      }
+      const ci = state.chats.find((c) => c.view.title === "調查 CI 變慢的原因");
+      const mr = state.chats.find((c) => c.view.title === "審 MR !42，重點看權限檢查");
+      const lead = chatOf(ci.view.parent);
+      state.tasks.unshift(
+        { id: 40, title: "調查 CI 變慢的原因", body: "", status: "done", source: "thread", agent: "main", untrusted: false, created: iso(-300), updated: iso(-200), chat_id: ci.view.id, chat_title: lead.view.title, result: "the thread was archived" },
+        { id: 41, title: "GitLab MR !42: 權限檢查", body: "", status: "claimed", source: "thread", agent: "reviewer", untrusted: false, created: iso(-60), updated: iso(-12), chat_id: mr.view.id, chat_title: lead.view.title },
+      );
+      Object.assign(ci.view, { task_id: 40 });
+      Object.assign(mr.view, { task_id: 41, model: "opus", effort: "high" });
+      return send(res, 200, {});
+    }
     if (url.pathname === "/__e2e/upkeep") return send(res, 200, state.upkeep);
     if (url.pathname === "/__e2e/dispatched") return send(res, 200, state.dispatched);
     // 測試用：Agent 自己改了檔案 (?name=reviewer&file=memory&text=...)
@@ -2023,8 +2053,8 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/__e2e/terms") {
       if (url.searchParams.has("live")) state.terms.live = url.searchParams.get("live") === "1";
       if (url.searchParams.has("missing")) state.terms.missing = (url.searchParams.get("missing") ?? "").split(",").filter(Boolean);
-      // ?trusted=a,b：直接改信任的使用者 (core 送來含 HTML 的帳號時的顯示)
-      if (url.searchParams.has("trusted")) state.config.set("gitlab.trusted_users", (url.searchParams.get("trusted") ?? "").split(",").filter(Boolean));
+      // ?triggers=a,b：直接改觸發者 (core 送來含 HTML 的帳號時的顯示)
+      if (url.searchParams.has("triggers")) state.config.set("gitlab.trigger_users", (url.searchParams.get("triggers") ?? "").split(",").filter(Boolean));
       if (url.searchParams.has("key")) {
         const k = state.secrets.find((x) => x.name === "anthropic-api-key");
         k.set = url.searchParams.get("key") === "1";

@@ -579,6 +579,7 @@ fn sparse_patterns_escape_and_refuse() {
 /// 逐 commit 掃描：中間 commit 加入又刪除的秘密、只出現在 commit 訊息的秘密、merge 帶進來的秘密，最終差異看不到但仍會擋下
 #[tokio::test]
 async fn secrets_in_intermediate_commits_and_messages_are_found() {
+    use oberon::git::Scan;
     use oberon::git::ScanLimits;
     use oberon::push::{LeakScanner, SCAN_LIMITS, SecretDigest, rolling};
     use sha2::{Digest, Sha256};
@@ -605,11 +606,18 @@ async fn secrets_in_intermediate_commits_and_messages_are_found() {
         let base = range.split("..").next().unwrap();
         let sc = |all| LeakScanner::new(digests.to_vec(), all);
         (
-            git.scan_diff(repo, base, "HEAD", sc(false), SCAN_LIMITS).await.unwrap(),
+            git.scan_diff(repo, base, "HEAD", sc(false), SCAN_LIMITS)
+                .await
+                .unwrap()
+                .found(),
             git.scan_log_patches(repo, &range, sc(false), SCAN_LIMITS)
                 .await
-                .unwrap(),
-            git.scan_messages(repo, &range, sc(true), SCAN_LIMITS).await.unwrap(),
+                .unwrap()
+                .found(),
+            git.scan_messages(repo, &range, sc(true), SCAN_LIMITS)
+                .await
+                .unwrap()
+                .found(),
         )
     }
     // 1. 加入又刪除：最終差異沒有，逐 commit 有
@@ -644,6 +652,45 @@ async fn secrets_in_intermediate_commits_and_messages_are_found() {
     assert_eq!(
         scan(&git, &repo, format!("{base}..HEAD"), &digests).await,
         (false, false, true)
+    );
+    // 2c. 位置：訊息的命中帶 commit (不帶內容)
+    let head = sh(&repo, &["rev-parse", "HEAD"]);
+    let hits = git
+        .scan_messages(
+            &repo,
+            &format!("{base}..HEAD"),
+            LeakScanner::new(digests.to_vec(), true),
+            SCAN_LIMITS,
+        )
+        .await
+        .unwrap()
+        .into_hits();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(
+        (hits[0].section, hits[0].commit.as_deref()),
+        ("message", Some(head.as_str()))
+    );
+    // 1b. 加入又刪除：逐 commit 的命中指向加入的 commit、檔案與行號
+    let added = sh(&repo, &["rev-parse", "uran/a~1"]);
+    let hits = git
+        .scan_log_patches(
+            &repo,
+            &format!("{base}..uran/a"),
+            LeakScanner::new(digests.to_vec(), false),
+            SCAN_LIMITS,
+        )
+        .await
+        .unwrap()
+        .into_hits();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(
+        (
+            hits[0].section,
+            hits[0].commit.as_deref(),
+            hits[0].file.as_deref(),
+            hits[0].line
+        ),
+        ("commit", Some(added.as_str()), Some("a.txt"), Some(2))
     );
     // 3. 乾淨的歷史：都沒有
     sh(&repo, &["checkout", "-q", "-b", "uran/c", &base]);
@@ -698,6 +745,7 @@ async fn secrets_in_intermediate_commits_and_messages_are_found() {
 #[tokio::test]
 async fn large_diffs_are_scanned_in_batches() {
     use oberon::git::SCAN_BATCH;
+    use oberon::git::Scan;
     use oberon::push::{LeakScanner, SCAN_LIMITS, SecretDigest, rolling};
     use sha2::{Digest, Sha256};
     let secret = "s3cr3t-value-123456";
@@ -725,17 +773,28 @@ async fn large_diffs_are_scanned_in_batches() {
     sh(&repo, &["commit", "-q", "-m", "big"]);
     let git = Git::FILE_FOR_TESTS;
     let sc = || LeakScanner::new(vec![d.clone()], false);
-    assert!(git.scan_diff(&repo, &base, "HEAD", sc(), SCAN_LIMITS).await.unwrap());
+    assert!(
+        git.scan_diff(&repo, &base, "HEAD", sc(), SCAN_LIMITS)
+            .await
+            .unwrap()
+            .found()
+    );
     assert!(
         git.scan_log_patches(&repo, &format!("{base}..HEAD"), sc(), SCAN_LIMITS)
             .await
             .unwrap()
+            .found()
     );
     // 沒有秘密時讀完整段並成功結束
     std::fs::write(repo.join("big.txt"), &filler).unwrap();
     sh(&repo, &["commit", "-qam", "clean"]);
     let head1 = sh(&repo, &["rev-parse", "HEAD~1"]);
-    assert!(!git.scan_diff(&repo, &head1, "HEAD", sc(), SCAN_LIMITS).await.unwrap());
+    assert!(
+        !git.scan_diff(&repo, &head1, "HEAD", sc(), SCAN_LIMITS)
+            .await
+            .unwrap()
+            .found()
+    );
 }
 
 /// mirror 的 MR head：不在開啟中清單的刪除 (只刪 ref，物件保留)；分支、名稱不合格式的 ref 不動

@@ -8,7 +8,8 @@
 - **範圍**：`gitlab.projects`、`groups` 扣掉 `gitlab.exclude`，排除優先
     - 所有能力都適用
     - core 與 oberon 各檢查一次
-- **輪詢**：每 `gitlab.poll_interval` 秒輪詢 bot 的 To-Do
+- **輪詢**：有任何 Agent 開了[任務佇列](../web/modes.md)時，每 `gitlab.poll_interval` 秒輪詢 bot 的 To-Do 與觸發 label
+    - 沒有時不輪詢 (To-Do 不會被標為 done)，GitLab tool 照常；core 在 `init` 帶 `poll`，之後每 10 秒重讀設定以 `set_poll` 對齊 (設定讀不到時不輪詢)
     - core 確認後才把 To-Do 標為 done，並回覆狀態與固定通知
     - 範圍外、類型或觸發關閉、觸發者或建立者不受信任而略過的 To-Do 也標為 done，不累積
     - 狀態以 `agent::*` label 表示

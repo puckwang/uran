@@ -232,12 +232,19 @@ pub struct AgentEntry {
     /// 不可為 `bypassPermissions` ([`valid_permission_mode`])
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
-    /// 監督的 Agent (只觀察與給建議，見 docs/tasks.md)；被監督的 Agent 不能再監督別人 (兩層)
+    /// 工作模式 ([`MODES`]：`coordinate` 指揮、`tasks` 任務佇列)；對話一律開，不列。省略或空為只有對話 (docs/web/modes.md)
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub supervises: Vec<String>,
-    /// 這個 Agent 的對話能開 Thread 指揮的 Agent (docs/web/threads.md)
+    pub modes: Vec<String>,
+    /// 開了 `coordinate` 時可指揮的其他 Agent：空為只有自己，`["*"]` 為全部 Agent。自己一律可以，不列 (docs/web/threads.md)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub coordinates: Vec<String>,
+    /// Thread 最多幾層 (1 到 [`MAX_THREAD_DEPTH`]；預設 1：Thread 不再開 Thread)
+    #[serde(skip_serializing_if = "is_one")]
+    pub thread_depth: u8,
+    /// effort ([`EFFORTS`])：以 `CLAUDE_CODE_EFFORT_LEVEL` 帶進 session 與回合 (session.json 的 `env`)；
+    /// 省略時用 Claude Code 的預設
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// 這個 Agent 的主對話可以代你核准 Thread 的哪些請求 (`crate::permits::APPROVABLE`)；省略為
     /// [`crate::permits::DEFAULT_APPROVES`]，空清單為關閉
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -248,16 +255,16 @@ pub struct AgentEntry {
     /// 同時執行的任務回合上限 (1 到 [`MAX_PARALLEL`]；批次分派超過的排隊，`docs/web/screens.md`「GitLab」)
     #[serde(skip_serializing_if = "is_one")]
     pub parallel: u8,
-    /// 自動壓縮：0 關閉 (`DISABLE_AUTO_COMPACT`)，1–100 為開始的 context 百分比 (`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`)；
-    /// 省略時用 Claude Code 的預設。寫進 session.json 的 `env`
+    /// 自動壓縮：只有 0 (關閉，`DISABLE_AUTO_COMPACT`)；省略時開啟，以 `compact_tokens` 為容量。
+    /// 寫進 session.json 的 `env`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compact: Option<u8>,
     /// 關掉的 Claude Code 內建 tool (`uran_web_proto::agents::BUILTIN_TOOLS`)：寫進 session.json 的 `permissions.deny`
     /// (只寫名稱，tool 從 context 拿掉)，session 與任務回合都套用
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_tools: Vec<String>,
-    /// 以 token 數設定自動壓縮的 context 容量 (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`，[`COMPACT_TOKENS`] 範圍內)；
-    /// 1M context 下 `compact` 的百分比太粗時用這個。省略時用模型的 context
+    /// 自動壓縮的 context 容量 (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`，[`COMPACT_TOKENS`] 範圍內)；
+    /// 省略時為 [`DEFAULT_COMPACT_TOKENS`]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compact_tokens: Option<u32>,
     /// `false` 時關閉 1M context (`CLAUDE_CODE_DISABLE_1M_CONTEXT`)；省略為 Claude Code 的預設
@@ -274,34 +281,39 @@ pub struct AgentEntry {
 
 /// `compact_tokens` 的範圍
 pub const COMPACT_TOKENS: std::ops::RangeInclusive<u32> = uran_web_proto::agents::COMPACT_TOKENS;
+/// `compact_tokens` 省略時的容量
+pub const DEFAULT_COMPACT_TOKENS: u32 = uran_web_proto::agents::DEFAULT_COMPACT_TOKENS;
 /// `read_gate` 的範圍 (0 另外允許)
 pub const READ_GATE: std::ops::RangeInclusive<u32> = uran_web_proto::agents::READ_GATE;
 /// `read_gate` 省略時的值 (bytes，約 1 萬 token)
 pub const READ_GATE_DEFAULT: u32 = 40_000;
 
 impl AgentEntry {
-    /// session 的環境變數 (寫進 session.json 的 `env`)：自動壓縮、1M context、subagent 的模型。
+    /// session 的環境變數 (寫進 session.json 的 `env`)：自動壓縮、1M context、subagent 的模型、effort。
     /// 值已由 [`check`] 檢查過；不合規則的略過 (fail closed：不帶不合規則的值)
     pub fn session_env(&self) -> serde_json::Map<String, serde_json::Value> {
         let mut env = serde_json::Map::new();
         let mut set = |k: &str, v: String| {
             env.insert(k.into(), serde_json::Value::String(v));
         };
-        match self.compact {
-            Some(0) => set("DISABLE_AUTO_COMPACT", "1".into()),
-            Some(n @ 1..=100) => set("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", n.to_string()),
-            _ => {}
-        }
-        if self.compact != Some(0)
-            && let Some(t) = self.compact_tokens.filter(|t| COMPACT_TOKENS.contains(t))
-        {
-            set("CLAUDE_CODE_AUTO_COMPACT_WINDOW", t.to_string());
+        // 一律明確帶容量：Claude Code 的 `auto` 在 resume 已超過 400k 的對話時會放大到 1M
+        if self.compact == Some(0) {
+            set("DISABLE_AUTO_COMPACT", "1".into());
+        } else {
+            let t = self.compact_tokens.filter(|t| COMPACT_TOKENS.contains(t));
+            set(
+                "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+                t.unwrap_or(DEFAULT_COMPACT_TOKENS).to_string(),
+            );
         }
         if self.context_1m == Some(false) {
             set("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1".into());
         }
         if let Some(m) = self.subagent_model.as_deref().filter(|m| valid_model(m)) {
             set("CLAUDE_CODE_SUBAGENT_MODEL", m.into());
+        }
+        if let Some(e) = self.effort.as_deref().filter(|e| EFFORTS.contains(e)) {
+            set("CLAUDE_CODE_EFFORT_LEVEL", e.into());
         }
         // 省略或範圍外時不設 (hook 用預設的 READ_GATE_DEFAULT)
         if let Some(g) = self.read_gate.filter(|g| *g == 0 || READ_GATE.contains(g)) {
@@ -315,6 +327,56 @@ fn is_one(n: &u8) -> bool {
     *n == 1
 }
 
+/// 工作模式 (`coordinate`、`tasks`)
+pub const MODES: &[&str] = uran_web_proto::agents::MODES;
+pub const MODE_COORDINATE: &str = "coordinate";
+pub const MODE_TASKS: &str = "tasks";
+/// `thread_depth` 的上限
+pub const MAX_THREAD_DEPTH: u8 = uran_web_proto::agents::MAX_THREAD_DEPTH;
+/// `effort` 可用的值
+pub const EFFORTS: &[&str] = uran_web_proto::agents::EFFORTS;
+/// `coordinates` 的「全部 Agent」
+pub const COORDINATE_ALL: &str = uran_web_proto::agents::COORDINATE_ALL;
+
+impl AgentEntry {
+    /// 開了這個工作模式 (位元組完全相等)
+    pub fn has_mode(&self, mode: &str) -> bool {
+        self.modes.iter().any(|m| m == mode)
+    }
+
+    /// 開了指揮
+    pub fn coordinates_on(&self) -> bool {
+        self.has_mode(MODE_COORDINATE)
+    }
+
+    /// 開了任務佇列
+    pub fn tasks_on(&self) -> bool {
+        self.has_mode(MODE_TASKS)
+    }
+
+    /// 名為 `me` 的這個 Agent 的主對話可以指揮 `to`：開了指揮，且 `to` 是自己、在 `coordinates` 內或 `coordinates` 為 `["*"]`。
+    /// `to` 是否存在由呼叫端確認
+    pub fn may_coordinate(&self, me: &str, to: &str) -> bool {
+        self.coordinates_on()
+            && (to == me
+                || self.coordinates.iter().any(|c| c == to)
+                || (self.coordinates.len() == 1 && self.coordinates[0] == COORDINATE_ALL))
+    }
+
+    /// 改成 `next` 是否放寬 (稽核的 `loosening`)：開了新的模式、多了可指揮的 Agent 或改成 `*`、Thread 層數變大
+    pub fn modes_loosen(&self, next: &AgentEntry) -> bool {
+        let all = |a: &AgentEntry| a.coordinates.len() == 1 && a.coordinates[0] == COORDINATE_ALL;
+        next.modes.iter().any(|m| !self.modes.contains(m))
+            || (!all(self) && next.coordinates.iter().any(|c| !self.coordinates.contains(c)))
+            || next.thread_depth > self.thread_depth
+    }
+}
+
+/// 有任何 Agent 開了任務佇列 (oberon 的 To-Do 與 label 輪詢只在這時進行)
+pub fn any_tasks(agents: &BTreeMap<String, AgentEntry>) -> bool {
+    agents.values().any(AgentEntry::tasks_on)
+}
+
 /// `parallel` 的上限
 pub const MAX_PARALLEL: u8 = uran_web_proto::agents::MAX_PARALLEL;
 
@@ -324,8 +386,10 @@ impl Default for AgentEntry {
             environment: DEFAULT_ENV.into(),
             model: None,
             permission_mode: None,
-            supervises: Vec::new(),
+            modes: Vec::new(),
             coordinates: Vec::new(),
+            thread_depth: 1,
+            effort: None,
             approves: None,
             icon: None,
             parallel: 1,
@@ -339,10 +403,8 @@ impl Default for AgentEntry {
     }
 }
 
-/// 一個 supervisor 最多監督幾個 Agent
-pub const MAX_SUPERVISES: usize = 16;
 /// `coordinates` 的上限
-pub const MAX_COORDINATES: usize = 16;
+pub const MAX_COORDINATES: usize = uran_web_proto::agents::MAX_COORDINATES;
 
 /// claude 的模型名稱或別名 (例：`opus`、`sonnet`、`claude-opus-5-5`、`opus[1m]`)：
 /// 小寫英數開頭，之後為小寫英數與 `.-_[]`，1..=64 bytes (當成 `--model` 的值，不會被當成選項)
@@ -428,26 +490,6 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
                 uran_web_proto::admin::PERMISSION_MODES.join(", ")
             )));
         }
-        if a.supervises.len() > MAX_SUPERVISES {
-            return Err(Error::new(format!(
-                "agents.{name}.supervises: at most {MAX_SUPERVISES} agents"
-            )));
-        }
-        for (i, s) in a.supervises.iter().enumerate() {
-            let target = agents
-                .get(s)
-                .ok_or_else(|| Error::new(format!("agents.{name}.supervises: no agent {s:?}")))?;
-            if s == name || a.supervises[..i].contains(s) {
-                return Err(Error::new(format!(
-                    "agents.{name}.supervises: {s} is itself or listed twice"
-                )));
-            }
-            if !target.supervises.is_empty() {
-                return Err(Error::new(format!(
-                    "agents.{name}.supervises: {s} supervises other agents (only two levels)"
-                )));
-            }
-        }
         if let Some(i) = &a.icon
             && !uran_web_proto::agents::AGENT_ICONS.contains(&i.as_str())
         {
@@ -466,8 +508,8 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
                 uran_web_proto::agents::BUILTIN_TOOLS.join(", ")
             )));
         }
-        if a.compact.is_some_and(|c| c > 100) {
-            return Err(Error::new(format!("agents.{name}.compact must be between 0 and 100")));
+        if a.compact.is_some_and(|c| c != 0) {
+            return Err(Error::new(format!("agents.{name}.compact must be 0 (off)")));
         }
         if a.compact_tokens.is_some_and(|t| !COMPACT_TOKENS.contains(&t)) {
             return Err(Error::new(format!(
@@ -493,18 +535,41 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
                 "agents.{name}.parallel must be between 1 and {MAX_PARALLEL}"
             )));
         }
+        if !uran_web_proto::agents::modes_ok(&a.modes) {
+            return Err(Error::new(format!(
+                "agents.{name}.modes must list {}, each once (chat is always on)",
+                MODES.join(", ")
+            )));
+        }
+        if !(1..=MAX_THREAD_DEPTH).contains(&a.thread_depth) {
+            return Err(Error::new(format!(
+                "agents.{name}.thread_depth must be between 1 and {MAX_THREAD_DEPTH}"
+            )));
+        }
+        if a.effort.as_deref().is_some_and(|e| !EFFORTS.contains(&e)) {
+            return Err(Error::new(format!(
+                "agents.{name}.effort must be one of {}",
+                EFFORTS.join(", ")
+            )));
+        }
         if a.coordinates.len() > MAX_COORDINATES {
             return Err(Error::new(format!(
                 "agents.{name}.coordinates: at most {MAX_COORDINATES} agents"
             )));
         }
-        for (i, c) in a.coordinates.iter().enumerate() {
+        let all = a.coordinates.len() == 1 && a.coordinates[0] == COORDINATE_ALL;
+        for (i, c) in a.coordinates.iter().enumerate().filter(|_| !all) {
+            if c == COORDINATE_ALL {
+                return Err(Error::new(format!(
+                    "agents.{name}.coordinates: \"*\" must be the only entry"
+                )));
+            }
             if !agents.contains_key(c) {
                 return Err(Error::new(format!("agents.{name}.coordinates: no agent {c:?}")));
             }
             if c == name || a.coordinates[..i].contains(c) {
                 return Err(Error::new(format!(
-                    "agents.{name}.coordinates: {c} is itself or listed twice"
+                    "agents.{name}.coordinates: {c} is itself (always allowed) or listed twice"
                 )));
             }
         }
@@ -517,13 +582,6 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
                     crate::permits::APPROVABLE.join(", ")
                 )));
             }
-        }
-        if !a.supervises.is_empty()
-            && let Some((other, _)) = agents.iter().find(|(_, o)| o.supervises.contains(name))
-        {
-            return Err(Error::new(format!(
-                "agents.{name} is supervised by {other}, so it cannot supervise (only two levels)"
-            )));
         }
     }
     Ok(())
@@ -599,7 +657,7 @@ mod tests {
         }
     }
 
-    /// coordinates：自己、重複、不存在、超過 16 個都拒絕；互相指揮可以 (只有兩層由執行時擋)
+    /// coordinates：自己、重複、不存在、超過 16 個都拒絕；互相指揮可以 (層數由執行時擋)
     #[test]
     fn coordinates_are_checked() {
         let envs = BTreeMap::new();
@@ -629,6 +687,154 @@ mod tests {
         assert!(with(&list).is_err(), "17 agents");
         list.last_mut().unwrap().1.pop();
         assert!(with(&list).is_ok(), "16 agents");
+    }
+
+    /// 工作模式、Thread 層數、effort、`coordinates` 的 `*`：大小寫、空白、重複、`*` 混在清單、不存在的 Agent 都拒絕
+    #[test]
+    fn modes_are_checked() {
+        let envs = BTreeMap::new();
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let with = |a: AgentEntry| {
+            let agents = BTreeMap::from([("lead".to_string(), a), ("dev".to_string(), AgentEntry::default())]);
+            check(&envs, &agents)
+        };
+        let modes = |m: &[&str]| AgentEntry {
+            modes: v(m),
+            ..Default::default()
+        };
+        for ok in [
+            &[][..],
+            &["coordinate"],
+            &["tasks"],
+            &["coordinate", "tasks"],
+            &["tasks", "coordinate"],
+        ] {
+            assert!(with(modes(ok)).is_ok(), "{ok:?}");
+        }
+        for bad in [
+            &["Coordinate"][..],
+            &["coordinate "],
+            &[" tasks"],
+            &["TASKS"],
+            &["chat"],
+            &["coordinate", "coordinate"],
+            &[""],
+            &["*"],
+            &["coordinate\u{200b}"],
+        ] {
+            assert!(with(modes(bad)).is_err(), "{bad:?}");
+        }
+        let coord = |c: &[&str]| AgentEntry {
+            modes: v(&["coordinate"]),
+            coordinates: v(c),
+            ..Default::default()
+        };
+        assert!(with(coord(&["*"])).is_ok());
+        assert!(with(coord(&["dev"])).is_ok());
+        for bad in [
+            &["*", "dev"][..],
+            &["dev", "*"],
+            &["*", "*"],
+            &["**"],
+            &[" *"],
+            &["ghost"],
+            &["lead"],
+            &["Dev"],
+        ] {
+            assert!(with(coord(bad)).is_err(), "{bad:?}");
+        }
+        for d in [1, 2, 3] {
+            let a = AgentEntry {
+                thread_depth: d,
+                ..Default::default()
+            };
+            assert!(with(a).is_ok(), "{d}");
+        }
+        for d in [0, 4, 255] {
+            let a = AgentEntry {
+                thread_depth: d,
+                ..Default::default()
+            };
+            assert!(with(a).is_err(), "{d}");
+        }
+        for e in EFFORTS {
+            let a = AgentEntry {
+                effort: Some(e.to_string()),
+                ..Default::default()
+            };
+            assert!(with(a).is_ok(), "{e}");
+        }
+        for e in ["High", "high ", "", "ultra", "--max", "max\n"] {
+            let a = AgentEntry {
+                effort: Some(e.into()),
+                ..Default::default()
+            };
+            assert!(with(a).is_err(), "{e:?}");
+        }
+        // 預設值不寫進設定檔
+        let toml = toml::to_string(&AgentEntry::default()).unwrap();
+        for k in ["modes", "thread_depth", "effort", "coordinates"] {
+            assert!(!toml.contains(k), "{toml}");
+        }
+        let parsed: AgentEntry = toml::from_str(
+            "modes = [\"coordinate\", \"tasks\"]\nthread_depth = 2\neffort = \"high\"\ncoordinates = [\"*\"]",
+        )
+        .unwrap();
+        assert_eq!(
+            (parsed.modes.len(), parsed.thread_depth, parsed.effort.as_deref()),
+            (2, 2, Some("high"))
+        );
+    }
+
+    /// 誰能被指揮：開了 coordinate 才有；自己一律可以；清單內的；`*` 為全部
+    #[test]
+    fn coordinate_scope() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let a = |modes: &[&str], c: &[&str]| AgentEntry {
+            modes: v(modes),
+            coordinates: v(c),
+            ..Default::default()
+        };
+        assert!(!a(&[], &["dev"]).may_coordinate("lead", "lead"), "coordinate off");
+        assert!(!a(&["tasks"], &["*"]).may_coordinate("lead", "dev"), "coordinate off");
+        assert!(a(&["coordinate"], &[]).may_coordinate("lead", "lead"), "itself");
+        assert!(!a(&["coordinate"], &[]).may_coordinate("lead", "dev"));
+        assert!(a(&["coordinate"], &["dev"]).may_coordinate("lead", "dev"));
+        assert!(!a(&["coordinate"], &["dev"]).may_coordinate("lead", "ops"));
+        assert!(!a(&["coordinate"], &["dev"]).may_coordinate("lead", "Dev"));
+        assert!(a(&["coordinate"], &["*"]).may_coordinate("lead", "ops"));
+        // 放寬：開模式、加人、改成 *、層數變大；反向不算
+        let base = a(&["coordinate"], &["dev"]);
+        assert!(base.modes_loosen(&a(&["coordinate", "tasks"], &["dev"])));
+        assert!(base.modes_loosen(&a(&["coordinate"], &["dev", "ops"])));
+        assert!(base.modes_loosen(&a(&["coordinate"], &["*"])));
+        assert!(base.modes_loosen(&AgentEntry {
+            thread_depth: 2,
+            ..base.clone()
+        }));
+        assert!(!base.modes_loosen(&a(&[], &[])));
+        assert!(!a(&["coordinate"], &["*"]).modes_loosen(&base));
+        assert!(!base.modes_loosen(&base));
+        let fresh = AgentEntry::default();
+        assert!(fresh.modes_loosen(&a(&["coordinate"], &[])));
+        assert!(!fresh.modes_loosen(&AgentEntry::default()));
+    }
+
+    /// effort 以 `CLAUDE_CODE_EFFORT_LEVEL` 帶進 session.json 的 env；不合規則的值不帶
+    #[test]
+    fn effort_goes_to_the_session_env() {
+        let with = |e: Option<&str>| {
+            AgentEntry {
+                effort: e.map(str::to_string),
+                ..Default::default()
+            }
+            .session_env()
+        };
+        assert_eq!(with(Some("xhigh"))["CLAUDE_CODE_EFFORT_LEVEL"], "xhigh");
+        assert_eq!(with(Some("max"))["CLAUDE_CODE_EFFORT_LEVEL"], "max");
+        assert!(!with(None).contains_key("CLAUDE_CODE_EFFORT_LEVEL"));
+        assert!(!with(Some("High")).contains_key("CLAUDE_CODE_EFFORT_LEVEL"));
+        assert!(!with(Some("high\nX=1")).contains_key("CLAUDE_CODE_EFFORT_LEVEL"));
     }
 
     /// 頭像的圖示：只接受清單內的名稱 (大小寫、空白、路徑、HTML 都拒絕)
@@ -682,8 +888,8 @@ mod tests {
 
     #[test]
     fn compact_is_checked() {
-        let parsed: AgentEntry = toml::from_str("environment = \"default\"\ncompact = 70").unwrap();
-        assert_eq!(parsed.compact, Some(70));
+        let parsed: AgentEntry = toml::from_str("environment = \"default\"\ncompact = 0").unwrap();
+        assert_eq!(parsed.compact, Some(0));
         assert!(!toml::to_string(&AgentEntry::default()).unwrap().contains("compact"));
         assert!(toml::from_str::<AgentEntry>("compact = 300").is_err());
         assert!(toml::from_str::<AgentEntry>("compact = -1").is_err());
@@ -701,7 +907,18 @@ mod tests {
         );
         let one = |e: AgentEntry| check(&BTreeMap::new(), &BTreeMap::from([("a".to_string(), e)]));
         assert!(one(parsed).is_ok());
-        for t in [0, 19_999, 1_000_001, u32::MAX] {
+        // 百分比已移除：0 以外的 compact 拒絕
+        for c in [1, 70, 100] {
+            assert!(
+                one(AgentEntry {
+                    compact: Some(c),
+                    ..AgentEntry::default()
+                })
+                .is_err(),
+                "{c}"
+            );
+        }
+        for t in [0, 20_000, 99_999, 1_000_001, u32::MAX] {
             assert!(
                 one(AgentEntry {
                     compact_tokens: Some(t),
@@ -768,9 +985,9 @@ mod tests {
         );
     }
 
-    /// 模型名稱與兩層的監督：自己、重複、不存在、被監督者再監督、supervisor 被監督都拒絕
+    /// 模型名稱：別名與完整名稱可以；選項、大寫、空白、控制字元、太長都拒絕
     #[test]
-    fn models_and_supervisors_are_checked() {
+    fn models_are_checked() {
         for ok in ["opus", "sonnet", "claude-opus-5-5", "opus[1m]", "claude-haiku-5-5"] {
             assert!(valid_model(ok), "{ok}");
         }
@@ -787,32 +1004,6 @@ mod tests {
             assert!(!valid_model(bad), "{bad}");
         }
         let envs = BTreeMap::new();
-        let with = |list: &[(&str, &[&str])]| {
-            let agents: BTreeMap<String, AgentEntry> = list
-                .iter()
-                .map(|(n, s)| {
-                    let a = AgentEntry {
-                        supervises: s.iter().map(|x| x.to_string()).collect(),
-                        ..Default::default()
-                    };
-                    (n.to_string(), a)
-                })
-                .collect();
-            check(&envs, &agents)
-        };
-        assert!(with(&[("lead", &["a", "b"]), ("a", &[]), ("b", &[])]).is_ok());
-        assert!(
-            with(&[("lead", &["a"]), ("lead2", &["a"]), ("a", &[])]).is_ok(),
-            "two supervisors"
-        );
-        assert!(with(&[("lead", &["lead"])]).is_err());
-        assert!(with(&[("lead", &["a", "a"]), ("a", &[])]).is_err());
-        assert!(with(&[("lead", &["ghost"])]).is_err());
-        assert!(
-            with(&[("top", &["lead"]), ("lead", &["a"]), ("a", &[])]).is_err(),
-            "three levels"
-        );
-        assert!(with(&[("a", &["b"]), ("b", &["a"])]).is_err(), "cycle");
         let mut bad_model = BTreeMap::new();
         bad_model.insert(
             "a".to_string(),

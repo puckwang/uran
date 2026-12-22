@@ -215,7 +215,7 @@
 
 ```mermaid
 flowchart LR
-  A1["Agent reviewer<br/>模型、監督"] --> E1["Environment default<br/>uran-agent、10.231.0.10"]
+  A1["Agent reviewer<br/>模型、指揮"] --> E1["Environment default<br/>uran-agent、10.231.0.10"]
   A2["Agent main"] --> E1
   A3["Agent web"] --> E2["Environment frontend<br/>uran-agent-frontend、10.231.0.11"]
   S1["Session：16 hex<br/>uran agent、對話或任務回合"] -.-> A1
@@ -225,6 +225,8 @@ flowchart LR
 
 - **Agent**：名稱 `[a-z][a-z0-9-]{0,31}`、資料夾 `/workspace/<名稱>`、所屬 Environment、Tool 權限
     - `uran agent <名稱>` 遇到沒有設定的名稱時以預設值加入，稽核 `agents` `create`
+    - 一個 Agent 都沒有時，`uran start` 與 WebUI 讀 Agent 清單時建立 `default` (Environment `default`，`modes = ["coordinate"]`，其他為預設)，稽核 `agents` `create`
+        - 可改名、刪除；刪到一個都不剩時下次再建立；等待確認的設定遷移時不建立
 - **Environment**：一個 agent 容器與它的網域、套件白名單，同一個 Environment 的 Agent 共用容器
     - `default` 一律存在，容器為 `uran-agent`，其他為 `uran-agent-<名稱>`
 - **Session**：Agent 的一次執行：`uran agent` 的互動 session、WebUI 的對話或任務回合 (任務面板的「開始」)
@@ -233,32 +235,40 @@ flowchart LR
 
 ### `[agents.<名稱>]`
 
-以 `uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--supervise` 或 WebUI 的 Agent 頁 (含模型、permission mode、監督、頭像、同時執行的任務、關掉的內建 tool) 修改。最多 64 個 Agent。
+以 `uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--modes`／`--coordinate`／`--thread-depth`／`--effort` 或 WebUI 的 Agent 頁 (含模型、permission mode、工作模式、指揮、頭像、同時執行的任務、關掉的內建 tool) 修改。最多 64 個 Agent。
 
 - `environment` (預設 `default`)：所屬 Environment，要已存在，下一個 session 生效
 - `model` (預設 無)：claude 的 `--model`，例：`opus`、`sonnet`、`claude-opus-5-5`
     - 小寫英數開頭，之後為小寫英數與 `.-_[]`，1..=64
     - session 與任務回合都帶，`uran agent -- --model …` 優先
     - 下一個 session 生效
-- `supervises` (預設 空)：監督的 Agent，最多 16 個，見 [Supervisor](tasks.md#supervisor)
-    - 要已存在，不能是自己或重複
-    - 只有兩層：列出的 Agent 不能再有 `supervises`，自己也不能被監督
-- `coordinates` (預設 空)：可被它的 WebUI 對話指揮 (開 [Thread](web/threads.md)) 的 Agent，最多 16 個
-    - 要已存在，不能是自己或重複
-    - 新增屬於放寬；Agent 刪除時自動移除，改名時跟著改
-- `approves` (預設 `["comment", "push", "create_mr"]`)：它的主對話可以代你核准 Thread 的哪些請求 ([`approve_request`](mcp-tools.md#thread))，空清單為關閉
+- `modes` (預設 空)：[工作模式](web/modes.md)，可列 `coordinate` (指揮)、`tasks` (任務佇列)；對話一律開，不列
+    - 空為只有對話
+    - 大小寫完全相等、不重複；不認得的值拒絕
+    - 開 `coordinate`、`tasks` 屬於放寬
+- `coordinates` (預設 空)：開了 `coordinate` 時它的 WebUI 對話可以指揮 (開 [Thread](web/threads.md)) 的其他 Agent
+    - 空為只有自己；`["*"]` 為全部 Agent；自己一律可以，不列
+    - 最多 16 個，要已存在，不能是自己或重複；`*` 只能單獨一項
+    - 沒開 `coordinate` 時沒有作用
+    - 新增或改成 `*` 屬於放寬；Agent 刪除時自動移除，改名時跟著改
+- `thread_depth` (預設 `1`)：Thread 最多幾層，1..=3；`1` 為 Thread 不再開 Thread。以整棵樹最上層主對話的 Agent 為準 (見 [Thread 的層數](web/threads.md#層數))。變大屬於放寬
+- `effort` (省略為 Claude Code 的預設)：`low`、`medium`、`high`、`xhigh`、`max` 之一，以 `CLAUDE_CODE_EFFORT_LEVEL` 寫進 session.json 的 `env`，session 與回合都帶；可用的值依 Claude Code 的版本
+- `approves` (預設 `["comment", "push", "create_mr"]`)：它的主對話可以代你核准 Thread 的哪些請求 ([`approve_request`](mcp-tools.md#thread))，空清單為關閉。WebUI 的 Agent 頁可改；多了名稱屬於放寬
     - 可列：`comment`、`push`、`create_mr`、`issue_update`、`mr_update`、`clone`、`claim`、`transfer`、`forward`
     - `push` 只限因 CI 檔要核准的 push；force push、推別人的分支、套件、範圍外的 MR、任意留言、MR 的 approve 與 review、以 bot 回覆一律由你核准
     - 不能重複；新增屬於放寬
 - `icon` (預設 無)：WebUI 頭像的圖示，`bot`、`term`、`branch`、`shield`、`doc`、`globe`、`wand`、`chart`、`server`、`key`、`star`、`bolt`、`bug`、`rocket`、`book`、`eye` 之一；無為名稱的第一個字
 - `parallel` (預設 `1`)：同時執行的任務回合上限，1..=8
-- `compact` (省略為 Claude Code 的預設)：自動壓縮。`0` 關閉 (`DISABLE_AUTO_COMPACT`，仍可手動 `/compact`)，`1..=100` 為開始壓縮的 context 百分比 (`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`，只能比預設早)；寫進 session.json 的 `env`
-- `compact_tokens` (省略為模型的 context)：自動壓縮以這個 token 數當 context 容量 (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`)，`20000..=1000000`；`compact = 0` 時不帶。1M context 下百分比太粗 (50% = 500k) 時用這個，例：`150000`
+- `compact` (省略為開啟)：只能設 `0`，關閉自動壓縮 (`DISABLE_AUTO_COMPACT`，仍可手動 `/compact`)
+- `compact_tokens` (省略為 `400000`)：context 接近這個 token 數時自動壓縮 (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`)，`100000..=1000000`
+    - 自動壓縮開啟時一律帶這個值；`compact = 0` 時不帶
+    - 預設同 Claude Code 對 1M 模型的 `auto` (約 367k 開始壓縮)；明確帶值，是因為 `auto` 在 resume 已超過 400k 的對話時會放大到 1M
+    - `context_1m = false` 時 Claude Code 最多用到 200k
 - `context_1m` (省略為 Claude Code 的預設)：`false` 關閉 1M context (`CLAUDE_CODE_DISABLE_1M_CONTEXT`，模型的 context 為 200k)
 - `subagent_model` (省略為 Claude Code 的預設)：Agent 自己開的 subagent 的模型 (`CLAUDE_CODE_SUBAGENT_MODEL`)，規則同 `model`；例：`sonnet`
 - `read_gate` (省略為 `40000`)：Read 不帶 `limit` 讀超過這個大小 (bytes) 的檔案時，hook (`read-gate`) 擋下並請 Agent 先 grep 再以 `offset`/`limit` 分段讀；`0` 關閉，否則 `10000..=1000000`。帶 `limit` 仍可讀整份，只用來省用量，不是安全邊界 (`URAN_READ_GATE`)
-- 以上與 `compact` 都寫進 session.json 的 `env`，下一個 session 或回合生效
-- Agent 可用 MCP 的 [`tune_self`](mcp-tools.md#用量與自我調整) 調整自己的 `model`、`subagent_model`、`parallel`、`compact` (10..=90)、`compact_tokens` (60000..=400000)、`context_1m`、`read_gate` (10000..=100000)，範圍比上面窄
+- 以上都寫進 session.json 的 `env`，下一個 session 或回合生效；沒有 `agents.<名稱>` 的 Agent 也帶預設的 `compact_tokens`
+- Agent 可用 MCP 的 [`tune_self`](mcp-tools.md#用量與自我調整) 調整自己的 `model`、`subagent_model`、`parallel`、`compact_tokens` (100000..=400000)、`context_1m`、`read_gate` (10000..=100000)，範圍比上面窄
     - 計入這個 Agent 所有還沒結束的任務回合 (WebUI 開始的、批次分派的)；互動的對話不算
     - 開始任務時已達上限則拒絕；[批次分派](tasks.md#批次分派)超過的排隊，前面的結束後依序開始
 - `disabled_tools` (預設 空)：關掉的 Claude Code 內建 tool，寫進 session.json 的 `permissions.deny` (只寫名稱，tool 從 context 拿掉，省下 tool 清單的 token)
@@ -404,7 +414,11 @@ WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#
     - 改為各 Agent 的 `auto.concurrency`、`auto.task_minutes`，舊值不轉移
 - `2026121401_remove_auto`：移除 `[auto]` 與各 Agent 的 `auto` (規則、並行數、分鐘數)，自動套用
     - 沒寫的 `gitlab.allow.approve`、`gitlab.allow.mr_update` 寫成 `false`，`gitlab.approval.claim` 寫成 `ask` (保留舊版較嚴的行為)
+- `2026122103_split_gitlab_triggers`：拆開觸發者與信任的使用者，自動套用
+    - `gitlab.trigger_users` 設為空 (沒有人能觸發，要用時以 `uran config set gitlab.trigger_users ... --yes` 設定)；`trusted_users` 保持原樣，之後只決定內容是否可信
 - `2026120801_web_hostname`：`web.hostname = "localhost"` 且沒有自備憑證時改為 `uran.localhost`，自動套用
+- `2026122110_remove_supervises`：移除各 Agent 的 `supervises` (Supervisor 已移除)，自動套用
+- `2026122120_work_modes`：`coordinates` 不是空的 Agent 加上 `modes = ["coordinate"]` (清單保留)，其他 Agent 不加 (只有對話、任務佇列關閉)，自動套用
 
 `tasks.db` 的遷移自動套用，不需確認。既有的 `tasks.db` 改 schema 前先以 `VACUUM INTO` 備份為同目錄的 `tasks.db.bak-<原本的版本>` (0600，只留最新的 3 個)，備份失敗時不遷移。退回上一版時，停止 daemon 後以備份取代 `tasks.db` (之後新增的任務與核准不在備份內)。
 

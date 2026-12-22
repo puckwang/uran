@@ -113,17 +113,14 @@ test("總覽：頂端列、待處理的動作、系統的堆疊長條與分組�
   await expect(page.locator("main a.more")).toHaveCount(0);
   await expect(page.getByRole("link", { name: "全部", exact: true })).toHaveCount(0);
   // 預設顯示的 widget，順序依定案
-  await expect(page.locator(".wh h2 .ov-title")).toHaveText(["處理序列", "完成序列", "系統", "任務", "安全事件", "我的 GitLab", "追蹤", "Agent", "Repo", "Review 進度", "Supervisor", "GitLab", "網路", "Logs"]);
-  // 頂端列 (不是 widget)：狀態、更新、時間範圍、自訂 (配額在頁首左邊)
+  await expect(page.locator(".wh h2 .ov-title")).toHaveText(["處理序列", "完成序列", "系統", "任務", "安全事件", "我的 GitLab", "追蹤", "Agent", "Repo", "Review 進度", "GitLab", "網路", "Logs"]);
+  // 頂端列 (不是 widget)：更新、時間範圍、自訂；狀態在頂列 (完成、失敗為今天的)，到任務頁的篩選或核准頁
   const top = page.locator(".ovtop");
-  // 已完成、已失敗為時間範圍內的合計 (任務趨勢)
-  await expect(top.locator(".bd-state")).toHaveText(["等待中 2", "處理中 1", "待核准 1", /^已完成 \d+$/, /^已失敗 \d+$/]);
-  // 點狀態：在側邊欄列出該狀態的任務
-  await top.getByRole("button", { name: /^待核准/ }).click();
-  const statusSide = page.getByRole("complementary", { name: "詳細" });
-  await expect(statusSide.getByRole("heading", { level: 2 })).toHaveText("待核准");
-  await expect(statusSide.getByRole("link", { name: /^#12/ })).toHaveAttribute("href", "#/?task=12");
-  await page.keyboard.press("Escape");
+  await expect(top.locator(".bd-state, .hdr-st")).toHaveCount(0);
+  const states = page.getByRole("banner").getByRole("list", { name: "狀態" }).getByRole("link");
+  await expect(states).toHaveCount(5);
+  expect(await states.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")))).toEqual(["等待中 2", "處理中 1", "待核准 1", expect.stringMatching(/^今天完成 \d+$/), expect.stringMatching(/^今天失敗 \d+$/)]);
+  expect(await states.evaluateAll((els) => els.map((e) => e.getAttribute("href")))).toEqual(["#/tasks", "#/tasks", "#/approvals", "#/tasks?status=all", "#/tasks?status=all"]);
   await expect(page.getByRole("banner").locator(".hdr-quota")).toHaveCount(2);
   await expect(page.getByRole("banner").locator(".hdr-quota").first()).toHaveAttribute("aria-label", "訂閱配額 5h 42%");
   await expect(page.getByRole("banner").locator(".hdr-quota").last()).toHaveAttribute("aria-label", "訂閱配額 7d 87%");
@@ -299,6 +296,9 @@ test("Agent：卡片的狀態 (關閉、卡住的任務)、Environment、任務�
   await expect(main.locator(".ag-bg")).toHaveText("2");
   await main.getByRole("link", { name: "main 的詳細" }).click();
   await expect(page).toHaveURL(/#\/agents\/main$/);
+  // 左側選單切換區塊：程序 (有資料時才有)
+  await page.getByRole("navigation", { name: "Agent 的區塊" }).getByRole("link", { name: "程序" }).click();
+  await expect(page).toHaveURL(/#\/agents\/main\?section=procs$/);
   const blade = page.getByRole("region", { name: "程序" });
   await expect(blade.locator("figure.ch-pie")).toHaveCount(2);
   // RAM 2.4 GiB / agent 容器上限 8 GiB = 30%
@@ -333,7 +333,7 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   await page.getByRole("option", { name: "web", exact: true }).click();
   const create = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await dlg.getByRole("button", { name: "新增" }).click();
-  expect((await create).postDataJSON()).toEqual({ name: "docs", environment: "web", model: null, permission_mode: null, supervises: [], supervisors: [], coordinates: [] });
+  expect((await create).postDataJSON()).toEqual({ name: "docs", environment: "web", model: null, permission_mode: null, coordinates: [] });
   await expect(page.getByRole("status").filter({ hasText: "已新增 docs" })).toBeVisible();
   const card = page.locator(".acard").filter({ has: page.getByRole("heading", { name: "docs", exact: true }) });
   // 建立後直接開 Agent 的頁面 (位置：設定 › Agent › docs)
@@ -353,20 +353,34 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   expect(Math.abs(formBox.x + formBox.width - (saveBox.x + saveBox.width))).toBeLessThan(2);
   // 沒有修改時停用
   await expect(saveAgent).toBeDisabled();
+  // 左側選單：模式、執行、Context、Tool、Tool 權限、CLAUDE.md、用量、對話、Repository (沒有程序時不列)；預設為模式
+  const menu = page.getByRole("navigation", { name: "Agent 的區塊" });
+  await expect(menu.getByRole("link")).toHaveText(["模式", "執行", "Context", "Tool", "Tool 權限", "CLAUDE.md", "用量", "對話", "Repository"]);
+  await expect(menu.getByRole("link", { name: "模式" })).toHaveAttribute("aria-current", "page");
+  await expect(form.getByRole("region", { name: "模式" })).toBeVisible();
+  await expect(form.getByRole("region", { name: "執行" })).toBeHidden();
+  await menu.getByRole("link", { name: "執行" }).click();
+  await expect(page).toHaveURL(/#\/agents\/docs\?section=run$/);
   // permission mode：選單不含 bypassPermissions
   await form.getByRole("combobox", { name: "Permission mode" }).click();
   await expect(page.getByRole("option")).toHaveText(["沿用 settings.json", "default (每次詢問)", "acceptEdits (自動接受編輯)", "plan (只規劃不修改)", "auto (分類器判斷)", "dontAsk (未允許的一律拒絕)"]);
   await page.getByRole("option", { name: "acceptEdits (自動接受編輯)" }).click();
   const save = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await saveAgent.click();
-  expect((await save).postDataJSON()).toEqual({ name: "docs", environment: "web", model: null, permission_mode: "acceptEdits", supervises: [], supervisors: [], coordinates: [], icon: null, parallel: 1, compact: null, compact_tokens: null, context_1m: null, subagent_model: null, read_gate: null, disabled_tools: [] });
+  expect((await save).postDataJSON()).toEqual({ name: "docs", environment: "web", model: null, permission_mode: "acceptEdits", coordinates: [], icon: null, parallel: 1, compact: null, compact_tokens: null, context_1m: null, subagent_model: null, read_gate: null, disabled_tools: [] });
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Agent 設定" })).toBeVisible();
   // 儲存後重新讀取，回到停用
   await expect(saveAgent).toBeDisabled();
   // CLAUDE.md
+  await menu.getByRole("link", { name: "CLAUDE.md", exact: true }).click();
   const memory = blade.getByRole("region", { name: "CLAUDE.md" });
   await expect(memory).toContainText("Agent 自己也可能修改");
   await memory.getByRole("textbox").fill("# docs\n\n- 只改文件");
+  // 切到 Tool 權限再回來，未儲存的草稿還在
+  await menu.getByRole("link", { name: "Tool 權限", exact: true }).click();
+  await expect(memory).toBeHidden();
+  await menu.getByRole("link", { name: "CLAUDE.md", exact: true }).click();
+  await expect(memory.getByRole("textbox")).toHaveValue("# docs\n\n- 只改文件");
   const file = page.waitForRequest((r) => r.url().endsWith("/api/agents/file"));
   await memory.getByRole("button", { name: "儲存 CLAUDE.md" }).click();
   // 帶開頁時內容的 SHA-256 (空檔案)
@@ -384,6 +398,7 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   await memory.getByRole("textbox").fill("# docs\n\n- 只改文件");
   await memory.getByRole("button", { name: "儲存 CLAUDE.md" }).click();
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 CLAUDE.md" })).toBeVisible();
+  await menu.getByRole("link", { name: "Tool 權限", exact: true }).click();
   // Tool 權限：前端檢查 JSON；伺服器拒絕 permissions 以外的欄位
   const perm = blade.getByRole("region", { name: "Tool 權限" });
   await expect(perm).toContainText("「ask」改為在對話中詢問你");
@@ -396,124 +411,146 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   await perm.getByRole("textbox").fill('{ "permissions": { "deny": ["Bash(rm:*)"] } }');
   await perm.getByRole("button", { name: "儲存 Tool 權限" }).click();
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Tool 權限" })).toBeVisible();
-  // 瀏覽器的上一頁回到清單；再開一次讀到儲存的值；直接開網址 (重新載入) 也可以
-  await page.goBack();
+  // 瀏覽器的上一頁回到上一個區塊；位置的連結回到清單；再開一次讀到儲存的值；直接開網址 (重新載入) 也可以
+  // 歷史：執行 → CLAUDE.md → Tool 權限 → CLAUDE.md → Tool 權限 (現在)
+  for (const back of ["claude", "permissions", "claude", "run"]) {
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`#/agents/docs\\?section=${back}$`));
+  }
+  await page.getByRole("navigation", { name: "位置" }).getByRole("link", { name: "Agent" }).click();
   await expect(page).toHaveURL(/#\/agents$/);
   await expect(card.locator(".ah .chip")).toHaveText("關閉");
   await card.getByRole("link", { name: "docs 的詳細" }).click();
+  await menu.getByRole("link", { name: "執行" }).click();
   await expect(blade.getByRole("combobox", { name: "Permission mode" })).toContainText("acceptEdits");
+  await page.goto("/#/agents/docs?section=claude");
   await page.reload();
   await expect(page.locator("main h1")).toHaveText("docs");
   await expect(blade.getByRole("region", { name: "CLAUDE.md" }).getByRole("textbox")).toHaveValue("# docs\n\n- 只改文件");
+  // 有 CLAUDE.md 草稿時存 Tool 權限 (重新讀取 Agent)：草稿不被蓋掉，檔案沒被改過所以不提示
+  await blade.getByRole("region", { name: "CLAUDE.md" }).getByRole("textbox").fill("# docs\n\n- 草稿");
+  await menu.getByRole("link", { name: "Tool 權限", exact: true }).click();
+  await perm.getByRole("textbox").fill('{ "permissions": { "deny": ["Bash(rm:*)", "Bash(curl:*)"] } }');
+  await perm.getByRole("button", { name: "儲存 Tool 權限" }).click();
+  await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Tool 權限" }).last()).toBeVisible();
+  await menu.getByRole("link", { name: "CLAUDE.md", exact: true }).click();
+  await expect(blade.getByRole("region", { name: "CLAUDE.md" }).getByRole("textbox")).toHaveValue("# docs\n\n- 草稿");
+  await expect(blade.getByRole("region", { name: "CLAUDE.md" })).not.toContainText("檔案在你編輯時被改過");
+  // Agent 在你編輯時改了 CLAUDE.md，之後重新讀取：草稿保留並提示；讀入最新內容才換成 Agent 的版本
+  await page.request.get(`/__e2e/agent-file?name=docs&file=memory&text=${encodeURIComponent("# agent 又改了")}`);
+  await page.getByRole("button", { name: "重新整理" }).click();
+  const mem = blade.getByRole("region", { name: "CLAUDE.md" });
+  await expect(mem).toContainText("檔案在你編輯時被改過");
+  await expect(mem.getByRole("textbox")).toHaveValue("# docs\n\n- 草稿");
+  await mem.getByRole("button", { name: "讀入最新內容" }).click();
+  await expect(mem.getByRole("textbox")).toHaveValue("# agent 又改了");
+  await expect(mem).not.toContainText("檔案在你編輯時被改過");
   expect(await page.locator("main [style], aside [style]").count()).toBe(0);
   await page.request.get("/__e2e/reset");
   await done();
 });
 
-test("Supervisor：新增並分派 Agent (確認後建立、卡片標示)；Agent 頁改模型、設定 Supervisor (兩層前端擋下、新增監督先確認)", async ({ page }) => {
+test("Agent 頁改模型 (格式不對時前端擋下)；新增 Agent 不能用已有的名稱", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   await page.goto("/#/agents");
-  await page.getByRole("button", { name: "新增 Supervisor" }).click();
-  const dlg = page.getByRole("dialog", { name: "新增 Supervisor" });
+  await page.getByRole("button", { name: "新增 Agent" }).click();
+  const dlg = page.getByRole("dialog", { name: "新增 Agent" });
   // 已有同名的 Agent：前端擋下 (不覆蓋它的設定)
   await dlg.getByLabel("名稱", { exact: true }).fill("main");
-  await dlg.getByRole("group", { name: "監督的 Agent" }).getByLabel("auto-1").check();
   await dlg.getByRole("button", { name: "新增" }).click();
   await expect(dlg).toContainText("已有同名的 Agent");
-  await dlg.getByRole("group", { name: "監督的 Agent" }).getByLabel("auto-1").uncheck();
-  await dlg.getByLabel("名稱", { exact: true }).fill("lead");
-  // 沒有勾選：前端擋下
-  await dlg.getByRole("button", { name: "新增" }).click();
-  await expect(dlg).toContainText("至少勾選一個 Agent");
-  const checks = dlg.getByRole("group", { name: "監督的 Agent" });
-  await expect(checks.getByRole("checkbox")).toHaveCount(3);
-  await checks.getByLabel("main").check();
-  await checks.getByLabel("reviewer").check();
-  await dlg.getByRole("button", { name: "新增" }).click();
-  // 確認：列出新增的監督關係與 supervisor 能做的事
-  const confirm = page.getByRole("dialog", { name: "新增 Supervisor" }).last();
-  await expect(confirm).toContainText("lead → main");
-  await expect(confirm).toContainText("lead → reviewer");
-  await expect(confirm).toContainText("身分未認證");
-  const create = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
-  await confirm.getByRole("button", { name: "新增" }).click();
-  expect((await create).postDataJSON()).toEqual({ name: "lead", environment: "default", model: null, permission_mode: null, supervises: ["main", "reviewer"], supervisors: [], coordinates: [] });
-  await expect(page).toHaveURL(/#\/agents\/lead$/);
+  await dlg.getByRole("button", { name: "取消" }).click();
+  await page.goto("/#/agents/reviewer?section=run");
   const form = page.locator("main").getByRole("form", { name: "Agent 設定" });
-  const sup = form.getByRole("region", { name: "監督" });
-  await expect(sup.getByRole("group", { name: "監督的 Agent" }).getByRole("checkbox", { checked: true })).toHaveCount(2);
-  // 模型：格式不對時前端擋下；清除監督不需要確認
+  await expect(form.getByRole("region", { name: "監督" })).toHaveCount(0);
   const saveAgent = form.getByRole("button", { name: "儲存 Agent 設定" });
   const modelSel = form.getByRole("combobox", { name: "模型", exact: true });
   await modelSel.click();
-  await expect(page.getByRole("option")).toHaveText(["預設", "opus", "sonnet", "haiku", "其他 (輸入 model ID)"]);
+  await expect(page.getByRole("option")).toHaveText(["預設 (實際：claude-x)", "opus", "sonnet", "haiku", "其他 (輸入 model ID)"]);
   await page.getByRole("option", { name: "其他 (輸入 model ID)" }).click();
   await form.getByLabel("Model ID").fill("--help");
   await saveAgent.click();
   await expect(form).toContainText("小寫英數開頭");
   await modelSel.click();
-  await page.getByRole("option", { name: "opus" }).click();
+  await page.getByRole("option", { name: "sonnet" }).click();
   await expect(form.getByLabel("Model ID")).toHaveCount(0);
-  await sup.getByRole("group", { name: "監督的 Agent" }).getByLabel("reviewer").uncheck();
   const save = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await saveAgent.click();
-  expect((await save).postDataJSON()).toMatchObject({ name: "lead", model: "opus", supervises: ["main"], supervisors: [] });
+  expect((await save).postDataJSON()).toMatchObject({ name: "reviewer", model: "sonnet" });
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Agent 設定" })).toBeVisible();
   await expect(saveAgent).toBeDisabled();
-  // 清單：lead 標 Supervisor
-  await page.goto("/#/agents");
-  const card = page.locator(".acard").filter({ has: page.getByRole("heading", { name: "lead", exact: true }) });
-  await expect(card.locator(".tag", { hasText: "Supervisor" })).toHaveAttribute("title", "監督：main");
-  // reviewer 的頁面：選 lead 當 Supervisor (main 被監督，不在選項)；同時監督別人時前端擋下
-  await page.goto("/#/agents/reviewer");
-  const rform = page.locator("main").getByRole("form", { name: "Agent 設定" });
-  const rsup = rform.getByRole("region", { name: "監督" });
-  const sors = rsup.getByRole("group", { name: "Supervisor" });
-  await expect(sors.getByRole("checkbox")).toHaveCount(2);
-  await expect(sors.getByLabel("main")).toHaveCount(0);
-  await sors.getByLabel("lead").check();
-  await rsup.getByRole("group", { name: "監督的 Agent" }).getByLabel("auto-1").check();
-  await rform.getByRole("button", { name: "儲存 Agent 設定" }).click();
-  await expect(rsup.getByRole("alert")).toContainText("只有兩層");
-  await rsup.getByRole("group", { name: "監督的 Agent" }).getByLabel("auto-1").uncheck();
-  await rform.getByRole("button", { name: "儲存 Agent 設定" }).click();
-  const rconfirm = page.getByRole("dialog", { name: "新增監督" });
-  await expect(rconfirm).toContainText("lead → reviewer");
-  // 取消時不送出
-  await rconfirm.getByRole("button", { name: "取消" }).click();
-  await expect(rconfirm).toBeHidden();
-  await rform.getByRole("button", { name: "儲存 Agent 設定" }).click();
-  const rsave = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
-  await rconfirm.getByRole("button", { name: "儲存" }).click();
-  expect((await rsave).postDataJSON()).toMatchObject({ name: "reviewer", supervises: [], supervisors: ["lead"] });
-  await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Agent 設定" })).toBeVisible();
   await page.request.get("/__e2e/reset");
   await done();
 });
 
-test("Agent：指揮 (新增可指揮的 Agent 先確認；取消不送出，確認後儲存)", async ({ page }) => {
+test("Agent：模式卡片 (對話固定開；指揮的範圍與層數、任務佇列；放寬先確認，取消不送出；只送改過的新欄位)", async ({ page }) => {
   const done = await guard(page);
   await login(page);
-  await page.goto("/#/agents/main");
-  const group = page.getByRole("group", { name: "可指揮的 Agent" });
+  await page.goto("/#/agents/main?section=modes");
+  const modes = page.getByRole("region", { name: "模式" });
+  const chat = modes.getByRole("region", { name: "對話" });
+  const co = modes.getByRole("region", { name: "指揮" });
+  const queue = modes.getByRole("region", { name: "任務佇列" });
+  // 每張卡片一句說明它出現在哪裡
+  await expect(chat.locator(".mode-where")).toHaveText("出現在：新增對話、全部對話、左側的對話清單");
+  await expect(co.locator(".mode-where")).toHaveText("出現在：對話頁右側的 Thread 面板");
+  await expect(queue).toContainText("沒開也能被主對話派任務");
+  // 對話：固定開、不能關
+  await expect(chat.getByRole("switch", { name: "對話" })).toBeDisabled();
+  await expect(chat.getByRole("switch", { name: "對話" })).toHaveAttribute("aria-checked", "true");
+  // main：指揮開著 (只有自己、1 層)，任務佇列關著
+  await expect(co.getByRole("switch", { name: "指揮" })).toHaveAttribute("aria-checked", "true");
+  await expect(co.getByRole("group", { name: "其他 Agent" }).getByRole("button", { name: "不行" })).toHaveAttribute("aria-pressed", "true");
+  await expect(co).toContainText("Thread 不再開 Thread");
+  await expect(queue.getByRole("switch", { name: "任務佇列" })).toHaveAttribute("aria-checked", "false");
+  await expect(queue.getByRole("combobox", { name: "同時執行的任務" })).toBeDisabled();
+  // 勾選的：不能勾自己；勾 reviewer、層數 2 → 放寬先確認
+  await co.getByRole("group", { name: "其他 Agent" }).getByRole("button", { name: "勾選的" }).click();
+  const group = co.getByRole("group", { name: "可指揮的 Agent" });
   await expect(group.getByLabel("main", { exact: true })).toHaveCount(0);
   await group.getByLabel("reviewer").check();
+  await co.getByRole("group", { name: "最多幾層" }).getByRole("button", { name: "2" }).click();
+  await expect(co).toContainText("Thread 可再開 1 層");
   await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
-  const confirm = page.getByRole("dialog", { name: "新增指揮" });
-  await expect(confirm).toContainText("新增可指揮的 Agent：reviewer");
+  const confirm = page.getByRole("dialog", { name: "放寬工作模式" });
+  await expect(confirm).toContainText("放寬 main 的工作模式：可指揮 reviewer、Thread 最多 2 層");
   await confirm.getByRole("button", { name: "取消" }).click();
   await expect(page.getByText("有未儲存的變更")).toBeVisible();
+  // 換區塊不會丟掉修改
+  await page.getByRole("navigation", { name: "Agent 的區塊" }).getByRole("link", { name: "Context" }).click();
+  await expect(page.getByText("有未儲存的變更")).toBeVisible();
+  await page.getByRole("navigation", { name: "Agent 的區塊" }).getByRole("link", { name: "模式" }).click();
   const save = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
-  await page.getByRole("dialog", { name: "新增指揮" }).getByRole("button", { name: "儲存" }).click();
-  expect((await save).postDataJSON()).toMatchObject({ name: "main", coordinates: ["reviewer"] });
+  await page.getByRole("dialog", { name: "放寬工作模式" }).getByRole("button", { name: "儲存" }).click();
+  const body = (await save).postDataJSON();
+  expect(body).toMatchObject({ name: "main", coordinates: ["reviewer"], thread_depth: 2, parallel: 1 });
+  // 沒改的欄位不送 (core 保留原值)
+  expect(body).not.toHaveProperty("modes");
+  expect(body).not.toHaveProperty("approves");
+  expect(body).not.toHaveProperty("effort");
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Agent 設定" })).toBeVisible();
-  // 移除不必確認
-  await group.getByLabel("reviewer").uncheck();
+  // 收窄不必確認：改回不行、關指揮
+  await co.getByRole("group", { name: "其他 Agent" }).getByRole("button", { name: "不行" }).click();
+  await co.getByRole("switch", { name: "指揮" }).click();
   const save2 = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
-  expect((await save2).postDataJSON()).toMatchObject({ coordinates: [] });
+  expect((await save2).postDataJSON()).toMatchObject({ coordinates: [], modes: [] });
+  await expect(page.getByRole("dialog", { name: "放寬工作模式" })).toHaveCount(0);
+  // 任務佇列、指揮全部：放寬
+  await expect(co.getByRole("switch", { name: "指揮" })).toHaveAttribute("aria-checked", "false");
+  await co.getByRole("switch", { name: "指揮" }).click();
+  await co.getByRole("group", { name: "其他 Agent" }).getByRole("button", { name: "全部" }).click();
+  await queue.getByRole("switch", { name: "任務佇列" }).click();
+  // 多了代你核准的請求也是放寬；送出的 approves 依 core 的順序
+  await co.getByLabel("Clone").check();
+  await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
+  await expect(page.getByRole("dialog", { name: "放寬工作模式" })).toContainText("開啟指揮、開啟任務佇列、指揮全部 Agent、Thread 最多 2 層、代你核准 Clone");
+  const save3 = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
+  await page.getByRole("dialog", { name: "放寬工作模式" }).getByRole("button", { name: "儲存" }).click();
+  expect((await save3).postDataJSON()).toMatchObject({ coordinates: ["*"], modes: ["coordinate", "tasks"], approves: ["comment", "push", "create_mr", "clone"] });
+  await page.request.get("/__e2e/reset");
   await done();
 });
 
@@ -787,11 +824,13 @@ test("設定：說明 (hover、focus 顯示)、使用統計在 Claude Code 分�
   await card.locator(".frow", { hasText: "傳送使用統計" }).getByRole("button", { name: "說明" }).focus();
   await expect(tip).toBeVisible();
   // 每一列都有說明
-  await page.goto("/#/settings/gitlab");
-  // 第一次載入的骨架消失後才數
-  await expect(page.locator(".frow-skel")).toHaveCount(0);
-  await expect(page.locator(".frow").first()).toBeVisible();
-  expect(await page.locator(".frow").count()).toBe(await page.locator(".frow .set-info").count());
+  for (const s of ["gitlab", "gitlab-mr", "gitlab-push", "queue"]) {
+    await page.goto(`/#/settings/${s}`);
+    // 第一次載入的骨架消失後才數
+    await expect(page.locator(".frow-skel")).toHaveCount(0);
+    await expect(page.locator(".frow").first()).toBeVisible();
+    expect(await page.locator(".frow").count()).toBe(await page.locator(".frow .set-info").count());
+  }
 
   await page.goto("/#/settings/packages");
   const learn = page.getByRole("region", { name: "學習模式" });
@@ -938,9 +977,12 @@ test.describe("截圖", () => {
     ["system", "#/system", null],
     ["system-log", "#/system", async (p) => p.getByRole("button", { name: "egress", exact: true }).click()],
     ["agents", "#/agents", null],
-    ["agents-todo", "#/agents/main", async (p) => p.getByRole("region", { name: "待辦" }).scrollIntoViewIfNeeded()],
-    ["settings-gitlab", "#/settings/gitlab", async (p) => p.locator(".frow", { hasText: "相關 MR 上限" }).scrollIntoViewIfNeeded()],
-    ["agents-cmd", "#/agents/main", async (p) => {
+    ["agents-modes", "#/agents/main?section=modes", null],
+    ["agents-chats", "#/agents/main?section=chats", async (p) => p.getByRole("region", { name: "對話" }).scrollIntoViewIfNeeded()],
+    ["settings-gitlab", "#/settings/gitlab-mr", null],
+    ["settings-modes", "#/settings/modes", null],
+    ["settings-queue", "#/settings/queue", null],
+    ["agents-cmd", "#/agents/main?section=procs", async (p) => {
       await p.getByRole("region", { name: "程序" }).locator("tbody tr").first().getByRole("button").click();
     }],
     ["agents-edit", "#/agents/reviewer", null],

@@ -1,6 +1,6 @@
 # Task List 與核准的命令
 
-`uran task`、`uran chat`、`uran todo`、agent 之間的協作與核准。共通行為與命令一覽見 [CLI](README.md)。
+`uran task`、`uran chat`、agent 之間的協作與核准。共通行為與命令一覽見 [CLI](README.md)。
 
 ## `uran task`
 
@@ -22,10 +22,10 @@ uran task requeue 3                        # 失敗或取消的任務送回佇�
     - 只有 claim 的 agent 能完成它
     - agent 名稱沒有認證，見[已知風險](../security.md#已知風險)
 - **直接 claim 或核准**：任務指定給這個 agent 時直接 claim
-    - 未指派的依 `claim` 權限 ([GitLab 設定](../gitlab/configuration.md))：允許直接 claim (不受信任的任務除外)，詢問時第一次回傳 `pending_approval`，核准動作 `claim`，綁定任務與 agent，拒絕時錯誤
+    - 未指派的只有開了[任務佇列](../tasks.md#任務佇列)的 agent 能 claim，再依 `claim` 權限 ([GitLab 設定](../gitlab/configuration.md))：允許直接 claim (不受信任的任務除外)，詢問時第一次回傳 `pending_approval`，核准動作 `claim`，綁定任務與 agent，拒絕時錯誤
     - 指定給別的 agent 的任務不能 claim，`list_tasks` 也不列出
-    - 設定讀不到時一律要核准
-- `--agent`：指定給 Agent，要已設定
+    - 設定讀不到時未指派的任務一律不能 claim
+- `--agent`：指定給 Agent，要已設定且開了[任務佇列](../tasks.md#任務佇列) (`uran agent <名稱> --modes tasks`)
     - 只有它能 claim
 - `--mr <專案>!<iid>`、`--issue <專案>#<iid>`：由既有的 MR 或 Issue 建立任務
     - 觸發關閉時用這個補建
@@ -65,16 +65,6 @@ WebUI 的[對話](../web/chats.md)。開始、送出與回答權限詢問只在 
 - `stop <id>`：停止執行中的回合，稽核 `chat` `stop`
     - 由 core daemon 停止，15 秒內沒有停止時錯誤 (例如服務未執行)
     - 沒有執行中的回合時錯誤
-
-## `uran todo`
-
-```
-uran todo list                 # 所有 agent 未完成的 todo；--agent main 只看一個，--all 含 done
-```
-
-- **todo**：agent 以 [MCP tool](../mcp-tools.md#todo) 管理自己的 todo
-- **唯讀**：只列出
-- **輸出**：agent 寫的文字把控制字元、bidi、換行換成 `?`
 
 ## agent 之間的協作
 

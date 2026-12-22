@@ -57,12 +57,18 @@ pub enum Command {
         /// `inherit` 清除 (沿用 settings.json 的 defaultMode)。session 與任務回合都適用，下一個 session 生效
         #[arg(long, value_name = "MODE", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
         permission_mode: Option<String>,
-        /// 設定 Agent 監督的 Agent (以逗號分隔；空字串清除)：只能觀察與給建議，最多兩層
-        #[arg(long, value_name = "AGENTS", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
-        supervise: Option<String>,
-        /// 設定這個 Agent 的對話能開 Thread 指揮的 Agent (以逗號分隔；空字串清除)，見 docs/web/threads.md
+        /// 設定開了指揮時可指揮的其他 Agent (以逗號分隔；`*` 為全部；空字串為只有自己)，見 docs/web/threads.md
         #[arg(long, value_name = "AGENTS", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
         coordinate: Option<String>,
+        /// 設定工作模式 (以逗號分隔：chat、coordinate、tasks；chat 一律開，可省略)，見 docs/web/modes.md
+        #[arg(long, value_name = "MODES", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
+        modes: Option<String>,
+        /// 設定 Thread 最多幾層 (1 到 3)
+        #[arg(long, value_name = "N", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
+        thread_depth: Option<u8>,
+        /// 設定 effort (low、medium、high、xhigh、max)；`default` 清除 (Claude Code 的預設)。下一個 session 生效
+        #[arg(long, value_name = "EFFORT", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
+        effort: Option<String>,
         /// `--` 之後的參數原樣交給 claude (或 `--shell` 時的指令)
         #[arg(last = true)]
         args: Vec<OsString>,
@@ -78,11 +84,6 @@ pub enum Command {
     Approval {
         #[command(subcommand)]
         cmd: ApprovalCmd,
-    },
-    /// agent 自己的 todo (唯讀)
-    Todo {
-        #[command(subcommand)]
-        cmd: TodoCmd,
     },
     /// 誘餌檔：被碰到而停止、鎖住的 Environment
     Decoy {
@@ -243,17 +244,6 @@ pub enum ApprovalCmd {
     Approve { id: i64 },
     /// 拒絕
     Deny { id: i64 },
-}
-
-#[derive(Debug, PartialEq, Eq, Subcommand)]
-pub enum TodoCmd {
-    /// 列出未完成的 todo (--all 含 done；--agent 只看一個 agent)
-    List {
-        #[arg(long)]
-        agent: Option<String>,
-        #[arg(long)]
-        all: bool,
-    },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -1055,15 +1045,6 @@ mod tests {
             }
         );
         assert_eq!(
-            parse(&["todo", "list", "--agent", "main", "--all"]).unwrap(),
-            Command::Todo {
-                cmd: TodoCmd::List {
-                    agent: Some("main".into()),
-                    all: true
-                }
-            }
-        );
-        assert_eq!(
             parse(&["chat", "list", "--all"]).unwrap(),
             Command::Chat {
                 cmd: ChatCmd::List { all: true }
@@ -1104,7 +1085,6 @@ mod tests {
             parse(&["repo", "add", "main", "x"]).is_err(),
             "registration is by the agent only"
         );
-        assert!(parse(&["todo", "add", "x"]).is_err(), "read-only");
         assert!(parse(&["handover", "accept", "1"]).is_err(), "read-only");
         assert_eq!(parse(&["daemon"]).unwrap(), Command::Daemon);
     }
@@ -1122,8 +1102,10 @@ mod tests {
                 rename: None,
                 model: None,
                 permission_mode: None,
-                supervise: None,
                 coordinate: None,
+                modes: None,
+                thread_depth: None,
+                effort: None,
                 args: vec![]
             }
         );
@@ -1138,8 +1120,10 @@ mod tests {
                 rename: None,
                 model: None,
                 permission_mode: None,
-                supervise: None,
                 coordinate: None,
+                modes: None,
+                thread_depth: None,
+                effort: None,
                 args: ["-p", "fix the bug", "--model", "x"].map(OsString::from).to_vec()
             }
         );
@@ -1154,15 +1138,17 @@ mod tests {
                 rename: None,
                 model: None,
                 permission_mode: None,
-                supervise: None,
                 coordinate: None,
+                modes: None,
+                thread_depth: None,
+                effort: None,
                 args: ["npm", "test"].map(OsString::from).to_vec()
             }
         );
-        // --model、--supervise 要有名稱，不能與 session 的選項一起
+        // --model 要有名稱，不能與 session 的選項一起
         assert!(matches!(
-            parse(&["agent", "lead", "--model", "opus", "--supervise", "a,b"]).unwrap(),
-            Command::Agent { model: Some(m), supervise: Some(s), .. } if m == "opus" && s == "a,b"
+            parse(&["agent", "lead", "--model", "opus"]).unwrap(),
+            Command::Agent { model: Some(m), .. } if m == "opus"
         ));
         assert!(parse(&["agent", "--model", "opus"]).is_err());
         assert!(parse(&["agent", "lead", "--permission-mode", "plan"]).is_ok());
@@ -1171,12 +1157,19 @@ mod tests {
         assert!(parse(&["agent", "lead", "--permission-mode", "plan", "--", "-p", "x"]).is_err());
         assert!(parse(&["agent", "lead", "--model", "opus", "--shell"]).is_err());
         assert!(parse(&["agent", "lead", "--model", "opus", "--", "-p", "x"]).is_err());
-        assert!(parse(&["agent", "lead", "--supervise", "a", "--remove"]).is_err());
         assert!(matches!(
             parse(&["agent", "lead", "--coordinate", "dev,reviewer"]).unwrap(),
             Command::Agent { coordinate: Some(c), .. } if c == "dev,reviewer"
         ));
         assert!(parse(&["agent", "--coordinate", "dev"]).is_err(), "needs a name");
+        assert!(matches!(
+            parse(&["agent", "lead", "--modes", "chat,coordinate", "--thread-depth", "2", "--effort", "high"]).unwrap(),
+            Command::Agent { modes: Some(m), thread_depth: Some(2), effort: Some(e), .. } if m == "chat,coordinate" && e == "high"
+        ));
+        assert!(parse(&["agent", "--modes", "tasks"]).is_err(), "needs a name");
+        assert!(parse(&["agent", "lead", "--thread-depth", "x"]).is_err());
+        assert!(parse(&["agent", "lead", "--thread-depth", "-1"]).is_err());
+        assert!(parse(&["agent", "lead", "--effort", "high", "--shell"]).is_err());
         assert!(parse(&["agent", "lead", "--coordinate", "dev", "--remove"]).is_err());
         // `--` 之前的未知選項不會被當成 claude 參數
         assert!(parse(&["agent", "-p", "x"]).is_err());

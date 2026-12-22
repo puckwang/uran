@@ -94,7 +94,7 @@ describe("條款風險 (鈴鐺)", () => {
   it("A、D 為紅色 (不能略過)；A 附前往設定與條款說明；C、none 不列", () => {
     const a = allAlerts(base({ terms: view("blocked", "已停止處理 GitLab 任務：…") }), now);
     expect(a).toHaveLength(1);
-    expect(a[0]).toMatchObject({ key: "terms:blocked", tone: "bad", go: { label: "前往設定", to: "#/settings/gitlab" }, link: { href: "https://code.claude.com/docs/en/legal-and-compliance" } });
+    expect(a[0]).toMatchObject({ key: "terms:blocked", tone: "bad", go: { label: "前往設定", to: "#/settings/queue" }, link: { href: "https://code.claude.com/docs/en/legal-and-compliance" } });
     const d = allAlerts(base({ terms: view("key_missing", "已停止處理 GitLab 任務：Environment default 尚未載入 API key，請重建容器。") }), now);
     expect(d[0]).toMatchObject({ key: "terms:key_missing", tone: "bad" });
     expect(d[0]!.link).toBeUndefined();

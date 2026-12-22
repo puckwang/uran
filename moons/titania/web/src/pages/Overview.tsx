@@ -1,5 +1,5 @@
 // 總覽 (#/)：可自訂的 widget (4 欄格線)。順序、大小、隱藏、時間範圍與各 widget 的設定存在這個瀏覽器 (lib/dashboard.ts)。
-// 頂端列固定 (不是 widget)：狀態、訂閱配額、更新、時間範圍、自訂。
+// 頂端列固定 (不是 widget)：更新、時間範圍、自訂 (狀態與訂閱配額在頂列)。
 // 細節在右側的側邊欄 (widget 標題、Agent、環境、任務)，要更詳細再開到該頁；側邊欄可放大到視窗的 50%。
 // 隱藏的 widget 不讀取資料；畫面只用 SVG 屬性與 class (CSP 不允許 style 屬性)。
 
@@ -15,7 +15,7 @@ import { go, href } from "../lib/router";
 import { useAction, useApi } from "../lib/useApi";
 import { stampOf, useArrival, useTick } from "../lib/stamp";
 import { useConnection } from "../lib/stream";
-import { StateBar, STATES, useBoard } from "./BoardWidgets";
+import { useBoard } from "./BoardWidgets";
 import { CARD_DEFAULT, DONE_DEFAULT, useCardMin, useDoneMin } from "../lib/cardWidth";
 import {
   AgentBlade,
@@ -23,7 +23,6 @@ import {
   AgentsSettings,
   AuditBody,
   EnvBlade,
-  StatusBlade,
   QueueSettings,
   RecentSettings,
   EnvsBody,
@@ -39,7 +38,6 @@ import {
   ReposBody,
   ReviewBody,
   SecurityBody,
-  SupervisorBody,
   SystemAside,
   SystemBody,
   SystemSettings,
@@ -127,7 +125,6 @@ const WIDGETS: Record<WidgetId, WidgetDef> = {
   },
   repos: { src: "dash", name: "Repo", icon: "branch", to: "#/agents", info: "GitLab 專案的 bare mirror 與 agent 登記的 repo。", body: (s, full) => <ReposBody s={s} full={full} /> },
   review: { src: "dash", name: "Review 進度", icon: "checklist", to: "#/tasks", info: "agent 的 review checklist：已標記 tag 的項目 / 全部 (agent 回報，僅供參考)。", body: (s, full) => <ReviewBody s={s} full={full} /> },
-  supervisor: { src: "dash", name: "Supervisor", icon: "org", to: "#/agents", info: "supervisor agent 給被監督 Agent 的建議：agent 寫的文字，只是建議，不改權限。", body: (s, full) => <SupervisorBody s={s} full={full} /> },
   gitlab: { src: "dash", name: "GitLab", icon: "gitlab", to: "#/audit/host", info: "agent 經 oberon 的 GitLab 操作 (主機稽核)：Pull 為 clone、checkout、取得討論。", body: (s, full) => <GitlabBody s={s} full={full} /> },
   network: {
     name: "網路",
@@ -377,7 +374,7 @@ export function Overview({ task = null }: { task?: number | null }) {
   const visible = useMemo(() => new Set(layout.items.filter((x) => !x.hide).map((x) => x.id)), [layout]);
   const bladeWidget = target?.kind === "widget" ? target.id : null;
   const needs = (...ids: WidgetId[]) => ids.some((id) => visible.has(id) || id === bladeWidget) || target?.kind === "agent" || target?.kind === "env";
-  const dash = useApi<DashboardView>(needs("system", "trend", "security", "agents", "repos", "review", "supervisor", "gitlab", "network") ? `/api/dashboard?range=${layout.range}` : null, { poll: true, keep: true, keepKey: layout.range });
+  const dash = useApi<DashboardView>(needs("system", "trend", "security", "agents", "repos", "review", "gitlab", "network") ? `/api/dashboard?range=${layout.range}` : null, { poll: true, keep: true, keepKey: layout.range });
   const sys = useApi<SystemView>(needs("system", "agents", "envs") ? "/api/system" : null, POLL);
   const usage = useApi<UsageView>(needs("system", "agents") ? "/api/agents/usage" : null, POLL);
   // 頂端列的配額：一律讀取
@@ -433,7 +430,7 @@ export function Overview({ task = null }: { task?: number | null }) {
     });
   };
   const bladeTitle =
-    target === null ? "" : target.kind === "widget" ? WIDGETS[target.id].name : target.kind === "row" ? target.title : target.kind === "status" ? (STATES.find((x) => x.key === target.key)?.label ?? "") : target.name;
+    target === null ? "" : target.kind === "widget" ? WIDGETS[target.id].name : target.kind === "row" ? target.title : target.name;
   // 標題下的種類：widget、Agent、環境；清單的列為來源 widget (堆疊中前一個) 的名稱
   const from = stack.length > 1 ? stack[stack.length - 2] : null;
   const bladeSub =
@@ -447,8 +444,6 @@ export function Overview({ task = null }: { task?: number | null }) {
           ? "環境"
           : target.kind === "widget"
             ? "Widget"
-            : target.kind === "status"
-              ? "狀態"
             : from?.kind === "widget"
               ? WIDGETS[from.id].name
               : (source ?? "詳細");
@@ -457,11 +452,7 @@ export function Overview({ task = null }: { task?: number | null }) {
       ? WIDGETS[target.id].to
       : target?.kind === "row"
         ? target.to
-        : target?.kind === "status"
-          ? target.key === "approvals"
-            ? "#/approvals"
-            : "#/tasks"
-          : target?.kind === "gitlab"
+        : target?.kind === "gitlab"
             ? href({ page: "gitlab", query: { ...GITLAB_QUERY, kind: target.ref.kind, item: target.ref } })
             : undefined;
 
@@ -475,14 +466,6 @@ export function Overview({ task = null }: { task?: number | null }) {
           按 Enter 在側邊欄看詳細
         </span>
         <div className="ovtop">
-          {board.counts && (
-            <StateBar
-              // 完成與失敗：時間範圍內的合計 (總覽的任務趨勢)；其餘為目前
-              counts={dash.data ? { ...board.counts, done: dash.data.trend.reduce((a, b) => a + b.done, 0), failed: dash.data.trend.reduce((a, b) => a + b.failed, 0) } : board.counts}
-              range={RANGE_LABEL[layout.range]}
-              onOpen={(key) => open({ kind: "status", key })}
-            />
-          )}
           <span className="sp" />
           <button
             type="button"
@@ -600,7 +583,6 @@ export function Overview({ task = null }: { task?: number | null }) {
             {target.kind === "agent" && <AgentBlade s={s} name={target.name} />}
             {target.kind === "env" && <EnvBlade s={s} name={target.name} />}
             {target.kind === "row" && <RowBlade fields={target.fields} />}
-            {target.kind === "status" && <StatusBlade s={s} k={target.key} />}
             {target.kind === "gitlab" && <GitLabDetail key={`${target.ref.kind}${target.ref.project}-${target.ref.iid}`} r={target.ref} />}
           </Blade>
         )}

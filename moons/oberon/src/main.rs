@@ -132,7 +132,7 @@ async fn heartbeat() {
     }
 }
 
-/// 連線且初始化後，每 `poll_secs` 查一次 To-Do；core 確認後才把 To-Do 標為 done。
+/// 連線、初始化且 core 要求輪詢 (`poll`、`set_poll`) 時，每 `poll_secs` 查一次 To-Do；core 確認後才把 To-Do 標為 done。
 /// 每次的結果 (成功與否、To-Do 數、新任務、略過的原因) 回報給 core。收到新的 `init` 時重設記憶
 /// (例如換了 token 或權限後，之前因權限不足略過的 To-Do 會重新檢查)。
 async fn poller(link: Arc<Link>) {
@@ -146,6 +146,11 @@ async fn poller(link: Arc<Link>) {
         if !current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &r)) {
             mem = poll::Memory::default();
             current = Some(r.clone());
+        }
+        // 沒有 Agent 開任務佇列：不輪詢 To-Do 與觸發 label (To-Do 不會被標為 done)，也不回報
+        if !link.polling() {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
         }
         let report = match poll::poll_once(&r.gl, &r.cfg, &mut mem).await {
             Ok(mut out) => {

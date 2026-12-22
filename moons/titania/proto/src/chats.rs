@@ -284,6 +284,12 @@ pub struct ChatView {
     /// agent 以 Task 工具 (TodoWrite、TaskCreate、TaskUpdate) 列出的計畫與進度
     #[serde(default)]
     pub plan: Option<PlanView>,
+    /// 最近一個回合實際使用的模型 (claude 的 init 回報；還沒有回合時為 None，Thread 為 `spawn_thread` 指定的)
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Thread 的 effort (`spawn_thread` 指定的；省略時為 None，用 Agent 的設定)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// 計畫最多顯示的項目數 (多的不記錄)
@@ -292,7 +298,7 @@ pub const MAX_PLAN_STEPS: usize = 50;
 pub const MAX_PLAN_TEXT: usize = 200;
 
 /// 對話的計畫：agent 寫的文字 (core 已遮蔽、換掉看不見的字元、截斷)，只以純文字顯示。
-/// 清單 (`chats.list`、`chats.threads`) 只帶進度，`steps` 為空；事件頁帶完整的項目
+/// 對話清單 (`chats.list`) 與已封存的 Thread (`chats.threads`) 只帶進度，`steps` 為空；事件頁與未封存的 Thread 帶完整的項目
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PlanView {

@@ -41,6 +41,12 @@ export interface TaskView {
   result?: string | null;
   /** 等待回答的提問 (`ask_human`) */
   question?: QuestionView | null;
+  /** 執行它的對話 (Thread 的任務；之後的 core 才有) */
+  chat_id?: string | null;
+  /** 開這段 Thread 的對話標題 (來源為主對話時) */
+  chat_title?: string | null;
+  /** 父任務 (多層 Thread 時) */
+  parent?: number | null;
 }
 
 export interface QuestionView {
@@ -71,7 +77,7 @@ export interface NoticeView {
   id: number;
   created: string;
   agent: string;
-  kind: "action" | "rule" | "parent" | "grant" | string;
+  kind: "action" | "rule" | "parent" | "grant" | "secret" | string;
   text: string;
   approval_id?: number;
   /** 相關核准的狀態 (主對話的核准在 `pending` 時可取消) */
@@ -95,10 +101,10 @@ export interface AgentView {
   stuck_task: number | null;
   /** false：已從設定移除，但還有 session、claim 中的任務或待核准 (不可進入詳情) */
   configured: boolean;
-  /** 這個 Agent 監督的 Agent (不是 supervisor 時為空) */
-  supervises: string[];
   /** 頭像的圖示 (lib/agentColor 的 AGENT_ICONS)；null 為名稱的第一個字 */
   icon?: string | null;
+  /** 開著的工作模式 (`coordinate`、`tasks`；對話一律開著)；舊版 core 沒有這個欄位 */
+  modes?: string[];
 }
 
 export interface AuditEntry {
@@ -294,7 +300,6 @@ export interface Responses {
   "GET /api/terms": TermsView;
   "GET /api/system": SystemView;
   "GET /api/agents/usage": UsageView;
-  "GET /api/agents/todos": AgentTodos;
   "GET /api/tasks/{id}/events": TaskDetail;
   "GET /api/tasks/{id}/drafts": DraftList;
   "POST /api/tasks/{id}/drafts/publish": Published;
@@ -427,20 +432,6 @@ export interface UsageView {
   agents: AgentUsage[];
 }
 
-/** agent 的 todo：`text` 是 agent 寫的 (core 已遮蔽、截斷)，只以純文字顯示 */
-export interface AgentTodo {
-  agent: string;
-  todo_id: number;
-  text: string;
-  status: "open" | "doing" | string;
-  task_id: number | null;
-  updated: string;
-}
-
-export interface AgentTodos {
-  todos: AgentTodo[];
-}
-
 // ---- Agent、Environment、Auto、mirror、使用者層級的 Claude 設定、轉送 (proto 的 agents 模組) ----
 
 /** 任務類型 */
@@ -454,21 +445,25 @@ export interface AgentDetail {
   model: string | null;
   /** permissions.defaultMode；null 為沿用 settings.json */
   permission_mode: string | null;
-  /** 這個 Agent 監督的 Agent */
-  supervises: string[];
-  /** 監督這個 Agent 的 Agent */
-  supervisors: string[];
-  /** 這個 Agent 的對話能開 Thread 指揮的 Agent */
+  /** 這個 Agent 的對話能開 Thread 指揮的其他 Agent；`["*"]` 為全部 */
   coordinates: string[];
+  /** 開著的工作模式 (`coordinate`、`tasks`；對話一律開著)；省略時由前端依 coordinates 推定 (lib/modes) */
+  modes?: string[];
+  /** Thread 最多幾層 (1 到 3)；省略為 1 */
+  thread_depth?: number;
+  /** 主對話可以代你核准的 Thread 請求 (core 依設定回傳，沒設時為 comment、push、create_mr)；舊版 core 省略 */
+  approves?: string[];
+  /** Claude Code 的 effort (low、medium、high、xhigh、max)；null 或省略為 Claude Code 的預設 */
+  effort?: string | null;
   /** 頭像的圖示；null 為名稱的第一個字 */
   icon?: string | null;
   /** 同時執行的任務回合上限 (1 到 8) */
   parallel?: number;
-  /** 自動壓縮：0 關閉、1–100 門檻；null 為預設 */
+  /** 自動壓縮：0 關閉；null 為開啟 */
   compact?: number | null;
   /** 關掉的內建 tool */
   disabled_tools?: string[];
-  /** 自動壓縮的 context 容量 (token)；null 為模型的 context */
+  /** 自動壓縮的 context 容量 (token，100000 以上)；null 為 400000 */
   compact_tokens?: number | null;
   /** false 關閉 1M context；null 為預設 */
   context_1m?: boolean | null;
@@ -998,14 +993,6 @@ export interface ReviewView {
   tags: Record<string, number>;
 }
 
-export interface GuidanceView {
-  from: string;
-  to: string;
-  text: string;
-  created_ms: number;
-  delivered: boolean;
-}
-
 export interface DecoyLock {
   environment: string;
   path: string;
@@ -1021,7 +1008,6 @@ export interface DashboardView {
   approvals: { requested: number; decided: number; avg_response_s: number | null; expired: number };
   agents: DashboardAgent[];
   reviews: ReviewView[];
-  guidance: GuidanceView[];
   /** 鎖檔讀不到時為 null */
   decoys: DecoyLock[] | null;
   /** 設定中的 Agent */
@@ -1057,7 +1043,7 @@ export interface AgentMeta {
   repos: number;
 }
 
-/** 安全事件：action 為 stopped、stop_failed、unwatched、refused、blocked */
+/** 安全事件：action 為 stopped、stop_failed、unwatched、refused、blocked、notified、pushed */
 export interface SecurityEvent {
   ts_ms: number;
   kind: string;
@@ -1130,9 +1116,13 @@ export interface ChatView {
   queued?: QueuedView[];
   /** agent 以 Task 工具列出的計畫 (文字是 agent 寫的，core 已遮蔽、截斷，只以純文字顯示) */
   plan?: PlanView | null;
+  /** 最近一個回合實際使用的模型 (claude 的 init 回報；還沒有回合時為開 Thread 時指定的模型或 null) */
+  model?: string | null;
+  /** 開 Thread 時指定的 effort (沒指定為 null) */
+  effort?: string | null;
 }
 
-/** 清單 (`/api/chats`、`/api/chats/threads`) 只帶進度，`steps` 為空；事件頁帶完整的項目 */
+/** 對話清單 (`/api/chats`) 與已封存的 Thread (`/api/chats/threads`) 只帶進度，`steps` 為空；事件頁與未封存的 Thread 帶完整的項目 */
 export interface PlanView {
   done: number;
   total: number;

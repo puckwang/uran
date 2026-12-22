@@ -27,7 +27,7 @@
     - Environment 的白名單與 Tool 權限、任務回合與核准
 - `core/tests/sandbox.rs`：compose、Containerfile、白名單、managed-settings、managed MCP 的回歸測試
     - 安裝與檢查腳本的繞過案例
-    - 稽核、statusLine 與 guidance 的 hook，需要 jq、curl，沒有時略過
+    - 稽核與 statusLine 的 hook，需要 jq、curl，沒有時略過
 - `core/tests/decoy_watch.rs`：誘餌檔 watcher 的繞過案例，需要 python3
     - `check-lsp.sh`、`install-code-tools.sh` 的繞過案例
 - `core/tests/uran_map.rs`：`uran-map` 的輸出與繞過案例 (symlink、工作目錄、repo 設定的程式、檔名)，需要 git
@@ -49,7 +49,7 @@ A 層 core 以正式的控制通道接上真實的 `miranda control`、`oberon c
 
 | 項目 | 內容 |
 |---|---|
-| MCP HTTP | 握手、tool 清單、claim、complete，todo 只看得到自己的 |
+| MCP HTTP | 握手、tool 清單、claim、complete，移除的 `todo` 不是 tool |
 | GitLab 任務 | 輪詢、trusted 篩選、去重 |
 | checkout、clone | 不帶 token、只有 trusted 文字、路徑穿越被拒 |
 | comment | 清洗，含 token 時拒絕 |
@@ -147,6 +147,7 @@ CLI 在主機 (Apple Silicon) 上執行，不做跨平台編譯。下載、驗�
     - 建置的 job 只有讀取權限，拿不到寫入 repo 與簽署 provenance 的 token
     - `THIRD-PARTY-LICENSES` 由另一個 runner 以 cargo-about 產生，授權不在 `deny.toml` 白名單內就失敗
     - 發佈的 job 比對 SHA-256 後建立 tag 與 Release，附 build provenance attestation
+    - 最後由 `homebrew` job 更新 Homebrew formula，見 [Homebrew formula](#homebrew-formula)
     - 只有對 repo 有寫入權限的人能執行 workflow
 - **macOS VM 原生建置**：`cd core && cargo build --release --locked`，產出 `core/target/release/uran`
 
@@ -160,6 +161,7 @@ CLI 在主機 (Apple Silicon) 上執行，不做跨平台編譯。下載、驗�
 - **3. 釋出**：Actions 的 Release 按 Run workflow，分支選 `master`，輸入 `x.y.z`
     - 建置與測試成功後，workflow 在該 commit 建立 tag `vx.y.z` 與 GitHub Release
 - **4. 確認**：Release 有 `uran-macos-arm64.tar.gz`、`.sha256`、`THIRD-PARTY-LICENSES` 與 release notes
+    - `master` 多一個更新 `Formula/uran.rb` 的 commit
 
 release notes 取 `CHANGELOG.md` 中該版本的段落。
 
@@ -174,3 +176,15 @@ release notes 取 `CHANGELOG.md` 中該版本的段落。
 | | tag 已指向同一個 commit 就沿用，已有的 Release 會覆寫檔案與 notes |
 | 自行推送 tag `v*` | 不會觸發釋出 |
 | | 之後執行 Release 時，tag 不是指向該 commit 就失敗 |
+| 更新 Homebrew formula 失敗 | Release 已完成；修好後在該次執行按 Re-run failed jobs |
+| formula 已是同版或更新的版本 (例如重跑舊版本的釋出) | 不改 formula，避免 brew 降版 |
+| repo 為私有 | 不更新 formula (brew 下載不到私有 Release 的檔案) |
+
+### Homebrew formula
+
+`Formula/uran.rb` 放在本 repo，使用者以 `brew tap puckwang/uran https://github.com/puckwang/uran` 加入。
+
+- release workflow 的 `homebrew` job 只改 formula 的 `url`、`version`、`sha256` 三行，以 Contents API 直接 commit 到 `master` (`GITHUB_TOKEN` 的 `contents: write`，只給這個 job)
+- job 不 checkout，不執行 repo 或相依套件的程式
+- 其他內容 (說明、相依、`test`) 直接在 PR 修改
+- `master` 加上要求 PR 的保護後，這個 commit 會被拒絕，要改成開 PR

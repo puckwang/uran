@@ -1331,7 +1331,6 @@ async fn cookie_alone_is_useless_on_every_api() {
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
-        "GET /api/agents/todos",
         "GET /api/pending",
         "GET /api/tasks/4/events",
         "GET /api/audit/records",
@@ -2063,7 +2062,7 @@ fn admin_answer() -> Answer {
                 "gitlab_ready": true, "waiting": [], "waiting_total": 0, "history": [], "finished": [], "today_done": 0, "today_failed": 0})
             }
             "agents.get" => {
-                json!({"name": "reviewer", "environment": "default", "model": "opus", "supervises": [], "supervisors": ["lead"], "coordinates": [], "memory": "", "settings": "{}",
+                json!({"name": "reviewer", "environment": "default", "model": "opus", "coordinates": [], "memory": "", "settings": "{}",
                 "memory_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
                 "settings_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
                 "usage": {"tools": [{"name": "Bash", "count": 3, "failures": 1}],
@@ -2103,7 +2102,6 @@ fn admin_answer() -> Answer {
                 "agents": [{"name": "main", "run_ms": 1, "done": 1, "failed": 0, "tools": 3, "tool_failures": 1,
                 "input_tokens": 10, "output_tokens": 5, "strip": [0, 1, 2, 3]}], "reviews": [{"agent": "main",
                 "name": "mr-34", "repo": "team/app", "items": 4, "tagged": 2, "tags": {"security": 2}}],
-                "guidance": [{"from": "lead", "to": "main", "text": "run tests", "created_ms": 1, "delivered": true}],
                 "decoys": [{"environment": "default", "path": "/opt/backup/.env", "events": ["open"],
                 "at": "2026-12-07T00:00:00Z"}],
                 "agent_meta": [{"name": "main", "environment": "default", "model": "opus",
@@ -2113,10 +2111,6 @@ fn admin_answer() -> Answer {
                 "agent": "main", "result": "ok"}], "gitlab_polled_ms": 1, "repos": [{"agent": "main",
                 "path": "gitlab/g/p/1/repo", "project": "g/p", "created_ms": 1, "state": "synced", "ahead": 0, "dirty": true, "bytes": 1024}],
                 "system": [{"cpu": 480, "ram": 500, "swap": null, "disk": 730}, null]}),
-            "agents.todos" => {
-                json!({"todos": [{"agent": "main", "todo_id": 1, "text": "write tests", "status": "doing",
-                "task_id": 3, "updated": "2026-12-02T00:00:00Z"}]})
-            }
             "logs.get" => json!({"entries": [{"ts_ms": 1, "source": "egress-1", "message": "a"}]}),
             "learn.status" => json!({"state": "review", "started_ms": 1, "until_ms": 2}),
             "learn.review" => {
@@ -2195,7 +2189,6 @@ async fn admin_views_have_a_fixed_structure() {
         ),
         ("/api/pending", "pending.list"),
         ("/api/terms", "terms.get"),
-        ("/api/agents/todos", "agents.todos"),
         ("/api/logs?service=egress-oberon&lines=500", "logs.get"),
         ("/api/learn", "learn.status"),
         ("/api/agents/detail?name=reviewer", "agents.get"),
@@ -2232,23 +2225,16 @@ async fn admin_views_have_a_fixed_structure() {
     assert!(!r.body.contains("SECRET"));
 }
 
-/// Agent 的 todo 與交接 (唯讀)：查詢參數、POST、路徑的變形不送到 core；core 的結果多欄位、done 狀態、
-/// 型別不符時 502 (不轉送)；文字照 core 的結果原樣以 JSON 回傳 (前端只以純文字顯示)
+/// Agent 的待辦已移除：`/api/agents/todos` 與其變形都是 404，不送到 core
 #[tokio::test]
-async fn agent_todos_are_read_only_and_strict() {
+async fn agent_todos_are_gone() {
     let h = start_with(admin_answer()).await;
     let l = login(h.addr).await;
-    let r = send(h.addr, "GET", "/api/agents/todos", &l.get(), "").await;
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(h.core.last()["args"], json!({}));
-    assert_eq!(r.json()["todos"][0]["status"], "doing");
     let n = h.core.ops().len();
     for (m, path, status) in [
-        ("GET", "/api/agents/todos?agent=main", 400),
-        ("GET", "/api/agents/todos?all=1", 400),
-        ("GET", "/api/agents/todos?=1", 400),
-        ("POST", "/api/agents/todos", 405),
-        ("GET", "/api/agents/todos/", 404),
+        ("GET", "/api/agents/todos", 404),
+        ("GET", "/api/agents/todos?agent=main", 404),
+        ("POST", "/api/agents/todos", 404),
         ("GET", "/api/agents/TODOS", 404),
         ("GET", "/api/agents/%74odos", 404),
         ("GET", "/api/todo", 404),
@@ -2259,36 +2245,6 @@ async fn agent_todos_are_read_only_and_strict() {
         assert_eq!(r.status, status, "{m} {path}: {}", r.body);
     }
     assert_eq!(h.core.ops().len(), n, "nothing reaches the core: {:?}", h.core.ops());
-
-    let todo = json!({"agent": "main", "todo_id": 1, "text": "t", "status": "open", "task_id": null, "updated": "x"});
-    let with = |f: &dyn Fn(&mut Value)| {
-        let mut v = json!({"todos": [todo.clone()]});
-        f(&mut v);
-        v
-    };
-    for bad in [
-        with(&|v| v["todos"][0]["environ"] = json!("SECRET=x")),
-        with(&|v| v["handovers"] = json!([{"reply": "SECRET=x"}])),
-        with(&|v| v["extra"] = json!("SECRET=x")),
-        with(&|v| v["todos"][0]["status"] = json!("done")),
-        with(&|v| v["todos"][0]["status"] = json!("Open")),
-        with(&|v| v["todos"][0]["todo_id"] = json!("1")),
-        with(&|v| {
-            v.as_object_mut().unwrap().remove("todos");
-        }),
-        json!([]),
-    ] {
-        let reply = bad.clone();
-        let h = start_with(Arc::new(move |req: &Value| match req["op"].as_str()? {
-            "agents.todos" => reply_ok(req, reply.clone()),
-            _ => admin_answer()(req),
-        }))
-        .await;
-        let l = login(h.addr).await;
-        let r = send(h.addr, "GET", "/api/agents/todos", &l.get(), "").await;
-        assert_eq!(r.status, 502, "{bad}: {}", r.body);
-        assert!(!r.body.contains("SECRET"), "{}", r.body);
-    }
 }
 
 /// Auto 執行的 session id (16 個小寫 hex 或空字串) 與編號 (0..=999) 照原樣回給畫面；其他 (大小寫、長度、非 hex、隱藏字元、
@@ -2504,7 +2460,7 @@ async fn dashboard_results_are_checked() {
             "quota.get" => json!({"agent": "main", "updated": 1, "five_hour": {"used": 101, "resets_at": 2},
                 "seven_day": null}),
             "dashboard.get" => json!({"from_ms": 1, "bucket_ms": 1, "trend": [], "approvals": {"requested": 0,
-                "decided": 0, "avg_response_s": null, "expired": 0}, "agents": [], "reviews": [], "guidance": [],
+                "decided": 0, "avg_response_s": null, "expired": 0}, "agents": [], "reviews": [],
                 "decoys": null, "agent_meta": [], "env_ips": [], "security": [], "gitlab": [],
                 "gitlab_polled_ms": null, "repos": [], "system": [], "secret": "x"}),
             _ => return default_answer()(req),
@@ -2528,83 +2484,104 @@ async fn auto_and_learn_writes_are_strict() {
     for (path, body) in [
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","concurrency":5,"task_minutes":15,"rules":[],"model":null,"supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","concurrency":5,"task_minutes":15,"rules":[],"model":null,"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":[],"x":1}"#,
+            r#"{"name":"a","environment":"default","model":null,"coordinates":[],"x":1}"#,
         ),
-        // 模型、監督：省略、選項、大小寫、bidi、路徑穿越、重複、重複的 key、型別混淆
+        // 模型、已移除的監督欄位：省略、選項、大小寫、bidi、路徑穿越、重複、重複的 key、型別混淆
         ("/api/agents/save", r#"{"name":"a","environment":"default"}"#),
+        // 工作模式、層數、effort、全部 Agent：大小寫、空白、未知、重複、`*` 混在清單、範圍外
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":"--help","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"permission_mode":null,"coordinates":[],"modes":["Tasks"]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":"Opus","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"permission_mode":null,"coordinates":[],"modes":["tasks","tasks"]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":"opus\u202e","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"permission_mode":null,"coordinates":["*","b"]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":["../b"],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"permission_mode":null,"coordinates":[],"thread_depth":9}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":["b","b"],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"permission_mode":null,"coordinates":[],"effort":"HIGH"}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"model":"opus","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":"--help","coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":"b","supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":"Opus","coordinates":[]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","model":"opus\u202e","coordinates":[]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","model":null,"supervises":["b"],"coordinates":[]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","model":null,"supervisors":["b"],"coordinates":[]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","model":null,"model":"opus","coordinates":[]}"#,
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"a","environment":"default","model":null,"supervises":"b","coordinates":[]}"#,
         ),
         // permission mode：bypassPermissions (含大小寫變形) 與未知值
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"permission_mode":"bypassPermissions","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"permission_mode":"bypassPermissions","coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"permission_mode":"BYPASSPERMISSIONS","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"permission_mode":"BYPASSPERMISSIONS","coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"permission_mode":"plan","permission_mode":"bypassPermissions","supervises":[],"supervisors":[],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"permission_mode":"plan","permission_mode":"bypassPermissions","coordinates":[]}"#,
         ),
         // 指揮：路徑穿越、大小寫、重複、型別混淆、bidi、重複的 key、省略
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":["../b"]}"#,
+            r#"{"name":"a","environment":"default","model":null,"coordinates":["../b"]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":["B"]}"#,
+            r#"{"name":"a","environment":"default","model":null,"coordinates":["B"]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":["b","b"]}"#,
+            r#"{"name":"a","environment":"default","model":null,"coordinates":["b","b"]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":"b"}"#,
+            r#"{"name":"a","environment":"default","model":null,"coordinates":"b"}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":["b\u202e"]}"#,
+            r#"{"name":"a","environment":"default","model":null,"coordinates":["b\u202e"]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[],"coordinates":["a"],"coordinates":[]}"#,
+            r#"{"name":"a","environment":"default","model":null,"coordinates":["a"],"coordinates":[]}"#,
         ),
         (
             "/api/agents/save",
-            r#"{"name":"a","environment":"default","model":null,"supervises":[],"supervisors":[]}"#,
+            r#"{"name":"a","environment":"default","model":null}"#,
         ),
         (
             "/api/agents/file",
@@ -2853,21 +2830,33 @@ async fn auto_and_learn_writes_are_strict() {
     for (path, body, op, args) in [
         (
             "/api/agents/save",
-            r#"{"name":"rev","environment":"web","model":"opus","permission_mode":"acceptEdits","supervises":["a"],"supervisors":[],"coordinates":["b"]}"#,
+            r#"{"name":"rev","environment":"web","model":"opus","permission_mode":"acceptEdits","coordinates":["b"]}"#,
             "agents.save",
             json!({"name": "rev", "environment": "web",
-                   "model": "opus", "permission_mode": "acceptEdits", "supervises": ["a"], "supervisors": [], "coordinates": ["b"],
+                   "model": "opus", "permission_mode": "acceptEdits", "coordinates": ["b"],
                    "icon": null, "parallel": 1, "compact": null, "compact_tokens": null,
                    "context_1m": null, "subagent_model": null, "read_gate": null, "disabled_tools": []}),
         ),
+        // 省略的 modes、thread_depth、effort 轉送時仍省略 (core 保留原值)；effort 的 null 照送 (清除)
         (
             "/api/agents/save",
-            r#"{"name":"rev","environment":"web","model":null,"permission_mode":null,"supervises":[],"supervisors":[],"coordinates":[],"icon":"rocket","parallel":3,"compact":80,"compact_tokens":150000,"context_1m":false,"subagent_model":"sonnet","read_gate":0}"#,
+            r#"{"name":"rev","environment":"web","model":"opus","permission_mode":null,"coordinates":[],"effort":null}"#,
             "agents.save",
             json!({"name": "rev", "environment": "web",
-                   "model": null, "permission_mode": null, "supervises": [], "supervisors": [], "coordinates": [],
-                   "icon": "rocket", "parallel": 3, "compact": 80, "compact_tokens": 150000, "context_1m": false,
-                   "subagent_model": "sonnet", "read_gate": 0, "disabled_tools": []}),
+                   "model": "opus", "permission_mode": null, "coordinates": [],
+                   "icon": null, "parallel": 1, "compact": null, "compact_tokens": null,
+                   "context_1m": null, "subagent_model": null, "read_gate": null, "disabled_tools": [],
+                   "effort": null}),
+        ),
+        (
+            "/api/agents/save",
+            r#"{"name":"rev","environment":"web","model":null,"permission_mode":null,"coordinates":["*"],"modes":["coordinate","tasks"],"thread_depth":2,"effort":"max","icon":"rocket","parallel":3,"compact":0,"compact_tokens":150000,"context_1m":false,"subagent_model":"sonnet","read_gate":0}"#,
+            "agents.save",
+            json!({"name": "rev", "environment": "web",
+                   "model": null, "permission_mode": null, "coordinates": ["*"],
+                   "icon": "rocket", "parallel": 3, "compact": 0, "compact_tokens": 150000, "context_1m": false,
+                   "subagent_model": "sonnet", "read_gate": 0, "disabled_tools": [],
+                   "modes": ["coordinate", "tasks"], "thread_depth": 2, "effort": "max"}),
         ),
         (
             "/api/agents/file",

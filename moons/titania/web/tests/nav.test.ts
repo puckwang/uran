@@ -14,14 +14,15 @@ describe("左側導覽的對話清單", () => {
   const ids = (x: { open: { id: string }[]; archived: { id: string }[] }) => [x.open.map((c) => c.id), x.archived.map((c) => c.id)];
   it("分成未封存與已封存；預設不列 Thread，篩選打開時列出", () => {
     expect(ids(navChats(rows, false))).toEqual([["a", "c"], ["d"]]);
-    expect(ids(navChats(rows, true))).toEqual([["a", "b", "c"], ["d", "e"]]);
+    // 等你處理的排在最上面
+    expect(ids(navChats(rows, true))).toEqual([["b", "a", "c"], ["d", "e"]]);
   });
   it("依 Agent 篩選", () => {
     expect(ids(navChats(rows, true, "dev"))).toEqual([["b", "c"], ["e"]]);
     expect(ids(navChats(rows, false, "nobody"))).toEqual([[], []]);
   });
-  it("頭像外框：完成綠、執行中與等你回答橘、閒置黑、封存灰、失敗紅；未知狀態當閒置", () => {
-    expect(["review", "running", "waiting", "idle", "closed", "failed", "x"].map(chatRing)).toEqual(["done", "live", "run", "idle", "off", "bad", "idle"]);
+  it("頭像外框：完成綠、執行中藍 (轉圈)、等你琥珀、閒置黑、封存灰、失敗紅；未知狀態當閒置", () => {
+    expect(["review", "running", "waiting", "idle", "closed", "failed", "x"].map(chatRing)).toEqual(["done", "live", "wait", "idle", "off", "bad", "idle"]);
   });
 });
 

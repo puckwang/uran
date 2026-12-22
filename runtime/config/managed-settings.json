@@ -264,22 +264,6 @@
             "type": "command",
             "command": "sh /opt/uran/hooks/report",
             "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "sh /opt/uran/hooks/guidance",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "sh /opt/uran/hooks/guidance",
-            "timeout": 5
           }
         ]
       }

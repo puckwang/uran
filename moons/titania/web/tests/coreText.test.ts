@@ -37,7 +37,6 @@ describe("core 的代碼與訊息 → 中文", () => {
   });
 
   it("操作失敗的訊息：整句比對，欄位前綴保留；不認得的為 null", () => {
-    expect(errorText("at most 200 open or doing todos per agent")).toBe("每個 Agent 最多 200 個未完成的待辦");
     expect(errorText("minutes: at most 480 minutes")).toBe("minutes：最多 480 分鐘");
     expect(errorText("too many requests; try again in a minute")).toBe("請求太頻繁，請稍後再試");
     expect(errorText("name: already exists")).toBe("name：已存在");

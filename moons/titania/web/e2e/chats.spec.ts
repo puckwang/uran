@@ -54,7 +54,10 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(pane.locator(".ch-hello")).toHaveText("M要 main 做什麼？");
   await expect(pane.getByRole("combobox", { name: "Agent" })).toContainText("main");
-  await expect(pane.locator(".cmp-tools .tag")).toHaveCount(0);
+  // Agent 選單旁標出開著的模式 (main 開著指揮)
+  await expect(pane.getByLabel("main 開著的模式")).toHaveText("指揮");
+  // 還沒有回合：顯示 Agent 設定的模型 (main 沒有設定 model，為預設模型)；不顯示 permission mode
+  await expect(pane.locator(".cmp-tools .tag")).toHaveText(["預設模型"]);
   const first = pane.getByRole("textbox", { name: "第一句" });
   await expect(first).toBeFocused();
   // 空白不能送出 (Enter 也一樣)
@@ -127,10 +130,10 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await expect(page.getByRole("textbox", { name: "下一句" })).toHaveAttribute("placeholder", "回合進行中：送出的訊息會在回合結束後送出");
   await expect(main.getByRole("button", { name: "停止" })).toBeVisible();
   // 導覽：等你回答的數字與清單上的點
-  // 左側不顯示「N 個詢問等你回答」，只在對話列以點標示；頭像外框為執行中
+  // 左側不顯示「N 個詢問等你回答」，只在對話列以「等你」標籤標示；頭像外框為等你 (琥珀)
   await expect(nav.getByText(/詢問等你/)).toHaveCount(0);
-  await expect(nav.locator(".navc-row .navc-dot")).toHaveCount(1);
-  await expect(nav.locator(".navc-row .av-ring")).toHaveClass(/run/);
+  await expect(nav.locator(".navc-row .navc-wait")).toHaveText("等你");
+  await expect(nav.locator(".navc-row .av-ring")).toHaveClass(/av-ring-wait/);
   await card.getByRole("button", { name: "允許" }).click();
   await expect(card.locator(".ch-permit-r")).toContainText("已允許");
   await expect(main.locator(".ch-text").last()).toHaveText("測試通過。");
@@ -340,6 +343,14 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   const login30 = board.locator(".co-card", { hasText: "修登入 30 分鐘就逾時" });
   await expect(login30.locator(".av-prog-fg")).toHaveAttribute("stroke-dasharray", "50 100");
   await expect(login30).toContainText("計畫 2/4");
+  // 面板的卡片：只有進行中的那一項與「還有 n 項 · 展開」；展開列出所有項目
+  const login30Li = board.locator(".co-li", { hasText: "修登入 30 分鐘就逾時" });
+  await expect(login30Li.locator(".plan-s")).toHaveText(["進行中：修正並補測試 <img src=x onerror=alert(1)>"]);
+  await login30Li.getByRole("button", { name: /^還有 1 項 · 展開計畫/ }).click();
+  await expect(login30Li.locator(".plan-s")).toHaveCount(4);
+  await expect(login30Li.locator(".plan-s.completed .plan-x").first()).toHaveCSS("text-decoration-line", "line-through");
+  await login30Li.getByRole("button", { name: /^收起計畫/ }).click();
+  await expect(login30Li.locator(".plan-s")).toHaveCount(1);
   await login30.click();
   const planned = page.getByRole("region", { name: "Thread" }).getByRole("region", { name: "計畫" });
   const planHead = planned.getByRole("button", { name: /計畫/ });
@@ -362,7 +373,17 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   await page.getByRole("link", { name: "主對話" }).first().click();
   await expect(page).toHaveURL(new RegExp(`${main}$`));
   // 主對話裡開出的 Thread 有連結；面板分組：等你回答與失敗在「等你處理」
-  await expect(page.locator(".co-chip")).toHaveCount(3);
+  const cards = page.locator(".co-tc");
+  await expect(cards).toHaveCount(3);
+  // 執行中的 Thread 預設展開計畫 (勾選清單)，其他收起只顯示完成數
+  const runCard = page.getByRole("group", { name: "Thread：修登入 30 分鐘就逾時" }).first();
+  await expect(runCard.locator(".plan-s")).toHaveText(["已完成：重現逾時", "已完成：找出 TTL 的單位錯誤", "進行中：修正並補測試 <img src=x onerror=alert(1)>", "未開始：開 MR"]);
+  await expect(runCard.locator("img")).toHaveCount(0);
+  await expect(runCard.getByRole("button", { name: "計畫 2/4，收起" })).toHaveAttribute("aria-expanded", "true");
+  await runCard.getByRole("button", { name: "計畫 2/4，收起" }).click();
+  await expect(runCard.locator(".plan-s")).toHaveCount(0);
+  await runCard.getByRole("button", { name: "計畫 2/4，展開" }).click();
+  await expect(runCard.locator(".plan-s")).toHaveCount(4);
   // Thread 操作與回合結束折疊：展開後才看得到
   const quiet = page.locator("details.ch-quiet").filter({ hasText: "Thread 操作" }).first();
   await expect(quiet.getByText("mcp__uran__read_thread")).toBeHidden();
@@ -398,7 +419,7 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   await expect(toggle).toBeVisible();
   await toggle.click();
   await expect(board).toBeVisible();
-  await page.locator(".co-chip").first().click();
+  await page.locator(".co-tc-a").first().click();
   await expect(page).toHaveURL(/\?side=00000000-0000-4000-8000-000000000002$/);
   await check();
 });
@@ -407,11 +428,19 @@ test("對話頁按頂列的核准：開在右分割，再按一次關閉；不�
   await page.setViewportSize({ width: 1400, height: 900 });
   const check = await guard(page);
   await request.get("/__e2e/coordinator");
+  // 其他測試可能已處理掉初始的待核准 (/__e2e/reset 不還原核准)
+  await request.get("/__e2e/approvals?reset=1");
   await login(page);
   const main = "00000000-0000-4000-8000-000000000001";
   await page.goto(`/#/chats/${main}`);
-  const btn = page.locator("a.hdr-appr");
+  const btn = page.getByRole("banner").getByRole("link", { name: /^待核准/ });
   await expect(btn).toHaveAttribute("href", `#/chats/${main}?side=approvals`);
+  // 有待核准：頂列按鈕醒目；這段對話的 Agent 的待核准列在輸入框上方，連到同一個右分割
+  await expect(btn).toHaveClass(/\bhot\b/);
+  const bar = page.locator(".ch-appr");
+  await expect(bar).toContainText("1 筆等你核准");
+  await expect(bar).toContainText("改 CI 的 push");
+  await expect(bar.getByRole("link", { name: "檢視並核准" })).toHaveAttribute("href", `#/chats/${main}?side=approvals`);
   await btn.click();
   await expect(page).toHaveURL(new RegExp(`#/chats/${main}\\?side=approvals$`));
   const side = page.getByRole("region", { name: "核准" });

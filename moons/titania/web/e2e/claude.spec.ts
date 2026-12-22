@@ -130,42 +130,6 @@ test("核准：core 的動作名稱以中文顯示 (卡片、類型篩選、已�
   await done();
 });
 
-test("Agent 的待辦：清單頁的「待辦」分頁 (依 Agent 分組、狀態、任務連結)、卡片的待辦數連過去；Agent 頁一直有待辦 (沒有時「沒有待辦」)", async ({ page }) => {
-  const done = await guard(page);
-  await login(page);
-  await page.goto("/#/agents");
-  const tabs = page.getByRole("navigation", { name: "檢視" });
-  await expect(tabs.getByRole("link")).toHaveText(["Agent 4", "待辦 4"]);
-  await page.locator(".acard").filter({ has: page.getByRole("heading", { name: "main", exact: true }) }).getByRole("link", { name: "main 的待辦 3 項" }).click();
-  await expect(page).toHaveURL(/#\/agents\?view=todos$/);
-  await expect(tabs.getByRole("link", { name: /^待辦/ })).toHaveAttribute("aria-current", "page");
-  await expect(page.locator(".acard")).toHaveCount(0);
-  const all = page.getByRole("region", { name: "所有待辦" });
-  await expect(all).toContainText("共 4 項 · 進行中 1 · 待辦 3");
-  const main = all.getByRole("group", { name: "main 的待辦" });
-  await expect(main.getByRole("heading")).toHaveText("main3");
-  await expect(main.locator("li .chip")).toHaveText(["進行中", "待辦", "待辦"]);
-  await expect(main.locator("li").first()).toContainText("補上登入流程的整合測試");
-  await expect(main.locator("li").first().getByRole("link", { name: "#12" })).toHaveAttribute("href", "#/tasks?id=12");
-  await expect(main.locator("li").nth(2)).toContainText("<img src=x onerror=alert(1)> �gnp.exe�尾");
-  const reviewer = all.getByRole("group", { name: "reviewer 的待辦" });
-  await expect(reviewer.locator("li")).toHaveCount(1);
-  await expect(all.getByRole("group", { name: "auto-1 的待辦" })).toHaveCount(0);
-  await reviewer.getByRole("link", { name: "reviewer" }).click();
-  await expect(page).toHaveURL(/#\/agents\/reviewer$/);
-  await expect(page.getByRole("region", { name: "待辦" }).locator("li")).toHaveCount(1);
-  // 沒有待辦的 Agent：仍有待辦區塊
-  await page.goto("/#/agents/auto-1");
-  const todo = page.getByRole("region", { name: "待辦" });
-  await expect(todo.getByRole("heading")).toHaveText("待辦 0");
-  await expect(todo).toContainText("沒有待辦");
-  await todo.getByRole("link", { name: "所有 Agent 的待辦" }).click();
-  await expect(page).toHaveURL(/#\/agents\?view=todos$/);
-  await tabs.getByRole("link", { name: /^Agent/ }).click();
-  await expect(page.locator(".acard")).toHaveCount(4);
-  await done();
-});
-
 test("設定的層級：每個編輯 CLAUDE.md、settings.json 的地方都有 (預設收合一行、展開列出各層並標示目前的)", async ({ page }) => {
   const done = await guard(page);
   await login(page);
@@ -192,8 +156,9 @@ test("設定的層級：每個編輯 CLAUDE.md、settings.json 的地方都有 (
   await page.goto("/#/environments/web");
   await check("CLAUDE.md 設定的層級", "設定的層級 · 第 3 層 (共 5 層)：環境", "~/.uran/environments/web/CLAUDE.md = 容器內 ~/.claude/CLAUDE.md", 5);
   await check("settings.json 設定的層級", "設定的層級 · 第 3 層 (共 3 層)：全域 + 環境合併 · 環境的部分", "permissions 清單合併", 3);
-  await page.goto("/#/agents/main");
+  await page.goto("/#/agents/main?section=claude");
   await check("CLAUDE.md 設定的層級", "設定的層級 · 第 4 層 (共 5 層)：Agent", "/workspace/main/CLAUDE.md", 5);
+  await page.goto("/#/agents/main?section=permissions");
   await check("settings.json 設定的層級", "設定的層級 · 第 2 層 (共 3 層)：Agent 的 Tool 權限", "--settings，只有 permissions", 3);
   const s = page.getByRole("group", { name: "settings.json 設定的層級" });
   await s.getByRole("button", { name: "層級說明" }).click();
@@ -400,8 +365,6 @@ test.describe("截圖", () => {
         }],
         ["settings-claude-memory", "#/settings/claude/memory", async (p) => p.getByRole("button", { name: "層級說明" }).click()],
         ["settings-claude", "#/settings/claude", null],
-        ["agents-todos", "#/agents?view=todos", null],
-        ["agent-todo-empty", "#/agents/auto-1", async (p) => p.getByRole("region", { name: "待辦" }).scrollIntoViewIfNeeded()],
       ];
       for (const [name, route, act] of shots) {
         await page.goto(`/${route}`);

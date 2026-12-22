@@ -1,11 +1,12 @@
 // 一段對話的事件：開啟時從頭讀 (每次最多 200 筆，more 時接著讀)，之後訂閱 `after=<起點>` 的即時更新 (3 秒)。
 // 起點只在落後最後一筆 REBASE 個以上時才前進 (lib/chat 的 streamBase)：不會每來一批就重新連線串流。
 // 推送與 GET 以 seq 合併 (lib/chat 的 mergeEvents)，重複或較舊的不重複顯示。
+// 最近開過的幾段對話留在記憶體 (lib/chat 的 ChatCache)：再開時先顯示，只讀之後的事件，不必每次從頭讀與顯示載入中。
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { ChatEvent, ChatEventsPage, ChatView } from "../api/types";
-import { lastSeq, mergeEvents, streamBase } from "./chat";
+import { ChatCache, lastSeq, mergeEvents, streamBase } from "./chat";
 import { query } from "./format";
 import { subscribe } from "./stream";
 
@@ -22,6 +23,14 @@ export interface ChatEvents {
   refresh: () => void;
 }
 
+/** 最近開過的對話 (登出時清除：clearChatCache) */
+const cache = new ChatCache<ChatView, ChatEvent>();
+
+/** 登出、session 失效時清除記憶體裡的對話 */
+export function clearChatCache(): void {
+  cache.clear();
+}
+
 const path = (id: string, after: number) => `/api/chats/events${query({ id, after })}`;
 
 export function useChatEvents(id: string): ChatEvents {
@@ -36,15 +45,26 @@ export function useChatEvents(id: string): ChatEvents {
   // 這次開啟的讀取狀態：同時只讀一次 (讀取中又被要求時讀完再讀一次)；換對話或卸載後 (live 為 false) 的結果丟掉
   const run = useRef<{ busy: boolean; again: boolean; live: boolean } | null>(null);
 
-  const apply = useCallback((page: ChatEventsPage) => {
-    const merged = mergeEvents(ref.current, page.events);
-    if (merged.length !== ref.current.length) {
-      ref.current = merged;
-      setEvents(merged);
-    }
-    // 較舊的推送 (updated_ms 比畫面上的早) 不蓋過
-    setChat((c) => (c === null || page.chat.updated_ms >= c.updated_ms ? page.chat : c));
-  }, []);
+  // 目前的對話資訊 (寫入快取用)
+  const chatRef = useRef<ChatView | null>(null);
+
+  const apply = useCallback(
+    (page: ChatEventsPage) => {
+      const merged = mergeEvents(ref.current, page.events);
+      if (merged.length !== ref.current.length) {
+        ref.current = merged;
+        setEvents(merged);
+      }
+      // 較舊的推送 (updated_ms 比畫面上的早) 不蓋過
+      const c = chatRef.current;
+      if (c === null || page.chat.updated_ms >= c.updated_ms) {
+        chatRef.current = page.chat;
+        setChat(page.chat);
+      }
+      cache.put(id, { chat: chatRef.current ?? page.chat, events: ref.current });
+    },
+    [id],
+  );
 
   const fetchNew = useCallback(
     async (poll: boolean) => {
@@ -76,21 +96,23 @@ export function useChatEvents(id: string): ChatEvents {
     [id, apply],
   );
 
-  // 開啟：從頭讀
+  // 開啟：最近開過的先顯示，讀之後的事件；沒有時從頭讀
   useEffect(() => {
     const r = { busy: false, again: false, live: true };
     run.current = r;
-    ref.current = [];
-    setEvents([]);
-    setChat(null);
+    const kept = cache.get(id);
+    ref.current = kept?.events ?? [];
+    chatRef.current = kept?.chat ?? null;
+    setEvents(ref.current);
+    setChat(chatRef.current);
     setError(null);
-    setLoading(true);
+    setLoading(kept === undefined);
     setBase(null);
     void fetchNew(false);
     return () => {
       r.live = false;
     };
-  }, [fetchNew]);
+  }, [id, fetchNew]);
 
   // 即時更新：起點之後的事件；還有更多時接著讀
   const last = lastSeq(events);

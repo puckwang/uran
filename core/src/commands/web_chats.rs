@@ -244,14 +244,16 @@ pub(super) fn ready(ctx: &Context, cfg: &Config, c: &store_chats::Chat) -> Resul
     check_agent(ctx, cfg, &c.agent)
 }
 
-/// 主對話的所有 Thread (含已結束的)
+/// 主對話的所有 Thread (含已結束的)：未封存的帶計畫的項目 (主對話的勾選清單)，已封存的只帶進度
 pub(super) fn threads(ctx: &Context, a: &ChatById) -> OpResult {
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;
     let list = s.threads(&c.id).map_err(internal)?;
     let threads = fit(list.iter().map(|c| {
         let mut v = chat::view(c);
-        brief_plan(&mut v);
+        if v.state == "closed" {
+            brief_plan(&mut v);
+        }
         v
     }));
     to_value(ThreadList {
@@ -337,6 +339,8 @@ fn start_task(
         .get(task_id)
         .map_err(internal)?
         .ok_or_else(|| format!("task {task_id} does not exist"))?;
+    // 立即開始：只交給開了任務佇列的 Agent
+    super::daemon::require_task_queue(cfg, name).map_err(|e| crate::sanitize::terminal_safe(&e.0))?;
     check_task(ctx, cfg, &s, &t, name, untrusted_ok)?;
     if let Some(id) = chat_id {
         let c = get(&s, id)?;
@@ -546,8 +550,12 @@ pub(super) fn dispatch_tick(ctx: &Context, s: &Store, retry: &mut DispatchRetry)
 /// 立即開始的任務檢查 (`docs/web/chats.md`「開始」)：不受信任的任務要使用者在確認對話框同意 (`untrusted_ok`)
 /// 或有已核准的舊核准；有多人可觸發而只能以 API key 執行時，Environment 的容器要載入 API key
 fn check_task(ctx: &Context, cfg: &Config, s: &Store, t: &Task, name: &str, untrusted_ok: bool) -> Result<(), String> {
-    if t.status != Status::Queued || t.held {
+    if t.status != Status::Queued {
         return Err(format!("task {} is not waiting in the queue", t.id));
+    }
+    // 保留中：說明在等什麼 (向 GitLab 確認、使用者的回答或核准)，而不是「不在佇列」
+    if t.held {
+        return Err(format!("task {} is {}", t.id, task_run::waiting_reason(s, t, true)));
     }
     if task_run::task_kind(t).is_none() {
         return Err(format!("task {} cannot be started from the WebUI", t.id));
@@ -734,7 +742,9 @@ pub(super) fn close(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult {
     Ok(json!({}))
 }
 
-/// 取消封存：Agent 要還在設定中 (Agent 被刪除而封存的不能取消)；主對話的 Thread 不跟著取消封存
+/// 取消封存：Agent 要還在設定中 (Agent 被刪除而封存的不能取消)；主對話的 Thread 不跟著取消封存。
+/// Thread 的任務已結束 (`done`、`failed`、`cancelled`) 時一併重新開啟 (同任務頁的重新開啟，同一個 transaction)，
+/// 回 `{task}`
 pub(super) fn reopen(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult {
     let cfg = load_cfg(ctx)?;
     let s = store(ctx)?;
@@ -745,9 +755,37 @@ pub(super) fn reopen(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult 
     if !cfg.agents.contains_key(&c.agent) {
         return Err(format!("agent {} does not exist", c.agent));
     }
-    audit_first(ctx, "chat", Some(actor), json!({"action": "reopen", "chat": c.id}))?;
-    s.chat_reopen(&c.id).map_err(|e| e.0)?;
-    Ok(json!({}))
+    let ended = ended_thread_task(&s, &c)?;
+    let mut fields = json!({"action": "reopen", "chat": c.id});
+    if let Some(t) = ended {
+        fields["task_id"] = json!(t);
+        // 任務頁的重新開啟同樣是放寬
+        fields["loosening"] = json!(true);
+    }
+    audit_first(ctx, "chat", Some(actor), fields)?;
+    match ended {
+        Some(t) => {
+            s.reopen(t, &format!("web:{}", actor.as_str())).map_err(|e| e.0)?;
+        }
+        None => {
+            s.chat_reopen(&c.id).map_err(|e| e.0)?;
+        }
+    }
+    Ok(json!({"task": ended}))
+}
+
+/// Thread 的任務 (來源 `thread`、屬於這段 Thread) 已結束時回傳它的 id
+fn ended_thread_task(s: &Store, c: &Chat) -> Result<Option<i64>, String> {
+    let Some(id) = c.task_id.filter(|_| c.parent.is_some()) else {
+        return Ok(None);
+    };
+    let t = s.get(id).map_err(internal)?;
+    Ok(t.filter(|t| {
+        t.source == "thread"
+            && t.chat_id.as_deref() == Some(c.id.as_str())
+            && matches!(t.status, Status::Done | Status::Failed | Status::Cancelled)
+    })
+    .map(|t| t.id))
 }
 
 /// 改標題 (使用者改過的，agent 的 `set_title` 不再覆蓋)；秘密照樣遮蔽
@@ -884,9 +922,50 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
         let mut cfg = Config::default();
-        cfg.agents.insert("main".into(), Default::default());
+        // main 開了任務佇列 (可以被指派、分派、立即開始)；chatty 只有對話
+        cfg.agents.insert(
+            "main".into(),
+            crate::agents::AgentEntry {
+                modes: vec!["tasks".into()],
+                ..Default::default()
+            },
+        );
+        cfg.agents.insert("chatty".into(), Default::default());
         cfg.save(&home).unwrap();
         (tmp, Context::for_test(home, cfg))
+    }
+
+    /// 沒開任務佇列的 Agent：由 MR 建立並指定、批次分派、立即開始都拒絕並說明，不建立任務、不 claim
+    #[test]
+    fn agents_without_the_task_queue_get_no_tasks() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let before = s.list(true).unwrap().len();
+        for (op, args) in [
+            (
+                "tasks.mr",
+                json!({"project": "g/p", "iid": 1, "agent": "chatty", "body": "x"}),
+            ),
+            (
+                "tasks.mr",
+                json!({"project": "g/p", "iid": 1, "agent": "chatty", "body": "x", "start": true}),
+            ),
+            (
+                "tasks.dispatch",
+                json!({"agent": "chatty", "items": [{"kind": "mr", "project": "g/p", "iid": 1}], "body": "x", "start": false}),
+            ),
+        ] {
+            let r = call(&c, op, args.clone());
+            assert!(err(&r).contains("chatty has the task queue off"), "{op} {args}: {r}");
+        }
+        assert_eq!(s.list(true).unwrap().len(), before, "no task created");
+        let t = s.add("t", "body", "user").unwrap();
+        let r = call(&c, "chats.start", json!({"agent": "chatty", "task_id": t}));
+        assert!(err(&r).contains("task queue off"), "{r}");
+        assert_eq!(s.get(t).unwrap().unwrap().status, Status::Queued);
+        // 名稱的大小寫不同是別的 (不存在的) Agent
+        let r = call(&c, "chats.start", json!({"agent": "Main", "task_id": t}));
+        assert_eq!(r["ok"], false, "{r}");
     }
 
     fn call_with(ctx: &Context, limiter: &Limiter, op: &str, args: Value) -> Value {
@@ -1321,6 +1400,45 @@ mod tests {
         );
     }
 
+    /// Thread 清單：未封存的帶計畫的項目，已封存的與對話清單只帶進度
+    #[test]
+    fn thread_list_carries_plan_steps_until_archived() {
+        let (_t, c) = ctx();
+        let main = chat_in(&c, "idle");
+        let s = Store::open(&c.home).unwrap();
+        let plan = r#"{"steps":[{"text":"a","status":"completed"},{"text":"b","status":"in_progress"}]}"#;
+        let mut ids = Vec::new();
+        for i in 0..2 {
+            let id = format!("00000000-0000-4000-8000-{i:012}");
+            let t = store_chats::NewThread {
+                id: &id,
+                agent: "main",
+                environment: crate::agents::DEFAULT_ENV,
+                parent: &main,
+                title: "t",
+                ..Default::default()
+            };
+            s.thread_spawn(&t, "go", "main").unwrap();
+            s.chat_set_plan(&id, plan).unwrap();
+            ids.push(id);
+        }
+        s.chat_transition(&ids[1], store_chats::Transition::Close).unwrap();
+        s.chat_set_plan(&main, plan).unwrap();
+        let v = call(&c, "chats.threads", json!({"id": main}));
+        let threads = v["result"]["threads"].as_array().unwrap();
+        let by = |id: &str| threads.iter().find(|t| t["id"] == id).unwrap()["plan"].clone();
+        assert_eq!(
+            by(&ids[0]),
+            json!({"done": 1, "total": 2, "current": "b", "steps": [{"text": "a", "status": "completed"}, {"text": "b", "status": "in_progress"}]})
+        );
+        assert_eq!(by(&ids[1])["steps"], json!([]));
+        assert_eq!(by(&ids[1])["total"], 2);
+        let v = call(&c, "chats.list", json!({"all": true}));
+        for chat in v["result"]["chats"].as_array().unwrap() {
+            assert_eq!(chat["plan"]["steps"], json!([]), "{chat}");
+        }
+    }
+
     /// 清單超過上限：只列最近的 LIST_MAX 段，標示截斷
     #[test]
     fn list_reports_truncation() {
@@ -1576,5 +1694,133 @@ mod tests {
         );
         assert!(err(&v).contains("no agent"));
         assert!(audits(&c).contains("tasks.dispatch"));
+    }
+
+    /// `tasks.mr` 勾「建立後立即開始」：任務保留中 (向 GitLab 確認) 時不直接開始，排入分派佇列，確認後由 daemon 開始；
+    /// 沒有 Agent 時拒絕。保留中的任務按立即開始：說明在等什麼，而不是「不在佇列」
+    #[test]
+    fn task_mr_start_waits_for_the_check() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let v = call(
+            &c,
+            "tasks.mr",
+            json!({"kind": "issue", "project": "g/p", "iid": 5, "body": "", "start": true}),
+        );
+        assert!(err(&v).contains("choose an agent"), "{v}");
+        assert!(s.dispatch_list().unwrap().is_empty());
+        let v = call(
+            &c,
+            "tasks.mr",
+            json!({"kind": "issue", "project": "g/p", "iid": 5, "agent": "main", "body": "", "start": true}),
+        );
+        assert_eq!(v["ok"], true, "{v}");
+        let id = v["result"]["id"].as_i64().unwrap();
+        let t = s.get(id).unwrap().unwrap();
+        assert!(t.held && t.is_unresolved_item());
+        assert_eq!(
+            s.dispatch_list().unwrap(),
+            vec![(id, "main".to_string(), "uran".to_string())]
+        );
+        assert!(audits(&c).contains("\"start\":true"));
+        let v = call(&c, "chats.start", json!({"agent": "main", "task_id": id}));
+        assert!(err(&v).contains("checking the item on GitLab"), "{v}");
+        // start 省略：只建立，不排隊
+        let v = call(
+            &c,
+            "tasks.mr",
+            json!({"kind": "mr", "project": "g/p", "iid": 6, "agent": "main", "body": ""}),
+        );
+        assert_eq!(v["ok"], true, "{v}");
+        assert_eq!(s.dispatch_list().unwrap().len(), 1);
+    }
+
+    /// 取消封存 Thread：因封存而結束 (done、failed) 或被取消 (cancelled) 的任務一併回到 claimed (由那段 Thread)，
+    /// 稽核帶任務；沒有任務的對話、任務回合的對話、還沒結束的任務不動；主對話已封存時兩者都不變
+    #[test]
+    fn reopening_a_thread_reopens_its_ended_task() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let lead = chat_in(&c, "idle");
+        let spawn = |title: &str| {
+            let id = chat::new_uuid().unwrap();
+            let t = store_chats::NewThread {
+                id: &id,
+                agent: "chatty",
+                environment: "default",
+                parent: &lead,
+                title,
+                model: None,
+                effort: None,
+                depth: 1,
+                task: Some(store_chats::ThreadTask {
+                    title,
+                    body: "do it",
+                    ..Default::default()
+                }),
+            };
+            let th = s.thread_spawn(&t, "do it", "main").unwrap();
+            for q in s.thread_queue().unwrap() {
+                s.thread_dequeue(q.id).unwrap();
+            }
+            (id, th.task_id.unwrap())
+        };
+        let task_of = |t: i64| {
+            let t = s.get(t).unwrap().unwrap();
+            (t.status, t.claimed_by)
+        };
+        // 封存而結束 (done)
+        let (a, ta) = spawn("a");
+        s.chat_transition(&a, store_chats::Transition::Close).unwrap();
+        s.thread_tasks_end().unwrap();
+        assert_eq!(task_of(ta).0, Status::Done);
+        let r = call(&c, "chats.reopen", json!({"id": a}));
+        assert_eq!(r["result"]["task"], ta, "{r}");
+        assert_eq!(task_of(ta), (Status::Claimed, Some("chatty".into())));
+        assert_eq!(s.chat(&a).unwrap().unwrap().state, State::Idle);
+        assert!(audits(&c).lines().any(|l| l.contains("\"action\":\"reopen\"")
+            && l.contains(&format!("\"chat\":\"{a}\""))
+            && l.contains(&format!("\"task_id\":{ta}"))));
+        // 失敗後封存 (failed)
+        let (b, tb) = spawn("b");
+        s.chat_transition(&b, store_chats::Transition::StartTurn).unwrap();
+        s.chat_transition(&b, store_chats::Transition::TurnFailed).unwrap();
+        s.chat_transition(&b, store_chats::Transition::Close).unwrap();
+        s.thread_tasks_end().unwrap();
+        assert_eq!(task_of(tb).0, Status::Failed);
+        assert_eq!(call(&c, "chats.reopen", json!({"id": b}))["result"]["task"], tb);
+        assert_eq!(task_of(tb), (Status::Claimed, Some("chatty".into())));
+        // 在任務頁取消、之後封存 (cancelled)
+        let (d, td) = spawn("d");
+        s.cancel(td).unwrap();
+        s.chat_transition(&d, store_chats::Transition::Close).unwrap();
+        s.thread_tasks_end().unwrap();
+        assert_eq!(task_of(td).0, Status::Cancelled);
+        assert_eq!(call(&c, "chats.reopen", json!({"id": d}))["result"]["task"], td);
+        assert_eq!(task_of(td), (Status::Claimed, Some("chatty".into())));
+        // 主對話已封存：拒絕，Thread 與任務都不變
+        s.chat_transition(&d, store_chats::Transition::Close).unwrap();
+        s.thread_tasks_end().unwrap();
+        s.chat_transition(&lead, store_chats::Transition::Close).unwrap();
+        assert!(err(&call(&c, "chats.reopen", json!({"id": d}))).contains("coordinator is archived"));
+        assert_eq!(task_of(td).0, Status::Done);
+        assert_eq!(s.chat(&d).unwrap().unwrap().state, State::Closed);
+        // 主對話本身 (沒有任務) 照常取消封存
+        assert_eq!(
+            call(&c, "chats.reopen", json!({"id": lead}))["result"]["task"],
+            json!(null)
+        );
+        // 任務回合的對話：任務不是 Thread 的，不動
+        let user = s.add("x", "", "user").unwrap();
+        s.claim(user, "main").unwrap();
+        s.complete(user, "main", Status::Done, "ok").unwrap();
+        let run = chat::new_uuid().unwrap();
+        s.chat_create(&run, "main", "default", "task", Some(user), "x").unwrap();
+        s.chat_transition(&run, store_chats::Transition::Close).unwrap();
+        assert_eq!(
+            call(&c, "chats.reopen", json!({"id": run}))["result"]["task"],
+            json!(null)
+        );
+        assert_eq!(task_of(user).0, Status::Done);
     }
 }

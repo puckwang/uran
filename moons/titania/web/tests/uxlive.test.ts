@@ -7,7 +7,6 @@ import { APPROVAL_QUERY, approvalQuery, href, parseRoute } from "../src/lib/rout
 import { buildChanges, checkCpus, checkMemory, FORMS } from "../src/lib/settings";
 import { jsonError } from "../src/lib/tidy";
 import { domainMatchText } from "../src/pages/Settings";
-import { filterTodos, TODO_ALL } from "../src/pages/Agents";
 import type { ChatEvent } from "../src/api/types";
 
 describe("輸入中的檢查", () => {
@@ -75,19 +74,6 @@ describe("清單", () => {
       [null, [5]],
     ]);
     expect(groupByTask([])).toEqual([]);
-  });
-
-  it("待辦的篩選：Agent、狀態、有沒有任務", () => {
-    const t = (agent: string, todo_id: number, status: string, task_id: number | null) => ({ agent, todo_id, text: "", status, task_id, updated: "" });
-    const data = { todos: [t("main", 1, "doing", 12), t("main", 2, "open", null), t("rev", 3, "open", 16)] };
-    const ids = (f: Partial<typeof TODO_ALL>) => filterTodos(data, { ...TODO_ALL, ...f })!.todos.map((x) => x.todo_id);
-    expect(ids({})).toEqual([1, 2, 3]);
-    expect(ids({ agent: "main" })).toEqual([1, 2]);
-    expect(ids({ status: "open" })).toEqual([2, 3]);
-    expect(ids({ task: "with" })).toEqual([1, 3]);
-    expect(ids({ task: "without" })).toEqual([2]);
-    expect(ids({ agent: "rev", status: "doing" })).toEqual([]);
-    expect(filterTodos(null, TODO_ALL)).toBeNull();
   });
 });
 

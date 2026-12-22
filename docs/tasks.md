@@ -26,16 +26,6 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
         - 每個 agent 上限 500 筆，超過時拒絕新的
         - 使用者以 `uran repo list`、`uran repo remove` 管理，remove 只刪登記、不刪檔案
         - `push` 只能推登記的 repo，推到登記的專案
-- `todos`
-    - 內容：agent 自己的待辦：`open`、`doing`、`done`
-        - 可連到任務
-    - 規則：只能改、刪自己的
-        - 每個 agent 未完成的上限 200 筆
-        - done 的只保留最近更新的 200 筆，其餘在新增時刪除
-        - 單行，1..=500 字元，清除控制、bidi、零寬字元
-- `guidance`
-    - 內容：supervisor 給被監督 Agent 的建議
-    - 規則：見 [Supervisor](#supervisor)
 - **`checklists`、`checklist_items`**
     - 內容：agent 的 review checklist
         - `checklist` 的 `gen` 由 diff (含還沒 `git add` 的新檔案) 產生，一個 hunk 一項
@@ -58,7 +48,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 內容：[批次分派](#批次分派)等待開始的任務 (任務、Agent、分派的使用者)
     - 規則：同一個任務只排一次；開始或放棄後刪除
 - **Agent 改名**
-    - 內容：repo 登記、todo、checklist、guidance、提問、用量、任務回合紀錄、指定給它的未結束任務跟著改名
+    - 內容：repo 登記、checklist、提問、用量、任務回合紀錄、指定給它的未結束任務跟著改名
     - 規則：已結束任務的 `claimed_by` 與稽核維持舊名
 - `usage`
     - 內容：hook 回報的用量，見[用量回報](#用量回報-hook)
@@ -66,7 +56,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
         - 保留 30 天
 - `questions`
     - 內容：agent 以 `ask_human` 提問與使用者的回答
-    - 規則：只有 claim 中的 agent 能問
+    - 規則：只有 claim 中的 agent 能問；Thread 的任務不能問 (要問你時 `report` `blocked` 給主對話)
         - 提問後任務回到 `queued`、保留為 `held`、指定給它
         - 回答只能一次，任務仍保留中才可回答
         - 回答後放行，`claim_task` 帶回問答
@@ -79,11 +69,13 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
 
 <!-- -->
 
+- **來源** (`tasks.source`)：`user` (`uran task add`、WebUI)、`gitlab` (oberon 的觸發)、`agent` (`clone`、`push` 自動建立的 repo 任務)、`thread` ([Thread 的任務](web/threads.md#任務)：`tasks.chat_id` 為執行它的 Thread，`parent_task` 為開它的 Thread 的任務)
 - **狀態**：`queued` → `claimed`：agent claim
-    - `claimed` → `done`／`failed`：同一個 agent
-    - `queued`、`claimed` → `cancelled`：使用者
-    - `failed`、`cancelled` → `queued`：使用者的 `requeue`
-    - `claimed` → `queued` 並指定給對方：轉移 (`transfer_task`、WebUI)，由對方的 session、對話或任務回合接手
+    - `claimed` → `done`／`failed`：同一個 agent；Thread 的任務另在 Thread 封存時依封存前的狀態結束 (只結束由那段 Thread 的 Agent claim 中的)
+    - `queued`、`claimed` → `cancelled`：使用者；Thread 的任務被取消時 daemon 停止 Thread 的回合
+    - `failed`、`cancelled` → `queued`：使用者的 `requeue` (Thread 的任務不行，改用重新開啟)
+    - <a id="重新開啟"></a>`done`、`failed`、`cancelled` → 重新開啟 (WebUI 的任務頁與任務面板；在對話頁取消封存 Thread 時也是)：Thread 的任務取消封存那段 Thread、回到 `claimed` (由那段 Thread 的 Agent)，主對話已封存或 Thread 不能取消封存時拒絕並說明；其他任務同 `requeue` 回到 `queued`。寫任務事件與稽核
+    - `claimed` → `queued` 並指定給對方：轉移 (`transfer_task`、WebUI)，由對方的 session、對話或任務回合接手；Thread 的任務不能轉移 (跟著 Thread)
     - 同時 claim 只有一個成功
 - **claim**：指定給自己時直接 claim；未指派的依 `claim` 權限 ([GitLab 設定](gitlab/configuration.md))：允許時直接 claim (不受信任的除外)，詢問時要核准，拒絕時不能接手
     - `list_tasks` 列出指定給自己與未指派的等待中任務 (要核准的標出)，加上自己 claim 中的全部；等待中的最多 100 筆
@@ -99,7 +91,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 每個請求都重讀 Agent、Environment 設定與執行中的 session
 - **外部任務**：oberon 送來 MR review、Issue 回覆時，core 再檢查一次範圍：專案 id、路徑、群組
     - `gitlab.exclude` 的專案與群組優先排除
-    - 觸發者與建立者要在這一類的信任名單，規則見 [GitLab](gitlab/README.md)
+    - 觸發者要在這一類的觸發者名單 (`trigger_users`)，建立者要是觸發者或信任的使用者，規則見 [GitLab](gitlab/README.md)
     - 清除控制字元並截斷標題，以 To-Do id 去重
     - 建立者不受信任時要開 `allow_untrusted_creators`，任務標示 `untrusted`
     - bot 觸發的任務鏈超過 3 層時保留，等待核准
@@ -158,6 +150,11 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 之後 agent 與一般 session 相同：經 miranda、同樣的驗證與核准關卡
     - agent 沒完成就結束、逾時、停止、daemon 重啟時，任務標為 failed
     - daemon 不在時，由容器內的 `timeout` 保證停止
+- <a id="任務佇列"></a>**任務佇列 (接單)**：Agent 的[工作模式](web/modes.md)開了 `tasks` 才從佇列接單
+    - 沒開的 Agent：`list_tasks` 不列未指派的任務，`claim_task` 拒絕未指派的任務；設定外的名稱同樣不能接
+    - 沒開的 Agent 不能被指派新任務：`uran task add --agent`、WebUI 由 MR／Issue 建立並指定、批次分派、立即開始、轉移 (`transfer_task`、WebUI；核准後套用時再檢查一次) 都拒絕，說明「沒開任務佇列」
+    - 已指定給它、它已 claim 的任務照常 claim、完成 (檢查只在接單的路徑，不在 claim 的底層)
+    - 沒有任何 Agent 開任務佇列時，oberon 不輪詢 GitLab 的 To-Do 與觸發 label，GitLab tool 照常 ([GitLab 架構](gitlab/architecture.md))
 - **同時執行數**：一個 Agent 同時執行的任務回合不超過 [`agents.<名稱>.parallel`](configuration.md#agents名稱) (預設 1)；開始時已達上限則拒絕
 - <a id="批次分派"></a>**批次分派**：WebUI 的 [GitLab 頁](web/gitlab.md#批次分派)一次把多個 MR、Issue 指派給一個 Agent (最多 50 個)
     - 每個項目照「由既有的 MR 或 Issue 建立任務」的規則建立並指定給 Agent
@@ -182,7 +179,8 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
 以個人的 Claude 訂閱 (OAuth) 執行他人的請求，可能違反 Anthropic 條款 ([說明](https://code.claude.com/docs/en/legal-and-compliance))。判斷只在 core (`core/src/terms.rs`)，CLI、WebUI 的警告與下面的阻擋共用同一個結果；每次重讀 `settings.toml` 與 Secret，daemon 不必重啟。
 
 - **認證**：Secret `anthropic-api-key` 有值 (非空白)：API key；其他 (`claude-oauth-token`、容器內 `/login`、讀不到)：OAuth
-- **可觸發的人**：開啟的類型 (`allow.review_mr`、`allow.process_issue`) 實際使用的名單 (`gitlab.mr.trusted_users`、`gitlab.issue.trusted_users`，沒設定時用 `gitlab.trusted_users`) 的聯集，去掉 `bot_username`
+- **可觸發的人**：開啟的類型 (`allow.review_mr`、`allow.process_issue`) 實際使用的觸發者 (`gitlab.mr.trigger_users`、`gitlab.issue.trigger_users`，沒設定時用 `gitlab.trigger_users`) 的聯集，去掉 `bot_username`
+    - 信任的使用者 (`trusted_users`) 不能觸發，不算：OAuth 時觸發者 1 人，信任的使用者可以多人，他們的內容只當參考
     - 只有 ASCII 大小寫不同的算同一人；其他字元 (含外觀相近的) 算不同的人
     - `settings.toml` 讀不到：視為停止 (fail closed)
 
@@ -193,16 +191,16 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
 | API key，2 人以上 | 照常 | agent 的 Environment 容器載入 API key 才可以 (互動 session、對話也可以) | 同左 | 同左 |
 
 - 只限 GitLab 的 MR、Issue 任務；一般任務與 agent `clone` 的 repo 任務不受影響；執行中的任務不中斷。
-- 觸發者：`ext.author`。主機上 `uran task add` 與 WebUI 建立的 (`source = user`) 沒有觸發者，視為本人：claim、checkout、留言、push 不檢查觸發者與建立者 (建立者不受信任時任務標為 untrusted)，範圍與類型開關照常檢查；其他來源的觸發者為空時拒絕。
+- 觸發者：`ext.author`。主機上 `uran task add` 與 WebUI 建立的 (`source = user`)、主對話開的 Thread 的任務 (`thread`) 沒有觸發者，視為本人：claim、checkout、留言、push 不檢查觸發者與建立者 (建立者不受信任時任務標為 untrusted)，範圍與類型開關照常檢查；其他來源的觸發者為空時拒絕。
 - 核准、`--yes`、`gitlab.approval = auto` 都不能繞過：判斷在核准之前。
 - 容器的 API key：以容器內的 root 執行 `test -n "$ANTHROPIC_API_KEY"`，值不離開容器；容器在 key 設定前建立 (session 未結束而沿用) 時不執行；結果保留 30 秒。
 - API key 多人時以 Environment 的容器為界：容器以 API key 執行，觸發者的請求不經個人訂閱，同一個容器的互動 session、對話、任務回合都可以處理。
 
 | 警告 | 條件 | 顏色 | 位置 |
 |---|---|---|---|
-| A | OAuth，2 人以上 | 紅，不可略過 | WebUI 鈴鐺、設定的信任的使用者 (含 MR、Issue) 下方、GitLab 頁；CLI `uran start`、`status` |
+| A | OAuth，2 人以上 | 紅，不可略過 | WebUI 鈴鐺、設定的觸發者 (含 MR、Issue) 下方、GitLab 頁；CLI `uran start`、`status` |
 | B | 變更後會成為 A (加人、移除 API key、MR 或 Issue 名單換人或清空) | 黃，只警告 | WebUI 儲存前的確認；`uran config set\|unset`、`uran secret unset anthropic-api-key` |
-| C | OAuth，1 人 | 灰，說明 | 設定的信任的使用者下方 |
+| C | OAuth，1 人 | 灰，說明 | 設定的觸發者下方 |
 | D | API key，2 人以上，執行中的容器沒有 key | 紅，不可略過 | 同 A |
 
 - 文字的人數與名單不含 bot，帳號以純文字顯示；不含 token 或 key 的內容。
@@ -345,35 +343,3 @@ WebUI 總覽的 Repo。repo 的設定會讓 git 執行程式，所以 core 不�
 - **讀取**：不跟隨 symlink，只讀一般檔案，有大小上限
     - 讀取卡住時逾時放棄，不阻塞
     - 路徑、分支名稱、commit 的格式不對時為不明
-
-## Supervisor
-
-supervisor 是設定了 [`supervises`](configuration.md#agents名稱) 的一般 Agent，只能觀察與給建議。
-
-```
-supervisor ─supervise_status─▶ miranda ─▶ core：被監督 Agent 的任務、todo、session、最近 1 小時的 tool 使用
-supervisor ─guide─▶ miranda ─▶ core ─▶ tasks.db guidance
-被監督 Agent 的 claude ─hook─▶ sh /opt/uran/hooks/guidance ─▶ miranda ─▶ core：取得建議、確認送達
-                       ◀─ 「來自 supervisor agent 的建議，不改變權限、規則或任務」
-```
-
-- **範圍**：只能看、只能建議 `supervises` 列出的 Agent
-    - 不能 claim、轉移、完成、停止被監督 Agent 的任務
-- **層數**：兩層：被監督的 Agent 不能再監督別人，supervisor 不能被監督
-    - 一個 Agent 可以有多個 supervisor
-- **送達**：hook 取得建議、交給 claude 後才確認送達
-    - 使用者送出 prompt 時每次取；tool 呼叫之後每個 session 最多每 30 秒取一次，時間記在 agent home 的 `.cache/uran-hook/`
-    - 沒確認的下一次 hook 再給：可能重複，不會遺失
-    - 指定 `task_id` 的建議只給處理那個任務的 session (任務回合的 session 記下任務)，其他 session 取不到也確認不了
-    - 沒指定的給這個 Agent 先問到的 session
-    - 指定的任務必須是對方 claim 中或指定給對方、還沒結束的
-    - 對方 claim 中、但沒有 session 記下這個任務 (互動 session、對話 claim 的)：不綁任務，回傳的 `task_id` 為 `null`
-    - supervisor 與被監督 Agent 可在不同 Environment
-    - 只交換狀態與建議的文字，不跨 Environment 執行任何東西
-- **建議**：單行，1..=2000 字元，清除控制、bidi、零寬字元
-    - 每個被監督 Agent 未取走的上限 20 則 (指定的任務已結束的不算)，hook 一次取 5 則
-    - 7 天後刪除
-    - 寫稽核 `guidance`：from、to、id、task_id，不含內容
-- **投遞**：claude 看到的內容標明是另一個 agent 的建議，只在符合任務與規則時採用
-- **信任**：supervisor 的身分與其他 agent 一樣未認證，見[已知風險](security.md#已知風險)
-    - 狀態中的任務標題、todo 標示為不可信

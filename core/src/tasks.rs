@@ -15,7 +15,7 @@
 //! v0 沒有 ACL：agent 名稱來自 MCP 請求的 `X-Uran-Agent` header，沒有認證，agent 可以冒用其他名稱。
 //! 「只有 claim 它的 agent 能完成」防的是誤操作，不是惡意的 agent。
 //!
-//! 外部來源 (GitLab) 的任務：建立者不在 `trusted_users` 時標示 `untrusted`；`ext` 記錄對應的 MR 或 Issue
+//! 外部來源 (GitLab) 的任務：建立者不是觸發者或信任的使用者 (`trigger_users`、`trusted_users`) 時標示 `untrusted`；`ext` 記錄對應的 MR 或 Issue
 //! (GitLab 操作只用 `ext` 的數字欄位，不用標題或內文)。
 //!
 //! `approvals`：需要使用者核准的 agent 操作 (改 CI 設定的 push、approve)。agent 請求 → `pending`，
@@ -23,7 +23,7 @@
 //! 請求後 24 小時未處理、或核准後 24 小時未使用 → `expired`。核准綁定請求內容的 hash：內容不同即不適用。
 //! 任務取消時、Agent 刪除或改名時，它的等待中與已核准未使用的核准也標為 `expired` (之後不能再核准或使用)。
 //!
-//! 其他表：`repos` (agent 資料夾內登記的 repo，push 的依據)、`todos` (agent 自己的待辦)、
+//! 其他表：`repos` (agent 資料夾內登記的 repo，push 的依據)、
 //! `auto_runs` (Auto 的每一次執行)。
 //! 任務的轉移 ([`Store::transfer`]) 以單一 `UPDATE … WHERE claimed_by = 持有者` 完成：回到 queued 並指定給對方。
 
@@ -46,8 +46,6 @@ pub mod checklists;
 pub mod dashboard;
 #[path = "gitlab_watch.rs"]
 pub mod gitlab_watch;
-#[path = "guidance.rs"]
-pub mod guidance;
 #[path = "usage_stats.rs"]
 pub mod usage_stats;
 
@@ -233,6 +231,23 @@ pub struct Task {
     /// 指定的 Agent：只有它能 claim，Auto 只交給它
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assignee: Option<String>,
+    /// 執行它的對話 (Thread 的任務，`docs/web/threads.md`「任務」)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    /// 父任務：開這段 Thread 的對話的任務 (多層 Thread 時)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_task: Option<i64>,
+}
+
+impl Task {
+    /// 使用者指定的 MR、Issue，還在等 daemon 向 GitLab 取得資訊 (範圍與信任的檢查，[`Store::add_item_request`])
+    pub fn is_unresolved_item(&self) -> bool {
+        self.source == "user"
+            && self
+                .ext
+                .as_ref()
+                .is_some_and(|e| matches!(e.kind.as_str(), "mr" | "issue") && e.web_url.is_empty())
+    }
 }
 
 /// agent 資料夾內登記的 repo (`repos`)：push 只能推這裡的 repo，推到登記的專案
@@ -258,27 +273,8 @@ fn check_repo_project(r: &Repo, project_id: u64) -> Result<()> {
     }
 }
 
-/// 每個 agent 未完成 (open、doing) 的 todo 上限；done 的另外只保留最近的這麼多筆
-pub const MAX_TODOS: usize = 200;
 /// 每個 agent 登記的 repo 上限 (`repos`)
 pub const MAX_REPOS: usize = 500;
-/// todo 文字的字元數上限
-pub const MAX_TODO_TEXT: usize = 500;
-pub const TODO_STATUSES: [&str; 3] = ["open", "doing", "done"];
-
-/// agent 自己的待辦 (`todos`)
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Todo {
-    pub todo_id: i64,
-    pub agent: String,
-    /// 已清除控制字元、單行
-    pub text: String,
-    pub status: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub task_id: Option<i64>,
-    pub created: String,
-    pub updated: String,
-}
 
 /// Auto 的一次執行 (`auto_runs`)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -476,6 +472,8 @@ struct RawRow {
     ext: Option<String>,
     held: bool,
     assignee: Option<String>,
+    chat_id: Option<String>,
+    parent_task: Option<i64>,
 }
 
 pub struct Store {
@@ -661,6 +659,8 @@ impl Store {
             ext: r.get(10)?,
             held: r.get(11)?,
             assignee: r.get(12)?,
+            chat_id: r.get(13)?,
+            parent_task: r.get(14)?,
         })
     }
 
@@ -700,6 +700,8 @@ impl Store {
                     untrusted: r.untrusted,
                     held: r.held,
                     assignee: r.assignee,
+                    chat_id: r.chat_id,
+                    parent_task: r.parent_task,
                     ext: match r.ext {
                         None => None,
                         Some(j) => {
@@ -713,8 +715,7 @@ impl Store {
         Ok(out)
     }
 
-    const COLUMNS: &'static str =
-        "id, title, body, source, status, claimed_by, created_ms, updated_ms, result, untrusted, ext, held, assignee";
+    const COLUMNS: &'static str = "id, title, body, source, status, claimed_by, created_ms, updated_ms, result, untrusted, ext, held, assignee, chat_id, parent_task";
 
     /// 使用者看的清單：預設只有未結束的任務。
     pub fn list(&self, all: bool) -> Result<Vec<Task>> {
@@ -879,17 +880,27 @@ impl Store {
         self.event(id, agent, status.as_str())
     }
 
+    /// Thread 的任務 (`source = thread`) 時以 `why` 拒絕 (任務不存在時交給呼叫端的檢查)
+    fn not_thread_task(&self, id: i64, why: &str) -> Result<()> {
+        match self.get(id)? {
+            Some(t) if t.source == "thread" => Err(Error::new(format!("task {id} {why}"))),
+            _ => Ok(()),
+        }
+    }
+
     /// agent 提問 (`ask_human`)：自己 claim 中的任務回到 queued、保留 (held)、指定給自己，並記下問題。
     /// 使用者回答 ([`Store::answer`]) 後放行，同一個 agent 再 claim 時附上問答。每個任務同時只有一個未回答的問題
+    /// Thread 的任務 (`source = thread`) 拒絕：它跟著 Thread 結束 ([`THREAD_TASK_ASK`])
     pub fn ask(&self, id: i64, agent: &str, question: &str) -> Result<i64> {
         let question = clean_text(question, MAX_QUESTION, "question")?;
         self.immediate(|| {
+            self.not_thread_task(id, THREAD_TASK_ASK)?;
             let now = time::now_ms();
             let n = self
                 .conn
                 .execute(
                     "UPDATE tasks SET status = 'queued', claimed_by = NULL, held = 1, assignee = ?2, updated_ms = ?3
-                     WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2",
+                     WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2 AND source != 'thread'",
                     params![id, agent, now],
                 )
                 .map_err(|e| self.db(e))?;
@@ -1112,13 +1123,39 @@ impl Store {
     /// 使用者把失敗或取消的任務送回佇列 (同一個任務)：清掉 claimed_by、結果與保留；舊的結果留在 events。
     /// GitLab 任務：同一個 MR／Issue 已有其他進行中的任務時拒絕 (新的觸發已建立任務)；之後送 `agent::queued`。
     pub fn requeue(&self, id: i64, actor: &str) -> Result<()> {
+        // Thread 的任務只跟著它的 Thread 重新開啟：回到佇列會由其他回合 claim，脫離 Thread
+        if self.get(id)?.is_some_and(|t| t.source == "thread") {
+            return Err(Error::new(format!("task {id} belongs to a thread (reopen it instead)")));
+        }
+        self.requeue_from(id, actor, false)
+    }
+
+    /// 重新開啟 (`docs/tasks.md`「重新開啟」)：Thread 的任務 ([`Store::thread_task_reopen`]) 取消封存那段 Thread、
+    /// 回到由它 claim；其他任務同 [`Store::requeue`]，另外允許 `done`。回傳取消封存的 Thread
+    pub fn reopen(&self, id: i64, actor: &str) -> Result<Option<String>> {
         let t = self
             .get(id)?
             .ok_or_else(|| Error::new(format!("task {id} does not exist")))?;
-        if !matches!(t.status, Status::Failed | Status::Cancelled) {
+        if t.source == "thread" {
+            return self.thread_task_reopen(&t, actor).map(Some);
+        }
+        self.requeue_from(id, actor, true).map(|()| None)
+    }
+
+    fn requeue_from(&self, id: i64, actor: &str, done: bool) -> Result<()> {
+        let t = self
+            .get(id)?
+            .ok_or_else(|| Error::new(format!("task {id} does not exist")))?;
+        let ended = matches!(t.status, Status::Failed | Status::Cancelled) || (done && t.status == Status::Done);
+        if !ended {
             return Err(Error::new(format!(
-                "task {id} is {} (only failed or cancelled tasks can be queued again)",
-                t.status.as_str()
+                "task {id} is {} (only {} tasks can be queued again)",
+                t.status.as_str(),
+                if done {
+                    "done, failed or cancelled"
+                } else {
+                    "failed or cancelled"
+                }
             )));
         }
         if let Some(e) = t.ext.as_ref().filter(|e| e.kind != "repo")
@@ -1136,10 +1173,7 @@ impl Store {
             ));
         }
         let previous = t.result.as_deref().map(|r| clean_preview(r, 500)).unwrap_or_default();
-        let unresolved = t.source == "user"
-            && t.ext
-                .as_ref()
-                .is_some_and(|e| matches!(e.kind.as_str(), "mr" | "issue") && e.web_url.is_empty());
+        let unresolved = t.is_unresolved_item();
         let n = self
             .conn
             .execute(
@@ -1153,13 +1187,14 @@ impl Store {
             return Err(Error::new(format!("task {id} changed; try again")));
         }
         let was = t.status.as_str();
+        let verb = if done { "reopen" } else { "requeue" };
         self.event(
             id,
             actor,
             &if previous.is_empty() {
-                format!("requeue (was {was})")
+                format!("{verb} (was {was})")
             } else {
-                format!("requeue (was {was}: {previous})")
+                format!("{verb} (was {was}: {previous})")
             },
         )?;
         if t.source == "gitlab" {
@@ -1275,18 +1310,14 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
-    /// Agent 改名：它的 repo 登記、todo、checklist、guidance、提問、用量、Auto 執行紀錄與指定給它的未結束任務跟著改名
+    /// Agent 改名：它的 repo 登記、checklist、提問、用量、Auto 執行紀錄與指定給它的未結束任務跟著改名
     /// (任務各寫一筆事件)；已結束的任務 (claimed_by) 與稽核維持舊名 (歷史)。舊名已核准未使用的核准失效
     /// (之後建立的同名 Agent 不能用掉)。呼叫端先確認沒有 claim 中的任務與待核准
-    /// `name` 在 repos 或 todos 還有資料列 (例如移除的 Agent 留下的)：改名成它時會合併或衝突
+    /// `name` 在 repos 還有資料列 (例如移除的 Agent 留下的)：改名成它時會合併或衝突
     pub fn has_agent_rows(&self, name: &str) -> Result<bool> {
         let n: i64 = self
             .conn
-            .query_row(
-                "SELECT (SELECT COUNT(*) FROM repos WHERE agent = ?1) + (SELECT COUNT(*) FROM todos WHERE agent = ?1)",
-                [name],
-                |r| r.get(0),
-            )
+            .query_row("SELECT COUNT(*) FROM repos WHERE agent = ?1", [name], |r| r.get(0))
             .map_err(|e| self.db(e))?;
         Ok(n > 0)
     }
@@ -1298,10 +1329,7 @@ impl Store {
             exec("UPDATE questions SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE usage SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE auto_runs SET agent = ?2 WHERE agent = ?1")?;
-            exec("UPDATE todos SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE checklists SET agent = ?2 WHERE agent = ?1")?;
-            exec("UPDATE guidance SET from_agent = ?2 WHERE from_agent = ?1")?;
-            exec("UPDATE guidance SET to_agent = ?2 WHERE to_agent = ?1")?;
             let ids: Vec<i64> = {
                 let mut q = self
                     .conn
@@ -1790,146 +1818,6 @@ impl Store {
         }
     }
 
-    /// agent 的 todo (`agent` 省略時為全部；`all` 含 done)，依 id 排序。
-    pub fn todos(&self, agent: Option<&str>, all: bool) -> Result<Vec<Todo>> {
-        let done = if all { "" } else { " AND status != 'done'" };
-        let a = agent.unwrap_or_default();
-        let filter = if agent.is_some() {
-            format!("WHERE agent = ?1{done}")
-        } else {
-            format!("WHERE ?1 = ''{done}")
-        };
-        let mut stmt = self
-            .conn
-            .prepare(&format!(
-                "SELECT id, agent, text, status, task_id, created_ms, updated_ms FROM todos {filter} ORDER BY id"
-            ))
-            .map_err(|e| self.db(e))?;
-        let rows = stmt
-            .query_map([a], |r| {
-                Ok(Todo {
-                    todo_id: r.get(0)?,
-                    agent: r.get(1)?,
-                    text: r.get(2)?,
-                    status: r.get(3)?,
-                    task_id: r.get(4)?,
-                    created: time::rfc3339(r.get(5)?),
-                    updated: time::rfc3339(r.get(6)?),
-                })
-            })
-            .map_err(|e| self.db(e))?;
-        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
-    }
-
-    fn todo_audit(&self, agent: &str, op: &str, id: i64) {
-        if let Some(a) = &self.audit {
-            a.record("todo", json!({"agent": agent, "op": op, "todo_id": id}));
-        }
-    }
-
-    /// 新增 todo (每個 agent 未完成的最多 [`MAX_TODOS`] 筆)。done 的只保留最近更新的 [`MAX_TODOS`] 筆，其餘刪除。
-    pub fn todo_add(&self, agent: &str, text: &str, task_id: Option<i64>) -> Result<i64> {
-        let text = clean_line(text, MAX_TODO_TEXT, "text")?;
-        if let Some(t) = task_id
-            && (t < 1 || self.status_of(t)?.is_none())
-        {
-            return Err(Error::new(format!("task {t} does not exist")));
-        }
-        let id = self.immediate(|| {
-            self.todo_check_open_cap(agent)?;
-            self.conn
-                .execute(
-                    &format!(
-                        "DELETE FROM todos WHERE agent = ?1 AND status = 'done' AND id NOT IN (
-                           SELECT id FROM todos WHERE agent = ?1 AND status = 'done'
-                           ORDER BY updated_ms DESC, id DESC LIMIT {MAX_TODOS})"
-                    ),
-                    [agent],
-                )
-                .map_err(|e| self.db(e))?;
-            let now = time::now_ms();
-            self.conn
-                .execute(
-                    "INSERT INTO todos (agent, text, status, task_id, created_ms, updated_ms) VALUES (?1, ?2, 'open', ?3, ?4, ?4)",
-                    params![agent, text, task_id, now],
-                )
-                .map_err(|e| self.db(e))?;
-            Ok(self.conn.last_insert_rowid())
-        })?;
-        self.todo_audit(agent, "add", id);
-        Ok(id)
-    }
-
-    /// 未完成 (open、doing) 的 todo 已達 [`MAX_TODOS`] 時拒絕；新增與把 done 改回未完成時共用。
-    fn todo_check_open_cap(&self, agent: &str) -> Result<()> {
-        let n: i64 = self
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM todos WHERE agent = ?1 AND status != 'done'",
-                [agent],
-                |r| r.get(0),
-            )
-            .map_err(|e| self.db(e))?;
-        if n >= MAX_TODOS as i64 {
-            return Err(Error::new(format!(
-                "at most {MAX_TODOS} open or doing todos per agent: finish or delete some first"
-            )));
-        }
-        Ok(())
-    }
-
-    /// 修改自己的 todo (文字或狀態)。把 done 改回 open 或 doing 時同樣受 [`MAX_TODOS`] 限制。
-    pub fn todo_update(&self, agent: &str, id: i64, text: Option<&str>, status: Option<&str>) -> Result<()> {
-        if text.is_none() && status.is_none() {
-            return Err(Error::new("give text or status"));
-        }
-        if status.is_some_and(|s| !TODO_STATUSES.contains(&s)) {
-            return Err(Error::new("status must be open, doing or done"));
-        }
-        let text = text.map(|t| clean_line(t, MAX_TODO_TEXT, "text")).transpose()?;
-        let n = self.immediate(|| {
-            if status.is_some_and(|s| s != "done") {
-                let cur: Option<String> = self
-                    .conn
-                    .query_row(
-                        "SELECT status FROM todos WHERE id = ?1 AND agent = ?2",
-                        params![id, agent],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(|e| self.db(e))?;
-                if cur.as_deref() == Some("done") {
-                    self.todo_check_open_cap(agent)?;
-                }
-            }
-            self.conn
-                .execute(
-                    "UPDATE todos SET text = COALESCE(?3, text), status = COALESCE(?4, status), updated_ms = ?5
-                     WHERE id = ?1 AND agent = ?2",
-                    params![id, agent, text, status, time::now_ms()],
-                )
-                .map_err(|e| self.db(e))
-        })?;
-        if n != 1 {
-            return Err(Error::new(format!("no todo {id} for {agent}")));
-        }
-        self.todo_audit(agent, "update", id);
-        Ok(())
-    }
-
-    /// 刪除自己的 todo。
-    pub fn todo_delete(&self, agent: &str, id: i64) -> Result<()> {
-        let n = self
-            .conn
-            .execute("DELETE FROM todos WHERE id = ?1 AND agent = ?2", params![id, agent])
-            .map_err(|e| self.db(e))?;
-        if n != 1 {
-            return Err(Error::new(format!("no todo {id} for {agent}")));
-        }
-        self.todo_audit(agent, "delete", id);
-        Ok(())
-    }
-
     /// 核准後直接交給 agent 的 GitLab MR 任務 (`request_related_mrs`)：不經 queued，其他 agent 無法先 claim。
     /// `dedup_key` 已存在時不新增，回傳 `None`。
     pub fn add_claimed_gitlab(
@@ -2242,6 +2130,20 @@ impl Store {
         Ok(id)
     }
 
+    /// 同 [`Store::notice_add`]，但同一個 agent、同一類的最新一則還沒看過且內容相同時，以新的取代
+    /// (反覆發生的同一件事只留一則；內容不同的照常新增，不蓋掉管理者還沒看到的資訊)
+    pub fn notice_replace_unseen(&self, agent: &str, kind: &str, text: &str) -> Result<i64> {
+        let text: String = crate::sanitize::terminal_safe(text).chars().take(MAX_SUMMARY).collect();
+        self.conn
+            .execute(
+                "DELETE FROM notices WHERE id = (SELECT MAX(id) FROM notices WHERE agent = ?1 AND kind = ?2) \
+                 AND seen = 0 AND text = ?3",
+                params![agent, kind, text],
+            )
+            .map_err(|e| self.db(e))?;
+        self.notice_add(agent, kind, &text, None)
+    }
+
     /// 最近的通知 (新的在前)
     pub fn notices(&self, limit: i64) -> Result<Vec<Notice>> {
         let mut stmt = self
@@ -2450,7 +2352,7 @@ impl Store {
         Ok(self
             .list(false)?
             .into_iter()
-            .filter(|t| t.source == "user" && t.held && t.ext.as_ref().is_some_and(|e| e.web_url.is_empty()))
+            .filter(|t| t.held && t.is_unresolved_item())
             .collect())
     }
 
@@ -2477,17 +2379,37 @@ impl Store {
         self.event(id, "uran", &format!("{} request resolved", ext.kind))
     }
 
+    /// 還沒有專案的任務 (Thread 的自訂任務) 綁上 clone 的專案 (`repo`)：claim 中、由 `agent` claim、還沒有 `ext` 時才綁。
+    /// 回傳是否綁上
+    pub fn bind_project(&self, id: i64, agent: &str, ext: &External) -> Result<bool> {
+        let ext_json = serde_json::to_string(ext).map_err(|e| Error::new(e.to_string()))?;
+        let n = self
+            .conn
+            .execute(
+                "UPDATE tasks SET ext = ?3, updated_ms = ?4
+                 WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2 AND ext IS NULL",
+                params![id, agent, ext_json, time::now_ms()],
+            )
+            .map_err(|e| self.db(e))?;
+        if n == 1 {
+            self.event(id, agent, &format!("bind project {}", ext.project_id))?;
+        }
+        Ok(n == 1)
+    }
+
     /// 持有者把 claim 中的任務轉給 `to` (`transfer_task`；使用者在 WebUI 轉移時 `from` 為目前的持有者)：
     /// 任務回到 queued 並指定給 `to`，由 `to` 的 session 或 Auto 接手 (claim)；`from` 的 Auto session 隨之停止
+    /// Thread 的任務 (`source = thread`) 拒絕：它跟著 Thread 結束 ([`THREAD_TASK_TRANSFER`])
     pub fn transfer(&self, id: i64, from: &str, to: &str, actor: &str) -> Result<()> {
         if from == to {
             return Err(Error::new("the task is already yours"));
         }
+        self.not_thread_task(id, THREAD_TASK_TRANSFER)?;
         let n = self
             .conn
             .execute(
                 "UPDATE tasks SET status = 'queued', claimed_by = NULL, held = 0, assignee = ?3, updated_ms = ?4
-                 WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2",
+                 WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2 AND source != 'thread'",
                 params![id, from, to, time::now_ms()],
             )
             .map_err(|e| self.db(e))?;
@@ -2593,21 +2515,23 @@ impl Store {
             ),
             &[&limit],
             |r| {
-                let run = match r.get::<_, Option<i64>>(13)? {
+                // COLUMNS 之後的欄位
+                let n = Self::COLUMNS.split(", ").count();
+                let run = match r.get::<_, Option<i64>>(n)? {
                     None => None,
                     Some(run_id) => Some(AutoRun {
                         run_id,
-                        agent: r.get(14)?,
-                        task_id: r.get(15)?,
-                        session: r.get(16)?,
-                        slot: r.get(17)?,
-                        started_ms: r.get(18)?,
-                        ended_ms: r.get(19)?,
-                        result: r.get(20)?,
-                        by_user: r.get::<_, i64>(21)? != 0,
+                        agent: r.get(n + 1)?,
+                        task_id: r.get(n + 2)?,
+                        session: r.get(n + 3)?,
+                        slot: r.get(n + 4)?,
+                        started_ms: r.get(n + 5)?,
+                        ended_ms: r.get(n + 6)?,
+                        result: r.get(n + 7)?,
+                        by_user: r.get::<_, i64>(n + 8)? != 0,
                     }),
                 };
-                Ok((r.get::<_, i64>(7)?, run, r.get::<_, bool>(22)?))
+                Ok((r.get::<_, i64>(7)?, run, r.get::<_, bool>(n + 9)?))
             },
         )
         .map(|v| {
@@ -2908,6 +2832,13 @@ fn item_name(kind: &str) -> &'static str {
 
 /// 問題與回答的字元數上限
 pub const MAX_QUESTION: usize = 4000;
+
+/// Thread 的任務不能轉移 (`transfer_task`、WebUI 的轉移)：它跟著 Thread，Thread 封存時結束
+pub const THREAD_TASK_TRANSFER: &str =
+    "belongs to a thread and stays with it (it ends when the thread is archived), so it cannot be transferred";
+/// Thread 的任務不能 `ask_human`：要問你時以 `report` 回報 `blocked` 給主對話
+pub const THREAD_TASK_ASK: &str = "belongs to a thread and stays with it, so ask_human cannot be used; \
+     to ask the user, report blocked to the coordinator chat";
 
 #[cfg(test)]
 mod tests {
@@ -3933,98 +3864,6 @@ mod tests {
         s.remove_repo("main", "r/1").unwrap().unwrap();
         s.register_repo("main", "r/new", 7, "g/p").unwrap();
         assert_eq!(s.repos(Some("main")).unwrap().len(), MAX_REPOS);
-    }
-
-    /// todo：清除控制、bidi、零寬字元，空白改為單行；只能改、刪自己的；每個 agent 未完成的上限 200 筆，done 只保留最近的 200 筆
-    #[test]
-    fn todos_are_owned_capped_and_cleaned() {
-        let (_t, s) = store();
-        let id = s.todo_add("main", " fix\u{202e} the\nbuild\u{200b} ", None).unwrap();
-        assert_eq!(s.todos(Some("main"), false).unwrap()[0].text, "fix the build");
-        for bad in ["", "   ", "\u{202e}\u{200b}", &"x".repeat(MAX_TODO_TEXT + 1)] {
-            assert!(s.todo_add("main", bad, None).is_err(), "{bad:?}");
-        }
-        assert!(s.todo_add("main", "x", Some(999)).is_err(), "unknown task");
-        assert!(s.todo_add("main", "x", Some(0)).is_err());
-        let task = s.add("t", "", "user").unwrap();
-        assert_eq!(s.todos(None, false).unwrap().len(), 1);
-        let linked = s.todo_add("main", "linked", Some(task)).unwrap();
-        assert_eq!(s.todos(Some("main"), false).unwrap()[1].task_id, Some(task));
-        // 別的 agent：看不到、改不了、刪不了
-        assert!(s.todos(Some("other"), true).unwrap().is_empty());
-        assert!(s.todo_update("other", id, Some("pwned"), None).is_err());
-        assert!(s.todo_update("other", id, None, Some("done")).is_err());
-        assert!(s.todo_delete("other", id).is_err());
-        assert_eq!(s.todos(Some("main"), true).unwrap()[0].text, "fix the build");
-        // 狀態只能是 open、doing、done (大小寫變形與 SQL 片段都拒絕)
-        for bad in ["DONE", "closed", "done' --", ""] {
-            assert!(s.todo_update("main", id, None, Some(bad)).is_err(), "{bad}");
-        }
-        assert!(s.todo_update("main", id, None, None).is_err());
-        s.todo_update("main", id, None, Some("done")).unwrap();
-        assert_eq!(s.todos(Some("main"), false).unwrap().len(), 1, "done is hidden");
-        assert_eq!(s.todos(Some("main"), true).unwrap().len(), 2);
-        s.todo_update("main", id, Some("new\ttext"), None).unwrap();
-        assert_eq!(s.todos(Some("main"), true).unwrap()[0].text, "new text");
-        s.todo_delete("main", linked).unwrap();
-        assert!(s.todo_delete("main", linked).is_err());
-        // 上限只算未完成的 (done 的 id 不算)；完成或刪掉一筆後可以再加
-        let mut open = Vec::new();
-        for i in 0..MAX_TODOS {
-            open.push(s.todo_add("main", &format!("t{i}"), None).unwrap());
-        }
-        let e = s.todo_add("main", "one more", None).unwrap_err().to_string();
-        assert!(e.contains("at most 200"), "{e}");
-        assert!(s.todo_add("other", "own cap", None).is_ok());
-        s.todo_update("main", open[0], None, Some("done")).unwrap();
-        assert!(s.todo_add("main", "one more", None).is_ok());
-        s.todo_delete("main", open[1]).unwrap();
-        assert!(s.todo_add("main", "and another", None).is_ok());
-        // done 的只保留最近的 MAX_TODOS 筆 (長期使用不會塞滿)
-        for t in &open[2..] {
-            s.todo_update("main", *t, None, Some("done")).unwrap();
-        }
-        let more: Vec<i64> = (0..MAX_TODOS - 2)
-            .map(|i| s.todo_add("main", &format!("n{i}"), None).unwrap())
-            .collect();
-        for t in &more[..MAX_TODOS - 4] {
-            s.todo_update("main", *t, None, Some("done")).unwrap();
-        }
-        s.todo_add("main", "prune", None).unwrap();
-        let done = s
-            .todos(Some("main"), true)
-            .unwrap()
-            .into_iter()
-            .filter(|t| t.status == "done")
-            .count();
-        assert_eq!(done, MAX_TODOS, "older done todos are pruned");
-        let left = s.todos(Some("main"), true).unwrap();
-        assert!(left.iter().all(|t| t.todo_id != id), "the oldest done todo is gone");
-        assert!(left.iter().any(|t| t.todo_id == more[0]), "recent done todos are kept");
-    }
-
-    /// 把 done 改回 open 或 doing 也受未完成上限限制 (不能先完成再全部改回、繞過 MAX_TODOS)
-    #[test]
-    fn todo_reopen_respects_the_open_cap() {
-        let (_t, s) = store();
-        let ids: Vec<i64> = (0..MAX_TODOS)
-            .map(|i| s.todo_add("main", &format!("t{i}"), None).unwrap())
-            .collect();
-        s.todo_update("main", ids[0], None, Some("done")).unwrap();
-        s.todo_add("main", "fills the slot", None).unwrap();
-        for st in ["open", "doing"] {
-            let e = s.todo_update("main", ids[0], None, Some(st)).unwrap_err().to_string();
-            assert!(e.contains("at most 200"), "{st}: {e}");
-        }
-        // 未完成的之間互換、改文字、改成 done 都不受影響
-        s.todo_update("main", ids[1], None, Some("doing")).unwrap();
-        s.todo_update("main", ids[1], None, Some("open")).unwrap();
-        s.todo_update("main", ids[0], Some("still done"), None).unwrap();
-        s.todo_update("main", ids[1], None, Some("done")).unwrap();
-        // 空出一格後可以改回
-        s.todo_update("main", ids[0], None, Some("open")).unwrap();
-        let open = s.todos(Some("main"), false).unwrap().len();
-        assert_eq!(open, MAX_TODOS);
     }
 
     /// 相關 MR：直接以 claimed 建立 (不經佇列)；同一個 MR 已有開啟中的任務時不重複建立

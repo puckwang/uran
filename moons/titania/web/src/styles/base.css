@@ -61,6 +61,12 @@
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
   /* hover、active 的過渡 */
   --ease: 0.15s ease;
+  /* 狀態色 (對話、Thread、Agent 共用；深色主題隨 --run 等變化)：執行中藍 (會動)、等你琥珀 (不動)、完成綠、失敗紅、封存灰 */
+  --st-run: var(--run);
+  --st-wait: var(--warn-dot);
+  --st-done: var(--ok);
+  --st-bad: var(--bad);
+  --st-off: var(--off);
 }
 
 @media (prefers-color-scheme: dark) {

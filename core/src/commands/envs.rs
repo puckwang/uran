@@ -674,6 +674,12 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
             )))
         }
         super::daemon::TRANSFER_ACTION => {
+            // 對方在核准期間關掉任務佇列 (或設定讀不到) 時不轉移 (fail closed)
+            let queue = crate::config::Config::load_readonly(&ctx.home)
+                .and_then(|cfg| super::daemon::require_task_queue(&cfg, &ap.detail));
+            if let Err(e) = queue {
+                return refuse_approved(store, &ap, &e.0);
+            }
             // 先取用 (同時只有一個成功)，轉移失敗 (任務已不是 agent 的) 時改為 denied
             if !store.take_approval(id)? {
                 return Ok(None);
@@ -974,10 +980,28 @@ mod tests {
             events.iter().any(|e| e.starts_with(&format!("approval_failed {tr}:"))),
             "{events:?}"
         );
-        // claim 中的任務照常轉移
+        // claim 中的任務：對方沒開任務佇列 (設定外的名稱也是) → denied，任務不變
         store.claim(task, "a").unwrap();
         let tr = store
             .request_approval(task, "a", TRANSFER_ACTION, "h5", "s", "b")
+            .unwrap();
+        store.decide(tr, true).unwrap();
+        let e = after_approval(&ctx, &store, tr).unwrap_err();
+        assert!(e.0.contains("task queue off"), "{}", e.0);
+        assert_eq!(store.approval(tr).unwrap().unwrap().status, "denied");
+        assert_eq!(store.get(task).unwrap().unwrap().claimed_by.as_deref(), Some("a"));
+        // 開著任務佇列：照常轉移
+        let mut cfg = Config::load(&ctx.home).unwrap();
+        cfg.agents.insert(
+            "b".into(),
+            crate::agents::AgentEntry {
+                modes: vec!["tasks".into()],
+                ..Default::default()
+            },
+        );
+        cfg.save(&ctx.home).unwrap();
+        let tr = store
+            .request_approval(task, "a", TRANSFER_ACTION, "h6", "s", "b")
             .unwrap();
         store.decide(tr, true).unwrap();
         assert!(after_approval(&ctx, &store, tr).unwrap().is_some());

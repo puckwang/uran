@@ -23,9 +23,8 @@ use uran_web_proto::text::visible;
 /// 遮蔽後的秘密
 const MASKED_SECRET: &str = "[secret]";
 use uran_web_proto::wire::{
-    self, AgentTodo, AgentTodos, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, Created, Init, InitLine,
-    NetworkEntry, Op, PackageEntry, QuestionView, Reply, Request, SecretView, ServiceView, StatusView, TaskCounts,
-    TaskView, TodoStatus, VersionView,
+    self, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, Created, Init, InitLine, NetworkEntry, Op,
+    PackageEntry, QuestionView, Reply, Request, SecretView, ServiceView, StatusView, TaskCounts, TaskView, VersionView,
 };
 use uran_web_proto::{Password, Username, WebHost};
 
@@ -36,7 +35,7 @@ use crate::cli::{Ecosystem, Service, WebCmd};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::lock::{self, Lock};
-use crate::tasks::{Approval, MAX_TODO_TEXT, Store, Task};
+use crate::tasks::{Approval, Store, Task};
 use crate::{assets, home, process, proposals, secrets, time, tls};
 
 pub const CONTAINER: &str = "uran-titania";
@@ -960,7 +959,6 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
     match &req.op {
         Op::Status(_) => status(ctx, &store()?),
         Op::AgentsList(_) => super::web_agents::agents_list(ctx, &store()?, mask),
-        Op::AgentsTodos(_) => agent_todos(&store()?, mask),
         Op::TasksList(a) => {
             let s = store()?;
             // 篩選比對畫面上的 (已遮蔽的) 標題：不能以關鍵字猜出被遮蔽的秘密
@@ -971,7 +969,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             let open = s.open_questions().map_err(internal)?;
             to_value(fit(tasks.iter().map(|t| {
                 let q = open.iter().rev().find(|q| q.task_id == t.id);
-                task_view(t, q, mask)
+                task_view_in(&s, t, q, mask)
             })))
         }
         Op::TasksAnswer(a) => {
@@ -1035,6 +1033,29 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             )?;
             s.requeue(id_i64(a.id), "web").map_err(|e| mask.field(&e.0))?;
             Ok(json!({}))
+        }
+        Op::TasksReopen(a) => {
+            let s = store()?;
+            // 不能重新開啟的 (不存在、還沒結束) 不寫稽核
+            match s.get(id_i64(a.id)).map_err(internal)? {
+                Some(t)
+                    if matches!(
+                        t.status,
+                        crate::tasks::Status::Done | crate::tasks::Status::Failed | crate::tasks::Status::Cancelled
+                    ) => {}
+                Some(t) => return Err(format!("task {} is {}", a.id.get(), t.status.as_str())),
+                None => return Err(format!("task {} does not exist", a.id.get())),
+            }
+            audit_first(
+                ctx,
+                "web",
+                Some(actor),
+                json!({"op": "tasks.reopen", "task_id": a.id.get(), "loosening": true}),
+            )?;
+            let thread = s
+                .reopen(id_i64(a.id), &format!("web:{}", actor.as_str()))
+                .map_err(|e| mask.field(&e.0))?;
+            Ok(json!({"thread": thread}))
         }
         Op::GitLabList(a) => super::web_gitlab::list(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a),
         Op::GitLabItem(a) => super::web_gitlab::item(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, a),
@@ -1778,37 +1799,17 @@ fn local_day_start(now_ms: i64, offset_s: i64) -> i64 {
     (t - t.rem_euclid(86_400) - offset_s) * 1000
 }
 
-/// 每個 agent 未完成的 todo 與等待中的交接 (唯讀)。文字是 agent 寫的：遮蔽秘密、隱藏字元換成 `�`、截斷；
-/// 狀態只回 open、doing (其他略過)。todo 與交接合計不超過 [`LIST_BYTES`] (todo 3/4、交接 1/4)。
-fn agent_todos(store: &Store, mask: &Masker) -> OpResult {
-    let todos = store.todos(None, false).map_err(internal)?;
-    let todos = todos.iter().filter_map(|t| {
-        let status = match t.status.as_str() {
-            "open" => TodoStatus::Open,
-            "doing" => TodoStatus::Doing,
-            _ => return None,
-        };
-        Some(AgentTodo {
-            agent: mask.field(&t.agent),
-            todo_id: u64::try_from(t.todo_id).ok()?,
-            text: mask.text(&t.text, MAX_TODO_TEXT),
-            status,
-            task_id: t.task_id.and_then(|i| u64::try_from(i).ok()),
-            updated: mask.text(&t.updated, 40),
-        })
-    });
-    to_value(AgentTodos {
-        todos: fit_within(todos, LIST_BYTES),
-    })
-}
-
 pub(super) fn task_view(t: &Task, q: Option<&crate::tasks::Question>, mask: &Masker) -> TaskView {
     TaskView {
         id: t.id as u64,
         title: mask.field(&t.title),
         body: mask.text(&t.body, MAX_LIST_BODY_CHARS),
         status: t.status.as_str().to_string(),
-        source: mask.field(t.ext.as_ref().map_or(t.source.as_str(), |e| e.kind.as_str())),
+        // Thread 的自訂任務綁上 clone 的專案 (`repo`) 後仍是 Thread 的任務 (repo 任務不列在任務頁)
+        source: mask.field(match t.ext.as_ref() {
+            Some(e) if !(e.kind == "repo" && t.source == "thread") => e.kind.as_str(),
+            _ => t.source.as_str(),
+        }),
         agent: t.claimed_by.as_deref().map(|a| mask.field(a)),
         untrusted: t.untrusted,
         created: t.created.clone(),
@@ -1820,7 +1821,23 @@ pub(super) fn task_view(t: &Task, q: Option<&crate::tasks::Question>, mask: &Mas
             text: mask.text(&q.question, MAX_LIST_BODY_CHARS),
             asked: q.asked.clone(),
         }),
+        chat_id: t.chat_id.clone(),
+        chat_title: None,
+        parent: t.parent_task.map(|p| p.max(0) as u64),
     }
+}
+
+/// [`task_view`]，Thread 的任務另帶開它的主對話的標題 (已遮蔽)
+pub(super) fn task_view_in(store: &Store, t: &Task, q: Option<&crate::tasks::Question>, mask: &Masker) -> TaskView {
+    let mut v = task_view(t, q, mask);
+    v.chat_title = t
+        .chat_id
+        .as_deref()
+        .and_then(|id| store.chat(id).ok().flatten())
+        .and_then(|c| c.parent)
+        .and_then(|p| store.chat(&p).ok().flatten())
+        .map(|p| mask.field(&p.title));
+    v
 }
 
 pub(super) fn approval_view(a: &Approval, mask: &Masker) -> ApprovalView {
@@ -2613,6 +2630,20 @@ mod tests {
         assert_eq!(audit_lines(&c).matches(r#""op":"tasks.requeue""#).count(), 1);
         let r = call(&c, r#"{"id":13,"op":"tasks.cancel","actor":"uran","args":{"id":1}}"#);
         assert_eq!(r["ok"], true, "{r}");
+        // 重新開啟：結束的 (含 cancelled) 回到佇列；還沒結束的拒絕且不寫稽核；不存在的、id 格式不對的拒絕
+        let r = call(&c, r#"{"id":14,"op":"tasks.reopen","actor":"uran","args":{"id":1}}"#);
+        assert_eq!(r["ok"], true, "{r}");
+        for bad in [
+            r#"{"id":15,"op":"tasks.reopen","actor":"uran","args":{"id":1}}"#,
+            r#"{"id":16,"op":"tasks.reopen","actor":"uran","args":{"id":99}}"#,
+            r#"{"id":17,"op":"tasks.reopen","actor":"uran","args":{"id":0}}"#,
+            r#"{"id":18,"op":"tasks.reopen","actor":"uran","args":{"id":"1"}}"#,
+        ] {
+            assert_eq!(call(&c, bad)["ok"], false, "{bad}");
+        }
+        assert_eq!(audit_lines(&c).matches(r#""op":"tasks.reopen""#).count(), 1);
+        let r = call(&c, r#"{"id":19,"op":"tasks.cancel","actor":"uran","args":{"id":1}}"#);
+        assert_eq!(r["ok"], true, "{r}");
         let r = call(
             &c,
             r#"{"id":10,"op":"login.failed","actor":"uran","args":{"user":"mallory","failures":5}}"#,
@@ -2639,8 +2670,10 @@ mod tests {
             .request_approval(task, "main", "push", "hash", "push 1 commit", "")
             .unwrap();
         let r = call(&c, r#"{"id":1,"op":"agents.list","actor":"uran","args":{}}"#);
-        assert_eq!(r["result"][0]["name"], "main");
-        assert_eq!(r["result"][0]["state"], "waiting");
+        // 設定沒有 Agent：先建立 default (排在前面)
+        assert_eq!(r["result"][0]["name"], "default");
+        assert_eq!(r["result"][1]["name"], "main");
+        assert_eq!(r["result"][1]["state"], "waiting");
         let r = call(
             &c,
             r#"{"id":1,"op":"approvals.list","actor":"uran","args":{"all":false}}"#,
@@ -2666,6 +2699,15 @@ mod tests {
     #[test]
     fn approved_but_unapplied_approvals_can_be_retried() {
         let (_t, c) = ctx();
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.agents.insert(
+            "other".into(),
+            crate::agents::AgentEntry {
+                modes: vec!["tasks".into()],
+                ..Default::default()
+            },
+        );
+        cfg.save(&c.home).unwrap();
         let s = Store::open(&c.home).unwrap();
         let task = s.add("t", "", "user").unwrap();
         s.claim(task, "main").unwrap();
@@ -3182,9 +3224,9 @@ mod tests {
         let r = call(&c, r#"{"id":2,"op":"status","actor":"uran","args":{}}"#);
         assert_eq!(r["result"]["approvals_pending"], 0, "{r}");
         let r = call(&c, r#"{"id":3,"op":"agents.list","actor":"uran","args":{}}"#);
-        // claim 中但沒有執行中的 session：關閉，並標出卡住的任務
+        // claim 中但沒有執行中的 session：關閉，並標出卡住的任務 (0 是自動建立的 default)
         assert_eq!(
-            (&r["result"][0]["state"], &r["result"][0]["stuck_task"]),
+            (&r["result"][1]["state"], &r["result"][1]["stuck_task"]),
             (&json!("off"), &json!(task)),
             "{r}"
         );
@@ -3209,7 +3251,7 @@ mod tests {
             .unwrap();
         let r = call(&c, r#"{"id":6,"op":"agents.list","actor":"uran","args":{}}"#);
         assert_eq!(
-            (&r["result"][0]["state"], &r["result"][0]["stuck_task"]),
+            (&r["result"][1]["state"], &r["result"][1]["stuck_task"]),
             (&json!("off"), &json!(null)),
             "{r}"
         );
@@ -3544,16 +3586,28 @@ mod tests {
         // 程序不存在的紀錄、auto 與編輯容器的紀錄、不合規則的名稱：都不列
         std::fs::write(dir.join("4000000000"), "agent ghost").unwrap();
         let r = call(&c, r#"{"id":1,"op":"agents.list","actor":"uran","args":{}}"#);
+        // 設定沒有 Agent：建立 default (對話＋指揮)，稽核 agents create
+        assert_eq!(r["result"][0]["name"], "default", "{r}");
+        assert_eq!(r["result"][0]["modes"], json!(["coordinate"]), "{r}");
+        assert!(audit_lines(&c).contains(r#""op":"create""#));
+        let cfg = Config::load(&c.home).unwrap();
+        assert_eq!(cfg.agents.keys().collect::<Vec<_>>(), ["default"]);
+        assert_eq!(cfg.agents["default"].environment, "default");
         assert_eq!(
-            r["result"],
+            json!(r["result"].as_array().unwrap()[1..]),
             json!([{"name":"test","state":"session","task_id":null,"task_title":null,"environment":"default",
-                    "sessions":1,"stuck_task":null,"configured":false,"supervises":[],"icon":null}]),
+                    "sessions":1,"stuck_task":null,"configured":false,"icon":null,"modes":[],"coordinates":[],
+                    "thread_depth":1,"effort":null}]),
             "{r}"
         );
         for content in ["auto", "", "agent ../x", "agent Test", "agent test\nenv ../x"] {
             std::fs::write(dir.join(std::process::id().to_string()), content).unwrap();
             let r = call(&c, r#"{"id":2,"op":"agents.list","actor":"uran","args":{}}"#);
-            assert_eq!(r["result"], json!([]), "{content:?}: {r}");
+            assert_eq!(
+                r["result"].as_array().unwrap().len(),
+                1,
+                "only default: {content:?}: {r}"
+            );
         }
         // 有處理中的任務時為 working
         std::fs::write(dir.join(std::process::id().to_string()), "agent test").unwrap();
@@ -3561,8 +3615,24 @@ mod tests {
         let t = s.add("t", "", "user").unwrap();
         s.claim(t, "test").unwrap();
         let r = call(&c, r#"{"id":3,"op":"agents.list","actor":"uran","args":{}}"#);
-        assert_eq!(r["result"][0]["state"], "working", "{r}");
-        assert_eq!(r["result"].as_array().unwrap().len(), 1);
+        assert_eq!(r["result"][1]["state"], "working", "{r}");
+        assert_eq!(r["result"].as_array().unwrap().len(), 2);
+        // 刪到一個都不剩：下次讀清單時再建立
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.agents.clear();
+        cfg.save(&c.home).unwrap();
+        call(&c, r#"{"id":4,"op":"agents.list","actor":"uran","args":{}}"#);
+        assert!(Config::load(&c.home).unwrap().agents.contains_key("default"));
+        // 已有 Agent：不建立
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.agents.clear();
+        cfg.agents.insert("solo".into(), Default::default());
+        cfg.save(&c.home).unwrap();
+        call(&c, r#"{"id":5,"op":"agents.list","actor":"uran","args":{}}"#);
+        assert_eq!(
+            Config::load(&c.home).unwrap().agents.keys().collect::<Vec<_>>(),
+            ["solo"]
+        );
     }
 
     // ---- 設定頁
@@ -3583,7 +3653,7 @@ mod tests {
         };
         let terms = || call(&c, r#"{"id":2,"op":"terms.get","actor":"uran","args":{}}"#)["result"].clone();
         assert_eq!(terms()["level"], "none");
-        let r = cfg_set(&c, json!([{"key": "gitlab.trusted_users", "value": ["alice"]}]));
+        let r = cfg_set(&c, json!([{"key": "gitlab.trigger_users", "value": ["alice"]}]));
         assert_eq!(r["ok"], true, "{r}");
         let t = terms();
         assert_eq!(
@@ -3595,16 +3665,21 @@ mod tests {
         // 加人、類型名單換成別人：會停止；大小寫不同的同一人、加 bot：不會
         for (changes, want) in [
             (
-                json!([{"key": "gitlab.trusted_users", "value": ["alice", "bob"]}]),
+                json!([{"key": "gitlab.trigger_users", "value": ["alice", "bob"]}]),
                 true,
             ),
-            (json!([{"key": "gitlab.mr.trusted_users", "value": ["carol"]}]), true),
+            (json!([{"key": "gitlab.mr.trigger_users", "value": ["carol"]}]), true),
             (
-                json!([{"key": "gitlab.trusted_users", "value": ["alice", "ALICE"]}]),
+                json!([{"key": "gitlab.trigger_users", "value": ["alice", "ALICE"]}]),
                 false,
             ),
             (
-                json!([{"key": "gitlab.trusted_users", "value": ["alice"]}, {"key": "gitlab.issue.trusted_users", "value": ["Alice"]}]),
+                json!([{"key": "gitlab.trigger_users", "value": ["alice"]}, {"key": "gitlab.issue.trigger_users", "value": ["Alice"]}]),
+                false,
+            ),
+            // 信任的使用者不能觸發，不算人數
+            (
+                json!([{"key": "gitlab.trusted_users", "value": ["bob", "carol"]}, {"key": "gitlab.mr.trusted_users", "value": ["dave"]}]),
                 false,
             ),
         ] {
@@ -3615,11 +3690,11 @@ mod tests {
         // 不寫入
         assert_eq!(terms()["level"], "single");
         // 格式錯誤、表外的鍵：拒絕
-        assert!(check(json!([{"key": "gitlab.trusted_users", "value": ["a<b"]}]))["error"].is_string());
+        assert!(check(json!([{"key": "gitlab.trigger_users", "value": ["a<b"]}]))["error"].is_string());
         assert!(check(json!([{"key": "web.port", "value": "1"}]))["ok"] != true);
         // 存成兩人：A (帳號以純文字放進訊息)
         assert_eq!(
-            cfg_set(&c, json!([{"key": "gitlab.trusted_users", "value": ["alice", "bob"]}]))["ok"],
+            cfg_set(&c, json!([{"key": "gitlab.trigger_users", "value": ["alice", "bob"]}]))["ok"],
             true
         );
         let t = terms();
@@ -3637,7 +3712,7 @@ mod tests {
         assert!(!t.to_string().contains("sk-ant"));
         // API key 時加人不警告
         assert_eq!(
-            check(json!([{"key": "gitlab.trusted_users", "value": ["alice", "bob", "carol"]}]))["result"]["would_block"],
+            check(json!([{"key": "gitlab.trigger_users", "value": ["alice", "bob", "carol"]}]))["result"]["would_block"],
             false
         );
     }
@@ -3670,7 +3745,7 @@ mod tests {
         );
         assert_eq!(config_entry(&r, "engine")["value"], "auto");
         assert_eq!(config_entry(&r, "db.enabled")["value"], false);
-        assert_eq!(config_entry(&r, "gitlab.mr.trusted_users")["value"], Value::Null);
+        assert_eq!(config_entry(&r, "gitlab.mr.trigger_users")["value"], Value::Null);
         assert_eq!(
             config_entry(&r, "gitlab.repo_claude.keep")["value"],
             json!(["claude_md", "claude_rules"])
@@ -3698,7 +3773,7 @@ mod tests {
                 {"key": "gitlab.approval.push_ci", "value": "auto"},
                 {"key": "db.enabled", "value": true},
                 {"key": "engine", "value": "docker"},
-                {"key": "gitlab.trusted_users", "value": ["alice", "bob"]}
+                {"key": "gitlab.trigger_users", "value": ["alice", "bob"]}
             ]),
         );
         assert_eq!(r["result"], json!({"saved": 6, "proposed": 0}), "{r}");
@@ -3707,7 +3782,7 @@ mod tests {
         assert_eq!(cfg.agent.npm_min_age_days, 0);
         assert_eq!(cfg.gitlab.approval.push_ci, "auto");
         assert!(cfg.db.enabled);
-        assert_eq!(cfg.gitlab.trusted_users, ["alice", "bob"]);
+        assert_eq!(cfg.gitlab.trigger_users, ["alice", "bob"]);
         let log = audit_lines(&c);
         assert!(log.contains(r#""loosening":true"#), "{log}");
         assert!(
@@ -3935,7 +4010,7 @@ mod tests {
         let mut cfg = Config::load(&c.home).unwrap();
         cfg.gitlab.enabled = true;
         cfg.gitlab.url = "https://gitlab.example.com".into();
-        cfg.gitlab.trusted_users = vec!["alice".into()];
+        cfg.gitlab.trigger_users = vec!["alice".into()];
         cfg.gitlab.bot_username = "uran-bot".into();
         cfg.gitlab.projects = vec![crate::config::ProjectRef::Path("g/p".into())];
         cfg.save(&c.home).unwrap();
@@ -3949,7 +4024,7 @@ mod tests {
         let save = |tools: Value| {
             let line = json!({"id": 1, "op": "agents.save", "actor": "uran", "args": {
                 "name": "main", "environment": "default", "model": null, "permission_mode": null,
-                "supervises": [], "supervisors": [], "coordinates": [], "disabled_tools": tools}});
+                "coordinates": [], "disabled_tools": tools}});
             call(&c, &line.to_string())
         };
         let loosening = || {
@@ -3987,23 +4062,18 @@ mod tests {
         );
     }
 
-    /// Agent 的模型與監督：雙向設定 (supervises、supervisors)、清除；自己、三層、不存在、超過上限、
-    /// 非法模型 (選項、大小寫) 都拒絕且不改設定；新增監督關係時稽核記 loosening，只改模型時不記
+    /// Agent 的模型與 permission mode：存檔、清除；非法模型 (選項、大小寫)、bypassPermissions 與變形、
+    /// 已移除的監督欄位都拒絕且不改設定；permission mode 放寬時稽核記 loosening，只改模型時不記
     #[test]
-    fn agents_save_sets_model_and_supervision() {
+    fn agents_save_sets_model_and_permission_mode() {
         let (_t, c) = ctx();
-        let mut cfg = Config::load(&c.home).unwrap();
-        for n in ["a", "b", "lead"] {
-            cfg.agents.insert(n.into(), crate::agents::AgentEntry::default());
-        }
-        cfg.save(&c.home).unwrap();
-        let save_mode = |name: &str, model: Value, mode: Value, sup: Value, sors: Value| {
+        let save_mode = |name: &str, model: Value, mode: Value| {
             let line = json!({"id": 1, "op": "agents.save", "actor": "uran", "args": {
                 "name": name, "environment": "default",
-                "model": model, "permission_mode": mode, "supervises": sup, "supervisors": sors, "coordinates": []}});
+                "model": model, "permission_mode": mode, "coordinates": []}});
             call(&c, &line.to_string())
         };
-        let save = |name: &str, model: Value, sup: Value, sors: Value| save_mode(name, model, Value::Null, sup, sors);
+        let save = |name: &str, model: Value| save_mode(name, model, Value::Null);
         let loosening = || {
             audit_lines(&c)
                 .lines()
@@ -4012,126 +4082,394 @@ mod tests {
                 .unwrap()
                 .contains(r#""loosening":true"#)
         };
-        // 新增 supervisor 並分派 Agent
-        assert_eq!(save("boss", json!("opus"), json!(["a", "b"]), json!([]))["ok"], true);
-        let cfg = Config::load(&c.home).unwrap();
-        assert_eq!(cfg.agents["boss"].supervises, ["a", "b"]);
-        assert_eq!(cfg.agents["boss"].model.as_deref(), Some("opus"));
-        assert!(loosening());
+        assert_eq!(save("boss", json!("opus"))["ok"], true);
+        assert_eq!(
+            Config::load(&c.home).unwrap().agents["boss"].model.as_deref(),
+            Some("opus")
+        );
         // 只改模型：不是放寬
-        assert_eq!(save("boss", json!("sonnet"), json!(["a", "b"]), json!([]))["ok"], true);
+        assert_eq!(save("boss", json!("sonnet"))["ok"], true);
         assert!(!loosening());
         // permission mode：plan 收緊、auto 放寬；bypassPermissions 與變形拒絕，設定不變
-        let sup = json!(["a", "b"]);
-        assert_eq!(
-            save_mode("boss", json!("sonnet"), json!("plan"), sup.clone(), json!([]))["ok"],
-            true
-        );
+        assert_eq!(save_mode("boss", json!("sonnet"), json!("plan"))["ok"], true);
         assert!(!loosening());
-        assert_eq!(
-            save_mode("boss", json!("sonnet"), json!("auto"), sup.clone(), json!([]))["ok"],
-            true
-        );
+        assert_eq!(save_mode("boss", json!("sonnet"), json!("auto"))["ok"], true);
         assert!(loosening());
-        assert_eq!(
-            Config::load(&c.home).unwrap().agents["boss"].permission_mode.as_deref(),
-            Some("auto")
-        );
+        let before = std::fs::read_to_string(c.home.path("settings.toml")).unwrap();
         for bad in ["bypassPermissions", "BypassPermissions", "acceptedits"] {
             assert!(
-                save_mode("boss", json!("sonnet"), json!(bad), sup.clone(), json!([]))["error"].is_string(),
+                save_mode("boss", json!("sonnet"), json!(bad))["error"].is_string(),
                 "{bad}"
             );
         }
-        assert_eq!(
-            Config::load(&c.home).unwrap().agents["boss"].permission_mode.as_deref(),
-            Some("auto")
-        );
-        assert_eq!(save("boss", json!("sonnet"), sup, json!([]))["ok"], true);
-        assert!(Config::load(&c.home).unwrap().agents["boss"].permission_mode.is_none());
-        // Agent 這一側設定 supervisor：lead 加入、boss 移除
-        assert_eq!(save("a", Value::Null, json!([]), json!(["lead"]))["ok"], true);
-        let cfg = Config::load(&c.home).unwrap();
-        assert_eq!(cfg.agents["lead"].supervises, ["a"]);
-        assert_eq!(cfg.agents["boss"].supervises, ["b"]);
-        assert!(loosening());
-        assert_eq!(
-            super::super::web_agents::supervisors_of(&cfg, "a"),
-            ["lead"],
-            "agents.get lists who supervises it"
-        );
-        let list = call(&c, r#"{"id":2,"op":"agents.list","actor":"uran","args":{}}"#);
-        let row = |n: &str| {
-            list["result"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|r| r["name"] == n)
-                .unwrap()
-                .clone()
-        };
-        assert_eq!(row("boss")["supervises"], json!(["b"]));
-        assert_eq!(row("a")["supervises"], json!([]));
-        // 拒絕的情況：設定不變
-        let before = std::fs::read_to_string(c.home.path("settings.toml")).unwrap();
-        for (name, model, sup, sors, why) in [
-            ("a", Value::Null, json!(["a"]), json!([]), "itself"),
-            ("a", Value::Null, json!([]), json!(["a"]), "supervised by itself"),
-            (
-                "lead",
-                Value::Null,
-                json!(["a"]),
-                json!(["boss"]),
-                "supervisor supervised (three levels)",
-            ),
-            (
-                "b",
-                Value::Null,
-                json!(["a"]),
-                json!(["boss"]),
-                "supervised agent supervising",
-            ),
-            ("x", Value::Null, json!(["ghost"]), json!([]), "no such agent"),
-            ("x", Value::Null, json!([]), json!(["ghost"]), "no such supervisor"),
-            (
-                "x",
-                json!("--dangerously-skip-permissions"),
-                json!([]),
-                json!([]),
-                "option as model",
-            ),
-            ("x", json!("Opus"), json!([]), json!([]), "upper case model"),
-            ("x", Value::Null, json!(["../a"]), json!([]), "path traversal"),
-            ("x", Value::Null, json!(["a", "a"]), json!([]), "duplicate"),
+        for (model, why) in [
+            (json!("--dangerously-skip-permissions"), "option as model"),
+            (json!("Opus"), "upper case model"),
         ] {
-            let r = save(name, model, sup, sors);
+            let r = save("x", model);
             assert!(r["ok"] != true && r["error"].is_string(), "{why}: {r}");
         }
+        let removed = json!({"id": 1, "op": "agents.save", "actor": "uran", "args": {
+            "name": "boss", "environment": "default", "model": null, "permission_mode": null,
+            "supervises": ["x"], "supervisors": [], "coordinates": []}});
+        assert!(call(&c, &removed.to_string())["error"].is_string(), "removed fields");
         assert_eq!(std::fs::read_to_string(c.home.path("settings.toml")).unwrap(), before);
-        let mut cfg = Config::load(&c.home).unwrap();
-        for i in 0..17 {
-            cfg.agents.insert(format!("w{i}"), crate::agents::AgentEntry::default());
-        }
-        cfg.save(&c.home).unwrap();
-        let many: Vec<String> = (0..17).map(|i| format!("w{i}")).collect();
-        assert!(
-            save("boss", Value::Null, json!(many), json!([]))["error"].is_string(),
-            "17 agents"
+        // 清除
+        assert_eq!(save("boss", Value::Null)["ok"], true);
+        let cfg = Config::load(&c.home).unwrap();
+        assert!(cfg.agents["boss"].model.is_none() && cfg.agents["boss"].permission_mode.is_none());
+    }
+
+    /// 工作模式、指揮範圍、Thread 層數、effort：存檔與讀回；開模式、改成 `*`、層數變大記 loosening，關掉不記；
+    /// 不存在的 Agent、列自己、`*` 混在清單拒絕且不改設定
+    #[test]
+    fn agents_save_sets_modes() {
+        let (_t, c) = ctx();
+        let save = |name: &str, extra: Value| {
+            let mut args = json!({"name": name, "environment": "default", "model": null, "permission_mode": null,
+                                  "coordinates": []});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            call(
+                &c,
+                &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": args}).to_string(),
+            )
+        };
+        let loosening = || {
+            audit_lines(&c)
+                .lines()
+                .rev()
+                .find(|l| l.contains("settings_changed"))
+                .unwrap()
+                .contains(r#""loosening":true"#)
+        };
+        assert_eq!(save("dev", json!({}))["ok"], true);
+        assert!(!loosening(), "a new agent with only chat");
+        assert_eq!(save("lead", json!({"modes": ["coordinate"]}))["ok"], true);
+        assert!(loosening(), "coordinate on");
+        assert_eq!(
+            save("lead", json!({"modes": ["coordinate"], "coordinates": ["dev"]}))["ok"],
+            true
+        );
+        assert!(loosening(), "one more agent");
+        assert_eq!(
+            save("lead", json!({"modes": ["coordinate"], "coordinates": ["*"]}))["ok"],
+            true
+        );
+        assert!(loosening(), "all agents");
+        assert_eq!(
+            save(
+                "lead",
+                json!({"modes": ["coordinate"], "coordinates": ["*"], "thread_depth": 2})
+            )["ok"],
+            true
+        );
+        assert!(loosening(), "deeper");
+        assert_eq!(
+            save(
+                "lead",
+                json!({"modes": ["coordinate", "tasks"], "coordinates": ["*"], "thread_depth": 2,
+                                "effort": "high"})
+            )["ok"],
+            true
+        );
+        assert!(loosening(), "tasks on");
+        let r = call(
+            &c,
+            r#"{"id":2,"op":"agents.get","actor":"uran","args":{"name":"lead"}}"#,
+        );
+        let got = &r["result"];
+        assert_eq!(
+            (&got["modes"], &got["coordinates"], &got["thread_depth"], &got["effort"]),
+            (
+                &json!(["coordinate", "tasks"]),
+                &json!(["*"]),
+                &json!(2),
+                &json!("high")
+            ),
+            "{r}"
+        );
+        let list = call(&c, r#"{"id":3,"op":"agents.list","actor":"uran","args":{}}"#);
+        let lead = list["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == "lead")
+            .unwrap();
+        assert_eq!(
+            (
+                &lead["modes"],
+                &lead["coordinates"],
+                &lead["thread_depth"],
+                &lead["effort"]
+            ),
+            (
+                &json!(["coordinate", "tasks"]),
+                &json!(["*"]),
+                &json!(2),
+                &json!("high")
+            )
         );
         assert_eq!(
-            save("boss", Value::Null, json!(many[..16]), json!([]))["ok"],
-            true,
-            "16 agents"
+            save("lead", json!({"modes": ["coordinate"], "coordinates": ["dev"]}))["ok"],
+            true
         );
-        // 清除
-        assert_eq!(save("boss", Value::Null, json!([]), json!([]))["ok"], true);
-        assert_eq!(save("a", Value::Null, json!([]), json!([]))["ok"], true);
-        let cfg = Config::load(&c.home).unwrap();
+        assert!(!loosening(), "narrower");
+        let before = std::fs::read_to_string(c.home.path("settings.toml")).unwrap();
+        for bad in [
+            json!({"coordinates": ["ghost"]}),
+            json!({"coordinates": ["lead"]}),
+            json!({"coordinates": ["*", "dev"]}),
+            json!({"modes": ["Tasks"]}),
+            json!({"modes": ["tasks", "tasks"]}),
+            json!({"thread_depth": 4}),
+            json!({"effort": "ultra"}),
+        ] {
+            assert!(save("lead", bad.clone())["error"].is_string(), "{bad}");
+        }
+        assert_eq!(std::fs::read_to_string(c.home.path("settings.toml")).unwrap(), before);
+    }
+
+    /// WebUI 的轉移：Thread 的任務拒絕並說明 (跟著 Thread)，任務不變、不寫稽核；對方沒開任務佇列時拒絕；其他任務照常轉移
+    #[test]
+    fn tasks_transfer_keeps_thread_tasks() {
+        let (_t, c) = ctx();
+        let mut cfg = Config::load(&c.home).unwrap();
+        for n in ["dev", "web"] {
+            cfg.agents.insert(
+                n.into(),
+                crate::agents::AgentEntry {
+                    modes: vec!["tasks".into()],
+                    ..Default::default()
+                },
+            );
+        }
+        cfg.save(&c.home).unwrap();
+        let s = Store::open(&c.home).unwrap();
+        let lead = "00000000-0000-4000-8000-000000000001";
+        s.chat_create(lead, "web", "default", "web", None, "lead").unwrap();
+        let th = s
+            .thread_spawn(
+                &crate::tasks::chats::NewThread {
+                    id: "00000000-0000-4000-8000-000000000002",
+                    agent: "dev",
+                    environment: "default",
+                    parent: lead,
+                    title: "fix",
+                    depth: 1,
+                    task: Some(crate::tasks::chats::ThreadTask {
+                        title: "fix",
+                        body: "fix it",
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                "fix it",
+                "web",
+            )
+            .unwrap();
+        let task = th.task_id.unwrap();
+        let transfer = |id: i64, to: &str| {
+            call(
+                &c,
+                &json!({"id": 1, "op": "tasks.transfer", "actor": "uran", "args": {"id": id, "to": to}}).to_string(),
+            )
+        };
+        let audit = audit_lines(&c);
+        let r = transfer(task, "web");
         assert!(
-            cfg.agents
-                .values()
-                .all(|a| a.supervises.is_empty() && a.model.is_none())
+            r["error"].as_str().is_some_and(|e| e.contains("belongs to a thread")),
+            "{r}"
         );
+        let t = s.get(task).unwrap().unwrap();
+        assert_eq!(
+            (t.status, t.claimed_by.as_deref()),
+            (crate::tasks::Status::Claimed, Some("dev"))
+        );
+        assert_eq!(audit_lines(&c), audit, "nothing is audited");
+        let other = s.add("x", "", "user").unwrap();
+        s.claim(other, "dev").unwrap();
+        // 對方沒開任務佇列：拒絕、不寫稽核 (繞過接單的限制)；設定外的名稱、大小寫變形也拒絕
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.agents.insert("idle".into(), crate::agents::AgentEntry::default());
+        cfg.save(&c.home).unwrap();
+        let audit = audit_lines(&c);
+        let r = transfer(other, "idle");
+        assert!(r["error"].as_str().is_some_and(|e| e.contains("task queue off")), "{r}");
+        for to in ["ghost", "Web", "web "] {
+            assert!(transfer(other, to)["error"].is_string(), "{to}");
+        }
+        assert_eq!(audit_lines(&c), audit);
+        assert_eq!(s.get(other).unwrap().unwrap().claimed_by.as_deref(), Some("dev"));
+        assert_eq!(transfer(other, "web")["ok"], true);
+        assert_eq!(s.get(other).unwrap().unwrap().assignee.as_deref(), Some("web"));
+    }
+
+    /// 只改模型 (WebUI 只在改過時送 modes、thread_depth、effort)：省略的三者保留原值，不關掉指揮與任務佇列；
+    /// 有送時才改 (effort 的 null 為清除)；之後再變寬仍記 loosening
+    #[test]
+    fn agents_save_keeps_omitted_modes() {
+        let (_t, c) = ctx();
+        let save = |extra: Value| {
+            let mut args = json!({"name": "lead", "environment": "default", "model": null, "permission_mode": null,
+                                  "coordinates": []});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            call(
+                &c,
+                &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": args}).to_string(),
+            )
+        };
+        let loosening = || {
+            audit_lines(&c)
+                .lines()
+                .rev()
+                .find(|l| l.contains("settings_changed"))
+                .unwrap()
+                .contains(r#""loosening":true"#)
+        };
+        let saved = || {
+            let a = Config::load(&c.home).unwrap().agents["lead"].clone();
+            (a.modes, a.thread_depth, a.effort, a.model)
+        };
+        assert_eq!(
+            save(json!({"modes": ["coordinate", "tasks"], "thread_depth": 2, "effort": "high"}))["ok"],
+            true
+        );
+        let on = (
+            vec!["coordinate".to_string(), "tasks".to_string()],
+            2,
+            Some("high".to_string()),
+            None,
+        );
+        assert_eq!(saved(), on);
+        // 只改模型：三者不變、不是放寬
+        assert_eq!(save(json!({"model": "sonnet"}))["ok"], true);
+        assert_eq!(saved(), (on.0.clone(), on.1, on.2.clone(), Some("sonnet".to_string())));
+        assert!(!loosening(), "model only");
+        // 有送才改：關掉任務佇列、層數變小、effort 清除 (null)
+        assert_eq!(
+            save(json!({"model": "sonnet", "modes": ["coordinate"], "thread_depth": 1, "effort": null}))["ok"],
+            true
+        );
+        assert_eq!(
+            saved(),
+            (vec!["coordinate".to_string()], 1, None, Some("sonnet".to_string()))
+        );
+        assert!(!loosening(), "narrower");
+        // 再改模型：仍保留 (清除後的 effort 也不會變回來)
+        assert_eq!(save(json!({"model": "opus"}))["ok"], true);
+        assert_eq!(
+            saved(),
+            (vec!["coordinate".to_string()], 1, None, Some("opus".to_string()))
+        );
+        // 變寬仍記 loosening：只送層數、只送模式
+        assert_eq!(save(json!({"model": "opus", "thread_depth": 3}))["ok"], true);
+        assert!(loosening(), "deeper");
+        assert_eq!(saved().1, 3);
+        assert_eq!(
+            save(json!({"model": "opus", "modes": ["coordinate", "tasks"]}))["ok"],
+            true
+        );
+        assert!(loosening(), "tasks on");
+        assert_eq!(saved().0, ["coordinate", "tasks"]);
+        // 新建時省略為預設 (只有對話、1 層)
+        let new = call(
+            &c,
+            &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": {
+                "name": "fresh", "environment": "default", "model": null, "permission_mode": null, "coordinates": []}})
+            .to_string(),
+        );
+        assert_eq!(new["ok"], true);
+        let fresh = Config::load(&c.home).unwrap().agents["fresh"].clone();
+        assert_eq!((fresh.modes.len(), fresh.thread_depth, fresh.effort), (0, 1, None));
+    }
+
+    /// 代你核准 (approves)：agents.get 回傳實際的清單 (沒設時為預設)；省略保留、有送才改；多了請求記 loosening，
+    /// 收窄不記。繞過：大小寫、空白與隱藏字元、不可代核准的動作、重複、null、型別混淆都拒絕且設定不變
+    #[test]
+    fn agents_save_sets_approves() {
+        let (_t, c) = ctx();
+        let save = |extra: Value| {
+            let mut args = json!({"name": "lead", "environment": "default", "model": null, "permission_mode": null,
+                                  "coordinates": [], "modes": ["coordinate"]});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            call(
+                &c,
+                &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": args}).to_string(),
+            )
+        };
+        let last_audit = || {
+            audit_lines(&c)
+                .lines()
+                .rev()
+                .find(|l| l.contains("settings_changed"))
+                .unwrap()
+                .to_string()
+        };
+        let get = || {
+            call(
+                &c,
+                r#"{"id":2,"op":"agents.get","actor":"uran","args":{"name":"lead"}}"#,
+            )["result"]["approves"]
+                .clone()
+        };
+        assert_eq!(save(json!({}))["ok"], true);
+        assert_eq!(get(), json!(["comment", "push", "create_mr"]), "default");
+        // 收窄：不是放寬，稽核記前後
+        assert_eq!(save(json!({"approves": ["comment"]}))["ok"], true);
+        let a = last_audit();
+        assert!(
+            a.contains(r#""loosening":false"#) && a.contains(r#""approves":["comment"]"#),
+            "{a}"
+        );
+        assert_eq!(get(), json!(["comment"]));
+        // 省略：保留
+        assert_eq!(save(json!({"model": "opus"}))["ok"], true);
+        assert_eq!(get(), json!(["comment"]));
+        // 多了：放寬
+        assert_eq!(save(json!({"approves": ["comment", "clone"]}))["ok"], true);
+        assert!(last_audit().contains(r#""loosening":true"#));
+        // 空清單：關閉 (不是放寬)
+        assert_eq!(save(json!({"approves": []}))["ok"], true);
+        assert!(last_audit().contains(r#""loosening":false"#));
+        assert_eq!(get(), json!([]));
+        assert_eq!(Config::load(&c.home).unwrap().agents["lead"].approves, Some(vec![]));
+        // 新建時多了預設以外的請求也是放寬
+        let new = call(
+            &c,
+            &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": {
+                "name": "fresh", "environment": "default", "model": null, "permission_mode": null, "coordinates": [],
+                "approves": ["comment", "forward"]}})
+            .to_string(),
+        );
+        assert_eq!(new["ok"], true);
+        assert!(last_audit().contains(r#""loosening":true"#));
+        let before = std::fs::read_to_string(c.home.path("settings.toml")).unwrap();
+        for bad in [
+            json!(["Comment"]),
+            json!(["PUSH"]),
+            json!(["clone "]),
+            json!([" clone"]),
+            json!(["clone\u{200b}"]),
+            json!(["package"]),
+            json!(["approve"]),
+            json!(["force_push"]),
+            json!(["gitlab comment"]),
+            json!(["*"]),
+            json!(["clone", "clone"]),
+            json!("clone"),
+            json!(null),
+            json!([1]),
+        ] {
+            assert!(save(json!({"approves": bad.clone()}))["error"].is_string(), "{bad}");
+        }
+        assert_eq!(std::fs::read_to_string(c.home.path("settings.toml")).unwrap(), before);
+        assert_eq!(get(), json!([]));
     }
 
     /// 刪除 Agent：持有任務、指定給它的任務、Auto 開啟時拒絕；刪除設定、分派順序與 Tool 權限，workspace 不動
@@ -4143,7 +4481,7 @@ mod tests {
         cfg.agents.insert(
             "y".into(),
             crate::agents::AgentEntry {
-                supervises: vec!["x".into()],
+                coordinates: vec!["x".into()],
                 ..Default::default()
             },
         );
@@ -4199,8 +4537,8 @@ mod tests {
         let cfg = Config::load(&c.home).unwrap();
         assert!(!cfg.agents.contains_key("x") && cfg.agents.contains_key("y"));
         assert!(
-            cfg.agents["y"].supervises.is_empty(),
-            "the supervisor no longer lists it"
+            cfg.agents["y"].coordinates.is_empty(),
+            "the coordinator no longer lists it"
         );
         assert!(!c.home.path(crate::claude::AGENTS_DIR).join("x").exists());
         assert!(audit_lines(&c).contains(r#""op":"remove""#));
@@ -4214,7 +4552,7 @@ mod tests {
         );
     }
 
-    /// Agent 改名：持有任務、待核准時拒絕；搬移 workspace 與 Tool 權限，改寫設定、分派順序、repo 登記、todo、
+    /// Agent 改名：持有任務、待核准時拒絕；搬移 workspace 與 Tool 權限，改寫設定、分派順序、repo 登記、
     /// 指定給它的任務；已結束的任務維持舊名。繞過：目的地已存在 (含 symlink)、來源是 symlink、名稱格式
     #[test]
     fn agents_are_renamed_only_when_idle() {
@@ -4228,7 +4566,7 @@ mod tests {
         cfg.agents.insert(
             "y".into(),
             crate::agents::AgentEntry {
-                supervises: vec!["x".into()],
+                coordinates: vec!["x".into()],
                 ..Default::default()
             },
         );
@@ -4274,8 +4612,6 @@ mod tests {
             std::fs::remove_file(ws.join("z")).unwrap();
         }
         s.register_repo("x", "gitlab/g/p/1/repo", 5, "g/p").unwrap();
-        s.todo_add("x", "todo", None).unwrap();
-        s.guidance_add("y", "x", "advice", None).unwrap();
         let hunk = crate::tasks::checklists::Hunk {
             file: "a.rs".into(),
             start: 1,
@@ -4302,9 +4638,7 @@ mod tests {
         );
         let cfg = Config::load(&c.home).unwrap();
         assert!(!cfg.agents.contains_key("x") && cfg.agents.contains_key("z"));
-        assert_eq!(cfg.agents["y"].supervises, ["z"], "the supervisor follows the rename");
-        assert_eq!(s.guidance_pending("z").unwrap(), 1);
-        assert_eq!(s.guidance_pending("x").unwrap(), 0);
+        assert_eq!(cfg.agents["y"].coordinates, ["z"], "the coordinator follows the rename");
         assert_eq!(s.checklists(Some("z")).unwrap().len(), 1);
         assert!(s.checklists(Some("x")).unwrap().is_empty());
         assert_eq!(std::fs::read_to_string(ws.join("z/CLAUDE.md")).unwrap(), "memory");
@@ -4312,7 +4646,6 @@ mod tests {
         let tools = c.home.path(crate::claude::AGENTS_DIR);
         assert!(tools.join("z/settings.json").exists() && !tools.join("x").exists());
         assert_eq!(s.repos(Some("z")).unwrap().len(), 1);
-        assert_eq!(s.todos(Some("z"), false).unwrap().len(), 1);
         assert_eq!(s.get(queued).unwrap().unwrap().assignee.as_deref(), Some("z"));
         // 已結束的任務維持舊名
         assert_eq!(s.get(held).unwrap().unwrap().claimed_by.as_deref(), Some("x"));
@@ -4610,67 +4943,14 @@ mod tests {
         assert_eq!(ev[500]["event"], "tick 509", "the newest event is shown");
     }
 
-    /// agents.todos：未完成的 todo (done 不回) 與等待中的交接；agent 寫的文字遮蔽秘密、控制字元與 bidi 換成 `�`、截斷；
-    /// 沒有參數 (指定 agent、含 done 都拒絕)；唯讀 (不寫稽核)
+    /// Agent 的待辦已移除：`agents.todos` 與其變形都是不認得的 op
     #[test]
-    fn agent_todos_are_read_only_and_cleaned() {
+    fn agent_todos_op_is_gone() {
         let (_t, c) = ctx();
-        let r = call(&c, r#"{"id":1,"op":"agents.todos","actor":"uran","args":{}}"#);
-        assert_eq!(r["result"], json!({"todos": []}), "{r}");
-        let s = Store::open(&c.home).unwrap();
-        let task = s.add("t", "", "user").unwrap();
-        s.claim(task, "main").unwrap();
-        let a = s.todo_add("main", "write tests", Some(task)).unwrap();
-        let b = s.todo_add("main", "done one", None).unwrap();
-        s.todo_update("main", b, None, Some("done")).unwrap();
-        let d = s.todo_add("other", "x", None).unwrap();
-        s.todo_update("other", d, None, Some("doing")).unwrap();
-        // DB 裡的文字不經 clean_line (例如舊資料、直接寫入)：控制、bidi、零寬、tag 字元與秘密
-        s.conn_for_tests()
-            .execute(
-                "UPDATE todos SET text = ?1 WHERE id = ?2",
-                rusqlite::params![
-                    format!(
-                        "a\u{1b}[2J\u{202e}b\u{200b}c\u{e0041}\nd topsecretvalue {}",
-                        "x".repeat(600)
-                    ),
-                    d
-                ],
-            )
-            .unwrap();
-        let before = std::fs::read_dir(c.home.path(crate::audit::HOST_DIR)).map_or(0, |d| d.count());
-        let r = call(&c, r#"{"id":2,"op":"agents.todos","actor":"uran","args":{}}"#);
-        assert_eq!(r["ok"], true, "{r}");
-        let todos = r["result"]["todos"].as_array().unwrap();
-        assert_eq!(todos.len(), 2, "done is hidden: {r}");
-        assert_eq!(todos[0]["todo_id"], a);
-        assert_eq!(todos[0]["status"], "open");
-        assert_eq!(todos[0]["task_id"], task);
-        assert_eq!(todos[0].as_object().unwrap().len(), 6, "{r}");
-        assert_eq!(todos[1]["status"], "doing");
-        let text = todos[1]["text"].as_str().unwrap();
-        assert!(text.starts_with("a\u{FFFD}[2J\u{FFFD}b\u{FFFD}c\u{FFFD}"), "{text:?}");
-        assert!(
-            !text.chars().any(|c| c != '\n' && uran_web_proto::text::is_hidden(c)),
-            "{text:?}"
-        );
-        assert!(
-            text.contains("[secret]") && !text.contains("topsecretvalue"),
-            "{text:?}"
-        );
-        assert_eq!(text.chars().count(), MAX_TODO_TEXT + 1, "truncated with …");
-        assert!(text.ends_with('…'));
-        let after = std::fs::read_dir(c.home.path(crate::audit::HOST_DIR)).map_or(0, |d| d.count());
-        assert_eq!(before, after, "reading does not write the audit log");
-        // 繞過：未知參數、型別、名稱的變形
         for bad in [
-            r#"{"id":4,"op":"agents.todos","actor":"uran","args":{"agent":"main"}}"#,
-            r#"{"id":4,"op":"agents.todos","actor":"uran","args":{"all":true}}"#,
-            r#"{"id":4,"op":"agents.todos","actor":"uran","args":[]}"#,
-            r#"{"id":4,"op":"agents.todos","actor":"uran","args":{},"agent":"main"}"#,
+            r#"{"id":4,"op":"agents.todos","actor":"uran","args":{}}"#,
             r#"{"id":4,"op":"Agents.todos","actor":"uran","args":{}}"#,
             r#"{"id":4,"op":"todo.list","actor":"uran","args":{}}"#,
-            r#"{"id":4,"op":"agents.todos","actor":"other","args":{}}"#,
         ] {
             let r = call(&c, bad);
             assert_eq!(r["ok"], false, "{bad}: {r}");
@@ -4752,7 +5032,7 @@ mod tests {
         assert_eq!(r["ok"], false, "{r}");
     }
 
-    /// dashboard.get：格數依範圍、誘餌鎖與指導文字都經遮蔽
+    /// dashboard.get：格數依範圍、誘餌鎖
     #[test]
     fn dashboard_get_aggregates_and_masks() {
         let (_t, c) = ctx();
@@ -4765,19 +5045,11 @@ mod tests {
             assert_eq!(r["result"]["trend"].as_array().unwrap().len(), n, "{range}");
             assert_eq!(r["result"]["decoys"], json!([]), "{r}");
         }
-        let store = Store::open(&c.home).unwrap();
-        store
-            .guidance_add("lead", "main", "token topsecretvalue\u{202e}x", None)
-            .unwrap();
-        drop(store);
         super::super::decoy::lock(&c.home, "web", "/opt/backup/.env", &["open".into()]).unwrap();
         let r = call(
             &c,
             r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":"1h"}}"#,
         );
-        let text = r["result"]["guidance"][0]["text"].as_str().unwrap();
-        assert!(!text.contains("topsecretvalue"), "{text}");
-        assert_eq!(r["result"]["guidance"][0]["from"], "lead");
         assert_eq!(r["result"]["decoys"][0]["environment"], "web");
         assert_eq!(r["result"]["decoys"][0]["events"], json!(["open"]));
         // 設定中的 Agent、Environment 的固定 IP、登記的 repo、系統趨勢 (與長條同格數)

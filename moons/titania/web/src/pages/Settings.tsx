@@ -7,7 +7,7 @@ import { Callout } from "../components/Callout";
 import { LegalLink, TermsCallout } from "../components/Terms";
 import { Select } from "../components/Select";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, LoadBar, MessageBar, MinutesDialog, PageTitle, Pager, SearchBox, SectionNav, SortTh, StartHint, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
+import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, LoadBar, MessageBar, MinutesDialog, PageTitle, Pager, SearchBox, SortTh, StartHint, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
 import { loginEventText, summaryFields } from "../lib/labels";
 import { formatMs, formatTime, query } from "../lib/format";
 import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_APPLY_MAX, LEARN_ECO_OPTIONS, learnKey, overApplyLimit, pickedPackages, toggleVisible, type LearnEco } from "../lib/learn";
@@ -21,15 +21,20 @@ import { GITHUB_TOKEN_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/to
 import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { useAction, useApi } from "../lib/useApi";
 import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
+import { QueueAgents, WorkModes } from "./WorkModes";
 import { Registries } from "./SettingsUpkeep";
 import { useSelection } from "../lib/useSelection";
 import { useSort } from "../lib/sort";
 import { checkDomain, checkMinutes, checkPackage, isEcosystem } from "../lib/validate";
 
-const SECTIONS: { id: SettingsSection; label: string }[] = [
+const SECTIONS: { id: SettingsSection; label: string; sub?: boolean }[] = [
   { id: "general", label: "一般" },
+  { id: "modes", label: "工作模式" },
+  { id: "queue", label: "任務佇列" },
   { id: "agent", label: "Agent" },
   { id: "gitlab", label: "GitLab" },
+  { id: "gitlab-mr", label: "MR、Issue", sub: true },
+  { id: "gitlab-push", label: "Push 與留言", sub: true },
   { id: "permissions", label: "權限" },
   { id: "db", label: "資料庫" },
   { id: "webui", label: "WebUI" },
@@ -381,8 +386,6 @@ const rowId = (key: string) => `set-${key.replace(/[^a-z0-9]/g, "-")}`;
 /** 設定分組的 id (區段導覽) */
 /** 區段的 id：以順序編號 (同一分頁可能有同名的群組) */
 const groupId = (section: string, i: number) => `set-g-${section}-${i}`;
-/** 群組多到要捲動找時 (GitLab) 才顯示區段導覽 */
-const SECTION_NAV_MIN = 7;
 
 function Control({ row, entry, value, onChange }: { row: Row; entry: ConfigEntry | undefined; value: string | boolean; onChange: (v: string | boolean) => void }) {
   const disabled = entry?.writable !== true;
@@ -433,7 +436,7 @@ function Control({ row, entry, value, onChange }: { row: Row; entry: ConfigEntry
         value={String(value)}
         disabled={disabled}
         rows={Math.min(10, Math.max(3, lines + 1))}
-        placeholder={k.inherit && value === "" ? (Array.isArray(entry?.value) ? "沒有人" : "同 GitLab 信任的使用者") : "一行一項"}
+        placeholder={k.inherit && value === "" ? (Array.isArray(entry?.value) ? "沒有人" : row.key.endsWith(".trigger_users") ? "同 GitLab 的觸發者" : "同 GitLab 信任的使用者") : "一行一項"}
         spellCheck={false}
         autoCapitalize="none"
         autoComplete="off"
@@ -785,7 +788,10 @@ function entryOf(r: Row, entries: ReadonlyMap<string, ConfigEntry>): ConfigEntry
   return { key: r.key, value: null, writable: parts.every((p) => p!.writable), pending: parts.some((p) => p!.pending), proposed: parts.find((p) => p!.pending)?.proposed ?? null };
 }
 
-function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: number) => void }) {
+/** GitLab 的設定 (GitLab 的三個項目與任務佇列)：儲存前檢查會不會停止處理 GitLab 任務、觸發者旁顯示條款風險 */
+const GITLAB_FORMS: readonly FormSection[] = ["gitlab", "gitlab-mr", "gitlab-push", "queue"];
+
+function ConfigForm({ section, onDirty, head }: { section: FormSection; onDirty: (n: number) => void; head?: ReactNode }) {
   const groups = FORMS[section];
   const webui = section === "webui";
   const { data, error, loading, reload } = useApi<ConfigView>("/api/settings/config");
@@ -796,8 +802,8 @@ function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: n
   const [startItems, setStartItems] = useState<string[]>([]);
   const save = useAction();
   const cancel = useAction();
-  // 條款風險 (GitLab 分頁)：信任的使用者下方的警告；儲存前的檢查 (B)
-  const terms = useApi<TermsView>(section === "gitlab" ? "/api/terms" : null, POLL);
+  // 條款風險 (GitLab 分頁)：觸發者下方的警告；儲存前的檢查 (B)
+  const terms = useApi<TermsView>(section === "queue" ? "/api/terms" : null, POLL);
   const [stopWarn, setStopWarn] = useState<{ message: string; run: () => void } | null>(null);
   // 讀取 (含儲存後重新讀取) 時以伺服器的值為準：在同一次 render 換掉草稿 (不留一個畫面的空白值可以輸入)
   const [lastBase, setLastBase] = useState(base);
@@ -832,7 +838,7 @@ function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: n
       }
     };
     // 變更後會停止處理 GitLab 任務 (core 判斷)：先警告，仍可儲存
-    if (section === "gitlab") {
+    if (GITLAB_FORMS.includes(section)) {
       let check: ConfigCheck | null = null;
       const ok = await save.run(async () => {
         check = await api<ConfigCheck>("/api/settings/config/check", { method: "POST", body: { changes: built.changes } });
@@ -869,8 +875,8 @@ function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: n
         }
       />
       <div className="form" aria-busy={loading && !data ? true : undefined}>
+        {head}
         {startItems.length > 0 && <StartHint items={startItems} />}
-        {groups.length >= SECTION_NAV_MIN && <SectionNav label="區段" items={groups.map((g, i) => ({ id: groupId(section, i), label: g.title }))} />}
         {groups.map((g, i) => (
           <section key={i} id={groupId(section, i)} tabIndex={-1} className="fcard" aria-label={g.title}>
             <h3>{g.title}</h3>
@@ -900,7 +906,7 @@ function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: n
                   )}
                 </FormRow>
               );
-              return TRUSTED_KEYS.includes(r.key) ? (
+              return TRIGGER_KEYS.includes(r.key) ? (
                 <Fragment key={r.key}>
                   {row}
                   <TermsCallout view={terms.data} single settings={false} />
@@ -954,8 +960,8 @@ function ConfigForm({ section, onDirty }: { section: FormSection; onDirty: (n: n
   );
 }
 
-/** 可觸發 GitLab 任務的名單：下方顯示條款風險的警告 */
-const TRUSTED_KEYS = ["gitlab.trusted_users", "gitlab.mr.trusted_users", "gitlab.issue.trusted_users"];
+/** 可觸發 GitLab 任務的名單 (觸發者)：下方顯示條款風險的警告 */
+const TRIGGER_KEYS = ["gitlab.trigger_users", "gitlab.mr.trigger_users", "gitlab.issue.trigger_users"];
 
 /** db 轉送的預設主機 port (同 `uran db forward`) */
 export const DB_FORWARD_PORT = 15432;
@@ -1247,7 +1253,7 @@ function Version() {
 /** 設定的左側內層選單 + 右側內容；管理 Agent、管理環境是自己的頁面，排在私有 registry 之後，進去後仍顯示這個選單 */
 export function SettingsSide({ current, onLeave, children }: { current: SettingsSection | "agents" | "environments"; onLeave?: (href: string) => boolean; children: ReactNode }) {
   const items = SECTIONS.flatMap((s) => {
-    const item = { key: s.id as SettingsSection | "agents" | "environments", label: s.label, href: href({ page: "settings", section: s.id }) };
+    const item = { key: s.id as SettingsSection | "agents" | "environments", label: s.label, href: href({ page: "settings", section: s.id }), sub: s.sub };
     if (s.id !== "registries") return [item];
     return [item, { key: "agents" as const, label: "管理 Agent", href: href({ page: "agents" }) }, { key: "environments" as const, label: "管理環境", href: href({ page: "environments" }) }];
   });
@@ -1281,7 +1287,8 @@ export function Settings({ section }: { section: SettingsSection }) {
           return false;
         }}
       >
-        {isForm(section) && <ConfigForm key={section} section={section} onDirty={setDirty} />}
+        {isForm(section) && <ConfigForm key={section} section={section} onDirty={setDirty} head={section === "queue" ? <QueueAgents /> : undefined} />}
+        {section === "modes" && <WorkModes />}
         {section === "network" && <Network />}
         {section === "packages" && <Packages />}
         {section === "secrets" && <Secrets onDirty={setDirty} />}

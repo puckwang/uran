@@ -11,7 +11,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 use uran_web_proto::chats::ChatEvent;
 
-use super::Store;
+use super::{Status, Store};
 use crate::error::{Error, Result};
 use crate::home::{self, Home};
 use crate::time;
@@ -145,6 +145,14 @@ pub struct Chat {
     pub review_pending: bool,
     /// agent 的計畫 ([`Plan`] 的 JSON)
     pub plan: Option<String>,
+    /// 最近一個回合實際使用的模型 ([`init_model`])
+    pub model: Option<String>,
+    /// `spawn_thread` 指定的 model：這段 Thread 的每個回合都用它 (省略時用 Agent 的設定)
+    pub turn_model: Option<String>,
+    /// `spawn_thread` 指定的 effort (同上)
+    pub turn_effort: Option<String>,
+    /// Thread 的層數：主對話與一般對話為 0，主對話開的 Thread 為 1 (`docs/web/threads.md`「層數」)
+    pub depth: i64,
 }
 
 /// Thread 以 `report` 回報的內容
@@ -187,14 +195,39 @@ pub const MAX_THREADS: usize = 20;
 pub const MAX_ACTIVE_THREADS: usize = 4;
 
 /// 新的 Thread ([`Store::thread_spawn`])
+#[derive(Default)]
 pub struct NewThread<'a> {
     pub id: &'a str,
     pub agent: &'a str,
     pub environment: &'a str,
-    /// 主對話的 id
+    /// 主對話 (開它的那段對話) 的 id
     pub parent: &'a str,
     pub title: &'a str,
+    /// 每個回合的 model、effort (省略時用 Agent 的設定)
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    /// 層數 (主對話開的為 1)
+    pub depth: i64,
+    /// 這段 Thread 的任務：與 Thread 同一個 transaction 建立，由 Thread 的 Agent claim
+    pub task: Option<ThreadTask<'a>>,
 }
+
+/// Thread 的任務 (`docs/web/threads.md`「任務」)：來源 `thread`
+#[derive(Default)]
+pub struct ThreadTask<'a> {
+    pub title: &'a str,
+    pub body: &'a str,
+    /// MR、Issue (oberon 讀到、core 檢查過的)；自訂任務為 None
+    pub ext: Option<&'a super::External>,
+    pub untrusted: bool,
+    /// 開它的對話是 Thread 時，那段 Thread 的任務
+    pub parent_task: Option<i64>,
+}
+
+/// 整棵樹 (最上層主對話之下所有層的 Thread) 同時進行中 (`running`、`waiting`，含排入還沒開始的) 的上限
+pub const MAX_TREE_ACTIVE: usize = 8;
+/// 往上找最上層主對話的上限 (層數最多 3，多留一些；超過視為資料損壞，拒絕)
+const MAX_TREE_WALK: usize = 8;
 
 /// 排入還沒開始的 Thread 回合 (`chat_queue`)：`turn` 為排入時 Thread 的回合數 (之後變了表示已開始過)
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,7 +245,8 @@ pub const MAX_WAKES_PER_HOUR: usize = 12;
 pub const MAX_PENDING_WAKES: usize = 50;
 
 const COLS: &str = "id, agent, environment, origin, state, task_id, title, turn, seq, bytes, created_ms, updated_ms, \
-                    session_started, untrusted, parent, report_status, report_summary, report_ms, review_pending, plan";
+                    session_started, untrusted, parent, report_status, report_summary, report_ms, review_pending, plan, model, \
+                    turn_model, turn_effort, depth";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
     let state: String = r.get(4)?;
@@ -243,6 +277,10 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
         },
         review_pending: r.get::<_, i64>(18)? != 0,
         plan: r.get(19)?,
+        model: r.get(20)?,
+        turn_model: r.get(21)?,
+        turn_effort: r.get(22)?,
+        depth: r.get(23)?,
     })
 }
 
@@ -447,51 +485,54 @@ impl Store {
     /// 取消封存 (`closed` → `idle`)：Agent 被刪除或改名過 (`orphaned`)、WebUI 未封存的對話達 [`MAX_OPEN`]、
     /// Thread 的主對話已封存或未封存的 Thread 達 [`MAX_THREADS`] 時拒絕 (檢查與轉移在同一個 transaction)
     pub fn chat_reopen(&self, id: &str) -> Result<Chat> {
-        self.immediate(|| {
-            let c = self.chat(id)?.ok_or_else(|| Error::new("no such chat"))?;
-            if c.state != State::Closed {
-                return Err(Error::new(format!(
-                    "the chat is {}; it is not archived",
-                    c.state.as_str()
-                )));
-            }
-            let orphaned: bool = self
-                .conn
-                .query_row("SELECT orphaned != 0 FROM chats WHERE id = ?1", params![id], |r| {
-                    r.get(0)
-                })
-                .map_err(|e| self.db(e))?;
-            if orphaned {
-                return Err(Error::new(
-                    "its agent was deleted or renamed after it started; it cannot be unarchived",
-                ));
-            }
-            if c.origin == "web" && self.chats_open_web()? >= MAX_OPEN {
-                return Err(Error::new(format!(
-                    "there are already {MAX_OPEN} open chats; archive some first"
-                )));
-            }
-            if let Some(p) = &c.parent
-                && self.chat(p)?.is_none_or(|p| p.state == State::Closed)
-            {
-                return Err(Error::new("its coordinator is archived; unarchive it first"));
-            }
-            if let Some(p) = &c.parent
-                && self.thread_counts(p)?.0 >= MAX_THREADS
-            {
-                return Err(Error::new(format!(
-                    "its coordinator already has {MAX_THREADS} open threads; archive some first"
-                )));
-            }
-            self.conn
-                .execute(
-                    "UPDATE chats SET state = 'idle', updated_ms = ?2 WHERE id = ?1 AND state = 'closed'",
-                    params![id, time::now_ms()],
-                )
-                .map_err(|e| self.db(e))?;
-            Ok(())
-        })?;
+        self.immediate(|| self.chat_reopen_row(id))?;
         self.chat(id)?.ok_or_else(|| Error::new("no such chat"))
+    }
+
+    /// [`Store::chat_reopen`] 的檢查與轉移 (在呼叫端的 transaction 內)
+    fn chat_reopen_row(&self, id: &str) -> Result<()> {
+        let c = self.chat(id)?.ok_or_else(|| Error::new("no such chat"))?;
+        if c.state != State::Closed {
+            return Err(Error::new(format!(
+                "the chat is {}; it is not archived",
+                c.state.as_str()
+            )));
+        }
+        let orphaned: bool = self
+            .conn
+            .query_row("SELECT orphaned != 0 FROM chats WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .map_err(|e| self.db(e))?;
+        if orphaned {
+            return Err(Error::new(
+                "its agent was deleted or renamed after it started; it cannot be unarchived",
+            ));
+        }
+        if c.origin == "web" && self.chats_open_web()? >= MAX_OPEN {
+            return Err(Error::new(format!(
+                "there are already {MAX_OPEN} open chats; archive some first"
+            )));
+        }
+        if let Some(p) = &c.parent
+            && self.chat(p)?.is_none_or(|p| p.state == State::Closed)
+        {
+            return Err(Error::new("its coordinator is archived; unarchive it first"));
+        }
+        if let Some(p) = &c.parent
+            && self.thread_counts(p)?.0 >= MAX_THREADS
+        {
+            return Err(Error::new(format!(
+                "its coordinator already has {MAX_THREADS} open threads; archive some first"
+            )));
+        }
+        self.conn
+            .execute(
+                "UPDATE chats SET state = 'idle', closed_from = NULL, updated_ms = ?2 WHERE id = ?1 AND state = 'closed'",
+                params![id, time::now_ms()],
+            )
+            .map_err(|e| self.db(e))?;
+        Ok(())
     }
 
     /// 回合處理的任務 (立即開始時)。任務不存在或不受信任時設定 `untrusted` (已設定的不清除：換成受信任的任務也一樣)
@@ -531,10 +572,22 @@ impl Store {
     /// 丟棄主對話累積的通知與排入的回合 (同使用者封存主對話)
     fn close_orphan_threads(&self) -> Result<()> {
         let closed = "SELECT id FROM chats WHERE state = 'closed'";
+        // 下層的 Thread 也一樣 (每一輪往下一層)
+        for _ in 0..MAX_TREE_WALK {
+            let n = self
+                .conn
+                .execute(
+                    &format!(
+                        "UPDATE chats SET state = 'closed', updated_ms = ?1 WHERE state IN ('idle', 'review', 'failed') AND parent IN ({closed})"
+                    ),
+                    [time::now_ms()],
+                )
+                .map_err(|e| self.db(e))?;
+            if n == 0 {
+                break;
+            }
+        }
         for sql in [
-            format!(
-                "UPDATE chats SET state = 'closed', updated_ms = ?1 WHERE state IN ('idle', 'review', 'failed') AND parent IN ({closed})"
-            ),
             format!("DELETE FROM chat_wakes WHERE delivered_ms IS NULL AND chat IN ({closed}) AND ?1 IS NOT NULL"),
             format!("DELETE FROM chat_queue WHERE parent IN ({closed}) AND ?1 IS NOT NULL"),
         ] {
@@ -585,7 +638,7 @@ impl Store {
     /// 2. 刪除 `closed` 滿 [`KEEP_DAYS`] 天的
     /// 3. 合計超過 `max_total` 時依最後活動由舊到新刪除 `closed` 的；仍超過時再刪除 `idle`、`failed` 的 (回合進行中的不刪)
     ///
-    /// 刪除的對話，Auto 執行紀錄的 `chat_id` 一併清除。回傳刪除的 id (呼叫端刪除事件檔)
+    /// 刪除的對話，Auto 執行紀錄的 `chat_id` 一併清除；Thread 還沒結束的任務依封存的規則結束。回傳刪除的 id (呼叫端刪除事件檔)
     pub fn chats_prune(&self, now_ms: i64, max_total: u64) -> Result<Vec<String>> {
         let cutoff = now_ms - KEEP_DAYS * 86_400_000;
         self.immediate(|| {
@@ -619,6 +672,7 @@ impl Store {
                 gone.push(c.id);
             }
             for id in &gone {
+                self.thread_task_end_deleted(id)?;
                 self.conn
                     .execute("DELETE FROM chats WHERE id = ?1", [id])
                     .map_err(|e| self.db(e))?;
@@ -746,6 +800,14 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
+    /// 記下回合實際使用的模型 (不更新 `updated_ms`)
+    pub fn chat_set_model(&self, id: &str, model: &str) -> Result<()> {
+        self.conn
+            .execute("UPDATE chats SET model = ?2 WHERE id = ?1", params![id, model])
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
     /// 改標題 (不更新 `updated_ms`)。`by` 為 `user` 時一律套用；`agent` 時使用者改過的不覆蓋。
     /// 回傳是否套用 (對話不存在時為錯誤)
     pub fn chat_set_title(&self, id: &str, title: &str, by: TitleBy) -> Result<bool> {
@@ -780,32 +842,284 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
-    /// 結束主對話：回合已結束的 Thread 一併結束 (回合進行中的留著)。回傳結束的 Thread 數
+    /// 結束主對話：回合已結束的 Thread 一併結束 (回合進行中的留著)，下層的 Thread 也一樣 (遞迴：只往下結束已結束的那層的
+    /// Thread)。回傳結束的 Thread 數
     pub fn threads_close(&self, parent: &str) -> Result<usize> {
+        let mut total = 0;
+        let mut level = vec![parent.to_string()];
+        for _ in 0..MAX_TREE_WALK {
+            let mut next = Vec::new();
+            for p in &level {
+                let mut st = self
+                    .conn
+                    .prepare(
+                        "UPDATE chats SET state = 'closed', updated_ms = ?2
+                         WHERE parent = ?1 AND state IN ('idle', 'review', 'failed') RETURNING id",
+                    )
+                    .map_err(|e| self.db(e))?;
+                let ids = st
+                    .query_map(params![p, time::now_ms()], |r| r.get::<_, String>(0))
+                    .map_err(|e| self.db(e))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(|e| self.db(e))?;
+                next.extend(ids);
+            }
+            if next.is_empty() {
+                break;
+            }
+            total += next.len();
+            level = next;
+        }
+        Ok(total)
+    }
+
+    /// 開新的 Thread 並排入第一個回合，有 `task` 時一併建立任務並由 Thread 的 Agent claim
+    /// (同一個 transaction：上限見 [`Store::thread_limits`] 與 [`Store::tree_limit`]，排入的算進行中；
+    /// 任何一步失敗時都不留下)
+    pub fn thread_spawn(&self, t: &NewThread, text: &str, from: &str) -> Result<Chat> {
+        let task = self.immediate(|| {
+            self.thread_limits(t.parent, 0)?;
+            self.tree_limit(t.parent)?;
+            let now = time::now_ms();
+            let task = match &t.task {
+                Some(k) => Some(self.thread_task_insert(t, k, now)?),
+                None => None,
+            };
+            self.conn
+                .execute(
+                    "INSERT INTO chats (id, agent, environment, origin, state, title, created_ms, updated_ms, parent,
+                         task_id, untrusted, turn_model, turn_effort, depth)
+                     VALUES (?1, ?2, ?3, 'web', 'idle', ?4, ?5, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![
+                        t.id,
+                        t.agent,
+                        t.environment,
+                        title_of(t.title),
+                        now,
+                        t.parent,
+                        task,
+                        t.task.as_ref().is_some_and(|k| k.untrusted),
+                        t.model,
+                        t.effort,
+                        t.depth
+                    ],
+                )
+                .map_err(|e| self.db(e))?;
+            self.queue_insert(t.id, t.parent, text, from, 0)?;
+            Ok(task)
+        })?;
+        if let Some(id) = task {
+            self.event(id, from, &format!("add thread {}", t.id))?;
+            self.event(id, from, &format!("assign {}", t.agent))?;
+            self.event(id, t.agent, "claim")?;
+        }
+        self.chat(t.id)?.ok_or_else(|| Error::new("chat was not created"))
+    }
+
+    /// Thread 的任務 (在 [`Store::thread_spawn`] 的 transaction 內)：`claimed`、指定給 Thread 的 Agent、記下 Thread。
+    /// MR、Issue 已有進行中的 GitLab 任務時拒絕 (同「由既有的 MR 或 Issue 建立任務」)
+    fn thread_task_insert(&self, t: &NewThread, k: &ThreadTask, now: i64) -> Result<i64> {
+        let title = k.title.trim();
+        if title.is_empty() || title.chars().count() > super::MAX_TITLE || k.body.len() > super::MAX_BODY {
+            return Err(Error::new("invalid thread task"));
+        }
+        if let Some(e) = k.ext
+            && let Some(other) = self.open_external(&e.kind, e.project_id, e.iid)?
+        {
+            return Err(Error::new(format!(
+                "task {other} is already open for this {}",
+                if e.kind == "mr" { "merge request" } else { "issue" }
+            )));
+        }
+        let ext = match k.ext {
+            Some(e) => Some(serde_json::to_string(e).map_err(|e| Error::new(e.to_string()))?),
+            None => None,
+        };
         self.conn
             .execute(
-                "UPDATE chats SET state = 'closed', updated_ms = ?2
-                 WHERE parent = ?1 AND state IN ('idle', 'review', 'failed')",
-                params![parent, time::now_ms()],
+                "INSERT INTO tasks (title, body, source, status, claimed_by, assignee, created_ms, updated_ms, untrusted,
+                     dedup_key, ext, chat_id, parent_task)
+                 VALUES (?1, ?2, 'thread', 'claimed', ?3, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    title,
+                    k.body,
+                    t.agent,
+                    now,
+                    k.untrusted,
+                    format!("thread:{}", t.id),
+                    ext,
+                    t.id,
+                    k.parent_task
+                ],
             )
+            .map_err(|e| self.db(e))?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// 封存的 Thread 還沒結束的任務：依封存前的狀態結束 (`idle`、`review` 為 done，`failed` 為 failed)，寫任務事件與稽核。
+    /// 所有封存的路徑 (你、主對話的 `close_thread`、連帶封存、daemon 的清理) 之後呼叫；回傳結束的任務。
+    /// 只結束由那段 Thread 的 Agent claim 中的 (防禦：Thread 的任務不能轉移或 `ask_human`，不會由別的 Agent 持有)
+    pub fn thread_tasks_end(&self) -> Result<Vec<(i64, Status)>> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT t.id, t.claimed_by, c.closed_from FROM tasks t JOIN chats c ON c.id = t.chat_id
+                 WHERE t.source = 'thread' AND t.status = 'claimed' AND c.state = 'closed' AND t.claimed_by = c.agent",
+            )
+            .map_err(|e| self.db(e))?;
+        let rows: Vec<(i64, Option<String>, Option<String>)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(|e| self.db(e))?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|e| self.db(e))?;
+        let mut out = Vec::new();
+        for (id, by, from) in rows {
+            let Some(by) = by else { continue };
+            let (status, why) = match from.as_deref() {
+                Some("failed") => (Status::Failed, "the thread was archived after it failed"),
+                _ => (Status::Done, "the thread was archived"),
+            };
+            // 同時被結束 (complete_task) 的略過
+            if self.complete(id, &by, status, why).is_ok() {
+                out.push((id, status));
+            }
+        }
+        Ok(out)
+    }
+
+    /// 刪除 Thread 之前 ([`Store::chats_prune`] 的 transaction 內)：它還沒結束的任務依封存的規則結束
+    /// (`idle`、`review` 為 done，`failed` 為 failed；已封存的依封存前的狀態)，寫任務事件與稽核。
+    /// 只結束由那段 Thread 的 Agent claim 中的 (同 [`Store::thread_tasks_end`])
+    fn thread_task_end_deleted(&self, chat: &str) -> Result<()> {
+        let row: Option<(i64, String, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT t.id, t.claimed_by, CASE WHEN c.state = 'closed' THEN c.closed_from ELSE c.state END
+                 FROM tasks t JOIN chats c ON c.id = t.chat_id
+                 WHERE c.id = ?1 AND t.source = 'thread' AND t.status = 'claimed' AND t.claimed_by = c.agent",
+                [chat],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| self.db(e))?;
+        let Some((id, by, from)) = row else { return Ok(()) };
+        let status = if from.as_deref() == Some("failed") {
+            Status::Failed
+        } else {
+            Status::Done
+        };
+        self.complete(id, &by, status, "the thread was deleted by cleanup")
+    }
+
+    /// 任務被取消、Thread 的回合還在進行中：(Thread, 任務)。daemon 停止這些回合
+    pub fn thread_tasks_cancelled_running(&self) -> Result<Vec<(String, i64)>> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT c.id, t.id FROM tasks t JOIN chats c ON c.id = t.chat_id
+                 WHERE t.source = 'thread' AND t.status = 'cancelled' AND c.state IN ('running', 'waiting')",
+            )
+            .map_err(|e| self.db(e))?;
+        let rows = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| self.db(e))?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|e| self.db(e))?;
+        Ok(rows)
+    }
+
+    /// Thread 的任務重新開啟：Thread 已封存時取消封存 (回到 `idle`，同 [`Store::chat_reopen`] 的檢查：主對話已封存、
+    /// Agent 被刪除或改名、上限時拒絕)，任務回到 `claimed` (由那段 Thread 的 Agent)。同一個 transaction。回傳 Thread
+    pub fn thread_task_reopen(&self, t: &super::Task, actor: &str) -> Result<String> {
+        let id = t.id;
+        let chat = t
+            .chat_id
+            .clone()
+            .ok_or_else(|| Error::new(format!("task {id} has no thread")))?;
+        let was = t.status;
+        self.immediate(|| {
+            let task = self
+                .get(id)?
+                .ok_or_else(|| Error::new(format!("task {id} does not exist")))?;
+            if !matches!(task.status, Status::Done | Status::Failed | Status::Cancelled) {
+                return Err(Error::new(format!(
+                    "task {id} is {} (only done, failed or cancelled tasks can be reopened)",
+                    task.status.as_str()
+                )));
+            }
+            let c = self
+                .chat(&chat)?
+                .ok_or_else(|| Error::new(format!("the thread of task {id} no longer exists")))?;
+            if c.state == State::Closed {
+                self.chat_reopen_row(&chat)
+                    .map_err(|e| Error::new(format!("the thread of task {id} cannot be unarchived: {}", e.0)))?;
+            }
+            if let Some(e) = task.ext.as_ref().filter(|e| e.kind == "mr" || e.kind == "issue")
+                && let Some(other) = self.open_external(&e.kind, e.project_id, e.iid)?
+            {
+                return Err(Error::new(format!(
+                    "task {other} is already open for the same {}",
+                    if e.kind == "mr" { "merge request" } else { "issue" }
+                )));
+            }
+            let n = self
+                .conn
+                .execute(
+                    "UPDATE tasks SET status = 'claimed', claimed_by = ?2, result = NULL, held = 0, updated_ms = ?3
+                     WHERE id = ?1 AND status = ?4",
+                    params![id, c.agent, time::now_ms(), task.status.as_str()],
+                )
+                .map_err(|e| self.db(e))?;
+            if n != 1 {
+                return Err(Error::new(format!("task {id} changed; try again")));
+            }
+            Ok(())
+        })?;
+        self.event(id, actor, &format!("reopen (was {}) thread {chat}", was.as_str()))?;
+        Ok(chat)
+    }
+
+    /// 最上層的主對話 (沿 `parent` 往上；找不到或超過 [`MAX_TREE_WALK`] 層時拒絕)
+    pub fn chat_root(&self, id: &str) -> Result<Chat> {
+        let mut c = self.chat(id)?.ok_or_else(|| Error::new("no such chat"))?;
+        for _ in 0..MAX_TREE_WALK {
+            match c.parent.clone() {
+                None => return Ok(c),
+                Some(p) => {
+                    c = self
+                        .chat(&p)?
+                        .ok_or_else(|| Error::new("the coordinator chat no longer exists"))?
+                }
+            }
+        }
+        Err(Error::new("the thread tree is too deep"))
+    }
+
+    /// 整棵樹進行中 (`running`、`waiting`，含排入還沒開始的) 的 Thread 數 (不含最上層的主對話)
+    pub fn tree_active(&self, root: &str) -> Result<usize> {
+        self.conn
+            .query_row(
+                "WITH RECURSIVE tree(id, n) AS (
+                     SELECT id, 0 FROM chats WHERE parent = ?1
+                     UNION ALL SELECT c.id, tree.n + 1 FROM chats c JOIN tree ON c.parent = tree.id WHERE tree.n < 8)
+                 SELECT COUNT(DISTINCT c.id) FROM chats c JOIN tree ON c.id = tree.id
+                 WHERE c.state IN ('running', 'waiting') OR EXISTS (SELECT 1 FROM chat_queue q WHERE q.thread = c.id)",
+                [root],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n.max(0) as usize)
             .map_err(|e| self.db(e))
     }
 
-    /// 開新的 Thread 並排入第一個回合 (同一個 transaction：上限見 [`Store::thread_limits`]，排入的算進行中)
-    pub fn thread_spawn(&self, t: &NewThread, text: &str, from: &str) -> Result<Chat> {
-        self.immediate(|| {
-            self.thread_limits(t.parent, 0)?;
-            let now = time::now_ms();
-            self.conn
-                .execute(
-                    "INSERT INTO chats (id, agent, environment, origin, state, title, created_ms, updated_ms, parent)
-                     VALUES (?1, ?2, ?3, 'web', 'idle', ?4, ?5, ?5, ?6)",
-                    params![t.id, t.agent, t.environment, title_of(t.title), now, t.parent],
-                )
-                .map_err(|e| self.db(e))?;
-            self.queue_insert(t.id, t.parent, text, from, 0)
-        })?;
-        self.chat(t.id)?.ok_or_else(|| Error::new("chat was not created"))
+    /// 整棵樹進行中的 Thread 達 [`MAX_TREE_ACTIVE`] 時拒絕 (`parent` 是要開 Thread 或送下一句的那段對話)
+    pub fn tree_limit(&self, parent: &str) -> Result<()> {
+        let root = self.chat_root(parent)?;
+        if self.tree_active(&root.id)? >= MAX_TREE_ACTIVE {
+            return Err(Error::new(format!(
+                "{MAX_TREE_ACTIVE} threads are running in this thread tree; wait for one to end"
+            )));
+        }
+        Ok(())
     }
 
     /// 排入 Thread 的下一句：回合已結束、沒有排入中的回合，且主對話進行中 (含排入) 的 Thread 未達上限 (同一個 transaction)
@@ -825,6 +1139,7 @@ impl Store {
                     "{MAX_ACTIVE_THREADS} threads of this chat are running; wait for one to end"
                 )));
             }
+            self.tree_limit(&parent)?;
             self.queue_insert(thread, &parent, text, from, t.turn)
         })
     }
@@ -1540,6 +1855,19 @@ mod tests {
     }
 
     #[test]
+    fn chat_keeps_the_last_turn_model() {
+        let (_d, s) = store();
+        s.chat_create(A, "main", "default", "web", None, "x").unwrap();
+        assert_eq!(s.chat(A).unwrap().unwrap().model, None);
+        let before = s.chat(A).unwrap().unwrap().updated_ms;
+        s.chat_set_model(A, "claude-sonnet-5-5").unwrap();
+        s.chat_set_model(A, "claude-opus-5-5").unwrap();
+        let c = s.chat(A).unwrap().unwrap();
+        assert_eq!(c.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(c.updated_ms, before);
+    }
+
+    #[test]
     fn turns_record_their_run_time() {
         let (_d, s) = store();
         s.chat_create(A, "main", "default", "web", None, "x").unwrap();
@@ -1661,6 +1989,7 @@ mod tests {
                 environment: "default",
                 parent: A,
                 title: "t",
+                ..Default::default()
             };
             s.thread_spawn(&t, "do it", "lead").unwrap();
         }
@@ -1672,6 +2001,7 @@ mod tests {
             environment: "default",
             parent: A,
             title: "t",
+            ..Default::default()
         };
         assert!(s.thread_spawn(&t, "x", "lead").is_err(), "4 queued count as running");
         assert!(s.chat(&id).unwrap().is_none(), "refused spawn leaves no chat");
@@ -1697,6 +2027,270 @@ mod tests {
         assert_eq!(s.thread_queued(A).unwrap(), 0);
     }
 
+    /// Thread 與它的任務 (自訂)：同一個 transaction 建立，任務由 Thread 的 Agent claim、記下 Thread 與父任務
+    fn spawn_with_task(s: &Store, id: &str, parent: &str, depth: i64, parent_task: Option<i64>) -> Chat {
+        let t = NewThread {
+            id,
+            agent: "dev",
+            environment: "default",
+            parent,
+            title: "fix it",
+            model: Some("opus"),
+            effort: Some("high"),
+            depth,
+            task: Some(ThreadTask {
+                title: "fix it",
+                body: "fix the login timeout",
+                parent_task,
+                ..Default::default()
+            }),
+        };
+        s.thread_spawn(&t, "fix the login timeout", "lead").unwrap()
+    }
+
+    #[test]
+    fn threads_carry_their_task_model_effort_and_depth() {
+        let (_d, s) = store();
+        s.chat_create(A, "lead", "default", "web", None, "lead").unwrap();
+        let c = spawn_with_task(&s, &uuid(1), A, 1, None);
+        let task = s.get(c.task_id.unwrap()).unwrap().unwrap();
+        assert_eq!(
+            (
+                task.source.as_str(),
+                task.status,
+                task.claimed_by.as_deref(),
+                task.assignee.as_deref(),
+                task.chat_id.as_deref(),
+                task.parent_task
+            ),
+            (
+                "thread",
+                Status::Claimed,
+                Some("dev"),
+                Some("dev"),
+                Some(uuid(1).as_str()),
+                None
+            )
+        );
+        assert_eq!(
+            (c.turn_model.as_deref(), c.turn_effort.as_deref(), c.depth, c.untrusted),
+            (Some("opus"), Some("high"), 1, false)
+        );
+        // 第 2 層：父任務是開它的 Thread 的任務
+        let d = spawn_with_task(&s, &uuid(2), &uuid(1), 2, c.task_id);
+        assert_eq!(s.get(d.task_id.unwrap()).unwrap().unwrap().parent_task, c.task_id);
+        assert_eq!(s.chat_root(&uuid(2)).unwrap().id, A);
+    }
+
+    /// 不受信任的 MR：任務與 Thread 都標為不受信任；同一個 MR 已有進行中的 GitLab 任務時整個不建立 (沒有任務的 Thread 不留下)
+    #[test]
+    fn thread_tasks_follow_the_gitlab_item_rules() {
+        let (_d, s) = store();
+        s.chat_create(A, "lead", "default", "web", None, "lead").unwrap();
+        let ext = super::super::External {
+            kind: "mr".into(),
+            project_id: 7,
+            iid: 3,
+            note_id: None,
+            author: String::new(),
+            web_url: "-".into(),
+            path: "g/p".into(),
+            creator: "mallory".into(),
+        };
+        fn new<'a>(id: &'a str, ext: &'a super::super::External) -> NewThread<'a> {
+            NewThread {
+                id,
+                agent: "dev",
+                environment: "default",
+                parent: A,
+                title: "review",
+                depth: 1,
+                task: Some(ThreadTask {
+                    title: "GitLab MR !3: x",
+                    body: "review it",
+                    ext: Some(ext),
+                    untrusted: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+        }
+        let c = s.thread_spawn(&new(&uuid(1), &ext), "review it", "lead").unwrap();
+        let t = s.get(c.task_id.unwrap()).unwrap().unwrap();
+        assert!(t.untrusted && c.untrusted);
+        assert_eq!(t.ext.as_ref().map(|e| e.iid), Some(3));
+        let mut gl = ext.clone();
+        gl.author = "alice".into();
+        let (other, _) = s.add_external("MR", "", "gitlab", "k1", &gl, false).unwrap();
+        let err = s.thread_spawn(&new(&uuid(2), &ext), "again", "lead").unwrap_err();
+        assert!(err.0.contains(&format!("task {other}")), "{}", err.0);
+        assert!(s.chat(&uuid(2)).unwrap().is_none(), "no thread without its task");
+        assert_eq!(s.thread_queued(A).unwrap(), 1);
+    }
+
+    /// 整棵樹同時進行中 (含排入) 最多 8 段，以最上層主對話計 (每段主對話 4 段的上限照舊)
+    #[test]
+    fn a_thread_tree_runs_at_most_eight_threads() {
+        let (_d, s) = store();
+        s.chat_create(A, "lead", "default", "web", None, "lead").unwrap();
+        for i in 1..=4 {
+            spawn_with_task(&s, &uuid(i), A, 1, None);
+        }
+        for i in 11..=14 {
+            spawn_with_task(&s, &uuid(i), &uuid(1), 2, None);
+        }
+        assert_eq!(s.tree_active(A).unwrap(), 8);
+        let t = NewThread {
+            id: &uuid(21),
+            agent: "dev",
+            environment: "default",
+            parent: &uuid(2),
+            title: "t",
+            depth: 2,
+            ..Default::default()
+        };
+        let err = s.thread_spawn(&t, "x", "dev").unwrap_err();
+        assert!(err.0.contains("8 threads"), "{}", err.0);
+        // 第 1 層的一段開始後結束：空出一段
+        s.thread_dequeue(s.thread_queue().unwrap()[0].id).unwrap();
+        assert_eq!(s.tree_active(A).unwrap(), 7);
+        s.thread_spawn(&t, "x", "dev").unwrap();
+    }
+
+    /// 封存：還沒結束的任務依封存前的狀態結束 (閒置、待審查 done，失敗 failed)；回合已結束的下層 Thread 一併封存 (遞迴)；
+    /// 已結束的任務不再改
+    #[test]
+    fn archiving_threads_ends_their_tasks() {
+        let (_d, s) = store();
+        s.chat_create(A, "lead", "default", "web", None, "lead").unwrap();
+        let ids: Vec<String> = (1..=4).map(uuid).collect();
+        let a = spawn_with_task(&s, &ids[0], A, 1, None);
+        let b = spawn_with_task(&s, &ids[1], A, 1, None);
+        let c = spawn_with_task(&s, &ids[2], &ids[0], 2, a.task_id);
+        let d = spawn_with_task(&s, &ids[3], A, 1, None);
+        for id in &ids {
+            s.chat_transition(id, Transition::StartTurn).unwrap();
+        }
+        s.chat_transition(&ids[0], Transition::TurnReview).unwrap();
+        s.chat_transition(&ids[1], Transition::TurnFailed).unwrap();
+        s.chat_transition(&ids[2], Transition::TurnDone).unwrap();
+        // d：Agent 已以 complete_task 結束
+        s.complete(d.task_id.unwrap(), "dev", Status::Failed, "gave up")
+            .unwrap();
+        s.chat_transition(&ids[3], Transition::TurnDone).unwrap();
+        s.chat_transition(A, Transition::Close).unwrap();
+        assert_eq!(s.threads_close(A).unwrap(), 4, "a, b, d and a's thread c");
+        let ended = s.thread_tasks_end().unwrap();
+        let status = |c: &Chat| s.get(c.task_id.unwrap()).unwrap().unwrap().status;
+        assert_eq!(
+            [status(&a), status(&b), status(&c), status(&d)],
+            [Status::Done, Status::Failed, Status::Done, Status::Failed]
+        );
+        assert_eq!(ended.len(), 3);
+        assert!(s.thread_tasks_end().unwrap().is_empty(), "only once");
+    }
+
+    /// Thread 的任務跟著 Thread：不能轉移 (transfer_task、WebUI) 或 ask_human，拒絕時任務不變；
+    /// 封存時只結束由那段 Thread 的 Agent claim 中的 (防禦：被別的 Agent 持有時不動)
+    #[test]
+    fn thread_tasks_stay_with_their_thread() {
+        let (_d, s) = store();
+        s.chat_create(A, "lead", "default", "web", None, "lead").unwrap();
+        let a = spawn_with_task(&s, &uuid(1), A, 1, None);
+        let task = a.task_id.unwrap();
+        let err = s.transfer(task, "dev", "web", "dev").unwrap_err();
+        assert!(
+            err.0.contains("belongs to a thread") && err.0.contains("cannot be transferred"),
+            "{}",
+            err.0
+        );
+        // WebUI 的轉移 (actor 為使用者) 也一樣
+        assert!(s.transfer(task, "dev", "web", "web:u").is_err());
+        let err = s.ask(task, "dev", "which branch?").unwrap_err();
+        assert!(err.0.contains("report blocked to the coordinator chat"), "{}", err.0);
+        let t = s.get(task).unwrap().unwrap();
+        assert_eq!(
+            (t.status, t.claimed_by.as_deref(), t.held),
+            (Status::Claimed, Some("dev"), false)
+        );
+        assert!(s.questions(task).unwrap().is_empty());
+        // 其他任務照常可以
+        let other = s.add("x", "", "user").unwrap();
+        s.claim(other, "dev").unwrap();
+        s.ask(other, "dev", "which branch?").unwrap();
+        // 被別的 Agent 持有的 (舊資料或競態)：封存時不動
+        s.conn
+            .execute("UPDATE tasks SET claimed_by = 'web' WHERE id = ?1", [task])
+            .unwrap();
+        s.chat_transition(&uuid(1), Transition::Close).unwrap();
+        assert!(s.thread_tasks_end().unwrap().is_empty());
+        let t = s.get(task).unwrap().unwrap();
+        assert_eq!((t.status, t.claimed_by.as_deref()), (Status::Claimed, Some("web")));
+    }
+
+    /// 重新開啟：Thread 的任務取消封存那段 Thread (回到閒置)、回到由它 claim；主對話已封存時拒絕且什麼都不改；
+    /// 其他任務回到佇列 (done 也可以)；還沒結束的拒絕
+    #[test]
+    fn reopening_a_thread_task_unarchives_its_thread() {
+        let (_d, s) = store();
+        s.chat_create(A, "lead", "default", "web", None, "lead").unwrap();
+        let a = spawn_with_task(&s, &uuid(1), A, 1, None);
+        let task = a.task_id.unwrap();
+        assert!(s.reopen(task, "web:u").is_err(), "still claimed");
+        s.thread_dequeue(s.thread_queue().unwrap()[0].id).unwrap();
+        s.chat_transition(&uuid(1), Transition::Close).unwrap();
+        s.thread_tasks_end().unwrap();
+        assert_eq!(s.get(task).unwrap().unwrap().status, Status::Done);
+        assert!(s.requeue(task, "web").unwrap_err().0.contains("belongs to a thread"));
+        assert_eq!(s.reopen(task, "web:u").unwrap().as_deref(), Some(uuid(1).as_str()));
+        let (t, c) = (s.get(task).unwrap().unwrap(), s.chat(&uuid(1)).unwrap().unwrap());
+        assert_eq!(
+            (t.status, t.claimed_by.as_deref(), c.state),
+            (Status::Claimed, Some("dev"), State::Idle)
+        );
+        // 再封存一次也照樣結束任務 (封存前的狀態重新記錄)
+        s.chat_transition(&uuid(1), Transition::Close).unwrap();
+        s.thread_tasks_end().unwrap();
+        assert_eq!(s.get(task).unwrap().unwrap().status, Status::Done);
+        // 主對話已封存：拒絕，任務與 Thread 都不變
+        s.chat_transition(A, Transition::Close).unwrap();
+        let err = s.reopen(task, "web:u").unwrap_err();
+        assert!(err.0.contains("coordinator is archived"), "{}", err.0);
+        assert_eq!(s.get(task).unwrap().unwrap().status, Status::Done);
+        assert_eq!(s.chat(&uuid(1)).unwrap().unwrap().state, State::Closed);
+        // Agent 被刪除或改名後的 Thread：不能取消封存
+        s.chat_reopen(A).unwrap();
+        s.chats_close_agent("dev").unwrap();
+        assert!(s.reopen(task, "web:u").is_err());
+        // 其他任務：done 也回到佇列
+        let other = s.add("x", "", "user").unwrap();
+        s.claim(other, "dev").unwrap();
+        s.complete(other, "dev", Status::Done, "ok").unwrap();
+        assert!(
+            s.requeue(other, "web").is_err(),
+            "requeue is only for failed or cancelled"
+        );
+        assert_eq!(s.reopen(other, "web:u").unwrap(), None);
+        assert_eq!(s.get(other).unwrap().unwrap().status, Status::Queued);
+    }
+
+    /// 任務被取消、Thread 的回合還在進行中：列出來 (daemon 停止它)
+    #[test]
+    fn cancelled_thread_tasks_stop_their_turn() {
+        let (_d, s) = store();
+        s.chat_create(A, "lead", "default", "web", None, "lead").unwrap();
+        let a = spawn_with_task(&s, &uuid(1), A, 1, None);
+        s.chat_transition(&uuid(1), Transition::StartTurn).unwrap();
+        assert!(s.thread_tasks_cancelled_running().unwrap().is_empty());
+        s.cancel(a.task_id.unwrap()).unwrap();
+        assert_eq!(
+            s.thread_tasks_cancelled_running().unwrap(),
+            [(uuid(1), a.task_id.unwrap())]
+        );
+        s.chat_transition(&uuid(1), Transition::TurnFailed).unwrap();
+        assert!(s.thread_tasks_cancelled_running().unwrap().is_empty());
+    }
+
     /// daemon 封存主對話 (Agent 被刪除)：回合已結束的 Thread 一併封存，排入的回合與通知丟棄
     #[test]
     fn deleted_coordinators_take_their_threads() {
@@ -1710,6 +2304,7 @@ mod tests {
                 environment: "default",
                 parent: A,
                 title: "t",
+                ..Default::default()
             };
             s.thread_spawn(&t, "x", "lead").unwrap();
         }
@@ -1994,6 +2589,61 @@ mod tests {
             )
             .unwrap();
         assert!(s.chats_prune(now, 1000).unwrap().is_empty());
+    }
+
+    /// 刪除有任務的 Thread (合計超過上限、30 天清理)：還沒結束的任務依封存規則結束 (待審查、閒置為 done，
+    /// 失敗為 failed，已封存的依封存前的狀態)，事件記 "the thread was deleted by cleanup"；之後 Agent 不再持有任務
+    #[test]
+    fn pruned_threads_end_their_tasks() {
+        let (_d, s) = store();
+        let day = 86_400_000;
+        let now = 100 * day;
+        s.chat_create(A, "lead", "default", "web", None, "lead").unwrap();
+        let ids: Vec<String> = (1..=4).map(uuid).collect();
+        let th: Vec<Chat> = ids.iter().map(|id| spawn_with_task(&s, id, A, 1, None)).collect();
+        for id in &ids {
+            s.chat_transition(id, Transition::StartTurn).unwrap();
+        }
+        s.chat_transition(&ids[0], Transition::TurnReview).unwrap();
+        s.chat_transition(&ids[1], Transition::TurnFailed).unwrap();
+        s.chat_transition(&ids[2], Transition::TurnDone).unwrap();
+        s.chat_transition(&ids[3], Transition::TurnFailed).unwrap();
+        // 4：已封存 (封存前為失敗)，tick 還沒結束它的任務
+        s.chat_transition(&ids[3], Transition::Close).unwrap();
+        let set = |id: &str, updated: i64, bytes: i64| {
+            s.conn
+                .execute(
+                    "UPDATE chats SET updated_ms = ?2, bytes = ?3 WHERE id = ?1",
+                    params![id, updated, bytes],
+                )
+                .unwrap();
+        };
+        // 主對話留著 (最新)；4 已封存 31 天 → 刪；1、2、3 超過合計上限 → 依序刪
+        set(A, now, 10);
+        set(&ids[0], now - 3 * day, 100);
+        set(&ids[1], now - 2 * day, 100);
+        set(&ids[2], now - day, 100);
+        set(&ids[3], now - 31 * day, 100);
+        let gone = s.chats_prune(now, 10).unwrap();
+        assert_eq!(gone, [ids[3].clone(), ids[0].clone(), ids[1].clone(), ids[2].clone()]);
+        let task = |c: &Chat| s.get(c.task_id.unwrap()).unwrap().unwrap();
+        assert_eq!(
+            th.iter().map(|c| task(c).status).collect::<Vec<_>>(),
+            [Status::Done, Status::Failed, Status::Done, Status::Failed]
+        );
+        for c in &th {
+            let t = task(c);
+            assert_eq!(t.result.as_deref(), Some("the thread was deleted by cleanup"));
+            assert!(
+                s.task_events(t.id, 50)
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.2 == t.status.as_str())
+            );
+        }
+        assert!(s.claimed_by("dev").unwrap().is_empty(), "dev can be renamed or deleted");
+        // 主對話 (沒有任務) 照常留下
+        assert!(s.chat(A).unwrap().is_some());
     }
 
     /// 合計超過上限、已結束的刪完仍超過時：依最後活動由舊到新刪除 idle、failed (回合進行中的不刪)；

@@ -7,7 +7,7 @@ use uran_web_proto::admin::Range;
 use uran_web_proto::agents::ByName;
 use uran_web_proto::dashboard::{
     AgentActivity, AgentMeta, AgentRepoView, ApprovalStats, DashboardView, DecoyLockView, EnvIp, GitlabCounts,
-    GitlabEvent, GuidanceView, QuotaView, QuotaWindowView, ReviewView, SecurityEvent, TrendBucket,
+    GitlabEvent, QuotaView, QuotaWindowView, ReviewView, SecurityEvent, TrendBucket,
 };
 
 use super::web::{Masker, OpResult, audit_first, internal, to_value};
@@ -109,6 +109,22 @@ pub(super) fn audit_events(lines: &[String], mask: &Masker, now_ms: i64, from_ms
                 ),
                 _ => {}
             },
+            // 秘密已推上 GitLab (oberon 的結果異常)：要換掉
+            "push_secret_pushed" => push(
+                "secret",
+                name(&format!("{} push {}", s("agent"), s("project"))),
+                "pushed",
+                String::new(),
+                String::new(),
+            ),
+            // gitlab.push_key_shapes = notify：key 形狀照常 push，列為通知
+            "push_key_shape" => push(
+                "secret",
+                name(&format!("{} push {}", s("agent"), s("project"))),
+                "notified",
+                String::new(),
+                String::new(),
+            ),
             "web_login_failed" => push(
                 "login_failed",
                 name(s("user")),
@@ -126,7 +142,10 @@ pub(super) fn audit_events(lines: &[String], mask: &Masker, now_ms: i64, from_ms
                     Some(Value::Number(n)) => n.to_string(),
                     _ => String::new(),
                 };
-                if result == "error" && s("reason") == super::daemon::SECRET_REFUSAL {
+                if result == "error"
+                    && (s("reason") == super::daemon::SECRET_REFUSAL
+                        || s("reason").starts_with(super::daemon::PUSH_SECRET_REFUSAL))
+                {
                     push(
                         "secret",
                         name(&format!("{} {op} {project}", s("agent"))),
@@ -332,17 +351,6 @@ pub(super) fn dashboard_get(ctx: &Context, store: &Store, mask: &Masker, range: 
                 tags: r.tags.into_iter().map(|(k, v)| (name(&k), u32_of(v))).collect(),
             })
             .collect(),
-        guidance: d
-            .guidance
-            .into_iter()
-            .map(|g| GuidanceView {
-                from: name(&g.from),
-                to: name(&g.to),
-                text: mask.text(&g.text, TEXT_CHARS),
-                created_ms: u64_of(g.created_ms),
-                delivered: g.delivered,
-            })
-            .collect(),
         decoys,
     })
 }
@@ -367,6 +375,56 @@ pub(super) fn decoy_ack(ctx: &Context, actor: &Username, a: &ByName) -> OpResult
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// push 被秘密掃描擋下 (錯誤以 PUSH_SECRET_REFUSAL 開頭，後面是位置) 也是安全事件；只是相似的錯誤不算
+    #[test]
+    fn push_secret_refusals_are_security_events() {
+        let now = time::parse_rfc3339("2026-12-07T12:00:00Z").unwrap();
+        let mask = Masker::new(&[]);
+        let line = |reason: &str| {
+            json!({"ts": time::rfc3339(now - 1_000), "event": "gitlab", "agent": "main", "op": "push",
+                "project": "g/p", "result": "error", "reason": reason})
+            .to_string()
+        };
+        let refused = format!(
+            "{}. Nothing was pushed. ... - a.rs:3 (final changes): a configured secret",
+            super::super::daemon::PUSH_SECRET_REFUSAL
+        );
+        let ev = audit_events(&[line(&refused)], &mask, now, now - 3_600_000);
+        assert_eq!(ev.security.len(), 1);
+        assert_eq!(
+            (ev.security[0].kind.as_str(), ev.security[0].action.as_str()),
+            ("secret", "blocked")
+        );
+        // key 形狀只通知、秘密已推送 (主機稽核)
+        let host = |event: &str| {
+            json!({"ts": time::rfc3339(now - 1_000), "event": event, "agent": "main", "project": "g/p",
+                "branch": "b", "hits": []})
+            .to_string()
+        };
+        let ev = audit_events(
+            &[host("push_key_shape"), host("push_secret_pushed")],
+            &mask,
+            now,
+            now - 3_600_000,
+        );
+        let got: Vec<_> = ev
+            .security
+            .iter()
+            .map(|e| (e.kind.as_str(), e.action.as_str()))
+            .collect();
+        assert!(
+            got.contains(&("secret", "notified")) && got.contains(&("secret", "pushed")),
+            "{got:?}"
+        );
+        let ev = audit_events(
+            &[line("not a fast-forward of the existing branch")],
+            &mask,
+            now,
+            now - 3_600_000,
+        );
+        assert!(ev.security.is_empty());
+    }
 
     /// 主機稽核 → 安全事件與 GitLab 操作：類型對應、時間範圍、遮蔽、筆數上限；格式不對與不認得的行略過
     #[test]

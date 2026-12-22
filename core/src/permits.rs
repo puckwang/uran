@@ -55,27 +55,21 @@ pub const ACTIONS: [&str; 3] = [
 
 /// 主對話可代核准的請求 (`agents.<名稱>.approves`)。其他 (套件、讀範圍外的 MR、對任意 MR 留言、MR 的 approve 與 review、
 /// 以 bot 回覆、force push、推別人的分支、`request_approval`) 固定只能由你核准
-pub const APPROVABLE: [&str; 9] = [
-    "comment",
-    "push",
-    "create_mr",
-    "issue_update",
-    "mr_update",
-    "clone",
-    "claim",
-    "transfer",
-    "forward",
-];
+pub const APPROVABLE: [&str; 9] = uran_web_proto::agents::APPROVABLE;
 
 /// `approves` 省略時的預設
 pub const DEFAULT_APPROVES: [&str; 3] = ["comment", "push", "create_mr"];
 
 /// Agent 的主對話可以代核准的名稱
 pub fn approves(cfg: &Config, agent: &str) -> Vec<String> {
-    match cfg.agents.get(agent).map(|a| a.approves.clone()) {
-        Some(Some(l)) => l,
-        Some(None) => DEFAULT_APPROVES.iter().map(|s| s.to_string()).collect(),
-        None => Vec::new(),
+    cfg.agents.get(agent).map(entry_approves).unwrap_or_default()
+}
+
+/// Agent 設定的代核准名稱 (省略時為 [`DEFAULT_APPROVES`])
+pub fn entry_approves(a: &crate::agents::AgentEntry) -> Vec<String> {
+    match &a.approves {
+        Some(l) => l.clone(),
+        None => DEFAULT_APPROVES.iter().map(|s| s.to_string()).collect(),
     }
 }
 

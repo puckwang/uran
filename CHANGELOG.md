@@ -11,6 +11,63 @@
 - 用量分析頁：Safari 等瀏覽器按「匯出 JSON」沒有下載檔案
 - 用量統計：WebUI 對話與任務 (`claude -p`) 主對話的 token 沒有記錄；resume 的 subagent 重複計算
 
+## [0.5.0] - 2026-12-22
+
+### 升級注意
+- GitLab 的觸發者與信任的使用者拆開，升級後觸發者是空的：在設定好之前，GitLab 上 @bot、觸發 label、指派都不會建立任務。用 `uran config set gitlab.trigger_users <你> --yes` 或 WebUI 的「設定 → 任務佇列」設定
+- 任務佇列升級後是關的：要接 GitLab 任務的 Agent 需在 `modes` 加上 `tasks` (`uran agent <名稱> --modes …,tasks`，或 WebUI 的「設定 → 工作模式」)；沒開之前 oberon 不輪詢 GitLab
+- Supervisor 和 Agent 的待辦已移除：`supervises` 由遷移自動刪除，`tasks.db` 裡的建議和待辦也會刪除
+- `settings.toml` 與 `tasks.db` 都有遷移，不支援降回 0.4.0
+
+### Added
+- 可用 Homebrew 安裝 (`brew tap puckwang/uran https://github.com/puckwang/uran`、`brew install uran`)；release workflow 釋出後自動更新 `Formula/uran.rb`
+- WebUI 對話中 Agent 的選擇題可選「其他」自行輸入回答
+- WebUI 對話中 Agent 回覆的 GitLab 參照 (`group/project!12`、`group/project#3`，以及依對話中最近提到的專案的 `!12`、`#3`) 自動成為連結
+- WebUI 左側對話清單標出回合結束後還沒看過的對話 (標題加粗、綠點)；對話底部顯示「回合結束」
+- MCP tool `comment_on` 可留在 MR 的程式碼行上 (`file`、`line`、`side`、`sha`)：WebUI 的對話與 Thread 也能在程式碼行留言
+- `gitlab.push_key_shapes`：push 含 key 形狀 (`glpat-`、`PRIVATE KEY` 等) 時可改為只通知 (照常推送，WebUI 通知與稽核)；預設照舊擋下，已設定的秘密一律擋下
+- `gitlab.comment_filters`：留言清洗的跨專案引用跳脫、GitLab 網址去連結化、mention 範圍、圖片與 HTML 可分項設定 (預設照舊)；quick action 與秘密一律處理
+- WebUI 的 markdown 程式碼區塊 (對話、GitLab 的描述與留言、回覆預覽) 可一鍵複製
+- WebUI 頂列顯示等待、處理中、待核准、完成、失敗 (取代原本的核准按鈕；總覽頂端列不再重複)
+- WebUI 主對話與 Thread 面板中，Thread 的計畫以勾選清單顯示
+- MCP 的 tool 清單依工作模式：沒開指揮的 Agent 不列 `spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request` (省 context)
+- 一個 Agent 都沒有時，`uran start` 與 WebUI 自動建立 `default` Agent (對話＋指揮)，可改名、刪除
+- Agent 的工作模式 (`agents.<名稱>.modes`：對話一律開，另可開 `coordinate` 指揮、`tasks` 任務佇列)、Thread 層數 (`thread_depth`，1–3) 與 `effort` (`CLAUDE_CODE_EFFORT_LEVEL`)；CLI 為 `uran agent <名稱> --modes`、`--thread-depth`、`--effort`，WebUI 的 Agent API 一併提供
+- 每段 Thread 都有一個任務：`spawn_thread` 新增 `target` (`group/proj!12` 為 MR、`group/proj#3` 為 Issue，照「由 MR 或 Issue 建立任務」的規則檢查；省略為自訂任務)，任務由那段 Thread claim、回傳 `task_id`；Thread 內的 GitLab 任務 tool 用它，不帶任務的 `clone`、`push` 不另建 repo 任務；任務只有那段 Thread 能用。Thread 封存時任務依最後狀態結束 (待審查、閒置為完成，失敗為失敗)，任務被取消時停止 Thread 的回合
+- `spawn_thread` 新增 `model`、`effort`：存在 Thread 上，之後的每個回合都沿用 (省略時用 Thread Agent 的設定)
+- Thread 可以再開 Thread：層數依最上層主對話 Agent 的 `thread_depth`，喚醒通知送給上一層；整棵樹同時進行中最多 8 段；代你核准只有最上層的主對話能用；封存上層時回合已結束的下層 Thread 一併封存
+- WebUI 任務頁與任務面板可重新開啟 `done`、`failed`、`cancelled` 的任務 (`POST /api/tasks/{id}/reopen`)：Thread 的任務取消封存那段 Thread、回到由它處理，其他任務回到佇列；在對話頁取消封存 Thread 時，它已結束的任務一併重新開啟；主對話的 Thread 卡片顯示「任務 #N · Agent · model · effort」
+
+### Changed
+- **不相容**：只有開了任務佇列 (`modes` 含 `tasks`) 的 Agent 能接未指派的任務 (`list_tasks`、`claim_task`)，也只有它們能被指派或轉移任務 (`uran task add --agent`、WebUI 的指派、批次分派、立即開始、`transfer_task` 與 WebUI 的轉移)；沒有任何 Agent 開任務佇列時，oberon 不輪詢 GitLab 的 To-Do 與觸發 label (To-Do 不再被標為 done)
+- **不相容**：Thread 的指揮改由工作模式開關：Agent 開了指揮 (`modes` 含 `coordinate`) 才能開 Thread，自己一律可以，`coordinates` 為可指揮的其他 Agent (`["*"]` 為全部)；遷移 `2026122120_work_modes` 讓 `coordinates` 有值的 Agent 開指揮，其他 Agent 只有對話
+- **不相容**：拆開 GitLab 的觸發者 (`gitlab.trigger_users`，以及 `gitlab.mr.trigger_users`、`gitlab.issue.trigger_users`) 與信任的使用者 (`trusted_users`)；升級後需重新設定觸發者 (`uran config set gitlab.trigger_users <你> --yes` 或 WebUI 設定 → 任務佇列)
+    - 觸發者：@bot、觸發 label、指定 reviewer、指派會建任務，@bot 的留言是對 agent 說的話；預設沒有人
+    - 信任的使用者：只讓內容可信 (建立者、背景討論)，@bot 的留言也只當參考，不能觸發
+    - Claude 訂閱的觸發者限制只算觸發者
+- WebUI 的 Agent 頁改以左側選單切換區塊 (模式、執行、Context、Tool、CLAUDE.md 與 Tool 權限、用量、對話、Repository、程序)，網址帶區塊 (`?section=`)；「模式」以對話、指揮、任務佇列三張卡片設定 (指揮的其他 Agent 為不行、勾選的或全部，最多幾層、代你核准；任務佇列的同時執行數)，放寬時先確認；「執行」新增 Effort
+- WebUI 的設定全部以左側選單切換：GitLab 拆成 GitLab (連線、範圍、信任的使用者)、MR、Issue、Push 與留言三個項目，不再有頁內的區段導覽；新增「工作模式」(三種模式的說明與 Agent × 模式的表，勾選直接儲存) 與「任務佇列」(開著的 Agent，以及從 GitLab 建任務的觸發、觸發者、不受信任的建立者、輪詢間隔、接手權限；設定鍵不變)
+- WebUI 任務頁成為工作項目的總覽：頂端的說明與流程列 (來源 → 佇列中 → 處理中 → 今天完成／失敗 → 執行中的 Agent)，清單多了類型、來源、對話欄，Thread 的任務縮排在父任務下；clone、push 自動建的 repo 任務不再列出
+- WebUI 新增對話時，Agent 選單旁標出 Agent 開著的工作模式 (指揮、任務佇列)
+- WebUI 待核准更明顯：對話的 Agent 有待核准時列在輸入框上方；頂列核准按鈕有待核准時變色並脈動；分頁標題的數字含等你回答的權限詢問
+- WebUI 對話狀態更好分辨：執行中藍色外框轉圈、等你回答琥珀色並標「等你」排在最上面、完成綠、失敗紅
+- WebUI 對話的輸入框下方改顯示模型 (最近一個回合實際使用的)，不再顯示 permission mode
+- push 被秘密掃描擋下時，錯誤列出每處的位置 (最終差異或 commit、檔案:行，或 commit 訊息與作者) 與類別 (已設定的秘密或 key 形狀)，最多 20 處；不說是哪一個秘密。管理者在 WebUI 核准頁的通知與稽核 (`push_secret`) 看得到秘密的名稱，總覽的安全事件也會列出
+- 自動壓縮預設在 context 接近 400k 時壓縮 (`agents.<名稱>.compact_tokens` 預設 `400000`，同 Claude Code 對 1M 模型的建議值)，並一律明確帶給 Claude Code，避免 resume 超過 400k 的對話時放大到 1M 才壓縮
+- `agents.<名稱>.compact` 只能設 `0` (關閉)，移除百分比 (1M 模型上百分比會把容量放大到 1M)；`compact_tokens` 最小改為 `100000` (Claude Code 的下限)。既有設定自動遷移：百分比刪除改用預設，低於 100000 的容量改為 100000
+- `tune_self` 不再能調 `compact`，`compact_tokens` 範圍改為 `100000..=400000`
+
+### Fixed
+- `uran claude add <資料夾>`：略過 `.git`、`.hg`、`.svn`，git repo 內的 skill 不再因 `.git/index` 非 UTF-8 而失敗
+- `uran claude add gitlab:`：資料夾的檔案與子資料夾合計超過 499 個時錯誤「too many entries (max 499)」；改為最多讀 3000 個項目 (檔案上限仍為 1024)
+- WebUI「指派給 Agent」勾「建立後立即開始」時錯誤「task N is not waiting in the queue」：任務建立後要先向 GitLab 確認，改為排入分派佇列，確認後自動開始；保留中的任務按「立即開始」時說明在等什麼
+- WebUI 左側對話清單的「⋯」選單被下一列的文字蓋住；下方放不下時改為往上展開
+- WebUI 每次開對話都從頭讀取並顯示載入中：最近開過的 8 段對話留在記憶體，再開時立即顯示，只讀新的事件
+
+### Removed
+- **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除
+- **不相容**：移除 Agent 的待辦 (todo)，改用 Claude Code 內建的 Task 工具 (TaskCreate、TaskUpdate)：拿掉 MCP tool `todo`、`uran todo`、WebUI 的待辦分頁與 Agent 頁的待辦區段、卡片的待辦數 (`GET /api/agents/todos`)；`tasks.db` 的待辦一併刪除
+
 ## [0.4.0] - 2026-12-21
 
 ### Security

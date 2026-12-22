@@ -14,7 +14,6 @@ export type WidgetId =
   | "agents"
   | "repos"
   | "review"
-  | "supervisor"
   | "gitlab"
   | "network"
   | "logs"
@@ -81,7 +80,6 @@ export const DEFAULTS: readonly WidgetItem[] = [
   { id: "agents", size: 4, hide: false },
   { id: "repos", size: 2, hide: false },
   { id: "review", size: 2, hide: false },
-  { id: "supervisor", size: 2, hide: false },
   { id: "gitlab", size: 2, hide: false },
   { id: "network", size: 2, hide: false },
   { id: "logs", size: 4, hide: false },

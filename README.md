@@ -27,7 +27,7 @@ Details and known risks: [Security](docs/security.md).
 
 ## Quick start
 
-Requires macOS on Apple Silicon and Podman or Docker. To install the binary, see [Installation](docs/installation.md).
+Requires macOS on Apple Silicon and Podman or Docker. Install with Homebrew (`brew tap puckwang/uran https://github.com/puckwang/uran && brew install uran`), or see [Installation](docs/installation.md).
 
 ```sh
 uran web passwd                          # set the WebUI password (user: uran)
@@ -48,7 +48,7 @@ The documentation under `docs/` is written in Traditional Chinese.
 | How to install, upgrade, and uninstall | [Installation](docs/installation.md) |
 | How to run your first agent | [Quick start](docs/quickstart.md) |
 | How the system fits together | [Architecture](docs/architecture.md) |
-| Task List, approvals, usage, decoys, supervisor | [Task List](docs/tasks.md) |
+| Task List, approvals, usage, decoys | [Task List](docs/tasks.md) |
 | Trust boundaries, credentials, known risks | [Security](docs/security.md) |
 | The commands | [CLI](docs/cli/README.md): [Agents and Environments](docs/cli/agents.md), [Tasks and approvals](docs/cli/tasks.md), [Network and packages](docs/cli/policy.md), [Claude settings](docs/cli/claude.md) |
 | Data directory, settings, secrets | [Configuration](docs/configuration.md) |
