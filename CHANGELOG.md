@@ -7,9 +7,12 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
 ### 升級注意
 - **放寬**：沒有自己設定過「代你核准」的 Agent，開著指揮時主對話可以代你核准的範圍變大：除了 force push、套件、改 Claude 設定以外全部，含 Bash、Edit 等權限詢問。仍只限 Opus、30 秒後才生效並通知你；要維持原本的範圍，在 Agent 頁只留「留言」「改 CI 檔」「開 MR」
-- `tasks.db` 有遷移，不支援降回 0.5.0。要退回時以升級前自動備份的 `tasks.db.bak-*` 取代，步驟見 `docs/configuration.md` 的「設定遷移」
+- `settings.toml` 與 `tasks.db` 都有遷移，不支援降回 0.5.0。升級時自動備份 (`~/.uran/settings.toml.bak-<毫秒>`、`~/.uran/state/tasks.db.bak-<版本>`)；想多一份保險就在升級前 `uran stop`，自己複製整個 `~/.uran`
+- 要退回 0.5.0：`uran stop`，用這兩個備份取代 `settings.toml` 與 `tasks.db`，刪除 `tasks.db-wal`、`tasks.db-shm`，再換回 v0.5.0 Release 的 binary (Homebrew 的 tap 只有最新版)。升級後新增的任務、核准與設定不會保留，詳見 `docs/configuration.md` 的「設定遷移」
 - 升級後第一次 `uran start` 會重建服務的 image 與容器，進行中的套件下載會中斷
 - 升級當下還在等你決定的 `create_mr` 與 `comment` 核准會失效，agent 要重新請求
 - 腳本或 CI 有用到下列指令時要調整：`uran env claude <名稱> review --apply`、`uran network remove`、`uran config set engine`、省略名稱的 `uran agent`，見下方標示「不相容」的條目
