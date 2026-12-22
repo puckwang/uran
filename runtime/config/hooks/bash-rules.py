@@ -880,6 +880,16 @@ def ruled_options(words, spec, abbrev=True):
     return out
 
 
+def before_dashes(words):
+    return words[: words.index("--")] if "--" in words else words
+
+
+def changes_registry(w):
+    """npm 的 `--registry` 的其他寫法：縮寫 (`--reg` 起唯一，更短的 npm 不接受)、只改一個 scope (`--@scope:registry=`)"""
+    name = w[2:].partition("=")[0].lower() if w.startswith("--") else ""
+    return len(name) > 2 and "registry".startswith(name) or name.endswith(":registry")
+
+
 def canonical(sub, args):
     """git push、reset、clean 的選項換成規則的寫法並移到前面：拆開合併的短選項、補全縮寫 (`-fu`、`--mir`、`-d -f`)。
     縮寫對應到幾個選項時 git 不執行，所以只看有規則的選項。沒有這些選項時回傳 None"""
@@ -1132,6 +1142,8 @@ class Check:
                 self.cand(assigns, argv)
             for o in ruled_options(argv[1:], PIP_INDEX):
                 self.cand(assigns, ["pip", *argv[1:2], "--index-url" if o == "--pypi-url" else o, *argv[2:]])
+        elif argv[0] in ("npm", "pnpm") and any(changes_registry(w) for w in before_dashes(argv[1:])):
+            self.cand(assigns, [argv[0], *argv[1:2], "--registry", *argv[2:]])
         if argv[0] not in self.subcommands:
             return
         i = leading(argv)
@@ -1147,7 +1159,7 @@ class Check:
         sub, args = argv[i], argv[i + 1 :]
         if i > 1:
             self.cand(assigns, [argv[0], sub, *args])
-            if argv[0] in ("npm", "pnpm"):
+            if argv[0] in ("npm", "pnpm", "yarn"):
                 # 規則的選項 (`--registry`) 在子指令之後
                 self.cand(assigns, [argv[0], sub, *argv[1:i], *args])
         if getattr(sub, "dynamic", False) or any(c in getattr(sub, "bare", "") for c in "*?["):
