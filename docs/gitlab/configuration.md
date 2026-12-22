@@ -6,7 +6,7 @@
 
 | 變更 | 生效 |
 |---|---|
-| 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除觸發者、信任的使用者、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`read_mr_out_of_scope`、`large_mr`、`push_foreign`、`push_key_shapes`、`comment_filters` 變嚴；`max_changed_files` 變小；開啟 `mr.comment_draft`；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push) 都依新的設定檢查，不再符合的任務留在佇列 |
+| 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除觸發者、信任的使用者、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`read_mr_out_of_scope`、`large_mr`、`push_foreign`、`push_key_shapes`、`comment_filters` 變嚴；移除 `push_ci_merge_base`、`push_merge_own_only` 的專案；`max_changed_files` 變小；開啟 `mr.comment_draft`；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push) 都依新的設定檢查，不再符合的任務留在佇列 |
 | 改變 `url` | 立即停止處理 GitLab，下次 `uran start` 以新的值啟動 |
 | 放寬與其他欄位 (含 `repo_claude.keep` 移除項目) | 下次 `uran start` 生效 |
 | 設定讀不到 | 停止處理 GitLab |
@@ -39,6 +39,7 @@
     - 以 Claude 訂閱 (OAuth) 執行時，三個名單合起來 (不含 bot) 只能有一人，否則停止處理 GitLab 任務：[規則](../tasks.md#claude-訂閱的觸發者限制)
 - `gitlab.projects`、`gitlab.groups` (預設 無)：bot 管的範圍，各最多 100
     - 專案為路徑或 id，群組含子群組
+    - 路徑可以有 `.` 開頭的區段 (`group/.github`)；`.`、`..`、`.git` 不行。agent 資料夾中的預設路徑在這種區段前加 `-` (`gitlab/group/-.github/-/repo`)
     - MR、Issue、clone、push、開 MR 都只限範圍內
     - core 與 oberon 都檢查
     - 新增項目需 `--yes`
@@ -179,6 +180,19 @@
     - 已設定的秘密 (`uran secret`) 一律擋下，不受這個設定影響
     - 只管 push：留言、MR 的標題與描述有 key 形狀時一律拒絕
     - 改為 `notify` 是放寬，需 `--yes`
+- `gitlab.push_ci_merge_base` (預設 空)：判斷 push 是否改到 CI 時以 merge base 比對的專案
+    - 專案為路徑 (不分大小寫) 或 id，`*` 為全部，最多 100；不含群組
+    - 不在清單的專案：新分支與 force push 和預設分支最新的 commit 比對，既有分支和 GitLab 上的它自己比對。預設分支上別人之後改了 CI 時也要核准
+    - 清單內的專案：和預設分支的 merge base 比對，只看 agent 自己的修改。merge base 由 oberon 以剛從 GitLab 取得的預設分支計算
+        - 既有分支併入預設分支時，與 merge base 相同的檔案不算；沒有併入時仍和 GitLab 上的它自己比對
+        - 沒有共同祖先，或有不只一個 merge base 時，照不在清單的規則
+    - 核准摘要寫出比對的基準與 commit
+    - 增加是放寬，需 `--yes`：從舊 commit 開的分支不經核准就以當時的舊 CI 設定執行
+- `gitlab.push_merge_own_only` (預設 空)：push 的秘密與 LFS 掃描略過 merge 進來、已在 GitLab 上的內容的專案，格式同上
+    - 不在清單的專案全部掃：併入預設分支時，別人早已在 GitLab 上的內容也算這次的
+    - 清單內的專案：merge 進來、從 GitLab 的分支走得到的 commit 不掃；merge commit 只掃與每個 parent 都不同的內容
+    - agent 自己的 commit 一律全掃。併入的有任何一個不在 GitLab 的分支上時，那個 merge commit 照常整個掃
+    - 增加是放寬，需 `--yes`
 - `gitlab.force_push` (預設 `ask`)：不是 fast-forward 的 push
     - `deny`：拒絕
     - `ask`：每次 `uran approval approve`，核准綁定新的 commit 與被覆蓋的 commit

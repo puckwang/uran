@@ -304,6 +304,8 @@ mod tests {
             ("../lib", "g/sub/lib"),
             ("../../other/lib.git", "g/other/lib"),
             ("./child", "g/sub/app/child"),
+            ("../.hidden/lib", "g/sub/.hidden/lib"),
+            ("../.github.git", "g/sub/.github"),
             ("https://gitlab.example.com/g/lib.git", "g/lib"),
             ("https://GITLAB.example.com/g/lib", "g/lib"),
             ("https://gitlab.example.com/g/lib/", "g/lib"),
@@ -341,7 +343,12 @@ mod tests {
             "../lib name",
             "../lib\n",
             "..\\lib",
-            "../.hidden/lib",
+            "../.git",
+            "../.git/lib",
+            "../.GIT.git",
+            "../..git",
+            "../...git",
+            "https://gitlab.example.com/g/.git",
             "../-lib",
         ] {
             assert!(p(url).is_err(), "{url}: {:?}", p(url));

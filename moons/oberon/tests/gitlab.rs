@@ -496,7 +496,10 @@ async fn clone_resolves_only_in_scope_projects() {
         ("0", "invalid project"),
         ("../g/p", "numeric id or a group/project"),
         ("g/../p", "numeric id or a group/project"),
-        ("g/.p", "numeric id or a group/project"),
+        // `.` 開頭可以 (查 GitLab)，`.git` 不行
+        ("g/.p", "GET /projects/g%2F.p: HTTP 404"),
+        ("g/.git", "numeric id or a group/project"),
+        ("g/.GIT", "numeric id or a group/project"),
         ("g%2Fp", "numeric id or a group/project"),
         ("p", "numeric id or a group/project"),
         ("123456789012345678901", "numeric id or a group/project"),
@@ -5354,6 +5357,9 @@ async fn up_to_date_branches_need_no_approval() {
             own_head: None,
             confirm,
             notify_shapes: false,
+            allow_unscannable: None,
+            ci_merge_base: false,
+            merge_own_only: false,
         };
         oberon::push::run(&gl, &c, &d.env(), &req).await
     };
@@ -5427,6 +5433,9 @@ async fn pushes_reuse_the_mirror_without_skipping_checks() {
             own_head: None,
             confirm: true,
             notify_shapes: false,
+            allow_unscannable: None,
+            ci_merge_base: false,
+            merge_own_only: false,
         };
         let before = s.received_requests().await.unwrap().len();
         let out = oberon::push::run(&gl, &c, &d.env(), &req).await;
@@ -5503,6 +5512,9 @@ async fn secrets_from_a_merged_branch_are_refused_and_marked() {
         own_head: None,
         confirm: false,
         notify_shapes: false,
+        allow_unscannable: None,
+        ci_merge_base: false,
+        merge_own_only: false,
     };
     let out = oberon::push::run(&gl, &cfg(&s.uri()), &d.env(), &req).await.unwrap();
     assert_eq!(
@@ -5512,7 +5524,7 @@ async fn secrets_from_a_merged_branch_are_refused_and_marked() {
     );
 }
 
-/// 分支名稱、路徑、commit header 的秘密擋下；沒有秘密但宣告其他 encoding 的 commit 拒絕，乾淨的照常 (都不含秘密本身)
+/// 分支名稱、路徑、commit header 的秘密擋下；沒有秘密但宣告其他 encoding 的 commit 要核准，乾淨的照常 (都不含秘密本身)
 #[cfg(unix)]
 #[tokio::test]
 async fn secrets_outside_the_diff_are_refused() {
@@ -5559,6 +5571,9 @@ async fn secrets_outside_the_diff_are_refused() {
             own_head: None,
             confirm: true,
             notify_shapes: true,
+            allow_unscannable: None,
+            ci_merge_base: false,
+            merge_own_only: false,
         };
         oberon::push::run(&gl, &c, &d.env(), &req).await
     };
@@ -5611,8 +5626,12 @@ async fn secrets_outside_the_diff_are_refused() {
                 json!([{"section": "message", "commit": id, "kind": "secret", "digest": 0}])
             ),
             2 => {
-                let e = out.unwrap_err();
-                assert!(e.contains(&id[..12]) && e.contains("other than UTF-8"), "{e}");
+                let out = out.unwrap();
+                assert_eq!(out["reasons"], json!(["unscannable", "ask"]), "{out}");
+                assert_eq!(
+                    out["unscannable"]["commits"],
+                    json!([{"commit": id, "why": "encoding"}])
+                );
             }
             _ => assert_eq!(out.unwrap()["reasons"], json!(["ask"])),
         }
@@ -5770,6 +5789,9 @@ async fn fork_mrs_do_not_block_branches_of_the_same_name() {
                 own_head: None,
                 confirm: false,
                 notify_shapes: false,
+                allow_unscannable: None,
+                ci_merge_base: false,
+                merge_own_only: false,
             };
             let r = oberon::push::run(&gl, &c, &d.env(), &req).await;
             match want {
@@ -5969,4 +5991,511 @@ async fn unchanged_label_items_are_not_looked_up_again() {
     iids.sort_unstable();
     assert_eq!(iids, [1, 22]);
     assert_eq!(lookups().await, before + 2);
+}
+
+/// push 檢查的測試：GitLab 上的 repo (`up`) 與 agent 的 repo
+#[cfg(unix)]
+struct Lab {
+    s: MockServer,
+    tmp: tempfile::TempDir,
+    up: std::path::PathBuf,
+    repo: std::path::PathBuf,
+    d: Delivery,
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Default)]
+struct Relax<'a> {
+    ci: bool,
+    merge: bool,
+    unscannable: Option<&'a str>,
+}
+
+#[cfg(unix)]
+impl Lab {
+    async fn new() -> Self {
+        let s = MockServer::start().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let up = tmp.path().join("up");
+        std::fs::create_dir_all(&up).unwrap();
+        sh(&up, &["init", "-q", "-b", "main"]);
+        commit_files(&up, &["README.md", ".gitlab-ci.yml"], "init");
+        let d = Delivery::new(tmp.path());
+        let repo = d.ws.join("main/a");
+        sh(
+            tmp.path(),
+            &["clone", "-q", up.to_str().unwrap(), repo.to_str().unwrap()],
+        );
+        for k in ["user.name", "user.email"] {
+            sh(&repo, &["config", k, "t@t"]);
+        }
+        Self { s, tmp, up, repo, d }
+    }
+
+    /// `up` 目前的內容成為 GitLab 的內容，agent 的 repo 取得最新的 `origin/*`
+    async fn publish(&self) {
+        serve_upstream(&self.s, &self.up, &self.tmp.path().join("bare.git"), vec![]).await;
+        mount(&self.s, "GET", "/api/v4/projects/7/merge_requests", ok(json!([]))).await;
+        let refs = sh(
+            &self.up,
+            &[
+                "for-each-ref",
+                "--format=%(refname:strip=2) %(objectname)",
+                "refs/heads",
+            ],
+        );
+        for l in refs.lines() {
+            let (name, id) = l.split_once(' ').unwrap();
+            if name != "main" {
+                let at = format!("/api/v4/projects/7/repository/branches/{}", name.replace('/', "%2F"));
+                mount(
+                    &self.s,
+                    "GET",
+                    &at,
+                    ok(json!({"name": name, "protected": false, "commit": {"id": id}})),
+                )
+                .await;
+            }
+        }
+        sh(&self.repo, &["fetch", "-q", "origin"]);
+    }
+
+    /// 每次都要核准 (不推送)：回傳檢查的結果
+    async fn push(&self, branch: &str, digests: &[oberon::push::SecretDigest], r: Relax<'_>) -> Result<Value, String> {
+        let gl = GitLab::new_insecure_for_tests(&self.s.uri(), TOKEN).unwrap();
+        let req = oberon::push::Request {
+            agent: "main",
+            project: 7,
+            repo: "a",
+            branch,
+            digests,
+            allow_ci: false,
+            allow_large: false,
+            expect_head: None,
+            allow_force: false,
+            expect_replaces: None,
+            allow_foreign: false,
+            own_head: None,
+            confirm: true,
+            notify_shapes: false,
+            allow_unscannable: r.unscannable,
+            ci_merge_base: r.ci,
+            merge_own_only: r.merge,
+        };
+        oberon::push::run(&gl, &cfg(&self.s.uri()), &self.d.env(), &req).await
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        sh(&self.repo, args)
+    }
+
+    fn write(&self, file: &str, text: impl AsRef<[u8]>) {
+        std::fs::write(self.repo.join(file), text).unwrap();
+    }
+}
+
+#[cfg(unix)]
+const KEY: &str = "glpat-abcdefghijklmnopqrst";
+
+#[cfg(unix)]
+fn digest_of(secret: &str) -> oberon::push::SecretDigest {
+    use sha2::{Digest, Sha256};
+    oberon::push::SecretDigest {
+        len: secret.len(),
+        rk: oberon::push::rolling(secret.as_bytes()),
+        sha256: Sha256::digest(secret.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    }
+}
+
+/// `gitlab.push_ci_merge_base`：別人在預設分支改的 CI 不算；agent 自己改的、把 CI 改回舊版、沒有共同祖先、
+/// 不只一個 merge base 的照樣要核准
+#[cfg(unix)]
+#[tokio::test]
+async fn ci_changes_can_be_compared_with_the_merge_base() {
+    let l = Lab::new().await;
+    let base = sh(&l.up, &["rev-parse", "HEAD"]);
+    // GitLab 上的既有分支：feat 改過 CI
+    sh(&l.up, &["checkout", "-q", "-b", "uran/feat"]);
+    let feat = commit_files(&l.up, &[".gitlab-ci.yml"], "stricter on the branch");
+    sh(&l.up, &["checkout", "-q", "-b", "uran/plain", &base]);
+    let plain = commit_files(&l.up, &["plain.txt"], "plain");
+    sh(&l.up, &["checkout", "-q", "main"]);
+    let main = commit_files(&l.up, &[".gitlab-ci.yml"], "ci by others");
+    l.publish().await;
+    let on = Relax {
+        ci: true,
+        ..Default::default()
+    };
+    let check = async |branch: &str, relax: Relax<'_>, ci: bool, kind: &str, commit: &str| {
+        let out = l.push(branch, &[], relax).await.unwrap();
+        let want = if ci { json!(["ci", "ask"]) } else { json!(["ask"]) };
+        assert_eq!(out["reasons"], want, "{branch} {}: {out}", relax.ci);
+        assert_eq!(
+            out["ci_base"],
+            json!({"kind": kind, "commit": commit}),
+            "{branch} {}",
+            relax.ci
+        );
+    };
+    // 從舊的 main 開的新分支，沒有動 CI
+    l.git(&["checkout", "-q", "-b", "uran/new", &base]);
+    commit_files(&l.repo, &["a.txt"], "work");
+    check("uran/new", Relax::default(), true, "default", &main).await;
+    check("uran/new", on, false, "merge_base", &base).await;
+    // 自己改 CI；併入 main 後再把 CI 改回舊版
+    commit_files(&l.repo, &[".gitlab-ci.yml"], "mine");
+    check("uran/new", on, true, "merge_base", &base).await;
+    l.git(&["checkout", "-q", "-b", "uran/undo", &base]);
+    commit_files(&l.repo, &["b.txt"], "work");
+    l.git(&["merge", "-q", "-m", "merge", "origin/main"]);
+    check("uran/undo", on, false, "merge_base", &main).await;
+    l.git(&["checkout", "-q", &base, "--", ".gitlab-ci.yml"]);
+    l.git(&["commit", "-q", "-m", "undo"]);
+    check("uran/undo", on, true, "merge_base", &main).await;
+    // merge commit 本身把 CI 換回舊版 (evil merge)
+    l.git(&["checkout", "-q", "-b", "uran/evil", &base]);
+    commit_files(&l.repo, &["c.txt"], "work");
+    l.git(&["merge", "-q", "-s", "ours", "-m", "merge", "origin/main"]);
+    check("uran/evil", on, true, "merge_base", &main).await;
+    // 沒有共同祖先：照預設的規則
+    l.git(&["checkout", "-q", "--orphan", "uran/orphan"]);
+    l.git(&["commit", "-q", "-m", "orphan"]);
+    check("uran/orphan", on, true, "default", &main).await;
+    // 既有的分支併入 main：預設要核准，放寬時不算別人的修改
+    l.git(&["checkout", "-q", "-f", "-b", "uran/plain", "origin/uran/plain"]);
+    l.git(&["merge", "-q", "-m", "merge", "origin/main"]);
+    check("uran/plain", Relax::default(), true, "branch", &plain).await;
+    check("uran/plain", on, false, "branch_and_merge_base", &main).await;
+    // 既有的分支把 CI 改回 merge base 的版本：是 agent 的修改
+    l.git(&["checkout", "-q", "-b", "uran/feat", "origin/uran/feat"]);
+    l.git(&["checkout", "-q", &base, "--", ".gitlab-ci.yml"]);
+    l.git(&["commit", "-q", "-m", "loosen"]);
+    check("uran/feat", on, true, "branch", &feat).await;
+    // 不只一個 merge base (criss-cross)：照預設的規則
+    let ci_old = "ci of the other side";
+    sh(&l.up, &["checkout", "-q", "-b", "side", &base]);
+    let side = commit_files(&l.up, &["side.txt"], "side");
+    sh(&l.up, &["checkout", "-q", "main"]);
+    sh(&l.up, &["merge", "-q", "-m", "merge side", "side"]);
+    let main2 = commit_files(&l.up, &[".gitlab-ci.yml"], ci_old);
+    l.publish().await;
+    l.git(&["checkout", "-q", "-b", "uran/cross", &main]);
+    l.git(&["merge", "-q", "--no-ff", "-m", "cross", &side]);
+    assert_eq!(
+        l.git(&["merge-base", "--all", "HEAD", "origin/main"]).lines().count(),
+        2
+    );
+    check("uran/cross", on, true, "default", &main2).await;
+}
+
+/// `gitlab.push_merge_own_only`：merge 進來、已在 GitLab 上的內容不掃；agent 放進 merge 或包進 parent 的內容照樣找到
+#[cfg(unix)]
+#[tokio::test]
+async fn merges_can_skip_content_that_is_already_on_gitlab() {
+    let l = Lab::new().await;
+    commit_files(&l.up, &["shared.txt"], "one\ntwo\nthree\n");
+    std::fs::write(l.up.join("bin.dat"), "a\0b\n").unwrap();
+    let start = commit_files(&l.up, &["start.txt"], "start");
+    sh(&l.up, &["checkout", "-q", "-b", "develop"]);
+    commit_files(&l.up, &["dev/key.txt"], &format!("{KEY}-dev"));
+    sh(&l.up, &["checkout", "-q", "-b", "gone", &start]);
+    let gone = commit_files(&l.up, &["gone.txt"], &format!("{KEY}-gone"));
+    sh(&l.up, &["checkout", "-q", "-b", "uran/old", &start]);
+    commit_files(&l.up, &["old.txt"], "old");
+    sh(&l.up, &["checkout", "-q", "main"]);
+    std::fs::write(l.up.join("shared.txt"), format!("{KEY}-shared\ntwo\nthree\n")).unwrap();
+    commit_files(&l.up, &["key.txt"], &format!("{KEY}-main"));
+    l.publish().await;
+    // `gone` 的物件曾經在 GitLab 上，分支已刪除
+    sh(&l.up, &["branch", "-q", "-D", "gone"]);
+    l.publish().await;
+    let on = Relax {
+        merge: true,
+        ..Default::default()
+    };
+    let clean = async |branch: &str| {
+        let out = l.push(branch, &[], on).await.unwrap();
+        assert_eq!(out["reasons"], json!(["ask"]), "{branch}: {out}");
+    };
+    // 找到的 (commit, 檔案, 行)，與是否標示為 merge 帶來的
+    let hits = async |branch: &str, relax: Relax<'_>| {
+        let out = l.push(branch, &[], relax).await.unwrap();
+        assert_eq!(out["reasons"], json!(["secret"]), "{branch}: {out}");
+        let mut v: Vec<(String, String, bool)> = out["secret_hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|h| h["section"] != "message")
+            .map(|h| {
+                let file = h["file"].as_str().unwrap_or_default();
+                (
+                    h["commit"].as_str().unwrap_or_default().to_string(),
+                    format!("{file}:{}", h["line"]),
+                    h["merge"] == true,
+                )
+            })
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    let branch = |name: &str| {
+        l.git(&["checkout", "-q", "-f", "-B", name, &start]);
+        commit_files(&l.repo, &[&format!("{}.txt", name.replace('/', "-"))], "work");
+    };
+    let head = || l.git(&["rev-parse", "HEAD"]);
+    let merge = |extra: &[&str], what: &[&str]| {
+        l.git(&[&["merge", "-q", "--no-ff", "--no-commit"], extra, what].concat());
+    };
+    let commit = || {
+        l.git(&["add", "-A"]);
+        l.git(&["commit", "-q", "-m", "merge"]);
+        head()
+    };
+
+    // 併入 main：預設擋下 (標示為 merge)，放寬後可以；併入預設分支以外、GitLab 上的分支也可以
+    branch("uran/a");
+    merge(&[], &["origin/main"]);
+    let m = commit();
+    let old = hits("uran/a", Relax::default()).await;
+    assert!(old.contains(&(m.clone(), "key.txt:1".into(), true)), "{old:?}");
+    clean("uran/a").await;
+    merge(&[], &["origin/develop"]);
+    commit();
+    clean("uran/a").await;
+    // 既有的分支併入 main：main 的 commit 與最終差異都不算
+    l.git(&["checkout", "-q", "-b", "uran/old", "origin/uran/old"]);
+    merge(&[], &["origin/main"]);
+    commit();
+    assert!(!hits("uran/old", Relax::default()).await.is_empty());
+    clean("uran/old").await;
+    // 之後自己的 commit 把 main 的 key 複製到別處、或改寫同一個檔案：找得到
+    commit_files(&l.repo, &["copy.txt"], &format!("{KEY}-main"));
+    assert_eq!(hits("uran/old", on).await, [(head(), "copy.txt:1".into(), false)]);
+
+    // evil merge：新檔案、二進位檔、兩邊都改的檔案 (main 的那一行不算，自己加的算)、改寫 main 的檔案
+    for (i, (file, text, line)) in [
+        ("evil.txt", format!("x\n{KEY}\n"), 2),
+        ("bin.dat", format!("a\0b\n{KEY}\0\n"), 2),
+        ("shared.txt", format!("{KEY}-shared\ntwo\n{KEY}-mine\n"), 3),
+        ("key.txt", format!("{KEY}-main{KEY}"), 1),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let name = format!("uran/evil{i}");
+        branch(&name);
+        merge(&[], &["origin/main"]);
+        l.write(file, text);
+        let m = commit();
+        assert_eq!(hits(&name, on).await, [(m, format!("{file}:{line}"), false)], "{file}");
+    }
+    // 已設定的秘密在 merge 新增的路徑、merge 的訊息
+    let secret = "s3cr3t-value-123456";
+    let digests = [digest_of(secret)];
+    branch("uran/path");
+    merge(&[], &["origin/main"]);
+    std::fs::create_dir(l.repo.join(secret)).unwrap();
+    l.write(&format!("{secret}/x"), "");
+    let m = commit();
+    let out = l.push("uran/path", &digests, on).await.unwrap();
+    assert_eq!(out["secret_hits"][0]["commit"], json!(m), "{out}");
+    assert_eq!(out["secret_hits"][0]["file"], "(a path that contains a secret)");
+    branch("uran/msg");
+    l.git(&["merge", "-q", "--no-ff", "-m", secret, "origin/main"]);
+    let out = l.push("uran/msg", &digests, on).await.unwrap();
+    assert_eq!(out["secret_hits"][0]["section"], "message", "{out}");
+
+    // 自己的 commit 包進 parent：第二個 parent、第一個 parent (從 main 併入自己的)、octopus 的任一個
+    branch("uran/side");
+    let side = commit_files(&l.repo, &["side.txt"], &format!("{KEY}-side"));
+    let found = (side.clone(), "side.txt:1".to_string(), false);
+    branch("uran/second");
+    merge(&[], &["uran/side"]);
+    commit();
+    assert!(hits("uran/second", on).await.contains(&found));
+    l.git(&["checkout", "-q", "-f", "-B", "uran/first", "origin/main"]);
+    merge(&[], &["uran/side"]);
+    commit();
+    assert!(hits("uran/first", on).await.contains(&found));
+    for (name, heads) in [
+        ("uran/octo1", ["origin/main", "uran/side"]),
+        ("uran/octo2", ["uran/side", "origin/main"]),
+    ] {
+        branch(name);
+        l.git(&[&["merge", "-q", "--no-ff", "-m", "octopus"], &heads[..]].concat());
+        assert_eq!(l.git(&["rev-list", "--parents", "-1", "HEAD"]).split(' ').count(), 4);
+        assert!(hits(name, on).await.contains(&found), "{name}");
+    }
+    // octopus 全部在 GitLab 上：可以；其中夾帶內容時找得到 (merge commit 以 commit-tree 自製)
+    branch("uran/octo3");
+    let own = head();
+    l.git(&[
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "octopus",
+        "origin/main",
+        "origin/develop",
+    ]);
+    clean("uran/octo3").await;
+    l.write("evil.txt", KEY);
+    l.git(&["add", "-A"]);
+    let tree = l.git(&["write-tree"]);
+    let heads = ["origin/main", "origin/develop"].map(|r| l.git(&["rev-parse", r]));
+    let forged = l.git(&[
+        "commit-tree",
+        &tree,
+        "-m",
+        "m",
+        "-p",
+        &own,
+        "-p",
+        &heads[0],
+        "-p",
+        &heads[1],
+    ]);
+    l.git(&["update-ref", "refs/heads/uran/octo4", &forged]);
+    assert_eq!(hits("uran/octo4", on).await, [(forged, "evil.txt:1".into(), false)]);
+
+    // 看起來像 main 的 commit (同樣的內容、自己的 commit)、曾在 GitLab 上但分支已刪除的 commit：不算在 GitLab 上
+    l.git(&["checkout", "-q", "-f", "-B", "uran/fake", "origin/main"]);
+    l.git(&["commit", "-q", "--amend", "-m", "looks like main"]);
+    let fake = head();
+    branch("uran/fakemerge");
+    merge(&[], &["uran/fake"]);
+    commit();
+    assert!(
+        hits("uran/fakemerge", on)
+            .await
+            .contains(&(fake, "key.txt:1".into(), false))
+    );
+    branch("uran/gone");
+    merge(&[], &[&gone]);
+    commit();
+    assert!(
+        hits("uran/gone", on)
+            .await
+            .contains(&(gone.clone(), "gone.txt:1".into(), false))
+    );
+    // agent repo 裡偽造的 origin/main 不影響
+    l.git(&["update-ref", "refs/remotes/origin/main", &side]);
+    l.git(&["update-ref", "refs/remotes/gitlab/x", &side]);
+    assert!(hits("uran/second", on).await.contains(&found));
+}
+
+/// `gitlab.push_merge_own_only` 的 LFS 檢查：GitLab 上的原始檔不擋；agent 的原始檔 (含併入 `.gitattributes` 才歸 LFS
+/// 管理的、merge 時換掉的) 照樣擋
+#[cfg(unix)]
+#[tokio::test]
+async fn merged_lfs_content_on_gitlab_can_be_skipped() {
+    let l = Lab::new().await;
+    let start = sh(&l.up, &["rev-parse", "HEAD"]);
+    // 本機裝了 git-lfs 時也以原始內容提交
+    for dir in [&l.up, &l.repo] {
+        for kv in ["process", "clean", "smudge"].map(|k| format!("filter.lfs.{k}")) {
+            sh(dir, &["config", &kv, ""]);
+        }
+        sh(dir, &["config", "filter.lfs.required", "false"]);
+    }
+    std::fs::write(l.up.join(".gitattributes"), "*.bin filter=lfs -text\n").unwrap();
+    commit_files(&l.up, &["theirs.bin"], "raw on GitLab");
+    l.publish().await;
+    let on = Relax {
+        merge: true,
+        ..Default::default()
+    };
+    let work = |name: &str, file: &str| {
+        l.git(&["checkout", "-q", "-f", "-B", name, &start]);
+        commit_files(&l.repo, &[file], "work");
+        l.git(&["merge", "-q", "--no-ff", "--no-commit", "origin/main"]);
+    };
+    let commit = || {
+        l.git(&["add", "-A"]);
+        l.git(&["commit", "-q", "-m", "merge"]);
+    };
+    work("uran/ok", "a.txt");
+    commit();
+    let e = l.push("uran/ok", &[], Relax::default()).await.unwrap_err();
+    assert!(
+        e.contains("theirs.bin") && e.contains("gitlab.push_merge_own_only"),
+        "{e}"
+    );
+    let out = l.push("uran/ok", &[], on).await.unwrap();
+    assert_eq!(out["reasons"], json!(["ask"]), "{out}");
+    work("uran/mine", "mine.bin");
+    commit();
+    let e = l.push("uran/mine", &[], on).await.unwrap_err();
+    assert!(e.contains("mine.bin") && !e.contains("theirs.bin"), "{e}");
+    work("uran/evil", "a.txt");
+    l.write("theirs.bin", "replaced in the merge");
+    commit();
+    let e = l.push("uran/evil", &[], on).await.unwrap_err();
+    assert!(e.contains("theirs.bin") && !e.contains("rebase"), "{e}");
+}
+
+/// 掃不到的 commit：要核准，核准只對同一份清單有效；掃得到的秘密照樣擋下
+#[cfg(unix)]
+#[tokio::test]
+async fn unscannable_commits_need_an_approval_of_the_same_list() {
+    let l = Lab::new().await;
+    l.publish().await;
+    let object = |parent: &str, encoding: &str, message: &str| {
+        let tree = l.git(&["rev-parse", &format!("{parent}^{{tree}}")]);
+        let who = "a <a@x.test> 1700000000 +0000";
+        let f = l.tmp.path().join("object");
+        std::fs::write(
+            &f,
+            format!("tree {tree}\nparent {parent}\nauthor {who}\ncommitter {who}\nencoding {encoding}\n\n{message}\n"),
+        )
+        .unwrap();
+        l.git(&["hash-object", "-t", "commit", "-w", f.to_str().unwrap()])
+    };
+    let base = l.git(&["rev-parse", "HEAD"]);
+    let one = object(&base, "Big5", "one");
+    let two = object(&one, "ISO-8859-1", "two");
+    let utf8 = object(&two, "UTF-8", "three");
+    l.git(&["branch", "-q", "uran/old", &utf8]);
+    let out = l.push("uran/old", &[], Relax::default()).await.unwrap();
+    assert_eq!(out["reasons"], json!(["unscannable", "ask"]), "{out}");
+    let list = &out["unscannable"];
+    assert_eq!(
+        (&list["count"], &list["commits"]),
+        (
+            &json!(2),
+            &json!([{"commit": two, "why": "encoding"}, {"commit": one, "why": "encoding"}])
+        )
+    );
+    let id = list["id"].as_str().unwrap().to_string();
+    let allow = Relax {
+        unscannable: Some(&id),
+        ..Default::default()
+    };
+    let out = l.push("uran/old", &[], allow).await.unwrap();
+    assert_eq!(out["reasons"], json!(["ask"]), "{out}");
+    // 清單不同 (多一個、換一個)、大小寫不同的識別、空字串：重新核准
+    let more = object(&utf8, "Shift_JIS", "four");
+    l.git(&["branch", "-q", "-f", "uran/old", &more]);
+    for bad in [id.as_str(), "", &one] {
+        let r = Relax {
+            unscannable: Some(bad),
+            ..Default::default()
+        };
+        let out = l.push("uran/old", &[], r).await.unwrap();
+        assert_eq!(out["reasons"], json!(["unscannable", "ask"]), "{out}");
+    }
+    // 有核准的識別也不能帶過秘密
+    let secret = "s3cr3t-value-123456";
+    let leak = object(&utf8, "UTF-8", secret);
+    l.git(&["branch", "-q", "-f", "uran/old", &leak]);
+    let out = l.push("uran/old", &[digest_of(secret)], allow).await.unwrap();
+    assert_eq!(out["reasons"], json!(["secret"]), "{out}");
+    let leak = object(&utf8, "UTF-8", KEY);
+    l.git(&["branch", "-q", "-f", "uran/old", &leak]);
+    let out = l.push("uran/old", &[], allow).await.unwrap();
+    assert_eq!(out["reasons"], json!(["secret"]), "{out}");
 }

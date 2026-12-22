@@ -125,7 +125,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 不能發出、被拒絕或結果不明 (逾時、GitLab 可能已套用) 的改為 `denied`，事件記原因，不重複貼出
 - **核准**：使用者以 `uran approval approve` 核准，動作一覽見 [cli/tasks.md](cli/tasks.md#核准)
     - 權限為「詢問」的 GitLab 操作：`gitlab <操作>`，預設為 `mr_update`、`approve`、`push_ci` ([GitLab 設定](gitlab/configuration.md))
-    - 需要核准的 push：force push、別人的既有分支 (`gitlab.push_foreign = ask`)
+    - 需要核准的 push：force push、別人的既有分支 (`gitlab.push_foreign = ask`)、有掃不到秘密的 commit (每次)
     - 空專案的第一次 push、超過 50 個 commit 或 50 MB 的 push 也要核准
     - 需要核准的 MR 動作：相關 MR
     - 需要核准的任務動作：接手未指派的任務 `claim` (權限為詢問或不受信任)、轉移 `transfer`

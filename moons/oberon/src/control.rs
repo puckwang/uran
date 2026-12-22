@@ -656,6 +656,15 @@ struct PushArgs {
     /// key 形狀只通知不擋下 (`gitlab.push_key_shapes = "notify"`)；已設定的秘密照樣擋下
     #[serde(default)]
     notify_shapes: bool,
+    /// 使用者核准的掃不到的 commit 清單 (`unscannable.id`)
+    #[serde(default)]
+    allow_unscannable: Option<String>,
+    /// CI 檔以 merge base 比對 (`gitlab.push_ci_merge_base`；沒有這個欄位時與預設分支最新的 commit 比對)
+    #[serde(default)]
+    ci_merge_base: bool,
+    /// merge 進來、已在 GitLab 上的內容不掃 (`gitlab.push_merge_own_only`；沒有這個欄位時全部掃)
+    #[serde(default)]
+    merge_own_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -2256,6 +2265,9 @@ impl Link {
                         own_head: a.own_head.as_deref().filter(|h| crate::git::valid_sha(h)),
                         confirm: a.confirm,
                         notify_shapes: a.notify_shapes,
+                        allow_unscannable: a.allow_unscannable.as_deref(),
+                        ci_merge_base: a.ci_merge_base,
+                        merge_own_only: a.merge_own_only,
                     },
                 )
                 .await;
