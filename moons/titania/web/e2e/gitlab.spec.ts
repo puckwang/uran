@@ -496,3 +496,19 @@ test("Labels：超過 20 個時說明原因，沒有符合與讀取失敗分開�
   await dialog.getByPlaceholder("搜尋 label").fill("label-1");
   await expect(dialog.getByRole("button", { name: "重試" })).toBeVisible();
 });
+
+test("☆：以鍵盤切換後焦點留在按鈕；清單的時間每分鐘前進", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-01-02T03:18:05Z") });
+  await item(page);
+  await page.route("**/api/gitlab/list?*", (r) => json(r, { items: [row(1)], page: 1, next_page: null }));
+  await login(page);
+  await page.goto("/#/gitlab");
+  const line = page.locator(".gl-list tbody tr").filter({ hasText: "項目 1" });
+  await expect(line).toContainText("14 分前");
+  await line.getByRole("button", { name: "追蹤" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".toast-t")).toHaveText("已加入追蹤");
+  await expect(line.locator(".gl-star")).toBeFocused();
+  await page.clock.fastForward("01:00:00");
+  await expect(line).toContainText("1 小時前");
+});

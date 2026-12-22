@@ -346,7 +346,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
                 <h2 className="ap-group-h">
                   <a href={`#/tasks?id=${g.task}`}>任務 #{g.task}</a>
                   <span className="dim">
-                    <Txt value={g.items[0]!.agent} />
+                    <Txt value={[...new Set(g.items.map((a) => a.agent))].join("、")} />
                   </span>
                   <span className="ag-h-n">{g.items.length}</span>
                 </h2>

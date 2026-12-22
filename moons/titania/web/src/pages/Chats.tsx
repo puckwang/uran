@@ -74,6 +74,7 @@ import { setRootVar } from "../lib/rootVars";
 import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
 import { nfc } from "../lib/validate";
+import { TICK_MS, useTick } from "../lib/stamp";
 import { useSeen } from "../lib/unread";
 import { modeTags } from "../lib/modes";
 import { useAgentModes } from "../lib/useAgentModes";
@@ -231,6 +232,8 @@ function AllChats() {
   const groups = nestThreads(rows);
   const open = groups.filter((g) => g.chat.state !== "closed");
   const archived = groups.filter((g) => g.chat.state === "closed");
+  // 相對時間每分鐘前進
+  useTick(TICK_MS);
   const now = Date.now();
   return (
     <div className="page ch-all">

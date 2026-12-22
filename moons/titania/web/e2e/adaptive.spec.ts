@@ -128,6 +128,32 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
+test("核准的按鈕：核准頁、總覽、審查回覆與對話的詢問都是拒絕在前；同一任務的群組列出所有 Agent", async ({ page }) => {
+  await page.request.get("/__e2e/approvals?add=1");
+  await login(page);
+  await page.goto("/#/approvals");
+  await expect(page.locator(".ap-card").first()).toBeVisible();
+  for (const f of await page.locator(".ap-f").all()) expect(await f.getByRole("button").allTextContents()).toEqual(["拒絕", expect.stringContaining("核准")]);
+  const group = page.getByRole("region", { name: /的核准$/ }).first();
+  const agents = await group.locator(".ap-meta").evaluateAll((es) => [...new Set(es.map((e) => e.textContent!.split(" · ")[0]!.trim()))]);
+  await expect(group.locator(".ap-group-h .dim")).toHaveText(agents.join("、"));
+  await page.goto("/#/overview");
+  const cards = page.locator(".bd-tk-btns");
+  await expect(cards.first()).toBeVisible();
+  for (const f of await cards.all()) expect(await f.getByRole("button").allTextContents()).toEqual(["拒絕", "核准"]);
+  const row = page.locator(".ov-aplist .ov-row").first();
+  expect(await row.getByRole("button").allTextContents()).toEqual(["拒絕", "核准"]);
+  await page.request.get("/__e2e/approvals?reply=1");
+  await page.goto("/#/approvals");
+  await page.getByRole("button", { name: "審查並核准" }).click();
+  expect(await page.getByRole("dialog", { name: "審查回覆" }).locator(".dialog-f").getByRole("button").allTextContents()).toEqual(["拒絕", "核准並發出"]);
+  await page.keyboard.press("Escape");
+  await page.request.get("/__e2e/coordinator");
+  await page.goto("/#/chats");
+  await page.locator(".ch-row").filter({ hasText: "等你回答" }).first().click();
+  expect((await page.locator(".ch-permit-a").getByRole("button").allTextContents()).slice(0, 2)).toEqual(["拒絕", "允許"]);
+});
+
 test("任務的回答：換到別的任務再回來還在", async ({ page }) => {
   await login(page);
   await page.goto("/#/tasks?id=18");

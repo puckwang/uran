@@ -59,6 +59,7 @@ import { actionLabel } from "../lib/approvals";
 import { GitLabMarkdown, type GitLabContext } from "../lib/markdown";
 import { taskLabel } from "../lib/labels";
 import { APPROVAL_QUERY, go, href } from "../lib/router";
+import { TICK_MS, useTick } from "../lib/stamp";
 import { clean } from "../lib/text";
 import { useUnsaved } from "../lib/unsaved";
 import { useRowGuard } from "../lib/useRowGuard";
@@ -163,6 +164,8 @@ const SEARCH_MS = 300;
 const MAX_FILTER_LABELS = 10;
 
 export function GitLab({ query }: { query: GitLabQuery }) {
+  // 相對時間 (更新) 每分鐘前進
+  useTick(TICK_MS);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState(query.q);
   // label 與作者的篩選 (點列上的 label、作者加入；不寫進網址)
