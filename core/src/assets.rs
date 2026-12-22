@@ -88,9 +88,10 @@ pub const MANAGED_TEMPLATE: &str = include_str!("../../runtime/config/managed-se
 
 /// 可設定的規則 (內嵌的 managed-settings 中預設為 deny)：force push 依 `gitlab.force_push`，
 /// 丟棄未提交變更依 `agent.git_discard`。其他 git 規則 (remote、credential、`git config`、hooks、刪除分支等) 固定禁止
-pub const FORCE_PUSH_RULES: [&str; 4] = [
+pub const FORCE_PUSH_RULES: [&str; 5] = [
     "Bash(git push *--force*)",
-    "Bash(git push *-f *)",
+    "Bash(git push -f *)",
+    "Bash(git push * -f *)",
     "Bash(git push * -f)",
     "Bash(git push * +*)",
 ];

@@ -57,6 +57,8 @@ GLOBAL_OPTS = {
 PYTHON = re.compile(r"python(\d+(\.\d+)*)?")
 PIP = re.compile(r"pip(\d+(\.\d+)*)?")
 SPARSE = re.compile(r"parse-?checkout", re.I)
+# 設定名稱的後半可能來自變數 (`CORE.SPARSE$X`)
+SPARSE_CONFIG = re.compile(r"(?i:core\.s)PARSE")
 # 有規則的選項：(規則的短選項, 其他另吃一個參數的短選項, 規則的長選項)
 UPLOAD = ("dFT", "AbcCDeEhHKmoPQrtuUwxXyYz", ("data", "form", "upload-file", "json"))
 PIP_INDEX = ("i", "rcetfCdwb", ("index-url", "extra-index-url", "pypi-url"))
@@ -97,8 +99,16 @@ GIT_PACK = {
     "send-pack": ("", ("receive-pack", "exec")),
     "archive": ("", ("exec",)),
 }
+# 以 `git -c url.….insteadOf=…` 執行 `submodule foreach` 時，內層確定不會 push 的指令 (沒有路徑) 與 git 子指令。
+# 內建的子指令不會被 alias 蓋掉
+QUIET = {"echo", "true", "false", ":", "pwd", "cd", "test", "[", "exit", "ls", "cat", "wc", "head", "tail", "basename", "dirname"}
+QUIET_GIT = {"add", "blame", "branch", "cat-file", "checkout", "clean", "commit", "describe", "diff", "fetch", "for-each-ref"}
+QUIET_GIT |= {"gc", "grep", "log", "ls-files", "ls-remote", "ls-tree", "merge", "merge-base", "pull", "remote", "reset", "restore"}
+QUIET_GIT |= {"rev-list", "rev-parse", "show", "show-ref", "stash", "status", "switch", "symbolic-ref", "tag"}
 # 能設定 bash 的 alias、hash 表 (之後的指令名稱代表別的指令) 的陣列與可寫入它們的 builtin
 BASH_NAMES = re.compile(r"BASH_(ALIASES|CMDS)")
+BASH_ITEM = re.compile(r"(?:BASH_(?:ALIASES|CMDS))?\[(.*?)\](?:\+?=(.*))?", re.S)
+BASH_ARRAY = re.compile(r"BASH_(?:ALIASES|CMDS)\+?=\((.*)\)", re.S)
 BASH_SETS = {"declare", "typeset", "local", "readonly", "export", "read", "printf", "mapfile", "readarray", ":"}
 # 代表 xargs 由 stdin 或檔案補上的參數
 FED = "${URAN_XARGS}"
@@ -182,6 +192,7 @@ class Word(str):
     dynamic = False  # 含變數或命令替換
     procsub = False  # 含 process substitution
     bare = ""  # 同 self，引號內與展開的部分換成 NUL
+    base = ""  # 以引號內的變數開頭、其餘是字面值時，最後一個 `/` 之後的檔名 (`"$VIRTUAL_ENV/bin/pytest"`)
 
 
 def rules(settings):
@@ -429,7 +440,8 @@ class Parser:
         elif n == "{":
             self.skip(2)
             self.parameter(dquote)
-            out.expansion(self.s[start : self.i])
+            text = self.s[start : self.i]
+            out.expansion(text, dquote and re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}", text))
         elif n == "[":
             raise Unclear("$[...] is not supported")
         elif n == "'" and not dquote:
@@ -441,7 +453,7 @@ class Parser:
             self.skip()
             if n and (n.isalnum() or n in "_@*#?$!-"):
                 self.skip()
-                out.expansion("$" + n)
+                out.expansion("$" + n, dquote and (n.isalpha() or n == "_"))
             else:
                 out.add("$", dquote)
 
@@ -802,7 +814,7 @@ class Out:
 
     def __init__(self):
         self.value, self.bare = [], []
-        self.quoted = self.dynamic = self.procsub = self.special = False
+        self.quoted = self.dynamic = self.procsub = self.special = self.var = False
 
     def add(self, text, quoted):
         self.value.append(text)
@@ -811,7 +823,9 @@ class Out:
     def quote(self):
         self.quoted = True
 
-    def expansion(self, text):
+    def expansion(self, text, var=False):
+        """var：引號內的 `$x`、`${x}` (一定留在同一個字詞)"""
+        self.var = bool(var) and not self.value
         self.dynamic = True
         self.add(text, True)
 
@@ -826,6 +840,8 @@ class Out:
         w.bare = "".join(self.bare)
         w.quoted, w.dynamic, w.procsub = self.quoted, self.dynamic, self.procsub
         w.plain = not (self.quoted or self.dynamic or self.special)
+        # 之後另有展開時 var 已改回 False
+        w.base = w.rpartition("/")[2] if self.var and "/" in w else ""
         return w
 
 
@@ -949,21 +965,24 @@ def npx_options(words):
     return words[:i]
 
 
-def dotnet_source(sub, args):
-    """dotnet 指定套件來源的選項 (規則的寫法)，沒有時為 None"""
+def dotnet_sources(sub, args):
+    """dotnet 指定套件來源的選項，換成規則的寫法 (`restore`、`add package` 以外的子指令是 `dotnet build --source`)"""
+    if sub == "tool" and args[:1] == ["run"]:
+        # `dotnet tool run <工具>` 之後是工具自己的參數
+        args = args[: next((i for i, w in enumerate(args[1:], 2) if not w.startswith("-")), len(args))]
+    source = "restore --source" if sub in ("restore", "add") or sub == "package" and args[:1] == ["add"] else "build --source"
+    out = set()
     for w in before_dashes(args):
         name = re.split("[=:]", w)[0].lower()
         if MSBUILD_SOURCE.search(w):
-            return "--source"
+            out.add("build --source")
         if sub not in DOTNET_SOURCE:
             continue
-        if name in ("--source", "--add-source", "--nuget-source"):
-            return "--source"
-        if name == "--configfile":
-            return name
-        if sub in DOTNET_SHORT and re.match("-s", w):
-            return "--source"
-    return None
+        if name in ("--source", "--add-source", "--nuget-source") or sub in DOTNET_SHORT and re.match("-s", w):
+            out.add(source)
+        elif name == "--configfile":
+            out.add("restore --configfile")
+    return sorted(out)
 
 
 def prints_environment(name, args):
@@ -1066,7 +1085,11 @@ class Check:
     """收集指令中實際會執行的各個指令 (cands)；看不出來的記在 unclear，不中斷其他部分"""
 
     def __init__(self, rs):
-        self.cands, self.unclear, self.broken = [], None, False
+        self.rs, self.cands, self.unclear, self.broken = rs, [], None, False
+        self.var_path = self.nameref = self.in_xargs = False
+        self.calls = []  # 每個簡單指令 (含去掉包裝後的)：(變數設定, 字詞, 深度, posix)
+        # alias 與 hash 表：名稱 → (代表的各個指令, 看得懂, 之後的字詞也是 alias)
+        self.aliases = {}
         # 規則限定子指令的指令 (`git push`、`uran-bg start`)
         self.subcommands = {
             m[1]
@@ -1077,7 +1100,7 @@ class Check:
         # 各規則第一個 `*` 之前的文字 (不含以 `*` 開頭、對所有指令都適用的規則)
         self.prefixes = {
             m[1] for kind in rs.values() for r, _ in kind if (m := re.match(r"Bash\((?:\*/)?([^*]+)", r[:-1]))
-        }
+        } - {"dotnet build"}  # 只管來源的選項 (dotnet_sources)
 
     def ruled(self, cmd, sub):
         """這個子指令加上某些參數後可能符合規則，或會執行參數內的指令"""
@@ -1106,8 +1129,10 @@ class Check:
         """一個簡單指令 → 實際執行的指令 (去包裝)"""
         if depth > MAX_DEPTH:
             raise Unclear("the command is wrapped too deeply")
-        if any(BASH_NAMES.match(a) for a in assigns):
-            raise Unclear("BASH_ALIASES or BASH_CMDS hides the command")
+        self.calls.append((assigns, words, depth, posix))
+        for a in assigns:
+            if BASH_NAMES.match(a):
+                self.bash_names(a, "", depth, posix)
         if not words:
             if assigns:
                 self.cands.append(" ".join(assigns))
@@ -1115,12 +1140,19 @@ class Check:
         name, rest = words[0], words[1:]
         bare = getattr(name, "bare", "")
         if getattr(name, "dynamic", False):
-            raise Unclear("the command name is not literal")
+            # `"$VIRTUAL_ENV/bin/pytest"`：照檔名比對
+            if not getattr(name, "base", ""):
+                raise Unclear("the command name is not literal")
+            self.var_path = True
         # 萬用字元、大括號展開 (`{uran-bg,start}`、`uran-b?`)：shell 展開後的名稱看不出來
         if name != "[" and any(c in bare for c in "*?[{"):
             raise Unclear("the command name uses glob or brace expansion")
         base = name.rsplit("/", 1)[-1]
         self.found(assigns, [base, *rest])
+        if base in self.aliases:
+            self.attempt(self.expand, base, assigns, rest, depth, posix)
+        if base in ("declare", "typeset", "local") and any(re.match(r"-\w*n|[$`]", w) for w in rest):
+            self.nameref = True
 
         def again(ws, more=()):
             self.attempt(self.unwrap, [*assigns, *more], ws, depth + 1, posix)
@@ -1170,12 +1202,16 @@ class Check:
                 skip = next((i for i, w in enumerate(r) if "=" not in w), len(r))
             if base == "flock" and r[1:2] and r[1] in ("-c", "--command"):
                 return script(" ".join(r[2:]))
-            again(r[skip:])
-            # 指令之前的參數可以省略 (`setarch -R 指令`)
-            if base in ("setarch", "chrt"):
-                again(r)
-            if base == "xargs" and r:
-                again(self.fed(opts, r))
+            outer, self.in_xargs = self.in_xargs, self.in_xargs or base == "xargs"
+            try:
+                again(r[skip:])
+                # 指令之前的參數可以省略 (`setarch -R 指令`)
+                if base in ("setarch", "chrt"):
+                    again(r)
+                if base == "xargs" and r:
+                    again(self.fed(opts, r))
+            finally:
+                self.in_xargs = outer
         elif base == "eval":
             script(" ".join(rest[1:] if rest[:1] == ["--"] else rest))
         elif base == "trap":
@@ -1210,10 +1246,22 @@ class Check:
         elif base == "npx":
             for w in npx_options(rest):
                 if o := npm_source(w):
-                    self.cand(assigns, ["npm", "exec", o, *rest])
+                    self.cand(assigns, ["npx", o] if o == "--registry" else ["npm", "exec", o])
             self.npx(rest, script, again)
         elif base == "pnpx":
-            again(["pnpm", "dlx", *rest])
+            for w in before_dashes(rest):
+                if o := npm_source(w):
+                    self.cand(assigns, ["pnpx", o] if o == "--registry" else ["pnpm", "dlx", o])
+            opts, args = options(rest)
+            if any(o in ("c", "shell-mode") for o, _ in opts):
+                script(" ".join(args))
+            again(args)
+            # 來源的選項與它的值之後的指令
+            for i, w in enumerate(rest):
+                if npm_source(w) and "=" not in w:
+                    again(options(rest[i + 2 :])[1])
+            if any(FED in w for w in rest):
+                raise Unclear("xargs adds pnpx arguments that cannot be checked")
         elif base == "corepack":
             # `corepack npm@10 publish`
             r = options(rest)[1]
@@ -1226,12 +1274,23 @@ class Check:
             module = opts[-1][1].partition(".")[0] if opts and opts[-1][0] == "m" else ""
             if module in ("pip", "twine", "uv"):
                 again([module, *r])
-        elif base == "alias" and any("=" in w or getattr(w, "dynamic", False) for w in rest):
-            raise Unclear("an alias hides the command")
-        elif base == "hash" and any(o == "p" for o, _ in options(rest, "p")[0]):
-            raise Unclear("hash -p hides the command")
+        elif base == "alias":
+            for w in rest:
+                key, eq, value = w.partition("=")
+                if eq:
+                    self.define(key, value, depth, posix)
+                elif getattr(w, "dynamic", False):
+                    self.cand([], ["alias", w + "="])
+        elif base == "hash":
+            opts, names = options(rest, "p")
+            for path in [v for o, v in opts if o == "p"]:
+                self.cand([], ["hash", "-p", path])
+                for n in names:
+                    self.define(n, [path], depth, posix)
         elif base in BASH_SETS and any(BASH_NAMES.search(w) for w in rest):
-            raise Unclear("BASH_ALIASES or BASH_CMDS hides the command")
+            for w, after in zip(rest, [*rest[1:], ""]):
+                if BASH_NAMES.search(w):
+                    self.bash_names(w, after if base == "printf" else "", depth, posix)
         elif base in ("mapfile", "readarray"):
             for o, v in options(rest, "dnOsuCc")[0]:
                 if o == "C":
@@ -1246,6 +1305,57 @@ class Check:
                 if w in FIND_EXEC:
                     end = next((j for j in range(i + 1, len(rest)) if rest[j] == ";"), len(rest))
                     again(rest[i + 1 : end])
+
+    def define(self, name, value, depth, posix):
+        """alias 或 hash 表的一項：value 是 alias 的內容，或 hash 的 `[路徑]`。內容照規則比對；
+        看不懂的部分不詢問 (由 `alias *=*`、`hash -p *` 的規則決定)，用到這個名稱時才詢問"""
+        before, saved = list(self.calls), (self.unclear, self.broken)
+        self.unclear, self.broken = None, False
+        cmds = []
+        if isinstance(value, list):
+            cmds.append(([], value))
+        else:
+            self.attempt(Parser(value, lambda a, w: cmds.append((a, w)), posix).run)
+        clear = not (self.unclear or self.broken)
+        for a, w in cmds:
+            self.attempt(self.unwrap, a, w, depth + 1, posix)
+        self.unclear, self.broken = saved
+        self.aliases[name] = cmds, clear, value[-1:] in (" ", "\t")
+        # 定義之前的 trap、函式也可能用到
+        for a, w, d, p in before:
+            if w and w[0].rsplit("/", 1)[-1] == name:
+                self.attempt(self.expand, name, a, w[1:], d, p)
+
+    def expand(self, name, assigns, args, depth, posix):
+        """把 alias 換成它的內容 (最後一個指令接上參數)。展開期間同名的不再展開"""
+        entry = cmds, clear, blank = self.aliases.pop(name)
+        try:
+            if not clear:
+                raise Unclear("the alias could not be parsed")
+            extra = []
+            # 內容以空白結尾時，下一個字詞也是 alias
+            while blank and args and args[0] in self.aliases:
+                more, clear, blank = self.aliases[args[0]]
+                if not clear or len(more) != 1:
+                    raise Unclear("the alias could not be parsed")
+                extra, args = [*extra, *more[0][1]], args[1:]
+            a, words = cmds[-1] if cmds else ([], [])
+            self.unwrap([*assigns, *a], [*words, *extra, *args], depth + 1, posix)
+        finally:
+            self.aliases[name] = entry
+
+    def bash_names(self, text, after, depth, posix):
+        """寫入 `BASH_ALIASES`、`BASH_CMDS`：視為 `alias 名稱=`、`hash -p`。`after`：printf -v 的下一個字詞"""
+        alias = "BASH_ALIASES" in text
+        self.cand([], ["alias", text + "="] if alias else ["hash", "-p", text])
+        items = [text]
+        if m := BASH_ARRAY.fullmatch(text):
+            items = []
+            self.attempt(Parser(m[1], lambda _, w: items.extend(w), posix).run)
+        for m in map(BASH_ITEM.fullmatch, items):
+            if m:
+                value = after if m[2] is None else m[2]
+                self.define(m[1].strip("'\""), value if alias else [value], depth, posix)
 
     @staticmethod
     def fed(opts, words):
@@ -1285,9 +1395,9 @@ class Check:
             self.cand(assigns, ["uv", *rest[i - 1 :]])
         cmd = options(rest[i:], *UV_RUN, abbrev=False)[1] if sub in ("run", "x") else []
         if any(w.partition("=")[0] == "--config-file" for w in rest[: len(rest) - len(cmd)]):
-            self.cand(assigns, ["uv", "--config-file", *rest])
+            self.cand(assigns, ["uv", "--config-file"])
         for o in ruled_options(rest[: len(rest) - len(cmd)], UV_INDEX, abbrev=False):
-            self.cand(assigns, ["uv", sub, "--index-url" if o == "-i" else o, *rest])
+            self.cand(assigns, ["uvx", "--index-url"] if base == "uvx" else ["uv", sub, "--index-url" if o == "-i" else o, *rest])
         for v in find_links(rest[: len(rest) - len(cmd)], abbrev=False):
             self.cand(assigns, ["uv", sub, "--find-links", v])
         if cmd and sub == "x" and not getattr(cmd[0], "dynamic", False):
@@ -1336,8 +1446,8 @@ class Check:
             raise Unclear(f"the {argv[0]} subcommand is not literal")
         if argv[0] == "git" and sub in ("push", "reset", "clean") and (fixed := canonical(sub, args)):
             self.cand(assigns, ["git", sub, *fixed])
-        if argv[0] == "dotnet" and (o := dotnet_source(sub, args)):
-            self.cand(assigns, ["dotnet", "restore", o, sub, *args])
+        for o in dotnet_sources(sub, args) if argv[0] == "dotnet" else ():
+            self.cand(assigns, ["dotnet", o])
         full = {"npm": npm_command, "pnpm": pnpm_command}.get(argv[0], lambda s: [s])(sub)
         if full != [sub]:
             self.cand(assigns, [argv[0], *full, *args])
@@ -1416,13 +1526,18 @@ class Check:
             config = w.partition("=")[2] if "=" in w else next(iter(rest[i + 1 : i + 2]), "")
             name, eq, value = config.partition("=")
             # alias 可以是任何子指令或 shell 指令；--config-env 的值在環境變數，include 的在檔案
-            if name.lower().startswith("alias.") or GIT_INCLUDE.fullmatch(name) or env and GIT_EXEC_CONFIG.fullmatch(name):
-                raise Unclear("git -c alias.*, include.path or --config-env hides the command")
+            include = GIT_INCLUDE.fullmatch(name)
+            if name.lower().startswith("alias.") or env and (include or GIT_EXEC_CONFIG.fullmatch(name)):
+                raise Unclear("git -c alias.* or --config-env hides the command")
+            if include:
+                self.cand([], ["git", "-c", f"{name.lower()}={value}"])
             if GIT_EXEC_CONFIG.fullmatch(name):
                 script(value.removeprefix("!"))
             if pushes and GIT_PUSH_CONFIG.fullmatch(name):
                 if env:
                     raise Unclear("git --config-env hides where git push goes")
+                if sub == "submodule" and name.lower().endswith("insteadof") and self.never_pushes(args):
+                    continue
                 self.push_config(assigns, name, value if eq else "true", args if sub == "push" else [])
         if sub in GIT_PACK:
             short, long = GIT_PACK[sub]
@@ -1455,6 +1570,29 @@ class Check:
                     script(v)
 
 
+    def never_pushes(self, args):
+        """`git submodule foreach` 的指令完整看得懂，而且都在 [`QUIET`]、[`QUIET_GIT`] 內"""
+        words = options(args)[1]
+        # xargs 補上的參數接在 foreach 的指令之後
+        if self.in_xargs or words[:1] != ["foreach"] or any(getattr(w, "dynamic", False) for w in words):
+            return False
+        inner = Check(self.rs)
+        inner.script(" ".join(options(words[1:])[1]))
+        if inner.unclear or inner.broken:
+            return False
+        for assigns, words, _, _ in inner.calls:
+            # 重導向只接受 /dev/null 與 fd；變數設定 (PATH 等) 會改變執行的程式
+            if any(not re.fullmatch(r"[<>&]+ (/dev/null|\d+|-)", a) for a in assigns):
+                return False
+            if not words or words[0] in QUIET:
+                continue
+            n = leading(words) if words[0] == "git" else len(words)
+            if n >= len(words) or words[n] not in QUIET_GIT and (words[n] != "submodule" or "foreach" in words):
+                return False
+            if any(getattr(w, "dynamic", False) for w in words) or any(GIT_INCLUDE.match(w) for w in words[:n]):
+                return False
+        return bool(inner.calls)
+
     def push_config(self, assigns, name, value, args):
         """`git -c 名稱=值 push` 換成把值寫在 git push 參數的寫法 (`remote.*.push=+a` → `git push origin +a`)"""
         key = name.lower().rsplit(".", 1)[-1]
@@ -1482,8 +1620,12 @@ def decide(cmd, rs):
     """回傳 (deny|ask|None, 理由)"""
     check = Check(rs)
     parsed = check.script(cmd)
+    if check.var_path and check.nameref:
+        # `declare -n r='a[@]'; "$r/x"` 會分成幾個字詞
+        check.unclear = check.unclear or "the command name is not literal"
     # git 的設定名稱不分大小寫
     check.cands += [c.lower() for c in check.cands if SPARSE.search(c)]
+    check.cands += ["CORE.SPARSE" for c in check.cands if SPARSE_CONFIG.search(c)]
     check.cands += [SOURCE_ENV.sub(source_env, c) for c in check.cands if SOURCE_ENV.search(c)]
     if any(reads_environ(c) for c in check.cands) or reads_environ_after_cd(check.cands):
         check.cands.append("cat /proc/self/environ")

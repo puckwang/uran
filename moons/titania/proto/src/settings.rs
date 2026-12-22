@@ -36,6 +36,8 @@ pub const MAX_CHANGES: usize = 64;
 const ENGINES: &[&str] = &["auto", "podman", "docker"];
 const ASK_AUTO: &[&str] = &["ask", "auto"];
 const POLICY: &[&str] = &["deny", "ask", "allow"];
+/// 權限規則的模式 (`mixed`：一組規則各自不同，只由 core 顯示，不能設定)
+const RULE_MODES: &[&str] = &["deny", "ask", "notify", "silent"];
 const LSP: &[&str] = &["typescript", "python", "csharp"];
 const DECOY_LOCATIONS: &[&str] = &["system", "home", "root"];
 
@@ -128,6 +130,8 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("web.idle_minutes", Kind::Int),
     ("web.max_hours", Kind::Int),
     ("web.chat_minutes", Kind::Int),
+    ("permissions.redefine", Kind::Choice(RULE_MODES)),
+    ("permissions.package_source", Kind::Choice(RULE_MODES)),
 ];
 
 fn bad(field: &'static str, reason: &'static str) -> Invalid {
