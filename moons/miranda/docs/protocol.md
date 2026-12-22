@@ -186,7 +186,8 @@ core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `app
 | `approved`、`used`，其他 tool | `{"approval_id", "approval_status"}` |
 | `denied`、`expired` | `isError: true`，訊息含核准編號與狀態 |
 | 600 秒 (或剩下的時間) 仍是 `pending` | 照舊回傳 `pending_approval`，另附提示：可以 `wait_approval` |
-| core 斷線、agent 斷線 | 停止等待；agent 斷線時不重試 |
+| core 斷線、沒有回覆 | 時間內繼續查，恢復後照上面處理；一直沒有恢復時回傳 `pending_approval`，另附提示：可以 `wait_approval` |
+| agent 斷線 | 停止等待，不重試 |
 
 - 重試的「等 core」照該 tool 的上限，從重試時起算。
 - agent 只帶 `approval_id` 呼叫上表的 tool (參數只有這一個，正整數) 時，miranda 先以 `approval_args` `{approval_id, op}` 向 core 取回建立核准時的參數 (只限同一個 agent 與 tool)，再照一般呼叫檢查參數與送出；core 拒絕 (沒有記下參數、已用掉、拒絕) 時回 JSON-RPC 錯誤。
