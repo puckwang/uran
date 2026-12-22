@@ -564,6 +564,8 @@ pub(super) fn dispatch_tick(ctx: &Context, s: &Store, retry: &mut DispatchRetry)
     let Ok(cfg) = load_cfg(ctx) else { return };
     let Ok(mut runs) = s.auto_runs(false, 1000) else { return };
     let now = std::time::Instant::now();
+    // 這一輪放棄的任務：(Agent, 原因) → 任務 (同一批多半同時放棄，合併成一則通知)
+    let mut gave_up: std::collections::BTreeMap<(String, String), Vec<i64>> = Default::default();
     for (task_id, name, actor) in queue {
         let drop_with = |why: &str| {
             let _ = s.dispatch_remove(task_id);
@@ -617,6 +619,7 @@ pub(super) fn dispatch_tick(ctx: &Context, s: &Store, retry: &mut DispatchRetry)
             if tries >= DISPATCH_TRIES {
                 retry.remove(&task_id);
                 drop_with(&e);
+                gave_up.entry((name.clone(), e)).or_default().push(task_id);
             } else {
                 if tries == 1 {
                     let _ = s.event(task_id, "uran", &format!("dispatch: waiting: {e}"));
@@ -646,6 +649,16 @@ pub(super) fn dispatch_tick(ctx: &Context, s: &Store, retry: &mut DispatchRetry)
             let _ = s.event(task_id, "uran", &format!("dispatch: {e}"));
             runs = s.auto_runs(false, 1000).unwrap_or(runs);
         }
+    }
+    for ((agent, why), tasks) in gave_up {
+        let ids: Vec<String> = tasks.iter().take(10).map(i64::to_string).collect();
+        let more = if tasks.len() > ids.len() { ", …" } else { "" };
+        let text = format!(
+            "{agent}: gave up starting {} dispatched task(s) ({}{more}) after about 30 minutes: {why}; they stay in the Task List, start them again when it is fixed",
+            tasks.len(),
+            ids.join(", ")
+        );
+        let _ = s.notice_add(&agent, "dispatch", &text, None);
     }
 }
 
@@ -1830,6 +1843,11 @@ mod tests {
         dispatch_tick(&c, &s, &mut retry);
         assert!(!queued(id));
         assert!(retry.is_empty());
+        // 放棄時通知 (附原因)
+        let notices = s.notices(5).unwrap();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].kind == "dispatch" && notices[0].text.contains(&format!("({id})")));
+        assert!(notices[0].text.contains("no container engine"), "{}", notices[0].text);
         assert!(
             s.task_events(id, 50)
                 .unwrap()
