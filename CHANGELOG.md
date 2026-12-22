@@ -60,6 +60,7 @@
 - WebUI 的待處理 (鈴鐺) 列出 24 小時內未讀的重要通知，例如 push 含秘密、批次分派暫停
 
 ### Fixed
+- WebUI 的 GitLab 詳細重新整理看到新留言後，清單不再標「新動態」
 - GitLab 的留言、MR 標題與描述也拒絕 push 會擋的 key 形狀 (`glpat-`、`ghp_`、`AKIA`、私鑰等)，以前只有 `sk-ant-`；`gitlab.push_key_shapes = notify` 時一樣拒絕
 - WebUI 對話：Agent 用 subagent 或並行呼叫 tool 時，結果不再接到別的呼叫；subagent 的文字不再當成 Agent 的回覆
 - `uran agent <新名稱>` 帶不合格的值時不再留下新建立的 Agent

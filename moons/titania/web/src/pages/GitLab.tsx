@@ -697,10 +697,10 @@ export function GitLabDetail({ r, tab, onTab, onChanged, onGone }: { r: ItemRef;
   /** 按「重新整理」、送出成功後加 1：開著的分頁重讀 */
   const [rev, setRev] = useState(0);
   const panel = useId();
-  // 概要回來後記下 (core 以概要的快取為這次的基準；之後的新動態以這次為準)
-  const loaded = o !== null && o !== undefined && sameItem(refOf(o), r);
+  // 概要回來後、重讀到新的狀態 (新留言、新 commit 等) 後記下 (core 以概要的快取為這次的基準；之後的新動態以這次為準)
+  const loaded = o && sameItem(refOf(o), r) ? JSON.stringify([o.updated_at, o.state, o.user_notes_count, o.sha ?? null]) : null;
   useEffect(() => {
-    if (!loaded) return;
+    if (loaded === null) return;
     void api("/api/gitlab/seen", { method: "POST", body: { kind: r.kind, project: r.project, iid: r.iid } }).catch(() => undefined);
   }, [loaded, r.kind, r.project, r.iid]);
   useEffect(() => {

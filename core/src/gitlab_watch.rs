@@ -125,6 +125,12 @@ pub fn state_of(row: &Value) -> Value {
     out
 }
 
+/// 新的狀態有任何欄位與記下的不同 (使用者看到了更新的內容)
+fn adds(old: Option<&Value>, new: Option<&Value>) -> bool {
+    new.and_then(Value::as_object)
+        .is_some_and(|n| n.iter().any(|(k, v)| old.and_then(|o| o.get(k)) != Some(v)))
+}
+
 impl Store {
     fn watch_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Watch> {
         Ok(Watch {
@@ -258,7 +264,7 @@ impl Store {
     }
 
     /// 記下使用者在 WebUI 開啟了這個項目 (`state` 為當時的狀態)：清除這個使用者追蹤的新動態。
-    /// [`SEEN_DEDUP_MS`] 內已記過時不記，回 false。之後清掉過期與超過上限的紀錄
+    /// [`SEEN_DEDUP_MS`] 內已記過、狀態也沒變時不記，回 false。之後清掉過期與超過上限的紀錄
     pub fn seen_mark(&self, user: &str, item: &Item, state: Option<&Value>) -> Result<bool> {
         self.seen_record(user, item, state, true)
     }
@@ -271,19 +277,23 @@ impl Store {
     fn seen_record(&self, user: &str, item: &Item, state: Option<&Value>, dedup: bool) -> Result<bool> {
         let now = time::now_ms();
         let recorded = self.immediate(|| {
-            let last: Option<i64> = self
+            let last: Option<(i64, Option<String>)> = self
                 .conn
                 .query_row(
-                    "SELECT seen_ms FROM gitlab_seen WHERE user = ?1 AND kind = ?2 AND project_id = ?3 AND iid = ?4",
+                    "SELECT seen_ms, state_json FROM gitlab_seen WHERE user = ?1 AND kind = ?2 AND project_id = ?3 AND iid = ?4",
                     params![user, item.kind, i(item.project_id), i(item.iid)],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
                 .map_err(|e| self.db(e))?;
-            if dedup && last.is_some_and(|t| (now - t).abs() < SEEN_DEDUP_MS) {
+            let state = state.map(state_of);
+            if dedup
+                && let Some((t, old)) = last
+                && (now - t).abs() < SEEN_DEDUP_MS
+                && !adds(parse(old).as_ref(), state.as_ref())
+            {
                 return Ok(false);
             }
-            let state = state.map(state_of);
             self.conn
                 .execute(
                     "INSERT INTO gitlab_seen (user, kind, project_id, iid, seen_ms, state_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -307,20 +317,6 @@ impl Store {
             self.seen_prune(now)?;
         }
         Ok(recorded)
-    }
-
-    /// [`SEEN_DEDUP_MS`] 內已記過開啟
-    pub fn seen_recent(&self, user: &str, item: &Item) -> Result<bool> {
-        let last: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT seen_ms FROM gitlab_seen WHERE user = ?1 AND kind = ?2 AND project_id = ?3 AND iid = ?4",
-                params![user, item.kind, i(item.project_id), i(item.iid)],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| self.db(e))?;
-        Ok(last.is_some_and(|t| (time::now_ms() - t).abs() < SEEN_DEDUP_MS))
     }
 
     fn seen_prune(&self, now: i64) -> Result<()> {
@@ -552,6 +548,12 @@ mod tests {
             vec![(mr(1), json!({"user_notes_count": 3, "state": "opened"}))]
         );
         assert!(s.seen_states("bob", &[mr(1)]).unwrap().is_empty());
+        // 狀態沒變不重複記；重讀後看到新留言的照記，成為新的基準
+        let same = json!({"user_notes_count": 3, "state": "opened"});
+        assert!(!s.seen_mark("alice", &mr(1), Some(&same)).unwrap());
+        let newer = json!({"user_notes_count": 4, "state": "opened"});
+        assert!(s.seen_mark("alice", &mr(1), Some(&newer)).unwrap());
+        assert_eq!(s.seen_states("alice", &[mr(1)]).unwrap(), vec![(mr(1), newer)]);
         s.watch_gone(&mr(1)).unwrap();
         assert_eq!(s.watch_list("alice").unwrap().len(), 1);
         assert!(s.seen_states("alice", &[mr(1)]).unwrap().is_empty());
