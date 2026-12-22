@@ -169,6 +169,7 @@
 - 任務回合結束時資料庫忙碌，任務不再一直停在 claimed
 - Thread 內的 `link_repo` 用 Thread 的任務，不再留下沒有結束的 repo 任務
 - 「讓 Agent 修改 Claude 設定」取消或沒有開始時，不再因殘留的提案而不能刪除、改名 Environment
+- 套件學習模式結束時別的 uran 正在執行，不再誤報 portia 重啟失敗
 
 ## [0.5.0] - 2026-12-22
 

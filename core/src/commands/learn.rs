@@ -106,14 +106,25 @@ pub fn expire(ctx: &mut Context) {
     if !web_needs_end(&ctx.home) {
         return;
     }
-    let ended = Lock::acquire_at(&ctx.path(lock::START_FILE), "another uran is starting services").and_then(|_lock| {
+    let ended = Lock::acquire_at(&ctx.path(lock::START_FILE), BUSY).and_then(|_lock| {
         ctx.reload()?;
         end_expired(ctx)
     });
     if let Err(e) = ended {
-        eprintln!(
-            "[uran] warning: could not restart portia after learn mode ({e}); it may still allow unlisted packages"
-        );
+        eprintln!("[uran] {}", expire_note(&e));
+    }
+}
+
+const BUSY: &str = "another uran is starting services";
+
+/// [`expire`] 沒有完成的說明：別的 uran 持有鎖是預期的情況 (下次指令再試)，其他的是失敗
+fn expire_note(e: &Error) -> String {
+    if e.0.starts_with(BUSY) {
+        format!(
+            "package learn mode ended; portia still allows unlisted packages until the next uran command restores the block ({e})"
+        )
+    } else {
+        format!("warning: could not restart portia after learn mode ({e}); it may still allow unlisted packages")
     }
 }
 
@@ -923,5 +934,17 @@ mod tests {
         assert!(!glob("@company/*", "@other/ui"));
         assert!(glob("a*b*c", "axxbyyc"));
         assert!(!glob("a*b*c", "axxbyy"));
+    }
+
+    /// 別的 uran 持有鎖不是失敗；其他的錯誤才是警告
+    #[test]
+    fn a_busy_lock_is_not_a_failure() {
+        let busy = expire_note(&Error::new(format!("{BUSY} (pid 1)")));
+        assert!(
+            !busy.contains("warning") && busy.contains("until the next uran command"),
+            "{busy}"
+        );
+        let failed = expire_note(&Error::new("compose failed"));
+        assert!(failed.starts_with("warning: could not restart portia"), "{failed}");
     }
 }
