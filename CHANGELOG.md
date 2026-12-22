@@ -22,6 +22,8 @@
 - WebUI Agent 頁存完 CLAUDE.md 或 Tool 權限後馬上接著編輯，不再誤報檔案被改過，下一次存檔也不再被拒絕
 - Bash 規則的指令解析：`bash << EOF` (`<<` 後有空白)、`git -C <目錄> push --force` 等帶全域選項的 git、`coproc`、`function`、`trap`、`find` 的第二個 `-exec` 不再繞過 deny、ask 規則；註解與單引號內的文字不再造成不必要的詢問
 - Bash 規則的指令解析改依 bash 的語法：heredoc 的結束標記、`$((1<<2))`、`$'a\''`、`script`／`taskset` 等包裝指令、由 stdin 讀指令的 `source` 不再繞過 deny、ask 規則；加引號的 heredoc 內文、commit 訊息的 `1)`、跳脫的反引號與算術不再造成不必要的拒絕或詢問
+- Bash 規則的指令解析：`git push -fu`、`git push origin x --delete`、`git clean -xfd`、`git reset -q --hard`、`npm --silent publish`、`cargo +stable publish`，`xargs` 補上的參數，以及 `git submodule --quiet foreach`、`git difftool -x`、`git -c core.pager=…`、`npx -c` 內的指令不再繞過 deny、ask 規則
+- Bash 規則的指令解析：`command -v bash`、`bash --version` 與 `git add src/{a,b}.ts` 這類沒有規則的子指令不再詢問或拒絕
 - `uran-sinks`：MR 內的 `.gitattributes`、`.ignore`、`ast-grep-ignore` 註解、不是 UTF-8 的檔案不再讓結果漏列；`--diff` 改和分歧點比，不再列出基準分支上別人的變更；路徑含 `..` 時不再一律回報 0
 - `uran-sinks --diff`：新增的 `++ i;` 不再讓同檔後面的變更漏列；檔名含空白的已追蹤檔案、變更檔案很多時不再失敗
 - 多個 Environment 同時啟動，或 agent home 留有殘留的 `.gitconfig.lock` 時，容器不再啟動失敗

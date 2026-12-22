@@ -5,10 +5,11 @@ Claude Code 以字串比對 managed-settings 的 `Bash(...)` deny、ask 規則�
 `env X=1 git push --force`、`/usr/local/bin/uran-bg start`、`$(uran-bg start)` 這類寫法比對不到。
 這裡依 bash 的語法 (Parser：引號、`$'...'`、展開、算術、heredoc、case、`[[`、陣列) 把指令拆成各個簡單指令，
 含命令替換與 process substitution 內的，去掉路徑、包裝指令 (sh -c、env、timeout、xargs、eval ...)
-與 git 的全域選項 (-C、-c ...) 後再比對同一份規則：
+與子指令前的全域選項 (git -C、npm --silent ...)，git push、reset、clean 的選項另換成固定寫法，再比對同一份規則：
 符合 deny 回 deny，符合 ask 回 ask，其餘不輸出 (照 Claude Code 原本的判斷)。
 
-看不出要執行什麼時 (指令名稱是變數、shell 由 stdin 讀指令、包裝過深、語法看不懂) 回 ask (fail closed)。
+看不出要執行什麼時 (指令名稱是變數、shell 由 stdin 讀指令、xargs 補上有規則的指令的參數、包裝過深、語法看不懂)
+回 ask (fail closed)。
 引號沒有結尾時，原文含任一規則的指令名稱就回 ask。程式例外也回 ask。
 擋不住：先寫成腳本檔再執行、其他直譯器 (python -c 等) 內呼叫、子指令以外的參數來自變數。
 """
@@ -37,8 +38,31 @@ BRACE = re.compile(r"\{[^{}]*(,|\.\.)[^{}]*\}", re.S)
 ANSI = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
 # 檔名是 stdin 或其他開著的 fd (posixpath.normpath 之後)
 STDIN = re.compile(r"(^|/)(dev/(stdin|tty|fd/\d+)|proc/[^/]+/(task/[^/]+/)?fd/\d+)$")
-# git 子指令前另吃一個參數的全域選項
-GIT_OPTS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source")
+# 子指令前另吃一個參數的全域選項 (其他指令的選項當成不吃參數)
+GLOBAL_OPTS = {
+    "git": ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source"),
+    "npm": ("-c", "--call", "-C", "--prefix", "-w", "--workspace", "--registry", "--userconfig", "--globalconfig")
+    + ("--cache", "--loglevel", "--tag", "--otp", "--access", "--scope", "-L", "--location", "--omit", "--include")
+    + ("--script-shell", "--node-options", "--proxy", "--https-proxy", "--cafile", "--ca"),
+    "pnpm": ("-C", "--dir", "-F", "--filter", "--filter-prod", "--loglevel", "--reporter", "--workspace-concurrency"),
+    "yarn": ("--cwd", "--registry", "--cache-folder", "--modules-folder", "--use-yarnrc", "--mutex"),
+    "cargo": ("-C", "-Z", "--color", "--config"),
+    "claude": ("--model", "--settings", "--setting-sources", "--add-dir", "--plugin-dir", "--mcp-config", "--agent")
+    + ("--permission-mode", "--system-prompt", "--append-system-prompt", "--output-format", "--input-format"),
+    "tmux": ("-c", "-f", "-L", "-S", "-T"),
+}
+# 執行參數內的指令的 git 子指令
+GIT_EXEC = {"submodule", "bisect", "rebase", "filter-branch", "difftool"}
+# 值是指令的 git 設定 (`git -c 名稱=指令`)
+GIT_EXEC_CONFIG = re.compile(
+    r"core\.(pager|editor|sshcommand|fsmonitor|askpass|gitproxy|alternaterefscommand)|sequence\.editor|pager\..+"
+    r"|interactive\.difffilter|diff\.external|diff\..+\.(command|textconv)|(difftool|mergetool|browser|man)\..+\.cmd"
+    r"|merge\..+\.driver|filter\..+\.(clean|smudge|process)|trailer\..+\.(command|cmd)|credential\.(.+\.)?helper"
+    r"|gpg\.(.+\.)?program|remote\..+\.(uploadpack|receivepack)",
+    re.I | re.S,
+)
+# 代表 xargs 由 stdin 或檔案補上的參數
+FED = "${URAN_XARGS}"
 FIND_EXEC = ("-exec", "-execdir", "-ok", "-okdir")
 # 包裝指令：(另吃一個參數的短選項, 另吃一個參數的長選項, 指令之前的參數個數)
 WRAPPERS = {
@@ -767,9 +791,9 @@ class Simple:
         return self.coproc and len(self.words) < 2 and not self.assigns and not self.redirected
 
 
-def options(words, short="", long=(), permute=False, stop=()):
+def options(words, short="", long=(), permute=False, stop=(), attached=""):
     """getopt：回傳 ([(選項, 值)], 其餘的字詞)。short、long 的選項另吃一個參數 (可合併 `-qc x`、`-cx`、`--command=x`，
-    長選項可縮寫)；permute：非選項之後的選項也算；
+    長選項可縮寫)；attached：值只能緊接在後的短選項 (`-i{}`)；permute：非選項之後的選項也算；
     stop：遇到這個選項就停，之後都是其餘的字詞"""
     opts, rest, i = [], [], 0
     while i < len(words) and not (opts and opts[-1][0] in stop):
@@ -791,6 +815,9 @@ def options(words, short="", long=(), permute=False, stop=()):
             opts.append((name, value))
             continue
         for n, c in enumerate(w[1:], 2):
+            if c in attached:
+                opts.append((c, w[n:]))
+                break
             if c in short:
                 value = w[n:]
                 if not value:
@@ -807,6 +834,35 @@ def reads_stdin(w):
     return getattr(w, "procsub", False) or bool(STDIN.search(posixpath.normpath(w)))
 
 
+def leading(argv):
+    """子指令的位置：略過它之前的全域選項 (cargo 另有 `+toolchain`)"""
+    valued, i = GLOBAL_OPTS.get(argv[0], ()), 1
+    while i < len(argv) and argv[i].startswith(("-", "+") if argv[0] == "cargo" else "-"):
+        i += 2 if argv[i] in valued else 1
+    return i
+
+
+def canonical(sub, args):
+    """git push、reset、clean 的選項換成規則的寫法並移到前面：拆開合併的短選項、補全縮寫 (`-fu`、`--mir`、`-d -f`)。
+    縮寫對應到幾個選項時 git 不執行，所以只看有規則的選項。沒有這些選項時回傳 None"""
+    push = ("push-option", "repo", "receive-pack", "exec", "recurse-submodules")
+    short, long, wanted = {
+        "push": ("o", push, ("force", "delete", "mirror")),
+        "reset": ("U", ("unified", "inter-hunk-context", "pathspec-from-file"), ("hard",)),
+        "clean": ("e", ("exclude",), ("force", "dry-run")),
+    }[sub]
+    opts, rest = options(args, short, long, permute=True)
+    names = {next((w for w in wanted if o and w.startswith(o)), o) if len(o) > 1 else o for o, _ in opts}
+    if sub == "clean":
+        # `-n` 只列出，不刪除 (`--no-dry-run` 會取消它)
+        dry = names & {"n", "dry-run"} and not any(o.startswith("no-") for o in names)
+        return ["-fd", *rest] if names & {"f", "force"} and "d" in names and not dry else None
+    if sub == "push":
+        names |= {w for w in ("force", "delete") if w[0] in names}
+    found = ["--" + w for w in wanted if w in names]
+    return [*found, *rest] if found else None
+
+
 class Check:
     """收集指令中實際會執行的各個指令 (cands)；看不出來的記在 unclear，不中斷其他部分"""
 
@@ -819,6 +875,15 @@ class Check:
             for r, _ in kind
             if (m := re.match(r"Bash\((?:\*/)?([A-Za-z0-9_.-]+) [A-Za-z]", r))
         }
+        # 各規則第一個 `*` 之前的文字 (不含以 `*` 開頭、對所有指令都適用的規則)
+        self.prefixes = {
+            m[1] for kind in rs.values() for r, _ in kind if (m := re.match(r"Bash\((?:\*/)?([^*]+)", r[:-1]))
+        }
+
+    def ruled(self, cmd, sub):
+        """這個子指令加上某些參數後可能符合規則，或會執行參數內的指令"""
+        text = f"{cmd} {sub} "
+        return cmd == "git" and sub in GIT_EXEC or any(p.startswith(text) or text.startswith(p) for p in self.prefixes)
 
     def script(self, text, depth=0, posix=False, assigns=()):
         def emit(a, words):
@@ -892,7 +957,10 @@ class Check:
             again(r[n:], r[:n])
         elif base in WRAPPERS:
             short, long, skip = WRAPPERS[base]
-            r = options(rest, short, long)[1]
+            opts, r = options(rest, short, long, attached="iel" if base == "xargs" else "")
+            # `command -v 名稱` 只查詢
+            if base == "command" and any(o in ("v", "V") for o, _ in opts):
+                return
             if base == "sudo":
                 skip = next((i for i, w in enumerate(r) if "=" not in w), len(r))
             if base == "flock" and r[1:2] and r[1] in ("-c", "--command"):
@@ -901,6 +969,8 @@ class Check:
             # 指令之前的參數可以省略 (`setarch -R 指令`)
             if base in ("setarch", "chrt"):
                 again(r)
+            if base == "xargs" and r:
+                again(self.fed(opts, r))
         elif base == "eval":
             script(" ".join(rest[1:] if rest[:1] == ["--"] else rest))
         elif base == "trap":
@@ -910,24 +980,94 @@ class Check:
         elif base in ("su", "runuser", "script", "sg"):
             self.session(base, rest, script, again)
         elif base == "git":
-            self.git(assigns, rest, script, again)
+            self.git(rest, script, again)
+        elif base in ("npm", "pnpm", "yarn"):
+            i = leading([base, *rest]) - 1
+            if rest[i : i + 1] and rest[i] in ("exec", "x", "dlx"):
+                args = rest[i + 1 :]
+                # npm 的 `-c` 是指令字串，可在任何位置；pnpm 的 `-c` 把後面的字詞交給 shell
+                if base == "npm":
+                    self.npx([*rest[:i], *args], script, again, permute=True)
+                    args = options(args, "pwc", ("package", "workspace", "call"))[1]
+                else:
+                    opts, args = options(args)
+                    if any(o in ("c", "shell-mode") for o, _ in [*options(rest[:i], permute=True)[0], *opts]):
+                        script(" ".join(args))
+                again(args)
+        elif base == "npx":
+            self.npx(rest, script, again)
+        elif base in ("mapfile", "readarray"):
+            for o, v in options(rest, "dnOsuCc")[0]:
+                if o == "C":
+                    script(v)
+        elif base == "compgen":
+            for o, v in options(rest, "AGWFCXPSoV", permute=True)[0]:
+                # `-W` 的字詞清單會再展開一次
+                if o in "CW":
+                    script(v if o == "C" else ": " + v)
         elif base == "find":
             for i, w in enumerate(rest):
                 if w in FIND_EXEC:
                     end = next((j for j in range(i + 1, len(rest)) if rest[j] == ";"), len(rest))
                     again(rest[i + 1 : end])
 
+    @staticmethod
+    def fed(opts, words):
+        """xargs 執行的指令，由 stdin 補上的部分以 [`FED`] 代表：換掉 `-I` 的字串，沒有 `-I` 時接在最後"""
+
+        def dynamic(text):
+            w = Word(text)
+            w.dynamic = True
+            return w
+
+        repl = [v or "{}" for o, v in opts if o in ("I", "i") or len(o) > 1 and "replace".startswith(o)]
+        if not repl:
+            return [*words, dynamic(FED)]
+        return [dynamic(w.replace(repl[-1], FED)) if repl[-1] in w else w for w in words]
+
+    @staticmethod
+    def npx(rest, script, again, permute=False):
+        """npx、npm exec：`-c` 的指令字串；npx 另有選項之後的指令"""
+        long = ("call", "package", "workspace", "prefix", "registry", "cache", "userconfig", "loglevel")
+        opts, r = options(rest, "cpw", long, permute=permute)
+        for o, v in opts:
+            if o in ("c", "call"):
+                script(v)
+        if not permute:
+            again(r)
+
     def found(self, assigns, argv):
+        self.cand(assigns, argv)
+        if argv[0] not in self.subcommands:
+            return
+        i = leading(argv)
+
+        def braces(ws):
+            return any(BRACE.search(getattr(w, "bare", "")) for w in ws)
+
+        # 大括號展開後的子指令看不出來
+        if braces(argv[: i + 1]):
+            raise Unclear(f"the {argv[0]} arguments use brace expansion")
+        if i >= len(argv):
+            return
+        sub, args = argv[i], argv[i + 1 :]
+        if i > 1:
+            self.cand(assigns, [argv[0], sub, *args])
+        if getattr(sub, "dynamic", False) or any(c in getattr(sub, "bare", "") for c in "*?["):
+            raise Unclear(f"the {argv[0]} subcommand is not literal")
+        if argv[0] == "git" and sub in ("push", "reset", "clean") and (fixed := canonical(sub, args)):
+            self.cand(assigns, ["git", sub, *fixed])
+        if not self.ruled(argv[0], sub):
+            return
+        if braces(args):
+            raise Unclear(f"the {argv[0]} arguments use brace expansion")
+        if any(FED in w for w in args):
+            raise Unclear(f"xargs adds {argv[0]} arguments that cannot be checked")
+
+    def cand(self, assigns, argv):
         self.cands.append(" ".join([*assigns, *argv]))
         if assigns:
             self.cands.append(" ".join(argv))
-        if argv[0] not in self.subcommands or len(argv) < 2:
-            return
-        sub = argv[1]
-        if getattr(sub, "dynamic", False) or any(c in getattr(sub, "bare", "") for c in "*?["):
-            raise Unclear(f"the {argv[0]} subcommand is not literal")
-        if any(BRACE.search(getattr(w, "bare", "")) for w in argv):
-            raise Unclear(f"the {argv[0]} arguments use brace expansion")
 
     def shell(self, rest, script):
         # `-c` 可能在任何位置 (`--rcfile x -c ...`、`-o posix -c ...`)：有就當成 sh -c，比對它之後的第一個非選項
@@ -939,6 +1079,8 @@ class Check:
                 return script(ops[0])
         i = 0
         while i < len(rest) and rest[i].startswith(("-", "+")) and rest[i] not in ("-", "--"):
+            if rest[i] in ("--version", "--help"):
+                return
             if rest[i] in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
                 i += 1
             i += 1
@@ -946,7 +1088,7 @@ class Check:
         if ops[:1] == ["--"]:
             ops = ops[1:]
         flags = "".join(w for w in rest[:i] if re.match(r"-[^-]", w))
-        if not ops or ops[0] == "-" or "s" in flags or any(reads_stdin(w) for w in [*rest[:i], ops[0]]):
+        if not ops or ops[0] == "-" or "s" in flags or any(reads_stdin(w) or FED in w for w in [*rest[:i], ops[0]]):
             raise Unclear("the shell reads its commands from stdin")
         # 執行腳本檔：看不到內容
 
@@ -973,28 +1115,39 @@ class Check:
         if not texts and not any(o in ("h", "V", "help", "version") for o, _ in opts):
             raise Unclear("the shell reads its commands from stdin")
 
-    def git(self, assigns, rest, script, again):
-        i = 0
-        while i < len(rest) and rest[i].startswith("-"):
-            opt = rest[i]
-            i += 1
-            if opt in GIT_OPTS:
-                # alias 可以是任何子指令或 shell 指令
-                if opt in ("-c", "--config-env") and rest[i : i + 1] and rest[i].lower().startswith("alias."):
-                    raise Unclear("git -c alias.* hides the command")
-                i += 1
-            elif opt.lower().startswith("--config-env=alias."):
-                raise Unclear("git -c alias.* hides the command")
-        sub = rest[i:]
-        if i:
-            self.found(assigns, ["git", *sub])
-        if sub[:2] == ["submodule", "foreach"]:
-            script(" ".join(options(sub[2:])[1]))
-        elif sub[:2] == ["bisect", "run"]:
-            again(sub[2:])
-        elif sub[:1] == ["rebase"]:
-            for o, v in options(sub[1:], "xsXCS", ("exec", "strategy", "strategy-option", "onto"), permute=True)[0]:
+    @staticmethod
+    def git(rest, script, again):
+        n = leading(["git", *rest]) - 1
+        for i, w in enumerate(rest[:n]):
+            env = w.startswith("--config-env")
+            if not env and w != "-c":
+                continue
+            config = w.partition("=")[2] if "=" in w else next(iter(rest[i + 1 : i + 2]), "")
+            name, _, value = config.partition("=")
+            # alias 可以是任何子指令或 shell 指令；--config-env 的值在環境變數
+            if name.lower().startswith("alias.") or env and GIT_EXEC_CONFIG.fullmatch(name):
+                raise Unclear("git -c alias.* or --config-env hides the command")
+            if GIT_EXEC_CONFIG.fullmatch(name):
+                script(value.removeprefix("!"))
+        sub, args = next(iter(rest[n:]), ""), rest[n + 1 :]
+        if sub == "submodule":
+            r = options(args)[1]
+            if r[:1] == ["foreach"]:
+                script(" ".join(options(r[1:])[1]))
+        elif sub == "bisect" and args[:1] == ["run"]:
+            again(args[1:])
+        elif sub == "rebase":
+            for o, v in options(args, "xsXCS", ("exec", "strategy", "strategy-option", "onto"), permute=True)[0]:
                 if o in ("x", "exec"):
+                    script(v)
+        elif sub == "filter-branch":
+            filters = tuple(f"{f}-filter" for f in ("env", "tree", "index", "parent", "msg", "commit", "tag-name"))
+            for o, v in options(args, "d", (*filters, "setup", "subdirectory-filter", "original", "state-branch"))[0]:
+                if o in filters or o == "setup":
+                    script(v)
+        elif sub == "difftool":
+            for o, v in options(args, "xt", ("extcmd", "tool"), permute=True)[0]:
+                if o in ("x", "extcmd"):
                     script(v)
 
 
