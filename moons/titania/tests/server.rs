@@ -2924,13 +2924,14 @@ async fn auto_and_learn_writes_are_strict() {
         ),
         (
             "/api/agents/save",
-            r#"{"name":"rev","environment":"web","model":null,"permission_mode":null,"coordinates":["*"],"modes":["coordinate","tasks"],"thread_depth":2,"effort":"max","icon":"rocket","parallel":3,"compact":0,"compact_tokens":150000,"context_1m":false,"subagent_model":"sonnet","read_gate":0}"#,
+            r#"{"name":"rev","environment":"web","model":null,"permission_mode":null,"coordinates":["*"],"modes":["coordinate","tasks"],"thread_depth":2,"effort":"max","pending_approvals":50,"pending_per_action":null,"icon":"rocket","parallel":3,"compact":0,"compact_tokens":150000,"context_1m":false,"subagent_model":"sonnet","read_gate":0}"#,
             "agents.save",
             json!({"name": "rev", "environment": "web",
                    "model": null, "permission_mode": null, "coordinates": ["*"],
                    "icon": "rocket", "parallel": 3, "compact": 0, "compact_tokens": 150000, "context_1m": false,
                    "subagent_model": "sonnet", "read_gate": 0, "disabled_tools": [],
-                   "modes": ["coordinate", "tasks"], "thread_depth": 2, "effort": "max"}),
+                   "modes": ["coordinate", "tasks"], "thread_depth": 2, "effort": "max",
+                   "pending_approvals": 50, "pending_per_action": null}),
         ),
         (
             "/api/agents/file",
@@ -3248,6 +3249,41 @@ async fn approve_result_is_cleaned_and_strict() {
     }
 }
 
+/// 內容含 key 形狀：core 回 `key_warning` 時為 409 (不是成功)，附位置與確認用的 hash；結構不符為 502
+#[tokio::test]
+async fn key_warnings_are_conflicts_with_the_positions() {
+    let digest = "ab".repeat(32);
+    let good = json!({"confirm": digest, "hits": [{"field": "body", "line": 2, "kind": "glpat-"}], "total": 1});
+    let mut bad = good.clone();
+    bad["hits"][0]["text"] = json!("glpat-secret");
+    for (w, status) in [(good.clone(), 409), (bad, 502), (json!(true), 502)] {
+        let w2 = w.clone();
+        let h = start_with(Arc::new(move |req: &Value| match req["op"].as_str()? {
+            "approvals.decide" => reply_ok(req, json!({"key_warning": w2})),
+            "gitlab.update" => reply_ok(req, json!({"ok": false, "key_warning": w2})),
+            _ => reply_ok(req, json!({})),
+        }))
+        .await;
+        let l = login(h.addr).await;
+        for (path, body) in [
+            ("/api/approvals/4/approve", r#"{"text":"x"}"#),
+            (
+                "/api/gitlab/update",
+                r#"{"kind":"mr","project":1,"iid":2,"action":"comment","body":"x"}"#,
+            ),
+        ] {
+            let r = send(h.addr, "POST", path, &l.post(), body).await;
+            assert_eq!(r.status, status, "{path}: {}", r.body);
+            assert!(!r.body.contains("glpat-secret"), "{}", r.body);
+            if status == 409 {
+                let v: Value = serde_json::from_str(&r.body).unwrap();
+                assert_eq!(v["key_warning"], good);
+                assert!(v["error"].as_str().unwrap().contains("looks like it contains a key"));
+            }
+        }
+    }
+}
+
 /// MR 任務的 draft note 與回覆的事前審查：
 /// - 列出、送出、刪除與回覆內容只以固定結構轉送 (多的欄位、型別不符 → 502)
 /// - draft id、任務 id 的變形 (0、負數、超大、字串、小數、重複的 key、未知欄位) 與多餘的 body 都 400，不送到 core
@@ -3328,6 +3364,13 @@ async fn drafts_and_reply_review_are_strict() {
             json!({"id": 4, "approve": true, "text": "# 修改後\n\n- a\tb"}),
         ),
         (
+            "/api/approvals/4/approve",
+            r#"{"text":"x","confirm":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
+            "approvals.decide",
+            json!({"id": 4, "approve": true, "text": "x",
+                   "confirm": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}),
+        ),
+        (
             "/api/approvals/4/deny",
             "",
             "approvals.decide",
@@ -3382,6 +3425,8 @@ async fn drafts_and_reply_review_are_strict() {
         ("/api/approvals/4/approve", r#"{"text":"x","text":"y"}"#),
         ("/api/approvals/4/approve", r#"{"text":"x","sha256":"y"}"#),
         ("/api/approvals/4/approve", r#"{"approve":false}"#),
+        ("/api/approvals/4/approve", r#"{"text":"x","confirm":true}"#),
+        ("/api/approvals/4/approve", r#"{"text":"x","confirm":"0A"}"#),
         ("/api/approvals/4/deny", r#"{"text":"x"}"#),
         ("/api/approvals/4/deny", "{}x"),
     ] {

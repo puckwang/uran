@@ -510,6 +510,9 @@ pub struct ReplyDetail {
     /// 核准時決定發出的內容的 SHA-256 (核准後才有)；發出前比對，不一致就不發出
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_sha256: Option<String>,
+    /// 使用者編輯後的內容含 key 形狀，已在 WebUI 確認送出 (內容由 `final_sha256` 綁定；原文不適用)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub key_shapes_confirmed: bool,
 }
 
 impl ReplyDetail {
@@ -559,6 +562,47 @@ impl Env {
             .as_ref()
             .and_then(|h| crate::config::Config::load_readonly(h).ok())
             .unwrap_or_default()
+    }
+
+    /// 這個 agent 等待中的核准上限 (全部, 同一種操作)：每次重讀設定；設定讀不到時不接受新的請求 (fail closed)
+    fn pending_limits(&self, agent: &str) -> Result<(i64, i64)> {
+        let cfg = match (&self.cfg_override, &self.home) {
+            (None, Some(h)) => crate::config::Config::load_readonly(h).map_err(|_| {
+                Error::new("settings.toml cannot be read, so no new approval can be requested; ask the user to fix it")
+            })?,
+            _ => self.config(),
+        };
+        let (all, per_action) = cfg.agents.get(agent).cloned().unwrap_or_default().pending_limits();
+        Ok((all.into(), per_action.into()))
+    }
+
+    /// agent 請求核准，等待中的不超過它的上限 (`agents.<名稱>.pending_approvals`)
+    #[allow(clippy::too_many_arguments)]
+    fn request_approval(
+        &self,
+        store: &Store,
+        task: i64,
+        agent: &str,
+        action: &str,
+        hash: &str,
+        summary: &str,
+        detail: &str,
+    ) -> Result<i64> {
+        let (max, _) = self.pending_limits(agent)?;
+        store.request_approval_within(task, agent, action, hash, summary, detail, max)
+    }
+
+    /// 同一種操作等待中的核准已達上限 (`agents.<名稱>.pending_per_action`) 時拒絕；相同的請求 (`hash`) 不計。
+    /// `what`：錯誤訊息中的名稱 (`questions` 等)
+    fn check_per_action(&self, store: &Store, agent: &str, action: &str, hash: &str, what: &str) -> Result<()> {
+        let (_, max) = self.pending_limits(agent)?;
+        if store.pending_approvals(agent, action, hash)? >= max {
+            return Err(Error::new(format!(
+                "you already have {max} or more {what} waiting for the user, which is your limit for one kind of operation; wait for them (approval_status). {}",
+                crate::tasks::raise_hint(agent, "--pending-per-action")
+            )));
+        }
+        Ok(())
     }
 
     /// 條款風險的判斷：每次重讀設定與 Secret ([`crate::terms`])；沒有資料目錄時以 OAuth、連線的設定判斷
@@ -1632,13 +1676,9 @@ fn ask_gate(
                     Ok(Gate::Go(spent))
                 }
                 None => {
-                    if store.pending_approvals(agent, &action, &hash)? >= MAX_PENDING_ASKS {
-                        return Err(Error::new(format!(
-                            "you already have {MAX_PENDING_ASKS} {op} calls waiting for the user's approval; wait for them (approval_status)"
-                        )));
-                    }
+                    env.check_per_action(store, agent, &action, &hash, &format!("{op} calls"))?;
                     let summary: String = summary.chars().take(crate::tasks::MAX_SUMMARY).collect();
-                    let ap = store.request_approval(task, agent, &action, &hash, &summary, detail)?;
+                    let ap = env.request_approval(store, task, agent, &action, &hash, &summary, detail)?;
                     if task > 0 {
                         notify_state(store, env, task, "awaiting-approval");
                     }
@@ -1806,11 +1846,20 @@ fn with_task(mut out: Value, task: i64) -> Value {
 
 /// 留言前的檢查與清洗 (秘密整則拒絕；之後清洗並確認長度)。
 fn clean_comment(env: &Env, kind: &str, text: &str) -> Result<String> {
+    // 含 key 形狀的整則拒絕 (不嘗試遮蔽)
+    if !sanitize::key_spots(text).is_empty() {
+        return Err(Error::new(SECRET_REFUSAL));
+    }
+    clean_confirmed(env, kind, text)
+}
+
+/// 同 [`clean_comment`]，但不擋 key 形狀：只用在使用者編輯過並確認的回覆
+fn clean_confirmed(env: &Env, kind: &str, text: &str) -> Result<String> {
     if text.trim().is_empty() || text.len() > sanitize::MAX_BYTES {
         return Err(Error::new(format!("text must be 1..={} bytes", sanitize::MAX_BYTES)));
     }
-    // 含已知秘密或 key 形狀的整則拒絕 (不嘗試遮蔽)
-    if sanitize::leaks_secret(text, env.secrets()?) {
+    // 含已知秘密的整則拒絕 (不嘗試遮蔽)
+    if sanitize::has_secret(text, env.secrets()?) {
         return Err(Error::new(SECRET_REFUSAL));
     }
     check_sanitized_len(sanitize::sanitize_comment(text, &agent_policy(env, kind)))
@@ -2108,7 +2157,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                             "it is not assigned to it"
                         };
                         let summary = format!("{agent} wants to take task {id} ({}): {why}", one_line(&t.title, 200));
-                        let ap = store.request_approval(id, agent, CLAIM_ACTION, &hash, &summary, "")?;
+                        let ap = env.request_approval(store, id, agent, CLAIM_ACTION, &hash, &summary, "")?;
                         return Ok(pending(ap));
                     }
                     Some(ap) => store.check_approved(positive(ap)?, id, agent, CLAIM_ACTION, &hash)?,
@@ -2519,7 +2568,8 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     match approval_id {
                         None => {
                             let sha = mr_head(link, &ext)?;
-                            let id = store.request_approval(
+                            let id = env.request_approval(
+                                store,
                                 a.id,
                                 agent,
                                 &gate,
@@ -2965,7 +3015,8 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             if let Some(id) = scan_id {
                 detail.push_str(&format!(" {UNSCANNABLE_DETAIL}{id}"));
             }
-            let id = store.request_approval(
+            let id = env.request_approval(
+                store,
                 task,
                 agent,
                 "push ci",
@@ -3217,7 +3268,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     "{agent} wants to hand task {id} ({}) to {to}, which has no running session and may not claim it directly",
                     one_line(&t.title, 200)
                 );
-                let ap = store.request_approval(id, agent, TRANSFER_ACTION, &hash, &summary, to)?;
+                let ap = env.request_approval(store, id, agent, TRANSFER_ACTION, &hash, &summary, to)?;
                 let message = format!(
                     "needs the user's approval: ask them to run `uran approval approve {ap}`. uran hands the task over once it is approved; do not call transfer_task again (check with approval_status)"
                 );
@@ -3405,7 +3456,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
         }
         "request_package" => request_package(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?),
         "request_forward" => request_forward(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?),
-        "request_approval" => request_ask(store, agent, &req.session, args(req.args)?),
+        "request_approval" => request_ask(store, env, agent, &req.session, args(req.args)?),
         "propose_reply" => propose_reply(store, env, agent, args(req.args)?),
         "approval_status" => {
             let a: ApprovalArgs = args(req.args)?;
@@ -3480,8 +3531,6 @@ pub const PACKAGE_ACTION: &str = "package";
 pub const FORWARD_ACTION: &str = "forward";
 /// `request_approval` 的核准：只代表使用者同意，不執行任何操作 (沒有任何 op 以它為憑據)
 pub const ASK_ACTION: &str = "ask";
-/// 每個 agent 等待中的 `ask` 上限
-const MAX_PENDING_ASKS: i64 = 3;
 /// 相關 MR、套件請求的原因、提問的字元數上限
 const MAX_REASON: usize = 1000;
 
@@ -3587,7 +3636,7 @@ fn read_mr(store: &Store, env: &Env, agent: &str, session: &str, a: ReadMrArgs) 
                     a.iid
                 );
                 let hash = read_mr_hash(agent, project_id, a.iid);
-                let ap = store.request_approval(task, agent, READ_MR_ACTION, &hash, &summary, "")?;
+                let ap = env.request_approval(store, task, agent, READ_MR_ACTION, &hash, &summary, "")?;
                 return Ok(pending(ap));
             }
             Err(e) => return Err(e),
@@ -3731,7 +3780,7 @@ fn request_forward(
         port = a.port
     );
     let detail = format!("{env_name} {}", a.port);
-    let ap = store.request_approval(task, agent, FORWARD_ACTION, &hash, &summary, &detail)?;
+    let ap = env.request_approval(store, task, agent, FORWARD_ACTION, &hash, &summary, &detail)?;
     let message = format!(
         "asked the user to approve (uran approval approve {ap}); once approved, the port is forwarded within 30 s"
     );
@@ -3740,7 +3789,7 @@ fn request_forward(
 
 /// `request_approval`：請使用者決定一件事。建立核准 `ask` (綁定指定的或自己 claim 中的第一個任務)；
 /// agent 以 `approval_status` 查結果 (approved = 同意、denied = 不同意、expired = 沒有回覆)
-fn request_ask(store: &Store, agent: &str, session: &str, a: AskArgs) -> Result<Value> {
+fn request_ask(store: &Store, env: &Env, agent: &str, session: &str, a: AskArgs) -> Result<Value> {
     let question = crate::tasks::clean_text(&a.question, MAX_REASON, "question")?;
     let task = match a.task_id {
         Some(id) if store.claimed_by(agent)?.contains(&id) => {
@@ -3754,13 +3803,9 @@ fn request_ask(store: &Store, agent: &str, session: &str, a: AskArgs) -> Result<
         None => session_task(store, agent, session)?.unwrap_or(0),
     };
     let hash = payload_hash(&json!({"op": "request_approval", "agent": agent, "task": task, "question": question}));
-    if store.pending_approvals(agent, ASK_ACTION, &hash)? >= MAX_PENDING_ASKS {
-        return Err(Error::new(format!(
-            "you already have {MAX_PENDING_ASKS} questions waiting for the user; wait for their answers (approval_status)"
-        )));
-    }
+    env.check_per_action(store, agent, ASK_ACTION, &hash, "questions")?;
     let summary = format!("{agent} asks: {question}");
-    let ap = store.request_approval(task, agent, ASK_ACTION, &hash, &summary, "")?;
+    let ap = env.request_approval(store, task, agent, ASK_ACTION, &hash, &summary, "")?;
     Ok(json!({"pending_approval": ap,
         "message": format!("asked the user (uran approval approve|deny {ap}); check approval_status: approved = yes, denied = no, expired = no answer within 24 hours")}))
 }
@@ -3783,11 +3828,7 @@ fn propose_reply(store: &Store, env: &Env, agent: &str, a: ProposeReplyArgs) -> 
     // 秘密與清洗後的長度：現在就檢查 (使用者核准後才發現不能發出就白審了)
     decorated(env, agent, &clean_comment(env, &ext.kind, &a.body)?, "")?;
     let hash = payload_hash(&json!({"op": "propose_reply", "task": id, "agent": agent, "body": a.body}));
-    if store.pending_approvals(agent, REPLY_ACTION, &hash)? >= MAX_PENDING_ASKS {
-        return Err(Error::new(format!(
-            "you already have {MAX_PENDING_ASKS} replies waiting for the user's review; wait for them (approval_status)"
-        )));
-    }
+    env.check_per_action(store, agent, REPLY_ACTION, &hash, "replies")?;
     let detail = ReplyDetail {
         kind: ext.kind.clone(),
         project_id: ext.project_id,
@@ -3798,6 +3839,7 @@ fn propose_reply(store: &Store, env: &Env, agent: &str, a: ProposeReplyArgs) -> 
         body: a.body,
         edited_body: None,
         final_sha256: None,
+        key_shapes_confirmed: false,
     };
     let sep = if ext.kind == "mr" { "!" } else { "#" };
     let first = detail.body.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
@@ -3809,7 +3851,7 @@ fn propose_reply(store: &Store, env: &Env, agent: &str, a: ProposeReplyArgs) -> 
         one_line(first, 300)
     );
     let detail = serde_json::to_string(&detail).map_err(|e| Error::new(e.to_string()))?;
-    let ap = store.request_approval(id, agent, REPLY_ACTION, &hash, &summary, &detail)?;
+    let ap = env.request_approval(store, id, agent, REPLY_ACTION, &hash, &summary, &detail)?;
     Ok(json!({
         "pending_approval": ap,
         "message": format!("the user reviews (and may edit) this reply; uran posts it after approval. check approval_status {ap}: used = posted, denied = rejected (or it could not be posted), expired = no answer within 24 hours")
@@ -3920,7 +3962,13 @@ pub fn send_replies(store: &Store, env: &Env, link: &Oberon) {
             refuse("the content does not match the approved content (SHA-256)");
             continue;
         }
-        let text = match clean_comment(env, &detail.kind, body).and_then(|b| decorated(env, &ap.agent, &b, "")) {
+        // 使用者編輯過並確認的 key 形狀照送；原文 (agent 的內容) 與已設定的秘密一律擋
+        let cleaned = if detail.key_shapes_confirmed && detail.edited_body.is_some() {
+            clean_confirmed(env, &detail.kind, body)
+        } else {
+            clean_comment(env, &detail.kind, body)
+        };
+        let text = match cleaned.and_then(|b| decorated(env, &ap.agent, &b, "")) {
             Ok(t) => t,
             Err(e) => {
                 refuse(&e.0);
@@ -3954,7 +4002,8 @@ pub fn send_replies(store: &Store, env: &Env, link: &Oberon) {
                         "reply_sent",
                         json!({"approval_id": ap.id, "task_id": ap.task_id, "agent": ap.agent,
                             "kind": detail.kind, "project_id": detail.project_id, "iid": detail.iid,
-                            "original_sha256": detail.sha256, "final_sha256": sha, "edited": edited}),
+                            "original_sha256": detail.sha256, "final_sha256": sha, "edited": edited,
+                            "key_shapes_confirmed": detail.key_shapes_confirmed}),
                     );
                 }
             }
@@ -4102,14 +4151,10 @@ fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result
     if policy == "ask" {
         match a.approval_id {
             None => {
-                if store.pending_approvals(agent, COMMENT_ACTION, &hash)? >= MAX_PENDING_ASKS {
-                    return Err(Error::new(format!(
-                        "you already have {MAX_PENDING_ASKS} comments waiting for the user's approval; wait for them (approval_status)"
-                    )));
-                }
+                env.check_per_action(store, agent, COMMENT_ACTION, &hash, "comments")?;
                 let summary = format!("{agent} wants to comment on {item}: {shown}");
                 // 不綁任務 (task 0)：同一則留言重送時沿用同一個核准
-                let ap = store.request_approval(0, agent, COMMENT_ACTION, &hash, &summary, "")?;
+                let ap = env.request_approval(store, 0, agent, COMMENT_ACTION, &hash, &summary, "")?;
                 return Ok(pending(ap));
             }
             Some(ap) => {
@@ -4270,7 +4315,7 @@ fn request_package(
         one_line(&a.name, 214)
     );
     let detail = format!("{env_name} {} {} {list}", a.ecosystem, a.name);
-    let ap = store.request_approval(task, agent, PACKAGE_ACTION, &hash, &summary, &detail)?;
+    let ap = env.request_approval(store, task, agent, PACKAGE_ACTION, &hash, &summary, &detail)?;
     let message = format!(
         "asked the user to approve (uran approval approve {ap}); once approved, the package is allowed: install it again"
     );
@@ -4615,7 +4660,8 @@ fn related_mrs(store: &Store, env: &Env, agent: &str, a: RelatedArgs) -> Result<
             return Ok(Value::Array(out));
         }
         let detail = serde_json::to_string(&mrs).map_err(|e| Error::new(e.to_string()))?;
-        let ap = store.request_approval(
+        let ap = env.request_approval(
+            store,
             id,
             agent,
             RELATED_ACTION,
@@ -10329,6 +10375,59 @@ mod tests {
         assert_eq!(s.approval(ap4).unwrap().unwrap().status, "used");
     }
 
+    /// 使用者編輯並確認過的 key 形狀照發；沒有確認、只有標記而沒有編輯 (agent 的原文)、已設定的秘密都不發出。
+    /// agent 的 propose_reply 含 key 形狀照舊拒絕
+    #[test]
+    fn only_confirmed_edits_may_carry_key_shapes() {
+        let (_t, s) = store();
+        let mr = mr_task(&s);
+        let sent = Arc::new(Mutex::new(vec![]));
+        let s2 = sent.clone();
+        let link = Oberon::fake(move |_, a| {
+            s2.lock()
+                .unwrap()
+                .push(a["body"].as_str().unwrap_or_default().to_string());
+            Ok(json!({"note_id": 1}))
+        });
+        let mut env = gitlab_env(link.clone());
+        env.secrets = vec!["topsecretvalue".into()];
+        let propose = |body: &str| -> Value {
+            let line =
+                json!({"id": 1, "op": "propose_reply", "agent": "main", "args": {"id": mr, "body": body}}).to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let key = concat!("glpat-", "a1B2c3D4e5F6g7H8i9J0");
+        assert_eq!(propose(key)["error"], SECRET_REFUSAL);
+        for (n, (edited, confirmed, posted)) in [
+            (Some(key.to_string()), true, true),
+            (Some(key.to_string()), false, false),
+            (Some(format!("{key} topsecretvalue")), true, false),
+            (None, true, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ap = propose(&format!("r{n}"))["result"]["pending_approval"]
+                .as_i64()
+                .unwrap();
+            let read = s.approval(ap).unwrap().unwrap().detail;
+            let mut d: ReplyDetail = serde_json::from_str(&read).unwrap();
+            if edited.is_none() {
+                d.body = key.into();
+            }
+            d.edited_body = edited;
+            d.key_shapes_confirmed = confirmed;
+            d.final_sha256 = Some(crate::assets::sha256_hex(d.final_body().as_bytes()));
+            s.decide_with_detail(ap, true, Some((&read, &serde_json::to_string(&d).unwrap())))
+                .unwrap();
+            send_replies(&s, &env, &link);
+            let got = std::mem::take(&mut *sent.lock().unwrap());
+            assert_eq!(got.len(), usize::from(posted), "{n}: {got:?}");
+            let status = s.approval(ap).unwrap().unwrap().status;
+            assert_eq!(status, if posted { "used" } else { "denied" }, "{n}");
+        }
+    }
+
     /// 回覆的結果不明 (GitLab 可能已套用、oberon 沒回覆) 或被拒絕 (範圍外、回覆的留言已刪除、allow.comment 關閉)：
     /// 改為 denied、記下原因，不再重試 (不會重複貼出)
     #[test]
@@ -10622,7 +10721,7 @@ mod tests {
         assert!(sent.lock().unwrap().is_empty());
     }
 
-    /// 等待中的回覆最多 MAX_PENDING_ASKS 則 (相同內容沿用同一個核准)
+    /// 等待中的回覆最多 3 則，可依 Agent 設定 (相同內容沿用同一個核准)
     #[test]
     fn proposed_replies_are_limited() {
         let (_t, s) = store();
@@ -10635,7 +10734,7 @@ mod tests {
         };
         let first = call("r0")["result"]["pending_approval"].clone();
         assert_eq!(call("r0")["result"]["pending_approval"], first);
-        for i in 1..MAX_PENDING_ASKS {
+        for i in 1..3 {
             assert!(call(&format!("r{i}"))["result"]["pending_approval"].is_i64());
         }
         assert!(call("more").get("error").is_some());
@@ -10713,6 +10812,9 @@ mod tests {
             ("ghost", Some(ip.as_str()), "model", json!("haiku")),
             ("dev", Some(ip.as_str()), "permission_mode", json!("auto")),
             ("dev", Some(ip.as_str()), "environment", json!("open")),
+            // 等待中的核准上限只有使用者能改
+            ("dev", Some(ip.as_str()), "pending_approvals", json!(100)),
+            ("dev", Some(ip.as_str()), "pending_per_action", json!(5)),
             ("dev", Some(ip.as_str()), "compact_tokens", json!(500_000)),
         ] {
             assert!(
@@ -11738,7 +11840,10 @@ mod tests {
         // 等待中最多 3 個 (同一個問題仍沿用；決定後就有空位)
         id(call("a", json!({"question": "third"})));
         let r = call("a", json!({"question": "fourth"}));
-        assert!(r["error"].as_str().unwrap().contains("3 questions waiting"), "{r}");
+        assert!(
+            r["error"].as_str().unwrap().contains("3 or more questions waiting"),
+            "{r}"
+        );
         assert_eq!(id(call("a", json!({"question": "drop the old table?"}))), q1);
         assert!(id(call("b", json!({"question": "fourth"}))) > 0, "per agent");
         s.decide(q1, false).unwrap();
@@ -13017,6 +13122,65 @@ mod tests {
             s.request_approval(0, "uran", "large mr", &format!("u{i}"), "x", "")
                 .unwrap();
         }
+    }
+
+    /// 等待中的核准上限依 Agent 設定 (全部、同一種操作)：每次重讀設定，別的 Agent 照預設；
+    /// 錯誤說明目前的上限與在哪裡調；設定讀不到時不接受新的請求
+    #[test]
+    fn pending_approval_limits_follow_the_agent() {
+        let (t, s) = store();
+        let home = crate::home::Home::open_at(&t.path().join("u")).unwrap();
+        let mut cfg = crate::config::Config::default();
+        for a in ["a", "b"] {
+            cfg.agents.insert(a.into(), agent_cfg());
+        }
+        let save = |cfg: &crate::config::Config| cfg.save(&home).unwrap();
+        let env = Env {
+            home: Some(home.clone()),
+            ..Default::default()
+        };
+        let call = |agent: &str, op: &str, args: Value| -> Value {
+            let line = json!({"id": 1, "op": op, "agent": agent, "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let ask = |agent: &str, q: &str| call(agent, "request_approval", json!({"question": q}));
+        let error = |v: &Value| v["error"].as_str().unwrap_or_default().to_string();
+        let a = cfg.agents.get_mut("a").unwrap();
+        (a.pending_approvals, a.pending_per_action) = (Some(5), Some(4));
+        save(&cfg);
+        for i in 0..4 {
+            assert_eq!(ask("a", &format!("q{i}"))["ok"], true, "{i}");
+        }
+        let e = error(&ask("a", "q4"));
+        assert!(
+            e.contains("4 or more questions") && e.contains("uran agent a --pending-per-action <N>"),
+            "{e}"
+        );
+        assert_eq!(ask("a", "q0")["ok"], true, "the same request is reused");
+        // 提高後立即生效；總數先到就以總數為準
+        cfg.agents.get_mut("a").unwrap().pending_per_action = Some(20);
+        save(&cfg);
+        assert_eq!(ask("a", "q4")["ok"], true);
+        let e = error(&ask("a", "q5"));
+        assert!(
+            e.contains("5 or more requests") && e.contains("uran agent a --pending-approvals <N>"),
+            "{e}"
+        );
+        // 別的 Agent、沒有設定的名稱：預設 3
+        for agent in ["b", "ghost"] {
+            for i in 0..3 {
+                assert_eq!(ask(agent, &format!("q{i}"))["ok"], true, "{agent} {i}");
+            }
+            assert!(error(&ask(agent, "q3")).contains("3 or more questions"), "{agent}");
+        }
+        // 調低：已在等待的留著，不再接受新的
+        cfg.agents.get_mut("a").unwrap().pending_approvals = Some(1);
+        save(&cfg);
+        assert!(error(&ask("a", "q9")).contains("1 or more requests"));
+        assert_eq!(s.approvals(false).unwrap().iter().filter(|x| x.agent == "a").count(), 5);
+        std::fs::write(home.path(crate::home::SETTINGS), "[agents.c\n").unwrap();
+        let e = error(&ask("c", "q"));
+        assert!(e.contains("settings.toml"), "{e}");
     }
 
     /// request_related_mrs 不經核准時，沒開任務佇列的 Agent 不能接手未指派的佇列任務 (同 claim_task)；

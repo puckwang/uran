@@ -277,7 +277,18 @@ pub struct AgentEntry {
     /// 0 關閉，省略時為 [`READ_GATE_DEFAULT`]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub read_gate: Option<u32>,
+    /// 等待中的核准上限 ([`PENDING_APPROVALS`])；省略時為 [`uran_web_proto::agents::DEFAULT_PENDING_APPROVALS`]。
+    /// 只有使用者能改 (不在 `tune_self` 的範圍)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_approvals: Option<u8>,
+    /// 其中同一種操作的上限 ([`PENDING_PER_ACTION`])；省略時為 [`uran_web_proto::agents::DEFAULT_PENDING_PER_ACTION`]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_per_action: Option<u8>,
 }
+
+/// 等待中的核准上限的範圍
+pub const PENDING_APPROVALS: std::ops::RangeInclusive<u8> = uran_web_proto::agents::PENDING_APPROVALS;
+pub const PENDING_PER_ACTION: std::ops::RangeInclusive<u8> = uran_web_proto::agents::PENDING_PER_ACTION;
 
 /// `compact_tokens` 的範圍
 pub const COMPACT_TOKENS: std::ops::RangeInclusive<u32> = uran_web_proto::agents::COMPACT_TOKENS;
@@ -363,6 +374,21 @@ impl AgentEntry {
                 || (self.coordinates.len() == 1 && self.coordinates[0] == COORDINATE_ALL))
     }
 
+    /// 等待中的核准上限 (全部, 同一種操作)
+    pub fn pending_limits(&self) -> (u8, u8) {
+        use uran_web_proto::agents::{DEFAULT_PENDING_APPROVALS, DEFAULT_PENDING_PER_ACTION};
+        (
+            self.pending_approvals.unwrap_or(DEFAULT_PENDING_APPROVALS),
+            self.pending_per_action.unwrap_or(DEFAULT_PENDING_PER_ACTION),
+        )
+    }
+
+    /// 改成 `next` 時等待中的核准上限是否提高 (放寬)
+    pub fn pending_loosens(&self, next: &AgentEntry) -> bool {
+        let (old, new) = (self.pending_limits(), next.pending_limits());
+        new.0 > old.0 || new.1 > old.1
+    }
+
     /// 改成 `next` 是否放寬 (稽核的 `loosening`)：開了新的模式、多了可指揮的 Agent 或改成 `*`、Thread 層數變大
     pub fn modes_loosen(&self, next: &AgentEntry) -> bool {
         let all = |a: &AgentEntry| a.coordinates.len() == 1 && a.coordinates[0] == COORDINATE_ALL;
@@ -399,6 +425,8 @@ impl Default for AgentEntry {
             context_1m: None,
             subagent_model: None,
             read_gate: None,
+            pending_approvals: None,
+            pending_per_action: None,
         }
     }
 }
@@ -524,6 +552,18 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
                 READ_GATE.start(),
                 READ_GATE.end()
             )));
+        }
+        for (key, v, range) in [
+            ("pending_approvals", a.pending_approvals, PENDING_APPROVALS),
+            ("pending_per_action", a.pending_per_action, PENDING_PER_ACTION),
+        ] {
+            if v.is_some_and(|n| !range.contains(&n)) {
+                return Err(Error::new(format!(
+                    "agents.{name}.{key} must be between {} and {}",
+                    range.start(),
+                    range.end()
+                )));
+            }
         }
         if a.subagent_model.as_deref().is_some_and(|m| !valid_model(m)) {
             return Err(Error::new(format!(
@@ -883,6 +923,48 @@ mod tests {
             &["Read "],
         ] {
             assert!(with(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// 等待中的核准上限：省略為 20、3；範圍外拒絕；任一項提高 (含清除後變高) 是放寬
+    #[test]
+    fn pending_limits_are_checked() {
+        let with = |all: Option<u8>, per_action: Option<u8>| AgentEntry {
+            pending_approvals: all,
+            pending_per_action: per_action,
+            ..Default::default()
+        };
+        let ok = |e: AgentEntry| check(&BTreeMap::new(), &BTreeMap::from([("a".to_string(), e)])).is_ok();
+        assert_eq!(with(None, None).pending_limits(), (20, 3));
+        assert_eq!(with(Some(1), Some(20)).pending_limits(), (1, 20));
+        assert!(!toml::to_string(&with(None, None)).unwrap().contains("pending"));
+        for good in [(Some(1), Some(1)), (Some(100), Some(20)), (Some(2), None)] {
+            assert!(ok(with(good.0, good.1)), "{good:?}");
+        }
+        for bad in [
+            (Some(0), None),
+            (Some(101), None),
+            (Some(255), None),
+            (None, Some(0)),
+            (None, Some(21)),
+        ] {
+            assert!(!ok(with(bad.0, bad.1)), "{bad:?}");
+        }
+        for bad in ["256", "-1", "2.5", "\"20\"", "true"] {
+            assert!(
+                toml::from_str::<AgentEntry>(&format!("pending_approvals = {bad}")).is_err(),
+                "{bad}"
+            );
+        }
+        for (from, to, looser) in [
+            ((None, None), (Some(20), Some(3)), false),
+            ((None, None), (Some(21), None), true),
+            ((None, None), (Some(5), Some(4)), true),
+            ((Some(5), Some(1)), (None, Some(1)), true),
+            ((Some(50), Some(9)), (None, None), false),
+        ] {
+            let (from, to) = (with(from.0, from.1), with(to.0, to.1));
+            assert_eq!(from.pending_loosens(&to), looser, "{from:?} {to:?}");
         }
     }
 

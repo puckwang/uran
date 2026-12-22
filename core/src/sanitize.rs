@@ -1040,17 +1040,19 @@ fn push_prefix(out: &mut String, line: &str, f: &ContainerFence, policy: &Policy
     }
 }
 
-/// 留言是否含已知秘密 (原文、base64、hex，忽略空白) 或 key 形狀 ([`has_key_shape`]，與 push 的掃描同一份)。
+/// 留言是否含已知秘密 (原文、base64、hex，忽略空白) 或 key 形狀 ([`key_spots`]，與 push 的掃描同一份)。
 /// `gitlab.push_key_shapes` 只管 push：這裡的 key 形狀一律算 (留言貼出後就公開，不能只通知)。
+/// 使用者自己在 WebUI 送出的另以 [`has_secret`] 與 [`key_spots`] 分開判斷 (key 形狀可確認後送出)。
 /// 輔助檢查 (可被其他編碼繞過)：擋住不經 LLM 的固定 payload；命中時整則拒絕。
 pub fn leaks_secret(body: &str, secrets: &[String]) -> bool {
+    has_secret(body, secrets) || !key_spots(body).is_empty()
+}
+
+/// 含已知秘密 (原文、base64、hex，忽略空白)：不管誰送出都擋，不能以確認略過
+pub fn has_secret(body: &str, secrets: &[String]) -> bool {
     // 與 sanitize_comment 相同會被刪掉的字元 (零寬等) 也先去掉，避免以它們切開秘密而繞過
     let compact: String = body.chars().filter(|&c| !c.is_whitespace() && !is_unsafe(c)).collect();
     let lower = compact.to_ascii_lowercase();
-    let text: String = body.chars().filter(|&c| !is_unsafe(c)).collect();
-    if has_key_shape(&text, &compact) {
-        return true;
-    }
     secrets
         .iter()
         .filter(|s| s.len() >= crate::secrets::MIN_SECRET_LEN)
@@ -1076,34 +1078,76 @@ const KEY_SHAPES: [(&str, usize); 8] = [
 const KEY_MARK: &str = "PRIVATE KEY-----";
 const AWS_KEY: (&str, usize) = ("AKIA", 16);
 
-/// 含 key 形狀：push 會擋的一律算 (`text`)，前綴不分大小寫；`compact` (去掉空白) 找出以空白、換行切開的 key。
+/// 一處 key 形狀：第幾行 (1 起算) 與類別 (前綴或 `PRIVATE KEY`)；不含內容
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct KeySpot {
+    pub line: u64,
+    pub kind: &'static str,
+}
+
+/// 只留 `keep` 的字元，並記下每個 byte 在 `body` 的第幾行
+fn kept(body: &str, keep: impl Fn(char) -> bool) -> (String, Vec<u64>) {
+    let (mut out, mut lines, mut line) = (String::new(), Vec::new(), 1);
+    for c in body.chars() {
+        if keep(c) {
+            out.push(c);
+            lines.resize(out.len(), line);
+        }
+        if c == '\n' {
+            line += 1;
+        }
+    }
+    (out, lines)
+}
+
+/// key 形狀的位置 (依行排序，同一行同一類只列一次)：push 會擋的一律算 (`text`)，前綴不分大小寫；
+/// `compact` (去掉空白) 找出以空白、換行切開的 key。
 /// 去掉空白後一般的句子也會連成一長串 (「glpat- prefix and other tokens」)：除了 `sk-ant-`，要含數字才算
-fn has_key_shape(text: &str, compact: &str) -> bool {
+pub fn key_spots(body: &str) -> Vec<KeySpot> {
+    let (text, text_lines) = kept(body, |c| !is_unsafe(c));
+    let (compact, compact_lines) = kept(body, |c| !c.is_whitespace() && !is_unsafe(c));
     let key = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
     let runs = |s: &str, prefix: &str, min: usize, digit: bool| {
-        s.match_indices(prefix).any(|(i, m)| {
-            let run = s[i + m.len()..].bytes().take_while(key).take(min).collect::<Vec<u8>>();
-            run.len() == min && (!digit || run.iter().any(u8::is_ascii_digit))
-        })
+        s.match_indices(prefix)
+            .filter(|(i, m)| {
+                let run = s[i + m.len()..].bytes().take_while(key).take(min).collect::<Vec<u8>>();
+                run.len() == min && (!digit || run.iter().any(u8::is_ascii_digit))
+            })
+            .map(|(i, _)| i)
+            .collect::<Vec<usize>>()
     };
     let (lower, lower_compact) = (text.to_ascii_lowercase(), compact.to_ascii_lowercase());
     let aws = |s: &str, digit: bool| {
-        s.match_indices(AWS_KEY.0).any(|(i, m)| {
-            let run: Vec<u8> = s[i + m.len()..]
-                .bytes()
-                .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-                .take(AWS_KEY.1)
-                .collect();
-            run.len() == AWS_KEY.1 && (!digit || run.iter().any(u8::is_ascii_digit))
-        })
+        s.match_indices(AWS_KEY.0)
+            .filter(|(i, m)| {
+                let run: Vec<u8> = s[i + m.len()..]
+                    .bytes()
+                    .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                    .take(AWS_KEY.1)
+                    .collect();
+                run.len() == AWS_KEY.1 && (!digit || run.iter().any(u8::is_ascii_digit))
+            })
+            .map(|(i, _)| i)
+            .collect::<Vec<usize>>()
     };
-    KEY_SHAPES
-        .iter()
-        .any(|(p, n)| runs(&lower, p, *n, false) || runs(&lower_compact, p, *n, *p != "sk-ant-"))
-        || text.contains(KEY_MARK)
-        || compact.contains("-----BEGIN") && compact.contains("PRIVATEKEY-----")
-        || aws(text, false)
-        || aws(compact, true)
+    let at = |s: &str, mark: &str| s.match_indices(mark).map(|(i, _)| i).collect::<Vec<usize>>();
+    let mut out = Vec::new();
+    let mut add = |kind: &'static str, found: Vec<usize>, lines: &[u64]| {
+        out.extend(found.into_iter().map(|i| KeySpot { line: lines[i], kind }));
+    };
+    for (p, n) in KEY_SHAPES {
+        add(p, runs(&lower, p, n, false), &text_lines);
+        add(p, runs(&lower_compact, p, n, p != "sk-ant-"), &compact_lines);
+    }
+    add("PRIVATE KEY", at(&text, KEY_MARK), &text_lines);
+    if compact.contains("-----BEGIN") {
+        add("PRIVATE KEY", at(&compact, "PRIVATEKEY-----"), &compact_lines);
+    }
+    add(AWS_KEY.0, aws(&text, false), &text_lines);
+    add(AWS_KEY.0, aws(&compact, true), &compact_lines);
+    out.sort();
+    out.dedup();
+    out
 }
 
 #[cfg(test)]
@@ -1826,6 +1870,38 @@ mod tests {
         // 其他形狀沒有漏掉：`Some(\"…\")` 只有 PRIVATE KEY，`then_some` 只有 AKIA
         assert_eq!(body.matches("return Some(").count(), 1);
         assert_eq!(body.matches("then_some(").count(), 1);
+    }
+
+    /// 位置：第幾行與類別，不含內容；同一處只列一次，被換行切開的算在開頭那一行。已設定的秘密另外判斷
+    #[test]
+    fn key_spots_give_line_and_kind_only() {
+        let run = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6";
+        let spots = |s: &str| -> Vec<(u64, &str)> { key_spots(s).into_iter().map(|x| (x.line, x.kind)).collect() };
+        assert_eq!(spots("no keys\nuses the glpat- prefix"), []);
+        assert_eq!(
+            spots(&format!("字\r\nx glpat-{run} glpat-{run}\n\nAKIAABCDEFGHIJKLMN01")),
+            [(2, "glpat-"), (4, "AKIA")]
+        );
+        assert_eq!(
+            spots(&format!("a\nGHP_{}\n{}\nend", &run[..9], &run[9..])),
+            [(2, "ghp_")]
+        );
+        assert_eq!(
+            spots("x\n-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"),
+            [(2, "PRIVATE KEY"), (4, "PRIVATE KEY")]
+        );
+        // key 形狀不算已設定的秘密；已設定的以原文、換行切開、base64、hex 都認得
+        let secret = format!("glpat-{run}");
+        assert!(!has_secret(&secret, &[]));
+        let hex: String = secret.bytes().map(|b| format!("{b:02X}")).collect();
+        for s in [
+            secret.clone(),
+            format!("{}\n{}", &secret[..12], &secret[12..]),
+            base64(secret.as_bytes()),
+            hex,
+        ] {
+            assert!(has_secret(&s, std::slice::from_ref(&secret)), "{s}");
+        }
     }
 
     /// push 會擋的 key 形狀，留言一樣拒絕；以空白、看不見的字元、大小寫、程式碼區塊切開也擋。

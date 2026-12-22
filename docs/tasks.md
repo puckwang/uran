@@ -103,6 +103,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 例外：`comment_on` 對範圍內任一 MR、Issue 留言，依 `gitlab.comment_any`，預設每則核准
     - 每個呼叫的結果寫一筆主機稽核 `gitlab`，見[欄位](configuration.md#稽核)
     - 留言、MR 描述先比對已知秘密與 key 形狀 (與 push 同一份)，命中就拒絕；`gitlab.push_key_shapes = notify` 不影響留言
+        - 你在 WebUI 寫的文字含 key 形狀時改為[確認後可送](web/gitlab.md#內容像金鑰)；已知秘密照樣拒絕
     - 已知秘密是 `uran secret` 的秘密，與私有套件 registry 的憑證 `registry-<名稱>`
     - basic 憑證另比對密碼本身
     - push 逐 commit 掃描差異與訊息，不只最終差異，見 [oberon](../moons/oberon/docs/architecture.md)
@@ -136,7 +137,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - `read mr`：`gitlab.exclude` 的專案不建立核准
     - 核准綁定請求內容的 hash、agent 與任務，push 綁定 commit SHA
     - 核准只能用一次
-    - 每個 agent 最多 20 筆等待中的 (各自計算，uran 自己建立的不限)，同一種 GitLab 操作、留言、提問、回覆各最多 3 筆，超過時拒絕
+    - 每個 agent 最多 20 筆等待中的 (各自計算，uran 自己建立的不限)，同一種 GitLab 操作、留言、提問、回覆各最多 3 筆，超過時拒絕；上限可依 Agent 調整 ([`pending_approvals`、`pending_per_action`](configuration.md#agents名稱))
     - 等待中的請求 24 小時未處理即過期；核准後的有效期從核准時重新起算 24 小時
     - 已核准的大 MR 確認、提問 (`ask`) 與舊版的不受信任任務核准 (`auto untrusted`) 不過期
     - 任務取消時，它等待中與已核准未使用的核准失效

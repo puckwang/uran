@@ -22,7 +22,9 @@ use uran_web_proto::admin::{
 };
 use uran_web_proto::dashboard::{DashboardView, QuotaView};
 use uran_web_proto::registry::UpstreamView;
-use uran_web_proto::review::{DraftDelete, DraftIds, DraftList, DraftPublish, Published, ReplyText, ReplyView};
+use uran_web_proto::review::{
+    DraftDelete, DraftIds, DraftList, DraftPublish, KeyWarning, Published, ReplyText, ReplyView,
+};
 use uran_web_proto::settings::{
     Change, ConfigCancel, ConfigCheck, ConfigSaved, ConfigSet, ConfigView, MigrationView, SecretName, SecretSet,
     SecretValue, SettingKey, SettingValue,
@@ -144,6 +146,8 @@ struct ErrorOut<'a> {
     error: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     field: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_warning: Option<&'a KeyWarning>,
 }
 
 /// 寫入類成功時的 `{}` (core 的結果不轉給前端)
@@ -201,6 +205,19 @@ fn error(status: StatusCode, msg: &str) -> Response<Body> {
         &ErrorOut {
             error: msg,
             field: None,
+            key_warning: None,
+        },
+    )
+}
+
+/// 409：內容含 key 形狀，還沒送出；前端列出位置，使用者確認後帶 `confirm` 重送
+fn key_warning(w: &KeyWarning) -> Response<Body> {
+    json_response(
+        StatusCode::CONFLICT,
+        &ErrorOut {
+            error: "the text looks like it contains a key; confirm to send it anyway",
+            field: None,
+            key_warning: Some(w),
         },
     )
 }
@@ -212,6 +229,7 @@ fn invalid(e: Invalid) -> Response<Body> {
         &ErrorOut {
             error: e.reason,
             field: (!e.field.is_empty()).then_some(e.field),
+            key_warning: None,
         },
     )
 }
@@ -629,6 +647,7 @@ pub async fn topic_snapshot(app: &App, route: Route, q: &Params) -> stream::Snap
         body: serde_json::to_vec(&ErrorOut {
             error: msg,
             field: None,
+            key_warning: None,
         })
         .unwrap_or_default()
         .into(),
@@ -799,23 +818,39 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         }
         Route::Decide(id, approve) => {
             // 拒絕：沒有參數；核准：可帶回覆 (propose_reply) 編輯後的內容 `text`
-            let text = if approve && !body.is_empty() {
+            let (text, confirm) = if approve && !body.is_empty() {
                 let raw: RawDecide = try_parse!(structure(body));
-                match raw.text {
+                let text = match raw.text {
                     Some(t) => Some(try_parse!(typed::<ReplyText>(json!(t), "text"))),
                     None => None,
-                }
+                };
+                let confirm = match raw.confirm {
+                    Some(c) => Some(try_parse!(typed::<ag::Sha256Hex>(json!(c), "confirm"))),
+                    None => None,
+                };
+                (text, confirm)
             } else {
                 try_parse!(empty_body(body));
-                None
+                (None, None)
             };
             // 核准時直接套用的變更 (套件、轉移、轉送) 的說明：限制長度、換掉隱藏字元後回給畫面
             let r = core
-                .call::<uran_web_proto::admin::DecideResult>(user, Op::ApprovalsDecide(Decide { id, approve, text }))
+                .call::<uran_web_proto::admin::DecideResult>(
+                    user,
+                    Op::ApprovalsDecide(Decide {
+                        id,
+                        approve,
+                        text,
+                        confirm,
+                    }),
+                )
                 .await;
             // 決定後總覽要立即反映；失敗時也清 (可能已經處理)
             app.invalidate_overview();
             match r {
+                Ok(uran_web_proto::admin::DecideResult {
+                    key_warning: Some(w), ..
+                }) => key_warning(&w),
                 Ok(mut v) => {
                     v.applied = v.applied.map(|a| core_message(&a));
                     json_response(StatusCode::OK, &v)
@@ -1205,6 +1240,9 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             let r = core.call::<gv::Updated>(user, Op::GitLabUpdate(args)).await;
             app.invalidate_overview();
             match r {
+                Ok(gv::Updated {
+                    key_warning: Some(w), ..
+                }) => key_warning(&w),
                 Ok(v) => json_response(StatusCode::OK, &v),
                 Err(e) => core_error(e),
             }
@@ -1439,6 +1477,9 @@ struct RawLogin {
 struct RawDecide {
     #[serde(default)]
     text: Option<serde_json::Value>,
+    /// 內容含 key 形狀時的確認
+    #[serde(default)]
+    confirm: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]

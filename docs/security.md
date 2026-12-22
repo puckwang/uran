@@ -264,6 +264,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 用量分析頁的 Session 詳細由 core 讀 agent 可寫的 transcript (`~/.uran/agent/claude/projects/`)：每一層都不跟隨 symlink、限制大小與行長，只取 metadata (token、tool 名稱、結果大小)，不讀內容；只讀用量表中這個 Agent 有紀錄的 session；一個 session 合計最多讀 256 MiB，回覆超過上限時減少時間軸的點數
     - `usage_report` 的 session 要屬於呼叫的 Agent (同 id 的 WebUI 對話的 Agent，沒有時為最早回報它的)；agent 容器共用 Claude 狀態目錄，本來就讀得到其他 Agent 的 transcript，這裡只防誤用
 - **Agent 可調整自己的設定**：`tune_self` 只開放低風險的欄位與窄範圍 (模型、subagent 模型、parallel、壓縮、1M context、read_gate)，每 24 小時 10 次，寫稽核
+    - 等待中的核准上限 (`pending_approvals`、`pending_per_action`) 不開放：調高後 Agent 可以塞滿核准清單，讓重要的請求難以看到
     - 請求要來自 Agent 的 Environment；同一個 Environment 的其他 Agent 仍可冒用名稱調它的設定 (同 agent 身分可偽造)
     - 換成較大的模型、提高 parallel 會增加用量，Agent 要在回覆中告訴使用者
 - **Issue 草稿**：`draft_issue` 只回預填的 `github.com` 網址，uran 不連線、不持有 token；含秘密、主機路徑、GitLab 主機名稱時拒絕
@@ -343,6 +344,10 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **回覆的預覽**：Agent 寫的 markdown 在 WebUI 渲染：不解析 HTML、不顯示圖片、只有 `https:` 的連結，不用 `innerHTML`
     - 預覽與 GitLab 的渲染可能不同，發出前仍經清洗
 - **秘密比對只是輔助檢查**：留言只比對已知秘密的原文、base64、hex 與 key 形狀
+    - 你在 WebUI 寫的留言、標題、描述、分支名稱，與編輯過的回覆含 key 形狀時，確認後可送出：確認錯了，真的憑證 (uran 沒有設定的) 就公開在 GitLab 上，要撤銷
+        - 確認綁定目標與內容的 SHA-256，改了要重新確認；稽核記下已確認與位置，不記內容
+        - 已設定的秘密一律拒絕，優先於警告；有設定的秘密讀不到時，含 key 形狀的也不能確認
+        - Agent 寫的內容不能確認略過：沒有編輯的回覆照 Agent 的規則拒絕
     - push 在每個位置比對指紋與 key 形狀
     - 分散到多行、其他編碼的秘密可繞過
     - 大的 push 核准後一次最多可推 5000 個 commit，影響變大

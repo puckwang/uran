@@ -274,6 +274,22 @@ export interface AuditQuery {
 export interface ApiErrorBody {
   error: string;
   field?: string;
+  /** 409：內容含 key 形狀，還沒送出 */
+  key_warning?: KeyWarning;
+}
+
+/** 送出的文字中一處像 key 的內容：欄位、第幾行 (1 起算)、類別 (`glpat-`、`PRIVATE KEY` 等)；不含內容 */
+export interface KeyHit {
+  field: string;
+  line: number;
+  kind: string;
+}
+
+/** 確認後以同一份內容加上 `confirm` 重送 (改過內容就要重新確認)；`hits` 最多 20 處 */
+export interface KeyWarning {
+  confirm: string;
+  hits: KeyHit[];
+  total: number;
 }
 
 /**
@@ -482,6 +498,9 @@ export interface AgentDetail {
   subagent_model?: string | null;
   /** 不帶 limit 讀整份時擋下的檔案大小 (bytes，0 關閉)；null 為預設 (40000) */
   read_gate?: number | null;
+  /** 等待中的核准上限；沒有時為預設 (全部 20、同一種操作 3) */
+  pending_approvals?: number | null;
+  pending_per_action?: number | null;
   /** `/workspace/<name>/CLAUDE.md` (沒有時為空字串) */
   memory: string;
   /** Tool 權限 (settings.json) */

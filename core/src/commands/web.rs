@@ -955,10 +955,10 @@ impl Masker {
         self.text(s, MAX_FIELD_CHARS)
     }
 
-    /// 含已設定的秘密 (原文、base64、hex) 或 key 樣式 ([`crate::sanitize::leaks_secret`])
-    pub(super) fn leaks(&self, s: &str) -> bool {
+    /// 含已設定的秘密 (原文、base64、hex；[`crate::sanitize::has_secret`])
+    pub(super) fn has_secret(&self, s: &str) -> bool {
         let secrets = self.secrets.read().unwrap_or_else(|e| e.into_inner());
-        crate::sanitize::leaks_secret(s, &secrets)
+        crate::sanitize::has_secret(s, &secrets)
     }
 }
 
@@ -1160,7 +1160,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             match s.approval(id_i64(a.id)).map_err(internal)? {
                 Some(ap) if ap.status == "pending" => {}
                 // 已核准但套用失敗 (套件、轉送、轉移)：再核准一次即重試套用 (編輯內容與拒絕不接受)
-                Some(ap) if a.approve && a.text.is_none() && super::envs::reapplicable(&ap) => {
+                Some(ap) if a.approve && a.text.is_none() && a.confirm.is_none() && super::envs::reapplicable(&ap) => {
                     audit_first(
                         ctx,
                         "web",
@@ -1178,7 +1178,12 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 _ => return Err(format!("approval {} is not pending (or does not exist)", a.id.get())),
             }
             // 回覆的核准 (propose_reply)：發出的內容 (使用者可能編輯過) 與 SHA-256 在核准時一起寫入
-            let reply = super::web_review::prepare_reply(&s, mask, a.id, a.approve, a.text.as_ref())?;
+            let reply = match super::web_review::prepare_reply(ctx, &s, mask, a)? {
+                super::web_review::Prepared::Other => None,
+                super::web_review::Prepared::Ready(r) => Some(r),
+                // 編輯的內容含 key 形狀：不核准，等使用者確認
+                super::web_review::Prepared::Ask(w) => return Ok(json!({"key_warning": w})),
+            };
             let mut fields = json!({"op": "approvals.decide", "approval_id": a.id.get(), "approve": a.approve});
             if let Some(r) = &reply {
                 fields["reply"] = r.audit.clone();
@@ -3026,6 +3031,7 @@ mod tests {
             sha256: assets::sha256_hex(b"hello"),
             edited_body: None,
             final_sha256: None,
+            key_shapes_confirmed: false,
         };
         let reply = s
             .request_approval(
@@ -4685,6 +4691,65 @@ mod tests {
         assert_eq!(new["ok"], true);
         let fresh = Config::load(&c.home).unwrap().agents["fresh"].clone();
         assert_eq!((fresh.modes.len(), fresh.thread_depth, fresh.effort), (0, 1, None));
+    }
+
+    /// 等待中的核准上限：agents.save 省略保留、`null` 回到預設；提高記 loosening；範圍外與型別混淆拒絕且設定不變
+    #[test]
+    fn agents_save_sets_pending_limits() {
+        let (_t, c) = ctx();
+        let save = |extra: Value| {
+            let mut args = json!({"name": "lead", "environment": "default", "model": null, "permission_mode": null,
+                                  "coordinates": []});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            call(
+                &c,
+                &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": args}).to_string(),
+            )
+        };
+        let looser = || {
+            audit_lines(&c)
+                .lines()
+                .rfind(|l| l.contains("settings_changed"))
+                .unwrap()
+                .contains(r#""loosening":true"#)
+        };
+        let limits = || {
+            let r = call(
+                &c,
+                r#"{"id":2,"op":"agents.get","actor":"uran","args":{"name":"lead"}}"#,
+            );
+            (
+                r["result"]["pending_approvals"].clone(),
+                r["result"]["pending_per_action"].clone(),
+            )
+        };
+        for (args, want, loosening) in [
+            (json!({}), (Value::Null, Value::Null), false),
+            (json!({"pending_approvals": 50}), (json!(50), Value::Null), true),
+            (json!({"model": "opus"}), (json!(50), Value::Null), false),
+            (json!({"pending_per_action": 1}), (json!(50), json!(1)), false),
+            (json!({"pending_per_action": null}), (json!(50), Value::Null), true),
+            (json!({"pending_approvals": null}), (Value::Null, Value::Null), false),
+        ] {
+            assert_eq!(save(args.clone())["ok"], true, "{args}");
+            assert_eq!((limits(), looser()), (want, loosening), "{args}");
+        }
+        for bad in [
+            json!(0),
+            json!(-1),
+            json!(101),
+            json!(300),
+            json!(20.5),
+            json!("20"),
+            json!(true),
+            json!([20]),
+        ] {
+            assert_eq!(save(json!({"pending_approvals": bad}))["ok"], false, "{bad}");
+        }
+        assert_eq!(save(json!({"pending_per_action": 21}))["ok"], false);
+        assert_eq!(limits(), (Value::Null, Value::Null));
     }
 
     /// 代你核准 (approves)：agents.get 回傳實際的清單 (沒設時為預設)；省略保留、有送才改；多了請求記 loosening，

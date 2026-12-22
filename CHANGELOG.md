@@ -19,7 +19,7 @@
 ### Security
 - **不相容**：push 的秘密掃描改讀原始的 commit 內容；宣告 UTF-8 以外的 `encoding` 或 header 無法解讀的 commit 每次都要你核准 (`auto` 與主對話不能代替)，不再有內容掃不到就推上去
 - push 的秘密掃描也檢查檔案路徑與新分支名稱中已設定的秘密
-- agent 與你在 WebUI 送出的 GitLab 留言、MR 標題與描述，含 key 形狀 (`glpat-`、`ghp_`、`AKIA`、私鑰等) 時拒絕；以前只檢查 `sk-ant-`。`gitlab.push_key_shapes = notify` 只影響 push
+- agent 送出的 GitLab 留言、MR 標題與描述，含 key 形狀 (`glpat-`、`ghp_`、`AKIA`、私鑰等) 時拒絕；以前只檢查 `sk-ant-`。你在 WebUI 寫的 (含編輯過的回覆) 改為警告並指出位置，確認後可送；已設定的秘密一律拒絕。`gitlab.push_key_shapes = notify` 只影響 push
 - GitLab 留言清洗補上以編碼、連結目的地或方括號語法寫的 mention、跨專案引用與 GitLab 網址 (`docs/a.md#1-intro` 這類相對連結會變成純文字)；agent 開 MR 的標題也依 `gitlab.comment_filters` 清洗，`draft_issue` 的秘密檢查也看編碼過的內容
 - **不相容**：Bash 規則改依 bash 的語法解析指令，原本比對不到的寫法也會套用 deny、詢問規則：
     - 換順序、合併或縮寫的選項，包裝指令與選項內的指令，heredoc、由 stdin 或 `xargs` 補上的指令，`uran-bg start` 之後的指令
@@ -78,7 +78,7 @@
 #### 任務、核准與 GitLab
 - **不相容**：需要核准的留言超過 1500 字元時拒絕，不再截斷後送核准；程式碼行的留言在核准摘要列出 `檔案:行`
 - **不相容**：agent 的 `review` 做 approve、unapprove 時不能帶說明，改用 `comment` 另外留言；以前說明會默默丟掉
-- 每個 agent 最多 20 筆等待中的核准，同一種操作最多 3 筆，超過時拒絕；WebUI 一定列出所有等待中的核准
+- 每個 agent 最多 20 筆等待中的核准，同一種操作最多 3 筆，超過時拒絕；可依 Agent 調整 (`uran agent <名稱> --pending-approvals`、`--pending-per-action` 或 WebUI 的 Agent 頁，調高需確認)；WebUI 一定列出所有等待中的核准
 - 任務完成、失敗或轉移時，還沒執行的 GitLab 操作、轉移等核准一併失效，不再等你核准了卻不會執行
 - 已核准的 GitLab 操作確定沒有送出時 (oberon 未連線、限流等) 不再用掉核准
 - 任務送回佇列時清掉指定的 Agent 並說明原本是誰，「交給其他 Agent」不再因此失敗

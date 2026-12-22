@@ -450,6 +450,63 @@ test("留言：送出期間接著打的字不清掉；失敗時還原送出的�
   await expect(note).toHaveValue("接著打的字");
 });
 
+test("留言像金鑰：指出位置並詢問；取消保留草稿，改過內容要重新確認，確認後送出", async ({ page }) => {
+  const s = await item(page);
+  await page.route("**/api/gitlab/update", (r) => {
+    const b = r.request().postDataJSON() as { body: string; confirm?: string };
+    s.updates.push(b);
+    const line = b.body.split("\n").findIndex((l) => l.includes("glpat-")) + 1;
+    const confirm = String(line).repeat(64);
+    if (line === 0 || b.confirm === confirm) return json(r, { ok: true });
+    return json(r, { error: "the text looks like it contains a key; confirm to send it anyway", key_warning: { confirm, hits: [{ field: "body", line, kind: "glpat-" }], total: 1 } }, 409);
+  });
+  await login(page);
+  await page.goto("/#/gitlab?item=7!1");
+  const note = page.getByRole("textbox", { name: "留言", exact: true });
+  const send = page.getByRole("button", { name: "留言", exact: true });
+  const ask = page.getByRole("dialog", { name: "內容像金鑰" });
+  await note.fill("範例：\nglpat-example");
+  await send.click();
+  await expect(ask).toContainText("留言第 2 行");
+  await expect(ask).toContainText("glpat-");
+  await expect(ask).not.toContainText("example");
+  await ask.getByRole("button", { name: "取消" }).click();
+  await expect(ask).toHaveCount(0);
+  await expect(note).toHaveValue("範例：\nglpat-example");
+  await expect(page.getByText("沒有送出，內容保留在畫面上").first()).toBeVisible();
+  // 改過內容：再問一次，位置是新的；換頁視為取消，回來草稿還在
+  await note.fill("glpat-example");
+  await send.click();
+  await expect(ask).toContainText("留言第 1 行");
+  await page.evaluate(() => (location.hash = "#/tasks"));
+  await expect(ask).toHaveCount(0);
+  await page.goto("/#/gitlab?item=7!1");
+  await expect(note).toHaveValue("glpat-example");
+  expect(s.updates.every((u) => !("confirm" in u))).toBe(true);
+  await send.click();
+  await ask.getByRole("button", { name: "仍要送出" }).click();
+  await expect(page.locator(".toast-t").filter({ hasText: "已留言" })).toBeVisible();
+  await expect(note).toHaveValue("");
+  expect(s.updates.at(-1)).toMatchObject({ body: "glpat-example", confirm: "1".repeat(64) });
+  expect(s.updates).toHaveLength(4);
+});
+
+test("編輯標題與描述：內容像金鑰時取消，對話框與修改都保留", async ({ page }) => {
+  await item(page);
+  await page.route("**/api/gitlab/update", (r) => json(r, { error: "the text looks like it contains a key; confirm to send it anyway", key_warning: { confirm: "2".repeat(64), hits: [{ field: "description", line: 1, kind: "glpat-" }], total: 1 } }, 409));
+  await login(page);
+  await page.goto("/#/gitlab?item=7!1");
+  await page.getByRole("button", { name: "編輯標題與描述" }).click();
+  const dialog = page.getByRole("dialog", { name: "編輯標題與描述" }).first();
+  await dialog.getByLabel("描述").fill("glpat-example");
+  await dialog.getByRole("button", { name: "儲存" }).click();
+  const ask = page.getByRole("dialog", { name: "內容像金鑰" });
+  await expect(ask).toContainText("描述第 1 行");
+  await page.keyboard.press("Escape");
+  await expect(ask).toHaveCount(0);
+  await expect(dialog.getByLabel("描述")).toHaveValue("glpat-example");
+});
+
 test("編輯標題與描述：改過後按 Esc 或取消先問，沒改直接關閉", async ({ page }) => {
   await item(page);
   await login(page);
