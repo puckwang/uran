@@ -1,4 +1,5 @@
-//! agent image 的 `entrypoint.sh`：所有 Environment 共用 agent home，同時啟動與殘留的 `.gitconfig.lock` 都不會讓容器啟動失敗。
+//! agent image 的 `entrypoint.sh`：所有 Environment 共用 agent home，同時啟動、殘留的 `.gitconfig.lock` 與
+//! 改壞的 `~/.gitconfig` 都不會讓容器啟動失敗。
 
 #![cfg(target_os = "linux")]
 
@@ -108,4 +109,56 @@ fn a_stale_gitconfig_lock_is_removed() {
     check(start(t.path()));
     assert!(!t.path().join(".gitconfig.lock").exists());
     assert_eq!(git_config(t.path(), "credential.helper"), ["env"]);
+}
+
+/// 單值的鍵有多個值：全部換成 uran 的值，其他設定不動
+#[test]
+fn repeated_git_settings_are_replaced() {
+    let t = home();
+    std::fs::write(
+        t.path().join(".gitconfig"),
+        "[credential]\n\thelper = store\n\thelper = cache\n[status]\n\tshort = false\n\tshort = false\n[user]\n\tname = x\n",
+    )
+    .unwrap();
+    check(start(t.path()));
+    assert_eq!(git_config(t.path(), "credential.helper"), ["env"]);
+    assert_eq!(git_config(t.path(), "status.short"), ["true"]);
+    assert_eq!(git_config(t.path(), "user.name"), ["x"]);
+}
+
+/// 語法錯誤的設定檔 (含 XDG 的位置)：改名保留、警告並重建；被 include 的檔案壞掉時也照常啟動
+#[test]
+fn a_broken_gitconfig_never_stops_the_container() {
+    for file in [".gitconfig", ".config/git/config"] {
+        let t = home();
+        let path = t.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "[core\n").unwrap();
+        let o = start(t.path()).wait_with_output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success(), "{file}: {err}");
+        assert!(err.contains("cannot be parsed; moved to"), "{file}: {err}");
+        assert_eq!(git_config(t.path(), "credential.helper"), ["env"], "{file}");
+        assert_eq!(git_config(t.path(), "url.uran::.insteadOf"), ["/mirrors/"], "{file}");
+        let kept = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().contains(".broken-"))
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(kept.path()).unwrap(), "[core\n", "{file}");
+    }
+    // 只有 XDG 的壞掉：好的 ~/.gitconfig 不動
+    let t = home();
+    std::fs::create_dir_all(t.path().join(".config/git")).unwrap();
+    std::fs::write(t.path().join(".config/git/config"), "[core\n").unwrap();
+    std::fs::write(t.path().join(".gitconfig"), "[user]\n\tname = x\n").unwrap();
+    check(start(t.path()));
+    assert_eq!(git_config(t.path(), "user.name"), ["x"]);
+    let t = home();
+    std::fs::write(t.path().join("extra"), "[core\n").unwrap();
+    std::fs::write(t.path().join(".gitconfig"), "[include]\n\tpath = ~/extra\n").unwrap();
+    let o = start(t.path()).wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    assert!(err.contains("warn: git config failed"), "{err}");
 }
