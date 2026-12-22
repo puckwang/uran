@@ -111,16 +111,16 @@ append() {
 
 # git 設定指向的全域檔案 (路徑放在 REPLY)：global_file <鍵> <預設檔案>。沒有設定時設為預設檔案。
 # 指向 FIFO 等時所有 Environment 的 git 都會卡住：預設檔案改名移開；別的路徑不移動 (可能是別的用途)，改用預設檔案。
-# 目錄 git 只警告、不會卡住，照舊
+# 目錄 git 只警告、不會卡住，照舊；/dev/null (含指向它的 symlink) 是使用者停用，保留不動
 global_file() {
   local cur
   cur="$(ggit --type=path --get "$1" 2>/dev/null)" || cur=""
   REPLY="${cur:-$2}"
-  if [[ "$REPLY" != "$2" && "$REPLY" != /dev/null && ! -d "$REPLY" ]] && odd "$REPLY"; then
+  if [[ "$REPLY" != "$2" && ! "$REPLY" -ef /dev/null && ! -d "$REPLY" ]] && odd "$REPLY"; then
     echo "[entrypoint] warn: $1 is $REPLY, which is not a regular file; using $2" >&2
     REPLY="$2"
   fi
-  [[ "$REPLY" != "$2" ]] || usable "$2" || true
+  [[ "$REPLY" != "$2" || "$2" -ef /dev/null ]] || usable "$2" || true
   [[ "$REPLY" == "$cur" ]] || gset "$1" "$REPLY"
 }
 

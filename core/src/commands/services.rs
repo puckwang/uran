@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::{Context, agent, build, daemon};
-use crate::assets;
+use crate::assets::{self, SERVICES_STAMP};
 use crate::cli::Service;
 use crate::config;
 use crate::engine::Kind;
@@ -16,8 +16,6 @@ use crate::time::{self, DAY_MS};
 
 /// image 的輸入 hash (見 [`build_hash`])；不同就重建
 const BUILD_STAMP: &str = "state/build.stamp";
-/// agent 以外的服務設定 (compose、設定檔、啟用的服務) 的 hash；不同就重建這些服務
-const SERVICES_STAMP: &str = "state/services.stamp";
 /// agent 容器的輸入 (image、compose、compose 變數：token、路徑、身分) 的 hash；不同就重建 agent
 const AGENT_STAMP: &str = "state/agent.stamp";
 
@@ -582,22 +580,7 @@ fn stamped(ctx: &Context, service: Service) -> Result<bool> {
 /// 只套用了 `service` (`hash`：套用前的 [`service_hash`])：stamp 只更新它的那一行。其他行保留舊的，
 /// 還沒套用的變更 (其他服務、compose、image) 下次 `uran start` 才會套用；沒有這一行 (舊版的 stamp、還沒啟動過) 時不動
 fn stamp_service(ctx: &Context, service: Service, hash: &str) -> Result<()> {
-    let prefix = format!("{} ", service.name());
-    let old = read_stamp(ctx, SERVICES_STAMP);
-    if !old.lines().any(|l| l.starts_with(&prefix)) {
-        return Ok(());
-    }
-    let new: Vec<String> = old
-        .lines()
-        .map(|l| {
-            if l.starts_with(&prefix) {
-                format!("{prefix}{hash}")
-            } else {
-                l.to_string()
-            }
-        })
-        .collect();
-    write_stamp(ctx, SERVICES_STAMP, &new.join("\n"))
+    assets::set_stamp_line(&ctx.home.root, service.name(), hash)
 }
 
 /// agent 容器的 hash：image 的輸入、compose、compose 變數 (值的 hash)、使用者層級的 Claude 設定的內容
@@ -3122,6 +3105,84 @@ mod tests {
                 "{broken}: `uran start` must recreate"
             );
             std::fs::remove_file(t.path().join("down")).unwrap();
+        }
+    }
+
+    /// 繞過：沒有容器引擎時存檔 (容器沒有 `uran stop`，引擎恢復後自行啟動並讀到新的設定)，之後改回：不能因為內容與
+    /// 上次成功的紀錄相同就說已套用。每個改變 egress、portia 設定的呼叫端都經過寫檔的地方
+    #[test]
+    fn a_change_saved_without_an_engine_is_not_trusted_after_reverting() {
+        use super::super::{envs, learn, policy, web};
+        type Change = fn(&mut Context);
+        fn with_package(c: &Context) -> Config {
+            let mut cfg = c.cfg.clone();
+            cfg.package.npm.push("leftpad".into());
+            cfg
+        }
+        fn with_domain(c: &Context) -> Config {
+            let mut cfg = c.cfg.clone();
+            assert!(policy::allow_domain(&mut cfg, "x.example").unwrap());
+            cfg
+        }
+        let cases: [(&str, &str, Change); 8] = [
+            ("policy package", "portia", |c| {
+                let cfg = with_package(c);
+                policy::save_and_apply(c, cfg, Service::Portia, serde_json::json!({})).unwrap();
+            }),
+            ("policy network", "egress", |c| {
+                let cfg = with_domain(c);
+                policy::save_and_apply(c, cfg, Service::Egress, serde_json::json!({})).unwrap();
+            }),
+            ("env package", "portia", |c| {
+                let cfg = with_package(c);
+                envs::save(c, cfg, serde_json::json!({})).unwrap();
+            }),
+            ("env network", "egress", |c| {
+                let cfg = with_domain(c);
+                envs::save(c, cfg, serde_json::json!({})).unwrap();
+            }),
+            ("web package", "portia", |c| {
+                let user = uran_web_proto::Username::parse("uran").unwrap();
+                let event = serde_json::json!({});
+                web::apply_settings(c, c.cfg.clone(), &user, Service::Portia, event, |cfg| {
+                    cfg.package.npm.push("leftpad".into());
+                    Ok(())
+                })
+                .unwrap();
+            }),
+            ("web learn", "portia", |c| learn::web_begin(c, 5).unwrap()),
+            ("settings.toml edited", "egress", |c| {
+                with_domain(c).save(&c.home).unwrap();
+                assert!(c.reload().unwrap());
+            }),
+            ("gitlab host", "base", |c| {
+                let mut cfg = c.cfg.clone();
+                cfg.gitlab.enabled = true;
+                cfg.gitlab.url = "https://gitlab.example.com".into();
+                assets::write_build_dir(&c.home.build_dir(), &cfg, None).unwrap();
+            }),
+        ];
+        let up = "case \"$*\" in *' up '*) echo x >> $DIR/ups ;; esac";
+        for (name, line, change) in cases {
+            let (t, ctx) = fake_docker("echo portia", up);
+            let ups = || std::fs::read_to_string(t.path().join("ups")).map_or(0, |s| s.lines().count());
+            let current = services_hash(&ctx).unwrap();
+            write_stamp(&ctx, SERVICES_STAMP, &current).unwrap();
+            // 內容沒有改變：紀錄不動
+            assets::write_build_dir(&ctx.home.build_dir(), &ctx.cfg, None).unwrap();
+            assert_eq!(read_stamp(&ctx, SERVICES_STAMP), current, "{name}");
+            let mut offline = Context::for_test(ctx.home.clone(), ctx.cfg.clone());
+            assert!(offline.engine().is_err());
+            change(&mut offline);
+            // 引擎恢復，改回原設定
+            assets::write_build_dir(&ctx.home.build_dir(), &ctx.cfg, None).unwrap();
+            assert_eq!(services_hash(&ctx).unwrap(), current, "{name}");
+            let stamp = read_stamp(&ctx, SERVICES_STAMP);
+            for (old, new) in current.lines().zip(stamp.lines()) {
+                assert_eq!(old != new, old.starts_with(line), "{name}: {new}");
+            }
+            assert!(apply(&ctx, Service::Portia).unwrap(), "{name}");
+            assert_eq!(ups(), usize::from(line == "portia"), "{name}");
         }
     }
 

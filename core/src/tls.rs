@@ -313,7 +313,7 @@ fn publish(dir: &Path, build: &Path) -> Result<()> {
         for e in entries.flatten() {
             let name = e.file_name();
             if name != CA_FILE && name.to_string_lossy() != format!("{hash}.0") {
-                let _ = crate::assets::remove_tree(&e.path());
+                let _ = crate::assets::remove_config(build, &Path::new(CA_DIR).join(&name));
             }
         }
     }
