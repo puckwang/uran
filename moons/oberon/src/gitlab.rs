@@ -19,6 +19,8 @@ pub const SEND_BUDGET: Duration = Duration::from_secs(45);
 /// 可重試的錯誤最多重試幾次，與重試前等待的合計上限
 const MAX_RETRIES: u32 = 2;
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(5);
+/// 一個 JSON 回應的上限：遠大於正常的一頁 (100 筆)，只防止巨大的 test report、diff 用完記憶體
+const MAX_JSON_BYTES: usize = 64 * 1024 * 1024;
 /// 錯誤訊息的固定前綴：確定沒有改動 GitLab (限流、期限到了還沒送出、連不上 GitLab、讀取失敗)，可以重試。
 /// 控制通道以此在回覆加上 `retry: true` (只用於單一寫入的 op，見 `control.rs`)
 pub const NOT_SENT: &str = "not sent: ";
@@ -31,6 +33,37 @@ pub const MAY_HAVE: &str = "may have been applied";
 pub fn maybe_applied(e: &str) -> bool {
     let rejected = e.contains(": HTTP 4") && !e.contains(MAY_HAVE);
     !(rejected || e.starts_with(NOT_SENT) || e.starts_with("GET ") || e.ends_with(" was not found"))
+}
+
+/// 讀不到回應的 body
+#[derive(Debug)]
+enum BodyError {
+    TooLarge(usize),
+    Read(reqwest::Error),
+}
+
+impl std::fmt::Display for BodyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge(max) => write!(f, "the response is larger than {} MiB", max / 1024 / 1024),
+            Self::Read(e) => e.fmt(f),
+        }
+    }
+}
+
+/// 逐段讀回應，超過 `max` bytes 時錯誤 (先看 Content-Length，不讀完)
+async fn read_body(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, BodyError> {
+    if resp.content_length().is_some_and(|n| n > max as u64) {
+        return Err(BodyError::TooLarge(max));
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| BodyError::Read(e.without_url()))? {
+        if out.len() + chunk.len() > max {
+            return Err(BodyError::TooLarge(max));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
 }
 
 /// 刪除 draft note 的結果 ([`GitLab::delete_draft`])
@@ -569,6 +602,65 @@ impl Note {
 }
 
 #[cfg(test)]
+mod body_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// 只送一次固定回應的伺服器
+    async fn serve(response: Vec<u8>) -> reqwest::Response {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let _ = s.read(&mut [0u8; 4096]).await;
+            let _ = s.write_all(&response).await;
+        });
+        Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(url)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    /// 上限 (含)：不論有沒有 Content-Length；宣稱太大的不讀就拒絕
+    #[tokio::test]
+    async fn responses_have_a_size_limit() {
+        let sized = |n: usize| {
+            [
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {n}\r\n\r\n").into_bytes(),
+                vec![b'x'; n],
+            ]
+            .concat()
+        };
+        let chunked = |n: usize| {
+            let mut v = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+            for _ in 0..n {
+                v.extend_from_slice(b"1\r\nx\r\n");
+            }
+            v.extend_from_slice(b"0\r\n\r\n");
+            v
+        };
+        for ok in [sized(1000), chunked(1000)] {
+            assert_eq!(read_body(serve(ok).await, 1000).await.unwrap().len(), 1000);
+        }
+        let claimed = b"HTTP/1.1 200 OK\r\nContent-Length: 99999999999\r\n\r\n".to_vec();
+        for (bad, max) in [(sized(1001), 1000), (chunked(1001), 1000), (claimed, MAX_JSON_BYTES)] {
+            assert!(matches!(
+                read_body(serve(bad).await, max).await,
+                Err(BodyError::TooLarge(_))
+            ));
+        }
+        assert_eq!(
+            BodyError::TooLarge(MAX_JSON_BYTES).to_string(),
+            "the response is larger than 64 MiB"
+        );
+    }
+}
+
+#[cfg(test)]
 mod note_tests {
     use super::*;
 
@@ -984,10 +1076,9 @@ impl GitLab {
         } else {
             format!(" ({MAY_HAVE})")
         };
-        let bytes = resp
-            .bytes()
+        let bytes = read_body(resp, MAX_JSON_BYTES)
             .await
-            .map_err(|e| format!("{method} {path}: {}{note}", e.without_url()))?;
+            .map_err(|e| format!("{method} {path}: {e}{note}"))?;
         if bytes.is_empty() {
             return Ok(Value::Null);
         }
@@ -1229,10 +1320,9 @@ impl GitLab {
             .get("x-total-pages")
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse().ok());
-        let bytes = resp
-            .bytes()
+        let bytes = read_body(resp, MAX_JSON_BYTES)
             .await
-            .map_err(|e| format!("GET {path}: {}", e.without_url()))?;
+            .map_err(|e| format!("GET {path}: {e}"))?;
         let items = serde_json::from_slice(&bytes).map_err(|e| format!("GET {path}: invalid JSON: {e}"))?;
         Ok((items, total))
     }
@@ -1670,19 +1760,11 @@ impl GitLab {
             return Err("invalid blob".into());
         }
         let path = format!("/projects/{project}/repository/blobs/{blob}/raw");
-        let mut resp = self.request(&Method::GET, &path, None, Retry::Idempotent).await?;
-        let mut out = Vec::new();
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| format!("GET {path}: {}", e.without_url()))?
-        {
-            if out.len() + chunk.len() > max {
-                return Err(format!("a file is larger than {} KiB", max / 1024));
-            }
-            out.extend_from_slice(&chunk);
-        }
-        Ok(out)
+        let resp = self.request(&Method::GET, &path, None, Retry::Idempotent).await?;
+        read_body(resp, max).await.map_err(|e| match e {
+            BodyError::TooLarge(_) => format!("a file is larger than {} KiB", max / 1024),
+            e => format!("GET {path}: {e}"),
+        })
     }
 
     /// 回覆在既有的 discussion (thread)；`discussion` 為 GitLab 回傳的 hex id。
