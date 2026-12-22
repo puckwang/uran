@@ -1,9 +1,10 @@
+import threadsRs from "../../../../core/src/commands/threads.rs?raw";
 import { describe, expect, it } from "vitest";
 import { approvalRisk, firstLines } from "../src/lib/approvals";
 import { checkName, gitlabRef, looksLikeUrl, checkRange, checkSettingsJson, isMrTask, modeText, moveItem, mrRef, runSeconds } from "../src/lib/fields";
 import { agentLabel, envContainerLabel } from "../src/lib/labels";
 import { parseRoute } from "../src/lib/router";
-import { approvalSorter, byExpiry, sortFor } from "../src/pages/Approvals";
+import { approvalSorter, byExpiry, decidedText, PARENT_DELAY_MS, scheduledApprovals, sortFor } from "../src/pages/Approvals";
 import { ApiError } from "../src/api/client";
 import { eachInOrder } from "../src/lib/batch";
 import { amendDraft, batchError, checkAnswer, checkIid, checkProject, inScope, mrRequest, needsHuman } from "../src/pages/Tasks";
@@ -225,6 +226,21 @@ describe("核准的風險", () => {
     const a = (id: number, expires: string) => ({ id, action: "", agent: "", task_id: 0, summary: "", status: "pending", created: "", expires });
     const list = [a(1, "2026-12-05T10:00:00Z"), a(2, "x"), a(3, "2026-12-05T09:00:00Z"), a(4, "2026-12-05T09:00:00Z")];
     expect([...list].sort(byExpiry).map((x) => x.id)).toEqual([3, 4, 1, 2]);
+  });
+  it("決定者：你、主對話、自動；沒有人決定 (逾期) 時不寫", () => {
+    expect([decidedText("user"), decidedText("auto"), decidedText("agent:lead"), decidedText(undefined), decidedText(null), decidedText("other")]).toEqual(["由你決定", "自動 (權限模式)", "主對話 lead", null, null, null]);
+  });
+  it("主對話的核准：30 秒倒數，過了生效時間還沒處理的不再顯示；其他通知與已處理的不算", () => {
+    expect(Number(/PARENT_DELAY_MS: i64 = ([0-9_]+);/.exec(threadsRs)![1]!.replace(/_/g, ""))).toBe(PARENT_DELAY_MS);
+    const at = Date.parse("2026-12-05T10:00:00.250Z");
+    const n = (approval_id: number, patch: object = {}) => ({ id: approval_id, created: "2026-12-05T10:00:00.250Z", agent: "dev", kind: "parent", text: "", approval_id, approval_status: "pending", ...patch });
+    const left = (now: number) => scheduledApprovals([n(1), n(2, { approval_status: "approved" }), n(3, { kind: "action" })], now);
+    expect([...left(at)]).toEqual([[1, 30]]);
+    expect([...left(at + 12_001)]).toEqual([[1, 18]]);
+    // 瀏覽器的時鐘較慢：不超過 30
+    expect([...left(at - 60_000)]).toEqual([[1, 30]]);
+    expect([...left(at + 30_000)]).toEqual([[1, 0]]);
+    expect(left(at + 35_000).size).toBe(0);
   });
   it("已處理：新的在前 (不依到期時間)", () => {
     const a = (id: number, expires: string) => ({ id, action: "", agent: "", task_id: 0, summary: "", status: "approved", created: "", expires });

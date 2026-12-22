@@ -4,7 +4,7 @@ import taskRunRs from "../../../../core/src/commands/task_run.rs?raw";
 import threadsRs from "../../../../core/src/commands/threads.rs?raw";
 import webChatsRs from "../../../../core/src/commands/web_chats.rs?raw";
 import mcpRs from "../../../miranda/src/mcp.rs?raw";
-import { errorText, isHostPortError, hostEventLabel, reasonText, toolLabel } from "../src/lib/coreText";
+import { errorText, isHostPortError, hostEventLabel, noticeText, reasonText, toolLabel } from "../src/lib/coreText";
 import { formatNumber, withDays } from "../src/lib/format";
 import { serviceRole } from "../src/lib/services";
 
@@ -84,6 +84,20 @@ describe("core 的代碼與訊息 → 中文", () => {
     const body = taskRunRs.split("#[cfg(test)]")[0]!.replace(/dlog!\([\s\S]*?\);/g, "");
     const all = [...body.matchAll(/"task: [^"\n]*"/g)].map((m) => m[0]).filter((x) => x !== '"task: "');
     expect(all.filter((x) => !cases.some((c) => c[0] === taskRunRs && c[1] === x))).toEqual([]);
+  });
+
+  it("通知：主對話的核准、批次分派暫停與放棄；字串與 core 相同，不認得的照原文", () => {
+    // Rust 的 `\\` 換行接續不影響：比對各段固定文字
+    const flat = (s: string) => s.replace(/\\\n\s+/g, "");
+    expect(threadsRs).toContain('"{} approved approval {id} ({}): {} — runs in 30 s unless you cancel"');
+    expect(noticeText("lead approved approval 5 (package): npm x 1.0.0\nnew — runs in 30 s unless you cancel")).toBe("主對話 lead 核准 #5 (套件申請)：npm x 1.0.0\nnew");
+    expect(threadsRs).toContain('"{} denied approval {id} ({})"');
+    expect(noticeText("lead denied approval 5 (package)")).toBe("主對話 lead 拒絕 #5 (套件申請)");
+    expect(flat(webChatsRs)).toContain("{agent}: its task turns keep failing right away, so {waiting} dispatched task(s) wait until {} (see the last failed task for the reason)");
+    expect(noticeText("dev: its task turns keep failing right away, so 3 dispatched task(s) wait until 14:05 (see the last failed task for the reason)")).toBe("dev 的任務一開始就失敗，佇列中的 3 個任務等到 14:05 再開始 (原因見最近失敗的任務)");
+    expect(flat(webChatsRs)).toContain("{agent}: gave up starting {} dispatched task(s) ({}{more}) after about 30 minutes: {why}; they stay in the Task List, start them again when it is fixed");
+    expect(noticeText("dev: gave up starting 2 dispatched task(s) (4, 7, …) after about 30 minutes: no container engine; they stay in the Task List, start them again when it is fixed")).toBe("dev 的 2 個任務 (#4, #7, …) 約 30 分鐘開始不了，已移出佇列：no container engine。任務還在清單，修好後再開始");
+    for (const raw of ["dev ran Bash x (rule y)", "x lead denied approval 5 (package)"]) expect(noticeText(raw)).toBe(raw);
   });
 
   it("操作失敗的訊息：整句比對，欄位前綴保留；不認得的為 null", () => {

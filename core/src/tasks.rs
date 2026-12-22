@@ -226,6 +226,9 @@ pub struct Notice {
     pub approval_status: Option<String>,
 }
 
+/// 要管理者注意、列入待處理 (鈴鐺) 的通知：push 的秘密與 key 形狀、批次分派暫停與放棄
+pub const ALERT_NOTICES: [&str; 5] = ["secret", "secret_pushed", "key_shape", "dispatch", "dispatch_dropped"];
+
 /// 保留的通知數
 pub const MAX_NOTICES: i64 = 500;
 
@@ -2346,6 +2349,18 @@ impl Store {
     pub fn notices_unseen(&self) -> Result<i64> {
         self.conn
             .query_row("SELECT COUNT(*) FROM notices WHERE seen = 0", [], |r| r.get(0))
+            .map_err(|e| self.db(e))
+    }
+
+    /// `since` 之後還沒讀、要管理者注意的通知 ([`ALERT_NOTICES`])：數量與最新一則的時間 (沒有時為 `None`)
+    pub fn notices_alert(&self, since: i64) -> Result<Option<(u64, i64)>> {
+        let kinds = ALERT_NOTICES.map(|k| format!("'{k}'")).join(",");
+        self.conn
+            .query_row(
+                &format!("SELECT COUNT(*), MAX(created_ms) FROM notices WHERE seen = 0 AND created_ms > ?1 AND kind IN ({kinds})"),
+                [since],
+                |r| Ok(r.get::<_, Option<i64>>(1)?.map(|at| (r.get::<_, i64>(0).unwrap_or(0).max(0) as u64, at))),
+            )
             .map_err(|e| self.db(e))
     }
 

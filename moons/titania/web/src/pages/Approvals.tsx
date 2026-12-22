@@ -1,12 +1,14 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { api } from "../api/client";
-import type { ApprovalView, NoticeView } from "../api/types";
+import type { ApprovalView, NoticeView, PendingItem } from "../api/types";
 import { DecideButtons } from "../components/DecideButtons";
 import { Icon } from "../components/Icon";
 import { ReplyReview } from "../components/ReplyReview";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Filters, LoadBar, LoadFailed, MessageBar, PageTitle, Pager, SearchBox, Txt, When } from "../components/ui";
 import { actionHint, actionIcon, actionLabel, approvalRisk, approvalTask, firstLines, groupByTask, RISK_TEXT } from "../lib/approvals";
+import { isDismissed, noticesShown, setDismissed, useDismissed } from "../lib/alerts";
+import { noticeText } from "../lib/coreText";
 import { APPROVAL_QUERY, href, type ApprovalQuery } from "../lib/router";
 import { APPROVAL_WARN_S, secondsUntil } from "../lib/board";
 import { formatRemaining, formatTime, query } from "../lib/format";
@@ -83,6 +85,32 @@ const SORTS: Record<Scope, { value: ApprovalSort; label: string }[]> = {
 /** 這個範圍可用的排序 (換範圍時不可用的回到預設) */
 export const sortFor = (scope: Scope, k: ApprovalSort | null): ApprovalSort => (k !== null && SORTS[scope].some((o) => o.value === k) ? k : SORTS[scope][0]!.value);
 
+/** 主對話核准後多久生效，期間可取消 (core 的 `PARENT_DELAY_MS`) */
+export const PARENT_DELAY_MS = 30_000;
+/** 過了生效時間還沒處理：再等這麼久後不再顯示倒數 (Thread 的回合已結束等，留給你決定) */
+const PARENT_GRACE_MS = 5_000;
+
+/** 主對話已核准、還沒生效的核准：id → 剩餘秒數 (0：即將生效) */
+export function scheduledApprovals(notices: readonly NoticeView[], now: number): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const n of notices) {
+    // 同一筆的「拒絕」通知不會是 pending
+    if (n.kind !== "parent" || n.approval_status !== "pending" || n.approval_id === undefined || out.has(n.approval_id)) continue;
+    const left = Date.parse(n.created) + PARENT_DELAY_MS - now;
+    if (left > -PARENT_GRACE_MS) out.set(n.approval_id, Math.min(PARENT_DELAY_MS / 1000, Math.max(0, Math.ceil(left / 1000))));
+  }
+  return out;
+}
+
+const effectText = (left: number) => (left > 0 ? `${left} 秒後生效` : "即將生效");
+
+/** 決定者 (core 的 `decided_by`)；逾期等沒有人決定的為 null */
+export function decidedText(by: string | null | undefined): string | null {
+  if (by === "user") return "由你決定";
+  if (by === "auto") return "自動 (權限模式)";
+  return by?.startsWith("agent:") ? `主對話 ${clean(by.slice(6))}` : null;
+}
+
 /** 剩餘時間重算的間隔 (同總覽的卡片) */
 const TICK_MS = 15_000;
 
@@ -120,7 +148,7 @@ function AgentTask({ a, link }: { a: ApprovalView; link: boolean }) {
 
 /** 待核准的卡片：風險 (圖示與色調)、剩餘時間、Agent 與任務、摘要 (前 5 行，可展開)、拒絕與核准 */
 /** paused：剛補到這個位置，按鈕先停用 (連按兩下不會處理到它) */
-function PendingCard({ a, now, busy, paused, deciding, onDecide }: { a: ApprovalView; now: number; busy: boolean; paused: boolean; deciding: Verb | null; onDecide: (v: Verb) => void }) {
+function PendingCard({ a, now, scheduled, busy, paused, deciding, onDecide }: { a: ApprovalView; now: number; scheduled?: number; busy: boolean; paused: boolean; deciding: Verb | null; onDecide: (v: Verb) => void }) {
   const [open, setOpen] = useState(false);
   const r = approvalRisk(a.action, a.summary);
   const left = secondsUntil(a.expires, now);
@@ -148,6 +176,15 @@ function PendingCard({ a, now, busy, paused, deciding, onDecide }: { a: Approval
           </span>
         )}
       </div>
+      {scheduled !== undefined && (
+        <div className="ap-sched">
+          <Icon name="clock" size={14} />
+          <span>主對話已核准，{effectText(scheduled)}</span>
+          <Btn className="danger sm" disabled={busy} onClick={() => onDecide("deny")}>
+            取消
+          </Btn>
+        </div>
+      )}
       <pre className={r.untrusted ? "pre ap-sum ap-sum-u" : "pre ap-sum"}>
         {r.untrusted && <span className="ap-u-mark">⚠ </span>}
         {open ? clean(a.summary) : head}
@@ -181,6 +218,7 @@ function DoneLine({ a }: { a: ApprovalView }) {
       <Dot tone={l.tone}>{l.text}</Dot>
       <span className="dim">
         <AgentTask a={a} link={false} />
+        {decidedText(a.decided_by) !== null && <> · {decidedText(a.decided_by)}</>}
       </span>
       {full.trim() === "" ? (
         <span className="sp" />
@@ -209,14 +247,21 @@ const NOTICE_KIND: Record<string, string> = {
   key_shape: "Push 含 key 形狀",
   draft: "Draft 留言",
   dispatch: "批次分派暫停",
+  dispatch_dropped: "批次分派未開始",
   secret_pushed: "秘密已推送 (要換掉)",
 };
 /** 顯示的通知數 */
 const NOTICES_SHOWN = 8;
 
 /** 最近的通知：權限模式 notify 的動作與規則、主對話代核准 (30 秒內可取消)、暫時允許 */
-function Notices({ action, onChange }: { action: ReturnType<typeof useAction>; onChange: () => void }) {
-  const { data } = useApi<NoticeView[]>("/api/notices", { ...POLL, keep: true });
+function Notices({ data, scheduled, action, onChange }: { data: NoticeView[] | null; scheduled: ReadonlyMap<number, number>; action: ReturnType<typeof useAction>; onChange: () => void }) {
+  // 看過了：待處理 (鈴鐺) 的通知項目不再列
+  const pending = useApi<PendingItem[]>("/api/pending", { ...POLL, keep: true }).data;
+  const [dismissed, saveDismissed] = useDismissed();
+  const shownKey = noticesShown(pending, data);
+  useEffect(() => {
+    if (shownKey !== null && !isDismissed(dismissed, shownKey)) saveDismissed(setDismissed(dismissed, shownKey, Date.now()));
+  }, [shownKey]);
   const [all, setAll] = useState(false);
   if (!data || data.length === 0) return null;
   const rows = all ? data : data.slice(0, NOTICES_SHOWN);
@@ -230,12 +275,15 @@ function Notices({ action, onChange }: { action: ReturnType<typeof useAction>; o
       {rows.map((n) => (
         <article key={n.id} className="ap-line">
           <span className="tag">{NOTICE_KIND[n.kind] ?? n.kind}</span>
-          <span className="ap-line-a">{clean(n.text)}</span>
+          <span className="ap-line-a">{clean(noticeText(n.text))}</span>
           <span className="sp" />
-          {n.kind === "parent" && n.approval_status === "pending" && n.approval_id !== undefined && (
-            <Btn className="danger" disabled={action.busy} onClick={() => cancel(n.approval_id!)}>
-              取消
-            </Btn>
+          {n.kind === "parent" && n.approval_id !== undefined && scheduled.has(n.approval_id) && (
+            <>
+              <span className="ap-left warn">{effectText(scheduled.get(n.approval_id)!)}</span>
+              <Btn className="danger" disabled={action.busy} onClick={() => cancel(n.approval_id!)}>
+                取消
+              </Btn>
+            </>
           )}
           <When className="dim" ts={n.created} />
         </article>
@@ -285,7 +333,12 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
   const view = useFilteredPage(sorted, { scope, action: type, agent, q }, matches);
   const typeOptions = useMemo(() => optionsOf((data ?? []).map((a) => a.action), type, actionLabel), [data, type]);
   const agentOptions = useMemo(() => optionsOf((data ?? []).map((a) => a.agent), agent), [data, agent]);
-  const now = useTick(TICK_MS);
+  const notices = useApi<NoticeView[]>(scope === "pending" ? "/api/notices" : null, { ...POLL, keep: true });
+  // 有主對話剛核准的：每秒倒數
+  const [counting, setCounting] = useState(false);
+  const now = useTick(counting ? 1000 : TICK_MS);
+  const scheduled = scheduledApprovals(notices.data ?? [], Math.max(now, Date.now()));
+  if (counting !== scheduled.size > 0) setCounting(scheduled.size > 0);
   const filtered = type !== ALL || agent !== ALL || q.trim() !== "";
   // 防呆：高風險的核准先確認 (拒絕與中低風險直接送出)
   const [confirming, setConfirming] = useState<ApprovalView | null>(null);
@@ -319,7 +372,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
       </Filters>
       <LoadBar on={refreshing && !initial} />
       <div className="page-body">
-        {scope === "pending" && <Notices action={action} onChange={refresh} />}
+        {scope === "pending" && <Notices data={notices.data} scheduled={scheduled} action={action} onChange={refresh} />}
         <div className="ap-list" aria-busy={initial || undefined} aria-label={scope === "pending" ? "待核准" : "已處理"} role="group" tabIndex={-1} {...box}>
           {initial && <span className="skel skel-line" aria-hidden="true" />}
           {!initial && view.rows.length === 0 && (
@@ -345,6 +398,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
                 key={a.id}
                 a={a}
                 now={now}
+                scheduled={scheduled.get(a.id)}
                 busy={action.busy}
                 paused={paused}
                 deciding={deciding?.id === a.id ? deciding.verb : null}

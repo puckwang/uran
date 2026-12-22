@@ -219,6 +219,9 @@ fn image_created(ctx: &Context) -> Option<i64> {
     v
 }
 
+/// 通知列入待處理多久
+const NOTICE_ALERT_MS: i64 = 86_400_000;
+
 pub(super) fn pending(ctx: &Context) -> OpResult {
     let cfg = load_cfg(ctx)?;
     let now = time::now_ms();
@@ -287,6 +290,13 @@ pub(super) fn pending(ctx: &Context) -> OpResult {
             .ok()
             .and_then(|l| l.values().filter_map(|x| time::parse_rfc3339(&x.at)).max()),
     );
+    // 要管理者注意的通知 (秘密已推送、批次分派暫停等)：最近 24 小時內的 (同鈴鐺略過的期間)
+    let notices = Store::open(&ctx.home)
+        .and_then(|s| s.notices_alert(now - NOTICE_ALERT_MS))
+        .map_err(internal)?;
+    if let Some((n, at)) = notices {
+        push("notices", n, Some(at));
+    }
     // agent 的提問 (`ask_human`)：問題沒有期限，任務保留到有人回答
     let questions = Store::open(&ctx.home)
         .and_then(|s| s.open_questions())
@@ -684,6 +694,36 @@ mod tests {
         })
         .unwrap();
         assert_eq!(raw, json!({"kind": "migration", "count": 1, "at_ms": null}));
+    }
+
+    /// 要管理者注意的通知列入待處理 (數量與最新的時間)；其他通知、已讀的與 24 小時前的不列
+    #[test]
+    fn pending_lists_recent_notices_that_need_attention() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
+        let ctx = Context::for_test(home, crate::config::Config::default());
+        let item = || -> Option<Value> {
+            let v = pending(&ctx).unwrap();
+            v.as_array().unwrap().iter().find(|p| p["kind"] == "notices").cloned()
+        };
+        let s = Store::open(&ctx.home).unwrap();
+        for kind in ["action", "rule", "parent", "grant", "draft"] {
+            s.notice_add("dev", kind, "x", None).unwrap();
+        }
+        assert!(item().is_none());
+        let before = time::now_ms();
+        for kind in crate::tasks::ALERT_NOTICES {
+            s.notice_add("dev", kind, "x", None).unwrap();
+        }
+        let got = item().unwrap();
+        assert_eq!(got["count"], 5);
+        assert!(got["at_ms"].as_i64().unwrap() >= before);
+        assert!(
+            s.notices_alert(time::now_ms()).unwrap().is_none(),
+            "older than the window"
+        );
+        s.notices_seen(i64::MAX).unwrap();
+        assert!(item().is_none(), "read");
     }
 
     /// 有 bot 的 draft note 待送出：任務取消後也列出 (不自動刪除)；處理後 (刪除、GitLab 上已不存在) 消失

@@ -658,7 +658,7 @@ pub(super) fn dispatch_tick(ctx: &Context, s: &Store, retry: &mut DispatchRetry)
             tasks.len(),
             ids.join(", ")
         );
-        let _ = s.notice_add(&agent, "dispatch", &text, None);
+        let _ = s.notice_add(&agent, "dispatch_dropped", &text, None);
     }
 }
 
@@ -1846,7 +1846,7 @@ mod tests {
         // 放棄時通知 (附原因)
         let notices = s.notices(5).unwrap();
         assert_eq!(notices.len(), 1);
-        assert!(notices[0].kind == "dispatch" && notices[0].text.contains(&format!("({id})")));
+        assert!(notices[0].kind == "dispatch_dropped" && notices[0].text.contains(&format!("({id})")));
         assert!(notices[0].text.contains("no container engine"), "{}", notices[0].text);
         assert!(
             s.task_events(id, 50)

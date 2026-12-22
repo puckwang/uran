@@ -1,6 +1,8 @@
 // core 的代碼與英文訊息 → 中文：主機稽核的事件、MCP tool、任務回合的結果、操作失敗的訊息。
 // 只翻譯認得的 (整句比對)；不認得的照原文 (清洗後)。畫面上原文放 title 或「展開」。
 
+import { actionLabel } from "./approvals";
+
 const lookup = (table: Record<string, string>, v: string): string | null => (Object.hasOwn(table, v) ? table[v]! : null);
 
 // ---------------------------------------------------------------- 主機稽核的事件
@@ -118,6 +120,30 @@ export function reasonText(reason: string): string {
     if (m) return cut ? `${f(m)}，未完成任務` : f(m);
   }
   return reason;
+}
+
+// ---------------------------------------------------------------- 通知 (核准頁)
+
+const NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [new RegExp(`^${AGENT} approved approval ([0-9]+) \\((.+?)\\): (.*) — runs in 30 s unless you cancel$`, "s"), (m) => `主對話 ${m[1]} 核准 #${m[2]} (${actionLabel(m[3]!)})：${m[4]}`],
+  [new RegExp(`^${AGENT} denied approval ([0-9]+) \\((.+?)\\)$`), (m) => `主對話 ${m[1]} 拒絕 #${m[2]} (${actionLabel(m[3]!)})`],
+  [
+    new RegExp(`^${AGENT}: its task turns keep failing right away, so ([0-9]+) dispatched task\\(s\\) wait until (.+) \\(see the last failed task for the reason\\)$`),
+    (m) => `${m[1]} 的任務一開始就失敗，佇列中的 ${m[2]} 個任務等到 ${m[3]} 再開始 (原因見最近失敗的任務)`,
+  ],
+  [
+    new RegExp(`^${AGENT}: gave up starting ([0-9]+) dispatched task\\(s\\) \\((.+?)\\) after about 30 minutes: (.*); they stay in the Task List, start them again when it is fixed$`, "s"),
+    (m) => `${m[1]} 的 ${m[2]} 個任務 (${m[3]!.replace(/[0-9]+/g, "#$&")}) 約 30 分鐘開始不了，已移出佇列：${errorText(m[4]!) ?? m[4]}。任務還在清單，修好後再開始`,
+  ],
+];
+
+/** core 的通知 → 中文；不認得的照原文 */
+export function noticeText(text: string): string {
+  for (const [re, f] of NOTICE) {
+    const m = re.exec(text);
+    if (m) return f(m);
+  }
+  return text;
 }
 
 // ---------------------------------------------------------------- 操作失敗的訊息

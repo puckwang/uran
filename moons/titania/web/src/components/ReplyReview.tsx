@@ -5,7 +5,8 @@ import type { ApprovalView, ReplyView } from "../api/types";
 import { Markdown } from "../lib/markdown";
 import { replyDraft } from "../lib/reply";
 import { useApi } from "../lib/useApi";
-import { Btn, Confirm, Dialog, FormSkeleton, InfoTip, InlineError, Txt } from "./ui";
+import { useDirtyClose } from "./DirtyClose";
+import { Btn, Dialog, FormSkeleton, InfoTip, InlineError, Txt } from "./ui";
 
 const HELP =
   "核准後由 GitLab bot 以核准的內容回在觸發的討論串 (經秘密檢查、清洗與前後綴；gitlab.mr.comment_draft 開啟時也直接發出，不是 draft)。預覽不顯示圖片與 HTML，只有 https 的連結。";
@@ -32,16 +33,15 @@ export function ReplyReview({
   const [editing, setEditing] = useState(false);
   /** 按下的是拒絕 (轉圈只在按下的那顆) */
   const [denying, setDenying] = useState(false);
-  /** 改過內容又要關閉：先確認 */
-  const [leaving, setLeaving] = useState(false);
   useEffect(() => {
     if (data) setText(data.body);
     setEditing(false);
   }, [data]);
   const draft = data ? replyDraft(data.body, text) : null;
+  const leave = useDirtyClose({ dirty: draft?.edited === true, title: "關閉審查", onClose });
   return (
     <>
-    <Dialog open={a !== null} title="審查回覆" onClose={() => (draft?.edited ? setLeaving(true) : onClose())} wide>
+    <Dialog open={a !== null} title="審查回覆" onClose={leave.close} wide>
       <div className="dialog-b reply-b">
         <InlineError error={error} onRetry={reload} />
         {initial && (
@@ -87,17 +87,7 @@ export function ReplyReview({
         </Btn>
       </div>
     </Dialog>
-    <Confirm
-      message={leaving ? "放棄對回覆的修改？" : null}
-      title="關閉審查"
-      confirmLabel="放棄修改"
-      danger
-      onCancel={() => setLeaving(false)}
-      onConfirm={() => {
-        setLeaving(false);
-        onClose();
-      }}
-    />
+    {leave.ask}
     </>
   );
 }
