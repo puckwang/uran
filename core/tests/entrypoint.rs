@@ -1,10 +1,11 @@
 //! agent image 的 `entrypoint.sh`：所有 Environment 共用 agent home，同時啟動、殘留的 `.gitconfig.lock` 與
-//! 改壞的 `~/.gitconfig` 都不會讓容器啟動失敗。
+//! 改壞的 `~/.gitconfig`、換成 FIFO 等的檔案都不會讓容器啟動失敗或卡住。
 
 #![cfg(target_os = "linux")]
 
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runtime/agent/entrypoint.sh");
 
@@ -35,8 +36,22 @@ fn start(home: &Path) -> Child {
         .unwrap()
 }
 
+/// 等到結束；60 秒還沒結束時停止並失敗 (卡住的 entrypoint 不拖住整個測試)
+fn output(mut c: Child) -> Output {
+    let end = Instant::now() + Duration::from_secs(60);
+    while c.try_wait().unwrap().is_none() {
+        if Instant::now() > end {
+            let _ = c.kill();
+            let _ = c.wait();
+            panic!("the entrypoint did not finish");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    c.wait_with_output().unwrap()
+}
+
 fn check(c: Child) {
-    let o = c.wait_with_output().unwrap();
+    let o = output(c);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(String::from_utf8_lossy(&o.stdout), "ok\n");
 }
@@ -96,7 +111,7 @@ fn custom_ignore_files_never_stop_the_container() {
     // 上層是檔案、目標是目錄：都寫不進去
     std::fs::create_dir(t.path().join("dir")).unwrap();
     set("~/ignore/x", "~/dir");
-    let o = start(t.path()).wait_with_output().unwrap();
+    let o = output(start(t.path()));
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(o.status.success(), "{err}");
     assert_eq!(err.matches("warn: cannot write").count(), 2, "{err}");
@@ -114,9 +129,11 @@ fn broken_agent_home_paths_never_stop_the_container() {
         (".cache", "cannot lock", |p, _| std::fs::write(p, "x").unwrap()),
         (".nuget", "NuGet.Config", |p, g| symlink(g, p).unwrap()),
         (".nuget", "NuGet.Config", |p, _| std::fs::write(p, "x").unwrap()),
-        (".claude.json", "cannot write ~/.claude.json", |p, _| {
-            std::fs::create_dir(p).unwrap()
-        }),
+        (
+            ".claude.json",
+            ".claude.json is not a regular file; moved to",
+            |p, _| std::fs::create_dir(p).unwrap(),
+        ),
         (".gitconfig.lock", "cannot remove", |p, _| {
             std::fs::create_dir(p).unwrap()
         }),
@@ -128,7 +145,7 @@ fn broken_agent_home_paths_never_stop_the_container() {
             std::fs::remove_dir_all(&path).unwrap();
         }
         broken(&path, gone);
-        let o = start(t.path()).wait_with_output().unwrap();
+        let o = output(start(t.path()));
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(o.status.success(), "{name}: {err}");
         assert_eq!(String::from_utf8_lossy(&o.stdout), "ok\n", "{name}");
@@ -171,7 +188,7 @@ fn a_broken_gitconfig_never_stops_the_container() {
         let path = t.path().join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "[core\n").unwrap();
-        let o = start(t.path()).wait_with_output().unwrap();
+        let o = output(start(t.path()));
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(o.status.success(), "{file}: {err}");
         assert!(err.contains("cannot be parsed; moved to"), "{file}: {err}");
@@ -194,8 +211,81 @@ fn a_broken_gitconfig_never_stops_the_container() {
     let t = home();
     std::fs::write(t.path().join("extra"), "[core\n").unwrap();
     std::fs::write(t.path().join(".gitconfig"), "[include]\n\tpath = ~/extra\n").unwrap();
-    let o = start(t.path()).wait_with_output().unwrap();
+    let o = output(start(t.path()));
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(o.status.success(), "{err}");
     assert!(err.contains("warn: git config failed"), "{err}");
+}
+
+fn mkfifo(p: &Path) {
+    assert!(Command::new("mkfifo").arg(p).status().unwrap().success());
+}
+
+type Swap = fn(&Path);
+
+/// 繞過：agent 把 entrypoint 會開的檔案換成 FIFO (開啟會一直等另一端)、socket、目錄、指向 FIFO 的 symlink：
+/// 不開啟，改名保留、警告並照常啟動，其他設定照樣寫入
+#[test]
+fn irregular_files_are_never_opened() {
+    let swaps: [Swap; 4] = [
+        mkfifo,
+        |p| drop(std::os::unix::net::UnixListener::bind(p).unwrap()),
+        |p| std::fs::create_dir(p).unwrap(),
+        |p| {
+            let pipe = p.with_file_name("pipe");
+            mkfifo(&pipe);
+            std::os::unix::fs::symlink(pipe, p).unwrap();
+        },
+    ];
+    for file in [
+        ".cache/uran-entrypoint.lock",
+        ".claude.json",
+        ".gitconfig",
+        ".config/git/config",
+        ".nuget/NuGet/NuGet.Config",
+        ".gitignore_global",
+        ".gitattributes_global",
+    ] {
+        for (i, swap) in swaps.iter().enumerate() {
+            let t = home();
+            let path = t.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let _ = std::fs::remove_file(&path);
+            swap(&path);
+            let o = output(start(t.path()));
+            let err = String::from_utf8_lossy(&o.stderr);
+            assert!(o.status.success(), "{file} {i}: {err}");
+            assert_eq!(String::from_utf8_lossy(&o.stdout), "ok\n", "{file} {i}");
+            let link = path.is_symlink();
+            if file.ends_with("_global") {
+                // symlink 一律不寫 (使用者自己管理的檔案)
+                assert!(link || err.contains("warn: cannot write"), "{file} {i}: {err}");
+            } else {
+                let moved = format!("{file} is not a regular file; moved to");
+                assert!(err.contains(&moved), "{file} {i}: {err}");
+                assert!(!link, "{file} {i}");
+            }
+            assert_eq!(git_config(t.path(), "credential.helper"), ["env"], "{file} {i}");
+        }
+    }
+}
+
+/// 繞過：設定檔本身是一般檔案，但 include 一個 FIFO，或叫 git 把 trace 寫到 FIFO：逾時後改名保留並重建
+#[test]
+fn a_gitconfig_that_blocks_git_is_moved_away() {
+    let blocks: [fn(&Path) -> String; 2] = [
+        |p| format!("[include]\n\tpath = {}\n", p.display()),
+        |p| format!("[trace2]\n\tnormalTarget = {}\n", p.display()),
+    ];
+    for text in blocks {
+        let t = home();
+        let pipe = t.path().join("pipe");
+        mkfifo(&pipe);
+        std::fs::write(t.path().join(".gitconfig"), text(&pipe)).unwrap();
+        let o = output(start(t.path()));
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success(), "{err}");
+        assert!(err.contains("cannot be read within 10 seconds; moved to"), "{err}");
+        assert_eq!(git_config(t.path(), "credential.helper"), ["env"]);
+    }
 }
