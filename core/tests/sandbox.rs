@@ -1127,6 +1127,11 @@ fn agent_gets_no_superuser_or_host_secrets() {
 fn gatekeepers_are_hardened() {
     let compose = read("compose.yml");
     assert!(compose.contains("x-hardened: &hardened\n  cap_drop: [ALL]\n  security_opt: [no-new-privileges:true]\n"));
+    // 容器 log 有上限 (egress 與 portia 每個請求寫一行，Docker 預設不輪替)
+    let shared = compose.split_once("\nservices:\n").unwrap().0;
+    assert!(
+        shared.contains("\n  logging:\n    driver: json-file\n    options: { max-size: \"10m\", max-file: \"3\" }\n")
+    );
     let svc = services(&compose);
     for name in ["egress", "portia", "db", "audit", "telemetry", "miranda"] {
         let block = &svc[name];
@@ -2420,7 +2425,7 @@ fn stale_hook_locks_are_taken_over_atomically() {
         .unwrap()
         .flatten()
         .map(|e| e.path())
-        .find(|p| !p.to_string_lossy().contains("quota"))
+        .find(|p| !["quota", ".cleaned"].iter().any(|x| p.to_string_lossy().contains(x)))
         .unwrap();
     std::fs::write(&mark, "0\n").unwrap();
     let lock = std::path::PathBuf::from(format!("{}.lock", mark.display()));

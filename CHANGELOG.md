@@ -30,6 +30,8 @@
 - 以舊的 `tasks.db` 備份還原後，WebUI 看得到對話之後的訊息；清理中斷留下的對話內容 30 天後刪除
 - 「讓 Agent 修改 Claude 設定」套用後，Environment 刻意設定、和全域相同的值不再消失
 - WebUI 追蹤的 GitLab 項目：看過的動態不再因較慢的輪詢又出現
+- 選用的 db：agent 的帳號不能再連 `template1` (只對新建立的 volume 生效)
+- 各服務的容器 log 有大小上限 (10 MB)，不再占滿 Docker 的磁碟
 - WebUI 的 GitLab 操作在 GitLab 回應慢時，不再已送出卻顯示逾時，以致重送造成重複留言
 - 刪除 Agent 時設定存檔失敗，不再把它的對話全部封存
 - 核准後自動接續的回合不再重新命名對話

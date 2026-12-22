@@ -10,6 +10,11 @@ x-hardened: &hardened
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
   restart: unless-stopped
+  # 每個連線、每個套件請求都寫一行：Docker 預設不輪替。driver 寫明，主機的預設是其他 driver 時不會不認得選項
+  # (Podman 把 json-file 當成 k8s-file，只用 max-size)
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
   labels:
     io.uran.home: ${URAN_HOME_ID:-_}    # 哪一個 ~/.uran 的服務：一個容器引擎只服務一個資料目錄
 
