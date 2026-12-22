@@ -44,7 +44,7 @@ uran start
 - **大 MR**：變更的檔案數超過 `gitlab.mr.max_changed_files` 時依 `gitlab.mr.large_mr`
     - `request_related_mrs` 也套用
     - `ask`：等你 `uran approval approve`
-    - `skip`：不處理
+    - `skip`：不處理，在 MR 留言說明一次
     - `review`：照常
     - [預設值](configuration.md)
 - **任務**：寫入 Task List

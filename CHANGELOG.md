@@ -68,6 +68,8 @@
 - Thread 的 clone 失敗後，它的任務仍綁在那個專案；不帶任務的 `push`、`fetch_repo` 的稽核補上專案與任務
 - `draft_issue` 的秘密檢查可用 `%XX` 編碼繞過；`tune_self` 設成相同的值不再用掉每日次數
 - Agent 改名失敗 (例如目的資料夾已存在) 時，它的對話已全部封存
+- `gitlab.mr.large_mr = skip` 時，daemon 重啟或存檔 GitLab 設定後又在 MR 留一則相同的略過通知
+- 大 MR 的確認被拒或逾期後重新排入的任務，Agent 一提問就被關閉
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除
