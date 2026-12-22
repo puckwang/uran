@@ -22,6 +22,7 @@
 - `uran status` 顯示 portia 的健康狀態 (稽核寫不進去時為 unhealthy)
 - 批次分派：Agent 連續 2 次很快以錯誤結束 (例如配額用完) 時暫停它的佇列並通知，不再把整批任務標為 failed
 - Agent 回報錯誤而失敗的回合附上原因 (例如 usage limit)
+- `uran approval approve`、`deny` 說明核准為何不能決定 (已決定、已用掉、逾期、任務已取消)
 
 ### Fixed
 - WebUI 的 GitLab 操作在 GitLab 回應慢時，不再已送出卻顯示逾時，以致重送造成重複留言

@@ -1146,7 +1146,9 @@ impl Store {
     pub fn requeue(&self, id: i64, actor: &str) -> Result<()> {
         // Thread 的任務只跟著它的 Thread 重新開啟：回到佇列會由其他回合 claim，脫離 Thread
         if self.get(id)?.is_some_and(|t| t.source == "thread") {
-            return Err(Error::new(format!("task {id} belongs to a thread (reopen it instead)")));
+            return Err(Error::new(format!(
+                "task {id} belongs to a thread: reopen it in the WebUI (the task's page, or unarchive the thread)"
+            )));
         }
         self.requeue_from(id, actor, false)
     }
@@ -2178,13 +2180,33 @@ impl Store {
             )
             .map_err(|e| self.db(e))?;
         if n != 1 {
-            return Err(Error::new(format!("approval {id} is not pending (or does not exist)")));
+            return Err(self.not_pending(id)?);
         }
         let task: i64 = self
             .conn
             .query_row("SELECT task_id FROM approvals WHERE id = ?1", [id], |r| r.get(0))
             .map_err(|e| self.db(e))?;
         self.event(task, by, &format!("approval_{status} {id}"))
+    }
+
+    /// 核准不能決定的原因
+    fn not_pending(&self, id: i64) -> Result<Error> {
+        let Some(a) = self.approval(id)? else {
+            return Ok(Error::new(format!(
+                "approval {id} does not exist (see uran approval list)"
+            )));
+        };
+        let why = match a.status.as_str() {
+            "approved" => "it was already approved and the agent has not used it yet",
+            "used" => "it was already approved and used",
+            "denied" => "it was already denied",
+            "expired" => "it has expired or was withdrawn; the agent has to ask again",
+            _ if a.task_id > 0 && self.status_of(a.task_id)?.is_none_or(|s| s == "cancelled") => {
+                "its task was cancelled"
+            }
+            _ => "its content changed; look at it again",
+        };
+        Ok(Error::new(format!("approval {id} is not pending: {why}")))
     }
 
     /// WebUI 的通知 (權限模式 notify、主對話的核准)：文字清除控制字元、截斷；保留最近 [`MAX_NOTICES`] 則
@@ -4329,5 +4351,26 @@ mod web_query_tests {
             last.iter().map(|e| e.2.as_str()).collect::<Vec<_>>(),
             ["auto start auto-1", "auto start auto-2"]
         );
+    }
+
+    /// 不能決定的核准說明原因；Thread 的任務不能送回佇列時指出在哪裡重新開啟
+    #[test]
+    fn undecidable_approvals_say_why() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Store::open_at(&tmp.path().join("t.db"), None).unwrap();
+        let ask = |task: i64, h: &str| s.request_approval(task, "main", "gitlab comment", h, "x", "").unwrap();
+        let why = |id: i64| s.decide(id, true).unwrap_err().0;
+        assert!(why(999).contains("does not exist"));
+        let a = ask(0, "a");
+        s.decide(a, true).unwrap();
+        assert!(why(a).contains("has not used it yet"));
+        s.use_approval(a).unwrap();
+        assert!(why(a).contains("approved and used"));
+        let b = ask(0, "b");
+        s.decide(b, false).unwrap();
+        assert!(why(b).contains("already denied"));
+        assert_eq!(s.approval(b).unwrap().unwrap().status, "denied");
+        let t = s.add("x", "", "thread").unwrap();
+        assert!(s.requeue(t, "user").unwrap_err().0.contains("WebUI"));
     }
 }
