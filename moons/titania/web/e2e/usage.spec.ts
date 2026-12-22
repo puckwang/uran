@@ -52,5 +52,31 @@ test("用量分析：總覽、只看選取的 session、session 詳細", async (
   await expect(page.locator(".us-tile").filter({ hasText: "Sessions" })).toContainText("1");
   await page.getByRole("button", { name: "分析 repo" }).click();
   await expect(page.getByText("個 subagent 用 Opus")).toBeVisible();
+  // 詳細在頁尾：開啟後捲到畫面內並取得焦點；關閉後回到那一列
+  const detail = page.getByRole("region", { name: "Session 詳細" });
+  await expect(detail).toBeInViewport();
+  await expect(detail).toBeFocused();
   await page.locator(".us-detail").screenshot({ path: "test-results/usage-session.png" });
+});
+
+test("用量分析：篩選後依模型一起變，不能篩選的區塊標示為全部；匯出為篩選後的資料", async ({ page }) => {
+  await page.route("**/api/usage?*", (r) => r.fulfill({ json: usage }));
+  await login(page);
+  await page.goto("/#/usage");
+  const models = page.locator(".us-card").filter({ has: page.getByRole("heading", { name: /^依模型/ }) }).locator("tbody tr");
+  await expect(models).toHaveCount(2);
+  await expect(page.locator(".us-all")).toHaveCount(0);
+  await page.getByRole("combobox", { name: "Agent" }).selectOption("dev");
+  await expect(models).toHaveCount(1);
+  await expect(models).toContainText("claude-sonnet-5-5");
+  await expect(page.locator(".us-all")).toHaveCount(2);
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "匯出 JSON" }).click();
+  const stream = await (await download).createReadStream();
+  let text = "";
+  for await (const c of stream as AsyncIterable<Uint8Array>) text += new TextDecoder().decode(c);
+  const out = JSON.parse(text) as { sessions: unknown[]; models: { model: string }[]; tools?: unknown };
+  expect(out.sessions).toHaveLength(1);
+  expect(out.models.map((m) => m.model)).toEqual(["claude-sonnet-5-5"]);
+  expect(out.tools).toBeUndefined();
 });

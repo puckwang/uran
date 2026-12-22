@@ -514,6 +514,13 @@ test("設定：網路與套件白名單", async ({ page }) => {
   await expect(row).toContainText("含子網域");
   await row.getByRole("checkbox").check();
   await page.getByRole("button", { name: "移除" }).click();
+  // 先確認 (列出名稱)；取消時不送出
+  const removing = page.getByRole("dialog", { name: "移除網域" });
+  await expect(removing.locator(".risk-facts")).toContainText(".pypi.org");
+  await removing.getByRole("button", { name: "取消" }).click();
+  await expect(row).toBeVisible();
+  await page.getByRole("button", { name: "移除" }).click();
+  await removing.getByRole("button", { name: "移除" }).click();
   await expect(row).toHaveCount(0);
   // 現在不能加入的網域 (舊版加入的) 也能移除：前端不做網域規則檢查，原樣送出
   // 名稱篩選
@@ -525,6 +532,7 @@ test("設定：網路與套件白名單", async ({ page }) => {
   const legacy = page.locator("table.grid tbody tr").filter({ hasText: "host.docker.internal" });
   await legacy.getByRole("checkbox").check();
   await page.getByRole("button", { name: "移除" }).click();
+  await removing.getByRole("button", { name: "移除" }).click();
   await expect(legacy).toHaveCount(0);
 
   await page.getByRole("link", { name: "套件白名單" }).click();
@@ -611,6 +619,9 @@ test("設定：網路與套件白名單", async ({ page }) => {
   const removeBefore = await posts("/api/settings/packages/remove");
   const rm = page.waitForRequest((r) => r.url().endsWith("/api/settings/packages/remove"));
   await page.getByRole("button", { name: "移除" }).click();
+  const removingPkg = page.getByRole("dialog", { name: "移除套件" });
+  await expect(removingPkg.locator(".risk-facts")).toContainText("pylib1");
+  await removingPkg.getByRole("button", { name: "移除" }).click();
   const names = ((await rm).postDataJSON() as { packages: { ecosystem: string; name: string }[] }).packages.map((p) => p.name);
   expect(names).toEqual(expect.arrayContaining(["pylib1", "pylib2"]));
   await expect(rows).toHaveCount(6);

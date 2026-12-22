@@ -38,7 +38,7 @@ export function AgentRepos({ agent }: { agent: string }) {
             </tr>
           </thead>
           <tbody>
-            {rows.length === 0 && <Empty cols={4} loading={initial} />}
+            {rows.length === 0 && <Empty cols={4} loading={initial} error={data === null ? error : null} onRetry={reload} />}
             {rows.map((r) => (
               <tr key={r.path}>
                 <td className="mono up-url" title={clean(r.path)}>

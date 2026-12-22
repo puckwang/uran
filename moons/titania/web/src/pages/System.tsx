@@ -60,6 +60,7 @@ export function LogViewer({ source, scroll = false }: { source: LogSource; scrol
   const [lines, setLines] = useState(100);
   const { data, error, initial, refreshing, reload } = useApi<LogView>(`/api/logs${query({ service: source, lines })}`, { keep: true, keepKey: source });
   const rows = [...(data?.entries ?? [])].reverse();
+  const table = <LogTable rows={rows} loading={initial} error={data === null ? error : null} onRetry={reload} />;
   return (
     <>
       <div className="sys-logbar">
@@ -72,10 +73,10 @@ export function LogViewer({ source, scroll = false }: { source: LogSource; scrol
       <LoadBar on={refreshing && !initial} />
       {scroll ? (
         <div className="tablewrap">
-          <LogTable rows={rows} loading={initial} />
+          {table}
         </div>
       ) : (
-        <LogTable rows={rows} loading={initial} />
+        table
       )}
     </>
   );
@@ -91,7 +92,7 @@ export function LogPanel({ source, onClose }: { source: LogSource; onClose: () =
 }
 
 /** log 的表格 (新的在上)；Agent、Auto 的執行紀錄共用 */
-export function LogTable({ rows, loading }: { rows: readonly LogEntry[]; loading: boolean }) {
+export function LogTable({ rows, loading, error, onRetry }: { rows: readonly LogEntry[]; loading: boolean; error?: string | null; onRetry?: () => void }) {
   return (
     <table className="grid sys-log">
       <thead>
@@ -102,7 +103,7 @@ export function LogTable({ rows, loading }: { rows: readonly LogEntry[]; loading
         </tr>
       </thead>
       <tbody>
-        {rows.length === 0 && <Empty cols={3} loading={loading} />}
+        {rows.length === 0 && <Empty cols={3} loading={loading} error={error} onRetry={onRetry} />}
         {rows.map((e, i) => (
           <tr key={i}>
             <td className="mono nowrap">{formatMs(e.ts_ms)}</td>
@@ -161,7 +162,7 @@ export function System() {
               </tr>
             </thead>
             <tbody>
-              {rows.length === 0 && <Empty cols={8} loading={initial} />}
+              {rows.length === 0 && <Empty cols={8} loading={initial} error={data === null ? error : null} onRetry={reload} />}
               {rows.map((c, i) => {
                 const st = containerLabel(c.state);
                 const about = serviceAbout(c.name);

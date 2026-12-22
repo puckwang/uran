@@ -303,21 +303,64 @@ export function samePage(a: Route, b: Route): boolean {
   return href(a) === href(b) || (a.page === "agent" && b.page === "agent" && a.name === b.name);
 }
 
+/** 瀏覽紀錄的位置 (Navigation API)；瀏覽器不支援時為 null */
+function entryIndex(): number | null {
+  const nav = (window as { navigation?: { currentEntry: { index: number } | null } }).navigation;
+  return nav?.currentEntry?.index ?? null;
+}
+
+/**
+ * 換頁時在瀏覽紀錄移動了幾筆 (上一頁為負)；0 為新的紀錄 (連結) 或瀏覽器不支援。
+ * `traverse`：這次是瀏覽器的上一頁、下一頁 (新的紀錄也會讓位置加 1，只看位置分不出來)
+ */
+export function historyMoves(from: number | null, to: number | null, traverse: boolean): number {
+  return traverse && from !== null && to !== null ? to - from : 0;
+}
+
 export function useRoute(): Route {
   const [route, setRoute] = useState(() => parseRoute(window.location.hash));
   useEffect(() => {
+    /** 目前這一頁的紀錄位置；returning：留在原頁，正在移回這一筆 */
+    let at = entryIndex();
+    let returning = false;
+    let traverse = false;
+    const nav = (window as { navigation?: EventTarget }).navigation;
+    const onEntry = (e: Event) => {
+      traverse = (e as Event & { navigationType?: string | null }).navigationType === "traverse";
+    };
     const onChange = (e: HashChangeEvent) => {
-      const next = parseRoute(window.location.hash);
+      const index = entryIndex();
+      if (returning) {
+        returning = false;
+        if (index === at) return;
+      }
+      const to = window.location.hash || "#/";
+      const next = parseRoute(to);
       // 有未儲存的修改：網址先換回來，等你確認 (components/LeaveGuard)
-      const old = new URL(e.oldURL || window.location.href).hash;
-      if (!samePage(parseRoute(old), next) && holdLeave(window.location.hash || "#/")) {
-        window.history.replaceState(window.history.state, "", old || "#/");
+      const old = new URL(e.oldURL || window.location.href).hash || "#/";
+      const moves = historyMoves(at, index, traverse);
+      const move = moves === 0 ? () => window.location.replace(to) : () => window.history.go(moves);
+      if (!samePage(parseRoute(old), next) && holdLeave(to, move)) {
+        if (moves === 0) {
+          // 新的紀錄：改成原頁，放棄時再換成要去的頁
+          window.history.replaceState(window.history.state, "", old);
+          at = index;
+        } else {
+          // 上一頁、下一頁：移回原本那一筆 (改寫網址會蓋掉那一頁的紀錄)
+          returning = true;
+          window.history.go(-moves);
+        }
         return;
       }
+      at = index;
       setRoute(next);
     };
+    nav?.addEventListener("currententrychange", onEntry);
     window.addEventListener("hashchange", onChange);
-    return () => window.removeEventListener("hashchange", onChange);
+    return () => {
+      nav?.removeEventListener("currententrychange", onEntry);
+      window.removeEventListener("hashchange", onChange);
+    };
   }, []);
   return route;
 }

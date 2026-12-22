@@ -109,6 +109,23 @@ function Filters({ agents, agent }: { agents: string[]; agent: string }) {
   );
 }
 
+/** 捲到底再多顯示 STEP 段：`total` 為清單的段數，`end` 放在最後一列 */
+function useMore(total: number) {
+  const [count, setCount] = useState(STEP);
+  const end = useRef<HTMLLIElement>(null);
+  const more = total > count;
+  useEffect(() => {
+    const el = end.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver((es) => {
+      if (es.some((e) => e.isIntersecting)) setCount((n) => n + STEP);
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [more]);
+  return { count, end: more && <li ref={end} className="navc-more" aria-hidden="true" /> };
+}
+
 export function NavChats({ current, onPick }: { current: string | null; onPick: () => void }) {
   const list = useApi<ChatList>("/api/chats?status=all", { ...POLL, keep: true });
   const [threads] = navThreadsShown.use();
@@ -118,21 +135,11 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
   const agents = [...new Set(all.map((c) => c.agent))].sort();
   const agent = navAgent(agents, picked);
   const { open, archived } = navChats(all, threads === "shown", agent);
-  const [count, setCount] = useState(STEP);
+  const openMore = useMore(open.length);
+  const archMore = useMore(arch === "open" ? archived.length : 0);
   const [renaming, setRenaming] = useState<ChatView | null>(null);
-  const end = useRef<HTMLLIElement>(null);
   // 完成未讀：開著的對話由對話頁記為看過 (左側收起時也記)
   const [seen] = useSeen();
-  // 捲到清單底部：再多顯示 STEP 段
-  useEffect(() => {
-    const el = end.current;
-    if (!el || typeof IntersectionObserver === "undefined") return;
-    const io = new IntersectionObserver((es) => {
-      if (es.some((e) => e.isIntersecting)) setCount((n) => n + STEP);
-    });
-    io.observe(el);
-    return () => io.disconnect();
-  }, [open.length > count]);
   return (
     <div className="navc" aria-label="對話">
       <div className="navc-h">
@@ -142,10 +149,10 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
       </div>
       <ul className="navc-rows">
         {list.data && open.length === 0 && <li className="navc-empty">{agent ? "沒有符合的對話" : "沒有對話"}</li>}
-        {open.slice(0, count).map((c) => (
+        {open.slice(0, openMore.count).map((c) => (
           <Row key={c.id} c={c} current={current} unread={isUnread(c, seen, current)} onPick={onPick} onRename={setRenaming} onChanged={list.reload} />
         ))}
-        {open.length > count && <li ref={end} className="navc-more" aria-hidden="true" />}
+        {openMore.end}
       </ul>
       {archived.length > 0 && (
         <div className="navc-arch">
@@ -155,9 +162,10 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
           </button>
           {arch === "open" && (
             <ul className="navc-rows">
-              {archived.slice(0, STEP).map((c) => (
+              {archived.slice(0, archMore.count).map((c) => (
                 <Row key={c.id} c={c} current={current} onPick={onPick} onRename={setRenaming} onChanged={list.reload} />
               ))}
+              {archMore.end}
             </ul>
           )}
         </div>

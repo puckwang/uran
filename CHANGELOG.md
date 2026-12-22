@@ -25,6 +25,7 @@
 - `spawn_thread` 新增 `model`、`effort`：存在 Thread 上，之後的每個回合都沿用 (省略時用 Thread Agent 的設定)
 - Thread 可以再開 Thread：層數依最上層主對話 Agent 的 `thread_depth`，喚醒通知送給上一層；整棵樹同時進行中最多 8 段；代你核准只有最上層的主對話能用；封存上層時回合已結束的下層 Thread 一併封存
 - WebUI 任務頁與任務面板可重新開啟 `done`、`failed`、`cancelled` 的任務 (`POST /api/tasks/{id}/reopen`)：Thread 的任務取消封存那段 Thread、回到由它處理，其他任務回到佇列；在對話頁取消封存 Thread 時，它已結束的任務一併重新開啟；主對話的 Thread 卡片顯示「任務 #N · Agent · model · effort」
+- WebUI 的 GitLab 卡片與詳細可用 ☆ 追蹤；Pipelines 分頁可重新整理
 
 ### Changed
 - **不相容**：只有開了任務佇列 (`modes` 含 `tasks`) 的 Agent 能接未指派的任務 (`list_tasks`、`claim_task`)，也只有它們能被指派或轉移任務 (`uran task add --agent`、WebUI 的指派、批次分派、立即開始、`transfer_task` 與 WebUI 的轉移)；沒有任何 Agent 開任務佇列時，oberon 不輪詢 GitLab 的 To-Do 與觸發 label (To-Do 不再被標為 done)
@@ -46,6 +47,10 @@
 - `tune_self` 不再能調 `compact`，`compact_tokens` 範圍改為 `100000..=400000`
 - WebUI 對話往上看時右下角顯示「回到最新」，有新內容或等你回答時標出；送出訊息後自動捲到最新；螢幕閱讀器會讀出新的回覆
 - WebUI 的設定、Agent、Environment 與 Claude 檔案有未儲存的修改時，換頁 (含頂列、左側清單與上一頁) 都先確認，重新整理由瀏覽器提醒；以前只有設定的左側選單會問
+- WebUI 手機上的小型按鈕與圖示按鈕 (含總覽卡片的核准、拒絕) 點擊區至少 44 px
+- WebUI 移除網路白名單、套件白名單的項目前先確認，並列出名稱
+- WebUI 建立任務後顯示任務編號與連結；核准的剩餘時間自動倒數，剩不到 10 分鐘時標色
+- WebUI 的 GitLab 搜尋在停止輸入後才查，不再每個字查一次；操作送出中時停用其他按鈕，並標示是哪一個在執行
 
 ### Fixed
 - Bash 規則的指令解析：`bash << EOF` (`<<` 後有空白)、`git -C <目錄> push --force` 等帶全域選項的 git、`coproc`、`function`、`trap`、`find` 的第二個 `-exec` 不再繞過 deny、ask 規則；註解與單引號內的文字不再造成不必要的詢問
@@ -134,6 +139,16 @@
 - 自動刪除 mirror：workspace 有讀不到的目錄時整次不刪
 - Claude Code 必要的網域 (`api.anthropic.com`、`platform.claude.com`) 不能從白名單移除 (與暫停相同)
 - `uran config set`、`uran env set` 要求 `--yes` 時，說明實際放寬的項目；`uran web open` 開不了瀏覽器時仍印出網址
+- WebUI 按 Esc 一次關掉好幾層：收起 ⓘ 提示時不再關閉所在的對話框或側邊面板，關閉抽屜內的選單時抽屜留著；側邊面板內正在輸入時 Esc 不關閉面板
+- WebUI 稽核的 GitLab 操作：沒有值的欄位不再顯示 `null` (例如成功的操作寫「原因：null」)，Issue 改用 `#` 編號；清空關鍵字或事件時立即取消篩選，不必再按 Enter
+- WebUI 深色主題的紅色按鈕、對話送出鈕與待處理的標記對比不足；審查回覆看不出目前是預覽或編輯
+- WebUI 用量分析：篩選後「依模型」與匯出仍是全部的資料；趨勢與依 tool 標示不受篩選影響。點 session 標題後捲到頁尾的詳細
+- WebUI 左側的「已封存」只列前 40 段，之後的看不到
+- WebUI 清單讀取失敗時顯示「沒有資料」(例如誤以為沒有待核准)；改為「讀取失敗」與重試。總覽的 Portia、Repo widget 讀取失敗時以 `!` 顯示原因
+- WebUI 核准頁篩選的類型或 Agent 處理完後，篩選框變空白、其他待核准被隱藏；瀏覽器封鎖通知時「核准通知」打不開也沒有說明；draft note 讀取失敗後沒有重試
+- WebUI 的 GitLab 詳細：換分頁或討論換頁失敗時，打到一半的留言不再消失；讀取失敗可重試，沒有資料時會說明
+- WebUI 的 GitLab 卡片：操作後第一頁的卡片會更新；選滿 50 個時不再改動已選的項目
+- WebUI 的 GitLab 分頁列可用方向鍵切換
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除

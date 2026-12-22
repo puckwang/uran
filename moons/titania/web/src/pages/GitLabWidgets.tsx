@@ -1,16 +1,16 @@
 // 總覽的「我的 GitLab」與「追蹤」widget (docs/web/gitlab.md)：點一列在側邊欄開詳細 (GitLabDetail)。
 // 資料由即時更新每 60 秒推送 (titania 的 GITLAB_INTERVAL)。
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { GitLabRow, GitLabWatchItem } from "../api/types";
 import { Icon } from "../components/Icon";
-import { Btn, InlineError, When } from "../components/ui";
+import { Btn, InlineError, TabList, tabId, When } from "../components/ui";
 import { GITLAB_QUERY, minePath, refText, WATCH_PATH, type MineTab } from "../lib/gitlab";
 import { href } from "../lib/router";
 import { clean } from "../lib/text";
 import { useApi } from "../lib/useApi";
 import { AssignDialog, Author, LabelChip, NewsTag, refOf, WatchButton } from "./GitLab";
-import type { MrDraft } from "./Tasks";
+import { createdText, type MrDraft } from "./Tasks";
 import type { Shared } from "./OverviewWidgets";
 
 const TABS: { key: MineTab; label: string }[] = [
@@ -32,19 +32,15 @@ function TaskTag({ task }: { task: { id: number; status: string } | null }) {
 
 export function GitLabMineBody({ s, full }: { s: Shared; full: boolean }) {
   const [tab, setTab] = useState<MineTab>("review");
+  const panel = useId();
   const v = useApi<{ items: GitLabRow[] }>(minePath(tab), { poll: true, keep: true });
   const [assign, setAssign] = useState<MrDraft | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const rows = (v.data?.items ?? []).slice(0, full ? 50 : ROWS);
   return (
     <>
-      <div className="gl-widget-tabs" role="tablist" aria-label="我的 GitLab">
-        {TABS.map((t) => (
-          <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} className={tab === t.key ? "btn sm pri" : "btn sm"} onClick={() => setTab(t.key)}>
-            {t.label}
-          </button>
-        ))}
-      </div>
+      <TabList label="我的 GitLab" items={TABS} current={tab} onPick={setTab} panel={panel} className="gl-widget-tabs" tabClass={(on) => (on ? "btn sm pri" : "btn sm")} />
+      <div role="tabpanel" id={panel} aria-labelledby={tabId(panel, tab)}>
       <InlineError error={err ?? v.error} />
       {rows.length === 0 && !v.initial && !v.error && <p className="mute">沒有項目</p>}
       {rows.map((r) => (
@@ -81,7 +77,8 @@ export function GitLabMineBody({ s, full }: { s: Shared; full: boolean }) {
           全部 ({v.data?.items.length})
         </Btn>
       )}
-      {assign && <AssignDialog draft={assign} onClose={() => setAssign(null)} onCreated={() => v.reload()} />}
+      </div>
+      {assign && <AssignDialog draft={assign} onClose={() => setAssign(null)} onCreated={(id) => (s.action.setNotice(createdText(id)), v.reload())} />}
     </>
   );
 }

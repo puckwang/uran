@@ -5,6 +5,8 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 const counts = new Map<symbol, number>();
 /** 等你確認要不要離開的網址 (hash)；null：沒有 */
 let leaving: string | null = null;
+/** 確認放棄後怎麼過去 (由瀏覽紀錄移動，或取代目前的紀錄) */
+let proceed: () => void = () => {};
 const listeners = new Set<() => void>();
 const notify = () => {
   for (const l of listeners) l();
@@ -35,12 +37,20 @@ export function discardUnsaved(): void {
   notify();
 }
 
-/** 換頁前：有未儲存的修改時記下要去的網址並回傳 true (呼叫端留在原頁) */
-export function holdLeave(to: string): boolean {
+/** 換頁前：有未儲存的修改時記下要去的網址並回傳 true (呼叫端留在原頁)；`move` 在確認放棄後換頁 */
+export function holdLeave(to: string, move: () => void): boolean {
   if (unsavedCount() === 0) return false;
   leaving = to;
+  proceed = move;
   notify();
   return true;
+}
+
+/** 確認放棄未儲存的修改：換到原本要去的頁 */
+export function confirmLeave(): void {
+  const move = proceed;
+  discardUnsaved();
+  move();
 }
 
 export function cancelLeave(): void {

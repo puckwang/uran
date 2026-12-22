@@ -352,7 +352,10 @@ export function SearchBox({
 export function InfoTip({ id, text, label = "說明" }: { id: string; text: string; label?: string }) {
   // Esc 收起提示 (WCAG 1.4.13)：提示以 :focus-within 顯示，移開焦點即收起
   const onKey = (e: KeyboardEvent<HTMLButtonElement>) => {
-    if (e.key === "Escape") e.currentTarget.blur();
+    if (e.key !== "Escape") return;
+    // 只收提示：不讓同一個 Esc 關閉所在的對話框、側邊面板 (對話框的關閉由 keydown 的預設行為觸發)
+    e.preventDefault();
+    e.currentTarget.blur();
   };
   return (
     <span className="set-info">
@@ -712,9 +715,31 @@ export function FormSkeleton({ rows }: { rows: number }) {
   );
 }
 
-/** 表格沒有列：第一次載入時為骨架列，之後為「沒有資料」；`children` 為空狀態的動作 (例如新增) */
-export function Empty({ cols, loading, children }: { cols: number; loading: boolean; children?: ReactNode }) {
+/** 清單讀不到 (還沒有資料)：與「沒有資料」分得出來；原因在 `!` (頁面的錯誤訊息關掉後仍看得到) */
+export function LoadFailed({ error, onRetry }: { error: string; onRetry: () => void }) {
+  return (
+    <>
+      <BadText>讀取失敗</BadText> <Tip tone="bad" text={errorText(error) ?? error} />
+      <span className="empty-act">
+        <Btn className="sm" onClick={onRetry}>
+          重試
+        </Btn>
+      </span>
+    </>
+  );
+}
+
+/** 表格沒有列：第一次載入時為骨架列，讀取失敗 (`error`) 時可重試，之後為「沒有資料」；`children` 為空狀態的動作 (例如新增) */
+export function Empty({ cols, loading, error = null, onRetry, children }: { cols: number; loading: boolean; error?: string | null; onRetry?: () => void; children?: ReactNode }) {
   if (loading) return <SkeletonRows cols={cols} />;
+  if (error !== null && onRetry)
+    return (
+      <tr>
+        <td colSpan={cols} className="empty">
+          <LoadFailed error={error} onRetry={onRetry} />
+        </td>
+      </tr>
+    );
   return (
     <tr>
       <td colSpan={cols} className="empty">
@@ -870,6 +895,31 @@ export function SectionNav({ label, items }: { label: string; items: readonly { 
   );
 }
 
+/** 分頁列 (`TabList`) 中一個分頁的 id；內容以 `role="tabpanel"`、`id={panel}`、`aria-labelledby={tabId(panel, 目前的分頁)}` 對應 */
+export const tabId = (panel: string, key: string) => `${panel}-${key}`;
+
+/** 分頁列：←→、Home、End 切換，Tab 只停在目前的分頁 */
+export function TabList<K extends string>({ label, items, current, onPick, panel, className, tabClass }: { label: string; items: readonly { key: K; label: string }[]; current: K; onPick: (k: K) => void; panel: string; className: string; tabClass: (on: boolean) => string }) {
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const i = items.findIndex((t) => t.key === current);
+    const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: items.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    const next = items[(to + items.length) % items.length]!;
+    onPick(next.key);
+    document.getElementById(tabId(panel, next.key))?.focus();
+  };
+  return (
+    <div className={className} role="tablist" aria-label={label} onKeyDown={onKey}>
+      {items.map((t) => (
+        <button key={t.key} id={tabId(panel, t.key)} type="button" role="tab" aria-selected={current === t.key} aria-controls={panel} tabIndex={current === t.key ? 0 : -1} className={tabClass(current === t.key)} onClick={() => onPick(t.key)}>
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** 可排序的欄位標題：按一下排序，再按反向 */
 export function SortTh<K extends string>({ k, label, sort, onSort, className }: { k: K; label: string; sort: { key: K; dir: 1 | -1 } | null; onSort: (k: K) => void; className?: string }) {
   const on = sort !== null && sort.key === k;
@@ -937,6 +987,13 @@ export function SelectField<V extends string | number>({ label, name, value, opt
   );
 }
 
+/** 正在輸入文字 (含注音等組字中)：Esc 不關閉側邊面板，免得打到一半的內容不見 */
+function typing(e: globalThis.KeyboardEvent): boolean {
+  if (e.isComposing) return true;
+  const t = e.target;
+  return t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && !["checkbox", "radio", "button", "submit"].includes(t.type));
+}
+
 /** 右側面板標題列額外的按鈕 (總覽：放大到視窗的 50%)；有提供時寬度由頁面決定，不顯示拖曳的握把 */
 export const BladeTools = createContext<ReactNode>(null);
 
@@ -974,7 +1031,7 @@ export function Blade({ title, sub, onClose, children }: { title: ReactNode; sub
     // 焦點移進側邊欄 (鍵盤使用者不必 Tab 過整頁)；關閉時回到開啟前的元素
     if (!ref.current?.contains(document.activeElement)) ref.current?.querySelector<HTMLElement>(".blade-h h2")?.focus({ preventScroll: true });
     const onEsc = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+      if (e.key !== "Escape" || e.defaultPrevented || typing(e) || document.querySelector("dialog[open]")) return;
       close.current();
     };
     document.addEventListener("keydown", onEsc);

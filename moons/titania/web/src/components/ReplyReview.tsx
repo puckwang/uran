@@ -48,10 +48,10 @@ export function ReplyReview({
               <InfoTip id={`reply-help-${data.id}`} text={HELP} />
             </div>
             <div className="reply-tabs" role="group" aria-label="檢視">
-              <button type="button" className={editing ? "btn" : "btn primary"} aria-pressed={!editing} onClick={() => setEditing(false)}>
+              <button type="button" className={editing ? "btn" : "btn pri"} aria-pressed={!editing} onClick={() => setEditing(false)}>
                 預覽
               </button>
-              <button type="button" className={editing ? "btn primary" : "btn"} aria-pressed={editing} onClick={() => setEditing(true)}>
+              <button type="button" className={editing ? "btn pri" : "btn"} aria-pressed={editing} onClick={() => setEditing(true)}>
                 編輯
               </button>
             </div>

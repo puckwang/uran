@@ -1034,7 +1034,7 @@ export function ReposBody({ s, full }: { s: Shared; full: boolean }) {
   const now = Date.now();
   return (
     <>
-      <ListBar q={q} setQ={setQ} label="搜尋 repo" count={rows.length} total={all.length}>
+      <ListBar q={q} setQ={setQ} label="搜尋 repo" count={rows.length} total={all.length} error={mirrors.error && `讀不到 GitLab mirror：${mirrors.error}`}>
         <Dropdown label="種類" value={kind} options={options("全部", ["mirror", "repo"])} onChange={setKind} />
         <Dropdown label="Agent" value={agent} options={options("全部", uniq(all.map((r) => r.agent)))} onChange={setAgent} />
       </ListBar>
@@ -1733,6 +1733,8 @@ export function PortiaBody() {
         </a>
       )}
       <span className="sp" />
+      {summary.error && <Tip tone="bad" text={`讀不到套件摘要：${summary.error}`} />}
+      {learn.error && <Tip tone="bad" text={`讀不到學習模式：${learn.error}`} />}
       <button type="button" className="w-tb" aria-label="重新讀取套件摘要" title="重新讀取 (要啟動報表容器，不自動更新)" onClick={() => summary.reload()}>
         <Icon name="refresh" size={14} />
       </button>

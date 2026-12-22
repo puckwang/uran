@@ -1,6 +1,6 @@
 // 用量分析頁的計算 (純函式，方便測試)
 
-import type { TokenCounts, TraceView, UsageSession } from "../api/types";
+import type { TokenCounts, TraceView, UsageSession, UsageView } from "../api/types";
 
 export const ZERO: TokenCounts = { input: 0, output: 0, cache_read: 0, cache_creation: 0, cache_creation_1h: 0 };
 
@@ -54,6 +54,17 @@ export function filterSessions(list: readonly UsageSession[], f: { agent: string
       (q === "" || s.session.includes(q) || (s.title ?? "").toLowerCase().includes(q)) &&
       (f.selected.size === 0 || f.selected.has(s.session)),
   );
+}
+
+/** 依模型彙總篩選後的 session (依金額由高到低)；session 只記最後用的模型，用過多個模型的整段算在它 */
+export function modelTotals(list: readonly UsageSession[]): UsageView["models"] {
+  const by = new Map<string, UsageView["models"][number]>();
+  for (const s of list) {
+    const model = s.model ?? "";
+    const m = by.get(model) ?? { model, tokens: ZERO, cost_micro_usd: 0 };
+    by.set(model, { model, tokens: addTokens(m.tokens, s.tokens), cost_micro_usd: m.cost_micro_usd + s.cost_micro_usd });
+  }
+  return [...by.values()].sort((a, b) => b.cost_micro_usd - a.cost_micro_usd || totalTokens(b.tokens) - totalTokens(a.tokens));
 }
 
 /** 一個診斷：代碼、說明、建議 */

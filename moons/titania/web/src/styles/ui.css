@@ -843,7 +843,7 @@ div.empty {
 .btn.danger {
   background: var(--bad);
   border-color: var(--bad);
-  color: #fff;
+  color: var(--bad-fg);
 }
 
 .btn.danger:hover:not(:disabled) {

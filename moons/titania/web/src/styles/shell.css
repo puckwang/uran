@@ -776,7 +776,7 @@ a.menu-item {
 
 .bell-cnt.bad {
   background: var(--bad);
-  color: #fff;
+  color: var(--bad-fg);
 }
 
 .bell-panel {

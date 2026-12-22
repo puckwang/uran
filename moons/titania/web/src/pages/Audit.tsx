@@ -114,7 +114,14 @@ function useKeyword(initial: string) {
     setErr(e);
     if (!e) setQ(draft);
   };
-  return { draft, setDraft, q, err, submit };
+  // 清空 (含搜尋框的 ×) 時立即取消篩選，不必再按 Enter
+  const change = (v: string) => {
+    setDraft(v);
+    if (v !== "") return;
+    setErr(null);
+    setQ("");
+  };
+  return { draft, setDraft: change, q, err, submit };
 }
 
 /** 日期標題列 (同一天的列只顯示時間) */
@@ -152,7 +159,8 @@ function ToolName({ name }: { name: string }) {
   return <span title={clean(name)}>{zh}</span>;
 }
 
-function Table({ head, cols, loading, empty, children }: { head: ReactNode; cols: number; loading: boolean; empty: boolean; children: ReactNode }) {
+function Table({ head, cols, state, empty, children }: { head: ReactNode; cols: number; state: { data: unknown; initial: boolean; error: string | null; reload: () => void }; empty: boolean; children: ReactNode }) {
+  const loading = state.initial;
   return (
     <>
     <LoadBar on={loading && !empty} />
@@ -162,7 +170,7 @@ function Table({ head, cols, loading, empty, children }: { head: ReactNode; cols
           <tr>{head}</tr>
         </thead>
         <tbody>
-          {empty && <Empty cols={cols} loading={loading} />}
+          {empty && <Empty cols={cols} loading={loading} error={state.data === null ? state.error : null} onRetry={state.reload} />}
           {children}
         </tbody>
       </table>
@@ -256,7 +264,12 @@ function Host({ initialQ }: { initialQ: string }) {
         <SearchBox
           className="au-event"
           value={eventDraft}
-          onChange={setEventDraft}
+          onChange={(v) => {
+            setEventDraft(v);
+            if (v !== "") return;
+            setEventErr(null);
+            setEvent("");
+          }}
           placeholder="事件名稱"
           label="事件"
           submitOnBlur
@@ -267,7 +280,7 @@ function Host({ initialQ }: { initialQ: string }) {
           }}
         />
       </Filters>
-      <Table head={<><th>時間</th><th>來源</th><th>事件</th><th>內容</th></>} cols={4} loading={p.initial} empty={entries.length === 0}>
+      <Table head={<><th>時間</th><th>來源</th><th>事件</th><th>內容</th></>} cols={4} state={p} empty={entries.length === 0}>
         {withDays(entries, (e) => e.ts).map(({ row: e, day, time }, i) => (
           <Fragment key={`${p.page}-${i}`}>
             {day && <DayRow day={day} cols={4} />}
@@ -347,7 +360,7 @@ function GitlabSummary({ event, summary }: { event: string; summary: string }) {
     );
   }
   const r = gitlabResultLabel(v("result"));
-  const mr = v("project") !== "" ? `${v("project")}${v("iid") !== "" ? ` !${v("iid")}` : ""}` : "";
+  const item = v("project") !== "" ? `${v("project")}${v("iid") !== "" ? ` ${v("kind") === "issue" ? "#" : "!"}${v("iid")}` : ""}` : "";
   return (
     <span className="au-gl">
       {r.tone === "bad" ? (
@@ -360,10 +373,10 @@ function GitlabSummary({ event, summary }: { event: string; summary: string }) {
       <span>
         <Txt value={v("agent")} /> · <span className="mono">{clean(v("op"))}</span>
         {v("task_id") !== "" && <> · 任務 #{clean(v("task_id"))}</>}
-        {mr !== "" && (
+        {item !== "" && (
           <>
             {" "}
-            · <span className="mono">{clean(mr)}</span>
+            · <span className="mono">{clean(item)}</span>
           </>
         )}
       </span>
@@ -388,7 +401,7 @@ function TaskEvents({ initialQ }: { initialQ: string }) {
         <SearchBox value={kw.draft} onChange={kw.setDraft} placeholder="關鍵字" onSubmit={kw.submit} />
         <Dropdown label="時間" value={days} options={DAYS} onChange={setDays} />
       </Filters>
-      <Table head={<><th>時間</th><th>事件</th><th>內容</th></>} cols={3} loading={p.initial} empty={entries.length === 0}>
+      <Table head={<><th>時間</th><th>事件</th><th>內容</th></>} cols={3} state={p} empty={entries.length === 0}>
         {withDays(entries, (e) => e.ts).map(({ row: e, day, time }, i) => (
           <Fragment key={`${p.page}-${i}`}>
             {day && <DayRow day={day} cols={3} />}
@@ -551,7 +564,7 @@ function Records({ kind, initialQ }: { kind: RecordKind; initialQ: string }) {
         <Dropdown label="時間" value={days} options={DAYS} onChange={setDays} />
         {byAgent && <Dropdown label="Agent" value={agent} options={agentOptions} onChange={setAgent} />}
       </Filters>
-      <Table head={head} cols={cols} loading={p.initial} empty={entries.length === 0}>
+      <Table head={head} cols={cols} state={p} empty={entries.length === 0}>
         {withDays(entries, (r) => r.ts).map(({ row: r, day, time }, i) => (
           <Fragment key={`${p.page}-${i}`}>
           {day && <DayRow day={day} cols={cols} />}

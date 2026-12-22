@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TraceView, UsageSession } from "../src/api/types";
-import { addTokens, cacheHit, diagnose, filterSessions, shortTokens, sortSessions, totalTokens, ZERO } from "../src/lib/usageStats";
+import { addTokens, cacheHit, diagnose, filterSessions, modelTotals, shortTokens, sortSessions, totalTokens, ZERO } from "../src/lib/usageStats";
 
 const tok = (input: number, output: number, cache_read: number, cache_creation: number, cache_creation_1h = 0) => ({ input, output, cache_read, cache_creation, cache_creation_1h });
 
@@ -30,6 +30,15 @@ describe("用量分析的計算", () => {
     expect(sortSessions(list, "cost").map((x) => x.session)).toEqual(["bbbb2222", "aaaa1111"]);
     // Cache hit 低的在前：b 為 10%，a 為 100%
     expect(sortSessions(list, "hit").map((x) => x.session)).toEqual(["bbbb2222", "aaaa1111"]);
+  });
+  it("依模型彙總篩選後的 session：同模型相加、依金額排序、沒有模型的歸在空字串", () => {
+    const more = [...list, s("cccc3333", "dev", "claude-sonnet-5-5", tok(1, 2, 3, 4), 2), { ...s("dddd4444", "dev", "", tok(0, 0, 0, 7), 0), model: null }];
+    expect(modelTotals(more)).toEqual([
+      { model: "claude-sonnet-5-5", tokens: tok(1, 3, 13, 94), cost_micro_usd: 11 },
+      { model: "claude-opus-5-5", tokens: tok(0, 10, 100, 0), cost_micro_usd: 5 },
+      { model: "", tokens: tok(0, 0, 0, 7), cost_micro_usd: 0 },
+    ]);
+    expect(modelTotals([])).toEqual([]);
   });
   it("診斷", () => {
     const call = (ts: number, context: number, cw = 0, model = "claude-opus-5-5") => ({ ts_ms: ts, model, tokens: tok(0, 1, context - cw, cw), context, tools: [] });

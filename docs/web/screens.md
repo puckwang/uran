@@ -224,7 +224,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 - 從頂列的「待核准」進入，顯示待核准數。
 - 即時更新：CLI、其他分頁處理或到期的核准自動更新。
-- 待核准的卡片：類型 (icon 與中文名稱，例如推送、套件申請；不認得的照原文)、剩餘時間、Agent、任務、摘要。篩選的類型也用中文名稱。
+- 待核准的卡片：類型 (icon 與中文名稱，例如推送、套件申請；不認得的照原文)、剩餘時間 (自動倒數，剩不到 10 分鐘時標色)、Agent、任務、摘要。篩選的類型也用中文名稱；篩選後沒有符合的項目時可「清除篩選」。
 - 分頁列跟在卡片後面；只有一頁且筆數不多時不顯示。同一任務有多筆時分組 (組頭為任務連結、Agent、筆數)，先到期的在前，不受信任的內容另加警示。
 - 篩選寫在網址 (`?status=done&kind=&agent=&q=`，預設值不寫)，重新整理或分享連結後保留。四個鍵各一次，有任何不合格的鍵或值時整個忽略，用預設值。
 - 高風險的核准先確認，取消時不送出。
@@ -291,8 +291,9 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 趨勢：每格的 cache read、cache write、output、input 堆疊，加上 Cache hit 折線。
 - Breakdown：四種 token 的比例；cache write 另分 1 小時與 5 分鐘 TTL。
 - 依模型、依 tool (次數、失敗)、Sessions (勾選、依 token、金額或 Cache hit 排序；Cache hit < 90% 標紅)。
-- 匯出 JSON：目前篩選的資料，只含 metadata。
-- Session 詳細 (點 session 標題)：由 transcript 讀出每次 API 呼叫
+- 篩選 Agent、模型、關鍵字或勾選 session 時：依模型改由篩選後的 session 彙總 (用過多個模型的 session 整段算在最後用的模型)；趨勢與依 tool 無法依 session 分，標示「全部 session (不受篩選影響)」。
+- 匯出 JSON：目前篩選的資料，只含 metadata；有篩選時不含 tool。
+- Session 詳細 (點 session 標題，捲到頁尾的詳細)：由 transcript 讀出每次 API 呼叫
     - 總覽 (含 subagent 的 token、金額、Cache hit、最大 context、壓縮次數、subagent 數)
     - 時間軸：context 折線、output 柱，標出壓縮、subagent 啟動、超過 1 萬字元的 tool 結果
     - 診斷：context 一步暴增、沒有壓縮、subagent 用 Opus、大的 tool 結果、cache 重寫，各附建議
@@ -318,7 +319,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 任務佇列的三個觸發者下方顯示[條款提示](components.md#顯示與操作)；條款提示與待處理的「前往設定」連到任務佇列。GitLab 的三個項目與任務佇列儲存前先以 `config.check` 檢查，會停止處理 GitLab 任務時先確認「停止處理 GitLab 任務」(列出名單與條款連結)。只是警告，不擋儲存。
 - 資料庫：「轉送到主機」，主機 port 預設 15432，暫時 (選分鐘) 或永久 (確認)；轉送中的可停止，永久的先確認。資料庫未啟用時轉送區停用 (變淡)，標題旁的 `!` 說明要先啟用並 `uran start`；不顯示密碼。
 - `agent.lsp` 勾選 C# 時顯示會執行 repo 程式的警告，稽核記 `loosening: true`。
-- 白名單：加入含子網域或 `*` 時先確認範圍。加入對話框的 ⓘ 以輸入的網域舉例符合哪些主機。網路白名單沒有萬用字元：輸入 `*.` 開頭時即時提示改輸入網域並勾選「含子網域」(也包含網域本身)。
+- 白名單：加入含子網域或 `*` 時先確認範圍；移除前先確認並列出名稱。加入對話框的 ⓘ 以輸入的網域舉例符合哪些主機。網路白名單沒有萬用字元：輸入 `*.` 開頭時即時提示改輸入網域並勾選「含子網域」(也包含網域本身)。
 - 網路白名單、套件白名單、維護的欄位標題可排序 (再按反向)；預設照伺服器的順序。
 - 網路白名單的「狀態」欄：允許或已暫停，旁邊的按鈕暫停或恢復 (見 [`uran network pause`](../cli/policy.md#uran-networkuran-package))；恢復前先確認。`api.anthropic.com`、`platform.claude.com` 沒有暫停按鈕。
 - 套件白名單：[學習模式](components.md#顯示與操作)的開始、結束、勾選學到的套件。與常見套件或白名單只差一點的名稱標示疑似 typosquat。一次最多套用 500 個，已選數旁顯示上限，超過時標紅且不能套用。

@@ -4,12 +4,14 @@ import type { ApprovalView, NoticeView } from "../api/types";
 import { Icon } from "../components/Icon";
 import { ReplyReview } from "../components/ReplyReview";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Filters, LoadBar, MessageBar, PageTitle, Pager, SearchBox, Txt, When } from "../components/ui";
+import { Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Filters, LoadBar, LoadFailed, MessageBar, PageTitle, Pager, SearchBox, Txt, When } from "../components/ui";
 import { actionHint, actionIcon, actionLabel, approvalRisk, approvalTask, firstLines, groupByTask, RISK_TEXT } from "../lib/approvals";
 import { APPROVAL_QUERY, href, type ApprovalQuery } from "../lib/router";
+import { APPROVAL_WARN_S, secondsUntil } from "../lib/board";
 import { formatRemaining, formatTime, query } from "../lib/format";
 import { approvalLabel } from "../lib/labels";
 import { matchText, useFilteredPage } from "../lib/paging";
+import { useTick } from "../lib/stamp";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { highRiskFacts, highRiskMessage, useDecide, type Verb } from "../lib/useDecide";
@@ -81,9 +83,13 @@ const SORTS: Record<Scope, { value: ApprovalSort; label: string }[]> = {
 /** 這個範圍可用的排序 (換範圍時不可用的回到預設) */
 export const sortFor = (scope: Scope, k: ApprovalSort | null): ApprovalSort => (k !== null && SORTS[scope].some((o) => o.value === k) ? k : SORTS[scope][0]!.value);
 
-const optionsOf = (values: string[], label: (v: string) => string = (v) => v) => [
+/** 剩餘時間重算的間隔 (同總覽的卡片) */
+const TICK_MS = 15_000;
+
+/** 篩選的選項：資料中有的值，加上目前選的 (它的最後一筆處理完後，篩選框仍看得出選了什麼) */
+export const optionsOf = (values: readonly string[], current: string, label: (v: string) => string = (v) => v) => [
   { value: ALL, label: "全部" },
-  ...[...new Set(values)].sort().map((v) => ({ value: v, label: clean(label(v)) })),
+  ...[...new Set(current === ALL ? values : [...values, current])].sort().map((v) => ({ value: v, label: clean(label(v)) })),
 ];
 
 /** 動作的名稱 (中文；不認得的照原樣) */
@@ -113,9 +119,10 @@ function AgentTask({ a, link }: { a: ApprovalView; link: boolean }) {
 }
 
 /** 待核准的卡片：風險 (圖示與色調)、剩餘時間、Agent 與任務、摘要 (前 5 行，可展開)、拒絕與核准 */
-function PendingCard({ a, busy, deciding, onDecide }: { a: ApprovalView; busy: boolean; deciding: Verb | null; onDecide: (v: Verb) => void }) {
+function PendingCard({ a, now, busy, deciding, onDecide }: { a: ApprovalView; now: number; busy: boolean; deciding: Verb | null; onDecide: (v: Verb) => void }) {
   const [open, setOpen] = useState(false);
   const r = approvalRisk(a.action, a.summary);
+  const left = secondsUntil(a.expires, now);
   const { head, more } = firstLines(clean(a.summary), SUMMARY_LINES);
   return (
     <article className={`ap-card ap-${r.risk}`} aria-label={clean(actionLabel(a.action))}>
@@ -128,8 +135,8 @@ function PendingCard({ a, busy, deciding, onDecide }: { a: ApprovalView; busy: b
         </h2>
         <span className={`ap-risk ap-risk-${r.risk}`}>{RISK_TEXT[r.risk]}</span>
         <span className="sp" />
-        <span className="ap-left" title={formatTime(a.expires)}>
-          剩餘 {formatRemaining(a.expires)}
+        <span className={left !== null && left < APPROVAL_WARN_S ? "ap-left warn" : "ap-left"} title={formatTime(a.expires)}>
+          剩餘 {formatRemaining(a.expires, now)}
         </span>
       </div>
       <div className="ap-meta">
@@ -263,8 +270,10 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
   const sortKey = sortFor(scope, sortPick);
   const sorted = useMemo(() => (data ? [...data].sort(approvalSorter(sortKey)) : null), [data, sortKey]);
   const view = useFilteredPage(sorted, { scope, action: type, agent, q }, matches);
-  const typeOptions = useMemo(() => optionsOf((data ?? []).map((a) => a.action), actionLabel), [data]);
-  const agentOptions = useMemo(() => optionsOf((data ?? []).map((a) => a.agent)), [data]);
+  const typeOptions = useMemo(() => optionsOf((data ?? []).map((a) => a.action), type, actionLabel), [data, type]);
+  const agentOptions = useMemo(() => optionsOf((data ?? []).map((a) => a.agent), agent), [data, agent]);
+  const now = useTick(TICK_MS);
+  const filtered = type !== ALL || agent !== ALL || q.trim() !== "";
   // 防呆：高風險的核准先確認 (拒絕與中低風險直接送出)
   const [confirming, setConfirming] = useState<ApprovalView | null>(null);
   // 回覆 (propose_reply)：核准前一定先看過內容 (預覽、可編輯)
@@ -297,7 +306,22 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
         {scope === "pending" && <Notices action={action} onChange={refresh} />}
         <div className="ap-list" aria-busy={initial || undefined}>
           {initial && <span className="skel skel-line" aria-hidden="true" />}
-          {!initial && view.rows.length === 0 && <div className="empty">沒有資料</div>}
+          {!initial && view.rows.length === 0 && (
+            <div className="empty">
+              {data === null && error !== null ? (
+                <LoadFailed error={error} onRetry={reload} />
+              ) : filtered ? (
+                <>
+                  沒有符合的項目
+                  <span className="empty-act">
+                    <Btn onClick={() => set({ kind: ALL, agent: ALL, q: "" })}>清除篩選</Btn>
+                  </span>
+                </>
+              ) : (
+                "沒有資料"
+              )}
+            </div>
+          )}
           {scope === "done" && view.rows.map((a) => <DoneLine key={a.id} a={a} />)}
           {/* 待核准：同一個任務的多個核准放在一組 */}
           {scope === "pending" &&
@@ -306,6 +330,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
                 <PendingCard
                   key={a.id}
                   a={a}
+                  now={now}
                   busy={action.busy}
                   deciding={deciding?.id === a.id ? deciding.verb : null}
                   onDecide={(v) =>
