@@ -77,7 +77,7 @@ pub struct Oberon {
 
 /// 寫入 GitLab 的 op：同樣的請求 (op 與送給 oberon 的參數都相同) 在 [`REPLAY_TTL`] 內不再送一次。
 /// miranda 逾時後 core 與 oberon 仍會完成，agent 以同樣參數重試時拿到上次的結果，不會重複留言。
-/// 只限重送會多建立一份的 op：`review`、`issue_update`、`mr_update` 重送的結果相同，而且同樣的參數可能是刻意的
+/// 只限重送會多建立一份的 op：`review`、`issue_update`、`mr_update` 重送的結果相同 (`reviewed` 由 oberon 確認沒有公開才回報可以重試)，而且同樣的參數可能是刻意的
 /// (approve、unapprove 後再 approve；第二輪審查的 draft 要發布)，不攔截。
 /// push 不在其中 (oberon 比對遠端分支，已是同一個 commit 時回報 `up_to_date`)
 const REPLAYED_OPS: &[&str] = &["comment", "create_mr"];
@@ -365,6 +365,8 @@ pub struct Accepted {
     pub id: Option<i64>,
     pub state: &'static str,
     pub reply: Option<String>,
+    /// 同一個觸發之前就送過 (oberon 重建後重送)：oberon 不計入每小時的額度
+    pub existing: bool,
 }
 
 /// 任務目前的狀態 label。
@@ -492,7 +494,7 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
         (Some(_), Some(sha)) => format!("gitlab:{}:{kind}:{}:sha:{sha}", t.project_id, t.iid),
         (Some(ev), None) => format!("gitlab:{}:{kind}:{}:label:{ev}", t.project_id, t.iid),
     };
-    let task_state = |id: i64| -> Result<Accepted> {
+    let task_state = |id: i64, existing: bool| -> Result<Accepted> {
         let task = store
             .get(id)?
             .ok_or_else(|| Error::new(format!("task {id} vanished")))?;
@@ -500,11 +502,12 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
             id: Some(id),
             state: state_of(&task),
             reply: None,
+            existing,
         })
     };
     // 同一個觸發再次送來 (例如確認沒送到)
     if let Some(existing) = store.by_dedup_key(&key)? {
-        return task_state(existing);
+        return task_state(existing, true);
     }
     // 超過檔案數上限的 MR
     let changes = t.changes.as_deref().map(|c| clean_line(c, 16));
@@ -529,7 +532,7 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
             if store.merge_trigger(open, &key, t.note_id)? {
                 store.set_chain(open, next)?;
             }
-            return task_state(open);
+            return task_state(open, false);
         }
         let task = store.get(open)?.ok_or_else(|| Error::new("task vanished"))?;
         let same_commit = store
@@ -537,8 +540,8 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
             .is_some_and(|a| a.detail.split(' ').next() == sha);
         // 保留中的任務只由使用者的確認放行 (新的觸發即使變小也不自動放行)
         if !task.held || !hold || same_commit {
-            store.merge_trigger(open, &key, t.note_id)?;
-            return task_state(open);
+            let first = store.merge_trigger(open, &key, t.note_id)?;
+            return task_state(open, !first);
         }
         // 等待確認時有新的 commit：舊的確認作廢 (綁定舊的 commit)，重新確認
         store.close(open, "gitlab", "superseded by a new commit")?;
@@ -557,6 +560,7 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
                     cfg.mr.max_changed_files,
                 )
             }),
+            existing: !first,
         });
     }
     // bot 自己觸發 (例如 agent 開的 MR 指定 bot 審查)：鏈的深度加 1，超過上限時等使用者確認
@@ -588,7 +592,7 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
         // 核准綁定這個任務、commit 與檔案數
         hold_for_approval(store, id, LARGE_MR_ACTION, &format!("{sha} {files}"), &summary)?;
     }
-    task_state(id)
+    task_state(id, false)
 }
 
 /// 保留任務 (agent 看不到、不能 claim) 並請求使用者核准；核准綁定任務、動作與 `detail`。
@@ -966,6 +970,9 @@ impl Oberon {
                     ack["state"] = json!(a.state);
                     if let Some(r) = a.reply {
                         ack["reply"] = json!(r);
+                    }
+                    if a.existing {
+                        ack["existing"] = json!(true);
                     }
                 }
                 self.write_line(&ack.to_string())?;
@@ -1775,6 +1782,8 @@ mod tests {
         c.mr.label = "ai-review".into();
         let id = accept(&s, &c, &t).unwrap();
         assert_eq!(accept(&s, &c, &t).unwrap(), id, "same commit: same task");
+        let resent = |t: &NewTask| accept_trigger(&s, &c, &oauth(&c), t).unwrap().existing;
+        assert!(resent(&t), "a resent trigger is marked");
         let mut again = task(7, "alice", "Fix");
         label(&mut again, Some(99), Some(&sha));
         assert_eq!(accept(&s, &c, &again).unwrap(), id, "label re-added on the same commit");
@@ -1783,6 +1792,10 @@ mod tests {
         label(&mut newer, Some(31), Some(&"b".repeat(40)));
         assert_eq!(accept(&s, &c, &newer).unwrap(), id, "merged into the open task");
         assert_eq!(s.merged_count(id).unwrap(), 1);
+        assert!(resent(&newer), "already merged");
+        let mut third = task(7, "alice", "Fix");
+        label(&mut third, Some(31), Some(&"c".repeat(40)));
+        assert!(!resent(&third), "merged for the first time");
         s.cancel(id).unwrap();
         assert_ne!(accept(&s, &c, &newer).unwrap(), id, "a new commit is reviewed again");
         for (todo, ev, head) in [
@@ -1975,6 +1988,18 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Value>(text.trim()).unwrap(),
             json!({"ack": 1, "ok": true, "state": "queued"})
+        );
+        // 同一個觸發重送：標示 existing
+        to_core
+            .send(format!("{}\n", ev.to_string().replace("\"seq\":1", "\"seq\":2")).into_bytes())
+            .unwrap();
+        let mut text = String::new();
+        while !text.contains('\n') {
+            text.push_str(&core_out.recv().unwrap());
+        }
+        assert_eq!(
+            serde_json::from_str::<Value>(text.trim()).unwrap(),
+            json!({"ack": 2, "ok": true, "state": "queued", "existing": true})
         );
         // core → oberon 的請求與回覆 (由另一個 thread 等待)
         let l3 = link.clone();

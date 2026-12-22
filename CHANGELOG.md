@@ -116,12 +116,14 @@
 - `uran package allow` 等重建 portia 時，還在下載的大檔也留下稽核紀錄 (`stream-interrupted`)
 - 私有 NuGet registry 連不上時，同時的請求共用一次失敗，不再排隊各等一次逾時；有兩個以上的 npm 上游時不再為每個套件檔重查擁有者
 - GitLab：留言、開 MR 等寫入送出後逾時、中斷或回 500 時，說明可能已經處理，不再讓 agent 以為失敗而重複送出
+- GitLab：oberon 重建後，之前處理過的 label 項目不再佔用每小時 20 個的額度，也不再每次輪詢都重查 label 事件
 - WebUI 追蹤的 GitLab 項目：一個專案讀不到時，其他專案照常更新
 - WebUI 編輯 GitLab 描述時，內容有被移除的不可見字元 (例如組合 emoji) 會先提示；pipeline 的 job 超過 100 個時標示還有更多
 - 稽核的套件請求：Portia 放行但失敗的 (例如上游 502) 不再顯示為允許，改為列出原因，並顯示 Environment
 - 等使用者回答權限詢問時，與 core 的連線短暫中斷不再直接判為拒絕
 - 送出審查 (`review`) 與 `comment_on` 等 GitLab 較久時不再提早逾時
 - `read_reports` 沒有 pipeline 時明確回報 `none`；`mr_versions` 不再說截斷的部分可用 `read_mr` 取得
+- miranda、oberon 接受 core 的連線失敗一次後，不再永久停止接受
 
 ## [0.5.0] - 2026-12-22
 

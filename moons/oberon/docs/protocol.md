@@ -28,6 +28,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `{"event":"api","calls":[…],"dropped":N}`
     - `poll`、`api` 不需確認
 - **core → oberon 確認**：`{"ack":S,"ok":true|false,"state":…,"reply":…}`
+    - `existing: true`：core 之前就有這個任務 (oberon 重建後重送)，不計入 label 觸發每小時的額度
     - `state` 為任務的狀態 label，省略為 `queued`
     - `reply` 為 core 的固定通知，選用
     - 該 thread (或 MR、Issue) 最新的留言已是 bot 在 10 分鐘內發的同樣內容時不再發出 (上次的確認逾時後重送)

@@ -53,6 +53,9 @@ struct Ack {
     /// core 產生的固定通知 (例如大 MR 被略過)：回在觸發的 thread 或另發一則
     #[serde(default)]
     reply: Option<String>,
+    /// 同一個觸發之前就送過 (例如 oberon 重建後重送)：不是新的任務
+    #[serde(default)]
+    existing: bool,
 }
 
 /// core 的確認：狀態與通知 (固定文字)。
@@ -60,6 +63,7 @@ struct Ack {
 pub struct Accepted {
     pub state: String,
     pub reply: Option<String>,
+    pub existing: bool,
 }
 
 #[derive(Deserialize)]
@@ -2347,6 +2351,7 @@ impl Link {
                     let _ = w.send(ack.ok.then(|| Accepted {
                         state: ack.state.clone().unwrap_or_else(|| "queued".into()),
                         reply: ack.reply.clone(),
+                        existing: ack.existing,
                     }));
                 }
                 continue;
