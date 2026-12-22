@@ -757,6 +757,10 @@ fn begin_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat, text: &str, untr
     started.map_err(|e| e.0)
 }
 
+/// 排入的訊息沒送出時 `notice` 事件的開頭：原因、每則原文 (WebUI 依此顯示中文說明與複製鈕，`lib/chat.ts` 要一致)
+const QUEUE_NOT_SENT: &str = "queued messages were not sent: ";
+const NOT_SENT: &str = "not sent: ";
+
 /// 回合結束後：排入的訊息合併 (空行分隔) 成下一個回合開始。回合還在進行時不動；對話已封存或不存在時丟棄。
 /// 開始前就失敗時不重試 (避免每秒失敗一次)，在對話中記一則通知：原因與沒送出的原文 (可以複製再送)。回傳是否已處理
 pub(super) fn send_queued(ctx: &Context, cfg: &Config, s: &Store, chat_id: &str) -> bool {
@@ -803,9 +807,9 @@ pub(super) fn send_queued(ctx: &Context, cfg: &Config, s: &Store, chat_id: &str)
     {
         let why = crate::sanitize::terminal_safe(&why);
         // 每則一個事件：合在一起可能超過單一事件的長度上限而截斷
-        let notices = std::iter::once(format!("queued messages were not sent: {why}"))
-            .chain(q.iter().map(|m| format!("not sent: {}", chat::cleaned(&m.text))))
-            .map(|t| store_chats::event("notice", Some(t)))
+        let notices = std::iter::once(format!("{QUEUE_NOT_SENT}{why}"))
+            .chain(q.iter().map(|m| format!("{NOT_SENT}{}", m.text)))
+            .map(|t| chat::cleaned_event("notice", &t))
             .collect();
         let _ = chat::push(&ctx.home, &c.id, c.turn, notices);
     }
@@ -1423,14 +1427,18 @@ mod tests {
         let idle = chat_in(&c, "idle");
         s.inbox_add(&idle, "first words").unwrap();
         s.inbox_add(&idle, "second words").unwrap();
+        s.inbox_add(&idle, &"長".repeat(store_chats::MAX_FIELD / 3)).unwrap();
         assert!(send_queued(&c, &cfg, &s, &idle));
         assert!(s.inbox(&idle).unwrap().is_empty());
         let page = call(&c, "chats.events", json!({"id": idle, "after": 0}));
         assert!(page.to_string().contains("queued messages were not sent"), "{page}");
-        // 原文留在通知裡，不遺失
+        // 原文留在通知裡 (含空行)，不遺失
         for text in ["not sent: first words", "not sent: second words"] {
             assert!(page.to_string().contains(text), "{page}");
         }
+        // 超過單一事件的長度：標示截斷
+        let last = page["result"]["events"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["truncated"], true, "{last}");
     }
 
     /// 立即開始不能接續 Thread (會蓋掉 Thread 自己的任務)：Thread 的任務與這個任務都不變，不寫稽核

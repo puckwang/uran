@@ -162,7 +162,7 @@ export type Item =
   /** startedMs：呼叫的時間 (結果單獨出現時為 null) */
   | { kind: "tool"; seq: number; tool: string; input: string; inputTruncated: boolean; summary: string; result: ToolResult | null; startedMs: number | null }
   /** 權限詢問：allow 為 null 時還沒有回答 (或回合已結束)；text 為逾時等原因 */
-  | { kind: "permit"; seq: number; tool: string; input: string; truncated: boolean; allow: boolean | null; answeredMs: number | null; reason: string }
+  | { kind: "permit"; seq: number; tool: string; input: string; truncated: boolean; allow: boolean | null; answeredMs: number | null; reason: string; /** 沒有詢問、依先前的允許自動允許的規則 */ auto?: string }
   | { kind: "end"; seq: number; text: string; error: boolean; truncated: boolean; durationMs: number | null; tokens: { input: number; output: number } | null }
   | { kind: "other"; seq: number; name: string };
 
@@ -221,7 +221,7 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
         out.push({ kind: "user", seq: e.seq, text: shown(e.text, e.truncated === true), from: typeof e.from === "string" && e.from !== "" ? clean(e.from) : null });
         break;
       case "notice":
-        out.push({ kind: "notice", seq: e.seq, text: cleanBlock(e.text) });
+        out.push({ kind: "notice", seq: e.seq, text: shown(e.text, e.truncated === true) });
         break;
       case "text": {
         const text = cleanBlock(e.text);
@@ -270,7 +270,7 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
         }
         const answer = { allow: e.allow, answeredMs: e.ts_ms, reason: clean(e.text ?? "") };
         if (i >= 0) Object.assign(openAsks.splice(i, 1)[0]!.item, answer);
-        else out.push({ kind: "permit", seq: e.seq, tool: clean(e.tool ?? "?"), input: "", truncated: false, ...answer });
+        else out.push({ kind: "permit", seq: e.seq, tool: clean(e.tool ?? "?"), input: cleanBlock(e.input), truncated: e.truncated === true, ...answer, ...(e.allow && answer.reason !== "" ? { auto: answer.reason } : {}) });
         break;
       }
       case "turn_end":
@@ -598,12 +598,19 @@ export function nestThreads<T extends { id: string; parent?: string | null }>(ro
   return rows.filter((r) => !(r.parent != null && r.parent !== r.id && ids.has(r.parent))).map((r) => ({ chat: r, threads: under.get(r.id) ?? [] }));
 }
 
-/** 主對話的 Thread 通知 (`notice` 的每一行)：`thread:<id>:<狀態>` 顯示為 Thread 與狀態，其他 (舊版的原文、系統訊息) 照原文 */
-export type NoticeLine = { kind: "thread"; id: string; state: "waiting" | "review" | "idle" | "failed" } | { kind: "text"; text: string };
+/** 主對話的 Thread 通知 (`notice` 的每一行)：`thread:<id>:<狀態>` 顯示為 Thread 與狀態，其他 (舊版的原文、系統訊息) 照原文；
+ * 排入後沒送出的一則為 `unsent` (整段原文，保留空行) */
+export type NoticeLine = { kind: "unsent"; text: string } | { kind: "thread"; id: string; state: "waiting" | "review" | "idle" | "failed" } | { kind: "text"; text: string };
 
 const WAKE_LINE = /^thread:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(waiting|review|idle|failed)$/;
 
+/** core 記下排入的訊息沒送出時的開頭 (`core/src/commands/web_chats.rs` 要一致)：原因、每則原文 */
+const QUEUE_NOT_SENT = "queued messages were not sent: ";
+const NOT_SENT = "not sent: ";
+
 export function noticeLines(text: string): NoticeLine[] {
+  if (text.startsWith(QUEUE_NOT_SENT)) return [{ kind: "text", text: `排入的訊息沒有送出：${text.slice(QUEUE_NOT_SENT.length)}` }];
+  if (text.startsWith(NOT_SENT)) return [{ kind: "unsent", text: text.slice(NOT_SENT.length) }];
   const out: NoticeLine[] = [];
   for (const line of text.split("\n")) {
     const m = WAKE_LINE.exec(line);
