@@ -59,6 +59,8 @@
 - WebUI 對話停在底部時，輸入框變高或 Thread 卡片展開後最新內容被遮住
 - WebUI 權限詢問按延長選項時轉圈的是「允許」；權限詢問、Permission mode、丟棄變更的說明改為實際行為 (任務回合會在對話中詢問，不受信任的任務一律拒絕)
 - WebUI 開啟已刪除的對話時只顯示「…」與「沒有內容」；新增對話在 Agent 清單讀取失敗時一直載入中 (改為顯示錯誤與重試)，沒有 Agent 時連到新增 Agent
+- WebUI 多個視窗的未讀標記不同步，後存的視窗會蓋掉另一個的已讀紀錄
+- WebUI 左側對話清單篩選的 Agent 刪除或改名後，清單一直是空的
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除

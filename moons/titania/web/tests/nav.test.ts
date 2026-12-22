@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QuotaView } from "../src/api/types";
-import { chatRing, navChats } from "../src/components/NavChats";
+import { chatRing, navAgent, navChats } from "../src/components/NavChats";
 import { quotaText } from "../src/components/Shell";
 
 describe("左側導覽的對話清單", () => {
@@ -19,6 +19,9 @@ describe("左側導覽的對話清單", () => {
   });
   it("依 Agent 篩選", () => {
     expect(ids(navChats(rows, true, "dev"))).toEqual([["b", "c"], ["e"]]);
+    // 篩選的 Agent 已經沒有對話 (刪除、改名)：當成全部
+    expect(navAgent(["dev", "main"], "dev")).toBe("dev");
+    expect(navAgent(["main"], "dev")).toBe("");
     expect(ids(navChats(rows, false, "nobody"))).toEqual([[], []]);
   });
   it("頭像外框：完成綠、執行中藍 (轉圈)、等你琥珀、閒置黑、封存灰、失敗紅；未知狀態當閒置", () => {

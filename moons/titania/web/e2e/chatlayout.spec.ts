@@ -236,3 +236,26 @@ test("新增對話：Agent 清單讀取失敗時可重試；沒有 Agent 時連�
   await page.reload();
   await expect(pane.locator(".ch-hello")).toContainText("要 main 做什麼？");
 });
+
+test("多個視窗：在一個視窗看過的對話，另一個視窗也不再標未讀，之後存回也不蓋掉；篩選的 Agent 不存在時列出全部", async ({ page, context, request }) => {
+  await request.get("/__e2e/coordinator");
+  // 基準在很久以前：閒置的對話都是未讀
+  await page.addInitScript(() => {
+    if (localStorage.getItem("uran.chats.seen") === null) localStorage.setItem("uran.chats.seen", '{"base":1,"ids":{}}');
+    localStorage.setItem("uran.nav.agent", "gone");
+  });
+  await login(page);
+  const row = (p: Page, title: string) => p.locator(".navc-row", { hasText: title });
+  await expect(row(page, "整理 API 文件")).toHaveClass(/unread/);
+  const other = await context.newPage();
+  await other.goto("/#/chats/00000000-0000-4000-8000-000000000009");
+  await expect(other.locator(".ch-title").first()).toHaveText("整理 API 文件");
+  await expect(row(page, "整理 API 文件")).not.toHaveClass(/unread/);
+  await row(page, "一般對話").click();
+  await expect(row(page, "一般對話")).toHaveClass(/ on/);
+  await page.goto("/#/tasks");
+  await page.reload();
+  await expect(row(page, "一般對話")).toBeVisible();
+  await expect(row(page, "整理 API 文件")).not.toHaveClass(/unread/);
+  await expect(row(page, "一般對話")).not.toHaveClass(/unread/);
+});
