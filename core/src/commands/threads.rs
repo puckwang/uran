@@ -116,6 +116,19 @@ fn thread_of(store: &Store, parent: &Chat, id: &str) -> Result<Chat> {
         .ok_or_else(|| Error::new(format!("{} is not a thread of this chat", id.as_str())))
 }
 
+/// Thread 的任務已取消時不能開始回合 (開始了也會立即停止)：先重新開啟任務
+pub(super) fn check_task(store: &Store, c: &Chat) -> Result<()> {
+    let (Some(_), Some(id)) = (&c.parent, c.task_id) else {
+        return Ok(());
+    };
+    match store.get(id)? {
+        Some(t) if t.source == "thread" && t.status == crate::tasks::Status::Cancelled => Err(Error::new(format!(
+            "task {id} of this thread was cancelled; the user has to reopen the task first (WebUI, the task's page)"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 fn sha(text: &str) -> String {
     crate::assets::sha256_hex(text.as_bytes())
 }
@@ -267,6 +280,7 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
                     t.state.as_str()
                 )));
             }
+            check_task(store, &t)?;
             if t.bytes.max(0) as u64 >= chats::MAX_CHAT_BYTES {
                 return Err(Error::new("this thread has reached its size limit; spawn a new thread"));
             }

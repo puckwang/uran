@@ -214,8 +214,7 @@ fn send_auto(ctx: &Context, s: &Store, c: &Chat, text: &str) -> Result<(), Strin
     if c.bytes.max(0) as u64 >= store_chats::MAX_CHAT_BYTES {
         return Err("this chat has reached its size limit".into());
     }
-    same_environment(&cfg, c)?;
-    check_agent(ctx, &cfg, &c.agent)?;
+    ready(ctx, &cfg, c)?;
     let untrusted = continues_untrusted(s, c).map_err(internal)?;
     audit_first(
         ctx,
@@ -242,8 +241,10 @@ fn send_auto(ctx: &Context, s: &Store, c: &Chat, text: &str) -> Result<(), Strin
     .map_err(|e| crate::sanitize::terminal_safe(&e.0))
 }
 
-/// 接續的回合能不能開始：Agent 還在同一個 Environment、Environment 的容器可用 (Thread 與喚醒回合也用)
+/// 接續的回合能不能開始：Thread 的任務沒有取消、Agent 還在同一個 Environment、Environment 的容器可用
+/// (Thread 與喚醒回合也用)
 pub(super) fn ready(ctx: &Context, cfg: &Config, c: &store_chats::Chat) -> Result<(), String> {
+    super::threads::check_task(&store(ctx)?, c).map_err(|e| e.0)?;
     same_environment(cfg, c)?;
     check_agent(ctx, cfg, &c.agent)
 }
@@ -624,8 +625,7 @@ fn prepare_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat) -> Result<bool
     if c.bytes.max(0) as u64 >= store_chats::MAX_CHAT_BYTES {
         return Err("this chat has reached its size limit; start a new chat".into());
     }
-    same_environment(cfg, c)?;
-    check_agent(ctx, cfg, &c.agent)?;
+    ready(ctx, cfg, c)?;
     continues_untrusted(s, c).map_err(internal)
 }
 
@@ -1910,5 +1910,33 @@ mod tests {
         assert_eq!(s.inbox(&id).unwrap().len(), 1);
         assert_eq!(s.thread_queue().unwrap().len(), 1);
         assert_eq!(s.chat(&id).unwrap().unwrap().turn, 0);
+    }
+
+    /// 任務已取消的 Thread：送訊息拒絕並說明要先重新開啟任務；重新開啟後不再因此拒絕。沒有任務的 Thread、一般對話不受影響
+    #[test]
+    fn threads_with_a_cancelled_task_do_not_start() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let lead = chat_in(&c, "idle");
+        let (id, task) = thread_in(&s, &lead, true);
+        let (free, _) = thread_in(&s, &lead, false);
+        for q in s.thread_queue().unwrap() {
+            s.thread_dequeue(q.id).unwrap();
+        }
+        let task = task.unwrap();
+        s.cancel(task).unwrap();
+        let send = |id: &str| err(&call(&c, "chats.send", json!({"id": id, "text": "go"}))).to_string();
+        let e = send(&id);
+        assert!(e.contains(&format!("task {task} of this thread was cancelled")), "{e}");
+        assert_eq!(s.chat(&id).unwrap().unwrap().turn, 0);
+        assert!(!send(&free).contains("cancelled"));
+        assert!(!send(&lead).contains("cancelled"));
+        // 主對話排入的一句也不開始，Thread 與主對話收到原因
+        s.thread_enqueue(&id, "more", "main").unwrap();
+        super::super::threads::tick(&c);
+        assert!(s.thread_queue().unwrap().is_empty());
+        assert_eq!(s.chat(&id).unwrap().unwrap().turn, 0);
+        let notes = s.wakes_pending(&lead).unwrap();
+        assert!(notes.iter().any(|n| n.1.contains("was cancelled")), "{notes:?}");
     }
 }

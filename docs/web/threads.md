@@ -72,7 +72,7 @@ sequenceDiagram
 | 失敗 (逾時、停止、daemon 重啟) | 維持 `claimed`，主對話可以 `message_thread` 重試 |
 | 封存 (你、主對話的 `close_thread`、連帶封存、daemon 封存) | 還沒結束的：封存前為待審查、閒置的為 `done`，失敗的為 `failed`；寫任務事件與稽核 |
 | 任務重新開啟、你在對話頁取消封存 Thread | Thread 已封存時取消封存 (回到閒置)；任務已結束 (`done`、`failed`、`cancelled`) 時回到 `claimed`；主對話已封存、Agent 被刪除或改名、上限、同一個 MR、Issue 已有其他進行中的任務時拒絕，兩者都不變；稽核記 `loosening` |
-| 任務在任務頁被取消 | daemon 在 1 秒內停止 Thread 的回合，Thread 變失敗 |
+| 任務在任務頁被取消 | daemon 在 1 秒內停止 Thread 的回合，Thread 變失敗；重新開啟任務之前，`message_thread` 與你送出的下一句都拒絕並說明 |
 | 刪除 (對話的[清理](chats.md#設定與資料)) | 還沒結束的：同封存 (已封存的依封存前的狀態)，結果為 `the thread was deleted by cleanup` |
 
 - 遷移前已存在的 Thread 沒有任務
