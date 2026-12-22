@@ -161,6 +161,9 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - `CONTEXT-untrusted.md` 放不是觸發者或信任的使用者寫的內容，逐則標示
     - 建立者不受信任時的標題與描述、commit message 也放在 `CONTEXT-untrusted.md`
     - `CONTEXT-untrusted.md` 開頭警告是不可信內容
+- **Issue 的 internal note**：三個檔案都不寫入，只寫略過的則數
+    - 觸發的 thread 是 internal 時保留整個 thread；公開的 thread 內只保留觸發的那則
+- **順序**：留言依時間由舊到新，超過總量時先略過較舊的
 - **標記**：GitLab 使用者寫的內容以隨機標記包住
     - 內容中的同名標記先移除
     - 截斷描述與留言

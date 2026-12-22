@@ -1924,11 +1924,11 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 .require(env.gitlab().handles(&ext.kind), kind_switch(&ext.kind))?;
             let link = oberon_link(env)?;
             let mut call = json!({"agent": agent, "kind": ext.kind, "project_id": ext.project_id, "iid": ext.iid});
-            if req.op == "checkout" {
-                if let Some(n) = ext.note_id {
-                    call["note_id"] = json!(n);
-                }
-            } else if a.include_untrusted {
+            // fetch_discussion 也帶：觸發的 thread 是 internal 時 oberon 才保留它
+            if let Some(n) = ext.note_id {
+                call["note_id"] = json!(n);
+            }
+            if a.include_untrusted {
                 call["include_untrusted"] = json!(true);
             }
             if a.path.is_some() && (req.op != "checkout" || ext.kind != "mr") {
@@ -10911,6 +10911,7 @@ mod tests {
         // fetch_discussion
         call("fetch_discussion", json!({"id": mr}));
         assert!(last().1.get("include_untrusted").is_none());
+        assert_eq!(last().1["note_id"], 55, "oberon keeps the internal trigger thread");
         call("fetch_discussion", json!({"id": mr, "include_untrusted": true}));
         assert_eq!(last().1["include_untrusted"], true);
         assert!(call("checkout", json!({"id": mr, "include_untrusted": true}))["error"].is_string());

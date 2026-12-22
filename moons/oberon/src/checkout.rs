@@ -484,6 +484,8 @@ pub struct Material {
     pub discussions: Vec<Discussion>,
     /// 討論串沒有超過分頁上限 (系統紀錄完整)
     pub discussions_complete: bool,
+    /// 沒有交給 agent 的 internal note 數 (Issue，見 [`hide_internal`])
+    pub hidden_internal: usize,
     pub commits: Vec<Commit>,
 }
 
@@ -672,7 +674,9 @@ pub fn context(m: &Material, cfg: &Init, head: &str, diff_stat: &str, doc: Doc<'
         }
     };
     // 留言：由新到舊在總量上限內保留，再以舊到新輸出 (觸發的那則一定保留)
-    let notes: Vec<&Note> = m.discussions.iter().flat_map(|d| d.notes.iter()).collect();
+    // 討論串之間的回覆會交錯，依時間排序 (讀不出時間的當作最舊，同時間依 id)
+    let mut notes: Vec<&Note> = m.discussions.iter().flat_map(|d| d.notes.iter()).collect();
+    notes.sort_by_cached_key(|n| (crate::time::parse_rfc3339(&n.created_at), n.id));
     let mut events = Vec::new();
     let mut kept = Vec::new();
     let mut total = 0;
@@ -774,6 +778,12 @@ pub fn context(m: &Material, cfg: &Init, head: &str, diff_stat: &str, doc: Doc<'
         )),
         Doc::Untrusted => {}
     }
+    if m.hidden_internal > 0 {
+        out.push_str(&format!(
+            "\n另有 {} 則 internal note 不提供給你 (只有專案成員看得到)。\n",
+            m.hidden_internal
+        ));
+    }
     out
 }
 
@@ -809,6 +819,23 @@ pub async fn scoped_project(gl: &GitLab, cfg: &Init, id: u64) -> Result<Project,
     Ok(project)
 }
 
+/// 拿掉 Issue 的 internal note (同 `read_issue`、`read_threads`)，回傳則數。觸發的留言所在的 thread 是 internal 時
+/// 整個保留 (要回應的對話，回覆也留在那裡)；公開的 thread 只保留觸發的那則。系統紀錄保留：判斷標題、描述有沒有被改過要用
+fn hide_internal(discussions: &mut Vec<Discussion>, trigger: Option<u64>) -> usize {
+    let mut hidden = 0;
+    for d in discussions.iter_mut() {
+        if d.notes.first().is_some_and(Note::is_internal) && trigger.is_some_and(|t| has_note(d, t)) {
+            continue;
+        }
+        let before = d.notes.len();
+        d.notes
+            .retain(|n| n.system || !n.is_internal() || Some(n.id) == trigger);
+        hidden += before - d.notes.len();
+    }
+    discussions.retain(|d| !d.notes.is_empty());
+    hidden
+}
+
 async fn material(gl: &GitLab, req: &Request<'_>) -> Result<(Material, Option<MergeRequest>), String> {
     // Issue 先讀本體：機密的在讀留言之前拒絕 (任務建立後才改成機密、或繞過了 core 的檢查時也一樣；欄位缺少視為機密)
     let issue = match req.kind {
@@ -834,6 +861,10 @@ async fn material(gl: &GitLab, req: &Request<'_>) -> Result<(Material, Option<Me
     {
         discussions.insert(0, d);
     }
+    let hidden_internal = match req.kind {
+        Kind::Issue => hide_internal(&mut discussions, req.note),
+        Kind::Mr => 0,
+    };
     Ok(match req.kind {
         Kind::Mr => {
             let mr = gl.merge_request(req.project, req.iid).await?;
@@ -850,6 +881,7 @@ async fn material(gl: &GitLab, req: &Request<'_>) -> Result<(Material, Option<Me
                     web_url: mr.web_url.clone(),
                     target_branch: Some(mr.target_branch.clone()),
                     discussions_complete,
+                    hidden_internal,
                     discussions,
                     commits,
                 },
@@ -870,6 +902,7 @@ async fn material(gl: &GitLab, req: &Request<'_>) -> Result<(Material, Option<Me
                     web_url: issue.web_url,
                     target_branch: None,
                     discussions_complete,
+                    hidden_internal,
                     discussions,
                     commits: Vec::new(),
                 },
@@ -2116,6 +2149,7 @@ mod tests {
                 },
             ],
             discussions_complete: true,
+            hidden_internal: 0,
             commits: vec![
                 Commit {
                     id: "a".repeat(40),
@@ -2228,6 +2262,82 @@ mod tests {
         let mut m = material("alice");
         m.discussions_complete = false;
         assert!(!context(&m, &cfg, "abc", "", ctx(None), "n0nce").contains("secret plan"));
+    }
+
+    /// 留言依時間排序，不是依討論串：舊 thread 的新回覆排在後面，超過總量時先略過的是較舊的
+    #[test]
+    fn notes_are_ordered_by_time_across_threads() {
+        let cfg = crate::config::tests::sample();
+        let at = |id: u64, at: &str, body: String| {
+            let mut n = note(id, "alice", &format!("@uran-bot {body}"), false);
+            n.created_at = at.into();
+            n
+        };
+        let thread = |notes| Discussion {
+            id: String::new(),
+            notes,
+        };
+        let order = |discussions| {
+            let mut m = material("alice");
+            m.discussions = discussions;
+            let text = context(&m, &cfg, "abc", "", ctx(None), "n0nce");
+            text.lines()
+                .filter_map(|l| l.strip_prefix("### note ")?.split(' ').next()?.parse().ok())
+                .collect::<Vec<u64>>()
+        };
+        let x = |n: usize| "x".repeat(n);
+        // 第三則的時區不同 (UTC 為 5 日 23:00)
+        let late = "2026-11-10T00:00:00Z";
+        assert_eq!(
+            order(vec![
+                thread(vec![at(1, "2026-11-01T00:00:00Z", x(1)), at(4, late, x(1))]),
+                thread(vec![at(3, "2026-11-06T07:00:00.000+08:00", x(1))]),
+                thread(vec![at(2, "2026-11-05T23:30:00Z", x(1))]),
+            ]),
+            [1, 3, 2, 4]
+        );
+        let q = MAX_TEXT_BYTES;
+        assert_eq!(
+            order(vec![
+                thread(vec![at(1, "2026-11-01T00:00:00Z", x(q)), at(9, late, x(q))]),
+                thread(vec![at(2, "2026-11-05T00:00:00Z", x(q))]),
+                thread(vec![at(3, "2026-11-06T00:00:00Z", x(q))]),
+                thread(vec![at(4, "2026-11-07T00:00:00Z", x(q))]),
+            ]),
+            [2, 3, 4, 9]
+        );
+    }
+
+    /// Issue 的 internal note 不交給 agent；觸發的 thread 是 internal 時保留整個，公開的 thread 只保留觸發的那則
+    #[test]
+    fn internal_notes_are_hidden_except_the_trigger() {
+        let n = |id: u64, internal: bool, system: bool| {
+            let mut n = note(id, "alice", "x", system);
+            // 新舊欄位都算
+            (n.internal, n.confidential) = (internal && id.is_multiple_of(2), internal && !id.is_multiple_of(2));
+            n
+        };
+        let left = |trigger: Option<u64>| {
+            let mut d: Vec<Discussion> = [
+                vec![n(1, true, false), n(2, true, false)],
+                vec![n(3, false, false), n(4, true, false), n(5, true, false)],
+                vec![n(6, true, true)],
+            ]
+            .into_iter()
+            .map(|notes| Discussion {
+                id: String::new(),
+                notes,
+            })
+            .collect();
+            let hidden = hide_internal(&mut d, trigger);
+            let ids: Vec<u64> = d.iter().flat_map(|d| &d.notes).map(|n| n.id).collect();
+            (ids, hidden)
+        };
+        assert_eq!(left(None), (vec![3, 6], 4));
+        assert_eq!(left(Some(2)), (vec![1, 2, 3, 6], 2));
+        assert_eq!(left(Some(3)), (vec![3, 6], 4));
+        assert_eq!(left(Some(5)), (vec![3, 5, 6], 3));
+        assert_eq!(left(Some(99)), (vec![3, 6], 4));
     }
 
     #[test]
