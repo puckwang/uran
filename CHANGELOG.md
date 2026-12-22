@@ -18,6 +18,7 @@
 - WebUI 的 GitLab 詳細把分頁寫進網址，重新整理與分享連結後保留
 
 ### Changed
+- `uran config set` 依設定說明何時生效 (例如下一個回合、20 秒內、收緊立即)，不再一律說下次 `uran start`
 - 設定值不合格時的錯誤說明規則，清單類的設定指出是哪一項
 - 設定少於 8 個字元的秘密時警告它不會被遮蔽與比對
 - WebUI 對話往上看時右下角顯示「回到最新」，有新內容或等你回答時標出；送出訊息後自動捲到最新；螢幕閱讀器會讀出新的回覆
@@ -54,6 +55,8 @@
 - WebUI 已處理的核准顯示摘要，可展開全文；等你回答的 Thread 排最前並標「等你」；稽核的事件可用中文名稱篩選
 
 ### Fixed
+- 改用另一個容器引擎前，舊引擎上還有 uran 的容器時 `uran config set engine` 拒絕並提示先 `uran down`，不再留下管不到的容器
+- `uran secret unset` 說明移除後的影響，不再說會改用新的值；更換或移除已在使用的資料庫密碼時警告
 - `uran start --rebuild` 後，default 以外的 Environment 也改用新的 agent image，不再沿用舊的 Claude Code
 - 只改 Environment 的網域、閒置時間等設定時不再重建 portia，其他 Environment 正在下載的套件不中斷
 - 系統頁的「套用」與「讓 Agent 修改 Claude 設定」重建容器時，不再和 `uran start`、`uran agent` 同時重建同一個容器

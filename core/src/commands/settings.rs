@@ -46,10 +46,13 @@ pub fn secret(ctx: &Context, cmd: SecretCmd) -> Result<()> {
                 return Err(Error::new("set the WebUI password with `uran web passwd`"));
             }
             let value = read_value(&name)?;
+            let had = secrets::is_set(&ctx.home, &name)?;
             secrets::set(&ctx.home, &name, &value)?;
             audit(ctx, json!({"key": "secret", "op": "set", "name": name}));
             println!("saved");
-            notice_agent(&name);
+            if let Some(n) = set_notice(&name, had) {
+                println!("{n}");
+            }
             Ok(())
         }
         SecretCmd::Unset { name } => {
@@ -57,10 +60,11 @@ pub fn secret(ctx: &Context, cmd: SecretCmd) -> Result<()> {
                 return super::policy::unset_registry_secret(ctx, &name, upstream);
             }
             let before = crate::terms::Terms::load(&ctx.home);
+            let had = secrets::is_set(&ctx.home, &name)?;
             secrets::unset(&ctx.home, &name)?;
             audit(ctx, json!({"key": "secret", "op": "unset", "name": name}));
             warn_would_block(&before, &crate::terms::Terms::load(&ctx.home));
-            notice_agent(&name);
+            println!("{}", unset_notice(&name, had));
             Ok(())
         }
     }
@@ -75,18 +79,60 @@ fn warn_would_block(before: &crate::terms::Terms, after: &crate::terms::Terms) {
     }
 }
 
-/// agent 容器的環境變數來自這些秘密：容器持續執行，不會自己換掉舊值。
-fn notice_agent(name: &str) {
-    if matches!(name, "anthropic-api-key" | "claude-oauth-token" | "github") {
-        println!(
+const AGENT_SECRETS: [&str; 3] = ["anthropic-api-key", "claude-oauth-token", "github"];
+
+/// `uran secret set` 的說明：何時改用新值 (`had`：原本就有值)。
+/// agent 容器的環境變數來自 [`AGENT_SECRETS`]：容器持續執行，不會自己換掉舊值
+fn set_notice(name: &str, had: bool) -> Option<String> {
+    if AGENT_SECRETS.contains(&name) {
+        return Some(
             "the agent container gets the new value on the next `uran start` or `uran agent` (recreated when no session is open); revoke the old value at its provider too"
+                .into(),
         );
     }
     if name == "gitlab-bot-token" {
-        println!(
+        return Some(
             "the core daemon and oberon use the new token after the next `uran start`; revoke the old token in GitLab too"
+                .into(),
         );
     }
+    had.then(|| db_notice(name)).flatten()
+}
+
+/// `uran secret unset` 的說明：哪些功能何時停止
+fn unset_notice(name: &str, had: bool) -> String {
+    if !had {
+        return format!("{name} was not set");
+    }
+    let effect = match name {
+        n if AGENT_SECRETS.contains(&n) => {
+            "the agent container keeps it until the next `uran start` or `uran agent` (recreated when no session is open); revoke it at its provider too".to_string()
+        }
+        "gitlab-bot-token" => {
+            "GitLab stops after the next `uran start` (oberon is removed); revoke the token in GitLab too".to_string()
+        }
+        "web-password" => {
+            "the WebUI keeps the old password until the next `uran start`, which removes it; set a new one with `uran web passwd`"
+                .to_string()
+        }
+        n => match db_notice(n) {
+            Some(d) => format!("a new one is generated when the database is used; {d}"),
+            None => return format!("removed {name}"),
+        },
+    };
+    format!("removed {name}; {effect}")
+}
+
+/// 資料庫的密碼只在 volume 第一次建立時寫進資料庫 (`runtime/db/init/`)：之後改了，agent 就連不上
+fn db_notice(name: &str) -> Option<String> {
+    let role = match name {
+        "db-agent-password" => "agent_db_user",
+        "db-password" => "postgres",
+        _ => return None,
+    };
+    Some(format!(
+        "warning: an existing database keeps its old password, so the new one does not work until you change it there too (as postgres: ALTER ROLE {role} PASSWORD '...')"
+    ))
 }
 
 /// 從 stdin 讀值；終端機時關閉回顯 (`stty -echo`)。值不可放在參數 (會留在 shell history 與 `ps`)。
@@ -845,6 +891,23 @@ fn edit_claude(ctx: &Context, target: EditTarget) -> Result<()> {
     Ok(())
 }
 
+/// `uran config set|unset` 存檔後的說明：何時生效 (docs/configuration.md、docs/gitlab/configuration.md)
+fn set_effect(key: &str) -> &'static str {
+    match key {
+        "agent.decoys" | "agent.decoy_locations" => {
+            "saved; the core daemon applies it within 20 s (or when `uran start` starts it)"
+        }
+        "agent.telemetry" => "saved; applies to the next session",
+        "agent.image_max_age_days" => "saved; applies to the next check",
+        "web.chat_minutes" => "saved; applies to the next turn",
+        k if k.starts_with("gitlab.") => {
+            "saved; a stricter value applies now, any other change on the next `uran start`"
+        }
+        k if k.starts_with("web.") => "saved; applies on the next `uran start` (existing WebUI sessions end then)",
+        _ => "saved; applies on the next `uran start` (the agent is recreated when no session is open)",
+    }
+}
+
 /// 確認、存檔、稽核。workspace 改變時：有 session 時拒絕 (容器仍掛著舊的位置)、新位置先完整檢查、
 /// 停止 core daemon (下次啟動讀入新位置)，舊位置的資料不搬移。
 pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, mut fields: serde_json::Value) -> Result<()> {
@@ -860,6 +923,7 @@ pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, mut fie
         let what = loosening_what(&ctx.cfg, &new);
         return Err(Error::new(format!("{key} {what}; add --yes to confirm")));
     }
+    super::services::check_engine_change(ctx, new.engine)?;
     let moved = new.workspace != ctx.cfg.workspace;
     let old_ws = agent::workspace_path(&ctx.cfg).ok();
     if moved {
@@ -882,7 +946,7 @@ pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, mut fie
     ctx.cfg = new;
     audit(ctx, fields);
     warn_would_block(&before, &after);
-    println!("saved; applies on the next `uran start` (the agent is recreated when no session is open)");
+    println!("{}", set_effect(key));
     if moved {
         daemon::stop(ctx)?;
         let ws = agent::workspace_path(&ctx.cfg)?;
@@ -1930,5 +1994,36 @@ mod tests {
         );
         assert_eq!(current_value(&cfg, "gitlab.mr.trusted_users"), None);
         assert_eq!(current_value(&cfg, "db.enabled"), Some(toml::Value::Boolean(false)));
+    }
+
+    /// 移除與更換的說明不同；資料庫的密碼只在第一次建立 volume 時寫進資料庫
+    #[test]
+    fn secret_notices_match_what_happens() {
+        for name in AGENT_SECRETS {
+            assert!(set_notice(name, false).unwrap().contains("new value"));
+            let u = unset_notice(name, true);
+            assert!(u.starts_with("removed") && !u.contains("new value"), "{u}");
+        }
+        let u = unset_notice("gitlab-bot-token", true);
+        assert!(u.contains("GitLab") && !u.contains("new token"), "{u}");
+        assert!(unset_notice("web-password", true).contains("WebUI"));
+        assert_eq!(unset_notice("github", false), "github was not set");
+        for (name, role) in [("db-agent-password", "agent_db_user"), ("db-password", "postgres")] {
+            assert_eq!(set_notice(name, false), None, "first value: nothing to warn about");
+            let compose = include_str!("../../../runtime/compose.yml");
+            assert!(compose.contains(&format!("_USER: {role}")), "{role}");
+            for n in [set_notice(name, true).unwrap(), unset_notice(name, true)] {
+                assert!(n.contains("ALTER ROLE") && n.contains(role), "{n}");
+            }
+        }
+    }
+
+    #[test]
+    fn config_set_says_when_it_applies() {
+        assert!(set_effect("web.chat_minutes").contains("next turn"));
+        assert!(set_effect("agent.decoys").contains("20 s"));
+        assert!(set_effect("agent.telemetry").contains("next session"));
+        assert!(set_effect("gitlab.enabled").contains("applies now"));
+        assert!(set_effect("agent.memory").contains("uran start"));
     }
 }

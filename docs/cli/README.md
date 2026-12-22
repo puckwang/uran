@@ -206,7 +206,8 @@ uran secret list
 - `github`：agent 的 GitHub fine-grained PAT，只對 `https://github.com` 提供
     - `github.com` 需另加入白名單
 - `gitlab-bot-token`：GitLab bot 的 token：只交給 oberon，agent 拿不到
-- `db-password`、`db-agent-password`：自動產生
+- `db-password`、`db-agent-password`：自動產生，不需要自己設定
+    - 只在第一次建立資料庫的 volume 時寫進資料庫；之後 `set`、`unset` 會警告：資料庫內仍是舊密碼，要另外以 `ALTER ROLE` 改
 - `registry-<名稱>`：[私有套件 registry](policy.md#私有套件-registry) 的憑證：只交給 portia，agent 拿不到
     - 只接受已設定且需要憑證的上游
     - `set` 後重建執行中的 portia

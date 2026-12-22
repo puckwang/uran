@@ -33,6 +33,7 @@
 ## engine
 
 - `engine` (預設 `auto`)：`auto`、`podman`、`docker`，偵測規則見 [CLI](cli/README.md#共通行為)
+    - 舊引擎上還有 uran 的容器 (含已停止的) 時，`uran config set engine` 拒絕：先 `uran down`，之後的指令管不到它們。WebUI 不檢查，同樣先 `uran down`
 
 ## workspace
 

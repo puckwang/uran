@@ -7,6 +7,7 @@ use super::{Context, agent, build, daemon};
 use crate::assets;
 use crate::cli::Service;
 use crate::config;
+use crate::engine::Kind;
 use crate::error::{Error, Result};
 use crate::home;
 use crate::lock::{self, Lock};
@@ -1307,10 +1308,35 @@ fn up_plan(running: bool, changed: bool) -> Option<bool> {
     (!running || changed).then_some(changed)
 }
 
-/// 同一個容器引擎上的服務必須屬於這個資料目錄 (標籤 `io.uran.home`)；否則兩邊會互相覆蓋白名單。
-fn check_single_instance(ctx: &Context) -> Result<()> {
-    let ours = super::home_id(&ctx.home);
-    let out = query(ctx.engine()?.cli().args([
+/// 改用另一個引擎前：舊引擎上仍有這個資料目錄的容器時拒絕 (之後 `uran stop`、`uran down` 都管不到它們，
+/// 而它們帶著憑證)。舊引擎不能用時不擋
+pub fn check_engine_change(ctx: &Context, new: config::EnginePref) -> Result<()> {
+    if new == ctx.cfg.engine {
+        return Ok(());
+    }
+    let Ok(old) = ctx.engine() else { return Ok(()) };
+    let new = match new {
+        config::EnginePref::Podman => Kind::Podman,
+        config::EnginePref::Docker => Kind::Docker,
+        config::EnginePref::Auto => crate::engine::detect(new, super::probe_engine).unwrap_or(old.kind),
+    };
+    engine_change(old.kind, new, &super::home_id(&ctx.home), || home_labels(old))
+}
+
+/// [`check_engine_change`] 的判斷；`labels` 為舊引擎上 uran 容器的標籤
+fn engine_change(old: Kind, new: Kind, ours: &str, labels: impl FnOnce() -> Result<Vec<String>>) -> Result<()> {
+    if old == new || !labels()?.iter().any(|l| l == ours) {
+        return Ok(());
+    }
+    Err(Error::new(format!(
+        "{} still has the containers of uran, which `uran down` cannot reach after the change; run `uran down` first",
+        old.program()
+    )))
+}
+
+/// 引擎上 uran 容器 (含已停止的) 的 `io.uran.home` 標籤
+fn home_labels(engine: &crate::engine::Engine) -> Result<Vec<String>> {
+    let out = query(engine.cli().args([
         "ps",
         "-a",
         "--filter",
@@ -1318,10 +1344,15 @@ fn check_single_instance(ctx: &Context) -> Result<()> {
         "--format",
         r#"{{.Label "io.uran.home"}}"#,
     ]))?;
-    let other = out
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty() && *l != ours && *l != "_");
+    Ok(out.lines().map(|l| l.trim().to_string()).collect())
+}
+
+/// 同一個容器引擎上的服務必須屬於這個資料目錄 (標籤 `io.uran.home`)；否則兩邊會互相覆蓋白名單。
+fn check_single_instance(ctx: &Context) -> Result<()> {
+    let ours = super::home_id(&ctx.home);
+    let other = home_labels(ctx.engine()?)?
+        .into_iter()
+        .find(|l| !l.is_empty() && *l != ours && l != "_");
     match other {
         Some(id) => Err(Error::new(format!(
             "this container engine already runs uran for another data directory ({id}); run `uran down` there first"
@@ -3008,5 +3039,19 @@ mod tests {
         assert!(out.contains("WARNING: uran-agent-web: bad"), "{out}");
         assert!(out.contains("settings.json of default"), "{out}");
         assert!(!out.contains("mounted read-only"), "{out}");
+    }
+
+    /// 舊引擎上還有這個資料目錄的容器時不能改引擎；沒有、查的是同一個引擎時可以
+    #[test]
+    fn the_engine_cannot_change_while_the_old_one_has_our_containers() {
+        let labels = |l: &[&str]| Ok(l.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        let e = engine_change(Kind::Podman, Kind::Docker, "id1", || labels(&["", "id1"]))
+            .unwrap_err()
+            .0;
+        assert!(e.contains("podman") && e.contains("uran down"), "{e}");
+        assert!(engine_change(Kind::Podman, Kind::Docker, "id1", || labels(&["id2"])).is_ok());
+        assert!(engine_change(Kind::Docker, Kind::Docker, "id1", || labels(&["id1"])).is_ok());
+        // 查不到時不當成沒有
+        assert!(engine_change(Kind::Podman, Kind::Docker, "id1", || Err(Error::new("x"))).is_err());
     }
 }
