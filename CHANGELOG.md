@@ -51,6 +51,9 @@
 - WebUI「指派給 Agent」勾「建立後立即開始」時錯誤「task N is not waiting in the queue」：任務建立後要先向 GitLab 確認，改為排入分派佇列，確認後自動開始；保留中的任務按「立即開始」時說明在等什麼
 - WebUI 左側對話清單的「⋯」選單被下一列的文字蓋住；下方放不下時改為往上展開
 - WebUI 每次開對話都從頭讀取並顯示載入中：最近開過的 8 段對話留在記憶體，再開時立即顯示，只讀新的事件
+- WebUI 全部對話展開很多已封存的對話時，未封存的清單被壓到看不見、已封存的捲不到底
+- WebUI 對話的右分割在較窄的視窗把主對話擠到看不見；改為主對話至少留 480 px
+- WebUI 權限詢問的按鈕在右分割與手機上文字溢出、對話多出橫向捲軸；「顯示全部」折成兩行；手機上 CLAUDE.md 與 Tool 權限的編輯區超出螢幕
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除

@@ -1975,7 +1975,7 @@
 
 .ag-files {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 0 16px;
 }
 
@@ -2260,7 +2260,7 @@
 
 .ec-files {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr));
   gap: 12px 16px;
 }
 
@@ -4218,7 +4218,8 @@ button.ov-quota:hover {
 }
 /* 左右分割：右邊為 Thread 面板或點選的 Thread */
 .ch-wrap.split {
-  grid-template-columns: minmax(0, 1fr) 0 var(--ch-side-w, 480px);
+  /* 主對話至少留 480px，容器不夠寬時各一半 (同 lib/chat 的 sideRoom) */
+  grid-template-columns: minmax(0, 1fr) 0 min(var(--ch-side-w, 480px), max(50%, calc(100% - 480px)));
 }
 .ch-wrap.split > .ch-side,
 .ch-wrap.split > .co-board {
@@ -4268,10 +4269,13 @@ button.ov-quota:hover {
   flex: 1 1 220px;
   max-width: 360px;
 }
-.ch-all-rows {
+/* 未封存與已封存在同一個捲動區 */
+.ch-all-b {
   flex: 1;
   min-height: 0;
   overflow: auto;
+}
+.ch-all-rows {
   border-top: 1px solid var(--line);
   background: var(--surface);
 }
@@ -4640,6 +4644,19 @@ button.ov-quota:hover {
   align-items: center;
   gap: 8px;
 }
+.ch-permit-a {
+  flex-wrap: wrap;
+}
+.ch-permit-a .btn {
+  white-space: nowrap;
+}
+/* 說明按鈕在右端：提示往左上展開 (往右會撐出橫向捲軸) */
+.ch-permit-a .set-info-tip {
+  left: auto;
+  right: 0;
+  top: auto;
+  bottom: calc(100% + 6px);
+}
 .ch-permit .pre {
   background: var(--surface);
 }
@@ -4984,12 +5001,6 @@ button.ov-quota:hover {
   align-items: center;
   gap: 10px;
 }
-/* 中等寬度：右分割最多占一半 */
-@media (max-width: 1100px) {
-  .ch-wrap.split {
-    grid-template-columns: minmax(0, 1fr) 0 min(var(--ch-side-w, 480px), 50%);
-  }
-}
 
 /* 設定：私有 registry、Repo、設定遷移 */
 .field-l .set-info {
@@ -5171,14 +5182,14 @@ button.ov-quota:hover {
   }
 }
 
-/* 窄螢幕的對話：清單與對話分開顯示；權限詢問的按鈕各占一半 */
+/* 窄螢幕的對話：清單與對話分開顯示；權限詢問的按鈕一列兩個 */
 @media (max-width: 720px) {
   .ch-send {
     padding: 8px 12px 12px;
   }
 
   .ch-permit-a .btn {
-    flex: 1 1 0;
+    flex: 1 1 40%;
     justify-content: center;
   }
 }
@@ -5975,7 +5986,7 @@ button.co-tc-n:hover {
 }
 
 /* 對話標題列的「⋯」選單按鈕：與其他按鈕同高的方形 */
-.ch-more {
+.ch-menu {
   width: 32px;
   padding: 0;
   justify-content: center;

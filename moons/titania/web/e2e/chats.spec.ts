@@ -271,14 +271,19 @@ test("Thread 的右分割：拖拉與用鍵盤調整寬度、重新整理後保�
   expect(await width()).toBe(512);
   await page.keyboard.press("Home");
   expect(await width()).toBe(320);
+  // 最寬：主對話至少留 480px
   await page.keyboard.press("End");
-  expect(await width()).toBe(960);
+  const wide = await width();
+  expect(wide).toBeGreaterThan(600);
+  expect(Math.round((await page.locator(".ch-main").first().boundingBox())!.width)).toBe(480);
+  await expect(sep).toHaveAttribute("aria-valuemax", String(wide));
+  await expect(sep).toHaveAttribute("aria-valuenow", String(wide));
 
   // 拖拉：往右拖變窄，超出範圍時停在下限
   const box = (await sep.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + 200);
   await page.mouse.down();
-  await page.mouse.move(box.x + box.width / 2 + 360, box.y + 200, { steps: 4 });
+  await page.mouse.move(box.x + box.width / 2 + (wide - 600), box.y + 200, { steps: 4 });
   await page.mouse.up();
   await expect(sep).toHaveAttribute("aria-valuenow", "600");
   const at = (await sep.boundingBox())!;
@@ -414,7 +419,7 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   const head = page.locator(".ch-head").first();
   const tb = (await toggle.boundingBox())!;
   expect(tb.x).toBeGreaterThan((await head.locator(".ch-title").boundingBox())!.x + 200);
-  expect(tb.x).toBeLessThan((await head.locator(".ch-more").boundingBox())!.x);
+  expect(tb.x).toBeLessThan((await head.locator(".ch-menu").boundingBox())!.x);
   await page.reload();
   await expect(toggle).toBeVisible();
   await toggle.click();

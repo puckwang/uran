@@ -40,6 +40,7 @@ import {
   canType,
   canStop,
   clampSideWidth,
+  sideRoom,
   checkChatText,
   countdown,
   SIDE_WIDTH,
@@ -130,44 +131,58 @@ function ChatGroupRows({ group, id, now, threads }: { group: ChatGroup<ChatView>
 /** 右分割與主對話之間的分隔線：拖拉或 ←→、Home、End 調整右分割的寬度，連點兩下回到預設 */
 function SideSplitter() {
   const [width, setWidth] = chatSideWidth.use();
+  const ref = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; w: number; now: number } | null>(null);
+  // 視窗放不下存下來的寬度時以放得下的為準 (偏好不改，視窗變寬後恢復)
+  const [room, setRoom] = useState<number>(SIDE_WIDTH.max);
+  useLayoutEffect(() => {
+    const wrap = ref.current?.parentElement;
+    if (!wrap) return;
+    const measure = () => setRoom(sideRoom(wrap.clientWidth));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(wrap);
+    return () => ro.disconnect();
+  }, []);
+  const shown = Math.min(width, room);
   const show = (w: number) => setRootVar("--ch-side-w", w);
   const down = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { x: e.clientX, w: width, now: width };
+    drag.current = { x: e.clientX, w: shown, now: shown };
   };
   const move = (e: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
     if (!d) return;
     // 分隔線在右分割的左邊：往左拖變寬
-    d.now = clampSideWidth(d.w - (e.clientX - d.x));
+    d.now = Math.min(room, clampSideWidth(d.w - (e.clientX - d.x)));
     show(d.now);
   };
   const up = () => {
     const d = drag.current;
     drag.current = null;
-    if (d) setWidth(d.now);
+    if (d && d.now !== d.w) setWidth(d.now);
   };
   const key = (e: KeyboardEvent<HTMLDivElement>) => {
     // ← 讓右分割變寬
     const k = e.key === "ArrowLeft" ? "ArrowRight" : e.key === "ArrowRight" ? "ArrowLeft" : e.key;
-    const next = stepSideWidth(width, k);
+    const next = stepSideWidth(shown, k);
     if (next === null) return;
     e.preventDefault();
-    setWidth(next);
+    setWidth(Math.min(room, next));
   };
   return (
     <div
+      ref={ref}
       className="ch-sep"
       role="separator"
       aria-orientation="vertical"
       aria-label="右分割的寬度"
       aria-controls="ch-side"
-      aria-valuemin={SIDE_WIDTH.min}
-      aria-valuemax={SIDE_WIDTH.max}
-      aria-valuenow={width}
+      aria-valuemin={Math.min(SIDE_WIDTH.min, room)}
+      aria-valuemax={room}
+      aria-valuenow={shown}
       tabIndex={0}
       onPointerDown={down}
       onPointerMove={move}
@@ -240,6 +255,7 @@ function AllChats() {
       )}
       {list.initial && <span className="skel skel-line" aria-hidden="true" />}
       {list.data && open.length === 0 && <div className="empty">{all.length === 0 ? "沒有對話" : rows.length === 0 ? "沒有符合的對話" : "沒有未封存的對話"}</div>}
+      <div className="ch-all-b">
       <ul className="ch-rows ch-all-rows" aria-label="對話">
         {open.map((g) => (
           <ChatGroupRows key={g.chat.id} group={g} id={null} now={now} threads={g.chat.threads ?? 0} />
@@ -260,6 +276,7 @@ function AllChats() {
           )}
         </section>
       )}
+      </div>
     </div>
   );
 }
@@ -523,7 +540,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
         )}
         {tail}
         {/* 不常用、不急的操作與檢視設定收在「⋯」選單 (停止要即時，留在外面) */}
-        <Menu label="對話操作" title="對話操作" buttonClass="icon-btn ch-more" disabled={act.busy} button={act.busy && (doing === "close" || doing === "reopen") ? <Spinner size={16} /> : <Icon name="more" />}>
+        <Menu label="對話操作" title="對話操作" buttonClass="icon-btn ch-menu" disabled={act.busy} button={act.busy && (doing === "close" || doing === "reopen") ? <Spinner size={16} /> : <Icon name="more" />}>
           {({ close }) => (
             <>
               <button type="button" role="menuitemcheckbox" aria-checked={tools === "shown"} className="menu-item" onClick={() => setTools(tools === "shown" ? "hidden" : "shown")}>
