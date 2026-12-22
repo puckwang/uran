@@ -409,6 +409,7 @@ impl UsageEvent {
             .is_none_or(|t| (1..=1024).contains(&t.len()) && !t.chars().any(char::is_control));
         let shape = match self.kind.as_str() {
             "tool" => self.tool.is_some() && self.model.is_none() && target_ok,
+            "redefine" => self.tool.is_some() && self.model.is_none() && self.target.is_some() && target_ok,
             "tool_failure" => self.tool.is_some() && self.model.is_none() && self.target.is_none(),
             "turn" => self.tool.is_none() && self.skill.is_none() && self.target.is_none(),
             _ => false,
@@ -2389,6 +2390,17 @@ impl Store {
             .execute("DELETE FROM notices WHERE id <= ?1", [id - MAX_NOTICES])
             .map_err(|e| self.db(e))?;
         Ok(id)
+    }
+
+    /// `agent` 自 `since_ms` 起某一類通知的數量
+    pub fn notices_since(&self, agent: &str, kind: &str, since_ms: i64) -> Result<i64> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM notices WHERE agent = ?1 AND kind = ?2 AND created_ms > ?3",
+                params![agent, kind, since_ms],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))
     }
 
     /// 同 [`Store::notice_add`]，但同一個 agent、同一類的最新一則還沒看過且內容相同時，以新的取代

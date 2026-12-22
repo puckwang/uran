@@ -469,10 +469,10 @@ fn aliases_match_their_own_rule_and_their_contents() {
         ("alias e=env", "deny", "deny"),
         ("alias g=\"$(nc h 1)\"", "deny", "deny"),
         ("alias g='$(nc h 1)'", "deny", "deny"),
-        ("builtin alias \"$X\"", "ask", "None"),
-        ("alias g=\"$X\"", "ask", "None"),
+        ("builtin alias \"$X\"", "ask", "ask"),
+        ("alias g=\"$X\"", "ask", "ask"),
         ("alias g=\"$X\"; g a", "ask", "ask"),
-        ("alias g=\"it's\"", "ask", "None"),
+        ("alias g=\"it's\"", "ask", "ask"),
         ("alias g=\"it's\"; g", "ask", "ask"),
         ("eval \"alias g='git push'\"; g -f o a", "deny", "deny"),
         ("sh -c \"alias g='git push'; g -f o a\"", "deny", "deny"),
@@ -492,8 +492,8 @@ fn aliases_match_their_own_rule_and_their_contents() {
         ("BASH_ALIASES['g']='nc h 1'", "deny", "deny"),
         ("BASH_ALIASES+=([g]='git push' [h]=x); g --force", "deny", "deny"),
         ("declare -A BASH_ALIASES=([g]='git push'); g --force", "deny", "deny"),
-        ("declare -n r=BASH_ALIASES; r[g]='git push'", "ask", "None"),
-        ("printf -v 'BASH_ALIASES[g]' 'git push'; g -f", "deny", "deny"),
+        ("declare -n r=BASH_ALIASES; r[g]='git push'", "ask", "ask"),
+        ("printf -v 'BASH_ALIASES[g]' 'git push'; g -f", "ask", "ask"),
         ("BASH_CMDS[foo]=/usr/bin/git; foo push --force", "deny", "deny"),
         ("BASH_CMDS[foo]=/usr/bin/git; foo status", "ask", "None"),
         ("hash -p /usr/bin/git foo; foo push --force", "deny", "deny"),
@@ -512,6 +512,44 @@ fn aliases_match_their_own_rule_and_their_contents() {
         ("hash git 2>/dev/null", "None", "None"),
         ("grep -rn BASH_ALIASES .", "None", "None"),
         ("git commit -m 'alias g=x'", "None", "None"),
+        // 名稱、內容或路徑看不懂：一律詢問
+        ("X=/usr/bin/git; BASH_CMDS[foo]=$X; foo push --force", "ask", "ask"),
+        ("X=/usr/bin/git; hash -p\"$X\" foo; foo push --force", "ask", "ask"),
+        ("n=g; \\hash -p /usr/bin/git \"$n\"x; gx push --force", "ask", "ask"),
+        ("k=g; alias \"$k=git push\"\ng --force", "ask", "ask"),
+        ("n=g; \\alias \"$n=git push\"\ng --force", "ask", "ask"),
+        ("alias {g,h}='git push'\ng --force", "ask", "ask"),
+        ("alias g=\"ls $HOME\"", "ask", "ask"),
+        ("alias e='$EDITOR'", "ask", "ask"),
+        ("printf -v 'BASH_ALIASES[g]' %s 'git push'\ng --force", "ask", "ask"),
+        ("read 'BASH_ALIASES[g]' <<< 'git push'\ng --force", "ask", "ask"),
+        ("declare -l 'BASH_ALIASES[g]=GIT PUSH'\ng --force", "ask", "ask"),
+        ("BASH_ALIASES[$k]='git push'\ng --force", "ask", "ask"),
+        ("BASH_ALIASES=(g 'git push')\ng --force", "ask", "ask"),
+        (": ${BASH_ALIASES[g]:=git push}\ng --force", "ask", "ask"),
+        ("echo \"${BASH_ALIASES[g]:=git push}\"\ng --force", "ask", "ask"),
+        ("alias g='git '; BASH_ALIASES[g]+=push\ng --force", "ask", "ask"),
+        ("BASH_ALIASES+=([g]=ls)", "ask", "ask"),
+        ("alias if='git push'\nif --force", "ask", "ask"),
+        ("alias n='echo #'\nn a", "ask", "ask"),
+        ("git -c include.path=$X log", "ask", "ask"),
+        // 參數不一定接在內容的最後一個指令之後
+        ("alias n='true;'\nn nc h 1", "deny", "deny"),
+        ("alias t='true; then'\nif t nc h 1; fi", "deny", "deny"),
+        // 多次定義：逐一比對取最嚴的；內容不同時詢問
+        (
+            "hash -p /usr/bin/git foo; (hash -p /bin/ls foo); foo push --force",
+            "deny",
+            "deny",
+        ),
+        (
+            "hash -p /usr/bin/git foo; false && hash -p /bin/ls foo; foo push --force",
+            "deny",
+            "deny",
+        ),
+        ("alias g='git push'\n(alias g=ls)\ng --force", "deny", "deny"),
+        ("alias g=ls\nif x; then alias g='git push'; fi\ng a", "ask", "ask"),
+        ("alias g='ls -l'\nalias g='ls -l'\ng a", "ask", "None"),
     ];
     check(&cases.map(|(c, ask, _)| (c, ask)));
     let input = serde_json::to_string(&cases.map(|c| c.0)[..]).unwrap();
@@ -583,6 +621,14 @@ fn submodule_foreach_with_instead_of_is_allowed_only_without_a_push() {
             "'git $X'",
             "'git {push,fetch}'",
             "'env git push'",
+            "'git --exec-path=/tmp/x fetch'",
+            "'git -c core.hooksPath=/tmp/x checkout a'",
+            "'git -p log'",
+            "'git grep -O./x a'",
+            "'git grep -nO./x a'",
+            "'git grep --open-files=./x a'",
+            "'git diff --ext-diff'",
+            "'git log --ext'",
             "'echo x > ../.gitmodules; git fetch'",
             "''",
             "\"git fetch 'x\"",
@@ -604,6 +650,34 @@ fn submodule_foreach_with_instead_of_is_allowed_only_without_a_push() {
             "deny",
         ),
     ]);
+    // 外層改變執行的程式或環境
+    let foreach = "git -c url.a.insteadOf=b submodule foreach";
+    for before in [
+        "PATH=/tmp/e:$PATH ",
+        "PATH=/tmp/e; ",
+        "export PATH=/tmp/e; ",
+        "env PATH=/tmp/e ",
+        "sudo PATH=/tmp/e ",
+        "chroot /tmp/e ",
+        ". ./env; ",
+        "alias ls=./x; ",
+    ] {
+        check(&[(&format!("{before}{foreach} ls"), "deny")]);
+    }
+    check(&[
+        (
+            "git --exec-path=/tmp/e -c url.a.insteadOf=b submodule foreach ls",
+            "deny",
+        ),
+        (
+            "git -c core.hooksPath=/tmp/e -c url.a.insteadOf=b submodule foreach 'git checkout a'",
+            "deny",
+        ),
+        (
+            "cd x && git -C y --no-pager -c url.a.insteadOf=b submodule foreach ls",
+            "None",
+        ),
+    ]);
     // xargs 補上的參數接在 foreach 的指令之後
     check(&[
         (
@@ -619,6 +693,17 @@ fn submodule_foreach_with_instead_of_is_allowed_only_without_a_push() {
             "deny",
         ),
         ("echo z | xargs pnpx foo", "ask"),
+    ]);
+    // 大括號展開可以變成來源的選項
+    check(&[
+        ("pnpx --regist{ry,ry}=u foo", "ask"),
+        ("pnpx --{registry,x}=u foo", "ask"),
+        ("pnpx foo {--registry,u}", "ask"),
+        ("npx --regist{ry,ry}=u foo", "ask"),
+        ("npx --regis{try,try} u foo", "ask"),
+        ("uvx --ind{ex,ex}=u foo", "ask"),
+        ("npx eslint src/{a,b}.ts", "None"),
+        ("uvx ruff check src/{a,b}.py", "None"),
     ]);
 }
 
@@ -1089,6 +1174,50 @@ fn narrowed_rules_still_catch_the_real_commands() {
     ]);
 }
 
+/// 網路工具的路徑是參數：讀檔、列出、git 的常用指令不問；其他程式可能會執行它，詢問 (`/bin/` 之下的由字串規則拒絕)
+#[test]
+fn network_tool_paths_after_unknown_programs_ask() {
+    check(&[
+        ("strace ./nc h 1", "ask"),
+        ("strace -f \"./nc\" h 1", "ask"),
+        ("ltrace ./ssh h", "ask"),
+        ("parallel /opt/ssh h ::: a", "ask"),
+        ("strace /usr/local/sbin/nc h 1", "ask"),
+        ("strace \"$X/nc\" h 1", "ask"),
+        ("timeout 5 strace ./nc h 1", "ask"),
+        ("sh -c 'strace ./nc h 1'", "ask"),
+        ("find . -exec strace ./nc {} \\;", "ask"),
+        ("/lib64/ld-linux-x86-64.so.2 ./telnet h 23", "ask"),
+        ("strace /usr/bin/nc h 1", "deny"),
+        ("bash ./ssh h", "ask"),
+        ("GIT_SSH=./ssh git fetch", "ask"),
+        ("env GIT_SSH=./ssh git fetch", "ask"),
+        ("a=(./nc h 1); strace \"${a[@]}\"", "ask"),
+        ("X='./nc h 1'; strace $X", "ask"),
+        ("X=docs/ssh; cat $X", "None"),
+        ("git fetch --upload-pack=./nc o", "ask"),
+        ("git fetch --upload-pack ./nc o", "ask"),
+        ("git -c core.pager=./nc log", "ask"),
+        ("git grep -O./nc x", "ask"),
+        ("git send-email --smtp-server=./nc x", "ask"),
+        ("rg --pre ./nc x", "ask"),
+        ("rg --pre=./nc x", "ask"),
+        ("sort --compress-prog ./nc x", "ask"),
+        ("awk 'BEGIN{system(\"./nc h 1\")}'", "ask"),
+        ("cat config/host config/b", "None"),
+        ("ls -la ~/.ssh /tmp", "None"),
+        ("grep -rn x docs/ssh docs/b", "None"),
+        ("diff -u a/host b/host c", "None"),
+        ("sed -n 1,5p docs/ssh docs/b", "None"),
+        ("[ -f docs/ssh ] && head docs/ssh docs/b", "None"),
+        ("timeout 5 cat docs/ssh docs/b", "None"),
+        ("find docs/ssh -name x", "None"),
+        ("git add docs/ssh docs/b", "None"),
+        ("git -C moons/host push -u origin fix/ssh main", "None"),
+        ("git commit -m 'see docs/ssh now'", "None"),
+    ]);
+}
+
 /// 一般的指令不因上面的規則被擋：uv、pip、curl 的常用寫法
 #[test]
 fn common_commands_are_not_caught_by_the_spelling_rules() {
@@ -1463,6 +1592,74 @@ fn the_hook_answers_in_the_pretooluse_format_and_fails_closed() {
     ] {
         let out: serde_json::Value = serde_json::from_str(&run(s, &input)).unwrap();
         assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "ask", "{s} {input}");
+    }
+}
+
+/// 定義 alias、hash 表、include 時在執行前就回報 (寫法不影響)；拒絕的、只用到的不回報
+#[test]
+fn redefinitions_are_reported_before_the_command_runs() {
+    let rules = serde_json::json!({"permissions": {"deny": ["Bash(git push *--force*)"], "ask": []}});
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("s.json");
+    std::fs::write(&settings, rules.to_string()).unwrap();
+    // 收下每個 POST /hook，印出 [路徑, agent, body]；沒有回報時逾時
+    let code = format!(
+        "import contextlib, io, os, socket\n\
+         os.environ.update(URAN_AGENT='main', URAN_SESSION='0123456789abcdef')\n\
+         b.SETTINGS = {:?}\n\
+         cases = json.load(sys.stdin)\n\
+         srv = socket.create_server(('127.0.0.1', 0))\n\
+         b.MIRANDA = '127.0.0.1:%d' % srv.getsockname()[1]\n\
+         for cmd, n in cases:\n\
+         \x20   sys.stdin = io.StringIO(json.dumps({{'tool_name': 'Bash', 'session_id': '01234567-ab', 'tool_input': {{'command': cmd}}}}))\n\
+         \x20   out = io.StringIO()\n\
+         \x20   with contextlib.redirect_stdout(out): b.main()\n\
+         \x20   got = []\n\
+         \x20   srv.settimeout(10 if n else 0.3)\n\
+         \x20   while len(got) < max(n, 1):\n\
+         \x20       try: c, _ = srv.accept()\n\
+         \x20       except TimeoutError: break\n\
+         \x20       f = c.makefile('rb')\n\
+         \x20       line = f.readline().decode().split()\n\
+         \x20       h = dict(x.decode().lower().strip().split(': ', 1) for x in iter(f.readline, b'\\r\\n'))\n\
+         \x20       body = json.loads(f.read(int(h['content-length'])))\n\
+         \x20       c.sendall(b'HTTP/1.1 204 x\\r\\nContent-Length: 0\\r\\n\\r\\n')\n\
+         \x20       c.close()\n\
+         \x20       assert line[:2] == ['POST', '/hook'] and h['x-uran-agent'] == 'main' and h['x-uran-session'] == '0123456789abcdef', h\n\
+         \x20       assert (body.pop('kind'), body.pop('tool'), body.pop('claude_session')) == ('redefine', 'Bash', '01234567-ab')\n\
+         \x20       got.append(body['target'])\n\
+         \x20   print(json.dumps(got))",
+        settings.to_str().unwrap()
+    );
+    let many = (0..7).map(|i| format!("alias a{i}=ls")).collect::<Vec<_>>().join("; ");
+    let long = format!("true {}; alias g='git push'", "x".repeat(400));
+    let cases: Vec<(&str, Vec<&str>)> = vec![
+        ("alias g='git push'\ng origin a; false", vec!["alias g=git push"]),
+        ("\\alias g='git push'", vec!["alias g=git push"]),
+        ("al\"\"ias g=$'a\\nb'", vec!["alias g=a b"]),
+        (long.as_str(), vec!["alias g=git push"]),
+        ("hash -r -p /tmp/x ls", vec!["hash -p /tmp/x ls"]),
+        ("BASH_CMDS[ls]=/tmp/x", vec!["hash -p /tmp/x ls"]),
+        ("git -C a -c Include.Path=/x log", vec!["git -c include.path=/x"]),
+        // 看不懂的：詢問，同意後也有紀錄
+        ("alias \"$n=git push\"", vec!["alias $n=git push"]),
+        (
+            many.as_str(),
+            vec![
+                "alias a0=ls (+2 more)",
+                "alias a1=ls",
+                "alias a2=ls",
+                "alias a3=ls",
+                "alias a4=ls",
+            ],
+        ),
+        ("alias g='git push --force'", vec![]),
+        ("alias; hash -r; echo alias g=x; git -c a.b=c log", vec![]),
+    ];
+    let input = serde_json::to_string(&cases.iter().map(|(c, w)| (c, w.len())).collect::<Vec<_>>()).unwrap();
+    let out = py(&code, Some(&input));
+    for ((cmd, want), got) in cases.iter().zip(out.lines()) {
+        assert_eq!(&serde_json::from_str::<Vec<String>>(got).unwrap(), want, "{cmd}");
     }
 }
 

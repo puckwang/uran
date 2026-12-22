@@ -383,34 +383,6 @@ pub fn matches(rule: &str, tool: &str, target: &str) -> bool {
     glob(&pat.replace("**", "*"), target)
 }
 
-/// 執行後要通知時的比對：同 [`matches`]，另外認得改變指令名稱意義的寫法出現在指令中間、直接寫 `BASH_ALIASES`、
-/// 以及 `git` 的其他選項在前 (hook 的規則解析也視為同一條規則)。多通知無妨
-pub fn noticed(rule: &str, tool: &str, target: &str) -> bool {
-    if matches(rule, tool, target) {
-        return true;
-    }
-    if tool != "Bash" || risk(rule) != Risk::Redefine {
-        return false;
-    }
-    // 控制字元 (含換行) 已由 hook 換成空白
-    let words: Vec<&str> = target
-        .split(|c: char| c.is_whitespace() || ";&|(){}'\"`".contains(c))
-        .filter(|w| !w.is_empty())
-        .collect();
-    let has = |w: &str| words.contains(&w);
-    if rule.starts_with("Bash(alias ") {
-        has("alias") && target.contains('=') || target.contains("BASH_ALIASES")
-    } else if rule.starts_with("Bash(hash ") {
-        words
-            .windows(2)
-            .any(|w| w[0] == "hash" && w[1].starts_with('-') && w[1].contains('p'))
-            || target.contains("BASH_CMDS")
-    } else {
-        let lower = target.to_ascii_lowercase();
-        has("-c") && lower.contains("include") && lower.contains(".path=")
-    }
-}
-
 /// agent 容器內的 home
 pub const AGENT_HOME: &str = "/home/agent";
 
@@ -665,39 +637,6 @@ mod tests {
         for other in ["permissions.rules", "permissions.Redefine", "permissions", "agent.lsp"] {
             assert!(group_mode(&base, other).is_none() && set_group(&base, other, Some("ask")).is_none());
         }
-    }
-
-    /// alias、hash -p、include.path 在指令中間或以陣列寫入時也通知；一般的指令不通知
-    #[test]
-    fn redefinitions_are_noticed_anywhere_in_the_command() {
-        let rules = ["Bash(alias *=*)", "Bash(hash -p *)", "Bash(git -c include*.path=*)"];
-        let hit = |t: &str| rules.iter().position(|r| noticed(r, "Bash", t));
-        for (t, n) in [
-            ("alias g='git push'", 0),
-            ("shopt -s expand_aliases; alias g='git push'", 0),
-            ("cd a &&alias g=x", 0),
-            ("eval \"alias g=x\"", 0),
-            ("BASH_ALIASES[g]='git push' g --force", 0),
-            ("true; hash -p /tmp/x ls", 1),
-            ("hash -rp/tmp/x ls", 1),
-            ("BASH_CMDS[ls]=/tmp/x", 1),
-            ("git -C a -c Include.Path=/tmp/x log", 2),
-            ("git -c includeIf.gitdir:/.path=/tmp/x log", 2),
-        ] {
-            assert_eq!(hit(t), Some(n), "{t}");
-        }
-        for t in [
-            "ls -la",
-            "alias",
-            "hash -r",
-            "git -c a.b=c log",
-            "unalias -a",
-            "cat include/a.path",
-        ] {
-            assert_eq!(hit(t), None, "{t}");
-        }
-        assert!(!noticed("Bash(alias *=*)", "Edit", "alias a=b"));
-        assert!(!noticed("Bash(tmux kill-*)", "Bash", "true; tmux kill-server"));
     }
 
     #[test]
