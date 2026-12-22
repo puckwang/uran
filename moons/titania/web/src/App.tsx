@@ -8,6 +8,7 @@ import { discardUnsaved, dropSecrets, unsavedCount } from "./lib/unsaved";
 import { clearChatCache } from "./lib/useChat";
 import { Announcer } from "./components/Announcer";
 import { OverviewProvider } from "./components/OverviewContext";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { LeaveGuard } from "./components/LeaveGuard";
 import { Shell } from "./components/Shell";
 import { TipLayer } from "./components/TipLayer";
@@ -180,7 +181,9 @@ export function App() {
           <div className={held ? "app-held" : "app-shown"}>
             <OverviewProvider>
               <Shell route={route} user={auth.user} onLogout={onLogout}>
-                <PageFor key={gen} route={route} />
+                <ErrorBoundary resetKey={route}>
+                  <PageFor key={gen} route={route} />
+                </ErrorBoundary>
               </Shell>
               <LeaveGuard paused={held} />
               <Announcer />

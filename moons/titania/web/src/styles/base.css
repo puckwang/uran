@@ -303,6 +303,18 @@ input[type="checkbox"] {
   border: 0;
 }
 
+.crash {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.crash p {
+  margin: 0;
+}
+
 .boot {
   height: 100%;
   display: flex;
