@@ -6058,7 +6058,7 @@ fn binary_id_from(assets: &str, exe: Option<(u64, u128)>) -> String {
 }
 
 /// daemon 讀入的設定 (GitLab 與 WebUI 設定、已設定的秘密、workspace 的位置、agent 容器的 compose 變數、
-/// `db.enabled`) 的 hash
+/// `db.enabled`、`engine`) 的 hash
 pub fn config_stamp(ctx: &Context) -> Result<String> {
     config_stamp_of(&ctx.home, &ctx.cfg)
 }
@@ -6084,6 +6084,8 @@ pub fn config_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) ->
     }
     buf.push(0);
     buf.push(u8::from(cfg.db.enabled));
+    // daemon 啟動時偵測一次容器引擎：改了要重啟，否則繼續操作舊的
+    buf.extend_from_slice(format!("engine={:?}", cfg.engine).as_bytes());
     let (found, unreadable) = known_secrets(home, cfg);
     for s in found {
         buf.push(0);
@@ -13174,6 +13176,10 @@ mod tests {
             config_stamp(&ctx("/Volumes/Other/agents")).unwrap()
         );
         assert!(config_stamp(&ctx("relative")).is_err(), "invalid value fails closed");
+        // 換了容器引擎：daemon 啟動時偵測一次，也要重新啟動
+        let mut docker = a.cfg.clone();
+        docker.engine = crate::config::EnginePref::Docker;
+        assert_ne!(config_stamp(&a).unwrap(), config_stamp_of(&a.home, &docker).unwrap());
     }
 
     /// binary 換了 (版號、內嵌資源或執行檔不同) 時 stamp 不同，daemon 重新啟動；相同時不重啟

@@ -364,6 +364,7 @@ export const HELP: Record<string, string> = {
  */
 export const START_KEYS: ReadonlySet<string> = new Set([
   "workspace",
+  "engine",
   "agent.memory",
   "agent.cpus",
   "agent.git_user_name",
