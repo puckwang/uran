@@ -14,6 +14,8 @@
 - `uran audit --section requests --json` 的 `requests_total`：區間內全部 API 請求的金額與 token 合計，不受 `--limit` 限制
 
 ### Changed
+- 設定值不合格時的錯誤說明規則，清單類的設定指出是哪一項
+- 設定少於 8 個字元的秘密時警告它不會被遮蔽與比對
 - WebUI 對話往上看時右下角顯示「回到最新」，有新內容或等你回答時標出；送出訊息後自動捲到最新；螢幕閱讀器會讀出新的回覆
 - WebUI 的設定、Agent、Environment 與 Claude 檔案有未儲存的修改時，換頁 (含頂列、左側清單與上一頁) 都先確認，重新整理由瀏覽器提醒；以前只有設定的左側選單會問
 - WebUI 手機上的小型按鈕與圖示按鈕 (含總覽卡片的核准、拒絕) 點擊區至少 44 px
@@ -37,6 +39,9 @@
 - 每個 agent 最多 20 筆等待中的核准，超過時拒絕；WebUI 一定列出所有等待中的核准，放不下時縮短摘要並標示
 
 ### Fixed
+- 任務與事件累積很多後，每 30 秒的 GitLab 通知檢查、WebUI 的鈴鐺與近期事件、push 不再愈來愈慢；讀核准清單不再等其他寫入 (`database is locked`)
+- Bash 規則：npm、pnpm 的 `--registry` 縮寫 (`--reg`) 與單一 scope 的寫法 (`--@scope:registry=`)、yarn 的 `--registry` 不再繞過 deny
+- GitLab 留言清洗：連結網址以編碼或反斜線藏的 mention、跨專案引用與 GitLab 網址 (`[x](%40all)`、`[x](group/proj#1)`、`gitlab%2Eexample.com`)，以及 `[issue:group/proj/1]` 不再繞過
 - `uran-map` 的 manifest 清單列出 `.slnx` 與 `.vbproj`
 - Claude 訂閱的配額沒有改變時，同時更新的狀態列不再重複送出
 - 把 GitLab 的群組範圍縮成子群組或其中的專案時，較窄的範圍立即生效，不再停住全部 GitLab 操作直到重啟

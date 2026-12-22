@@ -4,6 +4,8 @@
 //! - 行首 `/` 一律跳脫：GitLab 會執行 API 建立之留言中的 quick actions (`/merge`、`/approve` …)。
 //! - 移除會向外部發出請求的語法：圖片與影音嵌入 (`![…]`)、HTML、PlantUML／Kroki 等由伺服器渲染的區塊。
 //! - 跳脫跨專案引用 (`proj#1`、`group/proj!1`、`group&4`、`proj@sha` …)，GitLab 網址去連結化，避免在其他專案留下紀錄。
+//!   方括號引用 (`[issue:group/proj/1]`) 的 `:` 換成全形。
+//! - 連結的目的地先還原 (反斜線、percent-encoding) 再判斷：含 mention 或跨專案引用時不成為連結 ([`unsafe_dest`])。
 //! - @mention 只保留白名單使用者，最多 [`MAX_MENTIONS`] 個；其他 (`@all`、群組、陌生人) 的 `@` 換成全形 `＠`，
 //!   不用反引號包 (agent 可控制反引號配對，讓 code span 失效)。名稱連同 `/` 判斷 (`@alice/sub` 是子群組)。
 //! - 行內程式碼 (code span) 原樣保留：GitLab 不在其中找 mention、引用與 HTML；配對可能與 GitLab 不同時
@@ -188,18 +190,64 @@ fn is_path_char(c: char) -> bool {
     is_word(c) || matches!(c, '.' | '-' | '/')
 }
 
-/// GitLab host 去連結化：`gitlab.example.com` → `gitlab[.]example[.]com` (不分大小寫)。
-fn defang_host(line: &str, host: &str) -> String {
-    if host.is_empty() {
-        return line.to_string();
+/// `b[i]` 起的一個字元：去掉反斜線跳脫，再解 percent-encoding (含重複編碼 `%252E`)。回傳 (byte, 用掉的長度)
+fn decode_unit(b: &[u8], start: usize) -> Option<(u8, usize)> {
+    let mut i = start;
+    if b.get(i) == Some(&b'\\') && b.get(i + 1).is_some_and(u8::is_ascii_punctuation) {
+        i += 1;
     }
-    let lower = line.to_ascii_lowercase();
+    if b.get(i) == Some(&b'%') {
+        let mut k = i + 1;
+        while b[k..].starts_with(b"25") && hex_pair(b, k + 2).is_some() {
+            k += 2;
+        }
+        if let Some(v) = hex_pair(b, k) {
+            return Some((v, k + 2 - start));
+        }
+    }
+    Some((*b.get(i)?, i + 1 - start))
+}
+
+fn hex_pair(b: &[u8], i: usize) -> Option<u8> {
+    let hex = |k: usize| (*b.get(k)? as char).to_digit(16);
+    Some((hex(i)? * 16 + hex(i + 1)?) as u8)
+}
+
+/// `line` 中的 GitLab host (不分大小寫)：(開始, 結束, 是否經過編碼)。GitLab 比對前會還原反斜線跳脫與 percent-encoding
+/// (`gitlab\.example.com`、`gitlab%2Eexample.com`)，所以還原後相同的都算
+fn find_hosts(line: &str, host: &str) -> Vec<(usize, usize, bool)> {
+    let b = line.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() && !host.is_empty() {
+        let end = host.bytes().try_fold(i, |at, want| {
+            let (got, n) = decode_unit(b, at)?;
+            got.eq_ignore_ascii_case(&want).then_some(at + n)
+        });
+        match end {
+            Some(end) => {
+                out.push((i, end, end - i != host.len()));
+                i = end;
+            }
+            None => i += 1,
+        }
+    }
+    out
+}
+
+/// 去連結化的 host：`gitlab.example.com` → `gitlab[.]example[.]com`；經過編碼的換成還原後的文字
+fn defanged(found: &str, host: &str, encoded: bool) -> String {
+    if encoded { host } else { found }.replace('.', "[.]")
+}
+
+/// GitLab host 去連結化 ([`find_hosts`])
+fn defang_host(line: &str, host: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut last = 0;
-    for (idx, _) in lower.match_indices(host) {
+    for (idx, end, encoded) in find_hosts(line, host) {
         out.push_str(&line[last..idx]);
-        out.push_str(&line[idx..idx + host.len()].replace('.', "[.]"));
-        last = idx + host.len();
+        out.push_str(&defanged(&line[idx..end], host, encoded));
+        last = end;
     }
     out.push_str(&line[last..]);
     out
@@ -210,31 +258,29 @@ const NON_REF_PATHS: [&str; 7] = ["blob", "tree", "raw", "pipelines", "jobs", "t
 
 /// 只把會成為引用的 GitLab 網址去連結化：網址 (到空白、`)`、`>`、`]` 為止) 不含 `/-/<NON_REF_PATHS>/` 的都算
 fn defang_refs_only(line: &str, host: &str) -> String {
-    if host.is_empty() {
-        return line.to_string();
-    }
     let lower = line.to_ascii_lowercase();
     let mut out = String::with_capacity(line.len());
     let mut last = 0;
-    for (idx, _) in lower.match_indices(host) {
-        let end = lower[idx..]
+    for (idx, host_end, encoded) in find_hosts(line, host) {
+        let end = lower[host_end..]
             .find(|c: char| c.is_whitespace() || matches!(c, ')' | '>' | ']' | '"' | '\''))
-            .map_or(lower.len(), |n| idx + n);
-        let rest = &lower[idx + host.len()..end];
-        let safe = rest
-            .find("/-/")
-            .map(|p| &rest[p + 3..])
-            .is_some_and(|k| NON_REF_PATHS.iter().any(|n| k.starts_with(&format!("{n}/"))))
+            .map_or(lower.len(), |n| host_end + n);
+        let rest = &lower[host_end..end];
+        let safe = !encoded
+            && rest
+                .find("/-/")
+                .map(|p| &rest[p + 3..])
+                .is_some_and(|k| NON_REF_PATHS.iter().any(|n| k.starts_with(&format!("{n}/"))))
             && rest.matches("/-/").count() == 1
             && !rest.contains("..")
             && !rest.contains(['#', '!', '&', '%', '~', '$', '@', '?', '\\']);
         out.push_str(&line[last..idx]);
         if safe {
-            out.push_str(&line[idx..idx + host.len()]);
+            out.push_str(&line[idx..host_end]);
         } else {
-            out.push_str(&line[idx..idx + host.len()].replace('.', "[.]"));
+            out.push_str(&defanged(&line[idx..host_end], host, encoded));
         }
-        last = idx + host.len();
+        last = host_end;
     }
     out.push_str(&line[last..]);
     out
@@ -281,6 +327,155 @@ fn mention_start(chars: &[char], k: usize) -> bool {
         || chars.get(k) == Some(&'\\') && chars.get(k + 1).is_some_and(char::is_ascii_punctuation)
 }
 
+/// 連結目的地的長度上限 (字元)：超過的相對連結不逐字判斷，直接當成不安全
+const MAX_DEST: usize = 1024;
+
+/// `chars[from..]` (`](` 或 `]:` 之後) 的連結目的地是否不可保留連結。目的地在下一行 (CommonMark 允許) 時看不到內容，也不保留
+fn unsafe_dest_at(chars: &[char], from: usize, inline: bool, policy: &Policy) -> bool {
+    let rest = &chars[from..];
+    let Some(skip) = rest.iter().position(|c| !matches!(c, ' ' | '\t')) else {
+        return true;
+    };
+    let rest = &rest[skip..];
+    if external_url(rest) {
+        return false;
+    }
+    let angle = rest[0] == '<';
+    let mut depth = 0;
+    let mut end = 0;
+    while let Some(&c) = rest.get(end) {
+        match c {
+            '\\' if rest.get(end + 1).is_some_and(char::is_ascii_punctuation) => end += 1,
+            '>' if angle => break,
+            ' ' | '\t' if !angle => break,
+            '(' if inline && !angle => depth += 1,
+            ')' if inline && !angle && depth == 0 => break,
+            ')' if inline && !angle => depth -= 1,
+            _ => {}
+        }
+        end += 1;
+        if end > MAX_DEST {
+            return true;
+        }
+    }
+    unsafe_dest(&rest[..end.min(rest.len())].iter().collect::<String>(), policy)
+}
+
+/// wikilink (`[[…]]`，`chars[from..]` 為 `[[` 之後) 的目的地是否不可保留連結：`|` 的哪一邊是目的地依設定而定，整段一起判斷
+fn unsafe_wikilink(chars: &[char], from: usize, policy: &Policy) -> bool {
+    let rest = &chars[from..];
+    match rest.windows(2).take(MAX_DEST).position(|w| w == [']', ']']) {
+        Some(end) => rest[..end]
+            .split(|c| *c == '|')
+            .any(|part| !external_url(part) && unsafe_dest(&part.iter().collect::<String>(), policy)),
+        // 沒有結尾的不是連結；太長的不逐字判斷
+        None => rest.len() > MAX_DEST,
+    }
+}
+
+/// 以 `http://`、`https://`、`mailto:` 開頭：GitLab 的引用只從網址開頭比對，不會是 mention 或 `proj#1`
+/// (GitLab 自己的網址由 [`defang_host`] 處理)
+fn external_url(dest: &[char]) -> bool {
+    ["http://", "https://", "mailto:"]
+        .iter()
+        .any(|p| dest.len() >= p.len() && p.chars().zip(dest).all(|(a, b)| a == b.to_ascii_lowercase()))
+}
+
+/// 連結的目的地還原後是否含 mention 或跨專案引用。GitLab 對連結的 href 也比對引用，而 href 是 CommonMark 還原反斜線、
+/// GitLab 再解 percent-encoding 之後的內容，因此逐層解碼判斷，在目的地中插入 `\` 沒有作用。
+/// HTML entity 不必解碼：[`sanitize_inline`] 會跳脫 `&`
+fn unsafe_dest(raw: &str, policy: &Policy) -> bool {
+    let mut s = String::with_capacity(raw.len());
+    let mut it = raw.chars().peekable();
+    while let Some(c) = it.next() {
+        match it.next_if(|n| c == '\\' && n.is_ascii_punctuation()) {
+            Some(n) => s.push(n),
+            None => s.push(c),
+        }
+    }
+    for round in 0..4 {
+        // 沒有編碼的 mention 由 `sanitize_inline` 處理 (信任名單與上限)
+        if dest_has_ref(&s, s != raw, round == 0, policy) {
+            return true;
+        }
+        let next = percent_decode(&s);
+        if next == s {
+            return false;
+        }
+        s = next;
+    }
+    true
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match hex_pair(b, i + 1).filter(|_| b[i] == b'%') {
+            Some(v) => {
+                out.push(v);
+                i += 3;
+            }
+            None => {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `mention`：也找 mention；`encoded`：`%XX` 是 percent-encoding，不是 milestone。
+/// `# ! & $` 後面要是數字 (頁內錨點 `a.md#install`、query 的 `&b=2` 不是引用)
+fn dest_has_ref(s: &str, mention: bool, encoded: bool, policy: &Policy) -> bool {
+    let chars: Vec<char> = s.chars().collect();
+    (0..chars.len()).any(|i| {
+        let prev = i.checked_sub(1).map(|p| chars[p]);
+        let next = chars.get(i + 1).copied();
+        let is_ref = match chars[i] {
+            '#' | '!' | '&' | '$' => next.is_some_and(|n| n.is_ascii_digit()),
+            '%' if encoded && chars[i + 1..].iter().take(2).filter(|c| c.is_ascii_hexdigit()).count() == 2 => false,
+            c @ ('%' | '~' | '@') => next.is_some_and(|n| ref_name_start(c, n)),
+            _ => false,
+        };
+        !policy.off.refs && (is_ref && prev.is_some_and(is_path_char) || bracket_ref(&chars, i).is_some())
+            || mention
+                && !policy.off.mention_any
+                && chars[i] == '@'
+                && !prev.is_some_and(is_word)
+                && mention_start(&chars, i + 1)
+    })
+}
+
+/// 引用符號 `c` 之後可以是名稱的開頭；label 與 milestone 可用引號或標點開頭
+fn ref_name_start(c: char, n: char) -> bool {
+    is_word(n) || matches!(c, '~' | '%') && matches!(n, '"' | '-' | '?' | '.' | '&')
+}
+
+/// 方括號的跨專案引用 (`[issue:group/proj/12]`、`[vulnerability:…]`)：`chars[i]` 是 `[` 時回傳 `:` 的位置。
+/// 名稱中的反斜線跳脫在 GitLab 比對前已還原；`[https://…]` 是網址，不算
+fn bracket_ref(chars: &[char], i: usize) -> Option<usize> {
+    if chars[i] != '[' {
+        return None;
+    }
+    let kind = |c: &char| c.is_ascii_alphabetic() || matches!(c, '_' | '-' | '\\');
+    let colon = i + 1 + chars[i + 1..].iter().take(64).position(|c| !kind(c))?;
+    if chars[colon] != ':' || colon == i + 1 || chars[colon + 1..].starts_with(&['/', '/']) {
+        return None;
+    }
+    let mut slash = false;
+    for c in chars[colon + 1..].iter().take(MAX_DEST) {
+        match c {
+            ']' => return slash.then_some(colon),
+            '/' => slash = true,
+            c if c.is_whitespace() => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// 行內程式碼以外的文字。
 fn sanitize_inline(text: &str, policy: &Policy, mentions: &mut usize) -> String {
     let off = policy.off;
@@ -296,11 +491,35 @@ fn sanitize_inline(text: &str, policy: &Policy, mentions: &mut usize) -> String 
     };
     let mut out = String::with_capacity(text.len() + 8);
     let chars: Vec<char> = text.chars().collect();
+    // 方括號引用的 `:`：換成全形 (反斜線跳脫顯示時還原，GitLab 仍會比對到)
+    let mut colon = None;
+    // 引用與 mention 都不清洗時不必檢查連結的目的地
+    let dests = !(off.refs && off.mention_any);
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
         let prev = i.checked_sub(1).map(|p| chars[p]);
+        if c == '[' && !off.refs {
+            colon = bracket_ref(&chars, i).or(colon);
+        }
         match c {
+            // 連結 (`](…)`、`]: …`) 的目的地含 mention 或引用：跳脫 `(`、`:` 使它不成為連結，其後照一般文字清洗
+            ']' if dests
+                && matches!(chars.get(i + 1), Some('(' | ':'))
+                && unsafe_dest_at(&chars, i + 2, chars[i + 1] == '(', policy) =>
+            {
+                out.extend([']', '\\', chars[i + 1]]);
+                i += 2;
+                continue;
+            }
+            // wikilink 同上
+            '[' if dests && chars.get(i + 1) == Some(&'[') && unsafe_wikilink(&chars, i + 2, policy) => {
+                out.push_str("[\\[");
+                colon = bracket_ref(&chars, i + 1).filter(|_| !off.refs).or(colon);
+                i += 2;
+                continue;
+            }
+            ':' if colon == Some(i) => out.push('：'),
             // HTML：所有標籤失效
             '<' if !raw_html => out.push_str("&lt;"),
             // 圖片與影音嵌入：`![` → `!\[`
@@ -345,9 +564,7 @@ fn sanitize_inline(text: &str, policy: &Policy, mentions: &mut usize) -> String 
             '#' | '!' | '&' | '%' | '~' | '$' | '@'
                 if !off.refs
                     && prev.is_some_and(is_path_char)
-                    && chars.get(i + 1).is_some_and(|n| {
-                        is_word(*n) || matches!(c, '~' | '%') && matches!(n, '"' | '-' | '?' | '.' | '&')
-                    }) =>
+                    && chars.get(i + 1).is_some_and(|n| ref_name_start(c, *n)) =>
             {
                 push_escaped(&mut out, c);
             }
@@ -767,12 +984,15 @@ pub fn leaks_secret(body: &str, secrets: &[String]) -> bool {
     if looks_like_anthropic_key(&lower) {
         return true;
     }
-    secrets.iter().filter(|s| s.len() >= 8).any(|s| {
-        let hex: String = s.bytes().map(|b| format!("{b:02x}")).collect();
-        let b64 = base64(s.as_bytes());
-        let b64 = b64.trim_end_matches('=');
-        compact.contains(s.as_str()) || lower.contains(&hex) || compact.contains(b64)
-    })
+    secrets
+        .iter()
+        .filter(|s| s.len() >= crate::secrets::MIN_SECRET_LEN)
+        .any(|s| {
+            let hex: String = s.bytes().map(|b| format!("{b:02x}")).collect();
+            let b64 = base64(s.as_bytes());
+            let b64 = b64.trim_end_matches('=');
+            compact.contains(s.as_str()) || lower.contains(&hex) || compact.contains(b64)
+        })
 }
 
 /// `sk-ant-` 後接至少 20 個 key 字元 (只提到前綴的程式碼不算)。
@@ -1104,6 +1324,191 @@ mod tests {
         }
         // email 不是 mention，但 `x@all.com` 的 `@` 前是專案路徑字元：跳脫 (無害)
         assert_eq!(body("mail x@all.com"), "mail x\\@all.com\n");
+    }
+
+    /// 連結的目的地：CommonMark 還原反斜線、GitLab 解 percent-encoding 之後才比對 mention 與引用，
+    /// 還原後符合的不成為連結
+    #[test]
+    fn link_destinations_cannot_smuggle_mentions_or_refs() {
+        for dest in [
+            "%40all",
+            "%40stranger",
+            "%40alice",
+            "%2540all",
+            "\\%40all",
+            "%40a%6Cl",
+            "%40%61ll",
+            "x/%40all",
+            "%0A%40all",
+            "%20%40all",
+            "@alice%2Fsub",
+            "group/proj#1",
+            "group/proj\\#1",
+            "group/proj%231",
+            "group%2Fproj%23%31",
+            "group\\/proj\\%231",
+            "group/proj!2",
+            "group/proj%212",
+            "group%264",
+            "group/proj$7",
+            "group/proj%3",
+            "group/proj%253",
+            "group/proj%2512",
+            "group/proj~5",
+            "group/proj%7Ebug",
+            "group/proj@1a2b3c4",
+            "group/proj%401a2b3c4",
+            "%5Bissue:other/proj/12%5D",
+        ] {
+            for input in [
+                format!("[x]({dest})"),
+                format!("[x]( {dest} \"title\")"),
+                format!("[x](\t{dest})"),
+                format!("[x](<{dest}>)"),
+                format!("> - [x]({dest})"),
+                format!("[x]: {dest}"),
+                format!("[x]:{dest} 'title'"),
+                format!("a [ok](https://example.com) [x]({dest})"),
+                format!("[a](b[x]({dest}))"),
+            ] {
+                let out = body(&input);
+                let shown = out.replace("[ok](", "").replace("[a](", "");
+                assert!(!shown.contains("](") && !shown.contains("]:"), "{input:?} -> {out:?}");
+            }
+            // 目的地在下一行
+            for input in [
+                format!("[x](\n{dest})"),
+                format!("> [x]( \n> {dest})"),
+                format!("[x]:\n  {dest}"),
+            ] {
+                let out = body(&input);
+                assert!(!out.contains("](") && !out.contains("]:"), "{input:?} -> {out:?}");
+            }
+            for input in [
+                format!("[[x|{dest}]]"),
+                format!("[[{dest}|x]]"),
+                format!("[[[[{dest}]]]]"),
+            ] {
+                let out = body(&input);
+                assert!(!out.replace("\\[", ".").contains("[["), "{input:?} -> {out:?}");
+            }
+        }
+        // 太長的相對目的地不逐字判斷
+        assert!(!body(&format!("[x]({}%40all)", "a".repeat(MAX_DEST))).contains("]("));
+        // mention 任何人都可以時仍檢查引用；兩者都關閉時不檢查
+        let mut p = policy();
+        p.off.mention_any = true;
+        assert!(sanitize_user("[x](%40all)", &p).contains("](%40all)"));
+        assert!(!sanitize_user("[x](g/p%231)", &p).contains("]("));
+        p.off.refs = true;
+        assert!(sanitize_user("[x](g/p%231)", &p).contains("]("));
+    }
+
+    /// 一般連結不變 (只有既有規則插入的 `\`，顯示時還原)
+    #[test]
+    fn ordinary_links_are_kept() {
+        for input in [
+            "[x](https://example.com/a%20b?q=%23x&c=%40me)",
+            "[x](HTTPS://example.com/p%231)",
+            "[x](https://example.com/wiki/A_(b))",
+            "[x](docs/a%20b.md)",
+            "[x](docs/guide.md#install)",
+            "[x](../src/main.rs#L10)",
+            "[x](search?a=1&b=2)",
+            "[x](#section)",
+            "[x](#12)",
+            "[x]()",
+            "[x](mailto:me@example.com)",
+            "[x](@alice)",
+            "[x][ref]\n\n[ref]: https://example.com/%E4%B8%AD \"t\"",
+            "[x](docs/中文.md)",
+            "values[0]: ok",
+            "[[Home|docs/home]]",
+            "[[1, 2], [3, 4]]",
+        ] {
+            assert_eq!(
+                body(input)
+                    .replace("\\%", "%")
+                    .replace("\\#", "#")
+                    .replace("\\@", "@")
+                    .replace("\\&", "&"),
+                format!("{input}\n")
+            );
+        }
+        // 長網址不受長度上限影響
+        let long = format!("[x](https://example.com/{})", "a".repeat(MAX_DEST * 2));
+        assert_eq!(body(&long), format!("{long}\n"));
+    }
+
+    /// 編碼過的 GitLab host：還原後相同的都去連結化 (連結內外)
+    #[test]
+    fn encoded_gitlab_hosts_are_defanged() {
+        let mut blobs = policy();
+        blobs.off.links = true;
+        for host in [
+            "gitlab\\.example.com",
+            "gitlab%2Eexample.com",
+            "gitlab%2eexample%2Ecom",
+            "gitlab%252Eexample.com",
+            "gitlab\\%2Eexample.com",
+            "%67itlab.example.com",
+            "GitLab%2EExample.com",
+        ] {
+            for input in [
+                format!("[x](https://{host}/g/p/-/issues/1)"),
+                format!("[x](//{host}/g/p/-/issues/1)"),
+                format!("[x]: https://{host}/g/p/-/issues/1"),
+                format!("https://{host}/g/p/-/issues/1"),
+                format!("https://{host}/g/p/-/blob/main/a"),
+            ] {
+                for p in [policy(), blobs.clone()] {
+                    let out = sanitize_user(&input, &p);
+                    assert!(out.contains("gitlab[.]example[.]com/g/p/"), "{input:?} -> {out:?}");
+                }
+            }
+        }
+        // 其他網站不變
+        assert_eq!(body("https://gitlab.example.org/a"), "https://gitlab.example.org/a\n");
+    }
+
+    /// 方括號的跨專案引用：`:` 換成全形，反斜線跳脫不能避開；本專案的不變
+    #[test]
+    fn bracketed_cross_project_refs_are_broken() {
+        for (input, want) in [
+            ("[issue:other/proj/12]", "[issue：other/proj/12]\n"),
+            ("see [work_item:o/p/1] now", "see [work_item：o/p/1] now\n"),
+            ("[feature_flag:o/p/3]", "[feature_flag：o/p/3]\n"),
+            ("\\[vulnerability:o/p/3]", "\\[vulnerability：o/p/3]\n"),
+            ("[is\\sue:o/p/3]", "[is\\sue：o/p/3]\n"),
+            ("[issue\\:o/p/3]", "[issue\\：o/p/3]\n"),
+            ("[issue:o\\/p/3\\]", "[issue：o\\/p/3\\]\n"),
+            ("[[issue:o/p/3]", "[[issue：o/p/3]\n"),
+            ("[[issue:o/p/3]]", "[[issue：o/p/3]]\n"),
+            // 不是跨專案引用
+            ("[issue:12]", "[issue:12]\n"),
+            ("[note: a/b]", "[note: a/b]\n"),
+            ("[https://example.com/a]", "[https://example.com/a]\n"),
+        ] {
+            assert_eq!(body(input), want, "{input:?}");
+        }
+        let mut p = policy();
+        p.off.refs = true;
+        assert_eq!(sanitize_user("[issue:o/p/3]", &p), "[issue:o/p/3]\n");
+    }
+
+    /// 大量的連結開頭：每個的判斷有上限，不會卡住 daemon
+    #[test]
+    fn many_link_openers_are_scanned_quickly() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for unit in ["](", "]:", "[[", "[a:", "[[x|"] {
+                body(&unit.repeat(MAX_BYTES / unit.len()));
+                tx.send(()).unwrap();
+            }
+        });
+        for _ in 0..5 {
+            rx.recv_timeout(std::time::Duration::from_secs(20)).expect("too slow");
+        }
     }
 
     #[test]

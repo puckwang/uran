@@ -177,6 +177,8 @@
       "Bash(npm *--registry=*)",
       "Bash(pnpm * --registry*)",
       "Bash(yarn config set*)",
+      "Bash(yarn * --registry*)",
+      "Bash(yarn --registry*)",
       "Bash(pip * --index-url*)",
       "Bash(pip * -i *)",
       "Bash(pip * --extra-index-url*)",

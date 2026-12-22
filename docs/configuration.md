@@ -115,6 +115,7 @@
 
 - **憑證**：存在秘密 `registry-<名稱>`，只交給 portia ([security.md](security.md#憑證))
     - 列入已知秘密，basic 另含密碼本身，用於 GitLab 留言與 push 的比對、WebUI 與 Prospero 紀錄的遮蔽
+    - 少於 8 個字元的不遮蔽也不比對，設定時警告
     - 讀不到時 GitLab 留言與 push 拒絕
 - **檢查**：手動改成不合規則的值時所有指令拒絕
 - **上限**：每個生態系 8 個上游

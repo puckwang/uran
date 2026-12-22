@@ -142,6 +142,25 @@ fn parse_draft_created(event: &str) -> Option<u64> {
     })
 }
 
+/// 以 `prefix` (結尾為 ASCII) 開頭的文字的範圍 `[開始, 結束)`：比對開頭時可用 index (`LIKE`、`substr` 會掃整張表)
+fn prefix_bounds(prefix: &str) -> [String; 2] {
+    let mut end = prefix.to_string();
+    if let Some(c) = end.pop().filter(|c| c.is_ascii() && *c != '\x7f') {
+        end.push((c as u8 + 1) as char);
+    }
+    [prefix.to_string(), end]
+}
+
+/// `events`、`tasks` 不刪除：以下查詢都要用到 index (`+id` 不讓排序選用 rowid 而掃整張表)
+const DRAFTS_SQL: &str = "SELECT id, task_id, ts_ms, event, actor FROM events
+    WHERE event >= ?1 AND event < ?2 OR event >= ?3 AND event < ?4
+       OR event >= ?5 AND event < ?6 OR event >= ?7 AND event < ?8 ORDER BY +id";
+const BRANCH_HEAD_SQL: &str = "SELECT event FROM events WHERE event >= ?1 AND event < ?2 ORDER BY +id DESC LIMIT 1";
+const ITEM_CHAIN_SQL: &str = "SELECT chain FROM tasks
+    WHERE dedup_key IS NOT NULL AND dedup_key >= ?1 AND dedup_key < ?2 ORDER BY +id DESC LIMIT 1";
+const EVENTS_SINCE_SQL: &str =
+    "SELECT ts_ms, task_id, actor, event FROM events WHERE ts_ms >= ?1 ORDER BY ts_ms DESC, id DESC LIMIT ?2";
+
 /// 追蹤中的 bot draft note ([`Store::open_drafts`])
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackedDraft {
@@ -956,15 +975,14 @@ impl Store {
     /// 其他寫入者的同名事件不算 (不能藉事件文字隱藏 draft)。
     /// 由舊時間到新時間排列
     pub fn open_drafts(&self) -> Result<Vec<TrackedDraft>> {
-        let mut st = self
-            .conn
-            .prepare(
-                "SELECT id, task_id, ts_ms, event, actor FROM events \
-                 WHERE event LIKE '% (draft %)' OR event LIKE 'draft deleted %' OR event LIKE 'draft gone %' ORDER BY id",
-            )
-            .map_err(|e| self.db(e))?;
+        let mut st = self.conn.prepare(DRAFTS_SQL).map_err(|e| self.db(e))?;
+        let bounds = DRAFT_SOURCES
+            .map(|s| format!("{s} (draft "))
+            .into_iter()
+            .chain(["draft deleted ".into(), "draft gone ".into()])
+            .flat_map(|p| prefix_bounds(&p));
         let rows = st
-            .query_map([], |r| {
+            .query_map(rusqlite::params_from_iter(bounds), |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, i64>(1)?,
@@ -1392,12 +1410,7 @@ impl Store {
 
     /// `since_ms` 之後的任務事件 (新到舊，最多 `limit` 筆)：(時間, task id, actor, event)。
     pub fn events_since(&self, since_ms: i64, limit: usize) -> Result<Vec<(i64, i64, String, String)>> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT ts_ms, task_id, actor, event FROM events WHERE ts_ms >= ?1 ORDER BY ts_ms DESC, id DESC LIMIT ?2",
-            )
-            .map_err(|e| self.db(e))?;
+        let mut stmt = self.conn.prepare(EVENTS_SINCE_SQL).map_err(|e| self.db(e))?;
         let rows = stmt
             .query_map(params![since_ms, limit as i64], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
@@ -1418,11 +1431,7 @@ impl Store {
         let created = format!("created {kind} {project_id}!{iid}");
         let own: Option<i64> = self
             .conn
-            .query_row(
-                "SELECT chain FROM tasks WHERE substr(dedup_key, 1, length(?1)) = ?1 ORDER BY id DESC LIMIT 1",
-                [&prefix],
-                |r| r.get(0),
-            )
+            .query_row(ITEM_CHAIN_SQL, prefix_bounds(&prefix), |r| r.get(0))
             .optional()
             .map_err(|e| self.db(e))?;
         if let Some(c) = own {
@@ -1639,23 +1648,22 @@ impl Store {
     }
 
     /// 等待送到 GitLab 的狀態通知：有 `notice <state>`、之後沒有 `notified <state>` 的 (任務, 狀態, 失敗次數)。
+    /// `pending_notices` 由寫入 `events` 的 trigger 維護
     pub fn pending_notices(&self) -> Result<Vec<(Task, String, u32)>> {
         // 只有 uran 自己寫的、固定的狀態 (事件文字不會來自外部)
         let states = NOTICE_STATES
             .iter()
-            .map(|s| format!("'notice {s}'"))
+            .map(|s| format!("'{s}'"))
             .collect::<Vec<_>>()
             .join(",");
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "SELECT e.task_id, substr(e.event, 8),
-                   (SELECT COUNT(*) FROM events f WHERE f.task_id = e.task_id AND f.id > e.id
-                      AND f.actor = 'uran' AND f.event = 'notify failed ' || substr(e.event, 8))
-                 FROM events e WHERE e.actor = 'uran' AND e.event IN ({states})
-                   AND NOT EXISTS (SELECT 1 FROM events n WHERE n.task_id = e.task_id AND n.id > e.id
-                                   AND n.actor = 'uran' AND n.event = 'notified ' || substr(e.event, 8))
-                 ORDER BY e.id LIMIT {LIST_LIMIT}"
+                "SELECT p.task_id, p.state,
+                   (SELECT COUNT(*) FROM events f WHERE f.task_id = p.task_id AND f.id > p.event_id
+                      AND f.actor = 'uran' AND f.event = 'notify failed ' || p.state)
+                 FROM pending_notices p WHERE p.state IN ({states})
+                 ORDER BY p.event_id LIMIT {LIST_LIMIT}"
             ))
             .map_err(|e| self.db(e))?;
         let rows: Vec<(i64, String, u32)> = stmt
@@ -1771,12 +1779,9 @@ impl Store {
     /// (之後有人推過、或刪掉後別人建立同名分支，都算別人的)
     pub fn branch_head(&self, project_id: u64, branch: &str) -> Result<Option<String>> {
         let prefix = format!("branch_head {branch} @{project_id} ");
-        let mut stmt = self
+        let ev: Option<String> = self
             .conn
-            .prepare("SELECT event FROM events WHERE substr(event, 1, ?1) = ?2 ORDER BY id DESC LIMIT 1")
-            .map_err(|e| self.db(e))?;
-        let ev: Option<String> = stmt
-            .query_row(params![prefix.len() as i64, prefix], |r| r.get(0))
+            .query_row(BRANCH_HEAD_SQL, prefix_bounds(&prefix), |r| r.get(0))
             .optional()
             .map_err(|e| self.db(e))?;
         Ok(ev
@@ -1949,27 +1954,41 @@ impl Store {
     }
 
     /// `expires_ms` 當下仍有效，之後 (嚴格大於) 才過期。
+    /// 先查有沒有要改的，沒有就不寫：讀核准清單時不必等寫入鎖
     fn expire_at(&self, now_ms: i64) -> Result<()> {
-        self.conn
-            .execute(
-                // 已核准的大 MR 確認不過期：daemon 稍後才處理 (例如當時 oberon 沒連線) 時仍照使用者的決定放行；
-                // 已核准的提問 (`ask`) 也不過期：agent 晚點查 approval_status 時仍是「同意」，不會變成「沒有回覆」；
-                // 已核准的不受信任任務 (`auto untrusted`) 也不過期：Auto 並行數滿、排隊超過一天時不必再核准一次
-                // (核准綁定任務內容與 MR 的 HEAD，內容改變時要重新核准；開始時用掉、任務取消時失效)
-                "UPDATE approvals SET status = 'expired' WHERE expires_ms < ?1
-                 AND (status = 'pending' OR (status = 'approved' AND action NOT IN (?2, ?3, ?4)))",
-                params![
-                    now_ms,
-                    crate::commands::oberon::LARGE_MR_ACTION,
-                    crate::commands::daemon::ASK_ACTION,
-                    crate::commands::task_run::UNTRUSTED_ACTION
-                ],
-            )
-            .map_err(|e| self.db(e))?;
+        // 已核准的大 MR 確認不過期：daemon 稍後才處理 (例如當時 oberon 沒連線) 時仍照使用者的決定放行；
+        // 已核准的提問 (`ask`) 也不過期：agent 晚點查 approval_status 時仍是「同意」，不會變成「沒有回覆」；
+        // 已核准的不受信任任務 (`auto untrusted`) 也不過期：Auto 並行數滿、排隊超過一天時不必再核准一次
+        // (核准綁定任務內容與 MR 的 HEAD，內容改變時要重新核准；開始時用掉、任務取消時失效)
+        let due = "status IN ('pending', 'approved') AND expires_ms < ?1
+             AND (status = 'pending' OR action NOT IN (?2, ?3, ?4))";
+        let p = params![
+            now_ms,
+            crate::commands::oberon::LARGE_MR_ACTION,
+            crate::commands::daemon::ASK_ACTION,
+            crate::commands::task_run::UNTRUSTED_ACTION
+        ];
+        let any = |cond: &str, p: &[&dyn rusqlite::ToSql]| -> Result<bool> {
+            self.conn
+                .query_row(
+                    &format!("SELECT EXISTS (SELECT 1 FROM approvals WHERE {cond})"),
+                    p,
+                    |r| r.get(0),
+                )
+                .map_err(|e| self.db(e))
+        };
+        if any(due, p)? {
+            self.conn
+                .execute(&format!("UPDATE approvals SET status = 'expired' WHERE {due}"), p)
+                .map_err(|e| self.db(e))?;
+        }
         // 已結束超過保留天數的刪除 (任務仍在進行中的保留：例如保留中任務的大 MR 確認)
         let old = now_ms - APPROVAL_KEEP_DAYS * time::DAY_MS;
         let done = "status IN ('denied', 'expired', 'used') AND COALESCE(decided_ms, created_ms) < ?1 AND expires_ms < ?1
              AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id = approvals.task_id AND tasks.status IN ('queued', 'claimed'))";
+        if !any(done, &[&old])? {
+            return Ok(());
+        }
         self.conn
             .execute(
                 &format!("DELETE FROM approval_items WHERE approval_id IN (SELECT id FROM approvals WHERE {done})"),
@@ -3043,6 +3062,93 @@ mod tests {
     }
 
     use super::*;
+
+    /// 累積的資料很多時常用的查詢仍用 index，不掃整張表
+    #[test]
+    fn hot_queries_use_indexes() {
+        let (_t, s) = store();
+        let plan = |sql: &str| -> String {
+            let mut st = s.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let n = st.parameter_count();
+            let rows = st
+                .query_map(rusqlite::params_from_iter(vec!["1"; n]), |r| r.get::<_, String>(3))
+                .unwrap();
+            rows.map(|r| r.unwrap()).collect::<Vec<_>>().join("\n")
+        };
+        for (sql, index) in [
+            (DRAFTS_SQL, "events_event"),
+            (BRANCH_HEAD_SQL, "events_event"),
+            (ITEM_CHAIN_SQL, "tasks_dedup"),
+            (EVENTS_SINCE_SQL, "events_ts"),
+        ] {
+            let p = plan(sql);
+            assert!(p.contains(index) && !p.contains("SCAN"), "{sql}: {p}");
+        }
+    }
+
+    #[test]
+    fn prefix_bounds_cover_exactly_the_prefix() {
+        assert_eq!(prefix_bounds("draft gone "), ["draft gone ", "draft gone!"]);
+        assert_eq!(prefix_bounds("gitlab:7:mr:3:"), ["gitlab:7:mr:3:", "gitlab:7:mr:3;"]);
+        let (_t, s) = store();
+        let id = s.add("t", "", "user").unwrap();
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        s.event(id, "main", &format!("branch_head feat @7 {a}")).unwrap();
+        s.event(id, "main", &format!("branch_head feat @77 {b}")).unwrap();
+        s.event(id, "main", &format!("branch_head feat2 @7 {b}")).unwrap();
+        assert_eq!(s.branch_head(7, "feat").unwrap(), Some(a));
+        s.event(id, "main", &format!("branch_head feat @7 {b}")).unwrap();
+        assert_eq!(s.branch_head(7, "feat").unwrap(), Some(b), "the latest one");
+    }
+
+    /// 送過的通知不留在待送清單 (每 30 秒查詢的量不隨歷史增加)；別人寫的同名事件不算
+    #[test]
+    fn sent_notices_leave_the_pending_list() {
+        let (_t, s) = store();
+        let (id, _) = s.add_external("MR !3", "", "gitlab", "k", &ext(3), false).unwrap();
+        let rows = || -> i64 {
+            s.conn
+                .query_row("SELECT COUNT(*) FROM pending_notices", [], |r| r.get(0))
+                .unwrap()
+        };
+        let pending = || {
+            let list = s.pending_notices().unwrap();
+            list.into_iter().map(|(_, st, n)| (st, n)).collect::<Vec<_>>()
+        };
+        s.event(id, "main", "notice working").unwrap();
+        assert_eq!((rows(), pending()), (0, vec![]));
+        s.event(id, "uran", "notice working").unwrap();
+        s.event(id, "uran", "notice reviewing").unwrap();
+        s.event(id, "uran", "notify failed working").unwrap();
+        s.event(id, "main", "notified working").unwrap();
+        assert_eq!(pending(), [("working".to_string(), 1), ("reviewing".to_string(), 0)]);
+        s.event(id, "uran", "notified working").unwrap();
+        assert_eq!((rows(), pending()), (1, vec![("reviewing".to_string(), 0)]));
+        // 之後同狀態的通知重新計算失敗次數
+        s.event(id, "uran", "notice working").unwrap();
+        assert_eq!(pending(), [("reviewing".to_string(), 0), ("working".to_string(), 0)]);
+        s.event(id, "uran", "notified reviewing").unwrap();
+        s.event(id, "uran", "notified working").unwrap();
+        assert_eq!(rows(), 0);
+    }
+
+    /// 讀核准清單不等其他寫入者：沒有過期或要刪除的就不寫
+    #[test]
+    fn reading_approvals_does_not_need_the_write_lock() {
+        let (t, s) = store();
+        let id = s.request_approval(0, "main", "comment", "c", "x", "").unwrap();
+        let path: String = s.conn.path().unwrap().into();
+        assert!(Path::new(&path).starts_with(t.path()));
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        s.conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+        assert_eq!(s.approvals(false).unwrap().len(), 1);
+        other.execute_batch("ROLLBACK").unwrap();
+        // 有過期的仍會標記
+        s.conn.execute("UPDATE approvals SET expires_ms = 1", []).unwrap();
+        assert!(s.approvals(false).unwrap().is_empty());
+        assert_eq!(status(&s, id), "expired");
+    }
 
     /// draft note 的追蹤：建立後追蹤到刪除或對齊為不存在；同一個 id 以最後的建立為準；格式不對的事件不算
     #[test]

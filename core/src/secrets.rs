@@ -79,6 +79,22 @@ fn remove_legacy_dir(p: &std::path::Path) -> Result<()> {
     }
 }
 
+/// 短於這個長度 (bytes) 的秘密不遮蔽、不比對：太短的值會誤中一般文字
+pub const MIN_SECRET_LEN: usize = 8;
+
+/// 值太短而不會遮蔽與比對時的警告；私有 registry 的 `帳號:密碼` 看密碼的長度
+fn short_warning(name: &str, value: &str) -> Option<String> {
+    let secret = match value.split_once(':') {
+        Some((_, password)) if registry_upstream(name).is_some() => password,
+        _ => value,
+    };
+    (secret.len() < MIN_SECRET_LEN).then(|| {
+        format!(
+            "{name} is shorter than {MIN_SECRET_LEN} characters: it is not masked in the WebUI or records, and GitLab comments and pushes are not checked for it; use a longer one"
+        )
+    })
+}
+
 /// 值：一行可見 ASCII (去掉頭尾空白)，上限 4095 bytes (加上換行後符合 `read_secret` 的 4 KB 上限)。
 pub fn validate(value: &str) -> Result<String> {
     let v = value.trim();
@@ -103,7 +119,11 @@ pub fn set(home: &Home, name: &str, value: &str) -> Result<()> {
     let value = validate(value)?;
     let p = path(home, name)?;
     remove_legacy_dir(&p)?;
-    home::write_atomic(&p, format!("{value}\n").as_bytes())
+    home::write_atomic(&p, format!("{value}\n").as_bytes())?;
+    if let Some(w) = short_warning(name, &value) {
+        eprintln!("[uran] warning: {w}");
+    }
+    Ok(())
 }
 
 pub fn unset(home: &Home, name: &str) -> Result<()> {
@@ -173,6 +193,22 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let h = Home::open_at(&tmp.path().join("u")).unwrap();
         (tmp, h)
+    }
+
+    #[test]
+    fn short_secrets_are_warned_about() {
+        for (name, value, short) in [
+            ("github", "1234567", true),
+            ("github", "12345678", false),
+            ("github", "a:1234567", false),
+            ("registry-corp", "user:pass12", true),
+            ("registry-corp", "u:password", false),
+            ("registry-corp", "tok", true),
+        ] {
+            let w = short_warning(name, value);
+            assert_eq!(w.is_some(), short, "{name} {value}");
+            assert!(!w.is_some_and(|w| w.contains(value)), "the value is not shown");
+        }
     }
 
     #[test]

@@ -1310,24 +1310,34 @@ impl GitlabConfig {
         if !valid_policy(&self.force_push) {
             return bad("force_push must be deny, ask or allow");
         }
-        if self.force_push_branches.len() > MAX_GITLAB_LIST
-            || !self.force_push_branches.iter().all(|p| valid_branch_pattern(p))
-        {
-            return bad("force_push_branches must be branch patterns (at most 100; * is a wildcard)");
+        if self.force_push_branches.len() > MAX_GITLAB_LIST {
+            return bad("force_push_branches: at most 100 branch patterns");
+        }
+        if let Some(p) = self.force_push_branches.iter().find(|p| !valid_branch_pattern(p)) {
+            return bad(&format!(
+                "force_push_branches must be branch patterns (* is a wildcard): {p:?}"
+            ));
         }
         if !self.bot_username.is_empty() && !valid_gitlab_username(&self.bot_username) {
-            return bad("invalid bot_username");
+            return bad(&format!(
+                "bot_username must be 1..=255 letters, digits, '.', '_' or '-' (without @): {:?}",
+                self.bot_username
+            ));
         }
         if !valid_branch_prefix(&self.branch_prefix) {
             return bad("branch_prefix must be lowercase like uran/ (ending with / or -)");
         }
+        if let Some(p) = self.extra_branch_prefixes.iter().find(|p| !valid_branch_prefix(p)) {
+            return bad(&format!(
+                "extra_branch_prefixes must be prefixes like fix/ (lowercase, ending with / or -): {p:?}"
+            ));
+        }
         let prefixes = self.branch_prefixes();
         if self.extra_branch_prefixes.len() > MAX_BRANCH_PREFIXES
-            || !self.extra_branch_prefixes.iter().all(|p| valid_branch_prefix(p))
             || prefixes.iter().enumerate().any(|(i, p)| prefixes[..i].contains(p))
         {
             return bad(&format!(
-                "extra_branch_prefixes must be at most {MAX_BRANCH_PREFIXES} distinct prefixes like fix/ (lowercase, ending with / or -)"
+                "extra_branch_prefixes must be at most {MAX_BRANCH_PREFIXES} distinct prefixes, different from branch_prefix"
             ));
         }
         if !(60..=3600).contains(&self.poll_interval) {
@@ -1354,18 +1364,25 @@ impl GitlabConfig {
             ProjectRef::Id(n) => *n > 0,
             ProjectRef::Path(s) => valid_gitlab_path(s, 2),
         };
-        if !self.projects.iter().all(project_ok) {
-            return bad("projects must be positive ids or group/project paths");
+        if self.exclude.projects.len() > MAX_GITLAB_LIST || self.exclude.groups.len() > MAX_GITLAB_LIST {
+            return bad("exclude: at most 100 projects and 100 groups");
         }
-        if !self.groups.iter().all(|g| valid_gitlab_path(g, 1)) {
-            return bad("groups must be group paths");
-        }
-        if self.exclude.projects.len() > MAX_GITLAB_LIST
-            || self.exclude.groups.len() > MAX_GITLAB_LIST
-            || !self.exclude.projects.iter().all(project_ok)
-            || !self.exclude.groups.iter().all(|g| valid_gitlab_path(g, 1))
-        {
-            return bad("exclude: at most 100 projects (ids or group/project) and 100 group paths");
+        for (at, projects, groups) in [
+            ("", &self.projects, &self.groups),
+            ("exclude.", &self.exclude.projects, &self.exclude.groups),
+        ] {
+            if let Some(p) = projects.iter().find(|p| !project_ok(p)) {
+                let shown = match p {
+                    ProjectRef::Id(n) => n.to_string(),
+                    ProjectRef::Path(s) => format!("{s:?}"),
+                };
+                return bad(&format!(
+                    "{at}projects must be positive ids or group/project paths: {shown}"
+                ));
+            }
+            if let Some(g) = groups.iter().find(|g| !valid_gitlab_path(g, 1)) {
+                return bad(&format!("{at}groups must be group paths like group/subgroup: {g:?}"));
+            }
         }
         for (name, label) in [("mr", &self.mr.label), ("issue", &self.issue.label)] {
             if !label.is_empty() && !valid_trigger_label(label) {
@@ -1523,7 +1540,9 @@ impl Config {
     pub fn check(&self) -> Result<()> {
         let text = |field: &str, v: &str| -> Result<()> {
             if v.is_empty() || v.len() > 128 || v.chars().any(|c| c.is_control() || c == '$') {
-                return Err(Error::new(format!("{field}: invalid value {v:?}")));
+                return Err(Error::new(format!(
+                    "{field}: expected 1..=128 bytes without $ or control characters: {v:?}"
+                )));
             }
             Ok(())
         };
@@ -1538,7 +1557,9 @@ impl Config {
         let cpus = |field: &str, v: &str| -> Result<()> {
             match v.parse::<f64>() {
                 Ok(n) if n > 0.0 && n <= 1024.0 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.') => Ok(()),
-                _ => Err(Error::new(format!("{field}: expected a positive number: {v:?}"))),
+                _ => Err(Error::new(format!(
+                    "{field}: expected a number above 0 and at most 1024, like 4 or 1.5: {v:?}"
+                ))),
             }
         };
         size("agent.memory", &self.agent.memory)?;
@@ -2571,5 +2592,62 @@ allow_untrusted_creators = true
         };
         assert!(cfg.save(&home).unwrap_err().0.contains("uran config migrate --yes"));
         assert!(!home.path(home::SETTINGS).exists());
+    }
+
+    /// 錯誤訊息說明規則並指出不合格的那一項
+    #[test]
+    fn errors_name_the_rule_and_the_bad_entry() {
+        let agent = |f: fn(&mut Config)| {
+            let mut c = Config::default();
+            f(&mut c);
+            c.check().unwrap_err().0
+        };
+        assert!(agent(|c| c.agent.cpus = "2000".into()).contains("at most 1024"));
+        let e = agent(|c| c.agent.git_user_name = "a$b".into());
+        assert!(e.contains("without $") && e.contains("\"a$b\""), "{e}");
+        let gitlab = |f: fn(&mut GitlabConfig)| {
+            let mut c = GitlabConfig::default();
+            f(&mut c);
+            c.check().unwrap_err().0
+        };
+        for (e, rule, item) in [
+            (
+                gitlab(|c| c.bot_username = "my bot".into()),
+                "letters, digits",
+                "\"my bot\"",
+            ),
+            (
+                gitlab(|c| c.projects = vec![ProjectRef::Path("g/p".into()), ProjectRef::Path("solo".into())]),
+                "group/project paths",
+                "\"solo\"",
+            ),
+            (
+                gitlab(|c| c.groups = vec!["g".into(), "a//b".into()]),
+                "group paths",
+                "\"a//b\"",
+            ),
+            (
+                gitlab(|c| c.exclude.groups = vec!["-x".into()]),
+                "exclude.groups",
+                "\"-x\"",
+            ),
+            (
+                gitlab(|c| c.exclude.projects = vec![ProjectRef::Id(0)]),
+                "exclude.projects",
+                ": 0",
+            ),
+            (
+                gitlab(|c| c.force_push_branches = vec!["ok/*".into(), "a b".into()]),
+                "branch patterns",
+                "\"a b\"",
+            ),
+            (
+                gitlab(|c| c.extra_branch_prefixes = vec!["fix/".into(), "Feat/".into()]),
+                "lowercase",
+                "\"Feat/\"",
+            ),
+        ] {
+            assert!(e.contains(rule) && e.contains(item), "{e}");
+        }
     }
 }
