@@ -56,8 +56,8 @@ uran package learn stop                    # 提早結束並審查；到期則�
     - `stop` 提早結束
     - 容器時鐘落後時，主機時鐘到期後的下一個 uran 指令也會結束
 - **review**：確認 Portia 已恢復阻擋
-    - 列出期間下載、不在白名單的套件
-    - 確認後加入白名單，拒絕則全部捨棄
+    - 列出期間下載、不在白名單的套件；下載它的 Environment 都已自己允許的不列
+    - 確認後加入全域白名單，拒絕則全部捨棄；`packages_mode = ignore` 的 Environment 不看全域白名單，要另外以 `uran env set` 加入
     - 等待確認期間在 WebUI 審查完或重新開始學習時中止，不變更
     - 可能含開始當天稍早的下載
 

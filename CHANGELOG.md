@@ -57,6 +57,7 @@
 - WebUI 已處理的核准顯示摘要，可展開全文；等你回答的 Thread 排最前並標「等你」；稽核的事件可用中文名稱篩選
 
 ### Fixed
+- 套件學習模式不再列出 Environment 自己已允許的套件，避免確認後放寬到所有 Environment；`packages_mode = ignore` 的 Environment 另外提示
 - `uran package upstream add`、`remove` 中途失敗時不再留下沒有人用的憑證，或漏掉稽核與 portia 的更新
 - 改用另一個容器引擎前，舊引擎上還有 uran 的容器時 `uran config set engine` 拒絕並提示先 `uran down`，不再留下管不到的容器
 - `uran secret unset` 說明移除後的影響，不再說會改用新的值；更換或移除已在使用的資料庫密碼時警告

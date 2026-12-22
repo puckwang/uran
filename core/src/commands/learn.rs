@@ -600,13 +600,47 @@ fn learned(report: &Value, cfg: &crate::config::Config) -> (Vec<(Ecosystem, Stri
             continue;
         }
         let fold = |s: &str| fold_name(e, s);
-        let allowed = policy::allowlist(cfg, e).iter().any(|p| glob(&fold(p), &fold(name)));
+        let matches = |list: &[String]| list.iter().any(|p| glob(&fold(p), &fold(name)));
+        // 下載它的每個 Environment 自己都已允許 (`append`、`ignore` 的清單)：不是這次學到的
+        let clients: Vec<&str> = item
+            .get("clients")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let own = !clients.is_empty()
+            && clients.iter().all(|c| {
+                crate::agents::environment(&cfg.environments, c)
+                    .is_some_and(|env| matches(&assets::environment_packages(cfg, env, wire(e))))
+            });
+        let allowed = own || matches(policy::allowlist(cfg, e));
         // 去重也以正規化後的名稱比對 (PyPI 的 `Requests` 與 `requests`、NuGet 的大小寫是同一個套件)
         if !allowed && !out.iter().any(|(oe, on)| *oe == e && fold(on) == fold(name)) {
             out.push((e, name.to_string()));
         }
     }
     (out, skipped)
+}
+
+fn wire(e: Ecosystem) -> uran_web_proto::Ecosystem {
+    match e {
+        Ecosystem::Npm => uran_web_proto::Ecosystem::Npm,
+        Ecosystem::Nuget => uran_web_proto::Ecosystem::Nuget,
+        Ecosystem::Pypi => uran_web_proto::Ecosystem::Pypi,
+    }
+}
+
+/// 下載了學到的套件、但只用自己的清單 (`packages_mode = ignore`) 的 Environment：加入全域對它們無效
+fn ignoring(details: &[Candidate], cfg: &crate::config::Config) -> Vec<String> {
+    crate::agents::environment_names(&cfg.environments)
+        .into_iter()
+        .filter(|n| details.iter().any(|d| d.clients.contains(n)))
+        .filter(|n| {
+            crate::agents::environment(&cfg.environments, n)
+                .is_some_and(|e| e.packages_mode == crate::agents::Inherit::Ignore)
+        })
+        .collect()
 }
 
 /// 與 Portia 相同的正規化：NuGet 小寫；PyPI 依 PEP 503 (小寫，連續的 `-_.` 換成一個 `-`；
@@ -742,7 +776,12 @@ fn review(ctx: &mut Context, yes: bool) -> Result<()> {
     for (e, n) in &found {
         println!("{} {n}", e.name());
     }
-    if !yes && !confirm(&format!("add these {} packages to the allowlist?", found.len()))? {
+    for env in ignoring(&details(&report, &found, &ctx.cfg), &ctx.cfg) {
+        println!(
+            "note: {env} uses only its own list (packages_mode = ignore), so these stay blocked there; add them with `uran env set {env} npm|nuget|pypi ...`"
+        );
+    }
+    if !yes && !confirm(&format!("add these {} packages to the global allowlist?", found.len()))? {
         let _lock = finish(ctx)?;
         println!("discarded; nothing added");
         policy::audit(ctx, json!({"key": "package.learn", "op": "discard"}));
@@ -976,6 +1015,43 @@ mod tests {
         );
         assert_eq!(skipped, ["npm \"evil*\"", "npm \"JSONStream\"", "npm \"\""]);
         assert_eq!(learned(&json!({}), &cfg), (vec![], vec![]));
+    }
+
+    /// Environment 自己已允許的套件不是學到的 (加入全域會放寬所有 Environment)；另有不允許的來源、
+    /// 來源不明時照樣列出
+    #[test]
+    fn learned_excludes_packages_its_environments_already_allow() {
+        let mut cfg = Config::default();
+        cfg.environments.insert(
+            "web".into(),
+            crate::agents::EnvironmentConfig {
+                packages_mode: crate::agents::Inherit::Append,
+                npm: vec!["left-pad".into(), "both".into(), "gone".into()],
+                pypi: vec!["My_Tool".into()],
+                ..Default::default()
+            },
+        );
+        cfg.environments.insert(
+            "own".into(),
+            crate::agents::EnvironmentConfig {
+                packages_mode: crate::agents::Inherit::Ignore,
+                ..Default::default()
+            },
+        );
+        let item = |eco: &str, name: &str, clients: Value| json!({"ecosystem": eco, "package": name, "version": "1", "count": 1, "clients": clients});
+        let report = json!({"packages": {"downloaded": [
+            item("npm", "left-pad", json!(["web"])),
+            item("pypi", "my-tool", json!(["web"])),
+            item("npm", "both", json!(["web", "default"])),
+            item("npm", "gone", json!(["removed"])),
+            item("npm", "unknown", json!([])),
+            item("npm", "fresh", json!(["own"])),
+        ]}});
+        let (found, _) = learned(&report, &cfg);
+        let names: Vec<&str> = found.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(names, ["both", "gone", "unknown", "fresh"]);
+        assert_eq!(ignoring(&details(&report, &found, &cfg), &cfg), ["own"]);
+        assert!(ignoring(&details(&report, &found[..1], &cfg), &cfg).is_empty());
     }
 
     #[test]
