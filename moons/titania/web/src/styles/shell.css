@@ -309,17 +309,6 @@ a.menu-item {
   background: var(--pri);
 }
 
-.nav-cnt {
-  margin-left: auto;
-  padding: 0 6px;
-  border-radius: var(--radius);
-  font-size: 11px;
-  line-height: 18px;
-  font-weight: 700;
-  background: var(--warn-bg);
-  color: var(--warn);
-}
-
 .nav hr {
   border: 0;
   border-top: 1px solid var(--line);
@@ -451,6 +440,15 @@ a.menu-item {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+.navc-row-t > svg {
+  flex: none;
+}
+/* 省略號設在文字上 (flex 容器不會為子項畫) */
+.navc-row-t > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 頂列右側的配額用量：5 小時與 7 天各一個圓餅圖 (各自為一顆圖示按鈕，與旁邊的圖示對齊)，中間為百分比 */
@@ -671,22 +669,6 @@ a.menu-item {
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
 }
 
-.wrap.col .nav-cnt {
-  position: absolute;
-  top: 5px;
-  right: 9px;
-  margin: 0;
-  min-width: 14px;
-  height: 14px;
-  padding: 0 3px;
-  border-radius: var(--radius);
-  font-size: 10px;
-  line-height: 14px;
-  text-align: center;
-  background: var(--warn-dot);
-  color: #1b2130;
-}
-
 /* position: relative：絕對定位的內容 (.sr-only 等) 以這裡為基準，被 overflow 裁切，不撐高整頁 */
 .main {
   position: relative;
@@ -706,6 +688,30 @@ a.menu-item {
   justify-content: center;
   background: var(--login-bg);
   color: var(--login-fg);
+}
+
+/* session 到期時留著的頁面：不顯示 (包含它的對話框與浮動訊息)，由重新登入的畫面蓋住 */
+.app-shown {
+  display: contents;
+}
+.app-held,
+body:has(.app-held) #toasts {
+  display: none;
+}
+.relogin {
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--login-bg);
+}
+.login-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
 }
 
 .login-card {
@@ -776,7 +782,7 @@ a.menu-item {
 
 .bell-cnt.bad {
   background: var(--bad);
-  color: #fff;
+  color: var(--bad-fg);
 }
 
 .bell-panel {
@@ -952,6 +958,46 @@ a.menu-item {
     border-left: 0;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+}
+
+/* 更窄的手機：縮小間距，不顯示頁名 (頁面標題已有)，使用者選單只留頭像；只有配額可以縮小，其他按鈕維持 44px */
+@media (max-width: 400px) {
+  .hdr {
+    gap: 2px;
+    padding: 0 4px;
+  }
+
+  .hdr-page {
+    display: none;
+  }
+
+  .hdr > .navtog,
+  .hdr > .menu-wrap {
+    flex: none;
+  }
+
+  .hdr-quota {
+    min-width: 32px;
+  }
+
+  .hdr-user > .icon {
+    display: none;
+  }
+}
+
+@media (max-width: 340px) {
+  .hdr {
+    gap: 0;
+    padding: 0 2px;
+  }
+
+  .navtog,
+  .hdr-btn:not(.hdr-quota),
+  .hdr-user {
+    width: 38px;
+    padding: 0;
+    justify-content: center;
   }
 }
 

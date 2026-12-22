@@ -33,6 +33,7 @@
   --ok: #107c10;
   --ok-fg: #ffffff;
   --bad: #c50f1f;
+  --bad-fg: #ffffff;
   --bad-bg: #fde7e9;
   --warn: #bc4b09;
   --warn-dot: #e8a600;
@@ -94,6 +95,7 @@
     --ok: #3ecf8e;
     --ok-fg: #0e1420;
     --bad: #ff6b6b;
+    --bad-fg: #0e1420;
     --bad-bg: #3d1d22;
     --warn: #f5b941;
     --warn-dot: #f5b941;
@@ -142,6 +144,7 @@
   --ok: #3ecf8e;
   --ok-fg: #0e1420;
   --bad: #ff6b6b;
+  --bad-fg: #0e1420;
   --bad-bg: #3d1d22;
   --warn: #f5b941;
   --warn-dot: #f5b941;
@@ -298,6 +301,18 @@ input[type="checkbox"] {
   clip-path: inset(50%);
   white-space: nowrap;
   border: 0;
+}
+
+.crash {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.crash p {
+  margin: 0;
 }
 
 .boot {

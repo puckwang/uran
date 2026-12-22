@@ -8,8 +8,12 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use uran_web_proto::Username;
-use uran_web_proto::review::{DraftDelete, DraftList, DraftPublish, MAX_DRAFTS_SHOWN, Published, ReplyText, ReplyView};
-use uran_web_proto::wire::Id;
+use uran_web_proto::agents::Sha256Hex;
+use uran_web_proto::review::{
+    ApprovalFull, DraftDelete, DraftList, DraftPublish, KeyHit, KeyWarning, MAX_DRAFTS_SHOWN, MAX_KEY_HITS, Published,
+    ReplyView,
+};
+use uran_web_proto::wire::{Decide, Id};
 
 use super::Context;
 use super::daemon::{REPLY_ACTION, ReplyDetail};
@@ -164,6 +168,7 @@ pub(super) fn draft_delete(
     if v["deleted"].as_u64() != Some(a.draft_id.get()) {
         return Err("oberon returned an invalid result".into());
     }
+    link.forget_draft(a.draft_id.get());
     let _ = store.event(
         id_i64(a.id),
         &format!("web:{}", actor.as_str()),
@@ -201,7 +206,96 @@ pub(super) fn reply_view(store: &Store, mask: &Masker, id: Id) -> OpResult {
     })
 }
 
+/// 使用者自己送出的文字的檢查結果 ([`check_keys`])
+#[derive(Debug)]
+pub(super) enum KeyCheck {
+    /// 可以送出；內容為使用者確認過的 key 形狀 (沒有時為空)，記在稽核
+    Send(Vec<KeyHit>),
+    /// 含 key 形狀、還沒確認 (或確認的是另一份內容)：不送出，回給前端列出位置
+    Ask(KeyWarning),
+}
+
+/// 使用者自己在 WebUI 送出的文字 (`texts`：欄位與內容)：
+/// - 已設定的秘密：一律拒絕，先於 key 形狀，不能以確認略過
+/// - key 形狀：`confirm` 等於這份內容的 hash 時才能送出。hash 含 `target` (送到哪裡、哪種操作)，
+///   改了內容或目標都要重新確認
+///
+/// 含 key 形狀時再讀一次目前的秘密 (可能剛設定)；有秘密讀不到時無法確認它不是已設定的，拒絕 (fail closed)
+pub(super) fn check_keys(
+    ctx: &Context,
+    mask: &Masker,
+    texts: &[(&str, &str)],
+    target: &Value,
+    confirm: Option<&Sha256Hex>,
+) -> Result<KeyCheck, String> {
+    let refused = |field: &str| Err(format!("the {field} contains a uran secret; remove it first"));
+    if let Some((field, _)) = texts.iter().find(|(_, t)| mask.has_secret(t)) {
+        return refused(field);
+    }
+    let all: Vec<KeyHit> = texts
+        .iter()
+        .flat_map(|(field, t)| {
+            crate::sanitize::key_spots(t).into_iter().map(|s| KeyHit {
+                field: field.to_string(),
+                line: s.line,
+                kind: s.kind.into(),
+            })
+        })
+        .collect();
+    if all.is_empty() {
+        return Ok(KeyCheck::Send(all));
+    }
+    let unreadable = "a configured secret cannot be checked, so text that looks like a key is not sent; \
+                      fix it with `uran secret set <name>`";
+    let cfg = crate::config::Config::load_readonly(&ctx.home).map_err(|_| unreadable.to_string())?;
+    let (now, failed) = super::daemon::known_secrets(&ctx.home, &cfg);
+    if !failed.is_empty() {
+        return Err(unreadable.into());
+    }
+    if let Some((field, _)) = texts.iter().find(|(_, t)| crate::sanitize::has_secret(t, &now)) {
+        return refused(field);
+    }
+    let digest = crate::assets::sha256_hex(json!({"target": target, "texts": texts}).to_string().as_bytes());
+    let total = all.len() as u64;
+    let hits: Vec<KeyHit> = all.into_iter().take(MAX_KEY_HITS).collect();
+    if confirm.is_some_and(|c| c.as_str() == digest) {
+        return Ok(KeyCheck::Send(hits));
+    }
+    Ok(KeyCheck::Ask(KeyWarning {
+        confirm: digest,
+        hits,
+        total,
+    }))
+}
+
+/// 全文 (JSON 編碼後) 的上限：放得進控制通道的一行
+const FULL_MAX: usize = 900 * 1024;
+
+/// `approvals.text`：完整的摘要與要送出的全文 (純文字，前端不渲染)
+pub(super) fn full_text(store: &Store, mask: &Masker, id: Id) -> OpResult {
+    store.expire().map_err(internal)?;
+    let ap = store
+        .approval(id_i64(id))
+        .map_err(internal)?
+        .ok_or_else(|| format!("approval {} does not exist", id.get()))?;
+    let text = store.approval_body(ap.id).map_err(internal)?;
+    let v = to_value(ApprovalFull {
+        id: ap.id as u64,
+        status: mask.field(&ap.status),
+        summary: mask.editable(&ap.summary),
+        text: text.map(|t| mask.editable(&t)),
+    })?;
+    if v.to_string().len() > FULL_MAX {
+        return Err(format!(
+            "the text is too long to show here; run uran approval show {}",
+            ap.id
+        ));
+    }
+    Ok(v)
+}
+
 /// 回覆的核准 (`approvals.decide`) 的準備 (不寫入)
+#[derive(Debug)]
 pub(super) struct PreparedReply {
     /// 稽核的欄位：原文與發出內容的 SHA-256、是否編輯
     pub audit: Value,
@@ -222,15 +316,25 @@ impl PreparedReply {
     }
 }
 
-/// 回覆的核准：決定發出的內容 (使用者編輯的或原文) 與它的 SHA-256。`text` 只能用在回覆的核准；
-/// 含 uran 的秘密或遮蔽記號時拒絕。不是回覆的核准且沒有 `text` 時為 `None`
-pub(super) fn prepare_reply(
-    store: &Store,
-    mask: &Masker,
-    id: Id,
-    approve: bool,
-    text: Option<&ReplyText>,
-) -> Result<Option<PreparedReply>, String> {
+/// [`prepare_reply`] 的結果
+#[derive(Debug)]
+pub(super) enum Prepared {
+    /// 不是回覆的核准
+    Other,
+    Ready(PreparedReply),
+    /// 編輯的內容含 key 形狀，還沒確認：不核准
+    Ask(KeyWarning),
+}
+
+/// 回覆的核准：決定發出的內容 (使用者編輯的或原文) 與它的 SHA-256。`text`、`confirm` 只能用在回覆的核准；
+/// 含 uran 的秘密或遮蔽記號時拒絕。
+/// key 形狀：使用者編輯過的內容算使用者自己送出的，確認後可發出 ([`check_keys`])；沒有編輯的是 agent 的內容，
+/// 照 agent 的規則一律拒絕，不接受 `confirm`
+pub(super) fn prepare_reply(ctx: &Context, store: &Store, mask: &Masker, a: &Decide) -> Result<Prepared, String> {
+    let (id, approve, text) = (a.id, a.approve, a.text.as_ref());
+    if a.confirm.is_some() && text.is_none() {
+        return Err("confirm only applies to a reply you edited".into());
+    }
     let ap = store
         .approval(id_i64(id))
         .map_err(internal)?
@@ -238,7 +342,7 @@ pub(super) fn prepare_reply(
     if ap.action != REPLY_ACTION {
         return match text {
             Some(_) => Err("text only applies to a reply approval".into()),
-            None => Ok(None),
+            None => Ok(Prepared::Other),
         };
     }
     let (cur, mut d) = reply_of(store, id)?;
@@ -246,12 +350,13 @@ pub(super) fn prepare_reply(
         if text.is_some() {
             return Err("text only applies when approving".into());
         }
-        return Ok(Some(PreparedReply {
+        return Ok(Prepared::Ready(PreparedReply {
             audit: json!({"original_sha256": d.sha256}),
             read: cur.detail,
             detail: None,
         }));
     }
+    let mut confirmed = Vec::new();
     let edited = match text {
         Some(t) if t.as_str() != d.body => {
             let t = t.as_str();
@@ -260,18 +365,28 @@ pub(super) fn prepare_reply(
             if mask.editable(t) != t {
                 return Err("the reply contains a uran secret or hidden characters".into());
             }
+            let target = json!({"approval": id.get(), "original_sha256": d.sha256});
+            match check_keys(ctx, mask, &[("reply", t)], &target, a.confirm.as_ref())? {
+                KeyCheck::Ask(w) => return Ok(Prepared::Ask(w)),
+                KeyCheck::Send(hits) => confirmed = hits,
+            }
             Some(t.to_string())
         }
+        _ if a.confirm.is_some() => return Err("confirm only applies to a reply you edited".into()),
         _ => None,
     };
+    d.key_shapes_confirmed = !confirmed.is_empty();
     d.final_sha256 = Some(crate::assets::sha256_hex(
         edited.as_deref().unwrap_or(&d.body).as_bytes(),
     ));
     d.edited_body = edited;
-    let fields =
+    let mut fields =
         json!({"original_sha256": d.sha256, "final_sha256": d.final_sha256, "edited": d.edited_body.is_some()});
+    if !confirmed.is_empty() {
+        fields["key_shapes_confirmed"] = json!(confirmed);
+    }
     let detail = serde_json::to_string(&d).map_err(|e| e.to_string())?;
-    Ok(Some(PreparedReply {
+    Ok(Prepared::Ready(PreparedReply {
         audit: fields,
         read: cur.detail,
         detail: Some(detail),
@@ -286,6 +401,8 @@ pub(super) fn link() -> Result<Arc<Oberon>, String> {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+
+    use uran_web_proto::review::ReplyText;
 
     use super::*;
     use crate::config::Config;
@@ -331,6 +448,7 @@ mod tests {
                     {"id": 11, "note": "LGTM topsecretvalue", "truncated": false, "path": null, "line": null, "reply": false},
                     {"id": 12, "note": "nit", "truncated": false, "path": "src/a.rs", "line": 4, "reply": false}]})),
                 "drafts" => Ok(json!({"total": 0, "drafts": []})),
+                "comment" => Ok(json!({"draft_id": 11})),
                 "draft_publish" if ours => {
                     let ids = a["draft_ids"].as_array().cloned().unwrap_or_default();
                     if ids.iter().all(|i| *i == 11 || *i == 12) {
@@ -345,6 +463,31 @@ mod tests {
                 _ => Err("no such draft note on this merge request".into()),
             }
         })
+    }
+
+    /// 沒有確認的核准；要確認的當作錯誤
+    fn prepare(
+        c: &Context,
+        s: &Store,
+        m: &Masker,
+        id: Id,
+        approve: bool,
+        text: Option<&ReplyText>,
+    ) -> Result<Option<PreparedReply>, String> {
+        match prepare_reply(c, s, m, &decide(id, approve, text, None))? {
+            Prepared::Other => Ok(None),
+            Prepared::Ready(r) => Ok(Some(r)),
+            Prepared::Ask(w) => Err(format!("ask {w:?}")),
+        }
+    }
+
+    fn decide(id: Id, approve: bool, text: Option<&ReplyText>, confirm: Option<&str>) -> Decide {
+        Decide {
+            id,
+            approve,
+            text: text.cloned(),
+            confirm: confirm.map(|c| Sha256Hex::parse(c).unwrap()),
+        }
     }
 
     fn masker() -> Masker {
@@ -488,6 +631,13 @@ mod tests {
         };
         assert!(del(mr, 11).is_ok());
         assert!(del(mr, 99).is_err());
+        // 刪除後不再當成重送：agent 同樣的留言可以再建立一則
+        let posted = |link: &Oberon| link.recorded("comment", &json!({}), "").is_some();
+        link.call("comment", json!({}), oberon::COMMENT_TIMEOUT).unwrap();
+        assert!(posted(&link));
+        assert!(del(mr, 11).is_ok());
+        assert!(!posted(&link));
+        calls.lock().unwrap().drain(2..);
         // 11 屬於 7!3：從 7!4 的任務刪除不行
         assert!(del(other, 11).is_err());
         let sent: Vec<Value> = calls.lock().unwrap().iter().map(|(_, a)| a.clone()).collect();
@@ -604,6 +754,7 @@ mod tests {
             sha256: crate::assets::sha256_hex(body.as_bytes()),
             edited_body: None,
             final_sha256: None,
+            key_shapes_confirmed: false,
         };
         s.request_approval(
             task,
@@ -620,6 +771,63 @@ mod tests {
         serde_json::from_value(json!(s)).unwrap()
     }
 
+    /// 編輯過的回覆含 key 形狀：確認後才核准，確認綁定這個核准與內容。
+    /// 繞過：沒有編輯的 (agent 的內容)、拒絕時、別的核准、改過的內容都不能用；已設定的秘密照擋
+    #[test]
+    fn edited_replies_with_key_shapes_need_a_confirmation() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let task = external(&s, "issue", 7, 3);
+        let m = masker();
+        let key = "ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6";
+        let ap = id(propose(&s, task, "hello") as u64);
+        let other = id(propose(&s, task, "hello2") as u64);
+        let mine = text(&format!("hello\n{key}"));
+        let run = |ap, approve, t: Option<&ReplyText>, confirm: Option<&str>| {
+            prepare_reply(&c, &s, &m, &decide(ap, approve, t, confirm))
+        };
+        let ask = |ap, t: &ReplyText, confirm: Option<&str>| match run(ap, true, Some(t), confirm).unwrap() {
+            Prepared::Ask(w) => w,
+            r => panic!("{r:?}"),
+        };
+        let w = ask(ap, &mine, None);
+        assert_eq!(
+            (w.hits[0].field.as_str(), w.hits[0].line, w.hits[0].kind.as_str()),
+            ("reply", 2, "ghp_")
+        );
+        assert!(!format!("{w:?}").contains("a1B2c3"));
+        // 別的核准、改過的內容：重新確認
+        ask(other, &mine, Some(&w.confirm));
+        ask(ap, &text(&format!("hello \n{key}")), Some(&w.confirm));
+        // 原文、送回一樣的內容、拒絕：不接受確認
+        assert!(run(ap, true, None, Some(&w.confirm)).is_err());
+        assert!(run(ap, true, Some(&text("hello")), Some(&w.confirm)).is_err());
+        assert!(run(ap, false, None, Some(&w.confirm)).is_err());
+        assert!(
+            run(
+                ap,
+                true,
+                Some(&text(&format!("{key} topsecretvalue"))),
+                Some(&w.confirm)
+            )
+            .is_err()
+        );
+        assert_eq!(s.approval(ap.get() as i64).unwrap().unwrap().status, "pending");
+        // 確認：核准，記在稽核與核准的內容
+        let Prepared::Ready(p) = run(ap, true, Some(&mine), Some(&w.confirm)).unwrap() else {
+            panic!("confirmed")
+        };
+        assert_eq!(p.audit["key_shapes_confirmed"][0]["line"], 2);
+        assert!(!p.audit.to_string().contains("a1B2c3"));
+        p.decide(&s, &m, ap, true).unwrap();
+        assert!(reply_of(&s, ap).unwrap().1.key_shapes_confirmed);
+        // 沒有 key 形狀的編輯不標示
+        let Prepared::Ready(p) = run(other, true, Some(&text("fine")), None).unwrap() else {
+            panic!("ready")
+        };
+        assert!(p.audit.get("key_shapes_confirmed").is_none());
+    }
+
     #[test]
     fn reply_edits_are_bound_by_hash() {
         let (_t, c) = ctx();
@@ -628,17 +836,17 @@ mod tests {
         let m = masker();
         // 原文：沒有編輯
         let ap = propose(&s, task, "hello");
-        let f = prepare_reply(&s, &m, id(ap as u64), true, None).unwrap().unwrap().audit;
+        let f = prepare(&c, &s, &m, id(ap as u64), true, None).unwrap().unwrap().audit;
         assert_eq!(f["edited"], false);
         assert_eq!(f["final_sha256"], crate::assets::sha256_hex(b"hello"));
         // 送回相同的內容：不算編輯
-        let f = prepare_reply(&s, &m, id(ap as u64), true, Some(&text("hello")))
+        let f = prepare(&c, &s, &m, id(ap as u64), true, Some(&text("hello")))
             .unwrap()
             .unwrap()
             .audit;
         assert_eq!(f["edited"], false);
         // 編輯
-        let p = prepare_reply(&s, &m, id(ap as u64), true, Some(&text("hi **there**")))
+        let p = prepare(&c, &s, &m, id(ap as u64), true, Some(&text("hi **there**")))
             .unwrap()
             .unwrap();
         let f = &p.audit;
@@ -673,7 +881,7 @@ mod tests {
         let task = external(&s, "issue", 7, 3);
         let m = masker();
         let ap = propose(&s, task, "original");
-        let web = prepare_reply(&s, &m, id(ap as u64), true, Some(&text("edited in the WebUI")))
+        let web = prepare(&c, &s, &m, id(ap as u64), true, Some(&text("edited in the WebUI")))
             .unwrap()
             .unwrap();
         // CLI：uran approval approve
@@ -685,10 +893,10 @@ mod tests {
         assert_eq!(d.final_body(), "original");
 
         let ap = propose(&s, task, "second");
-        let one = prepare_reply(&s, &m, id(ap as u64), true, Some(&text("tab one")))
+        let one = prepare(&c, &s, &m, id(ap as u64), true, Some(&text("tab one")))
             .unwrap()
             .unwrap();
-        let two = prepare_reply(&s, &m, id(ap as u64), true, Some(&text("tab two")))
+        let two = prepare(&c, &s, &m, id(ap as u64), true, Some(&text("tab two")))
             .unwrap()
             .unwrap();
         two.decide(&s, &m, id(ap as u64), true).unwrap();
@@ -702,7 +910,7 @@ mod tests {
         );
         // 拒絕的準備不改內容
         let ap = propose(&s, task, "third");
-        let no = prepare_reply(&s, &m, id(ap as u64), false, None).unwrap().unwrap();
+        let no = prepare(&c, &s, &m, id(ap as u64), false, None).unwrap().unwrap();
         no.decide(&s, &m, id(ap as u64), false).unwrap();
         let (a, d) = reply_of(&s, id(ap as u64)).unwrap();
         assert_eq!((a.status.as_str(), d.edited_body), ("denied", None));
@@ -716,14 +924,14 @@ mod tests {
         let task = external(&s, "issue", 7, 3);
         let m = masker();
         let ap = id(propose(&s, task, "token topsecretvalue here") as u64);
-        assert!(prepare_reply(&s, &m, ap, false, Some(&text("x"))).is_err());
-        assert!(prepare_reply(&s, &m, ap, true, Some(&text("leak topsecretvalue"))).is_err());
+        assert!(prepare(&c, &s, &m, ap, false, Some(&text("x"))).is_err());
+        assert!(prepare(&c, &s, &m, ap, true, Some(&text("leak topsecretvalue"))).is_err());
         // 顯示的是遮蔽後的原文：照抄回來不可發出 `[secret]`
         let shown = reply_view(&s, &m, ap).unwrap()["body"].as_str().unwrap().to_string();
-        assert!(prepare_reply(&s, &m, ap, true, Some(&text(&format!("{shown}!")))).is_err());
+        assert!(prepare(&c, &s, &m, ap, true, Some(&text(&format!("{shown}!")))).is_err());
         let other = id(s.request_approval(task, "a1", "ask", "h2", "x", "").unwrap() as u64);
-        assert!(prepare_reply(&s, &m, other, true, Some(&text("x"))).is_err());
-        assert!(prepare_reply(&s, &m, other, true, None).unwrap().is_none());
+        assert!(prepare(&c, &s, &m, other, true, Some(&text("x"))).is_err());
+        assert!(prepare(&c, &s, &m, other, true, None).unwrap().is_none());
         assert!(reply_view(&s, &m, other).is_err());
         assert!(reply_view(&s, &m, id(9999)).is_err());
     }

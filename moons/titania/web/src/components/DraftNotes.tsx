@@ -6,7 +6,7 @@ import type { DraftList, DraftView, Published } from "../api/types";
 import { currentIds, MAX_DRAFTS_SHOWN, originLabel, publishMessage, publishableIds, staleDraft, staleFactLabel } from "../lib/drafts";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
-import { Btn, Confirm, InfoTip, MessageBar, Tip, Txt } from "./ui";
+import { Btn, Confirm, InfoTip, InlineError, MessageBar, Tip, Txt } from "./ui";
 
 const HELP =
   "gitlab.mr.comment_draft 開啟時，Agent 在 MR 上的留言先存成 bot 的 draft note (GitLab 上只有 bot 看得到)。送出後才公開；只送出這裡列出的，之後才新增的不會一起送出。任務取消、失敗或被新的 commit 取代時 draft 會保留：標示「其他任務」「已結束」「來源不明」的可能是過時的審查意見，可以只送出本任務的或逐則刪除。";
@@ -20,9 +20,12 @@ export function DraftNotes({ taskId }: { taskId: number }) {
   const [open, setOpen] = useState(false);
   const { data, error, initial, refreshing, reload } = useApi<DraftList>(open ? `/api/tasks/${taskId}/drafts` : null);
   const action = useAction();
+  /** 按下的動作 (轉圈只在按下的那顆) */
+  const [doing, setDoing] = useState<"all" | "current" | "delete" | null>(null);
   const [confirming, setConfirming] = useState<Pending | null>(null);
 
   const run = async (p: Pending) => {
+    setDoing(p.kind === "delete" ? "delete" : p.all ? "all" : "current");
     if (p.kind === "publish") {
       const out: { r?: Published } = {};
       await action.run(async () => {
@@ -52,7 +55,8 @@ export function DraftNotes({ taskId }: { taskId: number }) {
         <Btn onClick={() => setOpen(true)}>檢視 draft note</Btn>
       ) : (
         <>
-          <MessageBar error={action.error ?? error} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
+          <MessageBar error={action.error} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
+          <InlineError error={error} onRetry={reload} />
           {initial && <span className="skel skel-line" aria-hidden="true" />}
           {data && data.drafts.length === 0 && <div className="empty">沒有 draft note</div>}
           {data && data.drafts.length > 0 && (
@@ -84,7 +88,7 @@ export function DraftNotes({ taskId }: { taskId: number }) {
                 {stale.length > 0 && current !== null && (
                   <Btn
                     primary
-                    busy={action.busy}
+                    busy={action.busy && doing === "current"}
                     disabled={action.busy}
                     onClick={() => setConfirming({ kind: "publish", ids: current, stale: [], all: false })}
                   >
@@ -93,7 +97,7 @@ export function DraftNotes({ taskId }: { taskId: number }) {
                 )}
                 <Btn
                   primary={stale.length === 0}
-                  busy={action.busy}
+                  busy={action.busy && doing === "all"}
                   disabled={action.busy || publishableIds(data) === null}
                   onClick={() => {
                     const ids = publishableIds(data);

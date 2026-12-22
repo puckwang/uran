@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf, secondsLeft, usageTone, worstTone } from "../src/lib/usage";
+import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf, secondsLeft, usageTone } from "../src/lib/usage";
 
 describe("usage", () => {
   it("色調門檻：80% 黃、90% 紅 (含等於)", () => {
@@ -18,14 +18,6 @@ describe("usage", () => {
     expect(usageTone(89.5)).toBe("bad");
     expect(usageTone(79.5)).toBe("warn");
     expect(usageTone(79.4)).toBe("ok");
-  });
-
-  it("最嚴重的色調", () => {
-    expect(worstTone([])).toBe("ok");
-    expect(worstTone([10, null, 50])).toBe("ok");
-    expect(worstTone([10, 85, 20])).toBe("warn");
-    expect(worstTone([85, 95, 10])).toBe("bad");
-    expect(worstTone([null, 89.6])).toBe("bad");
   });
 
   it("Agent 的 RAM 以所在 Environment 的容器的上限為 100%", () => {

@@ -226,7 +226,7 @@ pub struct Outcome {
     pub dismiss: Vec<u64>,
 }
 
-/// 跨輪詢的狀態；收到新的 `init` (新 token 或設定) 時整個重設。
+/// 跨輪詢的狀態；收到新的 `init` (新 token 或設定) 時以 [`Memory::renewed`] 重設。
 #[derive(Debug, Default)]
 pub struct Memory {
     /// 經 API 確認不符合 (角色、建立者) 的 To-Do，不再重查
@@ -238,12 +238,24 @@ pub struct Memory {
     label_reported: HashSet<String>,
     /// label 觸發：已交給 core 的任務
     delivered: HashSet<String>,
+    /// `delivered` 中 core 依設定略過的 (設定可能已改：重新 `init` 後再交一次)
+    declined: HashSet<String>,
     /// label 觸發：MR 的 commit 第一次看到的時間 (穩定 [`SETTLE_MS`] 後才審)
     first_seen: HashMap<String, i64>,
+    /// label 觸發：上次查過 label 事件的結果，項目沒有變動 (`updated_at` 相同) 時不重查。
+    /// 鍵為 `<kind>/<project>/<iid>[/<commit>]`
+    judged: HashMap<String, Judged>,
     /// label 觸發：最近一小時交出的任務時間
     recent: VecDeque<i64>,
     /// 專案 id → 路徑 (只在一輪 label 觸發內有效)
     paths: HashMap<u64, String>,
+}
+
+#[derive(Debug)]
+struct Judged {
+    updated_at: String,
+    /// 只因每小時的額度用完而略過：額度恢復後要再查
+    limited: bool,
 }
 
 /// label 觸發的 MR：最新的 commit 至少穩定這麼久才審 (連續 push 時不重複審查)
@@ -467,6 +479,27 @@ async fn label_candidate(
             return Ok(None);
         }
     }
+    // MR 的鍵只看 commit：處理過的不必再查 label 事件
+    let mr_key = sha.as_ref().map(|sha| format!("{base}/{sha}"));
+    let known = |mem: &Memory, key: &str| mem.delivered.contains(key) || mem.label_rejected.contains(key);
+    if mr_key.as_deref().is_some_and(|k| known(mem, k)) {
+        return Ok(None);
+    }
+    // 上次查過、之後沒有變動 (加或移除 label 都會更新 `updated_at`)：結果相同，不重查
+    let full = mem.recent_tasks() + issued >= LABEL_TASKS_PER_HOUR;
+    let item_key = mr_key.clone().unwrap_or_else(|| base.clone());
+    if !it.updated_at.is_empty()
+        && mem
+            .judged
+            .get(&item_key)
+            .is_some_and(|j| j.updated_at == it.updated_at && (!j.limited || full))
+    {
+        return Ok(None);
+    }
+    let judge = |mem: &mut Memory, limited: bool| {
+        let updated_at = it.updated_at.clone();
+        mem.judged.insert(item_key.clone(), Judged { updated_at, limited });
+    };
     let events = match gl.label_events(kind, it.project_id, it.iid).await {
         Ok(e) => e,
         Err(e) => {
@@ -476,6 +509,7 @@ async fn label_candidate(
     };
     // 紀錄不完整時無法確認最新的事件是誰做的 (較新的會在後面被截掉)：不處理
     if !crate::gitlab::listing_complete(events.len()) {
+        judge(mem, false);
         return Err((format!("{base}/events"), Reason::TooManyEvents));
     }
     // 這個 label 最新的事件 (加或移除) 必須是「加上」：移除後就不再算觸發
@@ -487,21 +521,26 @@ async fn label_candidate(
     else {
         return Ok(None);
     };
-    let key = match &sha {
-        Some(sha) => format!("{base}/{sha}"),
-        None => format!("{base}/ev{}", ev.id),
-    };
-    if mem.delivered.contains(&key) || mem.label_rejected.contains(&key) {
+    let key = mr_key.unwrap_or_else(|| format!("{base}/ev{}", ev.id));
+    if known(mem, &key) {
+        judge(mem, false);
         return Ok(None);
     }
     let Some(user) = ev.user.clone() else {
         return Ok(None);
     };
     if !cfg.can_trigger(kind, &user.username) {
+        judge(mem, false);
         return Err((key, Reason::UntrustedTrigger));
     }
     if !time::parse_rfc3339(&ev.created_at).is_some_and(|ms| ms >= cfg.since_ms()) {
+        judge(mem, false);
         return Err((key, Reason::BeforeSince));
+    }
+    // 額度用完：不再查角色與變更數
+    if full {
+        judge(mem, true);
+        return Err((format!("{key}/rate"), Reason::RateLimited));
     }
     let level = match gl.access_level(it.project_id, user.id).await {
         Ok(l) => l,
@@ -530,9 +569,6 @@ async fn label_candidate(
     } else {
         None
     };
-    if mem.recent.len() + issued >= LABEL_TASKS_PER_HOUR {
-        return Err((format!("{key}/rate"), Reason::RateLimited));
-    }
     Ok(Some(LabelTask {
         task: NewTask {
             source: "gitlab",
@@ -567,22 +603,63 @@ impl Memory {
         if self.first_seen.len() > MAX_MEMORY {
             self.first_seen.clear();
         }
+        if self.judged.len() > MAX_MEMORY {
+            self.judged.clear();
+        }
         for set in [&mut self.rejected, &mut self.reported] {
             if set.len() > MAX_MEMORY {
                 set.clear();
             }
         }
-        for set in [&mut self.label_rejected, &mut self.label_reported, &mut self.delivered] {
+        for set in [
+            &mut self.label_rejected,
+            &mut self.label_reported,
+            &mut self.delivered,
+            &mut self.declined,
+        ] {
             if set.len() > MAX_MEMORY {
                 set.clear();
             }
         }
     }
 
-    /// label 觸發的任務已交給 core。
-    pub fn delivered(&mut self, key: String, now_ms: i64) {
+    /// 收到新的 `init` 之後的記憶。同一個 GitLab 保留：
+    /// - 已成為任務的 label 項目與每小時的額度：否則舊項目重新交給 core (都是已存在的任務) 會用完額度，
+    ///   剛加上 label 的要等一小時
+    /// - commit 第一次看到的時間：與設定無關，否則等待穩定的 MR 要從頭等
+    pub fn renewed(self, same_gitlab: bool) -> Self {
+        if !same_gitlab {
+            return Self::default();
+        }
+        let Self {
+            mut delivered,
+            declined,
+            recent,
+            first_seen,
+            ..
+        } = self;
+        delivered.retain(|k| !declined.contains(k));
+        Self {
+            delivered,
+            recent,
+            first_seen,
+            ..Self::default()
+        }
+    }
+
+    /// 最近一小時內計入額度的任務數
+    pub fn recent_tasks(&self) -> usize {
+        self.recent.len()
+    }
+
+    /// label 觸發的任務已交給 core；`skipped`：core 依設定略過，沒有成為任務。
+    /// `new_at`：新任務的時間 (計入每小時的額度)，core 之前就有的為 `None`
+    pub fn delivered(&mut self, key: String, skipped: bool, new_at: Option<i64>) {
+        if skipped {
+            self.declined.insert(key.clone());
+        }
         self.delivered.insert(key);
-        self.recent.push_back(now_ms);
+        self.recent.extend(new_at);
     }
 }
 
@@ -894,7 +971,7 @@ mod tests {
         m.rejected.extend(0..=MAX_MEMORY as u64);
         m.reported.insert(1);
         for i in 0..LABEL_TASKS_PER_HOUR {
-            m.delivered(format!("mr/7/{i}/{}", "a".repeat(40)), 1000);
+            m.delivered(format!("mr/7/{i}/{}", "a".repeat(40)), false, Some(1000));
         }
         m.first_seen.insert("mr/7/1/b".into(), 5);
         m.trim();
@@ -917,6 +994,35 @@ mod tests {
         m.trim();
         assert!(m.first_seen.is_empty());
         assert_eq!(m.recent.len(), LABEL_TASKS_PER_HOUR);
+    }
+
+    /// 重新 init：同一個 GitLab 保留已成為任務的 label 項目與額度，core 略過的與其他判斷重來；換了 GitLab 全部重來
+    #[test]
+    fn renewed_memory_keeps_delivered_labels() {
+        let fill = || {
+            let mut m = Memory::default();
+            m.rejected.insert(1);
+            m.label_rejected.insert("r".into());
+            m.first_seen.insert("mr/7/1/a".into(), 5);
+            m.judged.insert(
+                "mr/7/1/a".into(),
+                Judged {
+                    updated_at: "t".into(),
+                    limited: false,
+                },
+            );
+            m.delivered("task".into(), false, Some(1000));
+            m.delivered("skipped".into(), true, Some(2000));
+            m
+        };
+        let m = fill().renewed(true);
+        assert_eq!(m.delivered, HashSet::from(["task".to_string()]));
+        assert_eq!(m.recent, [1000, 2000], "the hourly limit is not reset");
+        assert_eq!(m.first_seen.get("mr/7/1/a"), Some(&5), "the settling time goes on");
+        assert!(m.rejected.is_empty() && m.label_rejected.is_empty() && m.declined.is_empty());
+        assert!(m.judged.is_empty(), "the settings may have changed");
+        let m = fill().renewed(false);
+        assert!(m.delivered.is_empty() && m.recent.is_empty() && m.first_seen.is_empty());
     }
 
     #[test]

@@ -8,25 +8,31 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 - **核准**：要核准時 miranda 先不回給 agent，等你以 `uran approval approve <id>` 或 WebUI 決定，最多 10 分鐘
     - 核准後 miranda 自動帶 `approval_id` 重試，agent 直接拿到最後的結果；拒絕時回錯誤
     - `push`、`request_related_mrs` 的上限較長，重試會超過 tool 的逾時：核准後回傳已核准，由 agent 帶 `approval_id` 再呼叫一次
-    - 不必重試的 (`request_package`、`request_forward`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`
-    - 10 分鐘還沒決定時照舊回 `pending_approval: <id>`，agent 可以 `wait_approval` 再等，或之後自己帶 `approval_id` 重試
+    - 不必重試的 (`request_package`、`request_forward`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`；它們不接受 `approval_id`
+    - `package`、`forward`、`transfer` 剛核准、uran 還在套用時 (最多 60 秒) `approval_status` 仍是 `pending`，附說明；套用後為 `used`
+    - 不帶任務的請求 (`request_package`、`request_forward`、`request_approval`、`read_mr`) 綁定目前對話的任務，沒有時綁定 claim 中的任務，不含別段 Thread 的
+    - 10 分鐘還沒決定時照舊回 `pending_approval: <id>`，agent 可以 `wait_approval` 再等，或之後自己帶 `approval_id` 重試；等待中 daemon 重新啟動時接著等
     - 重試只帶 `approval_id`：core 記下建立核准時的參數 (上限 64 KiB)，miranda 以 `approval_args` 取回後照常檢查與送出；只限同一個 agent 與 tool，核准等待中或已核准未使用
     - 帶完整參數也可以，但要與核准時相同
-    - [權限模式](configuration.md#權限模式) 為 `notify`、`silent` 的動作 (`package`、`forward`、`transfer`) 立即核准
+    - 確定沒有改動 GitLab 的失敗 (oberon 未連線、限流等) 不用掉核准，錯誤會說明可以帶同一個 `approval_id` 重試；結果不明時算用掉
+    - 用過的核准不能再用：`comment`、`create_mr` 30 分鐘內以相同的參數重試時，錯誤附上次的結果
+    - [權限模式](configuration.md#權限模式) 為 `notify`、`silent` 的動作 (`package`、`forward`、`transfer`) 立即核准並套用
     - 等待的細節見 [miranda 協定](../moons/miranda/docs/protocol.md#等核准)
     - 綁定請求內容，見[核准](cli/tasks.md#核准)
-    - 權限為「詢問」的 GitLab 操作 ([三態權限](gitlab/configuration.md)) 也一樣：`clone`、`comment`、`create_mr`、`issue_update`、`mr_update`、`review` 可帶 `approval_id`
+    - 權限為「詢問」的 GitLab 操作 ([三態權限](gitlab/configuration.md)) 也一樣：`clone`、`comment`、`create_mr`、`issue_update`、`mr_update`、`resolve_thread`、`review` 可帶 `approval_id`
 - **身分**：agent 名稱沒有認證，只防誤操作，見[已知風險](security.md#已知風險)
 - **不可信**：讀 GitLab 的結果都標示為不可信
-- **結果格式**：給 Claude Code 的結果是精簡文字，不是 JSON：去掉空值，物件一行一個 `key: value` (依 key 排序，巢狀為 `a.b`)，同樣欄位的清單為表頭一行 (`id|status|…`) 加一筆一行 (`|`、`\` 跳脫)；remote helper 與測試以 header `X-Uran-Format: json` 取得 JSON。permission prompt 一律是 JSON
+- **結果格式**：給 Claude Code 的結果是精簡文字，不是 JSON：去掉空值 (沒有 pipeline、清單沒有項目時為 `none`)，物件一行一個 `key: value` (依 key 排序，巢狀為 `a.b`)，同樣欄位的清單為表頭一行 (`id|status|…`) 加一筆一行 (`|`、`\` 跳脫)；remote helper 與測試以 header `X-Uran-Format: json` 取得 JSON。permission prompt 一律是 JSON
 - **精簡**：留言與描述去掉 HTML 標籤、HTML 註解、Markdown 圖片與多餘空行 (code block 內不動)，再計入大小；`CONTEXT.md`、`DISCUSSION.md` 的留言也一樣
 - **分頁**：大的結果一頁約 24 KiB
     - `read_threads`、`mr_versions` 的差異、`read_issue`、`read_reports`、`search_code`、`checklist` 的 `list`：有 `next_offset` 時以 `offset` 讀下一頁
     - `read_mr`：以結果的 `next` (下一頁的參數) 讀下一頁
     - `read_threads`：留言過多的 thread 有 `next_note_offset` 時，以 `offset` (該 thread) 加 `note_offset` 讀其餘留言
-- **重送**：`comment`、`create_mr` 送出的內容相同時，30 分鐘內不再送出 (`review`、`issue_update`、`mr_update` 重送的結果相同，照常送出)
-    - 成功過的回傳上次的結果並標 `replayed`；仍在處理中的回錯誤；結果不明 (逾時、GitLab 可能已套用) 的拒絕，先看 GitLab
+- **重送**：`comment`、`create_mr` 送出的內容相同時，30 分鐘內不再送出 (`review`、`issue_update`、`mr_update` 重送的結果相同，照常送出；`review` 的 `request_changes` 是留言，同 `comment`，但 MR 有新的 commit 後照常送出)
+    - 成功過的回傳上次的結果並標 `replayed`，`note` 說明沒有再貼出；仍在處理中的回錯誤；結果不明 (逾時、GitLab 可能已套用) 的拒絕，先看 GitLab
     - core 沒有及時回答時，agent 以同樣的參數重試即可取得結果，不會重複留言
+    - 你在 WebUI 刪除 draft 後，同樣的留言可以再建立一次
+- **同時進行**：clone、checkout、fetch、push 每個 agent 最多 3 個、全部 6 個；其他要等 GitLab 的 tool 與 `claim_task` 等另計，每個 agent 最多 4 個、全部 8 個。超過時立即回錯誤，稍後重試
 
 沒有列出「開關」或「權限」表示不需要，沒有列出「核准」表示不需要核准。開關、權限見 [GitLab 設定](gitlab/configuration.md)。
 
@@ -36,6 +42,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 
 - `list_tasks`：自己 claim 的任務，與指定給自己或未指派的等待中任務 (要核准的標出)；未指派的只列給開了[任務佇列](tasks.md#任務佇列)的 Agent，`claim_task` 同樣只讓它們接未指派的任務
     - 不列指定給別的 agent 的
+    - 自己 claim 中、你建立的任務附上內文 (`body`)：你在 WebUI 開始的任務已由 core claim，不需再 `claim_task`
     - `new_triggers`：自己上次 `checkout` 或 `fetch_discussion` 之後併入的觸發 (再次 @bot 等) 數
 - `claim_task`：claim 任務
     - 未指派的依 `claim` 權限：允許直接 claim，詢問時核准，拒絕時錯誤；不受信任的一律核准
@@ -53,11 +60,11 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 
 ## 協作
 
-- `list_agents`：所有 Agent、claim 中的任務、執行中的 session
+- `list_agents`：所有 Agent、claim 中的任務、執行中的 session (WebUI 對話不列 session id)
 - `transfer_task`：把自己 claim 的任務轉給另一個 Agent
     - 任務回到等待中並指定給對方，由對方 claim
     - Thread 的任務拒絕 (跟著 Thread，Thread 封存時結束)；對方沒開[任務佇列](web/modes.md)時拒絕
-    - 核准：對方沒有執行中的 session，且不能直接接手時
+    - 核准：對方沒有執行中的 session，且不能直接接手時；核准後由 uran 轉移，不必重送
 
 ## 用量與自我調整
 
@@ -69,7 +76,7 @@ Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說�
     - 只有 metadata；標題是不可信的文字
 - `tune_self`：調整自己的一個設定 (範圍見 [`agents.<名稱>`](configuration.md#agents名稱))，附原因，下一個 session 生效
     - 只有低風險的欄位；權限、網路、秘密、Environment、指揮關係不能調
-    - 請求要來自自己的 Environment；每 24 小時 10 次
+    - 請求要來自自己的 Environment；每 24 小時 10 次，值沒有改變時不算也不寫稽核
     - 寫稽核 (`settings_changed`，`via: mcp`)；Agent 在回覆中告訴使用者改了什麼
 - `draft_issue`：問題出在 uran 時，起草 uran 的 GitHub Issue
     - 只回預填的 `github.com` 網址，由使用者檢查後送出；uran 不連 GitHub
@@ -90,28 +97,43 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - `model`：規則同 Agent 的 [`model`](configuration.md#agents名稱)；`effort`：`low`、`medium`、`high`、`xhigh`、`max`。省略時用 Thread Agent 的設定；存在 Thread 上，之後的每個回合都沿用
     - 說明要主對話盡量把彼此獨立的工作交給 Thread，自己只做小的步驟；Thread 的提示寫明它的任務編號，要它動手前以 TaskCreate 列 3–8 項、做完一項就 TaskUpdate (WebUI 顯示[計畫](web/chats.md#計畫))
 - `message_thread`：`{thread_id, text}` 送下一句給回合已結束的 Thread
-- `read_thread`：`{thread_id}` 狀態、`report` 與最後 20 段 Agent 的文字 (每段 ≤ 4000 字元)，不含 tool 結果
-- `list_threads`：這段主對話的 Thread
+- `read_thread`：`{thread_id, view?, before?, step?}` 狀態、`report` 與[執行歷程](web/threads.md#看執行歷程)；可以讀下層的任何一層。自己開的 Thread 正在等可以代答的權限詢問時另有 `prompt` (`request_id` 與輸入；輸入超過 8 KiB 時為 `null`，完整內容在通知裡)
+    - `view: texts` (預設)：最後 20 段 Agent 的文字 (每段 ≤ 4000 字元)
+    - `view: steps`：最多 50 步的清單，`before` 往前翻頁
+    - `step`：單一步驟的輸入與結果 (各 ≤ 8000 字元)，不和 `view`、`before` 一起用
+- `list_threads`：`{tree?}` 這段主對話的 Thread；`tree: true` 含下層的下層；太多時省略較舊的並標 `truncated`
 - `close_thread`：`{thread_id}` 封存回合已結束的 Thread (它的任務跟著結束，下層的 Thread 一併封存)
 - `report`：`{status, summary}` Thread 回報給主對話；`status` 為 `review_ready`、`blocked`、`note`，`summary` ≤ 4000 字元
     - 只有 Thread 能用；`review_ready` 在回合正常結束時讓 Thread 進入待審查
-- `approve_request`：`{approval_id, approve}` 最上層的主對話代你決定自己開的 Thread 的核准 (Thread 開的 Thread 不能用)
-    - Thread 請求的核准在 [`approves`](configuration.md#agents名稱) 內時，主對話被喚醒並收到核准的 id 與內容 (標為 Thread 寫的資料)
+- `approve_request`：`{approval_id 或 request_id, approve}` 主對話[代你決定](web/threads.md#代你核准)自己開的 Thread 的核准 (`approval_id`) 或權限詢問 (`request_id`)；Thread 要開了 `approve_nested` 才能用
+    - Thread 請求的核准在 [`approves`](configuration.md#agents名稱) 內時，主對話被喚醒並收到 id 與完整的內容 (標為 Thread 寫的資料)
     - 拒絕立即生效
-    - 核准的條件：請求的 Thread 回合執行中、沒有處理過不受信任的任務；主對話這一回合實際的模型是 Opus (claude 回報的，不看設定)；每回合最多 5 筆
-    - 核准後 WebUI 核准頁通知你，30 秒後才生效，期間可以取消 (拒絕)；daemon 重啟時排定的代核准消失，留給你決定
+    - 模型、筆數與等待的時間依 [`conduct`](configuration.md#agents名稱)，預設為 Opus (claude 回報的，不看設定)、每回合 5 筆、30 秒
+    - 回傳 `status` (`denied`、`scheduled`) 、`runs_in_seconds` 與 `request` (決定的是哪一個請求)
     - 核准者記為 `agent:<名稱>`
-- 主對話只能操作自己開的 Thread；Thread 在[層數](web/threads.md#層數)未到上限時可以再開 Thread
+- `list_peers`、`send_peer`、`read_peers`：Thread [互傳訊息](web/threads.md#互傳訊息)，只列給開了 `peers` 的樹裡的 Thread
+    - `list_peers`：可以傳的 Thread
+    - `send_peer`：`{thread_id, text}`，`text` ≤ 4000 字元
+    - `read_peers`：回合中讀取還沒送達的訊息；一次最多 64 KiB，還有時 `more` 為 `true`
+- 主對話只能操作自己開的 Thread (`read_thread` 可以讀更下層的)；Thread 在[層數](web/threads.md#層數)未到上限時可以再開 Thread
 - `set_title`：`{title}` 命名目前的 WebUI 對話 (1–60 字元、一行；主對話與 Thread 都能用)；你改過名後不覆蓋，回 `applied: false`
     - 新對話的提示要 Agent 命名一次，見[對話的標題](web/chats.md#標題)
+
+## 排程
+
+- `schedule`：在之後的時間工作，設計見[排程](web/schedules.md)。只在 WebUI 對話 (含 Thread) 的回合中可用；處理過不受信任任務的對話拒絕
+    - `{action: "wake", minutes, text}`：`minutes` (1..=10080) 分鐘後在這段對話開一個回合，附上 `text`；回 `id`、`at`
+    - `{action: "recurring", title, text, cron, same_chat?}`：自己的定期排程，間隔至少 15 分鐘；依 [`permissions.schedule`](configuration.md#權限模式) 等你啟用 (預設) 或立即生效；回 `id`、`state`
+    - `{action: "list"}`：這段對話的喚醒與自己的定期排程
+    - `{action: "cancel", id}`：取消自己建立的；你建立的只能由你刪除
 
 ## review checklist
 
 - `checklist`：`action: gen`：由 repo 的 diff 產生 checklist，一個 hunk 一項
-    - diff 與 `base` 的分歧點 (`git merge-base <base> HEAD`) 比較，含工作目錄的修改；`base` 開分支後新增的 commit 不列
+    - diff 與 `base` 的分歧點 (`git merge-base <base> HEAD`) 比較，含工作目錄的修改；`base` 開分支後新增的 commit 不列；還沒有任何 commit 時以 `HEAD` 列出全部檔案
     - 沒有分歧點 (不相關的歷史、shallow clone 缺少 commit) 時直接與 `base` 比較
     - 含還沒 `git add` 的新檔案 (不含 `.gitignore` 的)
-    - 沒有 hunk 的檔案 (二進位、只改權限、空檔) 一個檔案一項，行號 0
+    - 沒有 hunk 的檔案 (二進位、只改權限、空檔)，以及讀不到的新檔案，一個檔案一項，行號 0
     - 每份 ≤ 2000 項，每個 agent 保留 50 份、30 天
     - 只接受從 agent 所屬 Environment 的容器呼叫，在那個容器內執行 `git diff`
     - 所屬 Environment：設定的，或 agent 執行中的 session 開始時的 (見下方 `request_package`)
@@ -127,16 +149,17 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
 - `checkout`：寫 `CONTEXT.md`：標題、描述、觸發者 @bot 的留言
     - MR 另把 repo 放到 agent 資料夾
     - 描述只在建立者是觸發者或信任的使用者時寫入
+    - Issue 的 internal note 不寫入，只寫略過的則數；觸發的 thread 是 internal 時保留那個 thread (`fetch_discussion` 相同)
     - 開關：`review_mr` 或 `process_issue`
 - `fetch_discussion`：觸發者沒有 @bot 的留言、信任的使用者的留言 (含 @bot 的，只當參考) 寫入 `DISCUSSION.md`
     - 可另把不可信的內容逐則標示，寫入 `CONTEXT-untrusted.md`
     - 開關：同上
-- `read_threads`：任務的討論串：是否 bot 開的、是否已解決
+- `read_threads`：任務的討論串：是否 bot 開的、是否已解決；機密 Issue 與 Issue 的 internal note 讀不到
     - 一頁放不下的 thread 只回前面的留言，標示略過的則數
     - 開關：同上
-- `mr_versions`：MR 的版本、兩次 push 之間的差異
+- `mr_versions`：MR 的版本、兩次 push 之間的差異；GitLab 比對逾時時 `truncated` 為 `true` 並附 `note`
     - 開關：`review_mr`
-- `read_reports`：MR 最新 pipeline 的狀態、coverage、失敗的測試
+- `read_reports`：MR 最新 pipeline 的狀態、coverage、失敗的測試；pipeline 在 fork 執行時只有狀態與 coverage
     - 開關：`review_mr`
 - `read_mr`：任一 MR 的描述、檔案清單、討論、diff
     - 開關：`review_mr`
@@ -168,13 +191,15 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 容器內的 `git fetch`、`git pull` 經 `git-remote-uran` 先呼叫它，再讀 mirror (物件經 alternates 借用)；更新失敗時警告並讀目前的 mirror
     - 不建立任務；只在 `clone` 為允許時可用 (詢問時不可：`link_repo` 登記的路徑可能還沒有內容，更新會整個 clone 下來，不能略過核准；容器內的 `git fetch` 這時只讀目前的 mirror)
 - `link_repo`：把自己建立的 repo 登記到範圍內的專案
+    - Thread 內用 Thread 的任務 (同一個專案，或還沒有專案的自訂任務，登記後綁上)，其他建立 repo 任務
     - 開關：`push`
 - `push`：推登記的 repo 的分支，分支規則見 [push 的分支](gitlab/README.md#push-的分支)
     - 不帶 `id` 時用自己 claim 中同一個專案的任務，沒有時建立 repo 任務 (結果回傳 id)
     - 容器內的 `git push` 經 `git-remote-uran` 轉成這個 tool，規則相同
     - 新分支與 uran 建立的分支直接推；別人建立的既有分支依 `gitlab.push_foreign` (預設核准，只限 fast-forward)；預設分支一律拒絕
     - 含秘密或 key 形狀的內容拒絕
-        - 錯誤列出每處的位置 (最終差異或 commit、檔案:行，或 commit 訊息與作者) 與類別 (已設定的秘密或 key 形狀，如 `glpat-`)，最多 20 處
+        - 錯誤列出每處的位置 (最終差異或 commit、檔案:行，commit 訊息與作者，或分支名稱) 與類別 (已設定的秘密或 key 形狀，如 `glpat-`)，最多 20 處；在 merge commit 時提示改用 rebase
+        - [`gitlab.push_merge_own_only`](gitlab/configuration.md) 的專案不掃 merge 進來、已在 GitLab 上的內容
         - 不說是哪一個秘密；管理者在 WebUI 通知與稽核 (`push_secret`) 看得到名稱
         - [`gitlab.push_key_shapes`](gitlab/configuration.md) 為 `notify` 時，只有 key 形狀照常推送：結果的 `key_shapes` 列出位置，WebUI 通知與稽核 (`push_key_shape`)；已設定的秘密照樣拒絕
     - 核准後的絕對上限：5000 個 commit、500 MB
@@ -182,14 +207,20 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 任何一個 commit 把 Git LFS 管理的檔案 (`.gitattributes` 的 `filter=lfs`) 改成不是 LFS pointer 的內容時拒絕 (之後改回 pointer 也一樣)：uran 不上傳 LFS 物件
     - 成功後更新 mirror 與 repo 的 `origin/<分支>`：`git fetch origin` 拿得到剛推的分支
     - 權限：`push`
-    - 核准：改到 CI 設定，`push_ci` 為允許時免
+    - 核准：改到 CI 設定，`push_ci` 為允許時免；比對的基準依 [`gitlab.push_ci_merge_base`](gitlab/configuration.md)，摘要會寫出
+        - 有掃不到秘密的 commit (宣告 UTF-8 以外的 `encoding`，或 header 讀不懂)：每次，`auto` 也要，主對話不能代核准；核准綁定 commit 與這份清單。改寫成 UTF-8 就不需要
         - 空專案的第一次 push，`auto` 也要
         - 超過 50 個 commit 或 50 MB
         - force push，依 `gitlab.force_push`
         - 別人的既有分支 (含別人開的 MR 的來源分支)：`gitlab.push_foreign = ask` 時每次
         - 核准綁定 commit，只推核准時的 commit
 - `create_mr`：從這個任務 push 過的分支開 MR
+    - 標題最多 255 個字元 (GitLab 的上限)，清洗後超過時拒絕
+    - 標題中不允許的 mention、跨專案引用的符號與開頭的 `/指令` 換成全形，見 [`gitlab.comment_filters`](gitlab/configuration.md)
     - agent 不能 merge
+    - push 的專案要仍在範圍內 (`push`、`mr_update` 也是)，不只任務的專案
+    - 核准的摘要列出專案、來源與目標分支、標題、描述；描述放不下時寫明只顯示多少，核准前可看全文
+    - 核准綁定專案：核准後把同名的分支推到別的專案時要重新核准
     - 權限：`create_mr`、`push`
 
 CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitlab/`、專案自訂的設定檔與被 `include` 的 YAML。
@@ -203,13 +234,16 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - 含秘密的拒絕
     - `gitlab.mr.comment_draft` 開啟時，MR 上的留言存成 bot 的 draft note，由你在 WebUI 送出或刪除
     - 開關：`comment`
+    - 核准：`comment` 為詢問時每則；摘要列出 `檔案:行` 與整則內容；放不下時寫明只顯示多少，你核准前可看全文，內容和送出的完全相同 (`request_changes`、公開的 `reviewed` 也是)
 - `propose_reply`：提出回覆 (markdown，≤ 64 KiB)，你審查後才發出，agent 不能自己發出
     - 你可以先編輯；核准後 daemon 以核准的內容清洗、加前後綴，回在觸發的 thread
     - 一律直接發出，`gitlab.mr.comment_draft` 開啟也不是 draft
     - agent 以 `approval_status` 得知結果：`used` 已發出、`denied` 拒絕或不能發出
+    - 發出前再查一次目前的設定：專案移出範圍、關閉類型、移除觸發者時不發出，改為 `denied`
     - 確定沒送到 GitLab (oberon 未連線、未初始化、限流、連不上 GitLab) 時稍後重試
     - 逾時或 GitLab 可能已套用時不重試，改為 `denied` (可能已貼出，先看討論串再重新提出)
-    - 同時最多 3 則等待審查
+    - 同時最多 3 則等待審查 (預設，見[請求與核准](#請求與核准))
+    - 含秘密或 key 形狀的拒絕；你在審查時編輯過的內容含 key 形狀時，由你確認後可送出
     - 開關：`comment`
     - 核准：每則
 - `comment_on`：對範圍內任一 MR、Issue 留言，不需 claim (WebUI 的對話與 Thread 沒有 claim 的任務，用它留言)；`comment`、`review` 找不到自己 claim 的任務時，錯誤訊息指向 `comment_on`
@@ -217,51 +251,64 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - 核准綁定行的位置，摘要列出 `檔案:行`
     - 開關：`comment` 與對應的 `review_mr`、`process_issue`
     - 核准：依 `gitlab.comment_any`，預設每則核准
-        - 清洗後超過 1500 字元的拒絕
+        - 摘要放不下的留言同 `comment`，核准前可看全文
+    - 存成 draft note 時通知你 (沒有任務會列出它)
 - `review`
-    - `request_changes`：留言要求修改
+    - `request_changes`：留言要求修改，並撤回 bot 先前的 approve (撤回失敗時結果附 `warning`)
         - 開關：`comment`
     - `reviewed`：把 bot 的 reviewer 狀態設為 Reviewed
         - 開關：`comment`
     - `gitlab.mr.comment_draft` 開啟時只送固定通知；還有 draft note 時拒絕 (先由你送出或刪除)
     - 這時只送出自己那一則，不設 Reviewed 狀態
-    - `approve`、`unapprove` MR
-        - 開關：`approve`，預設關
+    - `approve`、`unapprove` MR：不接受 `body` (不會貼出)，說明以 `comment` 留言
+        - 開關：`approve`，預設詢問
         - 核准：每次，`gitlab.approval.approve = auto` 時免
             - 核准綁定當時的 MR commit，有新 push 就要重新核准
     - `comment`、`comment_on`、`request_changes`、公開的 `reviewed` 與 `create_mr` 的描述加上 [`gitlab.comment_prefix`、`comment_suffix`](gitlab/configuration.md)
 - `resolve_thread`：解決或重新開啟 bot 自己開的 thread
+    - 核准的摘要寫出 thread 的 id
     - 開關：`comment`
+    - 核准：`comment` 為詢問時每次
 - `issue_update`：加或移除既有的 label、關閉或重新開啟 Issue
     - 開關：`issue_update`
 - `mr_update`：設定 MR 的 reviewer，一次合計 ≤ 10
+    - `mr`：這個任務開的 MR 的編號，省略時為 MR 任務本身；任務在不同專案開了相同編號的 MR 時要加 `project` (id 或路徑)
     - 只能指定 MR 的觸發者、信任的使用者與 bot
+    - GitLab 沒有照做時 (例如 GitLab Free 只能有一位) 回錯誤，說明現在是誰
     - 指定 bot 等於請另一個 agent 審查，套用任務鏈上限
-    - 開關：`mr_update`，預設關
+    - 開關：`mr_update`，預設詢問
 - `request_related_mrs`：一併處理範圍內其他開啟中的 MR
     - 一次最多 `gitlab.mr.max_related` 個，預設 5
-    - 別的 agent 持有的 MR 回報持有者
-    - 開關：`review_mr`
+    - 別的 agent 持有的 MR 回報持有者；指定給別的 agent 的回報是誰，不接手
+    - 由你指定的 MR 延伸的，新的任務同樣算你指定的 (沒有觸發者)
+    - 直接接手時，沒開[任務佇列](tasks.md#任務佇列)的 Agent 不能接已在佇列、未指派的任務
+    - 直接接手時，已在佇列而不受信任的任務要改用 `claim_task` 請求核准
+    - 每接手一個都以當下的設定重新判斷：處理途中任務被轉移、取消，或設定收緊而不再允許時停止，其餘的 MR 標為 `failed`
+    - 開關：`review_mr`；`claim` 權限為拒絕時只能接手指派給自己的 MR 任務 (同 `claim_task`)
     - 核准：有 MR 不能直接接手時
         - `gitlab.approval` 設為 `auto` 也要
 
 ## 請求與核准
 
+每個 agent 同時最多 20 筆等待中的核准 (所有 tool 合計，各 agent 分開計算)，超過時拒絕，等你決定或過期後再請求；同一種操作 (留言、回覆、提問、每種 GitLab 操作；不含 push、接任務與套件等) 另外最多 3 筆。兩個上限可由你依 Agent 調整 ([`pending_approvals`、`pending_per_action`](configuration.md#agents名稱))，Agent 不能自己改。相同的請求沿用同一筆，不另外計。
+
 - `request_approval`：請你同意或不同意一件事，≤ 1000 字元
     - 核准不執行任何操作
-    - 每個 agent 最多 3 個等待中
+    - 每個 agent 最多 3 個等待中 (預設)
+    - `task_id` 要是自己 claim 中的任務；Thread 的任務只有那段 Thread 能用
     - 核准：每次
 - `approval_status`：查核准的結果：`approved`、`denied`、`expired` 等
     - `request_approval` 24 小時內沒有回覆為 `expired`
 - `wait_approval`：等一個核准有結果，最多 10 分鐘，回傳同 `approval_status`
     - 只能等自己的核准
-    - 不會自動重試，`approved` 後自己帶 `approval_id` 重試
+    - 不會自動重試，`approved` 後自己帶 `approval_id` 重試 (uran 自己套用的除外)
 - `request_package`：申請 Environment 白名單外的套件，一次一個，不可含 `*`
     - Environment 的 `package_requests = deny` 時拒絕
     - Environment 依送出請求的容器 (來源 IP) 決定：設定的，或 agent 執行中的 session 開始時的
     - Agent 移到別的 Environment 後，舊容器裡的 session 仍申請原本的 Environment
     - 來自其他 Environment 的容器時拒絕；來源不是 Environment 的固定 IP 時用設定的
     - 核准：每次，核准就加入白名單
+    - 核准後加進當時的範圍 (全域或 Environment 自己的清單)；等待期間改了 `packages_mode` 時不套用，改為 `denied`，要重新申請
 - `request_forward`：把 Environment 容器內的 port 永久轉送到主機 `127.0.0.1:<port>`
     - port 1024..=65535，WebUI 的 `web.port` 拒絕
     - 別的 Environment 已轉送時拒絕

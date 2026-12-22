@@ -2,6 +2,8 @@
 // 鍵與型別與 moons/titania/proto/src/settings.rs 的 SETTINGS 相同；能不能改 (writable) 以伺服器為準。
 
 import type { ConfigChange, ConfigEntry, SettingValue } from "../api/types";
+import type { Clash } from "../components/Conflict";
+import { conflicts, type ServerDraft } from "./serverDraft";
 import { checkText, type Check } from "./validate";
 
 export type FormSection = "general" | "agent" | "queue" | "gitlab" | "gitlab-mr" | "gitlab-push" | "permissions" | "db" | "webui";
@@ -54,6 +56,10 @@ const choice = (...o: [string, string][]): Kind => ({ t: "choice", options: o.ma
 const POLICY = choice(["deny", "禁止"], ["ask", "詢問"], ["allow", "允許"]);
 /** 權限頁的三態 (值同 POLICY，順序與文字同權限的其他列) */
 const PERM3 = choice(["allow", "允許"], ["ask", "詢問"], ["deny", "拒絕"]);
+/** 一組 Bash 規則的模式 (同 `uran permission`)；mixed 是各條規則以 CLI 設成不同的模式，只顯示 */
+const RULE_MODE = choice(["silent", "執行，不通知"], ["notify", "執行並通知"], ["ask", "詢問"], ["deny", "拒絕"]);
+/** 規則各自不同時的顯示 (伺服器的 `mixed`) */
+export const MIXED_LABEL = "各規則不同";
 const perm = (op: string, withSwitch = true): Kind => ({ t: "perm", allow: withSwitch ? `gitlab.allow.${op}` : null, approval: `gitlab.approval.${op}` });
 /** 三態權限的選項 */
 export const PERM_OPTIONS = [
@@ -217,6 +223,13 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
     {
+      title: "Push 的檢查",
+      rows: [
+        { key: "gitlab.push_ci_merge_base", label: "CI 以 merge base 比對的專案", kind: LIST },
+        { key: "gitlab.push_merge_own_only", label: "merge 只掃新內容的專案", kind: LIST },
+      ],
+    },
+    {
       title: "留言與其他",
       rows: [
         { key: "gitlab.comment_visibility", label: "留言可見度", kind: choice(["internal", "內部"], ["public", "公開"]) },
@@ -252,6 +265,13 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
     {
+      title: "Bash 指令",
+      rows: [
+        { key: "permissions.redefine", label: "定義 alias、hash -p、git include.path", kind: RULE_MODE },
+        { key: "permissions.package_source", label: "臨時換套件來源", kind: RULE_MODE },
+      ],
+    },
+    {
       title: "留言清洗",
       rows: [
         { key: "gitlab.comment_filters.mentions", label: "@mention", kind: choice(["trusted", "只有信任名單"], ["users", "任何使用者"], ["any", "不限"]) },
@@ -273,6 +293,8 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "web.idle_minutes", label: "閒置登出 (分鐘)", kind: INT },
         { key: "web.max_hours", label: "登入有效 (小時)", kind: INT },
         { key: "web.chat_minutes", label: "對話每回合時限 (分鐘)", kind: INT },
+        { key: "web.self_wakes", label: "Agent 連續自己喚醒的次數", kind: INT },
+        { key: "web.chat_images", label: "保存對話中的圖片", kind: BOOL },
       ],
     },
   ],
@@ -322,7 +344,13 @@ export const HELP: Record<string, string> = {
   "gitlab.comment_filters.links": "把 GitLab 網址寫成 gitlab[.]example[.]com，避免連結。關閉會放寬；跨專案引用開著時，Issue、MR 網址仍會去連結化。",
   "gitlab.comment_filters.embeds": "擋圖片與影音嵌入、HTML、PlantUML 等由伺服器渲染的區塊 (會向外部發出請求，可夾帶資料)。關閉會放寬。其他規則還開著時 HTML 仍跳脫 (避免繞過)。行首的 quick action (/merge 等) 與秘密一律處理。",
   "gitlab.push_key_shapes": "push 的內容有像 key 的字串 (glpat-、PRIVATE KEY 等) 時：擋下 (預設)，或照常 push 並通知你、寫稽核。uran 設定的秘密一律擋下。改為通知會放寬。",
+  "gitlab.push_ci_merge_base": "判斷 push 是否改到 CI 時，改和預設分支的 merge base 比對的專案 (路徑或 id，* 為全部，最多 100)：預設分支上別人之後改的 CI 不算，只看 Agent 的修改。預設空白 (和預設分支最新的 commit 比對)。增加會放寬：從舊 commit 開的分支會不經核准，以當時的舊 CI 設定執行。",
+  "gitlab.push_merge_own_only": "push 的秘密與 LFS 掃描略過 merge 進來、已在 GitLab 上的內容的專案 (路徑或 id，* 為全部，最多 100)：merge commit 只查與每個 parent 都不同的部分，Agent 自己的 commit 照樣全掃。預設空白 (全部掃)。增加會放寬。",
   "gitlab.push_foreign": "push 到不是 bot 建立、也不在分支前綴內的既有分支 (例如 MR 作者的分支)。只接受 fast-forward。預設詢問；往允許改會放寬。",
+  "permissions.redefine":
+    "Agent 定義 alias (含 BASH_ALIASES)、執行 hash -p 或 git -c include.path，讓之後的指令代表別的。預設執行並通知；看得懂的內容仍照其他規則 (例如 alias 成 git push --force)。往執行改會放寬。重建 agent 容器後生效 (系統 → 套用)。",
+  "permissions.package_source":
+    "指令臨時換套件來源，例如 npx --registry、yarn --registry、UV_EXTRA_INDEX_URL、--find-links 網址、另一份 npm、pip、uv、NuGet 設定檔；換了之後不經過 uran 的套件代理。預設詢問；不受信任的任務等於拒絕。npm --registry、pip --index-url 等仍一律拒絕，不受這裡影響。往執行改會放寬。重建 agent 容器後生效 (系統 → 套用)。",
   "gitlab.mr.triggers": "哪些 GitLab To-Do 會成為任務：把 bot 指定為 reviewer、在 MR 或留言 @bot。預設都開；都關掉時只剩觸發 label 與手動建立。開啟屬於放寬。",
   "gitlab.issue.triggers": "哪些 GitLab To-Do 會成為任務：把 Issue 指派給 bot、在 Issue 或留言 @bot。預設都開；都關掉時只剩觸發 label 與手動建立。開啟屬於放寬。",
   "gitlab.mr.label": "帶這個 label 的 MR 成為任務 (不需 @bot)。預設 ai-review；空白為關閉。",
@@ -338,11 +366,11 @@ export const HELP: Record<string, string> = {
   "gitlab.issue.trigger_users": "Issue 的觸發者；有設定時取代 GitLab 的觸發者 (沒有人：在終端機設為空字串)。清空為沿用。",
   "gitlab.issue.trusted_users": "Issue 的信任的使用者 (內容可信、只當參考)；有設定時取代 GitLab 信任的使用者。清空為沿用。",
   "gitlab.force_push": "不是 fast-forward 的 push：禁止、詢問 (每次經 uran 核准，綁定新舊 commit) 或允許。容器內的 git push --force 也依此設定。預設詢問；放寬需確認。",
-  "gitlab.force_push_branches": "可以 force push 的分支 pattern (* 為萬用字元，仍須符合分支前綴)。空白為只有 bot 的分支 (分支前綴*)。",
+  "gitlab.force_push_branches": "可以 force push 的分支 pattern (* 為萬用字元，不限於分支前綴)。空白為只有分支前綴與其他分支前綴的分支。",
   "agent.audit_source": "稽核紀錄 (Tool、Prompt、拒絕的操作) 的來源。預設 OpenTelemetry；組織的 Claude Code 設定以自己的 OTel 變數蓋掉 uran 的時候改用 Hook。Hook 的拒絕由事件推得，使用者拒絕的在下一個 prompt 才送出；改為 Hook 屬於放寬。重建 agent 容器後生效 (系統 → 套用)。",
-  "agent.git_discard": "容器內丟棄未提交變更的 git reset --hard、git clean -fd：禁止、詢問或允許。預設詢問 (auto 為 headless，等於禁止)。重建 agent 容器後生效 (系統 → 套用)。",
-  "gitlab.branch_prefix": "agent 只能 push 這個前綴 (或「其他分支前綴」) 的分支。預設 uran/。",
-  "gitlab.extra_branch_prefixes": "除了「分支前綴」以外也允許 push 的前綴 (例：fix/、feat-)，一行一個，最多 10 個，規則同分支前綴。增加會放寬，需確認。",
+  "agent.git_discard": "容器內丟棄未提交變更的 git reset --hard、git clean -fd：禁止、詢問或允許。預設詢問 (任務回合在對話中詢問你；不受信任的任務等於禁止)。重建 agent 容器後生效 (系統 → 套用)。",
+  "gitlab.branch_prefix": "這個前綴 (或「其他分支前綴」) 的既有分支視為 uran 的，agent 可直接 push。不限制新分支的名稱；其他既有分支依「Push 到別人的分支」。預設 uran/。",
+  "gitlab.extra_branch_prefixes": "除了「分支前綴」以外也視為 uran 的分支前綴 (例：fix/、feat-)，一行一個，最多 10 個，規則同分支前綴。增加會放寬，需確認。",
   "gitlab.comment_visibility": "留言為內部 (只有專案成員看得到) 或公開。預設內部。下次啟動生效。",
   "gitlab.comment_prefix": "加在 agent 的留言與回覆、送出審查的總結、MR 描述之前 (一行，最多 255 字；{agent} 換成 Agent 名稱；可用 sub、sup、b、i、em、strong、small、br 標籤，例：<sub>此內容由 {agent} 產生。</sub>)。不能以 / 開頭 (quick action)，不能有 @mention 與圖片。空白為不加。下次啟動生效。",
   "gitlab.comment_suffix": "加在上述內容之後，規則同留言前綴。空白時 MR 描述仍以「由 uran agent 產生」結尾。下次啟動生效。",
@@ -355,7 +383,9 @@ export const HELP: Record<string, string> = {
   "web.user": "WebUI 的帳號。預設 uran。網頁上唯讀。",
   "web.idle_minutes": "閒置多久自動登出 (5 到 480 分鐘)。預設 30。延長屬於放寬。重啟 core daemon (uran start) 後生效。",
   "web.max_hours": "登入後最多多久要重新登入 (1 到 72 小時)。預設 12。延長屬於放寬。重啟 core daemon (uran start) 後生效。",
+  "web.self_wakes": "你沒有回覆的期間，Agent 在一段對話 (含它的 Thread) 最多可以設幾次稍後喚醒 (1 到 1000)，你送出訊息後重新計算。預設 20。提高屬於放寬。下一次設定喚醒時生效。",
   "web.chat_minutes": "對話每個回合最多跑多久 (1 到 1440 分鐘)，到了停止，下一句接續。預設 300。等你回答權限詢問的時間不計入 (最多不計入同樣的長度)；沒回答而逾時的不扣除。延長屬於放寬。下一個回合生效。",
+  "web.chat_images": "保存 Agent 讀到的圖片 (例如截圖)，在對話中顯示。預設開啟。圖片不能遮蔽秘密，會存在 ~/.uran/state/chats；關閉後新的圖片不保存，已保存的留到對話刪除。下一個回合生效。",
 };
 
 /**
@@ -364,6 +394,7 @@ export const HELP: Record<string, string> = {
  */
 export const START_KEYS: ReadonlySet<string> = new Set([
   "workspace",
+  "engine",
   "agent.memory",
   "agent.cpus",
   "agent.git_user_name",
@@ -502,6 +533,23 @@ function same(kind: Kind, a: string | boolean, b: string | boolean): boolean {
 /** 有修改的列 (只看可寫的鍵) */
 export function changedRows(groups: Group[], writable: (key: string) => boolean, base: Draft, draft: Draft): Row[] {
   return rowsOf(groups).filter((r) => rowKeys(r).every(writable) && r.key in draft && !same(r.kind, base[r.key] ?? "", draft[r.key]!));
+}
+
+/** 草稿的值給人看的文字 (選項用名稱、清單以頓號分隔) */
+export function draftText(kind: Kind, v: string | boolean): string {
+  if (kind.t === "bool") return v === true ? "開啟" : "關閉";
+  const s = String(v);
+  const options: readonly { value: string; label: string }[] = kind.t === "perm" ? PERM_OPTIONS : kind.t === "choice" || kind.t === "subset" ? kind.options : [];
+  const name = (x: string) => options.find((o) => o.value === x)?.label ?? (x === "mixed" ? MIXED_LABEL : x);
+  return kind.t === "list" || kind.t === "subset" ? splitList(s).map(name).join("、") : name(s);
+}
+
+/** 要儲存的列中，編輯期間已在別處改成其他值的 (`server` 為剛讀到的設定) */
+export function configClash(rows: readonly Row[], form: ServerDraft<Draft>, server: Draft): Clash[] {
+  const keys = conflicts(form, server);
+  return rows
+    .filter((r) => keys.includes(r.key) && !same(r.kind, form.draft[r.key]!, server[r.key]!) && !same(r.kind, form.base[r.key] ?? "", server[r.key]!))
+    .map((r) => ({ label: r.label, theirs: draftText(r.kind, server[r.key]!), mine: draftText(r.kind, form.draft[r.key]!) }));
 }
 
 /** 要送出的變更；有欄位不合格時回各欄位的錯誤 */

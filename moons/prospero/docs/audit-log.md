@@ -63,5 +63,6 @@
 | 今天的摘要 | `uran audit` |
 | 本週被封鎖的網站 | `uran audit --since week --section denied` |
 | 本週每次 API 請求的金額與 token (供分析) | `uran audit --since week --section requests --json --limit 10000` |
+| 本週 API 請求的合計 | 同上，取 `requests_total`；不受 `--limit` 限制 |
 | 某日執行的 Bash 指令 | `uran audit --since 2026-11-04 --until 2026-11-04 --section bash --limit 100` |
 | 匯出 JSON | `uran audit --since week --json` |

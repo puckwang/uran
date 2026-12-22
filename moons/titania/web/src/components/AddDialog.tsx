@@ -2,7 +2,9 @@
 
 import { useState, type FormEvent, type ReactNode } from "react";
 import { ApiError } from "../api/client";
-import { Confirm, Dialog, InlineError, type Fact } from "./ui";
+import { errorText } from "../lib/coreText";
+import { useLeft } from "../lib/useApi";
+import { Btn, Confirm, Dialog, InlineError, MessageBar, type Fact } from "./ui";
 
 export type Errors = Record<string, string | null | undefined>;
 
@@ -29,6 +31,7 @@ export function AddDialog({
   errors,
   setErrors,
   large = false,
+  submitLabel = "新增",
 }: {
   open: boolean;
   title: string;
@@ -42,10 +45,15 @@ export function AddDialog({
   setErrors: (e: Errors) => void;
   /** 寬的對話框 (有多行輸入) */
   large?: boolean;
+  submitLabel?: string;
 }) {
   const [busy, setBusy] = useState(false);
   const [ask, setAsk] = useState<AddAsk | null>(null);
+  // 送出中關閉對話框後才失敗：顯示在頁面的訊息列
+  const [late, setLate] = useState<string | null>(null);
+  const { leave, mark } = useLeft();
   const close = () => {
+    leave();
     setAsk(null);
     onClose();
   };
@@ -60,11 +68,17 @@ export function AddDialog({
   };
   const commit = async (local: Errors) => {
     setBusy(true);
+    setLate(null);
+    const gone = mark();
     try {
       await send();
-      close();
+      if (!gone()) close();
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : "請求失敗";
+      if (gone()) {
+        setLate(msg);
+        return;
+      }
       const field = err instanceof ApiError ? err.field : undefined;
       setErrors(field && field in local ? { [field]: msg } : { form: msg });
     } finally {
@@ -73,6 +87,7 @@ export function AddDialog({
   };
   return (
     <>
+      <MessageBar error={late && `${title}：${errorText(late) ?? late}`} onClose={() => setLate(null)} />
       <Dialog open={open} title={title} onClose={close} wide={large}>
         <form onSubmit={submit} noValidate>
           <div className="dialog-b">
@@ -80,9 +95,9 @@ export function AddDialog({
             <InlineError error={errors.form ?? null} />
           </div>
           <div className="dialog-f">
-            <button type="submit" className="btn pri" disabled={busy}>
-              新增
-            </button>
+            <Btn type="submit" primary busy={busy}>
+              {submitLabel}
+            </Btn>
             <button type="button" className="btn" onClick={close}>
               取消
             </button>

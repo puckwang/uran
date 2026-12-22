@@ -104,7 +104,7 @@ pub struct EnvIp {
 
 /// 安全事件 (主機稽核最近 7 天)：`kind` 為 `decoy` (誘餌檔被碰到)、`watch_failed` (誘餌監看失敗)、
 /// `login_failed` (WebUI 登入失敗)、`secret` (push 被秘密掃描擋下)。
-/// `action` 為 `stopped`、`stop_failed` (停止失敗)、`unwatched`、`refused`、`blocked`
+/// `action` 為 `stopped`、`stop_failed` (停止失敗)、`unwatched`、`refused`、`suppressed` (登入失敗超過每分鐘上限)、`blocked`
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SecurityEvent {
@@ -210,6 +210,9 @@ pub struct DashboardView {
     pub decoys: Option<Vec<DecoyLockView>>,
     pub agent_meta: Vec<AgentMeta>,
     pub env_ips: Vec<EnvIp>,
+    /// 主機稽核讀不到：`security`、`gitlab` 為空不代表沒有事件
+    #[serde(default)]
+    pub audit_error: bool,
     /// 新到舊，最多 100 筆
     pub security: Vec<SecurityEvent>,
     /// 範圍內，新到舊，最多 200 筆

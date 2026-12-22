@@ -5,7 +5,7 @@ import { claudeLayers, layerSummary } from "../src/lib/claudeLayers";
 import { DIFF_MAX_LINES, lineDiff, mentionsField } from "../src/lib/diff";
 import { href, navPage, parseRoute } from "../src/lib/router";
 import { FORMS, rowsOf, START_KEYS, startNeeded } from "../src/lib/settings";
-import { appliedText } from "../src/pages/System";
+import { appliedText, failedText } from "../src/pages/System";
 
 describe("設定的層級", () => {
   it("CLAUDE.md：5 層，目前的位置依編輯的地方", () => {
@@ -138,8 +138,14 @@ describe("系統：套用的結果", () => {
     expect(appliedText({ waiting: ["x"] })).toBe("等 session 結束後重建 x");
     expect(appliedText({})).toBe("已送出套用");
     expect(appliedText(null)).toBe("已送出套用");
+    // 部分失敗：說明哪個失敗與原因，成功的照樣列出
+    const partial = { applied: ["web"], waiting: [], failed: [{ environment: "api", reason: "no image" }] };
+    expect(failedText(partial)).toBe("重建失敗：api (no image)");
+    expect(appliedText(partial)).toBe("已重建 web");
+    expect(appliedText({ failed: partial.failed })).toBe("");
+    expect(failedText({ applied: ["web"] })).toBeNull();
     expect(appliedText({ applied: "web" as unknown as string[], waiting: [1 as unknown as string] })).toBe("已送出套用");
     // 伺服器的文字經 clean (隱藏字元換掉)
-    expect(appliedText({ applied: ["a‮b"] })).toBe("已重建 a�b");
+    expect(appliedText({ applied: ["a\u202eb"] })).toBe("已重建 a�b");
   });
 });

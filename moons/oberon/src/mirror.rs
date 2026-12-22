@@ -102,6 +102,54 @@ fn config_values(text: &str) -> Vec<(String, String)> {
     out
 }
 
+/// 刪除中斷的 git (逾時、容器停止、磁碟滿) 留下的暫存 pack、物件與 lock：git 不會自己清，每次重試多占一份磁碟，
+/// 殘留的 lock 讓之後的 fetch 一直失敗。只由持有 [`Mirrors::lock`] 的呼叫端執行 (oberon 是唯一的寫入者，
+/// 沒有 git 正在寫這個 mirror)；不跟隨 symlink，刪不掉只記 log
+fn remove_leftovers(mirror: &Path) {
+    fn walk(dir: &Path, stale: &dyn Fn(&str) -> bool, depth: usize) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Ok(ty) = e.file_type() else { continue };
+            if ty.is_dir() {
+                if depth > 0 {
+                    walk(&e.path(), stale, depth - 1);
+                }
+            } else if e.file_name().to_str().is_some_and(stale)
+                && let Err(err) = std::fs::remove_file(e.path())
+            {
+                eprintln!("oberon: {}: {err}", e.path().display());
+            }
+        }
+    }
+    let lock = |n: &str| n.ends_with(".lock");
+    walk(mirror, &|n| lock(n) || n == "packed-refs.new", 0);
+    // 分支名稱的任何一段都不能以 `.lock` 結尾 (git 的規則)：一定是 lock 檔。深度不超過 ref 名稱的上限
+    walk(&mirror.join("refs"), &lock, 256);
+    // `tmp_pack_*`、`tmp_idx_*` (fetch)、`.tmp-<pid>-*` (repack)、`<xx>/tmp_obj_*`
+    walk(
+        &mirror.join("objects"),
+        &|n| n.starts_with("tmp_") || n.starts_with(".tmp-"),
+        1,
+    );
+}
+
+/// mirror 在不分大小寫的檔案系統 (`git init` 偵測後寫入 `core.ignorecase`，例如 macOS) 時，只差大小寫的分支共用一個
+/// ref 檔而更新失敗：git 的錯誤看不出原因，補上說明
+pub fn case_hint(mirror: &Path, e: String) -> String {
+    let ignore_case = || {
+        std::fs::read(mirror.join("config")).is_ok_and(|text| {
+            config_values(&String::from_utf8_lossy(&text))
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("core.ignorecase") && v == "true")
+        })
+    };
+    if (e.contains("cannot lock ref") || e.contains("case-insensitive")) && ignore_case() {
+        return format!(
+            "{e}; the host file system is case-insensitive: branches that differ only in case cannot be fetched, rename or delete one on GitLab"
+        );
+    }
+    e
+}
+
 /// 刪除前 mirror 至少要閒置的時間 (最後一次 fetch 之後)
 pub const REMOVE_IDLE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
@@ -155,17 +203,25 @@ impl Mirrors {
 
     /// 刪除 mirror (WebUI 的「設定 → 維護」；core 已確認沒有登記的 repo 用它)。持有 lock 後再檢查：
     /// 不是 oberon 建立的拒絕；[`REMOVE_IDLE`] 內有 fetch (交付) 的拒絕 (core 確認後才開始的 clone 也擋下)。
-    /// 先改名再刪 (中途失敗不留下半個 mirror 被當成可用)。回傳是否存在
+    /// 先改名再刪 (中途失敗不留下半個 mirror 被當成可用；留下的由重試或 [`Mirrors::sweep`] 清掉)。回傳是否刪了東西
     pub async fn remove(&self, id: u64, now: std::time::SystemTime) -> Result<bool, String> {
         if id == 0 {
             return Err("invalid project".into());
         }
         let _guard = self.lock(id).await;
         let path = self.path(id);
+        let gone = self.root.join(format!(".gone-{id}"));
         match std::fs::symlink_metadata(&path) {
             Ok(m) if m.file_type().is_dir() => {}
             Ok(_) => return Err(format!("mirror {id} is not a directory")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // 上次刪到一半留下的 (remove_dir_all 不跟隨 symlink)
+                return match std::fs::remove_dir_all(&gone) {
+                    Ok(()) => Ok(true),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                    Err(e) => Err(format!("mirror {id}: {e}")),
+                };
+            }
             Err(e) => return Err(format!("mirror {id}: {e}")),
         }
         made_by_oberon(&path)?;
@@ -177,11 +233,35 @@ impl Mirrors {
                 REMOVE_IDLE.as_secs() / 60
             ));
         }
-        let gone = self.root.join(format!(".gone-{id}"));
         let _ = std::fs::remove_dir_all(&gone);
         std::fs::rename(&path, &gone).map_err(|e| format!("mirror {id}: {e}"))?;
         std::fs::remove_dir_all(&gone).map_err(|e| format!("mirror {id}: {e}"))?;
         Ok(true)
+    }
+
+    /// 清掉刪除到一半留下的 `.gone-<id>` (刪除途中容器停止)；oberon 啟動時執行一次。其他名稱不動，失敗只記 log
+    pub async fn sweep(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return;
+        };
+        let ids: Vec<u64> = entries
+            .flatten()
+            .filter_map(|e| {
+                let id = e.file_name().to_str()?.strip_prefix(".gone-")?.parse().ok()?;
+                (e.file_name().to_str() == Some(format!(".gone-{id}").as_str())).then_some(id)
+            })
+            .collect();
+        for id in ids {
+            let _guard = self.lock(id).await;
+            let gone = self.root.join(format!(".gone-{id}"));
+            // 可能有數 GB，不佔用非同步的執行緒
+            let done = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(gone)).await;
+            if let Ok(Err(e)) = done
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                eprintln!("oberon: mirror {id}: {e}");
+            }
+        }
     }
 
     /// mirror 的路徑；不存在時建立 (先在 `.new-<id>` 初始化，完成後才改名，避免留下半成品)。
@@ -198,6 +278,7 @@ impl Mirrors {
             Ok(_) => {
                 self_contained(&path)?;
                 made_by_oberon(&path)?;
+                remove_leftovers(&path);
                 return Ok(path);
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -258,6 +339,103 @@ mod tests {
         assert!(outside.join("keep").exists());
         std::fs::write(root.join("10.git"), "x").unwrap();
         assert!(m.remove(10, later).await.is_err());
+    }
+
+    /// 刪除到一半留下的 `.gone-<id>`：重試或啟動時清掉；相似的名稱與 symlink 的目標不動
+    #[tokio::test]
+    async fn half_removed_mirrors_are_cleaned_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("m");
+        let outside = tmp.path().join("outside");
+        for d in [&root, &outside] {
+            std::fs::create_dir(d).unwrap();
+        }
+        std::fs::write(outside.join("keep"), "x").unwrap();
+        let m = Mirrors::new(root.clone());
+        let now = std::time::SystemTime::now();
+        let leave = |id: &str| {
+            std::fs::create_dir_all(root.join(format!(".gone-{id}/objects"))).unwrap();
+        };
+        leave("7");
+        assert!(m.remove(7, now).await.unwrap());
+        assert!(!root.join(".gone-7").exists());
+        assert!(!m.remove(7, now).await.unwrap());
+
+        for id in ["7", "8", "07", "+7", "x", "7.git"] {
+            leave(id);
+        }
+        std::os::unix::fs::symlink(&outside, root.join(".gone-9")).unwrap();
+        std::fs::create_dir(root.join("7.git")).unwrap();
+        m.sweep().await;
+        let mut left: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n != ".gone-9")
+            .collect();
+        left.sort();
+        assert_eq!(left, [".gone-+7", ".gone-07", ".gone-7.git", ".gone-x", "7.git"]);
+        assert!(outside.join("keep").exists(), "symlink target untouched");
+    }
+
+    /// 中斷的 git 留下的暫存 pack、物件與 lock：下次使用前刪除；真的物件、ref 與 symlink 的目標不動
+    #[tokio::test]
+    async fn interrupted_fetch_leftovers_are_removed_before_use() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("m");
+        let outside = tmp.path().join("outside");
+        for d in [&root, &outside] {
+            std::fs::create_dir(d).unwrap();
+        }
+        std::fs::write(outside.join("tmp_pack_x"), "x").unwrap();
+        let m = Mirrors::new(root);
+        let git = Git::FILE_FOR_TESTS;
+        let p = m.ensure(&git, 7).await.unwrap();
+        let stale = [
+            "objects/pack/tmp_pack_AbC123",
+            "objects/pack/tmp_idx_AbC123",
+            "objects/pack/.tmp-42-pack-0123.pack",
+            "objects/ab/tmp_obj_AbC123",
+            "packed-refs.lock",
+            "packed-refs.new",
+            "HEAD.lock",
+            "refs/heads/uran/fix.lock",
+        ];
+        let kept = [
+            "objects/pack/pack-0123.pack",
+            "objects/ab/cdef",
+            "packed-refs",
+            "refs/heads/uran/tmp_pack_x",
+            "refs/heads/lock",
+        ];
+        for f in stale.iter().chain(&kept) {
+            std::fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            std::fs::write(p.join(f), "x").unwrap();
+        }
+        std::os::unix::fs::symlink(&outside, p.join("objects/cd")).unwrap();
+        m.ensure(&git, 7).await.unwrap();
+        for f in stale {
+            assert!(!p.join(f).exists(), "{f}");
+        }
+        for f in kept {
+            assert!(p.join(f).exists(), "{f}");
+        }
+        assert!(outside.join("tmp_pack_x").exists(), "symlink target untouched");
+    }
+
+    /// 只差大小寫的分支：只有 mirror 在不分大小寫的檔案系統時才補說明
+    #[test]
+    fn case_conflicts_are_explained_only_on_case_insensitive_hosts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let e = || "git fetch failed: error: cannot lock ref 'refs/heads/feature/x'".to_string();
+        std::fs::write(tmp.path().join("config"), "[core]\n\tbare = true\n").unwrap();
+        assert_eq!(case_hint(tmp.path(), e()), e());
+        std::fs::write(tmp.path().join("config"), "[core]\n\tignorecase = true\n").unwrap();
+        let hint = case_hint(tmp.path(), e());
+        assert!(hint.starts_with(&e()) && hint.contains("differ only in case"), "{hint}");
+        assert_eq!(
+            case_hint(tmp.path(), "git fetch: timed out".into()),
+            "git fetch: timed out"
+        );
     }
 
     #[tokio::test]

@@ -98,8 +98,25 @@ RUN set -euf; \
       rm -rf /var/lib/apt/lists/*; \
     fi
 
-# 不需要的網路工具一律不安裝；若有套件 (含 agent.apt_packages) 順帶裝入則 build 失敗
-RUN for b in nc ncat netcat socat telnet ssh scp sftp rsync ftp tftp dig nslookup host nmap; do \
+# URAN_SSH：有 SSH 金鑰 (`uran ssh add`) 時是容器的 uid (ssh 要求它在 /etc/passwd)，此時安裝 openssh-client：agent 的 ssh 與簽章容器的 ssh-agent。設定固定經 egress，
+# 不讀 ~/.ssh 的 key (那裡有誘餌檔)。/run/uran-ssh 是簽章 socket 的 volume 的掛載點：1777 讓任何 uid 都能建立 socket
+ARG URAN_SSH=
+COPY --chmod=644 ssh_config /opt/uran/ssh_config
+RUN set -eu; \
+    mkdir -m 1777 /run/uran-ssh; \
+    if [ -n "${URAN_SSH}" ]; then \
+      echo "${URAN_SSH}" | grep -qxE '[0-9]{1,10}'; \
+      getent passwd "${URAN_SSH}" >/dev/null \
+        || echo "uran:x:${URAN_SSH}:1000::/home/agent:/bin/bash" >> /etc/passwd; \
+      apt-get update; \
+      apt-get install -y --no-install-recommends openssh-client; \
+      rm -rf /var/lib/apt/lists/*; \
+      cp /opt/uran/ssh_config /etc/ssh/ssh_config; \
+    fi
+
+# 不需要的網路工具一律不安裝；若有套件 (含 agent.apt_packages) 順帶裝入則 build 失敗 (openssh-client 只在 URAN_SSH 有值時)
+RUN if [ -n "${URAN_SSH}" ]; then ssh=; else ssh="ssh scp sftp"; fi; \
+    for b in nc ncat netcat socat telnet $ssh rsync ftp tftp dig nslookup host nmap; do \
       if command -v "$b" >/dev/null 2>&1; then echo "unexpected network tool: $b" >&2; exit 1; fi; \
     done
 
@@ -115,6 +132,7 @@ COPY --chmod=755 git-credential-env.sh /usr/local/bin/git-credential-env
 COPY --chmod=755 git-remote-uran.sh /usr/local/bin/git-remote-uran
 COPY --chmod=755 uran-bg.sh /usr/local/bin/uran-bg
 COPY --chmod=755 uran-map.sh /usr/local/bin/uran-map
+COPY --chmod=755 uran-connect.py /usr/local/bin/uran-connect
 COPY --chmod=755 bin/claude /opt/uran/bin/claude
 COPY --chmod=644 nuget.config /opt/uran/nuget.config
 # LSP plugin 的 manifest (core 以 --plugin-dir 帶入) 與 uran-sinks 的規則：root 擁有、agent 唯讀。

@@ -25,18 +25,23 @@ const MAX_CA_BYTES: usize = 64 * 1024;
 pub const MAX_UPSTREAMS: usize = 8;
 
 /// Portia 所在網路上的其他服務與主機本身：不可當成上游 (Portia 會代 agent 對它發 GET)。
-const INTERNAL_HOSTS: [&str; 14] = [
+/// 與 `runtime/compose.yml` 的服務一致 (測試比對)；其他 Environment 的服務與容器名稱見 [`internal_host`]
+const INTERNAL_HOSTS: [&str; 18] = [
     "localhost",
     "portia",
     "egress",
     "egress-oberon",
+    "egress-github",
     "db",
     "audit",
+    "audit-report",
     "telemetry",
     "miranda",
     "oberon",
+    "oberon-github",
     "titania",
     "agent",
+    "agent-edit",
     "host.docker.internal",
     "host.containers.internal",
     "metadata.google.internal",
@@ -70,6 +75,30 @@ impl Auth {
     }
 }
 
+/// 私有上游把套件 redirect 到公有 registry 時的處理 (例如 GitLab 的 package forwarding)。Portia 都不跟隨 redirect。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum PublicRedirect {
+    /// 拒絕，安裝失敗
+    #[default]
+    Deny,
+    /// 視為這個上游沒有這個套件，改查下一個上游 (放寬：dependency confusion)
+    Next,
+}
+
+impl PublicRedirect {
+    pub fn name(self) -> &'static str {
+        match self {
+            PublicRedirect::Deny => "deny",
+            PublicRedirect::Next => "next",
+        }
+    }
+
+    pub fn is_deny(&self) -> bool {
+        *self == PublicRedirect::Deny
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Upstream {
@@ -85,6 +114,8 @@ pub struct Upstream {
     /// 私有 CA 的憑證 (PEM)；設定後這個上游只信任它
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ca: Option<String>,
+    #[serde(default, skip_serializing_if = "PublicRedirect::is_deny")]
+    pub public_redirect: PublicRedirect,
 }
 
 impl Upstream {
@@ -95,6 +126,7 @@ impl Upstream {
             auth: Auth::None,
             allow_http: false,
             ca: None,
+            public_redirect: PublicRedirect::Deny,
         }
     }
 
@@ -170,7 +202,12 @@ impl Upstreams {
             }
             for u in list {
                 if u.is_public() {
-                    if u.url.is_some() || u.auth != Auth::None || u.allow_http || u.ca.is_some() {
+                    if u.url.is_some()
+                        || u.auth != Auth::None
+                        || u.allow_http
+                        || u.ca.is_some()
+                        || !u.public_redirect.is_deny()
+                    {
                         return Err(at(u, "the public registry takes no options"));
                     }
                     continue;
@@ -271,7 +308,7 @@ pub fn check_url(eco: Ecosystem, raw: &str, allow_http: bool) -> Result<String> 
         ));
     }
     let ip = ipv4_host(host).map_err(|()| bad("invalid IPv4 address"))?;
-    if INTERNAL_HOSTS.contains(&host) || host.ends_with(".localhost") || ip.is_some_and(forbidden_ip) {
+    if internal_host(host) || ip.is_some_and(forbidden_ip) {
         return Err(bad("this host is the machine itself or one of uran's own services"));
     }
     // 數字形式 (`2130706433`、`0x7f.1`、`010.0.0.1`) 不易看出實際位址：只接受點分十進位
@@ -349,11 +386,22 @@ fn ipv4_host(host: &str) -> std::result::Result<Option<std::net::Ipv4Addr>, ()> 
 /// 不可當成上游的 IPv4：本機 (loopback、`0.0.0.0/8`)、link-local (含雲端 metadata `169.254.169.254`)、
 /// 廣播、metadata 服務 (`100.100.100.200`)。區域網路的私有位址是使用者核准的上游，允許。
 fn forbidden_ip(ip: std::net::Ipv4Addr) -> bool {
-    ip.is_loopback()
+    let agents = crate::agents::AGENT_SUBNET.trim_end_matches("0/24");
+    ip.to_string().starts_with(agents)
+        || ip.is_loopback()
         || ip.is_link_local()
         || ip.is_broadcast()
         || ip.octets()[0] == 0
         || ip == std::net::Ipv4Addr::new(100, 100, 100, 200)
+}
+
+/// 本機、metadata 服務與 uran 的容器：服務名稱、容器名稱 (`uran-*`)、其他 Environment 的服務 (`agent-env-*`)，
+/// 以及 Podman 的 DNS 後綴 (`portia.dns.podman`)
+fn internal_host(host: &str) -> bool {
+    let name = host.strip_suffix(".dns.podman").unwrap_or(host);
+    INTERNAL_HOSTS.contains(&name)
+        || host.ends_with(".localhost")
+        || !name.contains('.') && (name.starts_with("uran-") || name.starts_with("agent-env-"))
 }
 
 /// CA：PEM 憑證 (可多張)，不可含私鑰；64 KiB 以內。
@@ -410,6 +458,21 @@ pub fn remove(list: &[Upstream], name: &str) -> Result<(Vec<Upstream>, bool)> {
     Ok((out, widens))
 }
 
+/// 改一個私有上游的 `public_redirect`，以及是否放寬 (改成 `next`)。
+pub fn set_public_redirect(list: &[Upstream], name: &str, value: PublicRedirect) -> Result<(Vec<Upstream>, bool)> {
+    if name == PUBLIC {
+        return Err(Error::new("the public registry takes no options"));
+    }
+    let mut out = list.to_vec();
+    let u = out
+        .iter_mut()
+        .find(|u| u.name == name)
+        .ok_or_else(|| Error::new(format!("{name} is not an upstream; see `uran package upstream list`")))?;
+    let widens = u.public_redirect == PublicRedirect::Deny && value == PublicRedirect::Next;
+    u.public_redirect = value;
+    Ok((out, widens))
+}
+
 /// 依 `names` 重新排序 (必須恰好是現有的名稱)，以及是否放寬 (公有排到私有之前)。
 pub fn reorder(list: &[Upstream], names: &[String]) -> Result<(Vec<Upstream>, bool)> {
     let mut out = Vec::with_capacity(list.len());
@@ -434,6 +497,36 @@ pub fn reorder(list: &[Upstream], names: &[String]) -> Result<(Vec<Upstream>, bo
 mod tests {
     use super::*;
 
+    /// compose 的每個服務、每個 Environment 的服務與容器、agent 網段都不能當成上游
+    #[test]
+    fn uran_services_are_not_upstreams() {
+        let compose = include_str!("../../runtime/compose.yml");
+        let services = compose.split_once("\nservices:\n").unwrap().1;
+        let services = services.split_once("\nnetworks:\n").unwrap().0;
+        let mut hosts: Vec<String> = services
+            .lines()
+            .filter_map(|l| l.strip_prefix("  ")?.strip_suffix(':'))
+            .filter(|n| !n.starts_with([' ', '#']))
+            .map(str::to_string)
+            .collect();
+        assert!(hosts.len() >= 14, "{hosts:?}");
+        for env in ["default", "web"] {
+            hosts.push(crate::agents::service(env));
+            hosts.push(crate::agents::container(env));
+        }
+        hosts.extend(["uran-miranda", "portia.dns.podman", "uran-egress-1.dns.podman"].map(String::from));
+        hosts.extend(["10.231.0.11", "10.231.0.200", "0x0ae7000b"].map(String::from));
+        for h in hosts {
+            for url in [format!("http://{h}/"), format!("https://{h}:3000/npm/")] {
+                assert!(check_url(Ecosystem::Npm, &url, true).is_err(), "{url}");
+            }
+        }
+        for ok in ["agent-env-x.corp", "uran-npm.corp", "10.231.1.5", "10.23.0.5", "agents"] {
+            let url = format!("https://{ok}/");
+            assert!(check_url(Ecosystem::Npm, &url, false).is_ok(), "{url}");
+        }
+    }
+
     fn private(name: &str) -> Upstream {
         Upstream {
             name: name.into(),
@@ -441,6 +534,7 @@ mod tests {
             auth: Auth::Bearer,
             allow_http: false,
             ca: None,
+            public_redirect: PublicRedirect::Deny,
         }
     }
 
@@ -671,6 +765,36 @@ mod tests {
     }
 
     #[test]
+    fn public_redirect_is_per_upstream_and_reports_widening() {
+        let list = vec![private("a"), private("b"), Upstream::public()];
+        let (next, widens) = set_public_redirect(&list, "a", PublicRedirect::Next).unwrap();
+        assert!(widens);
+        assert_eq!(next[0].public_redirect, PublicRedirect::Next);
+        assert_eq!(next[1..], list[1..], "only the named upstream changes");
+        assert!(!set_public_redirect(&next, "a", PublicRedirect::Next).unwrap().1);
+        assert_eq!(
+            set_public_redirect(&next, "a", PublicRedirect::Deny).unwrap(),
+            (list.clone(), false)
+        );
+        for bad in ["public", "missing", "A"] {
+            assert!(set_public_redirect(&list, bad, PublicRedirect::Next).is_err(), "{bad}");
+        }
+        // 設定檔：預設不寫；未知的值拒絕讀取
+        let text = toml::to_string(&list[0]).unwrap();
+        assert!(!text.contains("public_redirect"), "{text}");
+        assert_eq!(toml::from_str::<Upstream>(&text).unwrap(), list[0]);
+        assert!(
+            toml::to_string(&next[0])
+                .unwrap()
+                .contains("public_redirect = \"next\"")
+        );
+        for bad in ["\"follow\"", "\"NEXT\"", "true", "\"\""] {
+            let text = format!("{text}public_redirect = {bad}\n");
+            assert!(toml::from_str::<Upstream>(&text).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn settings_are_checked() {
         let ok = Upstreams {
             npm: vec![private("a"), Upstream::public()],
@@ -698,6 +822,7 @@ mod tests {
             "public has no url"
         );
         assert!(broken(|u| u.npm[1].auth = Auth::Bearer));
+        assert!(broken(|u| u.npm[1].public_redirect = PublicRedirect::Next));
         assert!(
             broken(|u| u.nuget.push(u.npm[0].clone())),
             "names are unique across ecosystems"

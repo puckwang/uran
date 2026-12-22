@@ -84,14 +84,15 @@ impl Audit {
                 obj.entry(k).or_insert(v);
             }
         }
-        let line = Value::Object(obj).to_string();
+        // 連同換行一次寫入：daemon 與 CLI 同時寫 (O_APPEND) 時不會接在同一行
+        let line = Value::Object(obj).to_string() + "\n";
         let path = self.dir.join(format!("{}.jsonl", time::date(now)));
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let res = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
-            .and_then(|mut f| writeln!(f, "{line}"));
+            .and_then(|mut f| f.write_all(line.as_bytes()));
         res.map_err(|e| Error::io(path.display(), e))
     }
 
@@ -114,6 +115,26 @@ impl Audit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 多個程序 (各自的 [`Audit`]，不共用鎖) 同時寫：每行都是完整的一筆
+    #[test]
+    fn concurrent_writers_do_not_share_a_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::thread::scope(|s| {
+            for w in 0..4 {
+                let a = Audit::open_host(tmp.path()).unwrap();
+                s.spawn(move || (0..500).for_each(|n| a.record("x", json!({"w": w, "n": n}))));
+            }
+        });
+        let mut lines = 0;
+        for f in std::fs::read_dir(tmp.path().join(HOST_DIR)).unwrap() {
+            for l in std::fs::read_to_string(f.unwrap().path()).unwrap().lines() {
+                serde_json::from_str::<Value>(l).unwrap_or_else(|e| panic!("{e}: {l:?}"));
+                lines += 1;
+            }
+        }
+        assert_eq!(lines, 2000);
+    }
 
     #[test]
     fn records_are_json_lines_with_fixed_fields() {

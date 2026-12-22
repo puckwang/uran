@@ -1,7 +1,9 @@
 // 對話頁的顯示邏輯 (docs/web/chats.md)：事件合併、分組 (tool 呼叫與結果、權限詢問與回答)、長內容收合、
 // 截斷標示、看不見的字元換成 �、權限詢問的狀態與剩餘時間、送出的文字檢查。全部是純函式。
 
-import type { ChatEvent, ChatView, PermitView } from "../api/types";
+import type { ChatEvent, ChatImage, ChatView, PermitView } from "../api/types";
+import { visibleImages } from "./chatImages";
+import { noticeText } from "./coreText";
 import { clean } from "./text";
 import { checkText, RUST_BLANK, type Check } from "./validate";
 
@@ -131,7 +133,7 @@ export const REBASE = 50;
  * 即時更新訂閱的起點 (`after`)：起點不變時，推送的是起點之後的事件 (最多 200 筆，mergeEvents 去重)，
  * 不必每來一批就以新的 `after` 重新訂閱 (訂閱改變時整條串流要重新連線)。
  * 最後一筆比起點多 REBASE 個序號以上、還沒有起點、或起點比最後一筆新 (換了對話) 時才換成最後一筆。
- * REBASE 小於一次的上限 (200)：推送一定在填滿之前換起點
+ * REBASE 小於一次的筆數上限 (200)：推送不會因筆數而填滿；因大小 (約 768 KiB) 填滿時帶 `more`，由 useChat 接著讀
  */
 export function streamBase(base: number | null, last: number): number {
   if (base === null || last < base || last - base >= REBASE) return last;
@@ -162,9 +164,24 @@ export type Item =
   /** startedMs：呼叫的時間 (結果單獨出現時為 null) */
   | { kind: "tool"; seq: number; tool: string; input: string; inputTruncated: boolean; summary: string; result: ToolResult | null; startedMs: number | null }
   /** 權限詢問：allow 為 null 時還沒有回答 (或回合已結束)；text 為逾時等原因 */
-  | { kind: "permit"; seq: number; tool: string; input: string; truncated: boolean; allow: boolean | null; answeredMs: number | null; reason: string }
+  | { kind: "permit"; seq: number; tool: string; input: string; truncated: boolean; allow: boolean | null; answeredMs: number | null; reason: string; /** 沒有詢問、依先前的允許自動允許的規則 */ auto?: string; /** 代你回答的主對話的 Agent */ by?: string }
   | { kind: "end"; seq: number; text: string; error: boolean; truncated: boolean; durationMs: number | null; tokens: { input: number; output: number } | null }
+  /** tool 結果裡的圖片：和 tool 呼叫分開，隱藏 tool 呼叫時仍看得到 */
+  | { kind: "images"; seq: number; images: { image: ChatImage; n: number }[] }
   | { kind: "other"; seq: number; name: string };
+
+/** 內容相同的項目 (欄位都是純值，或只有一層的 result、tokens) */
+export function sameItem(a: Item, b: Item): boolean {
+  return a === b || same(a, b);
+}
+function same(a: object, b: object): boolean {
+  const x = a as Record<string, unknown>;
+  const y = b as Record<string, unknown>;
+  return [...new Set([...Object.keys(x), ...Object.keys(y)])].every((k) => {
+    const [p, q] = [x[k], y[k]];
+    return Object.is(p, q) || (typeof p === "object" && typeof q === "object" && p !== null && q !== null && same(p, q));
+  });
+}
 
 /** 回覆結尾、前面有空白時當成反應的表情 (整則只有一個表情時不限種類) */
 export const REACTIONS = ["👍", "👀", "✅", "🙏", "🎉", "👌", "👏", "💪", "🚀", "🙂", "😊", "❤️"] as const;
@@ -179,14 +196,38 @@ const TAIL_MAX = 80;
 /** 清單項目或表格列：結尾的表情是內容 (例如每項的狀態)，不是反應 */
 const LIST_LINE = /^\s*(?:[-*+]|\d+[.)]|\|)\s/;
 
+/** 沒有新資訊的短句 (整句比對，不分大小寫)：和表情一起出現時只留表情 */
+const ACKS = new Set([
+  ...["好", "好的", "好喔", "好啊", "好了", "嗯", "收到", "收到了", "已收到", "了解", "瞭解", "知道了", "明白", "明白了", "沒問題"],
+  ...["完成", "完成了", "已完成", "做好了", "已處理", "處理好了", "處理中", "謝謝", "感謝", "不客氣"],
+  ...["ok", "okay", "done", "got it", "on it", "thanks", "thank you"],
+]);
+/** 不是表示收到的表情：和「已完成」並列時要看得到文字 */
+const NOT_ACK = /[❌✖⚠🚫⛔🛑❓❔❗❕👎]/u;
+
+/** 去掉表情後只剩沒有資訊的短句 (可多行，表情在哪裡都算) 時為第一個表情；不是時為 null */
+function ackOnly(t: string): Reaction | null {
+  if ([...t].length > TAIL_MAX || NOT_ACK.test(t)) return null;
+  const emoji = new RegExp(EMOJI, "u").exec(t);
+  if (!emoji) return null;
+  const parts = t
+    .replace(new RegExp(EMOJI, "gu"), "\n")
+    .split(/[\n，,、。.!！~～]+/)
+    .map((x) => x.trim().toLowerCase())
+    .filter((x) => x !== "");
+  return parts.length > 0 && parts.every((x) => ACKS.has(x)) ? emoji[0] : null;
+}
+
 /**
- * 回覆的表情反應：整則只有一個表情，或短的單行回覆結尾是常用的反應表情 (前面有空白；清單項目與表格列除外)。
+ * 回覆的表情反應：整則只有一個表情或表情加沒有資訊的短句 (`收到 👍`)，或短的單行回覆結尾是常用的反應表情 (前面有空白；清單項目與表格列除外)。
  * 回傳表情與去掉表情後的文字 (空字串時不顯示為回覆)；不是時為 null
  */
 export function reactionOf(text: string): { reaction: Reaction; rest: string } | null {
   const t = text.trim();
   const only = ONLY.exec(t);
   if (only) return { reaction: only[1]!, rest: "" };
+  const ack = ackOnly(t);
+  if (ack !== null) return { reaction: ack, rest: "" };
   if ([...t].length > TAIL_MAX || t.includes("\n") || LIST_LINE.test(t)) return null;
   const tail = TAIL.exec(t);
   const base = (x: string) => x.replace(/\u{FE0F}/gu, "");
@@ -195,12 +236,12 @@ export function reactionOf(text: string): { reaction: Reaction; rest: string } |
 }
 
 /**
- * 事件 → 顯示項目：tool 結果接到同一回合最早還沒有結果的 tool 呼叫；權限的回答接到同一回合最後一個還沒回答的詢問。
+ * 事件 → 顯示項目：tool 結果接到同一回合 id 相同的 tool 呼叫，沒有 id (之前記錄的事件) 時接到最早還沒有結果的；權限的回答接到同一回合最後一個還沒回答的詢問。
  * 找不到對應的呼叫或詢問時單獨顯示。
  */
 export function groupEvents(events: readonly ChatEvent[]): Item[] {
   const out: Item[] = [];
-  const openTools: { turn: number; item: Extract<Item, { kind: "tool" }> }[] = [];
+  const openTools: { turn: number; id: string | undefined; item: Extract<Item, { kind: "tool" }> }[] = [];
   const openAsks: { turn: number; item: Extract<Item, { kind: "permit" }> }[] = [];
   for (const e of events) {
     switch (e.kind) {
@@ -208,7 +249,7 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
         out.push({ kind: "user", seq: e.seq, text: shown(e.text, e.truncated === true), from: typeof e.from === "string" && e.from !== "" ? clean(e.from) : null });
         break;
       case "notice":
-        out.push({ kind: "notice", seq: e.seq, text: cleanBlock(e.text) });
+        out.push({ kind: "notice", seq: e.seq, text: shown(e.text, e.truncated === true) });
         break;
       case "text": {
         const text = cleanBlock(e.text);
@@ -231,14 +272,16 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
       case "tool_use": {
         const item = { kind: "tool" as const, seq: e.seq, tool: clean(e.tool ?? "?"), input: cleanBlock(e.input), inputTruncated: e.truncated === true, summary: toolSummary(e.input), result: null, startedMs: e.ts_ms };
         out.push(item);
-        openTools.push({ turn: e.turn, item });
+        openTools.push({ turn: e.turn, id: e.tool_use_id, item });
         break;
       }
       case "tool_result": {
         const result = { text: cleanBlock(e.text), error: e.error === true, truncated: e.truncated === true };
-        const i = openTools.findIndex((t) => t.turn === e.turn);
+        const i = openTools.findIndex((t) => t.turn === e.turn && t.id === e.tool_use_id);
         if (i >= 0) openTools.splice(i, 1)[0]!.item.result = result;
         else out.push({ kind: "tool", seq: e.seq, tool: "", input: "", inputTruncated: false, summary: "", result, startedMs: null });
+        const images = visibleImages(e.images);
+        if (images.length > 0) out.push({ kind: "images", seq: e.seq, images });
         break;
       }
       case "permit": {
@@ -255,9 +298,9 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
             break;
           }
         }
-        const answer = { allow: e.allow, answeredMs: e.ts_ms, reason: clean(e.text ?? "") };
+        const answer = { allow: e.allow, answeredMs: e.ts_ms, reason: clean(e.text ?? ""), ...(typeof e.from === "string" && e.from !== "" ? { by: clean(e.from) } : {}) };
         if (i >= 0) Object.assign(openAsks.splice(i, 1)[0]!.item, answer);
-        else out.push({ kind: "permit", seq: e.seq, tool: clean(e.tool ?? "?"), input: "", truncated: false, ...answer });
+        else out.push({ kind: "permit", seq: e.seq, tool: clean(e.tool ?? "?"), input: cleanBlock(e.input), truncated: e.truncated === true, ...answer, ...(e.allow && answer.reason !== "" ? { auto: answer.reason } : {}) });
         break;
       }
       case "turn_end":
@@ -275,7 +318,7 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
 
 /** 執行中的 tool：最後一項是還沒有結果的呼叫時，回名稱與開始時間 (回合進行中才有意義) */
 export function runningTool(items: readonly Item[]): { tool: string; startedMs: number } | null {
-  const last = items.at(-1);
+  const last = items.filter((x) => x.kind !== "images").at(-1);
   if (!last || last.kind !== "tool" || last.result !== null || last.startedMs === null || last.tool === "") return null;
   return { tool: last.tool, startedMs: last.startedMs };
 }
@@ -332,13 +375,38 @@ export const canClose = (state: string) => state === "idle" || state === "review
 export const canReopen = (state: string) => state === "closed";
 
 /** 主對話查看、指揮 Thread 的 tool (`spawn_thread` 不算：它的結果下方有 Thread 的連結) */
-const THREAD_OPS = new Set(["mcp__uran__read_thread", "mcp__uran__message_thread", "mcp__uran__list_threads", "mcp__uran__close_thread"]);
+const THREAD_OPS = new Set(["mcp__uran__read_thread", "mcp__uran__message_thread", "mcp__uran__list_threads", "mcp__uran__close_thread", "mcp__uran__list_peers", "mcp__uran__send_peer", "mcp__uran__read_peers"]);
 
 /** 主對話中預設折疊的項目：成功的 Thread 操作 tool */
 export const quietItem = (it: Item): boolean => it.kind === "tool" && THREAD_OPS.has(it.tool) && !it.result?.error;
 
-/** 不顯示的項目：正常的「回合結束」(失敗的回合照常顯示) */
-export const hiddenItem = (it: Item): boolean => it.kind === "end" && !it.error;
+/** core 記的使用者停止 (chat.rs 的 `STOPPED_BY_USER`)；claude 自己寫的回合結束一定有時間，不會誤認 */
+export const stoppedItem = (it: Item | undefined): boolean => it?.kind === "end" && !it.error && it.durationMs === null && it.text === "stopped by the user";
+
+/** 不顯示的項目：正常的「回合結束」(失敗與你停止的回合照常顯示) */
+export const hiddenItem = (it: Item): boolean => it.kind === "end" && !it.error && !stoppedItem(it);
+
+/** 停止這個回合要先確認：有任務 (任務可能標為失敗)，或有排入的訊息 (會一併清除) */
+export const confirmStop = (c: Pick<ChatView, "task_id" | "queued">): boolean => c.task_id !== null || (c.queued?.length ?? 0) > 0;
+
+/**
+ * 停止回合的後果。`status`：任務目前的狀態 (讀到之前為 null)。Thread 的任務維持 claimed (主對話可以再送一句)；
+ * 其他由任務回合 claim 中的標為 failed；已結束或已送回佇列的不變
+ */
+export function stopFacts(c: Pick<ChatView, "task_id" | "queued" | "parent">, status: string | null): [string, string][] {
+  const out: [string, string][] = [];
+  if (c.task_id !== null && (status === null || status === "claimed")) {
+    out.push(["任務", (c.parent ?? null) !== null ? `#${c.task_id} 維持進行中` : status === null ? `#${c.task_id} 還沒結束時標為失敗` : `#${c.task_id} 標為失敗`]);
+  }
+  const queued = c.queued?.length ?? 0;
+  if (queued > 0) out.push(["排入的訊息", `${queued} 則一併清除，不會送出`]);
+  out.push(["對話", "回到閒置，可以再送出"]);
+  return out;
+}
+
+/** 封存 Thread 時它還沒結束的任務一併結束 (core 的 `thread_tasks_end`：失敗的 Thread 標為 failed，其他 done)；不是 Thread 或沒有任務時為空 */
+export const archiveTaskFacts = (c: Pick<ChatView, "task_id" | "parent" | "state"> | null): [string, string][] =>
+  c && c.task_id !== null && (c.parent ?? null) !== null ? [["任務", `#${c.task_id} 還沒結束時一併標為${c.state === "failed" ? "失敗" : "完成"}`]] : [];
 
 export type ItemRow = { kind: "item"; item: Item; index: number } | { kind: "fold"; items: Item[]; index: number };
 
@@ -504,19 +572,9 @@ export function checkChatText(s: string): Check {
 /** 對話 id：小寫的 UUID (同 proto 的 ChatId；大寫、大括號、URN 都不認) */
 export const CHAT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** 未封存的對話中，最早到期的權限詢問 (鈴鐺「回答」開這段)；沒有時為 null */
-export function firstWaiting(chats: readonly ChatView[]): ChatView | null {
-  let best: ChatView | null = null;
-  for (const c of chats) {
-    if (c.state !== "waiting" || !c.permit) continue;
-    if (!best || c.permit.expires_ms < best.permit!.expires_ms) best = c;
-  }
-  return best;
-}
-
-/** 「立即開始」可以接續的對話：這個 Agent 的 idle 對話 (新的在前) */
+/** 「立即開始」可以接續的對話：這個 Agent 的 idle 主對話 (新的在前)；Thread 有自己的任務，不能接續 */
 export function resumable(chats: readonly ChatView[], agent: string): ChatView[] {
-  return chats.filter((c) => c.agent === agent && c.state === "idle").sort((a, b) => b.updated_ms - a.updated_ms);
+  return chats.filter((c) => c.agent === agent && c.state === "idle" && !c.parent).sort((a, b) => b.updated_ms - a.updated_ms);
 }
 
 /** 任務的對話 (最近有活動的)；沒有時為 null */
@@ -528,6 +586,14 @@ export function chatOfTask(chats: readonly ChatView[], taskId: number): ChatView
 
 /** 對話頁右分割 (Thread) 的寬度 (px)：拖拉與鍵盤調整的範圍、預設值、鍵盤一步 */
 export const SIDE_WIDTH = { min: 320, max: 960, initial: 480, step: 16 } as const;
+/** 分割時主對話至少留的寬度 (同 .ch-wrap.split 的 CSS) */
+const MAIN_MIN = 480;
+
+/** 容器寬 total 時右分割最多多寬：主對話留 MAIN_MIN，不夠時各一半 */
+export function sideRoom(total: number): number {
+  if (!Number.isFinite(total) || total <= 0) return SIDE_WIDTH.max;
+  return Math.min(SIDE_WIDTH.max, Math.floor(Math.max(total / 2, total - MAIN_MIN)));
+}
 
 /** 限制在範圍內並取整數；不是有限數字時用預設值 */
 export function clampSideWidth(n: number): number {
@@ -564,40 +630,87 @@ export interface ChatGroup<T> {
 }
 
 /**
- * 把 Thread 收到主對話底下：主對話在清單上時，它的 Thread 移到它底下 (保留原本的相對順序)；
+ * 把 Thread 收到主對話底下：主對話在清單上時，它的 Thread (含下層的) 移到最上層的主對話底下 (保留原本的相對順序)；
  * 主對話不在清單上 (已封存、被篩掉) 的 Thread 留在原位
  */
 export function nestThreads<T extends { id: string; parent?: string | null }>(rows: T[]): ChatGroup<T>[] {
-  const ids = new Set(rows.map((r) => r.id));
-  const under = new Map<string, T[]>();
+  const by = new Map(rows.map((r) => [r.id, r]));
+  const topOf = (r: T): T => {
+    let top = r;
+    // 層數最多 3，另防資料互相指向
+    for (let i = 0; i < 8; i++) {
+      const p = by.get(top.parent ?? "");
+      if (!p || p === top) return top;
+      top = p;
+    }
+    return r;
+  };
+  const groups = new Map<string, ChatGroup<T>>();
+  const under: [string, T][] = [];
   for (const r of rows) {
-    const p = r.parent ?? null;
-    if (p !== null && p !== r.id && ids.has(p)) under.set(p, [...(under.get(p) ?? []), r]);
+    const top = topOf(r);
+    if (top === r) groups.set(r.id, { chat: r, threads: [] });
+    else under.push([top.id, r]);
   }
-  return rows.filter((r) => !(r.parent != null && r.parent !== r.id && ids.has(r.parent))).map((r) => ({ chat: r, threads: under.get(r.id) ?? [] }));
+  for (const [id, r] of under) groups.get(id)?.threads.push(r);
+  return [...groups.values()];
 }
 
-/** 主對話的 Thread 通知 (`notice` 的每一行)：`thread:<id>:<狀態>` 顯示為 Thread 與狀態，其他 (舊版的原文、系統訊息) 照原文 */
-export type NoticeLine = { kind: "thread"; id: string; state: "waiting" | "review" | "idle" | "failed" } | { kind: "text"; text: string };
+/** Thread 通知的狀態：Thread 進入的狀態，或 `approval` (請求主對話代為核准) */
+export type WakeState = "waiting" | "review" | "idle" | "failed" | "approval";
 
-const WAKE_LINE = /^thread:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(waiting|review|idle|failed)$/;
+/** 主對話的 Thread 通知 (`notice` 的每一行)：`thread:<id>:<狀態>` 顯示為 Thread 與狀態，其他 (舊版的原文、系統訊息) 照原文；
+ * 排入後沒送出的一則為 `unsent` (整段原文，保留空行) */
+export type NoticeLine =
+  | { kind: "unsent"; text: string }
+  | { kind: "thread"; id: string; state: WakeState }
+  | { kind: "peer"; id: string; text: string }
+  | { kind: "schedule"; title: string }
+  | { kind: "wake"; title: string }
+  | { kind: "text"; text: string };
+
+const WAKE_LINE = /^thread:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(waiting|review|idle|failed|approval)$/;
+
+/** 其他 Thread 送來的訊息：這一行之後以 `> ` 開頭的各行是訊息 (core 加上的，訊息不能偽造其他通知) */
+const PEER_LINE = /^peer:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+
+/** 排程開始的回合、Agent 設的稍後喚醒到期 (core/src/commands/schedules.rs 的 shown) */
+const TIMED_LINE = /^(schedule|wake):(.+)$/;
+
+/** core 記下排入的訊息沒送出時的開頭 (`core/src/commands/web_chats.rs` 要一致)：原因、每則原文 */
+const QUEUE_NOT_SENT = "queued messages were not sent: ";
+const NOT_SENT = "not sent: ";
 
 export function noticeLines(text: string): NoticeLine[] {
+  if (text.startsWith(QUEUE_NOT_SENT)) return [{ kind: "text", text: `排入的訊息沒有送出：${text.slice(QUEUE_NOT_SENT.length)}` }];
+  if (text.startsWith(NOT_SENT)) return [{ kind: "unsent", text: text.slice(NOT_SENT.length) }];
   const out: NoticeLine[] = [];
   for (const line of text.split("\n")) {
+    const peer = PEER_LINE.exec(line);
+    const open = out[out.length - 1];
+    if (peer) {
+      out.push({ kind: "peer", id: peer[1]!, text: "" });
+      continue;
+    }
+    if (open?.kind === "peer" && line.startsWith("> ")) {
+      open.text += `${open.text === "" ? "" : "\n"}${line.slice(2)}`;
+      continue;
+    }
     const m = WAKE_LINE.exec(line);
-    if (m) out.push({ kind: "thread", id: m[1]!, state: m[2] as "waiting" | "review" | "idle" | "failed" });
+    const timed = TIMED_LINE.exec(line);
+    if (m) out.push({ kind: "thread", id: m[1]!, state: m[2] as WakeState });
+    else if (timed) out.push({ kind: timed[1] as "schedule" | "wake", title: timed[2]! });
     else if (line.trim() !== "") {
       const last = out[out.length - 1];
       if (last?.kind === "text") last.text += `\n${line}`;
-      else out.push({ kind: "text", text: line });
+      else out.push({ kind: "text", text: noticeText(line) });
     }
   }
   return out;
 }
 
 /** Thread 通知的狀態文字 */
-export const WAKE_TEXT: Record<"waiting" | "review" | "idle" | "failed", string> = { waiting: "等你回答", review: "待審查", idle: "回合結束", failed: "失敗" };
+export const WAKE_TEXT: Record<WakeState, string> = { waiting: "等你回答", review: "待審查", idle: "回合結束", failed: "失敗", approval: "請求核准" };
 
 /** 權限詢問分段顯示的欄位 (其餘欄位另外逐一列出) */
 const SHOWN_KEYS = new Set(["file_path", "notebook_path", "content", "old_string", "new_string", "replace_all", "edits", "command", "description"]);

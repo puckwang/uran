@@ -7,7 +7,7 @@ import { canClose, canReopen } from "../lib/chat";
 import { href } from "../lib/router";
 import { clean } from "../lib/text";
 import { useBusy } from "../lib/useApi";
-import { checkTaskTitle } from "../lib/validate";
+import { checkTaskTitle, nfc } from "../lib/validate";
 import { Icon } from "./Icon";
 import { Menu } from "./Menu";
 import { Btn, Dialog, Field, InlineError } from "./ui";
@@ -31,7 +31,7 @@ export function RenameChatDialog({ chat, onClose, onDone }: { chat: Pick<ChatVie
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!chat) return;
-    const t = title.trim();
+    const t = nfc(title.trim());
     const local = { title: checkTaskTitle(t) };
     setErrors(local);
     if (local.title) return;
@@ -102,7 +102,7 @@ export function ChatRowMenu({ c, onRename, onChanged }: { c: ChatView; onRename:
               role="menuitem"
               className="menu-item"
               onClick={() => {
-                close(false);
+                close();
                 onRename();
               }}
             >

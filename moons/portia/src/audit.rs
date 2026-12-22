@@ -16,6 +16,8 @@ use crate::policy::Decision;
 
 /// 待寫入紀錄的上限；寫入端卡住時避免記憶體無限成長
 const QUEUE_CAPACITY: usize = 100_000;
+/// 稽核檔寫入失敗後，多久重試一次
+const RETRY: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Event {
@@ -34,6 +36,8 @@ pub struct Event {
     pub upstream: Option<String>,
     /// 多個上游 (`upstreams`) 時，實際請求的上游名稱
     pub upstream_name: Option<String>,
+    /// 因 redirect 到公有 registry 而視為沒有這個套件的上游 (`public_redirect = "next"`)，依查詢順序
+    pub deferred_upstreams: Vec<String>,
     pub decision: Decision,
     pub reason: &'static str,
     pub upstream_status: Option<u16>,
@@ -63,6 +67,7 @@ impl Event {
             version: None,
             upstream: None,
             upstream_name: None,
+            deferred_upstreams: Vec::new(),
             decision: Decision::Allow,
             reason: "",
             upstream_status: None,
@@ -78,11 +83,27 @@ impl Event {
 
 /// 稽核紀錄的寫入端，可自由 clone。
 ///
-/// 佇列滿或寫入失敗時標記為不健康，`/healthz` 回 503；狀態不會自動恢復，需重啟。
+/// 不健康時 `/healthz` 回 503，`enforce` 的請求全部拒絕：
+/// - 稽核檔寫不進去：留住那一筆，每 [`RETRY`] 重試，補寫成功後自動恢復
+/// - 已遺失紀錄 (佇列滿、stdout 寫入失敗)：不會自動恢復，需重啟
 #[derive(Clone)]
 pub struct Audit {
     tx: Sender<Event>,
-    healthy: Arc<AtomicBool>,
+    health: Arc<Health>,
+}
+
+#[derive(Default)]
+struct Health {
+    /// 稽核檔目前寫不進去 (紀錄還留著)
+    stalled: AtomicBool,
+    /// 有紀錄遺失
+    lost: AtomicBool,
+}
+
+impl Health {
+    fn ok(&self) -> bool {
+        !self.stalled.load(Ordering::Relaxed) && !self.lost.load(Ordering::Relaxed)
+    }
 }
 
 impl Audit {
@@ -92,20 +113,20 @@ impl Audit {
             event.duration_ms = t.elapsed().as_millis() as u64;
         }
         if let Err(e) = self.tx.try_send(event) {
-            self.healthy.store(false, Ordering::Relaxed);
+            self.health.lost.store(true, Ordering::Relaxed);
             tracing::error!("audit event dropped: {e}");
         }
     }
 
     pub fn is_healthy(&self) -> bool {
-        self.healthy.load(Ordering::Relaxed)
+        self.health.ok()
     }
 
     /// 測試用：直接拿到紀錄。
     pub fn channel() -> (Self, Receiver<Event>) {
         let (tx, rx) = channel(QUEUE_CAPACITY);
-        let healthy = Arc::new(AtomicBool::new(true));
-        (Self { tx, healthy }, rx)
+        let health = Arc::default();
+        (Self { tx, health }, rx)
     }
 
     /// 啟動背景寫入。所有 `Audit` 都 drop 後，寫完剩餘紀錄才結束。
@@ -119,7 +140,7 @@ impl Audit {
             cfg.stdout,
             cfg.dir.clone(),
             cfg.retention_days,
-            audit.healthy.clone(),
+            audit.health.clone(),
         ));
         Ok((audit, handle))
     }
@@ -130,62 +151,110 @@ async fn write_loop(
     stdout: bool,
     dir: Option<PathBuf>,
     retention_days: u32,
-    healthy: Arc<AtomicBool>,
+    health: Arc<Health>,
 ) {
-    let fail = |what: &str, e: &dyn std::fmt::Display| {
-        healthy.store(false, Ordering::Relaxed);
+    let lost = |what: &str, e: &dyn std::fmt::Display| {
+        health.lost.store(true, Ordering::Relaxed);
         tracing::error!("{what}: {e}");
     };
     let mut out = tokio::io::stdout();
-    let mut file: Option<(String, tokio::fs::File)> = None;
-    // 只在日期前進時清檔：跨午夜時事件時間交錯，不會每筆都掃目錄
-    let mut pruned_day: Option<i64> = None;
+    let mut file = dir.map(|dir| DailyFile {
+        dir,
+        retention_days,
+        open: None,
+        torn: None,
+        pruned_day: None,
+    });
 
     while let Some(event) = rx.recv().await {
         let mut line = match serde_json::to_string(&event) {
             Ok(l) => l,
             Err(e) => {
-                fail("cannot serialize audit event", &e);
+                lost("cannot serialize audit event", &e);
                 continue;
             }
         };
         line.push('\n');
 
         if stdout && let Err(e) = write_flush(&mut out, line.as_bytes()).await {
-            fail("cannot write audit to stdout", &e);
+            lost("cannot write audit to stdout", &e);
         }
 
-        if let Some(dir) = &dir {
-            let date = event.ts.get(..10).unwrap_or("unknown").to_string();
-            if file.as_ref().is_none_or(|(d, _)| *d != date) {
-                let path = dir.join(format!("audit-{date}.jsonl"));
-                match tokio::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&path)
-                    .await
-                {
-                    Ok(f) => {
-                        // 換日 (含啟動後第一筆) 時清除過期檔；失敗只記 log，不影響稽核寫入
-                        let day = audit_file_day(&format!("audit-{date}.jsonl"));
-                        if let Some(day) = day.filter(|d| retention_days > 0 && pruned_day.is_none_or(|p| *d > p)) {
-                            prune(dir, day, retention_days).await;
-                            pruned_day = Some(day);
-                        }
-                        file = Some((date, f));
-                    }
-                    Err(e) => {
-                        fail(&format!("cannot open {}", path.display()), &e);
-                        file = None;
-                    }
-                }
+        let Some(file) = &mut file else { continue };
+        let date = event.ts.get(..10).unwrap_or("unknown");
+        while let Err(e) = file.append(date, line.as_bytes()).await {
+            if !health.stalled.swap(true, Ordering::Relaxed) {
+                tracing::error!("cannot write audit file, retrying: {e}");
             }
-            if let Some((_, f)) = file.as_mut()
-                && let Err(e) = write_flush(f, line.as_bytes()).await
-            {
-                fail("cannot write audit file", &e);
+            // 正在關閉：不再等，這一筆遺失
+            if rx.is_closed() {
+                lost("audit event dropped at shutdown", &e);
+                break;
             }
+            tokio::time::sleep(RETRY).await;
         }
+        if !health.lost.load(Ordering::Relaxed) && health.stalled.swap(false, Ordering::Relaxed) {
+            tracing::info!("audit file is writable again; no record was lost");
+        }
+    }
+}
+
+/// 每日稽核檔 (`audit-<日期>.jsonl`)，只有這裡寫入。
+struct DailyFile {
+    dir: PathBuf,
+    retention_days: u32,
+    /// (日期, 檔案, 已完整寫入的長度)
+    open: Option<(String, tokio::fs::File, u64)>,
+    /// 上次只寫了一部分的檔案與寫入前的長度：再寫之前先截回，不留下半行
+    torn: Option<(PathBuf, u64)>,
+    /// 只在日期前進時清檔：跨午夜時事件時間交錯，不會每筆都掃目錄
+    pruned_day: Option<i64>,
+}
+
+impl DailyFile {
+    /// 寫入一行；失敗時可以同一行重試。
+    async fn append(&mut self, date: &str, line: &[u8]) -> Result<(), String> {
+        let at = |p: &std::path::Path, e: std::io::Error| format!("{}: {e}", p.display());
+        if let Some((path, len)) = &self.torn {
+            // 檔案已被刪除或清空 (例如騰出磁碟空間)：沒有半行要截；不可用 set_len 把檔案加長
+            match tokio::fs::OpenOptions::new().write(true).open(path).await {
+                Ok(f) if f.metadata().await.map_err(|e| at(path, e))?.len() > *len => {
+                    f.set_len(*len).await.map_err(|e| at(path, e))?;
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(at(path, e)),
+            }
+            self.torn = None;
+        }
+        let name = format!("audit-{date}.jsonl");
+        let path = self.dir.join(&name);
+        if self.open.as_ref().is_none_or(|(d, ..)| d != date) {
+            self.open = None;
+            let f = tokio::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .await
+                .map_err(|e| at(&path, e))?;
+            let len = f.metadata().await.map_err(|e| at(&path, e))?.len();
+            // 換日 (含啟動後第一筆) 時清除過期檔；失敗只記 log，不影響稽核寫入
+            let day = audit_file_day(&name);
+            if let Some(day) = day.filter(|d| self.retention_days > 0 && self.pruned_day.is_none_or(|p| *d > p)) {
+                prune(&self.dir, day, self.retention_days).await;
+                self.pruned_day = Some(day);
+            }
+            self.open = Some((date.to_string(), f, len));
+        }
+        if let Some((_, f, len)) = &mut self.open {
+            if let Err(e) = write_flush(f, line).await {
+                self.torn = Some((path.clone(), *len));
+                self.open = None;
+                return Err(at(&path, e));
+            }
+            *len += line.len() as u64;
+        }
+        Ok(())
     }
 }
 
@@ -309,21 +378,142 @@ mod tests {
         assert!(!audit.is_healthy());
     }
 
+    async fn until(what: &str, f: impl Fn() -> bool) {
+        for _ in 0..100 {
+            if f() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("timeout: {what}");
+    }
+
+    /// 稽核檔寫不進去：不健康；可寫後補寫留住的紀錄 (一筆不少、依序) 才恢復
     #[tokio::test]
-    async fn unwritable_dir_marks_unhealthy() {
+    async fn recovers_only_after_the_held_records_are_written() {
+        let dir = std::env::temp_dir().join(format!("portia-recover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (audit, rx) = Audit::channel();
+        let writer = tokio::spawn(write_loop(rx, false, Some(dir.clone()), 0, audit.health.clone()));
+        let mut ids = Vec::new();
+        for i in 0..3 {
+            let mut ev = event();
+            ev.ts = "2026-11-04T00:00:00.000Z".into();
+            ev.request_id = format!("r{i}");
+            ids.push(ev.request_id.clone());
+            audit.emit(ev);
+        }
+        until("unhealthy", || !audit.is_healthy()).await;
+        // 還寫不進去：維持不健康 (超過一次重試的時間)
+        tokio::time::sleep(RETRY + Duration::from_millis(200)).await;
+        assert!(!audit.is_healthy());
+        std::fs::create_dir_all(&dir).unwrap();
+        until("recovered", || audit.is_healthy()).await;
+        drop(audit);
+        writer.await.unwrap();
+        let text = std::fs::read_to_string(dir.join("audit-2026-11-04.jsonl")).unwrap();
+        let got: Vec<String> = text
+            .lines()
+            .map(|l| {
+                serde_json::from_str::<serde_json::Value>(l).unwrap()["request_id"]
+                    .as_str()
+                    .unwrap()
+                    .into()
+            })
+            .collect();
+        assert_eq!(got, ids);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 有紀錄遺失 (佇列滿) 時，稽核檔恢復可寫也不恢復健康
+    #[tokio::test]
+    async fn lost_records_keep_it_unhealthy() {
+        let dir = std::env::temp_dir().join(format!("portia-lost-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (audit, rx) = Audit::channel();
+        for _ in 0..=QUEUE_CAPACITY {
+            audit.emit(event());
+        }
+        // 只留幾筆：不必寫完十萬筆
+        let mut rx = rx;
+        while rx.len() > 3 {
+            rx.recv().await.unwrap();
+        }
+        let writer = tokio::spawn(write_loop(rx, false, Some(dir.clone()), 0, audit.health.clone()));
+        let health = audit.health.clone();
+        drop(audit);
+        writer.await.unwrap();
+        assert!(!health.ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 關閉時仍寫不進去：不無限重試，結束後仍是不健康
+    #[tokio::test]
+    async fn unwritable_dir_does_not_block_shutdown() {
         let (audit, rx) = Audit::channel();
         let writer = tokio::spawn(write_loop(
             rx,
             false,
             Some(PathBuf::from("/nonexistent/portia-audit")),
             0,
-            audit.healthy.clone(),
+            audit.health.clone(),
         ));
         audit.emit(event());
-        let healthy = audit.healthy.clone();
+        let health = audit.health.clone();
         drop(audit);
-        writer.await.unwrap();
-        assert!(!healthy.load(Ordering::Relaxed));
+        tokio::time::timeout(Duration::from_secs(5), writer)
+            .await
+            .expect("shutdown")
+            .unwrap();
+        assert!(!health.ok());
+    }
+
+    /// 只寫了一部分的行 (例如磁碟滿)：重試前截掉，檔案內沒有半行
+    #[tokio::test]
+    async fn a_torn_line_is_removed_before_the_retry() {
+        let dir = std::env::temp_dir().join(format!("portia-torn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("audit-2026-11-04.jsonl");
+        std::fs::write(&path, "{\"a\":1}\n{\"b\"").unwrap();
+        let mut f = DailyFile {
+            dir: dir.clone(),
+            retention_days: 0,
+            open: None,
+            torn: Some((path.clone(), 8)),
+            pruned_day: None,
+        };
+        f.append("2026-11-04", b"{\"b\":2}\n").await.unwrap();
+        f.append("2026-11-04", b"{\"c\":3}\n").await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\"a\":1}\n{\"b\":2}\n{\"c\":3}\n"
+        );
+        assert_eq!(f.open.as_ref().unwrap().2, 24, "length is tracked");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 只寫了一部分之後，檔案被刪除或清空 (騰出磁碟空間)：照常補寫，不卡住也不填入 NUL
+    #[tokio::test]
+    async fn a_deleted_or_emptied_file_does_not_block_the_retry() {
+        for emptied in [false, true] {
+            let dir = std::env::temp_dir().join(format!("portia-freed-{emptied}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("audit-2026-11-04.jsonl");
+            if emptied {
+                std::fs::write(&path, "").unwrap();
+            }
+            let mut f = DailyFile {
+                dir: dir.clone(),
+                retention_days: 0,
+                open: None,
+                torn: Some((path.clone(), 8)),
+                pruned_day: None,
+            };
+            let r = f.append("2026-11-04", b"{\"b\":2}\n").await;
+            assert_eq!(r, Ok(()), "emptied: {emptied}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"b\":2}\n");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]

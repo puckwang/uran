@@ -137,22 +137,34 @@ HTTPS：
     - 設定後這個上游只信任其中的 CA，不用系統的 CA
 - `allow_http` (預設 `false`)：接受 `http://`
     - 請求與憑證以明文傳送
+- `public_redirect` (預設 `"deny"`)：套件的 metadata redirect 到公有 registry 時的處理，見下方「redirect 到公有 registry」
+    - `"deny"`：回 502
+    - `"next"`：視為這個上游沒有這個套件，改查下一個上游
+    - 其他值拒絕啟動
 
 <!-- -->
 
 - **啟動檢查**：網址不合規則、`credential_file` 或 `ca_file` 讀不到或格式不符時拒絕啟動
     - 錯誤訊息只含檔案路徑
-- **往下一個上游**：只在上游對套件的 metadata 回 404 時
+- **往下一個上游**：只在上游對套件的 metadata 回 404，或 `public_redirect = "next"` 的上游 redirect 到公有 registry 時
     - 這裡的 metadata 是 npm 的 packument、NuGet 的 `{id}/index.json`
-    - 401、403、5xx、redirect、逾時、連線失敗不往下，回 502
+    - 401、403、5xx、其他 redirect、逾時、連線失敗不往下，回 502
     - 直接請求 metadata 時的 redirect 見下方「redirect」
 - **上游回 5xx**：一律回 502，reason 為 `upstream-error`
     - 不轉送上游的 body
 - **redirect**：不跟隨
     - `Location` 在該上游的資源根之下時，改寫回 Portia 轉給客戶端
-    - 否則回 502，reason 為 `redirect-outside-proxy`
+    - 否則回 502，reason 為 `redirect-outside-proxy`；查擁有者時為 `upstream-probe-failed`
+- **redirect 到公有 registry**：上游把找不到的套件這樣轉向時 (例如 GitLab 的 package forwarding)，在上游關閉讓它回 404，或設 `public_redirect = "next"`
+    - `next` 只在套件的 metadata 回 301、302、303、307、308，且目標是公有 registry 上同一個套件的 metadata 時適用
+    - 公有 registry 只指 `https://registry.npmjs.org` (npm)、`https://api.nuget.org` (NuGet)；host 完全相等、預設 port、不含帳密
+    - 名稱不同 (npm 含大小寫不同)、套件檔、其他 host、多個 `Location` 都照上面拒絕
+    - Portia 不向 redirect 的目標請求，下一個上游照設定的順序；之後都沒有時回 404
+    - 白名單在查詢任何上游之前檢查，不受影響
+    - 60 秒內確認過有這個套件 (查擁有者，或轉送 metadata 得到 2xx、304) 的上游不適用，照常回 502
+    - 略過的上游記在稽核的 `deferred_upstreams`
 - **套件檔與其他 metadata**：只向擁有該套件的上游請求
-    - 有兩個以上的上游時，每個請求先依序以 metadata 查出擁有者
+    - 有兩個以上的上游時，每個請求先依序以 metadata 查出擁有者 (「有」快取 60 秒)
 - **索引：npm 的根路徑與 `-/` API**：只允許 `-/ping`
     - `-/ping` 逐字元比對原始路徑，編碼與大小寫變形都拒絕
     - `-/ping` 只問第一個上游，不附憑證
@@ -172,7 +184,7 @@ HTTPS：
 - **NuGet 的 service index**：由 Portia 產生
     - 只含 `PackageBaseAddress` 與 `RegistrationsBaseUrl`
     - 兩者分別是 `{public}/nuget/v3/flat/`、`{public}/nuget/v3/registration/`
-    - 各上游的 service index 快取 5 分鐘
+    - 各上游的 service index 快取 5 分鐘，讀取失敗快取 5 秒
 - **上游回 401、403**：回 502，reason 為 `upstream-auth-failed`
     - 不轉送上游的 body
 
@@ -183,6 +195,7 @@ HTTPS：
 | 私有在前 | 私有 registry 故障時，該生態系的安裝全部失敗 |
 | | 不改用公有的同名套件 |
 | 公有在前 | 任何人可在公有 registry 註冊與私有套件同名的套件，取代它 |
+| 私有在前，且 `public_redirect = "next"` | 私有套件被刪除，或憑證失效、權限不足而被轉向時，公有的同名套件會取代它 |
 
 ```toml
 [[npm.upstreams]]
@@ -229,7 +242,8 @@ npm = ["react", "@company/*"]
 |---|---|
 | 比對對象 | 正規化後的套件名稱，不看版本 |
 | 萬用字元 | 只有 `*`，代表任意長度字元 |
-| npm | 區分大小寫：`JSONStream` 與 `jsonstream` 是不同套件 |
+| npm | 大小寫要完全相同：`JSONStream` 與 `jsonstream` 是不同套件，允許其中一個不會放行另一個 |
+| | 網址中的 percent-encoding 解碼後比對：`%4aSONStream` 等同 `JSONStream` |
 | | scoped 套件寫 `@scope/name` 或 `@scope/*` |
 | NuGet | 不分大小寫，例：`Microsoft.*` |
 | PyPI | 依 PEP 503 正規化：`Django` 等同 `django`，`zope.interface` 等同 `zope-interface` |

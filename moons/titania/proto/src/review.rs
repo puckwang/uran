@@ -29,6 +29,32 @@ impl<'de> Deserialize<'de> for ReplyText {
     }
 }
 
+/// 警告最多列出幾處
+pub const MAX_KEY_HITS: usize = 20;
+
+/// 使用者送出的文字中一處像 key 的內容 (不含內容本身)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct KeyHit {
+    /// `body`、`title`、`description`
+    pub field: String,
+    /// 第幾行 (1 起算)
+    pub line: u64,
+    /// 類別：key 的前綴 (`glpat-` 等) 或 `PRIVATE KEY`
+    pub kind: String,
+}
+
+/// 還沒送出：使用者送出的文字含 key 形狀，確認後以同一份內容加上 `confirm` 重送
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct KeyWarning {
+    /// 內容與目標的 SHA-256：只對這一份有效，改過就要重新確認
+    pub confirm: String,
+    /// 最多 [`MAX_KEY_HITS`] 處
+    pub hits: Vec<KeyHit>,
+    pub total: u64,
+}
+
 /// WebUI 列出的 draft note 的上限，也是一次送出的上限 (使用者只能送出看過的 draft；與 oberon 相同)
 pub const MAX_DRAFTS_SHOWN: usize = 20;
 
@@ -140,6 +166,16 @@ pub struct ReplyView {
     pub status: String,
     /// 核准時使用者編輯過 (還沒核准時為 `false`)
     pub edited: bool,
+}
+
+/// `approvals.text` 的結果：完整的摘要，與核准後要送出的全文 (留言、MR 描述；其他核准為 `None`)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalFull {
+    pub id: u64,
+    pub status: String,
+    pub summary: String,
+    pub text: Option<String>,
 }
 
 #[cfg(test)]

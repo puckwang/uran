@@ -70,7 +70,36 @@ pub fn run_timeout(cmd: &mut Command, timeout: Duration) -> Result<()> {
         .stdout(Stdio::null())
         .spawn()
         .map_err(|e| Error::io(format!("failed to run {}", describe(cmd)), e))?;
+    wait_timeout(&mut child, cmd, Instant::now(), timeout)
+}
+
+/// 同 [`output`] (stderr 照常輸出)，但有時間上限；逾時即終止並回報錯誤。
+pub fn output_timeout(cmd: &mut Command, timeout: Duration) -> Result<String> {
+    use std::io::Read;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| Error::io(format!("failed to run {}", describe(cmd)), e))?;
     let start = Instant::now();
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(mut stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let _ = tx.send(stdout.read_to_end(&mut out).map(|_| out));
+        });
+    }
+    // 先讀完輸出 (超過 pipe 容量時子程序才不會卡住)；逾時由 [`wait_timeout`] 終止並回報
+    let out = rx.recv_timeout(timeout);
+    wait_timeout(&mut child, cmd, start, timeout)?;
+    let out = out
+        .map_err(|_| Error::new(format!("{}: no output", describe(cmd))))?
+        .map_err(|e| Error::io(describe(cmd), e))?;
+    String::from_utf8(out).map_err(|_| Error::new(format!("{}: non UTF-8 output", describe(cmd))))
+}
+
+/// 等子程序結束 (從 `start` 起算)；非 0 結束即為錯誤，逾時即終止並回報錯誤。
+fn wait_timeout(child: &mut std::process::Child, cmd: &Command, start: Instant, timeout: Duration) -> Result<()> {
     loop {
         match child.try_wait() {
             Ok(Some(st)) if st.success() => return Ok(()),
@@ -84,7 +113,7 @@ pub fn run_timeout(cmd: &mut Command, timeout: Duration) -> Result<()> {
                     timeout.as_secs()
                 )));
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
             Err(e) => return Err(Error::io(describe(cmd), e)),
         }
     }
@@ -248,6 +277,31 @@ pub fn run_terminal_safe_with(
     }
 }
 
+/// 有時間上限、靜默執行，不看結果：逾時時終止整個程序群組 (引擎沒有回應時呼叫端不會卡住)。回傳是否在時限內結束
+pub fn finished_within(cmd: &mut Command, timeout: Duration) -> bool {
+    use std::os::unix::process::CommandExt;
+    let Ok(mut child) = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                kill_group(&mut child);
+                return false;
+            }
+        }
+    }
+}
+
 /// 有時間上限、靜默執行，只回傳是否成功。
 pub fn succeeds_within(cmd: &mut Command, timeout: Duration) -> bool {
     run_timeout(cmd.stderr(Stdio::null()), timeout).is_ok()
@@ -256,6 +310,18 @@ pub fn succeeds_within(cmd: &mut Command, timeout: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_timeout_returns_the_output_or_an_error() {
+        let sh =
+            |script: &str, secs| output_timeout(Command::new("sh").args(["-c", script]), Duration::from_secs(secs));
+        // 超過 pipe 容量的輸出也讀得完
+        assert_eq!(sh("head -c 300000 /dev/zero | tr '\\0' x", 20).unwrap().len(), 300_000);
+        assert!(sh("echo x; exit 3", 20).unwrap_err().0.contains("failed"));
+        let start = Instant::now();
+        assert!(sh("exec sleep 20", 1).unwrap_err().0.contains("timed out"));
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
 
     #[test]
     fn capture_stderr_reads_only_stderr() {

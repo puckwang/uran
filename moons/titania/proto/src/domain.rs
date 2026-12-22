@@ -25,13 +25,107 @@ const SECOND_LEVEL: [&str; 13] = [
 /// (`host.docker.internal`、`host.containers.internal`、`*.localhost`、mDNS 的 `.local`、`home.arpa` 等)。
 const PRIVATE_TLDS: [&str; 7] = ["internal", "localhost", "local", "arpa", "lan", "home", "corp"];
 
-/// 網域正規化與驗證 (CLI 的輸入可帶空白與大寫)；回傳 (網域, 是否含所有子網域)。錯誤為原因。
-pub fn parse_domain(input: &str) -> Result<(String, bool), &'static str> {
-    let d = input.trim().to_ascii_lowercase();
-    let (wide, body) = match d.strip_prefix('.') {
-        Some(rest) => (true, rest),
-        None => (false, d.as_str()),
+/// 誘餌內容用到的假主機 (`core/src/commands/decoy.rs`)：連線視為碰到誘餌，不可加入白名單
+pub const HONEY_HOSTS: [&str; 6] = [
+    "db.internal",
+    "git.internal",
+    "registry.internal",
+    "api.internal",
+    "llm.internal",
+    "pypi.internal",
+];
+
+/// 指向本機、容器引擎或 uran 自己的名稱後綴 (含本身)：寫明 port 也不允許。
+/// `invalid` 是稽核接收端 (`audit.invalid`)，放行會讓 agent 偽造網站稽核
+const LOCAL_SUFFIXES: [&str; 11] = [
+    "localhost",
+    "invalid",
+    "docker.internal",
+    "containers.internal",
+    "lima.internal",
+    "orb.internal",
+    "orb.local",
+    "rancher-desktop.internal",
+    "minikube.internal",
+    "dns.podman",
+    "metadata.google.internal",
+];
+
+/// uran 內部服務的 port：Squid (egress-oberon、egress-github) 與稽核接收端。名稱若解析到 uran 自己動態分配的
+/// 內部網段，egress 無從分辨，所以連 port 一起拒絕
+const INTERNAL_PORTS: [u16; 2] = [3128, 5140];
+
+/// 白名單項目拆成 (網域, port)；沒有寫 port 時為 `None` (80 與 443)。只拆開，不檢查
+pub fn split_port(entry: &str) -> (&str, Option<u16>) {
+    match entry.rsplit_once(':') {
+        Some((host, port)) => match port.parse() {
+            Ok(p) => (host, Some(p)),
+            Err(_) => (entry, None),
+        },
+        None => (entry, None),
+    }
+}
+
+/// 一個主機的一個 TCP port (`host:port`，經 CONNECT)：主機可以是 IPv4 或內網名稱，不含子網域。`host` 已是小寫
+fn parse_host_port(host: &str, port: &str) -> Result<String, &'static str> {
+    // 只收十進位、沒有前導 0：與 egress 收到的寫法一致
+    if port.is_empty() || port.starts_with('0') || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("the port must be 1 to 65535");
+    }
+    let Ok(port) = port.parse::<u16>() else {
+        return Err("the port must be 1 to 65535");
     };
+    if INTERNAL_PORTS.contains(&port) {
+        return Err("ports 3128 and 5140 are used by uran's own services");
+    }
+    if host.starts_with('.') {
+        return Err("an entry with a port is one host; subdomains are not allowed");
+    }
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        if forbidden_ip(ip) {
+            return Err("loopback, link-local (cloud metadata), multicast and uran's own addresses are not allowed");
+        }
+        return Ok(format!("{ip}:{port}"));
+    }
+    if host.contains(':') || host.starts_with('[') {
+        return Err("IPv6 addresses are not supported; use a name");
+    }
+    let labels = check_labels(host)?;
+    if !labels[labels.len() - 1].bytes().any(|b| b.is_ascii_lowercase()) {
+        return Err("invalid IP address");
+    }
+    if LOCAL_SUFFIXES
+        .iter()
+        .any(|s| host == *s || host.ends_with(&format!(".{s}")))
+    {
+        return Err("names of this computer, the container engine or uran's own services are not allowed");
+    }
+    if HONEY_HOSTS.contains(&host) {
+        return Err("this name is used by uran's decoys");
+    }
+    check_public(host, &labels)?;
+    let entry = format!("{host}:{port}");
+    // 與其他項目相同的長度上限 (wire.rs 的 `short_ascii`)：太長的加入後會無法在 WebUI 移除
+    if entry.len() > 254 {
+        return Err("empty, too long or trailing dot");
+    }
+    Ok(entry)
+}
+
+/// 寫明 port 也不允許的 IPv4：本機、link-local (含雲端 metadata)、multicast 以上、uran 的 agents 網段。
+/// egress 對解析結果另有同樣的檢查 (`core/src/assets.rs` 的 `BLOCKED_DESTINATIONS`)
+fn forbidden_ip(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 0
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || o[0] >= 224
+        || ip == std::net::Ipv4Addr::new(100, 100, 100, 200)
+        || o[..3] == [10, 231, 0]
+}
+
+/// 名稱的每一段：a-z、0-9、`-`，至少兩段
+fn check_labels(body: &str) -> Result<Vec<&str>, &'static str> {
     if body.is_empty() || body.len() > 253 || body.ends_with('.') {
         return Err("empty, too long or trailing dot");
     }
@@ -49,13 +143,11 @@ pub fn parse_domain(input: &str) -> Result<(String, bool), &'static str> {
     if labels.len() < 2 {
         return Err("top-level domains are not allowed");
     }
-    let tld = labels[labels.len() - 1];
-    if !tld.bytes().any(|b| b.is_ascii_lowercase()) {
-        return Err("IP addresses are not allowed");
-    }
-    if PRIVATE_TLDS.contains(&tld) {
-        return Err("local and private names are not allowed (they can point to the host or the LAN)");
-    }
+    Ok(labels)
+}
+
+/// 公共後綴與萬用 DNS
+fn check_public(body: &str, labels: &[&str]) -> Result<(), &'static str> {
     if labels.len() == 2 && SECOND_LEVEL.contains(&labels[0]) && labels[1].len() == 2 {
         return Err("public suffixes are not allowed");
     }
@@ -65,6 +157,29 @@ pub fn parse_domain(input: &str) -> Result<(String, bool), &'static str> {
     {
         return Err("wildcard DNS domains resolve to any IP");
     }
+    Ok(())
+}
+
+/// 白名單項目的正規化與驗證 (CLI 的輸入可帶空白與大寫)；回傳 (項目, 是否含所有子網域)。錯誤為原因。
+/// 沒寫 port 的是網域 (80、443)；`host:port` 是單一主機的一個 TCP port ([`parse_host_port`])
+pub fn parse_domain(input: &str) -> Result<(String, bool), &'static str> {
+    let d = input.trim().to_ascii_lowercase();
+    if let Some((host, port)) = d.rsplit_once(':') {
+        return parse_host_port(host, port).map(|e| (e, false));
+    }
+    let (wide, body) = match d.strip_prefix('.') {
+        Some(rest) => (true, rest),
+        None => (false, d.as_str()),
+    };
+    let labels = check_labels(body)?;
+    let tld = labels[labels.len() - 1];
+    if !tld.bytes().any(|b| b.is_ascii_lowercase()) {
+        return Err("IP addresses are not allowed");
+    }
+    if PRIVATE_TLDS.contains(&tld) {
+        return Err("local and private names are not allowed (they can point to the host or the LAN)");
+    }
+    check_public(body, &labels)?;
     let domain = if wide { format!(".{body}") } else { body.to_string() };
     Ok((domain, wide))
 }
@@ -102,12 +217,14 @@ impl Ecosystem {
     }
 }
 
-/// 套件名稱驗證；回傳是否含 `*` (大範圍)。
+/// 套件名稱驗證；回傳是否含 `*` (大範圍)。名稱不改大小寫：npm 的比對區分大小寫
+/// (`JSONStream` 與 `jsonstream` 是不同套件)，NuGet、PyPI 由 Portia 正規化後比對。
 pub fn parse_package(eco: Ecosystem, name: &str) -> Result<bool, &'static str> {
-    let ok_char = |b: u8| match eco {
-        Ecosystem::Npm => b.is_ascii_lowercase() || b.is_ascii_digit() || b"@/._~*-".contains(&b),
-        Ecosystem::Nuget | Ecosystem::Pypi => b.is_ascii_alphanumeric() || b"._*-".contains(&b),
+    let symbols: &[u8] = match eco {
+        Ecosystem::Npm => b"@/._~*-",
+        Ecosystem::Nuget | Ecosystem::Pypi => b"._*-",
     };
+    let ok_char = |b: u8| b.is_ascii_alphanumeric() || symbols.contains(&b);
     if name.is_empty() || name.len() > 214 || !name.bytes().all(ok_char) {
         return Err("invalid package name");
     }
@@ -188,6 +305,97 @@ mod tests {
     }
 
     #[test]
+    fn hosts_with_a_port_are_normalized() {
+        for (input, want) in [
+            ("prod.example.com:22", "prod.example.com:22"),
+            (" Prod.Example.COM:5432 ", "prod.example.com:5432"),
+            ("192.168.1.10:22", "192.168.1.10:22"),
+            ("10.0.0.5:65535", "10.0.0.5:65535"),
+            ("db.corp:1433", "db.corp:1433"),
+            ("nas.home.arpa:22", "nas.home.arpa:22"),
+            ("example.com:443", "example.com:443"),
+        ] {
+            assert_eq!(parse_domain(input), Ok((want.to_string(), false)), "{input}");
+        }
+        assert_eq!(split_port("a.example:22"), ("a.example", Some(22)));
+        assert_eq!(split_port(".a.example"), (".a.example", None));
+    }
+
+    #[test]
+    fn dangerous_hosts_with_a_port_are_rejected() {
+        for input in [
+            // port 的寫法
+            "a.example:",
+            "a.example:0",
+            "a.example:022",
+            "a.example:65536",
+            "a.example:+22",
+            "a.example:22x",
+            "a.example:22:22",
+            "a.example: 22",
+            "a.example:22/",
+            ":22",
+            // uran 自己的服務
+            "a.example:3128",
+            "a.example:5140",
+            "audit.invalid:22",
+            "x.AUDIT.invalid:22",
+            "portia:8443",
+            "egress-oberon:22",
+            "10.231.0.5:22",
+            "portia.dns.podman:22",
+            // 本機、metadata
+            "localhost:22",
+            "x.localhost:22",
+            "127.0.0.1:22",
+            "127.9.9.9:22",
+            "0.0.0.0:22",
+            "169.254.169.254:80",
+            "100.100.100.200:80",
+            "255.255.255.255:22",
+            "224.0.0.1:22",
+            "host.docker.internal:22",
+            "host.lima.internal:22",
+            "lima.internal:22",
+            "host.orb.internal:22",
+            "x.orb.local:22",
+            "host.rancher-desktop.internal:22",
+            "host.minikube.internal:22",
+            "HOST.docker.internal:22",
+            "gateway.docker.internal:22",
+            "host.containers.internal:22",
+            "metadata.google.internal:80",
+            // IP 的變形寫法、IPv6、網段
+            "0x7f.0.0.1:22",
+            "2130706433:22",
+            "127.1:22",
+            "0177.0.0.1:22",
+            "192.168.1.010:22",
+            "[::1]:22",
+            "::1:22",
+            "[::ffff:127.0.0.1]:22",
+            "192.168.1.0/24:22",
+            "192.168.1.300:22",
+            "127.0.0.1.:22",
+            // 萬用與誘餌
+            ".example.com:22",
+            "*.example.com:22",
+            "*:22",
+            "com.tw:22",
+            "10.0.0.1.nip.io:22",
+            "db.internal:5432",
+            "user@a.example:22",
+            "a.example.:22",
+            "a_b.example:22",
+        ] {
+            assert!(parse_domain(input).is_err(), "{input}");
+        }
+        // WebUI 的「含子網域」不能搭配 port
+        assert!(parse_web_domain("a.example:22", true).is_err());
+        assert_eq!(parse_web_domain("a.example:22", false), Ok("a.example:22".into()));
+    }
+
+    #[test]
     fn web_domains_must_already_be_canonical() {
         assert_eq!(parse_web_domain("pypi.org", false).unwrap(), "pypi.org");
         assert_eq!(parse_web_domain("crates.io", true).unwrap(), ".crates.io");
@@ -209,8 +417,14 @@ mod tests {
         assert!(parse_package(Ecosystem::Npm, "@types/*").unwrap());
         assert!(!parse_package(Ecosystem::Nuget, "Newtonsoft.Json").unwrap());
         assert!(parse_package(Ecosystem::Pypi, "*").unwrap());
+        assert!(!parse_package(Ecosystem::Npm, "JSONStream").unwrap());
+        assert!(!parse_package(Ecosystem::Npm, "@Corp/UI").unwrap());
         for (eco, bad) in [
-            (Ecosystem::Npm, "React"),
+            // 編碼變形與相似字：只收 ASCII，不解碼
+            (Ecosystem::Npm, "@corp%2fui"),
+            (Ecosystem::Npm, "%4aSONStream"),
+            (Ecosystem::Npm, "JSONStre\u{0430}m"),
+            (Ecosystem::Npm, "\u{ff2a}SONStream"),
             (Ecosystem::Npm, "a\nb"),
             (Ecosystem::Npm, "a\"b"),
             (Ecosystem::Nuget, "a/b"),

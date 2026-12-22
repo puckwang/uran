@@ -8,9 +8,11 @@
 uran network allow example.com
 uran network allow .example.com --yes      # 含所有子網域
 uran network allow github.com              # agent 要用 GitHub 時 (另需 uran secret set github)
+uran network allow db.example.com:5432 --yes   # 指定 port 的 TCP 連線
 uran network pause github.com              # 暫停：留在清單上，但不允許連線
 uran network resume github.com             # 恢復 (含子網域的需 --yes)
 uran package allow npm @types/* --yes      # 含 * 需 --yes
+uran package allow npm JSONStream          # npm 名稱區分大小寫
 ```
 
 - **預設**：只有 `api.anthropic.com` 與 `platform.claude.com`
@@ -18,23 +20,48 @@ uran package allow npm @types/* --yes      # 含 * 需 --yes
     - 其他網域都要自行加入，含 GitHub
     - 執行過 `allow` 或 `remove` 後，之後新增的預設網域不自動加入
     - Environment 的 agent 容器另外一律允許上面兩個網域
-- **拒絕的網域**：IP、頂級網域
+- **拒絕的網域**：IP (有 port 時可以)、頂級網域
     - 公共後綴，例如 `com.tw`
     - 萬用 DNS，例如 `nip.io`
     - 指向主機或區域網路的名稱，例如 `host.docker.internal`
     - 這類名稱的頂級網域：`internal`、`localhost`、`local`、`arpa`、`lan`、`home`、`corp`
     - WebUI 用同一套規則
-- **套用**：網域：執行中的 egress 重新載入，不中斷其他連線；套件：重建執行中的 portia
+- **套用**：網域：執行中的 egress 重新載入，不中斷其他連線 (移除、暫停 `host:port` 時[例外](#hostport))；套件：重建執行中的 portia
     - 確認不到新白名單生效就改為重建 egress，重建也失敗時回報錯誤 (白名單已存檔)，見 [architecture.md](../architecture.md#白名單的套用)
 - **暫停**：`pause` 的網域留在 `uran network list` (標 `(paused)`)，但不寫進 egress 的白名單，套用方式同 `allow`
     - 只比對清單上的原樣 (小寫、含子網域時以 `.` 開頭)：`github.com` 與 `.github.com` 是不同的兩筆
     - 只影響全域白名單：Environment 自己的 `domains` (`append`、`ignore`) 有同一個網域時仍允許
-    - `api.anthropic.com`、`platform.claude.com` 不能暫停
+    - `api.anthropic.com`、`platform.claude.com` 不能暫停，也不能 `remove`
     - 不在清單上、已是那個狀態的拒絕；`remove` 時暫停狀態一併清除
     - 仍被生效中的萬用項目涵蓋時拒絕 (例：有 `.github.com` 時暫停 `github.com`)，要先暫停涵蓋的那筆
+    - 暫停中的網域 `allow` 時拒絕，用 `resume` 恢復
     - 稽核 `settings_changed` 的 `op` 為 `pause`、`resume`；`resume` 記 `loosening`
+- **移除**：仍被生效中的萬用項目涵蓋時照樣移除，並列出是哪一筆仍允許它
 - **舊項目**：白名單有現在的規則不允許的項目時，`uran start` 逐項警告並提示 `uran network remove <網域>`
     - 移除前仍然生效
+
+- **套件名稱**：最長 214 字元，`*` 代表任意長度字元，不收編碼過的字元 (`%2f`)
+    - npm：英數字與 `@ / . _ ~ -`；大小寫要完全相同，允許 `JSONStream` 不會放行 `jsonstream`，反之亦然
+    - NuGet 不分大小寫，PyPI 依 PEP 503 正規化
+
+### `host:port`
+
+放行一台主機的一個 TCP port，例如資料庫、SSH、內部服務。只有網域的項目只放行 80、443。
+
+- **寫法**：`<主機>:<port>`，一律要 `--yes`；`uran env` 的 `domains` 也可以
+    - 主機：網域，或 IPv4 (可在區域網路)；可用 `.internal`、`.lan` 等內部名稱
+    - 一筆只有一台主機：不接受子網域、CIDR、port 範圍、IPv6
+- **拒絕**：loopback、link-local (含雲端 metadata)、multicast、uran 自己的網段與名稱，port 3128、5140
+    - 名稱解析到這些位址時，egress 在連線時拒絕
+    - 主機自己的區域網路 IP 分辨不出來，加入前確認
+- **移除、暫停**：重建 egress，切斷既有的連線；其他 agent 的連線也會中斷一次
+    - 仍由 [`uran ssh`](ssh.md) 的金鑰放行時會提示是哪一把
+- **agent 端**：沒有直接對外的網路，連線要經 egress 的 CONNECT
+    - 支援 HTTP proxy 的程式照常使用
+    - 其他程式：`uran-connect --listen 5432 db.example.com:5432`，再連 `127.0.0.1:5432`
+    - `uran-connect` 的規則預設 `notify`
+- **稽核**：只有目的地、時間與位元組數，連線結束時才寫入；看不到內容
+- SSH 用 [`uran ssh`](ssh.md)：會一併放行，agent 讀不到私鑰
 
 ### 學習模式
 
@@ -46,7 +73,7 @@ uran agent                                 # 讓 agent 安裝套件
 uran package learn stop                    # 提早結束並審查；到期則用 review
 ```
 
-- **start**：要 `--yes`
+- **start**：要 `--yes`，稽核記 `loosening`
     - Portia 對不在白名單的套件只記錄不阻擋，稽核 reason `learn-mode`
     - 待審查時不能再 start
     - 其他指令會提示學習中或待審查
@@ -54,8 +81,9 @@ uran package learn stop                    # 提早結束並審查；到期則�
     - `stop` 提早結束
     - 容器時鐘落後時，主機時鐘到期後的下一個 uran 指令也會結束
 - **review**：確認 Portia 已恢復阻擋
-    - 列出期間下載、不在白名單的套件
-    - 確認後加入白名單，拒絕則全部捨棄
+    - 列出期間下載、不在白名單的套件；下載它的 Environment 都已自己允許的不列
+    - 確認後加入全域白名單，拒絕則全部捨棄；`packages_mode = ignore` 的 Environment 不看全域白名單，要另外以 `uran env set` 加入
+    - 等待確認期間在 WebUI 審查完或重新開始學習時中止，不變更
     - 可能含開始當天稍早的下載
 
 期間 agent 可下載任何套件，含惡意套件。只在信任當下工作時使用。
@@ -69,11 +97,12 @@ uran package upstream add npm nexus https://nexus.example.internal/repository/np
 uran package upstream add nuget feed https://nexus.example.internal/repository/nuget-group/index.json --auth basic --yes   # 帳號:密碼
 uran package upstream list                 # 生態系、順序、名稱、網址
 uran package upstream order npm nexus public
+uran package upstream public-redirect npm nexus next --yes   # 被轉向公有 registry 的套件改查下一個上游
 uran package upstream remove npm nexus --yes
 uran secret set registry-nexus             # 更換憑證
 ```
 
-- `list`：每行 `<生態系> <順序> <名稱> <網址>`，另標示認證、`ca`、`http`
+- `list`：每行 `<生態系> <順序> <名稱> <網址>`，另標示認證、`ca`、`http`、`public_redirect=next`
 - `add`：一律要 `--yes`
     - 新的上游排在最前面
     - 清單原本是空的時候，公有 registry `public` 補在它後面
@@ -84,6 +113,8 @@ uran secret set registry-nexus             # 更換憑證
     - `apikey` 為 `X-NuGet-ApiKey`，只限 nuget
     - `--ca <PEM 檔>`：私有 CA，這個上游只信任它
     - `--allow-http`：接受 `http://`，憑證以明文傳送
+    - `--public-redirect deny|next`：同下方 `public-redirect`，預設 `deny`
+- `public-redirect <npm|nuget> <名稱> <deny|next>`：改既有 registry 的設定；改成 `next` 要 `--yes`
 - `remove`：`public` 為公有 registry
     - 移除私有 registry 後，公有 registry 仍在清單或清單變空時要 `--yes`
     - 它的套件名稱改由公有 registry 解析
@@ -105,6 +136,10 @@ uran secret set registry-nexus             # 更換憑證
     - IPv4 只接受點分十進位，數字、十六進位、八進位等其他寫法拒絕
 - **套用**：立即重建執行中的 portia
     - agent 的 egress 白名單不變
+- **redirect 到公有 registry**：預設只有上游回 404 才查下一個，redirect 到其他主機時安裝失敗 (502)
+    - GitLab 的 npm registry 開著 package forwarding 時，找不到的套件會 redirect 到 npmjs。建議在 GitLab 關閉 (群組或管理員設定)
+    - 關不掉時把那個 registry 設為 `public-redirect next`：轉向公有 registry 的同一個套件視為沒有，改查下一個上游；其他 redirect 仍拒絕，白名單照舊，Portia 不跟隨 redirect
+    - 風險 (dependency confusion)：私有套件被刪除、憑證失效或權限不足而被轉向時，別人在公有 registry 註冊的同名套件會取代它
 - **缺少憑證**：`uran start`、`uran agent` 拒絕執行，並提示 `uran secret set registry-<名稱>`
 
 順序的風險見 [security.md](../security.md#已知風險)。
@@ -115,7 +150,7 @@ uran secret set registry-nexus             # 更換憑證
 
 ```console
 $ uran permission set forward notify --yes
-saved; rules take effect when the agents start next time
+saved; applies to the next request
 $ uran permission list
 package	ask	default ask
 forward	notify	default ask
@@ -125,9 +160,10 @@ Bash(curl*-d *)	deny	default deny	high risk
 ```
 
 - `list`：動作與規則目前的模式、預設，高風險的規則標 `high risk`
-- `set <名稱> <模式>`：名稱是動作 (`package`、`forward`、`transfer`) 或規則 (例：`'Bash(tmux kill-*)'`)
+- `set <名稱> <模式>`：名稱是動作 (`package`、`forward`、`transfer`、`schedule`) 或規則 (例：`'Bash(tmux kill-*)'`)
     - 動作不能 `deny`；規則要是內嵌的 (force push、丟棄變更的規則由 `gitlab.force_push`、`agent.git_discard` 設定)
     - 放寬要 `--yes`
+- 整組規則以 `uran config set permissions.redefine|permissions.package_source <模式>` 一次設定，`list` 在每條規則後標出所屬的鍵 ([分類](../configuration.md#權限模式))
 - `unset <名稱>`：回到預設；預設比目前寬時要 `--yes`
 - **生效**：動作立即生效；規則重寫 managed-settings，agent 下次啟動時生效
 - **稽核**：寫入主機稽核 (`settings_changed`，`key` 為 `permissions`)

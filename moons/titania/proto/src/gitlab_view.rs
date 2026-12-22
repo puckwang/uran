@@ -146,6 +146,9 @@ pub struct Overview {
     pub updated_at: String,
     pub description: String,
     pub description_truncated: bool,
+    /// 描述移除過不可見的字元 (例如組合 emoji 的 ZWJ)：編輯後寫回 GitLab 時就會消失
+    #[serde(default)]
+    pub description_stripped: bool,
     pub labels: Vec<String>,
     pub assignees: Vec<String>,
     pub milestone: Option<Milestone>,
@@ -216,6 +219,9 @@ pub struct Pipeline {
     pub sha: Option<String>,
     pub created_at: String,
     pub web_url: String,
+    /// 在 fork (來源專案) 執行：不讀它的 job，也不能重新執行
+    #[serde(default)]
+    pub fork: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -235,6 +241,9 @@ pub struct PipelinesView {
     pub items: Vec<Pipeline>,
     /// 最近的 pipeline 的 job
     pub jobs: Vec<Job>,
+    /// job 可能還有更多 (只取前 100 個)
+    #[serde(default)]
+    pub jobs_more: bool,
     pub path: String,
 }
 
@@ -274,6 +283,26 @@ pub struct LabelsView {
     pub items: Vec<Label>,
     /// 超過上限 (以搜尋縮小)
     pub more: bool,
+    pub path: String,
+}
+
+/// 選單的一個 milestone；`group`：上層群組的
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MilestoneOption {
+    pub id: u64,
+    pub title: String,
+    pub group: bool,
+}
+
+/// `gitlab.milestones`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MilestonesView {
+    pub items: Vec<MilestoneOption>,
+    /// 超過上限 (以搜尋縮小)
+    pub more: bool,
+    pub project_id: u64,
     pub path: String,
 }
 
@@ -332,6 +361,9 @@ pub struct WatchView {
 #[serde(deny_unknown_fields)]
 pub struct Updated {
     pub ok: bool,
+    /// 還沒送出 (`ok` 為 false)：內容含 key 形狀，要使用者確認
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_warning: Option<crate::review::KeyWarning>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

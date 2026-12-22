@@ -255,7 +255,15 @@ pub fn stats_args<'a>(names: &[&'a str]) -> Vec<&'a str> {
 }
 
 static SYSTEM: Mutex<Option<(Instant, SystemView)>> = Mutex::new(None);
-static CPUS: OnceLock<Option<u32>> = OnceLock::new();
+static CPUS: OnceLock<u32> = OnceLock::new();
+
+/// 只記住查到的 CPU 數：查詢失敗 (引擎忙碌) 時下次再查
+fn cached_cpus(cache: &OnceLock<u32>, read: impl FnOnce() -> Option<u32>) -> Option<u32> {
+    cache
+        .get()
+        .copied()
+        .or_else(|| read().map(|n| *cache.get_or_init(|| n)))
+}
 
 /// 每個 uran 容器 (compose project `uran` 且 `io.uran.home` 是這個資料目錄) 的資源用量。
 /// 容器引擎尚未偵測 (daemon 只用已偵測的引擎) 時為空。
@@ -382,7 +390,7 @@ fn collect_system(ctx: &Context, mask: &Masker) -> SystemView {
             )
         });
     let kind = engine.kind;
-    let cpus = *CPUS.get_or_init(|| super::engine_cpus(kind));
+    let cpus = cached_cpus(&CPUS, || super::engine_cpus(kind));
     let mut containers: Vec<ContainerStat> = rows
         .iter()
         .map(|r| {
@@ -417,7 +425,7 @@ fn collect_system(ctx: &Context, mask: &Masker) -> SystemView {
         ws_disk_used: ws_disk.map(|d| d.1),
         mem_available,
         host_cpu_x10: stat.zip(cpus).and_then(|((a, b), n)| host_cpu_x10(&a, &b, n)),
-        outdated: super::services::outdated_environments(ctx),
+        outdated: super::services::outdated_environments(ctx).unwrap_or_default(),
     }
 }
 
@@ -873,6 +881,14 @@ pub fn logs(ctx: &Context, mask: &Masker, source: LogSource, lines: u16) -> std:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_failed_cpu_query_is_tried_again() {
+        let cache = OnceLock::new();
+        assert_eq!(cached_cpus(&cache, || None), None);
+        assert_eq!(cached_cpus(&cache, || Some(8)), Some(8));
+        assert_eq!(cached_cpus(&cache, || panic!("cached")), Some(8));
+    }
+
     /// 整台的資源：default 的 agent 容器優先；沒在執行時改用其他 Environment 的容器 (名稱排序第一個)；都沒有時不讀
     #[test]
     fn host_stats_come_from_any_running_agent_container() {

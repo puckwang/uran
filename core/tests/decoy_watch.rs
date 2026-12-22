@@ -6,6 +6,8 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+mod common;
+
 fn script() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../runtime/config/hooks/decoy-watch.py")
 }
@@ -34,8 +36,13 @@ fn py(code: &str) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// 以 root 執行；不是時略過需要 root 的案例 (`URAN_REQUIRE_ROOT_TESTS=1` 時失敗)
 fn is_root() -> bool {
-    py("print(os.geteuid() == 0)").trim() == "True"
+    let root = py("print(os.geteuid() == 0)").trim() == "True";
+    if !root {
+        common::skip("URAN_REQUIRE_ROOT_TESTS", "not running as root");
+    }
+    root
 }
 
 #[test]
@@ -160,8 +167,6 @@ print(json.dumps(res))
         assert_eq!(res["ok_dir_mode"], "0o755", "{res}");
         assert_eq!(res["symlink_target"], "refused", "{res}");
         assert_eq!(res["victim_untouched"], true, "{res}");
-    } else {
-        eprintln!("decoy watcher: root-only cases skipped (not running as root)");
     }
 }
 
@@ -170,7 +175,6 @@ print(json.dumps(res))
 #[test]
 fn home_planting_never_follows_symlinks() {
     if !is_root() {
-        eprintln!("decoy watcher: home planting needs root");
         return;
     }
     let out = py(r#"
@@ -237,12 +241,18 @@ print(json.dumps(res))
 /// 不合格的請求在建立任何檔案前拒絕；非 root 執行時拒絕
 #[test]
 fn bad_requests_and_non_root_are_refused() {
+    // 腳本先複製到人人可讀的目錄：repo 可能在其他使用者進不去的家目錄 (GitHub 的 runner)
     let run = |stdin: &str, as_nobody: bool| -> String {
         let code = format!(
             "import subprocess\n\
              pre = (lambda: (os.setgid(65534), os.setuid(65534))) if {as_nobody} and os.geteuid() == 0 else None\n\
-             p = subprocess.run([sys.executable, '-I', '-S', sys.argv[1]], input={stdin:?}, capture_output=True, text=True, preexec_fn=pre, timeout=20)\n\
-             print(p.stdout.strip())",
+             d = tempfile.TemporaryDirectory()\n\
+             os.chmod(d.name, 0o755)\n\
+             f = os.path.join(d.name, 'w.py')\n\
+             open(f, 'w').write(open(sys.argv[1]).read())\n\
+             os.chmod(f, 0o644)\n\
+             p = subprocess.run([sys.executable, '-I', '-S', f], input={stdin:?}, capture_output=True, text=True, preexec_fn=pre, timeout=20)\n\
+             print(p.stdout.strip() or p.stderr)",
             as_nobody = if as_nobody { "True" } else { "False" },
         );
         py(&code)
@@ -252,7 +262,7 @@ fn bad_requests_and_non_root_are_refused() {
     // 非 root：一律拒絕 (不建立任何檔案)
     assert_eq!(run(good, true).trim(), r#"{"error": "must run as root"}"#);
     if !root {
-        eprintln!("decoy watcher: bad-request cases need root (they are checked after the uid)");
+        // 請求的內容在確認 uid 之後才檢查
         return;
     }
     let long = "x".repeat(4097);

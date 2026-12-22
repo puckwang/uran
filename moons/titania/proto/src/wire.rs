@@ -23,7 +23,7 @@ use crate::agents::{
     EnvClaudeReview, EnvClaudeSet, EnvironmentSave, ForwardStart, ForwardStop, MarketAdd, MarketName, Rename,
     TaskAnswer, TaskDispatch, TaskMr, TaskTransfer,
 };
-use crate::chats::{ChatById, ChatDiff, ChatEvents, ChatPermit, ChatRename, ChatSend, ChatStart};
+use crate::chats::{ChatById, ChatDiff, ChatEvents, ChatImageRead, ChatPermit, ChatRename, ChatSend, ChatStart};
 use crate::domain::Ecosystem;
 use crate::settings::{ConfigCancel, ConfigSet, SecretSet};
 use crate::text::{Invalid, TaskBody, TaskTitle, Username, check_text};
@@ -236,6 +236,9 @@ pub struct Decide {
     /// 回覆的核准 (`propose_reply`)：使用者編輯後的內容；省略時發出 agent 提出的原文。只能與 `approve: true` 一起
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<crate::review::ReplyText>,
+    /// 編輯後的內容含 key 形狀時的確認 ([`crate::review::KeyWarning`] 的 `confirm`)；只能與 `text` 一起
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<crate::agents::Sha256Hex>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -269,6 +272,14 @@ pub struct NetworkRemove {
     /// 清單上的原樣 (含子網域時以 `.` 開頭)
     #[serde(deserialize_with = "short_ascii")]
     pub domain: String,
+}
+
+/// `network.remove` 的結果
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct NetworkRemoved {
+    /// 仍允許這個網域的萬用項目 (例：移除 `api.example.com` 後的 `.example.com`) 或 SSH 金鑰 (`ssh.<名稱>`)；沒有時省略
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered_by: Option<String>,
 }
 
 /// `network.pause`：暫停 (`paused: true`) 或恢復白名單上的網域
@@ -472,10 +483,12 @@ pub enum Op {
     TasksDraftDelete(crate::review::DraftDelete),
     /// agent 提出、等待核准的回覆 (`propose_reply`) 的內容
     ApprovalsReply(ById),
+    ApprovalsText(ById),
     /// 對話 (`docs/web/chats.md`)：清單、事件、repo 的變更
     ChatsList(ListArgs),
     ChatsEvents(ChatEvents),
     ChatsDiff(ChatDiff),
+    ChatsImage(ChatImageRead),
     /// 主對話的所有 Thread (`docs/web/threads.md`)
     ChatsThreads(ChatById),
     /// 開始對話、送出下一句 (放寬：在 Tool 權限內指揮 Agent)
@@ -490,11 +503,16 @@ pub enum Op {
     /// 回答 Agent 的權限詢問 (允許是放寬)
     ChatsPermit(ChatPermit),
     ChatsUnqueue(crate::chats::ChatUnqueue),
+    /// 排程 (`docs/web/schedules.md`)
+    SchedulesList(Empty),
+    SchedulesSave(crate::schedules::ScheduleSave),
+    SchedulesAct(crate::schedules::ScheduleAct),
     /// 私有套件 registry：清單、新增 (放寬；憑證存成秘密)、移除、順序 (`public` 排到私有之前是放寬)
     UpstreamsList(Empty),
     UpstreamsAdd(crate::registry::UpstreamAdd),
     UpstreamsRemove(crate::registry::UpstreamRemove),
     UpstreamsOrder(crate::registry::UpstreamOrder),
+    UpstreamsRedirect(crate::registry::UpstreamRedirect),
     /// 刪除 Agent 登記的 repo (不刪檔案)
     ReposRemove(crate::agents::RepoRemove),
     /// 刪除沒有 repo 使用的 mirror
@@ -505,6 +523,7 @@ pub enum Op {
     /// GitLab 頁 (`docs/web/gitlab.md`)：清單、詳細、我的 GitLab、追蹤的項目 (經 oberon 讀 GitLab)
     GitLabList(crate::gitlab::GitLabList),
     GitLabItem(crate::gitlab::GitLabItem),
+    GitLabMilestones(crate::gitlab::GitLabMilestones),
     GitLabMine(crate::gitlab::GitLabMine),
     GitLabWatchList(Empty),
     /// 以 bot 身分更新 MR、Issue (approve、merge、設為機密是放寬)
@@ -605,9 +624,11 @@ impl Op {
             Op::TasksDraftPublish(_) => "tasks.draft_publish",
             Op::TasksDraftDelete(_) => "tasks.draft_delete",
             Op::ApprovalsReply(_) => "approvals.reply",
+            Op::ApprovalsText(_) => "approvals.text",
             Op::ChatsList(_) => "chats.list",
             Op::ChatsEvents(_) => "chats.events",
             Op::ChatsDiff(_) => "chats.diff",
+            Op::ChatsImage(_) => "chats.image",
             Op::ChatsThreads(_) => "chats.threads",
             Op::ChatsStart(_) => "chats.start",
             Op::ChatsSend(_) => "chats.send",
@@ -617,16 +638,21 @@ impl Op {
             Op::ChatsRename(_) => "chats.rename",
             Op::ChatsPermit(_) => "chats.permit",
             Op::ChatsUnqueue(_) => "chats.unqueue",
+            Op::SchedulesList(_) => "schedules.list",
+            Op::SchedulesSave(_) => "schedules.save",
+            Op::SchedulesAct(_) => "schedules.act",
             Op::UpstreamsList(_) => "upstreams.list",
             Op::UpstreamsAdd(_) => "upstreams.add",
             Op::UpstreamsRemove(_) => "upstreams.remove",
             Op::UpstreamsOrder(_) => "upstreams.order",
+            Op::UpstreamsRedirect(_) => "upstreams.redirect",
             Op::ReposRemove(_) => "repos.remove",
             Op::MirrorsDelete(_) => "mirrors.delete",
             Op::MigrationsList(_) => "migrations.list",
             Op::MigrationsApply(_) => "migrations.apply",
             Op::GitLabList(_) => "gitlab.list",
             Op::GitLabItem(_) => "gitlab.item",
+            Op::GitLabMilestones(_) => "gitlab.milestones",
             Op::GitLabMine(_) => "gitlab.mine",
             Op::GitLabWatchList(_) => "gitlab.watch_list",
             Op::GitLabUpdate(_) => "gitlab.update",
@@ -692,9 +718,12 @@ impl Op {
                 | Op::ChatsRename(_)
                 | Op::ChatsPermit(_)
                 | Op::ChatsUnqueue(_)
+                | Op::SchedulesSave(_)
+                | Op::SchedulesAct(_)
                 | Op::UpstreamsAdd(_)
                 | Op::UpstreamsRemove(_)
                 | Op::UpstreamsOrder(_)
+                | Op::UpstreamsRedirect(_)
                 | Op::ReposRemove(_)
                 | Op::MirrorsDelete(_)
                 | Op::MigrationsApply(_)
@@ -729,6 +758,7 @@ impl Op {
                 | Op::ChatsDiff(_)
                 | Op::GitLabList(_)
                 | Op::GitLabItem(_)
+                | Op::GitLabMilestones(_)
                 | Op::GitLabMine(_)
                 | Op::GitLabWatchList(_)
         )
@@ -765,12 +795,15 @@ impl Op {
             | Op::SessionLogin(a)
             | Op::QuotaGet(a)
             | Op::UpstreamsList(a)
+            | Op::SchedulesList(a)
             | Op::MigrationsList(a) => serde_json::to_value(a),
             Op::DashboardGet(a) => serde_json::to_value(a),
             Op::UsageGet(a) => serde_json::to_value(a),
             Op::UsageSession(a) => serde_json::to_value(a),
             Op::DecoyAck(a) => serde_json::to_value(a),
-            Op::TasksDetail(a) | Op::TasksDrafts(a) | Op::ApprovalsReply(a) => serde_json::to_value(a),
+            Op::TasksDetail(a) | Op::TasksDrafts(a) | Op::ApprovalsReply(a) | Op::ApprovalsText(a) => {
+                serde_json::to_value(a)
+            }
             Op::TasksDraftPublish(a) => serde_json::to_value(a),
             Op::TasksDraftDelete(a) => serde_json::to_value(a),
             Op::AgentsGet(a) | Op::EnvironmentsDelete(a) | Op::AgentsDelete(a) => serde_json::to_value(a),
@@ -824,20 +857,25 @@ impl Op {
             Op::ChatsList(a) => serde_json::to_value(a),
             Op::ChatsEvents(a) => serde_json::to_value(a),
             Op::ChatsDiff(a) => serde_json::to_value(a),
+            Op::ChatsImage(a) => serde_json::to_value(a),
             Op::ChatsStart(a) => serde_json::to_value(a),
             Op::ChatsSend(a) => serde_json::to_value(a),
             Op::ChatsStop(a) | Op::ChatsClose(a) | Op::ChatsReopen(a) | Op::ChatsThreads(a) => serde_json::to_value(a),
             Op::ChatsRename(a) => serde_json::to_value(a),
             Op::ChatsPermit(a) => serde_json::to_value(a),
             Op::ChatsUnqueue(a) => serde_json::to_value(a),
+            Op::SchedulesSave(a) => serde_json::to_value(a),
+            Op::SchedulesAct(a) => serde_json::to_value(a),
             Op::UpstreamsAdd(a) => serde_json::to_value(a),
             Op::UpstreamsRemove(a) => serde_json::to_value(a),
             Op::UpstreamsOrder(a) => serde_json::to_value(a),
+            Op::UpstreamsRedirect(a) => serde_json::to_value(a),
             Op::ReposRemove(a) => serde_json::to_value(a),
             Op::MirrorsDelete(a) => serde_json::to_value(a),
             Op::MigrationsApply(a) => serde_json::to_value(a),
             Op::GitLabList(a) => serde_json::to_value(a),
             Op::GitLabItem(a) => serde_json::to_value(a),
+            Op::GitLabMilestones(a) => serde_json::to_value(a),
             Op::GitLabMine(a) => serde_json::to_value(a),
             Op::GitLabWatchList(a) => serde_json::to_value(a),
             Op::GitLabUpdate(a) => serde_json::to_value(a),
@@ -995,9 +1033,11 @@ impl Request {
             "tasks.draft_publish" => Op::TasksDraftPublish(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.draft_delete" => Op::TasksDraftDelete(args(raw.args).map_err(|e| (Some(id), e))?),
             "approvals.reply" => Op::ApprovalsReply(args(raw.args).map_err(|e| (Some(id), e))?),
+            "approvals.text" => Op::ApprovalsText(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.list" => Op::ChatsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.events" => Op::ChatsEvents(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.diff" => Op::ChatsDiff(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.image" => Op::ChatsImage(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.threads" => Op::ChatsThreads(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.start" => Op::ChatsStart(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.send" => Op::ChatsSend(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1007,10 +1047,14 @@ impl Request {
             "chats.rename" => Op::ChatsRename(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.permit" => Op::ChatsPermit(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.unqueue" => Op::ChatsUnqueue(args(raw.args).map_err(|e| (Some(id), e))?),
+            "schedules.list" => Op::SchedulesList(args(raw.args).map_err(|e| (Some(id), e))?),
+            "schedules.save" => Op::SchedulesSave(args(raw.args).map_err(|e| (Some(id), e))?),
+            "schedules.act" => Op::SchedulesAct(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.list" => Op::UpstreamsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.add" => Op::UpstreamsAdd(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.remove" => Op::UpstreamsRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.order" => Op::UpstreamsOrder(args(raw.args).map_err(|e| (Some(id), e))?),
+            "upstreams.redirect" => Op::UpstreamsRedirect(args(raw.args).map_err(|e| (Some(id), e))?),
             "repos.remove" => Op::ReposRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "mirrors.delete" => Op::MirrorsDelete(args(raw.args).map_err(|e| (Some(id), e))?),
             "migrations.list" => Op::MigrationsList(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1025,6 +1069,7 @@ impl Request {
                 a.check().map_err(|e| (Some(id), e))?;
                 Op::GitLabItem(a)
             }
+            "gitlab.milestones" => Op::GitLabMilestones(args(raw.args).map_err(|e| (Some(id), e))?),
             "gitlab.mine" => Op::GitLabMine(args(raw.args).map_err(|e| (Some(id), e))?),
             "gitlab.watch_list" => Op::GitLabWatchList(args(raw.args).map_err(|e| (Some(id), e))?),
             "gitlab.update" => Op::GitLabUpdate(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1125,6 +1170,12 @@ pub struct TaskView {
     /// 父任務 (開這段 Thread 的對話也是 Thread 時，它的任務)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<u64>,
+    /// `queued` 的任務指定給哪個 Agent (只有它能開始)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    /// 保留中 (不能開始) 的任務在等什麼：`checking` (向 GitLab 確認項目)、`answer` (使用者的回答)、`approval` (核准)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1151,6 +1202,9 @@ pub struct ApprovalView {
     /// 核准者：`user`、`auto` (權限模式)、`agent:<名稱>` (主對話)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_by: Option<String>,
+    /// 摘要沒有列出全部：核准前以 `approvals.text` 看全文
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 /// 通知 (`notices.list`)
@@ -1168,6 +1222,9 @@ pub struct NoticeView {
     /// 相關核准目前的狀態 (主對話的核准在 `pending` 時可取消)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_status: Option<String>,
+    /// 主對話的核准生效的時間 (epoch ms)；不會自動生效的通知為 `null`
+    #[serde(default)]
+    pub due_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1261,6 +1318,17 @@ pub struct LearnCandidate {
     pub similar_to: Option<String>,
 }
 
+/// `learn.review` 的結果
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LearnReview {
+    pub items: Vec<LearnCandidate>,
+    /// 下載紀錄達到報表的上限：可能有套件沒有列出
+    pub truncated: bool,
+    /// 名稱不合法而略過的 (`<ecosystem> "<名稱>"`，最多 50 個)
+    pub skipped: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct VersionView {
@@ -1326,7 +1394,7 @@ mod tests {
             r#"{"packages":[]}"#.into(),
             r#"{"packages":[{"ecosystem":"npm","name":"react"},{"ecosystem":"npm","name":"react"}]}"#.into(),
             r#"{"packages":[{"ecosystem":"npm","name":"a b"}]}"#.into(),
-            r#"{"packages":[{"ecosystem":"npm","name":"React"}]}"#.into(),
+            r#"{"packages":[{"ecosystem":"npm","name":"Re%61ct"}]}"#.into(),
             r#"{"packages":[{"ecosystem":"cargo","name":"serde"}]}"#.into(),
             r#"{"packages":[{"ecosystem":"npm","name":1}]}"#.into(),
             r#"{"packages":{"ecosystem":"npm","name":"react"}}"#.into(),
@@ -1412,6 +1480,8 @@ mod tests {
             r#"{"id":39,"op":"tasks.draft_publish","actor":"uran","args":{"id":3,"draft_ids":[501,502]}}"#,
             r#"{"id":40,"op":"tasks.draft_delete","actor":"uran","args":{"id":3,"draft_id":501}}"#,
             r#"{"id":41,"op":"approvals.reply","actor":"uran","args":{"id":3}}"#,
+            r#"{"id":43,"op":"approvals.text","actor":"uran","args":{"id":3}}"#,
+            r#"{"id":44,"op":"gitlab.milestones","actor":"uran","args":{"project":7,"q":"v1"}}"#,
             r#"{"id":42,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":true,"text":"ok\n\tx"}}"#,
         ];
         for l in lines {
@@ -1472,6 +1542,8 @@ mod tests {
             r#"{"id":1,"op":"tasks.draft_create","actor":"uran","args":{"id":3}}"#,
             // 回覆的核准：內容的規則 (空白、bidi、零寬、型別)、未知欄位
             r#"{"id":1,"op":"approvals.reply","actor":"uran","args":{"id":3,"text":"x"}}"#,
+            r#"{"id":1,"op":"approvals.text","actor":"uran","args":{"id":0}}"#,
+            r#"{"id":1,"op":"approvals.text","actor":"uran","args":{"id":3,"part":1}}"#,
             r#"{"id":1,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":true,"text":""}}"#,
             r#"{"id":1,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":true,"text":" \n "}}"#,
             r#"{"id":1,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":true,"text":"a\u202eb"}}"#,
@@ -1686,6 +1758,8 @@ mod tests {
             assert!(ok(w).op.writes(), "{w}");
         }
         let read = ok(r#"{"id":1,"op":"tasks.drafts","actor":"uran","args":{"id":3}}"#).op;
+        assert!(!read.writes() && read.heavy_read());
+        let read = ok(r#"{"id":1,"op":"gitlab.milestones","actor":"uran","args":{"project":7}}"#).op;
         assert!(!read.writes() && read.heavy_read());
         assert!(
             !ok(r#"{"id":1,"op":"approvals.reply","actor":"uran","args":{"id":3}}"#)

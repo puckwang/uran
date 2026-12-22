@@ -588,6 +588,17 @@ fn api(st: &mut State, req: &Req) -> Resp {
                 .collect();
             page(req, items)
         }
+        ("GET", ["projects", pid, "milestones"]) => {
+            let pid = num(pid).unwrap_or(0);
+            let search = req.query("search").unwrap_or_default().to_lowercase();
+            let items = st
+                .list("milestones")
+                .into_iter()
+                .filter(|m| m["project"] == pid)
+                .filter(|m| m["title"].as_str().unwrap_or("").to_lowercase().contains(&search))
+                .collect();
+            page(req, items)
+        }
         _ => not_found(),
     }
 }

@@ -46,6 +46,8 @@ pub enum Route {
     TaskDraftDelete(Id),
     /// agent 提出的回覆 (`propose_reply`) 的內容
     ApprovalReply(Id),
+    /// 核准的完整摘要與要送出的全文
+    ApprovalText(Id),
     Auto,
     AgentDetail,
     AgentSave,
@@ -100,6 +102,7 @@ pub enum Route {
     Chats,
     ChatsEvents,
     ChatsDiff,
+    ChatsImage,
     ChatsThreads,
     ChatsStart,
     ChatsSend,
@@ -109,11 +112,17 @@ pub enum Route {
     ChatsRename,
     ChatsUnqueue,
     ChatsPermit,
+    /// 排程 (`docs/web/schedules.md`)：清單、新增與修改、暫停等動作
+    Schedules,
+    SchedulesSave,
+    SchedulesAct,
     /// 私有套件 registry：清單 (GET)、新增 (同一路徑的 POST)、移除、順序
     Upstreams,
     UpstreamsAdd,
     UpstreamsRemove,
     UpstreamsOrder,
+    /// redirect 到公有 registry 時的處理
+    UpstreamsRedirect,
     /// 刪除 Agent 登記的 repo
     ReposRemove,
     MirrorsDelete,
@@ -126,6 +135,8 @@ pub enum Route {
     /// GitLab 頁 (`docs/web/gitlab.md`)：清單、詳細、我的 GitLab、追蹤的項目 (GET) 與追蹤、取消 (同一路徑的 POST)、更新、記下開啟
     GitLabList,
     GitLabItem,
+    /// 專案可用的 milestone
+    GitLabMilestones,
     GitLabMine,
     GitLabWatchList,
     GitLabWatch,
@@ -179,8 +190,8 @@ impl Route {
             | ForwardStart | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck
             | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend
             | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsPermit | UpstreamsAdd
-            | UpstreamsRemove | UpstreamsOrder | ReposRemove | MirrorsDelete | MigrationsApply | GitLabWatch
-            | GitLabUpdate | GitLabSeen => Method::POST,
+            | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | ReposRemove | MirrorsDelete | MigrationsApply
+            | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct => Method::POST,
             _ => Method::GET,
         }
     }
@@ -204,6 +215,8 @@ impl Route {
             Route::TaskDispatch => DISPATCH_BODY,
             // 對話的文字 64 KiB (跳脫後最多約兩倍)
             Route::ChatsStart | Route::ChatsSend => DOCUMENT_BODY,
+            // 排程的文字 8 KiB
+            Route::SchedulesSave => DISPATCH_BODY,
             // 私有 registry：CA 64 KiB (換行跳脫後最多約兩倍) 與憑證
             Route::UpstreamsAdd => DOCUMENT_BODY,
             // 回覆的核准：使用者編輯後的內容 (64 KiB，跳脫後最多約兩倍)；拒絕不帶 body
@@ -269,6 +282,7 @@ impl Route {
                 | GitLabMine
                 | GitLabWatchList
                 | ChatsThreads
+                | Schedules
         )
     }
 
@@ -289,8 +303,25 @@ impl Route {
             Route::Chats => Some(&["status"]),
             Route::ChatsEvents => Some(&["id", "after"]),
             Route::ChatsDiff => Some(&["id", "repo"]),
-            Route::GitLabList => Some(&["kind", "state", "project", "q", "labels", "author", "page"]),
+            Route::ChatsImage => Some(&["id", "seq", "n", "part"]),
+            Route::GitLabList => Some(&[
+                "kind",
+                "state",
+                "project",
+                "q",
+                "labels",
+                "author",
+                "assignee",
+                "reviewer",
+                "milestone",
+                "draft",
+                "target",
+                "updated",
+                "sort",
+                "page",
+            ]),
             Route::GitLabItem => Some(&["kind", "project", "iid", "section", "page", "q"]),
+            Route::GitLabMilestones => Some(&["project", "q"]),
             Route::GitLabMine => Some(&["tab"]),
             Route::ChatsThreads => Some(&["id"]),
             Route::Asset | Route::Index => None,
@@ -304,7 +335,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 100] = [
+pub const FIXED: [(&str, Route); 106] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -383,6 +414,7 @@ pub const FIXED: [(&str, Route); 100] = [
     ("/api/chats", Route::Chats),
     ("/api/chats/events", Route::ChatsEvents),
     ("/api/chats/diff", Route::ChatsDiff),
+    ("/api/chats/image", Route::ChatsImage),
     ("/api/chats/threads", Route::ChatsThreads),
     ("/api/chats/start", Route::ChatsStart),
     ("/api/chats/send", Route::ChatsSend),
@@ -392,15 +424,20 @@ pub const FIXED: [(&str, Route); 100] = [
     ("/api/chats/rename", Route::ChatsRename),
     ("/api/chats/unqueue", Route::ChatsUnqueue),
     ("/api/chats/permit", Route::ChatsPermit),
+    ("/api/schedules", Route::Schedules),
+    ("/api/schedules/save", Route::SchedulesSave),
+    ("/api/schedules/act", Route::SchedulesAct),
     ("/api/settings/upstreams", Route::Upstreams),
     ("/api/settings/upstreams/remove", Route::UpstreamsRemove),
     ("/api/settings/upstreams/order", Route::UpstreamsOrder),
+    ("/api/settings/upstreams/redirect", Route::UpstreamsRedirect),
     ("/api/repos/remove", Route::ReposRemove),
     ("/api/mirrors/delete", Route::MirrorsDelete),
     ("/api/settings/migrations", Route::Migrations),
     ("/api/settings/migrations/apply", Route::MigrationsApply),
     ("/api/gitlab/list", Route::GitLabList),
     ("/api/gitlab/item", Route::GitLabItem),
+    ("/api/gitlab/milestones", Route::GitLabMilestones),
     ("/api/gitlab/mine", Route::GitLabMine),
     ("/api/gitlab/watch", Route::GitLabWatchList),
     ("/api/gitlab/update", Route::GitLabUpdate),
@@ -408,7 +445,7 @@ pub const FIXED: [(&str, Route); 100] = [
 ];
 
 /// 帶 ID 的 API 路徑 (`{id}` 為正整數)；與 [`FIXED`] 合起來是全部的 API
-pub const WITH_ID: [&str; 10] = [
+pub const WITH_ID: [&str; 11] = [
     "/api/tasks/{id}/cancel",
     "/api/tasks/{id}/requeue",
     "/api/tasks/{id}/reopen",
@@ -419,6 +456,7 @@ pub const WITH_ID: [&str; 10] = [
     "/api/approvals/{id}/approve",
     "/api/approvals/{id}/deny",
     "/api/approvals/{id}/reply",
+    "/api/approvals/{id}/text",
 ];
 
 /// 路徑 → 路由；API 以外的路徑一律是頁面或靜態檔。未知的 API 路徑為 `None` (404)。
@@ -447,6 +485,7 @@ pub fn route(path: &str) -> Option<Route> {
         ["", "api", "tasks", n, "drafts", "publish"] => Some(TaskDraftPublish(id(n)?)),
         ["", "api", "tasks", n, "drafts", "delete"] => Some(TaskDraftDelete(id(n)?)),
         ["", "api", "approvals", n, "reply"] => Some(ApprovalReply(id(n)?)),
+        ["", "api", "approvals", n, "text"] => Some(ApprovalText(id(n)?)),
         ["", "api", "approvals", n, "approve"] => Some(Decide(id(n)?, true)),
         ["", "api", "approvals", n, "deny"] => Some(Decide(id(n)?, false)),
         _ => None,
@@ -677,6 +716,7 @@ mod tests {
         assert_eq!(Route::TaskDrafts(one).method(), Method::GET);
         assert_eq!(Route::TaskDrafts(one).body_limit(), 0);
         assert_eq!(Route::ApprovalReply(one).method(), Method::GET);
+        assert_eq!(Route::ApprovalText(one).method(), Method::GET);
         for r in [Route::TaskDraftPublish(one), Route::TaskDraftDelete(one)] {
             assert_eq!(r.method(), Method::POST, "{r:?}");
             assert_eq!(r.body_limit(), SMALL_BODY, "{r:?}");

@@ -1,13 +1,13 @@
-//! WebUI 的 GitLab 頁 (`docs/web/gitlab.md`)：`gitlab.list`、`gitlab.item`、`gitlab.mine`、`gitlab.watch_list`、
+//! WebUI 的 GitLab 頁 (`docs/web/gitlab.md`)：`gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list`、
 //! `gitlab.update`、`gitlab.watch`、`gitlab.seen`。
 //!
 //! 一律經 daemon 的 oberon 連線，以 bot 的身分讀寫。core 在 oberon 之外再檢查一次：
 //! - 範圍：每一列與詳細的專案 (id 與 oberon 回報的路徑) 要在 `gitlab` 的範圍內，扣掉 `gitlab.exclude`
 //! - 內容：所有字串遮蔽秘密、隱藏字元換成 `�`；作者不在信任名單的標 `untrusted`
-//! - 寫入：留言與描述照 agent 的規則清洗 (含秘密時整則拒絕)；`create_mr` 的分支要以 `gitlab.branch_prefix` 開頭；
+//! - 寫入：留言與描述照 agent 的規則清洗；已設定的秘密一律拒絕，key 形狀要使用者確認 ([`check_keys`])；`create_mr` 的分支要以 `gitlab.branch_prefix` 開頭；
 //!   送出前寫稽核 (`gitlab_web`)，寫不進去就不送
 //!
-//! 清單與詳細快取 [`CACHE_MS`]，寫入後整個清除。追蹤的輪詢見 [`poll`] (daemon 每 [`POLL_EVERY`] 一次)。
+//! 清單與詳細快取 [`CACHE_MS`] (merge 狀態未定的概要較短)，寫入後整個清除。追蹤的輪詢見 [`poll`] (daemon 每 [`POLL_EVERY`] 一次)。
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -16,12 +16,13 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use uran_web_proto::Username;
 use uran_web_proto::gitlab::{
-    Action, GitLabItem, GitLabList, GitLabMine, GitLabRef, GitLabUpdate, GitLabWatch, Kind, Section,
+    Action, GitLabItem, GitLabList, GitLabMilestones, GitLabMine, GitLabRef, GitLabUpdate, GitLabWatch, Kind, Section,
 };
 
 use super::Context;
 use super::oberon::Oberon;
 use super::web::{Masker, OpResult, approval_view, audit_first, internal, task_view};
+use super::web_review::{KeyCheck, check_keys};
 use crate::config::GitlabConfig as GitLabConfig;
 use crate::sanitize::{self, Policy};
 use crate::tasks::Store;
@@ -29,14 +30,29 @@ use crate::tasks::gitlab_watch::{Added, Item, news, state_of};
 
 /// 清單與詳細的快取時間
 pub const CACHE_MS: u128 = 15_000;
+/// GitLab 還在計算能不能 merge 的概要：前端每幾秒重讀，快取要比它短
+const PENDING_CACHE_MS: u128 = 2_000;
 /// 快取的項目上限 (超過時整個清除)
 const CACHE_MAX: usize = 200;
 /// 追蹤的輪詢間隔
 pub const POLL_EVERY: Duration = Duration::from_secs(120);
 /// oberon 的讀寫逾時 (GitLab 的 API 呼叫，merge 也在這之內)
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// `gitlab.update` 的三次查詢與寫入合計的上限：titania 等寫入類 90 秒，回覆要在這之前 (否則寫入已生效卻顯示逾時，
+/// 使用者重送就重複留言)
+const UPDATE_WITHIN: Duration = Duration::from_secs(80);
+const _: () = assert!(UPDATE_WITHIN.as_secs() < 90);
+/// 其中寫入前查詢的上限
+const CHECK_WITHIN: Duration = Duration::from_secs(25);
 
-type Cache = Mutex<HashMap<String, (Instant, Value)>>;
+#[derive(Default)]
+struct CacheState {
+    entries: HashMap<String, (Instant, Value)>,
+    /// 每次清除加一：清除之前開始的讀取不放進快取 (結果可能是寫入前的)
+    generation: u64,
+}
+
+type Cache = Mutex<CacheState>;
 
 /// 清單一列的 uran 任務：編號、狀態、處理中或指定的 Agent
 fn task_ref(mask: &Masker, t: &crate::tasks::Task) -> Value {
@@ -50,30 +66,59 @@ fn cache() -> &'static Cache {
 }
 
 fn clear_cache() {
-    cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    clear(cache());
+}
+
+fn clear(cache: &Cache) {
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    c.entries.clear();
+    c.generation += 1;
 }
 
 /// oberon 的讀取 (同一個 op 與參數 [`CACHE_MS`] 內用快取)
 fn cached_call(link: &Oberon, op: &str, args: Value) -> std::result::Result<Value, String> {
     let key = format!("{op} {args}");
-    if let Some((at, v)) = cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key)
-        && at.elapsed().as_millis() < CACHE_MS
-    {
-        return Ok(v.clone());
+    cached(cache(), key, || link.call(op, args, TIMEOUT).map_err(|e| e.0))
+}
+
+/// 一筆結果的快取時間 (清單與分頁沒有 merge 狀態)
+fn cache_ms(v: &Value) -> u128 {
+    match v.get("detailed_merge_status").and_then(Value::as_str) {
+        Some("checking" | "unchecked" | "preparing") => PENDING_CACHE_MS,
+        _ => CACHE_MS,
     }
-    let v = link.call(op, args, TIMEOUT).map_err(|e| e.0)?;
-    let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
-    if c.len() >= CACHE_MAX {
-        c.clear();
+}
+
+fn cached(
+    cache: &Cache,
+    key: String,
+    read: impl FnOnce() -> std::result::Result<Value, String>,
+) -> std::result::Result<Value, String> {
+    let generation = {
+        let c = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, v)) = c.entries.get(&key)
+            && at.elapsed().as_millis() < cache_ms(v)
+        {
+            return Ok(v.clone());
+        }
+        c.generation
+    };
+    let v = read()?;
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if c.generation == generation {
+        if c.entries.len() >= CACHE_MAX {
+            c.entries.clear();
+        }
+        c.entries.insert(key, (Instant::now(), v.clone()));
     }
-    c.insert(key, (Instant::now(), v.clone()));
     Ok(v)
 }
 
 /// 詳細 (概要) 的快取中這個項目的狀態
 fn cached_state(it: &Item) -> Option<Value> {
     let c = cache().lock().unwrap_or_else(|e| e.into_inner());
-    c.iter()
+    c.entries
+        .iter()
         .filter(|(k, (at, _))| k.starts_with("web_item ") && at.elapsed().as_millis() < CACHE_MS)
         .map(|(_, (_, v))| v)
         .find(|v| row_item(v).as_ref() == Some(it) && v.get("user_notes_count").is_some())
@@ -87,9 +132,14 @@ fn cached_state(it: &Item) -> Option<Value> {
         })
 }
 
+/// 啟動時與目前存檔的設定中較嚴格的一方 (同 daemon 處理 agent 的請求)：排除專案、縮小範圍、停用立即生效
+fn saved_scope(ctx: &Context) -> GitLabConfig {
+    ctx.cfg.gitlab.current(&ctx.home)
+}
+
 /// GitLab 啟用且 oberon 已連線
 pub(super) fn link(ctx: &Context) -> std::result::Result<Arc<Oberon>, String> {
-    if !ctx.cfg.gitlab.enabled {
+    if !saved_scope(ctx).enabled {
         return Err("GitLab is not enabled (gitlab.enabled)".into());
     }
     super::web_review::link()
@@ -151,7 +201,7 @@ fn decorate(
     rows: &[Value],
     with_news: bool,
 ) -> std::result::Result<Vec<Value>, String> {
-    let cfg = &ctx.cfg.gitlab;
+    let cfg = &saved_scope(ctx);
     let rows: Vec<(Item, Value)> = rows
         .iter()
         .filter(|r| in_scope(cfg, r))
@@ -207,6 +257,27 @@ pub(super) fn list(
     if let Some(u) = &a.author {
         args["author"] = json!(u.as_str());
     }
+    if let Some(u) = &a.assignee {
+        args["assignee"] = json!(u.as_str());
+    }
+    if let Some(u) = &a.reviewer {
+        args["reviewer"] = json!(u.as_str());
+    }
+    if let Some(m) = &a.milestone {
+        args["milestone"] = json!(m.as_str());
+    }
+    if let Some(d) = a.draft {
+        args["draft"] = json!(d);
+    }
+    if let Some(b) = &a.target {
+        args["target"] = json!(b.as_str());
+    }
+    if let Some(u) = a.updated {
+        args["updated"] = serde_json::to_value(u).map_err(|e| e.to_string())?;
+    }
+    if let Some(s) = a.sort {
+        args["sort"] = serde_json::to_value(s).map_err(|e| e.to_string())?;
+    }
     if let Some(p) = a.page {
         args["page"] = json!(p.get());
     }
@@ -221,7 +292,7 @@ pub(super) fn list(
 
 /// `gitlab.item`：`uran` 分頁由 core (這個項目的任務與等待中的核准)，其餘經 oberon
 pub(super) fn item(ctx: &Context, link: &Oberon, store: &Store, mask: &Masker, a: &GitLabItem) -> OpResult {
-    let cfg = &ctx.cfg.gitlab;
+    let cfg = &saved_scope(ctx);
     let it = item_of(a.kind, a.project.get(), a.iid.get());
     if a.section == Section::Uran {
         // 範圍以 oberon 的概要確認 (快取)：範圍外的項目不回任務
@@ -265,6 +336,21 @@ pub(super) fn item(ctx: &Context, link: &Oberon, store: &Store, mask: &Masker, a
     Ok(v)
 }
 
+/// `gitlab.milestones`：專案可用的 milestone。範圍以要求的 id、oberon 回報的 id 與路徑確認
+pub(super) fn milestones(ctx: &Context, link: &Oberon, mask: &Masker, a: &GitLabMilestones) -> OpResult {
+    let cfg = &saved_scope(ctx);
+    let mut args = json!({"project_id": a.project.get()});
+    if let Some(q) = &a.q {
+        args["search"] = json!(q.as_str());
+    }
+    let mut v = cached_call(link, "web_milestones", args).map_err(|e| mask.field(&e))?;
+    if v.get("project_id").and_then(Value::as_u64) != Some(a.project.get()) || !in_scope(cfg, &v) {
+        return Err("the project is not in the gitlab scope".into());
+    }
+    clean(&mut v, mask, cfg, "");
+    Ok(v)
+}
+
 /// `gitlab.mine`：列帶上次開啟後的新動態
 pub(super) fn mine(
     ctx: &Context,
@@ -282,7 +368,7 @@ pub(super) fn mine(
 
 /// `gitlab.watch_list`：追蹤的項目 (有新動態的在前)；GitLab 沒有連線時也回保存的狀態
 pub(super) fn watch_list(ctx: &Context, store: &Store, mask: &Masker, actor: &Username) -> OpResult {
-    let cfg = &ctx.cfg.gitlab;
+    let cfg = &saved_scope(ctx);
     if !cfg.enabled {
         return Err("GitLab is not enabled (gitlab.enabled)".into());
     }
@@ -316,12 +402,17 @@ pub(super) fn watch_list(ctx: &Context, store: &Store, mask: &Masker, actor: &Us
 }
 
 /// 一個項目目前的狀態 (oberon `web_watch`)：不存在、範圍外或機密時 `None`
-fn current(link: &Oberon, cfg: &GitLabConfig, it: &Item) -> std::result::Result<Option<Value>, String> {
+fn current(
+    link: &Oberon,
+    cfg: &GitLabConfig,
+    it: &Item,
+    within: Duration,
+) -> std::result::Result<Option<Value>, String> {
     let v = link
         .call(
             "web_watch",
             json!({"items": [{"kind": it.kind, "project_id": it.project_id, "iid": it.iid}]}),
-            TIMEOUT,
+            within,
         )
         .map_err(|e| e.0)?;
     let row = v
@@ -348,7 +439,7 @@ pub(super) fn watch(
         store.watch_remove(user, &it).map_err(internal)?;
         return Ok(json!({}));
     }
-    let state = current(link, &ctx.cfg.gitlab, &it)
+    let state = current(link, &saved_scope(ctx), &it, TIMEOUT)
         .map_err(|e| mask.field(&e))?
         .ok_or("the item does not exist, is not in the gitlab scope or is confidential")?;
     // 滿了的不寫稽核
@@ -375,13 +466,10 @@ fn watch_fields(it: &Item, watch: bool) -> Value {
     json!({"action": "watch", "kind": it.kind, "project_id": it.project_id, "iid": it.iid, "watch": watch})
 }
 
-/// `gitlab.seen`：記下開啟 (10 秒內同一個項目只記一次)，清除追蹤的新動態；詳細的快取沒有概要時不記
+/// `gitlab.seen`：記下開啟 (10 秒內狀態沒變時只記一次)，清除追蹤的新動態；詳細的快取沒有概要時不記
 pub(super) fn seen(store: &Store, actor: &Username, a: &GitLabRef) -> OpResult {
     let it = item_of(a.kind, a.project.get(), a.iid.get());
     let user = actor.as_str();
-    if store.seen_recent(user, &it).map_err(internal)? {
-        return Ok(json!({"recorded": false}));
-    }
     // 當時的狀態：取自詳細的快取 (不另外查 GitLab)。沒有時不記：清掉新動態卻沒有新基準，下次比對會再算一次
     let Some(state) = cached_state(&it) else {
         return Ok(json!({"recorded": false}));
@@ -390,19 +478,10 @@ pub(super) fn seen(store: &Store, actor: &Username, a: &GitLabRef) -> OpResult {
     Ok(json!({"recorded": recorded}))
 }
 
-/// 留言與描述的清洗：含秘密 (uran 的秘密與 key 樣式) 時整則拒絕，之後照 agent 的規則清洗 (不加 agent 的前綴)
-fn clean_body(
-    ctx: &Context,
-    mask: &Masker,
-    kind: &str,
-    body: &str,
-    allow_empty: bool,
-) -> std::result::Result<String, String> {
+/// 留言與描述的清洗 (秘密與 key 形狀已由 [`update`] 檢查)：照 agent 的規則清洗 (不加 agent 的前綴)
+fn clean_body(ctx: &Context, kind: &str, body: &str, allow_empty: bool) -> std::result::Result<String, String> {
     if body.is_empty() && allow_empty {
         return Ok(String::new());
-    }
-    if mask.leaks(body) {
-        return Err("the text contains a uran secret or a key; remove it first".into());
     }
     // 清洗規則：啟動時與目前存檔的設定中較嚴格的一方 (同 daemon；收緊立即生效)。讀不到時不送出 (fail closed)
     let saved = crate::config::Config::load(&ctx.home).map_err(|_| "cannot read settings.toml".to_string())?;
@@ -415,6 +494,34 @@ fn clean_body(
     Ok(out)
 }
 
+/// 操作中使用者寫的文字 (欄位, 內容)：會出現在 GitLab 上的都要列 (新的 [`Action`] 沒有列出就不能編譯)
+fn user_texts(a: &Action) -> Vec<(&'static str, &str)> {
+    match a {
+        Action::Comment { body, .. } => vec![("body", body.as_str())],
+        Action::Edit { title, description, .. } => title
+            .iter()
+            .map(|t| ("title", t.as_str()))
+            .chain(description.iter().map(|d| ("description", d.as_str())))
+            .collect(),
+        Action::CreateMr { branch, title } => vec![("branch", branch.as_str()), ("title", title.as_str())],
+        // 專案已有的 label、username、id、commit、日期、開關
+        Action::Labels { .. }
+        | Action::Resolve { .. }
+        | Action::Reviewers { .. }
+        | Action::Assignees { .. }
+        | Action::Milestone { .. }
+        | Action::Draft { .. }
+        | Action::Approve { .. }
+        | Action::Unapprove { .. }
+        | Action::Merge { .. }
+        | Action::RetryPipeline { .. }
+        | Action::State { .. }
+        | Action::DeleteNote { .. }
+        | Action::DueDate { .. }
+        | Action::Confidential { .. } => Vec::new(),
+    }
+}
+
 /// `gitlab.update`：core 的檢查 → 稽核 → oberon `web_update`
 pub(super) fn update(
     ctx: &Context,
@@ -424,11 +531,13 @@ pub(super) fn update(
     actor: &Username,
     a: &GitLabUpdate,
 ) -> OpResult {
-    let cfg = &ctx.cfg.gitlab;
+    let cfg = &saved_scope(ctx);
     let kind = a.kind.as_str();
     let it = item_of(a.kind, a.project.get(), a.iid.get());
+    let until = Instant::now() + UPDATE_WITHIN;
+    let left = || until.saturating_duration_since(Instant::now());
     // core 的範圍檢查 (oberon 回報的路徑)：不存在、範圍外、機密的不送出
-    current(link, cfg, &it)
+    current(link, cfg, &it, CHECK_WITHIN)
         .map_err(|e| mask.field(&e))?
         .ok_or("the item does not exist, is not in the gitlab scope or is confidential")?;
     let mut action = serde_json::to_value(&a.action).map_err(|e| e.to_string())?;
@@ -438,20 +547,25 @@ pub(super) fn update(
         "project_id": a.project.get(),
         "iid": a.iid.get(),
     });
+    // 確認綁定送到哪裡與所有參數 (含公開或 internal)；`updated_at` 只防蓋掉別人的修改，重讀後不必再確認
+    let mut target = json!([kind, a.project.get(), a.iid.get(), action]);
+    if let Some(m) = target[3].as_object_mut() {
+        m.remove("updated_at");
+    }
+    match check_keys(ctx, mask, &user_texts(&a.action), &target, a.confirm.as_ref())? {
+        KeyCheck::Ask(w) => return Ok(json!({"ok": false, "key_warning": w})),
+        KeyCheck::Send(hits) if !hits.is_empty() => fields["key_shapes_confirmed"] = json!(hits),
+        KeyCheck::Send(_) => {}
+    }
     match &a.action {
         Action::Comment { body, .. } => {
-            let b = clean_body(ctx, mask, kind, body.as_str(), false)?;
+            let b = clean_body(ctx, kind, body.as_str(), false)?;
             fields["sha256"] = json!(crate::assets::sha256_hex(b.as_bytes()));
             action["body"] = json!(b);
         }
-        Action::Edit { title, description, .. } => {
-            if let Some(t) = title
-                && mask.leaks(t.as_str())
-            {
-                return Err("the title contains a uran secret or a key; remove it first".into());
-            }
+        Action::Edit { description, .. } => {
             if let Some(d) = description {
-                let b = clean_body(ctx, mask, kind, d.as_str(), true)?;
+                let b = clean_body(ctx, kind, d.as_str(), true)?;
                 action["description"] = json!(b);
             }
             let content = format!(
@@ -466,16 +580,13 @@ pub(super) fn update(
             fields["sha"] = json!(sha.as_str());
             fields["squash"] = json!(squash);
         }
-        Action::CreateMr { branch, title } => {
+        Action::CreateMr { branch, .. } => {
             let prefix = &cfg.branch_prefix;
             if prefix.is_empty()
                 || !branch.as_str().starts_with(prefix.as_str())
                 || branch.as_str().len() <= prefix.len()
             {
                 return Err(format!("the branch must start with gitlab.branch_prefix ({prefix})"));
-            }
-            if mask.leaks(title.as_str()) {
-                return Err("the title contains a uran secret or a key; remove it first".into());
             }
         }
         _ => {}
@@ -487,14 +598,14 @@ pub(super) fn update(
     action["kind"] = json!(kind);
     action["project_id"] = json!(a.project.get());
     action["iid"] = json!(a.iid.get());
-    let res = link.call("web_update", action, TIMEOUT);
+    let res = link.call("web_update", action, left().min(TIMEOUT));
     clear_cache();
     match res {
         Ok(v) => {
             fields["result"] = json!("ok");
             let _ = audit_first(ctx, "gitlab_web", Some(actor), fields);
-            // 自己的操作不算新動態：記下操作後的狀態 (清除追蹤的新動態)
-            if let Ok(Some(after)) = current(link, cfg, &it) {
+            // 自己的操作不算新動態：記下操作後的狀態 (清除追蹤的新動態)；只用剩下的時間，來不及就不記
+            if let Ok(Some(after)) = current(link, cfg, &it, left()) {
                 let _ = store.seen_set(actor.as_str(), &it, &after);
             }
             let mut v = v;
@@ -511,7 +622,8 @@ pub(super) fn update(
 }
 
 /// 追蹤的輪詢 (daemon)：所有使用者追蹤的項目經 oberon `web_watch` 查一次，
-/// 累積新動態；已刪除、範圍外或機密的移除。GitLab 的錯誤時整次跳過 (不誤刪)
+/// 累積新動態；已刪除、範圍外或機密的移除。GitLab 的錯誤時整次跳過 (不誤刪)；
+/// 某個專案暫時讀不到時 oberon 不回傳它的項目，這裡維持原樣
 pub fn poll(store: &Store, cfg: &GitLabConfig, link: &Oberon) -> crate::error::Result<()> {
     let all = store.watch_all()?;
     let mut items: Vec<Item> = all.into_iter().map(|w| w.item).collect();
@@ -545,6 +657,46 @@ mod tests {
     use super::*;
     use crate::config::{Config, ProjectRef};
 
+    /// 寫入 (清快取) 之前開始的讀取，完成後不放進快取；之後的讀取照常快取
+    /// GitLab 還在計算能不能 merge：不沿用 15 秒的快取，重讀才看得到結果
+    #[test]
+    fn a_pending_merge_status_is_cached_briefly() {
+        for s in ["checking", "unchecked", "preparing"] {
+            assert_eq!(cache_ms(&json!({"detailed_merge_status": s})), 2_000);
+        }
+        assert_eq!(cache_ms(&json!({"detailed_merge_status": "mergeable"})), 15_000);
+        assert_eq!(cache_ms(&json!({"items": []})), 15_000);
+        let c = Cache::default();
+        let old = Instant::now()
+            .checked_sub(Duration::from_secs(3))
+            .expect("uptime over 3 s");
+        for (key, status) in [("a", "checking"), ("b", "mergeable")] {
+            let v = json!({"detailed_merge_status": status});
+            c.lock().unwrap().entries.insert(key.into(), (old, v));
+        }
+        let read = |k: &str| cached(&c, k.into(), || Ok(json!("new"))).unwrap();
+        assert_eq!(read("a"), json!("new"));
+        assert_ne!(read("b"), json!("new"));
+    }
+
+    #[test]
+    fn reads_started_before_a_write_are_not_cached() {
+        let c = Cache::default();
+        let read = |v: i64, during: &dyn Fn()| {
+            cached(&c, "k".into(), || {
+                during();
+                Ok(json!(v))
+            })
+            .unwrap()
+        };
+        let clear = || clear(&c);
+        assert_eq!(read(1, &clear), 1, "the caller still gets its result");
+        assert_eq!(read(2, &|| ()), 2, "the old result was not kept");
+        assert_eq!(read(3, &|| ()), 2, "cached");
+        clear();
+        assert_eq!(read(4, &|| ()), 4);
+    }
+
     fn ctx() -> (tempfile::TempDir, Context) {
         let tmp = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
@@ -554,6 +706,8 @@ mod tests {
         cfg.gitlab.groups = vec!["team".into()];
         cfg.gitlab.exclude.projects = vec![ProjectRef::Id(99)];
         cfg.gitlab.trigger_users = vec!["alice".into()];
+        cfg.gitlab.bot_username = "uran-bot".into();
+        cfg.save(&home).unwrap();
         (tmp, Context::for_test(home, cfg))
     }
 
@@ -593,6 +747,61 @@ mod tests {
         for r in &out {
             serde_json::from_value::<uran_web_proto::gitlab_view::Row>(r.clone()).unwrap();
         }
+    }
+
+    /// 啟動後存檔的收緊立即生效 (繞過)：排除的專案 (路徑大小寫變形) 不列出、讀不到、也不能寫入；停用時整頁關閉；
+    /// 啟動後放寬的不生效
+    #[test]
+    fn saved_tightening_applies_without_restart() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let m = Masker::new(&[]);
+        let log: Log = Default::default();
+        let link = fake(log.clone(), |op, a| match op {
+            "web_watch" => {
+                let mut r = row(41, "team/late", a["items"][0]["iid"].as_u64().unwrap(), "alice");
+                r["gone"] = json!(false);
+                json!({"items": [r]})
+            }
+            "web_item" => row(41, "team/late", a["iid"].as_u64().unwrap(), "alice"),
+            _ => json!({}),
+        });
+        let rows = [row(41, "team/late", 1, "alice"), row(1, "team/api", 2, "alice")];
+        let listed = || decorate(&c, &s, &m, "admin", &rows, false).unwrap().len();
+        let get = |iid: u64| {
+            let a = serde_json::from_value(json!({"kind": "mr", "project": 41, "iid": iid, "section": "overview"}))
+                .unwrap();
+            item(&c, &link, &s, &m, &a)
+        };
+        let comment = || {
+            let a = update_of(json!({"kind": "mr", "project": 41, "iid": 1, "action": "comment", "body": "hi"}));
+            update(&c, &link, &s, &m, &actor(), &a)
+        };
+        assert_eq!(listed(), 2);
+        get(9001).unwrap();
+        comment().unwrap();
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.gitlab.exclude.projects.push(ProjectRef::Path("Team/LATE".into()));
+        cfg.gitlab.groups.push("other".into());
+        cfg.save(&c.home).unwrap();
+        assert_eq!(listed(), 1);
+        assert_eq!(
+            decorate(&c, &s, &m, "admin", &[row(5, "other/x", 1, "alice")], false)
+                .unwrap()
+                .len(),
+            0,
+            "loosening waits for a restart"
+        );
+        // 快取的內容與沒讀過的都一樣
+        assert!(get(9001).unwrap_err().contains("not in the gitlab scope"));
+        assert!(get(9002).unwrap_err().contains("not in the gitlab scope"));
+        log.lock().unwrap().clear();
+        assert!(comment().unwrap_err().contains("not in the gitlab scope"));
+        assert!(log.lock().unwrap().iter().all(|(op, _)| op != "web_update"));
+        cfg.gitlab.enabled = false;
+        cfg.save(&c.home).unwrap();
+        assert!(super::link(&c).err().unwrap().contains("not enabled"));
+        assert!(watch_list(&c, &s, &m, &actor()).is_err());
     }
 
     #[test]
@@ -739,6 +948,140 @@ mod tests {
         assert!(!audit.contains("@alice"), "留言內容不記，只記 SHA-256");
     }
 
+    /// 使用者送出的文字含 key 形狀：先回位置 (不含內容、不送出、不寫稽核)，帶 `confirm` 才送出並記在稽核。
+    /// 繞過：確認別的內容、別的項目、改成公開、換欄位都要重新確認；已設定的秘密與讀不到秘密時不能確認
+    #[test]
+    fn key_shapes_need_a_confirmation_bound_to_the_content() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let m = Masker::new(&["topsecretvalue".into()]);
+        let all: Log = Default::default();
+        let l = fake(all.clone(), |op, a| match op {
+            "web_watch" => {
+                let it = &a["items"][0];
+                json!({"items": [{"kind": it["kind"], "project_id": it["project_id"], "iid": it["iid"], "gone": false,
+                    "path": "team/api", "user_notes_count": 4, "state": "opened"}]})
+            }
+            _ => json!({"ok": true}),
+        });
+        let sent = || all.lock().unwrap().iter().filter(|(op, _)| op == "web_update").count();
+        let audit = || -> String {
+            std::fs::read_dir(c.home.path(crate::audit::HOST_DIR))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| std::fs::read_to_string(e.path()).unwrap())
+                .collect()
+        };
+        let run = |v: &Value| update(&c, &l, &s, &m, &actor(), &update_of(v.clone()));
+        let with = |v: &Value, k: &str, x: Value| {
+            let mut v = v.clone();
+            v[k] = x;
+            v
+        };
+        let key = concat!("glpat-", "a1B2c3D4e5F6g7H8i9J0");
+        let time = "2026-12-01T00:00:00Z";
+        let note = json!({"kind": "mr", "project": 1, "iid": 2, "action": "comment", "body": format!("see\n{key}"), "internal": true});
+        // 每一種使用者寫的文字都要確認
+        for (v, field, line) in [
+            (note.clone(), "body", 2),
+            (
+                with(&with(&note, "discussion_id", json!("ab12")), "internal", json!(false)),
+                "body",
+                2,
+            ),
+            (
+                json!({"kind": "mr", "project": 1, "iid": 2, "action": "edit", "title": key, "updated_at": time}),
+                "title",
+                1,
+            ),
+            (
+                json!({"kind": "issue", "project": 1, "iid": 2, "action": "edit", "description": format!("\n\n{key}"), "updated_at": time}),
+                "description",
+                3,
+            ),
+            (
+                json!({"kind": "issue", "project": 1, "iid": 2, "action": "create_mr", "branch": "uran/x", "title": key}),
+                "title",
+                1,
+            ),
+            (
+                json!({"kind": "issue", "project": 1, "iid": 2, "action": "create_mr", "branch": format!("uran/{key}"), "title": "t"}),
+                "branch",
+                1,
+            ),
+        ] {
+            let before = (sent(), audit());
+            let r = run(&v).unwrap();
+            assert_eq!(r["ok"], false, "{v}");
+            let w = &r["key_warning"];
+            assert_eq!(w["hits"], json!([{"field": field, "line": line, "kind": "glpat-"}]));
+            assert_eq!(w["total"], 1);
+            assert!(!r.to_string().contains("a1B2c3"), "the key is not echoed: {r}");
+            assert_eq!((sent(), audit()), before, "nothing sent or audited");
+            // 確認後送出
+            let ok = run(&with(&v, "confirm", w["confirm"].clone())).unwrap();
+            assert_eq!(ok["ok"], true, "{ok}");
+            assert_eq!(sent(), before.0 + 1);
+        }
+        let log = audit();
+        assert!(
+            log.contains(r#""key_shapes_confirmed":[{"#) && !log.contains("a1B2c3"),
+            "{log}"
+        );
+        // 綁定內容與目標：任何一項不同都重新確認
+        let ok = run(&note).unwrap()["key_warning"]["confirm"].clone();
+        let n = sent();
+        for other in [
+            with(&note, "body", json!(format!("see\n{key}1"))),
+            with(&note, "body", json!(format!("see \n{key}"))),
+            with(&note, "internal", json!(false)),
+            with(&note, "iid", json!(3)),
+            with(&note, "project", json!(2)),
+            with(&note, "kind", json!("issue")),
+            json!({"kind": "mr", "project": 1, "iid": 2, "action": "edit", "description": note["body"], "updated_at": time}),
+        ] {
+            let r = run(&with(&other, "confirm", ok.clone())).unwrap();
+            assert!(r["key_warning"]["confirm"] != ok && r["ok"] == false, "{other}: {r}");
+        }
+        assert_eq!(sent(), n);
+        // 標題與描述一起送：兩邊的位置都列出；重讀後 updated_at 不同不必再確認
+        let both = json!({"kind": "mr", "project": 1, "iid": 2, "action": "edit", "title": key, "description": key, "updated_at": time});
+        let w = run(&both).unwrap()["key_warning"].clone();
+        assert_eq!(
+            (w["hits"][0]["field"].clone(), w["hits"][1]["field"].clone()),
+            (json!("title"), json!("description"))
+        );
+        let later = with(&both, "updated_at", json!("2026-12-02T00:00:00Z"));
+        assert_eq!(run(&with(&later, "confirm", w["confirm"].clone())).unwrap()["ok"], true);
+        // 位置最多 20 處，總數照實
+        let many = with(&note, "body", json!(vec![key; 25].join("\n")));
+        let w = run(&many).unwrap()["key_warning"].clone();
+        assert_eq!((w["hits"].as_array().unwrap().len(), &w["total"]), (20, &json!(25)));
+        // 已設定的秘密 (daemon 啟動後才設定的也算)：先於警告，帶確認也拒絕
+        let n = sent();
+        let v = with(&note, "body", json!(format!("{key} topsecretvalue")));
+        assert!(run(&v).unwrap_err().contains("uran secret"));
+        assert!(
+            run(&with(&v, "confirm", ok.clone()))
+                .unwrap_err()
+                .contains("uran secret")
+        );
+        crate::secrets::set(&c.home, "github", key).unwrap();
+        for v in [note.clone(), with(&note, "confirm", ok.clone())] {
+            let e = run(&v).unwrap_err();
+            assert!(e.contains("uran secret") && !e.contains("a1B2c3"), "{e}");
+        }
+        // 有秘密讀不到：不能確定它不是已設定的，拒絕
+        crate::secrets::set(&c.home, "github", "another-secret-value").unwrap();
+        assert!(run(&note).is_ok());
+        std::fs::write(crate::secrets::path(&c.home, "github").unwrap(), [0xff, 0xfe]).unwrap();
+        for v in [note.clone(), with(&note, "confirm", ok.clone())] {
+            assert!(run(&v).unwrap_err().contains("cannot be checked"));
+        }
+        assert_eq!(sent(), n);
+    }
+
     #[test]
     fn updates_outside_the_scope_are_refused_by_core() {
         let (_t, c) = ctx();
@@ -852,6 +1195,40 @@ mod tests {
         assert!(get(501, "overview").unwrap_err().contains("not in the gitlab scope"));
     }
 
+    /// milestone 的選單 (繞過)：範圍外、排除、路徑穿越、回報別的專案都拒絕；標題遮蔽秘密
+    #[test]
+    fn milestones_outside_the_scope_are_refused() {
+        let (_t, c) = ctx();
+        let m = Masker::new(&["topsecretvalue".into()]);
+        let log: Log = Default::default();
+        let l = fake(log.clone(), |_, a| {
+            let id = a["project_id"].as_u64().unwrap();
+            let (path, reported) = match id {
+                602 => ("other/api", id),
+                603 => ("team/../other", id),
+                604 => ("team/api", 601),
+                605 => ("", id),
+                _ => ("TEAM/api", id),
+            };
+            json!({"items": [{"id": 5, "title": "v1 topsecretvalue\u{202E}", "group": true}], "more": false,
+                   "project_id": reported, "path": path})
+        });
+        let get = |id: u64| {
+            let a = serde_json::from_value(json!({"project": id, "q": "v1"})).unwrap();
+            milestones(&c, &l, &m, &a)
+        };
+        let v = get(601).unwrap();
+        assert_eq!(v["items"][0]["title"], json!("v1 [secret]\u{FFFD}"));
+        serde_json::from_value::<uran_web_proto::gitlab_view::MilestonesView>(v).unwrap();
+        assert_eq!(
+            log.lock().unwrap()[0],
+            ("web_milestones".to_string(), json!({"project_id": 601, "search": "v1"}))
+        );
+        for id in [602, 603, 604, 605, 99] {
+            assert!(get(id).unwrap_err().contains("not in the gitlab scope"), "{id}");
+        }
+    }
+
     #[test]
     fn opening_before_the_overview_arrives_keeps_the_news() {
         let (_t, c) = ctx();
@@ -872,7 +1249,7 @@ mod tests {
         assert_eq!(s.watch_list("admin").unwrap()[0].news, Some(json!({"notes": 1})));
         assert!(s.seen_states("admin", std::slice::from_ref(&it)).unwrap().is_empty());
         // 概要回來後：記下並清除
-        cache().lock().unwrap().insert(
+        cache().lock().unwrap().entries.insert(
             "web_item {\"test\":77}".into(),
             (
                 Instant::now(),
@@ -951,7 +1328,14 @@ mod tests {
             .unwrap();
         s.watch_add("admin", &x, &json!({"user_notes_count": 0, "state": "opened"}))
             .unwrap();
+        let unread = Item {
+            project_id: 2,
+            ..x.clone()
+        };
+        s.watch_add("admin", &unread, &json!({"user_notes_count": 0, "state": "opened"}))
+            .unwrap();
         let link = Oberon::fake(|_, _| {
+            // 專案 2 讀不到：沒有回傳
             Ok(json!({"items": [
                 {"kind": "mr", "project_id": 1, "iid": 1, "gone": false, "path": "team/api", "user_notes_count": 1, "sha": "a1", "pipeline": "failed", "state": "opened"},
                 {"kind": "issue", "project_id": 1, "iid": 2, "gone": true},
@@ -960,12 +1344,14 @@ mod tests {
         });
         poll(&s, &c.cfg.gitlab, &link).unwrap();
         let l = s.watch_list("admin").unwrap();
-        assert_eq!(l.len(), 1, "gone 與範圍外的移除");
-        assert_eq!(l[0].news, Some(json!({"push": true, "pipeline": "failed"})));
+        assert_eq!(l.len(), 2, "gone 與範圍外的移除，讀不到的留著");
+        let first = l.iter().find(|w| w.item == a).unwrap();
+        assert_eq!(first.news, Some(json!({"push": true, "pipeline": "failed"})));
+        assert!(l.iter().any(|w| w.item == unread && w.news.is_none()));
         // GitLab 的錯誤：不動
         let broken = Oberon::fake(|_, _| Err("HTTP 500".into()));
         assert!(poll(&s, &c.cfg.gitlab, &broken).is_err());
-        assert_eq!(s.watch_list("admin").unwrap().len(), 1);
+        assert_eq!(s.watch_list("admin").unwrap().len(), 2);
     }
 
     #[test]

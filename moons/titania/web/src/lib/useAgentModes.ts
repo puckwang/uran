@@ -11,8 +11,10 @@ import { useApi } from "./useApi";
 
 export interface AgentModes {
   agents: AgentView[] | null;
-  /** 名稱 → 詳細資料 (還沒讀到時為 null) */
+  /** 名稱 → 詳細資料 (還沒讀完第一次時為 null；讀取失敗的 Agent 不在內，見 failed) */
   details: Map<string, AgentDetail> | null;
+  /** 詳細資料讀取失敗的 Agent → 原因 */
+  failed: ReadonlyMap<string, string>;
   error: string | null;
   reload: () => void;
   /** 開著的模式 (清單的 modes 優先，否則依詳細資料)；還不知道時為 null */
@@ -25,21 +27,25 @@ export function useAgentModes(want: boolean | "auto" = true): AgentModes {
   const names = (list.data ?? []).filter((a) => a.configured).map((a) => a.name);
   const key = list.data === null ? null : names.join(",");
   const [map, setMap] = useState<Map<string, AgentDetail> | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [failed, setFailed] = useState<ReadonlyMap<string, string>>(new Map());
   const [tick, setTick] = useState(0);
   useEffect(() => {
     if (!details || key === null) return;
     let live = true;
     const want = key === "" ? [] : key.split(",");
-    Promise.all(want.map((n) => api<AgentDetail>(`/api/agents/detail${query({ name: n })}`)))
-      .then((ds) => {
-        if (!live) return;
-        setMap(new Map(ds.map((d) => [d.name, d])));
-        setError(null);
-      })
-      .catch((e: unknown) => {
-        if (live) setError(e instanceof ApiError ? e.message : "請求失敗");
+    void Promise.allSettled(want.map((n) => api<AgentDetail>(`/api/agents/detail${query({ name: n })}`))).then((rs) => {
+      if (!live) return;
+      // 讀取失敗的保留上次讀到的
+      setMap((old) => {
+        const next = new Map<string, AgentDetail>();
+        rs.forEach((r, i) => {
+          const d = r.status === "fulfilled" ? r.value : old?.get(want[i]!);
+          if (d) next.set(want[i]!, d);
+        });
+        return next;
       });
+      setFailed(new Map(rs.flatMap((r, i): [string, string][] => (r.status === "rejected" ? [[want[i]!, r.reason instanceof ApiError ? r.reason.message : "請求失敗"]] : []))));
+    });
     return () => {
       live = false;
     };
@@ -54,7 +60,8 @@ export function useAgentModes(want: boolean | "auto" = true): AgentModes {
     modesOf,
     agents: list.data,
     details: map,
-    error: error ?? list.error,
+    failed,
+    error: list.error,
     reload: () => {
       list.reload();
       setTick((t) => t + 1);

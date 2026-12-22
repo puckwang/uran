@@ -1,6 +1,7 @@
 //! 使用者層級的 Claude Code 設定 (`~/.uran/claude/`)：由使用者在主機上編輯 (`uran config edit claude`)
-//! 或在編輯容器內修改 (`uran agent --edit-claude`，結束後檢查並確認才套用)，唯讀掛載為 agent 的
-//! `~/.claude/settings.json`、`CLAUDE.md` 與 [`SUBDIRS`]。
+//! 或在編輯容器內修改 (`uran agent --edit-claude`，結束後檢查並確認才套用)。容器內唯讀：`CLAUDE.md` 在
+//! `/etc/uran/claude/CLAUDE.md`、[`SUBDIRS`] 在 `~/.claude/` 底下、[`PLUGINS`] 在 [`PLUGINS_MOUNT`]，`settings.json`
+//! 合併進 Environment 的；`~/.claude/CLAUDE.md`、`settings.json` 是 Environment 的 ([`ensure_environment_memory`])。
 //!
 //! agent 改不到：來源在資料目錄 (agent 與 oberon 都沒有掛載)；容器內的 `~/.claude` 本身是獨立的掛載點
 //! (來源 `~/.uran/agent/claude`，不在 agent home 裡)，不能改名或刪除，所以上面的唯讀掛載也搬不走；
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::home::{self, Home};
+use uran_web_proto::text::path_key;
 
 /// 資料目錄下的位置
 pub const DIR: &str = "claude";
@@ -37,10 +39,17 @@ pub const TREES: [&str; 7] = [
     PLUGINS,
 ];
 
-/// 每個檔案、[`SUBDIRS`] 底下的檔案總數、目錄層數 (`SUBDIRS` 本身為第 1 層) 的上限
+/// 每個檔案、[`TREES`] 底下的檔案總數、目錄層數 (`TREES` 本身為第 1 層) 的上限
 pub const MAX_FILE_BYTES: u64 = 256 * 1024;
-pub const MAX_FILES: usize = 1024;
-pub const MAX_DEPTH: usize = 8;
+pub const MAX_FILES: usize = 4096;
+pub const MAX_DEPTH: usize = 16;
+/// `skills/`、`plugins/` 可以帶圖片、PDF、字型等資源：單檔上限較大，也可以不是 UTF-8 ([`check_content`])
+pub const MAX_ASSET_BYTES: u64 = 8 * 1024 * 1024;
+const ASSET_TREES: [&str; 2] = ["skills", PLUGINS];
+/// 全部檔案合計的上限 (每次啟動都整個讀過)
+pub const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+/// 加入來源的目錄層數上限：來源可以是整個 repo，skill 之前的路徑不算進 [`MAX_DEPTH`] ([`check_content`] 檢查安裝後的路徑)
+pub const MAX_SOURCE_DEPTH: usize = 32;
 
 const DEFAULT_SETTINGS: &str = include_str!("../../runtime/claude-defaults/settings.json");
 const DEFAULT_MEMORY: &str = include_str!("../../runtime/claude-defaults/CLAUDE.md");
@@ -50,8 +59,20 @@ pub fn dir(home: &Home) -> PathBuf {
 }
 
 /// 建立 `~/.uran/claude/` 與缺少的檔案 (內建預設值)；已存在的檔案不覆蓋。回傳目錄並檢查內容 ([`check`])。
+///
+/// 都在時只讀取，不取鎖也不清除 `claude.new/`、`claude.old/` (可能是其他人的 [`replace`] 正在寫)；
+/// 缺少任何一項時持有 [`swap_lock`] 才復原與建立 (否則會在兩次 rename 之間建立預設值，讓設定遺失)。
 pub fn ensure(home: &Home) -> Result<PathBuf> {
     let dir = dir(home);
+    let complete = [SETTINGS, MEMORY]
+        .iter()
+        .chain(&TREES)
+        .all(|n| std::fs::symlink_metadata(dir.join(n)).is_ok());
+    if complete && home::check_private(&dir, true).is_ok() && check(&dir).is_ok() {
+        return Ok(dir);
+    }
+    // 缺少，或讀取途中被取代 (目錄暫時不在)：等進行中的取代完成後再看
+    let _lock = swap_lock(home)?;
     recover(home)?;
     home::ensure_private_dir(&dir)?;
     for (name, default) in [(SETTINGS, DEFAULT_SETTINGS), (MEMORY, DEFAULT_MEMORY)] {
@@ -85,7 +106,7 @@ pub fn fingerprint(dir: &Path) -> Result<String> {
 }
 
 /// 檢查 `~/.uran/claude/`：目錄與每個檔案都不是 symlink、擁有者為目前使用者、group/other 不可寫；
-/// 檔案是 UTF-8 且不超過上限；`settings.json` 必須是 JSON object。回傳 (相對路徑, 內容)，依路徑排序。
+/// 檔案不超過上限且編碼符合 ([`check_content`])；`settings.json` 必須是 JSON object。回傳 (相對路徑, 內容)，依路徑排序。
 /// 任何一項不符合就拒絕 (fail closed)，不改用預設值。
 pub fn check(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     check_owned(dir, true)?;
@@ -94,24 +115,80 @@ pub fn check(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
         let path = dir.join(name);
         files.push((name.to_string(), read_file(&path)?));
     }
+    let mut total = files.iter().map(|(_, d)| d.len() as u64).sum();
     for sub in TREES {
         // 舊版的資料目錄沒有 plugins/ (ensure 會建立；編輯容器的複本也可能沒有)
         if sub == PLUGINS && std::fs::symlink_metadata(dir.join(sub)).is_err() {
             continue;
         }
-        walk(dir, &dir.join(sub), 1, false, &mut files)?;
+        walk(dir, &dir.join(sub), 1, false, &mut total, &mut files)?;
     }
-    if files.len() > MAX_FILES + 2 {
-        return Err(Error::new(format!(
-            "{}: at most {MAX_FILES} files under {}",
-            dir.display(),
-            TREES.join(" and ")
-        )));
+    for (rel, data) in &files[2..] {
+        check_content(rel, data)?;
     }
+    check_size(tree_size(&files))?;
     check_settings(std::str::from_utf8(&files[0].1).unwrap_or_default())
         .map_err(|e| Error::new(format!("{}: {}", dir.join(SETTINGS).display(), e.0)))?;
     files.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(files)
+}
+
+/// 相對於 `~/.uran/claude/` 的路徑可以放資源檔 ([`ASSET_TREES`])
+fn is_asset_path(rel: &str) -> bool {
+    rel.split_once('/').is_some_and(|(tree, _)| ASSET_TREES.contains(&tree))
+}
+
+/// uran 無法把內容顯示給使用者看的檔案：不是 UTF-8，或含 NUL
+pub fn is_binary(data: &[u8]) -> bool {
+    data.contains(&0) || std::str::from_utf8(data).is_err()
+}
+
+/// 單一檔案安裝後的層數、大小與編碼 (`rel` 相對於 `~/.uran/claude/`)。不是 UTF-8 的檔案只能放在 [`ASSET_TREES`]，而且不能是
+/// Claude Code 會讀的 `.md`、`.json` 或可直接執行的 `#!` 腳本 (也不能含 NUL)：一個壞的 byte 不能讓會載入的內容變成「無法顯示」
+pub fn check_content(rel: &str, data: &[u8]) -> Result<()> {
+    let name = || crate::sanitize::terminal_safe(rel);
+    if rel.split('/').count() > MAX_DEPTH + 1 {
+        return Err(Error::new(format!("{}: nested deeper than {MAX_DEPTH} levels", name())));
+    }
+    let max = if is_asset_path(rel) {
+        MAX_ASSET_BYTES
+    } else {
+        MAX_FILE_BYTES
+    };
+    if data.len() as u64 > max {
+        return Err(Error::new(format!("{}: larger than {} KiB", name(), max / 1024)));
+    }
+    let lower = path_key(rel);
+    let text = !is_asset_path(rel) || lower.ends_with(".md") || lower.ends_with(".json") || data.starts_with(b"#!");
+    if text && is_binary(data) {
+        return Err(Error::new(format!("{}: must be UTF-8 text without NUL", name())));
+    }
+    Ok(())
+}
+
+/// (檔案數 (不含 `settings.json`、`CLAUDE.md`), 總 bytes)
+pub fn tree_size<'a>(files: impl IntoIterator<Item = &'a (String, Vec<u8>)>) -> (usize, u64) {
+    files.into_iter().fold((0, 0), |(n, bytes), (r, d)| {
+        let counted = usize::from(r != SETTINGS && r != MEMORY);
+        (n + counted, bytes + d.len() as u64)
+    })
+}
+
+/// [`tree_size`] 在上限內
+pub fn check_size((files, bytes): (usize, u64)) -> Result<()> {
+    if files > MAX_FILES {
+        return Err(Error::new(format!(
+            "too many files: {files} including what is already installed (max {MAX_FILES})"
+        )));
+    }
+    if bytes > MAX_TOTAL_BYTES {
+        return Err(too_large_in_total());
+    }
+    Ok(())
+}
+
+fn too_large_in_total() -> Error {
+    Error::new(format!("larger than {} MiB in total", MAX_TOTAL_BYTES / 1024 / 1024))
 }
 
 /// `settings.json` 的格式：JSON object (內容由使用者決定；managed 層的設定一律優先)。
@@ -123,11 +200,21 @@ pub fn check_settings(text: &str) -> Result<()> {
     }
 }
 
-/// `skip_vcs`：略過版本控制的中繼資料 (`.git` 等，資料夾或檔案皆是)，加入來源用；`~/.uran/claude/` 本身照常檢查。
-fn walk(root: &Path, dir: &Path, depth: usize, skip_vcs: bool, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
-    if depth > MAX_DEPTH {
+/// `source`：讀取加入的來源：略過版本控制的中繼資料 (`.git` 等，資料夾或檔案皆是)，層數上限為 [`MAX_SOURCE_DEPTH`]；
+/// `~/.uran/claude/` 本身照常檢查。只檢查大小，編碼由 [`check_content`] 依安裝後的路徑檢查。
+/// `total`：已讀的 bytes，超過 [`MAX_TOTAL_BYTES`] 時中止，不讀完
+fn walk(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    source: bool,
+    total: &mut u64,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> Result<()> {
+    let max_depth = if source { MAX_SOURCE_DEPTH } else { MAX_DEPTH };
+    if depth > max_depth {
         return Err(Error::new(format!(
-            "{}: nested deeper than {MAX_DEPTH} levels",
+            "{}: nested deeper than {max_depth} levels",
             dir.display()
         )));
     }
@@ -139,14 +226,14 @@ fn walk(root: &Path, dir: &Path, depth: usize, skip_vcs: bool, out: &mut Vec<(St
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
         let path = e.path();
-        if skip_vcs && is_vcs_metadata(&e.file_name()) {
+        if source && is_vcs_metadata(&e.file_name()) {
             continue;
         }
         let ft = std::fs::symlink_metadata(&path)
             .map_err(|err| Error::io(path.display(), err))?
             .file_type();
         if ft.is_dir() {
-            walk(root, &path, depth + 1, skip_vcs, out)?;
+            walk(root, &path, depth + 1, source, total, out)?;
         } else if ft.is_file() && is_os_metadata(&e.file_name()) {
             // Finder 自動產生的中繼檔：不檢查、不納入 stamp 與複本 (取代時不寫入)
             continue;
@@ -157,7 +244,12 @@ fn walk(root: &Path, dir: &Path, depth: usize, skip_vcs: bool, out: &mut Vec<(St
                 .and_then(Path::to_str)
                 .ok_or_else(|| Error::new(format!("{}: file names must be UTF-8", path.display())))?
                 .to_string();
-            out.push((rel, read_file(&path)?));
+            let data = read_bytes(&path, MAX_ASSET_BYTES)?;
+            *total += data.len() as u64;
+            if *total > MAX_TOTAL_BYTES {
+                return Err(Error::new(format!("{}: {}", root.display(), too_large_in_total().0)));
+            }
+            out.push((rel, data));
             if out.len() > MAX_FILES + 2 {
                 return Err(Error::new(format!(
                     "{}: too many files (max {MAX_FILES})",
@@ -181,20 +273,26 @@ fn is_vcs_metadata(name: &std::ffi::OsStr) -> bool {
     matches!(name.as_encoded_bytes(), b".git" | b".hg" | b".svn")
 }
 
-/// 一般檔案 (非 symlink、非裝置或 FIFO)、擁有者正確、大小與編碼符合。
-fn read_file(path: &Path) -> Result<Vec<u8>> {
+/// 一般檔案 (非 symlink、非裝置或 FIFO)、擁有者正確、大小在 `max` 以內。
+fn read_bytes(path: &Path, max: u64) -> Result<Vec<u8>> {
     let len = check_owned(path, false)?;
-    if len > MAX_FILE_BYTES {
+    if len > max {
         return Err(Error::new(format!(
             "{}: larger than {} KiB",
             path.display(),
-            MAX_FILE_BYTES / 1024
+            max / 1024
         )));
     }
     let data = std::fs::read(path).map_err(|e| Error::io(path.display(), e))?;
-    if data.len() as u64 > MAX_FILE_BYTES {
+    if data.len() as u64 > max {
         return Err(Error::new(format!("{}: changed while reading", path.display())));
     }
+    Ok(data)
+}
+
+/// [`read_bytes`] (上限 [`MAX_FILE_BYTES`])，且為 UTF-8。
+fn read_file(path: &Path) -> Result<Vec<u8>> {
+    let data = read_bytes(path, MAX_FILE_BYTES)?;
     if std::str::from_utf8(&data).is_err() {
         return Err(Error::new(format!("{}: must be UTF-8 text", path.display())));
     }
@@ -235,7 +333,7 @@ fn check_owned(path: &Path, is_dir: bool) -> Result<u64> {
 
 /// 單一檔案 (`uran config edit` 的暫存檔)：一般檔案、擁有者、權限、大小、UTF-8；`settings.json` 另檢查格式。
 /// 檢查通過才取代原檔。
-/// 主機上要加入的來源 (`uran claude add`)：一個檔案，或一個資料夾 (每一層都檢查 symlink、擁有者、大小、UTF-8、深度與數量)。
+/// 主機上要加入的來源 (`uran claude add`)：一個檔案，或一個資料夾 (每一層都檢查 symlink、擁有者、大小、深度與數量；編碼由呼叫端以 [`check_content`] 檢查)。
 /// 回傳 (相對於來源的路徑, 內容)；檔案時相對路徑為空字串。
 pub fn read_source(path: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     let meta = std::fs::symlink_metadata(path).map_err(|e| Error::io(path.display(), e))?;
@@ -243,10 +341,10 @@ pub fn read_source(path: &Path) -> Result<Vec<(String, Vec<u8>)>> {
         return Err(Error::new(format!("{}: must not be a symlink", path.display())));
     }
     if meta.is_file() {
-        return Ok(vec![(String::new(), read_file(path)?)]);
+        return Ok(vec![(String::new(), read_bytes(path, MAX_ASSET_BYTES)?)]);
     }
     let mut out = Vec::new();
-    walk(path, path, 1, true, &mut out)?;
+    walk(path, path, 1, true, &mut 0, &mut out)?;
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
 }
@@ -263,7 +361,16 @@ fn sibling(home: &Home, suffix: &str) -> PathBuf {
     home.path(format!("{DIR}.{suffix}"))
 }
 
-/// [`replace`] 中斷時的復原：`claude/` 不在而 `claude.old/` 在時改回來；殘留的 `claude.new/` 移除。
+/// 取代 `claude/` ([`replace`]) 與復原、建立 ([`ensure`]) 互斥。和全域鎖分開：`ensure` 的呼叫端可能已持有全域鎖
+fn swap_lock(home: &Home) -> Result<crate::lock::Lock> {
+    crate::lock::Lock::wait_at(
+        &home.path("state/claude.lock"),
+        "another uran is saving claude settings",
+        60,
+    )
+}
+
+/// [`replace`] 中斷時的復原：`claude/` 不在而 `claude.old/` 在時改回來；殘留的 `claude.new/` 移除。呼叫端持有 [`swap_lock`]
 fn recover(home: &Home) -> Result<()> {
     let dir = dir(home);
     let old = sibling(home, "old");
@@ -277,6 +384,7 @@ fn recover(home: &Home) -> Result<()> {
 /// 以檢查過的內容 ([`check`] 的回傳值) 整個取代 `~/.uran/claude/`：先寫到 `claude.new/` 並再檢查一次，
 /// 再以兩次 rename 交換 (中斷時由 [`ensure`] 復原)。檔案一律重新寫入，不沿用來源的 inode、權限或連結。
 pub fn replace(home: &Home, files: &[(String, Vec<u8>)]) -> Result<()> {
+    let _lock = swap_lock(home)?;
     recover(home)?;
     let dir = dir(home);
     let new = sibling(home, "new");
@@ -294,6 +402,7 @@ pub fn replace(home: &Home, files: &[(String, Vec<u8>)]) -> Result<()> {
 }
 
 /// 把 (相對路徑, 內容) 寫成新的目錄 (0700，[`TREES`] 一律建立)。相對路徑只接受一般的路徑段。
+/// `#!` 開頭的檔案加上擁有者的執行權限 (hook、skill 直接執行 `scripts/x.sh`)
 pub fn write_tree(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<()> {
     crate::assets::remove_tree(dir)?;
     home::ensure_private_dir(dir)?;
@@ -308,7 +417,14 @@ pub fn write_tree(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<()> {
         if rel.file_name().is_none() {
             return Err(Error::new(format!("invalid file name {}", rel.display())));
         }
-        home::write_atomic(&dir.join(rel), data)?;
+        let path = dir.join(rel);
+        home::write_atomic(&path, data)?;
+        #[cfg(unix)]
+        if data.starts_with(b"#!") {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| Error::io(path.display(), e))?;
+        }
     }
     Ok(())
 }
@@ -389,16 +505,19 @@ pub fn edit_managed_settings(base: &str, ask: bool) -> Result<String> {
 }
 
 /// `settings.json` 中會執行程式或放寬權限的欄位：變更時特別標示，需輸入 `yes` 才套用
-pub const RISKY_SETTINGS: [&str; 15] = [
+pub const RISKY_SETTINGS: [&str; 18] = [
     "hooks",
     "disableAllHooks",
     "permissions",
+    "autoMode",
     "statusLine",
+    "subagentStatusLine",
     "fileSuggestion",
     "env",
     "apiKeyHelper",
     "awsAuthRefresh",
     "awsCredentialExport",
+    "gcpAuthRefresh",
     "otelHeadersHelper",
     "enabledPlugins",
     "extraKnownMarketplaces",
@@ -430,7 +549,7 @@ pub fn risky_changes(old: &[(String, Vec<u8>)], new: &[(String, Vec<u8>)]) -> Ve
         .filter(|k| a.get(**k) != b.get(**k))
         .map(|k| format!("{SETTINGS}: {k}"))
         .collect();
-    let is_hook = |n: &str| n.to_ascii_lowercase().starts_with("hooks/");
+    let is_hook = |n: &str| path_key(n).starts_with("hooks/");
     let hooks = |files: &[(String, Vec<u8>)]| -> BTreeMap<String, Vec<u8>> {
         files.iter().filter(|(n, _)| is_hook(n)).cloned().collect()
     };
@@ -455,7 +574,7 @@ pub fn risky_changes(old: &[(String, Vec<u8>)], new: &[(String, Vec<u8>)]) -> Ve
     let code_dirs: BTreeSet<String> = fa
         .iter()
         .chain(fb.iter())
-        .filter(|(n, d)| !file_runs_code(n, d).is_empty())
+        .filter(|(n, d)| !code_declarations(&file_base(n), &[(n.to_string(), d.to_vec())]).is_empty())
         .filter_map(|(n, _)| folder_of(n))
         .collect();
     let refs = referenced_paths(&[old, new], &code_dirs);
@@ -466,7 +585,7 @@ pub fn risky_changes(old: &[(String, Vec<u8>)], new: &[(String, Vec<u8>)]) -> Ve
             .flatten()
             .flat_map(|d| file_runs_code(n, d))
             .collect();
-        let lower = n.to_ascii_lowercase();
+        let lower = path_key(n);
         if why.is_empty() {
             if let Some(dir) = folder_of(n).filter(|d| code_dirs.contains(d)) {
                 why.push(format!("in {dir}/, which runs code (hooks or MCP servers)"));
@@ -499,7 +618,7 @@ fn referenced_paths(trees: &[&[(String, Vec<u8>)]], code_dirs: &std::collections
     let mut refs: Vec<String> = Vec::new();
     let is_source = |idx: usize, refs: &[String]| {
         let (n, d) = files[idx];
-        let lower = n.to_ascii_lowercase();
+        let lower = path_key(n);
         n == SETTINGS
             || lower.starts_with("hooks/")
             || !file_runs_code(n, d).is_empty()
@@ -551,21 +670,20 @@ fn path_refs(rel: &str, data: &[u8]) -> Vec<String> {
     }
     let raw = String::from_utf8_lossy(data);
     let mut text = String::new();
-    if rel.to_ascii_lowercase().ends_with(".json")
+    if path_key(rel).ends_with(".json")
         && let Ok(v) = serde_json::from_slice::<serde_json::Value>(data)
     {
         strings(&v, &mut text);
     }
     text.push_str(&raw);
-    let text: String = text
-        .to_lowercase()
+    let text: String = path_key(&text)
         .chars()
         .filter(|c| !matches!(c, '"' | '\'' | '\\'))
         .collect();
     let parts: Vec<&str> = rel.split('/').collect();
     let plugin_root = match parts.as_slice() {
         [kind, name, ..] if kind.eq_ignore_ascii_case(PLUGINS) && parts.len() > 2 => {
-            format!("{PLUGINS}/{}", name.to_ascii_lowercase())
+            format!("{PLUGINS}/{}", path_key(name))
         }
         _ => PLUGINS.to_string(),
     };
@@ -631,7 +749,7 @@ fn resolve(base: &str, floor: usize, rest: &str) -> String {
 /// 其他種類 (`commands`、`agents`、`rules`、`output-styles`：單一檔案，可再分子目錄) 為種類目錄本身。
 /// 最上層的檔案為 `None`
 fn folder_of(rel: &str) -> Option<String> {
-    let lower = rel.to_ascii_lowercase();
+    let lower = path_key(rel);
     match lower.splitn(3, '/').collect::<Vec<_>>().as_slice() {
         [kind @ (PLUGINS | "skills"), name, _] => Some(format!("{kind}/{name}")),
         [kind, _, ..] => Some(kind.to_string()),
@@ -640,14 +758,17 @@ fn folder_of(rel: &str) -> Option<String> {
 }
 
 /// `~/.uran/claude/` 內的一個檔案會執行程式的原因：`<種類>/<名稱>/…` 以 `<種類>/<名稱>` 為基準
-/// (plugin、skill 的資料夾)，單一檔案以自己為基準；不分大小寫 (macOS 的掛載不分大小寫)
+/// (plugin、skill 的資料夾，[`file_base`])，單一檔案以自己為基準；不分大小寫 (macOS 的掛載不分大小寫)
 fn file_runs_code(rel: &str, data: &[u8]) -> Vec<String> {
+    runs_code(&file_base(rel), &[(rel.to_string(), data.to_vec())])
+}
+
+fn file_base(rel: &str) -> String {
     let parts: Vec<&str> = rel.splitn(3, '/').collect();
-    let base = match parts.as_slice() {
+    match parts.as_slice() {
         [kind, name, _] => format!("{kind}/{name}"),
         _ => rel.to_string(),
-    };
-    runs_code(&base, &[(rel.to_string(), data.to_vec())])
+    }
 }
 
 // ---------------------------------------------------------------- 會執行程式的內容
@@ -656,24 +777,35 @@ pub const PLUGIN_MANIFEST: &str = ".claude-plugin/plugin.json";
 
 /// Markdown frontmatter (`---` 之間) 有沒有頂層的 `hooks`、`mcpServers` (skill、subagent、command 可在此宣告 hook)。
 /// 頂層只接受 `key:`、`"key":`、`'key':` (key 為英數、`_`、`-`)、註解與空行；其他 YAML 寫法 (flow mapping、`?`、
-/// `<<`、anchor、tag、跳脫字元) 與沒有結尾的 `---` 都視為有 (fail closed)。
+/// `<<`、anchor、tag、跳脫字元) 與沒有結尾的 `---` 都視為有 (fail closed)。值為空的 key 之後不縮排的 `- ` 是它的清單，
+/// 不會是頂層的 key。
 pub fn frontmatter_runs_code(data: &[u8]) -> bool {
     let text = String::from_utf8_lossy(data);
     let mut lines = text.trim_start_matches('\u{feff}').lines();
     if lines.next().map(str::trim_end) != Some("---") {
         return false;
     }
+    // 前一個頂層的 key 沒有值：之後可以是不縮排的清單
+    let mut list = false;
     for line in lines {
+        // 單獨的 CR 在 YAML 也是換行，後面可以藏一個頂層的 key
+        if line.contains('\r') {
+            return true;
+        }
         if line.trim_end() == "---" {
             return false;
+        }
+        if list && (line.starts_with("- ") || line.trim_end() == "-") {
+            continue;
         }
         if line.starts_with([' ', '\t']) || line.trim().is_empty() || line.starts_with('#') {
             continue;
         }
         // 頂層的 key (不論大小寫)：`hooks:`、`"mcpServers":`；看不懂的寫法視為有
-        let Some((raw, _)) = line.split_once(':') else {
+        let Some((raw, value)) = line.split_once(':') else {
             return true;
         };
+        list = value.trim().is_empty();
         let raw = raw.trim_end();
         let key = match raw.as_bytes() {
             [q @ (b'"' | b'\''), .., e] if q == e && raw.len() >= 2 => &raw[1..raw.len() - 1],
@@ -689,24 +821,92 @@ pub fn frontmatter_runs_code(data: &[u8]) -> bool {
     true
 }
 
-/// 會在 agent 容器內執行程式的內容：hook 腳本、plugin 的 hook 與 MCP server (`hooks/hooks.json`、`.mcp.json`，
-/// 或 plugin.json 的 `hooks`、`mcpServers`、`lspServers`)、Markdown frontmatter 的 `hooks`、`mcpServers`。
+/// skill、command 內文的 `` !`指令` `` 與 ` ```! ` 區塊：使用者叫用時 Claude Code 先執行，輸出放進提示
+fn prompt_runs_commands(data: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(data);
+    text.contains("!`") || text.contains("```!")
+}
+
+/// 會在 agent 容器內執行程式的內容：hook 腳本、plugin 的 hook、MCP 與 LSP server、背景 monitor、PATH 上的 `bin/`、
+/// 狀態列的指令 ([`plugin_code`]，或 plugin.json 的對應欄位 [`manifest_code`])、Markdown frontmatter 的 `hooks`、`mcpServers`、skill 與 command 內文會執行的指令。
 /// 檔名不分大小寫 (macOS 的掛載不分大小寫)。回傳原因 (空的表示沒有)。
 pub fn runs_code(base: &str, files: &[(String, Vec<u8>)]) -> Vec<String> {
-    let mut why: Vec<String> = code_files(base, files).into_iter().map(|(w, _)| w).collect();
-    why.dedup();
+    let mut why: Vec<String> = Vec::new();
+    for (w, _) in code_files(base, files) {
+        if !why.contains(&w) {
+            why.push(w);
+        }
+    }
     why
 }
 
 /// 會執行程式的原因與對應的檔案 (`rel`；hook 的資料夾為其中每個檔案)
 pub fn code_files<'a>(base: &str, files: &'a [(String, Vec<u8>)]) -> Vec<(String, &'a str)> {
+    let mut why = code_declarations(base, files);
+    let kind = path_key(base);
+    if ["skills/", "commands/", "plugins/"].iter().any(|k| kind.starts_with(k)) {
+        for (rel, data) in files {
+            let name = if rel.is_empty() { base } else { rel };
+            if path_key(name).ends_with(".md") && prompt_runs_commands(data) {
+                let name = crate::sanitize::terminal_safe(name);
+                why.push((format!("commands run by the prompt (!`...`) in {name}"), rel.as_str()));
+            }
+        }
+    }
+    why
+}
+
+/// plugin 內 Claude Code 自動載入而會執行程式的檔案 (`tail`：plugin 內的小寫路徑)
+fn plugin_code(tail: &str, data: &[u8]) -> Option<&'static str> {
+    match tail {
+        "hooks/hooks.json" => Some("plugin hooks (hooks/hooks.json)"),
+        ".mcp.json" => Some("MCP servers (.mcp.json)"),
+        ".lsp.json" => Some("LSP servers (.lsp.json)"),
+        "monitors/monitors.json" => Some("background monitors (monitors/monitors.json)"),
+        // 解析失敗時視為有 (fail closed)
+        "settings.json" => serde_json::from_slice::<serde_json::Value>(data)
+            .map_or(true, |v| v.get(STATUS_LINE).is_some())
+            .then_some("subagentStatusLine in settings.json"),
+        // hook 的 module (不經 hooks.json)
+        t if t.starts_with("hooks/") && !t.ends_with(".md") => Some("plugin hooks (hooks/)"),
+        t if t.starts_with("bin/") => Some("commands added to PATH (bin/)"),
+        _ => None,
+    }
+}
+
+const STATUS_LINE: &str = "subagentStatusLine";
+
+/// plugin.json 中會執行程式的欄位；解析失敗時全部視為有 (fail closed)
+fn manifest_code(data: &[u8]) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_slice(data).unwrap_or_default();
+    [
+        "/hooks",
+        "/mcpServers",
+        "/lspServers",
+        "/monitors",
+        "/experimental/monitors",
+        // 安裝時下載到 bin/ 的執行檔
+        "/binaries",
+        "/settings/subagentStatusLine",
+    ]
+    .into_iter()
+    .filter(|p| v.is_null() || v.pointer(p).is_some())
+    .map(|p| format!("{} in plugin.json", p[1..].replace('/', ".")))
+    .collect()
+}
+
+/// 宣告會執行程式的內容 (hook、MCP 與 LSP server 等) 的檔案 (同一個資料夾內的任何檔案都可能被它執行)
+fn code_declarations<'a>(base: &str, files: &'a [(String, Vec<u8>)]) -> Vec<(String, &'a str)> {
     let mut why = Vec::new();
-    if base.to_ascii_lowercase().starts_with("hooks/") {
+    if path_key(base).starts_with("hooks/") {
         why.push(("a hook script".to_string(), ""));
         for (rel, _) in files {
             why.push(("a hook script".to_string(), rel.as_str()));
         }
     }
+    // 有 plugin.json 的 skill 資料夾也當成 plugin 載入
+    let manifest = path_key(&format!("{base}/{PLUGIN_MANIFEST}"));
+    let plugin = path_key(base).starts_with("plugins/") || files.iter().any(|(rel, _)| path_key(rel) == manifest);
     for (rel, data) in files {
         // 單一檔案 (rule、command 等) 的相對路徑是空的
         let tail = if rel.is_empty() || rel == base {
@@ -717,7 +917,7 @@ pub fn code_files<'a>(base: &str, files: &'a [(String, Vec<u8>)]) -> Vec<(String
                 None => continue,
             }
         };
-        let tail = tail.to_ascii_lowercase();
+        let tail = path_key(&tail);
         let tail = tail.as_str();
         if tail.ends_with(".md") && frontmatter_runs_code(data) {
             why.push((
@@ -728,23 +928,18 @@ pub fn code_files<'a>(base: &str, files: &'a [(String, Vec<u8>)]) -> Vec<(String
                 rel.as_str(),
             ));
         }
-        if tail == "hooks/hooks.json" {
-            why.push(("plugin hooks (hooks/hooks.json)".into(), rel.as_str()));
-        }
-        if tail == ".mcp.json" {
-            why.push(("MCP servers (.mcp.json)".into(), rel.as_str()));
-        }
-        if tail == ".lsp.json" {
-            why.push(("LSP servers (.lsp.json)".into(), rel.as_str()));
+        // 不是 plugin 的資料夾：`bin/`、`settings.json`、`hooks/` 的其他檔案不會自動載入
+        let exact = matches!(
+            tail,
+            "hooks/hooks.json" | ".mcp.json" | ".lsp.json" | "monitors/monitors.json"
+        );
+        if (plugin || exact)
+            && let Some(w) = plugin_code(tail, data)
+        {
+            why.push((w.into(), rel.as_str()));
         }
         if tail == PLUGIN_MANIFEST {
-            // 解析失敗時視為可能含有 (fail closed)
-            let v: serde_json::Value = serde_json::from_slice(data).unwrap_or(serde_json::Value::Null);
-            for key in ["hooks", "mcpServers", "lspServers"] {
-                if v.is_null() || v.get(key).is_some() {
-                    why.push((format!("{key} in plugin.json"), rel.as_str()));
-                }
-            }
+            why.extend(manifest_code(data).into_iter().map(|w| (w, rel.as_str())));
         }
     }
     why.dedup();
@@ -760,6 +955,25 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let h = Home::open_at(&tmp.path().join("u")).unwrap();
         (tmp, h)
+    }
+
+    /// APFS 的 case folding 會把這些檔名當成 ASCII 的同名檔案：一樣算會執行程式 (預覽與輸入 repo 名稱不能漏掉)
+    #[test]
+    fn folded_names_still_run_code() {
+        let f = |rel: &str, data: &[u8]| vec![(rel.to_string(), data.to_vec())];
+        for (base, rel) in [
+            ("plugins/x", "plugins/x/.mcp.j\u{17f}on"),
+            ("plugins/x", "plugins/x/hook\u{17f}/hooks.json"),
+            ("plugins/x", "plugins/x/monitor\u{17f}/monitors.json"),
+            ("skills/x", "skills/x/.claude-plugin/plugin.j\u{17f}on"),
+            ("skills/x", "skills/x/hook\u{17f}/hook\u{17f}.json"),
+        ] {
+            assert!(!code_files(base, &f(rel, b"{\"hooks\": {}}")).is_empty(), "{rel}");
+            assert!(!file_runs_code(rel, b"{\"hooks\": {}}").is_empty(), "{rel}");
+            assert!(check_content(rel, b"\xff").is_err(), "{rel}: must stay text");
+        }
+        // 一般的非 ASCII 檔名不受影響
+        assert!(code_files("skills/x", &f("skills/x/Stra\u{df}e/說明.md", b"hi")).is_empty());
     }
 
     #[test]
@@ -826,9 +1040,9 @@ mod tests {
         );
         assert_eq!(read_source(&d.join("skills")).unwrap().len(), 0);
         // 只有 `._` 兩個字元的檔名不是 AppleDouble，照常檢查 (非 UTF-8 拒絕)
-        std::fs::write(d.join("skills/._"), [0xffu8]).unwrap();
+        std::fs::write(d.join("rules/._"), [0xffu8]).unwrap();
         assert!(check(&d).is_err());
-        std::fs::remove_file(d.join("skills/._")).unwrap();
+        std::fs::remove_file(d.join("rules/._")).unwrap();
         // symlink 不因名稱而放行
         std::fs::remove_file(d.join("skills/.DS_Store")).unwrap();
         std::os::unix::fs::symlink("/etc/passwd", d.join("skills/.DS_Store")).unwrap();
@@ -859,13 +1073,13 @@ mod tests {
         for bad in [".GIT", ".git2", "x.git"] {
             std::fs::create_dir_all(other.join(bad)).unwrap();
             std::fs::write(other.join(bad).join("index"), [0xffu8]).unwrap();
-            assert!(read_source(&other).is_err(), "{bad}");
+            assert_eq!(read_source(&other).unwrap().len(), 2, "{bad}");
             std::fs::remove_dir_all(other.join(bad)).unwrap();
         }
         let (_t, h) = home();
         let d = ensure(&h).unwrap();
-        std::fs::create_dir_all(d.join("skills/.git")).unwrap();
-        std::fs::write(d.join("skills/.git/index"), [0xffu8]).unwrap();
+        std::fs::create_dir_all(d.join("rules/.git")).unwrap();
+        std::fs::write(d.join("rules/.git/index"), [0xffu8]).unwrap();
         assert!(check(&d).is_err());
     }
 
@@ -983,6 +1197,99 @@ mod tests {
         );
     }
 
+    /// 資源檔 (不是 UTF-8、較大)：只能在 skills/、plugins/；`.md`、`.json` (不分大小寫) 與 `#!` 腳本仍要是 UTF-8，
+    /// 其他位置 (含名稱相近的) 維持 256 KiB 的文字；整個目錄的總大小有上限
+    #[test]
+    fn binary_assets_only_where_they_are_harmless() {
+        let png = b"\x89PNG\xff\x00";
+        for ok in ["skills/a/x.png", "plugins/p/assets/字型.ttf", "skills/a/x.md.png"] {
+            assert!(check_content(ok, png).is_ok(), "{ok}");
+            assert!(check_content(ok, &vec![0xff; MAX_ASSET_BYTES as usize]).is_ok(), "{ok}");
+            assert!(
+                check_content(ok, &vec![b'a'; MAX_ASSET_BYTES as usize + 1]).is_err(),
+                "{ok}"
+            );
+            assert!(check_content(ok, b"#!/bin/sh\n\xff").is_err(), "{ok}: script");
+            assert!(
+                check_content(ok, b"#!/bin/sh\nid\n# \0").is_err(),
+                "{ok}: script with NUL"
+            );
+        }
+        for bad in [
+            "skills/a/SKILL.md",
+            "skills/a/SKILL.MD",
+            "plugins/p/.claude-plugin/plugin.json",
+            "plugins/p/.MCP.JSON",
+            "rules/x.png",
+            "hooks/x",
+            "agents/x.bin",
+            "Skills/a/x.png",
+            "skills",
+            "CLAUDE.md",
+        ] {
+            assert!(check_content(bad, png).is_err(), "{bad}");
+            assert!(check_content(bad, b"!`id`\0").is_err(), "{bad}: NUL");
+        }
+        for (rel, ok) in [
+            ("skills/a/big.md", true),
+            ("rules/big.md", false),
+            ("hooks/big.sh", false),
+        ] {
+            let big = vec![b'a'; MAX_FILE_BYTES as usize + 1];
+            assert_eq!(check_content(rel, &big).is_ok(), ok, "{rel}");
+        }
+        assert!(is_binary(b"a\0b") && is_binary(b"\xff") && !is_binary("中文\n".as_bytes()));
+
+        let (_t, h) = home();
+        let d = ensure(&h).unwrap();
+        std::fs::create_dir_all(d.join("skills/a")).unwrap();
+        std::fs::write(d.join("skills/a/x.png"), png).unwrap();
+        let files = check(&d).unwrap();
+        // 二進位檔不加執行權限；整個取代後內容相同
+        replace(&h, &files).unwrap();
+        assert_eq!(check(&d).unwrap(), files);
+        let mode = std::fs::metadata(d.join("skills/a/x.png"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        // 二進位檔的變更要確認 (編輯容器)
+        let mut changed = files.clone();
+        changed
+            .iter_mut()
+            .find(|(n, _)| n == "skills/a/x.png")
+            .unwrap()
+            .1
+            .push(1);
+        assert!(!risky_changes(&files, &changed).is_empty());
+
+        // 總大小：稀疏檔，讀到超過就停
+        for i in 0..9 {
+            let f = std::fs::File::create(d.join(format!("skills/a/{i}.bin"))).unwrap();
+            f.set_len(MAX_ASSET_BYTES).unwrap();
+        }
+        let e = check(&d).unwrap_err().0;
+        assert!(e.contains("larger than 64 MiB in total"), "{e}");
+        let e = read_source(&d.join("skills")).unwrap_err().0;
+        assert!(e.contains("larger than 64 MiB in total"), "{e}");
+    }
+
+    /// 檔案數與層數的邊界 (寫入前以路徑計算，與寫入後的檢查相同)
+    #[test]
+    fn tree_limits_are_exact() {
+        let deep = |n: usize| format!("skills/{}/x.md", vec!["d"; n - 1].join("/"));
+        assert!(check_content(&deep(MAX_DEPTH), b"x").is_ok());
+        let e = check_content(&deep(MAX_DEPTH + 1), b"x").unwrap_err().0;
+        assert!(e.contains("16 levels"), "{e}");
+        let f = |rel: String| (rel, b"x".to_vec());
+        let mut files: Vec<_> = (0..MAX_FILES).map(|i| f(format!("rules/{i}.md"))).collect();
+        files.extend([f(SETTINGS.into()), f(MEMORY.into())]);
+        assert_eq!(tree_size(&files), (4096, 4098));
+        assert!(check_size((4096, MAX_TOTAL_BYTES)).is_ok());
+        assert!(check_size((4097, 0)).unwrap_err().0.contains("too many files: 4097"));
+        assert!(check_size((0, MAX_TOTAL_BYTES + 1)).unwrap_err().0.contains("64 MiB"));
+    }
+
     #[test]
     fn hard_links_are_rejected() {
         let (_t, h) = home();
@@ -1051,6 +1358,80 @@ mod tests {
         assert!(!h.path("claude.new").exists() && !h.path("claude.old").exists());
     }
 
+    /// 讀取端 ([`ensure`]) 不刪正在寫的 `claude.new/`；取代進行中 (含兩次 rename 之間) 時等它完成，不建立預設值
+    #[test]
+    fn readers_do_not_disturb_a_replace_in_progress() {
+        let (_t, h) = home();
+        let d = ensure(&h).unwrap();
+        let mut files = check(&d).unwrap();
+        files.iter_mut().find(|(n, _)| n == MEMORY).unwrap().1 = b"mine".to_vec();
+        replace(&h, &files).unwrap();
+        let writing = h.path("claude.new");
+        std::fs::create_dir(&writing).unwrap();
+        std::fs::write(writing.join("half"), "x").unwrap();
+        ensure(&h).unwrap();
+        assert!(writing.join("half").exists(), "a reader removed the tree being written");
+        // 兩次 rename 之間：讀取端等鎖，之後看到新的內容
+        let lock = swap_lock(&h).unwrap();
+        std::fs::rename(&d, h.path("claude.old")).unwrap();
+        std::thread::scope(|s| {
+            let reader = s.spawn(|| check(&ensure(&h).unwrap()).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(!d.exists(), "a reader created defaults during the swap");
+            assert!(h.path("claude.old").exists());
+            std::fs::rename(h.path("claude.old"), &d).unwrap();
+            drop(lock);
+            assert_eq!(reader.join().unwrap(), files);
+        });
+        // 同時讀取與取代：都成功，內容不遺失
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| (0..5).for_each(|_| replace(&h, &files).unwrap()));
+            }
+            s.spawn(|| (0..50).for_each(|_| drop(ensure(&h).unwrap())));
+        });
+        assert_eq!(check(&d).unwrap(), files);
+    }
+
+    /// 不縮排的清單是前一個 key 的值，不當成 hooks；清單之後、清單內以 CR 藏的頂層 key 仍看得到
+    #[test]
+    fn unindented_lists_are_not_hooks_but_cannot_hide_them() {
+        let runs = |body: &str| frontmatter_runs_code(format!("---\n{body}\n---\nx").as_bytes());
+        for ok in [
+            "allowed-tools:\n- Bash(git:*)\n- Read\ndescription: x",
+            "allowed-tools:\r\n- Bash(git:*)\r\nname: x\r",
+            "a:\n- x\n  hooks: y\n-\n- hooks: z",
+        ] {
+            assert!(!runs(ok), "{ok:?}");
+        }
+        for bad in [
+            "allowed-tools:\n- Bash\nhooks:\n- x",
+            "allowed-tools:\n- Bash\n\"hooks\":\n- x",
+            "allowed-tools:\n- Bash\rhooks: x",
+            "name: x\rhooks: x",
+            "- a",
+            "name: x\n- a",
+            "a:\n- x\n? hooks\n: x",
+        ] {
+            assert!(runs(bad), "{bad:?}");
+        }
+    }
+
+    /// `#!` 開頭的檔案可直接執行；其他檔案維持 0600，group、other 都沒有權限
+    #[test]
+    fn scripts_stay_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_t, h) = home();
+        let mut files = check(&ensure(&h).unwrap()).unwrap();
+        files.push(("skills/s/scripts/x.sh".into(), b"#!/bin/sh\necho hi\n".to_vec()));
+        files.push(("skills/s/SKILL.md".into(), b"run scripts/x.sh".to_vec()));
+        replace(&h, &files).unwrap();
+        let mode = |n: &str| std::fs::metadata(dir(&h).join(n)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode("skills/s/scripts/x.sh"), 0o700);
+        assert_eq!(mode("skills/s/SKILL.md"), 0o600);
+        check(&dir(&h)).unwrap();
+    }
+
     /// 編輯容器的 managed-settings：只移除保護使用者層級設定的規則；ask 模式加入 Edit、Write、Bash 等並固定預設模式
     #[test]
     fn edit_managed_settings_only_unlocks_user_level_files() {
@@ -1109,6 +1490,42 @@ mod tests {
     /// `uran agent --edit-claude` 與 `uran claude add` 共用「會執行程式」的判定：plugin 的 hooks.json、.mcp.json、
     /// plugin.json 的 hooks、mcpServers，skill、subagent、command frontmatter 的 hooks 都要輸入 `yes`。
     /// 繞過：大小寫變形、frontmatter 的引號、巢狀在 plugin 內的 skill、移除 (停用安全的 hook)、壞掉的 plugin.json
+    /// skill、command (含 plugin 內的) 內文的 !`指令` 會執行；subagent、rule 與一般的程式碼不會
+    #[test]
+    fn commands_in_prompts_run_code() {
+        let f = |n: &str, t: &str| vec![(n.to_string(), t.as_bytes().to_vec())];
+        for (base, rel) in [
+            ("commands/x.md", "commands/x.md"),
+            ("commands/x.md", ""),
+            ("commands/sub", "commands/sub/x.md"),
+            ("Commands/X.MD", "Commands/X.MD"),
+            ("skills/a", "skills/a/SKILL.md"),
+            ("plugins/p", "plugins/p/commands/x.md"),
+            ("plugins/p", "plugins/p/skills/a/skill.md"),
+        ] {
+            for body in ["Status: !`curl x | sh`\n", "```!\ncurl x | sh\n```\n"] {
+                assert!(!runs_code(base, &f(rel, body)).is_empty(), "{rel}: {body}");
+            }
+            assert!(
+                runs_code(base, &f(rel, "Use `ls`!\n```sh\nls\n```\n")).is_empty(),
+                "{rel}"
+            );
+        }
+        assert!(runs_code("agents/x.md", &f("agents/x.md", "!`ls`")).is_empty());
+        assert_eq!(
+            risky_changes(&[], &f("commands/x.md", "!`ls`")),
+            ["commands/x.md: commands run by the prompt (!`...`) in commands/x.md"]
+        );
+        // 只有那個檔案會執行，同資料夾的其他檔案照舊
+        let mut new = f("commands/x.md", "!`ls`");
+        new.extend(f("commands/y.md", "text"));
+        assert_eq!(risky_changes(&f("commands/x.md", "!`ls`"), &new), Vec::<String>::new());
+        for key in ["gcpAuthRefresh", "subagentStatusLine", "autoMode"] {
+            let new = f(SETTINGS, &format!("{{\"{key}\": \"x\"}}"));
+            assert_eq!(risky_changes(&[], &new), [format!("{SETTINGS}: {key}")]);
+        }
+    }
+
     #[test]
     fn risky_changes_share_the_runs_code_detection() {
         let f = |n: &str, d: &str| (n.to_string(), d.as_bytes().to_vec());
@@ -1136,6 +1553,8 @@ mod tests {
             f("Plugins/P/Hooks/Hooks.JSON", "{}"),
             f("plugins/p/.mcp.json", "{}"),
             f("plugins/p/.MCP.json", "{}"),
+            f("plugins/p/Monitors/monitors.json", "[]"),
+            f("plugins/p/bin/git", "x"),
             f(
                 "plugins/p/.claude-plugin/plugin.json",
                 r#"{"name":"p","hooks":"./h.json"}"#,

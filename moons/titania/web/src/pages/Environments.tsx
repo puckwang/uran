@@ -1,25 +1,30 @@
 // 環境：Agent 執行的環境 (網域與套件清單、套件請求、容器的生命週期、CLAUDE.md) 與轉送 (容器內 listen 的 port)。
 // 清單頁 #/environments；編輯頁 #/environments/<名稱> (新增為 #/environments/_new；Claude 設定在 EnvClaude.tsx)
 
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
 import type { EnvironmentSave, EnvironmentView, ForwardStart, ForwardView, ListeningPort } from "../api/types";
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
 import { POLL } from "../components/OverviewContext";
 import { SettingsSide } from "./Settings";
-import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Field, type Fact, InfoTip, LoadBar, MessageBar, MinutesDialog, SectionNav, SelectField, Tip, Txt } from "../components/ui";
+import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Empty, Field, type Fact, InfoTip, LoadBar, MessageBar, MinutesDialog, SectionNav, SelectField, Tip, Txt } from "../components/ui";
 import { checkName, checkRange, LIST_MODES, liveName, modeText, NAME_MAX, NAME_RULE } from "../lib/fields";
+import { ClashConfirm, StaleNote } from "../components/Conflict";
 import { RenameDialog } from "../components/RenameDialog";
+import { wideAdditions } from "../lib/environments";
 import { useFlash, setFlash } from "../lib/flash";
 import { defaultHostPort, FORWARD_MAX, forwardable, forwardedFrom, forwardPeriod, forwardUrl, forwardWait, stopBody } from "../lib/forwards";
 import { envContainerLabel } from "../lib/labels";
 import { go, href } from "../lib/router";
 import { splitList } from "../lib/settings";
+import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
-import { useAction, useApi } from "../lib/useApi";
+import { useServerDraft } from "../lib/serverDraft";
+import { discardUnsaved } from "../lib/unsaved";
+import { useAction, useApi, type ApiState } from "../lib/useApi";
 import { EnvClaude } from "./EnvClaude";
-import { checkText } from "../lib/validate";
+import { checkText, nfc } from "../lib/validate";
 
 const REQUESTS = [
   { value: "approve", label: "建立核准" },
@@ -50,7 +55,7 @@ export interface EnvDraft {
 
 export const NEW_ENV: EnvDraft = { name: "", domains_mode: "inherit", domains: "", packages_mode: "inherit", npm: "", nuget: "", pypi: "", package_requests: "approve", lifecycle: "idle", idle_minutes: "30", memory: "" };
 
-export const draftOf = (e: EnvironmentView): EnvDraft => ({
+export const draftOf = (e: EnvironmentSave & { memory: string }): EnvDraft => ({
   name: e.name,
   domains_mode: e.domains_mode,
   domains: e.domains.join("\n"),
@@ -64,10 +69,8 @@ export const draftOf = (e: EnvironmentView): EnvDraft => ({
   memory: e.memory,
 });
 
-/** 表單是否與伺服器的值不同；CLAUDE.md 在 Claude 設定編輯，不算 */
-export function envDirty(initial: EnvDraft, d: EnvDraft): boolean {
-  return (Object.keys(initial) as (keyof EnvDraft)[]).some((k) => k !== "memory" && d[k] !== initial[k]);
-}
+/** 沒有任何項目的清單 (比較的起點) */
+const NEW_LISTS = { domains_mode: "inherit", domains: [], packages_mode: "inherit", npm: [], nuget: [], pypi: [] };
 
 /** 清單：最多 500 項，每項 1..=max bytes、不含隱藏字元 */
 function checkList(items: string[], max: number): string | null {
@@ -102,7 +105,7 @@ export function buildEnvironment(d: EnvDraft): { env: EnvironmentSave } | { erro
   put("name", checkName(d.name));
   const idleBad = checkRange(d.idle_minutes, 5, 1440) !== null;
   if (d.lifecycle === "idle") put("idle_minutes", idleBad ? "5 到 1440 分鐘" : null);
-  put("memory", checkText(d.memory.replace(/\t/g, " "), true));
+  put("memory", checkText(nfc(d.memory).replace(/\t/g, " "), true));
   if (Object.keys(errors).length > 0) return { errors };
   return {
     env: {
@@ -113,7 +116,7 @@ export function buildEnvironment(d: EnvDraft): { env: EnvironmentSave } | { erro
       package_requests: d.package_requests,
       lifecycle: d.lifecycle,
       idle_minutes: idleBad ? Number(NEW_ENV.idle_minutes) : Number(d.idle_minutes),
-      memory: d.memory,
+      memory: nfc(d.memory),
     },
   };
 }
@@ -141,7 +144,15 @@ const forwardFacts = (p: ListeningPort, period: string, hostPort: number | null 
 
 type Ask = { kind: "temporary" | "permanent"; port: ListeningPort } | { kind: "stop"; forward: ForwardView } | null;
 
-function PortsTable({ env, ports, forwards, running, onAsk }: { env: string; ports: ListeningPort[]; forwards: ForwardView[]; running: boolean; onAsk: (a: Ask) => void }) {
+/** 還沒有資料的清單：讀取中 (骨架) 或讀取失敗 (可重試)；讀到之後兩者都沒有 */
+interface Reading {
+  loading: boolean;
+  error: string | null;
+  onRetry: () => void;
+}
+const readingOf = (a: ApiState<unknown>): Reading => ({ loading: a.initial, error: a.data === null ? a.error : null, onRetry: a.reload });
+
+function PortsTable({ env, ports, reading, forwards, running, onAsk }: { env: string; ports: ListeningPort[]; reading: Reading; forwards: ForwardView[]; running: boolean; onAsk: (a: Ask) => void }) {
   return (
     <table className="grid env-ports" aria-label={`${env} 的 port`}>
       <thead>
@@ -152,7 +163,8 @@ function PortsTable({ env, ports, forwards, running, onAsk }: { env: string; por
         </tr>
       </thead>
       <tbody>
-        {ports.length === 0 && (
+        {ports.length === 0 && (reading.loading || reading.error !== null) && <Empty cols={3} rows={1} {...reading} />}
+        {ports.length === 0 && !reading.loading && reading.error === null && (
           <tr>
             <td colSpan={3} className="empty">
               {running ? "沒有 listen 的 port" : "容器沒在執行"}
@@ -174,14 +186,14 @@ function PortsTable({ env, ports, forwards, running, onAsk }: { env: string; por
                     {({ close }) => (
                       <>
                         <button type="button" role="menuitem" className="menu-item" aria-label={`暫時轉送 ${p.environment} 的 ${p.port}`} onClick={() => {
-                            close(false);
+                            close();
                             onAsk({ kind: "temporary", port: p });
                           }}
                         >
                           暫時轉送…
                         </button>
                         <button type="button" role="menuitem" className="menu-item" aria-label={`永久轉送 ${p.environment} 的 ${p.port}`} disabled={!permanentOk} title={permanentOk ? undefined : "永久轉送的主機 port 同容器的 port，要 1024 以上"} onClick={() => {
-                            close(false);
+                            close();
                             onAsk({ kind: "permanent", port: p });
                           }}
                         >
@@ -200,7 +212,7 @@ function PortsTable({ env, ports, forwards, running, onAsk }: { env: string; por
   );
 }
 
-function ForwardsTable({ env, forwards, running, stopping, busy, onStop }: { env: string; forwards: ForwardView[]; running: boolean; stopping: number | null; busy: boolean; onStop: (f: ForwardView) => void }) {
+function ForwardsTable({ env, forwards, reading, running, stopping, busy, onStop }: { env: string; forwards: ForwardView[]; reading: Reading; running: boolean; stopping: number | null; busy: boolean; onStop: (f: ForwardView) => void }) {
   return (
     <table className="grid env-fwds" aria-label={`${env} 的轉送`}>
       <thead>
@@ -213,7 +225,8 @@ function ForwardsTable({ env, forwards, running, stopping, busy, onStop }: { env
         </tr>
       </thead>
       <tbody>
-        {forwards.length === 0 && (
+        {forwards.length === 0 && (reading.loading || reading.error !== null) && <Empty cols={5} rows={1} {...reading} />}
+        {forwards.length === 0 && !reading.loading && reading.error === null && (
           <tr>
             <td colSpan={5} className="empty">
               沒有轉送
@@ -234,8 +247,8 @@ function ForwardsTable({ env, forwards, running, stopping, busy, onStop }: { env
                 <Dot tone="ok">轉送中</Dot>
               ) : (
                 <span className="env-wait">
-                  <span className="chip warn">{forwardWait(running).label}</span>
-                  <Tip tone="info" text={forwardWait(running).why} />
+                  <span className="chip warn">{forwardWait(running, f.error).label}</span>
+                  <Tip tone="info" text={forwardWait(running, f.error).why} />
                 </span>
               )}
             </td>
@@ -251,12 +264,13 @@ function ForwardsTable({ env, forwards, running, stopping, busy, onStop }: { env
   );
 }
 
-function EnvCard({ e, ports, forwards, stopping, busy, onAsk, onStop }: { e: EnvironmentView; ports: ListeningPort[]; forwards: ForwardView[]; stopping: number | null; busy: boolean; onAsk: (a: Ask) => void; onStop: (f: ForwardView) => void }) {
+function EnvCard({ e, ports, portsReading, forwards, forwardsReading, stopping, busy, onAsk, onStop }: { e: EnvironmentView; ports: ListeningPort[]; portsReading: Reading; forwards: ForwardView[]; forwardsReading: Reading; stopping: number | null; busy: boolean; onAsk: (a: Ask) => void; onStop: (f: ForwardView) => void }) {
   const c = envContainerLabel(e.container);
   const items: [string, ReactNode][] = [
     ["網域", <>{modeText(e.domains_mode)} <span className="dim">· {e.effective_domains} 個</span></>],
     ["套件", <>{modeText(e.packages_mode)} <span className="dim">· {e.effective_packages} 個</span></>],
     ["套件請求", optionText(REQUESTS, e.package_requests)],
+    ...(e.ssh.length > 0 ? [["SSH 登入", <Txt className="mono" value={e.ssh.join("、")} />] as [string, ReactNode]] : []),
     ["生命週期", e.lifecycle === "idle" ? `閒置 ${e.idle_minutes} 分鐘停止` : optionText(LIFECYCLE, e.lifecycle)],
     [
       "Agent",
@@ -274,7 +288,7 @@ function EnvCard({ e, ports, forwards, stopping, busy, onAsk, onStop }: { e: Env
     ],
   ];
   return (
-    <section className="dsec env-card" aria-label={`Environment ${clean(e.name)}`}>
+    <section className="dsec env-card" aria-label={`環境 ${clean(e.name)}`}>
       <div className="env-card-h">
         <h2>
           <a href={href({ page: "environment", name: e.name })} className="mono">
@@ -294,13 +308,13 @@ function EnvCard({ e, ports, forwards, stopping, busy, onAsk, onStop }: { e: Env
       <div className="env-fwd-g">
         <div>
           <h3 className="ag-h">Listen 的 port</h3>
-          <PortsTable env={e.name} ports={ports} forwards={forwards} running={e.container === "running"} onAsk={onAsk} />
+          <PortsTable env={e.name} ports={ports} reading={portsReading} forwards={forwards} running={e.container === "running"} onAsk={onAsk} />
         </div>
         <div>
           <h3 className="ag-h">
             轉送 <InfoTip id={`env-fwd-${clean(e.name)}`} text={FORWARD_HELP} label="轉送的說明" />
           </h3>
-          <ForwardsTable env={e.name} forwards={forwards} running={e.container === "running"} stopping={stopping} busy={busy} onStop={onStop} />
+          <ForwardsTable env={e.name} forwards={forwards} reading={forwardsReading} running={e.container === "running"} stopping={stopping} busy={busy} onStop={onStop} />
         </div>
       </div>
     </section>
@@ -353,7 +367,9 @@ export function Environments() {
             key={e.name}
             e={e}
             ports={(ports.data ?? []).filter((p) => p.environment === e.name)}
+            portsReading={readingOf(ports)}
             forwards={(fwd.data ?? []).filter((f) => f.environment === e.name)}
+            forwardsReading={readingOf(fwd)}
             stopping={stopping}
             busy={act.busy}
             onAsk={setAsk}
@@ -453,6 +469,7 @@ export function EnvironmentPage({ name }: { name: string | null }) {
   const current = name === null ? null : (list.data?.find((e) => e.name === name) ?? null);
   const missing = name !== null && list.data !== null && current === null;
   const title = name === null ? "新增環境" : clean(name);
+  usePageDetail(title);
   return (
     <div className="page">
       <DetailTitle icon="box" parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "環境", href: LIST }]} title={title} />
@@ -465,15 +482,15 @@ export function EnvironmentPage({ name }: { name: string | null }) {
         <>
           <MessageBar error={`找不到環境 ${name}`} />
           <div className="detail">
-            <a href={LIST}>回到 Environment</a>
+            <a href={LIST}>回到環境</a>
           </div>
         </>
       )}
-      {name === null && <EnvironmentForm key="_new" initial={NEW_ENV} isNew agents={[]} onReload={list.reload} reloading={false} />}
+      {name === null && <EnvironmentForm key="_new" initial={NEW_ENV} at={0} isNew names={(list.data ?? []).map((e) => e.name)} agents={[]} onReload={list.reload} reloading={false} />}
       {current && (
         <>
-          <EnvironmentForm key={current.name} initial={draftOf(current)} isNew={false} agents={current.agents} onReload={list.reload} reloading={list.refreshing}>
-            <EnvClaude env={current} onReload={list.reload} />
+          <EnvironmentForm key={current.name} initial={{ ...draftOf(current), memory: "" }} at={list.at} isNew={false} agents={current.agents} onReload={list.reload} reloading={list.refreshing}>
+            <EnvClaude env={current} at={list.at} onReload={list.reload} />
           </EnvironmentForm>
         </>
       )}
@@ -482,22 +499,62 @@ export function EnvironmentPage({ name }: { name: string | null }) {
   );
 }
 
+/** 在別處改過的欄位 (衝突的提示) */
+const FIELD_LABEL: Record<keyof EnvDraft, string> = {
+  name: "名稱",
+  domains_mode: "網域與全域白名單",
+  domains: "網域",
+  packages_mode: "套件與全域白名單",
+  npm: "npm",
+  nuget: "NuGet",
+  pypi: "PyPI",
+  package_requests: "清單外的套件請求",
+  lifecycle: "生命週期",
+  idle_minutes: "閒置多久停止",
+  memory: "CLAUDE.md",
+};
+
+/** 衝突時列出的值：選單用選項的名稱 */
+function fieldText(k: keyof EnvDraft, v: string): string {
+  const options: Partial<Record<keyof EnvDraft, readonly { value: string; label: string }[]>> = { domains_mode: LIST_MODES, packages_mode: LIST_MODES, package_requests: REQUESTS, lifecycle: LIFECYCLE };
+  return options[k]?.find((o) => o.value === v)?.label ?? v;
+}
+
 /** children：表單下方的其他區塊 (Claude 設定；與表單在同一個捲動區) */
-function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children }: { initial: EnvDraft; isNew: boolean; agents: string[]; onReload: () => void; reloading: boolean; children?: ReactNode }) {
-  const [d, setD] = useState<EnvDraft>(initial);
-  // 儲存或重新整理後：以伺服器的值為準。CLAUDE.md 在下方的 Claude 設定編輯 (儲存時送伺服器目前的內容)，改變時不重設表單
-  const sig = JSON.stringify({ ...initial, memory: "" });
-  useEffect(() => setD((x) => ({ ...(JSON.parse(sig) as EnvDraft), memory: x.memory })), [sig]);
-  useEffect(() => setD((x) => ({ ...x, memory: initial.memory })), [initial.memory]);
+function EnvironmentForm({ initial, at, isNew, names = [], agents, onReload, reloading, children }: { initial: EnvDraft; at: number; isNew: boolean; /** 新增時：已有的環境 (不能同名，同名會蓋掉它) */ names?: readonly string[]; agents: string[]; onReload: () => void; reloading: boolean; children?: ReactNode }) {
+  // 沒改過的欄位跟著伺服器 (即時更新)，改過的保留。CLAUDE.md 在下方的 Claude 設定編輯 (既有的環境不送，initial 為空)
+  const form = useServerDraft(initial, at);
+  const d = form.draft;
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [asking, setAsking] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const save = useAction();
   const del = useAction();
   useFlash(save.setNotice);
-  const set = (k: keyof EnvDraft) => (v: string) => setD((x) => ({ ...x, [k]: v }));
-  const submit = async (e: FormEvent) => {
+  const set = (k: keyof EnvDraft) => (v: string) => form.edit({ [k]: v });
+  const edited = form.dirty;
+  /** 儲存會蓋掉別處的修改：先確認 */
+  const [clash, setClash] = useState(false);
+  if (clash && form.conflicts.length === 0) setClash(false);
+  /** 放寬的項目：先確認 */
+  const [wider, setWider] = useState<string[] | null>(null);
+  const taken = isNew && names.includes(d.name) ? `已有環境 ${d.name}，請到它的頁面修改` : null;
+  const submit = (e: FormEvent) => {
     e.preventDefault();
+    const built = buildEnvironment(d);
+    if ("errors" in built || taken) setErrors({ ...("errors" in built ? built.errors : {}), ...(taken ? { name: taken } : {}) });
+    else if (form.conflicts.length > 0) setClash(true);
+    else confirmWider();
+  };
+  /** 儲存；有放寬的項目時先確認 */
+  const confirmWider = () => {
+    const [before, after] = [buildEnvironment(initial), buildEnvironment(d)];
+    if ("errors" in after) return setErrors(after.errors);
+    const wide = wideAdditions("errors" in before ? NEW_LISTS : before.env, after.env);
+    if (wide.length > 0) setWider(wide);
+    else void send();
+  };
+  const send = async () => {
     const built = buildEnvironment(d);
     if ("errors" in built) {
       setErrors(built.errors);
@@ -506,8 +563,15 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
     setErrors({});
     await save.run(async () => {
       try {
-        await api("/api/environments/save", { method: "POST", body: built.env });
+        // 既有的環境不送 CLAUDE.md：在下方的 Claude 設定編輯，不以頁面載入時的內容蓋掉
+        const { memory, ...rest } = built.env;
+        await api("/api/environments/save", { method: "POST", body: isNew ? { ...rest, memory, create: true } : rest });
       } catch (err) {
+        // 清單還沒讀到、或另一個分頁同時建立：core 拒絕同名
+        if (isNew && err instanceof ApiError && err.message === "name: already exists") {
+          setErrors({ name: `已有環境 ${d.name}，請到它的頁面修改` });
+          return;
+        }
         // 欄位的錯誤顯示在欄位下方；其他的在訊息列
         const field = err instanceof ApiError ? err.field : undefined;
         if (field && field in d) {
@@ -518,9 +582,11 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
       }
       if (isNew) {
         setFlash(`已建立 ${d.name}`);
+        discardUnsaved();
         go({ page: "environment", name: d.name }, true);
       } else {
         save.setNotice(`已儲存 ${d.name}`);
+        form.saved(d, draftOf({ ...built.env, memory: "" }));
         onReload();
       }
     });
@@ -529,11 +595,12 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
     void del.run(async () => {
       await api("/api/environments/delete", { method: "POST", body: { name: d.name } });
       setFlash(`已刪除 ${d.name}`);
+      discardUnsaved();
       go({ page: "environments" });
     });
   const canDelete = !isNew && d.name !== "default";
   // 新增時一律可按；編輯時沒有修改就停用
-  const dirty = isNew || envDirty(initial, d);
+  const dirty = isNew || edited;
   return (
     <>
       {!isNew && (
@@ -551,7 +618,7 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
       <MessageBar error={del.error} onClose={del.error ? () => del.setError(null) : undefined} />
       <div className="detail">
         {!isNew && <SectionNav label="區段" items={ENV_SECTIONS} />}
-        <form aria-label="環境設定" onSubmit={(e) => void submit(e)} noValidate>
+        <form aria-label="環境設定" onSubmit={submit} noValidate>
           {!isNew && agents.length > 0 && (
             <p className="env-note env-top env-agents">
               使用中的 Agent
@@ -565,7 +632,7 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
           )}
           {isNew && (
             <Group title="基本">
-              <Field label="名稱" error={errors.name ?? liveName(d.name)} help={NAME_RULE} htmlFor="env-new-name">
+              <Field label="名稱" error={taken ?? errors.name ?? liveName(d.name)} help={NAME_RULE} htmlFor="env-new-name">
                 <input id="env-new-name" name="name" className="mono" value={d.name} maxLength={NAME_MAX} onChange={(e) => set("name")(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
               </Field>
             </Group>
@@ -591,6 +658,7 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
               </Field>
             </div>
           </Group>
+          {form.conflicts.length > 0 && <StaleNote what={form.conflicts.map((k) => FIELD_LABEL[k]).join("、")} onReset={form.reset} />}
           <div className={dirty && !isNew ? "ag-actions ag-save dirty" : "ag-actions"}>
             {dirty && !isNew && <span className="c-warn ag-dirty">有未儲存的變更</span>}
             {isNew && <InfoTip id="env-new-help" text="建立後可以在這一頁編輯這個環境的 CLAUDE.md 與 settings.json。" label="建立後的說明" />}
@@ -613,10 +681,33 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
           onClose={() => setRenaming(false)}
           onRenamed={(to) => {
             setFlash(`已把 ${d.name} 改名為 ${to}`);
+            discardUnsaved();
             go({ page: "environment", name: to }, true);
           }}
         />
       )}
+      <ClashConfirm
+        rows={clash ? form.conflicts.map((k) => ({ label: FIELD_LABEL[k], theirs: fieldText(k, initial[k]), mine: fieldText(k, d[k]) })) : []}
+        onCancel={() => setClash(false)}
+        onConfirm={() => {
+          setClash(false);
+          confirmWider();
+        }}
+      />
+      <Confirm
+        message={wider === null ? null : `放寬${isNew ? "新環境" : `環境 ${d.name}`} 可以連線或下載的範圍？`}
+        facts={[
+          ["多了", <Txt className="mono" value={(wider ?? []).join("、")} />],
+          ["稽核", "記為放寬 (loosening)"],
+        ]}
+        title="確認放寬環境"
+        confirmLabel={isNew ? "建立環境" : "儲存"}
+        onCancel={() => setWider(null)}
+        onConfirm={() => {
+          setWider(null);
+          void send();
+        }}
+      />
       <Confirm
         message={asking ? `刪除環境 ${d.name}？` : null}
         facts={[

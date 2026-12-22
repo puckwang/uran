@@ -66,6 +66,9 @@ export const navThreadsShown = prefStore<string>("uran.nav.threads", (raw) => (r
 /** 左側導覽的對話清單：只列這個 Agent 的 (空字串為全部) */
 export const navAgentFilter = prefStore<string>("uran.nav.agent", (raw) => (raw && /^[a-z][a-z0-9-]{0,31}$/.test(raw) ? raw : ""));
 
+/** 指派 MR、Issue 與批次分派上次選的 Agent (空字串為沒有) */
+export const lastAssigned = prefStore<string>("uran.gitlab.agent", (raw) => (raw && /^[a-z][a-z0-9-]{0,31}$/.test(raw) ? raw : ""));
+
 /** 對話清單的已封存群組：預設收起 */
 export const archivedOpen = prefStore<string>("uran.chats.archived", (raw) => (raw === "open" ? "open" : "closed"));
 
@@ -76,6 +79,9 @@ export const gitlabView = prefStore<string>("uran.gitlab.view", (raw) => (raw ==
 export const CHAT_WIDTHS = ["narrow", "normal", "wide", "full"] as const;
 export type ChatWidth = (typeof CHAT_WIDTHS)[number];
 export const chatWidth = prefStore<ChatWidth>("uran.chats.contentWidth", (raw) => (CHAT_WIDTHS as readonly string[]).includes(raw ?? "") ? (raw as ChatWidth) : "normal");
+
+/** 對話中的圖片自動顯示 (預設按了才讀取) */
+export const chatImagesAuto = prefStore<string>("uran.chats.images", (raw) => (raw === "auto" ? "auto" : "click"));
 
 /** 對話中顯示所有 tool 呼叫 (預設只顯示正在執行的) */
 export const chatToolsShown = prefStore<string>("uran.chats.tools", (raw) => (raw === "shown" ? "shown" : "hidden"));

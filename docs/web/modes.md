@@ -5,7 +5,7 @@
 | 模式 | 設定值 | 做什麼 | 預設 |
 |---|---|---|---|
 | 對話 | 不列，一律開 | 在 WebUI 與 Agent [對話](chats.md)；Thread、任務回合本身也是對話 | 開 |
-| 指揮 | `coordinate` | 主對話開 [Thread](threads.md) 把工作分給自己或其他 Agent；範圍見 `coordinates`、層數見 `thread_depth` | 關 |
+| 指揮 | `coordinate` | 主對話開 [Thread](threads.md) 把工作分給自己或其他 Agent；範圍見 `coordinates`、層數見 `thread_depth`、數量與代核准的條件見 `conduct` | 關 |
 | 任務佇列 | `tasks` | 從[任務佇列](../tasks.md#任務佇列)接單：被指派任務、claim 未指派的任務；有任何 Agent 開著時 oberon 才輪詢 GitLab 的 To-Do 與 label | 關 |
 
 - 開 `coordinate`、`tasks` 屬於放寬，稽核記 `loosening`

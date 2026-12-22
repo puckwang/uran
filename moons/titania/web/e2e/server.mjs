@@ -6,11 +6,13 @@
 // 另在 PORT+1 起一個「localhost 的其他伺服器」(例如 agent 寫的 dev server)，記錄收到的 Cookie：
 // cookie 不分 port，瀏覽器會把 WebUI 的 cookie 也送給它；測試確認只拿到 cookie 時無法使用 API。
 
+import { crc32, deflateSync } from "node:zlib";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { usageSession, usageView } from "./usage.mjs";
 
 const PORT = Number(process.argv[2] ?? 4781);
 const OTHER_PORT = PORT + 1;
@@ -73,7 +75,11 @@ function securityHeaders(nonce) {
 
 const now = Date.now();
 const iso = (offsetMin) => new Date(now + offsetMin * 60_000).toISOString();
-export const XSS_TITLE = "<img src=x onerror=alert(1)> ‮gnp.exe​尾";
+export const XSS_TITLE = "<img src=x onerror=alert(1)> \u202egnp.exe\u200b尾";
+
+/** 開著任務佇列 (同 core 的 require_task_queue) */
+const hasQueue = (name) => (state.agents[name]?.modes ?? []).includes("tasks");
+const queueOff = (name) => `${name} has the task queue off; turn it on first (uran agent ${name} --modes …,tasks or the Agent page)`;
 
 /** Agent 的設定 (Auto 的期間 until 為 epoch 毫秒) */
 function initialAgents() {
@@ -170,6 +176,8 @@ const CONFIG_DEFAULTS = {
   "gitlab.comment_any": "ask",
   "gitlab.force_push": "ask",
   "gitlab.force_push_branches": [],
+  "gitlab.push_ci_merge_base": [],
+  "gitlab.push_merge_own_only": [],
   "gitlab.repo_claude.keep": ["claude_md", "claude_rules"],
   "gitlab.state_labels": true,
   "db.enabled": false,
@@ -179,6 +187,7 @@ const CONFIG_DEFAULTS = {
   "web.user": "uran",
   "web.idle_minutes": 30,
   "web.chat_minutes": 300,
+  "web.chat_images": true,
   "web.max_hours": 12,
 };
 const AGENT_ICONS = ["bot", "term", "branch", "shield", "doc", "globe", "wand", "chart", "server", "key", "star", "bolt", "bug", "rocket", "book", "eye"];
@@ -207,7 +216,7 @@ const initialDrafts = () => [
 
 /** 私有 registry 的初始值 */
 function initialUpstreams() {
-  const up = (ecosystem, name, url, extra = {}) => ({ ecosystem, name, url, auth: "none", secret: null, credential_set: false, ca: false, allow_http: false, default: false, ...extra });
+  const up = (ecosystem, name, url, extra = {}) => ({ ecosystem, name, url, auth: "none", secret: null, credential_set: false, ca: false, allow_http: false, public_redirect: "deny", default: false, ...extra });
   return {
     npm: [up("npm", "nexus", "https://nexus.example.internal/repository/npm/", { auth: "bearer", secret: "registry-nexus", credential_set: true, ca: true }), up("npm", "public", "https://registry.npmjs.org/")],
     nuget: [up("nuget", "public", "https://api.nuget.org/v3/index.json", { default: true })],
@@ -227,10 +236,27 @@ function initialPending() {
   return new Map([["workspace", "/Volumes/Data/uran-workspace"]]);
 }
 
+/** 排程 (docs/web/schedules.md)：啟用、暫停、等你啟用 (Agent 提出)；對話的稍後喚醒由 `/__e2e/wakes` 加入 */
+function initialSchedules() {
+  const base = { kind: "recurring", chat: null, same_chat: false, catch_up: true, by_agent: false, created_ms: Date.now(), next_ms: null, last_ms: null, last_result: null, note: null, last_chat: null, last_chat_state: null };
+  const h = 3_600_000;
+  const now = Date.now();
+  return [
+    { ...base, id: 1, agent: "main", title: "整理前一天的 MR", text: "列出昨天合併的 MR，寫成三行摘要", cron: "0 9 * * 1-5", state: "active", next_ms: now + 14 * h, last_ms: now - 10 * h, last_result: "done", last_chat: "0f8fad5b-d9cb-469f-a165-70867728950e", last_chat_state: "idle" },
+    { ...base, id: 2, agent: "reviewer", title: "檢查相依套件 <img src=x>", text: "跑 cargo deny", cron: "30 18 * * 5", state: "paused", last_ms: now - 72 * h, last_result: "failed", note: "the turn failed; open the chat to see why", last_chat: "0f8fad5b-d9cb-469f-a165-70867728950e", last_chat_state: "failed" },
+    { ...base, id: 3, agent: "main", title: "每兩小時看 CI", text: "看 master 的 pipeline，失敗就回報\n1. 看紀錄\n2. 寫摘要", cron: "0 */2 * * *", state: "proposed", by_agent: true, same_chat: true },
+    { ...base, id: 4, agent: "reviewer", title: "清理過期分支", text: "列出 30 天沒動的分支", cron: "15 * * * *", state: "active", catch_up: false, next_ms: now + h / 2, last_ms: now - 2 * h, last_result: "missed", note: "125 minutes late" },
+  ];
+}
+
 const state = {
+  schedules: initialSchedules(),
+  /** /api/schedules/save、act 收到的 body */
+  scheduleCalls: [],
   /** 已刪除的 mirror (專案 id) */
   mirrorsGone: [],
   dispatched: [],
+  started: [],
   // GitLab 設定或秘密改了、daemon 還沒重啟 (`uran start`)
   startNeeded: false,
   /** 條款風險：測試打開時才依設定計算 (預設 none，不影響其他測試)；missing 為沒有 API key 的容器 */
@@ -246,13 +272,14 @@ const state = {
   cspReports: [],
   /** 核准與拒絕的請求 (回覆的編輯內容) */
   decided: [],
+  notices: [],
   /** bot 在 MR 上的 draft note */
   drafts: initialDrafts(),
   /** 送出的 draft id (每次一組) */
   publishedDrafts: [],
   tasks: [
     { id: 12, title: "MR !34 review: 修正登入流程", body: "第一行\n第二行", status: "claimed", source: "gitlab", agent: "main", untrusted: false, created: iso(-90), updated: iso(-5) },
-    { id: 16, title: XSS_TITLE, body: "<script>alert(1)</script>\n‮evil", status: "queued", source: "gitlab", agent: null, untrusted: true, created: iso(-120), updated: iso(-120) },
+    { id: 16, title: XSS_TITLE, body: "<script>alert(1)</script>\n\u202eevil", status: "queued", source: "gitlab", agent: null, untrusted: true, created: iso(-120), updated: iso(-120) },
     { id: 18, title: "整理 roadmap", body: "", status: "queued", source: "user", agent: null, untrusted: false, created: iso(-300), updated: iso(-300), question: { id: 3, agent: "main", text: "要放進 Q1 嗎？", asked: iso(-20) } },
     { id: 9, title: "已完成的任務", body: "", status: "done", source: "user", agent: "auto-1", untrusted: false, created: iso(-900), updated: iso(-600), result: "LGTM" },
     { id: 7, title: "失敗的任務", body: "", status: "failed", source: "mr", agent: "reviewer", untrusted: false, created: iso(-1000), updated: iso(-950), result: "auto: the agent ended without complete_task (timeout)" },
@@ -427,7 +454,7 @@ const records = (kind) =>
     }
     // 套件：i = 8 為白名單以外的拒絕原因 (沒有允許)
     if (kind === "packages")
-      return { ts, agent: "", name: i % 4 === 0 ? `left-pad-${i}` : "react", group: i % 5 === 0 ? "pypi" : "npm", detail: "download 1.3.0", outcome: i === 8 ? "deny:unattributed-request" : i % 4 === 0 ? "deny:not-allowlisted" : "allow" };
+      return { ts, agent: "default", name: i % 4 === 0 ? `left-pad-${i}` : "react", group: i % 5 === 0 ? "pypi" : "npm", detail: "download 1.3.0", outcome: i === 8 ? "deny:unattributed-request" : i % 4 === 0 ? "deny:not-allowlisted" : "allow" };
     if (kind === "rejected") return { ts, agent: i % 2 ? "main" : "auto-1", name: "Bash", group: "", detail: "printenv", outcome: "config" };
     return { ts, agent: i % 2 ? "main" : "auto-1", name: i % 3 ? "Bash" : "Read", group: "", detail: i === 0 ? XSS_TITLE : `git status --short ${i}`, outcome: i % 7 === 0 ? "failed" : "ok" };
   });
@@ -436,9 +463,9 @@ const records = (kind) =>
 const hostAudit = (category) => [
   ...(category === "gitlab" || category === "all"
     ? [
-        { ts: iso(-0.5), event: "gitlab", origin: "daemon", summary: "agent=main op=comment task_id=12 project=group/app iid=34 detail=1 comment session=s1 result=ok" },
+        { ts: iso(-0.5), event: "gitlab", origin: "daemon", summary: "agent=main detail=1 comment iid=34 kind=mr op=comment project=group/app reason=null result=ok session=s1 task_id=12" },
         { ts: iso(-0.6), event: "gitlab", origin: "daemon", summary: `agent=auto-1 op=push task_id=16 project=group/app iid=35 session=s2 result=error reason=branch is protected ${XSS_TITLE}` },
-        { ts: iso(-0.7), event: "gitlab", origin: "daemon", summary: "agent=main op=approve task_id=12 project=group/app iid=34 session=s1 result=pending reason=needs approval" },
+        { ts: iso(-0.7), event: "gitlab", origin: "daemon", summary: "agent=main detail=null iid=9 kind=issue op=comment project=group/app reason=needs approval result=pending session=s1 task_id=null" },
         { ts: iso(-0.8), event: "gitlab_api", origin: "daemon", summary: "at=oberon method=GET path=/api/v4/projects/7/merge_requests/34 status=200 ms=84" },
         { ts: iso(-0.9), event: "gitlab_api", origin: "daemon", summary: "at=oberon method=POST path=/api/v4/projects/7/merge_requests/35/notes status=403 ms=31" },
         { ts: iso(-1), event: "gitlab_api_dropped", origin: "daemon", summary: "count=12" },
@@ -508,10 +535,15 @@ function autoStatus() {
     duration_minutes: 30,
     gitlab_ready: state.auto.ready,
     waiting: [
-      { task_id: 18, title: "整理 roadmap", agent: "auto-1", reason: "auto-1 is busy (2/2 tasks)" },
-      { task_id: 22, title: "Issue #9: 匯出 CSV", agent: null, reason: "no agent rule matches" },
+      { task_id: 18, title: "整理 roadmap", agent: "auto-1", reason: "assigned to auto-1: start it, or tell auto-1 to take it in a chat" },
+      { task_id: 22, title: "Issue #9: 匯出 CSV", agent: null, reason: "not assigned: assign it to an agent, or tell an agent to take it in a chat" },
     ],
     waiting_total: 2,
+    // Thread 的任務沒有任務回合：由任務與它的 Thread 的狀態組出
+    active: state.tasks
+      .filter((t) => t.source === "thread" && t.status === "claimed")
+      .map((t) => ({ task_id: t.id, title: t.title, agent: t.agent, state: chatOf(t.chat_id)?.view.state ?? "stuck", chat_id: t.chat_id ?? null, origin: { kind: "manual", project: null, iid: null, url: null } })),
+    active_total: state.tasks.filter((t) => t.source === "thread" && t.status === "claimed").length,
     history: [
       ...runs(),
       { run_id: 40, agent: "auto-1", session: "a1b2c3d4e5f60718", slot: 1, task_id: 9, task_title: "已完成的任務", started_ms: now - 60 * 60_000, ended_ms: now - 50 * 60_000, result: "done: LGTM", origin: { kind: "manual", project: null, iid: null, url: null }, usage: { tools: 30, failures: 0, input_tokens: 1_500_000, output_tokens: 40_000, last_tool: "Edit", last_ms: now - 51 * 60_000 } },
@@ -601,6 +633,8 @@ function gitlabRows() {
   ];
 }
 
+/** 放不進核准摘要的留言 (/__e2e/approvals?long=1) */
+const LONG_COMMENT = `[bot]\n${"一行審查意見\n".repeat(400)}\n最後一行 ${XSS_TITLE}`;
 /** 測試用：多種風險的待核准 (/__e2e/approvals?add=1) */
 const extraApprovals = () => [
   { id: 4, action: "package", agent: "reviewer", task_id: 16, summary: "npm is-odd 3.0.1\nreason: 需要判斷奇數\nline 3\nline 4\nline 5\nline 6 (展開後才看得到)\nline 7", status: "pending", created: isoNow(-5), expires: isoNow(50) },
@@ -801,6 +835,21 @@ function chatTurn(c, text) {
       chatEnd(c, "請在上面選一個。");
       return;
     }
+    // 很多則回覆：清單比畫面高，之後每秒再一則，共 5 則
+    if (text === "很多內容") {
+      chatPush(c, Array.from({ length: 40 }, (_, i) => ({ kind: "text", text: `第 ${i + 1} 則` })));
+      for (let i = 1; i <= 5; i++) setTimeout(() => chatPush(c, [{ kind: "text", text: `之後 ${i}` }]), i * 1000);
+      setTimeout(() => chatEnd(c, "完成"), 5500);
+      return;
+    }
+    // 長的權限詢問 (輸入超過 30 行)
+    if (text === "長輸出") {
+      const command = Array.from({ length: 60 }, (_, i) => `echo ${i}`).join("\n");
+      chatPush(c, [{ kind: "permit", tool: "Bash", input: JSON.stringify({ command }) }]);
+      c.view.state = "waiting";
+      c.view.permit = { request_id: randomUUID(), tool: "Bash", input: JSON.stringify({ command }), truncated: false, sha256: "a".repeat(64), expires_ms: Date.now() + 10 * 60_000 };
+      return;
+    }
     if (turn === 1) {
       chatPush(c, [
         { kind: "text", text: "先看報表頁的結構，再加上**匯出**。" },
@@ -816,6 +865,27 @@ function chatTurn(c, text) {
     }
   }, 300);
 }
+
+/** 測試用的圖片：320×180 的漸層 PNG */
+const SHOT_SIZE = [320, 180];
+const SHOT = (() => {
+  const [w, h] = SHOT_SIZE;
+  const raw = Buffer.alloc(h * (1 + w * 3));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) raw.set([40 + (x >> 1), 90 + (y >> 1), 200], y * (1 + w * 3) + 1 + x * 3);
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(8 + data.length + 4);
+    out.writeUInt32BE(data.length);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), 8 + data.length);
+    return out;
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(w);
+  head.writeUInt32BE(h, 4);
+  head.set([8, 2], 8);
+  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", head), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+})();
 
 function chatOf(id) {
   return state.chats.find((c) => c.view.id === id) ?? null;
@@ -911,6 +981,16 @@ async function chatsApi(path, method, url, req, res) {
     const rest = c.events.filter((e) => e.seq > after);
     return send(res, 200, { chat: c.view, events: rest.slice(0, 200), more: rest.length > 200 });
   }
+  if (path === "/api/chats/image" && method === "GET") {
+    const c = chatOf(url.searchParams.get("id"));
+    const n = Number(url.searchParams.get("n"));
+    const image = c?.events.find((e) => e.seq === Number(url.searchParams.get("seq")))?.images?.[n];
+    if (!image || image.skipped) return send(res, 409, { error: "the event has no such image" });
+    if (image.offset === -1) return send(res, 200, { mime: "", data: "", parts: 0 });
+    // 分兩段，各自編碼
+    const raw = [SHOT.subarray(0, 100), SHOT.subarray(100)];
+    return send(res, 200, { mime: "image/png", data: raw[Number(url.searchParams.get("part"))].toString("base64"), parts: 2 });
+  }
   if (path === "/api/chats/diff" && method === "GET") {
     const c = chatOf(url.searchParams.get("id"));
     if (!c) return send(res, 409, { error: "no such chat" });
@@ -928,7 +1008,11 @@ async function chatsApi(path, method, url, req, res) {
     if (b.task_id !== undefined) {
       const t = state.tasks.find((x) => x.id === b.task_id);
       if (!t || t.status !== "queued") return send(res, 409, { error: `task ${b.task_id} is not waiting in the queue` });
-      if (t.agent !== null && t.agent !== b.agent) return send(res, 409, { error: `task ${t.id} is assigned to ${t.agent}` });
+      const owner = t.agent ?? t.assignee ?? null;
+      if (!hasQueue(b.agent)) return send(res, 409, { error: queueOff(b.agent) });
+      if (owner !== null && owner !== b.agent) return send(res, 409, { error: `task ${t.id} is assigned to ${owner}` });
+      if (t.untrusted && b.untrusted_ok !== true) return send(res, 409, { error: `task ${t.id} is untrusted: confirm that you want to start it` });
+      state.started.push({ task_id: t.id, agent: b.agent, untrusted_ok: b.untrusted_ok ?? null });
       Object.assign(t, { status: "claimed", agent: b.agent });
       if (b.chat_id) {
         const c = chatOf(b.chat_id);
@@ -948,6 +1032,11 @@ async function chatsApi(path, method, url, req, res) {
   const c = chatOf(b.id);
   if (!c) return send(res, 409, { error: "no such chat" });
   if (path === "/api/chats/send") {
+    // 等你回答時送出的排入 (這裡只模擬顯示與停止時清除，回合結束後不會自動送出)
+    if (c.view.state === "waiting") {
+      c.view.queued = [...(c.view.queued ?? []), { id: (c.view.queued?.length ?? 0) + 1, text: b.text, created_ms: Date.now() }];
+      return send(res, 200, {});
+    }
     if (c.view.state !== "idle" && c.view.state !== "failed") return send(res, 409, { error: "the chat has a running turn; stop it first" });
     chatTurn(c, b.text);
     return send(res, 200, {});
@@ -955,8 +1044,9 @@ async function chatsApi(path, method, url, req, res) {
   if (path === "/api/chats/stop") {
     if (c.view.state !== "running" && c.view.state !== "waiting") return send(res, 409, { error: "the chat has no running turn" });
     if (c.view.permit) chatPush(c, [{ kind: "permit", tool: c.view.permit.tool, allow: false }]);
-    chatEnd(c, "stopped by the user");
-    c.view.state = "idle";
+    // core 記的停止沒有時間；停止前排入的訊息清除
+    chatPush(c, [{ kind: "turn_end", text: "stopped by the user" }]);
+    Object.assign(c.view, { state: "idle", permit: null, queued: [] });
     return send(res, 200, {});
   }
   if (path === "/api/chats/close") {
@@ -1095,8 +1185,8 @@ async function handleApi(req, res, url) {
     t.status = "cancelled";
     return send(res, 200, {});
   }
-  // 核准頁的通知 (權限模式 notify、主對話代核准)：假伺服器沒有通知
-  if (path === "/api/notices" && method === "GET") return send(res, 200, []);
+  // 核准頁的通知 (權限模式 notify、主對話代核准)：/__e2e/notices 加入
+  if (path === "/api/notices" && method === "GET") return send(res, 200, state.notices);
   if (path === "/api/approvals" && method === "GET") {
     const pending = url.searchParams.get("status") !== "all";
     return send(res, 200, state.approvals.filter((a) => !pending || a.status === "pending"));
@@ -1107,6 +1197,12 @@ async function handleApi(req, res, url) {
     if (!a || a.action !== "reply") return send(res, 409, { error: `approval ${m[1]} is not a reply (or does not exist)` });
     return send(res, 200, { id: a.id, task_id: a.task_id, agent: a.agent, kind: "mr", project: "group/app", iid: 34, body: REPLY_BODY, sha256: "0".repeat(64), status: a.status, edited: false });
   }
+  m = /^\/api\/approvals\/(\d+)\/text$/.exec(path);
+  if (m && method === "GET") {
+    const a = state.approvals.find((x) => x.id === Number(m[1]));
+    if (!a) return send(res, 409, { error: `approval ${m[1]} does not exist` });
+    return send(res, 200, { id: a.id, status: a.status, summary: a.summary, text: a.partial ? LONG_COMMENT : null });
+  }
   m = /^\/api\/approvals\/(\d+)\/(approve|deny)$/.exec(path);
   if (m && method === "POST") {
     const a = state.approvals.find((x) => x.id === Number(m[1]));
@@ -1114,13 +1210,20 @@ async function handleApi(req, res, url) {
     // 回覆的核准才可帶編輯後的內容 (其他與拒絕只能 {})
     const body = await readBody(req, 200_000);
     const keys = Object.keys(body ?? {});
-    if (keys.some((k) => k !== "text") || (keys.length > 0 && (a.action !== "reply" || m[2] !== "approve" || typeof body.text !== "string"))) return send(res, 400, { error: "invalid value", field: "text" });
+    if (keys.some((k) => k !== "text" && k !== "confirm") || (keys.length > 0 && (a.action !== "reply" || m[2] !== "approve" || typeof body.text !== "string"))) return send(res, 400, { error: "invalid value", field: "text" });
+    // 編輯過的內容含 key 形狀 (假伺服器只認 glpat-)：先回報位置，confirm 綁定內容
+    if (keys.length > 0 && body.text.includes("glpat-") && body.confirm !== sha256(body.text)) {
+      const line = body.text.split("\n").findIndex((l) => l.includes("glpat-")) + 1;
+      return send(res, 409, { error: "the text looks like it contains a key; confirm to send it anyway", key_warning: { confirm: sha256(body.text), hits: [{ field: "reply", line, kind: "glpat-" }], total: 1 } });
+    }
     state.decided.push({ id: a.id, verb: m[2], ...(keys.length > 0 ? { text: body.text } : {}) });
     if (a.action === "reply" && m[2] === "approve") {
       a.status = "approved";
       return send(res, 200, { applied: "the reply will be posted by the GitLab bot" });
     }
     a.status = m[2] === "approve" ? "approved" : "denied";
+    a.decided_by = "user";
+    for (const n of state.notices) if (n.approval_id === a.id) n.approval_status = a.status;
     if (m[2] === "approve" && a.action === "package") return send(res, 200, { applied: "added npm is-odd to the web environment" });
     return send(res, 200, {});
   }
@@ -1204,7 +1307,7 @@ async function handleApi(req, res, url) {
     const name = url.searchParams.get("name") ?? "";
     const a = state.agents[name];
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
-    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], effort: a.effort ?? null, icon: a.icon ?? null, parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, disabled_tools: a.disabled_tools ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], effort: a.effort ?? null, icon: a.icon ?? null, parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, disabled_tools: a.disabled_tools ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
   }
   if (path === "/api/agents/save" && method === "POST") {
     const b = await readBody(req);
@@ -1220,14 +1323,16 @@ async function handleApi(req, res, url) {
     b.read_gate ??= null;
     b.disabled_tools ??= [];
     // 工作模式的欄位 (modes、thread_depth、approves、effort) 可省略：省略時維持原值
-    const OPTIONAL = ["approves", "effort", "modes", "thread_depth"];
+    const OPTIONAL = ["approves", "conduct", "effort", "modes", "pending_approvals", "pending_per_action", "thread_depth"];
     const keys = Object.keys(b).filter((k) => !OPTIONAL.includes(k)).sort().join(",");
     if (keys !== "compact,compact_tokens,context_1m,coordinates,disabled_tools,environment,icon,model,name,parallel,permission_mode,read_gate,subagent_model") return send(res, 400, { error: "invalid arguments" });
     if (b.modes !== undefined && !(Array.isArray(b.modes) && new Set(b.modes).size === b.modes.length && b.modes.every((m) => m === "coordinate" || m === "tasks"))) return send(res, 400, { error: "invalid value", field: "modes" });
     if (b.thread_depth !== undefined && !(Number.isInteger(b.thread_depth) && b.thread_depth >= 1 && b.thread_depth <= 3)) return send(res, 400, { error: "invalid value", field: "thread_depth" });
-    const APPROVABLE = ["comment", "push", "create_mr", "issue_update", "mr_update", "clone", "claim", "transfer", "forward"];
+    const APPROVABLE = ["comment", "push", "create_mr", "issue_update", "mr_update", "clone", "claim", "transfer", "forward", "push_ask", "push_initial", "push_large", "push_foreign", "push_force", "mr_approve", "comment_any", "read_mr", "related_mrs", "reply", "package", "ask", "bash", "edit", "web", "mcp", "tool", "claude_files"];
+    if (b.conduct !== undefined && !(typeof b.conduct === "object" && b.conduct !== null && b.conduct.max_active <= b.conduct.max_tree)) return send(res, 400, { error: "invalid value", field: "conduct" });
     if (b.approves !== undefined && !(Array.isArray(b.approves) && new Set(b.approves).size === b.approves.length && b.approves.every((m) => APPROVABLE.includes(m)))) return send(res, 400, { error: "invalid value", field: "approves" });
     if (b.effort !== undefined && b.effort !== null && !["low", "medium", "high", "xhigh", "max"].includes(b.effort)) return send(res, 400, { error: "invalid value", field: "effort" });
+    for (const [k, max] of [["pending_approvals", 100], ["pending_per_action", 20]]) if (b[k] !== undefined && b[k] !== null && !(Number.isInteger(b[k]) && b[k] >= 1 && b[k] <= max)) return send(res, 400, { error: "invalid value", field: k });
     if (b.compact_tokens !== null && !(Number.isInteger(b.compact_tokens) && b.compact_tokens >= 100000 && b.compact_tokens <= 1000000)) return send(res, 400, { error: "invalid value", field: "compact_tokens" });
     if (b.context_1m !== null && typeof b.context_1m !== "boolean") return send(res, 400, { error: "invalid value", field: "context_1m" });
     if (b.subagent_model !== null && !(typeof b.subagent_model === "string" && /^[a-z0-9][a-z0-9._[\]-]{0,63}$/.test(b.subagent_model))) return send(res, 400, { error: "invalid value", field: "subagent_model" });
@@ -1269,7 +1374,7 @@ async function handleApi(req, res, url) {
       if (Object.keys(v).some((k) => k !== "permissions")) return send(res, 409, { error: "only permissions.allow, ask and deny are allowed" });
     }
     a[b.file] = b.text;
-    return send(res, 200, {});
+    return send(res, 200, { text: b.text, sha256: sha256(b.text) });
   }
   if (path === "/api/agents/rename" && method === "POST") {
     const b = await readBody(req);
@@ -1293,7 +1398,7 @@ async function handleApi(req, res, url) {
     if ((a.sessions ?? 0) > 0) return send(res, 409, { error: `agent ${b.name} has ${a.sessions} session(s); end them first` });
     const claimed = state.tasks.find((t) => t.agent === b.name && t.status === "claimed");
     if (claimed) return send(res, 409, { error: `agent ${b.name} holds task ${claimed.id}` });
-    const assigned = state.tasks.find((t) => t.agent === b.name && t.status === "queued");
+    const assigned = state.tasks.find((t) => (t.agent ?? t.assignee) === b.name && t.status === "queued");
     if (assigned) return send(res, 409, { error: `task ${assigned.id} is assigned to agent ${b.name}` });
     delete state.agents[b.name];
     state.auto.order = state.auto.order.filter((n) => n !== b.name);
@@ -1306,6 +1411,7 @@ async function handleApi(req, res, url) {
       state.environments.map((e) => ({
         ...e,
         effective_domains: (e.domains_mode === "ignore" ? 0 : state.network.length) + (e.domains_mode === "inherit" ? 0 : e.domains.length),
+        ssh: [],
         effective_packages: (e.packages_mode === "ignore" ? 0 : state.packages.length) + (e.packages_mode === "inherit" ? 0 : e.npm.length + e.nuget.length + e.pypi.length),
         agents: Object.entries(state.agents)
           .filter(([, a]) => a.environment === e.name)
@@ -1322,8 +1428,11 @@ async function handleApi(req, res, url) {
     if (b.domains.includes("evil.test")) return send(res, 409, { error: "domains: evil.test is not allowed" });
     if (!["approve", "deny"].includes(b.package_requests) || !["idle", "always"].includes(b.lifecycle)) return send(res, 400, { error: "invalid value", field: "lifecycle" });
     if (!Number.isInteger(b.idle_minutes) || b.idle_minutes < 5 || b.idle_minutes > 1440) return send(res, 400, { error: "invalid value", field: "idle_minutes" });
-    const { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory } = b;
+    const { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes } = b;
     const prev = state.environments.find((e) => e.name === name);
+    if (b.create !== undefined && typeof b.create !== "boolean") return send(res, 400, { error: "invalid value", field: "create" });
+    if (b.create && prev) return send(res, 409, { error: "name: already exists" });
+    const memory = b.memory ?? prev?.memory ?? "";
     if ("forwards" in b) return send(res, 400, { error: "unknown field forwards" });
     const next = { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, settings: prev?.settings ?? "{}\n", claude_edit: prev?.claude_edit ?? null, container: prev?.container ?? "stopped", forwards: prev?.forwards ?? [] };
     if (prev) Object.assign(prev, next);
@@ -1409,15 +1518,17 @@ async function handleApi(req, res, url) {
     if (!Number.isInteger(b.iid) || b.iid < 1) return send(res, 400, { error: "invalid value", field: "iid" });
     if (b.kind !== undefined && b.kind !== "mr" && b.kind !== "issue") return send(res, 400, { error: "invalid value", field: "kind" });
     if (b.agent !== undefined && !(b.agent in state.agents)) return send(res, 400, { error: "invalid value", field: "agent" });
+    if (b.agent !== undefined && !hasQueue(b.agent)) return send(res, 409, { error: queueOff(b.agent) });
     if (b.project === "missing/project") return send(res, 409, { error: "MR !" + b.iid + " not found in missing/project" });
     const id = state.nextTask++;
-    state.tasks.unshift({ id, title: b.kind === "issue" ? `Issue #${b.iid} (${b.project})` : `MR !${b.iid} amend (${b.project})`, body: b.body ?? "", status: "queued", source: "user", agent: b.agent ?? null, untrusted: false, created: iso(0), updated: iso(0) });
+    state.tasks.unshift({ id, title: b.kind === "issue" ? `Issue #${b.iid} (${b.project})` : `MR !${b.iid} amend (${b.project})`, body: b.body ?? "", status: "queued", source: "user", agent: null, assignee: b.agent ?? null, waiting: "checking", untrusted: false, created: iso(0), updated: iso(0) });
     return send(res, 200, { id });
   }
   if (path === "/api/tasks/dispatch" && method === "POST") {
     const b = await readBody(req);
     if (Object.keys(b).sort().join(",") !== "agent,body,items,start" || typeof b.start !== "boolean" || typeof b.body !== "string") return send(res, 400, { error: "invalid arguments" });
     if (!(b.agent in state.agents)) return send(res, 409, { error: `no agent ${b.agent}` });
+    if (!hasQueue(b.agent)) return send(res, 409, { error: queueOff(b.agent) });
     if (!Array.isArray(b.items) || b.items.length < 1 || b.items.length > 50) return send(res, 400, { error: "invalid value", field: "items" });
     const keys = b.items.map((i) => `${i.kind}:${i.project}:${i.iid}`);
     if (new Set(keys).size !== keys.length || !b.items.every((i) => (i.kind === "mr" || i.kind === "issue") && typeof i.project === "string" && Number.isInteger(i.iid) && i.iid > 0)) return send(res, 400, { error: "invalid value", field: "items" });
@@ -1425,7 +1536,7 @@ async function handleApi(req, res, url) {
     const results = b.items.map((i) => {
       if (i.project === "missing/project") return { kind: i.kind, project: i.project, iid: i.iid, task_id: null, state: "failed", note: "not found" };
       const id = state.nextTask++;
-      state.tasks.unshift({ id, title: i.kind === "issue" ? `Issue #${i.iid} (${i.project})` : `MR !${i.iid} (${i.project})`, body: b.body, status: "queued", source: "user", agent: b.agent, untrusted: false, created: iso(0), updated: iso(0) });
+      state.tasks.unshift({ id, title: i.kind === "issue" ? `Issue #${i.iid} (${i.project})` : `MR !${i.iid} (${i.project})`, body: b.body, status: "queued", source: "user", agent: null, assignee: b.agent, waiting: "checking", untrusted: false, created: iso(0), updated: iso(0) });
       return { kind: i.kind, project: i.project, iid: i.iid, task_id: id, state: b.start ? "queued" : "assigned", note: null };
     });
     return send(res, 200, { results });
@@ -1500,17 +1611,22 @@ async function handleApi(req, res, url) {
     if (rel.includes("not-found")) return send(res, 409, { error: "no files at this path and commit" });
     const last = b.name ?? rel.split("/").pop() ?? "x";
     const plugin = rel.startsWith("plugins/") || b.kind === "plugin";
-    const item = `${plugin ? "plugins" : "skills"}/${last}`;
+    // skills 資料夾本身：放了兩個 skill (一個帶圖片)，一次全部加入
+    const many = rel === "skills" && !b.name;
+    const items = many ? ["skills/pdf-kit", "skills/diag"] : [`${plugin ? "plugins" : "skills"}/${last}`];
+    const item = items[0];
     const token = Math.random().toString(16).slice(2).padEnd(32, "0").slice(0, 32);
     const files = plugin
       ? [{ path: `${item}/.claude-plugin/plugin.json`, bytes: 40 }, ...(rel.includes("hooked") ? [{ path: `${item}/hooks/hooks.json`, bytes: 80, text: '{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"./lint.sh"}]}]}}' }] : [])]
-      : [{ path: `${item}/SKILL.md`, bytes: 1200 }];
+      : [...(many ? [{ path: "skills/diag/assets/圖 1.png", bytes: 2048, binary: true }] : []), ...items.map((i) => ({ path: `${i}/SKILL.md`, bytes: 1200 }))];
     const repo = source.slice(7).split("@")[0];
-    state.claudeAdds[token] = { item, files, repo, source, track };
+    const strict = rel.includes("hooked") || many;
+    state.claudeAdds[token] = { items, files, repo, source, track, strict };
     return send(res, 200, {
-      token, item, source, replacing: state.claude.items.some((i) => i.key === item), files,
+      token, items: items.map((i) => ({ item: i, replacing: state.claude.items.some((x) => x.key === i) })), source, files,
+      files_total: files.length, bytes_total: files.reduce((n, f) => n + f.bytes, 0), binaries: files.filter((f) => f.binary).length, ignored: many ? 1 : 0,
       runs_code: rel.includes("hooked") ? ["plugin hooks (hooks/hooks.json)"] : [],
-      confirm: rel.includes("hooked") ? repo : undefined,
+      confirm: strict ? repo : undefined,
       note: m[1] === "github" ? "the commit SHA fixes the content, not who wrote it (GitHub also serves commits that exist only in forks); add it only if you trust this SHA" : null, expires_in: 600,
     });
   };
@@ -1555,10 +1671,15 @@ async function handleApi(req, res, url) {
     const b = await readBody(req);
     const p = state.claudeAdds[b.token];
     if (!p) return send(res, 409, { error: "this preview has expired; add it again" });
-    if (p.files.some((f) => f.path.includes("hooks/")) && b.typed !== p.repo) return send(res, 409, { error: `this runs programs inside every agent container; type ${p.repo} to add it` });
+    if (p.strict && b.typed !== p.repo) return send(res, 409, { error: `this runs programs inside every agent container; type ${p.repo} to add it` });
     delete state.claudeAdds[b.token];
-    state.claude.items = [...state.claude.items.filter((i) => i.key !== p.item), { key: p.item, files: p.files.length, bytes: p.files.reduce((n, f) => n + f.bytes, 0), source: p.source, ...(p.track ? { track: p.track } : {}) }].sort((a, c) => a.key.localeCompare(c.key));
-    return send(res, 200, { item: p.item });
+    const added = p.items.map((key) => {
+      const own = p.files.filter((f) => f.path.startsWith(`${key}/`));
+      const sub = p.items.length > 1 ? key.replace("skills", "") : "";
+      return { key, files: own.length, bytes: own.reduce((n, f) => n + f.bytes, 0), source: p.source + sub, ...(p.track ? { track: p.track + sub } : {}) };
+    });
+    state.claude.items = [...state.claude.items.filter((i) => !p.items.includes(i.key)), ...added].sort((a, c) => a.key.localeCompare(c.key));
+    return send(res, 200, { item: p.items.join(", ") });
   }
   if (path === "/api/settings/claude/remove" && method === "POST") {
     const b = await readBody(req);
@@ -1659,6 +1780,16 @@ async function handleApi(req, res, url) {
   }
   // 總覽的 GitLab widget (我的 GitLab、追蹤)：沒有 GitLab 連線的假資料為空清單
   if ((path === "/api/gitlab/mine" || path === "/api/gitlab/watch") && method === "GET") return send(res, 200, { items: [] });
+  if (path === "/api/gitlab/milestones" && method === "GET") {
+    const project = Number(url.searchParams.get("project"));
+    const q = (url.searchParams.get("q") ?? "").toLowerCase();
+    const items = [
+      { id: 501, title: "v1.0", group: false },
+      { id: 502, title: "v2.0", group: false },
+      { id: 601, title: "2027 Q1", group: true },
+    ].filter((m) => m.title.toLowerCase().includes(q));
+    return send(res, 200, { items, more: false, project_id: project, path: "group/app" });
+  }
   if (path === "/api/gitlab/list" && method === "GET") {
     const kind = url.searchParams.get("kind") === "issue" ? "issue" : "mr";
     return send(res, 200, { items: gitlabRows().filter((r) => r.kind === kind), page: 1, next_page: null });
@@ -1669,6 +1800,7 @@ async function handleApi(req, res, url) {
       ...(waiting > 0 ? [{ kind: "chat_permit", count: waiting, at_ms: Date.now() }] : []),
       ...(state.decoys.length > 0 ? [{ kind: "decoy", count: state.decoys.length, at_ms: Math.max(...state.decoys.map((d) => Date.parse(d.at))) }] : []),
       ...(state.migration ? [{ kind: "migration", count: 1 }] : []),
+      ...(state.notices.some((n) => n.kind !== "parent") ? [{ kind: "notices", count: state.notices.filter((n) => n.kind !== "parent").length, at_ms: Math.max(...state.notices.filter((n) => n.kind !== "parent").map((n) => Date.parse(n.created))) }] : []),
       ...(state.startNeeded ? [{ kind: "start_needed", count: 1 }] : []),
       { kind: "image_stale", count: 9, at_ms: now - 9 * 86_400_000 },
       { kind: "proposals", count: 1, at_ms: now - 25 * 60_000 },
@@ -1680,6 +1812,11 @@ async function handleApi(req, res, url) {
     const t = Math.floor(now / 1000);
     return send(res, 200, { agent: "main", updated: t, five_hour: { used: 42, resets_at: t + 3600 }, seven_day: { used: 87, resets_at: t + 3 * 86400 } });
   }
+  if (path === "/api/usage" && method === "GET") {
+    const v = usageView(url.searchParams.get("range"));
+    return v ? send(res, 200, v) : send(res, 400, { error: "invalid query", field: "range" });
+  }
+  if (path === "/api/usage/session" && method === "GET") return send(res, 200, usageSession(url.searchParams.get("agent"), url.searchParams.get("session")));
   if (path === "/api/dashboard") {
     const range = url.searchParams.get("range");
     if (!["1h", "24h", "7d"].includes(range)) return send(res, 400, { error: "invalid", field: "range" });
@@ -1750,7 +1887,7 @@ async function handleApi(req, res, url) {
     state.learn = { ...state.learn, state: "review", until: Date.now() };
     return send(res, 200, {});
   }
-  if (path === "/api/learn/review" && method === "GET") return send(res, 200, state.learned);
+  if (path === "/api/learn/review" && method === "GET") return send(res, 200, { items: state.learned, truncated: false, skipped: [] });
   if (path === "/api/learn/apply" && method === "POST") {
     const b = await readBody(req);
     for (const p of b.packages) state.packages.push(p);
@@ -1781,6 +1918,27 @@ async function handleApi(req, res, url) {
     const all = auditEntries(source).filter((e) => q === "" || e.event.includes(q) || e.summary.includes(q));
     return send(res, 200, { entries: all.slice((page - 1) * size, page * size), total: all.length });
   }
+  if (path === "/api/schedules" && method === "GET") return send(res, 200, state.schedules);
+  if (path === "/api/schedules/save" && method === "POST") {
+    const b = await readBody(req);
+    state.scheduleCalls.push(b);
+    if (b.cron === "0 9 30 2 *") return send(res, 400, { error: "never matches a date", field: "cron" });
+    const old = state.schedules.find((s) => s.id === b.id);
+    const next = { ...(old ?? { ...initialSchedules()[2], id: 10 + state.schedules.length, state: "active", by_agent: false }), ...b };
+    next.next_ms = next.state === "active" ? Date.now() + 3_600_000 : null;
+    state.schedules = old ? state.schedules.map((s) => (s === old ? next : s)) : [...state.schedules, next];
+    return send(res, 200, {});
+  }
+  if (path === "/api/schedules/act" && method === "POST") {
+    const b = await readBody(req);
+    state.scheduleCalls.push(b);
+    const s = state.schedules.find((x) => x.id === b.id);
+    if (!s) return send(res, 409, { error: `schedule ${b.id} does not exist` });
+    if (b.action === "remove" || s.kind === "wake") state.schedules = state.schedules.filter((x) => x !== s);
+    else if (b.action === "pause") Object.assign(s, { state: "paused", next_ms: null });
+    else if (b.action === "resume") Object.assign(s, { state: "active", next_ms: Date.now() + 3_600_000, note: null });
+    return send(res, 200, {});
+  }
   if (path === "/api/settings/upstreams" && method === "GET")
     return send(res, 200, ["npm", "nuget"].flatMap((eco) => state.upstreams[eco].map((u, i) => ({ ...u, position: i + 1 }))));
   if (path.startsWith("/api/settings/upstreams") && method === "POST") {
@@ -1796,7 +1954,7 @@ async function handleApi(req, res, url) {
       if ((b.auth === "none") !== (b.credential === undefined)) return send(res, 409, { error: "credential does not match auth" });
       state.upkeep.added.push({ ...b, credential: b.credential === undefined ? undefined : "[set]" });
       const url = b.ecosystem === "npm" && !b.url.endsWith("/") ? `${b.url}/` : b.url;
-      const item = { ecosystem: b.ecosystem, name: b.name, url, auth: b.auth, secret: b.auth === "none" ? null : `registry-${b.name}`, credential_set: b.auth !== "none", ca: typeof b.ca === "string", allow_http: b.allow_http === true, default: false };
+      const item = { ecosystem: b.ecosystem, name: b.name, url, auth: b.auth, secret: b.auth === "none" ? null : `registry-${b.name}`, credential_set: b.auth !== "none", ca: typeof b.ca === "string", allow_http: b.allow_http === true, public_redirect: b.public_redirect ?? "deny", default: false };
       const rest = list.map((u) => ({ ...u, default: false }));
       state.upstreams[b.ecosystem] = [item, ...rest];
       return send(res, 200, {});
@@ -1805,6 +1963,12 @@ async function handleApi(req, res, url) {
       if (!list.some((u) => u.name === b.name && !u.default)) return send(res, 409, { error: `${b.name} is not an upstream` });
       const out = list.filter((u) => u.name !== b.name);
       state.upstreams[b.ecosystem] = out.length === 0 || out.every((u) => u.name === "public") ? initialUpstreams()[b.ecosystem].map((u) => (u.name === "public" ? { ...u, default: true, auth: "none", secret: null, credential_set: false, ca: false } : u)).filter((u) => u.name === "public") : out;
+      return send(res, 200, {});
+    }
+    if (path === "/api/settings/upstreams/redirect") {
+      const u = list.find((x) => x.name === b.name && x.name !== "public");
+      if (!u || !["deny", "next"].includes(b.public_redirect)) return send(res, 400, { error: "invalid value", field: "name" });
+      u.public_redirect = b.public_redirect;
       return send(res, 200, {});
     }
     if (path === "/api/settings/upstreams/order") {
@@ -1850,7 +2014,8 @@ async function handleApi(req, res, url) {
   if (path === "/api/settings/network/remove" && method === "POST") {
     const b = await readBody(req);
     state.network = state.network.filter((n) => n.domain !== b.domain);
-    return send(res, 200, {});
+    const by = state.network.find((n) => !n.paused && n.include_subdomains && (b.domain === n.domain.slice(1) || b.domain.endsWith(n.domain)));
+    return send(res, 200, by ? { covered_by: by.domain } : {});
   }
   if (path === "/api/settings/packages" && method === "GET") return send(res, 200, state.packages);
   if (path === "/api/settings/packages" && method === "POST") {
@@ -1947,9 +2112,22 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/__e2e/csp-reports") return send(res, 200, state.cspReports);
     // 測試用：收到的 Secret 寫入 (只有名稱)
     if (url.pathname === "/__e2e/secret-writes") return send(res, 200, state.secretWrites);
+    // 測試用：排程頁收到的 body；替第一段閒置的對話加兩個稍後喚醒與一個喚醒開始的回合
+    if (url.pathname === "/__e2e/schedule-calls") return send(res, 200, state.scheduleCalls);
+    if (url.pathname === "/__e2e/wakes") {
+      const c = state.chats.find((x) => x.view.state === "idle" && !x.view.parent);
+      if (!c) return send(res, 409, { error: "no idle chat" });
+      const w = { ...initialSchedules()[2], kind: "wake", chat: c.view.id, cron: null, state: "active", text: "pipeline 還在跑就再等 10 分鐘" };
+      state.schedules.push({ ...w, id: 21, title: "看 pipeline 結果 <b>", next_ms: Date.now() + 600_000 }, { ...w, id: 22, title: "提醒 review", next_ms: Date.now() + 7_200_000 });
+      c.view.turn += 1;
+      chatPush(c, [{ kind: "notice", text: "schedule:整理前一天的 MR\nwake:看 pipeline 結果" }, { kind: "text", text: "pipeline 還在跑，10 分鐘後再看。" }, { kind: "turn_end", text: "ok", duration_ms: 4000 }]);
+      return send(res, 200, { id: c.view.id });
+    }
     // 測試用：白名單、學習模式與 auto 回到初始值 (會改變它們的測試結束後呼叫)
     if (url.pathname === "/__e2e/reset") {
       state.drafts = initialDrafts();
+      state.schedules = initialSchedules();
+      state.scheduleCalls = [];
       state.publishedDrafts = [];
       state.failDraft = false;
       state.draftsPending = false;
@@ -1962,8 +2140,10 @@ const server = createServer(async (req, res) => {
       state.learn = structuredClone(INITIAL.learn);
       for (const k of ["auto", "environments", "outdated", "forwards", "toggles", "claude", "tasks", "pinned"]) state[k] = structuredClone(INITIAL[k]);
       state.agents = initialAgents();
+      state.started = [];
       state.mirrorsGone = [];
       state.chats = [];
+      state.notices = [];
       state.startNeeded = false;
       state.terms = { live: false, missing: [] };
       state.upstreams = initialUpstreams();
@@ -1972,11 +2152,56 @@ const server = createServer(async (req, res) => {
       state.upkeep = { added: [], removedRepos: [], applied: [] };
       return send(res, 200, {});
     }
+    // 測試用：開啟這些 Agent 的任務佇列；?off=1 關掉
+    if (url.pathname === "/__e2e/queue") {
+      for (const n of (url.searchParams.get("agents") ?? "").split(",")) {
+        const modes = state.agents[n].modes.filter((m) => m !== "tasks");
+        state.agents[n].modes = url.searchParams.get("off") ? modes : [...modes, "tasks"];
+      }
+      return send(res, 200, {});
+    }
+    if (url.pathname === "/__e2e/started") return send(res, 200, state.started);
     // prototype：指揮頁的假資料 (一段主對話與各狀態的 Thread)
     // 測試用：目前開著的串流數、開過的次數與最近一次訂閱的 topic
     if (url.pathname === "/__e2e/streams") return send(res, 200, { open: state.openStreams, count: state.streams.length, last: state.streams.at(-1) ?? [] });
+    // 一段閒置的對話與 n 段已封存的
+    if (url.pathname === "/__e2e/archived") {
+      const view = (i, st) => ({ id: `10000000-0000-4000-8000-${String(i).padStart(12, "0")}`, agent: "main", environment: "default", origin: "web", state: st, task_id: null, title: `${st === "closed" ? "舊對話" : "對話"} ${i}`, turn: 1, created_ms: Date.now(), updated_ms: Date.now() - i * 1000, permit: null, parent: null, threads: 0 });
+      state.chats = Array.from({ length: Number(url.searchParams.get("n")) + 1 }, (_, i) => ({ view: view(i, i === 0 ? "idle" : "closed"), events: [] }));
+      return send(res, 200, {});
+    }
+    // 一段 n 筆事件的長對話 (?n=)；?push= 再加幾則回覆
+    if (url.pathname === "/__e2e/long") {
+      const n = Number(url.searchParams.get("n"));
+      if (n > 0) {
+        const view = { id: "20000000-0000-4000-8000-000000000001", agent: "main", environment: "default", origin: "web", state: "running", task_id: null, title: "長對話", turn: 1, created_ms: Date.now(), updated_ms: Date.now(), permit: null, parent: null, threads: 0 };
+        state.chats = [{ view, events: [] }];
+        chatPush(state.chats[0], Array.from({ length: n }, (_, i) => ({ kind: "text", text: `第 ${i + 1} 則：**重點**與 \`code\`\n\n- 項目一\n- 項目二 https://example.com/${i + 1}` })));
+      }
+      const more = Number(url.searchParams.get("push"));
+      const c = state.chats[0];
+      if (more > 0) chatPush(c, Array.from({ length: more }, (_, i) => ({ kind: "text", text: `新的 ${c.events.length + i + 1}` })));
+      return send(res, 200, { id: c.view.id });
+    }
+    // 測試用：tool 結果帶圖片 (一張可顯示、一張已清除、一張太大) 的對話
+    if (url.pathname === "/__e2e/images") {
+      const view = { id: "20000000-0000-4000-8000-000000000002", agent: "main", environment: "default", origin: "web", state: "idle", task_id: null, title: "截圖", turn: 1, created_ms: Date.now(), updated_ms: Date.now(), permit: null, parent: null, threads: 0 };
+      state.chats = [{ view, events: [] }];
+      const shot = { mime: "image/png", width: SHOT_SIZE[0], height: SHOT_SIZE[1], bytes: SHOT.length, offset: 0, sha256: "0".repeat(64) };
+      const none = { mime: "", width: 0, height: 0, bytes: 0, offset: 0, sha256: "" };
+      chatPush(state.chats[0], [
+        { kind: "user", text: "登入頁現在長怎樣？" },
+        { kind: "tool_use", tool: "Read", input: '{"file_path":"/tmp/login.png"}', tool_use_id: "t1" },
+        { kind: "tool_result", text: "[image]", tool_use_id: "t1", images: [shot, { ...shot, offset: -1 }, { ...none, skipped: "size" }, { ...none, skipped: "off" }] },
+        { kind: "text", text: "這是目前的登入頁。" },
+        { kind: "turn_end", text: "", duration_ms: 1000 },
+      ]);
+      return send(res, 200, { id: view.id });
+    }
     if (url.pathname === "/__e2e/coordinator") {
       state.chats = seedCoordinator();
+      // 可延長的權限詢問 (編輯 CLAUDE.md、.claude/)
+      if (url.searchParams.get("grantable")) for (const c of state.chats) if (c.view.permit) c.view.permit.grantable = "Edit(//workspace/**/CLAUDE.md)";
       return send(res, 200, { main: state.chats[0].view.id });
     }
     // 測試用：收到的私有 registry 新增、repo 刪除、遷移套用
@@ -1991,10 +2216,17 @@ const server = createServer(async (req, res) => {
       const lead = chatOf(ci.view.parent);
       state.tasks.unshift(
         { id: 40, title: "調查 CI 變慢的原因", body: "", status: "done", source: "thread", agent: "main", untrusted: false, created: iso(-300), updated: iso(-200), chat_id: ci.view.id, chat_title: lead.view.title, result: "the thread was archived" },
-        { id: 41, title: "GitLab MR !42: 權限檢查", body: "", status: "claimed", source: "thread", agent: "reviewer", untrusted: false, created: iso(-60), updated: iso(-12), chat_id: mr.view.id, chat_title: lead.view.title },
+        { id: 41, title: "GitLab MR team/web!42: 權限檢查", body: "", status: "claimed", source: "thread", agent: "reviewer", untrusted: false, created: iso(-60), updated: iso(-12), chat_id: mr.view.id, chat_title: lead.view.title },
       );
       Object.assign(ci.view, { task_id: 40 });
       Object.assign(mr.view, { task_id: 41, model: "opus", effort: "high" });
+      return send(res, 200, {});
+    }
+    // 測試用：學習模式 seconds 秒後結束 (0：關閉)
+    if (url.pathname === "/__e2e/learn") {
+      const ms = Number(url.searchParams.get("seconds")) * 1000;
+      state.learn = ms > 0 ? { state: "active", started: Date.now(), until: Date.now() + ms } : { state: "off", started: null, until: null };
+      if (ms > 0) setTimeout(() => (state.learn = { ...state.learn, state: "review" }), ms);
       return send(res, 200, {});
     }
     if (url.pathname === "/__e2e/upkeep") return send(res, 200, state.upkeep);
@@ -2019,6 +2251,7 @@ const server = createServer(async (req, res) => {
           ...state.approvals.filter((a) => a.id < 10),
           { id: 10, action: "push ci", agent: "main", task_id: 0, summary: "push 3 commits to uran/ci (changes .gitlab-ci.yml)", status: "pending", created: isoNow(-1), expires: isoNow(30) },
           { id: 11, action: "claim", agent: "reviewer", task_id: 18, summary: "claim task 18 (not in the auto rules)", status: "pending", created: isoNow(-1), expires: isoNow(40) },
+          { id: 13, action: "gitlab create_mr", agent: "main", task_id: 0, summary: "open MR uran/ci -> main in group/app", status: "pending", created: isoNow(-1), expires: isoNow(45) },
           { id: 12, action: "related mrs", agent: "main", task_id: 0, summary: "read MR !12, !13", status: "denied", created: isoNow(-30), expires: isoNow(30) },
         ];
       // ?many=N：N 筆待核准 (分頁列的位置)
@@ -2026,13 +2259,47 @@ const server = createServer(async (req, res) => {
       if (Number.isInteger(many) && many > 0 && many <= 200)
         state.approvals = [
           ...state.approvals,
-          ...Array.from({ length: many }, (_, i) => ({ id: 100 + i, action: "package", agent: "main", task_id: 0, summary: `npm pkg-${i} 1.0.0`, status: "pending", created: isoNow(-1), expires: isoNow(60 + i) })),
+          ...Array.from({ length: many }, (_, i) => ({ id: 100 + i, action: "package", agent: "main", task_id: 0, summary: `main asks to allow the npm package pkg-${i} in the default environment; reason: x`, status: "pending", created: isoNow(-1), expires: isoNow(60 + i) })),
         ];
       // ?reply=1：agent 以 propose_reply 提出的回覆
       if (url.searchParams.get("reply") === "1") state.approvals = [...state.approvals.filter((a) => a.id !== 30), { id: 30, action: "reply", agent: "main", task_id: 12, summary: "main proposes a reply on group/app!34", status: "pending", created: isoNow(-1), expires: isoNow(60) }];
+      // ?long=1：摘要沒有列出全部的留言
+      if (url.searchParams.get("long") === "1")
+        state.approvals = [
+          ...state.approvals.filter((a) => a.id !== 31),
+          { id: 31, action: "gitlab comment", agent: "main", task_id: 12, summary: `main wants to comment on group/app!34 (ONLY the first 100 of ${LONG_COMMENT.length} characters): ${LONG_COMMENT.slice(0, 100)}`, status: "pending", created: isoNow(-1), expires: isoNow(5), partial: true },
+        ];
       // ?forward=1：agent 以 request_forward 要求的永久轉送
       if (url.searchParams.get("forward") === "1") state.approvals = [...state.approvals.filter((a) => a.id !== 8), { id: 8, action: "forward", agent: "main", task_id: 12, summary: "forward port 5173 of environment default (permanent)", status: "pending", created: isoNow(-1), expires: isoNow(60) }];
       return send(res, 200, {});
+    }
+    // 測試用：通知 (?parent=<核准 id>：主對話剛核准；?kind=&text=)
+    if (url.pathname === "/__e2e/notices") {
+      const parent = Number(url.searchParams.get("parent"));
+      const n = parent > 0
+        ? { kind: "parent", text: `lead approved approval ${parent} (package): npm left-pad 1.3.0 — runs in 30 s unless you cancel`, approval_id: parent, approval_status: "pending" }
+        : { kind: url.searchParams.get("kind"), text: url.searchParams.get("text") };
+      state.notices.unshift({ id: state.notices.length + 1, created: new Date().toISOString(), agent: "main", ...n });
+      return send(res, 200, {});
+    }
+    // 測試用：第 2 層 Thread (reviewer 的 Thread 4 又開了一段，等你回答並請求核准)；主對話同 Agent 的 Thread 2 有任務 #50 的待核准
+    // 測試用：在別處 (CLI) 改一個設定
+    if (url.pathname === "/__e2e/config") {
+      state.config.set(url.searchParams.get("key"), JSON.parse(url.searchParams.get("value")));
+      return send(res, 200, {});
+    }
+    if (url.pathname === "/__e2e/nested") {
+      const [, t1, , t3] = state.chats;
+      const id = "00000000-0000-4000-8000-000000000090";
+      state.chats.push({ view: { ...t3.view, id, title: "查 limit 的用法", agent: "auto-1", state: "waiting", parent: t3.view.id, threads: 0, report: null, task_id: 51, permit: { ...t1.view.permit, request_id: randomUUID() } }, events: [] });
+      t3.view.threads = 1;
+      chatPush(t3, [{ kind: "notice", turn: 2, text: `thread:${id}:waiting\nthread:${id}:approval` }, { kind: "text", turn: 2, text: "等它查完再補留言。" }]);
+      t1.view.task_id = 50;
+      state.approvals = [
+        { id: 50, action: "package", agent: "main", task_id: 50, summary: "npm csv-writer 1.0.0", status: "pending", created: isoNow(-1), expires: isoNow(60) },
+        { id: 51, action: "package", agent: "main", task_id: 0, summary: "npm left-pad 1.3.0", status: "pending", created: isoNow(-1), expires: isoNow(60) },
+      ];
+      return send(res, 200, { middle: t3.view.id, leaf: id, same: t1.view.id });
     }
     if (url.pathname === "/__e2e/decided") return send(res, 200, state.decided);
     // 測試用：bot 的 draft note (?add=N 在 GitLab 上新增 N 則；回傳送出過的 id)

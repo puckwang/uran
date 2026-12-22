@@ -1,0 +1,12 @@
+# agent 容器的 /etc/ssh/ssh_config (`uran ssh`)。連線一律經 egress；登入用簽章容器的 ssh-agent，agent 讀不到私鑰
+Host *
+    ProxyCommand /usr/local/bin/uran-connect %h %p
+    IdentityAgent /run/uran-ssh/agent.sock
+    # 不試 ~/.ssh/id_*：那裡是誘餌檔，讀了會停止整個 Environment
+    IdentityFile none
+    GlobalKnownHostsFile /etc/uran/ssh/known_hosts
+    UserKnownHostsFile none
+    StrictHostKeyChecking yes
+    BatchMode yes
+    # egress 切斷閒置 15 分鐘的連線
+    ServerAliveInterval 60

@@ -4,9 +4,10 @@ import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffe
 import { createPortal } from "react-dom";
 import { ApiError } from "../api/client";
 import { BLADE_MIN, BLADE_STEP, bladeMax, clampBlade, loadBladeWidth, setBladeWidth } from "../lib/bladeWidth";
-import { errorText } from "../lib/coreText";
+import { errorText, isHostPortError } from "../lib/coreText";
 import { endAt, relTime } from "../lib/format";
 import { PAGE_SIZES, pageItems, rangeText, usePageSize } from "../lib/paging";
+import { useTick } from "../lib/stamp";
 import { clean } from "../lib/text";
 import { checkHostPort, checkMinutes } from "../lib/validate";
 import { useNarrow } from "../lib/viewport";
@@ -67,13 +68,13 @@ export function DetailTitle({ icon, parent, parentHref, more = [], title }: { ic
   );
 }
 
-/** 頁內的子選單 (設定、稽核)：寬螢幕為左側清單，窄螢幕為頂部的下拉 */
-/** 頁內的子選單：`sub` 的項目縮排在上一個項目下 (例：GitLab 的 MR、Issue) */
-export function SubNav<K extends string>({ label, items, current, tabs = false, onLeave }: { label: string; items: readonly { key: K; label: string; href: string; sub?: boolean }[]; current: K; tabs?: boolean; onLeave?: (href: string) => boolean }) {
+/**
+ * 頁內的子選單 (設定、稽核)：寬螢幕為左側清單，窄螢幕或 `drop` (內容區放不下) 時為頂部的下拉；
+ * `sub` 的項目縮排在上一個項目下 (例：GitLab 的 MR、Issue)
+ */
+export function SubNav<K extends string>({ label, items, current, tabs = false, drop = false }: { label: string; items: readonly { key: K; label: string; href: string; sub?: boolean }[]; current: K; tabs?: boolean; drop?: boolean }) {
   const narrow = useNarrow();
-  /** 換分頁前的確認 (例如有未儲存的變更)：回傳 false 時不換 */
-  const leave = (h: string) => onLeave === undefined || onLeave(h);
-  if (narrow) {
+  if (narrow || drop) {
     return (
       <nav className="subnav subnav-drop" aria-label={label}>
         <Select
@@ -82,7 +83,7 @@ export function SubNav<K extends string>({ label, items, current, tabs = false, 
           options={items.map((i) => ({ value: i.key, label: i.sub ? `└ ${i.label}` : i.label }))}
           onChange={(k) => {
             const to = items.find((i) => i.key === k);
-            if (to && leave(to.href)) window.location.hash = to.href.replace(/^#/, "");
+            if (to) window.location.hash = to.href.replace(/^#/, "");
           }}
         />
       </nav>
@@ -96,9 +97,6 @@ export function SubNav<K extends string>({ label, items, current, tabs = false, 
           href={i.href}
           className={[i.key === current ? "on" : "", i.sub ? "sub" : ""].filter(Boolean).join(" ") || undefined}
           aria-current={i.key === current ? "page" : undefined}
-          onClick={(e) => {
-            if (i.key !== current && !leave(i.href)) e.preventDefault();
-          }}
         >
           {i.label}
         </a>
@@ -125,21 +123,57 @@ export function Spinner({ size = 16 }: { size?: number }) {
   );
 }
 
+/**
+ * 送出中的按鈕：不設 disabled (瀏覽器會讓停用的元素失去焦點)，改用 aria-disabled 並忽略點擊；
+ * 完成後才變成停用的 (例如已沒有變更) 維持到焦點離開。
+ * 呼叫端在 onClick 先擋 `inert` (preventDefault：submit 按鈕與輸入框的 Enter 也不會再送出)
+ */
+export function useInert(busy: boolean, disabled = false) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const [held, setHeld] = useState(false);
+  if (busy && !held) setHeld(true);
+  useEffect(() => {
+    if (held && !busy && document.activeElement !== ref.current) setHeld(false);
+  }, [held, busy]);
+  const soft = busy || held;
+  const inert = busy || disabled;
+  return { inert, props: { ref, disabled: inert && !soft, "aria-disabled": (inert && soft) || undefined, onBlur: () => setHeld(false) } };
+}
+
 /** 操作列的按鈕；busy 時圖示換成轉圈並停用 */
 export function Cmd({ icon, label, onClick, disabled, busy = false, danger = false }: { icon: IconName; label: string; onClick?: () => void; disabled?: boolean; busy?: boolean; danger?: boolean }) {
+  const { inert, props } = useInert(busy, disabled);
   return (
-    <button type="button" className={danger ? "cmd danger" : "cmd"} onClick={onClick} disabled={disabled || busy} aria-busy={busy || undefined}>
+    <button {...props} type="button" className={danger ? "cmd danger" : "cmd"} onClick={() => !inert && onClick?.()} aria-busy={busy || undefined}>
       {busy ? <Spinner /> : <Icon name={icon} />}
       {label}
     </button>
   );
 }
 
-/** 一般按鈕 (`.btn`)；busy 時顯示轉圈並停用，防止重複送出 */
-export function Btn({ primary = false, success = false, busy = false, disabled, className, children, type = "button", ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean; success?: boolean; busy?: boolean }) {
+/** 一般按鈕 (`.btn`)；busy 時顯示轉圈並停用，防止重複送出；paused 為暫時停用 (保留焦點，不轉圈) */
+export function Btn({ primary = false, success = false, busy = false, paused = false, disabled, className, children, type = "button", onClick, ...rest }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onBlur"> & { primary?: boolean; success?: boolean; busy?: boolean; paused?: boolean }) {
+  const { inert, props } = useInert(busy || paused, disabled);
   return (
-    <button {...rest} type={type} className={["btn", primary ? "pri" : "", success ? "ok" : "", className ?? ""].filter(Boolean).join(" ")} disabled={disabled || busy} aria-busy={busy || undefined}>
+    <button
+      {...rest}
+      {...props}
+      type={type}
+      className={["btn", primary ? "pri" : "", success ? "ok" : "", className ?? ""].filter(Boolean).join(" ")}
+      onClick={(e) => (inert ? e.preventDefault() : onClick?.(e))}
+      aria-busy={busy || undefined}
+    >
       {busy && <Spinner />}
+      {children}
+    </button>
+  );
+}
+
+/** 自訂樣式的按鈕 (沒有 `.btn`)：送出中保留焦點 (同 Btn，不轉圈) */
+export function PlainBtn({ busy = false, disabled, type = "button", onClick, children, ...rest }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onBlur"> & { busy?: boolean }) {
+  const { inert, props } = useInert(busy, disabled);
+  return (
+    <button {...rest} {...props} type={type} onClick={(e) => (inert ? e.preventDefault() : onClick?.(e))} aria-busy={busy || undefined}>
       {children}
     </button>
   );
@@ -165,7 +199,7 @@ function toastRoot(): HTMLElement {
 
 /** 對話框開關後重新安置浮動訊息的容器；`leaving` 是正在關閉或移除的對話框 */
 function placeToasts(leaving?: HTMLDialogElement) {
-  const open = [...document.querySelectorAll<HTMLDialogElement>("dialog[open]")].filter((d) => d !== leaving);
+  const open = [...document.querySelectorAll<HTMLDialogElement>("dialog[open]:not(.relogin)")].filter((d) => d !== leaving);
   const host = open.at(-1) ?? document.body;
   const el = toastRoot();
   if (el.parentElement !== host) host.appendChild(el);
@@ -240,12 +274,17 @@ export function MessageBar({ error, notice, onClose, link }: { error: string | n
   return createPortal(<Toast key={`${tone}:${text}`} tone={tone} text={clean(zh ?? text)} detail={zh === null ? undefined : clean(text)} onClose={error ? onClose : undefined} link={error ? undefined : (link ?? undefined)} />, toastRoot());
 }
 
-/** 留在原位的錯誤：對話框內的表單錯誤 (靠近輸入欄位)、面板內容的錯誤 */
-export function InlineError({ error }: { error: string | null }) {
+/** 留在原位的錯誤：對話框內的表單錯誤 (靠近輸入欄位)、面板內容的錯誤 (讀取失敗時以 onRetry 重試) */
+export function InlineError({ error, onRetry }: { error: string | null; onRetry?: () => void }) {
   if (!error) return null;
   return (
     <div className="msgbar" role="alert">
-      <Txt value={error} />
+      <Txt value={errorText(error) ?? error} />
+      {onRetry && (
+        <Btn className="sm" onClick={onRetry}>
+          重試
+        </Btn>
+      )}
     </div>
   );
 }
@@ -314,6 +353,7 @@ export function SearchBox({
   label,
   submitOnBlur = false,
   className,
+  options,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -323,7 +363,10 @@ export function SearchBox({
   label?: string;
   submitOnBlur?: boolean;
   className?: string;
+  /** 建議的值 (瀏覽器依輸入的字篩選)；`note` 為選項旁的小字 */
+  options?: readonly { value: string; note: string }[];
 }) {
+  const list = useId();
   return (
     <form
       className={className ? `fsearch ${className}` : "fsearch"}
@@ -343,23 +386,29 @@ export function SearchBox({
         autoCapitalize="none"
         onChange={(e) => onChange(e.target.value)}
         onBlur={submitOnBlur ? () => onSubmit?.() : undefined}
+        list={options ? list : undefined}
       />
+      {options && (
+        <datalist id={list}>
+          {options.map((o) => (
+            <option key={o.note} value={o.value}>
+              {o.note}
+            </option>
+          ))}
+        </datalist>
+      )}
     </form>
   );
 }
 
-/** 說明的提示 (hover 與鍵盤 focus 顯示；CSS 控制，沒有 style 屬性) */
+/** 說明的提示 (hover、鍵盤 focus 或按一下顯示)：由 TipLayer 顯示在 top layer，不被捲動容器裁掉、不超出畫面 */
 export function InfoTip({ id, text, label = "說明" }: { id: string; text: string; label?: string }) {
-  // Esc 收起提示 (WCAG 1.4.13)：提示以 :focus-within 顯示，移開焦點即收起
-  const onKey = (e: KeyboardEvent<HTMLButtonElement>) => {
-    if (e.key === "Escape") e.currentTarget.blur();
-  };
   return (
     <span className="set-info">
-      <button type="button" className="set-info-btn" aria-label={label} aria-describedby={id} onKeyDown={onKey}>
+      <button type="button" className="set-info-btn" aria-label={label} aria-describedby={id} data-tip={text}>
         <Icon name="info" size={14} />
       </button>
-      <span role="tooltip" id={id} className="set-info-tip">
+      <span role="tooltip" id={id} className="set-info-tip" hidden>
         {text}
       </span>
     </span>
@@ -454,13 +503,13 @@ export function StatusBar({ label, className, children, actions, error }: { labe
 /** CLAUDE.md、settings.json：原地更新，新的 session 立即生效 (不必重建容器)；接在檔案說明 icon 的文字後面 */
 export const LIVE_HELP = "儲存後新的 session 立即生效 (執行中的 session 下次啟動時套用)，不必重建容器。";
 
-/** 需要在終端機執行 uran start 才生效 (image 重建、core daemon 重啟等) */
-export function StartHint({ items }: { items: readonly string[] }) {
+/** 需要在終端機執行 uran start 才生效 (image 重建、core daemon 重啟等)；partly：收緊的已立即生效 (gitlab.*) */
+export function StartHint({ items, partly }: { items: readonly string[]; partly?: boolean }) {
   return (
     <p className="hint warn" role="note">
       <Icon name="alert" size={14} />
       <span>
-        需要在終端機執行 <code>uran start</code> 才會生效{items.length > 0 ? `：${items.join("、")}` : ""}。
+        {partly && "收緊的變更立即生效；其他"}需要在終端機執行 <code>uran start</code> 才會生效{items.length > 0 ? `：${items.join("、")}` : ""}。
       </span>
     </p>
   );
@@ -523,6 +572,7 @@ export function MinutesDialog({
   initial,
   confirmLabel,
   hostPort,
+  startsLater = false,
   onClose,
   onSubmit,
 }: {
@@ -534,6 +584,8 @@ export function MinutesDialog({
   confirmLabel: string;
   /** 轉送：另外輸入主機的 port (初始值；空字串時要使用者輸入) */
   hostPort?: string;
+  /** 送出後要等一段時間才開始計時 (讓 Agent 修改)：不寫結束的時刻 */
+  startsLater?: boolean;
   onClose: () => void;
   onSubmit: (minutes: number, hostPort?: number) => Promise<void>;
 }) {
@@ -541,7 +593,10 @@ export function MinutesDialog({
   const [host, setHost] = useState(hostPort ?? "");
   const [err, setErr] = useState<string | null>(null);
   const [hostErr, setHostErr] = useState<string | null>(null);
+  const [formErr, setFormErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // 對話框一直開著時，結束的時刻跟著往後
+  useTick(10_000);
   const endId = useId();
   const check = (s: string) => checkMinutes(s, max);
   const valid = check(minutes) === null;
@@ -551,13 +606,18 @@ export function MinutesDialog({
     const localHost = hostPort === undefined ? null : checkHostPort(host);
     setErr(local);
     setHostErr(localHost);
+    setFormErr(null);
     if (local || localHost || busy) return;
     setBusy(true);
     try {
       await onSubmit(Number(minutes), hostPort === undefined ? undefined : Number(host));
       onClose();
     } catch (x) {
-      setErr(x instanceof ApiError ? x.message : "請求失敗");
+      const msg = x instanceof ApiError ? x.message : "請求失敗";
+      const field = x instanceof ApiError ? x.field : undefined;
+      if (hostPort !== undefined && (field === "host_port" || isHostPortError(msg))) setHostErr(msg);
+      else if (field === "minutes") setErr(msg);
+      else setFormErr(msg);
     } finally {
       setBusy(false);
     }
@@ -576,11 +636,11 @@ export function MinutesDialog({
             </span>
           </label>
           <span id={endId} className="lz-end" aria-live="polite">
-            {valid ? `將於 ${endAt(Number(minutes))} 結束` : ""}
+            {!valid ? "" : startsLater ? `開始後 ${Number(minutes)} 分鐘結束` : `將於 ${endAt(Number(minutes))} 結束`}
           </span>
           {err && (
             <span className="field-e" role="alert">
-              <Txt value={err} />
+              <Txt value={errorText(err) ?? err} />
             </span>
           )}
         </div>
@@ -592,11 +652,12 @@ export function MinutesDialog({
             </label>
             {hostErr && (
               <span className="field-e" role="alert">
-                {hostErr}
+                <Txt value={errorText(hostErr) ?? hostErr} />
               </span>
             )}
           </div>
         )}
+        <InlineError error={formErr} />
         </div>
         <div className="dialog-f">
           <Btn type="submit" primary busy={busy}>
@@ -712,9 +773,31 @@ export function FormSkeleton({ rows }: { rows: number }) {
   );
 }
 
-/** 表格沒有列：第一次載入時為骨架列，之後為「沒有資料」；`children` 為空狀態的動作 (例如新增) */
-export function Empty({ cols, loading, children }: { cols: number; loading: boolean; children?: ReactNode }) {
-  if (loading) return <SkeletonRows cols={cols} />;
+/** 清單讀不到 (還沒有資料)：與「沒有資料」分得出來；原因在 `!` (頁面的錯誤訊息關掉後仍看得到) */
+export function LoadFailed({ error, onRetry }: { error: string; onRetry: () => void }) {
+  return (
+    <>
+      <BadText>讀取失敗</BadText> <Tip tone="bad" text={errorText(error) ?? error} />
+      <span className="empty-act">
+        <Btn className="sm" onClick={onRetry}>
+          重試
+        </Btn>
+      </span>
+    </>
+  );
+}
+
+/** 表格沒有列：第一次載入時為骨架列，讀取失敗 (`error`) 時可重試，之後為「沒有資料」；`children` 為空狀態的動作 (例如新增) */
+export function Empty({ cols, rows, loading, error = null, onRetry, children }: { cols: number; rows?: number; loading: boolean; error?: string | null; onRetry?: () => void; children?: ReactNode }) {
+  if (loading) return <SkeletonRows cols={cols} rows={rows} />;
+  if (error !== null && onRetry)
+    return (
+      <tr>
+        <td colSpan={cols} className="empty">
+          <LoadFailed error={error} onRetry={onRetry} />
+        </td>
+      </tr>
+    );
   return (
     <tr>
       <td colSpan={cols} className="empty">
@@ -730,11 +813,13 @@ export function Empty({ cols, loading, children }: { cols: number; loading: bool
  * 標題與底部按鈕 (`.dialog-f`) 一直看得到；內容放在 `.dialog-b`，比視窗高時只有它捲動
  * (`.dialog-b` 與 `.dialog-f` 可以都在 <form> 裡：form 也是直向的 flex)。
  */
-/** `closeIcon`、`closeLabel`：右上角按鈕 (預設為 × 關閉；全畫面的編輯區為縮小) */
-export function Dialog({ open, title, onClose, children, wide = false, full = false, closeIcon = "x", closeLabel = "關閉" }: { open: boolean; title: string; onClose: () => void; children: ReactNode; wide?: boolean; full?: boolean; closeIcon?: IconName; closeLabel?: string }) {
+/** `focus`：開啟時的焦點 (selector；省略為第一個輸入欄位)。`closeIcon`、`closeLabel`：右上角按鈕 (預設為 × 關閉；全畫面的編輯區為縮小) */
+export function Dialog({ open, title, onClose, children, wide = false, full = false, closeIcon = "x", closeLabel = "關閉", focus }: { open: boolean; title: string; onClose: () => void; children: ReactNode; focus?: string; wide?: boolean; full?: boolean; closeIcon?: IconName; closeLabel?: string }) {
   const ref = useRef<HTMLDialogElement>(null);
   // 開啟它的元素：關閉後焦點回到這裡 (還在畫面上、焦點沒有被移到別處時)
   const opener = useRef<HTMLElement | null>(null);
+  // 瀏覽器自己關閉的次數 (連按兩次 Esc 時 cancel 擋不住)：呼叫端仍是 open (例如改過的內容先問) 就重新開啟
+  const [closed, setClosed] = useState(0);
   const restore = () => {
     const el = opener.current;
     opener.current = null;
@@ -749,14 +834,14 @@ export function Dialog({ open, title, onClose, children, wide = false, full = fa
       d.showModal();
       placeToasts();
       // showModal 會把焦點移到第一個可聚焦的元素 (關閉鈕)：改到第一個輸入欄位 (React 的 autoFocus 在 showModal 前就執行了)
-      d.querySelector<HTMLElement>(".dialog-h ~ * :is(input:not([type=hidden]), textarea, select)")?.focus();
+      d.querySelector<HTMLElement>(focus ?? ".dialog-h ~ * :is(input:not([type=hidden]), textarea, select)")?.focus();
     }
     if (!open && d.open) {
       d.close();
       placeToasts(d);
       restore();
     }
-  }, [open]);
+  }, [open, closed]);
   // 卸載 (例如換頁) 時不會呼叫 close：浮動訊息的容器在這個對話框內時先移出 (其他對話框不動，避免移進正要移除的對話框)
   useLayoutEffect(() => {
     const d = ref.current;
@@ -769,10 +854,19 @@ export function Dialog({ open, title, onClose, children, wide = false, full = fa
       ref={ref}
       className={["dialog", wide ? "wide" : "", full ? "full" : ""].filter(Boolean).join(" ")}
       aria-label={title}
+      // Esc：只通知呼叫端，由 open 決定關不關 (檔案欄位的 cancel 不算)
+      onCancel={(e) => {
+        if (e.target !== e.currentTarget) return;
+        e.preventDefault();
+        onClose();
+      }}
       onClose={() => {
+        // open 改為 false 而關閉的，上面已處理。close 事件是非同步的：關閉後馬上又開啟時，事件到的時候對話框已重新開啟，不當成瀏覽器關閉
+        if (!open || ref.current?.open) return;
         if (ref.current) placeToasts(ref.current);
         onClose();
         restore();
+        setClosed((n) => n + 1);
       }}
     >
       {open && (
@@ -870,6 +964,33 @@ export function SectionNav({ label, items }: { label: string; items: readonly { 
   );
 }
 
+/** 分頁列 (`TabList`) 中一個分頁的 id；內容以 `role="tabpanel"`、`id={panel}`、`aria-labelledby={tabId(panel, 目前的分頁)}` 對應 */
+export const tabId = (panel: string, key: string) => `${panel}-${key}`;
+
+/** 分頁列：←→、Home、End 切換，Tab 只停在目前的分頁 */
+export function TabList<K extends string>({ label, items, current, onPick, panel, className, tabClass }: { label: string; items: readonly { key: K; label: string }[]; current: K; onPick: (k: K) => void; panel: string; className: string; tabClass: (on: boolean) => string }) {
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    // Alt+←→、Cmd+←→ 是瀏覽器的上一頁、下一頁
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const i = items.findIndex((t) => t.key === current);
+    const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: items.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    const next = items[(to + items.length) % items.length]!;
+    onPick(next.key);
+    document.getElementById(tabId(panel, next.key))?.focus();
+  };
+  return (
+    <div className={className} role="tablist" aria-label={label} onKeyDown={onKey}>
+      {items.map((t) => (
+        <button key={t.key} id={tabId(panel, t.key)} type="button" role="tab" aria-selected={current === t.key} aria-controls={panel} tabIndex={current === t.key ? 0 : -1} className={tabClass(current === t.key)} onClick={() => onPick(t.key)}>
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** 可排序的欄位標題：按一下排序，再按反向 */
 export function SortTh<K extends string>({ k, label, sort, onSort, className }: { k: K; label: string; sort: { key: K; dir: 1 | -1 } | null; onSort: (k: K) => void; className?: string }) {
   const on = sort !== null && sort.key === k;
@@ -909,7 +1030,7 @@ export function Field({ label, error, children, help, htmlFor }: { label: string
       )}
       {error && (
         <span className="field-e" role="alert">
-          <Txt value={error} />
+          <Txt value={errorText(error) ?? error} />
         </span>
       )}
     </div>
@@ -919,7 +1040,7 @@ export function Field({ label, error, children, help, htmlFor }: { label: string
 /**
  * 下拉的欄位：外框不用 <label> (點選項時 label 會把點擊轉給下拉按鈕，又把它打開)；名稱由 Select 的 label 提供
  */
-export function SelectField<V extends string | number>({ label, name, value, options, onChange, disabled }: { label: string; name?: string; value: V; options: readonly { value: V; label: string }[]; onChange: (v: V) => void; disabled?: boolean }) {
+export function SelectField<V extends string | number>({ label, name, value, options, onChange, disabled, error }: { label: string; name?: string; value: V; options: readonly { value: V; label: string }[]; onChange: (v: V) => void; disabled?: boolean; error?: string | null }) {
   return (
     <div className="field">
       <div className="field-c">
@@ -928,8 +1049,20 @@ export function SelectField<V extends string | number>({ label, name, value, opt
         </span>
         <Select name={name} label={label} value={value} options={options} onChange={onChange} disabled={disabled} />
       </div>
+      {error && (
+        <span className="field-e" role="alert">
+          <Txt value={errorText(error) ?? error} />
+        </span>
+      )}
     </div>
   );
+}
+
+/** 正在輸入文字 (含注音等組字中)：Esc 不關閉側邊面板，免得打到一半的內容不見 */
+function typing(e: globalThis.KeyboardEvent): boolean {
+  if (e.isComposing) return true;
+  const t = e.target;
+  return t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && !["checkbox", "radio", "button", "submit"].includes(t.type));
 }
 
 /** 右側面板標題列額外的按鈕 (總覽：放大到視窗的 50%)；有提供時寬度由頁面決定，不顯示拖曳的握把 */
@@ -969,7 +1102,7 @@ export function Blade({ title, sub, onClose, children }: { title: ReactNode; sub
     // 焦點移進側邊欄 (鍵盤使用者不必 Tab 過整頁)；關閉時回到開啟前的元素
     if (!ref.current?.contains(document.activeElement)) ref.current?.querySelector<HTMLElement>(".blade-h h2")?.focus({ preventScroll: true });
     const onEsc = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+      if (e.key !== "Escape" || e.defaultPrevented || typing(e) || document.querySelector("dialog[open]")) return;
       close.current();
     };
     document.addEventListener("keydown", onEsc);

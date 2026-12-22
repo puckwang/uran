@@ -1,10 +1,10 @@
-import { useMemo, useState } from "react";
-import type { TokenCounts, TraceView, UsageSessionView, UsageView } from "../api/types";
-import { Btn, InfoTip, PageTitle, Spinner } from "../components/ui";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { TokenCounts, TraceView, UsageSessionView, UsageStatsView } from "../api/types";
+import { activeCount, Btn, Cmd, CmdBar, Dropdown, Filters, InfoTip, InlineError, LoadBar, PageTitle, SearchBox, Spinner, Tip } from "../components/ui";
 import { formatUsd } from "../lib/board";
 import { query, shortTime } from "../lib/format";
 import { clean } from "../lib/text";
-import { addTokens, cacheHit, diagnose, filterSessions, percent, shortTokens, sortSessions, totalTokens, ZERO, type SessionSort } from "../lib/usageStats";
+import { addTokens, cacheHit, diagnose, filterSessions, modelTotals, percent, sessionKey, shortTokens, sortSessions, totalTokens, usageTotals, ZERO, type SessionSort } from "../lib/usageStats";
 import { useApi } from "../lib/useApi";
 
 type Range = "1h" | "5h" | "24h" | "7d" | "30d";
@@ -44,40 +44,71 @@ function StackBar({ t }: { t: TokenCounts }) {
   );
 }
 
-/** 每格的堆疊柱與 Cache hit 折線 */
-function Trend({ view }: { view: UsageView }) {
-  const W = 960;
+/** 圖的寬度跟著容器 (viewBox 的 1 單位就是 1px)：窄螢幕的文字不會跟著縮小 */
+function useWidth(): [(el: SVGSVGElement | null) => (() => void) | undefined, number] {
+  const [w, setW] = useState(960);
+  const attach = useCallback((el: SVGSVGElement | null) => {
+    if (!el) return;
+    const measure = () => setW(Math.max(240, Math.round(el.getBoundingClientRect().width)));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [attach, w];
+}
+
+/** 每格的堆疊柱與 Cache hit 折線；period：期間的名稱 */
+function Trend({ view, period }: { view: UsageStatsView; period: string }) {
+  const [svg, W] = useWidth();
   const H = 160;
   const n = view.trend.length;
   const bw = (W - 40) / Math.max(n, 1);
   const max = Math.max(1, ...view.trend.map(totalTokens));
   const hits = view.trend.map((t, i) => ({ i, h: cacheHit(t) })).filter((x): x is { i: number; h: number } => x.h !== null);
   const y = (v: number) => H - 20 - (v / max) * (H - 30);
+  const all = view.trend.reduce(addTokens, ZERO);
+  const ticks = [...new Set([0, Math.floor(n / 2), n - 1])].filter((i) => i >= 0);
   return (
-    <svg className="us-trend" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="每格的 token 與 Cache hit">
+    <>
+    <svg ref={svg} className="us-trend" height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`過去 ${period}共 ${shortTokens(totalTokens(all))} token：${PARTS.map((p) => `${p.label} ${shortTokens(all[p.key])}`).join("、")}；Cache hit ${percent(cacheHit(all))}`}>
       {view.trend.map((t, i) => {
         let top = H - 20;
         return PARTS.map((p) => {
           const h = (t[p.key] / max) * (H - 30);
           top -= h;
-          return <rect key={`${i}-${p.key}`} className={p.cls} x={36 + i * bw + 1} y={top} width={Math.max(bw - 2, 1)} height={h} />;
+          return <rect key={`${i}-${p.key}`} className={p.cls} x={36 + i * bw + 1} y={top} width={Math.max(bw - 2, bw / 2)} height={h} />;
         });
       })}
       {hits.length > 1 && <polyline className="us-hitline" points={hits.map(({ i, h }) => `${36 + i * bw + bw / 2},${10 + (1 - h) * (H - 30)}`).join(" ")} />}
       <text x={0} y={12}>{shortTokens(max)}</text>
       <text x={0} y={y(0)}>0</text>
-      {[0, Math.floor(n / 2), n - 1].filter((i) => i >= 0).map((i) => (
-        <text key={i} x={36 + i * bw} y={H - 4}>
+      {/* 最後一格靠右對齊：往右畫會超出圖 */}
+      {ticks.map((i) => (
+        <text key={i} x={i > 0 && i === n - 1 ? W : 36 + i * bw} y={H - 4} textAnchor={i > 0 && i === n - 1 ? "end" : "start"}>
           {shortTime(view.from_ms + i * view.bucket_ms)}
         </text>
       ))}
     </svg>
+    <ul className="us-key" aria-hidden="true">
+      {PARTS.map((p) => (
+        <li key={p.key}>
+          <span className={`us-dot ${p.cls}`} />
+          {p.label}
+        </li>
+      ))}
+      <li>
+        <span className="us-dash" />
+        Cache hit (上緣為 100%)
+      </li>
+    </ul>
+    </>
   );
 }
 
 /** session 的時間軸：context 折線、output 柱、壓縮點、大的 tool 結果 */
 function Timeline({ trace, subs }: { trace: TraceView; subs: readonly TraceView[] }) {
-  const W = 960;
+  const [svg, W] = useWidth();
   const H = 200;
   const calls = trace.calls;
   const first = calls[0];
@@ -91,7 +122,7 @@ function Timeline({ trace, subs }: { trace: TraceView; subs: readonly TraceView[
   const y = (v: number) => H - 20 - (v / maxCtx) * (H - 30);
   const starts = subs.map((s) => s.calls[0]?.ts_ms).filter((v): v is number => typeof v === "number" && v >= t0 && v <= t1);
   return (
-    <svg className="us-trend" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="context 的時間軸">
+    <svg ref={svg} className="us-trend" height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="context 的時間軸">
       {calls.map((c, i) => (
         <rect key={i} className="us-out" opacity={0.5} x={x(c.ts_ms) - 2} y={H - 20 - (c.tokens.output / maxOut) * 40} width={4} height={(c.tokens.output / maxOut) * 40} />
       ))}
@@ -109,15 +140,15 @@ function Timeline({ trace, subs }: { trace: TraceView; subs: readonly TraceView[
       ))}
       <text x={0} y={12}>{shortTokens(maxCtx)}</text>
       <text x={40} y={H - 2}>{shortTime(t0)}</text>
-      <text x={W - 60} y={H - 2}>{shortTime(t1)}</text>
+      <text x={W} y={H - 2} textAnchor="end">{shortTime(t1)}</text>
     </svg>
   );
 }
 
 function SessionDetail({ agent, session }: { agent: string; session: string }) {
-  const { data, loading, error } = useApi<UsageSessionView>(`/api/usage/session${query({ agent, session })}`);
+  const { data, loading, error, reload } = useApi<UsageSessionView>(`/api/usage/session${query({ agent, session })}`);
   if (loading && !data) return <Spinner />;
-  if (error) return <p className="bad">{clean(error)}</p>;
+  if (error) return <InlineError error={error} onRetry={reload} />;
   if (!data?.found || !data.main) return <p className="dim">找不到這個 session 的紀錄檔</p>;
   const main = data.main;
   const findings = diagnose(main, data.subagents);
@@ -201,28 +232,76 @@ function Tile({ label, value }: { label: string; value: string }) {
   );
 }
 
+/** 表格沒有資料的一列 */
+function UsEmpty({ cols, children }: { cols: number; children: ReactNode }) {
+  return (
+    <tr>
+      <td colSpan={cols} className="dim">
+        {children}
+      </td>
+    </tr>
+  );
+}
+
+const NONE: ReadonlySet<string> = new Set();
+
 export function Usage() {
   const [range, setRange] = useState<Range>("5h");
-  const [agent, setAgent] = useState("");
-  const [model, setModel] = useState("");
+  const [pickedAgent, setAgent] = useState("");
+  const [pickedModel, setModel] = useState("");
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<SessionSort>("tokens");
-  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [open, setOpen] = useState<{ agent: string; session: string } | null>(null);
-  const { data, loading, error, reload } = useApi<UsageView>(`/api/usage${query({ range })}`, { poll: true });
-  const sessions = useMemo(() => (data ? sortSessions(filterSessions(data.sessions, { agent, model, q, selected }), sort) : []), [data, agent, model, q, selected, sort]);
-  const sum = useMemo(() => sessions.reduce((t, s) => addTokens(t, s.tokens), ZERO), [sessions]);
-  const cost = sessions.reduce((n, s) => n + s.cost_micro_usd, 0);
+  const { data, loading, refreshing, error, reload } = useApi<UsageStatsView>(`/api/usage${query({ range })}`, { poll: true });
   const agents = [...new Set(data?.sessions.map((s) => s.agent) ?? [])].sort();
   const models = [...new Set(data?.sessions.map((s) => s.model ?? "").filter(Boolean) ?? [])].sort();
-  const toggle = (id: string) => {
-    const next = new Set(selected);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setSelected(next);
+  // 換期間後選的不在新資料：當成全部 (同下拉顯示的)
+  const agent = agents.includes(pickedAgent) ? pickedAgent : "";
+  const model = models.includes(pickedModel) ? pickedModel : "";
+  // 勾選的同樣只算在新資料中的；換回原本的期間時還在
+  const selected = useMemo(() => new Set((data?.sessions ?? []).map(sessionKey).filter((k) => picked.has(k))), [data, picked]);
+  // 清單列出符合篩選的全部 (勾了一個還能再勾其他)；合計與圖表只算勾選的
+  const listed = useMemo(() => (data ? sortSessions(filterSessions(data.sessions, { agent, model, q, selected: NONE }), sort) : []), [data, agent, model, q, sort]);
+  const sessions = useMemo(() => filterSessions(listed, { agent: "", model: "", q: "", selected }), [listed, selected]);
+  const clear = () => {
+    setAgent("");
+    setModel("");
+    setQ("");
+  };
+  const none = data === null || listed.length > 0 ? null : data.sessions.length === 0 ? (
+    "這段期間沒有 session"
+  ) : (
+    <>
+      沒有符合的 session <Btn onClick={clear}>清除篩選</Btn>
+    </>
+  );
+  // 伺服器的趨勢與 tool 沒有依 session 分：有篩選時標示是全部的，不匯出
+  const filtered = agent !== "" || model !== "" || q.trim() !== "" || selected.size > 0;
+  const { count, tokens: sum, cost } = data ? usageTotals(data, sessions, filtered) : { count: 0, tokens: ZERO, cost: 0 };
+  const listedMax = data && data.session_count > data.sessions.length ? data.sessions.length : null;
+  const byModel = filtered ? modelTotals(sessions) : (data?.models ?? []);
+  const wide = filtered && <span className="tag us-all">全部 session (不受篩選影響)</span>;
+  // 詳細在頁尾：開啟後捲過去並移動焦點，關閉後回到那一列
+  const detail = useRef<HTMLElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    detail.current?.scrollIntoView({ block: "start" });
+    detail.current?.focus({ preventScroll: true });
+  }, [open]);
+  const closeDetail = () => {
+    setOpen(null);
+    opener.current?.focus();
+  };
+  const toggle = (key: string) => {
+    const next = new Set(picked);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setPicked(next);
   };
   const exportJson = () => {
-    const blob = new Blob([JSON.stringify({ range, sessions, models: data?.models ?? [], tools: data?.tools ?? [] }, null, 2)], { type: "application/json" });
+    const blob = new Blob([JSON.stringify({ range, sessions, models: byModel, ...(filtered ? {} : { tools: data?.tools ?? [] }) }, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = `uran-usage-${range}.json`;
@@ -233,61 +312,50 @@ export function Usage() {
     setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
   };
   return (
-    <div className="page us-page">
+    <div className="page">
       <PageTitle icon="chart" title="用量分析" />
-      <div className="us-filters">
+      <CmdBar>
+        <Cmd icon="refresh" label="重新整理" onClick={reload} busy={refreshing} />
+        <Cmd icon="download" label="匯出 JSON" onClick={exportJson} disabled={!data} />
+        <InfoTip id="us-help" text="token 由 hook 回報、金額由 token × 公開單價估計 (cache write 依 5 分鐘與 1 小時 TTL 計價)；agent 可以偽造，只供分析。匯出只含 metadata；有篩選時不含 tool (無法依 session 分)" label="用量分析的說明" />
+      </CmdBar>
+      <Filters active={activeCount([[range, "5h"], [agent, ""], [model, ""], [q.trim(), ""]])}>
         <Seg label="期間" value={range} options={RANGES} onChange={setRange} />
-        <select aria-label="Agent" value={agent} onChange={(e) => setAgent(e.target.value)}>
-          <option value="">全部 Agent</option>
-          {agents.map((a) => (
-            <option key={a} value={a}>
-              {clean(a)}
-            </option>
-          ))}
-        </select>
-        <select aria-label="模型" value={model} onChange={(e) => setModel(e.target.value)}>
-          <option value="">全部模型</option>
-          {models.map((m) => (
-            <option key={m} value={m}>
-              {clean(m)}
-            </option>
-          ))}
-        </select>
-        <input type="search" aria-label="搜尋 session 或標題" placeholder="搜尋 session / 標題" value={q} onChange={(e) => setQ(e.target.value)} />
-        <Btn onClick={reload}>重新整理</Btn>
-        <Btn onClick={exportJson} disabled={!data}>
-          匯出 JSON
-        </Btn>
-        <InfoTip id="us-help" text="token 由 hook 回報、金額由 token × 公開單價估計 (cache write 依 5 分鐘與 1 小時 TTL 計價)；agent 可以偽造，只供分析。匯出只含 metadata" label="用量分析的說明" />
-      </div>
+        <Dropdown label="Agent" value={agent} options={[{ value: "", label: "全部" }, ...agents.map((a) => ({ value: a, label: clean(a) }))]} onChange={setAgent} />
+        <Dropdown label="模型" value={model} options={[{ value: "", label: "全部" }, ...models.map((m) => ({ value: m, label: clean(m) }))]} onChange={setModel} />
+        <SearchBox value={q} onChange={setQ} placeholder="搜尋 session / 標題" label="搜尋 session 或標題" />
+      </Filters>
+      <LoadBar on={refreshing && data !== null} />
+      <div className="page-body us-body">
       {selected.size > 0 && (
         <div className="us-chips">
           只看：
-          {[...selected].map((id) => (
-            <button key={id} type="button" className="us-chip" onClick={() => toggle(id)} aria-label={`移除 ${id}`}>
-              {clean(data?.sessions.find((s) => s.session === id)?.title ?? id.slice(0, 8))} ✕
+          {(data?.sessions ?? []).filter((s) => selected.has(sessionKey(s))).map((s) => (
+            <button key={sessionKey(s)} type="button" className="us-chip" onClick={() => toggle(sessionKey(s))} aria-label={`移除 ${clean(s.session)} (${clean(s.agent)})`}>
+              {clean(s.title ?? s.session.slice(0, 8))} ✕
             </button>
           ))}
-          <button type="button" className="us-chip" onClick={() => setSelected(new Set())}>
+          <button type="button" className="us-chip" onClick={() => setPicked(new Set())}>
             清除
           </button>
         </div>
       )}
-      {error && <p className="bad">{clean(error)}</p>}
+      <InlineError error={error} onRetry={reload} />
       {loading && !data ? (
         <Spinner />
       ) : data ? (
         <>
+          {filtered && listedMax !== null && <p className="dim us-legend-line">篩選只含 token 最多的 {listedMax} 個 session (共 {data.session_count} 個)</p>}
           <div className="us-tiles">
-            <Tile label="Sessions" value={String(sessions.length)} />
+            <Tile label="Sessions" value={String(count)} />
             <Tile label="Total tokens" value={shortTokens(totalTokens(sum))} />
             <Tile label="Cache hit" value={percent(cacheHit(sum))} />
             <Tile label="金額 (估)" value={usd(cost)} />
             <Tile label="output" value={shortTokens(sum.output)} />
           </div>
           <section className="us-card">
-            <h2>趨勢</h2>
-            <Trend view={data} />
+            <h2>趨勢 {wide}</h2>
+            <Trend view={data} period={RANGES.find((r) => r.value === range)!.label} />
           </section>
           <div className="us-grid2">
             <section className="us-card">
@@ -304,7 +372,9 @@ export function Usage() {
               </ul>
             </section>
             <section className="us-card">
-              <h2>依模型</h2>
+              <h2>
+                依模型 {filtered && <Tip tone="info" text="篩選後以 session 彙總：用過多個模型的 session 整段算在最後用的模型" />}
+              </h2>
               <table className="us-table">
                 <thead>
                   <tr>
@@ -315,7 +385,8 @@ export function Usage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.models.map((m) => (
+                  {byModel.length === 0 && <UsEmpty cols={4}>{listed.length === 0 ? none : "沒有資料"}</UsEmpty>}
+                  {byModel.map((m) => (
                     <tr key={m.model}>
                       <td className="mono">{clean(m.model) || "—"}</td>
                       <td className="num">{shortTokens(totalTokens(m.tokens))}</td>
@@ -329,7 +400,7 @@ export function Usage() {
           </div>
           <section className="us-card">
             <h2>
-              Sessions <Seg label="排序" value={sort} onChange={setSort} options={[{ value: "tokens", label: "依 token" }, { value: "cost", label: "依金額" }, { value: "hit", label: "Cache hit 低的在前" }]} />
+              Sessions {listedMax !== null && <span className="tag">前 {listedMax} 個，共 {data.session_count} 個</span>} <Seg label="排序" value={sort} onChange={setSort} options={[{ value: "tokens", label: "依 token" }, { value: "cost", label: "依金額" }, { value: "hit", label: "Cache hit 低的在前" }]} />
             </h2>
             <div className="us-scroll">
               <table className="us-table">
@@ -348,15 +419,19 @@ export function Usage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {sessions.map((s) => {
+                  {none && <UsEmpty cols={10}>{none}</UsEmpty>}
+                  {listed.map((s) => {
                     const hit = cacheHit(s.tokens);
                     return (
-                      <tr key={`${s.agent}/${s.session}`} className={selected.has(s.session) ? "picked" : ""}>
+                      <tr key={sessionKey(s)} className={selected.has(sessionKey(s)) ? "picked" : ""}>
                         <td>
-                          <input type="checkbox" checked={selected.has(s.session)} onChange={() => toggle(s.session)} aria-label={`只看 ${s.session}`} />
+                          <input type="checkbox" checked={selected.has(sessionKey(s))} onChange={() => toggle(sessionKey(s))} aria-label={`只看 ${clean(s.session)} (${clean(s.agent)})`} />
                         </td>
                         <td>
-                          <button type="button" className="us-link" onClick={() => setOpen({ agent: s.agent, session: s.session })}>
+                          <button type="button" className="us-link" aria-expanded={open?.agent === s.agent && open.session === s.session} onClick={(e) => {
+                            opener.current = e.currentTarget;
+                            setOpen({ agent: s.agent, session: s.session });
+                          }}>
                             {clean(s.title ?? s.session.slice(0, 8))}
                           </button>{" "}
                           <span className="dim mono">{s.session.slice(0, 8)}</span>
@@ -380,7 +455,7 @@ export function Usage() {
             </div>
           </section>
           <section className="us-card">
-            <h2>依 tool</h2>
+            <h2>依 tool {wide}</h2>
             <table className="us-table">
               <thead>
                 <tr>
@@ -401,16 +476,17 @@ export function Usage() {
             </table>
           </section>
           {open && (
-            <section className="us-card">
+            <section ref={detail} tabIndex={-1} className="us-card" aria-label="Session 詳細">
               <h2>
-                Session 詳細：{clean(data.sessions.find((s) => s.session === open.session)?.title ?? open.session)}
-                <Btn onClick={() => setOpen(null)}>關閉</Btn>
+                Session 詳細：{clean(data.sessions.find((s) => sessionKey(s) === sessionKey(open))?.title ?? open.session)}
+                <Btn onClick={closeDetail}>關閉</Btn>
               </h2>
               <SessionDetail key={`${open.agent}/${open.session}`} agent={open.agent} session={open.session} />
             </section>
           )}
         </>
       ) : null}
+      </div>
     </div>
   );
 }

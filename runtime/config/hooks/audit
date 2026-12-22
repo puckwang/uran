@@ -12,9 +12,6 @@
 # - 使用者拒絕時 turn 中斷、沒有 PostToolBatch：下一個 UserPromptSubmit 或 SessionEnd 到 transcript 確認，
 #   source=user_reject (訊息認不得時為 unknown；SessionEnd 時仍沒有結果的也是 unknown)
 set -u
-input=$(head -c 1048576) || exit 0
-[ -n "${URAN_AGENT:-}" ] || exit 0
-
 LIB='
 def s(k; v): {key: k, value: {stringValue: (v | tostring)}};
 def cut(n): if length > n then .[0:n] + "…" else . end;
@@ -25,6 +22,9 @@ def params:
 	  elif .tool_name == "Task" or .tool_name == "Agent" then
 		$i | with_entries(select(.key == "description" or .key == "subagent_type")) | tojson
 	  else $i | tojson | cut(8192) end;
+# 只留用得到的欄位 (tool 的回應可能很大；截斷原文會讓 JSON 無法解析而漏記)
+def reduced: {hook_event_name, session_id, tool_use_id, transcript_path, tool_name, input: params,
+	prompt: (.prompt // "" | tostring | cut(8192)), tool_calls: [.tool_calls[]? | {tool_use_id: .tool_use_id?}]};
 def tool: .tool_name // "" | tostring | cut(128);
 def session: .session_id // "" | tostring | cut(128);
 def record($agent; $session; attrs): {resourceLogs: [{
@@ -39,7 +39,10 @@ def reject($agent; $session; $source):
 		s("tool_name"; .tool), s("tool_input"; .input)]);
 '
 
-# stdin 的 JSON 以 jq 取值；失敗時為空字串
+input=$(jq -c "$LIB reduced" 2>/dev/null) || exit 0
+[ -n "${URAN_AGENT:-}" ] || exit 0
+
+# 事件 (reduced 之後) 以 jq 取值；失敗時為空字串
 q() { printf '%s' "$input" | jq -r "$1" 2>/dev/null; }
 # 當檔名用的 id：只允許英數、_、- (不以 - 開頭)，128 字以內 (路徑穿越、空白、換行、萬用字元一律不收)
 safe() {
@@ -104,7 +107,7 @@ settle() {
 case $event in
 PreToolUse)
 	if [ -n "$state" ] && safe "$id" && mkdir -p "$state" 2>/dev/null; then
-		q "$LIB"' {tool: tool, input: params}' 2>/dev/null >"$state/$id" || rm -f "$state/$id"
+		q "$LIB"' {tool: tool, input}' 2>/dev/null >"$state/$id" || rm -f "$state/$id"
 	fi
 	;;
 PostToolUse | PostToolUseFailure)
@@ -112,12 +115,12 @@ PostToolUse | PostToolUseFailure)
 	ok=true
 	[ "$event" = PostToolUseFailure ] && ok=false
 	one 'record($agent; session; [s("event.name"; "tool_result"), s("tool_name"; tool),
-		s("success"; "'"$ok"'"), s("tool_input"; params)])'
+		s("success"; "'"$ok"'"), s("tool_input"; .input)])'
 	;;
 PermissionDenied)
 	forget
 	one 'record($agent; session; [s("event.name"; "tool_decision"), s("decision"; "reject"),
-		s("source"; "auto_mode"), s("tool_name"; tool), s("tool_input"; params)])'
+		s("source"; "auto_mode"), s("tool_name"; tool), s("tool_input"; .input)])'
 	;;
 PostToolBatch)
 	# batch 裡仍待決的呼叫：沒有執行就被拒絕 (id 不展開萬用字元)
@@ -129,7 +132,7 @@ PostToolBatch)
 	set +f
 	;;
 UserPromptSubmit)
-	one 'record($agent; session; [s("event.name"; "user_prompt"), s("prompt"; (.prompt // "" | tostring | cut(8192)))])'
+	one 'record($agent; session; [s("event.name"; "user_prompt"), s("prompt"; .prompt)])'
 	settle
 	;;
 SessionEnd)

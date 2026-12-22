@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   checkAuditQuery,
   checkDomain,
+  checkNoteBody,
   checkPackage,
   checkPassword,
   checkTaskBody,
+  checkGitlabTitle,
   checkTaskTitle,
   checkUsername,
+  nfc,
 } from "../src/lib/validate";
 
 const ok = (v: string | null) => expect(v).toBeNull();
@@ -36,6 +39,9 @@ describe("任務", () => {
     ok(checkTaskTitle("😀".repeat(200)));
     bad(checkTaskTitle(""));
     bad(checkTaskTitle("字".repeat(201)));
+    ok(checkGitlabTitle("字".repeat(255)));
+    bad(checkGitlabTitle("字".repeat(256)));
+    bad(checkGitlabTitle(" "));
   });
 
   it("標題只有空白時拒絕 (與 proto 的 str::trim 相同)", () => {
@@ -51,7 +57,7 @@ describe("任務", () => {
   });
 
   it("標題拒絕換行、控制、bidi、零寬字元與非 NFC", () => {
-    for (const s of ["a\nb", "a\rb", "a\tb", "a‮b", "a⁦b", "a‎b", "a؜b", "a​b", "a﻿b", "a⁠b", "é"]) {
+    for (const s of ["a\nb", "a\rb", "a\tb", "a\u202eb", "a\u2066b", "a\u200eb", "a\u061cb", "a\u200bb", "a\ufeffb", "a\u2060b", "é"]) {
       bad(checkTaskTitle(s));
     }
     ok(checkTaskTitle("é"));
@@ -67,7 +73,7 @@ describe("任務", () => {
     bad(checkTaskBody("字".repeat(21846)));
     bad(checkTaskBody("a\r\nb"));
     bad(checkTaskBody("a\tb"));
-    bad(checkTaskBody("a‮b"));
+    bad(checkTaskBody("a\u202eb"));
   });
 
   it("稽核關鍵字 0 到 100 個字元", () => {
@@ -121,6 +127,20 @@ describe("網域 (parse_web_domain)", () => {
     }
   });
 
+  it("host:port：單一主機的一個 TCP port，可用 IP 與內網名稱 (與 domain.rs 的測試相同)", () => {
+    for (const d of ["prod.example.com:22", "192.168.1.10:22", "10.0.0.5:65535", "db.corp:1433", "nas.home.arpa:22", "example.com:443"]) ok(checkDomain(d));
+    for (const d of [
+      ...["a.example:", "a.example:0", "a.example:022", "a.example:65536", "a.example:+22", "a.example:22x", "a.example:22:22", "a.example: 22", ":22"],
+      ...["a.example:3128", "a.example:5140", "audit.invalid:22", "portia:8443", "10.231.0.5:22", "portia.dns.podman:22"],
+      ...["localhost:22", "x.localhost:22", "127.0.0.1:22", "0.0.0.0:22", "169.254.169.254:80", "100.100.100.200:80", "224.0.0.1:22"],
+      ...["host.docker.internal:22", "host.containers.internal:22", "host.lima.internal:22", "host.orb.internal:22", "metadata.google.internal:80"],
+      ...["0x7f.0.0.1:22", "2130706433:22", "127.1:22", "0177.0.0.1:22", "192.168.1.010:22", "[::1]:22", "192.168.1.0/24:22", "192.168.1.300:22"],
+      ...[".example.com:22", "*.example.com:22", "com.tw:22", "10.0.0.1.nip.io:22", "db.internal:5432", "user@a.example:22", "a.example.:22", "A.example:22"],
+    ]) {
+      bad(checkDomain(d));
+    }
+  });
+
   it("總長 253", () => {
     const label = "a".repeat(63);
     const d253 = `${label}.${label}.${label}.${"a".repeat(57)}.com`; // 63*3+57+4 個點與 com = 253
@@ -132,8 +152,8 @@ describe("網域 (parse_web_domain)", () => {
 
 describe("套件 (parse_package)", () => {
   it("npm", () => {
-    for (const n of ["left-pad", "@types/node", "lodash.get", "@scope/*", "a~b"]) ok(checkPackage("npm", n));
-    for (const n of ["", "Left-Pad", "a b", "a+b", "a".repeat(215)]) bad(checkPackage("npm", n));
+    for (const n of ["left-pad", "@types/node", "lodash.get", "@scope/*", "a~b", "JSONStream", "@Corp/UI"]) ok(checkPackage("npm", n));
+    for (const n of ["", "a b", "a+b", "@corp%2fui", "%4aSONStream", "JSONStre\u0430m", "a".repeat(215)]) bad(checkPackage("npm", n));
   });
 
   it("nuget 與 pypi", () => {
@@ -159,5 +179,26 @@ describe("看不見的字元", () => {
       expect(checkTaskTitle(bad)).not.toBeNull();
     }
     expect(checkTaskTitle("\u2764\uFE0F")).toBeNull();
+  });
+});
+
+describe("GitLab 的留言與描述", () => {
+  it("上限以 UTF-8 bytes 計，可用換行與 tab，不可用零寬字元", () => {
+    ok(checkNoteBody(""));
+    ok(checkNoteBody("a\n\tb"));
+    ok(checkNoteBody("a".repeat(65536)));
+    // 21846 個中文字為 65538 bytes
+    bad(checkNoteBody("中".repeat(21846)));
+    bad(checkNoteBody("👩\u200d💻"));
+    bad(checkNoteBody("a\u202eb"));
+  });
+
+  it("送出前轉成 NFC 就通過檢查", () => {
+    for (const s of ["e\u0301", "\ufa0c", "\u1100\u1161"]) {
+      bad(checkTaskBody(s));
+      ok(checkTaskBody(nfc(s)));
+    }
+    // 不改其他字元：隱藏字元照樣擋下
+    bad(checkTaskBody(nfc("a\u200bb")));
   });
 });

@@ -14,4 +14,5 @@ SELECT format('CREATE DATABASE %I OWNER %I', :'agent_db', :'agent_user') \gexec
 -- 只有 owner 能連 agent DB；agent 不能連其他 DB
 SELECT format('REVOKE ALL ON DATABASE %I FROM PUBLIC', :'agent_db') \gexec
 REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;
+REVOKE CONNECT ON DATABASE template1 FROM PUBLIC;
 SQL

@@ -37,7 +37,7 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 | 3 | 路徑轉成資源根之下的相對路徑 | `proxy` | npm：`/npm/{路徑}` |
 | | | | NuGet：`/nuget/v3/flat/…`、`/nuget/v3/registration/…` |
 | | | | NuGet 的 service index 由 Portia 產生 |
-| 6a | 依序以套件的 metadata 查出擁有者 | `upstream` | 404 才問下一個 |
+| 6a | 依序以套件的 metadata 查出擁有者 | `upstream` | 404 才問下一個；`public_redirect = "next"` 的上游 redirect 到公有 registry 時同 404 |
 | | | | 其他失敗回 502 |
 | 6b | 向擁有者請求，附上它的憑證 | `upstream` | 網址為「該上游的資源根 + 相對路徑」 |
 | | | | 不在該上游範圍內不送出 |
@@ -51,7 +51,7 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 
 | 模組 | 職責 |
 |---|---|
-| `main` | 讀設定、啟動 server、graceful shutdown |
+| `main` | 讀設定、啟動 server、停止 (有期限)、`health` 子指令 |
 | `config` | TOML 設定 |
 | `proxy` | 共通轉發流程 |
 | `policy` | 白名單與 `*` 比對 |
@@ -116,10 +116,14 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 | 偽造 Host header | `enforce` 模式要設定 `public_url` |
 | 偽造稽核 IP | 要開啟 `trust_forwarded`，且只取 `X-Forwarded-For` 最後一個值 |
 | 資源耗盡 | metadata 上限 64 MB |
-| | 同時最多 32 份 metadata |
-| | 上游讀取逾時 60 秒 |
+| | 同時最多 48 份 metadata，由送出上游請求到送完給客戶端；每個來源 IP 32 份、每個上游 40 份、同一來源對同一上游 24 份，等不到 (300 秒) 時回 503 |
+| | 上游讀取逾時 60 秒；一份 metadata 最多讀 300 秒 |
+| | 連線：每個來源 IP 2048 條、全部 8192 條，超過時直接關閉；容器的 fd 上限 20480 (`runtime/compose.yml`)，大於連線與上游連線的總和 |
+| | 上游與客戶端都只用 HTTP/1.1：每個下載各用一條上游連線，不讀內容的客戶端不會停住別人的下載 |
+| | 連線期限：送出請求 60 秒、閒置 300 秒、不讀回應 120 秒 |
+| | 容器記憶體上限 4 GB (`runtime/compose.yml`) |
 | | 稽核佇列見[輸出](audit-log.md#輸出) |
-| 竄改套件檔 | 套件檔一律原樣串流，不做網址改寫 |
+| 竄改套件檔 | 套件檔一律原樣串流，不改寫網址，也不依 `Content-Encoding` 解壓 |
 | 稽核遺漏 | 見[稽核紀錄的輸出](audit-log.md#輸出) |
 | 網址未改寫 | `enforce` 模式下，metadata 不是 UTF-8 時回 502 |
 | 編碼的 `/` | NuGet 索引與 PyPI 相對連結的路徑，任一段解碼後可疑或含 `/` 就視為無法辨識 |
@@ -129,6 +133,7 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 - **dependency confusion：私有上游故障時改用公有的同名套件**：只有套件的 metadata 回 404 才問下一個上游
     - 401、403、5xx、逾時、連線失敗回 502
     - redirect 不往下：查擁有者時回 502
+    - 例外：`public_redirect = "next"` 的上游 redirect 到公有 registry 的同一個套件時，視為沒有而問下一個；不跟隨 redirect，見[設定](configuration.md#npmupstreamsnugetupstreams)
     - 直接請求時的 redirect 見上方「redirect 繞過」
 - **以套件檔網址指定上游**：擁有者以套件為單位
     - 套件檔與其他 metadata 只向第一個有該套件的上游請求
@@ -167,8 +172,9 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 | `upstreams`：公有上游排在私有之前 | 任何人可在公有 registry 註冊同名套件取代私有套件 |
 | | 順序由設定者負責 |
 | `upstreams`：上游以 404 回應驗證失敗或權限不足 | 無法與「沒有這個套件」區分，會往下一個上游查 |
-| `upstreams`：有兩個以上的上游 | 擁有者不快取 |
-| | 套件檔與版本 metadata 的每個請求，都重新對排在前面的上游各探測一次 metadata |
+| `upstreams`：`public_redirect = "next"` 的上游以 redirect 到公有 registry 回應驗證失敗或權限不足 | 同上 |
+| `upstreams`：有兩個以上的上游 | 套件檔與版本 metadata 的每個請求，都先對排在前面的上游各探測一次 metadata |
+| | 「有這個套件」快取 60 秒；「沒有」與錯誤不快取，私有上游新增套件後立即以它為準 |
 | | 延遲與上游負載隨上游數與檔案數增加 |
 | `upstreams`：npm 的索引 API 只有 `-/ping` | `npm search`、`npm whoami`、`npm dist-tag ls` 等不可用 |
 | | 安裝不受影響 |

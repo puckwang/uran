@@ -6,12 +6,13 @@
 
 | 變更 | 生效 |
 |---|---|
-| 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除觸發者、信任的使用者、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`read_mr_out_of_scope`、`large_mr` 變嚴；`max_changed_files` 變小；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push) 都依新的設定檢查，不再符合的任務留在佇列 |
+| 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除觸發者、信任的使用者、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`read_mr_out_of_scope`、`large_mr`、`push_foreign`、`push_key_shapes`、`comment_filters` 變嚴；移除 `push_ci_merge_base`、`push_merge_own_only` 的專案；`max_changed_files` 變小；開啟 `mr.comment_draft`；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push) 都依新的設定檢查，不再符合的任務留在佇列 |
 | 改變 `url` | 立即停止處理 GitLab，下次 `uran start` 以新的值啟動 |
 | 放寬與其他欄位 (含 `repo_claude.keep` 移除項目) | 下次 `uran start` 生效 |
 | 設定讀不到 | 停止處理 GitLab |
 
 - `gitlab.enabled` (預設 `false`)：為 `true` 且已設定 `gitlab-bot-token` 時，`uran start` 才啟動 oberon 與 egress-oberon
+    - 停用或移除 token 後，下次 `uran start` 移除這兩個容器
     - 開啟需 `--yes`
 - `gitlab.url` (預設 無)：`https://host[:port]`，host 小寫
     - 不含路徑、帳密、query
@@ -38,6 +39,7 @@
     - 以 Claude 訂閱 (OAuth) 執行時，三個名單合起來 (不含 bot) 只能有一人，否則停止處理 GitLab 任務：[規則](../tasks.md#claude-訂閱的觸發者限制)
 - `gitlab.projects`、`gitlab.groups` (預設 無)：bot 管的範圍，各最多 100
     - 專案為路徑或 id，群組含子群組
+    - 路徑可以有 `.` 開頭的區段 (`group/.github`)；`.`、`..`、`.git` 不行。agent 資料夾中的預設路徑在這種區段前加 `-` (`gitlab/group/-.github/-/repo`)
     - MR、Issue、clone、push、開 MR 都只限範圍內
     - core 與 oberon 都檢查
     - 新增項目需 `--yes`
@@ -53,13 +55,14 @@
     - 之前建立的 To-Do、加上的 label 不處理
 - `gitlab.poll_interval` (預設 `60`)：輪詢間隔，60..3600 秒
 - `gitlab.mirror_retention_days` (預設 `30`)：沒有 repo 使用、超過這麼多天沒有 fetch 的 mirror，daemon 自動刪除，0..3650，`0` 為不自動刪除 ([mirror](#agent-的-repo))
-- `gitlab.branch_prefix` (預設 `uran/`)：agent 只能 push 這個前綴或 `gitlab.extra_branch_prefixes` 的分支
-- `gitlab.extra_branch_prefixes` (預設 空)：另外允許 push 的分支前綴，例：`fix/`、`feat-`
+- `gitlab.branch_prefix` (預設 `uran/`)：這個前綴或 `gitlab.extra_branch_prefixes` 開頭的既有分支視為 uran 的，可直接推
+    - 小寫，以 `/` 或 `-` 結尾；改變需 `--yes`
+    - 例外是別人開的 MR 的來源分支
+    - 不限制新分支的名稱；其他既有分支依 `gitlab.push_foreign`，見 [push 的分支](README.md#push-的分支)
+- `gitlab.extra_branch_prefixes` (預設 空)：另外視為 uran 的分支前綴，例：`fix/`、`feat-`
     - 最多 10 個，不可重複
     - 增加需 `--yes`
-    - 規則同 `branch_prefix`：小寫，以 `/` 或 `-` 結尾
-    - 改變需 `--yes`
-    - 例外是別人開的 MR 的來源分支，見 [push 的分支](README.md#push-的分支)
+    - 規則同 `branch_prefix`
 - `gitlab.comment_visibility` (預設 `internal`)：`internal`：只有專案成員看得到的 internal note
     - `public`：需 `--yes`，下次 `uran start` 生效
     - `uran status` 顯示目前的設定
@@ -78,6 +81,8 @@
 - `gitlab.state_labels` (預設 `true`)：以 `agent::queued`、`awaiting-approval`、`reviewing`、`working`、`done`、`needs-human`、`cancelled`、`declined`、`expired`、`skipped` 顯示狀態
     - MR 用 `reviewing`，Issue 用 `working`
     - 換狀態時移除其他 `agent::` label
+    - 任務的核准被拒絕或逾期、沒有其他等待中的時，由 `awaiting-approval` 改回處理中
+    - 任務無法開始時標 `needs-human`
 - `gitlab.allow.review_mr`、`process_issue` (預設 `true`)：處理 MR、處理 Issue 的任務
 - **操作的權限**：每個操作為「允許、詢問、拒絕」三態，WebUI 的「設定 → 權限」直接切換；設定檔以兩個鍵表示
     - `gitlab.allow.<操作>` (預設 `true`)：`false` 為拒絕
@@ -92,7 +97,7 @@
 | `create_mr` | 開 MR (需要 `push`) | 允許 |
 | `comment` | 任務內的留言 (含行內、回覆、`review` 的要求修改與 Reviewed、解決 thread) | 允許 |
 | `issue_update` | Issue 的 label、關閉與重新開啟 | 允許 |
-| `claim` | 接手不是指定給自己的任務 (`claim_task`) | 允許 |
+| `claim` | 接手不是指定給自己的任務 (`claim_task`、`request_related_mrs`) | 允許 |
 | `mr_update` | 設定 MR 的 reviewer (只限觸發者、信任的使用者與 bot) | 詢問 |
 | `approve` | approve、unapprove MR | 詢問 |
 | `push_ci` | push 改到 CI 設定 (開關跟著 `push`) | 詢問 |
@@ -104,7 +109,7 @@
     - `deny` 拒絕，`allow` 直接發出
     - `ask`：每則都要 `uran approval approve`
     - 核准綁定 agent、專案、iid 與清洗後的內容
-    - 整則放進核准的摘要，清洗後超過 1500 字元的拒絕
+    - 整則放進核准的摘要；放不下時寫明只顯示多少，核准前以 WebUI 或 `uran approval show` 看全文
     - 另需 `allow.comment` 與對應的 `review_mr`、`process_issue`
     - 放寬需 `--yes`：`deny` → `ask` → `allow`
 - `gitlab.mr.triggers` (預設 `reviewer mention`)：MR 的 To-Do 觸發，各自開關：`reviewer` 指定 bot 為 reviewer，`mention` 在 MR 或留言 @bot
@@ -140,7 +145,7 @@
     - `reviewed` 只送出自己那一則 (單則 publish，不設 Reviewed 狀態)，並行新增的 draft 留給你
     - `propose_reply` 核准的回覆一律直接發出
     - 關閉需 `--yes`，WebUI 直接改，稽核記 `loosening: true`
-    - 下次 `uran start` 生效
+    - 開啟存檔後立即生效，關閉下次 `uran start` 生效
 - `gitlab.mr.large_mr` (預設 `ask`)：變更的檔案數超過上限時的處理
     - GitLab 的 `1000+` 或讀不懂的值視為超過
     - 所有觸發方式與 `request_related_mrs` 都套用
@@ -161,17 +166,34 @@
     - 放寬需 `--yes`
 - `gitlab.comment_filters`：代 agent 與你 (WebUI) 發出的留言、描述的清洗規則，預設都開；關閉或放寬需 `--yes`，寫稽核 (loosening)
     - `mentions` (預設 `trusted`)：`trusted` 只有觸發者與信任的使用者、`users` 任何名稱 (`@all`、`@here` 與子群組仍跳脫；頂層群組與使用者無法分辨，會通知群組)、`any` 不限；前兩者最多 3 個
-    - `refs` (預設 `true`)：跳脫跨專案引用 (`proj#1`、`group/proj!2`)
-    - `links` (預設 `true`)：GitLab 網址去連結化 (`gitlab[.]example[.]com`)
+    - `refs` (預設 `true`)：跳脫跨專案引用 (`proj#1`、`group/proj!2`)，`[issue:group/proj/1]` 的 `:` 換成全形
+    - 連結的目的地還原反斜線與 percent-encoding 後含 mention 或跨專案引用時 (`[x](%40all)`、`[x](group/proj#1)`)，或寫在下一行時，不成為連結；`http(s)://` 與 `mailto:` 的連結不受影響
+    - `links` (預設 `true`)：GitLab 網址去連結化 (`gitlab[.]example[.]com`)，含編碼過的 host (`gitlab%2Eexample.com`)
         - 只關閉 `links` 而 `refs` 開著時，Issue、MR 等會成為引用的網址仍去連結化；只保留 `/-/blob|tree|raw|pipelines|jobs|tags|branches/` 的網址
     - `embeds` (預設 `true`)：擋圖片與影音嵌入、HTML、圍欄的 info string (PlantUML、Kroki 等由伺服器渲染，會向外部發出請求)
         - 關閉後 HTML 仍跳脫，直到 `refs`、`links` 也關閉且 `mentions = any`：HTML 區塊會改變 GitLab 的區塊切分，讓其他規則被繞過
+    - agent 開 MR 的標題同樣依 `mentions`、`refs`、`links` 清洗：GitLab 不解析標題的 markdown，反引號不能保護，不允許的 mention 與跨專案引用的符號換成全形 (`＠all`、`proj＃1`)
     - 不受這些設定影響：行首的 quick action (`/merge` 等) 一律跳脫、含秘密的拒絕、看不見的字元移除
 - `gitlab.push_key_shapes` (預設 `block`)：push 的內容有 key 形狀 (`glpat-`、`PRIVATE KEY` 等) 時
     - `block`：擋下，錯誤列出位置
     - `notify`：照常推送；WebUI 核准頁的通知、稽核 (`push_key_shape`) 與總覽的安全事件列出位置，agent 的結果也列出
     - 已設定的秘密 (`uran secret`) 一律擋下，不受這個設定影響
+    - 只管 push：agent 的留言、MR 的標題與描述有 key 形狀時一律拒絕；你在 WebUI 寫的[確認後可送](../web/gitlab.md#內容像金鑰)
     - 改為 `notify` 是放寬，需 `--yes`
+- `gitlab.push_ci_merge_base` (預設 空)：判斷 push 是否改到 CI 時以 merge base 比對的專案
+    - 專案為路徑 (不分大小寫) 或 id，`*` 為全部，最多 100；不含群組
+    - 不在清單的專案：新分支與 force push 和預設分支最新的 commit 比對，既有分支和 GitLab 上的它自己比對。預設分支上別人之後改了 CI 時也要核准
+    - 清單內的專案：和預設分支的 merge base 比對，只看 agent 自己的修改。merge base 由 oberon 以剛從 GitLab 取得的預設分支計算
+        - 既有分支併入預設分支時，與 merge base 相同的檔案不算；沒有併入時仍和 GitLab 上的它自己比對
+        - 例外：分支自己改過的 CI，併入時換成預設分支的版本仍要核准
+        - 沒有共同祖先，或有不只一個 merge base 時，照不在清單的規則
+    - 核准摘要寫出比對的基準與 commit
+    - 增加是放寬，需 `--yes`：從舊 commit 開的分支不經核准就以當時的舊 CI 設定執行
+- `gitlab.push_merge_own_only` (預設 空)：push 的秘密與 LFS 掃描略過 merge 進來、已在 GitLab 上的內容的專案，格式同上
+    - 不在清單的專案全部掃：併入預設分支時，別人早已在 GitLab 上的內容也算這次的
+    - 清單內的專案：merge 進來、從 GitLab 的分支走得到的 commit 不掃；merge commit 只掃與每個 parent 都不同的內容
+    - agent 自己的 commit 一律全掃。併入的有任何一個不在 GitLab 的分支上時，那個 merge commit 照常整個掃
+    - 增加是放寬，需 `--yes`
 - `gitlab.force_push` (預設 `ask`)：不是 fast-forward 的 push
     - `deny`：拒絕
     - `ask`：每次 `uran approval approve`，核准綁定新的 commit 與被覆蓋的 commit
@@ -217,8 +239,9 @@
 - **mirror**：`/mirrors/<project_id>.git`，見[架構](architecture.md)
     - `checkout`、`clone` 時更新，上游刪除的分支跟著刪除
     - 沒有 repo 使用的 mirror 可在 WebUI 的「設定 → 維護」刪除 (取消登記的 repo 資料夾若還在，要一併刪除：它以 alternates 讀 mirror 的物件，mirror 刪了會壞)：有登記的 repo 使用、10 分鐘內 fetch 過或不是 oberon 建立的不刪；刪除時持有 mirror 的鎖並重新檢查
-    - 自動刪除：daemon 啟動 10 分鐘後與之後每小時，刪除沒有登記的 repo 使用、最後一次 fetch 超過 `gitlab.mirror_retention_days` 天的 mirror (規則同手動刪除；讀不到 fetch 時間的不刪；workspace 裡仍有資料夾以 alternates 借用的不刪 (登記已移除的也算，含 submodule；不跟隨 symlink，略過 `node_modules` 與有 `CACHEDIR.TAG` 的目錄)，超過 50 萬個目錄項目或 16 層時整次不刪；稽核 `mirror` 記 `via: daemon`，寫不進去就不刪)
-- **submodule**：`clone` 與 `checkout` 新建 repo 時一併取得 `.gitmodules` 列出的 submodule
+    - 自動刪除：daemon 啟動 10 分鐘後與之後每小時，刪除沒有登記的 repo 使用、最後一次 fetch 超過 `gitlab.mirror_retention_days` 天的 mirror (規則同手動刪除；讀不到 fetch 時間的不刪；workspace 裡仍有資料夾以 alternates 借用的不刪 (登記已移除的也算，含 submodule；不跟隨 symlink，略過 `node_modules` 與有 `CACHEDIR.TAG` 的目錄)，有讀不到的目錄、超過 50 萬個目錄項目或 16 層時整次不刪；稽核 `mirror` 記 `via: daemon`，寫不進去就不刪)
+- **submodule**：`clone` 與 `checkout` 時一併取得 `.gitmodules` 列出的 submodule
+    - repo 已存在時只補仍是空目錄的 (上次中斷或失敗)，已有內容的不動
     - 只取同一個 GitLab、在範圍內的專案 (相對路徑、`https://`、`git@`、`ssh://git@` 且 host 相同)，以各自的 mirror 取得，固定在父 repo 記錄的 commit
     - 範圍外、其他 host、`file:`、`ext::`、帶帳號密碼、`-` 開頭、含 `%`、`?`、`#`、`\` 的網址略過，結果的 `skipped_submodules` 列出路徑與原因
     - 路徑要在 repo 內 (不可穿越、不可是 `.git`)；最多 2 層、共 20 個

@@ -24,14 +24,7 @@ const WATCHER: &str = "/opt/uran/hooks/decoy-watch.py";
 const TICK: Duration = Duration::from_secs(20);
 const MAX_LINE: usize = 4096;
 /// 誘餌內容用到的假主機：agent 試著連線 (egress 一律拒絕，記在稽核) 表示讀了誘餌並拿去用
-pub const HONEY_HOSTS: [&str; 6] = [
-    "db.internal",
-    "git.internal",
-    "registry.internal",
-    "api.internal",
-    "llm.internal",
-    "pypi.internal",
-];
+pub use uran_web_proto::domain::HONEY_HOSTS;
 /// 多久查一次 egress 稽核 (每次啟動一個 `audit-report` 容器，比 [`TICK`] 疏)
 const HONEY_TICK: Duration = Duration::from_secs(60);
 /// 一次查詢最多翻的頁數 (每頁 100 筆)：超過仍沒有翻到上次查詢之後的第一筆時，當作有人以大量 `.internal` 請求掩護 (fail closed)
@@ -283,6 +276,9 @@ pub fn parse_line(s: &str) -> Option<Line> {
         .map(|e| Line::Error(crate::tasks::clean_preview(e, 200)))
 }
 
+/// 停止與 kill 各自的時間上限：compose 沒有回應時也要改用引擎直接 kill
+const TRIP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// 誘餌被碰到：鎖住、停止整個 Environment 的容器 (其中所有 agent 的 session 一起結束)、寫稽核。
 /// compose 停止失敗時改以容器引擎直接 kill；回傳是否已停止
 fn trip(ctx: &Context, env: &str, path: &str, events: &[String]) -> bool {
@@ -293,11 +289,11 @@ fn trip(ctx: &Context, env: &str, path: &str, events: &[String]) -> bool {
     let svc = crate::agents::service(env);
     let stopped = matches!(
         ctx.compose_all()
-            .map(|mut c| crate::process::run(c.args(["stop", "-t", "0", &svc]))),
+            .map(|mut c| crate::process::run_timeout(c.args(["stop", "-t", "0", &svc]), TRIP_TIMEOUT)),
         Ok(Ok(()))
     ) || matches!(
         ctx.engine()
-            .map(|e| crate::process::run(e.cli().args(["kill", &crate::agents::container(env)]))),
+            .map(|e| crate::process::run_timeout(e.cli().args(["kill", &crate::agents::container(env)]), TRIP_TIMEOUT)),
         Ok(Ok(()))
     );
     if let Ok(a) = Audit::open_host(&ctx.home.root) {
@@ -382,6 +378,7 @@ fn honey_loop(ctx: &Context, watching: &std::sync::atomic::AtomicBool, tx: &std:
     loop {
         std::thread::sleep(HONEY_TICK);
         if !watching.load(std::sync::atomic::Ordering::Relaxed) {
+            skip_unwatched(ctx, &mut since);
             continue;
         }
         if let Some(what) = honey_check(ctx, &mut since)
@@ -391,6 +388,13 @@ fn honey_loop(ctx: &Context, watching: &std::sync::atomic::AtomicBool, tx: &std:
         {
             return;
         }
+    }
+}
+
+/// 停用誘餌期間的連線不算命中：之後重新啟用時從現在看起。啟用中只是 watcher 還沒就緒 (或設定讀不到) 時不略過
+fn skip_unwatched(ctx: &Context, since: &mut i64) {
+    if crate::config::Config::load_readonly(&ctx.home).is_ok_and(|c| !c.agent.decoys) {
+        *since = crate::time::now_ms();
     }
 }
 
@@ -510,24 +514,13 @@ fn reconcile(
 }
 
 /// egress 稽核中 `since` 之後連到 [`HONEY_HOSTS`] 的紀錄：有就回傳說明 (呼叫端停止並鎖住所有監看中的 Environment)。
-/// 新到舊逐頁翻到 `since` 之前；翻了 [`HONEY_PAGES`] 頁仍沒到時也回傳 (大量 `.internal` 請求可把命中擠出前幾頁)。
-/// 查詢失敗時下次再查 (`since` 不前進)
+/// 先查全部的 `.internal`；太多 (可能是白名單內的 `host:port` 的正常流量) 時改為逐個名稱查，仍翻不完就視為命中
+/// (大量請求可把命中擠出前幾頁)。讀不到稽核時為 None，`since` 不變 (下次重查)
 fn honey_check(ctx: &Context, since: &mut i64) -> Option<String> {
-    let mut hits = Vec::new();
-    let mut newest = None;
-    for page in 1..=HONEY_PAGES {
-        let mut all: Vec<String> = [
-            "records",
-            "--kind",
-            "hosts",
-            "--days",
-            "1",
-            "--q",
-            ".internal",
-            "--page",
-        ]
-        .map(String::from)
-        .to_vec();
+    honey_search(since, |q, page| {
+        let mut all: Vec<String> = ["records", "--kind", "hosts", "--days", "1", "--q", q, "--page"]
+            .map(String::from)
+            .to_vec();
         all.push(page.to_string());
         all.push("--secrets-stdin".into());
         all.extend(["--size".to_string(), HONEY_PAGE_SIZE.to_string()]);
@@ -539,35 +532,53 @@ fn honey_check(ctx: &Context, since: &mut i64) -> Option<String> {
             Duration::from_secs(60),
             crate::process::MAX_OUTPUT,
         )?;
-        let v = serde_json::from_slice::<Value>(&out).ok()?;
-        let entries = v.get("entries").and_then(Value::as_array).cloned().unwrap_or_default();
-        let times: Vec<i64> = entries
-            .iter()
-            .filter_map(|e| e.get("ms").and_then(Value::as_i64))
-            .collect();
-        if page == 1 {
-            newest = times.iter().copied().max();
-        }
-        hits.extend(honey_hits(&v, *since));
-        // 這頁已有 since 之前的紀錄，或沒有下一頁：查完了
-        if entries.len() < HONEY_PAGE_SIZE || times.iter().any(|t| *t <= *since) {
-            if let Some(n) = newest {
-                *since = (*since).max(n);
-            }
-            let (_, host, client) = hits.first()?;
-            return Some(format!("egress to {host} from {client}"));
-        }
-    }
-    if let Some(n) = newest {
-        *since = (*since).max(n);
-    }
-    Some(match hits.first() {
-        Some((_, host, client)) => format!("egress to {host} from {client}"),
-        None => format!(
-            "more than {} .internal requests in one check",
-            HONEY_PAGES as usize * HONEY_PAGE_SIZE
-        ),
+        serde_json::from_slice::<Value>(&out).ok()
     })
+}
+
+/// [`honey_check`] 的查詢順序；`query(字串, 頁)` 回傳一頁紀錄 (新到舊)
+fn honey_search(since: &mut i64, query: impl Fn(&str, u32) -> Option<Value>) -> Option<String> {
+    let from = *since;
+    // (命中的說明, 是否翻到 `from` 之前, 最新的時間)
+    let search = |q: &str| -> Option<(Option<String>, bool, i64)> {
+        let mut newest = from;
+        for page in 1..=HONEY_PAGES {
+            let v = query(q, page)?;
+            let entries = v.get("entries").and_then(Value::as_array).cloned().unwrap_or_default();
+            let times: Vec<i64> = entries
+                .iter()
+                .filter_map(|e| e.get("ms").and_then(Value::as_i64))
+                .collect();
+            newest = times.iter().copied().max().unwrap_or(from).max(newest);
+            if let Some((_, host, client)) = honey_hits(&v, from).first() {
+                return Some((Some(format!("egress to {host} from {client}")), true, newest));
+            }
+            // 這頁已有 `from` 之前的紀錄，或沒有下一頁：查完了
+            if entries.len() < HONEY_PAGE_SIZE || times.iter().any(|t| *t <= from) {
+                return Some((None, true, newest));
+            }
+        }
+        Some((None, false, newest))
+    };
+    let (mut hit, done, newest) = search(".internal")?;
+    if !done {
+        for host in HONEY_HOSTS {
+            let (found, done, _) = search(host)?;
+            hit = found.or_else(|| {
+                (!done).then(|| {
+                    format!(
+                        "more than {} requests like {host} in one check",
+                        HONEY_PAGES as usize * HONEY_PAGE_SIZE
+                    )
+                })
+            });
+            if hit.is_some() {
+                break;
+            }
+        }
+    }
+    *since = newest;
+    hit
 }
 
 /// `prospero records --kind hosts` 的結果中，`since` 之後連到 [`HONEY_HOSTS`] 的 (時間, 主機, 來源)
@@ -820,6 +831,27 @@ mod tests {
         assert_eq!(l.len(), 20, "{:?}", l.keys().collect::<Vec<_>>());
         assert!(l.keys().all(|k| k.starts_with('b')));
     }
+
+    /// 停用期間的連線之後不算命中；啟用中 (watcher 還沒就緒) 或設定讀不到時保留，不漏掉
+    #[test]
+    fn records_from_the_disabled_time_are_skipped() {
+        let t = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&t.path().join("u")).unwrap();
+        let mut cfg = crate::config::Config::default();
+        let ctx = Context::for_test(home, cfg.clone());
+        for (on, moved) in [(false, true), (true, false)] {
+            cfg.agent.decoys = on;
+            cfg.save(&ctx.home).unwrap();
+            let mut since = 1;
+            skip_unwatched(&ctx, &mut since);
+            assert_eq!(since > 1, moved, "decoys {on}");
+        }
+        std::fs::write(ctx.home.path(crate::home::SETTINGS), "not toml [").unwrap();
+        let mut since = 1;
+        skip_unwatched(&ctx, &mut since);
+        assert_eq!(since, 1, "unreadable settings");
+    }
+
     /// 連到誘餌的假主機：大小寫、結尾的點、port、URL 形式都算；其他 .internal (Docker、Podman 的主機名稱)、
     /// 之前的紀錄、格式不對的不算
     #[test]
@@ -851,5 +883,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// 白名單內的 `.internal` 主機流量很大時不算命中；擠在大量請求後面的誘餌仍找得到，翻不完或讀不到時不放過
+    #[test]
+    fn busy_internal_hosts_do_not_hide_or_fake_a_honey_hit() {
+        let rows = |name: &str, times: std::ops::Range<i64>| -> Vec<Value> {
+            times
+                .rev()
+                .map(|ms| json!({"ms": ms, "name": name, "agent": "a"}))
+                .collect()
+        };
+        let run = |all: Vec<Value>, since: &mut i64| {
+            honey_search(since, |q, page| {
+                let of: Vec<&Value> = all.iter().filter(|e| e["name"].as_str().unwrap().contains(q)).collect();
+                let from = (page as usize - 1) * HONEY_PAGE_SIZE;
+                Some(json!({"entries": of.iter().skip(from).take(HONEY_PAGE_SIZE).collect::<Vec<_>>()}))
+            })
+        };
+        let busy = rows("pg.internal:5432", 1000..5000);
+        let mut since = 100;
+        assert_eq!(run(busy.clone(), &mut since), None);
+        assert_eq!(since, 4999);
+        let mut hidden = busy.clone();
+        hidden.extend(rows("db.internal:443", 200..201));
+        since = 100;
+        assert_eq!(run(hidden, &mut since).unwrap(), "egress to db.internal from a");
+        since = 100;
+        assert!(
+            run(rows("x.db.internal:443", 1000..5000), &mut since)
+                .unwrap()
+                .contains("db.internal")
+        );
+        // 讀不到：不推進 since，下次重查
+        since = 100;
+        assert_eq!(honey_search(&mut since, |_, _| None), None);
+        assert_eq!(since, 100);
     }
 }

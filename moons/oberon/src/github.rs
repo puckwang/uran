@@ -5,7 +5,7 @@
 //! - 只寫出一般檔案 (保留可執行位元)：symlink、submodule、非 UTF-8 或不安全的路徑、大小寫衝突、超過上限一律整個拒絕
 //! - 內容不檢查 (skill、rule、plugin 由 core 列出並經使用者確認才寫入 Claude 設定)
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::Path;
 
@@ -17,7 +17,8 @@ pub const HOST: &str = "github.com";
 pub const MAX_FILES: usize = 4096;
 pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
-pub const MAX_DEPTH: usize = 16;
+/// 從指定的路徑算起；來源可以是整個 repo，安裝後的層數由 core 另外檢查
+pub const MAX_DEPTH: usize = 32;
 const MAX_PATH: usize = 1024;
 
 /// `<owner>/<repo>@<40 位小寫 hex SHA>[/<path>]`
@@ -280,9 +281,9 @@ pub async fn fetch(git: &Git, url: &str, spec: &Spec, work: &Path, out: &Path) -
     std::fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
     git.init(work).await?;
     git.fetch_commit(work, url, &spec.sha).await?;
-    let items = git.ls_tree(work, &spec.sha, &spec.path, MAX_FILES).await?;
+    let items = git.ls_tree(work, &spec.sha, &spec.path, MAX_FILES, true).await?;
     let single_file = items.len() == 1 && !spec.path.is_empty() && items[0].path == spec.path;
-    let plan = plan(spec, items)?;
+    let plan = plan(&spec.path, items, true)?;
     let mut bytes = 0;
     for (rel, id, exec) in &plan {
         let data = git.blob(work, id, MAX_FILE_BYTES).await?;
@@ -299,21 +300,32 @@ pub async fn fetch(git: &Git, url: &str, spec: &Spec, work: &Path, out: &Path) -
     })
 }
 
-/// 項目 → (相對於 `spec.path` 的路徑, 物件 id, 可執行)。路徑本身是一個檔案時，相對路徑為檔名。
-fn plan(spec: &Spec, items: Vec<crate::git::TreeItem>) -> Result<Vec<(String, String, bool)>, String> {
+/// 項目 → (相對於 `path` 的路徑, 物件 id, 可執行)。路徑本身是一個檔案時，相對路徑為檔名。
+/// `sized` 為否時還不知道大小 (內容還沒下載)，只檢查其他規則。GitLab 來源 ([`crate::files`]) 共用
+pub(crate) fn plan(
+    path: &str,
+    items: Vec<crate::git::TreeItem>,
+    sized: bool,
+) -> Result<Vec<(String, String, bool)>, String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut total = 0u64;
     for it in items {
-        let rel = if spec.path.is_empty() {
+        let rel = if path.is_empty() {
             it.path.clone()
-        } else if it.path == spec.path {
+        } else if it.path == path {
             it.path.rsplit('/').next().unwrap_or_default().to_string()
-        } else if let Some(r) = it.path.strip_prefix(&format!("{}/", spec.path)) {
+        } else if let Some(r) = it.path.strip_prefix(&format!("{path}/")) {
             r.to_string()
         } else {
             return Err(format!("unexpected path {:?}", crate::clean(&it.path, 200, true)));
         };
+        if rel.split('/').count() > MAX_DEPTH {
+            return Err(format!(
+                "{} is nested deeper than {MAX_DEPTH} levels",
+                crate::clean(&rel, 200, true)
+            ));
+        }
         if !valid_rel(&rel) {
             return Err(format!("unsafe path {:?}", crate::clean(&it.path, 200, true)));
         }
@@ -329,7 +341,7 @@ fn plan(spec: &Spec, items: Vec<crate::git::TreeItem>) -> Result<Vec<(String, St
             }
             _ => return Err(format!("unsupported entry: {}", crate::clean(&rel, 200, true))),
         };
-        let size = it.size.ok_or("missing file size")?;
+        let size = if sized { it.size.ok_or("missing file size")? } else { 0 };
         if size > MAX_FILE_BYTES {
             return Err(format!(
                 "{} is larger than {MAX_FILE_BYTES} bytes",
@@ -349,24 +361,21 @@ fn plan(spec: &Spec, items: Vec<crate::git::TreeItem>) -> Result<Vec<(String, St
     if out.is_empty() {
         return Err("no files at that path".into());
     }
-    // 檔案與目錄同名 (`a` 與 `a/b`)：git tree 不會出現，仍然拒絕
+    // 檔案與目錄同名 (`a` 與 `a/b`)：git tree 不會出現，仍然拒絕；只差大小寫的目錄在 macOS 會混在一起
+    let mut dirs: HashMap<String, &str> = HashMap::new();
     for (rel, _, _) in &out {
-        let mut prefix = String::new();
-        for c in rel
-            .split('/')
-            .collect::<Vec<_>>()
-            .split_last()
-            .map(|(_, d)| d)
-            .unwrap_or(&[])
-        {
-            prefix.push_str(c);
-            if seen.contains(&prefix.to_lowercase()) {
+        for (end, _) in rel.match_indices('/') {
+            let dir = &rel[..end];
+            let key = dir.to_lowercase();
+            if seen.contains(&key) {
                 return Err(format!(
                     "a file and a folder share a name: {}",
-                    crate::clean(&prefix, 200, true)
+                    crate::clean(dir, 200, true)
                 ));
             }
-            prefix.push('/');
+            if *dirs.entry(key).or_insert(dir) != dir {
+                return Err(format!("paths differ only in case: {}", crate::clean(dir, 200, true)));
+            }
         }
     }
     Ok(out)
@@ -565,11 +574,12 @@ mod tests {
     fn plans_reject_symlinks_submodules_case_collisions_and_limits() {
         let spec = Spec::parse(&format!("a/b@{SHA}/skills/pdf")).unwrap();
         let ok = plan(
-            &spec,
+            &spec.path,
             vec![
                 item("100644", "skills/pdf/SKILL.md", 3),
                 item("100755", "skills/pdf/bin/run.sh", 5),
             ],
+            true,
         )
         .unwrap();
         assert_eq!(
@@ -579,9 +589,22 @@ mod tests {
         // 單一檔案
         let one = Spec::parse(&format!("a/b@{SHA}/rules/style.md")).unwrap();
         assert_eq!(
-            plan(&one, vec![item("100644", "rules/style.md", 1)]).unwrap()[0].0,
+            plan(&one.path, vec![item("100644", "rules/style.md", 1)], true).unwrap()[0].0,
             "style.md"
         );
+        // 還沒下載內容：沒有大小，其他規則照樣檢查；要大小時不能沒有
+        let unsized_item = |mode: &str| {
+            let mut i = item(mode, "skills/pdf/x", 1);
+            i.size = None;
+            vec![i]
+        };
+        assert_eq!(plan(&spec.path, unsized_item("100644"), false).unwrap().len(), 1);
+        assert!(
+            plan(&spec.path, unsized_item("120000"), false)
+                .unwrap_err()
+                .contains("symlinks")
+        );
+        assert!(plan(&spec.path, unsized_item("100644"), true).is_err());
         for (items, why) in [
             (vec![item("120000", "skills/pdf/link", 10)], "symlinks"),
             (vec![item("160000", "skills/pdf/sub", 0)], "submodules"),
@@ -603,19 +626,23 @@ mod tests {
             (vec![item("100644", "skills/pdfx/SKILL.md", 1)], "unexpected path"),
             (vec![item("100644", "skills/pdf/a\u{200B}b", 1)], "unsafe path"),
             (
+                vec![item("100644", "skills/pdf/D/a", 1), item("100644", "skills/pdf/d/b", 1)],
+                "only in case",
+            ),
+            (
                 vec![item("100644", "skills/pdf/D", 1), item("100644", "skills/pdf/d/x", 1)],
                 "share a name",
             ),
             (vec![], "no files"),
         ] {
-            let e = plan(&spec, items).unwrap_err();
+            let e = plan(&spec.path, items, true).unwrap_err();
             assert!(e.contains(why), "{why}: {e}");
         }
         let deep = format!("skills/pdf/{}", vec!["d"; MAX_DEPTH + 1].join("/"));
         assert!(
-            plan(&spec, vec![item("100644", &deep, 1)])
+            plan(&spec.path, vec![item("100644", &deep, 1)], true)
                 .unwrap_err()
-                .contains("unsafe path")
+                .contains("nested deeper than 32 levels")
         );
     }
 

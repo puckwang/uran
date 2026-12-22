@@ -19,7 +19,10 @@ fn run(root: &Path, args: &[&str], stdin: Option<&str>) -> Output {
         .unwrap();
     let mut w = child.stdin.take().unwrap();
     if let Some(s) = stdin {
-        w.write_all(s.as_bytes()).unwrap();
+        // 參數不合格時 prospero 不讀 stdin 就結束：寫入可能失敗，以結束碼判斷
+        if let Err(e) = w.write_all(s.as_bytes()) {
+            assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+        }
     }
     drop(w);
     child.wait_with_output().unwrap()

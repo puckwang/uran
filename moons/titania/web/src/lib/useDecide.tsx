@@ -1,10 +1,11 @@
 // 核准、拒絕待核准的共用流程 (核准頁與看板)：送出、成功訊息 (含套用結果)、高風險核准的確認事實
 
 import { useState } from "react";
-import { api } from "../api/client";
 import type { ApprovalView, ApproveResult } from "../api/types";
 import { Txt, type Fact, type ToastLink } from "../components/ui";
-import { actionLabel, approvalRisk, firstLines } from "./approvals";
+import { approvalFacts } from "../components/ApprovalSummary";
+import { actionLabel, approvalRisk } from "./approvals";
+import { sendText } from "./keyWarning";
 import { href } from "./router";
 import { clean } from "./text";
 import type { useAction } from "./useApi";
@@ -28,7 +29,7 @@ export function useDecide(action: ReturnType<typeof useAction>, refresh: () => v
     const ok = await action.run(async () => {
       setDeciding({ id: a.id, verb });
       try {
-        const r = await api<ApproveResult | null>(`/api/approvals/${a.id}/${verb}`, { method: "POST", body: text === undefined ? {} : { text } });
+        const r = await sendText<ApproveResult | null>(`/api/approvals/${a.id}/${verb}`, text === undefined ? {} : { text });
         applied = typeof r?.applied === "string" && r.applied !== "" ? r.applied : undefined;
       } finally {
         setDeciding(null);
@@ -50,5 +51,5 @@ export const highRiskMessage = (a: ApprovalView) => `確定核准「${clean(acti
 export const highRiskFacts = (a: ApprovalView): Fact[] => [
   ["Agent", <Txt value={a.agent} />],
   ["風險", approvalRisk(a.action, a.summary).reason],
-  ["摘要", <Txt value={firstLines(a.summary, 3).head} />],
+  ...approvalFacts(a),
 ];

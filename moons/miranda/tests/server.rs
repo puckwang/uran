@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use miranda::conn::{Limits, Listener, Peer};
 use miranda::relay::{Relay, read_line};
 use miranda::{MAX_BODY, MAX_LINE, server};
 use serde_json::{Value, json};
@@ -47,8 +48,8 @@ async fn start(core: bool) -> u16 {
     let port = tcp.local_addr().unwrap().port();
     tokio::spawn(async move {
         axum::serve(
-            tcp,
-            server::router(relay).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            Listener::new(tcp, Limits::default()),
+            server::router(relay).into_make_service_with_connect_info::<Peer>(),
         )
         .await
         .unwrap()
@@ -402,9 +403,13 @@ async fn mr_update_is_forwarded_and_strict() {
         text,
         json!({"op": "mr_update", "agent": "reviewer", "args": {"id": 3, "add_reviewers": ["uran-bot"], "remove_reviewers": []}})
     );
+    let body = br#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"mr_update","arguments":{"id":3,"mr":5,"project":"g/q","add_reviewers":["a"]}}}"#;
+    let (_, out) = http(port, "POST", &[JSON, ("X-Uran-Agent", "reviewer")], body).await;
+    assert!(out.contains("g/q"), "{out}");
     for args in [
         r#"{"id":3}"#,
         r#"{"id":3,"add_reviewers":["a&b"]}"#,
+        r#"{"id":3,"mr":5,"project":"","add_reviewers":["a"]}"#,
         r#"{"id":3,"add_reviewers":["a"],"agent":"main"}"#,
     ] {
         let body = format!(

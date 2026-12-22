@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LearnCandidate } from "../src/api/types";
-import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_APPLY_MAX, learnKey, overApplyLimit, pickedPackages, toggleVisible } from "../src/lib/learn";
+import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_APPLY_MAX, learnKey, learnNotice, overApplyLimit, pickedPackages, toggleVisible } from "../src/lib/learn";
 
 const c = (ecosystem: LearnCandidate["ecosystem"], name: string, similar_to: string | null = null): LearnCandidate => ({
   ecosystem,
@@ -25,6 +25,13 @@ describe("learn", () => {
     expect(ecoLabel("toString")).toBe("toString");
     expect(learnKey({ ecosystem: "npm", name: "a" })).toBe("npm\u0000a");
     expect(learnKey({ ecosystem: "npm", name: "a" })).not.toBe(learnKey({ ecosystem: "pypi", name: "a" }));
+  });
+
+  it("learnNotice：報表截斷與略過的名稱要提示", () => {
+    expect(learnNotice({ truncated: false, skipped: [] })).toBeNull();
+    expect(learnNotice({ truncated: true, skipped: [] })).toContain("可能有套件沒有列出");
+    expect(learnNotice({ truncated: false, skipped: ['npm "evil*"'] })).toBe('略過名稱不合法的：npm "evil*"');
+    expect(learnNotice({ truncated: true, skipped: ["npm a"] })).toContain("npm a");
   });
 
   it("isRisky：similar_to 非空", () => {

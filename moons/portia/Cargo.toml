@@ -12,7 +12,8 @@ axum = "0.8"
 bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 percent-encoding = "2"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "http2", "gzip", "stream"] }
+# 不開 http2：下載會共用一條連線；hyper 的這個 feature 也會讓對內的 server 接受 HTTP/2，繞過每個 IP 的連線數上限
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "gzip", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

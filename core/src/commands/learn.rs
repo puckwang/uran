@@ -15,6 +15,7 @@ use crate::assets;
 use crate::cli::{Ecosystem, LearnCmd, Service};
 use crate::error::{Error, Result};
 use crate::home::{self, Home};
+use crate::lock::{self, Lock};
 use crate::time;
 
 const FILE: &str = "learn.toml";
@@ -67,6 +68,13 @@ fn report_truncated(entries: usize) -> bool {
     entries >= REPORT_LIMIT
 }
 
+fn truncated(report: &Value) -> bool {
+    report
+        .pointer("/packages/downloaded")
+        .and_then(Value::as_array)
+        .is_some_and(|a| report_truncated(a.len()))
+}
+
 pub(crate) fn save(home: &Home, s: &State) -> Result<()> {
     home::write_state(home, FILE, s)
 }
@@ -91,16 +99,39 @@ fn end(ctx: &Context, s: &mut State) -> Result<()> {
     save(&ctx.home, s)
 }
 
+/// 到期的學習期：恢復 Portia 的阻擋 (呼叫端持有全域鎖；鎖內重讀狀態，WebUI 可能已結束或審查完)
+fn end_expired(ctx: &Context) -> Result<()> {
+    match load(&ctx.home) {
+        Some(mut s) if !s.active(now_unix()) => end(ctx, &mut s),
+        _ => Ok(()),
+    }
+}
+
 /// 其他指令開頭：到期後確保 Portia 已恢復阻擋，失敗只警告 (下次指令再試)。
-pub fn expire(ctx: &Context) {
-    let Some(mut s) = load(&ctx.home) else { return };
-    if s.ended || s.active(now_unix()) {
+/// 不等全域鎖：`uran start` 等持有它時啟動的 daemon 也會執行到這裡
+pub fn expire(ctx: &mut Context) {
+    if !web_needs_end(&ctx.home) {
         return;
     }
-    if let Err(e) = end(ctx, &mut s) {
-        eprintln!(
-            "[uran] warning: could not restart portia after learn mode ({e}); it may still allow unlisted packages"
-        );
+    let ended = Lock::acquire_at(&ctx.path(lock::START_FILE), BUSY).and_then(|_lock| {
+        ctx.reload()?;
+        end_expired(ctx)
+    });
+    if let Err(e) = ended {
+        eprintln!("[uran] {}", expire_note(&e));
+    }
+}
+
+const BUSY: &str = "another uran is starting services";
+
+/// [`expire`] 沒有完成的說明：別的 uran 持有鎖是預期的情況 (下次指令再試)，其他的是失敗
+fn expire_note(e: &Error) -> String {
+    if e.0.starts_with(BUSY) {
+        format!(
+            "package learn mode ended; portia still allows unlisted packages until the next uran command restores the block ({e})"
+        )
+    } else {
+        format!("warning: could not restart portia after learn mode ({e}); it may still allow unlisted packages")
     }
 }
 
@@ -428,8 +459,17 @@ fn details(report: &Value, found: &[(Ecosystem, String)], cfg: &crate::config::C
         .collect()
 }
 
+/// 審查的內容 (WebUI)
+pub struct Review {
+    pub items: Vec<Candidate>,
+    /// 報表達到上限，可能有遺漏
+    pub truncated: bool,
+    /// 名稱不合法而略過的
+    pub skipped: Vec<String>,
+}
+
 /// 待審查時：學習期間下載、不在白名單的套件與它們的彙整 (確認 Portia 已恢復阻擋後才讀報表)
-pub fn web_candidate_details(ctx: &Context) -> Result<Vec<Candidate>> {
+pub fn web_candidate_details(ctx: &Context) -> Result<Review> {
     let Some(mut s) = load(&ctx.home).filter(|s| !s.active(now_unix())) else {
         return Err(Error::new("nothing to review"));
     };
@@ -442,8 +482,12 @@ pub fn web_candidate_details(ctx: &Context) -> Result<Vec<Candidate>> {
         return Err(Error::new("the container engine is not available yet"));
     }
     let report = report(ctx, &s)?;
-    let found = learned(&report, &ctx.cfg).0;
-    Ok(details(&report, &found, &ctx.cfg))
+    let (found, skipped) = learned(&report, &ctx.cfg);
+    Ok(Review {
+        items: details(&report, &found, &ctx.cfg),
+        truncated: truncated(&report),
+        skipped,
+    })
 }
 
 /// 待審查時：學習期間下載、不在白名單的套件 (確認 Portia 已恢復阻擋後才讀報表)
@@ -471,6 +515,7 @@ pub fn run(ctx: &mut Context, cmd: LearnCmd) -> Result<()> {
     match cmd {
         LearnCmd::Start { minutes, yes } => start(ctx, minutes, yes),
         LearnCmd::Stop { yes } => {
+            let lock = policy::lock_and_reload(ctx)?;
             let Some(mut s) = load(&ctx.home) else {
                 return Err(Error::new("package learn mode is not active"));
             };
@@ -488,14 +533,17 @@ pub fn run(ctx: &mut Context, cmd: LearnCmd) -> Result<()> {
                 })?;
                 println!("learn mode stopped; unlisted packages are blocked again");
             }
+            drop(lock);
             review(ctx, yes)
         }
         LearnCmd::Review { yes } => review(ctx, yes),
     }
 }
 
-fn start(ctx: &Context, minutes: u64, yes: bool) -> Result<()> {
+fn start(ctx: &mut Context, minutes: u64, yes: bool) -> Result<()> {
     check_minutes(minutes)?;
+    // 狀態的檢查、寫入與 build/ 都在全域鎖內 (WebUI 可能同時存白名單或開始學習)
+    let _lock = policy::lock_and_reload(ctx)?;
     if let Some(s) = load(&ctx.home) {
         return Err(Error::new(if s.active(now_unix()) {
             "package learn mode is already active (uran package learn stop)"
@@ -515,7 +563,10 @@ fn start(ctx: &Context, minutes: u64, yes: bool) -> Result<()> {
         ended: false,
     };
     save(&ctx.home, &s)?;
-    policy::audit(ctx, json!({"key": "package.learn", "op": "start", "minutes": minutes}));
+    policy::audit(
+        ctx,
+        json!({"key": "package.learn", "op": "start", "minutes": minutes, "loosening": true}),
+    );
     if apply(ctx)? {
         println!("learn mode on for {minutes} min; Portia blocks again by itself when it ends");
     } else {
@@ -549,13 +600,47 @@ fn learned(report: &Value, cfg: &crate::config::Config) -> (Vec<(Ecosystem, Stri
             continue;
         }
         let fold = |s: &str| fold_name(e, s);
-        let allowed = policy::allowlist(cfg, e).iter().any(|p| glob(&fold(p), &fold(name)));
+        let matches = |list: &[String]| list.iter().any(|p| glob(&fold(p), &fold(name)));
+        // 下載它的每個 Environment 自己都已允許 (`append`、`ignore` 的清單)：不是這次學到的
+        let clients: Vec<&str> = item
+            .get("clients")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let own = !clients.is_empty()
+            && clients.iter().all(|c| {
+                crate::agents::environment(&cfg.environments, c)
+                    .is_some_and(|env| matches(&assets::environment_packages(cfg, env, wire(e))))
+            });
+        let allowed = own || matches(policy::allowlist(cfg, e));
         // 去重也以正規化後的名稱比對 (PyPI 的 `Requests` 與 `requests`、NuGet 的大小寫是同一個套件)
         if !allowed && !out.iter().any(|(oe, on)| *oe == e && fold(on) == fold(name)) {
             out.push((e, name.to_string()));
         }
     }
     (out, skipped)
+}
+
+fn wire(e: Ecosystem) -> uran_web_proto::Ecosystem {
+    match e {
+        Ecosystem::Npm => uran_web_proto::Ecosystem::Npm,
+        Ecosystem::Nuget => uran_web_proto::Ecosystem::Nuget,
+        Ecosystem::Pypi => uran_web_proto::Ecosystem::Pypi,
+    }
+}
+
+/// 下載了學到的套件、但只用自己的清單 (`packages_mode = ignore`) 的 Environment：加入全域對它們無效
+fn ignoring(details: &[Candidate], cfg: &crate::config::Config) -> Vec<String> {
+    crate::agents::environment_names(&cfg.environments)
+        .into_iter()
+        .filter(|n| details.iter().any(|d| d.clients.contains(n)))
+        .filter(|n| {
+            crate::agents::environment(&cfg.environments, n)
+                .is_some_and(|e| e.packages_mode == crate::agents::Inherit::Ignore)
+        })
+        .collect()
 }
 
 /// 與 Portia 相同的正規化：NuGet 小寫；PyPI 依 PEP 503 (小寫，連續的 `-_.` 換成一個 `-`；
@@ -643,8 +728,18 @@ fn confirm(question: &str) -> Result<bool> {
     Ok(matches!(line.trim(), "y" | "Y" | "yes"))
 }
 
+/// 狀態檔還是審查開始時的那一次學習 (同樣的起訖時間；`ended` 可能剛被標記)
+fn same_window(home: &Home, s: &State) -> Result<()> {
+    match load(home) {
+        Some(now) if (now.started_unix, now.until_unix) == (s.started_unix, s.until_unix) => Ok(()),
+        _ => Err(Error::new(
+            "this learn window was already reviewed or replaced elsewhere (WebUI); nothing was changed",
+        )),
+    }
+}
+
 fn review(ctx: &mut Context, yes: bool) -> Result<()> {
-    let Some(mut s) = load(&ctx.home) else {
+    let Some(s) = load(&ctx.home) else {
         return Err(Error::new("nothing to review (uran package learn start)"));
     };
     let now = now_unix();
@@ -655,20 +750,25 @@ fn review(ctx: &mut Context, yes: bool) -> Result<()> {
         )));
     }
     // 確認 Portia 已恢復阻擋後才審查 (學習中的下載不會漏掉)
-    end(ctx, &mut s)?;
+    if !s.ended {
+        let _lock = policy::lock_and_reload(ctx)?;
+        end_expired(ctx)?;
+    }
+    // 下載報表與等待確認時沒有持有鎖：結束審查前取鎖，確認還是同一次學習 (WebUI 可能已審查並重新開始)
+    let finish = |ctx: &mut Context| -> Result<crate::lock::Lock> {
+        let lock = policy::lock_and_reload(ctx)?;
+        same_window(&ctx.home, &s).map(|()| lock)
+    };
     let report = report(ctx, &s)?;
     let (found, skipped) = learned(&report, &ctx.cfg);
     for s in &skipped {
         eprintln!("[uran] skipped (invalid name, add by hand if needed): {s}");
     }
-    let truncated = report
-        .pointer("/packages/downloaded")
-        .and_then(Value::as_array)
-        .is_some_and(|a| report_truncated(a.len()));
-    if truncated {
+    if truncated(&report) {
         eprintln!("[uran] warning: the report hit {REPORT_LIMIT} entries; some packages may be missing");
     }
     if found.is_empty() {
+        let _lock = finish(ctx)?;
         println!("no new packages");
         policy::audit(ctx, json!({"key": "package.learn", "op": "review", "added": 0}));
         return clear(&ctx.home);
@@ -676,13 +776,19 @@ fn review(ctx: &mut Context, yes: bool) -> Result<()> {
     for (e, n) in &found {
         println!("{} {n}", e.name());
     }
-    if !yes && !confirm(&format!("add these {} packages to the allowlist?", found.len()))? {
+    for env in ignoring(&details(&report, &found, &ctx.cfg), &ctx.cfg) {
+        println!(
+            "note: {env} uses only its own list (packages_mode = ignore), so these stay blocked there; add them with `uran env set {env} npm|nuget|pypi ...`"
+        );
+    }
+    if !yes && !confirm(&format!("add these {} packages to the global allowlist?", found.len()))? {
+        let _lock = finish(ctx)?;
         println!("discarded; nothing added");
         policy::audit(ctx, json!({"key": "package.learn", "op": "discard"}));
         return clear(&ctx.home);
     }
     // 確認期間 WebUI 可能改過 settings.toml：取得鎖後重讀，再加入 (已存在的略過)
-    let _lock = policy::lock_and_reload(ctx)?;
+    let _lock = finish(ctx)?;
     let mut cfg = ctx.cfg.clone();
     for (e, n) in &found {
         let list = policy::allowlist_mut(&mut cfg, *e);
@@ -696,7 +802,7 @@ fn review(ctx: &mut Context, yes: bool) -> Result<()> {
         ctx,
         cfg,
         Service::Portia,
-        json!({"key": "package.learn", "op": "review", "added": added}),
+        json!({"key": "package.learn", "op": "review", "added": added, "loosening": true}),
     )?;
     clear(&ctx.home)
 }
@@ -811,6 +917,7 @@ mod tests {
             Some("newtonsoft.json")
         );
         assert_eq!(sim(Ecosystem::Npm, "lodash"), None, "the real one");
+        assert_eq!(sim(Ecosystem::Npm, "Lodash").as_deref(), Some("lodash"), "case");
         assert_eq!(sim(Ecosystem::Npm, "left-pad"), None);
         assert_eq!(sim(Ecosystem::Npm, "vu"), None, "too short for distance 1");
         assert_eq!(edit_distance("abcd", "abdc", 1), 1);
@@ -845,10 +952,43 @@ mod tests {
         );
     }
 
+    /// 審查等待確認期間，WebUI 結束了這次學習或重新開始：不能動新的狀態
+    #[test]
+    fn a_review_only_ends_its_own_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = Home::open_at(&tmp.path().join("u")).unwrap();
+        let mine = State {
+            started_unix: 1000,
+            until_unix: 1600,
+            ended: false,
+        };
+        assert!(same_window(&h, &mine).is_err(), "already reviewed elsewhere");
+        save(&h, &State { ended: true, ..mine }).unwrap();
+        assert!(same_window(&h, &mine).is_ok(), "only marked as ended");
+        for (a, b) in [(2000, 2600), (1000, 1601), (999, 1600)] {
+            let other = State {
+                started_unix: a,
+                until_unix: b,
+                ended: false,
+            };
+            save(&h, &other).unwrap();
+            assert!(same_window(&h, &mine).is_err(), "{a} {b}");
+            assert_eq!(load(&h), Some(other));
+        }
+    }
+
+    #[test]
+    fn reports_at_the_limit_are_marked_truncated() {
+        let of = |n: usize| json!({"packages": {"downloaded": vec![json!({}); n]}});
+        assert!(!truncated(&of(REPORT_LIMIT - 1)) && !truncated(&json!({})));
+        assert!(truncated(&of(REPORT_LIMIT)));
+    }
+
     #[test]
     fn learned_excludes_allowlisted_and_wildcards() {
         let mut cfg = Config::default();
-        cfg.package.npm = vec!["react".into(), "@types/*".into()];
+        // npm 大小寫完全相同才算已允許：JSONStream 與 jsonstream 各自列出
+        cfg.package.npm = vec!["react".into(), "@types/*".into(), "Buffers".into(), "JSONSTREAM".into()];
         cfg.package.pypi = vec!["Django".into(), "typing_extensions".into()];
         let report = json!({"packages": {"downloaded": [
             {"ecosystem": "npm", "package": "react", "version": "18.0.0", "count": 1},
@@ -857,6 +997,9 @@ mod tests {
             {"ecosystem": "npm", "package": "loose-envify", "version": "1.3.0", "count": 1},
             {"ecosystem": "npm", "package": "evil*", "version": "1", "count": 1},
             {"ecosystem": "npm", "package": "JSONStream", "version": "1", "count": 1},
+            {"ecosystem": "npm", "package": "jsonstream", "version": "1", "count": 1},
+            {"ecosystem": "npm", "package": "JSONStre%61m", "version": "1", "count": 1},
+            {"ecosystem": "npm", "package": "Buffers", "version": "1", "count": 1},
             {"ecosystem": "pypi", "package": "django", "version": "5", "count": 1},
             {"ecosystem": "pypi", "package": "requests", "version": "2", "count": 1},
             {"ecosystem": "pypi", "package": "typing-extensions", "version": "4", "count": 1},
@@ -871,12 +1014,51 @@ mod tests {
             found,
             vec![
                 (Ecosystem::Npm, "loose-envify".to_string()),
+                (Ecosystem::Npm, "JSONStream".to_string()),
+                (Ecosystem::Npm, "jsonstream".to_string()),
                 (Ecosystem::Pypi, "requests".to_string()),
                 (Ecosystem::Nuget, "newtonsoft.json".to_string()),
             ]
         );
-        assert_eq!(skipped, ["npm \"evil*\"", "npm \"JSONStream\"", "npm \"\""]);
+        assert_eq!(skipped, ["npm \"evil*\"", "npm \"JSONStre%61m\"", "npm \"\""]);
         assert_eq!(learned(&json!({}), &cfg), (vec![], vec![]));
+    }
+
+    /// Environment 自己已允許的套件不是學到的 (加入全域會放寬所有 Environment)；另有不允許的來源、
+    /// 來源不明時照樣列出
+    #[test]
+    fn learned_excludes_packages_its_environments_already_allow() {
+        let mut cfg = Config::default();
+        cfg.environments.insert(
+            "web".into(),
+            crate::agents::EnvironmentConfig {
+                packages_mode: crate::agents::Inherit::Append,
+                npm: vec!["left-pad".into(), "both".into(), "gone".into()],
+                pypi: vec!["My_Tool".into()],
+                ..Default::default()
+            },
+        );
+        cfg.environments.insert(
+            "own".into(),
+            crate::agents::EnvironmentConfig {
+                packages_mode: crate::agents::Inherit::Ignore,
+                ..Default::default()
+            },
+        );
+        let item = |eco: &str, name: &str, clients: Value| json!({"ecosystem": eco, "package": name, "version": "1", "count": 1, "clients": clients});
+        let report = json!({"packages": {"downloaded": [
+            item("npm", "left-pad", json!(["web"])),
+            item("pypi", "my-tool", json!(["web"])),
+            item("npm", "both", json!(["web", "default"])),
+            item("npm", "gone", json!(["removed"])),
+            item("npm", "unknown", json!([])),
+            item("npm", "fresh", json!(["own"])),
+        ]}});
+        let (found, _) = learned(&report, &cfg);
+        let names: Vec<&str> = found.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(names, ["both", "gone", "unknown", "fresh"]);
+        assert_eq!(ignoring(&details(&report, &found, &cfg), &cfg), ["own"]);
+        assert!(ignoring(&details(&report, &found[..1], &cfg), &cfg).is_empty());
     }
 
     #[test]
@@ -900,5 +1082,17 @@ mod tests {
         assert!(!glob("@company/*", "@other/ui"));
         assert!(glob("a*b*c", "axxbyyc"));
         assert!(!glob("a*b*c", "axxbyy"));
+    }
+
+    /// 別的 uran 持有鎖不是失敗；其他的錯誤才是警告
+    #[test]
+    fn a_busy_lock_is_not_a_failure() {
+        let busy = expire_note(&Error::new(format!("{BUSY} (pid 1)")));
+        assert!(
+            !busy.contains("warning") && busy.contains("until the next uran command"),
+            "{busy}"
+        );
+        let failed = expire_note(&Error::new("compose failed"));
+        assert!(failed.starts_with("warning: could not restart portia"), "{failed}");
     }
 }

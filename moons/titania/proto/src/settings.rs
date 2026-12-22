@@ -36,6 +36,8 @@ pub const MAX_CHANGES: usize = 64;
 const ENGINES: &[&str] = &["auto", "podman", "docker"];
 const ASK_AUTO: &[&str] = &["ask", "auto"];
 const POLICY: &[&str] = &["deny", "ask", "allow"];
+/// 權限規則的模式 (`mixed`：一組規則各自不同，只由 core 顯示，不能設定)
+const RULE_MODES: &[&str] = &["deny", "ask", "notify", "silent"];
 const LSP: &[&str] = &["typescript", "python", "csharp"];
 const DECOY_LOCATIONS: &[&str] = &["system", "home", "root"];
 
@@ -105,6 +107,8 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("gitlab.approval.claim", Kind::Choice(ASK_AUTO)),
     ("gitlab.push_foreign", Kind::Choice(POLICY)),
     ("gitlab.push_key_shapes", Kind::Choice(&["block", "notify"])),
+    ("gitlab.push_ci_merge_base", Kind::List),
+    ("gitlab.push_merge_own_only", Kind::List),
     ("gitlab.comment_filters.refs", Kind::Bool),
     ("gitlab.comment_filters.links", Kind::Bool),
     (
@@ -128,6 +132,10 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("web.idle_minutes", Kind::Int),
     ("web.max_hours", Kind::Int),
     ("web.chat_minutes", Kind::Int),
+    ("permissions.redefine", Kind::Choice(RULE_MODES)),
+    ("permissions.package_source", Kind::Choice(RULE_MODES)),
+    ("web.self_wakes", Kind::Int),
+    ("web.chat_images", Kind::Bool),
 ];
 
 fn bad(field: &'static str, reason: &'static str) -> Invalid {

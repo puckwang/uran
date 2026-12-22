@@ -22,17 +22,10 @@ export function checkRange(s: string, min: number, max: number): Check {
   return /^[0-9]{1,5}$/.test(s) && Number(s) >= min && Number(s) <= max ? null : `${min} 到 ${max}`;
 }
 
-const KIND_TEXT: Record<string, string> = { mr: "MR", issue: "Issue", task: "任務" };
-
-export const kindText = (k: string) => (Object.hasOwn(KIND_TEXT, k) ? KIND_TEXT[k]! : clean(k));
-
 /** 執行的秒數 (還沒結束時算到現在) */
 export function runSeconds(startedMs: number, endedMs: number | null, now: number = Date.now()): number {
   return Math.max(0, Math.floor(((endedMs ?? now) - startedMs) / 1000));
 }
-
-/** 失敗的結果 (`failed: …`) */
-export const isFailedResult = (r: string | null | undefined) => typeof r === "string" && r.startsWith("failed");
 
 /** 把第 i 項往前 (-1) 或往後 (+1) 移；超出範圍時不變 */
 export function moveItem<T>(list: readonly T[], i: number, delta: -1 | 1): T[] {
@@ -94,25 +87,4 @@ export function checkSettingsJson(text: string): string | null {
   } catch {
     return "不是有效的 JSON";
   }
-}
-
-const AGENT = "([a-z][a-z0-9-]{0,31})";
-/** core 的等待原因 (core 的 waiting_reason) → 中文；整句比對，不認得的照原樣 */
-const WAITING: [RegExp, (m: RegExpExecArray) => string][] = [
-  [/^held \(checking the item on GitLab; it starts after the check\)$/, () => "保留中 (正在向 GitLab 確認，之後開始)"],
-  [/^held \(waiting for the user's approval\)$/, () => "保留中 (等待使用者回應)"],
-  [/^held \(waiting for the user's answer: uran task questions\)$/, () => "保留中 (等待使用者回答)"],
-  [new RegExp(`^(untrusted; )?assigned to ${AGENT}: start it, or tell ${AGENT} to take it in a chat$`), (m) => `${m[1] ? "不受信任；" : ""}已指派給 ${m[2]}：開始，或在對話中請它接手`],
-  [/^(untrusted; )?not assigned: assign it to an agent, or tell an agent to take it in a chat$/, (m) => `${m[1] ? "不受信任；" : ""}未指派：指派給 Agent，或在對話中請 Agent 接手`],
-  [/^the GitLab connector \(oberon\) is not connected$/, () => "GitLab connector (oberon) 未連線"],
-  [new RegExp(`^Environment ${AGENT} is locked by a decoy file; check the audit log, then uran decoy ack ${AGENT}$`), (m) => `環境 ${m[1]} 被誘餌檔鎖住`],
-  [/^cannot read the decoy locks$/, () => "讀不到誘餌檔的鎖"],
-];
-
-export function waitingReason(reason: string): string {
-  for (const [re, text] of WAITING) {
-    const m = re.exec(reason);
-    if (m) return text(m);
-  }
-  return reason;
 }

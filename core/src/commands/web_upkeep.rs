@@ -6,7 +6,8 @@ use serde_json::json;
 use uran_web_proto::Username;
 use uran_web_proto::agents::{MirrorDelete, RepoRemove};
 use uran_web_proto::registry::{
-    UpstreamAdd, UpstreamAuth, UpstreamEcosystem, UpstreamOrder, UpstreamRemove, UpstreamView,
+    PublicRedirect as WebRedirect, UpstreamAdd, UpstreamAuth, UpstreamEcosystem, UpstreamOrder, UpstreamRedirect,
+    UpstreamRemove, UpstreamView,
 };
 use uran_web_proto::settings::{MigrationApply, MigrationView};
 
@@ -16,7 +17,7 @@ use super::web::{
 use super::{Context, policy};
 use crate::cli::{Ecosystem, Service};
 use crate::config::Config;
-use crate::registry::{self, Auth, Upstream};
+use crate::registry::{self, Auth, PublicRedirect, Upstream};
 use crate::secrets;
 use crate::tasks::Store;
 
@@ -49,6 +50,13 @@ fn err(e: crate::error::Error) -> String {
     crate::sanitize::terminal_safe(&e.0)
 }
 
+fn public_redirect(r: WebRedirect) -> PublicRedirect {
+    match r {
+        WebRedirect::Deny => PublicRedirect::Deny,
+        WebRedirect::Next => PublicRedirect::Next,
+    }
+}
+
 /// `upstreams.list`：同 `uran package upstream list` (沒有設定時列出預設的公有 registry)。不含憑證與 CA 的內容。
 pub(super) fn upstreams_list(ctx: &Context) -> OpResult {
     let cfg = load_cfg(ctx)?;
@@ -67,6 +75,7 @@ pub(super) fn upstreams_list(ctx: &Context) -> OpResult {
                 credential_set: false,
                 ca: false,
                 allow_http: false,
+                public_redirect: WebRedirect::Deny,
                 default: true,
             });
         }
@@ -85,6 +94,10 @@ pub(super) fn upstreams_list(ctx: &Context) -> OpResult {
                 credential_set,
                 ca: u.ca.is_some(),
                 allow_http: u.allow_http,
+                public_redirect: match u.public_redirect {
+                    PublicRedirect::Deny => WebRedirect::Deny,
+                    PublicRedirect::Next => WebRedirect::Next,
+                },
                 default: false,
             });
         }
@@ -107,6 +120,7 @@ pub(super) fn upstreams_add(ctx: &Context, mask: &Masker, actor: &Username, a: &
         auth: auth(a.auth),
         allow_http: a.allow_http,
         ca: a.ca.clone(),
+        public_redirect: public_redirect(a.public_redirect),
     };
     let secret = up.secret();
     let credential = match (&secret, &a.credential) {
@@ -151,7 +165,8 @@ pub(super) fn upstreams_add(ctx: &Context, mask: &Masker, actor: &Username, a: &
         actor,
         Service::Portia,
         json!({"key": "package.upstream", "op": "add", "ecosystem": e.name(), "name": name, "url": url,
-               "auth": up.auth.name(), "allow_http": up.allow_http, "ca": up.ca.is_some(), "loosening": true}),
+               "auth": up.auth.name(), "allow_http": up.allow_http, "ca": up.ca.is_some(),
+               "public_redirect": up.public_redirect.name(), "loosening": true}),
         |cfg| {
             registry::add(cfg.package.upstreams.list_mut(e).map_err(err)?, up);
             Ok(())
@@ -232,6 +247,26 @@ pub(super) fn upstreams_order(ctx: &Context, actor: &Username, a: &UpstreamOrder
     )
 }
 
+/// `upstreams.redirect`：同 `uran package upstream public-redirect`；改成 `next` 是放寬。
+pub(super) fn upstreams_redirect(ctx: &Context, actor: &Username, a: &UpstreamRedirect) -> OpResult {
+    let (e, name, value) = (eco(a.ecosystem), a.name.as_str(), public_redirect(a.public_redirect));
+    let (_g, _lock, cfg) = write_lock(ctx)?;
+    let (out, widens) =
+        registry::set_public_redirect(cfg.package.upstreams.list(e).map_err(err)?, name, value).map_err(err)?;
+    apply_settings(
+        ctx,
+        cfg,
+        actor,
+        Service::Portia,
+        json!({"key": "package.upstream", "op": "public_redirect", "ecosystem": e.name(), "name": name,
+               "value": value.name(), "loosening": widens}),
+        |cfg| {
+            *cfg.package.upstreams.list_mut(e).map_err(err)? = out;
+            Ok(())
+        },
+    )
+}
+
 /// `repos.remove`：只刪登記，不碰 workspace 的檔案 (同 `uran repo remove`)。路徑以位元組完全相等比對登記的路徑
 /// (CLI 不分大小寫；網頁只接受清單上的原樣)。稽核 `repo` 先寫 (`via: web`)，寫不進去就拒絕。
 pub(super) fn repos_remove(ctx: &Context, actor: &Username, a: &RepoRemove) -> OpResult {
@@ -275,6 +310,22 @@ pub(super) fn mirrors_delete(ctx: &Context, actor: &Username, a: &MirrorDelete) 
             "mirror {id} is used by {} registered repositories; remove their registrations and delete those repository folders first",
             users.len()
         ));
+    }
+    // 登記移除後資料夾可能還在：仍以 alternates 借用這個 mirror 的 repo，刪除後會讀不到物件 (看不完時不刪)
+    let cfg = load_cfg(ctx)?;
+    let workspace = super::agent::workspace_path(&cfg).map_err(internal)?;
+    match alternates_in_use(&workspace) {
+        None => {
+            return Err(format!(
+                "mirror {id} was not deleted: the workspace could not be scanned completely, so a repository that still uses it may exist"
+            ));
+        }
+        Some(used) if used.contains(&id) => {
+            return Err(format!(
+                "mirror {id} is still used by a repository folder in the workspace (its registration was removed); delete the folder first"
+            ));
+        }
+        Some(_) => {}
     }
     let link = super::web_gitlab::link(ctx)?;
     audit_first(ctx, "mirror", Some(actor), json!({"op": "delete", "project_id": id}))?;
@@ -328,27 +379,38 @@ const SCAN_DEPTH: usize = 16;
 
 /// workspace 裡仍以 alternates 借用 mirror 的 repo (含 `.git/modules` 的 submodule；登記已移除但資料夾還在的也算)。
 /// 不跟隨 symlink；略過 `node_modules` 與有 `CACHEDIR.TAG` 的快取目錄 (例如 cargo 的 `target`)。
-/// 讀不到 workspace、目錄太多或太深時為 `None` (不刪任何 mirror)
+/// 有讀不到的目錄或檔案 (掃描途中消失的除外)、目錄太多或太深時為 `None` (不刪任何 mirror)
 pub fn alternates_in_use(workspace: &std::path::Path) -> Option<std::collections::BTreeSet<u64>> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let gone = |e: &std::io::Error| matches!(e.kind(), NotFound | NotADirectory);
     let mut used = std::collections::BTreeSet::new();
     let mut stack = vec![(workspace.to_path_buf(), 0usize)];
     let mut seen = 0usize;
     std::fs::read_dir(workspace).ok()?;
     while let Some((dir, depth)) = stack.pop() {
-        if let Ok(text) = std::fs::read_to_string(dir.join("objects/info/alternates")) {
-            used.extend(text.lines().filter_map(alternate_mirror));
+        match std::fs::read(dir.join("objects/info/alternates")) {
+            Ok(b) => used.extend(String::from_utf8_lossy(&b).lines().filter_map(alternate_mirror)),
+            Err(e) if gone(&e) => {}
+            Err(_) => return None,
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(x) => x,
+            Err(e) if gone(&e) => continue,
+            Err(_) => return None,
         };
         for e in entries {
             seen += 1;
             if seen > SCAN_ENTRIES {
                 return None;
             }
-            let Ok(e) = e else { continue };
+            let e = e.ok()?;
             // file_type 不跟隨 symlink
-            if !e.file_type().is_ok_and(|t| t.is_dir()) || e.file_name() == "node_modules" {
+            let is_dir = match e.file_type() {
+                Ok(t) => t.is_dir(),
+                Err(x) if gone(&x) => false,
+                Err(_) => return None,
+            };
+            if !is_dir || e.file_name() == "node_modules" {
                 continue;
             }
             let path = e.path();
@@ -522,6 +584,16 @@ mod tests {
         let got = alternates_in_use(&ws).unwrap();
         assert_eq!(got.into_iter().collect::<Vec<_>>(), vec![1, 2, 3]);
         assert!(alternates_in_use(&dir.path().join("missing")).is_none());
+        // 不是 UTF-8 的 alternates 仍認得其中的 mirror
+        let odd = ws.join("rev/deep/a/b/c/.git/objects/info/alternates");
+        std::fs::write(&odd, b"\xff\n/mirrors/3.git/objects\n").unwrap();
+        assert!(alternates_in_use(&ws).unwrap().contains(&3));
+        // 讀不到的 alternates (以目錄代替：root 執行測試時權限擋不住)：不知道，不刪任何 mirror
+        std::fs::remove_file(&odd).unwrap();
+        std::fs::create_dir(&odd).unwrap();
+        assert!(alternates_in_use(&ws).is_none());
+        std::fs::remove_dir(&odd).unwrap();
+        assert!(alternates_in_use(&ws).is_some());
         // 太深：看不完就不知道
         let mut deep = ws.clone();
         for _ in 0..=SCAN_DEPTH {
@@ -738,6 +810,35 @@ mod tests {
         assert!(audits(&c).contains(r#""op":"order""#));
         assert!(audits(&c).lines().last().unwrap().contains(r#""loosening":true"#));
 
+        // redirect 到公有 registry 的處理：預設拒絕；改成 next 是放寬，public 與不存在的名稱拒絕
+        assert_eq!(rows[0]["public_redirect"], "deny");
+        let redirect = |name: &str, v: &str| {
+            call(
+                &c,
+                "upstreams.redirect",
+                json!({"ecosystem": "npm", "name": name, "public_redirect": v}),
+            )
+        };
+        assert!(err(&redirect("public", "next")).contains("no options"));
+        assert!(err(&redirect("other", "next")).contains("not an upstream"));
+        err(&redirect("corp", "follow"));
+        for (value, loosening) in [("next", true), ("next", false), ("deny", false)] {
+            let r = redirect("corp", value);
+            assert_eq!(r["ok"], true, "{r}");
+            let last = audits(&c).lines().last().unwrap().to_string();
+            assert!(last.contains(&format!(r#""value":"{value}""#)), "{last}");
+            assert!(last.contains(r#""op":"public_redirect""#), "{last}");
+            assert!(last.contains(&format!(r#""loosening":{loosening}"#)), "{last}");
+            let rows = call(&c, "upstreams.list", json!({}));
+            let corp = rows["result"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["name"] == "corp")
+                .unwrap();
+            assert_eq!(corp["public_redirect"], value);
+        }
+
         // 移除：不存在的拒絕；移除後刪除憑證，稽核記放寬
         assert!(
             err(&call(
@@ -821,10 +922,22 @@ mod tests {
         assert!(err(&r).contains("too many"), "{r}");
     }
 
-    /// mirror 的刪除：有任何 agent 登記這個專案的 repo 時拒絕 (不呼叫 oberon、不寫稽核)；GitLab 未啟用時拒絕
+    /// mirror 的刪除：有任何 agent 登記這個專案的 repo，或 workspace 裡還有借用它的資料夾 (看不完也算) 時拒絕
+    /// (不呼叫 oberon、不寫稽核)；GitLab 未啟用時拒絕
     #[test]
     fn mirrors_in_use_are_never_deleted() {
-        let (_t, c) = ctx();
+        let (t, c) = ctx();
+        let ws = t.path().join("ws");
+        let mut cfg = c.cfg.clone();
+        cfg.workspace = Some(ws.to_string_lossy().into_owned());
+        cfg.save(&c.home).unwrap();
+        let e = err(&call(&c, "mirrors.delete", json!({"project_id": 9})));
+        assert!(e.contains("could not be scanned"), "{e}");
+        let info = ws.join("main/gitlab/g/q/-/repo/.git/objects/info");
+        std::fs::create_dir_all(&info).unwrap();
+        std::fs::write(info.join("alternates"), "/mirrors/9.git/objects\n").unwrap();
+        let e = err(&call(&c, "mirrors.delete", json!({"project_id": 9})));
+        assert!(e.contains("still used by a repository folder"), "{e}");
         let s = Store::open(&c.home).unwrap();
         s.register_repo("other", "gitlab/g/p/-/repo", 7, "g/p").unwrap();
         let e = err(&call(&c, "mirrors.delete", json!({"project_id": 7})));

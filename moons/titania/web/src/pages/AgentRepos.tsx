@@ -8,9 +8,10 @@ import { Confirm, Empty, InfoTip, InlineError, MessageBar, Txt, When } from "../
 import { clean } from "../lib/text";
 import { sortRepos } from "../lib/upkeep";
 import { useAction, useApi } from "../lib/useApi";
+import { PathText } from "./GitLab";
 
 const HELP =
-  "Agent 以 checkout、clone、link_repo 取得 repo 後自動登記。push 只能推這些 repo，而且只能推到登記的專案；對話頁的「變更」也只讀這些 repo。刪除只收回 push，不刪 workspace 的檔案，Agent 再次登記後才能再 push。每個 Agent 最多 500 筆。";
+  "Agent 以 checkout、clone、link_repo 取得 repo 後自動登記。push 只能推這些 repo，而且只能推到登記的專案。刪除只收回 push，不刪 workspace 的檔案，Agent 再次登記後才能再 push。每個 Agent 最多 500 筆。";
 
 export function AgentRepos({ agent }: { agent: string }) {
   const { data, error, initial, reload } = useApi<DashboardView>("/api/dashboard?range=1h", POLL);
@@ -25,28 +26,28 @@ export function AgentRepos({ agent }: { agent: string }) {
       <h2 className="ag-h">
         負責的 Repository <span className="ag-h-n">{data ? rows.length : "—"}</span> <InfoTip id="ag-repos-help" text={HELP} label="負責的 Repository 的說明" />
       </h2>
-      {error && <InlineError error={error} />}
+      {data !== null && <InlineError error={error} />}
       <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <div className="tablewrap">
-        <table className="grid">
+        <table className="grid t-cards">
           <thead>
             <tr>
               <th>路徑</th>
               <th>專案</th>
               <th>登記時間</th>
-              <th className="up-acts-h">操作</th>
+              <th className="up-acts-h au-act">操作</th>
             </tr>
           </thead>
           <tbody>
-            {rows.length === 0 && <Empty cols={4} loading={initial} />}
+            {rows.length === 0 && <Empty cols={4} loading={initial} error={data === null ? error : null} onRetry={reload} />}
             {rows.map((r) => (
               <tr key={r.path}>
-                <td className="mono up-url" title={clean(r.path)}>
+                <td className="mono up-url t-full" title={clean(r.path)}>
                   <Txt value={r.path} />
                 </td>
-                <td className="mono">{r.project ? <Txt value={r.project} /> : <span className="mute">—</span>}</td>
+                <td className="mono" title={r.project ? clean(r.project) : undefined}>{r.project ? <PathText path={r.project} /> : <span className="mute">—</span>}</td>
                 <td className="dim"><When ts={r.created_ms} /></td>
-                <td>
+                <td className="au-act">
                   <button type="button" className="btn sm" aria-label={`刪除 ${clean(r.path)} 的登記`} disabled={act.busy} onClick={() => setAsk(r)}>
                     刪除
                   </button>

@@ -1,34 +1,35 @@
 // CLAUDE.md、settings.json、status line 腳本的編輯 (設定 → Claude 的全域、環境層共用)：草稿、settings.json 的格式檢查、
 // 高風險欄位的確認 (伺服器回 needs_confirm 時，確認後帶 confirmed 再送)
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "../api/client";
 import type { ClaudeSaved, ClaudeUserFile } from "../api/types";
 import { checkSettingsJson } from "../lib/fields";
+import { useServerDraft } from "../lib/serverDraft";
 import { useAction } from "../lib/useApi";
+import { nfc } from "../lib/validate";
 import { Confirm } from "./ui";
 
 export const FILE_TITLE: Record<ClaudeUserFile, string> = { memory: "CLAUDE.md", settings: "settings.json", statusline: "Status line" };
 
 /**
- * path：儲存的 API；extra：body 的其他欄位 (例如環境的 name)。
+ * text、at：讀到的內容與讀取開始的時間 (useApi 的 at)；path：儲存的 API；extra：body 的其他欄位 (例如環境的 name)。
  * onSaved 在伺服器寫入後呼叫 (重新讀取)。
  */
-export function useClaudeFile({ file, text, path, extra, onSaved }: { file: ClaudeUserFile; text: string; path: string; extra?: Record<string, string>; onSaved: () => void }) {
-  const [draft, setDraft] = useState(text);
-  // 儲存或重新讀取後：以伺服器的內容為準
-  useEffect(() => setDraft(text), [text]);
+export function useClaudeFile({ file, text, at, path, extra, onSaved }: { file: ClaudeUserFile; text: string; at: number; path: string; extra?: Record<string, string>; onSaved: () => void }) {
+  const d = useServerDraft({ text }, at);
+  const draft = d.draft.text;
   const [risky, setRisky] = useState<string[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const act = useAction();
-  const dirty = draft !== text;
   const send = async (confirmed: boolean): Promise<boolean> => {
     const local = file === "settings" ? checkSettingsJson(draft) : null;
     setErr(local);
     if (local) return false;
+    const sent = nfc(draft);
     let r: ClaudeSaved | null = null;
     const ok = await act.run(async () => {
-      r = await api<ClaudeSaved>(path, { method: "POST", body: { ...extra, file, text: draft, ...(confirmed ? { confirmed: true } : {}) } });
+      r = await api<ClaudeSaved>(path, { method: "POST", body: { ...extra, file, text: sent, ...(confirmed ? { confirmed: true } : {}) } });
     });
     const res = r as ClaudeSaved | null;
     if (!ok || res === null) return false;
@@ -37,13 +38,14 @@ export function useClaudeFile({ file, text, path, extra, onSaved }: { file: Clau
       return false;
     }
     if (res.saved) {
+      d.saved({ text: draft }, { text: sent });
       act.setNotice(`已儲存 ${FILE_TITLE[file]}`);
       onSaved();
       return true;
     }
     return false;
   };
-  return { draft, setDraft, dirty, err, act, risky, setRisky, save: () => send(false), confirm: () => send(true) };
+  return { draft, setDraft: (v: string) => d.edit({ text: v }), dirty: d.dirty, stale: d.conflicts.length > 0, reset: d.reset, err, act, risky, setRisky, save: () => send(false), confirm: () => send(true) };
 }
 
 export type ClaudeFileState = ReturnType<typeof useClaudeFile>;

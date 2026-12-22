@@ -61,6 +61,7 @@ pub(super) fn usage_get(store: &Store, mask: &Masker, range: UsageRange) -> OpRe
                 tool_failures: s.tool_failures.min(u32::MAX as u64) as u32,
             })
             .collect(),
+        session_count: st.session_count.min(u32::MAX as usize) as u32,
         models: st
             .models
             .iter()

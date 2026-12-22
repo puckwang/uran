@@ -10,6 +10,11 @@ x-hardened: &hardened
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
   restart: unless-stopped
+  # 每個連線、每個套件請求都寫一行：Docker 預設不輪替。driver 寫明，主機的預設是其他 driver 時不會不認得選項
+  # (Podman 把 json-file 當成 k8s-file，只用 max-size)
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
   labels:
     io.uran.home: ${URAN_HOME_ID:-_}    # 哪一個 ~/.uran 的服務：一個容器引擎只服務一個資料目錄
 
@@ -92,6 +97,9 @@ services:
     image: localhost/uran-portia:latest
     networks: [outbound, agents]
     read_only: true
+    mem_limit: 4g                    # metadata 需整份讀入 (最多 48 份)；正常用量遠低於此
+    # 連線上限 (conn.rs) 的兩倍以上，每條連線另有一條上游連線：引擎預設可能只有 1024，會先用完
+    ulimits: { nofile: 20480 }
     volumes:
       - ./config/portia.toml:/etc/portia/portia.toml:ro
       # HTTPS 的憑證與私鑰 (uran 產生；CA 私鑰不在 build 目錄)
@@ -102,6 +110,12 @@ services:
       - portia-audit:/var/log/portia
     environment:
       RUST_LOG: info
+    # 稽核寫不進去時 unhealthy (套件請求全部拒絕)；`uran status` 看得到
+    healthcheck:
+      test: ["CMD", "/portia", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
 
   # Miranda：agent 與 core 之間的訊息轉送 (MCP over HTTP)。只負責傳輸，不持有秘密、不連外；
   # core 以 `exec -i uran-miranda /miranda control` 接上 (容器內 /tmp 的 unix socket，不經網路)
@@ -115,6 +129,8 @@ services:
     container_name: uran-miranda       # core daemon 以此名稱 exec
     networks: [agents]              # internal：只有 agent 連得到
     read_only: true
+    mem_limit: 1g
+    ulimits: { nofile: 4096 }          # 大於連線上限 (main.rs)，理由同 portia
     tmpfs: [/tmp]
     healthcheck:
       test: ["CMD", "/miranda", "health"]
@@ -288,6 +304,7 @@ services:
         ROSLYN_LS_VERSION: "5.13.0-1.26514.10"
         ROSLYN_LS_SHA256_X86_64: "f8f880a763af02082ea07bd70923eace61bc2c5d03ed762fa5b2db95877ccf14"
         ROSLYN_LS_SHA256_AARCH64: "7358caa7b7bf678e9b6f952afeaa95d4f5e899926b99edf82852f57b382d3a1a"
+        URAN_SSH: ${URAN_SSH:-}   # 有 SSH 金鑰時為容器的 uid (uran ssh)：安裝 openssh-client
         URAN_LSP: ${URAN_LSP:-}   # agent.lsp (由 CLI 檢查後設定，以空白分隔)
         URAN_APT_PACKAGES: ${URAN_APT_PACKAGES:-}   # agent.apt_packages (由 CLI 檢查後設定，以空白分隔)
         URAN_NPM_MIN_AGE_DAYS: ${URAN_NPM_MIN_AGE_DAYS:-3}   # agent.npm_min_age_days (npm 冷卻期，CLI 設定)

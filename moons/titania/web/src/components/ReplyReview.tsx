@@ -5,7 +5,8 @@ import type { ApprovalView, ReplyView } from "../api/types";
 import { Markdown } from "../lib/markdown";
 import { replyDraft } from "../lib/reply";
 import { useApi } from "../lib/useApi";
-import { Btn, Dialog, InfoTip, InlineError, Txt } from "./ui";
+import { useDirtyClose } from "./DirtyClose";
+import { Btn, Dialog, FormSkeleton, InfoTip, InlineError, Txt } from "./ui";
 
 const HELP =
   "核准後由 GitLab bot 以核准的內容回在觸發的討論串 (經秘密檢查、清洗與前後綴；gitlab.mr.comment_draft 開啟時也直接發出，不是 draft)。預覽不顯示圖片與 HTML，只有 https 的連結。";
@@ -27,7 +28,7 @@ export function ReplyReview({
   onApprove: (a: ApprovalView, text: string | undefined) => void;
   onDeny: (a: ApprovalView) => void;
 }) {
-  const { data, error } = useApi<ReplyView>(a ? `/api/approvals/${a.id}/reply` : null);
+  const { data, error, initial, reload } = useApi<ReplyView>(a ? `/api/approvals/${a.id}/reply` : null);
   const [text, setText] = useState("");
   const [editing, setEditing] = useState(false);
   /** 按下的是拒絕 (轉圈只在按下的那顆) */
@@ -37,10 +38,18 @@ export function ReplyReview({
     setEditing(false);
   }, [data]);
   const draft = data ? replyDraft(data.body, text) : null;
+  const leave = useDirtyClose({ dirty: draft?.edited === true, title: "關閉審查", onClose });
   return (
-    <Dialog open={a !== null} title="審查回覆" onClose={onClose} wide>
+    <>
+    <Dialog open={a !== null} title="審查回覆" onClose={leave.close} wide>
       <div className="dialog-b reply-b">
-        <InlineError error={error} />
+        <InlineError error={error} onRetry={reload} />
+        {initial && (
+          <div aria-busy="true">
+            <span className="sr-only">載入中</span>
+            <FormSkeleton rows={3} />
+          </div>
+        )}
         {data && (
           <>
             <div className="reply-meta">
@@ -48,10 +57,10 @@ export function ReplyReview({
               <InfoTip id={`reply-help-${data.id}`} text={HELP} />
             </div>
             <div className="reply-tabs" role="group" aria-label="檢視">
-              <button type="button" className={editing ? "btn" : "btn primary"} aria-pressed={!editing} onClick={() => setEditing(false)}>
+              <button type="button" className={editing ? "btn" : "btn pri"} aria-pressed={!editing} onClick={() => setEditing(false)}>
                 預覽
               </button>
-              <button type="button" className={editing ? "btn primary" : "btn"} aria-pressed={editing} onClick={() => setEditing(true)}>
+              <button type="button" className={editing ? "btn pri" : "btn"} aria-pressed={editing} onClick={() => setEditing(true)}>
                 編輯
               </button>
             </div>
@@ -64,19 +73,21 @@ export function ReplyReview({
         )}
       </div>
       <div className="dialog-f">
-        <Btn success busy={busy && !denying} disabled={busy || !a || !data || draft?.error !== null} onClick={() => {
-          setDenying(false);
-          if (a && draft) onApprove(a, draft.edited ? draft.text : undefined);
-        }}>
-          {draft?.edited ? "核准編輯後的回覆" : "核准並發出"}
-        </Btn>
         <Btn className="danger" busy={busy && denying} disabled={busy || !a} onClick={() => {
           setDenying(true);
           if (a) onDeny(a);
         }}>
           拒絕
         </Btn>
+        <Btn success busy={busy && !denying} disabled={busy || !a || !data || draft?.error !== null} onClick={() => {
+          setDenying(false);
+          if (a && draft) onApprove(a, draft.edited ? draft.text : undefined);
+        }}>
+          {draft?.edited ? "核准編輯後的回覆" : "核准並發出"}
+        </Btn>
       </div>
     </Dialog>
+    {leave.ask}
+    </>
   );
 }

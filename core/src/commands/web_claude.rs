@@ -2,7 +2,7 @@
 //!
 //! - 來源只接受 `github:`、`gitlab:` (proto 已檢查)：WebUI 不能讀主機上的任意路徑
 //! - 預覽的內容留在 daemon 的記憶體 ([`MAX_PENDING`] 筆、[`PENDING_TTL`])，確認時寫入的就是預覽過的內容
-//! - 會執行程式的內容 (hook、MCP server 等) 要輸入 `yes`，與 `uran claude add` 相同
+//! - 會執行程式的內容 (hook、MCP server 等) 或有二進位檔時，要輸入來源的 repo，與 `uran claude add` 相同
 //! - 加入、移除都先寫稽核
 
 use std::sync::Mutex;
@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use uran_web_proto::Username;
 use uran_web_proto::agents::{
-    CLAUDE_CODE_TEXT, CLAUDE_CODE_TOTAL, ClaudeAdd, ClaudeAddConfirm, ClaudeAddKind, ClaudeAddPreview, ClaudeChanged,
-    ClaudeFile, ClaudeRemove, MarketAdd, MarketName, MarketPlugin, MarketView,
+    CLAUDE_CODE_TEXT, CLAUDE_CODE_TOTAL, CLAUDE_FILES_TOTAL, ClaudeAdd, ClaudeAddConfirm, ClaudeAddItem, ClaudeAddKind,
+    ClaudeAddPreview, ClaudeChanged, ClaudeFile, ClaudeRemove, MarketAdd, MarketName, MarketPlugin, MarketView,
 };
 
 use super::claude_cmd::{self, Prepared};
@@ -22,6 +22,10 @@ use crate::cli::ClaudeKind;
 
 /// 同時保留的預覽數與有效時間
 const MAX_PENDING: usize = 4;
+/// 保留的預覽內容合計的上限 (超過時捨棄較舊的；最新的一筆一定保留)
+const MAX_PENDING_BYTES: usize = 96 * 1024 * 1024;
+/// 預覽列出的「會執行程式的原因」筆數
+const MAX_REASONS: usize = 100;
 const PENDING_TTL: Duration = Duration::from_secs(600);
 
 struct Pending {
@@ -117,35 +121,47 @@ pub(super) fn claude_update(ctx: &Context, mask: &Masker, actor: &Username, a: &
 /// 預覽 (保留在記憶體，`claude.add_confirm` 寫入)
 fn preview(mask: &Masker, prep: Prepared) -> OpResult {
     let token = new_token()?;
+    let (files, hidden_code) = listed_files(mask, &prep);
     let preview = ClaudeAddPreview {
         token,
-        item: mask.text(&prep.base, 200),
+        items: prep
+            .items
+            .iter()
+            .map(|i| ClaudeAddItem {
+                item: mask.text(&i.base, 200),
+                replacing: i.replacing,
+            })
+            .collect(),
         source: mask.text(&prep.source, 2000),
-        replacing: prep.replacing,
-        files: {
-            // 會執行程式的檔案附上內容：使用者看過才輸入來源的 repo
-            let code: Vec<&str> = claude_cmd::code_files(&prep.base, &prep.add)
-                .into_iter()
-                .map(|(_, rel)| rel)
-                .collect();
-            let mut budget = CLAUDE_CODE_TOTAL;
-            prep.add
-                .iter()
-                .map(|(rel, data)| ClaudeFile {
-                    path: mask.text(rel, 400),
-                    bytes: data.len() as u64,
-                    text: code.contains(&rel.as_str()).then(|| code_text(mask, data, &mut budget)),
-                })
-                .collect()
+        files,
+        files_total: prep.files().count() as u64,
+        bytes_total: prep.bytes() as u64,
+        binaries: prep.binaries as u64,
+        ignored: prep.ignored as u64,
+        runs_code: {
+            let mut why: Vec<String> = prep.risky.iter().take(MAX_REASONS).map(|r| mask.text(r, 300)).collect();
+            // 列不下的不能不說：使用者要到來源查看
+            if hidden_code > 0 {
+                why.insert(
+                    0,
+                    format!("{hidden_code} files that run code are not listed below; read them in the source"),
+                );
+            }
+            if prep.risky.len() > MAX_REASONS {
+                why.push(format!("and {} more", prep.risky.len() - MAX_REASONS));
+            }
+            why
         },
-        runs_code: prep.risky.iter().map(|r| mask.text(r, 300)).collect(),
         note: Some(prep.notes().join(" ")).filter(|n| !n.is_empty()),
         expires_in: PENDING_TTL.as_secs() as u32,
-        confirm: (!prep.risky.is_empty()).then(|| mask.text(&prep.confirm, 300)),
+        confirm: prep.strict().then(|| mask.text(&prep.confirm, 300)),
     };
     let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     p.retain(|x| x.at.elapsed() < PENDING_TTL);
-    if p.len() >= MAX_PENDING {
+    let bytes = prep.bytes();
+    while !p.is_empty()
+        && (p.len() >= MAX_PENDING || bytes + p.iter().map(|x| x.prep.bytes()).sum::<usize>() > MAX_PENDING_BYTES)
+    {
         p.remove(0);
     }
     p.push(Pending {
@@ -154,6 +170,41 @@ fn preview(mask: &Masker, prep: Prepared) -> OpResult {
         prep,
     });
     to_value(preview)
+}
+
+/// 預覽的檔案清單：會執行程式的 (附內容，使用者看過才輸入來源的 repo) 在前，再來是二進位的、其他的；
+/// 不含內容的部分合計到 [`CLAUDE_FILES_TOTAL`] 為止 (回覆在控制通道的一行以內)。另回傳列不下的會執行程式的檔案數
+fn listed_files(mask: &Masker, prep: &Prepared) -> (Vec<ClaudeFile>, usize) {
+    let code = prep.code_files();
+    let mut files: Vec<_> = prep
+        .files()
+        .map(|(rel, data)| (code.contains(rel.as_str()), crate::claude::is_binary(data), rel, data))
+        .collect();
+    files.sort_by_key(|(code, binary, _, _)| (!code, !binary));
+    let mut text_budget = CLAUDE_CODE_TOTAL;
+    let mut list_budget = CLAUDE_FILES_TOTAL;
+    let mut out = Vec::new();
+    for (code, binary, rel, data) in files {
+        let mut f = ClaudeFile {
+            path: mask.text(rel, 400),
+            bytes: data.len() as u64,
+            binary,
+            text: None,
+        };
+        // 內容的截斷標示每個檔案固定長度，算進清單
+        let size = serde_json::to_string(&f).map_or(usize::MAX, |s| s.len() + if code { 80 } else { 1 });
+        let Some(left) = list_budget.checked_sub(size) else {
+            break;
+        };
+        list_budget = left;
+        // 二進位的也附上 (看不懂的 byte 以替代字元顯示)：混進一個壞的 byte 不能藏住其餘的內容
+        if code {
+            f.text = Some(code_text(mask, data, &mut text_budget));
+        }
+        out.push(f);
+    }
+    let shown = out.iter().filter(|f| f.text.is_some()).count();
+    (out, code.len() - shown)
 }
 
 /// `claude.add_confirm`：寫入預覽過的內容 (一次性)
@@ -165,10 +216,15 @@ pub(super) fn claude_add_confirm(ctx: &Context, actor: &Username, a: &ClaudeAddC
             .iter()
             .find(|x| x.token == a.token.as_str())
             .ok_or("this preview has expired; add it again")?;
-        // 會執行程式的內容：輸入 yes 才寫入 (預覽保留，可以再確認一次)
-        if !x.prep.risky.is_empty() && a.typed != x.prep.confirm {
+        // 會執行程式或看不到內容的檔案：輸入來源的 repo 才寫入 (預覽保留，可以再確認一次)
+        if x.prep.strict() && a.typed != x.prep.confirm {
             return Err(format!(
-                "this runs programs inside every agent container; type {} to add it",
+                "{}; type {} to add it",
+                if x.prep.risky.is_empty() {
+                    "this has binary files that uran cannot show"
+                } else {
+                    "this runs programs inside every agent container"
+                },
                 x.prep.confirm
             ));
         }
@@ -187,14 +243,10 @@ pub(super) fn claude_add_confirm(ctx: &Context, actor: &Username, a: &ClaudeAddC
         p.remove(i)
     };
     let prep = pending.prep;
-    let item = prep.base.clone();
-    audit_first(
-        ctx,
-        "claude_added",
-        Some(actor),
-        json!({"item": item, "source": prep.source, "track": prep.track, "replacing": prep.replacing,
-               "files": prep.add.len(), "runs_code": prep.risky}),
-    )?;
+    let item = prep.names();
+    for e in prep.audit_events() {
+        audit_first(ctx, "claude_added", Some(actor), e)?;
+    }
     claude_cmd::apply(ctx, prep).map_err(safe)?;
     to_value(ClaudeChanged { item })
 }
@@ -293,9 +345,13 @@ mod tests {
         cfg.gitlab.enabled = true;
         cfg.gitlab.url = "https://gitlab.example.com".into();
         cfg.gitlab.projects = vec![crate::config::ProjectRef::Id(7)];
+        cfg.gitlab.trigger_users = vec!["alice".into()];
+        cfg.gitlab.bot_username = "uran-bot".into();
+        cfg.save(&home).unwrap();
         let ctx = Context::for_test(home, cfg);
         let blobs: std::collections::HashMap<&str, &str> = [
             ("s1", "# review"),
+            ("cmd", "!`id`"),
             ("p1", r#"{"name":"kit"}"#),
             ("h1", r#"{"hooks":{}}"#),
             (
@@ -306,6 +362,7 @@ mod tests {
         ]
         .into_iter()
         .collect();
+        let kept = std::sync::Mutex::new(std::collections::HashMap::<String, Vec<u8>>::new());
         super::gitlab_src::set_link(Oberon::fake(move |op, args| {
             // 分支：main → d…、預設分支 (HEAD) → e…
             if op == "resolve_ref" {
@@ -317,28 +374,69 @@ mod tests {
                 };
                 return Ok(json!({"project_id": 7, "path": "g/p", "sha": sha, "file_path": file}));
             }
+            // 內容依清單的順序接在一起，以清單的 id 讀取
+            let hex = |d: &[u8]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
+            if op == "repo_data" {
+                let id = args["id"].as_str().unwrap();
+                let at = args["offset"].as_u64().unwrap() as usize;
+                let kept = kept.lock().unwrap();
+                let d = if id == "m" {
+                    blobs["m1"].as_bytes()
+                } else {
+                    kept[id].as_slice()
+                };
+                return Ok(json!({"hex": hex(&d[at..d.len().min(at + 256 * 1024)])}));
+            }
             let files = match (op, args["path"].as_str(), args["project"].as_str()) {
-                ("repo_tree", Some(".claude-plugin/marketplace.json"), _) => {
+                ("repo_files", Some(".claude-plugin/marketplace.json"), _) => {
                     return Ok(json!({"project_id": 7, "path": "g/p", "single_file": true,
-                                     "files": [{"path": "", "blob": "m1"}]}));
+                                     "id": "m", "files": [{"path": "marketplace.json", "size": blobs["m1"].len()}]}));
                 }
-                ("repo_tree", _, Some("g/q")) => return Ok(json!({"project_id": 99, "path": "g/q", "files": []})),
-                ("repo_tree", Some("skills/review"), _) => json!([{"path": "SKILL.md", "blob": "s1"}]),
+                ("repo_files", _, Some("g/q")) => return Ok(json!({"project_id": 99, "path": "g/q", "files": []})),
+                ("repo_files", Some("skills/review"), _) => json!([{"path": "SKILL.md", "blob": "s1"}]),
                 // 100 個 128 KiB 的 hook 腳本 (全是控制字元：JSON 跳脫後最長)
-                ("repo_tree", Some("hooks/many"), _) => (0..100)
+                ("repo_files", Some("hooks/many"), _) => (0..100)
                     .map(|i| json!({"path": format!("h{i}.sh"), "blob": "big"}))
                     .collect::<Vec<_>>()
                     .into(),
-                ("repo_blob", _, _) if args["blob"] == "big" => return Ok(json!({"hex": "01".repeat(128 * 1024)})),
-                ("repo_tree", Some("plugins/kit"), _) => json!([{"path": ".claude-plugin/plugin.json", "blob": "p1"},
+                ("repo_files", Some("skills"), _) => json!([{"path": "README.md", "blob": "s1"},
+                    {"path": "diag/SKILL.md", "blob": "s1"}, {"path": "diag/assets/圖 1.png", "blob": "png"},
+                    {"path": "review/SKILL.md", "blob": "s1"}]),
+                // 路徑很長的 4096 個檔案，每 100 個有一個會執行指令
+                ("repo_files", Some("skills/huge"), _) => std::iter::once(json!({"path": "SKILL.md", "blob": "s1"}))
+                    .chain((1..4096).map(|i| {
+                        let blob = if i % 100 == 0 { "cmd" } else { "s1" };
+                        json!({"path": format!("{}/f{i}.md", "長".repeat(80)), "blob": blob})
+                    }))
+                    .collect::<Vec<_>>()
+                    .into(),
+                // 會執行指令的檔案多到列不下
+                ("repo_files", Some("skills/code"), _) => std::iter::once(json!({"path": "SKILL.md", "blob": "s1"}))
+                    .chain((0..1000).map(|i| json!({"path": format!("{}/f{i}.md", "長".repeat(80)), "blob": "cmd"})))
+                    .collect::<Vec<_>>()
+                    .into(),
+                // 不是 `#!` 的 hook 腳本混進壞的 byte
+                ("repo_files", Some("plugins/nul"), _) => json!([{"path": ".claude-plugin/plugin.json", "blob": "p1"},
+                    {"path": "hooks/run.js", "blob": "nul"}]),
+                ("repo_files", Some("plugins/kit"), _) => json!([{"path": ".claude-plugin/plugin.json", "blob": "p1"},
                     {"path": "hooks/hooks.json", "blob": "h1"}]),
-                ("repo_blob", _, _) => {
-                    let d = blobs[args["blob"].as_str().unwrap()];
-                    return Ok(json!({"hex": d.bytes().map(|b| format!("{b:02x}")).collect::<String>()}));
-                }
                 _ => return Err("no".into()),
             };
-            Ok(json!({"project_id": 7, "path": "g/p", "single_file": false, "files": files}))
+            let mut data = Vec::new();
+            let mut list = Vec::new();
+            for f in files.as_array().unwrap() {
+                let one: Vec<u8> = match f["blob"].as_str().unwrap() {
+                    "nul" => b"id\xff\0".to_vec(),
+                    "png" => b"\x89PN\xff\0".to_vec(),
+                    "big" => vec![1; 128 * 1024],
+                    b => blobs[b].as_bytes().to_vec(),
+                };
+                list.push(json!({"path": f["path"], "size": one.len()}));
+                data.extend(one);
+            }
+            let id = args["path"].as_str().unwrap().to_string();
+            kept.lock().unwrap().insert(id.clone(), data);
+            Ok(json!({"project_id": 7, "path": "g/p", "single_file": false, "files": list, "id": id}))
         }));
         (tmp, ctx)
     }
@@ -365,7 +463,7 @@ mod tests {
             json!(format!("gitlab:g/p@{d}/skills/review")),
             "{r}"
         );
-        assert_eq!(r["result"]["item"], "skills/review");
+        assert_eq!(r["result"]["items"][0]["item"], "skills/review");
         let token = r["result"]["token"].clone();
         assert_eq!(call(&ctx, "claude.add_confirm", json!({"token": token}))["ok"], true);
         let item = |key: &str| {
@@ -382,7 +480,10 @@ mod tests {
         assert_eq!(i["track"], "gitlab:g/p:main/skills/review");
         let r = call(&ctx, "claude.update", json!({"item": "skills/review"}));
         assert_eq!(
-            (r["result"]["item"].clone(), r["result"]["replacing"].clone()),
+            (
+                r["result"]["items"][0]["item"].clone(),
+                r["result"]["items"][0]["replacing"].clone()
+            ),
             (json!("skills/review"), json!(true)),
             "{r}"
         );
@@ -508,6 +609,86 @@ mod tests {
         assert!(r.to_string().len() < uran_web_proto::wire::MAX_LINE);
     }
 
+    /// 放了多個 skill 的資料夾：預覽列出每個項目，二進位檔標示且要輸入來源的專案；一次寫入，各自可以更新
+    #[test]
+    fn a_folder_of_skills_is_added_at_once() {
+        let (_tmp, ctx) = gitlab_ctx();
+        let d = "d".repeat(40);
+        let r = call(&ctx, "claude.add", json!({"source": "gitlab:g/p:main/skills"}));
+        let p = &r["result"];
+        assert_eq!(
+            p["items"],
+            json!([{"item": "skills/diag", "replacing": false}, {"item": "skills/review", "replacing": false}]),
+            "{r}"
+        );
+        assert_eq!(
+            p["files"][0],
+            json!({"path": "skills/diag/assets/圖 1.png", "bytes": 5, "binary": true})
+        );
+        assert_eq!(
+            [&p["files_total"], &p["binaries"], &p["ignored"], &p["bytes_total"]],
+            [&json!(3), &json!(1), &json!(1), &json!(21)]
+        );
+        assert_eq!((&p["runs_code"], &p["confirm"]), (&json!([]), &json!("g/p")));
+        let token = p["token"].clone();
+        let r = call(&ctx, "claude.add_confirm", json!({"token": token}));
+        assert!(r["error"].as_str().unwrap().contains("binary files"), "{r}");
+        let r = call(&ctx, "claude.add_confirm", json!({"token": token, "typed": "g/p"}));
+        assert_eq!(r["result"]["item"], "skills/diag, skills/review", "{r}");
+        let infos = super::claude_cmd::infos(&ctx.home);
+        let i = &infos["skills/diag"];
+        assert_eq!(i.source, Some(format!("gitlab:g/p@{d}/skills/diag")));
+        assert_eq!(i.track.as_deref(), Some("gitlab:g/p:main/skills/diag"));
+        // 更新只動那一個項目
+        let r = call(&ctx, "claude.update", json!({"item": "skills/review"}));
+        assert_eq!(
+            r["result"]["items"],
+            json!([{"item": "skills/review", "replacing": true}]),
+            "{r}"
+        );
+    }
+
+    /// 檔案很多、路徑很長：回覆仍在一行以內，會執行指令的排在前面，總數照實回報
+    #[test]
+    fn long_listings_are_shortened_with_totals() {
+        let (_tmp, ctx) = gitlab_ctx();
+        let source = format!("gitlab:g/p@{}/skills/huge", "c".repeat(40));
+        let r = call(&ctx, "claude.add", json!({"source": source}));
+        assert_eq!(r["ok"], true, "{}", &r.to_string()[..300.min(r.to_string().len())]);
+        assert!(r.to_string().len() < uran_web_proto::wire::MAX_LINE);
+        let files = r["result"]["files"].as_array().unwrap();
+        assert!(files.len() < 4096);
+        assert_eq!(r["result"]["files_total"], 4096);
+        assert_eq!(files.iter().filter(|f| f["text"].is_string()).count(), 40);
+        assert!(files[..40].iter().all(|f| f["text"] == "!`id`"));
+
+        let source = |p: &str| json!({"source": format!("gitlab:g/p@{}/{p}", "c".repeat(40))});
+        let r = call(&ctx, "claude.add", source("skills/code"));
+        let shown = r["result"]["files"].as_array().unwrap().len();
+        assert_eq!(
+            r["result"]["runs_code"][0],
+            format!(
+                "{} files that run code are not listed below; read them in the source",
+                1000 - shown
+            )
+        );
+        assert!(r.to_string().len() < uran_web_proto::wire::MAX_LINE);
+        // 都列得下時沒有「沒有列在下方」(hook 的總說明不算一個檔案)
+        let mut hooks = source("hooks/many");
+        hooks["kind"] = json!("hook");
+        let r = call(&ctx, "claude.add", hooks);
+        assert_eq!(r["result"]["files"].as_array().unwrap().len(), 100, "{r}");
+        assert!(!r["result"]["runs_code"].to_string().contains("not listed"), "{r}");
+        // 二進位的程式照樣顯示內容
+        let r = call(&ctx, "claude.add", source("plugins/nul"));
+        let f = &r["result"]["files"][0];
+        assert_eq!(
+            (&f["path"], &f["binary"]),
+            (&json!("plugins/nul/hooks/run.js"), &json!(true))
+        );
+        assert!(f["text"].as_str().unwrap().starts_with("id"), "{f}");
+    }
+
     /// WebUI 的加入：只接受 github:、gitlab: (本機路徑在 proto 拒絕)；預覽不寫入、確認才寫入且只能用一次；
     /// 會執行程式的內容要輸入 yes；範圍外的 GitLab 專案拒絕；移除不存在或穿越的項目拒絕；每一步都寫稽核
     #[test]
@@ -524,7 +705,7 @@ mod tests {
         assert_eq!(r["ok"], true, "{r}");
         let p = &r["result"];
         assert_eq!(
-            (p["item"].clone(), p["runs_code"].clone()),
+            (p["items"][0]["item"].clone(), p["runs_code"].clone()),
             (json!("skills/review"), json!([]))
         );
         assert!(!dir.join("skills/review").exists(), "preview does not write");
@@ -587,7 +768,7 @@ mod tests {
             "claude.add",
             json!({"source": format!("gitlab:g/p@{new_sha}/skills/review")}),
         );
-        assert_eq!(r["result"]["replacing"], true, "{r}");
+        assert_eq!(r["result"]["items"][0]["replacing"], true, "{r}");
         let token = r["result"]["token"].as_str().unwrap().to_string();
         assert_eq!(call(&ctx, "claude.add_confirm", json!({"token": token}))["ok"], true);
         assert_eq!(

@@ -14,10 +14,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use uran_web_proto::Username;
 use uran_web_proto::agents::{
-    AgentDetail, AgentFile, AgentFileKind, AgentSave, AutoAgentView, AutoRunView, AutoStatusView, AutoWaiting,
-    ClaudeItem, ClaudeSaved, ClaudeSet, ClaudeUserFile, ClaudeView, DbForwardStart, DispatchResult, Dispatched,
-    EnvironmentSave, EnvironmentView, FinishedView, ForwardStart, ForwardStop, ForwardView, ListeningPort,
-    MAX_FINISHED, MAX_RUN_SLOT, MirrorView, Rename, RunUsage, TaskDispatch, TaskMr, TaskOrigin, TaskTransfer,
+    AgentDetail, AgentFile, AgentFileKind, AgentFileSaved, AgentSave, AutoActive, AutoAgentView, AutoRunView,
+    AutoStatusView, AutoWaiting, ClaudeItem, ClaudeSaved, ClaudeSet, ClaudeUserFile, ClaudeView, DbForwardStart,
+    DispatchResult, Dispatched, EnvironmentSave, EnvironmentView, FinishedView, ForwardStart, ForwardStop, ForwardView,
+    ListeningPort, MAX_FINISHED, MAX_RUN_SLOT, MirrorView, Rename, RunUsage, Sha256Hex, TaskDispatch, TaskMr,
+    TaskOrigin, TaskTransfer,
 };
 use uran_web_proto::wire::AgentView;
 
@@ -26,7 +27,7 @@ use super::{Context, agent, envs, services, task_run};
 use crate::agents::{self, EnvironmentConfig, Inherit};
 use crate::config::Config;
 use crate::error::Error;
-use crate::tasks::{Status, Store, Task};
+use crate::tasks::{Claimant, Status, Store, Task};
 use crate::{process, time};
 
 fn safe(e: Error) -> String {
@@ -79,12 +80,13 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                 .find(|t| t.claimed_by.as_deref() == Some(name.as_str()) && t.status == Status::Claimed);
             let mine = sessions.iter().filter(|s| &s.agent == name).count();
             let entry = cfg.agents.get(name);
-            // claim 中的任務但沒有執行中的 session：程序已結束 (關閉)，標出卡住的任務。
+            // claim 中的任務但沒有執行中的 session：程序已結束 (關閉)，標出卡住的任務 ([`claimed_state`])。
             // clone、push 建立的 repo 任務只是持有 repo (session 結束後仍保留)，不算卡住
             let work = open.iter().find(|t| {
                 t.claimed_by.as_deref() == Some(name.as_str())
                     && t.status == Status::Claimed
-                    && !t.ext.as_ref().is_some_and(|e| e.kind == "repo")
+                    && !holds_repo_only(t)
+                    && claimed_state(store, &sessions, t).is_ok_and(|(s, _)| s == "stuck")
             });
             let (state, stuck) = if pending.iter().any(|a| a.agent == *name) {
                 ("waiting", None)
@@ -169,7 +171,8 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         modes: a.modes.clone(),
         thread_depth: a.thread_depth,
         effort: a.effort.clone(),
-        approves: crate::permits::entry_approves(&a),
+        approves: crate::permits::listed_approves(&a),
+        conduct: a.conduct.clone(),
         icon: a.icon.clone(),
         parallel: a.parallel,
         compact: a.compact,
@@ -178,6 +181,8 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         context_1m: a.context_1m,
         subagent_model: a.subagent_model.as_deref().map(|m| mask.field(m)),
         read_gate: a.read_gate,
+        pending_approvals: a.pending_approvals,
+        pending_per_action: a.pending_per_action,
         memory_sha256: crate::assets::sha256_hex(memory.as_bytes()),
         settings_sha256: crate::assets::sha256_hex(settings.as_bytes()),
         memory,
@@ -273,6 +278,9 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         if let Some(l) = &a.approves {
             entry.approves = Some(l.items().to_vec());
         }
+        if let Some(c) = &a.conduct {
+            entry.conduct = c.clone();
+        }
         entry.icon = a.icon.as_ref().map(|i| i.as_str().to_string());
         entry.parallel = a.parallel.get();
         entry.compact = a.compact.map(|c| c.get());
@@ -281,13 +289,20 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         entry.context_1m = a.context_1m;
         entry.subagent_model = a.subagent_model.as_ref().map(|m| m.as_str().to_string());
         entry.read_gate = a.read_gate.map(|g| g.get());
+        if let Some(n) = a.pending_approvals {
+            entry.pending_approvals = n.map(|n| n.get());
+        }
+        if let Some(n) = a.pending_per_action {
+            entry.pending_per_action = n.map(|n| n.get());
+        }
     }
     // 開指揮或任務佇列、多了可指揮的 Agent (含改成 *)、Thread 層數變大是放寬：它的對話可以讓那個 Agent 執行回合
-    // (docs/web/threads.md)。重新打開關掉的內建 tool、多了代你核准的請求也是放寬 (稽核記 loosening)
-    let approves_before = crate::permits::entry_approves(&modes_before);
+    // (docs/web/threads.md)。重新打開關掉的內建 tool、多了代你核准的請求、提高等待中的核准上限也是放寬 (稽核記 loosening)
+    let approves_before = crate::permits::listed_approves(&modes_before);
     let loosening = loosening
         || modes_before.modes_loosen(&cfg.agents[&name])
-        || crate::permits::entry_approves(&cfg.agents[&name])
+        || modes_before.pending_loosens(&cfg.agents[&name])
+        || crate::permits::listed_approves(&cfg.agents[&name])
             .iter()
             .any(|n| !approves_before.contains(n))
         || disabled_before
@@ -316,7 +331,7 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
 
 /// Agent 經 MCP 的 `tune_self` 調整自己的一個低風險設定 ([`super::self_tune::TUNABLE`])：
 /// 請求要來自這個 Agent 的 Environment (同一個容器內的其他 Agent 仍可冒用，見 docs/security.md)。
-/// 先寫稽核 (`via: mcp`)，再存檔。回傳 (調整前, 調整後)
+/// 先寫稽核 (`via: mcp`)，再存檔；值沒有改變時都不寫。回傳 (調整前, 調整後)
 pub(super) fn agent_self_set(
     ctx: &Context,
     agent: &str,
@@ -338,6 +353,9 @@ pub(super) fn agent_self_set(
     let before = super::self_tune::current(entry, setting);
     super::self_tune::apply(entry, setting, value).map_err(safe)?;
     let after = super::self_tune::current(entry, setting);
+    if before == after {
+        return Ok((before, after));
+    }
     cfg.check().map_err(safe)?;
     crate::audit::Audit::open_host(&ctx.home.root)
         .and_then(|a| {
@@ -393,7 +411,16 @@ pub(super) fn agent_file(ctx: &Context, mask: &Masker, actor: &Username, a: &Age
             write_agent_memory(ctx, &entry.environment, name, a.text.as_str()).map_err(safe)?;
         }
     }
-    Ok(json!({}))
+    file_saved(mask, a.text.as_str())
+}
+
+/// 存好的內容在頁面上的樣子與 SHA-256 (同 `agents.get` 的 `memory`、`memory_sha256`)：頁面接著存時的 `base`
+fn file_saved(mask: &Masker, text: &str) -> OpResult {
+    let text = mask.editable(text);
+    to_value(AgentFileSaved {
+        sha256: Sha256Hex::parse(&crate::assets::sha256_hex(text.as_bytes())).map_err(|e| e.to_string())?,
+        text,
+    })
 }
 
 /// 檔案從開頁 (`agents.get`) 之後沒被改過：比對當時顯示的 (遮蔽後的) 內容的 SHA-256。
@@ -529,6 +556,7 @@ pub(super) fn environments_list(ctx: &Context, mask: &Masker) -> OpResult {
                 .map(|(n, _)| n.clone())
                 .collect(),
             forwards: e.forwards.clone(),
+            ssh: crate::ssh::logins(&cfg, &name),
             settings: mask.editable(&crate::env_claude::read_settings(&ctx.home, &name).unwrap_or_default()),
             claude_edit: claude_edit_view(ctx, mask, &name),
             container: match &running {
@@ -573,7 +601,7 @@ fn claude_edit_view(ctx: &Context, mask: &Masker, env: &str) -> Option<uran_web_
 }
 
 /// Environment 的 settings.json 新舊之間的高風險變更 (同使用者層級的規則)
-fn env_risky(old: &str, new: &str) -> Vec<String> {
+pub(super) fn env_risky(old: &str, new: &str) -> Vec<String> {
     let as_files = |t: &str| vec![(crate::claude::SETTINGS.to_string(), t.as_bytes().to_vec())];
     crate::claude::risky_changes(&as_files(old), &as_files(new))
 }
@@ -591,7 +619,11 @@ pub(super) fn env_claude_set(
     if agents::environment(&cfg.environments, env).is_none() {
         return Err(format!("no environment {env}"));
     }
-    if crate::env_claude::load(&ctx.home).envs.contains_key(env) {
+    if crate::env_claude::load_strict(&ctx.home)
+        .map_err(safe)?
+        .envs
+        .contains_key(env)
+    {
         return Err(format!(
             "agents are changing the Claude settings of {env} (or the changes wait for review); finish that first"
         ));
@@ -641,6 +673,7 @@ pub(super) fn env_claude_edit(ctx: &Context, actor: &Username, a: &uran_web_prot
         if agents::environment(&cfg.environments, env).is_none() {
             return Err(format!("no environment {env}"));
         }
+        crate::env_claude::check_on(&ctx.home, env, u64::from(a.minutes)).map_err(safe)?;
         audit_first(
             ctx,
             "settings_changed",
@@ -657,6 +690,7 @@ pub(super) fn env_claude_edit(ctx: &Context, actor: &Username, a: &uran_web_prot
 pub(super) fn env_claude_edit_stop(ctx: &Context, actor: &Username, env: &str) -> OpResult {
     {
         let (_g, _lock, _cfg) = write_lock(ctx)?;
+        crate::env_claude::check_off(&ctx.home, env).map_err(safe)?;
         audit_first(
             ctx,
             "settings_changed",
@@ -677,11 +711,12 @@ pub(super) fn env_claude_review(
 ) -> OpResult {
     let (_g, _lock, _cfg) = write_lock(ctx)?;
     let env = a.name.as_str();
+    crate::env_claude::check_decide(&ctx.home, env, a.apply).map_err(safe)?;
     audit_first(
         ctx,
         "settings_changed",
         Some(actor),
-        json!({"key": format!("environments.{env}.claude"), "op": if a.apply { "review_apply" } else { "review_discard" }}),
+        envs::review_audit(&ctx.home, env, a.apply).map_err(safe)?,
     )?;
     crate::env_claude::decide(&ctx.home, env, a.apply).map_err(safe)?;
     Ok(json!({}))
@@ -692,7 +727,7 @@ static APPLY_PENDING: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std
 
 /// 系統頁的「套用」：設定已改變的 Environment 容器，沒有 session 的立即重建，有 session 的等它們結束
 pub(super) fn system_apply(ctx: &Context, actor: &Username) -> OpResult {
-    let outdated = services::outdated_environments(ctx);
+    let outdated = services::outdated_environments(ctx).map_err(safe)?;
     audit_first(
         ctx,
         "settings_changed",
@@ -701,20 +736,47 @@ pub(super) fn system_apply(ctx: &Context, actor: &Username) -> OpResult {
     )?;
     let cfg = load_cfg(ctx)?;
     let fresh = super::web::fresh(ctx, cfg);
-    let (mut applied, mut waiting) = (Vec::new(), Vec::new());
+    to_value(apply_outdated(outdated, |env| {
+        services::recreate_environment(&fresh, env)
+    }))
+}
+
+/// 逐一重建；一個失敗時繼續其他的，最後一起回報。`recreate` 回 `false`：剛有 session 開始，等它結束
+fn apply_outdated(
+    outdated: Vec<uran_web_proto::admin::OutdatedEnv>,
+    recreate: impl Fn(&str) -> crate::error::Result<bool>,
+) -> uran_web_proto::admin::ApplyResult {
+    let mut out = uran_web_proto::admin::ApplyResult {
+        applied: Vec::new(),
+        waiting: Vec::new(),
+        failed: Vec::new(),
+    };
     for o in outdated {
-        if o.sessions > 0 {
-            APPLY_PENDING
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(o.environment.clone());
-            waiting.push(o.environment);
-            continue;
+        let done = if o.sessions > 0 {
+            Ok(false)
+        } else {
+            recreate(&o.environment)
+        };
+        match done {
+            Ok(true) => out.applied.push(o.environment),
+            Ok(false) => {
+                APPLY_PENDING
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(o.environment.clone());
+                out.waiting.push(o.environment);
+            }
+            Err(e) => {
+                let reason = safe(e);
+                dlog!("environment {}: not recreated: {reason}", o.environment);
+                out.failed.push(uran_web_proto::admin::ApplyFailure {
+                    environment: o.environment,
+                    reason,
+                });
+            }
         }
-        services::ensure_agent_container(&fresh, &o.environment).map_err(safe)?;
-        applied.push(o.environment);
     }
-    Ok(json!({"applied": applied, "waiting": waiting}))
+    out
 }
 
 /// daemon 每 30 秒：「套用」時還有 session 的 Environment，session 結束後重建
@@ -728,7 +790,10 @@ pub fn apply_pending(ctx: &Context) {
     if pending.is_empty() {
         return;
     }
-    let outdated = services::outdated_environments(ctx);
+    // 查不到時保留等待，下一輪再試 (不當成已經重建)
+    let Ok(outdated) = services::outdated_environments(ctx) else {
+        return;
+    };
     let Ok(cfg) = crate::config::Config::load_readonly(&ctx.home) else {
         return;
     };
@@ -738,12 +803,14 @@ pub fn apply_pending(ctx: &Context) {
             None => {
                 APPLY_PENDING.lock().unwrap_or_else(|e| e.into_inner()).remove(&env);
             }
-            Some(o) if o.sessions == 0 => {
-                if services::ensure_agent_container(&fresh, &env).is_ok() {
+            Some(o) if o.sessions == 0 => match services::recreate_environment(&fresh, &env) {
+                Ok(false) => {}
+                Ok(true) => {
                     dlog!("environment {env}: recreated after its sessions ended");
                     APPLY_PENDING.lock().unwrap_or_else(|e| e.into_inner()).remove(&env);
                 }
-            }
+                Err(e) => dlog!("environment {env}: not recreated, will retry: {}", safe(e)),
+            },
             Some(_) => {}
         }
     }
@@ -761,10 +828,19 @@ fn inherit(s: &str) -> std::result::Result<Inherit, String> {
 pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a: &EnvironmentSave) -> OpResult {
     let (_g, _lock, mut cfg) = write_lock(ctx)?;
     let name = a.name.as_str().to_string();
-    mask.check_edit(
-        &crate::claude::read_environment_memory(&ctx.home, &name).unwrap_or_default(),
-        a.memory.as_str(),
-    )?;
+    let old = agents::environment(&cfg.environments, &name).cloned();
+    // 新增：不覆寫同名的 Environment (設定與 CLAUDE.md)
+    if a.create && old.is_some() {
+        return Err("name: already exists".into());
+    }
+    // 省略時不動 CLAUDE.md (既有的在 Claude 設定編輯，不以頁面載入時的內容蓋掉)
+    let memory = a.memory.as_ref().map(|m| m.as_str());
+    if let Some(m) = memory {
+        mask.check_edit(
+            &crate::claude::read_environment_memory(&ctx.home, &name).unwrap_or_default(),
+            m,
+        )?;
+    }
     let mut domains = Vec::new();
     for d in a.domains.items() {
         domains.push(uran_web_proto::parse_domain(d).map_err(|why| format!("{d}: {why}"))?.0);
@@ -782,7 +858,6 @@ pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a
         slot: 0,
         forwards: Vec::new(),
     };
-    let old = agents::environment(&cfg.environments, &name).cloned();
     let mut new = new;
     // 永久轉送不在這個表單 (由轉送的操作管理)：沿用
     new.forwards = old.as_ref().map(|o| o.forwards.clone()).unwrap_or_default();
@@ -803,10 +878,12 @@ pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a
         Some(actor),
         json!({"key": format!("environments.{name}"), "op": if old.is_some() { "set" } else { "add" },
                "value": serde_json::to_value(&new).unwrap_or_default(), "loosening": loosening,
-               "memory_sha256": crate::assets::sha256_hex(a.memory.as_str().as_bytes())}),
+               "memory_sha256": memory.map(|m| crate::assets::sha256_hex(m.as_bytes()))}),
     )?;
     cfg.environments.insert(name.clone(), new);
-    crate::claude::write_environment_memory(&ctx.home, &name, a.memory.as_str()).map_err(safe)?;
+    if let Some(m) = memory {
+        crate::claude::write_environment_memory(&ctx.home, &name, m).map_err(safe)?;
+    }
     save_config(ctx, cfg, true)?;
     Ok(json!({}))
 }
@@ -865,16 +942,14 @@ pub(super) fn environment_rename(ctx: &Context, actor: &Username, a: &Rename) ->
         json!({"key": "environments", "op": "rename", "value": old, "to": new}),
     )?;
     super::envs::rename_environment(&c, &mut cfg, &store, old, new).map_err(safe)?;
-    if let Err(e) = save_config(ctx, cfg, true) {
-        super::envs::revert_rename(ctx, old, new);
-        return Err(e);
+    let saved = save_config(ctx, cfg, true);
+    if saved.is_err() && super::envs::still_configured(&ctx.home, old) {
+        super::envs::revert_rename(&ctx.home, old, new);
+        return saved.map(|_| json!({}));
     }
     super::envs::rename_chats(&store, old, new);
-    // 暫時轉送跟著 Environment (永久轉送在設定內)
-    for f in forwards().iter_mut().filter(|f| f.environment == old) {
-        f.environment = new.to_string();
-    }
-    Ok(json!({}))
+    rename_forwards(old, new);
+    saved.map(|_| json!({}))
 }
 
 /// 刪除 Environment (`uran env remove` 相同的檢查與步驟)；它的暫時轉送一起停止
@@ -889,9 +964,12 @@ pub(super) fn environment_delete(ctx: &Context, actor: &Username, name: &str) ->
         json!({"key": "environments", "op": "remove", "value": name}),
     )?;
     super::envs::remove_environment(ctx, &mut cfg, name).map_err(safe)?;
-    save_config(ctx, cfg, true)?;
-    stop_forwards_of(name);
-    Ok(json!({}))
+    let saved = save_config(ctx, cfg, true);
+    super::envs::finish_removal(&ctx.home, name);
+    if saved.is_ok() || !super::envs::still_configured(&ctx.home, name) {
+        stop_forwards_of(name);
+    }
+    saved.map(|_| json!({}))
 }
 
 // ---------------------------------------------------------------- Auto
@@ -989,7 +1067,11 @@ fn finished(
             ended_ms,
             source: source.into(),
             origin: Some(task_origin(&t, gitlab_url, mask)),
-            run: run.as_ref().map(|r| run_view(store, r, mask, gitlab_url)),
+            // 結果與任務的相同，不重複送 (回覆有大小上限)
+            run: run.as_ref().map(|r| AutoRunView {
+                result: None,
+                ..run_view(store, r, mask, gitlab_url)
+            }),
         });
     }
     // 執行結束了、任務沒有結束 (結果不是 done、failed、cancelled 開頭)
@@ -1023,10 +1105,82 @@ fn finished(
     Ok(out)
 }
 
-/// 總覽的看板 (`auto.status`)：執行中與最近的任務回合、等待中的任務、完成序列
+/// 處理中但沒有任務回合的任務 (`in_run`：有任務回合的任務) 與總數：Thread 的任務一建立就是 `claimed`，不經過等待中；
+/// 在對話或 `uran agent` 的 session 中接手的也沒有任務回合
+fn active_tasks(
+    ctx: &Context,
+    store: &Store,
+    open: &[Task],
+    in_run: &std::collections::HashSet<i64>,
+    mask: &Masker,
+    gitlab_url: &str,
+) -> Result<(Vec<AutoActive>, u64), String> {
+    let all: Vec<&Task> = open
+        .iter()
+        .filter(|t| t.status == Status::Claimed && !holds_repo_only(t) && !in_run.contains(&t.id))
+        .collect();
+    let sessions = agent::live_session_list(&ctx.path(crate::home::STATE));
+    let mut out = Vec::new();
+    // 超過上限時留新的
+    for t in all.iter().rev().take(uran_web_proto::agents::MAX_AUTO_ACTIVE) {
+        let (state, chat_id) = claimed_state(store, &sessions, t).map_err(internal)?;
+        out.push(AutoActive {
+            task_id: t.id.max(0) as u64,
+            title: mask.field(&t.title),
+            agent: mask.field(t.claimed_by.as_deref().unwrap_or_default()),
+            state: state.into(),
+            chat_id,
+            origin: Some(task_origin(t, gitlab_url, mask)),
+        });
+    }
+    Ok((out, all.len() as u64))
+}
+
+/// clone、push 自動建立的 repo 任務：只是持有 repo。Thread 的任務綁上 clone 的專案後 `ext` 也是 `repo`，仍是 Thread 的工作
+fn holds_repo_only(t: &Task) -> bool {
+    t.source != "thread" && t.ext.as_ref().is_some_and(|e| e.kind == "repo")
+}
+
+/// claim 中的任務 (沒有任務回合) 的狀態與處理它的對話 (Thread 或接手它的對話，還開著的)：
+/// 對話兩個回合之間沒有 session，看對話的狀態；沒有對話 (或已封存) 時看接手的 session，
+/// 或這個 Agent 的其他互動 session、對話 (可以接著做同一個任務；任務回合只做它自己的，不算)
+fn claimed_state(
+    store: &Store,
+    sessions: &[agent::LiveSession],
+    t: &Task,
+) -> crate::error::Result<(&'static str, Option<String>)> {
+    let claimant = match &t.chat_id {
+        Some(id) => Some(Claimant::Chat(id.clone())),
+        None => store.claimant(t.id)?,
+    };
+    if let Some(Claimant::Chat(id)) = &claimant {
+        let chat = store
+            .chat(id)?
+            .filter(|c| c.state != crate::tasks::chats::State::Closed);
+        match chat {
+            Some(c) if c.state.resting() && store.thread_is_queued(&c.id)? => return Ok(("queued", Some(c.id))),
+            Some(c) => return Ok((c.state.as_str(), Some(c.id))),
+            // Thread 的任務只有那段 Thread 能做；其他的可以在別的 session 接著做
+            None if t.chat_id.is_some() => return Ok(("stuck", None)),
+            None => {}
+        }
+    }
+    let live = sessions.iter().any(|s| match &claimant {
+        Some(Claimant::Session(id)) if &s.id == id => true,
+        _ => t.claimed_by.as_deref() == Some(s.agent.as_str()) && s.kind != agent::SessionKind::Auto.as_str(),
+    });
+    Ok((if live { "session" } else { "stuck" }, None))
+}
+
+/// 總覽的看板 (`auto.status`)：執行中與最近的任務回合、其他處理中的任務、等待中的任務、完成序列
 pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResult {
     let cfg = load_cfg(ctx)?;
     let open = store.auto_runs(true, 200).map_err(internal)?;
+    let in_run = open
+        .iter()
+        .filter(|r| cfg.agents.contains_key(&r.agent))
+        .map(|r| r.task_id)
+        .collect();
     let agents_view = cfg
         .agents
         .iter()
@@ -1041,9 +1195,9 @@ pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
         })
         .collect();
     let gitlab = super::web_review::link().is_ok_and(|l| l.connected_now());
-    let all_waiting: Vec<Task> = store
-        .list(false)
-        .map_err(internal)?
+    let open_tasks = store.list(false).map_err(internal)?;
+    let (active, active_total) = active_tasks(ctx, store, &open_tasks, &in_run, mask, &cfg.gitlab.url)?;
+    let all_waiting: Vec<Task> = open_tasks
         .into_iter()
         .filter(|t| t.status == Status::Queued && task_run::task_kind(t).is_some())
         .collect();
@@ -1071,6 +1225,8 @@ pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
         gitlab_ready: cfg.gitlab.enabled && crate::secrets::is_set(&ctx.home, "gitlab-bot-token").map_err(internal)?,
         waiting,
         waiting_total,
+        active,
+        active_total,
         history,
         finished,
         today_done,
@@ -1442,7 +1598,7 @@ fn claude_user_file(f: ClaudeUserFile) -> &'static str {
 }
 
 /// 寫入後的內容 ([`crate::claude::check`] 的格式)：status line 腳本空白 (只有空白字元) 時移除；
-/// 新增的檔案不可超過檔案數上限
+/// 檔案數與總大小不可超過上限 (寫入之後才發現的話，之後的每次檢查都會失敗)
 fn claude_user_tree(
     old: &[(String, Vec<u8>)],
     f: ClaudeUserFile,
@@ -1457,16 +1613,11 @@ fn claude_user_tree(
         }
         (Some(i), false) => new[i].1 = text.as_bytes().to_vec(),
         (None, true) => {}
-        (None, false) => {
-            // settings.json、CLAUDE.md 以外的檔案數 (check 的上限)
-            if new.len().saturating_sub(2) >= crate::claude::MAX_FILES {
-                return Err(format!(
-                    "at most {} files under ~/.uran/claude/",
-                    crate::claude::MAX_FILES
-                ));
-            }
-            new.push((file.to_string(), text.as_bytes().to_vec()));
-        }
+        (None, false) => new.push((file.to_string(), text.as_bytes().to_vec())),
+    }
+    // 縮小或移除一律可以 (已經超過時才降得下來)
+    if crate::claude::tree_size(&new) > crate::claude::tree_size(old) {
+        crate::claude::check_size(crate::claude::tree_size(&new)).map_err(safe)?;
     }
     new.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(new)
@@ -1543,6 +1694,32 @@ fn permanent_inner(env: Option<&str>, host: u16) -> u16 {
     if env.is_some() { host } else { DB_PORT }
 }
 
+/// 永久轉送最近一次開始不了的原因：(Environment；`None` 為 db, 主機 port) → 原因
+static FORWARD_ERRORS: Mutex<std::collections::BTreeMap<(Option<String>, u16), String>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+fn forward_errors() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<(Option<String>, u16), String>> {
+    FORWARD_ERRORS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn forward_error(env: Option<&str>, port: u16) -> Option<String> {
+    forward_errors().get(&(env.map(str::to_string), port)).cloned()
+}
+
+/// 記下永久轉送開始不了的原因；和上次不同時才寫 log (每 30 秒重試一次)。回傳是否寫了 log
+fn note_forward_error(env: Option<&str>, port: u16, why: &str) -> bool {
+    let why = crate::sanitize::terminal_safe(why);
+    let old = forward_errors().insert((env.map(str::to_string), port), why.clone());
+    let new = old.as_deref() != Some(why.as_str());
+    if new {
+        dlog!(
+            "forward: permanent 127.0.0.1:{port} → {} not started: {why}",
+            env.unwrap_or("db")
+        );
+    }
+    new
+}
+
 fn serves(db: bool, environment: &str, port: u16, env: Option<&str>, p: u16) -> bool {
     port == p
         && match env {
@@ -1563,6 +1740,7 @@ pub(super) fn forward_list(ctx: &Context) -> OpResult {
             permanent: f.permanent,
             active: true,
             db: f.db,
+            error: None,
         })
         .collect();
     // 永久轉送以 (Environment、port) 比對：port 被別的轉送占用時仍列出 (等待中)，不藏起來
@@ -1583,6 +1761,7 @@ pub(super) fn forward_list(ctx: &Context) -> OpResult {
                 permanent: true,
                 active: false,
                 db: true,
+                error: forward_error(None, p),
             });
         }
         for (env, e) in &cfg.environments {
@@ -1596,6 +1775,7 @@ pub(super) fn forward_list(ctx: &Context) -> OpResult {
                         permanent: true,
                         active: false,
                         db: false,
+                        error: forward_error(Some(env), *p),
                     });
                 }
             }
@@ -1608,48 +1788,55 @@ pub(super) fn forward_list(ctx: &Context) -> OpResult {
 pub(super) fn forward_ports(ctx: &Context) -> OpResult {
     let cfg = load_cfg(ctx)?;
     let running = services::running_services(ctx).map_err(internal)?;
-    let mut out: Vec<ListeningPort> = Vec::new();
-    for env in agents::environment_names(&cfg.environments) {
-        if !running.iter().any(|s| *s == agents::service(&env)) {
-            continue;
-        }
-        let mut cmd = ctx.engine().map_err(internal)?.cli();
-        cmd.args([
-            "exec",
-            &agents::container(&env),
-            "/bin/cat",
-            "/proc/net/tcp",
-            "/proc/net/tcp6",
-        ]);
-        let Some(text) = process::output_bytes_within(&mut cmd, Duration::from_secs(6)) else {
-            continue;
-        };
-        let text = String::from_utf8_lossy(&text);
-        let ports = listening(&text);
-        if ports.is_empty() {
-            continue;
-        }
-        // 程序名稱：取不到 (逾時、其他使用者的程序) 時空白
-        let mut cmd = ctx.engine().map_err(internal)?.cli();
-        cmd.args(["exec", &agents::container(&env), "/bin/sh", "-c", SOCKET_OWNERS]);
-        let owners = process::output_bytes_within(&mut cmd, Duration::from_secs(6))
-            .map(|b| socket_owners(&String::from_utf8_lossy(&b)))
-            .unwrap_or_default();
-        let inodes = listen_inodes(&text);
-        out.extend(ports.into_iter().map(|port| {
-            ListeningPort {
-                environment: env.clone(),
-                port,
-                process: inodes
-                    .iter()
-                    .filter(|(p, _)| *p == port)
-                    .find_map(|(_, i)| owners.get(i).cloned())
-                    .unwrap_or_default(),
-            }
-        }));
-    }
+    let engine = ctx.engine().map_err(internal)?;
+    // 每個 Environment 同時查 (各最多 12 秒)：沒有回應的容器不拖累其他的，總時間小於 titania 等待 core 的 15 秒
+    let out: Vec<ListeningPort> = std::thread::scope(|s| {
+        let handles: Vec<_> = agents::environment_names(&cfg.environments)
+            .into_iter()
+            .filter(|env| running.contains(&agents::service(env)))
+            .map(|env| s.spawn(move || environment_ports(engine, &env)))
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).flatten().collect()
+    });
     to_value(out)
 }
+
+/// [`forward_ports`] 的一個 Environment：讀不到 (容器沒有回應) 時為空
+fn environment_ports(engine: &crate::engine::Engine, env: &str) -> Vec<ListeningPort> {
+    let container = agents::container(env);
+    let mut cmd = engine.cli();
+    cmd.args(["exec", &container, "/bin/sh", "-c", LISTEN_TABLES]);
+    let Some(text) = process::output_bytes_within(&mut cmd, Duration::from_secs(6)) else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&text);
+    let ports = listening(&text);
+    if ports.is_empty() {
+        return Vec::new();
+    }
+    // 程序名稱：取不到 (逾時、其他使用者的程序) 時空白
+    let mut cmd = engine.cli();
+    cmd.args(["exec", &container, "/bin/sh", "-c", SOCKET_OWNERS]);
+    let owners = process::output_bytes_within(&mut cmd, Duration::from_secs(6))
+        .map(|b| socket_owners(&String::from_utf8_lossy(&b)))
+        .unwrap_or_default();
+    let inodes = listen_inodes(&text);
+    ports
+        .into_iter()
+        .map(|port| ListeningPort {
+            environment: env.to_string(),
+            port,
+            process: inodes
+                .iter()
+                .filter(|(p, _)| *p == port)
+                .find_map(|(_, i)| owners.get(i).cloned())
+                .unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// 讀 LISTEN 的表 (固定的指令)：主機核心停用 IPv6 時沒有 `tcp6`，仍要讀得到 `tcp`
+const LISTEN_TABLES: &str = "/bin/cat /proc/net/tcp && { /bin/cat /proc/net/tcp6 2>/dev/null || :; }";
 
 /// 容器內列出 socket 的擁有者 (固定的指令，不含任何輸入)：`s /proc/<pid>/fd socket:[<inode>]` 與 `c <pid> <comm>`
 const SOCKET_OWNERS: &str = "find /proc -mindepth 3 -maxdepth 3 -path '/proc/[0-9]*/fd/*' -lname 'socket:*' \
@@ -1781,12 +1968,7 @@ fn spawn_forward(
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let stop = Arc::new(AtomicBool::new(false));
     let (environment, args, db, container_port) = match target {
-        Target::Env(env, inside) => (
-            env.to_string(),
-            super::forward::exec_args_in(&agents::container(env), inside),
-            false,
-            inside,
-        ),
+        Target::Env(env, inside) => (env.to_string(), Vec::new(), false, inside),
         Target::Db => (
             String::new(),
             super::forward::db_exec_args().iter().map(|s| s.to_string()).collect(),
@@ -1813,7 +1995,13 @@ fn spawn_forward(
                         active.fetch_sub(1, Ordering::SeqCst);
                         continue;
                     }
-                    let (engine, args, active, stop) = (engine.clone(), args.clone(), active.clone(), stop.clone());
+                    // Environment 可能已改名 ([`environment_rename`])：每條連線依目前的名稱
+                    let args = if db { Some(args.clone()) } else { env_exec_args(&stop) };
+                    let Some(args) = args else {
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        continue;
+                    };
+                    let (engine, active, stop) = (engine.clone(), active.clone(), stop.clone());
                     std::thread::spawn(move || {
                         // db：compose 的服務名稱 (db 沒有固定的容器名稱)；Environment：容器名稱
                         let mut cmd = if db {
@@ -1836,6 +2024,21 @@ fn spawn_forward(
         dlog!("forward: 127.0.0.1:{port} closed");
     });
     Ok(())
+}
+
+/// 轉送 (以 `stop` 辨識) 每條連線在容器內執行的指令：容器依 [`Forward`] 目前的 Environment；已停止時為 `None`
+fn env_exec_args(stop: &Arc<AtomicBool>) -> Option<Vec<String>> {
+    forwards()
+        .iter()
+        .find(|f| Arc::ptr_eq(&f.stop, stop))
+        .map(|f| super::forward::exec_args_in(&agents::container(&f.environment), f.container_port))
+}
+
+/// 改名後轉送跟著 Environment (永久與暫時)
+fn rename_forwards(old: &str, new: &str) {
+    for f in forwards().iter_mut().filter(|f| f.environment == old) {
+        f.environment = new.to_string();
+    }
 }
 
 /// accept 迴圈檢查停止的間隔 (停止後 listener 最晚在這之後釋放)
@@ -1893,28 +2096,31 @@ pub fn reconcile_forwards(ctx: &Context) {
             .any(|(db, e, port, inner)| *inner == permanent_inner(env, p) && serves(*db, e, *port, env, p))
     };
     let taken = |p: u16| running.iter().any(|(_, _, port, _)| *port == p);
-    if let Some(port) = db_want
-        && !started(None, port)
-        && !taken(port)
-    {
-        match spawn_forward(ctx, Target::Db, port, i64::MAX, true) {
-            Ok(()) => dlog!("forward: 127.0.0.1:{port} → db (permanent)"),
-            Err(e) => dlog!(
-                "forward: permanent 127.0.0.1:{port} → db not started: {}",
-                crate::sanitize::terminal_safe(&e)
-            ),
-        }
-    }
-    for (env, port) in want {
-        if started(Some(&env), port) || taken(port) {
+    let targets: Vec<(Option<String>, u16)> = db_want
+        .map(|p| (None, p))
+        .into_iter()
+        .chain(want.into_iter().map(|(e, p)| (Some(e), p)))
+        .collect();
+    // 已在轉送、已從設定移除的不留原因
+    forward_errors().retain(|(e, p), _| targets.contains(&(e.clone(), *p)) && !started(e.as_deref(), *p));
+    for (env, port) in &targets {
+        let (env, port) = (env.as_deref(), *port);
+        if started(env, port) {
             continue;
         }
-        match spawn_forward(ctx, Target::Env(&env, port), port, i64::MAX, true) {
-            Ok(()) => dlog!("forward: 127.0.0.1:{port} → {env} (permanent)"),
-            Err(e) => dlog!(
-                "forward: permanent 127.0.0.1:{port} → {env} not started: {}",
-                crate::sanitize::terminal_safe(&e)
-            ),
+        if taken(port) {
+            note_forward_error(env, port, &format!("port {port} is used by another forward"));
+            continue;
+        }
+        let target = env.map_or(Target::Db, |e| Target::Env(e, port));
+        match spawn_forward(ctx, target, port, i64::MAX, true) {
+            Ok(()) => {
+                forward_errors().remove(&(env.map(str::to_string), port));
+                dlog!("forward: 127.0.0.1:{port} → {} (permanent)", env.unwrap_or("db"));
+            }
+            Err(e) => {
+                note_forward_error(env, port, &e);
+            }
         }
     }
 }
@@ -2238,6 +2444,25 @@ mod tests {
         }
     }
 
+    /// 改名後的新連線 exec 進新名稱的容器；別的 Environment、db 不變；已停止的沒有指令
+    #[test]
+    fn renamed_forwards_reach_the_new_container() {
+        let (a, b) = (fwd("zzold", false, 31890, 3000), fwd("zzother", false, 31891, 3000));
+        let (sa, sb) = (a.stop.clone(), b.stop.clone());
+        forwards().extend([a, b]);
+        assert!(env_exec_args(&sa).unwrap().contains(&agents::container("zzold")));
+        rename_forwards("zzold", "zznew");
+        let args = env_exec_args(&sa).unwrap();
+        assert_eq!(
+            args,
+            super::super::forward::exec_args_in(&agents::container("zznew"), 3000)
+        );
+        assert!(env_exec_args(&sb).unwrap().contains(&agents::container("zzother")));
+        sa.store(true, Ordering::SeqCst);
+        sb.store(true, Ordering::SeqCst);
+        assert!(env_exec_args(&sa).is_none());
+    }
+
     /// 停止轉送以 (對象, 主機 port) 找：兩個 Environment 用同一個容器 port 時停到正確的那一筆；
     /// 對象或 port 不符 (別的 Environment、db、容器的 port) 都找不到
     #[test]
@@ -2330,6 +2555,17 @@ mod tests {
         assert!(row("zzwait").is_some_and(|f| !f.active && f.permanent && f.container_port == 31999));
         // 對齊：zzhold 的暫時轉送不受影響，zzwait 等待 (不搶占)
         reconcile_forwards(&ctx);
+        // 清單說明等待的原因；原因沒變時不重複記 log，設定移除後不留
+        let list: Vec<ForwardView> = serde_json::from_value(forward_list(&ctx).unwrap()).unwrap();
+        let waiting = list.iter().find(|f| f.environment == "zzwait").unwrap();
+        let why = waiting.error.clone().unwrap();
+        assert!(why.contains("used by another forward"), "{why}");
+        assert!(!note_forward_error(Some("zzwait"), 31999, &why), "same reason");
+        assert!(note_forward_error(Some("zzwait"), 31999, "another reason"));
+        note_forward_error(Some("zzgone"), 31997, "x");
+        reconcile_forwards(&ctx);
+        assert_eq!(forward_error(Some("zzwait"), 31999), Some(why));
+        assert_eq!(forward_error(Some("zzgone"), 31997), None);
         let held: Vec<(String, bool)> = forwards()
             .iter()
             .filter(|f| f.port == 31999)
@@ -2337,6 +2573,58 @@ mod tests {
             .collect();
         stop.store(true, Ordering::SeqCst);
         assert_eq!(held, [("zzhold".to_string(), false)]);
+    }
+
+    /// 「套用」：一個 Environment 重建失敗時繼續其他的，分別回報；有 session 的等待，引擎查不到時仍等待 (不當成已重建)
+    #[test]
+    fn applying_continues_after_a_failure_and_keeps_waiting() {
+        let env = |e: &str, sessions| uran_web_proto::admin::OutdatedEnv {
+            environment: e.into(),
+            sessions,
+        };
+        let list = vec![
+            env("zza", 0),
+            env("zzb", 0),
+            env("zzbusy", 1),
+            env("zzc", 0),
+            env("zznew", 0),
+        ];
+        let r = apply_outdated(list, |e| match e {
+            "zzb" => Err(Error::new("no image\x1b[2J")),
+            // 列出之後才開始的 session：沒有重建，不可回報為已套用
+            "zznew" => Ok(false),
+            _ => Ok(true),
+        });
+        assert_eq!(r.applied, ["zza", "zzc"]);
+        assert_eq!(r.waiting, ["zzbusy", "zznew"]);
+        assert_eq!(r.failed.len(), 1);
+        assert_eq!(
+            (r.failed[0].environment.as_str(), r.failed[0].reason.as_str()),
+            ("zzb", "no image?[2J")
+        );
+        // 單元測試沒有容器引擎：查詢失敗
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let ctx = Context::for_test(home, Default::default());
+        assert!(services::outdated_environments(&ctx).is_err());
+        apply_pending(&ctx);
+        assert!(APPLY_PENDING.lock().unwrap().remove("zzbusy"), "still waiting");
+        assert!(APPLY_PENDING.lock().unwrap().remove("zznew"), "still waiting");
+    }
+
+    /// 讀 LISTEN 的表：沒有 `tcp6` (主機核心停用 IPv6) 時仍讀得到 `tcp`
+    #[test]
+    fn listen_tables_do_not_need_ipv6() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tcp = tmp.path().join("tcp");
+        std::fs::write(&tcp, "ipv4\n").unwrap();
+        let script = LISTEN_TABLES
+            .replace("/proc/net/tcp6", "/nonexistent/tcp6")
+            .replace("/proc/net/tcp", &tcp.display().to_string());
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", &script]);
+        let out = process::output_bytes_within(&mut cmd, Duration::from_secs(10));
+        assert_eq!(out.as_deref(), Some(b"ipv4\n".as_slice()));
     }
 
     /// 永久轉送：主機的 port 只能同容器的 port；停止時對象要相符 (不能停掉別的 Environment 的轉送)；
@@ -2496,7 +2784,7 @@ mod tests {
             base,
             crate::assets::sha256_hex(loaded["settings"].as_str().unwrap().as_bytes())
         );
-        save(a, &base).unwrap();
+        let saved = save(a, &base).unwrap();
         assert_eq!(audits(), 1);
         // 同一個基準再存一次：檔案已改變 (是自己存的也一樣)
         assert!(
@@ -2504,6 +2792,10 @@ mod tests {
                 .unwrap_err()
                 .contains("changed after the page was loaded")
         );
+        // 存檔回傳的 SHA-256 就是重新開頁會讀到的基準：不必重新讀取就能接著存
+        let reloaded = agent_get(&ctx, &mask, "main").unwrap();
+        assert_eq!(saved["text"], reloaded["settings"]);
+        assert_eq!(saved["sha256"], reloaded["settings_sha256"]);
         // 開頁後 Agent 改了檔案：拒絕，檔案仍是 Agent 的版本
         let base = agent_get(&ctx, &mask, "main").unwrap()["settings_sha256"]
             .as_str()
@@ -2522,9 +2814,17 @@ mod tests {
         assert!(!shown["settings"].as_str().unwrap().contains("topsecretvalue"));
         let base = shown["settings_sha256"].as_str().unwrap();
         assert_ne!(base, raw);
+        // 存含秘密的內容：回傳遮蔽後的內容與它的 SHA-256 (不回傳秘密)，之後以它為基準可以接著存
+        let saved = save(secret, base).unwrap();
+        assert!(!saved["text"].as_str().unwrap().contains("topsecretvalue"));
+        assert_eq!(
+            saved["sha256"],
+            agent_get(&ctx, &mask, "main").unwrap()["settings_sha256"]
+        );
+        let base = saved["sha256"].as_str().unwrap();
         save(b, base).unwrap();
         assert_eq!(crate::claude::read_agent_settings(&ctx.home, "main").unwrap(), b);
-        assert_eq!(audits(), 2);
+        assert_eq!(audits(), 3);
         // 大寫的 hex 在 proto 就拒絕 (位元組完全相等比對)
         let f: Result<AgentFile, _> =
             serde_json::from_value(json!({"name": "main", "file": "settings", "text": a, "base": base.to_uppercase()}));

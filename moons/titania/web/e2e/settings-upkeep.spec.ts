@@ -154,13 +154,57 @@ test("私有 registry：public 排到私有之前、移除私有前確認", asyn
   await done();
 });
 
+test("私有 registry：轉向公有時查下一個，預設關閉、開啟前說明風險、關閉不必確認", async ({ page, request }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/settings/registries");
+  const rows = page.locator("table.up-t tbody tr:not(.up-g)");
+  await expect(rows).toHaveCount(3);
+  const box = page.getByRole("checkbox", { name: "npm 的 nexus 轉向公有時查下一個" });
+  await expect(box).not.toBeChecked();
+  // 公有 registry 沒有這個選項
+  await expect(rows.nth(1).getByRole("checkbox")).toHaveCount(0);
+  await page.getByRole("button", { name: "選項的說明" }).focus();
+  await expect(page.locator(".tip-layer")).toContainText("dependency confusion");
+
+  await box.click();
+  const ask = page.getByRole("dialog", { name: "轉向公有 registry 時查下一個" });
+  await expect(ask).toContainText("同名套件會頂替它");
+  await ask.getByRole("button", { name: "取消" }).click();
+  await expect(box).not.toBeChecked();
+  await box.click();
+  await ask.getByRole("button", { name: "確認開啟" }).click();
+  await expect(box).toBeChecked();
+  await page.reload();
+  await expect(box).toBeChecked();
+  await box.click();
+  await expect(box).not.toBeChecked();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  // 新增時開啟：確認對話框寫明風險
+  await page.getByRole("button", { name: "新增", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "新增私有 registry" });
+  await dialog.getByLabel("名稱", { exact: true }).fill("gitlab");
+  await dialog.getByLabel("網址", { exact: true }).fill("https://gitlab.example.internal/npm/");
+  await dialog.getByRole("checkbox", { name: "轉向公有時查下一個" }).check();
+  await dialog.getByRole("button", { name: "新增" }).click();
+  const confirm = page.getByRole("dialog", { name: "確認新增 registry" });
+  await expect(confirm).toContainText("同名套件會頂替它");
+  await confirm.getByRole("button", { name: "確認新增" }).click();
+  await expect(page.getByRole("checkbox", { name: "npm 的 gitlab 轉向公有時查下一個" })).toBeChecked();
+  const added = ((await (await request.get("/__e2e/upkeep")).json()) as Upkeep).added;
+  expect(added).toEqual([{ ecosystem: "npm", name: "gitlab", url: "https://gitlab.example.internal/npm/", auth: "none", public_redirect: "next" }]);
+  await settle(page);
+  await done();
+});
+
 test("Agent 頁的負責的 Repository：只列這個 Agent 的、有說明，刪除前確認，以清單上的路徑原樣送出", async ({ page, request }) => {
   const done = await guard(page);
   await login(page);
   await page.goto("/#/agents/reviewer?section=repos");
   const sec = page.getByRole("region", { name: "負責的 Repository" });
   await sec.getByRole("button", { name: "負責的 Repository 的說明" }).focus();
-  await expect(sec.getByText(/push 只能推這些 repo/)).toBeVisible();
+  await expect(page.locator(".tip-layer")).toContainText("push 只能推這些 repo");
   const rows = sec.locator("table.grid tbody tr");
   await expect(rows).toHaveCount(1);
   await expect(rows.nth(0)).not.toContainText("gitlab/group/app/1/repo");
@@ -244,5 +288,32 @@ test("網路白名單：暫停留在清單上，恢復前確認；Claude Code �
   await page.getByRole("dialog", { name: "恢復網域" }).getByRole("button", { name: "恢復" }).click();
   await expect(crates).toContainText("允許");
   await expect(crates.getByRole("button", { name: "暫停" })).toBeVisible();
+  await done();
+});
+
+test("設定：編輯期間在別處改過同一個設定時，儲存前列出兩邊的值", async ({ page, request }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/settings/webui");
+  const idle = page.getByLabel("閒置登出 (分鐘)", { exact: true });
+  await expect(idle).not.toHaveValue("");
+  await idle.fill("45");
+  await request.get(`/__e2e/config?key=web.idle_minutes&value=${encodeURIComponent("20")}`);
+  const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
+  await save.click();
+  const ask = page.getByRole("dialog", { name: "蓋掉別處的修改" });
+  await expect(ask).toContainText("閒置登出 (分鐘)");
+  await expect(ask.locator(".clash-v")).toHaveText(["20", "45"]);
+  // 取消：草稿保留，再按還是會問 (不會因為重讀過就當成看過)
+  await ask.getByRole("button", { name: "取消" }).click();
+  await expect(idle).toHaveValue("45");
+  await save.click();
+  await expect(ask).toBeVisible();
+  await ask.getByRole("button", { name: "蓋掉並儲存" }).click();
+  await expect(page.getByRole("status")).toContainText("已儲存");
+  await expect(idle).toHaveValue("45");
+  await expect(save).toBeDisabled();
+  await page.reload();
+  await expect(idle).toHaveValue("45");
   await done();
 });

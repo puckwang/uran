@@ -231,6 +231,27 @@ pub struct ChatDiff {
     pub repo: RepoPath,
 }
 
+/// `chats.image`：`tool_result` 事件 `seq` 的第 `n` 張圖片 (從 0)，分段讀取的第 `part` 段 (從 0)
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatImageRead {
+    pub id: ChatId,
+    pub seq: Id,
+    #[serde(deserialize_with = "small")]
+    pub n: u64,
+    #[serde(deserialize_with = "small")]
+    pub part: u64,
+}
+
+/// 圖片的編號與段數：0..=99
+fn small<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    let v = u64::deserialize(d)?;
+    if v > 99 {
+        return Err(serde::de::Error::custom("must be 0..=99"));
+    }
+    Ok(v)
+}
+
 // ---------------------------------------------------------------- 結果
 
 /// 等待回答的權限詢問
@@ -381,6 +402,9 @@ pub struct ChatEvent {
     /// tool 的輸入 (JSON 文字)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
+    /// `tool_use`、`tool_result`：呼叫的 id，結果依它接到呼叫 (之前記錄的事件沒有)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
     /// tool 的結果是錯誤、回合失敗、權限詢問被拒絕
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub error: bool,
@@ -398,6 +422,37 @@ pub struct ChatEvent {
     /// 內容超過上限被截斷
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    /// `tool_result`：結果裡的圖片 (內容以 `chats.image` 讀)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ChatImage>,
+}
+
+/// tool 結果裡的一張圖片 (agent 提供的，類型與寬高由檔頭判斷)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, default)]
+pub struct ChatImage {
+    /// `image/png`、`image/jpeg`、`image/webp`、`image/gif`；沒有保存時為空字串
+    pub mime: String,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: u64,
+    /// 在對話的圖片檔中的位置
+    pub offset: u64,
+    /// 內容的 SHA-256 (小寫 hex)
+    pub sha256: String,
+    /// 沒有保存的原因：`off` (設定關閉)、`type`、`size`、`pixels`、`count`、`full` (這段對話的圖片已滿)、`error`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
+}
+
+/// `chats.image` 的結果：一段內容。`parts` 為 0 時圖片已清除
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ImagePart {
+    pub mime: String,
+    /// 標準 base64 (每段各自編碼)
+    pub data: String,
+    pub parts: u32,
 }
 
 /// `chats.events` 的結果

@@ -49,6 +49,9 @@ pub struct Config {
     /// Agent (身分、所屬 Environment、Auto 規則)
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub agents: std::collections::BTreeMap<String, crate::agents::AgentEntry>,
+    /// SSH 金鑰 (`uran ssh`；`crate::ssh`)，私鑰在 `secrets/ssh-<名稱>`
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub ssh: std::collections::BTreeMap<String, crate::ssh::Key>,
     /// 權限模式 (`crate::permits`)
     #[serde(default, skip_serializing_if = "Permissions::is_empty")]
     pub permissions: Permissions,
@@ -171,11 +174,18 @@ pub struct WebConfig {
     pub max_hours: u32,
     /// WebUI 對話每個回合的時限 (分鐘)；等使用者回答權限詢問的時間不計入 (最多不計入同樣的長度)
     pub chat_minutes: u32,
+    /// Agent 在使用者下次開口前，最多可以連續設定幾次稍後喚醒 (整棵 Thread 樹合計)
+    pub self_wakes: u32,
+    /// 保存 agent 讀到的圖片 (截圖)，在 WebUI 對話中顯示
+    pub chat_images: bool,
 }
 
 /// `web.chat_minutes` 的預設與範圍 (分鐘)
 pub const DEFAULT_CHAT_MINUTES: u32 = 300;
 pub const CHAT_MINUTES: std::ops::RangeInclusive<u32> = 1..=1440;
+/// `web.self_wakes` 的預設與範圍 (次)
+pub const DEFAULT_SELF_WAKES: u32 = 20;
+pub const SELF_WAKES: std::ops::RangeInclusive<u32> = 1..=1000;
 
 /// `web.idle_minutes`、`web.max_hours` 的範圍 (與 titania 共用)
 use uran_web_proto::wire::{IDLE_MINUTES as WEB_IDLE_MINUTES, MAX_HOURS as WEB_MAX_HOURS};
@@ -190,6 +200,8 @@ impl Default for WebConfig {
             idle_minutes: 30,
             max_hours: 12,
             chat_minutes: DEFAULT_CHAT_MINUTES,
+            self_wakes: DEFAULT_SELF_WAKES,
+            chat_images: true,
         }
     }
 }
@@ -206,6 +218,7 @@ impl WebConfig {
             ("idle_minutes", self.idle_minutes, WEB_IDLE_MINUTES),
             ("max_hours", self.max_hours, WEB_MAX_HOURS),
             ("chat_minutes", self.chat_minutes, CHAT_MINUTES),
+            ("self_wakes", self.self_wakes, SELF_WAKES),
         ] {
             if !range.contains(&v) {
                 return Err(Error::new(format!(
@@ -416,6 +429,11 @@ pub struct GitlabConfig {
     /// push 的秘密掃描找到 key 形狀 (`glpat-`、`PRIVATE KEY` 等)：`block` (預設，擋下) 或 `notify` (照常 push，
     /// 通知管理者並寫稽核)。已設定的秘密一律擋下，不受這個設定影響
     pub push_key_shapes: String,
+    /// push 是否改到 CI 以 merge base 比對的專案 (id、`group/project`，或 `*` 全部)：只看 agent 自己的修改。
+    /// 其他專案與預設分支最新的 commit 比對
+    pub push_ci_merge_base: Vec<ProjectRef>,
+    /// push 的秘密與 LFS 掃描略過 merge 進來、已在 GitLab 上的內容的專案 (同上)。其他專案全部掃
+    pub push_merge_own_only: Vec<ProjectRef>,
 }
 
 /// `[gitlab.exclude]`：排除的專案 (id 或 `group/project`) 與群組 (含子群組)。core 與 oberon 都檢查
@@ -776,6 +794,8 @@ impl Default for GitlabConfig {
             comment_any: "ask".into(),
             push_foreign: "ask".into(),
             push_key_shapes: "block".into(),
+            push_ci_merge_base: Vec::new(),
+            push_merge_own_only: Vec::new(),
             comment_filters: CommentFiltersConfig::default(),
         }
     }
@@ -919,13 +939,28 @@ pub fn valid_gitlab_path(s: &str, min_segments: usize) -> bool {
     (1..=255).contains(&s.len())
         && parts.len() >= min_segments
         && parts.iter().all(|p| {
-            !p.is_empty()
-                && *p != "."
-                && *p != ".."
-                && !p.starts_with(['-', '.'])
+            // `.github` 可以；只有 `.` 的 (`.`、`..`) 與 `.git` (GitLab 也不接受 `.git` 結尾的名稱) 不行
+            p.bytes().any(|b| b != b'.')
+                && !p.starts_with('-')
+                && !(p.starts_with('.') && p.to_ascii_lowercase().ends_with(".git"))
                 && p.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
         })
+}
+
+/// 專案路徑對應的本機資料夾 (與 oberon 相同的規則)：`.` 開頭的區段前面加 `-` (`g/.claude` → `g/-.claude`)，
+/// workspace 內不會因此出現 `.git`、`.claude` 等有特殊意義的名稱。GitLab 的名稱不以 `-` 開頭，不會與其他專案撞名
+pub fn local_project_path(path: &str) -> String {
+    path.split('/')
+        .map(|p| {
+            if p.starts_with('.') {
+                format!("-{p}")
+            } else {
+                p.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// 分支前綴 (與 oberon 相同)：`[a-z0-9._-/]`，以 `/` 或 `-` 結尾，1..=64 字元，不含 `..`、`//`、`/.`、`/-`。
@@ -984,11 +1019,64 @@ fn both<T: Clone>(a: &[T], b: &[T], eq: impl Fn(&T, &T) -> bool) -> Vec<T> {
     a.iter().filter(|x| b.iter().any(|y| eq(x, y))).cloned().collect()
 }
 
+/// 兩邊都允許的範圍：兩邊都有的項目，以及一邊有、另一邊的群組涵蓋的較窄項目 (`a` 縮成 `a/b` 或 `a/p` 時立即以較窄的生效)。
+/// 專案 id 看不出在哪個群組，只在兩邊都有時保留 (fail closed)
+fn both_scopes(a: &GitlabConfig, b: &GitlabConfig) -> (Vec<ProjectRef>, Vec<String>) {
+    let under = |path: &str, groups: &[String]| groups.iter().any(|g| under_group(path, g));
+    let project = |p: &ProjectRef, groups: &[String]| matches!(p, ProjectRef::Path(p) if under(p, groups));
+    let mut projects = both(&a.projects, &b.projects, same_project);
+    let mut groups = both(&a.groups, &b.groups, |x, y| x.eq_ignore_ascii_case(y));
+    for (x, y) in [(a, b), (b, a)] {
+        projects.extend(x.projects.iter().filter(|p| project(p, &y.groups)).cloned());
+        groups.extend(x.groups.iter().filter(|g| under(g, &y.groups)).cloned());
+    }
+    (
+        either(&projects, &[], same_project),
+        either(&groups, &[], |x, y| x.eq_ignore_ascii_case(y)),
+    )
+}
+
 /// 兩份清單合併 (去掉重複)
 fn either<T: Clone>(a: &[T], b: &[T], eq: impl Fn(&T, &T) -> bool) -> Vec<T> {
-    let mut out = a.to_vec();
-    out.extend(b.iter().filter(|y| !a.iter().any(|x| eq(x, y))).cloned());
+    let mut out: Vec<T> = Vec::new();
+    for y in a.iter().chain(b) {
+        if !out.iter().any(|x| eq(x, y)) {
+            out.push(y.clone());
+        }
+    }
     out
+}
+
+/// [`GitlabConfig::push_ci_merge_base`] 等專案清單中代表全部專案的項目
+pub const ALL_PROJECTS: &str = "*";
+
+/// 清單含 `*` (全部專案)
+fn lists_all(list: &[ProjectRef]) -> bool {
+    list.iter()
+        .any(|p| matches!(p, ProjectRef::Path(s) if s == ALL_PROJECTS))
+}
+
+/// 專案在清單內：id 或路徑相同 (不分大小寫)，或清單含 `*`。只看完全相同的，不含群組
+pub fn lists_project(list: &[ProjectRef], id: u64, path: &str) -> bool {
+    lists_all(list)
+        || list.iter().any(|p| match p {
+            ProjectRef::Id(n) => *n == id,
+            ProjectRef::Path(s) => s.eq_ignore_ascii_case(path),
+        })
+}
+
+/// 兩份清單都有的 (`*` 含全部)。同一個專案以 id 與路徑各寫一次時不當作相同 (較嚴)
+fn both_lists(a: &[ProjectRef], b: &[ProjectRef]) -> Vec<ProjectRef> {
+    match (lists_all(a), lists_all(b)) {
+        (true, _) => b.to_vec(),
+        (_, true) => a.to_vec(),
+        _ => both(a, b, same_project),
+    }
+}
+
+/// `new` 有 `old` 沒有的專案
+pub fn projects_added(old: &[ProjectRef], new: &[ProjectRef]) -> bool {
+    !lists_all(old) && new.iter().any(|n| !old.iter().any(|o| same_project(o, n)))
 }
 
 fn same_project(a: &ProjectRef, b: &ProjectRef) -> bool {
@@ -1029,8 +1117,7 @@ impl GitlabConfig {
         g.trusted_users = both(&self.trusted_users, &now.trusted_users, names);
         g.mr.trusted_users = Some(both(self.trusted_list("mr"), now.trusted_list("mr"), names));
         g.issue.trusted_users = Some(both(self.trusted_list("issue"), now.trusted_list("issue"), names));
-        g.projects = both(&self.projects, &now.projects, same_project);
-        g.groups = both(&self.groups, &now.groups, names);
+        (g.projects, g.groups) = both_scopes(self, now);
         g.exclude.projects = either(&self.exclude.projects, &now.exclude.projects, same_project);
         g.exclude.groups = either(&self.exclude.groups, &now.exclude.groups, names);
         let (a, b) = (&self.allow, &now.allow);
@@ -1050,6 +1137,7 @@ impl GitlabConfig {
         g.issue.allow_untrusted_creators = self.issue.allow_untrusted_creators && now.issue.allow_untrusted_creators;
         g.mr.large_mr = stricter_of(&self.mr.large_mr, &now.mr.large_mr, &["skip", "ask", "review"]);
         g.mr.max_changed_files = self.mr.max_changed_files.min(now.mr.max_changed_files);
+        g.mr.comment_draft = self.mr.comment_draft || now.mr.comment_draft;
         g.repo_claude.keep = both(&self.repo_claude.keep, &now.repo_claude.keep, same);
         g.comment_visibility = stricter_of(
             &self.comment_visibility,
@@ -1062,6 +1150,8 @@ impl GitlabConfig {
         }
         g.push_foreign = stricter_of(&self.push_foreign, &now.push_foreign, &["deny", "ask", "allow"]);
         g.push_key_shapes = stricter_of(&self.push_key_shapes, &now.push_key_shapes, &["block", "notify"]);
+        g.push_ci_merge_base = both_lists(&self.push_ci_merge_base, &now.push_ci_merge_base);
+        g.push_merge_own_only = both_lists(&self.push_merge_own_only, &now.push_merge_own_only);
         let (a, b) = (&self.comment_filters, &now.comment_filters);
         g.comment_filters = CommentFiltersConfig {
             refs: a.refs || b.refs,
@@ -1289,24 +1379,34 @@ impl GitlabConfig {
         if !valid_policy(&self.force_push) {
             return bad("force_push must be deny, ask or allow");
         }
-        if self.force_push_branches.len() > MAX_GITLAB_LIST
-            || !self.force_push_branches.iter().all(|p| valid_branch_pattern(p))
-        {
-            return bad("force_push_branches must be branch patterns (at most 100; * is a wildcard)");
+        if self.force_push_branches.len() > MAX_GITLAB_LIST {
+            return bad("force_push_branches: at most 100 branch patterns");
+        }
+        if let Some(p) = self.force_push_branches.iter().find(|p| !valid_branch_pattern(p)) {
+            return bad(&format!(
+                "force_push_branches must be branch patterns (* is a wildcard): {p:?}"
+            ));
         }
         if !self.bot_username.is_empty() && !valid_gitlab_username(&self.bot_username) {
-            return bad("invalid bot_username");
+            return bad(&format!(
+                "bot_username must be 1..=255 letters, digits, '.', '_' or '-' (without @): {:?}",
+                self.bot_username
+            ));
         }
         if !valid_branch_prefix(&self.branch_prefix) {
             return bad("branch_prefix must be lowercase like uran/ (ending with / or -)");
         }
+        if let Some(p) = self.extra_branch_prefixes.iter().find(|p| !valid_branch_prefix(p)) {
+            return bad(&format!(
+                "extra_branch_prefixes must be prefixes like fix/ (lowercase, ending with / or -): {p:?}"
+            ));
+        }
         let prefixes = self.branch_prefixes();
         if self.extra_branch_prefixes.len() > MAX_BRANCH_PREFIXES
-            || !self.extra_branch_prefixes.iter().all(|p| valid_branch_prefix(p))
             || prefixes.iter().enumerate().any(|(i, p)| prefixes[..i].contains(p))
         {
             return bad(&format!(
-                "extra_branch_prefixes must be at most {MAX_BRANCH_PREFIXES} distinct prefixes like fix/ (lowercase, ending with / or -)"
+                "extra_branch_prefixes must be at most {MAX_BRANCH_PREFIXES} distinct prefixes, different from branch_prefix"
             ));
         }
         if !(60..=3600).contains(&self.poll_interval) {
@@ -1333,18 +1433,36 @@ impl GitlabConfig {
             ProjectRef::Id(n) => *n > 0,
             ProjectRef::Path(s) => valid_gitlab_path(s, 2),
         };
-        if !self.projects.iter().all(project_ok) {
-            return bad("projects must be positive ids or group/project paths");
+        if self.exclude.projects.len() > MAX_GITLAB_LIST || self.exclude.groups.len() > MAX_GITLAB_LIST {
+            return bad("exclude: at most 100 projects and 100 groups");
         }
-        if !self.groups.iter().all(|g| valid_gitlab_path(g, 1)) {
-            return bad("groups must be group paths");
+        for (name, list) in [
+            ("push_ci_merge_base", &self.push_ci_merge_base),
+            ("push_merge_own_only", &self.push_merge_own_only),
+        ] {
+            let ok = |p: &ProjectRef| project_ok(p) || matches!(p, ProjectRef::Path(s) if s == ALL_PROJECTS);
+            if list.len() > MAX_GITLAB_LIST || !list.iter().all(ok) {
+                return bad(&format!(
+                    "{name} must be at most 100 positive project ids, group/project paths or * (all projects)"
+                ));
+            }
         }
-        if self.exclude.projects.len() > MAX_GITLAB_LIST
-            || self.exclude.groups.len() > MAX_GITLAB_LIST
-            || !self.exclude.projects.iter().all(project_ok)
-            || !self.exclude.groups.iter().all(|g| valid_gitlab_path(g, 1))
-        {
-            return bad("exclude: at most 100 projects (ids or group/project) and 100 group paths");
+        for (at, projects, groups) in [
+            ("", &self.projects, &self.groups),
+            ("exclude.", &self.exclude.projects, &self.exclude.groups),
+        ] {
+            if let Some(p) = projects.iter().find(|p| !project_ok(p)) {
+                let shown = match p {
+                    ProjectRef::Id(n) => n.to_string(),
+                    ProjectRef::Path(s) => format!("{s:?}"),
+                };
+                return bad(&format!(
+                    "{at}projects must be positive ids or group/project paths: {shown}"
+                ));
+            }
+            if let Some(g) = groups.iter().find(|g| !valid_gitlab_path(g, 1)) {
+                return bad(&format!("{at}groups must be group paths like group/subgroup: {g:?}"));
+            }
         }
         for (name, label) in [("mr", &self.mr.label), ("issue", &self.issue.label)] {
             if !label.is_empty() && !valid_trigger_label(label) {
@@ -1477,17 +1595,23 @@ impl Config {
         self.check()?;
         check_apt_packages(&self.agent.apt_packages)?;
         check_lsp(&self.agent.lsp)?;
+        crate::ssh::check(self)?;
         check_decoy_locations(&self.agent.decoy_locations)
     }
 
-    pub fn save(&self, home: &Home) -> Result<()> {
+    /// 存檔會不會被拒絕：先改動秘密、容器的指令在動手前呼叫
+    pub fn check_saving(&self) -> Result<()> {
         if let Some(p) = &self.pending_migration {
             return Err(Error::new(format!(
                 "settings.toml needs a confirmed migration first ({} {}): {}\nrun: uran config migrate --yes",
                 p.id, p.name, p.reason
             )));
         }
-        self.check_savable()?;
+        self.check_savable()
+    }
+
+    pub fn save(&self, home: &Home) -> Result<()> {
+        self.check_saving()?;
         let err = |e: &dyn std::fmt::Display| Error::new(format!("{}: {e}", home::SETTINGS));
         let mut table = toml::Table::try_from(self).map_err(|e| err(&e))?;
         table.insert(
@@ -1502,7 +1626,9 @@ impl Config {
     pub fn check(&self) -> Result<()> {
         let text = |field: &str, v: &str| -> Result<()> {
             if v.is_empty() || v.len() > 128 || v.chars().any(|c| c.is_control() || c == '$') {
-                return Err(Error::new(format!("{field}: invalid value {v:?}")));
+                return Err(Error::new(format!(
+                    "{field}: expected 1..=128 bytes without $ or control characters: {v:?}"
+                )));
             }
             Ok(())
         };
@@ -1517,7 +1643,9 @@ impl Config {
         let cpus = |field: &str, v: &str| -> Result<()> {
             match v.parse::<f64>() {
                 Ok(n) if n > 0.0 && n <= 1024.0 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.') => Ok(()),
-                _ => Err(Error::new(format!("{field}: expected a positive number: {v:?}"))),
+                _ => Err(Error::new(format!(
+                    "{field}: expected a number above 0 and at most 1024, like 4 or 1.5: {v:?}"
+                ))),
             }
         };
         size("agent.memory", &self.agent.memory)?;
@@ -1637,7 +1765,41 @@ mod tests {
         now.comment_any = "deny".into();
         now.force_push = "deny".into();
         now.mr.allow_untrusted_creators = false;
+        now.mr.comment_draft = true;
         let g = start.stricter(&now);
+        // 專案清單：兩邊都有的才算；`*` 是全部
+        let lists = |l: &[ProjectRef]| GitlabConfig {
+            push_ci_merge_base: l.to_vec(),
+            push_merge_own_only: l.to_vec(),
+            ..start.clone()
+        };
+        let path = |p: &str| ProjectRef::Path(p.into());
+        let (all, some, other) = (
+            lists(&[path("*")]),
+            lists(&[ProjectRef::Id(7), path("g/p")]),
+            lists(&[path("G/P"), ProjectRef::Id(8)]),
+        );
+        for (a, b, want) in [
+            (&all, &some, vec![ProjectRef::Id(7), path("g/p")]),
+            (&some, &all, vec![ProjectRef::Id(7), path("g/p")]),
+            (&all, &start, vec![]),
+            (&start, &all, vec![]),
+        ] {
+            let g = a.stricter(b);
+            assert_eq!((&g.push_ci_merge_base, &g.push_merge_own_only), (&want, &want));
+        }
+        for g in [some.stricter(&other), other.stricter(&some)] {
+            for l in [&g.push_ci_merge_base, &g.push_merge_own_only] {
+                assert!(lists_project(l, 99, "g/P") && !lists_project(l, 7, "x/y") && !lists_project(l, 8, "x/y"));
+            }
+        }
+        // 只有完全相同的專案：群組、前綴、空的路徑 (舊的登記) 不算
+        for (id, p) in [(1, "g/p/sub"), (1, "g/pp"), (1, "g"), (1, ""), (0, "")] {
+            assert!(!lists_project(&some.push_ci_merge_base, id, p), "{id} {p}");
+        }
+        assert!(lists_project(&all.push_ci_merge_base, 1, "") && !lists_project(&[], 7, "g/p"));
+        assert!(g.mr.comment_draft);
+        assert!(now.stricter(&start).mr.comment_draft, "turning it off is a loosening");
         assert!(!g.allow.push && !g.allow.comment && g.allow.clone);
         assert!(g.trusted_for("mr", "alice") && g.trusted_for("issue", "ALICE"));
         assert!(!g.trusted_for("mr", "bob") && !g.trusted_for("issue", "Bob"));
@@ -1660,6 +1822,28 @@ mod tests {
         narrow.groups.clear();
         let g = start.stricter(&narrow);
         assert!(g.contains(7, "x/y") && !g.contains(8, "g/p") && !g.contains(1, "team/a"));
+
+        // 群組縮成子群組或其中的專案：較窄的立即生效，其他的立即不在範圍內；反過來 (放寬) 仍是較窄的
+        let mut narrow = start.clone();
+        narrow.projects = vec![ProjectRef::Path("Team/x/p".into()), ProjectRef::Id(9)];
+        narrow.groups = vec!["TEAM/a".into(), "teams".into(), "te".into()];
+        for g in [start.stricter(&narrow), narrow.stricter(&start)] {
+            assert!(g.contains(1, "team/a/p") && g.contains(2, "team/a/b/p") && g.contains(3, "team/x/p"));
+            for (id, out) in [
+                (4, "team/b"),
+                (4, "team/x/q"),
+                (4, "team/ab/p"),
+                (4, "teams/p"),
+                (4, "g/p"),
+            ] {
+                assert!(!g.contains(id, out), "{out}");
+            }
+            assert!(
+                !g.contains(7, "x/y") && !g.contains(9, "x/z"),
+                "ids are kept only when both have them"
+            );
+            assert_eq!((g.projects.len(), g.groups.len()), (1, 1));
+        }
 
         // 關閉、改 url、未知的政策值 (手動修改)：視為最嚴格
         let off = GitlabConfig {
@@ -2359,6 +2543,18 @@ allow_untrusted_creators = true
         assert!(valid_gitlab_path(&path(255), 2));
         assert!(!valid_gitlab_path(&path(256), 2));
         assert!(!valid_gitlab_path("only", 2), "project needs 2 segments");
+        for ok in ["g/.github", ".g/.claude", "g/..x", "g/x.git"] {
+            assert!(valid_gitlab_path(ok, 2), "{ok}");
+        }
+        for bad in [
+            "g/.", "g/..", "../g/p", "g/../p", "g/...", "g/.git", "g/.GIT", ".Git/p", "g/.x.git", "g/-p", "g/.p/",
+            "g/%2e%2e", "g\\.p/x",
+        ] {
+            assert!(!valid_gitlab_path(bad, 2), "{bad}");
+        }
+        // 本機的資料夾：與 oberon 的 `local_project_path` 相同
+        assert_eq!(local_project_path("g/sub/app.x"), "g/sub/app.x");
+        assert_eq!(local_project_path(".g/.Claude/..x"), "-.g/-.Claude/-..x");
         assert!(valid_gitlab_path("only", 1), "group needs 1");
         // branch_prefix：1..=64，必須以 / 或 - 結尾
         assert!(!valid_branch_prefix(""));
@@ -2525,5 +2721,62 @@ allow_untrusted_creators = true
         };
         assert!(cfg.save(&home).unwrap_err().0.contains("uran config migrate --yes"));
         assert!(!home.path(home::SETTINGS).exists());
+    }
+
+    /// 錯誤訊息說明規則並指出不合格的那一項
+    #[test]
+    fn errors_name_the_rule_and_the_bad_entry() {
+        let agent = |f: fn(&mut Config)| {
+            let mut c = Config::default();
+            f(&mut c);
+            c.check().unwrap_err().0
+        };
+        assert!(agent(|c| c.agent.cpus = "2000".into()).contains("at most 1024"));
+        let e = agent(|c| c.agent.git_user_name = "a$b".into());
+        assert!(e.contains("without $") && e.contains("\"a$b\""), "{e}");
+        let gitlab = |f: fn(&mut GitlabConfig)| {
+            let mut c = GitlabConfig::default();
+            f(&mut c);
+            c.check().unwrap_err().0
+        };
+        for (e, rule, item) in [
+            (
+                gitlab(|c| c.bot_username = "my bot".into()),
+                "letters, digits",
+                "\"my bot\"",
+            ),
+            (
+                gitlab(|c| c.projects = vec![ProjectRef::Path("g/p".into()), ProjectRef::Path("solo".into())]),
+                "group/project paths",
+                "\"solo\"",
+            ),
+            (
+                gitlab(|c| c.groups = vec!["g".into(), "a//b".into()]),
+                "group paths",
+                "\"a//b\"",
+            ),
+            (
+                gitlab(|c| c.exclude.groups = vec!["-x".into()]),
+                "exclude.groups",
+                "\"-x\"",
+            ),
+            (
+                gitlab(|c| c.exclude.projects = vec![ProjectRef::Id(0)]),
+                "exclude.projects",
+                ": 0",
+            ),
+            (
+                gitlab(|c| c.force_push_branches = vec!["ok/*".into(), "a b".into()]),
+                "branch patterns",
+                "\"a b\"",
+            ),
+            (
+                gitlab(|c| c.extra_branch_prefixes = vec!["fix/".into(), "Feat/".into()]),
+                "lowercase",
+                "\"Feat/\"",
+            ),
+        ] {
+            assert!(e.contains(rule) && e.contains(item), "{e}");
+        }
     }
 }

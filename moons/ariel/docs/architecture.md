@@ -14,7 +14,8 @@ agent 容器所在的 internal network 沒有對外路由，所有對外 HTTPS �
 ```
 agent ──HTTPS_PROXY──▶ Ariel (Squid :3128)
                          │ 1. 來源要在私有網段 agent_net
-                         │ 2. port 要為 80／443，CONNECT 只允許 443
+                         │ 2. ports.conf 的 host:port：來源、port、主機都符合就放行
+                         │    其他 port 要為 80／443，CONNECT 只允許 443
                          │ 3. 依 access.conf：來源 IP 對應的白名單要含目的網域
                          │    以 dstdomain -n 比對，不查 DNS
                          │    未掛載 access.conf 時用 allowlist
@@ -31,17 +32,18 @@ agent ──HTTPS_PROXY──▶ Ariel (Squid :3128)
 | 冒用其他來源的白名單 | 以 `src` 依 TCP 來源 IP 判斷 |
 | | 不採用 `X-Forwarded-For` |
 | | IP 的分配由部署端保證，例如 uran 的固定 IP |
-| 經 DNS 帶出資料 | `http_access` 不使用 `dst` 類 ACL，白名單判斷前不做 DNS 查詢 |
+| 經 DNS 帶出資料 | 白名單判斷前不做 DNS 查詢；`dst` 只在 `host:port` 的來源、port、主機都符合後才用 |
+| `host:port` 的名稱指向 loopback、metadata 或內部服務 | 解析後以 `dst` 拒絕這些位址 |
 | 以 IP 繞過網域白名單 | `dstdomain -n`：目的地為 IP 時不反查 PTR，一律不符合 |
 | 子網域、前後綴混淆 | `dstdomain` 精確比對 |
 | | 只有 `.` 開頭的項目才包含子網域 |
 | 偽造 Host header | 只依 CONNECT 目標或請求網址判斷，不採用 Host header |
-| 經非標準 port 建立通道 | CONNECT 只允許 443，其他請求只允許 80、443 |
+| 經非標準 port 建立通道 | CONNECT 只允許 443，其他請求只允許 80、443；例外只有 `ports.conf` 列出的 `host:port`，只限 CONNECT |
 | 洩漏 client 資訊 | `via off`、`forwarded_for delete`、隱藏版本字串 |
 | proxy 被入侵後提權 | 以 `squid` 使用者執行、`cap_drop: ALL`、`no-new-privileges`、唯讀 root filesystem |
 | 被外部網段使用 | 只接受私有網段來源 |
 | 其他服務借用 proxy | Squid 監聽所有介面，接受所有私有網段 |
-| | 對外網路 `outbound` 上只有 egress、portia、egress-oberon |
+| | 對外網路 `outbound` 上只有 egress、portia、egress-oberon 與一次性的 egress-github (`uran claude add github:` 時) |
 | | agent 不在對外網路上，見[網路](../../../docs/architecture.md#網路) |
 
 ## 已知限制

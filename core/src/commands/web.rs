@@ -52,7 +52,7 @@ const MAX_INFLIGHT: usize = wire::MAX_INFLIGHT;
 /// 清單類 op 最多回傳的筆數 (新到舊)
 pub(super) const LIST_MAX: usize = 200;
 /// 清單回覆的累計大小上限 (序列化後)：整行須在 [`wire::MAX_LINE`] 以內 (agent 寫的長摘要不能讓整個清單失敗)
-const LIST_BYTES: usize = 768 * 1024;
+pub(super) const LIST_BYTES: usize = 768 * 1024;
 /// 回給 titania 的單一文字欄位上限 (字元)
 const MAX_FIELD_CHARS: usize = 2000;
 /// 清單中任務內文的上限 (字元)：整個回覆須在一行 1 MiB 以內
@@ -64,7 +64,7 @@ const MAX_AUDIT_QUERY: u64 = 64 * 1024 * 1024;
 /// 任務事件最多掃描的筆數
 const MAX_TASK_EVENTS: usize = 100_000;
 /// 秘密遮蔽：短於此長度的值不比對 (避免把一般文字當成秘密)
-const MIN_SECRET_LEN: usize = 8;
+const MIN_SECRET_LEN: usize = secrets::MIN_SECRET_LEN;
 /// 容器標籤的確認結果沿用的秒數 (轉送時每條連線都要確認，避免每次多一次 exec)
 const LABEL_TTL: Duration = Duration::from_secs(10);
 /// 回覆給 titania 的內部錯誤 (細節只寫 daemon.log)
@@ -304,8 +304,14 @@ fn open(ctx: &Context) -> Result<ExitCode> {
     }
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     let target = url(&ctx.cfg.web.hostname, port);
-    process::run(Command::new(opener).arg(&target))?;
+    // 先印網址：沒有桌面的主機 (沒有 xdg-open) 也看得到，可自行開啟
     println!("{target}");
+    if let Err(e) = process::run(Command::new(opener).arg(&target)) {
+        eprintln!(
+            "[uran] warning: could not open a browser: {}",
+            crate::sanitize::terminal_safe(&e.0)
+        );
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -398,39 +404,78 @@ fn check_label(ctx: &Context) -> Result<()> {
     }
 }
 
+/// daemon 啟動 WebUI 的結果 (`{pid, error}`)：`uran start`、`uran status` 讀取 ([`failure`])
+const REPORT_FILE: &str = "state/web.json";
+
+fn report(ctx: &Context, result: std::result::Result<(), &str>) {
+    let v = json!({"pid": std::process::id(), "error": result.err()});
+    if let Err(e) = crate::home::write_atomic(&ctx.path(REPORT_FILE), v.to_string().as_bytes()) {
+        dlog!("web: {}", crate::sanitize::terminal_safe(&e.0));
+    }
+}
+
+/// 執行中的 daemon (`pid`) 的 WebUI：`None` 為還沒回報 (或是之前的 daemon 寫的)，`Some(None)` 為已在監聽，
+/// `Some(Some(原因))` 為沒有啟動
+pub fn failure(ctx: &Context, pid: u32) -> Option<Option<String>> {
+    let text = std::fs::read_to_string(ctx.path(REPORT_FILE)).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    (v["pid"].as_u64() == Some(u64::from(pid))).then(|| {
+        v["error"].as_str().map(|why| {
+            let why = why.strip_prefix("the WebUI is not started: ").unwrap_or(why);
+            crate::sanitize::terminal_safe(why)
+        })
+    })
+}
+
+/// `uran status` 的 WebUI 一行；停用時為 `None`
+pub fn status_line(ctx: &Context, daemon: Option<u32>) -> Option<String> {
+    if !ctx.cfg.web.enabled {
+        return None;
+    }
+    let Some(pid) = daemon else {
+        return Some("webui: not running (uran start)".into());
+    };
+    Some(match failure(ctx, pid) {
+        Some(None) => format!("webui: {}", url(&ctx.cfg.web.hostname, ctx.cfg.web.port)),
+        Some(Some(why)) => format!("webui: NOT running: {why}; fix it and run `uran start`"),
+        // 升級後延後重啟的舊版 daemon 不回報
+        None if super::daemon::outdated(ctx).is_some() => {
+            "webui: unknown until the core daemon restarts (it still runs the old version or settings; run `uran start`)"
+                .into()
+        }
+        None => "webui: no report from the core daemon (see `uran logs daemon`)".into(),
+    })
+}
+
 /// daemon 的 WebUI：轉送與控制通道 (不返回)。前置條件不符或 port 綁不到時記錄原因後返回。
 pub fn serve_daemon(ctx: &Context, secrets: &[String]) {
-    let web = match prepare(ctx) {
-        Ok(Some(w)) => w,
-        Ok(None) => return,
-        Err(why) => {
-            dlog!("{why}");
-            return;
-        }
-    };
-    let listeners = match listen(web.port) {
-        Ok(l) => l,
-        Err(e) => {
-            dlog!(
+    let started = prepare(ctx).and_then(|web| {
+        let Some(web) = web else { return Ok(None) };
+        let listeners = listen(web.port).map_err(|e| {
+            format!(
                 "the WebUI is not started: cannot listen on 127.0.0.1 and [::1] port {} ({e}); \
                  free the port or change web.port",
                 web.port
-            );
+            )
+        })?;
+        let engine = ctx.engine().map_err(|e| format!("the WebUI is not started: {}", e.0))?;
+        Ok(Some((web, listeners, engine)))
+    });
+    let (web, listeners, engine) = match started {
+        Ok(Some(s)) => s,
+        Ok(None) => return,
+        Err(why) => {
+            dlog!("{why}");
+            report(ctx, Err(&why));
             return;
         }
     };
+    report(ctx, Ok(()));
     dlog!(
         "WebUI listening on 127.0.0.1 and [::1] port {} ({})",
         web.port,
         url(web.hostname.as_str(), web.port)
     );
-    let engine = match ctx.engine() {
-        Ok(e) => e,
-        Err(e) => {
-            dlog!("the WebUI is not started: {}", e.0);
-            return;
-        }
-    };
     let checked: Mutex<Option<Instant>> = Mutex::new(None);
     let label_ok = || {
         let mut last = checked.lock().unwrap_or_else(|e| e.into_inner());
@@ -458,13 +503,15 @@ pub fn serve_daemon(ctx: &Context, secrets: &[String]) {
         }
     };
     let active = Arc::new(AtomicUsize::new(0));
+    // 跨通道的重新連線共用：之後在網頁寫入的秘密一直遮蔽到 daemon 結束
+    let mask = Masker::new(secrets);
     std::thread::scope(|scope| {
         for l in listeners {
             let (active, make) = (&active, &make);
             scope.spawn(move || forward::serve_counted(l, forward::MAX_CONNECTIONS, active, make));
         }
-        let web = &web;
-        scope.spawn(move || daemon::reconnect_forever("titania", || session(ctx, web, secrets)));
+        let (web, mask) = (&web, &mask);
+        scope.spawn(move || daemon::reconnect_forever("titania", || session(ctx, web, mask)));
     });
 }
 
@@ -473,7 +520,7 @@ pub fn pipe_args() -> [&'static str; 5] {
     ["exec", "-i", CONTAINER, PROGRAM, "pipe"]
 }
 
-fn session(ctx: &Context, web: &Web, secrets: &[String]) -> Result<()> {
+fn session(ctx: &Context, web: &Web, mask: &Masker) -> Result<()> {
     check_label(ctx)?;
     // 自備憑證優先 (prepare 已確認不是 localhost、*.localhost 時一定有)；titania 再驗證 SAN 與私鑰配對
     let custom = tls::custom_web(&ctx.home)?;
@@ -493,9 +540,19 @@ fn session(ctx: &Context, web: &Web, secrets: &[String]) -> Result<()> {
     };
     let init = init_line(web, cert_pem, key_pem);
     let child = daemon::spawn_control(ctx, CONTAINER, PROGRAM)?;
-    let mask = Masker::new(secrets);
+    serve_control(ctx, mask, child, &init, renew_at)
+}
+
+/// 一次連線：`mask` 由呼叫端持有 (重新連線後仍含這段期間寫入的秘密)
+fn serve_control(
+    ctx: &Context,
+    mask: &Masker,
+    child: std::process::Child,
+    init: &str,
+    until_ms: Option<i64>,
+) -> Result<()> {
     let limiter = Limiter::default();
-    channel_until(child, &init, &|line| handle(ctx, &mask, &limiter, line), renew_at)
+    channel_until(child, init, &|line| handle(ctx, mask, &limiter, line), until_ms)
 }
 
 pub fn init_line(web: &Web, cert_pem: String, key_pem: String) -> String {
@@ -727,7 +784,11 @@ impl OpClass {
             Op::SecretsSet(_) | Op::UpstreamsAdd(_) => OpClass::Secret,
             Op::WebView(_) => OpClass::View,
             Op::GitLabUpdate(_) | Op::GitLabWatch(_) => OpClass::GitLabWrite,
-            Op::GitLabList(_) | Op::GitLabItem(_) | Op::GitLabMine(_) | Op::GitLabWatchList(_) => OpClass::GitLabRead,
+            Op::GitLabList(_)
+            | Op::GitLabItem(_)
+            | Op::GitLabMilestones(_)
+            | Op::GitLabMine(_)
+            | Op::GitLabWatchList(_) => OpClass::GitLabRead,
             // 開啟紀錄：不計入 GitLab 的上限 (同一個項目 10 秒內只記一次)
             Op::GitLabSeen(_) => OpClass::Read,
             _ if op.starts_turn() => OpClass::Turn,
@@ -898,10 +959,10 @@ impl Masker {
         self.text(s, MAX_FIELD_CHARS)
     }
 
-    /// 含已設定的秘密 (原文、base64、hex) 或 key 樣式 ([`crate::sanitize::leaks_secret`])
-    pub(super) fn leaks(&self, s: &str) -> bool {
+    /// 含已設定的秘密 (原文、base64、hex；[`crate::sanitize::has_secret`])
+    pub(super) fn has_secret(&self, s: &str) -> bool {
         let secrets = self.secrets.read().unwrap_or_else(|e| e.into_inner());
-        crate::sanitize::leaks_secret(s, &secrets)
+        crate::sanitize::has_secret(s, &secrets)
     }
 }
 
@@ -974,6 +1035,13 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         }
         Op::TasksAnswer(a) => {
             let s = store()?;
+            // 不能回答的 (不存在、已回答、任務已取消) 不寫稽核
+            let id = id_i64(a.question_id);
+            if !s.open_questions().map_err(internal)?.iter().any(|q| q.id == id) {
+                return Err(format!(
+                    "question {id} does not exist or is no longer waiting for an answer"
+                ));
+            }
             audit_first(
                 ctx,
                 "web",
@@ -981,11 +1049,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 json!({"op": "tasks.answer", "question_id": a.question_id.get()}),
             )?;
             let task = s
-                .answer(
-                    id_i64(a.question_id),
-                    a.text.as_str(),
-                    &format!("web:{}", actor.as_str()),
-                )
+                .answer(id, a.text.as_str(), &format!("web:{}", actor.as_str()))
                 .map_err(|e| mask.field(&e.0))?;
             Ok(json!({"task": task}))
         }
@@ -1053,12 +1117,13 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 json!({"op": "tasks.reopen", "task_id": a.id.get(), "loosening": true}),
             )?;
             let thread = s
-                .reopen(id_i64(a.id), &format!("web:{}", actor.as_str()))
+                .reopen(&load_cfg(ctx)?.agents, id_i64(a.id), &format!("web:{}", actor.as_str()))
                 .map_err(|e| mask.field(&e.0))?;
             Ok(json!({"thread": thread}))
         }
         Op::GitLabList(a) => super::web_gitlab::list(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a),
         Op::GitLabItem(a) => super::web_gitlab::item(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, a),
+        Op::GitLabMilestones(a) => super::web_gitlab::milestones(ctx, &*super::web_gitlab::link(ctx)?, mask, a),
         Op::GitLabMine(a) => super::web_gitlab::mine(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a),
         Op::GitLabWatchList(_) => super::web_gitlab::watch_list(ctx, &store()?, mask, actor),
         Op::GitLabUpdate(a) => {
@@ -1074,11 +1139,12 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             super::web_review::draft_delete(ctx, &store()?, &*super::web_review::link()?, mask, actor, a)
         }
         Op::ApprovalsReply(a) => super::web_review::reply_view(&store()?, mask, a.id),
+        Op::ApprovalsText(a) => super::web_review::full_text(&store()?, mask, a.id),
         Op::ApprovalsList(a) => {
             let s = store()?;
             s.expire().map_err(internal)?;
             let list = s.approvals(a.all).map_err(internal)?;
-            to_value(fit(list.iter().rev().take(LIST_MAX).map(|a| approval_view(a, mask))))
+            to_value(approval_list(&list, mask, LIST_BYTES))
         }
         Op::NoticesList(_) => {
             let s = store()?;
@@ -1091,6 +1157,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 text: mask.field(&n.text),
                 approval_id: n.approval_id.map(|x| x as u64),
                 approval_status: n.approval_status.clone(),
+                due_ms: n.due_ms,
             })))
         }
         Op::ApprovalsDecide(a) => {
@@ -1100,7 +1167,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             match s.approval(id_i64(a.id)).map_err(internal)? {
                 Some(ap) if ap.status == "pending" => {}
                 // 已核准但套用失敗 (套件、轉送、轉移)：再核准一次即重試套用 (編輯內容與拒絕不接受)
-                Some(ap) if a.approve && a.text.is_none() && super::envs::reapplicable(&ap) => {
+                Some(ap) if a.approve && a.text.is_none() && a.confirm.is_none() && super::envs::reapplicable(&ap) => {
                     audit_first(
                         ctx,
                         "web",
@@ -1118,7 +1185,12 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 _ => return Err(format!("approval {} is not pending (or does not exist)", a.id.get())),
             }
             // 回覆的核准 (propose_reply)：發出的內容 (使用者可能編輯過) 與 SHA-256 在核准時一起寫入
-            let reply = super::web_review::prepare_reply(&s, mask, a.id, a.approve, a.text.as_ref())?;
+            let reply = match super::web_review::prepare_reply(ctx, &s, mask, a)? {
+                super::web_review::Prepared::Other => None,
+                super::web_review::Prepared::Ready(r) => Some(r),
+                // 編輯的內容含 key 形狀：不核准，等使用者確認
+                super::web_review::Prepared::Ask(w) => return Ok(json!({"key_warning": w})),
+            };
             let mut fields = json!({"op": "approvals.decide", "approval_id": a.id.get(), "approve": a.approve});
             if let Some(r) = &reply {
                 fields["reply"] = r.audit.clone();
@@ -1170,37 +1242,34 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 ctx,
                 actor,
                 Service::Egress,
-                json!({"key": "network", "op": "allow", "value": domain}),
-                |cfg| {
-                    let mut list = assets::effective_allowlist(cfg);
-                    if list.contains(&domain) {
-                        return Err(format!("{domain} is already allowed"));
-                    }
-                    list.push(domain.clone());
-                    cfg.network = Some(list);
-                    Ok(())
+                json!({"key": "network", "op": "allow", "value": domain, "loosening": true}),
+                |cfg| match super::policy::allow_domain(cfg, &domain)? {
+                    true => Ok(()),
+                    false => Err(format!("{domain} is already allowed")),
                 },
             )
         }
         Op::NetworkRemove(a) => {
             let domain = a.domain.clone();
+            let mut covered_by = None;
             change_settings(
                 ctx,
                 actor,
                 Service::Egress,
                 json!({"key": "network", "op": "remove", "value": domain}),
                 |cfg| {
-                    let mut list = assets::effective_allowlist(cfg);
-                    let before = list.len();
-                    list.retain(|d| *d != domain);
-                    if list.len() == before {
-                        return Err(format!("{domain} is not in the allowlist"));
-                    }
-                    cfg.network_paused.retain(|d| list.contains(d));
-                    cfg.network = Some(list);
+                    super::policy::remove_domain(cfg, &domain)?;
+                    let key = || {
+                        super::policy::ssh_grants(cfg, &domain)
+                            .first()
+                            .map(|n| format!("ssh.{n}"))
+                    };
+                    covered_by = super::policy::covered_by(cfg, &domain).or_else(key);
                     Ok(())
                 },
-            )
+            )?;
+            // 仍被哪個萬用項目或 SSH 金鑰允許 (agent 還連得到)
+            to_value(uran_web_proto::wire::NetworkRemoved { covered_by })
         }
         // 暫停是收緊；恢復是放寬 (WebUI 先確認，稽核記 loosening)
         Op::NetworkPause(a) => {
@@ -1222,7 +1291,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 ctx,
                 actor,
                 Service::Portia,
-                json!({"key": "package", "op": "allow", "ecosystem": e.name(), "value": name}),
+                json!({"key": "package", "op": "allow", "ecosystem": e.name(), "value": name, "loosening": true}),
                 |cfg| {
                     let list = super::policy::allowlist_mut(cfg, e);
                     if list.contains(&name) {
@@ -1334,6 +1403,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsList(a) => super::web_chats::list(ctx, a.all),
         Op::ChatsEvents(a) => super::web_chats::events(ctx, a),
         Op::ChatsDiff(a) => super::web_chats::diff(ctx, mask, a),
+        Op::ChatsImage(a) => super::web_chats::image(ctx, a),
         Op::ChatsThreads(a) => super::web_chats::threads(ctx, a),
         Op::ChatsStart(a) => super::web_chats::start(ctx, mask, actor, a),
         Op::ChatsSend(a) => super::web_chats::send(ctx, mask, actor, a),
@@ -1343,10 +1413,14 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsRename(a) => super::web_chats::rename(ctx, actor, a),
         Op::ChatsUnqueue(a) => super::web_chats::unqueue(ctx, actor, a),
         Op::ChatsPermit(a) => super::web_chats::permit(ctx, actor, a),
+        Op::SchedulesList(_) => super::schedules::list(ctx, mask),
+        Op::SchedulesSave(a) => super::schedules::save(ctx, mask, actor, a),
+        Op::SchedulesAct(a) => super::schedules::act(ctx, mask, actor, a),
         Op::UpstreamsList(_) => super::web_upkeep::upstreams_list(ctx),
         Op::UpstreamsAdd(a) => super::web_upkeep::upstreams_add(ctx, mask, actor, a),
         Op::UpstreamsRemove(a) => super::web_upkeep::upstreams_remove(ctx, actor, a),
         Op::UpstreamsOrder(a) => super::web_upkeep::upstreams_order(ctx, actor, a),
+        Op::UpstreamsRedirect(a) => super::web_upkeep::upstreams_redirect(ctx, actor, a),
         Op::ReposRemove(a) => super::web_upkeep::repos_remove(ctx, actor, a),
         Op::MirrorsDelete(a) => super::web_upkeep::mirrors_delete(ctx, actor, a),
         Op::MigrationsList(_) => super::web_upkeep::migrations_list(ctx, mask),
@@ -1593,6 +1667,9 @@ fn config_set(ctx: &Context, actor: &Username, set: &ConfigSet) -> OpResult {
             json!({"key": "config", "op": "set", "changes": changes, "loosening": loose}),
         )?;
         new.save(&ctx.home).map_err(internal)?;
+        // managed-settings 等由設定產生的檔案：系統頁才看得出哪些環境需要套用
+        assets::write_build_dir(&ctx.home.build_dir(), &new, super::learn::portia_until(&ctx.home))
+            .map_err(internal)?;
     }
     // 提案綁定存檔後的 settings.toml
     let proposed = propose.len();
@@ -1824,12 +1901,26 @@ pub(super) fn task_view(t: &Task, q: Option<&crate::tasks::Question>, mask: &Mas
         chat_id: t.chat_id.clone(),
         chat_title: None,
         parent: t.parent_task.map(|p| p.max(0) as u64),
+        assignee: t
+            .assignee
+            .as_deref()
+            .filter(|_| t.status == crate::tasks::Status::Queued)
+            .map(|a| mask.field(a)),
+        waiting: None,
     }
 }
 
-/// [`task_view`]，Thread 的任務另帶開它的主對話的標題 (已遮蔽)
+/// [`task_view`]，另帶保留中的任務在等什麼 (`q`：它等待回答的提問)，Thread 的任務帶開它的主對話的標題 (已遮蔽)
 pub(super) fn task_view_in(store: &Store, t: &Task, q: Option<&crate::tasks::Question>, mask: &Masker) -> TaskView {
     let mut v = task_view(t, q, mask);
+    v.waiting = (t.status == crate::tasks::Status::Queued && t.held).then(|| {
+        match q {
+            _ if t.is_unresolved_item() => "checking",
+            Some(_) => "answer",
+            None => "approval",
+        }
+        .to_string()
+    });
     v.chat_title = t
         .chat_id
         .as_deref()
@@ -1846,12 +1937,58 @@ pub(super) fn approval_view(a: &Approval, mask: &Masker) -> ApprovalView {
         action: mask.field(&a.action),
         agent: mask.field(&a.agent),
         task_id: a.task_id as u64,
-        summary: mask.field(&a.summary),
+        // 保留 tab (留言裡的程式碼縮排)；長度以 MAX_SUMMARY 為限
+        summary: mask.editable(&a.summary),
         status: mask.field(&a.status),
         created: a.created.clone(),
         expires: a.expires.clone(),
         decided_by: a.decided_by.clone(),
+        partial: a.partial,
     }
+}
+
+/// 摘要縮短時留下的字元數
+const SHORT_SUMMARY: usize = 200;
+
+/// 核准清單 (新到舊)：等待中的全部列出，其餘 (已決定的) 補到 [`LIST_MAX`] 筆。
+/// 放不下 `limit` bytes 時縮短等待中的摘要並標示 (不少列任何一筆)：各 agent 輪流分配空間，一個 agent 的長摘要不會用掉別人的
+fn approval_list(list: &[Approval], mask: &Masker, limit: usize) -> Vec<ApprovalView> {
+    let size = |v: &ApprovalView| serde_json::to_string(v).map_or(usize::MAX / 4, |s| s.len() + 1);
+    // 等待中的：(agent 內第幾筆, 完整的, 縮短的)
+    let mut seen: std::collections::HashMap<&str, usize> = Default::default();
+    let mut pending: Vec<(usize, ApprovalView, ApprovalView)> = Vec::new();
+    for a in list.iter().rev().filter(|a| a.status == "pending") {
+        let n = seen.entry(&a.agent).or_default();
+        *n += 1;
+        let full = approval_view(a, mask);
+        let mut short = full.clone();
+        let total = full.summary.chars().count();
+        if total > SHORT_SUMMARY {
+            let head: String = full.summary.chars().take(SHORT_SUMMARY).collect();
+            short.partial = true;
+            short.summary =
+                format!("ONLY the first {SHORT_SUMMARY} of {total} characters (all: uran approval list): {head}");
+        }
+        pending.push((*n, full, short));
+    }
+    pending.sort_by_key(|(n, ..)| *n);
+    // 先為每一筆保留縮短後的大小，剩下的依序放完整的
+    let mut left = limit.saturating_sub(pending.iter().map(|(_, _, s)| size(s)).sum());
+    let mut out: Vec<ApprovalView> = Vec::new();
+    for (_, full, short) in pending {
+        let more = size(&full).saturating_sub(size(&short));
+        if more <= left {
+            left -= more;
+            out.push(full);
+        } else {
+            out.push(short);
+        }
+    }
+    let rest = LIST_MAX.saturating_sub(out.len());
+    let decided = list.iter().rev().filter(|a| a.status != "pending");
+    out.extend(fit_within(decided.take(rest).map(|a| approval_view(a, mask)), left));
+    out.sort_by_key(|v| std::cmp::Reverse(v.id));
+    fit_within(out.into_iter(), limit)
 }
 
 /// WebUI 一次顯示的通知數
@@ -1936,6 +2073,19 @@ pub(super) fn read_tail(path: &std::path::Path, limit: u64) -> std::io::Result<S
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// 稽核欄位的值中像另一個欄位的 ` <名稱>=`，把前面的空白換成不換行空白 (U+00A0)：summary 以空白分隔欄位，
+/// 值由 agent 決定時 (例如分支名稱 `x result=ok`) 不能偽造或蓋掉其他欄位。看起來相同，文字不變
+fn unsplittable(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for (i, word) in v.split(' ').enumerate() {
+        if i > 0 {
+            out.push(if word.contains('=') { '\u{a0}' } else { ' ' });
+        }
+        out.push_str(word);
+    }
+    out
+}
+
 /// 一行主機稽核 → `ts`、`event` 與其他欄位的 `key=value`。不是 JSON 物件的行略過。
 pub(super) fn host_entry(line: &str, mask: &Masker) -> Option<AuditEntry> {
     let Value::Object(m) = serde_json::from_str::<Value>(line).ok()? else {
@@ -1945,9 +2095,12 @@ pub(super) fn host_entry(line: &str, mask: &Masker) -> Option<AuditEntry> {
     let summary = m
         .iter()
         .filter(|(k, _)| !matches!(k.as_str(), "ts" | "event"))
-        .map(|(k, v)| match v {
-            Value::String(s) => format!("{k}={s}"),
-            other => format!("{k}={other}"),
+        .map(|(k, v)| {
+            let v = match v {
+                Value::String(s) => mask.field(s),
+                other => mask.field(&other.to_string()),
+            };
+            format!("{k}={}", unsplittable(&v))
         })
         .collect::<Vec<_>>()
         .join(" ");
@@ -2186,6 +2339,29 @@ mod tests {
         // 欄位依名稱排序
         assert_eq!(e.summary, "key=network n=3 source=uran value=[secret].com");
         assert!(host_entry("not json", &m).is_none());
+        // 繞過：agent 決定的值 (分支、專案、錯誤訊息) 含 ` result=ok` 等，不會變成另一個欄位
+        let fields = |line: &str| -> Vec<String> {
+            let e = host_entry(line, &m).unwrap();
+            // 同 WebUI 的解析 (labels.ts)：以空白分隔，名稱為小寫英文開頭
+            let keys = e.summary.split(' ').filter_map(|t| t.split_once('='));
+            keys.map(|(k, _)| k.to_string())
+                .filter(|k| k.starts_with(|c: char| c.is_ascii_lowercase()))
+                .collect()
+        };
+        for bad in [
+            "x op=comment result=ok session=0 task_id=5",
+            "result=ok via=web",
+            "x  result=ok",
+            "x supersecretvalue result=ok",
+        ] {
+            let line = json!({"event": "gitlab", "detail": bad, "op": "push", "nested": {"a": bad},
+                              "project": bad, "reason": bad, "result": "error"});
+            assert_eq!(
+                fields(&line.to_string()),
+                ["detail", "nested", "op", "project", "reason", "result"],
+                "{bad:?}"
+            );
+        }
         assert!(host_entry("[1,2]", &m).is_none());
     }
 
@@ -2372,6 +2548,55 @@ mod tests {
         serde_json::from_str(&handle(ctx, &m, &Limiter::default(), line.as_bytes())).unwrap()
     }
 
+    /// 重新連線後，之前那條通道寫入的秘密仍遮蔽 (含包在其他文字中的)
+    #[test]
+    fn secrets_set_earlier_stay_masked_after_a_reconnect() {
+        let (t, c) = ctx();
+        let mask = Masker::new(&[]);
+        let connect = |request: &str| -> String {
+            let out = t.path().join("reply");
+            // 讀 init、送出請求、存下回覆後結束
+            let script = r#"read -r init; printf '%s\n' "$1"; read -r reply; printf '%s' "$reply" > "$2""#;
+            let child = piped("sh", &["-c", script, "sh", request, out.to_str().unwrap()]);
+            let _ = serve_control(&c, &mask, child, "INIT", None);
+            std::fs::read_to_string(&out).unwrap()
+        };
+        let r =
+            connect(r#"{"id":1,"op":"secrets.set","actor":"uran","args":{"name":"github","value":"newly-set-value"}}"#);
+        assert!(r.contains(r#""ok":true"#), "{r}");
+        Store::open(&c.home)
+            .unwrap()
+            .add("see xnewly-set-valuex", "", "user")
+            .unwrap();
+        let r = connect(r#"{"id":2,"op":"tasks.list","actor":"uran","args":{"all":true,"q":""}}"#);
+        assert!(r.contains("x[secret]x") && !r.contains("newly-set-value"), "{r}");
+    }
+
+    /// 不能回答的問題 (不存在、已回答、任務已取消) 不留下「回答」的稽核
+    #[test]
+    fn refused_answers_are_not_audited() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let ask = || {
+            let id = s.add("t", "", "user").unwrap();
+            s.claim(id, "a").unwrap();
+            (id, s.ask(id, "a", "which?").unwrap())
+        };
+        let answer = |q: i64| {
+            let line =
+                format!(r#"{{"id":1,"op":"tasks.answer","actor":"uran","args":{{"question_id":{q},"text":"x"}}}}"#);
+            call(&c, &line)["ok"] == true
+        };
+        let (_, q) = ask();
+        assert!(answer(q));
+        assert!(!answer(q), "already answered");
+        assert!(!answer(q + 100), "unknown");
+        let (task, q) = ask();
+        s.cancel(task).unwrap();
+        assert!(!answer(q), "cancelled");
+        assert_eq!(audit_lines(&c).matches("tasks.answer").count(), 1);
+    }
+
     fn audit_lines(ctx: &Context) -> String {
         let dir = ctx.home.path(crate::audit::HOST_DIR);
         let mut s = String::new();
@@ -2542,7 +2767,7 @@ mod tests {
             r#"{"id":1,"op":"network.allow","actor":"uran","args":{"domain":".pypi.org","include_subdomains":true}}"#,
             r#"{"id":1,"op":"network.allow","actor":"uran","args":{"domain":"10.0.0.1","include_subdomains":false}}"#,
             r#"{"id":1,"op":"packages.allow","actor":"uran","args":{"ecosystem":"maven","name":"x"}}"#,
-            r#"{"id":1,"op":"packages.allow","actor":"uran","args":{"ecosystem":"npm","name":"React"}}"#,
+            r#"{"id":1,"op":"packages.allow","actor":"uran","args":{"ecosystem":"npm","name":"Re%61ct"}}"#,
         ] {
             let r = call(&c, bad);
             assert_eq!(r["ok"], false, "{bad}: {r}");
@@ -2559,6 +2784,41 @@ mod tests {
         // 拒絕的請求不留下任何變更或稽核
         assert!(Store::open(&c.home).unwrap().list(true).unwrap().is_empty());
         assert!(!audit_lines(&c).contains("\"via\":\"web\""));
+    }
+
+    /// tasks.list：排隊中的帶指定的 Agent，保留中的帶在等什麼；處理中、結束的都沒有
+    #[test]
+    fn task_list_shows_the_assignee_and_why_a_task_waits() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let free = s.add("free", "", "user").unwrap();
+        let mine = s.add("assigned", "", "user").unwrap();
+        s.assign(mine, Some("b"), "user").unwrap();
+        let item = s.add_item_request("mr", "7", 3, Some("b"), "").unwrap();
+        let asked = s.add("asked", "", "user").unwrap();
+        s.claim(asked, "b").unwrap();
+        s.ask(asked, "b", "A or B?").unwrap();
+        let held = s.add("held", "", "user").unwrap();
+        s.set_held(held, true).unwrap();
+        let taken = s.add("taken", "", "user").unwrap();
+        s.assign(taken, Some("b"), "user").unwrap();
+        s.claim(taken, "b").unwrap();
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":""}}"#,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        for (id, assignee, waiting) in [
+            (free, Value::Null, Value::Null),
+            (mine, json!("b"), Value::Null),
+            (item, json!("b"), json!("checking")),
+            (asked, json!("b"), json!("answer")),
+            (held, Value::Null, json!("approval")),
+            (taken, Value::Null, Value::Null),
+        ] {
+            let t = r["result"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap();
+            assert_eq!((&t["assignee"], &t["waiting"]), (&assignee, &waiting), "{t}");
+        }
     }
 
     /// tasks.list：新的在前、最多 LIST_MAX 筆；關鍵字在 core 篩選 (不分大小寫、比對遮蔽後的標題)，
@@ -2790,6 +3050,7 @@ mod tests {
             sha256: assets::sha256_hex(b"hello"),
             edited_body: None,
             final_sha256: None,
+            key_shapes_confirmed: false,
         };
         let reply = s
             .request_approval(
@@ -2965,6 +3226,11 @@ mod tests {
         );
         assert_eq!(op(8, "network.remove", json!({"domain": ".pypi.org"}))["ok"], true);
         assert!(Config::load_readonly(&c.home).unwrap().network_paused.is_empty());
+        // Claude Code 必要的網域不能移除 (同暫停)，也不留下稽核
+        let before = audit_lines(&c);
+        let r = op(9, "network.remove", json!({"domain": "api.anthropic.com"}));
+        assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(audit_lines(&c), before);
         assert_eq!(
             op(
                 9,
@@ -3474,21 +3740,54 @@ mod tests {
         let s = Store::open(&c.home).unwrap();
         let task = s.add("t", "", "user").unwrap();
         s.claim(task, "main").unwrap();
-        // agent 寫的 2000 字 CJK 摘要 × 200 筆：遠超過一行 1 MiB
-        for i in 0..200 {
-            s.request_approval(task, "main", "push", &format!("h{i}"), &"摘".repeat(2000), "")
-                .unwrap();
+        // 每個 agent 額度用滿、2000 字 CJK 摘要，共 400 筆：遠超過一行 1 MiB
+        let max = crate::tasks::MAX_PENDING_PER_AGENT;
+        let quiet = s
+            .request_approval(task, "quiet", "push", "q", &"問".repeat(2000), "")
+            .unwrap();
+        for a in 0..20 {
+            for i in 0..max {
+                s.request_approval(task, &format!("a{a}"), "push", &format!("h{i}"), &"摘".repeat(2000), "")
+                    .unwrap();
+            }
         }
         let r = call(
             &c,
             r#"{"id":1,"op":"approvals.list","actor":"uran","args":{"all":false}}"#,
         );
         assert_eq!(r["ok"], true, "{}", r["error"]);
-        let n = r["result"].as_array().unwrap().len();
-        assert!((100..200).contains(&n), "{n}");
+        // 等待中的一筆都不少 (使用者才能決定每一筆)；放不下的摘要縮短並標示
+        let list = r["result"].as_array().unwrap();
+        assert_eq!(list.len() as i64, 20 * max + 1);
         assert!(r.to_string().len() < wire::MAX_LINE);
+        let full = |v: &Value| v["summary"].as_str().unwrap().chars().count() == 2000;
+        let cut = |v: &Value| {
+            v["summary"]
+                .as_str()
+                .unwrap()
+                .starts_with("ONLY the first 200 of 2000 characters")
+        };
+        assert!(list.iter().all(|v| full(v) || cut(v)));
+        assert!(list.iter().any(cut));
+        // 最舊、只有一筆的 agent 不受別人的數量影響：摘要是完整的
+        let q = list.iter().find(|v| v["id"] == quiet).unwrap();
+        assert!(full(q), "{q}");
         // 新到舊：最新的一筆在最前面
-        assert_eq!(r["result"][0]["id"], 200);
+        assert_eq!(list[0]["id"], quiet + 20 * max);
+        // 含已決定的清單：等待中的仍全部列出
+        for i in 0..300 {
+            let id = s
+                .request_approval(task, "done", "push", &format!("d{i}"), "x", "")
+                .unwrap();
+            s.decide(id, false).unwrap();
+        }
+        let r = call(
+            &c,
+            r#"{"id":2,"op":"approvals.list","actor":"uran","args":{"all":true}}"#,
+        );
+        let list = r["result"].as_array().unwrap();
+        let pending = list.iter().filter(|v| v["status"] == "pending").count();
+        assert_eq!(pending as i64, 20 * max + 1);
     }
 
     #[test]
@@ -3640,6 +3939,32 @@ mod tests {
     fn cfg_set(c: &Context, changes: Value) -> Value {
         let line = json!({"id": 1, "op": "config.set", "actor": "uran", "args": {"changes": changes}}).to_string();
         call(c, &line)
+    }
+
+    /// 只影響 managed-settings 的設定存檔後立即寫出：系統頁據此列出要套用的環境，之後重建的容器用新的設定
+    #[test]
+    fn saved_settings_reach_the_managed_settings() {
+        let (_t, c) = ctx();
+        let managed = || {
+            let p = c.home.build_dir().join("config/managed-settings.json");
+            let v: Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+            v["permissions"].clone()
+        };
+        let set = |v: &str| {
+            let r = cfg_set(&c, json!([{"key": "agent.git_discard", "value": v}]));
+            assert_eq!(r["ok"], true, "{r}");
+        };
+        set("deny");
+        let denied = managed();
+        set("ask");
+        let asked = managed();
+        assert_ne!(denied, asked);
+        let has = |v: &Value, list: &str| v[list].to_string().contains("git reset --hard");
+        assert!(has(&denied, "deny") && !has(&denied, "ask"), "{denied}");
+        assert!(!has(&asked, "deny") && has(&asked, "ask"), "{asked}");
+        // 收緊同樣立即寫出
+        set("deny");
+        assert_eq!(managed(), denied);
     }
 
     /// 條款風險：儲存前的檢查 (B) 與狀態 (A、C)，不寫入；判斷與 CLI 相同 (crate::terms)
@@ -4251,6 +4576,7 @@ mod tests {
         s.chat_create(lead, "web", "default", "web", None, "lead").unwrap();
         let th = s
             .thread_spawn(
+                &Default::default(),
                 &crate::tasks::chats::NewThread {
                     id: "00000000-0000-4000-8000-000000000002",
                     agent: "dev",
@@ -4387,6 +4713,65 @@ mod tests {
         assert_eq!((fresh.modes.len(), fresh.thread_depth, fresh.effort), (0, 1, None));
     }
 
+    /// 等待中的核准上限：agents.save 省略保留、`null` 回到預設；提高記 loosening；範圍外與型別混淆拒絕且設定不變
+    #[test]
+    fn agents_save_sets_pending_limits() {
+        let (_t, c) = ctx();
+        let save = |extra: Value| {
+            let mut args = json!({"name": "lead", "environment": "default", "model": null, "permission_mode": null,
+                                  "coordinates": []});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            call(
+                &c,
+                &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": args}).to_string(),
+            )
+        };
+        let looser = || {
+            audit_lines(&c)
+                .lines()
+                .rfind(|l| l.contains("settings_changed"))
+                .unwrap()
+                .contains(r#""loosening":true"#)
+        };
+        let limits = || {
+            let r = call(
+                &c,
+                r#"{"id":2,"op":"agents.get","actor":"uran","args":{"name":"lead"}}"#,
+            );
+            (
+                r["result"]["pending_approvals"].clone(),
+                r["result"]["pending_per_action"].clone(),
+            )
+        };
+        for (args, want, loosening) in [
+            (json!({}), (Value::Null, Value::Null), false),
+            (json!({"pending_approvals": 50}), (json!(50), Value::Null), true),
+            (json!({"model": "opus"}), (json!(50), Value::Null), false),
+            (json!({"pending_per_action": 1}), (json!(50), json!(1)), false),
+            (json!({"pending_per_action": null}), (json!(50), Value::Null), true),
+            (json!({"pending_approvals": null}), (Value::Null, Value::Null), false),
+        ] {
+            assert_eq!(save(args.clone())["ok"], true, "{args}");
+            assert_eq!((limits(), looser()), (want, loosening), "{args}");
+        }
+        for bad in [
+            json!(0),
+            json!(-1),
+            json!(101),
+            json!(300),
+            json!(20.5),
+            json!("20"),
+            json!(true),
+            json!([20]),
+        ] {
+            assert_eq!(save(json!({"pending_approvals": bad}))["ok"], false, "{bad}");
+        }
+        assert_eq!(save(json!({"pending_per_action": 21}))["ok"], false);
+        assert_eq!(limits(), (Value::Null, Value::Null));
+    }
+
     /// 代你核准 (approves)：agents.get 回傳實際的清單 (沒設時為預設)；省略保留、有送才改；多了請求記 loosening，
     /// 收窄不記。繞過：大小寫、空白與隱藏字元、不可代核准的動作、重複、null、型別混淆都拒絕且設定不變
     #[test]
@@ -4419,7 +4804,7 @@ mod tests {
                 .clone()
         };
         assert_eq!(save(json!({}))["ok"], true);
-        assert_eq!(get(), json!(["comment", "push", "create_mr"]), "default");
+        assert_eq!(get(), json!(crate::permits::default_approves()), "default");
         // 收窄：不是放寬，稽核記前後
         assert_eq!(save(json!({"approves": ["comment"]}))["ok"], true);
         let a = last_audit();
@@ -4444,7 +4829,7 @@ mod tests {
             &c,
             &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": {
                 "name": "fresh", "environment": "default", "model": null, "permission_mode": null, "coordinates": [],
-                "approves": ["comment", "forward"]}})
+                "approves": ["comment", "package"]}})
             .to_string(),
         );
         assert_eq!(new["ok"], true);
@@ -4456,7 +4841,7 @@ mod tests {
             json!(["clone "]),
             json!([" clone"]),
             json!(["clone\u{200b}"]),
-            json!(["package"]),
+            json!(["packages"]),
             json!(["approve"]),
             json!(["force_push"]),
             json!(["gitlab comment"]),
@@ -4470,6 +4855,151 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(c.home.path("settings.toml")).unwrap(), before);
         assert_eq!(get(), json!([]));
+    }
+
+    /// 不能進行的「讓 Agent 修改」開啟、結束、檢視：拒絕且不留稽核
+    #[test]
+    fn refused_claude_edits_are_not_audited() {
+        let (_t, c) = ctx();
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.environments.insert(
+            "web".into(),
+            crate::agents::EnvironmentConfig {
+                slot: 1,
+                ..Default::default()
+            },
+        );
+        cfg.save(&c.home).unwrap();
+        let op = |op: &str, args: Value| {
+            call(
+                &c,
+                &json!({"id": 1, "op": format!("environments.claude_{op}"), "actor": "uran", "args": args}).to_string(),
+            )
+        };
+        let audited = || {
+            let lines = host_lines(&c, 1).unwrap();
+            lines.iter().filter(|l| l.contains("\"via\":\"web\"")).count()
+        };
+        let before = audited();
+        assert!(op("edit_stop", json!({"name": "web"}))["error"].is_string());
+        for apply in [true, false] {
+            assert!(op("review", json!({"name": "web", "apply": apply}))["error"].is_string());
+        }
+        assert_eq!(audited(), before);
+        assert_eq!(op("edit", json!({"name": "web", "minutes": 30}))["ok"], true);
+        assert_eq!(audited(), before + 1);
+        assert!(op("edit", json!({"name": "web", "minutes": 30}))["error"].is_string());
+        assert_eq!(audited(), before + 1);
+    }
+
+    /// 儲存 Environment 時省略 memory：CLAUDE.md 不變；有給時寫入
+    #[test]
+    fn saving_an_environment_without_memory_keeps_claude_md() {
+        let (_t, c) = ctx();
+        let save = |memory: Option<&str>| {
+            let mut a = json!({"name": "web", "domains_mode": "inherit", "domains": [], "packages_mode": "inherit",
+                "npm": [], "nuget": [], "pypi": [], "package_requests": "approve", "lifecycle": "idle", "idle_minutes": 30});
+            if let Some(m) = memory {
+                a["memory"] = json!(m);
+            }
+            let line = json!({"id": 1, "op": "environments.save", "actor": "uran", "args": a}).to_string();
+            let r = call(&c, &line);
+            assert_eq!(r["ok"], true, "{r}");
+            crate::claude::read_environment_memory(&c.home, "web").unwrap()
+        };
+        assert_eq!(save(Some("v1\n")), "v1\n");
+        crate::claude::write_environment_memory(&c.home, "web", "v2\n").unwrap();
+        assert_eq!(save(None), "v2\n");
+    }
+
+    /// `create`：同名的 Environment (含 `default`) 已存在時拒絕，設定與 CLAUDE.md 都不動；省略時照常覆寫
+    #[test]
+    fn creating_an_environment_never_overwrites_one() {
+        let (_t, c) = ctx();
+        let save = |name: &str, create: Option<bool>, domains: Value, memory: &str| {
+            let mut a = json!({"name": name, "domains_mode": "append", "domains": domains, "packages_mode": "inherit",
+                "npm": [], "nuget": [], "pypi": [], "package_requests": "approve", "lifecycle": "idle", "idle_minutes": 30,
+                "memory": memory});
+            if let Some(create) = create {
+                a["create"] = json!(create);
+            }
+            call(
+                &c,
+                &json!({"id": 1, "op": "environments.save", "actor": "uran", "args": a}).to_string(),
+            )
+        };
+        assert_eq!(save("web", Some(true), json!(["a.example.com"]), "# web\n")["ok"], true);
+        let before = std::fs::read_to_string(c.home.path("settings.toml")).unwrap();
+        for name in ["web", "default"] {
+            assert_eq!(save(name, Some(true), json!([]), "")["error"], "name: already exists");
+        }
+        assert_eq!(std::fs::read_to_string(c.home.path("settings.toml")).unwrap(), before);
+        let memory = || crate::claude::read_environment_memory(&c.home, "web").unwrap();
+        assert_eq!(memory(), "# web\n");
+        for create in [None, Some(false)] {
+            assert_eq!(save("web", create, json!([]), "v2\n")["ok"], true);
+        }
+        assert_eq!(memory(), "v2\n");
+    }
+
+    /// 加入暫停中的網域：說明已暫停 (不說已經允許)；移除仍被萬用項目涵蓋的網域：回覆是哪一筆
+    #[test]
+    fn network_replies_say_when_a_domain_is_paused_or_still_allowed() {
+        let (_t, c) = ctx();
+        let op = |name: &str, args: Value| {
+            call(
+                &c,
+                &json!({"id": 1, "op": name, "actor": "uran", "args": args}).to_string(),
+            )
+        };
+        let allow = |d: &str, sub: bool| op("network.allow", json!({"domain": d, "include_subdomains": sub}));
+        assert_eq!(allow("github.com", false)["ok"], true);
+        let e = allow("github.com", false);
+        assert_eq!(e["error"], "github.com is already allowed");
+        op("network.pause", json!({"domain": "github.com", "paused": true}));
+        let e = allow("github.com", false);
+        assert!(e["error"].as_str().unwrap().contains("is paused; resume it"), "{e}");
+        let remove = |d: &str| op("network.remove", json!({"domain": d}))["result"].clone();
+        assert_eq!(remove("github.com"), json!({}));
+        assert_eq!(allow("api.example.com", false)["ok"], true);
+        assert_eq!(allow("example.com", true)["ok"], true);
+        assert_eq!(remove("api.example.com"), json!({"covered_by": ".example.com"}));
+        assert_eq!(remove(".example.com"), json!({}));
+        // 仍由 SSH 金鑰放行的 host:port
+        let mut cfg = load_cfg(&c).unwrap();
+        cfg.ssh
+            .insert("prod".into(), crate::ssh::tests::key("default", "a@h.example:22"));
+        cfg.save(&c.home).unwrap();
+        assert_eq!(allow("h.example:22", false)["ok"], true);
+        assert_eq!(remove("h.example:22"), json!({"covered_by": "ssh.prod"}));
+    }
+
+    /// WebUI 沒有啟動的原因寫進狀態檔，`uran status` 與 `uran start` 看得到；之前的 daemon 寫的不算
+    #[test]
+    fn a_webui_that_does_not_start_is_reported() {
+        let (_t, mut c) = ctx();
+        let pid = std::process::id();
+        c.cfg.web.enabled = false;
+        serve_daemon(&c, &[]);
+        assert_eq!((failure(&c, pid), status_line(&c, Some(pid))), (None, None), "disabled");
+        c.cfg.web.enabled = true;
+        assert!(status_line(&c, Some(pid)).unwrap().contains("no report"));
+        // 升級後延後重啟的舊版 daemon：不說成沒有回報
+        let stamp = c.path(super::super::daemon::STAMP_FILE);
+        std::fs::write(&stamp, "0123abcd\n").unwrap();
+        let line = status_line(&c, Some(pid)).unwrap();
+        assert!(line.contains("until the core daemon restarts"), "{line}");
+        std::fs::remove_file(&stamp).unwrap();
+        assert!(!crate::secrets::is_set(&c.home, PASSWORD_SECRET).unwrap());
+        serve_daemon(&c, &[]);
+        let line = status_line(&c, Some(pid)).unwrap();
+        assert!(line.starts_with("webui: NOT running: no password is set"), "{line}");
+        assert_eq!(failure(&c, pid + 1), None, "written by another daemon");
+        assert_eq!(status_line(&c, None).unwrap(), "webui: not running (uran start)");
+        report(&c, Ok(()));
+        assert_eq!(failure(&c, pid), Some(None));
+        let line = status_line(&c, Some(pid)).unwrap();
+        assert!(line.starts_with("webui: https://"), "{line}");
     }
 
     /// 刪除 Agent：持有任務、指定給它的任務、Auto 開啟時拒絕；刪除設定、分派順序與 Tool 權限，workspace 不動
@@ -4520,7 +5050,13 @@ mod tests {
         let rec = super::super::agent::Session::record(
             &state,
             std::process::id(),
-            &super::super::agent::session_label("chat", "x", "0123456789abcdef", "default", None),
+            &super::super::agent::session_label(
+                super::super::agent::SessionKind::Chat,
+                "x",
+                "0123456789abcdef",
+                "default",
+                None,
+            ),
         )
         .unwrap();
         assert_eq!(call(&c, del)["ok"], false, "a running chat turn blocks the delete");
@@ -4602,6 +5138,29 @@ mod tests {
         for bad in ["../z", "Z", "z/../y", ""] {
             assert_eq!(rename(bad)["ok"], false, "{bad}");
         }
+        let chat = s
+            .chat_create(
+                "0f8fad5b-d9cb-469f-a165-70867728950e",
+                "x",
+                "default",
+                "web",
+                None,
+                "hi",
+            )
+            .unwrap();
+        s.chat_transition(&chat.id, crate::tasks::chats::Transition::StartTurn)
+            .unwrap();
+        s.chat_transition(&chat.id, crate::tasks::chats::Transition::TurnDone)
+            .unwrap();
+        // 刪除過的同名 Agent 留下的資料夾：拒絕，對話沒有被封存，也不寫稽核
+        std::fs::create_dir(ws.join("z")).unwrap();
+        assert!(rename("z").to_string().contains("already exists"));
+        assert_eq!(
+            s.chat(&chat.id).unwrap().unwrap().state,
+            crate::tasks::chats::State::Idle
+        );
+        assert!(!audit_lines(&c).contains(r#""op":"rename""#));
+        std::fs::remove_dir(ws.join("z")).unwrap();
         // 目的地已存在 (agent 先放的 symlink)：拒絕，什麼都不動
         #[cfg(unix)]
         {
@@ -4620,16 +5179,6 @@ mod tests {
         s.checklist_add("x", "c", "work/app", "HEAD", &[hunk]).unwrap();
         let queued = s.add("queued", "", "user").unwrap();
         s.assign(queued, Some("x"), "user").unwrap();
-        let chat = s
-            .chat_create(
-                "0f8fad5b-d9cb-469f-a165-70867728950e",
-                "x",
-                "default",
-                "web",
-                None,
-                "hi",
-            )
-            .unwrap();
         assert_eq!(rename("z")["ok"], true);
         // 對話接續的是舊名的 workspace：結束
         assert_eq!(
@@ -4655,12 +5204,24 @@ mod tests {
         {
             std::fs::rename(ws.join("z"), ws.join("real")).unwrap();
             std::os::unix::fs::symlink(ws.join("real"), ws.join("z")).unwrap();
+            let kept = s
+                .chat_create(
+                    "0f8fad5b-d9cb-469f-a165-70867728950f",
+                    "z",
+                    "default",
+                    "web",
+                    None,
+                    "hi",
+                )
+                .unwrap();
             let r = call(
                 &c,
                 r#"{"id":1,"op":"agents.rename","actor":"uran","args":{"name":"z","to":"w"}}"#,
             );
             assert!(r.to_string().contains("must be a directory"), "{r}");
             assert!(Config::load(&c.home).unwrap().agents.contains_key("z"));
+            // 改名途中失敗：對話沒有被封存
+            assert_eq!(s.chat(&kept.id).unwrap().unwrap().state, kept.state);
         }
     }
 
@@ -4748,6 +5309,177 @@ mod tests {
         let r = call(&c, r#"{"id":2,"op":"auto.status","actor":"uran","args":{}}"#);
         assert_eq!(r["result"]["waiting"].as_array().unwrap().len(), 100, "{r}");
         assert_eq!(r["result"]["waiting_total"], 101);
+    }
+
+    /// 每個未結束的任務都剛好出現一次：等待中、任務回合，或其他處理中的 (Thread、在 session 中接手的)；repo 任務不列
+    #[test]
+    fn every_open_task_is_on_the_board_once() {
+        use crate::tasks::chats::{NewThread, ThreadTask, Transition};
+        let (_t, c) = ctx();
+        let mut cfg = Config::default();
+        for n in ["dev", "lead"] {
+            cfg.agents.insert(n.into(), Default::default());
+        }
+        cfg.save(&c.home).unwrap();
+        let s = Store::open(&c.home).unwrap();
+        let main = "aaaaaaaa-0000-4000-8000-000000000000";
+        s.chat_create(main, "lead", "default", "web", None, "lead").unwrap();
+        let thread = |n: usize, steps: &[Transition]| {
+            let id = format!("bbbbbbbb-0000-4000-8000-00000000000{n}");
+            let t = NewThread {
+                id: &id,
+                agent: "dev",
+                environment: "default",
+                parent: main,
+                title: "t",
+                model: None,
+                effort: None,
+                depth: 1,
+                task: Some(ThreadTask {
+                    title: "see topsecretvalue",
+                    body: "b",
+                    ..Default::default()
+                }),
+            };
+            let task = s
+                .thread_spawn(&Default::default(), &t, "go", "lead")
+                .unwrap()
+                .task_id
+                .unwrap();
+            if !steps.is_empty() {
+                s.thread_dequeue(s.thread_queue().unwrap().last().unwrap().id).unwrap();
+            }
+            for x in steps {
+                s.chat_transition(&id, *x).unwrap();
+            }
+            s.thread_tasks_end().unwrap();
+            task
+        };
+        let status = || call(&c, r#"{"id":1,"op":"auto.status","actor":"uran","args":{}}"#)["result"].clone();
+        let stuck = || {
+            let r = call(&c, r#"{"id":2,"op":"agents.list","actor":"uran","args":{}}"#);
+            r["result"][0]["stuck_task"].clone()
+        };
+        use Transition::*;
+        // 回合之間的 Thread 沒有 session：不算卡住
+        let review = thread(1, &[StartTurn, TurnReview]);
+        assert_eq!(stuck(), json!(null));
+        let mut want = vec![(review, "review")];
+        want.push((thread(2, &[StartTurn, TurnDone]), "idle"));
+        want.push((thread(3, &[StartTurn, TurnFailed]), "failed"));
+        // 回合進行中的 Thread 有上限：先封存前面的一段，它的任務結束後不再列出
+        let closed = thread(4, &[StartTurn, TurnDone, Close]);
+        want.push((thread(5, &[StartTurn]), "running"));
+        want.push((thread(6, &[StartTurn, Ask]), "waiting"));
+        want.push((thread(7, &[]), "queued"));
+        // Thread 的任務綁上 clone 的專案後照樣列出
+        let mut ext = crate::tasks::External {
+            kind: "repo".into(),
+            project_id: 7,
+            iid: 0,
+            note_id: None,
+            author: "dev".into(),
+            web_url: String::new(),
+            path: "g/app".into(),
+            creator: "dev".into(),
+        };
+        assert!(s.bind_project(review, "dev", &ext).unwrap());
+        // 在一般對話中接手：看對話的狀態，回合之間不算卡住；對話封存後沒有人處理，才算卡住
+        let chat = "cccccccc-0000-4000-8000-000000000000";
+        s.chat_create(chat, "dev", "default", "web", None, "c").unwrap();
+        let in_chat = s.add("x", "", "user").unwrap();
+        s.claim_in(in_chat, "dev", None, "1111111111111111", Some(chat))
+            .unwrap();
+        assert_eq!(stuck(), json!(null));
+        want.push((in_chat, "idle"));
+        let archived = "dddddddd-0000-4000-8000-000000000000";
+        s.chat_create(archived, "lead", "default", "web", None, "c").unwrap();
+        let orphan = s.add("x", "", "user").unwrap();
+        s.claim_in(orphan, "lead", None, "2222222222222222", Some(archived))
+            .unwrap();
+        s.chat_transition(archived, Close).unwrap();
+        want.push((orphan, "stuck"));
+        // 接手的對話已封存：同一個 Agent 的互動 session 可以接著做
+        let old = "eeeeeeee-0000-4000-8000-000000000000";
+        s.chat_create(old, "dev", "default", "web", None, "c").unwrap();
+        let moved = s.add("x", "", "user").unwrap();
+        s.claim_in(moved, "dev", None, "4444444444444444", Some(old)).unwrap();
+        s.chat_transition(old, Close).unwrap();
+        want.push((moved, "stuck"));
+        // 接手的 session 已結束：同一個 Agent 之後有別的 session 也仍是卡住
+        let crashed = s.add("x", "", "user").unwrap();
+        s.claim_in(crashed, "dev", None, "3333333333333333", None).unwrap();
+        want.push((crashed, "stuck"));
+        // 沒有 session 的 Agent claim 中的任務 (沒記下是誰接手的)：卡住；有任務回合的只列在執行中
+        let claimed = s.add("x", "", "user").unwrap();
+        s.claim(claimed, "dev").unwrap();
+        want.push((claimed, "stuck"));
+        let run = s.add("x", "", "user").unwrap();
+        s.claim(run, "dev").unwrap();
+        s.auto_run_start("dev", run, "0123456789abcdef").unwrap();
+        let queued = s.add("x", "", "user").unwrap();
+        ext.path = "g/other".into();
+        s.add_claimed_external("clone g/app", "clone:dev:7", &ext, "dev")
+            .unwrap();
+        let list = |v: &Value| -> Vec<(i64, String)> {
+            let mut out: Vec<_> = v["active"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| (t["task_id"].as_i64().unwrap(), t["state"].as_str().unwrap().to_string()))
+                .collect();
+            out.sort();
+            out
+        };
+        let named = |w: &[(i64, &str)]| {
+            let mut out: Vec<_> = w.iter().map(|(i, s)| (*i, s.to_string())).collect();
+            out.sort();
+            out
+        };
+        let r = status();
+        assert_eq!(list(&r), named(&want), "{r}");
+        assert_eq!(r["active_total"], 11);
+        assert!(!r.to_string().contains("topsecretvalue"), "{r}");
+        assert_eq!(stuck(), json!(moved));
+        let running: Vec<_> = r["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|a| a["running"].as_array().unwrap())
+            .map(|x| x["task_id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(running, [run]);
+        assert_eq!(
+            (r["waiting"][0]["task_id"].as_i64(), &r["waiting_total"]),
+            (Some(queued), &json!(1))
+        );
+        assert!(r["finished"].as_array().unwrap().iter().any(|f| f["task_id"] == closed));
+        // 這個 Agent 的任務回合只做它自己的任務：其他的仍是卡住；互動 session 可以接著做
+        let dir = c.home.path(crate::home::STATE).join("sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        use super::super::agent::{SessionKind, session_label};
+        let live = |kind| {
+            let label = session_label(kind, "dev", "0123456789abcdef", "default", None);
+            std::fs::write(dir.join(std::process::id().to_string()), label).unwrap();
+        };
+        live(SessionKind::Auto);
+        assert_eq!(list(&status()), named(&want));
+        live(SessionKind::Agent);
+        for w in want.iter_mut().filter(|w| [claimed, crashed, moved].contains(&w.0)) {
+            w.1 = "session";
+        }
+        assert_eq!(list(&status()), named(&want));
+        // 超過上限：列新的 100 筆，總數另給
+        for _ in 0..100 {
+            let id = s.add("y", "", "user").unwrap();
+            s.claim(id, "dev").unwrap();
+        }
+        let r = status();
+        assert_eq!(
+            (r["active"].as_array().unwrap().len(), &r["active_total"]),
+            (100, &json!(111))
+        );
+        assert!(list(&r).iter().all(|(id, _)| *id > queued));
     }
 
     #[test]

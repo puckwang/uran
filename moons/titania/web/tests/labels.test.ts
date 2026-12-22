@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { containerLabel, isBadOutcome, loginEventText, originText, outcomeText, summaryFields } from "../src/lib/labels";
 import { endAt } from "../src/lib/format";
 import { checkMinutes } from "../src/lib/validate";
-import { blockedByAllowlist, domainCovered, lookalikeDomain, versionOf } from "../src/pages/Audit";
+import { domainCovered } from "../src/lib/environments";
+import { blockedByAllowlist, lookalikeDomain, versionOf } from "../src/pages/Audit";
 import { systemHealth } from "../src/pages/Overview";
 
 describe("稽核的顯示", () => {
@@ -26,8 +27,8 @@ describe("稽核的顯示", () => {
     expect(loginEventText("web_logout", f("reason=others count=3"))).toBe("登出其他 session ×3");
     expect(loginEventText("web_logout", f("reason=others count=x"))).toBe("登出其他 session");
     // 不認得的原因、事件以清洗後的原文顯示
-    expect(loginEventText("web_logout", f("reason=a‮b"))).toBe("登出 (a�b)");
-    expect(loginEventText("web_x​", f(""))).toBe("web_x�");
+    expect(loginEventText("web_logout", f("reason=a\u202eb"))).toBe("登出 (a�b)");
+    expect(loginEventText("web_x\u200b", f(""))).toBe("web_x�");
   });
 
   it("主機稽核的來源：伺服器的 origin 優先，否則同 core 的判斷", () => {
@@ -50,9 +51,12 @@ describe("稽核的顯示", () => {
     expect(outcomeText("deny:not-allowlisted")).toBe("拒絕：不在白名單");
     expect(outcomeText("deny:unattributed-request")).toBe("拒絕：無法辨識的請求");
     expect(outcomeText("deny:no-upstream-route")).toBe("拒絕：沒有對應的上游");
-    expect(outcomeText("deny:x‮")).toBe("拒絕：x�");
+    expect(outcomeText("deny:x\u202e")).toBe("拒絕：x�");
     expect(outcomeText("deny:__proto__")).toBe("拒絕：__proto__");
     expect(outcomeText("toString")).toBe("toString");
+    expect(outcomeText("failed:upstream-auth-failed")).toBe("失敗：上游拒絕憑證");
+    expect(outcomeText("failed:constructor")).toBe("失敗：constructor");
+    expect(isBadOutcome("failed:http-404")).toBe(true);
     expect(isBadOutcome("failed") && isBadOutcome("blocked") && isBadOutcome("deny:x")).toBe(true);
     expect(isBadOutcome("ok") || isBadOutcome("allowed") || isBadOutcome("allow")).toBe(false);
   });
@@ -69,16 +73,23 @@ describe("一鍵允許的條件", () => {
     for (const d of ["xn--pple-43d.com", "XN--pple-43d.com", "a.xn--fiqs8s", "аpple.com", "exa\u200bmple.com"]) expect(lookalikeDomain(d), d).toBe(true);
     for (const d of ["github.com", "x-n.example.com", "xn-.example.com", "pypi.org"]) expect(lookalikeDomain(d), d).toBe(false);
   });
-  it("網站：只有因不在白名單而被封鎖的列 (80、443；CONNECT 只有 443)", () => {
+  it("網站：可以加入白名單的列 (80、443 加網域；CONNECT 的其他 port 加 host:port)", () => {
     expect(blockedByAllowlist("github.com:443", "CONNECT")).toEqual({ domain: "github.com" });
     expect(blockedByAllowlist("github.com:443", "GET")).toEqual({ domain: "github.com" });
     expect(blockedByAllowlist("github.com:80", "GET")).toEqual({ domain: "github.com" });
     // http 沒有寫 port 為 80
     expect(blockedByAllowlist("github.com", "GET")).toEqual({ domain: "github.com" });
-    // port 造成的封鎖，加白名單也沒用
+    // CONNECT 的其他 port、IP：加 host:port
+    expect(blockedByAllowlist("github.com:22", "CONNECT")).toEqual({ domain: "github.com:22" });
+    expect(blockedByAllowlist("github.com:80", "CONNECT")).toEqual({ domain: "github.com:80" });
+    expect(blockedByAllowlist("192.168.1.10:443", "CONNECT")).toEqual({ domain: "192.168.1.10:443" });
+    // 本機、metadata、uran 內部與非 CONNECT 的其他 port 不提供
     for (const [h, m] of [
-      ["github.com:22", "CONNECT"],
-      ["github.com:80", "CONNECT"],
+      ["169.254.169.254:80", "CONNECT"],
+      ["127.0.0.1:22", "CONNECT"],
+      ["audit.invalid:5140", "CONNECT"],
+      ["db.internal:5432", "CONNECT"],
+      ["192.168.1.10", "GET"],
       ["github.com:8080", "GET"],
       ["github.com:4430", "GET"],
       ["github.com", "CONNECT"],

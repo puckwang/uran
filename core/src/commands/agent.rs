@@ -459,32 +459,44 @@ pub fn prepare(ctx: &Context) -> Result<PathBuf> {
     Ok(workspace)
 }
 
+/// `uran agent` 省略名稱時的 Agent：`main`；沒有 `main` 而有 `default` (`uran start` 自動建立的) 時用它，不另外建立
+fn default_name(cfg: &crate::config::Config) -> &'static str {
+    if !cfg.agents.contains_key(DEFAULT_NAME) && cfg.agents.contains_key(DEFAULT_AGENT) {
+        DEFAULT_AGENT
+    } else {
+        DEFAULT_NAME
+    }
+}
+
 /// `uran agent [name] [--shell] [-- args]`。沒有設定的名稱自動建立 Agent (Default Environment、預設的 Tool 權限)。
 pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]) -> Result<ExitCode> {
-    let name = parse_name(name.unwrap_or(DEFAULT_NAME))?.to_string();
+    let name = parse_name(name.unwrap_or(default_name(&ctx.cfg)))?.to_string();
     // 手動修改的 agent.apt_packages：在存檔、建立資料夾、偵測容器引擎之前拒絕
     ctx.cfg.agent.apt_packages_arg()?;
     ensure_agent(ctx, &name)?;
-    let env = ctx
-        .cfg
-        .agents
-        .get(&name)
-        .map(|a| a.environment.clone())
-        .unwrap_or_default();
-    let workspace = prepare(ctx)?;
+    let mut workspace = prepare(ctx)?;
+    let lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 900)?;
+    // 等鎖期間設定可能改變 (Agent 改名、刪除、移到別的 Environment)：以現在的設定開始
+    if ctx.reload()? {
+        workspace = prepare(ctx)?;
+    }
+    let env = environment_of(&ctx.cfg, &name)?;
     // agent 可能把自己的資料夾換成 symlink：不跟隨 (fail closed)
     create_dirs_nofollow(&workspace, Path::new(&name))?;
     // --settings 帶入的 Tool 權限與 managed 設定的備援 (shell 也產生：之後的 claude 指令可以用)
     crate::claude::write_session_settings(&ctx.home, &ctx.cfg, &name)?;
-    let lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 900)?;
     services::start_locked(ctx)?;
     services::ensure_environment(ctx, &env)?;
     services::ensure_daemon_or_warn(ctx);
     services::warn_if_image_stale(ctx);
     let sid = new_session_id();
-    let session = Session::start(&ctx.path(home::STATE), &session_label("agent", &name, &sid, &env, None))?;
+    let session = Session::start(
+        &ctx.path(home::STATE),
+        &session_label(SessionKind::Agent, &name, &sid, &env, None),
+    )?;
     drop(lock);
-    let interactive = std::io::stdin().is_terminal();
+    // 輸出導到檔案或 pipe 時不配置 TTY：pty 會把 stderr 混進 stdout，並把換行改成 CRLF
+    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     // 使用者自己開的 session：設定的語言全部載入 (含會執行 repo 程式的 C#)
     let lsp = ctx.cfg.agent.lsp_languages(true);
     let plugins = services::container_plugins(ctx, &env);
@@ -510,6 +522,14 @@ pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]
         Some(code) => ExitCode::from(code.clamp(0, 255) as u8),
         None => ExitCode::FAILURE,
     })
+}
+
+/// Agent 的 Environment；Agent 已不在設定中 (等鎖期間被刪除或改名) 時為錯誤
+fn environment_of(cfg: &crate::config::Config, name: &str) -> Result<String> {
+    cfg.agents
+        .get(name)
+        .map(|a| a.environment.clone())
+        .ok_or_else(|| Error::new(format!("agent {name} was removed or renamed; run the command again")))
 }
 
 /// 沒有設定的 Agent：以預設值加入 `settings.toml` (Default Environment) 並建立預設的 Tool 權限
@@ -622,6 +642,7 @@ pub fn check_removable(
 /// 刪除 Agent：設定 (`[agents.<名稱>]`、分派順序) 與 Tool 權限 (`~/.uran/agents/<名稱>/`)。
 /// 它等待中與已核准未使用的核准 (含轉移給它的) 先失效：核准頁不再列出、核准後也不生效，
 /// 之後建立的同名 Agent 也不能用掉 (失效失敗時不刪除，fail closed)。
+/// 新的設定不合格時什麼都不動；對話在存檔成功後才封存 (不能復原)，封存失敗時還原設定。
 /// workspace 的資料夾 (含 CLAUDE.md) 保留，同名的 Agent 之後可以再建立
 pub fn remove_agent(
     home: &crate::home::Home,
@@ -630,16 +651,25 @@ pub fn remove_agent(
     name: &str,
     actor: &str,
 ) -> Result<()> {
-    store.revoke_agent_approvals(name, actor)?;
-    // WebUI 的對話：回合已結束 (有 session 時已拒絕)，全部結束
-    store.chats_close_agent(name)?;
-    cfg.agents.remove(name);
+    let mut next = cfg.clone();
+    next.agents.remove(name);
     // 指揮它的 Agent 不再指揮它
-    for a in cfg.agents.values_mut() {
+    for a in next.agents.values_mut() {
         a.coordinates.retain(|n| n != name);
     }
-    cfg.check()?;
-    cfg.save(home)?;
+    next.check()?;
+    store.revoke_agent_approvals(name, actor)?;
+    next.save(home)?;
+    // WebUI 的對話：回合已結束 (有 session 時已拒絕)，全部結束
+    if let Err(e) = store
+        .clear_ended_assignee(name)
+        .and_then(|()| store.chats_close_agent(name))
+        .and_then(|_| store.schedules_pause_agent(name, "its agent was deleted"))
+    {
+        cfg.save(home)?;
+        return Err(e);
+    }
+    *cfg = next;
     crate::assets::remove_tree(&home.path(crate::claude::AGENTS_DIR).join(name))
 }
 
@@ -651,6 +681,14 @@ pub struct AgentSet<'a> {
     pub modes: Option<&'a str>,
     pub thread_depth: Option<u8>,
     pub effort: Option<&'a str>,
+    pub parallel: Option<u8>,
+    pub subagent_model: Option<&'a str>,
+    /// 自動壓縮開著
+    pub compact: Option<bool>,
+    pub pending_approvals: Option<u8>,
+    pub pending_per_action: Option<u8>,
+    /// 確認提高等待中的核准上限
+    pub yes: bool,
 }
 
 /// `--modes`：逗號分隔，`chat` 一律開 (略過)；其餘原樣交給設定的檢查 (大小寫、空白不同都拒絕)
@@ -668,7 +706,8 @@ fn name_list(s: &str) -> Vec<String> {
 }
 
 /// `uran agent <名稱> --model <模型>`、`--permission-mode <mode>`、`--coordinate <Agent,…|*>`、`--modes <模式,…>`、
-/// `--thread-depth <N>`、`--effort <值|default>`：沒有設定的 Agent 以預設值建立；設定經
+/// `--thread-depth <N>`、`--effort <值|default>`、`--parallel <N>`、`--subagent-model <模型|default>`、`--compact <on|off>`、
+/// `--pending-approvals <N>`、`--pending-per-action <N>` (提高時要 `--yes`)：沒有設定的 Agent 以預設值建立；設定經
 /// [`crate::config::Config::check`] (模型名稱、permission mode、模式、指揮的 Agent、層數、effort) 後才存檔，並寫稽核。
 /// 開了新的模式、多了可指揮的 Agent (含 `*`)、層數變大、permission mode 變寬記 `loosening`
 pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
@@ -679,66 +718,117 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
         modes,
         thread_depth,
         effort,
+        parallel,
+        subagent_model,
+        compact,
+        pending_approvals,
+        pending_per_action,
+        yes,
     } = set;
+    if yes && pending_approvals.is_none() && pending_per_action.is_none() {
+        return Err(Error::new(
+            "--yes only confirms --pending-approvals and --pending-per-action",
+        ));
+    }
     let name = parse_name(name)?.to_string();
+    let apply = |cfg: &mut crate::config::Config| -> Result<bool> {
+        let entry = cfg
+            .agents
+            .get_mut(&name)
+            .ok_or_else(|| Error::new(format!("no agent {name}")))?;
+        if let Some(m) = model {
+            entry.model = (m != "default").then(|| m.to_string());
+        }
+        let mode_before = entry.permission_mode.clone();
+        if let Some(p) = permission_mode {
+            entry.permission_mode = (p != "inherit").then(|| p.to_string());
+        }
+        let loosening = crate::agents::permission_mode_rank(entry.permission_mode.as_deref())
+            > crate::agents::permission_mode_rank(mode_before.as_deref());
+        let before = entry.clone();
+        if let Some(c) = coordinate {
+            entry.coordinates = name_list(c);
+        }
+        if let Some(m) = modes {
+            entry.modes = mode_list(m);
+        }
+        if let Some(d) = thread_depth {
+            entry.thread_depth = d;
+        }
+        if let Some(e) = effort {
+            entry.effort = (e != "default").then(|| e.to_string());
+        }
+        if let Some(n) = parallel {
+            entry.parallel = n;
+        }
+        if let Some(m) = subagent_model {
+            entry.subagent_model = (m != "default").then(|| m.to_string());
+        }
+        if let Some(on) = compact {
+            entry.compact = (!on).then_some(0);
+        }
+        if let Some(n) = pending_approvals {
+            entry.pending_approvals = Some(n);
+        }
+        if let Some(n) = pending_per_action {
+            entry.pending_per_action = Some(n);
+        }
+        let more_pending = before.pending_loosens(entry);
+        let loosening = loosening || before.modes_loosen(entry) || more_pending;
+        cfg.check()?;
+        if more_pending && !yes {
+            return Err(Error::new(format!(
+                "raising the limit on waiting approvals of {name} loosens its restrictions (more requests can pile up and hide important ones); add --yes to confirm"
+            )));
+        }
+        Ok(loosening)
+    };
+    // 新的 Agent：值不合格時不建立 (先套用在複製的設定上檢查)
+    if !ctx.cfg.agents.contains_key(&name) {
+        let mut probe = ctx.cfg.clone();
+        probe.agents.entry(name.clone()).or_default();
+        apply(&mut probe)?;
+    }
     // ensure_agent 自己取全域鎖 (不可重入)：先建立，再取鎖重讀
     ensure_agent(ctx, &name)?;
     let _lock = super::policy::lock_and_reload(ctx)?;
     let mut cfg = ctx.cfg.clone();
-    let entry = cfg
-        .agents
-        .get_mut(&name)
-        .ok_or_else(|| Error::new(format!("no agent {name}")))?;
-    if let Some(m) = model {
-        entry.model = (m != "default").then(|| m.to_string());
-    }
-    let mode_before = entry.permission_mode.clone();
-    if let Some(p) = permission_mode {
-        entry.permission_mode = (p != "inherit").then(|| p.to_string());
-    }
-    let loosening = crate::agents::permission_mode_rank(entry.permission_mode.as_deref())
-        > crate::agents::permission_mode_rank(mode_before.as_deref());
-    let before = entry.clone();
-    if let Some(c) = coordinate {
-        entry.coordinates = name_list(c);
-    }
-    if let Some(m) = modes {
-        entry.modes = mode_list(m);
-    }
-    if let Some(d) = thread_depth {
-        entry.thread_depth = d;
-    }
-    if let Some(e) = effort {
-        entry.effort = (e != "default").then(|| e.to_string());
-    }
-    let loosening = loosening || before.modes_loosen(entry);
-    let after = entry.clone();
+    let loosening = apply(&mut cfg)?;
+    let after = cfg.agents[&name].clone();
     let (m, p, c) = (
-        entry.model.clone(),
-        entry.permission_mode.clone(),
-        entry.coordinates.clone(),
+        after.model.clone(),
+        after.permission_mode.clone(),
+        after.coordinates.clone(),
     );
-    cfg.check()?;
     cfg.save(&ctx.home)?;
     ctx.cfg = cfg;
     super::policy::audit(
         ctx,
         serde_json::json!({"key": "agents", "op": "set", "agent": name, "model": m, "permission_mode": p,
                            "coordinates": c, "modes": after.modes, "thread_depth": after.thread_depth,
-                           "effort": after.effort, "loosening": loosening}),
+                           "effort": after.effort, "parallel": after.parallel,
+                           "subagent_model": after.subagent_model, "compact": after.compact,
+                           "pending_approvals": after.pending_approvals, "pending_per_action": after.pending_per_action,
+                           "loosening": loosening}),
     );
     let list = |v: &[String], none: &str| if v.is_empty() { none.to_string() } else { v.join(", ") };
     let mut shown = vec!["chat".to_string()];
     shown.extend(after.modes.iter().cloned());
     println!(
-        "agent {name}: modes {}, model {}, effort {}, permission mode {}, coordinates {}, thread depth {} \
+        "agent {name}: modes {}, model {}, effort {}, permission mode {}, coordinates {}, thread depth {}, \
+         parallel tasks {}, subagent model {}, auto compact {}, waiting approvals {} ({} per operation) \
          (applies to the next session)",
         shown.join(", "),
         m.as_deref().unwrap_or("default"),
         after.effort.as_deref().unwrap_or("default"),
         p.as_deref().unwrap_or("inherit"),
         list(&c, "only itself"),
-        after.thread_depth
+        after.thread_depth,
+        after.parallel,
+        after.subagent_model.as_deref().unwrap_or("default"),
+        if after.compact == Some(0) { "off" } else { "on" },
+        after.pending_limits().0,
+        after.pending_limits().1
     );
     Ok(())
 }
@@ -803,6 +893,15 @@ pub fn check_renamable(
             "tasks data of a removed agent named {new} remains (repos); choose another name"
         )));
     }
+    // 目的地已存在 (例如刪除過的同名 Agent，資料夾會保留)：先拒絕，稽核與改名都不開始
+    for (from, to) in rename_dirs(home, cfg, old, new)? {
+        if from.symlink_metadata().is_ok() && to.symlink_metadata().is_ok() {
+            return Err(Error::new(format!(
+                "{} already exists; move it away or choose another name",
+                to.display()
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -826,6 +925,18 @@ fn move_dir(from: &Path, to: &Path) -> Result<bool> {
     Ok(true)
 }
 
+/// 改名要搬移的資料夾 (從, 到)：workspace 的資料夾與 Tool 權限
+fn rename_dirs(
+    home: &crate::home::Home,
+    cfg: &crate::config::Config,
+    old: &str,
+    new: &str,
+) -> Result<[(PathBuf, PathBuf); 2]> {
+    let ws = workspace_path(cfg)?;
+    let tools = home.path(crate::claude::AGENTS_DIR);
+    Ok([(ws.join(old), ws.join(new)), (tools.join(old), tools.join(new))])
+}
+
 /// Agent 改名 (呼叫端已持有全域鎖並通過 [`check_renamable`])：搬移 workspace 的資料夾與 Tool 權限，
 /// 改寫設定 (`[agents]`、分派順序) 與 Task List (repo 登記、指定給它的未結束任務)。
 /// 任一步失敗時還原已搬移的資料夾；已結束的任務、稽核與 Claude 的對話紀錄維持舊名
@@ -837,11 +948,7 @@ pub fn rename_agent(
     new: &str,
     actor: &str,
 ) -> Result<()> {
-    // WebUI 的對話接續的是舊名的 workspace 與 claude 的 session：全部結束
-    store.chats_close_agent(old)?;
-    let ws = workspace_path(cfg)?;
-    let tools = home.path(crate::claude::AGENTS_DIR);
-    let moves = [(ws.join(old), ws.join(new)), (tools.join(old), tools.join(new))];
+    let moves = rename_dirs(home, cfg, old, new)?;
     let mut done: Vec<(&Path, &Path)> = Vec::new();
     let undo = |done: &[(&Path, &Path)]| {
         for (from, to) in done.iter().rev() {
@@ -876,8 +983,14 @@ pub fn rename_agent(
         undo(&done);
         return Err(e);
     }
-    // Task List 失敗時復原設定與目錄 (不留下設定是新名稱、任務還是舊名稱的狀態)
-    if let Err(e) = store.rename_agent(old, new, actor) {
+    // Task List 失敗時復原設定與目錄 (不留下設定是新名稱、任務還是舊名稱的狀態)。
+    // WebUI 的對話接續的是舊名的 workspace 與 claude 的 session：最後才全部結束 (不能復原，改名失敗時不可先封存)
+    let renamed = store.rename_agent(old, new, actor).and_then(|()| {
+        store.chats_close_agent(old).map(drop).inspect_err(|_| {
+            let _ = store.rename_agent(new, old, actor);
+        })
+    });
+    if let Err(e) = renamed {
         let _ = cfg.save(home);
         undo(&done);
         return Err(e);
@@ -997,7 +1110,7 @@ pub(super) struct Session {
 }
 
 impl Session {
-    /// 紀錄內容為 `label`：`uran agent` 為 [`AGENT_LABEL`] 加 agent 名稱 (WebUI 的 Agent 頁用)，編輯容器為空。
+    /// 紀錄內容為 `label`：`uran agent` 為 [`session_label`] (WebUI 的 Agent 頁用)，編輯容器為空。
     pub(super) fn start(state: &Path, label: &str) -> Result<Self> {
         let dir = create_dirs_nofollow(state, Path::new("sessions"))?;
         let file = dir.join(std::process::id().to_string());
@@ -1018,12 +1131,28 @@ impl Session {
     }
 }
 
-/// `uran agent` 的 session 紀錄內容前綴 (後接 agent 名稱)
-pub const AGENT_LABEL: &str = "agent ";
-/// Auto 的 session 紀錄內容前綴 (後接 agent 名稱)
-pub const AUTO_LABEL: &str = "auto ";
-/// WebUI 的對話的 session 紀錄內容前綴 (後接 agent 名稱)：觸發者限制視為互動 session
-pub const CHAT_LABEL: &str = "chat ";
+/// session 紀錄的種類 (紀錄第一行的前綴，後接 agent 名稱)：寫 ([`session_label`]) 與讀 ([`parse_session`]) 共用
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionKind {
+    /// `uran agent` 的互動 session
+    Agent,
+    /// WebUI 的對話：觸發者限制視為互動 session
+    Chat,
+    /// 任務回合
+    Auto,
+}
+
+impl SessionKind {
+    const ALL: [Self; 3] = [Self::Agent, Self::Chat, Self::Auto];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::Chat => "chat",
+            Self::Auto => "auto",
+        }
+    }
+}
 
 /// 執行中的 Session：Agent 的一次執行 (`uran agent` 的互動 session 或 Auto 的一次任務)
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1059,8 +1188,8 @@ pub fn new_session_id() -> String {
 }
 
 /// session 紀錄的內容：`<kind> <agent>`、`session <id>`、`env <environment>`、(Auto) `task <id>`，一行一項
-pub fn session_label(kind: &str, agent: &str, id: &str, env: &str, task: Option<i64>) -> String {
-    let mut s = format!("{kind} {agent}\nsession {id}\nenv {env}\n");
+pub fn session_label(kind: SessionKind, agent: &str, id: &str, env: &str, task: Option<i64>) -> String {
+    let mut s = format!("{} {agent}\nsession {id}\nenv {env}\n", kind.as_str());
     if let Some(t) = task {
         s.push_str(&format!("task {t}\n"));
     }
@@ -1071,14 +1200,8 @@ pub fn session_label(kind: &str, agent: &str, id: &str, env: &str, task: Option<
 pub fn parse_session(pid: u32, content: &str) -> Option<LiveSession> {
     let mut lines = content.lines();
     let first = lines.next()?;
-    let (kind, agent) = if let Some(n) = first.strip_prefix(AGENT_LABEL) {
-        ("agent", n)
-    } else if let Some(n) = first.strip_prefix(CHAT_LABEL) {
-        ("chat", n)
-    } else {
-        let n = first.strip_prefix(AUTO_LABEL)?;
-        ("auto", n)
-    };
+    let (kind, agent) = first.split_once(' ')?;
+    let kind = SessionKind::ALL.into_iter().find(|k| k.as_str() == kind)?;
     let agent = parse_name(agent).ok()?.to_string();
     let (mut id, mut environment, mut task) = (String::new(), crate::agents::DEFAULT_ENV.to_string(), None);
     for l in lines {
@@ -1100,7 +1223,7 @@ pub fn parse_session(pid: u32, content: &str) -> Option<LiveSession> {
         id,
         agent,
         environment,
-        kind,
+        kind: kind.as_str(),
         task,
     })
 }
@@ -1137,15 +1260,23 @@ pub fn live_session_list(state: &Path) -> Vec<LiveSession> {
     out
 }
 
-/// 仍在執行的 Auto session 數
-pub fn live_auto_sessions(state: &Path) -> usize {
+/// core daemon 執行中的回合數 (任務、對話與 Thread)：重啟 daemon 會中斷它們，`uran agent` 的 session 不會
+pub fn live_turns(state: &Path) -> usize {
     live_sessions(state);
-    live_session_list(state).iter().filter(|s| s.kind == "auto").count()
+    live_session_list(state)
+        .iter()
+        .filter(|s| s.kind != SessionKind::Agent.as_str())
+        .count()
 }
 
 /// 仍在執行的 session 數；程序已不存在、pid 被重用的紀錄一併清除。
 pub fn live_sessions(state: &Path) -> usize {
-    let Ok(entries) = std::fs::read_dir(state.join("sessions")) else {
+    live_records(&state.join("sessions"))
+}
+
+/// `dir` 中以 pid 命名、程序仍在執行的紀錄數；其他的清除
+pub(super) fn live_records(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };
     let mut alive = 0;
@@ -1162,6 +1293,133 @@ pub fn live_sessions(state: &Path) -> usize {
 
 #[cfg(test)]
 mod tests {
+    /// `uran agent <名稱> --parallel`、`--subagent-model`、`--compact`：存檔、清除，不合格的拒絕且不改設定
+    #[test]
+    fn cli_sets_parallel_subagent_model_and_compact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let cfg = crate::config::Config {
+            workspace: Some(tmp.path().join("ws").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        cfg.save(&home).unwrap();
+        let mut ctx = crate::commands::Context::for_test(home, cfg);
+        let mut set = |parallel, subagent_model, compact| {
+            let set = super::AgentSet {
+                model: None,
+                permission_mode: None,
+                coordinate: None,
+                modes: None,
+                thread_depth: None,
+                effort: None,
+                parallel,
+                subagent_model,
+                compact,
+                pending_approvals: None,
+                pending_per_action: None,
+                yes: false,
+            };
+            let r = super::set_cli(&mut ctx, "dev", set);
+            let a = crate::config::Config::load(&ctx.home).unwrap().agents["dev"].clone();
+            (r.is_ok(), a.parallel, a.subagent_model, a.compact)
+        };
+        let sonnet = || Some("sonnet".to_string());
+        assert_eq!(set(Some(3), Some("sonnet"), Some(false)), (true, 3, sonnet(), Some(0)));
+        assert_eq!(set(Some(0), None, None), (false, 3, sonnet(), Some(0)));
+        assert_eq!(set(Some(9), None, None), (false, 3, sonnet(), Some(0)));
+        assert_eq!(set(None, Some("a b"), None), (false, 3, sonnet(), Some(0)));
+        assert_eq!(set(None, Some("default"), Some(true)), (true, 3, None, None));
+    }
+
+    /// `--pending-approvals`、`--pending-per-action`：提高要 `--yes` (新的 Agent 與預設比)，調低不用；
+    /// 稽核記 loosening；範圍外、單獨的 `--yes` 拒絕且不改設定
+    #[test]
+    fn cli_raises_pending_limits_only_with_yes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let cfg = crate::config::Config {
+            workspace: Some(tmp.path().join("ws").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        cfg.save(&home).unwrap();
+        let mut ctx = crate::commands::Context::for_test(home, cfg);
+        let mut set = |pending_approvals, pending_per_action, yes| {
+            let set = super::AgentSet {
+                model: None,
+                permission_mode: None,
+                coordinate: None,
+                modes: None,
+                thread_depth: None,
+                effort: None,
+                parallel: None,
+                subagent_model: None,
+                compact: None,
+                pending_approvals,
+                pending_per_action,
+                yes,
+            };
+            let r = super::set_cli(&mut ctx, "dev", set).map_err(|e| e.0);
+            let cfg = crate::config::Config::load(&ctx.home).unwrap();
+            let log: String = std::fs::read_dir(ctx.home.root.join(crate::audit::HOST_DIR))
+                .into_iter()
+                .flatten()
+                .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap_or_default())
+                .collect();
+            let loosening = log
+                .lines()
+                .rfind(|l| l.contains("pending_per_action"))
+                .is_some_and(|l| l.contains(r#""loosening":true"#));
+            (r, cfg.agents.get("dev").map(|a| a.pending_limits()), loosening)
+        };
+        let (r, a, _) = set(Some(50), None, false);
+        assert!(r.unwrap_err().contains("--yes") && a.is_none(), "not created");
+        assert_eq!(set(Some(50), None, true), (Ok(()), Some((50, 3)), true));
+        assert_eq!(set(Some(10), Some(2), false), (Ok(()), Some((10, 2)), false));
+        for bad in [
+            (Some(11), None, false),
+            (None, Some(3), false),
+            (Some(101), None, true),
+            (None, Some(0), true),
+            (None, None, true),
+        ] {
+            let (r, a, _) = set(bad.0, bad.1, bad.2);
+            assert!(r.is_err() && a == Some((10, 2)), "{bad:?}");
+        }
+    }
+
+    /// 值不合格時不留下新建立的 Agent (設定、Tool 權限與稽核都沒有)
+    #[test]
+    fn a_bad_value_does_not_leave_a_new_agent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let cfg = crate::config::Config::default();
+        cfg.save(&home).unwrap();
+        let mut ctx = crate::commands::Context::for_test(home, cfg);
+        let mut set = |model, modes| {
+            let set = super::AgentSet {
+                model,
+                permission_mode: None,
+                coordinate: None,
+                modes,
+                thread_depth: None,
+                effort: None,
+                parallel: None,
+                subagent_model: None,
+                compact: None,
+                pending_approvals: None,
+                pending_per_action: None,
+                yes: false,
+            };
+            let ok = super::set_cli(&mut ctx, "foo", set).is_ok();
+            let cfg = crate::config::Config::load(&ctx.home).unwrap();
+            let dir = ctx.home.path(crate::claude::AGENTS_DIR).join("foo").exists();
+            (ok, cfg.agents.contains_key("foo"), dir)
+        };
+        assert_eq!(set(Some("BAD NAME"), None), (false, false, false));
+        assert_eq!(set(None, Some("typo")), (false, false, false));
+        assert_eq!(set(Some("opus"), Some("tasks")), (true, true, true));
+    }
+
     /// default Agent：沒有任何 Agent 時才加入 (對話＋指揮自己、Environment default)；等待確認的遷移時不加
     #[test]
     fn default_agent_only_when_there_is_none() {
@@ -1193,6 +1451,57 @@ mod tests {
 
     use super::*;
     use crate::engine::Kind;
+
+    /// 刪除時設定存不進去：Agent 還在，對話不封存
+    #[test]
+    fn a_failed_removal_keeps_the_chats() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = crate::config::Config::default();
+        cfg.agents.insert("x".into(), Default::default());
+        let store = crate::tasks::Store::open(&home).unwrap();
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        store.chat_create(id, "x", "default", "web", None, "hi").unwrap();
+        let open = || store.chats_open_web().unwrap();
+        // settings.toml 是目錄：寫不進去
+        let settings = home.path(home::SETTINGS);
+        let _ = std::fs::remove_file(&settings);
+        std::fs::create_dir(&settings).unwrap();
+        assert!(remove_agent(&home, &mut cfg, &store, "x", "cli").is_err());
+        assert!(cfg.agents.contains_key("x"));
+        assert_eq!(open(), 1);
+        std::fs::remove_dir(&settings).unwrap();
+        remove_agent(&home, &mut cfg, &store, "x", "cli").unwrap();
+        assert!(!cfg.agents.contains_key("x"));
+        assert_eq!(open(), 0);
+    }
+
+    /// 等鎖期間設定改變：重讀後用新的 Environment；Agent 被刪除時拒絕
+    #[test]
+    fn settings_are_reread_after_waiting_for_the_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = crate::config::Config::load(&home).unwrap();
+        cfg.agents.insert("x".into(), Default::default());
+        cfg.save(&home).unwrap();
+        let mut ctx = Context::with(home.clone(), crate::config::Config::load(&home).unwrap());
+        assert!(!ctx.reload().unwrap());
+        cfg.environments.insert(
+            "web".into(),
+            crate::agents::EnvironmentConfig {
+                slot: 1,
+                ..Default::default()
+            },
+        );
+        cfg.agents.get_mut("x").unwrap().environment = "web".into();
+        cfg.save(&home).unwrap();
+        assert!(ctx.reload().unwrap());
+        assert_eq!(environment_of(&ctx.cfg, "x").unwrap(), "web");
+        cfg.agents.remove("x");
+        cfg.save(&home).unwrap();
+        assert!(ctx.reload().unwrap());
+        assert!(environment_of(&ctx.cfg, "x").is_err());
+    }
 
     /// `$HOME` 為資料目錄旁的 `home` (測試的 workspace 都不在它底下)
     fn prep(ws: &Path, data: &Path) -> Result<PathBuf> {
@@ -1395,12 +1704,16 @@ mod tests {
 
     #[test]
     fn session_records_round_trip_and_are_strict() {
-        let l = session_label("auto", "reviewer", "0123456789abcdef", "web", Some(12));
+        let l = session_label(SessionKind::Auto, "reviewer", "0123456789abcdef", "web", Some(12));
         let s = parse_session(7, &l).unwrap();
         assert_eq!(
             (s.agent.as_str(), s.id.as_str(), s.environment.as_str(), s.kind, s.task),
             ("reviewer", "0123456789abcdef", "web", "auto", Some(12))
         );
+        for kind in SessionKind::ALL {
+            let l = session_label(kind, "main", "0123456789abcdef", "web", None);
+            assert_eq!(parse_session(7, &l).unwrap().kind, kind.as_str());
+        }
         // 舊版的紀錄 (只有第一行)
         let old = parse_session(7, "agent main").unwrap();
         assert_eq!(
@@ -1414,6 +1727,8 @@ mod tests {
             "agent main\nsession ABC",
             "agent main\nsession 0123456789abcdef\nenv ../x",
             "user main",
+            "agentmain",
+            "Agent main",
         ] {
             assert!(parse_session(7, bad).is_none(), "{bad:?}");
         }
@@ -1734,6 +2049,31 @@ mod tests {
         assert_eq!(std::fs::read_to_string(state.join("settings.json")).unwrap(), "x");
     }
 
+    /// 省略名稱：`main`；只有 `default` (自動建立的) 時用它，不多建立一個
+    #[test]
+    fn the_default_name_prefers_an_existing_agent() {
+        let mut cfg = crate::config::Config::default();
+        assert_eq!(super::default_name(&cfg), "main");
+        assert!(super::add_default_agent(&mut cfg));
+        assert_eq!(super::default_name(&cfg), "default");
+        cfg.agents.insert("main".into(), Default::default());
+        assert_eq!(super::default_name(&cfg), "main");
+    }
+
+    /// daemon 重啟會中斷的回合：任務與對話 (含 Thread) 都算，`uran agent` 的 session 不算
+    #[test]
+    fn chat_turns_count_as_turns() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sessions");
+        std::fs::create_dir(&dir).unwrap();
+        let record = dir.join(std::process::id().to_string());
+        for (kind, turns) in [(SessionKind::Agent, 0), (SessionKind::Chat, 1), (SessionKind::Auto, 1)] {
+            let label = session_label(kind, "main", "0123456789abcdef", "default", None);
+            std::fs::write(&record, label).unwrap();
+            assert_eq!(super::live_turns(tmp.path()), turns, "{kind:?}");
+        }
+    }
+
     #[test]
     fn stale_sessions_are_cleared() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1752,7 +2092,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("sessions");
         std::fs::create_dir(&dir).unwrap();
-        let label = session_label("agent", "main", "0123456789abcdef", "default", None);
+        let label = session_label(SessionKind::Agent, "main", "0123456789abcdef", "default", None);
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 365 * 24 * 3600);
         // 這個測試程序與 pid 1 (非 root 時 kill -0 為 EPERM)：都比紀錄晚啟動
         for pid in [std::process::id(), 1] {

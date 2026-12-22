@@ -5,6 +5,7 @@ import { useState } from "react";
 import { api } from "../api/client";
 import type { AgentFileKind, ClaudeEditView, ClaudeProposal, EnvironmentView } from "../api/types";
 import { FILE_TITLE, RiskyConfirm, useClaudeFile } from "../components/ClaudeFile";
+import { StaleNote } from "../components/Conflict";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { Icon } from "../components/Icon";
 import { BadText, InfoTip, LIVE_HELP, Btn, Confirm, MessageBar, MinutesDialog, Txt } from "../components/ui";
@@ -19,8 +20,8 @@ const NOTE: Record<AgentFileKind, string> = {
 };
 
 /** 一個檔案的編輯 (Agent 修改期間停用) */
-function EnvClaudeFile({ env, file, text, locked, onSaved }: { env: string; file: AgentFileKind; text: string; locked: boolean; onSaved: () => void }) {
-  const s = useClaudeFile({ file, text, path: "/api/environments/claude/save", extra: { name: env }, onSaved });
+function EnvClaudeFile({ env, file, text, at, locked, onSaved }: { env: string; file: AgentFileKind; text: string; at: number; locked: boolean; onSaved: () => void }) {
+  const s = useClaudeFile({ file, text, at, path: "/api/environments/claude/save", extra: { name: env }, onSaved });
   const title = FILE_TITLE[file];
   return (
     <section className="ec-file" aria-label={`環境的 ${title}`}>
@@ -39,6 +40,7 @@ function EnvClaudeFile({ env, file, text, locked, onSaved }: { env: string; file
           disabled={locked}
           onChange={s.setDraft}
         />
+        {s.stale && !locked && <StaleNote what={title} onReset={s.reset} />}
         {s.err && (
           <span className="field-e" role="alert">
             <Txt value={s.err} />
@@ -47,7 +49,7 @@ function EnvClaudeFile({ env, file, text, locked, onSaved }: { env: string; file
       </div>
       <div className="ag-actions">
         <span className="sp" />
-        <Btn disabled={!s.dirty || s.act.busy || locked} onClick={() => s.setDraft(text)}>
+        <Btn disabled={!s.dirty || s.act.busy || locked} onClick={s.reset}>
           復原
         </Btn>
         <Btn primary busy={s.act.busy} disabled={!s.dirty || locked} onClick={() => void s.save()}>
@@ -183,7 +185,7 @@ function EditControl({ env, edit, act, onStart, onStop }: { env: string; edit: C
   );
 }
 
-export function EnvClaude({ env, onReload }: { env: EnvironmentView; onReload: () => void }) {
+export function EnvClaude({ env, at, onReload }: { env: EnvironmentView; at: number; onReload: () => void }) {
   const edit = env.claude_edit ?? null;
   const act = useAction();
   const [starting, setStarting] = useState(false);
@@ -212,8 +214,8 @@ export function EnvClaude({ env, onReload }: { env: EnvironmentView; onReload: (
         </p>
       )}
       <div className="ec-files">
-        <EnvClaudeFile env={env.name} file="memory" text={env.memory} locked={locked} onSaved={onReload} />
-        <EnvClaudeFile env={env.name} file="settings" text={env.settings ?? ""} locked={locked} onSaved={onReload} />
+        <EnvClaudeFile env={env.name} file="memory" text={env.memory} at={at} locked={locked} onSaved={onReload} />
+        <EnvClaudeFile env={env.name} file="settings" text={env.settings ?? ""} at={at} locked={locked} onSaved={onReload} />
       </div>
       {starting && (
         <MinutesDialog
@@ -222,6 +224,7 @@ export function EnvClaude({ env, onReload }: { env: EnvironmentView; onReload: (
           max={CLAUDE_EDIT_MAX}
           initial={30}
           confirmLabel="開始"
+          startsLater
           risk={{
             headline: `期間內 ${clean(env.name)} 的 agent 可以修改 ~/.claude/CLAUDE.md 與 settings.json。`,
             facts: [

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ConfigEntry } from "../src/api/types";
-import { buildChanges, changedRows, checkSecret, draftOf, FORMS, pendingTip, permChanges, permState, rowKeys, rowsOf, splitList, toggleSubset, toValue, type Group, type Kind } from "../src/lib/settings";
+import { buildChanges, changedRows, checkSecret, configClash, draftOf, draftText, FORMS, HELP, needsStart, pendingTip, permChanges, permState, rowKeys, rowsOf, splitList, toggleSubset, toValue, type Draft, type Group, type Kind } from "../src/lib/settings";
 
 const entries: ConfigEntry[] = [
   { key: "engine", value: "auto", writable: true, pending: false },
@@ -15,10 +15,10 @@ const entries: ConfigEntry[] = [
 const writable = (k: string) => entries.find((e) => e.key === k)?.writable === true;
 
 describe("設定表單", () => {
-  it("每個分頁的鍵不重複，且與 proto 的 84 個鍵相同 (三態權限一列兩個鍵)", () => {
+  it("每個分頁的鍵不重複，且與 proto 的 90 個鍵相同 (三態權限一列兩個鍵)", () => {
     const keys = Object.values(FORMS).flatMap((g: Group[]) => rowsOf(g).flatMap(rowKeys));
     expect(new Set(keys).size).toBe(keys.length);
-    expect(keys.length).toBe(84);
+    expect(keys.length).toBe(90);
   });
 
   it("三態權限：兩個鍵 ↔ 允許、詢問、拒絕", () => {
@@ -154,5 +154,48 @@ describe("待確認的提案", () => {
     expect(pendingTip(null)).toBe("提議的值：恢復預設。在終端機執行 uran confirm 才套用 (輸入框是目前的值)");
     expect(pendingTip(undefined)).toBe(pendingTip(null));
     expect(pendingTip("")).toBe("提議的值：(空白)。在終端機執行 uran confirm 才套用 (輸入框是目前的值)");
+  });
+});
+
+describe("編輯期間在別處改過的設定", () => {
+  const rows: Group[] = [{ title: "x", rows: [
+    { key: "gitlab.bot_username", label: "名稱", kind: { t: "text" } },
+    { key: "gitlab.trigger_users", label: "清單", kind: { t: "list" } },
+    { key: "gitlab.perm.comment", label: "留言", kind: { t: "perm", allow: null, approval: "gitlab.approval.comment" } },
+    { key: "gitlab.enabled", label: "開關", kind: { t: "bool" } },
+  ] }];
+  const clash = (base: Draft, draft: Draft, server: Draft) => configClash(changedRows(rows, () => true, base, draft), { base, draft }, server);
+  const base: Draft = { "gitlab.bot_username": "a", "gitlab.trigger_users": "x\ny", "gitlab.perm.comment": "ask", "gitlab.enabled": false };
+  it("兩邊都改成不同的值才列出，值用選項的名稱", () => {
+    const draft = { ...base, "gitlab.bot_username": "mine", "gitlab.trigger_users": "x\nz", "gitlab.perm.comment": "allow" };
+    expect(clash(base, draft, base)).toEqual([]);
+    expect(clash(base, draft, { ...base, "gitlab.enabled": true })).toEqual([]);
+    expect(clash(base, draft, { ...base, "gitlab.bot_username": "theirs", "gitlab.trigger_users": "", "gitlab.perm.comment": "deny" })).toEqual([
+      { label: "名稱", theirs: "theirs", mine: "mine" },
+      { label: "清單", theirs: "", mine: "x、z" },
+      { label: "留言", theirs: "拒絕", mine: "允許" },
+    ]);
+    expect(draftText({ t: "bool" }, true)).toBe("開啟");
+  });
+  it("改成一樣的值 (清單的分隔方式不同也算) 不列", () => {
+    expect(clash(base, { ...base, "gitlab.trigger_users": "x z", "gitlab.bot_username": "b" }, { ...base, "gitlab.trigger_users": "x\nz", "gitlab.bot_username": "b" })).toEqual([]);
+  });
+});
+
+describe("Bash 規則的群組", () => {
+  const rows = rowsOf(FORMS.permissions).filter((r) => r.key.startsWith("permissions."));
+  it("在權限頁，選項是四種模式，有說明，重建 agent 容器後生效", () => {
+    expect(rows.map((r) => r.key)).toEqual(["permissions.redefine", "permissions.package_source"]);
+    for (const r of rows) {
+      expect(r.kind.t === "choice" && r.kind.options.map((o) => o.value)).toEqual(["silent", "notify", "ask", "deny"]);
+      expect(HELP[r.key]).toContain("重建 agent 容器後生效");
+      expect(needsStart(r.key)).toBe(false);
+    }
+  });
+  it("各條規則不同時 (mixed) 顯示說明，不是選項", () => {
+    for (const r of rows) {
+      expect(draftText(r.kind, "mixed")).toBe("各規則不同");
+      expect(draftText(r.kind, "ask")).toBe("詢問");
+    }
   });
 });

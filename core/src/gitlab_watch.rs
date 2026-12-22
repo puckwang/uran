@@ -4,10 +4,12 @@
 //! - `state_json` 是 oberon `web_watch` 的一列 (`updated_at`、留言數、HEAD、pipeline、狀態)；新動態由 [`news`] 比較前後兩次
 //! - 每個 WebUI 使用者各自一份；追蹤上限 [`MAX_WATCH`]，開啟紀錄保存 [`SEEN_KEEP_DAYS`] 天、全部合計 [`MAX_SEEN`] 筆
 
+use std::collections::HashMap;
+
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
-use super::Store;
+use super::{ITEM_TASK, Store};
 use crate::error::{Error, Result};
 use crate::time;
 
@@ -19,6 +21,10 @@ pub const SEEN_KEEP_DAYS: i64 = 30;
 pub const MAX_SEEN: usize = 2000;
 /// 同一個項目在這段時間內只記一次開啟
 pub const SEEN_DEDUP_MS: i64 = 10_000;
+
+/// 任務的項目 (`類型:專案:iid`)
+const ITEM_KEY: &str =
+    "json_extract(ext, '$.kind') || ':' || json_extract(ext, '$.project_id') || ':' || json_extract(ext, '$.iid')";
 
 /// MR 或 Issue
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -93,6 +99,12 @@ pub fn news(old: &Value, new: &Value, prev: Option<&Value>) -> Option<Value> {
     }
 }
 
+/// `a` 的 `updated_at` 早於 `b` 的 (任一個讀不到時為否)
+fn older(a: &Value, b: &Value) -> bool {
+    let at = |v: &Value| time::parse_rfc3339(v.get("updated_at")?.as_str()?);
+    matches!((at(a), at(b)), (Some(a), Some(b)) if a < b)
+}
+
 /// `web_watch` 的一列中，作為狀態保存的欄位
 pub fn state_of(row: &Value) -> Value {
     let mut out = json!({});
@@ -111,6 +123,12 @@ pub fn state_of(row: &Value) -> Value {
         }
     }
     out
+}
+
+/// 新的狀態有任何欄位與記下的不同 (使用者看到了更新的內容)
+fn adds(old: Option<&Value>, new: Option<&Value>) -> bool {
+    new.and_then(Value::as_object)
+        .is_some_and(|n| n.iter().any(|(k, v)| old.and_then(|o| o.get(k)) != Some(v)))
 }
 
 impl Store {
@@ -195,7 +213,8 @@ impl Store {
         )
     }
 
-    /// 輪詢的結果：與保存的狀態比較，累積新動態並保存新的狀態 (所有追蹤這個項目的使用者)
+    /// 輪詢的結果：與保存的狀態比較，累積新動態並保存新的狀態 (所有追蹤這個項目的使用者)。
+    /// 比保存的狀態舊的略過 (等 GitLab 回應期間使用者開啟過項目)，下一輪再比
     pub fn watch_update(&self, item: &Item, row: &Value) -> Result<()> {
         let new = state_of(row);
         self.immediate(|| {
@@ -206,6 +225,9 @@ impl Store {
             )?;
             let now = time::now_ms();
             for w in list {
+                if w.state.as_ref().is_some_and(|old| older(&new, old)) {
+                    continue;
+                }
                 let news = w.state.as_ref().and_then(|old| news(old, &new, w.news.as_ref()));
                 let news_ms = if news != w.news { Some(now) } else { w.news_ms };
                 self.conn
@@ -242,7 +264,7 @@ impl Store {
     }
 
     /// 記下使用者在 WebUI 開啟了這個項目 (`state` 為當時的狀態)：清除這個使用者追蹤的新動態。
-    /// [`SEEN_DEDUP_MS`] 內已記過時不記，回 false。之後清掉過期與超過上限的紀錄
+    /// [`SEEN_DEDUP_MS`] 內已記過、狀態也沒變時不記，回 false。之後清掉過期與超過上限的紀錄
     pub fn seen_mark(&self, user: &str, item: &Item, state: Option<&Value>) -> Result<bool> {
         self.seen_record(user, item, state, true)
     }
@@ -255,19 +277,23 @@ impl Store {
     fn seen_record(&self, user: &str, item: &Item, state: Option<&Value>, dedup: bool) -> Result<bool> {
         let now = time::now_ms();
         let recorded = self.immediate(|| {
-            let last: Option<i64> = self
+            let last: Option<(i64, Option<String>)> = self
                 .conn
                 .query_row(
-                    "SELECT seen_ms FROM gitlab_seen WHERE user = ?1 AND kind = ?2 AND project_id = ?3 AND iid = ?4",
+                    "SELECT seen_ms, state_json FROM gitlab_seen WHERE user = ?1 AND kind = ?2 AND project_id = ?3 AND iid = ?4",
                     params![user, item.kind, i(item.project_id), i(item.iid)],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
                 .map_err(|e| self.db(e))?;
-            if dedup && last.is_some_and(|t| (now - t).abs() < SEEN_DEDUP_MS) {
+            let state = state.map(state_of);
+            if dedup
+                && let Some((t, old)) = last
+                && (now - t).abs() < SEEN_DEDUP_MS
+                && !adds(parse(old).as_ref(), state.as_ref())
+            {
                 return Ok(false);
             }
-            let state = state.map(state_of);
             self.conn
                 .execute(
                     "INSERT INTO gitlab_seen (user, kind, project_id, iid, seen_ms, state_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -291,20 +317,6 @@ impl Store {
             self.seen_prune(now)?;
         }
         Ok(recorded)
-    }
-
-    /// [`SEEN_DEDUP_MS`] 內已記過開啟
-    pub fn seen_recent(&self, user: &str, item: &Item) -> Result<bool> {
-        let last: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT seen_ms FROM gitlab_seen WHERE user = ?1 AND kind = ?2 AND project_id = ?3 AND iid = ?4",
-                params![user, item.kind, i(item.project_id), i(item.iid)],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| self.db(e))?;
-        Ok(last.is_some_and(|t| (time::now_ms() - t).abs() < SEEN_DEDUP_MS))
     }
 
     fn seen_prune(&self, now: i64) -> Result<()> {
@@ -344,11 +356,11 @@ impl Store {
         Ok(out)
     }
 
-    /// 這個 MR／Issue 的 GitLab 任務，新的在前 (最多 50 個)
+    /// 這個 MR／Issue 的任務，含以它為目標的 Thread，新的在前 (最多 50 個)
     pub fn item_tasks(&self, item: &Item) -> Result<Vec<super::Task>> {
         self.query(
             &format!(
-                "SELECT {} FROM tasks WHERE source = 'gitlab' AND json_extract(ext, '$.kind') = ?1
+                "SELECT {} FROM tasks WHERE ({ITEM_TASK} OR source = 'thread') AND json_extract(ext, '$.kind') = ?1
                  AND json_extract(ext, '$.project_id') = ?2 AND json_extract(ext, '$.iid') = ?3 ORDER BY id DESC LIMIT 50",
                 Self::COLUMNS
             ),
@@ -356,24 +368,32 @@ impl Store {
         )
     }
 
-    /// 各項目最新的 GitLab 任務 (沒有的不在結果中)
-    pub fn latest_item_tasks(&self, items: &[Item]) -> Result<std::collections::HashMap<Item, super::Task>> {
-        let mut out = std::collections::HashMap::new();
-        for it in items {
-            let sql = format!(
-                "SELECT {} FROM tasks WHERE source = 'gitlab' AND json_extract(ext, '$.kind') = ?1
-                 AND json_extract(ext, '$.project_id') = ?2 AND json_extract(ext, '$.iid') = ?3 ORDER BY id DESC LIMIT 1",
-                Self::COLUMNS
-            );
-            if let Some(t) = self
-                .query(&sql, &[&it.kind, &i(it.project_id), &i(it.iid)])?
-                .into_iter()
-                .next()
-            {
-                out.insert(it.clone(), t);
-            }
-        }
-        Ok(out)
+    /// 各項目最新的任務 (沒有的不在結果中)：和 [`Store::open_external`] 相同，Thread 的不算 (它不佔用這個項目)。
+    /// 只掃一次 `tasks`
+    pub fn latest_item_tasks(&self, items: &[Item]) -> Result<HashMap<Item, super::Task>> {
+        let keys: Vec<String> = items
+            .iter()
+            .map(|it| format!("{}:{}:{}", it.kind, it.project_id, it.iid))
+            .collect();
+        let sql = format!(
+            "SELECT {} FROM tasks WHERE id IN (
+                 SELECT MAX(id) FROM tasks
+                 WHERE {ITEM_TASK} AND {ITEM_KEY} IN (SELECT value FROM json_each(?1)) GROUP BY {ITEM_KEY})",
+            Self::COLUMNS
+        );
+        Ok(self
+            .query(&sql, &[&serde_json::Value::from(keys).to_string()])?
+            .into_iter()
+            .filter_map(|t| {
+                let e = t.ext.as_ref()?;
+                let item = Item {
+                    kind: e.kind.clone(),
+                    project_id: e.project_id,
+                    iid: e.iid,
+                };
+                Some((item, t))
+            })
+            .collect())
     }
 
     /// 這些任務等待中的核准
@@ -447,6 +467,26 @@ mod tests {
         assert_eq!(news(&old, &fewer, None), None);
     }
 
+    /// 輪詢送出後使用者開啟了項目：較舊的輪詢結果不蓋掉看過的狀態，下一輪也不再算成新動態
+    #[test]
+    fn a_stale_poll_does_not_bring_back_seen_news() {
+        let (_d, s) = store();
+        let at = |t: &str, notes: u64| json!({"user_notes_count": notes, "updated_at": t});
+        let news_of = || s.watch_list("alice").unwrap()[0].news.clone();
+        // 時區寫法不同：以時間比較，不是字串
+        let (old, new) = ("2026-12-01T09:00:00.000Z", "2026-12-01T18:00:00.000+08:00");
+        s.watch_add("alice", &mr(1), &at(old, 1)).unwrap();
+        s.seen_mark("alice", &mr(1), Some(&at(new, 2))).unwrap();
+        s.watch_update(&mr(1), &at(old, 1)).unwrap();
+        s.watch_update(&mr(1), &at(new, 2)).unwrap();
+        assert_eq!(news_of(), None);
+        // 之後的更新與沒有時間的照常比較
+        s.watch_update(&mr(1), &at("2026-12-01T10:00:01.000Z", 3)).unwrap();
+        assert_eq!(news_of(), Some(json!({"notes": 1})));
+        s.watch_update(&mr(1), &json!({"user_notes_count": 5})).unwrap();
+        assert_eq!(news_of(), Some(json!({"notes": 3})));
+    }
+
     #[test]
     fn watch_is_per_user_and_capped() {
         let (_d, s) = store();
@@ -508,6 +548,12 @@ mod tests {
             vec![(mr(1), json!({"user_notes_count": 3, "state": "opened"}))]
         );
         assert!(s.seen_states("bob", &[mr(1)]).unwrap().is_empty());
+        // 狀態沒變不重複記；重讀後看到新留言的照記，成為新的基準
+        let same = json!({"user_notes_count": 3, "state": "opened"});
+        assert!(!s.seen_mark("alice", &mr(1), Some(&same)).unwrap());
+        let newer = json!({"user_notes_count": 4, "state": "opened"});
+        assert!(s.seen_mark("alice", &mr(1), Some(&newer)).unwrap());
+        assert_eq!(s.seen_states("alice", &[mr(1)]).unwrap(), vec![(mr(1), newer)]);
         s.watch_gone(&mr(1)).unwrap();
         assert_eq!(s.watch_list("alice").unwrap().len(), 1);
         assert!(s.seen_states("alice", &[mr(1)]).unwrap().is_empty());
@@ -555,6 +601,68 @@ mod tests {
             )
             .unwrap();
         assert_eq!(kept, 1, "最新的保留");
+    }
+
+    /// GitLab 觸發的、使用者指定而已確認的都算；還沒確認的不算；Thread 只列在項目的任務清單
+    #[test]
+    fn item_tasks_include_tasks_assigned_by_the_user() {
+        let (_d, s) = store();
+        let ext = |iid: u64, author: &str| crate::tasks::External {
+            kind: "mr".into(),
+            project_id: 7,
+            iid,
+            note_id: None,
+            author: author.into(),
+            web_url: format!("https://gitlab.example.com/g/p/-/merge_requests/{iid}"),
+            path: "g/p".into(),
+            creator: String::new(),
+        };
+        let ids = |iid: u64| -> Vec<i64> { s.item_tasks(&mr(iid)).unwrap().iter().map(|t| t.id).collect() };
+        let latest = || {
+            let mut l: Vec<(u64, i64)> = s
+                .latest_item_tasks(&[mr(1), mr(2), mr(3), mr(4)])
+                .unwrap()
+                .iter()
+                .map(|(it, t)| (it.iid, t.id))
+                .collect();
+            l.sort_unstable();
+            l
+        };
+        let gitlab = s
+            .add_external("t", "", "gitlab", "k1", &ext(1, "alice"), false)
+            .unwrap()
+            .0;
+        s.claim(gitlab, "main").unwrap();
+        s.complete(gitlab, "main", crate::tasks::Status::Done, "").unwrap();
+        // 使用者指定：確認前不列，確認後列出且是最新的
+        let user = s.add_item_request("mr", "7", 1, Some("main"), "").unwrap();
+        let other = s.add_item_request("mr", "7", 2, None, "").unwrap();
+        assert_eq!((ids(1), latest()), (vec![gitlab], vec![(1, gitlab)]));
+        s.resolve_item_request(user, &ext(1, ""), "t", false).unwrap();
+        s.resolve_item_request(other, &ext(2, ""), "t", false).unwrap();
+        assert_eq!(ids(1), [user, gitlab]);
+        assert_eq!(latest(), [(1, user), (2, other)]);
+        // 以 MR 為目標的 Thread：只在項目的任務清單
+        s.conn_for_tests()
+            .execute(
+                "INSERT INTO tasks (title, body, source, status, claimed_by, created_ms, updated_ms, ext)
+                 VALUES ('t', '', 'thread', 'claimed', 'main', 1, 1, ?1)",
+                [serde_json::to_string(&ext(3, "main")).unwrap()],
+            )
+            .unwrap();
+        assert_eq!(ids(3).len(), 1);
+        assert_eq!(latest(), [(1, user), (2, other)]);
+        // 類型、專案不同的不算
+        let issue = Item {
+            kind: "issue".into(),
+            ..mr(1)
+        };
+        let elsewhere = Item {
+            project_id: 71,
+            ..mr(1)
+        };
+        assert!(s.latest_item_tasks(&[issue, elsewhere]).unwrap().is_empty());
+        assert!(s.latest_item_tasks(&[]).unwrap().is_empty());
     }
 
     #[test]

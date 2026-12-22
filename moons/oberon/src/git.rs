@@ -41,6 +41,11 @@ const UNSAFE_ENV: &[&str] = &[
 /// 等同一個 mirror 的 lock 的時間不在內：排隊時 core 可能先逾時，oberon 仍會完成交付 (同一路徑重試得到 `created: false`)
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(540);
 const SHORT_TIMEOUT: Duration = Duration::from_secs(60);
+/// checkout 工作目錄的時間：交付 (從 mirror 的 fetch 起算) 在 [`FETCH_TIMEOUT`] 內剩下的，至少 [`SHORT_TIMEOUT`]
+pub fn checkout_timeout(elapsed: Duration) -> Duration {
+    FETCH_TIMEOUT.saturating_sub(elapsed).max(SHORT_TIMEOUT)
+}
+
 /// [`Git::tree_hits`] 的上限：不同的 tree 數、所有 tree 的項目總數、一個 tree 的大小、符合的路徑數
 const MAX_TREES: usize = 1_000_000;
 const MAX_TREE_ENTRIES: usize = 5_000_000;
@@ -110,11 +115,86 @@ fn check_line_len(len: usize, max: usize) -> Result<(), String> {
     Ok(())
 }
 
+fn too_much_to_scan(what: &str, max: u64) -> String {
+    format!("{what}: more than {max} bytes of changes to scan for secrets; push fewer or smaller commits")
+}
+
+/// 在 blocking thread 交給 `scanner` 一批
+async fn feed<S: Scan>(mut scanner: S, batch: Vec<u8>) -> Result<(bool, S), String> {
+    tokio::task::spawn_blocking(move || (scanner.feed(&batch), scanner))
+        .await
+        .map_err(|_| "secret scan failed".to_string())
+}
+
+/// commit 物件不能確定掃得完整的原因：header 讀不懂 (`header`)，或宣告 UTF-8 以外的 `encoding` (`encoding`；例如
+/// UTF-16 在 NUL 截斷、git 不認得的名稱)；掃得完整時為 `None`。每行為 `<key> <value>` 或空白開頭的接續行
+/// (`gpgsig`、`mergetag`)
+pub fn unscannable_reason(body: &[u8]) -> Option<&'static str> {
+    let mut lines = body.split(|b| *b == b'\n').take_while(|l| !l.is_empty()).peekable();
+    if lines.peek().is_none_or(|l| l[0] == b' ') {
+        return Some("header");
+    }
+    let mut encoding = None;
+    for l in lines.filter(|l| l[0] != b' ') {
+        let Some(sp) = l.iter().position(|b| *b == b' ') else {
+            return Some("header");
+        };
+        let (key, value) = (&l[..sp], &l[sp + 1..]);
+        if !key.iter().all(u8::is_ascii_graphic) {
+            return Some("header");
+        }
+        if key.eq_ignore_ascii_case(b"encoding")
+            && !value.eq_ignore_ascii_case(b"utf-8")
+            && !value.eq_ignore_ascii_case(b"utf8")
+        {
+            encoding = Some("encoding");
+        }
+    }
+    encoding
+}
+
+/// `git log` 掃描的 commit：範圍 (`a..b`)，或列出的 commit (不走訪歷史)
+#[derive(Debug, Clone, Copy)]
+pub enum Revs<'a> {
+    Range(&'a str),
+    List(&'a [String]),
+}
+
+impl<'a> From<&'a str> for Revs<'a> {
+    fn from(r: &'a str) -> Self {
+        Revs::Range(r)
+    }
+}
+
+impl<'a> From<&'a String> for Revs<'a> {
+    fn from(r: &'a String) -> Self {
+        Revs::Range(r)
+    }
+}
+
+impl Revs<'_> {
+    /// 列出的是空的：沒有東西要掃 (不能交給 `git log`：沒有參數時是 HEAD)
+    fn is_empty(&self) -> bool {
+        matches!(self, Revs::List(l) if l.is_empty())
+    }
+
+    fn add_to(&self, c: &mut Command) {
+        match self {
+            Revs::Range(r) => c.args(["--end-of-options", r]),
+            Revs::List(l) => c.args(["--no-walk=unsorted", "--end-of-options"]).args(*l),
+        };
+    }
+}
+
 /// 逐批掃描的對象 (例如秘密掃描)：每批是完整的行，批次之間可保留狀態。不必再讀時回傳 `true`
 pub trait Scan: Send + 'static {
     fn feed(&mut self, chunk: &[u8]) -> bool;
     /// 找到了 (掃描結束後判斷)
     fn found(&self) -> bool;
+    /// 一行的結尾 (`-z` 的輸出為 NUL)
+    fn separator(&self) -> u8 {
+        b'\n'
+    }
 }
 
 /// 每批交給 [`Scan`] 的大約大小
@@ -149,6 +229,8 @@ impl Git {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_LFS_SKIP_SMUDGE", "1")
+            // partial clone 缺的物件只由 fetch_blobs 取得，其他指令不自己連線 (git 2.44 起)
+            .env("GIT_NO_LAZY_FETCH", "1")
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);
         for kv in [
@@ -239,6 +321,17 @@ impl Git {
         self.fetch_with(dir, url, Some(auth_header), refspecs, true).await
     }
 
+    /// [`Git::command`]，token 的 header 放在環境變數 (不進參數與設定檔)
+    fn authed(&self, dir: &Path, auth_header: Option<&str>) -> Command {
+        let mut c = self.command(dir);
+        if let Some(h) = auth_header {
+            c.env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", "http.extraHeader")
+                .env("GIT_CONFIG_VALUE_0", h);
+        }
+        c
+    }
+
     async fn fetch_with(
         &self,
         dir: &Path,
@@ -247,12 +340,7 @@ impl Git {
         refspecs: &[String],
         prune: bool,
     ) -> Result<(), String> {
-        let mut c = self.command(dir);
-        if let Some(h) = auth_header {
-            c.env("GIT_CONFIG_COUNT", "1")
-                .env("GIT_CONFIG_KEY_0", "http.extraHeader")
-                .env("GIT_CONFIG_VALUE_0", h);
-        }
+        let mut c = self.authed(dir, auth_header);
         c.args(["fetch", "-q", "--no-tags"]);
         if prune {
             c.arg("--prune");
@@ -543,14 +631,24 @@ impl Git {
         res
     }
 
-    pub async fn checkout(&self, dir: &Path, rev: &str) -> Result<(), String> {
+    /// 工作目錄的大小沒有上限：`timeout` 由呼叫端決定 ([`checkout_timeout`])
+    pub async fn checkout(&self, dir: &Path, rev: &str, timeout: Duration) -> Result<(), String> {
         // checkout --detach 不接受 `--end-of-options` (git 2.43)：看起來像選項的 rev 一律拒絕
         if rev.is_empty() || rev.starts_with('-') {
             return Err("invalid revision".into());
         }
         let mut c = self.command(dir);
         c.args(["checkout", "-q", "--detach", rev]);
-        Self::run(c, SHORT_TIMEOUT, "checkout").await.map(drop)
+        Self::run(c, timeout, "checkout").await.map(drop).map_err(|e| {
+            if e.ends_with("timed out") {
+                format!(
+                    "{e} after {} s: the working tree of this repository is too large or the disk is too slow",
+                    timeout.as_secs()
+                )
+            } else {
+                e
+            }
+        })
     }
 
     /// `refs/remotes/origin/HEAD` 指向 `refs/remotes/origin/<branch>` (symbolic ref)：
@@ -636,6 +734,52 @@ impl Git {
         }
     }
 
+    /// 唯一的 merge base；沒有共同祖先或不只一個 (criss-cross merge) 時為 `None`
+    pub async fn merge_base(&self, dir: &Path, a: &str, b: &str) -> Result<Option<String>, String> {
+        let mut c = self.command(dir);
+        c.args(["merge-base", "--all", a, b]);
+        let out = tokio::time::timeout(SHORT_TIMEOUT, c.output())
+            .await
+            .map_err(|_| "git merge-base: timed out".to_string())?
+            .map_err(|e| format!("git merge-base: {e}"))?;
+        match out.status.code() {
+            Some(0) => {}
+            Some(1) => return Ok(None),
+            _ => return Err("git merge-base failed".into()),
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let bases: Vec<&str> = text.lines().collect();
+        match bases[..] {
+            [one] if valid_sha(one) => Ok(Some(one.to_string())),
+            [_, _, ..] => Ok(None),
+            _ => Err("merge-base: invalid object name".into()),
+        }
+    }
+
+    /// `range` 的 commit 與各自的 parent (依序)，扣除 `known` (ref 或 `--glob=…`) 走得到的 (最多 `max` 個，超過為錯誤)
+    pub async fn new_commits(
+        &self,
+        dir: &Path,
+        range: &str,
+        known: &[&str],
+        max: u64,
+    ) -> Result<Vec<(String, Vec<String>)>, String> {
+        let mut c = self.command(dir);
+        c.args(["rev-list", "--parents", range, "--not"]).args(known);
+        let out = Self::run(c, SHORT_TIMEOUT, "rev-list").await?;
+        let mut commits = Vec::new();
+        for l in out.lines() {
+            let mut ids = l.split(' ').map(str::to_string);
+            let id = ids.next().unwrap_or_default();
+            let parents: Vec<String> = ids.collect();
+            if commits.len() as u64 >= max || !valid_sha(&id) || !parents.iter().all(|p| valid_sha(p)) {
+                return Err("rev-list: too many commits or an invalid object name".into());
+            }
+            commits.push((id, parents));
+        }
+        Ok(commits)
+    }
+
     /// `range` 中的 commit 數。
     pub async fn count(&self, dir: &Path, range: &str) -> Result<u64, String> {
         let mut c = self.command(dir);
@@ -661,20 +805,37 @@ impl Git {
     /// 一個 commit 變更的檔案 (對每個 parent；第一個 commit 對空 tree；不偵測 rename)。
     /// 路徑不是 UTF-8 時錯誤 (之後的檢查以字串指定路徑，不能讓它對不到而略過)
     pub async fn commit_files(&self, dir: &Path, commit: &str) -> Result<Vec<String>, String> {
+        unique_paths(&self.diff_tree(dir, &["-m", "--root", "--no-commit-id", commit]).await?)
+    }
+
+    /// `commit` 與 `parent` 不同的檔案 (不偵測 rename；路徑不是 UTF-8 時錯誤)
+    pub async fn files_since(&self, dir: &Path, parent: &str, commit: &str) -> Result<Vec<String>, String> {
+        unique_paths(&self.diff_tree(dir, &[parent, commit]).await?)
+    }
+
+    /// `commit` 比 `parent` 多的路徑 (含目錄，同 [`Git::scan_new_paths`])
+    pub async fn paths_added_since(&self, dir: &Path, parent: &str, commit: &str) -> Result<Vec<Vec<u8>>, String> {
+        let out = self.diff_tree(dir, &["-t", "--diff-filter=A", parent, commit]).await?;
+        Ok(out
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect())
+    }
+
+    /// `git diff-tree -r --name-only -z` 的輸出
+    async fn diff_tree(&self, dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         let mut c = self.command(dir);
         c.args([
             "diff-tree",
             "-r",
-            "-m",
-            "--root",
-            "--no-commit-id",
             "--no-ext-diff",
             "--no-textconv",
             "--no-renames",
             "--name-only",
             "-z",
-            commit,
-        ]);
+        ])
+        .args(args);
         let out = tokio::time::timeout(SHORT_TIMEOUT, c.output())
             .await
             .map_err(|_| "git diff-tree: timed out".to_string())?
@@ -682,14 +843,12 @@ impl Git {
         if !out.status.success() {
             return Err("git diff-tree failed".into());
         }
-        let mut files = Vec::new();
-        for p in out.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-            let p = std::str::from_utf8(p).map_err(|_| "a changed path is not valid UTF-8".to_string())?;
-            if !files.iter().any(|f| f == p) {
-                files.push(p.to_string());
-            }
-        }
-        Ok(files)
+        Ok(out.stdout)
+    }
+
+    /// `commit` 有兩個以上的 parent
+    pub async fn is_merge(&self, dir: &Path, commit: &str) -> bool {
+        self.rev_parse(dir, &format!("{commit}^2")).await.is_ok()
     }
 
     /// `range` 新增物件的大小 (bytes)。
@@ -861,15 +1020,19 @@ impl Git {
         self.scan(c, "git diff", scanner, limits).await
     }
 
-    /// `range` 中每個 commit 的差異 (`log -p -U0`；merge 以第一個 parent 為準)，以 hunk 格式給秘密掃描：
+    /// `revs` 中每個 commit 的差異 (`log -p -U0`；merge 以第一個 parent 為準)，以 hunk 格式給秘密掃描：
     /// commit 的分隔行為 `commit <sha>` (不含訊息)，訊息另以 [`Git::scan_messages`] 掃描。
     pub async fn scan_log_patches<S: Scan>(
         &self,
         dir: &Path,
-        range: &str,
+        revs: impl Into<Revs<'_>>,
         scanner: S,
         limits: ScanLimits,
     ) -> Result<S, String> {
+        let revs = revs.into();
+        if revs.is_empty() {
+            return Ok(scanner);
+        }
         let mut c = self.command(dir);
         c.args([
             "log",
@@ -882,30 +1045,129 @@ impl Git {
             "--text",
             "--no-color",
             "--format=commit %H",
-            "--end-of-options",
-            range,
         ]);
+        revs.add_to(&mut c);
         self.scan(c, "git log", scanner, limits).await
     }
 
-    /// `range` 中每個 commit 的作者、committer 與訊息 (`scanner` 要把每一行當作新增行)；
-    /// 每個 commit 前是一行 `\0<sha>` (訊息不能含 NUL，用來標示位置)。
-    pub async fn scan_messages<S: Scan>(
+    /// `revs` 中每個 commit 新增的路徑 (含目錄：空目錄在差異中看不到；merge 以第一個 parent 為準)，以 NUL 分隔：
+    /// 每個 commit 是一個空的項目、`<sha>`、路徑 (`scanner` 用 [`crate::push::LeakScanner::paths`])
+    pub async fn scan_new_paths<S: Scan>(
         &self,
         dir: &Path,
-        range: &str,
+        revs: impl Into<Revs<'_>>,
         scanner: S,
         limits: ScanLimits,
     ) -> Result<S, String> {
+        let revs = revs.into();
+        if revs.is_empty() {
+            return Ok(scanner);
+        }
         let mut c = self.command(dir);
-        // 作者與 committer 的名稱、email 也由 agent 決定：一併掃描
         c.args([
             "log",
+            "-z",
+            "-r",
+            "-t",
+            "--name-only",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--diff-filter=A",
+            "--diff-merges=first-parent",
             "--no-color",
-            "--format=%x00%H%n%an <%ae>%n%cn <%ce>%n%B",
-            "--end-of-options",
-            range,
+            "--format=%x00%H",
         ]);
+        revs.add_to(&mut c);
+        self.scan(c, "git log", scanner, limits).await
+    }
+
+    /// `commits` 的原始物件 (header 與訊息)：實際推上去的 bytes，不經 git 依 `encoding` header 的轉換，也不在 NUL 截斷。
+    /// 每個 commit 前是一行 `\0<sha>` (內容的 NUL 換成空白，不能偽造這一行)。
+    /// 另回傳不能確定掃得完整的 commit 與原因 ([`unscannable_reason`])：呼叫端要取得使用者核准才能 push
+    pub async fn scan_commits<S: Scan>(
+        &self,
+        dir: &Path,
+        commits: &[String],
+        mut scanner: S,
+        limits: ScanLimits,
+    ) -> Result<(S, Vec<(String, &'static str)>), String> {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let err = |e: std::io::Error| format!("git cat-file: {e}");
+        let mut c = self.command(dir);
+        c.args(["cat-file", "--batch"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut child = c.spawn().map_err(err)?;
+        let mut input = child.stdin.take().ok_or("git cat-file: no stdin")?;
+        let mut output = BufReader::new(child.stdout.take().ok_or("git cat-file: no stdout")?);
+        let work = async {
+            let mut unscannable = Vec::new();
+            let mut batch: Vec<u8> = Vec::new();
+            let mut header = String::new();
+            let mut total: u64 = 0;
+            for (i, id) in commits.iter().enumerate() {
+                input.write_all(format!("{id}\n").as_bytes()).await.map_err(err)?;
+                input.flush().await.map_err(err)?;
+                header.clear();
+                output.read_line(&mut header).await.map_err(err)?;
+                let size: usize = match header.trim_end().split(' ').collect::<Vec<_>>()[..] {
+                    [got, "commit", size] if got == id => size.parse().ok(),
+                    _ => None,
+                }
+                .ok_or("git cat-file: not a commit")?;
+                // 先看大小再配置記憶體
+                check_line_len(size, limits.line)?;
+                total += size as u64;
+                if total > limits.total {
+                    return Err(too_much_to_scan("git cat-file", limits.total));
+                }
+                let mut body = vec![0u8; size + 1];
+                output.read_exact(&mut body).await.map_err(err)?;
+                if body.pop() != Some(b'\n') {
+                    return Err("git cat-file: malformed output".to_string());
+                }
+                if let Some(why) = unscannable_reason(&body) {
+                    unscannable.push((id.clone(), why));
+                }
+                batch.extend_from_slice(format!("\0{id}\n").as_bytes());
+                batch.extend(body.iter().map(|b| if *b == 0 { b' ' } else { *b }));
+                batch.push(b'\n');
+                if batch.len() >= SCAN_BATCH || i + 1 == commits.len() {
+                    let (stop, s) = feed(scanner, std::mem::take(&mut batch)).await?;
+                    scanner = s;
+                    if stop {
+                        break;
+                    }
+                }
+            }
+            Ok((scanner, unscannable))
+        };
+        // child 在 drop 時結束 (kill_on_drop)
+        tokio::time::timeout(FETCH_TIMEOUT, work)
+            .await
+            .map_err(|_| "git cat-file: timed out".to_string())?
+    }
+
+    /// `revs` 中每個 commit 的作者、committer 與訊息，依 commit 的 `encoding` 轉成 UTF-8 後的文字
+    /// (原始 bytes 另以 [`Git::scan_commits`] 掃描)；`scanner` 要把每一行當作新增行。
+    /// 每個 commit 前是一行 `\0<sha>` (git 輸出的訊息不含 NUL，用來標示位置)。
+    pub async fn scan_messages<S: Scan>(
+        &self,
+        dir: &Path,
+        revs: impl Into<Revs<'_>>,
+        scanner: S,
+        limits: ScanLimits,
+    ) -> Result<S, String> {
+        let revs = revs.into();
+        if revs.is_empty() {
+            return Ok(scanner);
+        }
+        let mut c = self.command(dir);
+        // 作者與 committer 的名稱、email 也由 agent 決定：一併掃描
+        c.args(["log", "--no-color", "--format=%x00%H%n%an <%ae>%n%cn <%ce>%n%B"]);
+        revs.add_to(&mut c);
         self.scan(c, "git log", scanner, limits).await
     }
 
@@ -917,6 +1179,7 @@ impl Git {
             .stderr(std::process::Stdio::null());
         let mut child = c.spawn().map_err(|e| format!("{what}: {e}"))?;
         let mut out = child.stdout.take().ok_or_else(|| format!("{what}: no output"))?;
+        let sep = scanner.separator();
         let mut slot = Some(scanner);
         let work = async {
             let mut buf: Vec<u8> = Vec::new();
@@ -926,30 +1189,25 @@ impl Git {
                 let n = out.read(&mut chunk).await.map_err(|e| format!("{what}: {e}"))?;
                 total += n as u64;
                 if total > limits.total {
-                    return Err(format!(
-                        "{what}: more than {} bytes of changes to scan for secrets; push fewer or smaller commits",
-                        limits.total
-                    ));
+                    return Err(too_much_to_scan(what, limits.total));
                 }
                 buf.extend_from_slice(&chunk[..n]);
                 let eof = n == 0;
                 let cut = if eof {
                     buf.len()
                 } else {
-                    buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1)
+                    buf.iter().rposition(|b| *b == sep).map_or(0, |i| i + 1)
                 };
                 // 尚未讀到換行的部分 (一行) 超過上限
                 check_line_len(buf.len() - cut, limits.line)?;
                 if cut > 0 && (eof || cut >= SCAN_BATCH) {
                     let rest = buf.split_off(cut);
                     let batch = std::mem::replace(&mut buf, rest);
-                    for l in batch.split(|b| *b == b'\n') {
+                    for l in batch.split(|b| *b == sep) {
                         check_line_len(l.len(), limits.line)?;
                     }
-                    let mut s = slot.take().ok_or("secret scan failed")?;
-                    let (stop, s) = tokio::task::spawn_blocking(move || (s.feed(&batch), s))
-                        .await
-                        .map_err(|_| "secret scan failed".to_string())?;
+                    let s = slot.take().ok_or("secret scan failed")?;
+                    let (stop, s) = feed(s, batch).await?;
                     slot = Some(s);
                     if stop {
                         return Ok(true);
@@ -1102,11 +1360,104 @@ impl Git {
         Self::run(c, FETCH_TIMEOUT, "fetch").await.map(drop)
     }
 
+    /// 從 `url` 取得部分物件的 bare repo ([`Git::fetch_tree`]、[`Git::fetch_blobs`])：promisor remote，
+    /// 缺少內容時 git 不視為損壞
+    pub async fn init_partial(&self, dir: &Path, url: &str) -> Result<(), String> {
+        self.init_bare(dir).await?;
+        for (key, value) in [
+            ("core.repositoryformatversion", "1"),
+            ("extensions.partialClone", "origin"),
+            ("remote.origin.url", url),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.partialclonefilter", "blob:none"),
+        ] {
+            self.config(dir, key, value, false).await?;
+        }
+        Ok(())
+    }
+
+    /// 只取一個 commit 與它的 tree，不含檔案內容 (`dir` 由 [`Git::init_partial`] 建立)
+    pub async fn fetch_tree(&self, dir: &Path, auth_header: Option<&str>, sha: &str) -> Result<(), String> {
+        if !valid_sha(sha) {
+            return Err("invalid commit".into());
+        }
+        let mut c = self.authed(dir, auth_header);
+        c.args([
+            "fetch",
+            "-q",
+            "--no-tags",
+            "--depth",
+            "1",
+            "--filter=blob:none",
+            "origin",
+            sha,
+        ]);
+        Self::run(c, FETCH_TIMEOUT, "fetch").await.map(drop)
+    }
+
+    /// 一次取得多個 blob 的內容 (同 git 自己補缺少的物件的方式)；已經有的不重抓
+    pub async fn fetch_blobs(&self, dir: &Path, auth_header: Option<&str>, ids: &[String]) -> Result<(), String> {
+        let mut ids = ids.to_vec();
+        ids.sort();
+        ids.dedup();
+        let list = id_list(dir, &ids)?;
+        let mut c = self.authed(dir, auth_header);
+        c.args([
+            "-c",
+            "fetch.negotiationAlgorithm=noop",
+            "fetch",
+            "-q",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--filter=blob:none",
+            "--stdin",
+            "origin",
+        ])
+        .stdin(list);
+        Self::run(c, FETCH_TIMEOUT, "fetch").await.map(drop)
+    }
+
+    /// 一次讀出多個 blob (依 `ids` 的順序)；`max`：合計的 bytes 上限 (超過時不讀完)
+    pub async fn blobs(&self, dir: &Path, ids: &[String], max: u64) -> Result<Vec<Vec<u8>>, String> {
+        use tokio::io::AsyncReadExt;
+        let list = id_list(dir, ids)?;
+        let mut c = self.command(dir);
+        c.args(["cat-file", "--batch"])
+            .stdin(list)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut child = c.spawn().map_err(|e| format!("git cat-file: {e}"))?;
+        let stdout = child.stdout.take().ok_or("git cat-file: no output")?;
+        // 每個物件另有一行標頭 (id、種類、大小) 與結尾的換行，不到 100 bytes
+        let limit = max + 100 * ids.len() as u64;
+        let mut buf = Vec::new();
+        tokio::time::timeout(SHORT_TIMEOUT, stdout.take(limit + 1).read_to_end(&mut buf))
+            .await
+            .map_err(|_| "git cat-file: timed out".to_string())?
+            .map_err(|e| format!("git cat-file: {e}"))?;
+        if buf.len() as u64 > limit {
+            return Err(format!("larger than {max} bytes in total"));
+        }
+        parse_batch(&buf, ids).ok_or_else(|| "git cat-file: a file is missing".into())
+    }
+
     /// `rev` 底下 `path` 的所有項目 (遞迴)：(mode, 物件 id, 大小, 路徑)。超過 `max` 個為錯誤。
     /// 路徑為空時是整個 tree。非 UTF-8 的路徑為錯誤 (不以替代字元寫出另一個名稱)。
-    pub async fn ls_tree(&self, dir: &Path, rev: &str, path: &str, max: usize) -> Result<Vec<TreeItem>, String> {
+    /// `sizes`：讀大小 (內容要在本機)；否則大小為 `None`
+    pub async fn ls_tree(
+        &self,
+        dir: &Path,
+        rev: &str,
+        path: &str,
+        max: usize,
+        sizes: bool,
+    ) -> Result<Vec<TreeItem>, String> {
         let mut c = self.command(dir);
-        c.args(["ls-tree", "-r", "-l", "-z", "--full-tree", "--end-of-options", rev]);
+        c.args(["ls-tree", "-r", "-z", "--full-tree"]);
+        if sizes {
+            c.arg("-l");
+        }
+        c.args(["--end-of-options", rev]);
         if !path.is_empty() {
             c.args(["--", path]);
         }
@@ -1126,8 +1477,10 @@ impl Git {
             let head = std::str::from_utf8(&rec[..tab]).map_err(|_| "git ls-tree: malformed")?;
             let path = String::from_utf8(rec[tab + 1..].to_vec()).map_err(|_| "a path is not UTF-8".to_string())?;
             let f: Vec<&str> = head.split_whitespace().collect();
-            let [mode, _kind, id, size] = f[..] else {
-                return Err("git ls-tree: malformed".into());
+            let (mode, id, size) = match f[..] {
+                [mode, _kind, id, size] if sizes => (mode, id, size),
+                [mode, _kind, id] if !sizes => (mode, id, "-"),
+                _ => return Err("git ls-tree: malformed".into()),
             };
             items.push(TreeItem {
                 mode: mode.to_string(),
@@ -1167,6 +1520,41 @@ impl Git {
     }
 }
 
+/// 物件 id 的清單 (一行一個) 寫成 `dir` 裡的暫存檔，當成 git 的 stdin：不必一邊寫 pipe 一邊讀輸出
+fn id_list(dir: &Path, ids: &[String]) -> Result<std::fs::File, String> {
+    use std::io::{Seek, Write};
+    if ids.is_empty() || !ids.iter().all(|i| valid_sha(i)) {
+        return Err("invalid object".into());
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(dir.join("uran-ids"))
+        .map_err(|e| format!("stage: {e}"))?;
+    f.write_all(format!("{}\n", ids.join("\n")).as_bytes())
+        .and_then(|()| f.rewind())
+        .map_err(|e| format!("stage: {e}"))?;
+    Ok(f)
+}
+
+/// `git cat-file --batch` 的輸出：每個物件為 `<id> blob <大小>\n<內容>\n`，依要求的順序；有缺少、不是 blob 或多餘的
+/// 內容時為 `None`
+fn parse_batch(mut out: &[u8], ids: &[String]) -> Option<Vec<Vec<u8>>> {
+    let mut blobs = Vec::with_capacity(ids.len());
+    for id in ids {
+        let end = out.iter().position(|b| *b == b'\n')?;
+        let head = std::str::from_utf8(&out[..end]).ok()?;
+        let size: usize = head.strip_prefix(id.as_str())?.strip_prefix(" blob ")?.parse().ok()?;
+        out = &out[end + 1..];
+        let (data, rest) = out.split_at_checked(size)?;
+        blobs.push(data.to_vec());
+        out = rest.strip_prefix(b"\n")?;
+    }
+    out.is_empty().then_some(blobs)
+}
+
 /// `Authorization: Basic base64("oauth2:<token>")` (GitLab 的 git over HTTPS)。
 pub fn auth_header(token: &str) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -1199,6 +1587,23 @@ pub fn valid_branch(b: &str) -> bool {
         && !b.contains("//")
         && !b.contains("/.")
         && !b.contains("/-")
+}
+
+/// [`valid_branch`] 不接受的分支：附上名稱與可用的字元
+pub fn unsupported_branch(b: &str) -> String {
+    format!(
+        "unsupported branch name {:?}: uran only handles names made of ASCII letters, digits, `-`, `_`, `.` and `/`",
+        crate::clean(b, 255, true)
+    )
+}
+
+/// 專案的預設分支；沒有、或名稱不是 [`valid_branch`] 時錯誤
+pub fn default_branch(name: Option<&str>) -> Result<&str, String> {
+    match name.filter(|b| !b.is_empty()) {
+        Some(b) if valid_branch(b) => Ok(b),
+        Some(b) => Err(format!("default branch: {}", unsupported_branch(b))),
+        None => Err("project has no default branch".into()),
+    }
 }
 
 /// 暫存目錄名稱用的短 hash (FNV-1a)。
@@ -1248,6 +1653,33 @@ pub fn parse_gitmodules(out: &str) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod bounds {
+    use super::{Duration, checkout_timeout, default_branch, unsupported_branch};
+
+    /// checkout 用 fetch 剩下的時間，至少 60 秒，合計不超過 core 等待的 600 秒
+    #[test]
+    fn checkout_gets_the_time_left_after_the_fetch() {
+        let s = Duration::from_secs;
+        assert_eq!(checkout_timeout(s(0)), s(540));
+        assert_eq!(checkout_timeout(s(100)), s(440));
+        assert_eq!(checkout_timeout(s(480)), s(60));
+        assert_eq!(checkout_timeout(s(539)), s(60));
+        assert_eq!(checkout_timeout(s(9999)), s(60));
+    }
+
+    #[test]
+    fn unsupported_branches_are_named_with_the_rule() {
+        assert_eq!(default_branch(Some("main")), Ok("main"));
+        let e = default_branch(Some("release/1.0+hotfix")).unwrap_err();
+        assert!(
+            e.contains("\"release/1.0+hotfix\"") && e.contains("ASCII letters"),
+            "{e}"
+        );
+        for none in [None, Some("")] {
+            assert_eq!(default_branch(none), Err("project has no default branch".into()));
+        }
+        assert!(!unsupported_branch("a\u{1b}[31m\nb").contains(['\u{1b}', '\n']));
+    }
+
     #[test]
     fn diff_limit_is_inclusive() {
         assert!(super::check_line_len(0, 10).is_ok());
@@ -1258,9 +1690,50 @@ mod bounds {
     }
 }
 
+/// `-z` 輸出的路徑，依序、不重複 (merge 對每個 parent 各列一次)；不是 UTF-8 時錯誤。檔案數由 agent 決定，不可逐一比對
+fn unique_paths(out: &[u8]) -> Result<Vec<String>, String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut files = Vec::new();
+    for p in out.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        let p = std::str::from_utf8(p).map_err(|_| "a changed path is not valid UTF-8".to_string())?;
+        if seen.insert(p) {
+            files.push(p.to_string());
+        }
+    }
+    Ok(files)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_changed_paths_are_listed_once_in_linear_time() {
+        assert_eq!(unique_paths(b"b\0a\0\0b\0c\0").unwrap(), ["b", "a", "c"]);
+        assert!(unique_paths(b"a\0\xff\0").is_err());
+        let one: String = (0..200_000).map(|i| format!("src/dir/{i:08}.txt\0")).collect();
+        let started = std::time::Instant::now();
+        assert_eq!(unique_paths(one.repeat(2).as_bytes()).unwrap().len(), 200_000);
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn batch_output_must_match_the_request() {
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let ids = [a.clone(), b.clone()];
+        let ok = format!("{a} blob 3\nx\ny\n{b} blob 0\n\n");
+        assert_eq!(parse_batch(ok.as_bytes(), &ids).unwrap(), [b"x\ny".to_vec(), vec![]]);
+        for bad in [
+            format!("{a} blob 3\nx\ny\n{b} missing\n"),
+            format!("{b} blob 0\n\n{a} blob 0\n\n"),
+            format!("{a} tree 0\n\n{b} blob 0\n\n"),
+            format!("{a} blob 99\nx\n"),
+            format!("{ok}extra"),
+            String::new(),
+        ] {
+            assert!(parse_batch(bad.as_bytes(), &ids).is_none(), "{bad}");
+        }
+    }
 
     #[test]
     fn basic_auth_header() {

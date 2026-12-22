@@ -9,19 +9,23 @@ import { setRootVar } from "../lib/rootVars";
 import { api } from "../api/client";
 import type { AgentView, ApprovalView, AutoStatusView, RunUsage, TaskOrigin } from "../api/types";
 import { POLL, useOverview } from "../components/OverviewContext";
+import { DecideButtons } from "../components/DecideButtons";
 import { Icon } from "../components/Icon";
+import { FullReview } from "../components/FullReview";
 import { ReplyReview } from "../components/ReplyReview";
 import { Btn, Confirm, Ii, Tip, Txt } from "../components/ui";
 import type { IconName } from "../components/Icon";
-import { actionIcon, actionLabel, approvalRisk, firstLines } from "../lib/approvals";
-import { ago, APPROVAL_WARN_S, buildBoard, compactCount, earliest, formatUsd, usageTip, keepOrder, originLabel, originText, secondsUntil, workerName, type DoneItem, type Ticket, SOURCE_TEXT } from "../lib/board";
+import { actionIcon, actionLabel, approvalRisk } from "../lib/approvals";
+import { approvalLine, approveStep } from "../lib/approvalText";
+import { ago, APPROVAL_WARN_S, buildBoard, compactCount, earliest, formatUsd, usageTip, keepOrder, originLabel, originText, secondsUntil, workerName, type DoneItem, type Ticket, SOURCE_TEXT, ticketState } from "../lib/board";
 import { applyCardMin, CARD_MAX, CARD_MIN, CARD_STEP, useCardMin, DONE_MAX, DONE_MIN, useDoneMin } from "../lib/cardWidth";
 import { href } from "../lib/router";
-import { safeLink } from "./Tasks";
+import { safeLink } from "../lib/taskList";
 import { formatHm, formatTime } from "../lib/format";
 import { formatDuration } from "../lib/usage";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
+import { useRowGuard } from "../lib/useRowGuard";
 import { highRiskFacts, highRiskMessage, useDecide, type Verb } from "../lib/useDecide";
 
 /** 計時的更新間隔 */
@@ -40,6 +44,8 @@ function TaskRef({ id, title }: { id: number; title: string | null }) {
 
 interface TicketActions {
   busy: boolean;
+  /** 卡片剛移位：核准、拒絕先停用 */
+  paused: boolean;
   deciding: { id: number; verb: Verb } | null;
   onDecide: (a: ApprovalView, v: Verb) => void;
   onCancel: (id: number, title: string | null) => void;
@@ -64,9 +70,10 @@ function TicketState({ t }: { t: Ticket }) {
       </CardState>
     );
   }
-  if (t.approvals.length > 0) return <CardState tone="ask" label="待核准" />;
-  if (t.wait) return <CardState tone="wait" label="等待中" />;
-  if (!t.timer) return null;
+  if (!t.timer || t.approvals.length > 0) {
+    const s = ticketState(t);
+    return <CardState tone={s.tone} label={s.text} />;
+  }
   return (
     <CardState tone="run" label="處理中" warn={t.timer.warn}>
       {" "}
@@ -219,14 +226,14 @@ const CARD_GAP = 12;
 const QUEUE_ROWS = 2;
 
 function TicketCard({ t, act, now, known, onAgent }: { t: Ticket; act: TicketActions; now: number; known: ReadonlySet<string>; onAgent: (name: string, from?: EventTarget | null) => void }) {
-  const cls = t.stuck ? "bd-tk bad" : t.approvals.length > 0 ? "bd-tk wait" : t.wait ? "bd-tk queued" : "bd-tk";
+  const cls = t.stuck || (t.active?.state === "failed" && t.approvals.length === 0) ? "bd-tk bad" : t.approvals.length > 0 || t.active?.state === "waiting" ? "bd-tk wait" : t.wait ? "bd-tk queued" : "bd-tk";
   // 一張卡片只處理最先到期的一筆待核准，其他的到核准頁 (卡片不因多筆而變高)
   const a = earliest(t.approvals);
   const more = t.approvals.length - 1;
-  const summary = a ? firstLines(clean(a.summary), 1).head : "";
+  const summary = a ? clean(approvalLine(a)) : "";
   const name = t.agent === null ? "未分派" : workerName(t.agent, t.slot);
   return (
-    <article className={cls} aria-label={`${name}${t.taskId !== null ? ` 任務 #${t.taskId}` : ""}`}>
+    <article className={cls} aria-label={`${name}${t.taskId !== null ? ` 任務 #${t.taskId}` : ""}`} data-row={t.key}>
       <header>
         {t.agent === null ? (
           <span className="bd-tk-a none">未分派</span>
@@ -242,10 +249,11 @@ function TicketCard({ t, act, now, known, onAgent }: { t: Ticket; act: TicketAct
         <span className="bd-tk-bar" aria-hidden="true" />
       )}
       {/* 第一行固定為任務 (沒有標題時只有編號)；核准的摘要在下方的核准區 */}
-      <h3 className="bd-tk-b">{t.taskId !== null ? <TaskRef id={t.taskId} title={t.title ?? null} /> : <Txt value={summary} />}</h3>
-      {(t.origin || (t.timer && t.startedMs !== null)) && (
+      <h3 className="bd-tk-b" tabIndex={-1} data-row-focus="">{t.taskId !== null ? <TaskRef id={t.taskId} title={t.title ?? null} /> : <Txt value={summary} />}</h3>
+      {(t.origin || t.active?.chatId || (t.timer && t.startedMs !== null)) && (
         <div className="bd-meta dim">
           <Origin o={t.origin} />
+          {t.active?.chatId && <a href={href({ page: "chats", id: t.active.chatId })}>{t.active.state === "waiting" ? "回答" : "看對話"}</a>}
           {t.timer && t.startedMs !== null && (
             <>
               <span>
@@ -290,14 +298,14 @@ function ApprovalFooter({ a, more, showSummary, act, now }: { a: ApprovalView; m
           <Icon name={actionIcon(a.action, a.summary)} size={14} />
           {clean(actionLabel(a.action))}
         </a>
-        {high && <Tip tone="bad" text={`高風險：${firstLines(clean(a.summary), 1).head}`} />}
+        {high && <Tip tone="bad" text={`高風險：${clean(approvalLine(a))}`} />}
         <span className="sp" />
         <span className={left !== null && left < APPROVAL_WARN_S ? "bd-tk-left warn" : "bd-tk-left"} title={`核准的期限：${formatTime(a.expires)}`}>
           {left === null ? "期限不明" : left > 0 ? `剩 ${formatDuration(left)}` : "已逾期"}
         </span>
       </div>
       {/* 高風險時摘要已在 ! 的 tooltip */}
-      {showSummary && !high && <Txt className="bd-tk-sum" value={firstLines(clean(a.summary), 1).head} />}
+      {showSummary && !high && <Txt className="bd-tk-sum" value={clean(approvalLine(a))} />}
       <div className="bd-tk-btns">
         {more > 0 && (
           <a className="bd-tk-more" href="#/approvals">
@@ -305,12 +313,7 @@ function ApprovalFooter({ a, more, showSummary, act, now }: { a: ApprovalView; m
           </a>
         )}
         <span className="sp" />
-        <Btn className="danger sm" busy={deciding === "deny"} disabled={act.busy || left === 0} onClick={() => act.onDecide(a, "deny")}>
-          拒絕
-        </Btn>
-        <Btn success className="sm" busy={deciding === "approve"} disabled={act.busy || left === 0} onClick={() => act.onDecide(a, "approve")}>
-          核准
-        </Btn>
+        <DecideButtons small deciding={deciding} paused={act.paused} disabled={act.busy || left === 0} onDecide={(v) => act.onDecide(a, v)} />
       </div>
     </footer>
   );
@@ -399,13 +402,13 @@ function DoneRow({ d }: { d: DoneItem }) {
         <a href={href({ page: "overview", task: d.taskId })}>#{d.taskId}</a> <Txt value={d.title ?? ""} />
       </td>
       <td>
-        <Txt value={d.agent ?? "—"} /> <span className="dim">· {SOURCE_TEXT[d.source] ?? d.source}</span>
+        <Txt className="t-name" value={d.agent ?? "—"} /> <span className="dim t-opt-s">· {SOURCE_TEXT[d.source] ?? d.source}</span>
       </td>
-      <td className="dim">{d.origin ? <Txt value={originLabel(d.origin)} /> : "—"}</td>
+      <td className="dim t-opt-s">{d.origin ? <Txt value={originLabel(d.origin)} /> : "—"}</td>
       <td className="num dim">{d.seconds === null ? "—" : formatDuration(d.seconds)}</td>
       <td className="num dim">{ago(d.ago)}</td>
-      <td className="num">{u ? compactCount(u.tools) : "—"}</td>
-      <td className="num" title={u ? usageTip(u) : undefined}>
+      <td className="num t-opt">{u ? compactCount(u.tools) : "—"}</td>
+      <td className="num t-opt" title={u ? usageTip(u) : undefined}>
         {u ? `${compactCount(u.input_tokens)} / ${compactCount(u.output_tokens)}${formatUsd(u.cost_micro_usd) ? ` · ${formatUsd(u.cost_micro_usd)}` : ""}` : "—"}
       </td>
     </tr>
@@ -423,6 +426,8 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
   const [confirming, setConfirming] = useState<Pending | null>(null);
   // 回覆 (propose_reply)：核准前一定先看過內容
   const [reviewing, setReviewing] = useState<ApprovalView | null>(null);
+  // 摘要沒有列出全部的：核准前先看全文
+  const [reading, setReading] = useState<ApprovalView | null>(null);
   // 時間以同一個 now 計算：資料更新時與每 TICK_MS 更新 (資料沒有改變時計時仍會走)
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => setNow(Date.now()), [auto.data, agents.data, approvals.data]);
@@ -459,15 +464,28 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
     await action.run(() => api(`/api/tasks/${id}/cancel`, { method: "POST" }), `已取消任務 #${id}`);
     refresh();
   };
+  // 等待中 (只是排隊) 的任務：齒輪選縮小版 (預設)、完整卡片或不顯示；需要處理的與執行中的才是卡片
+  const isWaiting = (t: Ticket) => t.wait !== null && t.approvals.length === 0 && !t.stuck;
+  // 齒輪選了 Agent 時只顯示它的卡片 (處理序列與完成序列)
+  const pick = mode.agent ?? "";
+  const mine = pick === "" ? tickets : tickets.filter((t) => t.agent === pick);
+  const cards = mine.filter((t) => !isWaiting(t) || mode.wait === "card");
+  const { paused, box } = useRowGuard(
+    cards.map((t) => t.key),
+    cards.map((t) => `${t.key} ${earliest(t.approvals)?.id ?? ""}`),
+  );
   const act: TicketActions = {
     busy: action.busy,
+    paused,
     deciding,
-    onDecide: (a, v) =>
-      v === "approve" && a.action === "reply"
-        ? setReviewing(a)
-        : v === "approve" && approvalRisk(a.action, a.summary).risk === "high"
-          ? setConfirming({ kind: "approve", a })
-          : void decide(a, v),
+    // 看板與總覽的摘要只有一行：核准前都先看得到全部
+    onDecide: (a, v) => {
+      const step = v === "deny" ? "send" : approveStep(a, true);
+      if (step === "reply") setReviewing(a);
+      else if (step === "read") setReading(a);
+      else if (step === "confirm") setConfirming({ kind: "approve", a });
+      else void decide(a, v);
+    },
     onCancel: (id, title) => setConfirming({ kind: "cancel", id, title }),
   };
 
@@ -479,14 +497,8 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
   useEffect(() => setRootVar("--bd-done-min", doneMin), [doneMin]);
   const [queueRef, queueCols] = useColumns(cardMin);
   const [recentRef, recentCols] = useColumns(doneMin);
-  // 等待中 (只是排隊) 的任務：齒輪選縮小版 (預設)、完整卡片或不顯示；需要處理的與執行中的才是卡片
-  const isWaiting = (t: Ticket) => t.wait !== null && t.approvals.length === 0 && !t.stuck;
-  // 齒輪選了 Agent 時只顯示它的卡片 (處理序列與完成序列)
-  const pick = mode.agent ?? "";
-  const mine = pick === "" ? tickets : tickets.filter((t) => t.agent === pick);
   const doneAll = board?.done ?? [];
   const doneShown = pick === "" ? doneAll : doneAll.filter((d) => d.agent === pick);
-  const cards = mine.filter((t) => !isWaiting(t) || mode.wait === "card");
   const waiting = mode.wait === "mini" ? mine.filter(isWaiting) : [];
   // widget 中最多兩列
   const queueLimit = queueCols * QUEUE_ROWS;
@@ -505,13 +517,25 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
           className={full ? "bd-tks one" : "bd-tks"}
           onPointerEnter={() => setPointer(true)}
           onPointerLeave={() => setPointer(false)}
-          onFocus={() => setFocus(true)}
-          onBlur={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setFocus(false)}
+          tabIndex={-1}
+          onFocus={(e) => {
+            box.onFocus(e);
+            setFocus(true);
+          }}
+          onBlur={(e) => {
+            box.onBlur();
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocus(false);
+          }}
         >
           {cards.slice(0, limit).map((t) => (
             <TicketCard key={t.key} t={t} act={act} now={now} known={known} onAgent={onAgent} />
           ))}
         </div>
+        {pick === "" && board.activeMore > 0 && (
+          <p className="bd-empty">
+            <a href={href({ page: "tasks", id: null, filter: { status: "running", q: "" } })}>另有 {board.activeMore} 筆處理中</a>
+          </p>
+        )}
         {waiting.length > 0 && (
           <ul className="bd-chips" aria-label="等待中的任務">
             {waiting.map((t) => (
@@ -550,17 +574,18 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
           </ul>
         )}
         {rest.length > 0 && mode.recent === "list" && (
-          <table className="mini ov-fit bd-donelist" aria-label="更早完成的任務">
+          <div className="tw bd-donelist">
+          <table className="mini ov-fit" aria-label="更早完成的任務">
             <thead>
               <tr>
                 <th aria-label="結果" />
                 <th>任務</th>
                 <th>Agent</th>
-                <th>來源</th>
+                <th className="t-opt-s">來源</th>
                 <th className="num">用時</th>
                 <th className="num">結束</th>
-                <th className="num">tool</th>
-                <th className="num">token (入 / 出)</th>
+                <th className="num t-opt">tool</th>
+                <th className="num t-opt">token (入 / 出)</th>
               </tr>
             </thead>
             <tbody>
@@ -569,12 +594,19 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </>
     );
   };
   const dialogs = (
     <>
+    <FullReview
+      a={reading}
+      busy={action.busy}
+      onClose={() => setReading(null)}
+      onDecide={(a, v) => void decide(a, v).then((ok) => ok && setReading(null))}
+    />
     <ReplyReview
       a={reviewing}
       busy={action.busy}

@@ -180,6 +180,169 @@ async fn lists_filter_rows() {
     assert!(v["next_page"].is_null());
 }
 
+/// milestone 的選單：只列進行中的 (含上層群組)，搜尋字編碼；範圍外的專案、夾帶路徑或參數的值拒絕，不讀 milestone
+#[tokio::test]
+async fn milestones_are_scoped_and_encoded() {
+    let (s, gl, c) = server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/milestones"))
+        .and(query_param("state", "active"))
+        .and(query_param("include_ancestors", "true"))
+        .and(query_param("search", "../8/milestones?state=all&x=#"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": 501, "iid": 1, "project_id": 7, "title": "v1\u{202e}.0", "description": "secret", "state": "active"},
+            {"id": 502, "iid": 1, "group_id": 3, "title": "Q1"},
+            {"id": 0, "title": "bad id"},
+            {"id": 503, "title": ""},
+            {"title": "no id"},
+        ])))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let v = web::dispatch(
+        &gl,
+        &c,
+        "web_milestones",
+        json!({"project_id": 7, "search": "../8/milestones?state=all&x=#"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        v["items"],
+        json!([{"id": 501, "title": "v1.0", "group": false}, {"id": 502, "title": "Q1", "group": true}])
+    );
+    assert_eq!(
+        (&v["more"], &v["project_id"], &v["path"]),
+        (&json!(false), &json!(7), &json!("g/p"))
+    );
+    for bad in [
+        json!({"project_id": 8}),
+        json!({"project_id": 9}),
+        json!({"project_id": 0}),
+        json!({"project_id": 1u64 << 53}),
+        json!({"project_id": "7/../8"}),
+        json!({"project_id": -7}),
+        json!({"project_id": 7, "search": ""}),
+        json!({"project_id": 7, "search": "a\nb"}),
+        json!({"project_id": 7, "search": "x".repeat(101)}),
+        json!({"project_id": 7, "state": "closed"}),
+        json!({}),
+    ] {
+        assert!(
+            web::dispatch(&gl, &c, "web_milestones", bad.clone()).await.is_err(),
+            "{bad}"
+        );
+    }
+    let reqs = s.received_requests().await.unwrap();
+    assert_eq!(reqs.iter().filter(|r| r.url.path().contains("milestones")).count(), 1);
+}
+
+/// 滿一頁時標示還有更多
+#[tokio::test]
+async fn many_milestones_are_marked() {
+    let (s, gl, c) = server().await;
+    let all: Vec<Value> = (1..=100).map(|i| json!({"id": i, "title": format!("m{i}")})).collect();
+    get(&s, "/projects/7/milestones", json!(all)).await;
+    let v = web::dispatch(&gl, &c, "web_milestones", json!({"project_id": 7}))
+        .await
+        .unwrap();
+    assert_eq!((v["items"].as_array().unwrap().len(), &v["more"]), (100, &json!(true)));
+}
+
+/// 清單的篩選：每項對應 GitLab 的參數並編碼；不合格的值與 Issue 沒有的篩選拒絕，不呼叫 GitLab
+#[tokio::test]
+async fn list_filters_are_checked_and_encoded() {
+    let (s, gl, c) = server().await;
+    let before = |v: &str| oberon::time::parse_rfc3339(v).unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests"))
+        .and(query_param("assignee_username", "bob"))
+        .and(query_param("reviewer_username", "carol"))
+        .and(query_param("milestone", "v1 & state=all"))
+        .and(query_param("wip", "no"))
+        .and(query_param("target_branch", "release/1"))
+        .and(query_param("state", "opened"))
+        .and(query_param("order_by", "created_at"))
+        .and(query_param("sort", "asc"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(1)
+        .mount(&s)
+        .await;
+    web::dispatch(
+        &gl,
+        &c,
+        "web_list",
+        json!({"kind": "mr", "assignee": "bob", "reviewer": "carol", "milestone": "v1 & state=all", "draft": false,
+            "target": "release/1", "updated": "7d", "sort": "created_asc"}),
+    )
+    .await
+    .unwrap();
+    let reqs = s.received_requests().await.unwrap();
+    let sent = reqs.last().unwrap();
+    let after = sent
+        .url
+        .query_pairs()
+        .find(|(k, _)| k == "updated_after")
+        .map(|(_, v)| before(&v))
+        .unwrap();
+    let want = oberon::time::now_ms() - 7 * 86_400_000;
+    assert!((want - after).abs() < 60_000, "{after} {want}");
+    let n = reqs.len();
+    for bad in [
+        json!({"kind": "mr", "assignee": "bob&state=all"}),
+        json!({"kind": "mr", "reviewer": "../x"}),
+        json!({"kind": "mr", "milestone": ""}),
+        json!({"kind": "mr", "milestone": "a\nb"}),
+        json!({"kind": "mr", "target": "a b"}),
+        json!({"kind": "mr", "target": "--x"}),
+        json!({"kind": "mr", "updated": "1y"}),
+        json!({"kind": "mr", "sort": "title"}),
+        json!({"kind": "mr", "sort": "updated_at&state=all"}),
+        json!({"kind": "issue", "reviewer": "carol"}),
+        json!({"kind": "issue", "draft": true}),
+        json!({"kind": "issue", "target": "main"}),
+    ] {
+        assert!(web::dispatch(&gl, &c, "web_list", bad.clone()).await.is_err(), "{bad}");
+    }
+    assert_eq!(s.received_requests().await.unwrap().len(), n);
+}
+
+/// 清單：整頁都在範圍外時往下讀到有項目的那頁，next_page 接著那頁；一直沒有時到上限為止，next_page 仍有值
+#[tokio::test]
+async fn lists_read_past_out_of_scope_pages() {
+    let (s, gl, mut c) = server().await;
+    // 兩個專案：查 bot 看得到的全部再過濾
+    c.scope.project_ids = vec![7, 70];
+    let mr = |pid: u64, path: &str, iid: u64| json!({"iid": iid, "project_id": pid, "title": "t", "state": "opened", "references": {"full": format!("{path}!{iid}")}});
+    let outside = |n: u64| (1..=n).map(|i| mr(8, "g/q", i)).collect::<Vec<_>>();
+    let mut third = outside(49);
+    third.push(mr(7, "g/p", 1));
+    for (page, items) in [("1", outside(50)), ("2", outside(50)), ("3", third)] {
+        Mock::given(path("/api/v4/merge_requests"))
+            .and(query_param("page", page))
+            .respond_with(ResponseTemplate::new(200).set_body_json(items))
+            .expect(1)
+            .mount(&s)
+            .await;
+    }
+    let list = async |page: u32| {
+        web::dispatch(&gl, &c, "web_list", json!({"kind": "mr", "page": page}))
+            .await
+            .unwrap()
+    };
+    let v = list(1).await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!((v["page"].as_u64(), v["next_page"].as_u64()), (Some(1), Some(4)));
+    Mock::given(path("/api/v4/merge_requests"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(outside(50)))
+        .expect(5)
+        .mount(&s)
+        .await;
+    let v = list(4).await;
+    assert!(v["items"].as_array().unwrap().is_empty(), "{v}");
+    assert_eq!((v["page"].as_u64(), v["next_page"].as_u64()), (Some(4), Some(9)));
+}
+
 /// 詳細：描述與留言截斷並標示，控制字元清除；MR 附核准與 merge 狀態
 #[tokio::test]
 async fn overview_is_cleaned_and_clipped() {
@@ -256,6 +419,57 @@ async fn merge_is_bound_to_the_head() {
     );
 }
 
+/// merge 的回應遺失 (502 後重試得到 405)：重讀到已 merge 且是同一個 HEAD 才算成功；別的 HEAD、仍開啟時照樣是錯誤
+#[tokio::test]
+async fn a_lost_merge_reply_is_checked() {
+    for (state, head, ok) in [
+        ("merged", HEAD, true),
+        ("merged", OTHER, false),
+        ("opened", HEAD, false),
+    ] {
+        let s = MockServer::start().await;
+        get(
+            &s,
+            "/projects/7",
+            json!({"id": 7, "path_with_namespace": "g/p", "http_url_to_repo": format!("{}/g/p.git", s.uri()),
+                   "default_branch": "main"}),
+        )
+        .await;
+        let mr_path = "/api/v4/projects/7/merge_requests/3";
+        // 第一次讀 (送出前) 是開啟的
+        Mock::given(method("GET"))
+            .and(path(mr_path))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    json!({"iid": 3, "state": "opened", "sha": HEAD, "detailed_merge_status": "mergeable"}),
+                ),
+            )
+            .up_to_n_times(1)
+            .mount(&s)
+            .await;
+        get(
+            &s,
+            "/projects/7/merge_requests/3",
+            json!({"iid": 3, "state": state, "sha": head}),
+        )
+        .await;
+        for (code, times) in [(502, 1), (405, 10)] {
+            Mock::given(method("PUT"))
+                .and(path(format!("{mr_path}/merge")))
+                .respond_with(ResponseTemplate::new(code).insert_header("Retry-After", "0"))
+                .up_to_n_times(times)
+                .mount(&s)
+                .await;
+        }
+        let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+        let r = update(&gl, &cfg(&s.uri()), mr(json!({"action": "merge", "sha": HEAD}))).await;
+        match r {
+            Ok(_) => assert!(ok, "{state} {head}"),
+            Err(e) => assert!(!ok && e.contains("HTTP 405"), "{state} {head}: {e}"),
+        }
+    }
+}
+
 /// 只能刪除 bot 自己的留言 (大小寫不同仍是 bot)；system note、別人的、id 不符的都拒絕
 #[tokio::test]
 async fn only_bot_notes_are_deleted() {
@@ -329,6 +543,44 @@ async fn labels_must_exist() {
     update(&gl, &c, mr(json!({"action": "labels", "add": ["bug"]})))
         .await
         .unwrap();
+}
+
+/// reviewer、assignee：GitLab 只留下一位時 (Free) 回錯誤並說明現在是誰；照做時成功
+#[tokio::test]
+async fn people_not_applied_by_gitlab_are_an_error() {
+    let (s, gl, c) = server().await;
+    get(&s, "/users", json!([{"id": 6, "username": "carol"}])).await;
+    let (bob, carol) = (
+        json!({"id": 5, "username": "bob"}),
+        json!({"id": 6, "username": "carol"}),
+    );
+    let put = async |body: Value, reply: Value| {
+        Mock::given(method("PUT"))
+            .and(path("/api/v4/projects/7/merge_requests/3"))
+            .and(body_json(body))
+            .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&s)
+            .await;
+    };
+    let act = async |action: &str, v: Value| {
+        let mut a = json!({"action": action});
+        a.as_object_mut().unwrap().extend(v.as_object().unwrap().clone());
+        update(&gl, &c, mr(a)).await
+    };
+    let both = json!({"reviewer_ids": [5, 6]});
+    put(both.clone(), json!({"reviewers": [bob]})).await;
+    let e = act("reviewers", json!({"add": ["carol"]})).await.unwrap_err();
+    assert!(e.contains("it now has bob") && e.contains("only one reviewer"), "{e}");
+    put(both, json!({"reviewers": [carol, bob]})).await;
+    act("reviewers", json!({"add": ["carol"]})).await.unwrap();
+    put(json!({"assignee_ids": [6]}), json!({"assignees": []})).await;
+    let e = act("assignees", json!({"add": ["carol"]})).await.unwrap_err();
+    assert!(e.contains("it now has none") && e.contains("only one assignee"), "{e}");
+    // 移除沒有生效也算
+    put(json!({"reviewer_ids": []}), json!({"reviewers": [bob]})).await;
+    assert!(act("reviewers", json!({"remove": ["bob"]})).await.is_err());
 }
 
 /// 編輯：開啟後 GitLab 上被改過時衝突，不送出
@@ -516,6 +768,86 @@ async fn mentions_are_filtered() {
     assert_eq!(got, [("mr".to_string(), 1), ("issue".to_string(), 6)]);
 }
 
+/// 提到我：查詢帶 action (其他類型的 To-Do 再多也不會擠掉提及)，並往下一頁讀到 30 天前為止
+#[tokio::test]
+async fn mentions_are_not_crowded_out() {
+    let (s, gl, c) = server().await;
+    let now = oberon::time::parse_rfc3339("2026-12-11T00:00:00Z").unwrap();
+    let todo = |action: &str, at: &str, iid: u64| {
+        json!({"action_name": action, "created_at": at, "target_type": "MergeRequest", "state": "done",
+               "author": {"username": "alice"}, "project": {"id": 7, "path_with_namespace": "g/p"},
+               "target": {"iid": iid, "title": "t"}})
+    };
+    // 沒有指定 action 時，GitLab 的第一頁都是指派
+    let assigned: Vec<Value> = (0..100).map(|_| todo("assigned", "2026-12-10T00:00:00Z", 9)).collect();
+    Mock::given(path("/api/v4/todos"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(assigned))
+        .with_priority(10)
+        .mount(&s)
+        .await;
+    let mentions = |action: &'static str, page: u64, items: Vec<Value>, calls: u64| {
+        Mock::given(path("/api/v4/todos"))
+            .and(query_param("state", "done"))
+            .and(query_param("action", action))
+            .and(query_param("page", page.to_string()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(items))
+            .expect(calls)
+    };
+    let full = |at: &str, iid: u64| (0..100).map(|_| todo("mentioned", at, iid)).collect::<Vec<_>>();
+    mentions("mentioned", 1, full("2026-12-09T00:00:00Z", 1), 1)
+        .mount(&s)
+        .await;
+    // 第二頁的最後一筆已超過 30 天：不再讀第三頁
+    mentions("mentioned", 2, full("2026-10-01T00:00:00Z", 2), 1)
+        .mount(&s)
+        .await;
+    mentions("mentioned", 3, vec![], 0).mount(&s).await;
+    mentions(
+        "directly_addressed",
+        1,
+        vec![todo("directly_addressed", "2026-11-20T00:00:00Z", 3)],
+        1,
+    )
+    .mount(&s)
+    .await;
+    let v = web::mine(&gl, &c, serde_json::from_value(json!({"tab": "mention"})).unwrap(), now)
+        .await
+        .unwrap();
+    let got: Vec<u64> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["iid"].as_u64().unwrap())
+        .collect();
+    assert_eq!(got, [1, 3]);
+}
+
+/// 待我審查：範圍外的項目佔滿第一頁時往下一頁讀
+#[tokio::test]
+async fn mine_reads_past_out_of_scope_items() {
+    let (s, gl, c) = server().await;
+    let mr = |pid: u64, path: &str, iid: u64| {
+        json!({"iid": iid, "project_id": pid, "title": "t", "state": "opened", "updated_at": "2026-12-10T00:00:00Z",
+               "references": {"full": format!("{path}!{iid}")},
+               "web_url": format!("{}/{path}/-/merge_requests/{iid}", s.uri())})
+    };
+    for (page, items) in [
+        ("1", (1..=50).map(|i| mr(8, "g/q", i)).collect::<Vec<_>>()),
+        ("2", vec![mr(7, "g/p", 1)]),
+    ] {
+        Mock::given(path("/api/v4/merge_requests"))
+            .and(query_param("page", page))
+            .respond_with(ResponseTemplate::new(200).set_body_json(items))
+            .expect(1)
+            .mount(&s)
+            .await;
+    }
+    let v = web::mine(&gl, &c, serde_json::from_value(json!({"tab": "review"})).unwrap(), 0)
+        .await
+        .unwrap();
+    assert_eq!(v["items"].as_array().unwrap().len(), 1, "{v}");
+}
+
 /// 追蹤：不存在、移出範圍、變成機密的標 gone；GitLab 的其他錯誤整個失敗 (不誤標)
 #[tokio::test]
 async fn watch_marks_gone_items() {
@@ -577,4 +909,214 @@ async fn watch_marks_gone_items() {
             .await
             .is_err()
     );
+}
+
+async fn item(gl: &GitLab, c: &Init, section: &str, page: u32) -> Value {
+    let args = json!({"kind": "mr", "project_id": 7, "iid": 3, "section": section, "page": page});
+    web::dispatch(gl, c, "web_item", args).await.unwrap()
+}
+
+/// 變更與討論一頁的合計不超過控制通道一行 (1 MiB)：放不下的標示截斷，檔案照樣列出
+#[tokio::test]
+async fn large_pages_fit_in_one_line() {
+    let (s, gl, c) = server().await;
+    // 跳脫後變兩倍的字元、中文；放得下的不截斷
+    let diffs: Vec<Value> = (0..20)
+        .map(|i| {
+            let text = if i % 2 == 0 { "\"\\\t" } else { "中文字" };
+            json!({"old_path": format!("{i}"), "new_path": format!("{i}"), "diff": text.repeat(20_000)})
+        })
+        .collect();
+    get(&s, "/projects/7/merge_requests/3/diffs", json!(diffs)).await;
+    let v = item(&gl, &c, "changes", 1).await;
+    assert!(v.to_string().len() < 700 * 1024, "{}", v.to_string().len());
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 20);
+    assert_eq!(items[0]["diff"], diffs[0]["diff"]);
+    assert_eq!(items[0]["truncated"], false);
+    // 120000 + 180000 + 120000 + 180000 = 600000，剩 14400 給第 5 個 (每個字元 2 bytes)
+    assert_eq!(items[3]["truncated"], false);
+    assert_eq!(items[4]["diff"].as_str().unwrap().chars().count(), 7200);
+    assert_eq!(items[4]["truncated"], true);
+    assert_eq!(
+        (&items[19]["diff"], &items[19]["truncated"]),
+        (&json!(""), &json!(true))
+    );
+
+    get(&s, "/projects/7/merge_requests/3/approvals", json!({"approved_by": []})).await;
+    let threads: Vec<Value> = (1..=100u64)
+        .map(|n| {
+            json!({"id": format!("{n:x}"), "notes": [
+            {"id": n, "body": "中".repeat(16_000), "author": {"username": "eve"}}]})
+        })
+        .collect();
+    get(&s, "/projects/7/merge_requests/3/discussions", json!(threads)).await;
+    let v = item(&gl, &c, "overview", 1).await;
+    assert!(v.to_string().len() < 700 * 1024);
+    let d = v["discussions"].as_array().unwrap();
+    assert_eq!(d.len(), 100);
+    assert_eq!(d[0]["notes"][0]["body_truncated"], false);
+    assert_eq!(d[99]["notes"][0]["body_truncated"], true);
+}
+
+/// 一頁超過 200 則留言：標示截斷，仍可讀下一頁；放不下的討論串保留最新的留言
+#[tokio::test]
+async fn truncated_discussions_keep_the_next_page() {
+    let (s, gl, c) = server().await;
+    get(&s, "/projects/7/merge_requests/3/approvals", json!({"approved_by": []})).await;
+    let thread = |id: u64, notes: std::ops::Range<u64>| json!({"id": format!("{id:x}"), "notes": notes.map(|n| json!({"id": n, "body": "x"})).collect::<Vec<_>>()});
+    let mut first = vec![thread(1, 1..151), thread(2, 1001..1101)];
+    first.extend((3..=100).map(|i| thread(i, i * 10_000..i * 10_000 + 1)));
+    for (page, body) in [("1", json!(first)), ("2", json!([thread(200, 5001..5251)]))] {
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/7/merge_requests/3/discussions"))
+            .and(query_param("page", page))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&s)
+            .await;
+    }
+    let ids = |d: &Value| -> Vec<u64> {
+        let notes = d["notes"].as_array().unwrap();
+        notes.iter().map(|n| n["note_id"].as_u64().unwrap()).collect()
+    };
+    let v = item(&gl, &c, "overview", 1).await;
+    assert_eq!(v["next_page"], 2);
+    let d = v["discussions"].as_array().unwrap();
+    assert_eq!((d.len(), &d[2]), (3, &json!({"truncated": true})));
+    assert_eq!(ids(&d[0]).len(), 150);
+    assert_eq!(ids(&d[1]), (1051..1101).collect::<Vec<_>>());
+    let v = item(&gl, &c, "overview", 2).await;
+    assert_eq!(v["next_page"], Value::Null);
+    assert_eq!(ids(&v["discussions"][0]), (5051..5251).collect::<Vec<_>>());
+    assert_eq!(v["discussions"][1], json!({"truncated": true}));
+}
+
+/// 一個專案讀不到 (403，或清單 404：功能關閉) 只略過它的那一類項目，不標 gone；其他專案照常
+#[tokio::test]
+async fn watch_skips_projects_it_cannot_read() {
+    let (s, gl, mut c) = server().await;
+    c.scope.project_ids = [7, 8, 10].into_iter().collect();
+    for (p, status) in [
+        ("/projects/7/issues", 403),
+        ("/projects/8/issues", 404),
+        ("/projects/10", 403),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4{p}")))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&s)
+            .await;
+    }
+    get(
+        &s,
+        "/projects/8/merge_requests",
+        json!([{"iid": 4, "state": "merged", "updated_at": "u", "user_notes_count": 1}]),
+    )
+    .await;
+    let items = json!({"items": [
+        {"kind": "issue", "project_id": 7, "iid": 5}, {"kind": "issue", "project_id": 8, "iid": 5},
+        {"kind": "mr", "project_id": 8, "iid": 4}, {"kind": "mr", "project_id": 10, "iid": 1}]});
+    let v = web::dispatch(&gl, &c, "web_watch", items).await.unwrap();
+    let got = v["items"].as_array().unwrap();
+    assert_eq!(got.len(), 1, "{v}");
+    assert_eq!((&got[0]["project_id"], &got[0]["gone"]), (&json!(8), &json!(false)));
+}
+
+/// 描述移除過不可見的字元時標示 (編輯後會寫回 GitLab)；一般文字、emoji 與 CRLF 不算
+#[tokio::test]
+async fn stripped_descriptions_are_flagged() {
+    for (text, want) in [
+        ("家庭 \u{1F468}\u{200D}\u{1F469}", true),
+        ("a\u{202E}b", true),
+        ("中文 \u{1F600}\r\n第二行\t", false),
+    ] {
+        let s = MockServer::start().await;
+        get(
+            &s,
+            "/projects/7",
+            json!({"id": 7, "path_with_namespace": "g/p", "http_url_to_repo": format!("{}/g/p.git", s.uri())}),
+        )
+        .await;
+        get(
+            &s,
+            "/projects/7/merge_requests/3",
+            json!({"iid": 3, "title": "x", "state": "opened", "description": text, "author": {"username": "a"}}),
+        )
+        .await;
+        get(&s, "/projects/7/merge_requests/3/discussions", json!([])).await;
+        get(&s, "/projects/7/merge_requests/3/approvals", json!({})).await;
+        let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+        let v = item(&gl, &cfg(&s.uri()), "overview", 1).await;
+        assert_eq!(v["description_stripped"], want, "{text:?}");
+    }
+}
+
+/// job 取滿一頁 (100 個) 時標示可能還有更多
+#[tokio::test]
+async fn long_job_lists_are_flagged() {
+    for (n, more) in [(99u64, false), (100, true)] {
+        let (s, gl, c) = server().await;
+        get(&s, "/projects/7/merge_requests/3/pipelines", json!([{"id": 50}])).await;
+        let jobs: Vec<Value> = (1..=n).map(|i| json!({"id": i, "status": "success"})).collect();
+        get(&s, "/projects/7/pipelines/50/jobs", json!(jobs)).await;
+        let v = item(&gl, &c, "pipelines", 1).await;
+        assert_eq!(
+            (v["jobs"].as_array().unwrap().len() as u64, &v["jobs_more"]),
+            (n, &json!(more))
+        );
+    }
+}
+
+/// 在 fork 執行的 pipeline：照列並標示，不讀來源專案 (範圍外) 的 job，也不能重新執行
+#[tokio::test]
+async fn fork_pipelines_are_listed_without_jobs() {
+    let (s, gl, c) = server().await;
+    get(
+        &s,
+        "/projects/7/merge_requests/3/pipelines",
+        json!([{"id": 50, "project_id": 9, "status": "failed"}, {"id": 49, "project_id": 7, "status": "success"}]),
+    )
+    .await;
+    for p in ["/projects/7/pipelines/50/jobs", "/projects/9/pipelines/50/jobs"] {
+        never(&s, "GET", p).await;
+    }
+    for p in ["/projects/7/pipelines/50/retry", "/projects/9/pipelines/50/retry"] {
+        never(&s, "POST", p).await;
+    }
+    let v = item(&gl, &c, "pipelines", 1).await;
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(
+        items.iter().map(|p| &p["fork"]).collect::<Vec<_>>(),
+        [&json!(true), &json!(false)],
+        "{v}"
+    );
+    assert_eq!(v["jobs"], json!([]));
+    let e = update(&gl, &c, mr(json!({"action": "retry_pipeline", "pipeline_id": 50})))
+        .await
+        .unwrap_err();
+    assert!(e.contains("runs in the fork"), "{e}");
+}
+
+/// 加上 `Draft: ` 後超過 GitLab 的 255 個字元：說明原因，不送出；剛好 255 個照送
+#[tokio::test]
+async fn long_titles_cannot_become_drafts() {
+    for (n, sent) in [(248usize, true), (249, false)] {
+        let (s, gl, c) = server().await;
+        get(
+            &s,
+            "/projects/7/merge_requests/20",
+            json!({"iid": 20, "title": "字".repeat(n), "state": "opened", "sha": HEAD}),
+        )
+        .await;
+        Mock::given(method("PUT"))
+            .and(path("/api/v4/projects/7/merge_requests/20"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(u64::from(sent))
+            .mount(&s)
+            .await;
+        let v = json!({"kind": "mr", "project_id": 7, "iid": 20, "action": "draft", "draft": true});
+        let r = update(&gl, &c, v).await;
+        assert_eq!(r.is_ok(), sent, "{n}: {r:?}");
+        assert!(sent || r.unwrap_err().contains("255 characters"));
+    }
 }

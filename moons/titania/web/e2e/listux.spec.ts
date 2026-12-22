@@ -1,7 +1,7 @@
 // 版面與文字顯示的 E2E：頁首的頁名、核准的分頁列位置與類型、處理序列卡片的任務標題、清單的相對時間、
 // 主機稽核的欄位名稱與原文、手機的任務表格。假伺服器 (e2e/server.mjs) 只模仿前端需要的部分。
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 async function login(page: Page) {
   await page.goto("/");
@@ -73,6 +73,35 @@ test("總覽：只有待核准的卡片第一行是任務編號與標題，核�
   await expect(card.locator(".bd-tk-n svg")).toHaveCount(1);
   // diff 標頭不在卡片標題
   await expect(card.locator("h3.bd-tk-b")).not.toContainText("@@");
+});
+
+test("深色主題：拒絕與對話送出鈕的文字對比 ≥ 4.5；審查回覆標出目前的檢視", async ({ page }) => {
+  /** WCAG 2.x 的對比 */
+  const contrast = (l: Locator) =>
+    l.evaluate((e) => {
+      const lum = (c: string) => {
+        const [r, g, b] = c.match(/[0-9.]+/g)!.slice(0, 3).map((v) => {
+          const x = Number(v) / 255;
+          return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+      };
+      const s = getComputedStyle(e);
+      const [a, b] = [lum(s.color), lum(s.backgroundColor)];
+      return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.request.get("/__e2e/approvals?reply=1");
+  await login(page);
+  await page.goto("/#/approvals");
+  await expect.poll(() => contrast(page.getByRole("button", { name: "拒絕" }).first())).toBeGreaterThanOrEqual(4.5);
+  await page.getByRole("button", { name: "審查並核准" }).click();
+  const tabs = page.getByRole("dialog", { name: "審查回覆" }).getByRole("group", { name: "檢視" });
+  const bg = (name: string) => tabs.getByRole("button", { name }).evaluate((e) => getComputedStyle(e).backgroundColor);
+  await expect.poll(async () => (await bg("預覽")) !== (await bg("編輯"))).toBe(true);
+  await page.goto("/#/chats/new");
+  await page.getByRole("textbox", { name: "第一句" }).fill("hi");
+  await expect.poll(() => contrast(page.locator(".cmp-send"))).toBeGreaterThanOrEqual(4.5);
 });
 
 test("清單的時間：24 小時內為相對時間，完整時間在 title", async ({ page }) => {

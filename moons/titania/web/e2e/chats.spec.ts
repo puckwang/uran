@@ -157,8 +157,10 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await main.getByRole("button", { name: "對話操作" }).click();
   await page.getByRole("menuitem", { name: "封存…" }).click();
   await page.getByRole("dialog", { name: "封存對話" }).getByRole("button", { name: "封存" }).click();
-  await expect(box).toBeDisabled();
-  await expect(box).toHaveAttribute("placeholder", "對話已封存，取消封存後可以送出");
+  // 封存後輸入框的位置改為取消封存
+  await expect(box).toHaveCount(0);
+  await expect(main.getByText("對話已封存")).toBeVisible();
+  await expect(main.getByRole("button", { name: "取消封存" })).toBeVisible();
   // 封存的對話在「已封存」群組 (預設收起)：導覽與全部對話頁都一樣
   await expect(nav.locator(".navc-row")).toHaveCount(0);
   const navArch = nav.getByRole("button", { name: /已封存/ });
@@ -213,7 +215,8 @@ test("對話：拒絕權限詢問 (失敗的回合結束仍顯示)；沒有變�
   await done();
 });
 
-test("停止回合；任務：立即開始 (選 Agent，或接續 idle 的對話)，之後可繼續對話", async ({ page }) => {
+test("停止回合；任務：立即開始 (選 Agent，或接續 idle 的對話)，之後可繼續對話", async ({ page, request }) => {
+  await request.get("/__e2e/queue?agents=main");
   const done = await guard(page);
   await login(page);
   // 先有一段 main 的 idle 對話 (權限詢問時停止回合)
@@ -225,7 +228,7 @@ test("停止回合；任務：立即開始 (選 Agent，或接續 idle 的對話
   await main.getByRole("button", { name: "停止" }).click();
   await expect(main.getByRole("region", { name: "權限詢問" }).locator(".ch-permit-r")).toContainText("已拒絕");
   await expect(page.getByRole("textbox", { name: "下一句" })).toHaveAttribute("placeholder", /^回覆 /);
-  await expect(main.locator(".ch-end")).toHaveCount(0);
+  await expect(main.locator(".ch-end")).toHaveText("已由你停止");
   await expect(page.getByRole("textbox", { name: "下一句" })).toBeEnabled();
 
   await page.goto("/#/tasks?id=18");
@@ -271,14 +274,19 @@ test("Thread 的右分割：拖拉與用鍵盤調整寬度、重新整理後保�
   expect(await width()).toBe(512);
   await page.keyboard.press("Home");
   expect(await width()).toBe(320);
+  // 最寬：主對話至少留 480px
   await page.keyboard.press("End");
-  expect(await width()).toBe(960);
+  const wide = await width();
+  expect(wide).toBeGreaterThan(600);
+  expect(Math.round((await page.locator(".ch-main").first().boundingBox())!.width)).toBe(480);
+  await expect(sep).toHaveAttribute("aria-valuemax", String(wide));
+  await expect(sep).toHaveAttribute("aria-valuenow", String(wide));
 
   // 拖拉：往右拖變窄，超出範圍時停在下限
   const box = (await sep.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + 200);
   await page.mouse.down();
-  await page.mouse.move(box.x + box.width / 2 + 360, box.y + 200, { steps: 4 });
+  await page.mouse.move(box.x + box.width / 2 + (wide - 600), box.y + 200, { steps: 4 });
   await page.mouse.up();
   await expect(sep).toHaveAttribute("aria-valuenow", "600");
   const at = (await sep.boundingBox())!;
@@ -391,6 +399,9 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   await expect(quiet.getByText("mcp__uran__read_thread")).toBeVisible();
   // 面板只分處理中與已封存 (收合)
   await expect(board.locator(".co-group-h")).toHaveText([/^處理中\d+$/, /^已封存\d+$/]);
+  // 等你回答的排最前，有文字標示
+  await expect(board.locator(".co-card").first().locator(".tag")).toHaveText("等你");
+  await expect(board.locator(".co-card").first().locator(".sr-only")).toContainText("等你回答");
   // 卡片的「⋯」：封存回合已結束的 Thread (先確認)
   const changelog = board.locator(".co-li", { hasText: "更新 v0.3 的 CHANGELOG" });
   const activeN = Number((await board.locator(".co-group-h").first().locator(".co-n").textContent()) ?? "0");
@@ -414,7 +425,7 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   const head = page.locator(".ch-head").first();
   const tb = (await toggle.boundingBox())!;
   expect(tb.x).toBeGreaterThan((await head.locator(".ch-title").boundingBox())!.x + 200);
-  expect(tb.x).toBeLessThan((await head.locator(".ch-more").boundingBox())!.x);
+  expect(tb.x).toBeLessThan((await head.locator(".ch-menu").boundingBox())!.x);
   await page.reload();
   await expect(toggle).toBeVisible();
   await toggle.click();

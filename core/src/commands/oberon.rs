@@ -31,6 +31,36 @@ pub const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(600);
 pub const COMMENT_TIMEOUT: Duration = Duration::from_secs(60);
 pub const PUSH_TIMEOUT: Duration = Duration::from_secs(1200);
 
+/// agent 的一個 tool 呼叫等 oberon 的總時間 (可能連續呼叫幾次，例如先取得專案再寫入、push 檢查後再推送)：
+/// miranda 對每個 op 的等待都比這個值長，agent 不會在 core 仍在執行時先得到逾時。
+/// 讀取為一次解析專案加一次讀取；其他為兩次 [`COMMENT_TIMEOUT`]
+pub fn op_limit(op: &str) -> Duration {
+    match op {
+        "push" | "clone" | "fetch_repo" | "request_related_mrs" => PUSH_TIMEOUT,
+        "checkout" | "fetch_discussion" | "read_mr" | "read_issue" | "read_threads" | "read_reports"
+        | "mr_versions" | "search_code" | "list_projects" | "list_mrs" | "list_issues" | "list_branches"
+        | "list_pipelines" => COMMENT_TIMEOUT + CHECKOUT_TIMEOUT,
+        _ => COMMENT_TIMEOUT * 2,
+    }
+}
+
+thread_local! {
+    /// 這個 thread 正在處理的 tool 呼叫的期限 ([`within`])
+    static DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// 在 `limit` 的總期限內執行 `f`：其中對 oberon 的呼叫共用這個期限，過了就不再送出
+pub fn within<T>(limit: Duration, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Instant>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DEADLINE.set(self.0);
+        }
+    }
+    let _restore = Restore(DEADLINE.replace(Some(Instant::now() + limit)));
+    f()
+}
+
 #[cfg(test)]
 type Reply = std::result::Result<Value, String>;
 /// 回覆的錯誤：(訊息, `retry`：oberon 確定這個 op 沒有改動 GitLab)
@@ -55,6 +85,15 @@ impl CallError {
             CallError::NotSent(e) | CallError::NotApplied(e) | CallError::Unknown(e) | CallError::Failed(e) => e,
         }
     }
+
+    /// 讀取的 op 失敗是不是暫時的 (未連線、逾時、限流、5xx、oberon 還沒初始化)：稍後再讀可能成功。
+    /// 讀取的這類 GitLab 錯誤，oberon 以 `not sent: ` 開頭 (`moons/oberon/src/gitlab.rs` 的 `NOT_SENT`)；404、403 等沒有
+    pub fn temporary(&self) -> bool {
+        match self {
+            CallError::NotSent(_) | CallError::NotApplied(_) | CallError::Unknown(_) => true,
+            CallError::Failed(e) => e.0.starts_with("oberon: not sent: ") || e.0 == "oberon: not initialized",
+        }
+    }
 }
 type Writer = Box<dyn Write + Send>;
 
@@ -73,11 +112,13 @@ pub struct Oberon {
     terms_home: Mutex<Option<crate::home::Home>>,
     /// 寫入 GitLab 的請求的重送保護 (見 [`REPLAYED_OPS`])
     replays: Replays,
+    /// 已貼出、`reply_sent` 事件還沒寫進資料庫的回覆 (任務 id, 核准 id)
+    posted: Mutex<Vec<(i64, i64)>>,
 }
 
 /// 寫入 GitLab 的 op：同樣的請求 (op 與送給 oberon 的參數都相同) 在 [`REPLAY_TTL`] 內不再送一次。
 /// miranda 逾時後 core 與 oberon 仍會完成，agent 以同樣參數重試時拿到上次的結果，不會重複留言。
-/// 只限重送會多建立一份的 op：`review`、`issue_update`、`mr_update` 重送的結果相同，而且同樣的參數可能是刻意的
+/// 只限重送會多建立一份的 op：`review`、`issue_update`、`mr_update` 重送的結果相同 (`reviewed` 由 oberon 確認沒有公開才回報可以重試)，而且同樣的參數可能是刻意的
 /// (approve、unapprove 後再 approve；第二輪審查的 draft 要發布)，不攔截。
 /// push 不在其中 (oberon 比對遠端分支，已是同一個 commit 時回報 `up_to_date`)
 const REPLAYED_OPS: &[&str] = &["comment", "create_mr"];
@@ -100,46 +141,59 @@ struct Replays {
     map: Mutex<std::collections::BTreeMap<[u8; 32], Replay>>,
 }
 
+impl Replay {
+    fn fresh(&self) -> bool {
+        match self {
+            Replay::Running => true,
+            Replay::Done(t, _) | Replay::Unknown(t) => t.elapsed() < REPLAY_TTL,
+        }
+    }
+
+    /// 同樣的請求再來時的回覆 (不再送出)
+    fn answer(&self) -> std::result::Result<Value, CallError> {
+        match self {
+            Replay::Running => Err(CallError::Failed(Error::new(
+                "the same request is still being processed and was not sent again; call again later with the same arguments to get its result",
+            ))),
+            Replay::Done(_, v) => {
+                let mut v = v.clone();
+                if let Some(o) = v.as_object_mut() {
+                    o.insert("replayed".into(), json!(true));
+                }
+                Ok(v)
+            }
+            Replay::Unknown(_) => Err(CallError::Failed(Error::new(
+                "an earlier identical request may already have been applied (its result is unknown), so it was not sent again; check GitLab before trying again",
+            ))),
+        }
+    }
+}
+
+/// `round`：同樣的參數在不同輪次是不同的請求 (例如 MR 有新的 commit 後再次要求修改)；不送給 oberon
+fn replay_key(op: &str, args: &Value, round: &str) -> [u8; 32] {
+    sha2::Sha256::digest(json!({"op": op, "args": args, "round": round}).to_string()).into()
+}
+
 impl Replays {
     fn run(
         &self,
         op: &str,
         args: &Value,
+        round: &str,
         f: impl FnOnce() -> std::result::Result<Value, CallError>,
     ) -> std::result::Result<Value, CallError> {
         if !REPLAYED_OPS.contains(&op) {
             return f();
         }
-        let key: [u8; 32] = sha2::Sha256::digest(json!({"op": op, "args": args}).to_string()).into();
+        let key = replay_key(op, args, round);
         {
             let mut g = self
                 .map
                 .lock()
                 .map_err(|_| CallError::NotSent(Error::new("oberon: lock poisoned")))?;
-            let now = Instant::now();
-            g.retain(|_, r| match r {
-                Replay::Running => true,
-                Replay::Done(t, _) | Replay::Unknown(t) => now.duration_since(*t) < REPLAY_TTL,
-            });
-            match g.get(&key) {
-                Some(Replay::Running) => {
-                    return Err(CallError::Failed(Error::new(
-                        "the same request is still being processed and was not sent again; call again later with the same arguments to get its result",
-                    )));
-                }
-                Some(Replay::Done(_, v)) => {
-                    let mut v = v.clone();
-                    if let Some(o) = v.as_object_mut() {
-                        o.insert("replayed".into(), json!(true));
-                    }
-                    return Ok(v);
-                }
-                Some(Replay::Unknown(_)) => {
-                    return Err(CallError::Failed(Error::new(
-                        "an earlier identical request may already have been applied (its result is unknown), so it was not sent again; check GitLab before trying again",
-                    )));
-                }
-                None => {}
+            g.retain(|_, r| r.fresh());
+            if let Some(r) = g.get(&key) {
+                return r.answer();
             }
             while g.len() >= REPLAY_MAX {
                 let oldest = g
@@ -365,6 +419,8 @@ pub struct Accepted {
     pub id: Option<i64>,
     pub state: &'static str,
     pub reply: Option<String>,
+    /// 同一個觸發之前就送過 (oberon 重建後重送)：oberon 不計入每小時的額度
+    pub existing: bool,
 }
 
 /// 任務目前的狀態 label。
@@ -389,6 +445,18 @@ fn clean_line(s: &str, max: usize) -> String {
         .collect::<String>()
         .trim()
         .to_string()
+}
+
+/// 任務標題中的 MR、Issue：`GitLab MR group/project!12`、`GitLab Issue group/project#3`。
+/// 路徑太長時只寫編號：標題有長度上限，截斷的路徑會指到別的專案。
+pub(crate) fn item_name(kind: &str, path: &str, iid: u64) -> String {
+    const MAX_PATH: usize = 100;
+    let path = clean_line(path, MAX_PATH + 1);
+    let path = if path.chars().count() > MAX_PATH { "" } else { &path };
+    match kind {
+        "issue" => format!("GitLab Issue {path}#{iid}"),
+        _ => format!("GitLab MR {path}!{iid}"),
+    }
 }
 
 /// [`accept_trigger`] 的任務 id (略過時為 0)。
@@ -454,8 +522,8 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
             String::new()
         };
     let what = match kind {
-        "mr" => format!("GitLab MR !{} review", t.iid),
-        _ => format!("GitLab Issue #{}", t.iid),
+        "mr" => format!("{} review", item_name(kind, &t.path, t.iid)),
+        _ => item_name(kind, &t.path, t.iid),
     };
     let summary = clean_line(&t.title, 150);
     let title: String = format!("{what}: {summary}").chars().take(MAX_TITLE).collect();
@@ -492,7 +560,7 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
         (Some(_), Some(sha)) => format!("gitlab:{}:{kind}:{}:sha:{sha}", t.project_id, t.iid),
         (Some(ev), None) => format!("gitlab:{}:{kind}:{}:label:{ev}", t.project_id, t.iid),
     };
-    let task_state = |id: i64| -> Result<Accepted> {
+    let task_state = |id: i64, existing: bool| -> Result<Accepted> {
         let task = store
             .get(id)?
             .ok_or_else(|| Error::new(format!("task {id} vanished")))?;
@@ -500,11 +568,12 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
             id: Some(id),
             state: state_of(&task),
             reply: None,
+            existing,
         })
     };
     // 同一個觸發再次送來 (例如確認沒送到)
     if let Some(existing) = store.by_dedup_key(&key)? {
-        return task_state(existing);
+        return task_state(existing, true);
     }
     // 超過檔案數上限的 MR
     let changes = t.changes.as_deref().map(|c| clean_line(c, 16));
@@ -529,30 +598,35 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
             if store.merge_trigger(open, &key, t.note_id)? {
                 store.set_chain(open, next)?;
             }
-            return task_state(open);
+            return task_state(open, false);
         }
         let task = store.get(open)?.ok_or_else(|| Error::new("task vanished"))?;
         let same_commit = store
             .latest_approval(open, LARGE_MR_ACTION)?
             .is_some_and(|a| a.detail.split(' ').next() == sha);
-        // 保留中的任務只由使用者的確認放行 (新的觸發即使變小也不自動放行)
-        if !task.held || !hold || same_commit {
-            store.merge_trigger(open, &key, t.note_id)?;
-            return task_state(open);
+        // 保留中的任務只由使用者的確認放行 (新的觸發即使變小也不自動放行)；等回答提問的不是在等確認，不關閉
+        if !task.held || !hold || same_commit || waiting_answer(store, open)? {
+            let first = store.merge_trigger(open, &key, t.note_id)?;
+            return task_state(open, !first);
         }
         // 等待確認時有新的 commit：舊的確認作廢 (綁定舊的 commit)，重新確認
         store.close(open, "gitlab", "superseded by a new commit")?;
     }
     // 依設定略過 (已有進行中的任務時上面已併入，不改它的狀態)
     if large && cfg.mr.large_mr == "skip" {
+        // oberon 重新初始化後會再送來同一個觸發：以去重鍵記下已略過 (沒有任務，記在 task 0)，留言只發一次
+        let first = store.merge_trigger(0, &key, None)?;
         return Ok(Accepted {
             id: None,
             state: "skipped",
-            reply: Some(crate::notices::large_mr(
-                crate::notices::LargeMr::Skipped,
-                changes.as_deref().unwrap_or_default(),
-                cfg.mr.max_changed_files,
-            )),
+            reply: first.then(|| {
+                crate::notices::large_mr(
+                    crate::notices::LargeMr::Skipped,
+                    changes.as_deref().unwrap_or_default(),
+                    cfg.mr.max_changed_files,
+                )
+            }),
+            existing: !first,
         });
     }
     // bot 自己觸發 (例如 agent 開的 MR 指定 bot 審查)：鏈的深度加 1，超過上限時等使用者確認
@@ -564,12 +638,7 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
     let (id, _) = store.add_external(&title, &body, "gitlab", &key, &ext, !creator_trusted)?;
     store.set_chain(id, chain)?;
     if chain > MAX_CHAIN && !hold {
-        let summary = format!(
-            "continue the agent chain on {} {}{} (depth {chain} > {MAX_CHAIN}: triggered by the bot itself)",
-            clean_line(&ext.path, 255),
-            if kind == "mr" { "!" } else { "#" },
-            t.iid
-        );
+        let summary = crate::approval_text::chain(&crate::approval_text::item_ref(&ext), chain, MAX_CHAIN);
         hold_for_approval(store, id, CHAIN_ACTION, &format!("{chain}"), &summary)?;
     }
     if let (true, Some(sha)) = (hold, sha) {
@@ -577,14 +646,12 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
         let mut summary = crate::notices::large_mr_approval(&ext.path, t.iid, files, cfg.mr.max_changed_files, sha);
         // 同時超過任務鏈上限：一併讓使用者知道 (核准即一併放行)
         if chain > MAX_CHAIN {
-            summary.push_str(&format!(
-                "; also agent chain depth {chain} > {MAX_CHAIN} (triggered by the bot itself)"
-            ));
+            summary.push_str(&crate::approval_text::also_chain(chain, MAX_CHAIN));
         }
         // 核准綁定這個任務、commit 與檔案數
         hold_for_approval(store, id, LARGE_MR_ACTION, &format!("{sha} {files}"), &summary)?;
     }
-    task_state(id)
+    task_state(id, false)
 }
 
 /// 保留任務 (agent 看不到、不能 claim) 並請求使用者核准；核准綁定任務、動作與 `detail`。
@@ -603,6 +670,11 @@ pub const CHAIN_ACTION: &str = "continue agent chain";
 /// GitLab 狀態通知最多重試的次數 (每 30 秒一次，約 10 分鐘)；之後放棄並寫進 events
 pub const NOTIFY_ATTEMPTS: u32 = 20;
 
+/// 任務有還沒回答的提問 (`ask_human`)
+fn waiting_answer(store: &Store, id: i64) -> Result<bool> {
+    Ok(store.questions(id)?.iter().any(|q| q.answer.is_none()))
+}
+
 /// 保留中的大 MR 依確認結果放行或結束，使用者取消的 GitLab 任務標為 cancelled。
 /// 狀態先寫進 Task List (agent 不會被 GitLab 的錯誤卡住)，GitLab 上的 label 與固定通知另以 `notice <state>`
 /// 事件排隊：`notify` 成功才記 `notified <state>`，失敗的下一輪重試，[`NOTIFY_ATTEMPTS`] 次後放棄。
@@ -612,6 +684,10 @@ pub fn process_holds(
     notify: &dyn Fn(&External, &str, Option<String>) -> bool,
 ) -> Result<()> {
     for t in store.held_tasks()? {
+        // 等使用者回答 (`ask_human`) 的任務也是保留中：重新排入前留下的拒絕、逾期不是對它的決定
+        if waiting_answer(store, t.id)? {
+            continue;
+        }
         let Some(ap) = store
             .latest_approval(t.id, LARGE_MR_ACTION)?
             .or(store.latest_approval(t.id, CHAIN_ACTION)?)
@@ -619,12 +695,8 @@ pub fn process_holds(
             continue;
         };
         match ap.status.as_str() {
-            "approved" => {
-                store.use_approval(ap.id)?;
-                store.set_held(t.id, false)?;
-                store.event(t.id, "user", &format!("{} approved", ap.action))?;
-                store.event(t.id, "uran", "notice queued")?;
-            }
+            // 核准與放行一起寫入：中斷時整個重做，不會留下核准已用掉、仍保留的任務
+            "approved" => store.release_held(t.id, ap.id, &ap.action)?,
             "denied" => {
                 store.close(t.id, "user", "declined")?;
                 store.event(t.id, "uran", "notice declined")?;
@@ -639,13 +711,21 @@ pub fn process_holds(
     for t in store.cancelled_unnotified()? {
         store.event(t.id, "uran", "notice cancelled")?;
     }
+    // 任務的核准被拒絕、逾期，沒有其他等待中的：label 由 awaiting-approval 改回處理中
+    if cfg.state_labels {
+        for t in store.approvals_settled()? {
+            store.event(t.id, "uran", &format!("notice {}", state_of(&t)))?;
+        }
+    }
     for (t, state, failed) in store.pending_notices()? {
         let Some(ext) = t.ext.clone().filter(|e| e.kind != "repo") else {
             store.event(t.id, "uran", &format!("notified {state}"))?;
             continue;
         };
-        // 放行後已被 claim (或結束)：queued 已過時，不再送
-        if state == "queued" && state_of(&t) != "queued" {
+        // 狀態已改變 (例如放行後已被 claim、又有新的核准在等)：過時的不再送
+        if ["queued", "needs-human", "reviewing", "working"].contains(&state.as_str())
+            && (state_of(&t) != state || store.approval_waiting(t.id)?)
+        {
             store.event(t.id, "uran", &format!("notified {state}"))?;
             continue;
         }
@@ -732,6 +812,22 @@ impl Oberon {
         })
     }
 
+    /// 回覆已貼出，等 [`Oberon::record_posted`] 寫下事件
+    pub fn reply_posted(&self, task: i64, approval: i64) {
+        self.posted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((task, approval));
+    }
+
+    /// 以 `record` 寫下已貼出的回覆的事件；失敗的留到下一次
+    pub fn record_posted(&self, record: impl Fn(i64, i64) -> bool) {
+        self.posted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(task, approval)| !record(*task, *approval));
+    }
+
     /// 測試用：請求寫到 `w` (不回覆) 的 oberon
     #[cfg(test)]
     pub fn with_writer(w: Writer) -> std::sync::Arc<Oberon> {
@@ -771,10 +867,43 @@ impl Oberon {
     /// 同 [`Oberon::call`]，錯誤分成確定沒送出 (可以重試)、結果不明與 oberon 回覆的錯誤
     /// 寫入 GitLab 的 op 經過重送保護 (見 [`REPLAYED_OPS`])
     pub fn call_checked(&self, op: &str, args: Value, timeout: Duration) -> std::result::Result<Value, CallError> {
-        self.replays.run(op, &args, || self.send_and_wait(op, &args, timeout))
+        self.call_round(op, args, timeout, "")
+    }
+
+    /// 同 [`Oberon::call_checked`]；`round` 不同時不當成重送 (見 [`replay_key`])
+    pub fn call_round(
+        &self,
+        op: &str,
+        args: Value,
+        timeout: Duration,
+        round: &str,
+    ) -> std::result::Result<Value, CallError> {
+        self.replays
+            .run(op, &args, round, || self.send_and_wait(op, &args, timeout))
+    }
+
+    /// draft note 已刪除：建立它的請求不再當成重送 (同樣的內容可以再建立一次)
+    pub fn forget_draft(&self, draft_id: u64) {
+        if let Ok(mut g) = self.replays.map.lock() {
+            g.retain(|_, r| !matches!(r, Replay::Done(_, v) if v["draft_id"].as_u64() == Some(draft_id)));
+        }
+    }
+
+    /// 之前送過的同樣請求的結果 (只查重送保護的紀錄，不送出)；沒有紀錄時為 None
+    pub fn recorded(&self, op: &str, args: &Value, round: &str) -> Option<Result<Value>> {
+        let g = self.replays.map.lock().ok()?;
+        let r = g.get(&replay_key(op, args, round)).filter(|r| r.fresh())?;
+        Some(r.answer().map_err(CallError::into_error))
     }
 
     fn send_and_wait(&self, op: &str, args: &Value, timeout: Duration) -> std::result::Result<Value, CallError> {
+        let timeout = match DEADLINE.get() {
+            Some(d) => timeout.min(d.saturating_duration_since(Instant::now())),
+            None => timeout,
+        };
+        if timeout.is_zero() {
+            return Err(CallError::NotSent(Error::new("oberon: out of time; try again")));
+        }
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = mpsc::channel();
         self.pending
@@ -959,6 +1088,9 @@ impl Oberon {
                     if let Some(r) = a.reply {
                         ack["reply"] = json!(r);
                     }
+                    if a.existing {
+                        ack["existing"] = json!(true);
+                    }
                 }
                 self.write_line(&ack.to_string())?;
                 continue;
@@ -1068,6 +1200,81 @@ mod tests {
         assert_eq!(r["note_id"], 6);
     }
 
+    /// 一個 tool 呼叫的幾次 oberon 呼叫共用一個期限；過了就不再送出 (確定沒送出)，離開後恢復
+    #[test]
+    fn calls_of_one_tool_share_a_deadline() {
+        let silent = Oberon::with_writer(Box::new(std::io::sink()));
+        let start = Instant::now();
+        let (a, b) = within(Duration::from_millis(200), || {
+            let call = || silent.call_checked("mr_head", json!({"iid": 3}), Duration::from_secs(5));
+            (call().unwrap_err(), call().unwrap_err())
+        });
+        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+        assert!(matches!(a, CallError::Unknown(_)), "{a:?}");
+        assert!(matches!(b, CallError::NotSent(_)), "{b:?}");
+        assert!(DEADLINE.get().is_none());
+    }
+
+    /// miranda 對每個 op 的等待都比 core 的總期限多 10 秒以上 (否則 agent 先得到逾時，結果或核准拿不到)
+    #[test]
+    fn miranda_waits_longer_than_core() {
+        let src = include_str!("../../../moons/miranda/src/mcp.rs");
+        let secs = |name: &str| -> Duration {
+            let head = format!("const {name}: Duration = Duration::from_secs(");
+            let line = src
+                .lines()
+                .find_map(|l| l.split_once(&head))
+                .unwrap_or_else(|| panic!("{name}"));
+            Duration::from_secs(line.1.trim_end_matches(");").parse().unwrap())
+        };
+        // `Ok(("<op>", json!(a), Some(<常數>)))`
+        let mut seen = Vec::new();
+        for l in src.lines() {
+            let Some((op, rest)) = l.trim().strip_prefix("Ok((\"").and_then(|r| r.split_once('"')) else {
+                continue;
+            };
+            let Some(name) = rest.split_once("Some(").and_then(|(_, r)| r.split_once(')')) else {
+                continue;
+            };
+            // checklist_gen 不經 oberon，在容器內執行 git (daemon.rs 的 CHECKLIST_TIMEOUT)
+            if op == "checklist_gen" {
+                continue;
+            }
+            let (wait, limit) = (secs(name.0), op_limit(op));
+            assert!(wait >= limit + Duration::from_secs(10), "{op}: {wait:?} {limit:?}");
+            seen.push(op);
+        }
+        for op in [
+            "push",
+            "clone",
+            "create_mr",
+            "mr_update",
+            "read_mr",
+            "comment",
+            "review",
+            "comment_on",
+            "checkout",
+        ] {
+            assert!(seen.contains(&op), "{op}");
+        }
+        // 清單與 spawn_thread 的等待以變數帶入
+        let ten = Duration::from_secs(10);
+        for op in [
+            "list_projects",
+            "list_mrs",
+            "list_issues",
+            "list_branches",
+            "list_pipelines",
+        ] {
+            assert!(secs("CHECKOUT_TIMEOUT") >= op_limit(op) + ten, "{op}");
+        }
+        assert!(secs("COMMENT_TIMEOUT") >= op_limit("spawn_thread") + ten);
+        // core 的總期限放得下它包含的呼叫
+        assert!(op_limit("push") >= PUSH_TIMEOUT && op_limit("clone") >= COMMENT_TIMEOUT + CHECKOUT_TIMEOUT);
+        assert!(op_limit("read_mr") >= COMMENT_TIMEOUT + CHECKOUT_TIMEOUT);
+        assert!(op_limit("create_mr") >= COMMENT_TIMEOUT * 2);
+    }
+
     /// 逾時 (結果不明) 的寫入不再送出；執行中的同樣請求立即回錯誤，不同的請求照常進行
     #[test]
     fn unknown_and_running_writes_are_refused() {
@@ -1084,26 +1291,28 @@ mod tests {
             .0;
         assert!(e.contains("may already have been applied"), "{e}");
         let r = Replays::default();
-        let out = r.run("comment", &args, || {
-            let e = r.run("comment", &args, || panic!("must not run twice")).unwrap_err();
+        let out = r.run("comment", &args, "", || {
+            let e = r
+                .run("comment", &args, "", || panic!("must not run twice"))
+                .unwrap_err();
             assert!(e.into_error().0.contains("still being processed"));
-            assert!(r.run("comment", &json!({"body": "y"}), || Ok(json!({}))).is_ok());
+            assert!(r.run("comment", &json!({"body": "y"}), "", || Ok(json!({}))).is_ok());
             Ok(json!({"note_id": 1}))
         });
         assert!(out.is_ok());
         // panic 後不留下執行中的紀錄
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = r.run("create_mr", &args, || panic!("boom"));
+            let _ = r.run("create_mr", &args, "", || panic!("boom"));
         }));
         assert!(caught.is_err());
-        assert!(r.run("create_mr", &args, || Ok(json!({}))).is_ok());
+        assert!(r.run("create_mr", &args, "", || Ok(json!({}))).is_ok());
         // 重送結果相同的 op 不攔截：approve、unapprove 後再 approve 要真的送出
         let approve = json!({"project_id": 7, "iid": 3, "action": "approve"});
         let sent = std::cell::Cell::new(0);
         for _ in 0..2 {
             for op in ["review", "issue_update", "mr_update"] {
                 let v = r
-                    .run(op, &approve, || {
+                    .run(op, &approve, "", || {
                         sent.set(sent.get() + 1);
                         Ok(json!({}))
                     })
@@ -1504,6 +1713,61 @@ mod tests {
         assert!(accept_trigger(&s, &two, &now, &bob).unwrap_err().0.contains("bob"));
     }
 
+    /// 拒絕 (逾期) 後重新排入的大 MR 任務：agent 提問時不因舊的核准被關閉，回答後照常繼續
+    #[test]
+    fn requeued_large_mrs_can_ask_questions() {
+        let (_t, s) = store();
+        let c = cfg();
+        let mut t = task(7, "alice", "Big");
+        (t.changes, t.mr_sha) = (Some("350".into()), Some("a".repeat(40)));
+        let id = accept_trigger(&s, &c, &oauth(&c), &t).unwrap().id.unwrap();
+        let ap = s.latest_approval(id, LARGE_MR_ACTION).unwrap().unwrap();
+        s.decide(ap.id, false).unwrap();
+        let notes = std::cell::RefCell::new(Vec::new());
+        let record = |_: &External, st: &str, _: Option<String>| {
+            notes.borrow_mut().push(st.to_string());
+            true
+        };
+        process_holds(&s, &c, &record).unwrap();
+        assert_eq!(*notes.borrow(), ["declined"]);
+        s.requeue(id, "user").unwrap();
+        s.claim(id, "main").unwrap();
+        let q = s.ask(id, "main", "which part?").unwrap();
+        notes.borrow_mut().clear();
+        process_holds(&s, &c, &record).unwrap();
+        let t = s.get(id).unwrap().unwrap();
+        assert!(t.held && t.status == Status::Queued, "still waiting for the answer");
+        assert!(!notes.borrow().iter().any(|n| n == "declined"), "{:?}", notes.borrow());
+        s.answer(q, "all", "user").unwrap();
+        process_holds(&s, &c, &record).unwrap();
+        s.claim(id, "main").unwrap();
+    }
+
+    /// 已核准放行的大 MR 在 agent 提問等回答時有新的 commit：併入，不關閉任務、問題照樣能回答
+    #[test]
+    fn new_commits_do_not_close_a_task_waiting_for_an_answer() {
+        let (_t, s) = store();
+        let c = cfg();
+        let mr = |todo: u64, head: char| {
+            let mut t = task(7, "alice", "Big");
+            (t.todo_id, t.changes, t.mr_sha) = (todo, Some("350".into()), Some(head.to_string().repeat(40)));
+            t
+        };
+        let id = accept_trigger(&s, &c, &oauth(&c), &mr(1, 'a')).unwrap().id.unwrap();
+        let ap = s.latest_approval(id, LARGE_MR_ACTION).unwrap().unwrap();
+        s.decide(ap.id, true).unwrap();
+        process_holds(&s, &c, &|_, _, _| true).unwrap();
+        s.claim(id, "main").unwrap();
+        let q = s.ask(id, "main", "which part?").unwrap();
+        let a = accept_trigger(&s, &c, &oauth(&c), &mr(2, 'b')).unwrap();
+        assert_eq!(a.id, Some(id));
+        assert_eq!(s.merged_count(id).unwrap(), 1);
+        let t = s.get(id).unwrap().unwrap();
+        assert!(t.held && t.status == Status::Queued);
+        assert_eq!(s.answer(q, "all", "user").unwrap(), id);
+        s.claim(id, "main").unwrap();
+    }
+
     /// 大 MR：上限的邊界、skip (不建任務、附通知)、ask (保留並請求確認；核准放行、拒絕與逾期結束並附通知、
     /// 新的 commit 重新確認、同一個 commit 併入)、review (照常)；agent 看不到也不能 claim 保留中的任務
     #[test]
@@ -1536,6 +1800,21 @@ mod tests {
         assert_eq!((a.id, a.state), (None, "skipped"));
         assert!(a.reply.unwrap().contains("350 個檔案"));
         assert!(s.list(true).unwrap().is_empty());
+        // oberon 重新初始化後再送來同一個觸發：仍是 skipped，不再留言；另一個觸發照常留言
+        for (todo, notice) in [(1, false), (11, true), (11, false)] {
+            let a = accept_trigger(&s, &c, &oauth(&c), &mr(todo, "350", &sha('a'))).unwrap();
+            assert_eq!((a.id, a.state, a.reply.is_some()), (None, "skipped", notice), "{todo}");
+        }
+        let label = |head: char| {
+            let mut t = mr(0, "350", &sha(head));
+            (t.note_id, t.label_event, t.head_sha) = (None, Some(5), Some(sha(head)));
+            t
+        };
+        for (head, notice) in [('a', true), ('a', false), ('b', true)] {
+            let a = accept_trigger(&s, &c, &oauth(&c), &label(head)).unwrap();
+            assert_eq!((a.state, a.reply.is_some()), ("skipped", notice), "label {head}");
+        }
+        assert!(s.list(true).unwrap().is_empty());
         // review：照常
         c.mr.large_mr = "review".into();
         let a = accept_trigger(&s, &c, &oauth(&c), &mr(2, "350", &sha('a'))).unwrap();
@@ -1559,10 +1838,7 @@ mod tests {
                 .contains("waiting for the user's approval")
         );
         let ap = s.latest_approval(id, LARGE_MR_ACTION).unwrap().unwrap();
-        assert_eq!(
-            ap.summary,
-            "review large MR !3 in g/p (350 files > 200, HEAD aaaaaaaaaaaa)"
-        );
+        assert_eq!(ap.summary, "review large MR g/p!3 (350 files > 200, HEAD aaaaaaaaaaaa)");
         // 保留中的任務不會因為新的觸發變小 (或沒有檔案數) 而自動放行：只由使用者的確認放行
         for small in [Some("3"), None] {
             let mut t = mr(40, "3", &sha('a'));
@@ -1722,6 +1998,8 @@ mod tests {
         c.mr.label = "ai-review".into();
         let id = accept(&s, &c, &t).unwrap();
         assert_eq!(accept(&s, &c, &t).unwrap(), id, "same commit: same task");
+        let resent = |t: &NewTask| accept_trigger(&s, &c, &oauth(&c), t).unwrap().existing;
+        assert!(resent(&t), "a resent trigger is marked");
         let mut again = task(7, "alice", "Fix");
         label(&mut again, Some(99), Some(&sha));
         assert_eq!(accept(&s, &c, &again).unwrap(), id, "label re-added on the same commit");
@@ -1730,6 +2008,10 @@ mod tests {
         label(&mut newer, Some(31), Some(&"b".repeat(40)));
         assert_eq!(accept(&s, &c, &newer).unwrap(), id, "merged into the open task");
         assert_eq!(s.merged_count(id).unwrap(), 1);
+        assert!(resent(&newer), "already merged");
+        let mut third = task(7, "alice", "Fix");
+        label(&mut third, Some(31), Some(&"c".repeat(40)));
+        assert!(!resent(&third), "merged for the first time");
         s.cancel(id).unwrap();
         assert_ne!(accept(&s, &c, &newer).unwrap(), id, "a new commit is reviewed again");
         for (todo, ev, head) in [
@@ -1776,13 +2058,26 @@ mod tests {
     }
 
     #[test]
+    fn item_names_use_the_full_reference() {
+        assert_eq!(item_name("mr", "group/sub/web", 12), "GitLab MR group/sub/web!12");
+        assert_eq!(item_name("issue", "g/p", 3), "GitLab Issue g/p#3");
+        assert_eq!(item_name("mr", "g/p\u{202e}\n", 3), "GitLab MR g/p!3");
+        // 截斷的路徑會指到別的專案：太長時只寫編號
+        assert_eq!(
+            item_name("mr", &format!("g/{}", "a".repeat(98)), 3),
+            format!("GitLab MR g/{}!3", "a".repeat(98))
+        );
+        assert_eq!(item_name("mr", &format!("g/{}", "a".repeat(99)), 3), "GitLab MR !3");
+    }
+
+    #[test]
     fn events_are_checked_again_and_deduplicated() {
         let (_t, s) = store();
         let c = cfg();
         let id = accept(&s, &c, &task(7, "Alice", "Fix\u{1b}[2J \u{202E}bug\nnow")).unwrap();
         let t = s.get(id).unwrap().unwrap();
         assert!(!t.untrusted, "trusted creator");
-        assert_eq!(t.title, "GitLab MR !3 review: Fix[2J bug now");
+        assert_eq!(t.title, "GitLab MR g/p!3 review: Fix[2J bug now");
         assert_eq!(t.ext.as_ref().unwrap().project_id, 7);
         assert_eq!(accept(&s, &c, &task(7, "alice", "other")).unwrap(), id, "same To-Do");
         for bad in [task(8, "alice", "x"), task(7, "mallory", "x"), task(7, "../x", "x")] {
@@ -1922,6 +2217,18 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Value>(text.trim()).unwrap(),
             json!({"ack": 1, "ok": true, "state": "queued"})
+        );
+        // 同一個觸發重送：標示 existing
+        to_core
+            .send(format!("{}\n", ev.to_string().replace("\"seq\":1", "\"seq\":2")).into_bytes())
+            .unwrap();
+        let mut text = String::new();
+        while !text.contains('\n') {
+            text.push_str(&core_out.recv().unwrap());
+        }
+        assert_eq!(
+            serde_json::from_str::<Value>(text.trim()).unwrap(),
+            json!({"ack": 2, "ok": true, "state": "queued", "existing": true})
         );
         // core → oberon 的請求與回覆 (由另一個 thread 等待)
         let l3 = link.clone();
@@ -2164,5 +2471,99 @@ mod tests {
             };
             assert!(skipped_line(&k).contains(want), "{code}");
         }
+    }
+
+    /// 核准被拒絕或逾期、沒有其他等待中的：label 改回 reviewing 一次；還有等待中的不改；沒開 state_labels 不送。
+    /// 開始失敗的 needs-human 會送出；之後狀態變了 (重新排入) 的過時，不送
+    #[test]
+    fn settled_approvals_restore_the_label() {
+        let (_t, s) = store();
+        let mut c = cfg();
+        c.state_labels = true;
+        let id = accept_trigger(&s, &c, &oauth(&c), &task(7, "alice", "x"))
+            .unwrap()
+            .id
+            .unwrap();
+        s.claim(id, "main").unwrap();
+        let notes = std::cell::RefCell::new(Vec::<String>::new());
+        let record = |_: &External, st: &str, _: Option<String>| {
+            notes.borrow_mut().push(st.to_string());
+            true
+        };
+        let round = |c: &GitlabConfig| {
+            process_holds(&s, c, &record).unwrap();
+            process_holds(&s, c, &record).unwrap();
+            std::mem::take(&mut *notes.borrow_mut())
+        };
+        let ask = |h: &str| s.request_approval(id, "main", "gitlab comment", h, "x", "").unwrap();
+        let (a, b) = (ask("a"), ask("b"));
+        s.decide(a, false).unwrap();
+        assert!(round(&c).is_empty(), "another approval is still waiting");
+        s.decide(b, false).unwrap();
+        let mut off = c.clone();
+        off.state_labels = false;
+        assert!(round(&off).is_empty());
+        assert_eq!(round(&c), ["reviewing"]);
+        // 逾期
+        std::thread::sleep(Duration::from_millis(5));
+        let e = ask("e");
+        s.conn_for_tests()
+            .execute(
+                "UPDATE approvals SET expires_ms = ?2 WHERE id = ?1",
+                [e, crate::time::now_ms()],
+            )
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(round(&c), ["reviewing"]);
+        // 核准過的提問與範圍外的 MR 一直是 approved：不擋住之後的核准改回 label；已核准還沒用掉的操作仍擋住
+        std::thread::sleep(Duration::from_millis(5));
+        for action in [
+            crate::commands::daemon::ASK_ACTION,
+            crate::commands::daemon::READ_MR_ACTION,
+        ] {
+            let q = s.request_approval(id, "main", action, "q", "x", "").unwrap();
+            s.decide(q, true).unwrap();
+        }
+        let (d, f) = (ask("d"), ask("f"));
+        s.decide(f, true).unwrap();
+        s.decide(d, false).unwrap();
+        assert!(round(&c).is_empty(), "an approved comment is not sent yet");
+        s.use_approval(f).unwrap();
+        assert_eq!(round(&c), ["reviewing"]);
+        // 開始失敗
+        s.complete(id, "main", Status::Failed, "could not start").unwrap();
+        s.event(id, "uran", "notice needs-human").unwrap();
+        assert_eq!(round(&c), ["needs-human"]);
+        s.event(id, "uran", "notice needs-human").unwrap();
+        s.requeue(id, "user").unwrap();
+        assert!(!round(&c).contains(&"needs-human".to_string()), "stale");
+    }
+
+    /// 核准與放行一起寫入：中途失敗時核准仍是 approved、任務仍保留，下一輪重做
+    #[test]
+    fn releasing_a_held_task_is_atomic() {
+        let (_t, s) = store();
+        let mut c = cfg();
+        c.mr.large_mr = "ask".into();
+        let mut t = task(7, "alice", "Big");
+        t.changes = Some("999".into());
+        t.mr_sha = Some("a".repeat(40));
+        let id = accept_trigger(&s, &c, &oauth(&c), &t).unwrap().id.unwrap();
+        let ap = s.latest_approval(id, LARGE_MR_ACTION).unwrap().unwrap().id;
+        s.decide(ap, true).unwrap();
+        s.conn_for_tests()
+            .execute_batch(
+                "CREATE TRIGGER stop BEFORE INSERT ON events WHEN NEW.event = 'notice queued'
+                 BEGIN SELECT RAISE(ABORT, 'full'); END;",
+            )
+            .unwrap();
+        let send = |_: &External, _: &str, _: Option<String>| true;
+        assert!(process_holds(&s, &c, &send).is_err());
+        assert_eq!(s.approval(ap).unwrap().unwrap().status, "approved");
+        assert!(s.get(id).unwrap().unwrap().held);
+        s.conn_for_tests().execute_batch("DROP TRIGGER stop;").unwrap();
+        process_holds(&s, &c, &send).unwrap();
+        assert_eq!(s.approval(ap).unwrap().unwrap().status, "used");
+        assert!(!s.get(id).unwrap().unwrap().held);
     }
 }

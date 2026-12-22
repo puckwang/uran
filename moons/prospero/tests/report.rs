@@ -163,7 +163,7 @@ fn full_range_markdown() {
         "| 被拒絕的 tool | 1 |",
         "| prompt | 1 |",
         "| 對外連線 | 6 (封鎖 3) |",
-        "| 套件請求 | 4 (拒絕 1) |",
+        "| 套件請求 | 4 (拒絕 1，失敗 0) |",
         "| 無法解析的紀錄 | 1 |",
         "| Bash | 3 | 1 |",
         "| Read | 1 | 0 |",
@@ -214,7 +214,7 @@ fn day_filter_uses_timezone() {
     ));
     assert!(day1.contains("| tool 呼叫 | 2 (失敗 0) |"), "{day1}");
     assert!(day1.contains("| 對外連線 | 1 (封鎖 0) |"), "{day1}");
-    assert!(day1.contains("| 套件請求 | 1 (拒絕 0) |"), "{day1}");
+    assert!(day1.contains("| 套件請求 | 1 (拒絕 0，失敗 0) |"), "{day1}");
     // UTC-12：D1 (02:00 UTC) 落在當地 11/02，2026-11-03 只剩 D2
     let shifted = text(&report(
         tmp.path(),
@@ -333,7 +333,10 @@ fn report_stdin(root: &Path, args: &[&str], stdin: &[u8]) -> Output {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    // 不帶 --worker-stdin 時 prospero 不讀 stdin，可能已結束
+    if let Err(e) = child.stdin.take().unwrap().write_all(stdin) {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+    }
     child.wait_with_output().unwrap()
 }
 
@@ -364,13 +367,9 @@ fn worker_audit_from_stdin() {
     assert!(out.contains("| gl1-m2-1 | 1!2 | failed | 逾時 \\| x |"), "{out}");
     // fixture 本身有 1 筆無法解析，加上偽造 source 的 1 行
     assert!(out.contains("| 無法解析的紀錄 | 2 |"), "{out}");
-    // 沒有 --worker-stdin 時不讀 stdin
-    let out = text(&report_stdin(
-        tmp.path(),
-        &["--since", "all", "--section", "summary"],
-        input.as_bytes(),
-    ));
-    assert!(out.contains("| worker job | 0 (失敗 0) |"), "{out}");
+    // 沒有 --worker-stdin 時不讀 stdin，也不列 worker：0 會被當成沒有任務
+    let out = text(&report_stdin(tmp.path(), &["--since", "all"], input.as_bytes()));
+    assert!(!out.contains("worker") && out.contains("## 摘要"), "{out}");
     // uran 讀不到 worker 稽核時明示
     let out = text(&report_stdin(
         tmp.path(),
@@ -421,6 +420,92 @@ fn downloaded_packages_have_their_sources() {
         .unwrap()
         .clone();
     assert_eq!(lodash["clients"], serde_json::json!([]));
+}
+
+/// 上游沒有的版本、連線失敗、傳送中斷不算已下載 (學習模式以 downloaded 提出白名單)，另外列出
+#[test]
+fn failed_downloads_are_not_listed_as_downloaded() {
+    let tmp = tempfile::tempdir().unwrap();
+    fixture(tmp.path());
+    let line = |package: &str, kind: &str, status: u16, complete: bool| {
+        serde_json::json!({"ts": "2026-11-04T03:00:00Z", "ecosystem": "npm", "kind": kind, "package": package,
+            "version": "1.0.0", "decision": "allow", "reason": "learn-mode", "status": status,
+            "complete": complete, "client_name": "web"})
+        .to_string()
+    };
+    let lines = [
+        line("no-such", "download", 404, true),
+        line("bad-gateway", "download", 502, true),
+        line("cut-off", "download", 200, false),
+        line("no-meta", "metadata", 404, true),
+        // 同一個版本先失敗再成功：只算成功的那一次
+        line("retried", "download", 502, true),
+        line("retried", "download", 200, true),
+    ];
+    std::fs::write(tmp.path().join("portia/audit-2026-11-05.jsonl"), lines.join("\n")).unwrap();
+    let out = text(&report(
+        tmp.path(),
+        &["--since", "all", "--json", "--section", "summary,packages"],
+    ));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let list = |key: &str| -> Vec<(String, u64)> {
+        v["packages"][key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (p["package"].as_str().unwrap().into(), p["count"].as_u64().unwrap()))
+            .collect()
+    };
+    assert_eq!(
+        list("downloaded"),
+        [("lodash".into(), 1), ("react".into(), 1), ("retried".into(), 1)]
+    );
+    assert_eq!(
+        list("failed"),
+        [
+            ("bad-gateway".into(), 1),
+            ("cut-off".into(), 1),
+            ("no-such".into(), 1),
+            ("retried".into(), 1)
+        ]
+    );
+    assert_eq!(v["summary"]["package_failed"], 5);
+    let md = text(&report(tmp.path(), &["--since", "all"]));
+    assert!(md.contains("| 套件請求 | 10 (拒絕 1，失敗 5) |"), "{md}");
+    let (_, failed) = md.split_once("## 套件下載 (失敗)").unwrap();
+    assert!(failed.contains("| npm | no-such | 1.0.0 | 1 |"), "{md}");
+}
+
+/// `requests` 只列 `--limit` 筆時，`requests_total` 仍是區間內全部的合計
+#[test]
+fn request_totals_ignore_the_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    for d in ["claude", "egress", "portia"] {
+        std::fs::create_dir_all(tmp.path().join(d)).unwrap();
+    }
+    let request = |cost: &str, input: &str| {
+        otlp_record(
+            D1 * 1_000_000_000,
+            &[
+                ("event.name", "api_request"),
+                ("cost_usd", cost),
+                ("input_tokens", input),
+                ("output_tokens", "10"),
+                ("cache_read_tokens", "100"),
+                ("cache_creation_tokens", "7"),
+            ],
+        )
+    };
+    let line = otlp_line("demo", &[request("0.25", "1"), request("0.5", "2"), request("2", "4")]);
+    std::fs::write(tmp.path().join("claude/claude.jsonl"), line + "\n").unwrap();
+    let args = ["--since", "all", "--section", "requests", "--json", "--limit", "1"];
+    let v: serde_json::Value = serde_json::from_str(&text(&report(tmp.path(), &args))).unwrap();
+    assert_eq!(v["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        v["requests_total"],
+        serde_json::json!({"count": 3, "cost_usd": 2.75, "input_tokens": 7, "output_tokens": 30,
+            "cache_read_tokens": 300, "cache_creation_tokens": 21})
+    );
 }
 
 /// `--section requests`：每次 API 請求的金額與四種 token 照原始值輸出 (不在預設)；agent 寫的 model 與 session 清除控制字元

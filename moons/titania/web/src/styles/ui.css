@@ -132,11 +132,11 @@
   color: var(--pri);
 }
 
-.cmd:hover:not(:disabled) {
+.cmd:hover:not(:is(:disabled, [aria-disabled="true"])) {
   background: var(--hover);
 }
 
-.cmd:active:not(:disabled) {
+.cmd:active:not(:is(:disabled, [aria-disabled="true"])) {
   background: var(--active);
 }
 
@@ -146,16 +146,16 @@
   cursor: progress;
 }
 
-.cmd:disabled {
+.cmd:is(:disabled, [aria-disabled="true"]) {
   color: var(--mute);
   cursor: default;
 }
 
-.cmd:disabled:not([aria-busy="true"]) .icon {
+.cmd:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) .icon {
   color: var(--mute);
 }
 
-.cmd.danger:not(:disabled) .icon {
+.cmd.danger:not(:is(:disabled, [aria-disabled="true"])) .icon {
   color: var(--bad);
 }
 
@@ -164,6 +164,11 @@
   height: 18px;
   background: var(--line);
   margin: 0 6px;
+}
+
+/* 開著右側面板時清單變窄：不留分隔線，指令維持一行 */
+.has-blade > .page > .cmdbar .cmd-sep {
+  display: none;
 }
 
 /* 篩選列：窄螢幕換行 */
@@ -388,17 +393,23 @@
 /* 分段切換 (稽核的來源) */
 .seg {
   display: inline-flex;
-  height: 32px;
+  flex-wrap: wrap;
+  gap: 1px;
+  min-height: 32px;
+  max-width: 100%;
   border: 1px solid var(--input-line);
   border-radius: var(--radius);
+  background: var(--input-line);
   overflow: hidden;
 }
 
 .seg button {
+  flex: 1 0 auto;
+  min-height: 30px;
   border: 0;
-  border-right: 1px solid var(--input-line);
   border-radius: 0;
   padding: 0 12px;
+  white-space: nowrap;
   background: var(--input);
   color: var(--dim);
   font-size: 13px;
@@ -417,10 +428,6 @@
   background: var(--active);
 }
 
-.seg button:last-child {
-  border-right: 0;
-}
-
 .seg button.on {
   background: var(--pri-bg);
   color: var(--pri);
@@ -432,6 +439,12 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+}
+
+/* 表格的版面依容器 (不是視窗) 的寬度切換：左側導覽、側邊面板會占掉寬度 */
+.tablewrap,
+.tw {
+  container: tw / inline-size;
 }
 
 table {
@@ -697,21 +710,27 @@ div.empty {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+/* 有圖示的：flex 不會為文字畫省略號，只有短的文字用 */
+.lnk:has(> svg) {
   display: inline-flex;
   align-items: center;
   gap: 4px;
 }
 
-.lnk:hover:not(:disabled) {
+.lnk:hover:not(:is(:disabled, [aria-disabled="true"])) {
   text-decoration: underline;
   color: var(--pri-hover);
 }
 
-.lnk:active:not(:disabled) {
+.lnk:active:not(:is(:disabled, [aria-disabled="true"])) {
   color: var(--pri-active);
 }
 
-.lnk:disabled {
+.lnk:is(:disabled, [aria-disabled="true"]) {
   color: var(--mute);
   cursor: default;
 }
@@ -815,12 +834,12 @@ div.empty {
     opacity var(--ease);
 }
 
-.btn:hover:not(:disabled) {
+.btn:hover:not(:is(:disabled, [aria-disabled="true"])) {
   background: var(--hover);
   border-color: var(--input-hover);
 }
 
-.btn:active:not(:disabled) {
+.btn:active:not(:is(:disabled, [aria-disabled="true"])) {
   background: var(--active);
 }
 
@@ -830,12 +849,12 @@ div.empty {
   color: var(--pri-fg);
 }
 
-.btn.pri:hover:not(:disabled) {
+.btn.pri:hover:not(:is(:disabled, [aria-disabled="true"])) {
   background: var(--pri-hover);
   border-color: var(--pri-hover);
 }
 
-.btn.pri:active:not(:disabled) {
+.btn.pri:active:not(:is(:disabled, [aria-disabled="true"])) {
   background: var(--pri-active);
   border-color: var(--pri-active);
 }
@@ -843,10 +862,10 @@ div.empty {
 .btn.danger {
   background: var(--bad);
   border-color: var(--bad);
-  color: #fff;
+  color: var(--bad-fg);
 }
 
-.btn.danger:hover:not(:disabled) {
+.btn.danger:hover:not(:is(:disabled, [aria-disabled="true"])) {
   filter: brightness(0.92);
 }
 
@@ -857,11 +876,11 @@ div.empty {
   color: var(--ok-fg);
 }
 
-.btn.ok:hover:not(:disabled) {
+.btn.ok:hover:not(:is(:disabled, [aria-disabled="true"])) {
   filter: brightness(0.92);
 }
 
-.btn:disabled {
+.btn:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.6;
   cursor: default;
 }
@@ -1387,23 +1406,6 @@ div.empty {
   font-size: 12px;
 }
 
-/* 不能操作的原因 (連到對應的設定) */
-.stbar-why {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: var(--radius);
-  background: var(--warn-bg);
-  color: var(--warn);
-  font-size: 13px;
-}
-
-.stbar-why:hover {
-  text-decoration: underline;
-}
-
 /* 失敗、封鎖、拒絕：圖示加文字 */
 .bad-t {
   display: inline-flex;
@@ -1472,6 +1474,20 @@ div.empty {
 
 .risk-facts dd {
   overflow-wrap: anywhere;
+}
+
+.clash {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 12px;
+}
+
+.clash-k {
+  color: var(--dim);
+}
+
+.clash-v {
+  white-space: pre-wrap;
 }
 
 .risk-note {
@@ -1573,20 +1589,6 @@ div.empty {
   color: var(--fg);
 }
 
-.tabs-n {
-  min-width: 20px;
-  padding: 0 6px;
-  border-radius: var(--radius);
-  background: var(--pill);
-  color: var(--dim);
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 20px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-
-
 /* 提示框 (同 GitHub 的 alert)：左側色條、標題列為種類；note 灰、warning 黃、caution 紅 */
 .callout {
   --callout: var(--dim);
@@ -1662,7 +1664,9 @@ div.empty {
 
 /* 窄螢幕的子選單 (設定、稽核)：頂部的下拉 */
 .subnav.subnav-drop {
+  flex: none;
   display: block;
+  border-right: 0;
   padding: 8px 16px;
 }
 
@@ -1697,7 +1701,9 @@ div.empty {
   .linkbtn,
   .sel-btn,
   .fsearch,
-  .foot-size select {
+  .foot-size select,
+  .inp,
+  .field input:not([type="checkbox"], [type="radio"]) {
     min-height: 44px;
   }
 
@@ -1805,4 +1811,42 @@ div.empty {
 /* 頁面頂端的提示 (例如 GitLab 頁的條款風險) */
 .page > .callout {
   margin: 8px 20px 4px;
+}
+
+/* 強制色彩 (Windows 高對比)：背景色都被換掉，只靠背景表示的狀態改用系統色與框線 */
+@media (forced-colors: active) {
+  .switch-t {
+    forced-color-adjust: none;
+    background: Canvas;
+    outline: 1px solid ButtonText;
+  }
+
+  .switch-t::after {
+    background: ButtonText;
+  }
+
+  .switch[aria-checked="true"] .switch-t {
+    background: Highlight;
+  }
+
+  .switch[aria-checked="true"] .switch-t::after {
+    background: HighlightText;
+  }
+
+  /* 目前選的 (期間、檢視、分頁、導覽) */
+  :is([aria-pressed="true"], [aria-selected="true"], [aria-current]:not([aria-current="false"]), .seg .on):not(:focus-visible) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .donut text {
+    fill: CanvasText;
+  }
+
+  /* 圖例、長條、狀態圓點：顏色就是內容 */
+  .us-dot,
+  .us-bar,
+  .st::before {
+    forced-color-adjust: none;
+  }
 }

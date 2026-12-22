@@ -1,7 +1,8 @@
 // 核准的風險分級 (依 core 的動作名稱) 與摘要的折疊
 
-import type { ApprovalView } from "../api/types";
+import type { ApprovalView, NoticeView } from "../api/types";
 import type { IconName } from "../components/Icon";
+import { parseIso } from "./format";
 
 export type Risk = "high" | "medium" | "low";
 
@@ -21,7 +22,7 @@ export const RISK_TEXT: Record<Risk, string> = { high: "高風險", medium: "中
 export function approvalRisk(action: string, summary = ""): RiskInfo {
   const a = action.toLowerCase();
   const info = (risk: Risk, reason: string, untrusted = false): RiskInfo => ({ risk, reason, icon: ICON[risk], untrusted });
-  if (a.includes("untrusted")) return info("high", "不可信使用者的內容", true);
+  if (a.includes("untrusted")) return info("high", "不受信任使用者的內容", true);
   if (a.includes("force") || summary.startsWith("FORCE PUSH")) return info("high", "覆寫分支歷史");
   if (a === "push ci" || (a.includes("ci") && a.includes("push"))) return info("high", "會觸發 CI");
   if (a.includes("approve") || a.includes("merge")) return info("high", "核准或合併 MR");
@@ -32,15 +33,23 @@ export function approvalRisk(action: string, summary = ""): RiskInfo {
   if (a === "claim") return info("medium", "接手未指派的任務");
   if (a === "transfer") return info("medium", "轉給另一個 Agent");
   if (a.includes("large mr")) return info("medium", "變更檔案很多");
-  if (a === "reply") return info("medium", "以 bot 身分發出");
+  if (a === "reply" || a === "comment" || a === "gitlab comment") return info("medium", "以 bot 身分發出");
+  if (a === "gitlab create_mr" || a === "gitlab mr_update" || a === "gitlab issue_update") return info("medium", "以 bot 身分修改 GitLab");
   if (a === "ask") return info("low", "只是回答，不執行操作");
   return info("low", "一般操作");
 }
 
 /** 動作 (core 的固定名稱) → 畫面上的名稱、類型 icon 與較長的說明；不認得的照原樣 (呼叫端經 clean 顯示) */
 const ACTIONS: Record<string, { label: string; icon: IconName; hint?: string }> = {
-  "push ci": { label: "推送", icon: "push", hint: "改 CI、首次推送、大量變更、force push、別人的 MR" },
+  "push ci": { label: "推送", icon: "push", hint: "改 CI、首次推送、大量變更、force push、別人的 MR、掃不到秘密的 commit" },
   approve: { label: "核准 MR", icon: "check" },
+  "review approve": { label: "核准 MR", icon: "check" },
+  "review unapprove": { label: "撤回核准 MR", icon: "check" },
+  "gitlab clone": { label: "Clone 專案", icon: "branch" },
+  "gitlab create_mr": { label: "開 MR", icon: "mr" },
+  "gitlab mr_update": { label: "修改 MR", icon: "mr" },
+  "gitlab issue_update": { label: "修改 Issue", icon: "edit" },
+  "gitlab comment": { label: "GitLab 留言", icon: "chat" },
   "related mrs": { label: "相關 MR", icon: "mr" },
   claim: { label: "接手任務", icon: "hand" },
   transfer: { label: "轉移任務", icon: "next" },
@@ -48,7 +57,7 @@ const ACTIONS: Record<string, { label: string; icon: IconName; hint?: string }> 
   "review large MR": { label: "審查大 MR", icon: "mr", hint: "檔案很多，確認後才審查" },
   package: { label: "套件申請", icon: "box" },
   forward: { label: "轉送申請", icon: "link" },
-  "auto untrusted": { label: "不可信任務交給 Auto", icon: "bot" },
+  "auto untrusted": { label: "不受信任的任務交給 Auto", icon: "bot" },
   "continue agent chain": { label: "繼續任務鏈", icon: "branch", hint: "bot 觸發的任務鏈超過 3 層" },
   comment: { label: "GitLab 留言", icon: "chat" },
   reply: { label: "回覆審查", icon: "edit", hint: "可預覽、編輯，核准後由 bot 發出" },
@@ -105,4 +114,36 @@ export function groupByTask<T extends { id: number; task_id: number }>(rows: rea
 /** 對話中顯示的待核准：這個 Agent 的、狀態為 pending，舊的在前 (先到期的先處理) */
 export function chatApprovals(list: readonly ApprovalView[] | null | undefined, agent: string): ApprovalView[] {
   return (list ?? []).filter((a) => a.agent === agent && a.status === "pending").sort((a, b) => a.id - b.id);
+}
+
+/** 主對話核准後多久生效 (core 寫在通知的結尾)；讀不出來時為預設的 30 秒。只用於沒有 `due_ms` 的舊資料 */
+function parentDelayMs(text: string): number {
+  const m = / — runs in ([0-9]{1,3}) s unless you cancel$/.exec(text);
+  return m ? Number(m[1]) * 1000 : 30_000;
+}
+
+/** 主對話的核准生效的時間 (epoch ms)，之前可取消；不會自動生效時為 null */
+export function parentDueMs(n: NoticeView, now: number): number | null {
+  return n.due_ms !== undefined ? n.due_ms : (parseIso(n.created) ?? now) + parentDelayMs(n.text);
+}
+
+/** 過了生效時間再等這麼久仍待核准，就是沒有自動核准 (含 daemon 重啟；輪詢與時鐘的誤差) */
+const PARENT_SLACK_MS = 30_000;
+
+const parentPending = (n: NoticeView) => n.kind === "parent" && n.approval_status === "pending" && n.approval_id !== undefined;
+const waited = (n: NoticeView, now: number) => {
+  const due = parentDueMs(n, now);
+  return due === null || now > due + PARENT_SLACK_MS;
+};
+
+/** 還能取消主對話的核准 */
+export const noticeCancelable = (n: NoticeView, now: number): boolean => parentPending(n) && !waited(n, now);
+/** 主對話核准了但沒有生效：留給使用者決定 */
+export const noticeStale = (n: NoticeView, now: number): boolean => parentPending(n) && waited(n, now);
+
+/** 左右並排的主對話與 Thread 是同一個 Agent 時各顯示各的：Thread 的任務的核准在 Thread，其他在主對話 (不重複顯示同一筆) */
+export function paneApprovals(rows: readonly ApprovalView[], agent: string, side: boolean, beside: { agent: string; task_id: number | null } | null, own: number | null): ApprovalView[] {
+  if (beside === null || beside.agent !== agent) return [...rows];
+  const thread = side ? own : beside.task_id;
+  return rows.filter((a) => (approvalTask(a.task_id) !== null && a.task_id === thread) === side);
 }

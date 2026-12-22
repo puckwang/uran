@@ -29,12 +29,6 @@ const AGENT: Record<string, Label> = {
   off: { text: "關閉", tone: "off" },
 };
 
-const SERVICE: Record<string, Label> = {
-  running: { text: "執行中", tone: "ok" },
-  stopped: { text: "已停止", tone: "bad" },
-  missing: { text: "未建立", tone: "off" },
-};
-
 const CHAT: Record<string, Label> = {
   running: { text: "執行中", tone: "run" },
   waiting: { text: "等你回答", tone: "warn" },
@@ -50,7 +44,6 @@ const lookup = (table: Record<string, Label>, v: string): Label =>
 export const taskLabel = (s: string) => lookup(TASK, s);
 export const approvalLabel = (s: string) => lookup(APPROVAL, s);
 export const agentLabel = (s: string) => lookup(AGENT, s);
-export const serviceLabel = (s: string) => lookup(SERVICE, s);
 export const chatLabel = (s: string) => lookup(CHAT, s);
 
 const ENV_CONTAINER: Record<string, Label> = {
@@ -198,28 +191,44 @@ const DENY_REASON: Record<string, string> = {
   "audit-unavailable": "稽核無法寫入",
 };
 
+const FAIL_REASON: Record<string, string> = {
+  "upstream-unreachable": "連不上上游",
+  "upstream-auth-failed": "上游拒絕憑證",
+  "upstream-error": "上游錯誤",
+  "upstream-probe-failed": "上游查詢失敗",
+  "upstream-index-failed": "讀不到上游的 service index",
+  "redirect-outside-proxy": "上游轉址到其他主機",
+  "upstream-status": "上游回錯誤狀態",
+  "stream-interrupted": "傳送中斷",
+  "package-not-found": "找不到套件",
+};
+
 const OUTCOME: Record<string, string> = { ok: "成功", failed: "失敗", allowed: "放行", blocked: "封鎖", allow: "放行" };
 
-/** Prospero 紀錄的結果 → 中文；`deny:<原因>` 翻成「拒絕：原因」，不認得的原因照原文 (清洗後) */
+/** Prospero 紀錄的結果 → 中文；`deny:<原因>`、`failed:<原因>` 翻成「拒絕：原因」、「失敗：原因」，不認得的原因照原文 (清洗後) */
 export function outcomeText(o: string): string {
   if (Object.hasOwn(OUTCOME, o)) return OUTCOME[o]!;
   if (o.startsWith("deny:")) {
     const r = o.slice(5);
     return `拒絕：${Object.hasOwn(DENY_REASON, r) ? DENY_REASON[r]! : clean(r)}`;
   }
+  if (o.startsWith("failed:")) {
+    const r = o.slice(7);
+    return `失敗：${Object.hasOwn(FAIL_REASON, r) ? FAIL_REASON[r]! : clean(r)}`;
+  }
   return clean(o);
 }
 
 /** 失敗、封鎖、拒絕 */
-export const isBadOutcome = (o: string) => o === "failed" || o === "blocked" || o.startsWith("deny");
+export const isBadOutcome = (o: string) => o === "failed" || o.startsWith("failed:") || o === "blocked" || o.startsWith("deny");
 
 // ---- 主機稽核的 GitLab 操作 (gitlab、gitlab_api、gitlab_api_dropped) ----
 
-const GITLAB_KEYS = ["agent", "op", "task_id", "project", "iid", "detail", "session", "result", "reason", "at", "method", "path", "status", "ms", "count", "source", "via", "actor"];
+const GITLAB_KEYS = ["agent", "op", "task_id", "project", "iid", "kind", "detail", "session", "result", "reason", "at", "method", "path", "status", "ms", "count", "source", "via", "actor"];
 
 /**
  * summary (`key=value` 以空白分隔) → 欄位；值可含空白 (到下一個已知的 `key=` 為止)。
- * 只認 GITLAB_KEYS 的鍵；同名取第一個。
+ * 只認 GITLAB_KEYS 的鍵；同名取第一個。core 對沒有值的欄位寫 `null`，當成沒有這個欄位。
  */
 export function gitlabFields(summary: string): Map<string, string> {
   const out = new Map<string, string>();
@@ -230,6 +239,7 @@ export function gitlabFields(summary: string): Map<string, string> {
     const end = i + 1 < hits.length ? hits[i + 1]!.index! : summary.length;
     if (!out.has(m[1]!)) out.set(m[1]!, summary.slice(start, end));
   });
+  for (const [k, v] of out) if (v === "null") out.delete(k);
   return out;
 }
 

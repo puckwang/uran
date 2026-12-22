@@ -7,6 +7,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+#[cfg(target_os = "linux")]
+mod common;
+
 struct Env {
     _tmp: tempfile::TempDir,
     home: PathBuf,
@@ -146,6 +149,25 @@ fn network_and_package_allowlists_are_edited_through_commands() {
         Some(2),
         "removing an entry that is not there fails"
     );
+    // Claude Code 必要的網域不能移除 (不分大小寫)
+    for domain in ["api.anthropic.com", "Platform.Claude.com"] {
+        let out = run(&e, &e.home, &["network", "remove", domain], None);
+        assert_eq!(out.status.code(), Some(2), "{domain}");
+        assert!(stderr(&out).contains("cannot be removed"), "{}", stderr(&out));
+    }
+    // 永久轉送的確認說的是 port，不是網域
+    ok(&["env", "add", "dev"]);
+    let out = run(&e, &e.home, &["env", "set", "dev", "forwards", "3000"], None);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("ports") && !stderr(&out).contains("domains"),
+        "{}",
+        stderr(&out)
+    );
+    ok(&["env", "set", "dev", "domains_mode", "append"]);
+    let out = run(&e, &e.home, &["env", "set", "dev", "domains", "a.example.com"], None);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("domains or packages"), "{}", stderr(&out));
     assert_eq!(
         stdout(&ok(&["network", "list"])),
         "api.anthropic.com\nplatform.claude.com\nexample.com\n"
@@ -430,6 +452,82 @@ fn package_upstreams_are_managed_through_commands() {
     fails(&["secret", "set", "registry-other"], Some("x\n"));
     fails(&["secret", "set", "registry-../github"], Some("x\n"));
 
+    // redirect 到公有 registry 的處理：預設拒絕；改成 next 需 --yes (說明風險)，改回 deny 不必
+    let redirect = ["package", "upstream", "public-redirect", "npm", "nexus", "next"];
+    let why = fails(&redirect, None);
+    assert!(
+        why.contains("--yes") && why.contains("public package of the same name"),
+        "{why}"
+    );
+    assert!(!read("build/config/portia.toml").contains("public_redirect"));
+    ok(&[&redirect[..], &["--yes"]].concat(), None);
+    assert!(ok(&["package", "upstream", "list"], None).contains("secret=registry-nexus public_redirect=next\n"));
+    assert!(read("build/config/portia.toml").contains("public_redirect = \"next\""));
+    for bad in [
+        &[
+            "package",
+            "upstream",
+            "public-redirect",
+            "npm",
+            "public",
+            "next",
+            "--yes",
+        ][..],
+        &[
+            "package",
+            "upstream",
+            "public-redirect",
+            "npm",
+            "missing",
+            "next",
+            "--yes",
+        ],
+        &[
+            "package",
+            "upstream",
+            "public-redirect",
+            "nuget",
+            "nexus",
+            "next",
+            "--yes",
+        ],
+        &[
+            "package",
+            "upstream",
+            "public-redirect",
+            "pypi",
+            "nexus",
+            "next",
+            "--yes",
+        ],
+        &[
+            "package",
+            "upstream",
+            "public-redirect",
+            "npm",
+            "nexus",
+            "follow",
+            "--yes",
+        ],
+        &[
+            "package",
+            "upstream",
+            "public-redirect",
+            "npm",
+            "nexus",
+            "NEXT",
+            "--yes",
+        ],
+    ] {
+        fails(bad, None);
+    }
+    ok(
+        &["package", "upstream", "public-redirect", "npm", "nexus", "deny"],
+        None,
+    );
+    assert!(!read("build/config/portia.toml").contains("public_redirect"));
+    assert!(!read("settings.toml").contains("public_redirect"));
+
     // 順序：public 排到私有之前需 --yes
     let order = ["package", "upstream", "order", "npm", "public", "nexus"];
     assert!(fails(&order, None).contains("--yes"));
@@ -488,6 +586,66 @@ fn package_upstreams_are_managed_through_commands() {
     );
 }
 
+/// 主機稽核的全部內容
+fn audit_text(e: &Env) -> String {
+    std::fs::read_dir(e.uran.join("state/audit"))
+        .unwrap()
+        .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
+        .collect()
+}
+
+/// CLI 的放寬記 `loosening: true`，不是放寬的為 `false`
+#[test]
+fn cli_loosenings_are_audited() {
+    let e = env();
+    let last = |args: &[&str]| {
+        let out = run(&e, &e.home, args, None);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        audit_text(&e).lines().last().unwrap().to_string()
+    };
+    last(&["env", "add", "web"]);
+    let l = last(&["env", "set", "web", "forwards", "3000", "--yes"]);
+    assert!(l.contains("\"loosening\":true"), "{l}");
+    let l = last(&["env", "set", "web", "idle_minutes", "45"]);
+    assert!(l.contains("\"loosening\":false"), "{l}");
+    let l = last(&["config", "set", "agent.decoys", "false", "--yes"]);
+    assert!(l.contains("\"loosening\":true"), "{l}");
+    let l = last(&["config", "set", "agent.decoys", "true"]);
+    assert!(l.contains("\"loosening\":false"), "{l}");
+}
+
+/// `uran claude add`、`remove`：與 WebUI 相同的稽核 (含本機路徑的來源)；別的程序持有全域鎖時等它放開才寫入
+#[test]
+fn claude_changes_are_audited_and_wait_for_the_lock() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    let skill = e.home.join("review");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "# review").unwrap();
+    std::fs::set_permissions(&skill, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let ok = |args: &[&str]| {
+        let out = run(&e, &e.home, args, None);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        out
+    };
+    ok(&["claude", "list"]);
+    let lock = uran::lock::Lock::acquire_at(&e.uran.join(uran::lock::START_FILE), "busy").unwrap();
+    let held = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        drop(lock);
+    });
+    let out = ok(&["claude", "add", skill.to_str().unwrap(), "--yes"]);
+    held.join().unwrap();
+    assert!(stderr(&out).contains("waiting"), "{}", stderr(&out));
+    let text = audit_text(&e);
+    assert!(
+        text.contains("\"claude_added\"") && text.contains("skills/review"),
+        "{text}"
+    );
+    ok(&["claude", "remove", "skills/review", "--yes"]);
+    assert!(audit_text(&e).contains("\"claude_removed\""));
+}
+
 #[test]
 fn package_learn_needs_confirmation_and_is_bounded() {
     let e = env();
@@ -510,6 +668,7 @@ fn package_learn_needs_confirmation_and_is_bounded() {
         None,
     );
     assert!(out.status.success(), "{}", stderr(&out));
+    assert!(audit_text(&e).contains("\"loosening\":true"));
     let text = portia();
     let until: u64 = text
         .lines()
@@ -1108,6 +1267,44 @@ fn approvals_are_decided_once_from_the_cli() {
     let list = ok(&["approval", "list"]);
     assert!(list.contains("push ci") && list.contains("pending"), "{list}");
     assert!(!list.contains('\u{1b}'), "{list}");
+    // 留言與描述保留換行：清單仍是一筆一行，內容不能假裝成另一筆
+    let fake = {
+        let s = uran::tasks::Store::open_at(&e.uran.join("state/tasks.db"), None).unwrap();
+        s.request_approval(
+            1,
+            "main",
+            "gitlab comment",
+            "h3",
+            "comment: hi\n#99  pending  main  push ci\r\n#98\tpending",
+            "",
+        )
+        .unwrap()
+    };
+    let list = ok(&["approval", "list"]);
+    assert_eq!(list.lines().filter(|l| l.contains("pending")).count(), 3, "{list}");
+    assert!(!list.lines().any(|l| l.trim_start().starts_with("#9")), "{list}");
+    assert!(list.contains("comment: hi #99  pending"), "{list}");
+    ok(&["approval", "deny", &fake.to_string()]);
+    // 全文：每一行縮排 (不能假裝成別的欄位)，不輸出控制字元
+    let long = {
+        let s = uran::tasks::Store::open_at(&e.uran.join("state/tasks.db"), None).unwrap();
+        s.request_approval_of(
+            1,
+            "main",
+            "gitlab comment",
+            "h4",
+            "ONLY the first",
+            "",
+            "a\napproval 9 (approved)\u{1b}[2J\nEND",
+            20,
+        )
+        .unwrap()
+    };
+    let shown = ok(&["approval", "show", &long.to_string()]);
+    assert!(shown.contains("text to send (") && shown.contains("\n  END"), "{shown}");
+    assert!(shown.contains("\n  approval 9") && !shown.contains('\u{1b}'), "{shown}");
+    assert!(!run(&e, &e.home, &["approval", "show", "999"], None).status.success());
+    ok(&["approval", "deny", &long.to_string()]);
     ok(&["approval", "approve", "1"]);
     ok(&["approval", "deny", &id.to_string()]);
     assert!(!ok(&["approval", "list"]).contains("pending"));
@@ -1174,7 +1371,7 @@ fn registered_repos_are_listed_and_removed_from_the_cli() {
 fn secret_input_is_not_echoed_on_a_terminal() {
     let script = Path::new("/usr/bin/script");
     if !script.exists() {
-        eprintln!("skipped: /usr/bin/script not found");
+        common::skip("URAN_REQUIRE_TOOL_TESTS", "/usr/bin/script not found");
         return;
     }
     let e = env();
@@ -1293,6 +1490,18 @@ fn config_edit_claude_validates_before_saving() {
     let out = edit("claude", r#"printf '\377\376' > "$1""#);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(read("CLAUDE.md"), "# Puck 個人層級指示\n");
+    // 編輯期間原檔被別人 (WebUI、uran claude add) 改過：不蓋掉，編輯的內容留在 .rejected
+    let out = edit(
+        "claude",
+        &format!(
+            r#"printf 'mine\n' > "$1"; printf 'theirs\n' > '{}'"#,
+            dir.join("CLAUDE.md").display()
+        ),
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("while you were editing"), "{}", stderr(&out));
+    assert_eq!(read("CLAUDE.md"), "theirs\n");
+    assert_eq!(read("CLAUDE.md.rejected"), "mine\n");
     // 暫存檔不留下
     assert!(!dir.join(".CLAUDE.md.edit").exists() && !dir.join(".settings.json.edit").exists());
     // settings.json 被換成 symlink：開編輯器前就拒絕 (不會讀或寫到連結指向的檔案)
@@ -1483,6 +1692,7 @@ fn chats_are_listed_shown_and_refused_from_the_cli() {
                 ev(2, "text", "line one\nline \u{202e}two\u{200b}"),
                 ev(3, "turn_end", "done"),
             ],
+            |_| Ok(()),
         )
         .unwrap();
     }

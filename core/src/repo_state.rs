@@ -560,6 +560,21 @@ fn parse_index(b: &[u8], oid_len: usize) -> Option<(Vec<Entry>, usize)> {
     Some((out, at))
 }
 
+/// index 有沒有 git 定為必要的延伸 (名稱不是大寫開頭：split index 的 `link`、sparse index 的 `sdir`)：
+/// 看不懂時項目不完整，不能比對；格式不對時為 `None`
+fn required_extension(b: &[u8], mut at: usize, oid_len: usize) -> Option<bool> {
+    let end = b.len().checked_sub(oid_len)?;
+    while at + 8 <= end {
+        if !b[at].is_ascii_uppercase() {
+            return Some(true);
+        }
+        at = at
+            .checked_add(8)?
+            .checked_add(usize::try_from(be32(b, at + 4)?).ok()?)?;
+    }
+    (at <= end).then_some(false)
+}
+
 /// index 的 cache-tree 延伸 (`TREE`) 的根是否有效：`git add` 等改了 index 而還沒寫成 tree 時失效 (-1)；
 /// 沒有這個延伸時為 `None`
 fn cache_tree_valid(b: &[u8], mut at: usize, oid_len: usize) -> Option<bool> {
@@ -773,10 +788,11 @@ fn untracked(repo: &Path, git: &Path, tracked: &HashSet<&[u8]>, until: Instant) 
             .map(|t| parse_ignore(&t, base))
             .unwrap_or_default()
     };
-    let mut rules = match real_dir(git, Path::new("info")) {
-        Some(d) => read_rules(&d.join("exclude"), b""),
-        None => Vec::new(),
-    };
+    // agent 容器的 core.excludesFile 預設排除 .DS_Store (entrypoint.sh)，順位最低
+    let mut rules = parse_ignore(b".DS_Store", b"");
+    if let Some(d) = real_dir(git, Path::new("info")) {
+        rules.extend(read_rules(&d.join("exclude"), b""));
+    }
     struct Walk<'a> {
         entries: u64,
         steps: u32,
@@ -978,6 +994,9 @@ fn dirty(repo: &Path, git: &Path) -> Option<Dirty> {
     let oid_len = if sha256 { 32 } else { 20 };
     let raw = read_limited(&index_path, MAX_INDEX)?;
     let (entries, end) = parse_index(&raw, oid_len)?;
+    if required_extension(&raw, end, oid_len)? {
+        return None;
+    }
     let mut budget = MAX_HASH_TOTAL;
     let mut dirs = std::collections::HashSet::new();
     for e in &entries {
@@ -1584,6 +1603,51 @@ mod tests {
         assert_eq!(dirty(&r, &rf.git), Some(Dirty::Clean));
     }
 
+    /// split index：項目不完整，為不明；沒有 git 時跳過
+    #[test]
+    #[cfg(unix)]
+    fn split_index_is_unknown() {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path();
+        if !git(r, &["--version"]) {
+            return;
+        }
+        assert!(git(r, &["init", "-q"]));
+        for i in 0..5 {
+            std::fs::write(r.join(format!("f{i}")), "x").unwrap();
+        }
+        assert!(git(r, &["add", "."]));
+        assert!(git(r, &["commit", "-q", "-m", "one"]));
+        assert_eq!(dirty(r, &r.join(".git")), Some(Dirty::Clean));
+        assert!(git(r, &["update-index", "--split-index"]));
+        assert_eq!(dirty(r, &r.join(".git")), None);
+        assert!(git(r, &["update-index", "--no-split-index"]));
+        assert_eq!(dirty(r, &r.join(".git")), Some(Dirty::Clean));
+    }
+
+    /// 沒有列在 `.gitignore` 的 `.DS_Store` 不算未追蹤 (同容器內的 git)；專案自己取消忽略時算
+    #[test]
+    #[cfg(unix)]
+    fn ds_store_is_ignored_by_default() {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path();
+        std::fs::create_dir_all(r.join(".git/info")).unwrap();
+        std::fs::create_dir(r.join("a")).unwrap();
+        std::fs::write(r.join(".DS_Store"), "x").unwrap();
+        std::fs::write(r.join("a/.DS_Store"), "x").unwrap();
+        let found = || {
+            untracked(
+                r,
+                &r.join(".git"),
+                &HashSet::new(),
+                Instant::now() + Duration::from_secs(5),
+            )
+        };
+        assert_eq!(found(), Some(false));
+        std::fs::write(r.join(".git/info/exclude"), "!.DS_Store\n").unwrap();
+        assert_eq!(found(), Some(true));
+    }
+
     /// reflog：amend 不算、其他操作或鏈斷掉時為 None、origin 較新時為 None
     #[test]
     fn ahead_follows_commit_entries_only() {
@@ -1772,5 +1836,12 @@ mod tests {
         let mut cut = b"DIRC\0\0\0\x02\0\0\0\0TREE\0\0\xff\xff".to_vec();
         cut.extend_from_slice(&oid);
         assert_eq!(cache_tree_valid(&cut, end, 20), None);
+        // 必要的延伸 (小寫)：在 TREE 之前或之後都看得到
+        assert_eq!(required_extension(&none, end, 20), Some(false));
+        assert_eq!(required_extension(&b, end, 20), Some(false));
+        assert_eq!(required_extension(&cut, end, 20), None);
+        let mut link = b.clone();
+        link.splice(b.len() - 20..b.len() - 20, *b"link\0\0\0\0");
+        assert_eq!(required_extension(&link, end, 20), Some(true));
     }
 }

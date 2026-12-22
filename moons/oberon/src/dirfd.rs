@@ -151,6 +151,18 @@ impl Dir {
             .ok_or_else(|| format!("{} disappeared", self.shown(name)))
     }
 
+    /// 同一層改名：不跟隨 symlink；`to` 已存在時只有空目錄會被取代，有內容的目錄、檔案與 symlink 都失敗
+    pub fn rename_dir<N: AsRef<OsStr>>(&self, from: N, to: N) -> Result<(), String> {
+        let (from, to) = (from.as_ref(), to.as_ref());
+        std::fs::rename(self.at(from)?, self.at(to)?).map_err(|e| format!("{}: {e}", self.shown(to)))
+    }
+
+    /// 錯誤訊息改顯示 `name` (還沒改名的暫存目錄)
+    pub fn shown_as(mut self, name: &str) -> Dir {
+        self.path.set_file_name(name);
+        self
+    }
+
     /// 不跟隨 symlink 的 metadata (不存在為 `None`)。
     pub fn entry<N: AsRef<OsStr>>(&self, name: N) -> Result<Option<std::fs::Metadata>, String> {
         let name = name.as_ref();

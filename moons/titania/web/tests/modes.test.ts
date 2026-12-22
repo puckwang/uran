@@ -1,7 +1,9 @@
+import protoAgentsRs from "../../proto/src/agents.rs?raw";
 import { describe, expect, it } from "vitest";
 import type { AgentDetail } from "../src/api/types";
 import { agentMenu } from "../src/pages/Agents";
-import { baseBody, coordinatesOf, coordinateSummary, DEFAULT_APPROVES, depthHint, loosening, modeFields, modesDirty, modeState, modeTags, type ModeState } from "../src/lib/modes";
+import { toggleGroup, APPROVABLE, approveRisks, baseBody, conductError, DEFAULT_CONDUCT, instantApproval, coordinatesOf, coordinateSummary, DEFAULT_APPROVES, depthHint, loosening, modeFields, modeState, modeTags, queueNames, type ModeState } from "../src/lib/modes";
+import { modesForm } from "../src/lib/agentForm";
 
 const detail = (patch: Partial<AgentDetail> = {}): AgentDetail =>
   ({
@@ -22,9 +24,12 @@ const detail = (patch: Partial<AgentDetail> = {}): AgentDetail =>
     ...patch,
   }) as AgentDetail;
 
+/** Agent 頁的表單是否算改過 */
+const modesDirty = (a: ModeState, b: ModeState) => JSON.stringify(modesForm(a)) !== JSON.stringify(modesForm(b));
+
 describe("模式的狀態", () => {
   it("新版 core：依 modes、coordinates (`*` 為全部)、thread_depth、approves", () => {
-    expect(modeState(detail({ modes: ["coordinate", "tasks"], coordinates: ["*"], thread_depth: 2, parallel: 3, approves: ["comment"] }))).toEqual({ coordinate: true, tasks: true, scope: "all", picked: [], depth: 2, parallel: 3, approves: ["comment"] });
+    expect(modeState(detail({ modes: ["coordinate", "tasks"], coordinates: ["*"], thread_depth: 2, parallel: 3, approves: ["comment"] }))).toEqual({ coordinate: true, tasks: true, scope: "all", picked: [], depth: 2, parallel: 3, approves: ["comment"], conduct: DEFAULT_CONDUCT });
     expect(modeState(detail({ modes: ["coordinate"], coordinates: ["reviewer", "web"] }))).toMatchObject({ coordinate: true, tasks: false, scope: "picked", picked: ["reviewer", "web"], depth: 1 });
     // 開著指揮、沒有其他 Agent：只有自己
     expect(modeState(detail({ modes: ["coordinate"] }))).toMatchObject({ coordinate: true, scope: "none" });
@@ -43,7 +48,7 @@ describe("模式的狀態", () => {
   });
 });
 
-const base: ModeState = { coordinate: true, tasks: false, scope: "none", picked: [], depth: 1, parallel: 1, approves: DEFAULT_APPROVES };
+const base: ModeState = { coordinate: true, tasks: false, scope: "none", picked: [], depth: 1, parallel: 1, approves: DEFAULT_APPROVES, conduct: DEFAULT_CONDUCT };
 
 describe("送出的欄位", () => {
   it("coordinates 依範圍：不行為空、勾選的為清單 (排序)、全部為 `*`", () => {
@@ -58,8 +63,9 @@ describe("送出的欄位", () => {
     expect(modeFields(base, { ...base, coordinate: false })).toEqual({ coordinates: [], parallel: 1, modes: [] });
     expect(modeFields(base, { ...base, depth: 3 })).toEqual({ coordinates: [], parallel: 1, thread_depth: 3 });
     // approves：順序依 core 的清單；只換順序不算改
-    expect(modeFields(base, { ...base, approves: ["create_mr", "clone", "comment", "push"] })).toEqual({ coordinates: [], parallel: 1, approves: ["comment", "push", "create_mr", "clone"] });
-    expect(modeFields(base, { ...base, approves: ["create_mr", "push", "comment"] })).toEqual({ coordinates: [], parallel: 1 });
+    const own = { ...base, approves: ["comment", "push", "create_mr"] };
+    expect(modeFields(own, { ...own, approves: ["create_mr", "clone", "comment", "push"] })).toEqual({ coordinates: [], parallel: 1, approves: ["comment", "push", "create_mr", "clone"] });
+    expect(modeFields(own, { ...own, approves: ["create_mr", "push", "comment"] })).toEqual({ coordinates: [], parallel: 1 });
   });
 
   it("表單是否修改：勾選的 Agent 只在範圍為勾選時才算", () => {
@@ -94,12 +100,44 @@ describe("放寬 (先確認)", () => {
   it("加深層數、多了代你核准的請求；收窄不算；沒開指揮時層數與範圍不算", () => {
     expect(loosening(base, { ...base, depth: 3 })).toEqual(["Thread 最多 3 層"]);
     expect(loosening({ ...base, depth: 3 }, { ...base, depth: 2 })).toEqual([]);
-    expect(loosening(base, { ...base, approves: [...DEFAULT_APPROVES, "clone"] })).toEqual(["代你核准 Clone"]);
+    expect(loosening(base, { ...base, approves: [...DEFAULT_APPROVES, "package"] })).toEqual(["代你核准 套件"]);
     expect(loosening(base, { ...base, approves: ["comment"] })).toEqual([]);
     expect(loosening(off, { ...off, depth: 3, scope: "all" })).toEqual([]);
     // 代你核准多了：不論指揮開關都要確認 (core 記 loosening)
-    expect(loosening(base, { ...off, approves: [...DEFAULT_APPROVES, "clone"] })).toEqual(["代你核准 Clone"]);
+    expect(loosening(base, { ...off, approves: [...DEFAULT_APPROVES, "package"] })).toEqual(["代你核准 套件"]);
     expect(loosening(base, { ...base, coordinate: false, tasks: false })).toEqual([]);
+  });
+});
+
+describe("指揮的細項 (conduct)", () => {
+  const c = (patch: Partial<typeof DEFAULT_CONDUCT>): ModeState => ({ ...base, conduct: { ...DEFAULT_CONDUCT, ...patch } });
+  it("只在改過時送，送整份；清單與預設值同 proto", () => {
+    expect(modeFields(base, c({}))).not.toHaveProperty("conduct");
+    expect(modeFields(base, c({ max_active: 6 })).conduct).toEqual({ ...DEFAULT_CONDUCT, max_active: 6 });
+    const names = /pub const APPROVABLE: \[&str; [0-9]+\] = \[([^\]]+)\]/.exec(protoAgentsRs)![1]!;
+    expect(APPROVABLE.map((a) => a.value)).toEqual([...names.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]));
+    const off = /pub const APPROVES_OFF: \[&str; [0-9]+\] = \[([^\]]+)\]/.exec(protoAgentsRs)![1]!;
+    expect(APPROVABLE.map((a) => a.value).filter((v) => !DEFAULT_APPROVES.includes(v)).sort()).toEqual([...off.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]).sort());
+    expect(toggleGroup(["comment", "bash"], "prompt", false)).toEqual(["comment"]);
+    expect(toggleGroup(["comment"], "prompt", true)).toEqual(["comment", "bash", "edit", "web", "mcp", "tool", "claude_files"]);
+    const defaults = /impl Default for Conduct \{[\s\S]*?Self \{([\s\S]*?)\}/.exec(protoAgentsRs)![1]!;
+    for (const [k, v] of Object.entries(DEFAULT_CONDUCT)) expect(defaults, k).toContain(`${k}: ${typeof v === "string" ? `"${v}".into()` : v},`);
+  });
+  it("放寬逐項列出；收窄不算；立即生效要另外確認", () => {
+    expect(loosening(base, c({ max_threads: 30, max_active: 6, max_tree: 12, wakes_per_hour: 20 }))).toEqual(["一段對話最多 30 個 Thread", "同時進行 6 個", "整棵樹同時進行 12 個", "每小時喚醒 20 次"]);
+    expect(loosening(base, c({ approve_model: "any", approve_delay: 10, approve_per_turn: 9, approve_nested: true, peers: true }))).toEqual(["任何模型都能代核准", "代核准 10 秒後生效", "每回合代核准 9 筆", "Thread 也能代核准", "Thread 互傳訊息"]);
+    expect(loosening(base, c({ max_threads: 1, max_active: 1, max_tree: 1, wakes_per_hour: 1, approve_delay: 300, approve_per_turn: 1 }))).toEqual([]);
+    expect(loosening(base, c({ approve_delay: 0 }))).toEqual(["代核准立即生效"]);
+    expect([instantApproval(base, c({ approve_delay: 0 })), instantApproval(c({ approve_delay: 0 }), c({ approve_delay: 0 })), instantApproval(base, c({ approve_delay: 1 }))]).toEqual([true, false, false]);
+  });
+  it("高風險的代核准說明後果；同時進行不能超過整棵樹", () => {
+    expect(approveRisks(base, { ...base, approves: [...DEFAULT_APPROVES, "push_force"] })).toEqual([["Force push", "遠端的 commit 會被覆蓋；也能以 Bash 刪除遠端分支"]]);
+    expect(approveRisks(base, { ...base, approves: [...DEFAULT_APPROVES, "package"] })[0]![1]).toContain("換套件來源");
+    expect(approveRisks({ ...base, coordinate: false }, base).length).toBeGreaterThan(0);
+    expect(approveRisks(base, { ...base, coordinate: false })).toEqual([]);
+    expect(approveRisks({ ...base, approves: ["tool"] }, { ...base, approves: ["tool"] })).toEqual([]);
+    expect(conductError(DEFAULT_CONDUCT)).toBeNull();
+    expect(conductError({ ...DEFAULT_CONDUCT, max_active: 9 })).toContain("不能超過");
   });
 });
 
@@ -138,5 +176,12 @@ describe("設定 → 工作模式的表", () => {
     expect(again.loosen).toEqual(["開啟指揮", "可指揮 reviewer", "Thread 最多 2 層"]);
     // 舊版 core (沒有 modes)：coordinates 有值即開著指揮
     expect(toggleMode(detail({ coordinates: ["reviewer"] }), "tasks", true).body).toMatchObject({ modes: ["coordinate", "tasks"] });
+  });
+});
+
+describe("可以指定任務的 Agent", () => {
+  it("設定好且開著任務佇列；舊版 core 沒有 modes 時列出全部", () => {
+    const a = (name: string, modes: string[] | undefined, configured = true) => ({ name, configured, ...(modes ? { modes } : {}) });
+    expect(queueNames([a("chat", []), a("lead", ["coordinate"]), a("dev", ["coordinate", "tasks"]), a("gone", ["tasks"], false), a("old", undefined)])).toEqual(["dev", "old"]);
   });
 });

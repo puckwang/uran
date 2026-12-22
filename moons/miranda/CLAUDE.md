@@ -16,6 +16,7 @@
     - `main.rs`：`serve` (容器主程序)、`control` (core 以 `exec -i` 執行)、`health`
     - `lib.rs`：常數與 agent 名稱檢查
     - `server.rs`：HTTP 入口 (`POST /mcp`、`GET /healthz`) 與 header 檢查
+    - `conn.rs`：連線數上限與逾時 (`moons/portia` 有同樣的一份，兩份一起改)
     - `mcp.rs`：MCP (JSON-RPC 2.0) 與 tool 參數檢查
     - `relay.rs`：與 core 的控制通道 (一行一個 JSON)
 - `tests/`：整合測試 (實際啟動 HTTP server 與假的 core)

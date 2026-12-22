@@ -2,8 +2,8 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::agents::Document;
-use crate::text::{Invalid, TaskTitle, check_text};
+use crate::agents::{Document, Sha256Hex};
+use crate::text::{GitLabTitle, Invalid, check_text};
 use crate::wire::Id;
 
 /// 描述、留言的上限 (bytes)
@@ -228,6 +228,29 @@ pub enum ListState {
     All,
 }
 
+/// 清單的排序：更新或建立時間，新的或舊的在前
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListSort {
+    UpdatedDesc,
+    UpdatedAsc,
+    CreatedDesc,
+    CreatedAsc,
+}
+
+/// 清單只列最近更新的
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub enum UpdatedWithin {
+    #[serde(rename = "1d")]
+    Day,
+    #[serde(rename = "7d")]
+    Week,
+    #[serde(rename = "30d")]
+    Month,
+    #[serde(rename = "90d")]
+    Quarter,
+}
+
 /// `gitlab.list`
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -244,14 +267,43 @@ pub struct GitLabList {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<GitLabUser>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<GitLabUser>,
+    /// 只限 MR
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<GitLabUser>,
+    /// milestone 的標題 (完全相同)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<Search>,
+    /// 只限 MR：只列 Draft (`true`) 或只列不是 Draft 的 (`false`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<bool>,
+    /// 只限 MR：目標分支
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<BranchName>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated: Option<UpdatedWithin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort: Option<ListSort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<Page>,
 }
 
 impl GitLabList {
-    /// Issue 沒有 `merged`
+    /// Issue 沒有 `merged`、reviewer、Draft 與目標分支
     pub fn check(&self) -> Result<(), Invalid> {
         if self.kind == Kind::Issue && self.state == Some(ListState::Merged) {
             return Err(invalid("state", "issues are not merged"));
+        }
+        if self.kind == Kind::Issue {
+            for (field, given) in [
+                ("reviewer", self.reviewer.is_some()),
+                ("draft", self.draft.is_some()),
+                ("target", self.target.is_some()),
+            ] {
+                if given {
+                    return Err(invalid(field, "only for merge requests"));
+                }
+            }
         }
         Ok(())
     }
@@ -303,6 +355,15 @@ impl GitLabItem {
         }
         Ok(())
     }
+}
+
+/// `gitlab.milestones`：專案可用的 milestone (篩選與設定的選單共用)
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GitLabMilestones {
+    pub project: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q: Option<Search>,
 }
 
 /// 我的 GitLab 的分頁
@@ -405,7 +466,7 @@ pub enum Action {
     },
     Edit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        title: Option<TaskTitle>,
+        title: Option<GitLabTitle>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<Body>,
         updated_at: GitLabTime,
@@ -441,7 +502,7 @@ pub enum Action {
     },
     CreateMr {
         branch: BranchName,
-        title: TaskTitle,
+        title: GitLabTitle,
     },
 }
 
@@ -528,24 +589,59 @@ pub struct GitLabUpdate {
     pub kind: Kind,
     pub project: Id,
     pub iid: Id,
+    /// 內容含 key 形狀時的確認 ([`crate::review::KeyWarning`] 的 `confirm`)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<Sha256Hex>,
     #[serde(flatten)]
     pub action: Action,
+}
+
+/// 先讀成 map 再分派的型別用：重複的 key 拒絕 (`serde_json::Map` 會留最後一個)
+struct UniqueMap(serde_json::Map<String, serde_json::Value>);
+
+impl<'de> Deserialize<'de> for UniqueMap {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = UniqueMap;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut a: A) -> Result<UniqueMap, A::Error> {
+                let mut m = serde_json::Map::new();
+                while let Some((k, v)) = a.next_entry::<String, serde_json::Value>()? {
+                    if m.insert(k, v).is_some() {
+                        return Err(serde::de::Error::custom("duplicate field"));
+                    }
+                }
+                Ok(UniqueMap(m))
+            }
+        }
+        d.deserialize_map(V)
+    }
 }
 
 impl<'de> Deserialize<'de> for GitLabUpdate {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         use serde::de::Error;
-        let mut m = serde_json::Map::<String, serde_json::Value>::deserialize(d)?;
+        let UniqueMap(mut m) = UniqueMap::deserialize(d)?;
         let mut take = |k: &str| m.remove(k).ok_or_else(|| D::Error::custom(format!("missing {k}")));
         let kind: Kind = serde_json::from_value(take("kind")?).map_err(D::Error::custom)?;
         let project: Id = serde_json::from_value(take("project")?).map_err(D::Error::custom)?;
         let iid: Id = serde_json::from_value(take("iid")?).map_err(D::Error::custom)?;
+        let confirm = match m.remove("confirm") {
+            Some(v) => Some(serde_json::from_value::<Sha256Hex>(v).map_err(D::Error::custom)?),
+            None => None,
+        };
         let action: Action = serde_json::from_value(serde_json::Value::Object(m)).map_err(D::Error::custom)?;
         action.check(kind).map_err(D::Error::custom)?;
         Ok(Self {
             kind,
             project,
             iid,
+            confirm,
             action,
         })
     }
@@ -561,6 +657,25 @@ mod tests {
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
+    #[test]
+    fn milestones_are_strict() {
+        let m: GitLabMilestones = de(r#"{"project":7,"q":"v1 & ../x"}"#).unwrap();
+        assert_eq!(m.project.get(), 7);
+        for bad in [
+            r#"{}"#,
+            r#"{"project":0}"#,
+            r#"{"project":"7"}"#,
+            r#"{"project":"7/../8"}"#,
+            r#"{"project":9007199254740992}"#,
+            r#"{"project":7,"q":""}"#,
+            r#"{"project":7,"q":"a\nb"}"#,
+            r#"{"project":7,"q":"a\u202eb"}"#,
+            r#"{"project":7,"state":"closed"}"#,
+        ] {
+            assert!(de::<GitLabMilestones>(bad).is_err(), "{bad}");
+        }
+    }
+
     /// 清單：值的格式、數量、未知欄位
     #[test]
     fn lists_are_strict() {
@@ -568,7 +683,27 @@ mod tests {
         assert!(l.check().is_ok());
         let i: GitLabList = de(r#"{"kind":"issue","state":"merged"}"#).unwrap();
         assert!(i.check().is_err());
+        let l: GitLabList = de(r#"{"kind":"mr","assignee":"bob","reviewer":"carol","milestone":"v1.0 & more","draft":false,"target":"release/1.0","updated":"7d","sort":"created_asc"}"#).unwrap();
+        assert!(l.check().is_ok());
+        let i: GitLabList =
+            de(r#"{"kind":"issue","assignee":"bob","milestone":"v1","updated":"90d","sort":"updated_desc"}"#).unwrap();
+        assert!(i.check().is_ok());
+        for mr_only in [r#""reviewer":"bob""#, r#""draft":true"#, r#""target":"main""#] {
+            let i: GitLabList = de(&format!(r#"{{"kind":"issue",{mr_only}}}"#)).unwrap();
+            assert!(i.check().is_err(), "{mr_only}");
+        }
         for bad in [
+            r#"{"kind":"mr","assignee":"a&scope=all"}"#,
+            r#"{"kind":"mr","reviewer":"None "}"#,
+            r#"{"kind":"mr","milestone":""}"#,
+            r#"{"kind":"mr","milestone":"a\u202eb"}"#,
+            r#"{"kind":"mr","draft":"yes"}"#,
+            r#"{"kind":"mr","target":"../x"}"#,
+            r#"{"kind":"mr","target":"-x"}"#,
+            r#"{"kind":"mr","updated":"2d"}"#,
+            r#"{"kind":"mr","updated":7}"#,
+            r#"{"kind":"mr","sort":"title"}"#,
+            r#"{"kind":"mr","sort":"UPDATED_DESC"}"#,
             r#"{"kind":"MR"}"#,
             r#"{"kind":"mr","state":"Opened"}"#,
             r#"{"kind":"mr","project":0}"#,
@@ -666,6 +801,11 @@ mod tests {
             r#"{"kind":"mr","project":0,"iid":3,"action":"draft","draft":true}"#.into(),
             r#"{"kind":"mr","iid":3,"action":"draft","draft":true}"#.into(),
             r#"{"kind":"mr","project":7,"iid":3,"action":"draft","draft":true,"action":"merge"}"#.into(),
+            r#"{"kind":"mr","project":7,"iid":3,"iid":4,"action":"draft","draft":true}"#.into(),
+            r#"{"kind":"mr","project":7,"iid":3,"\u0069id":4,"action":"draft","draft":true}"#.into(),
+            r#"{"kind":"mr","kind":"mr","project":7,"iid":3,"action":"draft","draft":true}"#.into(),
+            r#"{"kind":"mr","project":7,"iid":3,"action":"draft","action":"draft","draft":true}"#.into(),
+            r#"{"kind":"mr","project":7,"iid":3,"action":"draft","draft":false,"draft":true}"#.into(),
         ] {
             assert!(de::<GitLabUpdate>(&bad).is_err(), "{bad}");
         }
@@ -684,6 +824,46 @@ mod tests {
             .is_err()
         );
         assert!(de::<GitLabUpdate>(&serde_json::json!({"kind":"mr","project":7,"iid":3,"action":"comment","body":"x".repeat(MAX_BODY + 1)}).to_string()).is_err());
+    }
+
+    /// `confirm`：64 個小寫 hex，來回不變；其他格式、`null`、重複的 key 拒絕
+    #[test]
+    fn confirm_is_a_digest() {
+        let with = |c: &str| {
+            de::<GitLabUpdate>(&format!(
+                r#"{{"kind":"mr","project":7,"iid":3,"action":"comment","body":"x","confirm":{c}}}"#
+            ))
+        };
+        let hex = "0a".repeat(32);
+        let u = with(&format!("\"{hex}\"")).unwrap();
+        assert_eq!(u.confirm.as_ref().unwrap().as_str(), hex);
+        assert_eq!(de::<GitLabUpdate>(&serde_json::to_string(&u).unwrap()).unwrap(), u);
+        let up = format!("\"{}\"", hex.to_ascii_uppercase());
+        let long = format!("\"{hex}0\"");
+        let twice = format!("\"{hex}\",\"confirm\":\"{hex}\"");
+        for bad in ["true", "null", "\"\"", "1", up.as_str(), long.as_str(), twice.as_str()] {
+            assert!(with(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// 標題的上限同 GitLab：255 個字元 (不是任務標題的 200)；其他規則不變
+    #[test]
+    fn titles_allow_255_characters() {
+        let edit = |t: &str| {
+            let u = r#"{"kind":"mr","project":7,"iid":3,"action":"edit","updated_at":"2026-12-01T00:00:00Z","title":"#;
+            de::<GitLabUpdate>(&format!("{u}{}}}", serde_json::to_string(t).unwrap()))
+        };
+        let create = |t: &str| {
+            let u = r#"{"kind":"issue","project":7,"iid":3,"action":"create_mr","branch":"uran/x","title":"#;
+            de::<GitLabUpdate>(&format!("{u}{}}}", serde_json::to_string(t).unwrap()))
+        };
+        for n in [1, 200, 201, 255] {
+            edit(&"字".repeat(n)).unwrap();
+            create(&"字".repeat(n)).unwrap();
+        }
+        for bad in ["", "  ", &"a".repeat(256), "a\nb", "a\u{202e}b", "a\u{7}b", "e\u{301}"] {
+            assert!(edit(bad).is_err() && create(bad).is_err(), "{bad:?}");
+        }
     }
 
     /// 序列化後再解析得到同樣的值 (titania 轉給 core 的就是這個)

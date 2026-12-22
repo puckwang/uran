@@ -26,22 +26,23 @@ const SECURITY_DAYS: u16 = 7;
 /// agent repo 的比對內容與大小，整個清單最多等多久
 const REPO_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// GitLab tool → 總覽的類型；留言與連結 repo 依任務的來源 (`kind`：mr、issue) 歸類
+/// GitLab tool → 總覽的類型；留言、回覆與連結 repo 依對象或任務的來源 (`kind`：mr、issue) 歸類
 fn gitlab_kind(op: &str, kind: &str) -> &'static str {
     match op {
         "push" => "push",
-        "clone" | "checkout" | "fetch_discussion" => "pull",
-        "read_issue" | "issue_update" => "issue",
+        "clone" | "checkout" | "fetch_repo" | "fetch_discussion" => "pull",
+        "read_issue" | "list_issues" | "issue_update" => "issue",
         "create_mr"
         | "review"
         | "mr_update"
         | "read_mr"
+        | "list_mrs"
         | "read_threads"
         | "resolve_thread"
         | "mr_versions"
         | "read_reports"
         | "request_related_mrs" => "mr",
-        "comment" | "link_repo" => match kind {
+        "comment" | "comment_on" | "propose_reply" | "link_repo" => match kind {
             "mr" => "mr",
             "issue" => "issue",
             _ => "other",
@@ -134,6 +135,14 @@ pub(super) fn audit_events(lines: &[String], mask: &Masker, now_ms: i64, from_ms
                     .and_then(Value::as_u64)
                     .map(|n| n.to_string())
                     .unwrap_or_default(),
+            ),
+            // 超過每分鐘上限後的失敗不再逐筆記，每分鐘一筆
+            "web_login_failed_suppressed" => push(
+                "login_failed",
+                name(s("user")),
+                "suppressed",
+                String::new(),
+                String::new(),
             ),
             "gitlab" => {
                 let (op, result) = (s("op"), s("result"));
@@ -291,13 +300,16 @@ pub(super) fn dashboard_get(ctx: &Context, store: &Store, mask: &Masker, range: 
         })
         .collect();
     let now = time::now_ms();
-    // 稽核讀不到時不擋整個總覽：這兩個清單為空
-    let lines = super::web::host_lines(ctx, SECURITY_DAYS).unwrap_or_default();
+    // 稽核讀不到時不擋整個總覽：這兩個清單為空，並標示讀不到 (不看起來像沒有事件)
+    let lines = super::web::host_lines(ctx, SECURITY_DAYS);
+    let audit_error = lines.is_err();
+    let lines = lines.unwrap_or_default();
     let ev = audit_events(&lines, mask, now, d.from_ms);
     let system = crate::trend::load(&ctx.home, d.from_ms, d.bucket_ms, d.trend.len());
     to_value(DashboardView {
         agent_meta,
         env_ips,
+        audit_error,
         security: ev.security,
         gitlab: ev.gitlab,
         gitlab_counts: ev.counts,
@@ -426,6 +438,17 @@ mod tests {
         assert!(ev.security.is_empty());
     }
 
+    /// 登入失敗超過每分鐘上限：之後只有「已抑制」的紀錄，總覽仍看得到
+    #[test]
+    fn suppressed_login_failures_are_security_events() {
+        let now = time::parse_rfc3339("2026-12-07T12:00:00Z").unwrap();
+        let line = json!({"ts": time::rfc3339(now - 1_000), "event": "web_login_failed_suppressed",
+            "per_minute": 20, "user": "uran"});
+        let ev = audit_events(&[line.to_string()], &Masker::new(&[]), now, now);
+        let got: Vec<_> = ev.security.iter().map(|e| (&*e.kind, &*e.target, &*e.action)).collect();
+        assert_eq!(got, [("login_failed", "uran", "suppressed")]);
+    }
+
     /// 主機稽核 → 安全事件與 GitLab 操作：類型對應、時間範圍、遮蔽、筆數上限；格式不對與不認得的行略過
     #[test]
     fn audit_lines_become_security_and_gitlab_events() {
@@ -549,6 +572,9 @@ mod tests {
             ("issue_update", "issue"),
             ("create_mr", "mr"),
             ("review", "mr"),
+            ("fetch_repo", "pull"),
+            ("list_mrs", "mr"),
+            ("list_issues", "issue"),
             ("PUSH", "other"),
             ("", "other"),
         ] {
@@ -558,6 +584,10 @@ mod tests {
         assert_eq!(gitlab_kind("comment", "mr"), "mr");
         assert_eq!(gitlab_kind("comment", "issue"), "issue");
         assert_eq!(gitlab_kind("link_repo", "issue"), "issue");
+        assert_eq!(gitlab_kind("comment_on", "mr"), "mr");
+        assert_eq!(gitlab_kind("comment_on", "issue"), "issue");
+        assert_eq!(gitlab_kind("propose_reply", "mr"), "mr");
+        assert_eq!(gitlab_kind("propose_reply", "issue"), "issue");
         assert_eq!(gitlab_kind("comment", "repo"), "other");
         assert_eq!(gitlab_kind("comment", ""), "other");
         assert_eq!(gitlab_kind("search_code", "mr"), "other");

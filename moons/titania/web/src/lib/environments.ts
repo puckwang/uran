@@ -1,0 +1,62 @@
+// 環境的清單 (網域、套件) 與全域白名單的關係：放寬的比較、加入全域白名單對哪些環境沒有作用；純函式 (可單元測試)
+
+import { ECOSYSTEMS, type Ecosystem, type EnvironmentView, type LearnCandidate, type NetworkEntry } from "../api/types";
+import { splitPort } from "./validate";
+
+export type EnvLists = Pick<EnvironmentView, "domains_mode" | "domains" | "packages_mode" | Ecosystem>;
+
+const KINDS = ["domains", ...ECOSYSTEMS] as const;
+const LABEL: Record<(typeof KINDS)[number], string> = { domains: "網域", npm: "npm", nuget: "NuGet", pypi: "PyPI" };
+const modeOf = (e: EnvLists, k: (typeof KINDS)[number]) => (k === "domains" ? e.domains_mode : e.packages_mode);
+/** 有作用的自己的清單 (繼承全域時不使用) */
+const own = (e: EnvLists, k: (typeof KINDS)[number]): readonly string[] => (modeOf(e, k) === "inherit" ? [] : e[k]);
+const usesGlobal = (e: EnvLists, k: (typeof KINDS)[number]) => modeOf(e, k) !== "ignore";
+
+/** 從「只用自己的」改成也用全域白名單的種類 */
+function addedGlobal(before: EnvLists, after: EnvLists): string[] {
+  const added = (k: (typeof KINDS)[number]) => !usesGlobal(before, k) && usesGlobal(after, k);
+  return [added("domains") ? "全域的網域白名單" : "", added("npm") ? "全域的套件白名單" : ""].filter(Boolean);
+}
+
+/** 儲存環境前要確認的放寬 (同全域白名單與 CLI 的 `--yes`)：改成也用全域白名單、新增含子網域或 `*` 的項目 */
+export function wideAdditions(before: EnvLists, after: EnvLists): string[] {
+  const wide = (k: (typeof KINDS)[number], x: string) => (k === "domains" ? x.startsWith(".") || splitPort(x).port !== null : x.includes("*"));
+  return [...addedGlobal(before, after), ...KINDS.flatMap((k) => own(after, k).filter((x) => wide(k, x) && !own(before, k).includes(x)).map((x) => (k === "domains" ? (x.startsWith(".") ? `${x} (含子網域)` : `${x} (任何 TCP 連線)`) : `${LABEL[k]} ${x}`)))];
+}
+
+/** 列出的項目最多幾個 */
+const MAX_LISTED = 5;
+
+/**
+ * Agent 從 `from` 換到 `to` 多出來的範圍 (儲存前確認)。前端沒有讀全域白名單，`to` 自己的項目可能已在其中，
+ * 寧可多問；讀不到其中一個環境時也要確認
+ */
+export function moveWidens(from: (EnvLists & Pick<EnvironmentView, "ssh">) | undefined, to: (EnvLists & Pick<EnvironmentView, "ssh">) | undefined): string[] {
+  if (!from || !to) return ["可能多出的網域與套件 (讀不到環境的設定)"];
+  return [
+    ...addedGlobal(from, to),
+    ...KINDS.flatMap((k) => {
+      const more = own(to, k).filter((x) => !own(from, k).includes(x));
+      return more.length === 0 ? [] : [`${LABEL[k]} ${more.slice(0, MAX_LISTED).join("、")}${more.length > MAX_LISTED ? ` 等 ${more.length} 個` : ""}`];
+    }),
+    ...to.ssh.filter((x) => !from.ssh.includes(x)).map((x) => `SSH 登入 ${x}`),
+  ];
+}
+
+const covers = (entry: string, domain: string) => (entry.startsWith(".") ? domain === entry.slice(1) || domain.endsWith(entry) : domain === entry);
+
+/** 網域是否已被白名單涵蓋 (含子網域的項目以 `.` 開頭，也涵蓋網域本身)；只有暫停中的項目涵蓋時為 `paused` */
+export function domainCovered(domain: string, list: readonly NetworkEntry[] | null | undefined): boolean | "paused" {
+  const hit = (list ?? []).filter((e) => covers(e.domain, domain));
+  return hit.some((e) => !e.paused) || (hit.length > 0 && "paused");
+}
+
+/** 環境自己的清單已允許這個網域 */
+export const envHasDomain = (e: EnvLists, domain: string): boolean => own(e, "domains").some((x) => covers(x, domain));
+/** 環境自己的清單已允許這個套件 */
+export const envHasPackage = (e: EnvLists, eco: Ecosystem, name: string): boolean => own(e, eco).includes(name);
+
+/** 加入全域白名單後仍會被擋的環境：下載過這個套件，但只用自己的清單 */
+export function unaffectedEnvs(c: Pick<LearnCandidate, "ecosystem" | "name" | "clients">, envs: readonly EnvironmentView[]): string[] {
+  return envs.filter((e) => c.clients.includes(e.name) && e.packages_mode === "ignore" && !envHasPackage(e, c.ecosystem, c.name)).map((e) => e.name);
+}

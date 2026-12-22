@@ -4,9 +4,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::{Context, agent, build, daemon};
-use crate::assets;
+use crate::assets::{self, SERVICES_STAMP};
 use crate::cli::Service;
 use crate::config;
+use crate::engine::Kind;
 use crate::error::{Error, Result};
 use crate::home;
 use crate::lock::{self, Lock};
@@ -15,8 +16,6 @@ use crate::time::{self, DAY_MS};
 
 /// image 的輸入 hash (見 [`build_hash`])；不同就重建
 const BUILD_STAMP: &str = "state/build.stamp";
-/// agent 以外的服務設定 (compose、設定檔、啟用的服務) 的 hash；不同就重建這些服務
-const SERVICES_STAMP: &str = "state/services.stamp";
 /// agent 容器的輸入 (image、compose、compose 變數：token、路徑、身分) 的 hash；不同就重建 agent
 const AGENT_STAMP: &str = "state/agent.stamp";
 
@@ -38,10 +37,26 @@ const IMAGES: [&str; 6] = [
 /// WebUI (web.enabled 時才建置)
 const TITANIA_IMAGE: &str = "localhost/uran-titania:latest";
 
+/// daemon 也會執行的 compose 與引擎指令的時間上限：引擎卡住 (VM 休眠、Docker Desktop 更新) 時不會一直持有全域鎖
+const UP_TIMEOUT: Duration = Duration::from_secs(600);
+#[cfg(not(test))]
+const STOP_TIMEOUT: Duration = Duration::from_secs(60);
+#[cfg(not(test))]
+const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const STOP_TIMEOUT: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// 查詢引擎的狀態 (`ps`)：最多 [`QUERY_TIMEOUT`]
+fn query(cmd: &mut std::process::Command) -> Result<String> {
+    process::output_timeout(cmd, QUERY_TIMEOUT)
+}
+
 /// `uran start`：image 缺少或過期就建置，服務缺少或設定改變就啟動。
 /// 任何步驟失敗都中止 (不沿用舊 image)；同時只有一個程序在做 (全域鎖)。
 /// `rebuild`：agent image 不用快取重建 (取得最新的 Claude Code) 並重建 agent 容器；有 session 時拒絕。
-pub fn start(ctx: &Context, rebuild: bool) -> Result<()> {
+pub fn start(ctx: &mut Context, rebuild: bool) -> Result<()> {
     let rebuild_note = " (--rebuild recreates the agent container)";
     if rebuild {
         // 先檢查一次：不必準備路徑或等待鎖就能回報
@@ -55,42 +70,110 @@ pub fn start(ctx: &Context, rebuild: bool) -> Result<()> {
         );
     }
     let _lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 900)?;
+    if ctx.reload()? {
+        agent::prepare(ctx)?;
+    }
     if rebuild {
         // session 在持有全域鎖時登記：取得鎖後再確認一次
         require_no_sessions(&ctx.path(home::STATE), rebuild_note)?;
         rebuild_agent(ctx)?;
     }
-    start_locked(ctx)?;
+    let failed = start_locked(ctx)?;
     // core daemon：接上 miranda (與啟用時的 oberon) 的控制通道；失敗時 `uran start` 失敗。
     // daemon 啟動時讀入 GitLab 設定與秘密：改變時重啟 daemon
-    daemon::restart_if_changed(ctx)?;
+    let deferred = daemon::restart_if_changed(ctx)?;
+    retry_webui(ctx)?;
     daemon::ensure_running(ctx)?;
     warn_if_image_stale(ctx);
     warn_terms(ctx);
+    warn_webui(ctx, deferred);
+    if !failed.is_empty() {
+        return Err(Error::new(format!(
+            "uran is running, but {} did not start (see the warnings above); fix it and run `uran start` again",
+            failed.join(", ")
+        )));
+    }
     println!("uran is running (uran agent to open a session, uran stop to stop)");
     Ok(())
 }
 
+/// 執行中的 daemon 沒能啟動 WebUI (例如 port 被占用) 時重啟它再試一次：設定沒變時 daemon 不會自己重試。
+/// 有回合在跑時不重啟 (之後的 [`warn_webui`] 說明原因)
+fn retry_webui(ctx: &Context) -> Result<()> {
+    if ctx.cfg.web.enabled
+        && let Ok(Some(pid)) = daemon::running(ctx)
+        && matches!(super::web::failure(ctx, pid), Some(Some(_)))
+        && agent::live_turns(&ctx.path(home::STATE)) == 0
+    {
+        eprintln!("[uran] restarting the core daemon (the WebUI did not start)");
+        daemon::stop(ctx)?;
+    }
+    Ok(())
+}
+
+/// WebUI 啟用但沒有啟動時警告並附上原因：等剛啟動的 daemon 回報 (最多 5 秒)。
+/// `deferred`：daemon 延後重啟，仍是舊版 (可能不會回報)，沒有回報時不等也不當成沒有啟動
+fn warn_webui(ctx: &Context, deferred: bool) {
+    if !ctx.cfg.web.enabled {
+        return;
+    }
+    for _ in 0..if deferred { 1 } else { 50 } {
+        if let Ok(Some(pid)) = daemon::running(ctx)
+            && let Some(result) = super::web::failure(ctx, pid)
+        {
+            if let Some(why) = result {
+                eprintln!("[uran] warning: the WebUI is not running: {why}; fix it and run `uran start` again");
+            }
+            return;
+        }
+        if !deferred {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    if deferred {
+        eprintln!("[uran] the WebUI is updated when the core daemon restarts");
+        return;
+    }
+    eprintln!("[uran] warning: no report about the WebUI from the core daemon; see `uran logs daemon`");
+}
+
 /// 仍有 agent session 時拒絕 (重建或停止 agent 容器會中斷它們)。
 fn require_no_sessions(state: &Path, why: &str) -> Result<()> {
-    match (agent::live_sessions(state), agent::live_auto_sessions(state)) {
+    match (agent::live_sessions(state), agent::live_turns(state)) {
         (0, _) => Ok(()),
         (n, 0) => Err(Error::new(format!(
             "{n} agent session(s) are open; exit them first{why}"
         ))),
-        (n, auto) => Err(Error::new(format!(
-            "{n} agent session(s) are open ({auto} started by auto mode: `uran auto stop`); exit them first{why}"
+        (n, turns) => Err(Error::new(format!(
+            "{n} agent session(s) are open ({turns} running a task or chat turn: stop them in the WebUI or with `uran chat stop <id>`); exit them first{why}"
         ))),
     }
 }
 
-/// agent image 不用快取重建，之後由 [`ensure_services`] 重建 agent 容器 (刪掉 agent.stamp)。
+/// agent image 不用快取重建，之後由 [`ensure_services`] 重建 agent 容器 (刪掉所有 Environment 的 stamp：
+/// 執行中的下次使用或「套用」時重建，停止的啟動時重建)。
 /// 其他 image 照常 (由 [`ensure_images`] 依輸入判斷)；它們之後的建置會沿用這次新建的 agent 層。
 /// 建置失敗時舊的 image 與容器不動。
 fn rebuild_agent(ctx: &Context) -> Result<()> {
     eprintln!("[uran] rebuilding the agent image without cache (latest Claude Code; this can take several minutes)");
     build::rebuild_agent(ctx)?;
-    let _ = std::fs::remove_file(ctx.path(AGENT_STAMP));
+    clear_agent_stamps(&ctx.path(home::STATE))
+}
+
+/// 刪掉每個 Environment 的 agent 容器的 stamp (`agent.stamp`、`agent-<名稱>.stamp`)：image 換了，但 stamp 只含
+/// 內嵌輸入的 hash，不刪就會當成沒有改變
+fn clear_agent_stamps(state: &Path) -> Result<()> {
+    let io = |e| Error::io(state.display(), e);
+    for entry in std::fs::read_dir(state).map_err(io)? {
+        let entry = entry.map_err(io)?;
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|n| n == "agent.stamp" || n.starts_with("agent-") && n.ends_with(".stamp"))
+        {
+            std::fs::remove_file(entry.path()).map_err(|e| Error::io(entry.path().display(), e))?;
+        }
+    }
     Ok(())
 }
 
@@ -280,6 +363,31 @@ fn label_note(label: &str) -> String {
     }
 }
 
+/// `uran status` 的 Claude 設定一行的結尾：每個執行中的 Environment 的掛載配置；不符的逐一列出，
+/// 沒有執行中的不顯示
+fn mounts_status(checked: &[(String, Layout, Result<()>)]) -> String {
+    let mut out = String::new();
+    for (_, _, r) in checked {
+        if let Err(e) = r {
+            out.push_str(&format!(
+                "; WARNING: {} (exit all sessions and run `uran start`)",
+                crate::sanitize::terminal_safe(&e.0)
+            ));
+        }
+    }
+    for (env, layout, r) in checked {
+        if r.is_ok() && *layout == Layout::AgentEditing {
+            out.push_str(&format!(
+                "; agents can change CLAUDE.md and settings.json of {env} (uran env claude {env} stop)"
+            ));
+        }
+    }
+    if out.is_empty() && !checked.is_empty() {
+        out.push_str("; mounted read-only");
+    }
+    out
+}
+
 /// `uran status` 的 npm 冷卻期一行 (下次建置時生效)。
 pub fn cooldown_status(days: u32) -> String {
     match days {
@@ -321,8 +429,8 @@ pub fn warn_if_image_stale(ctx: &Context) {
     }
 }
 
-/// 呼叫端已持有全域鎖，並已呼叫 [`agent::prepare`]。
-pub fn start_locked(ctx: &Context) -> Result<()> {
+/// 呼叫端已持有全域鎖，並已呼叫 [`agent::prepare`]。回傳沒有啟動的常駐 Environment (已印出原因)
+pub fn start_locked(ctx: &Context) -> Result<Vec<String>> {
     ensure_images(ctx)?;
     ensure_services(ctx)
 }
@@ -330,7 +438,7 @@ pub fn start_locked(ctx: &Context) -> Result<()> {
 /// `uran agent` 用：GitLab 設定或秘密改變時重啟 daemon (與 `uran start` 相同)，再確認它在執行；
 /// 失敗時只警告 (Task List 是選用功能，不影響對話)。呼叫端持有全域鎖。
 pub fn ensure_daemon_or_warn(ctx: &Context) {
-    if let Err(e) = daemon::restart_if_changed(ctx).and_then(|()| daemon::ensure_running(ctx)) {
+    if let Err(e) = daemon::restart_if_changed(ctx).and_then(|_| daemon::ensure_running(ctx)) {
         eprintln!("[uran] warning: {e}; Task List tools (MCP) are unavailable until `uran start` succeeds");
     }
 }
@@ -355,8 +463,18 @@ fn write_stamp(ctx: &Context, rel: &str, value: &str) -> Result<()> {
     home::write_atomic(&ctx.path(rel), format!("{value}\n").as_bytes())
 }
 
+/// 套用變更前刪掉 stamp：中斷時容器可能已用新設定，之後改回原設定也要再重建。刪不掉時失敗 (不套用)：
+/// 留著的舊紀錄會讓改回原設定被當成已套用
+fn clear_stamp(ctx: &Context, rel: &str) -> Result<()> {
+    let p = ctx.path(rel);
+    match std::fs::remove_file(&p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::io(p.display(), e)),
+        _ => Ok(()),
+    }
+}
+
 /// image 的輸入：內嵌原始碼 ([`assets::image_inputs_hash`]) 與 agent image 的 build arg (`agent.apt_packages`、
-/// `agent.npm_min_age_days`、`agent.lsp`)。
+/// `agent.npm_min_age_days`、`agent.lsp`、有沒有 SSH 金鑰)。
 /// 清單不合法時失敗 (不建置)。
 fn build_hash(ctx: &Context) -> Result<String> {
     let mut buf = assets::image_inputs_hash().into_bytes();
@@ -369,6 +487,8 @@ fn build_hash(ctx: &Context) -> Result<String> {
     // WebUI 啟用時才建置 titania：啟用後第一次 `uran start` 要重新建置
     buf.push(0);
     buf.push(u8::from(ctx.cfg.web.enabled));
+    // 有第一把 SSH 金鑰時才安裝 openssh-client
+    buf.push(u8::from(!ctx.cfg.ssh.is_empty()));
     Ok(assets::sha256_hex(&buf))
 }
 
@@ -385,8 +505,8 @@ fn ensure_images(ctx: &Context) -> Result<()> {
         return Ok(());
     }
     eprintln!("[uran] building images (first run or after an update; this can take several minutes)");
-    // 先刪掉 stamp：建置中斷時下次一定重建
-    let _ = std::fs::remove_file(ctx.path(BUILD_STAMP));
+    // 建置中斷時下次一定重建
+    clear_stamp(ctx, BUILD_STAMP)?;
     build::run(ctx)?;
     write_stamp(ctx, BUILD_STAMP, &want)
 }
@@ -401,8 +521,9 @@ fn hash_files(ctx: &Context, buf: &mut Vec<u8>, files: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// agent 以外的服務設定的 hash：image 的輸入、`build/` 的 compose 與 config、啟用的服務、
-/// workspace 的位置 (oberon 掛載它；agent 的部分在 compose 變數裡)。
+/// agent 以外的服務設定的 hash，每行一個 (`<名稱> <hash>`)：`base` 為 image 的輸入、compose、啟用的服務、oberon 的
+/// 白名單與 workspace 的位置 (oberon 掛載它；agent 的部分在 compose 變數裡)；`egress`、`portia` 為可單獨套用的服務
+/// ([`apply`]、[`recreate`]) 自己的設定檔。分開記錄：只套用其中一個時，其他還沒套用的變更仍由 `uran start` 套用
 fn services_hash(ctx: &Context) -> Result<String> {
     let mut buf = assets::image_inputs_hash().into_bytes();
     for s in ctx.services() {
@@ -411,9 +532,34 @@ fn services_hash(ctx: &Context) -> Result<String> {
     }
     buf.extend_from_slice(agent::workspace_path(&ctx.cfg)?.as_os_str().as_encoded_bytes());
     buf.push(0);
+    hash_files(
+        ctx,
+        &mut buf,
+        &["compose.yml", "compose.podman.yml", assets::ALLOWLIST_OBERON],
+    )?;
+    let mut lines = vec![format!("base {}", assets::sha256_hex(&buf))];
+    for s in [Service::Egress, Service::Portia] {
+        lines.push(format!("{} {}", s.name(), service_hash(ctx, s)?));
+    }
+    Ok(lines.join("\n"))
+}
+
+/// 可單獨套用的服務 (egress、portia) 自己的設定檔的 hash
+fn service_hash(ctx: &Context, service: Service) -> Result<String> {
+    let build = ctx.home.build_dir();
+    let mut buf = Vec::new();
+    if service == Service::Egress {
+        hash_files(ctx, &mut buf, &[assets::ALLOWLIST])?;
+        for (host, inside) in egress_files(ctx)? {
+            buf.extend_from_slice(inside.as_bytes());
+            buf.push(0);
+            buf.extend_from_slice(&std::fs::read(&host).map_err(|e| Error::io(host.display(), e))?);
+            buf.push(0);
+        }
+        return Ok(assets::sha256_hex(&buf));
+    }
     // Portia 的憑證 (單檔 bind mount：換了要重建 portia) 與 agent 信任的 CA
     // 私有 registry 的憑證與 CA (Portia 只在啟動時讀取)
-    let build = ctx.home.build_dir();
     for f in crate::tls::published(&build)
         .into_iter()
         .chain(assets::registry_files(&build))
@@ -423,18 +569,20 @@ fn services_hash(ctx: &Context) -> Result<String> {
         buf.extend_from_slice(&std::fs::read(&f).unwrap_or_default());
         buf.push(0);
     }
-    hash_files(
-        ctx,
-        &mut buf,
-        &[
-            "compose.yml",
-            "compose.podman.yml",
-            assets::ALLOWLIST,
-            assets::ALLOWLIST_OBERON,
-            assets::PORTIA,
-        ],
-    )?;
+    hash_files(ctx, &mut buf, &[assets::PORTIA])?;
     Ok(assets::sha256_hex(&buf))
+}
+
+/// `service` 上次套用的設定檔就是現在的 (沒有紀錄時為 `false`)
+fn stamped(ctx: &Context, service: Service) -> Result<bool> {
+    let line = format!("{} {}", service.name(), service_hash(ctx, service)?);
+    Ok(read_stamp(ctx, SERVICES_STAMP).lines().any(|l| l == line))
+}
+
+/// 只套用了 `service` (`hash`：套用前的 [`service_hash`])：stamp 只更新它的那一行。其他行保留舊的，
+/// 還沒套用的變更 (其他服務、compose、image) 下次 `uran start` 才會套用；沒有這一行 (舊版的 stamp、還沒啟動過) 時不動
+fn stamp_service(ctx: &Context, service: Service, hash: &str) -> Result<()> {
+    assets::set_stamp_line(&ctx.home.root, service.name(), hash)
 }
 
 /// agent 容器的 hash：image 的輸入、compose、compose 變數 (值的 hash)、使用者層級的 Claude 設定的內容
@@ -642,7 +790,7 @@ fn non_agent(ctx: &Context) -> Vec<Service> {
 }
 
 pub(super) fn running_services(ctx: &Context) -> Result<Vec<String>> {
-    let out = process::output(ctx.compose_all()?.args(["ps", "--services", "--status", "running"]))?;
+    let out = query(ctx.compose_all()?.args(["ps", "--services", "--status", "running"]))?;
     Ok(out
         .lines()
         .map(|l| l.trim().to_string())
@@ -681,16 +829,26 @@ fn required(services: Vec<Service>, default_locked: bool) -> Vec<Service> {
         .collect()
 }
 
+/// [`up`]，成功後記下 stamp；重建前先刪掉 ([`clear_stamp`])
+fn up_stamped(ctx: &Context, services: &[Service], force: bool, want: &str) -> Result<()> {
+    if force {
+        clear_stamp(ctx, SERVICES_STAMP)?;
+    }
+    up(ctx, services, force)?;
+    write_stamp(ctx, SERVICES_STAMP, want)
+}
+
 /// 服務與 agent 分開判斷：agent 內有 session 時，其他服務照樣套用新設定 (白名單、Portia、image)，
 /// 只有 agent 容器沿用 (重建會中斷 session)。
-fn ensure_services(ctx: &Context) -> Result<()> {
+/// 常駐的 Environment 啟動失敗時繼續其他的，回傳失敗的名稱 (default 失敗時中止)
+fn ensure_services(ctx: &Context) -> Result<Vec<String>> {
     check_single_instance(ctx)?;
+    check_previous_engine(ctx)?;
     let services = non_agent(ctx);
     let want = services_hash(ctx)?;
     let running = all_running(ctx, &services)?;
     if let Some(force) = up_plan(running, read_stamp(ctx, SERVICES_STAMP) != want) {
-        up(ctx, &services, force)?;
-        write_stamp(ctx, SERVICES_STAMP, &want)?;
+        up_stamped(ctx, &services, force, &want)?;
     }
     // 誘餌檔鎖住的 default 不啟動 (其他服務與 Environment 照常，require_services 不要求它；
     // default 的 session 與 Auto 在 ensure_environment 拒絕)
@@ -699,25 +857,45 @@ fn ensure_services(ctx: &Context) -> Result<()> {
         Err(e) => eprintln!("warning: {}", e.0),
     }
     // 常駐的 Environment 一併啟動；已刪除的 Environment 的容器移除
-    for env in crate::agents::environment_names(&ctx.cfg.environments)
+    let always = crate::agents::environment_names(&ctx.cfg.environments)
         .into_iter()
         .skip(1)
-    {
-        if crate::agents::environment(&ctx.cfg.environments, &env).is_some_and(|e| e.lifecycle == "always") {
-            if let Err(e) = super::decoy::check_unlocked(&ctx.home, &env) {
-                eprintln!("warning: {}", e.0);
-                continue;
-            }
-            ensure_agent_container(ctx, &env)?;
+        .filter(|env| crate::agents::environment(&ctx.cfg.environments, env).is_some_and(|e| e.lifecycle == "always"))
+        .collect();
+    let failed = start_each(always, |env| {
+        if let Err(e) = super::decoy::check_unlocked(&ctx.home, env) {
+            eprintln!("warning: {}", e.0);
+            return Ok(());
         }
-    }
+        ensure_agent_container(ctx, env)
+    });
     remove_stale_environments(ctx)?;
-    require_services(ctx)
+    require_services(ctx)?;
+    Ok(failed)
+}
+
+/// 逐一啟動；一個失敗時警告並繼續，回傳失敗的名稱
+fn start_each(envs: Vec<String>, start: impl Fn(&str) -> Result<()>) -> Vec<String> {
+    envs.into_iter()
+        .filter(|env| match start(env) {
+            Ok(()) => false,
+            Err(e) => {
+                eprintln!(
+                    "[uran] warning: environment {env}: {}",
+                    crate::sanitize::terminal_safe(&e.0)
+                );
+                true
+            }
+        })
+        .collect()
 }
 
 /// 一個 Environment 的 agent 容器 (`default` 為 compose 的 `agent`，其他在 `compose.environments.yml`)：
 /// 沒在執行、設定改變或掛載配置不符時建立或重建；仍有這個 Environment 的 session 時沿用 (掛載不符時拒絕)。
+/// 同一個 Environment 同時只有一個呼叫端在做：後面的等前面的完成，再重新判斷 (不會重建剛建立好的容器)
 pub fn ensure_agent_container(ctx: &Context, env: &str) -> Result<()> {
+    let lock = container_lock(env);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     // 誘餌檔被碰到後鎖住的 Environment：使用者確認前不啟動
     super::decoy::check_unlocked(&ctx.home, env)?;
     let service = crate::agents::service(env);
@@ -735,12 +913,13 @@ pub fn ensure_agent_container(ctx: &Context, env: &str) -> Result<()> {
         .flatten();
     let broken_any = broken.is_some();
     if agent_running && !changed && !broken_any {
+        ensure_signer(ctx, env, false);
         return Ok(());
     }
-    let sessions = agent::live_session_list(&ctx.path(home::STATE))
-        .iter()
-        .filter(|s| s.environment == env)
-        .count();
+    if agent_running {
+        wait_for_session(ctx, env);
+    }
+    let sessions = sessions_in(ctx, env);
     if agent_running && sessions > 0 {
         if let Some(e) = broken {
             audit_broken(ctx, env, &e);
@@ -753,13 +932,14 @@ pub fn ensure_agent_container(ctx: &Context, env: &str) -> Result<()> {
         eprintln!(
             "[uran] the agent container of {env} needs to be recreated (image, token or settings changed); {sessions} session(s) are open, so it is kept. Exit them and run `uran start` to apply"
         );
+        ensure_signer(ctx, env, false);
         return Ok(());
     }
     if let Some(e) = broken {
         audit_broken(ctx, env, &e);
         eprintln!("[uran] recreating the agent container of {env}: {}", e.0);
     }
-    let _ = std::fs::remove_file(ctx.path(&stamp));
+    clear_stamp(ctx, &stamp)?;
     // 掛載點在 agent 可寫的位置：建立容器前再確認一次，建立後以 mountinfo 驗證
     agent::prepare_claude_mountpoints(&ctx.home)?;
     crate::claude::ensure_environment_memory(&ctx.home, env)?;
@@ -768,19 +948,64 @@ pub fn ensure_agent_container(ctx: &Context, env: &str) -> Result<()> {
     let force = up_plan(agent_running, changed || broken_any).unwrap_or(true);
     let mut cmd = ctx.compose_all()?;
     cmd.args(up_args(force)).arg(&service);
-    process::run(&mut cmd)?;
+    process::run_timeout(&mut cmd, UP_TIMEOUT)?;
     if let Err(e) = verify_container(ctx, &container, layout) {
         audit_broken(ctx, env, &e);
-        let _ = process::run(ctx.compose_all()?.args(["rm", "-s", "-f", &service]));
+        let _ = process::run_timeout(ctx.compose_all()?.args(["rm", "-s", "-f", &service]), STOP_TIMEOUT);
         return Err(Error::new(format!(
             "{}; the agent container of {env} was removed. Run `uran start` again (a mountpoint under ~/.uran/agent may have been replaced)",
             e.0
         )));
     }
+    // 簽章容器隨 agent 容器啟動 (depends_on)
+    ensure_signer(ctx, env, true);
     // 這個容器掛載的 plugin (session 只帶這些 --plugin-dir：之後加入的要等容器重建才會掛進去)
     let plugins = crate::claude::installed_plugins(&ctx.home);
     write_stamp(ctx, &plugins_stamp(env), &plugins.join("\n"))?;
     write_stamp(ctx, &stamp, &want)
+}
+
+/// 有 SSH 金鑰的 Environment：簽章容器沒在執行，或金鑰與上次載入時不同 (移除最後一把後再加入) 時重建並載入金鑰。
+/// 沒在執行而 image 還沒以目前的設定建置時 (加入第一把後還沒 `uran start`，image 沒有 ssh-agent) 不啟動：起不來。
+/// `started`：agent 容器剛建立，簽章容器可能也剛啟動 (記憶體沒有金鑰)，一律載入。
+/// 不動 agent 容器 (socket 在共用的 volume)。失敗時 agent 照常可用，載入由 daemon 再試，啟動由下一次 `uran start`
+fn ensure_signer(ctx: &Context, env: &str, started: bool) {
+    if !crate::ssh::enabled(&ctx.cfg, env) {
+        return;
+    }
+    let service = crate::ssh::service(env);
+    let (stamp, want) = (signer_stamp(env), super::ssh::stamp(ctx, env));
+    let apply = || -> Result<()> {
+        let running = running_services(ctx)?.contains(&service);
+        if !running && read_stamp(ctx, BUILD_STAMP) != build_hash(ctx)? {
+            return Ok(());
+        }
+        if read_stamp(ctx, &stamp) != want || !running {
+            clear_stamp(ctx, &stamp)?;
+            process::run_timeout(ctx.compose_all()?.args(up_args(true)).arg(&service), UP_TIMEOUT)?;
+            write_stamp(ctx, &stamp, &want)?;
+        } else if !started {
+            return Ok(());
+        }
+        super::ssh::load(ctx, env)
+    };
+    if let Err(e) = apply() {
+        eprintln!("[uran] ssh: {}", e.0);
+    }
+}
+
+fn signer_stamp(env: &str) -> String {
+    format!("state/ssh-{env}.stamp")
+}
+
+/// `uran ssh add|remove` 已對執行中的簽章容器載入或收回金鑰：更新紀錄，下一個回合不必重建 (會清掉其他 session 正在用的)。
+/// `before`：變更前的 [`super::ssh::stamp`]。與紀錄不同時 (例如先前收不回來) 不更新：容器內可能是舊的限定，仍要重建
+pub fn signer_changed(ctx: &Context, env: &str, before: &str) -> Result<()> {
+    let stamp = signer_stamp(env);
+    if read_stamp(ctx, &stamp) == before {
+        write_stamp(ctx, &stamp, &super::ssh::stamp(ctx, env))?;
+    }
+    Ok(())
 }
 
 fn plugins_stamp(env: &str) -> String {
@@ -814,29 +1039,46 @@ fn env_stamp(ctx: &Context, env: &str) -> Result<(String, String)> {
         format!("state/agent-{env}.stamp")
     };
     let editing = crate::env_claude::editing(&ctx.home, env);
-    let want = assets::sha256_hex(format!("{}\0{env}\0{editing}", agent_hash(ctx)?).as_bytes());
+    // 有沒有 SSH 金鑰改變 socket 的掛載
+    let ssh = if crate::ssh::enabled(&ctx.cfg, env) {
+        "\0ssh"
+    } else {
+        ""
+    };
+    let want = assets::sha256_hex(format!("{}\0{env}\0{editing}{ssh}", agent_hash(ctx)?).as_bytes());
     Ok((stamp, want))
 }
 
-/// 執行中、但設定已改變需要重建的 Environment 容器 (系統頁的「套用」)
-pub fn outdated_environments(ctx: &Context) -> Vec<uran_web_proto::admin::OutdatedEnv> {
-    let Ok(cfg) = crate::config::Config::load_readonly(&ctx.home) else {
-        return Vec::new();
-    };
+/// 執行中、但設定已改變需要重建的 Environment 容器 (系統頁的「套用」)；查不到 (引擎沒有回應等) 時為錯誤，不當成沒有
+pub fn outdated_environments(ctx: &Context) -> Result<Vec<uran_web_proto::admin::OutdatedEnv>> {
+    let cfg = crate::config::Config::load_readonly(&ctx.home)?;
     let fresh = super::web::fresh(ctx, cfg.clone());
-    let Ok(running) = running_services(&fresh) else {
-        return Vec::new();
-    };
+    let running = running_services(&fresh)?;
     let sessions = agent::live_session_list(&ctx.path(home::STATE));
-    crate::agents::environment_names(&cfg.environments)
-        .into_iter()
-        .filter(|env| running.contains(&crate::agents::service(env)))
-        .filter(|env| env_stamp(&fresh, env).is_ok_and(|(stamp, want)| read_stamp(&fresh, &stamp) != want))
-        .map(|env| uran_web_proto::admin::OutdatedEnv {
-            sessions: sessions.iter().filter(|s| s.environment == env).count() as u32,
-            environment: env,
-        })
-        .collect()
+    let mut out = Vec::new();
+    for env in crate::agents::environment_names(&cfg.environments) {
+        if !running.contains(&crate::agents::service(&env)) {
+            continue;
+        }
+        let (stamp, want) = env_stamp(&fresh, &env)?;
+        if read_stamp(&fresh, &stamp) != want {
+            out.push(uran_web_proto::admin::OutdatedEnv {
+                sessions: sessions.iter().filter(|s| s.environment == env).count() as u32,
+                environment: env,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// 沒有持有全域鎖的呼叫端 (系統頁的「套用」、「讓 Agent 修改」的開關) 重建容器：取得全域鎖後再做，不和 `uran start`、
+/// `uran agent` 同時重建同一個容器；其他 uran 持有時回錯誤 (之後再試)。
+/// 有 session 而沿用舊容器時為 `false` (還沒套用)
+pub fn recreate_environment(ctx: &Context, env: &str) -> Result<bool> {
+    let _lock = Lock::acquire_at(&ctx.path(lock::START_FILE), "another uran is starting services")?;
+    ensure_agent_container(ctx, env)?;
+    let (stamp, want) = env_stamp(ctx, env)?;
+    Ok(read_stamp(ctx, &stamp) == want)
 }
 
 /// `uran agent`、Auto 開始前：這個 Environment 的容器在執行 (閒置停止的會再啟動)
@@ -844,7 +1086,72 @@ pub fn ensure_environment(ctx: &Context, env: &str) -> Result<()> {
     if crate::agents::environment(&ctx.cfg.environments, env).is_none() {
         return Err(Error::new(format!("no environment {env}")));
     }
-    ensure_agent_container(ctx, env)
+    #[cfg(test)]
+    if TEST_READY.get() {
+        return Ok(());
+    }
+    // 開始前後都標記：閒置停止正在停這個容器時等它停完 (之後看到沒在執行而啟動)，之後也不會在 session 登記前停掉它
+    mark_used(env);
+    let ready = ensure_agent_container(ctx, env);
+    mark_used(env);
+    if ready.is_ok() {
+        READY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(env.to_string(), std::time::Instant::now());
+    }
+    ready
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 這個測試 thread 的 Environment 一律當成已啟動 (不呼叫容器引擎)
+    pub static TEST_READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 每個 Environment 的 [`ensure_agent_container`] 的鎖 (同一個程序內；CLI 與 daemon 之間以全域鎖互斥)
+fn container_lock(env: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
+    static LOCKS: std::sync::Mutex<std::collections::BTreeMap<String, std::sync::Arc<std::sync::Mutex<()>>>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    LOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(env.to_string())
+        .or_default()
+        .clone()
+}
+
+/// [`ensure_environment`] 確認容器可用的時間 (之後呼叫端馬上開始 session)
+static READY: std::sync::Mutex<std::collections::BTreeMap<String, std::time::Instant>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// 確認容器可用到 session 登記之間最多等多久
+const SESSION_GRACE: Duration = Duration::from_secs(5);
+
+/// 重建執行中的容器之前：剛確認可用、session 還沒登記的回合先讓它登記 (登記後容器沿用，回合不會被中斷)
+fn wait_for_session(ctx: &Context, env: &str) {
+    let ready = READY.lock().unwrap_or_else(|e| e.into_inner()).get(env).copied();
+    while ready.is_some_and(|t| t.elapsed() < SESSION_GRACE) && sessions_in(ctx, env) == 0 {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Environment 執行中的 session 數
+fn sessions_in(ctx: &Context, env: &str) -> usize {
+    agent::live_session_list(&ctx.path(home::STATE))
+        .iter()
+        .filter(|s| s.environment == env)
+        .count()
+}
+
+/// Environment 最後一次要開始 session 的時間 (daemon 內；`uran agent` 以全域鎖互斥)。
+/// 閒置停止在停止容器期間持有這個鎖
+static STARTING: std::sync::Mutex<std::collections::BTreeMap<String, std::time::Instant>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn mark_used(env: &str) {
+    let mut m = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+    m.insert(env.to_string(), std::time::Instant::now());
 }
 
 /// Environment 的 agent 容器載入了 API key (`ANTHROPIC_API_KEY` 非空)：以容器內的 root 檢查，值不離開容器。
@@ -957,7 +1264,7 @@ pub fn environment_running(ctx: &Context, env: &str) -> Result<bool> {
         .engine()
         .map_err(|e| Error::new(format!("cannot check the container of {env}: {}", e.0)))?;
     let container = crate::agents::container(env);
-    Ok(process::output(engine.cli().args([
+    Ok(query(engine.cli().args([
         "ps",
         "--filter",
         &format!("name=^{container}$"),
@@ -980,7 +1287,7 @@ pub fn remove_environment_container(ctx: &Context, env: &str) -> Result<()> {
         .engine()
         .map_err(|e| Error::new(format!("cannot check the container of {env}: {}", e.0)))?;
     let container = crate::agents::container(env);
-    let exists = process::output(engine.cli().args([
+    let exists = query(engine.cli().args([
         "ps",
         "-a",
         "--filter",
@@ -992,14 +1299,17 @@ pub fn remove_environment_container(ctx: &Context, env: &str) -> Result<()> {
     .lines()
     .any(|l| l.trim() == container);
     if exists {
-        process::run(engine.cli().args(["rm", "-f", &container]))?;
+        process::run_timeout(engine.cli().args(["rm", "-f", &container]), STOP_TIMEOUT)?;
+    }
+    if crate::ssh::enabled(&ctx.cfg, env) {
+        super::ssh::remove_container(ctx, env)?;
     }
     Ok(())
 }
 
 /// 已刪除的 Environment 留下的容器 (compose 的服務名稱為 `agent-env-*`，設定中沒有的)：移除
 fn remove_stale_environments(ctx: &Context) -> Result<()> {
-    let out = process::output(ctx.engine()?.cli().args([
+    let out = query(ctx.engine()?.cli().args([
         "ps",
         "-a",
         "--filter",
@@ -1025,6 +1335,10 @@ fn remove_stale_environments(ctx: &Context) -> Result<()> {
         }
         let _ = process::run(ctx.engine()?.cli().args(["rm", "-f", &crate::agents::container(env)]));
     }
+    // 移除不了時服務照常啟動，daemon 之後再試
+    if let Err(e) = super::ssh::remove_unused(ctx) {
+        eprintln!("[uran] ssh: {}", e.0);
+    }
     Ok(())
 }
 
@@ -1035,10 +1349,7 @@ pub fn stop_idle_environments(ctx: &Context, last_used: &mut std::collections::H
         Ok(c) => c,
         Err(_) => return,
     };
-    let sessions = agent::live_session_list(&ctx.path(home::STATE));
     let Ok(running) = running_services(ctx) else { return };
-    // WebUI 的暫時轉送 (daemon 的記憶體)
-    let forwarded = super::web_agents::forwarded_environments();
     let now = std::time::Instant::now();
     for env in crate::agents::environment_names(&cfg.environments) {
         let Some(e) = crate::agents::environment(&cfg.environments, &env) else {
@@ -1050,33 +1361,57 @@ pub fn stop_idle_environments(ctx: &Context, last_used: &mut std::collections::H
             continue;
         }
         let used = last_used.entry(env.clone()).or_insert(now);
-        if in_use(&env, &sessions, e, &forwarded) {
+        if in_use(ctx, &env, e) {
             *used = now;
             continue;
         }
-        if e.lifecycle != "idle"
-            || now.duration_since(*used) < std::time::Duration::from_secs(u64::from(e.idle_minutes) * 60)
-        {
+        let idle = Duration::from_secs(u64::from(e.idle_minutes) * 60);
+        if e.lifecycle != "idle" || now.duration_since(*used) < idle {
             continue;
         }
-        if let Ok(mut cmd) = ctx.compose_all()
-            && process::run(cmd.args(["stop", &svc])).is_ok()
-        {
+        let stopped = stop_if_idle(ctx, &env, idle, || stop_service(ctx, &svc));
+        if stopped {
             dlog!("environment {env}: stopped after {} idle minutes", e.idle_minutes);
             last_used.remove(&env);
         }
     }
 }
 
-/// Environment 是否在使用中 (閒置停止不算它)：有 session、永久轉送或執行中的暫時轉送
-/// (停止容器會讓轉送與 agent 起的 dev server 一起失效)
-fn in_use(
-    env: &str,
-    sessions: &[agent::LiveSession],
-    e: &crate::agents::EnvironmentConfig,
-    forwarded: &[String],
-) -> bool {
-    sessions.iter().any(|s| s.environment == env) || !e.forwards.is_empty() || forwarded.iter().any(|f| f == env)
+/// 停止一個服務，最多 [`STOP_TIMEOUT`] (呼叫端持有全域鎖)；失敗時寫 log，下一輪再試
+fn stop_service(ctx: &Context, svc: &str) -> bool {
+    ctx.compose_all()
+        .and_then(|mut cmd| process::run_timeout(cmd.args(["stop", svc]), STOP_TIMEOUT))
+        .inspect_err(|e| dlog!("{svc}: {}", crate::sanitize::terminal_safe(&e.0)))
+        .is_ok()
+}
+
+/// 停止前在鎖內重查 (前面的檢查之後、停其他容器的期間可能有 session 開始)：全域鎖擋 `uran agent`
+/// (在鎖內登記 session；有人持有時這輪不停)，[`STARTING`] 擋 daemon 的回合。回傳是否已停止
+fn stop_if_idle(ctx: &Context, env: &str, idle: Duration, stop: impl FnOnce() -> bool) -> bool {
+    let Ok(_lock) = Lock::acquire_at(&ctx.path(lock::START_FILE), "another uran is starting services") else {
+        return false;
+    };
+    let starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+    if starting.get(env).is_some_and(|t| t.elapsed() < idle) {
+        return false;
+    }
+    let Ok(cfg) = crate::config::Config::load_readonly(&ctx.home) else {
+        return false;
+    };
+    match crate::agents::environment(&cfg.environments, env) {
+        Some(e) if e.lifecycle == "idle" && !in_use(ctx, env, e) => stop(),
+        _ => false,
+    }
+}
+
+/// Environment 是否在使用中 (閒置停止不算它)：有 session、永久轉送、執行中的暫時轉送 (daemon 的記憶體) 或
+/// `uran forward` (停止容器會讓轉送與 agent 起的 dev server 一起失效)
+fn in_use(ctx: &Context, env: &str, e: &crate::agents::EnvironmentConfig) -> bool {
+    let state = ctx.path(home::STATE);
+    !e.forwards.is_empty()
+        || agent::live_session_list(&state).iter().any(|s| s.environment == env)
+        || super::web_agents::forwarded_environments().iter().any(|f| f == env)
+        || super::forward::running(&state, env)
 }
 
 /// 是否要 `compose up`，以及是否強制重建 (`Some(force)`)：
@@ -1089,10 +1424,64 @@ fn up_plan(running: bool, changed: bool) -> Option<bool> {
     (!running || changed).then_some(changed)
 }
 
-/// 同一個容器引擎上的服務必須屬於這個資料目錄 (標籤 `io.uran.home`)；否則兩邊會互相覆蓋白名單。
-fn check_single_instance(ctx: &Context) -> Result<()> {
-    let ours = super::home_id(&ctx.home);
-    let out = process::output(ctx.engine()?.cli().args([
+/// 改用另一個引擎前：舊引擎上仍有這個資料目錄的容器時拒絕 (之後 `uran stop`、`uran down` 都管不到它們，
+/// 而它們帶著憑證)。舊引擎不能用時不擋
+pub fn check_engine_change(ctx: &Context, new: config::EnginePref) -> Result<()> {
+    if new == ctx.cfg.engine {
+        return Ok(());
+    }
+    let Ok(old) = ctx.engine() else { return Ok(()) };
+    let new = match new {
+        config::EnginePref::Podman => Kind::Podman,
+        config::EnginePref::Docker => Kind::Docker,
+        config::EnginePref::Auto => super::detect_engine(&ctx.home, new, super::probe_engine).unwrap_or(old.kind),
+    };
+    engine_change(old.kind, new, &super::home_id(&ctx.home), || home_labels(old))
+}
+
+/// [`check_engine_change`] 的判斷；`labels` 為舊引擎上 uran 容器的標籤
+fn engine_change(old: Kind, new: Kind, ours: &str, labels: impl FnOnce() -> Result<Vec<String>>) -> Result<()> {
+    if old == new || !labels()?.iter().any(|l| l == ours) {
+        return Ok(());
+    }
+    Err(Error::new(format!(
+        "{} still has the containers of uran, which `uran down` cannot reach after the change; run `uran down` first",
+        old.program()
+    )))
+}
+
+/// 啟動服務前：這次的引擎與上次的不同 (手動改了設定、WebUI 改了 `engine`、`auto` 時上次的引擎不能用) 而上次的引擎
+/// 還有 uran 的容器時拒絕。上次的引擎沒有回應時只警告 (它的容器也沒在執行)。通過後記下這次的引擎
+fn check_previous_engine(ctx: &Context) -> Result<()> {
+    let now = ctx.engine()?.kind;
+    if let Some(old) = super::last_engine(&ctx.home).filter(|k| *k != now) {
+        let labels = home_labels(&crate::engine::Engine::new(old, &ctx.home.build_dir()));
+        if let Some(warning) = previous_engine(old, now, &super::home_id(&ctx.home), labels)? {
+            eprintln!("[uran] warning: {warning}");
+        }
+    }
+    write_stamp(ctx, super::ENGINE_FILE, now.program())
+}
+
+/// [`check_previous_engine`] 的判斷；回傳警告
+fn previous_engine(old: Kind, new: Kind, ours: &str, labels: Result<Vec<String>>) -> Result<Option<String>> {
+    let (old, new) = (old.program(), new.program());
+    match labels {
+        Ok(l) if l.iter().any(|l| l == ours) => Err(Error::new(format!(
+            "uran was started on {old}, which still has its containers, but {new} is used now; \
+             make {old} usable again (and `engine` auto or {old}) and run `uran down` before switching to {new}"
+        ))),
+        Ok(_) => Ok(None),
+        Err(_) => Ok(Some(format!(
+            "uran was started on {old}, which does not answer; using {new} from now on. \
+             When {old} runs again, remove the old containers there with `{old} compose -p uran down`"
+        ))),
+    }
+}
+
+/// 引擎上 uran 容器 (含已停止的) 的 `io.uran.home` 標籤
+fn home_labels(engine: &crate::engine::Engine) -> Result<Vec<String>> {
+    let out = query(engine.cli().args([
         "ps",
         "-a",
         "--filter",
@@ -1100,10 +1489,15 @@ fn check_single_instance(ctx: &Context) -> Result<()> {
         "--format",
         r#"{{.Label "io.uran.home"}}"#,
     ]))?;
-    let other = out
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty() && *l != ours && *l != "_");
+    Ok(out.lines().map(|l| l.trim().to_string()).collect())
+}
+
+/// 同一個容器引擎上的服務必須屬於這個資料目錄 (標籤 `io.uran.home`)；否則兩邊會互相覆蓋白名單。
+fn check_single_instance(ctx: &Context) -> Result<()> {
+    let ours = super::home_id(&ctx.home);
+    let other = home_labels(ctx.engine()?)?
+        .into_iter()
+        .find(|l| !l.is_empty() && *l != ours && l != "_");
     match other {
         Some(id) => Err(Error::new(format!(
             "this container engine already runs uran for another data directory ({id}); run `uran down` there first"
@@ -1139,6 +1533,16 @@ fn up(ctx: &Context, services: &[Service], recreate: bool) -> Result<()> {
         if !ctx.services().contains(&Service::Titania) {
             process::run(ctx.compose_all()?.args(["rm", "-s", "-f", Service::Titania.name()]))?;
         }
+        // 停用的 GitLab (或移除了 token) 不留在執行中：egress-oberon 仍有對外路由
+        if !ctx.services().contains(&Service::Oberon) {
+            process::run(ctx.compose_all()?.args([
+                "rm",
+                "-s",
+                "-f",
+                Service::Oberon.name(),
+                Service::EgressOberon.name(),
+            ]))?;
+        }
         verify_egress(ctx)?;
     }
     Ok(())
@@ -1153,7 +1557,7 @@ fn up_args(force: bool) -> &'static [&'static str] {
 }
 
 /// egress 讀取的設定檔 (主機上 `build/` 的路徑, 容器內的路徑)：`access.conf` 與 `config/egress/` 的每個白名單
-/// (Environment 的與全域的 `_global.txt`)。`access.conf` 是單檔 bind mount：以 rename 換掉後容器仍看到舊檔，
+/// (Environment 的、全域的 `_global.txt` 與 `host:port` 的 `ports.conf`)。`access.conf` 是單檔 bind mount：以 rename 換掉後容器仍看到舊檔，
 /// 比對不符時只能重建；`config/egress/` 是目錄掛載，rename 換掉的新檔容器看得到 (可以熱載)
 fn egress_files(ctx: &Context) -> Result<Vec<(std::path::PathBuf, String)>> {
     let build = ctx.home.build_dir();
@@ -1162,7 +1566,7 @@ fn egress_files(ctx: &Context) -> Result<Vec<(std::path::PathBuf, String)>> {
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .map_err(|e| Error::io(dir.display(), e))?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| n.ends_with(".txt"))
+        .filter(|n| n.ends_with(".txt") || n.ends_with(".conf"))
         .collect();
     names.sort();
     for n in names {
@@ -1187,7 +1591,7 @@ fn sha256sum_matches(out: &str, want: &[(String, String)]) -> bool {
 }
 
 fn egress_container(ctx: &Context) -> Result<String> {
-    let id = process::output(ctx.engine()?.compose().args(["ps", "-q", Service::Egress.name()]))?;
+    let id = query(ctx.engine()?.compose().args(["ps", "-q", Service::Egress.name()]))?;
     let id = id.lines().next().unwrap_or_default().trim().to_string();
     if id.is_empty() {
         return Err(Error::new("egress is not running"));
@@ -1364,14 +1768,23 @@ impl EgressReload for Engine<'_> {
 }
 
 /// 白名單改變後套用到執行中的服務；未執行時不動作，回傳是否已套用。
-/// egress：熱載 (Squid 重新讀取白名單，既有連線不中斷)，失敗時重建；portia：重建 (Portia 只在啟動時讀設定)
+/// egress：熱載 (Squid 重新讀取白名單，既有連線不中斷)，失敗時重建；portia：自己的設定檔改變時才重建
+/// (Portia 只在啟動時讀設定；重建會中斷所有 Environment 的下載)
 pub fn apply(ctx: &Context, service: Service) -> Result<bool> {
-    if service != Service::Egress {
+    if service != Service::Egress && !stamped(ctx, service)? {
         return recreate(ctx, service);
+    }
+    if service == Service::Egress {
+        // 熱載中斷時 Squid 可能已用新的白名單 (同 `recreate`)
+        stamp_service(ctx, service, "pending")?;
     }
     if !running_services(ctx)?.iter().any(|s| s == service.name()) {
         return Ok(false);
     }
+    if service != Service::Egress {
+        return Ok(true);
+    }
+    let hash = service_hash(ctx, service)?;
     let since = (time::now_ms() / 1000 - 60).to_string();
     let engine = Engine {
         ctx,
@@ -1379,24 +1792,29 @@ pub fn apply(ctx: &Context, service: Service) -> Result<bool> {
         since,
     };
     let applied = reload_or_recreate(&engine)?;
-    write_stamp(ctx, SERVICES_STAMP, &services_hash(ctx)?)?;
+    stamp_service(ctx, service, &hash)?;
     Ok(applied)
 }
 
-/// 重建單一服務 (設定檔改變後)；未執行時不動作，回傳是否已重建。
+/// 重建 egress 或 portia (設定檔改變後)；未執行時不動作，回傳是否已重建。
 pub fn recreate(ctx: &Context, service: Service) -> Result<bool> {
+    // 重建中斷時服務可能已用新設定，引擎沒有回應時容器之後自行重啟也會讀到：先讓紀錄失效 (寫不進去時不重建)，
+    // 之後改回原設定 (收回白名單) 也會再重建
+    stamp_service(ctx, service, "pending")?;
     if !running_services(ctx)?.iter().any(|s| s == service.name()) {
         return Ok(false);
     }
-    process::run(
+    let hash = service_hash(ctx, service)?;
+    process::run_timeout(
         ctx.compose_all()?
             .args(["up", "-d", "--no-build", "--no-deps", "--force-recreate"])
             .arg(service.name()),
+        UP_TIMEOUT,
     )?;
     if service == Service::Egress {
         verify_egress(ctx)?;
     }
-    write_stamp(ctx, SERVICES_STAMP, &services_hash(ctx)?)?;
+    stamp_service(ctx, service, &hash)?;
     Ok(true)
 }
 
@@ -1420,6 +1838,10 @@ pub fn down(ctx: &Context) -> Result<()> {
     process::run(ctx.compose_all()?.args(["down", "--remove-orphans"]))?;
     let _ = std::fs::remove_file(ctx.path(SERVICES_STAMP));
     let _ = std::fs::remove_file(ctx.path(AGENT_STAMP));
+    // 下次重新偵測引擎；上次啟動在另一個引擎時保留紀錄 (它的容器還在)
+    if super::last_engine(&ctx.home) == Some(ctx.engine()?.kind) {
+        let _ = std::fs::remove_file(ctx.path(super::ENGINE_FILE));
+    }
     match agent::workspace_path(&ctx.cfg) {
         Ok(ws) => println!(
             "uran stopped and containers removed (volumes and {} kept)",
@@ -1457,20 +1879,26 @@ pub fn status(ctx: &Context) -> Result<()> {
     if ctx.cfg.agent.telemetry {
         println!("claude code telemetry: on (agent.telemetry; usage data is sent to Anthropic)");
     }
-    // 使用者層級的 Claude 設定：來源與唯讀掛載是否仍有效 (agent 在執行時才檢查)
+    // 使用者層級的 Claude 設定：來源與唯讀掛載是否仍有效 (每個執行中的 Environment)
     let claude_dir = crate::claude::dir(&ctx.home);
-    let mounts = if created.is_none() || !all_running(ctx, &[Service::Agent]).unwrap_or(false) {
+    let mounts = if created.is_none() {
         String::new()
     } else {
-        let layout = if crate::env_claude::editing(&ctx.home, crate::agents::DEFAULT_ENV) {
-            Layout::AgentEditing
-        } else {
-            Layout::Agent
-        };
-        match verify_mounts(ctx, agent::CONTAINER, layout) {
-            Ok(()) => "; mounted read-only".into(),
-            Err(e) => format!("; WARNING: {} (exit all sessions and run `uran start`)", e.0),
-        }
+        let running = running_services(ctx).unwrap_or_default();
+        let checked: Vec<(String, Layout, Result<()>)> = crate::agents::environment_names(&ctx.cfg.environments)
+            .into_iter()
+            .filter(|env| running.contains(&crate::agents::service(env)))
+            .map(|env| {
+                let layout = if crate::env_claude::editing(&ctx.home, &env) {
+                    Layout::AgentEditing
+                } else {
+                    Layout::Agent
+                };
+                let r = verify_mounts(ctx, &crate::agents::container(&env), layout);
+                (env, layout, r)
+            })
+            .collect();
+        mounts_status(&checked)
     };
     println!(
         "claude settings: {} (`uran config edit claude|claude-settings`, `uran agent --edit-claude`){mounts}",
@@ -1487,15 +1915,32 @@ pub fn status(ctx: &Context) -> Result<()> {
         terms.terms.people.len()
     );
     print_terms_warning(&terms);
-    match daemon::running(ctx) {
-        Ok(Some(pid)) => println!("core daemon: running (pid {pid})"),
+    let running = daemon::running(ctx);
+    match &running {
+        Ok(Some(pid)) => {
+            let outdated = daemon::outdated(ctx)
+                .map(|why| format!("; {why} since it started: run `uran start` to apply"))
+                .unwrap_or_default();
+            println!("core daemon: running (pid {pid}){outdated}");
+        }
         Ok(None) => println!("core daemon: not running (uran start)"),
         Err(_) => println!("core daemon: starting"),
+    }
+    if let Ok(pid) = running
+        && let Some(line) = super::web::status_line(ctx, pid)
+    {
+        println!("{line}");
+    }
+    if let Ok(store) = crate::tasks::Store::open(&ctx.home) {
+        for line in waiting_status(&store) {
+            println!("{line}");
+        }
     }
     let gitlab = &ctx.cfg.gitlab;
     if gitlab.enabled && !crate::agents::any_tasks(&ctx.cfg.agents) {
         println!(
-            "gitlab polling: off (no agent has the task queue on: uran agent <name> --modes tasks); GitLab tools still work"
+            "gitlab polling: off (no agent has the task queue on{}); GitLab tools still work",
+            task_queue_hint(&ctx.cfg.agents)
         );
     } else if gitlab.enabled {
         println!(
@@ -1545,32 +1990,6 @@ pub fn status(ctx: &Context) -> Result<()> {
         if let Some(line) = auto_approval_status(&gitlab.approval) {
             println!("{line}");
         }
-        // 保留中的任務：等待回答的問題，其餘為等待確認的大 MR 等
-        if let Ok(store) = crate::tasks::Store::open(&ctx.home)
-            && let Ok(held) = store.held_tasks()
-        {
-            let asked: std::collections::BTreeSet<i64> = store
-                .open_questions()
-                .map(|q| q.into_iter().map(|q| q.task_id).collect())
-                .unwrap_or_default();
-            if !asked.is_empty() {
-                println!(
-                    "tasks: {} question(s) from agents wait for your answer (uran task questions)",
-                    asked.len()
-                );
-            }
-            let resolving: std::collections::BTreeSet<i64> = store
-                .unresolved_item_requests()
-                .map(|l| l.into_iter().map(|t| t.id).collect())
-                .unwrap_or_default();
-            let others = held
-                .iter()
-                .filter(|t| !asked.contains(&t.id) && !resolving.contains(&t.id))
-                .count();
-            if others > 0 {
-                println!("gitlab: {others} held task(s) wait for your approval (uran approval list)");
-            }
-        }
     } else if let Some(p) = &ctx.cfg.pending_migration {
         println!(
             "gitlab: disabled until the settings migration {} {} is confirmed (uran config migrate)",
@@ -1580,6 +1999,35 @@ pub fn status(ctx: &Context) -> Result<()> {
         println!("gitlab: disabled");
     }
     Ok(())
+}
+
+/// `uran status` 等使用者處理的項目 (不論 GitLab 是否啟用)：agent 的提問、待核准 (含保留中的大 MR)
+fn waiting_status(store: &crate::tasks::Store) -> Vec<String> {
+    let questions = store.open_questions().map_or(0, |q| q.len());
+    let approvals = store.approvals(false).map_or(0, |a| a.len());
+    [
+        (
+            questions,
+            "question(s) from agents wait for your answer (uran task questions)",
+        ),
+        (approvals, "approval(s) wait for your decision (uran approval list)"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, what)| format!("tasks: {n} {what}"))
+    .collect()
+}
+
+/// 打開任務佇列的指令：`--modes` 是整個取代，所以列出該 Agent 現有的模式加上 `tasks` (以第一個 Agent 為例)
+fn task_queue_hint(agents: &std::collections::BTreeMap<String, crate::agents::AgentEntry>) -> String {
+    agents.iter().next().map_or_else(String::new, |(name, a)| {
+        let mut modes = a.modes.clone();
+        modes.push(crate::agents::MODE_TASKS.to_string());
+        format!(
+            "; for {name}: uran agent {name} --modes {} (--modes replaces the whole list)",
+            modes.join(",")
+        )
+    })
 }
 
 /// `uran logs` 的 compose 服務：指定的一個，或所有要啟動的服務與每個 Environment 的 agent 容器
@@ -1876,25 +2324,85 @@ mod tests {
     #[test]
     fn temporary_forwards_keep_an_environment_in_use() {
         let e = crate::agents::EnvironmentConfig::default();
-        let none: Vec<String> = Vec::new();
-        assert!(!in_use("web", &[], &e, &none));
-        assert!(in_use("web", &[], &e, &["web".to_string()]));
-        assert!(!in_use("web", &[], &e, &["webx".to_string(), "default".to_string()]));
+        let (_t, ctx) = idle_ctx();
+        assert!(!in_use(&ctx, "idle-a", &e));
         let permanent = crate::agents::EnvironmentConfig {
             forwards: vec![3000],
             ..Default::default()
         };
-        assert!(in_use("web", &[], &permanent, &none));
-        let s = agent::LiveSession {
-            pid: 1,
-            id: "0123456789abcdef".into(),
-            agent: "a".into(),
-            environment: "web".into(),
-            kind: "agent",
-            task: None,
+        assert!(in_use(&ctx, "idle-a", &permanent));
+        let state = ctx.path(home::STATE);
+        let session = idle_session(&state, "idle-a");
+        assert!(in_use(&ctx, "idle-a", &e));
+        assert!(!in_use(&ctx, "idle-b", &e));
+        std::fs::remove_file(session).unwrap();
+        // `uran forward` 的紀錄：內容是 Environment (空的為 default)；程序已不在的不算 (並清除)
+        std::fs::create_dir_all(state.join("forwards")).unwrap();
+        std::fs::write(state.join("forwards/4194300"), "").unwrap();
+        assert!(!in_use(&ctx, "default", &e));
+        assert!(!state.join("forwards/4194300").exists());
+        std::fs::write(state.join("forwards").join(std::process::id().to_string()), "").unwrap();
+        assert!(in_use(&ctx, "default", &e));
+        assert!(!in_use(&ctx, "idle-a", &e));
+        std::fs::write(state.join("forwards").join(std::process::id().to_string()), "idle-a").unwrap();
+        assert!(in_use(&ctx, "idle-a", &e));
+        assert!(!in_use(&ctx, "default", &e) && !in_use(&ctx, "idle-b", &e));
+    }
+
+    /// Environment `idle-a`、`idle-b` (lifecycle 預設 idle)
+    fn idle_ctx() -> (tempfile::TempDir, Context) {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = Config::default();
+        for (slot, n) in [(1, "idle-a"), (2, "idle-b")] {
+            cfg.environments.insert(
+                n.into(),
+                crate::agents::EnvironmentConfig {
+                    slot,
+                    ..Default::default()
+                },
+            );
+        }
+        cfg.save(&home).unwrap();
+        (tmp, Context::for_test(home, cfg))
+    }
+
+    fn idle_session(state: &Path, env: &str) -> std::path::PathBuf {
+        let label = agent::session_label(agent::SessionKind::Chat, "a", "0123456789abcdef", env, None);
+        agent::Session::record(state, std::process::id(), &label).unwrap()
+    }
+
+    /// 停止前在鎖內重查：檢查之後才開始的 session、正要開始的回合 (容器已確認、session 還沒登記)、
+    /// 有人持有全域鎖 (`uran agent` 正在開始)、改成 always 時都不停
+    #[test]
+    fn idle_stop_rechecks_under_the_lock() {
+        let (_t, ctx) = idle_ctx();
+        let idle = Duration::from_secs(300);
+        let stops = |env: &str| {
+            let mut called = false;
+            let r = stop_if_idle(&ctx, env, idle, || {
+                called = true;
+                true
+            });
+            assert_eq!(r, called, "{env}");
+            r
         };
-        assert!(in_use("web", std::slice::from_ref(&s), &e, &none));
-        assert!(!in_use("other", &[s], &e, &none));
+        assert!(stops("idle-a"));
+        let session = idle_session(&ctx.path(home::STATE), "idle-a");
+        assert!(!stops("idle-a"));
+        std::fs::remove_file(session).unwrap();
+        {
+            let _held = Lock::acquire_at(&ctx.path(lock::START_FILE), "busy").unwrap();
+            assert!(!stops("idle-a"));
+        }
+        // 測試沒有容器引擎：開始失敗也留下標記
+        assert!(ensure_environment(&ctx, "idle-b").is_err());
+        assert!(!stops("idle-b"));
+        let mut cfg = ctx.cfg.clone();
+        cfg.environments.get_mut("idle-a").unwrap().lifecycle = "always".into();
+        cfg.save(&ctx.home).unwrap();
+        assert!(!stops("idle-a"));
+        assert!(!stops("missing"));
     }
 
     /// 誘餌檔鎖住 default：不再要求它的 agent 容器 (其他 Environment 的 session 與 Auto 仍可啟動)，其他服務照常要求；
@@ -2071,6 +2579,55 @@ mod tests {
         }
     }
 
+    /// 換了引擎而舊引擎上還有這個資料目錄的容器：拒絕；舊引擎沒有回應：只警告，並說明怎麼清掉
+    #[test]
+    fn services_do_not_start_twice_on_two_engines() {
+        let labels = |l: &[&str]| Ok(l.iter().map(|s| s.to_string()).collect());
+        let e = previous_engine(Kind::Docker, Kind::Podman, "id1", labels(&["", "id1"]))
+            .unwrap_err()
+            .0;
+        assert!(e.contains("started on docker") && e.contains("uran down"), "{e}");
+        assert_eq!(
+            previous_engine(Kind::Docker, Kind::Podman, "id1", labels(&["id2"])),
+            Ok(None)
+        );
+        let w = previous_engine(Kind::Podman, Kind::Docker, "id1", Err(Error::new("x")))
+            .unwrap()
+            .unwrap();
+        assert!(w.contains("podman compose -p uran down"), "{w}");
+    }
+
+    /// 等使用者處理的提問與核准：沒有 GitLab 任務時也列出；沒有時不顯示
+    #[test]
+    fn status_lists_what_waits_for_the_user() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = crate::tasks::Store::open_at(&tmp.path().join("tasks.db"), None).unwrap();
+        assert!(waiting_status(&s).is_empty());
+        let t = s.add("t", "", "user").unwrap();
+        s.claim(t, "main").unwrap();
+        s.request_approval(t, "main", "forward", "h", "forward 3000", "")
+            .unwrap();
+        assert_eq!(
+            waiting_status(&s),
+            ["tasks: 1 approval(s) wait for your decision (uran approval list)"]
+        );
+        s.ask(t, "main", "which db?").unwrap();
+        assert!(waiting_status(&s)[0].starts_with("tasks: 1 question(s)"));
+    }
+
+    /// 提示的 `--modes` 保留既有的模式 (照做不會關掉指揮)
+    #[test]
+    fn task_queue_hint_keeps_the_other_modes() {
+        let mut cfg = Config::default();
+        assert_eq!(task_queue_hint(&cfg.agents), "");
+        assert!(agent::add_default_agent(&mut cfg));
+        let hint = task_queue_hint(&cfg.agents);
+        assert!(
+            hint.contains("uran agent default --modes coordinate,tasks (--modes replaces"),
+            "{hint}"
+        );
+    }
+
     #[test]
     fn rebuild_and_down_are_refused_with_live_sessions() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2168,6 +2725,31 @@ mod tests {
         }
         assert_eq!(lsp_status("typescript python"), "agent lsp: typescript python");
         assert!(lsp_status("python csharp").contains("runs MSBuild"));
+    }
+
+    /// 第一把 SSH 金鑰讓 image 重建 (安裝 openssh-client)，之後的不會；有金鑰的 Environment 才重建容器
+    #[test]
+    fn build_stamp_changes_with_the_first_ssh_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hash = |keys: &[&str]| {
+            let home = home::Home::open_at(&tmp.path().join("u")).unwrap();
+            let mut cfg = Config::default();
+            for k in keys {
+                cfg.ssh
+                    .insert(k.to_string(), crate::ssh::tests::key("default", "a@x.example"));
+            }
+            let env = super::super::compose_env(&home, &cfg).unwrap();
+            let ctx = Context::for_test(home, cfg);
+            (
+                env.into_iter().find(|(k, _)| k == "URAN_SSH").unwrap().1,
+                build_hash(&ctx).unwrap(),
+            )
+        };
+        let (none, one, two) = (hash(&[]), hash(&["a"]), hash(&["a", "b"]));
+        assert_eq!(none.0, "");
+        assert!(one.0.parse::<u32>().is_ok(), "the uid");
+        assert_ne!(none.1, one.1);
+        assert_eq!(one, two);
     }
 
     /// agent.npm_min_age_days 改變時 build.stamp 改變 (以新的冷卻期重建 image)，其他服務不重建
@@ -2490,5 +3072,438 @@ mod tests {
         assert_eq!(c.get("default", t + KEY_CHECK_TTL - Duration::from_secs(1)), Some(true));
         assert_eq!(c.get("default", t + KEY_CHECK_TTL), None);
         assert_eq!(c.get("other", t), None);
+    }
+
+    /// 假的 `docker` (compose 以 `PATH` 找到它)：`ps` 列出 `running`，其他指令執行 `script`
+    fn fake_docker(running: &str, script: &str) -> (tempfile::TempDir, Context) {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let docker = bin.join("docker");
+        let body = format!(
+            "#!/bin/sh\nPATH=/usr/bin:/bin\nDIR={}\ncase \"$*\" in\n*' ps '*) {running} ;;\n*) {script} ;;\nesac\n",
+            t.path().display()
+        );
+        std::fs::write(&docker, body).unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let home = home::Home::open_at(&t.path().join("u")).unwrap();
+        crate::claude::ensure(&home).unwrap();
+        let cfg = Config::default();
+        assets::write_build_dir(&home.build_dir(), &cfg, None).unwrap();
+        let ctx = Context::for_test(home, cfg);
+        let engine = Engine::new(Kind::Docker, &ctx.home.build_dir());
+        let _ = ctx
+            .engine
+            .set(engine.with_env(vec![("PATH".into(), bin.display().to_string())]));
+        (t, ctx)
+    }
+
+    /// 只重建 portia 時，其他服務還沒套用的變更 (白名單、oberon 的白名單、compose) 仍由下次 `uran start` 套用
+    #[test]
+    fn applying_one_service_keeps_the_pending_changes_of_the_others() {
+        let (_t, ctx) = fake_docker("echo portia", "true");
+        let build = ctx.home.build_dir();
+        write_stamp(&ctx, SERVICES_STAMP, &services_hash(&ctx).unwrap()).unwrap();
+        let append = |rel: &str| {
+            let p = build.join(rel);
+            let old = std::fs::read_to_string(&p).unwrap();
+            std::fs::write(&p, format!("{old}# x\n")).unwrap();
+        };
+        let current = || read_stamp(&ctx, SERVICES_STAMP) == services_hash(&ctx).unwrap();
+        // 只有 portia 自己改變：重建後就是最新
+        append(assets::PORTIA);
+        assert!(!current());
+        assert!(recreate(&ctx, Service::Portia).unwrap());
+        assert!(current());
+        // 繞過：先改白名單 (套用失敗或還沒套用)，再改套件：移除的網域不能因此留到之後
+        for rel in [
+            assets::ALLOWLIST,
+            assets::EGRESS_ACCESS,
+            assets::ALLOWLIST_OBERON,
+            "compose.yml",
+        ] {
+            append(rel);
+            append(assets::PORTIA);
+            assert!(recreate(&ctx, Service::Portia).unwrap());
+            assert!(!current(), "{rel}: `uran start` must still apply it");
+            write_stamp(&ctx, SERVICES_STAMP, &services_hash(&ctx).unwrap()).unwrap();
+        }
+        // 沒有紀錄 (舊版的 stamp、`uran down` 之後)：不補成最新
+        for old in ["", "0123abcd"] {
+            write_stamp(&ctx, SERVICES_STAMP, old).unwrap();
+            assert!(recreate(&ctx, Service::Portia).unwrap());
+            assert!(!current(), "{old:?}");
+        }
+    }
+
+    /// 繞過：重建失敗或中斷 (portia 可能已用新的白名單) 後改回原設定：仍要重建，不能只看上次成功的紀錄就說已套用
+    #[test]
+    fn an_interrupted_apply_is_not_trusted_after_reverting() {
+        let up = "case \"$*\" in *' up '*) echo x >> $DIR/ups; [ ! -e $DIR/fail ] ;; esac";
+        let (t, ctx) = fake_docker("echo portia", up);
+        let ups = || std::fs::read_to_string(t.path().join("ups")).map_or(0, |s| s.lines().count());
+        let p = ctx.home.build_dir().join(assets::PORTIA);
+        let old = std::fs::read_to_string(&p).unwrap();
+        write_stamp(&ctx, SERVICES_STAMP, &services_hash(&ctx).unwrap()).unwrap();
+        assert!(apply(&ctx, Service::Portia).unwrap());
+        assert_eq!(ups(), 0, "nothing changed");
+        std::fs::write(t.path().join("fail"), "").unwrap();
+        std::fs::write(&p, format!("{old}# allow x\n")).unwrap();
+        assert!(apply(&ctx, Service::Portia).is_err());
+        std::fs::write(&p, &old).unwrap();
+        assert_ne!(
+            read_stamp(&ctx, SERVICES_STAMP),
+            services_hash(&ctx).unwrap(),
+            "`uran start` recreates too"
+        );
+        assert!(apply(&ctx, Service::Portia).is_err());
+        std::fs::remove_file(t.path().join("fail")).unwrap();
+        assert!(apply(&ctx, Service::Portia).unwrap());
+        assert_eq!(ups(), 3);
+        assert_eq!(read_stamp(&ctx, SERVICES_STAMP), services_hash(&ctx).unwrap());
+        assert!(apply(&ctx, Service::Portia).unwrap());
+        assert_eq!(ups(), 3, "up to date");
+        // `uran start` 套用新設定時中斷也一樣
+        std::fs::write(t.path().join("fail"), "").unwrap();
+        let services = [Service::Portia];
+        assert!(up_stamped(&ctx, &services, true, "new").is_err());
+        assert_eq!(read_stamp(&ctx, SERVICES_STAMP), "");
+        std::fs::remove_file(t.path().join("fail")).unwrap();
+        up_stamped(&ctx, &services, true, "new").unwrap();
+        assert_eq!(read_stamp(&ctx, SERVICES_STAMP), "new");
+        // 舊紀錄刪不掉時不重建 (目錄在這裡代表 unlink 失敗)
+        let before = ups();
+        std::fs::remove_file(ctx.path(SERVICES_STAMP)).unwrap();
+        std::fs::create_dir(ctx.path(SERVICES_STAMP)).unwrap();
+        assert!(up_stamped(&ctx, &services, true, "newer").is_err());
+        assert_eq!(ups(), before);
+    }
+
+    /// 繞過：放寬白名單時引擎沒有回應 (一開始，或熱載到一半：Squid 可能已載入)，改回時也套用失敗：
+    /// 之後 `uran start` 仍要重建，不能只看上次成功的紀錄就當成已收回
+    #[test]
+    fn an_interrupted_hot_reload_is_not_trusted_after_reverting() {
+        // `mid`：查到容器後引擎才沒有回應
+        let running = "[ ! -e $DIR/down ] || exit 1; echo egress; case \"$*\" in *' -q '*) [ ! -e $DIR/mid ] || touch $DIR/down ;; esac";
+        let (t, ctx) = fake_docker(running, "exit 1");
+        let list = ctx.home.build_dir().join(assets::EGRESS_ENV_DIR).join("_global.txt");
+        let old = std::fs::read_to_string(&list).unwrap();
+        for broken in ["down", "mid"] {
+            write_stamp(&ctx, SERVICES_STAMP, &services_hash(&ctx).unwrap()).unwrap();
+            std::fs::write(t.path().join(broken), "").unwrap();
+            std::fs::write(&list, format!("{old}x.example\n")).unwrap();
+            assert!(apply(&ctx, Service::Egress).is_err(), "{broken}");
+            std::fs::write(&list, &old).unwrap();
+            assert!(apply(&ctx, Service::Egress).is_err(), "{broken}");
+            assert_ne!(
+                read_stamp(&ctx, SERVICES_STAMP),
+                services_hash(&ctx).unwrap(),
+                "{broken}: `uran start` must recreate"
+            );
+            std::fs::remove_file(t.path().join("down")).unwrap();
+        }
+    }
+
+    /// 繞過：沒有容器引擎時存檔 (容器沒有 `uran stop`，引擎恢復後自行啟動並讀到新的設定)，之後改回：不能因為內容與
+    /// 上次成功的紀錄相同就說已套用。每個改變 egress、portia 設定的呼叫端都經過寫檔的地方
+    #[test]
+    fn a_change_saved_without_an_engine_is_not_trusted_after_reverting() {
+        use super::super::{envs, learn, policy, web};
+        type Change = fn(&mut Context);
+        fn with_package(c: &Context) -> Config {
+            let mut cfg = c.cfg.clone();
+            cfg.package.npm.push("leftpad".into());
+            cfg
+        }
+        fn with_domain(c: &Context) -> Config {
+            let mut cfg = c.cfg.clone();
+            assert!(policy::allow_domain(&mut cfg, "x.example").unwrap());
+            cfg
+        }
+        let cases: [(&str, &str, Change); 8] = [
+            ("policy package", "portia", |c| {
+                let cfg = with_package(c);
+                policy::save_and_apply(c, cfg, Service::Portia, serde_json::json!({})).unwrap();
+            }),
+            ("policy network", "egress", |c| {
+                let cfg = with_domain(c);
+                policy::save_and_apply(c, cfg, Service::Egress, serde_json::json!({})).unwrap();
+            }),
+            ("env package", "portia", |c| {
+                let cfg = with_package(c);
+                envs::save(c, cfg, serde_json::json!({})).unwrap();
+            }),
+            ("env network", "egress", |c| {
+                let cfg = with_domain(c);
+                envs::save(c, cfg, serde_json::json!({})).unwrap();
+            }),
+            ("web package", "portia", |c| {
+                let user = uran_web_proto::Username::parse("uran").unwrap();
+                let event = serde_json::json!({});
+                web::apply_settings(c, c.cfg.clone(), &user, Service::Portia, event, |cfg| {
+                    cfg.package.npm.push("leftpad".into());
+                    Ok(())
+                })
+                .unwrap();
+            }),
+            ("web learn", "portia", |c| learn::web_begin(c, 5).unwrap()),
+            ("settings.toml edited", "egress", |c| {
+                with_domain(c).save(&c.home).unwrap();
+                assert!(c.reload().unwrap());
+            }),
+            ("gitlab host", "base", |c| {
+                let mut cfg = c.cfg.clone();
+                cfg.gitlab.enabled = true;
+                cfg.gitlab.url = "https://gitlab.example.com".into();
+                assets::write_build_dir(&c.home.build_dir(), &cfg, None).unwrap();
+            }),
+        ];
+        let up = "case \"$*\" in *' up '*) echo x >> $DIR/ups ;; esac";
+        for (name, line, change) in cases {
+            let (t, ctx) = fake_docker("echo portia", up);
+            let ups = || std::fs::read_to_string(t.path().join("ups")).map_or(0, |s| s.lines().count());
+            let current = services_hash(&ctx).unwrap();
+            write_stamp(&ctx, SERVICES_STAMP, &current).unwrap();
+            // 內容沒有改變：紀錄不動
+            assets::write_build_dir(&ctx.home.build_dir(), &ctx.cfg, None).unwrap();
+            assert_eq!(read_stamp(&ctx, SERVICES_STAMP), current, "{name}");
+            let mut offline = Context::for_test(ctx.home.clone(), ctx.cfg.clone());
+            assert!(offline.engine().is_err());
+            change(&mut offline);
+            // 引擎恢復，改回原設定
+            assets::write_build_dir(&ctx.home.build_dir(), &ctx.cfg, None).unwrap();
+            assert_eq!(services_hash(&ctx).unwrap(), current, "{name}");
+            let stamp = read_stamp(&ctx, SERVICES_STAMP);
+            for (old, new) in current.lines().zip(stamp.lines()) {
+                assert_eq!(old != new, old.starts_with(line), "{name}: {new}");
+            }
+            assert!(apply(&ctx, Service::Portia).unwrap(), "{name}");
+            assert_eq!(ups(), usize::from(line == "portia"), "{name}");
+        }
+    }
+
+    /// 同一個 Environment 的容器同時只有一個呼叫端在建立；不同的 Environment 互不等待
+    #[test]
+    fn an_agent_container_is_not_recreated_by_two_callers_at_once() {
+        // `mkdir` 是原子的：前一個 `up` 還沒完成時記下 overlap
+        let up = "case \"$*\" in *' up '*) mkdir $DIR/busy || touch $DIR/overlap; echo x >> $DIR/ups; sleep 0.5; rmdir $DIR/busy ;; esac";
+        let (t, ctx) = fake_docker("true", up);
+        std::fs::create_dir_all(agent::agent_home_path(&ctx.home)).unwrap();
+        std::fs::create_dir_all(agent::agent_claude_path(&ctx.home)).unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                // 沒有真的容器：建立後的驗證失敗 (不影響這裡要看的先後)
+                s.spawn(|| assert!(ensure_agent_container(&ctx, crate::agents::DEFAULT_ENV).is_err()));
+            }
+        });
+        assert_eq!(
+            std::fs::read_to_string(t.path().join("ups")).unwrap().lines().count(),
+            3
+        );
+        assert!(!t.path().join("overlap").exists());
+        assert!(std::sync::Arc::ptr_eq(
+            &container_lock("lock-a"),
+            &container_lock("lock-a")
+        ));
+        assert!(!std::sync::Arc::ptr_eq(
+            &container_lock("lock-a"),
+            &container_lock("lock-b")
+        ));
+    }
+
+    /// 剛確認可用的 Environment：等 session 登記後才決定要不要重建；沒有人要用時不等
+    #[test]
+    fn recreating_waits_for_a_session_that_is_about_to_register() {
+        let (_t, ctx) = idle_ctx();
+        let started = std::time::Instant::now();
+        wait_for_session(&ctx, "grace-none");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        READY
+            .lock()
+            .unwrap()
+            .insert("grace-a".into(), std::time::Instant::now());
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                idle_session(&ctx.path(home::STATE), "grace-a");
+            });
+            wait_for_session(&ctx, "grace-a");
+            assert_eq!(sessions_in(&ctx, "grace-a"), 1);
+        });
+    }
+
+    /// 容器引擎沒有回應：查詢與停止在時間內失敗，不會一直持有鎖
+    #[test]
+    fn a_stuck_engine_does_not_hold_the_lock_forever() {
+        let started = std::time::Instant::now();
+        let (_t, ctx) = fake_docker("exec sleep 60", "exec sleep 60");
+        assert!(running_services(&ctx).unwrap_err().0.contains("timed out"));
+        assert!(!stop_service(&ctx, "agent"));
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    /// `--rebuild` 後每個 Environment 的容器都要重建，不只 default；其他 stamp 不動
+    #[test]
+    fn rebuilding_clears_the_stamp_of_every_environment() {
+        let (_t, ctx) = idle_ctx();
+        for f in [AGENT_STAMP, "state/agent-web.stamp", SERVICES_STAMP, BUILD_STAMP] {
+            write_stamp(&ctx, f, "x").unwrap();
+        }
+        clear_agent_stamps(&ctx.path(home::STATE)).unwrap();
+        assert_eq!(read_stamp(&ctx, AGENT_STAMP), "");
+        assert_eq!(read_stamp(&ctx, "state/agent-web.stamp"), "");
+        assert_eq!(read_stamp(&ctx, SERVICES_STAMP), "x");
+        assert_eq!(read_stamp(&ctx, BUILD_STAMP), "x");
+    }
+
+    /// 只改網域、閒置時間等時不重建 portia (會中斷所有 Environment 的下載)；套件改變、沒有紀錄時照樣重建
+    #[test]
+    fn portia_is_recreated_only_when_its_own_files_change() {
+        let (t, ctx) = fake_docker("echo portia", "echo \"$*\" >> $DIR/log");
+        let ups = || {
+            std::fs::read_to_string(t.path().join("log"))
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.contains(" up "))
+                .count()
+        };
+        write_stamp(&ctx, SERVICES_STAMP, &services_hash(&ctx).unwrap()).unwrap();
+        assert!(apply(&ctx, Service::Portia).unwrap());
+        assert_eq!(ups(), 0, "nothing changed");
+        let p = ctx.home.build_dir().join(assets::PORTIA);
+        std::fs::write(&p, std::fs::read_to_string(&p).unwrap() + "# x\n").unwrap();
+        assert!(apply(&ctx, Service::Portia).unwrap());
+        assert_eq!(ups(), 1, "changed");
+        assert!(apply(&ctx, Service::Portia).unwrap());
+        assert_eq!(ups(), 1, "already applied");
+        write_stamp(&ctx, SERVICES_STAMP, "").unwrap();
+        assert!(apply(&ctx, Service::Portia).unwrap());
+        assert_eq!(ups(), 2, "no record: recreate");
+    }
+
+    /// 「套用」等背景的重建：其他 uran 持有全域鎖時不動容器
+    #[test]
+    fn background_recreation_does_not_race_another_uran() {
+        let (t, ctx) = fake_docker("true", "echo \"$*\" >> $DIR/log");
+        std::fs::create_dir_all(agent::agent_home_path(&ctx.home)).unwrap();
+        std::fs::create_dir_all(agent::agent_claude_path(&ctx.home)).unwrap();
+        let held = Lock::acquire_at(&ctx.path(lock::START_FILE), "x").unwrap();
+        let e = recreate_environment(&ctx, crate::agents::DEFAULT_ENV).unwrap_err().0;
+        assert!(e.contains("another uran"), "{e}");
+        assert!(!t.path().join("log").exists());
+        drop(held);
+        let _ = recreate_environment(&ctx, crate::agents::DEFAULT_ENV);
+        assert!(std::fs::read_to_string(t.path().join("log")).unwrap().contains(" up "));
+    }
+
+    /// 換 SSH 金鑰 (移除最後一把再加入) 後，agent 容器不必重建，簽章容器也要重新啟動；沒有改變時不動。
+    /// `uran ssh add|remove` 已載入的不重建；image 還沒重建時不啟動
+    #[test]
+    fn the_signing_container_follows_the_ssh_keys() {
+        let key = |env: &str| crate::ssh::tests::key(env, "deploy@x.example");
+        for (running, starts) in [("true", true), ("echo ssh-default", false)] {
+            let (t, mut ctx) = fake_docker(running, "echo \"$*\" >> $DIR/log");
+            let ups = || {
+                let log = std::fs::read_to_string(t.path().join("log")).unwrap_or_default();
+                log.lines()
+                    .filter(|l| l.contains(" up ") && l.ends_with(" ssh-default"))
+                    .count()
+            };
+            let env = crate::agents::DEFAULT_ENV;
+            ensure_signer(&ctx, env, false);
+            assert_eq!(ups(), 0, "no key");
+            ctx.cfg.ssh.insert("prod".into(), key(env));
+            crate::secrets::set(&ctx.home, "ssh-prod", &crate::ssh::tests::private_key(1)).unwrap();
+            // 還沒 `uran start`：image 沒有 ssh-agent，每個回合都不去啟動
+            if starts {
+                ensure_signer(&ctx, env, false);
+                assert_eq!(ups(), 0, "the image is not built with this setting yet");
+            }
+            write_stamp(&ctx, BUILD_STAMP, &build_hash(&ctx).unwrap()).unwrap();
+            ensure_signer(&ctx, env, false);
+            assert_eq!(ups(), 1, "first key");
+            // 同一把：在執行就不動，不在執行 (最後一把移除時刪掉了) 就啟動
+            ensure_signer(&ctx, env, false);
+            let base = if starts { 2 } else { 1 };
+            assert_eq!(ups(), base, "same key, {running}");
+            // 換了一把
+            let old = crate::commands::ssh::stamp(&ctx, env);
+            crate::secrets::set(&ctx.home, "ssh-prod", &crate::ssh::tests::private_key(2)).unwrap();
+            assert_ne!(crate::commands::ssh::stamp(&ctx, env), old);
+            ensure_signer(&ctx, env, false);
+            assert_eq!(ups(), base + 1, "another key");
+            // 其他 Environment 的金鑰不算
+            ctx.cfg.ssh.insert("web".into(), key("web"));
+            assert_eq!(
+                read_stamp(&ctx, "state/ssh-default.stamp"),
+                crate::commands::ssh::stamp(&ctx, env)
+            );
+            // `uran ssh add` 已載入第二把：不重建。變更前就和紀錄不同 (先前收不回來) 的照樣重建
+            if !starts {
+                for (name, known) in [("second", true), ("third", false)] {
+                    let before = crate::commands::ssh::stamp(&ctx, env);
+                    ctx.cfg.ssh.insert(name.into(), key(env));
+                    let before = if known { before } else { "x".into() };
+                    signer_changed(&ctx, env, &before).unwrap();
+                    ensure_signer(&ctx, env, false);
+                    assert_eq!(ups(), base + 1 + usize::from(!known), "{name}");
+                }
+            }
+        }
+    }
+
+    /// GitLab 停用 (或沒有 token) 時移除還在執行的 oberon 與 egress-oberon
+    #[test]
+    fn disabled_gitlab_containers_are_removed() {
+        let (t, ctx) = fake_docker("true", "echo \"$*\" >> $DIR/log");
+        // 沒有真的 egress：最後的驗證失敗 (不影響這裡要看的移除)
+        let _ = up(&ctx, &non_agent(&ctx), true);
+        let log = std::fs::read_to_string(t.path().join("log")).unwrap();
+        assert!(log.contains("rm -s -f oberon egress-oberon"), "{log}");
+    }
+
+    /// 一個常駐的 Environment 失敗時，後面的照樣啟動
+    #[test]
+    fn one_failing_environment_does_not_stop_the_others() {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let failed = start_each(["a", "b", "c"].map(String::from).to_vec(), |env| {
+            seen.borrow_mut().push(env.to_string());
+            if env == "a" { Err(Error::new("mounts")) } else { Ok(()) }
+        });
+        assert_eq!(failed, ["a"]);
+        assert_eq!(*seen.borrow(), ["a", "b", "c"]);
+    }
+
+    /// `uran status` 列出每個不符的 Environment，不只 default
+    #[test]
+    fn mount_problems_of_every_environment_are_shown() {
+        let row = |env: &str, l, r: std::result::Result<(), &str>| (env.to_string(), l, r.map_err(Error::new));
+        assert_eq!(mounts_status(&[]), "");
+        assert_eq!(
+            mounts_status(&[row("default", Layout::Agent, Ok(())), row("web", Layout::Agent, Ok(()))]),
+            "; mounted read-only"
+        );
+        let out = mounts_status(&[
+            row("default", Layout::AgentEditing, Ok(())),
+            row("web", Layout::Agent, Err("uran-agent-web: bad")),
+        ]);
+        assert!(out.contains("WARNING: uran-agent-web: bad"), "{out}");
+        assert!(out.contains("settings.json of default"), "{out}");
+        assert!(!out.contains("mounted read-only"), "{out}");
+    }
+
+    /// 舊引擎上還有這個資料目錄的容器時不能改引擎；沒有、查的是同一個引擎時可以
+    #[test]
+    fn the_engine_cannot_change_while_the_old_one_has_our_containers() {
+        let labels = |l: &[&str]| Ok(l.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        let e = engine_change(Kind::Podman, Kind::Docker, "id1", || labels(&["", "id1"]))
+            .unwrap_err()
+            .0;
+        assert!(e.contains("podman") && e.contains("uran down"), "{e}");
+        assert!(engine_change(Kind::Podman, Kind::Docker, "id1", || labels(&["id2"])).is_ok());
+        assert!(engine_change(Kind::Docker, Kind::Docker, "id1", || labels(&["id1"])).is_ok());
+        // 查不到時不當成沒有
+        assert!(engine_change(Kind::Podman, Kind::Docker, "id1", || Err(Error::new("x"))).is_err());
     }
 }

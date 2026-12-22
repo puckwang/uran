@@ -44,12 +44,18 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
         - 對話被清理刪除時清除它的對話
         - 在開始任何新的執行之前處理；容器內留下的回合以 `pkill -f` 比對回合的提示開頭 (`-p [uran chat <16 hex 的 session>`) 停止，agent 自己的指令不受影響
         - 任務被取消、轉移或交給別人時，daemon 在下一輪停止它的 session
+- `schedules`
+    - 內容：[排程](web/schedules.md)：定期排程與對話的稍後喚醒 (`kind`)
+        - Agent、文字、cron 或到期時間、狀態、上一次的結果與對話、連續失敗次數
+    - 規則：定期排程的下一次以主機當地時間 (分鐘) 儲存，算出再下一次並寫入後才開始執行，中途當機不會重複執行
+        - 喚醒開始後刪除；對話封存或刪除時一併刪除
 - `task_dispatch`
     - 內容：[批次分派](#批次分派)等待開始的任務 (任務、Agent、分派的使用者)
     - 規則：同一個任務只排一次；開始或放棄後刪除
 - **Agent 改名**
-    - 內容：repo 登記、checklist、提問、用量、任務回合紀錄、指定給它的未結束任務跟著改名
+    - 內容：repo 登記、checklist、提問、用量、任務回合紀錄、對話回合的執行時間、指定給它的任務 (含已結束的) 跟著改名
     - 規則：已結束任務的 `claimed_by` 與稽核維持舊名
+- **Agent 刪除**：已結束的任務清掉對它的指定，之後送回佇列時是未指派的
 - `usage`
     - 內容：hook 回報的用量，見[用量回報](#用量回報-hook)
     - 規則：每個 agent 每分鐘 600 筆，超過的丟棄
@@ -73,9 +79,9 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
 - **狀態**：`queued` → `claimed`：agent claim
     - `claimed` → `done`／`failed`：同一個 agent；Thread 的任務另在 Thread 封存時依封存前的狀態結束 (只結束由那段 Thread 的 Agent claim 中的)
     - `queued`、`claimed` → `cancelled`：使用者；Thread 的任務被取消時 daemon 停止 Thread 的回合
-    - `failed`、`cancelled` → `queued`：使用者的 `requeue` (Thread 的任務不行，改用重新開啟)
+    - `failed`、`cancelled` → `queued`：使用者的 `requeue`，清掉指定的 Agent，可改由別的 Agent 開始，`--agent` 時改為指定給它 (還沒向 GitLab 確認的 MR、Issue 任務保留指定；Thread 的任務不行，改用重新開啟)
     - <a id="重新開啟"></a>`done`、`failed`、`cancelled` → 重新開啟 (WebUI 的任務頁與任務面板；在對話頁取消封存 Thread 時也是)：Thread 的任務取消封存那段 Thread、回到 `claimed` (由那段 Thread 的 Agent)，主對話已封存或 Thread 不能取消封存時拒絕並說明；其他任務同 `requeue` 回到 `queued`。寫任務事件與稽核
-    - `claimed` → `queued` 並指定給對方：轉移 (`transfer_task`、WebUI)，由對方的 session、對話或任務回合接手；Thread 的任務不能轉移 (跟著 Thread)
+    - `claimed` → `queued` 並指定給對方：轉移 (`transfer_task`、WebUI)，由對方的 session、對話或任務回合接手；Thread 的任務不能轉移 (跟著 Thread)；GitLab 的 label 回到 `agent::queued`
     - 同時 claim 只有一個成功
 - **claim**：指定給自己時直接 claim；未指派的依 `claim` 權限 ([GitLab 設定](gitlab/configuration.md))：允許時直接 claim (不受信任的除外)，詢問時要核准，拒絕時不能接手
     - `list_tasks` 列出指定給自己與未指派的等待中任務 (要核准的標出)，加上自己 claim 中的全部；等待中的最多 100 筆
@@ -101,7 +107,8 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 例外：`read_mr`、`read_issue`、`search_code` 與清單 (`gitlab_list`) 讀範圍內的內容不需要任務
     - 例外：`comment_on` 對範圍內任一 MR、Issue 留言，依 `gitlab.comment_any`，預設每則核准
     - 每個呼叫的結果寫一筆主機稽核 `gitlab`，見[欄位](configuration.md#稽核)
-    - 留言、MR 描述先比對已知秘密與 key 形狀，命中就拒絕
+    - 留言、MR 描述先比對已知秘密與 key 形狀 (與 push 同一份)，命中就拒絕；`gitlab.push_key_shapes = notify` 不影響留言
+        - 你在 WebUI 寫的文字含 key 形狀時改為[確認後可送](web/gitlab.md#內容像金鑰)；已知秘密照樣拒絕
     - 已知秘密是 `uran secret` 的秘密，與私有套件 registry 的憑證 `registry-<名稱>`
     - basic 憑證另比對密碼本身
     - push 逐 commit 掃描差異與訊息，不只最終差異，見 [oberon](../moons/oberon/docs/architecture.md)
@@ -111,8 +118,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 段落只以空白與 tab 的空行切分 (同 CommonMark，NBSP 等 Unicode 空白的行不算空行)
     - mention 只保留白名單使用者，名稱連同 `/` 判斷 (`@user/sub` 是子群組)；行內程式碼原樣保留，配對可能與 GitLab 不同時 (反斜線跳脫的反引號、未配對的反引號、`$`、`[[`、連結語法、跨行、表格) 照一般文字清洗
     - 程式碼區塊只有確定在最上層的圍欄內保留原文：清單、引用 (含 `>>>`)、footnote 定義 (任何 label) 或 description list 出現後的圍欄 (含沒有縮排的)、tab 縮排的不追蹤，每個圍欄字元前加 `\` 跳脫，之後的行照一般文字清洗；圍欄前的 footnote label 不只英數、`_`、`-` 時，前綴也照一般文字清洗
-    - `push` 的分支要符合 `branch_prefix` 或 `extra_branch_prefixes` 任一個，或是別人開的 MR 的來源分支
-    - 推到別人 MR 的來源分支時，每次都要核准
+    - `push` 不可推預設與受保護的分支；別人的分支 (含別人 MR 的來源分支) 依 `gitlab.push_foreign`，預設每次都要核准，見 [push 的分支](gitlab/README.md#push-的分支)
     - `create_mr` 只能用這個任務 push 過的分支
     - `gitlab.mr.comment_draft` 開啟時，MR 的留言存成 bot 的 draft note，使用者在 WebUI 送出或刪除
     - WebUI 的 draft note 操作只用任務的 MR，oberon 以 GitLab 上的清單確認 draft id
@@ -121,10 +127,11 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 使用者在 WebUI 預覽、可編輯後核准，發出的內容與 SHA-256 與核准在同一個 UPDATE 寫入
     - daemon 取用核准 (同時只有一次)、比對 SHA-256，經清洗與前後綴由 oberon 發出
     - 確定沒送到 oberon (未連線) 時放回，每 30 秒重試
+    - 已貼出但 `reply_sent` 事件寫不進資料庫時，每 30 秒補寫事件，不重複貼出
     - 不能發出、被拒絕或結果不明 (逾時、GitLab 可能已套用) 的改為 `denied`，事件記原因，不重複貼出
 - **核准**：使用者以 `uran approval approve` 核准，動作一覽見 [cli/tasks.md](cli/tasks.md#核准)
     - 權限為「詢問」的 GitLab 操作：`gitlab <操作>`，預設為 `mr_update`、`approve`、`push_ci` ([GitLab 設定](gitlab/configuration.md))
-    - 需要核准的 push：force push、別人的既有分支 (`gitlab.push_foreign = ask`)
+    - 需要核准的 push：force push、別人的既有分支 (`gitlab.push_foreign = ask`)、有掃不到秘密的 commit (每次)
     - 空專案的第一次 push、超過 50 個 commit 或 50 MB 的 push 也要核准
     - 需要核准的 MR 動作：相關 MR
     - 需要核准的任務動作：接手未指派的任務 `claim` (權限為詢問或不受信任)、轉移 `transfer`
@@ -135,23 +142,26 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - `read mr`：`gitlab.exclude` 的專案不建立核准
     - 核准綁定請求內容的 hash、agent 與任務，push 綁定 commit SHA
     - 核准只能用一次
+    - 每個 agent 最多 20 筆等待中的 (各自計算，uran 自己建立的不限)，同一種 GitLab 操作、留言、提問、回覆各最多 3 筆，超過時拒絕；上限可依 Agent 調整 ([`pending_approvals`、`pending_per_action`](configuration.md#agents名稱))
     - 等待中的請求 24 小時未處理即過期；核准後的有效期從核准時重新起算 24 小時
     - 已核准的大 MR 確認、提問 (`ask`) 與舊版的不受信任任務核准 (`auto untrusted`) 不過期
     - 任務取消時，它等待中與已核准未使用的核准失效
+    - 任務完成、失敗或轉移時，要持有任務才能執行的 GitLab 操作、相關 MR、`read mr`、`transfer` 的核准失效；回覆、`package`、`forward`、`ask` 不受影響
     - Agent 刪除或改名時，它的與轉移給它的核准失效，名稱不分大小寫
-    - 失效後不能核准、不能使用，同名重建的 Agent 也不能用
+    - 失效後不能核准、不能使用，同名重建的 Agent 也不能用；失效時正在送出的，沒送到 GitLab 也不能再用
     - 已結束的核准保留 30 天，任務仍在進行中的保留
     - 例外：`read mr` 的核准在同一個任務內可重複使用
     - 相關 MR 的核准在每個 MR 都成功後才用掉，重試時只處理失敗的
-    - 大 MR、任務鏈的處理只看自己的核准，不放行等待回答的任務
+    - 大 MR、任務鏈的處理只看自己的核准，不放行也不關閉等待回答的任務
     - 狀態轉換與使用都寫入稽核
     - CI push 的摘要上限 2000 字元，列出改動的 CI 設定與 commit 數
 - **任務回合**：core 不自動開始任務，由你在 WebUI 開始或在對話中請 Agent 接手，見 [cli/agents.md](cli/agents.md#任務回合)
     - 之後 agent 與一般 session 相同：經 miranda、同樣的驗證與核准關卡
     - agent 沒完成就結束、逾時、停止、daemon 重啟時，任務標為 failed
+    - 回合結束前任務又被重新接手 (取消後重新排入、回答提問後再開始)：舊的回合停止，只結束自己的執行紀錄，不改任務；daemon 重啟時也不動已重新接手的任務。同一個回合自己再 claim 的不算
     - daemon 不在時，由容器內的 `timeout` 保證停止
 - <a id="任務佇列"></a>**任務佇列 (接單)**：Agent 的[工作模式](web/modes.md)開了 `tasks` 才從佇列接單
-    - 沒開的 Agent：`list_tasks` 不列未指派的任務，`claim_task` 拒絕未指派的任務；設定外的名稱同樣不能接
+    - 沒開的 Agent：`list_tasks` 不列未指派的任務，`claim_task`、不經核准的 `request_related_mrs` 拒絕未指派的任務；設定外的名稱同樣不能接
     - 沒開的 Agent 不能被指派新任務：`uran task add --agent`、WebUI 由 MR／Issue 建立並指定、批次分派、立即開始、轉移 (`transfer_task`、WebUI；核准後套用時再檢查一次) 都拒絕，說明「沒開任務佇列」
     - 已指定給它、它已 claim 的任務照常 claim、完成 (檢查只在接單的路徑，不在 claim 的底層)
     - 沒有任何 Agent 開任務佇列時，oberon 不輪詢 GitLab 的 To-Do 與觸發 label，GitLab tool 照常 ([GitLab 架構](gitlab/architecture.md))
@@ -162,11 +172,12 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - WebUI 的開始與分派以同一把鎖確認空位到記錄執行，不會同時佔用同一個空位
     - 不受信任的任務不自動開始：開始前檢查，移出佇列
     - 任務被保留 (`held`，例如還在確認範圍與信任) 時留在佇列；Agent 或使用者不存在、任務已不是等待這個 Agent、不能從 WebUI 開始時移出佇列，任務事件記原因
-    - 暫時的失敗 (oberon 未連線、容器啟動失敗、API key 還沒載入) 留在佇列，任務事件記一次，60 秒後再試；連續 30 次才移出
+    - 暫時的失敗 (oberon 未連線、容器啟動失敗、API key 還沒載入、稽核寫不進去) 留在佇列，任務事件記一次，60 秒後再試；連續 30 次才移出
+    - 同一個 Agent 連續 2 次在 5 分鐘內以錯誤結束 (配額用完、API 過載等) 時，暫停它的佇列 15 分鐘並通知你；之後每再失敗一次加倍，最多 2 小時。排隊中的任務在事件記下暫停到幾點；修好原因後手動開始其中一個，成功後佇列就繼續
 - **daemon**：`uran start` 在背景啟動，`uran stop`、`uran down` 停止
     - log 在 `state/daemon.log`，見 [cli/README.md](cli/README.md#uran-logs)
     - 每分鐘停止閒置的 Environment 容器
-    - GitLab 設定、秘密、workspace 位置、WebUI 設定、agent 容器的 compose 變數 (`agent.memory`、`cpus`、`git_user_*`、`apt_packages`、`lsp`、`npm_min_age_days`)、`db.enabled`、uran binary 改變時，`uran start`、`uran agent` 重啟 daemon
+    - GitLab 設定、秘密、workspace 位置、WebUI 設定、agent 容器的 compose 變數 (`agent.memory`、`cpus`、`git_user_*`、`apt_packages`、`lsp`、`npm_min_age_days`)、`db.enabled`、`engine`、uran binary 改變時，`uran start`、`uran agent` 重啟 daemon
     - 重啟前，存檔的 GitLab 收緊已立即生效，見 [GitLab 設定](gitlab/configuration.md)
     - 全域鎖 `state/uran.lock` 與 `state/daemon.pid` 是檔案鎖：持有的程序結束 (含當機、重開機) 時自動釋放
     - session 紀錄 `state/sessions/<pid>`：pid 存在且在紀錄寫入前就已啟動才算執行中 (殘留紀錄的 pid 被重用時不算)
@@ -215,13 +226,14 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
 - **hook**：managed-settings 的 `PostToolUse`、`PostToolUseFailure`、`Stop`、`SubagentStop` 執行 `sh /opt/uran/hooks/report`
     - 腳本唯讀掛載，timeout 5 秒
 - **回報**：tool 的使用，`Skill` tool 另帶 skill 名稱
-    - 每回合的 token 與最後的 model
-    - 同一個 API 回應 (`message.id`) 只算一次：已送出的 id 依 Claude Code session 記在 agent home (主對話與 subagent 共用)，已讀行數遺失、transcript 被重寫或複製 (resume 的 subagent) 時不重送
+    - 每回合的 token 與 model；回合中換了 model 時每段各一筆 (`turn` 的數量跟著增加)
+    - 同一個 API 回應 (`message.id`) 只算一次：已送出的 id 依 Claude Code session 記在 agent home (主對話與 subagent 共用)，已讀行數遺失、transcript 被重寫或複製 (resume 的 subagent) 時不重送；90 天沒用到的清單會刪除
     - Claude Code 的 session id (`claude_session`)：WebUI 對話每回合是新的 uran session (`URAN_SESSION`)，用量分析以它合併同一段對話
-    - 不送 tool 參數、prompt 或回應內容
+    - `Bash` 的指令，與 `Read`、`Edit` 等的檔案路徑 (`target`，前 256 字元)；失敗的不送。其他 tool 參數、prompt 與回應內容不送
+- **改變指令名稱意義的 Bash 指令** (alias、`hash -p`、`git -c include.path`)：`PreToolUse` 的 `bash-rules.py` 在執行前回報 (`redefine`)，指令失敗也通知；不算用量，每次最多 5 筆，每個 Agent 每分鐘最多 100 筆
 - **送出**：背景送到 miranda，3 秒逾時，不影響 Claude Code；Stop、SubagentStop 以 `setsid` 脫離 Claude Code 的程序群組 (`claude -p` 回合結束後就退出，不脫離會來不及送出)
 - **檢查**：miranda 與 core 各以嚴格 schema 檢查一次，見 [miranda 協定](../moons/miranda/docs/protocol.md#hook-agent--miranda)
-- **用途**：只用於統計
+- **用途**：統計，以及以 `target` 比對權限模式為「通知」的規則，符合時在 WebUI 顯示通知
     - agent 在同一個容器可偽造或不送，不作為任何決定的依據
 - **金額**：WebUI 顯示的金額 = 每回合的 token × 模型單價 (`core/src/pricing.rs`；cache write 依 TTL，5 分鐘為 input 的 1.25 倍、1 小時為 2 倍)，互動 session 也有；不認得的 model 不計金額
     - hook 另回報 1 小時 TTL 的 cache write (`cache_creation_1h_tokens`)
@@ -281,13 +293,13 @@ daemon ─exec -u 0─▶ agent 容器的 watcher：建立誘餌、監看
     - 監看開啟、讀取、修改、屬性、刪除、搬移
     - 位置改變時 daemon 在 20 秒內重啟 watcher
 - **觸發**：任何程式碰到誘餌就觸發，不分是哪個 agent
-- **假主機**：誘餌內容的主機 (`db.internal`、`api.internal` 等，見 `core/src/commands/decoy.rs` 的 `HONEY_HOSTS`) 不存在，egress 一律拒絕
-    - daemon 每 60 秒查 egress 稽核，有連到假主機的紀錄 (讀了誘餌並拿去用) 時停止並鎖住所有監看中的 Environment (egress 紀錄只有來源 IP)
-    - 其他 `.internal` (例如 `host.docker.internal`) 不算
     - 稽核 `decoy`：Environment、路徑、事件
     - 立即停止整個 Environment 的容器，其中所有 session 與任務回合一起結束
     - 鎖住：`uran agent`、對話、任務回合、`uran start`、WebUI 都不啟動這個 Environment，直到 `uran decoy ack` 或 WebUI 確認
     - 鎖檔讀不到時一律拒絕啟動
+- **假主機**：誘餌內容的主機 (`db.internal`、`api.internal` 等，見 `core/src/commands/decoy.rs` 的 `HONEY_HOSTS`) 不存在，egress 一律拒絕
+    - daemon 每 60 秒查 egress 稽核，有連到假主機的紀錄 (讀了誘餌並拿去用) 時停止並鎖住所有監看中的 Environment (egress 紀錄只有來源 IP)
+    - 其他 `.internal` (例如 `host.docker.internal`) 不算
 - **失效**：watcher 啟動或建立誘餌失敗：稽核 `decoy` 的 `watch_failed` 並記 log，不停止 agent
     - 之後重試，間隔上限 2 分鐘
 
@@ -333,8 +345,9 @@ WebUI 總覽的 Repo。repo 的設定會讓 git 執行程式，所以 core 不�
     - 套用 `.git/info/exclude` 與各層的 `.gitignore`
     - `git add` 後還沒 commit 時，標為「index 可能有未提交的變更」
     - `reset --soft` 等讓 index 與 HEAD 不同時看不出來
-    - 不套用 `.gitattributes` 與 `core.excludesFile`，可能誤判
-    - split index、`.git` 是檔案的 worktree、reftable 為不明
+    - `.DS_Store` 預設忽略，同 agent 容器內的 git
+    - 不套用 `.gitattributes` 與 `core.excludesFile` 的其他規則，可能誤判
+    - split index 與其他必要的 index 延伸、`.git` 是檔案的 worktree、reftable 為不明
 - **上限**：整次比對 2 秒、`.gitignore` 比對 2,000 萬步
     - index 32 MiB、項目 20 萬、比對內容 256 MiB
     - 超過時為不明，不讓病態的 repo 拖住主機

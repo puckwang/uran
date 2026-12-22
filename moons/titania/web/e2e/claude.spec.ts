@@ -48,7 +48,7 @@ test.afterEach(async ({ request }) => {
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
-test("系統：待重建的 Environment (有 session 的等結束)、套用 (結果的訊息)；CPU、RAM 數值緊接長條；Port 完整顯示", async ({ page }) => {
+test("系統：待重建的 Environment (有 session 的等結束)、套用 (結果的訊息)；CPU、RAM 數值緊接長條；Port 只寫第一個", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   // 鈴鐺的待處理也提示，「套用」到系統頁；系統 widget 的 Environment 列以 ! 標示
@@ -76,11 +76,13 @@ test("系統：待重建的 Environment (有 session 的等結束)、套用 (結
     expect(a.bar).toBe(120);
     expect(b.left).toBe(a.left);
   }
-  // Port：完整顯示 (不截斷，長的在格內換行)
+  // Port：寫第一個與其他的數量，全部在提示；1280 px 時移到服務名稱下方，表格不超出
   const titania = rows.filter({ has: page.getByRole("button", { name: "titania", exact: true }) });
   const port = titania.locator("td.sys-ports");
-  await expect(port).toHaveText("127.0.0.1:1781->1781/tcp, [::1]:1781->1781/tcp");
-  expect(await port.evaluate((td) => td.scrollWidth <= td.clientWidth + 1)).toBe(true);
+  await expect(port).toHaveText("127.0.0.1:1781->1781/tcp +1");
+  await expect(port).toHaveAttribute("title", "127.0.0.1:1781->1781/tcp, [::1]:1781->1781/tcp");
+  await expect(port).toBeHidden();
+  await expect(titania.locator(".sys-more .sys-ports-n")).toHaveAttribute("data-tip", "127.0.0.1:1781->1781/tcp、[::1]:1781->1781/tcp");
   expect(await page.locator(".tablewrap").evaluate((e) => e.scrollWidth <= e.clientWidth + 1)).toBe(true);
   // 套用：web 立即重建，default 等 session 結束
   const req = page.waitForRequest((r) => r.url().endsWith("/api/system/apply"));
@@ -98,15 +100,15 @@ test("核准：core 的動作名稱以中文顯示 (卡片、類型篩選、已�
   await login(page);
   await page.goto("/#/approvals");
   const cards = page.locator("article.ap-card");
-  await expect(cards.locator("h2")).toHaveText(["推送", "接手任務", "改 CI 的 push"]);
+  await expect(cards.locator("h2")).toHaveText(["推送", "接手任務", "開 MR", "改 CI 的 push"]);
   const push = page.getByRole("article", { name: "推送" });
   await expect(push.locator(".ap-meta")).toHaveText(/^main · 會觸發 CI/);
   await expect(push.locator(".ap-meta")).not.toContainText("任務 #");
-  await expect(push.locator("h2 span")).toHaveAttribute("title", "改 CI、首次推送、大量變更、force push、別人的 MR");
+  await expect(push.locator("h2 span")).toHaveAttribute("title", "改 CI、首次推送、大量變更、force push、別人的 MR、掃不到秘密的 commit");
   await expect(page.getByRole("article", { name: "接手任務" }).locator(".ap-meta").getByRole("link", { name: "任務 #18" })).toHaveAttribute("href", "#/tasks?id=18");
   // 類型篩選：中文名稱
   await page.getByRole("combobox", { name: "類型" }).click();
-  await expect(page.getByRole("listbox").getByRole("option")).toHaveText(["全部", "接手任務", "推送", "改 CI 的 push"]);
+  await expect(page.getByRole("listbox").getByRole("option")).toHaveText(["全部", "接手任務", "開 MR", "推送", "改 CI 的 push"]);
   await page.getByRole("option", { name: "推送" }).click();
   await expect(cards.locator("h2")).toHaveText(["推送"]);
   // 關鍵字也比對中文名稱
@@ -117,7 +119,7 @@ test("核准：core 的動作名稱以中文顯示 (卡片、類型篩選、已�
   await page.getByRole("searchbox", { name: "關鍵字" }).fill("");
   // 核准：綠色，緊接在拒絕右邊
   await push.getByRole("button", { name: "核准" }).click();
-  await page.getByRole("dialog", { name: "核准高風險的操作" }).getByRole("button", { name: "確認核准" }).click();
+  await page.getByRole("dialog", { name: "看全文後核准" }).getByRole("button", { name: "核准", exact: true }).click();
   await expect(page.getByRole("status").locator(".toast-t")).toHaveText(/^已核准 #\d+ 推送 \(main\)$/);
   // 已處理：一行，沒有任務 #0
   await page.getByRole("combobox", { name: "狀態" }).click();
@@ -216,10 +218,10 @@ test("Environment 的 Claude 設定：CLAUDE.md、settings.json 各自儲存 (�
   expect((await req).postDataJSON()).toEqual({ name: "web", file: "memory", text: "# web\n\n- 用 pnpm" });
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 CLAUDE.md" })).toBeVisible();
   await expect(form.getByRole("textbox", { name: "網域", exact: true })).toHaveValue("a.example.com");
-  // 表單儲存時送伺服器目前的 CLAUDE.md
+  // 表單儲存時不送 CLAUDE.md (不蓋掉)
   const save = page.waitForRequest((r) => r.url().endsWith("/api/environments/save"));
   await form.getByRole("button", { name: "儲存環境設定" }).click();
-  expect((await save).postDataJSON().memory).toBe("# web\n\n- 用 pnpm");
+  expect((await save).postDataJSON()).not.toHaveProperty("memory");
   // settings.json：格式錯誤、高風險的欄位要確認
   const settings = sec.getByRole("textbox", { name: "環境的 settings.json" });
   await settings.fill("{");
@@ -434,4 +436,29 @@ test("檔案編輯區：格式整理 (Markdown、JSON)、放大成全畫面對�
   await dlg.getByRole("button", { name: "縮小" }).click();
   await expect(dlg).toBeHidden();
   await done();
+});
+
+test("新增 Claude 項目：取得中取消，之後才回來的預覽不套用到下一次開啟", async ({ page, request }) => {
+  await login(page);
+  await page.goto("/#/settings/claude");
+  await request.get("/__e2e/delay?method=POST&path=/api/settings/claude/add&ms=700");
+  try {
+    const add = page.locator(".ag-actions").getByRole("button", { name: "新增", exact: true });
+    const dialog = page.getByRole("dialog");
+    await add.click();
+    await dialog.getByRole("textbox", { name: "來源" }).fill("https://github.com/acme/kit/tree/main/skills/x");
+    const late = page.waitForRequest("**/api/settings/claude/add");
+    await dialog.getByRole("button", { name: "取得並預覽" }).click();
+    await late;
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await add.click();
+    // 舊的請求不擋下一次取得
+    await expect(dialog.getByRole("button", { name: "取得並預覽" })).toBeEnabled();
+    await page.waitForTimeout(1000);
+    await expect(dialog.getByRole("button", { name: "取得並預覽" })).toBeVisible();
+    await expect(dialog.getByRole("textbox", { name: "來源" })).toHaveValue("");
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+  } finally {
+    await request.get("/__e2e/delay?clear=1");
+  }
 });

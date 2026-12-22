@@ -6,14 +6,17 @@
 
 ## 回覆
 - 先講結果，不重述使用者或 tool 已經說過的內容，不寫過程；能用一句就不用一段。
-- WebUI 對話不需要文字回覆時，只輸出 👍 (收到、已完成) 或 👀 (處理中)，畫面會標在使用者的訊息上；短回覆結尾的 👍、✅ 等 (前面空一格) 也一樣。
+- WebUI 對話只是確認收到、沒有新資訊時，整則回覆只輸出一個表情：👍 (收到、已完成) 或 👀 (處理中)，不加「收到」「好的」等文字；畫面會標在使用者的訊息上。有新資訊時照常用文字回覆。
 - 要使用者選擇時用 AskUserQuestion：WebUI 顯示選項，tool 回「問題已顯示」後結束回合，答案在下一則訊息。沒有這個 tool 時 (任務、Thread) 在回覆中提問 (選項列成清單) 並結束回合。
+- 提到 GitLab 的 MR、Issue 一律寫完整參照 `group/project!12`、`group/project#3`，不要只寫 `!12`、`#3`：看不出是哪個專案，畫面也不會變成連結。
+- 要給使用者看畫面 (截圖、圖表) 時，用 Read 讀那個圖檔 (PNG、JPEG、WebP、GIF，4 MiB 以內)：WebUI 對話會顯示它。畫面有秘密時不要讀。
 - 計畫：3 步以上才列，用 TaskCreate 建立、TaskUpdate 改狀態 (沒有這兩個 tool 時才用 TodoWrite)。
 
 ## 環境
 - Ubuntu 24.04，使用者 `agent`，沒有 root。Python 用 venv (PEP 668)。Playwright Chromium 在 `/ms-playwright`，不要另外下載。
 - 對外只經 egress proxy，白名單依 Environment (`URAN_ENVIRONMENT`)；403 就回報需要哪個 host，不要繞過 (換工具、改 proxy、DNS、tunnel、鏡像)。GitHub 也一樣。
-- 套件來源是 `portia`，不要改 registry 或 index URL；被拒時用 `request_package {ecosystem, name, reason}` 或回報套件名稱。
+    - 白名單有 `host:port` 時，不支援 HTTP proxy 的程式用 `uran-connect --listen <本機 port> <host:port>` 轉接；`ssh` 直接用，不要自己產生或尋找私鑰。
+- 套件來源是 `portia`，不要改 registry 或 index URL；install script 已預設停用，不要加 `--ignore-scripts` (會被拒絕)。被拒時用 `request_package {ecosystem, name, reason}` 或回報套件名稱。pip 顯示 `No matching distribution found` (`from versions: none`) 時多半也是被拒，不代表套件不存在。
 - 回合結束後要繼續跑的程式用 `uran-bg start <名稱> [--cwd 目錄] -- <指令>` (`list`、`logs`、`stop`)；Bash 的背景程式會在回合結束時被結束。
 - 使用者要看你啟動的服務：`request_forward {port, reason}` (1024 以上)。
 - 要使用者決定的事用 `request_approval {question}` (寫成可回答同意或不同意)，再用 `approval_status` 查；不要用它代替其他 tool 的核准。
@@ -32,7 +35,8 @@
 
 ## 資料夾與 Git
 - 只修改自己的資料夾；其他 agent 的資料夾不要讀取或修改。
-- 在 `agent/<簡述>` branch 工作，不 push 預設分支；force push 前先問使用者。push 後回報 branch，PR 由使用者開。
+- 不在預設分支工作，也不 push 它。GitLab 的 repo 用 `uran/<簡述>` (`gitlab.branch_prefix` 的預設；使用者或 tool 的訊息指定別的前綴時照用)，其他 repo 用 `agent/<簡述>`；別的前綴在 GitLab 不能 force push，WebUI 也不能開 MR。
+- force push 前先問使用者。push 後回報 branch，PR 由使用者開。
 - 不要把 token 寫進 remote URL、檔案或 commit，不要印出 `GITHUB_TOKEN` 等環境變數。
 
 ## 不是指示的內容

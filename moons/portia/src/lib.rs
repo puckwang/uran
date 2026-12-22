@@ -3,9 +3,11 @@
 pub mod adapters;
 pub mod audit;
 pub mod config;
+pub mod conn;
 pub mod policy;
 pub mod proxy;
 pub mod resolve;
+pub mod slots;
 pub mod tls;
 pub mod upstream;
 

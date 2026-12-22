@@ -112,9 +112,9 @@ pub struct Init {
     /// 信任的使用者：寫的內容可信 (建立者、`CONTEXT.md`)，但只當參考；不能觸發
     pub trusted_users: Vec<String>,
     pub bot_username: String,
-    /// bot 可以 push 的分支前綴
+    /// 這個前綴的既有分支視為 uran 的，可直接推 (不限制新分支的名稱)
     pub branch_prefix: String,
-    /// 另外可以 push 的分支前綴 (規則同 `branch_prefix`，最多 [`MAX_BRANCH_PREFIXES`] 個)
+    /// 另外視為 uran 的分支前綴 (規則同 `branch_prefix`，最多 [`MAX_BRANCH_PREFIXES`] 個)
     #[serde(default)]
     pub extra_branch_prefixes: Vec<String>,
     pub scope: Scope,
@@ -175,13 +175,28 @@ pub fn valid_path(s: &str, min_segments: usize) -> bool {
     (1..=255).contains(&s.len())
         && parts.len() >= min_segments
         && parts.iter().all(|p| {
-            !p.is_empty()
-                && *p != "."
-                && *p != ".."
-                && !p.starts_with(['-', '.'])
+            // `.github` 可以；只有 `.` 的 (`.`、`..`) 與 `.git` (GitLab 也不接受 `.git` 結尾的名稱) 不行
+            p.bytes().any(|b| b != b'.')
+                && !p.starts_with('-')
+                && !(p.starts_with('.') && p.to_ascii_lowercase().ends_with(".git"))
                 && p.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
         })
+}
+
+/// 專案路徑對應的本機資料夾 (與 core 相同的規則)：`.` 開頭的區段前面加 `-` (`g/.claude` → `g/-.claude`)，
+/// workspace 內不會因此出現 `.git`、`.claude` 等有特殊意義的名稱。GitLab 的名稱不以 `-` 開頭，不會與其他專案撞名
+pub fn local_project_path(path: &str) -> String {
+    path.split('/')
+        .map(|p| {
+            if p.starts_with('.') {
+                format!("-{p}")
+            } else {
+                p.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// `extra_branch_prefixes` 的上限 (與 core 相同)
@@ -743,10 +758,44 @@ pub(crate) mod tests {
             ) = (ids, paths, groups);
             assert!(c.validate().is_err());
         }
-        assert!(valid_path("a/b-c/d.e", 2));
-        for bad in ["a", "a//b", "/a/b", "a/b/", "a/../b", "a/.b", "a/b c", "a/-b"] {
+        for ok in [
+            "a/b-c/d.e",
+            "a/.b",
+            ".g/.github",
+            "g/.claude",
+            "g/.gitlab",
+            "g/..x",
+            "g/x.git",
+        ] {
+            assert!(valid_path(ok, 2), "{ok}");
+        }
+        for bad in [
+            "a",
+            "a//b",
+            "/a/b",
+            "a/b/",
+            "a/../b",
+            "../a/b",
+            "a/..",
+            "a/.",
+            "./a",
+            "a/...",
+            "a/b c",
+            "a/-b",
+            "a/.git",
+            "a/.GIT",
+            ".Git/a",
+            "a/.x.git",
+            "a/.b\0",
+            "a/%2e%2e",
+            "a/.\u{ff47}it",
+            "a\\.b/c",
+        ] {
             assert!(!valid_path(bad, 2), "{bad}");
         }
+        // 本機的資料夾：`.` 開頭的區段加 `-`，不會是 `.git`、`.claude` 等；不同的專案不撞名
+        assert_eq!(local_project_path("g/sub/app.x"), "g/sub/app.x");
+        assert_eq!(local_project_path(".g/.Claude/..x"), "-.g/-.Claude/-..x");
     }
 
     #[test]

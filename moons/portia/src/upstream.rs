@@ -4,25 +4,35 @@
 //! |---|---|
 //! | 請求範圍 | 每個請求的網址都是「該上游的資源根 + 已驗證的相對路徑」，且必須落在 `scope` 之下，否則不送出 |
 //! | 憑證 | 只在 [`Upstream::request`] 附加，所以只會送到 `scope` 之下；不跟隨 redirect |
+//! | redirect 到公有 registry | `public_redirect = "next"` 的上游視為沒有這個套件 ([`Upstream::defers`])，仍不跟隨 |
 //! | NuGet | 讀各上游的 service index，取出 `PackageBaseAddress` 與 `RegistrationsBaseUrl`；不在 `scope` 之下的資源不採用 |
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use axum::http::header::ACCEPT;
+use axum::http::header::{ACCEPT, LOCATION};
 use axum::http::{HeaderMap, Method, StatusCode};
 use url::Url;
 
-use crate::adapters::{Ecosystem, base_url, join_under};
-use crate::config::{AuthKind, UpstreamConfig, check_upstream_url};
+use crate::adapters::{Ecosystem, base_url, join_under, public_package};
+use crate::config::{AuthKind, PublicRedirect, UpstreamConfig, check_upstream_url};
 
 /// service index 的快取時間；上游更換資源網址後最慢 5 分鐘生效
 const INDEX_TTL: Duration = Duration::from_secs(300);
+/// service index 讀取失敗的快取時間：排隊中的請求共用同一次失敗，不各自再等一次連線逾時
+const INDEX_FAIL_TTL: Duration = Duration::from_secs(5);
+/// 「這個上游有這個套件」的快取時間 (只記有的；沒有與錯誤每次重查)
+const OWNED_TTL: Duration = Duration::from_secs(60);
+/// 上面的快取筆數上限
+const MAX_OWNED: usize = 10_000;
 /// service index 的大小上限
 const MAX_INDEX_BYTES: usize = 1024 * 1024;
 /// 憑證檔的大小上限
 const MAX_CREDENTIAL_BYTES: usize = 4096;
+/// 每個上游保留的閒置連線：大量並行的下載結束後不留著等數量的 fd
+const MAX_IDLE: usize = 64;
 /// `RegistrationsBaseUrl` 的版本，偏好的在前 (含 SemVer 2.0 的優先)
 const REGISTRATION_TYPES: [&str; 6] = [
     "RegistrationsBaseUrl/3.6.0",
@@ -46,7 +56,7 @@ pub enum Res {
 }
 
 /// 上游請求失敗：上游的狀態碼 (有回應時) 與稽核的 `reason`。
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fail {
     pub status: Option<u16>,
     pub reason: &'static str,
@@ -56,6 +66,16 @@ impl Fail {
     fn new(reason: &'static str) -> Self {
         Self { status: None, reason }
     }
+}
+
+/// 上游有沒有某個套件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Has {
+    Yes,
+    /// 404
+    No,
+    /// redirect 到公有 registry 的同名套件，且設定為視為沒有
+    Deferred,
 }
 
 /// 上游的憑證；`Debug` 不輸出內容。
@@ -117,27 +137,37 @@ struct Resources {
 #[derive(Debug)]
 pub struct Upstream {
     pub name: String,
+    eco: Ecosystem,
+    public_redirect: PublicRedirect,
     /// npm：registry 根網址 (結尾 `/`)；NuGet：service index 網址
     root: Url,
     /// 請求與憑證的範圍：`scheme://host[:port]/path/`
     scope: String,
     auth: Auth,
     client: reqwest::Client,
+    /// 不解壓的 client (套件檔)
+    raw: reqwest::Client,
     /// NuGet 才有：service index 的快取
     index: Option<tokio::sync::Mutex<IndexCache>>,
+    /// 確認過有的套件 (metadata 路徑) 與確認的時間
+    owned: Mutex<HashMap<String, Instant>>,
 }
 
-/// (讀取時間, 資源)
-type IndexCache = Option<(Instant, Arc<Resources>)>;
+/// (讀取完成的時間, 資源或失敗)
+type IndexCache = Option<(Instant, Result<Arc<Resources>, Fail>)>;
 
 /// 上游用的 HTTP client：不跟隨 redirect；DNS 解析剔除本機與 metadata 的位址 ([`crate::resolve`])；
-/// `ca_file` 有設定時只信任其中的 CA。
-pub(crate) fn client(ca_file: Option<&Path>) -> Result<reqwest::Client, String> {
+/// `ca_file` 有設定時只信任其中的 CA。只用 HTTP/1.1：HTTP/2 的下載共用一條連線與它的 window，
+/// 一個不讀內容的客戶端會讓其他 Environment 對同一個上游的下載一起停住。
+pub(crate) fn client(ca_file: Option<&Path>, gzip: bool) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
+        .http1_only()
+        .pool_max_idle_per_host(MAX_IDLE)
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(crate::resolve::Guarded))
         .connect_timeout(crate::proxy::CONNECT_TIMEOUT)
-        .read_timeout(crate::proxy::READ_TIMEOUT);
+        .read_timeout(crate::proxy::READ_TIMEOUT)
+        .gzip(gzip);
     if let Some(file) = ca_file {
         let at = file.display();
         let pem = std::fs::read(file).map_err(|e| format!("cannot read ca_file {at}: {e}"))?;
@@ -174,11 +204,15 @@ impl Upstream {
         };
         Ok(Self {
             name: c.name.clone(),
+            eco,
+            public_redirect: c.public_redirect,
             root,
             scope,
             auth: Auth::load(c.auth, c.credential_file.as_deref()).map_err(err)?,
-            client: client(c.ca_file.as_deref()).map_err(err)?,
+            client: client(c.ca_file.as_deref(), true).map_err(err)?,
+            raw: client(c.ca_file.as_deref(), false).map_err(err)?,
             index: (eco == Ecosystem::Nuget).then(Default::default),
+            owned: Mutex::default(),
         })
     }
 
@@ -216,8 +250,15 @@ impl Upstream {
 
     /// 建立上游請求並附上這個上游的憑證。網址不在 `scope` 之下時拒絕：憑證不會送到其他位置。
     /// 只轉送 [`crate::proxy::FORWARD_REQUEST`] 列出的 header，客戶端的 `Authorization` 等不會送到上游。
-    pub fn request(&self, method: Method, url: &Url, headers: &HeaderMap) -> Result<reqwest::RequestBuilder, Fail> {
-        let req = self.request_anonymous(method, url, headers)?;
+    /// `raw`：套件檔，不解壓 (上游把 .tgz 標成 `Content-Encoding: gzip` 時內容也不變)。
+    pub fn request(
+        &self,
+        method: Method,
+        url: &Url,
+        headers: &HeaderMap,
+        raw: bool,
+    ) -> Result<reqwest::RequestBuilder, Fail> {
+        let req = self.request_anonymous(method, url, headers, raw)?;
         Ok(match &self.auth {
             Auth::None => req,
             Auth::Basic { user, password } => req.basic_auth(user, Some(password)),
@@ -237,11 +278,18 @@ impl Upstream {
         method: Method,
         url: &Url,
         headers: &HeaderMap,
+        raw: bool,
     ) -> Result<reqwest::RequestBuilder, Fail> {
         if !url.as_str().starts_with(&self.scope) || !url.username().is_empty() || url.password().is_some() {
             return Err(Fail::new("outside-upstream-scope"));
         }
-        let mut req = self.client.request(method, url.clone());
+        let mut req = if raw {
+            self.raw
+                .request(method, url.clone())
+                .header(axum::http::header::ACCEPT_ENCODING, "identity")
+        } else {
+            self.client.request(method, url.clone())
+        };
         for name in &crate::proxy::FORWARD_REQUEST {
             if let Some(v) = headers.get(name) {
                 req = req.header(name, v.clone());
@@ -251,18 +299,31 @@ impl Upstream {
     }
 
     /// 這個上游是否有該套件 (以套件的 metadata 網址查詢)。
-    /// 只有 404 代表沒有；401、403、5xx、redirect、連線失敗都是錯誤，呼叫端不可往下一個上游查。
-    pub async fn has(&self, res: Res, tail: &str) -> Result<bool, Fail> {
+    /// 只有 404 與 [`Upstream::defers`] 代表沒有；401、403、5xx、其他 redirect、連線失敗都是錯誤，
+    /// 呼叫端不可往下一個上游查。`package`：正規化後的名稱。
+    /// 「有」快取 [`OWNED_TTL`]：期間在上游刪除時，套件檔的請求仍只送到這個上游 (不會改由下一個上游頂替)。
+    pub async fn has(&self, res: Res, tail: &str, package: &str) -> Result<Has, Fail> {
+        if self.owns(tail) {
+            return Ok(Has::Yes);
+        }
         let url = self.url(res, tail).await?;
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, axum::http::HeaderValue::from_static(PROBE_ACCEPT));
-        let resp = self.request(Method::GET, &url, &headers)?.send().await.map_err(|e| {
-            tracing::warn!(upstream = %self.name, "upstream probe failed: {}", e.without_url());
-            Fail::new("upstream-unreachable")
-        })?;
+        let resp = self
+            .request(Method::GET, &url, &headers, false)?
+            .send()
+            .await
+            .map_err(|e| {
+                tracing::warn!(upstream = %self.name, "upstream probe failed: {}", e.without_url());
+                Fail::new("upstream-unreachable")
+            })?;
         match resp.status() {
-            s if s.is_success() => Ok(true),
-            StatusCode::NOT_FOUND => Ok(false),
+            s if s.is_success() => {
+                self.record_owned(tail);
+                Ok(Has::Yes)
+            }
+            StatusCode::NOT_FOUND => Ok(Has::No),
+            _ if self.defers(&url, &resp, package) => Ok(Has::Deferred),
             s => Err(Fail {
                 status: Some(s.as_u16()),
                 reason: "upstream-probe-failed",
@@ -270,19 +331,62 @@ impl Upstream {
         }
     }
 
-    /// service index 中的資源 (快取 [`INDEX_TTL`])；失敗不快取。
+    /// 記下這個上游剛確認有這個套件 (`tail`：metadata 路徑)。
+    pub fn record_owned(&self, tail: &str) {
+        let mut owned = self.owned.lock().unwrap_or_else(PoisonError::into_inner);
+        if owned.len() >= MAX_OWNED {
+            owned.retain(|_, at| at.elapsed() < OWNED_TTL);
+        }
+        if owned.len() < MAX_OWNED {
+            owned.insert(tail.to_string(), Instant::now());
+        }
+    }
+
+    /// [`OWNED_TTL`] 內確認過有這個套件 (`tail`：metadata 路徑)。
+    pub fn owns(&self, tail: &str) -> bool {
+        let owned = self.owned.lock().unwrap_or_else(PoisonError::into_inner);
+        owned.get(tail).is_some_and(|at| at.elapsed() < OWNED_TTL)
+    }
+
+    /// 套件的 metadata 請求 (`url`) 的回應是 redirect 到公有 registry 的「同一個套件」，
+    /// 且這個上游設定為視為沒有。其他目標 (別的 host、別的名稱、套件檔、多個 `Location`) 都不算。
+    pub fn defers(&self, url: &Url, resp: &reqwest::Response, package: &str) -> bool {
+        if self.public_redirect != PublicRedirect::Next
+            || !matches!(resp.status().as_u16(), 301 | 302 | 303 | 307 | 308)
+        {
+            return false;
+        }
+        let mut locations = resp.headers().get_all(LOCATION).iter();
+        let (Some(location), None) = (locations.next(), locations.next()) else {
+            return false;
+        };
+        location
+            .to_str()
+            .ok()
+            .and_then(|l| url.join(l).ok())
+            .and_then(|to| public_package(self.eco, &to))
+            .is_some_and(|p| p == package)
+    }
+
+    /// service index 中的資源 (快取 [`INDEX_TTL`]，失敗為 [`INDEX_FAIL_TTL`])。
     async fn resources(&self) -> Result<Arc<Resources>, Fail> {
         let Some(cache) = &self.index else {
             return Err(Fail::new("no-upstream-route"));
         };
         let mut slot = cache.lock().await;
         if let Some((at, r)) = &*slot
-            && at.elapsed() < INDEX_TTL
+            && at.elapsed() < if r.is_ok() { INDEX_TTL } else { INDEX_FAIL_TTL }
         {
-            return Ok(r.clone());
+            return r.clone();
         }
+        let r = self.read_index().await;
+        *slot = Some((Instant::now(), r.clone()));
+        r
+    }
+
+    async fn read_index(&self) -> Result<Arc<Resources>, Fail> {
         let resp = self
-            .request(Method::GET, &self.root, &HeaderMap::new())?
+            .request(Method::GET, &self.root, &HeaderMap::new(), false)?
             .send()
             .await
             .map_err(|e| {
@@ -295,13 +399,11 @@ impl Upstream {
                 reason: "upstream-index-failed",
             });
         }
-        let body = crate::proxy::read_limited(resp, MAX_INDEX_BYTES)
+        let body = crate::proxy::read_limited(resp, MAX_INDEX_BYTES, crate::proxy::READ_TIMEOUT)
             .await
             .map_err(|_| Fail::new("upstream-index-failed"))?;
         let doc: serde_json::Value = serde_json::from_slice(&body).map_err(|_| Fail::new("upstream-index-failed"))?;
-        let r = Arc::new(self.pick_resources(&doc));
-        *slot = Some((Instant::now(), r.clone()));
-        Ok(r)
+        Ok(Arc::new(self.pick_resources(&doc)))
     }
 
     fn pick_resources(&self, index: &serde_json::Value) -> Resources {
@@ -358,6 +460,7 @@ mod tests {
             credential_file: None,
             ca_file: None,
             allow_http: false,
+            public_redirect: PublicRedirect::Deny,
         }
     }
 
@@ -390,7 +493,7 @@ mod tests {
         c.auth = AuthKind::Bearer;
         c.credential_file = Some(file.clone());
         let up = Upstream::new(Ecosystem::Npm, &c).unwrap();
-        let req = |u: &str| up.request(Method::GET, &Url::parse(u).unwrap(), &HeaderMap::new());
+        let req = |u: &str| up.request(Method::GET, &Url::parse(u).unwrap(), &HeaderMap::new(), false);
         let ok = req("https://nexus.corp/repository/npm/react").unwrap().build().unwrap();
         assert_eq!(ok.headers()["authorization"], "Bearer s3cret-token");
         for bad in [
@@ -412,7 +515,7 @@ mod tests {
             );
         }
         // 不附憑證的請求：範圍限制相同，且沒有 Authorization
-        let anon = |u: &str| up.request_anonymous(Method::GET, &Url::parse(u).unwrap(), &HeaderMap::new());
+        let anon = |u: &str| up.request_anonymous(Method::GET, &Url::parse(u).unwrap(), &HeaderMap::new(), true);
         let ping = anon("https://nexus.corp/repository/npm/-/ping")
             .unwrap()
             .build()
@@ -452,7 +555,7 @@ mod tests {
         let mut built = |kind| {
             c.auth = kind;
             let up = Upstream::new(Ecosystem::Nuget, &c).unwrap();
-            up.request(Method::GET, &url, &client).unwrap().build().unwrap()
+            up.request(Method::GET, &url, &client, true).unwrap().build().unwrap()
         };
         let basic = built(AuthKind::Basic);
         // base64("alice:p:w")：密碼可含 `:`，只在第一個 `:` 分割

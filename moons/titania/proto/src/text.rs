@@ -3,7 +3,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use unicode_normalization::is_nfc;
+use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 /// 驗證失敗：欄位名稱與原因 (不含輸入值，避免把可疑內容送回畫面或 log)。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +52,30 @@ pub fn is_invisible(c: char) -> bool {
 /// 顯示時要換成可見符號的字元 (控制、bidi、零寬與其他看不見的字元)。
 pub fn is_hidden(c: char) -> bool {
     c.is_control() || is_bidi_control(c) || is_zero_width(c) || is_invisible(c)
+}
+
+/// 路徑在 macOS (APFS，不分大小寫與 Unicode 正規化) 上的比對鍵：兩個路徑的鍵相同時是同一個檔案。
+/// APFS 用 Unicode case folding：`to_lowercase` 不處理的 `ſ`、`ß`、連字等會變成 ASCII 字母 (`hookſ/` 就是 `hooks/`)，
+/// 判斷路徑是什麼檔案時也要用這個鍵，不能只轉 ASCII 小寫
+pub fn path_key(path: &str) -> String {
+    let lower = path.nfd().collect::<String>().to_lowercase();
+    let mut out = String::with_capacity(lower.len());
+    for c in lower.nfd() {
+        match c {
+            '\u{17F}' => out.push('s'),
+            '\u{DF}' => out.push_str("ss"),
+            '\u{FB00}' => out.push_str("ff"),
+            '\u{FB01}' => out.push_str("fi"),
+            '\u{FB02}' => out.push_str("fl"),
+            '\u{FB03}' => out.push_str("ffi"),
+            '\u{FB04}' => out.push_str("ffl"),
+            '\u{FB05}' | '\u{FB06}' => out.push_str("st"),
+            // 字尾的 sigma 與一般的相同
+            '\u{3C2}' => out.push('\u{3C3}'),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// 自由文字的共同規則：NFC、不含控制字元 (允許時只放行 `\n`)、bidi、零寬字元。
@@ -157,12 +181,17 @@ fn check_web_host(s: &str) -> Result<(), Invalid> {
 }
 
 fn check_title(s: &str) -> Result<(), Invalid> {
+    title(s, 200, "must be 1-200 characters")
+}
+
+fn check_gitlab_title(s: &str) -> Result<(), Invalid> {
+    title(s, 255, "must be 1-255 characters")
+}
+
+fn title(s: &str, max: usize, reason: &'static str) -> Result<(), Invalid> {
     let n = s.chars().count();
-    if n == 0 || n > 200 {
-        return Err(Invalid {
-            field: "title",
-            reason: "must be 1-200 characters",
-        });
+    if n == 0 || n > max {
+        return Err(Invalid { field: "title", reason });
     }
     if s.trim().is_empty() {
         return Err(Invalid {
@@ -207,6 +236,11 @@ text_type!(
     /// 任務標題：1 到 200 個字元，不含換行
     TaskTitle,
     check_title
+);
+text_type!(
+    /// GitLab 的 MR、Issue 標題：1 到 255 個字元 (GitLab 的上限)，其餘同 [`TaskTitle`]
+    GitLabTitle,
+    check_gitlab_title
 );
 text_type!(
     /// 任務內文：0 到 65536 bytes，可換行 (`\n`)
@@ -268,7 +302,7 @@ macro_rules! debug_str {
         }
     )*};
 }
-debug_str!(Username, WebHost, TaskTitle, TaskBody);
+debug_str!(Username, WebHost, TaskTitle, GitLabTitle, TaskBody);
 
 /// 顯示用：把控制、bidi、零寬字元換成可見的 `�` (保留 `\n`)，不刪除，讓使用者知道原本有這些字元。
 pub fn visible(s: &str) -> String {
@@ -280,6 +314,28 @@ pub fn visible(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_keys_match_like_apfs() {
+        for (a, b) in [
+            ("A/b.MD", "a/B.md"),
+            ("caf\u{e9}", "CAFE\u{301}"),
+            ("\u{212b}", "\u{e5}"),
+            ("hook\u{17f}/hooks.j\u{17f}on", "hooks/hooks.json"),
+            ("\u{212a}.md", "k.MD"),
+            ("\u{1e9e}\u{df}", "ssSS"),
+            (
+                "\u{fb00}\u{fb01}\u{fb02}\u{fb03}\u{fb04}\u{fb05}\u{fb06}",
+                "fffiflffifflstst",
+            ),
+            ("\u{3a3}\u{3a3}", "\u{3c3}\u{3c2}"),
+        ] {
+            assert_eq!(path_key(a), path_key(b), "{a} {b}");
+        }
+        for (a, b) in [("a", "b"), ("cafe", "caf\u{e9}"), ("a/b", "a_b")] {
+            assert_ne!(path_key(a), path_key(b), "{a} {b}");
+        }
+    }
 
     #[test]
     fn usernames() {

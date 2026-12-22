@@ -153,8 +153,8 @@ describe("任務的關鍵字 (伺服器篩選)", () => {
     expect(serverKeyword("")).toBe("");
     expect(serverKeyword("字".repeat(100))).toBe("字".repeat(100));
     expect(serverKeyword("字".repeat(101))).toBe("");
-    expect(serverKeyword("a‮b")).toBe("");
-    expect(serverKeyword("a​b")).toBe("");
+    expect(serverKeyword("a\u202eb")).toBe("");
+    expect(serverKeyword("a\u200bb")).toBe("");
   });
 });
 

@@ -22,7 +22,9 @@ use uran_web_proto::admin::{
 };
 use uran_web_proto::dashboard::{DashboardView, QuotaView};
 use uran_web_proto::registry::UpstreamView;
-use uran_web_proto::review::{DraftDelete, DraftIds, DraftList, DraftPublish, Published, ReplyText, ReplyView};
+use uran_web_proto::review::{
+    ApprovalFull, DraftDelete, DraftIds, DraftList, DraftPublish, KeyWarning, Published, ReplyText, ReplyView,
+};
 use uran_web_proto::settings::{
     Change, ConfigCancel, ConfigCheck, ConfigSaved, ConfigSet, ConfigView, MigrationView, SecretName, SecretSet,
     SecretValue, SettingKey, SettingValue,
@@ -30,8 +32,8 @@ use uran_web_proto::settings::{
 use uran_web_proto::usage::{UsageArgs, UsageSessionArgs, UsageSessionView, UsageView as UsageStatsView};
 use uran_web_proto::wire::{
     AUDIT_PAGE_SIZES, AddTask, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, ById, Created,
-    Decide, Empty, Id, LearnCandidate, ListArgs, NetworkAllow, NetworkEntry, NetworkPause, NetworkRemove, Op, Package,
-    PackageEntry, PackagesRemove, Query, SecretView, StatusView, TaskListArgs, TaskView, VersionView,
+    Decide, Empty, Id, LearnReview, ListArgs, NetworkAllow, NetworkEntry, NetworkPause, NetworkRemove, NetworkRemoved,
+    Op, Package, PackageEntry, PackagesRemove, Query, SecretView, StatusView, TaskListArgs, TaskView, VersionView,
 };
 use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username, domain, json as pjson, text};
 
@@ -77,7 +79,9 @@ pub struct App {
     backoff: Mutex<Backoff>,
     /// 登入一次只驗證一個 (argon2 很耗資源；也讓退避計數精確)
     login: tokio::sync::Semaphore,
-    overview: tokio::sync::Mutex<Option<(Instant, Overview)>>,
+    overview: Mutex<OverviewCache>,
+    /// 一次只有一個總覽在讀 core；寫入不等它
+    overview_read: tokio::sync::Mutex<()>,
     csp: Mutex<(Instant, u32)>,
     /// 最近記過的查看 (`路徑?正規化的查詢字串` → 時間)
     views: Mutex<HashMap<String, Instant>>,
@@ -88,18 +92,34 @@ pub struct App {
 
 impl App {
     pub fn new(core: Arc<Core>, site: Site) -> Arc<Self> {
-        Arc::new(Self {
+        let app = Arc::new(Self {
             core: core.clone(),
             site,
             sessions: Mutex::new(Sessions::new()),
             backoff: Mutex::new(Backoff::default()),
             login: tokio::sync::Semaphore::new(1),
-            overview: tokio::sync::Mutex::new(None),
+            overview: Mutex::default(),
+            overview_read: tokio::sync::Mutex::new(()),
             csp: Mutex::new((Instant::now(), 0)),
             views: Mutex::new(HashMap::new()),
-            events: WebEvents::new(core),
+            events: WebEvents::new(core.clone()),
             hub: Hub::default(),
-        })
+        });
+        let weak = Arc::downgrade(&app);
+        core.on_late_write(move || {
+            if let Some(app) = weak.upgrade() {
+                app.invalidate_overview();
+                app.hub.poke();
+            }
+        });
+        app
+    }
+
+    /// 寫入後總覽要立即反映：清除快取，正在讀的那一次也不存入快取。不等進行中的讀取
+    fn invalidate_overview(&self) {
+        let mut c = lock(&self.overview);
+        c.generation += 1;
+        c.data = None;
     }
 
     pub fn cookie_name(&self) -> String {
@@ -126,6 +146,8 @@ struct ErrorOut<'a> {
     error: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     field: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_warning: Option<&'a KeyWarning>,
 }
 
 /// 寫入類成功時的 `{}` (core 的結果不轉給前端)
@@ -148,6 +170,15 @@ struct SessionOut<'a> {
 struct AuditOut {
     entries: Vec<AuditEntry>,
     total: u64,
+}
+
+#[derive(Default)]
+struct OverviewCache {
+    /// 每次寫入加 1：讀取期間有寫入時，讀到的可能是寫入前的資料，不存
+    generation: u64,
+    data: Option<(Instant, Overview)>,
+    /// 最近一次失敗的完成時間：排隊等它的讀取共用結果，不再各等一次
+    failed: Option<(Instant, CallError)>,
 }
 
 #[derive(Clone, Serialize)]
@@ -174,6 +205,19 @@ fn error(status: StatusCode, msg: &str) -> Response<Body> {
         &ErrorOut {
             error: msg,
             field: None,
+            key_warning: None,
+        },
+    )
+}
+
+/// 409：內容含 key 形狀，還沒送出；前端列出位置，使用者確認後帶 `confirm` 重送
+fn key_warning(w: &KeyWarning) -> Response<Body> {
+    json_response(
+        StatusCode::CONFLICT,
+        &ErrorOut {
+            error: "the text looks like it contains a key; confirm to send it anyway",
+            field: None,
+            key_warning: Some(w),
         },
     )
 }
@@ -185,6 +229,7 @@ fn invalid(e: Invalid) -> Response<Body> {
         &ErrorOut {
             error: e.reason,
             field: (!e.field.is_empty()).then_some(e.field),
+            key_warning: None,
         },
     )
 }
@@ -565,8 +610,8 @@ async fn dispatch(app: &Arc<App>, req: Request<Body>, nonce: &str) -> Response<B
             if view && res.status().is_success() {
                 record_view(app, &user, path, route, &query);
             }
-            // 寫入成功：即時更新的 topic 立即重取
-            if route.changes_data() && res.status().is_success() {
+            // 寫入成功：即時更新的 topic 立即重取。逾時的可能已完成，也重取一次 (core 晚到的回覆另外再觸發)
+            if route.changes_data() && (res.status().is_success() || res.status() == StatusCode::GATEWAY_TIMEOUT) {
                 app.hub.poke();
             }
             res
@@ -602,6 +647,7 @@ pub async fn topic_snapshot(app: &App, route: Route, q: &Params) -> stream::Snap
         body: serde_json::to_vec(&ErrorOut {
             error: msg,
             field: None,
+            key_warning: None,
         })
         .unwrap_or_default()
         .into(),
@@ -686,7 +732,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         ($op:expr) => {{
             let r = core.call_raw(user, $op).await;
             // 寫入後總覽要立即反映
-            *app.overview.lock().await = None;
+            app.invalidate_overview();
             match r {
                 Ok(_) => ok(),
                 Err(e) => core_error(e),
@@ -752,7 +798,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 body: try_parse!(TaskBody::parse(&raw.body)),
             };
             let r = core.call::<Created>(user, Op::TasksAdd(args)).await;
-            *app.overview.lock().await = None;
+            app.invalidate_overview();
             match r {
                 Ok(c) => json_response(StatusCode::OK, &c),
                 Err(e) => core_error(e),
@@ -772,21 +818,39 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         }
         Route::Decide(id, approve) => {
             // 拒絕：沒有參數；核准：可帶回覆 (propose_reply) 編輯後的內容 `text`
-            let text = if approve && !body.is_empty() {
+            let (text, confirm) = if approve && !body.is_empty() {
                 let raw: RawDecide = try_parse!(structure(body));
-                match raw.text {
+                let text = match raw.text {
                     Some(t) => Some(try_parse!(typed::<ReplyText>(json!(t), "text"))),
                     None => None,
-                }
+                };
+                let confirm = match raw.confirm {
+                    Some(c) => Some(try_parse!(typed::<ag::Sha256Hex>(json!(c), "confirm"))),
+                    None => None,
+                };
+                (text, confirm)
             } else {
                 try_parse!(empty_body(body));
-                None
+                (None, None)
             };
             // 核准時直接套用的變更 (套件、轉移、轉送) 的說明：限制長度、換掉隱藏字元後回給畫面
-            match core
-                .call::<uran_web_proto::admin::DecideResult>(user, Op::ApprovalsDecide(Decide { id, approve, text }))
-                .await
-            {
+            let r = core
+                .call::<uran_web_proto::admin::DecideResult>(
+                    user,
+                    Op::ApprovalsDecide(Decide {
+                        id,
+                        approve,
+                        text,
+                        confirm,
+                    }),
+                )
+                .await;
+            // 決定後總覽要立即反映；失敗時也清 (可能已經處理)
+            app.invalidate_overview();
+            match r {
+                Ok(uran_web_proto::admin::DecideResult {
+                    key_warning: Some(w), ..
+                }) => key_warning(&w),
                 Ok(mut v) => {
                     v.applied = v.applied.map(|a| core_message(&a));
                     json_response(StatusCode::OK, &v)
@@ -827,7 +891,12 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             // 清單上的原樣：只檢查 proto 型別的長度與字元集，不套用 parse_domain
             // (舊版允許、現在被禁止的網域也要能移除)；是否在清單上由 core 確認
             let args: NetworkRemove = try_parse!(typed(json!({"domain": raw.domain}), "domain"));
-            write_op!(Op::NetworkRemove(args))
+            let r = core.call::<NetworkRemoved>(user, Op::NetworkRemove(args)).await;
+            app.invalidate_overview();
+            match r {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
         }
         Route::NetworkPause => {
             let raw: RawNetworkPause = try_parse!(structure(body));
@@ -870,7 +939,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::ConfigSave => {
             let set = try_parse!(config_set(body));
             let r = core.call::<ConfigSaved>(user, Op::ConfigSet(set)).await;
-            *app.overview.lock().await = None;
+            app.invalidate_overview();
             match r {
                 Ok(v) => json_response(
                     StatusCode::OK,
@@ -906,7 +975,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                     }),
                 )
                 .await;
-            *app.overview.lock().await = None;
+            app.invalidate_overview();
             match r {
                 Ok(v) => json_response(StatusCode::OK, &v),
                 Err(e) => core_error(e),
@@ -920,13 +989,22 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             }))
         }
         Route::ApprovalReply(id) => view!(ReplyView, Op::ApprovalsReply(ById { id })),
+        Route::ApprovalText(id) => view!(ApprovalFull, Op::ApprovalsText(ById { id })),
         Route::Auto => view!(ag::AutoStatusView, Op::AutoStatus(Empty {})),
         Route::AgentDetail => {
             let name = try_parse!(ag::Name::parse(param(q, "name")));
             view!(ag::AgentDetail, Op::AgentsGet(ag::ByName { name }))
         }
         Route::AgentSave => write_op!(Op::AgentsSave(try_parse!(structure(body)))),
-        Route::AgentFile => write_op!(Op::AgentsFile(try_parse!(structure(body)))),
+        Route::AgentFile => {
+            let args: ag::AgentFile = try_parse!(structure(body));
+            let r = core.call::<ag::AgentFileSaved>(user, Op::AgentsFile(args)).await;
+            app.invalidate_overview();
+            match r {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
         Route::Environments => list!(ag::EnvironmentView, Op::EnvironmentsList(Empty {})),
         Route::EnvironmentSave => write_op!(Op::EnvironmentsSave(try_parse!(structure(body)))),
         Route::EnvironmentDelete => write_op!(Op::EnvironmentsDelete(try_parse!(structure(body)))),
@@ -936,7 +1014,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::TaskMr => {
             let args: ag::TaskMr = try_parse!(structure(body));
             let r = core.call::<Created>(user, Op::TasksMr(args)).await;
-            *app.overview.lock().await = None;
+            app.invalidate_overview();
             match r {
                 Ok(c) => json_response(StatusCode::OK, &c),
                 Err(e) => core_error(e),
@@ -945,7 +1023,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::TaskDispatch => {
             let args: ag::TaskDispatch = try_parse!(structure(body));
             let r = core.call::<ag::Dispatched>(user, Op::TasksDispatch(args)).await;
-            *app.overview.lock().await = None;
+            app.invalidate_overview();
             match r {
                 Ok(d) => json_response(StatusCode::OK, &d),
                 Err(e) => core_error(e),
@@ -1116,6 +1194,13 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                     ("q", json!(param(q, "q"))),
                     ("labels", if labels.is_empty() { json!("") } else { json!(labels) }),
                     ("author", json!(param(q, "author"))),
+                    ("assignee", json!(param(q, "assignee"))),
+                    ("reviewer", json!(param(q, "reviewer"))),
+                    ("milestone", json!(param(q, "milestone"))),
+                    ("draft", yes_no(param(q, "draft"))),
+                    ("target", json!(param(q, "target"))),
+                    ("updated", json!(param(q, "updated"))),
+                    ("sort", json!(param(q, "sort"))),
                     ("page", num(q, "page")),
                 ]
             ));
@@ -1144,6 +1229,13 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 gl::Section::Labels => view!(gv::LabelsView, Op::GitLabItem(args)),
             }
         }
+        Route::GitLabMilestones => {
+            let args: gl::GitLabMilestones = try_parse!(optional_args(
+                json!({"project": 1}),
+                &[("project", num(q, "project")), ("q", json!(param(q, "q")))]
+            ));
+            view!(gv::MilestonesView, Op::GitLabMilestones(args))
+        }
         Route::GitLabMine => {
             let args: gl::GitLabMine =
                 try_parse!(query_args(json!({"tab": "review"}), &[("tab", json!(param(q, "tab")))]));
@@ -1161,8 +1253,11 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::GitLabUpdate => {
             let args: gl::GitLabUpdate = try_parse!(structure(body));
             let r = core.call::<gv::Updated>(user, Op::GitLabUpdate(args)).await;
-            *app.overview.lock().await = None;
+            app.invalidate_overview();
             match r {
+                Ok(gv::Updated {
+                    key_warning: Some(w), ..
+                }) => key_warning(&w),
                 Ok(v) => json_response(StatusCode::OK, &v),
                 Err(e) => core_error(e),
             }
@@ -1174,6 +1269,22 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             ));
             view!(chats::DiffView, Op::ChatsDiff(args))
         }
+        Route::ChatsImage => {
+            // `0` 是合法的編號與段 (decimal 不收前導 0)
+            let index = |k: &str| {
+                if param(q, k) == "0" { json!(0) } else { num(q, k) }
+            };
+            let args: chats::ChatImageRead = try_parse!(query_args(
+                json!({"id": "00000000-0000-4000-8000-000000000000", "seq": 1, "n": 0, "part": 0}),
+                &[
+                    ("id", json!(param(q, "id"))),
+                    ("seq", num(q, "seq")),
+                    ("n", index("n")),
+                    ("part", index("part"))
+                ]
+            ));
+            view!(chats::ImagePart, Op::ChatsImage(args))
+        }
         Route::ChatsThreads => {
             let args: chats::ChatById = try_parse!(query_args(
                 json!({"id": "00000000-0000-4000-8000-000000000000"}),
@@ -1184,7 +1295,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::ChatsStart => {
             let args: chats::ChatStart = try_parse!(structure(body));
             let r = core.call::<chats::ChatStarted>(user, Op::ChatsStart(args)).await;
-            *app.overview.lock().await = None;
+            app.invalidate_overview();
             match r {
                 Ok(v) => json_response(StatusCode::OK, &v),
                 Err(e) => core_error(e),
@@ -1197,11 +1308,15 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::ChatsRename => write_op!(Op::ChatsRename(try_parse!(structure(body)))),
         Route::ChatsUnqueue => write_op!(Op::ChatsUnqueue(try_parse!(structure(body)))),
         Route::ChatsPermit => write_op!(Op::ChatsPermit(try_parse!(structure(body)))),
+        Route::Schedules => list!(uran_web_proto::schedules::ScheduleView, Op::SchedulesList(Empty {})),
+        Route::SchedulesSave => write_op!(Op::SchedulesSave(try_parse!(structure(body)))),
+        Route::SchedulesAct => write_op!(Op::SchedulesAct(try_parse!(structure(body)))),
         Route::Upstreams => list!(UpstreamView, Op::UpstreamsList(Empty {})),
         // 憑證只在這個請求的記憶體中：不記錄、不回傳 (錯誤訊息也不含值)
         Route::UpstreamsAdd => write_op!(Op::UpstreamsAdd(try_parse!(structure(body)))),
         Route::UpstreamsRemove => write_op!(Op::UpstreamsRemove(try_parse!(structure(body)))),
         Route::UpstreamsOrder => write_op!(Op::UpstreamsOrder(try_parse!(structure(body)))),
+        Route::UpstreamsRedirect => write_op!(Op::UpstreamsRedirect(try_parse!(structure(body)))),
         Route::ReposRemove => write_op!(Op::ReposRemove(try_parse!(structure(body)))),
         Route::MirrorsDelete => write_op!(Op::MirrorsDelete(try_parse!(structure(body)))),
         Route::Migrations => list!(MigrationView, Op::MigrationsList(Empty {})),
@@ -1240,7 +1355,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             try_parse!(empty_body(body));
             write_op!(Op::LearnStop(Empty {}))
         }
-        Route::LearnReview => list!(LearnCandidate, Op::LearnReview(Empty {})),
+        Route::LearnReview => view!(LearnReview, Op::LearnReview(Empty {})),
         Route::LearnApply => {
             let raw: RawPackages = try_parse!(structure(body));
             let _: LearnApply = try_parse!(typed(json!({"packages": raw.packages}), "packages"));
@@ -1341,6 +1456,15 @@ fn optional_args<T: serde::de::DeserializeOwned>(
     query_args(good, &given)
 }
 
+/// `true`、`false` → JSON 的布林值；其他原樣留著，由 proto 拒絕
+fn yes_no(v: &str) -> serde_json::Value {
+    match v {
+        "true" => json!(true),
+        "false" => json!(false),
+        v => json!(v),
+    }
+}
+
 /// `status=<open|pending>` 或 `all`
 fn status_all(v: &str, open: &str) -> Result<bool, Invalid> {
     match v {
@@ -1396,6 +1520,9 @@ struct RawLogin {
 struct RawDecide {
     #[serde(default)]
     text: Option<serde_json::Value>,
+    /// 內容含 key 形狀時的確認
+    #[serde(default)]
+    confirm: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -1599,12 +1726,30 @@ async fn login(app: &App, cfg: &Config, headers: &axum::http::HeaderMap, body: &
 }
 
 async fn overview(app: &App, user: &Username) -> Response<Body> {
-    let mut cache = app.overview.lock().await;
-    if let Some((at, v)) = cache.as_ref()
-        && at.elapsed() < OVERVIEW_TTL
-    {
-        return json_response(StatusCode::OK, v);
+    let cached = || {
+        lock(&app.overview)
+            .data
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < OVERVIEW_TTL)
+            .map(|(_, v)| json_response(StatusCode::OK, v))
+    };
+    if let Some(res) = cached() {
+        return res;
     }
+    let asked = Instant::now();
+    let _reading = app.overview_read.lock().await;
+    if let Some(res) = cached() {
+        return res;
+    }
+    let generation = {
+        let c = lock(&app.overview);
+        if let Some((at, e)) = &c.failed
+            && *at >= asked
+        {
+            return core_error(e.clone());
+        }
+        c.generation
+    };
     let core = &app.core;
     let audit = AuditQuery {
         source: AuditSource::Host,
@@ -1635,9 +1780,16 @@ async fn overview(app: &App, user: &Username) -> Response<Body> {
                 events: audit.entries,
             }
         }
-        (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => return core_error(e),
+        (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => {
+            lock(&app.overview).failed = Some((Instant::now(), e.clone()));
+            return core_error(e);
+        }
     };
-    *cache = Some((Instant::now(), v.clone()));
+    let mut c = lock(&app.overview);
+    if c.generation == generation {
+        c.data = Some((Instant::now(), v.clone()));
+    }
+    drop(c);
     json_response(StatusCode::OK, &v)
 }
 

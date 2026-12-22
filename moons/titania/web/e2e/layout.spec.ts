@@ -69,11 +69,11 @@ test("頂列的狀態：寬螢幕五個連結 (待核准醒目)，窄螢幕併�
   await done();
 });
 
-test("導覽：上面為總覽、全部對話、任務、GitLab，下面為對話清單；新增對話、狀態、配額在頁首，設定、系統、稽核紀錄在使用者選單", async ({ page }) => {
+test("導覽：上面為總覽、全部對話、任務、排程、GitLab，下面為對話清單；新增對話、狀態、配額在頁首，設定、系統、稽核紀錄在使用者選單", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   const nav = page.getByRole("navigation", { name: "主要" });
-  await expect(nav.locator(":scope > a")).toHaveText(["總覽", "新增對話", "全部對話", "任務", "GitLab"]);
+  await expect(nav.locator(":scope > a")).toHaveText(["總覽", "新增對話", "全部對話", "任務", "排程", "GitLab"]);
   await expect(nav.locator(".navc-t")).toHaveText("對話");
   // 左側不顯示等待的提示 (改在對話列以點標示)
   await expect(nav.getByText(/格詢問|等你/)).toHaveCount(0);
@@ -354,7 +354,9 @@ test("設定 → WebUI 沒有自動重新整理的選項；舊版存的 uran.ref
   await expect(page.getByRole("combobox", { name: "自動重新整理" })).toHaveCount(0);
   await page.goto("/#/");
   await expect(page.getByRole("heading", { name: "總覽" })).toBeVisible();
-  await page.request.get("/__e2e/requests?clear=1");
+  // 等第一次載入的請求都到了再開始算 (機器忙時標題先出現)
+  const taken = async () => ((await (await page.request.get("/__e2e/requests?clear=1")).json()) as unknown[]).length;
+  await expect.poll(taken, { intervals: [500] }).toBe(0);
   await page.clock.runFor(60_000);
   const reqs = (await (await page.request.get("/__e2e/requests")).json()) as { method: string; path: string }[];
   expect(reqs.filter((r) => r.method === "GET")).toEqual([]);
@@ -420,7 +422,7 @@ test("回覆的審查：markdown 的安全預覽 (HTML、圖片、非 https 的�
   await card.getByRole("button", { name: "審查並核准" }).click();
   const dlg = page.getByRole("dialog", { name: "審查回覆" });
   const preview = dlg.locator(".reply-preview");
-  await expect(preview.locator("h2")).toHaveText("修改建議");
+  await expect(preview.locator("h4.md-h2")).toHaveText("修改建議");
   await expect(preview.locator("strong")).toHaveText("請補上測試");
   // 連結只有 https 的兩個：文件，與圖片語法 (image 規則關閉，剩下 `!` 與 https 的連結，不載入圖片)
   await expect(preview.locator("a")).toHaveCount(2);
@@ -434,7 +436,7 @@ test("回覆的審查：markdown 的安全預覽 (HTML、圖片、非 https 的�
   await expect(preview).toContainText("危險");
   expect((await page.request.get("/__e2e/decided").then((r) => r.json())).length).toBe(0);
   // 編輯：預覽跟著更新，核准送出編輯後的內容
-  await dlg.getByRole("button", { name: "編輯" }).click();
+  await dlg.getByRole("button", { name: "編輯", exact: true }).click();
   await dlg.getByLabel("回覆內容").fill("改過的 **回覆**");
   await expect(preview.locator("strong")).toHaveText("回覆");
   await dlg.getByRole("button", { name: "核准編輯後的回覆" }).click();
@@ -442,6 +444,28 @@ test("回覆的審查：markdown 的安全預覽 (HTML、圖片、非 https 的�
   await expect(page.getByText(/^已核准 #\d+ .+：the reply will be posted by the GitLab bot$/)).toBeVisible();
   expect(await page.request.get("/__e2e/decided").then((r) => r.json())).toEqual([{ id: 30, verb: "approve", text: "改過的 **回覆**" }]);
   await done();
+});
+
+test("回覆審查：編輯後的內容像金鑰時先詢問，取消保留修改，確認後送出", async ({ page }) => {
+  await page.request.get("/__e2e/approvals?reset=1&reply=1");
+  await login(page);
+  await page.goto("/#/approvals");
+  const card = page.locator("article.ap-card").filter({ has: page.getByRole("heading", { name: "回覆審查", exact: true }) });
+  await card.getByRole("button", { name: "審查並核准" }).click();
+  const dlg = page.getByRole("dialog", { name: "審查回覆" });
+  await dlg.getByRole("button", { name: "編輯", exact: true }).click();
+  await dlg.getByLabel("回覆內容").fill("格式：\n\nglpat-example");
+  await dlg.getByRole("button", { name: "核准編輯後的回覆" }).click();
+  const ask = page.getByRole("dialog", { name: "內容像金鑰" });
+  await expect(ask).toContainText("回覆第 3 行");
+  await ask.getByRole("button", { name: "取消" }).click();
+  await expect(ask).toHaveCount(0);
+  await expect(dlg.getByLabel("回覆內容")).toHaveValue("格式：\n\nglpat-example");
+  expect(await page.request.get("/__e2e/decided").then((r) => r.json())).toEqual([]);
+  await dlg.getByRole("button", { name: "核准編輯後的回覆" }).click();
+  await ask.getByRole("button", { name: "仍要送出" }).click();
+  await expect(dlg).toBeHidden();
+  expect(await page.request.get("/__e2e/decided").then((r) => r.json())).toEqual([{ id: 30, verb: "approve", text: "格式：\n\nglpat-example" }]);
 });
 
 test("draft note 的來源：別的或已結束任務的標示、只送出本任務的、全部送出時列出可能過時的；鈴鐺提醒待送出", async ({ page }) => {
@@ -595,4 +619,117 @@ test("再開最近開過的對話：先顯示記住的內容，只讀之後的�
   expect(reads.every((a) => Number(a) > 0)).toBe(true);
   await page.request.get("/__e2e/reset");
   await done();
+});
+
+for (const w of [1440, 820, 390]) {
+  test(`Environments (寬 ${w})：port 與轉送的按鈕都在卡片內`, async ({ page }) => {
+    await page.setViewportSize({ width: w, height: 900 });
+    await login(page);
+    await page.goto("/#/environments");
+    await expect(page.locator(".env-fwds .env-act .btn").first()).toBeVisible();
+    for (const g of await page.locator(".env-fwd-g > div").all()) expect(await g.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+  });
+}
+
+test("長標題以省略號截斷；任務面板的副標題一行；GitLab 分頁列有左右留白", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await login(page);
+  await page.goto("/#/tasks?id=12&status=all");
+  expect((await page.locator(".blade-sub").boundingBox())!.height).toBeLessThan(40);
+  // 開著面板時清單窄：標題兩行，超過的省略
+  expect(await page.locator("td.tk-title .lnk").first().evaluate((e) => getComputedStyle(e).webkitLineClamp)).toBe("2");
+  // 省略號只畫在 block 容器 (flex 只會切斷)
+  await page.goto("/#/tasks?status=all");
+  await expect(page.locator(".blade")).toHaveCount(0);
+  expect(await page.locator("td.tk-title .lnk").first().evaluate((e) => getComputedStyle(e).display)).toBe("inline-block");
+  await page.goto("/#/gitlab");
+  const main = (await page.locator("#main").boundingBox())!;
+  expect((await page.locator(".gl-pager .btn").first().boundingBox())!.x - main.x).toBeGreaterThanOrEqual(12);
+});
+
+test("桌面開啟任務面板：流程改三欄以下，內容不被切掉；來源與事件為中文", async ({ page }) => {
+  await login(page);
+  await page.setViewportSize({ width: 1366, height: 800 });
+  await page.goto("/#/tasks?id=12");
+  const blade = page.locator(".blade");
+  await expect(blade.locator(".tk-ev").first()).toHaveText("建立");
+  await expect(blade.locator(".kv dd").first()).toHaveText("GitLab");
+  const flow = page.getByRole("list", { name: "流程" });
+  const cells = await flow.locator("> li").evaluateAll((els) => els.map((e) => ({ x: Math.round(e.getBoundingClientRect().x), over: e.scrollWidth - e.clientWidth })));
+  expect(new Set(cells.map((c) => c.x)).size).toBeLessThanOrEqual(3);
+  for (const c of cells) expect(c.over).toBeLessThanOrEqual(0);
+});
+
+test("1440 px 開著任務面板：指令列一行，沒有留在行尾的分隔線", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await login(page);
+  await page.goto("/#/tasks?id=12");
+  await expect(page.locator(".blade")).toBeVisible();
+  const bar = page.locator(".has-blade > .page > .cmdbar");
+  const refresh = bar.getByRole("button", { name: "重新整理" });
+  await expect(refresh).toBeVisible();
+  const tops = await bar.locator("button").evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
+  expect(new Set(tops).size).toBe(1);
+  await page.locator(".has-blade > .page").screenshot({ path: "test-results/tasks-blade-1440.png" });
+});
+
+test("主機稽核：「原文」不撐高列；觸控的點擊區仍至少 44 px", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/audit/host");
+  const raw = page.locator(".au-raw-btn").first();
+  await expect(raw).toBeVisible();
+  await page.screenshot({ path: "test-results/audit-host.png" });
+  // 有沒有按鈕，列高都一樣
+  const heights = await page.locator("main table.grid tbody tr", { has: page.locator(".au-raw-btn") }).first().evaluate((tr) => {
+    const before = tr.getBoundingClientRect().height;
+    const b = tr.querySelector<HTMLElement>(".au-raw-btn")!;
+    b.hidden = true;
+    const after = tr.getBoundingClientRect().height;
+    b.hidden = false;
+    return [before, after];
+  });
+  expect(heights[0]).toBe(heights[1]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(async () => (await raw.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+});
+
+test("ⓘ 與旁邊的文字置中，不把表頭往下推", async ({ page }) => {
+  await login(page);
+  for (const hash of ["#/settings/registries", "#/settings/network"]) {
+    await page.goto(`/${hash}`);
+    const th = page.locator("main th", { has: page.locator(".set-info") }).first();
+    await expect(th).toBeVisible();
+    await page.screenshot({ path: `test-results/info-${hash.split("/").pop()}.png` });
+    const m = await page.evaluate(() => {
+      const mid = (r: DOMRect) => (r.top + r.bottom) / 2;
+      const text = (el: Element) => {
+        const n = [...el.childNodes].find((c) => c.nodeType === Node.TEXT_NODE && c.textContent!.trim() !== "") ?? el;
+        const r = document.createRange();
+        r.selectNodeContents(n);
+        return mid(r.getBoundingClientRect());
+      };
+      const th = document.querySelector("main th:has(.set-info)")!;
+      const other = [...th.parentElement!.children].find((c) => !c.querySelector(".set-info, input, button") && c.textContent!.trim() !== "");
+      return { info: mid(th.querySelector(".set-info")!.getBoundingClientRect()) - text(th), other: other ? text(other) - text(th) : 0 };
+    });
+    expect(Math.abs(m.info), hash).toBeLessThanOrEqual(1.5);
+    expect(Math.abs(m.other), hash).toBeLessThanOrEqual(1);
+  }
+});
+
+test("Claude 檔案的整頁編輯：ⓘ 在編輯欄的標籤旁；Agent 的 Tool 標題只出現一次", async ({ page }) => {
+  await login(page);
+  for (const file of ["memory", "settings", "statusline"]) {
+    await page.goto(`/#/settings/claude/${file}`);
+    const label = page.locator(".cl-full .field-l");
+    await expect(label).toContainText("內容");
+    await expect(label.locator(".set-info")).toHaveCount(1);
+    await expect(page.locator(".cl-full > .set-info")).toHaveCount(0);
+  }
+  await page.screenshot({ path: "test-results/claude-full.png" });
+  await page.goto("/#/agents/main?section=tools");
+  const legend = page.getByRole("group", { name: "關掉的內建 tool" }).locator("legend");
+  await expect(legend).toHaveClass("sr-only");
+  await expect(page.getByRole("heading", { name: /^關掉的內建 tool/ })).toBeVisible();
+  await page.screenshot({ path: "test-results/agent-tools.png" });
 });

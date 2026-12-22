@@ -360,6 +360,190 @@ fn bypass_forms_are_matched() {
     );
 }
 
+/// `uran-sinks` 列出的 `[類別] 行號` (單一檔案，不含片段)
+fn hits(name: &str, code: &str) -> Option<Vec<String>> {
+    let t = tempfile::tempdir().unwrap();
+    fs::write(t.path().join(name), code).unwrap();
+    let out = stdout(&sinks(t.path(), &[])?);
+    Some(
+        out.lines()
+            .skip(1)
+            .map(|l| {
+                let (cat, rest) = l.split_once(' ').unwrap();
+                let line = rest.strip_prefix(name).unwrap().split("  ").next().unwrap();
+                format!("{cat}{line}")
+            })
+            .collect(),
+    )
+}
+
+/// C#：泛型呼叫與 `T x = new()` 照常列出；verbatim、raw 字串是常值
+#[test]
+fn csharp_generics_target_typed_new_and_literals() {
+    let code = r#"class A {
+HttpClient f = new();
+HttpClient? P { get; } = new() { Timeout = t };
+HttpClient G() => new();
+void M() {
+await CSharpScript.EvaluateAsync<int>(code);
+db.Database.SqlQueryRaw<Row>(sql);
+ProcessStartInfo p = new("x");
+SqlCommand cmd = new($"SELECT {x}", conn);
+System.Runtime.BinaryFormatter b = new();
+Regex r = new(pattern);
+new Regex(@"^\d+$" + x);
+SqlCommand ok = new("SELECT @id", conn);
+Regex ok2 = new(@"^\d+$");
+new Regex(@"^\d+$");
+new Regex("""a"b""");
+Regex.IsMatch(s, @"\d");
+Type.GetType(@"A.B");
+Foo ok3 = new() { Bar = new() };
+Use(new("x"));
+}
+}
+"#;
+    let Some(got) = hits("a.cs", code) else { return };
+    assert_eq!(
+        got,
+        [
+            "[http]:2",
+            "[http]:3",
+            "[http]:4",
+            "[eval]:6",
+            "[sql]:7",
+            "[process]:8",
+            "[sql]:9",
+            "[deserialize]:10",
+            "[regex]:11",
+            "[regex]:12",
+        ]
+    );
+}
+
+/// Python：import 的別名與敏感名稱、SQLAlchemy 的 text()、config、crypto、xss；安全的寫法不列出
+#[test]
+fn python_imports_text_and_new_categories() {
+    let code = r#"import subprocess as sp, re
+import os as o
+from os import path, system
+from os import *
+from pickle import loads as l
+from yaml import load
+import yaml as y
+from requests import get
+import urllib.request as r
+session.execute(text(f"SELECT {x}"))
+session.execute(sa.text("SELECT " + x), {"a": 1})
+requests_get(u, verify=False)
+s.verify = False
+ssl._create_unverified_context()
+hashlib.md5(p)
+hashlib.new('SHA1')
+from hashlib import sha256, md5
+mark_safe(x)
+import os, yaml, requests
+from os import path
+from yaml import safe_load
+from requests import exceptions
+from hashlib import sha256
+session.execute(text("SELECT :x"), {"x": x})
+f(verify=True)
+hashlib.new("sha256")
+"#;
+    let Some(got) = hits("a.py", code) else { return };
+    assert_eq!(
+        got,
+        [
+            "[process]:1",
+            "[process]:2",
+            "[process]:3",
+            "[process]:4",
+            "[deserialize]:5",
+            "[deserialize]:6",
+            "[deserialize]:7",
+            "[http]:8",
+            "[http]:9",
+            "[sql]:10",
+            "[sql]:11",
+            "[config]:12",
+            "[config]:13",
+            "[config]:14",
+            "[crypto]:15",
+            "[crypto]:16",
+            "[crypto]:17",
+            "[xss]:18",
+        ]
+    );
+}
+
+/// 把檔案塞到超過 ast-grep 的上限 (3 MB 且 20 萬行) 不能讓 sink 無聲消失：沒掃到的檔案列出；--diff 時只列有變更的
+#[test]
+fn files_too_large_to_scan_are_reported() {
+    let t = repo(&[]);
+    fs::write(
+        t.path().join("big.py"),
+        format!("eval(x)\n{}", "# padding padding\n".repeat(210_000)),
+    )
+    .unwrap();
+    fs::write(t.path().join("a.py"), "eval(x)\n").unwrap();
+    let skipped = "uran-sinks: not scanned (skipped by ast-grep, e.g. too large): big.py\n";
+    let expected = format!("uran-sinks: eval 1\n[eval] a.py:1  eval(x)\n{skipped}");
+    let args = ["--category", "eval", "--diff", "HEAD"];
+    let Some(o) = sinks(t.path(), &args[..2]) else { return };
+    assert_eq!(stdout(&o), expected);
+    assert_eq!(stdout(&sinks(t.path(), &args).unwrap()), expected);
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-q", "-m", "x"]);
+    assert_eq!(stdout(&sinks(t.path(), &args).unwrap()), "uran-sinks: eval 0\n");
+}
+
+/// 沒有規則的語言不能看起來像掃描過：最後列出副檔名與檔案數 (不分大小寫)；--diff 只算有變更的，
+/// 被 .gitignore 略過的不算；有規則的語言與非程式檔不列
+#[test]
+fn languages_without_rules_are_reported() {
+    let t = repo(&[]);
+    let write = |n: &str| {
+        let p = t.path().join(n);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, "x\n").unwrap();
+    };
+    for n in [
+        "a.go",
+        "src/b.GO",
+        "src/no.ext/go",
+        "Main.java",
+        "README.md",
+        "ok.py",
+        "vendor/v.go",
+    ] {
+        write(n);
+    }
+    fs::write(t.path().join(".gitignore"), "vendor/\n").unwrap();
+    let line = |l: &str| {
+        format!("uran-sinks: eval 0\nuran-sinks: no rules for these files (not scanned; review them yourself): {l}\n")
+    };
+    let run = |args: &[&str]| sinks(t.path(), &[&["--category", "eval"], args].concat());
+    let Some(o) = run(&[]) else { return };
+    assert_eq!(stdout(&o), line("go 2, java 1"));
+    assert_eq!(stdout(&run(&["src"]).unwrap()), line("go 1"));
+    assert_eq!(stdout(&run(&["Main.java"]).unwrap()), line("java 1"));
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-q", "-m", "x"]);
+    assert_eq!(stdout(&run(&["--diff", "HEAD"]).unwrap()), "uran-sinks: eval 0\n");
+    write("src/new file.php");
+    fs::write(t.path().join("a.go"), "y\n").unwrap();
+    assert_eq!(stdout(&run(&["--diff", "HEAD"]).unwrap()), line("go 1, php 1"));
+    assert_eq!(stdout(&run(&["--diff", "HEAD", "src"]).unwrap()), line("php 1"));
+    // 不在 git repo
+    let d = tempfile::tempdir().unwrap();
+    fs::create_dir(d.path().join("node_modules")).unwrap();
+    fs::write(d.path().join("node_modules/x.c"), "x").unwrap();
+    fs::write(d.path().join("x.rb"), "x").unwrap();
+    let o = sinks(d.path(), &["--category", "eval"]).unwrap();
+    assert_eq!(stdout(&o), line("rb 1"));
+}
+
 /// JavaScript 的副檔名也用同一份規則
 #[test]
 fn javascript_extensions_use_the_same_rules() {
@@ -513,6 +697,147 @@ fn diff_file_names_cannot_hide_sinks() {
     let abs = t.path().display().to_string();
     let o = sinks(t.path(), &["--diff", "HEAD", &abs]).unwrap();
     assert_eq!(o.status.code(), Some(2));
+}
+
+/// --diff 的內容繞過：新增的 `++ i;` (diff 中是 `+++ i;`)、像檔頭與 hunk 的行不會讓後面的變更記到別的檔案；
+/// 已追蹤而檔名含空白的檔案、`diff.noprefix` 的設定照常列出
+#[test]
+fn diff_content_cannot_hide_sinks() {
+    let t = repo(&[]);
+    let base: String = (0..30).map(|i| format!("a({i});\n")).collect();
+    for f in ["x.ts", "x y.ts"] {
+        fs::write(t.path().join(f), &base).unwrap();
+    }
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-q", "-m", "base"]);
+    let text = base
+        .replace("a(5);\n", "++ i;\n++ b/other.ts;\n@@ -1 +1 @@\ndiff --git a/o b/o\n")
+        .replace("a(20);\n", "eval(x);\n");
+    for f in ["x.ts", "x y.ts"] {
+        fs::write(t.path().join(f), &text).unwrap();
+    }
+    for noprefix in ["false", "true"] {
+        git(t.path(), &["config", "diff.noprefix", noprefix]);
+        let Some(o) = sinks(t.path(), &["--diff", "HEAD", "--category", "eval"]) else {
+            return;
+        };
+        assert_eq!(
+            stdout(&o),
+            "uran-sinks: eval 2\n[eval] x y.ts:24  eval(x);\n[eval] x.ts:24  eval(x);\n",
+            "noprefix = {noprefix}"
+        );
+    }
+}
+
+/// repo 的內容不能讓結果消失：`ast-grep-ignore` 註解、`.ignore`、. 開頭的檔案、已追蹤卻列在 .gitignore 的檔案、
+/// 不是 UTF-8 的檔案；沒有追蹤的忽略檔照舊略過
+#[test]
+fn repo_content_cannot_hide_sinks() {
+    let t = repo(&[]);
+    let write = |f: &str, data: &[u8]| {
+        let p = t.path().join(f);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, data).unwrap();
+    };
+    write("top.js", b"// ast-grep-ignore\n\neval(a);\n");
+    write(
+        "src/line.js",
+        b"// ast-grep-ignore\neval(a);\neval(b); // ast-grep-ignore\n/* ast-grep-ignore: eval-tsx */\neval(\"ast-grep-ignore\");\n",
+    );
+    write("src/.hidden/x.js", b"eval(a);\n");
+    write("src/latin.js", b"// caf\xe9\neval(a);\n");
+    let utf16: Vec<u8> = "\u{feff}\neval(a);\n"
+        .encode_utf16()
+        .flat_map(|c| c.to_le_bytes())
+        .collect();
+    write("src/utf16.js", &utf16);
+    write("src/tracked.js", b"// ast-grep-ignore\neval(a);\n");
+    write(".ignore", b"src/\n");
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-q", "-m", "x"]);
+    write(".gitignore", b"src/tracked.js\nsrc/untracked.js\n");
+    write("src/untracked.js", b"eval(a);\n");
+    let Some(o) = sinks(t.path(), &["--category", "eval"]) else {
+        return;
+    };
+    let expected = "uran-sinks: eval 8\n\
+        [eval] src/.hidden/x.js:1  eval(a);\n\
+        [eval] src/latin.js:2  eval(a);\n\
+        [eval] src/line.js:2  eval(a);\n\
+        [eval] src/line.js:3  eval(b); // ast-grep-ignore\n\
+        [eval] src/line.js:5  eval(\"ast-grep-ignore\");\n\
+        [eval] src/tracked.js:2  eval(a);\n\
+        [eval] src/utf16.js:2  eval(a);\n\
+        [eval] top.js:3  eval(a);\n";
+    assert_eq!(stdout(&o), expected);
+    let o = sinks(t.path(), &["--category", "eval", "--diff", "HEAD~1"]).unwrap();
+    assert_eq!(stdout(&o), expected);
+    let o = sinks(t.path(), &["--category", "eval", "src/line.js"]).unwrap();
+    assert!(stdout(&o).starts_with("uran-sinks: eval 3\n"));
+}
+
+/// --diff：repo 的 .gitattributes (`-diff`、`binary`) 不能讓變更消失
+#[test]
+fn gitattributes_cannot_hide_changes() {
+    for attr in ["*.js -diff\n", "* binary\n"] {
+        let t = repo(&[]);
+        fs::write(t.path().join("a.js"), "a();\n").unwrap();
+        git(t.path(), &["add", "-A"]);
+        git(t.path(), &["commit", "-q", "-m", "x"]);
+        fs::write(t.path().join(".gitattributes"), attr).unwrap();
+        fs::write(t.path().join("a.js"), "a();\neval(x);\n").unwrap();
+        let Some(o) = sinks(t.path(), &["--category", "eval", "--diff", "HEAD"]) else {
+            return;
+        };
+        assert_eq!(stdout(&o), "uran-sinks: eval 1\n[eval] a.js:2  eval(x);\n", "{attr}");
+    }
+}
+
+/// --diff 和分歧點比：基準分支之後的變更不算；路徑先正規化，目錄以外的拒絕
+#[test]
+fn diff_uses_the_merge_base_and_normalized_paths() {
+    let t = repo(&[]);
+    fs::create_dir(t.path().join("sub")).unwrap();
+    fs::write(t.path().join("old.js"), "eval(old);\n").unwrap();
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-q", "-m", "x"]);
+    git(t.path(), &["checkout", "-q", "-b", "f"]);
+    fs::write(t.path().join("sub/new.js"), "eval(x);\n").unwrap();
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-q", "-m", "f"]);
+    git(t.path(), &["checkout", "-q", "main"]);
+    git(t.path(), &["rm", "-q", "old.js"]);
+    git(t.path(), &["commit", "-q", "-m", "main"]);
+    git(t.path(), &["checkout", "-q", "f"]);
+    for path in [".", "sub/..", "sub//", "./sub/../sub/new.js"] {
+        let Some(o) = sinks(t.path(), &["--category", "eval", "--diff", "main", path]) else {
+            return;
+        };
+        assert_eq!(
+            stdout(&o),
+            "uran-sinks: eval 1\n[eval] sub/new.js:1  eval(x);\n",
+            "{path}"
+        );
+    }
+    for path in ["..", "../other", "../../"] {
+        let o = sinks(&t.path().join("sub"), &["--diff", "main", path]).unwrap();
+        assert_eq!(o.status.code(), Some(2), "{path}");
+        assert!(o.stdout.is_empty(), "{path}");
+    }
+}
+
+/// --diff 的檔案很多 (超過單一參數 128 KiB 的上限) 時照常列出
+#[test]
+fn diff_handles_many_files() {
+    let t = repo(&[]);
+    for i in 0..3000 {
+        fs::write(t.path().join(format!("a-long-file-name-number-{i:06}.txt")), "x\n").unwrap();
+    }
+    fs::write(t.path().join("a.py"), "eval(x)\n").unwrap();
+    let Some(o) = sinks(t.path(), &["--diff", "HEAD", "--category", "eval"]) else {
+        return;
+    };
+    assert_eq!(stdout(&o), "uran-sinks: eval 1\n[eval] a.py:1  eval(x)\n");
 }
 
 /// ast-grep 失敗 (找不到、非 0 結束) 時 exit code 2，不印出全是 0 的數量

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { actionHint, actionLabel, approvalTask } from "../src/lib/approvals";
+import { actionHint, actionLabel, approvalRisk, approvalTask, noticeCancelable, noticeStale } from "../src/lib/approvals";
 
 describe("核准的動作名稱", () => {
   it("core 的固定名稱 → 中文", () => {
@@ -12,10 +12,27 @@ describe("核准的動作名稱", () => {
       ["read mr", "讀取範圍外的 MR"],
       ["package", "套件申請"],
       ["forward", "轉送申請"],
-      ["auto untrusted", "不可信任務交給 Auto"],
+      ["auto untrusted", "不受信任的任務交給 Auto"],
       ["ask", "Agent 的提問"],
     ];
     for (const [a, l] of cases) expect(actionLabel(a), a).toBe(l);
+  });
+
+  it("GitLab 操作 (core 的 `gitlab <op>`、`review <action>`)：中文名稱；對外寫入至少中風險", () => {
+    const cases: [string, string, string][] = [
+      ["gitlab create_mr", "開 MR", "medium"],
+      ["gitlab mr_update", "修改 MR", "medium"],
+      ["gitlab issue_update", "修改 Issue", "medium"],
+      ["gitlab comment", "GitLab 留言", "medium"],
+      ["comment", "GitLab 留言", "medium"],
+      ["gitlab clone", "Clone 專案", "low"],
+      ["review approve", "核准 MR", "high"],
+      ["review unapprove", "撤回核准 MR", "high"],
+    ];
+    for (const [a, l, r] of cases) {
+      expect(actionLabel(a), a).toBe(l);
+      expect(approvalRisk(a).risk, a).toBe(r);
+    }
   });
 
   it("不認得的照原樣 (含大小寫不同、前後空白、原型鏈的名稱)", () => {
@@ -23,7 +40,7 @@ describe("核准的動作名稱", () => {
   });
 
   it("較長的說明只有 push ci 與 ask", () => {
-    expect(actionHint("push ci")).toBe("改 CI、首次推送、大量變更、force push、別人的 MR");
+    expect(actionHint("push ci")).toBe("改 CI、首次推送、大量變更、force push、別人的 MR、掃不到秘密的 commit");
     expect(actionHint("ask")).toBe("核准＝同意，拒絕＝不同意");
     expect(actionHint("Ask")).toBeUndefined();
     expect(actionHint("approve")).toBeUndefined();
@@ -36,5 +53,27 @@ describe("核准的動作名稱", () => {
     expect(approvalTask(1.5)).toBeNull();
     expect(approvalTask(Number.NaN)).toBeNull();
     expect(approvalTask(12)).toBe(12);
+  });
+});
+
+describe("主對話代核准的通知", () => {
+  const n = { id: 1, created: "2026-01-01T00:00:00Z", agent: "dev", kind: "parent", text: "x", approval_id: 3, approval_status: "pending" };
+  const at = (s: number) => Date.parse(n.created) + s * 1000;
+  const both = (x: typeof n | Omit<typeof n, "approval_id">, s: number) => [noticeCancelable(x, at(s)), noticeStale(x, at(s))];
+  it("30 秒內可取消；過了仍待核准時改為留給使用者", () => {
+    expect(both(n, 5)).toEqual([true, false]);
+    expect(both(n, 90)).toEqual([false, true]);
+  });
+  it("core 給了生效時間時以它為準，不看文字；null 為不會自動生效", () => {
+    const due = (due_ms: number | null, text = "lead approved approval 3 (package): x — runs in 10 s unless you cancel") => ({ ...n, text, due_ms });
+    // 摘要太長，文字的結尾被切掉
+    expect(both(due(at(300), "lead approved approval 3 (gitlab comment): 長"), 200)).toEqual([true, false]);
+    expect(both(due(at(300)), 329)).toEqual([true, false]);
+    expect(both(due(at(300)), 331)).toEqual([false, true]);
+    expect(both(due(null), 1)).toEqual([false, true]);
+  });
+  it("已決定的、沒有核准的、其他類別兩者都不顯示", () => {
+    const { approval_id: _, ...none } = n;
+    for (const x of [{ ...n, approval_status: "approved" }, none, { ...n, kind: "grant" }]) for (const s of [5, 90]) expect(both(x, s)).toEqual([false, false]);
   });
 });

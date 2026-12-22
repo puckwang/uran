@@ -4,6 +4,7 @@
 //! |---|---|
 //! | `/{name}`、`/@scope%2fname`、`/{name}/{version}` | metadata |
 //! | `/{name}/-/{name}-{version}.tgz` | download |
+//! | `/@scope/name/-/@scope/name-{version}.tgz` (檔名帶 scope，例如 GitLab) | download |
 //! | `/-/...` (ping、search、audit) | other |
 
 use url::Url;
@@ -85,7 +86,8 @@ impl Adapter for Npm {
         let short = name.rsplit('/').next().unwrap_or(name);
         let version = file
             .strip_suffix(".tgz")
-            .and_then(|f| f.strip_prefix(short))
+            // 檔名是短名，或與路徑完全相同的 `@scope/name`
+            .and_then(|f| f.strip_prefix(name).or_else(|| f.strip_prefix(short)))
             .and_then(|f| f.strip_prefix('-'))
             .filter(|v| valid_name(v, "-.+"));
         match version {
@@ -134,6 +136,40 @@ mod tests {
             classify("@types/node/-/node-22.1.0-beta.1.tgz"),
             Target::download("@types/node", Some("22.1.0-beta.1"))
         );
+    }
+
+    /// 檔名帶 scope 的 tarball：scope 與名稱都要與路徑完全相同，版本規則不變
+    #[test]
+    fn scoped_file_names() {
+        let ok = Target::download("@corp/ui", Some("1.0.0"));
+        for path in [
+            "@corp/ui/-/@corp/ui-1.0.0.tgz",
+            "@corp%2fui/-/@corp%2Fui-1.0.0.tgz",
+            "@corp/ui/-/%40corp/ui-1.0.0.tgz",
+        ] {
+            assert_eq!(classify(path), ok, "{path}");
+        }
+        for path in [
+            "@corp/ui/-/@evil/ui-1.0.0.tgz",
+            "@corp/ui/-/@corp/evil-1.0.0.tgz",
+            "@corp/ui/-/@Corp/ui-1.0.0.tgz",
+            "@corp/ui/-/@corp/UI-1.0.0.tgz",
+            "@corp/ui/-/corp/ui-1.0.0.tgz",
+            "@corp/ui/-/@corp/-/ui-1.0.0.tgz",
+            "@corp/ui/-/@corp//ui-1.0.0.tgz",
+            "@corp/ui/-/@corp/ui-.tgz",
+            "@corp/ui/-/@corp/ui-1.0.0/evil-1.0.0.tgz",
+            "@corp/ui/-/@corp/ui-1.0.0%2f..%2fevil-1.0.0.tgz",
+            "@corp/ui/-/@corp%252fui-1.0.0.tgz",
+            "@corp/ui/-/@corp%5cui-1.0.0.tgz",
+            "@corp/ui/-/@corp/ui-1.0.0.tgz%3fx",
+            "@corp/ui/-/@corp/ui-1.0.0.tgz/x",
+            "@corp/ui/-/x/@corp/ui-1.0.0.tgz",
+            "@corp/ui/-/@evil/@corp/ui-1.0.0.tgz",
+            "ui/-/@corp/ui-1.0.0.tgz",
+        ] {
+            assert_eq!(classify(path).kind, Kind::Other, "{path}");
+        }
     }
 
     #[test]

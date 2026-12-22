@@ -2,7 +2,7 @@
 
 WebUI 的其他行為見 [README.md](README.md)。
 
-titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不符合就拒絕，不修正。
+titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不符合就拒絕，不修正。前端在送出前把文字內容 (任務、對話、回答、GitLab 的留言與描述、CLAUDE.md) 轉成 NFC；名稱、密碼與秘密不轉。
 
 - **所有 JSON**：無未知欄位、重複的 key
     - 型別相符，`"1"` 不等於 `1`
@@ -17,10 +17,11 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 - **加入的網域**：規則同 `uran network allow`
     - 已是小寫，前後無空白
     - 不以 `.` 開頭，子網域用勾選指定
+    - 可為 `host:port`，此時不能勾選子網域
 - **移除的網域**：清單上的原樣，1 到 254 個可見 ASCII 字元
     - 現在被禁止的舊項目也能移除
 - **套件**：生態系：`npm`、`nuget`、`pypi`
-    - 名稱規則同 `uran package allow`
+    - 名稱規則同 [`uran package allow`](../cli/policy.md#uran-networkuran-package)；npm 可含大寫，大小寫不同是不同的套件
 - **ID**：1 到 2^53−1
 - **設定鍵**：[級別表](README.md#設定)內的鍵，位元組完全相等
     - 大小寫、空白、多的 `.`、全形字元都拒絕
@@ -57,6 +58,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
     - `lines`：100、500、1000
 - **分鐘數，整數**：學習模式：1 到 60
     - 讓 Agent 修改：1 到 480
+- **排程**：名稱同任務標題；內容 1 到 8 KiB；cron 為 5 欄，見[排程](schedules.md#時間)
 - **Agent、Environment 名稱**：`[a-z][a-z0-9-]{0,31}`
     - Environment 不可為 `edit`
 - **改名**：`{name, to}`，兩者都是上面的名稱規則
@@ -90,7 +92,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 - **draft note 的送出**：`draft_ids`：清單上看過的 id，1 到 20 個 (清單的顯示上限)，各為 ID，不可重複
     - oberon 重新列出這個 MR 的 draft，有一個不在就整批拒絕；只逐則送出這些 id
 - **私有 registry**：生態系：`npm`、`nuget`
-    - 名稱、網址、`auth`、`allow_http` 的規則同 [`uran package upstream add`](../cli/policy.md#私有套件-registry)
+    - 名稱、網址、`auth`、`allow_http`、`public_redirect` (`deny`、`next`) 的規則同 [`uran package upstream add`](../cli/policy.md#私有套件-registry)
     - 憑證：1 到 4095 個可見 ASCII 字元，`basic` 可含一個 `:`
     - `ca`：0 到 64 KiB 的 PEM，只含憑證
     - 順序：該生態系所有名稱，不重複
@@ -99,9 +101,9 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 - **轉送**：Environment 名稱
     - 容器 port：1 到 65535
     - 主機 port：1024 到 65535，省略時同容器 port；`null`、字串、重複或不認得的欄位拒絕
+    - 分鐘數：1 到 480，必填
     - core 再拒絕小於 1024 的主機 port，永久轉送的主機 port 要等於容器 port
 - **停止轉送**：主機 port：1 到 65535；Environment 名稱，省略時是 db 的 (`null` 拒絕)
-    - 分鐘數：1 到 480
 - **學習模式的勾選**：0 到 500 個不重複的套件
     - 名稱規則同上，不可含 `*`
 

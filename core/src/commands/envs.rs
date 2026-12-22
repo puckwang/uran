@@ -54,7 +54,9 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
             let mut cfg = ctx.cfg.clone();
             check_removable(ctx, &cfg, &store, &name)?;
             remove_environment(ctx, &mut cfg, &name)?;
-            save(ctx, cfg, json!({"key": "environments", "op": "remove", "value": name}))?;
+            let saved = save(ctx, cfg, json!({"key": "environments", "op": "remove", "value": name}));
+            finish_removal(&ctx.home, &name);
+            saved?;
             println!("removed environment {name}");
             Ok(())
         }
@@ -62,15 +64,17 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
             let store = Store::open(&ctx.home)?;
             let mut cfg = ctx.cfg.clone();
             rename_environment(ctx, &mut cfg, &store, &name, &new)?;
-            if let Err(e) = save(
+            let saved = save(
                 ctx,
                 cfg,
                 json!({"key": "environments", "op": "rename", "value": name, "to": new}),
-            ) {
-                revert_rename(ctx, &name, &new);
-                return Err(e);
+            );
+            if saved.is_err() && still_configured(&ctx.home, &name) {
+                revert_rename(&ctx.home, &name, &new);
+                return saved;
             }
             rename_chats(&store, &name, &new);
+            saved?;
             println!("renamed environment {name} to {new}");
             Ok(())
         }
@@ -81,18 +85,23 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
                 .ok_or_else(|| Error::new(format!("no environment {name}")))?;
             let new = set_field(&old, &key, &value)?;
             new.check(&name)?;
-            if loosened(&ctx.cfg, &old, &new) && !yes {
-                return Err(Error::new(format!(
-                    "this lets agents in {name} reach more domains or packages; add --yes to confirm"
-                )));
+            let loosening = loosened(&ctx.cfg, &old, &new);
+            if loosening && !yes {
+                let what = if key == "forwards" {
+                    format!("this forwards more ports of {name} to 127.0.0.1 on this host, permanently")
+                } else {
+                    format!("this lets agents in {name} reach more domains or packages")
+                };
+                return Err(Error::new(format!("{what}; add --yes to confirm")));
             }
             cfg.environments.insert(name.clone(), new);
             save(
                 ctx,
                 cfg,
-                json!({"key": format!("environments.{name}.{key}"), "op": "set", "value": value}),
+                json!({"key": format!("environments.{name}.{key}"), "op": "set", "value": value, "loosening": loosening}),
             )?;
-            println!("saved");
+            let daemon = super::daemon::running(ctx).is_ok_and(|p| p.is_some());
+            println!("{}", set_effect(&key, &value, daemon));
             Ok(())
         }
         EnvCmd::Claude { name, cmd } => claude_cmd(ctx, &name, cmd),
@@ -109,7 +118,7 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
             let loosening = moving_loosens(&cfg, &from, &env);
             if loosening && !yes {
                 return Err(Error::new(format!(
-                    "{env} lets {agent} reach more domains or packages than {from}; add --yes to confirm"
+                    "{env} lets {agent} reach more domains, packages or SSH hosts than {from}; add --yes to confirm"
                 )));
             }
             cfg.agents.entry(agent.clone()).or_default().environment = env.clone();
@@ -128,6 +137,23 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
             }
             Ok(())
         }
+    }
+}
+
+/// `uran env set` 存檔後的說明：何時生效 (`daemon`：core daemon 執行中)
+fn set_effect(key: &str, value: &str, daemon: bool) -> &'static str {
+    match key {
+        // daemon 只負責閒置停止，不啟動容器
+        "lifecycle" if value == "always" => {
+            "saved; it no longer stops when idle; if it is stopped now, `uran start` or its next session starts it"
+        }
+        "forwards" | "lifecycle" | "idle_minutes" if !daemon => {
+            "saved; the core daemon is not running, so it applies after `uran start`"
+        }
+        "forwards" => "saved; the core daemon opens or closes the forwards within 30 s",
+        "lifecycle" | "idle_minutes" => "saved; the core daemon applies it within a minute",
+        "package_requests" => "saved; applies to the next request",
+        _ => "saved; running services use it now, others after `uran start`",
     }
 }
 
@@ -187,9 +213,15 @@ pub fn rename_chats(store: &Store, old: &str, new: &str) {
     }
 }
 
-/// 改名後儲存設定失敗時，把 `~/.uran/environments/<new>/` 搬回 `<old>` (設定仍是舊名稱)
-pub fn revert_rename(ctx: &Context, old: &str, new: &str) {
-    let root = ctx.home.path(crate::claude::ENVIRONMENTS_DIR);
+/// 存檔的步驟失敗後，磁碟上的設定是否仍有這個 Environment (沒存進去：要還原它的目錄)。
+/// 存檔後的步驟 (重寫 `build/`、套用) 失敗時設定已改變，不還原；讀不到設定時視為沒存進去
+pub fn still_configured(home: &crate::home::Home, env: &str) -> bool {
+    Config::load_readonly(home).map_or(true, |c| c.environments.contains_key(env))
+}
+
+/// 改名沒有完成時，把 `~/.uran/environments/<new>/` 搬回 `<old>` (設定仍是舊名稱)
+pub fn revert_rename(home: &crate::home::Home, old: &str, new: &str) {
+    let root = home.path(crate::claude::ENVIRONMENTS_DIR);
     let (from, to) = (root.join(new), root.join(old));
     if std::fs::symlink_metadata(&to).is_err() && std::fs::symlink_metadata(&from).is_ok_and(|m| m.file_type().is_dir())
     {
@@ -245,13 +277,17 @@ pub fn check_environment_changeable(ctx: &Context, store: &Store, env: &str) -> 
         ) && a.detail.starts_with(&prefix)
     }) {
         return Err(Error::new(format!(
-            "{env} has pending {} request {}; decide it first",
-            a.action, a.id
+            "{env} has pending {} request {}; decide it first (uran approval approve {} or uran approval deny {})",
+            a.action, a.id, a.id, a.id
         )));
     }
-    if crate::env_claude::editing(&ctx.home, env) || crate::env_claude::proposal_dir(&ctx.home, env).exists() {
+    // 等待開啟的也算：狀態以名稱記錄，刪除或改名後會套到之後同名的 Environment
+    if crate::env_claude::load_strict(&ctx.home)?.envs.contains_key(env)
+        || crate::env_claude::proposal_dir(&ctx.home, env).exists()
+    {
         return Err(Error::new(format!(
-            "agents are allowed to edit the Claude settings of {env}; finish it first"
+            "agents are allowed to edit the Claude settings of {env}; finish it first (uran env claude {env} stop, \
+             then uran env claude {env} review --apply or --discard)"
         )));
     }
     services::check_environment_removable(ctx, env)
@@ -280,59 +316,118 @@ pub fn check_removable(ctx: &Context, cfg: &Config, store: &Store, name: &str) -
             "agent {a} uses {name}; move it first (uran env assign {a} default)"
         )));
     }
+    if let Some((k, _)) = cfg.ssh.iter().find(|(_, k)| k.environment == name) {
+        return Err(Error::new(format!(
+            "SSH key {k} belongs to {name}; remove it first (uran ssh remove {k})"
+        )));
+    }
     if !cfg.environments.contains_key(name) {
         return Err(Error::new(format!("no environment {name}")));
     }
     check_environment_changeable(ctx, store, name)
 }
 
-/// 刪除 (呼叫端已持有全域鎖並呼叫過 [`check_removable`]；存檔由呼叫端做)：移除容器與
-/// `~/.uran/environments/<名稱>/` (之後同名的 Environment 不繼承舊的 CLAUDE.md 與 settings.json)，再從設定移除
+/// 刪除 (呼叫端已持有全域鎖並呼叫過 [`check_removable`])：移除容器、把 `~/.uran/environments/<名稱>/` 移到一旁，
+/// 再從設定移除。存檔由呼叫端做，之後 (不論成敗) 呼叫 [`finish_removal`]
 pub fn remove_environment(ctx: &Context, cfg: &mut Config, name: &str) -> Result<()> {
     services::remove_environment_container(ctx, name)?;
-    remove_environment_dir(&ctx.home, name)?;
+    set_aside(&ctx.home, name)?;
     cfg.environments.remove(name);
     Ok(())
 }
 
-/// 移除 `~/.uran/environments/<名稱>/`：名稱必須合法 (不含 `/`、`.`)，只在資料目錄內；
-/// 是 symlink 或檔案時只移除它本身，不跟隨
-pub fn remove_environment_dir(home: &crate::home::Home, env: &str) -> Result<()> {
+/// 刪除中的 Environment 目錄 (`.` 開頭：不是合法的 Environment 名稱)
+fn aside_path(home: &crate::home::Home, env: &str) -> std::path::PathBuf {
+    home.path(crate::claude::ENVIRONMENTS_DIR)
+        .join(format!(".removed-{env}"))
+}
+
+fn set_aside(home: &crate::home::Home, env: &str) -> Result<()> {
     if !agents::valid_name(env) || env == agents::DEFAULT_ENV {
         return Err(Error::new(format!("invalid environment name {env:?}")));
     }
-    let p = home.path(crate::claude::ENVIRONMENTS_DIR).join(env);
-    match std::fs::symlink_metadata(&p) {
+    let aside = aside_path(home, env);
+    remove_path(&aside)?;
+    let dir = home.path(crate::claude::ENVIRONMENTS_DIR).join(env);
+    match std::fs::rename(&dir, &aside) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::io(dir.display(), e)),
+        _ => Ok(()),
+    }
+}
+
+/// 刪除的存檔之後：設定已沒有它時刪掉移到一旁的目錄 (之後同名的 Environment 不繼承舊的 CLAUDE.md 與
+/// settings.json)；沒存進去時搬回來。失敗只警告
+pub fn finish_removal(home: &crate::home::Home, env: &str) {
+    let aside = aside_path(home, env);
+    let done = if still_configured(home, env) {
+        let dir = home.path(crate::claude::ENVIRONMENTS_DIR).join(env);
+        match std::fs::rename(&aside, &dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::io(aside.display(), e)),
+            _ => Ok(()),
+        }
+    } else {
+        remove_path(&aside)
+    };
+    if let Err(e) = done {
+        eprintln!("[uran] warning: {}", terminal_safe(&e.0));
+    }
+}
+
+/// 移除目錄；是 symlink 或檔案時只移除它本身，不跟隨；不存在時不算錯
+fn remove_path(p: &std::path::Path) -> Result<()> {
+    match std::fs::symlink_metadata(p) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(Error::io(p.display(), e)),
-        Ok(m) if m.file_type().is_dir() => std::fs::remove_dir_all(&p).map_err(|e| Error::io(p.display(), e)),
-        Ok(_) => std::fs::remove_file(&p).map_err(|e| Error::io(p.display(), e)),
+        Ok(m) if m.file_type().is_dir() => std::fs::remove_dir_all(p).map_err(|e| Error::io(p.display(), e)),
+        Ok(_) => std::fs::remove_file(p).map_err(|e| Error::io(p.display(), e)),
     }
+}
+
+/// 改名時搬移 `~/.uran/environments/<old>/` 並確認新位置可用；失敗時搬回
+fn move_environment_dir(home: &crate::home::Home, old: &str, new: &str) -> Result<()> {
+    let root = home.path(crate::claude::ENVIRONMENTS_DIR);
+    let (from, to) = (root.join(old), root.join(new));
+    if std::fs::symlink_metadata(&from).is_ok_and(|m| m.file_type().is_dir()) {
+        std::fs::rename(&from, &to).map_err(|e| Error::io(from.display(), e))?;
+    }
+    crate::claude::ensure_environment_memory(home, new)
+        .map(|_| ())
+        .inspect_err(|_| revert_rename(home, old, new))
+}
+
+/// 容器在執行時不能改名的說明：`always` 的不會閒置停止
+fn rename_running(env: &str, always: bool) -> String {
+    let how = if always {
+        format!(
+            "its lifecycle is always, so it never stops by itself: uran stop, or uran env set {env} lifecycle idle and wait for its idle stop"
+        )
+    } else {
+        "uran stop, or wait for its idle stop".to_string()
+    };
+    format!("the container of {env} is running; stop it first ({how})")
 }
 
 fn rename_checked(ctx: &Context, cfg: &mut Config, store: &Store, old: &str, new: &str) -> Result<()> {
     check_environment_changeable(ctx, store, old)?;
     check_no_stale_lock(&ctx.home, new)?;
     if services::environment_running(ctx, old)? {
-        return Err(Error::new(format!(
-            "the container of {old} is running; stop it first (uran stop, or wait for its idle stop)"
-        )));
+        let always = cfg.environments.get(old).is_some_and(|e| e.lifecycle == "always");
+        return Err(Error::new(rename_running(old, always)));
     }
-    let root = ctx.home.path(crate::claude::ENVIRONMENTS_DIR);
-    let (from, to) = (root.join(old), root.join(new));
+    let to = ctx.home.path(crate::claude::ENVIRONMENTS_DIR).join(new);
     if std::fs::symlink_metadata(&to).is_ok() {
         return Err(Error::new(format!("{} already exists", to.display())));
     }
     services::remove_environment_container(ctx, old)?;
-    if std::fs::symlink_metadata(&from).is_ok_and(|m| m.file_type().is_dir()) {
-        std::fs::rename(&from, &to).map_err(|e| Error::io(from.display(), e))?;
-    }
+    move_environment_dir(&ctx.home, old, new)?;
     let entry = cfg.environments.remove(old).expect("checked above");
     cfg.environments.insert(new.to_string(), entry);
     for a in cfg.agents.values_mut().filter(|a| a.environment == old) {
         a.environment = new.to_string();
     }
-    crate::claude::ensure_environment_memory(&ctx.home, new)?;
+    for k in cfg.ssh.values_mut().filter(|k| k.environment == old) {
+        k.environment = new.to_string();
+    }
     Ok(())
 }
 
@@ -424,7 +519,7 @@ fn claude_cmd(ctx: &mut Context, env: &str, cmd: crate::cli::EnvClaudeCmd) -> Re
             println!(
                 "  global + env  {root}/claude/settings.json + {root}/environments/{env}/settings.json -> ~/.claude/settings.json (environment overrides)"
             );
-            match ec::load(&ctx.home).envs.get(env) {
+            match ec::load_strict(&ctx.home)?.envs.get(env) {
                 None => println!("agents can change them: no"),
                 Some(e) => println!("agents can change them: {:?} ({} min)", e.phase, e.minutes),
             }
@@ -456,13 +551,20 @@ fn claude_cmd(ctx: &mut Context, env: &str, cmd: crate::cli::EnvClaudeCmd) -> Re
             println!("stopping once the sessions of {env} end; then review with `uran env claude {env} review`");
             Ok(())
         }
-        EnvClaudeCmd::Review { apply, discard } => {
+        EnvClaudeCmd::Review { apply, discard, yes } => {
             if apply || discard {
+                ec::check_decide(&ctx.home, env, apply)?;
+                let event = review_audit(&ctx.home, env, apply)?;
+                let risky = proposal_risky(&event);
+                if !risky.is_empty() && !yes {
+                    return Err(Error::new(format!(
+                        "these changes run programs or change permissions in every session of {env}: {}; \
+                         review them with `uran env claude {env} review`, then add --yes to confirm",
+                        terminal_safe(&risky.join(", "))
+                    )));
+                }
                 ec::decide(&ctx.home, env, apply)?;
-                policy::audit(
-                    ctx,
-                    json!({"key": format!("environments.{env}.claude"), "op": if apply { "review_apply" } else { "review_discard" }}),
-                );
+                policy::audit(ctx, event);
                 println!(
                     "{}",
                     if apply {
@@ -474,64 +576,175 @@ fn claude_cmd(ctx: &mut Context, env: &str, cmd: crate::cli::EnvClaudeCmd) -> Re
                 return Ok(());
             }
             let p = ec::read_proposal(&ctx.home, env)?;
-            println!(
-                "--- settings.json (environment layer)\n{}",
-                crate::sanitize::terminal_safe(&p.settings)
+            print!("{}", review_text(&p)?);
+            let old = ec::read_settings(&ctx.home, env)?;
+            let files = |settings: &str, memory: &str| {
+                vec![
+                    (crate::claude::MEMORY.to_string(), memory.as_bytes().to_vec()),
+                    (crate::claude::SETTINGS.to_string(), settings.as_bytes().to_vec()),
+                ]
+            };
+            let before = files(&old, &crate::claude::read_environment_memory(&ctx.home, env)?);
+            let root = ctx.path(REVIEW_DIR);
+            crate::home::ensure_private_dir(&root)?;
+            let shown = super::claude_edit::print_changes(
+                &root,
+                &format!("the Claude settings of {env}"),
+                &before,
+                &files(&p.settings, &p.memory),
             );
-            println!("--- CLAUDE.md\n{}", crate::sanitize::terminal_safe(&p.memory));
-            for l in &p.lost {
-                println!("not applied: {}", crate::sanitize::terminal_safe(l));
+            let _ = crate::assets::remove_tree(&root);
+            shown?;
+            let risky = super::web_agents::env_risky(&old, &p.settings);
+            if risky.is_empty() {
+                println!("apply with --apply, or --discard");
+            } else {
+                println!("WARNING: these changes run programs or change permissions in every session of {env}:");
+                for r in &risky {
+                    println!("  - {}", terminal_safe(r));
+                }
+                println!("apply with --apply --yes, or --discard");
             }
-            println!("apply with --apply, or --discard");
             Ok(())
         }
     }
 }
 
-/// 「讓 Agent 修改 Claude 設定」的階段前進 (daemon 每 30 秒)：Environment 沒有 session 時才生效或收回；
-/// 收回時先讀回複本成為提案，再重寫 `build/` (掛載回到唯讀) 並重建執行中的容器
-pub fn claude_edit_tick(ctx: &Context) -> Result<()> {
-    let sessions = super::agent::live_session_list(&ctx.path(crate::home::STATE));
-    let busy = |env: &str| sessions.iter().any(|s| s.environment == env);
-    let rebuild = crate::env_claude::advance(&ctx.home, crate::time::now_ms().max(0) as u64 / 1000, &busy)?;
-    if rebuild.is_empty() {
-        return Ok(());
+/// 檢視時比較差異用的暫存目錄 (呼叫端持有全域鎖)
+const REVIEW_DIR: &str = "state/claude-review";
+
+/// 套用或捨棄提案的稽核 (CLI 與 WebUI 相同)；套用時 `risky` 為有風險的變更
+pub fn review_audit(home: &crate::home::Home, env: &str, apply: bool) -> Result<serde_json::Value> {
+    let key = format!("environments.{env}.claude");
+    if !apply {
+        return Ok(json!({"key": key, "op": "review_discard"}));
     }
-    let cfg = Config::load_readonly(&ctx.home)?;
-    let state = crate::env_claude::load(&ctx.home);
-    for env in &rebuild {
-        if state.envs.get(env).map(|e| e.phase) == Some(crate::env_claude::Phase::Review) {
-            let p = crate::env_claude::collect(&ctx.home, env)?;
-            policy::audit(
-                ctx,
-                json!({"key": format!("environments.{env}.claude"), "op": "edit_end", "lost": p.lost}),
-            );
-        } else {
-            policy::audit(
-                ctx,
-                json!({"key": format!("environments.{env}.claude"), "op": "edit_start"}),
-            );
-        }
-    }
-    crate::assets::write_build_dir(&ctx.home.build_dir(), &cfg, super::learn::portia_until(&ctx.home))?;
-    let fresh = super::web::fresh(ctx, cfg);
-    let running = services::running_services(&fresh).unwrap_or_default();
-    for env in rebuild {
-        // 停止中的容器不啟動 (下次使用時以新的掛載建立)
-        if running.contains(&agents::service(&env)) {
-            services::ensure_agent_container(&fresh, &env)?;
-        }
-    }
-    Ok(())
+    let new = crate::env_claude::read_proposal(home, env)?.settings;
+    let old = crate::env_claude::read_settings(home, env)?;
+    Ok(json!({"key": key, "op": "review_apply", "risky": super::web_agents::env_risky(&old, &new)}))
 }
 
-/// Agent 從 `from` 移到 `to`：`to` 的網域或套件比 `from` 多 (放寬)
+fn proposal_risky(event: &serde_json::Value) -> Vec<&str> {
+    event["risky"]
+        .as_array()
+        .map(|v| v.iter().filter_map(serde_json::Value::as_str).collect())
+        .unwrap_or_default()
+}
+
+/// 提案的顯示：保留換行與 tab，其他控制字元換掉 (內容由 agent 寫)
+fn review_text(p: &crate::env_claude::Proposal) -> Result<String> {
+    let block = |title: &str, text: &str| -> Result<String> {
+        let mut out = Vec::new();
+        crate::sanitize::copy_terminal_safe(text.as_bytes(), &mut out).map_err(|e| Error::io(title, e))?;
+        let body = String::from_utf8_lossy(&out).into_owned();
+        Ok(format!("--- {title}\n{}\n", body.trim_end_matches('\n')))
+    };
+    let mut out = block("settings.json (environment layer)", &p.settings)? + &block("CLAUDE.md", &p.memory)?;
+    for l in &p.lost {
+        out.push_str(&format!("not applied: {}\n", terminal_safe(l)));
+    }
+    Ok(out)
+}
+
+/// 「讓 Agent 修改 Claude 設定」的階段前進 (daemon 每 30 秒，WebUI 開關後立即一次；呼叫端不可持有全域鎖)：
+/// Environment 沒有 session 時才生效或收回。階段與 `build/` 在全域鎖內改變 (不蓋掉使用者同時的開關)，
+/// 再重建執行中的容器；重建失敗的下一輪重試，收回失敗時移除容器 (下次使用時以唯讀的掛載建立)
+pub fn claude_edit_tick(ctx: &Context) -> Result<()> {
+    use crate::env_claude::{self, Step};
+    /// 同時只有一個 tick；內容是還沒重建容器的 Environment
+    static REBUILD: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut rebuild = REBUILD.lock().unwrap_or_else(|e| e.into_inner());
+    if rebuild.is_empty() && env_claude::load(&ctx.home).envs.is_empty() {
+        return Ok(());
+    }
+    let mut errors: Vec<String> = Vec::new();
+    let (cfg, built) = {
+        let _lock = super::web::settings_lock(ctx).map_err(Error::new)?;
+        let cfg = Config::load_readonly(&ctx.home)?;
+        let sessions = super::agent::live_session_list(&ctx.path(crate::home::STATE));
+        let busy = |env: &str| sessions.iter().any(|s| s.environment == env);
+        // 等待確認的遷移時讀到的不是完整的設定：不當成已刪除
+        let exists =
+            |env: &str| cfg.pending_migration.is_some() || agents::environment(&cfg.environments, env).is_some();
+        let now = crate::time::now_ms().max(0) as u64 / 1000;
+        let (steps, failed) = env_claude::advance(&ctx.home, now, &busy, &exists)?;
+        errors.extend(failed.into_iter().map(|(env, e)| format!("{env}: {}", e.0)));
+        for (env, step) in steps {
+            let key = format!("environments.{env}.claude");
+            let event = match &step {
+                Step::Started => json!({"key": key, "op": "edit_start", "via": "daemon"}),
+                Step::Ended { lost } => json!({"key": key, "op": "edit_end", "lost": lost, "via": "daemon"}),
+                Step::Dropped => {
+                    json!({"key": key, "op": "edit_stop", "reason": "the environment no longer exists", "via": "daemon"})
+                }
+            };
+            policy::audit(ctx, event);
+            if step != Step::Dropped {
+                rebuild.insert(env);
+            }
+        }
+        if rebuild.is_empty() {
+            return joined(errors);
+        }
+        let built = crate::assets::write_build_dir(&ctx.home.build_dir(), &cfg, super::learn::portia_until(&ctx.home));
+        (cfg, built)
+    };
+    // 重建與移除容器時也持有全域鎖 (不和 `uran start`、`uran agent` 同時重建)；其他 uran 持有時下一輪再做
+    let _lock =
+        match crate::lock::Lock::acquire_at(&ctx.path(crate::lock::START_FILE), "another uran is starting services") {
+            Ok(l) => l,
+            Err(e) => {
+                errors.push(e.0);
+                return joined(errors);
+            }
+        };
+    let fresh = super::web::fresh(ctx, cfg);
+    let ready = built.and_then(|()| match fresh.engine() {
+        Ok(_) => services::running_services(&fresh).map(Some),
+        Err(_) => Ok(None),
+    });
+    if let Err(e) = &ready {
+        errors.push(e.0.clone());
+    }
+    for env in std::mem::take(&mut *rebuild) {
+        let done = match &ready {
+            // 停止中的容器不啟動 (下次使用時以新的掛載建立)
+            Ok(running) => match running {
+                Some(r) if r.contains(&agents::service(&env)) => services::ensure_agent_container(&fresh, &env),
+                _ => Ok(()),
+            }
+            .map_err(|e| errors.push(format!("{env}: {}", e.0)))
+            .is_ok(),
+            Err(_) => false,
+        };
+        let revoked =
+            || !env_claude::editing(&ctx.home, &env) && services::remove_environment_container(&fresh, &env).is_ok();
+        if !done && !revoked() {
+            rebuild.insert(env);
+        }
+    }
+    joined(errors)
+}
+
+fn joined(errors: Vec<String>) -> Result<()> {
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::new(errors.join("; ")))
+    }
+}
+
+/// Agent 從 `from` 移到 `to`：`to` 的網域、套件或 SSH 目的地比 `from` 多 (放寬)
 pub fn moving_loosens(cfg: &Config, from: &str, to: &str) -> bool {
     match (
         agents::environment(&cfg.environments, from),
         agents::environment(&cfg.environments, to),
     ) {
-        (Some(a), Some(b)) => loosened(cfg, a, b),
+        (Some(a), Some(b)) => {
+            let have = crate::ssh::logins(cfg, from);
+            loosened(cfg, a, b) || crate::ssh::logins(cfg, to).iter().any(|d| !have.contains(d))
+        }
         _ => true,
     }
 }
@@ -586,10 +799,12 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
     let still_approved = || -> Result<bool> { Ok(store.approval(id)?.is_some_and(|a| a.status == "approved")) };
     match ap.action.as_str() {
         super::daemon::PACKAGE_ACTION => {
-            let mut parts = ap.detail.splitn(3, ' ');
+            // `<Environment> <ecosystem> <套件> <global|own>`；升級前建立的沒有最後一項
+            let mut parts = ap.detail.split(' ');
             let (Some(env), Some(eco), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
                 return refuse_approved(store, &ap, "invalid package approval");
             };
+            let list = parts.next();
             let eco = match eco {
                 "npm" => uran_web_proto::Ecosystem::Npm,
                 "nuget" => uran_web_proto::Ecosystem::Nuget,
@@ -606,13 +821,22 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
                 return Ok(None);
             }
             let mut cfg = Config::load(&ctx.home)?;
+            // 使用者核准的是當時的範圍：之後改了 packages_mode 就不套用 (不會從單一 Environment 變成全域)
+            let now = agents::environment(&cfg.environments, env).map(|e| package_list(e.packages_mode));
+            if list.is_some() && now.is_some() && list != now {
+                return refuse_approved(
+                    store,
+                    &ap,
+                    &format!("packages_mode of {env} changed after the request; request the package again"),
+                );
+            }
             if let Err(e) = add_package(&mut cfg, env, eco, name).and_then(|_| cfg.check()) {
                 return refuse_approved(store, &ap, &e.0);
             }
             // 稽核寫不進去就不變更；存檔後立即消耗核准 (之後的步驟失敗也不重複套用)
             audit_required(
                 ctx,
-                json!({"key": "package", "op": "allow", "ecosystem": eco.name(), "value": name, "environment": env, "approval": id}),
+                json!({"key": "package", "op": "allow", "ecosystem": eco.name(), "value": name, "environment": env, "approval": id, "loosening": true}),
             )?;
             cfg.save(&ctx.home)?;
             store.use_approval(id)?;
@@ -758,13 +982,21 @@ fn audit_required(ctx: &Context, fields: serde_json::Value) -> Result<()> {
         .map_err(|_| Error::new("the audit log cannot be written, so the change was refused"))
 }
 
+/// 全域的套件白名單 ([`package_list`])
+pub const GLOBAL_LIST: &str = "global";
+
+/// 套件核准加進哪一份白名單：繼承全域的 Environment 為 [`GLOBAL_LIST`]，其他為自己的
+pub fn package_list(mode: Inherit) -> &'static str {
+    if mode == Inherit::Inherit { GLOBAL_LIST } else { "own" }
+}
+
 /// 套件加入 Environment 的白名單 (繼承全域的 Environment 加到全域清單)
 pub fn add_package(cfg: &mut Config, env: &str, eco: uran_web_proto::Ecosystem, name: &str) -> Result<()> {
     uran_web_proto::parse_package(eco, name).map_err(|why| Error::new(format!("invalid package: {why}")))?;
     let mode = agents::environment(&cfg.environments, env)
         .ok_or_else(|| Error::new(format!("no environment {env}")))?
         .packages_mode;
-    let list = if mode == Inherit::Inherit {
+    let list = if package_list(mode) == GLOBAL_LIST {
         match eco {
             uran_web_proto::Ecosystem::Npm => &mut cfg.package.npm,
             uran_web_proto::Ecosystem::Nuget => &mut cfg.package.nuget,
@@ -850,6 +1082,18 @@ mod tests {
         assert!(!moving_loosens(&cfg, "pkgs", "narrow"));
         assert!(!moving_loosens(&cfg, "wide", "wide"));
         assert!(moving_loosens(&cfg, "default", "missing"));
+        // SSH 金鑰：目的地已在白名單也算 (多了登入的能力)
+        cfg.environments
+            .get_mut("wide")
+            .unwrap()
+            .domains
+            .push("x.example:22".into());
+        cfg.environments.get_mut("narrow").unwrap().domains = cfg.environments["wide"].domains.clone();
+        assert!(!moving_loosens(&cfg, "wide", "narrow"));
+        cfg.ssh
+            .insert("prod".into(), crate::ssh::tests::key("narrow", "deploy@x.example"));
+        assert!(moving_loosens(&cfg, "wide", "narrow"));
+        assert!(!moving_loosens(&cfg, "narrow", "narrow"));
     }
 
     #[test]
@@ -959,6 +1203,31 @@ mod tests {
                 .unwrap()
                 != fwd
         );
+        // 核准的範圍是當時的：等待期間 packages_mode 改變 (自己的 → 全域、全域 → 自己的) 時不套用
+        for (was, now) in [(Inherit::Append, Inherit::Inherit), (Inherit::Inherit, Inherit::Ignore)] {
+            let mut cfg = Config::load(&ctx.home).unwrap();
+            cfg.environments.entry("web".into()).or_default().packages_mode = now;
+            cfg.save(&ctx.home).unwrap();
+            let before = Config::load(&ctx.home).unwrap();
+            let list = package_list(was);
+            let ap = store
+                .request_approval(0, "a", PACKAGE_ACTION, list, "s", &format!("web npm moved {list}"))
+                .unwrap();
+            store.decide(ap, true).unwrap();
+            let e = after_approval(&ctx, &store, ap).unwrap_err().0;
+            assert!(e.contains("packages_mode of web changed"), "{e}");
+            assert_eq!(store.approval(ap).unwrap().unwrap().status, "denied");
+            assert_eq!(Config::load(&ctx.home).unwrap(), before, "nothing was added");
+        }
+        // 沒有改變時照常套用到自己的清單
+        let ap = store
+            .request_approval(0, "a", PACKAGE_ACTION, "same", "s", "web npm moved own")
+            .unwrap();
+        store.decide(ap, true).unwrap();
+        assert!(after_approval(&ctx, &store, ap).unwrap().is_some());
+        let cfg = Config::load(&ctx.home).unwrap();
+        assert_eq!(cfg.environments["web"].npm, ["moved"]);
+        assert!(!cfg.package.npm.iter().any(|p| p == "moved"));
         // 繞過：Environment 名稱的大小寫變形不是同一個
         let bad = store
             .request_approval(0, "a", PACKAGE_ACTION, "h3", "s", "WEB npm x")
@@ -1078,6 +1347,16 @@ mod tests {
             store.decide(id, false).unwrap();
         }
         assert!(check_removable(&ctx, &cfg, &store, "web").is_ok());
+        // 等待開啟 (還沒生效) 的也拒絕：否則刪除後新增同名的會直接可寫
+        crate::env_claude::request_on(&ctx.home, "web", 10, "uran").unwrap();
+        assert!(
+            check_removable(&ctx, &cfg, &store, "web")
+                .unwrap_err()
+                .0
+                .contains("Claude settings")
+        );
+        assert!(check_environment_changeable(&ctx, &store, "web").is_err(), "rename");
+        crate::env_claude::request_off(&ctx.home, "web").unwrap();
         let p = crate::env_claude::proposal_dir(&ctx.home, "web");
         std::fs::create_dir_all(&p).unwrap();
         assert!(
@@ -1097,20 +1376,34 @@ mod tests {
         );
     }
 
-    /// 刪除時移除 `~/.uran/environments/<名稱>/` (之後同名的不繼承)；只在資料目錄內：
+    /// 刪除時移除 `~/.uran/environments/<名稱>/` (之後同名的不繼承)，存檔沒成功時搬回來；只在資料目錄內：
     /// 不合法的名稱 (路徑穿越) 拒絕，symlink 只移除它本身
     #[test]
     fn environment_dir_is_removed_within_the_data_dir_only() {
         let (t, ctx, _store) = env_ctx();
-        let dir = crate::claude::ensure_environment_memory(&ctx.home, "web").unwrap();
+        let home = &ctx.home;
+        ctx.cfg.save(home).unwrap();
+        let root = home.path(crate::claude::ENVIRONMENTS_DIR);
+        let dir = crate::claude::ensure_environment_memory(home, "web").unwrap();
         std::fs::write(dir.join("settings.json"), "{}").unwrap();
-        remove_environment_dir(&ctx.home, "web").unwrap();
+        // 設定沒存進去：內容還在
+        set_aside(home, "web").unwrap();
         assert!(!dir.exists());
-        remove_environment_dir(&ctx.home, "web").unwrap();
+        finish_removal(home, "web");
+        assert!(dir.join("settings.json").exists());
+        assert!(!aside_path(home, "web").exists());
+        // 設定已沒有它 (含存檔後的步驟失敗)：刪除；目錄不存在也可以
+        let mut cfg = ctx.cfg.clone();
+        cfg.environments.clear();
+        cfg.save(home).unwrap();
+        for _ in 0..2 {
+            set_aside(home, "web").unwrap();
+            finish_removal(home, "web");
+            assert!(!dir.exists() && !aside_path(home, "web").exists());
+        }
         let outside = t.path().join("outside");
         std::fs::create_dir_all(outside.join("keep")).unwrap();
         std::fs::write(outside.join("keep/f"), "x").unwrap();
-        let root = ctx.home.path(crate::claude::ENVIRONMENTS_DIR);
         for bad in [
             "..",
             ".",
@@ -1123,12 +1416,126 @@ mod tests {
             "a\0b",
             "../../outside/keep",
         ] {
-            assert!(remove_environment_dir(&ctx.home, bad).is_err(), "{bad:?}");
+            assert!(set_aside(home, bad).is_err(), "{bad:?}");
         }
         std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
-        remove_environment_dir(&ctx.home, "link").unwrap();
+        // 上次中斷留下的也是 symlink：同樣不跟隨
+        std::os::unix::fs::symlink(&outside, aside_path(home, "link")).unwrap();
+        set_aside(home, "link").unwrap();
+        finish_removal(home, "link");
         assert!(std::fs::symlink_metadata(root.join("link")).is_err());
+        assert!(std::fs::symlink_metadata(aside_path(home, "link")).is_err());
         assert!(outside.join("keep/f").exists(), "the link target is kept");
         assert!(root.exists());
+    }
+
+    /// 改名搬移目錄後的步驟失敗：搬回舊名稱 (設定仍是舊的)
+    #[test]
+    fn a_failed_rename_moves_the_directory_back() {
+        let (_t, ctx, _store) = env_ctx();
+        let root = ctx.home.path(crate::claude::ENVIRONMENTS_DIR);
+        crate::claude::ensure_environment_memory(&ctx.home, "api").unwrap();
+        std::fs::create_dir_all(root.join("web/CLAUDE.md")).unwrap();
+        assert!(move_environment_dir(&ctx.home, "web", "web2").is_err());
+        assert!(root.join("web/CLAUDE.md").exists() && !root.join("web2").exists());
+        std::fs::remove_dir(root.join("web/CLAUDE.md")).unwrap();
+        move_environment_dir(&ctx.home, "web", "web2").unwrap();
+        assert!(root.join("web2/CLAUDE.md").is_file() && !root.join("web").exists());
+    }
+
+    /// 提案保留換行 (可以檢視)，其他控制字元仍換掉
+    #[test]
+    fn proposals_are_shown_line_by_line() {
+        let text = review_text(&crate::env_claude::Proposal {
+            settings: "{\n  \"model\": \"b\"\n}\n".into(),
+            memory: "a\n\tb\x1b[2J\u{202e}\r\nnot applied: fake".into(),
+            lost: vec!["x\ny".into()],
+        })
+        .unwrap();
+        assert_eq!(
+            text,
+            "--- settings.json (environment layer)\n{\n  \"model\": \"b\"\n}\n--- CLAUDE.md\na\n\tb?[2J??\nnot applied: fake\nnot applied: x?y\n"
+        );
+    }
+
+    /// CLI 檢視提案：改到 hook 等有風險的變更時，沒有 `--yes` 不套用；稽核記下有哪些
+    #[test]
+    fn risky_proposals_need_confirmation() {
+        use crate::cli::EnvClaudeCmd::Review;
+        use crate::env_claude as ec;
+        let (_t, mut ctx, _store) = env_ctx();
+        ctx.cfg.save(&ctx.home).unwrap();
+        crate::claude::ensure(&ctx.home).unwrap();
+        let propose = |ctx: &mut Context, text: &str| {
+            ec::request_on(&ctx.home, "web", 10, "uran").unwrap();
+            ec::advance(&ctx.home, 0, &|_| false, &|_| true).unwrap();
+            std::fs::write(ec::edit_dir(&ctx.home.build_dir(), "web").join("settings.json"), text).unwrap();
+            ec::request_off(&ctx.home, "web").unwrap();
+            ec::advance(&ctx.home, 0, &|_| false, &|_| true).unwrap();
+            let show = Review {
+                apply: false,
+                discard: false,
+                yes: false,
+            };
+            claude_cmd(ctx, "web", show).unwrap();
+            assert!(!ctx.path(REVIEW_DIR).exists());
+        };
+        let apply = |yes| Review {
+            apply: true,
+            discard: false,
+            yes,
+        };
+        let hooks = r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]}}"#;
+        propose(&mut ctx, hooks);
+        let e = claude_cmd(&mut ctx, "web", apply(false)).unwrap_err().0;
+        assert!(e.contains("hooks") && e.contains("--yes"), "{e}");
+        assert!(!ec::read_settings(&ctx.home, "web").unwrap().contains("Stop"));
+        assert_eq!(ec::load(&ctx.home).envs["web"].phase, ec::Phase::Review);
+        claude_cmd(&mut ctx, "web", apply(true)).unwrap();
+        assert!(ec::read_settings(&ctx.home, "web").unwrap().contains("Stop"));
+        let event = review_audit_text(&ctx);
+        assert!(
+            event.contains("review_apply") && event.contains("settings.json: hooks"),
+            "{event}"
+        );
+    }
+
+    fn review_audit_text(ctx: &Context) -> String {
+        std::fs::read_dir(ctx.home.path(crate::audit::HOST_DIR))
+            .unwrap()
+            .flatten()
+            .map(|e| std::fs::read_to_string(e.path()).unwrap())
+            .collect::<String>()
+            .lines()
+            .filter(|l| l.contains("review_apply"))
+            .collect()
+    }
+
+    /// 推進時持有全域鎖：其他 uran 持有時不改變狀態，放開後才前進
+    #[test]
+    fn claude_edit_waits_for_the_global_lock() {
+        let (_t, ctx, _store) = env_ctx();
+        ctx.cfg.save(&ctx.home).unwrap();
+        crate::claude::ensure(&ctx.home).unwrap();
+        crate::env_claude::request_on(&ctx.home, "web", 10, "uran").unwrap();
+        let phase = || crate::env_claude::load(&ctx.home).envs["web"].phase;
+        let lock = crate::lock::Lock::acquire_at(&ctx.path(crate::lock::START_FILE), "busy").unwrap();
+        std::thread::scope(|s| {
+            let t = s.spawn(|| claude_edit_tick(&ctx));
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            assert_eq!(phase(), crate::env_claude::Phase::PendingOn);
+            drop(lock);
+            t.join().unwrap().unwrap();
+        });
+        assert_eq!(phase(), crate::env_claude::Phase::On);
+    }
+
+    #[test]
+    fn always_environments_get_their_own_advice() {
+        let e = set_effect("lifecycle", "always", true);
+        assert!(e.contains("uran start") && !e.contains("within a minute"), "{e}");
+        assert!(set_effect("lifecycle", "idle", true).contains("within a minute"));
+        assert!(rename_running("web", true).contains("uran env set web lifecycle idle"));
+        assert!(!rename_running("web", false).contains("always"));
     }
 }

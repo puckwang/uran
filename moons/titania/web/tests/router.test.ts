@@ -91,6 +91,12 @@ describe("parseRoute", () => {
   it("詳細頁：Agent、任務、Environment (新增為 _new)；舊的設定 → Environment 轉到新頁面", () => {
     expect(parseRoute("#/agents/main")).toEqual({ page: "agent", name: "main" });
     expect(parseRoute("#/agents/auto-1/")).toEqual({ page: "agent", name: "auto-1" });
+    for (const status of ["human", "running", "failed", "all"] as const) {
+      const r: Route = { page: "tasks", id: null, filter: { status, q: "" } };
+      expect(href(r)).toBe(`#/tasks?status=${status}`);
+      expect(parseRoute(href(r))).toEqual(r);
+    }
+    for (const bad of ["claimed", "Human", "", "toString"]) expect(parseRoute(`#/tasks?status=${bad}`)).toEqual({ page: "tasks", id: null, filter: TASK_QUERY });
     expect(parseRoute("#/tasks?id=12")).toEqual({ page: "tasks", id: 12, filter: TASK_QUERY });
     expect(parseRoute("#/tasks/12")).toEqual({ page: "tasks", id: 12, filter: TASK_QUERY });
     for (const h of ["#/tasks?id=0", "#/tasks?id=01", "#/tasks?id=1x", "#/tasks?id=1&id=2", "#/tasks?x=1", `#/tasks?id=${"9".repeat(11)}`]) expect(parseRoute(h)).toEqual({ page: "tasks", id: null, filter: TASK_QUERY });

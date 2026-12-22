@@ -42,18 +42,41 @@ export function chatRing(state: string): AvatarRing {
   }
 }
 
-/** 篩選後分成未封存與已封存：預設不含 Thread (有主對話的)；agent 不為空時只列它的 */
-export function navChats<T extends { parent?: string | null; state: string; agent?: string }>(rows: readonly T[], threads: boolean, agent = ""): { open: T[]; archived: T[] } {
-  const shown = rows.filter((c) => (threads || (c.parent ?? null) === null) && (agent === "" || c.agent === agent));
-  // 等你處理的排在最上面 (其餘維持原本的順序)
-  const open = shown.filter((c) => c.state !== "closed");
-  return { open: [...open.filter((c) => c.state === "waiting"), ...open.filter((c) => c.state !== "waiting")], archived: shown.filter((c) => c.state === "closed") };
+/** 有 Thread (含下層的) 等你回答的最上層主對話 */
+export function threadsWaiting(rows: readonly { id: string; parent?: string | null; state: string }[]): ReadonlySet<string> {
+  const by = new Map(rows.map((c) => [c.id, c]));
+  const out = new Set<string>();
+  for (const c of rows) {
+    if (c.state !== "waiting") continue;
+    let top = c;
+    // 層數最多 3，另防資料互相指向
+    for (let i = 0; i < 8; i++) {
+      const p = by.get(top.parent ?? "");
+      if (!p) break;
+      top = p;
+    }
+    if (top !== c) out.add(top.id);
+  }
+  return out;
 }
 
-function Row({ c, current, unread = false, onPick, onRename, onChanged }: { c: ChatView; current: string | null; unread?: boolean; onPick: () => void; onRename: (c: ChatView) => void; onChanged: () => void }) {
+/** 等你處理的排在最前 (其餘維持原本的順序) */
+export const waitingFirst = <T,>(rows: readonly T[], first: (x: T) => boolean): T[] => [...rows.filter(first), ...rows.filter((x) => !first(x))];
+
+/** 篩選後分成未封存與已封存：預設不含 Thread (有主對話的)；agent 不為空時只列它的。`waiting`：Thread 在等你的主對話 */
+export function navChats<T extends { id?: string; parent?: string | null; state: string; agent?: string }>(rows: readonly T[], threads: boolean, agent = "", waiting: ReadonlySet<string> = new Set()): { open: T[]; archived: T[] } {
+  const first = (c: T) => c.state === "waiting" || (c.id !== undefined && waiting.has(c.id));
+  const shown = rows.filter((c) => (threads || (c.parent ?? null) === null) && (agent === "" || c.agent === agent));
+  return { open: waitingFirst(shown.filter((c) => c.state !== "closed"), first), archived: shown.filter((c) => c.state === "closed") };
+}
+
+/** 篩選的 Agent：已經沒有它的對話 (刪除、改名) 時當成全部 (同全部對話頁) */
+export const navAgent = (agents: readonly string[], agent: string): string => (agents.includes(agent) ? agent : "");
+
+function Row({ c, current, unread = false, threadWaits = false, onPick, onRename, onChanged }: { c: ChatView; current: string | null; unread?: boolean; threadWaits?: boolean; onPick: () => void; onRename: (c: ChatView) => void; onChanged: () => void }) {
   const on = c.id === current;
   const l = chatLabel(c.state);
-  const status = [unread ? `${l.text}，未讀` : l.text, planText(c.plan)].filter(Boolean).join("，");
+  const status = [unread ? `${l.text}，未讀` : l.text, threadWaits ? "有 Thread 等你回答" : "", planText(c.plan)].filter(Boolean).join("，");
   return (
     <li className="navc-li">
       <a href={href({ page: "chats", id: c.id })} className={`navc-row${on ? " on" : ""}${unread ? " unread" : ""}`} aria-current={on ? "page" : undefined} aria-label={[clean(c.title), clean(c.agent), status].join("，")} title={`${clean(c.title)} (${status})`} onClick={onPick}>
@@ -62,7 +85,7 @@ function Row({ c, current, unread = false, onPick, onRename, onChanged }: { c: C
           {(c.parent ?? null) !== null && <Icon name="branch" size={12} />}
           <Txt value={c.title} />
         </span>
-        {c.state === "waiting" && <span className="navc-wait">等你</span>}
+        {(c.state === "waiting" || threadWaits) && <span className="navc-wait">{c.state === "waiting" ? "等你" : "Thread 等你"}</span>}
         {unread && <span className={c.state === "failed" ? "navc-dot bad" : "navc-dot done"} aria-hidden="true" />}
       </a>
       <ChatRowMenu c={c} onRename={() => onRename(c)} onChanged={onChanged} />
@@ -71,9 +94,9 @@ function Row({ c, current, unread = false, onPick, onRename, onChanged }: { c: C
 }
 
 /** 篩選的選單：Thread 的顯示與 Agent */
-function Filters({ agents }: { agents: string[] }) {
+function Filters({ agents, agent }: { agents: string[]; agent: string }) {
   const [threads, setThreads] = navThreadsShown.use();
-  const [agent, setAgent] = navAgentFilter.use();
+  const [, setAgent] = navAgentFilter.use();
   const active = threads === "shown" || agent !== "";
   return (
     <Menu label="篩選對話" title="篩選" buttonClass={active ? "navc-f on" : "navc-f"} button={<Icon name="filter" size={14} />}>
@@ -106,20 +129,11 @@ function Filters({ agents }: { agents: string[] }) {
   );
 }
 
-export function NavChats({ current, onPick }: { current: string | null; onPick: () => void }) {
-  const list = useApi<ChatList>("/api/chats?status=all", { ...POLL, keep: true });
-  const [threads] = navThreadsShown.use();
-  const [agent] = navAgentFilter.use();
-  const [arch, setArch] = archivedOpen.use();
-  const all = list.data?.chats ?? [];
-  const { open, archived } = navChats(all, threads === "shown", agent);
-  const agents = [...new Set(all.map((c) => c.agent))].sort();
+/** 捲到底再多顯示 STEP 段：`total` 為清單的段數，`end` 放在最後一列 */
+function useMore(total: number) {
   const [count, setCount] = useState(STEP);
-  const [renaming, setRenaming] = useState<ChatView | null>(null);
   const end = useRef<HTMLLIElement>(null);
-  // 完成未讀：開著的對話由對話頁記為看過 (左側收起時也記)
-  const [seen] = useSeen();
-  // 捲到清單底部：再多顯示 STEP 段
+  const more = total > count;
   useEffect(() => {
     const el = end.current;
     if (!el || typeof IntersectionObserver === "undefined") return;
@@ -128,20 +142,39 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
     });
     io.observe(el);
     return () => io.disconnect();
-  }, [open.length > count]);
+  }, [more]);
+  return { count, end: more && <li ref={end} className="navc-more" aria-hidden="true" /> };
+}
+
+export function NavChats({ current, onPick }: { current: string | null; onPick: () => void }) {
+  const list = useApi<ChatList>("/api/chats?status=all", { ...POLL, keep: true });
+  const [threads] = navThreadsShown.use();
+  const [picked] = navAgentFilter.use();
+  const [arch, setArch] = archivedOpen.use();
+  const all = list.data?.chats ?? [];
+  const agents = [...new Set(all.map((c) => c.agent))].sort();
+  const agent = navAgent(agents, picked);
+  // Thread 顯示時它自己排在前面；隱藏時標在主對話那列
+  const waits = threads === "shown" ? new Set<string>() : threadsWaiting(all);
+  const { open, archived } = navChats(all, threads === "shown", agent, waits);
+  const openMore = useMore(open.length);
+  const archMore = useMore(arch === "open" ? archived.length : 0);
+  const [renaming, setRenaming] = useState<ChatView | null>(null);
+  // 完成未讀：開著的對話由對話頁記為看過 (左側收起時也記)
+  const [seen] = useSeen();
   return (
     <div className="navc" aria-label="對話">
       <div className="navc-h">
         <span className="navc-t">對話</span>
         <span className="sp" />
-        <Filters agents={agents} />
+        <Filters agents={agents} agent={agent} />
       </div>
       <ul className="navc-rows">
         {list.data && open.length === 0 && <li className="navc-empty">{agent ? "沒有符合的對話" : "沒有對話"}</li>}
-        {open.slice(0, count).map((c) => (
-          <Row key={c.id} c={c} current={current} unread={isUnread(c, seen, current)} onPick={onPick} onRename={setRenaming} onChanged={list.reload} />
+        {open.slice(0, openMore.count).map((c) => (
+          <Row key={c.id} c={c} current={current} unread={isUnread(c, seen, current)} threadWaits={waits.has(c.id)} onPick={onPick} onRename={setRenaming} onChanged={list.reload} />
         ))}
-        {open.length > count && <li ref={end} className="navc-more" aria-hidden="true" />}
+        {openMore.end}
       </ul>
       {archived.length > 0 && (
         <div className="navc-arch">
@@ -151,9 +184,10 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
           </button>
           {arch === "open" && (
             <ul className="navc-rows">
-              {archived.slice(0, STEP).map((c) => (
+              {archived.slice(0, archMore.count).map((c) => (
                 <Row key={c.id} c={c} current={current} onPick={onPick} onRename={setRenaming} onChanged={list.reload} />
               ))}
+              {archMore.end}
             </ul>
           )}
         </div>
