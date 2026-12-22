@@ -436,7 +436,7 @@ test("回覆的審查：markdown 的安全預覽 (HTML、圖片、非 https 的�
   await expect(preview).toContainText("危險");
   expect((await page.request.get("/__e2e/decided").then((r) => r.json())).length).toBe(0);
   // 編輯：預覽跟著更新，核准送出編輯後的內容
-  await dlg.getByRole("button", { name: "編輯" }).click();
+  await dlg.getByRole("button", { name: "編輯", exact: true }).click();
   await dlg.getByLabel("回覆內容").fill("改過的 **回覆**");
   await expect(preview.locator("strong")).toHaveText("回覆");
   await dlg.getByRole("button", { name: "核准編輯後的回覆" }).click();
@@ -453,7 +453,7 @@ test("回覆審查：編輯後的內容像金鑰時先詢問，取消保留修�
   const card = page.locator("article.ap-card").filter({ has: page.getByRole("heading", { name: "回覆審查", exact: true }) });
   await card.getByRole("button", { name: "審查並核准" }).click();
   const dlg = page.getByRole("dialog", { name: "審查回覆" });
-  await dlg.getByRole("button", { name: "編輯" }).click();
+  await dlg.getByRole("button", { name: "編輯", exact: true }).click();
   await dlg.getByLabel("回覆內容").fill("格式：\n\nglpat-example");
   await dlg.getByRole("button", { name: "核准編輯後的回覆" }).click();
   const ask = page.getByRole("dialog", { name: "內容像金鑰" });

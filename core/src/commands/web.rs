@@ -1117,7 +1117,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 json!({"op": "tasks.reopen", "task_id": a.id.get(), "loosening": true}),
             )?;
             let thread = s
-                .reopen(id_i64(a.id), &format!("web:{}", actor.as_str()))
+                .reopen(&load_cfg(ctx)?.agents, id_i64(a.id), &format!("web:{}", actor.as_str()))
                 .map_err(|e| mask.field(&e.0))?;
             Ok(json!({"thread": thread}))
         }
@@ -1157,6 +1157,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 text: mask.field(&n.text),
                 approval_id: n.approval_id.map(|x| x as u64),
                 approval_status: n.approval_status.clone(),
+                due_ms: n.due_ms,
             })))
         }
         Op::ApprovalsDecide(a) => {
@@ -4575,6 +4576,7 @@ mod tests {
         s.chat_create(lead, "web", "default", "web", None, "lead").unwrap();
         let th = s
             .thread_spawn(
+                &Default::default(),
                 &crate::tasks::chats::NewThread {
                     id: "00000000-0000-4000-8000-000000000002",
                     agent: "dev",
@@ -4802,7 +4804,7 @@ mod tests {
                 .clone()
         };
         assert_eq!(save(json!({}))["ok"], true);
-        assert_eq!(get(), json!(["comment", "push", "create_mr"]), "default");
+        assert_eq!(get(), json!(crate::permits::default_approves()), "default");
         // 收窄：不是放寬，稽核記前後
         assert_eq!(save(json!({"approves": ["comment"]}))["ok"], true);
         let a = last_audit();
@@ -4827,7 +4829,7 @@ mod tests {
             &c,
             &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": {
                 "name": "fresh", "environment": "default", "model": null, "permission_mode": null, "coordinates": [],
-                "approves": ["comment", "forward"]}})
+                "approves": ["comment", "package"]}})
             .to_string(),
         );
         assert_eq!(new["ok"], true);
@@ -4839,7 +4841,7 @@ mod tests {
             json!(["clone "]),
             json!([" clone"]),
             json!(["clone\u{200b}"]),
-            json!(["package"]),
+            json!(["packages"]),
             json!(["approve"]),
             json!(["force_push"]),
             json!(["gitlab comment"]),
@@ -5339,7 +5341,11 @@ mod tests {
                     ..Default::default()
                 }),
             };
-            let task = s.thread_spawn(&t, "go", "lead").unwrap().task_id.unwrap();
+            let task = s
+                .thread_spawn(&Default::default(), &t, "go", "lead")
+                .unwrap()
+                .task_id
+                .unwrap();
             if !steps.is_empty() {
                 s.thread_dequeue(s.thread_queue().unwrap().last().unwrap().id).unwrap();
             }

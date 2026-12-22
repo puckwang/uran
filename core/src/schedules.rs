@@ -26,6 +26,8 @@ pub const MAX_WAKE_MINUTES: i64 = 7 * 24 * 60;
 pub const MAX_FAILS: i64 = 3;
 /// 比現在的下一次多這麼久就重算 (分鐘)：主機時鐘曾經調快再調回來。夏令時間結束只差 60 分鐘，不重算
 const CLOCK_SLACK: i64 = 120;
+/// `last_result`：這一次開始不了 (顯示為 `failed`，見 [`Schedule::last_shown`])
+const START_FAILED: &str = "start_failed";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Schedule {
@@ -48,7 +50,7 @@ pub struct Schedule {
     pub by_agent: bool,
     pub created_ms: i64,
     pub last_ms: Option<i64>,
-    /// `started`、`done`、`failed`、`missed`、`skipped`
+    /// `started`、`done`、`failed`、`start_failed`、`missed`、`skipped`。給人看的用 [`Schedule::last_shown`]
     pub last_result: Option<String>,
     pub last_chat: Option<String>,
     pub fails: i64,
@@ -58,6 +60,16 @@ pub struct Schedule {
 impl Schedule {
     pub fn active(&self) -> bool {
         self.state == "active"
+    }
+
+    /// 上一次的結果與那次的對話。沒有開始的沒有對話：`last_chat` 是更早一次的，只供接續
+    pub fn last_shown(&self) -> (Option<&str>, Option<&str>) {
+        let chat = self.last_chat.as_deref();
+        match self.last_result.as_deref() {
+            Some(START_FAILED) => (Some("failed"), None),
+            r @ (Some("missed") | Some("skipped")) => (r, None),
+            r => (r, chat),
+        }
     }
 }
 
@@ -272,13 +284,15 @@ impl Store {
         .map(drop)
     }
 
-    /// 這一次失敗 (開始不了，或開始的回合失敗)；連續 [`MAX_FAILS`] 次時暫停並回傳 true
+    /// 這一次失敗：開始的回合失敗 (`failed`)，或開始不了 ([`START_FAILED`]，`last_chat` 仍是更早那次的)；
+    /// 連續 [`MAX_FAILS`] 次時暫停並回傳 true
     pub fn schedule_failed(&self, id: i64, why: &str) -> Result<bool> {
         self.immediate(|| {
             self.schedules_exec(
                 "UPDATE schedules SET last_ms = CASE WHEN last_result IS 'started' THEN last_ms ELSE ?3 END,
-                     last_result = 'failed', fails = fails + 1, note = ?2 WHERE id = ?1",
-                params![id, why, time::now_ms()],
+                     last_result = CASE WHEN last_result IS 'started' THEN 'failed' ELSE ?4 END,
+                     fails = fails + 1, note = ?2 WHERE id = ?1",
+                params![id, why, time::now_ms(), START_FAILED],
             )?;
             Ok(self.schedules_exec(
                 "UPDATE schedules SET state = 'paused' WHERE id = ?1 AND state = 'active' AND fails >= ?2",
@@ -659,7 +673,7 @@ mod tests {
         s.chat_transition(&t, Transition::TurnReview).unwrap();
         assert_eq!(s.schedule_old_chats(7, 3).unwrap(), [uuid(6)]);
         s.chat_transition(&uuid(6), Transition::Close).unwrap();
-        s.chat_reopen(&uuid(6)).unwrap();
+        s.chat_reopen(&Default::default(), &uuid(6)).unwrap();
         assert!(s.schedule_old_chats(7, 3).unwrap().is_empty());
         assert!(s.schedule_old_chats(8, 3).unwrap().is_empty());
         assert_eq!(s.schedule_runs_active().unwrap(), 1);

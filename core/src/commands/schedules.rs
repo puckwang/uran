@@ -233,6 +233,17 @@ fn run(ctx: &Context, cfg: &Config, store: &Store, s: &Schedule, wall: Option<i6
         );
         return;
     }
+    // 要接續的對話還在等核准 (或它的接續)：先開回合就接續不到
+    if last_chat(store, s)
+        .is_some_and(|c| reusable(cfg, store, s, &c) && threads::awaits_approval(store, &c).unwrap_or(true))
+    {
+        let _ = store.schedule_not_run(
+            s.id,
+            "skipped",
+            "a run was skipped because the previous one still waits for an approval",
+        );
+        return;
+    }
     if let Err(why) = start(ctx, cfg, store, s) {
         failed(store, s, &crate::sanitize::terminal_safe(&why));
     }
@@ -477,7 +488,7 @@ pub(super) fn tool(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: V
                 .filter(|s| visible(s, agent, &c.id))
                 .map(|s| {
                     json!({"id": s.id, "kind": if s.wake { "wake" } else { "recurring" }, "title": s.title, "text": chat::mask().editable(&s.text),
-                        "cron": s.cron, "state": s.state, "next": local(next_ms(s)), "last_result": s.last_result,
+                        "cron": s.cron, "state": s.state, "next": local(next_ms(s)), "last_result": s.last_shown().0,
                         "note": s.note, "can_cancel": s.by_agent})
                 })
                 .collect();
@@ -525,7 +536,9 @@ pub(super) fn list(ctx: &Context, mask: &Masker) -> OpResult {
     let st = store(ctx)?;
     let mut out = Vec::new();
     for s in st.schedules().map_err(internal)? {
-        let last = match &s.last_chat {
+        let (result, chat) = s.last_shown();
+        let last_result = result.map(String::from);
+        let last = match chat {
             Some(c) => st.chat(c).map_err(internal)?,
             None => None,
         };
@@ -547,7 +560,7 @@ pub(super) fn list(ctx: &Context, mask: &Masker) -> OpResult {
             by_agent: s.by_agent,
             created_ms: s.created_ms,
             last_ms: s.last_ms,
-            last_result: s.last_result,
+            last_result,
         });
     }
     to_value(fit(out.into_iter()))
@@ -609,7 +622,7 @@ fn find(st: &Store, id: i64) -> std::result::Result<Schedule, String> {
 pub(super) fn act(ctx: &Context, mask: &Masker, actor: &Username, a: &ScheduleAct) -> OpResult {
     let st = store(ctx)?;
     let s = find(&st, id_i64(a.id))?;
-    check(ctx, &s, a.action).map_err(|e| mask.field(&e.0))?;
+    check(ctx, &st, &s, a.action).map_err(|e| mask.field(&e.0))?;
     audit_first(ctx, "schedule", Some(actor), fields(&s, a.action))?;
     apply(&st, &s, a.action).map_err(|e| mask.field(&e.0))?;
     Ok(json!({}))
@@ -623,11 +636,21 @@ fn fields(s: &Schedule, act: ScheduleDo) -> Value {
 }
 
 /// 能不能做 (寫稽核之前)
-fn check(ctx: &Context, s: &Schedule, act: ScheduleDo) -> Result<()> {
+fn check(ctx: &Context, st: &Store, s: &Schedule, act: ScheduleDo) -> Result<()> {
     let refused = |why: &str| Err(Error::new(format!("schedule {}: {why}", s.id)));
     match act {
         ScheduleDo::Remove => Ok(()),
-        ScheduleDo::Run if s.wake => Ok(()),
+        // 核准還沒決定時喚醒開始不了 (`threads::due_wakes`)：說明原因，時間不變。決定了而還沒接續的照常接受，
+        // 接續之後就喚醒 (有沒有接續只有 daemon 知道，CLI 也會執行這裡)
+        ScheduleDo::Run if s.wake => {
+            let c = s.chat.as_deref().map(|c| st.chat(c)).transpose()?.flatten();
+            match c {
+                Some(c) if threads::awaits_decision(st, &c)? => {
+                    refused("its chat waits for an approval; the wake starts after it is decided")
+                }
+                _ => Ok(()),
+            }
+        }
         _ if s.wake => refused("a wake can only be started now or canceled"),
         ScheduleDo::Pause if !s.active() => refused("it is not active"),
         ScheduleDo::Resume if s.active() => refused("it is already active"),
@@ -688,7 +711,7 @@ pub fn cli(ctx: &Context, cmd: ScheduleCmd) -> Result<()> {
                     safe(&s.agent),
                     s.cron.as_deref().unwrap_or("-"),
                     local(next_ms(&s)).as_deref().unwrap_or("-"),
-                    s.last_result.as_deref().unwrap_or("-"),
+                    s.last_shown().0.unwrap_or("-"),
                     safe(&s.title)
                 );
                 if let Some(n) = &s.note {
@@ -752,7 +775,7 @@ pub fn cli(ctx: &Context, cmd: ScheduleCmd) -> Result<()> {
     let s = st
         .schedule(id)?
         .ok_or_else(|| Error::new(format!("schedule {id} does not exist")))?;
-    check(ctx, &s, act)?;
+    check(ctx, &st, &s, act)?;
     let mut f = fields(&s, act);
     f["via"] = json!("cli");
     record(&ctx.home, f)?;
@@ -845,6 +868,18 @@ mod tests {
         save(&f.ctx, &Masker::new(&[]), &actor(), &a).unwrap();
         assert_eq!(run_once(&f, id).last_chat.unwrap(), second);
         settle(&f, &second);
+        // 開始不了：畫面不連到更早那次的對話，下一次仍接續它
+        TEST_READY.set(false);
+        act_on(&f, id, "run").unwrap();
+        threads::tick(&f.ctx);
+        let v = list(&f.ctx, &Masker::new(&[])).unwrap();
+        let v = v.as_array().unwrap().iter().find(|v| v["id"] == id).unwrap();
+        assert_eq!(
+            (&v["last_result"], &v["last_chat"], &v["last_chat_state"]),
+            (&json!("failed"), &Value::Null, &Value::Null)
+        );
+        assert_eq!(run_once(&f, id).last_chat.unwrap(), second);
+        settle(&f, &second);
     }
 
     /// 上一次還在執行：略過；錯過而不補跑：記下並等下一次；時間推進後同一次不再執行
@@ -924,7 +959,7 @@ mod tests {
             act_on(&f, id, "run").unwrap();
             threads::tick(&f.ctx);
             let s = open(&f).schedule(id).unwrap().unwrap();
-            assert_eq!((s.last_result.as_deref(), s.fails), (Some("failed"), n));
+            assert_eq!((s.last_shown().0, s.fails), (Some("failed"), n));
         }
         let st = open(&f);
         assert_eq!(st.schedule(id).unwrap().unwrap().state, "paused");
@@ -1209,6 +1244,67 @@ mod tests {
         assert_eq!(st.wakes_last_hour(&c.id, time::now_ms()).unwrap(), 2);
     }
 
+    /// 上一個回合請求的核准還沒決定，或決定了還沒接續：稍後喚醒先等，接續同一段對話的排程略過；
+    /// 過期、已接續、你停止的回合不等
+    #[test]
+    fn wakes_and_schedules_wait_for_the_approval_continuation() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        TEST_READY.set(true);
+        let f = fake(OK);
+        let id = add(&f);
+        let mut a = save_args(Some(id), "0 9 * * *");
+        a.same_chat = true;
+        save(&f.ctx, &Masker::new(&[]), &actor(), &a).unwrap();
+        let chat = run_once(&f, id).last_chat.unwrap();
+        settle(&f, &chat);
+        let st = open(&f);
+        let session = st.chat_last_session(&chat).unwrap().unwrap().0;
+        let ask = || {
+            let ap = st
+                .request_approval(0, "main", "create_mr", &chat::new_uuid().unwrap(), "x", "")
+                .unwrap();
+            st.approval_set_session(ap, "main", &session).unwrap();
+            ap
+        };
+        let ap = ask();
+        st.wake_set(&chat, "main", "check CI", 0, 9).unwrap();
+        let held = |why: &str| {
+            threads::tick(&f.ctx);
+            // 立即喚醒也要等：還沒決定時說明原因，決定了就接受，接續之後才開始
+            let wake = st.wakes_set(&chat).unwrap()[0].id;
+            match act_on(&f, wake, "run") {
+                Err(e) => assert!(why == "pending" && e.contains("waits for an approval"), "{why}: {e}"),
+                Ok(_) => assert_ne!(why, "pending"),
+            }
+            threads::tick(&f.ctx);
+            assert_eq!(st.wakes_set(&chat).unwrap().len(), 1, "{why}");
+            let s = run_once(&f, id);
+            assert_eq!(s.last_result.as_deref(), Some("skipped"), "{why}");
+            assert!(s.note.unwrap().contains("waits for an approval"), "{why}");
+            assert_eq!(st.chat(&chat).unwrap().unwrap().turn, 1, "{why}");
+        };
+        held("pending");
+        st.decide_as(ap, true, None, "user").unwrap();
+        held("approved, not continued yet");
+        // 接續的回合照常開始 (附上累積的通知)，之後才喚醒
+        st.wake_add(&chat, "Thread y finished its turn.").unwrap();
+        web_chats::continue_after_approvals(&f.ctx);
+        assert!(st.wakes_pending(&chat).unwrap().is_empty());
+        assert_eq!(settle(&f, &chat).turn, 2);
+        assert!(std::fs::read_to_string(&f.args).unwrap().contains("已核准"));
+        threads::tick(&f.ctx);
+        assert_eq!(settle(&f, &chat).turn, 3);
+        assert!(st.wakes_set(&chat).unwrap().is_empty());
+        // 你停止的回合不會接續
+        let session = st.chat_last_session(&chat).unwrap().unwrap().0;
+        let ap = ask();
+        st.approval_set_session(ap, "main", &session).unwrap();
+        st.chat_clear_session(&chat).unwrap();
+        st.wake_set(&chat, "main", "again", 0, 9).unwrap();
+        threads::tick(&f.ctx);
+        assert_eq!(settle(&f, &chat).turn, 4);
+    }
+
     /// 設了喚醒的 Thread 閒置時不通知主對話；取消後補通知。Thread 的名額滿了時先等
     #[test]
     fn waiting_threads_stay_quiet() {
@@ -1236,6 +1332,50 @@ mod tests {
         assert_eq!(st.chat(&t.id).unwrap().unwrap().turn, 0);
         act_on(&f, w, "remove").unwrap();
         assert_eq!(st.wakes_pending(&lead.id).unwrap().len(), 1);
+    }
+
+    /// 設了喚醒但有核准等你決定的 Thread：喚醒等著，回合結束就通知主對話是哪個核准；之後取消喚醒不重複通知
+    #[test]
+    fn a_wake_held_by_an_approval_tells_the_coordinator_once() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        TEST_READY.set(true);
+        let f = fake(OK);
+        f.ctx.cfg.save(&f.ctx.home).unwrap();
+        let lead = new_chat(&f);
+        let st = open(&f);
+        let notes = || st.wakes_pending(&lead.id).unwrap();
+        for (i, decided) in [false, true].into_iter().enumerate() {
+            let before = notes().len();
+            let id = format!("{i:08x}-d9cb-469f-a165-70867728950e");
+            st.thread_create(&id, "main", "default", &lead.id, "t", 0).unwrap();
+            st.chat_transition(&id, Transition::StartTurn).unwrap();
+            let session = format!("{i:08x}-0000-4000-8000-000000000001");
+            st.chat_set_session(&id, &session).unwrap();
+            let ap = st.request_approval(0, "main", "package", "h", "x", "").unwrap();
+            st.approval_set_session(ap, "main", &session).unwrap();
+            if decided {
+                st.decide_as(ap, true, None, "user").unwrap();
+            }
+            let w = st.wake_set(&id, "main", "x", 0, 9).unwrap();
+            let t = st.chat_transition(&id, Transition::TurnDone).unwrap();
+            threads::on_state(&st, &t, None);
+            if decided {
+                // 會自動接續：照舊不通知
+                assert_eq!(notes().len(), before);
+                continue;
+            }
+            assert_eq!(notes().len(), before + 1);
+            let text = notes().pop().unwrap().1;
+            let want = format!("finished its turn and waits for the user to decide approval {ap} (package).");
+            assert!(text.contains(&want), "{text}");
+            // 送達後 (喚醒仍等著) 與取消喚醒都不再通知
+            threads::tick(&f.ctx);
+            settle(&f, &lead.id);
+            threads::tick(&f.ctx);
+            assert_eq!(st.wakes_set(&id).unwrap().len(), 1);
+            act_on(&f, w, "remove").unwrap();
+            assert!(notes().is_empty(), "told already");
+        }
     }
 
     /// WebUI：遮蔽過的內容不能存回；喚醒不能改成定期；不存在的 Agent、id

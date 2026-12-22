@@ -1,13 +1,13 @@
 // Agent 設定表單的值 (Agent 頁)：每個欄位都是字串、數字或布林，可以逐欄與伺服器比對 (lib/serverDraft)；清單排序後以逗號相接。
 
-import type { AgentDetail } from "../api/types";
+import type { AgentDetail, Conduct } from "../api/types";
 import { parsePermissionMode } from "./agentModel";
 import { BUILTIN_TOOLS } from "./builtinTools";
-import { ALL_AGENTS, approveLabel, coordinatesOf, modeFields, modeState, type ModeState } from "./modes";
+import { ALL_AGENTS, APPROVE_MODEL_LABEL, approveLabel, CONDUCT_KEYS, coordinatesOf, modeFields, modeState, type ModeState } from "./modes";
 import { conflicts, rebase, type ServerDraft } from "./serverDraft";
 
 /** 空字串一律為預設 */
-export interface AgentForm {
+export interface AgentForm extends Conduct {
   environment: string;
   model: string;
   permission_mode: string;
@@ -41,14 +41,14 @@ export const joinList = (v: readonly string[]) => [...v].sort().join(",");
 export const splitNames = (v: string) => (v === "" ? [] : v.split(","));
 
 /** 模式的狀態 → 表單的欄位 */
-export function modesForm(m: ModeState): Pick<AgentForm, "coordinate" | "tasks" | "coordinates" | "depth" | "parallel" | "approves"> {
-  return { coordinate: m.coordinate, tasks: m.tasks, coordinates: joinList(coordinatesOf(m)), depth: m.depth, parallel: m.parallel, approves: joinList(m.approves) };
+export function modesForm(m: ModeState): Pick<AgentForm, "coordinate" | "tasks" | "coordinates" | "depth" | "parallel" | "approves" | keyof Conduct> {
+  return { coordinate: m.coordinate, tasks: m.tasks, coordinates: joinList(coordinatesOf(m)), depth: m.depth, parallel: m.parallel, approves: joinList(m.approves), ...m.conduct };
 }
 
 /** 表單的欄位 → 模式的狀態 */
 export function formModes(f: AgentForm): ModeState {
   const picked = splitNames(f.coordinates).filter((n) => n !== ALL_AGENTS);
-  return { coordinate: f.coordinate, tasks: f.tasks, scope: f.coordinates === ALL_AGENTS ? "all" : picked.length > 0 ? "picked" : "none", picked, depth: f.depth, parallel: f.parallel, approves: splitNames(f.approves) };
+  return { coordinate: f.coordinate, tasks: f.tasks, scope: f.coordinates === ALL_AGENTS ? "all" : picked.length > 0 ? "picked" : "none", picked, depth: f.depth, parallel: f.parallel, approves: splitNames(f.approves), conduct: Object.fromEntries(CONDUCT_KEYS.map((k) => [k, f[k]])) as unknown as Conduct };
 }
 
 export function agentForm(d: AgentDetail): AgentForm {
@@ -82,7 +82,7 @@ export function pendingLoosening(before: AgentForm, after: AgentForm): string[] 
 
 const num = (v: string) => (v === "" ? null : Number(v));
 
-/** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、effort、等待中的核准上限改過才送 (舊版 core 不認得) */
+/** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、conduct、effort、等待中的核准上限改過才送 (舊版 core 不認得) */
 export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unknown> {
   const off = splitNames(f.disabled_tools);
   return {
@@ -130,6 +130,15 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   depth: "最多幾層",
   parallel: "同時執行",
   approves: "代你核准",
+  max_threads: "一段對話的 Thread",
+  max_active: "同時進行",
+  max_tree: "整棵樹同時進行",
+  wakes_per_hour: "每小時喚醒",
+  approve_model: "可代核准的模型",
+  approve_delay: "代核准的等待",
+  approve_per_turn: "每回合代核准",
+  approve_nested: "Thread 也能代核准",
+  peers: "Thread 互傳訊息",
 };
 export const agentFieldLabel = (k: keyof AgentForm): string => FIELD_LABEL[k];
 
@@ -139,6 +148,8 @@ export function agentFieldText(k: keyof AgentForm, f: AgentForm): string {
   if (typeof v === "boolean") return v ? "開" : "關";
   if (k === "coordinates") return v === ALL_AGENTS ? "全部" : v === "" ? "不行" : splitNames(String(v)).join("、");
   if (k === "approves") return v === "" ? "沒有" : splitNames(String(v)).map(approveLabel).join("、");
+  if (k === "approve_model") return APPROVE_MODEL_LABEL[String(v)] ?? String(v);
+  if (k === "approve_delay") return `${v} 秒`;
   if (k === "disabled_tools") return v === "" ? "沒有" : splitNames(String(v)).join("、");
   if (k === "compact") return v === "0" ? "關閉" : v === "" ? "開啟" : String(v);
   if (k === "context_1m" && v === "false") return "關閉";

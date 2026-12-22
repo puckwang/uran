@@ -170,6 +170,8 @@ test("對話：排程與喚醒開始的回合有標示；等待中的喚醒可�
 });
 
 test("開始不了的那一次沒有對話可連", async ({ page }) => {
+  // 即時更新會推送假伺服器的清單，蓋掉下面的回覆
+  await page.route("**/api/stream**", (r) => r.abort());
   await login(page);
   await page.route("**/api/schedules", async (r) => {
     const at = Date.now() - 3_600_000;

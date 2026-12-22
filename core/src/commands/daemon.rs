@@ -1918,7 +1918,7 @@ fn at_line(position: &Value) -> String {
     match (position.get("path").and_then(Value::as_str), position.get("line")) {
         (Some(f), Some(l)) => {
             let old = if position["side"] == "old" { " (old)" } else { "" };
-            let f = one_line(f, 255);
+            let f = approval_text::summary_line(f, 255);
             // 檔名含 `:`、空白等時加引號：不能讓檔名假裝成另一個位置或留言的開頭
             let plain = f.chars().all(|c| c.is_alphanumeric() || "._-/@+".contains(c));
             let f = if plain { f } else { format!("{f:?}") };
@@ -3168,7 +3168,8 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 thread_target(env, t)
             })
         }
-        "message_thread" | "read_thread" | "list_threads" | "close_thread" | "report" | "set_title" => {
+        "message_thread" | "read_thread" | "list_threads" | "close_thread" | "report" | "set_title" | "list_peers"
+        | "send_peer" | "read_peers" => {
             let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
             let from = super::threads::Origin {
                 agent,
@@ -3207,7 +3208,8 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 session: &req.session,
                 source: req.source.as_deref(),
             };
-            super::threads::approve(store, &env.config(), &from, req.args)
+            let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+            super::threads::approve(store, home, &env.config(), &from, req.args)
         }
         // statusLine (`/opt/uran/hooks/statusline`) 回報的訂閱配額
         "quota_report" => {
@@ -3287,13 +3289,11 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
         // miranda 的 tools/list：Agent 的工作模式 (沒開 coordinate 時不列指揮的 tool)。設定外的名稱、讀不到設定時為空
         "agent_modes" => {
             let _: NoArgs = args(req.args)?;
-            let modes = env
-                .config()
-                .agents
-                .get(agent)
-                .map(|a| a.modes.clone())
-                .unwrap_or_default();
-            Ok(json!({"modes": modes}))
+            let cfg = env.config();
+            let modes = cfg.agents.get(agent).map(|a| a.modes.clone()).unwrap_or_default();
+            // 這個 session 是可以互傳訊息的 Thread：miranda 才列 list_peers 等 tool
+            let peers = super::threads::has_peers(store, &cfg, agent, &req.session);
+            Ok(json!({"modes": modes, "peers": peers}))
         }
         "list_agents" => {
             let _: NoArgs = args(req.args)?;
@@ -3525,6 +3525,10 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             }
             let mut out =
                 json!({"approval_id": ap.id, "status": ap.status, "action": ap.action, "expires": ap.expires});
+            // 主對話代你決定的：不是使用者的答案
+            if let Some(by) = ap.decided_by.as_deref().and_then(|b| b.strip_prefix("agent:")) {
+                out["decided_by"] = json!(format!("coordinator chat of {by}, not the user"));
+            }
             if applying(store, &ap)? {
                 out["status"] = json!("pending");
                 out["note"] = json!("approved; uran is applying it (a few seconds)");
@@ -4357,7 +4361,8 @@ fn request_package(
     auto_decide(store, env, ap, PACKAGE_ACTION, agent, &summary, message)
 }
 
-/// `list_agents`：Agent (名稱、Environment) 與執行中的 Session (id、類型、任務)
+/// `list_agents`：Agent (名稱、Environment) 與執行中的 Session (id、類型、任務)。對話的 session 不給 id：
+/// 同一個容器的程序可以拿它冒充主對話 (例如代自己核准)。只提高難度，不是身分驗證 (docs/security.md)
 fn list_agents(store: &Store, env: &Env) -> Result<Value> {
     let cfg = env.config();
     let sessions = env.sessions();
@@ -4384,7 +4389,13 @@ fn list_agents(store: &Store, env: &Env) -> Result<Value> {
             let running: Vec<Value> = sessions
                 .iter()
                 .filter(|s| &s.agent == n && !s.id.is_empty())
-                .map(|s| json!({"session": s.id, "kind": s.kind, "task": s.task}))
+                .map(|s| {
+                    let mut v = json!({"kind": s.kind, "task": s.task});
+                    if s.kind != super::agent::SessionKind::Chat.as_str() {
+                        v["session"] = json!(s.id);
+                    }
+                    v
+                })
                 .collect();
             json!({"name": n, "environment": environment, "claimed_tasks": tasks, "sessions": running})
         })
@@ -4976,7 +4987,8 @@ fn take_open(
                 let sessions: Vec<String> = env
                     .sessions()
                     .into_iter()
-                    .filter(|s| s.agent == by && !s.id.is_empty())
+                    // 對話的 session 不給 (同 list_agents)
+                    .filter(|s| s.agent == by && !s.id.is_empty() && s.kind != super::agent::SessionKind::Chat.as_str())
                     .map(|s| s.id)
                     .collect();
                 return Ok(json!({"task_id": tid, "status": "held_by", "agent": by, "sessions": sessions}));
@@ -8349,6 +8361,7 @@ mod tests {
         let th = "00000000-0000-4000-8000-000000000032";
         s.chat_create(lead, "main", "default", "web", None, "lead").unwrap();
         s.thread_spawn(
+            &Default::default(),
             &crate::tasks::chats::NewThread {
                 id: th,
                 agent: "main",
@@ -8417,6 +8430,7 @@ mod tests {
         s.chat_create(lead, "main", "default", "web", None, "lead").unwrap();
         let task = s
             .thread_spawn(
+                &Default::default(),
                 &crate::tasks::chats::NewThread {
                     id: th,
                     agent: "main",
@@ -12043,6 +12057,7 @@ mod tests {
         s.chat_create(lead, "b", "default", "web", None, "lead").unwrap();
         let c = s
             .thread_spawn(
+                &Default::default(),
                 &crate::tasks::chats::NewThread {
                     id: th,
                     agent: "a",
@@ -12102,6 +12117,7 @@ mod tests {
         s.chat_create(lead, "a", "default", "web", None, "lead").unwrap();
         let spawn = |id: &str, title: &str| {
             s.thread_spawn(
+                &Default::default(),
                 &crate::tasks::chats::NewThread {
                     id,
                     agent: "a",
@@ -12203,6 +12219,8 @@ mod tests {
         let path = format!("g/{}", "p".repeat(200));
         let mut cfg = crate::config::Config::default();
         cfg.agents.insert("main".into(), agent_cfg());
+        // 主對話要開著指揮才會代核准
+        cfg.agents.get_mut("main").unwrap().modes.push("coordinate".into());
         env.cfg_override = Some(Arc::new(cfg));
         env.gitlab.projects = vec![crate::config::ProjectRef::Path(path.clone())];
         env.gitlab.comment_visibility = "public".into();
@@ -12211,6 +12229,7 @@ mod tests {
         let session = "2121212121212121";
         s.chat_create(lead, "main", "default", "web", None, "lead").unwrap();
         s.thread_spawn(
+            &Default::default(),
             &crate::tasks::chats::NewThread {
                 id: th,
                 agent: "main",
@@ -12270,6 +12289,22 @@ mod tests {
         assert_eq!(list.len(), 4);
         assert_eq!(list[1]["sessions"][0]["session"], sb);
         assert_eq!(list[2]["sessions"], json!([]), "c has no running session");
+        // WebUI 對話的 session id 不給其他 Agent：不能拿來冒充主對話 (`X-Uran-Session`)
+        let chat = agent::LiveSession {
+            kind: agent::SessionKind::Chat.as_str(),
+            ..live("b", sb)
+        };
+        let env = Env {
+            cfg_override: Some(Arc::new(cfg.clone())),
+            sessions_override: Some(vec![live("a", sa), chat]),
+            ..Default::default()
+        };
+        let line = json!({"id": 1, "op": "list_agents", "agent": "a", "session": sa, "args": {}}).to_string();
+        let out = handle_line(&s, &env, line.as_bytes()).unwrap();
+        assert!(
+            !out.contains(sb) && out.contains(sa) && out.contains("\"chat\""),
+            "{out}"
+        );
         // agent 之間的訊息 tool 已移除 (改用 Claude Code 官方的機制)
         for gone in ["send_message", "read_messages"] {
             assert!(call("a", sa, gone, json!({}))["error"].is_string(), "{gone}");
@@ -13048,6 +13083,22 @@ mod tests {
             text.contains("ONLY the first") && text.chars().count() <= crate::tasks::MAX_SUMMARY,
             "{text}"
         );
+        // 看不到全部的請求，主對話都不能代核准：截短、移除了看不見的字元
+        let all: Vec<String> = crate::permits::APPROVABLE.iter().map(|s| s.to_string()).collect();
+        let long = s.approvals(true).unwrap().remove(0);
+        assert!(long.partial && !crate::permits::parent_may_approve(&all, &long));
+        let may = |body: &str| {
+            let text = approval_text::create_mr("lead", "g/p", "feat", None, "Add x", body);
+            let hash = crate::assets::sha256_hex(body.as_bytes());
+            let ap = s.request_approval_of(0, "lead", "gitlab create_mr", &hash, &text, "", body, 20);
+            crate::permits::parent_may_approve(&all, &s.approval(ap.unwrap()).unwrap().unwrap())
+        };
+        for (n, whole) in [(0, true), (1, true), (1700, true), (2000, false), (900_000, false)] {
+            assert_eq!(may(&"d".repeat(n)), whole, "{n}");
+        }
+        assert!(!may("a\u{e0100}b"));
+        assert!(approval_text::summary_line(&"x".repeat(401), 400).ends_with(crate::permits::CUT));
+        assert_eq!(approval_text::summary_line("a\nb", 400), "a b");
     }
 
     /// 核准時看到的全文就是送出的 (繞過)：長的留言與描述逐字相同；核准後改了前綴，或改了藏在後段的字，都不能用這個核准
@@ -15383,6 +15434,7 @@ mod tests {
         s.chat_create(lead, "main", "default", "web", None, "lead").unwrap();
         let task = s
             .thread_spawn(
+                &Default::default(),
                 &crate::tasks::chats::NewThread {
                     id: th,
                     agent: "main",

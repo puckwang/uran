@@ -17,6 +17,16 @@ pub(crate) fn one_line(s: &str, max: usize) -> String {
         .to_string()
 }
 
+/// 核准摘要中的一段：同 [`one_line`]，少了任何內容 (截短、移除看不見的字元) 時結尾標 [`crate::permits::CUT`]，
+/// 主對話不能代核准看不完整的請求
+pub(crate) fn summary_line(s: &str, max: usize) -> String {
+    let hidden = crate::permits::hides(&s.replace(char::is_whitespace, " "));
+    if !hidden && s.chars().count() <= max {
+        return one_line(s, max);
+    }
+    format!("{}{}", one_line(s, max), crate::permits::CUT)
+}
+
 /// 接在 `head` 後的全文 (留言、描述)：保留換行與空白，放得下時和送出的完全相同；放不下時寫明只顯示多少
 /// (全文記在核准的 `body`)
 fn with_body(head: &str, body: &str) -> String {
@@ -46,13 +56,13 @@ pub(crate) fn item_ref(ext: &External) -> String {
 }
 
 pub(crate) fn claim(agent: &str, id: i64, title: &str, why: &str) -> String {
-    format!("{agent} wants to take task {id} ({}): {why}", one_line(title, 200))
+    format!("{agent} wants to take task {id} ({}): {why}", summary_line(title, 200))
 }
 
 pub(crate) fn transfer(agent: &str, id: i64, title: &str, to: &str) -> String {
     format!(
         "{agent} wants to hand task {id} ({}) to {to}, which has no running session and may not claim it directly",
-        one_line(title, 200)
+        summary_line(title, 200)
     )
 }
 
@@ -80,15 +90,18 @@ pub(crate) fn resolve_thread(agent: &str, resolved: bool, discussion: &str, item
 
 /// `change`：送出的欄位 (JSON)
 pub(crate) fn update(agent: &str, item: &str, change: &serde_json::Value) -> String {
-    format!("{agent} wants to update {item}: {}", one_line(&change.to_string(), 400))
+    format!(
+        "{agent} wants to update {item}: {}",
+        summary_line(&change.to_string(), 400)
+    )
 }
 
 pub(crate) fn reviewers(agent: &str, path: &str, iid: u64, add: &[String], remove: &[String]) -> String {
     format!(
         "{agent} wants to change the reviewers of {}!{iid}: add {}; remove {}",
         one_line(path, 255),
-        one_line(&add.join(", "), 300),
-        one_line(&remove.join(", "), 300)
+        summary_line(&add.join(", "), 300),
+        summary_line(&remove.join(", "), 300)
     )
 }
 

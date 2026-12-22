@@ -91,11 +91,13 @@ export interface NoticeView {
   id: number;
   created: string;
   agent: string;
-  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_pushed" | "key_shape" | "draft" | "dispatch" | "dispatch_dropped" | string;
+  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_pushed" | "key_shape" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "wake" | string;
   text: string;
   approval_id?: number;
   /** 相關核准的狀態 (主對話的核准在 `pending` 時可取消) */
   approval_status?: string;
+  /** 主對話的核准生效的時間 (epoch ms)；不會自動生效時為 null。舊資料沒有這個欄位 */
+  due_ms?: number | null;
 }
 
 /**
@@ -475,6 +477,28 @@ export interface UsageView {
 /** 任務類型 */
 export type TaskKind = "mr" | "issue" | "task";
 
+/** 指揮的細項 (`agents.<名稱>.conduct`；預設值在 lib/modes 的 `DEFAULT_CONDUCT`) */
+export interface Conduct {
+  /** 一段對話未封存的 Thread (1 到 100) */
+  max_threads: number;
+  /** 一段對話同時進行的 Thread (1 到 16，不超過 max_tree) */
+  max_active: number;
+  /** 整棵樹同時進行的 Thread (1 到 32) */
+  max_tree: number;
+  /** 一段對話每小時的喚醒 (1 到 120) */
+  wakes_per_hour: number;
+  /** 可以代核准的模型：`opus`、`any` */
+  approve_model: string;
+  /** 代核准後等幾秒生效 (0 到 300) */
+  approve_delay: number;
+  /** 一個回合最多代核准幾筆 (1 到 50) */
+  approve_per_turn: number;
+  /** Thread 也能代核准它開的 Thread */
+  approve_nested: boolean;
+  /** 同一棵樹的 Thread 可以互傳訊息 */
+  peers: boolean;
+}
+
 /** GET /api/agents/detail?name= */
 export interface AgentDetail {
   name: string;
@@ -489,8 +513,10 @@ export interface AgentDetail {
   modes?: string[];
   /** Thread 最多幾層 (1 到 3)；省略為 1 */
   thread_depth?: number;
-  /** 主對話可以代你核准的 Thread 請求 (core 依設定回傳，沒設時為 comment、push、create_mr)；舊版 core 省略 */
+  /** 主對話可以代你核准的 Thread 請求 (core 依設定回傳，沒設時為 lib/modes 的 DEFAULT_APPROVES)；舊版 core 省略 */
   approves?: string[];
+  /** 指揮的細項：Thread 數量、代核准的條件、互傳訊息；舊版 core 省略 */
+  conduct?: Conduct;
   /** Claude Code 的 effort (low、medium、high、xhigh、max)；null 或省略為 Claude Code 的預設 */
   effort?: string | null;
   /** 頭像的圖示；null 為名稱的第一個字 */
@@ -1241,7 +1267,7 @@ export interface ChatEvent {
   ts_ms: number;
   turn: number;
   kind: string;
-  /** `user` 的文字來自主對話 (主對話的 Agent 名稱) */
+  /** `user` 的文字來自主對話，或 `permit` 由主對話代答 (主對話的 Agent 名稱) */
   from?: string;
   text?: string;
   tool?: string;
@@ -1292,7 +1318,7 @@ export interface DiffView {
   /** Agent 登記的 repo */
   repos: string[];
   diff: string;
-  /** 超過 2 MiB，diff 只有前面的完整行 */
+  /** 超過約 768 KiB，diff 只有前面的完整行 */
   truncated: boolean;
   /** Environment 的容器在執行；沒在執行時不讀取，diff 為空字串 */
   running: boolean;

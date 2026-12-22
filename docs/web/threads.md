@@ -38,6 +38,7 @@ sequenceDiagram
     - 自己 (一律可以)
     - [`coordinates`](../configuration.md#agents名稱) 列出的 Agent；`["*"]` 為全部 Agent
 - Thread 也可以當主對話，層數見[層數](#層數)
+- 上限、代核准的條件與互傳訊息在 [`conduct`](../configuration.md#agents名稱)，每個 Agent 各自設定，以整棵樹最上層主對話的 Agent 為準；調低只擋新的，不動進行中的
 - 沒開指揮時，指揮用的 tool (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 一律拒絕，也不列在 tool 清單
 - 主對話：這個 Agent 在 WebUI 開始的對話 (來源 `web`)
     - 任務回合的對話、`uran agent` 的 session、不受信任的對話不能開 Thread，也不能送下一句給 Thread
@@ -50,8 +51,6 @@ sequenceDiagram
 - 上限是整棵樹最上層主對話 Agent 的 [`thread_depth`](../configuration.md#agents名稱) (1..=3，預設 1：Thread 不再開 Thread)
 - 第 n 層的 Thread 在 n 小於上限時可以再開 Thread，範圍依它自己 Agent 的指揮模式與 `coordinates`
 - 第 n 層的 Thread 的喚醒通知送給它的上一層 (開它的那段對話)，不是最上層
-- 代你核准 (`approves`、`approve_request`) 只有最上層的主對話能用：上一層是 Thread 時不通知、`approve_request` 拒絕
-    - 到期生效前 Thread 請求的回合已結束 (例如你按了停止) 時不核准，留給你
 - 最上層主對話的 Agent 已不在設定時，它下面的 Thread 不能再開 Thread (fail closed)
 
 ### 任務
@@ -88,7 +87,7 @@ sequenceDiagram
 - **提示**：主對話給的每一句都標明來自主對話 (Agent 名稱)，不是你說的
     - Thread 只在符合它的權限與規則時照做
 - **權限**：Thread 的 Agent 自己的 Tool 權限、`permission_mode`，與一般對話相同
-    - 權限詢問只問你；主對話看得到 `waiting`，不能回答
+    - 權限詢問問你；主對話看得到 `waiting`，那類詢問在 `approves` 內時能[代你回答](#代你核准)
 - **時限、16 MiB、清理**：與一般對話相同
 - **你也可以操作**：在對話頁送下一句、停止、允許權限詢問、封存、取消封存
 
@@ -109,22 +108,79 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 
 | Thread 進入 | 通知 |
 |---|---|
-| `waiting` | 等你回答：tool 名稱 |
-| `review`、`idle`、`failed` | 狀態與最後一次 `report` 的摘要；`idle` 但有等待中的[稍後喚醒](schedules.md#稍後喚醒) (沒有回報 `blocked`) 時不通知 |
-| (回合中) 請求的核准在主對話的 `approves` 內，上一層是最上層的主對話 | 核准的 id、類型與內容，可以 [`approve_request`](../mcp-tools.md#thread) 代你決定 |
+| `waiting` | 等你回答：tool 名稱；主對話可以[代你回答](#代你核准)時另有 `request_id` 與完整的輸入 |
+| `review`、`idle`、`failed` | 狀態與最後一次 `report` 的摘要；`idle` 但有等待中的[稍後喚醒](schedules.md#稍後喚醒) (沒有回報 `blocked`) 時不通知；還有核准等你決定時一律通知，並列出是哪幾個 |
+| (回合中) 請求的核准，上一層可以[代你核准](#代你核准) | 核准的 id、類型與完整的內容 |
 
 - **送達**：主對話為 `idle`、`review`、`failed` 時，daemon 開一個喚醒回合，附上累積的通知
     - 主對話回合進行中時，通知累積到下一次
     - 你送出下一句時，累積的通知一併附上 (回合開始後才算送達，不算喚醒回合)
-    - 通知標明是 Thread 寫的資料，不是指示
+    - 通知標明是 Thread 寫的資料，不是指示；Thread 的標題、摘要與請求的內容每一行都標 `>`
+    - 核准後自動接續的回合也一併附上
 - **daemon 重啟**：回合進行中的 Thread 改為 `failed`，主對話收到通知；排入還沒開始的回合存在 `tasks.db`，重啟後照常開始 (已開始過的不再送一次)
 - **daemon 封存主對話** (Agent 被刪除或改名、30 天沒有活動)：同你封存主對話，回合已結束的 Thread 一併封存，排入的回合與通知丟棄
 - **開始前被拒絕的喚醒** (例如狀態剛改變)：1 分鐘後再試
-- **上限**：每段主對話每小時 12 個喚醒回合，超過的通知累積到下一個小時
+- **不通知**：Thread 為了[其他 Thread 的訊息](#互傳訊息)開的回合正常結束，期間沒有 `report`，也沒有取消稍後喚醒、沒有核准等你決定
+- **上限**：每段主對話每小時 `wakes_per_hour` 個喚醒回合，超過的通知累積到下一個小時
+- **一次放不下**：提示共 112 KiB，其餘的通知留到下一個回合
 - **不送達**：主對話已封存時丟棄
     - 主對話 Agent 已改到別的 Environment、已達 16 MiB、Environment 被誘餌檔鎖住時保留，下一次再試
 - **顯示**：喚醒回合在主對話中以系統通知顯示，不是你說的；每段 Thread 一列頭像、標題與狀態 (`chat_wakes.shown` 記 `thread:<id>:<狀態>`，給 Agent 的原文另存)
 - **權限**：喚醒回合是 WebUI 的回合，權限詢問由你回答
+
+### 代你核准
+
+主對話以 [`approve_request`](../mcp-tools.md#thread) 代你決定它直接開的 Thread 提出的請求。範圍是主對話 Agent 的 [`approves`](../configuration.md#agents名稱)：GitLab 操作、push 的各種原因、套件、轉送等核准，以及權限詢問 (Bash、Edit 與 Write、網頁、MCP tool、其他 tool、改 Claude 設定)，逐項勾選。預設除了 force push、套件、改 Claude 設定以外都開。
+
+- **拒絕**立即生效，不看種類、模型與筆數；權限詢問要開放了才能拒絕
+- **核准**要全部符合：
+    - 請求的 Thread 回合執行中，請求它的不是自己
+    - 從 Thread 到最上層主對話沒有一段處理過不受信任的任務，也沒有已封存的
+    - 種類在 `approves` 內；`push` 有多個原因、權限詢問同時符合幾類 (例如 Bash 改 Claude 設定) 時每個都要在內，看不懂的原因留給你
+    - 內容完整：摘要被截短，或內容被遮蔽、含看不見的字元時留給你 (例如太長的 MR 描述、列不完的 CI 檔)；權限詢問的輸入 64 KiB 以內在給主對話的通知中完整列出；截短的摘要標 `[cut]` 或 `…`
+    - 主對話這個回合實際的模型是 Opus，除非 `approve_model = "any"`
+    - 這個回合還沒核准滿 `approve_per_turn` 筆
+- **等待**：通知你，`approve_delay` 秒後才生效，期間可以取消
+    - 核准在核准頁取消；權限詢問在 Thread 直接拒絕
+    - 通知記下生效的時間 (`due_ms`)；請求太長時通知截短內容並註明
+    - `0` 為立即生效，不能取消；通知與稽核寫不進去時不核准
+    - 等待期間調長 `approve_delay` 時依新的並再通知一次，調短不提前
+    - 生效時重新檢查上面的條件，不再符合就不核准，並通知你自己決定
+    - daemon 重啟時排定的消失，留給你決定
+- **權限詢問**只允許那一次，不放寬規則；詢問在生效前就會逾時時拒絕核准
+    - 主對話閒置時由喚醒得知，回合中以 `read_thread` 的 `prompt` 看到
+    - 10 分鐘內沒有人回答就視為拒絕：主對話每小時的喚醒 (`wakes_per_hour`，預設 12) 用完後，Thread 的詢問只能由你回答。Thread 常要詢問時調高它，或直接在 Agent 的 Tool 權限允許常用的指令
+    - Tool 權限與 managed-settings 的 `deny` 不會變成詢問，主對話無法放行
+- **中間層**：Thread 要最上層主對話的 Agent 開了 `approve_nested` 才能代核准它開的 Thread
+    - `approves` 取整條上層都有的，模型、等待與筆數取最嚴的
+
+### 看執行歷程
+
+主對話以 `read_thread` 看它之下任何一層的 Thread。
+
+| 參數 | 內容 |
+|---|---|
+| 沒有 (`view: texts`) | 最後 20 段 Agent 的文字 |
+| `view: steps` | 最多 50 步：tool 呼叫 (輸入前 300 字元與成敗)、權限詢問的回答、回合結束；以 `before` 往前翻頁 |
+| `step: <序號>` | 那一步的完整輸入與結果，各最多 8000 字元 |
+
+- `list_threads` 的 `tree: true` 列出整棵樹；最近有活動的在前，超過 256 KiB 的省略並標 `truncated`
+- 內容是已遮蔽登記過的秘密的對話紀錄；每次讀取都寫稽核
+- 從 Thread 到主對話有任何一段處理過不受信任的任務時，只給狀態
+
+### 互傳訊息
+
+最上層主對話的 Agent 開了 `peers` (預設關) 時，同一棵樹的 Thread 可以直接傳文字給彼此，不經主對話。
+
+- `list_peers` 列出對象，`send_peer` 送出，`read_peers` 在回合中讀取；主對話不在對象內
+- **送達**：回合進行中的 Thread 在回合結束後或呼叫 `read_peers` 時收到
+    - 閒置的會被叫醒：開一個回合，計入 `max_active`、`max_tree` 與它自己每小時的 `wakes_per_hour`
+    - 待審查、失敗、你停止的、任務已取消的，以及請求的核准還沒決定的 Thread 只累積，下一個回合 (含稍後喚醒、核准後的接續) 開始時附上
+    - 你排入的下一句先開始，並附上訊息
+    - 一個回合放不下的 (提示共 112 KiB) 留到下一個回合
+    - 送達時再檢查一次：雙方還在同一棵樹、沒有處理過不受信任的任務、`peers` 還開著
+- **不能傳也不能收**：處理過不受信任任務的、已封存的
+- 收到的 Thread 看到的是標明來源的資料，不是你或主對話的指示；它的對話以通知列出誰傳了什麼
 
 ### 封存
 
@@ -136,13 +192,16 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 
 | 項目 | 上限 | 超過時 |
 |---|---|---|
-| 主對話未封存的 Thread | 20 段 | `spawn_thread`、取消封存 Thread 拒絕 |
-| 主對話回合進行中 (`running`、`waiting`，含排入還沒開始的) 的 Thread (以直接的上一層計) | 4 段 | `spawn_thread`、`message_thread` 拒絕 |
-| 整棵樹 (最上層主對話之下所有層) 回合進行中的 Thread (同上) | 8 段 | `spawn_thread`、`message_thread` 拒絕 |
+| 主對話未封存的 Thread | `max_threads` (1–100，預設 20) | `spawn_thread`、取消封存 Thread 拒絕 |
+| 主對話回合進行中 (`running`、`waiting`，含排入還沒開始的) 的 Thread (以直接的上一層計) | `max_active` (1–16，預設 4) | `spawn_thread`、`message_thread` 拒絕 |
+| 整棵樹 (最上層主對話之下所有層) 回合進行中的 Thread (同上) | `max_tree` (1–32，預設 8；不小於 `max_active`) | `spawn_thread`、`message_thread` 拒絕 |
 | 層數 | 最上層主對話 Agent 的 `thread_depth` (1..=3) | `spawn_thread` 與其他指揮的 tool 拒絕 |
-| 喚醒回合 (含[稍後喚醒](schedules.md#稍後喚醒)) | 每段主對話每小時 12 個 | 通知累積 |
+| 喚醒回合 (含[稍後喚醒](schedules.md#稍後喚醒)) | 每段主對話每小時 `wakes_per_hour` 個 (1–120，預設 12) | 通知累積 |
+| 互傳的訊息 | 每段 Thread 每小時送出 30 則、累積 50 則未讀，每則 4000 字元 | `send_peer` 拒絕 |
 | 累積的通知 | 每段主對話 50 則 | 丟棄最舊的 |
 | `report` 的摘要 | 4000 字元 | 拒絕 |
+
+每段進行中的 Thread 都是一個 `claude` 程序。Environment 的容器共用一份記憶體上限，把 `max_tree` 調到 8 以上前先確認夠用。
 
 ## 介面
 
@@ -170,15 +229,15 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 - 卡片的「⋯」：開成整頁、在新視窗開啟、封存 (回合已結束的 Thread，先確認，並寫明任務會變成什麼狀態)
 - 主對話的通知只有狀態；失敗的原因與 `report` 在 Thread 的卡片與頁面
 - Thread 面板預設收起，有 Thread 等你處理 (等你回答、失敗) 時自動打開；你打開或收起後依你的選擇 (記在瀏覽器)。收起時標題列右側 (「⋯」之前) 有「Thread」按鈕，有 Thread 等你處理時按鈕上有一個點
-- 主對話中每個 `spawn_thread` 的結果下方為 Thread 的卡片：頭像、標題 (點了在右分割開啟)、「任務 #N · Agent · model · effort」(沒有的項目不顯示)、狀態，與計畫的勾選清單。執行中的 Thread 預設展開，其他收起只顯示「n/m」，按「n/m」展開或收起。Thread 不在主對話的 Thread 清單時 (清單截斷) 為「開了 Thread」連結；成功的 `read_thread`、`message_thread`、`list_threads`、`close_thread` 連續的合成一列折疊；正常的回合結束不顯示
-- Thread 的對話：主對話給的一句標「主對話 Agent」，標題列有回到主對話的連結
+- 主對話中每個 `spawn_thread` 的結果下方為 Thread 的卡片：頭像、標題 (點了在右分割開啟)、「任務 #N · Agent · model · effort」(沒有的項目不顯示)、狀態，與計畫的勾選清單。執行中的 Thread 預設展開，其他收起只顯示「n/m」，按「n/m」展開或收起。Thread 不在主對話的 Thread 清單時 (清單截斷) 為「開了 Thread」連結；成功的 `read_thread`、`message_thread`、`list_threads`、`close_thread` 連同 `list_peers`、`send_peer`、`read_peers`，連續的合成一列折疊；正常的回合結束不顯示
+- Thread 的對話：其他 Thread 傳來的訊息以通知顯示，附頭像、標題與連結；主對話代答的權限詢問標出是誰決定；主對話給的一句標「主對話 Agent」，標題列有回到主對話的連結
 - Thread 的提示寫明它的任務，要它動手前以 TaskCreate 列 3–8 項、做完一項就 TaskUpdate (不用 TodoWrite)；主對話的提示與 `spawn_thread` 的說明要它盡量把工作交給 Thread
 
 畫面見[畫面](screens.md#對話)。
 
 ### Agent 頁
 
-「模式」區塊的指揮卡片：開關、其他 Agent (不行、勾選的、全部)、最多幾層 (以最上層主對話的 Agent 為準)、代你核准；放寬時先確認，收窄不必確認。見[畫面](screens.md#agent-頁)。
+「模式」區塊的指揮卡片：開關、其他 Agent (不行、勾選的、全部)、最多幾層、代你核准與它的條件、Thread 數量、Thread 互傳訊息 (都以最上層主對話的 Agent 為準)；放寬時先確認，收窄不必確認。見[畫面](screens.md#agent-頁)。
 
 ### CLI
 
@@ -192,7 +251,10 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 | `task` | Thread 的任務：建立 (`add thread <id>`)、指定、claim，封存時的 `done`／`failed`，重新開啟 (`reopen`) |
 | `chat`，`action: close` | Thread、`via: agent` |
 | `chat`，`action: report` | Thread、`status`、摘要的 SHA-256 |
-| `chat`，`action: wake` | 主對話、通知數；`via: daemon` |
+| `chat`，`action: wake` | 主對話與通知數，或收到互傳訊息的 Thread 與訊息數 (`peers`)；`via: daemon` |
+| `chat`，`action: read` | 主對話、Thread、`view`、`step` |
+| `chat`，`action: approve_request` | 主對話、Thread、`approval_id` 或 `request_id`、決定、結果、等待的時間、內容的 SHA-256；核准記 `loosening: true` |
+| `chat`，`action: peer` | 送出與收到的 Thread、文字的 SHA-256；`loosening: true` |
 
 都先寫入，寫不進去就不執行。
 
@@ -200,9 +262,10 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 
 - Agent 身分沒有認證：同一個容器內的程序可以帶別人的 `X-Uran-Session` 冒用主對話，範圍仍受 `coordinates` 限制，見[已知風險](../security.md#已知風險)
 - 主對話能讓 Thread 在 Thread 自己的權限內做任何事，包含 push；也能替 Thread 選範圍內任何 MR、Issue 當任務，Thread 因此能用綁定 MR 的 tool (review、行內留言)，仍受 GitLab 權限設定與核准限制
-- `read_thread` 只回 Agent 的文字與 `report`；Thread 讀到的網頁、repo 內容可能出現在它的文字裡，主對話要當成資料
+- Thread 讀到的網頁、repo 內容會出現在它的文字、步驟的結果與互傳的訊息裡，收到的一方要當成資料
+- 「不受信任」只看任務的標記：讀過惡意網頁或範圍外 MR 的 Thread 仍算受信任
 - 喚醒回合耗用訂閱用量
-- 處理過不受信任任務的 Thread (例如 `target` 的建立者不受信任)：`read_thread`、`list_threads` 與通知都不給它的 `report` 與文字
+- 處理過不受信任任務的 Thread (例如 `target` 的建立者不受信任)：`read_thread`、`list_threads` 與通知都不給它與它下層的 `report`、文字與步驟
 
 ## 實作位置
 

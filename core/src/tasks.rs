@@ -249,17 +249,20 @@ pub struct Notice {
     pub seen: bool,
     /// 相關核准目前的狀態 (主對話的核准在 30 秒內可取消)
     pub approval_status: Option<String>,
+    /// 主對話的核准生效的時間 (epoch ms)；不會自動生效的通知為 None
+    pub due_ms: Option<i64>,
 }
 
 /// 要管理者注意、列入待處理 (鈴鐺) 的通知：push 的秘密與 key 形狀、批次分派暫停與放棄、
-/// 排程等你啟用與被暫停
-pub const ALERT_NOTICES: [&str; 6] = [
+/// 排程等你啟用與被暫停、開始不了的喚醒
+pub const ALERT_NOTICES: [&str; 7] = [
     "secret",
     "secret_pushed",
     "key_shape",
     "dispatch",
     "dispatch_dropped",
     "schedule",
+    "wake",
 ];
 
 /// 保留的通知數
@@ -1312,12 +1315,12 @@ impl Store {
 
     /// 重新開啟 (`docs/tasks.md`「重新開啟」)：Thread 的任務 ([`Store::thread_task_reopen`]) 取消封存那段 Thread、
     /// 回到由它 claim；其他任務同 [`Store::requeue`]，另外允許 `done`。回傳取消封存的 Thread
-    pub fn reopen(&self, id: i64, actor: &str) -> Result<Option<String>> {
+    pub fn reopen(&self, agents: &chats::Agents, id: i64, actor: &str) -> Result<Option<String>> {
         let t = self
             .get(id)?
             .ok_or_else(|| Error::new(format!("task {id} does not exist")))?;
         if t.source == "thread" {
-            return self.thread_task_reopen(&t, actor).map(Some);
+            return self.thread_task_reopen(agents, &t, actor).map(Some);
         }
         self.requeue_from(id, actor, true, None).map(|()| None)
     }
@@ -2208,9 +2211,12 @@ impl Store {
             return Ok(id);
         }
         let now = time::now_ms();
+        // 移除了看不見的字元時標示：摘要不是完整的請求 (主對話不能代核准)
+        let hidden = summary.chars().any(crate::sanitize::is_unsafe);
         let summary: String = summary
             .chars()
             .filter(|c| !crate::sanitize::is_unsafe(*c))
+            .chain(if hidden { crate::permits::CUT } else { "" }.chars())
             .take(MAX_SUMMARY)
             .collect();
         // 數量與寫入在同一個 statement：平行的請求不會一起超過
@@ -2475,11 +2481,23 @@ impl Store {
 
     /// WebUI 的通知 (權限模式 notify、主對話的核准)：文字清除控制字元、截斷；保留最近 [`MAX_NOTICES`] 則
     pub fn notice_add(&self, agent: &str, kind: &str, text: &str, approval: Option<i64>) -> Result<i64> {
+        self.notice_add_due(agent, kind, text, approval, None)
+    }
+
+    /// 同 [`Store::notice_add`]，另記自動生效的時間 (epoch ms)
+    pub fn notice_add_due(
+        &self,
+        agent: &str,
+        kind: &str,
+        text: &str,
+        approval: Option<i64>,
+        due_ms: Option<i64>,
+    ) -> Result<i64> {
         let text: String = crate::sanitize::terminal_safe(text).chars().take(MAX_SUMMARY).collect();
         self.conn
             .execute(
-                "INSERT INTO notices (created_ms, agent, kind, text, approval_id) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![time::now_ms(), agent, kind, text, approval],
+                "INSERT INTO notices (created_ms, agent, kind, text, approval_id, due_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![time::now_ms(), agent, kind, text, approval, due_ms],
             )
             .map_err(|e| self.db(e))?;
         let id = self.conn.last_insert_rowid();
@@ -2519,7 +2537,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT n.id, n.created_ms, n.agent, n.kind, n.text, n.approval_id, n.seen, a.status
+                "SELECT n.id, n.created_ms, n.agent, n.kind, n.text, n.approval_id, n.seen, a.status, n.due_ms
                  FROM notices n LEFT JOIN approvals a ON a.id = n.approval_id ORDER BY n.id DESC LIMIT ?1",
             )
             .map_err(|e| self.db(e))?;
@@ -2534,6 +2552,7 @@ impl Store {
                     approval_id: r.get(5)?,
                     seen: r.get::<_, i64>(6)? != 0,
                     approval_status: r.get(7)?,
+                    due_ms: r.get(8)?,
                 })
             })
             .map_err(|e| self.db(e))?;
@@ -4103,7 +4122,7 @@ mod tests {
         let waiting = || s.cancelled_unnotified().unwrap().iter().any(|t| t.id == a);
         s.event(a, "uran", "notified cancelled").unwrap();
         assert!(!waiting());
-        s.reopen(a, "web:u").unwrap();
+        s.reopen(&Default::default(), a, "web:u").unwrap();
         s.cancel(a).unwrap();
         assert!(waiting());
         // repo 任務不能送回
@@ -4550,7 +4569,7 @@ mod tests {
             }
             let events = s.task_events(id, 100).unwrap();
             assert!(events.iter().any(|e| e.2 == format!("approval_revoked {}", gone[0])));
-            s.reopen(id, "user").unwrap();
+            s.reopen(&Default::default(), id, "user").unwrap();
             s.claim(id, "main").unwrap();
             assert!(s.consume(gone[1], id, "main", "gitlab push", "h").is_err());
             s.cancel(id).unwrap();

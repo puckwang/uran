@@ -1323,12 +1323,13 @@ async function handleApi(req, res, url) {
     b.read_gate ??= null;
     b.disabled_tools ??= [];
     // 工作模式的欄位 (modes、thread_depth、approves、effort) 可省略：省略時維持原值
-    const OPTIONAL = ["approves", "effort", "modes", "pending_approvals", "pending_per_action", "thread_depth"];
+    const OPTIONAL = ["approves", "conduct", "effort", "modes", "pending_approvals", "pending_per_action", "thread_depth"];
     const keys = Object.keys(b).filter((k) => !OPTIONAL.includes(k)).sort().join(",");
     if (keys !== "compact,compact_tokens,context_1m,coordinates,disabled_tools,environment,icon,model,name,parallel,permission_mode,read_gate,subagent_model") return send(res, 400, { error: "invalid arguments" });
     if (b.modes !== undefined && !(Array.isArray(b.modes) && new Set(b.modes).size === b.modes.length && b.modes.every((m) => m === "coordinate" || m === "tasks"))) return send(res, 400, { error: "invalid value", field: "modes" });
     if (b.thread_depth !== undefined && !(Number.isInteger(b.thread_depth) && b.thread_depth >= 1 && b.thread_depth <= 3)) return send(res, 400, { error: "invalid value", field: "thread_depth" });
-    const APPROVABLE = ["comment", "push", "create_mr", "issue_update", "mr_update", "clone", "claim", "transfer", "forward"];
+    const APPROVABLE = ["comment", "push", "create_mr", "issue_update", "mr_update", "clone", "claim", "transfer", "forward", "push_ask", "push_initial", "push_large", "push_foreign", "push_force", "mr_approve", "comment_any", "read_mr", "related_mrs", "reply", "package", "ask", "bash", "edit", "web", "mcp", "tool", "claude_files"];
+    if (b.conduct !== undefined && !(typeof b.conduct === "object" && b.conduct !== null && b.conduct.max_active <= b.conduct.max_tree)) return send(res, 400, { error: "invalid value", field: "conduct" });
     if (b.approves !== undefined && !(Array.isArray(b.approves) && new Set(b.approves).size === b.approves.length && b.approves.every((m) => APPROVABLE.includes(m)))) return send(res, 400, { error: "invalid value", field: "approves" });
     if (b.effort !== undefined && b.effort !== null && !["low", "medium", "high", "xhigh", "max"].includes(b.effort)) return send(res, 400, { error: "invalid value", field: "effort" });
     for (const [k, max] of [["pending_approvals", 100], ["pending_per_action", 20]]) if (b[k] !== undefined && b[k] !== null && !(Number.isInteger(b[k]) && b[k] >= 1 && b[k] <= max)) return send(res, 400, { error: "invalid value", field: k });

@@ -8,6 +8,7 @@
 ## [Unreleased]
 
 ### 升級注意
+- **放寬**：沒有自己設定過「代你核准」的 Agent，開著指揮時主對話可以代你核准的範圍變大：除了 force push、套件、改 Claude 設定以外全部，含 Bash、Edit 等權限詢問。仍只限 Opus、30 秒後才生效並通知你；要維持原本的範圍，在 Agent 頁只留「留言」「改 CI 檔」「開 MR」
 - `tasks.db` 有遷移，不支援降回 0.5.0。要退回時以升級前自動備份的 `tasks.db.bak-*` 取代，步驟見 `docs/configuration.md` 的「設定遷移」
 - 升級後第一次 `uran start` 會重建服務的 image 與容器，進行中的套件下載會中斷
 - 升級當下還在等你決定的 `create_mr` 與 `comment` 核准會失效，agent 要重新請求
@@ -35,6 +36,7 @@
 - `transfer_task` 與沒帶任務的 `push` 等待容器的 API key 檢查時，途中收緊的設定立即生效
 - 沒開任務佇列的 Agent 不能以 `request_related_mrs` 接手未指派的任務；申請套件後環境的 `packages_mode` 改變時，核准不再套用到不同的範圍
 - 停止 Thread 或請求的回合結束後，主對話先前排定的代核准不再生效；代核准時主對話收到完整的請求內容
+- 給主對話的通知中，Thread 的標題與回報摘要也逐行標為資料，不能冒充 uran 的說明
 - WebUI 核准：摘要認不得格式 (agent 可在 MR 描述放入分隔文字造成)，以及由看板、總覽核准只有一行摘要的請求，都要先看過全文才能核准
 - WebUI 的權限詢問已回答或逾時後，再選「允許 1 小時」「這段對話都允許」「永久允許」不再放寬規則
 - `checkout`、`fetch_discussion`、`read_threads` 不再提供 Issue 的 internal note 給 agent (觸發的討論串是 internal 時保留)；任務建立後才改成機密的 Issue 拒絕讀取
@@ -52,6 +54,10 @@
 - Agent 可以 MCP tool `schedule` 約好幾分鐘後繼續這段對話或 Thread (例如等 pipeline)，次數上限為 `web.self_wakes` (預設 20，你回覆後重新計算)；也可以提出定期排程，預設等你啟用，可用 `uran permission set schedule notify --yes` 改為立即生效並通知
 - 網路白名單可放行指定 port 的 TCP 連線：`uran network allow db.example.com:5432 --yes`，環境的 `domains` 與 WebUI 也可以；可用內部名稱與區域網路的 IPv4，容器內以 `uran-connect` 給不支援 proxy 的程式使用。移除或暫停時重建 egress，立即切斷既有連線
 - `uran ssh add|list|remove`：agent 可用 SSH 登入指定的帳號與主機，但讀不到私鑰；有金鑰後 `ssh` 指令預設執行並通知，可調整
+- 主對話可以看 Thread 的執行歷程：每一步的 tool、輸入、成敗與單一步驟的完整結果 (`read_thread` 的 `view: steps`、`step`)，包含 Thread 再開的 Thread
+- Agent 頁可以調整 Thread 的數量：一段對話未封存的、同時進行的，整棵樹同時進行的，以及每小時的喚醒；預設不變 (20、4、8、12)
+- 主對話可以代你核准的請求改成全部可逐項勾選，新增 push 的各種原因、套件、MR 的 approve、任意留言，以及 Bash、Edit 等權限詢問。可代核准的模型、等待時間、每回合筆數也能調，並可讓 Thread 代核准它開的 Thread
+- Thread 可以直接互傳訊息 (`list_peers`、`send_peer`、`read_peers`)，不必經過主對話；預設關閉，在 Agent 頁開啟
 - `uran task show <id>`：任務的內文、結果與最近的事件；`uran task requeue --agent <名稱>`：送回佇列時同時指定 Agent
 - `uran package upstream public-redirect` 與 WebUI 私有 registry 的「轉向公有時查下一個」：私有 registry 把套件 redirect 到公有 registry 時 (例如 GitLab 的 package forwarding)，可改查下一個上游。以 registry 為單位，預設仍拒絕，開啟前說明同名套件頂替的風險
 - `uran agent <名稱> --parallel`、`--subagent-model`、`--compact`；`uran forward --env <名稱>`：轉送其他環境的容器；容器的 port 沒有程式 listen 時印出提示
@@ -144,6 +150,7 @@
 - GitLab 頁設定 Labels 與 Milestone 的清單不再縮成一個字寬；「更多篩選」的 Milestone 取自目前列表上的專案，名稱含全形逗號的 label 不再被拆成兩個
 - Agent 頁有超出範圍的數字時，在其他區塊按「儲存」不再沒有反應，改為切回那個欄位並說明；放寬確認補上刪除遠端分支與換套件來源
 - 排程頁：開始不了的那一次不再連到更早的對話；啟用 Agent 提出的排程前，多行內容照原樣分行
+- 核准頁的通知：Agent 取的標題或內容不能再讓代核准看起來像「喚醒無法開始」
 
 #### 對話與 Thread
 - 開啟內容多的對話或 Thread 不再出現「the result is too large」：事件依大小分頁，畫面自動接著讀完
@@ -176,6 +183,7 @@
 - 等核准期間 daemon 重新啟動時，agent 接著等，不再遺失核准編號；重複送出同一個請求不再重複通知；已貼出的回覆在 daemon 重新啟動後不再顯示為被拒絕；留言等待核准期間有新的觸發時，核准後仍回在原本的討論串；`resolve_thread` 的核准摘要寫出是哪一個討論串
 - 資料累積很多後，GitLab 通知檢查、鈴鐺、近期事件與 push 不再愈來愈慢，讀核准清單不再出現 `database is locked`；稽核寫不進去時，批次分派的任務留在佇列再試，不再離開佇列
 - 核准頁的「通知」不能關閉；改為可關閉一則或「全部清除」
+- 主對話代核准的內容很長時，倒數與「沒有自動核准」的時間不再算錯
 - WebUI 的 GitLab 頁按上一頁由 MR 回到 Issue 時，清掉只有 MR 有的篩選，不再讀取失敗
 
 #### GitLab

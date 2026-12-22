@@ -1222,6 +1222,9 @@ pub struct NoticeView {
     /// 相關核准目前的狀態 (主對話的核准在 `pending` 時可取消)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_status: Option<String>,
+    /// 主對話的核准生效的時間 (epoch ms)；不會自動生效的通知為 `null`
+    #[serde(default)]
+    pub due_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

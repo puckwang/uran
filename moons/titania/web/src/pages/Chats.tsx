@@ -330,8 +330,20 @@ function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => s
             </p>
           );
         }
-        if (l.kind === "text" || l.kind === "unsent") return <p key={i}>{l.text}</p>;
+        if (l.kind !== "thread" && l.kind !== "peer") return <p key={i}>{l.text}</p>;
         const t = threads.find((c) => c.id === l.id);
+        if (l.kind === "peer") {
+          return (
+            <div key={i} className="ch-peer">
+              <a className="ch-wake" href={sideOf ? sideOf(l.id) : href({ page: "chats", id: l.id })}>
+                {t && <AgentAvatar name={t.agent} size="sm" />}
+                <span className="ch-wake-t">{t ? <Txt value={t.title} /> : "Thread"}</span>
+                <Dot tone="off">傳來訊息</Dot>
+              </a>
+              <p className="ch-peer-t">{l.text}</p>
+            </div>
+          );
+        }
         const label = WAKE_TEXT[l.state];
         return (
           <a key={i} className="ch-wake" href={sideOf ? sideOf(l.id) : href({ page: "chats", id: l.id })}>
@@ -1520,6 +1532,12 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
               <span className="dim">
                 {" "}
                 · 規則 <span className="mono">{it.auto}</span>
+              </span>
+            )}
+            {it.by !== undefined && (
+              <span className="dim">
+                {" "}
+                · 主對話 <Txt value={it.by} /> 代你決定
               </span>
             )}
             {it.answeredMs !== null && <span className="dim"> · {shortTime(it.answeredMs)}</span>}

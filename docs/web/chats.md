@@ -131,6 +131,7 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 | | 要一律允許時修改 Agent 的 Tool 權限 |
 | 編輯 `CLAUDE.md`、`.claude/` 的詢問 | 另可選「允許 1 小時」(這個 Agent 的所有對話)、「這段對話都允許」(最多 24 小時)、「永久允許」(所有 Agent，規則改為通知)，見[權限模式](../configuration.md#權限模式) |
 | | 之後直接允許的編輯在對話中顯示檔案與依據的規則 |
+| Thread 的詢問 | 主對話的 Agent 開放時可以[代你回答](threads.md#代你核准)那一次；你仍可先回答 |
 | 10 分鐘沒有回答 | 視為拒絕 |
 | 回合被停止、daemon 重啟 | 視為拒絕 |
 | 同一個詢問回答第二次 | 409 |
@@ -222,9 +223,9 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `POST /api/chats/stop` | 停止回合：`{id}` |
 | `POST /api/chats/close` | 封存：`{id}` |
 | `POST /api/chats/rename` | 改標題：`{id, title}`；`title` 同任務標題 (1–200 字元、一行、沒有控制與 bidi 字元、NFC)；對話不存在時 409 |
-| `POST /api/chats/reopen` | 取消封存：`{id}`；Thread 的任務已結束時一併[重新開啟](../tasks.md#重新開啟)；Agent 已不在設定中或曾被刪除、改名，Thread 的主對話已封存，未封存的對話已達 200 段、Thread 的主對話未封存的 Thread 已達 20 段，同一個 MR、Issue 已有其他進行中的任務時 409 |
+| `POST /api/chats/reopen` | 取消封存：`{id}`；Thread 的任務已結束時一併[重新開啟](../tasks.md#重新開啟)；Agent 已不在設定中或曾被刪除、改名，Thread 的主對話已封存，未封存的對話已達 200 段、Thread 的主對話未封存的 Thread 已達 `max_threads` 段，同一個 MR、Issue 已有其他進行中的任務時 409 |
 | `POST /api/chats/permit` | 回答權限詢問：`{id, request_id, allow, grant?}`；`grant` 為 `hour` (1 小時)、`chat` (這段對話)、`always` (改為通知，放寬)，只限可以暫時或永久允許的詢問 |
-| `GET /api/chats/diff?id=&repo=` | Agent 登記的 repo 相對 `HEAD` 的 diff (core 在容器內以 agent 身分執行 `git diff`，關閉 fsmonitor、hooks、external diff、textconv，不讀全域的 gitattributes；輸出 2 MiB、15 秒；遮蔽秘密)；超過 2 MiB 時 `truncated`。對話頁目前不顯示 |
+| `GET /api/chats/diff?id=&repo=` | Agent 登記的 repo 相對 `HEAD` 的 diff (core 在容器內以 agent 身分執行 `git diff`，關閉 fsmonitor、hooks、external diff、textconv，不讀全域的 gitattributes；輸出 2 MiB、15 秒；遮蔽秘密)；回覆只放得下約 768 KiB，超過時留下前面完整的行並標 `truncated`。對話頁目前不顯示 |
 | `GET /api/chats/image?id=&seq=&n=&part=` | 事件 `seq` 的第 `n` 張圖片的第 `part` 段 (都從 0；一段 512 KiB)：`{mime, data, parts}`；已清除時 `parts` 為 0 |
 | `GET /api/chats/threads?id=` | 主對話的 Thread，見 [Thread](threads.md#前端-api) |
 

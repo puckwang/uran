@@ -165,7 +165,9 @@ pub fn approvals_prompt(decided: &[(i64, String, String)]) -> String {
         );
     }
     if approved(&|a| a == ASK_ACTION) {
-        hints.push("approved ask: the user said yes, there is nothing to call again");
+        hints.push(
+            "approved ask: the request was approved (approval_status shows by whom), there is nothing to call again",
+        );
     }
     hints.push("denied: do not retry");
     format!("[uran] 核准 {}。請繼續 ({}).", items.join("；"), hints.join("; "))
@@ -211,7 +213,7 @@ pub(super) fn continue_after_approvals(ctx: &Context) {
 /// 要接續的核准：還有 pending 時不接續；只取上次接續之後、沒有過期，且回合結束 (`ended_ms`) 之後才決定的，
 /// 或回合中核准但沒有用掉的 (miranda 的等待已結束，沒有重試)。`ask` 核准後一直是 approved：
 /// agent 在回合中已收到同意的 (`seen`) 不接續
-fn to_continue(
+pub(super) fn to_continue(
     list: Vec<(i64, String, String, Option<i64>)>,
     notified: i64,
     ended_ms: i64,
@@ -245,23 +247,7 @@ fn send_auto(ctx: &Context, s: &Store, c: &Chat, text: &str) -> Result<(), Strin
         None,
         json!({"action": "auto_continue", "chat": c.id, "agent": c.agent, "sha256": sha(text), "bytes": text.len()}),
     )?;
-    chat::begin(
-        ctx,
-        &cfg,
-        Spec {
-            chat: c,
-            session: agent::new_session_id(),
-            kind: agent::SessionKind::Chat,
-            web: true,
-            user_text: Some(text),
-            prompt: chat_prompt(text, false),
-            task: None,
-            untrusted,
-            from: None,
-            notice: None,
-        },
-    )
-    .map_err(|e| crate::sanitize::terminal_safe(&e.0))
+    begin_send(ctx, &cfg, s, c, text, untrusted).map_err(|e| crate::sanitize::terminal_safe(&e))
 }
 
 /// 接續的回合能不能開始：Thread 的任務沒有取消、Agent 還在同一個 Environment、Environment 的容器可用
@@ -764,10 +750,13 @@ fn prepare_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat) -> Result<bool
     continues_untrusted(s, c).map_err(internal)
 }
 
-/// 送出下一句 (回合已結束、[`prepare_send`] 檢查過的對話)
+/// 送出下一句或核准後的接續 (回合已結束、檢查過的對話)
 fn begin_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat, text: &str, untrusted: bool) -> Result<(), String> {
     // 主對話：累積的 Thread 通知一併附上 (回合開始後才標為送達)
-    let (ids, updates, notice) = super::threads::pending(s, &c.id);
+    let room = super::threads::MAX_PROMPT.saturating_sub(text.len());
+    let (ids, updates, notice) = super::threads::pending(s, &c.id, room);
+    let peers = super::threads::Peers::pending(s, cfg, c, room.saturating_sub(updates.len()));
+    let notice = super::threads::join_notices(notice, peers.notice());
     let started = chat::begin(
         ctx,
         cfg,
@@ -777,7 +766,7 @@ fn begin_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat, text: &str, untr
             kind: agent::SessionKind::Chat,
             web: true,
             user_text: Some(text),
-            prompt: format!("{}{updates}", chat_prompt(text, false)),
+            prompt: format!("{}{updates}{}", chat_prompt(text, false), peers.prompt()),
             task: None,
             untrusted,
             from: None,
@@ -786,6 +775,7 @@ fn begin_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat, text: &str, untr
     );
     if started.as_ref().is_ok() || started.as_ref().is_err_and(|e| chat::started(&e.0)) {
         super::threads::attached(s, &c.id, &ids);
+        peers.delivered(s, false);
     }
     started.map_err(|e| e.0)
 }
@@ -926,10 +916,11 @@ pub(super) fn reopen(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult 
     audit_first(ctx, "chat", Some(actor), fields)?;
     match ended {
         Some(t) => {
-            s.reopen(t, &format!("web:{}", actor.as_str())).map_err(|e| e.0)?;
+            s.reopen(&cfg.agents, t, &format!("web:{}", actor.as_str()))
+                .map_err(|e| e.0)?;
         }
         None => {
-            s.chat_reopen(&c.id).map_err(|e| e.0)?;
+            s.chat_reopen(&cfg.agents, &c.id).map_err(|e| e.0)?;
         }
     }
     Ok(json!({"task": ended}))
@@ -1086,12 +1077,20 @@ pub(super) fn diff(ctx: &Context, mask: &Masker, a: &ChatDiff) -> OpResult {
     .args(crate::tasks::checklists::view_args(&c.agent, rel));
     let (out, truncated) = crate::process::capture_head(&mut cmd, DIFF_TIMEOUT, DIFF_MAX)
         .ok_or_else(|| "git diff failed or took longer than 15 seconds".to_string())?;
+    let (diff, cut) = fit_lines(&mask.editable(&String::from_utf8_lossy(&whole_lines(out, truncated))));
     to_value(DiffView {
         repos: repos.clone(),
-        diff: mask.editable(&String::from_utf8_lossy(&whole_lines(out, truncated))),
-        truncated,
+        diff,
+        truncated: truncated || cut,
         running: true,
     })
+}
+
+/// 放得進一行回覆 ([`LIST_BYTES`]) 的前面幾行；第二個值是有沒有截斷
+fn fit_lines(text: &str) -> (String, bool) {
+    let out = fit(text.split_inclusive('\n')).concat();
+    let cut = out.len() < text.len();
+    (out, cut)
 }
 
 /// 截斷的輸出只留完整的行 (遮蔽秘密前：秘密不會被切成兩半而漏掉遮蔽)
@@ -1340,7 +1339,7 @@ mod tests {
             assert!(!p.contains(RETRY) && p.contains("carries it out itself"), "{p}");
         }
         let p = prompt(&[("ask", "approved")]);
-        assert!(!p.contains(RETRY) && p.contains("the user said yes"), "{p}");
+        assert!(!p.contains(RETRY) && p.contains("the request was approved"), "{p}");
         let p = prompt(&[("push ci", "approved"), ("package", "used")]);
         assert!(p.contains(RETRY) && p.contains("carries it out itself"), "{p}");
         let p = prompt(&[("package", "denied")]);
@@ -1406,6 +1405,19 @@ mod tests {
         // 使用者停止：不再列為可接續
         s.chat_clear_session(&id).unwrap();
         assert!(s.chats_after_turn().unwrap().is_empty());
+    }
+
+    /// diff 太大時只留放得進一行回覆的前面幾行 (以 JSON 跳脫後的大小計算)
+    #[test]
+    fn large_diffs_keep_the_leading_lines_that_fit_one_line() {
+        assert_eq!(fit_lines("+a\n-b"), ("+a\n-b".into(), false));
+        assert_eq!(fit_lines(""), (String::new(), false));
+        let line = format!("+{}\n", "\"".repeat(1000));
+        let (out, cut) = fit_lines(&line.repeat(1500));
+        assert!(cut);
+        // 一行序列化後 2005 bytes (含引號與分隔)：786432 / 2006 = 392
+        assert_eq!(out, line.repeat(392));
+        assert!(serde_json::to_string(&out).unwrap().len() < uran_web_proto::wire::MAX_LINE);
     }
 
     /// 內容很多的對話：每一頁的回覆 (含排入的訊息與計畫) 都在一行以內，接著讀能讀到全部的事件
@@ -1488,7 +1500,7 @@ mod tests {
         let (main, thread) = (chat_in(&c, "idle"), chat_in(&c, "idle"));
         let sql = |q: &str| s.conn_for_tests().execute(q, [&main, &thread]).unwrap();
         sql("UPDATE chats SET parent = ?1 WHERE id = ?2");
-        s.thread_enqueue(&thread, "next", "main").unwrap();
+        s.thread_enqueue(&Default::default(), &thread, "next", "main").unwrap();
         assert!(err(&call(&c, "chats.close", json!({"id": thread}))).contains("is starting"));
         assert_eq!(s.chat(&thread).unwrap().unwrap().state, State::Idle);
         // 取消封存：回到 idle；不是封存的、Agent 已不在設定中的拒絕
@@ -1575,7 +1587,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let own = s.thread_spawn(&t, "go", "main").unwrap().task_id;
+        let own = s.thread_spawn(&Default::default(), &t, "go", "main").unwrap().task_id;
         assert!(own.is_some());
         let task = s.add("t", "", "user").unwrap();
         let v = call(
@@ -1744,7 +1756,7 @@ mod tests {
                 title: "t",
                 ..Default::default()
             };
-            s.thread_spawn(&t, "go", "main").unwrap();
+            s.thread_spawn(&Default::default(), &t, "go", "main").unwrap();
             s.chat_set_plan(&id, plan).unwrap();
             ids.push(id);
         }
@@ -2164,7 +2176,7 @@ mod tests {
                     ..Default::default()
                 }),
             };
-            let th = s.thread_spawn(&t, "do it", "main").unwrap();
+            let th = s.thread_spawn(&Default::default(), &t, "do it", "main").unwrap();
             for q in s.thread_queue().unwrap() {
                 s.thread_dequeue(q.id).unwrap();
             }
@@ -2245,7 +2257,10 @@ mod tests {
             }),
             ..Default::default()
         };
-        let task = s.thread_spawn(&t, "do it", "main").unwrap().task_id;
+        let task = s
+            .thread_spawn(&Default::default(), &t, "do it", "main")
+            .unwrap()
+            .task_id;
         (id, task)
     }
 
@@ -2285,7 +2300,7 @@ mod tests {
         assert!(!send(&free).contains("cancelled"));
         assert!(!send(&lead).contains("cancelled"));
         // 主對話排入的一句也不開始，Thread 與主對話收到原因
-        s.thread_enqueue(&id, "more", "main").unwrap();
+        s.thread_enqueue(&Default::default(), &id, "more", "main").unwrap();
         super::super::threads::tick(&c);
         assert!(s.thread_queue().unwrap().is_empty());
         assert_eq!(s.chat(&id).unwrap().unwrap().turn, 0);

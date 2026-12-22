@@ -254,7 +254,7 @@ pub struct ScheduleView {
     pub last_result: Option<String>,
     /// 結果或暫停的原因
     pub note: Option<String>,
-    /// 上一次執行的對話與它目前的狀態
+    /// 上一次執行的對話與它目前的狀態；上一次沒有開始 (`missed`、`skipped`、開始不了的 `failed`) 時沒有
     pub last_chat: Option<String>,
     pub last_chat_state: Option<String>,
 }

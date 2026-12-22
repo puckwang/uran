@@ -243,13 +243,28 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 允許編輯 `CLAUDE.md`、`.claude/` 後，寫入的指示會留給之後的 session，push 後也會給 GitLab 上的同事
     - `.claude/settings.json` 的 hooks 在你於主機上對該 repo 執行 Claude Code 時會在主機執行
 - **主對話代核准**：主對話是 LLM，Thread 寫的請求內容 (例如留言) 可能帶提示注入，騙它核准
-    - 只有最上層的主對話能代核准；Thread 開的 Thread 的請求不通知中間層、`approve_request` 拒絕 (中間層不能互相核准)
-    - 範圍只限 `approves` 列出的請求，高風險的 (套件、force push、推別人的分支、任意留言、MR 的 approve) 固定由你核准
-    - `push` 只限因改 CI 檔而要核准的 push；核准後 CI 在 GitLab runner 執行 (可用 CI 變數)，不想交給主對話就從 `approves` 移除 `push`
-    - 通知附上整則摘要，不截斷，換行改成空白 (內容不能假裝成另一則通知)；同一筆請求只通知一次
-    - 摘要放不下的長留言不交給主對話，固定由你看全文後核准；MR 描述放不下時摘要寫明只顯示多少
-    - 只限 Opus、每回合 5 筆、核准後 30 秒才生效並通知你；30 秒內沒看到就會執行 (例如留言對 GitLab 上的人可見)
+    - 可以代核准的種類由 `approves` 決定，預設除了 force push、套件、改 Claude 設定以外都開，含 Bash、Edit 等權限詢問，以及推別人的分支、任意留言、以 bot 回覆、MR 的 approve。要逐筆自己看的項目，在 Agent 頁取消勾選
+    - `push` 核准後 CI 在 GitLab runner 執行 (可用 CI 變數)，不想交給主對話就從 `approves` 移除 `push`
+    - 開放 `bash` (預設) 約等於同一個 Environment 的 Thread 可以自己允許自己 (見下方「主對話可被冒用」)
+    - `claude_files`：檔案類的 tool 看路徑，其他 tool (含 Bash) 比對輸入中的名稱；Bash 可以拼出路徑而躲過，只取消 `claude_files` 而留著 `bash` 不能保證擋住
+    - `claude_files` 看不出指到設定檔的符號連結，這種 Edit 歸在 `edit`
+    - 一個詢問同時符合幾類時，每一類 (含 tool 本身的 `bash`、`edit` 等) 都要在 `approves` 內
+    - `package` 含 Bash 中看得出臨時換套件來源的指令 (`permissions.package_source` 的規則)，預設不能代答
+    - `push_force` 含 Bash 中看得出是 force push，或會刪除、覆寫遠端分支的指令 (`--mirror`、`--delete`、`--prune`、`:分支`，或以 `-c remote.<名稱>.mirror`、`GIT_CONFIG_*`、`--stdin` 等由設定或 stdin 決定的)。以上都比對字面、寧可多算：push 與套件工具的指令含變數、命令替換、大括號、萬用字元或 `xargs` 時看不出選項，一律算入這一類。指令名稱或子指令本身拼出來的看不出來。經 core 推送的 GitLab repo 另有一道核准，GitHub 的沒有
+    - 權限詢問的輸入超過 16 KiB 時畫面只顯示開頭，主對話看得到 64 KiB 以內的全部；這種指令你在等待期間看不到結尾
+    - 內容被截斷、遮蔽或含隱藏字元的請求、看不懂的 push 原因、處理過不受信任任務的 Thread 一律留給你
+    - 通知附上整則請求，每一行標 `> `，內容不能假裝成另一則通知
+    - 摘要放不下的長留言、MR 描述，以及含掃不到秘密的 commit 的 push，不交給主對話
+    - 預設只限 Opus、每回合 5 筆、30 秒後才生效並通知你；等待期間沒看到就會執行 (例如留言對 GitLab 上的人可見)。`approve_delay = 0` 時立即生效，通知只供事後查看
+    - 預設只有最上層的主對話能代核准；`approve_nested` 開啟時中間層的範圍取整條上層的交集、條件取最嚴的，不會比上層大
     - Opus 以 claude 的 init 回報判斷；同一個容器內的程式無法改 core 讀到的 init，但能偽造 hook
+- **「不受信任」只看任務**：Thread 處理過不受信任的任務時，代核准、執行歷程與互傳訊息都排除它
+    - 讀過惡意網頁、repo 內容或範圍外 MR 的 Thread 不會因此標為不受信任，它的請求、步驟與訊息仍可能帶提示注入
+- **Thread 的執行歷程**：主對話可以讀下層 Thread 每一步的輸入與結果，跨 Environment 也可以
+    - 只遮蔽登記過的秘密；沒登記的秘密會隨結果進到主對話
+- **Thread 互傳訊息** (`peers`，預設關)：訊息是另一段 Thread 寫的，可能帶提示注入
+    - 權限較小的 Thread 可以說服權限較大的 Thread 代做，經過它的 Tool 權限與網路白名單
+    - 只在同一棵樹內；訊息標為資料，寫進收到的 Thread 的對話與稽核
 - **核准記下的參數**：tasks.db 多存建立核准時的 tool 參數 (留言、MR 描述原文，上限 64 KiB)，以及清洗後實際要送出的全文，核准刪除時一併刪除
     - 同一個 Environment 的 agent 冒用別人的名稱時，可以取回對方的參數 (agent 名稱沒有認證，同上)
 - **組織的 server-managed settings**：優先順序最高，Claude Code 只採用它而略過 uran 的 managed 設定檔
@@ -263,12 +278,13 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 安全規則在唯讀的 managed-settings 與 core 的檢查
 - **agent 身分可偽造**：`X-Uran-Agent`、`X-Uran-Session` 沒有認證，v0 沒有 ACL
     - agent 可在 Bash 以其他名稱呼叫 miranda，claim、完成或轉移任務
-    - session id 由 `list_agents` 列出，可冒用別的 session 回報用量
+    - `list_agents` 列出 `uran agent` 與任務回合的 session id，可冒用來回報用量；WebUI 對話的不列，但同一個容器的程序仍可能從別處取得
     - 「只有 claim 的 agent 能完成」、「`claim` 權限為詢問時要核准」只防誤操作，不防惡意 agent
 - **主對話可被冒用**：同上，同一個容器內的程序可帶主對話回合的 `X-Uran-Session` 呼叫 [Thread](web/threads.md) 的 tool
     - 只能在主對話回合進行中、從那個 Environment 的 IP；主對話 Agent 要開了指揮，對象只限自己與它的 `coordinates` (`["*"]` 為全部 Agent)
-    - Thread 用它自己 Agent 的權限，權限詢問只問使用者；被冒用時能做的事與主對話本身相同
-    - 層數以最上層主對話 Agent 的 `thread_depth` 為準 (上限 3)，整棵樹同時進行中最多 8 段
+    - 被冒用時能做的事與主對話本身相同，含讀下層 Thread 的執行歷程，以及在 `approves` 的範圍內核准 Thread (包括冒用者自己的 Thread) 的請求；開放的種類越多，影響越大
+    - 要避免時，讓主對話與 Thread 用不同的 Environment，或不開放代核准
+    - 層數以最上層主對話 Agent 的 `thread_depth` 為準 (上限 3)，整棵樹同時進行中的 Thread 最多 `max_tree` 段 (上限 32)
 - **Thread 的任務**：主對話以 `spawn_thread` 的 `target` 替 Thread 選範圍內的 MR、Issue，Thread 因此能用綁定 MR 的 tool (review、行內留言)
     - 照「由既有的 MR 或 Issue 建立任務」的規則當場檢查：參照的格式 (路徑穿越、編碼、`!`、`#` 以外的格式在送到 oberon 前拒絕)、`gitlab.exclude` (不分大小寫)、oberon 回報的範圍、類型開關、建立者信任與 `allow_untrusted_creators`、觸發者限制；不受信任的建立者的任務與 Thread 標為不受信任，Thread 的權限詢問一律拒絕
     - 不檢查觸發者 (主對話是你開的，同 WebUI 指定的 MR)；之後的 GitLab 操作照任務的權限與核准
@@ -277,7 +293,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **工作模式靠 core 檢查**：miranda 依 `agent_modes` 不列指揮的 tool 只為省 context，不是邊界；沒開指揮或任務佇列時，core 在 `spawn_thread` 等與接單的路徑拒絕
     - 模式問不到時 tool 清單不列指揮的 tool；設定讀不到時不接未指派的任務、oberon 不輪詢 (fail closed)
     - Agent 名稱沒有認證：同容器的程序可冒用開了任務佇列的 Agent 接單 (同上)
-    - `read_thread` 回的 Thread 文字可能含 Thread 讀到的不可信內容，主對話要當成資料
+    - `read_thread` 回的 Thread 文字與步驟可能含 Thread 讀到的不可信內容，主對話要當成資料
 - **誘餌檔可被察覺**：agent 看得到 root 的 watcher 程序與誘餌所在的目錄，可以刻意避開
     - 只偵測碰到誘餌的行為，例如搜尋整個檔案系統的秘密，不是存取控制
     - agent 讓 watcher 的事件延後或遺失時不保證偵測得到，例如塞滿 inotify 佇列

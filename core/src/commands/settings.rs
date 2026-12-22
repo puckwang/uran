@@ -670,6 +670,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || new.agents.keys().filter(|a| old.agents.contains_key(*a)).any(|a| {
             let before = crate::permits::approves(old, a);
             crate::permits::approves(new, a).iter().any(|n| !before.contains(n))
+                || old.agents[a].conduct.loosens(&new.agents[a].conduct)
         })
         || (n.enabled && !o.enabled)
         || (n.url != o.url && !n.url.is_empty())
@@ -1325,7 +1326,7 @@ mod tests {
         let mut new = old.clone();
         assert!(!loosening(&old, &new));
         // 預設以外的名稱、從空清單加回預設
-        new.agents.get_mut("main").unwrap().approves = Some(vec!["comment".into(), "forward".into()]);
+        new.agents.get_mut("main").unwrap().approves = Some(vec!["comment".into(), "package".into()]);
         assert!(loosening(&old, &new));
         old.agents.get_mut("main").unwrap().approves = Some(vec![]);
         new.agents.get_mut("main").unwrap().approves = None;

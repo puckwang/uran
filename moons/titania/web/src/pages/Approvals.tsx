@@ -8,14 +8,14 @@ import { FullReview, FullTextView } from "../components/FullReview";
 import { ReplyReview } from "../components/ReplyReview";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Filters, LoadBar, LoadFailed, MessageBar, PageTitle, Pager, SearchBox, Txt, When } from "../components/ui";
-import { actionHint, actionIcon, actionLabel, approvalRisk, approvalTask, groupByTask, noticeStale, RISK_TEXT } from "../lib/approvals";
+import { actionHint, actionIcon, actionLabel, approvalRisk, approvalTask, groupByTask, noticeStale, parentDueMs, RISK_TEXT } from "../lib/approvals";
 import { approvalLine, approveStep, needsReading } from "../lib/approvalText";
 import { isDismissed, noticesShown, setDismissed, useDismissed } from "../lib/alerts";
 import { closedNotices, closeNotices, openNotices } from "../lib/notices";
 import { noticeText } from "../lib/coreText";
 import { APPROVAL_QUERY, href, type ApprovalQuery } from "../lib/router";
 import { APPROVAL_WARN_S, secondsUntil } from "../lib/board";
-import { formatRemaining, formatTime, query } from "../lib/format";
+import { formatRemaining, formatTime, parseIso, query } from "../lib/format";
 import { approvalLabel } from "../lib/labels";
 import { matchText, useFilteredPage } from "../lib/paging";
 import { useTick } from "../lib/stamp";
@@ -87,19 +87,23 @@ const SORTS: Record<Scope, { value: ApprovalSort; label: string }[]> = {
 /** 這個範圍可用的排序 (換範圍時不可用的回到預設) */
 export const sortFor = (scope: Scope, k: ApprovalSort | null): ApprovalSort => (k !== null && SORTS[scope].some((o) => o.value === k) ? k : SORTS[scope][0]!.value);
 
-/** 主對話核准後多久生效，期間可取消 (core 的 `PARENT_DELAY_MS`) */
-export const PARENT_DELAY_MS = 30_000;
 /** 過了生效時間還沒處理：再等這麼久後不再顯示倒數 (Thread 的回合已結束等，留給你決定) */
 const PARENT_GRACE_MS = 5_000;
 
 /** 主對話已核准、還沒生效的核准：id → 剩餘秒數 (0：即將生效) */
 export function scheduledApprovals(notices: readonly NoticeView[], now: number): Map<number, number> {
   const out = new Map<number, number>();
+  const seen = new Set<number>();
   for (const n of notices) {
     // 同一筆的「拒絕」通知不會是 pending
-    if (n.kind !== "parent" || n.approval_status !== "pending" || n.approval_id === undefined || out.has(n.approval_id)) continue;
-    const left = Date.parse(n.created) + PARENT_DELAY_MS - now;
-    if (left > -PARENT_GRACE_MS) out.set(n.approval_id, Math.min(PARENT_DELAY_MS / 1000, Math.max(0, Math.ceil(left / 1000))));
+    if (n.kind !== "parent" || n.approval_status !== "pending" || n.approval_id === undefined || seen.has(n.approval_id)) continue;
+    // 同一筆依最新的一則 (新的在前；等待時間調長時 core 會再發一則)
+    seen.add(n.approval_id);
+    const due = parentDueMs(n, now);
+    if (due === null || due - now <= -PARENT_GRACE_MS) continue;
+    // 瀏覽器的時鐘較慢時不超過整段等待的時間
+    const left = Math.min(due - now, due - (parseIso(n.created) ?? now));
+    out.set(n.approval_id, Math.max(0, Math.ceil(left / 1000)));
   }
   return out;
 }
@@ -241,12 +245,13 @@ const NOTICE_KIND: Record<string, string> = {
   dispatch: "批次分派暫停",
   dispatch_dropped: "批次分派未開始",
   schedule: "排程",
+  wake: "喚醒",
   secret_pushed: "秘密已推送 (要換掉)",
 };
 /** 顯示的通知數 */
 const NOTICES_SHOWN = 8;
 
-/** 最近的通知：權限模式 notify 的動作與規則、主對話代核准 (30 秒內可取消)、暫時允許 */
+/** 最近的通知：權限模式 notify 的動作與規則、主對話代核准 (等待期間可取消)、暫時允許 */
 function Notices({ data, scheduled, action, onChange }: { data: NoticeView[] | null; scheduled: ReadonlyMap<number, number>; action: ReturnType<typeof useAction>; onChange: () => void }) {
   // 看過了：待處理 (鈴鐺) 的通知項目不再列
   const pending = useApi<PendingItem[]>("/api/pending", { ...POLL, keep: true }).data;
@@ -282,7 +287,7 @@ function Notices({ data, scheduled, action, onChange }: { data: NoticeView[] | n
       {rows.map((n) => (
         <article key={n.id} className="ap-line">
           <span className="tag">{NOTICE_KIND[n.kind] ?? n.kind}</span>
-          <span className="ap-line-a">{clean(noticeText(n.text))}</span>
+          <span className="ap-line-a">{clean(noticeText(n.text, n.kind))}</span>
           <span className="sp" />
           {!(n.approval_id !== undefined && scheduled.has(n.approval_id)) && noticeStale(n, now) && <span className="dim">沒有自動核准，請自行決定</span>}
           {n.kind === "parent" && n.approval_id !== undefined && scheduled.has(n.approval_id) && (

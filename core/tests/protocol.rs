@@ -1802,7 +1802,9 @@ fn titania_archiving_and_reopening_threads_moves_their_task() {
                     ..Default::default()
                 }),
             };
-            let c = store.thread_spawn(&t, "fix the login timeout", "lead").unwrap();
+            let c = store
+                .thread_spawn(&Default::default(), &t, "fix the login timeout", "lead")
+                .unwrap();
             for q in store.thread_queue().unwrap() {
                 store.thread_dequeue(q.id).unwrap();
             }

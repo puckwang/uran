@@ -195,7 +195,7 @@ test("Thread 的任務在總覽的處理序列與頂列的處理中 (沒有任�
   await page.reload();
   await expect(states.getByRole("link", { name: "處理中 2", exact: true })).toBeVisible();
   const card = board.getByRole("article", { name: "reviewer 任務 #41" });
-  await expect(card).toContainText("GitLab MR !42: 權限檢查");
+  await expect(card).toContainText("GitLab MR team/web!42: 權限檢查");
   await expect(card.locator("header .bd-tk-t")).toHaveText("待審查");
   await expect(card.getByRole("link", { name: /^#41/ })).toHaveAttribute("href", "#/?task=41");
   // 已結束的 Thread 任務不在處理序列

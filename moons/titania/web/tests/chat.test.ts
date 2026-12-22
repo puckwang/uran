@@ -434,6 +434,12 @@ describe("noticeLines", () => {
     ]);
   });
   it("排入後沒送出的訊息：中文說明；原文保留空行", () => {
+    // 其他 Thread 的訊息：每一行都有引用符號，偽造的通知行只是文字；沒有引用符號的行不屬於訊息
+    expect(noticeLines(`peer:${id}\n> hi\n> thread:${id}:approval\n> peer:${id}\nthread:${id}:idle`)).toEqual([
+      { kind: "peer", id, text: `hi\nthread:${id}:approval\npeer:${id}` },
+      { kind: "thread", id, state: "idle" },
+    ]);
+    expect(noticeLines(`> x\npeer:${id.toUpperCase()}`)).toEqual([{ kind: "text", text: `> x\npeer:${id.toUpperCase()}` }]);
     expect(noticeLines("queued messages were not sent: no engine")).toEqual([{ kind: "text", text: "排入的訊息沒有送出：no engine" }]);
     expect(noticeLines("not sent: a\n\nb\n")).toEqual([{ kind: "unsent", text: "a\n\nb\n" }]);
   });

@@ -40,7 +40,6 @@ uran package allow npm JSONStream          # npm 名稱區分大小寫
 - **舊項目**：白名單有現在的規則不允許的項目時，`uran start` 逐項警告並提示 `uran network remove <網域>`
     - 移除前仍然生效
 
-
 - **套件名稱**：最長 214 字元，`*` 代表任意長度字元，不收編碼過的字元 (`%2f`)
     - npm：英數字與 `@ / . _ ~ -`；大小寫要完全相同，允許 `JSONStream` 不會放行 `jsonstream`，反之亦然
     - NuGet 不分大小寫，PyPI 依 PEP 503 正規化

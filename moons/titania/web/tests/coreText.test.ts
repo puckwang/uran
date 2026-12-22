@@ -123,15 +123,41 @@ describe("core 的代碼與訊息 → 中文", () => {
   it("通知：主對話的核准、批次分派暫停與放棄；字串與 core 相同，不認得的照原文", () => {
     // Rust 的 `\\` 換行接續不影響：比對各段固定文字
     const flat = (s: string) => s.replace(/\\\n\s+/g, "");
-    expect(threadsRs).toContain('"{} approved approval {id} ({}): {} — runs in 30 s unless you cancel"');
+    for (const s of ['"{who} approved {label}: "', '" — {when}"', '"runs in {secs} s unless you cancel"', '"runs in {secs} s unless you deny it in that thread"', '"takes effect now"', '"approval {id} ({})"', '"the permission prompt for {} of thread \\"{}\\""', '"{} denied {}"', '"{label} was not approved automatically and waits for your decision"', '"the permission prompt for {}"']) expect(threadsRs, s).toContain(s);
     expect(noticeText("lead approved approval 5 (package): npm x 1.0.0\nnew — runs in 30 s unless you cancel")).toBe("主對話 lead 核准 #5 (套件申請)：npm x 1.0.0\nnew");
-    expect(threadsRs).toContain('"{} denied approval {id} ({})"');
+    expect(noticeText("lead approved approval 5 (package): npm x — takes effect now")).toBe("主對話 lead 核准 #5 (套件申請)：npm x");
+    expect(noticeText('lead approved the permission prompt for Bash of thread "Fix": {"command": "ls"} — runs in 45 s unless you deny it in that thread')).toBe('主對話 lead 允許 Thread「Fix」執行 Bash：{"command": "ls"} (45 秒後生效，可在 Thread 拒絕)');
+    // 太長而切掉結尾的 (舊資料)
+    expect(noticeText("lead approved approval 5 (package): npm x ⏎ y")).toBe("主對話 lead 核准 #5 (套件申請)：npm x ⏎ y");
+    expect(noticeText('lead approved the permission prompt for Bash of thread "Fix": ls — runs i')).toBe("主對話 lead 允許 Thread「Fix」執行 Bash：ls — runs i");
+    expect(noticeText('lead denied the permission prompt for Bash of thread "Fix"')).toBe("主對話 lead 拒絕 Thread「Fix」執行 Bash");
+    expect(noticeText("approval 5 (package) was not approved automatically and waits for your decision")).toBe("#5 (套件申請) 沒有自動核准，請自行決定");
+    expect(noticeText("the permission prompt for Bash was not approved automatically and waits for your decision")).toBe("Bash 的權限詢問沒有自動核准，請自行決定");
     expect(noticeText("lead denied approval 5 (package)")).toBe("主對話 lead 拒絕 #5 (套件申請)");
     expect(flat(webChatsRs)).toContain("{agent}: its task turns keep failing right away, so {} dispatched task(s) wait until {until} (see the last failed task for the reason); after fixing it, start one of them yourself: when its turn succeeds, the queue continues");
     expect(noticeText("dev: its task turns keep failing right away, so 3 dispatched task(s) wait until 14:05 (see the last failed task for the reason); after fixing it, start one of them yourself: when its turn succeeds, the queue continues")).toBe("dev 的任務一開始就失敗，佇列中的 3 個任務等到 14:05 再開始 (原因見最近失敗的任務)；修好後自己開始其中一個，成功後佇列就繼續");
     expect(flat(webChatsRs)).toContain("{agent}: gave up starting {} dispatched task(s) ({}{more}) after about 30 minutes: {why}; they stay in the Task List, start them again when it is fixed");
     expect(noticeText("dev: gave up starting 2 dispatched task(s) (4, 7, …) after about 30 minutes: no container engine; they stay in the Task List, start them again when it is fixed")).toBe("dev 的 2 個任務 (#4, #7, …) 約 30 分鐘開始不了，已移出佇列：no container engine。任務還在清單，修好後再開始");
     for (const raw of ["dev ran Bash x (rule y)", "x lead denied approval 5 (package)"]) expect(noticeText(raw)).toBe(raw);
+  });
+
+  it("通知：Agent 寫的標題與內容不能讓一種通知看起來像另一種", () => {
+    const wake = 'a: the wake "b" could not start and was dropped: ok';
+    const permit = `main approved the permission prompt for Bash of thread "${wake}": ls — runs in 30 s unless you deny it in that thread`;
+    const ask = `main approved approval 5 (ask): ${wake} — runs in 30 s unless you cancel`;
+    const gone = `main approved approval 5 (push): ok: the wake "b" could not start and was dropped: no engine`;
+    for (const kind of [undefined, "parent"]) {
+      expect(noticeText(permit, kind)).toBe(`主對話 main 允許 Thread「${wake}」執行 Bash：ls (30 秒後生效，可在 Thread 拒絕)`);
+      expect(noticeText(ask, kind)).toMatch(/^主對話 main 核准 #5 .*the wake "b" could not start/);
+      expect(noticeText(`main denied the permission prompt for Bash of thread "${wake}"`, kind)).toBe(`主對話 main 拒絕 Thread「${wake}」執行 Bash`);
+    }
+    // 反過來：對話標題寫成代核准，喚醒的通知不能看起來像核准
+    expect(noticeText(gone, "wake")).toBe("main approved approval 5 (push): ok：喚醒「b」無法開始，已取消：no engine");
+    // 也不能看起來像定期排程停了
+    const paused = 'schedule 3 "nightly" was paused: ok: the wake "b" could not start and was dropped: no engine';
+    expect(noticeText(paused, "wake")).toBe('schedule 3 "nightly" was paused: ok：喚醒「b」無法開始，已取消：no engine');
+    // 其他種類 (內容由 Agent 決定) 照原文
+    for (const kind of ["draft", "action", "rule", "constructor"]) expect(noticeText(ask, kind)).toBe(ask);
   });
 
   it("操作失敗的訊息：整句比對，欄位前綴保留；不認得的為 null", () => {
@@ -183,7 +209,7 @@ describe("core 的代碼與訊息 → 中文", () => {
   });
 
   it("排程：core 的原因、錯誤與通知", () => {
-    for (const s of ["the turn failed; open the chat to see why", "its agent does not exist", "its cron expression is not valid", "{late} minutes late", "a run was skipped because the previous one was still going", "was paused: {why}", "cron never matches a date", "it is not active", "it is already active", "enable it first", "agent {} does not exist; edit it first", "schedule {} changed meanwhile; try again", "schedule {id} does not exist", "the host time zone cannot be read (date +%z), so schedules cannot be timed", "was paused after {} failures in a row: {why}"]) {
+    for (const s of ["the turn failed; open the chat to see why", "its agent does not exist", "its cron expression is not valid", "{late} minutes late", "a run was skipped because the previous one was still going", "a run was skipped because the previous one still waits for an approval", "was paused: {why}", "cron never matches a date", "it is not active", "it is already active", "enable it first", "its chat waits for an approval; the wake starts after it is decided", "agent {} does not exist; edit it first", "schedule {} changed meanwhile; try again", "schedule {id} does not exist", "the host time zone cannot be read (date +%z), so schedules cannot be timed", "was paused after {} failures in a row: {why}"]) {
       expect(withoutTests(schedulesCmdRs), s).toContain(s);
     }
     expect(withoutTests(schedulesRs)).toContain("there are already {MAX_RECURRING} schedules; remove some first");
@@ -199,7 +225,7 @@ describe("core 的代碼與訊息 → 中文", () => {
     const format = /"(must be 5 fields: [^"]+)"/.exec(protoSchedulesRs)![1]!;
     expect(errorText(format)).toContain("格式或範圍不對");
     expect(noticeText('schedule 3 "晨間" was paused: its agent does not exist')).toBe("排程「晨間」已暫停：Agent 不存在：換一個 Agent 再啟用");
-    for (const e of ["cron never matches a date", "schedule 3: cron never matches a date", "the host time zone cannot be read (date +%z), so schedules cannot be timed", "there are already 30 schedules; remove some first", "schedule 3 does not exist", "schedule 3: enable it first", "schedule 3: it is not active", "schedule 3: it is already active", "schedule 3: agent dev does not exist; edit it first", "agent dev does not exist", "schedule 3 changed meanwhile; try again"]) {
+    for (const e of ["cron never matches a date", "schedule 3: cron never matches a date", "the host time zone cannot be read (date +%z), so schedules cannot be timed", "there are already 30 schedules; remove some first", "schedule 3 does not exist", "schedule 3: enable it first", "schedule 3: its chat waits for an approval; the wake starts after it is decided", "schedule 3: it is not active", "schedule 3: it is already active", "schedule 3: agent dev does not exist; edit it first", "agent dev does not exist", "schedule 3 changed meanwhile; try again"]) {
       expect(errorText(e), e).toMatch(/[一-龥]/);
     }
   });

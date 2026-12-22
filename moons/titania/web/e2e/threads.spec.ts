@@ -177,7 +177,7 @@ test("審查回覆改過內容：按上一頁先確認，留下時內容還在",
   await page.goto("/#/approvals");
   await page.getByRole("button", { name: "審查並核准" }).click();
   const dlg = page.getByRole("dialog", { name: "審查回覆" });
-  await dlg.getByRole("button", { name: "編輯" }).click();
+  await dlg.getByRole("button", { name: "編輯", exact: true }).click();
   await dlg.getByRole("textbox", { name: "回覆內容" }).fill("改過的回覆");
   await page.goBack();
   const ask = page.getByRole("dialog").filter({ hasText: "未儲存" });

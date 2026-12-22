@@ -116,11 +116,25 @@ export function chatApprovals(list: readonly ApprovalView[] | null | undefined, 
   return (list ?? []).filter((a) => a.agent === agent && a.status === "pending").sort((a, b) => a.id - b.id);
 }
 
-/** 主對話代核准的通知：core 在 30 秒後執行，超過這個時間仍待核准就是沒有自動核准 (含 daemon 重啟；加上輪詢與時鐘的誤差) */
-const PARENT_WAIT_MS = 60_000;
+/** 主對話核准後多久生效 (core 寫在通知的結尾)；讀不出來時為預設的 30 秒。只用於沒有 `due_ms` 的舊資料 */
+function parentDelayMs(text: string): number {
+  const m = / — runs in ([0-9]{1,3}) s unless you cancel$/.exec(text);
+  return m ? Number(m[1]) * 1000 : 30_000;
+}
+
+/** 主對話的核准生效的時間 (epoch ms)，之前可取消；不會自動生效時為 null */
+export function parentDueMs(n: NoticeView, now: number): number | null {
+  return n.due_ms !== undefined ? n.due_ms : (parseIso(n.created) ?? now) + parentDelayMs(n.text);
+}
+
+/** 過了生效時間再等這麼久仍待核准，就是沒有自動核准 (含 daemon 重啟；輪詢與時鐘的誤差) */
+const PARENT_SLACK_MS = 30_000;
 
 const parentPending = (n: NoticeView) => n.kind === "parent" && n.approval_status === "pending" && n.approval_id !== undefined;
-const waited = (n: NoticeView, now: number) => now - (parseIso(n.created) ?? now) > PARENT_WAIT_MS;
+const waited = (n: NoticeView, now: number) => {
+  const due = parentDueMs(n, now);
+  return due === null || now > due + PARENT_SLACK_MS;
+};
 
 /** 還能取消主對話的核准 */
 export const noticeCancelable = (n: NoticeView, now: number): boolean => parentPending(n) && !waited(n, now);

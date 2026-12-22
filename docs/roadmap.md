@@ -38,7 +38,7 @@
 - **Environment 的檔案與網路隔離**：每個 Environment 各自一個 internal network
     - 容器只掛它的 Agent 的資料夾
     - agent home 與 `~/.claude` 各自一份
-    - 有了 agent 身分驗證後，`list_agents` 不再公開其他 agent 的 session id
+    - 有了 agent 身分驗證後，`list_agents` 不再公開任何 session id
 - **主機端防護**：workspace 內 repo 的 `.git` 設定與 hooks 唯讀，或 session 結束時比對並警告
     - 使用者 hooks 改由 managed 設定提供
 - **WebUI 第二階段**：Portia 套件請求的 widget、PWA manifest、報告、任務樹

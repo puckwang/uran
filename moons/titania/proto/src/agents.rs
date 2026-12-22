@@ -395,8 +395,9 @@ impl<'de> Deserialize<'de> for Effort {
     }
 }
 
-/// 主對話可以代你核准的 Thread 請求 (`agents.<名稱>.approves`；core 的 `permits::APPROVABLE`)
-pub const APPROVABLE: [&str; 9] = [
+/// 主對話可以代你核准的 Thread 請求 (`agents.<名稱>.approves`；core 的 `permits::APPROVABLE`)。`push_*` 依 push 要核准的
+/// 原因各自勾選；`bash` 以後的是 Claude Code 的權限詢問 (`tool` 為其他 tool)
+pub const APPROVABLE: [&str; 27] = [
     "comment",
     "push",
     "create_mr",
@@ -406,7 +407,126 @@ pub const APPROVABLE: [&str; 9] = [
     "claim",
     "transfer",
     "forward",
+    "push_ask",
+    "push_initial",
+    "push_large",
+    "push_foreign",
+    "push_force",
+    "mr_approve",
+    "comment_any",
+    "read_mr",
+    "related_mrs",
+    "reply",
+    "package",
+    "ask",
+    "bash",
+    "edit",
+    "web",
+    "mcp",
+    "tool",
+    "claude_files",
 ];
+
+/// [`APPROVABLE`] 中預設不勾選的：改 Claude Code 的設定、覆蓋遠端的 commit、放寬套件白名單。`approves` 省略時其他的都開
+pub const APPROVES_OFF: [&str; 3] = ["push_force", "package", "claude_files"];
+
+/// 指揮的細項 (`agents.<名稱>.conduct`)：數量與代核准的條件。整棵樹以最上層主對話的 Agent 為準；省略的欄位為預設值
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Conduct {
+    /// 一段對話未封存的 Thread
+    pub max_threads: u16,
+    /// 一段對話同時進行的 Thread
+    pub max_active: u16,
+    /// 整棵樹同時進行的 Thread
+    pub max_tree: u16,
+    /// 一段對話每小時的喚醒回合
+    pub wakes_per_hour: u16,
+    /// 可以代核准的模型：`opus`、`any`
+    pub approve_model: String,
+    /// 代核准後等幾秒才生效 (期間可以取消)
+    pub approve_delay: u16,
+    /// 一個回合最多代核准幾筆
+    pub approve_per_turn: u16,
+    /// Thread 也能代核准它直接開的 Thread
+    pub approve_nested: bool,
+    /// 同一棵樹的 Thread 可以互傳訊息
+    pub peers: bool,
+}
+
+/// `approve_model` 的值
+pub const APPROVE_MODELS: [&str; 2] = ["opus", "any"];
+
+impl Default for Conduct {
+    fn default() -> Self {
+        Self {
+            max_threads: 20,
+            max_active: 4,
+            max_tree: 8,
+            wakes_per_hour: 12,
+            approve_model: "opus".into(),
+            approve_delay: 30,
+            approve_per_turn: 5,
+            approve_nested: false,
+            peers: false,
+        }
+    }
+}
+
+impl Conduct {
+    /// 不合規則時為原因 (core 存檔、titania 收到 op 時都檢查)
+    pub fn check(&self) -> Result<(), &'static str> {
+        let rules = [
+            (
+                (1..=100).contains(&self.max_threads),
+                "max_threads must be between 1 and 100",
+            ),
+            (
+                (1..=16).contains(&self.max_active),
+                "max_active must be between 1 and 16",
+            ),
+            ((1..=32).contains(&self.max_tree), "max_tree must be between 1 and 32"),
+            (self.max_active <= self.max_tree, "max_active must not exceed max_tree"),
+            (
+                (1..=120).contains(&self.wakes_per_hour),
+                "wakes_per_hour must be between 1 and 120",
+            ),
+            (
+                APPROVE_MODELS.contains(&self.approve_model.as_str()),
+                "approve_model must be opus or any",
+            ),
+            (
+                self.approve_delay <= 300,
+                "approve_delay must be between 0 and 300 seconds",
+            ),
+            (
+                (1..=50).contains(&self.approve_per_turn),
+                "approve_per_turn must be between 1 and 50",
+            ),
+        ];
+        rules.iter().find(|(ok, _)| !ok).map_or(Ok(()), |(_, why)| Err(why))
+    }
+
+    /// 改成 `next` 是否放寬：上限變大、任何模型都能代核准、等待變短、開了中間層核准或互傳訊息
+    pub fn loosens(&self, next: &Conduct) -> bool {
+        next.max_threads > self.max_threads
+            || next.max_active > self.max_active
+            || next.max_tree > self.max_tree
+            || next.wakes_per_hour > self.wakes_per_hour
+            || (next.approve_model != "opus" && self.approve_model == "opus")
+            || next.approve_delay < self.approve_delay
+            || next.approve_per_turn > self.approve_per_turn
+            || (next.approve_nested && !self.approve_nested)
+            || (next.peers && !self.peers)
+    }
+}
+
+/// 檢查過的 [`Conduct`] ([`Conduct::check`])
+fn conduct<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Conduct>, D::Error> {
+    let c = Conduct::deserialize(d)?;
+    c.check().map_err(serde::de::Error::custom)?;
+    Ok(Some(c))
+}
 
 /// 代你核准的清單：每項都在 [`APPROVABLE`] (位元組完全相等；大小寫、空白不同都拒絕)，不重複；空為關閉
 pub fn approves_ok(v: &[String]) -> bool {
@@ -433,9 +553,10 @@ impl<'de> Deserialize<'de> for Approves {
         if approves_ok(&v) {
             Ok(Self(v))
         } else {
-            Err(serde::de::Error::custom(
-                "approves must list comment, push, create_mr, issue_update, mr_update, clone, claim, transfer or forward, each once",
-            ))
+            Err(serde::de::Error::custom(format!(
+                "approves must list {}, each once",
+                APPROVABLE.join(", ")
+            )))
         }
     }
 }
@@ -668,6 +789,9 @@ pub struct AgentSave {
     /// 主對話可以代你核准的 Thread 請求 ([`APPROVABLE`])；省略為保留原值 (新建時為 core 的預設)，空為關閉
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub approves: Option<Approves>,
+    /// 指揮的細項；省略為保留原值 (新建時為預設)
+    #[serde(default, deserialize_with = "conduct", skip_serializing_if = "Option::is_none")]
+    pub conduct: Option<Conduct>,
     /// 頭像的圖示；`null` 或省略為名稱的第一個字
     #[serde(default)]
     pub icon: Option<AgentIcon>,
@@ -1098,6 +1222,9 @@ pub struct AgentDetail {
     /// 主對話可以代你核准的 Thread 請求 ([`APPROVABLE`]；省略設定時為 core 的預設)
     #[serde(default)]
     pub approves: Vec<String>,
+    /// 指揮的細項 (省略設定時為預設)
+    #[serde(default)]
+    pub conduct: Conduct,
     /// 頭像的圖示 ([`AGENT_ICONS`])；`None` 為名稱的第一個字
     #[serde(default)]
     pub icon: Option<String>,
@@ -1913,6 +2040,43 @@ mod tests {
         assert!(!session_ok(""));
     }
 
+    /// 指揮的細項：上下限可用、省略的欄位為預設；放寬的方向逐項判斷 (存檔時寫進稽核)
+    #[test]
+    fn conduct_ranges_and_loosening() {
+        let d = Conduct::default();
+        assert_eq!(
+            serde_json::to_value(&d).unwrap(),
+            serde_json::json!({"max_threads": 20, "max_active": 4, "max_tree": 8, "wakes_per_hour": 12,
+                "approve_model": "opus", "approve_delay": 30, "approve_per_turn": 5, "approve_nested": false, "peers": false})
+        );
+        assert!(!d.loosens(&d));
+        let with = |v: serde_json::Value| serde_json::from_value::<Conduct>(v).unwrap();
+        assert_eq!(with(serde_json::json!({})), d);
+        for loose in [
+            serde_json::json!({"max_threads": 100}),
+            serde_json::json!({"max_active": 5}),
+            serde_json::json!({"max_tree": 32}),
+            serde_json::json!({"wakes_per_hour": 120}),
+            serde_json::json!({"approve_model": "any"}),
+            serde_json::json!({"approve_delay": 0}),
+            serde_json::json!({"approve_per_turn": 50}),
+            serde_json::json!({"approve_nested": true}),
+            serde_json::json!({"peers": true}),
+        ] {
+            let c = with(loose.clone());
+            assert_eq!(c.check(), Ok(()), "{loose}");
+            assert!(d.loosens(&c) && !c.loosens(&d), "{loose}");
+        }
+        assert_eq!(
+            with(
+                serde_json::json!({"max_threads": 1, "max_active": 1, "max_tree": 1, "wakes_per_hour": 1,
+                "approve_delay": 300, "approve_per_turn": 1})
+            )
+            .check(),
+            Ok(())
+        );
+    }
+
     #[test]
     fn names_and_lists_are_strict() {
         assert!(de::<ByName>(r#"{"name":"main"}"#).is_ok());
@@ -2039,7 +2203,7 @@ mod tests {
         assert_eq!(de::<AgentSave>(&wire).unwrap(), cleared);
         let approves = de::<AgentSave>(&ok.replace(
             "\"coordinates\":[\"c\"]",
-            "\"coordinates\":[\"c\"],\"approves\":[\"comment\",\"push\",\"create_mr\",\"issue_update\",\"mr_update\",\"clone\",\"claim\",\"transfer\",\"forward\"]",
+            &format!("\"coordinates\":[\"c\"],\"approves\":{}", serde_json::json!(APPROVABLE)),
         ))
         .unwrap();
         assert_eq!(approves.approves.unwrap().items(), APPROVABLE);
@@ -2070,7 +2234,8 @@ mod tests {
             "\"approves\":[\"PUSH\"]",
             "\"approves\":[\"comment \"]",
             "\"approves\":[\"comment\\u200b\"]",
-            "\"approves\":[\"package\"]",
+            "\"approves\":[\"packages\"]",
+            "\"approves\":[\"push_FORCE\"]",
             "\"approves\":[\"approve\"]",
             "\"approves\":[\"force_push\"]",
             "\"approves\":[\"*\"]",
@@ -2078,6 +2243,31 @@ mod tests {
             "\"approves\":\"push\"",
             "\"approves\":null",
             "\"approves\":[1]",
+            // 指揮的細項：範圍外、型別混淆、大小寫、未知欄位、null
+            "\"conduct\":null",
+            "\"conduct\":\"any\"",
+            "\"conduct\":{\"max_threads\":0}",
+            "\"conduct\":{\"max_threads\":101}",
+            "\"conduct\":{\"max_active\":0}",
+            "\"conduct\":{\"max_active\":17,\"max_tree\":32}",
+            "\"conduct\":{\"max_active\":9}",
+            "\"conduct\":{\"max_tree\":33}",
+            "\"conduct\":{\"max_tree\":3}",
+            "\"conduct\":{\"wakes_per_hour\":0}",
+            "\"conduct\":{\"wakes_per_hour\":121}",
+            "\"conduct\":{\"approve_delay\":301}",
+            "\"conduct\":{\"approve_delay\":-1}",
+            "\"conduct\":{\"approve_delay\":65537}",
+            "\"conduct\":{\"approve_delay\":0.5}",
+            "\"conduct\":{\"approve_delay\":\"0\"}",
+            "\"conduct\":{\"approve_per_turn\":0}",
+            "\"conduct\":{\"approve_per_turn\":51}",
+            "\"conduct\":{\"approve_model\":\"Any\"}",
+            "\"conduct\":{\"approve_model\":\"any \"}",
+            "\"conduct\":{\"approve_model\":\"\"}",
+            "\"conduct\":{\"approve_nested\":1}",
+            "\"conduct\":{\"peers\":\"true\"}",
+            "\"conduct\":{\"Peers\":true}",
         ] {
             let bad = ok.replace("\"coordinates\":[\"c\"]", &format!("\"coordinates\":[\"c\"],{extra}"));
             assert!(de::<AgentSave>(&bad).is_err(), "{bad}");

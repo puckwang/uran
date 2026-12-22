@@ -246,9 +246,12 @@ pub struct AgentEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// 這個 Agent 的主對話可以代你核准 Thread 的哪些請求 (`crate::permits::APPROVABLE`)；省略為
-    /// [`crate::permits::DEFAULT_APPROVES`]，空清單為關閉
+    /// [`crate::permits::default_approves`]，空清單為關閉
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approves: Option<Vec<String>>,
+    /// 指揮的細項：Thread 的數量、代核准的條件、互傳訊息 ([`Conduct`])；省略為預設
+    #[serde(skip_serializing_if = "is_default")]
+    pub conduct: Conduct,
     /// WebUI 頭像的圖示 (`uran_web_proto::agents::AGENT_ICONS`)；省略時顯示名稱的第一個字
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
@@ -334,6 +337,12 @@ impl AgentEntry {
     }
 }
 
+pub use uran_web_proto::agents::Conduct;
+
+fn is_default(c: &Conduct) -> bool {
+    *c == Conduct::default()
+}
+
 fn is_one(n: &u8) -> bool {
     *n == 1
 }
@@ -389,12 +398,14 @@ impl AgentEntry {
         new.0 > old.0 || new.1 > old.1
     }
 
-    /// 改成 `next` 是否放寬 (稽核的 `loosening`)：開了新的模式、多了可指揮的 Agent 或改成 `*`、Thread 層數變大
+    /// 改成 `next` 是否放寬 (稽核的 `loosening`)：開了新的模式、多了可指揮的 Agent 或改成 `*`、Thread 層數變大、
+    /// 指揮的細項變寬 ([`Conduct::loosens`])
     pub fn modes_loosen(&self, next: &AgentEntry) -> bool {
         let all = |a: &AgentEntry| a.coordinates.len() == 1 && a.coordinates[0] == COORDINATE_ALL;
         next.modes.iter().any(|m| !self.modes.contains(m))
             || (!all(self) && next.coordinates.iter().any(|c| !self.coordinates.contains(c)))
             || next.thread_depth > self.thread_depth
+            || self.conduct.loosens(&next.conduct)
     }
 }
 
@@ -417,6 +428,7 @@ impl Default for AgentEntry {
             thread_depth: 1,
             effort: None,
             approves: None,
+            conduct: Conduct::default(),
             icon: None,
             parallel: 1,
             compact: None,
@@ -612,6 +624,9 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
                     "agents.{name}.coordinates: {c} is itself (always allowed) or listed twice"
                 )));
             }
+        }
+        if let Err(why) = a.conduct.check() {
+            return Err(Error::new(format!("agents.{name}.conduct: {why}")));
         }
         for (i, n) in a.approves.iter().flatten().enumerate() {
             if !crate::permits::APPROVABLE.contains(&n.as_str())

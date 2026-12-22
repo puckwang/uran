@@ -164,7 +164,7 @@ export type Item =
   /** startedMs：呼叫的時間 (結果單獨出現時為 null) */
   | { kind: "tool"; seq: number; tool: string; input: string; inputTruncated: boolean; summary: string; result: ToolResult | null; startedMs: number | null }
   /** 權限詢問：allow 為 null 時還沒有回答 (或回合已結束)；text 為逾時等原因 */
-  | { kind: "permit"; seq: number; tool: string; input: string; truncated: boolean; allow: boolean | null; answeredMs: number | null; reason: string; /** 沒有詢問、依先前的允許自動允許的規則 */ auto?: string }
+  | { kind: "permit"; seq: number; tool: string; input: string; truncated: boolean; allow: boolean | null; answeredMs: number | null; reason: string; /** 沒有詢問、依先前的允許自動允許的規則 */ auto?: string; /** 代你回答的主對話的 Agent */ by?: string }
   | { kind: "end"; seq: number; text: string; error: boolean; truncated: boolean; durationMs: number | null; tokens: { input: number; output: number } | null }
   /** tool 結果裡的圖片：和 tool 呼叫分開，隱藏 tool 呼叫時仍看得到 */
   | { kind: "images"; seq: number; images: { image: ChatImage; n: number }[] }
@@ -298,7 +298,7 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
             break;
           }
         }
-        const answer = { allow: e.allow, answeredMs: e.ts_ms, reason: clean(e.text ?? "") };
+        const answer = { allow: e.allow, answeredMs: e.ts_ms, reason: clean(e.text ?? ""), ...(typeof e.from === "string" && e.from !== "" ? { by: clean(e.from) } : {}) };
         if (i >= 0) Object.assign(openAsks.splice(i, 1)[0]!.item, answer);
         else out.push({ kind: "permit", seq: e.seq, tool: clean(e.tool ?? "?"), input: cleanBlock(e.input), truncated: e.truncated === true, ...answer, ...(e.allow && answer.reason !== "" ? { auto: answer.reason } : {}) });
         break;
@@ -375,7 +375,7 @@ export const canClose = (state: string) => state === "idle" || state === "review
 export const canReopen = (state: string) => state === "closed";
 
 /** 主對話查看、指揮 Thread 的 tool (`spawn_thread` 不算：它的結果下方有 Thread 的連結) */
-const THREAD_OPS = new Set(["mcp__uran__read_thread", "mcp__uran__message_thread", "mcp__uran__list_threads", "mcp__uran__close_thread"]);
+const THREAD_OPS = new Set(["mcp__uran__read_thread", "mcp__uran__message_thread", "mcp__uran__list_threads", "mcp__uran__close_thread", "mcp__uran__list_peers", "mcp__uran__send_peer", "mcp__uran__read_peers"]);
 
 /** 主對話中預設折疊的項目：成功的 Thread 操作 tool */
 export const quietItem = (it: Item): boolean => it.kind === "tool" && THREAD_OPS.has(it.tool) && !it.result?.error;
@@ -661,9 +661,18 @@ export type WakeState = "waiting" | "review" | "idle" | "failed" | "approval";
 
 /** 主對話的 Thread 通知 (`notice` 的每一行)：`thread:<id>:<狀態>` 顯示為 Thread 與狀態，其他 (舊版的原文、系統訊息) 照原文；
  * 排入後沒送出的一則為 `unsent` (整段原文，保留空行) */
-export type NoticeLine = { kind: "unsent"; text: string } | { kind: "thread"; id: string; state: WakeState } | { kind: "schedule"; title: string } | { kind: "wake"; title: string } | { kind: "text"; text: string };
+export type NoticeLine =
+  | { kind: "unsent"; text: string }
+  | { kind: "thread"; id: string; state: WakeState }
+  | { kind: "peer"; id: string; text: string }
+  | { kind: "schedule"; title: string }
+  | { kind: "wake"; title: string }
+  | { kind: "text"; text: string };
 
 const WAKE_LINE = /^thread:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(waiting|review|idle|failed|approval)$/;
+
+/** 其他 Thread 送來的訊息：這一行之後以 `> ` 開頭的各行是訊息 (core 加上的，訊息不能偽造其他通知) */
+const PEER_LINE = /^peer:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 
 /** 排程開始的回合、Agent 設的稍後喚醒到期 (core/src/commands/schedules.rs 的 shown) */
 const TIMED_LINE = /^(schedule|wake):(.+)$/;
@@ -677,6 +686,16 @@ export function noticeLines(text: string): NoticeLine[] {
   if (text.startsWith(NOT_SENT)) return [{ kind: "unsent", text: text.slice(NOT_SENT.length) }];
   const out: NoticeLine[] = [];
   for (const line of text.split("\n")) {
+    const peer = PEER_LINE.exec(line);
+    const open = out[out.length - 1];
+    if (peer) {
+      out.push({ kind: "peer", id: peer[1]!, text: "" });
+      continue;
+    }
+    if (open?.kind === "peer" && line.startsWith("> ")) {
+      open.text += `${open.text === "" ? "" : "\n"}${line.slice(2)}`;
+      continue;
+    }
     const m = WAKE_LINE.exec(line);
     const timed = TIMED_LINE.exec(line);
     if (m) out.push({ kind: "thread", id: m[1]!, state: m[2] as WakeState });
