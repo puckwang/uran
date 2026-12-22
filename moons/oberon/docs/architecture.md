@@ -233,7 +233,8 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - 根設定的新舊版本以 `local:` 引用的檔案
     - 根設定有 `include` 時，任何 `.yml`、`.yaml` 都算，fail closed
     - 預設和 GitLab 上的這個分支 (新分支與 force push 為預設分支最新的 commit) 比對；`ci_merge_base` 時和預設分支的 merge base 比對
-        - 既有分支：與它自己、與 merge base 都不同的才算；merge base 已在分支上時只和它自己比對
+        - 既有分支：和它自己比對；這次併入預設分支時，不算與 merge base 相同、分支自己也沒改過的檔案
+        - 分支自己改過：與它和預設分支原本的 merge base 不同；併入時換成預設分支的版本仍算
         - 沒有共同祖先或不只一個 merge base 時照預設
     - core 取得使用者核准或設定為自動核准後，帶 `allow_ci` 與核准時的 `expect_head` 再呼叫
 - **推送**：token 只在 push 的 git 環境變數

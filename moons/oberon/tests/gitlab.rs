@@ -6174,6 +6174,15 @@ async fn ci_changes_can_be_compared_with_the_merge_base() {
     l.git(&["checkout", "-q", &base, "--", ".gitlab-ci.yml"]);
     l.git(&["commit", "-q", "-m", "loosen"]);
     check("uran/feat", on, true, "branch", &feat).await;
+    // 併入 main 的同時把分支自己的 CI 修改換成 main 的版本：還原分支的修改，也算
+    l.git(&["checkout", "-q", "-B", "uran/feat", "origin/uran/feat"]);
+    l.git(&["merge", "-q", "-X", "theirs", "-m", "merge", "origin/main"]);
+    assert_eq!(l.git(&["diff", "--name-only", "origin/main", "HEAD"]), "");
+    check("uran/feat", on, true, "branch_and_merge_base", &main).await;
+    // 併入時保留分支的版本：和 GitLab 上的這個分支相同，不算
+    l.git(&["checkout", "-q", "-B", "uran/feat", "origin/uran/feat"]);
+    l.git(&["merge", "-q", "-X", "ours", "-m", "merge", "origin/main"]);
+    check("uran/feat", on, false, "branch_and_merge_base", &main).await;
     // 不只一個 merge base (criss-cross)：照預設的規則
     let ci_old = "ci of the other side";
     sh(&l.up, &["checkout", "-q", "-b", "side", &base]);
