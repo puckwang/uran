@@ -5,6 +5,10 @@ import threadsRs from "../../../../core/src/commands/threads.rs?raw";
 import webChatsRs from "../../../../core/src/commands/web_chats.rs?raw";
 import mcpRs from "../../../miranda/src/mcp.rs?raw";
 import daemonRs from "../../../../core/src/commands/daemon.rs?raw";
+import chatsRs from "../../../../core/src/chats.rs?raw";
+import policyRs from "../../../../core/src/commands/policy.rs?raw";
+import oberonRs from "../../../../core/src/commands/oberon.rs?raw";
+import webRs from "../../../../core/src/commands/web.rs?raw";
 import webAgentsRs from "../../../../core/src/commands/web_agents.rs?raw";
 import { notLoaded } from "../src/pages/Agents";
 import { errorText, maybeApplied, openTaskOf, isHostPortError, hostEventLabel, noticeText, reasonText, resultText, toolLabel } from "../src/lib/coreText";
@@ -135,6 +139,41 @@ describe("core 的代碼與訊息 → 中文", () => {
     expect(errorText("password: must be 12-128 characters")).toBe("password：需為 12–128 個字元");
     expect(errorText("already exists here")).toBeNull();
     expect(errorText("某個中文錯誤")).toBeNull();
+  });
+
+  it("操作失敗的訊息：網路白名單、立即開始與對話的拒絕；core 原始碼的字串都翻得出來", () => {
+    const cases: [src: string, literal: string, sent: string, text: string][] = [
+      [policyRs, '"{domain} is paused; resume it to allow it again (`uran network resume {domain}`)"', "a.example.com is paused; resume it to allow it again (`uran network resume a.example.com`)", "a.example.com 已暫停：在清單按「恢復」"],
+      [policyRs, '"{domain} is not in the allowlist"', ".example.com is not in the allowlist", ".example.com 已不在白名單"],
+      [policyRs, '"{domain} is required by Claude Code and cannot be removed"', "api.anthropic.com is required by Claude Code and cannot be removed", "api.anthropic.com 是 Claude Code 必要的網域，不能移除"],
+      [policyRs, '"{domain} is required by Claude Code and cannot be paused"', "api.anthropic.com is required by Claude Code and cannot be paused", "api.anthropic.com 是 Claude Code 必要的網域，不能暫停"],
+      [policyRs, '"{domain} is still allowed by {wide}; pause {wide} first"', "a.x.com is still allowed by .x.com; pause .x.com first", "a.x.com 仍被 .x.com 允許：先暫停 .x.com"],
+      [policyRs, '"{domain} is already paused"', "x.com is already paused", "x.com 已經是暫停"],
+      [policyRs, '"{domain} is not paused"', "x.com is not paused", "x.com 沒有暫停"],
+      [webChatsRs, '"task {} is not waiting in the queue"', "task 5 is not waiting in the queue", "任務 #5 已不在佇列 (可能已由 Agent 接手、完成或取消)"],
+      [webChatsRs, '"task {} is assigned to {other}"', "task 5 is assigned to dev", "任務 #5 已指派給 dev"],
+      [webChatsRs, '"task {} cannot be started from the WebUI"', "task 5 cannot be started from the WebUI", "任務 #5 不能在 WebUI 開始"],
+      [taskRunRs, '"held (waiting for the user\'s answer: uran task questions)"', "task 5 is held (waiting for the user's answer: uran task questions)", "任務 #5 保留中：等你回答提問"],
+      [taskRunRs, '"held (waiting for the user\'s approval)"', "task 5 is held (waiting for the user's approval)", "任務 #5 保留中：等你核准"],
+      [taskRunRs, '"held (checking the item on GitLab; it starts after the check)"', "task 5 is held (checking the item on GitLab; it starts after the check)", "任務 #5 正在向 GitLab 確認，確認後才能開始"],
+      [webChatsRs, '"the GitLab connector (oberon) is not connected"', "the GitLab connector (oberon) is not connected", "GitLab connector 沒有連線：稍後再試，或以 uran status 確認"],
+      [oberonRs, '"oberon (GitLab connector) is not connected"', "oberon (GitLab connector) is not connected", "GitLab connector 沒有連線：稍後再試，或以 uran status 確認"],
+      [webChatsRs, '"{name} is already running {open} task(s) (agents.{name}.parallel = {max}); wait for one to finish"', "dev is already running 2 task(s) (agents.dev.parallel = 2); wait for one to finish", "dev 正在執行 2 個任務 (同時最多 2 個)：等其中一個結束再開始"],
+      [webChatsRs, '"at most {} open chats; close some first"', "at most 200 open chats; close some first", "開啟的對話已達上限 (200 段)：先封存一些"],
+      [chatsRs, '"there are already {MAX_OPEN} open chats; close some first"', "there are already 200 open chats; close some first", "開啟的對話已達上限 (200 段)：先封存一些"],
+      [chatsRs, '"there are already {MAX_OPEN} open chats; archive some first"', "there are already 200 open chats; archive some first", "開啟的對話已達上限 (200 段)：先封存一些"],
+      [webChatsRs, '"chat {} runs in Environment {}, but {} now uses {now}; start a new chat"', "chat 1a-2b runs in Environment default, but dev now uses web; start a new chat", "這段對話在 Environment default，但 dev 已改用 web：請開一段新對話"],
+      [webChatsRs, '"this chat has reached its size limit; start a new chat"', "this chat has reached its size limit; start a new chat", "這段對話已達大小上限：請開一段新對話"],
+      [chatRs, '"the permission prompt was already answered or expired"', "the permission prompt was already answered or expired", "這個權限詢問已回答過或已過期"],
+      [webChatsRs, '"the message has already been sent or canceled"', "the message has already been sent or canceled", "這則訊息已送出或已取消"],
+      [webRs, '"the core daemon is busy; try again"', "the core daemon is busy; try again", "core daemon 忙碌中，請再試一次"],
+    ];
+    for (const [src, literal, sent, text] of cases) {
+      expect(src, literal).toContain(literal);
+      expect(errorText(sent), sent).toBe(text);
+    }
+    expect(errorText("task 5 is assigned to dev now")).toBeNull();
+    expect(errorText("the package x is not in the allowlist")).toBeNull();
   });
 
   it("服務的短用途", () => {
