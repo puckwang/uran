@@ -579,8 +579,9 @@ struct Scheduled {
     due_ms: i64,
     /// 主對話的 agent
     agent: String,
-    /// 請求的 Thread
+    /// 請求的 Thread、它的 Agent 與那個回合的 session
     thread: String,
+    by: (String, String),
 }
 static SCHEDULED: Mutex<Vec<Scheduled>> = Mutex::new(Vec::new());
 /// 每個主對話回合 (session) 已代核准的筆數；回合結束後清掉
@@ -702,6 +703,7 @@ pub fn approve(store: &Store, cfg: &Config, from: &Origin, a: Value) -> Result<V
             due_ms: now + PARENT_DELAY_MS,
             agent: c.agent.clone(),
             thread: t.id.clone(),
+            by: (ap.agent.clone(), session.clone()),
         });
     }
     let notified = store.notice_add(
@@ -729,7 +731,7 @@ pub fn approve(store: &Store, cfg: &Config, from: &Origin, a: Value) -> Result<V
 }
 
 /// 到期的代核准：仍等待中 (你沒有取消或先決定)，而且依現在的設定仍可代核准 (`approves`、Thread 沒有處理過
-/// 不受信任的任務) 時核准，核准者 `agent:<名稱>`；不再符合的留給你
+/// 不受信任的任務)、請求的回合還在執行 (沒有被你停止) 時核准，核准者 `agent:<名稱>`；不再符合的留給你
 pub fn approve_due(store: &Store, cfg: &Config, now: i64) {
     let due: Vec<Scheduled> = {
         let mut q = SCHEDULED.lock().unwrap_or_else(|e| e.into_inner());
@@ -740,6 +742,7 @@ pub fn approve_due(store: &Store, cfg: &Config, now: i64) {
     for x in due {
         let Ok(Some(a)) = store.approval(x.id) else { continue };
         let still = a.status == "pending"
+            && chat::live_turn(&x.by.0, &x.by.1).is_some()
             && crate::permits::parent_may_approve(&crate::permits::approves(cfg, &x.agent), &a)
             && store
                 .chat(&x.thread)

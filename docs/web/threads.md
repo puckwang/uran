@@ -50,6 +50,7 @@ sequenceDiagram
 - 第 n 層的 Thread 在 n 小於上限時可以再開 Thread，範圍依它自己 Agent 的指揮模式與 `coordinates`
 - 第 n 層的 Thread 的喚醒通知送給它的上一層 (開它的那段對話)，不是最上層
 - 代你核准 (`approves`、`approve_request`) 只有最上層的主對話能用：上一層是 Thread 時不通知、`approve_request` 拒絕
+    - 到期生效前 Thread 請求的回合已結束 (例如你按了停止) 時不核准，留給你
 - 最上層主對話的 Agent 已不在設定時，它下面的 Thread 不能再開 Thread (fail closed)
 
 ### 任務

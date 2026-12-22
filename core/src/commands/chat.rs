@@ -3706,4 +3706,47 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             Some(STOPPED_BY_USER)
         );
     }
+
+    /// 主對話代核准的 30 秒內請求的回合已結束 (你停止了 Thread)：到期不核准，留給你
+    #[test]
+    fn scheduled_approvals_need_the_turn_still_running() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = coordinator_fake();
+        let s = Store::open(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "lead").unwrap();
+        let session = session_of(&main.id);
+        let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+        let o = super::super::threads::Origin {
+            agent: "main",
+            session: &session,
+            source: Some(&ip),
+        };
+        let r = super::super::threads::op(
+            &s,
+            &f.ctx.home,
+            &f.cfg,
+            &o,
+            "spawn_thread",
+            json!({"agent": "dev", "text": "x"}),
+        )
+        .unwrap();
+        let tid = r["thread_id"].as_str().unwrap().to_string();
+        super::super::threads::take_queue(&s);
+        turn(&f, &s.chat(&tid).unwrap().unwrap(), "x").unwrap();
+        let ts = session_of(&tid);
+        let ap = s
+            .request_approval(0, "dev", "gitlab comment", "h", "post a comment", "")
+            .unwrap();
+        s.approval_set_session(ap, "dev", &ts).unwrap();
+        set_turn_model_for_test(&session, "claude-opus-5-5");
+        super::super::threads::approve(&s, &f.cfg, &o, json!({"approval_id": ap, "approve": true})).unwrap();
+        stop(&tid, None);
+        settle(&f, &tid);
+        let late = crate::time::now_ms() + super::super::threads::PARENT_DELAY_MS + 1000;
+        super::super::threads::approve_due(&s, &f.cfg, late);
+        assert_ne!(s.approval(ap).unwrap().unwrap().status, "approved");
+        stop(&main.id, None);
+        settle(&f, &main.id);
+    }
 }
