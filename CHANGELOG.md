@@ -46,6 +46,7 @@
 - `tune_self` 不再能調 `compact`，`compact_tokens` 範圍改為 `100000..=400000`
 
 ### Fixed
+- Bash 規則的指令解析：`bash << EOF` (`<<` 後有空白)、`git -C <目錄> push --force` 等帶全域選項的 git、`coproc`、`function`、`trap`、`find` 的第二個 `-exec` 不再繞過 deny、ask 規則；註解與單引號內的文字不再造成不必要的詢問
 - `uran claude add <資料夾>`：略過 `.git`、`.hg`、`.svn`，git repo 內的 skill 不再因 `.git/index` 非 UTF-8 而失敗
 - `uran claude add gitlab:`：資料夾的檔案與子資料夾合計超過 499 個時錯誤「too many entries (max 499)」；改為最多讀 3000 個項目 (檔案上限仍為 1024)
 - WebUI「指派給 Agent」勾「建立後立即開始」時錯誤「task N is not waiting in the queue」：任務建立後要先向 GitLab 確認，改為排入分派佇列，確認後自動開始；保留中的任務按「立即開始」時說明在等什麼

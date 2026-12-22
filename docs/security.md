@@ -308,7 +308,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **背景程式 (`uran-bg`)**：agent 啟動的程式在回合結束後繼續執行，直到 `uran-bg stop` 或容器重啟
     - 經 Bash 執行，不由 core 代為執行；deny 規則比對指令開頭，比對不到 `--` 之後的指令，所以 `uran-bg start` 列在 managed-settings 的 ask，每次啟動由使用者確認
 - **Bash 規則的指令解析**：Claude Code 以字串比對 `Bash(...)` 規則，managed 的 PreToolUse hook (`hooks/bash-rules.py`) 另把指令拆開再比對同一份 deny、ask 規則
-    - 拆開 `;`、`&&`、`|`、換行、`$(...)`、反引號，去掉引號、路徑與包裝指令 (`sh -c`、`env`、`timeout`、`xargs`、`eval`、`find -exec` 等)
+    - 拆開 `;`、`&&`、`|`、換行、`$(...)`、反引號，去掉引號、路徑與包裝指令 (`sh -c`、`env`、`timeout`、`xargs`、`eval`、`trap`、`coproc`、`find` 的每個 `-exec` 等)；`git` 子指令前的全域選項 (`-C`、`-c` 等) 去掉後再比對一次
+    - 註解與單引號內的 `$(`、反引號是文字，不檢查；分不清是不是註解時當成指令檢查
     - 指令名稱是變數、shell 由 stdin 讀指令、包裝過深、指令太長 (heredoc 以外超過 16 KiB)、檢查超過 3 秒、hook 出錯時改為詢問；解析失敗而含規則的指令名稱時也詢問
     - 擋不住：先寫成腳本檔再執行、其他直譯器 (`python -c` 等) 內呼叫、python 無法啟動 (Claude Code 照原本的判斷)
     - repo 的 `.claude/settings.json` 無法放寬：deny、ask 規則不受其他層的 allow 或 hook 的 allow 影響，也停不掉 managed hook (`disableAllHooks` 只在 managed 層有效)
