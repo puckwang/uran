@@ -419,6 +419,9 @@ fn launch(
     let fail = |why: &str| {
         if s.complete(task_id, name, Status::Failed, why).is_err() {
             dlog!("chat: task {task_id}: could not mark it failed");
+        } else if t.ext.is_some() {
+            // GitLab 的 label 由 `oberon::process_holds` 送出 (這裡沒有回合可以讓 task_run 收尾)
+            let _ = s.event(task_id, "uran", "notice needs-human");
         }
     };
     let run_id = match s.auto_run_start_by(name, task_id, &sid, true) {
@@ -2082,5 +2085,35 @@ mod tests {
         s.dispatch_remove(id).unwrap();
         notify_pause(&s, "main");
         assert_eq!(s.notices(10).unwrap().len(), notes.len());
+    }
+
+    /// GitLab 任務開始失敗：留下 needs-human 的通知 (由 process_holds 送出)；自訂任務沒有
+    #[test]
+    fn failed_starts_ask_for_a_human_on_gitlab() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let ext = crate::tasks::External {
+            kind: "mr".into(),
+            project_id: 7,
+            iid: 5,
+            note_id: None,
+            author: "x".into(),
+            web_url: "https://gitlab.example.com/g/p/-/merge_requests/5".into(),
+            path: "g/p".into(),
+            creator: "x".into(),
+        };
+        let (mr, _) = s.add_external("t", "", "gitlab", "k", &ext, false).unwrap();
+        let own = s.add("t", "", "user").unwrap();
+        let mut broken = c.cfg.clone();
+        broken.agents.remove("main");
+        let actor: Username = serde_json::from_value(json!("uran")).unwrap();
+        for id in [mr, own] {
+            let t = s.get(id).unwrap().unwrap();
+            assert!(launch(&c, &broken, &s, &actor, "main", &t, None, false).is_err());
+            assert_eq!(s.get(id).unwrap().unwrap().status, Status::Failed);
+        }
+        let pending = s.pending_notices().unwrap();
+        let ids: Vec<_> = pending.iter().map(|p| (p.0.id, p.1.as_str())).collect();
+        assert_eq!(ids, [(mr, "needs-human")]);
     }
 }

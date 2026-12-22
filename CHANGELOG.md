@@ -162,6 +162,8 @@
 - 停止 Thread 後，主對話先前排定的代核准不再生效
 - 一個 Environment 等容器啟動時，不再擋住其他 Environment 的 Thread、代核准與任務取消
 - 對話回合剛開始時按「停止」不再無效
+- 核准被拒絕或逾期後，GitLab 不再一直標 `agent::awaiting-approval`；任務無法開始時標 `agent::needs-human`
+- 大 MR、任務鏈的核准在放行中途被中斷時，任務不再一直保留
 - 任務回合結束時資料庫忙碌，任務不再一直停在 claimed
 - Thread 內的 `link_repo` 用 Thread 的任務，不再留下沒有結束的 repo 任務
 

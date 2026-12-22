@@ -66,7 +66,15 @@ pub const MAX_APPROVAL_ARGS: usize = 64 * 1024;
 pub const MAX_BODY: usize = 64 * 1024;
 pub const MAX_RESULT: usize = 64 * 1024;
 /// 以 `notice <state>` 事件排隊、送到 GitLab 的狀態 (大 MR 的確認結果、使用者取消)
-pub const NOTICE_STATES: [&str; 4] = ["queued", "declined", "expired", "cancelled"];
+pub const NOTICE_STATES: [&str; 7] = [
+    "queued",
+    "declined",
+    "expired",
+    "cancelled",
+    "needs-human",
+    "reviewing",
+    "working",
+];
 /// `list_tasks` 一次最多回傳的筆數
 pub const LIST_LIMIT: usize = 100;
 
@@ -1560,6 +1568,45 @@ impl Store {
                 "SELECT {} FROM tasks t WHERE status = 'cancelled' AND source = 'gitlab'
                  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND (e.event IN ('notified cancelled', 'notice cancelled') OR e.event LIKE 'close %')
                    AND e.id > COALESCE((SELECT MAX(r.id) FROM events r WHERE r.task_id = t.id AND r.event LIKE 'requeue (%'), 0))
+                 ORDER BY id LIMIT {LIST_LIMIT}",
+                Self::COLUMNS
+            ),
+            &[],
+        )
+    }
+
+    /// 使用者核准了保留的任務 (大 MR、任務鏈)：用掉核准、放行、寫事件，同一個 transaction
+    pub fn release_held(&self, id: i64, approval: i64, action: &str) -> Result<()> {
+        self.immediate(|| {
+            self.use_approval(approval)?;
+            self.set_held(id, false)?;
+            self.event(id, "user", &format!("{action} approved"))?;
+            self.event(id, "uran", "notice queued")
+        })
+    }
+
+    /// 任務有等待決定的核准
+    pub fn approval_waiting(&self, id: i64) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM approvals WHERE task_id = ?1 AND status = 'pending')",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))
+    }
+
+    /// 進行中的 GitLab 任務：核准被拒絕或逾期，沒有等待中或已核准未使用的，之後還沒有改回處理中的 label
+    pub fn approvals_settled(&self) -> Result<Vec<Task>> {
+        self.expire()?;
+        self.query(
+            &format!(
+                "SELECT {} FROM tasks t WHERE status = 'claimed' AND json_extract(ext, '$.kind') IN ('mr', 'issue')
+                 AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.task_id = t.id AND a.status IN ('pending', 'approved'))
+                 AND EXISTS (SELECT 1 FROM approvals a WHERE a.task_id = t.id AND a.status IN ('denied', 'expired')
+                   AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.actor = 'uran'
+                     AND e.event IN ('notice reviewing', 'notice working')
+                     AND e.ts_ms >= CASE a.status WHEN 'expired' THEN a.expires_ms ELSE COALESCE(a.decided_ms, 0) END))
                  ORDER BY id LIMIT {LIST_LIMIT}",
                 Self::COLUMNS
             ),

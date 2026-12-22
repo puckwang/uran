@@ -642,12 +642,8 @@ pub fn process_holds(
             continue;
         };
         match ap.status.as_str() {
-            "approved" => {
-                store.use_approval(ap.id)?;
-                store.set_held(t.id, false)?;
-                store.event(t.id, "user", &format!("{} approved", ap.action))?;
-                store.event(t.id, "uran", "notice queued")?;
-            }
+            // 核准與放行一起寫入：中斷時整個重做，不會留下核准已用掉、仍保留的任務
+            "approved" => store.release_held(t.id, ap.id, &ap.action)?,
             "denied" => {
                 store.close(t.id, "user", "declined")?;
                 store.event(t.id, "uran", "notice declined")?;
@@ -662,13 +658,21 @@ pub fn process_holds(
     for t in store.cancelled_unnotified()? {
         store.event(t.id, "uran", "notice cancelled")?;
     }
+    // 任務的核准被拒絕、逾期，沒有其他等待中的：label 由 awaiting-approval 改回處理中
+    if cfg.state_labels {
+        for t in store.approvals_settled()? {
+            store.event(t.id, "uran", &format!("notice {}", state_of(&t)))?;
+        }
+    }
     for (t, state, failed) in store.pending_notices()? {
         let Some(ext) = t.ext.clone().filter(|e| e.kind != "repo") else {
             store.event(t.id, "uran", &format!("notified {state}"))?;
             continue;
         };
-        // 放行後已被 claim (或結束)：queued 已過時，不再送
-        if state == "queued" && state_of(&t) != "queued" {
+        // 狀態已改變 (例如放行後已被 claim、又有新的核准在等)：過時的不再送
+        if ["queued", "needs-human", "reviewing", "working"].contains(&state.as_str())
+            && (state_of(&t) != state || store.approval_waiting(t.id)?)
+        {
             store.event(t.id, "uran", &format!("notified {state}"))?;
             continue;
         }
@@ -2260,5 +2264,84 @@ mod tests {
             };
             assert!(skipped_line(&k).contains(want), "{code}");
         }
+    }
+
+    /// 核准被拒絕或逾期、沒有其他等待中的：label 改回 reviewing 一次；還有等待中的不改；沒開 state_labels 不送。
+    /// 開始失敗的 needs-human 會送出；之後狀態變了 (重新排入) 的過時，不送
+    #[test]
+    fn settled_approvals_restore_the_label() {
+        let (_t, s) = store();
+        let mut c = cfg();
+        c.state_labels = true;
+        let id = accept_trigger(&s, &c, &oauth(&c), &task(7, "alice", "x"))
+            .unwrap()
+            .id
+            .unwrap();
+        s.claim(id, "main").unwrap();
+        let notes = std::cell::RefCell::new(Vec::<String>::new());
+        let record = |_: &External, st: &str, _: Option<String>| {
+            notes.borrow_mut().push(st.to_string());
+            true
+        };
+        let round = |c: &GitlabConfig| {
+            process_holds(&s, c, &record).unwrap();
+            process_holds(&s, c, &record).unwrap();
+            std::mem::take(&mut *notes.borrow_mut())
+        };
+        let ask = |h: &str| s.request_approval(id, "main", "gitlab comment", h, "x", "").unwrap();
+        let (a, b) = (ask("a"), ask("b"));
+        s.decide(a, false).unwrap();
+        assert!(round(&c).is_empty(), "another approval is still waiting");
+        s.decide(b, false).unwrap();
+        let mut off = c.clone();
+        off.state_labels = false;
+        assert!(round(&off).is_empty());
+        assert_eq!(round(&c), ["reviewing"]);
+        // 逾期
+        std::thread::sleep(Duration::from_millis(5));
+        let e = ask("e");
+        s.conn_for_tests()
+            .execute(
+                "UPDATE approvals SET expires_ms = ?2 WHERE id = ?1",
+                [e, crate::time::now_ms()],
+            )
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(round(&c), ["reviewing"]);
+        // 開始失敗
+        s.complete(id, "main", Status::Failed, "could not start").unwrap();
+        s.event(id, "uran", "notice needs-human").unwrap();
+        assert_eq!(round(&c), ["needs-human"]);
+        s.event(id, "uran", "notice needs-human").unwrap();
+        s.requeue(id, "user").unwrap();
+        assert!(!round(&c).contains(&"needs-human".to_string()), "stale");
+    }
+
+    /// 核准與放行一起寫入：中途失敗時核准仍是 approved、任務仍保留，下一輪重做
+    #[test]
+    fn releasing_a_held_task_is_atomic() {
+        let (_t, s) = store();
+        let mut c = cfg();
+        c.mr.large_mr = "ask".into();
+        let mut t = task(7, "alice", "Big");
+        t.changes = Some("999".into());
+        t.mr_sha = Some("a".repeat(40));
+        let id = accept_trigger(&s, &c, &oauth(&c), &t).unwrap().id.unwrap();
+        let ap = s.latest_approval(id, LARGE_MR_ACTION).unwrap().unwrap().id;
+        s.decide(ap, true).unwrap();
+        s.conn_for_tests()
+            .execute_batch(
+                "CREATE TRIGGER stop BEFORE INSERT ON events WHEN NEW.event = 'notice queued'
+                 BEGIN SELECT RAISE(ABORT, 'full'); END;",
+            )
+            .unwrap();
+        let send = |_: &External, _: &str, _: Option<String>| true;
+        assert!(process_holds(&s, &c, &send).is_err());
+        assert_eq!(s.approval(ap).unwrap().unwrap().status, "approved");
+        assert!(s.get(id).unwrap().unwrap().held);
+        s.conn_for_tests().execute_batch("DROP TRIGGER stop;").unwrap();
+        process_holds(&s, &c, &send).unwrap();
+        assert_eq!(s.approval(ap).unwrap().unwrap().status, "used");
+        assert!(!s.get(id).unwrap().unwrap().held);
     }
 }
