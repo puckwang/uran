@@ -6265,14 +6265,15 @@ pub fn outdated(ctx: &Context) -> Option<&'static str> {
 }
 
 /// 執行中的 daemon 用的設定與現在不同 (或不明) 時停止它，由呼叫端重新啟動。
-pub fn restart_if_changed(ctx: &Context) -> Result<()> {
+/// 只換了 binary 而仍有回合在執行時延後 (daemon 仍是舊版)，回傳 `true`
+pub fn restart_if_changed(ctx: &Context) -> Result<bool> {
     if running(ctx).ok().flatten().is_none() {
-        return Ok(());
+        return Ok(false);
     }
     let recorded = std::fs::read_to_string(ctx.path(STAMP_FILE)).unwrap_or_default();
     let current = Stamp::current(ctx)?;
     let Some(reason) = current.restart_reason(&recorded) else {
-        return Ok(());
+        return Ok(false);
     };
     let turns = super::agent::live_turns(&ctx.path(crate::home::STATE));
     if defer_restart(&current, &recorded, turns) {
@@ -6280,13 +6281,14 @@ pub fn restart_if_changed(ctx: &Context) -> Result<()> {
             "[uran] warning: {reason}, but {turns} task or chat turn(s) are running, so the core daemon keeps the old \
              version; run `uran start` again when they finish (or stop them with `uran chat stop <id>`)"
         );
-        return Ok(());
+        return Ok(true);
     }
     if turns > 0 {
         eprintln!("[uran] warning: restarting the core daemon interrupts {turns} running task or chat turn(s)");
     }
     eprintln!("[uran] restarting the core daemon ({reason})");
-    stop(ctx)
+    stop(ctx)?;
+    Ok(false)
 }
 
 /// 只有 binary 換了而仍有回合 (任務、對話、Thread) 在執行時，延後重啟：重啟會中斷它們。

@@ -438,6 +438,11 @@ pub fn status_line(ctx: &Context, daemon: Option<u32>) -> Option<String> {
     Some(match failure(ctx, pid) {
         Some(None) => format!("webui: {}", url(&ctx.cfg.web.hostname, ctx.cfg.web.port)),
         Some(Some(why)) => format!("webui: NOT running: {why}; fix it and run `uran start`"),
+        // 升級後延後重啟的舊版 daemon 不回報
+        None if super::daemon::outdated(ctx).is_some() => {
+            "webui: unknown until the core daemon restarts (it still runs the old version or settings; run `uran start`)"
+                .into()
+        }
         None => "webui: no report from the core daemon (see `uran logs daemon`)".into(),
     })
 }
@@ -4886,6 +4891,12 @@ mod tests {
         assert_eq!((failure(&c, pid), status_line(&c, Some(pid))), (None, None), "disabled");
         c.cfg.web.enabled = true;
         assert!(status_line(&c, Some(pid)).unwrap().contains("no report"));
+        // 升級後延後重啟的舊版 daemon：不說成沒有回報
+        let stamp = c.path(super::super::daemon::STAMP_FILE);
+        std::fs::write(&stamp, "0123abcd\n").unwrap();
+        let line = status_line(&c, Some(pid)).unwrap();
+        assert!(line.contains("until the core daemon restarts"), "{line}");
+        std::fs::remove_file(&stamp).unwrap();
         assert!(!crate::secrets::is_set(&c.home, PASSWORD_SECRET).unwrap());
         serve_daemon(&c, &[]);
         let line = status_line(&c, Some(pid)).unwrap();

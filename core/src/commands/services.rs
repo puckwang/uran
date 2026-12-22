@@ -83,12 +83,12 @@ pub fn start(ctx: &mut Context, rebuild: bool) -> Result<()> {
     let failed = start_locked(ctx)?;
     // core daemon：接上 miranda (與啟用時的 oberon) 的控制通道；失敗時 `uran start` 失敗。
     // daemon 啟動時讀入 GitLab 設定與秘密：改變時重啟 daemon
-    daemon::restart_if_changed(ctx)?;
+    let deferred = daemon::restart_if_changed(ctx)?;
     retry_webui(ctx)?;
     daemon::ensure_running(ctx)?;
     warn_if_image_stale(ctx);
     warn_terms(ctx);
-    warn_webui(ctx);
+    warn_webui(ctx, deferred);
     if !failed.is_empty() {
         return Err(Error::new(format!(
             "uran is running, but {} did not start (see the warnings above); fix it and run `uran start` again",
@@ -113,12 +113,13 @@ fn retry_webui(ctx: &Context) -> Result<()> {
     Ok(())
 }
 
-/// WebUI 啟用但沒有啟動時警告並附上原因：等剛啟動的 daemon 回報 (最多 5 秒)
-fn warn_webui(ctx: &Context) {
+/// WebUI 啟用但沒有啟動時警告並附上原因：等剛啟動的 daemon 回報 (最多 5 秒)。
+/// `deferred`：daemon 延後重啟，仍是舊版 (可能不會回報)，沒有回報時不等也不當成沒有啟動
+fn warn_webui(ctx: &Context, deferred: bool) {
     if !ctx.cfg.web.enabled {
         return;
     }
-    for _ in 0..50 {
+    for _ in 0..if deferred { 1 } else { 50 } {
         if let Ok(Some(pid)) = daemon::running(ctx)
             && let Some(result) = super::web::failure(ctx, pid)
         {
@@ -127,7 +128,13 @@ fn warn_webui(ctx: &Context) {
             }
             return;
         }
-        std::thread::sleep(Duration::from_millis(100));
+        if !deferred {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    if deferred {
+        eprintln!("[uran] the WebUI is updated when the core daemon restarts");
+        return;
     }
     eprintln!("[uran] warning: no report about the WebUI from the core daemon; see `uran logs daemon`");
 }
@@ -433,7 +440,7 @@ pub fn start_locked(ctx: &Context) -> Result<Vec<String>> {
 /// `uran agent` 用：GitLab 設定或秘密改變時重啟 daemon (與 `uran start` 相同)，再確認它在執行；
 /// 失敗時只警告 (Task List 是選用功能，不影響對話)。呼叫端持有全域鎖。
 pub fn ensure_daemon_or_warn(ctx: &Context) {
-    if let Err(e) = daemon::restart_if_changed(ctx).and_then(|()| daemon::ensure_running(ctx)) {
+    if let Err(e) = daemon::restart_if_changed(ctx).and_then(|_| daemon::ensure_running(ctx)) {
         eprintln!("[uran] warning: {e}; Task List tools (MCP) are unavailable until `uran start` succeeds");
     }
 }
