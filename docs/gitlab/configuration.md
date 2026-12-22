@@ -96,7 +96,7 @@
 | `create_mr` | 開 MR (需要 `push`) | 允許 |
 | `comment` | 任務內的留言 (含行內、回覆、`review` 的要求修改與 Reviewed、解決 thread) | 允許 |
 | `issue_update` | Issue 的 label、關閉與重新開啟 | 允許 |
-| `claim` | 接手不是指定給自己的任務 (`claim_task`) | 允許 |
+| `claim` | 接手不是指定給自己的任務 (`claim_task`、`request_related_mrs`) | 允許 |
 | `mr_update` | 設定 MR 的 reviewer (只限觸發者、信任的使用者與 bot) | 詢問 |
 | `approve` | approve、unapprove MR | 詢問 |
 | `push_ci` | push 改到 CI 設定 (開關跟著 `push`) | 詢問 |

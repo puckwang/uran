@@ -596,11 +596,12 @@ impl Env {
         g
     }
 
-    /// 條款風險的容器檢查 ([`crate::terms::Terms::needs_key`])：不需要時為 `true`；需要時為這個 agent 的 Environment 容器
+    /// 條款風險的容器檢查 ([`crate::terms::Terms::needs_key`])，可能要等容器引擎數秒：任務與權限在它之後才判斷。
+    /// 不需要時不查、為 `false` (途中改成需要時拒絕)；需要時為這個 agent 的 Environment 容器
     /// 載入了 API key (在容器內以 `test -n` 檢查，值不離開容器)。查不到 (沒有 Agent、容器引擎、容器沒有執行) 為 `false` (fail closed)
     fn key_ok(&self, task: &Task, agent: &str) -> bool {
         if !self.terms().needs_key(task) {
-            return true;
+            return false;
         }
         let cfg = self.config();
         let (Some(a), Some(exec)) = (cfg.agents.get(agent), self.exec.as_ref()) else {
@@ -2062,9 +2063,14 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
         "claim_task" => {
             let a: ClaimArgs = args(req.args)?;
             let id = positive(a.id)?;
-            let t = store
-                .get(id)?
-                .ok_or_else(|| Error::new(format!("task {id} does not exist")))?;
+            let task = || {
+                store
+                    .get(id)?
+                    .ok_or_else(|| Error::new(format!("task {id} does not exist")))
+            };
+            // 容器檢查較慢，先做；之後才讀任務與設定，途中的轉移、取消與收緊才擋得到
+            let key = env.key_ok(&task()?, agent);
+            let t = task()?;
             if t.assignee.as_deref().is_some_and(|x| x != agent) {
                 return Err(Error::new(format!("task {id} is assigned to another agent")));
             }
@@ -2078,16 +2084,14 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 still_allowed(&env.gitlab(), &t.source, ext)?;
             }
             // 條款風險：OAuth 多人時不 claim、觸發者已不在名單時不 claim；API key 多人時容器要載入 API key
-            env.terms().check_run(&t, env.key_ok(&t, agent))?;
+            env.terms().check_run(&t, key)?;
             // 指定給自己、或接手的權限為允許：直接接手；其他的 (含設定裡沒有的 Agent) 要使用者核准 (核准綁定任務與 agent)
             let hash = payload_hash(&json!({"op": "claim_task", "task": id, "agent": agent}));
             let known = env.config().agents.contains_key(agent);
             let needs_approval =
                 !may_take(&env.gitlab(), agent, &t) || (!known && t.assignee.as_deref() != Some(agent));
-            if needs_approval && env.gitlab().permission("claim") == crate::config::Permission::Deny {
-                return Err(Error::new(format!(
-                    "task {id} is not assigned to you and taking other tasks is off (gitlab.allow.claim); ask the user to assign it"
-                )));
+            if claim_permission(&env.gitlab(), agent, t.assignee.as_deref()) == crate::config::Permission::Deny {
+                return Err(claim_off(&format!("task {id}")));
             }
             if needs_approval {
                 match a.approval_id {
@@ -3455,13 +3459,29 @@ pub(super) fn require_task_queue(cfg: &crate::config::Config, agent: &str) -> Re
     )))
 }
 
+/// 接手任務的權限 (`claim_task`、`request_related_mrs` 共用)：指定給自己的不看設定，
+/// 其他的依 `gitlab.allow.claim`、`gitlab.approval.claim`
+fn claim_permission(g: &GitlabConfig, agent: &str, assignee: Option<&str>) -> crate::config::Permission {
+    if assignee == Some(agent) {
+        crate::config::Permission::Allow
+    } else {
+        g.permission("claim")
+    }
+}
+
+/// [`claim_permission`] 為拒絕時的錯誤
+fn claim_off(what: &str) -> Error {
+    Error::new(format!(
+        "{what} is not assigned to you and taking other tasks is off (gitlab.allow.claim); ask the user to assign it"
+    ))
+}
+
 /// agent 可以直接接手 (不經核准)：任務指定給它；或沒有指定給別人、接手的權限 (`gitlab.allow.claim`、`gitlab.approval.claim`)
 /// 為允許、而且任務不是不受信任的 (不受信任的任務一律經使用者核准)
 pub(super) fn may_take(g: &GitlabConfig, agent: &str, t: &Task) -> bool {
-    if t.assignee.as_deref() == Some(agent) {
-        return true;
-    }
-    t.assignee.is_none() && !t.untrusted && g.permission("claim") == crate::config::Permission::Allow
+    let assignee = t.assignee.as_deref();
+    (assignee == Some(agent) || (assignee.is_none() && !t.untrusted))
+        && claim_permission(g, agent, assignee) == crate::config::Permission::Allow
 }
 
 /// `read_mr`：範圍內 (扣掉排除的) 的 MR 直接讀；範圍外但 bot 看得到的，每個 MR 每個任務核准一次
@@ -4455,24 +4475,40 @@ fn quoted_title(title: &str, max: usize) -> String {
         .unwrap_or_default()
 }
 
-/// 現在可以由任務 `id` 接手相關 MR：條款風險 (相關 MR 是新的 GitLab 任務：與 claim 相同，以發起任務的觸發者判斷)、
-/// agent 仍持有發起的任務且它仍符合設定、接手的權限不是拒絕。每次都以當下的設定判斷，讀不到時拒絕
-fn related_source(store: &Store, env: &Env, id: i64, agent: &str) -> Result<crate::tasks::External> {
+/// 發起相關 MR 的任務 `id` 在 agent 的容器是否載入了 API key ([`Env::key_ok`])
+fn related_key(store: &Store, env: &Env, id: i64, agent: &str) -> Result<bool> {
+    Ok(store.get(id)?.is_some_and(|t| env.key_ok(&t, agent)))
+}
+
+/// 現在可以由任務 `id` 接手相關 MR：條款風險 (相關 MR 是新的 GitLab 任務：與 claim 相同，以發起任務的觸發者判斷，
+/// `key` 為先查好的 [`related_key`])、agent 仍持有發起的任務且它仍符合設定。每次都以當下的設定判斷，讀不到時拒絕
+fn related_source(store: &Store, env: &Env, id: i64, agent: &str, key: bool) -> Result<crate::tasks::External> {
     let own = own_item(store, env, id, agent)?;
     let from = store
         .get(id)?
         .ok_or_else(|| Error::new(format!("task {id} does not exist")))?;
-    env.terms().check_run(&from, env.key_ok(&from, agent))?;
-    if env.gitlab().permission("claim") == crate::config::Permission::Deny {
-        return Err(Error::new("taking other tasks is off (gitlab.allow.claim)"));
-    }
+    env.terms().check_run(&from, key)?;
     Ok(own)
 }
 
-/// `request_related_mrs`：發起的 MR 任務的 agent 請求一併處理其他 MR。一律需要使用者核准 (不受 `gitlab.approval` 影響)。
+/// 接手這個 MR 的權限 ([`claim_permission`])：它進行中的任務由 agent claim 中或指定給它時不看設定。拒絕時為錯誤
+fn related_permission(store: &Store, env: &Env, agent: &str, m: &RelatedMr) -> Result<crate::config::Permission> {
+    let task = match open_mr(store, agent, m)? {
+        Some(id) => store.get(id)?,
+        None => None,
+    };
+    let holder = task.and_then(|t| t.claimed_by.or(t.assignee));
+    match claim_permission(&env.gitlab(), agent, holder.as_deref()) {
+        crate::config::Permission::Deny => Err(claim_off(&format!("{}!{}", m.path, m.iid))),
+        p => Ok(p),
+    }
+}
+
+/// `request_related_mrs`：發起的 MR 任務的 agent 請求一併處理其他 MR。
+/// 每個都能直接接手 ([`related_permission`]，且受信任、沒超過檔案數上限) 時直接處理，否則整份清單要使用者核准。
 fn related_mrs(store: &Store, env: &Env, agent: &str, a: RelatedArgs) -> Result<Value> {
     let id = positive(a.id)?;
-    let own = related_source(store, env, id, agent)?;
+    let own = related_source(store, env, id, agent, related_key(store, env, id, agent)?)?;
     if own.kind != "mr" {
         return Err(Error::new("request_related_mrs is only for merge request tasks"));
     }
@@ -4508,20 +4544,16 @@ fn related_mrs(store: &Store, env: &Env, agent: &str, a: RelatedArgs) -> Result<
         if mrs.iter().any(|m| m.project_id == own.project_id && m.iid == own.iid) {
             return Err(Error::new("do not list this task's own merge request"));
         }
-        // 接手任務的權限為允許，且每個 MR 都不是不受信任、超過檔案數上限的：不經核准直接接手
-        let allowed = || env.gitlab().permission("claim") == crate::config::Permission::Allow;
-        if allowed() && mrs.iter().all(|m| !m.untrusted && !m.large) {
+        // 每個 MR 都可以直接接手，且都不是不受信任、超過檔案數上限的：不經核准直接接手
+        let mut direct = true;
+        for m in &mrs {
+            let allowed = related_permission(store, env, agent, m)? == crate::config::Permission::Allow;
+            direct &= allowed && !m.untrusted && !m.large;
+        }
+        if direct {
             notify_claimed(store, env, id);
             let chain = store.chain(id)?;
-            let held = || {
-                related_source(store, env, id, agent)?;
-                if !allowed() {
-                    return Err(Error::new(
-                        "taking other tasks now needs the user's approval (gitlab.approval.claim): request again",
-                    ));
-                }
-                Ok(())
-            };
+            let held = |key| related_source(store, env, id, agent, key).map(drop);
             let mut out = Vec::new();
             for m in &mrs {
                 let mut v = json!({"project_id": m.project_id, "path": m.path, "iid": m.iid});
@@ -4568,8 +4600,8 @@ fn related_mrs(store: &Store, env: &Env, agent: &str, a: RelatedArgs) -> Result<
     store.check_approved(ap, id, agent, RELATED_ACTION, &hash)?;
     notify_claimed(store, env, id);
     let chain = store.chain(id)?;
-    let held = || {
-        related_source(store, env, id, agent)?;
+    let held = |key| {
+        related_source(store, env, id, agent, key)?;
         store.check_approved(ap, id, agent, RELATED_ACTION, &hash)
     };
     let mut out = Vec::new();
@@ -4629,8 +4661,8 @@ fn open_mr(store: &Store, agent: &str, m: &RelatedMr) -> Result<Option<i64>> {
 /// 接手一個 MR：再確認一次仍開啟且在範圍內、檔案數 (`skip` 時超過就拒絕)；請求時沒有超過、受信任，現在超過
 /// (經核准且 `large_mr = "review"` 的除外) 或不受信任時視為不同的請求而拒絕；沒有任務的建立已 claim 的任務、queued 的直接 claim、
 /// 自己 claim 的沿用、被別的 agent claim 的建立交接請求。保留中 (等待使用者確認) 的不動。
-/// `held`：現在仍可接手 ([`related_source`]；經核准的，核准仍有效；直接接手的，權限仍為允許)。查 GitLab 的前後都確認：
-/// 途中任務被轉移、取消或設定收緊時不接手
+/// `held`：仍持有發起的任務 ([`related_source`]；經核准的，核准仍有效)，參數為 [`related_key`]。它與接手的權限
+/// 在查 GitLab 的前後都確認，慢的容器檢查只在最前面做：途中任務被轉移、取消或設定收緊時不接手
 fn take_over(
     store: &Store,
     env: &Env,
@@ -4638,11 +4670,21 @@ fn take_over(
     agent: &str,
     (from, own, ap, chain): (i64, &crate::tasks::External, i64, i64),
     m: &RelatedMr,
-    held: &dyn Fn() -> Result<()>,
+    held: &dyn Fn(bool) -> Result<()>,
 ) -> Result<Value> {
-    held()?;
+    let key = related_key(store, env, from, agent)?;
+    let ready = || {
+        held(key)?;
+        if related_permission(store, env, agent, m)? != crate::config::Permission::Allow && ap == 0 {
+            return Err(Error::new(
+                "taking other tasks now needs the user's approval (gitlab.approval.claim): request again",
+            ));
+        }
+        Ok(())
+    };
+    ready()?;
     let cur = mr_info(env, link, &m.project_id.to_string(), m.iid)?;
-    held()?;
+    ready()?;
     if cur.project_id != m.project_id {
         return Err(Error::new("oberon: invalid mr_info result"));
     }
@@ -4724,8 +4766,9 @@ fn take_over(
         match (t.status, t.claimed_by.as_deref()) {
             _ if t.held => return Ok(json!({"task_id": tid, "status": "held"})),
             (Status::Queued, _) => {
-                // 既有的任務：它自己的觸發者也要重查 (不能藉相關 MR 接手已不在名單的人的任務)
-                env.terms().check_run(&t, env.key_ok(&t, agent))?;
+                // 既有的任務：它自己的觸發者也要重查 (不能藉相關 MR 接手已不在名單的人的任務)。
+                // 是否需要 API key 與容器都和發起的任務相同，沿用 `key`
+                env.terms().check_run(&t, key)?;
                 if let Some(ext) = &t.ext {
                     still_allowed(&env.gitlab(), &t.source, ext)?;
                 }
@@ -12859,6 +12902,148 @@ mod tests {
             assert_eq!(status == "claimed", ok, "tasks_on {tasks_on} assigned {assigned}: {r}");
             let claimed = s.get(queued).unwrap().unwrap().claimed_by.is_some();
             assert_eq!(claimed, ok);
+        }
+    }
+
+    /// request_related_mrs 的接手權限同 claim_task：關閉時只有指派給自己的能接手 (不需核准，大 MR 仍要核准)，
+    /// 未指派、沒有任務、指派或由別人持有的都拒絕，也不建立核准；詢問時指派給自己的同樣不需核准
+    #[test]
+    fn related_mrs_take_assigned_tasks_like_claim_task() {
+        // (allow.claim, 任務的指派 (None：沒有任務)、檔案數、結果)
+        let cases = [
+            (false, Some(Some("main")), 1, "claimed"),
+            (false, Some(Some("main")), 9, "approval"),
+            (false, Some(None), 1, "refused"),
+            (false, Some(Some("dev2")), 1, "refused"),
+            (false, None, 1, "refused"),
+            (true, Some(Some("main")), 1, "claimed"),
+            (true, Some(None), 1, "approval"),
+            (true, None, 1, "approval"),
+        ];
+        for (on, task, files, want) in cases {
+            let (_t, s) = store();
+            let id = mr_task(&s);
+            let queued = task.map(|assignee| {
+                let (q, _) = s.add_external("MR", "", "gitlab", "k-4", &mr_ext(7, 4), false).unwrap();
+                s.assign(q, assignee, "user").unwrap();
+                q
+            });
+            let mut env = gitlab_env(Oberon::fake(move |_, a| {
+                Ok(
+                    json!({"project_id": 7, "path": "g/p", "iid": a["iid"], "state": "opened", "author": "alice",
+                    "title": "t", "web_url": "", "changes": files.to_string()}),
+                )
+            }));
+            env.gitlab.allow.claim = on;
+            env.gitlab.approval.claim = "ask".into();
+            env.gitlab.mr.max_changed_files = 5;
+            env.gitlab.mr.large_mr = "ask".into();
+            let mut cfg = crate::config::Config::default();
+            for a in ["main", "dev2"] {
+                cfg.agents.insert(a.into(), agent_cfg());
+            }
+            env.cfg_override = Some(Arc::new(cfg));
+            let mut args = json!({"id": id, "mrs": [{"project": "g/p", "iid": 4}], "reason": "same change"});
+            let mut r = call_op(&s, &env, "request_related_mrs", args.clone());
+            let ctx = format!("{on} {task:?} {files}: {r}");
+            let ap = r["result"]["pending_approval"].as_i64();
+            assert_eq!(ap.is_some(), want == "approval", "{ctx}");
+            assert_eq!(s.approvals(true).unwrap().len(), usize::from(ap.is_some()), "{ctx}");
+            if want == "refused" {
+                assert!(r["error"].as_str().unwrap().contains("gitlab.allow.claim"), "{ctx}");
+            } else {
+                // 核准後同樣重查權限
+                if let Some(ap) = ap {
+                    s.decide(ap, true).unwrap();
+                    args["approval_id"] = json!(ap);
+                    r = call_op(&s, &env, "request_related_mrs", args);
+                }
+                assert_eq!(r["result"][0]["status"], "claimed", "{ctx} {r}");
+            }
+            if let Some(q) = queued {
+                let taken = s.get(q).unwrap().unwrap().claimed_by.is_some();
+                assert_eq!(taken, want != "refused", "{ctx}");
+            }
+        }
+    }
+
+    /// 繞過：等容器的 API key 檢查時 (API key、多人可觸發) 任務被轉移、改指派、取消，或設定收緊：
+    /// claim_task 與 request_related_mrs (直接接手) 都不接手
+    #[test]
+    fn claims_recheck_after_the_slow_key_check() {
+        type Change = fn(&Store, i64, &mut GitlabConfig);
+        let changes: [(&str, Change); 6] = [
+            ("none", |_, _, _| {}),
+            ("moved", |s, id, _| {
+                if s.get(id).unwrap().unwrap().status == Status::Claimed {
+                    s.transfer(id, "main", "other", "user").unwrap();
+                } else {
+                    s.assign(id, Some("other"), "user").unwrap();
+                }
+            }),
+            ("cancelled", |s, id, _| s.cancel(id).unwrap()),
+            ("trigger", |_, _, g| g.trigger_users = vec!["bob".into(), "eve".into()]),
+            ("claim", |_, _, g| g.allow.claim = false),
+            ("scope", |_, _, g| {
+                g.exclude.projects = vec![crate::config::ProjectRef::Id(7)]
+            }),
+        ];
+        for (name, change) in changes {
+            // 相關 MR：第 1 次在 session_gate、第 2 次在請求時，第 3 次在接手那個 MR 時
+            for (op, nth) in [
+                ("claim_task", 1),
+                ("request_related_mrs", 2),
+                ("request_related_mrs", 3),
+            ] {
+                let (t, s) = store();
+                let id = if op == "claim_task" {
+                    s.add_external("MR", "", "gitlab", "k-c", &mr_ext(7, 3), false)
+                        .unwrap()
+                        .0
+                } else {
+                    mr_task(&s)
+                };
+                let home = crate::home::Home::open_at(&t.path().join("u")).unwrap();
+                let mut env = gitlab_env(related_oberon(Arc::default(), Arc::default()));
+                env.gitlab.trigger_users = vec!["alice".into(), "bob".into()];
+                env.gitlab.trusted_users = vec!["alice".into()];
+                env.gitlab.groups = vec!["g".into()];
+                let mut cfg = crate::config::Config {
+                    gitlab: env.gitlab.clone(),
+                    ..Default::default()
+                };
+                cfg.agents.insert("main".into(), agent_cfg());
+                cfg.agents.insert("other".into(), agent_cfg());
+                cfg.save(&home).unwrap();
+                env.terms_override = Some(crate::terms::Terms::new(crate::terms::Auth::ApiKey, &env.gitlab));
+                let (db, h2, seen) = (t.path().join("tasks.db"), home.clone(), Mutex::new(0));
+                env.exec = Some(Arc::new(move |_: &str, _: &[String]| {
+                    let mut n = seen.lock().unwrap();
+                    *n += 1;
+                    if *n == nth {
+                        let mut c = cfg.clone();
+                        change(&Store::open_at(&db, None).unwrap(), id, &mut c.gitlab);
+                        c.save(&h2).unwrap();
+                    }
+                    Some(b"y\n".to_vec())
+                }));
+                env.home = Some(home);
+                let args = if op == "claim_task" {
+                    json!({"id": id})
+                } else {
+                    json!({"id": id, "mrs": [{"project": "g/q", "iid": 40}], "reason": "r"})
+                };
+                let line = json!({"id": 1, "op": op, "agent": "main", "args": args}).to_string();
+                let r: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
+                let ok = name == "none";
+                if op == "claim_task" {
+                    let t = s.get(id).unwrap().unwrap();
+                    assert_eq!(t.claimed_by.as_deref() == Some("main"), ok, "{name}: {r}");
+                } else {
+                    let taken = s.open_external("mr", 8, 40).unwrap().is_some();
+                    assert_eq!(taken, ok, "{name} {nth}: {r}");
+                }
+            }
         }
     }
 
