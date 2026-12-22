@@ -1092,7 +1092,7 @@ pub fn ensure_environment(ctx: &Context, env: &str) -> Result<()> {
     }
     // 開始前後都標記：閒置停止正在停這個容器時等它停完 (之後看到沒在執行而啟動)，之後也不會在 session 登記前停掉它
     mark_used(env);
-    let ready = ensure_agent_container(ctx, env);
+    let ready = PREPARING.run(env, || ensure_agent_container(ctx, env));
     mark_used(env);
     if ready.is_ok() {
         READY
@@ -1101,6 +1101,66 @@ pub fn ensure_environment(ctx: &Context, env: &str) -> Result<()> {
             .insert(env.to_string(), std::time::Instant::now());
     }
     ready
+}
+
+/// 進行中的 [`ensure_environment`] (這個程序內)：容器可能要啟動數分鐘，期間 session 還沒登記
+#[derive(Default)]
+struct Preparing(std::sync::Mutex<Starts>);
+
+#[derive(Default)]
+struct Starts {
+    /// 進行中的啟動數
+    running: usize,
+    /// 各 Environment 最後一次失敗的時間 (成功後移除)
+    failed: std::collections::BTreeMap<String, std::time::Instant>,
+}
+
+static PREPARING: Preparing = Preparing(std::sync::Mutex::new(Starts {
+    running: 0,
+    failed: std::collections::BTreeMap::new(),
+}));
+
+/// 啟動失敗後多久內的重試不算準備中：容器一直起不來時不能因此一直不休眠。
+/// 比任務分派與 Thread 喚醒的重試間隔 (最多 60 秒) 長，又短到使用者修好後再送出的照常算；
+/// 稍後喚醒每 5 分鐘重試，但最多 3 次
+const PREPARE_RETRY: Duration = Duration::from_secs(90);
+
+impl Preparing {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Starts> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn run<T>(&self, env: &str, start: impl FnOnce() -> Result<T>) -> Result<T> {
+        /// drop 時減回 (panic 也會)
+        struct Running<'a>(&'a Preparing);
+        impl Drop for Running<'_> {
+            fn drop(&mut self) {
+                self.0.lock().running -= 1;
+            }
+        }
+        let running = {
+            let mut s = self.lock();
+            let retry = s.failed.get(env).is_some_and(|t| t.elapsed() < PREPARE_RETRY);
+            (!retry).then(|| {
+                s.running += 1;
+                Running(self)
+            })
+        };
+        let r = start();
+        drop(running);
+        let mut s = self.lock();
+        if r.is_ok() {
+            s.failed.remove(env);
+        } else {
+            s.failed.insert(env.to_string(), std::time::Instant::now());
+        }
+        r
+    }
+}
+
+/// 有 Environment 的容器正在為回合啟動 (失敗後的重試不算，見 [`PREPARE_RETRY`])
+pub fn preparing() -> bool {
+    PREPARING.lock().running > 0
 }
 
 #[cfg(test)]
@@ -3505,5 +3565,30 @@ mod tests {
         assert!(engine_change(Kind::Docker, Kind::Docker, "id1", || labels(&["id1"])).is_ok());
         // 查不到時不當成沒有
         assert!(engine_change(Kind::Podman, Kind::Docker, "id1", || Err(Error::new("x"))).is_err());
+    }
+
+    /// 失敗後的重試不算準備中，其他 Environment 不受影響；成功後恢復；panic 不會留下
+    #[test]
+    fn failed_starts_do_not_count_as_preparing_again() {
+        let p = Preparing::default();
+        let run = |env: &str, ok: bool| {
+            let mut during = 0;
+            let _ = p.run(env, || {
+                during = p.lock().running;
+                if ok { Ok(()) } else { Err(Error::new("x")) }
+            });
+            assert_eq!(p.lock().running, 0);
+            during
+        };
+        assert_eq!(run("a", false), 1);
+        assert_eq!(run("a", false), 0, "a retry");
+        assert_eq!(run("b", true), 1, "another environment");
+        assert_eq!(run("a", true), 0);
+        assert_eq!(run("a", true), 1, "it started again");
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _: Result<()> = p.run("c", || panic!("test"));
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(p.lock().running, 0);
     }
 }

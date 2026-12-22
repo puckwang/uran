@@ -47,6 +47,7 @@
 - 選用的 db：agent 的帳號不能再連 `template1` (只對新建立的 volume 生效)
 
 ### Added
+- Agent 工作時 Mac 不會閒置休眠，結束約 2 分鐘後恢復 (`uran agent` 的終端機開著時約 30 分鐘沒有動作後)；預設開啟，以 `agent.prevent_sleep` 或 WebUI 的設定關閉。闔上筆電仍會休眠
 - `gitlab.push_ci_merge_base`：指定專案的 push 改以和預設分支的 merge base 比對是否改到 CI，別人之後在預設分支改的 CI 不再需要核准；分支自己改過的 CI 在併入時被換回預設分支的版本仍要核准；核准摘要寫出比對的基準。預設空 (照舊)，增加專案是放寬
 - `gitlab.push_merge_own_only`：指定專案的 push 不掃 merge 進來、已在 GitLab 上的內容 (秘密與 LFS)，merge commit 只查與每個 parent 都不同的部分。預設空 (照舊全掃)，增加專案是放寬
 - GitLab 的群組與專案路徑可以有 `.` 開頭的區段 (`group/.github`)；agent 資料夾中的預設路徑在這種區段前加 `-`

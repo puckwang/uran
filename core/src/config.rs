@@ -123,6 +123,8 @@ pub struct AgentConfig {
     pub decoys: bool,
     /// 誘餌的位置 ([`DECOY_LOCATIONS`] 的子集合)。讀取時不檢查；不合法時用全部 (偵測多放，fail closed)
     pub decoy_locations: Vec<String>,
+    /// Agent 工作時阻止 macOS 閒置休眠 (`commands/keep_awake.rs`)；其他系統沒有作用
+    pub prevent_sleep: bool,
 }
 
 /// `agent.audit_source` 的值 (第一個為預設)
@@ -150,6 +152,7 @@ impl Default for AgentConfig {
             audit_source: AUDIT_SOURCES[0].into(),
             decoys: true,
             decoy_locations: DECOY_LOCATIONS.iter().map(|s| s.to_string()).collect(),
+            prevent_sleep: true,
         }
     }
 }
