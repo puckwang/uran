@@ -133,8 +133,8 @@ async fn heartbeat() {
 }
 
 /// 連線、初始化且 core 要求輪詢 (`poll`、`set_poll`) 時，每 `poll_secs` 查一次 To-Do；core 確認後才把 To-Do 標為 done。
-/// 每次的結果 (成功與否、To-Do 數、新任務、略過的原因) 回報給 core。收到新的 `init` 時重設記憶
-/// (例如換了 token 或權限後，之前因權限不足略過的 To-Do 會重新檢查)。
+/// 每次的結果 (成功與否、To-Do 數、新任務、略過的原因) 回報給 core。收到新的 `init` 時重設記憶，
+/// 只留已成為任務的 label 項目 (例如換了 token 或權限後，之前因權限不足略過的 To-Do 會重新檢查)。
 async fn poller(link: Arc<Link>) {
     let mut mem = poll::Memory::default();
     let mut current: Option<Arc<oberon::control::Ready>> = None;
@@ -144,7 +144,8 @@ async fn poller(link: Arc<Link>) {
             continue;
         };
         if !current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &r)) {
-            mem = poll::Memory::default();
+            let same = current.as_ref().is_some_and(|c| c.cfg.url == r.cfg.url);
+            mem = mem.renewed(same);
             current = Some(r.clone());
         }
         // 沒有 Agent 開任務佇列：不輪詢 To-Do 與觸發 label (To-Do 不會被標為 done)，也不回報
@@ -177,7 +178,7 @@ async fn poller(link: Arc<Link>) {
                         for lt in tasks {
                             if let Some(a) = link.send_task(&lt.task).await {
                                 delivered += 1;
-                                mem.delivered(lt.key, now);
+                                mem.delivered(lt.key, a.state == "skipped", now);
                                 link.after_delivery(&r, &lt.task, &a).await;
                             }
                         }

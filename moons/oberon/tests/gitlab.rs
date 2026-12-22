@@ -1192,7 +1192,7 @@ async fn label_triggered_merge_requests() {
     );
     // 交出後同一個 commit 不再交出、略過的原因不再重複回報
     for k in keys {
-        mem.delivered(k, t0 + poll::SETTLE_MS);
+        mem.delivered(k, false, t0 + poll::SETTLE_MS);
     }
     let (tasks, skipped) = poll::poll_labels(&gl, &c, &mut mem, t0 + 2 * poll::SETTLE_MS)
         .await
@@ -1270,7 +1270,7 @@ async fn label_triggered_issues_and_rate_limit() {
     assert_eq!(tasks[0].task.label_event, Some(1002));
     assert_eq!(tasks[0].task.head_sha, None);
     for t in tasks {
-        mem.delivered(t.key, now);
+        mem.delivered(t.key, false, now);
     }
     let (tasks, skipped) = poll::poll_labels(&gl, &c, &mut mem, now + 1).await.unwrap();
     assert!(tasks.is_empty());

@@ -60,6 +60,7 @@
 - 測試報告缺少 classname 時 `read_reports` 失敗
 - WebUI：中文標題的 MR 無法切換 Draft
 - WebUI：diff 或留言很大的 MR 不再中斷與 oberon 的連線；討論截斷時仍可讀下一頁
+- daemon 重新啟動後，已處理過的 label 項目不再佔用每小時 20 個的額度
 - `@bot.xxx` 這類別人的帳號不再被當成提到 bot
 
 ### Removed
