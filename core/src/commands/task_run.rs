@@ -116,6 +116,8 @@ pub(super) struct Run {
     pub run_id: i64,
     pub chat: String,
     pub turn: i64,
+    /// 已取走的回合結果：讀不到任務時留到下一輪
+    pub outcome: Option<super::chat::Outcome>,
 }
 
 /// 開始的任務：交給 daemon 的收尾 thread (下一輪取走)
@@ -166,8 +168,12 @@ impl Runner {
         }
         self.runs.extend(adopted);
         let mut keep = Vec::new();
-        for run in std::mem::take(&mut self.runs) {
-            let reason = match super::chat::take_outcome(&run.chat, run.turn) {
+        for mut run in std::mem::take(&mut self.runs) {
+            run.outcome = run
+                .outcome
+                .take()
+                .or_else(|| super::chat::take_outcome(&run.chat, run.turn));
+            let reason = match run.outcome.clone() {
                 Some(o) => match (o.stopped, o.error) {
                     (_, Some(e)) => format!("task: {e}"),
                     (Some(s), None) => format!("task: {s}"),
@@ -201,7 +207,13 @@ impl Runner {
                     format!("failed: {reason} without completing the task")
                 }
                 Ok(Some(t)) => format!("{}: {reason}", t.status.as_str()),
-                _ => reason.clone(),
+                Ok(None) => reason.clone(),
+                // 資料庫暫時忙碌：下一輪再收尾 (不留下 claimed 的任務)
+                Err(e) => {
+                    dlog!("task {}: {}", run.task, sanitize::terminal_safe(&e.0));
+                    keep.push(run);
+                    continue;
+                }
             };
             let _ = store.auto_run_end(run.run_id, &result);
             log_line(&format!("[{} #{}] finished: {result}", run.agent, run.task));
@@ -292,6 +304,7 @@ pub(super) fn start_turn_in(
         run_id,
         chat: chat.id.clone(),
         turn: chat.turn + 1,
+        outcome: None,
     })
 }
 
@@ -518,5 +531,40 @@ mod tests {
         // MAX_LINE + 1 以上：截斷到 MAX_LINE 並標示，之後的行照常
         assert_eq!(lines[1], format!("T {} … (truncated)", "b".repeat(MAX_LINE)));
         assert_eq!(lines[2], "T next");
+    }
+
+    /// 回合結束時讀不到任務 (資料庫忙碌)：留到下一輪收尾，結果不遺失，任務不會一直是 claimed
+    #[test]
+    fn ended_runs_wait_for_the_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Store::open_at(&tmp.path().join("tasks.db"), None).unwrap();
+        let id = s.add("t", "", "user").unwrap();
+        s.claim(id, "main").unwrap();
+        let run_id = s.auto_run_start_by("main", id, "sid", true).unwrap();
+        let mut runner = Runner {
+            runs: vec![Run {
+                agent: "main".into(),
+                task: id,
+                run_id,
+                chat: "0f8fad5b-d9cb-469f-a165-70867728950f".into(),
+                turn: 1,
+                outcome: Some(super::super::chat::Outcome {
+                    stopped: None,
+                    error: Some("the agent reported an error: usage limit reached".into()),
+                }),
+            }],
+        };
+        let sql = |q: &str| s.conn_for_tests().execute_batch(q).unwrap();
+        sql("PRAGMA legacy_alter_table = ON; ALTER TABLE tasks RENAME TO away;");
+        runner.reap(&s, &Env::default());
+        assert_eq!(runner.runs.len(), 1);
+        sql("ALTER TABLE away RENAME TO tasks;");
+        assert_eq!(s.auto_runs(true, 10).unwrap().len(), 1, "still open");
+        runner.reap(&s, &Env::default());
+        assert!(runner.runs.is_empty());
+        let t = s.get(id).unwrap().unwrap();
+        assert_eq!(t.status, Status::Failed);
+        assert!(t.result.unwrap().contains("usage limit reached"));
+        assert!(s.auto_runs(true, 10).unwrap().is_empty());
     }
 }
