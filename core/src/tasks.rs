@@ -1356,6 +1356,7 @@ impl Store {
             exec("UPDATE checklists SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE task_dispatch SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE self_tunings SET agent = ?2 WHERE agent = ?1")?;
+            exec("UPDATE chat_runs SET agent = ?2 WHERE agent = ?1")?;
             let ids: Vec<i64> = {
                 let mut q = self
                     .conn
@@ -1366,13 +1367,25 @@ impl Store {
                     .collect::<rusqlite::Result<_>>()
                     .map_err(|e| self.db(e))?
             };
-            exec("UPDATE tasks SET assignee = ?2 WHERE assignee = ?1 AND status IN ('queued', 'claimed')")?;
+            // 已結束的任務也改 (不寫事件)：之後送回佇列時才有人能接
+            exec("UPDATE tasks SET assignee = ?2 WHERE assignee = ?1")?;
             for id in ids {
                 self.event(id, actor, &format!("assignee renamed: {old} → {new}"))?;
             }
             self.revoke_rows(&agent_approvals(), &old)
         })?;
         self.revoked_event(actor, revoked)
+    }
+
+    /// Agent 已刪除：清掉已結束的任務對它的指定。之後送回佇列時是未指派的，不會沒人能接，也不會由同名的新 Agent 接手
+    pub fn clear_ended_assignee(&self, agent: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE tasks SET assignee = NULL WHERE assignee = ?1 AND status NOT IN ('queued', 'claimed')",
+                [agent],
+            )
+            .map(drop)
+            .map_err(|e| self.db(e))
     }
 
     /// `since_ms` 之後的任務事件 (新到舊，最多 `limit` 筆)：(時間, task id, actor, event)。
@@ -1569,7 +1582,8 @@ impl Store {
             &format!(
                 "SELECT {} FROM tasks t WHERE status = 'cancelled' AND source = 'gitlab'
                  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND (e.event IN ('notified cancelled', 'notice cancelled') OR e.event LIKE 'close %')
-                   AND e.id > COALESCE((SELECT MAX(r.id) FROM events r WHERE r.task_id = t.id AND r.event LIKE 'requeue (%'), 0))
+                   AND e.id > COALESCE((SELECT MAX(r.id) FROM events r WHERE r.task_id = t.id
+                         AND (r.event LIKE 'requeue (%' OR r.event LIKE 'reopen (%')), 0))
                  ORDER BY id LIMIT {LIST_LIMIT}",
                 Self::COLUMNS
             ),
@@ -3639,6 +3653,13 @@ mod tests {
         // 再次取消：雖然之前通知過 cancelled，送回佇列之後的取消要再通知
         s.cancel(a).unwrap();
         assert!(s.cancelled_unnotified().unwrap().iter().any(|t| t.id == a));
+        // 標示過之後由 WebUI 重新開啟、再取消：同樣是新的一輪
+        let waiting = || s.cancelled_unnotified().unwrap().iter().any(|t| t.id == a);
+        s.event(a, "uran", "notified cancelled").unwrap();
+        assert!(!waiting());
+        s.reopen(a, "web:u").unwrap();
+        s.cancel(a).unwrap();
+        assert!(waiting());
         // repo 任務不能送回
         let mut r = ext(9);
         r.kind = "repo".into();
@@ -4252,6 +4273,15 @@ mod tests {
             ..Default::default()
         };
         s.usage_add("old", "", &ev).unwrap();
+        s.conn_for_tests()
+            .execute(
+                "INSERT INTO chat_runs (chat, agent, started_ms) VALUES ('c', 'old', 1)",
+                [],
+            )
+            .unwrap();
+        let ended = s.add_for("ended", "", "user", Some("old")).unwrap();
+        s.claim(ended, "old").unwrap();
+        s.complete(ended, "old", Status::Failed, "x").unwrap();
         let run = s.auto_run_start("old", id, "sess").unwrap();
         s.auto_run_end(run, "done: ok").unwrap();
         let ap = s.request_approval(id, "old", "read mr", "r", "read", "").unwrap();
@@ -4275,6 +4305,22 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM usage WHERE agent = 'new'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 1);
+        let run: String = s
+            .conn_for_tests()
+            .query_row("SELECT agent FROM chat_runs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(run, "new");
+        // 已結束的任務送回佇列：新名稱能接，同名的新 Agent 不能；claimed_by 維持舊名
+        assert_eq!(s.get(ended).unwrap().unwrap().claimed_by.as_deref(), Some("old"));
+        s.requeue(ended, "user").unwrap();
+        assert!(s.claim(ended, "old").is_err());
+        s.claim(ended, "new").unwrap();
+        // 刪除 Agent：已結束的改為未指派，進行中的不動
+        let other = s.add_for("open", "", "user", Some("new")).unwrap();
+        s.complete(ended, "new", Status::Done, "x").unwrap();
+        s.clear_ended_assignee("new").unwrap();
+        let assignee = |id: i64| s.get(id).unwrap().unwrap().assignee;
+        assert_eq!((assignee(ended), assignee(other)), (None, Some("new".into())));
         assert_eq!(status(&s, ap), "expired", "a new agent named old cannot use it");
         assert!(s.consume(ap, id, "old", "read mr", "r").is_err());
     }

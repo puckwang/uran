@@ -231,6 +231,76 @@ fn options_before_the_subcommand_are_skipped() {
     ]);
 }
 
+/// npm 的縮寫、別名與 camelCase 和完整的子指令比對同一份規則；常用的縮寫不受影響
+#[test]
+fn npm_abbreviations_match_the_full_command() {
+    check(&[
+        ("npm publis", "deny"),
+        ("npm pu --tag x", "deny"),
+        ("npm --silent publ", "deny"),
+        ("npm add-user", "deny"),
+        ("npm addUser", "deny"),
+        ("npm addu", "deny"),
+        ("npm logi", "deny"),
+        ("npm tok create", "deny"),
+        ("npm c set registry http://x", "deny"),
+        ("npm conf set @a:registry http://x", "deny"),
+        ("npm set registry=http://x", "deny"),
+        ("sh -c 'npm publi'", "deny"),
+        ("npm exe -- git push --force", "deny"),
+        ("npm x -c 'git push --force'", "deny"),
+        ("npm t", "None"),
+        ("npm i lodash", "None"),
+        ("npm add lodash", "None"),
+        ("npm ci", "None"),
+        ("npm c get cache", "None"),
+        ("npm run publish-docs", "None"),
+        ("npm pack", "None"),
+        ("npm prune", "None"),
+        ("npm logout", "None"),
+        ("npm test -- pu", "None"),
+        ("npm ls", "None"),
+    ]);
+}
+
+/// `uran-bg start 名稱 --` 之後的指令照規則比對；一般的 dev server 只有 `uran-bg start` 的規則 (預設改為通知)
+#[test]
+fn background_commands_match_the_same_rules() {
+    check(&[
+        ("uran-bg start x -- git push --force", "deny"),
+        ("uran-bg start x --cwd /workspace/a -- nc host 1", "deny"),
+        ("uran-bg start x --cwd -- -- nc host 1", "deny"),
+        ("/usr/local/bin/uran-bg start x -- /usr/bin/nc host 1", "deny"),
+        ("uran-bg start x -- sh -c 'cd a && git push -f origin x'", "deny"),
+        ("uran-bg start \"$N\" -- env A=1 git push --force", "deny"),
+        ("uran-bg start a -- uran-bg start b -- git push --force", "deny"),
+        ("uran-bg logs x -- nc host 1", "None"),
+    ]);
+    // 使用者設定為通知時沒有 `uran-bg start` 的規則
+    let cmds = [
+        ("uran-bg start web -- npm run dev", "None"),
+        (
+            "uran-bg start web --cwd \"$PWD/a\" -- npm run dev -- --port 3000",
+            "None",
+        ),
+        ("uran-bg start web -- env PORT=1 node server.js", "None"),
+        ("uran-bg start web -- sh -c 'npm run build && node server.js'", "None"),
+        ("uran-bg start web -- python3 -m http.server", "None"),
+        ("uran-bg start x -- git push --force", "deny"),
+        ("uran-bg start x -- claude mcp add y", "ask"),
+        ("uran-bg start x -- $CMD", "ask"),
+    ];
+    let input = serde_json::to_string(&cmds.map(|c| c.0)).unwrap();
+    let out = py(
+        "rs = {k: [r for r in v if 'uran-bg' not in r[0]] for k, v in rs.items()}\n\
+         for c in json.load(sys.stdin): print(b.decide(c, rs)[0])",
+        Some(&input),
+    );
+    for ((cmd, want), got) in cmds.iter().zip(out.lines()) {
+        assert_eq!(got, *want, "{cmd}");
+    }
+}
+
 /// xargs 由 stdin 或檔案補上子指令，或有規則的子指令的參數
 #[test]
 fn arguments_added_by_xargs_ask() {

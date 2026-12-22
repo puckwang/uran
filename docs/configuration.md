@@ -64,6 +64,7 @@
 - `db.enabled` (預設 `false`)：內建 PostgreSQL，以 [`uran db enable`、`disable`](cli/README.md#uran-db) 修改
     - 啟用後下次 `uran start` 啟動
     - 停用時移除 db 容器，保留 volume `uran_db-data`
+    - agent 的帳號是一般 role，只能連自己的 DB (不含 `postgres`、`template1`)。初始化只在 volume 建立時執行，較早建立的 volume 可能仍可連 `template1`
 - `db.forward` (預設 未設定)：永久把 db 轉送到主機 `127.0.0.1:<port>`，只能由 WebUI「設定 → 資料庫」設定與停止 (`uran config` 不可改)
     - 1024 以上，不可等於 `web.port` 或 Environment 的 `forwards`；停用 db 時移除
 
@@ -416,11 +417,12 @@ WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#
     - 沒寫的 `gitlab.allow.approve`、`gitlab.allow.mr_update` 寫成 `false`，`gitlab.approval.claim` 寫成 `ask` (保留舊版較嚴的行為)
 - `2026122103_split_gitlab_triggers`：拆開觸發者與信任的使用者，自動套用
     - `gitlab.trigger_users` 設為空 (沒有人能觸發，要用時以 `uran config set gitlab.trigger_users ... --yes` 設定)；`trusted_users` 保持原樣，之後只決定內容是否可信
+- `2026122101_compact_window`：移除各 Agent 的 `compact` 百分比 (1–100，改用預設的容量；`0` 不動)，`compact_tokens` 低於 100000 的改成 100000，自動套用
 - `2026120801_web_hostname`：`web.hostname = "localhost"` 且沒有自備憑證時改為 `uran.localhost`，自動套用
 - `2026122110_remove_supervises`：移除各 Agent 的 `supervises` (Supervisor 已移除)，自動套用
 - `2026122120_work_modes`：`coordinates` 不是空的 Agent 加上 `modes = ["coordinate"]` (清單保留)，其他 Agent 不加 (只有對話、任務佇列關閉)，自動套用
 
-`tasks.db` 的遷移自動套用，不需確認。既有的 `tasks.db` 改 schema 前先以 `VACUUM INTO` 備份為同目錄的 `tasks.db.bak-<原本的版本>` (0600，只留最新的 3 個)，備份失敗時不遷移。退回上一版時，停止 daemon 後以備份取代 `tasks.db` (之後新增的任務與核准不在備份內)。
+`tasks.db` 的遷移自動套用，不需確認。既有的 `tasks.db` 改 schema 前先以 `VACUUM INTO` 備份為同目錄的 `tasks.db.bak-<原本的版本>` (0600，只留最新的 3 個)，備份失敗時不遷移。退回上一版時，`uran stop` 後以備份取代 `tasks.db`，並刪除同目錄的 `tasks.db-wal`、`tasks.db-shm` (留著時 SQLite 會把備份之後的內容寫回來)；之後新增的任務與核准不在備份內。
 
 ## 稽核
 

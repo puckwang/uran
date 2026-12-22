@@ -99,6 +99,12 @@ pub fn news(old: &Value, new: &Value, prev: Option<&Value>) -> Option<Value> {
     }
 }
 
+/// `a` 的 `updated_at` 早於 `b` 的 (任一個讀不到時為否)
+fn older(a: &Value, b: &Value) -> bool {
+    let at = |v: &Value| time::parse_rfc3339(v.get("updated_at")?.as_str()?);
+    matches!((at(a), at(b)), (Some(a), Some(b)) if a < b)
+}
+
 /// `web_watch` 的一列中，作為狀態保存的欄位
 pub fn state_of(row: &Value) -> Value {
     let mut out = json!({});
@@ -201,7 +207,8 @@ impl Store {
         )
     }
 
-    /// 輪詢的結果：與保存的狀態比較，累積新動態並保存新的狀態 (所有追蹤這個項目的使用者)
+    /// 輪詢的結果：與保存的狀態比較，累積新動態並保存新的狀態 (所有追蹤這個項目的使用者)。
+    /// 比保存的狀態舊的略過 (等 GitLab 回應期間使用者開啟過項目)，下一輪再比
     pub fn watch_update(&self, item: &Item, row: &Value) -> Result<()> {
         let new = state_of(row);
         self.immediate(|| {
@@ -212,6 +219,9 @@ impl Store {
             )?;
             let now = time::now_ms();
             for w in list {
+                if w.state.as_ref().is_some_and(|old| older(&new, old)) {
+                    continue;
+                }
                 let news = w.state.as_ref().and_then(|old| news(old, &new, w.news.as_ref()));
                 let news_ms = if news != w.news { Some(now) } else { w.news_ms };
                 self.conn
@@ -459,6 +469,26 @@ mod tests {
         // 留言被刪除 (數量變少) 與 pipeline 消失不算
         let fewer = json!({"user_notes_count": 1, "sha": "a", "pipeline": null, "state": "opened"});
         assert_eq!(news(&old, &fewer, None), None);
+    }
+
+    /// 輪詢送出後使用者開啟了項目：較舊的輪詢結果不蓋掉看過的狀態，下一輪也不再算成新動態
+    #[test]
+    fn a_stale_poll_does_not_bring_back_seen_news() {
+        let (_d, s) = store();
+        let at = |t: &str, notes: u64| json!({"user_notes_count": notes, "updated_at": t});
+        let news_of = || s.watch_list("alice").unwrap()[0].news.clone();
+        // 時區寫法不同：以時間比較，不是字串
+        let (old, new) = ("2026-12-01T09:00:00.000Z", "2026-12-01T18:00:00.000+08:00");
+        s.watch_add("alice", &mr(1), &at(old, 1)).unwrap();
+        s.seen_mark("alice", &mr(1), Some(&at(new, 2))).unwrap();
+        s.watch_update(&mr(1), &at(old, 1)).unwrap();
+        s.watch_update(&mr(1), &at(new, 2)).unwrap();
+        assert_eq!(news_of(), None);
+        // 之後的更新與沒有時間的照常比較
+        s.watch_update(&mr(1), &at("2026-12-01T10:00:01.000Z", 3)).unwrap();
+        assert_eq!(news_of(), Some(json!({"notes": 1})));
+        s.watch_update(&mr(1), &json!({"user_notes_count": 5})).unwrap();
+        assert_eq!(news_of(), Some(json!({"notes": 3})));
     }
 
     #[test]

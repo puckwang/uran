@@ -52,6 +52,15 @@ for kv in 'format.pretty=format:%h|%an|%ar|%s' status.short=true status.branch=t
   git config --global "${kv%%=*}" "${kv#*=}"
 done
 
+# 把其餘的參數各附加為一行：上層目錄不存在時先建立，檔尾沒有換行時先補上。寫不進去只警告 (便利的設定，不影響啟動)
+append() {
+  {
+    mkdir -p -- "$(dirname -- "$1")" &&
+      { [[ ! -s "$1" || -z "$(tail -c 1 -- "$1")" ]] || echo >>"$1"; } &&
+      printf '%s\n' "${@:2}" >>"$1"
+  } 2>/dev/null || echo "[entrypoint] warn: cannot write $1" >&2
+}
+
 # 全域 .gitignore：~/.gitignore_global (已設其他 core.excludesFile 時加到那個檔案)，預設排除 .DS_Store
 ignore="$(git config --global --get core.excludesFile 2>/dev/null)" || ignore=""
 if [[ -z "$ignore" ]]; then
@@ -60,7 +69,7 @@ if [[ -z "$ignore" ]]; then
 fi
 ignore="${ignore/#\~/$HOME}"
 if [[ "$ignore" == "$HOME"/* && ! -L "$ignore" ]] && ! grep -qxF '.DS_Store' "$ignore" 2>/dev/null; then
-  printf '.DS_Store\n' >>"$ignore"
+  append "$ignore" .DS_Store
 fi
 
 # 全域 .gitattributes：~/.gitattributes_global (已設其他 core.attributesFile 時加到那個檔案)。
@@ -72,10 +81,10 @@ if [[ -z "$attrs" ]]; then
 fi
 attrs="${attrs/#\~/$HOME}"
 if [[ "$attrs" == "$HOME"/* && ! -L "$attrs" ]] && ! grep -qF '# uran: no diff for lock files' "$attrs" 2>/dev/null; then
-  printf '%s\n' '# uran: no diff for lock files' \
+  append "$attrs" '# uran: no diff for lock files' \
     'package-lock.json -diff' 'npm-shrinkwrap.json -diff' 'yarn.lock -diff' 'pnpm-lock.yaml -diff' 'bun.lock -diff' \
     'Cargo.lock -diff' 'poetry.lock -diff' 'uv.lock -diff' 'Pipfile.lock -diff' 'composer.lock -diff' 'Gemfile.lock -diff' \
-    'go.sum -diff' 'packages.lock.json -diff' '*.min.js -diff' '*.min.css -diff' '*.js.map -diff' '*.css.map -diff' >>"$attrs"
+    'go.sum -diff' 'packages.lock.json -diff' '*.min.js -diff' '*.min.css -diff' '*.js.map -diff' '*.css.map -diff'
 fi
 
 # NuGet 沒有指定來源的環境變數：以使用者層級設定檔指向 Portia (檔案不存在時才寫入)

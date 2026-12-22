@@ -67,6 +67,40 @@ fn environments_can_start_at_the_same_time() {
     assert_eq!(ignore, ".DS_Store\n");
 }
 
+/// 使用者設的 ignore、attributes 檔：目錄不存在時建立、檔尾沒有換行時不接在最後一條規則後面、寫不進去時照常啟動
+#[test]
+fn custom_ignore_files_never_stop_the_container() {
+    let t = home();
+    let set = |ignore: &str, attrs: &str| {
+        std::fs::write(
+            t.path().join(".gitconfig"),
+            format!("[core]\n\texcludesFile = {ignore}\n\tattributesFile = {attrs}\n"),
+        )
+        .unwrap();
+    };
+    let read = |p: &str| std::fs::read_to_string(t.path().join(p)).unwrap();
+    set("~/.config/git/ignore", "~/.config/git/attributes");
+    check(start(t.path()));
+    assert_eq!(read(".config/git/ignore"), ".DS_Store\n");
+    assert!(read(".config/git/attributes").starts_with("# uran: no diff for lock files\npackage-lock.json -diff\n"));
+
+    std::fs::write(t.path().join("ignore"), "node_modules").unwrap();
+    std::fs::write(t.path().join("attrs"), "*.png binary").unwrap();
+    set("~/ignore", "~/attrs");
+    check(start(t.path()));
+    check(start(t.path()));
+    assert_eq!(read("ignore"), "node_modules\n.DS_Store\n");
+    assert!(read("attrs").starts_with("*.png binary\n# uran: no diff for lock files\n"));
+
+    // 上層是檔案、目標是目錄：都寫不進去
+    std::fs::create_dir(t.path().join("dir")).unwrap();
+    set("~/ignore/x", "~/dir");
+    let o = start(t.path()).wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    assert_eq!(err.matches("warn: cannot write").count(), 2, "{err}");
+}
+
 #[test]
 fn a_stale_gitconfig_lock_is_removed() {
     let t = home();

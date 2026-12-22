@@ -28,9 +28,9 @@ pub struct Bucket {
 pub struct ApprovalStats {
     /// 範圍內送出的請求
     pub requested: i64,
-    /// 範圍內已處理 (核准或拒絕)
+    /// 範圍內已處理 (核准或拒絕，含自動核准)
     pub decided: i64,
-    /// 已處理的平均回應時間 (秒)
+    /// 等人決定的平均回應時間 (秒)；權限模式自動核准的不算
     pub avg_response_s: Option<i64>,
     /// 範圍內逾期：到期限仍沒有決定 (任務取消、Agent 刪除而撤銷的不算)
     pub expired: i64,
@@ -156,12 +156,14 @@ impl Store {
 
         // 核准
         let mut approvals = ApprovalStats::default();
-        let mut response_ms = 0i64;
+        // 等人決定的 (權限模式自動核准的不算) 才有回應時間
+        let (mut response_ms, mut answered) = (0i64, 0i64);
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT agent, status, created_ms, decided_ms, expires_ms,
-                        EXISTS (SELECT 1 FROM events WHERE event = 'approval_revoked ' || approvals.id) FROM approvals
+                        EXISTS (SELECT 1 FROM events WHERE event = 'approval_revoked ' || approvals.id),
+                        COALESCE(decided_by = 'auto', 0) FROM approvals
                  WHERE created_ms >= ?1 OR decided_ms >= ?1 OR (status = 'expired' AND expires_ms >= ?1)
                     OR status = 'pending'",
             )
@@ -175,11 +177,12 @@ impl Store {
                     r.get::<_, Option<i64>>(3)?,
                     r.get::<_, i64>(4)?,
                     r.get::<_, bool>(5)?,
+                    r.get::<_, bool>(6)?,
                 ))
             })
             .map_err(|e| self.db(e))?;
         for row in rows {
-            let (name, status, created, decided, expires, revoked) = row.map_err(|e| self.db(e))?;
+            let (name, status, created, decided, expires, revoked, auto) = row.map_err(|e| self.db(e))?;
             if let Some(i) = bucket_of(created, from, bucket, n) {
                 approvals.requested += 1;
                 trend[i].approvals += 1;
@@ -190,7 +193,7 @@ impl Store {
                 ("pending", None) => now,
                 _ => expires,
             };
-            if until >= from && created <= now {
+            if !auto && until >= from && created <= now {
                 let a = entry(&mut agents, &name, n);
                 mark_span(&mut a.strip, created, until, STRIP_APPROVAL);
             }
@@ -198,14 +201,17 @@ impl Store {
                 // 核准後沒用到就過期或撤銷的也是已處理
                 (_, Some(d)) if d >= from => {
                     approvals.decided += 1;
-                    response_ms += (d - created).max(0);
+                    if !auto {
+                        answered += 1;
+                        response_ms += (d - created).max(0);
+                    }
                 }
                 ("expired", None) if !revoked && expires >= from && expires <= now => approvals.expired += 1,
                 _ => {}
             }
         }
-        if approvals.decided > 0 {
-            approvals.avg_response_s = Some(response_ms / approvals.decided / 1000);
+        if answered > 0 {
+            approvals.avg_response_s = Some(response_ms / answered / 1000);
         }
 
         // hook 回報的用量
@@ -270,8 +276,7 @@ impl Store {
             .prepare(
                 "SELECT agent, started_ms, ended_ms FROM auto_runs WHERE ended_ms IS NULL OR ended_ms >= ?1
                  UNION ALL
-                 SELECT c.agent, r.started_ms, r.ended_ms FROM chat_runs r JOIN chats c ON c.id = r.chat
-                 WHERE r.ended_ms IS NULL OR r.ended_ms >= ?1",
+                 SELECT agent, started_ms, ended_ms FROM chat_runs WHERE ended_ms IS NULL OR ended_ms >= ?1",
             )
             .map_err(|e| self.db(e))?;
         let rows = stmt
@@ -446,6 +451,14 @@ mod tests {
         approval("a", "approved", FROM + 600_000, Some(FROM + 660_000), NOW + 1);
         approval("b", "denied", FROM + 900_000, Some(FROM + 1_020_000), NOW + 1);
         approval("c", "expired", FROM - 1_000, None, FROM + 10);
+        // 權限模式自動核准的：已處理，但不算回應時間，也不標等待核准
+        approval("a", "approved", FROM + 1_500_000, Some(FROM + 1_500_000), NOW + 1);
+        s.conn
+            .execute(
+                "UPDATE approvals SET decided_by = 'auto' WHERE created_ms = ?1",
+                [FROM + 1_500_000],
+            )
+            .unwrap();
         // 範圍前送出、還在等：整段都是等待核准，但不算範圍內的請求
         approval("d", "pending", FROM - 500_000, None, NOW + 1);
         let usage = |agent: &str, ts: i64, kind: &str, input: i64, output: i64| {
@@ -476,7 +489,7 @@ mod tests {
         s.chat_create(chat, "a", "default", "web", None, "t").unwrap();
         s.conn
             .execute(
-                "INSERT INTO chat_runs (chat, agent, started_ms, ended_ms) VALUES (?1, 'old-name', ?2, ?3)",
+                "INSERT INTO chat_runs (chat, agent, started_ms, ended_ms) VALUES (?1, 'a', ?2, ?3)",
                 params![chat, FROM + 100_000, FROM + 250_000],
             )
             .unwrap();
@@ -493,13 +506,14 @@ mod tests {
         want[0] = b(1, 1, 0);
         want[2] = b(0, 0, 1);
         want[3] = b(0, 0, 1);
+        want[5] = b(0, 0, 1);
         want[11] = b(1, 0, 0);
         assert_eq!(d.trend, want);
         assert_eq!(
             d.approvals,
             ApprovalStats {
-                requested: 2,
-                decided: 2,
+                requested: 3,
+                decided: 3,
                 avg_response_s: Some(90),
                 expired: 1,
             }

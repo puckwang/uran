@@ -81,13 +81,20 @@ fn is_union(path: &[&str]) -> bool {
 /// [`merge`] 的反向：Agent 改過的合併結果 (`edited`) → Environment 層的新內容 (與全域相同的部分不寫入；
 /// `permissions` 的清單只留全域沒有的)。回傳 (Environment 層, 無法表達的變更)：刪除全域的鍵或全域清單的項目
 /// 不能由 Environment 層做到 (合併時全域的仍在)，列出來交給使用者。
-pub fn layer_from(global: &Value, edited: &Value) -> (Value, Vec<String>) {
+/// `own` 是修改前的 Environment 層：其中刻意設定、和全域相同的值沒有被改時保留 (全域之後改了也不跟著變)。
+pub fn layer_from(global: &Value, own: &Value, edited: &Value) -> (Value, Vec<String>) {
     let mut lost = Vec::new();
-    let v = layer_at(global, edited, &[], &mut lost).unwrap_or(Value::Object(Map::new()));
+    let v = layer_at(global, Some(own), edited, &[], &mut lost).unwrap_or(Value::Object(Map::new()));
     (v, lost)
 }
 
-fn layer_at(global: &Value, edited: &Value, path: &[&str], lost: &mut Vec<String>) -> Option<Value> {
+fn layer_at(
+    global: &Value,
+    own: Option<&Value>,
+    edited: &Value,
+    path: &[&str],
+    lost: &mut Vec<String>,
+) -> Option<Value> {
     let at = || path.join(".");
     match (global, edited) {
         (Value::Object(g), Value::Object(e)) => {
@@ -102,7 +109,7 @@ fn layer_at(global: &Value, edited: &Value, path: &[&str], lost: &mut Vec<String
             for (k, v) in e {
                 let child: Vec<&str> = path.iter().copied().chain([k.as_str()]).collect();
                 let part = match g.get(k) {
-                    Some(gv) => layer_at(gv, v, &child, lost),
+                    Some(gv) => layer_at(gv, own.and_then(|o| o.get(k)), v, &child, lost),
                     None => Some(v.clone()),
                 };
                 if let Some(p) = part {
@@ -116,10 +123,11 @@ fn layer_at(global: &Value, edited: &Value, path: &[&str], lost: &mut Vec<String
             for v in g.iter().filter(|v| !e.contains(v)) {
                 lost.push(format!("{} {v}", at()));
             }
-            let own: Vec<Value> = e.iter().filter(|v| !g.contains(v)).cloned().collect();
-            (!own.is_empty()).then_some(Value::Array(own))
+            let had = |v: &Value| own.and_then(Value::as_array).is_some_and(|o| o.contains(v));
+            let list: Vec<Value> = e.iter().filter(|v| !g.contains(v) || had(v)).cloned().collect();
+            (!list.is_empty()).then_some(Value::Array(list))
         }
-        (g, e) if g == e => None,
+        (g, e) if g == e && own != Some(e) => None,
         (_, e) => Some(e.clone()),
     }
 }
@@ -389,7 +397,7 @@ pub fn collect(home: &Home, env: &str) -> Result<Proposal> {
     let mut lost = Vec::new();
     let settings = match read_text(&dir.join(crate::claude::SETTINGS), MAX_SETTINGS_BYTES).and_then(|t| parse(&t)) {
         Ok(edited) => {
-            let (own, l) = layer_from(&global, &edited);
+            let (own, l) = layer_from(&global, &parse(&old_settings).unwrap_or(Value::Null), &edited);
             lost = l;
             let mut t = serde_json::to_string_pretty(&own).map_err(|e| Error::new(e.to_string()))?;
             t.push('\n');
@@ -576,7 +584,7 @@ mod tests {
         let global =
             json!({"model": "a", "env": {"X": "1"}, "permissions": {"allow": ["Read"], "deny": ["Bash(rm *)"]}});
         let edited = json!({"model": "a", "env": {"X": "1", "Z": "9"}, "permissions": {"allow": ["Read", "Edit"], "deny": ["Bash(rm *)"]}, "theme": "dark"});
-        let (own, lost) = layer_from(&global, &edited);
+        let (own, lost) = layer_from(&global, &json!({}), &edited);
         assert_eq!(
             own,
             json!({"env": {"Z": "9"}, "permissions": {"allow": ["Edit"]}, "theme": "dark"})
@@ -585,11 +593,36 @@ mod tests {
         assert_eq!(merge(&global, &own), edited);
         // 刪除全域的鍵、全域清單的項目：Environment 層做不到 → 列出
         let removed = json!({"model": "b", "permissions": {"allow": []}});
-        let (own, lost) = layer_from(&global, &removed);
+        let (own, lost) = layer_from(&global, &json!({}), &removed);
         assert_eq!(own, json!({"model": "b"}));
         assert_eq!(lost, ["env", "permissions.deny", "permissions.allow \"Read\""]);
         // 沒有修改：空的 Environment 層
-        assert_eq!(layer_from(&global, &global).0, json!({}));
+        assert_eq!(layer_from(&global, &json!({}), &global).0, json!({}));
+    }
+
+    /// Environment 層刻意設定、和全域相同的值 (含清單的項目)：編輯別的欄位後仍在，全域之後拿掉時不會跟著失去；
+    /// 全域有而 Environment 層沒有的仍不寫入，被 agent 刪掉的也不留
+    #[test]
+    fn values_equal_to_the_global_stay_in_the_layer() {
+        let global = json!({"model": "a", "theme": "x", "env": {"X": "1", "Y": "2"},
+            "permissions": {"deny": ["Bash(x)", "Bash(y)"], "allow": ["Read"]}});
+        let own = json!({"model": "a", "env": {"X": "1"}, "permissions": {"deny": ["Bash(x)", "Bash(z)"], "allow": ["Read"]}});
+        let mut edited = merge(&global, &own);
+        assert_eq!(layer_from(&global, &own, &edited), (own.clone(), vec![]));
+        edited["theme"] = json!("dark");
+        let (layer, lost) = layer_from(&global, &own, &edited);
+        let mut want = own.clone();
+        want["theme"] = json!("dark");
+        assert_eq!((layer, lost.len()), (want, 0));
+        edited["model"] = json!("b");
+        edited["permissions"]["deny"] = json!(["Bash(y)", "Bash(x)"]);
+        edited["permissions"]["allow"] = json!([]);
+        let (layer, lost) = layer_from(&global, &own, &edited);
+        assert_eq!(
+            layer,
+            json!({"model": "b", "theme": "dark", "env": {"X": "1"}, "permissions": {"deny": ["Bash(x)"]}})
+        );
+        assert_eq!(lost, ["permissions.allow \"Read\""]);
     }
 
     #[test]
