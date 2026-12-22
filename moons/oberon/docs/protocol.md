@@ -320,7 +320,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - 來源專案明確不同 (fork) 的 MR 不算；判斷不出來源專案、作者名稱不合法時直接拒絕
     - 仍不可是預設分支
 
-`ci_base` 是比對 CI 檔的基準 `{kind, commit}`：`branch` (GitLab 上的這個分支)、`default` (預設分支)、`merge_base`、`branch_and_merge_base` (與兩者都不同的才算，`commit` 為 merge base)、`empty` (空專案，`commit` 為 `null`)。
+`ci_base` 是比對 CI 檔的基準 `{kind, commit}`：`branch` (GitLab 上的這個分支)、`default` (預設分支)、`merge_base`、`branch_and_merge_base` (與分支不同，且與 merge base 不同或分支自己改過的才算，`commit` 為 merge base)、`empty` (空專案，`commit` 為 `null`)。
 
 `ci_primary` 是 `ci_files` 中的 CI 設定本身，core 排在核准摘要最前面。根設定在前，其次是 `.gitlab-ci.yml` 與 `local:` 引用的檔案。根設定指自訂的 `ci_config_path` 或 `.gitlab-ci.yml`。
 

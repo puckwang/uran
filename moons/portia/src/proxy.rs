@@ -492,11 +492,14 @@ async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, 
         }
         if route.is_probe
             && let Some((_, tail)) = &route.probe
-            && !up.owns(tail)
-            && up.defers(&url, &resp, ev.package.as_deref().unwrap_or_default())
         {
-            ev.deferred_upstreams.push(up.name.clone());
-            continue;
+            // 304：客戶端的快取仍有效，也是這個上游有這個套件
+            if status.is_success() || status == StatusCode::NOT_MODIFIED {
+                up.record_owned(tail);
+            } else if !up.owns(tail) && up.defers(&url, &resp, ev.package.as_deref().unwrap_or_default()) {
+                ev.deferred_upstreams.push(up.name.clone());
+                continue;
+            }
         }
         // 不把上游的驗證失敗 (與它的 body) 轉給客戶端
         if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {

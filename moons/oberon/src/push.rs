@@ -1025,7 +1025,7 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
 struct CiChanges {
     files: Vec<String>,
     /// 比對的基準：`branch` (GitLab 上的這個分支)、`default` (預設分支)、`merge_base`、
-    /// `branch_and_merge_base` (與兩者都不同)、`empty` (空專案)
+    /// `branch_and_merge_base` (與分支不同，且與 merge base 不同或分支自己改過)、`empty` (空專案)
     kind: &'static str,
     /// 基準的 commit (`branch_and_merge_base` 為 merge base；空專案為 `None`)
     commit: Option<String>,
@@ -1036,8 +1036,9 @@ struct CiChanges {
 ///
 /// `use_merge_base`：與預設分支的 merge base 比對，預設分支上別人之後的修改不算。merge base 以剛從 GitLab fetch 的
 /// 預設分支計算。既有的分支仍與它自己比對，只有這次才併入預設分支時 (merge base 還不在這個分支上)，才扣除與 merge base
-/// 相同的檔案：分支本來就有那個 merge base 時，把檔案改回舊版是 agent 的修改。沒有共同祖先、或不只一個 merge base 時
-/// 照預設的規則
+/// 相同的檔案：分支本來就有那個 merge base 時，把檔案改回舊版是 agent 的修改。這個分支自己改過的檔案 (與它和預設分支
+/// 原本的 merge base 不同) 也不扣除：併入時換成預設分支的版本會還原分支上的修改。沒有共同祖先、或不只一個 merge base
+/// (含原本的) 時照預設的規則
 async fn ci_changes(
     git: &git::Git,
     work: &Path,
@@ -1061,9 +1062,12 @@ async fn ci_changes(
                 merge_base: Some(m),
             });
         }
-        if !git.is_ancestor(work, &m, base).await? {
-            let since: std::collections::HashSet<String> =
+        if !git.is_ancestor(work, &m, base).await?
+            && let Some(old) = git.merge_base(work, DEFAULT, base).await?
+        {
+            let mut since: std::collections::HashSet<String> =
                 git.changed_files(work, &m, head).await?.into_iter().collect();
+            since.extend(git.changed_files(work, &old, base).await?);
             return Ok(CiChanges {
                 files: files.into_iter().filter(|f| since.contains(f)).collect(),
                 kind: "branch_and_merge_base",
