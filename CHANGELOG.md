@@ -163,14 +163,14 @@
 
 #### CLI 與 daemon
 - `uran start --rebuild` 後，default 以外的環境也改用新的 agent image；一個常駐的環境啟動失敗時照常啟動其他環境與 daemon；停用 GitLab 後移除還在執行的 oberon 與 egress-oberon
-- 只套用網路或套件的變更後，其他還沒套用的設定不再被當成已套用；重建服務中斷後把設定改回原值，下次仍會重建；多個 uran 操作不再同時重建同一個容器
+- 只套用網路或套件的變更後，其他還沒套用的設定不再被當成已套用；重建服務或熱載網路白名單中斷後把設定改回原值，下次仍會重建；多個 uran 操作不再同時重建同一個容器
 - `uran status` 檢查每個執行中環境的唯讀掛載，不再只看 default；提示的 `--modes` 保留 Agent 現有的模式
 - 多個 uran 指令與 WebUI 同時存設定時不再互相蓋掉 (`uran claude`、`uran agent --edit-claude`、`uran config edit`、套件學習模式)，等待後以最新的設定執行；輸入 registry 憑證時不再擋住其他操作
 - 容器引擎沒有回應時，不再讓 WebUI 存檔與新的對話一直等待；`uran forward` 與 WebUI 在檔案描述符用完時不再占滿一個 CPU
 - 閒置的環境停止前重新確認，不再中斷剛開始的對話、任務回合、`uran agent` 或 `uran forward`
 - 環境改名後，它的轉送不再連到舊名稱的容器；改名或刪除中途失敗時還原 CLAUDE.md 與 settings.json；不能改名或刪除時列出要執行的指令
 - 把 `uran agent` 的輸出導到檔案或 pipe 時不再混入 stderr 與 CRLF；`uran agent <新名稱>` 帶不合格的值時不再留下新建立的 Agent；macOS 終端機貼上超過 1024 bytes 的秘密時不再卡住
-- agent home 的 `~/.gitconfig`、`~/.cache`、`~/.nuget`、`~/.claude.json`、自訂的 ignore 檔壞掉、被換成 FIFO 等特殊檔案或有殘留的 lock，或多個環境同時啟動時，agent 容器不再起不來或卡住
+- agent home 的 `~/.gitconfig`、`~/.cache`、`~/.nuget`、`~/.claude.json`、自訂的 ignore 檔壞掉、被換成 FIFO 等特殊檔案或有殘留的 lock，或多個環境同時啟動時，agent 容器與其中的 git 不再起不來或卡住
 - `uran-bg`：不同環境的同名工作不再互相覆蓋，`stop` 結束整個 process group，不再誤停 pid 相同的別的程式；升級前的紀錄不再列出
 - `tasks.db` 升級前的備份中途被中斷時，下次重新備份才升級；錯誤訊息不再要你執行已移除的 `uran auto stop`
 

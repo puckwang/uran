@@ -4553,10 +4553,14 @@ fn related_mrs(store: &Store, env: &Env, agent: &str, a: RelatedArgs) -> Result<
             .and_then(|r| serde_json::from_str::<Value>(&r).ok());
         let res = match done {
             Some(r) => Ok(r),
-            None => take_over(store, env, link, agent, (id, &own, ap, chain), m, &reason).and_then(|r| {
-                store.record_approval_item(ap, &item, &r.to_string())?;
-                Ok(r)
-            }),
+            // 每個 MR 都查 GitLab，途中任務可能被轉移、取消而核准失效：不再接手其餘的
+            None => store
+                .check_approved(ap, id, agent, RELATED_ACTION, &hash)
+                .and_then(|()| take_over(store, env, link, agent, (id, &own, ap, chain), m, &reason))
+                .and_then(|r| {
+                    store.record_approval_item(ap, &item, &r.to_string())?;
+                    Ok(r)
+                }),
         };
         match res {
             Ok(r) => {
@@ -4572,8 +4576,9 @@ fn related_mrs(store: &Store, env: &Env, agent: &str, a: RelatedArgs) -> Result<
         }
         out.push(v);
     }
-    if !failed {
-        store.consume(ap, id, agent, RELATED_ACTION, &hash)?;
+    // 處理最後一個時核准才失效：已接手的結果照樣回傳
+    if !failed && let Err(e) = store.consume(ap, id, agent, RELATED_ACTION, &hash) {
+        eprintln!("[uran] {}", e.0);
     }
     Ok(Value::Array(out))
 }
@@ -9011,6 +9016,52 @@ mod tests {
         // 用掉的核准不再記錄項目
         s.record_approval_item(ap, "8!99", "{}").unwrap();
         assert!(s.approval_item(ap, "8!99").unwrap().is_none());
+    }
+
+    /// 繞過：request_related_mrs 處理途中使用者轉移任務 (核准失效)：不再接手其餘的 MR，已接手的結果照樣回傳
+    #[test]
+    fn related_mrs_stop_when_the_task_is_transferred_midway() {
+        // 處理第 1 個、第 2 個 (最後一個) 的途中轉移
+        for (at, second) in [(40, "failed"), (41, "claimed")] {
+            let (t, s) = store();
+            let own = mr_task(&s);
+            let db = t.path().join("tasks.db");
+            let armed = Arc::new(Mutex::new(false));
+            let arm = armed.clone();
+            let mut env = gitlab_env(Oberon::fake(move |op, args| {
+                if op != "mr_info" {
+                    return Ok(json!({"ok": true}));
+                }
+                let iid = args["iid"].as_u64().unwrap();
+                if *arm.lock().unwrap() && iid == at {
+                    Store::open_at(&db, None)
+                        .unwrap()
+                        .transfer(own, "main", "other", "user")
+                        .unwrap();
+                }
+                Ok(
+                    json!({"project_id": 8, "path": "g/q", "iid": iid, "state": "opened", "author": "alice",
+                    "title": "x", "web_url": "https://gitlab.example.com/g/q/-/merge_requests/1"}),
+                )
+            }));
+            env.gitlab.approval.claim = "ask".into();
+            env.gitlab.groups = vec!["g".into()];
+            let call = |args: Value| -> Value {
+                let line = json!({"id": 1, "op": "request_related_mrs", "agent": "main", "args": args}).to_string();
+                serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+            };
+            let mut args = json!({"id": own, "reason": "same feature",
+                "mrs": [{"project": "g/q", "iid": 40}, {"project": "g/q", "iid": 41}]});
+            let ap = call(args.clone())["result"]["pending_approval"].as_i64().unwrap();
+            s.decide(ap, true).unwrap();
+            args["approval_id"] = json!(ap);
+            *armed.lock().unwrap() = true;
+            let r = call(args);
+            assert_eq!(r["result"][0]["status"], "claimed", "{r}");
+            assert_eq!(r["result"][1]["status"], second, "{r}");
+            assert_eq!(s.open_external("mr", 8, 41).unwrap().is_some(), second == "claimed");
+            assert_eq!(s.approval(ap).unwrap().unwrap().status, "expired");
+        }
     }
 
     /// request_related_mrs 的條款風險 (繞過)：OAuth 時不能藉相關 MR 接手已不在信任名單的人觸發、仍在排隊的任務
