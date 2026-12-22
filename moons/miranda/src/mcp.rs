@@ -918,7 +918,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "push",
-            "description": "Push a local branch of a repository registered to you (checkout, clone or link_repo) to its project; `git push` in the repo does the same. id: the task (omitted: your claimed task of the project or a new repo task; returned). Never the default branch. New and uran-created branches push directly; somebody else's branch follows gitlab.push_foreign (fast-forward only). Force pushes only on configured branches. Max 50 commits / 50 MB without approval; secrets are refused; CI configuration changes need approval. Approval: see the server instructions.",
+            "description": "Push a local branch of a repository registered to you (checkout, clone or link_repo) to its project; `git push` in the repo does the same. id: the task (omitted: your claimed task of the project or a new repo task; returned). Never the default branch. New and uran-created branches push directly; somebody else's branch follows gitlab.push_foreign (fast-forward only). Force pushes only on configured branches. Max 50 commits / 50 MB without approval; secrets are refused; CI configuration changes and commits whose text is not UTF-8 (cannot be scanned) need approval. Approval: see the server instructions.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

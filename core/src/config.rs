@@ -416,6 +416,11 @@ pub struct GitlabConfig {
     /// push 的秘密掃描找到 key 形狀 (`glpat-`、`PRIVATE KEY` 等)：`block` (預設，擋下) 或 `notify` (照常 push，
     /// 通知管理者並寫稽核)。已設定的秘密一律擋下，不受這個設定影響
     pub push_key_shapes: String,
+    /// push 是否改到 CI 以 merge base 比對的專案 (id、`group/project`，或 `*` 全部)：只看 agent 自己的修改。
+    /// 其他專案與預設分支最新的 commit 比對
+    pub push_ci_merge_base: Vec<ProjectRef>,
+    /// push 的秘密與 LFS 掃描略過 merge 進來、已在 GitLab 上的內容的專案 (同上)。其他專案全部掃
+    pub push_merge_own_only: Vec<ProjectRef>,
 }
 
 /// `[gitlab.exclude]`：排除的專案 (id 或 `group/project`) 與群組 (含子群組)。core 與 oberon 都檢查
@@ -776,6 +781,8 @@ impl Default for GitlabConfig {
             comment_any: "ask".into(),
             push_foreign: "ask".into(),
             push_key_shapes: "block".into(),
+            push_ci_merge_base: Vec::new(),
+            push_merge_own_only: Vec::new(),
             comment_filters: CommentFiltersConfig::default(),
         }
     }
@@ -1027,6 +1034,38 @@ fn either<T: Clone>(a: &[T], b: &[T], eq: impl Fn(&T, &T) -> bool) -> Vec<T> {
     out
 }
 
+/// [`GitlabConfig::push_ci_merge_base`] 等專案清單中代表全部專案的項目
+pub const ALL_PROJECTS: &str = "*";
+
+/// 清單含 `*` (全部專案)
+fn lists_all(list: &[ProjectRef]) -> bool {
+    list.iter()
+        .any(|p| matches!(p, ProjectRef::Path(s) if s == ALL_PROJECTS))
+}
+
+/// 專案在清單內：id 或路徑相同 (不分大小寫)，或清單含 `*`。只看完全相同的，不含群組
+pub fn lists_project(list: &[ProjectRef], id: u64, path: &str) -> bool {
+    lists_all(list)
+        || list.iter().any(|p| match p {
+            ProjectRef::Id(n) => *n == id,
+            ProjectRef::Path(s) => s.eq_ignore_ascii_case(path),
+        })
+}
+
+/// 兩份清單都有的 (`*` 含全部)。同一個專案以 id 與路徑各寫一次時不當作相同 (較嚴)
+fn both_lists(a: &[ProjectRef], b: &[ProjectRef]) -> Vec<ProjectRef> {
+    match (lists_all(a), lists_all(b)) {
+        (true, _) => b.to_vec(),
+        (_, true) => a.to_vec(),
+        _ => both(a, b, same_project),
+    }
+}
+
+/// `new` 有 `old` 沒有的專案
+pub fn projects_added(old: &[ProjectRef], new: &[ProjectRef]) -> bool {
+    !lists_all(old) && new.iter().any(|n| !old.iter().any(|o| same_project(o, n)))
+}
+
 fn same_project(a: &ProjectRef, b: &ProjectRef) -> bool {
     match (a, b) {
         (ProjectRef::Id(x), ProjectRef::Id(y)) => x == y,
@@ -1098,6 +1137,8 @@ impl GitlabConfig {
         }
         g.push_foreign = stricter_of(&self.push_foreign, &now.push_foreign, &["deny", "ask", "allow"]);
         g.push_key_shapes = stricter_of(&self.push_key_shapes, &now.push_key_shapes, &["block", "notify"]);
+        g.push_ci_merge_base = both_lists(&self.push_ci_merge_base, &now.push_ci_merge_base);
+        g.push_merge_own_only = both_lists(&self.push_merge_own_only, &now.push_merge_own_only);
         let (a, b) = (&self.comment_filters, &now.comment_filters);
         g.comment_filters = CommentFiltersConfig {
             refs: a.refs || b.refs,
@@ -1381,6 +1422,17 @@ impl GitlabConfig {
         };
         if self.exclude.projects.len() > MAX_GITLAB_LIST || self.exclude.groups.len() > MAX_GITLAB_LIST {
             return bad("exclude: at most 100 projects and 100 groups");
+        }
+        for (name, list) in [
+            ("push_ci_merge_base", &self.push_ci_merge_base),
+            ("push_merge_own_only", &self.push_merge_own_only),
+        ] {
+            let ok = |p: &ProjectRef| project_ok(p) || matches!(p, ProjectRef::Path(s) if s == ALL_PROJECTS);
+            if list.len() > MAX_GITLAB_LIST || !list.iter().all(ok) {
+                return bad(&format!(
+                    "{name} must be at most 100 positive project ids, group/project paths or * (all projects)"
+                ));
+            }
         }
         for (at, projects, groups) in [
             ("", &self.projects, &self.groups),
@@ -1696,6 +1748,37 @@ mod tests {
         now.mr.allow_untrusted_creators = false;
         now.mr.comment_draft = true;
         let g = start.stricter(&now);
+        // 專案清單：兩邊都有的才算；`*` 是全部
+        let lists = |l: &[ProjectRef]| GitlabConfig {
+            push_ci_merge_base: l.to_vec(),
+            push_merge_own_only: l.to_vec(),
+            ..start.clone()
+        };
+        let path = |p: &str| ProjectRef::Path(p.into());
+        let (all, some, other) = (
+            lists(&[path("*")]),
+            lists(&[ProjectRef::Id(7), path("g/p")]),
+            lists(&[path("G/P"), ProjectRef::Id(8)]),
+        );
+        for (a, b, want) in [
+            (&all, &some, vec![ProjectRef::Id(7), path("g/p")]),
+            (&some, &all, vec![ProjectRef::Id(7), path("g/p")]),
+            (&all, &start, vec![]),
+            (&start, &all, vec![]),
+        ] {
+            let g = a.stricter(b);
+            assert_eq!((&g.push_ci_merge_base, &g.push_merge_own_only), (&want, &want));
+        }
+        for g in [some.stricter(&other), other.stricter(&some)] {
+            for l in [&g.push_ci_merge_base, &g.push_merge_own_only] {
+                assert!(lists_project(l, 99, "g/P") && !lists_project(l, 7, "x/y") && !lists_project(l, 8, "x/y"));
+            }
+        }
+        // 只有完全相同的專案：群組、前綴、空的路徑 (舊的登記) 不算
+        for (id, p) in [(1, "g/p/sub"), (1, "g/pp"), (1, "g"), (1, ""), (0, "")] {
+            assert!(!lists_project(&some.push_ci_merge_base, id, p), "{id} {p}");
+        }
+        assert!(lists_project(&all.push_ci_merge_base, 1, "") && !lists_project(&[], 7, "g/p"));
         assert!(g.mr.comment_draft);
         assert!(now.stricter(&start).mr.comment_draft, "turning it off is a loosening");
         assert!(!g.allow.push && !g.allow.comment && g.allow.clone);

@@ -236,6 +236,8 @@ const KEYS: &[&str] = &[
     "gitlab.approval.claim",
     "gitlab.push_foreign",
     "gitlab.push_key_shapes",
+    "gitlab.push_ci_merge_base",
+    "gitlab.push_merge_own_only",
     "gitlab.comment_filters.refs",
     "gitlab.comment_filters.links",
     "gitlab.comment_filters.mentions",
@@ -342,6 +344,9 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.approval.claim", Level::Direct),
     ("gitlab.push_foreign", Level::Direct),
     ("gitlab.push_key_shapes", Level::Direct),
+    // 增加專案是放寬 (--yes，WebUI 稽核記 loosening)
+    ("gitlab.push_ci_merge_base", Level::Direct),
+    ("gitlab.push_merge_own_only", Level::Direct),
     ("gitlab.comment_filters.refs", Level::Direct),
     ("gitlab.comment_filters.links", Level::Direct),
     ("gitlab.comment_filters.mentions", Level::Direct),
@@ -424,8 +429,8 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
             "false" => toml::Value::Boolean(false),
             _ => return Err(Error::new(format!("{key} must be true or false"))),
         },
-        // 專案：數字為 id，其他為路徑
-        "projects" => toml::Value::Array(
+        // 專案：數字為 id，其他為路徑 (或 `*`)
+        "projects" | "push_ci_merge_base" | "push_merge_own_only" => toml::Value::Array(
             list()
                 .map(|p| match p.parse::<u32>() {
                     Ok(n) => toml::Value::Integer(n.into()),
@@ -532,6 +537,9 @@ fn gitlab_widened(o: &crate::config::GitlabConfig, n: &crate::config::GitlabConf
         || policy_rank(&n.push_foreign) > policy_rank(&o.push_foreign)
         // push 的 key 形狀從擋下改為只通知
         || (n.push_key_shapes == "notify" && o.push_key_shapes != "notify")
+        // push 的 CI 比對、merge 掃描放寬的專案變多
+        || crate::config::projects_added(&o.push_ci_merge_base, &n.push_ci_merge_base)
+        || crate::config::projects_added(&o.push_merge_own_only, &n.push_merge_own_only)
         // 留言的清洗規則關閉、mention 範圍變大
         || (!n.comment_filters.refs && o.comment_filters.refs)
         || (!n.comment_filters.links && o.comment_filters.links)
@@ -1183,6 +1191,24 @@ mod tests {
         assert!(loosening(&cfg, &notify) && !loosening(&notify, &cfg));
         for bad in ["Notify", "off", "allow", "", " block"] {
             assert!(apply_set(&cfg, "gitlab.push_key_shapes", Some(bad)).is_err(), "{bad:?}");
+        }
+        // push 檢查放寬的專案：增加 (含 `*`) 要確認，減少或只差大小寫不用
+        for key in ["gitlab.push_ci_merge_base", "gitlab.push_merge_own_only"] {
+            let set = |v: &str| apply_set(&cfg, key, Some(v)).unwrap();
+            let (one, two, all) = (set("7, g/.github"), set("7,G/.GitHub,g/q"), set("*"));
+            assert!(
+                loosening(&cfg, &one) && loosening(&one, &two) && loosening(&two, &all),
+                "{key}"
+            );
+            assert!(
+                !loosening(&all, &two) && !loosening(&two, &one) && !loosening(&one, &cfg),
+                "{key}"
+            );
+            assert!(!loosening(&all, &set("*,7")), "{key}");
+            assert_eq!(apply_set(&one, key, None).unwrap(), cfg, "{key}");
+            for bad in ["0", "solo", "g/*", "**", "* /x", "g/..", "g/.git", "-1"] {
+                assert!(apply_set(&cfg, key, Some(bad)).is_err(), "{key} = {bad:?}");
+            }
         }
         // 留言的清洗規則：關閉、mention 變寬是放寬；收緊不用確認
         for key in ["refs", "links", "embeds"] {

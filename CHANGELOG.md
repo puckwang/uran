@@ -13,10 +13,10 @@
 - 升級當下還在等你決定的 `create_mr` 與 `comment` 核准會失效，agent 要重新請求
 - 腳本或 CI 有用到下列指令時要調整：`uran env claude <名稱> review --apply`、`uran network remove`、`uran config set engine`、省略名稱的 `uran agent`，見下方標示「不相容」的條目
 - shell 曾設 `COMPOSE_PROJECT_NAME` 的人：compose 專案名稱固定為 `uran`，舊專案的容器與 volume (選用的 db、稽核紀錄) 不會搬移，要自己移轉或刪除
-- repo 的歷史有宣告 UTF-8 以外 `encoding` 的 commit 時，含這類新 commit 的 push 會被拒絕，要先改寫成 UTF-8
+- repo 的歷史有宣告 UTF-8 以外 `encoding` 的 commit 時，含這類新 commit 的 push 每次都要你核准；先改寫成 UTF-8 就不需要
 
 ### Security
-- **不相容**：push 的秘密掃描改讀原始的 commit 內容；宣告 UTF-8 以外的 `encoding` 或 header 無法解讀的 commit 一律拒絕，不再有內容掃不到就推上去
+- **不相容**：push 的秘密掃描改讀原始的 commit 內容；宣告 UTF-8 以外的 `encoding` 或 header 無法解讀的 commit 每次都要你核准 (`auto` 與主對話不能代替)，不再有內容掃不到就推上去
 - push 的秘密掃描也檢查檔案路徑與新分支名稱中已設定的秘密
 - agent 與你在 WebUI 送出的 GitLab 留言、MR 標題與描述，含 key 形狀 (`glpat-`、`ghp_`、`AKIA`、私鑰等) 時拒絕；以前只檢查 `sk-ant-`。`gitlab.push_key_shapes = notify` 只影響 push
 - GitLab 留言清洗補上以編碼、連結目的地或方括號語法寫的 mention、跨專案引用與 GitLab 網址 (`docs/a.md#1-intro` 這類相對連結會變成純文字)；agent 開 MR 的標題也依 `gitlab.comment_filters` 清洗，`draft_issue` 的秘密檢查也看編碼過的內容
@@ -39,6 +39,8 @@
 - 選用的 db：agent 的帳號不能再連 `template1` (只對新建立的 volume 生效)
 
 ### Added
+- `gitlab.push_ci_merge_base`：指定專案的 push 改以和預設分支的 merge base 比對是否改到 CI，別人之後在預設分支改的 CI 不再需要核准；核准摘要寫出比對的基準。預設空 (照舊)，增加專案是放寬
+- `gitlab.push_merge_own_only`：指定專案的 push 不掃 merge 進來、已在 GitLab 上的內容 (秘密與 LFS)，merge commit 只查與每個 parent 都不同的部分。預設空 (照舊全掃)，增加專案是放寬
 - GitLab 的群組與專案路徑可以有 `.` 開頭的區段 (`group/.github`)；agent 資料夾中的預設路徑在這種區段前加 `-`
 - `uran task show <id>`：任務的內文、結果與最近的事件；`uran task requeue --agent <名稱>`：送回佇列時同時指定 Agent
 - `uran agent <名稱> --parallel`、`--subagent-model`、`--compact`；`uran forward --env <名稱>`：轉送其他環境的容器；容器的 port 沒有程式 listen 時印出提示

@@ -852,7 +852,14 @@ async fn raw_commit_objects_are_scanned() {
             // 訊息中偽造的 `\0<sha>` 不改變回報的 commit
             assert_eq!((h.section, h.commit.as_ref()), ("message", Some(&id)), "{headers:?}");
         }
-        assert_eq!(bad, (!readable).then(|| id.clone()), "{headers:?}");
+        // 沒有值的 `encoding` 是讀不懂的 header
+        let why = if headers.to_ascii_lowercase().contains("encoding ") {
+            "encoding"
+        } else {
+            "header"
+        };
+        let want: Vec<_> = (!readable).then(|| (id.clone(), why)).into_iter().collect();
+        assert_eq!(bad, want, "{headers:?}");
         let range = format!("{base}..{id}");
         let s = git.scan_messages(&repo, &range, sc(), SCAN_LIMITS).await.unwrap();
         // UTF-16 長度不合時 git 轉換失敗，輸出原文
@@ -861,11 +868,12 @@ async fn raw_commit_objects_are_scanned() {
         }
         ids.push(id);
     }
-    // 多個一起掃：每處指向自己的 commit，讀不懂的回報第一個
+    // 多個一起掃：每處指向自己的 commit，讀不懂的全部回報
     let (s, bad) = git.scan_commits(&repo, &ids, sc(), SCAN_LIMITS).await.unwrap();
     let want: Vec<_> = cases.iter().zip(&ids).filter(|(c, _)| c.2).map(|(_, id)| id).collect();
     assert_eq!(s.hits().iter().flat_map(|h| &h.commit).collect::<Vec<_>>(), want);
-    assert_eq!(bad.as_ref(), Some(&ids[0]));
+    let want: Vec<_> = cases.iter().zip(&ids).filter(|(c, _)| !c.4).map(|(_, id)| id).collect();
+    assert_eq!(bad.iter().map(|(id, _)| id).collect::<Vec<_>>(), want);
     // 上限、不是 commit、不存在：錯誤 (拒絕 push)
     for (line, total) in [(100, 1 << 30), (1 << 20, 300)] {
         let e = git.scan_commits(&repo, &ids, sc(), ScanLimits { line, total }).await;

@@ -219,6 +219,13 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
     {
+      title: "Push 的檢查",
+      rows: [
+        { key: "gitlab.push_ci_merge_base", label: "CI 以 merge base 比對的專案", kind: LIST },
+        { key: "gitlab.push_merge_own_only", label: "merge 只掃新內容的專案", kind: LIST },
+      ],
+    },
+    {
       title: "留言與其他",
       rows: [
         { key: "gitlab.comment_visibility", label: "留言可見度", kind: choice(["internal", "內部"], ["public", "公開"]) },
@@ -324,6 +331,8 @@ export const HELP: Record<string, string> = {
   "gitlab.comment_filters.links": "把 GitLab 網址寫成 gitlab[.]example[.]com，避免連結。關閉會放寬；跨專案引用開著時，Issue、MR 網址仍會去連結化。",
   "gitlab.comment_filters.embeds": "擋圖片與影音嵌入、HTML、PlantUML 等由伺服器渲染的區塊 (會向外部發出請求，可夾帶資料)。關閉會放寬。其他規則還開著時 HTML 仍跳脫 (避免繞過)。行首的 quick action (/merge 等) 與秘密一律處理。",
   "gitlab.push_key_shapes": "push 的內容有像 key 的字串 (glpat-、PRIVATE KEY 等) 時：擋下 (預設)，或照常 push 並通知你、寫稽核。uran 設定的秘密一律擋下。改為通知會放寬。",
+  "gitlab.push_ci_merge_base": "判斷 push 是否改到 CI 時，改和預設分支的 merge base 比對的專案 (路徑或 id，* 為全部，最多 100)：預設分支上別人之後改的 CI 不算，只看 Agent 的修改。預設空白 (和預設分支最新的 commit 比對)。增加會放寬：從舊 commit 開的分支會不經核准，以當時的舊 CI 設定執行。",
+  "gitlab.push_merge_own_only": "push 的秘密與 LFS 掃描略過 merge 進來、已在 GitLab 上的內容的專案 (路徑或 id，* 為全部，最多 100)：merge commit 只查與每個 parent 都不同的部分，Agent 自己的 commit 照樣全掃。預設空白 (全部掃)。增加會放寬。",
   "gitlab.push_foreign": "push 到不是 bot 建立、也不在分支前綴內的既有分支 (例如 MR 作者的分支)。只接受 fast-forward。預設詢問；往允許改會放寬。",
   "gitlab.mr.triggers": "哪些 GitLab To-Do 會成為任務：把 bot 指定為 reviewer、在 MR 或留言 @bot。預設都開；都關掉時只剩觸發 label 與手動建立。開啟屬於放寬。",
   "gitlab.issue.triggers": "哪些 GitLab To-Do 會成為任務：把 Issue 指派給 bot、在 Issue 或留言 @bot。預設都開；都關掉時只剩觸發 label 與手動建立。開啟屬於放寬。",
