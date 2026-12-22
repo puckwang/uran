@@ -417,6 +417,7 @@
 - Thread 的下一句已排入、還在啟動時不能封存，以前那一句不會執行
 - 升級後 daemon 因回合進行中延後重啟時，`uran start`、`uran status` 不再說 WebUI 沒有回報
 - `uran claude add` 拒絕和既有項目只差大小寫的名稱，以前在 macOS 上會混進既有項目
+- 總覽的 GitLab 活動把 `propose_reply` 歸到對應的 MR 或 Issue
 
 ## [0.5.0] - 2026-12-22
 
