@@ -9,6 +9,7 @@ import chatsRs from "../../../../core/src/chats.rs?raw";
 import policyRs from "../../../../core/src/commands/policy.rs?raw";
 import oberonRs from "../../../../core/src/commands/oberon.rs?raw";
 import webRs from "../../../../core/src/commands/web.rs?raw";
+import webReviewRs from "../../../../core/src/commands/web_review.rs?raw";
 import webAgentsRs from "../../../../core/src/commands/web_agents.rs?raw";
 import { notLoaded } from "../src/pages/Agents";
 import { errorText, maybeApplied, openTaskOf, isHostPortError, hostEventLabel, noticeText, reasonText, resultText, toolLabel } from "../src/lib/coreText";
@@ -209,6 +210,14 @@ describe("數字與時間", () => {
 });
 
 describe("GitLab 操作的訊息", () => {
+  it("送出的文字含設定的秘密或讀不到秘密：說明原因，不能確認略過", () => {
+    expect(webReviewRs).toContain("contains a uran secret; remove it first");
+    expect(errorText("the description contains a uran secret; remove it first")).toBe("描述含 uran 設定的秘密，沒有送出：先移除 (不能以確認略過)");
+    expect(errorText("the reply contains a uran secret; remove it first")).toMatch(/^回覆含/);
+    expect(webReviewRs).toContain("a configured secret cannot be checked, so text that looks like a key is not sent; ");
+    expect(errorText("a configured secret cannot be checked, so text that looks like a key is not sent; fix it with `uran secret set <name>`")).toContain("有設定的秘密讀不到");
+  });
+
   it("oberon 的前綴剝掉後照樣翻譯", () => {
     expect(errorText("oberon: conflict: changed on GitLab since it was opened; reload")).toMatch(/^GitLab 上已有更新/);
     expect(errorText("oberon: something else")).toBeNull();

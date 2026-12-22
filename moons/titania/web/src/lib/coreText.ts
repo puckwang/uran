@@ -176,6 +176,10 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^too many pending changes \(at most ([0-9]+)\); confirm or cancel some first$/, (m) => `待確認的變更太多 (最多 ${m[1]} 個)，請先確認或取消`],
   [/^too many (?:items|packages|forwards|agents)$/, () => "數量超過上限"],
   // titania 的固定訊息 (moons/titania/src/api.rs)；連線中斷與逾時時操作可能已經送到 core
+  // 送到 GitLab 的文字 (web_review.rs 的 check_keys)
+  [/^the (body|title|description|branch|reply) contains a uran secret; remove it first$/, (m) => `${({ body: "留言", title: "標題", description: "描述", branch: "分支名稱", reply: "回覆" } as Record<string, string>)[m[1]!]}含 uran 設定的秘密，沒有送出：先移除 (不能以確認略過)`],
+  [/^a configured secret cannot be checked, so text that looks like a key is not sent; .*$/, () => "內容有像金鑰的字串，但有設定的秘密讀不到，無法確認不是它，沒有送出：先以 uran secret set 修好"],
+  [/^the text looks like it contains a key; confirm to send it anyway$/, () => "內容有像金鑰的字串，沒有送出"],
   [/^uran core is not connected$/, () => "沒有連上 uran core：稍後重新整理，確認操作是否完成後再試"],
   [/^uran core did not answer in time$/, () => "uran core 沒有及時回應，操作可能已完成：重新整理確認後再試"],
   [/^unexpected reply from uran core; if uran was just updated, run uran start$/, () => "uran core 的回應不符預期；剛更新 uran 時請先執行 uran start"],

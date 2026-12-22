@@ -500,6 +500,9 @@ pub struct SystemView {
 pub struct DecideResult {
     #[serde(default)]
     pub applied: Option<String>,
+    /// 還沒核准：編輯過的回覆含 key 形狀，要使用者確認
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_warning: Option<crate::review::KeyWarning>,
 }
 
 /// `system.apply` 的結果：立即重建的、等 session 結束後重建的、重建失敗的 Environment

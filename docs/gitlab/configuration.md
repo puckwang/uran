@@ -177,7 +177,7 @@
     - `block`：擋下，錯誤列出位置
     - `notify`：照常推送；WebUI 核准頁的通知、稽核 (`push_key_shape`) 與總覽的安全事件列出位置，agent 的結果也列出
     - 已設定的秘密 (`uran secret`) 一律擋下，不受這個設定影響
-    - 只管 push：留言、MR 的標題與描述有 key 形狀時一律拒絕
+    - 只管 push：agent 的留言、MR 的標題與描述有 key 形狀時一律拒絕；你在 WebUI 寫的[確認後可送](../web/gitlab.md#內容像金鑰)
     - 改為 `notify` 是放寬，需 `--yes`
 - `gitlab.force_push` (預設 `ask`)：不是 fast-forward 的 push
     - `deny`：拒絕

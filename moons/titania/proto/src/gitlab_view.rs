@@ -341,6 +341,9 @@ pub struct WatchView {
 #[serde(deny_unknown_fields)]
 pub struct Updated {
     pub ok: bool,
+    /// 還沒送出 (`ok` 為 false)：內容含 key 形狀，要使用者確認
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_warning: Option<crate::review::KeyWarning>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

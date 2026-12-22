@@ -5,19 +5,22 @@
 // 重新整理或新分頁時讀回再以 GET /api/session 確認；讀不到就視為未登入。
 // token 只放在 header，不放進 URL。
 
-import type { ApiErrorBody, LoginResponse, SessionInfo } from "./types";
+import type { ApiErrorBody, KeyWarning, LoginResponse, SessionInfo } from "./types";
 
 export class ApiError extends Error {
   readonly status: number;
   readonly field: string | undefined;
   /** 429 的 Retry-After (秒)；沒有或讀不出時 undefined */
   readonly retryAfter: number | undefined;
-  constructor(status: number, message: string, field?: string, retryAfter?: number) {
+  /** 內容含 key 形狀，還沒送出 (lib/keyWarning) */
+  readonly keyWarning: KeyWarning | undefined;
+  constructor(status: number, message: string, field?: string, retryAfter?: number, keyWarning?: KeyWarning) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.field = field;
     this.retryAfter = retryAfter;
+    this.keyWarning = keyWarning;
   }
 }
 
@@ -30,7 +33,7 @@ export function parseRetryAfter(v: string | null): number | undefined {
 
 /** localStorage 的 key */
 export const CSRF_KEY = "uran.csrf";
-/** 伺服器產生的 token：64 個小寫 hex */
+/** 伺服器產生的 token、確認用的 SHA-256：64 個小寫 hex */
 const TOKEN_RE = /^[0-9a-f]{64}$/;
 
 let csrf: string | null = null;
@@ -153,7 +156,19 @@ function asErrorBody(v: unknown): ApiErrorBody | null {
   if (typeof v !== "object" || v === null) return null;
   const o = v as Record<string, unknown>;
   if (typeof o.error !== "string") return null;
-  return { error: o.error, field: typeof o.field === "string" ? o.field : undefined };
+  return { error: o.error, field: typeof o.field === "string" ? o.field : undefined, key_warning: asKeyWarning(o.key_warning) };
+}
+
+/** 格式不符時當作沒有 (照一般錯誤顯示，不能確認) */
+export function asKeyWarning(v: unknown): KeyWarning | undefined {
+  if (typeof v !== "object" || v === null) return undefined;
+  const { confirm, hits, total } = v as Record<string, unknown>;
+  if (typeof confirm !== "string" || !TOKEN_RE.test(confirm) || typeof total !== "number" || !Array.isArray(hits) || hits.length === 0) return undefined;
+  const ok = hits.every((h: unknown) => {
+    const o = (h ?? {}) as Record<string, unknown>;
+    return typeof o.field === "string" && typeof o.line === "number" && typeof o.kind === "string";
+  });
+  return ok ? { confirm, hits: hits as KeyWarning["hits"], total } : undefined;
 }
 
 export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
@@ -213,7 +228,7 @@ async function send<T>(
   }
   if (!res.ok) {
     const err = asErrorBody(data);
-    throw new ApiError(res.status, err?.error ?? errorText(res.status), err?.field, res.status === 429 ? parseRetryAfter(res.headers.get("retry-after")) : undefined);
+    throw new ApiError(res.status, err?.error ?? errorText(res.status), err?.field, res.status === 429 ? parseRetryAfter(res.headers.get("retry-after")) : undefined, err?.key_warning);
   }
   return data as T;
 }

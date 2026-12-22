@@ -56,7 +56,7 @@
 | `POST /api/tasks/transfer` | 轉移：`{id, to}`；`to` 沒開任務佇列、任務是 Thread 的任務時拒絕 |
 | `POST /api/tasks/answer` | 回答 agent 的 `ask_human` 提問：`{question_id, text}`，任務重新排隊給提問的 agent |
 | `GET /api/approvals?status=pending\|all`、`POST /api/approvals/{id}/approve\|deny` | 核准 |
-| | 回覆 (`reply`) 的核准可帶 `{text}`：編輯後的內容，body 上限 192 KiB；其他核准與拒絕的 body 只能是 `{}` |
+| | 回覆 (`reply`) 的核准可帶 `{text, confirm}`：編輯後的內容，body 上限 192 KiB；`confirm` 選用，見[內容像金鑰](gitlab.md#內容像金鑰)；其他核准與拒絕的 body 只能是 `{}` |
 | `GET /api/approvals/{id}/reply` | Agent 提出的回覆：`{id, task_id, agent, kind, project, iid, body, sha256, status, edited}` |
 | | `body` 是 markdown 原文，遮蔽秘密；不是回覆的核准回錯誤 |
 | `GET /api/tasks/{id}/drafts` | MR 任務上 bot 的 draft note：`{total, drafts: [{id, note, truncated, path, line, reply, task_id, task_ended}]}`，最多 20 則 |

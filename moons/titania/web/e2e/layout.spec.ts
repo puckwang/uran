@@ -446,6 +446,28 @@ test("回覆的審查：markdown 的安全預覽 (HTML、圖片、非 https 的�
   await done();
 });
 
+test("回覆審查：編輯後的內容像金鑰時先詢問，取消保留修改，確認後送出", async ({ page }) => {
+  await page.request.get("/__e2e/approvals?reset=1&reply=1");
+  await login(page);
+  await page.goto("/#/approvals");
+  const card = page.locator("article.ap-card").filter({ has: page.getByRole("heading", { name: "回覆審查", exact: true }) });
+  await card.getByRole("button", { name: "審查並核准" }).click();
+  const dlg = page.getByRole("dialog", { name: "審查回覆" });
+  await dlg.getByRole("button", { name: "編輯" }).click();
+  await dlg.getByLabel("回覆內容").fill("格式：\n\nglpat-example");
+  await dlg.getByRole("button", { name: "核准編輯後的回覆" }).click();
+  const ask = page.getByRole("dialog", { name: "內容像金鑰" });
+  await expect(ask).toContainText("回覆第 3 行");
+  await ask.getByRole("button", { name: "取消" }).click();
+  await expect(ask).toHaveCount(0);
+  await expect(dlg.getByLabel("回覆內容")).toHaveValue("格式：\n\nglpat-example");
+  expect(await page.request.get("/__e2e/decided").then((r) => r.json())).toEqual([]);
+  await dlg.getByRole("button", { name: "核准編輯後的回覆" }).click();
+  await ask.getByRole("button", { name: "仍要送出" }).click();
+  await expect(dlg).toBeHidden();
+  expect(await page.request.get("/__e2e/decided").then((r) => r.json())).toEqual([{ id: 30, verb: "approve", text: "格式：\n\nglpat-example" }]);
+});
+
 test("draft note 的來源：別的或已結束任務的標示、只送出本任務的、全部送出時列出可能過時的；鈴鐺提醒待送出", async ({ page }) => {
   const done = await guard(page);
   await login(page);

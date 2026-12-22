@@ -4,7 +4,7 @@
 //! 一律經 daemon 的 oberon 連線，以 bot 的身分讀寫。core 在 oberon 之外再檢查一次：
 //! - 範圍：每一列與詳細的專案 (id 與 oberon 回報的路徑) 要在 `gitlab` 的範圍內，扣掉 `gitlab.exclude`
 //! - 內容：所有字串遮蔽秘密、隱藏字元換成 `�`；作者不在信任名單的標 `untrusted`
-//! - 寫入：留言與描述照 agent 的規則清洗 (含秘密時整則拒絕)；`create_mr` 的分支要以 `gitlab.branch_prefix` 開頭；
+//! - 寫入：留言與描述照 agent 的規則清洗；已設定的秘密一律拒絕，key 形狀要使用者確認 ([`check_keys`])；`create_mr` 的分支要以 `gitlab.branch_prefix` 開頭；
 //!   送出前寫稽核 (`gitlab_web`)，寫不進去就不送
 //!
 //! 清單與詳細快取 [`CACHE_MS`] (merge 狀態未定的概要較短)，寫入後整個清除。追蹤的輪詢見 [`poll`] (daemon 每 [`POLL_EVERY`] 一次)。
@@ -22,6 +22,7 @@ use uran_web_proto::gitlab::{
 use super::Context;
 use super::oberon::Oberon;
 use super::web::{Masker, OpResult, approval_view, audit_first, internal, task_view};
+use super::web_review::{KeyCheck, check_keys};
 use crate::config::GitlabConfig as GitLabConfig;
 use crate::sanitize::{self, Policy};
 use crate::tasks::Store;
@@ -441,19 +442,10 @@ pub(super) fn seen(store: &Store, actor: &Username, a: &GitLabRef) -> OpResult {
     Ok(json!({"recorded": recorded}))
 }
 
-/// 留言與描述的清洗：含秘密 (uran 的秘密與 key 樣式) 時整則拒絕，之後照 agent 的規則清洗 (不加 agent 的前綴)
-fn clean_body(
-    ctx: &Context,
-    mask: &Masker,
-    kind: &str,
-    body: &str,
-    allow_empty: bool,
-) -> std::result::Result<String, String> {
+/// 留言與描述的清洗 (秘密與 key 形狀已由 [`update`] 檢查)：照 agent 的規則清洗 (不加 agent 的前綴)
+fn clean_body(ctx: &Context, kind: &str, body: &str, allow_empty: bool) -> std::result::Result<String, String> {
     if body.is_empty() && allow_empty {
         return Ok(String::new());
-    }
-    if mask.leaks(body) {
-        return Err("the text contains a uran secret or a key; remove it first".into());
     }
     // 清洗規則：啟動時與目前存檔的設定中較嚴格的一方 (同 daemon；收緊立即生效)。讀不到時不送出 (fail closed)
     let saved = crate::config::Config::load(&ctx.home).map_err(|_| "cannot read settings.toml".to_string())?;
@@ -464,6 +456,34 @@ fn clean_body(
         return Err("the text is empty after cleaning".into());
     }
     Ok(out)
+}
+
+/// 操作中使用者寫的文字 (欄位, 內容)：會出現在 GitLab 上的都要列 (新的 [`Action`] 沒有列出就不能編譯)
+fn user_texts(a: &Action) -> Vec<(&'static str, &str)> {
+    match a {
+        Action::Comment { body, .. } => vec![("body", body.as_str())],
+        Action::Edit { title, description, .. } => title
+            .iter()
+            .map(|t| ("title", t.as_str()))
+            .chain(description.iter().map(|d| ("description", d.as_str())))
+            .collect(),
+        Action::CreateMr { branch, title } => vec![("branch", branch.as_str()), ("title", title.as_str())],
+        // 專案已有的 label、username、id、commit、日期、開關
+        Action::Labels { .. }
+        | Action::Resolve { .. }
+        | Action::Reviewers { .. }
+        | Action::Assignees { .. }
+        | Action::Milestone { .. }
+        | Action::Draft { .. }
+        | Action::Approve { .. }
+        | Action::Unapprove { .. }
+        | Action::Merge { .. }
+        | Action::RetryPipeline { .. }
+        | Action::State { .. }
+        | Action::DeleteNote { .. }
+        | Action::DueDate { .. }
+        | Action::Confidential { .. } => Vec::new(),
+    }
 }
 
 /// `gitlab.update`：core 的檢查 → 稽核 → oberon `web_update`
@@ -491,20 +511,25 @@ pub(super) fn update(
         "project_id": a.project.get(),
         "iid": a.iid.get(),
     });
+    // 確認綁定送到哪裡與所有參數 (含公開或 internal)；`updated_at` 只防蓋掉別人的修改，重讀後不必再確認
+    let mut target = json!([kind, a.project.get(), a.iid.get(), action]);
+    if let Some(m) = target[3].as_object_mut() {
+        m.remove("updated_at");
+    }
+    match check_keys(ctx, mask, &user_texts(&a.action), &target, a.confirm.as_ref())? {
+        KeyCheck::Ask(w) => return Ok(json!({"ok": false, "key_warning": w})),
+        KeyCheck::Send(hits) if !hits.is_empty() => fields["key_shapes_confirmed"] = json!(hits),
+        KeyCheck::Send(_) => {}
+    }
     match &a.action {
         Action::Comment { body, .. } => {
-            let b = clean_body(ctx, mask, kind, body.as_str(), false)?;
+            let b = clean_body(ctx, kind, body.as_str(), false)?;
             fields["sha256"] = json!(crate::assets::sha256_hex(b.as_bytes()));
             action["body"] = json!(b);
         }
-        Action::Edit { title, description, .. } => {
-            if let Some(t) = title
-                && mask.leaks(t.as_str())
-            {
-                return Err("the title contains a uran secret or a key; remove it first".into());
-            }
+        Action::Edit { description, .. } => {
             if let Some(d) = description {
-                let b = clean_body(ctx, mask, kind, d.as_str(), true)?;
+                let b = clean_body(ctx, kind, d.as_str(), true)?;
                 action["description"] = json!(b);
             }
             let content = format!(
@@ -519,16 +544,13 @@ pub(super) fn update(
             fields["sha"] = json!(sha.as_str());
             fields["squash"] = json!(squash);
         }
-        Action::CreateMr { branch, title } => {
+        Action::CreateMr { branch, .. } => {
             let prefix = &cfg.branch_prefix;
             if prefix.is_empty()
                 || !branch.as_str().starts_with(prefix.as_str())
                 || branch.as_str().len() <= prefix.len()
             {
                 return Err(format!("the branch must start with gitlab.branch_prefix ({prefix})"));
-            }
-            if mask.leaks(title.as_str()) {
-                return Err("the title contains a uran secret or a key; remove it first".into());
             }
         }
         _ => {}
@@ -888,6 +910,140 @@ mod tests {
         assert_eq!(merges[0]["loosening"], json!(true));
         assert_eq!(merges[1]["result"], json!("ok"));
         assert!(!audit.contains("@alice"), "留言內容不記，只記 SHA-256");
+    }
+
+    /// 使用者送出的文字含 key 形狀：先回位置 (不含內容、不送出、不寫稽核)，帶 `confirm` 才送出並記在稽核。
+    /// 繞過：確認別的內容、別的項目、改成公開、換欄位都要重新確認；已設定的秘密與讀不到秘密時不能確認
+    #[test]
+    fn key_shapes_need_a_confirmation_bound_to_the_content() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let m = Masker::new(&["topsecretvalue".into()]);
+        let all: Log = Default::default();
+        let l = fake(all.clone(), |op, a| match op {
+            "web_watch" => {
+                let it = &a["items"][0];
+                json!({"items": [{"kind": it["kind"], "project_id": it["project_id"], "iid": it["iid"], "gone": false,
+                    "path": "team/api", "user_notes_count": 4, "state": "opened"}]})
+            }
+            _ => json!({"ok": true}),
+        });
+        let sent = || all.lock().unwrap().iter().filter(|(op, _)| op == "web_update").count();
+        let audit = || -> String {
+            std::fs::read_dir(c.home.path(crate::audit::HOST_DIR))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| std::fs::read_to_string(e.path()).unwrap())
+                .collect()
+        };
+        let run = |v: &Value| update(&c, &l, &s, &m, &actor(), &update_of(v.clone()));
+        let with = |v: &Value, k: &str, x: Value| {
+            let mut v = v.clone();
+            v[k] = x;
+            v
+        };
+        let key = concat!("glpat-", "a1B2c3D4e5F6g7H8i9J0");
+        let time = "2026-12-01T00:00:00Z";
+        let note = json!({"kind": "mr", "project": 1, "iid": 2, "action": "comment", "body": format!("see\n{key}"), "internal": true});
+        // 每一種使用者寫的文字都要確認
+        for (v, field, line) in [
+            (note.clone(), "body", 2),
+            (
+                with(&with(&note, "discussion_id", json!("ab12")), "internal", json!(false)),
+                "body",
+                2,
+            ),
+            (
+                json!({"kind": "mr", "project": 1, "iid": 2, "action": "edit", "title": key, "updated_at": time}),
+                "title",
+                1,
+            ),
+            (
+                json!({"kind": "issue", "project": 1, "iid": 2, "action": "edit", "description": format!("\n\n{key}"), "updated_at": time}),
+                "description",
+                3,
+            ),
+            (
+                json!({"kind": "issue", "project": 1, "iid": 2, "action": "create_mr", "branch": "uran/x", "title": key}),
+                "title",
+                1,
+            ),
+            (
+                json!({"kind": "issue", "project": 1, "iid": 2, "action": "create_mr", "branch": format!("uran/{key}"), "title": "t"}),
+                "branch",
+                1,
+            ),
+        ] {
+            let before = (sent(), audit());
+            let r = run(&v).unwrap();
+            assert_eq!(r["ok"], false, "{v}");
+            let w = &r["key_warning"];
+            assert_eq!(w["hits"], json!([{"field": field, "line": line, "kind": "glpat-"}]));
+            assert_eq!(w["total"], 1);
+            assert!(!r.to_string().contains("a1B2c3"), "the key is not echoed: {r}");
+            assert_eq!((sent(), audit()), before, "nothing sent or audited");
+            // 確認後送出
+            let ok = run(&with(&v, "confirm", w["confirm"].clone())).unwrap();
+            assert_eq!(ok["ok"], true, "{ok}");
+            assert_eq!(sent(), before.0 + 1);
+        }
+        let log = audit();
+        assert!(
+            log.contains(r#""key_shapes_confirmed":[{"#) && !log.contains("a1B2c3"),
+            "{log}"
+        );
+        // 綁定內容與目標：任何一項不同都重新確認
+        let ok = run(&note).unwrap()["key_warning"]["confirm"].clone();
+        let n = sent();
+        for other in [
+            with(&note, "body", json!(format!("see\n{key}1"))),
+            with(&note, "body", json!(format!("see \n{key}"))),
+            with(&note, "internal", json!(false)),
+            with(&note, "iid", json!(3)),
+            with(&note, "project", json!(2)),
+            with(&note, "kind", json!("issue")),
+            json!({"kind": "mr", "project": 1, "iid": 2, "action": "edit", "description": note["body"], "updated_at": time}),
+        ] {
+            let r = run(&with(&other, "confirm", ok.clone())).unwrap();
+            assert!(r["key_warning"]["confirm"] != ok && r["ok"] == false, "{other}: {r}");
+        }
+        assert_eq!(sent(), n);
+        // 標題與描述一起送：兩邊的位置都列出；重讀後 updated_at 不同不必再確認
+        let both = json!({"kind": "mr", "project": 1, "iid": 2, "action": "edit", "title": key, "description": key, "updated_at": time});
+        let w = run(&both).unwrap()["key_warning"].clone();
+        assert_eq!(
+            (w["hits"][0]["field"].clone(), w["hits"][1]["field"].clone()),
+            (json!("title"), json!("description"))
+        );
+        let later = with(&both, "updated_at", json!("2026-12-02T00:00:00Z"));
+        assert_eq!(run(&with(&later, "confirm", w["confirm"].clone())).unwrap()["ok"], true);
+        // 位置最多 20 處，總數照實
+        let many = with(&note, "body", json!(vec![key; 25].join("\n")));
+        let w = run(&many).unwrap()["key_warning"].clone();
+        assert_eq!((w["hits"].as_array().unwrap().len(), &w["total"]), (20, &json!(25)));
+        // 已設定的秘密 (daemon 啟動後才設定的也算)：先於警告，帶確認也拒絕
+        let n = sent();
+        let v = with(&note, "body", json!(format!("{key} topsecretvalue")));
+        assert!(run(&v).unwrap_err().contains("uran secret"));
+        assert!(
+            run(&with(&v, "confirm", ok.clone()))
+                .unwrap_err()
+                .contains("uran secret")
+        );
+        crate::secrets::set(&c.home, "github", key).unwrap();
+        for v in [note.clone(), with(&note, "confirm", ok.clone())] {
+            let e = run(&v).unwrap_err();
+            assert!(e.contains("uran secret") && !e.contains("a1B2c3"), "{e}");
+        }
+        // 有秘密讀不到：不能確定它不是已設定的，拒絕
+        crate::secrets::set(&c.home, "github", "another-secret-value").unwrap();
+        assert!(run(&note).is_ok());
+        std::fs::write(crate::secrets::path(&c.home, "github").unwrap(), [0xff, 0xfe]).unwrap();
+        for v in [note.clone(), with(&note, "confirm", ok.clone())] {
+            assert!(run(&v).unwrap_err().contains("cannot be checked"));
+        }
+        assert_eq!(sent(), n);
     }
 
     #[test]

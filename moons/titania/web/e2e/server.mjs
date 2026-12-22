@@ -1146,7 +1146,12 @@ async function handleApi(req, res, url) {
     // 回覆的核准才可帶編輯後的內容 (其他與拒絕只能 {})
     const body = await readBody(req, 200_000);
     const keys = Object.keys(body ?? {});
-    if (keys.some((k) => k !== "text") || (keys.length > 0 && (a.action !== "reply" || m[2] !== "approve" || typeof body.text !== "string"))) return send(res, 400, { error: "invalid value", field: "text" });
+    if (keys.some((k) => k !== "text" && k !== "confirm") || (keys.length > 0 && (a.action !== "reply" || m[2] !== "approve" || typeof body.text !== "string"))) return send(res, 400, { error: "invalid value", field: "text" });
+    // 編輯過的內容含 key 形狀 (假伺服器只認 glpat-)：先回報位置，confirm 綁定內容
+    if (keys.length > 0 && body.text.includes("glpat-") && body.confirm !== sha256(body.text)) {
+      const line = body.text.split("\n").findIndex((l) => l.includes("glpat-")) + 1;
+      return send(res, 409, { error: "the text looks like it contains a key; confirm to send it anyway", key_warning: { confirm: sha256(body.text), hits: [{ field: "reply", line, kind: "glpat-" }], total: 1 } });
+    }
     state.decided.push({ id: a.id, verb: m[2], ...(keys.length > 0 ? { text: body.text } : {}) });
     if (a.action === "reply" && m[2] === "approve") {
       a.status = "approved";

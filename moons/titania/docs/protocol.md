@@ -83,7 +83,7 @@
 - `GET /api/approvals?status=pending|all`：`ApprovalView[]`
 - `POST /api/approvals/{id}/approve|deny`：`{applied}`
     - `applied` 為直接套用的變更說明，沒有時為 `null`
-    - 回覆的核准可帶 `{text}` (`ReplyText`，1..=64 KiB)，送 `approvals.decide` 的 `text`；拒絕只能空 body 或 `{}`
+    - 回覆的核准可帶 `{text, confirm?}` (`ReplyText`，1..=64 KiB；`confirm` 為 64 位小寫 hex)，送 `approvals.decide` 的 `text`、`confirm`；拒絕只能空 body 或 `{}`
 - `GET /api/approvals/{id}/reply`：`ReplyView`：`{id, task_id, agent, kind, project, iid, body, sha256, status, edited}` (op `approvals.reply`)
 - `GET /api/tasks/{id}/drafts`：`DraftList`：`{total, drafts: [{id, note, truncated, path, line, reply, task_id, task_ended}]}`，最多 20 則 (op `tasks.drafts`，讀 GitLab)；`task_id` 為建立的任務 (不知道時 `null`)，`task_ended` 為該任務已取消或失敗
 - `POST /api/tasks/{id}/drafts/publish`：body `{draft_ids}` (看過的 id，1 到 20 個，不重複)；`{published, total, failed?}` (中途失敗時 `failed` 為原因；op `tasks.draft_publish`，args `{id, draft_ids}`)
@@ -172,7 +172,7 @@
     - `GET /api/gitlab/list?kind=&state=&project=&q=&labels=&author=&page=`：`labels` 以逗號分隔
     - `GET /api/gitlab/item?kind=&project=&iid=&section=&page=&q=`；`GET /api/gitlab/mine?tab=`；`GET /api/gitlab/watch`
     - 回應為 core 的結果 (已遮蔽秘密、標示不可信)，以 `proto` 的 `gitlab_view` 嚴格解析後再序列化 (多的欄位、型別不符為 502)
-    - `POST /api/gitlab/update`：core 的結果；`POST /api/gitlab/watch`、`/seen`：`{}`
+    - `POST /api/gitlab/update`：core 的結果 (`confirm` 選用，`comment`、`edit`、`create_mr` 用)；`POST /api/gitlab/watch`、`/seen`：`{}`
     - 可訂閱的 `/api/gitlab/mine`、`/api/gitlab/watch` 每 60 秒抓取一次
 - `POST /api/stream` `{topics: string[]}`：`text/event-stream`；事件見下表
 - **其他 POST**：`{}`，不轉送 core 的結果
@@ -204,6 +204,7 @@
 - **4xx、5xx**：`{error, field?}`
     - `field` 為不合格的欄位：`user`、`password`、`title`、`body`、`domain`、`name`、`ecosystem`、`status`、`source`、`days`、`q`、`page`、`size`、`query`、`changes`、`key`、`value`、`kind`、`agent`、`category`、`origin`、`event`、`service`、`lines`、`minutes`、`packages`、`range`、`topics`
     - 未知欄位、重複的 key、型別等結構不符時，沒有 `field`
+- **內容像金鑰**：409，`{error, key_warning: {confirm, hits: [{field, line, kind}], total}}`；core 的結果帶 `key_warning` 時 (`gitlab.update`、`approvals.decide`)，還沒有執行 (行為見 [docs/web/gitlab.md](../../../docs/web/gitlab.md#內容像金鑰))
 - **core 拒絕**：409，`error` 為 core 的訊息
     - 訊息最多 300 字元
     - 訊息中的控制、bidi、零寬字元換成 `�`，換行換成空白
