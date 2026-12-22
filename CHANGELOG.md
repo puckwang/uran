@@ -66,6 +66,7 @@
 - `transfer_task` 等核准時不再要 Agent 重送；撤回先前的 approve 失敗時告訴 Agent；`comment_on` 存成 draft 時通知你
 - `spawn_thread`、`claim_task`、`transfer_task` 等 GitLab 或容器時，其他 Agent 的 tool 沒有回應
 - Thread 的 clone 失敗後，它的任務仍綁在那個專案；不帶任務的 `push`、`fetch_repo` 的稽核補上專案與任務
+- `draft_issue` 的秘密檢查可用 `%XX` 編碼繞過；`tune_self` 設成相同的值不再用掉每日次數
 - Agent 改名失敗 (例如目的資料夾已存在) 時，它的對話已全部封存
 
 ### Removed

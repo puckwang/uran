@@ -316,7 +316,7 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
 
 /// Agent 經 MCP 的 `tune_self` 調整自己的一個低風險設定 ([`super::self_tune::TUNABLE`])：
 /// 請求要來自這個 Agent 的 Environment (同一個容器內的其他 Agent 仍可冒用，見 docs/security.md)。
-/// 先寫稽核 (`via: mcp`)，再存檔。回傳 (調整前, 調整後)
+/// 先寫稽核 (`via: mcp`)，再存檔；值沒有改變時都不寫。回傳 (調整前, 調整後)
 pub(super) fn agent_self_set(
     ctx: &Context,
     agent: &str,
@@ -338,6 +338,9 @@ pub(super) fn agent_self_set(
     let before = super::self_tune::current(entry, setting);
     super::self_tune::apply(entry, setting, value).map_err(safe)?;
     let after = super::self_tune::current(entry, setting);
+    if before == after {
+        return Ok((before, after));
+    }
     cfg.check().map_err(safe)?;
     crate::audit::Audit::open_host(&ctx.home.root)
         .and_then(|a| {

@@ -9467,14 +9467,18 @@ mod tests {
             log.contains("\"key\":\"agents.dev.compact_tokens\"") && log.contains("\"via\":\"mcp\""),
             "{log}"
         );
+        // 已經是這個值：不寫稽核，不用掉次數
+        let r = tune("dev", Some(&ip), "compact_tokens", json!(150_000));
+        assert_eq!(r["result"]["unchanged"], true, "{r}");
+        assert_eq!(s.self_tunes_since("dev", 0).unwrap(), 1);
         // 每 24 小時 10 次 (第一次已算)
         for n in 0..9 {
             assert!(
-                tune("dev", Some(&ip), "parallel", json!(1 + n % 2))["result"].is_object(),
+                tune("dev", Some(&ip), "parallel", json!(2 - n % 2))["result"].is_object(),
                 "{n}"
             );
         }
-        let r = tune("dev", Some(&ip), "parallel", json!(2));
+        let r = tune("dev", Some(&ip), "parallel", json!(1));
         assert!(r["error"].as_str().unwrap().contains("at most 10"), "{r}");
         assert_eq!(s.self_tunes_since("dev", 0).unwrap(), 10);
         assert_eq!(s.self_tunes_since("other", 0).unwrap(), 0);

@@ -327,6 +327,13 @@ pub fn tune_self(store: &Store, home: &Home, agent: &str, source: Option<&str>, 
     let ctx = Context::with(home.clone(), Config::load_readonly(home)?);
     let (before, after) =
         super::web_agents::agent_self_set(&ctx, agent, source, &a.setting, &a.value, &reason).map_err(Error::new)?;
+    // 已經是這個值：沒有寫設定，也不用掉每日次數
+    if before == after {
+        return Ok(json!({
+            "setting": a.setting, "value": after, "unchanged": true,
+            "tunes_left_today": (TUNES_PER_DAY - store.self_tunes_since(agent, now - DAY_MS)?).max(0),
+        }));
+    }
     store.self_tune_add(agent, &a.setting, &before, &after, &reason, now)?;
     Ok(json!({
         "setting": a.setting, "before": before, "after": after,
@@ -395,11 +402,20 @@ pub fn draft_issue(cfg: &Config, secrets: &[String], host_paths: &[String], a: I
             "refused: the draft contains {why}. Issues are public: keep only metadata (versions, settings, token counts, tool names, sizes), no code, paths or company names"
         )))
     };
-    if sanitize::leaks_secret(&all, secrets) {
-        return refused("a secret");
+    // 秘密：也比對 %XX 解碼後的文字 (解到不再改變，多重編碼也擋)
+    let mut plain = all.clone();
+    loop {
+        if sanitize::leaks_secret(&plain, secrets) {
+            return refused("a secret");
+        }
+        let next = pct_decode(&plain);
+        if next == plain {
+            break;
+        }
+        plain = next;
     }
     // 主機路徑：不分大小寫 (macOS)，也比對 %XX 解碼後的文字
-    let decoded = pct_decode(&lower).to_lowercase();
+    let decoded = plain.to_lowercase();
     if host_paths
         .iter()
         .map(|p| p.trim_end_matches('/').to_lowercase())
@@ -595,6 +611,15 @@ mod tests {
         for (t, b) in [
             ("x", "token s3cr3t-token-value"),
             ("x", "czNjcjN0LXRva2VuLXZhbHVl"),
+            // %XX：一個字元、大小寫的 hex、標題、多重編碼、混著不合法的編碼、結尾
+            ("x", "s3cr3t%2Dtoken-value"),
+            ("x", "s3cr3t%2dtoken%2dvalue"),
+            ("%733cr3t-token-value", "x"),
+            ("x", "s3cr3t%252Dtoken-value"),
+            ("x", "s3cr3t%25252Dtoken-value"),
+            ("x", "%FF%zz s3cr3t-token-valu%65"),
+            ("x", "s%6b-ant-api03-abcdefghijklmnop"),
+            ("x", "see %252FUsers%252Fsomeone%252F.uran"),
             ("x", "s3cr3t-tok en-value"),
             ("x", "see /Users/someone/.uran/settings.toml"),
             ("x", "repo at gitlab.corp.example/team/app"),
