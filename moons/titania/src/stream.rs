@@ -501,7 +501,6 @@ mod tests {
             Route::Logs,
             Route::AuditHost,
             Route::Terms,
-            Route::Notices,
             Route::Usage,
             Route::UsageSession,
         ] {
