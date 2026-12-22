@@ -4,7 +4,7 @@
 import type { ConfigChange, ConfigEntry, SettingValue } from "../api/types";
 import { checkText, type Check } from "./validate";
 
-export type FormSection = "general" | "agent" | "gitlab" | "permissions" | "db" | "webui";
+export type FormSection = "general" | "agent" | "queue" | "gitlab" | "gitlab-mr" | "gitlab-push" | "permissions" | "db" | "webui";
 
 export type Kind = { t: "bool" } | { t: "int" } | { t: "text"; mono?: boolean; check?: (s: string) => Check } | { t: "choice"; options: readonly { value: string; label: string }[] } | { t: "list"; inherit?: boolean }
   /** 選項的子集合 (勾選框)；warn 的選項勾選時顯示警告 */
@@ -48,7 +48,7 @@ export function checkCpus(s: string): Check {
   const n = Number(s);
   return /^[0-9.]+$/.test(s) && /[0-9]/.test(s) && Number.isFinite(n) && n > 0 && n <= 1024 ? null : "大於 0、最多 1024 的數字，例如 4 或 1.5";
 }
-/** 未設定時沿用 `gitlab.trusted_users` 的清單：清空 = 恢復未設定 (送 null) */
+/** 未設定時沿用全域 (`gitlab.trigger_users`、`gitlab.trusted_users`) 的清單：清空 = 恢復未設定 (送 null) */
 const INHERIT_LIST: Kind = { t: "list", inherit: true };
 const choice = (...o: [string, string][]): Kind => ({ t: "choice", options: o.map(([value, label]) => ({ value, label })) });
 const POLICY = choice(["deny", "禁止"], ["ask", "詢問"], ["allow", "允許"]);
@@ -133,6 +133,43 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
   ],
+  // 任務佇列：從 GitLab 建任務 (觸發、觸發者、不受信任的建立者、輪詢) 與誰能接任務；鍵名同 gitlab.*
+  queue: [
+    {
+      title: "從 GitLab 建任務",
+      rows: [
+        { key: "gitlab.allow.review_mr", label: "MR 審查", kind: BOOL },
+        { key: "gitlab.mr.triggers", label: "MR 的觸發", kind: { t: "subset", options: [{ value: "reviewer", label: "指定 reviewer" }, { value: "mention", label: "@bot" }] } },
+        { key: "gitlab.mr.label", label: "MR 的觸發 label", kind: MONO },
+        { key: "gitlab.allow.process_issue", label: "Issue 處理", kind: BOOL },
+        { key: "gitlab.issue.triggers", label: "Issue 的觸發", kind: { t: "subset", options: [{ value: "assignee", label: "指派" }, { value: "mention", label: "@bot" }] } },
+        { key: "gitlab.issue.label", label: "Issue 的觸發 label", kind: MONO },
+      ],
+    },
+    {
+      title: "可觸發的人",
+      rows: [
+        { key: "gitlab.trigger_users", label: "觸發者", kind: LIST },
+        { key: "gitlab.mr.trigger_users", label: "MR 的觸發者", kind: INHERIT_LIST },
+        { key: "gitlab.issue.trigger_users", label: "Issue 的觸發者", kind: INHERIT_LIST },
+      ],
+    },
+    {
+      title: "不受信任的建立者",
+      rows: [
+        { key: "gitlab.mr.allow_untrusted_creators", label: "MR：接受不信任的建立者", kind: BOOL },
+        { key: "gitlab.issue.allow_untrusted_creators", label: "Issue：接受不信任的建立者", kind: BOOL },
+      ],
+    },
+    {
+      title: "輪詢與接手",
+      rows: [
+        { key: "gitlab.poll_interval", label: "輪詢間隔 (秒)", kind: INT },
+        { key: "gitlab.perm.claim", label: "接手未指派的任務", kind: perm("claim") },
+      ],
+    },
+  ],
+  // GitLab：連線、範圍、信任的使用者 (MR、Issue、push、留言在子項目)
   gitlab: [
     {
       title: "連線",
@@ -140,7 +177,6 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "gitlab.enabled", label: "啟用", kind: BOOL },
         { key: "gitlab.url", label: "網址", kind: MONO },
         { key: "gitlab.bot_username", label: "Bot 帳號", kind: MONO },
-        { key: "gitlab.poll_interval", label: "輪詢間隔 (秒)", kind: INT },
         { key: "gitlab.mirror_retention_days", label: "mirror 保留天數", kind: INT },
       ],
     },
@@ -154,19 +190,11 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "gitlab.trusted_users", label: "信任的使用者", kind: LIST },
       ],
     },
-    {
-      title: "建立任務",
-      rows: [
-        { key: "gitlab.allow.review_mr", label: "MR 建立任務", kind: BOOL },
-        { key: "gitlab.allow.process_issue", label: "Issue 建立任務", kind: BOOL },
-      ],
-    },
+  ],
+  "gitlab-mr": [
     {
       title: "MR",
       rows: [
-        { key: "gitlab.mr.triggers", label: "To-Do 觸發", kind: { t: "subset", options: [{ value: "reviewer", label: "指定 reviewer" }, { value: "mention", label: "@bot" }] } },
-        { key: "gitlab.mr.label", label: "觸發 label", kind: MONO },
-        { key: "gitlab.mr.allow_untrusted_creators", label: "接受不信任的建立者", kind: BOOL },
         { key: "gitlab.mr.max_changed_files", label: "變更檔案上限", kind: INT },
         { key: "gitlab.mr.large_mr", label: "超過上限時", kind: choice(["skip", "略過"], ["ask", "詢問"], ["review", "審查"]) },
         { key: "gitlab.mr.max_related", label: "相關 MR 上限", kind: INT },
@@ -176,13 +204,10 @@ export const FORMS: Record<FormSection, Group[]> = {
     },
     {
       title: "Issue",
-      rows: [
-        { key: "gitlab.issue.triggers", label: "To-Do 觸發", kind: { t: "subset", options: [{ value: "assignee", label: "指派" }, { value: "mention", label: "@bot" }] } },
-        { key: "gitlab.issue.label", label: "觸發 label", kind: MONO },
-        { key: "gitlab.issue.allow_untrusted_creators", label: "接受不信任的建立者", kind: BOOL },
-        { key: "gitlab.issue.trusted_users", label: "信任的使用者", kind: INHERIT_LIST },
-      ],
+      rows: [{ key: "gitlab.issue.trusted_users", label: "信任的使用者", kind: INHERIT_LIST }],
     },
+  ],
+  "gitlab-push": [
     {
       title: "Push 的分支",
       rows: [
@@ -192,7 +217,7 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
     {
-      title: "其他",
+      title: "留言與其他",
       rows: [
         { key: "gitlab.comment_visibility", label: "留言可見度", kind: choice(["internal", "內部"], ["public", "公開"]) },
         { key: "gitlab.comment_prefix", label: "留言前綴", kind: MONO },
@@ -206,7 +231,6 @@ export const FORMS: Record<FormSection, Group[]> = {
     {
       title: "GitLab 的操作",
       rows: [
-        { key: "gitlab.perm.claim", label: "接手未指派的任務", kind: perm("claim") },
         { key: "gitlab.perm.clone", label: "Clone、Pull", kind: perm("clone") },
         { key: "gitlab.perm.push", label: "Push", kind: perm("push") },
         { key: "gitlab.perm.push_ci", label: "Push 改到 CI 設定", kind: perm("push_ci", false) },
@@ -221,9 +245,19 @@ export const FORMS: Record<FormSection, Group[]> = {
       title: "例外",
       rows: [
         { key: "gitlab.push_foreign", label: "Push 到別人的分支", kind: PERM3 },
+        { key: "gitlab.push_key_shapes", label: "Push 含 key 形狀", kind: choice(["block", "擋下"], ["notify", "通知"]) },
         { key: "gitlab.force_push", label: "Force push", kind: PERM3 },
         { key: "gitlab.comment_any", label: "對沒接手的 MR、Issue 留言", kind: PERM3 },
         { key: "gitlab.read_mr_out_of_scope", label: "讀取範圍外的 MR", kind: choice(["ask", "詢問"], ["deny", "拒絕"]) },
+      ],
+    },
+    {
+      title: "留言清洗",
+      rows: [
+        { key: "gitlab.comment_filters.mentions", label: "@mention", kind: choice(["trusted", "只有信任名單"], ["users", "任何使用者"], ["any", "不限"]) },
+        { key: "gitlab.comment_filters.refs", label: "跳脫跨專案引用", kind: BOOL },
+        { key: "gitlab.comment_filters.links", label: "GitLab 網址去連結化", kind: BOOL },
+        { key: "gitlab.comment_filters.embeds", label: "擋圖片、HTML、PlantUML", kind: BOOL },
       ],
     },
   ],
@@ -270,7 +304,8 @@ export const HELP: Record<string, string> = {
   "gitlab.exclude.groups": "排除的群組 (含子群組，最多 100)：即使在範圍內也不處理。移除排除項目會放寬。",
   "gitlab.comment_any": "agent 不必接手任務，就能對範圍內任一 MR 或 Issue 留言 (comment_on)。預設詢問：每則留言經 uran 核准；允許時直接送出。留言照常清洗並比對秘密，需要「留言」不是拒絕。往允許改會放寬。",
   "gitlab.read_mr_out_of_scope": "agent 讀取範圍外的 MR：詢問 (每次經 uran 核准) 或拒絕。從拒絕改為詢問會放寬。",
-  "gitlab.trusted_users": "可觸發任務的使用者 (最多 100)；只有他們 @bot 的留言是對 agent 說的話。",
+  "gitlab.trigger_users": "誰的 @bot、觸發 label、指定 reviewer、指派會建立任務 (最多 100)；只有他們 @bot 的留言是對 agent 說的話 (指示)。他們寫的內容也視為可信。預設空白 (沒有人能觸發)；加人屬於放寬。",
+  "gitlab.trusted_users": "誰寫的內容可信 (最多 100)：建立的 MR、Issue 不標為不受信任，留言放進背景資料。只當參考，不是指示，也不能觸發任務 (那是「觸發者」)。",
   "gitlab.allow.review_mr": "GitLab 的 MR (To-Do、label) 建立任務。預設開啟。開啟需確認範圍。",
   "gitlab.allow.process_issue": "GitLab 的 Issue (To-Do、label) 建立任務。預設開啟。",
   "gitlab.perm.claim": "Agent 接手沒有指派給它的任務 (claim_task)。指派給它的不受影響。拒絕時只做指派的任務；詢問時每次經你核准。不受信任的任務一律要核准。預設允許。",
@@ -282,19 +317,26 @@ export const HELP: Record<string, string> = {
   "gitlab.perm.issue_update": "更新接手的 Issue (label、狀態)。預設允許。",
   "gitlab.perm.mr_update": "更新接手的 MR (reviewer 等)。預設詢問。",
   "gitlab.perm.approve": "approve 或 unapprove 接手的 MR。預設詢問。",
+  "gitlab.comment_filters.mentions": "代你或 Agent 發出的留言中的 @：只有信任名單 (觸發者與信任的使用者；預設，最多 3 個)、任何使用者 (@all、@here、子群組仍擋，最多 3 個) 或不限。往寬改會放寬。",
+  "gitlab.comment_filters.refs": "把 proj#1、group/proj!2 這類跨專案引用加上跳脫，避免在其他專案留下系統紀錄。關閉會放寬。",
+  "gitlab.comment_filters.links": "把 GitLab 網址寫成 gitlab[.]example[.]com，避免連結。關閉會放寬；跨專案引用開著時，Issue、MR 網址仍會去連結化。",
+  "gitlab.comment_filters.embeds": "擋圖片與影音嵌入、HTML、PlantUML 等由伺服器渲染的區塊 (會向外部發出請求，可夾帶資料)。關閉會放寬。其他規則還開著時 HTML 仍跳脫 (避免繞過)。行首的 quick action (/merge 等) 與秘密一律處理。",
+  "gitlab.push_key_shapes": "push 的內容有像 key 的字串 (glpat-、PRIVATE KEY 等) 時：擋下 (預設)，或照常 push 並通知你、寫稽核。uran 設定的秘密一律擋下。改為通知會放寬。",
   "gitlab.push_foreign": "push 到不是 bot 建立、也不在分支前綴內的既有分支 (例如 MR 作者的分支)。只接受 fast-forward。預設詢問；往允許改會放寬。",
   "gitlab.mr.triggers": "哪些 GitLab To-Do 會成為任務：把 bot 指定為 reviewer、在 MR 或留言 @bot。預設都開；都關掉時只剩觸發 label 與手動建立。開啟屬於放寬。",
   "gitlab.issue.triggers": "哪些 GitLab To-Do 會成為任務：把 Issue 指派給 bot、在 Issue 或留言 @bot。預設都開；都關掉時只剩觸發 label 與手動建立。開啟屬於放寬。",
   "gitlab.mr.label": "帶這個 label 的 MR 成為任務 (不需 @bot)。預設 ai-review；空白為關閉。",
-  "gitlab.mr.allow_untrusted_creators": "建立者不在信任名單也處理 (任務標為 untrusted)。預設關閉。",
+  "gitlab.mr.allow_untrusted_creators": "建立者不是觸發者或信任的使用者也處理 (任務標為 untrusted)。預設關閉。",
   "gitlab.mr.max_changed_files": "MR 變更檔案數的上限 (1 到 1000)。預設 200。",
   "gitlab.mr.large_mr": "變更檔案超過上限時：略過、詢問 (等待核准) 或照常審查。預設詢問。",
   "gitlab.mr.max_related": "agent 一次請求一併處理的其他 MR 上限 (1 到 20)，每次請求都要核准。預設 5；提高會放寬。",
   "gitlab.mr.comment_draft": "Agent 在 MR 上的留言 (comment、comment_on、request_changes) 存成 bot 的 draft note，由你在任務面板全部送出或刪除；Issue 不受影響。預設關閉；關閉屬於放寬。",
-  "gitlab.mr.trusted_users": "MR 的信任名單；有設定時取代 GitLab 信任的使用者。清空為沿用。",
+  "gitlab.mr.trigger_users": "MR 的觸發者；有設定時取代 GitLab 的觸發者 (沒有人：在終端機設為空字串)。清空為沿用。",
+  "gitlab.mr.trusted_users": "MR 的信任的使用者 (內容可信、只當參考)；有設定時取代 GitLab 信任的使用者。清空為沿用。",
   "gitlab.issue.label": "帶這個 label 的 Issue 成為任務。預設 ai-task；空白為關閉。",
-  "gitlab.issue.allow_untrusted_creators": "建立者不在信任名單也處理 (任務標為 untrusted)。預設關閉。",
-  "gitlab.issue.trusted_users": "Issue 的信任名單；有設定時取代 GitLab 信任的使用者。清空為沿用。",
+  "gitlab.issue.allow_untrusted_creators": "建立者不是觸發者或信任的使用者也處理 (任務標為 untrusted)。預設關閉。",
+  "gitlab.issue.trigger_users": "Issue 的觸發者；有設定時取代 GitLab 的觸發者 (沒有人：在終端機設為空字串)。清空為沿用。",
+  "gitlab.issue.trusted_users": "Issue 的信任的使用者 (內容可信、只當參考)；有設定時取代 GitLab 信任的使用者。清空為沿用。",
   "gitlab.force_push": "不是 fast-forward 的 push：禁止、詢問 (每次經 uran 核准，綁定新舊 commit) 或允許。容器內的 git push --force 也依此設定。預設詢問；放寬需確認。",
   "gitlab.force_push_branches": "可以 force push 的分支 pattern (* 為萬用字元，仍須符合分支前綴)。空白為只有 bot 的分支 (分支前綴*)。",
   "agent.audit_source": "稽核紀錄 (Tool、Prompt、拒絕的操作) 的來源。預設 OpenTelemetry；組織的 Claude Code 設定以自己的 OTel 變數蓋掉 uran 的時候改用 Hook。Hook 的拒絕由事件推得，使用者拒絕的在下一個 prompt 才送出；改為 Hook 屬於放寬。重建 agent 容器後生效 (系統 → 套用)。",

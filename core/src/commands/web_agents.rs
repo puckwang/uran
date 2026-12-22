@@ -55,7 +55,10 @@ fn save_config(ctx: &Context, cfg: Config, rebuild: bool) -> std::result::Result
 /// Agent 的狀態：設定的 Agent，加上已從設定移除、但還有 session 或 claim 中任務的名稱 (`configured: false`)
 pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResult {
     store.expire().map_err(internal)?;
-    let cfg = load_cfg(ctx)?;
+    let mut cfg = load_cfg(ctx)?;
+    if cfg.agents.is_empty() && cfg.pending_migration.is_none() {
+        cfg = ensure_default_agent(ctx)?;
+    }
     let sessions = agent::live_session_list(&ctx.path(crate::home::STATE));
     let open = store.list(false).map_err(internal)?;
     let pending = store.approvals(false).map_err(internal)?;
@@ -75,6 +78,7 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                 .iter()
                 .find(|t| t.claimed_by.as_deref() == Some(name.as_str()) && t.status == Status::Claimed);
             let mine = sessions.iter().filter(|s| &s.agent == name).count();
+            let entry = cfg.agents.get(name);
             // claim 中的任務但沒有執行中的 session：程序已結束 (關閉)，標出卡住的任務。
             // clone、push 建立的 repo 任務只是持有 repo (session 結束後仍保留)，不算卡住
             let work = open.iter().find(|t| {
@@ -103,16 +107,32 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                 sessions: mine as u32,
                 stuck_task: stuck,
                 configured: cfg.agents.contains_key(name),
-                supervises: cfg
-                    .agents
-                    .get(name)
-                    .map(|a| a.supervises.iter().map(|n| mask.field(n)).collect())
+                icon: entry.and_then(|a| a.icon.clone()),
+                modes: entry.map(|a| a.modes.clone()).unwrap_or_default(),
+                coordinates: entry
+                    .map(|a| a.coordinates.iter().map(|n| mask.field(n)).collect())
                     .unwrap_or_default(),
-                icon: cfg.agents.get(name).and_then(|a| a.icon.clone()),
+                thread_depth: entry.map_or(1, |a| a.thread_depth),
+                effort: entry.and_then(|a| a.effort.clone()),
             }
         })
         .collect();
     to_value(views)
+}
+
+/// 沒有任何 Agent 時建立 `default` ([`agent::add_default_agent`])：先寫稽核 (寫不進去就不建立)，回傳存檔後的設定
+fn ensure_default_agent(ctx: &Context) -> std::result::Result<Config, String> {
+    let (_g, _lock, cfg) = write_lock(ctx)?;
+    let mut next = cfg.clone();
+    // 設定本身有錯 (例如手動改壞的 apt_packages) 時不建立，列表照常
+    if !agent::add_default_agent(&mut next) || next.check_savable().is_err() {
+        return Ok(cfg);
+    }
+    let cfg = next;
+    audit_first(ctx, "settings_changed", None, agent::default_agent_audit())?;
+    let fresh = save_config(ctx, cfg, false)?;
+    crate::claude::ensure_agent_settings(&ctx.home, agent::DEFAULT_AGENT).map_err(safe)?;
+    Ok(fresh.cfg)
 }
 
 /// 列表的名稱：設定的 Agent 加上還在使用中 (session、claim 中的任務、待核准) 的名稱；排序、不重複。
@@ -145,9 +165,11 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         environment: a.environment.clone(),
         model: a.model.as_deref().map(|m| mask.field(m)),
         permission_mode: a.permission_mode.clone(),
-        supervises: a.supervises.iter().map(|n| mask.field(n)).collect(),
-        supervisors: supervisors_of(&cfg, name).iter().map(|n| mask.field(n)).collect(),
         coordinates: a.coordinates.iter().map(|n| mask.field(n)).collect(),
+        modes: a.modes.clone(),
+        thread_depth: a.thread_depth,
+        effort: a.effort.clone(),
+        approves: crate::permits::entry_approves(&a),
         icon: a.icon.clone(),
         parallel: a.parallel,
         compact: a.compact,
@@ -162,53 +184,6 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         settings,
         usage: usage_view(ctx, mask, name).unwrap_or_default(),
     })
-}
-
-/// 監督 `name` 的 Agent (依名稱排序)
-pub(super) fn supervisors_of(cfg: &Config, name: &str) -> Vec<String> {
-    cfg.agents
-        .iter()
-        .filter(|(_, a)| a.supervises.iter().any(|s| s == name))
-        .map(|(n, _)| n.clone())
-        .collect()
-}
-
-/// 與 `name` 有關的監督關係 (supervisor, 被監督者)
-fn supervision_pairs(cfg: &Config, name: &str) -> std::collections::BTreeSet<(String, String)> {
-    let mut pairs: std::collections::BTreeSet<_> = supervisors_of(cfg, name)
-        .into_iter()
-        .map(|s| (s, name.to_string()))
-        .collect();
-    if let Some(a) = cfg.agents.get(name) {
-        pairs.extend(a.supervises.iter().map(|t| (name.to_string(), t.clone())));
-    }
-    pairs
-}
-
-/// 讓監督 `name` 的 Agent 正好是 `wanted`：列出的 Agent 的 `supervises` 加入 `name`，其他的移除。
-/// 列出的 Agent 必須已設定 (不會順便建立)；自己、兩層等由 [`Config::check`] 檢查
-fn set_supervisors(
-    cfg: &mut Config,
-    name: &str,
-    wanted: &[uran_web_proto::agents::Name],
-) -> std::result::Result<(), String> {
-    if let Some(w) = wanted.iter().find(|w| !cfg.agents.contains_key(w.as_str())) {
-        return Err(format!("no agent {}", w.as_str()));
-    }
-    for (n, a) in cfg.agents.iter_mut() {
-        let want = wanted.iter().any(|w| w.as_str() == n);
-        // 自己的 `supervises` 已照參數設定：不在這裡移除 (列出自己時由 check 拒絕)
-        if n == name && !want {
-            continue;
-        }
-        let has = a.supervises.iter().any(|s| s == name);
-        if want && !has {
-            a.supervises.push(name.to_string());
-        } else if !want && has {
-            a.supervises.retain(|s| s != name);
-        }
-    }
-    Ok(())
 }
 
 /// 近 7 天的用量；hook 警示：近 24 小時有超過 2 分鐘的 Auto 執行，從它開始後卻沒有任何回報
@@ -269,31 +244,35 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         .map_or(agents::DEFAULT_ENV.to_string(), |x| x.environment.clone());
     // 移到網域或套件較多的 Environment 是放寬 (WebUI 的確認對話框即為 --yes；稽核記 loosening)
     let loosening = envs::moving_loosens(&cfg, &from, a.environment.as_str());
-    let snapshot = |cfg: &Config| {
-        // 新建時以預設值為 before，與既有 Agent 的格式相同
-        let entry = cfg.agents.get(&name).cloned().unwrap_or_default();
-        let mut v = serde_json::to_value(entry).unwrap_or_default();
-        if let Some(o) = v.as_object_mut() {
-            o.insert("supervisors".into(), json!(supervisors_of(cfg, &name)));
-        }
-        v
-    };
+    // 新建時以預設值為 before，與既有 Agent 的格式相同
+    let snapshot =
+        |cfg: &Config| serde_json::to_value(cfg.agents.get(&name).cloned().unwrap_or_default()).unwrap_or_default();
     let before = snapshot(&cfg);
-    let pairs_before = supervision_pairs(&cfg, &name);
     let entry = cfg.agents.entry(name.clone()).or_default();
     entry.environment = a.environment.as_str().to_string();
     entry.model = a.model.as_ref().map(|m| m.as_str().to_string());
     entry.permission_mode = a.permission_mode.as_ref().map(|m| m.as_str().to_string());
-    entry.supervises = a.supervises.items().iter().map(|n| n.as_str().to_string()).collect();
-    set_supervisors(&mut cfg, &name, a.supervisors.items())?;
-    let coordinates_before = cfg.agents.get(&name).map(|e| e.coordinates.clone()).unwrap_or_default();
+    let modes_before = cfg.agents.get(&name).cloned().unwrap_or_default();
     let disabled_before = cfg
         .agents
         .get(&name)
         .map(|e| e.disabled_tools.clone())
         .unwrap_or_default();
     if let Some(entry) = cfg.agents.get_mut(&name) {
-        entry.coordinates = a.coordinates.items().iter().map(|n| n.as_str().to_string()).collect();
+        entry.coordinates = a.coordinates.items().to_vec();
+        // 省略的工作模式、層數、effort 保留原值 (WebUI 只在改過時送)
+        if let Some(m) = &a.modes {
+            entry.modes = m.items().to_vec();
+        }
+        if let Some(d) = a.thread_depth {
+            entry.thread_depth = d.get();
+        }
+        if let Some(e) = &a.effort {
+            entry.effort = e.as_ref().map(|e| e.as_str().to_string());
+        }
+        if let Some(l) = &a.approves {
+            entry.approves = Some(l.items().to_vec());
+        }
         entry.icon = a.icon.as_ref().map(|i| i.as_str().to_string());
         entry.parallel = a.parallel.get();
         entry.compact = a.compact.map(|c| c.get());
@@ -303,18 +282,18 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         entry.subagent_model = a.subagent_model.as_ref().map(|m| m.as_str().to_string());
         entry.read_gate = a.read_gate.map(|g| g.get());
     }
-    // 多了可指揮的 Agent 是放寬：它的對話可以讓那個 Agent 執行回合 (docs/web/threads.md)
-    // 重新打開關掉的內建 tool 也是放寬 (稽核記 loosening)
+    // 開指揮或任務佇列、多了可指揮的 Agent (含改成 *)、Thread 層數變大是放寬：它的對話可以讓那個 Agent 執行回合
+    // (docs/web/threads.md)。重新打開關掉的內建 tool、多了代你核准的請求也是放寬 (稽核記 loosening)
+    let approves_before = crate::permits::entry_approves(&modes_before);
     let loosening = loosening
-        || cfg.agents[&name]
-            .coordinates
+        || modes_before.modes_loosen(&cfg.agents[&name])
+        || crate::permits::entry_approves(&cfg.agents[&name])
             .iter()
-            .any(|c| !coordinates_before.contains(c))
+            .any(|n| !approves_before.contains(n))
         || disabled_before
             .iter()
             .any(|t| !cfg.agents[&name].disabled_tools.contains(t));
     let after = snapshot(&cfg);
-    // 新增監督關係是放寬：supervisor 可以看被監督 Agent 的任務、todo 與 tool 使用，並送建議 (WebUI 先確認)
     // permission mode 改成較寬鬆的 (acceptEdits、auto) 是放寬
     let mode_before = before
         .get("permission_mode")
@@ -322,11 +301,7 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         .map(str::to_string);
     let loosening = loosening
         || agents::permission_mode_rank(a.permission_mode.as_ref().map(|m| m.as_str()))
-            > agents::permission_mode_rank(mode_before.as_deref())
-        || supervision_pairs(&cfg, &name)
-            .difference(&pairs_before)
-            .next()
-            .is_some();
+            > agents::permission_mode_rank(mode_before.as_deref());
     cfg.check().map_err(safe)?;
     audit_first(
         ctx,
@@ -1119,21 +1094,35 @@ pub(super) fn tasks_mr(ctx: &Context, store: &Store, actor: &Username, a: &TaskM
     {
         return Err(format!("no agent {agent}"));
     }
+    if let Some(agent) = agent {
+        super::daemon::require_task_queue(&cfg, agent).map_err(safe)?;
+    }
     if a.project.len() > 255 {
         return Err("invalid project".into());
     }
     let kind = a.kind.as_str();
+    if a.start && agent.is_none() {
+        return Err("choose an agent to start the task".into());
+    }
     // 條款風險：OAuth 多人時不建立新的 GitLab 任務
     crate::terms::Terms::load(&ctx.home).check_new().map_err(|e| e.0)?;
     audit_first(
         ctx,
         "web",
         Some(actor),
-        json!({"op": "tasks.mr", "kind": kind, "project": a.project, "iid": a.iid.get(), "agent": agent}),
+        json!({"op": "tasks.mr", "kind": kind, "project": a.project, "iid": a.iid.get(), "agent": agent,
+               "start": a.start, "loosening": a.start}),
     )?;
     let id = store
         .add_item_request(kind, &a.project, a.iid.get(), agent, a.body.as_str())
         .map_err(safe)?;
+    // 立即開始：任務先保留，等 daemon 向 GitLab 確認範圍與信任；排入分派佇列，確認後由 daemon 開始
+    // (直接開始會因保留中而失敗)
+    if let Some(agent) = agent.filter(|_| a.start) {
+        store
+            .dispatch_add(id, agent, actor.as_str())
+            .map_err(|e| format!("task {id} was created but could not be started: {}", safe(e)))?;
+    }
     Ok(json!({"id": id}))
 }
 
@@ -1145,6 +1134,7 @@ pub(super) fn tasks_dispatch(ctx: &Context, store: &Store, actor: &Username, a: 
     if !cfg.agents.contains_key(agent) {
         return Err(format!("no agent {agent}"));
     }
+    super::daemon::require_task_queue(&cfg, agent).map_err(safe)?;
     // 條款風險：OAuth 多人時不建立新的 GitLab 任務
     crate::terms::Terms::load(&ctx.home).check_new().map_err(|e| e.0)?;
     let items: Vec<Value> = a
@@ -1196,11 +1186,17 @@ pub(super) fn tasks_transfer(ctx: &Context, store: &Store, actor: &Username, a: 
     if !cfg.agents.contains_key(to) {
         return Err(format!("no agent {to}"));
     }
+    // 對方要開著任務佇列 (同指派；不能藉轉移繞過接單的限制)
+    super::daemon::require_task_queue(&cfg, to).map_err(safe)?;
     let t = store
         .get(id_i64(a.id))
         .map_err(internal)?
         .filter(|t| t.status == Status::Claimed)
         .ok_or_else(|| format!("task {} is not claimed", a.id.get()))?;
+    // Thread 的任務跟著 Thread (封存時結束)：不轉移
+    if t.source == "thread" {
+        return Err(format!("task {} {}", a.id.get(), crate::tasks::THREAD_TASK_TRANSFER));
+    }
     // 條款風險：轉移後由對方的任何 session 處理，視同互動 session 接手 (同 agent 的 transfer_task)
     crate::terms::Terms::load(&ctx.home)
         .check_run(&t, false)

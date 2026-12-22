@@ -110,7 +110,7 @@ export function allAlerts(s: AlertSource, now: number = Date.now()): Alert[] {
       tone: "bad",
       at: null,
       text: t.message,
-      go: a ? { label: "前往設定", to: "#/settings/gitlab" } : { label: "查看", to: "#/system" },
+      go: a ? { label: "前往設定", to: "#/settings/queue" } : { label: "查看", to: "#/system" },
       ...(a ? { link: { label: "條款說明", href: TERMS_URL } } : {}),
     });
   }

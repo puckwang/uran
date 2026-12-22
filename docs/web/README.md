@@ -121,7 +121,7 @@ uran start
 - **topic**：下表 `GET` API 的路徑加查詢字串，例如 `/api/logs?service=egress&lines=100`
     - 查詢參數的檢查同該 API
     - 每條 1–32 個，完全相同的重複時 400
-- **抓取間隔**：`/api/approvals`、`/api/pending`、`/api/tasks`、`/api/agents/todos`、`/api/chats`、`/api/chats/events`：3 秒
+- **抓取間隔**：`/api/approvals`、`/api/pending`、`/api/tasks`、`/api/chats`、`/api/chats/events`：3 秒
     - `/api/gitlab/mine`、`/api/gitlab/watch`：60 秒
     - 其他：10 秒
     - WebUI 的寫入成功後，所有 topic 立即重取
@@ -136,7 +136,7 @@ uran start
 
 | API | 查詢參數 |
 |---|---|
-| `/api/overview`、`/api/agents`、`/api/agents/usage`、`/api/agents/todos`、`/api/system`、`/api/auto`、`/api/environments`、`/api/forwards`、`/api/forwards/ports`、`/api/mirrors`、`/api/pending`、`/api/quota`、`/api/learn` | 無 |
+| `/api/overview`、`/api/agents`、`/api/agents/usage`、`/api/system`、`/api/auto`、`/api/environments`、`/api/forwards`、`/api/forwards/ports`、`/api/mirrors`、`/api/pending`、`/api/quota`、`/api/learn` | 無 |
 | `/api/tasks` | `status`、`q` |
 | `/api/approvals`、`/api/chats` | `status` |
 | `/api/chats/events` | `id`、`after` |
@@ -264,7 +264,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 操作 | op |
 |---|---|
 | 查看狀態、Agent、任務、核准、稽核、設定、白名單、秘密是否已設定、版本 | `status`、`agents.list`、`tasks.list`、`approvals.list`、`audit.query`、`config.get`、`network.list`、`packages.list`、`secrets.status`、`version`、`terms.get`、`config.check` (只模擬，不寫入) |
-| 新增、取消任務、送回佇列、指定 MR、批次分派、轉移 | `tasks.add`、`tasks.cancel`、`tasks.requeue`、`tasks.mr`、`tasks.dispatch`、`tasks.transfer` |
+| 新增、取消任務、送回佇列、重新開啟、指定 MR、批次分派、轉移 | `tasks.add`、`tasks.cancel`、`tasks.requeue`、`tasks.reopen`、`tasks.mr`、`tasks.dispatch`、`tasks.transfer` |
 | 核准、拒絕，核准回覆時送出編輯後的內容 | `approvals.decide` |
 | 查看 Agent 提出的回覆 | `approvals.reply` |
 | 查看 MR 任務上 bot 的 draft note | `tasks.drafts` |
@@ -273,7 +273,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 暫停、恢復網路白名單上的網域 | `network.pause` |
 | 修改直接改的設定，提出、取消待確認的提案 | `config.set`、`config.cancel` |
 | 寫入 4 個 Secret | `secrets.set` |
-| 查看系統、Agent 的資源與程序、Agent 的 todo | `system.stats`、`agents.usage`、`agents.todos` |
+| 查看系統、Agent 的資源與程序 | `system.stats`、`agents.usage` |
 | 查看任務詳情、任務回合的狀態 | `tasks.detail`、`auto.status` |
 | 查看稽核摘要與紀錄、主機稽核篩選 | `audit.summary`、`audit.records`、`audit.host` |
 | 查看待處理、log、學習模式狀態與學到的套件 | `pending.list`、`logs.get`、`learn.status`、`learn.review` |
@@ -306,7 +306,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 學習模式的開始、結束、加入勾選的套件 | `learn.start`、`learn.stop`、`learn.apply` |
 | titania 自動送出：登入失敗、CSP 回報、登入、登出、查看、未送出的事件數 | `login.failed`、`csp.report`、`session.login`、`session.logout`、`web.view`、`web.suppressed` |
 
-- 放寬的操作：讓 Agent 修改、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移。
+- 放寬的操作：重新開啟任務、讓 Agent 修改、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移。
 - 放寬的 Environment 修改，稽核記 `loosening: true`。
 - 沒有套用提案的 op。
 - `auto.start` 沒有指定任務或類型的參數。

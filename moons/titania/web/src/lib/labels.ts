@@ -35,12 +35,6 @@ const SERVICE: Record<string, Label> = {
   missing: { text: "未建立", tone: "off" },
 };
 
-const TODO: Record<string, Label> = {
-  doing: { text: "進行中", tone: "run" },
-  open: { text: "待辦", tone: "off" },
-  done: { text: "完成", tone: "ok" },
-};
-
 const CHAT: Record<string, Label> = {
   running: { text: "執行中", tone: "run" },
   waiting: { text: "等你回答", tone: "warn" },
@@ -57,7 +51,6 @@ export const taskLabel = (s: string) => lookup(TASK, s);
 export const approvalLabel = (s: string) => lookup(APPROVAL, s);
 export const agentLabel = (s: string) => lookup(AGENT, s);
 export const serviceLabel = (s: string) => lookup(SERVICE, s);
-export const todoLabel = (s: string) => lookup(TODO, s);
 export const chatLabel = (s: string) => lookup(CHAT, s);
 
 const ENV_CONTAINER: Record<string, Label> = {

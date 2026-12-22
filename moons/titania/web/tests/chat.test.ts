@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ChatEvent, ChatView } from "../src/api/types";
 import {
   noticeLines,
+  ChatCache,
   clampSideWidth,
   nestThreads,
   SIDE_WIDTH,
@@ -431,5 +432,23 @@ describe("權限詢問依 tool 分段", () => {
     expect(permitSections("MultiEdit", JSON.stringify({ file_path: "a", edits: [{ old_string: "x", new_string: "y", extra: 1 }] }))).toBeNull();
     expect(permitSections("MultiEdit", JSON.stringify({ file_path: "a", edits: ["x"] }))).toBeNull();
     expect(permitSections("MultiEdit", JSON.stringify({ file_path: "a", edits: [{ old_string: "x", new_string: "y", replace_all: true }] }))?.map((s) => s.label)).toEqual(["檔案", "取代 1 (全部)", "改成 1"]);
+  });
+});
+
+describe("ChatCache", () => {
+  it("最近開過的對話：LRU、事件太多的不留、清除", () => {
+    const c = new ChatCache<string, number>(2, 3);
+    c.put("a", { chat: "A", events: [1] });
+    c.put("b", { chat: "B", events: [1, 2] });
+    expect(c.get("a")?.chat).toBe("A"); // a 變成最近用的
+    c.put("c", { chat: "C", events: [] });
+    expect([c.get("a")?.chat, c.get("b"), c.get("c")?.chat]).toEqual(["A", undefined, "C"]);
+    // 更新既有的不增加數量；超過事件上限時移除舊的那份 (再開時從頭讀)
+    c.put("a", { chat: "A2", events: [1, 2, 3] });
+    expect([c.size, c.get("a")?.chat]).toEqual([2, "A2"]);
+    c.put("a", { chat: "A3", events: [1, 2, 3, 4] });
+    expect([c.size, c.get("a")]).toEqual([1, undefined]);
+    c.clear();
+    expect(c.size).toBe(0);
   });
 });

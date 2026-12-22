@@ -539,6 +539,51 @@ pub fn ensure_agent(ctx: &mut Context, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// 沒有任何 Agent 時建立的 Agent 名稱
+pub const DEFAULT_AGENT: &str = "default";
+
+/// 沒有任何 Agent 時加入 `default` (Environment `default`，模式：對話＋指揮 (只有自己)，其他為預設)。
+/// 呼叫端持有全域鎖並已重讀設定；有等待確認的遷移時不建立。回傳是否加入 (之後由呼叫端稽核、存檔)
+pub fn add_default_agent(cfg: &mut crate::config::Config) -> bool {
+    if !cfg.agents.is_empty() || cfg.pending_migration.is_some() {
+        return false;
+    }
+    cfg.agents.insert(
+        DEFAULT_AGENT.to_string(),
+        crate::agents::AgentEntry {
+            modes: vec![crate::agents::MODE_COORDINATE.to_string()],
+            ..Default::default()
+        },
+    );
+    true
+}
+
+/// `default` Agent 建立時的稽核欄位
+pub fn default_agent_audit() -> serde_json::Value {
+    serde_json::json!({"key": "agents", "op": "create", "agent": DEFAULT_AGENT,
+                       "modes": [crate::agents::MODE_COORDINATE], "reason": "no agents"})
+}
+
+/// `uran start`：沒有任何 Agent 時建立 `default` ([`add_default_agent`])，稽核 `agents` `create`
+pub fn ensure_default_agent(ctx: &mut Context) -> Result<()> {
+    // 設定本身有錯時不建立，留給後面的檢查回報原本的錯誤 (含修正方式)
+    if !ctx.cfg.agents.is_empty() || ctx.cfg.pending_migration.is_some() || ctx.cfg.check_savable().is_err() {
+        return Ok(());
+    }
+    let _lock = super::policy::lock_and_reload(ctx)?;
+    let mut cfg = ctx.cfg.clone();
+    if !add_default_agent(&mut cfg) {
+        return Ok(());
+    }
+    cfg.check()?;
+    cfg.save(&ctx.home)?;
+    ctx.cfg = cfg;
+    crate::claude::ensure_agent_settings(&ctx.home, DEFAULT_AGENT)?;
+    super::policy::audit(ctx, default_agent_audit());
+    eprintln!("[uran] created agent {DEFAULT_AGENT} (no agents were set up; environment default, chat and coordinate)");
+    Ok(())
+}
+
 /// 刪除 Agent 前的檢查：有執行中的 session、Auto 開啟、claim 中或指定給它的任務時拒絕 (先結束、停止或轉移)
 pub fn check_removable(
     home: &crate::home::Home,
@@ -589,9 +634,8 @@ pub fn remove_agent(
     // WebUI 的對話：回合已結束 (有 session 時已拒絕)，全部結束
     store.chats_close_agent(name)?;
     cfg.agents.remove(name);
-    // 監督它的 supervisor 不再監督它
+    // 指揮它的 Agent 不再指揮它
     for a in cfg.agents.values_mut() {
-        a.supervises.retain(|n| n != name);
         a.coordinates.retain(|n| n != name);
     }
     cfg.check()?;
@@ -603,8 +647,15 @@ pub fn remove_agent(
 pub struct AgentSet<'a> {
     pub model: Option<&'a str>,
     pub permission_mode: Option<&'a str>,
-    pub supervise: Option<&'a str>,
     pub coordinate: Option<&'a str>,
+    pub modes: Option<&'a str>,
+    pub thread_depth: Option<u8>,
+    pub effort: Option<&'a str>,
+}
+
+/// `--modes`：逗號分隔，`chat` 一律開 (略過)；其餘原樣交給設定的檢查 (大小寫、空白不同都拒絕)
+fn mode_list(s: &str) -> Vec<String> {
+    name_list(s).into_iter().filter(|m| m != "chat").collect()
 }
 
 /// 逗號分隔的 Agent 名稱 (空的略過；空字串為清除)
@@ -616,19 +667,23 @@ fn name_list(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// `uran agent <名稱> --model <模型>`、`--permission-mode <mode>`、`--supervise <Agent,…>`、`--coordinate <Agent,…>`：
-/// 沒有設定的 Agent 以預設值建立；設定經 [`crate::config::Config::check`] (模型名稱、permission mode、兩層的監督、
-/// 指揮的 Agent) 後才存檔，並寫稽核。多了可指揮的 Agent 記 `loosening`
+/// `uran agent <名稱> --model <模型>`、`--permission-mode <mode>`、`--coordinate <Agent,…|*>`、`--modes <模式,…>`、
+/// `--thread-depth <N>`、`--effort <值|default>`：沒有設定的 Agent 以預設值建立；設定經
+/// [`crate::config::Config::check`] (模型名稱、permission mode、模式、指揮的 Agent、層數、effort) 後才存檔，並寫稽核。
+/// 開了新的模式、多了可指揮的 Agent (含 `*`)、層數變大、permission mode 變寬記 `loosening`
 pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
     let AgentSet {
         model,
         permission_mode,
-        supervise,
         coordinate,
+        modes,
+        thread_depth,
+        effort,
     } = set;
     let name = parse_name(name)?.to_string();
-    let _lock = super::policy::lock_and_reload(ctx)?;
+    // ensure_agent 自己取全域鎖 (不可重入)：先建立，再取鎖重讀
     ensure_agent(ctx, &name)?;
+    let _lock = super::policy::lock_and_reload(ctx)?;
     let mut cfg = ctx.cfg.clone();
     let entry = cfg
         .agents
@@ -643,19 +698,24 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
     }
     let loosening = crate::agents::permission_mode_rank(entry.permission_mode.as_deref())
         > crate::agents::permission_mode_rank(mode_before.as_deref());
-    if let Some(s) = supervise {
-        entry.supervises = name_list(s);
-    }
-    let mut loosening = loosening;
+    let before = entry.clone();
     if let Some(c) = coordinate {
-        let next = name_list(c);
-        loosening |= next.iter().any(|n| !entry.coordinates.contains(n));
-        entry.coordinates = next;
+        entry.coordinates = name_list(c);
     }
-    let (m, p, s, c) = (
+    if let Some(m) = modes {
+        entry.modes = mode_list(m);
+    }
+    if let Some(d) = thread_depth {
+        entry.thread_depth = d;
+    }
+    if let Some(e) = effort {
+        entry.effort = (e != "default").then(|| e.to_string());
+    }
+    let loosening = loosening || before.modes_loosen(entry);
+    let after = entry.clone();
+    let (m, p, c) = (
         entry.model.clone(),
         entry.permission_mode.clone(),
-        entry.supervises.clone(),
         entry.coordinates.clone(),
     );
     cfg.check()?;
@@ -663,16 +723,22 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
     ctx.cfg = cfg;
     super::policy::audit(
         ctx,
-        serde_json::json!({"key": "agents", "op": "set", "agent": name, "model": m, "permission_mode": p, "supervises": s,
-                           "coordinates": c, "loosening": loosening}),
+        serde_json::json!({"key": "agents", "op": "set", "agent": name, "model": m, "permission_mode": p,
+                           "coordinates": c, "modes": after.modes, "thread_depth": after.thread_depth,
+                           "effort": after.effort, "loosening": loosening}),
     );
-    let list = |v: &[String]| if v.is_empty() { "none".to_string() } else { v.join(", ") };
+    let list = |v: &[String], none: &str| if v.is_empty() { none.to_string() } else { v.join(", ") };
+    let mut shown = vec!["chat".to_string()];
+    shown.extend(after.modes.iter().cloned());
     println!(
-        "agent {name}: model {}, permission mode {}, supervises {}, coordinates {} (applies to the next session)",
+        "agent {name}: modes {}, model {}, effort {}, permission mode {}, coordinates {}, thread depth {} \
+         (applies to the next session)",
+        shown.join(", "),
         m.as_deref().unwrap_or("default"),
+        after.effort.as_deref().unwrap_or("default"),
         p.as_deref().unwrap_or("inherit"),
-        list(&s),
-        list(&c)
+        list(&c, "only itself"),
+        after.thread_depth
     );
     Ok(())
 }
@@ -734,7 +800,7 @@ pub fn check_renamable(
     }
     if store.has_agent_rows(new)? {
         return Err(Error::new(format!(
-            "tasks data of a removed agent named {new} remains (repos or todos); choose another name"
+            "tasks data of a removed agent named {new} remains (repos); choose another name"
         )));
     }
     Ok(())
@@ -761,7 +827,7 @@ fn move_dir(from: &Path, to: &Path) -> Result<bool> {
 }
 
 /// Agent 改名 (呼叫端已持有全域鎖並通過 [`check_renamable`])：搬移 workspace 的資料夾與 Tool 權限，
-/// 改寫設定 (`[agents]`、分派順序) 與 Task List (repo 登記、todo、指定給它的未結束任務)。
+/// 改寫設定 (`[agents]`、分派順序) 與 Task List (repo 登記、指定給它的未結束任務)。
 /// 任一步失敗時還原已搬移的資料夾；已結束的任務、稽核與 Claude 的對話紀錄維持舊名
 pub fn rename_agent(
     home: &crate::home::Home,
@@ -801,7 +867,7 @@ pub fn rename_agent(
     for n in next
         .agents
         .values_mut()
-        .flat_map(|a| a.supervises.iter_mut().chain(a.coordinates.iter_mut()))
+        .flat_map(|a| a.coordinates.iter_mut())
         .filter(|n| *n == old)
     {
         *n = new.to_string();
@@ -1096,6 +1162,35 @@ pub fn live_sessions(state: &Path) -> usize {
 
 #[cfg(test)]
 mod tests {
+    /// default Agent：沒有任何 Agent 時才加入 (對話＋指揮自己、Environment default)；等待確認的遷移時不加
+    #[test]
+    fn default_agent_only_when_there_is_none() {
+        let mut cfg = crate::config::Config::default();
+        assert!(super::add_default_agent(&mut cfg));
+        let a = &cfg.agents["default"];
+        assert_eq!(
+            (a.environment.as_str(), a.modes.clone()),
+            ("default", vec!["coordinate".to_string()])
+        );
+        assert!(a.may_coordinate("default", "default") && !a.tasks_on());
+        cfg.check().unwrap();
+        assert!(!super::add_default_agent(&mut cfg), "already has one");
+        let mut other = crate::config::Config::default();
+        other.agents.insert("solo".into(), Default::default());
+        assert!(!super::add_default_agent(&mut other));
+        assert_eq!(other.agents.len(), 1);
+        let mut pending = crate::config::Config {
+            pending_migration: Some(crate::migrations::Pending {
+                id: 1,
+                name: "x",
+                reason: "y".into(),
+            }),
+            ..Default::default()
+        };
+        assert!(!super::add_default_agent(&mut pending));
+        assert!(pending.agents.is_empty());
+    }
+
     use super::*;
     use crate::engine::Kind;
 

@@ -15,7 +15,7 @@ use uran_web_proto::wire::{self, PackageEntry};
 
 use super::web::{
     Masker, OpResult, apply_settings, audit_first, fresh, host_entry, host_lines, id_i64, internal, load_cfg, paginate,
-    task_view, to_value, write_lock,
+    task_view_in, to_value, write_lock,
 };
 use super::{Context, learn, policy, services};
 use crate::cli::Service;
@@ -388,7 +388,7 @@ pub(super) fn task_detail(ctx: &Context, store: &Store, mask: &Masker, id: wire:
         kind,
         iid,
         repo_url,
-        task: Some(task_view(&t, question, mask)),
+        task: Some(task_view_in(store, &t, question, mask)),
     })
 }
 

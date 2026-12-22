@@ -125,7 +125,7 @@ flowchart LR
 | | | 接收 hook 的用量回報，轉給 core |
 | titania | [`moons/titania`](../moons/titania) | 選用的 WebUI，資料與操作都經 core，見 [WebUI](web/README.md) |
 | oberon | [`moons/oberon`](../moons/oberon) | 選用的 GitLab connector，唯一持有 bot token 的元件 |
-| | | 輪詢 bot 的 To-Do 寫入 Task List，clone MR／Issue 並發留言 |
+| | | 有 Agent 開了任務佇列時輪詢 bot 的 To-Do 寫入 Task List (core 以 `init` 的 `poll`、`set_poll` 開關)，clone MR／Issue 並發留言 |
 | oberon-github | [`moons/oberon`](../moons/oberon)：`oberon github-fetch` | `uran claude add github:…` 時的一次性容器，不持有 token |
 | agent image、compose、設定 | [`runtime/`](../runtime) | 內嵌在 binary，寫到 `~/.uran/build` |
 | egress | [`moons/ariel`](../moons/ariel) | 網域白名單 (Squid)，access log 送稽核 |
@@ -195,6 +195,8 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
 - **session**：`uran agent <名稱>` 在 Agent 所屬 Environment 的容器開 claude
     - WebUI [對話](web/chats.md)的每一回合也是一個 session，由 core daemon 啟動
     - 主對話開的 [Thread](web/threads.md) 也是對話，在 Thread Agent 的 Environment 執行；Agent 之間只經 core 交換文字
+    - 每段 Thread 都有一個任務 (MR、Issue 或自訂)：core 在開始 Thread 前建立 (MR、Issue 經 oberon 讀取並檢查範圍與信任)，由 Thread claim；Thread 封存時結束。Thread 在層數上限內可以再開 Thread
+    - 每個 Agent 的[工作模式](web/modes.md) (對話、指揮、任務佇列) 決定它能不能開 Thread、從佇列接單；miranda 的 tool 清單向 core 問模式
     - 工作目錄是 `/workspace/<名稱>`
     - 帶入 Agent 的 Tool 權限、LSP 與使用者加入的 plugin，對話與任務回合也一樣
     - plugin 名稱只接受英數與 `._-`
@@ -240,7 +242,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
 
 ## Task List
 
-任務、核准、用量回報、稽核的 hook、大檔 Read 的關卡、誘餌檔、訂閱配額、Repo 的狀態與 Supervisor 的設計見 [tasks.md](tasks.md)。WebUI 的[用量分析](web/screens.md#用量分析)由 core 讀 agent 的 transcript (只取 metadata，見 [security.md](security.md))。
+任務、核准、用量回報、稽核的 hook、大檔 Read 的關卡、誘餌檔、訂閱配額、Repo 的狀態的設計見 [tasks.md](tasks.md)。WebUI 的[用量分析](web/screens.md#用量分析)由 core 讀 agent 的 transcript (只取 metadata，見 [security.md](security.md))。
 
 ## GitLab connector (oberon)
 

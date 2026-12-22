@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import { FORMS, HELP, rowsOf } from "../src/lib/settings";
 import { notifyText, shouldNotify, titleFor } from "../src/lib/notify";
 import { checkAgentName, checkEventName, domainOfHost } from "../src/pages/Audit";
-import { todosOf } from "../src/pages/Agents";
-import { todoLabel } from "../src/lib/labels";
 import { pendingText } from "../src/lib/alerts";
 import { checkLearnMinutes } from "../src/pages/Settings";
 import { originLinks, safeLink } from "../src/pages/Tasks";
@@ -84,19 +82,6 @@ describe("輸入檢查", () => {
   it("待處理項目", () => {
     expect(pendingText({ kind: "proposals", count: 2 })).toEqual({ text: "2 個設定變更待確認", to: "#/settings/general" });
     expect(pendingText({ kind: "network_disallowed", count: 1 }).to).toBe("#/settings/network");
-  });
-
-  it("agent 的待辦：只取自己的，進行中在前、同狀態依 id", () => {
-    const t = (agent: string, todo_id: number, status: string) => ({ agent, todo_id, text: "", status, task_id: null, updated: "" });
-    const data = {
-      todos: [t("main", 5, "open"), t("other", 1, "doing"), t("main", 9, "doing"), t("main", 2, "open"), t("main", 7, "doing")],
-    };
-    expect(todosOf(data, "main").map((x) => x.todo_id)).toEqual([7, 9, 2, 5]);
-    expect(todosOf(data, "nobody")).toEqual([]);
-    expect(todosOf(null, "main")).toEqual([]);
-    expect(todoLabel("doing").text).toBe("進行中");
-    expect(todoLabel("open").text).toBe("待辦");
-    expect(todoLabel("done‮").text).toBe("done�");
   });
 
   it("待處理項目：未知種類以清洗後的原文顯示", () => {

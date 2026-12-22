@@ -26,7 +26,11 @@ const ROUTES = [
   "#/audit/daemon",
   "#/settings/general",
   "#/settings/agent",
+  "#/settings/modes",
+  "#/settings/queue",
   "#/settings/gitlab",
+  "#/settings/gitlab-mr",
+  "#/settings/gitlab-push",
   "#/settings/permissions",
   "#/settings/db",
   "#/settings/webui",
@@ -332,8 +336,8 @@ test("任務：前端檢查、新增、取消", async ({ page }) => {
 test("核准：卡片 (核准後移到已處理、導覽的待核准數)", async ({ page }) => {
   const w = await watch(page);
   await login(page);
-  await expect(page.locator(".hdr-cnt")).toHaveText("1");
-  await page.getByRole("banner").getByRole("link", { name: /^核准/ }).click();
+  await expect(page.getByRole("banner").getByRole("link", { name: /^待核准/ })).toHaveAccessibleName("待核准 1");
+  await page.getByRole("banner").getByRole("link", { name: /^待核准/ }).click();
   const card = page.getByRole("article", { name: "改 CI 的 push" });
   await expect(card).toContainText("main · 任務 #12");
   await expect(card).toHaveClass(/ap-high/);
@@ -705,7 +709,7 @@ test("窄螢幕 (< 900px)：篩選列收合、展開後換行，整頁不水平�
   await expectClean(page, w);
 });
 
-test("圓角：所有可見元件都不是膠囊形或圓形 (狀態圓點與 ! / i 圖示除外)", async ({ page }) => {
+test("圓角：所有可見元件都不是膠囊形或圓形 (狀態圓點、Agent 的頭像與 ! / i 圖示除外)", async ({ page }) => {
   const w = await watch(page);
   // 其他測試可能已處理掉待核准：總覽固定回 3 筆待核准，讓導覽的未讀數一定出現
   await page.route("**/api/overview", async (route) => {
@@ -736,7 +740,8 @@ test("圓角：所有可見元件都不是膠囊形或圓形 (狀態圓點與 ! 
       for (const el of document.querySelectorAll("body *")) {
         const r = el.getBoundingClientRect();
         // 狀態圓點 (處理序列的狀態列與卡片)、總覽的 ! / i 圖示 (定案的 demo) 維持正圓
-        if ((el.classList.contains("bd-dot") || el.classList.contains("tipb") || el.classList.contains("sev")) && !includeDots) continue;
+        // Agent 的頭像 (.av) 是圓形
+        if ((el.classList.contains("bd-dot") || el.classList.contains("tipb") || el.classList.contains("sev") || el.classList.contains("av")) && !includeDots) continue;
         check(el, getComputedStyle(el), r.width, r.height, "");
         // 狀態圓點 (.st 的 ::before) 維持正圓
         if (el.classList.contains("st") && !includeDots) continue;
@@ -783,11 +788,11 @@ test("圓角：所有可見元件都不是膠囊形或圓形 (狀態圓點與 ! 
   expect(await pills()).toEqual([]);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "收合導覽" }).click();
-  await expect(page.locator(".hdr-cnt")).toBeVisible();
+  await expect(page.locator(".hdr-st.hot")).toBeVisible();
   expect(await pills()).toEqual([]);
   // 共用的圓角變數
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--radius").trim())).toBe("6px");
-  expect(await page.locator(".hdr-cnt").evaluate((e) => getComputedStyle(e).borderTopLeftRadius)).toBe("6px");
+  expect(await page.locator(".hdr-st.hot").evaluate((e) => getComputedStyle(e).borderTopLeftRadius)).toBe("6px");
   expect(await page.locator(".avatar").evaluate((e) => getComputedStyle(e).borderTopLeftRadius)).toBe("6px");
   // 偵測器自我檢查：不排除狀態圓點時會抓到它 (排除的只有圓點與 ! / i 圖示)
   await page.goto("/#/");
@@ -899,7 +904,6 @@ test("cookie 被 localhost 其他 port 的伺服器拿到：只有 cookie 無法
     ["POST", "/api/approvals/3/approve"],
     ["POST", "/api/settings/network/remove"],
     ["GET", "/api/settings/config"],
-    ["GET", "/api/agents/todos"],
     ["GET", "/api/pending"],
     ["POST", "/api/settings/config"],
     ["POST", "/api/settings/config/cancel"],
@@ -1318,7 +1322,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   // 預設為一般
   await expect(page).toHaveURL(/#\/settings\/general$/);
   const sub = page.getByRole("navigation", { name: "設定" });
-  await expect(sub.getByRole("link")).toHaveText(["一般", "Agent", "GitLab", "權限", "資料庫", "WebUI", "網路白名單", "套件白名單", "私有 registry", "管理 Agent", "管理環境", "Secret", "Claude", "維護", "版本"]);
+  await expect(sub.getByRole("link")).toHaveText(["一般", "工作模式", "任務佇列", "Agent", "GitLab", "MR、Issue", "Push 與留言", "權限", "資料庫", "WebUI", "網路白名單", "套件白名單", "私有 registry", "管理 Agent", "管理環境", "Secret", "Claude", "維護", "版本"]);
   await expect(sub.getByRole("link", { name: "一般" })).toHaveAttribute("aria-current", "page");
   // 不提 CLI 指令、設定鍵與級別
   await expect(page.locator("main")).not.toContainText("uran ");
@@ -1391,8 +1395,10 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   // 離開不詢問
   await sub.getByRole("link", { name: "GitLab" }).click();
   await expect(page.getByRole("region", { name: "範圍", exact: true })).toBeVisible();
-  // 清單
-  const trusted = page.locator(".fcard", { hasText: "範圍" }).getByLabel("信任的使用者");
+  await expect(page.getByRole("region", { name: "範圍", exact: true }).getByLabel("觸發者", { exact: true })).toHaveCount(0);
+  // 清單 (觸發者在任務佇列)
+  await sub.getByRole("link", { name: "任務佇列" }).click();
+  const trusted = page.getByLabel("觸發者", { exact: true });
   // 清單：多行輸入框 (一行一項；也接受空白或逗號分隔)
   await expect(trusted).toHaveValue("alice\nbob");
   expect(await trusted.evaluate((e) => e.tagName)).toBe("TEXTAREA");
@@ -1400,7 +1406,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
   // 儲存成功：GitLab 的設定由 core daemon 啟動時讀入，提示 uran start
   await expect(page.getByRole("status")).toHaveText("已儲存；需要在終端機執行 uran start 才會生效");
-  await expect(page.getByRole("note")).toHaveText("需要在終端機執行 uran start 才會生效：GitLab 信任的使用者。");
+  await expect(page.getByRole("note")).toHaveText("需要在終端機執行 uran start 才會生效：GitLab 觸發者。");
   await expect(trusted).toHaveValue("alice\nbob\ncarol");
   // 鈴鐺的待處理也列出 (core 比對執行中的 daemon 讀入的設定)；沒有按鈕 (要在終端機執行)
   await page.getByRole("banner").getByRole("button", { name: /^待處理/ }).click();
@@ -1611,6 +1617,7 @@ test("Agent：面板的用量 (token、tool 與失敗、skill)；沒有回報的
   const card = (name: string) => page.locator(".acard").filter({ has: page.getByRole("heading", { name, exact: true }) });
   await card("reviewer").getByRole("link", { name: "reviewer 的詳細" }).click();
   const blade = page.locator("main");
+  await page.getByRole("navigation", { name: "Agent 的區塊" }).getByRole("link", { name: "用量" }).click();
   const usage = blade.getByRole("region", { name: "用量" });
   await expect(usage.getByRole("heading")).toContainText("近 7 天");
   await expect(usage.getByRole("table", { name: "Token" }).locator("tbody td")).toHaveText(["claude-x", "12,000", "3,400", "50,000", "800", "9", "—"]);
@@ -1621,40 +1628,36 @@ test("Agent：面板的用量 (token、tool 與失敗、skill)；沒有回報的
   await expect(usage.getByRole("alert")).toHaveCount(0);
   await page.getByRole("navigation", { name: "位置" }).getByRole("link", { name: "Agent" }).click();
   await card("main").getByRole("link", { name: "main 的詳細" }).click();
+  await page.getByRole("navigation", { name: "Agent 的區塊" }).getByRole("link", { name: "用量" }).click();
   await expect(blade.getByRole("region", { name: "用量" }).getByRole("alert")).toContainText("hook 可能沒有作用");
   await expectClean(page, w);
 });
 
-test("Agent：卡片的待辦數、面板的待辦 (進行中在前)，agent 寫的文字只以純文字顯示", async ({ page }) => {
+test("Agent 頁：有程序的 agent 有資源，沒有程序的沒有；沒有待辦與交接的區段", async ({ page }) => {
   const w = await watch(page);
   await login(page);
   await page.goto("/#/agents");
   const card = (name: string) => page.locator(".acard").filter({ has: page.getByRole("heading", { name, exact: true }) });
-  await expect(card("main").locator(".ag-todo-n")).toHaveText("3");
-  await expect(card("auto-1").locator(".ag-todo-n")).toHaveText("0");
-  await expect(card("reviewer").locator(".ag-todo-n")).toHaveText("1");
-  // 有程序的 agent：面板有待辦與資源
+  await expect(page.getByRole("navigation", { name: "檢視" })).toHaveCount(0);
+  // 有程序的 agent：面板有資源
   await card("main").getByRole("link", { name: "main 的詳細" }).click();
   const blade = page.locator("main");
-  const todo = blade.getByRole("region", { name: "待辦" });
-  await expect(todo.getByRole("heading")).toHaveText("待辦 3");
-  await expect(todo.locator("li .chip")).toHaveText(["進行中", "待辦", "待辦"]);
-  await expect(todo.locator("li").first()).toContainText("補上登入流程的整合測試");
-  await expect(todo.locator("li").first().getByRole("link")).toHaveText("#12");
-  await expect(todo.locator("li").nth(2)).toContainText("<img src=x onerror=alert(1)> �gnp.exe�尾");
-  expect(await todo.locator("li").nth(2).innerText()).not.toMatch(/[‪-‮⁦-⁩​-‍⁠﻿]/);
+  await expect(blade.getByRole("region", { name: "待辦" })).toHaveCount(0);
   await expect(blade.getByRole("region", { name: "交接" })).toHaveCount(0);
+  const menu = page.getByRole("navigation", { name: "Agent 的區塊" });
+  await menu.getByRole("link", { name: "程序" }).click();
   await expect(blade.locator("figure.ch-pie")).toHaveCount(2);
   expect(await page.locator("main img, aside img, main script").count()).toBe(0);
-  // 沒有程序 (容器沒在執行) 但有待辦的 agent：面板有設定與待辦，沒有資源
+  // 沒有程序 (容器沒在執行) 的 agent：面板有設定，沒有資源
   await page.goto("/#/agents/reviewer");
   await expect(blade.getByRole("heading", { level: 1 })).toHaveText("reviewer");
-  await expect(blade.getByRole("region", { name: "待辦" }).locator("li")).toHaveCount(1);
+  await expect(menu.getByRole("link", { name: "程序" })).toHaveCount(0);
   await expect(blade.locator("figure.ch-pie")).toHaveCount(0);
-  // 沒有待辦的 agent：仍有待辦區塊 (「沒有待辦」)
-  await page.goto("/#/agents/auto-1");
+  // 沒有程序時 ?section=procs 回到模式
+  await page.goto("/#/agents/reviewer?section=procs");
+  await expect(menu.getByRole("link", { name: "模式" })).toHaveAttribute("aria-current", "page");
+  await page.goto("/#/agents/auto-1?section=procs");
   await expect(blade.getByRole("heading", { level: 1 })).toHaveText("auto-1");
-  await expect(blade.getByRole("region", { name: "待辦" })).toContainText("沒有待辦");
   await expect(blade.getByRole("region", { name: "程序" }).locator("table tbody tr")).toHaveCount(1);
   await expectClean(page, w);
 });
@@ -1662,7 +1665,11 @@ test("Agent：卡片的待辦數、面板的待辦 (進行中在前)，agent 寫
 test("設定：GitLab 的相關 MR 上限 (說明、伺服器拒絕範圍外的值、儲存)", async ({ page }) => {
   const w = await watch(page);
   await login(page);
+  // GitLab 的 MR、Issue 是左側選單的子項目 (沒有頁內的區段導覽)
   await page.goto("/#/settings/gitlab");
+  await expect(page.getByRole("navigation", { name: "區段" })).toHaveCount(0);
+  await page.getByRole("navigation", { name: "設定" }).getByRole("link", { name: "MR、Issue" }).click();
+  await expect(page).toHaveURL(/#\/settings\/gitlab-mr$/);
   const row = page.locator(".frow", { hasText: "相關 MR 上限" });
   const input = page.getByLabel("相關 MR 上限");
   await expect(input).toHaveValue("5");

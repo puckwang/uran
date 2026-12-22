@@ -923,7 +923,7 @@ fn print_terms_warning(st: &crate::terms::Status) {
         eprintln!("[uran] warning: {}", crate::sanitize::terminal_safe(&msg));
         if st.level == crate::terms::Level::Blocked {
             eprintln!(
-                "[uran] see {}; change it with `uran config set gitlab.trusted_users ...`",
+                "[uran] see {}; change it with `uran config set gitlab.trigger_users ...`",
                 crate::terms::LEGAL_URL
             );
         }
@@ -1493,7 +1493,11 @@ pub fn status(ctx: &Context) -> Result<()> {
         Err(_) => println!("core daemon: starting"),
     }
     let gitlab = &ctx.cfg.gitlab;
-    if gitlab.enabled {
+    if gitlab.enabled && !crate::agents::any_tasks(&ctx.cfg.agents) {
+        println!(
+            "gitlab polling: off (no agent has the task queue on: uran agent <name> --modes tasks); GitLab tools still work"
+        );
+    } else if gitlab.enabled {
         println!(
             "{}",
             poll_status(

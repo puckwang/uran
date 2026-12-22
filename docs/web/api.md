@@ -18,10 +18,13 @@
 | `GET /api/usage/session?agent=&session=` | 一個 session 的每次 API 呼叫 (最多 5000 點，超過時取樣)、大的 tool 結果、壓縮與 subagent；`session` 為小寫 hex 與 `-` (8..=64)；只讀這個 Agent 有用量紀錄的 session，其他回 `found: false` |
 | `POST /api/decoy/ack` | 解除 Environment 誘餌檔的鎖：`{name}`，放寬 |
 | | 沒有鎖時拒絕 |
-| `GET /api/agents` | Agent |
-| `GET /api/agents/detail?name=` | Agent 的設定、用量 |
-| `POST /api/agents/save` | 儲存設定：Environment、模型、permission mode、監督的 Agent、Supervisor、可指揮的 Agent (`coordinates`)、頭像的圖示 (`icon`)、同時執行的任務 (`parallel`)、`compact`、`compact_tokens`、`context_1m`、`subagent_model`、`read_gate` |
-| | `icon`、`parallel` 省略時為無、`1`；其餘省略或 `null` 為預設，範圍見 [`agents.<名稱>`](../configuration.md#agents名稱) |
+| `GET /api/agents` | Agent：狀態，與[工作模式](modes.md)的 `modes`、`coordinates`、`thread_depth`、`effort` (設定外的名稱為空、`1`、`null`) |
+| | 工作模式總覽 (Agent × 模式) 與「有沒有 Agent 開任務佇列」(`configured` 且 `modes` 含 `tasks`) 都由這份清單算 |
+| `GET /api/agents/detail?name=` | Agent 的設定 (含 `modes`、`coordinates`、`thread_depth`、`effort`、`approves`；`approves` 沒設時為預設的清單)、用量 |
+| `POST /api/agents/save` | 儲存設定：Environment、模型、permission mode、工作模式 (`modes`)、可指揮的其他 Agent (`coordinates`)、Thread 層數 (`thread_depth`)、`effort`、代你核准的請求 (`approves`)、頭像的圖示 (`icon`)、同時執行的任務 (`parallel`)、`compact`、`compact_tokens`、`context_1m`、`subagent_model`、`read_gate` |
+| | `modes`：`coordinate`、`tasks` (對話不列)；`coordinates`：Agent 名稱 (不含自己) 或 `["*"]`；`thread_depth`：1..=3；`effort`：`low`、`medium`、`high`、`xhigh`、`max`；`approves`：[可代核准的名稱](../configuration.md#agents名稱)，位元組完全相等、不重複，空為關閉 |
+| | `modes`、`thread_depth`、`effort`、`approves` 省略時保留原值 (新建時為空、`1`、預設、預設；`modes`、`thread_depth`、`approves` 不接受 `null`，`effort` 的 `null` 為預設)；`icon`、`parallel` 省略時為無、`1`；其餘省略或 `null` 為預設，範圍見 [`agents.<名稱>`](../configuration.md#agents名稱) |
+| | 開模式、多了可指揮的 Agent (含改成 `*`)、層數變大、多了代你核准的請求為放寬 (稽核記 `loosening`) |
 | `POST /api/agents/file` | 寫入 `CLAUDE.md` 或 Tool 權限：`{name, file: memory\|settings, text, base}`，`base` 為開頁時 `memory_sha256` 或 `settings_sha256`；檔案之後被改過時 409 |
 | `POST /api/agents/delete` | 刪除 Agent：`{name}` |
 | | 有 session、持有或被指定任務時拒絕 |
@@ -36,14 +39,16 @@
 | `POST /api/system/apply` | 重建設定已變更的 Environment 容器，即 `GET /api/system` 的 `outdated` |
 | | 有 session 的等結束後由 daemon 重建 |
 | `GET /api/tasks?status=open\|all&q=` | 任務：最新的 200 筆，新的在前；`q` 篩選標題 (必填，可為空) |
+| | [Thread 的任務](threads.md#任務) 另帶 `chat_id` (執行的 Thread)、`chat_title` (開它的對話的標題，已遮蔽)、`parent` (父任務)；`source` 為 `thread` (自訂) 或 `mr`、`issue` |
 | `POST /api/tasks` | 新增 |
 | `POST /api/tasks/{id}/cancel` | 取消 |
 | `POST /api/tasks/{id}/requeue` | 送回佇列 |
-| `POST /api/tasks/mr` | 由既有的 MR 或 Issue 建立任務：`{kind, project, iid, agent, body}` |
+| `POST /api/tasks/{id}/reopen` | [重新開啟](../tasks.md#重新開啟) `done`、`failed`、`cancelled` 的任務：Thread 的任務取消封存那段 Thread、回到 `claimed`；其他回到佇列。放寬 (稽核記 `loosening`) |
+| `POST /api/tasks/mr` | 由既有的 MR 或 Issue 建立任務：`{kind, project, iid, agent, body, start}`；`start` (選填) 時排入分派佇列，需要 `agent` |
 | | `kind` 省略為 `mr`，`agent` 省略時不指定 |
 | `POST /api/tasks/dispatch` | [批次分派](gitlab.md#批次分派)：`{agent, items: [{kind, project, iid}], body, start}`，`items` 1 到 50 個、不重複；結果逐項列出 |
 | | `start` 為 `true` 時放寬 (排入分派佇列) |
-| `POST /api/tasks/transfer` | 轉移：`{id, to}` |
+| `POST /api/tasks/transfer` | 轉移：`{id, to}`；`to` 沒開任務佇列、任務是 Thread 的任務時拒絕 |
 | `POST /api/tasks/answer` | 回答 agent 的 `ask_human` 提問：`{question_id, text}`，任務重新排隊給提問的 agent |
 | `GET /api/approvals?status=pending\|all`、`POST /api/approvals/{id}/approve\|deny` | 核准 |
 | | 回覆 (`reply`) 的核准可帶 `{text}`：編輯後的內容，body 上限 192 KiB；其他核准與拒絕的 body 只能是 `{}` |
@@ -68,7 +73,6 @@
 | | titania 每分鐘最多轉給 core 10 筆，超過回 429 |
 | `GET /api/system` | 系統：每個容器的資源用量、主機上資料目錄所在磁碟的用量 |
 | `GET /api/agents/usage` | 每個 agent 的 CPU、RAM、Swap、Background 與程序，含所有 Environment 容器 |
-| `GET /api/agents/todos` | 每個 agent 未完成的 todo，唯讀 |
 | `GET /api/tasks/{id}/events` | 任務本身、事件、來源類型，與 MR／Issue、專案的 GitLab 連結 |
 | `/api/chats…` | 對話，見[對話的 API](chats.md#前端-api) |
 | `/api/gitlab/…` | GitLab 頁與總覽的 GitLab widget，見 [GitLab 頁的 API](gitlab.md#前端-api) |
@@ -159,10 +163,6 @@
     - 每個欄位先遮蔽再比對，`total` 也只依遮蔽後的資料計算
     - 不能以關鍵字逐字探測秘密
     - 沒有秘密清單時 prospero 拒絕
-- **agent 寫的 todo：`agents.todos`**：沒有參數
-    - 只回未完成的 todo：`open`、`doing`
-    - 遮蔽秘密、隱藏字元換成 `�`、截到 500 個字元
-    - 合計 ≤ 768 KiB
 - **回覆的核准：`approvals.decide` 帶 `text`**：只用在 `reply` 的核准；先寫稽核，再在同一個 UPDATE 寫入內容、SHA-256 與核准
     - daemon 發出前比對 SHA-256，不符就不發出 (核准改為 `denied`)
     - 核准後立即喚醒 daemon 發出；確定沒送到 GitLab (斷線、限流等) 時每 30 秒重試，到期後停止

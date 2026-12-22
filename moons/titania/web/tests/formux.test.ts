@@ -7,7 +7,7 @@ import { liveCounts } from "../src/components/Shell";
 import { href, parseRoute, taskQuery, TASK_QUERY } from "../src/lib/router";
 import { sortRows } from "../src/lib/sort";
 import { stampOf } from "../src/lib/stamp";
-import { nextSteps, taskValue } from "../src/lib/taskList";
+import { canRequeueTask, nextSteps, taskValue } from "../src/lib/taskList";
 import { decidedLink } from "../src/lib/useDecide";
 import { approvalSorter, sortFor } from "../src/pages/Approvals";
 import { histogramSummary, stripSummary, trendSummary } from "../src/pages/OverviewWidgets";
@@ -101,7 +101,17 @@ describe("失敗任務的下一步", () => {
     expect(nextSteps({ status: "cancelled", result: null }, 0)).toEqual(["requeue", "log"]);
     // 開頭不是 needs a human 的不算
     expect(nextSteps({ status: "failed", result: "x needs a human: y" }, 1)[0]).toBe("requeue");
-    for (const st of ["queued", "claimed", "done", "Failed"]) expect(nextSteps({ status: st, result: "needs a human: x" }, 3)).toEqual([]);
+    for (const st of ["queued", "claimed", "Failed"]) expect(nextSteps({ status: st, result: "needs a human: x" }, 3)).toEqual([]);
+  });
+  it("完成的任務可以重新開啟；Thread 的任務只能重新開啟 (跟著 Thread)", () => {
+    expect(nextSteps({ status: "done", result: "ok" }, 2)).toEqual(["reopen"]);
+    expect(nextSteps({ status: "done", result: null, chat_id: "c" }, 2)).toEqual(["reopen"]);
+    for (const st of ["failed", "cancelled"]) expect(nextSteps({ status: st, result: "auto: timed out after 15 minutes", chat_id: "c" }, 3)).toEqual(["reopen", "log"]);
+    expect(nextSteps({ status: "claimed", result: null, chat_id: "c" }, 3)).toEqual([]);
+    expect(canRequeueTask({ status: "failed", chat_id: null })).toBe(true);
+    expect(canRequeueTask({ status: "cancelled" })).toBe(true);
+    expect(canRequeueTask({ status: "failed", chat_id: "c" })).toBe(false);
+    expect(canRequeueTask({ status: "done", chat_id: null })).toBe(false);
   });
 });
 

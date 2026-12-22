@@ -1,5 +1,6 @@
 // 核准的風險分級 (依 core 的動作名稱) 與摘要的折疊
 
+import type { ApprovalView } from "../api/types";
 import type { IconName } from "../components/Icon";
 
 export type Risk = "high" | "medium" | "low";
@@ -99,4 +100,9 @@ export function groupByTask<T extends { id: number; task_id: number }>(rows: rea
     }
   }
   return out;
+}
+
+/** 對話中顯示的待核准：這個 Agent 的、狀態為 pending，舊的在前 (先到期的先處理) */
+export function chatApprovals(list: readonly ApprovalView[] | null | undefined, agent: string): ApprovalView[] {
+  return (list ?? []).filter((a) => a.agent === agent && a.status === "pending").sort((a, b) => a.id - b.id);
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatView } from "../src/api/types";
-import { boardVisible, needsYou, THREAD_GROUPS } from "../src/components/ThreadBoard";
+import { boardVisible, needsYou, THREAD_GROUPS, threadMeta } from "../src/components/ThreadBoard";
 import { canClose, canReopen, foldLabel, foldRows, hiddenItem, quietItem, spawnedThread, type Item } from "../src/lib/chat";
 
 const t = (state: string) => ({ state }) as unknown as ChatView;
@@ -19,6 +19,11 @@ describe("Thread 面板", () => {
     expect(needsYou([t("idle"), t("review")])).toBe(false);
     expect(needsYou([t("idle"), t("failed")])).toBe(true);
     expect(needsYou([t("waiting")])).toBe(true);
+  });
+  it("卡片的說明：任務 #N · Agent · model · effort，沒有的省略", () => {
+    expect(threadMeta({ task_id: 12, agent: "dev", model: "opus", effort: "high" })).toBe("任務 #12 · dev · opus · high");
+    expect(threadMeta({ task_id: null, agent: "dev", model: null })).toBe("dev");
+    expect(threadMeta({ task_id: 3, agent: "dev", model: "", effort: null })).toBe("任務 #3 · dev");
   });
   it("封存與取消封存", () => {
     expect(["idle", "review", "failed"].every(canClose)).toBe(true);

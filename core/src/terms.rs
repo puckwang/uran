@@ -52,15 +52,16 @@ pub fn auth(home: &Home) -> Auth {
     }
 }
 
-/// 可觸發 GitLab 任務的人：處理中的類型 (`allow.review_mr`、`process_issue`) 實際使用的信任名單
-/// ([`GitlabConfig::trusted_list`]：類型自己的名單有設定時取代全域的) 合併，去掉 bot。
+/// 可觸發 GitLab 任務的人：處理中的類型 (`allow.review_mr`、`process_issue`) 實際使用的觸發者
+/// ([`GitlabConfig::trigger_list`]：類型自己的名單有設定時取代全域的) 合併，去掉 bot。
+/// 信任的使用者 (`trusted_users`) 不能觸發，不算在內。
 /// 只有 ASCII 大小寫不同的視為同一人 (保留第一次出現的寫法)；其他字元 (含外觀相近的) 視為不同的人。
 pub fn triggerers(g: &GitlabConfig) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let lists = ["mr", "issue"]
         .into_iter()
         .filter(|k| g.handles(k))
-        .map(|k| g.trusted_list(k));
+        .map(|k| g.trigger_list(k));
     for name in lists.flatten() {
         let bot = !g.bot_username.is_empty() && name.eq_ignore_ascii_case(&g.bot_username);
         if !bot && !out.iter().any(|x| x.eq_ignore_ascii_case(name)) {
@@ -138,8 +139,8 @@ impl Terms {
     /// oberon 送來的觸發 (新的任務或併入)：OAuth 時觸發者也要在現在的名單 (daemon 啟動後縮減的名單立即生效)
     pub fn check_trigger(&self, kind: &str, author: &str) -> Result<()> {
         self.check_new()?;
-        if self.auth == Auth::Oauth && !self.gitlab.trusted_for(kind, author) {
-            return Err(Error::new(format!("觸發者 {author} 不在現在的信任的使用者")));
+        if self.auth == Auth::Oauth && !self.gitlab.can_trigger(kind, author) {
+            return Err(Error::new(format!("觸發者 {author} 不在現在的觸發者名單")));
         }
         Ok(())
     }
@@ -160,14 +161,14 @@ impl Terms {
         if self.needs_key(task) && !key_loaded {
             return Err(Error::new(KEY_MESSAGE));
         }
-        // OAuth：觸發者仍在信任名單 (主機上 `uran task add` 與 WebUI 建立的沒有觸發者，視為本人)
+        // OAuth：觸發者仍在觸發者名單 (主機上 `uran task add` 與 WebUI 建立的沒有觸發者，視為本人)
         if self.auth == Auth::Oauth
             && task.source == "gitlab"
             && !ext.author.is_empty()
-            && !self.gitlab.trusted_for(&ext.kind, &ext.author)
+            && !self.gitlab.can_trigger(&ext.kind, &ext.author)
         {
             return Err(Error::new(format!(
-                "觸發者 {} 已不在信任的使用者：使用 Claude 訂閱 (OAuth) 時只執行名單內的人觸發的任務",
+                "觸發者 {} 已不在觸發者名單：使用 Claude 訂閱 (OAuth) 時只執行名單內的人觸發的任務",
                 ext.author
             )));
         }
@@ -276,13 +277,35 @@ mod tests {
 
     fn gl(global: &[&str], mr: Option<&[&str]>, issue: Option<&[&str]>) -> GitlabConfig {
         let mut g = GitlabConfig {
-            trusted_users: global.iter().map(|s| s.to_string()).collect(),
+            trigger_users: global.iter().map(|s| s.to_string()).collect(),
             bot_username: "uran-bot".into(),
             ..Default::default()
         };
-        g.mr.trusted_users = mr.map(|l| l.iter().map(|s| s.to_string()).collect());
-        g.issue.trusted_users = issue.map(|l| l.iter().map(|s| s.to_string()).collect());
+        g.mr.trigger_users = mr.map(|l| l.iter().map(|s| s.to_string()).collect());
+        g.issue.trigger_users = issue.map(|l| l.iter().map(|s| s.to_string()).collect());
         g
+    }
+
+    /// 信任的使用者 (內容只當參考) 不能觸發，不算人數；OAuth 時只有觸發者觸發的任務能執行
+    #[test]
+    fn trusted_users_do_not_count_as_triggers() {
+        let mut g = gl(&["alice"], None, None);
+        g.trusted_users = vec!["bob".into(), "carol".into()];
+        g.mr.trusted_users = Some(vec!["dave".into()]);
+        g.issue.trusted_users = Some(vec!["erin".into()]);
+        assert_eq!(triggerers(&g), vec!["alice"]);
+        let t = Terms::new(Auth::Oauth, &g);
+        assert!(!t.blocked() && !t.many());
+        assert!(t.check_trigger("mr", "ALICE").is_ok());
+        for who in ["bob", "dave", "erin", "\u{0430}lice"] {
+            assert!(t.check_trigger("mr", who).is_err(), "{who}");
+            assert!(t.check_run(&task("gitlab", "mr", who), true).is_err(), "{who}");
+        }
+        // 觸發者為空：沒有人能觸發，也不阻擋
+        let mut none = gl(&[], None, None);
+        none.trusted_users = vec!["bob".into(), "carol".into()];
+        assert!(triggerers(&none).is_empty() && !Terms::new(Auth::Oauth, &none).blocked());
+        assert!(Terms::new(Auth::Oauth, &none).check_trigger("mr", "bob").is_err());
     }
 
     fn task(source: &str, kind: &str, author: &str) -> Task {
@@ -309,6 +332,8 @@ mod tests {
             }),
             held: false,
             assignee: None,
+            chat_id: None,
+            parent_task: None,
         }
     }
 

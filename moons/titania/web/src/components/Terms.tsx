@@ -8,7 +8,8 @@ import { Txt } from "./ui";
 
 /** Anthropic 的條款說明 (使用者點了才開；WebUI 不自行連線) */
 export const LEGAL_URL = TERMS_URL;
-export const GITLAB_SETTINGS = "#/settings/gitlab";
+/** 觸發者 (條款風險的對象) 在任務佇列的設定 */
+export const GITLAB_SETTINGS = "#/settings/queue";
 
 /** 停止處理 GitLab 任務 (A、D) */
 export const termsStopped = (t: TermsView | null | undefined) => t?.level === "blocked" || t?.level === "key_missing";

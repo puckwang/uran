@@ -18,7 +18,7 @@ export const WAIT_LIMIT = 12;
 /** 最近完成顯示的筆數 */
 export const DONE_LIMIT = 12;
 
-/** 上方的狀態列 */
+/** 狀態的計數 (頂列) */
 export interface Counts {
   /** Auto 等待中的任務 */
   waiting: number;
@@ -202,12 +202,16 @@ export function compactCount(n: number): string {
   return unit(n / 1_000_000, "M");
 }
 
+/** 使用者指定的 MR、Issue 還在向 GitLab 確認 (core 的 `task_run::CHECKING_ITEM`) */
+export const CHECKING_ITEM = "held (checking the item on GitLab; it starts after the check)";
+
 /** `auto.status` 的等待原因 (core 的 `waiting_reason`)；認不得的照原樣顯示 */
 export function waitReason(reason: string): WaitReason {
   const busy = /\bis busy \(\d+\/\d+/.exec(reason);
   if (busy) return { text: "", attention: false };
   // Agent 名稱可以是 held-*、untrusted-*：比對 core 的完整前綴，Auto 沒開先判斷
   if (reason.endsWith(": auto is off")) return { text: "Auto 沒開", attention: true };
+  if (reason === CHECKING_ITEM) return { text: "正在向 GitLab 確認，之後開始", attention: false };
   if (reason.startsWith("held (")) return { text: "保留中，等你確認", attention: true };
   if (reason.startsWith("untrusted: ")) return { text: "不受信任，等你核准", attention: true };
   if (/rules? match/.test(reason)) return { text: "沒有 Agent 的規則符合", attention: true };
@@ -252,19 +256,23 @@ function byUrgency(x: Ticket, y: Ticket): number {
   return (y.timer?.elapsed ?? -1) - (x.timer?.elapsed ?? -1) || x.key.localeCompare(y.key);
 }
 
+/** 狀態的計數 (頂列與總覽共用)：等待中、處理中、今天完成與失敗由 Auto 狀態，待核准數另外給 */
+export function autoCounts(auto: AutoStatusView, approvals: number): Counts {
+  return {
+    waiting: Math.max(auto.waiting.length, auto.waiting_total),
+    running: auto.agents.reduce((n, a) => n + a.running.length, 0),
+    approvals,
+    done: auto.today_done,
+    failed: auto.today_failed,
+  };
+}
+
 export function buildBoard(auto: AutoStatusView, agents: readonly AgentView[], approvals: readonly ApprovalView[], now: number = Date.now()): Board {
   const pending = approvals.filter((a) => a.status === "pending");
   const finished = auto.finished ?? [];
 
-  const running = auto.agents.flatMap((a) => a.running);
   const slotOf = (r: AutoRunView) => (r.slot > 0 ? r.slot : null);
-  const counts: Counts = {
-    waiting: Math.max(auto.waiting.length, auto.waiting_total),
-    running: running.length,
-    approvals: pending.length,
-    done: auto.today_done,
-    failed: auto.today_failed,
-  };
+  const counts = autoCounts(auto, pending.length);
 
   // 任務卡：每個 Auto 執行一張
   const used = new Set<number>();

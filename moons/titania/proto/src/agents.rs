@@ -111,10 +111,12 @@ impl<'de> Deserialize<'de> for Parallel {
     }
 }
 
-/// `agents.<名稱>.compact_tokens` 的範圍 (自動壓縮的 context 容量，token)
-pub const COMPACT_TOKENS: std::ops::RangeInclusive<u32> = 20_000..=1_000_000;
+/// `agents.<名稱>.compact_tokens` 的範圍 (自動壓縮的 context 容量，token；Claude Code 的下限是 100k)
+pub const COMPACT_TOKENS: std::ops::RangeInclusive<u32> = 100_000..=1_000_000;
+/// `agents.<名稱>.compact_tokens` 省略時的容量 (Claude Code 在 1M 模型的 `auto`)
+pub const DEFAULT_COMPACT_TOKENS: u32 = 400_000;
 
-/// 自動壓縮：0 關閉，1–100 為開始壓縮的 context 百分比 (`agents.<名稱>.compact`)
+/// 自動壓縮：只有 0 (關閉；`agents.<名稱>.compact`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct Compact(u8);
@@ -128,10 +130,10 @@ impl Compact {
 impl<'de> Deserialize<'de> for Compact {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let n = u8::deserialize(d)?;
-        if n <= 100 {
+        if n == 0 {
             Ok(Self(n))
         } else {
-            Err(serde::de::Error::custom("compact must be between 0 and 100"))
+            Err(serde::de::Error::custom("compact must be 0 (off)"))
         }
     }
 }
@@ -248,6 +250,196 @@ impl<'de> Deserialize<'de> for DisabledTools {
             }
         }
         Ok(Self(v))
+    }
+}
+
+/// 工作模式 (`agents.<名稱>.modes`)：`coordinate` (指揮)、`tasks` (任務佇列)。對話一律開，不列 (`docs/web/modes.md`)
+pub const MODES: &[&str] = &["coordinate", "tasks"];
+/// `agents.<名稱>.thread_depth` 的上限 (Thread 最多幾層；預設 1)
+pub const MAX_THREAD_DEPTH: u8 = 3;
+/// `agents.<名稱>.effort` 可用的值 (`CLAUDE_CODE_EFFORT_LEVEL`)
+pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+/// `agents.<名稱>.coordinates` 的「全部 Agent」(單獨一項時才有效)
+pub const COORDINATE_ALL: &str = "*";
+/// `coordinates` 列出的 Agent 上限
+pub const MAX_COORDINATES: usize = 16;
+
+/// 工作模式的清單：每項都在 [`MODES`] (位元組完全相等；大小寫、空白不同都拒絕)，不重複
+pub fn modes_ok(v: &[String]) -> bool {
+    v.len() <= MODES.len()
+        && v.iter()
+            .enumerate()
+            .all(|(i, m)| MODES.contains(&m.as_str()) && !v[..i].contains(m))
+}
+
+/// effort 的值 ([`EFFORTS`] 之一，位元組完全相等)
+pub fn effort_ok(s: &str) -> bool {
+    EFFORTS.contains(&s)
+}
+
+/// 可指揮的 Agent：`["*"]` (全部)，或最多 [`MAX_COORDINATES`] 個不重複的 Agent 名稱 (`*` 不可與名稱混用)
+pub fn coordinates_ok(v: &[String]) -> bool {
+    if v.len() == 1 && v[0] == COORDINATE_ALL {
+        return true;
+    }
+    v.len() <= MAX_COORDINATES
+        && v.iter()
+            .enumerate()
+            .all(|(i, n)| agent_name_ok(n) && !v[..i].contains(n))
+}
+
+/// 工作模式 ([`modes_ok`])
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Modes(Vec<String>);
+
+impl Modes {
+    pub fn items(&self) -> &[String] {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Modes {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Vec::<String>::deserialize(d)?;
+        if modes_ok(&v) {
+            Ok(Self(v))
+        } else {
+            Err(serde::de::Error::custom(
+                "modes must list coordinate or tasks, each once",
+            ))
+        }
+    }
+}
+
+/// Thread 最多幾層 (1 到 [`MAX_THREAD_DEPTH`]；省略為 1)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct ThreadDepth(u8);
+
+impl ThreadDepth {
+    pub fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl Default for ThreadDepth {
+    fn default() -> Self {
+        Self(1)
+    }
+}
+
+impl<'de> Deserialize<'de> for ThreadDepth {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let n = u8::deserialize(d)?;
+        if (1..=MAX_THREAD_DEPTH).contains(&n) {
+            Ok(Self(n))
+        } else {
+            Err(serde::de::Error::custom("thread_depth must be between 1 and 3"))
+        }
+    }
+}
+
+/// effort ([`effort_ok`])
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Effort(String);
+
+impl Effort {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Effort {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        if effort_ok(&s) {
+            Ok(Self(s))
+        } else {
+            Err(serde::de::Error::custom(
+                "effort must be low, medium, high, xhigh or max",
+            ))
+        }
+    }
+}
+
+/// 主對話可以代你核准的 Thread 請求 (`agents.<名稱>.approves`；core 的 `permits::APPROVABLE`)
+pub const APPROVABLE: [&str; 9] = [
+    "comment",
+    "push",
+    "create_mr",
+    "issue_update",
+    "mr_update",
+    "clone",
+    "claim",
+    "transfer",
+    "forward",
+];
+
+/// 代你核准的清單：每項都在 [`APPROVABLE`] (位元組完全相等；大小寫、空白不同都拒絕)，不重複；空為關閉
+pub fn approves_ok(v: &[String]) -> bool {
+    v.len() <= APPROVABLE.len()
+        && v.iter()
+            .enumerate()
+            .all(|(i, a)| APPROVABLE.contains(&a.as_str()) && !v[..i].contains(a))
+}
+
+/// 代你核准的請求 ([`approves_ok`])
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Approves(Vec<String>);
+
+impl Approves {
+    pub fn items(&self) -> &[String] {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Approves {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Vec::<String>::deserialize(d)?;
+        if approves_ok(&v) {
+            Ok(Self(v))
+        } else {
+            Err(serde::de::Error::custom(
+                "approves must list comment, push, create_mr, issue_update, mr_update, clone, claim, transfer or forward, each once",
+            ))
+        }
+    }
+}
+
+/// 選填的欄位：省略為 `None` (保留原值)；有送時必須是值 (`null` 拒絕)
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+/// 選填、可清除的欄位：省略為 `None` (保留原值)，`null` 為 `Some(None)` (清除)
+fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
+/// 可指揮的 Agent ([`coordinates_ok`])
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Coordinates(Vec<String>);
+
+impl Coordinates {
+    pub fn items(&self) -> &[String] {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Coordinates {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Vec::<String>::deserialize(d)?;
+        if coordinates_ok(&v) {
+            Ok(Self(v))
+        } else {
+            Err(serde::de::Error::custom(
+                "coordinates must be [\"*\"] or at most 16 agent names, each once",
+            ))
+        }
     }
 }
 
@@ -419,7 +611,7 @@ pub struct Rename {
     pub to: Name,
 }
 
-/// `agents.save`：新增或更新 Agent (Environment、模型、權限模式、監督與指揮)
+/// `agents.save`：新增或更新 Agent (Environment、模型、權限模式、指揮)
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSave {
@@ -431,25 +623,33 @@ pub struct AgentSave {
     /// `permissions.defaultMode`；`null` 為 settings.json 的值
     #[serde(deserialize_with = "required_permission_mode")]
     pub permission_mode: Option<PermissionMode>,
-    /// 這個 Agent 監督的 Agent (core 的 `MAX_SUPERVISES`)
-    pub supervises: Names<16>,
-    /// 監督這個 Agent 的 Agent (Agent 上限 64)；存檔時更新它們的 `supervises`
-    pub supervisors: Names<64>,
-    /// 這個 Agent 的對話能開 Thread 指揮的 Agent (core 的 `MAX_COORDINATES`，`docs/web/threads.md`)
-    pub coordinates: Names<16>,
+    /// 開了 `coordinate` 時可指揮的其他 Agent：空為只有自己，`["*"]` 為全部 (`docs/web/threads.md`)
+    pub coordinates: Coordinates,
+    /// 工作模式 ([`MODES`])；省略為保留原值 (新建時為只有對話)
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub modes: Option<Modes>,
+    /// Thread 最多幾層；省略為保留原值 (新建時為 1)
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub thread_depth: Option<ThreadDepth>,
+    /// effort ([`EFFORTS`])：省略為保留原值，`null` 為 Claude Code 的預設
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Option<Effort>>,
+    /// 主對話可以代你核准的 Thread 請求 ([`APPROVABLE`])；省略為保留原值 (新建時為 core 的預設)，空為關閉
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub approves: Option<Approves>,
     /// 頭像的圖示；`null` 或省略為名稱的第一個字
     #[serde(default)]
     pub icon: Option<AgentIcon>,
     /// 同時執行的任務回合上限；省略為 1
     #[serde(default)]
     pub parallel: Parallel,
-    /// 自動壓縮 (0 關閉、1–100 門檻)；`null` 或省略為 Claude Code 的預設
+    /// 自動壓縮：0 關閉；`null` 或省略為開啟
     #[serde(default)]
     pub compact: Option<Compact>,
     /// 關掉的內建 tool；省略為不關
     #[serde(default)]
     pub disabled_tools: DisabledTools,
-    /// 自動壓縮的 context 容量 (token)；`null` 或省略為模型的 context
+    /// 自動壓縮的 context 容量 (token)；`null` 或省略為 [`DEFAULT_COMPACT_TOKENS`]
     #[serde(default)]
     pub compact_tokens: Option<CompactTokens>,
     /// `false` 關閉 1M context；`null` 或省略為 Claude Code 的預設
@@ -545,6 +745,9 @@ pub struct TaskMr {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<Name>,
     pub body: Document<{ 64 * 1024 }>,
+    /// 建立後立即開始：排入分派佇列 (同 `tasks.dispatch` 的 `start`)，daemon 向 GitLab 確認後開始；需要 `agent`
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub start: bool,
 }
 
 /// `tasks.dispatch` 一次最多的項目數
@@ -830,25 +1033,33 @@ pub struct AgentDetail {
     pub model: Option<String>,
     /// `permissions.defaultMode`；`None` 為 settings.json 的值
     pub permission_mode: Option<String>,
-    /// 這個 Agent 監督的 Agent
-    pub supervises: Vec<String>,
-    /// 監督這個 Agent 的 Agent
-    pub supervisors: Vec<String>,
-    /// 這個 Agent 的對話能開 Thread 指揮的 Agent
+    /// 開了 `coordinate` 時可指揮的其他 Agent：空為只有自己，`["*"]` 為全部
     pub coordinates: Vec<String>,
+    /// 工作模式 ([`MODES`])；空為只有對話
+    #[serde(default)]
+    pub modes: Vec<String>,
+    /// Thread 最多幾層 (1..=[`MAX_THREAD_DEPTH`])
+    #[serde(default = "one")]
+    pub thread_depth: u8,
+    /// effort ([`EFFORTS`])；`None` 為 Claude Code 的預設
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// 主對話可以代你核准的 Thread 請求 ([`APPROVABLE`]；省略設定時為 core 的預設)
+    #[serde(default)]
+    pub approves: Vec<String>,
     /// 頭像的圖示 ([`AGENT_ICONS`])；`None` 為名稱的第一個字
     #[serde(default)]
     pub icon: Option<String>,
     /// 同時執行的任務回合上限
     #[serde(default = "one")]
     pub parallel: u8,
-    /// 自動壓縮 (0 關閉、1–100 門檻)；`None` 為 Claude Code 的預設
+    /// 自動壓縮：`Some(0)` 關閉；`None` 為開啟
     #[serde(default)]
     pub compact: Option<u8>,
     /// 關掉的內建 tool ([`BUILTIN_TOOLS`])
     #[serde(default)]
     pub disabled_tools: Vec<String>,
-    /// 自動壓縮的 context 容量 (token)；`None` 為模型的 context
+    /// 自動壓縮的 context 容量 (token)；`None` 為 [`DEFAULT_COMPACT_TOKENS`]
     #[serde(default)]
     pub compact_tokens: Option<u32>,
     /// `Some(false)` 關閉 1M context
@@ -1508,7 +1719,9 @@ mod tests {
             (ItemKind::Mr, Some("dev"))
         );
         let t: TaskMr = de(r#"{"kind":"issue","project":"g/p","iid":3,"body":""}"#).unwrap();
-        assert_eq!((t.kind, t.agent), (ItemKind::Issue, None));
+        assert_eq!((t.kind, t.agent, t.start), (ItemKind::Issue, None, false));
+        let t: TaskMr = de(r#"{"project":"g/p","iid":3,"agent":"dev","body":"","start":true}"#).unwrap();
+        assert!(t.start);
         for bad in [
             r#"{"kind":"Issue","project":"g/p","iid":3,"body":""}"#, // 大小寫
             r#"{"kind":"repo","project":"g/p","iid":3,"body":""}"#,  // 其他類型
@@ -1516,6 +1729,8 @@ mod tests {
             r#"{"kind":"mr","kind":"issue","project":"g/p","iid":3,"body":""}"#, // 重複的 key
             r#"{"project":"g/p","iid":3,"agent":null,"x":1,"body":""}"#, // 未知欄位
             r#"{"project":"g/p","iid":3,"agent":"../a","body":""}"#, // agent 名稱
+            r#"{"project":"g/p","iid":3,"body":"","start":1}"#,      // start 的型別
+            r#"{"project":"g/p","iid":3,"body":"","start":"true"}"#,
         ] {
             assert!(de::<TaskMr>(bad).is_err(), "{bad}");
         }
@@ -1603,15 +1818,14 @@ mod tests {
             assert!(de::<ByName>(bad).is_err(), "{bad}");
         }
         let ok = r#"{"name":"rev","environment":"default",
-            "model":"opus","permission_mode":"acceptEdits","supervises":["a","b"],"supervisors":[],"coordinates":["c"]}"#;
+            "model":"opus","permission_mode":"acceptEdits","coordinates":["c"]}"#;
         let a = de::<AgentSave>(ok).unwrap();
         assert_eq!(
             a.permission_mode.as_ref().map(PermissionMode::as_str),
             Some("acceptEdits")
         );
         assert_eq!(a.model.as_ref().map(Model::as_str), Some("opus"));
-        assert_eq!(a.supervises.items().len(), 2);
-        assert_eq!(a.coordinates.items(), [Name::parse("c").unwrap()]);
+        assert_eq!(a.coordinates.items(), ["c"]);
         assert_eq!(a.parallel.get(), 1, "omitted parallel is 1");
         for good in [
             ok.replace("\"opus\"", "null"),
@@ -1622,16 +1836,11 @@ mod tests {
             ok.replace("\"acceptEdits\"", "\"plan\""),
             ok.replace("\"acceptEdits\"", "\"auto\""),
             ok.replace("\"acceptEdits\"", "\"dontAsk\""),
-            ok.replace(
-                "\"supervises\":[\"a\",\"b\"],\"supervisors\":[]",
-                "\"supervises\":[],\"supervisors\":[\"lead\"]",
-            ),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":\"rocket\""),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":null"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":1"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":8"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":0"),
-            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":100"),
             ok.replace(
                 "\"coordinates\":[\"c\"]",
                 "\"coordinates\":[\"c\"],\"disabled_tools\":[]",
@@ -1642,21 +1851,136 @@ mod tests {
             ),
             ok.replace(
                 "\"coordinates\":[\"c\"]",
-                "\"coordinates\":[\"c\"],\"compact_tokens\":20000,\"context_1m\":false,\"subagent_model\":\"sonnet\",\"read_gate\":0",
+                "\"coordinates\":[\"c\"],\"compact_tokens\":100000,\"context_1m\":false,\"subagent_model\":\"sonnet\",\"read_gate\":0",
             ),
             ok.replace(
                 "\"coordinates\":[\"c\"]",
                 "\"coordinates\":[\"c\"],\"compact_tokens\":1000000,\"context_1m\":null,\"subagent_model\":null,\"read_gate\":10000",
             ),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":null"),
+            // 工作模式、層數、effort、全部 Agent
+            ok.replace("[\"c\"]", "[\"*\"]"),
+            ok.replace("[\"c\"]", "[]"),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"modes\":[\"coordinate\",\"tasks\"],\"thread_depth\":3,\"effort\":\"max\"",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"modes\":[],\"thread_depth\":1,\"effort\":null",
+            ),
         ] {
             assert!(de::<AgentSave>(&good).is_ok(), "{good}");
         }
+        let full = de::<AgentSave>(&ok.replace(
+            "\"coordinates\":[\"c\"]",
+            "\"coordinates\":[\"*\"],\"modes\":[\"tasks\"],\"thread_depth\":2,\"effort\":\"xhigh\"",
+        ))
+        .unwrap();
+        assert_eq!(
+            (
+                full.coordinates.items(),
+                full.modes.as_ref().map(Modes::items),
+                full.thread_depth.map(ThreadDepth::get),
+                full.effort.as_ref().map(|e| e.as_ref().map(Effort::as_str))
+            ),
+            (
+                &["*".to_string()][..],
+                Some(&["tasks".to_string()][..]),
+                Some(2),
+                Some(Some("xhigh"))
+            )
+        );
+        // 省略為保留原值 (None)；effort 的 null 為清除 (Some(None))，與省略不同
+        let omitted = de::<AgentSave>(ok).unwrap();
+        assert_eq!(
+            (
+                &omitted.modes,
+                &omitted.thread_depth,
+                &omitted.effort,
+                &omitted.approves
+            ),
+            (&None, &None, &None, &None)
+        );
+        let cleared = de::<AgentSave>(&ok.replace(
+            "\"coordinates\":[\"c\"]",
+            "\"coordinates\":[\"c\"],\"effort\":null,\"modes\":[],\"approves\":[]",
+        ))
+        .unwrap();
+        assert_eq!(cleared.effort, Some(None));
+        assert_eq!(cleared.modes.as_ref().map(|m| m.items().len()), Some(0));
+        assert_eq!(cleared.approves.as_ref().map(|a| a.items().len()), Some(0));
+        // 轉送 core 時省略的欄位仍是省略、null 仍是 null (titania 重新序列化)
+        let wire = serde_json::to_value(&omitted).unwrap();
+        for k in ["modes", "thread_depth", "effort", "approves"] {
+            assert!(wire.get(k).is_none(), "{k} must stay omitted");
+        }
+        let wire = serde_json::to_string(&cleared).unwrap();
+        assert_eq!(de::<AgentSave>(&wire).unwrap(), cleared);
+        let approves = de::<AgentSave>(&ok.replace(
+            "\"coordinates\":[\"c\"]",
+            "\"coordinates\":[\"c\"],\"approves\":[\"comment\",\"push\",\"create_mr\",\"issue_update\",\"mr_update\",\"clone\",\"claim\",\"transfer\",\"forward\"]",
+        ))
+        .unwrap();
+        assert_eq!(approves.approves.unwrap().items(), APPROVABLE);
+        // 工作模式、層數、effort、全部 Agent 的繞過：大小寫、空白、重複、未知、`*` 混在清單、範圍外、型別混淆
+        for extra in [
+            "\"modes\":[\"Coordinate\"]",
+            "\"modes\":[\"coordinate \"]",
+            "\"modes\":[\" tasks\"]",
+            "\"modes\":[\"chat\"]",
+            "\"modes\":[\"tasks\",\"tasks\"]",
+            "\"modes\":[\"tasks\\u200b\"]",
+            "\"modes\":[\"*\"]",
+            "\"modes\":\"tasks\"",
+            "\"modes\":null",
+            "\"thread_depth\":0",
+            "\"thread_depth\":4",
+            "\"thread_depth\":-1",
+            "\"thread_depth\":1.5",
+            "\"thread_depth\":\"2\"",
+            "\"effort\":\"High\"",
+            "\"effort\":\"high \"",
+            "\"effort\":\"ultra\"",
+            "\"effort\":\"\"",
+            "\"effort\":[\"high\"]",
+            "\"thread_depth\":null",
+            // 代你核准：大小寫、空白、未知、重複、不可代核准的動作、型別混淆、null
+            "\"approves\":[\"Comment\"]",
+            "\"approves\":[\"PUSH\"]",
+            "\"approves\":[\"comment \"]",
+            "\"approves\":[\"comment\\u200b\"]",
+            "\"approves\":[\"package\"]",
+            "\"approves\":[\"approve\"]",
+            "\"approves\":[\"force_push\"]",
+            "\"approves\":[\"*\"]",
+            "\"approves\":[\"push\",\"push\"]",
+            "\"approves\":\"push\"",
+            "\"approves\":null",
+            "\"approves\":[1]",
+        ] {
+            let bad = ok.replace("\"coordinates\":[\"c\"]", &format!("\"coordinates\":[\"c\"],{extra}"));
+            assert!(de::<AgentSave>(&bad).is_err(), "{bad}");
+        }
+        for list in [
+            "[\"*\",\"c\"]",
+            "[\"c\",\"*\"]",
+            "[\"*\",\"*\"]",
+            "[\"**\"]",
+            "[\" *\"]",
+            "[\"*\\u200b\"]",
+            "\"*\"",
+        ] {
+            let bad = ok.replace("[\"c\"]", list);
+            assert!(de::<AgentSave>(&bad).is_err(), "{bad}");
+        }
         let sixteen: Vec<String> = (0..16).map(|i| format!("\"a{i}\"")).collect();
         let seventeen = format!("{},\"a16\"", sixteen.join(","));
-        assert!(de::<AgentSave>(&ok.replace("\"a\",\"b\"", &sixteen.join(","))).is_ok());
+        assert!(de::<AgentSave>(&ok.replace("[\"c\"]", &format!("[{}]", sixteen.join(",")))).is_ok());
         for bad in [
-            // Auto 已移除：舊的欄位拒絕
+            // Auto、Supervisor 已移除：舊的欄位拒絕
+            ok.replace("\"coordinates\"", "\"supervises\":[],\"coordinates\""),
+            ok.replace("\"coordinates\"", "\"supervisors\":[],\"coordinates\""),
             ok.replace(
                 "\"environment\":\"default\",",
                 "\"environment\":\"default\",\"concurrency\":2,",
@@ -1694,16 +2018,6 @@ mod tests {
                 "\"permission_mode\":\"acceptEdits\"",
                 "\"permission_mode\":\"plan\",\"permission_mode\":\"bypassPermissions\"",
             ),
-            // 監督：名稱規則、路徑穿越、重複、超過上限、省略、未知欄位
-            ok.replace("[\"a\",\"b\"]", "[\"../a\"]"),
-            ok.replace("[\"a\",\"b\"]", "[\"A\"]"),
-            ok.replace("[\"a\",\"b\"]", "[\"a\",\"a\"]"),
-            ok.replace("[\"a\",\"b\"]", "[\"a \"]"),
-            ok.replace("[\"a\",\"b\"]", "\"a\""),
-            ok.replace("\"a\",\"b\"", &seventeen),
-            ok.replace("\"supervisors\":[]", "\"supervisors\":[\"x\",\"x\"]"),
-            ok.replace(",\"supervisors\":[]", ""),
-            ok.replace("\"supervisors\":[]", "\"supervisors\":[],\"supervised\":[]"),
             // 指揮：名稱規則、路徑穿越、大小寫、bidi、重複、超過上限、型別混淆、省略、重複的 key
             ok.replace("[\"c\"]", "[\"../c\"]"),
             ok.replace("[\"c\"]", "[\"C\"]"),
@@ -1740,6 +2054,10 @@ mod tests {
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":\"2\""),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":null"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":256"),
+            // compact：百分比已移除，只接受 0 (關閉)
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":1"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":70"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":100"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":101"),
             // 關掉的 tool：不認得的名稱、大小寫與空白變形、萬用字元、帶規則、MCP、重複、null 都拒絕
             ok.replace(
@@ -1793,7 +2111,7 @@ mod tests {
             // compact_tokens：範圍外、負數、字串、小數；context_1m：非布林；subagent_model：選項注入、大小寫、空白、bidi
             ok.replace(
                 "\"coordinates\":[\"c\"]",
-                "\"coordinates\":[\"c\"],\"compact_tokens\":19999",
+                "\"coordinates\":[\"c\"],\"compact_tokens\":99999",
             ),
             ok.replace(
                 "\"coordinates\":[\"c\"]",

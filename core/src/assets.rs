@@ -53,7 +53,6 @@ pub const ASSETS: &[Asset] = &[
     asset!("config/hooks/report"),
     asset!("config/hooks/decoy-watch.py"),
     asset!("config/hooks/bash-rules.py"),
-    asset!("config/hooks/guidance"),
     asset!("config/hooks/read-gate"),
     asset!("config/hooks/statusline"),
     asset!("config/hooks/audit"),

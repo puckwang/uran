@@ -6,7 +6,7 @@
 
 | 變更 | 生效 |
 |---|---|
-| 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除信任的人、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`read_mr_out_of_scope`、`large_mr` 變嚴；`max_changed_files` 變小；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push) 都依新的設定檢查，不再符合的任務留在佇列 |
+| 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除觸發者、信任的使用者、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`read_mr_out_of_scope`、`large_mr` 變嚴；`max_changed_files` 變小；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push) 都依新的設定檢查，不再符合的任務留在佇列 |
 | 改變 `url` | 立即停止處理 GitLab，下次 `uran start` 以新的值啟動 |
 | 放寬與其他欄位 (含 `repo_claude.keep` 移除項目) | 下次 `uran start` 生效 |
 | 設定讀不到 | 停止處理 GitLab |
@@ -18,15 +18,22 @@
     - 改變需 `--yes`
 - `gitlab.bot_username` (預設 無)：bot 帳號
     - 改變需 `--yes`
-- `gitlab.trusted_users` (預設 無)：最多 100，可觸發任務
-    - 加人需 `--yes`
+- `gitlab.trigger_users` (預設 無，沒有人能觸發)：觸發者，最多 100
+    - 他們的 @bot、觸發 label、指定 reviewer、指派會建任務或併入既有的任務
     - 只有他們 @bot 的留言是對 agent 說的話
+    - 他們寫的內容也視為可信 (同 `trusted_users`)
+    - 加人需 `--yes`
     - bot 帳號也依名單判斷
     - `bot_username` 在名單內時，agent 開的 MR 指定 bot 審查、或 bot 加的觸發 label 就成為新任務
-- `gitlab.mr.trusted_users`、`gitlab.issue.trusted_users` (預設 未設定)：最多 100
-    - 有設定時這一類完全以它取代 `trusted_users`：觸發者、建立者、`CONTEXT.md` 的文字
+    - [Claude 訂閱的觸發者限制](../tasks.md#claude-訂閱的觸發者限制)只算這份名單
+- `gitlab.trusted_users` (預設 無)：信任的使用者，最多 100
+    - 寫的內容可信：建立的 MR、Issue 不標為 untrusted，留言放進 `DISCUSSION.md`
+    - 只當參考，不是指示：@bot 的留言也不是對 agent 說的話，不能觸發任務
+    - 加人需 `--yes`
+- `gitlab.mr.trigger_users`、`gitlab.issue.trigger_users`、`gitlab.mr.trusted_users`、`gitlab.issue.trusted_users` (預設 未設定)：最多 100
+    - 有設定時這一類完全以它取代全域的同名名單
     - `unset` 後回到全域名單
-    - 空字串表示這一類沒有人可信
+    - 空字串表示這一類沒有人 (觸發者為空時這一類沒有人能觸發)
     - 實際名單多了人需 `--yes`，unset 後變大也算
     - 以 Claude 訂閱 (OAuth) 執行時，三個名單合起來 (不含 bot) 只能有一人，否則停止處理 GitLab 任務：[規則](../tasks.md#claude-訂閱的觸發者限制)
 - `gitlab.projects`、`gitlab.groups` (預設 無)：bot 管的範圍，各最多 100
@@ -86,7 +93,7 @@
 | `comment` | 任務內的留言 (含行內、回覆、`review` 的要求修改與 Reviewed、解決 thread) | 允許 |
 | `issue_update` | Issue 的 label、關閉與重新開啟 | 允許 |
 | `claim` | 接手不是指定給自己的任務 (`claim_task`) | 允許 |
-| `mr_update` | 設定 MR 的 reviewer (只限信任的使用者與 bot) | 詢問 |
+| `mr_update` | 設定 MR 的 reviewer (只限觸發者、信任的使用者與 bot) | 詢問 |
 | `approve` | approve、unapprove MR | 詢問 |
 | `push_ci` | push 改到 CI 設定 (開關跟著 `push`) | 詢問 |
 
@@ -109,11 +116,11 @@
 - `gitlab.mr.label`、`gitlab.issue.label` (預設 `ai-review`、`ai-task`)：觸發 label：範圍內開啟中、帶這個 label 的 MR 或 Issue 成為任務，不需 @bot
     - 空字串關閉，改名需 `--yes`
     - 最後一次加上 label 的人視為觸發者
-    - 觸發者同樣要在 `trusted_users`、Developer 以上、晚於 `since`
+    - 觸發者同樣要在 `trigger_users`、Developer 以上、晚於 `since`
     - 略過草稿 MR、帶 `skip-ai` 的、機密的 Issue
     - MR 的最新 commit 穩定 10 分鐘後才審，同一個 commit 只審一次
     - 每小時最多 20 個
-- `gitlab.mr.allow_untrusted_creators`、`gitlab.issue.allow_untrusted_creators` (預設 `false`)：建立者不在 `trusted_users` 也處理，任務標為 untrusted
+- `gitlab.mr.allow_untrusted_creators`、`gitlab.issue.allow_untrusted_creators` (預設 `false`)：建立者不是觸發者或信任的使用者也處理，任務標為 untrusted
     - 開啟需 `--yes`
 - `gitlab.mr.max_changed_files` (預設 `200`)：1..=1000，提高需 `--yes`
 - `gitlab.mr.max_related` (預設 `5`)：`request_related_mrs` 一次最多幾個 MR，1..=20
@@ -152,6 +159,19 @@
     - `deny`：拒絕；`ask`：每次核准；`allow`：直接推
     - 一律只能 fast-forward；force push 依 `force_push`
     - 放寬需 `--yes`
+- `gitlab.comment_filters`：代 agent 與你 (WebUI) 發出的留言、描述的清洗規則，預設都開；關閉或放寬需 `--yes`，寫稽核 (loosening)
+    - `mentions` (預設 `trusted`)：`trusted` 只有觸發者與信任的使用者、`users` 任何名稱 (`@all`、`@here` 與子群組仍跳脫；頂層群組與使用者無法分辨，會通知群組)、`any` 不限；前兩者最多 3 個
+    - `refs` (預設 `true`)：跳脫跨專案引用 (`proj#1`、`group/proj!2`)
+    - `links` (預設 `true`)：GitLab 網址去連結化 (`gitlab[.]example[.]com`)
+        - 只關閉 `links` 而 `refs` 開著時，Issue、MR 等會成為引用的網址仍去連結化；只保留 `/-/blob|tree|raw|pipelines|jobs|tags|branches/` 的網址
+    - `embeds` (預設 `true`)：擋圖片與影音嵌入、HTML、圍欄的 info string (PlantUML、Kroki 等由伺服器渲染，會向外部發出請求)
+        - 關閉後 HTML 仍跳脫，直到 `refs`、`links` 也關閉且 `mentions = any`：HTML 區塊會改變 GitLab 的區塊切分，讓其他規則被繞過
+    - 不受這些設定影響：行首的 quick action (`/merge` 等) 一律跳脫、含秘密的拒絕、看不見的字元移除
+- `gitlab.push_key_shapes` (預設 `block`)：push 的內容有 key 形狀 (`glpat-`、`PRIVATE KEY` 等) 時
+    - `block`：擋下，錯誤列出位置
+    - `notify`：照常推送；WebUI 核准頁的通知、稽核 (`push_key_shape`) 與總覽的安全事件列出位置，agent 的結果也列出
+    - 已設定的秘密 (`uran secret`) 一律擋下，不受這個設定影響
+    - 改為 `notify` 是放寬，需 `--yes`
 - `gitlab.force_push` (預設 `ask`)：不是 fast-forward 的 push
     - `deny`：拒絕
     - `ask`：每次 `uran approval approve`，核准綁定新的 commit 與被覆蓋的 commit

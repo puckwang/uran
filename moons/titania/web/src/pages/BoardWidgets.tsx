@@ -2,7 +2,7 @@
 // 處理序列為需要處理的與執行中的卡片 (最多兩列，其餘在側邊欄「展開全部」)，等待中的任務用縮小版列在下方；
 // 完成序列第一列為卡片，其餘用縮小版。只在需要處理的卡片上就地核准、拒絕、取消；
 // 點任務在總覽右側開任務面板 (#/?task=<id>)；點 Agent 名稱在側邊欄看 Agent。
-// 狀態列 (等待中、處理中、待核准、已完成、已失敗) 由總覽放在頂端列
+// 狀態 (等待中、處理中、待核准、今天完成、今天失敗) 在頂列 (components/Shell)
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { setRootVar } from "../lib/rootVars";
@@ -14,7 +14,7 @@ import { ReplyReview } from "../components/ReplyReview";
 import { Btn, Confirm, Ii, Tip, Txt } from "../components/ui";
 import type { IconName } from "../components/Icon";
 import { actionIcon, actionLabel, approvalRisk, firstLines } from "../lib/approvals";
-import { ago, APPROVAL_WARN_S, buildBoard, compactCount, earliest, formatUsd, usageTip, keepOrder, originLabel, originText, secondsUntil, workerName, type Counts, type DoneItem, type Ticket, SOURCE_TEXT } from "../lib/board";
+import { ago, APPROVAL_WARN_S, buildBoard, compactCount, earliest, formatUsd, usageTip, keepOrder, originLabel, originText, secondsUntil, workerName, type DoneItem, type Ticket, SOURCE_TEXT } from "../lib/board";
 import { applyCardMin, CARD_MAX, CARD_MIN, CARD_STEP, useCardMin, DONE_MAX, DONE_MIN, useDoneMin } from "../lib/cardWidth";
 import { href } from "../lib/router";
 import { safeLink } from "./Tasks";
@@ -35,35 +35,6 @@ function TaskRef({ id, title }: { id: number; title: string | null }) {
     <a className="bd-task" href={href({ page: "overview", task: id })} title={title ? clean(title) : undefined}>
       <b>#{id}</b> {title ? <Txt value={title} /> : null}
     </a>
-  );
-}
-
-/** 上方的狀態列：依流程排列 (等待 → 處理 → 待核准 → 完成 / 失敗)；0 的項目淡化 */
-export const STATES: { key: keyof Counts; label: string; tone: string; title: string }[] = [
-  { key: "waiting", label: "等待中", tone: "wait", title: "目前等待中的任務" },
-  { key: "running", label: "處理中", tone: "run", title: "目前處理中的任務" },
-  { key: "approvals", label: "待核准", tone: "ask", title: "目前待核准的請求" },
-  { key: "done", label: "已完成", tone: "ok", title: "內完成的任務" },
-  { key: "failed", label: "已失敗", tone: "bad", title: "內失敗的任務" },
-];
-
-/** 點一個狀態：在側邊欄列出該狀態的任務；`range` 為完成、失敗的時間範圍 (例「1 小時」) */
-export function StateBar({ counts, onOpen, range }: { counts: Counts; onOpen: (key: keyof Counts) => void; range: string }) {
-  return (
-    <ul className="bd-states" aria-label="狀態">
-      {STATES.map((s) => {
-        const n = counts[s.key];
-        const title = s.key === "done" || s.key === "failed" ? `${range}${s.title}` : s.title;
-        return (
-          <li key={s.key} className={n === 0 ? "bd-state zero" : "bd-state"}>
-            <button type="button" className="bd-state-b" title={title} onClick={() => onOpen(s.key)}>
-              <i className={`bd-dot ${s.tone}`} aria-hidden="true" />
-              {s.label} <b>{n}</b>
-            </button>
-          </li>
-        );
-      })}
-    </ul>
   );
 }
 

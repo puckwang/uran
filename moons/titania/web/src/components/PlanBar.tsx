@@ -1,9 +1,9 @@
-// 對話頂端的計畫進度 (docs/web/chats.md#計畫)：完成數、進度條與進行中的項目；點開列出所有項目
+// 計畫 (docs/web/chats.md#計畫)：對話頂端的完成數、進度條與進行中的項目 (點開列出所有項目)；勾選清單 (主對話的 Thread 卡片與 Thread 面板共用)
 import { useState } from "react";
-import type { PlanView } from "../api/types";
+import type { PlanStep, PlanView } from "../api/types";
 import { Icon } from "./Icon";
 import { Txt } from "./ui";
-import { planProgress, stepLabel } from "../lib/plan";
+import { planProgress, stepLabel, stepState } from "../lib/plan";
 
 export function PlanMeter({ plan, label = true }: { plan: PlanView | null | undefined; label?: boolean }) {
   const p = planProgress(plan);
@@ -34,19 +34,32 @@ export function PlanBar({ plan, id }: { plan: PlanView | null | undefined; id: s
         <span className="plan-cur">{p.current !== null ? <Txt value={p.current} /> : p.done === p.total ? "全部完成" : ""}</span>
         <Icon name={open ? "up" : "down"} size={14} />
       </button>
-      {open && (
-        <ol id={list} className="plan-list">
-          {plan.steps.map((s, i) => (
-            <li key={i} className={`plan-s ${s.status === "completed" || s.status === "in_progress" ? s.status : "pending"}`}>
-              <span className="plan-i" title={stepLabel(s.status)}>
-                {s.status === "completed" ? <Icon name="check" size={12} /> : null}
-              </span>
-              <span className="sr-only">{stepLabel(s.status)}：</span>
-              <Txt value={s.text} />
-            </li>
-          ))}
-        </ol>
-      )}
+      {open && <PlanSteps steps={plan.steps} id={list} />}
     </div>
+  );
+}
+
+/**
+ * 計畫的勾選清單：完成的打勾加刪除線、進行中的轉圈 (減少動態時不轉)、未開始的空心圈；
+ * 狀態以文字給螢幕閱讀器 (圖示只是裝飾)
+ */
+export function PlanSteps({ steps, id, className }: { steps: readonly PlanStep[]; id?: string; className?: string }) {
+  return (
+    <ol id={id} className={className ? `plan-list ${className}` : "plan-list"}>
+      {steps.map((s, i) => {
+        const st = stepState(s.status);
+        return (
+          <li key={i} className={`plan-s ${st}`}>
+            <span className="plan-i" aria-hidden="true" title={stepLabel(st)}>
+              {st === "completed" ? <Icon name="check" size={12} /> : null}
+            </span>
+            <span className="sr-only">{stepLabel(st)}：</span>
+            <span className="plan-x">
+              <Txt value={s.text} />
+            </span>
+          </li>
+        );
+      })}
+    </ol>
   );
 }

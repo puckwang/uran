@@ -196,6 +196,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **白名單網域可外洩資料**：只能稽核，無法完全阻擋
 - **移除網域不切斷既有連線**：egress 以重新載入套用白名單，移除前已建立的 CONNECT tunnel 到關閉前仍可使用
     - 新的連線立即依新白名單判斷；要立刻切斷時 `uran restart` 或重建 egress
+- **Homebrew 安裝只比對 SHA-256**：`Formula/uran.rb` 由 release workflow commit 到 `master`，能寫入 `master` 的人就能換掉 brew 安裝的 binary
+    - 要確認 provenance 時，對 Release 的 tarball 執行 `gh attestation verify`，見 [installation.md](installation.md#手動下載)
 - **Claude 認證、GitHub token 對 agent 可見**：可撤銷重發
     - 以 API key hash 稽核偵測冒用
 - **agent 共用 workspace、home 與 db**：同一個 Environment 的 agent 共用容器，看得到彼此的程序
@@ -217,6 +219,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 允許編輯 `CLAUDE.md`、`.claude/` 後，寫入的指示會留給之後的 session，push 後也會給 GitLab 上的同事
     - `.claude/settings.json` 的 hooks 在你於主機上對該 repo 執行 Claude Code 時會在主機執行
 - **主對話代核准**：主對話是 LLM，Thread 寫的請求內容 (例如留言) 可能帶提示注入，騙它核准
+    - 只有最上層的主對話能代核准；Thread 開的 Thread 的請求不通知中間層、`approve_request` 拒絕 (中間層不能互相核准)
     - 範圍只限 `approves` 列出的請求，高風險的 (套件、force push、推別人的分支、任意留言、MR 的 approve) 固定由你核准
     - `push` 只限因改 CI 檔而要核准的 push；核准後 CI 在 GitLab runner 執行 (可用 CI 變數)，不想交給主對話就從 `approves` 移除 `push`
     - 只限 Opus、每回合 5 筆、核准後 30 秒才生效並通知你；30 秒內沒看到就會執行 (例如留言對 GitLab 上的人可見)
@@ -236,15 +239,18 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - agent 可在 Bash 以其他名稱呼叫 miranda，claim、完成或轉移任務
     - session id 由 `list_agents` 列出，可冒用別的 session 回報用量
     - 「只有 claim 的 agent 能完成」、「`claim` 權限為詢問時要核准」只防誤操作，不防惡意 agent
-- **supervisor 可被冒用**：同上，任何 agent 可用 supervisor 的名稱呼叫 `guide`，對被監督 Agent 送建議
-    - 也可用被監督 Agent 的名稱先取得建議再確認送達，讓建議不送給它
-    - 這時總覽仍顯示為已送達
-    - 建議只進入對方的 context，不改權限、任務、managed 規則與核准關卡
-    - 被監督 Agent 的 session 也可以不取走建議
-    - 或改寫 hook 的時間紀錄，讓 tool 呼叫之後不取建議 (使用者送出 prompt 時仍會取)
 - **主對話可被冒用**：同上，同一個容器內的程序可帶主對話回合的 `X-Uran-Session` 呼叫 [Thread](web/threads.md) 的 tool
-    - 只能在主對話回合進行中、從那個 Environment 的 IP；對象只限主對話 Agent 的 `coordinates`
+    - 只能在主對話回合進行中、從那個 Environment 的 IP；主對話 Agent 要開了指揮，對象只限自己與它的 `coordinates` (`["*"]` 為全部 Agent)
     - Thread 用它自己 Agent 的權限，權限詢問只問使用者；被冒用時能做的事與主對話本身相同
+    - 層數以最上層主對話 Agent 的 `thread_depth` 為準 (上限 3)，整棵樹同時進行中最多 8 段
+- **Thread 的任務**：主對話以 `spawn_thread` 的 `target` 替 Thread 選範圍內的 MR、Issue，Thread 因此能用綁定 MR 的 tool (review、行內留言)
+    - 照「由既有的 MR 或 Issue 建立任務」的規則當場檢查：參照的格式 (路徑穿越、編碼、`!`、`#` 以外的格式在送到 oberon 前拒絕)、`gitlab.exclude` (不分大小寫)、oberon 回報的範圍、類型開關、建立者信任與 `allow_untrusted_creators`、觸發者限制；不受信任的建立者的任務與 Thread 標為不受信任，Thread 的權限詢問一律拒絕
+    - 不檢查觸發者 (主對話是你開的，同 WebUI 指定的 MR)；之後的 GitLab 操作照任務的權限與核准
+    - 檢查失敗時不建立 Thread 與任務
+    - 任務只有那段 Thread 的回合能用 (以 `X-Uran-Session` 對到執行中的回合)：同一個 Agent 的其他對話帶它的編號一律拒絕，MR 內容與綁定的權限不會跨到別的對話
+- **工作模式靠 core 檢查**：miranda 依 `agent_modes` 不列指揮的 tool 只為省 context，不是邊界；沒開指揮或任務佇列時，core 在 `spawn_thread` 等與接單的路徑拒絕
+    - 模式問不到時 tool 清單不列指揮的 tool；設定讀不到時不接未指派的任務、oberon 不輪詢 (fail closed)
+    - Agent 名稱沒有認證：同容器的程序可冒用開了任務佇列的 Agent 接單 (同上)
     - `read_thread` 回的 Thread 文字可能含 Thread 讀到的不可信內容，主對話要當成資料
 - **誘餌檔可被察覺**：agent 看得到 root 的 watcher 程序與誘餌所在的目錄，可以刻意避開
     - 只偵測碰到誘餌的行為，例如搜尋整個檔案系統的秘密，不是存取控制
@@ -265,7 +271,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **主機端執行**：agent 可改 workspace 內的 `.git/config`，例如 `core.fsmonitor`
     - 也可改 hooks、`Makefile`、scripts
     - 在主機對其中的 repo 執行 `git` 或 IDE，就可能執行 agent 寫入的指令，只在容器內操作
-- **外部內容進入有權限的 agent**：`CONTEXT.md` 只放 trusted_users 寫的文字
+- **外部內容進入有權限的 agent**：`CONTEXT.md` 只放觸發者與信任的使用者寫的文字，對話只有觸發者 @bot 的留言
+    - 信任的使用者寫的內容 (含 @bot 的留言) 只標為參考，仍會被 agent 讀到並可能影響判斷：「只是參考」靠提示詞標示，不是程式擋住
     - 但 repo 的程式碼、保留的 `CLAUDE.md` 與 `.claude/rules/`、`CONTEXT-untrusted.md`、`allow_untrusted_creators` 的任務都可能含 prompt injection
     - `CLAUDE.md`、`.claude/rules/` 依 `gitlab.repo_claude.keep` 保留，預設保留，managed 規則要求只當專案慣例參考
     - `CONTEXT-untrusted.md` 只在 `include_untrusted` 時提供
@@ -283,7 +290,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - `uran agent` 的 session 處理不受信任的 MR 時也一樣
     - 只有任務回合處理 `untrusted` 任務的 session 不載入 C# LSP
     - 程式以 agent 的身分在容器內執行，受容器與 egress 的限制
-- **bot 觸發自己**：`bot_username` 加入信任名單時，agent 的輸出會成為下一個 agent 的可信指示
+- **bot 觸發自己**：`bot_username` 加入觸發者 (`trigger_users`) 時，agent 的輸出會成為下一個 agent 的可信指示
     - 這些輸出包括留言、MR 描述、觸發 label
     - 被 prompt injection 時可能沿著任務鏈傳下去
     - 鏈超過 3 層需核准
@@ -293,6 +300,9 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 預設分支一律拒絕，別人的既有分支預設詢問 (`gitlab.push_foreign`)，force push 依 `gitlab.force_push`
     - 留言照常清洗；不受信任的任務接手前一律核准
 - **容器內的 `git push`**：`git-remote-uran` 把 push 轉成 MCP 的 `push`，agent 不持有 token
+- **push 的秘密掃描可當成猜測的工具**：擋下時 agent 看得到哪幾行含已設定的秘密 (不說是哪一個)
+    - agent 可在一次 push 放很多候選值，從命中的行得知弱密碼 (只回是或否時也能以多次 push 二分)
+    - 每次擋下都有 WebUI 通知與稽核 (`push_secret`，含秘密的名稱)；秘密用長的隨機值
     - 規則與 `push` 相同 (分支、秘密、CI、大小)，只接受登記的 repo 與 `uran://` 的 remote
     - remote helper 由 agent 容器執行，可被 agent 改寫或繞過；檢查都在 core 與 oberon，繞過只會失去 push 的能力
 - **背景程式 (`uran-bg`)**：agent 啟動的程式在回合結束後繼續執行，直到 `uran-bg stop` 或容器重啟
@@ -325,6 +335,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 預覽與 GitLab 的渲染可能不同，發出前仍經清洗
 - **秘密比對只是輔助檢查**：留言只比對已知秘密的原文、base64、hex 與 key 形狀
     - push 在每個位置比對指紋與 key 形狀
+- **留言清洗可放寬** (`gitlab.comment_filters`)：關閉 `embeds` 後被注入的 agent 可用外部圖片網址夾帶資料，`mentions = any` 可 `@all`；quick action 與秘密比對不能關
+    - `gitlab.push_key_shapes = notify` 時 key 形狀只通知 (照常推送，通知與稽核)：推上去的若是真的憑證 (uran 沒有設定的)，已到 GitLab，要撤銷；已設定的秘密一律擋下，不能關
     - 分散到多行、其他編碼的秘密可繞過
     - 大的 push 核准後一次最多可推 5000 個 commit，影響變大
 - **push 與任務脫鉤**：agent 可經任何自己 claim 的 GitLab 任務，push 到自己登記的任何 repo 的專案
@@ -375,7 +387,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 確定沒送到：oberon 未連線，或 oberon 在回覆標示 `retry` (未初始化、限流、連不上 GitLab、送出前期限已到)
     - 逾時、連線中斷、GitLab 回 5xx (可能已貼出) 或被拒絕時改為 `denied`，任務事件記 `reply_failed` 與原因
     - daemon 在發送途中結束時，下次啟動同樣改為 `denied` 並記 `reply_failed`
-    - 發出前重查條款限制：停止處理 GitLab 任務時暫停 (保持核准到過期)，觸發者已不在信任名單時改為 `denied`
+    - 發出前重查條款限制：停止處理 GitLab 任務時暫停 (保持核准到過期)，觸發者已不在觸發者名單時改為 `denied`
     - 結果不明時可能其實已貼出，或其實沒有：請到討論串確認，不會重複貼出
 - **大 MR 是成本關卡**：GitLab 尚未計算檔案數時不算大
     - 核准後交付的是當下的 HEAD

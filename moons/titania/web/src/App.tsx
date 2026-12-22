@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { loadSession, logout, setUnauthorizedHandler } from "./api/client";
+import { clearChatCache } from "./lib/useChat";
 import { OverviewProvider } from "./components/OverviewContext";
 import { Shell } from "./components/Shell";
 import { TipLayer } from "./components/TipLayer";
@@ -25,9 +26,9 @@ function PageFor({ route }: { route: Route }) {
     case "overview":
       return <Overview task={route.task ?? null} />;
     case "agents":
-      return <Agents todos={route.todos === true} />;
+      return <Agents />;
     case "agent":
-      return <AgentPage key={route.name} name={route.name} />;
+      return <AgentPage key={route.name} name={route.name} section={route.section} />;
     case "chats":
       return <Chats id={route.id} side={route.side ?? null} />;
     case "newChat":
@@ -66,7 +67,10 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    setUnauthorizedHandler(() => setAuth({ state: "out" }));
+    setUnauthorizedHandler(() => {
+      clearChatCache();
+      setAuth({ state: "out" });
+    });
     check();
   }, [check]);
 
@@ -74,7 +78,10 @@ export function App() {
     () =>
       logout()
         .catch(() => undefined)
-        .finally(() => setAuth({ state: "out" })),
+        .finally(() => {
+          clearChatCache();
+          setAuth({ state: "out" });
+        }),
     [],
   );
 

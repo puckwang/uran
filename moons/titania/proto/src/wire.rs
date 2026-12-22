@@ -348,6 +348,8 @@ pub enum Op {
     TasksAdd(AddTask),
     TasksCancel(ById),
     TasksRequeue(ById),
+    /// 重新開啟結束的任務 (`done`、`failed`、`cancelled`)
+    TasksReopen(ById),
     ApprovalsList(ListArgs),
     /// 最近的通知 (權限模式 notify、主對話的核准、暫時允許)
     NoticesList(Empty),
@@ -381,8 +383,6 @@ pub enum Op {
     SystemStats(Empty),
     /// 每個 agent 的 CPU、RAM 與程序 (agent 容器內的 `/proc`)
     AgentsUsage(Empty),
-    /// 每個 agent 未完成的 todo 與等待中的交接 (唯讀；文字是 agent 寫的)
-    AgentsTodos(Empty),
     /// 任務的事件時間軸與 GitLab 連結
     TasksDetail(ById),
     /// 執行中與最近的任務回合、等待中的任務、完成序列 (總覽的看板)
@@ -436,7 +436,7 @@ pub enum Op {
     AuditRecords(RecordQuery),
     /// 主機稽核 (類別、來源、事件、關鍵字)
     AuditHost(HostQuery),
-    /// 總覽的待處理項目 (image 過舊、秘密未設定等；與 agent 的 todo 無關)
+    /// 總覽的待處理項目 (image 過舊、秘密未設定等)
     PendingList(Empty),
     /// 服務、auto、daemon 的 log (遮蔽、截斷)
     LogsGet(LogQuery),
@@ -456,7 +456,7 @@ pub enum Op {
     WebSuppressed(WebSuppressed),
     /// 訂閱配額 (agent 的 statusLine 回報的最新一筆；agent 可以偽造，僅供參考)
     QuotaGet(Empty),
-    /// 總覽的彙總：時間範圍內的任務趨勢、Agent 活動、review checklist、supervisor 的指導、誘餌檔的鎖
+    /// 總覽的彙總：時間範圍內的任務趨勢、Agent 活動、review checklist、誘餌檔的鎖
     DashboardGet(DashboardArgs),
     /// 用量分析：範圍內各 session、model、tool 的 token 與金額
     UsageGet(crate::usage::UsageArgs),
@@ -523,6 +523,7 @@ impl Op {
             Op::TasksAdd(_) => "tasks.add",
             Op::TasksCancel(_) => "tasks.cancel",
             Op::TasksRequeue(_) => "tasks.requeue",
+            Op::TasksReopen(_) => "tasks.reopen",
             Op::ApprovalsList(_) => "approvals.list",
             Op::NoticesList(_) => "notices.list",
             Op::ApprovalsDecide(_) => "approvals.decide",
@@ -546,7 +547,6 @@ impl Op {
             Op::LoginFailed(_) => "login.failed",
             Op::SystemStats(_) => "system.stats",
             Op::AgentsUsage(_) => "agents.usage",
-            Op::AgentsTodos(_) => "agents.todos",
             Op::TasksDetail(_) => "tasks.detail",
             Op::AutoStatus(_) => "auto.status",
             Op::AgentsGet(_) => "agents.get",
@@ -642,6 +642,7 @@ impl Op {
             Op::TasksAdd(_)
                 | Op::TasksCancel(_)
                 | Op::TasksRequeue(_)
+                | Op::TasksReopen(_)
                 | Op::ApprovalsDecide(_)
                 | Op::NetworkAllow(_)
                 | Op::NetworkRemove(_)
@@ -750,7 +751,6 @@ impl Op {
             | Op::ConfigGet(a)
             | Op::SystemStats(a)
             | Op::AgentsUsage(a)
-            | Op::AgentsTodos(a)
             | Op::AutoStatus(a)
             | Op::EnvironmentsList(a)
             | Op::MirrorsList(a)
@@ -808,7 +808,7 @@ impl Op {
             Op::TasksList(a) => serde_json::to_value(a),
             Op::ApprovalsList(a) => serde_json::to_value(a),
             Op::TasksAdd(a) => serde_json::to_value(a),
-            Op::TasksCancel(a) | Op::TasksRequeue(a) => serde_json::to_value(a),
+            Op::TasksCancel(a) | Op::TasksRequeue(a) | Op::TasksReopen(a) => serde_json::to_value(a),
             Op::ApprovalsDecide(a) => serde_json::to_value(a),
             Op::AuditQuery(a) => serde_json::to_value(a),
             Op::NetworkAllow(a) => serde_json::to_value(a),
@@ -913,6 +913,7 @@ impl Request {
             "tasks.add" => Op::TasksAdd(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.cancel" => Op::TasksCancel(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.requeue" => Op::TasksRequeue(args(raw.args).map_err(|e| (Some(id), e))?),
+            "tasks.reopen" => Op::TasksReopen(args(raw.args).map_err(|e| (Some(id), e))?),
             "approvals.list" => Op::ApprovalsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "notices.list" => Op::NoticesList(args(raw.args).map_err(|e| (Some(id), e))?),
             "approvals.decide" => Op::ApprovalsDecide(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -936,7 +937,6 @@ impl Request {
             "login.failed" => Op::LoginFailed(args(raw.args).map_err(|e| (Some(id), e))?),
             "system.stats" => Op::SystemStats(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.usage" => Op::AgentsUsage(args(raw.args).map_err(|e| (Some(id), e))?),
-            "agents.todos" => Op::AgentsTodos(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.detail" => Op::TasksDetail(args(raw.args).map_err(|e| (Some(id), e))?),
             "auto.status" => Op::AutoStatus(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.get" => Op::AgentsGet(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1116,6 +1116,15 @@ pub struct TaskView {
     /// 等待回答的提問 (`ask_human`)
     #[serde(default)]
     pub question: Option<QuestionView>,
+    /// 執行它的對話 (Thread 的任務)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    /// 開這段 Thread 的對話 (主對話) 的標題 (已遮蔽)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_title: Option<String>,
+    /// 父任務 (開這段 Thread 的對話也是 Thread 時，它的任務)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1179,39 +1188,25 @@ pub struct AgentView {
     /// 設定內的 Agent；`false` 是已從設定移除、但還有 session 或 claim 中任務的名稱 (不可進入詳情)
     #[serde(default)]
     pub configured: bool,
-    /// 這個 Agent 監督的 Agent (不是 supervisor 時為空)
-    #[serde(default)]
-    pub supervises: Vec<String>,
     /// 頭像的圖示 (`agents::AGENT_ICONS`)；`None` 為名稱的第一個字
     #[serde(default)]
     pub icon: Option<String>,
+    /// 工作模式 (`agents::MODES`)；空為只有對話 (`configured: false` 時一律空)。工作模式總覽與「有沒有 Agent 開任務佇列」都看這個
+    #[serde(default)]
+    pub modes: Vec<String>,
+    /// 開了 `coordinate` 時可指揮的其他 Agent：空為只有自己，`["*"]` 為全部
+    #[serde(default)]
+    pub coordinates: Vec<String>,
+    /// Thread 最多幾層 (1..=3)
+    #[serde(default = "one_u8")]
+    pub thread_depth: u8,
+    /// effort (`agents::EFFORTS`)；`None` 為 Claude Code 的預設
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
-/// 未完成的 todo 的狀態 (`done` 不回傳；其他值 titania 解析失敗 → 502)
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum TodoStatus {
-    Open,
-    Doing,
-}
-
-/// agent 的 todo (`agents.todos`)：`text` 是 agent 寫的，core 已遮蔽秘密、換掉隱藏字元並截斷
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct AgentTodo {
-    pub agent: String,
-    pub todo_id: u64,
-    pub text: String,
-    pub status: TodoStatus,
-    pub task_id: Option<u64>,
-    pub updated: String,
-}
-
-/// `agents.todos` 的結果
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct AgentTodos {
-    pub todos: Vec<AgentTodo>,
+fn one_u8() -> u8 {
+    1
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1362,6 +1357,7 @@ mod tests {
             r#"{"id":3,"op":"tasks.add","actor":"uran","args":{"title":"修 bug","body":"a\nb"}}"#,
             r#"{"id":4,"op":"tasks.cancel","actor":"uran","args":{"id":12}}"#,
             r#"{"id":4,"op":"tasks.requeue","actor":"uran","args":{"id":12}}"#,
+            r#"{"id":4,"op":"tasks.reopen","actor":"uran","args":{"id":12}}"#,
             r#"{"id":5,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":false}}"#,
             r#"{"id":6,"op":"audit.query","actor":"uran","args":{"source":"host","days":7,"q":"","page":1,"size":20}}"#,
             r#"{"id":7,"op":"network.allow","actor":"uran","args":{"domain":"pypi.org","include_subdomains":false}}"#,
@@ -1404,7 +1400,6 @@ mod tests {
             r#"{"id":28,"op":"web.view","actor":"uran","args":{"path":"/api/tasks","query":"status=all"}}"#,
             r#"{"id":29,"op":"session.login","actor":"uran","args":{}}"#,
             r#"{"id":30,"op":"learn.review","actor":"uran","args":{}}"#,
-            r#"{"id":31,"op":"agents.todos","actor":"uran","args":{}}"#,
             r#"{"id":32,"op":"web.suppressed","actor":"uran","args":{"logins":1,"logouts":2,"views":3}}"#,
             r#"{"id":33,"op":"session.logout","actor":"uran","args":{"reason":"evicted","count":2}}"#,
             r#"{"id":34,"op":"quota.get","actor":"uran","args":{}}"#,
@@ -1511,14 +1506,9 @@ mod tests {
             r#"{"id":1,"op":"auto.apply","actor":"uran","args":{}}"#,
             r#"{"id":1,"op":"session.logout","actor":"uran","args":{"reason":"user"}}"#,
             r#"{"id":1,"op":"STATUS","actor":"uran","args":{}}"#,
-            // 舊名稱 (改為 pending.list)；agents.todos 沒有參數 (不能指定 agent、含 done)；沒有寫入 todo、交接的 op
+            // 舊名稱 (改為 pending.list)；Agent 的待辦 (agents.todos) 已移除；沒有寫入 todo、交接的 op
             r#"{"id":1,"op":"todo.list","actor":"uran","args":{}}"#,
-            r#"{"id":1,"op":"agents.todos","actor":"uran","args":{"agent":"main"}}"#,
-            r#"{"id":1,"op":"agents.todos","actor":"uran","args":{"all":true}}"#,
-            r#"{"id":1,"op":"agents.todos","actor":"uran","args":[]}"#,
-            r#"{"id":1,"op":"agents.todos","actor":"uran","args":null}"#,
-            r#"{"id":1,"op":"agents.todo","actor":"uran","args":{}}"#,
-            r#"{"id":1,"op":"Agents.Todos","actor":"uran","args":{}}"#,
+            r#"{"id":1,"op":"agents.todos","actor":"uran","args":{}}"#,
             r#"{"id":1,"op":"todos.add","actor":"uran","args":{"text":"x"}}"#,
             r#"{"id":1,"op":"handovers.answer","actor":"uran","args":{"id":1,"accept":true}}"#,
             r#"{"id":1,"op":"status ","actor":"uran","args":{}}"#,
@@ -1755,28 +1745,6 @@ mod tests {
             serde_json::from_str::<TaskCounts>(r#"{"queued":1,"claimed":0,"done_today":0,"failed_today":0,"x":1}"#)
                 .is_err()
         );
-    }
-
-    /// agents.todos 的結果：done 與未知狀態、多的欄位、缺欄位、型別混淆一律解析失敗 (titania 回 502)
-    #[test]
-    fn agent_todos_are_parsed_strictly() {
-        let todo = r#"{"agent":"main","todo_id":1,"text":"t","status":"doing","task_id":null,"updated":"x"}"#;
-        let ok = format!(r#"{{"todos":[{todo}]}}"#);
-        let v: AgentTodos = serde_json::from_str(&ok).unwrap();
-        assert_eq!(v.todos[0].status, TodoStatus::Doing);
-        for bad in [
-            ok.replace(r#""doing""#, r#""done""#),
-            ok.replace(r#""doing""#, r#""DOING""#),
-            ok.replace(r#""doing""#, r#""doing ""#),
-            ok.replace(r#""task_id":null"#, r#""task_id":"3""#),
-            ok.replace(r#""todo_id":1"#, r#""todo_id":-1"#),
-            ok.replace(r#""updated":"x""#, r#""updated":"x","created":"x""#),
-            r#"{"todos":[],"handovers":[]}"#.to_string(),
-            r#"{}"#.to_string(),
-            r#"{"todos":[],"todos":[]}"#.to_string(),
-        ] {
-            assert!(serde_json::from_str::<AgentTodos>(&bad).is_err(), "{bad}");
-        }
     }
 
     #[test]

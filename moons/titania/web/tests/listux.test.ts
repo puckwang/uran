@@ -122,7 +122,6 @@ describe("處理序列：只有待核准的卡片", () => {
     sessions: 1,
     stuck_task: null,
     configured: true,
-    supervises: [],
   });
   const approval = (id: number, a: string, task_id: number): ApprovalView => ({
     id,

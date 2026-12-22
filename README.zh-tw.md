@@ -27,7 +27,7 @@
 
 ## 快速開始
 
-需要 macOS (Apple Silicon) 與 Podman 或 Docker。安裝 binary 見[安裝](docs/installation.md)。
+需要 macOS (Apple Silicon) 與 Podman 或 Docker。以 Homebrew 安裝 (`brew tap puckwang/uran https://github.com/puckwang/uran && brew install uran`)，或見[安裝](docs/installation.md)。
 
 ```sh
 uran web passwd                          # 設定 WebUI 密碼 (帳號 uran)
@@ -46,7 +46,7 @@ uran web open                            # https://uran.localhost:1781
 | 怎麼安裝、升級、移除 | [安裝](docs/installation.md) |
 | 怎麼跑起第一個 agent | [快速開始](docs/quickstart.md) |
 | 系統怎麼組成 | [架構](docs/architecture.md) |
-| Task List、核准、用量、誘餌檔、Supervisor | [Task List](docs/tasks.md) |
+| Task List、核准、用量、誘餌檔 | [Task List](docs/tasks.md) |
 | 信任邊界、憑證、已知風險 | [安全](docs/security.md) |
 | 有哪些指令 | [CLI](docs/cli/README.md)：[Agent 與 Environment](docs/cli/agents.md)、[任務與核准](docs/cli/tasks.md)、[網路與套件](docs/cli/policy.md)、[Claude 設定](docs/cli/claude.md) |
 | 資料目錄、設定、秘密 | [設定](docs/configuration.md) |

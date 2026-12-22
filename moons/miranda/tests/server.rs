@@ -157,13 +157,13 @@ async fn tool_calls_carry_the_connection_source_only() {
     assert!(out.contains("error") || out.contains(r#""isError":true"#), "{out}");
     let (status, _) = http_to(
         port,
-        "/hook/guidance",
+        "/hook/quota",
         "POST",
         &[JSON, ("X-Uran-Agent", "srcprobe"), ("X-Uran-Source", "10.231.0.11")],
-        b"{}",
+        br#"{"five_hour":{"used_percentage":42,"resets_at":1796700000}}"#,
     )
     .await;
-    assert_eq!(status, 200);
+    assert_eq!(status, 204);
     let seen: Vec<_> = SEEN
         .lock()
         .unwrap()
@@ -177,7 +177,7 @@ async fn tool_calls_carry_the_connection_source_only() {
     // hook 不帶來源 (core 只在 checklist_gen 使用)
     assert!(
         seen.iter()
-            .filter(|(_, op, _)| op == "guidance_take")
+            .filter(|(_, op, _)| op == "quota_report")
             .all(|(_, _, s)| s.is_null()),
         "{seen:?}"
     );
@@ -199,16 +199,13 @@ async fn clone_is_forwarded_with_the_session_agent() {
 }
 
 /// 送出一個 tool 呼叫，回傳 (轉送到 core 的內容，或 None：在 miranda 就被拒絕)
-/// 測試以 core 的 op 撰寫：合併的 tool (todo、checklist、gitlab_list) 換成 agent 呼叫的名稱與選擇參數
+/// 測試以 core 的 op 撰寫：合併的 tool (checklist、gitlab_list) 換成 agent 呼叫的名稱與選擇參數
 fn public(op: &str, args: &str) -> (String, String) {
     let pick = |tool: &str, key: &str, value: &str| {
         let rest = args.trim().strip_prefix('{').unwrap_or(args).trim_start();
         let sep = if rest.starts_with('}') { "" } else { "," };
         (tool.to_string(), format!(r#"{{"{key}":"{value}"{sep}{rest}"#))
     };
-    if let Some(a) = op.strip_prefix("todo_") {
-        return pick("todo", "action", a);
-    }
     if let Some(a) = op.strip_prefix("checklist_") {
         return pick("checklist", "action", a);
     }
@@ -231,23 +228,12 @@ async fn tool(port: u16, op: &str, args: &str) -> Option<Value> {
     Some(serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap())
 }
 
-/// todo、checklist、相關 MR、交接、checkout 的 path、reviewed：只轉送宣告的欄位，agent 名稱來自 session header；
+/// checklist、相關 MR、交接、checkout 的 path、reviewed：只轉送宣告的欄位，agent 名稱來自 session header；
 /// 冒用其他 agent (參數帶 agent、to)、未知欄位、型別混淆、release_clone (已移除) 都不轉送
 #[tokio::test]
 async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
     let port = start(true).await;
     for (name, args, want) in [
-        (
-            "todo_add",
-            r#"{"text":"check CI","task_id":3}"#,
-            json!({"text": "check CI", "task_id": 3}),
-        ),
-        (
-            "todo_update",
-            r#"{"todo_id":2,"status":"done"}"#,
-            json!({"todo_id": 2, "status": "done"}),
-        ),
-        ("todo_list", r#"{}"#, json!({})),
         (
             "checklist_gen",
             r#"{"repo":"work/app","base":"origin/main"}"#,
@@ -363,10 +349,6 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
         assert_eq!(got, json!({"op": name, "agent": "reviewer", "args": want}), "{name}");
     }
     for (name, args) in [
-        ("todo_add", r#"{"text":"x","agent":"main"}"#),
-        ("todo_update", r#"{"todo_id":2,"status":"done","agent":"main"}"#),
-        ("todo_delete", r#"{"todo_id":2,"agent":"main"}"#),
-        ("todo_list", r#"{"agent":"main"}"#),
         ("checklist_gen", r#"{"repo":"a","base":"HEAD","agent":"main"}"#),
         ("checklist_tag", r#"{"checklist_id":1,"tag":"x","agent":"main"}"#),
         ("checklist_list", r#"{"agent":"main"}"#),
@@ -590,68 +572,6 @@ async fn hook_events_are_forwarded_and_strict() {
     assert_eq!(http_to(port, "/hook", "POST", &id, ok).await.0, 503);
 }
 
-/// supervisor 的建議：/hook/guidance 與 /hook 相同的入口檢查；body 只接受 `{}`；agent 名稱來自 header；core 斷線時 503
-#[tokio::test]
-async fn guidance_is_taken_and_acked_with_the_session_agent_and_strict() {
-    let port = start(true).await;
-    let id = [JSON, ("X-Uran-Agent", "dev"), ("X-Uran-Session", "0123456789abcdef")];
-    let (status, body) = http_to(port, "/hook/guidance", "POST", &id, b"{}").await;
-    assert_eq!(status, 200);
-    let v: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(
-        (v["op"].as_str(), v["agent"].as_str()),
-        (Some("guidance_take"), Some("dev"))
-    );
-    assert_eq!(v["args"], json!({}));
-    // 確認送達：只轉送 ids (agent 來自 header)
-    let (status, body) = http_to(port, "/hook/guidance", "POST", &id, br#"{"ack":[3,4]}"#).await;
-    assert_eq!(status, 200);
-    let v: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(
-        (v["op"].as_str(), v["agent"].as_str()),
-        (Some("guidance_ack"), Some("dev"))
-    );
-    assert_eq!(v["args"], json!({"ids": [3, 4]}));
-    for body in [
-        &br#"{"agent":"lead"}"#[..],
-        b"",
-        b"[]",
-        b"null",
-        b"not json",
-        br#"{"ack":[]}"#,
-        br#"{"ack":[0]}"#,
-        br#"{"ack":[-1]}"#,
-        br#"{"ack":["1"]}"#,
-        br#"{"ack":[1.5]}"#,
-        br#"{"ack":[1,2,3,4,5,6]}"#,
-        br#"{"ack":[18446744073709551615]}"#,
-        br#"{"ack":[1],"agent":"lead"}"#,
-        br#"{"ack":[1],"ack":[2]}"#,
-        br#"{"ack":1}"#,
-        br#"{"ids":[1]}"#,
-    ] {
-        assert_eq!(
-            http_to(port, "/hook/guidance", "POST", &id, body).await.0,
-            400,
-            "{}",
-            String::from_utf8_lossy(body)
-        );
-    }
-    for bad in [
-        vec![JSON],
-        vec![JSON, ("X-Uran-Agent", "dev"), ("X-Uran-Agent", "lead")],
-        vec![("Content-Type", "text/plain"), ("X-Uran-Agent", "dev")],
-    ] {
-        let status = http_to(port, "/hook/guidance", "POST", &bad, b"{}").await.0;
-        assert!(matches!(status, 400 | 415), "{bad:?}: {status}");
-    }
-    let origin = [JSON, ("X-Uran-Agent", "dev"), ("Origin", "http://x")];
-    assert_eq!(http_to(port, "/hook/guidance", "POST", &origin, b"{}").await.0, 403);
-    assert_eq!(http_to(port, "/hook/guidance", "GET", &id, b"").await.0, 405);
-    let port = start(false).await;
-    assert_eq!(http_to(port, "/hook/guidance", "POST", &id, b"{}").await.0, 503);
-}
-
 /// statusLine 的配額：/hook/quota 與 /hook 相同的入口檢查；嚴格 schema；core 斷線時 503
 #[tokio::test]
 async fn quota_reports_are_forwarded_and_strict() {
@@ -679,10 +599,9 @@ async fn quota_reports_are_forwarded_and_strict() {
 async fn merged_tool_ops_are_not_callable_by_name() {
     let port = start(true).await;
     for (name, args) in [
-        ("todo_add", r#"{"text":"x"}"#),
         ("checklist_list", r#"{}"#),
         ("list_mrs", r#"{"project":"7"}"#),
-        ("todo", r#"{"action":"todo_add","text":"x"}"#),
+        ("checklist", r#"{"action":"checklist_list"}"#),
         ("gitlab_list", r#"{"kind":"list_mrs","project":"7"}"#),
         ("gitlab_list", r#"{"kind":"issues","project":"7","reviewer":"bob"}"#),
     ] {

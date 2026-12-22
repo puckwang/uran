@@ -16,13 +16,52 @@ pub const MAX_BYTES: usize = 64 * 1024;
 pub const MAX_MENTIONS: usize = 3;
 pub const AGENT_PREFIX: &str = "agent 回覆：";
 
-/// 清洗規則的設定：允許的 mention 與 GitLab host。
+/// 清洗規則的設定：允許的 mention、GitLab host 與可關閉的規則。
 #[derive(Debug, Clone, Default)]
 pub struct Policy {
     /// 可 @ 的 username (白名單使用者，小寫比對)
     pub mentions: Vec<String>,
     /// 設定的 GitLab host (網址中出現時去連結化)
     pub gitlab_host: String,
+    /// 關閉的規則 (`gitlab.comment_filters`；預設都不關)
+    pub off: Relaxed,
+}
+
+/// 關閉的清洗規則 (`gitlab.comment_filters`)。quick action、秘密、看不見的字元與圍欄結構不受影響
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Relaxed {
+    /// 不跳脫跨專案引用
+    pub refs: bool,
+    /// 不把 GitLab 網址去連結化
+    pub links: bool,
+    /// mention 不限信任名單 (`@all`、`@here` 與子群組仍跳脫，最多 [`MAX_MENTIONS`] 個)
+    pub mention_users: bool,
+    /// mention 完全不限
+    pub mention_any: bool,
+    /// 保留圖片與影音嵌入、HTML、圍欄的 info string (PlantUML 等)
+    pub embeds: bool,
+}
+
+impl Policy {
+    /// 依設定組成：`kind` 的觸發者與信任的使用者 (可以 @ 的人)、`gitlab.url` 的 host、`gitlab.comment_filters`
+    pub fn for_gitlab(cfg: &crate::config::GitlabConfig, kind: &str) -> Self {
+        let f = &cfg.comment_filters;
+        Self {
+            mentions: cfg
+                .content_trusted(kind)
+                .iter()
+                .map(|a| a.to_ascii_lowercase())
+                .collect(),
+            gitlab_host: crate::config::gitlab_host(&cfg.url).unwrap_or_default().to_string(),
+            off: Relaxed {
+                refs: !f.refs,
+                links: !f.links,
+                mention_users: f.mentions == "users",
+                mention_any: f.mentions == "any",
+                embeds: !f.embeds,
+            },
+        }
+    }
 }
 
 /// 標準 base64 (含 padding)：比對以 base64 編碼夾帶的秘密。
@@ -166,6 +205,41 @@ fn defang_host(line: &str, host: &str) -> String {
     out
 }
 
+/// GitLab 網址中不會成為引用的種類 (`/-/<種類>/`)：只有這些在 `links` 關閉、`refs` 開著時保留連結
+const NON_REF_PATHS: [&str; 7] = ["blob", "tree", "raw", "pipelines", "jobs", "tags", "branches"];
+
+/// 只把會成為引用的 GitLab 網址去連結化：網址 (到空白、`)`、`>`、`]` 為止) 不含 `/-/<NON_REF_PATHS>/` 的都算
+fn defang_refs_only(line: &str, host: &str) -> String {
+    if host.is_empty() {
+        return line.to_string();
+    }
+    let lower = line.to_ascii_lowercase();
+    let mut out = String::with_capacity(line.len());
+    let mut last = 0;
+    for (idx, _) in lower.match_indices(host) {
+        let end = lower[idx..]
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | '>' | ']' | '"' | '\''))
+            .map_or(lower.len(), |n| idx + n);
+        let rest = &lower[idx + host.len()..end];
+        let safe = rest
+            .find("/-/")
+            .map(|p| &rest[p + 3..])
+            .is_some_and(|k| NON_REF_PATHS.iter().any(|n| k.starts_with(&format!("{n}/"))))
+            && rest.matches("/-/").count() == 1
+            && !rest.contains("..")
+            && !rest.contains(['#', '!', '&', '%', '~', '$', '@', '?', '\\']);
+        out.push_str(&line[last..idx]);
+        if safe {
+            out.push_str(&line[idx..idx + host.len()]);
+        } else {
+            out.push_str(&line[idx..idx + host.len()].replace('.', "[.]"));
+        }
+        last = idx + host.len();
+    }
+    out.push_str(&line[last..]);
+    out
+}
+
 /// 一般段落 (非程式碼區塊) 的一行。`spans`：這一行的行內程式碼 (byte 範圍，含反引號，見 [`code_spans`])，原樣輸出。
 fn sanitize_text_line(line: &str, spans: &[(usize, usize)], policy: &Policy, mentions: &mut usize) -> String {
     let mut out = String::with_capacity(line.len() + 8);
@@ -209,7 +283,17 @@ fn mention_start(chars: &[char], k: usize) -> bool {
 
 /// 行內程式碼以外的文字。
 fn sanitize_inline(text: &str, policy: &Policy, mentions: &mut usize) -> String {
-    let text = defang_host(text, &policy.gitlab_host);
+    let off = policy.off;
+    // HTML 只在其他規則都關閉時保留：HTML 區塊與標籤會改變 GitLab 的區塊與 code span 切分，
+    // 讓這裡當成程式碼原樣保留的文字在 GitLab 成為一般文字 (繞過 mention、引用、去連結化)
+    let raw_html = off.embeds && off.refs && off.links && off.mention_any;
+    // 去連結化關閉、跨專案引用仍開：MR、Issue 等的完整網址 GitLab 也當成引用 (會在該專案留下紀錄)，仍去連結化；
+    // 只有檔案、目錄、pipeline 等不是引用的網址保留
+    let text = match (off.links, off.refs) {
+        (true, true) => text.to_string(),
+        (true, false) => defang_refs_only(text, &policy.gitlab_host),
+        (false, _) => defang_host(text, &policy.gitlab_host),
+    };
     let mut out = String::with_capacity(text.len() + 8);
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0;
@@ -218,9 +302,9 @@ fn sanitize_inline(text: &str, policy: &Policy, mentions: &mut usize) -> String 
         let prev = i.checked_sub(1).map(|p| chars[p]);
         match c {
             // HTML：所有標籤失效
-            '<' => out.push_str("&lt;"),
+            '<' if !raw_html => out.push_str("&lt;"),
             // 圖片與影音嵌入：`![` → `!\[`
-            '!' if chars.get(i + 1) == Some(&'[') => out.push_str("!\\"),
+            '!' if !off.embeds && chars.get(i + 1) == Some(&'[') => out.push_str("!\\"),
             // @mention：前一個字元不是 `\w` 時 GitLab 視為 mention。名稱連同 `/` (`@group/sub` 是子群組) 與
             // 反斜線跳脫 (`@alice\/sub`、`@alice\_x` 顯示時去掉反斜線) 一起取，結尾的 `.` 不屬於名稱；
             // 只有整個名稱等於白名單使用者時才保留 (fail closed)
@@ -238,9 +322,15 @@ fn sanitize_inline(text: &str, policy: &Policy, mentions: &mut usize) -> String 
                     end -= 1;
                 }
                 let name: String = chars[i + 1..end].iter().collect();
-                let allowed =
-                    !name.contains(['/', '\\']) && policy.mentions.iter().any(|m| m.eq_ignore_ascii_case(&name));
-                if allowed && *mentions < MAX_MENTIONS {
+                let plain = !name.contains(['/', '\\']);
+                let allowed = if off.mention_any {
+                    true
+                } else if off.mention_users {
+                    plain && !["all", "here"].iter().any(|x| x.eq_ignore_ascii_case(&name)) && *mentions < MAX_MENTIONS
+                } else {
+                    plain && policy.mentions.iter().any(|m| m.eq_ignore_ascii_case(&name)) && *mentions < MAX_MENTIONS
+                };
+                if allowed {
                     *mentions += 1;
                     out.push('@');
                 } else {
@@ -253,7 +343,8 @@ fn sanitize_inline(text: &str, policy: &Policy, mentions: &mut usize) -> String 
             // 跨專案引用：前面緊鄰專案路徑字元的 `# ! & % ~ $ @` (`proj#1`、`group&4`、`proj@sha`、`proj~5` …)；
             // label 與 milestone 可用引號 (`proj~"a b"`、`proj%"v 1"`)
             '#' | '!' | '&' | '%' | '~' | '$' | '@'
-                if prev.is_some_and(is_path_char)
+                if !off.refs
+                    && prev.is_some_and(is_path_char)
                     && chars.get(i + 1).is_some_and(|n| {
                         is_word(*n) || matches!(c, '~' | '%') && matches!(n, '"' | '-' | '?' | '.' | '&')
                     }) =>
@@ -261,7 +352,10 @@ fn sanitize_inline(text: &str, policy: &Policy, mentions: &mut usize) -> String 
                 push_escaped(&mut out, c);
             }
             // HTML entity (`&#64;`、`&#x40;`、`&commat;`)：GitLab 先解碼再找 mention 與引用，一律跳脫 `&`
-            '&' if chars.get(i + 1).is_some_and(|n| *n == '#' || n.is_ascii_alphabetic()) => {
+            // (引用、mention、去連結化都關閉時不必跳脫)
+            '&' if !(off.refs && off.mention_any && off.links)
+                && chars.get(i + 1).is_some_and(|n| *n == '#' || n.is_ascii_alphabetic()) =>
+            {
                 push_escaped(&mut out, '&')
             }
             _ => out.push(c),
@@ -596,7 +690,8 @@ fn sanitize_body(input: &str, policy: &Policy, prefix: Option<&str>) -> String {
             Step::Open(c, n) => {
                 out.push_str(&c.to_string().repeat(n));
                 let info = line.trim_start().trim_start_matches(c).trim();
-                if c == '`' && is_suggestion(info) {
+                // embeds 關閉時保留 info string (語言標示、PlantUML 等)；不可含反引號 (CommonMark 不認為是圍欄)
+                if c == '`' && is_suggestion(info) || policy.off.embeds && !info.contains('`') {
                     out.push_str(info);
                 }
             }
@@ -612,7 +707,7 @@ fn sanitize_body(input: &str, policy: &Policy, prefix: Option<&str>) -> String {
                     out.push(' ');
                 }
                 match container_fence(line) {
-                    Some(f) if !f.info.is_empty() && !(f.c == '`' && is_suggestion(f.info)) => {
+                    Some(f) if !policy.off.embeds && !f.info.is_empty() && !(f.c == '`' && is_suggestion(f.info)) => {
                         push_prefix(&mut out, line, &f, policy, &mut mentions);
                         out.push_str(&f.c.to_string().repeat(f.n));
                         out.push_str("text");
@@ -722,6 +817,7 @@ mod tests {
         Policy {
             mentions: vec!["alice".into(), "bob".into(), "carol".into(), "dave".into()],
             gitlab_host: "gitlab.example.com".into(),
+            off: Relaxed::default(),
         }
     }
 
@@ -1381,5 +1477,173 @@ mod tests {
             "repeats count too"
         );
         assert_eq!(MAX_MENTIONS, 3);
+    }
+
+    /// gitlab.comment_filters：關閉的規則不處理，其餘照舊；quick action 一律跳脫；
+    /// mention 的 users 模式仍擋 `@all`、`@here`、子群組與 entity、反斜線的繞過寫法
+    #[test]
+    fn relaxed_filters_only_drop_what_is_off() {
+        let run = |off: Relaxed, input: &str| {
+            let p = Policy { off, ..policy() };
+            sanitize_comment(input, &p)
+                .strip_prefix(&format!("{AGENT_PREFIX}\n\n"))
+                .unwrap()
+                .to_string()
+        };
+        let text = "see https://gitlab.example.com/g/p/-/issues/1 and g/p#2 cc @zed\n![x](https://evil.example/a.png) <b>hi</b>\n/merge";
+        // 預設：都處理
+        let all = run(Relaxed::default(), text);
+        for want in [
+            "gitlab[.]example[.]com",
+            "g/p\\#2",
+            "＠zed",
+            "!\\[x]",
+            "&lt;b>",
+            "\\/merge",
+        ] {
+            assert!(all.contains(want), "{want}: {all}");
+        }
+        // 各自關閉
+        let links = run(
+            Relaxed {
+                links: true,
+                ..Default::default()
+            },
+            text,
+        );
+        assert!(
+            links.contains("https://gitlab[.]example[.]com/g/p/-/issues/1") && links.contains("g/p\\#2"),
+            "{links}"
+        );
+        let refs = run(
+            Relaxed {
+                refs: true,
+                ..Default::default()
+            },
+            text,
+        );
+        assert!(refs.contains("and g/p#2") && refs.contains("[.]"), "{refs}");
+        let embeds = run(
+            Relaxed {
+                embeds: true,
+                ..Default::default()
+            },
+            text,
+        );
+        // embeds 只關閉時：圖片保留；HTML 仍跳脫 (HTML 會改變區塊切分，讓其他規則被繞過)
+        assert!(
+            embeds.contains("![x](https://evil.example/a.png) &lt;b>hi") && embeds.contains("＠zed"),
+            "{embeds}"
+        );
+        for bypass in [
+            "<details>\n```\n@all g/p#1\n```\n</details>",
+            "<span title=\"`\">@all g/p#1</span> `",
+        ] {
+            let out = run(
+                Relaxed {
+                    embeds: true,
+                    ..Default::default()
+                },
+                bypass,
+            );
+            assert!(out.contains("&lt;"), "{out}");
+        }
+        // entity：去連結化還開著時仍跳脫 (`gitlab&#46;example&#46;com`)
+        let ent = run(
+            Relaxed {
+                refs: true,
+                mention_any: true,
+                ..Default::default()
+            },
+            "https://gitlab&#46;example&#46;com/x",
+        );
+        assert!(ent.contains("\\&#46;"), "{ent}");
+        // links 關閉、refs 開著：MR、Issue 的網址仍去連結化 (GitLab 當成引用)，檔案等保留
+        let mixed = run(
+            Relaxed {
+                links: true,
+                ..Default::default()
+            },
+            "a https://gitlab.example.com/o/p/-/issues/5 b https://GITLAB.example.com/o/p/-/blob/main/a.rs c https://gitlab.example.com/o/p/-/blob/x#L1 d https://gitlab.example.com/o/p/-/merge_requests/2/diffs e https://gitlab.example.com/o/p",
+        );
+        assert!(
+            mixed.contains("a https://gitlab[.]example[.]com/o/p/-/issues/5"),
+            "{mixed}"
+        );
+        assert!(
+            mixed.contains("b https://GITLAB.example.com/o/p/-/blob/main/a.rs"),
+            "{mixed}"
+        );
+        assert!(mixed.contains("c https://gitlab[.]example"), "{mixed}");
+        assert!(mixed.contains("d https://gitlab[.]example"), "{mixed}");
+        assert!(mixed.contains("e https://gitlab[.]example"), "{mixed}");
+        for bypass in [
+            "https://gitlab.example.com/o/p/-/blob/../issues/5",
+            "https://gitlab.example.com/o/p/-/blob/x/-/issues/5",
+            "https://gitlab.example.com/o/p/-/blob/x?y=/-/issues/5",
+            "https://gitlab.example.com/o/p/-/blob/x%2F..%2Fissues/5",
+        ] {
+            let out = run(
+                Relaxed {
+                    links: true,
+                    ..Default::default()
+                },
+                bypass,
+            );
+            assert!(out.contains("gitlab[.]example[.]com"), "{out}");
+        }
+        // 全部關閉：quick action 仍跳脫
+        let none = run(
+            Relaxed {
+                refs: true,
+                links: true,
+                mention_any: true,
+                embeds: true,
+                mention_users: false,
+            },
+            text,
+        );
+        assert!(
+            none.contains("@zed") && none.contains("<b>hi</b>") && none.ends_with("\\/merge\n"),
+            "{none}"
+        );
+        // users：任何名稱 (最多 3 個)，@all、@here、子群組、entity 與反斜線寫法仍跳脫
+        let users = Relaxed {
+            mention_users: true,
+            ..Default::default()
+        };
+        let out = run(
+            users,
+            "@zed @yy @xx @ww @all @HERE @grp/sub &#64;all \\&#64;all @a\\_l\\_l",
+        );
+        assert!(out.starts_with("@zed @yy @xx ＠ww ＠all ＠HERE ＠grp/sub"), "{out}");
+        assert!(!out.contains("&#64;all") || out.contains("\\&#64;all"), "{out}");
+        assert_eq!(out.matches('@').count(), 3, "{out}");
+        // embeds 關閉：圍欄保留 info string；預設丟掉
+        let src = "~~~plantuml\nA -> B\n~~~\n";
+        assert_eq!(
+            run(
+                Relaxed {
+                    embeds: true,
+                    ..Default::default()
+                },
+                src
+            ),
+            src
+        );
+        assert_eq!(run(Relaxed::default(), src), "~~~\nA -> B\n~~~\n");
+        // 程式碼區塊內的 quick action 仍處理
+        let code = run(none_relaxed(), "```\n/merge\n```");
+        assert!(code.contains(" /merge"), "{code}");
+    }
+
+    fn none_relaxed() -> Relaxed {
+        Relaxed {
+            refs: true,
+            links: true,
+            mention_any: true,
+            embeds: true,
+            mention_users: false,
+        }
     }
 }

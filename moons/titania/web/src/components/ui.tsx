@@ -68,7 +68,8 @@ export function DetailTitle({ icon, parent, parentHref, more = [], title }: { ic
 }
 
 /** 頁內的子選單 (設定、稽核)：寬螢幕為左側清單，窄螢幕為頂部的下拉 */
-export function SubNav<K extends string>({ label, items, current, tabs = false, onLeave }: { label: string; items: readonly { key: K; label: string; href: string }[]; current: K; tabs?: boolean; onLeave?: (href: string) => boolean }) {
+/** 頁內的子選單：`sub` 的項目縮排在上一個項目下 (例：GitLab 的 MR、Issue) */
+export function SubNav<K extends string>({ label, items, current, tabs = false, onLeave }: { label: string; items: readonly { key: K; label: string; href: string; sub?: boolean }[]; current: K; tabs?: boolean; onLeave?: (href: string) => boolean }) {
   const narrow = useNarrow();
   /** 換分頁前的確認 (例如有未儲存的變更)：回傳 false 時不換 */
   const leave = (h: string) => onLeave === undefined || onLeave(h);
@@ -78,7 +79,7 @@ export function SubNav<K extends string>({ label, items, current, tabs = false, 
         <Select
           label={label}
           value={current}
-          options={items.map((i) => ({ value: i.key, label: i.label }))}
+          options={items.map((i) => ({ value: i.key, label: i.sub ? `└ ${i.label}` : i.label }))}
           onChange={(k) => {
             const to = items.find((i) => i.key === k);
             if (to && leave(to.href)) window.location.hash = to.href.replace(/^#/, "");
@@ -93,7 +94,7 @@ export function SubNav<K extends string>({ label, items, current, tabs = false, 
         <a
           key={i.key}
           href={i.href}
-          className={i.key === current ? "on" : undefined}
+          className={[i.key === current ? "on" : "", i.sub ? "sub" : ""].filter(Boolean).join(" ") || undefined}
           aria-current={i.key === current ? "page" : undefined}
           onClick={(e) => {
             if (i.key !== current && !leave(i.href)) e.preventDefault();
