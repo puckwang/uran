@@ -57,6 +57,7 @@
 - WebUI 已處理的核准顯示摘要，可展開全文；等你回答的 Thread 排最前並標「等你」；稽核的事件可用中文名稱篩選
 
 ### Fixed
+- `uran agent <新名稱>` 帶不合格的值時不再留下新建立的 Agent
 - 套件學習模式不再列出 Environment 自己已允許的套件，避免確認後放寬到所有 Environment；`packages_mode = ignore` 的 Environment 另外提示
 - `uran package upstream add`、`remove` 中途失敗時不再留下沒有人用的憑證，或漏掉稽核與 portia 的更新
 - 改用另一個容器引擎前，舊引擎上還有 uran 的容器時 `uran config set engine` 拒絕並提示先 `uran down`，不再留下管不到的容器

@@ -707,53 +707,63 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
         compact,
     } = set;
     let name = parse_name(name)?.to_string();
+    let apply = |cfg: &mut crate::config::Config| -> Result<bool> {
+        let entry = cfg
+            .agents
+            .get_mut(&name)
+            .ok_or_else(|| Error::new(format!("no agent {name}")))?;
+        if let Some(m) = model {
+            entry.model = (m != "default").then(|| m.to_string());
+        }
+        let mode_before = entry.permission_mode.clone();
+        if let Some(p) = permission_mode {
+            entry.permission_mode = (p != "inherit").then(|| p.to_string());
+        }
+        let loosening = crate::agents::permission_mode_rank(entry.permission_mode.as_deref())
+            > crate::agents::permission_mode_rank(mode_before.as_deref());
+        let before = entry.clone();
+        if let Some(c) = coordinate {
+            entry.coordinates = name_list(c);
+        }
+        if let Some(m) = modes {
+            entry.modes = mode_list(m);
+        }
+        if let Some(d) = thread_depth {
+            entry.thread_depth = d;
+        }
+        if let Some(e) = effort {
+            entry.effort = (e != "default").then(|| e.to_string());
+        }
+        if let Some(n) = parallel {
+            entry.parallel = n;
+        }
+        if let Some(m) = subagent_model {
+            entry.subagent_model = (m != "default").then(|| m.to_string());
+        }
+        if let Some(on) = compact {
+            entry.compact = (!on).then_some(0);
+        }
+        let loosening = loosening || before.modes_loosen(entry);
+        cfg.check()?;
+        Ok(loosening)
+    };
+    // 新的 Agent：值不合格時不建立 (先套用在複製的設定上檢查)
+    if !ctx.cfg.agents.contains_key(&name) {
+        let mut probe = ctx.cfg.clone();
+        probe.agents.entry(name.clone()).or_default();
+        apply(&mut probe)?;
+    }
     // ensure_agent 自己取全域鎖 (不可重入)：先建立，再取鎖重讀
     ensure_agent(ctx, &name)?;
     let _lock = super::policy::lock_and_reload(ctx)?;
     let mut cfg = ctx.cfg.clone();
-    let entry = cfg
-        .agents
-        .get_mut(&name)
-        .ok_or_else(|| Error::new(format!("no agent {name}")))?;
-    if let Some(m) = model {
-        entry.model = (m != "default").then(|| m.to_string());
-    }
-    let mode_before = entry.permission_mode.clone();
-    if let Some(p) = permission_mode {
-        entry.permission_mode = (p != "inherit").then(|| p.to_string());
-    }
-    let loosening = crate::agents::permission_mode_rank(entry.permission_mode.as_deref())
-        > crate::agents::permission_mode_rank(mode_before.as_deref());
-    let before = entry.clone();
-    if let Some(c) = coordinate {
-        entry.coordinates = name_list(c);
-    }
-    if let Some(m) = modes {
-        entry.modes = mode_list(m);
-    }
-    if let Some(d) = thread_depth {
-        entry.thread_depth = d;
-    }
-    if let Some(e) = effort {
-        entry.effort = (e != "default").then(|| e.to_string());
-    }
-    if let Some(n) = parallel {
-        entry.parallel = n;
-    }
-    if let Some(m) = subagent_model {
-        entry.subagent_model = (m != "default").then(|| m.to_string());
-    }
-    if let Some(on) = compact {
-        entry.compact = (!on).then_some(0);
-    }
-    let loosening = loosening || before.modes_loosen(entry);
-    let after = entry.clone();
+    let loosening = apply(&mut cfg)?;
+    let after = cfg.agents[&name].clone();
     let (m, p, c) = (
-        entry.model.clone(),
-        entry.permission_mode.clone(),
-        entry.coordinates.clone(),
+        after.model.clone(),
+        after.permission_mode.clone(),
+        after.coordinates.clone(),
     );
-    cfg.check()?;
     cfg.save(&ctx.home)?;
     ctx.cfg = cfg;
     super::policy::audit(
@@ -1273,6 +1283,36 @@ mod tests {
         assert_eq!(set(Some(9), None, None), (false, 3, sonnet(), Some(0)));
         assert_eq!(set(None, Some("a b"), None), (false, 3, sonnet(), Some(0)));
         assert_eq!(set(None, Some("default"), Some(true)), (true, 3, None, None));
+    }
+
+    /// 值不合格時不留下新建立的 Agent (設定、Tool 權限與稽核都沒有)
+    #[test]
+    fn a_bad_value_does_not_leave_a_new_agent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let cfg = crate::config::Config::default();
+        cfg.save(&home).unwrap();
+        let mut ctx = crate::commands::Context::for_test(home, cfg);
+        let mut set = |model, modes| {
+            let set = super::AgentSet {
+                model,
+                permission_mode: None,
+                coordinate: None,
+                modes,
+                thread_depth: None,
+                effort: None,
+                parallel: None,
+                subagent_model: None,
+                compact: None,
+            };
+            let ok = super::set_cli(&mut ctx, "foo", set).is_ok();
+            let cfg = crate::config::Config::load(&ctx.home).unwrap();
+            let dir = ctx.home.path(crate::claude::AGENTS_DIR).join("foo").exists();
+            (ok, cfg.agents.contains_key("foo"), dir)
+        };
+        assert_eq!(set(Some("BAD NAME"), None), (false, false, false));
+        assert_eq!(set(None, Some("typo")), (false, false, false));
+        assert_eq!(set(Some("opus"), Some("tasks")), (true, true, true));
     }
 
     /// default Agent：沒有任何 Agent 時才加入 (對話＋指揮自己、Environment default)；等待確認的遷移時不加
