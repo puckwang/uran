@@ -1834,13 +1834,15 @@ impl Store {
             return Err(Error::new("invalid external task"));
         }
         let ext_json = serde_json::to_string(ext).map_err(|e| Error::new(e.to_string()))?;
+        // 沒有觸發者：由使用者指定的任務延伸出來的
+        let source = if ext.author.is_empty() { "user" } else { "gitlab" };
         let now = time::now_ms();
         let n = self
             .conn
             .execute(
                 "INSERT OR IGNORE INTO tasks (title, body, source, status, claimed_by, created_ms, updated_ms, untrusted, dedup_key, ext)
-                 VALUES (?1, ?2, 'gitlab', 'claimed', ?3, ?4, ?4, ?5, ?6, ?7)",
-                params![title, body, agent, now, untrusted, dedup_key, ext_json],
+                 VALUES (?1, ?2, ?8, 'claimed', ?3, ?4, ?4, ?5, ?6, ?7)",
+                params![title, body, agent, now, untrusted, dedup_key, ext_json, source],
             )
             .map_err(|e| self.db(e))?;
         if n != 1 {

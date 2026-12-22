@@ -58,7 +58,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 - `transfer_task`：把自己 claim 的任務轉給另一個 Agent
     - 任務回到等待中並指定給對方，由對方 claim
     - Thread 的任務拒絕 (跟著 Thread，Thread 封存時結束)；對方沒開[任務佇列](web/modes.md)時拒絕
-    - 核准：對方沒有執行中的 session，且不能直接接手時
+    - 核准：對方沒有執行中的 session，且不能直接接手時；核准後由 uran 轉移，不必重送
 
 ## 用量與自我調整
 
@@ -225,7 +225,7 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
         - 含前後綴超過 1500 字元的拒絕
     - 存成 draft note 時通知你 (沒有任務會列出它)
 - `review`
-    - `request_changes`：留言要求修改
+    - `request_changes`：留言要求修改，並撤回 bot 先前的 approve (撤回失敗時結果附 `warning`)
         - 開關：`comment`
     - `reviewed`：把 bot 的 reviewer 狀態設為 Reviewed
         - 開關：`comment`
@@ -246,7 +246,8 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - 開關：`mr_update`，預設關
 - `request_related_mrs`：一併處理範圍內其他開啟中的 MR
     - 一次最多 `gitlab.mr.max_related` 個，預設 5
-    - 別的 agent 持有的 MR 回報持有者
+    - 別的 agent 持有的 MR 回報持有者；指定給別的 agent 的回報是誰，不接手
+    - 由你指定的 MR 延伸的，新的任務同樣算你指定的 (沒有觸發者)
     - 開關：`review_mr`
     - 核准：有 MR 不能直接接手時
         - `gitlab.approval` 設為 `auto` 也要

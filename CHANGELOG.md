@@ -62,6 +62,10 @@
 - `create_mr` 的核准摘要沒有專案路徑、目標分支與描述
 - `push`、`create_mr`、`mr_update` 帶別的專案的任務時，可用在已移出範圍或排除的專案；已核准的回覆在送出前也重查範圍與觸發者
 - 只帶 `approval_id` 重送 `push` 時，別的對話可以用掉 Thread 的核准
+- 由你指定的 MR 以 `request_related_mrs` 接手相關 MR 後不能留言；相關 MR 已指定給別的 Agent 時說明是誰
+- `transfer_task` 等核准時不再要 Agent 重送；撤回先前的 approve 失敗時告訴 Agent；`comment_on` 存成 draft 時通知你
+- `spawn_thread`、`claim_task`、`transfer_task` 等 GitLab 或容器時，其他 Agent 的 tool 沒有回應
+- Thread 的 clone 失敗後，它的任務仍綁在那個專案；不帶任務的 `push`、`fetch_repo` 的稽核補上專案與任務
 - Agent 改名失敗 (例如目的資料夾已存在) 時，它的對話已全部封存
 
 ### Removed
