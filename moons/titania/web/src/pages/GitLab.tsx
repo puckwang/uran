@@ -26,9 +26,9 @@ import type {
 import { Icon } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
 import { TermsCallout } from "../components/Terms";
-import { BadText, Blade, Btn, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, InlineError, LoadBar, LoadFailed, MessageBar, InfoTip, PageTitle, SearchBox, SelectField, Spinner, TabList, tabId, Tip, Txt, When, type Fact } from "../components/ui";
+import { BadText, Blade, Btn, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, InlineError, LoadBar, LoadFailed, MessageBar, InfoTip, PageTitle, SearchBox, SelectField, Spinner, TabList, tabId, Tip, Txt, useInert, When, type Fact } from "../components/ui";
 import {
-  branchOk,
+  checkBranch,
   canDispatch,
   defaultBranch,
   dispatchedRows,
@@ -55,15 +55,17 @@ import {
   type ListState,
   type Section,
 } from "../lib/gitlab";
+import { actionLabel } from "../lib/approvals";
 import { GitLabMarkdown, type GitLabContext } from "../lib/markdown";
 import { taskLabel } from "../lib/labels";
-import { go, href } from "../lib/router";
+import { APPROVAL_QUERY, go, href } from "../lib/router";
 import { clean } from "../lib/text";
+import { useRowGuard } from "../lib/useRowGuard";
 import { useAction, useApi, useBusy, useReloadOn, type ApiState } from "../lib/useApi";
 import { accPage, accRows, useDebounced, type PageAcc } from "../lib/paging";
 import { createdLink, createdText, MrDialog, type MrDraft } from "./Tasks";
 import { gitlabView } from "../lib/prefs";
-import { checkTaskBody } from "../lib/validate";
+import { checkNoteBody, checkTaskBody, checkTaskTitle, nfc } from "../lib/validate";
 import { AgentAvatar } from "../components/AgentAvatar";
 
 const KINDS: { value: GitLabKind; label: string }[] = [
@@ -526,7 +528,8 @@ function DispatchDialog({ rows, onClose, onDispatched, onDone }: { rows: GitLabR
   const untrusted = rows.filter((r) => r.untrusted).length;
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const bad = checkTaskBody(body);
+    const note = nfc(body);
+    const bad = checkTaskBody(note);
     if (bad) {
       setError(bad);
       return;
@@ -537,7 +540,7 @@ function DispatchDialog({ rows, onClose, onDispatched, onDone }: { rows: GitLabR
     }
     await run(async () => {
       try {
-        const r = await api<Dispatched>("/api/tasks/dispatch", { method: "POST", body: { agent: pick, items: dispatchItems(rows), body, start } });
+        const r = await api<Dispatched>("/api/tasks/dispatch", { method: "POST", body: { agent: pick, items: dispatchItems(rows), body: note, start } });
         const failed = r.results.filter((x) => x.state === "failed");
         const summary = dispatchSummary(r.results);
         onDispatched(dispatchedRows(rows, r.results));
@@ -630,6 +633,8 @@ export function GitLabDetail({ r, onChanged }: { r: ItemRef; onChanged?: () => v
   /** 重新執行 pipeline 後加 1：Pipelines 分頁重讀 */
   const [pipelineRev, setPipelineRev] = useState(0);
   const panel = useId();
+  /** 打到一半的留言 */
+  const [comment, setComment] = useState("");
   // 概要回來後記下 (core 以概要的快取為這次的基準；之後的新動態以這次為準)
   const loaded = o !== null && o !== undefined && sameItem(refOf(o), r);
   useEffect(() => {
@@ -779,7 +784,7 @@ export function GitLabDetail({ r, onChanged }: { r: ItemRef; onChanged?: () => v
                   回到第一頁
                 </Btn>
               )}
-              <Composer onSend={(body, internal) => send(internal ? { action: "comment", body, internal: true } : { action: "comment", body }, "已留言")} busy={on("comment")} locked={action.busy} />
+              <Composer text={comment} onText={setComment} onSend={(body, internal) => send(internal ? { action: "comment", body, internal: true } : { action: "comment", body }, "已留言")} busy={on("comment")} locked={action.busy} />
           </div>
           {section === "commits" && <Commits r={r} />}
           {section === "pipelines" && <Pipelines r={r} rev={pipelineRev} busy={action.busy} retrying={on("retry_pipeline")} onRetry={(id) => void send({ action: "retry_pipeline", pipeline_id: id }, "已重新執行 pipeline")} />}
@@ -913,8 +918,9 @@ function Attr({ label, onEdit, children }: { label: string; onEdit: () => void; 
 
 /** 行內的文字按鈕；busy 時轉圈並停用 */
 function LinkBtn({ className, busy, disabled, onClick, children }: { className?: string; busy: boolean; disabled: boolean; onClick: () => void; children: ReactNode }) {
+  const { inert, props } = useInert(busy, disabled);
   return (
-    <button type="button" className={className ? `lnk ${className}` : "lnk"} disabled={busy || disabled} aria-busy={busy || undefined} onClick={onClick}>
+    <button {...props} type="button" className={className ? `lnk ${className}` : "lnk"} aria-busy={busy || undefined} onClick={() => !inert && onClick()}>
       {busy && <Spinner size={12} />} {children}
     </button>
   );
@@ -922,25 +928,36 @@ function LinkBtn({ className, busy, disabled, onClick, children }: { className?:
 
 /** 活動：討論串依時間排序；已解決的收合 */
 function Activity({ o, gl, isMr, bot, send, busy, on, askDelete }: { o: GitLabOverview; gl: GitLabContext; isMr: boolean; bot: string | null; send: Send; busy: boolean; on: (key: string) => boolean; askDelete: (id: number) => void }) {
-  const [shown, setShown] = useState<Set<string>>(new Set());
+  const [shown, setShown] = useState<ReadonlySet<string>>(new Set());
   const [reply, setReply] = useState<string | null>(null);
+  /** 各串打到一半的回覆：換到別串再回來還在 */
+  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
   const items: GitLabDiscussion[] = o.discussions;
+  const idOf = (d: GitLabDiscussion, i: number) => d.discussion_id ?? `n${i}`;
+  const { box } = useRowGuard(items.map(idOf));
+  const toggle = (id: string) => {
+    const s = new Set(shown);
+    if (!s.delete(id)) s.add(id);
+    setShown(s);
+  };
   return (
-    <section className="gl-activity" aria-label="活動">
+    <section className="gl-activity" aria-label="活動" tabIndex={-1} {...box}>
       <h4 className="tk-h">活動</h4>
       {items.length === 0 && <p className="mute">沒有留言</p>}
       {items.map((d, i) => {
         if (d.truncated) return <Truncated key={`t${i}`} url={o.web_url} />;
         const notes = d.notes ?? [];
-        const id = d.discussion_id ?? `n${i}`;
+        const id = idOf(d, i);
         const folded = d.resolved === true && !shown.has(id);
         return (
-          <article key={id} className={notes[0]?.system ? "gl-thread gl-system" : "gl-thread"}>
-            {folded ? (
-              <button type="button" className="lnk dim" onClick={() => setShown(new Set(shown).add(id))}>
-                已解決的討論 ({notes.length} 則)：展開
+          <article key={id} className={notes[0]?.system ? "gl-thread gl-system" : "gl-thread"} data-row={id}>
+            {d.resolved === true && (
+              <button type="button" className="lnk dim" aria-expanded={!folded} onClick={() => toggle(id)} data-row-focus="">
+                已解決的討論 ({notes.length} 則)
+                <Icon name={folded ? "down" : "up"} size={12} />
               </button>
-            ) : (
+            )}
+            {!folded &&
               notes.map((n) => (
                 <div key={n.note_id} className="gl-note">
                   <p className="gl-note-h dim">
@@ -962,11 +979,10 @@ function Activity({ o, gl, isMr, bot, send, busy, on, askDelete }: { o: GitLabOv
                   {n.system ? <p className="dim">{clean(n.body)}</p> : <GitLabMarkdown source={n.body} gl={gl} />}
                   {n.body_truncated && <Truncated url={o.web_url} />}
                 </div>
-              ))
-            )}
+              ))}
             {d.discussion_id && !notes[0]?.system && !folded && (
               <div className="tk-actions">
-                <button type="button" className="lnk" onClick={() => setReply(reply === id ? null : id)}>
+                <button type="button" className="lnk" aria-expanded={reply === id} onClick={() => setReply(reply === id ? null : id)} data-row-focus="">
                   回覆
                 </button>
                 {isMr && d.resolvable && (
@@ -976,9 +992,12 @@ function Activity({ o, gl, isMr, bot, send, busy, on, askDelete }: { o: GitLabOv
                 )}
               </div>
             )}
-            {reply === id && d.discussion_id && (
+            {reply === id && d.discussion_id && !folded && (
               <Composer
+                key={id}
                 reply
+                text={drafts[id] ?? ""}
+                onText={(t) => setDrafts((x) => ({ ...x, [id]: t }))}
                 onSend={async (body) => {
                   const ok = await send({ action: "comment", body, discussion_id: d.discussion_id }, "已回覆", `reply:${id}`);
                   if (ok) setReply(null);
@@ -996,15 +1015,19 @@ function Activity({ o, gl, isMr, bot, send, busy, on, askDelete }: { o: GitLabOv
 }
 
 /** 留言 (預覽為 markdown；送出的內容由 core 清洗)。`locked`：有其他操作送出中，先不能送出 */
-function Composer({ onSend, busy, locked, reply = false }: { onSend: (body: string, internal: boolean) => Promise<boolean>; busy: boolean; locked: boolean; reply?: boolean }) {
-  const [text, setText] = useState("");
+function Composer({ text, onText, onSend, busy, locked, reply = false }: { text: string; onText: (t: string) => void; onSend: (body: string, internal: boolean) => Promise<boolean>; busy: boolean; locked: boolean; reply?: boolean }) {
+  const [error, setError] = useState<string | null>(null);
   const [internal, setInternal] = useState(false);
   const [preview, setPreview] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (text.trim() === "") return;
-    if (await onSend(text, internal)) {
-      setText("");
+    const body = nfc(text);
+    const bad = checkNoteBody(body);
+    setError(bad);
+    if (bad) return;
+    if (await onSend(body, internal)) {
+      onText("");
       setPreview(false);
     }
   };
@@ -1013,7 +1036,12 @@ function Composer({ onSend, busy, locked, reply = false }: { onSend: (body: stri
       {preview ? (
         <GitLabMarkdown source={text} gl={{ base: null, path: null }} />
       ) : (
-        <textarea name="comment" rows={reply ? 3 : 5} value={text} maxLength={65536} placeholder={reply ? "回覆" : "留言 (以 bot 身分發出)"} onChange={(e) => setText(e.target.value)} />
+        <textarea name="comment" rows={reply ? 3 : 5} value={text} aria-label={reply ? "回覆內容" : "留言"} aria-invalid={error ? true : undefined} placeholder={reply ? "回覆" : "留言 (以 bot 身分發出)"} onChange={(e) => onText(e.target.value)} autoFocus={reply} />
+      )}
+      {error && (
+        <span className="field-e" role="alert">
+          {error}
+        </span>
       )}
       <div className="tk-actions">
         <Btn type="submit" primary busy={busy} disabled={locked || text.trim() === ""}>
@@ -1203,7 +1231,7 @@ function UranSection({ r }: { r: ItemRef }) {
       <ul className="gl-rows">
         {d.approvals.map((a) => (
           <li key={a.id}>
-            <a href={href({ page: "approvals" })}>#{a.id}</a> {clean(a.action)} <span className="dim">{clean(a.summary)}</span>
+            <a href={href({ page: "approvals", filter: { ...APPROVAL_QUERY, q: `#${a.id}` } })}>#{a.id}</a> {clean(actionLabel(a.action))} <span className="dim">{clean(a.summary)}</span>
           </li>
         ))}
       </ul>
@@ -1277,6 +1305,27 @@ function LabelsDialog({ busy, r, current, onClose, onSave }: { r: ItemRef; curre
 
 const USER_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}$/;
 
+/** 編輯項目的一個屬性：Enter 送出，成功才關閉 */
+function EditForm({ title, label = "儲存", wide, busy, disabled, onSave, onClose, children }: { title: string; label?: string; wide?: boolean; busy: boolean; disabled: boolean; onSave: () => Promise<boolean>; onClose: () => void; children: ReactNode }) {
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!busy && !disabled) void onSave().then((ok) => ok && onClose());
+  };
+  return (
+    <Dialog open wide={wide} title={title} onClose={onClose}>
+      <form onSubmit={submit} noValidate>
+        <div className="dialog-b">{children}</div>
+        <div className="dialog-f">
+          <Btn type="submit" primary busy={busy} disabled={disabled}>
+            {label}
+          </Btn>
+          <Btn onClick={onClose}>取消</Btn>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 function PeopleDialog({ busy, title, current, onClose, onSave }: { busy: boolean; title: string; current: string[]; onClose: () => void; onSave: (add: string[], remove: string[]) => Promise<boolean> }) {
   const [text, setText] = useState(current.join(", "));
   const names = [...new Set(text.split(/[\s,]+/).map((x) => x.replace(/^@/, "")).filter((x) => x !== ""))];
@@ -1285,19 +1334,11 @@ function PeopleDialog({ busy, title, current, onClose, onSave }: { busy: boolean
   const remove = current.filter((n) => !names.includes(n));
   const n = add.length + remove.length;
   return (
-    <Dialog open title={title} onClose={onClose}>
-      <div className="dialog-b">
-        <Field label="GitLab username (以逗號或空白分隔)" error={bad.length > 0 ? `不合格：${bad.map(clean).join("、")}` : n > 10 ? "一次最多改 10 個" : null}>
-          <input name="people" className="mono" value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
-        </Field>
-      </div>
-      <div className="dialog-f">
-        <Btn primary busy={busy} disabled={bad.length > 0 || n === 0 || n > 10} onClick={() => void onSave(add, remove).then((ok) => ok && onClose())}>
-          儲存
-        </Btn>
-        <Btn onClick={onClose}>取消</Btn>
-      </div>
-    </Dialog>
+    <EditForm title={title} busy={busy} disabled={bad.length > 0 || n === 0 || n > 10} onSave={() => onSave(add, remove)} onClose={onClose}>
+      <Field label="GitLab username (以逗號或空白分隔)" error={bad.length > 0 ? `不合格：${bad.map(clean).join("、")}` : n > 10 ? "一次最多改 10 個" : null}>
+        <input name="people" className="mono" value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
+      </Field>
+    </EditForm>
   );
 }
 
@@ -1305,27 +1346,22 @@ function EditDialog({ busy, o, onClose, onSave }: { busy: boolean; o: GitLabOver
   const [title, setTitle] = useState(o.title);
   const [desc, setDesc] = useState(o.description);
   const body: { title?: string; description?: string } = {};
-  if (title !== o.title) body.title = title;
-  if (desc !== o.description) body.description = desc;
+  if (title !== o.title) body.title = nfc(title);
+  if (desc !== o.description) body.description = nfc(desc);
+  // 沒有改的不送，也不檢查 (GitLab 上原本的內容可能不合 uran 的規則)
+  const titleBad = body.title === undefined ? null : checkTaskTitle(body.title);
+  const descBad = body.description === undefined ? null : checkNoteBody(body.description);
   return (
-    <Dialog open wide title="編輯標題與描述" onClose={onClose}>
-      <div className="dialog-b">
-        {o.description_truncated && <InlineError error="描述過長已截斷：在 GitLab 編輯" />}
-        {o.description_stripped && !o.description_truncated && <InlineError error="描述含看不見的字元 (例如組合 emoji)，這裡已移除：儲存描述後 GitLab 上也會消失" />}
-        <Field label="標題">
-          <input name="title" value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} />
-        </Field>
-        <Field label="描述">
-          <textarea name="description" rows={12} value={desc} maxLength={65536} onChange={(e) => setDesc(e.target.value)} />
-        </Field>
-      </div>
-      <div className="dialog-f">
-        <Btn primary busy={busy} disabled={Object.keys(body).length === 0 || o.description_truncated || title.trim() === ""} onClick={() => void onSave(body).then((ok) => ok && onClose())}>
-          儲存
-        </Btn>
-        <Btn onClick={onClose}>取消</Btn>
-      </div>
-    </Dialog>
+    <EditForm title="編輯標題與描述" wide busy={busy} disabled={Object.keys(body).length === 0 || o.description_truncated || titleBad !== null || descBad !== null} onSave={() => onSave(body)} onClose={onClose}>
+      {o.description_truncated && <InlineError error="描述過長已截斷：在 GitLab 編輯" />}
+      {o.description_stripped && !o.description_truncated && <InlineError error="描述含看不見的字元 (例如組合 emoji)，這裡已移除：儲存描述後 GitLab 上也會消失" />}
+      <Field label="標題" error={titleBad}>
+        <input name="title" value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} />
+      </Field>
+      <Field label="描述" error={descBad}>
+        <textarea name="description" rows={12} value={desc} onChange={(e) => setDesc(e.target.value)} />
+      </Field>
+    </EditForm>
   );
 }
 
@@ -1334,25 +1370,17 @@ function MilestoneDialog({ busy, project, current: now, onClose, onSave }: { bus
   const [v, setV] = useState(current === null ? "" : String(current));
   const id = v.trim() === "" ? null : /^[1-9][0-9]{0,15}$/.test(v.trim()) ? Number(v.trim()) : NaN;
   return (
-    <Dialog open title="Milestone" onClose={onClose}>
-      <div className="dialog-b">
-        {now && <p className="dim">目前：{clean(now.title)}</p>}
-        <Field
-          label="Milestone id (空白為移除)"
-          htmlFor="gl-milestone"
-          help={`GitLab 的全域 id，不是 milestone 網址最後的編號 (iid)：填網址的編號會失敗或指到別的 milestone。在 GitLab API 的 /api/v4/projects/${project}/milestones (群組的為 /api/v4/groups/<群組 id>/milestones) 的 id 欄位查。`}
-          error={Number.isNaN(id) ? "需為正整數" : null}
-        >
-          <input id="gl-milestone" name="milestone" inputMode="numeric" value={v} onChange={(e) => setV(e.target.value)} autoFocus />
-        </Field>
-      </div>
-      <div className="dialog-f">
-        <Btn primary busy={busy} disabled={Number.isNaN(id) || id === current} onClick={() => void onSave(id).then((ok) => ok && onClose())}>
-          儲存
-        </Btn>
-        <Btn onClick={onClose}>取消</Btn>
-      </div>
-    </Dialog>
+    <EditForm title="Milestone" busy={busy} disabled={Number.isNaN(id) || id === current} onSave={() => onSave(id)} onClose={onClose}>
+      {now && <p className="dim">目前：{clean(now.title)}</p>}
+      <Field
+        label="Milestone id (空白為移除)"
+        htmlFor="gl-milestone"
+        help={`GitLab 的全域 id，不是 milestone 網址最後的編號 (iid)：填網址的編號會失敗或指到別的 milestone。在 GitLab API 的 /api/v4/projects/${project}/milestones (群組的為 /api/v4/groups/<群組 id>/milestones) 的 id 欄位查。`}
+        error={Number.isNaN(id) ? "需為正整數" : null}
+      >
+        <input id="gl-milestone" name="milestone" inputMode="numeric" value={v} onChange={(e) => setV(e.target.value)} autoFocus />
+      </Field>
+    </EditForm>
   );
 }
 
@@ -1360,43 +1388,28 @@ function DueDialog({ busy, current, onClose, onSave }: { busy: boolean; current:
   const [v, setV] = useState(current);
   const ok = v === "" || /^\d{4}-\d{2}-\d{2}$/.test(v);
   return (
-    <Dialog open title="到期日" onClose={onClose}>
-      <div className="dialog-b">
-        <Field label="日期 (空白為移除)">
-          <input name="due" type="date" value={v} onChange={(e) => setV(e.target.value)} />
-        </Field>
-      </div>
-      <div className="dialog-f">
-        <Btn primary busy={busy} disabled={!ok || v === current} onClick={() => void onSave(v === "" ? null : v).then((x) => x && onClose())}>
-          儲存
-        </Btn>
-        <Btn onClick={onClose}>取消</Btn>
-      </div>
-    </Dialog>
+    <EditForm title="到期日" busy={busy} disabled={!ok || v === current} onSave={() => onSave(v === "" ? null : v)} onClose={onClose}>
+      <Field label="日期 (空白為移除)">
+        <input name="due" type="date" value={v} onChange={(e) => setV(e.target.value)} />
+      </Field>
+    </EditForm>
   );
 }
 
 function BranchDialog({ busy, prefix, iid, title, onClose, onSave }: { busy: boolean; prefix: string; iid: number; title: string; onClose: () => void; onSave: (branch: string, title: string) => Promise<boolean> }) {
   const [branch, setBranch] = useState(defaultBranch(prefix, iid, title));
   const [mrTitle, setMrTitle] = useState(`Draft: ${title}`.slice(0, 200));
-  const ok = branchOk(branch, prefix) && mrTitle.trim() !== "";
+  const branchBad = checkBranch(branch, prefix);
+  const titleBad = checkTaskTitle(nfc(mrTitle));
   return (
-    <Dialog open title="由 Issue 建立分支與 MR" onClose={onClose}>
-      <div className="dialog-b">
-        <Field label={`分支 (以 ${clean(prefix)} 開頭)`} error={branchOk(branch, prefix) ? null : "分支名稱不合格"}>
-          <input name="branch" className="mono" value={branch} maxLength={255} onChange={(e) => setBranch(e.target.value)} spellCheck={false} autoCapitalize="none" />
-        </Field>
-        <Field label="MR 標題">
-          <input name="title" value={mrTitle} maxLength={200} onChange={(e) => setMrTitle(e.target.value)} />
-        </Field>
-      </div>
-      <div className="dialog-f">
-        <Btn primary busy={busy} disabled={!ok} onClick={() => void onSave(branch, mrTitle).then((x) => x && onClose())}>
-          建立
-        </Btn>
-        <Btn onClick={onClose}>取消</Btn>
-      </div>
-    </Dialog>
+    <EditForm title="由 Issue 建立分支與 MR" label="建立" busy={busy} disabled={branchBad !== null || titleBad !== null} onSave={() => onSave(branch, nfc(mrTitle))} onClose={onClose}>
+      <Field label={`分支 (以 ${clean(prefix)} 開頭)`} error={branchBad}>
+        <input name="branch" className="mono" value={branch} maxLength={255} onChange={(e) => setBranch(e.target.value)} spellCheck={false} autoCapitalize="none" />
+      </Field>
+      <Field label="MR 標題" error={titleBad}>
+        <input name="title" value={mrTitle} maxLength={200} onChange={(e) => setMrTitle(e.target.value)} />
+      </Field>
+    </EditForm>
   );
 }
 

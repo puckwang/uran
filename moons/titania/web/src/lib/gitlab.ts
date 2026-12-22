@@ -2,6 +2,7 @@
 // GitLab 內容中的連結與參照 (`!123`、`#45`、`group/project!12`、`@user`)。
 
 import type { GitLabKind, GitLabNews, GitLabOverview } from "../api/types";
+import type { Check } from "./validate";
 
 export type ListState = "opened" | "merged" | "closed" | "all";
 export type Section = "overview" | "commits" | "pipelines" | "changes" | "uran" | "labels";
@@ -297,11 +298,13 @@ export function unresolved(o: GitLabOverview): number {
   return o.discussions.filter((d) => d.resolvable === true && d.resolved === false).length;
 }
 
-/** 分支名稱：以前綴開頭、之後至少一個字元；git 的規則 (簡化，最後由 core 與 oberon 確認) */
-export function branchOk(branch: string, prefix: string): boolean {
-  if (prefix === "" || !branch.startsWith(prefix) || branch.length <= prefix.length || branch.length > 255) return false;
-  if (/[\s~^:?*[\\\x00-\x1f\x7f]/.test(branch) || branch.includes("..") || branch.includes("@{") || branch.includes("//")) return false;
-  return !branch.endsWith("/") && !branch.endsWith(".") && !branch.endsWith(".lock") && !branch.split("/").some((p) => p.startsWith("."));
+/** 分支名稱 (同 proto 的 check_branch)：以前綴開頭、之後至少一個字元；只能用英數與 - _ . / */
+export function checkBranch(branch: string, prefix: string): Check {
+  if (prefix === "" || !branch.startsWith(prefix) || branch.length <= prefix.length) return `需以 ${prefix} 開頭，後面至少一個字元`;
+  if (branch.length > 255) return "最多 255 個字元";
+  if (!/^[A-Za-z0-9_./-]+$/.test(branch)) return "只能用英數與 - _ . /";
+  if (/^[-/.]|[/.]$|\.lock$|\.\.|\/[/.-]/.test(branch)) return "不可有 .. 或 //，每一段不可以 - 或 . 開頭，結尾不可為 / . 或 .lock";
+  return null;
 }
 
 /** Issue 建立分支的預設名稱：`<前綴><iid>-<標題的 slug>` (最多 60 字元) */

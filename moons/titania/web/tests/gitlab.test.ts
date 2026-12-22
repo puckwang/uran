@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { GitLabOverview } from "../src/api/types";
 import {
-  branchOk,
+  checkBranch,
   defaultBranch,
   dispatchedRows,
   dispatchItems,
@@ -158,11 +158,12 @@ describe("merge", () => {
 
 describe("branches", () => {
   it("needs the prefix and a valid name", () => {
-    expect(branchOk("uran/12-fix", "uran/")).toBe(true);
-    for (const bad of ["uran/", "URAN/x", "feature/x", "uran/a..b", "uran/a b", "uran/x.lock", "uran/.x", "uran/a//b", "uran/x/"]) {
-      expect(branchOk(bad, "uran/"), bad).toBe(false);
+    // 同 proto 的 check_branch (proto/src/gitlab.rs)
+    for (const ok of ["uran/12-fix", "uran/a_b.c", "uran/a/b"]) expect(checkBranch(ok, "uran/"), ok).toBeNull();
+    for (const bad of ["uran/", "URAN/x", "feature/x", "uran/a..b", "uran/a b", "uran/x.lock", "uran/.x", "uran/a//b", "uran/x/", "uran/x.", "uran/-x", "uran/12-修正登入", "uran/fix#12", "uran/a+b", "uran/a@b", `uran/${"a".repeat(251)}`]) {
+      expect(checkBranch(bad, "uran/"), bad).not.toBeNull();
     }
-    expect(branchOk("x", "")).toBe(false);
+    expect(checkBranch("x", "")).not.toBeNull();
     expect(defaultBranch("uran/", 12, "Fix Login: SSO 壞了!")).toBe("uran/12-fix-login-sso");
     expect(defaultBranch("uran/", 3, "中文")).toBe("uran/3");
   });

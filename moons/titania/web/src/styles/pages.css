@@ -5533,10 +5533,13 @@ button.ov-quota:hover {
   gap: 4px;
   border-bottom: 1px solid var(--line);
 }
+  overflow-x: auto;
 
 .gl-tabs .tab {
   border: 0;
   background: none;
+  flex: none;
+  white-space: nowrap;
   padding: 6px 10px;
   color: var(--dim);
   border-bottom: 2px solid transparent;
