@@ -132,9 +132,10 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - `.git/config` 不含任何憑證
 - **驗證**：HEAD 必須等於 GitLab 回報的 SHA：MR head 或預設分支
 - **repo 的 Claude 設定**：`keep_repo_claude` 以外的層，以 non-cone 的 sparse-checkout 排除
-    - `keep_repo_claude` 是 core 的 `gitlab.repo_claude.keep`，預設只保留 `claude_md`
+    - `keep_repo_claude` 是 core 的 `gitlab.repo_claude.keep`，預設保留 `claude_md`、`claude_rules`
     - `claude_md` 層：`CLAUDE.md`、`CLAUDE.local.md`
-    - `claude_dir` 層：`.claude/`
+    - `claude_rules` 層：`.claude/rules/`，只有這個資料夾；`.claude/` 底下的其他項目仍排除
+    - `claude_dir` 層：整個 `.claude/`
     - `mcp` 層：`.mcp.json`、`.claude.json`
     - 名稱不分大小寫，並比照 Unicode case folding：`ſ` 視為 `s`
     - 因為 workspace 可能在不分大小寫的檔案系統，像 macOS
@@ -186,18 +187,19 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - 對方只執行 `git-upload-pack`，不跑 hook
     - 我們的 `-c` 設定以 command scope 傳下去，蓋過對方的 repo 設定，如 hooksPath、fsmonitor
     - 不帶 token
-- **分支**：`branch_prefix` 或 `extra_branch_prefixes` 任一個開頭 (前綴之後至少一個字元)、合法的 ref、不是預設分支
+- **分支**：合法的 ref、不是預設分支；新分支不限名稱
+    - 以 `branch_prefix` 或 `extra_branch_prefixes` 任一個開頭 (前綴之後至少一個字元)，或 GitLab 上仍是 uran 最後推上的 commit 的既有分支，視為 uran 的，直接推
+    - 其他既有分支是別人的：core 沒帶 `allow_foreign` 時回報 `needs_approval` 的 `foreign`
     - 已存在的分支受保護時一律拒絕
     - 依 `GET /repository/branches/:branch` 的 `protected`，Developer 讀得到
     - 沒有欄位時視為受保護
     - 不讀受保護分支的設定清單：那需要 Maintainer 權限
     - 新分支符合受保護的 pattern 時，由 GitLab 依權限判斷
-    - 分支有別人開的開啟中 MR 時，不要求 `branch_prefix`，但要：
+    - 分支有別人開的開啟中 MR 時，不論前綴都是別人的，另外要求：
     - 來源分支必須在同一個專案
     - fork 拒絕：push 到這個專案不會更新那個 MR
     - 作者名稱合法、不是預設分支
     - 只能 fast-forward，不可 force push
-    - core 沒帶 `allow_foreign` 時回報 `needs_approval` 的 `foreign`
 - **內容**：既有分支必須是祖先
     - 例外：分支符合 `force_push_branches`
     - 沒帶 `allow_force` 時回報 `needs_approval` 的 `force`
