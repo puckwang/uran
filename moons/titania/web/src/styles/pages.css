@@ -2786,7 +2786,7 @@ a.bd-tk-n {
   color: var(--bad);
 }
 
-.bd-tk .btn.danger:hover:not(:disabled) {
+.bd-tk .btn.danger:hover:not(:is(:disabled, [aria-disabled="true"])) {
   filter: none;
   box-shadow: inset 0 0 0 1px var(--bad);
 }
@@ -3732,7 +3732,7 @@ button.bd-tk-a {
   cursor: pointer;
 }
 
-.apb:hover:not(:disabled) {
+.apb:hover:not(:is(:disabled, [aria-disabled="true"])) {
   background: var(--hover);
   text-decoration: none;
 }
@@ -3742,17 +3742,17 @@ button.bd-tk-a {
   color: var(--ok);
 }
 
-.apb.ok:hover:not(:disabled) {
+.apb.ok:hover:not(:is(:disabled, [aria-disabled="true"])) {
   background: var(--ok);
   color: var(--ok-fg);
 }
 
-.apb.no:hover:not(:disabled) {
+.apb.no:hover:not(:is(:disabled, [aria-disabled="true"])) {
   border-color: var(--bad);
   color: var(--bad);
 }
 
-.apb:disabled {
+.apb:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.5;
   cursor: default;
 }

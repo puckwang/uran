@@ -103,7 +103,7 @@ function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: ChatView
                 role="menuitem"
                 className="menu-item"
                 onClick={() => {
-                  close(false);
+                  close();
                   onArchive(c);
                 }}
               >

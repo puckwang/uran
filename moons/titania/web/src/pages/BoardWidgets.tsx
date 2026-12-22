@@ -22,6 +22,7 @@ import { formatHm, formatTime } from "../lib/format";
 import { formatDuration } from "../lib/usage";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
+import { useRowGuard } from "../lib/useRowGuard";
 import { highRiskFacts, highRiskMessage, useDecide, type Verb } from "../lib/useDecide";
 
 /** 計時的更新間隔 */
@@ -40,6 +41,8 @@ function TaskRef({ id, title }: { id: number; title: string | null }) {
 
 interface TicketActions {
   busy: boolean;
+  /** 卡片剛移位：核准、拒絕先停用 */
+  paused: boolean;
   deciding: { id: number; verb: Verb } | null;
   onDecide: (a: ApprovalView, v: Verb) => void;
   onCancel: (id: number, title: string | null) => void;
@@ -226,7 +229,7 @@ function TicketCard({ t, act, now, known, onAgent }: { t: Ticket; act: TicketAct
   const summary = a ? firstLines(clean(a.summary), 1).head : "";
   const name = t.agent === null ? "未分派" : workerName(t.agent, t.slot);
   return (
-    <article className={cls} aria-label={`${name}${t.taskId !== null ? ` 任務 #${t.taskId}` : ""}`}>
+    <article className={cls} aria-label={`${name}${t.taskId !== null ? ` 任務 #${t.taskId}` : ""}`} data-row={t.key}>
       <header>
         {t.agent === null ? (
           <span className="bd-tk-a none">未分派</span>
@@ -242,7 +245,7 @@ function TicketCard({ t, act, now, known, onAgent }: { t: Ticket; act: TicketAct
         <span className="bd-tk-bar" aria-hidden="true" />
       )}
       {/* 第一行固定為任務 (沒有標題時只有編號)；核准的摘要在下方的核准區 */}
-      <h3 className="bd-tk-b">{t.taskId !== null ? <TaskRef id={t.taskId} title={t.title ?? null} /> : <Txt value={summary} />}</h3>
+      <h3 className="bd-tk-b" tabIndex={-1} data-row-focus="">{t.taskId !== null ? <TaskRef id={t.taskId} title={t.title ?? null} /> : <Txt value={summary} />}</h3>
       {(t.origin || (t.timer && t.startedMs !== null)) && (
         <div className="bd-meta dim">
           <Origin o={t.origin} />
@@ -305,10 +308,10 @@ function ApprovalFooter({ a, more, showSummary, act, now }: { a: ApprovalView; m
           </a>
         )}
         <span className="sp" />
-        <Btn className="danger sm" busy={deciding === "deny"} disabled={act.busy || left === 0} onClick={() => act.onDecide(a, "deny")}>
+        <Btn className="danger sm" busy={deciding === "deny"} paused={act.paused} disabled={act.busy || left === 0} onClick={() => act.onDecide(a, "deny")}>
           拒絕
         </Btn>
-        <Btn success className="sm" busy={deciding === "approve"} disabled={act.busy || left === 0} onClick={() => act.onDecide(a, "approve")}>
+        <Btn success className="sm" busy={deciding === "approve"} paused={act.paused} disabled={act.busy || left === 0} onClick={() => act.onDecide(a, "approve")}>
           核准
         </Btn>
       </div>
@@ -459,8 +462,19 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
     await action.run(() => api(`/api/tasks/${id}/cancel`, { method: "POST" }), `已取消任務 #${id}`);
     refresh();
   };
+  // 等待中 (只是排隊) 的任務：齒輪選縮小版 (預設)、完整卡片或不顯示；需要處理的與執行中的才是卡片
+  const isWaiting = (t: Ticket) => t.wait !== null && t.approvals.length === 0 && !t.stuck;
+  // 齒輪選了 Agent 時只顯示它的卡片 (處理序列與完成序列)
+  const pick = mode.agent ?? "";
+  const mine = pick === "" ? tickets : tickets.filter((t) => t.agent === pick);
+  const cards = mine.filter((t) => !isWaiting(t) || mode.wait === "card");
+  const { paused, box } = useRowGuard(
+    cards.map((t) => t.key),
+    cards.map((t) => `${t.key} ${earliest(t.approvals)?.id ?? ""}`),
+  );
   const act: TicketActions = {
     busy: action.busy,
+    paused,
     deciding,
     onDecide: (a, v) =>
       v === "approve" && a.action === "reply"
@@ -479,14 +493,8 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
   useEffect(() => setRootVar("--bd-done-min", doneMin), [doneMin]);
   const [queueRef, queueCols] = useColumns(cardMin);
   const [recentRef, recentCols] = useColumns(doneMin);
-  // 等待中 (只是排隊) 的任務：齒輪選縮小版 (預設)、完整卡片或不顯示；需要處理的與執行中的才是卡片
-  const isWaiting = (t: Ticket) => t.wait !== null && t.approvals.length === 0 && !t.stuck;
-  // 齒輪選了 Agent 時只顯示它的卡片 (處理序列與完成序列)
-  const pick = mode.agent ?? "";
-  const mine = pick === "" ? tickets : tickets.filter((t) => t.agent === pick);
   const doneAll = board?.done ?? [];
   const doneShown = pick === "" ? doneAll : doneAll.filter((d) => d.agent === pick);
-  const cards = mine.filter((t) => !isWaiting(t) || mode.wait === "card");
   const waiting = mode.wait === "mini" ? mine.filter(isWaiting) : [];
   // widget 中最多兩列
   const queueLimit = queueCols * QUEUE_ROWS;
@@ -505,8 +513,15 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
           className={full ? "bd-tks one" : "bd-tks"}
           onPointerEnter={() => setPointer(true)}
           onPointerLeave={() => setPointer(false)}
-          onFocus={() => setFocus(true)}
-          onBlur={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setFocus(false)}
+          tabIndex={-1}
+          onFocus={(e) => {
+            box.onFocus(e);
+            setFocus(true);
+          }}
+          onBlur={(e) => {
+            box.onBlur();
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocus(false);
+          }}
         >
           {cards.slice(0, limit).map((t) => (
             <TicketCard key={t.key} t={t} act={act} now={now} known={known} onAgent={onAgent} />

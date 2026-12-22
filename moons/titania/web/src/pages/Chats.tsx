@@ -343,6 +343,25 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
   const boardShown = !narrow && boardMain === id && side === null && boardVisible(boardPref, threads);
   const split = !narrow && (side !== null || boardShown);
   const sideOf = boardMain === id ? (t: string) => href({ page: "chats", id, side: t }) : undefined;
+  // 右分割開關時，按下的連結跟著面板消失：開啟時焦點移到右分割的標題，關閉時回到對應的 Thread 卡片 (同 Blade)
+  const lastSide = useRef(side);
+  useEffect(() => {
+    const from = lastSide.current;
+    lastSide.current = side;
+    if (from === side || narrow) return;
+    const lost = document.activeElement === null || document.activeElement === document.body;
+    if (side !== null) {
+      // 頂列的核准按鈕留著焦點 (再按一次關閉)
+      if (lost || !document.activeElement?.closest(".hdr")) document.querySelector<HTMLElement>("#ch-side h2")?.focus({ preventScroll: true });
+      return;
+    }
+    if (!lost) return;
+    const link = CSS.escape(href({ page: "chats", id, side: from }));
+    for (const el of [`a.co-card[href="${link}"]`, `.ch-wrap a[href="${link}"]`, ".co-toggle", ".ch-body"]) {
+      const to = document.querySelector<HTMLElement>(el);
+      if (to) return to.focus();
+    }
+  }, [side, narrow, id]);
   return (
     <ThreadsOf.Provider value={threads}>
       <div className="page ch-page">
@@ -368,7 +387,9 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
                 <a className="icon-btn" href={href({ page: "chats", id })} aria-label="關閉右分割" title="關閉">
                   <Icon name="x" />
                 </a>
-                <h2 className="ch-title">核准</h2>
+                <h2 className="ch-title" tabIndex={-1}>
+                  核准
+                </h2>
               </div>
               <Approvals side />
             </section>
@@ -544,7 +565,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
     <section id={side ? "ch-side" : undefined} className={side ? "ch-main ch-side" : `ch-main cw-${width}`} aria-label={side ? "Thread" : "對話"}>
       <div className="ch-head">
         {lead}
-        {side ? <h2 className="ch-title">{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h2> : <h1 className="ch-title">{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h1>}
+        {side ? <h2 className="ch-title" tabIndex={-1}>{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h2> : <h1 className="ch-title">{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h1>}
         {chat && (
           <span className="ch-tags">
             <Dot tone={chatLabel(state).tone}>{chatLabel(state).text}</Dot>
@@ -614,7 +635,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
                     role="menuitem"
                     className="menu-item"
                     onClick={() => {
-                      close(false);
+                      close();
                       setRenaming(true);
                     }}
                   >
@@ -630,7 +651,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
                   role="menuitem"
                   className="menu-item"
                   onClick={() => {
-                    close(false);
+                    close();
                     setClosing(true);
                   }}
                 >
@@ -1262,13 +1283,18 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
     setAnswer(grant ?? (allow ? "allow" : "deny"));
     onPermit(permit.request_id, allow, grant);
   };
+  // 按鈕隨回答消失：焦點留在這張卡片 (讀出結果)，下一個詢問就在後面
+  const card = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (answer !== null && st !== "ask" && (document.activeElement === null || document.activeElement === document.body)) card.current?.focus({ preventScroll: true });
+  }, [st]);
   const input = permit ? permitInput(permit) : shown(it.input, it.truncated);
   const truncated = permit ? permit.truncated : it.truncated;
   const tool = permit ? clean(permit.tool) : it.tool;
   // Write、Edit、Bash：檔案內容與指令以原本的換行顯示 (截斷的 JSON 解析不了，照原樣)
   const sections = truncated ? null : permitSections(tool, permit ? permit.input : it.input);
   return (
-    <section className={st === "ask" ? "ch-permit ask" : "ch-permit"} aria-label="權限詢問">
+    <section ref={card} tabIndex={-1} className={st === "ask" ? "ch-permit ask" : "ch-permit"} aria-label={st === "ask" ? "權限詢問" : `權限詢問：${PERMIT_TEXT[st].text}`}>
       <div className="ch-permit-h">
         <span>
           要執行 <strong>{permit ? clean(permit.tool) : it.tool}</strong> 嗎？

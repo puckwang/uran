@@ -132,11 +132,11 @@
   color: var(--pri);
 }
 
-.cmd:hover:not(:disabled) {
+.cmd:hover:not(:is(:disabled, [aria-disabled="true"])) {
   background: var(--hover);
 }
 
-.cmd:active:not(:disabled) {
+.cmd:active:not(:is(:disabled, [aria-disabled="true"])) {
   background: var(--active);
 }
 
@@ -146,16 +146,16 @@
   cursor: progress;
 }
 
-.cmd:disabled {
+.cmd:is(:disabled, [aria-disabled="true"]) {
   color: var(--mute);
   cursor: default;
 }
 
-.cmd:disabled:not([aria-busy="true"]) .icon {
+.cmd:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) .icon {
   color: var(--mute);
 }
 
-.cmd.danger:not(:disabled) .icon {
+.cmd.danger:not(:is(:disabled, [aria-disabled="true"])) .icon {
   color: var(--bad);
 }
 
@@ -708,16 +708,16 @@ div.empty {
   gap: 4px;
 }
 
-.lnk:hover:not(:disabled) {
+.lnk:hover:not(:is(:disabled, [aria-disabled="true"])) {
   text-decoration: underline;
   color: var(--pri-hover);
 }
 
-.lnk:active:not(:disabled) {
+.lnk:active:not(:is(:disabled, [aria-disabled="true"])) {
   color: var(--pri-active);
 }
 
-.lnk:disabled {
+.lnk:is(:disabled, [aria-disabled="true"]) {
   color: var(--mute);
   cursor: default;
 }
@@ -821,12 +821,12 @@ div.empty {
     opacity var(--ease);
 }
 
-.btn:hover:not(:disabled) {
+.btn:hover:not(:is(:disabled, [aria-disabled="true"])) {
   background: var(--hover);
   border-color: var(--input-hover);
 }
 
-.btn:active:not(:disabled) {
+.btn:active:not(:is(:disabled, [aria-disabled="true"])) {
   background: var(--active);
 }
 
@@ -836,12 +836,12 @@ div.empty {
   color: var(--pri-fg);
 }
 
-.btn.pri:hover:not(:disabled) {
+.btn.pri:hover:not(:is(:disabled, [aria-disabled="true"])) {
   background: var(--pri-hover);
   border-color: var(--pri-hover);
 }
 
-.btn.pri:active:not(:disabled) {
+.btn.pri:active:not(:is(:disabled, [aria-disabled="true"])) {
   background: var(--pri-active);
   border-color: var(--pri-active);
 }
@@ -852,7 +852,7 @@ div.empty {
   color: var(--bad-fg);
 }
 
-.btn.danger:hover:not(:disabled) {
+.btn.danger:hover:not(:is(:disabled, [aria-disabled="true"])) {
   filter: brightness(0.92);
 }
 
@@ -863,11 +863,11 @@ div.empty {
   color: var(--ok-fg);
 }
 
-.btn.ok:hover:not(:disabled) {
+.btn.ok:hover:not(:is(:disabled, [aria-disabled="true"])) {
   filter: brightness(0.92);
 }
 
-.btn:disabled {
+.btn:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.6;
   cursor: default;
 }

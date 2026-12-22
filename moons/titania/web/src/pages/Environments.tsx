@@ -176,14 +176,14 @@ function PortsTable({ env, ports, forwards, running, onAsk }: { env: string; por
                     {({ close }) => (
                       <>
                         <button type="button" role="menuitem" className="menu-item" aria-label={`暫時轉送 ${p.environment} 的 ${p.port}`} onClick={() => {
-                            close(false);
+                            close();
                             onAsk({ kind: "temporary", port: p });
                           }}
                         >
                           暫時轉送…
                         </button>
                         <button type="button" role="menuitem" className="menu-item" aria-label={`永久轉送 ${p.environment} 的 ${p.port}`} disabled={!permanentOk} title={permanentOk ? undefined : "永久轉送的主機 port 同容器的 port，要 1024 以上"} onClick={() => {
-                            close(false);
+                            close();
                             onAsk({ kind: "permanent", port: p });
                           }}
                         >

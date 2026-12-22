@@ -102,7 +102,7 @@ export function ChatRowMenu({ c, onRename, onChanged }: { c: ChatView; onRename:
               role="menuitem"
               className="menu-item"
               onClick={() => {
-                close(false);
+                close();
                 onRename();
               }}
             >
