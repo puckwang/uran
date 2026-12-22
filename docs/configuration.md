@@ -421,6 +421,7 @@ WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#
 - `2026120801_web_hostname`：`web.hostname = "localhost"` 且沒有自備憑證時改為 `uran.localhost`，自動套用
 - `2026122110_remove_supervises`：移除各 Agent 的 `supervises` (Supervisor 已移除)，自動套用
 - `2026122120_work_modes`：`coordinates` 不是空的 Agent 加上 `modes = ["coordinate"]` (清單保留)，其他 Agent 不加 (只有對話、任務佇列關閉)，自動套用
+- `2026122201_rule_names`：`permissions.rules` 中改寫過的規則換成新的寫法 (例如 `Bash(*/ssh *)` → `Bash(*/bin/ssh *)`)，模式不變，自動套用
 
 `tasks.db` 的遷移自動套用，不需確認。既有的 `tasks.db` 改 schema 前先以 `VACUUM INTO` 備份為同目錄的 `tasks.db.bak-<原本的版本>` (0600，只留最新的 3 個)，備份失敗時不遷移。退回上一版時，`uran stop` 後以備份取代 `tasks.db`，並刪除同目錄的 `tasks.db-wal`、`tasks.db-shm` (留著時 SQLite 會把備份之後的內容寫回來)；之後新增的任務與核准不在備份內。
 

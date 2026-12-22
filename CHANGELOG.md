@@ -32,6 +32,8 @@
 - push 被秘密或 LFS 檢查擋下時，標示位置在 merge commit 並說明下一步 (改用 rebase)
 
 ### Fixed
+- Bash 規則的指令解析：`curl -sd`、`curl --json`、`wget --body-file`、`pip install -iURL`、`git remote -v add`、`npm config -g set`、`python -m twine`、`uv run`、`uvx`、`corepack`、`yarn npm` 與加引號的重導向目標 (`> .git/'config'`) 不再繞過 deny、ask 規則
+- 不再誤擋一般指令：`"$VIRTUAL_ENV/bin/pytest"`、含大寫 `PARSE` 的文字、路徑結尾是 `host`、`ssh` 等的參數、`git push origin x-f main`；`permissions.rules` 中改寫過的規則自動換成新的寫法
 - Bash 規則的指令解析：`uran-bg start <名稱> --` 之後的指令與 npm 的縮寫、別名 (`npm publis`、`npm add-user`、`npm set registry`) 不再繞過 deny、ask 規則
 - GitLab 留言與修改建議：程式碼區塊內 `//`、`/*` 開頭的行不再多一個空白，套用建議後縮排正確
 - 自訂的 `core.excludesFile`、`core.attributesFile` 目錄不存在或寫不進去時，容器不再啟動失敗；檔尾沒有換行時不再接壞最後一條規則
