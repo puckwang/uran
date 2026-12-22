@@ -1,10 +1,14 @@
 #!/bin/sh
 # uran：把 Claude Code 的 hook 事件交給 miranda (POST /hook)：tool 與 skill 的使用 (PostToolUse、
-# PostToolUseFailure；Bash 的指令與檔案路徑的前 256 字元 (≤ 1024 位元組) 作為 target，供權限模式 notify 的通知)、每回合的 token (Stop、SubagentStop 時加總 transcript 新增的部分)。
+# PostToolUseFailure；Bash 的指令與檔案路徑的前 256 字元 (≤ 1024 位元組) 作為 target，供權限模式 notify 的通知)、每回合的 token (Stop、SubagentStop 時加總 transcript 新增的部分，換了模型時每段各一筆)。
 # 只用於統計與通知 (不影響是否執行)。失敗不影響 Claude Code：一律 exit 0，不輸出任何東西 (stdout 會被當成 hook 的回覆)。
 set -u
 [ -n "${URAN_AGENT:-}" ] || exit 0
-input=$(head -c 1048576) || exit 0
+# 只留用得到的欄位 (tool 的回應可能很大；截斷原文會讓 JSON 無法解析而漏記)
+input=$(jq -c 'def cut: if type == "string" then .[0:2048] else . end;
+	{hook_event_name, session_id, transcript_path, agent_transcript_path, tool_name,
+	 tool_input: (.tool_input | if type == "object"
+		then {skill, command, file_path, notebook_path} | map_values(cut) else {} end)}' 2>/dev/null) || exit 0
 event=$(printf '%s' "$input" | jq -r '.hook_event_name // empty' 2>/dev/null) || exit 0
 name='^[A-Za-z0-9_.:@/-]{1,128}$'
 # Claude Code 的 session id (SubagentStop 也是主 session 的)：符合格式才附上
@@ -54,23 +58,46 @@ turn() {
 	case "$seen" in '' | *[!0-9]*) seen=0 ;; esac
 	total=$(wc -l <"$tp" 2>/dev/null) || return 0
 	[ "$total" -gt "$seen" ] || return 0
-	# 同一個 API 回應會拆成多行 (同一個 message.id、相同的 usage)：依 id 去重
-	body=$(sed -n "$((seen + 1)),${total}p" "$tp" | jq -cs --arg re "$name" --arg sid "$sid" '
-		[.[] | select(.type == "assistant") | .message | select(.usage != null)] | unique_by(.id)
-		| select(length > 0)
-		| {kind: "turn",
-		   input_tokens: (map(.usage.input_tokens // 0) | add),
-		   output_tokens: (map(.usage.output_tokens // 0) | add),
-		   cache_read_tokens: (map(.usage.cache_read_input_tokens // 0) | add),
-		   cache_creation_tokens: (map(.usage.cache_creation_input_tokens // 0) | add),
-		   cache_creation_1h_tokens: (map(.usage.cache_creation.ephemeral_1h_input_tokens // 0) | add)}
-		+ ((map(.model // "") | map(select(test($re)))) as $m | if ($m | length) > 0 then {model: $m[-1]} else {} end)
-		+ (if $sid != "" then {claude_session: $sid} else {} end)
+	# 上次最後送出的 message id：同一個 API 回應拆成多行而跨兩次觸發時不重複計
+	prev=$(head -n "$seen" "$tp" | tail -n 500 | jq -Rrn '[inputs | fromjson? | objects | select(.type == "assistant")
+		| .message | objects | select(.usage != null) | .id // empty] | last // empty' 2>/dev/null) || prev=
+	# 同一個 API 回應會拆成多行 (同一個 message.id、相同的 usage)：依 id 去重。連續用同一個模型的一段為一筆：
+	# 每行一段「段的最後一行<tab>body」。模型名稱認不得的 (`<synthetic>`) 併入前後的段
+	runs=$(sed -n "$((seen + 1)),${total}p" "$tp" | jq -Rrn --arg re "$name" --arg sid "$sid" --arg prev "$prev" \
+		--argjson base "$seen" '
+		[inputs | (fromjson? // null)] as $lines
+		| reduce range($lines | length) as $i ({seen: (if $prev != "" then {($prev): true} else {} end), runs: []};
+			($lines[$i] | if type == "object" and .type == "assistant" then .message else null end) as $m
+			| if ($m | type) != "object" or $m.usage == null then .
+			  else ($m.id // $i | tostring) as $id
+				| ($m.model // "" | tostring | if test($re) then . else null end) as $model
+				| if .seen[$id] then (if .runs == [] then . else .runs[-1].upto = $i end)
+				  else .seen[$id] = true
+					| if .runs == [] or ($model != null and .runs[-1].model != null and .runs[-1].model != $model)
+					  then .runs += [{usage: []}] else . end
+					| .runs[-1] |= {upto: $i, model: (.model // $model), usage: (.usage + [$m.usage])}
+				  end
+			  end)
+		| .runs[]
+		| "\(.upto + $base + 1)\t" + ({kind: "turn",
+			input_tokens: (.usage | map(.input_tokens // 0) | add),
+			output_tokens: (.usage | map(.output_tokens // 0) | add),
+			cache_read_tokens: (.usage | map(.cache_read_input_tokens // 0) | add),
+			cache_creation_tokens: (.usage | map(.cache_creation_input_tokens // 0) | add),
+			cache_creation_1h_tokens: (.usage | map(.cache_creation.ephemeral_1h_input_tokens // 0) | add)}
+			+ (if .model != null then {model} else {} end)
+			+ (if $sid != "" then {claude_session: $sid} else {} end) | tojson)
 		' 2>/dev/null) || return 0
-	# 沒有 token 的行直接記為已讀；有的送達後才記
-	if [ -z "$body" ] || post "$body"; then
-		echo "$total" >"$mark"
-	fi
+	# 每段送達後才記到那一段的最後一行；送不出去時下次從那裡開始
+	while IFS="$(printf '\t')" read -r upto body; do
+		[ -n "$body" ] || continue
+		post "$body" || return 0
+		echo "$upto" >"$mark"
+	done <<EOT
+$runs
+EOT
+	# 沒有 token 的行直接記為已讀
+	echo "$total" >"$mark"
 }
 
 case "$event" in
@@ -88,7 +115,7 @@ PostToolUse | PostToolUseFailure)
 		   elif .tool_name == "Bash" then .tool_input.command
 		   elif (.tool_name | test("^(Edit|Write|MultiEdit|NotebookEdit|Read)$")) then (.tool_input.file_path // .tool_input.notebook_path)
 		   else null end
-		   | if type == "string" and length > 0 then {target: (gsub("[\\u0000-\\u001f\\u007f-\\u009f]"; " ") | .[0:256])} else {} end)
+		   | if type == "string" and length > 0 then {target: (gsub("[\u0000-\u001f\u007f-\u009f]"; " ") | .[0:256])} else {} end)
 		+ (if $sid != "" then {claude_session: $sid} else {} end)' 2>/dev/null) || exit 0
 	[ -n "$body" ] || exit 0
 	# 背景送出，不拖慢 Claude Code

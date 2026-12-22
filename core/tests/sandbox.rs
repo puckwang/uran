@@ -2889,6 +2889,138 @@ fn audit_hook_infers_rejections() {
     assert_eq!(h.sent(0).len(), 6, "nothing more was sent");
 }
 
+/// 輸入超過 1 MiB (tool 的回應、大檔 Write)：照常記結果，不誤記成拒絕；參數截斷、回應不送
+#[test]
+fn audit_hook_handles_large_inputs() {
+    let Some(h) = AuditHook::new() else { return };
+    let big = "x".repeat(1_500_000);
+    let ev = |event: &str, id: &str, extra: serde_json::Value| {
+        let mut v = serde_json::json!({"session_id": "s1", "tool_name": "Write", "tool_use_id": id,
+            "tool_input": {"file_path": "/workspace/a", "content": big}, "hook_event_name": event});
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        assert_eq!(h.run(&v.to_string(), Some("main")), "", "{event}");
+    };
+    ev("PreToolUse", "toolu_a", serde_json::json!({}));
+    ev("PreToolUse", "toolu_b", serde_json::json!({}));
+    ev("PostToolUse", "toolu_a", serde_json::json!({"tool_response": big}));
+    let calls = serde_json::json!([{"tool_use_id": "toolu_a", "tool_response": big}, {"tool_use_id": "toolu_b"}]);
+    ev("PostToolBatch", "", serde_json::json!({"tool_calls": calls}));
+    let got: Vec<_> = h.sent(2).iter().map(otlp_attrs).collect();
+    assert_eq!(got.len(), 2);
+    let count = |event: &str| got.iter().filter(|a| a["event.name"] == event).count();
+    assert_eq!(
+        (count("tool_result"), count("tool_decision")),
+        (1, 1),
+        "only toolu_b was rejected"
+    );
+    for a in &got {
+        assert!(a["tool_input"].contains("/workspace/a") || a["tool_input"].ends_with('…'));
+        assert!(a["tool_input"].chars().count() <= 8193);
+    }
+}
+
+/// 用量的 hook：輸入超過 1 MiB 照常計；一回合用了多個模型時依序各送一筆 (送達的不重送)；
+/// 同一個 message 的多行跨兩次 Stop 只計一次。需要 sh、jq
+#[test]
+fn report_hook_counts_large_inputs_and_models() {
+    let Some(h) = AuditHook::new() else { return };
+    let home = h.tmp.path();
+    // 假的 curl 記下 body 後回 `code` 檔第一行的狀態並刪除那一行 (沒有時 200)
+    let code = h.bin.path().join("code");
+    std::fs::write(
+        h.bin.path().join("curl"),
+        format!(
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --data-binary ] && printf '%s\\n' \"$2\" >> '{}'; shift; done\n\
+             c=$(head -n 1 '{1}' 2>/dev/null); sed -i 1d '{1}' 2>/dev/null; echo \"${{c:-200}}\"\n",
+            h.sent.display(),
+            code.display()
+        ),
+    )
+    .unwrap();
+    let run = |v: serde_json::Value| {
+        let mut c = Command::new("sh")
+            .arg(format!("{}/../runtime/config/hooks/report", env!("CARGO_MANIFEST_DIR")))
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", h.bin.path().display()))
+            .env("HOME", home)
+            .env("URAN_AGENT", "main")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        use std::io::Write as _;
+        c.stdin.take().unwrap().write_all(v.to_string().as_bytes()).unwrap();
+        assert!(c.wait().unwrap().success());
+    };
+    let big = "x".repeat(1_500_000);
+    run(
+        serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_response": big,
+        "tool_input": {"file_path": "/workspace/a", "content": big}}),
+    );
+    let got = h.sent(1);
+    assert_eq!(
+        got[0],
+        serde_json::json!({"kind": "tool", "tool": "Write", "target": "/workspace/a"})
+    );
+    // 控制字元換成空白，其他照舊
+    run(
+        serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Bash",
+        "tool_input": {"command": "uran-bg start\n\u{1b}npm 中\u{85}"}}),
+    );
+    let got = h.sent(2);
+    assert_eq!(got[1]["target"], "uran-bg start  npm 中 ");
+    let tp = home.join("t.jsonl");
+    let line = |id: &str, model: &str, n: u64| {
+        serde_json::json!({"type": "assistant", "message": {"id": id, "model": model, "usage": {"input_tokens": n}}})
+            .to_string()
+            + "\n"
+    };
+    let add = |text: &str| {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&tp).unwrap();
+        f.write_all(text.as_bytes()).unwrap();
+    };
+    let stop = || run(serde_json::json!({"hook_event_name": "Stop", "transcript_path": tp.display().to_string()}));
+    // 等到送出 `want` 筆且背景的程序放開鎖
+    let turns = |want: usize| -> Vec<(String, u64)> {
+        let got = h.sent(want);
+        let dir = home.join(".cache/uran-hook");
+        for _ in 0..100 {
+            let locked = std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "lock"));
+            if !locked {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(h.sent(0).len(), want);
+        got[2..]
+            .iter()
+            .map(|v| {
+                (
+                    v["model"].as_str().unwrap_or("").to_string(),
+                    v["input_tokens"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let t = |m: &str, n: u64| (m.to_string(), n);
+    // id 的字母順序和時間相反；`<synthetic>` 併入前一段。第二段連不上：下次只送第二段
+    std::fs::write(&code, "200\n000\n").unwrap();
+    add(&(line("msg_z", "opus", 1) + &line("msg_z", "opus", 1) + &line("msg_y", "<synthetic>", 2) + "{broken\n"));
+    add(&line("msg_a", "haiku", 4));
+    stop();
+    assert_eq!(turns(4), [t("opus", 3), t("haiku", 4)]);
+    stop();
+    assert_eq!(turns(5)[2..], [t("haiku", 4)]);
+    // msg_a 的另一行在下一次 Stop 才寫入
+    add(&(line("msg_a", "haiku", 4) + &line("msg_b", "haiku", 8)));
+    stop();
+    assert_eq!(turns(6)[3..], [t("haiku", 8)]);
+}
+
 /// 目錄下的所有路徑 (遞迴)
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
