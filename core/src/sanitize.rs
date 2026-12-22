@@ -650,6 +650,15 @@ fn paragraph_spans(lines: &[&str]) -> Vec<Vec<(usize, usize)>> {
     spans
 }
 
+/// 行首是 `/` 接指令名稱 (GitLab 的 quick action)。只排除 `/` 後面不可能是名稱的：結尾、空白、ASCII 標點
+/// (`//`、`/*` 等註解)；非 ASCII 的字母不分大小寫比對時可能等於 ASCII 字母 (`ſ`)，照樣算
+fn may_be_quick_action(line: &str) -> bool {
+    line.trim_start()
+        .strip_prefix('/')
+        .and_then(|r| r.chars().next())
+        .is_some_and(|c| c == '_' || c.is_ascii_alphanumeric() || !c.is_ascii())
+}
+
 /// 清洗 agent 的留言，回傳加上前綴的安全內容。
 pub fn sanitize_comment(input: &str, policy: &Policy) -> String {
     sanitize_body(input, policy, Some(AGENT_PREFIX))
@@ -703,7 +712,7 @@ fn sanitize_body(input: &str, policy: &Policy, prefix: Option<&str>) -> String {
             // 看起來像帶 info string 的圍欄 (GitLab 的區塊切分可能不同，例如清單項目提早結束)：
             // info string 換成 `text`，仍不能關閉圍欄 (不改變區塊結構)
             Step::Code => {
-                if line.trim_start().starts_with('/') {
+                if may_be_quick_action(line) {
                     out.push(' ');
                 }
                 match container_fence(line) {
@@ -992,6 +1001,35 @@ mod tests {
         assert_eq!(body("```\n> ```kroki\n```"), "```\n> ```text\n```\n");
         // 沒有 info string 的保留原文
         assert_eq!(body("~~~\n```\n~~~"), "~~~\n```\n~~~\n");
+    }
+
+    /// 程式碼區塊與修改建議中的註解不多加空白 (套用後縮排才對)；quick action 仍跳脫，含大小寫、縮排、
+    /// 不分大小寫比對時等於 ASCII 字母的字元、藏在中間的看不見的字元
+    #[test]
+    fn code_comments_keep_their_indentation() {
+        let code = "    // a\n/// <summary>\n/** b */\n\t/* c */\n/\n/ d";
+        for fence in ["```suggestion:-0+1", "```"] {
+            let out = body(&format!("{fence}\n{code}\n```"));
+            assert!(out.contains(&format!("{fence}\n{code}\n```")), "{out}");
+        }
+        for q in [
+            "/close",
+            "  /Close",
+            "/\u{17f}pend 1h",
+            "/\u{200b}close",
+            "/\u{fe0f}close",
+            "/_x",
+        ] {
+            for fence in ["```suggestion", "```"] {
+                let out = body(&format!("{fence}\n{q}\n```"));
+                assert!(
+                    out.lines()
+                        .any(|l| l.starts_with(' ') && l.trim_start().starts_with('/')),
+                    "{q}: {out}"
+                );
+                assert!(!out.lines().any(|l| l.starts_with('/')), "{q}: {out}");
+            }
+        }
     }
 
     #[test]
