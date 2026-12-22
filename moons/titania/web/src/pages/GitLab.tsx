@@ -1083,7 +1083,7 @@ function PageBtns({ page, next, onPage }: { page: number; next: number | null; o
 }
 
 function Pipelines({ r, rev, busy, retrying, onRetry }: { r: ItemRef; rev: number; busy: boolean; retrying: boolean; onRetry: (id: number) => void }) {
-  const v = useApi<{ items: GitLabPipeline[]; jobs: GitLabJob[] }>(itemPath(r, "pipelines"));
+  const v = useApi<{ items: GitLabPipeline[]; jobs: GitLabJob[]; jobs_more: boolean }>(itemPath(r, "pipelines"));
   useReloadOn(rev, v.reload);
   const items = v.data?.items ?? [];
   return (
@@ -1135,6 +1135,14 @@ function Pipelines({ r, rev, busy, retrying, onRetry }: { r: ItemRef; rev: numbe
             ))}
           </tbody>
         </table>
+      )}
+      {v.data?.jobs_more && items[0] && (
+        <p className="dim">
+          只列出前 100 個 job，
+          <a href={items[0].web_url} target="_blank" rel="noopener noreferrer">
+            在 GitLab 看全部 ↗
+          </a>
+        </p>
       )}
     </>
   );
@@ -1303,6 +1311,7 @@ function EditDialog({ busy, o, onClose, onSave }: { busy: boolean; o: GitLabOver
     <Dialog open wide title="編輯標題與描述" onClose={onClose}>
       <div className="dialog-b">
         {o.description_truncated && <InlineError error="描述過長已截斷：在 GitLab 編輯" />}
+        {o.description_stripped && !o.description_truncated && <InlineError error="描述含看不見的字元 (例如組合 emoji)，這裡已移除：儲存描述後 GitLab 上也會消失" />}
         <Field label="標題">
           <input name="title" value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} />
         </Field>

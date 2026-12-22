@@ -146,6 +146,9 @@ pub struct Overview {
     pub updated_at: String,
     pub description: String,
     pub description_truncated: bool,
+    /// 描述移除過不可見的字元 (例如組合 emoji 的 ZWJ)：編輯後寫回 GitLab 時就會消失
+    #[serde(default)]
+    pub description_stripped: bool,
     pub labels: Vec<String>,
     pub assignees: Vec<String>,
     pub milestone: Option<Milestone>,
@@ -235,6 +238,9 @@ pub struct PipelinesView {
     pub items: Vec<Pipeline>,
     /// 最近的 pipeline 的 job
     pub jobs: Vec<Job>,
+    /// job 可能還有更多 (只取前 100 個)
+    #[serde(default)]
+    pub jobs_more: bool,
     pub path: String,
 }
 

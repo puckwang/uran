@@ -1339,6 +1339,8 @@ export interface GitLabOverview {
   updated_at: string;
   description: string;
   description_truncated: boolean;
+  /** 移除過不可見的字元 (例如組合 emoji 的 ZWJ)：儲存描述後 GitLab 上也會消失 */
+  description_stripped: boolean;
   labels: string[];
   assignees: string[];
   milestone: GitLabMilestone | null;

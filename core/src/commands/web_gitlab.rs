@@ -539,7 +539,8 @@ pub(super) fn update(
 }
 
 /// 追蹤的輪詢 (daemon)：所有使用者追蹤的項目經 oberon `web_watch` 查一次，
-/// 累積新動態；已刪除、範圍外或機密的移除。GitLab 的錯誤時整次跳過 (不誤刪)
+/// 累積新動態；已刪除、範圍外或機密的移除。GitLab 的錯誤時整次跳過 (不誤刪)；
+/// 某個專案暫時讀不到時 oberon 不回傳它的項目，這裡維持原樣
 pub fn poll(store: &Store, cfg: &GitLabConfig, link: &Oberon) -> crate::error::Result<()> {
     let all = store.watch_all()?;
     let mut items: Vec<Item> = all.into_iter().map(|w| w.item).collect();
@@ -998,7 +999,14 @@ mod tests {
             .unwrap();
         s.watch_add("admin", &x, &json!({"user_notes_count": 0, "state": "opened"}))
             .unwrap();
+        let unread = Item {
+            project_id: 2,
+            ..x.clone()
+        };
+        s.watch_add("admin", &unread, &json!({"user_notes_count": 0, "state": "opened"}))
+            .unwrap();
         let link = Oberon::fake(|_, _| {
+            // 專案 2 讀不到：沒有回傳
             Ok(json!({"items": [
                 {"kind": "mr", "project_id": 1, "iid": 1, "gone": false, "path": "team/api", "user_notes_count": 1, "sha": "a1", "pipeline": "failed", "state": "opened"},
                 {"kind": "issue", "project_id": 1, "iid": 2, "gone": true},
@@ -1007,12 +1015,14 @@ mod tests {
         });
         poll(&s, &c.cfg.gitlab, &link).unwrap();
         let l = s.watch_list("admin").unwrap();
-        assert_eq!(l.len(), 1, "gone 與範圍外的移除");
-        assert_eq!(l[0].news, Some(json!({"push": true, "pipeline": "failed"})));
+        assert_eq!(l.len(), 2, "gone 與範圍外的移除，讀不到的留著");
+        let first = l.iter().find(|w| w.item == a).unwrap();
+        assert_eq!(first.news, Some(json!({"push": true, "pipeline": "failed"})));
+        assert!(l.iter().any(|w| w.item == unread && w.news.is_none()));
         // GitLab 的錯誤：不動
         let broken = Oberon::fake(|_, _| Err("HTTP 500".into()));
         assert!(poll(&s, &c.cfg.gitlab, &broken).is_err());
-        assert_eq!(s.watch_list("admin").unwrap().len(), 1);
+        assert_eq!(s.watch_list("admin").unwrap().len(), 2);
     }
 
     #[test]
