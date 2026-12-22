@@ -9,6 +9,7 @@ import { setRootVar } from "../lib/rootVars";
 import { api } from "../api/client";
 import type { AgentView, ApprovalView, AutoStatusView, RunUsage, TaskOrigin } from "../api/types";
 import { POLL, useOverview } from "../components/OverviewContext";
+import { DecideButtons } from "../components/DecideButtons";
 import { Icon } from "../components/Icon";
 import { ReplyReview } from "../components/ReplyReview";
 import { Btn, Confirm, Ii, Tip, Txt } from "../components/ui";
@@ -308,12 +309,7 @@ function ApprovalFooter({ a, more, showSummary, act, now }: { a: ApprovalView; m
           </a>
         )}
         <span className="sp" />
-        <Btn className="danger sm" busy={deciding === "deny"} paused={act.paused} disabled={act.busy || left === 0} onClick={() => act.onDecide(a, "deny")}>
-          拒絕
-        </Btn>
-        <Btn success className="sm" busy={deciding === "approve"} paused={act.paused} disabled={act.busy || left === 0} onClick={() => act.onDecide(a, "approve")}>
-          核准
-        </Btn>
+        <DecideButtons small deciding={deciding} paused={act.paused} disabled={act.busy || left === 0} onDecide={(v) => act.onDecide(a, v)} />
       </div>
     </footer>
   );

@@ -1388,6 +1388,9 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
       )}
       {st === "ask" && permit ? (
         <div className="ch-permit-a">
+          <Btn busy={busy && answer === "deny"} disabled={busy} onClick={() => answerWith(false)}>
+            拒絕
+          </Btn>
           <Btn primary busy={busy && answer === "allow"} disabled={busy} onClick={() => answerWith(true)}>
             允許
           </Btn>
@@ -1397,9 +1400,6 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
                 {g.label}
               </Btn>
             ))}
-          <Btn busy={busy && answer === "deny"} disabled={busy} onClick={() => answerWith(false)}>
-            拒絕
-          </Btn>
           <span className="sp" />
           <InfoTip id={`permit-${it.seq}`} text={permitHelp(Boolean(permit.grantable))} />
         </div>

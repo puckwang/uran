@@ -648,8 +648,8 @@ function ApprovalRow({ a, s, now, paused }: { a: ApprovalView; s: Shared; now: n
         </span>
       </span>
       {waited !== null && <span className={late ? "num c-bad nw" : "num dim nw"}>{waited < 1 ? "剛剛" : `等 ${formatDuration(waited * 60)}`}</span>}
-      <ApprovalBtn verb="approve" a={a} s={s} paused={paused} disabled={expired} />
       <ApprovalBtn verb="deny" a={a} s={s} paused={paused} disabled={expired} />
+      <ApprovalBtn verb="approve" a={a} s={s} paused={paused} disabled={expired} />
     </li>
   );
 }

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { ApprovalView, NoticeView } from "../api/types";
+import { DecideButtons } from "../components/DecideButtons";
 import { Icon } from "../components/Icon";
 import { ReplyReview } from "../components/ReplyReview";
 import { POLL, useOverview } from "../components/OverviewContext";
@@ -160,12 +161,7 @@ function PendingCard({ a, now, busy, paused, deciding, onDecide }: { a: Approval
         </button>
       )}
       <div className="ap-f">
-        <Btn className="danger" busy={deciding === "deny"} paused={paused} disabled={busy} onClick={() => onDecide("deny")}>
-          拒絕
-        </Btn>
-        <Btn success busy={deciding === "approve"} paused={paused} disabled={busy} onClick={() => onDecide("approve")}>
-          {a.action === "reply" ? "審查並核准" : "核准"}
-        </Btn>
+        <DecideButtons label={a.action === "reply" ? "審查並核准" : "核准"} deciding={deciding} paused={paused} disabled={busy} onDecide={onDecide} />
       </div>
     </article>
   );
