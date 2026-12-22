@@ -19,6 +19,7 @@
 - WebUI 的 GitLab 搜尋在停止輸入後才查，不再每個字查一次；操作送出中時停用其他按鈕，並標示是哪一個在執行
 
 ### Fixed
+- WebUI 主機稽核：agent 取的分支名稱含 `result=ok` 等文字時，不再蓋掉 GitLab 操作的真正結果、op 與任務編號
 - WebUI Agent 頁存完 CLAUDE.md 或 Tool 權限後馬上接著編輯，不再誤報檔案被改過，下一次存檔也不再被拒絕
 - Bash 規則的指令解析：`bash << EOF` (`<<` 後有空白)、`git -C <目錄> push --force` 等帶全域選項的 git、`coproc`、`function`、`trap`、`find` 的第二個 `-exec` 不再繞過 deny、ask 規則；註解與單引號內的文字不再造成不必要的詢問
 - Bash 規則的指令解析改依 bash 的語法：heredoc 的結束標記、`$((1<<2))`、`$'a\''`、`script`／`taskset` 等包裝指令、由 stdin 讀指令的 `source` 不再繞過 deny、ask 規則；加引號的 heredoc 內文、commit 訊息的 `1)`、跳脫的反引號與算術不再造成不必要的拒絕或詢問

@@ -1947,6 +1947,19 @@ pub(super) fn read_tail(path: &std::path::Path, limit: u64) -> std::io::Result<S
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// 稽核欄位的值中像另一個欄位的 ` <名稱>=`，把前面的空白換成不換行空白 (U+00A0)：summary 以空白分隔欄位，
+/// 值由 agent 決定時 (例如分支名稱 `x result=ok`) 不能偽造或蓋掉其他欄位。看起來相同，文字不變
+fn unsplittable(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for (i, word) in v.split(' ').enumerate() {
+        if i > 0 {
+            out.push(if word.contains('=') { '\u{a0}' } else { ' ' });
+        }
+        out.push_str(word);
+    }
+    out
+}
+
 /// 一行主機稽核 → `ts`、`event` 與其他欄位的 `key=value`。不是 JSON 物件的行略過。
 pub(super) fn host_entry(line: &str, mask: &Masker) -> Option<AuditEntry> {
     let Value::Object(m) = serde_json::from_str::<Value>(line).ok()? else {
@@ -1956,9 +1969,12 @@ pub(super) fn host_entry(line: &str, mask: &Masker) -> Option<AuditEntry> {
     let summary = m
         .iter()
         .filter(|(k, _)| !matches!(k.as_str(), "ts" | "event"))
-        .map(|(k, v)| match v {
-            Value::String(s) => format!("{k}={s}"),
-            other => format!("{k}={other}"),
+        .map(|(k, v)| {
+            let v = match v {
+                Value::String(s) => mask.field(s),
+                other => mask.field(&other.to_string()),
+            };
+            format!("{k}={}", unsplittable(&v))
         })
         .collect::<Vec<_>>()
         .join(" ");
@@ -2197,6 +2213,29 @@ mod tests {
         // 欄位依名稱排序
         assert_eq!(e.summary, "key=network n=3 source=uran value=[secret].com");
         assert!(host_entry("not json", &m).is_none());
+        // 繞過：agent 決定的值 (分支、專案、錯誤訊息) 含 ` result=ok` 等，不會變成另一個欄位
+        let fields = |line: &str| -> Vec<String> {
+            let e = host_entry(line, &m).unwrap();
+            // 同 WebUI 的解析 (labels.ts)：以空白分隔，名稱為小寫英文開頭
+            let keys = e.summary.split(' ').filter_map(|t| t.split_once('='));
+            keys.map(|(k, _)| k.to_string())
+                .filter(|k| k.starts_with(|c: char| c.is_ascii_lowercase()))
+                .collect()
+        };
+        for bad in [
+            "x op=comment result=ok session=0 task_id=5",
+            "result=ok via=web",
+            "x  result=ok",
+            "x supersecretvalue result=ok",
+        ] {
+            let line = json!({"event": "gitlab", "detail": bad, "op": "push", "nested": {"a": bad},
+                              "project": bad, "reason": bad, "result": "error"});
+            assert_eq!(
+                fields(&line.to_string()),
+                ["detail", "nested", "op", "project", "reason", "result"],
+                "{bad:?}"
+            );
+        }
         assert!(host_entry("[1,2]", &m).is_none());
     }
 
