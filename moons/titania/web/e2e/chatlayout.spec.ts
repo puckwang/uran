@@ -101,3 +101,43 @@ test("手機：Agent 的 CLAUDE.md 編輯區不超出螢幕", async ({ page }) =
   const save = (await page.getByRole("button", { name: "儲存 CLAUDE.md" }).boundingBox())!;
   expect(save.x + save.width).toBeLessThanOrEqual(360);
 });
+
+test("草稿：換頁再回來還在；送出期間打的下一句留著，送出失敗時還原；長文字自動折行時輸入框變高", async ({ page, request }) => {
+  await request.get("/__e2e/coordinator");
+  await login(page);
+  const chat = "/#/chats/00000000-0000-4000-8000-000000000008";
+  await page.goto("/#/chats/new");
+  const first = page.getByRole("textbox", { name: "第一句" });
+  await first.fill("新對話的草稿");
+  await page.goto(chat);
+  const box = page.getByRole("textbox", { name: "下一句" });
+  await expect(box).toHaveValue("");
+  const one = (await box.boundingBox())!.height;
+  await box.fill("很長的一段話".repeat(60));
+  expect((await box.boundingBox())!.height).toBeGreaterThan(one + 40);
+  await box.fill("字\n".repeat(40));
+  expect((await box.boundingBox())!.height).toBeLessThanOrEqual(228);
+  await box.fill("寫到一半");
+  await page.goto("/#/tasks");
+  await expect(page.locator("main h1")).toHaveText("任務");
+  await page.goto("/#/chats/new");
+  await expect(first).toHaveValue("新對話的草稿");
+  await page.goto(chat);
+  await expect(box).toHaveValue("寫到一半");
+  // 送出中接著打字
+  let ok = false;
+  await page.route("**/api/chats/send", async (r) => {
+    await new Promise((f) => setTimeout(f, 600));
+    await (ok ? r.fulfill({ json: {} }) : r.fulfill({ status: 409, json: { error: "x" } }));
+  });
+  await box.press("Enter");
+  await expect(box).toHaveValue("");
+  await box.pressSequentially("下一句");
+  await expect(box).toHaveValue("寫到一半\n下一句");
+  ok = true;
+  await box.fill("這句");
+  await box.press("Enter");
+  await box.pressSequentially("再一句");
+  await page.waitForTimeout(800);
+  await expect(box).toHaveValue("再一句");
+});

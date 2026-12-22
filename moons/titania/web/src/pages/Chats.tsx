@@ -59,6 +59,7 @@ import {
   type Item,
   type PermitState,
 } from "../lib/chat";
+import { NEW, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { formatMs, query, shortTime } from "../lib/format";
 import { chatLabel } from "../lib/labels";
 import { chatGitlabBase, Markdown } from "../lib/markdown";
@@ -432,7 +433,7 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
   // 指定的 Agent 不存在時不改選別的 (避免把第一句送給另一個 Agent)
   const agent = picked !== null ? (names.includes(picked) ? picked : "") : (names[0] ?? "");
   const missing = loaded !== null && picked !== null && !names.includes(picked);
-  const [text, setText] = useState("");
+  const [text, setText] = useChatDraft(NEW);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const submit = async () => {
@@ -442,6 +443,7 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
     setBusy(true);
     try {
       const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, text } });
+      setText("");
       go({ page: "chats", id: r.id });
     } catch (x) {
       setErr(errText(x));
@@ -476,7 +478,7 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
           onSubmit={() => void submit()}
           label="第一句"
           placeholder="輸入要做的事"
-          disabled={agent === ""}
+          disabled={agent === "" || busy}
           busy={busy}
           error={err}
           autoFocus={entry}
@@ -728,7 +730,7 @@ function ChatApprovalBar({ chat }: { chat: ChatView }) {
 /** 下一句：回合結束時送出；回合進行中送出的排入 (回合結束後合併成下一個回合自動送出，送出前可取消)。
  *  Enter 送出、Shift+Enter 換行 */
 function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: string) => Promise<boolean>; onUnqueue: (id: number) => void }) {
-  const [text, setText] = useState("");
+  const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const ok = canType(chat.state);
@@ -739,7 +741,9 @@ function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: s
     setErr(local);
     if (local) return;
     setBusy(true);
-    if (await onSend(text)) setText("");
+    // 先清空，等待期間可以接著打下一句；失敗時還原 (換到別的對話後才失敗也還原)
+    const restore = takeChatDraft(chat.id);
+    if (!(await onSend(text))) restore();
     setBusy(false);
   };
   const placeholder =

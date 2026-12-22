@@ -54,6 +54,7 @@
 - WebUI 全部對話展開很多已封存的對話時，未封存的清單被壓到看不見、已封存的捲不到底
 - WebUI 對話的右分割在較窄的視窗把主對話擠到看不見；改為主對話至少留 480 px
 - WebUI 權限詢問的按鈕在右分割與手機上文字溢出、對話多出橫向捲軸；「顯示全部」折成兩行；手機上 CLAUDE.md 與 Tool 權限的編輯區超出螢幕
+- WebUI 對話輸入框的草稿換頁後不見；送出後接著打的字被清掉；長段落自動折行時輸入框仍只有一行高
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除

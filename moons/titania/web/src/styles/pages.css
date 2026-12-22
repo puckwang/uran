@@ -4885,6 +4885,9 @@ button.ov-quota:hover {
   box-shadow: 0 0 0 2px var(--pri-bg);
 }
 .cmp textarea {
+  /* 高度隨內容 (含自動折行)，最多 10 行；不支援的瀏覽器用 rows */
+  field-sizing: content;
+  max-height: 228px;
   width: 100%;
   padding: 4px 2px;
   border: 0;
