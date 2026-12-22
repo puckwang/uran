@@ -6,7 +6,7 @@ import { Icon } from "../components/Icon";
 import { ReplyReview } from "../components/ReplyReview";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Filters, LoadBar, LoadFailed, MessageBar, PageTitle, Pager, SearchBox, Txt, When } from "../components/ui";
-import { actionHint, actionIcon, actionLabel, approvalRisk, approvalTask, firstLines, groupByTask, RISK_TEXT } from "../lib/approvals";
+import { actionHint, actionIcon, actionLabel, approvalRisk, approvalTask, firstLines, groupByTask, noticeCancelable, noticeStale, RISK_TEXT } from "../lib/approvals";
 import { APPROVAL_QUERY, href, type ApprovalQuery } from "../lib/router";
 import { APPROVAL_WARN_S, secondsUntil } from "../lib/board";
 import { formatRemaining, formatTime, query } from "../lib/format";
@@ -221,6 +221,7 @@ const NOTICES_SHOWN = 8;
 function Notices({ action, onChange }: { action: ReturnType<typeof useAction>; onChange: () => void }) {
   const { data } = useApi<NoticeView[]>("/api/notices", { ...POLL, keep: true });
   const [all, setAll] = useState(false);
+  const now = useTick(5_000);
   if (!data || data.length === 0) return null;
   const rows = all ? data : data.slice(0, NOTICES_SHOWN);
   const cancel = (id: number) =>
@@ -235,7 +236,8 @@ function Notices({ action, onChange }: { action: ReturnType<typeof useAction>; o
           <span className="tag">{NOTICE_KIND[n.kind] ?? n.kind}</span>
           <span className="ap-line-a">{clean(n.text)}</span>
           <span className="sp" />
-          {n.kind === "parent" && n.approval_status === "pending" && n.approval_id !== undefined && (
+          {noticeStale(n, now) && <span className="dim">沒有自動核准，請自行決定</span>}
+          {noticeCancelable(n, now) && (
             <Btn className="danger" disabled={action.busy} onClick={() => cancel(n.approval_id!)}>
               取消
             </Btn>

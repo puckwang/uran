@@ -733,7 +733,8 @@ pub fn approve(store: &Store, cfg: &Config, from: &Origin, a: Value) -> Result<V
 }
 
 /// 到期的代核准：仍等待中 (你沒有取消或先決定)，而且依現在的設定仍可代核准 (`approves`、Thread 沒有處理過
-/// 不受信任的任務)、請求的回合還在執行 (沒有被你停止) 時核准，核准者 `agent:<名稱>`；不再符合的留給你
+/// 不受信任的任務)、請求的回合還在執行 (沒有被你停止) 時核准，核准者 `agent:<名稱>`；不再符合的留給你，
+/// 還在等待時發通知 (先前的通知說會自動執行)
 pub fn approve_due(store: &Store, cfg: &Config, now: i64) {
     let due: Vec<Scheduled> = {
         let mut q = SCHEDULED.lock().unwrap_or_else(|e| e.into_inner());
@@ -743,17 +744,29 @@ pub fn approve_due(store: &Store, cfg: &Config, now: i64) {
     };
     for x in due {
         let Ok(Some(a)) = store.approval(x.id) else { continue };
-        let still = a.status == "pending"
-            && chat::live_turn(&x.by.0, &x.by.1).is_some()
+        if a.status != "pending" {
+            continue;
+        }
+        let still = chat::live_turn(&x.by.0, &x.by.1).is_some()
             && crate::permits::parent_may_approve(&crate::permits::approves(cfg, &x.agent), &a)
             && store
                 .chat(&x.thread)
                 .ok()
                 .flatten()
                 .is_some_and(|t| !untrusted(store, &t).unwrap_or(true));
-        if still {
-            let _ = store.decide_as(x.id, true, None, &format!("agent:{}", x.agent));
+        if still && store.decide_as(x.id, true, None, &format!("agent:{}", x.agent)).is_ok() {
+            continue;
         }
+        // 不帶核准 id：WebUI 不在這則顯示「取消」
+        let _ = store.notice_add(
+            &a.agent,
+            "parent",
+            &format!(
+                "approval {} ({}) was not approved automatically and waits for your decision",
+                x.id, a.action
+            ),
+            None,
+        );
     }
 }
 

@@ -3345,6 +3345,15 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         narrower.agents.get_mut("main").unwrap().approves = Some(vec!["comment".into()]);
         super::super::threads::approve_due(&s, &narrower, now + 100_000);
         assert_eq!(s.approval(ci).unwrap().unwrap().status, "pending");
+        // 先前的通知說會自動執行：另外通知你要自己決定
+        let n = s.notices(1).unwrap().remove(0);
+        assert_eq!((n.kind.as_str(), n.approval_id), ("parent", None));
+        assert!(
+            n.text
+                .contains(&format!("approval {ci} (push ci) was not approved automatically")),
+            "{}",
+            n.text
+        );
         // 你在 30 秒內拒絕：到期後仍是拒絕
         let c2 = ask("gitlab comment", "", "h2", &ts);
         from(&session, Some(&ip), yes(c2)).unwrap();
