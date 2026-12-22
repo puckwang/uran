@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import { AddDialog, type Errors } from "../components/AddDialog";
 import { ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type LearnCandidate, type NetworkEntry, type PackageEntry, type SecretView, type VersionView } from "../api/types";
@@ -13,7 +13,7 @@ import { formatMs, formatTime, query } from "../lib/format";
 import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_APPLY_MAX, LEARN_ECO_OPTIONS, learnKey, overApplyLimit, pickedPackages, toggleVisible, type LearnEco } from "../lib/learn";
 import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
-import { disableNotify, enableNotify, useNotifyPref } from "../lib/notify";
+import { disableNotify, enableNotify, useNotifyPref, type NotifyResult } from "../lib/notify";
 import { formatDuration, secondsLeft } from "../lib/usage";
 import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwards";
 import { matchText, useFilteredPage } from "../lib/paging";
@@ -21,6 +21,7 @@ import { href, type SettingsSection } from "../lib/router";
 import { GITHUB_TOKEN_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
 import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, rebaseDraft, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { useTick } from "../lib/stamp";
+import { useTight } from "../lib/viewport";
 import { useUnsaved, useUnsavedDraft } from "../lib/unsaved";
 import { useAction, useApi } from "../lib/useApi";
 import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
@@ -365,21 +366,26 @@ function Packages() {
 
 /** 名稱旁的說明：滑鼠移上或鍵盤聚焦時顯示 */
 /** 一列「名稱 | 控制項」；控制項與「待確認」在同一格垂直置中 */
+const NOTIFY_ERROR: Record<Exclude<NotifyResult, "on">, string> = {
+  refused: "瀏覽器沒有允許通知：在瀏覽器的網站設定允許這個網站的通知，再開啟",
+  unsupported: "這個瀏覽器不能由網頁發通知 (例如 Android 的 Chrome)",
+};
+
 /** 待核准的瀏覽器通知 (存在這個瀏覽器，不寫進 uran 設定)；瀏覽器不支援時不顯示 */
 function BrowserNotify() {
   const [pref] = useNotifyPref();
   // 瀏覽器封鎖了這個網站的通知，或你沒有允許：開不起來時說明怎麼辦
-  const [refused, setRefused] = useState(false);
+  const [result, setResult] = useState<NotifyResult>("on");
   if (typeof Notification === "undefined") return null;
   const on = pref === "on" && Notification.permission === "granted";
   const change = async (v: boolean) => {
     if (!v) disableNotify();
-    setRefused(v && !(await enableNotify()));
+    setResult(v ? await enableNotify() : "on");
   };
   return (
     <section className="fcard" aria-label="這個瀏覽器">
       <h3>這個瀏覽器</h3>
-      <FormRow label="核准通知" labelId="set-notify" help="有新的待核准時由瀏覽器通知；只對這個瀏覽器生效。" error={refused && !on ? "瀏覽器沒有允許通知：在瀏覽器的網站設定允許這個網站的通知，再開啟" : null}>
+      <FormRow label="核准通知" labelId="set-notify" help="有新的待核准時由瀏覽器通知；只對這個瀏覽器生效。" error={on || result === "on" ? null : NOTIFY_ERROR[result]}>
         <Switch checked={on} label="核准通知" onChange={(v) => void change(v)} />
       </FormRow>
     </section>
@@ -785,40 +791,42 @@ function SessionCards() {
         {logins.data === null && logins.error ? (
           <InlineError error={logins.error} onRetry={logins.reload} />
         ) : (
-        <table className="grid set-logins">
-          <thead>
-            <tr>
-              <th>時間</th>
-              <th>事件</th>
-              <th>帳號</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(logins.data?.entries ?? []).length === 0 && <Empty cols={3} loading={logins.initial} />}
-            {logins.data?.entries.map((e, i) => {
-              const f = summaryFields(e.summary);
-              const failed = e.event.startsWith("web_login_failed");
-              const text = loginEventText(e.event, f);
-              return (
-                <tr key={i}>
-                  <td className="dim set-col-time">{formatTime(e.ts)}</td>
-                  <td>
-                    {failed ? (
-                      <span className="c-bad">
-                        <BadText>{text}</BadText>
-                      </span>
-                    ) : (
-                      text
-                    )}
-                  </td>
-                  <td className="mono">
-                    <Txt value={(failed ? f.get("user") : f.get("actor")) ?? "—"} />
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <div className="tablewrap">
+          <table className="grid set-logins">
+            <thead>
+              <tr>
+                <th>時間</th>
+                <th>事件</th>
+                <th>帳號</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(logins.data?.entries ?? []).length === 0 && <Empty cols={3} loading={logins.initial} />}
+              {logins.data?.entries.map((e, i) => {
+                const f = summaryFields(e.summary);
+                const failed = e.event.startsWith("web_login_failed");
+                const text = loginEventText(e.event, f);
+                return (
+                  <tr key={i}>
+                    <td className="dim set-col-time">{formatTime(e.ts)}</td>
+                    <td>
+                      {failed ? (
+                        <span className="c-bad">
+                          <BadText>{text}</BadText>
+                        </span>
+                      ) : (
+                        text
+                      )}
+                    </td>
+                    <td className="mono">
+                      <Txt value={(failed ? f.get("user") : f.get("actor")) ?? "—"} />
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
         )}
       </section>
     </>
@@ -1313,15 +1321,21 @@ function Version() {
 }
 
 /** 設定的左側內層選單 + 右側內容；管理 Agent、管理環境是自己的頁面，排在私有 registry 之後，進去後仍顯示這個選單 */
+/** 設定區 (選單加內容) 窄於這個寬度時，選單改為頂部的下拉 */
+const SIDE_MIN = 760;
+
 export function SettingsSide({ current, children }: { current: SettingsSection | "agents" | "environments"; children: ReactNode }) {
   const items = SECTIONS.flatMap((s) => {
     const item = { key: s.id as SettingsSection | "agents" | "environments", label: s.label, href: href({ page: "settings", section: s.id }), sub: s.sub };
     if (s.id !== "registries") return [item];
     return [item, { key: "agents" as const, label: "管理 Agent", href: href({ page: "agents" }) }, { key: "environments" as const, label: "管理環境", href: href({ page: "environments" }) }];
   });
+  // 平板：左側導覽已佔去寬度，選單改用下拉，內容才放得下
+  const side = useRef<HTMLDivElement>(null);
+  const tight = useTight(side, SIDE_MIN);
   return (
-    <div className="side">
-      <SubNav label="設定" current={current} items={items} />
+    <div ref={side} className={tight ? "side tight" : "side"}>
+      <SubNav label="設定" current={current} items={items} drop={tight} />
       <div className="side-main">{children}</div>
     </div>
   );
