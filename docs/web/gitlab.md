@@ -218,6 +218,8 @@ sequenceDiagram
 | `confidential` | `true` |
 | `create_mr` | `branch`、`title` |
 
+`comment`、`edit`、`create_mr` 另有選用的 `confirm`，見[內容像金鑰](#內容像金鑰)。
+
 | 欄位 | 規則 |
 |---|---|
 | `kind` | `mr`、`issue` |
@@ -229,6 +231,21 @@ sequenceDiagram
 | `discussion_id` | 1 到 64 個 hex 字元 |
 | `branch` | 同 agent 的分支規則 (英數與 `- _ . /`)，要以 `gitlab.branch_prefix` 開頭 |
 
+### 內容像金鑰
+
+你寫的文字 (留言、回覆、internal note、標題、描述、建立 MR 的分支與標題，以及核准前編輯過的 Agent 回覆) 送到 GitLab 前由 core 檢查：
+
+| 內容 | 行為 |
+|---|---|
+| 含 `uran secret` 設定的秘密 | 拒絕，指出欄位，不能確認略過 |
+| 含 key 形狀 (`glpat-`、`PRIVATE KEY` 等) | 先不送出，警告列出欄位、第幾行與類別 (不列內容)；按「仍要送出」才送 |
+| 含 key 形狀，但有設定的秘密讀不到 | 拒絕：無法確認它不是設定的秘密 |
+
+- 取消、關閉警告或換頁都不送出，草稿保留。
+- 警告為 409：`{error, key_warning: {confirm, hits: [{field, line, kind}], total}}`，`hits` 最多 20 處。以同一份內容加上 `confirm` 重送即為確認。
+- `confirm` 是操作、目標與內容的 SHA-256：內容、欄位、項目或 internal 改了就不符，重新警告。
+- 核准沒有編輯的 Agent 回覆時照 Agent 的規則：含 key 形狀就拒絕，帶 `confirm` 也拒絕。
+
 ### op
 
 `gitlab.list`、`gitlab.item`、`gitlab.mine`、`gitlab.watch_list` 為讀取；`gitlab.update`、`gitlab.watch`、`gitlab.seen` 為寫入。`gitlab.update` 的 `approve`、`merge`、`confidential` 屬於放寬的操作。讀取都算慢的 op (要等 GitLab)。
@@ -237,7 +254,7 @@ sequenceDiagram
 
 | 事件 | 內容 |
 |---|---|
-| `gitlab_web`，`action` 同上 | 專案 id、iid、`action`；`comment`、`edit` 另記內容的 SHA-256，不記內容 |
+| `gitlab_web`，`action` 同上 | 專案 id、iid、`action`；`comment`、`edit` 另記內容的 SHA-256，不記內容；確認過 key 形狀的記 `key_shapes_confirmed` (欄位、行、類別) |
 | | `approve`、`merge` 另記 `sha`；`merge` 記 `squash` |
 | | 結果 `ok` 或錯誤原因 |
 | `gitlab_web`，`action: watch` | 專案 id、iid、`watch` |

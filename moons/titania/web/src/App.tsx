@@ -7,6 +7,7 @@ import { signedBackIn } from "./lib/session";
 import { discardUnsaved, dropSecrets, unsavedCount } from "./lib/unsaved";
 import { clearChatCache } from "./lib/useChat";
 import { Announcer } from "./components/Announcer";
+import { KeyWarningDialog } from "./components/KeyWarningDialog";
 import { OverviewProvider } from "./components/OverviewContext";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { LeaveGuard } from "./components/LeaveGuard";
@@ -187,6 +188,7 @@ export function App() {
               </Shell>
               <LeaveGuard paused={held} />
               <Announcer />
+              <KeyWarningDialog page={route} />
               <TipLayer />
             </OverviewProvider>
           </div>

@@ -467,6 +467,7 @@ WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#
 - `gitlab_api_dropped`：oberon 未送出的紀錄超過 2000 筆而丟棄的筆數 `count`
 - `reply_sent`：daemon 發出核准的回覆 (`propose_reply`)：`approval_id`、`task_id`、`agent`、`kind`、`project_id`、`iid`
     - `original_sha256`、`final_sha256`、`edited`，不含內容
+    - `key_shapes_confirmed`：是否為你編輯並確認過含 key 形狀的內容
 
 <!-- -->
 

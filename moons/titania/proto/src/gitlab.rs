@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::agents::Document;
+use crate::agents::{Document, Sha256Hex};
 use crate::text::{GitLabTitle, Invalid, check_text};
 use crate::wire::Id;
 
@@ -528,6 +528,9 @@ pub struct GitLabUpdate {
     pub kind: Kind,
     pub project: Id,
     pub iid: Id,
+    /// 內容含 key 形狀時的確認 ([`crate::review::KeyWarning`] 的 `confirm`)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<Sha256Hex>,
     #[serde(flatten)]
     pub action: Action,
 }
@@ -567,12 +570,17 @@ impl<'de> Deserialize<'de> for GitLabUpdate {
         let kind: Kind = serde_json::from_value(take("kind")?).map_err(D::Error::custom)?;
         let project: Id = serde_json::from_value(take("project")?).map_err(D::Error::custom)?;
         let iid: Id = serde_json::from_value(take("iid")?).map_err(D::Error::custom)?;
+        let confirm = match m.remove("confirm") {
+            Some(v) => Some(serde_json::from_value::<Sha256Hex>(v).map_err(D::Error::custom)?),
+            None => None,
+        };
         let action: Action = serde_json::from_value(serde_json::Value::Object(m)).map_err(D::Error::custom)?;
         action.check(kind).map_err(D::Error::custom)?;
         Ok(Self {
             kind,
             project,
             iid,
+            confirm,
             action,
         })
     }
@@ -716,6 +724,26 @@ mod tests {
             .is_err()
         );
         assert!(de::<GitLabUpdate>(&serde_json::json!({"kind":"mr","project":7,"iid":3,"action":"comment","body":"x".repeat(MAX_BODY + 1)}).to_string()).is_err());
+    }
+
+    /// `confirm`：64 個小寫 hex，來回不變；其他格式、`null`、重複的 key 拒絕
+    #[test]
+    fn confirm_is_a_digest() {
+        let with = |c: &str| {
+            de::<GitLabUpdate>(&format!(
+                r#"{{"kind":"mr","project":7,"iid":3,"action":"comment","body":"x","confirm":{c}}}"#
+            ))
+        };
+        let hex = "0a".repeat(32);
+        let u = with(&format!("\"{hex}\"")).unwrap();
+        assert_eq!(u.confirm.as_ref().unwrap().as_str(), hex);
+        assert_eq!(de::<GitLabUpdate>(&serde_json::to_string(&u).unwrap()).unwrap(), u);
+        let up = format!("\"{}\"", hex.to_ascii_uppercase());
+        let long = format!("\"{hex}0\"");
+        let twice = format!("\"{hex}\",\"confirm\":\"{hex}\"");
+        for bad in ["true", "null", "\"\"", "1", up.as_str(), long.as_str(), twice.as_str()] {
+            assert!(with(bad).is_err(), "{bad}");
+        }
     }
 
     /// 標題的上限同 GitLab：255 個字元 (不是任務標題的 200)；其他規則不變

@@ -64,6 +64,7 @@ import {
 } from "../lib/gitlab";
 import { actionLabel } from "../lib/approvals";
 import { maybeApplied } from "../lib/coreText";
+import { sendText } from "../lib/keyWarning";
 import { GitLabMarkdown, type GitLabContext } from "../lib/markdown";
 import { taskLabel } from "../lib/labels";
 import { APPROVAL_QUERY, go, href } from "../lib/router";
@@ -758,7 +759,7 @@ export function GitLabDetail({ r, tab, onTab, onChanged, onGone }: { r: ItemRef;
     let result: GitLabUpdated = { ok: true };
     const ok = await action.run(async () => {
       try {
-        result = await api<GitLabUpdated>("/api/gitlab/update", { method: "POST", body: { kind: r.kind, project: r.project, iid: r.iid, ...body } });
+        result = await sendText<GitLabUpdated>("/api/gitlab/update", { kind: r.kind, project: r.project, iid: r.iid, ...body });
       } catch (e) {
         // 內容已過時，或結果不明 (可能已生效)：重讀，看得到現況再決定
         if (e instanceof ApiError && (STALE.test(e.message) || maybeApplied(e.message))) ov.reload();

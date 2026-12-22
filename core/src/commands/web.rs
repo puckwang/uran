@@ -955,10 +955,10 @@ impl Masker {
         self.text(s, MAX_FIELD_CHARS)
     }
 
-    /// 含已設定的秘密 (原文、base64、hex) 或 key 樣式 ([`crate::sanitize::leaks_secret`])
-    pub(super) fn leaks(&self, s: &str) -> bool {
+    /// 含已設定的秘密 (原文、base64、hex；[`crate::sanitize::has_secret`])
+    pub(super) fn has_secret(&self, s: &str) -> bool {
         let secrets = self.secrets.read().unwrap_or_else(|e| e.into_inner());
-        crate::sanitize::leaks_secret(s, &secrets)
+        crate::sanitize::has_secret(s, &secrets)
     }
 }
 
@@ -1160,7 +1160,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             match s.approval(id_i64(a.id)).map_err(internal)? {
                 Some(ap) if ap.status == "pending" => {}
                 // 已核准但套用失敗 (套件、轉送、轉移)：再核准一次即重試套用 (編輯內容與拒絕不接受)
-                Some(ap) if a.approve && a.text.is_none() && super::envs::reapplicable(&ap) => {
+                Some(ap) if a.approve && a.text.is_none() && a.confirm.is_none() && super::envs::reapplicable(&ap) => {
                     audit_first(
                         ctx,
                         "web",
@@ -1178,7 +1178,12 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 _ => return Err(format!("approval {} is not pending (or does not exist)", a.id.get())),
             }
             // 回覆的核准 (propose_reply)：發出的內容 (使用者可能編輯過) 與 SHA-256 在核准時一起寫入
-            let reply = super::web_review::prepare_reply(&s, mask, a.id, a.approve, a.text.as_ref())?;
+            let reply = match super::web_review::prepare_reply(ctx, &s, mask, a)? {
+                super::web_review::Prepared::Other => None,
+                super::web_review::Prepared::Ready(r) => Some(r),
+                // 編輯的內容含 key 形狀：不核准，等使用者確認
+                super::web_review::Prepared::Ask(w) => return Ok(json!({"key_warning": w})),
+            };
             let mut fields = json!({"op": "approvals.decide", "approval_id": a.id.get(), "approve": a.approve});
             if let Some(r) = &reply {
                 fields["reply"] = r.audit.clone();
@@ -3026,6 +3031,7 @@ mod tests {
             sha256: assets::sha256_hex(b"hello"),
             edited_body: None,
             final_sha256: None,
+            key_shapes_confirmed: false,
         };
         let reply = s
             .request_approval(

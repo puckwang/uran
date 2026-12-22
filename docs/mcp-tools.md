@@ -228,7 +228,8 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - 發出前再查一次目前的設定：專案移出範圍、關閉類型、移除觸發者時不發出，改為 `denied`
     - 確定沒送到 GitLab (oberon 未連線、未初始化、限流、連不上 GitLab) 時稍後重試
     - 逾時或 GitLab 可能已套用時不重試，改為 `denied` (可能已貼出，先看討論串再重新提出)
-    - 同時最多 3 則等待審查
+    - 同時最多 3 則等待審查 (預設，見[請求與核准](#請求與核准))
+    - 含秘密或 key 形狀的拒絕；你在審查時編輯過的內容含 key 形狀時，由你確認後可送出
     - 開關：`comment`
     - 核准：每則
 - `comment_on`：對範圍內任一 MR、Issue 留言，不需 claim (WebUI 的對話與 Thread 沒有 claim 的任務，用它留言)；`comment`、`review` 找不到自己 claim 的任務時，錯誤訊息指向 `comment_on`

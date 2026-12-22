@@ -510,6 +510,9 @@ pub struct ReplyDetail {
     /// 核准時決定發出的內容的 SHA-256 (核准後才有)；發出前比對，不一致就不發出
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_sha256: Option<String>,
+    /// 使用者編輯後的內容含 key 形狀，已在 WebUI 確認送出 (內容由 `final_sha256` 綁定；原文不適用)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub key_shapes_confirmed: bool,
 }
 
 impl ReplyDetail {
@@ -1841,11 +1844,20 @@ fn with_task(mut out: Value, task: i64) -> Value {
 
 /// 留言前的檢查與清洗 (秘密整則拒絕；之後清洗並確認長度)。
 fn clean_comment(env: &Env, kind: &str, text: &str) -> Result<String> {
+    // 含 key 形狀的整則拒絕 (不嘗試遮蔽)
+    if !sanitize::key_spots(text).is_empty() {
+        return Err(Error::new(SECRET_REFUSAL));
+    }
+    clean_confirmed(env, kind, text)
+}
+
+/// 同 [`clean_comment`]，但不擋 key 形狀：只用在使用者編輯過並確認的回覆
+fn clean_confirmed(env: &Env, kind: &str, text: &str) -> Result<String> {
     if text.trim().is_empty() || text.len() > sanitize::MAX_BYTES {
         return Err(Error::new(format!("text must be 1..={} bytes", sanitize::MAX_BYTES)));
     }
-    // 含已知秘密或 key 形狀的整則拒絕 (不嘗試遮蔽)
-    if sanitize::leaks_secret(text, env.secrets()?) {
+    // 含已知秘密的整則拒絕 (不嘗試遮蔽)
+    if sanitize::has_secret(text, env.secrets()?) {
         return Err(Error::new(SECRET_REFUSAL));
     }
     check_sanitized_len(sanitize::sanitize_comment(text, &agent_policy(env, kind)))
@@ -3889,6 +3901,7 @@ fn propose_reply(store: &Store, env: &Env, agent: &str, a: ProposeReplyArgs) -> 
         body: a.body,
         edited_body: None,
         final_sha256: None,
+        key_shapes_confirmed: false,
     };
     let sep = if ext.kind == "mr" { "!" } else { "#" };
     let first = detail.body.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
@@ -4011,7 +4024,13 @@ pub fn send_replies(store: &Store, env: &Env, link: &Oberon) {
             refuse("the content does not match the approved content (SHA-256)");
             continue;
         }
-        let text = match clean_comment(env, &detail.kind, body).and_then(|b| decorated(env, &ap.agent, &b, "")) {
+        // 使用者編輯過並確認的 key 形狀照送；原文 (agent 的內容) 與已設定的秘密一律擋
+        let cleaned = if detail.key_shapes_confirmed && detail.edited_body.is_some() {
+            clean_confirmed(env, &detail.kind, body)
+        } else {
+            clean_comment(env, &detail.kind, body)
+        };
+        let text = match cleaned.and_then(|b| decorated(env, &ap.agent, &b, "")) {
             Ok(t) => t,
             Err(e) => {
                 refuse(&e.0);
@@ -4045,7 +4064,8 @@ pub fn send_replies(store: &Store, env: &Env, link: &Oberon) {
                         "reply_sent",
                         json!({"approval_id": ap.id, "task_id": ap.task_id, "agent": ap.agent,
                             "kind": detail.kind, "project_id": detail.project_id, "iid": detail.iid,
-                            "original_sha256": detail.sha256, "final_sha256": sha, "edited": edited}),
+                            "original_sha256": detail.sha256, "final_sha256": sha, "edited": edited,
+                            "key_shapes_confirmed": detail.key_shapes_confirmed}),
                     );
                 }
             }
@@ -10511,6 +10531,59 @@ mod tests {
             Some(true)
         );
         assert_eq!(s.approval(ap4).unwrap().unwrap().status, "used");
+    }
+
+    /// 使用者編輯並確認過的 key 形狀照發；沒有確認、只有標記而沒有編輯 (agent 的原文)、已設定的秘密都不發出。
+    /// agent 的 propose_reply 含 key 形狀照舊拒絕
+    #[test]
+    fn only_confirmed_edits_may_carry_key_shapes() {
+        let (_t, s) = store();
+        let mr = mr_task(&s);
+        let sent = Arc::new(Mutex::new(vec![]));
+        let s2 = sent.clone();
+        let link = Oberon::fake(move |_, a| {
+            s2.lock()
+                .unwrap()
+                .push(a["body"].as_str().unwrap_or_default().to_string());
+            Ok(json!({"note_id": 1}))
+        });
+        let mut env = gitlab_env(link.clone());
+        env.secrets = vec!["topsecretvalue".into()];
+        let propose = |body: &str| -> Value {
+            let line =
+                json!({"id": 1, "op": "propose_reply", "agent": "main", "args": {"id": mr, "body": body}}).to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let key = concat!("glpat-", "a1B2c3D4e5F6g7H8i9J0");
+        assert_eq!(propose(key)["error"], SECRET_REFUSAL);
+        for (n, (edited, confirmed, posted)) in [
+            (Some(key.to_string()), true, true),
+            (Some(key.to_string()), false, false),
+            (Some(format!("{key} topsecretvalue")), true, false),
+            (None, true, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ap = propose(&format!("r{n}"))["result"]["pending_approval"]
+                .as_i64()
+                .unwrap();
+            let read = s.approval(ap).unwrap().unwrap().detail;
+            let mut d: ReplyDetail = serde_json::from_str(&read).unwrap();
+            if edited.is_none() {
+                d.body = key.into();
+            }
+            d.edited_body = edited;
+            d.key_shapes_confirmed = confirmed;
+            d.final_sha256 = Some(crate::assets::sha256_hex(d.final_body().as_bytes()));
+            s.decide_with_detail(ap, true, Some((&read, &serde_json::to_string(&d).unwrap())))
+                .unwrap();
+            send_replies(&s, &env, &link);
+            let got = std::mem::take(&mut *sent.lock().unwrap());
+            assert_eq!(got.len(), usize::from(posted), "{n}: {got:?}");
+            let status = s.approval(ap).unwrap().unwrap().status;
+            assert_eq!(status, if posted { "used" } else { "denied" }, "{n}");
+        }
     }
 
     /// 回覆的結果不明 (GitLab 可能已套用、oberon 沒回覆) 或被拒絕 (範圍外、回覆的留言已刪除、allow.comment 關閉)：

@@ -236,6 +236,9 @@ pub struct Decide {
     /// 回覆的核准 (`propose_reply`)：使用者編輯後的內容；省略時發出 agent 提出的原文。只能與 `approve: true` 一起
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<crate::review::ReplyText>,
+    /// 編輯後的內容含 key 形狀時的確認 ([`crate::review::KeyWarning`] 的 `confirm`)；只能與 `text` 一起
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<crate::agents::Sha256Hex>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
