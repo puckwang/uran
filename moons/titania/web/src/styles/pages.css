@@ -5294,6 +5294,7 @@ a.ov-plain:hover {
 }
 
 .gl-detail {
+  container: gl / inline-size;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -5349,7 +5350,12 @@ a.ov-plain:hover {
   gap: 12px;
 }
 
-@media (max-width: 900px) {
+.gl-body.wide {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* 依面板 (不是視窗) 的寬度：面板可拖曳 */
+@container gl (max-width: 600px) {
   .gl-body {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -5366,7 +5372,11 @@ a.ov-plain:hover {
   display: none;
 }
 
-.gl-side {
+.gl-side[hidden] {
+  display: none;
+}
+
+.gl-side:not([hidden]) {
   display: flex;
   flex-direction: column;
   gap: 10px;

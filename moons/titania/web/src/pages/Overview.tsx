@@ -583,7 +583,7 @@ export function Overview({ task = null }: { task?: number | null }) {
             {target.kind === "agent" && <AgentBlade s={s} name={target.name} />}
             {target.kind === "env" && <EnvBlade s={s} name={target.name} />}
             {target.kind === "row" && <RowBlade fields={target.fields} />}
-            {target.kind === "gitlab" && <GitLabDetail key={`${target.ref.kind}${target.ref.project}-${target.ref.iid}`} r={target.ref} />}
+            {target.kind === "gitlab" && <GitLabDetail key={`${target.ref.kind}${target.ref.project}-${target.ref.iid}`} r={target.ref} onGone={(msg) => (setTarget(null), board.action.setNotice(msg))} />}
           </Blade>
         )}
       </BladeTools.Provider>

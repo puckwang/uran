@@ -555,3 +555,99 @@ test("指派給 Agent：讀取清單時就開啟，焦點在 Agent，預設立�
   await page.keyboard.press("Escape");
   await expect(dlg).toHaveCount(0);
 });
+
+const STALE = { error: "conflict: changed on GitLab since it was opened; reload" };
+
+test("編輯標題與描述：開啟後 GitLab 上有更新時重讀；只有同一欄位被改才確認", async ({ page }) => {
+  await login(page);
+  const s = await item(page);
+  const d = await open(page);
+  let now = overview();
+  s.sections.overview = () => now;
+  // 伺服器比對 updated_at，不同時拒絕 (oberon)
+  const sent: Record<string, unknown>[] = [];
+  await page.route("**/api/gitlab/update", (r) => {
+    const b = r.request().postDataJSON() as Record<string, unknown>;
+    sent.push(b);
+    return b.updated_at === now.updated_at ? json(r, {}) : json(r, STALE, 409);
+  });
+  const edit = d.getByRole("button", { name: "編輯標題與描述" });
+  const dlg = page.getByRole("dialog", { name: "編輯標題與描述" }).first();
+  const save = dlg.getByRole("button", { name: "儲存", exact: true });
+
+  // 別人只是留言：重讀後直接再存一次
+  await edit.click();
+  await dlg.getByLabel("描述").fill("我的描述");
+  now = overview({ updated_at: "2026-01-02T04:00:00Z" });
+  await save.click();
+  await expect(page.locator("#toasts").getByRole("alert")).toContainText("GitLab 上已有更新");
+  await expect(dlg.getByLabel("描述")).toHaveValue("我的描述");
+  await save.click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(sent.at(-1)).toMatchObject({ description: "我的描述", updated_at: now.updated_at });
+  expect(sent.at(-1)).not.toHaveProperty("title");
+
+  // 別人改了同一欄位與標題：標題跟著更新，描述列出兩邊再確認
+  await edit.click();
+  await dlg.getByLabel("描述").fill("我的描述");
+  now = overview({ updated_at: "2026-01-02T05:00:00Z", title: "別人的標題", description: "別人的描述" });
+  await save.click();
+  await expect(dlg.getByLabel("標題")).toHaveValue("別人的標題");
+  await expect(dlg.getByText("「描述」在你編輯時已在別處改過")).toBeVisible();
+  const n = sent.length;
+  await save.click();
+  const ask = page.getByRole("dialog", { name: "蓋掉別處的修改" });
+  await expect(ask).toContainText("別人的描述");
+  await expect(ask).toContainText("我的描述");
+  expect(sent.length).toBe(n);
+  await ask.getByRole("button", { name: "蓋掉並儲存" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(sent.at(-1)).toMatchObject({ description: "我的描述", updated_at: now.updated_at });
+  expect(sent.at(-1)).not.toHaveProperty("title");
+});
+
+test("詳細：分頁寫進網址，重新整理後還在；換項目回到概要；變更分頁用整個寬度", async ({ page }) => {
+  await login(page);
+  await item(page);
+  await page.route(/\/api\/gitlab\/list\?/, (r) => json(r, { items: [row(1), row(2)], page: 1, next_page: null }));
+  const d = await open(page);
+  const side = d.getByRole("complementary", { name: "屬性" });
+  await expect(side).toBeVisible();
+  await d.getByRole("tab", { name: "變更" }).click();
+  await expect(page).toHaveURL(/item=7!1&tab=changes$/);
+  await expect(side).toBeHidden();
+  const [main, body] = [await d.getByRole("tabpanel").boundingBox(), await d.boundingBox()];
+  expect(main!.width).toBeGreaterThan(body!.width - 2);
+  await page.reload();
+  await expect(d.getByRole("tab", { name: "變更" })).toHaveAttribute("aria-selected", "true");
+  await page.locator(".gl-list").getByRole("link", { name: "項目 2" }).click();
+  await expect(page).toHaveURL(/item=7!2$/);
+  await expect(d.getByRole("tab", { name: "概要" })).toHaveAttribute("aria-selected", "true");
+});
+
+test("詳細：面板窄時屬性接在內容下面 (依面板寬度，不是視窗)", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await login(page);
+  await item(page);
+  const d = await open(page);
+  const main = (await d.getByRole("tabpanel").boundingBox())!;
+  const side = (await d.getByRole("complementary", { name: "屬性" }).boundingBox())!;
+  expect(side.y).toBeGreaterThanOrEqual(main.y + main.height);
+});
+
+test("Issue 設為機密後關閉面板、重讀清單並通知", async ({ page }) => {
+  await login(page);
+  const s = await item(page);
+  let lists = 0;
+  await page.route(/\/api\/gitlab\/list\?/, (r) => (lists++, json(r, { items: [], page: 1, next_page: null })));
+  s.sections.overview = () => overview({ kind: "issue" });
+  const d = await open(page, "issue");
+  await d.getByRole("button", { name: "設為機密" }).click();
+  const [gets, before] = [s.gets.length, lists];
+  await page.getByRole("dialog").getByRole("button", { name: "設為機密" }).click();
+  await expect(d).toHaveCount(0);
+  await expect(page.locator("#toasts")).toContainText("group/app#1 已設為機密");
+  await expect(page).toHaveURL(/#\/gitlab\?kind=issue$/);
+  await expect.poll(() => lists).toBeGreaterThan(before);
+  expect(s.gets.length).toBe(gets);
+});
