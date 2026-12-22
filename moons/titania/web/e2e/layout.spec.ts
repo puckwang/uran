@@ -618,3 +618,16 @@ test("長標題以省略號截斷；任務面板的副標題一行；GitLab 分�
   const main = (await page.locator("#main").boundingBox())!;
   expect((await page.locator(".gl-pager .btn").first().boundingBox())!.x - main.x).toBeGreaterThanOrEqual(12);
 });
+
+test("桌面開啟任務面板：流程改三欄以下，內容不被切掉；來源與事件為中文", async ({ page }) => {
+  await login(page);
+  await page.setViewportSize({ width: 1366, height: 800 });
+  await page.goto("/#/tasks?id=12");
+  const blade = page.locator(".blade");
+  await expect(blade.locator(".tk-ev").first()).toHaveText("建立");
+  await expect(blade.locator(".kv dd").first()).toHaveText("GitLab");
+  const flow = page.getByRole("list", { name: "流程" });
+  const cells = await flow.locator("> li").evaluateAll((els) => els.map((e) => ({ x: Math.round(e.getBoundingClientRect().x), over: e.scrollWidth - e.clientWidth })));
+  expect(new Set(cells.map((c) => c.x)).size).toBeLessThanOrEqual(3);
+  for (const c of cells) expect(c.over).toBeLessThanOrEqual(0);
+});

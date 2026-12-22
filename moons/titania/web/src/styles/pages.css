@@ -4511,10 +4511,11 @@ button.ov-quota:hover {
   .ch-copy {
     opacity: 1;
   }
+  /* 靠右，第一行的字繞過它 (不另外佔一列) */
   .ch-text > .ch-copy {
     position: static;
-    display: block;
-    text-align: right;
+    float: right;
+    margin-left: 4px;
   }
 }
 .ch-reaction {
@@ -4738,7 +4739,6 @@ button.ov-quota:hover {
   padding: 8px 20px 16px;
   background: var(--surface2);
 }
-/* 回合進行中排入的訊息 (回合結束後送出) */
 /* 已封存：輸入框的位置改放取消封存 */
 .ch-closed {
   display: flex;
@@ -4749,6 +4749,7 @@ button.ov-quota:hover {
   margin: 0 auto;
   color: var(--dim);
 }
+/* 回合進行中排入的訊息 (回合結束後送出) */
 .ch-queue {
   list-style: none;
   margin: 0 0 6px;
@@ -5162,7 +5163,8 @@ button.ov-quota:hover {
 
 /* 窄螢幕：只留選取、標題、狀態、Agent (其他在任務面板) */
 @media (max-width: 720px) {
-  .grid .tk-id {
+  .grid .tk-id,
+  .grid .tk-chat {
     display: none;
   }
 
@@ -5531,15 +5533,15 @@ button.ov-quota:hover {
 .gl-tabs {
   display: flex;
   gap: 4px;
+  overflow-x: auto;
   border-bottom: 1px solid var(--line);
 }
-  overflow-x: auto;
 
 .gl-tabs .tab {
-  border: 0;
-  background: none;
   flex: none;
   white-space: nowrap;
+  border: 0;
+  background: none;
   padding: 6px 10px;
   color: var(--dim);
   border-bottom: 2px solid transparent;
@@ -6638,6 +6640,32 @@ a.mode-chip:hover {
   padding: 0 20px 10px;
 }
 
+/* 窄螢幕的一行摘要 (點了展開流程) */
+.tk-ov-t {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* 欄數看流程列的寬度 (開著任務面板時比視窗窄很多) */
+.tk-ov {
+  container-type: inline-size;
+}
+
+.tk-flow[hidden] {
+  display: none;
+}
+
 .tk-flow {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -6698,6 +6726,11 @@ a.mode-chip:hover {
   font-size: 13px;
 }
 
+.tk-flow-ag .mode-chip {
+  max-width: 100%;
+  overflow: hidden;
+}
+
 .tk-flow-ag {
   display: flex;
   flex-wrap: wrap;
@@ -6740,9 +6773,9 @@ a.mode-chip:hover {
   white-space: nowrap;
 }
 
-@media (max-width: 900px) {
+@container (max-width: 860px) {
   .tk-flow {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .tk-flow > li + li {
@@ -6751,6 +6784,12 @@ a.mode-chip:hover {
 
   .tk-flow > li + li::before {
     display: none;
+  }
+}
+
+@container (max-width: 480px) {
+  .tk-flow {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

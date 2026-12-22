@@ -1227,9 +1227,9 @@ function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit, answer
     case "text":
       return (
         <div className="ch-text">
+          <MsgCopy text={it.text} />
           <ReplyMarkdown text={it.text} seq={it.seq} />
           {it.truncated && <p className="dim">{TRUNCATED_MARK}</p>}
-          <MsgCopy text={it.text} />
         </div>
       );
     case "tool": {

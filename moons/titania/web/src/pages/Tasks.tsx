@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
 import type { AgentView, AutoStatusView, ChatList, ChatView, ConfigView, Created, QuestionView, TaskDetail, TaskView } from "../api/types";
 import { AgentAvatar } from "../components/AgentAvatar";
@@ -20,6 +20,7 @@ import { matchText, serverKeyword, useDebounced, useFilteredPage } from "../lib/
 import { clean } from "../lib/text";
 import { useAction, useApi, useBusy, useReloadOn } from "../lib/useApi";
 import { useSelection } from "../lib/useSelection";
+import { useNarrow } from "../lib/viewport";
 import { useSort } from "../lib/sort";
 import { canRequeueTask, eventText, isRepoTask, nextSteps, sourceCounts, sourceLabel, taskChat, taskKind, taskValue, threadOrder, type NextStep, type TaskChat, type TaskSort } from "../lib/taskList";
 import { checkTaskBody, checkTaskTitle, checkText, nfc } from "../lib/validate";
@@ -97,7 +98,7 @@ function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
     // 送出中再按 (Enter 或連點) 不會重複送出
     await run(async () => {
       try {
-        const r = await api<Created>("/api/tasks", { method: "POST", body: { title, body } });
+        const r = await api<Created>("/api/tasks", { method: "POST", body: input });
         onCreated(r.id);
         close();
       } catch (err) {
@@ -290,7 +291,7 @@ function AnswerBox({ question, onDone }: { question: QuestionView; onDone: (msg:
     const local = checkAnswer(answer);
     setError(local);
     if (local) return;
-    if (await act.run(() => api("/api/tasks/answer", { method: "POST", body: { question_id: question.id, text } }))) {
+    if (await act.run(() => api("/api/tasks/answer", { method: "POST", body: { question_id: question.id, text: answer } }))) {
       setText("");
       onDone(`已回答提問 #${question.id}，任務重新排隊給 ${clean(question.agent)}`);
     }
@@ -372,7 +373,7 @@ function TaskTimeline({ id, detail }: { id: number; detail: { data: TaskDetail |
         {data?.events.map((e, i) => (
           <li key={i}>
             <span className="tk-ts">{formatTime(e.ts)}</span>
-            <span className="tk-ev">
+            <span className="tk-ev" title={clean(e.event)}>
               <Txt value={eventText(clean(e.event))} />
             </span>
             <span className="tk-actor">
@@ -605,9 +606,21 @@ function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
   const running = (auto.data?.agents ?? []).filter((a) => a.running.length > 0);
   const asking = (all.data ?? []).filter((t) => t.status === "queued" && t.question).length;
   const n = (v: number | undefined) => (v === undefined ? "—" : String(v));
+  // 窄螢幕：收成一行摘要，清單才有位置
+  const narrow = useNarrow();
+  const [open, setOpen] = useState(false);
+  const flow = useId();
   return (
     <section className="tk-ov" aria-label="任務總覽">
-      <ol className="tk-flow" aria-label="流程">
+      {narrow && (
+        <button type="button" className="tk-ov-t" aria-expanded={open} aria-controls={flow} onClick={() => setOpen(!open)}>
+          <span>
+            佇列中 <b className="c-warn">{n(counts?.waiting)}</b> · 處理中 <b className="c-run">{n(counts?.running)}</b> · 今天 <b className="c-ok">{n(counts?.done)}</b> / <b className="c-bad">{n(counts?.failed)}</b>
+          </span>
+          <Icon name={open ? "up" : "down"} size={14} />
+        </button>
+      )}
+      <ol id={flow} className="tk-flow" aria-label="流程" hidden={narrow && !open}>
         <li>
           <span className="tk-flow-k">
             自動接單
@@ -765,7 +778,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
                 <th className="tk-opt">來源</th>
                 <SortTh k="status" label="狀態" sort={sort} onSort={onSort} />
                 <SortTh k="agent" label="Agent" sort={sort} onSort={onSort} />
-                <th>對話</th>
+                <th className="tk-chat">對話</th>
                 <th className="tk-opt">結果</th>
                 <SortTh k="created" label="建立時間" className="tk-opt" sort={sort} onSort={onSort} />
               </tr>

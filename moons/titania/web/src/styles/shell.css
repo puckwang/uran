@@ -964,6 +964,46 @@ a.menu-item {
   }
 }
 
+/* 更窄的手機：縮小間距，不顯示頁名 (頁面標題已有)，使用者選單只留頭像；只有配額可以縮小，其他按鈕維持 44px */
+@media (max-width: 400px) {
+  .hdr {
+    gap: 2px;
+    padding: 0 4px;
+  }
+
+  .hdr-page {
+    display: none;
+  }
+
+  .hdr > .navtog,
+  .hdr > .menu-wrap {
+    flex: none;
+  }
+
+  .hdr-quota {
+    min-width: 32px;
+  }
+
+  .hdr-user > .icon {
+    display: none;
+  }
+}
+
+@media (max-width: 340px) {
+  .hdr {
+    gap: 0;
+    padding: 0 2px;
+  }
+
+  .navtog,
+  .hdr-btn:not(.hdr-quota),
+  .hdr-user {
+    width: 38px;
+    padding: 0;
+    justify-content: center;
+  }
+}
+
 /* 對話清單每列右側的「⋯」(改名、封存)：滑過、聚焦或目前的對話時出現 */
 .navc-li {
   position: relative;
