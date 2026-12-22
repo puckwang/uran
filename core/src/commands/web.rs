@@ -64,7 +64,7 @@ const MAX_AUDIT_QUERY: u64 = 64 * 1024 * 1024;
 /// 任務事件最多掃描的筆數
 const MAX_TASK_EVENTS: usize = 100_000;
 /// 秘密遮蔽：短於此長度的值不比對 (避免把一般文字當成秘密)
-const MIN_SECRET_LEN: usize = 8;
+const MIN_SECRET_LEN: usize = secrets::MIN_SECRET_LEN;
 /// 容器標籤的確認結果沿用的秒數 (轉送時每條連線都要確認，避免每次多一次 exec)
 const LABEL_TTL: Duration = Duration::from_secs(10);
 /// 回覆給 titania 的內部錯誤 (細節只寫 daemon.log)

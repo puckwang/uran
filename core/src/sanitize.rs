@@ -984,12 +984,15 @@ pub fn leaks_secret(body: &str, secrets: &[String]) -> bool {
     if looks_like_anthropic_key(&lower) {
         return true;
     }
-    secrets.iter().filter(|s| s.len() >= 8).any(|s| {
-        let hex: String = s.bytes().map(|b| format!("{b:02x}")).collect();
-        let b64 = base64(s.as_bytes());
-        let b64 = b64.trim_end_matches('=');
-        compact.contains(s.as_str()) || lower.contains(&hex) || compact.contains(b64)
-    })
+    secrets
+        .iter()
+        .filter(|s| s.len() >= crate::secrets::MIN_SECRET_LEN)
+        .any(|s| {
+            let hex: String = s.bytes().map(|b| format!("{b:02x}")).collect();
+            let b64 = base64(s.as_bytes());
+            let b64 = b64.trim_end_matches('=');
+            compact.contains(s.as_str()) || lower.contains(&hex) || compact.contains(b64)
+        })
 }
 
 /// `sk-ant-` 後接至少 20 個 key 字元 (只提到前綴的程式碼不算)。
