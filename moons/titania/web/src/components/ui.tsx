@@ -353,6 +353,7 @@ export function SearchBox({
   label,
   submitOnBlur = false,
   className,
+  options,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -362,7 +363,10 @@ export function SearchBox({
   label?: string;
   submitOnBlur?: boolean;
   className?: string;
+  /** 建議的值 (瀏覽器依輸入的字篩選)；`note` 為選項旁的小字 */
+  options?: readonly { value: string; note: string }[];
 }) {
+  const list = useId();
   return (
     <form
       className={className ? `fsearch ${className}` : "fsearch"}
@@ -382,7 +386,17 @@ export function SearchBox({
         autoCapitalize="none"
         onChange={(e) => onChange(e.target.value)}
         onBlur={submitOnBlur ? () => onSubmit?.() : undefined}
+        list={options ? list : undefined}
       />
+      {options && (
+        <datalist id={list}>
+          {options.map((o) => (
+            <option key={o.note} value={o.value}>
+              {o.note}
+            </option>
+          ))}
+        </datalist>
+      )}
     </form>
   );
 }

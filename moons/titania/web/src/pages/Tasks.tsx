@@ -12,9 +12,10 @@ import { DraftNotes } from "../components/DraftNotes";
 import { Select } from "../components/Select";
 import { gitlabRef, isMrTask, looksLikeUrl, mrRef } from "../lib/fields";
 import { Icon } from "../components/Icon";
-import { go, href, TASK_QUERY, type TaskQuery } from "../lib/router";
+import { go, href, TASK_QUERY, type TaskQuery, type TaskScope } from "../lib/router";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { activeCount, Blade, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, InfoTip, LoadBar, InlineError, MessageBar, PageTitle, Pager, SearchBox, SelectField, SortTh, Tip, Txt, When, type ToastLink } from "../components/ui";
+import { eachInOrder, partialError } from "../lib/batch";
 import { errorText, reasonText } from "../lib/coreText";
 import { formatTime, query } from "../lib/format";
 import { isOpenTask, taskLabel } from "../lib/labels";
@@ -28,12 +29,33 @@ import { useSort } from "../lib/sort";
 import { canRequeueTask, eventText, isRepoTask, nextSteps, sourceCounts, sourceLabel, taskChat, taskKind, taskValue, threadOrder, type NextStep, type TaskChat, type TaskSort } from "../lib/taskList";
 import { checkTaskBody, checkTaskTitle, checkText, nfc } from "../lib/validate";
 
-type Scope = TaskQuery["status"];
 const SCOPES = [
-  { value: "open" as Scope, label: "未結束" },
-  { value: "all" as Scope, label: "全部" },
+  { value: "open" as TaskScope, label: "未結束" },
+  { value: "human" as TaskScope, label: "要我處理" },
+  { value: "running" as TaskScope, label: "處理中" },
+  { value: "failed" as TaskScope, label: "失敗" },
+  { value: "all" as TaskScope, label: "全部" },
 ];
-const byTitle = (t: TaskView, f: { q: string }) => matchText(t.title, f.q);
+/** 任務是否在這個狀態的篩選內 */
+export function inScope(t: Pick<TaskView, "status" | "result" | "question">, scope: TaskScope): boolean {
+  switch (scope) {
+    case "all":
+      return true;
+    case "open":
+      return isOpenTask(t.status);
+    case "human":
+      return needsHuman(t) || (isOpenTask(t.status) && t.question != null);
+    case "running":
+      return t.status === "claimed";
+    case "failed":
+      return t.status === "failed";
+  }
+}
+/** core 只分未結束與全部，其他在前端篩選 (最新 200 筆內) */
+const apiStatus = (s: TaskScope) => (s === "open" || s === "running" ? "open" : "all");
+const byTitle = (t: TaskView, f: { q: string; scope: TaskScope }) => matchText(t.title, f.q) && inScope(t, f.scope);
+/** 流程列的連結：只看這個狀態 */
+const scopeHref = (status: TaskScope) => href({ page: "tasks", id: null, filter: { status, q: "" } });
 /** 失敗或取消的任務可以送回佇列 */
 export const canRequeue = (status: string) => status === "failed" || status === "cancelled";
 
@@ -43,26 +65,8 @@ export const CANCEL_FACTS = [
   ["之後", "可以重新排入 (同一個任務)"],
 ] as const;
 
-/** 依序逐筆送出；第一筆失敗就停止 (後面的不送)。回傳成功的數量與失敗的那筆 */
-export async function eachInOrder<T>(list: readonly T[], fn: (t: T) => Promise<unknown>): Promise<{ done: number; failed: { item: T; error: unknown } | null }> {
-  let done = 0;
-  for (const item of list) {
-    try {
-      await fn(item);
-    } catch (error) {
-      return { done, failed: { item, error } };
-    }
-    done += 1;
-  }
-  return { done, failed: null };
-}
-
 /** 批次中途失敗的訊息：已完成幾個、哪一個失敗、其餘未送出 */
-export function batchError(verb: string, done: number, total: number, id: number, error: unknown): string {
-  const why = error instanceof ApiError ? error.message : "請求失敗";
-  const rest = total - done - 1;
-  return `已${verb} ${done} 個任務；任務 #${id} 失敗：${why}${rest > 0 ? `，其餘 ${rest} 個未送出` : ""}`;
-}
+export const batchError = (verb: string, done: number, total: number, id: number, error: unknown): string => partialError(verb, "任務", done, total, `任務 #${id}`, error);
 
 /** 對多個任務逐筆送出同一個請求；中途失敗時丟出說明已完成幾個的錯誤 */
 async function batch(list: readonly TaskView[], verb: string, path: (t: TaskView) => string): Promise<void> {
@@ -652,7 +656,7 @@ function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
   const src = all.data ? sourceCounts(all.data, chats, Date.now()) : null;
   const queue = (modes.agents ?? []).filter((a) => a.configured && modes.modesOf(a.name)?.tasks);
   const running = (auto.data?.agents ?? []).filter((a) => a.running.length > 0);
-  const asking = (all.data ?? []).filter((t) => t.status === "queued" && t.question).length;
+  const asking = (all.data ?? []).filter((t) => !isRepoTask(t) && inScope(t, "human")).length;
   const n = (v: number | undefined) => (v === undefined ? "—" : String(v));
   // 窄螢幕：收成一行摘要，清單才有位置
   const narrow = useNarrow();
@@ -683,24 +687,33 @@ function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
           <span className="tk-flow-src">{src ? `主對話 ${src.chat} · GitLab ${src.gitlab} · 手動 ${src.user}${src.other > 0 ? ` · 其他 ${src.other}` : ""}` : "—"}</span>
         </li>
         <li>
-          <a href={href({ page: "tasks", id: null, filter: { status: "open", q: "" } })}>
+          <a href={scopeHref("open")}>
             <span className="tk-flow-n c-warn">{n(counts?.waiting)}</span>
-            <span className="tk-flow-k">佇列中{asking > 0 ? ` (${asking} 個要你處理)` : ""}</span>
+            <span className="tk-flow-k">佇列中</span>
           </a>
+          {asking > 0 && (
+            <a className="c-warn" href={scopeHref("human")}>
+              {asking} 個要你處理
+            </a>
+          )}
         </li>
         <li>
-          <a href={href({ page: "tasks", id: null, filter: { status: "open", q: "" } })}>
+          <a href={scopeHref("running")}>
             <span className="tk-flow-n c-run">{n(counts?.running)}</span>
             <span className="tk-flow-k">處理中</span>
           </a>
         </li>
         <li>
-          <a href={href({ page: "tasks", id: null, filter: { status: "all", q: "" } })}>
-            <span className="tk-flow-n">
-              <span className="c-ok">{n(counts?.done)}</span> / <span className="c-bad">{n(counts?.failed)}</span>
-            </span>
-            <span className="tk-flow-k">今天完成／失敗</span>
-          </a>
+          <span className="tk-flow-n">
+            <a className="c-ok" href={scopeHref("all")} aria-label={`今天完成 ${n(counts?.done)}`}>
+              {n(counts?.done)}
+            </a>{" "}
+            /{" "}
+            <a className="c-bad" href={scopeHref("failed")} aria-label={`今天失敗 ${n(counts?.failed)}`}>
+              {n(counts?.failed)}
+            </a>
+          </span>
+          <span className="tk-flow-k">今天完成／失敗</span>
         </li>
         <li>
           <span className="tk-flow-k">執行中的 Agent</span>
@@ -720,7 +733,7 @@ function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
 }
 
 export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: number | null; filter?: TaskQuery }) {
-  const [scope, setScope] = useState<Scope>(urlFilter.status);
+  const [scope, setScope] = useState<TaskScope>(urlFilter.status);
   const [filter, setFilter] = useState(urlFilter.q);
   // 網址換了 (導覽、上一頁：每次 hashchange 都是新的 filter 物件) 時以網址的篩選為準
   const [lastFilter, setLastFilter] = useState(urlFilter);
@@ -743,7 +756,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
   // 即時更新：Agent、CLI 或其他分頁改變的狀態 (含提問) 自動反映
   // 關鍵字在伺服器篩選 (最新 200 筆以外的也找得到)；打字停下 300 ms 後才換查詢，畫面上另外即時篩選
   const keyword = useDebounced(serverKeyword(filter), 300);
-  const { data, error, initial, refreshing, reload } = useApi<TaskView[]>(`/api/tasks${query({ status: scope, q: keyword })}`, { ...POLL, keep: true });
+  const { data, error, initial, refreshing, reload } = useApi<TaskView[]>(`/api/tasks${query({ status: apiStatus(scope), q: keyword })}`, { ...POLL, keep: true });
   const overview = useOverview();
   const action = useAction();
   const agentList = useApi<AgentView[]>("/api/agents");
@@ -759,7 +772,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
   const chats = chatList.data?.chats ?? [];
   // 欄位排序 (前端，最新 200 筆內)；預設照伺服器的順序 (新的在前)，Thread 的任務接在父任務下方
   const { sort, sorted, onSort } = useSort<TaskView, TaskSort>(listed, null, taskValue);
-  const view = useFilteredPage(sorted, { q: filter }, byTitle);
+  const view = useFilteredPage(sorted, { q: filter, scope }, byTitle);
   const rows = view.rows;
   const ordered = useMemo(() => (sort === null ? threadOrder(rows) : rows.map((task) => ({ task, depth: 0 }))), [rows, sort]);
   const ids = useMemo(() => rows.map((t) => t.id), [rows]);

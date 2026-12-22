@@ -751,8 +751,8 @@ test("稽核：內層選單、摘要、主機的篩選、Tool 的 agent 篩選�
   // 來源欄
   await expect(page.locator("table.grid thead th").nth(1)).toHaveText("來源");
   await expect(page.locator("table.grid tbody tr:not(.au-day)").first().locator("td").nth(1)).toHaveText("WebUI");
-  // 事件是有搜尋 icon 的輸入框 (不是下拉)；格式錯誤不送出
-  await expect(page.getByRole("combobox", { name: "事件" })).toHaveCount(0);
+  // 事件是可搜尋的輸入框，建議為畫面上的中文名稱；格式錯誤不送出
+  await expect(page.locator('main datalist option[value="登入失敗"]')).toHaveCount(1);
   await page.getByLabel("事件").fill("Web Login");
   await page.getByLabel("事件").press("Enter");
   await expect(page.locator("#toasts").getByRole("alert")).toContainText("只能用 a-z 與 _");
@@ -762,6 +762,10 @@ test("稽核：內層選單、摘要、主機的篩選、Tool 的 agent 篩選�
   await page.getByLabel("事件").blur();
   await byEvent;
   await expect(page.locator("table.grid tbody tr:not(.au-day)")).toHaveCount(1);
+  // 中文名稱：以代碼查詢，不必按 Enter
+  const byName = page.waitForRequest((r) => /\/api\/audit\/host\?.*&event=web_login_failed&/.test(r.url()));
+  await page.getByLabel("事件").fill("登入失敗");
+  await byName;
 
   await sub.getByRole("link", { name: "Tool" }).click();
   await expect(range).toHaveText("1 - 45 / 45");

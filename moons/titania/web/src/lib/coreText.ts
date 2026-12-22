@@ -23,6 +23,9 @@ const HOST_EVENT: Record<string, string> = {
 /** 主機稽核的事件代碼 → 中文；不認得的為 null (照原文) */
 export const hostEventLabel = (event: string): string | null => lookup(HOST_EVENT, event);
 
+/** 有中文名稱的事件代碼 (篩選的選項) */
+export const HOST_EVENTS: readonly string[] = Object.keys(HOST_EVENT);
+
 // ---------------------------------------------------------------- MCP tool
 
 const MCP_PREFIX = "mcp__uran__";

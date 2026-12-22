@@ -251,7 +251,7 @@ export function Usage() {
   const [pickedModel, setModel] = useState("");
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<SessionSort>("tokens");
-  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [open, setOpen] = useState<{ agent: string; session: string } | null>(null);
   const { data, loading, refreshing, error, reload } = useApi<UsageStatsView>(`/api/usage${query({ range })}`, { poll: true });
   const agents = [...new Set(data?.sessions.map((s) => s.agent) ?? [])].sort();
@@ -259,6 +259,8 @@ export function Usage() {
   // 換期間後選的不在新資料：當成全部 (同下拉顯示的)
   const agent = agents.includes(pickedAgent) ? pickedAgent : "";
   const model = models.includes(pickedModel) ? pickedModel : "";
+  // 勾選的同樣只算在新資料中的；換回原本的期間時還在
+  const selected = useMemo(() => new Set((data?.sessions ?? []).map((s) => s.session).filter((id) => picked.has(id))), [data, picked]);
   // 清單列出符合篩選的全部 (勾了一個還能再勾其他)；合計與圖表只算勾選的
   const listed = useMemo(() => (data ? sortSessions(filterSessions(data.sessions, { agent, model, q, selected: NONE }), sort) : []), [data, agent, model, q, sort]);
   const sessions = useMemo(() => filterSessions(listed, { agent: "", model: "", q: "", selected }), [listed, selected]);
@@ -293,10 +295,10 @@ export function Usage() {
     opener.current?.focus();
   };
   const toggle = (id: string) => {
-    const next = new Set(selected);
+    const next = new Set(picked);
     if (next.has(id)) next.delete(id);
     else next.add(id);
-    setSelected(next);
+    setPicked(next);
   };
   const exportJson = () => {
     const blob = new Blob([JSON.stringify({ range, sessions, models: byModel, ...(filtered ? {} : { tools: data?.tools ?? [] }) }, null, 2)], { type: "application/json" });
@@ -330,7 +332,7 @@ export function Usage() {
               {clean(data?.sessions.find((s) => s.session === id)?.title ?? id.slice(0, 8))} ✕
             </button>
           ))}
-          <button type="button" className="us-chip" onClick={() => setSelected(new Set())}>
+          <button type="button" className="us-chip" onClick={() => setPicked(new Set())}>
             清除
           </button>
         </div>

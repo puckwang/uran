@@ -94,8 +94,12 @@ function approvalSearch(f: ApprovalQuery | undefined): string {
 }
 
 /** 任務頁的篩選 (寫進網址，重新整理或分享連結後還在) */
+export const TASK_SCOPES = ["open", "human", "running", "failed", "all"] as const;
+export type TaskScope = (typeof TASK_SCOPES)[number];
+
 export interface TaskQuery {
-  status: "open" | "all";
+  /** open：未結束；human：要你處理 (提問、需要人接手)；running：處理中；failed：失敗 */
+  status: TaskScope;
   q: string;
 }
 export const TASK_QUERY: TaskQuery = { status: "open", q: "" };
@@ -117,12 +121,12 @@ export function taskQuery(search: string): { id: number | null; filter: TaskQuer
     } catch {
       return none();
     }
-    const ok = m[1] === "id" ? ID_RE.test(m[2]!) : m[1] === "status" ? v === "open" || v === "all" : v !== "" && Array.from(v).length <= MAX_Q;
+    const ok = m[1] === "id" ? ID_RE.test(m[2]!) : m[1] === "status" ? TASK_SCOPES.some((s) => s === v) : v !== "" && Array.from(v).length <= MAX_Q;
     if (!ok) return none();
     seen.set(m[1]!, v);
   }
   const id = seen.has("id") ? Number(seen.get("id")) : null;
-  return { id, filter: { status: seen.get("status") === "all" ? "all" : "open", q: seen.get("q") ?? "" } };
+  return { id, filter: { status: TASK_SCOPES.find((s) => s === seen.get("status")) ?? "open", q: seen.get("q") ?? "" } };
 }
 
 function taskSearch(id: number | null, f: TaskQuery | undefined): string {

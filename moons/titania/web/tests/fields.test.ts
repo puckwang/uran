@@ -5,7 +5,8 @@ import { agentLabel, envContainerLabel } from "../src/lib/labels";
 import { parseRoute } from "../src/lib/router";
 import { approvalOrder, byExpiry } from "../src/pages/Approvals";
 import { ApiError } from "../src/api/client";
-import { amendDraft, batchError, checkAnswer, checkIid, checkProject, eachInOrder, mrRequest, needsHuman } from "../src/pages/Tasks";
+import { eachInOrder } from "../src/lib/batch";
+import { amendDraft, batchError, checkAnswer, checkIid, checkProject, inScope, mrRequest, needsHuman } from "../src/pages/Tasks";
 import { buildEnvironment } from "../src/pages/Environments";
 import { agentBody, agentForm, joinList, mergeAgent, modesForm, type AgentForm } from "../src/lib/agentForm";
 import { parsePermissionMode } from "../src/lib/agentModel";
@@ -370,6 +371,22 @@ describe("任務的批次操作", () => {
   it("失敗訊息說明已完成幾個與未送出的數量", () => {
     expect(batchError("取消", 2, 4, 9, new ApiError(409, "task 9 is already done"))).toBe("已取消 2 個任務；任務 #9 失敗：task 9 is already done，其餘 1 個未送出");
     expect(batchError("取消", 0, 1, 5, new Error("x"))).toBe("已取消 0 個任務；任務 #5 失敗：請求失敗");
+  });
+});
+
+describe("任務的狀態篩選", () => {
+  it("要我處理：未結束的提問與需要人接手的；處理中只有 claimed", () => {
+    const q = { id: 1, agent: "main", text: "?", asked: "" };
+    const rows = [
+      { status: "queued" }, { status: "queued", question: q }, { status: "claimed", question: q }, { status: "claimed" },
+      { status: "failed", result: "needs a human: 權限不足" }, { status: "failed", result: "failed: timeout" }, { status: "cancelled", question: q }, { status: "done" },
+    ];
+    const hit = (s: Parameters<typeof inScope>[1]) => rows.flatMap((t, i) => (inScope(t, s) ? [i] : []));
+    expect(hit("all")).toHaveLength(8);
+    expect(hit("open")).toEqual([0, 1, 2, 3]);
+    expect(hit("human")).toEqual([1, 2, 4]);
+    expect(hit("running")).toEqual([2, 3]);
+    expect(hit("failed")).toEqual([4, 5]);
   });
 });
 

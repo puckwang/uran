@@ -33,6 +33,9 @@ export function needsYou(threads: readonly ChatView[]): boolean {
 /** 面板是否打開：你選過的依你的選擇；沒選過 (`auto`) 時有 Thread 等你處理才打開 */
 export const boardVisible = (pref: string, threads: readonly ChatView[]): boolean => pref === "shown" || (pref === "auto" && needsYou(threads));
 
+/** 等你回答的排最前，其他依更新時間 (新的在前) */
+export const byNeed = (a: ChatView, b: ChatView): number => Number(b.state === "waiting") - Number(a.state === "waiting") || b.updated_ms - a.updated_ms;
+
 /** 頭像 title 的計畫進度 */
 const planNote = (plan: ChatView["plan"]): string => (planText(plan) === "" ? "" : `，${planText(plan)}`);
 
@@ -69,7 +72,12 @@ function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: ChatView
             <span className="co-card-tt" title={clean(c.title)}>
               <Txt value={c.title} />
             </span>
-            {planText(c.plan) !== "" && <span className="sr-only">{planText(c.plan)}</span>}
+            {c.state === "waiting" && (
+              <span className="tag warn" aria-hidden="true">
+                等你
+              </span>
+            )}
+            <span className="sr-only">，{chatLabel(c.state).text}{planNote(c.plan)}</span>
             {p && (
               <span className="co-card-n num" aria-hidden="true">
                 {p.done}/{p.total}
@@ -138,7 +146,7 @@ export function ThreadBoard({ threads, open, main = null, onHide, onChanged }: {
       <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       {threads.length === 0 && <div className="empty">主對話還沒有開 Thread</div>}
       {THREAD_GROUPS.map((g) => {
-        const rows = threads.filter((t) => g.states.includes(t.state)).sort((a, b) => b.updated_ms - a.updated_ms);
+        const rows = threads.filter((t) => g.states.includes(t.state)).sort(byNeed);
         if (rows.length === 0) return null;
         const folded = g.folded === true && !showClosed;
         return (

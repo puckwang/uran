@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useRef, useState, type ReactNode } from "react";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import { AddDialog, type Errors } from "../components/AddDialog";
 import { ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type LearnReviewView, type NetworkEntry, type PackageEntry, type SecretView, type VersionView } from "../api/types";
 import { Icon } from "../components/Icon";
@@ -7,7 +7,8 @@ import { Callout } from "../components/Callout";
 import { LegalLink, TermsCallout } from "../components/Terms";
 import { Select } from "../components/Select";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, InlineError, LoadBar, MessageBar, MinutesDialog, PageTitle, Pager, PlainBtn, SearchBox, SelectField, SortTh, StartHint, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
+import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, InlineError, LoadBar, LoadFailed, MessageBar, MinutesDialog, PageTitle, Pager, PlainBtn, SearchBox, SelectField, SortTh, StartHint, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
+import { eachInOrder, partialError } from "../lib/batch";
 import { loginEventText, summaryFields } from "../lib/labels";
 import { formatMs, formatTime, query } from "../lib/format";
 import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_APPLY_MAX, LEARN_ECO_OPTIONS, learnKey, learnNotice, overApplyLimit, pickedPackages, toggleVisible, type LearnEco } from "../lib/learn";
@@ -94,7 +95,7 @@ export function checkAllowDomain(domain: string): string | null {
   return checkDomain(domain);
 }
 
-/** Claude Code 必要的網域 (不能暫停；同 core 的 REQUIRED_DOMAINS) */
+/** Claude Code 必要的網域 (不能暫停、不能移除；同 core 的 REQUIRED_DOMAINS) */
 const REQUIRED_DOMAINS = ["api.anthropic.com", "platform.claude.com"];
 const PAUSE_HELP = "暫停的網域留在清單上，但 agent 不能連線 (全域白名單；環境自己的網域不受影響)。恢復後再次允許。";
 
@@ -104,7 +105,7 @@ function Network() {
   const { sort, sorted, onSort } = useSort<NetworkEntry, NetSort>(data, null, netValue);
   const view = useFilteredPage(sorted, { q }, byDomain);
   const rows = view.rows;
-  const keys = useMemo(() => rows.map((r) => r.domain), [rows]);
+  const keys = useMemo(() => rows.map((r) => r.domain).filter((d) => !REQUIRED_DOMAINS.includes(d)), [rows]);
   const sel = useSelection(keys);
   const action = useAction();
   const [adding, setAdding] = useState(false);
@@ -129,7 +130,8 @@ function Network() {
 
   const remove = async (list: string[]) => {
     const ok = await action.run(async () => {
-      for (const d of list) await api("/api/settings/network/remove", { method: "POST", body: { domain: d } });
+      const r = await eachInOrder(list, (d) => api("/api/settings/network/remove", { method: "POST", body: { domain: d } }));
+      if (r.failed) throw new ApiError(0, partialError("移除", "網域", r.done, list.length, r.failed.item, r.failed.error));
     }, `已移除 ${list.length} 個網域`);
     if (ok) sel.clear();
     reload();
@@ -162,7 +164,7 @@ function Network() {
             {rows.map((r) => (
               <tr key={r.domain} className={sel.selected.has(r.domain) ? "picked" : undefined}>
                 <td className="cb">
-                  <input type="checkbox" aria-label={`選取 ${r.domain}`} checked={sel.selected.has(r.domain)} onChange={() => sel.toggle(r.domain)} />
+                  <input type="checkbox" aria-label={`選取 ${r.domain}`} title={REQUIRED_DOMAINS.includes(r.domain) ? "Claude Code 必要的網域，不能移除" : undefined} disabled={REQUIRED_DOMAINS.includes(r.domain)} checked={sel.selected.has(r.domain)} onChange={() => sel.toggle(r.domain)} />
                 </td>
                 <td className="mono">
                   <Txt value={r.domain} />
@@ -863,6 +865,15 @@ function entryOf(r: Row, entries: ReadonlyMap<string, ConfigEntry>): ConfigEntry
 /** GitLab 的設定 (GitLab 的三個項目與任務佇列)：儲存前檢查會不會停止處理 GitLab 任務、觸發者旁顯示條款風險 */
 const GITLAB_FORMS: readonly FormSection[] = ["gitlab", "gitlab-mr", "gitlab-push", "queue"];
 
+/** 設定讀取失敗：原因與重試，取代整個表單 */
+function FormFailed({ error, onRetry }: { error: string; onRetry: () => void }) {
+  return (
+    <div className="empty">
+      <LoadFailed error={error} onRetry={onRetry} />
+    </div>
+  );
+}
+
 function ConfigForm({ section, head }: { section: FormSection; head?: ReactNode }) {
   const groups = FORMS[section];
   const webui = section === "webui";
@@ -935,7 +946,9 @@ function ConfigForm({ section, head }: { section: FormSection; head?: ReactNode 
       for (const key of keys) await api("/api/settings/config/cancel", { method: "POST", body: { key } });
     })) reload();
   };
-  const msg = save.error ?? cancel.error ?? error;
+  // 沒有讀到資料：不顯示表單 (空白的欄位看起來像沒有設定)
+  const failed = data === null && !loading ? error : null;
+  const msg = save.error ?? cancel.error ?? (failed === null ? error : null);
 
   return (
     <>
@@ -954,7 +967,8 @@ function ConfigForm({ section, head }: { section: FormSection; head?: ReactNode 
       <div className="form" aria-busy={loading && !data ? true : undefined}>
         {head}
         {startItems.length > 0 && <StartHint items={startItems} />}
-        {groups.map((g, i) => (
+        {failed !== null && <FormFailed error={failed} onRetry={reload} />}
+        {failed === null && groups.map((g, i) => (
           <section key={i} id={groupId(section, i)} tabIndex={-1} className="fcard" aria-label={g.title}>
             <h3>{g.title}</h3>
             {/* 第一次載入：骨架 (不顯示空白的值) */}
@@ -997,7 +1011,7 @@ function ConfigForm({ section, head }: { section: FormSection; head?: ReactNode 
         ))}
         {section === "general" && <BrowserNotify />}
         {webui && <SessionCards />}
-        {section === "db" && <DbForward enabled={entries.get("db.enabled")?.value === true} />}
+        {section === "db" && data && <DbForward enabled={entries.get("db.enabled")?.value === true} />}
       </div>
       <Dialog open={stopWarn !== null} title="停止處理 GitLab 任務" onClose={() => setStopWarn(null)}>
         <div className="dialog-b">
@@ -1230,14 +1244,15 @@ function Secrets() {
 
   return (
     <>
-      <MessageBar error={save.error ?? error} notice={save.notice} onClose={save.error ? () => save.setError(null) : undefined} />
+      <MessageBar error={save.error ?? (data && error)} notice={save.notice} onClose={save.error ? () => save.setError(null) : undefined} />
       <div className="form">
         {startItems.length > 0 && <StartHint items={startItems} />}
-        <section className="fcard" aria-label="Secret">
+        {!data && error !== null && <FormFailed error={error} onRetry={reload} />}
+        <section className="fcard" aria-label="Secret" hidden={!data && error !== null}>
           <h3>Secret</h3>
           {!data && !error && <FormSkeleton rows={SECRET_NAMES.length} />}
-          {(data || error) && SECRET_NAMES.map((n) => {
-            const st = data?.find((s) => s.name === n);
+          {data && SECRET_NAMES.map((n) => {
+            const st = data.find((s) => s.name === n);
             return (
               <FormRow key={n} label={n} labelId={rowId(n)} error={errors[n]} help={SECRET_HELP[n]}>
                 <input
@@ -1282,15 +1297,16 @@ function Secrets() {
 const REBUILD_CMD = "uran start --rebuild";
 
 function Version() {
-  const { data, error, loading } = useApi<VersionView>("/api/settings/version");
+  const { data, error, loading, reload } = useApi<VersionView>("/api/settings/version");
   const text = (v: string | null | undefined) => <span className="frow-t mono">{v ?? "—"}</span>;
   const built = data?.agent_image_built_ms;
   const stale = data?.agent_image_stale_days;
   return (
     <>
-      <MessageBar error={error} />
+      <MessageBar error={data && error} />
       <div className="form" aria-busy={loading && !data ? true : undefined}>
-        <section className="fcard" aria-label="版本">
+        {!data && error !== null && <FormFailed error={error} onRetry={reload} />}
+        <section className="fcard" aria-label="版本" hidden={!data && error !== null}>
           <h3>版本</h3>
           {loading && !data && <FormSkeleton rows={5} />}
           {(data || !loading) && (

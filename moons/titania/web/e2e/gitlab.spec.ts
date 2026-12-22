@@ -199,6 +199,8 @@ test("詳細：pipeline 重新執行後重讀，可手動重新整理；沒有�
   await d.getByRole("tab", { name: "Commits" }).click();
   await expect(d.getByText("沒有 commit")).toBeVisible();
   await d.getByRole("tab", { name: "變更" }).click();
+  // 先等到第一次讀取失敗，再換成讀得到
+  await expect(d.getByRole("button", { name: "重試" })).toBeVisible();
   await expect(d.getByText("沒有變更")).toHaveCount(0);
   s.sections.changes = () => ({ items: [], next_page: null });
   await d.getByRole("button", { name: "重試" }).click();
