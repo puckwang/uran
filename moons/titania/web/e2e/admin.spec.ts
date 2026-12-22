@@ -801,7 +801,7 @@ test("稽核：內層選單、摘要、主機的篩選、Tool 的 agent 篩選�
 
   await sub.getByRole("link", { name: "套件" }).click();
   // 版本欄只有版本；原因為中文；白名單以外的拒絕原因沒有允許
-  await expect(page.locator("table.grid tbody tr:not(.au-day)").first().locator("td").nth(3)).toHaveText("1.3.0");
+  await expect(page.locator("table.grid tbody tr:not(.au-day)").first().locator("td").nth(4)).toHaveText("1.3.0");
   await expect(page.locator("table.grid tbody tr:not(.au-day)").first()).toContainText("拒絕：不在白名單");
   await expect(page.locator("table.grid tbody tr:not(.au-day)").filter({ hasText: "拒絕：無法辨識的請求" }).getByRole("button")).toHaveCount(0);
   const denied = page.locator("table.grid tbody tr:not(.au-day)").filter({ has: page.getByRole("cell", { name: "left-pad-4", exact: true }) });
