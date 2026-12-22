@@ -32,6 +32,7 @@
 - push 被秘密或 LFS 檢查擋下時，標示位置在 merge commit 並說明下一步 (改用 rebase)
 
 ### Fixed
+- 把 GitLab 的群組範圍縮成子群組或其中的專案時，較窄的範圍立即生效，不再停住全部 GitLab 操作直到重啟
 - 未追蹤的檔案很多時，WebUI 的「變更」不再逾時；checklist 超過 2000 項時正確標示截斷
 - 還沒有任何 commit 的 repo 可以看「變更」與建立 checklist
 - 儲存 Claude 設定時，同時開啟設定頁、預覽或啟動 session 不再使儲存失敗或遺失設定
