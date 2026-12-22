@@ -98,9 +98,11 @@
     - 有設定時：`agent.apt_packages`、`agent.lsp`
     - npm 冷卻期
     - 使用者層級 Claude 設定的位置與掛載檢查：`mounted read-only` 或 `WARNING: …`
-    - core daemon 是否執行
+    - core daemon 是否執行；binary、設定或容器引擎在它啟動後改變時標示要再執行 `uran start`
+    - 啟用時：WebUI 的網址，或沒有啟動的原因 (`uran start` 也會警告)
+    - 等你回答的提問、待核准的數量 (不論 GitLab 是否啟用)
     - 啟用時：GitLab 輪詢狀態
-- `uran task add <標題> [--body-file 檔案] [--agent 名稱]`、`add --mr <專案>!<iid>|--issue <專案>#<iid> [--agent 名稱]`、`list [--all]`、`show <id>`、`cancel <id>`、`requeue <id>`、`questions [--all]`、`answer <id> <回答>`：Task List
+- `uran task add <標題> [--body-file 檔案] [--agent 名稱]`、`add --mr <專案>!<iid>|--issue <專案>#<iid> [--agent 名稱]`、`list [--all]`、`show <id>`、`cancel <id>`、`requeue <id>`、`questions [--all]`、`answer <提問編號> <回答>`：Task List
     - [說明](tasks.md#uran-task)
 - `uran chat list [--all]`、`show <id>`、`stop <id>`：WebUI 的對話，不能開始或送出
     - [說明](tasks.md#uran-chat)

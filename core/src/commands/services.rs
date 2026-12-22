@@ -84,9 +84,11 @@ pub fn start(ctx: &mut Context, rebuild: bool) -> Result<()> {
     // core daemon：接上 miranda (與啟用時的 oberon) 的控制通道；失敗時 `uran start` 失敗。
     // daemon 啟動時讀入 GitLab 設定與秘密：改變時重啟 daemon
     daemon::restart_if_changed(ctx)?;
+    retry_webui(ctx)?;
     daemon::ensure_running(ctx)?;
     warn_if_image_stale(ctx);
     warn_terms(ctx);
+    warn_webui(ctx);
     if !failed.is_empty() {
         return Err(Error::new(format!(
             "uran is running, but {} did not start (see the warnings above); fix it and run `uran start` again",
@@ -95,6 +97,39 @@ pub fn start(ctx: &mut Context, rebuild: bool) -> Result<()> {
     }
     println!("uran is running (uran agent to open a session, uran stop to stop)");
     Ok(())
+}
+
+/// 執行中的 daemon 沒能啟動 WebUI (例如 port 被占用) 時重啟它再試一次：設定沒變時 daemon 不會自己重試。
+/// 有回合在跑時不重啟 (之後的 [`warn_webui`] 說明原因)
+fn retry_webui(ctx: &Context) -> Result<()> {
+    if ctx.cfg.web.enabled
+        && let Ok(Some(pid)) = daemon::running(ctx)
+        && matches!(super::web::failure(ctx, pid), Some(Some(_)))
+        && agent::live_turns(&ctx.path(home::STATE)) == 0
+    {
+        eprintln!("[uran] restarting the core daemon (the WebUI did not start)");
+        daemon::stop(ctx)?;
+    }
+    Ok(())
+}
+
+/// WebUI 啟用但沒有啟動時警告並附上原因：等剛啟動的 daemon 回報 (最多 5 秒)
+fn warn_webui(ctx: &Context) {
+    if !ctx.cfg.web.enabled {
+        return;
+    }
+    for _ in 0..50 {
+        if let Ok(Some(pid)) = daemon::running(ctx)
+            && let Some(result) = super::web::failure(ctx, pid)
+        {
+            if let Some(why) = result {
+                eprintln!("[uran] warning: the WebUI is not running: {why}; fix it and run `uran start` again");
+            }
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    eprintln!("[uran] warning: no report about the WebUI from the core daemon; see `uran logs daemon`");
 }
 
 /// 仍有 agent session 時拒絕 (重建或停止 agent 容器會中斷它們)。
@@ -797,6 +832,7 @@ fn required(services: Vec<Service>, default_locked: bool) -> Vec<Service> {
 /// 常駐的 Environment 啟動失敗時繼續其他的，回傳失敗的名稱 (default 失敗時中止)
 fn ensure_services(ctx: &Context) -> Result<Vec<String>> {
     check_single_instance(ctx)?;
+    check_previous_engine(ctx)?;
     let services = non_agent(ctx);
     let want = services_hash(ctx)?;
     let running = all_running(ctx, &services)?;
@@ -832,7 +868,6 @@ fn ensure_services(ctx: &Context) -> Result<Vec<String>> {
 fn start_each(envs: Vec<String>, start: impl Fn(&str) -> Result<()>) -> Vec<String> {
     envs.into_iter()
         .filter(|env| match start(env) {
-    check_previous_engine(ctx)?;
             Ok(()) => false,
             Err(e) => {
                 eprintln!(
@@ -1335,6 +1370,35 @@ fn engine_change(old: Kind, new: Kind, ours: &str, labels: impl FnOnce() -> Resu
     )))
 }
 
+/// 啟動服務前：這次的引擎與上次的不同 (手動改了設定、WebUI 改了 `engine`、`auto` 時上次的引擎不能用) 而上次的引擎
+/// 還有 uran 的容器時拒絕。上次的引擎沒有回應時只警告 (它的容器也沒在執行)。通過後記下這次的引擎
+fn check_previous_engine(ctx: &Context) -> Result<()> {
+    let now = ctx.engine()?.kind;
+    if let Some(old) = super::last_engine(&ctx.home).filter(|k| *k != now) {
+        let labels = home_labels(&crate::engine::Engine::new(old, &ctx.home.build_dir()));
+        if let Some(warning) = previous_engine(old, now, &super::home_id(&ctx.home), labels)? {
+            eprintln!("[uran] warning: {warning}");
+        }
+    }
+    write_stamp(ctx, super::ENGINE_FILE, now.program())
+}
+
+/// [`check_previous_engine`] 的判斷；回傳警告
+fn previous_engine(old: Kind, new: Kind, ours: &str, labels: Result<Vec<String>>) -> Result<Option<String>> {
+    let (old, new) = (old.program(), new.program());
+    match labels {
+        Ok(l) if l.iter().any(|l| l == ours) => Err(Error::new(format!(
+            "uran was started on {old}, which still has its containers, but {new} is used now; \
+             make {old} usable again (and `engine` auto or {old}) and run `uran down` before switching to {new}"
+        ))),
+        Ok(_) => Ok(None),
+        Err(_) => Ok(Some(format!(
+            "uran was started on {old}, which does not answer; using {new} from now on. \
+             When {old} runs again, remove the old containers there with `{old} compose -p uran down`"
+        ))),
+    }
+}
+
 /// 引擎上 uran 容器 (含已停止的) 的 `io.uran.home` 標籤
 fn home_labels(engine: &crate::engine::Engine) -> Result<Vec<String>> {
     let out = query(engine.cli().args([
@@ -1370,35 +1434,6 @@ fn up(ctx: &Context, services: &[Service], recreate: bool) -> Result<()> {
     let run = |force: bool| -> Result<()> {
         let mut cmd = ctx.compose_all()?;
         cmd.args(up_args(force));
-/// 啟動服務前：這次的引擎與上次的不同 (手動改了設定、WebUI 改了 `engine`、`auto` 時上次的引擎不能用) 而上次的引擎
-/// 還有 uran 的容器時拒絕。上次的引擎沒有回應時只警告 (它的容器也沒在執行)。通過後記下這次的引擎
-fn check_previous_engine(ctx: &Context) -> Result<()> {
-    let now = ctx.engine()?.kind;
-    if let Some(old) = super::last_engine(&ctx.home).filter(|k| *k != now) {
-        let labels = home_labels(&crate::engine::Engine::new(old, &ctx.home.build_dir()));
-        if let Some(warning) = previous_engine(old, now, &super::home_id(&ctx.home), labels)? {
-            eprintln!("[uran] warning: {warning}");
-        }
-    }
-    write_stamp(ctx, super::ENGINE_FILE, now.program())
-}
-
-/// [`check_previous_engine`] 的判斷；回傳警告
-fn previous_engine(old: Kind, new: Kind, ours: &str, labels: Result<Vec<String>>) -> Result<Option<String>> {
-    let (old, new) = (old.program(), new.program());
-    match labels {
-        Ok(l) if l.iter().any(|l| l == ours) => Err(Error::new(format!(
-            "uran was started on {old}, which still has its containers, but {new} is used now; \
-             make {old} usable again (and `engine` auto or {old}) and run `uran down` before switching to {new}"
-        ))),
-        Ok(_) => Ok(None),
-        Err(_) => Ok(Some(format!(
-            "uran was started on {old}, which does not answer; using {new} from now on. \
-             When {old} runs again, remove the old containers there with `{old} compose -p uran down`"
-        ))),
-    }
-}
-
         cmd.args(services.iter().map(|s| s.name()));
         process::run(&mut cmd)
     };
@@ -1716,6 +1751,10 @@ pub fn down(ctx: &Context) -> Result<()> {
     process::run(ctx.compose_all()?.args(["down", "--remove-orphans"]))?;
     let _ = std::fs::remove_file(ctx.path(SERVICES_STAMP));
     let _ = std::fs::remove_file(ctx.path(AGENT_STAMP));
+    // 下次重新偵測引擎；上次啟動在另一個引擎時保留紀錄 (它的容器還在)
+    if super::last_engine(&ctx.home) == Some(ctx.engine()?.kind) {
+        let _ = std::fs::remove_file(ctx.path(super::ENGINE_FILE));
+    }
     match agent::workspace_path(&ctx.cfg) {
         Ok(ws) => println!(
             "uran stopped and containers removed (volumes and {} kept)",
@@ -1751,10 +1790,6 @@ pub fn status(ctx: &Context) -> Result<()> {
         println!("{}", lsp_status(&langs));
     }
     if ctx.cfg.agent.telemetry {
-    // 下次重新偵測引擎；上次啟動在另一個引擎時保留紀錄 (它的容器還在)
-    if super::last_engine(&ctx.home) == Some(ctx.engine()?.kind) {
-        let _ = std::fs::remove_file(ctx.path(super::ENGINE_FILE));
-    }
         println!("claude code telemetry: on (agent.telemetry; usage data is sent to Anthropic)");
     }
     // 使用者層級的 Claude 設定：來源與唯讀掛載是否仍有效 (每個執行中的 Environment)
@@ -1793,15 +1828,32 @@ pub fn status(ctx: &Context) -> Result<()> {
         terms.terms.people.len()
     );
     print_terms_warning(&terms);
-    match daemon::running(ctx) {
-        Ok(Some(pid)) => println!("core daemon: running (pid {pid})"),
+    let running = daemon::running(ctx);
+    match &running {
+        Ok(Some(pid)) => {
+            let outdated = daemon::outdated(ctx)
+                .map(|why| format!("; {why} since it started: run `uran start` to apply"))
+                .unwrap_or_default();
+            println!("core daemon: running (pid {pid}){outdated}");
+        }
         Ok(None) => println!("core daemon: not running (uran start)"),
         Err(_) => println!("core daemon: starting"),
+    }
+    if let Ok(pid) = running
+        && let Some(line) = super::web::status_line(ctx, pid)
+    {
+        println!("{line}");
+    }
+    if let Ok(store) = crate::tasks::Store::open(&ctx.home) {
+        for line in waiting_status(&store) {
+            println!("{line}");
+        }
     }
     let gitlab = &ctx.cfg.gitlab;
     if gitlab.enabled && !crate::agents::any_tasks(&ctx.cfg.agents) {
         println!(
-            "gitlab polling: off (no agent has the task queue on: uran agent <name> --modes tasks); GitLab tools still work"
+            "gitlab polling: off (no agent has the task queue on{}); GitLab tools still work",
+            task_queue_hint(&ctx.cfg.agents)
         );
     } else if gitlab.enabled {
         println!(
@@ -1851,32 +1903,6 @@ pub fn status(ctx: &Context) -> Result<()> {
         if let Some(line) = auto_approval_status(&gitlab.approval) {
             println!("{line}");
         }
-        // 保留中的任務：等待回答的問題，其餘為等待確認的大 MR 等
-        if let Ok(store) = crate::tasks::Store::open(&ctx.home)
-            && let Ok(held) = store.held_tasks()
-        {
-            let asked: std::collections::BTreeSet<i64> = store
-                .open_questions()
-                .map(|q| q.into_iter().map(|q| q.task_id).collect())
-                .unwrap_or_default();
-            if !asked.is_empty() {
-                println!(
-                    "tasks: {} question(s) from agents wait for your answer (uran task questions)",
-                    asked.len()
-                );
-            }
-            let resolving: std::collections::BTreeSet<i64> = store
-                .unresolved_item_requests()
-                .map(|l| l.into_iter().map(|t| t.id).collect())
-                .unwrap_or_default();
-            let others = held
-                .iter()
-                .filter(|t| !asked.contains(&t.id) && !resolving.contains(&t.id))
-                .count();
-            if others > 0 {
-                println!("gitlab: {others} held task(s) wait for your approval (uran approval list)");
-            }
-        }
     } else if let Some(p) = &ctx.cfg.pending_migration {
         println!(
             "gitlab: disabled until the settings migration {} {} is confirmed (uran config migrate)",
@@ -1886,6 +1912,35 @@ pub fn status(ctx: &Context) -> Result<()> {
         println!("gitlab: disabled");
     }
     Ok(())
+}
+
+/// `uran status` 等使用者處理的項目 (不論 GitLab 是否啟用)：agent 的提問、待核准 (含保留中的大 MR)
+fn waiting_status(store: &crate::tasks::Store) -> Vec<String> {
+    let questions = store.open_questions().map_or(0, |q| q.len());
+    let approvals = store.approvals(false).map_or(0, |a| a.len());
+    [
+        (
+            questions,
+            "question(s) from agents wait for your answer (uran task questions)",
+        ),
+        (approvals, "approval(s) wait for your decision (uran approval list)"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, what)| format!("tasks: {n} {what}"))
+    .collect()
+}
+
+/// 打開任務佇列的指令：`--modes` 是整個取代，所以列出該 Agent 現有的模式加上 `tasks` (以第一個 Agent 為例)
+fn task_queue_hint(agents: &std::collections::BTreeMap<String, crate::agents::AgentEntry>) -> String {
+    agents.iter().next().map_or_else(String::new, |(name, a)| {
+        let mut modes = a.modes.clone();
+        modes.push(crate::agents::MODE_TASKS.to_string());
+        format!(
+            "; for {name}: uran agent {name} --modes {} (--modes replaces the whole list)",
+            modes.join(",")
+        )
+    })
 }
 
 /// `uran logs` 的 compose 服務：指定的一個，或所有要啟動的服務與每個 Environment 的 agent 容器
@@ -2435,6 +2490,55 @@ mod tests {
         ] {
             assert!(!valid_version(bad), "{bad:?}");
         }
+    }
+
+    /// 換了引擎而舊引擎上還有這個資料目錄的容器：拒絕；舊引擎沒有回應：只警告，並說明怎麼清掉
+    #[test]
+    fn services_do_not_start_twice_on_two_engines() {
+        let labels = |l: &[&str]| Ok(l.iter().map(|s| s.to_string()).collect());
+        let e = previous_engine(Kind::Docker, Kind::Podman, "id1", labels(&["", "id1"]))
+            .unwrap_err()
+            .0;
+        assert!(e.contains("started on docker") && e.contains("uran down"), "{e}");
+        assert_eq!(
+            previous_engine(Kind::Docker, Kind::Podman, "id1", labels(&["id2"])),
+            Ok(None)
+        );
+        let w = previous_engine(Kind::Podman, Kind::Docker, "id1", Err(Error::new("x")))
+            .unwrap()
+            .unwrap();
+        assert!(w.contains("podman compose -p uran down"), "{w}");
+    }
+
+    /// 等使用者處理的提問與核准：沒有 GitLab 任務時也列出；沒有時不顯示
+    #[test]
+    fn status_lists_what_waits_for_the_user() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = crate::tasks::Store::open_at(&tmp.path().join("tasks.db"), None).unwrap();
+        assert!(waiting_status(&s).is_empty());
+        let t = s.add("t", "", "user").unwrap();
+        s.claim(t, "main").unwrap();
+        s.request_approval(t, "main", "forward", "h", "forward 3000", "")
+            .unwrap();
+        assert_eq!(
+            waiting_status(&s),
+            ["tasks: 1 approval(s) wait for your decision (uran approval list)"]
+        );
+        s.ask(t, "main", "which db?").unwrap();
+        assert!(waiting_status(&s)[0].starts_with("tasks: 1 question(s)"));
+    }
+
+    /// 提示的 `--modes` 保留既有的模式 (照做不會關掉指揮)
+    #[test]
+    fn task_queue_hint_keeps_the_other_modes() {
+        let mut cfg = Config::default();
+        assert_eq!(task_queue_hint(&cfg.agents), "");
+        assert!(agent::add_default_agent(&mut cfg));
+        let hint = task_queue_hint(&cfg.agents);
+        assert!(
+            hint.contains("uran agent default --modes coordinate,tasks (--modes replaces"),
+            "{hint}"
+        );
     }
 
     #[test]

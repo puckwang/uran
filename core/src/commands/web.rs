@@ -404,39 +404,73 @@ fn check_label(ctx: &Context) -> Result<()> {
     }
 }
 
+/// daemon 啟動 WebUI 的結果 (`{pid, error}`)：`uran start`、`uran status` 讀取 ([`failure`])
+const REPORT_FILE: &str = "state/web.json";
+
+fn report(ctx: &Context, result: std::result::Result<(), &str>) {
+    let v = json!({"pid": std::process::id(), "error": result.err()});
+    if let Err(e) = crate::home::write_atomic(&ctx.path(REPORT_FILE), v.to_string().as_bytes()) {
+        dlog!("web: {}", crate::sanitize::terminal_safe(&e.0));
+    }
+}
+
+/// 執行中的 daemon (`pid`) 的 WebUI：`None` 為還沒回報 (或是之前的 daemon 寫的)，`Some(None)` 為已在監聽，
+/// `Some(Some(原因))` 為沒有啟動
+pub fn failure(ctx: &Context, pid: u32) -> Option<Option<String>> {
+    let text = std::fs::read_to_string(ctx.path(REPORT_FILE)).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    (v["pid"].as_u64() == Some(u64::from(pid))).then(|| {
+        v["error"].as_str().map(|why| {
+            let why = why.strip_prefix("the WebUI is not started: ").unwrap_or(why);
+            crate::sanitize::terminal_safe(why)
+        })
+    })
+}
+
+/// `uran status` 的 WebUI 一行；停用時為 `None`
+pub fn status_line(ctx: &Context, daemon: Option<u32>) -> Option<String> {
+    if !ctx.cfg.web.enabled {
+        return None;
+    }
+    let Some(pid) = daemon else {
+        return Some("webui: not running (uran start)".into());
+    };
+    Some(match failure(ctx, pid) {
+        Some(None) => format!("webui: {}", url(&ctx.cfg.web.hostname, ctx.cfg.web.port)),
+        Some(Some(why)) => format!("webui: NOT running: {why}; fix it and run `uran start`"),
+        None => "webui: no report from the core daemon (see `uran logs daemon`)".into(),
+    })
+}
+
 /// daemon 的 WebUI：轉送與控制通道 (不返回)。前置條件不符或 port 綁不到時記錄原因後返回。
 pub fn serve_daemon(ctx: &Context, secrets: &[String]) {
-    let web = match prepare(ctx) {
-        Ok(Some(w)) => w,
-        Ok(None) => return,
-        Err(why) => {
-            dlog!("{why}");
-            return;
-        }
-    };
-    let listeners = match listen(web.port) {
-        Ok(l) => l,
-        Err(e) => {
-            dlog!(
+    let started = prepare(ctx).and_then(|web| {
+        let Some(web) = web else { return Ok(None) };
+        let listeners = listen(web.port).map_err(|e| {
+            format!(
                 "the WebUI is not started: cannot listen on 127.0.0.1 and [::1] port {} ({e}); \
                  free the port or change web.port",
                 web.port
-            );
+            )
+        })?;
+        let engine = ctx.engine().map_err(|e| format!("the WebUI is not started: {}", e.0))?;
+        Ok(Some((web, listeners, engine)))
+    });
+    let (web, listeners, engine) = match started {
+        Ok(Some(s)) => s,
+        Ok(None) => return,
+        Err(why) => {
+            dlog!("{why}");
+            report(ctx, Err(&why));
             return;
         }
     };
+    report(ctx, Ok(()));
     dlog!(
         "WebUI listening on 127.0.0.1 and [::1] port {} ({})",
         web.port,
         url(web.hostname.as_str(), web.port)
     );
-    let engine = match ctx.engine() {
-        Ok(e) => e,
-        Err(e) => {
-            dlog!("the WebUI is not started: {}", e.0);
-            return;
-        }
-    };
     let checked: Mutex<Option<Instant>> = Mutex::new(None);
     let label_ok = || {
         let mut last = checked.lock().unwrap_or_else(|e| e.into_inner());
