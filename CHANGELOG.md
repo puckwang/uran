@@ -68,6 +68,9 @@
 - 任務完成或失敗時，還沒執行的 GitLab 操作、轉移等核准一併失效，不再等你核准了卻不會執行
 
 ### Fixed
+- push 的秘密掃描可用 commit 的 `encoding` header (例如 IBM037)、NUL 或自訂 header 繞過：改掃原始 commit 物件，宣告 UTF-8 以外 encoding 的 commit 拒絕
+- push 的秘密掃描不看檔案路徑與新分支名稱：含已設定的秘密時也擋下
+- 指派 reviewer 或 assignee 而 GitLab 沒有照做時 (例如 GitLab Free 只能有一位) 回報錯誤，不再顯示已更新
 - `engine = auto` 時沿用上次啟動的容器引擎，不再因 Podman 後來啟動而在另一個引擎多啟動一份服務；引擎改變時重啟 daemon
 - 升級後的 `uran start`、`uran agent` 不再中斷執行中的 WebUI 對話與 Thread；設定改變而必須中斷時列出回合數
 - WebUI 沒有啟動 (沒有密碼、憑證或 port 被占用) 時 `uran start` 警告原因，修好後再執行就會重試

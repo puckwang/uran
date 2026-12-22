@@ -1498,6 +1498,18 @@ async fn mr_reviewers_are_limited_to_trusted_users_and_the_bot() {
     )
     .await;
     assert_eq!(v["result"]["reviewers"], 2, "{v}");
+    // GitLab 只留下一位 (Free)：不回報成功，說明現在是誰
+    Mock::given(method("PUT"))
+        .and(path("/api/v4/projects/7/merge_requests/3"))
+        .and(body_json(json!({"reviewer_ids": [11, 10, 99]})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"reviewers": [{"id": 11, "username": "bob"}]})))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let args = json!({"project_id": 7, "iid": 3, "add_reviewers": ["uran-bot"]});
+    let v = call(&mut cw, &mut cr, &upd(20, args)).await;
+    let e = v["error"].as_str().unwrap();
+    assert!(e.contains("it now has bob") && e.contains("only one reviewer"), "{v}");
     let many: Vec<String> = (0..11).map(|_| "alice".to_string()).collect();
     for (id, bad, why) in [
         (
@@ -5498,6 +5510,113 @@ async fn secrets_from_a_merged_branch_are_refused_and_marked() {
         json!([{"section": "commit", "commit": merge, "file": "key.txt", "line": 1, "kind": "glpat-", "merge": true}]),
         "{out}"
     );
+}
+
+/// 分支名稱、路徑、commit header 的秘密擋下；沒有秘密但宣告其他 encoding 的 commit 拒絕，乾淨的照常 (都不含秘密本身)
+#[cfg(unix)]
+#[tokio::test]
+async fn secrets_outside_the_diff_are_refused() {
+    use oberon::push::{SecretDigest, rolling};
+    use sha2::{Digest, Sha256};
+    let s = MockServer::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    std::fs::create_dir_all(&up).unwrap();
+    sh(&up, &["init", "-q", "-b", "main"]);
+    commit_files(&up, &["README.md"], "init");
+    serve_upstream(&s, &up, &tmp.path().join("bare.git"), vec![]).await;
+    mount(&s, "GET", "/api/v4/projects/7/merge_requests", ok(json!([]))).await;
+    let d = Delivery::new(tmp.path());
+    let repo = d.ws.join("main/a");
+    sh(
+        tmp.path(),
+        &["clone", "-q", up.to_str().unwrap(), repo.to_str().unwrap()],
+    );
+    let secret = "s3cr3t-value-123456";
+    let digests = [SecretDigest {
+        len: secret.len(),
+        rk: rolling(secret.as_bytes()),
+        sha256: Sha256::digest(secret.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    }];
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let c = cfg(&s.uri());
+    let push = async |branch: &str| {
+        let req = oberon::push::Request {
+            agent: "main",
+            project: 7,
+            repo: "a",
+            branch,
+            digests: &digests,
+            allow_ci: false,
+            allow_large: false,
+            expect_head: None,
+            allow_force: false,
+            expect_replaces: None,
+            allow_foreign: false,
+            own_head: None,
+            confirm: true,
+            notify_shapes: true,
+        };
+        oberon::push::run(&gl, &c, &d.env(), &req).await
+    };
+    let named = format!("uran/{secret}");
+    sh(&repo, &["checkout", "-q", "-b", &named]);
+    let clean = commit_files(&repo, &["work.txt"], "work");
+    let out = push(&named).await.unwrap();
+    assert_eq!(
+        out["secret_hits"],
+        json!([{"section": "branch", "kind": "secret", "digest": 0}]),
+        "{out}"
+    );
+    sh(&repo, &["checkout", "-q", "-b", "uran/path"]);
+    let head = commit_files(&repo, &[&format!("{secret}.txt")], "ok");
+    let out = push("uran/path").await.unwrap();
+    assert_eq!(
+        out["secret_hits"],
+        json!([{"section": "commit", "commit": head, "file": "(a path that contains a secret)", "kind": "secret", "digest": 0}]),
+        "{out}"
+    );
+    // 訊息的秘密在原始與轉換後的文字都命中：只回報一次
+    sh(&repo, &["checkout", "-q", "-b", "uran/message", &clean]);
+    sh(&repo, &["commit", "-q", "--allow-empty", "-m", secret]);
+    let out = push("uran/message").await.unwrap();
+    assert_eq!(out["secret_hits"].as_array().unwrap().len(), 1, "{out}");
+    let tree = sh(&repo, &["rev-parse", &format!("{clean}^{{tree}}")]);
+    let who = "a <a@x.test> 1700000000 +0000";
+    for (i, (encoding, message)) in [
+        ("IBM037", secret),
+        ("UTF-16LE", secret),
+        ("IBM037", "clean"),
+        ("UTF-8", "clean"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let f = tmp.path().join("object");
+        std::fs::write(
+            &f,
+            format!("tree {tree}\nparent {clean}\nauthor {who}\ncommitter {who}\nencoding {encoding}\n\n{message}\n"),
+        )
+        .unwrap();
+        let id = sh(&repo, &["hash-object", "-t", "commit", "-w", f.to_str().unwrap()]);
+        let branch = format!("uran/e{i}");
+        sh(&repo, &["branch", "-q", &branch, &id]);
+        let out = push(&branch).await;
+        match i {
+            0 | 1 => assert_eq!(
+                out.unwrap()["secret_hits"],
+                json!([{"section": "message", "commit": id, "kind": "secret", "digest": 0}])
+            ),
+            2 => {
+                let e = out.unwrap_err();
+                assert!(e.contains(&id[..12]) && e.contains("other than UTF-8"), "{e}");
+            }
+            _ => assert_eq!(out.unwrap()["reasons"], json!(["ask"])),
+        }
+    }
 }
 
 /// core 之前就有的任務 (oberon 重建後重送的) 不佔每小時的額度；新的照算

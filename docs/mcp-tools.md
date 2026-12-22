@@ -184,7 +184,8 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 容器內的 `git push` 經 `git-remote-uran` 轉成這個 tool，規則相同
     - 新分支與 uran 建立的分支直接推；別人建立的既有分支依 `gitlab.push_foreign` (預設核准，只限 fast-forward)；預設分支一律拒絕
     - 含秘密或 key 形狀的內容拒絕
-        - 錯誤列出每處的位置 (最終差異或 commit、檔案:行，或 commit 訊息與作者) 與類別 (已設定的秘密或 key 形狀，如 `glpat-`)，最多 20 處；在 merge commit 時提示改用 rebase
+        - 錯誤列出每處的位置 (最終差異或 commit、檔案:行，commit 訊息與作者，或分支名稱) 與類別 (已設定的秘密或 key 形狀，如 `glpat-`)，最多 20 處；在 merge commit 時提示改用 rebase
+        - 宣告 UTF-8 以外 `encoding` 的 commit 拒絕：改寫成 UTF-8 再 push
         - 不說是哪一個秘密；管理者在 WebUI 通知與稽核 (`push_secret`) 看得到名稱
         - [`gitlab.push_key_shapes`](gitlab/configuration.md) 為 `notify` 時，只有 key 形狀照常推送：結果的 `key_shapes` 列出位置，WebUI 通知與稽核 (`push_key_shape`)；已設定的秘密照樣拒絕
     - 核准後的絕對上限：5000 個 commit、500 MB
@@ -257,6 +258,7 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
 - `mr_update`：設定 MR 的 reviewer，一次合計 ≤ 10
     - `mr`：這個任務開的 MR 的編號，省略時為 MR 任務本身；任務在不同專案開了相同編號的 MR 時要加 `project` (id 或路徑)
     - 只能指定 MR 的觸發者、信任的使用者與 bot
+    - GitLab 沒有照做時 (例如 GitLab Free 只能有一位) 回錯誤，說明現在是誰
     - 指定 bot 等於請另一個 agent 審查，套用任務鏈上限
     - 開關：`mr_update`，預設詢問
 - `request_related_mrs`：一併處理範圍內其他開啟中的 MR

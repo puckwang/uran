@@ -8,7 +8,8 @@
 //!    `core.fsmonitor=false` 等 (command scope) 蓋過 repo 的設定；agent repo 有 `commondir`、`http-alternates`、
 //!    gitfile (`.git` 是檔案)、任何一層是 symlink，或 alternates 不是唯一一行指向 uran 的唯讀 mirror
 //!    (`/mirrors/<id>.git/objects`) 時直接拒絕；收到的物件以 `transfer.fsckObjects` 檢查
-//! 3. 在暫存 repo 檢查：不是 force push (既有分支必須是祖先)、commit 數與大小上限、diff 中沒有秘密或 key 形狀、
+//! 3. 在暫存 repo 檢查：不是 force push (既有分支必須是祖先)、commit 數與大小上限、diff、commit 物件、路徑與
+//!    分支名稱沒有秘密 (前兩者也看 key 形狀)、
 //!    是否改到 CI 設定 (需使用者核准)
 //! 4. 以 token 從暫存 repo push (不帶 `+`，GitLab 也會拒絕非 fast-forward)
 //!
@@ -365,18 +366,19 @@ pub fn leaks(diff: &str, digests: &[SecretDigest]) -> bool {
     git::Scan::found(&s)
 }
 
-/// 一次 push 最多回報的命中數 (三段掃描合計)：夠 agent 修正，也不讓回覆過大
+/// 一次 push 最多回報的命中數 (每段掃描合計)：夠 agent 修正，也不讓回覆過大
 pub const MAX_HITS: usize = 20;
 
 /// 掃描到的一處秘密或 key 形狀。不含內容本身：agent 只看到位置與類別，
 /// `digest` (core 交付的指紋的索引) 由 core 換成秘密的名稱，只給管理者看 (不回給 agent)。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Hit {
-    /// `diff` (最終差異)、`commit` (某個 commit 的差異)、`message` (commit 訊息、作者、committer)
+    /// `diff` (最終差異)、`commit` (某個 commit 的差異)、`message` (commit 訊息與 header，含作者、committer)、
+    /// `branch` (分支名稱)
     pub section: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
-    /// 新版本的路徑 (git 的寫法，特殊字元以引號跳脫)
+    /// 新版本的路徑 (git 的寫法，特殊字元以引號跳脫)；秘密在路徑本身時為 [`SECRET_PATH`]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     /// 新版本的行號
@@ -391,6 +393,9 @@ pub struct Hit {
     pub merge: bool,
 }
 
+/// 秘密在路徑本身：不回報路徑 (core 對含秘密的路徑也以這個文字代替)
+const SECRET_PATH: &str = "(a path that contains a secret)";
+
 /// 逐行掃描秘密與 key 形狀，可分批餵入 (每批是完整的行；批次之間保留 hunk 的狀態)。
 ///
 /// - 只看 hunk (`@@`) 之內以 `+` 開頭的行：檔頭的 `+++ b/path` 在 hunk 之外，內容是 `++x` 的新增行仍會檢查
@@ -400,12 +405,16 @@ pub struct Hit {
 /// - 收集到 [`MAX_HITS`] 處 (或 [`LeakScanner::with_max`]) 時停止
 /// - [`LeakScanner::notify_shapes`]：key 形狀另外收集 (最多 [`MAX_HITS`] 處，不停止、不算找到)，
 ///   只有已設定的秘密算找到與停止
+/// - [`LeakScanner::paths`]：改掃 [`git::Git::scan_new_paths`] 的路徑，只比對已設定的秘密 (檔名常是以 `-` 連接的
+///   長字串，key 形狀會誤擋)
 #[derive(Debug)]
 pub struct LeakScanner {
     digests: Vec<SecretDigest>,
     lengths: Vec<usize>,
     in_hunk: bool,
     all_added: bool,
+    /// `Some`：掃路徑；`true` 為下一個項目是 commit
+    paths: Option<bool>,
     commit: Option<String>,
     file: Option<String>,
     next_line: u64,
@@ -425,6 +434,7 @@ impl LeakScanner {
             lengths,
             in_hunk: false,
             all_added,
+            paths: None,
             commit: None,
             file: None,
             next_line: 0,
@@ -432,6 +442,12 @@ impl LeakScanner {
             hits: Vec::new(),
             shapes: None,
         }
+    }
+
+    /// 掃 [`git::Git::scan_new_paths`] 的輸出
+    pub fn paths(mut self) -> Self {
+        self.paths = Some(false);
+        self
     }
 
     /// key 形狀只通知 (不擋下)：另外收集，不算找到
@@ -466,6 +482,12 @@ impl LeakScanner {
 
     /// 一批完整的行 (最後一行可以沒有換行)：收集到上限時回傳 `true` (不必再讀)
     pub fn feed(&mut self, chunk: &[u8]) -> bool {
+        if self.paths.is_some() {
+            return chunk.strip_suffix(b"\0").unwrap_or(chunk).split(|b| *b == 0).any(|p| {
+                self.path(p);
+                self.hits.len() >= self.max
+            });
+        }
         for line in String::from_utf8_lossy(chunk).split('\n') {
             self.line(line);
             if self.hits.len() >= self.max {
@@ -473,6 +495,33 @@ impl LeakScanner {
             }
         }
         false
+    }
+
+    /// 一個項目：空的 (之後是 commit)、`<sha>` 或路徑。秘密整個在上層目錄時不算：
+    /// 新的目錄自己是一個項目，已在 GitLab 上的目錄不是新的洩漏
+    fn path(&mut self, p: &[u8]) {
+        let sha = std::str::from_utf8(p).ok().filter(|s| git::valid_sha(s));
+        match (self.paths, sha) {
+            _ if p.is_empty() => self.paths = Some(true),
+            (Some(true), Some(sha)) => {
+                self.commit = Some(sha.to_string());
+                self.paths = Some(false);
+            }
+            _ => {
+                let parent = p.iter().rposition(|b| *b == b'/').unwrap_or(0);
+                if let Some(i) = self.secret_at(p, parent) {
+                    self.hits.push(Hit {
+                        section: "commit",
+                        commit: self.commit.clone(),
+                        file: Some(SECRET_PATH.into()),
+                        line: None,
+                        kind: "secret",
+                        digest: Some(i),
+                        merge: false,
+                    });
+                }
+            }
+        }
     }
 
     fn line(&mut self, line: &str) {
@@ -514,7 +563,7 @@ impl LeakScanner {
             }
         };
         // 已設定的秘密優先 (管理者要知道是哪一個，才能換掉)；同一行有多個時只報第一個
-        let (kind, digest) = match (self.secret_at(added.as_bytes()), key_shape(added)) {
+        let (kind, digest) = match (self.secret_at(added.as_bytes(), 0), key_shape(added)) {
             (Some(i), _) => ("secret", Some(i)),
             (None, Some(shape)) => (shape, None),
             (None, None) => return,
@@ -546,9 +595,13 @@ impl LeakScanner {
         }
     }
 
-    /// 這一行含的秘密指紋的索引 (第一個)
-    fn secret_at(&self, b: &[u8]) -> Option<usize> {
-        for &len in self.lengths.iter().filter(|l| **l <= b.len()) {
+    /// 這一行含的秘密指紋的索引 (第一個)；整個在前 `skip` bytes 之內的不算
+    fn secret_at(&self, text: &[u8], skip: usize) -> Option<usize> {
+        for &len in &self.lengths {
+            let b = &text[(skip + 1).saturating_sub(len).min(text.len())..];
+            if b.len() < len {
+                continue;
+            }
             let pow = (1..len).fold(1u32, |p, _| p.wrapping_mul(RK_BASE));
             let mut h = rolling(&b[..len]);
             for start in 0..=b.len() - len {
@@ -572,13 +625,15 @@ impl LeakScanner {
     }
 }
 
-/// 之後一段掃描的結果加進 `hits` 與 `shapes` (只通知的 key 形狀，合計最多 MAX_HITS 處)。
+/// 之後一段掃描的結果 (前面已有的同一處不重複：commit 訊息掃原始與轉換後的文字) 加進 `hits` 與 `shapes` (只通知的 key 形狀，合計最多 MAX_HITS 處)。
 /// 已有擋下的命中時，這段失敗 (超過上限、逾時) 不算錯誤：仍以秘密擋下回報 (管理者要知道)；
 /// 只有只通知的 key 形狀時失敗照樣是錯誤 (沒掃完的不 push)
 fn add_hits(r: Result<LeakScanner, String>, hits: &mut Vec<Hit>, shapes: &mut Vec<Hit>) -> Result<(), String> {
     match r {
         Ok(s) => {
-            let (h, sh) = s.into_parts();
+            let (mut h, mut sh) = s.into_parts();
+            h.retain(|x| !hits.contains(x));
+            sh.retain(|x| !shapes.contains(x));
             hits.extend(h);
             let room = MAX_HITS.saturating_sub(shapes.len());
             shapes.extend(sh.into_iter().take(room));
@@ -611,6 +666,10 @@ impl git::Scan for LeakScanner {
 
     fn found(&self) -> bool {
         !self.hits.is_empty()
+    }
+
+    fn separator(&self) -> u8 {
+        if self.paths.is_some() { 0 } else { b'\n' }
     }
 }
 
@@ -803,9 +862,9 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         }
         let ci_files = touches_ci(&files, &rules);
         let ci_primary = primary_ci(&ci_files, &root_ci, &rules);
-        // 最終的差異，加上逐 commit 的差異與訊息：中間 commit 加入又刪除的秘密也會留在推上去的歷史
+        // 最終的差異，加上逐 commit 的差異、物件 (header 與訊息) 與新增的路徑：中間 commit 加入又刪除的秘密也會留在推上去的歷史
         // 逐批讀取掃描 (不整段放進記憶體)：大的 push 核准後也掃得完；單行或總量超過上限時拒絕 (無法掃完的不 push)
-        // 三段都掃 (合計最多 MAX_HITS 處)：agent 一次看到所有要改的位置
+        // 每段都掃 (合計最多 MAX_HITS 處)：agent 一次看到所有要改的位置
         // key 形狀只通知時 (`notify_shapes`)：只有已設定的秘密擋下，key 形狀收集後照常 push
         let scanner = |all_added, have: usize| {
             LeakScanner::new(req.digests.to_vec(), all_added)
@@ -813,10 +872,38 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
                 .notify_shapes(req.notify_shapes)
         };
         let (mut hits, mut shapes) = (Vec::new(), Vec::new());
-        let r = git.scan_diff(&work, base, &head, scanner(false, 0), SCAN_LIMITS).await;
+        // GitLab 上還沒有的分支名稱 (只比對已設定的秘密，同路徑)
+        if existing.is_none()
+            && let Some(i) = scanner(true, 0).secret_at(req.branch.as_bytes(), 0)
+        {
+            hits.push(Hit {
+                section: "branch",
+                commit: None,
+                file: None,
+                line: None,
+                kind: "secret",
+                digest: Some(i),
+                merge: false,
+            });
+        }
+        let r = git.scan_diff(&work, base, &head, scanner(false, hits.len()), SCAN_LIMITS).await;
         add_hits(r, &mut hits, &mut shapes)?;
         if hits.len() < MAX_HITS {
             let r = git.scan_log_patches(&work, &range, scanner(false, hits.len()), SCAN_LIMITS).await;
+            add_hits(r, &mut hits, &mut shapes)?;
+        }
+        let mut unreadable = None;
+        if hits.len() < MAX_HITS {
+            let ids = git.rev_list(&work, &range, MAX_APPROVED_COMMITS).await?;
+            let r = git.scan_commits(&work, &ids, scanner(true, hits.len()), SCAN_LIMITS).await;
+            let r = r.map(|(s, bad)| {
+                unreadable = bad;
+                s
+            });
+            add_hits(r, &mut hits, &mut shapes)?;
+        }
+        if hits.len() < MAX_HITS {
+            let r = git.scan_new_paths(&work, &range, scanner(false, hits.len()).paths(), SCAN_LIMITS).await;
             add_hits(r, &mut hits, &mut shapes)?;
         }
         if hits.len() < MAX_HITS {
@@ -827,6 +914,15 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         if !hits.is_empty() {
             // 不 push。回成需要核准 (reasons 為 secret)：不認得 `secret_hits` 的 core 也不會當成已推送 (fail closed)
             return Ok(json!({"needs_approval": true, "reasons": ["secret"], "secret_hits": hits, "head": head}));
+        }
+        // 沒有命中但不能確定掃得完整：不 push (不回報宣告的內容，由 agent 決定)
+        if let Some(c) = unreadable {
+            return Err(format!(
+                "push refused: commit {} declares an encoding other than UTF-8 or has an unreadable header, so its text \
+                 cannot be scanned for secrets; rewrite it as UTF-8 (for example git rebase or git commit --amend with \
+                 i18n.commitEncoding unset)",
+                &c[..12]
+            ));
         }
         // 需要使用者核准的原因：改到 CI 設定、空專案的第一次 push、超過一般上限
         let mut reasons = Vec::new();

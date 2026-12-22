@@ -259,7 +259,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `add_reviewers`、`remove_reviewers`：合計 1..=10
         - 加入的只能是 MR 的觸發者、信任的使用者或 bot，oberon 再檢查一次
         - 需要 `allow.mr_update`
-    - `result`：`reviewers`：設定後的人數
+    - `result`：`reviewers`：設定後的人數；GitLab 回應的人與送出的不同時為錯誤
         - 保留其他既有的 reviewer
 - `push` (`agent`、`project_id`、`branch`)
     - `repo`：agent 資料夾內的相對路徑，core 確認是這個 agent 登記的 repo
@@ -297,9 +297,9 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 
 `secret_hits` 的每一處 (不含秘密或該行的內容)：
 
-- `section`：`diff` 最終差異、`commit` 某個 commit 的差異、`message` commit 訊息與作者
+- `section`：`diff` 最終差異、`commit` 某個 commit 的差異、`message` commit 訊息與 header (含作者)、`branch` 分支名稱
 - `commit`：`commit`、`message` 時的 commit
-- `file`、`line`：新版本的路徑 (git 的寫法) 與行號，`message` 時沒有
+- `file`、`line`：新版本的路徑 (git 的寫法) 與行號，`message`、`branch` 時沒有；秘密在路徑本身時 `file` 固定為 `(a path that contains a secret)`，沒有 `line`
 - `kind`：`secret` 或 key 形狀的前綴 (`glpat-`、`PRIVATE KEY` 等)
 - `merge`：`section` 為 `commit` 且是 merge commit 時為 `true` (內容可能來自併入的分支)，否則沒有
 - `digest`：`secret` 時命中的 `secret_digests` 索引，core 換成秘密的名稱，只給管理者

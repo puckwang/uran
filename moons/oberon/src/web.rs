@@ -1261,12 +1261,7 @@ async fn run_update(gl: &GitLab, cfg: &Init, a: WebUpdateArgs) -> Result<Value, 
         Action::Assignees { add, remove } => {
             people_ok(&add, &remove)?;
             let ids = people(gl, v.get("assignees"), &add, &remove).await?;
-            gl.web_write(
-                Method::PUT,
-                &put_path(k, project, iid),
-                Some(json!({"assignee_ids": ids})),
-            )
-            .await?;
+            gl.set_assignees(k, project, iid, &ids).await?;
             Ok(json!({"ok": true}))
         }
         Action::Milestone { milestone_id } => {

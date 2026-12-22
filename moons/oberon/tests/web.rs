@@ -418,6 +418,44 @@ async fn labels_must_exist() {
         .unwrap();
 }
 
+/// reviewer、assignee：GitLab 只留下一位時 (Free) 回錯誤並說明現在是誰；照做時成功
+#[tokio::test]
+async fn people_not_applied_by_gitlab_are_an_error() {
+    let (s, gl, c) = server().await;
+    get(&s, "/users", json!([{"id": 6, "username": "carol"}])).await;
+    let (bob, carol) = (
+        json!({"id": 5, "username": "bob"}),
+        json!({"id": 6, "username": "carol"}),
+    );
+    let put = async |body: Value, reply: Value| {
+        Mock::given(method("PUT"))
+            .and(path("/api/v4/projects/7/merge_requests/3"))
+            .and(body_json(body))
+            .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&s)
+            .await;
+    };
+    let act = async |action: &str, v: Value| {
+        let mut a = json!({"action": action});
+        a.as_object_mut().unwrap().extend(v.as_object().unwrap().clone());
+        update(&gl, &c, mr(a)).await
+    };
+    let both = json!({"reviewer_ids": [5, 6]});
+    put(both.clone(), json!({"reviewers": [bob]})).await;
+    let e = act("reviewers", json!({"add": ["carol"]})).await.unwrap_err();
+    assert!(e.contains("it now has bob") && e.contains("only one reviewer"), "{e}");
+    put(both, json!({"reviewers": [carol, bob]})).await;
+    act("reviewers", json!({"add": ["carol"]})).await.unwrap();
+    put(json!({"assignee_ids": [6]}), json!({"assignees": []})).await;
+    let e = act("assignees", json!({"add": ["carol"]})).await.unwrap_err();
+    assert!(e.contains("it now has none") && e.contains("only one assignee"), "{e}");
+    // 移除沒有生效也算
+    put(json!({"reviewer_ids": []}), json!({"reviewers": [bob]})).await;
+    assert!(act("reviewers", json!({"remove": ["bob"]})).await.is_err());
+}
+
 /// 編輯：開啟後 GitLab 上被改過時衝突，不送出
 #[tokio::test]
 async fn edits_detect_conflicts() {

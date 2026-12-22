@@ -922,6 +922,31 @@ pub struct GitLab {
     budget: Duration,
 }
 
+/// PUT 的回應中 `<role>s` 與送出的 `ids` 不同時為錯誤：GitLab 不回錯誤，只留下它接受的人
+/// (GitLab Free 的 MR 與 Issue 只能有一位、帳號不是專案成員)。回應沒有這個欄位時無法比對，視為成功
+fn people_applied(v: &Value, role: &str, ids: &[u64]) -> Result<(), String> {
+    let Some(now) = v.get(format!("{role}s")).and_then(Value::as_array) else {
+        return Ok(());
+    };
+    let set: Vec<u64> = now.iter().filter_map(|u| u.get("id")?.as_u64()).collect();
+    if set.len() == ids.len() && ids.iter().all(|i| set.contains(i)) {
+        return Ok(());
+    }
+    let names: Vec<String> = now
+        .iter()
+        .filter_map(|u| u.get("username")?.as_str())
+        .map(|u| crate::clean(u, 64, true))
+        .collect();
+    Err(format!(
+        "GitLab did not apply every {role}: it now has {}. GitLab Free allows only one {role}, and each must be a member of the project",
+        if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(", ")
+        }
+    ))
+}
+
 impl GitLab {
     /// `base` 為已驗證的 `https://host[:port]`。
     pub fn new(base: &str, token: &str) -> Result<Self, String> {
@@ -1183,15 +1208,21 @@ impl GitLab {
             .ok_or_else(|| format!("user {username} was not found"))
     }
 
-    /// MR 的 reviewer 整組換成 `ids` (空的表示全部移除)。
+    /// MR 的 reviewer 整組換成 `ids` (空的表示全部移除)；GitLab 沒有照做時為錯誤 ([`people_applied`])。
     pub async fn set_reviewers(&self, project: u64, iid: u64, ids: &[u64]) -> Result<(), String> {
-        self.send(
-            Method::PUT,
-            &format!("/projects/{project}/merge_requests/{iid}"),
-            Some(json!({"reviewer_ids": ids})),
-        )
-        .await
-        .map(drop)
+        self.set_people(Kind::Mr, project, iid, "reviewer", ids).await
+    }
+
+    /// MR 或 Issue 的 assignee 整組換成 `ids`，同 [`GitLab::set_reviewers`]。
+    pub async fn set_assignees(&self, kind: Kind, project: u64, iid: u64, ids: &[u64]) -> Result<(), String> {
+        self.set_people(kind, project, iid, "assignee", ids).await
+    }
+
+    async fn set_people(&self, kind: Kind, project: u64, iid: u64, role: &str, ids: &[u64]) -> Result<(), String> {
+        let body = json!({format!("{role}_ids"): ids});
+        let path = format!("/projects/{project}/{}/{iid}", kind.api());
+        let v = self.send(Method::PUT, &path, Some(body)).await?;
+        people_applied(&v, role, ids)
     }
 
     /// bot 未完成的 To-Do。逐筆解析：格式不明的一筆只記 log，不影響其他的
