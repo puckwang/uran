@@ -6,7 +6,7 @@
 
 | 變更 | 生效 |
 |---|---|
-| 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除觸發者、信任的使用者、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`read_mr_out_of_scope`、`large_mr` 變嚴；`max_changed_files` 變小；開啟 `mr.comment_draft`；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push) 都依新的設定檢查，不再符合的任務留在佇列 |
+| 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除觸發者、信任的使用者、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`read_mr_out_of_scope`、`large_mr`、`push_foreign`、`push_key_shapes`、`comment_filters` 變嚴；`max_changed_files` 變小；開啟 `mr.comment_draft`；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push) 都依新的設定檢查，不再符合的任務留在佇列 |
 | 改變 `url` | 立即停止處理 GitLab，下次 `uran start` 以新的值啟動 |
 | 放寬與其他欄位 (含 `repo_claude.keep` 移除項目) | 下次 `uran start` 生效 |
 | 設定讀不到 | 停止處理 GitLab |
@@ -54,13 +54,13 @@
 - `gitlab.poll_interval` (預設 `60`)：輪詢間隔，60..3600 秒
 - `gitlab.mirror_retention_days` (預設 `30`)：沒有 repo 使用、超過這麼多天沒有 fetch 的 mirror，daemon 自動刪除，0..3650，`0` 為不自動刪除 ([mirror](#agent-的-repo))
 - `gitlab.branch_prefix` (預設 `uran/`)：這個前綴或 `gitlab.extra_branch_prefixes` 開頭的既有分支視為 uran 的，可直接推
+    - 小寫，以 `/` 或 `-` 結尾；改變需 `--yes`
+    - 例外是別人開的 MR 的來源分支
     - 不限制新分支的名稱；其他既有分支依 `gitlab.push_foreign`，見 [push 的分支](README.md#push-的分支)
 - `gitlab.extra_branch_prefixes` (預設 空)：另外視為 uran 的分支前綴，例：`fix/`、`feat-`
     - 最多 10 個，不可重複
     - 增加需 `--yes`
-    - 規則同 `branch_prefix`：小寫，以 `/` 或 `-` 結尾
-    - 改變需 `--yes`
-    - 例外是別人開的 MR 的來源分支，見 [push 的分支](README.md#push-的分支)
+    - 規則同 `branch_prefix`
 - `gitlab.comment_visibility` (預設 `internal`)：`internal`：只有專案成員看得到的 internal note
     - `public`：需 `--yes`，下次 `uran start` 生效
     - `uran status` 顯示目前的設定
