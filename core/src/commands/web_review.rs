@@ -164,6 +164,7 @@ pub(super) fn draft_delete(
     if v["deleted"].as_u64() != Some(a.draft_id.get()) {
         return Err("oberon returned an invalid result".into());
     }
+    link.forget_draft(a.draft_id.get());
     let _ = store.event(
         id_i64(a.id),
         &format!("web:{}", actor.as_str()),
@@ -331,6 +332,7 @@ mod tests {
                     {"id": 11, "note": "LGTM topsecretvalue", "truncated": false, "path": null, "line": null, "reply": false},
                     {"id": 12, "note": "nit", "truncated": false, "path": "src/a.rs", "line": 4, "reply": false}]})),
                 "drafts" => Ok(json!({"total": 0, "drafts": []})),
+                "comment" => Ok(json!({"draft_id": 11})),
                 "draft_publish" if ours => {
                     let ids = a["draft_ids"].as_array().cloned().unwrap_or_default();
                     if ids.iter().all(|i| *i == 11 || *i == 12) {
@@ -488,6 +490,13 @@ mod tests {
         };
         assert!(del(mr, 11).is_ok());
         assert!(del(mr, 99).is_err());
+        // 刪除後不再當成重送：agent 同樣的留言可以再建立一則
+        let posted = |link: &Oberon| link.recorded("comment", &json!({}), "").is_some();
+        link.call("comment", json!({}), oberon::COMMENT_TIMEOUT).unwrap();
+        assert!(posted(&link));
+        assert!(del(mr, 11).is_ok());
+        assert!(!posted(&link));
+        calls.lock().unwrap().drain(2..);
         // 11 屬於 7!3：從 7!4 的任務刪除不行
         assert!(del(other, 11).is_err());
         let sent: Vec<Value> = calls.lock().unwrap().iter().map(|(_, a)| a.clone()).collect();

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ConfigEntry } from "../src/api/types";
-import { buildChanges, changedRows, checkSecret, draftOf, FORMS, pendingTip, permChanges, permState, rowKeys, rowsOf, splitList, toggleSubset, toValue, type Group, type Kind } from "../src/lib/settings";
+import { buildChanges, changedRows, checkSecret, configClash, draftOf, draftText, FORMS, pendingTip, permChanges, permState, rowKeys, rowsOf, splitList, toggleSubset, toValue, type Draft, type Group, type Kind } from "../src/lib/settings";
 
 const entries: ConfigEntry[] = [
   { key: "engine", value: "auto", writable: true, pending: false },
@@ -154,5 +154,30 @@ describe("待確認的提案", () => {
     expect(pendingTip(null)).toBe("提議的值：恢復預設。在終端機執行 uran confirm 才套用 (輸入框是目前的值)");
     expect(pendingTip(undefined)).toBe(pendingTip(null));
     expect(pendingTip("")).toBe("提議的值：(空白)。在終端機執行 uran confirm 才套用 (輸入框是目前的值)");
+  });
+});
+
+describe("編輯期間在別處改過的設定", () => {
+  const rows: Group[] = [{ title: "x", rows: [
+    { key: "gitlab.bot_username", label: "名稱", kind: { t: "text" } },
+    { key: "gitlab.trigger_users", label: "清單", kind: { t: "list" } },
+    { key: "gitlab.perm.comment", label: "留言", kind: { t: "perm", allow: null, approval: "gitlab.approval.comment" } },
+    { key: "gitlab.enabled", label: "開關", kind: { t: "bool" } },
+  ] }];
+  const clash = (base: Draft, draft: Draft, server: Draft) => configClash(changedRows(rows, () => true, base, draft), { base, draft }, server);
+  const base: Draft = { "gitlab.bot_username": "a", "gitlab.trigger_users": "x\ny", "gitlab.perm.comment": "ask", "gitlab.enabled": false };
+  it("兩邊都改成不同的值才列出，值用選項的名稱", () => {
+    const draft = { ...base, "gitlab.bot_username": "mine", "gitlab.trigger_users": "x\nz", "gitlab.perm.comment": "allow" };
+    expect(clash(base, draft, base)).toEqual([]);
+    expect(clash(base, draft, { ...base, "gitlab.enabled": true })).toEqual([]);
+    expect(clash(base, draft, { ...base, "gitlab.bot_username": "theirs", "gitlab.trigger_users": "", "gitlab.perm.comment": "deny" })).toEqual([
+      { label: "名稱", theirs: "theirs", mine: "mine" },
+      { label: "清單", theirs: "", mine: "x、z" },
+      { label: "留言", theirs: "拒絕", mine: "允許" },
+    ]);
+    expect(draftText({ t: "bool" }, true)).toBe("開啟");
+  });
+  it("改成一樣的值 (清單的分隔方式不同也算) 不列", () => {
+    expect(clash(base, { ...base, "gitlab.trigger_users": "x z", "gitlab.bot_username": "b" }, { ...base, "gitlab.trigger_users": "x\nz", "gitlab.bot_username": "b" })).toEqual([]);
   });
 });

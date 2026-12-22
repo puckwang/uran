@@ -6,10 +6,11 @@ import { UPSTREAM_ECOSYSTEMS, type UpstreamAuth, type UpstreamEcosystem, type Up
 import { AddDialog, type AddAsk, type Errors } from "../components/AddDialog";
 import { Icon } from "../components/Icon";
 import { Select } from "../components/Select";
-import { Cmd, CmdBar, CmdSep, Confirm, Dot, Empty, Field, GridCount, InfoTip, LoadBar, MessageBar, Txt, type Fact } from "../components/ui";
+import { Btn, Cmd, CmdBar, CmdSep, Confirm, Dot, Empty, Field, GridCount, InfoTip, LoadBar, MessageBar, Txt, type Fact } from "../components/ui";
 import { clean } from "../lib/text";
 import { AUTH_LABEL, authOptions, checkUpstreamForm, credentialHint, EMPTY_UPSTREAM, isPlainHttp, moveName, PUBLIC, publicShadowsPrivate, removeWidens, upstreamBody, upstreamsOf, type UpstreamForm } from "../lib/upkeep";
 import { useAction, useApi } from "../lib/useApi";
+import { useSecret } from "../lib/unsaved";
 
 // ---- 私有 registry ----
 
@@ -72,6 +73,8 @@ export function Registries() {
   const hint = credentialHint(form.ecosystem, form.auth);
   const [errors, setErrors] = useState<Errors>({});
   const [ask, setAsk] = useState<Ask | null>(null);
+  // session 到期時立即清掉憑證 (不留在隱藏的頁面)
+  useSecret(form.credential === "" ? 0 : 1, () => setForm((f) => ({ ...f, credential: "" })), false);
   const list = data ?? [];
   const set = <K extends keyof UpstreamForm>(k: K, v: UpstreamForm[K]) => setForm((f) => ({ ...f, [k]: v }));
 
@@ -138,9 +141,9 @@ export function Registries() {
   };
 
   const btn = (label: string, icon: "up" | "down", disabled: boolean, onClick: () => void) => (
-    <button type="button" className="btn sm" aria-label={label} title={label} disabled={disabled || act.busy} onClick={onClick}>
+    <Btn className="sm" aria-label={label} title={label} paused={act.busy} disabled={disabled} onClick={onClick}>
       <Icon name={icon} size={14} />
-    </button>
+    </Btn>
   );
 
   return (
@@ -169,7 +172,7 @@ export function Registries() {
             </tr>
           </thead>
           <tbody>
-            {list.length === 0 && <Empty cols={6} loading={initial} />}
+            {list.length === 0 && <Empty cols={6} loading={initial} error={data === null ? error : null} onRetry={reload} />}
             {UPSTREAM_ECOSYSTEMS.map((eco) => {
               const rows = upstreamsOf(list, eco);
               return (
@@ -187,21 +190,21 @@ export function Registries() {
                     return (
                       <tr key={`${eco}:${u.name}`}>
                         <td className="num">{u.position}</td>
-                        <td className="mono">
+                        <td className="mono up-name">
                           <Txt value={u.name} />
                           {u.name === PUBLIC && <span className="tag up-tag">公有</span>}
                         </td>
                         <td className="mono up-url" title={clean(u.url)}>
                           <Txt value={u.url} />
                         </td>
-                        <td>
+                        <td className="up-cred">
                           <Credential u={u} />
                         </td>
-                        <td>
+                        <td className="up-opts">
                           {u.ca && <span className="tag up-tag">私有 CA</span>}
                           {u.allow_http && <span className="tag warn up-tag">http</span>}
                         </td>
-                        <td>
+                        <td className="up-act">
                           <span className="up-acts">
                             {btn(`上移 ${name}`, "up", u.default || i === 0, () => move(eco, i, -1))}
                             {btn(`下移 ${name}`, "down", u.default || i === rows.length - 1, () => move(eco, i, 1))}

@@ -11,6 +11,7 @@ uran config set gitlab.bot_username uran-bot --yes
 uran config set gitlab.groups team --yes                           # bot 管的群組 (含子群組)
 uran config set gitlab.projects team/app,34 --yes                  # bot 管的專案：路徑或 id
 uran config set gitlab.enabled true --yes                          # 這之後建立的 To-Do 才處理
+uran agent default --modes coordinate,tasks                        # 開任務佇列；沒有 Agent 開著時不輪詢 (coordinate 是 default 原有的指揮)
 uran start
 ```
 
@@ -44,11 +45,11 @@ uran start
 - **大 MR**：變更的檔案數超過 `gitlab.mr.max_changed_files` 時依 `gitlab.mr.large_mr`
     - `request_related_mrs` 也套用
     - `ask`：等你 `uran approval approve`
-    - `skip`：不處理
+    - `skip`：不處理，在 MR 留言說明一次
     - `review`：照常
     - [預設值](configuration.md)
 - **任務**：寫入 Task List
-    - 標題為 `GitLab MR !<iid> review: …` 或 `GitLab Issue #<iid>: …`
+    - 標題為 `GitLab MR group/project!<iid> review: …` 或 `GitLab Issue group/project#<iid>: …` (路徑超過 100 個字元時只寫編號)
 - `--yes`：放寬時需要，見[各鍵](configuration.md)
     - 放寬：啟用、改網址、bot 或分支前綴、觸發者或信任的使用者多了人
     - 擴大範圍或能力、改為公開留言、核准關卡改為 `auto`
@@ -97,7 +98,7 @@ uran start
     uran start
     ```
 
-6. 用 `uran status` 的 `gitlab poll:` 確認輪詢成功。
+6. 用 `uran status` 的 `gitlab poll:` 確認輪詢成功。顯示 `gitlab polling: off` 時先開任務佇列：`uran agent <名稱> --modes coordinate,tasks`。
 
 token 的擁有者要等於 `gitlab.bot_username`，否則 oberon 拒絕設定，`~/.uran/state/daemon.log` 說明原因。
 
@@ -111,9 +112,9 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限範圍內
 | 處理 Issue | `process_issue` | |
 | 留言、要求修改、標為已審查 | `comment` | |
 | 對沒有 claim 的 MR、Issue 留言 | `comment` | 依 `gitlab.comment_any`，預設每則 |
-| approve、unapprove MR | `approve`，預設關 | 每次，`gitlab.approval.approve = auto` 時免 |
+| approve、unapprove MR | `approve` | 每次，`gitlab.approval.approve = auto` 時免 |
 | 更新 Issue 的 label、狀態 | `issue_update` | |
-| 設定 MR 的 reviewer | `mr_update`，預設關 | |
+| 設定 MR 的 reviewer | `mr_update` | 每次，`gitlab.approval.mr_update = auto` 時免 |
 | clone 範圍內的專案 | `clone` | |
 | push 分支 | `push` | 見 [`push`](../mcp-tools.md#repo-與-push) |
 | 開 MR | `create_mr`、`push` | |
@@ -130,9 +131,12 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限範圍內
 - **別人的分支**：已存在、不是 uran 建立的分支，或別人開的 MR 的來源分支
     - 依 [`gitlab.push_foreign`](configuration.md)：`ask` (預設) 每次都要核准，核准綁定 commit；`allow` 直接推；`deny` 拒絕
     - 只能 fast-forward，不可 force push
-    - 只限同一個專案的分支，fork 的 MR 拒絕
+    - 只限同一個專案的分支，不能更新 fork 的 MR
+        - 來源明確是其他專案 (fork) 的 MR 只是分支同名，不影響這個專案的分支：push 不會更新那個 MR，既有的分支照上面的規則判斷是不是別人的
+        - GitLab 沒有給來源專案時 (例如 fork 已刪除) 拒絕 push 與開 MR
     - 別人的 MR 的核准摘要 `OTHER'S MR: pushes to the source branch of !<iid> opened by @<作者>`
 - **預設分支**：一律拒絕，不受權限影響
+- **名稱**：只接受英數與 `-_./`；預設分支或 MR 的目標分支是其他名稱時，也不能 clone、checkout、push，見 [oberon 的已知限制](../../moons/oberon/docs/architecture.md#已知限制)
 - **空專案**：第一次 push 的分支成為預設分支，之後不能再 push 到它
     - 修改推到新的分支再開 MR
 - **force push**：不是 fast-forward 的 push 依 [`gitlab.force_push`](configuration.md)：`deny`、`ask` 或 `allow`

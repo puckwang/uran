@@ -43,6 +43,8 @@ if [ -n "${URAN_AGENT:-}" ]; then
 		unstale "$lock"
 		if [ "$(cat "$last" 2>/dev/null)" != "$body" ] && mkdir -p "$state" 2>/dev/null && mkdir "$lock" 2>/dev/null; then
 			(trap 'rmdir "$lock" 2>/dev/null' EXIT
+			# 上面的比對到拿到鎖之間，前一個可能剛送完同樣的內容
+			[ "$(cat "$last" 2>/dev/null)" != "$body" ] || exit 0
 			code=$(curl -s -m 3 --noproxy '*' -o /dev/null -w '%{http_code}' -X POST "http://miranda:8080/hook/quota" \
 				-H 'Content-Type: application/json' -H "X-Uran-Agent: ${URAN_AGENT}" -H "X-Uran-Session: ${URAN_SESSION:-}" \
 				--data-binary "$body" 2>/dev/null)

@@ -919,13 +919,28 @@ pub fn valid_gitlab_path(s: &str, min_segments: usize) -> bool {
     (1..=255).contains(&s.len())
         && parts.len() >= min_segments
         && parts.iter().all(|p| {
-            !p.is_empty()
-                && *p != "."
-                && *p != ".."
-                && !p.starts_with(['-', '.'])
+            // `.github` 可以；只有 `.` 的 (`.`、`..`) 與 `.git` (GitLab 也不接受 `.git` 結尾的名稱) 不行
+            p.bytes().any(|b| b != b'.')
+                && !p.starts_with('-')
+                && !(p.starts_with('.') && p.to_ascii_lowercase().ends_with(".git"))
                 && p.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
         })
+}
+
+/// 專案路徑對應的本機資料夾 (與 oberon 相同的規則)：`.` 開頭的區段前面加 `-` (`g/.claude` → `g/-.claude`)，
+/// workspace 內不會因此出現 `.git`、`.claude` 等有特殊意義的名稱。GitLab 的名稱不以 `-` 開頭，不會與其他專案撞名
+pub fn local_project_path(path: &str) -> String {
+    path.split('/')
+        .map(|p| {
+            if p.starts_with('.') {
+                format!("-{p}")
+            } else {
+                p.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// 分支前綴 (與 oberon 相同)：`[a-z0-9._-/]`，以 `/` 或 `-` 結尾，1..=64 字元，不含 `..`、`//`、`/.`、`/-`。
@@ -984,10 +999,31 @@ fn both<T: Clone>(a: &[T], b: &[T], eq: impl Fn(&T, &T) -> bool) -> Vec<T> {
     a.iter().filter(|x| b.iter().any(|y| eq(x, y))).cloned().collect()
 }
 
+/// 兩邊都允許的範圍：兩邊都有的項目，以及一邊有、另一邊的群組涵蓋的較窄項目 (`a` 縮成 `a/b` 或 `a/p` 時立即以較窄的生效)。
+/// 專案 id 看不出在哪個群組，只在兩邊都有時保留 (fail closed)
+fn both_scopes(a: &GitlabConfig, b: &GitlabConfig) -> (Vec<ProjectRef>, Vec<String>) {
+    let under = |path: &str, groups: &[String]| groups.iter().any(|g| under_group(path, g));
+    let project = |p: &ProjectRef, groups: &[String]| matches!(p, ProjectRef::Path(p) if under(p, groups));
+    let mut projects = both(&a.projects, &b.projects, same_project);
+    let mut groups = both(&a.groups, &b.groups, |x, y| x.eq_ignore_ascii_case(y));
+    for (x, y) in [(a, b), (b, a)] {
+        projects.extend(x.projects.iter().filter(|p| project(p, &y.groups)).cloned());
+        groups.extend(x.groups.iter().filter(|g| under(g, &y.groups)).cloned());
+    }
+    (
+        either(&projects, &[], same_project),
+        either(&groups, &[], |x, y| x.eq_ignore_ascii_case(y)),
+    )
+}
+
 /// 兩份清單合併 (去掉重複)
 fn either<T: Clone>(a: &[T], b: &[T], eq: impl Fn(&T, &T) -> bool) -> Vec<T> {
-    let mut out = a.to_vec();
-    out.extend(b.iter().filter(|y| !a.iter().any(|x| eq(x, y))).cloned());
+    let mut out: Vec<T> = Vec::new();
+    for y in a.iter().chain(b) {
+        if !out.iter().any(|x| eq(x, y)) {
+            out.push(y.clone());
+        }
+    }
     out
 }
 
@@ -1029,8 +1065,7 @@ impl GitlabConfig {
         g.trusted_users = both(&self.trusted_users, &now.trusted_users, names);
         g.mr.trusted_users = Some(both(self.trusted_list("mr"), now.trusted_list("mr"), names));
         g.issue.trusted_users = Some(both(self.trusted_list("issue"), now.trusted_list("issue"), names));
-        g.projects = both(&self.projects, &now.projects, same_project);
-        g.groups = both(&self.groups, &now.groups, names);
+        (g.projects, g.groups) = both_scopes(self, now);
         g.exclude.projects = either(&self.exclude.projects, &now.exclude.projects, same_project);
         g.exclude.groups = either(&self.exclude.groups, &now.exclude.groups, names);
         let (a, b) = (&self.allow, &now.allow);
@@ -1050,6 +1085,7 @@ impl GitlabConfig {
         g.issue.allow_untrusted_creators = self.issue.allow_untrusted_creators && now.issue.allow_untrusted_creators;
         g.mr.large_mr = stricter_of(&self.mr.large_mr, &now.mr.large_mr, &["skip", "ask", "review"]);
         g.mr.max_changed_files = self.mr.max_changed_files.min(now.mr.max_changed_files);
+        g.mr.comment_draft = self.mr.comment_draft || now.mr.comment_draft;
         g.repo_claude.keep = both(&self.repo_claude.keep, &now.repo_claude.keep, same);
         g.comment_visibility = stricter_of(
             &self.comment_visibility,
@@ -1289,24 +1325,34 @@ impl GitlabConfig {
         if !valid_policy(&self.force_push) {
             return bad("force_push must be deny, ask or allow");
         }
-        if self.force_push_branches.len() > MAX_GITLAB_LIST
-            || !self.force_push_branches.iter().all(|p| valid_branch_pattern(p))
-        {
-            return bad("force_push_branches must be branch patterns (at most 100; * is a wildcard)");
+        if self.force_push_branches.len() > MAX_GITLAB_LIST {
+            return bad("force_push_branches: at most 100 branch patterns");
+        }
+        if let Some(p) = self.force_push_branches.iter().find(|p| !valid_branch_pattern(p)) {
+            return bad(&format!(
+                "force_push_branches must be branch patterns (* is a wildcard): {p:?}"
+            ));
         }
         if !self.bot_username.is_empty() && !valid_gitlab_username(&self.bot_username) {
-            return bad("invalid bot_username");
+            return bad(&format!(
+                "bot_username must be 1..=255 letters, digits, '.', '_' or '-' (without @): {:?}",
+                self.bot_username
+            ));
         }
         if !valid_branch_prefix(&self.branch_prefix) {
             return bad("branch_prefix must be lowercase like uran/ (ending with / or -)");
         }
+        if let Some(p) = self.extra_branch_prefixes.iter().find(|p| !valid_branch_prefix(p)) {
+            return bad(&format!(
+                "extra_branch_prefixes must be prefixes like fix/ (lowercase, ending with / or -): {p:?}"
+            ));
+        }
         let prefixes = self.branch_prefixes();
         if self.extra_branch_prefixes.len() > MAX_BRANCH_PREFIXES
-            || !self.extra_branch_prefixes.iter().all(|p| valid_branch_prefix(p))
             || prefixes.iter().enumerate().any(|(i, p)| prefixes[..i].contains(p))
         {
             return bad(&format!(
-                "extra_branch_prefixes must be at most {MAX_BRANCH_PREFIXES} distinct prefixes like fix/ (lowercase, ending with / or -)"
+                "extra_branch_prefixes must be at most {MAX_BRANCH_PREFIXES} distinct prefixes, different from branch_prefix"
             ));
         }
         if !(60..=3600).contains(&self.poll_interval) {
@@ -1333,18 +1379,25 @@ impl GitlabConfig {
             ProjectRef::Id(n) => *n > 0,
             ProjectRef::Path(s) => valid_gitlab_path(s, 2),
         };
-        if !self.projects.iter().all(project_ok) {
-            return bad("projects must be positive ids or group/project paths");
+        if self.exclude.projects.len() > MAX_GITLAB_LIST || self.exclude.groups.len() > MAX_GITLAB_LIST {
+            return bad("exclude: at most 100 projects and 100 groups");
         }
-        if !self.groups.iter().all(|g| valid_gitlab_path(g, 1)) {
-            return bad("groups must be group paths");
-        }
-        if self.exclude.projects.len() > MAX_GITLAB_LIST
-            || self.exclude.groups.len() > MAX_GITLAB_LIST
-            || !self.exclude.projects.iter().all(project_ok)
-            || !self.exclude.groups.iter().all(|g| valid_gitlab_path(g, 1))
-        {
-            return bad("exclude: at most 100 projects (ids or group/project) and 100 group paths");
+        for (at, projects, groups) in [
+            ("", &self.projects, &self.groups),
+            ("exclude.", &self.exclude.projects, &self.exclude.groups),
+        ] {
+            if let Some(p) = projects.iter().find(|p| !project_ok(p)) {
+                let shown = match p {
+                    ProjectRef::Id(n) => n.to_string(),
+                    ProjectRef::Path(s) => format!("{s:?}"),
+                };
+                return bad(&format!(
+                    "{at}projects must be positive ids or group/project paths: {shown}"
+                ));
+            }
+            if let Some(g) = groups.iter().find(|g| !valid_gitlab_path(g, 1)) {
+                return bad(&format!("{at}groups must be group paths like group/subgroup: {g:?}"));
+            }
         }
         for (name, label) in [("mr", &self.mr.label), ("issue", &self.issue.label)] {
             if !label.is_empty() && !valid_trigger_label(label) {
@@ -1502,7 +1555,9 @@ impl Config {
     pub fn check(&self) -> Result<()> {
         let text = |field: &str, v: &str| -> Result<()> {
             if v.is_empty() || v.len() > 128 || v.chars().any(|c| c.is_control() || c == '$') {
-                return Err(Error::new(format!("{field}: invalid value {v:?}")));
+                return Err(Error::new(format!(
+                    "{field}: expected 1..=128 bytes without $ or control characters: {v:?}"
+                )));
             }
             Ok(())
         };
@@ -1517,7 +1572,9 @@ impl Config {
         let cpus = |field: &str, v: &str| -> Result<()> {
             match v.parse::<f64>() {
                 Ok(n) if n > 0.0 && n <= 1024.0 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.') => Ok(()),
-                _ => Err(Error::new(format!("{field}: expected a positive number: {v:?}"))),
+                _ => Err(Error::new(format!(
+                    "{field}: expected a number above 0 and at most 1024, like 4 or 1.5: {v:?}"
+                ))),
             }
         };
         size("agent.memory", &self.agent.memory)?;
@@ -1637,7 +1694,10 @@ mod tests {
         now.comment_any = "deny".into();
         now.force_push = "deny".into();
         now.mr.allow_untrusted_creators = false;
+        now.mr.comment_draft = true;
         let g = start.stricter(&now);
+        assert!(g.mr.comment_draft);
+        assert!(now.stricter(&start).mr.comment_draft, "turning it off is a loosening");
         assert!(!g.allow.push && !g.allow.comment && g.allow.clone);
         assert!(g.trusted_for("mr", "alice") && g.trusted_for("issue", "ALICE"));
         assert!(!g.trusted_for("mr", "bob") && !g.trusted_for("issue", "Bob"));
@@ -1660,6 +1720,28 @@ mod tests {
         narrow.groups.clear();
         let g = start.stricter(&narrow);
         assert!(g.contains(7, "x/y") && !g.contains(8, "g/p") && !g.contains(1, "team/a"));
+
+        // 群組縮成子群組或其中的專案：較窄的立即生效，其他的立即不在範圍內；反過來 (放寬) 仍是較窄的
+        let mut narrow = start.clone();
+        narrow.projects = vec![ProjectRef::Path("Team/x/p".into()), ProjectRef::Id(9)];
+        narrow.groups = vec!["TEAM/a".into(), "teams".into(), "te".into()];
+        for g in [start.stricter(&narrow), narrow.stricter(&start)] {
+            assert!(g.contains(1, "team/a/p") && g.contains(2, "team/a/b/p") && g.contains(3, "team/x/p"));
+            for (id, out) in [
+                (4, "team/b"),
+                (4, "team/x/q"),
+                (4, "team/ab/p"),
+                (4, "teams/p"),
+                (4, "g/p"),
+            ] {
+                assert!(!g.contains(id, out), "{out}");
+            }
+            assert!(
+                !g.contains(7, "x/y") && !g.contains(9, "x/z"),
+                "ids are kept only when both have them"
+            );
+            assert_eq!((g.projects.len(), g.groups.len()), (1, 1));
+        }
 
         // 關閉、改 url、未知的政策值 (手動修改)：視為最嚴格
         let off = GitlabConfig {
@@ -2359,6 +2441,18 @@ allow_untrusted_creators = true
         assert!(valid_gitlab_path(&path(255), 2));
         assert!(!valid_gitlab_path(&path(256), 2));
         assert!(!valid_gitlab_path("only", 2), "project needs 2 segments");
+        for ok in ["g/.github", ".g/.claude", "g/..x", "g/x.git"] {
+            assert!(valid_gitlab_path(ok, 2), "{ok}");
+        }
+        for bad in [
+            "g/.", "g/..", "../g/p", "g/../p", "g/...", "g/.git", "g/.GIT", ".Git/p", "g/.x.git", "g/-p", "g/.p/",
+            "g/%2e%2e", "g\\.p/x",
+        ] {
+            assert!(!valid_gitlab_path(bad, 2), "{bad}");
+        }
+        // 本機的資料夾：與 oberon 的 `local_project_path` 相同
+        assert_eq!(local_project_path("g/sub/app.x"), "g/sub/app.x");
+        assert_eq!(local_project_path(".g/.Claude/..x"), "-.g/-.Claude/-..x");
         assert!(valid_gitlab_path("only", 1), "group needs 1");
         // branch_prefix：1..=64，必須以 / 或 - 結尾
         assert!(!valid_branch_prefix(""));
@@ -2525,5 +2619,62 @@ allow_untrusted_creators = true
         };
         assert!(cfg.save(&home).unwrap_err().0.contains("uran config migrate --yes"));
         assert!(!home.path(home::SETTINGS).exists());
+    }
+
+    /// 錯誤訊息說明規則並指出不合格的那一項
+    #[test]
+    fn errors_name_the_rule_and_the_bad_entry() {
+        let agent = |f: fn(&mut Config)| {
+            let mut c = Config::default();
+            f(&mut c);
+            c.check().unwrap_err().0
+        };
+        assert!(agent(|c| c.agent.cpus = "2000".into()).contains("at most 1024"));
+        let e = agent(|c| c.agent.git_user_name = "a$b".into());
+        assert!(e.contains("without $") && e.contains("\"a$b\""), "{e}");
+        let gitlab = |f: fn(&mut GitlabConfig)| {
+            let mut c = GitlabConfig::default();
+            f(&mut c);
+            c.check().unwrap_err().0
+        };
+        for (e, rule, item) in [
+            (
+                gitlab(|c| c.bot_username = "my bot".into()),
+                "letters, digits",
+                "\"my bot\"",
+            ),
+            (
+                gitlab(|c| c.projects = vec![ProjectRef::Path("g/p".into()), ProjectRef::Path("solo".into())]),
+                "group/project paths",
+                "\"solo\"",
+            ),
+            (
+                gitlab(|c| c.groups = vec!["g".into(), "a//b".into()]),
+                "group paths",
+                "\"a//b\"",
+            ),
+            (
+                gitlab(|c| c.exclude.groups = vec!["-x".into()]),
+                "exclude.groups",
+                "\"-x\"",
+            ),
+            (
+                gitlab(|c| c.exclude.projects = vec![ProjectRef::Id(0)]),
+                "exclude.projects",
+                ": 0",
+            ),
+            (
+                gitlab(|c| c.force_push_branches = vec!["ok/*".into(), "a b".into()]),
+                "branch patterns",
+                "\"a b\"",
+            ),
+            (
+                gitlab(|c| c.extra_branch_prefixes = vec!["fix/".into(), "Feat/".into()]),
+                "lowercase",
+                "\"Feat/\"",
+            ),
+        ] {
+            assert!(e.contains(rule) && e.contains(item), "{e}");
+        }
     }
 }

@@ -33,7 +33,7 @@ pub enum Command {
     Down,
     /// 在 agent 容器內開一個 session (claude)；每個名稱有自己的資料夾 `<workspace>/<name>/` (預設 `~/uran-workspace`)
     Agent {
-        /// agent 名稱 (小寫英數與 `-`，英文字母開頭)；省略時為 `main`
+        /// agent 名稱 (小寫英數與 `-`，英文字母開頭)；省略時為 `main` (沒有 `main` 而有 `default` 時為 `default`)
         name: Option<String>,
         /// 開 bash 而不是 claude
         #[arg(long)]
@@ -69,6 +69,15 @@ pub enum Command {
         /// 設定 effort (low、medium、high、xhigh、max)；`default` 清除 (Claude Code 的預設)。下一個 session 生效
         #[arg(long, value_name = "EFFORT", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
         effort: Option<String>,
+        /// 設定同時執行的任務回合上限 (1 到 8)
+        #[arg(long, value_name = "N", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
+        parallel: Option<u8>,
+        /// 設定 Agent 自己開的 subagent 的模型；`default` 清除。下一個 session 生效
+        #[arg(long, value_name = "MODEL", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
+        subagent_model: Option<String>,
+        /// 自動壓縮 context：`on` (預設) 或 `off`。下一個 session 生效
+        #[arg(long, value_name = "on|off", value_parser = ["on", "off"], requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
+        compact: Option<String>,
         /// `--` 之後的參數原樣交給 claude (或 `--shell` 時的指令)
         #[arg(last = true)]
         args: Vec<OsString>,
@@ -80,7 +89,7 @@ pub enum Command {
         #[command(subcommand)]
         cmd: TaskCmd,
     },
-    /// 需要你核准的 agent 操作 (改 CI 設定的 push、approve、相關 MR)
+    /// 需要你核准的 agent 操作 (GitLab 的寫入、套件、轉送、接手或轉移任務、提問等；`uran approval list` 列出)
     Approval {
         #[command(subcommand)]
         cmd: ApprovalCmd,
@@ -124,6 +133,9 @@ pub enum Command {
         /// 主機上的 port (預設同容器 port；1024 以上)
         #[arg(value_parser = clap::value_parser!(u16).range(1024..))]
         host_port: Option<u16>,
+        /// 容器所屬的 Environment
+        #[arg(long, value_name = "ENV", default_value = crate::agents::DEFAULT_ENV)]
+        env: String,
     },
     /// 服務的 log (`daemon` 為 core daemon 的 log)
     Logs {
@@ -220,17 +232,29 @@ pub enum TaskCmd {
         #[arg(long)]
         all: bool,
     },
+    /// 任務的內文、結果與最近的事件
+    Show { id: i64 },
     /// 取消任務 (queued 或 claimed)
     Cancel { id: i64 },
-    /// 失敗或取消的任務送回佇列 (同一個任務；舊的結果留在事件)
-    Requeue { id: i64 },
+    /// 失敗或取消的任務送回佇列 (同一個任務；舊的結果留在事件，見 `uran task show`)
+    Requeue {
+        id: i64,
+        /// 指定給這個 agent；省略時清掉原本的指定
+        #[arg(long)]
+        agent: Option<String>,
+    },
     /// 列出 agent 的提問 (`ask_human`；--all 含已回答)
     Questions {
         #[arg(long)]
         all: bool,
     },
     /// 回答提問：任務重新排隊給提問的 agent
-    Answer { id: i64, text: String },
+    Answer {
+        /// 提問的編號 (不是任務的編號；`uran task questions` 列出的 `question N`)
+        #[arg(value_name = "QUESTION_ID")]
+        id: i64,
+        text: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -289,7 +313,8 @@ pub enum EnvCmd {
     /// 改名 (容器沒在執行時；default 不可改名)：Agent、轉送與 CLAUDE.md、settings.json 跟著改
     Rename { name: String, new: String },
     /// 設定一個欄位：domains_mode、packages_mode (inherit、append、ignore)、domains、npm、nuget、pypi
-    /// (以空白或 `,` 分隔)、package_requests (approve、deny)、lifecycle (idle、always)、idle_minutes
+    /// (以空白或 `,` 分隔)、package_requests (approve、deny)、lifecycle (idle、always)、idle_minutes、
+    /// forwards (永久轉送的容器 port)
     Set {
         name: String,
         key: String,
@@ -326,12 +351,15 @@ pub enum EnvClaudeCmd {
     },
     /// 結束「讓 Agent 修改」(等沒有 session 才收回，之後檢視)
     Stop,
-    /// 檢視 Agent 的修改：沒有旗標時顯示，`--apply` 套用、`--discard` 捨棄
+    /// 檢視 Agent 的修改：沒有旗標時顯示內容、差異與有風險的變更，`--apply` 套用、`--discard` 捨棄
     Review {
         #[arg(long, conflicts_with = "discard")]
         apply: bool,
         #[arg(long)]
         discard: bool,
+        /// 確認套用有風險的變更 (hook、權限、env 等)
+        #[arg(long, requires = "apply")]
+        yes: bool,
     },
 }
 
@@ -829,18 +857,22 @@ mod tests {
                 service: Some(LogSource::Tasks)
             }
         );
+        assert!(parse(&["env", "claude", "web", "review", "--apply", "--yes"]).is_ok());
+        assert!(parse(&["env", "claude", "web", "review", "--yes"]).is_err());
         assert_eq!(
             parse(&["forward", "3000"]).unwrap(),
             Command::Forward {
                 container_port: 3000,
-                host_port: None
+                host_port: None,
+                env: "default".into()
             }
         );
         assert_eq!(
             parse(&["forward", "80", "8080"]).unwrap(),
             Command::Forward {
                 container_port: 80,
-                host_port: Some(8080)
+                host_port: Some(8080),
+                env: "default".into()
             }
         );
         for bad in [
@@ -1041,7 +1073,16 @@ mod tests {
         assert_eq!(
             parse(&["task", "requeue", "3"]).unwrap(),
             Command::Task {
-                cmd: TaskCmd::Requeue { id: 3 }
+                cmd: TaskCmd::Requeue { id: 3, agent: None }
+            }
+        );
+        assert_eq!(
+            parse(&["task", "requeue", "3", "--agent", "dev"]).unwrap(),
+            Command::Task {
+                cmd: TaskCmd::Requeue {
+                    id: 3,
+                    agent: Some("dev".into())
+                }
             }
         );
         assert_eq!(
@@ -1106,6 +1147,9 @@ mod tests {
                 modes: None,
                 thread_depth: None,
                 effort: None,
+                parallel: None,
+                subagent_model: None,
+                compact: None,
                 args: vec![]
             }
         );
@@ -1124,6 +1168,9 @@ mod tests {
                 modes: None,
                 thread_depth: None,
                 effort: None,
+                parallel: None,
+                subagent_model: None,
+                compact: None,
                 args: ["-p", "fix the bug", "--model", "x"].map(OsString::from).to_vec()
             }
         );
@@ -1142,6 +1189,9 @@ mod tests {
                 modes: None,
                 thread_depth: None,
                 effort: None,
+                parallel: None,
+                subagent_model: None,
+                compact: None,
                 args: ["npm", "test"].map(OsString::from).to_vec()
             }
         );
@@ -1167,6 +1217,16 @@ mod tests {
             Command::Agent { modes: Some(m), thread_depth: Some(2), effort: Some(e), .. } if m == "chat,coordinate" && e == "high"
         ));
         assert!(parse(&["agent", "--modes", "tasks"]).is_err(), "needs a name");
+        assert!(matches!(
+            parse(&["agent", "lead", "--parallel", "3", "--subagent-model", "sonnet", "--compact", "off"]).unwrap(),
+            Command::Agent { parallel: Some(3), subagent_model: Some(m), compact: Some(c), .. } if m == "sonnet" && c == "off"
+        ));
+        assert!(parse(&["agent", "lead", "--compact", "50"]).is_err());
+        assert!(parse(&["agent", "--parallel", "2"]).is_err(), "needs a name");
+        assert!(matches!(
+            parse(&["forward", "3000", "--env", "web"]).unwrap(),
+            Command::Forward { env, .. } if env == "web"
+        ));
         assert!(parse(&["agent", "lead", "--thread-depth", "x"]).is_err());
         assert!(parse(&["agent", "lead", "--thread-depth", "-1"]).is_err());
         assert!(parse(&["agent", "lead", "--effort", "high", "--shell"]).is_err());

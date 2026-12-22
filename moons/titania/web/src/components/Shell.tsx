@@ -13,10 +13,12 @@ import { GITLAB_QUERY } from "../lib/gitlab";
 import { href, navPage, type Page, type Route } from "../lib/router";
 import { compactLabel, sideApprovalsOpen, stateLabel, stateLink, TOP_STATES, type TopState } from "../lib/topbar";
 import { usePendingAlerts } from "../lib/notify";
+import { pageTitle, useDetail } from "../lib/pageTitle";
 import { loadNavCollapsed, saveNavCollapsed } from "../lib/prefs";
 import { clean } from "../lib/text";
 import { THEMES, useTheme, type Theme } from "../lib/theme";
 import { useConnection } from "../lib/stream";
+import { unsavedCount } from "../lib/unsaved";
 import { useApi } from "../lib/useApi";
 import { trackVisualViewport, useNarrow } from "../lib/viewport";
 import { AgentIcons } from "./AgentAvatar";
@@ -25,7 +27,7 @@ import { Icon, type IconName } from "./Icon";
 import { Menu } from "./Menu";
 import { NavChats } from "./NavChats";
 import { POLL, useOverview } from "./OverviewContext";
-import { Spinner } from "./ui";
+import { Confirm, Spinner } from "./ui";
 
 type NavItem = { page: Page; to: Route; icon: IconName; label: string };
 
@@ -223,12 +225,20 @@ function ThemeMenu() {
 
 function UserMenu({ name, onLogout }: { name: string; onLogout: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
+  /** 有未儲存的修改時先確認：確認中的項數 */
+  const [leaving, setLeaving] = useState<number | null>(null);
+  const logout = () => {
+    if (busy) return;
+    setBusy(true);
+    void onLogout().finally(() => setBusy(false));
+  };
   const avatar = (
     <span className="avatar" aria-hidden="true">
       {name.slice(0, 1).toUpperCase()}
     </span>
   );
   return (
+    <>
     <Menu
       label="使用者選單"
       title={name}
@@ -261,9 +271,10 @@ function UserMenu({ name, onLogout }: { name: string; onLogout: () => Promise<vo
             disabled={busy}
             aria-busy={busy || undefined}
             onClick={() => {
-              if (busy) return;
-              setBusy(true);
-              void onLogout().finally(() => setBusy(false));
+              const n = unsavedCount();
+              if (n === 0) return logout();
+              close();
+              setLeaving(n);
             }}
           >
             {busy ? <Spinner /> : <Icon name="logout" />}
@@ -272,6 +283,18 @@ function UserMenu({ name, onLogout }: { name: string; onLogout: () => Promise<vo
         </>
       )}
     </Menu>
+    <Confirm
+      message={leaving === null ? null : `放棄 ${leaving} 項未儲存的變更？`}
+      title="登出"
+      confirmLabel="放棄變更並登出"
+      danger
+      onCancel={() => setLeaving(null)}
+      onConfirm={() => {
+        setLeaving(null);
+        logout();
+      }}
+    />
+    </>
   );
 }
 
@@ -323,7 +346,8 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   const sideApprovals = sideApprovalsOpen(route, narrow);
   const icons = useAgentIcons();
   const pageName = PAGE_NAMES[route.page] ?? "";
-  usePendingAlerts(data ? pending : null, pageName, waiting);
+  const detail = useDetail();
+  usePendingAlerts(data ? pending : null, pageTitle(detail, pageName), waiting);
   const name = clean(user);
   // 換頁、變寬時關閉抽屜
   useEffect(() => setDrawer(false), [route, narrow]);
@@ -331,7 +355,8 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   useEffect(() => {
     if (!drawer) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setDrawer(false);
+      // 抽屜內的選單、改名對話框先處理 (同 Blade)
+      if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("dialog[open]")) setDrawer(false);
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);

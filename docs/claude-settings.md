@@ -62,7 +62,7 @@
     - 每個清單最多 200 條，每條 1..=512 bytes，無控制字元
     - 新 Agent 的 `allow`：`mcp__uran`、`Bash`、`Read`、`Edit`、`Write`、`NotebookEdit`、`Glob`、`Grep`、`Skill`、`Agent`、`LSP`
     - `ask`、`deny` 為空，`WebFetch` 不預設允許
-    - headless 的任務回合遇到 `ask` 等於拒絕
+    - 任務回合遇到 `ask`：受信任的在 WebUI 詢問，10 分鐘沒回答視為拒絕；不受信任的一律拒絕
 - **Environment 的 CLAUDE.md**：最多 64 KiB，第一次使用時建立空檔
 - **symlink**：兩者是 symlink 或非一般檔案時拒絕讀寫
 
@@ -87,8 +87,13 @@ stateDiagram-v2
 - `review`：重建回唯讀
     - 讀回複本：不跟隨 symlink、有大小上限、要是 JSON object
     - 讀不到時保留原本的內容並列出原因
-    - 算出 Environment 層的新內容成為提案，與全域相同的部分不寫入
+    - 算出 Environment 層的新內容成為提案，與開始時的全域設定相同的部分不寫入
+    - 修改期間改了全域設定時，以新的全域設定為準，不會被提案蓋回
     - 刪除全域的鍵或清單項目無法表達，列為「無法套用的變更」
+- **失敗**：設定檔格式錯誤等原因無法開始或讀回時，留在原本的階段，每 30 秒重試，不影響其他 Environment
+    - 重建回唯讀失敗時移除容器，下次使用時重新建立
+    - 狀態檔讀不到 (損壞或由較新版本寫入) 時不覆寫：開啟、關閉、檢視、刪除與改名都拒絕，容器維持唯讀
+- **刪除、改名**：只要還在上述任一階段就拒絕，先關閉或檢視
 - **套用、捨棄**：套用才寫回 Environment 的正本
     - 檢視期間不能直接編輯 Environment 的 Claude 設定
 
@@ -107,12 +112,13 @@ stateDiagram-v2
 - **結束後**：複本經同樣的檢查
     - 列出新增、刪除、修改的檔案與 diff，清除控制字元，輸入 `y` 套用
     - 改到會執行程式或放寬權限的部分另外列出，要輸入 `yes`
-    - 例：`hooks/`，或 `settings.json` 的 `hooks`、`permissions`、`statusLine`、`env`、`apiKeyHelper`
-    - 會執行程式的檔案同 `uran claude add` 的判定：plugin 的 `hooks/hooks.json`、`.mcp.json`、`plugin.json` 的 `hooks`、`mcpServers`，skill、subagent、command frontmatter 的 `hooks`、`mcpServers`
-    - 新舊任一方有這些宣告的資料夾內，任何檔案的變更也要輸入 `yes` (宣告執行的腳本)：plugin、skill 為 `<種類>/<名稱>/`，`commands/`、`agents/`、`rules/`、`output-styles/` 為整個目錄，不分大小寫
+    - 例：`hooks/`，或 `settings.json` 的 `hooks`、`permissions`、`autoMode`、`statusLine`、`env`、`apiKeyHelper`、`gcpAuthRefresh`
+    - 會執行程式的檔案同 `uran claude add` 的判定：plugin 的 `hooks/`、`.mcp.json`、`.lsp.json`、`monitors/`、`bin/` 與 `plugin.json` 的對應欄位，skill、subagent、command frontmatter 的 `hooks`、`mcpServers`，skill、command 內文的 `` !`指令` `` (叫用時先執行)
+    - 新舊任一方有 hook、MCP server 宣告的資料夾內，任何檔案的變更也要輸入 `yes` (宣告執行的腳本)：plugin、skill 為 `<種類>/<名稱>/`，`commands/`、`agents/`、`rules/`、`output-styles/` 為整個目錄，不分大小寫
     - `settings.json`、`hooks/` 與上面的內容引用的路徑也要輸入 `yes`：`~/.claude/…`、`${CLAUDE_PLUGIN_ROOT}/…`、`/etc/uran/plugins/…`，含 `..` 與引號變形；`..` 超出掛載點或含變數、萬用字元時取較寬的範圍
     - `.md` 以外的檔案一律要輸入 `yes` (可能被執行)
     - 編輯期間正本被改過時不套用
+    - 沒有套用成功時保留修改後的複本並印出位置，下次編輯時才移除
     - 套用時整個取代 `~/.uran/claude/`，並寫入主機稽核
 - **限制**：需要終端機
     - 以 `/login` 登入的憑證共用，編輯容器可直接使用

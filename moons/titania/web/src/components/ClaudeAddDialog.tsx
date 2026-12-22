@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
 import type { ClaudeAddKind, ClaudeAddPreview, ClaudeChanged } from "../api/types";
+import { announce } from "../lib/announce";
 import { codeText, confirmWord, shownFiles, KIND_OPTIONS, nameError, shaRange, sourceError, zh, type UpdateDraft } from "../lib/claudeAdd";
 import { formatBytes } from "../lib/usage";
 import { useBusy } from "../lib/useApi";
@@ -34,6 +35,8 @@ export function ClaudeAddDialog({
   const [preview, setPreview] = useState<ClaudeAddPreview | null>(null);
   const [errors, setErrors] = useState<{ source?: string | null; name?: string | null; form?: string | null }>({});
   const { busy, run } = useBusy();
+  /** 這次開啟的取消信號：關閉時中止還在取得的預覽，之後才回來的不再套用 */
+  const opened = useRef(new AbortController());
   const sourceRef = useRef<HTMLInputElement>(null);
   // 更新：開啟時選取來源裡的 commit SHA，直接貼上新的 (在 Dialog 開啟並聚焦之後執行)
   useEffect(() => {
@@ -50,14 +53,18 @@ export function ClaudeAddDialog({
     if (!open || !request || requested.current) return;
     requested.current = true;
     void run(async () => {
+      const { signal } = opened.current;
       try {
-        setPreview(await api<ClaudeAddPreview>(request.path, { method: "POST", body: request.body }));
+        const p = await api<ClaudeAddPreview>(request.path, { method: "POST", body: request.body, signal });
+        if (!signal.aborted) setPreview(p);
       } catch (err) {
-        setErrors({ form: err instanceof ApiError ? err.message : "請求失敗" });
+        if (!signal.aborted) setErrors({ form: err instanceof ApiError ? err.message : "請求失敗" });
       }
     });
   }, [open, request, run]);
   const close = () => {
+    opened.current.abort();
+    opened.current = new AbortController();
     setSource("");
     setKind("");
     setName("");
@@ -73,14 +80,17 @@ export function ClaudeAddDialog({
     setErrors(local);
     if (local.source || local.name) return;
     await run(async () => {
+      const { signal } = opened.current;
       try {
         const body: Record<string, string> = { source: source.trim() };
         if (kind) body.kind = kind;
         if (name.trim()) body.name = name.trim();
-        setPreview(await api<ClaudeAddPreview>("/api/settings/claude/add", { method: "POST", body }));
+        const p = await api<ClaudeAddPreview>("/api/settings/claude/add", { method: "POST", body, signal });
+        if (signal.aborted) return;
+        setPreview(p);
         setTyped("");
       } catch (err) {
-        fail(err);
+        if (!signal.aborted) fail(err);
       }
     });
   };
@@ -88,12 +98,15 @@ export function ClaudeAddDialog({
     e.preventDefault();
     if (!preview) return;
     await run(async () => {
+      const { signal } = opened.current;
       try {
         const done = await api<ClaudeChanged>("/api/settings/claude/add/confirm", { method: "POST", body: { token: preview.token, typed } });
         onAdded(done.item);
-        close();
+        if (!signal.aborted) close();
       } catch (err) {
-        fail(err);
+        // 確認送出後關閉：對話框已經不在，錯誤改用通知
+        if (signal.aborted) announce({ error: err instanceof ApiError ? err.message : "請求失敗" });
+        else fail(err);
       }
     });
   };

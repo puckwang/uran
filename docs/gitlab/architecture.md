@@ -42,13 +42,14 @@
     - 建立者不在名單且未開 `allow_untrusted_creators` 時拒絕
     - 超過 `max_changed_files` 而 `large_mr = skip` 時拒絕
     - 重複的 MR 與自己的 MR 拒絕
-    - 都能由 agent 直接接手 (`claim` 權限為允許)、受信任、沒超過檔案數上限時直接處理
+    - 都能由 agent 直接接手 (指派給它，或 `claim` 權限為允許)、受信任、沒超過檔案數上限時直接處理
+    - `claim` 權限為拒絕時，有任何一個不是指派給它的就拒絕
     - 否則要核准，不受 `gitlab.approval` 影響
-    - 核准綁定任務、agent、MR 清單與原因
+    - 核准綁定任務、agent、MR 清單 (含不受信任與超過上限的標示) 與原因
     - 摘要完整列出每個 `路徑!iid`、原因、不受信任與超過上限的標示
     - 摘要上限 2000 字元，放不下時拒絕，請 agent 分批請求，不截斷清單
     - 核准在每個 MR 都處理成功後才用掉，中途失敗可以同一個核准重試失敗的 MR
-    - 核准後每個 MR 再查一次範圍、狀態、信任、檔案數
+    - 接手每個 MR 前 (不論是否經核准) 以當下的設定再查一次 `claim` 權限、範圍、狀態、信任、檔案數；請求後才變成不受信任的要重新請求
     - MR 沒有任務時建立已 claim 的任務，沿用發起任務的任務鏈
     - 別的 agent 持有時回報持有者，由使用者協調或由持有者 `transfer_task`
 - **read_mr**：範圍外的 MR，oberon 只確認 bot 看得到、在設定的 GitLab 之下、未被排除
@@ -69,14 +70,14 @@
     - oberon 在私有 tmpfs 檢查後以 token push，見 [oberon 架構](../../moons/oberon/docs/architecture.md#push)
     - 已存在且受保護的分支一律拒絕，讀不到 `protected` 時視為受保護
     - force push 的核准綁定新的 commit 與被覆蓋的 commit
-    - 別人開的 MR 的來源分支：oberon 回報 `foreign`，每次都要核准
+    - 不是 uran 建立的既有分支與別人開的 MR 的來源分支：oberon 回報 `foreign`，依 [`gitlab.push_foreign`](configuration.md) 核准 (預設，每次)、直接推或拒絕
 - **create_mr**：專案有 `uran-agent` label 時加上
 - **WebUI**：[GitLab 頁](../web/gitlab.md)的讀寫同樣經 core 交給 oberon，以 bot 身分發出
     - 範圍同 agent，core 與 oberon 各檢查一次；不受 `gitlab.allow.*` 限制 (那是 agent 的開關)
     - merge 只開放給 WebUI：oberon 只在 core 帶來的 `sha` 等於 MR HEAD、`detailed_merge_status` 為 `mergeable` 時送出
     - 留言照 agent 的規則清洗；稽核寫 `gitlab_web`
     - 追蹤的項目由 daemon 每 2 分鐘經 oberon 查一次
-- **稽核**：core 為 agent 的每個 GitLab tool 呼叫寫 `gitlab`，不含留言內容
+- **稽核**：core 為 agent 的每個 GitLab tool 呼叫寫 `gitlab`，不含留言內容；`push`、`create_mr`、`mr_update` 記實際操作的專案，不一定是任務的專案
     - oberon 記錄每個 GitLab API 呼叫：method、不含 query 的路徑、狀態碼、耗時
     - 交給 core 寫 `gitlab_api`，見[欄位](../configuration.md#稽核)
     - 未送出的紀錄最多 2000 筆

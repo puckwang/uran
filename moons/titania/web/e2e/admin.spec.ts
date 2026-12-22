@@ -60,7 +60,7 @@ test("系統：每個容器的狀態 (中文)、CPU (占全部 CPU) 與 RAM 長�
   await expect(row("egress").locator("td").nth(4)).toHaveText("—");
   await expect(row("egress").locator("td").nth(7)).toHaveAttribute("title", "3128/tcp");
   // 每個服務的說明：hover 或鍵盤 focus 顯示
-  const tip = row("egress").getByRole("tooltip");
+  const tip = page.locator(".tip-layer");
   await expect(tip).toBeHidden();
   await row("egress").getByRole("button", { name: "egress 的說明" }).hover();
   await expect(tip).toBeVisible();
@@ -68,7 +68,7 @@ test("系統：每個容器的狀態 (中文)、CPU (占全部 CPU) 與 RAM 長�
   await page.mouse.move(0, 0);
   await expect(tip).toBeHidden();
   await row("portia").getByRole("button", { name: "portia 的說明" }).focus();
-  await expect(row("portia").getByRole("tooltip")).toBeVisible();
+  await expect(tip).toContainText("套件 proxy");
   await expect(row("portia").getByRole("button", { name: "portia 的說明" })).toHaveAccessibleDescription("套件 proxy (npm、NuGet、PyPI)，依白名單下載並記錄");
   await expect(row("agent").locator("[role=tooltip]")).toContainText("Claude Code 在這裡執行");
   // 長條以 SVG 屬性設定長度 (沒有 style 屬性)
@@ -395,9 +395,51 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   await page.reload();
   await expect(page.locator("main h1")).toHaveText("docs");
   await expect(blade.getByRole("region", { name: "CLAUDE.md" }).getByRole("textbox")).toHaveValue("# agent 改的");
+  // 存檔後、重新讀取 Agent 回來前就接著打字：讀回自己存的內容不算被改過，接著存也不被拒絕
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  await page.route(/\/api\/agents\/detail\?name=docs$/, async (route) => {
+    await gate;
+    await route.continue();
+  });
   await memory.getByRole("textbox").fill("# docs\n\n- 只改文件");
+  const first = page.waitForResponse((r) => r.url().endsWith("/api/agents/file"));
   await memory.getByRole("button", { name: "儲存 CLAUDE.md" }).click();
-  await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 CLAUDE.md" })).toBeVisible();
+  expect((await first).status()).toBe(200);
+  await expect(memory.getByRole("button", { name: "儲存 CLAUDE.md" })).toBeDisabled();
+  await memory.getByRole("textbox").fill("# docs\n\n- 只改文件\n- 接著打");
+  // 重新讀取還沒回來就再存一次：以存檔回傳的 SHA-256 為基準，不被拒絕
+  const again = page.waitForResponse((r) => r.url().endsWith("/api/agents/file"));
+  await memory.getByRole("button", { name: "儲存 CLAUDE.md" }).click();
+  expect((await again).status()).toBe(200);
+  await memory.getByRole("textbox").fill("# docs\n\n- 只改文件\n- 接著打\n- 再打");
+  const reloaded = page.waitForResponse(/\/api\/agents\/detail\?name=docs$/);
+  release();
+  await reloaded;
+  await page.unroute(/\/api\/agents\/detail\?name=docs$/);
+  await expect(memory).not.toContainText("檔案在你編輯時被改過");
+  await expect(memory.getByRole("textbox")).toHaveValue("# docs\n\n- 只改文件\n- 接著打\n- 再打");
+  // 存檔後、重新讀取前 Agent 把檔案改回存檔前的內容：重新讀取時照樣換成檔案的內容 (不會以為還是自己存的版本)
+  let release2!: () => void;
+  const gate2 = new Promise<void>((r) => (release2 = r));
+  await page.route(/\/api\/agents\/detail\?name=docs$/, async (route) => {
+    await gate2;
+    await route.continue();
+  });
+  const third = page.waitForResponse((r) => r.url().endsWith("/api/agents/file"));
+  await memory.getByRole("button", { name: "儲存 CLAUDE.md" }).click();
+  expect((await third).status()).toBe(200);
+  await expect(memory.getByRole("button", { name: "儲存 CLAUDE.md" })).toBeDisabled();
+  await page.request.get(`/__e2e/agent-file?name=docs&file=memory&text=${encodeURIComponent("# docs\n\n- 只改文件\n- 接著打")}`);
+  const reverted = page.waitForResponse(/\/api\/agents\/detail\?name=docs$/);
+  release2();
+  await reverted;
+  await page.unroute(/\/api\/agents\/detail\?name=docs$/);
+  await expect(memory.getByRole("textbox")).toHaveValue("# docs\n\n- 只改文件\n- 接著打");
+  await memory.getByRole("textbox").fill("# docs\n\n- 只改文件");
+  const back = page.waitForResponse((r) => r.url().endsWith("/api/agents/file"));
+  await memory.getByRole("button", { name: "儲存 CLAUDE.md" }).click();
+  expect((await back).status()).toBe(200);
   await menu.getByRole("link", { name: "Tool 權限", exact: true }).click();
   // Tool 權限：前端檢查 JSON；伺服器拒絕 permissions 以外的欄位
   const perm = blade.getByRole("region", { name: "Tool 權限" });
@@ -584,7 +626,8 @@ test("Agent：刪除 (確認說明保留 workspace；有 session、被指定任�
   expect(await del()).toEqual({ name: "main" });
   await expect(page.locator("#toasts").getByRole("alert")).toContainText("agent main has 1 session(s)");
   await expect(page).toHaveURL(/#\/agents\/main$/);
-  // 被指定任務 (指定 MR 給 reviewer)
+  // 被指定任務 (指定 MR 給 reviewer，先開它的任務佇列)
+  await page.request.get("/__e2e/queue?agents=reviewer");
   await page.goto("/#/tasks");
   await page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "由 MR 或 Issue 建立" }).click();
   const mr = page.getByRole("dialog", { name: "由 MR 或 Issue 建立任務" });
@@ -672,7 +715,7 @@ test("Agent 與 Environment 改名、已移除的 Agent (不可進入)、轉送�
   await expect(page.getByText("轉送把容器內 listen 的 port").first()).toBeHidden();
   const info = page.getByRole("button", { name: "轉送的說明" }).first();
   await info.focus();
-  await expect(page.getByRole("tooltip").filter({ hasText: "轉送把容器內 listen 的 port" }).first()).toBeVisible();
+  await expect(page.locator(".tip-layer").filter({ hasText: "轉送把容器內 listen 的 port" }).first()).toBeVisible();
   await page.request.get("/__e2e/reset");
   await done();
 });
@@ -709,8 +752,8 @@ test("稽核：內層選單、摘要、主機的篩選、Tool 的 agent 篩選�
   // 來源欄
   await expect(page.locator("table.grid thead th").nth(1)).toHaveText("來源");
   await expect(page.locator("table.grid tbody tr:not(.au-day)").first().locator("td").nth(1)).toHaveText("WebUI");
-  // 事件是有搜尋 icon 的輸入框 (不是下拉)；格式錯誤不送出
-  await expect(page.getByRole("combobox", { name: "事件" })).toHaveCount(0);
+  // 事件是可搜尋的輸入框，建議為畫面上的中文名稱；格式錯誤不送出
+  await expect(page.locator('main datalist option[value="登入失敗"]')).toHaveCount(1);
   await page.getByLabel("事件").fill("Web Login");
   await page.getByLabel("事件").press("Enter");
   await expect(page.locator("#toasts").getByRole("alert")).toContainText("只能用 a-z 與 _");
@@ -720,6 +763,10 @@ test("稽核：內層選單、摘要、主機的篩選、Tool 的 agent 篩選�
   await page.getByLabel("事件").blur();
   await byEvent;
   await expect(page.locator("table.grid tbody tr:not(.au-day)")).toHaveCount(1);
+  // 中文名稱：以代碼查詢，不必按 Enter
+  const byName = page.waitForRequest((r) => /\/api\/audit\/host\?.*&event=web_login_failed&/.test(r.url()));
+  await page.getByLabel("事件").fill("登入失敗");
+  await byName;
 
   await sub.getByRole("link", { name: "Tool" }).click();
   await expect(range).toHaveText("1 - 45 / 45");
@@ -759,7 +806,7 @@ test("稽核：內層選單、摘要、主機的篩選、Tool 的 agent 篩選�
 
   await sub.getByRole("link", { name: "套件" }).click();
   // 版本欄只有版本；原因為中文；白名單以外的拒絕原因沒有允許
-  await expect(page.locator("table.grid tbody tr:not(.au-day)").first().locator("td").nth(3)).toHaveText("1.3.0");
+  await expect(page.locator("table.grid tbody tr:not(.au-day)").first().locator("td").nth(4)).toHaveText("1.3.0");
   await expect(page.locator("table.grid tbody tr:not(.au-day)").first()).toContainText("拒絕：不在白名單");
   await expect(page.locator("table.grid tbody tr:not(.au-day)").filter({ hasText: "拒絕：無法辨識的請求" }).getByRole("button")).toHaveCount(0);
   const denied = page.locator("table.grid tbody tr:not(.au-day)").filter({ has: page.getByRole("cell", { name: "left-pad-4", exact: true }) });
@@ -783,7 +830,7 @@ test("任務詳情：事件時間軸、MR 與 Repo 的連結 (新分頁、noopen
   await expect(page).toHaveURL(/#\/tasks\?id=12$/);
   const blade = page.getByRole("complementary", { name: "詳細" });
   await expect(blade.locator(".tk-tl li")).toHaveCount(2);
-  await expect(blade.locator(".tk-tl li").nth(1)).toContainText("claimed");
+  await expect(blade.locator(".tk-tl li").nth(1)).toContainText("接手");
   const gl = blade.getByRole("link", { name: "MR !34" });
   await expect(gl).toHaveAttribute("href", "https://gitlab.example.com/group/app/-/merge_requests/34");
   await expect(gl).toHaveAttribute("target", "_blank");
@@ -814,7 +861,7 @@ test("設定：說明 (hover、focus 顯示)、使用統計在 Claude Code 分�
   await page.goto("/#/settings/agent");
   const card = page.getByRole("region", { name: "Claude Code" });
   await expect(card).toContainText("傳送使用統計");
-  const tip = page.locator("#set-agent-telemetry-help");
+  const tip = page.locator(".tip-layer");
   await expect(tip).toBeHidden();
   await card.locator(".frow", { hasText: "傳送使用統計" }).getByRole("button", { name: "說明" }).hover();
   await expect(tip).toBeVisible();
@@ -858,7 +905,10 @@ test("設定：說明 (hover、focus 顯示)、使用統計在 Claude Code 分�
   await expect(table.locator("tbody tr").filter({ hasText: "requests-oauthlib" }).locator("td").nth(5)).toHaveText("— / —");
   // 風險：疑似 typosquat 的 chip
   await expect(table.locator("tbody tr").filter({ hasText: "lodahs" }).locator(".chip.warn")).toHaveText("疑似 typosquat：像 lodash");
-  await expect(table.locator(".chip.warn")).toHaveCount(2);
+  await expect(table.locator(".chip.warn").filter({ hasText: "疑似 typosquat" })).toHaveCount(2);
+  // 環境 web 的套件只用自己的清單：加入全域後仍會擋
+  await expect(table.locator(".chip.warn").filter({ hasText: "仍會擋" })).toHaveCount(1);
+  await expect(types.locator(".chip.warn")).toHaveText("仍會擋：web");
   await expect(table.locator("tbody tr").filter({ hasText: "loose-envify" }).locator("td").nth(7)).toHaveText("");
   // 不可信的文字以純文字顯示 (HTML 不解析、bidi 換成 �)
   const bad = table.locator("tbody tr").filter({ hasText: "reqeusts" });

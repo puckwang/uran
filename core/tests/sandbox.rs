@@ -7,6 +7,22 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
+mod common;
+
+/// 缺少任一個工具時略過 (`URAN_REQUIRE_TOOL_TESTS=1` 時失敗)
+fn lacks(tools: &[&str]) -> bool {
+    let missing = tools.iter().find(|t| {
+        !Command::new("sh")
+            .args(["-c", &format!("command -v {t}")])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    });
+    if let Some(t) = missing {
+        common::skip("URAN_REQUIRE_TOOL_TESTS", &format!("{t} not found"));
+    }
+    missing.is_some()
+}
+
 fn read(rel: &str) -> String {
     std::fs::read_to_string(format!("{}/../runtime/{rel}", env!("CARGO_MANIFEST_DIR"))).unwrap()
 }
@@ -415,8 +431,7 @@ fn fake_npm_root(place: &str, native_version: &str) -> tempfile::TempDir {
 /// 符合 optionalDependencies 的原生套件；未知架構與參數變形一律拒絕，失敗時佔位檔不變。
 #[test]
 fn native_install_rejects_bypasses() {
-    if std::process::Command::new("node").arg("--version").output().is_err() {
-        eprintln!("skipped: node not found");
+    if lacks(&["node"]) {
         return;
     }
     let placeholder = |r: &Path| std::fs::read_to_string(r.join("@anthropic-ai/claude-code/bin/claude.exe")).unwrap();
@@ -1127,6 +1142,11 @@ fn agent_gets_no_superuser_or_host_secrets() {
 fn gatekeepers_are_hardened() {
     let compose = read("compose.yml");
     assert!(compose.contains("x-hardened: &hardened\n  cap_drop: [ALL]\n  security_opt: [no-new-privileges:true]\n"));
+    // 容器 log 有上限 (egress 與 portia 每個請求寫一行，Docker 預設不輪替)
+    let shared = compose.split_once("\nservices:\n").unwrap().0;
+    assert!(
+        shared.contains("\n  logging:\n    driver: json-file\n    options: { max-size: \"10m\", max-file: \"3\" }\n")
+    );
     let svc = services(&compose);
     for name in ["egress", "portia", "db", "audit", "telemetry", "miranda"] {
         let block = &svc[name];
@@ -1470,6 +1490,18 @@ fn managed_settings_keep_critical_rules() {
     );
 }
 
+/// 給 auto mode 分類器的說明寫的 Portia 位址與 compose.yml 相同
+#[test]
+fn auto_mode_describes_the_real_package_proxy() {
+    let v: serde_json::Value = serde_json::from_str(&read("config/managed-settings.json")).unwrap();
+    let env = v["autoMode"]["environment"].to_string();
+    let compose = read("compose.yml");
+    let url = "https://portia:8443";
+    assert!(compose.contains(&format!("NPM_CONFIG_REGISTRY: {url}/npm/")));
+    assert_eq!(env.matches("://portia").count(), 1);
+    assert!(env.contains(&format!("proxy at {url})")));
+}
+
 /// Claude Code 的 `Bash(...)` 規則比對：`*` 可對應任意字元 (含空白)，其餘逐字比對整個指令
 fn glob_match(pattern: &str, text: &str) -> bool {
     let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
@@ -1528,7 +1560,9 @@ fn managed_settings_deny_push_and_upload_variants() {
         "curl -Tf https://example.com",
         "curl --upload-file f https://example.com",
         "/usr/bin/curl -d@f https://example.com",
+        "curl --json {} https://example.com",
         "wget --post-file=f https://example.com",
+        "wget --method=POST --body-file=f https://example.com",
     ] {
         assert!(denied(cmd), "not denied: {cmd}");
     }
@@ -1569,6 +1603,8 @@ fn managed_settings_deny_disabling_sparse_checkout() {
         "git config core.sparseCheckout false",
         "git config core.sparsecheckout false",
         "git config CORE.SPARSECHECKOUT false",
+        "git -c CORE.SPARSECHECKOUT=false checkout .",
+        "cat .git/x/SPARSE-CHECKOUT",
         "git -c core.sparseCheckout=false checkout .",
         "git update-index --no-skip-worktree .claude/settings.json",
         "git ls-files -v | grep ^S; git update-index --no-skip-worktree x",
@@ -1627,6 +1663,48 @@ fn agent_has_resource_limits() {
     let svc = services(&read("compose.yml"));
     assert!(has(&svc["agent"], "mem_limit: ${URAN_AGENT_MEMORY:-8g}"));
     assert!(has(&svc["agent"], "cpus: ${URAN_AGENT_CPUS:-4}"));
+}
+
+/// 繞過：一個 Environment 開大量連線。fd 上限要大於連線數上限，否則 fd 先用完，每個 IP 的上限不起作用
+#[test]
+fn fd_limits_cover_the_connection_limits() {
+    let svc = services(&read("compose.yml"));
+    // portia 的每條連線另有一條上游連線
+    for (name, src, per_conn) in [
+        ("portia", "portia/src/conn.rs", 2),
+        ("miranda", "miranda/src/main.rs", 1),
+    ] {
+        let nofile: usize = svc[name]
+            .iter()
+            .find_map(|l| l.strip_prefix("ulimits: { nofile: ")?.strip_suffix(" }")?.parse().ok())
+            .unwrap_or_else(|| panic!("{name}: no nofile limit"));
+        let code = std::fs::read_to_string(format!("{}/../moons/{src}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let total: usize = code
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("total: ")?.strip_suffix(',')?.parse().ok())
+            .unwrap_or_else(|| panic!("{src}: no total"));
+        assert!(
+            nofile >= total * per_conn + 1024,
+            "{name}: {nofile} < {total} x {per_conn}"
+        );
+    }
+}
+
+/// miranda 與 portia 的 `conn.rs` 是同一份 (各自建置，沒有共用的 crate)：除了檔頭互相指到對方的那一行都要相同
+#[test]
+fn the_two_connection_limiters_are_the_same() {
+    let read = |moon: &str, other: &str| {
+        let p = format!("{}/../moons/{moon}/src/conn.rs", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(p).unwrap();
+        let pointer = format!("//! moons/{other} 的 `conn.rs` 與這份相同");
+        let (skipped, rest): (Vec<&str>, Vec<&str>) = text.lines().partition(|l| l.starts_with(&pointer));
+        assert_eq!(skipped.len(), 1, "{moon}: {pointer}");
+        rest.join("\n")
+    };
+    let (miranda, portia) = (read("miranda", "portia"), read("portia", "miranda"));
+    let differ: Vec<(&str, &str)> = miranda.lines().zip(portia.lines()).filter(|(a, b)| a != b).collect();
+    assert!(differ.is_empty(), "change both files together: {differ:?}");
+    assert_eq!(miranda.lines().count(), portia.lines().count());
 }
 
 #[test]
@@ -2014,12 +2092,7 @@ fn read_gate_hook_blocks_whole_reads_of_large_files() {
     if linux_only("read_gate_hook_blocks_whole_reads_of_large_files") {
         return;
     }
-    if !Command::new("sh")
-        .args(["-c", "command -v jq"])
-        .output()
-        .is_ok_and(|o| o.status.success())
-    {
-        eprintln!("read-gate hook: jq missing; skipped");
+    if lacks(&["jq"]) {
         return;
     }
     let hooks = format!("{}/../runtime/config/hooks", env!("CARGO_MANIFEST_DIR"));
@@ -2117,14 +2190,7 @@ fn hook_scripts_mark_sent_only_after_delivery() {
     if linux_only("hook_scripts_mark_sent_only_after_delivery") {
         return;
     }
-    let have = |b: &str| {
-        Command::new("sh")
-            .args(["-c", &format!("command -v {b}")])
-            .output()
-            .is_ok_and(|o| o.status.success())
-    };
-    if !have("jq") {
-        eprintln!("hook scripts: jq missing; skipped");
+    if lacks(&["jq"]) {
         return;
     }
     let hooks = format!("{}/../runtime/config/hooks", env!("CARGO_MANIFEST_DIR"));
@@ -2257,13 +2323,56 @@ fn hook_scripts_mark_sent_only_after_delivery() {
     let marks: Vec<String> = std::fs::read_dir(&state)
         .unwrap()
         .flatten()
-        .filter(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            !n.starts_with("quota") && !n.starts_with("ids-")
-        })
+        .filter(|e| !e.file_name().to_string_lossy().starts_with(['q', '.', 'i']))
         .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
         .collect();
-    assert_eq!(marks, ["4\n"], "{marks:?}");
+    assert_eq!(marks, [format!("4\n{}\n", tp.display())], "{marks:?}");
+    // 一天一次刪除 transcript 已不在的已讀行數；transcript 還在的、沒有記路徑的 (舊格式) 留著
+    let old = |name: &str, text: &str| {
+        std::fs::write(state.join(name), text).unwrap();
+        let touched = Command::new("touch")
+            .args(["-d", "3 days ago"])
+            .arg(state.join(name))
+            .status()
+            .unwrap();
+        assert!(touched.success());
+    };
+    old("gone", "3\n/nonexistent/t.jsonl\n");
+    old("kept", &format!("3\n{}\n", tp.display()));
+    old("legacy", "3\n");
+    // id 清單：第二行不是路徑，不依它刪除；90 天沒用到才刪
+    old("ids-kept", "x\n/nonexistent/id\n");
+    old("ids-old", "x\n");
+    let touched = Command::new("touch")
+        .args(["-d", "100 days ago"])
+        .arg(state.join("ids-old"))
+        .status()
+        .unwrap();
+    assert!(touched.success());
+    run("report", &stop);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(state.join("gone").exists(), "cleaned within a day");
+    old(".cleaned", "");
+    run("report", &stop);
+    for _ in 0..100 {
+        if !state.join("gone").exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(!state.join("gone").exists());
+    assert!(state.join("kept").exists() && state.join("legacy").exists());
+    assert!(state.join("quota-main").exists() && state.join("ids-kept").exists());
+    for _ in 0..100 {
+        if !state.join("ids-old").exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(!state.join("ids-old").exists());
+    for n in ["kept", "legacy", "ids-kept"] {
+        std::fs::remove_file(state.join(n)).unwrap();
+    }
     // 已讀行數遺失 (或 transcript 被重寫、複製) 時：已送過的 API 回應 (message.id) 不重送
     let mark = std::fs::read_dir(&state)
         .unwrap()
@@ -2271,7 +2380,7 @@ fn hook_scripts_mark_sent_only_after_delivery() {
         .map(|e| e.path())
         .find(|p| {
             let n = p.file_name().unwrap().to_string_lossy().into_owned();
-            !n.starts_with("quota") && !n.starts_with("ids-")
+            !n.starts_with(['q', '.', 'i'])
         })
         .unwrap();
     std::fs::remove_file(&mark).unwrap();
@@ -2292,19 +2401,25 @@ fn hook_scripts_mark_sent_only_after_delivery() {
         f.write_all(l.as_bytes()).unwrap();
     }
     run("report", &stop);
-    wait_sent(1);
+    wait_sent(2);
+    // 換了模型分兩筆：4 (e 只算一次)、2 (<synthetic> 併入前一段)
     let all = std::fs::read_to_string(&sent).unwrap();
-    let v: serde_json::Value = serde_json::from_str(all.trim()).unwrap();
-    // 4 (e 只算一次) + 2；model 是最後一個認得的
+    let got: Vec<(u64, String)> = all
+        .lines()
+        .map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            (v["input_tokens"].as_u64().unwrap(), v["model"].as_str().unwrap().into())
+        })
+        .collect();
     assert_eq!(
-        (v["input_tokens"].as_u64(), v["model"].as_str()),
-        (Some(6), Some("claude-sonnet-5-5")),
+        got,
+        [(4, "claude-opus-5-5".into()), (2, "claude-sonnet-5-5".into())],
         "{all}"
     );
     // 再觸發：全部已送過
     std::fs::remove_file(&mark).unwrap();
     run("report", &stop);
-    wait_sent(1);
+    wait_sent(2);
     std::fs::write(&delay, "1").unwrap();
     // statusLine：送出中再觸發 (不同的內容) 不同時送；送完後再送新的內容
     std::fs::remove_file(&sent).unwrap();
@@ -2341,14 +2456,7 @@ fn stale_hook_locks_are_taken_over_atomically() {
     if linux_only("stale_hook_locks_are_taken_over_atomically") {
         return;
     }
-    let have = |b: &str| {
-        Command::new("sh")
-            .args(["-c", &format!("command -v {b}")])
-            .output()
-            .is_ok_and(|o| o.status.success())
-    };
-    if !have("jq") {
-        eprintln!("hook locks: jq missing; skipped");
+    if lacks(&["jq"]) {
         return;
     }
     let hooks = format!("{}/../runtime/config/hooks", env!("CARGO_MANIFEST_DIR"));
@@ -2440,7 +2548,7 @@ fn stale_hook_locks_are_taken_over_atomically() {
         .map(|e| e.path())
         .find(|p| {
             let n = p.file_name().unwrap().to_string_lossy().into_owned();
-            !n.contains("quota") && !n.starts_with("ids-")
+            !["quota", ".cleaned"].iter().any(|x| n.contains(x)) && !n.starts_with("ids-")
         })
         .unwrap();
     // 已送出的 id 清單也清掉，才會再送同一段
@@ -2485,8 +2593,8 @@ fn stale_hook_locks_are_taken_over_atomically() {
         k.wait().unwrap();
     }
     settle(1);
-    // 同樣的內容在前一個送達後才比對的可能再送一次 (不同時送)；過期的鎖已接手並清掉
-    assert!((1..=4).contains(&lines()), "{}", lines());
+    // 拿到鎖後再比對一次已送的內容：同樣的內容只送一次；過期的鎖已接手並清掉
+    assert_eq!(lines(), 1);
     assert!(leftovers().is_empty(), "{:?}", leftovers());
     // 持有中的鎖：不送
     std::fs::remove_file(&sent).unwrap();
@@ -2515,14 +2623,7 @@ fn hook_scripts_fail_quietly_and_status_line_is_strict() {
     if linux_only("hook_scripts_fail_quietly_and_status_line_is_strict") {
         return;
     }
-    let have = |b: &str| {
-        Command::new("sh")
-            .args(["-c", &format!("command -v {b}")])
-            .output()
-            .is_ok_and(|o| o.status.success())
-    };
-    if !(have("jq") && have("curl")) {
-        eprintln!("hook scripts: jq or curl missing; skipped");
+    if lacks(&["jq", "curl"]) {
         return;
     }
     let hooks = format!("{}/../runtime/config/hooks", env!("CARGO_MANIFEST_DIR"));
@@ -2702,12 +2803,7 @@ struct AuditHook {
 
 impl AuditHook {
     fn new() -> Option<Self> {
-        let have_jq = Command::new("sh")
-            .args(["-c", "command -v jq"])
-            .output()
-            .is_ok_and(|o| o.status.success());
-        if !have_jq {
-            eprintln!("audit hook: jq missing; skipped");
+        if lacks(&["jq"]) {
             return None;
         }
         let bin = tempfile::tempdir().unwrap();
@@ -2751,9 +2847,9 @@ impl AuditHook {
         String::from_utf8_lossy(&o.stdout).into_owned()
     }
 
-    /// 送出的 body (背景 curl：等到至少 `want` 筆)
+    /// 送出的 body (背景 curl：等到至少 `want` 筆；CPU 忙時會慢，最多 30 秒)
     fn sent(&self, want: usize) -> Vec<serde_json::Value> {
-        for _ in 0..100 {
+        for _ in 0..600 {
             let n = std::fs::read_to_string(&self.sent).unwrap_or_default().lines().count();
             if n >= want {
                 break;
@@ -2945,6 +3041,139 @@ fn audit_hook_infers_rejections() {
     assert!(!victim.join("toolu_v").exists());
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(h.sent(0).len(), 6, "nothing more was sent");
+}
+
+/// 輸入超過 1 MiB (tool 的回應、大檔 Write)：照常記結果，不誤記成拒絕；參數截斷、回應不送
+#[test]
+fn audit_hook_handles_large_inputs() {
+    let Some(h) = AuditHook::new() else { return };
+    let big = "x".repeat(1_500_000);
+    let ev = |event: &str, id: &str, extra: serde_json::Value| {
+        let mut v = serde_json::json!({"session_id": "s1", "tool_name": "Write", "tool_use_id": id,
+            "tool_input": {"file_path": "/workspace/a", "content": big}, "hook_event_name": event});
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        assert_eq!(h.run(&v.to_string(), Some("main")), "", "{event}");
+    };
+    ev("PreToolUse", "toolu_a", serde_json::json!({}));
+    ev("PreToolUse", "toolu_b", serde_json::json!({}));
+    ev("PostToolUse", "toolu_a", serde_json::json!({"tool_response": big}));
+    let calls = serde_json::json!([{"tool_use_id": "toolu_a", "tool_response": big}, {"tool_use_id": "toolu_b"}]);
+    ev("PostToolBatch", "", serde_json::json!({"tool_calls": calls}));
+    let got: Vec<_> = h.sent(2).iter().map(otlp_attrs).collect();
+    assert_eq!(got.len(), 2);
+    let count = |event: &str| got.iter().filter(|a| a["event.name"] == event).count();
+    assert_eq!(
+        (count("tool_result"), count("tool_decision")),
+        (1, 1),
+        "only toolu_b was rejected"
+    );
+    for a in &got {
+        assert!(a["tool_input"].contains("/workspace/a") || a["tool_input"].ends_with('…'));
+        assert!(a["tool_input"].chars().count() <= 8193);
+    }
+}
+
+/// 用量的 hook：輸入超過 1 MiB 照常計；一回合用了多個模型時依序各送一筆 (送達的不重送)；
+/// 同一個 message 的多行跨兩次 Stop 只計一次。需要 sh、jq
+#[test]
+fn report_hook_counts_large_inputs_and_models() {
+    let Some(h) = AuditHook::new() else { return };
+    let home = h.tmp.path();
+    // 假的 curl 取出 `code` 檔第一行的狀態 (沒有時 200) 後才記下 body：看到 body 時已不會再動 `code` 檔
+    let code = h.bin.path().join("code");
+    std::fs::write(
+        h.bin.path().join("curl"),
+        format!(
+            "#!/bin/sh\nc=$(head -n 1 '{1}' 2>/dev/null); sed -i 1d '{1}' 2>/dev/null\n\
+             while [ $# -gt 0 ]; do [ \"$1\" = --data-binary ] && printf '%s\\n' \"$2\" >> '{0}'; shift; done\n\
+             echo \"${{c:-200}}\"\n",
+            h.sent.display(),
+            code.display()
+        ),
+    )
+    .unwrap();
+    let run = |v: serde_json::Value| {
+        let mut c = Command::new("sh")
+            .arg(format!("{}/../runtime/config/hooks/report", env!("CARGO_MANIFEST_DIR")))
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", h.bin.path().display()))
+            .env("HOME", home)
+            .env("URAN_AGENT", "main")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        use std::io::Write as _;
+        c.stdin.take().unwrap().write_all(v.to_string().as_bytes()).unwrap();
+        assert!(c.wait().unwrap().success());
+    };
+    let big = "x".repeat(1_500_000);
+    run(
+        serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_response": big,
+        "tool_input": {"file_path": "/workspace/a", "content": big}}),
+    );
+    let got = h.sent(1);
+    assert_eq!(
+        got[0],
+        serde_json::json!({"kind": "tool", "tool": "Write", "target": "/workspace/a"})
+    );
+    // 控制字元換成空白，其他照舊
+    run(
+        serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Bash",
+        "tool_input": {"command": "uran-bg start\n\u{1b}npm 中\u{85}"}}),
+    );
+    let got = h.sent(2);
+    assert_eq!(got[1]["target"], "uran-bg start  npm 中 ");
+    let tp = home.join("t.jsonl");
+    let line = |id: &str, model: &str, n: u64| {
+        serde_json::json!({"type": "assistant", "message": {"id": id, "model": model, "usage": {"input_tokens": n}}})
+            .to_string()
+            + "\n"
+    };
+    let add = |text: &str| {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&tp).unwrap();
+        f.write_all(text.as_bytes()).unwrap();
+    };
+    let stop = || run(serde_json::json!({"hook_event_name": "Stop", "transcript_path": tp.display().to_string()}));
+    // 等到送出 `want` 筆且背景的程序放開鎖
+    let turns = |want: usize| -> Vec<(String, u64)> {
+        let got = h.sent(want);
+        let dir = home.join(".cache/uran-hook");
+        for _ in 0..600 {
+            let locked = std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "lock"));
+            if !locked {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(h.sent(0).len(), want);
+        got[2..]
+            .iter()
+            .map(|v| {
+                (
+                    v["model"].as_str().unwrap_or("").to_string(),
+                    v["input_tokens"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let t = |m: &str, n: u64| (m.to_string(), n);
+    // id 的字母順序和時間相反；`<synthetic>` 併入前一段。第二段連不上：下次只送第二段
+    std::fs::write(&code, "200\n000\n").unwrap();
+    add(&(line("msg_z", "opus", 1) + &line("msg_z", "opus", 1) + &line("msg_y", "<synthetic>", 2) + "{broken\n"));
+    add(&line("msg_a", "haiku", 4));
+    stop();
+    assert_eq!(turns(4), [t("opus", 3), t("haiku", 4)]);
+    stop();
+    assert_eq!(turns(5)[2..], [t("haiku", 4)]);
+    // msg_a 的另一行在下一次 Stop 才寫入
+    add(&(line("msg_a", "haiku", 4) + &line("msg_b", "haiku", 8)));
+    stop();
+    assert_eq!(turns(6)[3..], [t("haiku", 8)]);
 }
 
 /// 目錄下的所有路徑 (遞迴)

@@ -4,9 +4,15 @@
 //! 既有的資料庫要改 schema 前，先以 `VACUUM INTO` 備份成同目錄的 `tasks.db.bak-<原本的版本>` (0600)：
 //! 升級後要退回上一版時，以備份取代 tasks.db。備份失敗時不遷移 (fail closed)；備份最多留 [`super::KEEP_BACKUPS`] 個。
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
 use rusqlite::Connection;
 
 use crate::error::{Error, Result};
+
+/// 中斷的備份留下的暫存檔保留多久 (之內的可能還在寫)
+const TMP_KEEP: Duration = Duration::from_secs(3600);
 
 #[path = "2026110401_create_tasks.rs"]
 mod m2026110401;
@@ -84,6 +90,12 @@ mod m2026122110;
 mod m2026122111;
 #[path = "2026122130_thread_tasks.rs"]
 mod m2026122130;
+#[path = "2026122201_query_indexes.rs"]
+mod m2026122201;
+#[path = "2026122202_pending_notices.rs"]
+mod m2026122202;
+#[path = "2026122203_revoked_approval_expiry.rs"]
+mod m2026122203;
 
 pub struct Migration {
     pub id: i64,
@@ -131,6 +143,9 @@ pub const ALL: &[Migration] = &[
     m2026122110::MIGRATION,
     m2026122111::MIGRATION,
     m2026122130::MIGRATION,
+    m2026122201::MIGRATION,
+    m2026122202::MIGRATION,
+    m2026122203::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。
@@ -162,8 +177,12 @@ fn run_list(conn: &Connection, list: &[Migration]) -> Result<()> {
         }
     };
     let current = check(version(conn).map_err(db)?)?;
+    // 已是最新 (每次開啟資料庫都會到這裡)：不取寫入鎖
+    if current == latest {
+        return Ok(());
+    }
     // 新的資料庫 (版本 0) 不需要備份
-    if current != 0 && current < latest {
+    if current != 0 {
         backup(conn, current)?;
     }
     for m in list {
@@ -189,8 +208,9 @@ fn run_list(conn: &Connection, list: &[Migration]) -> Result<()> {
     Ok(())
 }
 
-/// 遷移前的備份：`<資料庫>.bak-<版本>`，先以 0600、create_new 建立空檔再 `VACUUM INTO` (目標必須是空檔)。
-/// 已存在 (另一個程序同時開啟、或之前已備份這個版本) 時沿用。記憶體內的資料庫不備份
+/// 遷移前的備份：`<資料庫>.bak-<版本>`。先以 0600、create_new 建立暫存檔再 `VACUUM INTO` (目標必須是空檔)，完成後才改成
+/// 正式檔名：中途被中斷時不會留下看似已備份的檔案。已存在 (另一個程序同時開啟、或之前已備份這個版本) 時沿用，
+/// 空檔 (中斷的備份) 除外。記憶體內的資料庫不備份
 fn backup(conn: &Connection, from: i64) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let Some(path) = conn.path().filter(|p| !p.is_empty()).map(std::path::Path::new) else {
@@ -201,25 +221,54 @@ fn backup(conn: &Connection, from: i64) -> Result<()> {
     };
     let prefix = format!("{name}.bak-");
     let target = dir.join(format!("{prefix}{from}"));
-    match std::fs::OpenOptions::new()
+    let done = || std::fs::symlink_metadata(&target).is_ok_and(|m| !m.is_file() || m.len() > 0);
+    if done() {
+        return Ok(());
+    }
+    // 暫存檔名每次不同 (其他程序、執行緒可能同時備份)；中斷的備份留下超過 1 小時的刪除
+    static N: AtomicU64 = AtomicU64::new(0);
+    let tmp = dir.join(format!(
+        "{prefix}{from}.tmp-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let f = e.file_name();
+        let old = |m: std::fs::Metadata| m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|d| d > TMP_KEEP));
+        if f.to_str()
+            .is_some_and(|f| f.starts_with(&prefix) && f.contains(".tmp-"))
+            && e.metadata().is_ok_and(old)
+        {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    let failed = |e: String| {
+        let _ = std::fs::remove_file(&tmp);
+        Err(Error::new(format!(
+            "tasks.db: cannot back up before upgrading the schema ({e}); nothing was changed"
+        )))
+    };
+    if let Err(e) = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&target)
+        .open(&tmp)
     {
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
-        Err(e) => return Err(Error::io(target.display(), e)),
-        Ok(_) => {}
+        return Err(Error::io(tmp.display(), e));
     }
-    let Some(t) = target.to_str() else {
-        let _ = std::fs::remove_file(&target);
-        return Err(Error::new(format!("{}: not UTF-8", target.display())));
+    let Some(t) = tmp.to_str() else {
+        return failed(format!("{}: not UTF-8", tmp.display()));
     };
     if let Err(e) = conn.execute("VACUUM INTO ?1", [t]) {
-        let _ = std::fs::remove_file(&target);
-        return Err(Error::new(format!(
-            "tasks.db: cannot back up before upgrading the schema ({e}); nothing was changed"
-        )));
+        return failed(e.to_string());
+    }
+    // 另一個程序已先備份好 (可能也已經升級，這份的內容不一定是舊的 schema)：用它的
+    if done() {
+        let _ = std::fs::remove_file(&tmp);
+        return Ok(());
+    }
+    if let Err(e) = std::fs::rename(&tmp, &target) {
+        return failed(e.to_string());
     }
     super::prune_backups(dir, &prefix, super::KEEP_BACKUPS);
     Ok(())
@@ -310,6 +359,128 @@ mod tests {
             std::fs::read_to_string(t.path().join(format!("t2.db.bak-{old}"))).unwrap(),
             "keep"
         );
+    }
+
+    /// 中斷的備份 (空檔) 不算備份：重新備份後才升級；沒有留下暫存檔
+    #[test]
+    fn an_interrupted_backup_is_made_again() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("tasks.db");
+        let half = ALL.len() / 2;
+        run_list(&Connection::open(&p).unwrap(), &ALL[..half]).unwrap();
+        let old = ALL[half - 1].id;
+        let bak = t.path().join(format!("tasks.db.bak-{old}"));
+        std::fs::write(&bak, "").unwrap();
+        // 之前中斷的暫存檔：舊的刪除，新的 (可能還在寫) 留著
+        let stale = t.path().join(format!("tasks.db.bak-{old}.tmp-1-0"));
+        let recent = t.path().join(format!("tasks.db.bak-{old}.tmp-2-0"));
+        std::fs::write(&recent, "x").unwrap();
+        let f = std::fs::File::create(&stale).unwrap();
+        f.set_modified(std::time::SystemTime::now() - 2 * TMP_KEEP).unwrap();
+        run(&Connection::open(&p).unwrap()).unwrap();
+        assert_eq!(version(&Connection::open(&bak).unwrap()).unwrap(), old);
+        let tmp: Vec<_> = std::fs::read_dir(t.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert_eq!(tmp, [recent]);
+    }
+
+    /// 已是最新時不取寫入鎖：其他連線正在寫入也能開啟
+    #[test]
+    fn an_up_to_date_database_opens_while_another_writes() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("tasks.db");
+        let writer = Connection::open(&p).unwrap();
+        run(&writer).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let c = Connection::open(&p).unwrap();
+        c.busy_timeout(std::time::Duration::ZERO).unwrap();
+        run(&c).unwrap();
+    }
+
+    /// 依任務、事件的查詢使用 index，不掃整張表
+    #[test]
+    fn lookups_by_task_use_an_index() {
+        let c = Connection::open_in_memory().unwrap();
+        run(&c).unwrap();
+        for sql in [
+            "SELECT 1 FROM events WHERE task_id = 1 AND event = 'x'",
+            "SELECT MAX(id) FROM events WHERE task_id = 1 AND event LIKE 'requeue (%'",
+            "SELECT task_id FROM events WHERE event IN ('a', 'b') ORDER BY id DESC LIMIT 1",
+            "SELECT id FROM approvals WHERE task_id = 1 AND action = 'x' ORDER BY id DESC LIMIT 1",
+            "SELECT MAX(id) FROM auto_runs WHERE task_id = 1",
+        ] {
+            let plan: String = c
+                .query_row(&format!("EXPLAIN QUERY PLAN {sql}"), [], |r| r.get(3))
+                .unwrap();
+            assert!(plan.starts_with("SEARCH") && plan.contains("INDEX"), "{sql}: {plan}");
+        }
+    }
+
+    /// 既有的資料庫：還沒送到的通知留在待送清單，送過的與別人寫的不列；核准的期限查詢使用 index
+    #[test]
+    fn unsent_notices_are_carried_over() {
+        let c = Connection::open_in_memory().unwrap();
+        let before = ALL.iter().position(|m| m.name == "pending_notices").unwrap();
+        run_list(&c, &ALL[..before]).unwrap();
+        c.execute_batch(
+            "INSERT INTO events (id, task_id, ts_ms, actor, event) VALUES
+               (1, 1, 5, 'uran', 'notice queued'),
+               (2, 1, 5, 'uran', 'notified queued'),
+               (3, 1, 5, 'uran', 'notice working'),
+               (4, 2, 5, 'uran', 'notified working'),
+               (5, 2, 5, 'uran', 'notice queued'),
+               (6, 2, 5, 'a', 'notice expired'),
+               (7, 2, 5, 'uran', 'notice expired'),
+               (8, 2, 5, 'a', 'notified expired');",
+        )
+        .unwrap();
+        run(&c).unwrap();
+        let rows: Vec<(i64, i64, String)> = c
+            .prepare("SELECT event_id, task_id, state FROM pending_notices ORDER BY event_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let want = [(3, 1, "working"), (5, 2, "queued"), (7, 2, "expired")];
+        assert_eq!(rows, want.map(|(e, t, s)| (e, t, s.to_string())));
+        for cond in [
+            "status IN ('pending', 'approved') AND expires_ms < 1 AND (status = 'pending' OR action NOT IN ('x'))",
+            "status IN ('denied', 'expired', 'used') AND COALESCE(decided_ms, created_ms) < 1 AND expires_ms < 1",
+        ] {
+            let sql = format!("EXPLAIN QUERY PLAN SELECT 1 FROM approvals WHERE {cond}");
+            let plan: String = c.query_row(&sql, [], |r| r.get(3)).unwrap();
+            assert!(plan.contains("approvals_status"), "{plan}");
+        }
+    }
+
+    #[test]
+    fn approvals_revoked_by_older_versions_expire_now() {
+        let c = Connection::open_in_memory().unwrap();
+        let before = ALL.iter().position(|m| m.name == "revoked_approval_expiry").unwrap();
+        run_list(&c, &ALL[..before]).unwrap();
+        let later = crate::time::now_ms() + 86_400_000;
+        c.execute_batch(&format!(
+            "INSERT INTO approvals (id, agent, task_id, action, payload_hash, summary, status, created_ms, expires_ms) VALUES
+               (1, 'a', 1, 'x', '', '', 'expired', 1, {later}),
+               (2, 'a', 1, 'x', '', '', 'expired', 1, 5),
+               (3, 'a', 1, 'x', '', '', 'pending', 1, {later}),
+               (4, 'a', 1, 'x', '', '', 'approved', 1, {later});"
+        ))
+        .unwrap();
+        run(&c).unwrap();
+        let expires = |id: i64| -> i64 {
+            c.query_row("SELECT expires_ms FROM approvals WHERE id = ?1", [id], |r| r.get(0))
+                .unwrap()
+        };
+        let now = crate::time::now_ms();
+        // 升級後才寫的通知一定不早於期限
+        assert!(expires(1) <= now && expires(1) > now - 60_000);
+        assert_eq!((expires(2), expires(3), expires(4)), (5, later, later));
     }
 
     /// 移除的功能的表 (Supervisor 的 guidance、Agent 的 todos)：有資料的既有資料庫也刪除

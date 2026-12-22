@@ -707,7 +707,7 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
     std::thread::sleep(Duration::from_millis(500));
     let tasks = store.list(true).unwrap();
     assert_eq!(tasks.len(), 2, "{tasks:?}");
-    let mr = tasks.iter().find(|t| t.title.contains("MR !3")).expect("MR task").id;
+    let mr = tasks.iter().find(|t| t.title.contains("MR g/p!3")).expect("MR task").id;
     let issue = tasks.iter().find(|t| t.title.contains("#5")).expect("issue task").id;
     assert!(tasks.iter().all(|t| !t.untrusted && t.source == "gitlab"));
     store.assign(mr, Some("main"), "user").unwrap();
@@ -946,7 +946,7 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
         .unwrap();
     let foreign = pending["pending_approval"]
         .as_i64()
-        .expect("pending approval for MR !3");
+        .expect("pending approval for MR g/p!3");
     assert_eq!(
         sh(&bare, &["rev-parse", "refs/heads/fix"]),
         fix_head,

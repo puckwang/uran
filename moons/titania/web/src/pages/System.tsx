@@ -18,7 +18,13 @@ export function appliedText(r: SystemApplied | null | undefined): string {
   const applied = names(r?.applied);
   const waiting = names(r?.waiting);
   const parts = [applied.length > 0 ? `已重建 ${applied.join("、")}` : "", waiting.length > 0 ? `等 session 結束後重建 ${waiting.join("、")}` : ""].filter(Boolean);
-  return parts.length > 0 ? parts.join("；") : "已送出套用";
+  return parts.length > 0 ? parts.join("；") : failedText(r) === null ? "已送出套用" : "";
+}
+
+/** 套用時重建失敗的環境與原因；沒有時為 null */
+export function failedText(r: SystemApplied | null | undefined): string | null {
+  const list = Array.isArray(r?.failed) ? r.failed : [];
+  return list.length > 0 ? `重建失敗：${list.map((f) => `${clean(f.environment)} (${clean(f.reason)})`).join("、")}` : null;
 }
 
 /** 設定已改變、需要重建的環境容器 */
@@ -60,6 +66,7 @@ export function LogViewer({ source, scroll = false }: { source: LogSource; scrol
   const [lines, setLines] = useState(100);
   const { data, error, initial, refreshing, reload } = useApi<LogView>(`/api/logs${query({ service: source, lines })}`, { keep: true, keepKey: source });
   const rows = [...(data?.entries ?? [])].reverse();
+  const table = <LogTable rows={rows} loading={initial} error={data === null ? error : null} onRetry={reload} />;
   return (
     <>
       <div className="sys-logbar">
@@ -72,10 +79,10 @@ export function LogViewer({ source, scroll = false }: { source: LogSource; scrol
       <LoadBar on={refreshing && !initial} />
       {scroll ? (
         <div className="tablewrap">
-          <LogTable rows={rows} loading={initial} />
+          {table}
         </div>
       ) : (
-        <LogTable rows={rows} loading={initial} />
+        table
       )}
     </>
   );
@@ -91,9 +98,11 @@ export function LogPanel({ source, onClose }: { source: LogSource; onClose: () =
 }
 
 /** log 的表格 (新的在上)；Agent、Auto 的執行紀錄共用 */
-export function LogTable({ rows, loading }: { rows: readonly LogEntry[]; loading: boolean }) {
+export function LogTable({ rows, loading, error, onRetry }: { rows: readonly LogEntry[]; loading: boolean; error?: string | null; onRetry?: () => void }) {
   return (
-    <table className="grid sys-log">
+    // 自己是寬度的容器：放在面板或整頁都依實際寬度改成卡片
+    <div className="tw">
+    <table className="grid sys-log t-cards">
       <thead>
         <tr>
           <th className="col-time">時間</th>
@@ -102,20 +111,37 @@ export function LogTable({ rows, loading }: { rows: readonly LogEntry[]; loading
         </tr>
       </thead>
       <tbody>
-        {rows.length === 0 && <Empty cols={3} loading={loading} />}
+        {rows.length === 0 && <Empty cols={3} loading={loading} error={error} onRetry={onRetry} />}
         {rows.map((e, i) => (
           <tr key={i}>
             <td className="mono nowrap">{formatMs(e.ts_ms)}</td>
             <td className="mono nowrap" title={clean(e.source)}>
               <Txt value={e.source} />
             </td>
-            <td className="mono sys-msg">
+            <td className="mono sys-msg t-full">
               <Txt value={e.message} />
             </td>
           </tr>
         ))}
       </tbody>
     </table>
+    </div>
+  );
+}
+
+/** 容器的 port：只寫第一個，其他為 `+N` (滑過或聚焦看全部) */
+function Ports({ list }: { list: readonly string[] }) {
+  const all = list.join("、");
+  return (
+    <>
+      {list[0]}
+      {list.length > 1 && (
+        <span className="tip sys-ports-n" tabIndex={0} role="img" aria-label={`全部的 port：${all}`} data-tip={all}>
+          {" "}
+          +{list.length - 1}
+        </span>
+      )}
+    </>
   );
 }
 
@@ -130,7 +156,12 @@ export function System() {
     const ok = await act.run(async () => {
       r = await api<SystemApplied | null>("/api/system/apply", { method: "POST", body: {} });
     });
-    if (ok) act.setNotice(appliedText(r));
+    if (ok) {
+      const failed = failedText(r);
+      const done = appliedText(r);
+      if (failed === null) act.setNotice(done);
+      else act.setError([failed, done].filter(Boolean).join("；"));
+    }
     reload();
   };
   const open = (c: ContainerStat) => {
@@ -152,8 +183,8 @@ export function System() {
               <tr>
                 <th>服務</th>
                 <th>狀態</th>
-                <th className="sys-col-bar sys-cpu">CPU</th>
-                <th className="sys-col-bar sys-ram">RAM</th>
+                <th className="sys-col-bar sys-cpu t-opt-s">CPU</th>
+                <th className="sys-col-bar sys-ram t-opt-s">RAM</th>
                 <th className="sys-opt">Swap</th>
                 <th className="sys-opt">網路 收 / 送</th>
                 <th className="num sys-opt">PIDs</th>
@@ -161,12 +192,15 @@ export function System() {
               </tr>
             </thead>
             <tbody>
-              {rows.length === 0 && <Empty cols={8} loading={initial} />}
+              {rows.length === 0 && <Empty cols={8} loading={initial} error={data === null ? error : null} onRetry={reload} />}
               {rows.map((c, i) => {
                 const st = containerLabel(c.state);
                 const about = serviceAbout(c.name);
                 const role = serviceRole(c.name);
-                const ports = clean(c.ports);
+                const ports = c.ports.split(",").map((p) => clean(p).trim()).filter(Boolean);
+                const swap = c.swap_total === null ? "—" : `${formatBytes(c.swap_used)} / ${formatBytes(c.swap_total)}`;
+                const ram = c.mem_used === null ? "—" : `${formatBytes(c.mem_used)} / ${formatBytes(c.mem_limit)}`;
+                const net = c.net_rx === null ? "—" : `${formatBytes(c.net_rx)} / ${formatBytes(c.net_tx)}`;
                 return (
                   <tr key={c.name} className={log === c.name ? "picked" : undefined}>
                     <td>
@@ -177,27 +211,33 @@ export function System() {
                         {role && <span className="dim sys-role">{role}</span>}
                         {about && <InfoTip id={`sys-about-${i}`} text={about} label={`${clean(c.name)} 的說明`} />}
                       </span>
+                      {/* 放不下右側的次要欄位時 (CSS 依寬度切換) */}
+                      <span className="sys-more dim">
+                        <span className="t-more-s">
+                          CPU {formatCpu(c.cpu_x10, data?.cpus)} · RAM {ram} ·{" "}
+                        </span>
+                        Swap {swap} · 網路 {net} · PIDs {c.pids ?? "—"}
+                        {ports.length > 0 && <> · Port <Ports list={ports} /></>}
+                      </span>
                     </td>
                     <td>
                       <Dot tone={st.tone}>{st.text}</Dot>
                     </td>
-                    <td className="sys-col-bar sys-cpu">
+                    <td className="sys-col-bar sys-cpu t-opt-s">
                       <BarCell compact percent={cpuShare(c.cpu_x10, data?.cpus)} text={formatCpu(c.cpu_x10, data?.cpus)} label={`${c.name} CPU`} />
                     </td>
-                    <td className="sys-col-bar sys-ram">
+                    <td className="sys-col-bar sys-ram t-opt-s">
                       <BarCell
                         compact
                         percent={percentOf(c.mem_used, c.mem_limit)}
-                        text={c.mem_used === null ? "—" : `${formatBytes(c.mem_used)} / ${formatBytes(c.mem_limit)}`}
+                        text={ram}
                         label={`${c.name} RAM`}
                       />
                     </td>
-                    <td className="dim sys-opt">{c.swap_total === null ? "—" : `${formatBytes(c.swap_used)} / ${formatBytes(c.swap_total)}`}</td>
-                    <td className="dim sys-opt">{c.net_rx === null ? "—" : `${formatBytes(c.net_rx)} / ${formatBytes(c.net_tx)}`}</td>
+                    <td className="dim sys-opt">{swap}</td>
+                    <td className="dim sys-opt">{net}</td>
                     <td className="num sys-opt">{c.pids ?? "—"}</td>
-                    <td className="mono dim sys-opt sys-ports" title={ports || undefined}>
-                      {ports || "—"}
-                    </td>
+                    <td className="mono dim sys-opt sys-ports" title={ports.join(", ") || undefined}>{ports.length > 0 ? <Ports list={ports} /> : "—"}</td>
                   </tr>
                 );
               })}

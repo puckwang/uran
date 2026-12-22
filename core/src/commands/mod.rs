@@ -88,6 +88,19 @@ impl Context {
         })
     }
 
+    /// 取得全域鎖之後重讀設定 (等鎖期間其他指令或 WebUI 可能改過)；改變時重寫 `build/`，容器引擎的變數也重新產生。
+    /// 回傳設定是否改變
+    pub(crate) fn reload(&mut self) -> Result<bool> {
+        let cfg = Config::load(&self.home)?;
+        if cfg == self.cfg {
+            return Ok(false);
+        }
+        assets::write_build_dir(&self.home.build_dir(), &cfg, learn::portia_until(&self.home))?;
+        self.cfg = cfg;
+        self.engine = OnceLock::new();
+        Ok(true)
+    }
+
     pub fn path(&self, rel: impl AsRef<Path>) -> PathBuf {
         self.home.path(rel)
     }
@@ -122,7 +135,7 @@ impl Context {
         if cfg!(test) {
             return Err(crate::error::Error::new("no container engine in unit tests"));
         }
-        let kind = engine::detect(self.cfg.engine, probe_engine)?;
+        let kind = detect_engine(&self.home, self.cfg.engine, probe_engine)?;
         let mut env = compose_env(&self.home, &self.cfg)?;
         // agent.cpus 超過引擎 (Podman machine、Docker Desktop VM) 的 CPU 數時，容器會建立失敗：調降並警告
         if let Some((_, v)) = env.iter_mut().find(|(k, _)| k == "URAN_AGENT_CPUS") {
@@ -301,6 +314,33 @@ pub fn clamp_cpus(configured: &str, available: Option<u32>) -> (String, Option<S
     }
 }
 
+/// 上次啟動服務的容器引擎 (`podman`、`docker`)；`uran down` 時清除
+pub(super) const ENGINE_FILE: &str = "state/engine";
+
+/// [`ENGINE_FILE`] 記錄的引擎；沒有或不認得時為 `None`
+pub(super) fn last_engine(home: &Home) -> Option<engine::Kind> {
+    let name = std::fs::read_to_string(home.path(ENGINE_FILE)).ok()?;
+    [engine::Kind::Podman, engine::Kind::Docker]
+        .into_iter()
+        .find(|k| k.program() == name.trim())
+}
+
+/// 決定引擎：`engine = auto` 而且上次使用的引擎仍可用時沿用它 (容器與 daemon 都在那裡，
+/// 不因另一個引擎後來啟動而換過去)，否則依 [`engine::detect`]
+fn detect_engine(
+    home: &Home,
+    pref: crate::config::EnginePref,
+    probe: impl Fn(engine::Kind) -> engine::Availability,
+) -> Result<engine::Kind> {
+    if pref == crate::config::EnginePref::Auto
+        && let Some(last) = last_engine(home)
+        && probe(last) == engine::Availability::Ready
+    {
+        return Ok(last);
+    }
+    engine::detect(pref, probe)
+}
+
 /// 引擎狀態：`compose version` 可執行才算安裝，且必須是 Docker Compose ([`engine::supported_compose`])；
 /// `info` 在時限內成功才算服務在執行
 /// (Podman machine 停著或 Docker daemon 沒開時 `info` 會失敗或卡住)。
@@ -346,13 +386,13 @@ pub fn run(command: Command) -> Result<ExitCode> {
             cmd: crate::cli::PackageCmd::Learn { .. }
         }
     ) {
-        learn::expire(&ctx);
+        learn::expire(&mut ctx);
         learn::notice(&ctx.home);
     }
     match command {
         Command::Start { rebuild } => {
             agent::ensure_default_agent(&mut ctx)?;
-            services::start(&ctx, rebuild)
+            services::start(&mut ctx, rebuild)
         }
         Command::Stop => services::stop(&ctx),
         Command::Down => services::down(&ctx),
@@ -379,13 +419,19 @@ pub fn run(command: Command) -> Result<ExitCode> {
             modes,
             thread_depth,
             effort,
+            parallel,
+            subagent_model,
+            compact,
             ..
         } if model.is_some()
             || permission_mode.is_some()
             || coordinate.is_some()
             || modes.is_some()
             || thread_depth.is_some()
-            || effort.is_some() =>
+            || effort.is_some()
+            || parallel.is_some()
+            || subagent_model.is_some()
+            || compact.is_some() =>
         {
             agent::set_cli(
                 &mut ctx,
@@ -397,6 +443,9 @@ pub fn run(command: Command) -> Result<ExitCode> {
                     modes: modes.as_deref(),
                     thread_depth,
                     effort: effort.as_deref(),
+                    parallel,
+                    subagent_model: subagent_model.as_deref(),
+                    compact: compact.map(|c| c == "on"),
                 },
             )
         }
@@ -404,7 +453,8 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Forward {
             container_port,
             host_port,
-        } => return forward::run(&ctx, container_port, host_port),
+            env,
+        } => return forward::run(&ctx, &env, container_port, host_port),
         Command::Status => services::status(&ctx),
         Command::Task { cmd } => task::run(&ctx, cmd),
         Command::Approval { cmd } => task::approval(&ctx, cmd),
@@ -447,6 +497,32 @@ pub fn run(command: Command) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `engine = auto`：上次使用的引擎還能用時沿用 (Podman 後來才啟動也不換過去)；不能用、沒有紀錄或明確指定時照偵測規則
+    #[test]
+    fn auto_keeps_the_engine_in_use() {
+        use crate::config::EnginePref;
+        use engine::{Availability::*, Kind};
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        let probe = |podman, docker| {
+            move |k| match k {
+                Kind::Podman => podman,
+                Kind::Docker => docker,
+            }
+        };
+        let auto = |p, d| detect_engine(&home, EnginePref::Auto, probe(p, d)).unwrap();
+        assert_eq!(auto(Ready, Ready), Kind::Podman, "nothing recorded");
+        std::fs::write(home.path(ENGINE_FILE), "docker\n").unwrap();
+        assert_eq!(auto(Ready, Ready), Kind::Docker);
+        assert_eq!(auto(Ready, NotRunning), Kind::Podman);
+        let podman = detect_engine(&home, EnginePref::Podman, probe(Ready, Ready));
+        assert_eq!(podman, Ok(Kind::Podman), "explicit setting wins");
+        for bad in ["", "Docker", "docker x", "../podman"] {
+            std::fs::write(home.path(ENGINE_FILE), bad).unwrap();
+            assert_eq!(last_engine(&home), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn agent_cpus_are_clamped_to_the_engine() {

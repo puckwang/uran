@@ -51,7 +51,7 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 
 | 模組 | 職責 |
 |---|---|
-| `main` | 讀設定、啟動 server、graceful shutdown |
+| `main` | 讀設定、啟動 server、停止 (有期限)、`health` 子指令 |
 | `config` | TOML 設定 |
 | `proxy` | 共通轉發流程 |
 | `policy` | 白名單與 `*` 比對 |
@@ -116,10 +116,14 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 | 偽造 Host header | `enforce` 模式要設定 `public_url` |
 | 偽造稽核 IP | 要開啟 `trust_forwarded`，且只取 `X-Forwarded-For` 最後一個值 |
 | 資源耗盡 | metadata 上限 64 MB |
-| | 同時最多 32 份 metadata |
-| | 上游讀取逾時 60 秒 |
+| | 同時最多 48 份 metadata，由送出上游請求到送完給客戶端；每個來源 IP 32 份、每個上游 40 份、同一來源對同一上游 24 份，等不到 (300 秒) 時回 503 |
+| | 上游讀取逾時 60 秒；一份 metadata 最多讀 300 秒 |
+| | 連線：每個來源 IP 2048 條、全部 8192 條，超過時直接關閉；容器的 fd 上限 20480 (`runtime/compose.yml`)，大於連線與上游連線的總和 |
+| | 上游與客戶端都只用 HTTP/1.1：每個下載各用一條上游連線，不讀內容的客戶端不會停住別人的下載 |
+| | 連線期限：送出請求 60 秒、閒置 300 秒、不讀回應 120 秒 |
+| | 容器記憶體上限 4 GB (`runtime/compose.yml`) |
 | | 稽核佇列見[輸出](audit-log.md#輸出) |
-| 竄改套件檔 | 套件檔一律原樣串流，不做網址改寫 |
+| 竄改套件檔 | 套件檔一律原樣串流，不改寫網址，也不依 `Content-Encoding` 解壓 |
 | 稽核遺漏 | 見[稽核紀錄的輸出](audit-log.md#輸出) |
 | 網址未改寫 | `enforce` 模式下，metadata 不是 UTF-8 時回 502 |
 | 編碼的 `/` | NuGet 索引與 PyPI 相對連結的路徑，任一段解碼後可疑或含 `/` 就視為無法辨識 |
@@ -167,8 +171,8 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 | `upstreams`：公有上游排在私有之前 | 任何人可在公有 registry 註冊同名套件取代私有套件 |
 | | 順序由設定者負責 |
 | `upstreams`：上游以 404 回應驗證失敗或權限不足 | 無法與「沒有這個套件」區分，會往下一個上游查 |
-| `upstreams`：有兩個以上的上游 | 擁有者不快取 |
-| | 套件檔與版本 metadata 的每個請求，都重新對排在前面的上游各探測一次 metadata |
+| `upstreams`：有兩個以上的上游 | 套件檔與版本 metadata 的每個請求，都先對排在前面的上游各探測一次 metadata |
+| | 「有這個套件」快取 60 秒；「沒有」與錯誤不快取，私有上游新增套件後立即以它為準 |
 | | 延遲與上游負載隨上游數與檔案數增加 |
 | `upstreams`：npm 的索引 API 只有 `-/ping` | `npm search`、`npm whoami`、`npm dist-tag ls` 等不可用 |
 | | 安裝不受影響 |

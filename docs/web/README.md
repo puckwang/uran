@@ -87,11 +87,18 @@ uran start
 | 同一帳號第 n 次連續失敗，n ≥ 5 | 等 2^(n-5) 秒，最多 300 秒 |
 | 等待期間 | 429 |
 | 閒置超過 [`web.idle_minutes`](../configuration.md#web)、登入滿 [`web.max_hours`](../configuration.md#web) | 401，回登入頁 |
+| | 頁面有未儲存的修改時留在該分頁的記憶體，以重新登入的畫面蓋住，期間不顯示頁面內容 |
+| | 輸入中的 Secret、私有 registry 憑證立即從頁面與記憶體清掉，重新登入的畫面會說明 |
+| | 同一個帳號登入後接著編輯，焦點回到原本的欄位；換帳號時清除。留言與對話的草稿相同 |
+| | 一個分頁登入後，其他停在登入畫面的分頁一起恢復 (先確認是同一個帳號) |
+| | 不延長 session，草稿不寫入瀏覽器的儲存空間 |
 | | 以 wall clock 計時，主機睡眠的時間也算 |
 | | 時鐘倒退到登入或最後操作之前時失效 |
 | 背景請求 | 帶 `X-Uran-Poll: 1`，不算操作 |
 | | [即時更新](#即時更新)的串流不論有沒有帶，都不算操作 |
-| 登出 | 刪除 session，回 `Clear-Site-Data: "cache", "storage"` |
+| 登出 | 有未儲存的修改時先確認 |
+| | 刪除 session，回 `Clear-Site-Data: "cache", "storage"` |
+| | 清除同一個瀏覽器所有分頁的草稿 (以 BroadcastChannel 通知，不含資料) |
 | titania 重啟、帳號或密碼雜湊改變 | 所有 session 失效 |
 | session 超過 32 個 | 最舊的失效，記 `web_logout`、`reason: evicted` |
 
@@ -114,17 +121,17 @@ uran start
     - leader 關閉時鎖釋放，下一個分頁接手並立即重新連線
     - 瀏覽器沒有 Web Locks 或 BroadcastChannel 時，每個分頁自己連線
     - 隱藏的分頁不訂閱，回到前景時重新加入；leader 隱藏時仍替其他分頁連線
-    - 例外：開啟核准通知 (設定 → 一般) 時，隱藏的分頁每 60 秒以 `GET /api/overview` (帶 `X-Uran-Poll: 1`，不延長閒置時間) 讀待核准數，增加時發通知
+    - 例外：開啟核准通知 (設定 → 一般) 時，隱藏的分頁每 60 秒以 `GET /api/overview` (帶 `X-Uran-Poll: 1`，不延長閒置時間) 讀待核准數，更新分頁標題，增加時發通知
     - 連不上 (網路錯誤或 5xx) 時頂端顯示斷線與重試的秒數
     - 瀏覽器 15 秒不讀取時結束
 - **第一次載入、重新整理按鈕**：用一般的 `GET`，算使用者操作
 - **topic**：下表 `GET` API 的路徑加查詢字串，例如 `/api/logs?service=egress&lines=100`
     - 查詢參數的檢查同該 API
     - 每條 1–32 個，完全相同的重複時 400
-- **抓取間隔**：`/api/approvals`、`/api/pending`、`/api/tasks`、`/api/chats`、`/api/chats/events`：3 秒
+- **抓取間隔**：`/api/approvals`、`/api/notices`、`/api/pending`、`/api/tasks`、`/api/chats`、`/api/chats/events`、`/api/chats/threads`：3 秒
     - `/api/gitlab/mine`、`/api/gitlab/watch`：60 秒
     - 其他：10 秒
-    - WebUI 的寫入成功後，所有 topic 立即重取
+    - WebUI 的寫入成功或逾時 (504) 後，所有 topic 立即重取；逾時或瀏覽器斷線後 core 才完成的，完成時再重取
     - 同時最多 4 個，core 的 8 個名額至少留一半給使用者
 - **session**：每秒重新檢查 session 與 CSRF token，失效時結束串流
     - 不延長閒置時間，不記 `web_view`
@@ -136,11 +143,13 @@ uran start
 
 | API | 查詢參數 |
 |---|---|
-| `/api/overview`、`/api/agents`、`/api/agents/usage`、`/api/system`、`/api/auto`、`/api/environments`、`/api/forwards`、`/api/forwards/ports`、`/api/mirrors`、`/api/pending`、`/api/quota`、`/api/learn` | 無 |
+| `/api/overview`、`/api/agents`、`/api/agents/usage`、`/api/system`、`/api/auto`、`/api/environments`、`/api/forwards`、`/api/forwards/ports`、`/api/mirrors`、`/api/pending`、`/api/quota`、`/api/learn`、`/api/terms`、`/api/notices` | 無 |
 | `/api/tasks` | `status`、`q` |
 | `/api/approvals`、`/api/chats` | `status` |
 | `/api/chats/events` | `id`、`after` |
-| `/api/dashboard` | `range` |
+| `/api/chats/threads` | `id` |
+| `/api/dashboard`、`/api/usage` | `range` |
+| `/api/usage/session` | `agent`、`session` |
 | `/api/gitlab/mine` | `tab` |
 | `/api/gitlab/watch` | 無 |
 | `/api/logs` | `service`、`lines` |
@@ -217,7 +226,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 |---|---|---|
 | 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations` | 直接寫入，放寬的也不另外確認 |
 | | `gitlab.*`，`gitlab.url` 除外 | |
-| | `auto.duration_minutes`、`db.enabled`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes` | |
+| | `db.enabled`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes` | |
 | 待確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](../cli/README.md#uran-confirm) 才套用；`config.get` 回傳提議的值 (遮蔽秘密) |
 | | | 與目前值相同時不建提案，包括未設定時恢復預設 |
 | 唯讀 | `web.enabled`、`web.port`、`web.hostname`、`web.user`、`agent.apt_packages` | 只顯示目前值 |
@@ -240,7 +249,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
     - 綁定提出時該鍵的有效值 (套用預設值後)，之後該鍵改變就作廢；其他設定的變更、預設值的寫出不影響
     - 套用或拒絕後刪除
     - 不含 Secret
-- **Secret**：只接受上面 4 個名稱，`db-*`、`web-password` 拒絕
+- **Secret**：只接受 `anthropic-api-key`、`claude-oauth-token`、`github`、`gitlab-bot-token`，`db-*`、`web-password` 拒絕
     - 私有 registry 的憑證 `registry-<名稱>` 只在新增 registry 時寫入
     - 已設定的也直接覆蓋
     - 不能刪除、不能讀出
@@ -265,6 +274,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 |---|---|
 | 查看狀態、Agent、任務、核准、稽核、設定、白名單、秘密是否已設定、版本 | `status`、`agents.list`、`tasks.list`、`approvals.list`、`audit.query`、`config.get`、`network.list`、`packages.list`、`secrets.status`、`version`、`terms.get`、`config.check` (只模擬，不寫入) |
 | 新增、取消任務、送回佇列、重新開啟、指定 MR、批次分派、轉移 | `tasks.add`、`tasks.cancel`、`tasks.requeue`、`tasks.reopen`、`tasks.mr`、`tasks.dispatch`、`tasks.transfer` |
+| 回答 Agent 的提問 (`ask_human`) | `tasks.answer` |
 | 核准、拒絕，核准回覆時送出編輯後的內容 | `approvals.decide` |
 | 查看 Agent 提出的回覆 | `approvals.reply` |
 | 查看 MR 任務上 bot 的 draft note | `tasks.drafts` |
@@ -276,6 +286,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 查看系統、Agent 的資源與程序 | `system.stats`、`agents.usage` |
 | 查看任務詳情、任務回合的狀態 | `tasks.detail`、`auto.status` |
 | 查看稽核摘要與紀錄、主機稽核篩選 | `audit.summary`、`audit.records`、`audit.host` |
+| 查看通知 | `notices.list` |
 | 查看待處理、log、學習模式狀態與學到的套件 | `pending.list`、`logs.get`、`learn.status`、`learn.review` |
 | 查看 Agent 的設定與用量、Environment、mirror | `agents.get`、`environments.list`、`mirrors.list` |
 | 刪除沒有使用的 mirror | `mirrors.delete` |
@@ -309,7 +320,6 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 - 放寬的操作：重新開啟任務、讓 Agent 修改、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移。
 - 放寬的 Environment 修改，稽核記 `loosening: true`。
 - 沒有套用提案的 op。
-- `auto.start` 沒有指定任務或類型的參數。
 - 只在 CLI 的操作：啟動停止整套服務、套用提案、刪除秘密、WebUI 與 db 的密碼、WebUI 的自備憑證 `uran web cert`、唯讀的鍵、從主機上的路徑加入 skill、rule、plugin 等、終端機…
 
 ### WebUI 的稽核
@@ -361,7 +371,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 來源 | 判斷 |
 |---|---|
 | WebUI | `via: web` 或 `web_*` |
-| daemon | actor 不是 `user` 的任務轉換 |
+| daemon | `via` 為 `agent`、`mcp` (agent 以 MCP tool 做的) 或 `daemon`、actor 不是 `user` 的任務轉換、GitLab 類別的事件 |
 | CLI | 其他 |
 
 ## 設定與資料
@@ -404,7 +414,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 - Tool 頁的 Task、Agent 只顯示 `description`、`subagent_type`，不含給 subagent 的 prompt。
 - `logs.get` 的 `daemon` log 含主機路徑，只遮蔽秘密。
 - 其他回給 titania 的錯誤不含主機路徑。
-- 清單只回最新 200 筆，合計約 768 KiB 內。
+- 清單只回最新 200 筆，合計約 768 KiB 內。等待中的核准全部列出，放不下時縮短摘要並標示，全文以 `uran approval list` 看。
 - 清單中的內文截到 1000 個字元。
 - Agent 的用量來自 hook 的回報，agent 可以偽造或不送，見[用量回報](../tasks.md#用量回報-hook)。
 - 學習模式的審查沒有相依關係的分組，因為 Portia 不記錄 metadata 中的相依。

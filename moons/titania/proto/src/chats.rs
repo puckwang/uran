@@ -381,6 +381,9 @@ pub struct ChatEvent {
     /// tool 的輸入 (JSON 文字)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
+    /// `tool_use`、`tool_result`：呼叫的 id，結果依它接到呼叫 (之前記錄的事件沒有)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
     /// tool 的結果是錯誤、回合失敗、權限詢問被拒絕
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub error: bool,

@@ -2,6 +2,8 @@
 // 鍵與型別與 moons/titania/proto/src/settings.rs 的 SETTINGS 相同；能不能改 (writable) 以伺服器為準。
 
 import type { ConfigChange, ConfigEntry, SettingValue } from "../api/types";
+import type { Clash } from "../components/Conflict";
+import { conflicts, type ServerDraft } from "./serverDraft";
 import { checkText, type Check } from "./validate";
 
 export type FormSection = "general" | "agent" | "queue" | "gitlab" | "gitlab-mr" | "gitlab-push" | "permissions" | "db" | "webui";
@@ -338,11 +340,11 @@ export const HELP: Record<string, string> = {
   "gitlab.issue.trigger_users": "Issue 的觸發者；有設定時取代 GitLab 的觸發者 (沒有人：在終端機設為空字串)。清空為沿用。",
   "gitlab.issue.trusted_users": "Issue 的信任的使用者 (內容可信、只當參考)；有設定時取代 GitLab 信任的使用者。清空為沿用。",
   "gitlab.force_push": "不是 fast-forward 的 push：禁止、詢問 (每次經 uran 核准，綁定新舊 commit) 或允許。容器內的 git push --force 也依此設定。預設詢問；放寬需確認。",
-  "gitlab.force_push_branches": "可以 force push 的分支 pattern (* 為萬用字元，仍須符合分支前綴)。空白為只有 bot 的分支 (分支前綴*)。",
+  "gitlab.force_push_branches": "可以 force push 的分支 pattern (* 為萬用字元，不限於分支前綴)。空白為只有分支前綴與其他分支前綴的分支。",
   "agent.audit_source": "稽核紀錄 (Tool、Prompt、拒絕的操作) 的來源。預設 OpenTelemetry；組織的 Claude Code 設定以自己的 OTel 變數蓋掉 uran 的時候改用 Hook。Hook 的拒絕由事件推得，使用者拒絕的在下一個 prompt 才送出；改為 Hook 屬於放寬。重建 agent 容器後生效 (系統 → 套用)。",
-  "agent.git_discard": "容器內丟棄未提交變更的 git reset --hard、git clean -fd：禁止、詢問或允許。預設詢問 (auto 為 headless，等於禁止)。重建 agent 容器後生效 (系統 → 套用)。",
-  "gitlab.branch_prefix": "agent 只能 push 這個前綴 (或「其他分支前綴」) 的分支。預設 uran/。",
-  "gitlab.extra_branch_prefixes": "除了「分支前綴」以外也允許 push 的前綴 (例：fix/、feat-)，一行一個，最多 10 個，規則同分支前綴。增加會放寬，需確認。",
+  "agent.git_discard": "容器內丟棄未提交變更的 git reset --hard、git clean -fd：禁止、詢問或允許。預設詢問 (任務回合在對話中詢問你；不受信任的任務等於禁止)。重建 agent 容器後生效 (系統 → 套用)。",
+  "gitlab.branch_prefix": "這個前綴 (或「其他分支前綴」) 的既有分支視為 uran 的，agent 可直接 push。不限制新分支的名稱；其他既有分支依「Push 到別人的分支」。預設 uran/。",
+  "gitlab.extra_branch_prefixes": "除了「分支前綴」以外也視為 uran 的分支前綴 (例：fix/、feat-)，一行一個，最多 10 個，規則同分支前綴。增加會放寬，需確認。",
   "gitlab.comment_visibility": "留言為內部 (只有專案成員看得到) 或公開。預設內部。下次啟動生效。",
   "gitlab.comment_prefix": "加在 agent 的留言與回覆、送出審查的總結、MR 描述之前 (一行，最多 255 字；{agent} 換成 Agent 名稱；可用 sub、sup、b、i、em、strong、small、br 標籤，例：<sub>此內容由 {agent} 產生。</sub>)。不能以 / 開頭 (quick action)，不能有 @mention 與圖片。空白為不加。下次啟動生效。",
   "gitlab.comment_suffix": "加在上述內容之後，規則同留言前綴。空白時 MR 描述仍以「由 uran agent 產生」結尾。下次啟動生效。",
@@ -364,6 +366,7 @@ export const HELP: Record<string, string> = {
  */
 export const START_KEYS: ReadonlySet<string> = new Set([
   "workspace",
+  "engine",
   "agent.memory",
   "agent.cpus",
   "agent.git_user_name",
@@ -502,6 +505,23 @@ function same(kind: Kind, a: string | boolean, b: string | boolean): boolean {
 /** 有修改的列 (只看可寫的鍵) */
 export function changedRows(groups: Group[], writable: (key: string) => boolean, base: Draft, draft: Draft): Row[] {
   return rowsOf(groups).filter((r) => rowKeys(r).every(writable) && r.key in draft && !same(r.kind, base[r.key] ?? "", draft[r.key]!));
+}
+
+/** 草稿的值給人看的文字 (選項用名稱、清單以頓號分隔) */
+export function draftText(kind: Kind, v: string | boolean): string {
+  if (kind.t === "bool") return v === true ? "開啟" : "關閉";
+  const s = String(v);
+  const options: readonly { value: string; label: string }[] = kind.t === "perm" ? PERM_OPTIONS : kind.t === "choice" || kind.t === "subset" ? kind.options : [];
+  const name = (x: string) => options.find((o) => o.value === x)?.label ?? x;
+  return kind.t === "list" || kind.t === "subset" ? splitList(s).map(name).join("、") : name(s);
+}
+
+/** 要儲存的列中，編輯期間已在別處改成其他值的 (`server` 為剛讀到的設定) */
+export function configClash(rows: readonly Row[], form: ServerDraft<Draft>, server: Draft): Clash[] {
+  const keys = conflicts(form, server);
+  return rows
+    .filter((r) => keys.includes(r.key) && !same(r.kind, form.draft[r.key]!, server[r.key]!) && !same(r.kind, form.base[r.key] ?? "", server[r.key]!))
+    .map((r) => ({ label: r.label, theirs: draftText(r.kind, server[r.key]!), mine: draftText(r.kind, form.draft[r.key]!) }));
 }
 
 /** 要送出的變更；有欄位不合格時回各欄位的錯誤 */

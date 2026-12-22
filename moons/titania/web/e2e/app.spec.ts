@@ -256,7 +256,7 @@ test("含 HTML、bidi、零寬字元的任務標題只顯示成文字", async ({
   await expect(cell).toHaveCount(1);
   const text = await cell.locator("td").nth(2).innerText();
   expect(text).toBe("<img src=x onerror=alert(1)> �gnp.exe�尾");
-  expect(text).not.toMatch(/[‪-‮⁦-⁩​-‍⁠﻿]/);
+  expect(text).not.toMatch(/[\u202a-\u202e\u2066-\u2069\u200b-\u200d\u2060\ufeff]/);
   // 不會產生 <img>，也沒有 alert
   expect(await page.locator("main img, main script").count()).toBe(0);
 
@@ -289,7 +289,7 @@ test("任務：前端檢查、新增、取消", async ({ page }) => {
   await page.goto("/#/tasks");
   await page.getByRole("button", { name: "新增" }).click();
   const dialog = page.getByRole("dialog", { name: "新增任務" });
-  await dialog.getByLabel("標題").fill("含‮的標題");
+  await dialog.getByLabel("標題").fill("含\u202e的標題");
   await dialog.getByRole("button", { name: "新增" }).click();
   await expect(dialog.getByRole("alert")).toHaveText("不可包含 bidi 控制字元");
 
@@ -514,6 +514,13 @@ test("設定：網路與套件白名單", async ({ page }) => {
   await expect(row).toContainText("含子網域");
   await row.getByRole("checkbox").check();
   await page.getByRole("button", { name: "移除" }).click();
+  // 先確認 (列出名稱)；取消時不送出
+  const removing = page.getByRole("dialog", { name: "移除網域" });
+  await expect(removing.locator(".risk-facts")).toContainText(".pypi.org");
+  await removing.getByRole("button", { name: "取消" }).click();
+  await expect(row).toBeVisible();
+  await page.getByRole("button", { name: "移除" }).click();
+  await removing.getByRole("button", { name: "移除" }).click();
   await expect(row).toHaveCount(0);
   // 現在不能加入的網域 (舊版加入的) 也能移除：前端不做網域規則檢查，原樣送出
   // 名稱篩選
@@ -525,6 +532,7 @@ test("設定：網路與套件白名單", async ({ page }) => {
   const legacy = page.locator("table.grid tbody tr").filter({ hasText: "host.docker.internal" });
   await legacy.getByRole("checkbox").check();
   await page.getByRole("button", { name: "移除" }).click();
+  await removing.getByRole("button", { name: "移除" }).click();
   await expect(legacy).toHaveCount(0);
 
   await page.getByRole("link", { name: "套件白名單" }).click();
@@ -611,6 +619,9 @@ test("設定：網路與套件白名單", async ({ page }) => {
   const removeBefore = await posts("/api/settings/packages/remove");
   const rm = page.waitForRequest((r) => r.url().endsWith("/api/settings/packages/remove"));
   await page.getByRole("button", { name: "移除" }).click();
+  const removingPkg = page.getByRole("dialog", { name: "移除套件" });
+  await expect(removingPkg.locator(".risk-facts")).toContainText("pylib1");
+  await removingPkg.getByRole("button", { name: "移除" }).click();
   const names = ((await rm).postDataJSON() as { packages: { ecosystem: string; name: string }[] }).packages.map((p) => p.name);
   expect(names).toEqual(expect.arrayContaining(["pylib1", "pylib2"]));
   await expect(rows).toHaveCount(6);
@@ -936,8 +947,15 @@ test("即時更新：每個分頁一條串流 (帶 X-Uran-Poll: 1)，不再輪�
   const first = (await requests(page)).filter((r) => r.path === "/api/overview");
   expect(first.every((r) => r.poll === false)).toBe(true);
   // 之後的更新只經一條串流 (POST、帶 X-Uran-Poll)：不再定時 GET
-  await page.clock.runFor(100);
-  await expect.poll(async () => (await requests(page)).filter((r) => r.path === "/api/stream").length).toBe(1);
+  // 總覽讀到後 widget 才加上自己的訂閱而重新連線：等訂閱齊了，同時仍只有一條
+  const streams = async () => (await (await page.request.get("/__e2e/streams")).json()) as { open: number; last: string[] };
+  await expect
+    .poll(async () => {
+      await page.clock.runFor(100);
+      return (await streams()).last.some((t) => t.startsWith("/api/logs?"));
+    })
+    .toBe(true);
+  await expect.poll(async () => (await streams()).open).toBe(1);
   expect((await requests(page)).filter((r) => r.path === "/api/stream").every((r) => r.method === "POST" && r.poll === true)).toBe(true);
   await requests(page, true);
   await page.clock.runFor(30_000);
@@ -1404,9 +1422,9 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   expect(await trusted.evaluate((e) => e.tagName)).toBe("TEXTAREA");
   await trusted.fill("alice bob carol");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
-  // 儲存成功：GitLab 的設定由 core daemon 啟動時讀入，提示 uran start
-  await expect(page.getByRole("status")).toHaveText("已儲存；需要在終端機執行 uran start 才會生效");
-  await expect(page.getByRole("note")).toHaveText("需要在終端機執行 uran start 才會生效：GitLab 觸發者。");
+  // 儲存成功：GitLab 的設定由 core daemon 啟動時讀入，提示 uran start (收緊的立即生效)
+  await expect(page.getByRole("status")).toHaveText("已儲存；收緊的立即生效，其他在終端機執行 uran start 後生效");
+  await expect(page.getByRole("note")).toHaveText("收緊的變更立即生效；其他需要在終端機執行 uran start 才會生效：GitLab 觸發者。");
   await expect(trusted).toHaveValue("alice\nbob\ncarol");
   // 鈴鐺的待處理也列出 (core 比對執行中的 daemon 讀入的設定)；沒有按鈕 (要在終端機執行)
   await page.getByRole("banner").getByRole("button", { name: /^待處理/ }).click();
@@ -1674,7 +1692,7 @@ test("設定：GitLab 的相關 MR 上限 (說明、伺服器拒絕範圍外的�
   const input = page.getByLabel("相關 MR 上限");
   await expect(input).toHaveValue("5");
   await row.getByRole("button", { name: "說明" }).hover();
-  await expect(page.getByRole("tooltip")).toContainText("每次請求都要核准");
+  await expect(page.locator(".tip-layer")).toContainText("每次請求都要核准");
   await expect(page.locator("main")).not.toContainText("--yes");
   const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
   await input.fill("21");
@@ -1708,7 +1726,7 @@ test("設定 → 資料庫：轉送到主機 (預設關閉；db 停用時不能�
   await expect(card).not.toContainText("轉送中");
   // 說明在 ⓘ，不顯示密碼
   await card.getByRole("button", { name: "說明" }).hover();
-  await expect(page.getByRole("tooltip")).toContainText("uran db url");
+  await expect(page.locator(".tip-layer")).toContainText("uran db url");
   await expect(card).not.toContainText("password");
   // 啟用 db
   const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
@@ -1803,7 +1821,7 @@ test("勾選後表格列不跑版：仍是表格列，儲存格與表頭對齊",
   await login(page);
   for (const route of ["/#/tasks", "/#/settings/packages", "/#/settings/network"]) {
     await page.goto(route);
-    const row = page.locator("tbody tr").first();
+    const row = page.locator("tbody tr").filter({ has: page.locator("input[type=checkbox]:enabled") }).first();
     await row.locator("input[type=checkbox]").check();
     await expect(row).toHaveClass(/picked/);
     expect(await row.evaluate((r) => getComputedStyle(r).display), route).toBe("table-row");

@@ -3,6 +3,7 @@
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::net::{IpAddr, SocketAddr};
+use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,8 +14,8 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header::{
-    ACCEPT, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, HOST, IF_MODIFIED_SINCE,
-    IF_NONE_MATCH, LAST_MODIFIED, LOCATION, USER_AGENT,
+    ACCEPT, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, HOST,
+    IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, LOCATION, USER_AGENT,
 };
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, request::Parts};
 use axum::response::{IntoResponse, Response};
@@ -27,8 +28,10 @@ use url::Url;
 use crate::adapters::{Adapter, Ecosystem, Hosts, Kind, Target, decode, npm::Npm, nuget, nuget::Nuget, pypi::Pypi};
 use crate::audit::{Audit, Event};
 use crate::config::{Config, EcoConfig};
+use crate::conn::Peer;
 use crate::policy::{Decision, Mode, Policy};
-use crate::upstream::{Fail, Res, Upstream};
+use crate::slots::{Slot, Slots};
+use crate::upstream::{Fail, Res, Upstream, client};
 
 /// 上游連線逾時
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -36,8 +39,8 @@ pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// metadata 需整份讀入改寫，設上限防止記憶體耗盡
 const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
-/// 同時讀入記憶體的 metadata 數量上限；最壞情況約 32 × 64 MB
-const MAX_CONCURRENT_METADATA: usize = 32;
+/// 讀完一份 metadata 的期限 (同 npm 預設的 fetch-timeout)：上游一直慢慢送也不會無限期佔住名額
+const METADATA_DEADLINE: Duration = Duration::from_secs(300);
 
 /// 轉發給上游的請求 header
 pub(crate) static FORWARD_REQUEST: [axum::http::HeaderName; 4] = [ACCEPT, USER_AGENT, IF_NONE_MATCH, IF_MODIFIED_SINCE];
@@ -81,7 +84,9 @@ pub struct AppState {
     entries: Vec<Entry>,
     client: reqwest::Client,
     audit: Audit,
-    metadata_slots: tokio::sync::Semaphore,
+    /// 不解壓的 client (套件檔)
+    raw: reqwest::Client,
+    metadata_slots: Slots,
     public_url: Option<String>,
     trust_forwarded: bool,
 }
@@ -99,15 +104,6 @@ impl AppState {
             }
             tracing::warn!("server.public_url is not set; rewritten URLs follow the client's Host header");
         }
-
-        // DNS 解析剔除本機與 metadata 的位址 (見 `resolve`)
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(std::sync::Arc::new(crate::resolve::Guarded))
-            .connect_timeout(CONNECT_TIMEOUT)
-            .read_timeout(READ_TIMEOUT)
-            .build()
-            .map_err(|e| format!("cannot build http client: {e}"))?;
 
         let mut entries = Vec::new();
         for (eco, c) in [
@@ -136,9 +132,10 @@ impl AppState {
 
         Ok(Self {
             entries,
-            client,
+            client: client(None, true)?,
+            raw: client(None, false)?,
             audit,
-            metadata_slots: metadata_slots(),
+            metadata_slots: Slots::default(),
             public_url: cfg
                 .server
                 .public_url
@@ -170,20 +167,38 @@ impl AppState {
     }
 
     /// 以請求的基本資訊建立稽核紀錄。
-    fn event(&self, parts: &Parts) -> Event {
+    fn event(&self, parts: &Parts) -> Pending {
         let user_agent = parts
             .headers
             .get(USER_AGENT)
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
         let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
-        Event::new(
+        let event = Event::new(
             request_id(),
             self.client_ip(parts),
             user_agent,
             parts.method.as_str(),
             path,
-        )
+        );
+        Pending {
+            event: Some(event),
+            audit: self.audit.clone(),
+        }
+    }
+
+    /// 可能要整份讀入的請求 (套件檔與 HEAD 以外) 的名額。送出上游請求之前取得：排隊時不佔上游的連線，
+    /// 也不會讓已收到 header 的回應閒置到逾時。
+    async fn metadata_slot(&self, parts: &Parts, kind: Kind, url: &Url) -> Result<Option<Slot>, &'static str> {
+        if kind == Kind::Download || parts.method == Method::HEAD {
+            return Ok(None);
+        }
+        let client = Self::peer_ip(parts).map_or_else(|| "unknown".to_string(), |ip| ip.to_canonical().to_string());
+        let slot = self.metadata_slots.acquire(&client, url.authority()).await;
+        if slot.is_none() {
+            tracing::warn!(%url, "too many metadata requests are waiting");
+        }
+        slot.map(Some).ok_or("metadata-busy")
     }
 
     /// TCP 連線的來源位址 (不看 header)
@@ -192,12 +207,7 @@ impl AppState {
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|c| c.0)
-            .or_else(|| {
-                parts
-                    .extensions
-                    .get::<ConnectInfo<crate::tls::TlsPeer>>()
-                    .map(|c| c.0.0)
-            })
+            .or_else(|| parts.extensions.get::<ConnectInfo<Peer>>().map(|c| c.0.addr))
             .map(|a| a.ip())
     }
 
@@ -214,17 +224,8 @@ impl AppState {
         {
             return ip.to_string();
         }
-        parts
-            .extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|c| c.0)
-            .or_else(|| {
-                parts
-                    .extensions
-                    .get::<ConnectInfo<crate::tls::TlsPeer>>()
-                    .map(|c| c.0.0)
-            })
-            .map(|a| a.ip().to_string())
+        Self::peer_ip(parts)
+            .map(|ip| ip.to_string())
             .unwrap_or_else(|| "unknown".into())
     }
 }
@@ -353,33 +354,45 @@ async fn healthz(State(st): State<Arc<AppState>>) -> (StatusCode, &'static str) 
     }
 }
 
-/// 轉發流程：准入 → 請求上游 → 回應。每條路徑都會留下一筆稽核紀錄。
+/// 轉發流程：准入 → 請求上游 → 回應。每條路徑 (含中途斷線) 都會留下一筆稽核紀錄。
 async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
+    let _busy = parts.extensions.get::<ConnectInfo<Peer>>().map(|c| c.0.begin());
     let mut ev = st.event(&parts);
     let (entry, rest) = match enter(&st, &parts, &mut ev) {
         Ok(entered) => entered,
-        Err((status, reason)) => return deny(&st.audit, ev, status, reason),
+        Err((status, reason)) => return deny(ev, status, reason),
     };
     if !entry.upstreams.is_empty() {
         return proxy_ordered(&st, entry, &parts, rest, ev).await;
     }
     let url = match admit(entry, rest, &parts, &mut ev) {
         Ok(url) => url,
-        Err((status, reason)) => return deny(&st.audit, ev, status, reason),
+        Err((status, reason)) => return deny(ev, status, reason),
     };
 
-    let mut req = st.client.request(parts.method.clone(), url.clone());
+    let slot = match st.metadata_slot(&parts, ev.kind, &url).await {
+        Ok(slot) => slot,
+        Err(reason) => return finish(ev, StatusCode::SERVICE_UNAVAILABLE, reason),
+    };
+    let mut req = if ev.kind == Kind::Download {
+        // 上游把 .tgz 標成 `Content-Encoding: gzip` 時也不解壓：內容必須與上游的檔案相同
+        st.raw
+            .request(parts.method.clone(), url.clone())
+            .header(ACCEPT_ENCODING, "identity")
+    } else {
+        st.client.request(parts.method.clone(), url.clone())
+    };
     for name in &FORWARD_REQUEST {
         if let Some(v) = parts.headers.get(name) {
             req = req.header(name, v.clone());
         }
     }
     match req.send().await {
-        Ok(resp) => respond(&st, entry, &entry.rewrites, &parts, &url, resp, ev).await,
+        Ok(resp) => respond(&st, entry, &entry.rewrites, &parts, &url, resp, slot, ev).await,
         Err(e) => {
             tracing::warn!(%url, "upstream request failed: {e}");
-            finish(&st.audit, ev, StatusCode::BAD_GATEWAY, "upstream-unreachable")
+            finish(ev, StatusCode::BAD_GATEWAY, "upstream-unreachable")
         }
     }
 }
@@ -392,18 +405,18 @@ async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
 /// - 無法辨識套件的請求不分 `mode` 一律拒絕；索引 (npm 的 `-/` API) 只允許 [`ORDERED_INDEX_ALLOW`]，
 ///   只問第一個上游且不附憑證。
 /// - 客戶端的 query 不轉送；上游回 5xx 時回 502，不轉送它的 body。
-async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, mut ev: Event) -> Response {
+async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, mut ev: Pending) -> Response {
     let eco = entry.adapter.ecosystem();
     if eco == Ecosystem::Nuget && rest == nuget::INDEX_ROUTE {
         return service_index(st, parts, ev);
     }
     let Some(route) = entry.route(rest) else {
-        return deny(&st.audit, ev, StatusCode::NOT_FOUND, "no-upstream-route");
+        return deny(ev, StatusCode::NOT_FOUND, "no-upstream-route");
     };
     ev.kind = route.target.kind;
     // 索引請求不經白名單：只放行固定的最小集合，以原始路徑比對 (編碼與大小寫變形都不相等)
     if route.is_index && !ORDERED_INDEX_ALLOW.contains(&rest) {
-        return deny(&st.audit, ev, StatusCode::FORBIDDEN, "index-not-allowed");
+        return deny(ev, StatusCode::FORBIDDEN, "index-not-allowed");
     }
     let package = route.target.package.as_deref().map(|p| entry.adapter.normalize(p));
     let (decision, reason) = entry.policy_for(AppState::peer_ip(parts), &mut ev).decide(
@@ -415,12 +428,12 @@ async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, 
     ev.version = route.target.version.clone();
     ev.reason = reason;
     if decision == Decision::Deny || (route.probe.is_none() && !route.is_index) {
-        return deny(&st.audit, ev, StatusCode::FORBIDDEN, reason);
+        return deny(ev, StatusCode::FORBIDDEN, reason);
     }
 
-    let fail = |mut ev: Event, f: Fail| {
+    let fail = |mut ev: Pending, f: Fail| {
         ev.upstream_status = f.status;
-        finish(&st.audit, ev, StatusCode::BAD_GATEWAY, f.reason)
+        finish(ev, StatusCode::BAD_GATEWAY, f.reason)
     };
     // 索引請求沒有 probe：只問第一個上游
     let candidates = match route.probe {
@@ -447,9 +460,13 @@ async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, 
         };
         ev.upstream = Some(url.to_string());
         let built = if route.is_index {
-            up.request_anonymous(parts.method.clone(), &url, &parts.headers)
+            up.request_anonymous(parts.method.clone(), &url, &parts.headers, false)
         } else {
-            up.request(parts.method.clone(), &url, &parts.headers)
+            up.request(parts.method.clone(), &url, &parts.headers, ev.kind == Kind::Download)
+        };
+        let slot = match st.metadata_slot(parts, ev.kind, &url).await {
+            Ok(slot) => slot,
+            Err(reason) => return finish(ev, StatusCode::SERVICE_UNAVAILABLE, reason),
         };
         let sent = match built {
             Ok(req) => req.send().await,
@@ -459,7 +476,7 @@ async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, 
             Ok(resp) => resp,
             Err(e) => {
                 tracing::warn!(upstream = %up.name, "upstream request failed: {}", e.without_url());
-                return finish(&st.audit, ev, StatusCode::BAD_GATEWAY, "upstream-unreachable");
+                return finish(ev, StatusCode::BAD_GATEWAY, "upstream-unreachable");
             }
         };
         let status = resp.status();
@@ -469,26 +486,26 @@ async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, 
         // 不把上游的驗證失敗 (與它的 body) 轉給客戶端
         if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
             ev.upstream_status = Some(status.as_u16());
-            return finish(&st.audit, ev, StatusCode::BAD_GATEWAY, "upstream-auth-failed");
+            return finish(ev, StatusCode::BAD_GATEWAY, "upstream-auth-failed");
         }
         // 上游的錯誤內容 (可能含內部資訊) 不轉給客戶端
         if status.is_server_error() {
             ev.upstream_status = Some(status.as_u16());
-            return finish(&st.audit, ev, StatusCode::BAD_GATEWAY, "upstream-error");
+            return finish(ev, StatusCode::BAD_GATEWAY, "upstream-error");
         }
         let mut rewrites = up.rewrites().await;
         rewrites.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
-        return respond(st, entry, &rewrites, parts, &url, resp, ev).await;
+        return respond(st, entry, &rewrites, parts, &url, resp, slot, ev).await;
     }
     // 沒有任何上游有這個套件
     ev.upstream = None;
     ev.upstream_name = None;
-    finish(&st.audit, ev, StatusCode::NOT_FOUND, "package-not-found")
+    finish(ev, StatusCode::NOT_FOUND, "package-not-found")
 }
 
 /// 多個上游時 Portia 自己的 NuGet service index：只提供 restore 需要的 flat container 與 registration，
 /// 兩者都指回 Portia，由 [`proxy_ordered`] 依序查詢各上游。
-fn service_index(st: &AppState, parts: &Parts, mut ev: Event) -> Response {
+fn service_index(st: &AppState, parts: &Parts, mut ev: Pending) -> Response {
     let public = format!("{}/nuget/", st.public_base(&parts.headers));
     let registration = format!("{public}{}", nuget::REGISTRATION_ROUTE);
     let mut resources = vec![serde_json::json!({
@@ -508,7 +525,7 @@ fn service_index(st: &AppState, parts: &Parts, mut ev: Event) -> Response {
     ev.bytes = body.len() as u64;
     ev.sha256 = Some(format!("{:x}", Sha256::digest(&body)));
     ev.complete = true;
-    st.audit.emit(ev);
+    ev.emit();
     let body = if parts.method == Method::HEAD {
         Body::empty()
     } else {
@@ -575,6 +592,8 @@ fn admit(entry: &Entry, rest: &str, parts: &Parts, ev: &mut Event) -> Result<Url
 }
 
 /// 轉送上游回應：改寫 redirect 與 metadata 內的網址，套件檔則串流並計算 hash。
+/// `slot`：[`AppState::metadata_slot`] 取得的名額。
+#[allow(clippy::too_many_arguments)]
 async fn respond(
     st: &AppState,
     entry: &Entry,
@@ -582,7 +601,8 @@ async fn respond(
     parts: &Parts,
     url: &Url,
     resp: reqwest::Response,
-    mut ev: Event,
+    slot: Option<Slot>,
+    mut ev: Pending,
 ) -> Response {
     let status = resp.status();
     ev.upstream_status = Some(status.as_u16());
@@ -618,7 +638,7 @@ async fn respond(
             Some(v) => {
                 headers.insert(LOCATION, v);
             }
-            None => return finish(&st.audit, ev, StatusCode::BAD_GATEWAY, "redirect-outside-proxy"),
+            None => return finish(ev, StatusCode::BAD_GATEWAY, "redirect-outside-proxy"),
         }
     }
 
@@ -636,17 +656,16 @@ async fn respond(
 
     if parts.method == Method::HEAD {
         ev.complete = true;
-        st.audit.emit(ev);
+        ev.emit();
         return build(out, Body::empty());
     }
 
     if textual {
-        let _slot = st.metadata_slots.acquire().await;
-        let buf = match read_limited(resp, MAX_METADATA_BYTES).await {
+        let buf = match read_limited(resp, MAX_METADATA_BYTES, METADATA_DEADLINE).await {
             Ok(b) => b,
             Err(reason) => {
                 tracing::warn!(%url, "upstream metadata rejected: {reason}");
-                return finish(&st.audit, ev, StatusCode::BAD_GATEWAY, reason);
+                return finish(ev, StatusCode::BAD_GATEWAY, reason);
             }
         };
         let body = match std::str::from_utf8(&buf) {
@@ -655,7 +674,7 @@ async fn respond(
             Ok(s) => Bytes::from(rewrite(s, &rules)),
             // 無法改寫，內含的上游網址會讓客戶端直連；enforce 模式下拒絕
             Err(_) if entry.policy.mode() == Mode::Enforce => {
-                return finish(&st.audit, ev, StatusCode::BAD_GATEWAY, "metadata-not-utf8");
+                return finish(ev, StatusCode::BAD_GATEWAY, "metadata-not-utf8");
             }
             Err(_) => Bytes::from(buf),
         };
@@ -665,23 +684,47 @@ async fn respond(
         ev.bytes = body.len() as u64;
         ev.sha256 = Some(format!("{:x}", Sha256::digest(&body)));
         ev.complete = true;
-        st.audit.emit(ev);
-        return build(out, Body::from(body));
+        ev.emit();
+        // 名額跟著內容：送完或斷線、內容真的釋放時才歸還
+        return build(out, Body::from(Bytes::from_owner(Held { body, _slot: slot })));
     }
 
+    // 直接串流，不佔記憶體
+    drop(slot);
     let stream = Tracked {
         expected: resp.content_length(),
         inner: Box::pin(resp.bytes_stream()),
         hasher: Sha256::new(),
         bytes: 0,
         event: Some(ev),
-        audit: st.audit.clone(),
     };
     build(out, Body::from_stream(stream))
 }
 
-/// 讀取上游 body，超過 `max` 位元組即放棄。
-pub(crate) async fn read_limited(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, &'static str> {
+/// 還在送出的 metadata 與它佔用的名額
+struct Held {
+    body: Bytes,
+    _slot: Option<Slot>,
+}
+
+impl AsRef<[u8]> for Held {
+    fn as_ref(&self) -> &[u8] {
+        &self.body
+    }
+}
+
+/// 讀取上游 body，超過 `max` 位元組或 `deadline` 即放棄。
+pub(crate) async fn read_limited(
+    resp: reqwest::Response,
+    max: usize,
+    deadline: Duration,
+) -> Result<Vec<u8>, &'static str> {
+    tokio::time::timeout(deadline, read_all(resp, max))
+        .await
+        .unwrap_or(Err("metadata-timeout"))
+}
+
+async fn read_all(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, &'static str> {
     if resp.content_length().is_some_and(|n| n > max as u64) {
         return Err("metadata-too-large");
     }
@@ -700,11 +743,6 @@ fn fits(have: usize, add: usize, max: usize) -> bool {
     have.checked_add(add).is_some_and(|n| n <= max)
 }
 
-/// 同時處理 metadata (需整份讀進記憶體改寫) 的請求數上限。
-fn metadata_slots() -> tokio::sync::Semaphore {
-    tokio::sync::Semaphore::new(MAX_CONCURRENT_METADATA)
-}
-
 fn rewrite(text: &str, rules: &[(&str, String)]) -> String {
     let mut out = text.to_string();
     for (from, to) in rules {
@@ -721,19 +759,60 @@ fn build(builder: axum::http::response::Builder, body: Body) -> Response {
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+/// 還沒寫入的稽核紀錄。handler 在客戶端斷線時會被丟掉 (等上游回應、讀 metadata 期間)：
+/// 請求可能已送到上游，沒有 [`Pending::emit`] 就 drop 時仍留下一筆 `client-disconnected`。
+struct Pending {
+    event: Option<Event>,
+    audit: Audit,
+}
+
+impl Pending {
+    fn emit(mut self) {
+        if let Some(event) = self.event.take() {
+            self.audit.emit(event);
+        }
+    }
+}
+
+impl Deref for Pending {
+    type Target = Event;
+
+    fn deref(&self) -> &Event {
+        self.event.as_ref().expect("event is present until emit")
+    }
+}
+
+impl DerefMut for Pending {
+    fn deref_mut(&mut self) -> &mut Event {
+        self.event.as_mut().expect("event is present until emit")
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(mut event) = self.event.take() {
+            // 沒有回應送到客戶端
+            event.status = 0;
+            event.reason = "client-disconnected";
+            event.complete = false;
+            self.audit.emit(event);
+        }
+    }
+}
+
 /// 被拒絕的請求
-fn deny(audit: &Audit, mut ev: Event, status: StatusCode, reason: &'static str) -> Response {
+fn deny(mut ev: Pending, status: StatusCode, reason: &'static str) -> Response {
     ev.decision = Decision::Deny;
-    finish(audit, ev, status, reason)
+    finish(ev, status, reason)
 }
 
 /// 以錯誤結束並記錄
-fn finish(audit: &Audit, mut ev: Event, status: StatusCode, reason: &'static str) -> Response {
+fn finish(mut ev: Pending, status: StatusCode, reason: &'static str) -> Response {
     let body = serde_json::json!({ "error": reason, "package": ev.package }).to_string();
     ev.status = status.as_u16();
     ev.reason = reason;
     ev.complete = true;
-    audit.emit(ev);
+    ev.emit();
     (status, [(CONTENT_TYPE, "application/json")], body).into_response()
 }
 
@@ -750,8 +829,7 @@ struct Tracked {
     inner: Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>>,
     hasher: Sha256,
     bytes: u64,
-    event: Option<Event>,
-    audit: Audit,
+    event: Option<Pending>,
 }
 
 impl Tracked {
@@ -764,7 +842,7 @@ impl Tracked {
             } else {
                 ev.reason = "stream-interrupted";
             }
-            self.audit.emit(ev);
+            ev.emit();
         }
     }
 }
@@ -873,6 +951,35 @@ mod bounds {
         assert!(!nuget.route("v3/registration/corp.lib/index.json").unwrap().is_probe);
     }
 
+    /// 上游每隔一下送一點：每次讀取都沒有逾時，總期限到了仍放棄
+    #[tokio::test]
+    async fn trickled_metadata_hits_the_deadline() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let _ = s.read(&mut [0u8; 4096]).await;
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n").await;
+            while s.write_all(b"x").await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        let resp = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(url)
+            .send()
+            .await
+            .unwrap();
+        let read = read_limited(resp, MAX_METADATA_BYTES, Duration::from_millis(300));
+        let r = tokio::time::timeout(Duration::from_secs(5), read)
+            .await
+            .expect("no deadline");
+        assert_eq!(r, Err("metadata-timeout"));
+    }
+
     #[test]
     fn metadata_size_limit_is_inclusive() {
         assert_eq!(MAX_METADATA_BYTES, 67_108_864);
@@ -888,16 +995,5 @@ mod bounds {
         assert!(!fits(MAX_METADATA_BYTES, 1, MAX_METADATA_BYTES));
         assert!(!fits(0, MAX_METADATA_BYTES + 1, MAX_METADATA_BYTES));
         assert!(!fits(usize::MAX, 1, MAX_METADATA_BYTES), "no overflow");
-    }
-
-    #[test]
-    fn metadata_concurrency_is_32() {
-        let slots = metadata_slots();
-        let held: Vec<_> = (0..32)
-            .map(|i| slots.try_acquire().unwrap_or_else(|_| panic!("slot {i}")))
-            .collect();
-        assert!(slots.try_acquire().is_err(), "33rd waits");
-        drop(held);
-        assert_eq!(slots.available_permits(), MAX_CONCURRENT_METADATA);
     }
 }

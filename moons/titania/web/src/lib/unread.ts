@@ -49,11 +49,22 @@ export function isUnread(c: { id: string; state: string; updated_ms: number }, s
 export function markSeen(seen: Seen, id: string, ms: number): Seen {
   const before = Object.hasOwn(seen.ids, id) ? seen.ids[id]! : seen.base;
   if (ms <= before) return seen;
-  const all = Object.entries({ ...seen.ids, [id]: ms }).sort((a, b) => b[1] - a[1]);
+  return keepNewest(seen.base, { ...seen.ids, [id]: ms });
+}
+
+function keepNewest(from: number, seen: Record<string, number>): Seen {
+  const all = Object.entries(seen).sort((a, b) => b[1] - a[1]);
   const ids = Object.create(null) as Record<string, number>;
   for (const [k, n] of all.slice(0, SEEN_MAX)) ids[k] = n;
-  const base = all.slice(SEEN_MAX).reduce((b, [, n]) => Math.max(b, n), seen.base);
+  const base = all.slice(SEEN_MAX).reduce((b, [, n]) => Math.max(b, n), from);
   return { base, ids };
+}
+
+/** 合併另一個視窗存的紀錄 (各取較晚的)；沒有新的時回傳原物件 */
+export function mergeSeen(seen: Seen, other: Seen): Seen {
+  const newer = Object.entries(other.ids).filter(([k, n]) => n > (Object.hasOwn(seen.ids, k) ? seen.ids[k]! : seen.base));
+  if (newer.length === 0 && other.base <= seen.base) return seen;
+  return keepNewest(Math.max(seen.base, other.base), { ...seen.ids, ...Object.fromEntries(newer) });
 }
 
 let value: Seen | null = null;
@@ -67,10 +78,23 @@ const get = (): Seen => {
   }
   return value;
 };
+/** 讀入其他視窗存的紀錄；沒有 (登出時清除) 時照舊 */
+const pull = () => {
+  const raw = loadPref(KEY);
+  const next = raw === null ? get() : mergeSeen(get(), parseSeen(raw, 0));
+  if (next === value) return;
+  value = next;
+  for (const l of listeners) l();
+};
+const onStorage = (e: StorageEvent) => {
+  if (e.key === KEY) pull();
+};
 const subscribe = (l: () => void) => {
+  if (listeners.size === 0) window.addEventListener("storage", onStorage);
   listeners.add(l);
   return () => {
     listeners.delete(l);
+    if (listeners.size === 0) window.removeEventListener("storage", onStorage);
   };
 };
 
@@ -78,6 +102,8 @@ const subscribe = (l: () => void) => {
 export function useSeen(): [Seen, (id: string, ms: number) => void] {
   const seen = useSyncExternalStore(subscribe, get, get);
   const mark = (id: string, ms: number) => {
+    // 先併入其他視窗的紀錄，存回時才不會蓋掉
+    pull();
     const next = markSeen(get(), id, ms);
     if (next === value) return;
     value = next;

@@ -29,6 +29,8 @@ pub const DIR: &str = "gitlab";
 pub const QUEUE: &str = "gitlab-fetch";
 /// CLI 等待 daemon 接手、取得完成的時間
 const PICKUP: Duration = Duration::from_secs(10);
+/// daemon 處理佇列時持有的鎖 (CLI 依它判斷 daemon 是在忙，不是沒有執行)
+const BUSY: &str = "state/gitlab-fetch.lock";
 const DONE: Duration = Duration::from_secs(600);
 /// 佇列內超過這個時間的項目視為殘留 (中斷的 CLI)
 const STALE: Duration = Duration::from_secs(900);
@@ -288,12 +290,18 @@ pub fn web_link() -> Result<std::sync::Arc<Oberon>> {
 
 /// WebUI：經 daemon 的 oberon 連線取得 (GitLab 沒有啟用或沒有 token 時錯誤)
 pub fn web_fetch(ctx: &Context, spec: &str) -> Result<Fetched> {
-    fetch(&ctx.home, &ctx.cfg.gitlab, &*web_link()?, spec)
+    // 啟動後收緊的範圍立即生效 (同 CLI 的 serve_queue)
+    fetch(&ctx.home, &ctx.cfg.gitlab.current(&ctx.home), &*web_link()?, spec)
 }
 
 /// 佇列的項目 id (16 個小寫 hex)
 fn valid_id(s: &str) -> bool {
     s.len() == 16 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// daemon 正在處理佇列中的請求 (剛取得鎖、還沒寫入 pid 也算)
+fn busy(lock: &Path) -> bool {
+    crate::lock::holder(lock).map_or(true, |h| h.is_some())
 }
 
 /// CLI：把請求交給 daemon (它持有 oberon 的連線)，等結果
@@ -308,13 +316,18 @@ pub fn request(ctx: &Context, spec: &str) -> Result<Fetched> {
     let done = q.join(format!("{id}.done"));
     eprintln!("[uran] asking the core daemon to fetch from GitLab (oberon, by commit SHA)");
     let started = Instant::now();
+    let mut idle = Instant::now();
     let result = loop {
         if let Ok(text) = std::fs::read_to_string(&done) {
             let _ = std::fs::remove_file(&done);
             break serde_json::from_str::<Value>(&text)
                 .map_err(|_| Error::new("invalid result from the core daemon"))?;
         }
-        if req.exists() && started.elapsed() > PICKUP {
+        // 依序處理：daemon 正在處理別的請求時繼續等
+        if busy(&ctx.home.path(BUSY)) {
+            idle = Instant::now();
+        }
+        if req.exists() && idle.elapsed() > PICKUP {
             let _ = std::fs::remove_file(&req);
             return Err(Error::new(
                 "the core daemon did not pick up the request; run `uran start` (GitLab must be enabled)",
@@ -378,7 +391,13 @@ pub fn serve_queue(home: &Home, gitlab: &GitlabConfig, link: &Oberon) {
     let Ok(entries) = std::fs::read_dir(&q) else {
         return;
     };
-    for e in entries.flatten() {
+    let entries: Vec<_> = entries.flatten().collect();
+    // 有請求時才持有鎖：等待中的 CLI 依它知道 daemon 在忙 (拿不到鎖時照常處理)
+    let _busy = entries
+        .iter()
+        .any(|e| e.path().extension().is_some_and(|x| x == "req"))
+        .then(|| crate::lock::Lock::acquire_at(&home.path(BUSY), "another uran daemon is fetching").ok());
+    for e in entries {
         let name = e.file_name().to_string_lossy().to_string();
         let path = e.path();
         let stale = e
@@ -462,6 +481,39 @@ mod tests {
         ] {
             assert!(parse_spec(&bad).is_err(), "{bad}");
         }
+    }
+
+    /// 處理請求時持有鎖 (CLI 依它知道 daemon 在忙，不會誤報沒有回應)，處理完放開；沒有請求時不持有
+    #[test]
+    fn the_daemon_holds_a_lock_while_it_fetches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        let q = home.path(QUEUE);
+        home::ensure_private_dir(&q).unwrap();
+        let lock = home.path(BUSY);
+        let (seen, l) = (std::sync::Arc::new(std::sync::Mutex::new(Vec::new())), lock.clone());
+        let s2 = seen.clone();
+        let link = Oberon::fake(move |_, _| {
+            s2.lock().unwrap().push(busy(&l));
+            Err("no".into())
+        });
+        let gitlab = GitlabConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        serve_queue(&home, &gitlab, &link);
+        assert!(!lock.exists(), "nothing to do");
+        let spec = json!({"spec": format!("g/p@{}", "a".repeat(40))}).to_string();
+        std::fs::write(q.join(format!("{}.req", "0".repeat(16))), spec).unwrap();
+        serve_queue(&home, &gitlab, &link);
+        assert_eq!(*seen.lock().unwrap(), [true]);
+        assert!(q.join(format!("{}.done", "0".repeat(16))).exists());
+        // 平行的測試 fork 子程序時，放開要等它 exec
+        let start = Instant::now();
+        while busy(&lock) && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!busy(&lock));
     }
 
     #[test]

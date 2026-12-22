@@ -32,6 +32,8 @@ pub const GLOBAL_MEMORY_MOUNT: &str = "/etc/uran/claude/CLAUDE.md";
 pub const STATE_FILE: &str = "claude-edit.toml";
 /// 檢視中的提案 (`state/claude-edit/<名稱>/`)
 pub const PROPOSAL_DIR: &str = "claude-edit";
+/// 開始修改時的全域 settings.json (同 [`PROPOSAL_DIR`]；主機端，容器看不到)：收回時以它分出 agent 改的部分
+const BASE_FILE: &str = "global.json";
 /// 開關的期間上限 (分鐘)
 pub const MAX_EDIT_MINUTES: u64 = 480;
 /// settings.json 的大小上限
@@ -79,13 +81,20 @@ fn is_union(path: &[&str]) -> bool {
 /// [`merge`] 的反向：Agent 改過的合併結果 (`edited`) → Environment 層的新內容 (與全域相同的部分不寫入；
 /// `permissions` 的清單只留全域沒有的)。回傳 (Environment 層, 無法表達的變更)：刪除全域的鍵或全域清單的項目
 /// 不能由 Environment 層做到 (合併時全域的仍在)，列出來交給使用者。
-pub fn layer_from(global: &Value, edited: &Value) -> (Value, Vec<String>) {
+/// `own` 是修改前的 Environment 層：其中刻意設定、和全域相同的值沒有被改時保留 (全域之後改了也不跟著變)。
+pub fn layer_from(global: &Value, own: &Value, edited: &Value) -> (Value, Vec<String>) {
     let mut lost = Vec::new();
-    let v = layer_at(global, edited, &[], &mut lost).unwrap_or(Value::Object(Map::new()));
+    let v = layer_at(global, Some(own), edited, &[], &mut lost).unwrap_or(Value::Object(Map::new()));
     (v, lost)
 }
 
-fn layer_at(global: &Value, edited: &Value, path: &[&str], lost: &mut Vec<String>) -> Option<Value> {
+fn layer_at(
+    global: &Value,
+    own: Option<&Value>,
+    edited: &Value,
+    path: &[&str],
+    lost: &mut Vec<String>,
+) -> Option<Value> {
     let at = || path.join(".");
     match (global, edited) {
         (Value::Object(g), Value::Object(e)) => {
@@ -100,7 +109,7 @@ fn layer_at(global: &Value, edited: &Value, path: &[&str], lost: &mut Vec<String
             for (k, v) in e {
                 let child: Vec<&str> = path.iter().copied().chain([k.as_str()]).collect();
                 let part = match g.get(k) {
-                    Some(gv) => layer_at(gv, v, &child, lost),
+                    Some(gv) => layer_at(gv, own.and_then(|o| o.get(k)), v, &child, lost),
                     None => Some(v.clone()),
                 };
                 if let Some(p) = part {
@@ -114,10 +123,11 @@ fn layer_at(global: &Value, edited: &Value, path: &[&str], lost: &mut Vec<String
             for v in g.iter().filter(|v| !e.contains(v)) {
                 lost.push(format!("{} {v}", at()));
             }
-            let own: Vec<Value> = e.iter().filter(|v| !g.contains(v)).cloned().collect();
-            (!own.is_empty()).then_some(Value::Array(own))
+            let had = |v: &Value| own.and_then(Value::as_array).is_some_and(|o| o.contains(v));
+            let list: Vec<Value> = e.iter().filter(|v| !g.contains(v) || had(v)).cloned().collect();
+            (!list.is_empty()).then_some(Value::Array(list))
         }
-        (g, e) if g == e => None,
+        (g, e) if g == e && own != Some(e) => None,
         (_, e) => Some(e.clone()),
     }
 }
@@ -272,6 +282,12 @@ pub fn load(home: &Home) -> State {
     home::read_state::<State>(home, STATE_FILE).unwrap_or_default()
 }
 
+/// 同 [`load`]，但讀不到 (損壞、較新版本寫的) 時為錯誤：決定能不能改變、或之後要寫回時用，
+/// 不能當成空的而蓋掉其他 Environment 的狀態
+pub fn load_strict(home: &Home) -> Result<State> {
+    Ok(home::read_state_for_update::<State>(home, STATE_FILE)?.unwrap_or_default())
+}
+
 pub fn save(home: &Home, s: &State) -> Result<()> {
     home::write_state(home, STATE_FILE, s)
 }
@@ -286,16 +302,8 @@ pub fn editing(home: &Home, env: &str) -> bool {
 
 /// 開啟：`minutes` 分鐘 (1..=480)。已在修改或檢視中時拒絕
 pub fn request_on(home: &Home, env: &str, minutes: u64, actor: &str) -> Result<()> {
-    if !(1..=MAX_EDIT_MINUTES).contains(&minutes) {
-        return Err(Error::new(format!("minutes must be 1..={MAX_EDIT_MINUTES}")));
-    }
-    let mut s = load(home);
-    if let Some(e) = s.envs.get(env) {
-        return Err(Error::new(match e.phase {
-            Phase::Review => format!("review the pending changes of {env} first"),
-            _ => format!("agents can already change the Claude settings of {env} (or will once its sessions end)"),
-        }));
-    }
+    check_on(home, env, minutes)?;
+    let mut s = load_strict(home)?;
     s.envs.insert(
         env.to_string(),
         EnvEdit {
@@ -308,23 +316,46 @@ pub fn request_on(home: &Home, env: &str, minutes: u64, actor: &str) -> Result<(
     save(home, &s)
 }
 
+/// [`request_on`] 的檢查 (稽核之前：不留下沒發生的開啟)
+pub fn check_on(home: &Home, env: &str, minutes: u64) -> Result<()> {
+    if !(1..=MAX_EDIT_MINUTES).contains(&minutes) {
+        return Err(Error::new(format!("minutes must be 1..={MAX_EDIT_MINUTES}")));
+    }
+    if let Some(e) = load_strict(home)?.envs.get(env) {
+        return Err(Error::new(match e.phase {
+            Phase::Review => format!("review the pending changes of {env} first"),
+            _ => format!("agents can already change the Claude settings of {env} (or will once its sessions end)"),
+        }));
+    }
+    Ok(())
+}
+
 /// 關閉：還沒生效的直接取消；生效中的改為等待關閉
 pub fn request_off(home: &Home, env: &str) -> Result<()> {
-    let mut s = load(home);
+    check_off(home, env)?;
+    let mut s = load_strict(home)?;
     match s.envs.get(env).map(|e| e.phase) {
         Some(Phase::PendingOn) => {
             s.envs.remove(env);
+            discard(home, env);
         }
         Some(Phase::On) => {
             if let Some(e) = s.envs.get_mut(env) {
                 e.phase = Phase::PendingOff;
             }
         }
-        Some(Phase::PendingOff) => return Ok(()),
-        Some(Phase::Review) => return Err(Error::new(format!("{env} is waiting for review"))),
-        None => return Err(Error::new(format!("agents cannot change the Claude settings of {env}"))),
+        _ => return Ok(()),
     }
     save(home, &s)
+}
+
+/// [`request_off`] 的檢查 (稽核之前)
+pub fn check_off(home: &Home, env: &str) -> Result<()> {
+    match load_strict(home)?.envs.get(env).map(|e| e.phase) {
+        Some(Phase::Review) => Err(Error::new(format!("{env} is waiting for review"))),
+        None => Err(Error::new(format!("agents cannot change the Claude settings of {env}"))),
+        _ => Ok(()),
+    }
 }
 
 /// 「讓 Agent 修改」的複本與提案的位置
@@ -334,6 +365,11 @@ pub fn edit_dir(build: &Path, env: &str) -> PathBuf {
 
 pub fn proposal_dir(home: &Home, env: &str) -> PathBuf {
     home.path(crate::home::STATE).join(PROPOSAL_DIR).join(env)
+}
+
+/// 這一輪結束或沒有開始：刪除提案的目錄 (留著時 Environment 不能刪除或改名)
+fn discard(home: &Home, env: &str) {
+    let _ = crate::assets::remove_tree(&proposal_dir(home, env));
 }
 
 /// 檢視中的提案：(Environment 層的 settings.json, CLAUDE.md, 無法表達的變更)
@@ -357,17 +393,17 @@ fn write_proposal(home: &Home, env: &str, p: &Proposal) -> Result<()> {
     home::write_atomic(&dir.join("proposal.json"), text.as_bytes())
 }
 
-/// 讀回可寫的複本 → 提案 (容器已停止使用複本之後呼叫)。複本由 agent 寫入：不跟隨 symlink、限制大小、
+/// 讀回可寫的複本 → 提案 (Environment 沒有 session 之後由 [`advance`] 呼叫)。複本由 agent 寫入：不跟隨 symlink、限制大小、
 /// 必須是 JSON object；讀不到時提案為「沒有變更」並記下原因
 pub fn collect(home: &Home, env: &str) -> Result<Proposal> {
     let dir = edit_dir(&home.build_dir(), env);
-    let global = read_global(home)?;
+    let global = read_base(home, env)?;
     let old_settings = read_settings(home, env)?;
     let old_memory = crate::claude::read_environment_memory(home, env)?;
     let mut lost = Vec::new();
     let settings = match read_text(&dir.join(crate::claude::SETTINGS), MAX_SETTINGS_BYTES).and_then(|t| parse(&t)) {
         Ok(edited) => {
-            let (own, l) = layer_from(&global, &edited);
+            let (own, l) = layer_from(&global, &parse(&old_settings).unwrap_or(Value::Null), &edited);
             lost = l;
             let mut t = serde_json::to_string_pretty(&own).map_err(|e| Error::new(e.to_string()))?;
             t.push('\n');
@@ -393,56 +429,105 @@ pub fn collect(home: &Home, env: &str) -> Result<Proposal> {
     Ok(p)
 }
 
-/// 檢視的結果：套用 (寫回 Environment 的正本) 或捨棄；兩者都結束這一輪
-pub fn decide(home: &Home, env: &str, apply: bool) -> Result<()> {
-    let mut s = load(home);
-    if s.envs.get(env).map(|e| e.phase) != Some(Phase::Review) {
+/// 開始修改時的全域設定；沒有紀錄 (舊版開始的) 時以現在的為準
+fn read_base(home: &Home, env: &str) -> Result<Value> {
+    let path = proposal_dir(home, env).join(BASE_FILE);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => read_global(home),
+        Err(e) => Err(Error::io(path.display(), e)),
+        Ok(_) => parse(&read_text(&path, 4 * MAX_SETTINGS_BYTES)?),
+    }
+}
+
+/// [`decide`] 的檢查 (稽核之前)：有提案等檢視；套用時提案讀得到
+pub fn check_decide(home: &Home, env: &str, apply: bool) -> Result<()> {
+    if load_strict(home)?.envs.get(env).map(|e| e.phase) != Some(Phase::Review) {
         return Err(Error::new(format!("{env} has no changes to review")));
     }
+    if apply {
+        read_proposal(home, env)?;
+    }
+    Ok(())
+}
+
+/// 檢視的結果：套用 (寫回 Environment 的正本) 或捨棄；兩者都結束這一輪
+pub fn decide(home: &Home, env: &str, apply: bool) -> Result<()> {
+    check_decide(home, env, apply)?;
+    let mut s = load_strict(home)?;
     if apply {
         let p = read_proposal(home, env)?;
         write_settings(home, env, &p.settings)?;
         crate::claude::write_environment_memory(home, env, &p.memory)?;
     }
-    let _ = crate::assets::remove_tree(&proposal_dir(home, env));
+    discard(home, env);
     s.envs.remove(env);
     save(home, &s)
 }
 
-/// 階段的前進 (daemon 每 30 秒)：`busy(env)` 為 Environment 有 session 或 Auto 的任務。回傳需要重建容器的 Environment
-/// (呼叫端重寫 `build/`、重建)。到期的 `On` 改為 `PendingOff`
-pub fn advance(home: &Home, now_unix: u64, busy: &dyn Fn(&str) -> bool) -> Result<Vec<String>> {
-    let mut s = load(home);
-    let mut rebuild = Vec::new();
-    let mut changed = false;
+/// [`advance`] 一步的結果
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step {
+    /// 開始：容器要改掛可寫的複本
+    Started,
+    /// 收回：提案已存檔 (`lost` 為無法套用的變更)，容器要回到唯讀
+    Ended { lost: Vec<String> },
+    /// Environment 已不存在：清除它的狀態 (之後同名的不會直接可寫)
+    Dropped,
+}
+
+/// 階段的前進 (daemon 每 30 秒；呼叫端持有全域鎖)：`busy(env)` 為 Environment 有 session 或 Auto 的任務，
+/// `exists(env)` 為它還在設定中。到期的 `On` 改為 `PendingOff`；複本或提案寫好後才進入下一階段。
+/// 一個 Environment 失敗時留在原本的階段 (下一輪重試)，不影響其他的。回傳 (走了的步, 失敗的)
+#[allow(clippy::type_complexity)]
+pub fn advance(
+    home: &Home,
+    now_unix: u64,
+    busy: &dyn Fn(&str) -> bool,
+    exists: &dyn Fn(&str) -> bool,
+) -> Result<(Vec<(String, Step)>, Vec<(String, Error)>)> {
+    let mut s = load_strict(home)?;
+    let before = s.clone();
+    let (mut steps, mut failed) = (Vec::new(), Vec::new());
+    s.envs.retain(|env, e| {
+        // 檢視中的提案留著 (不再可寫，使用者可以捨棄)
+        let keep = e.phase == Phase::Review || exists(env);
+        if !keep {
+            discard(home, env);
+            steps.push((env.clone(), Step::Dropped));
+        }
+        keep
+    });
     for (env, e) in s.envs.iter_mut() {
+        if e.phase == Phase::On && now_unix >= e.until_unix {
+            e.phase = Phase::PendingOff;
+        }
         match e.phase {
-            Phase::PendingOn if !busy(env) => {
-                prepare_copies(home, env)?;
-                e.phase = Phase::On;
-                e.until_unix = now_unix + e.minutes * 60;
-                rebuild.push(env.clone());
-                changed = true;
-            }
-            Phase::On if now_unix >= e.until_unix => {
-                e.phase = Phase::PendingOff;
-                changed = true;
-            }
+            Phase::PendingOn if !busy(env) => match prepare_copies(home, env) {
+                Ok(()) => {
+                    e.phase = Phase::On;
+                    e.until_unix = now_unix + e.minutes * 60;
+                    steps.push((env.clone(), Step::Started));
+                }
+                Err(x) => {
+                    discard(home, env);
+                    failed.push((env.clone(), x));
+                }
+            },
+            Phase::PendingOff if !busy(env) => match collect(home, env) {
+                Ok(p) => {
+                    e.phase = Phase::Review;
+                    e.until_unix = 0;
+                    steps.push((env.clone(), Step::Ended { lost: p.lost }));
+                }
+                Err(x) => failed.push((env.clone(), x)),
+            },
             _ => {}
         }
     }
-    for (env, e) in s.envs.iter_mut() {
-        if e.phase == Phase::PendingOff && !busy(env) {
-            e.phase = Phase::Review;
-            e.until_unix = 0;
-            rebuild.push(env.clone());
-            changed = true;
-        }
-    }
-    if changed {
+    if s != before {
         save(home, &s)?;
     }
-    Ok(rebuild)
+    Ok((steps, failed))
 }
 
 /// 開始修改前：把目前的合併結果與 Environment 的 CLAUDE.md 複製到可寫的位置
@@ -451,7 +536,10 @@ fn prepare_copies(home: &Home, env: &str) -> Result<()> {
     let rel = Path::new(BUILD_DIR).join(env).join(EDIT_DIR);
     let _ = crate::assets::remove_tree(&build.join(&rel));
     let dir = home::create_dirs_nofollow(&build, &rel)?;
+    let global = read_global(home)?;
     home::write_atomic(&dir.join(crate::claude::SETTINGS), merged_text(home, env)?.as_bytes())?;
+    let state = home::create_dirs_nofollow(&home.path(crate::home::STATE), &Path::new(PROPOSAL_DIR).join(env))?;
+    home::write_atomic(&state.join(BASE_FILE), global.to_string().as_bytes())?;
     home::write_atomic(
         &dir.join(crate::claude::MEMORY),
         crate::claude::read_environment_memory(home, env)?.as_bytes(),
@@ -502,7 +590,7 @@ mod tests {
         let global =
             json!({"model": "a", "env": {"X": "1"}, "permissions": {"allow": ["Read"], "deny": ["Bash(rm *)"]}});
         let edited = json!({"model": "a", "env": {"X": "1", "Z": "9"}, "permissions": {"allow": ["Read", "Edit"], "deny": ["Bash(rm *)"]}, "theme": "dark"});
-        let (own, lost) = layer_from(&global, &edited);
+        let (own, lost) = layer_from(&global, &json!({}), &edited);
         assert_eq!(
             own,
             json!({"env": {"Z": "9"}, "permissions": {"allow": ["Edit"]}, "theme": "dark"})
@@ -511,11 +599,36 @@ mod tests {
         assert_eq!(merge(&global, &own), edited);
         // 刪除全域的鍵、全域清單的項目：Environment 層做不到 → 列出
         let removed = json!({"model": "b", "permissions": {"allow": []}});
-        let (own, lost) = layer_from(&global, &removed);
+        let (own, lost) = layer_from(&global, &json!({}), &removed);
         assert_eq!(own, json!({"model": "b"}));
         assert_eq!(lost, ["env", "permissions.deny", "permissions.allow \"Read\""]);
         // 沒有修改：空的 Environment 層
-        assert_eq!(layer_from(&global, &global).0, json!({}));
+        assert_eq!(layer_from(&global, &json!({}), &global).0, json!({}));
+    }
+
+    /// Environment 層刻意設定、和全域相同的值 (含清單的項目)：編輯別的欄位後仍在，全域之後拿掉時不會跟著失去；
+    /// 全域有而 Environment 層沒有的仍不寫入，被 agent 刪掉的也不留
+    #[test]
+    fn values_equal_to_the_global_stay_in_the_layer() {
+        let global = json!({"model": "a", "theme": "x", "env": {"X": "1", "Y": "2"},
+            "permissions": {"deny": ["Bash(x)", "Bash(y)"], "allow": ["Read"]}});
+        let own = json!({"model": "a", "env": {"X": "1"}, "permissions": {"deny": ["Bash(x)", "Bash(z)"], "allow": ["Read"]}});
+        let mut edited = merge(&global, &own);
+        assert_eq!(layer_from(&global, &own, &edited), (own.clone(), vec![]));
+        edited["theme"] = json!("dark");
+        let (layer, lost) = layer_from(&global, &own, &edited);
+        let mut want = own.clone();
+        want["theme"] = json!("dark");
+        assert_eq!((layer, lost.len()), (want, 0));
+        edited["model"] = json!("b");
+        edited["permissions"]["deny"] = json!(["Bash(y)", "Bash(x)"]);
+        edited["permissions"]["allow"] = json!([]);
+        let (layer, lost) = layer_from(&global, &own, &edited);
+        assert_eq!(
+            layer,
+            json!({"model": "b", "theme": "dark", "env": {"X": "1"}, "permissions": {"deny": ["Bash(x)"]}})
+        );
+        assert_eq!(lost, ["permissions.allow \"Read\""]);
     }
 
     #[test]
@@ -526,7 +639,89 @@ mod tests {
         assert!(parse(&format!("{{\"a\":\"{}\"}}", "x".repeat(MAX_SETTINGS_BYTES))).is_err());
     }
 
+    /// 所有 Environment 都存在、都不失敗的 [`advance`]
+    fn step(home: &Home, now: u64, busy: bool) -> Vec<(String, Step)> {
+        let (steps, failed) = advance(home, now, &|_| busy, &|_| true).unwrap();
+        assert!(failed.is_empty(), "{failed:?}");
+        steps
+    }
+
+    /// 一個 Environment 失敗 (settings.json 不是 JSON) 時，其他的照常到期收回；收不回的 (開始時的全域設定壞掉) 留在
+    /// PendingOff 重試，不會變成沒有提案的 Review；修好後照常完成
+    #[test]
+    fn one_failure_does_not_keep_others_writable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        crate::claude::ensure(&home).unwrap();
+        for env in ["api", "web"] {
+            write_settings(&home, env, "{}").unwrap();
+        }
+        request_on(&home, "web", 10, "uran").unwrap();
+        step(&home, 0, false);
+        request_on(&home, "api", 10, "uran").unwrap();
+        std::fs::write(settings_path(&home, "api"), "{").unwrap();
+        let (steps, failed) = advance(&home, 601, &|_| false, &|_| true).unwrap();
+        assert_eq!(steps, [("web".into(), Step::Ended { lost: Vec::new() })]);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].0, "api");
+        assert!(!editing(&home, "web"));
+        assert_eq!(load(&home).envs["api"].phase, Phase::PendingOn, "retried");
+
+        write_settings(&home, "api", "{}").unwrap();
+        step(&home, 1000, false);
+        let base = proposal_dir(&home, "api").join(BASE_FILE);
+        let old = std::fs::read(&base).unwrap();
+        std::fs::write(&base, "{").unwrap();
+        let (steps, failed) = advance(&home, 1601, &|_| false, &|_| true).unwrap();
+        assert!(steps.is_empty());
+        assert_eq!(failed.len(), 1);
+        assert_eq!(
+            load(&home).envs["api"].phase,
+            Phase::PendingOff,
+            "not a review without a proposal"
+        );
+        std::fs::write(&base, old).unwrap();
+        assert_eq!(step(&home, 1602, false).len(), 1);
+        assert!(read_proposal(&home, "api").is_ok());
+    }
+
+    /// 繞過：開啟後刪掉 Environment，再新增同名的：狀態已清除，不會沒有確認就可寫；目錄也不會被重建
+    #[test]
+    fn state_of_a_missing_environment_is_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        crate::claude::ensure(&home).unwrap();
+        request_on(&home, "web", 10, "uran").unwrap();
+        let (steps, failed) = advance(&home, 0, &|_| false, &|_| false).unwrap();
+        assert_eq!(steps, [("web".into(), Step::Dropped)]);
+        assert!(failed.is_empty());
+        assert!(!settings_path(&home, "web").parent().unwrap().exists());
+        assert!(load(&home).envs.is_empty());
+        assert!(step(&home, 1, false).is_empty());
+        assert!(!editing(&home, "web"));
+    }
+
     /// 開關的階段：開啟要等沒有 session；到期或關閉後等沒有 session 再收回；檢視後套用或捨棄
+    #[test]
+    fn an_unreadable_state_file_is_never_overwritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        request_on(&home, "web", 10, "uran").unwrap();
+        let path = home.path(home::STATE).join(STATE_FILE);
+        // 較新版本寫的 (多一個欄位) 與損壞的
+        let newer = format!("future = 1\n{}", std::fs::read_to_string(&path).unwrap());
+        for text in [newer.as_str(), "[envs"] {
+            std::fs::write(&path, text).unwrap();
+            let e = request_on(&home, "api", 10, "uran").unwrap_err().0;
+            assert!(e.contains("cannot be read"), "{e}");
+            assert!(request_off(&home, "web").is_err());
+            assert!(decide(&home, "web", false).is_err());
+            assert!(advance(&home, 0, &|_| false, &|_| true).is_err());
+            assert!(!editing(&home, "web"), "read-only");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+
     #[test]
     fn edit_phases_wait_for_sessions() {
         let tmp = tempfile::tempdir().unwrap();
@@ -538,9 +733,9 @@ mod tests {
         request_on(&home, "web", 10, "uran").unwrap();
         assert!(request_on(&home, "web", 10, "uran").is_err(), "already on");
         // 有 session：不生效
-        assert!(advance(&home, 1000, &|_| true).unwrap().is_empty());
+        assert!(step(&home, 1000, true).is_empty());
         assert!(!editing(&home, "web"));
-        assert_eq!(advance(&home, 1000, &|_| false).unwrap(), ["web"]);
+        assert_eq!(step(&home, 1000, false), [("web".into(), Step::Started)]);
         assert!(editing(&home, "web"));
         let dir = edit_dir(&home.build_dir(), "web");
         assert!(
@@ -552,12 +747,12 @@ mod tests {
         std::fs::write(dir.join("settings.json"), "{\"model\": \"c\", \"theme\": \"dark\"}").unwrap();
         std::fs::write(dir.join("CLAUDE.md"), "new rules\n").unwrap();
         // 到期，但還有 session：等待
-        assert!(advance(&home, 1000 + 601, &|_| true).unwrap().is_empty());
+        assert!(step(&home, 1000 + 601, true).is_empty());
         assert_eq!(load(&home).envs["web"].phase, Phase::PendingOff);
         assert!(editing(&home, "web"), "still mounted until the sessions end");
-        assert_eq!(advance(&home, 1000 + 602, &|_| false).unwrap(), ["web"]);
+        assert!(matches!(&step(&home, 1000 + 602, false)[..], [(env, Step::Ended { .. })] if env == "web"));
         assert_eq!(load(&home).envs["web"].phase, Phase::Review);
-        let p = collect(&home, "web").unwrap();
+        let p = read_proposal(&home, "web").unwrap();
         assert_eq!(parse(&p.settings).unwrap(), json!({"model": "c", "theme": "dark"}));
         assert_eq!(p.memory, "new rules\n");
         // 套用前正本不變；套用後寫回
@@ -578,6 +773,35 @@ mod tests {
         assert!(decide(&home, "web", true).is_err(), "nothing to review");
     }
 
+    /// 修改期間使用者改了全域設定 (換 model、收回一條 allow)：提案只含 agent 改的，不把舊的全域值寫進 Environment 層
+    #[test]
+    fn global_changes_during_the_edit_are_not_proposed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        crate::claude::ensure(&home).unwrap();
+        let global = crate::claude::dir(&home).join(crate::claude::SETTINGS);
+        let set_global = |v: Value| home::write_atomic(&global, v.to_string().as_bytes()).unwrap();
+        set_global(json!({"model": "a", "permissions": {"allow": ["Read", "Bash(curl *)"]}}));
+        request_on(&home, "web", 10, "uran").unwrap();
+        step(&home, 0, false);
+        let copy = edit_dir(&home.build_dir(), "web").join("settings.json");
+        let mut edited = parse(&read_text(&copy, MAX_SETTINGS_BYTES).unwrap()).unwrap();
+        edited["theme"] = json!("dark");
+        std::fs::write(&copy, edited.to_string()).unwrap();
+        set_global(json!({"model": "b", "permissions": {"allow": ["Read"]}}));
+        request_off(&home, "web").unwrap();
+        step(&home, 1, false);
+        let p = read_proposal(&home, "web").unwrap();
+        assert_eq!(parse(&p.settings).unwrap(), json!({"theme": "dark"}));
+        assert!(p.lost.is_empty(), "{:?}", p.lost);
+        decide(&home, "web", true).unwrap();
+        assert_eq!(
+            parse(&merged_text(&home, "web").unwrap()).unwrap(),
+            json!({"model": "b", "permissions": {"allow": ["Read"]}, "theme": "dark"})
+        );
+        assert!(!proposal_dir(&home, "web").exists());
+    }
+
     /// 繞過：agent 把複本換成 symlink (指向主機上的其他檔案)、寫入非 JSON：讀回失敗，提案保留原本的內容並說明
     #[cfg(unix)]
     #[test]
@@ -587,7 +811,7 @@ mod tests {
         crate::claude::ensure(&home).unwrap();
         write_settings(&home, "web", "{\"model\": \"b\"}").unwrap();
         request_on(&home, "web", 10, "uran").unwrap();
-        advance(&home, 0, &|_| false).unwrap();
+        step(&home, 0, false);
         let dir = edit_dir(&home.build_dir(), "web");
         let secret = tmp.path().join("secret.json");
         std::fs::write(&secret, "{\"token\": \"x\"}").unwrap();
@@ -595,8 +819,8 @@ mod tests {
         std::os::unix::fs::symlink(&secret, dir.join("settings.json")).unwrap();
         std::fs::write(dir.join("CLAUDE.md"), vec![b'a'; crate::claude::MAX_ENV_MEMORY + 1]).unwrap();
         request_off(&home, "web").unwrap();
-        advance(&home, 1, &|_| false).unwrap();
-        let p = collect(&home, "web").unwrap();
+        step(&home, 1, false);
+        let p = read_proposal(&home, "web").unwrap();
         assert_eq!(parse(&p.settings).unwrap(), json!({"model": "b"}));
         assert!(!p.settings.contains("token"));
         assert_eq!(p.lost.len(), 2, "{:?}", p.lost);
@@ -605,5 +829,35 @@ mod tests {
             parse(&read_settings(&home, "web").unwrap()).unwrap(),
             json!({"model": "b"})
         );
+    }
+
+    /// 沒有開始或中途消失的編輯不留下提案的目錄 (留著時 Environment 不能刪除、改名)：Environment 不在了、
+    /// 開始前取消、複本準備失敗
+    #[test]
+    fn dropped_edits_leave_no_proposal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        crate::claude::ensure(&home).unwrap();
+        let dir = proposal_dir(&home, "web");
+        write_settings(&home, "web", "{}").unwrap();
+        request_on(&home, "web", 10, "uran").unwrap();
+        step(&home, 0, false);
+        assert!(dir.exists());
+        advance(&home, 1, &|_| false, &|_| false).unwrap();
+        assert!(!dir.exists(), "dropped");
+        for cancel in [false, true] {
+            request_on(&home, "web", 10, "uran").unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            if cancel {
+                request_off(&home, "web").unwrap();
+            } else {
+                std::fs::write(settings_path(&home, "web"), "{").unwrap();
+                let (_, failed) = advance(&home, 2, &|_| false, &|_| true).unwrap();
+                assert_eq!(failed.len(), 1);
+                write_settings(&home, "web", "{}").unwrap();
+                request_off(&home, "web").unwrap();
+            }
+            assert!(!dir.exists(), "cancel: {cancel}");
+        }
     }
 }

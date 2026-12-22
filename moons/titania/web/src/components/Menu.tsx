@@ -2,9 +2,10 @@
 // 鍵盤：開啟時焦點移到第一個 (或已勾選的) 項目；↑↓ Home End 移動；Esc 關閉並回到按鈕；Tab 關閉。點外面關閉。
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useInert } from "./ui";
 
 export interface MenuApi {
-  /** 關閉選單；focus 為 true 時焦點回到按鈕 */
+  /** 關閉選單；focus (預設) 時焦點回到按鈕：項目開對話框時也要，關閉後焦點才回得來 */
   close: (focus?: boolean) => void;
 }
 
@@ -26,8 +27,10 @@ export function Menu({
 }) {
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
-  const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+  // disabled 是操作進行中：按鈕留著焦點
+  const { inert, props } = useInert(disabled);
+  const btn = props.ref;
 
   const close = useCallback((focus = true) => {
     setOpen(false);
@@ -61,7 +64,7 @@ export function Menu({
     if (!open) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        setOpen(true);
+        if (!inert) setOpen(true);
       }
       return;
     }
@@ -96,7 +99,7 @@ export function Menu({
 
   return (
     <div className="menu-wrap" ref={wrap} onKeyDown={onKey}>
-      <button ref={btn} type="button" className={buttonClass} aria-label={label} title={title} aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => setOpen((o) => !o)}>
+      <button {...props} type="button" className={buttonClass} aria-label={label} title={title} aria-haspopup="menu" aria-expanded={open} onClick={() => !inert && setOpen((o) => !o)}>
         {button}
       </button>
       {open && (

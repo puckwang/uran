@@ -1,7 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { loadSession, logout, setUnauthorizedHandler } from "./api/client";
+import { onOtherAuth, tellAuth } from "./lib/authChannel";
+import { clearChatDrafts } from "./lib/chatDrafts";
+import { resumeStream } from "./lib/stream";
+import { signedBackIn } from "./lib/session";
+import { discardUnsaved, dropSecrets, unsavedCount } from "./lib/unsaved";
 import { clearChatCache } from "./lib/useChat";
+import { Announcer } from "./components/Announcer";
 import { OverviewProvider } from "./components/OverviewContext";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { LeaveGuard } from "./components/LeaveGuard";
 import { Shell } from "./components/Shell";
 import { TipLayer } from "./components/TipLayer";
 import { useRoute, type Route } from "./lib/router";
@@ -12,14 +20,18 @@ import { Audit } from "./pages/Audit";
 import { Chats } from "./pages/Chats";
 import { EnvironmentPage, Environments } from "./pages/Environments";
 import { GitLab } from "./pages/GitLab";
-import { Login } from "./pages/Login";
+import { Login, Relogin } from "./pages/Login";
 import { Overview } from "./pages/Overview";
 import { Settings } from "./pages/Settings";
 import { System } from "./pages/System";
 import { Tasks } from "./pages/Tasks";
 import { Usage } from "./pages/Usage";
 
-type Auth = { state: "loading" } | { state: "out" } | { state: "in"; user: string } | { state: "error" };
+/**
+ * held：session 到期時有未儲存的修改，頁面留在記憶體 (不顯示)，同一個帳號重新登入後接著編輯。
+ * dropped：到期時清掉了輸入中的秘密 (Secret、憑證)
+ */
+type Auth = { state: "loading" } | { state: "out"; dropped?: boolean } | { state: "in"; user: string } | { state: "held"; user: string; dropped: boolean } | { state: "error" };
 
 function PageFor({ route }: { route: Route }) {
   switch (route.page) {
@@ -57,7 +69,7 @@ function PageFor({ route }: { route: Route }) {
 }
 
 export function App() {
-  const route = useRoute();
+  const { route, gen } = useRoute();
   const [auth, setAuth] = useState<Auth>({ state: "loading" });
 
   const check = useCallback(() => {
@@ -66,23 +78,85 @@ export function App() {
       .catch(() => setAuth({ state: "error" }));
   }, []);
 
+  // 目前記憶體裡的草稿屬於哪個帳號 (登出後為 null)
+  const owner = useRef<string | null>(null);
+  if (auth.state === "in") owner.current = auth.user;
+  const now = useRef(auth.state);
+  now.current = auth.state;
+  /** session 到期時焦點所在的元素：重新登入後還原 */
+  const focused = useRef<HTMLElement | null>(null);
+
+  /** 登出：不留下任何草稿 */
+  const signedOut = useCallback(() => {
+    owner.current = null;
+    clearChatCache();
+    clearChatDrafts();
+    discardUnsaved();
+    setAuth({ state: "out" });
+  }, []);
+
+  /** 登入後 (這個分頁，或另一個分頁) 進入或恢復頁面 */
+  const enter = useCallback((user: string) => {
+    // 換了帳號：前一個帳號的草稿不留 (頁面以帳號為 key，跟著重新掛載)
+    if (user !== owner.current) {
+      clearChatDrafts();
+      discardUnsaved();
+    }
+    setAuth({ state: "in", user });
+    resumeStream();
+    signedBackIn();
+  }, []);
+
   useEffect(() => {
+    // session 到期：秘密類的輸入立即清掉，只留草稿；有未儲存的修改時頁面也留著，但不顯示
     setUnauthorizedHandler(() => {
       clearChatCache();
-      setAuth({ state: "out" });
+      if (now.current === "in") focused.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const dropped = dropSecrets();
+      const keep = unsavedCount() > 0;
+      setAuth((a) => {
+        const lost = dropped || ((a.state === "out" || a.state === "held") && a.dropped === true);
+        return (a.state === "in" || a.state === "held") && keep ? { state: "held", user: a.user, dropped: lost } : { state: "out", dropped: lost };
+      });
     });
     check();
-  }, [check]);
+    return onOtherAuth((news) => {
+      if (news === "logout") return signedOut();
+      // 另一個分頁登入了：停在登入框的分頁確認是同一個帳號後恢復 (換了帳號時留在登入框，草稿不動)
+      if (now.current !== "out" && now.current !== "held") return;
+      loadSession()
+        .then((s) => {
+          if (s && (now.current === "out" || now.current === "held") && (owner.current === null || owner.current === s.user)) enter(s.user);
+        })
+        .catch(() => undefined);
+    });
+  }, [check, signedOut, enter]);
+
+  const onLogin = useCallback(
+    (user: string) => {
+      tellAuth("login");
+      enter(user);
+    },
+    [enter],
+  );
+
+  // 恢復頁面後焦點回到原本的欄位 (開著的確認框由瀏覽器擋住，不會被搶走)
+  useEffect(() => {
+    if (auth.state !== "in") return;
+    const el = focused.current;
+    focused.current = null;
+    if (el?.isConnected) el.focus({ preventScroll: true });
+  }, [auth.state]);
 
   const onLogout = useCallback(
     () =>
       logout()
         .catch(() => undefined)
         .finally(() => {
-          clearChatCache();
-          setAuth({ state: "out" });
+          tellAuth("logout");
+          signedOut();
         }),
-    [],
+    [signedOut],
   );
 
   switch (auth.state) {
@@ -98,15 +172,27 @@ export function App() {
         </div>
       );
     case "out":
-      return <Login onLogin={(user) => setAuth({ state: "in", user })} />;
+      return <Login note={auth.dropped ? "登入已到期，輸入中的 Secret 與憑證已清除。" : undefined} onLogin={onLogin} />;
     case "in":
+    case "held": {
+      const held = auth.state === "held";
       return (
-        <OverviewProvider>
-          <Shell route={route} user={auth.user} onLogout={onLogout}>
-            <PageFor route={route} />
-          </Shell>
-          <TipLayer />
-        </OverviewProvider>
+        <Fragment key={auth.user}>
+          <div className={held ? "app-held" : "app-shown"}>
+            <OverviewProvider>
+              <Shell route={route} user={auth.user} onLogout={onLogout}>
+                <ErrorBoundary resetKey={route}>
+                  <PageFor key={gen} route={route} />
+                </ErrorBoundary>
+              </Shell>
+              <LeaveGuard paused={held} />
+              <Announcer />
+              <TipLayer />
+            </OverviewProvider>
+          </div>
+          {auth.state === "held" && <Relogin user={auth.user} dropped={auth.dropped} onLogin={onLogin} />}
+        </Fragment>
       );
+    }
   }
 }

@@ -20,9 +20,12 @@ pub const MAX_NOTE: usize = 16 * 1024;
 pub const MAX_DIFF: usize = 1024 * 1024;
 /// 每頁的討論串留言數上限、commit 與 diff 每頁的筆數、pipeline 數
 pub const MAX_NOTES: usize = 200;
+/// 一頁的留言或 diff 合計 (放進 JSON 後的位元組)：加上其他欄位仍在控制通道一行的上限 ([`crate::MAX_LINE`]) 之內
+pub const MAX_PAGE_TEXT: usize = 600 * 1024;
 const COMMITS_PAGE: usize = 50;
 const DIFFS_PAGE: usize = 20;
 const PIPELINES_PAGE: usize = 20;
+const JOBS_PAGE: usize = 100;
 /// 專案 label 的上限 (選單用)
 pub const MAX_LABELS_SHOWN: usize = 200;
 /// 追蹤一次查詢的項目數上限
@@ -33,6 +36,8 @@ const MENTION_DAYS: i64 = 30;
 pub const MAX_ERROR: usize = 500;
 /// 頁數上限
 const MAX_PAGE: u32 = 50;
+/// 清單的一頁都在範圍外時，一次最多往下讀的頁數
+const LIST_PAGES: u32 = 5;
 /// reviewer、assignee 一次最多加或移除的人數
 const MAX_PEOPLE: usize = 10;
 
@@ -109,6 +114,12 @@ fn sha(v: Option<&Value>) -> Option<String> {
 /// 多行文字：清除控制字元 (保留換行與 tab)，截到 `max` 字元；回傳 (文字, 是否截斷)
 fn block(v: Option<&Value>, max: usize) -> (String, bool) {
     clean_clipped(v.and_then(Value::as_str).unwrap_or_default(), max, false)
+}
+
+/// [`block`] 會移除其中的字元 (例如組合 emoji 的 ZWJ)：編輯後寫回 GitLab 時就會消失。換行的 `\r` 不算
+fn stripped(v: Option<&Value>) -> bool {
+    v.and_then(Value::as_str)
+        .is_some_and(|t| t.chars().any(|c| c != '\r' && crate::is_unsafe(c)))
 }
 
 fn url(v: &Value, key: &str, cfg: &Init) -> String {
@@ -206,20 +217,23 @@ pub async fn list(gl: &GitLab, cfg: &Init, a: WebListArgs) -> Result<Value, Stri
         }
         scoped_project(gl, cfg, id).await?;
     }
-    let raw = gl
-        .web_get(&format!(
-            "{}{q}&per_page={PAGE_SIZE}&page={page}",
-            list_path(k, a.project, cfg)
-        ))
-        .await?;
-    let raw = raw.as_array().cloned().unwrap_or_default();
-    let full = raw.len() >= PAGE_SIZE;
-    let items: Vec<Value> = raw.iter().filter_map(|v| row(k, v, cfg)).collect();
-    Ok(json!({
-        "items": items,
-        "page": page,
-        "next_page": if full && page < MAX_PAGE { json!(page + 1) } else { Value::Null },
-    }))
+    // 整頁都在範圍外時往下讀到有項目為止 (最多 LIST_PAGES 頁)；`next_page` 為實際讀到的下一頁
+    let mut at = page;
+    loop {
+        let raw = gl
+            .web_get(&format!(
+                "{}{q}&per_page={PAGE_SIZE}&page={at}",
+                list_path(k, a.project, cfg)
+            ))
+            .await?;
+        let raw = raw.as_array().map(Vec::as_slice).unwrap_or_default();
+        let next = (raw.len() >= PAGE_SIZE && at < MAX_PAGE).then_some(at + 1);
+        let items: Vec<Value> = raw.iter().filter_map(|v| row(k, v, cfg)).collect();
+        match next {
+            Some(n) if items.is_empty() && n < page + LIST_PAGES => at = n,
+            _ => return Ok(json!({"items": items, "page": page, "next_page": next})),
+        }
+    }
 }
 
 // ---------------------------------------------------------------- web_item
@@ -299,6 +313,7 @@ async fn overview(
         "updated_at": s(v, "updated_at", 40),
         "description": description,
         "description_truncated": description_truncated,
+        "description_stripped": stripped(v.get("description")),
         "labels": labels(v),
         "assignees": users(v.get("assignees")),
         "milestone": milestone(v),
@@ -375,7 +390,28 @@ async fn overview(
     Ok(out)
 }
 
-/// 一頁討論串 (每頁 100 串，留言合計最多 [`MAX_NOTES`] 則，超過的截斷)
+/// 文字放進 JSON 後在 `left` 位元組內的部分 (扣掉用去的)；回傳 (文字, 是否截斷)
+fn fit(text: String, left: &mut usize) -> (String, bool) {
+    let mut used = 0;
+    for (i, c) in text.char_indices() {
+        // `block` 之後只有換行、tab、引號與反斜線會跳脫
+        let n = if matches!(c, '"' | '\\' | '\n' | '\t') {
+            2
+        } else {
+            c.len_utf8()
+        };
+        if used + n > *left {
+            // 之後的項目不再放 (放得下也一樣)：順序在後面的不會比前面的完整
+            *left = 0;
+            return (text[..i].to_string(), true);
+        }
+        used += n;
+    }
+    *left -= used;
+    (text, false)
+}
+
+/// 一頁討論串 (每頁 100 串，留言合計最多 [`MAX_NOTES`] 則、[`MAX_PAGE_TEXT`] 位元組，超過的截斷)
 async fn discussions(
     gl: &GitLab,
     k: Kind,
@@ -391,6 +427,7 @@ async fn discussions(
         .await?;
     let raw = raw.as_array().cloned().unwrap_or_default();
     let mut left = MAX_NOTES;
+    let mut text_left = MAX_PAGE_TEXT;
     let mut out = Vec::new();
     let mut truncated = false;
     for d in &raw {
@@ -398,11 +435,14 @@ async fn discussions(
             continue;
         };
         let notes: Vec<Value> = d.get("notes").and_then(Value::as_array).cloned().unwrap_or_default();
-        if notes.len() > left {
+        if left == 0 && !notes.is_empty() {
             truncated = true;
             break;
         }
-        left -= notes.len();
+        // 放不下的討論串保留最新的留言
+        let skip = notes.len().saturating_sub(left);
+        truncated |= skip > 0;
+        left -= notes.len() - skip;
         let resolvable = notes
             .iter()
             .any(|n| n.get("resolvable").and_then(Value::as_bool) == Some(true));
@@ -413,8 +453,11 @@ async fn discussions(
                 .all(|n| n.get("resolved").and_then(Value::as_bool) == Some(true));
         let notes: Vec<Value> = notes
             .iter()
+            .skip(skip)
             .filter_map(|n| {
-                let (body, body_truncated) = block(n.get("body"), MAX_NOTE);
+                let (body, clipped) = block(n.get("body"), MAX_NOTE);
+                let (body, cut) = fit(body, &mut text_left);
+                let body_truncated = clipped || cut;
                 let pos = n.get("position");
                 let file = pos
                     .and_then(|p| p.get("new_path").or_else(|| p.get("old_path")))
@@ -441,14 +484,8 @@ async fn discussions(
             .collect();
         out.push(json!({"discussion_id": id, "resolvable": resolvable, "resolved": resolved, "notes": notes}));
     }
-    let next = if truncated {
-        // 這頁沒讀完：前端顯示「在 GitLab 看」(同一頁再讀還是會截斷)
-        None
-    } else if raw.len() >= 100 && page < MAX_PAGE {
-        Some(page + 1)
-    } else {
-        None
-    };
+    // 截斷時前端顯示「在 GitLab 看」；下一頁 (較新的討論) 仍可讀
+    let next = (raw.len() >= 100 && page < MAX_PAGE).then_some(page + 1);
     Ok((out, next).map_truncated(truncated))
 }
 
@@ -488,6 +525,13 @@ async fn commits(gl: &GitLab, cfg: &Init, project: u64, iid: u64, page: u32) -> 
     Ok(json!({"items": items, "page": page, "next_page": next}))
 }
 
+/// pipeline 在 `project` 以外的專案 (fork) 執行；沒有 `project_id` 時視為在 `project`
+fn elsewhere(p: &Value, project: u64) -> bool {
+    p.get("project_id")
+        .and_then(Value::as_u64)
+        .is_some_and(|id| id != project)
+}
+
 async fn pipelines(gl: &GitLab, cfg: &Init, project: u64, iid: u64) -> Result<Value, String> {
     let raw = gl
         .web_get(&format!(
@@ -505,15 +549,19 @@ async fn pipelines(gl: &GitLab, cfg: &Init, project: u64, iid: u64) -> Result<Va
                 "sha": sha(p.get("sha")),
                 "created_at": s(p, "created_at", 40),
                 "web_url": url(p, "web_url", cfg),
+                "fork": elsewhere(p, project),
             }))
         })
         .collect();
-    // 最近一個 pipeline 的 job
-    let jobs = match items.first().and_then(|p| p["id"].as_u64()) {
+    // 最近一個 pipeline 的 job，最多 JOBS_PAGE 個；在 fork 執行的屬於來源專案 (不在範圍內)，不讀
+    let mut jobs_more = false;
+    let latest = items.first().filter(|p| p["fork"] == false);
+    let jobs = match latest.and_then(|p| p["id"].as_u64()) {
         Some(id) => {
             let raw = gl
-                .web_get(&format!("/projects/{project}/pipelines/{id}/jobs?per_page=100"))
+                .web_get(&format!("/projects/{project}/pipelines/{id}/jobs?per_page={JOBS_PAGE}"))
                 .await?;
+            jobs_more = raw.as_array().is_some_and(|a| a.len() >= JOBS_PAGE);
             raw.as_array()
                 .map(|a| {
                     a.iter()
@@ -533,7 +581,7 @@ async fn pipelines(gl: &GitLab, cfg: &Init, project: u64, iid: u64) -> Result<Va
         }
         None => Vec::new(),
     };
-    Ok(json!({"items": items, "jobs": jobs}))
+    Ok(json!({"items": items, "jobs": jobs, "jobs_more": jobs_more}))
 }
 
 async fn changes(gl: &GitLab, project: u64, iid: u64, page: u32) -> Result<Value, String> {
@@ -543,10 +591,12 @@ async fn changes(gl: &GitLab, project: u64, iid: u64, page: u32) -> Result<Value
         ))
         .await?;
     let raw = raw.as_array().cloned().unwrap_or_default();
+    let mut left = MAX_PAGE_TEXT;
     let items: Vec<Value> = raw
         .iter()
         .map(|d| {
             let (diff, clipped) = block(d.get("diff"), MAX_DIFF);
+            let (diff, cut) = fit(diff, &mut left);
             let flag = |k: &str| d.get(k).and_then(Value::as_bool).unwrap_or(false);
             json!({
                 "old_path": s(d, "old_path", 1024),
@@ -555,7 +605,7 @@ async fn changes(gl: &GitLab, project: u64, iid: u64, page: u32) -> Result<Value
                 "deleted_file": flag("deleted_file"),
                 "renamed_file": flag("renamed_file"),
                 "diff": diff,
-                "truncated": clipped || flag("too_large"),
+                "truncated": clipped || cut || flag("too_large"),
                 "collapsed": flag("collapsed"),
             })
         })
@@ -638,6 +688,9 @@ pub struct WebMineArgs {
     pub tab: String,
 }
 
+/// 「我的 GitLab」每種查詢最多讀的頁數
+const MINE_PAGES: usize = 5;
+
 fn by_updated(items: &mut [Value]) {
     items.sort_by(|a, b| b["updated_at"].as_str().cmp(&a["updated_at"].as_str()));
 }
@@ -645,12 +698,19 @@ fn by_updated(items: &mut [Value]) {
 pub async fn mine(gl: &GitLab, cfg: &Init, a: WebMineArgs, now_ms: i64) -> Result<Value, String> {
     let bot = encode(&cfg.bot_username);
     let get = |k: Kind, q: String| async move {
-        let raw = gl.web_get(&format!("/{}?{q}&per_page={PAGE_SIZE}", k.api())).await?;
-        Ok::<Vec<Value>, String>(
-            raw.as_array()
-                .map(|a| a.iter().filter_map(|v| row(k, v, cfg)).collect())
-                .unwrap_or_default(),
-        )
+        // 範圍外的項目濾掉後不足一頁時往下讀
+        let mut rows: Vec<Value> = Vec::new();
+        for page in 1..=MINE_PAGES {
+            let raw = gl
+                .web_get(&format!("/{}?{q}&per_page={PAGE_SIZE}&page={page}", k.api()))
+                .await?;
+            let items = raw.as_array().map(Vec::as_slice).unwrap_or_default();
+            rows.extend(items.iter().filter_map(|v| row(k, v, cfg)));
+            if items.len() < PAGE_SIZE || rows.len() >= PAGE_SIZE {
+                break;
+            }
+        }
+        Ok::<Vec<Value>, String>(rows)
     };
     let mut items = match a.tab.as_str() {
         "review" => {
@@ -686,9 +746,32 @@ pub async fn mine(gl: &GitLab, cfg: &Init, a: WebMineArgs, now_ms: i64) -> Resul
 async fn mentions(gl: &GitLab, cfg: &Init, now_ms: i64) -> Result<Vec<Value>, String> {
     let since = now_ms - MENTION_DAYS * 86_400_000;
     let mut todos = Vec::new();
-    for state in ["pending", "done"] {
-        let raw = gl.web_get(&format!("/todos?state={state}&per_page=100")).await?;
-        todos.extend(raw.as_array().cloned().unwrap_or_default());
+    // 由 GitLab 篩選 action：其他 To-Do (指派、審查請求) 再多也不會擠掉提及；新的在前，讀到 30 天前為止
+    for (state, action) in [
+        ("pending", "mentioned"),
+        ("pending", "directly_addressed"),
+        ("done", "mentioned"),
+        ("done", "directly_addressed"),
+    ] {
+        for page in 1..=MINE_PAGES {
+            let raw = gl
+                .web_get(&format!(
+                    "/todos?state={state}&action={action}&per_page=100&page={page}"
+                ))
+                .await?;
+            let items = raw.as_array().cloned().unwrap_or_default();
+            let more = items.len() >= 100
+                && items
+                    .last()
+                    .and_then(|t| t.get("created_at"))
+                    .and_then(Value::as_str)
+                    .and_then(crate::time::parse_rfc3339)
+                    .is_some_and(|ms| ms >= since);
+            todos.extend(items);
+            if !more {
+                break;
+            }
+        }
     }
     todos.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
     let mut seen = std::collections::HashSet::new();
@@ -775,8 +858,14 @@ fn not_found(e: &str) -> bool {
     e.contains("HTTP 404")
 }
 
+/// GitLab 的回應是「沒有權限」(403)，例如專案關閉了 Issue
+fn forbidden(e: &str) -> bool {
+    e.contains("HTTP 403")
+}
+
 /// 追蹤的項目目前的狀態：每個 (專案, 類型) 以清單 (`iids[]`) 一次查最多 100 項，開啟中的 MR 另查 pipeline。
-/// 不存在、移出範圍或變成機密的標 `gone`；GitLab 的其他錯誤整個失敗 (不誤標 gone)
+/// 不存在、移出範圍或變成機密的標 `gone`。讀清單或項目回 403、清單回 404 (功能關閉、權限收回) 時不回傳那個專案的
+/// 這一類項目，其他專案照常；GitLab 的其他錯誤整個失敗 (都不誤標 gone)
 pub async fn watch(gl: &GitLab, cfg: &Init, a: WebWatchArgs) -> Result<Value, String> {
     if a.items.is_empty() || a.items.len() > MAX_WATCH {
         return Err(format!("items must be 1 to {MAX_WATCH}"));
@@ -795,7 +884,7 @@ pub async fn watch(gl: &GitLab, cfg: &Init, a: WebWatchArgs) -> Result<Value, St
     let mut out = Vec::new();
     // 專案 id → 範圍內時的路徑
     let mut scoped: std::collections::HashMap<u64, Option<String>> = Default::default();
-    for ((pid, kn), iids) in groups {
+    'groups: for ((pid, kn), iids) in groups {
         let k = kind(kn)?;
         let path = match scoped.get(&pid) {
             Some(b) => b.clone(),
@@ -806,6 +895,10 @@ pub async fn watch(gl: &GitLab, cfg: &Init, a: WebWatchArgs) -> Result<Value, St
                     }
                     Ok(_) => None,
                     Err(e) if not_found(&e) => None,
+                    Err(e) if forbidden(&e) => {
+                        eprintln!("oberon: web_watch: {e}");
+                        continue 'groups;
+                    }
                     Err(e) => return Err(e),
                 };
                 scoped.insert(pid, b.clone());
@@ -816,13 +909,15 @@ pub async fn watch(gl: &GitLab, cfg: &Init, a: WebWatchArgs) -> Result<Value, St
         if path.is_some() {
             for chunk in iids.chunks(100) {
                 let q: Vec<String> = chunk.iter().map(|i| format!("iids[]={i}")).collect();
-                let raw = gl
-                    .web_get(&format!(
-                        "/projects/{pid}/{}?{}&state=all&per_page=100",
-                        k.api(),
-                        q.join("&")
-                    ))
-                    .await?;
+                let path = format!("/projects/{pid}/{}?{}&state=all&per_page=100", k.api(), q.join("&"));
+                let raw = match gl.web_get(&path).await {
+                    Ok(raw) => raw,
+                    Err(e) if forbidden(&e) || not_found(&e) => {
+                        eprintln!("oberon: web_watch: {e}");
+                        continue 'groups;
+                    }
+                    Err(e) => return Err(e),
+                };
                 for v in raw.as_array().cloned().unwrap_or_default() {
                     if let Some(i) = v.get("iid").and_then(Value::as_u64)
                         && chunk.contains(&i)
@@ -866,6 +961,10 @@ pub async fn watch(gl: &GitLab, cfg: &Init, a: WebWatchArgs) -> Result<Value, St
                             );
                         }
                         Err(e) if not_found(&e) => r = gone,
+                        Err(e) if forbidden(&e) => {
+                            eprintln!("oberon: web_watch: {e}");
+                            continue;
+                        }
                         Err(e) => return Err(e),
                     }
                 }
@@ -1079,7 +1178,8 @@ fn date_ok(d: &str) -> bool {
 fn undraft(title: &str) -> &str {
     let t = title.trim_start();
     for p in ["draft:", "[draft]", "(draft)"] {
-        if t.len() >= p.len() && t[..p.len()].eq_ignore_ascii_case(p) {
+        // `get`：中文等標題的第 `p.len()` 個 byte 可能不是字元邊界
+        if t.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)) {
             return t[p.len()..].trim_start();
         }
     }
@@ -1161,12 +1261,7 @@ async fn run_update(gl: &GitLab, cfg: &Init, a: WebUpdateArgs) -> Result<Value, 
         Action::Assignees { add, remove } => {
             people_ok(&add, &remove)?;
             let ids = people(gl, v.get("assignees"), &add, &remove).await?;
-            gl.web_write(
-                Method::PUT,
-                &put_path(k, project, iid),
-                Some(json!({"assignee_ids": ids})),
-            )
-            .await?;
+            gl.set_assignees(k, project, iid, &ids).await?;
             Ok(json!({"ok": true}))
         }
         Action::Milestone { milestone_id } => {
@@ -1223,6 +1318,9 @@ async fn run_update(gl: &GitLab, cfg: &Init, a: WebUpdateArgs) -> Result<Value, 
             } else {
                 bare.to_string()
             };
+            if next.chars().count() > 255 {
+                return Err("the title with \"Draft: \" is longer than 255 characters; shorten the title first".into());
+            }
             gl.web_write(Method::PUT, &put_path(k, project, iid), Some(json!({"title": next})))
                 .await?;
             Ok(json!({"ok": true}))
@@ -1250,20 +1348,29 @@ async fn run_update(gl: &GitLab, cfg: &Init, a: WebUpdateArgs) -> Result<Value, 
                 return Err(format!("not mergeable: {}", clean(status, 64, true)));
             }
             // sha 綁定：之後有新的 push 時 GitLab 回 409；刪除來源分支照 MR 的設定
-            gl.web_write(
-                Method::PUT,
-                &format!("/projects/{project}/merge_requests/{iid}/merge"),
-                Some(json!({"sha": want, "squash": squash})),
-            )
-            .await
-            .map_err(|e| {
-                if e.contains("HTTP 409") {
-                    format!("new commits were pushed; reload ({e})")
-                } else {
-                    e
-                }
-            })?;
-            Ok(json!({"ok": true}))
+            let merged = gl
+                .web_write(
+                    Method::PUT,
+                    &format!("/projects/{project}/merge_requests/{iid}/merge"),
+                    Some(json!({"sha": want, "squash": squash})),
+                )
+                .await;
+            let Err(e) = merged else {
+                return Ok(json!({"ok": true}));
+            };
+            // 可能已經 merge，只是回應遺失 (502 後重試得到 405)：重讀確認是這個 HEAD
+            if let Ok(now) = gl.web_get(&put_path(k, project, iid)).await
+                && now.get("iid").and_then(Value::as_u64) == Some(iid)
+                && now.get("state").and_then(Value::as_str) == Some("merged")
+                && sha(now.get("sha")).as_deref() == Some(want.as_str())
+            {
+                return Ok(json!({"ok": true}));
+            }
+            Err(if e.contains("HTTP 409") {
+                format!("new commits were pushed; reload ({e})")
+            } else {
+                e
+            })
         }
         Action::RetryPipeline { pipeline_id } => {
             if !id_ok(pipeline_id) {
@@ -1275,12 +1382,15 @@ async fn run_update(gl: &GitLab, cfg: &Init, a: WebUpdateArgs) -> Result<Value, 
                     "/projects/{project}/merge_requests/{iid}/pipelines?per_page=100"
                 ))
                 .await?;
-            let ours = list.as_array().is_some_and(|a| {
+            let ours = list.as_array().and_then(|a| {
                 a.iter()
-                    .any(|p| p.get("id").and_then(Value::as_u64) == Some(pipeline_id))
+                    .find(|p| p.get("id").and_then(Value::as_u64) == Some(pipeline_id))
             });
-            if !ours {
+            let Some(ours) = ours else {
                 return Err("the pipeline does not belong to this merge request".into());
+            };
+            if elsewhere(ours, project) {
+                return Err("the pipeline runs in the fork; retry it there on GitLab".into());
             }
             gl.web_write(
                 Method::POST,
@@ -1563,6 +1673,11 @@ mod tests {
         assert_eq!(undraft("(draft)Fix"), "Fix");
         assert_eq!(undraft("Drafting the plan"), "Drafting the plan");
         assert_eq!(undraft("Fix"), "Fix");
+        // 前綴的長度落在多位元組字元中間、比前綴短
+        for t in ["修正登入", "🎉🎉 Fix", "a修正登入", "修", ""] {
+            assert_eq!(undraft(t), t);
+        }
+        assert_eq!(undraft("[Draft] 修正登入"), "修正登入");
     }
 
     /// 多行文字：空白、太長、bidi 與控制字元拒絕；換行與 tab 可以

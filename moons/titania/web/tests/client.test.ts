@@ -149,7 +149,7 @@ describe("api()", () => {
 
   it("拒絕非本站 API 的路徑，不呼叫 fetch", async () => {
     const calls = mockFetch(200, {});
-    for (const p of ["https://evil.example/api/x", "//evil.example/api/x", "/api/../login", "/other", "api/tasks", "/api//x", "/api/x#y", "/api/‮x"]) {
+    for (const p of ["https://evil.example/api/x", "//evil.example/api/x", "/api/../login", "/other", "api/tasks", "/api//x", "/api/x#y", "/api/\u202ex"]) {
       expect(isApiPath(p)).toBe(false);
       await expect(api(p)).rejects.toBeInstanceOf(ApiError);
     }

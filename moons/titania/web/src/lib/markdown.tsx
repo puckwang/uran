@@ -3,10 +3,10 @@
 // - 不解析 HTML (html: false)、不顯示圖片 (image 規則關閉)；只有對話 (`linkify`) 自動連結有 scheme 的網址 (不猜沒有 scheme 的網域)
 // - 只認得下面列出的標籤，其他 token 以純文字顯示
 // - 連結只接受 https:，其他 (javascript:、data:、相對路徑等) 只顯示文字；連結一律另開分頁且不帶 opener 與 referrer
-// - 程式碼區塊附「複製」按鈕 (複製區塊的原文)
+// - 程式碼區塊附「複製」按鈕 (區塊的原文，不含結尾的換行：貼到終端機不會直接執行)
 
 import MarkdownIt, { type Token } from "markdown-it";
-import { createElement, Fragment, type ReactNode } from "react";
+import { createElement, Fragment, memo, type ReactNode } from "react";
 import { CopyButton } from "../components/ui";
 import { gitlabHref, isUpload, linkRefs } from "./gitlab";
 
@@ -16,6 +16,28 @@ md.disable(["image", "linkify", "html_block", "html_inline"], true);
 const chatMd = new MarkdownIt({ html: false, linkify: true, typographer: false, breaks: false });
 chatMd.disable(["image", "html_block", "html_inline"], true);
 chatMd.linkify.set({ fuzzyLink: false, fuzzyEmail: false, fuzzyIP: false });
+
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}\u3001-\u303F\uFF01-\uFFEF]/u;
+const CJK_PUNCT = /[\u3001-\u303F\uFF01-\uFF0F\uFF1A-\uFF20\uFF3B-\uFF40\uFF5B-\uFF65]/u;
+
+/**
+ * CommonMark 以空白與標點判斷 `**` 是開頭還是結尾，中日韓文字不以空白分詞，`**重點：**內容` 因此不會變粗體。
+ * 與中日韓文字相鄰、或內側是全形標點時也算 (`*`、`~`；`_` 照 CommonMark)。
+ */
+for (const m of [md, chatMd]) {
+  m.inline.State = class extends m.inline.State {
+    override scanDelims(start: number, canSplitWord: boolean) {
+      const r = super.scanDelims(start, canSplitWord);
+      if (!canSplitWord) return r;
+      const prev = [...this.src.slice(Math.max(0, start - 2), start)].pop() ?? " ";
+      const end = start + r.length;
+      const next = end < this.posMax ? String.fromCodePoint(this.src.codePointAt(end)!) : " ";
+      r.can_open ||= !/\s/.test(next) && (CJK.test(prev) || CJK_PUNCT.test(next));
+      r.can_close ||= !/\s/.test(prev) && (CJK.test(next) || CJK_PUNCT.test(prev));
+      return r;
+    }
+  };
+}
 
 /** 可以成為連結的網址：只有絕對的 https: (解析失敗、相對路徑、其他 scheme 都不行) */
 export function safeHref(href: string | null | undefined): string | null {
@@ -50,7 +72,7 @@ export interface GitLabContext {
   path: string | null;
   /**
    * 對話 (Agent 的回覆，不是 GitLab 的內容)：連結照 safeHref (不補相對路徑、不當附件)，不換 `@user`；
-   * `!12`、`#3` 只在 `path` (對話中最近提到的專案) 不是 null 時換
+   * `!12`、`#3` 看不出是哪個專案，`path` 為 null 時不換
    */
   chat?: boolean;
 }
@@ -77,6 +99,13 @@ function element(f: Frame, key: number, gl: GitLabContext | null): ReactNode {
     const props = Number.isInteger(start) && start >= 0 && start <= 1_000_000_000 ? { key, start } : { key };
     return createElement("ol", props, ...f.children);
   }
+  // 內容的標題降兩級 (`#` 為 h3)：不和頁面自己的 h1、h2 混在一起；大小以 class 維持
+  const h = /^h([1-6])$/.exec(tag);
+  // 表格：外層可以左右捲動；欄的對齊 (`:-:`、`--:`) 由 markdown-it 寫在 style，只認得 center、right，換成 class
+  if (tag === "table") return createElement("div", { key, className: "md-table" }, createElement("table", null, ...f.children));
+  const align = tag === "th" || tag === "td" ? /^text-align:(center|right)$/.exec(attr(t, "style") ?? "") : null;
+  if (align) return createElement(tag, { key, className: `md-${align[1]}` }, ...f.children);
+  if (h) return createElement(`h${Math.min(6, Number(h[1]) + 2)}`, { key, className: `md-${tag}` }, ...f.children);
   return createElement(tag, { key }, ...f.children);
 }
 
@@ -125,7 +154,7 @@ function build(tokens: Token[], gl: GitLabContext | null = null): ReactNode[] {
             "div",
             { key: key++, className: "md-pre" },
             createElement("pre", null, createElement("code", null, t.content)),
-            createElement("span", { className: "md-copy" }, createElement(CopyButton, { text: t.content, label: "程式碼" })),
+            createElement("span", { className: "md-copy" }, createElement(CopyButton, { text: t.content.replace(/\n$/, ""), label: "程式碼" })),
           ),
         );
         break;
@@ -164,13 +193,13 @@ export function GitLabMarkdown({ source, gl }: { source: string; gl: GitLabConte
 
 /**
  * linkify：自動連結文字中的 https 網址 (對話的回覆，例如 GitLab 的 MR 網址)；
- * gitlabUrl：另把 `group/project!12`、`group/project#3` 換成 gitlab.url 之下的連結；
- * gitlabProject：`!12`、`#3` 的專案 (對話中最近提到的)
+ * gitlabUrl：另把 `group/project!12`、`group/project#3` 換成 gitlab.url 之下的連結 (只有 `!12`、`#3` 時不換：看不出是哪個專案)。
+ * 內容沒變時不重新解析 (長對話每次更新都會重畫)
  */
-export function Markdown({ source, className, linkify = false, gitlabUrl = null, gitlabProject = null }: { source: string; className?: string; linkify?: boolean; gitlabUrl?: string | null; gitlabProject?: string | null }) {
+export const Markdown = memo(function Markdown({ source, className, linkify = false, gitlabUrl = null }: { source: string; className?: string; linkify?: boolean; gitlabUrl?: string | null }) {
   const base = chatGitlabBase(gitlabUrl);
-  return <div className={className ? `md ${className}` : "md"}>{renderMarkdown(source, base === null ? null : { base, path: gitlabProject, chat: true }, linkify)}</div>;
-}
+  return <div className={className ? `md ${className}` : "md"}>{renderMarkdown(source, base === null ? null : { base, path: null, chat: true }, linkify)}</div>;
+});
 
 /** 設定的 gitlab.url → 參照連結的開頭 (去掉結尾的 `/`)；不是 http(s)、帶帳密、query 或 fragment 時為 null */
 export function chatGitlabBase(url: unknown): string | null {

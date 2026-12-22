@@ -30,8 +30,8 @@ import type {
 } from "../api/types";
 import { Icon, type IconName } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
-import { Btn, Confirm, Dot, Dropdown, Ii, LoadBar, SearchBox, Tip, Txt, type Tone } from "../components/ui";
-import { actionLabel, firstLines } from "../lib/approvals";
+import { BadText, Btn, Confirm, Dot, Dropdown, Ii, LoadBar, LoadFailed, SearchBox, SkeletonRows, Tip, Txt, useInert, type Tone } from "../components/ui";
+import { actionLabel, approvalTask, firstLines } from "../lib/approvals";
 import {
   compact,
   failureRate,
@@ -59,15 +59,18 @@ import {
   type AgentSort,
   type LogLevel,
 } from "../lib/dashboard";
-import { ago, formatUsd, secondsUntil, usageTip } from "../lib/board";
-import { go, href } from "../lib/router";
+import { ago, formatUsd, secondsUntil, ticketState, usageTip } from "../lib/board";
+import { APPROVAL_QUERY, go, href, type Route } from "../lib/router";
+import { errorText } from "../lib/coreText";
 import { formatClock, formatMs, parseIso, shortTime } from "../lib/format";
 import { loadPref, savePref } from "../lib/prefs";
-import { agentLabel } from "../lib/labels";
+import { agentLabel, containerLabel } from "../lib/labels";
 import { clean } from "../lib/text";
 import { cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
-import { useApi, type useAction } from "../lib/useApi";
-import { allowFor, IDN_WARNING } from "./Audit";
+import { useApi, type ApiState, type useAction } from "../lib/useApi";
+import type { Verb } from "../lib/useDecide";
+import { useRowGuard } from "../lib/useRowGuard";
+import { ALLOW_SCOPE, allowFor, ElsewhereLink, hostEventText, IDN_WARNING, type Allow } from "./Audit";
 import type { ItemRef } from "../lib/gitlab";
 import type { BoardState } from "./BoardWidgets";
 
@@ -150,6 +153,9 @@ function ListBar({ q, setQ, label, count, total, error, children }: { q: string;
   );
 }
 
+/** 主機稽核讀不到時，取代「沒有事件」 */
+const AUDIT_UNREADABLE = "讀不到稽核紀錄";
+
 /** 清單沒有列時的一列：有資料但篩選後沒有為「沒有符合的項目」 */
 function EmptyRow({ cols, total, none }: { cols: number; total: number; none: string }) {
   return (
@@ -160,6 +166,25 @@ function EmptyRow({ cols, total, none }: { cols: number; total: number; none: st
     </tr>
   );
 }
+
+/** widget 自己讀的資料還沒讀到：骨架，或「讀取失敗」與重試 */
+function Unread({ api }: { api: Pick<ApiState<unknown>, "error" | "reload"> }) {
+  return api.error !== null ? (
+    <p className="dim">
+      <LoadFailed error={api.error} onRetry={api.reload} />
+    </p>
+  ) : (
+    <span className="skel skel-line" aria-hidden="true" />
+  );
+}
+
+/** 背景更新失敗：保留先前的內容，上方加一行 (原因在 `!`) */
+const StaleTip = ({ error }: { error: string | null }) =>
+  error === null ? null : (
+    <p className="dim">
+      <Tip tone="bad" text={errorText(error) ?? error} /> 更新失敗，顯示的是先前的資料
+    </p>
+  );
 
 const has = (q: string, ...fields: string[]) => q === "" || fields.some((f) => f.toLowerCase().includes(q.toLowerCase()));
 const options = <V extends string>(all: string, values: readonly V[], label: (v: V) => string = (v) => v) => [{ value: "" as V | "", label: all }, ...values.map((v) => ({ value: v as V | "", label: label(v) }))];
@@ -590,28 +615,56 @@ function TrendBars({ d, range }: { d: DashboardView; range: string }) {
   );
 }
 
-function ApprovalRow({ a, s, now }: { a: ApprovalView; s: Shared; now: number }) {
+/** 就地核准、拒絕的小按鈕；paused 時停用但保留焦點 */
+function ApprovalBtn({ verb, a, s, paused, disabled }: { verb: Verb; a: ApprovalView; s: Shared; paused: boolean; disabled: boolean }) {
+  const text = verb === "approve" ? "核准" : "拒絕";
+  const { inert, props } = useInert(paused || s.board.act.busy, disabled);
+  return (
+    <button {...props} type="button" className={verb === "approve" ? "apb ok" : "apb no"} aria-label={`${text} ${clean(a.agent)} 的 ${clean(actionLabel(a.action))}`} onClick={() => !inert && s.board.act.onDecide(a, verb)}>
+      {text}
+    </button>
+  );
+}
+
+/** 待核准的清單 (趨勢卡片)：處理完一筆後下一筆的按鈕暫停一下，焦點移到下一筆 */
+function ApprovalRows({ rows, s, now, more }: { rows: readonly ApprovalView[]; s: Shared; now: number; more: ReactNode }) {
+  const { paused, box } = useRowGuard(rows.map((a) => String(a.id)));
+  return (
+    <ul className="ov-aplist" aria-label="待核准" tabIndex={-1} {...box}>
+      {rows.map((a) => (
+        <ApprovalRow key={a.id} a={a} s={s} now={now} paused={paused} />
+      ))}
+      {more}
+    </ul>
+  );
+}
+
+/** 待核准的一列開到哪裡：任務面板；不屬於任務的 (主對話的 push 等) 到核准頁 */
+export function approvalRowLink(taskId: number): Route {
+  const task = approvalTask(taskId);
+  return task === null ? { page: "approvals", filter: APPROVAL_QUERY } : { page: "overview", task };
+}
+
+function ApprovalRow({ a, s, now, paused }: { a: ApprovalView; s: Shared; now: number; paused: boolean }) {
   const waited = waitedMinutes(a.created, now);
   const late = waited !== null && waited >= s.layout.opts.overdueMin;
   const summary = firstLines(clean(a.summary), 1).head;
   // 期限到了就不能再核准或拒絕 (伺服器也會拒絕)
   const left = secondsUntil(a.expires, now);
   const expired = left !== null && left <= 0;
-  const openTask = (e: { target: EventTarget }) => {
-    if (e.target instanceof Element && e.target.closest("button")) return;
-    if (a.task_id !== null && a.task_id !== undefined) go({ page: "overview", task: a.task_id });
+  const to = approvalRowLink(a.task_id);
+  const open = (e: { target: EventTarget }) => {
+    // 按鈕與連結自己處理
+    if (e.target instanceof Element && e.target.closest("button, a")) return;
+    go(to);
   };
   return (
     // 整列可點 (滑鼠)；鍵盤與螢幕閱讀器用動作名稱的連結 (列內有按鈕，列本身不做成按鈕)
-    <li className="ov-row" onClick={openTask}>
-      <span className="ov-model">
-        {a.task_id !== null && a.task_id !== undefined ? (
-          <a href={href({ page: "overview", task: a.task_id })} className="ov-row-a">
-            <Txt value={actionLabel(a.action)} />
-          </a>
-        ) : (
+    <li className="ov-row" onClick={open} data-row={a.id}>
+      <span className="ov-model" tabIndex={-1} data-row-focus="">
+        <a href={href(to)} className="ov-row-a">
           <Txt value={actionLabel(a.action)} />
-        )}
+        </a>
       </span>
       <span className="apt tip" tabIndex={0} data-tip={`${clean(a.agent)} · ${summary}`}>
         <b>
@@ -622,12 +675,8 @@ function ApprovalRow({ a, s, now }: { a: ApprovalView; s: Shared; now: number })
         </span>
       </span>
       {waited !== null && <span className={late ? "num c-bad nw" : "num dim nw"}>{waited < 1 ? "剛剛" : `等 ${formatDuration(waited * 60)}`}</span>}
-      <button type="button" className="apb ok" disabled={s.board.act.busy || expired} aria-label={`核准 ${clean(a.agent)} 的 ${clean(actionLabel(a.action))}`} onClick={() => s.board.act.onDecide(a, "approve")}>
-        核准
-      </button>
-      <button type="button" className="apb no" disabled={s.board.act.busy || expired} aria-label={`拒絕 ${clean(a.agent)} 的 ${clean(actionLabel(a.action))}`} onClick={() => s.board.act.onDecide(a, "deny")}>
-        拒絕
-      </button>
+      <ApprovalBtn verb="deny" a={a} s={s} paused={paused} disabled={expired} />
+      <ApprovalBtn verb="approve" a={a} s={s} paused={paused} disabled={expired} />
     </li>
   );
 }
@@ -671,18 +720,21 @@ export function TrendBody({ s, full }: { s: Shared; full: boolean }) {
         <span>現在</span>
       </div>
       {pending.length > 0 && (
-        <ul className="ov-aplist">
-          {(full ? pending : pending.slice(0, 4)).map((a) => (
-            <ApprovalRow key={a.id} a={a} s={s} now={now} />
-          ))}
-          {!full && pending.length > 4 && (
-            <li>
-              <button type="button" className="linkish" onClick={() => s.open({ kind: "widget", id: "trend" })}>
-                另有 {pending.length - 4} 筆待核准
-              </button>
-            </li>
-          )}
-        </ul>
+        <ApprovalRows
+          rows={full ? pending : pending.slice(0, 4)}
+          s={s}
+          now={now}
+          more={
+            !full &&
+            pending.length > 4 && (
+              <li>
+                <button type="button" className="linkish" onClick={() => s.open({ kind: "widget", id: "trend" })}>
+                  另有 {pending.length - 4} 筆待核准
+                </button>
+              </li>
+            )
+          }
+        />
       )}
     </>
   );
@@ -699,7 +751,7 @@ export function TrendSettings({ s }: { s: Shared }) {
 // ---------------------------------------------------------------- 安全事件
 
 const SECURITY_KIND: Record<string, string> = { decoy: "讀取誘餌", watch_failed: "誘餌監看失敗", login_failed: "登入失敗", secret: "秘密掃描" };
-const SECURITY_ACTION: Record<string, string> = { stopped: "停止", stop_failed: "停止失敗", unwatched: "未監看", refused: "拒絕", blocked: "擋下", notified: "已通知", pushed: "已推送 (要換掉)" };
+const SECURITY_ACTION: Record<string, string> = { stopped: "停止", stop_failed: "停止失敗", unwatched: "未監看", refused: "拒絕", suppressed: "超過每分鐘上限", blocked: "擋下", notified: "已通知", pushed: "已推送 (要換掉)" };
 
 /** 安全事件的處置文字：停止時列出環境中被停的 Agent */
 function securityAction(e: SecurityEvent, agents: readonly AgentMeta[]): string {
@@ -784,7 +836,7 @@ export function SecurityBody({ s, full }: { s: Shared; full: boolean }) {
                 </tr>
               );
             })}
-            {s.dash && rows.length === 0 && <EmptyRow cols={4} total={all.length} none="最近 7 天沒有安全事件" />}
+            {s.dash && rows.length === 0 && <EmptyRow cols={4} total={all.length} none={s.dash.audit_error ? AUDIT_UNREADABLE : "最近 7 天沒有安全事件"} />}
           </tbody>
         </table>
       </div>
@@ -1034,7 +1086,7 @@ export function ReposBody({ s, full }: { s: Shared; full: boolean }) {
   const now = Date.now();
   return (
     <>
-      <ListBar q={q} setQ={setQ} label="搜尋 repo" count={rows.length} total={all.length}>
+      <ListBar q={q} setQ={setQ} label="搜尋 repo" count={rows.length} total={all.length} error={mirrors.error && `讀不到 GitLab mirror：${mirrors.error}`}>
         <Dropdown label="種類" value={kind} options={options("全部", ["mirror", "repo"])} onChange={setKind} />
         <Dropdown label="Agent" value={agent} options={options("全部", uniq(all.map((r) => r.agent)))} onChange={setAgent} />
       </ListBar>
@@ -1187,7 +1239,7 @@ const GITLAB_KIND: Record<string, { label: string; icon: IconName }> = {
 };
 const GITLAB_RESULT: Record<string, string> = { ok: "完成", pending: "待核准", error: "被拒或失敗" };
 /** GitLab tool 的中文名稱 (認不得的照原樣) */
-const GITLAB_OP: Record<string, string> = {
+export const GITLAB_OP: Record<string, string> = {
   push: "push",
   clone: "clone",
   checkout: "checkout",
@@ -1206,6 +1258,11 @@ const GITLAB_OP: Record<string, string> = {
   request_related_mrs: "相關 MR",
   link_repo: "連結 repo",
   search_code: "搜尋程式碼",
+  comment_on: "留言",
+  propose_reply: "提出回覆",
+  list_mrs: "MR 清單",
+  list_issues: "Issue 清單",
+  fetch_repo: "更新 mirror",
 };
 
 /** 專案加上 MR (`!`) 或 Issue (`#`) 的編號：依任務的來源 (push、clone 等也帶任務的編號)；來源不明時不加 */
@@ -1317,7 +1374,7 @@ export function GitlabBody({ s, full }: { s: Shared; full: boolean }) {
                 </td>
               </tr>
             ))}
-            {s.dash && rows.length === 0 && <EmptyRow cols={5} total={all.length} none={`${RANGE_LABEL[s.range]}內沒有 GitLab 操作`} />}
+            {s.dash && rows.length === 0 && <EmptyRow cols={5} total={all.length} none={s.dash.audit_error ? AUDIT_UNREADABLE : `${RANGE_LABEL[s.range]}內沒有 GitLab 操作`} />}
           </tbody>
         </table>
       </div>
@@ -1359,7 +1416,8 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
   const records = useApi<RecordPage>("/api/audit/records?kind=hosts&days=1&q=&agent=&page=1&size=100", HEAVY);
   const summary = useApi<AuditSummary>("/api/audit/summary?days=1", HEAVY);
   const network = useApi<NetworkEntry[]>("/api/settings/network", HEAVY);
-  const [ask, setAsk] = useState<{ what: string; send: () => Promise<unknown>; warn?: boolean } | null>(null);
+  const envs = useApi<EnvironmentView[]>("/api/environments", HEAVY);
+  const [ask, setAsk] = useState<Allow | null>(null);
   const [q, setQ] = useState("");
   const [env, setEnv] = useState("");
   const [result, setResult] = useState("");
@@ -1389,7 +1447,7 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
     [entries],
   );
   // 一鍵允許用組內最新一筆，網域與顯示一樣用小寫
-  const allow = (r: HostRow) => allowFor("hosts", { ...entries[r.last]!, name: entries[r.last]!.name.toLowerCase() }, { network: network.data, packages: null });
+  const allow = (r: HostRow) => allowFor("hosts", { ...entries[r.last]!, name: entries[r.last]!.name.toLowerCase() }, { network: network.data, packages: null, env: envs.data?.find((e) => e.name === r.environment) });
   const sum = summary.data;
   return (
     <>
@@ -1414,6 +1472,7 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
             records.reload();
             summary.reload();
             network.reload();
+            envs.reload();
           }}
         >
           <Icon name="refresh" size={14} />
@@ -1485,6 +1544,8 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
                   <td>
                     {a === "done" ? (
                       <span className="dim">已允許</span>
+                    ) : a !== null && typeof a === "object" && "href" in a ? (
+                      <ElsewhereLink to={a} />
                     ) : a !== null && typeof a === "object" ? (
                       <Btn className="sm" disabled={s.action.busy} onClick={() => setAsk(a)}>
                         允許
@@ -1504,7 +1565,7 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
         // 仿冒的網域：警示放最上面 (紅框)，問句與影響範圍在下面
         message={ask === null ? null : ask.warn ? IDN_WARNING : ask.what}
         danger={ask?.warn ?? false}
-        notes={ask === null ? [] : [...(ask.warn ? [ask.what.replace(IDN_WARNING, "")] : []), "加入後所有環境都能連線，並寫一筆稽核。"]}
+        notes={ask === null ? [] : [...(ask.warn ? [ask.what.replace(IDN_WARNING, "")] : []), ALLOW_SCOPE]}
         title="加入網路白名單"
         confirmLabel="允許"
         onCancel={() => setAsk(null)}
@@ -1523,7 +1584,7 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
 const LOG_SOURCES: readonly LogSource[] = ["egress", "portia", "miranda", "oberon", "titania", "agent", "tasks", "daemon"];
 
 /** 各服務的 log：選「全部」時每個服務各取一次 (服務數固定，hook 的數量不變)；讀不到的服務另外回傳 */
-function useLogs(source: LogSource | "", lines: number): { rows: { svc: LogSource; e: LogEntry }[]; failed: string[] } {
+function useLogs(source: LogSource | "", lines: number): { rows: { svc: LogSource; e: LogEntry }[]; failed: string[]; loading: boolean } {
   const url = (x: LogSource) => (source === "" || source === x ? `/api/logs?service=${x}&lines=${lines}` : null);
   const all = [
     useApi<LogView>(url("egress"), POLL),
@@ -1539,12 +1600,13 @@ function useLogs(source: LogSource | "", lines: number): { rows: { svc: LogSourc
     rows: mergeLogs(LOG_SOURCES.map((svc, i) => ({ svc, entries: all[i]!.data?.entries ?? [] }))),
     // 只算目前選的服務 (沒在讀的服務留著舊的錯誤不算)
     failed: LOG_SOURCES.filter((svc, i) => (source === "" || source === svc) && all[i]!.error),
+    loading: LOG_SOURCES.some((svc, i) => (source === "" || source === svc) && all[i]!.data === null && !all[i]!.error),
   };
 }
 
 export function LogsBody({ s, full }: { s: Shared; full: boolean }) {
   const [source, setSource] = useState<LogSource | "">("");
-  const { rows: entries, failed } = useLogs(source, full ? 500 : 100);
+  const { rows: entries, failed, loading } = useLogs(source, full ? 500 : 100);
   const [q, setQ] = useState("");
   const [level, setLevel] = useState<LogLevel | "">("");
   const rows = entries.map(({ svc, e }) => ({ ...e, svc, level: logLevel(e.message) })).filter((e) => (level === "" || e.level === level) && has(q, e.message, e.svc));
@@ -1599,7 +1661,7 @@ export function LogsBody({ s, full }: { s: Shared; full: boolean }) {
                 </td>
               </tr>
             ))}
-            {rows.length === 0 && <EmptyRow cols={4} total={entries.length} none="沒有 log" />}
+            {rows.length === 0 && (loading ? <SkeletonRows cols={4} rows={1} /> : <EmptyRow cols={4} total={entries.length} none={failed.length > 0 ? "讀取失敗" : "沒有 log"} />)}
           </tbody>
         </table>
       </div>
@@ -1656,11 +1718,12 @@ export function EnvsBody({ s, full }: { s: Shared; full: boolean }) {
   const cpus = s.sys?.cpus ?? 0;
   const containers = s.sys?.containers ?? [];
   const maxMem = Math.max(1, ...containers.map((c) => c.mem_used ?? 0));
-  if (envs.error) return <Tip tone="bad" text={`讀不到環境：${envs.error}`} />;
-  if (envs.data && list.length === 0) return <p className="dim">沒有環境</p>;
+  if (envs.data === null) return <Unread api={envs} />;
+  if (list.length === 0) return <p className="dim">沒有環境</p>;
   return (
     <div className={full ? "ov-scroll full" : undefined}>
-      <table className="mini ov-fit">
+      <StaleTip error={envs.error} />
+      <table className="mini ov-fit ov-envs">
         <thead>
           <tr>
             <th className="ov-grow">名稱</th>
@@ -1733,6 +1796,8 @@ export function PortiaBody() {
         </a>
       )}
       <span className="sp" />
+      {summary.error && <Tip tone="bad" text={`讀不到套件摘要：${summary.error}`} />}
+      {learn.error && <Tip tone="bad" text={`讀不到學習模式：${learn.error}`} />}
       <button type="button" className="w-tb" aria-label="重新讀取套件摘要" title="重新讀取 (要啟動報表容器，不自動更新)" onClick={() => summary.reload()}>
         <Icon name="refresh" size={14} />
       </button>
@@ -1744,35 +1809,38 @@ export function ForwardBody({ s }: { s: Shared }) {
   const f = useApi<ForwardView[]>("/api/forwards", POLL);
   const list = f.data ?? [];
   const now = Date.now();
-  if (f.error) return <Tip tone="bad" text={`讀不到轉送：${f.error}`} />;
-  if (f.data && list.length === 0) return <p className="dim">沒有轉送</p>;
+  if (f.data === null) return <Unread api={f} />;
+  if (list.length === 0) return <p className="dim">沒有轉送</p>;
   return (
-    <ul className="ov-list">
-      {list.map((x) => (
-        <li key={`${x.db ? "db" : x.environment}-${x.port}`}>
-          {x.db ? (
-            <>
-              <a href="#/settings/db">資料庫</a>
-              <span className="mono">:5432 → 127.0.0.1:{x.port}</span>
-            </>
-          ) : (
-            <>
-              <Open s={s} to={{ kind: "env", name: x.environment }}>
-                <Txt value={x.environment} />
-              </Open>
-              <span className="mono">
-                :{x.port} → 127.0.0.1:{x.port}
-              </span>
-            </>
-          )}
-          {!x.active && <Tip text="沒有在轉送：容器沒在執行或 port 被占用 (每 30 秒重試)" />}
-          <span className="sp" />
-          <span className="dim" title={x.until_ms === null ? undefined : formatMs(x.until_ms)}>
-            {x.permanent ? "永久" : x.until_ms === null ? "" : `剩 ${formatDuration(Math.max(0, (x.until_ms - now) / 1000))}`}
-          </span>
-        </li>
-      ))}
-    </ul>
+    <>
+      <StaleTip error={f.error} />
+      <ul className="ov-list">
+        {list.map((x) => (
+          <li key={`${x.db ? "db" : x.environment}-${x.port}`}>
+            {x.db ? (
+              <>
+                <a href="#/settings/db">資料庫</a>
+                <span className="mono">:5432 → 127.0.0.1:{x.port}</span>
+              </>
+            ) : (
+              <>
+                <Open s={s} to={{ kind: "env", name: x.environment }}>
+                  <Txt value={x.environment} />
+                </Open>
+                <span className="mono">
+                  :{x.container_port} → 127.0.0.1:{x.port}
+                </span>
+              </>
+            )}
+            {!x.active && <Tip text={x.error ? `沒有在轉送：${clean(x.error)} (每 30 秒重試)` : "沒有在轉送：容器沒在執行或 port 被占用 (每 30 秒重試)"} />}
+            <span className="sp" />
+            <span className="dim" title={x.until_ms === null ? undefined : formatMs(x.until_ms)}>
+              {x.permanent ? "永久" : x.until_ms === null ? "" : `剩 ${formatDuration(Math.max(0, (x.until_ms - now) / 1000))}`}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 
@@ -1784,13 +1852,12 @@ export function AuditBody({ s, full }: { s: Shared; full: boolean }) {
   const all = full ? (host.data?.entries ?? []) : (s.overview?.events ?? []).slice(0, 8);
   const now = Date.now();
   const view = all.map((e) => ({ e, time: parseIso(e.ts) }));
-  const rows = view.filter(({ e }) => (event === "" || e.event === event) && has(q, e.event, e.summary));
-  if (full && host.error) return <Tip tone="bad" text={`讀不到主機稽核：${host.error}`} />;
-  if (full && !host.data) return <span className="skel skel-line" aria-hidden="true" />;
+  const rows = view.filter(({ e }) => (event === "" || e.event === event) && has(q, e.event, hostEventText(e.event), e.summary));
+  if (full && host.data === null) return <Unread api={host} />;
   return (
     <>
-      <ListBar q={q} setQ={setQ} label="搜尋稽核" count={rows.length} total={all.length}>
-        <Dropdown label="事件" value={event} options={options("全部", uniq(all.map((e) => e.event)))} onChange={setEvent} />
+      <ListBar q={q} setQ={setQ} label="搜尋稽核" count={rows.length} total={all.length} error={full && host.error ? `更新失敗，顯示的是先前的資料：${errorText(host.error) ?? host.error}` : null}>
+        <Dropdown label="事件" value={event} options={options("全部", uniq(all.map((e) => e.event)), hostEventText)} onChange={setEvent} />
       </ListBar>
       <div className={full ? "ov-scroll full" : "ov-scroll"}>
         <table className="mini mono ov-fit">
@@ -1807,7 +1874,7 @@ export function AuditBody({ s, full }: { s: Shared; full: boolean }) {
                 key={`${e.ts}-${i}`}
                 {...rowProps(s, {
                   kind: "row",
-                  title: e.event,
+                  title: hostEventText(e.event),
                   fields: [
                     ["時間", time === null ? e.ts : formatMs(time)],
                     ["事件", e.event],
@@ -1817,8 +1884,8 @@ export function AuditBody({ s, full }: { s: Shared; full: boolean }) {
                 })}
               >
                 <td className="dim col-time">{time === null ? formatClock(e.ts) : shortTime(time, now)}</td>
-                <td>
-                  <Txt value={e.event} />
+                <td title={clean(e.event)}>
+                  <Txt value={hostEventText(e.event)} />
                 </td>
                 <td className={full ? "dim ov-wrap ov-grow" : "dim ellipsis ov-grow"}>
                   <Txt value={e.summary} />
@@ -1843,7 +1910,6 @@ export function AgentBlade({ s, name }: { s: Shared; name: string }) {
   const use = s.usage?.agents.find((x) => x.name === name);
   if (!a) return <p className="dim">沒有這個 Agent 的資料</p>;
   const tasks = s.board.tickets.filter((t) => t.agent === name);
-  const ticketState = (t: (typeof tasks)[number]) => (t.stuck ? "卡住" : t.approvals.length > 0 ? "待核准" : t.wait ? "等待中" : "處理中");
   return (
     <>
       {(
@@ -1896,7 +1962,7 @@ export function AgentBlade({ s, name }: { s: Shared; name: string }) {
             <ul className="ov-tasks">
               {tasks.map((t) => (
                 <li key={t.key}>
-                  <span className={t.stuck ? "c-bad" : t.approvals.length > 0 ? "c-warn" : "dim"}>{ticketState(t)}</span>{" "}
+                  <span className={{ bad: "c-bad", ask: "c-warn", wait: "dim", run: "dim", ok: "dim" }[ticketState(t).tone]}>{ticketState(t).text}</span>{" "}
                   {t.taskId === null ? (
                     <Txt value={t.title ?? ""} />
                   ) : (
@@ -1947,13 +2013,14 @@ export function AgentBlade({ s, name }: { s: Shared; name: string }) {
 /** 環境的摘要 (側邊欄)：容器、其中的 Agent 與用量 */
 export function EnvBlade({ s, name }: { s: Shared; name: string }) {
   const c = s.sys?.containers.find((x) => x.name === (name === "default" ? "agent" : `agent-env-${name}`));
+  const st = c ? containerLabel(c.state) : null;
   const agents = (s.overview?.agents ?? []).filter((a) => a.environment === name);
   const lock = s.dash?.decoys?.find((d) => d.environment === name);
   return (
     <>
       <dl className="ov-dl">
         <dt>容器</dt>
-        <dd>{lock ? <span className="c-bad">誘餌檔被碰到，已停止並鎖住</span> : c ? <Dot tone={c.state === "running" ? "ok" : "off"}>{clean(c.state)}</Dot> : "未建立"}</dd>
+        <dd>{lock ? <span className="c-bad">誘餌檔被碰到，已停止並鎖住</span> : c && st ? <Dot tone={st.tone}>{st.text}</Dot> : s.sys !== null ? "未建立" : s.errors.includes("系統") ? <BadText>讀取失敗</BadText> : "讀取中…"}</dd>
         <dt>CPU</dt>
         <dd className="num">{c ? formatCpu(c.cpu_x10, s.sys?.cpus) : "—"}</dd>
         <dt>RAM</dt>

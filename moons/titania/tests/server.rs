@@ -1066,6 +1066,33 @@ async fn overview_is_aggregated_and_cached() {
     assert_eq!(h.core.ops().len(), 4);
 }
 
+/// 核准或拒絕後總覽重新讀取，不回傳決定前的快取；失敗時也一樣 (可能已經處理)
+#[tokio::test]
+async fn decisions_refresh_the_overview() {
+    for (path, body, ok) in [
+        ("/api/approvals/4/approve", "{}", true),
+        ("/api/approvals/4/deny", "", true),
+        ("/api/approvals/4/approve", "{}", false),
+    ] {
+        let base = default_answer();
+        let h = start_with(Arc::new(move |req: &Value| match req["op"].as_str()? {
+            "approvals.decide" if ok => reply_ok(req, json!({})),
+            "approvals.decide" => reply_ok(req, json!({"unknown": 1})),
+            _ => base(req),
+        }))
+        .await;
+        let l = login(h.addr).await;
+        let lists = || h.core.ops().iter().filter(|o| *o == "approvals.list").count();
+        send(h.addr, "GET", "/api/overview", &l.get(), "").await;
+        assert_eq!(lists(), 1);
+        let r = send(h.addr, "POST", path, &l.post(), body).await;
+        assert_eq!(r.status == 200, ok, "{path}: {}", r.body);
+        let r = send(h.addr, "GET", "/api/overview", &l.get(), "").await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(lists(), 2, "{path} {ok}");
+    }
+}
+
 #[tokio::test]
 async fn core_disconnect_keeps_sessions_but_returns_503() {
     let h = start().await;
@@ -1676,6 +1703,27 @@ async fn network_remove_accepts_entries_as_listed() {
     assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
 }
 
+/// 移除的結果只轉送 `covered_by`；沒有時為空物件
+#[tokio::test]
+async fn network_remove_reports_what_still_allows_the_domain() {
+    let answer: Answer = Arc::new(|req: &Value| match req["op"].as_str()? {
+        "network.remove" if req["args"]["domain"] == "api.example.com" => {
+            reply_ok(req, json!({"covered_by": ".example.com"}))
+        }
+        _ => default_answer()(req),
+    });
+    let h = start_with(answer).await;
+    let l = login(h.addr).await;
+    for (domain, want) in [
+        ("api.example.com", json!({"covered_by": ".example.com"})),
+        ("github.com", json!({})),
+    ] {
+        let body = json!({ "domain": domain }).to_string();
+        let r = send(h.addr, "POST", "/api/settings/network/remove", &l.post(), &body).await;
+        assert_eq!((r.status, r.json()), (200, want));
+    }
+}
+
 /// 暫停／恢復白名單上的網域：清單上的原樣直接交給 core；字元集、長度、型別、缺欄位、未知欄位、重複的 key 在 titania 拒絕
 #[tokio::test]
 async fn network_pause_is_strict() {
@@ -1747,7 +1795,7 @@ async fn packages_remove_is_one_batch() {
         json!({"packages": []}).to_string(),
         json!({ "packages": many }).to_string(),
         json!({"packages": [{"ecosystem": "npm", "name": "react"}, {"ecosystem": "npm", "name": "react"}]}).to_string(),
-        json!({"packages": [{"ecosystem": "npm", "name": "React"}]}).to_string(),
+        json!({"packages": [{"ecosystem": "npm", "name": "Re%61ct"}]}).to_string(),
         json!({"packages": [{"ecosystem": "npm", "name": 1}]}).to_string(),
         json!({"packages": [{"ecosystem": "npm", "name": "react", "environment": "web"}]}).to_string(),
         json!({"packages": [{"ecosystem": "npm", "name": "react"}], "all": true}).to_string(),
@@ -2078,6 +2126,7 @@ fn admin_answer() -> Answer {
             "mirrors.list" => json!([{"project_id": 7, "project": "g/p", "bytes": 10, "fetched_ms": 1, "repos": 1}]),
             "claude.get" => json!({"memory": "# m", "settings": "{}"}),
             "claude.set" => json!({"saved": false, "needs_confirm": ["settings.json: hooks"]}),
+            "agents.file" => json!({"text": "# review rules\n- be strict", "sha256": "ab".repeat(32)}),
             "forward.list" => json!([]),
             "forward.ports" => json!([{"environment": "default", "port": 3000, "process": ""}]),
             "tasks.mr" => json!({"id": 9}),
@@ -2095,7 +2144,7 @@ fn admin_answer() -> Answer {
             "quota.get" => json!({"agent": "main", "updated": 1, "five_hour": {"used": 42, "resets_at": 2},
                 "seven_day": null}),
             "usage.get" => json!({"from_ms": 1, "bucket_ms": 60000, "trend": [{"input": 1, "output": 2,
-                "cache_read": 3, "cache_creation": 4, "cache_creation_1h": 1}], "sessions": [], "models": [], "tools": []}),
+                "cache_read": 3, "cache_creation": 4, "cache_creation_1h": 1}], "sessions": [], "session_count": 0, "models": [], "tools": []}),
             "usage.session" => json!({"found": false, "main": null, "subagents": []}),
             "dashboard.get" => json!({"from_ms": 1, "bucket_ms": 300000, "trend": [{"done": 1, "failed": 0,
                 "approvals": 2}], "approvals": {"requested": 2, "decided": 1, "avg_response_s": 60, "expired": 0},
@@ -2114,7 +2163,8 @@ fn admin_answer() -> Answer {
             "logs.get" => json!({"entries": [{"ts_ms": 1, "source": "egress-1", "message": "a"}]}),
             "learn.status" => json!({"state": "review", "started_ms": 1, "until_ms": 2}),
             "learn.review" => {
-                json!([{"ecosystem": "npm", "name": "left-pad", "versions": ["1.3.0"], "count": 2, "first_ms": 1, "last_ms": 2, "clients": ["default"], "similar_to": null}])
+                json!({"items": [{"ecosystem": "npm", "name": "left-pad", "versions": ["1.3.0"], "count": 2, "first_ms": 1, "last_ms": 2, "clients": ["default"], "similar_to": null}],
+                    "truncated": true, "skipped": ["npm \"evil*\""]})
             }
             "auto.start"
             | "auto.stop"
@@ -2123,7 +2173,6 @@ fn admin_answer() -> Answer {
             | "learn.stop"
             | "learn.apply"
             | "agents.save"
-            | "agents.file"
             | "environments.save"
             | "environments.delete"
             | "tasks.transfer"
@@ -2473,6 +2522,31 @@ async fn dashboard_results_are_checked() {
         let r = send(h.addr, "GET", path, &l.get(), "").await;
         assert_eq!(r.status, 502, "{path}: {}", r.body);
         assert!(!r.body.contains("secret"), "{path}");
+    }
+}
+
+/// CLAUDE.md、Tool 權限的儲存結果：core 回了多餘的欄位 (例如未遮蔽的原文) 或 SHA-256 格式不對 (大寫、長度)：502，不轉送
+#[tokio::test]
+async fn agent_file_results_are_checked() {
+    let base = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    for bad in [
+        json!({"text": "[secret]", "sha256": "ab".repeat(32), "raw": "topsecretvalue"}),
+        json!({"text": "x", "sha256": "AB".repeat(32)}),
+        json!({"text": "x", "sha256": "ab".repeat(31)}),
+        json!({"text": "x", "sha256": format!("{}\n", "ab".repeat(32))}),
+        json!({"text": "x"}),
+        json!({}),
+    ] {
+        let h = start_with(Arc::new(move |req: &Value| match req["op"].as_str()? {
+            "agents.file" => reply_ok(req, bad.clone()),
+            _ => default_answer()(req),
+        }))
+        .await;
+        let l = login(h.addr).await;
+        let body = format!(r#"{{"name":"rev","file":"memory","text":"x","base":"{base}"}}"#);
+        let r = send(h.addr, "POST", "/api/agents/file", &l.post(), &body).await;
+        assert_eq!(r.status, 502, "{}", r.body);
+        assert!(!r.body.contains("topsecretvalue"));
     }
 }
 
@@ -2962,6 +3036,14 @@ async fn auto_and_learn_writes_are_strict() {
             (h.core.last()["op"].as_str(), &h.core.last()["args"]),
             (Some(op), &args)
         );
+        // CLAUDE.md、Tool 權限的儲存：把 core 回傳的內容與 SHA-256 (下一次儲存的基準) 原樣交給頁面
+        if path == "/api/agents/file" {
+            let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+            assert_eq!(
+                v,
+                json!({"text": "# review rules\n- be strict", "sha256": "ab".repeat(32)})
+            );
+        }
     }
     // Auto 的開始、停止、順序已移除
     for path in ["/api/auto/start", "/api/auto/stop", "/api/auto/order"] {
@@ -3477,6 +3559,90 @@ async fn slow_ops_never_take_every_slot() {
         // 回覆的結構不符 (502) 也表示已送到 core 並收到回覆
         assert_ne!(s.await.unwrap().status, 504);
     }
+}
+
+/// 總覽還在等 core 時，寫入照常立即回應；讀取期間有寫入的總覽不存入快取
+#[tokio::test]
+async fn a_slow_overview_does_not_hold_back_writes() {
+    let (addr, mut core, _dir) = start_manual().await;
+    let l = login(addr).await;
+    let h = l.get();
+    let overview = tokio::spawn(async move { send(addr, "GET", "/api/overview", &h, "").await });
+    let mut reads = Vec::new();
+    while reads.len() < 4 {
+        reads.push(core.next(Duration::from_secs(2)).await.expect("overview reads"));
+    }
+    let h = l.post();
+    let write = tokio::spawn(async move { send(addr, "POST", "/api/tasks/7/cancel", &h, "").await });
+    let req = core.next(Duration::from_secs(2)).await.unwrap();
+    assert_eq!(req["op"], "tasks.cancel");
+    core.reply(&req, json!({}));
+    let r = tokio::time::timeout(Duration::from_millis(500), write)
+        .await
+        .expect("the write waits for the overview");
+    assert_eq!(r.unwrap().status, 200);
+    let answer = default_answer();
+    for r in &reads {
+        core.reply(r, answer(r).unwrap()["result"].clone());
+    }
+    assert_eq!(overview.await.unwrap().status, 200);
+    // 寫入前開始讀的結果沒有存入快取：重新讀取
+    let h = l.get();
+    let _again = tokio::spawn(async move { send(addr, "GET", "/api/overview", &h, "").await });
+    assert!(
+        core.next(Duration::from_secs(2)).await.is_some(),
+        "a stale overview was cached"
+    );
+}
+
+/// core 沒有回應時，同時等待的總覽共用一次失敗，不依序各等一次
+#[tokio::test]
+async fn waiting_overviews_share_a_failure() {
+    let (addr, mut core, _dir) = start_manual().await;
+    let l = login(addr).await;
+    let mut all = Vec::new();
+    for _ in 0..3 {
+        let h = l.get();
+        all.push(tokio::spawn(
+            async move { send(addr, "GET", "/api/overview", &h, "").await },
+        ));
+    }
+    for t in all {
+        assert_eq!(t.await.unwrap().status, 504);
+    }
+    let mut ops = 0;
+    while core.next(Duration::from_millis(100)).await.is_some() {
+        ops += 1;
+    }
+    assert_eq!(ops, 4, "core was asked once");
+}
+
+/// 寫入在 titania 逾時 (504) 之後 core 才完成：即時更新的資料在回覆到達時立即重取
+#[tokio::test]
+async fn a_late_write_refreshes_the_streams() {
+    let (addr, mut core, _dir) = start_manual().await;
+    let l = login(addr).await;
+    let _sse = open_sse(addr, &l.post(), &topics(&["/api/gitlab/mine?tab=review"])).await;
+    let first = core.next(Duration::from_secs(2)).await.unwrap();
+    assert_eq!(first["op"], "gitlab.mine");
+    core.reply(&first, json!({"items": []}));
+    let h = l.post();
+    let write = tokio::spawn(async move { send(addr, "POST", "/api/tasks/7/cancel", &h, "").await });
+    let req = core.next(Duration::from_secs(2)).await.unwrap();
+    assert_eq!(req["op"], "tasks.cancel");
+    assert_eq!(write.await.unwrap().status, 504);
+    // 逾時當下重取一次
+    let again = core.next(Duration::from_secs(2)).await.expect("refetch on timeout");
+    assert_eq!(again["op"], "gitlab.mine");
+    core.reply(&again, json!({"items": []}));
+    assert!(core.next(Duration::from_millis(300)).await.is_none());
+    // core 晚完成：再重取
+    core.reply(&req, json!({}));
+    let late = core
+        .next(Duration::from_secs(2))
+        .await
+        .expect("refetch on the late reply");
+    assert_eq!(late["op"], "gitlab.mine");
 }
 
 /// SSE 的串流 (一條連線，讀到結束或逾時)

@@ -15,7 +15,7 @@
 
 use serde_json::{Value, json};
 
-use crate::report::{Report, Section, escape_json_output, is_unsafe, sanitize};
+use crate::report::{Report, Section, escape_json_output, has_unsafe, sanitize};
 use crate::source::Data;
 use crate::time::Range;
 
@@ -162,7 +162,7 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
             "--kind" => kind = Some(Kind::parse(v).ok_or_else(bad)?),
             "--days" => days = Some(number(v, 1, 90).ok_or_else(bad)?),
             "--q" => {
-                if v.chars().count() > MAX_Q || v.chars().any(is_unsafe) {
+                if v.chars().count() > MAX_Q || has_unsafe(v) {
                     return Err(bad());
                 }
                 r.q = v.clone();
@@ -253,14 +253,14 @@ fn rows(d: &Data, kind: Kind) -> Vec<Row> {
             .iter()
             .map(|p| Row {
                 ms: p.ms,
-                agent: String::new(),
+                agent: p.client.clone().unwrap_or_default(),
                 name: p.package.clone(),
                 group: p.ecosystem.clone(),
                 detail: format!("{} {}", p.kind, p.version.as_deref().unwrap_or("-")),
-                outcome: if p.allowed {
-                    "allow".into()
-                } else {
-                    format!("deny:{}", p.reason)
+                outcome: match (p.allowed, p.failed) {
+                    (false, _) => format!("deny:{}", p.reason),
+                    (true, true) => format!("failed:{}", failure(&p.reason)),
+                    (true, false) => "allow".into(),
                 },
             })
             .collect(),
@@ -268,6 +268,16 @@ fn rows(d: &Data, kind: Kind) -> Vec<Row> {
     // 新到舊 (同時間保持來源的順序)
     out.sort_by_key(|r| std::cmp::Reverse(r.ms));
     out
+}
+
+/// 放行的請求失敗的原因；上游直接回 4xx 時 Portia 的 reason 仍是放行的原因，改寫成 `upstream-status`
+fn failure(reason: &str) -> &str {
+    match reason {
+        "allowlisted" | "record-mode" | "learn-mode" | "not-package-scoped" | "unattributed-request" => {
+            "upstream-status"
+        }
+        r => r,
+    }
 }
 
 /// 每個欄位遮蔽秘密 (比對與輸出都只用遮蔽後的值)
@@ -337,6 +347,7 @@ pub fn render(d: &Data, a: &Args, secrets: &Secrets, range: Range) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::report::is_unsafe;
     use crate::source::{Egress, Package, ToolCall};
 
     const NONE: Secrets = Secrets(Vec::new());
@@ -471,6 +482,8 @@ mod tests {
             &["--kind", "tools", "--days", "7", "--q", "a\u{202e}b"],
             &["--kind", "tools", "--days", "7", "--q", "a\u{200b}b"],
             &["--kind", "tools", "--days", "7", "--q", "a\nb"],
+            &["--kind", "tools", "--days", "7", "--q", "a\u{fe0f}"],
+            &["--kind", "tools", "--days", "7", "--q", "\u{26a0}\u{fe0f}\u{fe0f}"],
             &["--kind", "tools", "--days", "7", "--agent", "Main"],
             &["--kind", "tools", "--days", "7", "--agent", "../etc"],
             &["--kind", "tools", "--days", "7", "--agent", ""],
@@ -526,6 +539,7 @@ mod tests {
             version: Some("1.3.0".into()),
             kind: "download".into(),
             allowed: false,
+            failed: false,
             reason: "not-allowlisted".into(),
             client: None,
         });
@@ -607,6 +621,17 @@ mod tests {
         assert!(s.get("prompts").is_none());
     }
 
+    /// emoji (含 U+FE0F) 可以當關鍵字，結果原樣顯示
+    #[test]
+    fn emoji_can_be_searched_and_shown() {
+        let mut d = data();
+        d.tools[0].input = Some("echo \u{26a0}\u{fe0f} done".into());
+        let a = args(&["--kind", "tools", "--days", "1", "--q", "\u{26a0}\u{fe0f}"]).unwrap();
+        let v: Value = serde_json::from_str(&render(&d, &a, &NONE, ALL)).unwrap();
+        assert_eq!(v["total"], 1, "{v}");
+        assert_eq!(v["entries"][0]["detail"], "echo \u{26a0}\u{fe0f} done");
+    }
+
     #[test]
     fn output_has_no_raw_unsafe_characters() {
         let mut d = data();
@@ -622,5 +647,31 @@ mod tests {
         let r = range(7, 1_000_000_000_000);
         assert_eq!(r.start_ms, 1_000_000_000_000 - 604_800_000);
         assert!(r.contains(1_000_000_000_000) && !r.contains(r.start_ms - 1));
+    }
+
+    /// 放行但失敗的套件請求看得到原因與 Environment；原因照樣遮蔽、清除控制字元
+    #[test]
+    fn failed_package_requests_show_the_reason() {
+        let line = |status: u16, complete: bool, reason: &str| {
+            json!({"ts": "2026-10-28T01:23:45Z", "ecosystem": "npm", "kind": "download", "package": "react",
+                "version": "19.0.0", "decision": "allow", "reason": reason, "status": status,
+                "complete": complete, "client_name": "web"})
+            .to_string()
+        };
+        for (l, want) in [
+            (line(200, true, "allowlisted"), "allow"),
+            (line(304, true, "allowlisted"), "allow"),
+            (line(502, true, "upstream-auth-failed"), "failed:upstream-auth-failed"),
+            (line(404, true, "allowlisted"), "failed:upstream-status"),
+            (line(200, false, "stream-interrupted"), "failed:stream-interrupted"),
+        ] {
+            let mut d = Data::default();
+            d.packages.push(crate::source::parse_portia_line(&l).unwrap());
+            let r = rows(&d, Kind::Packages).remove(0);
+            assert_eq!(
+                (r.agent.as_str(), r.detail.as_str(), r.outcome.as_str()),
+                ("web", "download 19.0.0", want)
+            );
+        }
     }
 }

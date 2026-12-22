@@ -38,6 +38,9 @@ export function useArrival(data: unknown): number | null {
   return at;
 }
 
+/** 相對時間 (幾分前) 多久重畫一次 */
+export const TICK_MS = 60_000;
+
 /** 每 `ms` 毫秒重畫一次 (相對時間跟著變) */
 export function useTick(ms: number): number {
   const [now, setNow] = useState(() => Date.now());

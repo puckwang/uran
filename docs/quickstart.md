@@ -23,22 +23,22 @@ uran web open                            # 開啟 https://uran.localhost:1781
 二選一：
 
 - **Anthropic API key**：WebUI「設定 → Secret」填入 `anthropic-api-key`
-- **claude.ai 帳號**：在終端機執行 `uran agent`，進入 session 後執行 `/login`
+- **claude.ai 帳號**：在終端機執行 `uran agent`，進入 session 後執行 `/login` (開的是第 3 步的 `default`)
     - 登入狀態所有 session 共用，登入一次即可
 
 Secret 只能寫入、不能讀出，見 [CLI](cli/README.md#uran-secret)。
 
-## 3. 建立 Agent
+## 3. 打開 Agent 的任務佇列
 
-在「設定 → 管理 Agent」按「新增 Agent」，名稱填 `main`，Environment 選 `default`。
-
-第 2 步執行過 `uran agent` 時，`main` 已經自動建立，可以直接到第 4 步。
+第一次 `uran start` 已自動建立 Agent `default`，開著對話與指揮。要把任務交給它，在「設定 → 管理 Agent」選 `default`，在「模式」打開「任務佇列」並儲存。
 
 | 項目 | 值 |
 |---|---|
-| 容器內的工作目錄 | `/workspace/main` |
-| 主機上的位置 | `~/uran-workspace/main` |
-| 預設 | Default Environment |
+| 容器內的工作目錄 | `/workspace/default` |
+| 主機上的位置 | `~/uran-workspace/default` |
+| Environment | `default` |
+
+三種模式見[工作模式](web/modes.md)。
 
 ## 4. 交一個任務
 
@@ -48,9 +48,9 @@ Secret 只能寫入、不能讀出，見 [CLI](cli/README.md#uran-secret)。
 |---|---|
 | 標題 | 寫 README |
 | 內容 | 在 README.md 寫一段自我介紹 |
-| Agent | `main` |
+| Agent | `default` |
 
-建立後在任務面板按「開始」。uran 在背景開 session 處理，不用開終端機；也可以在對話中請 Agent 接手 (「把任務 3 做完」)。
+建立後在任務面板按「立即開始」。uran 在背景開 session 處理，不用開終端機；也可以在對話中請 Agent 接手 (「把任務 3 做完」)。
 
 | 想看 | 在哪裡 |
 |---|---|

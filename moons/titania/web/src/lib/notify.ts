@@ -1,6 +1,6 @@
 // 待核准的提醒：分頁標題 `(N) uran`；可選的瀏覽器通知 (只寫筆數，不含任何內容)
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Overview } from "../api/types";
 import { prefStore } from "./prefs";
@@ -37,23 +37,34 @@ export function canNotify(): boolean {
   return typeof Notification !== "undefined" && Notification.permission === "granted";
 }
 
-/** 開啟通知：要求權限 (使用者在瀏覽器拒絕時維持關閉) */
-export async function enableNotify(): Promise<boolean> {
-  if (typeof Notification === "undefined") return false;
+/** 開啟通知的結果：已開啟、瀏覽器沒有允許、允許了但不能由網頁發通知 (Android 的 Chrome) */
+export type NotifyResult = "on" | "refused" | "unsupported";
+
+/** 開啟通知：要求權限後先發一則「已開啟」；沒有允許或發不出來時維持關閉 */
+export async function enableNotify(): Promise<NotifyResult> {
+  if (typeof Notification === "undefined") return "unsupported";
   const p = Notification.permission === "default" ? await Notification.requestPermission() : Notification.permission;
-  notifyPref.set(p === "granted" ? "on" : "off");
-  return p === "granted";
+  const result = p !== "granted" ? "refused" : notify("已開啟核准通知") ? "on" : "unsupported";
+  notifyPref.set(result === "on" ? "on" : "off");
+  return result;
 }
 
 export function disableNotify(): void {
   notifyPref.set("off");
 }
 
-function notify(pending: number): void {
+/** 發通知，點了回到這個分頁的核准頁；瀏覽器不支援時為 false */
+function notify(body: string): boolean {
   try {
-    new Notification(BASE_TITLE, { body: notifyText(pending), tag: "uran-approvals" });
+    const n = new Notification(BASE_TITLE, { body, tag: "uran-approvals" });
+    n.onclick = () => {
+      window.focus();
+      window.location.hash = "#/approvals";
+      n.close();
+    };
+    return true;
   } catch {
-    // 不支援時略過
+    return false;
   }
 }
 
@@ -66,15 +77,18 @@ export function usePendingAlerts(pending: number | null, page = "", waiting = 0)
   const [pref] = useNotifyPref();
   const last = useRef<number | null>(null);
   const shown = useRef<number | null>(null);
+  // 分頁隱藏時背景讀到的待核准數 (回到前景後改用即時更新的)
+  const [polled, setPolled] = useState<number | null>(null);
+  const count = polled ?? pending;
   const observe = useRef((n: number, on: boolean) => {
     const before = last.current;
     last.current = n;
-    if (on && shouldNotify(before, n) && canNotify()) notify(n);
+    if (on && shouldNotify(before, n) && canNotify()) notify(notifyText(n));
   });
   useEffect(() => {
-    if (pending !== null) shown.current = pending;
+    if (count !== null) shown.current = count;
     if (shown.current !== null) document.title = titleFor(shown.current + waiting, page);
-  }, [pending, page, waiting]);
+  }, [count, page, waiting]);
   useEffect(() => {
     if (pending !== null) observe.current(pending, pref === "on");
   }, [pending, pref]);
@@ -87,12 +101,16 @@ export function usePendingAlerts(pending: number | null, page = "", waiting = 0)
     };
     const tick = () => {
       api<Overview>("/api/overview", { poll: true })
-        .then((o) => observe.current(o.status.approvals_pending, true))
+        .then((o) => {
+          observe.current(o.status.approvals_pending, true);
+          if (document.visibilityState === "hidden") setPolled(o.status.approvals_pending);
+        })
         .catch(() => {});
     };
     const onVis = () => {
       stop();
       if (document.visibilityState === "hidden") timer = window.setInterval(tick, HIDDEN_POLL_MS);
+      else setPolled(null);
     };
     document.addEventListener("visibilitychange", onVis);
     onVis();

@@ -67,7 +67,7 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | 選項 | 行為 |
 |---|---|
 | `[路徑]` | 掃描的檔案或資料夾，預設 `.` |
-| `--diff <ref>` | 只列和 `<ref>` 相比新增或修改的行，包括還沒 commit 的修改 |
+| `--diff <ref>` | 只列和 `<ref>` 的分歧點 (`git merge-base`) 相比新增或修改的行，包括還沒 commit 的修改 |
 | `--category <類別>` | 只列這個類別，可以重複 |
 | `--help` | 印出用法與類別，exit code 0 |
 
@@ -79,15 +79,15 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | | | `ctypes` 的 import、`CDLL`／`WinDLL`／`PyDLL`、`LoadLibrary` | `[DllImport]`、`[LibraryImport]`、`NativeLibrary.Load`／`TryLoad` | |
 | | 參數不是常值的 `require`／`import()` | | 參數不是常值的 `Type.GetType` | |
 | | 樣板引擎的 `render`／`compile` (ejs、pug、Handlebars、`_.template` 等) | | | |
-| `process` | `child_process` 的 `exec*`、`spawn*`、`fork` | `subprocess.*`、`os.system`、`os.popen`、`os.exec*`、`os.spawn*` | `Process.Start`、`new ProcessStartInfo` | `Command::new` 的程式或 `.arg`／`.args` 不是常數 (全大寫常數與字串常值不列) |
-| `http` | `fetch`、`axios`、`http(s).request`／`get`、`XMLHttpRequest` | `requests`、`httpx`、`urllib.request`、`aiohttp` | `HttpClient`、`WebClient`、`HttpWebRequest` | |
+| `process` | `child_process` 的 `exec*`、`spawn*`、`fork` | `subprocess.*`、`os.system`、`os.popen`、`os.exec*`、`os.spawn*`，與它們的 `from … import`、別名 | `Process.Start`、`new ProcessStartInfo` | `Command::new` 的程式或 `.arg`／`.args` 不是常數 (全大寫常數與字串常值不列) |
+| `http` | `fetch`、`axios`、`http(s).request`／`get`、`XMLHttpRequest` | `requests`、`httpx`、`urllib.request`、`aiohttp`，與它們的 `from … import`、別名 | `HttpClient`、`WebClient`、`HttpWebRequest` | |
 | `net` | `net`、`dgram`、`tls`、`dns`、`ws`、`nodemailer` 的 import 與連線、`new WebSocket` | `socket`、`smtplib`／`ftplib`／`telnetlib`／`poplib`／`imaplib`、`websockets`、`dns.resolver` 的 import 與連線、`asyncio.open_connection`、`wrap_socket` | `TcpClient`、`UdpClient`、`Socket`、`ClientWebSocket`、`SmtpClient`、`SslStream`、`Dns.GetHost*` | |
 | `file` | `fs` 的讀、寫、刪除、搬移、`open*` | `open`、`Path.read_*`、`os.open` | `File.*`、`Directory.Delete`／`Move`、`FileStream`、`StreamReader`／`Writer` | `set_permissions` |
 | | `res.sendFile`、`res.download` | | `PhysicalFile`、`ExtractToDirectory`／`ExtractToFile` | |
-| `deserialize` | `js-yaml` 的 `load`、`unserialize`、`v8.deserialize` | `pickle.load*`、`yaml.load`、`marshal.load*` | `BinaryFormatter` 等、`SimpleTypeResolver`、`TypeNameHandling` 不是 `None` | |
-| `sql` | `query`／`raw`／knex 的 `*Raw` 帶字串拼接或 template literal | `execute` 帶 f-string、`%` 或 `+` 組字串 | `FromSqlRaw`、`ExecuteSqlRaw` | |
+| `deserialize` | `js-yaml` 的 `load`、`unserialize`、`v8.deserialize` | `pickle.load*`、`yaml.load`、`marshal.load*`，與它們的 `from … import`、別名 | `BinaryFormatter` 等、`SimpleTypeResolver`、`TypeNameHandling` 不是 `None` | |
+| `sql` | `query`／`raw`／knex 的 `*Raw` 帶字串拼接或 template literal | `execute` 帶 f-string、`%` 或 `+` 組字串，外面可包 SQLAlchemy 的 `text()` | `FromSqlRaw`、`ExecuteSqlRaw` | |
 | | NoSQL 的 `$where`，或查詢條件含 `req.body`／`query`／`params` | | Dapper、`*Command`、`CommandText` 帶字串拼接 | |
-| `xss` | 指派 `innerHTML`／`outerHTML`／`srcdoc`、`insertAdjacentHTML`、`document.write` | | `Html.Raw`、`HtmlString`、`MarkupString`、`Response.Write` | |
+| `xss` | 指派 `innerHTML`／`outerHTML`／`srcdoc`、`insertAdjacentHTML`、`document.write` | `mark_safe`、`Markup` | `Html.Raw`、`HtmlString`、`MarkupString`、`Response.Write` | |
 | | `.html(內容)`、`dangerouslySetInnerHTML`、`bypassSecurityTrust*`、`SafeString` | | `Content(…, "text/html")` | |
 | | `res.send`／`write`／`end` 帶組出來的字串 | | | |
 | `redirect` | `res.redirect`、指派 `location`／`location.href`、`location.assign`／`replace`、`window.open` | | `Redirect*`、`Response.Redirect`、`new RedirectResult` | |
@@ -96,8 +96,8 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | `ldap` | `filter` 是組出來的字串 | | `DirectorySearcher`、`Filter` 帶字串拼接 | |
 | `regex` | `RegExp` 的 pattern 不是常值 | | `Regex` 的 pattern 不是常值 | |
 | `proto` | `_.merge`／`set`／`defaultsDeep` 等、`$.extend(true, …)`、`obj[a][b] = v` | | | |
-| `crypto` | `createHash("md5"／"sha1")`、`createCipher`、DES／RC4／ECB、`Math.random` | | `MD5`、`SHA1`、`DES`、`TripleDES`、`RC2`、`CipherMode.ECB`、`Random` | |
-| `config` | `rejectUnauthorized`／`httpOnly`／`secure` 等設為 `false`、`NODE_TLS_REJECT_UNAUTHORIZED` | | 憑證驗證 callback、`HttpOnly`／`Secure`／`Validate*` 設為 `false` | |
+| `crypto` | `createHash("md5"／"sha1")`、`createCipher`、DES／RC4／ECB、`Math.random` | `hashlib` 的 `md5`／`sha1`、`DES`／`DES3`／`ARC2`／`ARC4`、`MODE_ECB` | `MD5`、`SHA1`、`DES`、`TripleDES`、`RC2`、`CipherMode.ECB`、`Random` | |
+| `config` | `rejectUnauthorized`／`httpOnly`／`secure` 等設為 `false`、`NODE_TLS_REJECT_UNAUTHORIZED` | `verify=False`、`check_hostname = False`、`ssl.CERT_NONE`、`ssl._create_unverified_context` | 憑證驗證 callback、`HttpOnly`／`Secure`／`Validate*` 設為 `false` | |
 | | Electron 的 `nodeIntegration: true`、`contextIsolation: false` | | `SameSiteMode.None`、`AllowAnyOrigin`、`SetIsOriginAllowed` | |
 | | `jwt.decode`、`algorithms` 含 `none`、`cors()`、`origin: "*"` | | `[AllowAnonymous]`、`[IgnoreAntiforgeryToken]`、`[ValidateInput(false)]` | |
 | | `postMessage(…, "*")`、`message` 事件的 listener | | | |
@@ -114,27 +114,33 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | 有符合的呼叫 | 第一行是各類別的數量，之後一行一筆 |
 | 超過 500 筆 | 只列前 500 筆，最後一行寫出省略的筆數 |
 | 程式碼片段 | 只取該行，最多 120 字元；控制字元換成 `�` |
+| ast-grep 略過的檔案 (例如超過 3 MB 且 20 萬行) | 最後逐一列出 `not scanned`，由 agent 自己讀；`--diff` 時只列有變更的 |
+| 沒有規則的語言 (例如 Go、Java、PHP、shell) | 最後一行列出副檔名與檔案數，由 agent 自己讀；`--diff` 時只算有變更的 |
 | 沒有符合的呼叫 | 只有數量那一行 |
 | 選項錯誤、`<ref>` 不存在 | 錯誤訊息，exit code 2 |
 | ast-grep 執行失敗 | 錯誤訊息，exit code 2，不印出數量 |
 | `--diff` 時有檔名含控制字元、引號或反斜線 | 錯誤訊息，exit code 2 |
 | | 不加 `--diff` 時照常掃描 |
-| `--diff` 時路徑是絕對路徑 | 錯誤訊息，exit code 2 |
+| `--diff` 時路徑是絕對路徑，或在目前目錄以外 | 錯誤訊息，exit code 2 |
 
 有沒有符合的呼叫，exit code 都是 0。
 
 ### 範圍與限制
 
 - 只解析原始碼，不執行 repo 的程式。規則是 uran 內建的，repo 加不了規則。
-- 依 `.gitignore` 略過檔案。
+- 依 `.gitignore` 略過沒有追蹤的檔案。
+- repo 的內容不能讓結果消失：`ast-grep-ignore` 註解、`.ignore`、`.gitattributes`、`.` 開頭的檔名、列在 `.gitignore` 的已追蹤檔案都照樣掃描；不是 UTF-8 的檔案轉換後再掃描。
 - 底層的 ast-grep 也在 PATH 上，agent 可以直接用它做結構化搜尋。
 
 | 限制 | 例 |
 |---|---|
 | 別名與解構只涵蓋常見寫法 | `const { exec } = require('child_process')` 涵蓋，再轉手指派的不涵蓋 |
+| Python 的別名列在 import 那一行 | `import subprocess as sp` 列出，`sp.run(cmd)` 不列出 |
+| C# 的 `new()` 只看宣告的型別 | `HttpClient c = new()` 涵蓋；`c = new()`、`return new()`、當參數傳入的不列出 |
 | 專案自己包裝的函式 | `HttpHelper.Get(url)` 不列出 |
 | 動態呼叫 | `obj['ev' + 'al']` 不列出 |
 | 只看單一呼叫的寫法，不追資料流 | 組好的 SQL 字串存進變數再傳入，`sql` 不列出 |
+| 只有 TypeScript／JavaScript、Python、C#、Rust 有規則 | `.go`、`.java`、`.php` 不掃描，只列出檔案數 |
 | 不解析樣板檔 | `.cshtml` 的 `@Html.Raw`、`.vue` 的 `v-html` 不列出 |
 
 ## 專案地圖骨架 `uran-map`

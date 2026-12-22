@@ -323,7 +323,7 @@ fn write_egress_env_dir(build: &Path, cfg: &Config) -> Result<()> {
                 || f.strip_suffix(".txt").is_some_and(|n| names.iter().any(|x| x == n))
         });
         if !keep {
-            remove_tree(&entry.path())?;
+            remove_config(build, &Path::new(EGRESS_ENV_DIR).join(entry.file_name()))?;
         }
     }
     Ok(())
@@ -552,7 +552,7 @@ fn write_registry_dir(build: &Path, cfg: &Config) -> Result<()> {
     for entry in std::fs::read_dir(&dir).map_err(|e| Error::io(dir.display(), e))? {
         let entry = entry.map_err(|e| Error::io(dir.display(), e))?;
         if !keep.iter().any(|k| entry.file_name() == k.as_str()) {
-            remove_tree(&entry.path())?;
+            remove_config(build, &Path::new(REGISTRY_DIR).join(entry.file_name()))?;
         }
     }
     Ok(())
@@ -572,7 +572,7 @@ pub fn write_registry_credentials(home: &home::Home, cfg: &Config) -> Result<Vec
                 write_file(&build, &rel, format!("{value}\n").as_bytes(), false)?;
             }
             _ => {
-                remove_tree(&build.join(&rel))?;
+                remove_config(&build, Path::new(&rel))?;
                 missing.push(secret);
             }
         }
@@ -721,6 +721,59 @@ pub fn remove_tree(path: &Path) -> Result<()> {
     }
 }
 
+/// agent 以外的服務上次套用的設定，每行一個 (`<名稱> <hash>`，算法在 `commands::services`)
+pub const SERVICES_STAMP: &str = "state/services.stamp";
+
+/// 掛進服務容器的設定檔在 [`SERVICES_STAMP`] 屬於哪一行；其他檔案為 `None`
+fn stamp_line(rel: &Path) -> Option<&'static str> {
+    let under = |dirs: &[&str]| dirs.iter().any(|d| rel.starts_with(d));
+    if under(&[EGRESS_ENV_DIR, EGRESS_ACCESS]) {
+        Some("egress")
+    } else if under(&[PORTIA, REGISTRY_DIR, crate::tls::BUILD_DIR]) {
+        Some("portia")
+    } else if under(&[ALLOWLIST_OBERON]) {
+        Some("base")
+    } else {
+        None
+    }
+}
+
+/// 只換掉 stamp 中 `name` 的那一行，其他行保留；沒有這一行 (舊版的 stamp、還沒啟動過) 時不動
+pub fn set_stamp_line(root: &Path, name: &str, value: &str) -> Result<()> {
+    let path = root.join(SERVICES_STAMP);
+    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    let prefix = format!("{name} ");
+    if !old.lines().any(|l| l.starts_with(&prefix)) {
+        return Ok(());
+    }
+    let new: String = old
+        .lines()
+        .map(|l| match l.starts_with(&prefix) {
+            true => format!("{prefix}{value}\n"),
+            false => format!("{l}\n"),
+        })
+        .collect();
+    home::write_atomic(&path, new.as_bytes())
+}
+
+/// 改變服務的設定檔之前，讓它上次套用的紀錄失效 (寫不進去時不改)：容器可能不經 uran 就讀到新內容 (引擎停止後自行重啟)，
+/// 之後改回原設定也要再套用。放在寫檔的地方，呼叫端 (有沒有引擎、套用到一半失敗) 都不必自己處理
+fn before_change(build: &Path, rel: &Path) -> Result<()> {
+    match (stamp_line(rel), build.parent()) {
+        (Some(name), Some(root)) => set_stamp_line(root, name, "pending"),
+        _ => Ok(()),
+    }
+}
+
+/// 移除 `build/` 內的設定檔 (不存在時略過)
+pub fn remove_config(build: &Path, rel: &Path) -> Result<()> {
+    let path = build.join(rel);
+    if std::fs::symlink_metadata(&path).is_ok() {
+        before_change(build, rel)?;
+    }
+    remove_tree(&path)
+}
+
 /// 單檔 bind mount 進 agent 容器的檔案 (`runtime/compose.yml` 的 agent 與 [`render_compose_environments_with`])：
 /// 以 rename 換掉時，容器仍指向舊檔 (macOS 的 virtiofs 上直接讀不到)，所以原地覆寫 (同一個 inode)。
 /// 容器內的內容由 `uran agent`、Auto 開始前再比對一次 (`services::verify_managed_files`)。
@@ -745,6 +798,7 @@ pub fn write_file(build: &Path, rel: &str, data: &[u8], exec: bool) -> Result<()
     {
         return set_mode(&path, exec);
     }
+    before_change(build, Path::new(rel))?;
     if AGENT_MOUNTED_FILES.contains(&rel) {
         home::write_in_place(&path, data)?;
     } else {
@@ -787,6 +841,50 @@ mod tests {
         assert_eq!(entries(&cfg), ["gitlab.example.com"]);
         // agent 的白名單不受影響
         assert!(!render_allowlist(&cfg).contains("gitlab.example.com"));
+    }
+
+    /// 掛進服務的憑證、CA 換掉或移除，也讓上次套用的紀錄失效；內容沒變、檔案本來就不存在、與服務無關的檔案不動
+    #[test]
+    fn changing_a_mounted_file_voids_the_stamp_of_its_service() {
+        let t = tempfile::tempdir().unwrap();
+        let build = t.path().join("build");
+        let stamp = t.path().join(SERVICES_STAMP);
+        std::fs::create_dir_all(stamp.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&build).unwrap();
+        let old = "base a\negress b\nportia c\n";
+        let voided = |rel: &str, change: &dyn Fn()| {
+            std::fs::write(&stamp, old).unwrap();
+            change();
+            let now = std::fs::read_to_string(&stamp).unwrap();
+            let lines: Vec<&str> = now.lines().filter_map(|l| l.strip_suffix(" pending")).collect();
+            assert_eq!(now.lines().count(), 3, "{rel}: {now}");
+            lines.join(",")
+        };
+        for (rel, line) in [
+            ("config/portia.toml", "portia"),
+            ("config/registry/nexus", "portia"),
+            ("config/registry/nexus.ca.pem", "portia"),
+            ("config/tls/portia.key", "portia"),
+            ("config/tls/ca/portia-ca.crt", "portia"),
+            (ALLOWLIST, "egress"),
+            ("config/egress/web.txt", "egress"),
+            ("config/access.conf", "egress"),
+            ("config/allowlist-oberon.txt", "base"),
+            ("config/managed-settings.json", ""),
+            ("config/portia.toml.bak", ""),
+        ] {
+            let write = |data: &[u8]| voided(rel, &|| write_file(&build, rel, data, false).unwrap());
+            assert_eq!(write(b"a"), line, "{rel}: created");
+            assert_eq!(write(b"a"), "", "{rel}: same");
+            assert_eq!(write(b"b"), line, "{rel}: changed");
+            let remove = || remove_config(&build, Path::new(rel)).unwrap();
+            assert_eq!(voided(rel, &remove), line, "{rel}: removed");
+            assert_eq!(voided(rel, &remove), "", "{rel}: missing");
+        }
+        // 沒有紀錄時不建立
+        std::fs::remove_file(&stamp).unwrap();
+        write_file(&build, PORTIA, b"x", false).unwrap();
+        assert!(!stamp.exists());
     }
 
     #[test]

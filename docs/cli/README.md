@@ -16,7 +16,8 @@
 
 - **執行位置**：只在主機
 - **資料目錄**：`~/.uran`，`URAN_HOME` 可改
-- **容器引擎**：自動偵測，Podman 優先
+- **容器引擎**：自動偵測，Podman 優先；啟動過服務後沿用同一個引擎，直到 `uran down` (不因另一個引擎後來啟動而換)
+    - 沿用的引擎不能用時改用另一個；它還有 uran 的容器時拒絕啟動，沒有回應時只警告並附上清除的指令
     - 只選 `<engine> info` 成功、`<engine> compose version` 為 Docker Compose 的
     - 都不能用時說明原因
     - `uran config set engine podman|docker` 指定後不改用另一個
@@ -65,6 +66,7 @@
     - 沒有設定的名稱自動建立 Agent
     - 稽核 `agents` `set`
 - `uran agent <名稱> --modes <模式,…>`：設定 Agent 的[工作模式](../web/modes.md) ([`modes`](../configuration.md#agents名稱))：`chat`、`coordinate`、`tasks`
+    - 取代整個清單：要列出想保留的模式，例如已開指揮時加開任務佇列為 `--modes coordinate,tasks`
     - `chat` 一律開，可寫可不寫；`--modes chat` 為只有對話
     - 稽核 `agents` `set`，開了新的模式時記 `loosening`
 - `uran agent <名稱> --coordinate <Agent,…|*>`：設定開了指揮時可指揮的其他 Agent ([`coordinates`](../configuration.md#agents名稱))
@@ -74,7 +76,11 @@
     - 稽核 `agents` `set`，變大時記 `loosening`
 - `uran agent <名稱> --effort <值>`：設定 [`effort`](../configuration.md#agents名稱)：`low`、`medium`、`high`、`xhigh`、`max`；`default` 清除
     - 下一個 session 或回合生效；稽核 `agents` `set`
-- `--model`、`--permission-mode`、`--modes`、`--coordinate`、`--thread-depth`、`--effort` 可一起用，沒有設定的名稱自動建立 Agent
+- `uran agent <名稱> --parallel <N>`：設定同時執行的任務回合上限 ([`parallel`](../configuration.md#agents名稱))，1..=8
+- `uran agent <名稱> --subagent-model <模型>`：設定 Agent 自己開的 subagent 的 [`subagent_model`](../configuration.md#agents名稱)；`default` 清除
+- `uran agent <名稱> --compact on|off`：自動壓縮 context ([`compact`](../configuration.md#agents名稱))
+- `--model`、`--permission-mode`、`--modes`、`--coordinate`、`--thread-depth`、`--effort`、`--parallel`、`--subagent-model`、`--compact` 可一起用，沒有設定的名稱自動建立 Agent
+    - `compact_tokens`、`context_1m`、`read_gate`、`approves`、`disabled_tools`、`icon` 只能在 WebUI 的 Agent 頁修改 (部分欄位 Agent 可用 [`tune_self`](../mcp-tools.md#用量與自我調整) 調整)
 - `uran agent <名稱> --permission-mode <mode>`：設定 Agent 的 [`permission_mode`](../configuration.md#agents名稱)：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`；`inherit` 清除
     - 不接受 `bypassPermissions`；下一個 session 生效
     - 稽核 `agents` `set`，改成較寬鬆的 mode 時記 `loosening`
@@ -83,18 +89,21 @@
 - `uran agent --edit-claude [--no-ask]`：在編輯容器內修改所有 agent 共用的 Claude 設定 `~/.uran/claude/`
     - 確認差異後套用
     - [說明](../claude-settings.md#uran-agent---edit-claude)
-- `uran forward <容器 port> [主機 port]`：把 default Environment 的 agent 容器內的服務轉送到主機 `127.0.0.1`
+- `uran forward <容器 port> [主機 port] [--env <名稱>]`：把 Environment (預設 `default`) 的 agent 容器內的服務轉送到主機 `127.0.0.1`
     - [說明](agents.md#uran-forward)
 - `uran env list|add|remove|rename|set|assign`、`claude <名稱> show|edit|stop|review`：Environment：agent 容器、網域與套件白名單、生命週期、Claude 設定
     - [說明](agents.md#uran-env)
 - `uran status`：容器狀態、開著的 session 數
+    - portia 為 `unhealthy`：稽核寫不進去，套件請求全部拒絕；清出磁碟空間後自動恢復，否則 `uran down` 後 `uran start`
     - agent image 的建置時間與 Claude Code、Playwright 版本與 Chromium build 編號
     - 有設定時：`agent.apt_packages`、`agent.lsp`
     - npm 冷卻期
     - 使用者層級 Claude 設定的位置與掛載檢查：`mounted read-only` 或 `WARNING: …`
-    - core daemon 是否執行
+    - core daemon 是否執行；binary、設定或容器引擎在它啟動後改變時標示要再執行 `uran start`
+    - 啟用時：WebUI 的網址，或沒有啟動的原因 (`uran start` 也會警告)
+    - 等你回答的提問、待核准的數量 (不論 GitLab 是否啟用)
     - 啟用時：GitLab 輪詢狀態
-- `uran task add <標題> [--body-file 檔案] [--agent 名稱]`、`add --mr <專案>!<iid>|--issue <專案>#<iid> [--agent 名稱]`、`list [--all]`、`cancel <id>`、`requeue <id>`、`questions [--all]`、`answer <id> <回答>`：Task List
+- `uran task add <標題> [--body-file 檔案] [--agent 名稱]`、`add --mr <專案>!<iid>|--issue <專案>#<iid> [--agent 名稱]`、`list [--all]`、`show <id>`、`cancel <id>`、`requeue <id> [--agent 名稱]`、`questions [--all]`、`answer <提問編號> <回答>`：Task List
     - [說明](tasks.md#uran-task)
 - `uran chat list [--all]`、`show <id>`、`stop <id>`：WebUI 的對話，不能開始或送出
     - [說明](tasks.md#uran-chat)
@@ -143,7 +152,8 @@
     - Chromium 隨 Playwright
     - base image 以 digest 固定
     - 實際版本見 `uran status`
-- `--rebuild`：agent image 不用快取重建，並重建 agent 容器
+- `--rebuild`：agent image 不用快取重建，並重建 default 與常駐 (`lifecycle = always`) 的 agent 容器
+    - 其他執行中的 Environment 在下次開 session 或系統頁的「套用」時重建
     - 其他 image 缺少或過期才建置
     - 有 session 時拒絕
     - 建置失敗時沿用舊 image 與容器
@@ -200,7 +210,8 @@ uran secret list
 - `github`：agent 的 GitHub fine-grained PAT，只對 `https://github.com` 提供
     - `github.com` 需另加入白名單
 - `gitlab-bot-token`：GitLab bot 的 token：只交給 oberon，agent 拿不到
-- `db-password`、`db-agent-password`：自動產生
+- `db-password`、`db-agent-password`：自動產生，不需要自己設定
+    - 只在第一次建立資料庫的 volume 時寫進資料庫；之後 `set`、`unset` 會警告：資料庫內仍是舊密碼，要另外以 `ALTER ROLE` 改
 - `registry-<名稱>`：[私有套件 registry](policy.md#私有套件-registry) 的憑證：只交給 portia，agent 拿不到
     - 只接受已設定且需要憑證的上游
     - `set` 後重建執行中的 portia
@@ -288,6 +299,6 @@ apply? [yes/no/skip]: yes
 - **參數**：claude 的參數接在 `exec <Environment 的容器> claude --settings <Tool 權限>` 之後，不經 shell
 - **資料目錄**：擁有者為目前使用者、0700、非 symlink
     - agent 可寫的目錄不跟隨 symlink
-- **稽核**：設定變更寫入 `~/.uran/state/audit/`，不記錄秘密的值，見[稽核](../configuration.md#稽核)
+- **稽核**：設定變更寫入 `~/.uran/state/audit/`，放寬的記 `loosening`，不記錄秘密的值，見[稽核](../configuration.md#稽核)
 
 compose 的執行方式見 [architecture.md](../architecture.md#安裝與資料)。

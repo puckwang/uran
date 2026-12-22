@@ -11,6 +11,7 @@ uran network allow github.com              # agent 要用 GitHub 時 (另需 ura
 uran network pause github.com              # 暫停：留在清單上，但不允許連線
 uran network resume github.com             # 恢復 (含子網域的需 --yes)
 uran package allow npm @types/* --yes      # 含 * 需 --yes
+uran package allow npm JSONStream          # npm 名稱區分大小寫
 ```
 
 - **預設**：只有 `api.anthropic.com` 與 `platform.claude.com`
@@ -29,12 +30,18 @@ uran package allow npm @types/* --yes      # 含 * 需 --yes
 - **暫停**：`pause` 的網域留在 `uran network list` (標 `(paused)`)，但不寫進 egress 的白名單，套用方式同 `allow`
     - 只比對清單上的原樣 (小寫、含子網域時以 `.` 開頭)：`github.com` 與 `.github.com` 是不同的兩筆
     - 只影響全域白名單：Environment 自己的 `domains` (`append`、`ignore`) 有同一個網域時仍允許
-    - `api.anthropic.com`、`platform.claude.com` 不能暫停
+    - `api.anthropic.com`、`platform.claude.com` 不能暫停，也不能 `remove`
     - 不在清單上、已是那個狀態的拒絕；`remove` 時暫停狀態一併清除
     - 仍被生效中的萬用項目涵蓋時拒絕 (例：有 `.github.com` 時暫停 `github.com`)，要先暫停涵蓋的那筆
+    - 暫停中的網域 `allow` 時拒絕，用 `resume` 恢復
     - 稽核 `settings_changed` 的 `op` 為 `pause`、`resume`；`resume` 記 `loosening`
+- **移除**：仍被生效中的萬用項目涵蓋時照樣移除，並列出是哪一筆仍允許它
 - **舊項目**：白名單有現在的規則不允許的項目時，`uran start` 逐項警告並提示 `uran network remove <網域>`
     - 移除前仍然生效
+
+- **套件名稱**：最長 214 字元，`*` 代表任意長度字元，不收編碼過的字元 (`%2f`)
+    - npm：英數字與 `@ / . _ ~ -`；大小寫要完全相同，允許 `JSONStream` 不會放行 `jsonstream`，反之亦然
+    - NuGet 不分大小寫，PyPI 依 PEP 503 正規化
 
 ### 學習模式
 
@@ -46,7 +53,7 @@ uran agent                                 # 讓 agent 安裝套件
 uran package learn stop                    # 提早結束並審查；到期則用 review
 ```
 
-- **start**：要 `--yes`
+- **start**：要 `--yes`，稽核記 `loosening`
     - Portia 對不在白名單的套件只記錄不阻擋，稽核 reason `learn-mode`
     - 待審查時不能再 start
     - 其他指令會提示學習中或待審查
@@ -54,8 +61,9 @@ uran package learn stop                    # 提早結束並審查；到期則�
     - `stop` 提早結束
     - 容器時鐘落後時，主機時鐘到期後的下一個 uran 指令也會結束
 - **review**：確認 Portia 已恢復阻擋
-    - 列出期間下載、不在白名單的套件
-    - 確認後加入白名單，拒絕則全部捨棄
+    - 列出期間下載、不在白名單的套件；下載它的 Environment 都已自己允許的不列
+    - 確認後加入全域白名單，拒絕則全部捨棄；`packages_mode = ignore` 的 Environment 不看全域白名單，要另外以 `uran env set` 加入
+    - 等待確認期間在 WebUI 審查完或重新開始學習時中止，不變更
     - 可能含開始當天稍早的下載
 
 期間 agent 可下載任何套件，含惡意套件。只在信任當下工作時使用。
@@ -105,6 +113,8 @@ uran secret set registry-nexus             # 更換憑證
     - IPv4 只接受點分十進位，數字、十六進位、八進位等其他寫法拒絕
 - **套用**：立即重建執行中的 portia
     - agent 的 egress 白名單不變
+- **不能靠 redirect 轉給公有 registry**：只有上游回 404 才查下一個，redirect 到其他主機時安裝失敗 (502)
+    - GitLab 的 npm registry 要關閉 package forwarding (群組或管理員設定)，否則找不到的套件會 redirect 到 npmjs
 - **缺少憑證**：`uran start`、`uran agent` 拒絕執行，並提示 `uran secret set registry-<名稱>`
 
 順序的風險見 [security.md](../security.md#已知風險)。
@@ -115,7 +125,7 @@ uran secret set registry-nexus             # 更換憑證
 
 ```console
 $ uran permission set forward notify --yes
-saved; rules take effect when the agents start next time
+saved; applies to the next request
 $ uran permission list
 package	ask	default ask
 forward	notify	default ask

@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { GitLabOverview } from "../src/api/types";
 import {
-  branchOk,
+  checkBranch,
   defaultBranch,
   dispatchedRows,
   dispatchItems,
+  emptyDiff,
   GITLAB_QUERY,
   gitlabBase,
   gitlabHref,
@@ -14,10 +15,10 @@ import {
   isUpload,
   isBot,
   linkRefs,
-  lastProject,
-  projectsBySeq,
   listPath,
   mergeBlock,
+  mergePending,
+  pipelineText,
   newsText,
   scopedLabel,
 } from "../src/lib/gitlab";
@@ -31,8 +32,24 @@ describe("gitlabQuery", () => {
     expect(gitlabQuery("item=7!3")).toEqual({ ...GITLAB_QUERY, item: { kind: "mr", project: 7, iid: 3 } });
   });
 
+  it("keeps the tab of the selected item only", () => {
+    const mr = { ...GITLAB_QUERY, item: { kind: "mr" as const, project: 7, iid: 3 } };
+    for (const tab of ["commits", "pipelines", "changes", "uran"] as const) {
+      expect(gitlabSearch({ ...mr, tab })).toBe(`item=7!3&tab=${tab}`);
+      expect(gitlabQuery(`item=7!3&tab=${tab}`)).toEqual({ ...mr, tab });
+    }
+    expect(gitlabSearch({ ...GITLAB_QUERY, tab: "changes" })).toBe("");
+    expect(gitlabQuery("kind=issue&item=7%233&tab=uran").tab).toBe("uran");
+  });
+
   it("ignores the whole query when any part is invalid", () => {
     for (const bad of [
+      "tab=changes",
+      "item=7!3&tab=overview",
+      "item=7!3&tab=labels",
+      "item=7!3&tab=",
+      "item=7!3&tab=uran&tab=uran",
+      "kind=issue&item=7%233&tab=changes",
       "kind=epic",
       "kind=issue&state=merged",
       "project=07",
@@ -158,11 +175,12 @@ describe("merge", () => {
 
 describe("branches", () => {
   it("needs the prefix and a valid name", () => {
-    expect(branchOk("uran/12-fix", "uran/")).toBe(true);
-    for (const bad of ["uran/", "URAN/x", "feature/x", "uran/a..b", "uran/a b", "uran/x.lock", "uran/.x", "uran/a//b", "uran/x/"]) {
-      expect(branchOk(bad, "uran/"), bad).toBe(false);
+    // 同 proto 的 check_branch (proto/src/gitlab.rs)
+    for (const ok of ["uran/12-fix", "uran/a_b.c", "uran/a/b"]) expect(checkBranch(ok, "uran/"), ok).toBeNull();
+    for (const bad of ["uran/", "URAN/x", "feature/x", "uran/a..b", "uran/a b", "uran/x.lock", "uran/.x", "uran/a//b", "uran/x/", "uran/x.", "uran/-x", "uran/12-修正登入", "uran/fix#12", "uran/a+b", "uran/a@b", `uran/${"a".repeat(251)}`]) {
+      expect(checkBranch(bad, "uran/"), bad).not.toBeNull();
     }
-    expect(branchOk("x", "")).toBe(false);
+    expect(checkBranch("x", "")).not.toBeNull();
     expect(defaultBranch("uran/", 12, "Fix Login: SSO 壞了!")).toBe("uran/12-fix-login-sso");
     expect(defaultBranch("uran/", 3, "中文")).toBe("uran/3");
   });
@@ -204,31 +222,23 @@ describe("批次分派", () => {
   });
 });
 
-describe("對話中最近提到的專案", () => {
-  const base = "https://gitlab.example.com";
-  it("網址或有專案路徑的參照，取最後一個", () => {
-    expect(lastProject("看 https://gitlab.example.com/team/web/-/merge_requests/4 與 team/api#3", base)).toBe("team/api");
-    expect(lastProject("team/api#3 後來 https://gitlab.example.com/g/sub/p/-/issues/9", base)).toBe("g/sub/p");
-    expect(lastProject("只有 !12 與 #3", base)).toBeNull();
-    expect(lastProject("https://other.example/team/web/-/issues/1", base)).toBeNull();
-    expect(lastProject("https://gitlab.example.com.evil/team/web/-/issues/1", base)).toBeNull();
-    expect(lastProject("team/api#3", null)).toBeNull();
+describe("詳細的狀態", () => {
+  it("GitLab 還在算能不能 merge 時才自動重讀", () => {
+    const o = { kind: "mr" as const, state: "opened", draft: false, detailed_merge_status: "checking" };
+    expect(mergePending(o)).toBe(true);
+    expect(mergePending({ ...o, detailed_merge_status: "preparing" })).toBe(true);
+    expect(mergePending({ ...o, detailed_merge_status: "mergeable" })).toBe(false);
+    expect(mergePending({ ...o, draft: true })).toBe(false);
+    expect(mergePending({ ...o, state: "merged" })).toBe(false);
   });
-  it("每一則沿用之前最後提到的專案", () => {
-    const m = projectsBySeq(
-      [
-        { seq: 1, text: "修 team/web!4" },
-        { seq: 2 },
-        { seq: 3, text: "!4 已修" },
-        { seq: 4, text: "https://gitlab.example.com/team/api/-/issues/2" },
-      ],
-      base,
-    );
-    expect([...m.entries()]).toEqual([
-      [1, "team/web"],
-      [2, "team/web"],
-      [3, "team/web"],
-      [4, "team/api"],
-    ]);
+
+  it("沒有 diff：過大與沒有內容差異分開", () => {
+    expect(emptyDiff({ diff: "+a", truncated: true })).toBeNull();
+    expect(emptyDiff({ diff: "", collapsed: true })).toContain("內容過大");
+    expect(emptyDiff({ diff: "" })).toContain("沒有內容差異");
+  });
+
+  it("pipeline 的每種狀態都有中文", () => {
+    for (const s of ["created", "waiting_for_resource", "preparing", "pending", "running", "success", "failed", "canceling", "canceled", "skipped", "manual", "scheduled"]) expect(pipelineText(s), s).toMatch(/[一-鿿]/);
   });
 });

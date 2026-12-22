@@ -11,9 +11,10 @@ uran task add "改 README" --agent docs < note.md   # 指定給 Agent
 uran task add --mr team/app!12 --agent amend < review.md   # 把 MR 指定給 Agent (例如依 review 修改)
 uran task add --issue team/app#7 < /dev/null                # 由 Issue 建立任務，不指定 Agent
 uran task questions                        # agent 的提問 (ask_human)；--all 含已回答
-uran task answer 4 "用 PostgreSQL"          # 回答：任務重新排隊給提問的 agent
+uran task answer 4 "用 PostgreSQL"          # 回答提問 4 (提問的編號，不是任務的)：任務重新排隊給提問的 agent
+uran task show 3                           # 內文、結果與最近 100 筆事件
 uran task cancel 3
-uran task requeue 3                        # 失敗或取消的任務送回佇列
+uran task requeue 3 [--agent dev]          # 失敗或取消的任務送回佇列，可同時指定 Agent
 ```
 
 - **狀態**：`queued` → `claimed` → `done`／`failed`
@@ -25,7 +26,7 @@ uran task requeue 3                        # 失敗或取消的任務送回佇�
     - 未指派的只有開了[任務佇列](../tasks.md#任務佇列)的 agent 能 claim，再依 `claim` 權限 ([GitLab 設定](../gitlab/configuration.md))：允許直接 claim (不受信任的任務除外)，詢問時第一次回傳 `pending_approval`，核准動作 `claim`，綁定任務與 agent，拒絕時錯誤
     - 指定給別的 agent 的任務不能 claim，`list_tasks` 也不列出
     - 設定讀不到時未指派的任務一律不能 claim
-- `--agent`：指定給 Agent，要已設定且開了[任務佇列](../tasks.md#任務佇列) (`uran agent <名稱> --modes tasks`)
+- `--agent`：指定給 Agent，要已設定且開了[任務佇列](../tasks.md#任務佇列) (`uran agent <名稱> --modes coordinate,tasks`；`--modes` 取代整個清單，要列出想保留的模式)
     - 只有它能 claim
 - `--mr <專案>!<iid>`、`--issue <專案>#<iid>`：由既有的 MR 或 Issue 建立任務
     - 觸發關閉時用這個補建
@@ -35,18 +36,21 @@ uran task requeue 3                        # 失敗或取消的任務送回佇�
     - core daemon 確認範圍、開啟中與建立者信任後才放行
     - 建立者信任依 `allow_untrusted_creators`
     - Issue 另要 `gitlab.allow.process_issue`，機密 Issue 拒絕
-    - 不符或讀不到時關閉並寫明原因
+    - 不符時關閉並寫明原因；GitLab 暫時讀不到 (斷線、逾時、限流、5xx) 時每 30 秒重試，約 30 分鐘後才關閉，並在 WebUI 通知
     - 同一個 MR 已有進行中的任務時拒絕
 - `questions`、`answer`：agent 以 `ask_human` 提問時，任務回到 `queued`，等回答後只交給它
+    - `answer` 的編號是 `questions` 列出的 `question N`，不是任務的編號
     - 回答 ≤ 4000 字元，只能回答一次
     - 取消或結束的任務不能回答
     - WebUI 任務頁也可回答
 - `requeue`：`failed`、`cancelled` 的任務回到 `queued`，同一個任務
-    - 清除 claim 與結果，舊的結果寫進事件
-    - `--mr`、`--issue` 任務還沒確認時重新確認範圍與信任
+    - 清除 claim、指定的 Agent 與結果，舊的結果寫進事件 (`uran task show` 看得到)；清掉指定時印出原本是誰
+    - `--agent <名稱>`：同時指定給它，條件同 `add --agent`；已在佇列的任務要改指定時先 `cancel` 再 `requeue --agent`
+    - Thread 的任務拒絕：在 WebUI 的任務頁重新開啟，或取消封存那段 Thread
+    - `--mr`、`--issue` 任務還沒確認時保留指定的 Agent，重新確認範圍與信任
     - 同一個 MR／Issue 已有其他進行中的任務時拒絕
     - `repo` 任務拒絕
-- **輸出**：`uran task list` 把控制字元、bidi、換行換成 `?`
+- **輸出**：`uran task list` 把控制字元、bidi、換行換成 `?`；`show` 的內文與結果保留換行
     - 建立者不受信任的 GitLab 任務在 source 欄加 `!`
     - status 欄 `question`：等待回答
     - `approval`：等待核准或 core daemon 確認
@@ -103,8 +107,8 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
 - **綁定**：核准綁定請求內容，push 綁定當時的 commit
     - 內容不同、別的 agent 都不適用
     - 等待中的請求 24 小時未處理即過期；核准後 24 小時內有效，從核准時起算
-    - 任務取消、Agent 刪除或改名時，它的核准失效
-    - 只能用一次
+    - 任務取消、Agent 刪除或改名時，它的核准失效；任務完成或失敗時，還要持有任務才能執行的 (GitLab 操作、轉移等) 失效
+    - 只能用一次；確定沒有送到或沒有改動 GitLab 時 (oberon 未連線、限流等) 不算用掉，可以再用同一個
     - `ask` 例外：只供 `approval_status` 查詢，核准後不過期
     - `auto untrusted` 例外：核准後不過期 (排隊等並行名額時不必再核准)；任務內容或 MR 的 HEAD 改變時要重新核准
     - 相關 MR 的核准在每個 MR 都成功後才用掉

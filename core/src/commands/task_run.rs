@@ -32,10 +32,10 @@ pub(super) fn prompt(agent: &str, id: i64, kind: &str, minutes: u64) -> String {
     };
     let how = if matches!(kind, "mr" | "issue") {
         "Use the uran MCP tools: checkout {\"id\": ID}, read CONTEXT.md and do what the trusted request asks, following \
-         the managed rules. Reply on GitLab with comment."
+         the managed rules. If list_tasks shows a `body` for the task, it is the user's own note: follow it too. Reply on GitLab with comment."
             .replace("ID", &id.to_string())
     } else {
-        "Read the task body (list_tasks shows it as claimed by you) and do what it asks, following the managed rules."
+        "Read the task body (list_tasks shows it in `body`) and do what it asks, following the managed rules."
             .to_string()
     };
     format!(
@@ -109,6 +109,9 @@ pub(super) fn task_reason(t: Option<&Task>, agent: &str) -> Option<String> {
     }
 }
 
+/// 任務又開始了另一次執行 ([`Store::run_superseded`])：這個回合停止，任務留給新的執行
+const SUPERSEDED: &str = "task: the task was started again";
+
 /// 執行中的任務回合：回合的程序在對話的執行環境 ([`super::chat`])，這裡只收尾任務
 pub(super) struct Run {
     pub agent: String,
@@ -116,6 +119,8 @@ pub(super) struct Run {
     pub run_id: i64,
     pub chat: String,
     pub turn: i64,
+    /// 已取走的回合結果：讀不到任務時留到下一輪
+    pub outcome: Option<super::chat::Outcome>,
 }
 
 /// 開始的任務：交給 daemon 的收尾 thread (下一輪取走)
@@ -126,12 +131,16 @@ pub(super) fn adopt(run: Run) {
 }
 
 /// daemon 啟動時 (其他 thread 啟動前，見 `daemon::run`)：上一個 daemon 留下、未結束的執行結束紀錄，
-/// 任務仍由那個 Agent claim 中的標為 failed (不在無人看著時重跑)。容器內的 session 由 [`super::chat::recover`] 停止
+/// 任務仍由那個 Agent 的那次執行 claim 中的標為 failed (不在無人看著時重跑)。容器內的 session 由 [`super::chat::recover`] 停止
 pub(super) fn recover(store: &Store, env: &Env) -> Result<()> {
     for r in store.auto_runs(true, 1000)? {
         let reason = "task: the core daemon restarted";
+        let superseded = store.run_superseded(r.run_id)?;
         store.auto_run_end(r.run_id, reason)?;
-        fail_task(store, env, &r.agent, r.task_id, reason);
+        // 任務已屬於之後的另一次 claim (例如在互動 session 中)：不動它
+        if !superseded {
+            fail_task(store, env, &r.agent, r.task_id, reason);
+        }
     }
     Ok(())
 }
@@ -143,6 +152,11 @@ pub struct Runner {
 }
 
 impl Runner {
+    #[cfg(test)]
+    pub(super) fn with(runs: Vec<Run>) -> Self {
+        Self { runs }
+    }
+
     /// daemon 的 thread：每 [`TICK`] 收尾一次
     pub fn serve(ctx: &Context, env: &Env) -> ! {
         let mut runner = Runner::default();
@@ -159,24 +173,31 @@ impl Runner {
     }
 
     /// 結束的、被關掉的、任務被拿走的：收尾 (任務還是這個 agent claim 中的標為 failed)。逾時由對話的執行環境停止
-    fn reap(&mut self, store: &Store, env: &Env) {
+    pub(super) fn reap(&mut self, store: &Store, env: &Env) {
         let adopted: Vec<Run> = std::mem::take(&mut *ADOPT.lock().unwrap_or_else(|e| e.into_inner()));
         for r in &adopted {
             super::daemon::notify_claimed_state(store, env, r.task);
         }
         self.runs.extend(adopted);
         let mut keep = Vec::new();
-        for run in std::mem::take(&mut self.runs) {
-            let reason = match super::chat::take_outcome(&run.chat, run.turn) {
+        for mut run in std::mem::take(&mut self.runs) {
+            // 先看是否還在進行，再取結果：順序相反時，兩者之間結束的回合會被當成程序不見了
+            let unfinished = super::chat::unfinished(&run.chat, run.turn);
+            run.outcome = run
+                .outcome
+                .take()
+                .or_else(|| super::chat::take_outcome(&run.chat, run.turn));
+            let reason = match run.outcome.clone() {
                 Some(o) => match (o.stopped, o.error) {
                     (_, Some(e)) => format!("task: {e}"),
                     (Some(s), None) => format!("task: {s}"),
                     (None, None) => "task: the agent finished".to_string(),
                 },
-                None if super::chat::running(&run.chat) => {
+                None if unfinished => {
                     // 讀不到任務時這輪不判斷 (資料庫暫時忙碌)
-                    if let Ok(t) = store.get(run.task)
-                        && let Some(why) = task_reason(t.as_ref(), &run.agent)
+                    if let (Ok(t), Ok(superseded)) = (store.get(run.task), store.run_superseded(run.run_id))
+                        && let Some(why) =
+                            task_reason(t.as_ref(), &run.agent).or_else(|| superseded.then(|| SUPERSEDED.to_string()))
                     {
                         super::chat::stop(&run.chat, Some(why.trim_start_matches("task: ")));
                     }
@@ -186,11 +207,18 @@ impl Runner {
                 None => "task: lost the agent process".to_string(),
             };
             // 結果：agent 完成的 (done、failed 與它寫的結果)，否則為上面的原因 (任務標為 failed)
-            let result = match store.get(run.task) {
-                Ok(Some(t)) if matches!(t.status, Status::Done | Status::Failed) => {
+            // 任務已屬於之後的另一次執行：只結束自己的紀錄，不改任務
+            let result = match store
+                .run_superseded(run.run_id)
+                .and_then(|again| Ok((again, store.get(run.task)?)))
+            {
+                Ok((true, _)) => format!("superseded: {reason}"),
+                Ok((_, Some(t))) if matches!(t.status, Status::Done | Status::Failed) => {
                     format!("{}: {}", t.status.as_str(), t.result.unwrap_or_default())
                 }
-                Ok(Some(t)) if t.status == Status::Claimed && t.claimed_by.as_deref() == Some(run.agent.as_str()) => {
+                Ok((_, Some(t)))
+                    if t.status == Status::Claimed && t.claimed_by.as_deref() == Some(run.agent.as_str()) =>
+                {
                     fail_task(
                         store,
                         env,
@@ -200,10 +228,17 @@ impl Runner {
                     );
                     format!("failed: {reason} without completing the task")
                 }
-                Ok(Some(t)) => format!("{}: {reason}", t.status.as_str()),
-                _ => reason.clone(),
+                Ok((_, Some(t))) => format!("{}: {reason}", t.status.as_str()),
+                Ok((_, None)) => reason.clone(),
+                // 資料庫暫時忙碌：下一輪再收尾 (不留下 claimed 的任務)
+                Err(e) => {
+                    dlog!("task {}: {}", run.task, sanitize::terminal_safe(&e.0));
+                    keep.push(run);
+                    continue;
+                }
             };
             let _ = store.auto_run_end(run.run_id, &result);
+            super::web_chats::notify_pause(store, &run.agent);
             log_line(&format!("[{} #{}] finished: {result}", run.agent, run.task));
             dlog!(
                 "task: {} finished task {} ({})",
@@ -275,7 +310,7 @@ pub(super) fn start_turn_in(
         super::chat::Spec {
             chat: &chat,
             session: sid.to_string(),
-            kind: "task",
+            kind: super::agent::SessionKind::Auto,
             web: true,
             user_text: None,
             prompt: prompt(agent, task.id, kind, u64::from(cfg.web.chat_minutes)),
@@ -292,6 +327,7 @@ pub(super) fn start_turn_in(
         run_id,
         chat: chat.id.clone(),
         turn: chat.turn + 1,
+        outcome: None,
     })
 }
 
@@ -518,5 +554,128 @@ mod tests {
         // MAX_LINE + 1 以上：截斷到 MAX_LINE 並標示，之後的行照常
         assert_eq!(lines[1], format!("T {} … (truncated)", "b".repeat(MAX_LINE)));
         assert_eq!(lines[2], "T next");
+    }
+
+    /// 回合結束時讀不到任務 (資料庫忙碌)：留到下一輪收尾，結果不遺失，任務不會一直是 claimed
+    #[test]
+    fn ended_runs_wait_for_the_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Store::open_at(&tmp.path().join("tasks.db"), None).unwrap();
+        let id = s.add("t", "", "user").unwrap();
+        s.claim(id, "main").unwrap();
+        let run_id = s.auto_run_start_by("main", id, "sid", true).unwrap();
+        let mut runner = Runner {
+            runs: vec![Run {
+                agent: "main".into(),
+                task: id,
+                run_id,
+                chat: "0f8fad5b-d9cb-469f-a165-70867728950f".into(),
+                turn: 1,
+                outcome: Some(super::super::chat::Outcome {
+                    stopped: None,
+                    error: Some("the agent reported an error: usage limit reached".into()),
+                }),
+            }],
+        };
+        let sql = |q: &str| s.conn_for_tests().execute_batch(q).unwrap();
+        sql("PRAGMA legacy_alter_table = ON; ALTER TABLE tasks RENAME TO away;");
+        runner.reap(&s, &Env::default());
+        assert_eq!(runner.runs.len(), 1);
+        sql("ALTER TABLE away RENAME TO tasks;");
+        assert_eq!(s.auto_runs(true, 10).unwrap().len(), 1, "still open");
+        runner.reap(&s, &Env::default());
+        assert!(runner.runs.is_empty());
+        let t = s.get(id).unwrap().unwrap();
+        assert_eq!(t.status, Status::Failed);
+        assert!(t.result.unwrap().contains("usage limit reached"));
+        assert!(s.auto_runs(true, 10).unwrap().is_empty());
+    }
+
+    /// 任務在舊回合結束前又開始了 (取消後重新排入、回答提問後再接手)：舊回合只結束自己的紀錄，不動新的執行；
+    /// 舊回合自己再 claim 的仍算同一次執行
+    #[test]
+    fn a_superseded_run_leaves_the_new_claim_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Store::open_at(&tmp.path().join("tasks.db"), None).unwrap();
+        let env = Env::default();
+        let claimed = |id: i64| {
+            let t = s.get(id).unwrap().unwrap();
+            t.status == Status::Claimed && t.claimed_by.as_deref() == Some("main")
+        };
+        let ended = |id: i64, run_id: i64| Run {
+            agent: "main".into(),
+            task: id,
+            run_id,
+            chat: "0f8fad5b-d9cb-469f-a165-70867728950d".into(),
+            turn: 1,
+            outcome: Some(super::super::chat::Outcome {
+                stopped: Some("stopped".into()),
+                error: None,
+            }),
+        };
+        // 取消 → 重新排入 → 同一個 Agent 再開始
+        let id = s.add("t", "", "user").unwrap();
+        s.claim(id, "main").unwrap();
+        let old = s.auto_run_start_by("main", id, "a-old", true).unwrap();
+        assert!(!s.run_superseded(old).unwrap());
+        s.cancel(id).unwrap();
+        s.requeue(id, "user").unwrap();
+        assert!(!s.run_superseded(old).unwrap(), "not claimed yet");
+        s.claim(id, "main").unwrap();
+        let new = s.auto_run_start_by("main", id, "a-new", true).unwrap();
+        assert_eq!(
+            (s.run_superseded(old).unwrap(), s.run_superseded(new).unwrap()),
+            (true, false)
+        );
+        Runner::with(vec![ended(id, old)]).reap(&s, &env);
+        assert!(claimed(id));
+        let runs = s.auto_runs(false, 10).unwrap();
+        let result = |r: i64| runs.iter().find(|x| x.run_id == r).unwrap().result.clone();
+        assert!(result(old).unwrap().starts_with("superseded: "), "{:?}", result(old));
+        assert_eq!(result(new), None);
+        // 新的執行自己結束時照常標為 failed
+        Runner::with(vec![ended(id, new)]).reap(&s, &env);
+        assert_eq!(s.get(id).unwrap().unwrap().status, Status::Failed);
+
+        // ask_human 後回合還沒結束就回答：由同一個回合再 claim 的仍是同一次執行，結束時標為 failed；
+        // 其他 session (含冒用別的 session 名稱) 再 claim 的不是
+        for (session, superseded) in [("b-run", false), ("b-chat", true), ("", true), ("b-run ", true)] {
+            let id = s.add("t", "", "user").unwrap();
+            s.claim(id, "main").unwrap();
+            let run = s.auto_run_start_by("main", id, "b-run", true).unwrap();
+            let q = s.ask(id, "main", "which?").unwrap();
+            s.answer(q, "this", "user").unwrap();
+            s.claim_in(id, "main", None, session, None).unwrap();
+            assert_eq!(s.run_superseded(run).unwrap(), superseded, "{session:?}");
+            Runner::with(vec![ended(id, run)]).reap(&s, &env);
+            assert_eq!(claimed(id), superseded, "{session:?}");
+        }
+    }
+
+    /// daemon 重啟：中斷的執行標為 failed；任務已在別的 session 重新接手的不動
+    #[test]
+    fn a_restart_does_not_fail_tasks_claimed_again_elsewhere() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Store::open_at(&tmp.path().join("tasks.db"), None).unwrap();
+        let start = |session: &str| {
+            let id = s.add("t", "", "user").unwrap();
+            s.claim(id, "main").unwrap();
+            s.auto_run_start_by("main", id, session, true).unwrap();
+            id
+        };
+        let (plain, again, restarted) = (start("a"), start("b"), start("c"));
+        for id in [again, restarted] {
+            s.cancel(id).unwrap();
+            s.requeue(id, "user").unwrap();
+            s.claim(id, "main").unwrap();
+        }
+        s.auto_run_start_by("main", restarted, "c2", true).unwrap();
+        recover(&s, &Env::default()).unwrap();
+        let status = |id: i64| s.get(id).unwrap().unwrap().status;
+        assert_eq!(
+            (status(plain), status(again), status(restarted)),
+            (Status::Failed, Status::Claimed, Status::Failed)
+        );
+        assert!(s.auto_runs(true, 10).unwrap().is_empty());
     }
 }

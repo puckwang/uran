@@ -183,3 +183,25 @@ test("主對話的 Thread 卡片：任務編號、Agent、model、effort；沒�
   await expect(side.getByText("任務 #41")).toBeVisible();
   await done();
 });
+
+test("Thread 的任務在總覽的處理序列與頂列的處理中 (沒有任務回合)，可開 Thread；已結束的不列", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  const states = page.getByRole("banner").getByRole("list", { name: "狀態" });
+  const board = page.getByRole("region", { name: "處理序列" });
+  await expect(states.getByRole("link", { name: "處理中 1", exact: true })).toBeVisible();
+  await page.request.get("/__e2e/coordinator");
+  await page.request.get("/__e2e/thread-tasks");
+  await page.reload();
+  await expect(states.getByRole("link", { name: "處理中 2", exact: true })).toBeVisible();
+  const card = board.getByRole("article", { name: "reviewer 任務 #41" });
+  await expect(card).toContainText("GitLab MR !42: 權限檢查");
+  await expect(card.locator("header .bd-tk-t")).toHaveText("待審查");
+  await expect(card.getByRole("link", { name: /^#41/ })).toHaveAttribute("href", "#/?task=41");
+  // 已結束的 Thread 任務不在處理序列
+  await expect(board.getByRole("article", { name: /任務 #40/ })).toHaveCount(0);
+  await card.getByRole("link", { name: "看對話" }).click();
+  await expect(page).toHaveURL(/#\/chats/);
+  await expect(page.locator("#main")).toContainText("審 MR !42");
+  await done();
+});

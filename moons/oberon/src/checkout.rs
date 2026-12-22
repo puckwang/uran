@@ -2,7 +2,7 @@
 //! `<workspace>/<agent>/gitlab/<group>/<project>/-/<mr|issue>-<iid>/`。
 //!
 //! - GitLab 只 fetch 到唯讀的 mirror ([`crate::mirror`])；agent 的 repo 以 alternates 借用 mirror 的物件，
-//!   `origin` 指向 mirror (agent 自己 `git fetch origin`，不需網路)
+//!   `origin` 指向 mirror (agent 的 `git fetch origin` 先以 `fetch_repo` 請 uran 更新 mirror)
 //! - git 只在 oberon 私有的暫存目錄 (`stage`，agent 碰不到) 與 mirror 執行：agent 無法在 clone 期間改寫 `.git/config`
 //!   (例如加入 filter、`core.askPass`、`url.*.insteadOf`) 讓 git 在持有 token 的容器內執行指令
 //! - 完成後才複製到 workspace：每個目錄以 `create_dir`、每個檔案以 `create_new` 建立 (已存在，含 symlink，即失敗)
@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use crate::config::Init;
 use crate::dirfd::Dir;
 use crate::git::{self, Git};
-use crate::gitlab::{Commit, Discussion, GitLab, Kind, MergeRequest, Note, Project};
+use crate::gitlab::{Commit, Discussion, Discussions, GitLab, Kind, MergeRequest, Note, Project};
 use crate::mirror::{Mirrors, plain_dir};
 use crate::{clean, valid_agent};
 
@@ -258,7 +258,7 @@ pub struct Checkout {
     /// repo 是這次建立的 (`false`：已存在的同一個專案的 repo，沒有改動)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created: Option<bool>,
-    /// 一併交付的 submodule 與略過的 (新建的 repo 才有)
+    /// 一併交付的 submodule 與略過的
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub submodules: Vec<crate::submodule::Sub>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -306,7 +306,7 @@ fn context_parts(project: &str, kind: Kind, iid: u64) -> Result<Vec<String>, Str
         return Err("invalid checkout target".into());
     }
     Ok(std::iter::once("gitlab")
-        .chain(project.split('/'))
+        .chain(crate::config::local_project_path(project).split('/'))
         .map(str::to_string)
         .chain(["-".to_string(), format!("{}-{iid}", kind.as_str())])
         .collect())
@@ -364,13 +364,39 @@ pub fn repo_target(root: &Path, agent: &str, rel: &str) -> Result<RepoTarget, St
     })
 }
 
+impl RepoTarget {
+    /// 存在且是空目錄
+    pub fn is_empty(&self) -> Result<bool, String> {
+        let dir = self.parent.sub(&self.name)?.ok_or("path changed meanwhile")?;
+        let mut entries = std::fs::read_dir(dir.path()).map_err(|e| e.to_string())?;
+        Ok(entries.next().is_none())
+    }
+}
+
+/// 複製中的暫存名稱 (與 `name` 同一層；同一個 `name` 固定，下次交付時清掉中斷留下的)
+fn partial_name(name: &str) -> String {
+    format!(".uran-partial-{}", &crate::push::sha_hex(name.as_bytes())[..32])
+}
+
 /// 把 `src` (oberon 私有) 複製到 `parent` 底下的 `name` (workspace，必須尚不存在)：每個目錄都以 fd 開啟
-/// ([`Dir`])，不跟隨 symlink、不覆寫既有檔案。中途失敗時移除這次建立的 `name` (不留下不完整的 repo)。
+/// ([`Dir`])，不跟隨 symlink、不覆寫既有檔案。先複製到 [`partial_name`]，完成後才改名：
+/// 失敗或途中被強制結束時，`name` 不會是不完整的 repo (之後會被當成已存在而不重建)。
 pub fn copy_tree(src: &Path, parent: &Dir, name: &str) -> Result<(), String> {
-    let dst = parent.create_sub(name)?;
-    let res = copy_entries(src, &dst);
+    if parent.entry(name)?.is_some() {
+        return Err(format!("{}: File exists", parent.path().join(name).display()));
+    }
+    copy_over_empty(src, parent, name)
+}
+
+/// 同 [`copy_tree`]，但 `name` 可以是空目錄 (checkout 留下的 submodule 位置)：改名時才取代，失敗時原樣留著
+fn copy_over_empty(src: &Path, parent: &Dir, name: &str) -> Result<(), String> {
+    let partial = partial_name(name);
+    // 只移除這個名稱本身 (不跟隨 symlink)；不是目錄時由下面的建立回報
+    parent.remove_tree(&partial);
+    let dst = parent.create_sub(&partial)?.shown_as(name);
+    let res = copy_entries(src, &dst).and_then(|()| parent.rename_dir(partial.as_str(), name));
     if res.is_err() {
-        parent.remove_tree(name);
+        parent.remove_tree(&partial);
     }
     res
 }
@@ -381,12 +407,26 @@ fn copy_entries(src: &Path, dst: &Dir) -> Result<(), String> {
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
     entries.sort_by_key(|e| e.file_name());
+    let mut done: Vec<String> = Vec::new();
     for entry in entries {
         let ty = entry.file_type().map_err(|e| e.to_string())?;
         let name = entry.file_name();
-        let name = name.to_str().ok_or("the repository has a non UTF-8 file name")?;
+        let Some(name) = name.to_str() else {
+            return Err(format!(
+                "{}/{}: the file name is not UTF-8; rename it in the repository",
+                dst.path().display(),
+                name.as_encoded_bytes().escape_ascii()
+            ));
+        };
+        // workspace 不分大小寫時 (macOS)，只差大小寫的另一個檔案或目錄已經建立
+        let taken = |e: String| match twin(&done, name) {
+            Some(other) if e.contains("File exists") => format!(
+                "{e}: {other:?} and {name:?} differ only in case and the workspace is on a case-insensitive file system; rename one in the repository"
+            ),
+            _ => e,
+        };
         if ty.is_dir() {
-            copy_entries(&entry.path(), &dst.create_sub(name)?)?;
+            copy_entries(&entry.path(), &dst.create_sub(name).map_err(taken)?)?;
         } else if ty.is_file() {
             let mut from = std::fs::File::open(entry.path()).map_err(|e| e.to_string())?;
             #[cfg(unix)]
@@ -397,15 +437,22 @@ fn copy_entries(src: &Path, dst: &Dir) -> Result<(), String> {
             };
             #[cfg(not(unix))]
             let mode = 0o644;
-            let mut out = dst.create_file(name, mode)?;
+            let mut out = dst.create_file(name, mode).map_err(taken)?;
             std::io::copy(&mut from, &mut out).map_err(|e| format!("{}: {e}", dst.path().join(name).display()))?;
         }
         // symlink 與其他類型不複製 (core.symlinks=false 時不會出現)
+        done.push(name.to_string());
     }
     Ok(())
 }
 
-fn display(root: &Path, p: &Path) -> String {
+/// `names` 中與 `name` 只差大小寫的
+fn twin<'a>(names: &'a [String], name: &str) -> Option<&'a str> {
+    let fold = name.to_lowercase();
+    names.iter().find(|n| n.to_lowercase() == fold).map(String::as_str)
+}
+
+pub(crate) fn display(root: &Path, p: &Path) -> String {
     format!("/workspace/{}", p.strip_prefix(root).unwrap_or(p).display())
 }
 
@@ -484,6 +531,8 @@ pub struct Material {
     pub discussions: Vec<Discussion>,
     /// 討論串沒有超過分頁上限 (系統紀錄完整)
     pub discussions_complete: bool,
+    /// 沒有交給 agent 的 internal note 數 (Issue，見 [`hide_internal`])
+    pub hidden_internal: usize,
     pub commits: Vec<Commit>,
 }
 
@@ -541,15 +590,16 @@ pub enum Doc<'a> {
     Untrusted,
 }
 
-/// 留言是否 @ 了 bot (`@name` 前後不能接 username 可用的字元)。
+/// 留言是否 @ 了 bot (`@name` 前後不能接 username 可用的字元；句尾的 `.` 可以，`@name.dev` 是別人)。
 pub fn mentions(body: &str, bot: &str) -> bool {
     let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
     let needle = format!("@{}", bot.to_ascii_lowercase());
     let lower = body.to_ascii_lowercase();
     lower.match_indices(&needle).any(|(i, _)| {
         let before = lower[..i].chars().next_back();
-        let after = lower[i + needle.len()..].chars().next();
-        !before.is_some_and(word) && !after.is_some_and(|c| word(c) && c != '.')
+        let after = &lower[i + needle.len()..];
+        let after = after.trim_start_matches('.').chars().next();
+        !before.is_some_and(word) && !after.is_some_and(word)
     })
 }
 
@@ -607,7 +657,7 @@ pub fn context(m: &Material, cfg: &Init, head: &str, diff_stat: &str, doc: Doc<'
                     .unwrap_or("?");
                 out.push_str(&format!(
                     "- 目標分支 `origin/{target}`；以 `git diff origin/{target}...HEAD` 檢視變更 (新建的 repo 的 `origin/HEAD` 指向它)。\
-                     `git fetch origin` 從唯讀的 mirror 取得 MR (`origin/merge-requests/{}`) 與分支，不經網路；mirror 只在 checkout、clone 與 push 後更新\n\
+                     `git fetch origin` 先請 uran 從 GitLab 更新 mirror，再取得 MR (`origin/merge-requests/{}`) 與分支；`clone` 的權限不是允許時只讀目前的 mirror (會警告)\n\
                      - Claude Code 內建的 `/code-review`、`/security-review` 以 `origin/HEAD` 為基準：已存在的 repo 先執行 `git remote set-head origin {target}`\n\
                      - review 前在 repo 內執行 `uran-sinks --diff origin/{target}`，逐筆追查；repo 旁的 `FINDINGS.md` 只寫真問題 (位置與原因)，誤報只寫類別與筆數\n",
                     m.iid
@@ -671,7 +721,9 @@ pub fn context(m: &Material, cfg: &Init, head: &str, diff_stat: &str, doc: Doc<'
         }
     };
     // 留言：由新到舊在總量上限內保留，再以舊到新輸出 (觸發的那則一定保留)
-    let notes: Vec<&Note> = m.discussions.iter().flat_map(|d| d.notes.iter()).collect();
+    // 討論串之間的回覆會交錯，依時間排序 (讀不出時間的當作最舊，同時間依 id)
+    let mut notes: Vec<&Note> = m.discussions.iter().flat_map(|d| d.notes.iter()).collect();
+    notes.sort_by_cached_key(|n| (crate::time::parse_rfc3339(&n.created_at), n.id));
     let mut events = Vec::new();
     let mut kept = Vec::new();
     let mut total = 0;
@@ -710,6 +762,11 @@ pub fn context(m: &Material, cfg: &Init, head: &str, diff_stat: &str, doc: Doc<'
         Doc::Untrusted => "留言",
     };
     out.push_str(&format!("## {heading} (由舊到新，{} 則)\n\n", kept.len()));
+    if let Some(id) = trigger.filter(|id| !notes.iter().any(|n| n.id == *id)) {
+        out.push_str(&format!(
+            "> 觸發這次任務的留言 (note {id}) 讀不到 (可能已刪除)：以 `fetch_discussion` 或在 GitLab 確認要求。\n\n"
+        ));
+    }
     for n in kept.into_iter().rev() {
         let at = location(n).map(|l| format!(" @ `{l}`")).unwrap_or_default();
         let mark = if Some(n.id) == trigger {
@@ -768,6 +825,12 @@ pub fn context(m: &Material, cfg: &Init, head: &str, diff_stat: &str, doc: Doc<'
         )),
         Doc::Untrusted => {}
     }
+    if m.hidden_internal > 0 {
+        out.push_str(&format!(
+            "\n另有 {} 則 internal note 不提供給你 (只有專案成員看得到)。\n",
+            m.hidden_internal
+        ));
+    }
     out
 }
 
@@ -803,6 +866,23 @@ pub async fn scoped_project(gl: &GitLab, cfg: &Init, id: u64) -> Result<Project,
     Ok(project)
 }
 
+/// 拿掉 Issue 的 internal note (同 `read_issue`、`read_threads`)，回傳則數。觸發的留言所在的 thread 是 internal 時
+/// 整個保留 (要回應的對話，回覆也留在那裡)；公開的 thread 只保留觸發的那則。系統紀錄保留：判斷標題、描述有沒有被改過要用
+fn hide_internal(discussions: &mut Vec<Discussion>, trigger: Option<u64>) -> usize {
+    let mut hidden = 0;
+    for d in discussions.iter_mut() {
+        if d.notes.first().is_some_and(Note::is_internal) && trigger.is_some_and(|t| has_note(d, t)) {
+            continue;
+        }
+        let before = d.notes.len();
+        d.notes
+            .retain(|n| n.system || !n.is_internal() || Some(n.id) == trigger);
+        hidden += before - d.notes.len();
+    }
+    discussions.retain(|d| !d.notes.is_empty());
+    hidden
+}
+
 async fn material(gl: &GitLab, req: &Request<'_>) -> Result<(Material, Option<MergeRequest>), String> {
     // Issue 先讀本體：機密的在讀留言之前拒絕 (任務建立後才改成機密、或繞過了 core 的檢查時也一樣；欄位缺少視為機密)
     let issue = match req.kind {
@@ -815,8 +895,23 @@ async fn material(gl: &GitLab, req: &Request<'_>) -> Result<(Material, Option<Me
         }
         Kind::Mr => None,
     };
-    let discussions = gl.discussions(req.kind, req.project, req.iid).await?;
-    let discussions_complete = crate::gitlab::listing_complete(discussions.len());
+    let Discussions {
+        items: mut discussions,
+        complete: discussions_complete,
+    } = gl.discussions(req.kind, req.project, req.iid).await?;
+    // 觸發的留言在較舊、沒有讀到的討論串時另外找 (沒有列入的只會更舊)
+    if let Some(note) = req.note.filter(|_| !discussions_complete)
+        && !discussions.iter().any(|d| has_note(d, note))
+        && let Some(d) = gl
+            .find_discussion(req.kind, req.project, req.iid, |d| has_note(d, note))
+            .await?
+    {
+        discussions.insert(0, d);
+    }
+    let hidden_internal = match req.kind {
+        Kind::Issue => hide_internal(&mut discussions, req.note),
+        Kind::Mr => 0,
+    };
     Ok(match req.kind {
         Kind::Mr => {
             let mr = gl.merge_request(req.project, req.iid).await?;
@@ -833,6 +928,7 @@ async fn material(gl: &GitLab, req: &Request<'_>) -> Result<(Material, Option<Me
                     web_url: mr.web_url.clone(),
                     target_branch: Some(mr.target_branch.clone()),
                     discussions_complete,
+                    hidden_internal,
                     discussions,
                     commits,
                 },
@@ -853,6 +949,7 @@ async fn material(gl: &GitLab, req: &Request<'_>) -> Result<(Material, Option<Me
                     web_url: issue.web_url,
                     target_branch: None,
                     discussions_complete,
+                    hidden_internal,
                     discussions,
                     commits: Vec::new(),
                 },
@@ -877,7 +974,7 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
                 .filter(|s| git::valid_sha(s))
                 .ok_or("merge request has no valid sha")?;
             if !git::valid_branch(&mr.target_branch) {
-                return Err("unsupported target branch name".into());
+                return Err(format!("target branch: {}", git::unsupported_branch(&mr.target_branch)));
             }
             let target = Target {
                 refspecs: vec![
@@ -888,6 +985,7 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
                 expected: sha,
                 branch: mr.target_branch.clone(),
                 diff_stat: true,
+                placeholder: false,
                 // 讀不到或超過上限時不刪 (只是留著舊的 ref)
                 open_mrs: gl.open_mr_iids(project.id).await.ok().flatten(),
             };
@@ -898,10 +996,8 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         (None, Some(_)) => return Err("an issue checkout has no repository".into()),
     };
     let mut subs = crate::submodule::Subs::default();
-    if let (Some(d), Some(rel)) = (&delivered, req.repo)
-        && d.created
-    {
-        crate::submodule::deliver_or_skip(gl, cfg, env, &project, req.agent, rel, &d.head, &mut subs).await;
+    if let (Some(d), Some(rel)) = (&delivered, req.repo) {
+        crate::submodule::deliver_or_skip(gl, cfg, env, &project, req.agent, rel, d, &mut subs).await;
     }
     let dest = context_dir(env.root, req.agent, &project.path_with_namespace, req.kind, req.iid)?;
     let (head, stat) = delivered
@@ -939,6 +1035,8 @@ pub(crate) struct Target {
     pub(crate) expected: String,
     pub(crate) branch: String,
     pub(crate) diff_stat: bool,
+    /// 目的地是空目錄 (例如 checkout 留下的 submodule 位置)：視為不存在，交付完成才取代，失敗時原樣留著
+    pub(crate) placeholder: bool,
     /// MR 的 checkout：開啟中的 MR (完整清單時)；mirror 中其他 MR 的 head ref 刪除
     pub(crate) open_mrs: Option<Vec<u64>>,
 }
@@ -999,13 +1097,7 @@ pub fn existing_repo(dir: &Path, mirrors: &Mirrors, id: u64, keep: &[String]) ->
     if crate::push::mirror_alternate(&alternates, mirrors.root()) != Some(id) {
         return Err(not_ours());
     }
-    if !sparse_intact(dir, keep) {
-        return Err(
-            "sparse-checkout of the existing repository was disabled or excluded Claude settings are present; use a new path"
-                .into(),
-        );
-    }
-    Ok(())
+    sparse_intact(dir, keep)
 }
 
 /// `[remote "origin"]` 的 `url` (恰好一個)；看不懂的寫法 (引號、跳脫、續行) 為 `None`。
@@ -1052,11 +1144,14 @@ pub(crate) async fn deliver(
 ) -> Result<Delivered, String> {
     let git = env.git;
     // 上層在這裡以 fd 開啟並持有：fetch 期間 agent 把上層換成 symlink，之後的寫入仍落在原本的目錄
-    let dest = repo_target(env.root, agent, rel)?;
+    let mut dest = repo_target(env.root, agent, rel)?;
+    dest.exists &= !t.placeholder;
+    let dest = dest;
     if dest.exists {
         existing_repo(&dest.path, env.mirrors, project.id, &cfg.keep_repo_claude)?;
     }
     let guard = env.mirrors.lock(project.id).await;
+    let started = std::time::Instant::now();
     let mirror = env.mirrors.ensure(git, project.id).await?;
     git.fetch_mirror(
         &mirror,
@@ -1064,7 +1159,8 @@ pub(crate) async fn deliver(
         &git::auth_header(&cfg.token),
         &t.refspecs,
     )
-    .await?;
+    .await
+    .map_err(|e| crate::mirror::case_hint(&mirror, e))?;
     // 已合併、關閉的 MR head 不留在 mirror (否則精確排除每次都讀它們的 tree，越來越慢)。這次的 MR 一律保留
     if let Some(open) = &t.open_mrs {
         let mut keep = open.clone();
@@ -1100,7 +1196,17 @@ pub(crate) async fn deliver(
         guard: Some(guard),
         repack: repack.then(|| (git.protocol, mirror.clone())),
     };
-    let head = git.rev_parse(&mirror, &t.tip).await?;
+    let head = git.rev_parse(&mirror, &t.tip).await.map_err(|e| {
+        // submodule 以 commit 指定：mirror 只有分支 (與 MR) 可達的 commit
+        if git::valid_sha(&t.tip) && !e.ends_with("timed out") {
+            format!(
+                "commit {} is not on any branch of the project (uran only fetches branches, not tags): push a branch that contains it",
+                &t.tip[..12]
+            )
+        } else {
+            e
+        }
+    })?;
     if head != t.expected {
         return Err(format!(
             "HEAD {head} does not match {} (pushed meanwhile?); retry",
@@ -1167,13 +1273,15 @@ pub(crate) async fn deliver(
         git.config(&staged, "fetch.prune", "true", false).await?;
         git.fetch_origin(&staged).await?;
         git.enable_sparse(&staged, &merged_patterns(keep, "", &hits)?).await?;
-        git.checkout(&staged, &head).await?;
+        git.checkout(&staged, &head, git::checkout_timeout(started.elapsed()))
+            .await?;
         git.set_origin_head(&staged, &t.branch).await?;
         if git.head(&staged).await? != head {
             return Err("checkout did not reach the expected commit".to_string());
         }
         strip_claude_files(&staged, &cfg.keep_repo_claude)?;
-        copy_tree(&staged, &dest.parent, &dest.name).map_err(|e| shown(env.root, e))
+        let copy = if t.placeholder { copy_over_empty } else { copy_tree };
+        copy(&staged, &dest.parent, &dest.name).map_err(|e| shown(env.root, e))
     }
     .await;
     let _ = std::fs::remove_dir_all(&work);
@@ -1197,22 +1305,22 @@ const MAX_SPARSE_CHECK: usize = 500_000;
 /// agent 的 repo 仍以 oberon 設定的 sparse-checkout 排除 Claude 設定：只讀取、解析檔案，不執行 git。
 /// - `.git/config`：`core.sparseCheckout` 為 true、沒有 cone 模式、沒有 `include`／`includeIf`、
 ///   沒有 `extensions.worktreeConfig` (另有 `config.worktree` 也不行)
-/// - 工作目錄 (不含 `.git`) 沒有不保留的 Claude 設定 (例如以 `git show` 還原的)
-pub fn sparse_intact(repo: &Path, keep: &[String]) -> bool {
+/// - 工作目錄 (不含 `.git`) 沒有不保留的 Claude 設定 (例如以 `git show` 還原的、套件附的)
+///
+/// 不符時回傳給 agent 看的原因 (哪個檔案或設定被改)
+pub fn sparse_intact(repo: &Path, keep: &[String]) -> Result<(), String> {
+    let changed = || "sparse-checkout of the existing repository was disabled or changed; use a new path".to_string();
     let git = repo.join(".git");
     let regular = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file());
     let cfg = git.join("config");
     if !regular(&cfg) || std::fs::symlink_metadata(git.join("config.worktree")).is_ok() {
-        return false;
+        return Err(changed());
     }
-    let Ok(text) = std::fs::read(&cfg) else {
-        return false;
-    };
+    let text = std::fs::read(&cfg).map_err(|_| changed())?;
     if text.len() > 64 * 1024 || !git_config_sparse(&String::from_utf8_lossy(&text)) {
-        return false;
+        return Err(changed());
     }
-    let mut seen = 0;
-    no_claude_files(repo, keep, Ctx::Top, &mut seen)
+    no_claude_files(repo, repo, keep, Ctx::Top, &mut 0)
 }
 
 /// 最小的 git config 解析：section 與 key 不分大小寫，同一個 key 以最後一個為準。
@@ -1263,17 +1371,24 @@ fn git_config_sparse(text: &str) -> bool {
     sparse && cone == Some(false)
 }
 
-fn no_claude_files(dir: &Path, keep: &[String], ctx: Ctx, seen: &mut usize) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
+/// `dir` (在 `repo` 內) 之下沒有要排除的 Claude 設定；讀不到或項目太多時也是錯誤 (fail closed)
+fn no_claude_files(repo: &Path, dir: &Path, keep: &[String], ctx: Ctx, seen: &mut usize) -> Result<(), String> {
+    // 名稱由 agent 或套件決定：清除控制字元、限長
+    let shown = |p: &Path| clean(&p.strip_prefix(repo).unwrap_or(p).to_string_lossy(), 512, true);
+    let unreadable = |_| {
+        format!(
+            "cannot check `{}` in the existing repository for Claude settings; use a new path",
+            shown(dir)
+        )
     };
-    for entry in entries {
-        let Ok(entry) = entry else {
-            return false;
-        };
+    for entry in std::fs::read_dir(dir).map_err(unreadable)? {
+        let entry = entry.map_err(unreadable)?;
         *seen += 1;
         if *seen > MAX_SPARSE_CHECK {
-            return false;
+            return Err(format!(
+                "the existing repository has more than {MAX_SPARSE_CHECK} files, too many to check for Claude settings; \
+                 remove generated files (such as node_modules) or use a new path"
+            ));
         }
         let name = entry.file_name();
         if name == ".git" {
@@ -1281,16 +1396,16 @@ fn no_claude_files(dir: &Path, keep: &[String], ctx: Ctx, seen: &mut usize) -> b
         }
         let verdict = judge(keep, &name.to_string_lossy(), ctx);
         if verdict == Verdict::Drop {
-            return false;
+            return Err(format!(
+                "the existing repository contains excluded Claude settings: `{}`; remove it or use a new path",
+                shown(&entry.path())
+            ));
         }
-        let Ok(ty) = entry.file_type() else {
-            return false;
-        };
-        if ty.is_dir() && !no_claude_files(&entry.path(), keep, child(ctx, verdict), seen) {
-            return false;
+        if entry.file_type().map_err(unreadable)?.is_dir() {
+            no_claude_files(repo, &entry.path(), keep, child(ctx, verdict), seen)?;
         }
     }
-    true
+    Ok(())
 }
 
 /// 已存在的 repo 的 `.git/info/sparse-checkout`：從持有的上層 fd 逐層開啟 (`<name>/.git/info`，不跟隨 symlink；
@@ -1391,16 +1506,15 @@ pub async fn clone_project(gl: &GitLab, cfg: &Init, env: &Env<'_>, t: &CloneRequ
         return Err("invalid clone target".into());
     }
     let project = scoped_project(gl, cfg, t.project).await?;
-    let branch = project
-        .default_branch
-        .clone()
-        .filter(|b| git::valid_branch(b))
-        .ok_or("project has no valid default branch")?;
+    let branch = git::default_branch(project.default_branch.as_deref())?.to_string();
     let sha = gl.branch_head(project.id, &branch).await?;
     if !git::valid_sha(&sha) {
         return Err("default branch has no valid sha".into());
     }
+    // 可以 clone 到空目錄 (例如沒有取得的 submodule 的位置)
+    let at = repo_target(env.root, t.agent, t.repo)?;
     let target = Target {
+        placeholder: at.exists && at.is_empty()?,
         refspecs: vec![HEADS.to_string()],
         tip: format!("refs/heads/{branch}"),
         expected: sha,
@@ -1410,9 +1524,7 @@ pub async fn clone_project(gl: &GitLab, cfg: &Init, env: &Env<'_>, t: &CloneRequ
     };
     let d = deliver(cfg, env, &project, t.agent, t.repo, &target).await?;
     let mut subs = crate::submodule::Subs::default();
-    if d.created {
-        crate::submodule::deliver_or_skip(gl, cfg, env, &project, t.agent, t.repo, &d.head, &mut subs).await;
-    }
+    crate::submodule::deliver_or_skip(gl, cfg, env, &project, t.agent, t.repo, &d, &mut subs).await;
     Ok(Cloned {
         project_id: t.project,
         project: clean(&project.path_with_namespace, 255, true),
@@ -1472,12 +1584,14 @@ pub async fn fetch_discussion(
     Ok(out)
 }
 
+fn has_note(d: &Discussion, note: u64) -> bool {
+    d.notes.iter().any(|n| n.id == note)
+}
+
 /// 觸發的留言所在的 discussion (回覆在同一個 thread)。
 pub async fn discussion_of(gl: &GitLab, kind: Kind, project: u64, iid: u64, note: u64) -> Result<Discussion, String> {
-    gl.discussions(kind, project, iid)
+    gl.find_discussion(kind, project, iid, |d| has_note(d, note))
         .await?
-        .into_iter()
-        .find(|d| d.notes.iter().any(|n| n.id == note))
         .ok_or_else(|| format!("note {note} was not found"))
 }
 
@@ -1830,6 +1944,50 @@ mod tests {
         assert!(!mirrors.join("123.git").exists() && !mirrors.join("7.git/refs/heads/123.git").exists());
     }
 
+    /// 不是 UTF-8 的檔名：錯誤指出是哪個檔案 (跳脫後)；只差大小寫的名稱
+    #[cfg(unix)]
+    #[test]
+    fn copy_errors_name_the_file() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(src.join("doc")).unwrap();
+        std::fs::write(src.join("doc").join(std::ffi::OsStr::from_bytes(b"\xb4\xfa.txt")), "x").unwrap();
+        let base = Dir::open(tmp.path()).unwrap();
+        let e = copy_tree(&src, &base, "dst").unwrap_err();
+        assert!(e.contains(r"dst/doc/\xb4\xfa.txt: the file name is not UTF-8"), "{e}");
+        assert!(!tmp.path().join("dst").exists());
+        let names = ["README.md".to_string(), "\u{c9}t\u{e9}".to_string()];
+        assert_eq!(twin(&names, "Readme.md"), Some("README.md"));
+        assert_eq!(twin(&names, "\u{e9}t\u{e9}"), Some("\u{c9}t\u{e9}"));
+        assert_eq!(twin(&names, "README"), None);
+    }
+
+    /// 複製期間 (隨時可能被強制結束)：正式名稱還不存在，不會被當成已交付的 repo
+    #[cfg(unix)]
+    #[test]
+    fn the_final_name_appears_only_when_complete() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(src.join(".git")).unwrap();
+        std::fs::write(src.join(".git/config"), "c").unwrap();
+        let large = src.join(".git/large");
+        std::fs::write(&large, vec![b'x'; 64 * 1024 * 1024]).unwrap();
+        std::fs::write(src.join("z-last"), "z").unwrap();
+        let base = Dir::open(tmp.path()).unwrap();
+        let dst = tmp.path().join("dst");
+        std::thread::scope(|s| {
+            let copy = s.spawn(|| copy_tree(&src, &base, "dst"));
+            while !copy.is_finished() {
+                if dst.exists() {
+                    assert!(dst.join("z-last").exists(), "a partial repository is visible");
+                }
+            }
+            copy.join().unwrap().unwrap();
+        });
+        assert!(dst.join("z-last").exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn copy_never_follows_or_overwrites() {
@@ -1856,6 +2014,30 @@ mod tests {
         std::os::unix::fs::symlink(&outside, tmp.path().join("link")).unwrap();
         assert!(copy_tree(&src, &base, "link").is_err());
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        // 途中被強制結束留下的暫存目錄 (含 agent 放的 symlink)：下次清掉，`name` 始終不是半成品
+        let partial_dir = tmp.path().join(partial_name("again"));
+        std::fs::create_dir_all(partial_dir.join("old")).unwrap();
+        copy_tree(&src, &base, "again").unwrap();
+        assert!(!partial_dir.exists() && !tmp.path().join("again/old").exists());
+        std::fs::write(outside.join("keep"), "k").unwrap();
+        std::os::unix::fs::symlink(&outside, tmp.path().join(partial_name("more"))).unwrap();
+        copy_tree(&src, &base, "more").unwrap();
+        assert!(tmp.path().join("more/b").exists() && outside.join("keep").exists());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
+        // 空目錄 (submodule 的位置)：只有 copy_over_empty 取代；期間放進檔案或換成 symlink 時失敗、不覆寫
+        for d in ["empty", "used"] {
+            std::fs::create_dir(tmp.path().join(d)).unwrap();
+        }
+        assert!(copy_tree(&src, &base, "empty").is_err());
+        copy_over_empty(&src, &base, "empty").unwrap();
+        assert!(tmp.path().join("empty/sub/a.sh").exists());
+        std::fs::write(tmp.path().join("used/mine"), "m").unwrap();
+        for d in ["used", "link"] {
+            assert!(copy_over_empty(&src, &base, d).is_err(), "{d}");
+            assert!(!tmp.path().join(partial_name(d)).exists());
+        }
+        assert_eq!(std::fs::read_dir(tmp.path().join("used")).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
         // 中途失敗 (讀不到來源)：這次建立的目的地整個移除
         let broken = tmp.path().join("broken");
         std::fs::create_dir_all(broken.join("a")).unwrap();
@@ -2097,6 +2279,7 @@ mod tests {
                 },
             ],
             discussions_complete: true,
+            hidden_internal: 0,
             commits: vec![
                 Commit {
                     id: "a".repeat(40),
@@ -2211,6 +2394,82 @@ mod tests {
         assert!(!context(&m, &cfg, "abc", "", ctx(None), "n0nce").contains("secret plan"));
     }
 
+    /// 留言依時間排序，不是依討論串：舊 thread 的新回覆排在後面，超過總量時先略過的是較舊的
+    #[test]
+    fn notes_are_ordered_by_time_across_threads() {
+        let cfg = crate::config::tests::sample();
+        let at = |id: u64, at: &str, body: String| {
+            let mut n = note(id, "alice", &format!("@uran-bot {body}"), false);
+            n.created_at = at.into();
+            n
+        };
+        let thread = |notes| Discussion {
+            id: String::new(),
+            notes,
+        };
+        let order = |discussions| {
+            let mut m = material("alice");
+            m.discussions = discussions;
+            let text = context(&m, &cfg, "abc", "", ctx(None), "n0nce");
+            text.lines()
+                .filter_map(|l| l.strip_prefix("### note ")?.split(' ').next()?.parse().ok())
+                .collect::<Vec<u64>>()
+        };
+        let x = |n: usize| "x".repeat(n);
+        // 第三則的時區不同 (UTC 為 5 日 23:00)
+        let late = "2026-11-10T00:00:00Z";
+        assert_eq!(
+            order(vec![
+                thread(vec![at(1, "2026-11-01T00:00:00Z", x(1)), at(4, late, x(1))]),
+                thread(vec![at(3, "2026-11-06T07:00:00.000+08:00", x(1))]),
+                thread(vec![at(2, "2026-11-05T23:30:00Z", x(1))]),
+            ]),
+            [1, 3, 2, 4]
+        );
+        let q = MAX_TEXT_BYTES;
+        assert_eq!(
+            order(vec![
+                thread(vec![at(1, "2026-11-01T00:00:00Z", x(q)), at(9, late, x(q))]),
+                thread(vec![at(2, "2026-11-05T00:00:00Z", x(q))]),
+                thread(vec![at(3, "2026-11-06T00:00:00Z", x(q))]),
+                thread(vec![at(4, "2026-11-07T00:00:00Z", x(q))]),
+            ]),
+            [2, 3, 4, 9]
+        );
+    }
+
+    /// Issue 的 internal note 不交給 agent；觸發的 thread 是 internal 時保留整個，公開的 thread 只保留觸發的那則
+    #[test]
+    fn internal_notes_are_hidden_except_the_trigger() {
+        let n = |id: u64, internal: bool, system: bool| {
+            let mut n = note(id, "alice", "x", system);
+            // 新舊欄位都算
+            (n.internal, n.confidential) = (internal && id.is_multiple_of(2), internal && !id.is_multiple_of(2));
+            n
+        };
+        let left = |trigger: Option<u64>| {
+            let mut d: Vec<Discussion> = [
+                vec![n(1, true, false), n(2, true, false)],
+                vec![n(3, false, false), n(4, true, false), n(5, true, false)],
+                vec![n(6, true, true)],
+            ]
+            .into_iter()
+            .map(|notes| Discussion {
+                id: String::new(),
+                notes,
+            })
+            .collect();
+            let hidden = hide_internal(&mut d, trigger);
+            let ids: Vec<u64> = d.iter().flat_map(|d| &d.notes).map(|n| n.id).collect();
+            (ids, hidden)
+        };
+        assert_eq!(left(None), (vec![3, 6], 4));
+        assert_eq!(left(Some(2)), (vec![1, 2, 3, 6], 2));
+        assert_eq!(left(Some(3)), (vec![3, 6], 4));
+        assert_eq!(left(Some(5)), (vec![3, 5, 6], 3));
+        assert_eq!(left(Some(99)), (vec![3, 6], 4));
+    }
+
     #[test]
     fn mentions_need_a_whole_username() {
         for yes in [
@@ -2219,6 +2478,9 @@ mod tests {
             "(@URAN-BOT)",
             "@uran-bot.",
             "@uran-bot, x",
+            "@uran-bot. 請看",
+            "@uran-bot.請看",
+            "@uran-bot...",
             "x\n@uran-bot",
         ] {
             assert!(mentions(yes, "uran-bot"), "{yes}");
@@ -2232,6 +2494,12 @@ mod tests {
             "@uran-bot_x",
             "@uran-bot-y",
             "a.@uran-bot",
+            "@uran-bot.dev 請看",
+            "@URAN-BOT.Dev",
+            "@uran-bot.2",
+            "@uran-bot._x",
+            "@uran-bot.-x",
+            "@uran-bot..dev",
         ] {
             assert!(!mentions(no, "uran-bot"), "{no}");
         }

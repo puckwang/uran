@@ -7,8 +7,8 @@
 //! - 通道斷掉時，等待中的請求立即失敗；設定 (帳密、憑證) 保留，之後的請求回 503，直到新的 init
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use argon2::{ARGON2ID_IDENT, PasswordHash};
@@ -60,11 +60,13 @@ pub enum CallError {
 }
 
 /// 等待回覆的請求：回覆的去處與 core 端的名額 (收到回覆或通道中斷時才釋放；HTTP 端逾時不釋放)
-type Waiter = (
-    oneshot::Sender<Result<serde_json::Value, String>>,
-    OwnedSemaphorePermit,
-    Option<OwnedSemaphorePermit>,
-);
+struct Waiter {
+    reply: oneshot::Sender<Result<serde_json::Value, String>>,
+    /// 寫入類的 op ([`Op::writes`])
+    writes: bool,
+    _permit: OwnedSemaphorePermit,
+    _slow: Option<OwnedSemaphorePermit>,
+}
 
 #[derive(Default)]
 struct Inner {
@@ -84,6 +86,8 @@ pub struct Core {
     slow_slots: Arc<Semaphore>,
     timeout: Duration,
     config: watch::Sender<Option<Arc<Config>>>,
+    /// 寫入的回覆到達時已沒有人在等 (逾時或瀏覽器斷線) 時呼叫 ([`Core::on_late_write`])
+    late_write: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// 讀一行 (不含換行)；EOF 為 `None`；超過 `limit` 或非 UTF-8 為錯誤。
@@ -182,7 +186,13 @@ impl Core {
             slow_slots: Arc::new(Semaphore::new(MAX_SLOW)),
             timeout,
             config: watch::channel(None).0,
+            late_write: OnceLock::new(),
         })
+    }
+
+    /// core 晚完成的寫入 (HTTP 端已回 504 或已斷線) 由 `f` 更新畫面的資料；只設定一次
+    pub fn on_late_write(&self, f: impl Fn() + Send + Sync + 'static) {
+        let _ = self.late_write.set(Box::new(f));
     }
 
     /// 目前的設定 (尚未 init 時為 `None`)
@@ -212,6 +222,7 @@ impl Core {
             Op::ClaudeAdd(_) | Op::ClaudeUpdate(_) | Op::MarketAdd(_) | Op::MarketBrowse(_)
         );
         let slow = fetch || op.slow();
+        let writes = op.writes();
         let wait = if fetch {
             self.timeout * FETCH_FACTOR
         } else if slow {
@@ -248,7 +259,13 @@ impl Core {
                 return Err(CallError::NotConnected);
             };
             let tx = tx.clone();
-            g.pending.insert(id, (otx, permit, slow_permit));
+            let waiter = Waiter {
+                reply: otx,
+                writes,
+                _permit: permit,
+                _slow: slow_permit,
+            };
+            g.pending.insert(id, waiter);
             tx
         };
         if tx.send(line).await.is_err() {
@@ -337,8 +354,12 @@ impl Core {
             };
             // 名額 (permit) 在這個區塊結束時釋放
             let waiter = self.inner.lock().await.pending.remove(&reply.id);
-            if let Some((waiter, _permit, _slow)) = waiter {
-                let _ = waiter.send(value);
+            if let Some(w) = waiter
+                && w.reply.send(value).is_err()
+                && w.writes
+                && let Some(f) = self.late_write.get()
+            {
+                f();
             }
         }
         write.abort();

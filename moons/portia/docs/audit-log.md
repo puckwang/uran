@@ -1,6 +1,6 @@
 # 稽核紀錄
 
-每個打到 `/{eco}/...` 的請求都留下一筆紀錄，包括被拒絕、找不到路由、上游失敗的請求。`/healthz` 不記錄。
+每個打到 `/{eco}/...` 的請求都留下一筆紀錄，包括被拒絕、找不到路由、上游失敗，以及客戶端沒等到回應就斷線的請求。`/healthz` 不記錄。
 
 ## 輸出
 
@@ -11,7 +11,9 @@
 | stdout | 只有稽核紀錄，程式 log 走 stderr |
 | 寫入 | 背景寫入，佇列上限 10 萬筆 |
 | | 關閉時等所有紀錄寫完 |
-| 佇列滿或寫入失敗 | `/healthz` 回 503，要重啟才恢復 |
+| 稽核檔寫不進去 | 保留那一筆，每秒重試；補寫成功後自動恢復 (刪除或清空當天的檔案以騰出空間也可以) |
+| 紀錄遺失 (佇列滿、stdout 寫入失敗) | 要重啟才恢復 |
+| 上面兩種情形恢復前 | `/healthz` 回 503 |
 | | `enforce` 模式的請求一律回 503，reason 為 `audit-unavailable` |
 
 ## 欄位
@@ -35,7 +37,7 @@
 | `decision` | string | `allow`、`deny` | |
 | `reason` | string | 決策原因 | 見下表 |
 | `upstream_status` | number? | 上游狀態碼 | 未請求上游時為 null |
-| `status` | number | 回給客戶端的狀態碼 | |
+| `status` | number | 回給客戶端的狀態碼 | 回應前就斷線時為 0 |
 | `bytes` | number | 回給客戶端的 body 大小 | |
 | `sha256` | string? | 回給客戶端的 body 的 sha256 | 套件檔即為檔案 hash |
 | `complete` | bool | 回應是否完整送出 | |
@@ -49,10 +51,13 @@
 | `record-mode` | allow | 上游 | 不在白名單，但為 `record` 模式 |
 | `learn-mode` | allow | 上游 | 不在白名單，但在 `learn.until_unix` 之前的學習模式期間 |
 | `not-package-scoped` | allow | 上游 | 非特定套件的請求 |
-| `stream-interrupted` | allow | 上游 | 套件檔傳送中斷 |
+| `stream-interrupted` | allow | 上游 | 套件檔傳送中斷，含 Portia 停止時還沒傳完的 |
+| `client-disconnected` | allow | 0 | 客戶端在 Portia 回應前斷線；請求可能已送到上游，`complete` 為 false |
 | `upstream-unreachable` | allow | 502 | 上游連線失敗 |
 | `upstream-body-error` | allow | 502 | 讀取上游 metadata 失敗 |
 | `metadata-too-large` | allow | 502 | 上游 metadata 超過 64 MB |
+| `metadata-timeout` | allow | 502 | 上游 metadata 300 秒內沒讀完 |
+| `metadata-busy` | allow | 503 | 處理中的 metadata 太多，等了 300 秒 |
 | `redirect-outside-proxy` | allow | 502 | 上游 redirect 到 proxy 以外的位置 |
 | `metadata-not-utf8` | allow | 502 | `enforce` 模式下 metadata 不是 UTF-8，無法改寫網址 |
 | `not-allowlisted` | deny | 403 | `enforce` 模式下不在白名單 |

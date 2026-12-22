@@ -8,6 +8,7 @@
 #![recursion_limit = "256"] // `mcp::tools()` 的 json! 超過預設的巨集展開深度
 
 pub mod compact;
+pub mod conn;
 pub mod hook;
 pub mod mcp;
 pub mod relay;

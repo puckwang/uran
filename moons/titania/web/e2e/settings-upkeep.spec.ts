@@ -160,7 +160,7 @@ test("Agent 頁的負責的 Repository：只列這個 Agent 的、有說明，�
   await page.goto("/#/agents/reviewer?section=repos");
   const sec = page.getByRole("region", { name: "負責的 Repository" });
   await sec.getByRole("button", { name: "負責的 Repository 的說明" }).focus();
-  await expect(sec.getByText(/push 只能推這些 repo/)).toBeVisible();
+  await expect(page.locator(".tip-layer")).toContainText("push 只能推這些 repo");
   const rows = sec.locator("table.grid tbody tr");
   await expect(rows).toHaveCount(1);
   await expect(rows.nth(0)).not.toContainText("gitlab/group/app/1/repo");
@@ -244,5 +244,32 @@ test("網路白名單：暫停留在清單上，恢復前確認；Claude Code �
   await page.getByRole("dialog", { name: "恢復網域" }).getByRole("button", { name: "恢復" }).click();
   await expect(crates).toContainText("允許");
   await expect(crates.getByRole("button", { name: "暫停" })).toBeVisible();
+  await done();
+});
+
+test("設定：編輯期間在別處改過同一個設定時，儲存前列出兩邊的值", async ({ page, request }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/settings/webui");
+  const idle = page.getByLabel("閒置登出 (分鐘)", { exact: true });
+  await expect(idle).not.toHaveValue("");
+  await idle.fill("45");
+  await request.get(`/__e2e/config?key=web.idle_minutes&value=${encodeURIComponent("20")}`);
+  const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
+  await save.click();
+  const ask = page.getByRole("dialog", { name: "蓋掉別處的修改" });
+  await expect(ask).toContainText("閒置登出 (分鐘)");
+  await expect(ask.locator(".clash-v")).toHaveText(["20", "45"]);
+  // 取消：草稿保留，再按還是會問 (不會因為重讀過就當成看過)
+  await ask.getByRole("button", { name: "取消" }).click();
+  await expect(idle).toHaveValue("45");
+  await save.click();
+  await expect(ask).toBeVisible();
+  await ask.getByRole("button", { name: "蓋掉並儲存" }).click();
+  await expect(page.getByRole("status")).toContainText("已儲存");
+  await expect(idle).toHaveValue("45");
+  await expect(save).toBeDisabled();
+  await page.reload();
+  await expect(idle).toHaveValue("45");
   await done();
 });

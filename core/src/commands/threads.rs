@@ -7,6 +7,7 @@
 //!   由獨立的 thread ([`serve`]) 每秒開始，不擋住對話的收尾
 //! - 通知存在 `chat_wakes` (daemon 重啟後仍在)
 
+use std::collections::BTreeSet;
 use std::sync::Mutex;
 
 use serde::Deserialize;
@@ -114,6 +115,19 @@ fn thread_of(store: &Store, parent: &Chat, id: &str) -> Result<Chat> {
         .chat(id.as_str())?
         .filter(|t| t.parent.as_deref() == Some(parent.id.as_str()))
         .ok_or_else(|| Error::new(format!("{} is not a thread of this chat", id.as_str())))
+}
+
+/// Thread 的任務已取消時不能開始回合 (開始了也會立即停止)：先重新開啟任務
+pub(super) fn check_task(store: &Store, c: &Chat) -> Result<()> {
+    let (Some(_), Some(id)) = (&c.parent, c.task_id) else {
+        return Ok(());
+    };
+    match store.get(id)? {
+        Some(t) if t.source == "thread" && t.status == crate::tasks::Status::Cancelled => Err(Error::new(format!(
+            "task {id} of this thread was cancelled; the user has to reopen the task first (WebUI, the task's page)"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 fn sha(text: &str) -> String {
@@ -254,7 +268,7 @@ pub struct Origin<'a> {
 pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a: Value) -> Result<Value> {
     let c = caller(store, cfg, from.agent, from.session, from.source)?;
     match name {
-        "spawn_thread" => spawn(store, home, cfg, from, a, &no_gitlab),
+        "spawn_thread" => spawn(store, home, &|| cfg.clone(), from, a, &no_gitlab),
         "message_thread" => {
             let a: MessageArgs = args(a)?;
             coordinator(store, cfg, &c)?;
@@ -267,6 +281,7 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
                     t.state.as_str()
                 )));
             }
+            check_task(store, &t)?;
             if t.bytes.max(0) as u64 >= chats::MAX_CHAT_BYTES {
                 return Err(Error::new("this thread has reached its size limit; spawn a new thread"));
             }
@@ -373,13 +388,25 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
 
 /// `spawn_thread`：檢查 (指揮、層數、範圍、上限、model、effort、`target`) 後，建立 Thread 與它的任務 (同一個
 /// transaction，任務由 Thread 的 Agent claim)，排入第一個回合。任何一步失敗都不留下 Thread
-pub fn spawn(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: Value, resolve: Resolve) -> Result<Value> {
-    let c = caller(store, cfg, from.agent, from.session, from.source)?;
+/// `config`：當下的設定；讀 `target` 要等 GitLab，讀完後以新的設定再檢查一次來源與指揮的權限
+pub fn spawn(
+    store: &Store,
+    home: &Home,
+    config: &dyn Fn() -> Config,
+    from: &Origin,
+    a: Value,
+    resolve: Resolve,
+) -> Result<Value> {
+    let cfg = config();
+    let c = caller(store, &cfg, from.agent, from.session, from.source)?;
     let a: SpawnArgs = args(a)?;
-    coordinator(store, cfg, &c)?;
     let to = agent::parse_name(&a.agent)?;
-    may_direct(cfg, &c.agent, to)?;
-    let environment = cfg.agents[to].environment.clone();
+    let may_spawn = |cfg: &Config, c: &Caller| -> Result<String> {
+        coordinator(store, cfg, c)?;
+        may_direct(cfg, &c.agent, to)?;
+        Ok(cfg.agents[to].environment.clone())
+    };
+    may_spawn(&cfg, &c)?;
     let text = a.text.as_str();
     let title = match a.title.as_deref().map(str::trim) {
         None => chat::masked_title(text),
@@ -405,6 +432,9 @@ pub fn spawn(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: Value, 
     store.thread_limits(&c.chat.id, 0)?;
     store.tree_limit(&c.chat.id)?;
     let resolved = target.as_ref().map(resolve).transpose()?;
+    let cfg = config();
+    let c = caller(store, &cfg, from.agent, from.session, from.source)?;
+    let environment = may_spawn(&cfg, &c)?;
     let id = chat::new_uuid()?;
     let kind = target.as_ref().map_or("custom", |t| t.kind);
     audit_first(
@@ -565,8 +595,9 @@ struct Scheduled {
     due_ms: i64,
     /// 主對話的 agent
     agent: String,
-    /// 請求的 Thread
+    /// 請求的 Thread、它的 Agent 與那個回合的 session
     thread: String,
+    by: (String, String),
 }
 static SCHEDULED: Mutex<Vec<Scheduled>> = Mutex::new(Vec::new());
 /// 每個主對話回合 (session) 已代核准的筆數；回合結束後清掉
@@ -600,7 +631,8 @@ pub fn on_approval(store: &Store, cfg: &Config, agent: &str, session: &str, ap: 
         c.agent,
         c.title,
         a.action,
-        a.summary.chars().take(1500).collect::<String>()
+        // 整則附上 (上限 MAX_SUMMARY)：主對話依它決定，不能少一段
+        a.summary
     );
     if let Err(e) = store.wake_add_shown(parent, &text, Some(&shown(&c.id, "approval"))) {
         dlog!("thread {}: {}", c.id, crate::sanitize::terminal_safe(&e.0));
@@ -688,9 +720,10 @@ pub fn approve(store: &Store, cfg: &Config, from: &Origin, a: Value) -> Result<V
             due_ms: now + PARENT_DELAY_MS,
             agent: c.agent.clone(),
             thread: t.id.clone(),
+            by: (ap.agent.clone(), session.clone()),
         });
     }
-    store.notice_add(
+    let notified = store.notice_add(
         &ap.agent,
         "parent",
         &format!(
@@ -698,12 +731,25 @@ pub fn approve(store: &Store, cfg: &Config, from: &Origin, a: Value) -> Result<V
             c.agent, ap.action, ap.summary
         ),
         Some(id),
-    )?;
+    );
+    // 通知寫不進去：你看不到也無法取消，收回排程 (fail closed)
+    if let Err(e) = notified {
+        SCHEDULED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|x| x.id != id);
+        let mut n = PER_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(x) = n.iter_mut().find(|(_, s, _)| s == from.session) {
+            x.2 = x.2.saturating_sub(1);
+        }
+        return Err(e);
+    }
     Ok(json!({"approval_id": id, "status": "scheduled", "runs_in_seconds": PARENT_DELAY_MS / 1000}))
 }
 
 /// 到期的代核准：仍等待中 (你沒有取消或先決定)，而且依現在的設定仍可代核准 (`approves`、Thread 沒有處理過
-/// 不受信任的任務) 時核准，核准者 `agent:<名稱>`；不再符合的留給你
+/// 不受信任的任務)、請求的回合還在執行 (沒有被你停止) 時核准，核准者 `agent:<名稱>`；不再符合的留給你，
+/// 還在等待時發通知 (先前的通知說會自動執行)
 pub fn approve_due(store: &Store, cfg: &Config, now: i64) {
     let due: Vec<Scheduled> = {
         let mut q = SCHEDULED.lock().unwrap_or_else(|e| e.into_inner());
@@ -713,16 +759,29 @@ pub fn approve_due(store: &Store, cfg: &Config, now: i64) {
     };
     for x in due {
         let Ok(Some(a)) = store.approval(x.id) else { continue };
-        let still = a.status == "pending"
+        if a.status != "pending" {
+            continue;
+        }
+        let still = chat::live_turn(&x.by.0, &x.by.1).is_some()
             && crate::permits::parent_may_approve(&crate::permits::approves(cfg, &x.agent), &a)
             && store
                 .chat(&x.thread)
                 .ok()
                 .flatten()
                 .is_some_and(|t| !untrusted(store, &t).unwrap_or(true));
-        if still {
-            let _ = store.decide_as(x.id, true, None, &format!("agent:{}", x.agent));
+        if still && store.decide_as(x.id, true, None, &format!("agent:{}", x.agent)).is_ok() {
+            continue;
         }
+        // 不帶核准 id：WebUI 不在這則顯示「取消」
+        let _ = store.notice_add(
+            &a.agent,
+            "parent",
+            &format!(
+                "approval {} ({}) was not approved automatically and waits for your decision",
+                x.id, a.action
+            ),
+            None,
+        );
     }
 }
 
@@ -825,21 +884,48 @@ pub fn attached(store: &Store, chat: &str, ids: &[i64]) {
 
 // ---------------------------------------------------------------- 每秒
 
-/// daemon 的 thread：每秒開始排入的 Thread 回合、送達通知。和對話的收尾 ([`super::chat::serve`]) 分開：
-/// 開始回合可能要等容器啟動，不擋住其他回合的逾時與停止
+/// 正在開始回合的 Environment：同一個 Environment 一次一個 thread
+static STARTING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// daemon 的 thread：每秒開始排入的 Thread 回合、送達通知。和對話的收尾 ([`super::chat::serve`]) 分開。
+/// 開始回合可能要等容器啟動：每個 Environment 用各自的 thread，不擋住其他 Environment、代核准的到期與任務的取消
 pub fn serve(ctx: &Context) -> ! {
-    loop {
-        tick(ctx);
-        std::thread::sleep(std::time::Duration::from_secs(1));
+    struct Done(String);
+    impl Drop for Done {
+        fn drop(&mut self) {
+            STARTING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+        }
+    }
+    std::thread::scope(|sc| {
+        loop {
+            for env in due_environments(ctx) {
+                if STARTING.lock().unwrap_or_else(|e| e.into_inner()).insert(env.clone()) {
+                    sc.spawn(move || {
+                        let done = Done(env);
+                        start_turns(ctx, &done.0);
+                    });
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    })
+}
+
+/// 測試用：依序做完一輪
+#[cfg(test)]
+pub(super) fn tick(ctx: &Context) {
+    for env in due_environments(ctx) {
+        start_turns(ctx, &env);
     }
 }
 
-/// 開始排入的回合，送達通知
-pub fn tick(ctx: &Context) {
+/// 不必等容器的事 (代核准到期、任務的結束與取消)，回傳有回合要開始的 Environment
+fn due_environments(ctx: &Context) -> BTreeSet<String> {
+    let mut envs = BTreeSet::new();
     // 資料庫或設定讀不到：下一秒再試 (排入的回合留在資料庫)
-    let Ok(store) = Store::open(&ctx.home) else { return };
+    let Ok(store) = Store::open(&ctx.home) else { return envs };
     let Ok(cfg) = Config::load_readonly(&ctx.home) else {
-        return;
+        return envs;
     };
     approve_due(&store, &cfg, time::now_ms());
     // daemon 封存的 Thread (Agent 被刪除或改名、太久沒有活動) 也結束它們的任務
@@ -852,8 +938,36 @@ pub fn tick(ctx: &Context) {
             chat::stop(&chat, Some(&format!("task {task} was cancelled")));
         }
     }
+    let env_of = |chat: &str| environment_of(&store, chat);
+    if let Ok(jobs) = store.thread_queue() {
+        envs.extend(jobs.iter().filter_map(|j| env_of(&j.thread)));
+    }
+    if let Ok(q) = store.inbox_all() {
+        envs.extend(q.iter().filter_map(|m| env_of(&m.chat)));
+    }
+    if let Ok(list) = store.wake_chats() {
+        envs.extend(list.iter().filter_map(|c| env_of(c)));
+    }
+    envs
+}
+
+/// 對話的 Environment：對話已不存在時為空字串 (排入的由 [`start_turns`] 丟棄)，讀不到時為 None
+fn environment_of(store: &Store, chat: &str) -> Option<String> {
+    store
+        .chat(chat)
+        .ok()
+        .map(|c| c.map_or(String::new(), |c| c.environment))
+}
+
+/// 一個 Environment 的對話：開始排入的回合，送達通知
+fn start_turns(ctx: &Context, env: &str) {
+    let Ok(store) = Store::open(&ctx.home) else { return };
+    let Ok(cfg) = Config::load_readonly(&ctx.home) else {
+        return;
+    };
+    let here = |chat: &str| environment_of(&store, chat).as_deref() == Some(env);
     let Ok(jobs) = store.thread_queue() else { return };
-    for j in jobs {
+    for j in jobs.into_iter().filter(|j| here(&j.thread)) {
         // 處理完 (開始了或不會開始) 才刪除：開始前一直算進行中，重複的 `message_thread` 也被擋下
         if start(ctx, &cfg, &store, &j) {
             let _ = store.thread_dequeue(j.id);
@@ -864,11 +978,11 @@ pub fn tick(ctx: &Context) {
         let mut chats: Vec<String> = q.into_iter().map(|m| m.chat).collect();
         chats.sort();
         chats.dedup();
-        for c in chats {
+        for c in chats.into_iter().filter(|c| here(c)) {
             super::web_chats::send_queued(ctx, &cfg, &store, &c);
         }
     }
-    deliver(ctx, &cfg, &store);
+    deliver(ctx, &cfg, &store, &here);
 }
 
 /// 開始 Thread 的回合；開始前就失敗時記一則通知給 Thread 與主對話。回傳是否已處理 (`false`：資料庫讀不到，下一秒再試)
@@ -878,7 +992,8 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn) -> b
         Ok(None) => return true,
         Err(_) => return false,
     };
-    // 排入後回合數變了：已經開始過 (daemon 在開始後、刪除前重啟)，不再送一次
+    // 排入後回合數變了：已經開始過 (daemon 在開始後、刪除前重啟)，不再送一次。
+    // 排入期間其他回合不能開始 (`Store::chat_start_turn`)，所以不會是別的回合
     if t.turn != j.turn {
         return true;
     }
@@ -891,7 +1006,7 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn) -> b
             Spec {
                 chat: &t,
                 session: agent::new_session_id(),
-                kind: "chat",
+                kind: super::agent::SessionKind::Chat,
                 web: true,
                 user_text: Some(&j.text),
                 prompt: thread_prompt(&j.from, &j.text, task.as_ref()),
@@ -929,15 +1044,16 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn) -> b
 pub(super) fn due(store: &Store, c: &Chat, now: i64) -> bool {
     c.state.resting()
         && !chat::running(&c.id)
+        && !store.thread_is_queued(&c.id).unwrap_or(true)
         && store.wakes_last_hour(&c.id, now).unwrap_or(usize::MAX) < chats::MAX_WAKES_PER_HOUR
         && (c.bytes.max(0) as u64) < chats::MAX_CHAT_BYTES
 }
 
 /// 送達通知：主對話的回合已結束、這個小時的喚醒還沒到上限時，開一個喚醒回合
-fn deliver(ctx: &Context, cfg: &Config, store: &Store) {
+fn deliver(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn(&str) -> bool) {
     let Ok(list) = store.wake_chats() else { return };
     let now = time::now_ms();
-    for id in list {
+    for id in list.into_iter().filter(|id| here(id)) {
         let c = match store.chat(&id) {
             Ok(Some(c)) if c.state != State::Closed => c,
             Ok(_) => {
@@ -979,7 +1095,7 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store) {
             Spec {
                 chat: &c,
                 session: agent::new_session_id(),
-                kind: "chat",
+                kind: super::agent::SessionKind::Chat,
                 web: true,
                 user_text: None,
                 prompt: wake_prompt(&notes),
@@ -1078,5 +1194,44 @@ mod tests {
             (2, "old note".to_string(), None),
         ];
         assert_eq!(notice_of(&pending), format!("thread:{id}:review\nold note"));
+    }
+
+    /// 每個 Environment 只處理自己的 Thread：一個 Environment 等容器時不影響其他的
+    #[test]
+    fn queued_turns_start_per_environment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = Config::default();
+        cfg.agents.insert("main".into(), Default::default());
+        cfg.save(&home).unwrap();
+        let ctx = Context::for_test(home, cfg);
+        let s = Store::open(&ctx.home).unwrap();
+        let lead = chat::new_uuid().unwrap();
+        s.chat_create(&lead, "main", "default", "web", None, "lead").unwrap();
+        for env in ["api", "web"] {
+            s.thread_spawn(
+                &chats::NewThread {
+                    id: &chat::new_uuid().unwrap(),
+                    agent: "main",
+                    environment: env,
+                    parent: &lead,
+                    title: "x",
+                    depth: 1,
+                    ..Default::default()
+                },
+                "go",
+                "main",
+            )
+            .unwrap();
+        }
+        let left = || -> Vec<String> {
+            let q = s.thread_queue().unwrap();
+            q.iter().map(|j| environment_of(&s, &j.thread).unwrap()).collect()
+        };
+        assert_eq!(due_environments(&ctx), ["api", "web"].map(String::from).into());
+        assert_eq!(left(), ["api", "web"], "listing starts nothing");
+        // 開始不了 (沒有這個 Environment) 也算處理過
+        start_turns(&ctx, "web");
+        assert_eq!(left(), ["api"]);
     }
 }

@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 
+use serde_json::json;
+
 use super::Context;
 use crate::claude;
 use crate::claude::PLUGIN_MANIFEST;
@@ -276,6 +278,13 @@ pub fn prepare(
         )));
     }
     let (base, add) = plan(src, kind, name.as_deref())?;
+    if let Some(other) = case_variant(current, &base) {
+        return Err(Error::new(format!(
+            "{} differs from the installed {} only in upper and lower case, and macOS stores both in the same place; use the same name to replace it, or another name (--name)",
+            terminal_safe(&base),
+            terminal_safe(&other)
+        )));
+    }
     let replacing = count_under(current, &base) > 0;
     let risky = runs_code(&base, &add);
     Ok(Prepared {
@@ -335,7 +344,11 @@ pub fn infos(home: &crate::home::Home) -> BTreeMap<String, Info> {
 }
 
 fn read_sources(home: &crate::home::Home) -> Sources {
-    let mut s = crate::home::read_state::<Sources>(home, SOURCES).unwrap_or_default();
+    valid_sources(crate::home::read_state(home, SOURCES))
+}
+
+fn valid_sources(s: Option<Sources>) -> Sources {
+    let mut s = s.unwrap_or_default();
     let key_ok = |k: &String| check_item(k).is_ok_and(|b| b == *k);
     s.items.retain(|k, v| key_ok(k) && is_remote(v));
     s.tracks.retain(|k, v| key_ok(k) && is_remote(v));
@@ -360,7 +373,8 @@ fn is_remote(source: &str) -> bool {
 /// CLI 與 WebUI (daemon) 可能同時寫入：以 lock 檔序列化讀取與寫入
 fn set_source(home: &crate::home::Home, base: &str, p: Option<&Prepared>) -> Result<()> {
     let _lock = crate::lock::Lock::wait_at(&home.path(SOURCES_LOCK), "another uran is recording a source", 10)?;
-    let mut s = read_sources(home);
+    // 讀不了 (例如較新版本寫的) 時拒絕：不能以空的清單覆寫
+    let mut s = valid_sources(crate::home::read_state_for_update(home, SOURCES)?);
     s.items.remove(base);
     s.tracks.remove(base);
     s.plugins.remove(base);
@@ -381,12 +395,27 @@ fn set_source(home: &crate::home::Home, base: &str, p: Option<&Prepared>) -> Res
     })
 }
 
-/// 寫入 (目前的內容加上或取代 `p.base` 底下的檔案) 並記錄來源。預覽之後有人加入或移除了同名的項目時拒絕
+impl Prepared {
+    /// 稽核 `claude_added` 的欄位 (CLI 與 WebUI 相同)
+    pub fn audit_fields(&self) -> serde_json::Value {
+        json!({"item": self.base, "source": self.source, "track": self.track, "replacing": self.replacing,
+               "files": self.add.len(), "runs_code": self.risky})
+    }
+}
+
+/// CLI 的稽核 (套用成功後)
+fn audit(ctx: &Context, event: &str, fields: serde_json::Value) {
+    if let Ok(a) = crate::audit::Audit::open_host(&ctx.home.root) {
+        a.record(event, fields);
+    }
+}
+
+/// 呼叫端持有全域鎖。寫入 (目前的內容加上或取代 `p.base` 底下的檔案) 並記錄來源。預覽之後有人加入或移除了同名的項目時拒絕
 /// (「新增」與「取代」不同，要重新預覽)
 pub fn apply(ctx: &Context, mut p: Prepared) -> Result<()> {
     let dir = claude::ensure(&ctx.home)?;
     let current = claude::check(&dir)?;
-    if (count_under(&current, &p.base) > 0) != p.replacing {
+    if (count_under(&current, &p.base) > 0) != p.replacing || case_variant(&current, &p.base).is_some() {
         return Err(Error::new(format!(
             "{} changed after the preview; preview it again",
             terminal_safe(&p.base)
@@ -405,7 +434,7 @@ fn record_source(home: &crate::home::Home, base: &str, p: Option<&Prepared>) {
     }
 }
 
-/// 移除 `<種類>/<名稱>`；回傳移除的檔案數 (不存在時錯誤)
+/// 移除 `<種類>/<名稱>` (呼叫端持有全域鎖)；回傳移除的檔案數 (不存在時錯誤)
 pub fn remove(ctx: &Context, item: &str) -> Result<usize> {
     let base = check_item(item)?;
     let dir = claude::ensure(&ctx.home)?;
@@ -484,6 +513,25 @@ pub fn check_item(item: &str) -> Result<String> {
         .ok_or_else(|| Error::new("item must be <kind>/<name> as shown by `uran claude list` (e.g. skills/review)"))
 }
 
+/// 取得的內容與已安裝的完全相同 (檔案與內容)
+fn unchanged(current: &[(String, Vec<u8>)], p: &Prepared) -> bool {
+    let new: BTreeMap<&str, &[u8]> = p.add.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+    let old: BTreeMap<&str, &[u8]> = current
+        .iter()
+        .filter(|(n, _)| *n == p.base || n.starts_with(&format!("{}/", p.base)))
+        .map(|(n, d)| (n.as_str(), d.as_slice()))
+        .collect();
+    !new.is_empty() && new == old
+}
+
+/// 只和 `base` 差在大小寫的既有項目 (主機預設的 APFS 不分大小寫：寫入後會和它混在同一個位置)
+fn case_variant(files: &[(String, Vec<u8>)], base: &str) -> Option<String> {
+    files.iter().find_map(|(rel, _)| {
+        let item = rel.splitn(3, '/').take(2).collect::<Vec<_>>().join("/");
+        (item != base && item.eq_ignore_ascii_case(base)).then_some(item)
+    })
+}
+
 fn count_under(files: &[(String, Vec<u8>)], base: &str) -> usize {
     files
         .iter()
@@ -548,7 +596,12 @@ fn confirm_and_apply(ctx: &Context, dir: &Path, p: Prepared, yes: bool) -> Resul
         return Err(Error::new("cancelled"));
     }
     let saved = dir.join(&p.base);
-    apply(ctx, p)?;
+    let event = p.audit_fields();
+    {
+        let _lock = super::policy::lock_only(ctx)?;
+        apply(ctx, p)?;
+    }
+    audit(ctx, "claude_added", event);
     println!(
         "saved to {}; applies on the next `uran start` (the agent is recreated when no session is open)",
         saved.display()
@@ -649,6 +702,12 @@ pub fn run(ctx: &Context, cmd: ClaudeCmd) -> Result<()> {
         }
         ClaudeCmd::Update { item, yes } => {
             let p = prepare_update(ctx, &current, &item, &|spec| super::gitlab_src::request(ctx, spec))?;
+            if unchanged(&current, &p) {
+                // 內容相同但來源可能是較新的 commit 或版本：記下來，之後不再顯示要更新
+                record_source(&ctx.home, &p.base, Some(&p));
+                println!("{} is already up to date", terminal_safe(&p.base));
+                return Ok(());
+            }
             confirm_and_apply(ctx, &dir, p, yes)
         }
         ClaudeCmd::Marketplace { cmd } => marketplace(ctx, cmd),
@@ -661,7 +720,11 @@ pub fn run(ctx: &Context, cmd: ClaudeCmd) -> Result<()> {
             if !yes && !confirm(&format!("remove {} ({n} files)?", terminal_safe(&base)))? {
                 return Err(Error::new("cancelled"));
             }
-            remove(ctx, &base)?;
+            {
+                let _lock = super::policy::lock_only(ctx)?;
+                remove(ctx, &base)?;
+            }
+            audit(ctx, "claude_removed", json!({"item": base}));
             println!("removed {}; applies on the next `uran start`", terminal_safe(&base));
             Ok(())
         }
@@ -713,6 +776,72 @@ mod tests {
                 "skills/ab/SKILL.md"
             ]
         );
+    }
+
+    /// 只差大小寫的項目 (APFS 上是同一個位置)：預覽與寫入都拒絕，不會混進既有的項目；同名的照常取代
+    #[test]
+    fn items_that_differ_only_in_case_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
+        let ctx = Context::for_test(home, crate::config::Config::default());
+        let current = vec![("skills/pdf/SKILL.md".to_string(), b"old".to_vec())];
+        let add = |name: &str| {
+            let src = tmp.path().join("src").join(name);
+            put(&src, "SKILL.md", "new");
+            prepare(
+                &ctx,
+                &current,
+                &src.to_string_lossy(),
+                None,
+                None,
+                true,
+                &|_| unreachable!(),
+            )
+        };
+        for name in ["PDF", "Pdf"] {
+            let e = add(name).err().unwrap().0;
+            assert!(e.contains("only in upper and lower case"), "{e}");
+        }
+        assert!(add("pdf").unwrap().replacing);
+        assert!(!add("pdf2").unwrap().replacing);
+        assert_eq!(case_variant(&current, "rules/PDF"), None);
+    }
+
+    /// 內容完全相同才算沒有更新：多一個、少一個、內容不同的檔案，或名稱只有開頭相同的項目都不算
+    #[test]
+    fn updates_without_changes_are_recognized() {
+        let f = |n: &str, d: &str| (n.to_string(), d.as_bytes().to_vec());
+        let current = vec![
+            f("skills/a/SKILL.md", "x"),
+            f("skills/a/r.md", "y"),
+            f("skills/ab/SKILL.md", "z"),
+        ];
+        let p = |add: Files| Prepared {
+            base: "skills/a".into(),
+            add,
+            replacing: true,
+            risky: vec![],
+            source: String::new(),
+            track: None,
+            origin: None,
+            confirm: String::new(),
+        };
+        assert!(unchanged(
+            &current,
+            &p(vec![f("skills/a/r.md", "y"), f("skills/a/SKILL.md", "x")])
+        ));
+        for add in [
+            vec![],
+            vec![f("skills/a/SKILL.md", "x")],
+            vec![f("skills/a/SKILL.md", "x"), f("skills/a/r.md", "Y")],
+            vec![
+                f("skills/a/SKILL.md", "x"),
+                f("skills/a/r.md", "y"),
+                f("skills/a/n.md", ""),
+            ],
+        ] {
+            assert!(!unchanged(&current, &p(add)));
+        }
     }
 
     #[test]
@@ -918,6 +1047,11 @@ mod tests {
         assert!(infos(&home).is_empty());
 
         let state = home.path("state").join(SOURCES);
+        // 讀不了的檔案 (較新版本的欄位) 不覆寫
+        let newer = "future = 1\n[items]\n";
+        std::fs::write(&state, newer).unwrap();
+        assert!(set_source(&home, "skills/a", None).is_err());
+        assert_eq!(std::fs::read_to_string(&state).unwrap(), newer);
         let write = |text: String| std::fs::write(&state, text).unwrap();
         write(format!(
             "[items]\n\"skills/ok\" = \"gitlab:g/p@{sha}\"\n\"skills/../x\" = \"github:o/r@{sha}\"\n\
@@ -987,7 +1121,7 @@ mod tests {
         assert_eq!(kind_of("etc"), None);
     }
 
-    /// 會執行程式的 plugin 要輸入 yes：hooks.json、.mcp.json、plugin.json 的 hooks、mcpServers、lspServers，
+    /// 會執行程式的 plugin 要輸入 yes：hooks/、.mcp.json、.lsp.json、背景 monitor、bin/、狀態列的指令與 plugin.json 的對應欄位，
     /// 以及解析不了的 plugin.json (fail closed)；只比對這個項目底下的檔案
     #[test]
     fn code_running_plugins_are_flagged() {
@@ -1013,6 +1147,36 @@ mod tests {
                 vec![f("plugins/p/.claude-plugin/plugin.json", "not json")],
                 "plugin.json",
             ),
+            (vec![f("plugins/p/hooks/index.ts", "x")], "plugin hooks (hooks/)"),
+            (vec![f("plugins/p/monitors/monitors.json", "[]")], "monitors.json"),
+            (vec![f("plugins/p/bin/git", "x")], "(bin/)"),
+            (
+                vec![f("plugins/p/settings.json", r#"{"subagentStatusLine":{}}"#)],
+                "subagentStatusLine in settings.json",
+            ),
+            (vec![f("plugins/p/settings.json", "not json")], "settings.json"),
+            (
+                vec![f("plugins/p/.claude-plugin/plugin.json", r#"{"monitors":"./m.json"}"#)],
+                "monitors in plugin.json",
+            ),
+            (
+                vec![f(
+                    "plugins/p/.claude-plugin/plugin.json",
+                    r#"{"experimental":{"monitors":[]}}"#,
+                )],
+                "experimental.monitors in plugin.json",
+            ),
+            (
+                vec![f("plugins/p/.claude-plugin/plugin.json", r#"{"binaries":{}}"#)],
+                "binaries in plugin.json",
+            ),
+            (
+                vec![f(
+                    "plugins/p/.claude-plugin/plugin.json",
+                    r#"{"settings":{"subagentStatusLine":{}}}"#,
+                )],
+                "settings.subagentStatusLine in plugin.json",
+            ),
         ] {
             let why = runs_code(base, &files);
             assert!(why.iter().any(|w| w.contains(want)), "{want}: {why:?}");
@@ -1028,6 +1192,20 @@ mod tests {
             runs_code(base, &[f("plugins/p/x/hooks/hooks.json", "{}")]).is_empty(),
             "nested is not loaded"
         );
+        // 只有同樣會被載入的位置才算；一般 skill 的 bin/ 不在 PATH 上，有 plugin.json 的 skill 是 plugin。同樣的原因只列一次
+        for rel in [
+            "plugins/p/x/bin/git",
+            "plugins/p/x/monitors/monitors.json",
+            "plugins/p/x/settings.json",
+        ] {
+            assert!(runs_code(base, &[f(rel, "{}")]).is_empty(), "{rel}");
+        }
+        assert!(runs_code(base, &[f("plugins/p/settings.json", r#"{"agent":"a"}"#)]).is_empty());
+        let skill = [f("skills/a/bin/x", "x"), f("skills/a/bin/y", "y")];
+        assert!(runs_code("skills/a", &skill).is_empty());
+        let mut packed = skill.to_vec();
+        packed.push(f("skills/a/.Claude-Plugin/plugin.json", "{}"));
+        assert_eq!(runs_code("skills/a", &packed), ["commands added to PATH (bin/)"]);
         assert_eq!(runs_code("hooks/check.sh", &[]), ["a hook script"]);
         assert!(runs_code("skills/a", &[f("skills/a/SKILL.md", "x")]).is_empty());
         // frontmatter 的 hooks、mcpServers (skill、subagent、command、單一檔案)：大小寫、引號、BOM、沒結尾都算
@@ -1076,6 +1254,8 @@ mod tests {
             "plugins/p/Hooks/hooks.json",
             "plugins/p/.MCP.json",
             "plugins/p/.Lsp.JSON",
+            "plugins/p/Monitors/Monitors.json",
+            "plugins/p/Bin/git",
         ] {
             assert!(!runs_code("plugins/p", &[f(rel, "{}")]).is_empty(), "{rel}");
         }

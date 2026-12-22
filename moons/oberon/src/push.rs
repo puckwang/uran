@@ -8,7 +8,8 @@
 //!    `core.fsmonitor=false` 等 (command scope) 蓋過 repo 的設定；agent repo 有 `commondir`、`http-alternates`、
 //!    gitfile (`.git` 是檔案)、任何一層是 symlink，或 alternates 不是唯一一行指向 uran 的唯讀 mirror
 //!    (`/mirrors/<id>.git/objects`) 時直接拒絕；收到的物件以 `transfer.fsckObjects` 檢查
-//! 3. 在暫存 repo 檢查：不是 force push (既有分支必須是祖先)、commit 數與大小上限、diff 中沒有秘密或 key 形狀、
+//! 3. 在暫存 repo 檢查：不是 force push (既有分支必須是祖先)、commit 數與大小上限、diff、commit 物件、路徑與
+//!    分支名稱沒有秘密 (前兩者也看 key 形狀)、
 //!    是否改到 CI 設定 (需使用者核准)
 //! 4. 以 token 從暫存 repo push (不帶 `+`，GitLab 也會拒絕非 fast-forward)
 //!
@@ -365,18 +366,19 @@ pub fn leaks(diff: &str, digests: &[SecretDigest]) -> bool {
     git::Scan::found(&s)
 }
 
-/// 一次 push 最多回報的命中數 (三段掃描合計)：夠 agent 修正，也不讓回覆過大
+/// 一次 push 最多回報的命中數 (每段掃描合計)：夠 agent 修正，也不讓回覆過大
 pub const MAX_HITS: usize = 20;
 
 /// 掃描到的一處秘密或 key 形狀。不含內容本身：agent 只看到位置與類別，
 /// `digest` (core 交付的指紋的索引) 由 core 換成秘密的名稱，只給管理者看 (不回給 agent)。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Hit {
-    /// `diff` (最終差異)、`commit` (某個 commit 的差異)、`message` (commit 訊息、作者、committer)
+    /// `diff` (最終差異)、`commit` (某個 commit 的差異)、`message` (commit 訊息與 header，含作者、committer)、
+    /// `branch` (分支名稱)
     pub section: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
-    /// 新版本的路徑 (git 的寫法，特殊字元以引號跳脫)
+    /// 新版本的路徑 (git 的寫法，特殊字元以引號跳脫)；秘密在路徑本身時為 [`SECRET_PATH`]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     /// 新版本的行號
@@ -386,7 +388,13 @@ pub struct Hit {
     pub kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub digest: Option<usize>,
+    /// `commit` 是 merge commit：內容可能來自併入的分支，不是 agent 改的
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub merge: bool,
 }
+
+/// 秘密在路徑本身：不回報路徑 (core 對含秘密的路徑也以這個文字代替)
+const SECRET_PATH: &str = "(a path that contains a secret)";
 
 /// 逐行掃描秘密與 key 形狀，可分批餵入 (每批是完整的行；批次之間保留 hunk 的狀態)。
 ///
@@ -397,12 +405,16 @@ pub struct Hit {
 /// - 收集到 [`MAX_HITS`] 處 (或 [`LeakScanner::with_max`]) 時停止
 /// - [`LeakScanner::notify_shapes`]：key 形狀另外收集 (最多 [`MAX_HITS`] 處，不停止、不算找到)，
 ///   只有已設定的秘密算找到與停止
+/// - [`LeakScanner::paths`]：改掃 [`git::Git::scan_new_paths`] 的路徑，只比對已設定的秘密 (檔名常是以 `-` 連接的
+///   長字串，key 形狀會誤擋)
 #[derive(Debug)]
 pub struct LeakScanner {
     digests: Vec<SecretDigest>,
     lengths: Vec<usize>,
     in_hunk: bool,
     all_added: bool,
+    /// `Some`：掃路徑；`true` 為下一個項目是 commit
+    paths: Option<bool>,
     commit: Option<String>,
     file: Option<String>,
     next_line: u64,
@@ -422,6 +434,7 @@ impl LeakScanner {
             lengths,
             in_hunk: false,
             all_added,
+            paths: None,
             commit: None,
             file: None,
             next_line: 0,
@@ -429,6 +442,12 @@ impl LeakScanner {
             hits: Vec::new(),
             shapes: None,
         }
+    }
+
+    /// 掃 [`git::Git::scan_new_paths`] 的輸出
+    pub fn paths(mut self) -> Self {
+        self.paths = Some(false);
+        self
     }
 
     /// key 形狀只通知 (不擋下)：另外收集，不算找到
@@ -463,6 +482,12 @@ impl LeakScanner {
 
     /// 一批完整的行 (最後一行可以沒有換行)：收集到上限時回傳 `true` (不必再讀)
     pub fn feed(&mut self, chunk: &[u8]) -> bool {
+        if self.paths.is_some() {
+            return chunk.strip_suffix(b"\0").unwrap_or(chunk).split(|b| *b == 0).any(|p| {
+                self.path(p);
+                self.hits.len() >= self.max
+            });
+        }
         for line in String::from_utf8_lossy(chunk).split('\n') {
             self.line(line);
             if self.hits.len() >= self.max {
@@ -470,6 +495,33 @@ impl LeakScanner {
             }
         }
         false
+    }
+
+    /// 一個項目：空的 (之後是 commit)、`<sha>` 或路徑。秘密整個在上層目錄時不算：
+    /// 新的目錄自己是一個項目，已在 GitLab 上的目錄不是新的洩漏
+    fn path(&mut self, p: &[u8]) {
+        let sha = std::str::from_utf8(p).ok().filter(|s| git::valid_sha(s));
+        match (self.paths, sha) {
+            _ if p.is_empty() => self.paths = Some(true),
+            (Some(true), Some(sha)) => {
+                self.commit = Some(sha.to_string());
+                self.paths = Some(false);
+            }
+            _ => {
+                let parent = p.iter().rposition(|b| *b == b'/').unwrap_or(0);
+                if let Some(i) = self.secret_at(p, parent) {
+                    self.hits.push(Hit {
+                        section: "commit",
+                        commit: self.commit.clone(),
+                        file: Some(SECRET_PATH.into()),
+                        line: None,
+                        kind: "secret",
+                        digest: Some(i),
+                        merge: false,
+                    });
+                }
+            }
+        }
     }
 
     fn line(&mut self, line: &str) {
@@ -511,7 +563,7 @@ impl LeakScanner {
             }
         };
         // 已設定的秘密優先 (管理者要知道是哪一個，才能換掉)；同一行有多個時只報第一個
-        let (kind, digest) = match (self.secret_at(added.as_bytes()), key_shape(added)) {
+        let (kind, digest) = match (self.secret_at(added.as_bytes(), 0), key_shape(added)) {
             (Some(i), _) => ("secret", Some(i)),
             (None, Some(shape)) => (shape, None),
             (None, None) => return,
@@ -530,6 +582,7 @@ impl LeakScanner {
             line: line_no,
             kind,
             digest,
+            merge: false,
         };
         match &mut self.shapes {
             // 只通知：key 形狀不擋下 (最多 MAX_HITS 處)；同一行有已設定的秘密時照樣擋下
@@ -542,9 +595,13 @@ impl LeakScanner {
         }
     }
 
-    /// 這一行含的秘密指紋的索引 (第一個)
-    fn secret_at(&self, b: &[u8]) -> Option<usize> {
-        for &len in self.lengths.iter().filter(|l| **l <= b.len()) {
+    /// 這一行含的秘密指紋的索引 (第一個)；整個在前 `skip` bytes 之內的不算
+    fn secret_at(&self, text: &[u8], skip: usize) -> Option<usize> {
+        for &len in &self.lengths {
+            let b = &text[(skip + 1).saturating_sub(len).min(text.len())..];
+            if b.len() < len {
+                continue;
+            }
             let pow = (1..len).fold(1u32, |p, _| p.wrapping_mul(RK_BASE));
             let mut h = rolling(&b[..len]);
             for start in 0..=b.len() - len {
@@ -568,13 +625,15 @@ impl LeakScanner {
     }
 }
 
-/// 之後一段掃描的結果加進 `hits` 與 `shapes` (只通知的 key 形狀，合計最多 MAX_HITS 處)。
+/// 之後一段掃描的結果 (前面已有的同一處不重複：commit 訊息掃原始與轉換後的文字) 加進 `hits` 與 `shapes` (只通知的 key 形狀，合計最多 MAX_HITS 處)。
 /// 已有擋下的命中時，這段失敗 (超過上限、逾時) 不算錯誤：仍以秘密擋下回報 (管理者要知道)；
 /// 只有只通知的 key 形狀時失敗照樣是錯誤 (沒掃完的不 push)
 fn add_hits(r: Result<LeakScanner, String>, hits: &mut Vec<Hit>, shapes: &mut Vec<Hit>) -> Result<(), String> {
     match r {
         Ok(s) => {
-            let (h, sh) = s.into_parts();
+            let (mut h, mut sh) = s.into_parts();
+            h.retain(|x| !hits.contains(x));
+            sh.retain(|x| !shapes.contains(x));
             hits.extend(h);
             let room = MAX_HITS.saturating_sub(shapes.len());
             shapes.extend(sh.into_iter().take(room));
@@ -608,12 +667,16 @@ impl git::Scan for LeakScanner {
     fn found(&self) -> bool {
         !self.hits.is_empty()
     }
+
+    fn separator(&self) -> u8 {
+        if self.paths.is_some() { 0 } else { b'\n' }
+    }
 }
 
 /// 分支名稱：合法的 ref、不是預設分支 (預設分支一律拒絕)。受保護分支另外查 (既有的受保護分支不推)。
 pub fn branch_allowed(branch: &str, default: &str) -> Result<(), String> {
     if !git::valid_branch(branch) {
-        return Err("invalid branch name".into());
+        return Err(git::unsupported_branch(branch));
     }
     if branch == default {
         return Err("cannot push to the default branch".into());
@@ -641,16 +704,20 @@ pub fn foreign_branch(
     other_mr || (existing.is_some() && !own && !prefixed(cfg, branch))
 }
 
-/// 分支的開啟中 MR 有不是 bot 開的：回傳 (MR iid, 作者)。來源分支在別的專案 (fork) 時拒絕：
-/// 那是另一個 repo 的同名分支，push 到這個專案不會更新那個 MR
+/// 分支的開啟中 MR 有不是 bot 開的：回傳 (MR iid, 作者)。來源分支明確在別的專案 (fork) 的略過：
+/// 那是另一個 repo 的同名分支，和這個專案的分支無關 (既有分支是誰的仍由 [`foreign_branch`] 判斷)；
+/// 判斷不出來源專案時拒絕
 fn foreign_mr(cfg: &Init, mrs: &[crate::gitlab::MrRef], project: u64) -> Result<Option<(u64, String)>, String> {
     let mut found = None;
     for mr in mrs {
-        if mr.author.username.eq_ignore_ascii_case(&cfg.bot_username) {
+        if mr.author.username.eq_ignore_ascii_case(&cfg.bot_username) || mr.from_elsewhere(project) {
             continue;
         }
         if mr.source_project_id != project {
-            return Err(format!("MR !{} comes from a fork; push to it is not supported", mr.iid));
+            return Err(format!(
+                "GitLab does not say which project MR !{} comes from (its fork may be deleted); refusing to push to a branch of the same name",
+                mr.iid
+            ));
         }
         if !crate::config::valid_username(&mr.author.username) {
             return Err(format!("MR !{} has an invalid author", mr.iid));
@@ -663,11 +730,7 @@ fn foreign_mr(cfg: &Init, mrs: &[crate::gitlab::MrRef], project: u64) -> Result<
 pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> Result<Value, String> {
     let (git, root, stage, mirrors) = (env.git, env.root, env.stage, env.mirrors.root());
     let project = scoped_project(gl, cfg, req.project).await?;
-    let default = project
-        .default_branch
-        .clone()
-        .filter(|b| git::valid_branch(b))
-        .ok_or("project has no valid default branch")?;
+    let default = git::default_branch(project.default_branch.as_deref())?.to_string();
     // 預設分支一律不推；新分支與 bot 的分支直接推；別人的分支 (別人開的 MR 的來源分支、不是 uran 建立的既有分支)
     // 要核准或依 `gitlab.push_foreign` (core 決定 allow_foreign)；只限同一個專案的分支 (不推 fork)
     branch_allowed(req.branch, &default)?;
@@ -701,6 +764,7 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
     let res = async {
         let header = git::auth_header(gl.token());
         git.init(&work).await?;
+        borrow_mirror(&work, env.mirrors, req.project)?;
         let mut refs = Vec::new();
         if !empty {
             refs.push(format!("+refs/heads/{default}:refs/remotes/origin/default"));
@@ -710,7 +774,8 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         }
         if !refs.is_empty() {
             git.fetch(&work, &project.http_url_to_repo, Some(&header), &refs)
-                .await?;
+                .await
+                .map_err(too_large)?;
         }
         let url = format!("file://{}", src.display());
         git.fetch_local(&work, &url, &format!("+refs/heads/{}:refs/agent/head", req.branch))
@@ -729,7 +794,11 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         }
         // GitLab 上的分支已是這個 commit (例如上次的 push 在 agent 收到結果前已完成)：不推送，回報已是最新。
         // 別人開的 MR 的分支要先有核准 (否則 agent 可把本地分支設成遠端的 commit，不經核准就留下 push 紀錄)
-        if existing.as_deref() == Some(head.as_str()) && (!foreign || req.allow_foreign) && !req.confirm {
+        // 每次 push 都要核准時也一樣：沒有東西要推，不需核准
+        if existing.as_deref() == Some(head.as_str()) {
+            if foreign && !req.allow_foreign {
+                return Err("nothing to push: the branch on GitLab is already at this commit".into());
+            }
             sync_after_push(env, &project.http_url_to_repo, &header, req, &head).await;
             return Ok(json!({"branch": req.branch, "head": head, "commits": 0, "new_branch": false,
                 "ci_files": [], "forced": false, "up_to_date": true, "foreign": foreign}));
@@ -793,9 +862,9 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         }
         let ci_files = touches_ci(&files, &rules);
         let ci_primary = primary_ci(&ci_files, &root_ci, &rules);
-        // 最終的差異，加上逐 commit 的差異與訊息：中間 commit 加入又刪除的秘密也會留在推上去的歷史
+        // 最終的差異，加上逐 commit 的差異、物件 (header 與訊息) 與新增的路徑：中間 commit 加入又刪除的秘密也會留在推上去的歷史
         // 逐批讀取掃描 (不整段放進記憶體)：大的 push 核准後也掃得完；單行或總量超過上限時拒絕 (無法掃完的不 push)
-        // 三段都掃 (合計最多 MAX_HITS 處)：agent 一次看到所有要改的位置
+        // 每段都掃 (合計最多 MAX_HITS 處)：agent 一次看到所有要改的位置
         // key 形狀只通知時 (`notify_shapes`)：只有已設定的秘密擋下，key 形狀收集後照常 push
         let scanner = |all_added, have: usize| {
             LeakScanner::new(req.digests.to_vec(), all_added)
@@ -803,19 +872,57 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
                 .notify_shapes(req.notify_shapes)
         };
         let (mut hits, mut shapes) = (Vec::new(), Vec::new());
-        let r = git.scan_diff(&work, base, &head, scanner(false, 0), SCAN_LIMITS).await;
+        // GitLab 上還沒有的分支名稱 (只比對已設定的秘密，同路徑)
+        if existing.is_none()
+            && let Some(i) = scanner(true, 0).secret_at(req.branch.as_bytes(), 0)
+        {
+            hits.push(Hit {
+                section: "branch",
+                commit: None,
+                file: None,
+                line: None,
+                kind: "secret",
+                digest: Some(i),
+                merge: false,
+            });
+        }
+        let r = git.scan_diff(&work, base, &head, scanner(false, hits.len()), SCAN_LIMITS).await;
         add_hits(r, &mut hits, &mut shapes)?;
         if hits.len() < MAX_HITS {
             let r = git.scan_log_patches(&work, &range, scanner(false, hits.len()), SCAN_LIMITS).await;
+            add_hits(r, &mut hits, &mut shapes)?;
+        }
+        let mut unreadable = None;
+        if hits.len() < MAX_HITS {
+            let ids = git.rev_list(&work, &range, MAX_APPROVED_COMMITS).await?;
+            let r = git.scan_commits(&work, &ids, scanner(true, hits.len()), SCAN_LIMITS).await;
+            let r = r.map(|(s, bad)| {
+                unreadable = bad;
+                s
+            });
+            add_hits(r, &mut hits, &mut shapes)?;
+        }
+        if hits.len() < MAX_HITS {
+            let r = git.scan_new_paths(&work, &range, scanner(false, hits.len()).paths(), SCAN_LIMITS).await;
             add_hits(r, &mut hits, &mut shapes)?;
         }
         if hits.len() < MAX_HITS {
             let r = git.scan_messages(&work, &range, scanner(true, hits.len()), SCAN_LIMITS).await;
             add_hits(r, &mut hits, &mut shapes)?;
         }
+        mark_merges(git, &work, &mut hits).await;
         if !hits.is_empty() {
             // 不 push。回成需要核准 (reasons 為 secret)：不認得 `secret_hits` 的 core 也不會當成已推送 (fail closed)
             return Ok(json!({"needs_approval": true, "reasons": ["secret"], "secret_hits": hits, "head": head}));
+        }
+        // 沒有命中但不能確定掃得完整：不 push (不回報宣告的內容，由 agent 決定)
+        if let Some(c) = unreadable {
+            return Err(format!(
+                "push refused: commit {} declares an encoding other than UTF-8 or has an unreadable header, so its text \
+                 cannot be scanned for secrets; rewrite it as UTF-8 (for example git rebase or git commit --amend with \
+                 i18n.commitEncoding unset)",
+                &c[..12]
+            ));
         }
         // 需要使用者核准的原因：改到 CI 設定、空專案的第一次 push、超過一般上限
         let mut reasons = Vec::new();
@@ -866,6 +973,49 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
     .await;
     let _ = std::fs::remove_dir_all(&work);
     res
+}
+
+/// 私有的 `work` 以 alternates 借用專案的 mirror：fetch 只下載 mirror 沒有的物件，不必每次把整個歷史下載到 tmpfs。
+/// 只省下載：基準的 ref 照樣從 GitLab 取得，檢查的範圍不變。mirror 不存在或不是 oberon 的時不借用 (全部下載)
+fn borrow_mirror(work: &Path, mirrors: &crate::mirror::Mirrors, project: u64) -> Result<(), String> {
+    if mirror_objects_ok(mirrors.root(), project).is_err()
+        || crate::mirror::made_by_oberon(&mirrors.path(project)).is_err()
+    {
+        return Ok(());
+    }
+    let info = work.join(".git/objects/info");
+    std::fs::create_dir_all(&info)
+        .and_then(|_| std::fs::write(info.join("alternates"), format!("{}\n", mirrors.alternate(project))))
+        .map_err(|e| format!("stage: {e}"))
+}
+
+/// 暫存區放不下 GitLab 上的歷史：說明原因與下一步
+fn too_large(e: String) -> String {
+    if e.contains("No space left on device") {
+        return format!(
+            "{e}; the history of this project does not fit in oberon's temporary storage (2 GB): \
+             run git fetch origin (or clone the project with uran) so that push can reuse the local mirror, then retry"
+        );
+    }
+    e
+}
+
+/// 標出位於 merge commit 的命中 (差異以第一個 parent 為準，含併入的分支帶來的內容)
+async fn mark_merges(git: &git::Git, work: &Path, hits: &mut [Hit]) {
+    let mut known = std::collections::HashMap::new();
+    for h in hits.iter_mut().filter(|h| h.section == "commit") {
+        let Some(c) = h.commit.clone().filter(|c| git::valid_sha(c)) else {
+            continue;
+        };
+        h.merge = match known.get(&c) {
+            Some(m) => *m,
+            None => {
+                let m = git.is_merge(work, &c).await;
+                known.insert(c, m);
+                m
+            }
+        };
+    }
 }
 
 /// Git LFS 的 pointer 檔 (spec v1) 的大小上限
@@ -934,6 +1084,7 @@ pub fn is_lfs_pointer(b: &[u8]) -> bool {
 /// 也一樣留在歷史。不是時錯誤
 async fn check_lfs(git: &git::Git, work: &Path, range: &str) -> Result<(), String> {
     let mut bad = Vec::new();
+    let mut merge = None;
     let mut checked = 0;
     for commit in git.rev_list(work, range, MAX_APPROVED_COMMITS).await? {
         if !git.uses_lfs(work, &commit).await? {
@@ -958,6 +1109,9 @@ async fn check_lfs(git: &git::Git, work: &Path, range: &str) -> Result<(), Strin
             if (size > MAX_LFS_POINTER || !is_lfs_pointer(&git.blob(work, &id, MAX_LFS_POINTER).await?))
                 && !bad.contains(&f)
             {
+                if merge.is_none() && git.is_merge(work, &commit).await {
+                    merge = Some((f.clone(), commit.clone()));
+                }
                 bad.push(f);
             }
         }
@@ -966,9 +1120,14 @@ async fn check_lfs(git: &git::Git, work: &Path, range: &str) -> Result<(), Strin
         None => Ok(()),
         Some(first) => Err(format!(
             "push refused: {} file(s) tracked by Git LFS (filter=lfs in .gitattributes) are not LFS pointers in some commit, for example {}; \
-             uran does not upload LFS objects: restore the pointer files (for example with git checkout <base> -- <path>) and rewrite the commits that changed them",
+             uran does not upload LFS objects: restore the pointer files (for example with git checkout <base> -- <path>) and rewrite the commits that changed them{}",
             bad.len(),
-            crate::clean(first, 255, true)
+            crate::clean(first, 255, true),
+            merge.map_or(String::new(), |(f, c)| format!(
+                ". {} is in merge commit {}: if it came from the merged branch, rebase onto that branch instead of merging it, or ask the user",
+                crate::clean(&f, 255, true),
+                &c[..12]
+            ))
         )),
     }
 }
@@ -1123,8 +1282,14 @@ mod tests {
             Some((3, "alice".to_string()))
         );
         // fork (來源專案不同，或 GitLab 沒給)：同名分支在別的 repo
-        assert!(foreign_mr(&cfg, &[mr(3, "alice", 9)], 7).is_err());
+        // fork 的同名分支與這個專案的分支無關，也不能蓋住同專案的 MR (不論順序)
+        assert_eq!(foreign_mr(&cfg, &[mr(3, "alice", 9)], 7).unwrap(), None);
+        let own = Some((4, "bob".to_string()));
+        assert_eq!(foreign_mr(&cfg, &[mr(3, "alice", 9), mr(4, "bob", 7)], 7).unwrap(), own);
+        assert_eq!(foreign_mr(&cfg, &[mr(4, "bob", 7), mr(3, "alice", 9)], 7).unwrap(), own);
+        // 判斷不出來源專案：拒絕，也不因其他 fork 的 MR 而放行
         assert!(foreign_mr(&cfg, &[mr(3, "alice", 0)], 7).is_err());
+        assert!(foreign_mr(&cfg, &[mr(5, "alice", 9), mr(3, "alice", 0)], 7).is_err());
         assert!(foreign_mr(&cfg, &[mr(3, "al\u{202e}ice", 7)], 7).is_err());
     }
 
@@ -1930,6 +2095,23 @@ mod tests {
         sh(&repo, &["commit", "-q", "-am", "no more"]);
         let err = check(before).await.unwrap_err();
         assert!(err.contains("assets/x.dat"), "{err}");
+        // 併入的分支帶來原始內容：仍拒絕，另指出是哪個 merge commit
+        let before = head();
+        sh(&repo, &["checkout", "-q", "-b", "other"]);
+        std::fs::write(repo.join("theirs.bin"), b"raw").unwrap();
+        sh(&repo, &["add", "-A"]);
+        sh(&repo, &["commit", "-q", "-m", "theirs"]);
+        let theirs = head();
+        sh(&repo, &["checkout", "-q", "main"]);
+        assert!(!check(theirs.clone()).await.is_err_and(|e| e.contains("merge commit")));
+        sh(&repo, &["merge", "-q", "--no-ff", "-m", "merge", "other"]);
+        let merge = head();
+        let err = check(theirs).await.unwrap_err();
+        assert!(
+            err.contains(&format!("theirs.bin is in merge commit {}", &merge[..12])) && err.contains("rebase"),
+            "{err}"
+        );
+        assert!(check(before).await.unwrap_err().contains("theirs.bin"));
         // LFS 沒有在用：uses_lfs 為 false
         let plain = tmp.path().join("plain");
         std::fs::create_dir_all(&plain).unwrap();

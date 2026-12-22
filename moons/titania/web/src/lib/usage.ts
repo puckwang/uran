@@ -18,13 +18,6 @@ export function usageTone(percent: number | null): UsageTone {
   return "ok";
 }
 
-const RANK: Record<UsageTone, number> = { ok: 0, warn: 1, bad: 2 };
-
-/** 多個用量中最嚴重的色調 */
-export function worstTone(percents: readonly (number | null)[]): UsageTone {
-  return percents.map(usageTone).reduce<UsageTone>((a, b) => (RANK[b] > RANK[a] ? b : a), "ok");
-}
-
 /** Agent 所在環境的容器的 RAM 上限 (Agent 的 RAM 以此為 100%)；取不到時為 null */
 export function agentMemLimit(sys: SystemView | null | undefined, environment: string): number | null {
   return sys?.containers.find((c) => c.name === envService(environment))?.mem_limit ?? null;

@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { FORMS, HELP, rowsOf } from "../src/lib/settings";
 import { notifyText, shouldNotify, titleFor } from "../src/lib/notify";
-import { checkAgentName, checkEventName, domainOfHost } from "../src/pages/Audit";
+import { checkAgentName, checkEventName, domainOfHost, eventCode } from "../src/pages/Audit";
 import { pendingText } from "../src/lib/alerts";
-import { checkLearnMinutes } from "../src/pages/Settings";
-import { originLinks, safeLink } from "../src/pages/Tasks";
+import { originLinks, safeLink } from "../src/lib/taskList";
 
 describe("設定說明", () => {
   it("每個設定列都有說明，使用統計在 Claude Code 分組", () => {
@@ -35,12 +34,11 @@ describe("待核准提醒", () => {
 });
 
 describe("輸入檢查", () => {
-  it("分鐘數", () => {
-    expect(checkLearnMinutes("60")).toBeNull();
-    for (const bad of ["0", "61", "", "100"]) expect(checkLearnMinutes(bad)).not.toBeNull();
-  });
-
   it("事件與 agent 篩選", () => {
+    expect(eventCode("登入失敗")).toBe("web_login_failed");
+    expect(eventCode(" 設定變更 ")).toBe("settings_changed");
+    expect(eventCode("web_logout")).toBe("web_logout");
+    expect(checkEventName(eventCode("沒有這個"))).not.toBeNull();
     expect(checkEventName("")).toBeNull();
     expect(checkEventName("web_login")).toBeNull();
     for (const bad of ["Web_Login", "web-login", "web login", "a".repeat(65)]) expect(checkEventName(bad)).not.toBeNull();

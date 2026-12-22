@@ -1,9 +1,16 @@
+import threadsRs from "../../../../core/src/commands/threads.rs?raw";
+import { withoutTests } from "./rust";
 import { describe, expect, it } from "vitest";
 import type { ChatEvent, ChatView } from "../src/api/types";
 import {
   noticeLines,
+  WAKE_TEXT,
+  archiveTaskFacts,
+  confirmStop,
+  stopFacts,
   ChatCache,
   clampSideWidth,
+  sideRoom,
   nestThreads,
   SIDE_WIDTH,
   parseSideWidth,
@@ -16,7 +23,6 @@ import {
   checkChatText,
   cleanBlock,
   countdown,
-  firstWaiting,
   groupEvents,
   mergeEvents,
   REBASE,
@@ -27,6 +33,7 @@ import {
   permitSections,
   preview,
   reactionOf,
+  sameItem,
   resumable,
   shown,
   toolSummary,
@@ -72,7 +79,7 @@ describe("看不見的字元", () => {
       ev(2, "text", { text: " 👀\n" }),
       ev(3, "text", { text: "👍" }),
       ev(4, "user", { text: "好" }),
-      ev(5, "text", { text: "👍 好" }),
+      ev(5, "text", { text: "👍 改好 a.ts" }),
       ev(6, "text", { text: "🎉" }),
     ]);
     expect(items.map((i) => i.kind)).toEqual(["user", "user", "text"]);
@@ -88,9 +95,9 @@ describe("看不見的字元", () => {
   });
 
   it.each([
-    ["表情前沒有空白", "完成👍"],
+    ["表情前沒有空白", "部署完成👍"],
     ["不是常用的反應表情", "部署完成 🐛"],
-    ["表情不在結尾", "👍 好"],
+    ["表情不在結尾", "👍 改好 3 個檔案"],
   ])("%s時照常顯示為回覆", (_, text) => {
     const items = groupEvents([ev(1, "user", { text: "x" }), ev(2, "text", { text })]);
     expect(items[0]).not.toHaveProperty("reaction");
@@ -108,8 +115,25 @@ describe("看不見的字元", () => {
     expect(reactionOf("👍👍")).toBeNull();
   });
 
+  it("去掉表情後只剩沒有資訊的短句時只留表情；有內容的文字照常顯示", () => {
+    for (const [text, reaction] of [
+      ["收到 👍", "👍"],
+      ["收到👍", "👍"],
+      ["👍 好", "👍"],
+      ["👌 好的，了解！", "👌"],
+      ["🫡 收到", "🫡"],
+      ["好的。\n\n已完成 ✅", "✅"],
+      ["OK 👍", "👍"],
+      ["Got it! 🚀", "🚀"],
+    ] as const)
+      expect(reactionOf(text), text).toEqual({ reaction, rest: "" });
+    for (const text of ["收到", "已完成 ❌", "完成 ⚠️", "👍 收到，但測試失敗", "收到嗎？🤔", "已完成\n- 改 a.ts 👍", "👍 3"]) expect(reactionOf(text), text).toBeNull();
+    // 有內容、以常用表情結尾：標表情，文字照常顯示
+    expect(reactionOf("收到，PR 已開 👍")).toEqual({ reaction: "👍", rest: "收到，PR 已開" });
+  });
+
   it("結尾表情只在短的單行回覆算反應：清單、表格、多行、長文的結尾表情是內容", () => {
-    expect(reactionOf("好，已完成 ✅")).toEqual({ reaction: "✅", rest: "好，已完成" });
+    expect(reactionOf("好，測試已完成 ✅")).toEqual({ reaction: "✅", rest: "好，測試已完成" });
     expect(reactionOf("- build ✅\n- lint ✅\n- test ✅")).toBeNull();
     expect(reactionOf("- test ✅")).toBeNull();
     expect(reactionOf("* test ✅")).toBeNull();
@@ -183,6 +207,20 @@ describe("tool 呼叫與結果", () => {
     expect(items[1]).toMatchObject({ tool: "Grep", summary: "foo", result: { text: "B", error: true } });
   });
 
+  it("有 id 時依 id 接到呼叫：subagent 的結果先到、並行的順序不同都不錯位", () => {
+    const items = groupEvents([
+      ev(1, "tool_use", { tool: "Task", input: "{}", tool_use_id: "t1" }),
+      ev(2, "tool_use", { tool: "Bash", input: "{}", tool_use_id: "t2" }),
+      ev(3, "tool_result", { text: "bash", error: true, tool_use_id: "t2" }),
+      ev(4, "tool_result", { text: "other", tool_use_id: "t9" }),
+      ev(5, "tool_result", { text: "task", tool_use_id: "t1" }),
+    ]);
+    expect(items).toHaveLength(3);
+    expect(items[0]).toMatchObject({ tool: "Task", result: { text: "task", error: false } });
+    expect(items[1]).toMatchObject({ tool: "Bash", result: { text: "bash", error: true } });
+    expect(items[2]).toMatchObject({ tool: "", result: { text: "other" } });
+  });
+
   it("找不到呼叫的結果 (別的回合) 單獨顯示", () => {
     const items = groupEvents([ev(1, "tool_use", { tool: "Read", input: "{}" }), ev(2, "turn_end", { text: "" }), ev(3, "tool_result", { text: "orphan", turn: 2 })]);
     expect(items.map((i) => i.kind)).toEqual(["tool", "end", "tool"]);
@@ -221,6 +259,16 @@ describe("權限詢問", () => {
     expect(items[0]).toMatchObject({ kind: "permit", tool: "Bash", allow: true, answeredMs: 4242, reason: "" });
   });
 
+  it("自動允許的 (沒有詢問過)：帶目標路徑與規則", () => {
+    const [it0] = groupEvents([ev(1, "permit", { tool: "Edit", allow: true, input: "/workspace/a/CLAUDE.md", text: "Edit(//workspace/**/CLAUDE.md)" })]);
+    expect(it0).toMatchObject({ kind: "permit", allow: true, input: "/workspace/a/CLAUDE.md", auto: "Edit(//workspace/**/CLAUDE.md)" });
+  });
+
+  it("截斷的通知標示已截斷", () => {
+    const [n] = groupEvents([ev(1, "notice", { text: "a", truncated: true })]);
+    expect(n).toMatchObject({ kind: "notice", text: shown("a", true) });
+  });
+
   it("狀態：可回答、已允許、已拒絕、逾時、回合已結束", () => {
     const [open] = groupEvents([ask]) as [Extract<Item, { kind: "permit" }>];
     expect(permitState(open, true, 0, 600_000)).toBe("ask");
@@ -250,13 +298,6 @@ describe("權限詢問", () => {
     expect(countdown(1, 0)).toBe("0:01");
     expect(countdown(0, 5)).toBe("0:00");
   });
-
-  it("最早到期的詢問 (鈴鐺的「回答」開這段)", () => {
-    const a = chat({ id: "a", state: "waiting", permit: { ...permit, expires_ms: 9 } });
-    const b = chat({ id: "b", state: "waiting", permit: { ...permit, expires_ms: 5 } });
-    expect(firstWaiting([chat(), a, b])?.id).toBe("b");
-    expect(firstWaiting([chat()])).toBeNull();
-  });
 });
 
 describe("操作與輸入", () => {
@@ -285,8 +326,8 @@ describe("操作與輸入", () => {
     expect(checkChatText("字".repeat(21846))).not.toBeNull();
   });
 
-  it("接續的對話：同一個 Agent 的 idle 對話，新的在前；任務的對話取最近的", () => {
-    const list = [chat({ id: "1", updated_ms: 1 }), chat({ id: "2", updated_ms: 3 }), chat({ id: "3", state: "running" }), chat({ id: "4", agent: "other" })];
+  it("接續的對話：同一個 Agent 的 idle 主對話 (不含 Thread)，新的在前；任務的對話取最近的", () => {
+    const list = [chat({ id: "1", updated_ms: 1 }), chat({ id: "2", updated_ms: 3 }), chat({ id: "3", state: "running" }), chat({ id: "4", agent: "other" }), chat({ id: "5", updated_ms: 9, parent: "1" })];
     expect(resumable(list, "main").map((c) => c.id)).toEqual(["2", "1"]);
     const tasks = [chat({ id: "x", task_id: 7, updated_ms: 1 }), chat({ id: "y", task_id: 7, updated_ms: 2 }), chat({ id: "z", task_id: 8 })];
     expect(chatOfTask(tasks, 7)?.id).toBe("y");
@@ -295,6 +336,14 @@ describe("操作與輸入", () => {
 });
 
 describe("右分割的寬度", () => {
+  it("主對話至少留 480px，容器不夠寬時各一半；上限 960", () => {
+    expect(sideRoom(1600)).toBe(960);
+    expect(sideRoom(1440)).toBe(960);
+    expect(sideRoom(1160)).toBe(680);
+    expect(sideRoom(960)).toBe(480);
+    expect(sideRoom(801)).toBe(400);
+    for (const bad of [0, -1, Number.NaN]) expect(sideRoom(bad)).toBe(960);
+  });
   it("限制在 320–960 並取整數", () => {
     expect(clampSideWidth(100)).toBe(320);
     expect(clampSideWidth(320)).toBe(320);
@@ -359,6 +408,14 @@ describe("nestThreads", () => {
       ["m", ["t1", "t2"]],
     ]);
   });
+  it("Thread 開的 Thread 也收到最上層的主對話；資料互相指向時不漏列", () => {
+    const g = nestThreads([r("m"), r("t1", "m"), r("t2", "t1"), r("x", "y"), r("y", "x")]);
+    expect(g.map((x) => [x.chat.id, x.threads.map((t) => t.id)])).toEqual([
+      ["m", ["t1", "t2"]],
+      ["x", []],
+      ["y", []],
+    ]);
+  });
   it("主對話不在清單上的 Thread 留在原位；parent 是自己的不當 Thread", () => {
     const g = nestThreads([r("t1", "gone"), r("x", "x"), r("b")]);
     expect(g.map((x) => x.chat.id)).toEqual(["t1", "x", "b"]);
@@ -375,6 +432,18 @@ describe("noticeLines", () => {
       { kind: "text", text: "old note\nsecond line" },
       { kind: "thread", id, state: "waiting" },
     ]);
+  });
+  it("排入後沒送出的訊息：中文說明；原文保留空行", () => {
+    expect(noticeLines("queued messages were not sent: no engine")).toEqual([{ kind: "text", text: "排入的訊息沒有送出：no engine" }]);
+    expect(noticeLines("not sent: a\n\nb\n")).toEqual([{ kind: "unsent", text: "a\n\nb\n" }]);
+  });
+  it("請求代為核准的通知也是 Thread 的一列", () => {
+    expect(noticeLines(`thread:${id}:approval`)).toEqual([{ kind: "thread", id, state: "approval" }]);
+    expect(WAKE_TEXT.approval).toBe("請求核准");
+    // core 送出的每種狀態都認得
+    const states = [...withoutTests(threadsRs).matchAll(/shown\(&[a-z]\.id, "([a-z]+)"\)/g)].map((m) => m[1]!);
+    expect(states).toEqual(expect.arrayContaining(["approval", "failed"]));
+    for (const s of states) expect(noticeLines(`thread:${id}:${s}`)[0], s).toMatchObject({ kind: "thread", state: s });
   });
   it.each([`thread:${id}:closed`, `thread:${id.toUpperCase()}:review`, ` thread:${id}:review`, `thread:${id}:review x`, `thread:${id}x:review`, `thread:../x:review`])("格式不符時照原文：%s", (t) => {
     expect(noticeLines(t)).toEqual([{ kind: "text", text: t }]);
@@ -450,5 +519,44 @@ describe("ChatCache", () => {
     expect([c.size, c.get("a")]).toEqual([1, undefined]);
     c.clear();
     expect(c.size).toBe(0);
+  });
+});
+
+describe("sameItem (內容沒變的項目不重畫)", () => {
+  const items = (result?: string) =>
+    groupEvents([ev(1, "user", { text: "改" }), ev(2, "tool_use", { tool: "Bash", input: "{}" }), ...(result === undefined ? [] : [ev(3, "tool_result", { text: result })]), ev(4, "turn_end", { text: "好", input_tokens: 1, output_tokens: 2 })]);
+  it("重新分組後內容相同的視為相同 (含 result、tokens)", () => {
+    const [a, b] = [items("ok"), items("ok")];
+    expect(a[1]).not.toBe(b[1]);
+    expect(a.map((x, i) => sameItem(x, b[i]!))).toEqual([true, true, true]);
+  });
+  it("結果到達或改變、使用者的訊息多了反應時不同", () => {
+    expect(sameItem(items()[1]!, items("ok")[1]!)).toBe(false);
+    expect(sameItem(items("a")[1]!, items("b")[1]!)).toBe(false);
+    const user = groupEvents([ev(1, "user", { text: "改" }), ev(2, "text", { text: "👍" })])[0]!;
+    expect(sameItem(items()[0]!, user)).toBe(false);
+  });
+});
+
+describe("停止與封存的後果", () => {
+  const c = (x: Partial<ChatView>) => ({ task_id: null, parent: null, state: "running", queued: [], ...x }) as ChatView;
+  const q = [{ id: 1, text: "a", created_ms: 0 }, { id: 2, text: "b", created_ms: 0 }];
+  it("有任務或排入的訊息時先確認", () => {
+    expect([c({}), c({ task_id: 3 }), c({ queued: q }), c({ queued: undefined })].map(confirmStop)).toEqual([false, true, true, false]);
+  });
+  it("停止：任務回合標為失敗，Thread 維持進行中，已結束或送回佇列的任務不提", () => {
+    const task = (x: Partial<ChatView>, status: string | null) => Object.fromEntries(stopFacts(c({ task_id: 3, ...x }), status))["任務"];
+    expect(task({}, "claimed")).toBe("#3 標為失敗");
+    expect(task({}, null)).toBe("#3 還沒結束時標為失敗");
+    expect(task({ parent: "p" }, "claimed")).toBe("#3 維持進行中");
+    for (const s of ["done", "failed", "cancelled", "queued"]) expect(task({}, s), s).toBeUndefined();
+  });
+  it("停止：列出會清除的排入訊息", () => {
+    expect(stopFacts(c({ queued: q }), null)).toEqual([["排入的訊息", "2 則一併清除，不會送出"], ["對話", "回到閒置，可以再送出"]]);
+  });
+  it("封存 Thread：還沒結束的任務依 Thread 的狀態結束；主對話與沒有任務的不提", () => {
+    expect(archiveTaskFacts(c({ task_id: 3, parent: "p", state: "idle" }))).toEqual([["任務", "#3 還沒結束時一併標為完成"]]);
+    expect(archiveTaskFacts(c({ task_id: 3, parent: "p", state: "failed" }))).toEqual([["任務", "#3 還沒結束時一併標為失敗"]]);
+    for (const x of [null, c({ task_id: 3 }), c({ parent: "p" })]) expect(archiveTaskFacts(x)).toEqual([]);
   });
 });

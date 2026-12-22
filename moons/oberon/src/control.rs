@@ -23,7 +23,7 @@ use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
 use crate::checkout::{self, Env, Request as CheckoutRequest};
 use crate::config::Init;
 use crate::git::{self, Git};
-use crate::gitlab::{DiffRefs, DraftAt, GitLab, Kind, LineRef, listing_complete};
+use crate::gitlab::{DiffRefs, DraftAt, DraftGone, GitLab, Kind, LineRef, listing_complete};
 use crate::mirror::Mirrors;
 use crate::poll::NewTask;
 use crate::push::{self, SecretDigest};
@@ -53,6 +53,9 @@ struct Ack {
     /// core 產生的固定通知 (例如大 MR 被略過)：回在觸發的 thread 或另發一則
     #[serde(default)]
     reply: Option<String>,
+    /// 同一個觸發之前就送過 (例如 oberon 重建後重送)：不是新的任務
+    #[serde(default)]
+    existing: bool,
 }
 
 /// core 的確認：狀態與通知 (固定文字)。
@@ -60,6 +63,7 @@ struct Ack {
 pub struct Accepted {
     pub state: String,
     pub reply: Option<String>,
+    pub existing: bool,
 }
 
 #[derive(Deserialize)]
@@ -717,10 +721,27 @@ const SHARED_DEADLINE_OPS: [&str; 10] = [
     "create_mr",
 ];
 
+/// 只換狀態 label 的 `set_state` (沒有通知) 的總期限：core 只等 30 秒
+const LABEL_BUDGET: Duration = Duration::from_secs(20);
+
+/// 請求的總期限 (小於 core 的等待：core 逾時重送時，上一次已不再發出請求)；`None` 為每次呼叫各自計算
+fn budget(op: &str, args: &Value) -> Option<Duration> {
+    if op == "set_state" {
+        let notice = args.get("reply").is_some_and(|r| !r.is_null());
+        return Some(if notice {
+            crate::gitlab::SEND_BUDGET
+        } else {
+            LABEL_BUDGET
+        });
+    }
+    SHARED_DEADLINE_OPS.contains(&op).then_some(crate::gitlab::SEND_BUDGET)
+}
+
 /// 回覆的一行。`retry: true`：確定沒有改動 GitLab，core 可以重試 (只用於只有一次寫入、寫入在最後的 `comment`：
-/// 未初始化，或 GitLab 的錯誤以 [`crate::gitlab::NOT_SENT`] 開頭)
+/// 未初始化，或 GitLab 的錯誤以 [`crate::gitlab::NOT_SENT`] 開頭)。
+/// 結果超過一行的上限時改回錯誤：core 讀到太長的行會中斷整條連線，其他等待中的請求也一起失敗
 fn reply_line(id: u64, op: &str, reply: Result<Value, String>) -> String {
-    match reply {
+    let line = match reply {
         Ok(result) => json!({"id": id, "ok": true, "result": result}),
         Err(e) => {
             let retry = op == "comment" && (e == NOT_INITIALIZED || e.starts_with(crate::gitlab::NOT_SENT));
@@ -731,7 +752,17 @@ fn reply_line(id: u64, op: &str, reply: Result<Value, String>) -> String {
             line
         }
     }
-    .to_string()
+    .to_string();
+    if line.len() > MAX_LINE {
+        return json!({"id": id, "ok": false, "error": "the result is too large"}).to_string();
+    }
+    line
+}
+
+/// 確認沒有公開之後，拿掉錯誤中的 [`crate::gitlab::MAY_HAVE`]
+fn unmarked(e: &str) -> String {
+    e.replace(&format!(" ({})", crate::gitlab::MAY_HAVE), "")
+        .replace(&format!(": {})", crate::gitlab::MAY_HAVE), ")")
 }
 
 /// `draft_publish` 的 id：1..=[`MAX_DRAFTS_SHOWN`] 個正整數，不重複 (重複的視為格式錯誤，不自動去重)
@@ -874,6 +905,12 @@ async fn line_ref(r: &Ready, project: u64, iid: u64, p: &PositionArgs) -> Result
         .iter()
         .all(|s| git::valid_sha(s))
     {
+        if refs.base_sha.is_empty() {
+            return Err(
+                "the merge request has no common ancestor with its target branch, so GitLab cannot place a comment on a line; comment without file and line"
+                    .into(),
+            );
+        }
         return Err("merge request has invalid diff refs".into());
     }
     // 改名的檔案的舊路徑、未變更的行的另一側行號 (查不到 diff 時只給指定的一側)
@@ -926,7 +963,7 @@ pub fn resent(notes: &[crate::gitlab::Note], bot: &str, body: &str, now_ms: i64)
     })
 }
 
-/// 狀態 label 與 core 的固定通知 (通知需要 `allow.comment`；回在觸發的 thread，找不到時另發一則)。
+/// 狀態 label 與 core 的固定通知 (通知需要 `allow.comment`；回在觸發的 thread，確定沒有送出時另發一則)。
 pub async fn notify(
     r: &Ready,
     kind: &str,
@@ -949,10 +986,11 @@ pub async fn notify(
         if already {
             return label;
         }
-        if post(r, k, project, iid, body, reply_to, Visibility::context(reply_to))
-            .await
-            .is_err()
-        {
+        if let Err(e) = post(r, k, project, iid, body, reply_to, Visibility::context(reply_to)).await {
+            // 可能已送出 (5xx、逾時)：不另發一則，core 重送時由 [`resent`] 判斷
+            if reply_to.is_none() || crate::gitlab::maybe_applied(&e) {
+                return Err(e);
+            }
             post(r, k, project, iid, body, None, Visibility::context(reply_to)).await?;
         }
     }
@@ -1045,6 +1083,11 @@ impl Link {
             insecure_for_tests,
             polling: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// 啟動時清掉刪除到一半的 mirror ([`Mirrors::sweep`])
+    pub async fn sweep_mirrors(&self) {
+        self.mirrors.sweep().await;
     }
 
     fn env(&self) -> Env<'_> {
@@ -1360,8 +1403,8 @@ impl Link {
                 let truncated = match a.section {
                     MrSection::Overview => {
                         let notes = r.gl.discussions(Kind::Mr, p.id, a.iid).await?;
-                        let mut t = !listing_complete(notes.len());
-                        let note_count = notes.iter().flat_map(|d| &d.notes).filter(|n| !n.system).count();
+                        let mut t = !notes.complete;
+                        let note_count = notes.items.iter().flat_map(|d| &d.notes).filter(|n| !n.system).count();
                         let files = r.gl.mr_diffs(p.id, a.iid).await?;
                         t |= !listing_complete(files.len());
                         let mut budget = READ_MR_PAGE;
@@ -1393,8 +1436,13 @@ impl Link {
                     }
                     MrSection::Discussions => {
                         let d = r.gl.discussions(Kind::Mr, p.id, a.iid).await?;
-                        let complete = listing_complete(d.len());
-                        let notes: Vec<_> = d.into_iter().flat_map(|d| d.notes).filter(|n| !n.system).collect();
+                        let complete = d.complete;
+                        let notes: Vec<_> = d
+                            .items
+                            .into_iter()
+                            .flat_map(|d| d.notes)
+                            .filter(|n| !n.system)
+                            .collect();
                         let (page, cut, more) = mr_notes_page(&notes, a.offset);
                         out["total"] = json!(notes.len());
                         out["discussions"] = json!(page);
@@ -1445,11 +1493,16 @@ impl Link {
                     return Err("invalid iid".into());
                 }
                 checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
-                let discussions = r.gl.discussions(kind, a.project_id, a.iid).await?;
-                let complete = listing_complete(discussions.len());
-                let threads: Vec<(&crate::gitlab::Discussion, Vec<&crate::gitlab::Note>)> = discussions
+                // 同 read_issue：機密 Issue 與 internal note 不交給 agent (留言會公開)；任務建立後才改成機密的也一樣
+                if kind == Kind::Issue && r.gl.issue(a.project_id, a.iid).await?.confidential {
+                    return Err("confidential issues cannot be read".into());
+                }
+                let crate::gitlab::Discussions { items, complete } =
+                    r.gl.discussions(kind, a.project_id, a.iid).await?;
+                let shown = |n: &&crate::gitlab::Note| !n.system && !(kind == Kind::Issue && n.is_internal());
+                let threads: Vec<(&crate::gitlab::Discussion, Vec<&crate::gitlab::Note>)> = items
                     .iter()
-                    .map(|d| (d, d.notes.iter().filter(|n| !n.system).collect::<Vec<_>>()))
+                    .map(|d| (d, d.notes.iter().filter(shown).collect::<Vec<_>>()))
                     .filter(|(_, notes)| !notes.is_empty())
                     .collect();
                 let bot = r.cfg.bot_username.as_str();
@@ -1478,10 +1531,11 @@ impl Link {
                     return Err("invalid iid or discussion id".into());
                 }
                 checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
-                let discussions = r.gl.discussions(Kind::Mr, a.project_id, a.iid).await?;
-                let d = discussions
-                    .iter()
-                    .find(|d| d.id.eq_ignore_ascii_case(&a.discussion_id))
+                let d =
+                    r.gl.find_discussion(Kind::Mr, a.project_id, a.iid, |d| {
+                        d.id.eq_ignore_ascii_case(&a.discussion_id)
+                    })
+                    .await?
                     .ok_or("no such thread on this merge request")?;
                 let first = d
                     .notes
@@ -1534,10 +1588,14 @@ impl Link {
                 let (from_sha, to_sha) = (head(from)?, head(to)?);
                 let cmp = r.gl.compare(a.project_id, &from_sha, &to_sha).await?;
                 let (diffs, truncated, next) = diffs_page(&cmp.diffs, a.offset);
-                Ok(
-                    json!({"from": from_sha, "to": to_sha, "file_count": cmp.diffs.len(), "diffs": diffs,
-                    "next_offset": next, "truncated": truncated}),
-                )
+                let mut out = json!({"from": from_sha, "to": to_sha, "file_count": cmp.diffs.len(), "diffs": diffs,
+                    "next_offset": next, "truncated": truncated || cmp.compare_timeout});
+                if cmp.compare_timeout {
+                    out["note"] = json!(
+                        "GitLab timed out comparing these versions: files are missing; compare the two commits in the checked out repo"
+                    );
+                }
+                Ok(out)
             }
             "read_issue" => {
                 let a: ReadIssueArgs =
@@ -1606,6 +1664,17 @@ impl Link {
                 let Some(p) = mr.head_pipeline.filter(|p| p.id > 0) else {
                     return Ok(json!({"pipeline": null}));
                 };
+                let pipeline = json!({
+                    "id": p.id,
+                    "status": clean(&p.status, 32, true),
+                    "sha": Some(&p.sha).filter(|s| git::valid_sha(s)),
+                    "coverage": p.coverage.as_deref().map(|c| clean(c, 16, true)),
+                });
+                // 在 fork 執行的：test report 屬於來源專案 (不在範圍內)，不讀
+                if p.elsewhere(a.project_id) {
+                    return Ok(json!({"pipeline": pipeline,
+                        "note": "the pipeline ran in the fork the merge request comes from; its test report is not available"}));
+                }
                 let report = r.gl.test_report(a.project_id, p.id).await?;
                 let failed: Vec<_> = report
                     .test_suites
@@ -1626,12 +1695,7 @@ impl Link {
                         (v, false)
                     });
                     truncated |= cut || more.is_some() || report.test_suites.len() > 100;
-                    out["pipeline"] = json!({
-                        "id": p.id,
-                        "status": clean(&p.status, 32, true),
-                        "sha": Some(&p.sha).filter(|s| git::valid_sha(s)),
-                        "coverage": p.coverage.as_deref().map(|c| clean(c, 16, true)),
-                    });
+                    out["pipeline"] = pipeline;
                     out["tests"] = json!({"total": report.total_count, "success": report.success_count,
                         "failed": report.failed_count, "skipped": report.skipped_count, "error": report.error_count});
                     out["suites"] = json!(suites);
@@ -1930,17 +1994,42 @@ impl Link {
                                 .await
                                 .map_err(|e| format!("removing a leftover draft note failed: {e}"))?;
                         }
-                        let draft = r.gl.draft_note(a.project_id, a.iid, body).await?;
+                        // 只建立了 draft (還沒公開)：不標示可能已處理，可以重試
+                        let draft = r.gl.draft_note(a.project_id, a.iid, body).await.map_err(|e| {
+                            format!(
+                                "creating the draft note failed, nothing was published: {}",
+                                unmarked(&e)
+                            )
+                        })?;
                         let sent = if a.keep_drafts {
                             r.gl.publish_draft(a.project_id, a.iid, draft).await
                         } else {
                             r.gl.bulk_publish(a.project_id, a.iid).await
                         };
                         if let Err(e) = sent {
-                            return Err(match r.gl.delete_draft(a.project_id, a.iid, draft).await {
-                                Ok(()) => format!("{e} (the draft note was removed; retry)"),
-                                Err(d) => format!("{e}; removing the draft note also failed: {d}"),
-                            });
+                            let sent = crate::gitlab::maybe_applied(&e);
+                            match r.gl.delete_draft(a.project_id, a.iid, draft).await {
+                                // 送出的結果不明、draft 已不存在：其實已送出 (重試會重複留言)
+                                Ok(DraftGone::Missing) if sent => {}
+                                Ok(DraftGone::Unsure) if sent => {
+                                    return Err(format!(
+                                        "{e}; the review may have been published ({}): check the merge request before retrying",
+                                        crate::gitlab::MAY_HAVE
+                                    ));
+                                }
+                                Ok(_) => {
+                                    return Err(format!("{} (the draft note was removed; retry)", unmarked(&e)));
+                                }
+                                Err(d) if sent => {
+                                    return Err(format!(
+                                        "{e}; removing the draft note also failed: {d}; the review may have been published ({}): check the merge request before retrying",
+                                        crate::gitlab::MAY_HAVE
+                                    ));
+                                }
+                                Err(d) => {
+                                    return Err(format!("{e}; removing the draft note also failed: {}", unmarked(&d)));
+                                }
+                            }
                         }
                         return Ok(json!({"action": a.action, "sha": mr.sha.filter(|s| git::valid_sha(s))}));
                     }
@@ -2189,23 +2278,22 @@ impl Link {
                 let default = project.default_branch.clone().unwrap_or_default();
                 push::branch_allowed(&a.branch, &default)?;
                 let open = r.gl.open_mrs_from(a.project_id, &a.branch).await?;
-                for mr in &open {
+                // 來源分支明確在別的專案 (fork) 的 MR 只是同名，與這個分支無關；判斷不出來源的照樣算
+                for mr in open.iter().filter(|m| !m.from_elsewhere(a.project_id)) {
                     if !mr.author.username.eq_ignore_ascii_case(&r.cfg.bot_username) {
                         return Err(format!(
-                            "branch {} belongs to MR !{} not created by the bot",
-                            a.branch, mr.iid
+                            "branch {} belongs to MR {}!{} not created by the bot",
+                            a.branch, project.path_with_namespace, mr.iid
                         ));
                     }
                 }
                 // bot 已開過這個分支的 MR (重跑、requeue)：同一個目標回傳既有的，不再建立 (GitLab 會回 409)
-                if let Some(mr) = open
-                    .iter()
-                    .find(|m| m.source_project_id == 0 || m.source_project_id == a.project_id)
-                {
+                if let Some(mr) = open.iter().find(|m| !m.from_elsewhere(a.project_id)) {
                     if mr.target_branch != target {
                         return Err(format!(
-                            "branch {} already has MR !{} into {}",
+                            "branch {} already has MR {}!{} into {}",
                             a.branch,
+                            project.path_with_namespace,
                             mr.iid,
                             clean(&mr.target_branch, 255, true)
                         ));
@@ -2278,6 +2366,7 @@ impl Link {
                     let _ = w.send(ack.ok.then(|| Accepted {
                         state: ack.state.clone().unwrap_or_else(|| "queued".into()),
                         reply: ack.reply.clone(),
+                        existing: ack.existing,
                     }));
                 }
                 continue;
@@ -2303,10 +2392,9 @@ impl Link {
                     Ok(req) => {
                         let op = req.op.clone();
                         // 寫入 GitLab 的 op：其中所有 API 呼叫共用一個總期限 (小於 core 的等待)
-                        let reply = if SHARED_DEADLINE_OPS.contains(&op.as_str()) {
-                            crate::gitlab::with_deadline(crate::gitlab::SEND_BUDGET, me.handle(req)).await
-                        } else {
-                            me.handle(req).await
+                        let reply = match budget(&op, &req.args) {
+                            Some(b) => crate::gitlab::with_deadline(b, me.handle(req)).await,
+                            None => me.handle(req).await,
                         };
                         (op, reply)
                     }
@@ -2380,6 +2468,31 @@ mod bounds {
         }
         link.handle(set(json!({"enabled": false}))).await.unwrap();
         assert!(!link.polling());
+    }
+
+    /// 回覆一行最多 1 MiB：超過時改回錯誤 (core 讀到太長的行會中斷整條連線)
+    #[test]
+    fn replies_never_exceed_the_line_limit() {
+        let overhead = reply_line(7, "x", Ok(json!(""))).len();
+        let at = reply_line(7, "x", Ok(json!("a".repeat(MAX_LINE - overhead))));
+        assert_eq!(at.len(), MAX_LINE);
+        for text in ["a".repeat(MAX_LINE - overhead + 1), "\n".repeat(MAX_LINE / 2)] {
+            for reply in [Ok(json!(text)), Err(text)] {
+                let v: Value = serde_json::from_str(&reply_line(7, "x", reply)).unwrap();
+                assert_eq!(v, json!({"id": 7, "ok": false, "error": "the result is too large"}));
+            }
+        }
+    }
+
+    /// set_state 的總期限短於 core 的等待：只換 label 30 秒，附通知 60 秒
+    #[test]
+    fn state_changes_share_a_deadline() {
+        let secs = |op: &str, args: Value| budget(op, &args).map(|d| d.as_secs());
+        assert_eq!(secs("set_state", json!({"state": "done"})), Some(20));
+        assert_eq!(secs("set_state", json!({"reply": null})), Some(20));
+        assert_eq!(secs("set_state", json!({"reply": "x"})), Some(45));
+        assert_eq!(secs("comment", json!({})), Some(45));
+        assert_eq!(secs("clone", json!({})), None);
     }
 
     #[test]

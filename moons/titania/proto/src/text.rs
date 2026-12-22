@@ -157,12 +157,17 @@ fn check_web_host(s: &str) -> Result<(), Invalid> {
 }
 
 fn check_title(s: &str) -> Result<(), Invalid> {
+    title(s, 200, "must be 1-200 characters")
+}
+
+fn check_gitlab_title(s: &str) -> Result<(), Invalid> {
+    title(s, 255, "must be 1-255 characters")
+}
+
+fn title(s: &str, max: usize, reason: &'static str) -> Result<(), Invalid> {
     let n = s.chars().count();
-    if n == 0 || n > 200 {
-        return Err(Invalid {
-            field: "title",
-            reason: "must be 1-200 characters",
-        });
+    if n == 0 || n > max {
+        return Err(Invalid { field: "title", reason });
     }
     if s.trim().is_empty() {
         return Err(Invalid {
@@ -207,6 +212,11 @@ text_type!(
     /// 任務標題：1 到 200 個字元，不含換行
     TaskTitle,
     check_title
+);
+text_type!(
+    /// GitLab 的 MR、Issue 標題：1 到 255 個字元 (GitLab 的上限)，其餘同 [`TaskTitle`]
+    GitLabTitle,
+    check_gitlab_title
 );
 text_type!(
     /// 任務內文：0 到 65536 bytes，可換行 (`\n`)
@@ -268,7 +278,7 @@ macro_rules! debug_str {
         }
     )*};
 }
-debug_str!(Username, WebHost, TaskTitle, TaskBody);
+debug_str!(Username, WebHost, TaskTitle, GitLabTitle, TaskBody);
 
 /// 顯示用：把控制、bidi、零寬字元換成可見的 `�` (保留 `\n`)，不刪除，讓使用者知道原本有這些字元。
 pub fn visible(s: &str) -> String {

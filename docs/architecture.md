@@ -190,7 +190,8 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - 設定見 [configuration.md](configuration.md#agent-與-environment)
 - **生命週期**：`uran agent`、對話、任務回合使用前啟動
     - `lifecycle = idle`：沒有 session 超過 `idle_minutes` 後由 daemon 停止
-    - 有永久轉送或 WebUI 暫時轉送的 Environment 不算閒置
+    - 有永久轉送、WebUI 暫時轉送或執行中的 `uran forward` 的 Environment 不算閒置
+    - 停止前取得全域鎖重查，其他 uran 指令持有時下一分鐘再試
     - `lifecycle = always`：由 `uran start` 啟動
 - **session**：`uran agent <名稱>` 在 Agent 所屬 Environment 的容器開 claude
     - WebUI [對話](web/chats.md)的每一回合也是一個 session，由 core daemon 啟動
@@ -366,6 +367,7 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
     - 重新載入前已建立的 CONNECT tunnel 到關閉前不受新白名單影響
 - **portia**：沒有重新載入，重建
     - WebUI 一次移除多個套件是一個操作，只重建一次
+- **上次套用的紀錄** (`state/services.stamp`)：設定檔的內容改變前先標為未套用，套用成功才更新。引擎沒有回應或中途失敗時，之後改回原設定也會再套用
 
 ## 安全
 

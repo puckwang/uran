@@ -5,19 +5,20 @@
 ## `uran agent`
 
 ```
-uran agent                         # agent「main」，工作目錄 <workspace>/main/
+uran agent                         # agent「main」，工作目錄 <workspace>/main/ (沒有 main 而有 default 時為 default)
 uran agent reviewer                # 另一個 agent，工作目錄 <workspace>/reviewer/
 uran agent reviewer -- -p "修 bug"  # `--` 之後的參數原樣交給 claude
 uran agent --shell                 # bash (不讀 agent 可寫的 ~/.bashrc)
 ```
 
 - **名稱**：小寫英數與 `-`，英文字母開頭，最長 32 字元
-    - 預設 `main`
+    - 省略時為 `main`；沒有 `main` 而有 `default` (`uran start` 自動建立的) 時用 `default`，兩者都沒有時建立 `main`
     - 沒有設定的名稱自動建立，印出 `created agent <名稱>`
     - 預設：Default Environment
 - **session**：每次在 Agent 所屬 Environment 的容器開新的 session
     - 可同時開多個
     - 容器沒在執行時先啟動，例如閒置停止
+    - stdin 或 stdout 不是終端機時 (例如 `-- -p "…" > out.md`、`| jq`) 不配置 TTY：stderr 不混進輸出，換行不變
 - **Tool 權限**：claude 一律帶 Agent 的 [Tool 權限](../claude-settings.md)與[已加入的 plugin](claude.md#uran-claude)
     - `--shell` 不帶
 - **workspace**：掛在 `/workspace`，見[檢查規則](../architecture.md#安裝與資料)
@@ -81,10 +82,12 @@ uran repo remove main gitlab/g/p/-/mr-3/repo     # 刪除登記 (也接受 /work
 ```sh
 uran forward 3000          # http://127.0.0.1:3000 → 容器內的 3000
 uran forward 5173 8080     # http://127.0.0.1:8080 → 容器內的 5173
+uran forward 5173 --env frontend   # Environment frontend 的容器
 ```
 
-- **運作方式**：在主機監聽 `127.0.0.1`，接到 default Environment 容器內的 `127.0.0.1:<port>`，連不上時改連 `[::1]:<port>` (只聽 IPv6 loopback 的 dev server)
-    - 其他 Environment 的容器用 [WebUI 的轉送](../web/screens.md)
+- **運作方式**：在主機監聽 `127.0.0.1`，接到 Environment (`--env`，預設 `default`) 容器內的 `127.0.0.1:<port>`，連不上時改連 `[::1]:<port>` (只聽 IPv6 loopback 的 dev server)
+    - 容器要在執行；轉送期間不因閒置停止
+    - 容器內沒有程式 listen 這個 port 時印出一次提示
     - 容器網路不變：agents 仍是 internal、不發佈 port
 - **主機 port**：預設同容器 port
     - 1024 以上
@@ -112,15 +115,15 @@ uran logs tasks -f        # 每次任務回合的開始與結束；輸出用 ura
 ```
 
 - **開始**：WebUI 任務面板的「開始」，以指定的 Agent (未指定時選一個) 在它的 Environment 的容器內以新的 session 執行 `claude -p`
-    - 帶 Agent 的 Tool 權限與 [`permission_mode`](../configuration.md#agents名稱)；`ask` 規則一律拒絕
+    - 帶 Agent 的 Tool 權限與 [`permission_mode`](../configuration.md#agents名稱)；`ask` 規則在 WebUI 詢問你，10 分鐘沒回答視為拒絕；不受信任的任務一律拒絕
     - 提示只含任務 id 與類型，不含 GitLab 上的文字
     - `untrusted` 的 MR、Issue 開始前要你在 WebUI 確認
     - 時間上限為 `web.chat_minutes`
     - 每次執行留下紀錄 (`uran logs tasks`、WebUI 稽核的「任務執行」)
 - **結束**：agent 沒有 `complete_task` 就結束時，任務標為 failed，GitLab 任務標 `agent::needs-human`
     - 逾時、停止、daemon 重啟中斷都算，不自動重跑
-    - 任務被取消、轉移或交給別人時，10 秒內停止
-- **核准**：照常等你核准；agent 不等待，在回覆中說明後結束
+    - 任務被取消、轉移、交給別人或重新開始時，10 秒內停止
+- **核准**：照常等你核准，agent 最多等 10 分鐘；還沒決定時回合結束，之後你決定了自動接續 (見[對話](../web/chats.md#回合))
 - **條款風險**：[Claude 訂閱的觸發者限制](../tasks.md#claude-訂閱的觸發者限制)：OAuth 多人時不開始 GitLab 任務；API key 多人時容器要有 key
     - `uran start`、`uran status` 在停止處理 GitLab 任務時 (警告 A、D) 印到 stderr
     - `uran status` 另印 `claude auth: subscription (oauth)|api key (<n> can trigger GitLab tasks)`
@@ -147,7 +150,7 @@ uran env remove frontend
     - `edit` 不可用
     - 建立空的 `~/.uran/environments/<名稱>/CLAUDE.md`
     - 容器在第一次使用時建立
-- `set <名稱> <欄位> <值> [--yes]`：實際的網域或套件變多、或多了轉送的 port 時要 `--yes`
+- `set <名稱> <欄位> <值> [--yes]`：實際的網域或套件變多、或多了轉送的 port 時要 `--yes`，稽核記 `loosening`
 - `assign <agent> <Environment> [--yes]`：改 Agent 的 `environment`，下一個 session 生效
     - 沒有設定的 Agent 以預設值加入
     - 新的 Environment 的網域或套件比原本的多時為放寬，要 `--yes`，稽核記 `loosening`
@@ -160,7 +163,7 @@ uran env remove frontend
     - 刪除 `~/.uran/environments/<名稱>/`，之後同名的 Environment 不繼承
     - 暫時轉送：WebUI 刪除時立即停止，CLI 刪除時由 daemon 在 30 秒內停止
 - `rename <名稱> <新名稱>`：`default` 不能改名，新名稱規則同 `add`
-    - 容器在執行或有 session 時拒絕
+    - 容器在執行或有 session 時拒絕：`lifecycle = always` 的不會閒置停止，先 `uran stop` 或改成 `idle`
     - 被誘餌鎖住、或新名稱留有之前的誘餌鎖時拒絕，先 `uran decoy ack`
     - 正在「讓 Agent 修改」或有未檢視的修改時拒絕
     - 有待核准的套件或轉送請求時拒絕
@@ -177,10 +180,13 @@ uran env remove frontend
 - `claude <名稱> stop`：結束
     - 還沒生效的直接取消
     - 生效中的等沒有 session 才收回
-- `claude <名稱> review [--apply|--discard]`：顯示 Agent 修改後的 Environment 層與無法套用的變更
+- `claude <名稱> review [--apply [--yes]|--discard]`：顯示 Agent 修改後的 Environment 層、與現況的差異、有風險的變更與無法套用的變更
     - Environment 層會清除控制字元
     - `--apply` 寫回正本、`--discard` 捨棄
+    - 有風險的變更 (`hooks`、`permissions`、`env` 等，判定同 [`--edit-claude`](../claude-settings.md#uran-agent---edit-claude)) 要加 `--yes` 才套用；稽核 `review_apply` 的 `risky` 記下有哪些
 - **套用**：寫入主機稽核 `settings_changed`
+    - `set` 印出何時生效：永久轉送在 30 秒內、`lifecycle` 與 `idle_minutes` 在 1 分鐘內由 core daemon 套用，daemon 沒在執行時為 `uran start` 之後
+    - `lifecycle` 改為 `always` 只是不再閒置停止：已停止的容器由 `uran start` 或下一個 session 啟動
     - 立即套用到執行中的 egress (重新載入) 與 portia (重建)，見 [architecture.md](../architecture.md#白名單的套用)
 
 `set` 的欄位：

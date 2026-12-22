@@ -1,7 +1,7 @@
 // 對話的輸入框 (同 Claude 網頁版)：Enter 送出、Shift+Enter 換行 (輸入法組字中的 Enter 不送出)；
-// 高度隨內容增加 (最多 MAX_ROWS 行)；下方左側放 Agent 等標籤，右側為送出按鈕。
+// 送出後離開輸入框；高度隨內容增加 (最多 MAX_ROWS 行，自動折行的也算；CSS 的 field-sizing，不支援時只算換行)；下方左側放 Agent 等標籤，右側為送出按鈕。
 
-import { useEffect, useRef, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Icon } from "./Icon";
 import { Spinner, Txt } from "./ui";
 
@@ -40,16 +40,24 @@ export function Composer({
   tools?: ReactNode;
 }) {
   const area = useRef<HTMLTextAreaElement>(null);
+  /** 按過幾次送出 (同樣的錯誤再出現時也移回輸入框) */
+  const [tries, setTries] = useState(0);
   // autoFocus：變成可輸入時才 focus (例：Agent 清單讀到之前是停用的)
   useEffect(() => {
     if (autoFocus !== undefined && autoFocus !== false && !disabled) area.current?.focus();
   }, [autoFocus, disabled]);
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (!disabled && !busy) onSubmit();
+  // 送出 (按鈕或 Enter)：空白時不送；送出後離開輸入框 (觸控裝置收起鍵盤)，有錯誤時由下面的 effect 移回來
+  const submit = () => {
+    if (disabled || busy || value.trim() === "") return;
+    area.current?.blur();
+    setTries((n) => n + 1);
+    onSubmit();
   };
+  useEffect(() => {
+    if (tries > 0 && error) area.current?.focus();
+  }, [error, tries]);
   return (
-    <form className={disabled ? "cmp off" : "cmp"} onSubmit={submit} noValidate onClick={(e) => e.target === e.currentTarget && area.current?.focus()}>
+    <form className={disabled ? "cmp off" : "cmp"} onSubmit={(e: FormEvent) => (e.preventDefault(), submit())} noValidate onClick={(e) => e.target === e.currentTarget && area.current?.focus()}>
       <textarea
         ref={area}
         name="text"
@@ -63,8 +71,7 @@ export function Composer({
         onKeyDown={(e) => {
           if (sendsOnEnter(e)) {
             e.preventDefault();
-            // 空白時不送出 (同送出按鈕停用)
-            if (!disabled && !busy && value.trim() !== "") onSubmit();
+            submit();
           }
         }}
       />

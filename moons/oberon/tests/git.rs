@@ -5,6 +5,8 @@ use std::process::Command;
 
 use oberon::git::{Git, auth_header};
 
+const CHECKOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 fn sh(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
@@ -51,7 +53,9 @@ async fn fetch_leaves_no_credentials_and_no_symlinks() {
     )
     .await
     .unwrap();
-    git.checkout(&repo, "refs/remotes/origin/target").await.unwrap();
+    git.checkout(&repo, "refs/remotes/origin/target", CHECKOUT)
+        .await
+        .unwrap();
     assert_eq!(git.head(&repo).await.unwrap(), head);
     let config = std::fs::read_to_string(repo.join(".git/config")).unwrap();
     assert!(
@@ -60,6 +64,18 @@ async fn fetch_leaves_no_credentials_and_no_symlinks() {
     );
     let meta = std::fs::symlink_metadata(repo.join("link")).unwrap();
     assert!(!meta.file_type().is_symlink(), "symlink checked out as a plain file");
+    // 逾時：說明是 repo 太大，不只是 timed out
+    // (機器忙時 git 可能在第一次檢查前就結束而成功：重試)
+    let mut e = None;
+    for _ in 0..50 {
+        let r = git.checkout(&repo, "refs/remotes/origin/target", std::time::Duration::ZERO);
+        e = r.await.err();
+        if e.is_some() {
+            break;
+        }
+    }
+    let e = e.expect("the checkout never timed out");
+    assert!(e.contains("timed out") && e.contains("too large"), "{e}");
 }
 
 #[tokio::test]
@@ -234,7 +250,9 @@ async fn sparse_clone(url: String, keep: Vec<String>, dir: std::path::PathBuf) -
     let paths = git.paths(&dir, "refs/remotes/origin/target", 1000).await.unwrap();
     let patterns = oberon::checkout::sparse_patterns(&keep, &paths).unwrap();
     git.enable_sparse(&dir, &patterns).await.unwrap();
-    git.checkout(&dir, "refs/remotes/origin/target").await.unwrap();
+    git.checkout(&dir, "refs/remotes/origin/target", CHECKOUT)
+        .await
+        .unwrap();
     (dir, patterns)
 }
 
@@ -353,7 +371,7 @@ async fn tampered_sparse_checkout_is_detected() {
     let keep: Vec<String> = vec!["claude_md".into()];
     let fresh = |name: &str| sparse_clone(url.clone(), keep.clone(), tmp.path().join(name));
     let (repo, _) = fresh("ok").await;
-    assert!(sparse_intact(&repo, &keep), "untouched");
+    assert!(sparse_intact(&repo, &keep).is_ok(), "untouched");
     // 設定被改
     let cases: [&[&str]; 6] = [
         &["config", "core.spArsecheckout", "false"],
@@ -366,7 +384,7 @@ async fn tampered_sparse_checkout_is_detected() {
     for (i, args) in cases.iter().enumerate() {
         let (r, _) = fresh(&format!("c{i}")).await;
         sh(&r, args);
-        assert!(!sparse_intact(&r, &keep), "{args:?}");
+        assert!(sparse_intact(&r, &keep).is_err(), "{args:?}");
     }
     // 手寫的變形：行尾註解、引號、續行、includeIf、config.worktree、symlink 的 config
     for (i, extra) in [
@@ -384,15 +402,15 @@ async fn tampered_sparse_checkout_is_detected() {
         let mut text = std::fs::read_to_string(&cfg).unwrap();
         text.push_str(extra);
         std::fs::write(&cfg, text).unwrap();
-        assert!(!sparse_intact(&r, &keep), "{extra:?}");
+        assert!(sparse_intact(&r, &keep).is_err(), "{extra:?}");
     }
     let (r, _) = fresh("wt").await;
     std::fs::write(r.join(".git/config.worktree"), "").unwrap();
-    assert!(!sparse_intact(&r, &keep));
+    assert!(sparse_intact(&r, &keep).is_err());
     let (r, _) = fresh("link").await;
     std::fs::rename(r.join(".git/config"), r.join(".git/config.real")).unwrap();
     std::os::unix::fs::symlink(r.join(".git/config.real"), r.join(".git/config")).unwrap();
-    assert!(!sparse_intact(&r, &keep));
+    assert!(sparse_intact(&r, &keep).is_err());
     // 還原到工作目錄 (設定沒動)：任何深度、大小寫變形
     for (i, path) in [".claude/settings.json", "sub/.CLAUDE/x", "a/b/.mcp.json"]
         .iter()
@@ -402,11 +420,22 @@ async fn tampered_sparse_checkout_is_detected() {
         let p = r.join(path);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, "{}").unwrap();
-        assert!(!sparse_intact(&r, &keep), "{path}");
+        // 錯誤說明是哪一個 (資料夾時到那一層)
+        let e = sparse_intact(&r, &keep).unwrap_err();
+        let top = path
+            .strip_suffix("/settings.json")
+            .or(path.strip_suffix("/x"))
+            .unwrap_or(path);
+        assert!(e.contains(&format!("`{top}`")), "{path}: {e}");
     }
+    // 名稱內的控制字元不進錯誤訊息
+    let (r, _) = fresh("esc").await;
+    std::fs::create_dir_all(r.join("a\u{1b}[2J\nb/.claude")).unwrap();
+    let e = sparse_intact(&r, &keep).unwrap_err();
+    assert!(e.contains(".claude`") && !e.contains(['\u{1b}', '\n']), "{e}");
     // 保留的層 (CLAUDE.md) 不算
     let (r, _) = fresh("kept").await;
-    assert!(r.join("CLAUDE.md").exists() && sparse_intact(&r, &keep));
+    assert!(r.join("CLAUDE.md").exists() && sparse_intact(&r, &keep).is_ok());
 }
 
 /// 只保留 `.claude/rules/` (`claude_rules`，不含 `claude_dir`)：任何深度、大小寫變形的 `rules/` 留下，
@@ -452,7 +481,7 @@ async fn rules_only_keeps_claude_rules() {
         assert!(!repo.join(f).exists(), "{f}: {patterns}");
     }
     assert_eq!(sh(&repo, &["status", "--porcelain"]), "", "clean");
-    assert!(sparse_intact(&repo, &keep));
+    assert!(sparse_intact(&repo, &keep).is_ok());
 
     // tree 掃描：排除的路徑停在最上層被排除的那一段，保留的 rules 不列出
     let git = Git::FILE_FOR_TESTS;
@@ -548,7 +577,7 @@ async fn rules_only_keeps_claude_rules() {
         let p = r.join(f);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, "{}").unwrap();
-        assert!(!sparse_intact(&r, &keep), "{f}");
+        assert!(sparse_intact(&r, &keep).is_err(), "{f}");
     }
 
     // 不保留 rules：整個 .claude 都排除
@@ -739,6 +768,202 @@ async fn secrets_in_intermediate_commits_and_messages_are_found() {
         .await
         .unwrap_err();
     assert!(e.contains("cannot be scanned for secrets"), "{e}");
+}
+
+/// 掃原始 commit 物件：宣告其他 encoding、NUL 之後、額外的 header 中的秘密都找得到 (`git log` 的輸出看不到)；
+/// 不是 UTF-8 的宣告與讀不懂的 header 另外回報，一般與有簽章的 commit 不受影響
+#[tokio::test]
+async fn raw_commit_objects_are_scanned() {
+    use oberon::git::{Scan, ScanLimits};
+    use oberon::push::{LeakScanner, SCAN_LIMITS, SecretDigest, rolling};
+    use sha2::{Digest, Sha256};
+    let secret = "s3cr3t-value-123456";
+    let d = SecretDigest {
+        len: secret.len(),
+        rk: rolling(secret.as_bytes()),
+        sha256: Sha256::digest(secret.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("r");
+    std::fs::create_dir_all(&repo).unwrap();
+    sh(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "base\n").unwrap();
+    sh(&repo, &["add", "-A"]);
+    sh(&repo, &["commit", "-q", "-m", "base"]);
+    let base = sh(&repo, &["rev-parse", "HEAD"]);
+    let tree = sh(&repo, &["rev-parse", "HEAD^{tree}"]);
+    let object = |headers: &str, message: &[u8]| {
+        let who = "a <a@x.test> 1700000000 +0000";
+        let mut b = format!("tree {tree}\nparent {base}\nauthor {who}\ncommitter {who}\n{headers}\n").into_bytes();
+        b.extend_from_slice(message);
+        let f = tmp.path().join("object");
+        std::fs::write(&f, b).unwrap();
+        let args = ["hash-object", "-t", "commit", "-w", "--literally", f.to_str().unwrap()];
+        sh(&repo, &args)
+    };
+    let git = Git::FILE_FOR_TESTS;
+    let sc = || LeakScanner::new(vec![d.clone()], true);
+    let plain = format!("fix\n\npassword: {secret}\n");
+    let signed = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAdFiEE\n -----END PGP SIGNATURE-----\n";
+    let nul = format!("fix\n\0\n\0{}\npassword: {secret}\n", "f".repeat(40));
+    // (header, 訊息, 含秘密, `git log` 的輸出看得到, 讀得懂)
+    let cases: Vec<(String, &[u8], bool, bool, bool)> = vec![
+        ("encoding IBM037\n".into(), plain.as_bytes(), true, false, false),
+        ("encoding UTF-16LE\n".into(), plain.as_bytes(), true, false, false),
+        ("Encoding IBM037\n".into(), b"ok\n", false, false, false),
+        ("encoding utf-8\nencoding IBM037\n".into(), b"ok\n", false, false, false),
+        ("encoding no-such-encoding\n".into(), b"ok\n", false, false, false),
+        ("encoding\n".into(), b"ok\n", false, false, false),
+        ("x\u{1}y z\n".into(), b"ok\n", false, false, false),
+        (String::new(), nul.as_bytes(), true, false, true),
+        (format!("x-note {secret}\n"), b"ok\n", true, false, true),
+        (format!("x-note a\n {secret}\n"), b"ok\n", true, false, true),
+        (format!("x-{secret} a\n"), b"ok\n", true, false, true),
+        // 一般的 commit
+        (String::new(), plain.as_bytes(), true, true, true),
+        (
+            String::new(),
+            "修正\n\nencoding IBM037\n".as_bytes(),
+            false,
+            false,
+            true,
+        ),
+        (String::new(), b"", false, false, true),
+        ("encoding UTF-8\n".into(), "修正\n".as_bytes(), false, false, true),
+        (signed.into(), b"signed\n", false, false, true),
+        (
+            format!("encoding utf8\n{signed}change-id abc\n"),
+            b"signed\n",
+            false,
+            false,
+            true,
+        ),
+    ];
+    let mut ids = Vec::new();
+    for (headers, message, leaks, in_log, readable) in &cases {
+        let id = object(headers, message);
+        let one = [id.clone()];
+        let (s, bad) = git.scan_commits(&repo, &one, sc(), SCAN_LIMITS).await.unwrap();
+        assert_eq!(s.found(), *leaks, "{headers:?}");
+        for h in s.hits() {
+            // 訊息中偽造的 `\0<sha>` 不改變回報的 commit
+            assert_eq!((h.section, h.commit.as_ref()), ("message", Some(&id)), "{headers:?}");
+        }
+        assert_eq!(bad, (!readable).then(|| id.clone()), "{headers:?}");
+        let range = format!("{base}..{id}");
+        let s = git.scan_messages(&repo, &range, sc(), SCAN_LIMITS).await.unwrap();
+        // UTF-16 長度不合時 git 轉換失敗，輸出原文
+        if !headers.contains("UTF-16") {
+            assert_eq!(s.found(), *in_log, "{headers:?}");
+        }
+        ids.push(id);
+    }
+    // 多個一起掃：每處指向自己的 commit，讀不懂的回報第一個
+    let (s, bad) = git.scan_commits(&repo, &ids, sc(), SCAN_LIMITS).await.unwrap();
+    let want: Vec<_> = cases.iter().zip(&ids).filter(|(c, _)| c.2).map(|(_, id)| id).collect();
+    assert_eq!(s.hits().iter().flat_map(|h| &h.commit).collect::<Vec<_>>(), want);
+    assert_eq!(bad.as_ref(), Some(&ids[0]));
+    // 上限、不是 commit、不存在：錯誤 (拒絕 push)
+    for (line, total) in [(100, 1 << 30), (1 << 20, 300)] {
+        let e = git.scan_commits(&repo, &ids, sc(), ScanLimits { line, total }).await;
+        assert!(e.unwrap_err().contains("secrets"));
+    }
+    for id in [tree.clone(), "0".repeat(40)] {
+        assert!(git.scan_commits(&repo, &[id], sc(), SCAN_LIMITS).await.is_err());
+    }
+}
+
+/// 路徑中的秘密：空檔、目錄、空目錄、加入又刪除、要跳脫的字元、像 commit 的檔名、非 UTF-8；
+/// 已在 GitLab 上的目錄底下新增的檔案不算
+#[tokio::test]
+async fn secrets_in_new_paths_are_found() {
+    use oberon::push::{LeakScanner, SCAN_LIMITS, SecretDigest, rolling};
+    use sha2::{Digest, Sha256};
+    let digest = |s: &str| SecretDigest {
+        len: s.len(),
+        rk: rolling(s.as_bytes()),
+        sha256: Sha256::digest(s.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    };
+    let digests: Vec<_> = ["s3cr3t-value", "q\"\\\n密碼-value", "ab+/cd12==", "old-dir-name"]
+        .map(digest)
+        .into();
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("r");
+    std::fs::create_dir_all(repo.join("old-dir-name")).unwrap();
+    sh(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("old-dir-name/a"), "base\n").unwrap();
+    sh(&repo, &["add", "-A"]);
+    sh(&repo, &["commit", "-q", "-m", "base"]);
+    let base = sh(&repo, &["rev-parse", "HEAD"]);
+    let git = Git::FILE_FOR_TESTS;
+    let add = |paths: &[&str], message: &str| {
+        for p in paths {
+            let f = repo.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "").unwrap();
+        }
+        sh(&repo, &["add", "-A"]);
+        sh(&repo, &["commit", "-q", "-m", message]);
+        sh(&repo, &["rev-parse", "HEAD"])
+    };
+    let sha_name = "e".repeat(40);
+    let clean = add(&["new/x.txt", &sha_name, "old-dir-name/b", "old-dir-name/c/d"], "clean");
+    let empty_file = add(&["a-s3cr3t-value.txt"], "empty file");
+    sh(&repo, &["rm", "-q", "a-s3cr3t-value.txt"]);
+    let split = add(&["x/ab+/cd12==/y"], "removed, and a secret across directories");
+    let quoted = add(&["q\"\\\n密碼-value", &format!("{sha_name}2")], "quoted");
+    // 新目錄只回報一次；檔名不同的秘密照樣算
+    let dir = add(&["s3cr3t-value/1", "s3cr3t-value/2", "s3cr3t-value/ab+/cd12=="], "dir");
+    // 空目錄 (差異看不到)
+    let empty = tmp.path().join("empty");
+    std::fs::write(&empty, "").unwrap();
+    let none = sh(&repo, &["hash-object", "-t", "tree", "-w", empty.to_str().unwrap()]);
+    let list = tmp.path().join("tree");
+    let mut raw = b"40000 z-s3cr3t-value\0".to_vec();
+    raw.extend((0..20).map(|i| u8::from_str_radix(&none[2 * i..2 * i + 2], 16).unwrap()));
+    std::fs::write(&list, raw).unwrap();
+    let args = ["hash-object", "-t", "tree", "-w", "--literally", list.to_str().unwrap()];
+    let tree = sh(&repo, &args);
+    let empty_dir = sh(&repo, &["commit-tree", &tree, "-p", &dir, "-m", "empty dir"]);
+    let scan = async |range: String| {
+        let s = LeakScanner::new(digests.clone(), false).paths();
+        git.scan_new_paths(&repo, &range, s, SCAN_LIMITS)
+            .await
+            .unwrap()
+            .into_hits()
+    };
+    assert!(scan(format!("{base}..{clean}")).await.is_empty());
+    let mut hits = scan(format!("{base}..{empty_dir}")).await;
+    hits.reverse();
+    let at: Vec<_> = hits.iter().map(|h| (h.commit.as_deref().unwrap(), h.digest)).collect();
+    let mut want = vec![
+        (empty_file.as_str(), Some(0)),
+        (&split, Some(2)),
+        (&quoted, Some(1)),
+        (&dir, Some(0)),
+        (&dir, Some(2)),
+        (&empty_dir, Some(0)),
+    ];
+    let sorted = |mut v: Vec<(&str, Option<usize>)>| {
+        v.sort();
+        v.into_iter().map(|(c, d)| (c.to_string(), d)).collect::<Vec<_>>()
+    };
+    want.sort();
+    assert_eq!(sorted(at), sorted(want));
+    let wire = serde_json::to_string(&hits).unwrap();
+    assert!(!wire.contains("s3cr3t") && !wire.contains("cd12"), "{wire}");
+    // 非 UTF-8 的檔名與沒有 parent 的第一個 commit
+    use std::os::unix::ffi::OsStrExt;
+    std::fs::write(repo.join(std::ffi::OsStr::from_bytes(b"\xff\xc3s3cr3t-value")), "").unwrap();
+    let bytes = add(&[], "bytes");
+    assert_eq!(scan(format!("{dir}..{bytes}")).await.len(), 1);
+    assert_eq!(scan(empty_file).await.len(), 2);
 }
 
 /// 大的差異逐批掃描：超過一批 (SCAN_BATCH) 之後、跨批次邊界的秘密也找得到；hunk 狀態跨批保留

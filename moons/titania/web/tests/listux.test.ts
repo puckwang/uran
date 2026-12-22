@@ -35,7 +35,7 @@ describe("relTime", () => {
     const iso = new Date(NOW - 5 * 60 * S).toISOString();
     expect(relTime(iso, NOW)).toEqual(relTime(NOW - 5 * 60 * S, NOW));
     expect(relTime(iso, NOW).text).toBe("5 分前");
-    expect(relTime("yesterday‮", NOW)).toEqual({ text: "yesterday�", full: "yesterday�" });
+    expect(relTime("yesterday\u202e", NOW)).toEqual({ text: "yesterday�", full: "yesterday�" });
     expect(relTime(null, NOW)).toEqual({ text: "—", full: "" });
     expect(relTime(undefined, NOW)).toEqual({ text: "—", full: "" });
     expect(relTime("", NOW)).toEqual({ text: "—", full: "" });
@@ -61,7 +61,7 @@ describe("核准的類型", () => {
       ["review large MR", "審查大 MR", "mr"],
       ["package", "套件申請", "box"],
       ["forward", "轉送申請", "link"],
-      ["auto untrusted", "不可信任務交給 Auto", "bot"],
+      ["auto untrusted", "不受信任的任務交給 Auto", "bot"],
       ["continue agent chain", "繼續任務鏈", "branch"],
       ["comment", "GitLab 留言", "chat"],
       ["reply", "回覆審查", "edit"],
@@ -75,7 +75,8 @@ describe("核准的類型", () => {
 
   it("不認得的動作：名稱照原文，icon 用風險的 icon (位元組完全相等才算認得)", () => {
     expect(actionIcon("Push CI")).toBe("alert");
-    expect(actionIcon("Comment")).toBe("shield");
+    expect(actionIcon("Comment")).toBe("info");
+    expect(actionIcon("Something")).toBe("shield");
     expect(actionIcon("改 CI 的 push")).toBe("alert");
     expect(actionIcon("x", "FORCE PUSH main")).toBe("alert");
     expect(actionIcon("__proto__")).toBe("shield");
@@ -109,6 +110,12 @@ describe("轉送的等待原因", () => {
     expect(forwardWait(true).label).toBe("port 被占用");
     expect(forwardWait(true).why).toContain("每 30 秒重試");
     expect(forwardWait(false).why).toContain("每 30 秒重試");
+    // core 回報的原因優先
+    const used = forwardWait(false, "127.0.0.1:5173: Address already in use (os error 48)");
+    expect(used.label).toBe("port 被占用");
+    expect(used.why).toContain("5173");
+    expect(forwardWait(true, "bad\u202e").label).toBe("開始失敗");
+    expect(forwardWait(true, "bad\u202e").why).toContain("bad�");
   });
 });
 

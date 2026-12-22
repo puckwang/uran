@@ -64,21 +64,26 @@ uran claude marketplace remove acme
     - 稽核 `claude_gitlab_fetch`
 - **檢查**：symlink、擁有者、大小、UTF-8 與數量 (本機資料夾的 `.git`、`.hg`、`.svn` 略過，不複製)
     - 每個檔案 256 KiB 以內，`~/.uran/claude/` 合計 1024 個檔案
+    - `#!` 開頭的檔案寫入後可直接執行 (0700)，其他為 0600；不沿用來源的權限
 - **套用**：列出內容，確認後整個取代，同名的取代
+    - 和既有項目只差大小寫時拒絕：macOS 上是同一個位置，會混在一起
     - 會在 agent 容器內執行程式的內容，要完整輸入來源的 repo
     - `github:` 為 `owner/repo`
     - `gitlab:` 為 oberon 回報的專案路徑，以數字 ID 指定也一樣
     - 本機路徑為 `yes`
     - 大小寫、空白都要相同
-    - 範圍：hook 腳本、plugin 的 `hooks/hooks.json`、`.mcp.json`、`.lsp.json`
-    - `plugin.json` 的 `hooks`、`mcpServers`、`lspServers`
+    - 範圍：hook 腳本、plugin 的 `hooks/`、`.mcp.json`、`.lsp.json`、`monitors/monitors.json` (背景執行)、`bin/` (加入 PATH)、`settings.json` 的 `subagentStatusLine`
+    - `plugin.json` 的 `hooks`、`mcpServers`、`lspServers`、`monitors`、`experimental.monitors`、`binaries`、`settings.subagentStatusLine`
     - Markdown frontmatter 頂層的 `hooks`、`mcpServers`
+    - skill、command 內文的 `` !`指令` `` 與 ```` ```! ```` 區塊 (叫用時先執行)
     - 解析不了的也算，檔名不分大小寫
     - `--yes` 略過確認，非終端機時沒有 `--yes` 拒絕
     - 下次 `uran start` 重建 agent 容器
+    - 稽核 `claude_added`，含來源、是否取代與會執行程式的內容
 - **來源紀錄**：只有主機可寫，不掛進容器
     - `list` 在項目後顯示 `from <來源>` 與 `(uran claude update follows <追蹤的來源>)`
 - `update <種類>/<名稱>`：以分支、tag 或 marketplace 加入的：重新解析成最新的 commit
+    - 內容沒有改變時印出 `already up to date`，不寫入
     - 列出內容、確認後取代，檢查與 `add` 相同
     - 解析出的項目與原本的不同時拒絕
     - 以固定 commit 加入的：以新的 commit SHA 再 `add` 一次
@@ -93,5 +98,6 @@ uran claude marketplace remove acme
     - 已加入的 plugin 保留，但不能再以 `update` 從 marketplace 更新
 - **plugin**：唯讀掛進 agent 容器，`uran agent`、對話與任務回合都載入
 - `remove <種類>/<名稱>`：種類為 `skills`、`rules`、`commands`、`agents`、`output-styles`、`hooks`、`plugins`
+    - 稽核 `claude_removed`
 
 WebUI 的「設定 → Claude」也能新增、更新與移除，並登錄、瀏覽 marketplace，見 [WebUI](../web/README.md)。主機上的路徑只能用 CLI。

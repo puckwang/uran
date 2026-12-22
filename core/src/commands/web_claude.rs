@@ -188,13 +188,7 @@ pub(super) fn claude_add_confirm(ctx: &Context, actor: &Username, a: &ClaudeAddC
     };
     let prep = pending.prep;
     let item = prep.base.clone();
-    audit_first(
-        ctx,
-        "claude_added",
-        Some(actor),
-        json!({"item": item, "source": prep.source, "track": prep.track, "replacing": prep.replacing,
-               "files": prep.add.len(), "runs_code": prep.risky}),
-    )?;
+    audit_first(ctx, "claude_added", Some(actor), prep.audit_fields())?;
     claude_cmd::apply(ctx, prep).map_err(safe)?;
     to_value(ClaudeChanged { item })
 }
@@ -293,6 +287,9 @@ mod tests {
         cfg.gitlab.enabled = true;
         cfg.gitlab.url = "https://gitlab.example.com".into();
         cfg.gitlab.projects = vec![crate::config::ProjectRef::Id(7)];
+        cfg.gitlab.trigger_users = vec!["alice".into()];
+        cfg.gitlab.bot_username = "uran-bot".into();
+        cfg.save(&home).unwrap();
         let ctx = Context::for_test(home, cfg);
         let blobs: std::collections::HashMap<&str, &str> = [
             ("s1", "# review"),

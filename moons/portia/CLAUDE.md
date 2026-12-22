@@ -15,9 +15,11 @@
 ## Project Structure
 
 - `src/`：原始碼資料夾
-    - `main.rs`：讀設定、啟動 server、graceful shutdown
+    - `main.rs`：讀設定、啟動 server、停止 (有期限)、`health`
     - `config.rs`：TOML 設定
     - `proxy.rs`：共通轉發流程、路由、網址改寫、host 轉發
+    - `conn.rs`：連線數上限與逾時 (`moons/miranda` 有同樣的一份，兩份一起改)；`tls.rs`：HTTPS
+    - `slots.rs`：整份讀入記憶體的 metadata 的名額
     - `policy.rs`：白名單與 `*` 比對
     - `audit.rs`：稽核紀錄寫入 stdout 與每日檔案
     - `adapters/`：`Adapter` trait、`Hosts`，以及 npm、NuGet、PyPI 的協定細節

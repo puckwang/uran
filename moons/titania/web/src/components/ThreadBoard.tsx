@@ -9,7 +9,7 @@ import { Icon } from "./Icon";
 import { NewWindowItem } from "./NewWindowItem";
 import { chatRing } from "./NavChats";
 import { api } from "../api/client";
-import { canClose } from "../lib/chat";
+import { archiveTaskFacts, canClose } from "../lib/chat";
 import { useAction } from "../lib/useApi";
 import { Menu } from "./Menu";
 import { Confirm, Dot, MessageBar, Txt, When, type Tone } from "./ui";
@@ -17,6 +17,7 @@ import { chatLabel } from "../lib/labels";
 import { cardOpen, moreText, panelStep, planFraction, planProgress, planText } from "../lib/plan";
 import { PlanSteps } from "./PlanBar";
 import { href } from "../lib/router";
+import { TICK_MS, useTick } from "../lib/stamp";
 import { clean } from "../lib/text";
 
 /** 分組：處理中 (未封存) 與已封存 (預設收合)；狀態看頭像外框 */
@@ -32,6 +33,9 @@ export function needsYou(threads: readonly ChatView[]): boolean {
 
 /** 面板是否打開：你選過的依你的選擇；沒選過 (`auto`) 時有 Thread 等你處理才打開 */
 export const boardVisible = (pref: string, threads: readonly ChatView[]): boolean => pref === "shown" || (pref === "auto" && needsYou(threads));
+
+/** 等你回答的排最前，其他依更新時間 (新的在前) */
+export const byNeed = (a: ChatView, b: ChatView): number => Number(b.state === "waiting") - Number(a.state === "waiting") || b.updated_ms - a.updated_ms;
 
 /** 頭像 title 的計畫進度 */
 const planNote = (plan: ChatView["plan"]): string => (planText(plan) === "" ? "" : `，${planText(plan)}`);
@@ -69,7 +73,12 @@ function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: ChatView
             <span className="co-card-tt" title={clean(c.title)}>
               <Txt value={c.title} />
             </span>
-            {planText(c.plan) !== "" && <span className="sr-only">{planText(c.plan)}</span>}
+            {c.state === "waiting" && (
+              <span className="tag warn" aria-hidden="true">
+                等你
+              </span>
+            )}
+            <span className="sr-only">，{chatLabel(c.state).text}{planNote(c.plan)}</span>
             {p && (
               <span className="co-card-n num" aria-hidden="true">
                 {p.done}/{p.total}
@@ -103,7 +112,7 @@ function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: ChatView
                 role="menuitem"
                 className="menu-item"
                 onClick={() => {
-                  close(false);
+                  close();
                   onArchive(c);
                 }}
               >
@@ -120,6 +129,8 @@ function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: ChatView
 
 /** main：主對話的 id (卡片在主對話的右分割開啟 Thread)；null 時開成整頁 */
 export function ThreadBoard({ threads, open, main = null, onHide, onChanged }: { threads: ChatView[]; open: string | null; main?: string | null; onHide: () => void; onChanged?: () => void }) {
+  // 資料沒有變化時相對時間也要前進
+  useTick(TICK_MS);
   const now = Date.now();
   const [showClosed, setShowClosed] = useState(false);
   const [archiving, setArchiving] = useState<ChatView | null>(null);
@@ -138,7 +149,7 @@ export function ThreadBoard({ threads, open, main = null, onHide, onChanged }: {
       <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       {threads.length === 0 && <div className="empty">主對話還沒有開 Thread</div>}
       {THREAD_GROUPS.map((g) => {
-        const rows = threads.filter((t) => g.states.includes(t.state)).sort((a, b) => b.updated_ms - a.updated_ms);
+        const rows = threads.filter((t) => g.states.includes(t.state)).sort(byNeed);
         if (rows.length === 0) return null;
         const folded = g.folded === true && !showClosed;
         return (
@@ -164,6 +175,7 @@ export function ThreadBoard({ threads, open, main = null, onHide, onChanged }: {
         confirmLabel="封存"
         facts={[
           ["之後", "只能看；取消封存後可以再送出"],
+          ...archiveTaskFacts(archiving),
           ["保留", "封存後 30 天刪除"],
         ]}
         onCancel={() => setArchiving(null)}

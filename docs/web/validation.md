@@ -2,7 +2,7 @@
 
 WebUI 的其他行為見 [README.md](README.md)。
 
-titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不符合就拒絕，不修正。
+titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不符合就拒絕，不修正。前端在送出前把文字內容 (任務、對話、回答、GitLab 的留言與描述、CLAUDE.md) 轉成 NFC；名稱、密碼與秘密不轉。
 
 - **所有 JSON**：無未知欄位、重複的 key
     - 型別相符，`"1"` 不等於 `1`
@@ -20,7 +20,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 - **移除的網域**：清單上的原樣，1 到 254 個可見 ASCII 字元
     - 現在被禁止的舊項目也能移除
 - **套件**：生態系：`npm`、`nuget`、`pypi`
-    - 名稱規則同 `uran package allow`
+    - 名稱規則同 [`uran package allow`](../cli/policy.md#uran-networkuran-package)；npm 可含大寫，大小寫不同是不同的套件
 - **ID**：1 到 2^53−1
 - **設定鍵**：[級別表](README.md#設定)內的鍵，位元組完全相等
     - 大小寫、空白、多的 `.`、全形字元都拒絕
@@ -99,9 +99,9 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 - **轉送**：Environment 名稱
     - 容器 port：1 到 65535
     - 主機 port：1024 到 65535，省略時同容器 port；`null`、字串、重複或不認得的欄位拒絕
+    - 分鐘數：1 到 480，必填
     - core 再拒絕小於 1024 的主機 port，永久轉送的主機 port 要等於容器 port
 - **停止轉送**：主機 port：1 到 65535；Environment 名稱，省略時是 db 的 (`null` 拒絕)
-    - 分鐘數：1 到 480
 - **學習模式的勾選**：0 到 500 個不重複的套件
     - 名稱規則同上，不可含 `*`
 

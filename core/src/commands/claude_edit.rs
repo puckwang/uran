@@ -77,7 +77,7 @@ pub fn run(ctx: &Context, ask: bool) -> Result<ExitCode> {
         let _ = assets::remove_tree(&ctx.home.path(EDIT_DIR));
         return Err(e);
     }
-    review(ctx, &before)?;
+    review(ctx, &before, confirm)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -135,29 +135,31 @@ fn exec_command(engine: &crate::engine::Engine, telemetry: bool) -> Command {
     cmd
 }
 
-/// 結束後：檢查、顯示差異、確認、套用。工作目錄除了檢查失敗時 (保留給使用者查看) 一律移除。
-fn review(ctx: &Context, before: &[(String, Vec<u8>)]) -> Result<()> {
+/// 結束後：檢查、顯示差異、確認、套用。沒有套用成功 (檢查失敗、設定已被別處改過、寫入失敗) 時保留修改後的複本
+/// 給使用者 (下次編輯時才移除)；其他情形移除工作目錄。
+fn review(ctx: &Context, before: &[(String, Vec<u8>)], confirm: impl FnOnce(&[String]) -> Result<bool>) -> Result<()> {
     let root = ctx.home.path(EDIT_DIR);
     let staging = staging_path(&ctx.home);
-    let after = claude::check(&staging).map_err(|e| {
+    let kept = |why: &str| {
         Error::new(format!(
-            "{}; nothing was applied (the edited copy stays in {} until the next edit)",
-            e.0,
+            "{why} (the edited copy stays in {} until the next edit)",
             staging.display()
         ))
-    })?;
+    };
+    let after = claude::check(&staging).map_err(|e| kept(&format!("{}; nothing was applied", e.0)))?;
     let result = (|| {
         if after == before {
             println!("no changes");
             return Ok(());
         }
-        print_changes(&root, before, &after)?;
+        print_changes(&root, "~/.uran/claude", before, &after)?;
         let risky = claude::risky_changes(before, &after);
         if !confirm(&risky)? {
             println!("discarded; ~/.uran/claude is unchanged");
             return Ok(());
         }
-        // 編輯期間有其他程序 (`uran config edit`) 改過時不覆蓋
+        // 編輯期間有其他程序 (`uran config edit`、WebUI) 改過時不覆蓋：比對與取代在同一把鎖內
+        let _lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 900)?;
         let dir = claude::dir(&ctx.home);
         if claude::check(&dir)? != before {
             return Err(Error::new(format!(
@@ -178,8 +180,11 @@ fn review(ctx: &Context, before: &[(String, Vec<u8>)]) -> Result<()> {
         );
         Ok(())
     })();
+    if let Err(e) = result {
+        return Err(kept(&e.0));
+    }
     let _ = assets::remove_tree(&root);
-    result
+    Ok(())
 }
 
 /// 新增、刪除、修改的檔案 (相對路徑與標記)，依路徑排序。
@@ -199,8 +204,13 @@ fn changed<'a>(before: &'a [(String, Vec<u8>)], after: &'a [(String, Vec<u8>)]) 
 }
 
 /// 變更的檔案清單與 `diff -ruN` (檢查過的內容另外寫成兩份再比較；輸出清除終端機控制字元)。
-fn print_changes(root: &Path, before: &[(String, Vec<u8>)], after: &[(String, Vec<u8>)]) -> Result<()> {
-    println!("changes to ~/.uran/claude:");
+pub(super) fn print_changes(
+    root: &Path,
+    what: &str,
+    before: &[(String, Vec<u8>)],
+    after: &[(String, Vec<u8>)],
+) -> Result<()> {
+    println!("changes to {what}:");
     for (name, mark) in changed(before, after) {
         println!("  {mark} {}", sanitize::terminal_safe(name));
     }
@@ -273,6 +283,37 @@ mod tests {
         for no in ["y", "Y", "YES", "Yes", "yes please", ""] {
             assert!(!accepts(no, true), "{no:?}");
         }
+    }
+
+    /// 編輯期間設定被別處改過：不套用，修改後的複本留著並說明位置；放棄與套用後才移除
+    #[test]
+    fn a_failed_apply_keeps_the_edited_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        let ctx = Context::for_test(home, Default::default());
+        let global = claude::ensure(&ctx.home).unwrap().join("CLAUDE.md");
+        let staged = staging_path(&ctx.home).join("CLAUDE.md");
+        let edit = || {
+            let before = stage(&ctx, true).unwrap();
+            std::fs::write(&staged, "edited\n").unwrap();
+            before
+        };
+        let before = edit();
+        let e = review(&ctx, &before, |_| {
+            std::fs::write(&global, "changed elsewhere\n").unwrap();
+            Ok(true)
+        })
+        .unwrap_err()
+        .0;
+        assert!(e.contains("nothing was applied"), "{e}");
+        assert!(e.contains(&staging_path(&ctx.home).display().to_string()), "{e}");
+        assert_eq!(std::fs::read_to_string(&staged).unwrap(), "edited\n");
+        assert_eq!(std::fs::read_to_string(&global).unwrap(), "changed elsewhere\n");
+        review(&ctx, &edit(), |_| Ok(false)).unwrap();
+        assert!(!staged.exists());
+        review(&ctx, &edit(), |_| Ok(true)).unwrap();
+        assert!(!staged.exists());
+        assert_eq!(std::fs::read_to_string(&global).unwrap(), "edited\n");
     }
 
     #[test]

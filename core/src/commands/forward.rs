@@ -9,15 +9,16 @@
 //! 風險 (放寬)：頁面由 agent 產生、在主機的瀏覽器執行，不受 egress 白名單與稽核限制 (JavaScript 可把資料
 //! 送出去或帶進來)，也可對主機上其他 localhost 服務發請求。獨立的瀏覽器 profile 只隔離 cookie 與儲存。
 
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{Context, agent};
 use crate::error::{Error, Result};
-use crate::process;
+use crate::{home, process};
 
 /// 同時轉送的連線數上限 (瀏覽器一般開 6 條左右)
 pub const MAX_CONNECTIONS: usize = 64;
@@ -41,12 +42,7 @@ pub fn db_exec_args() -> [&'static str; 6] {
     ["exec", "-T", "db", "/bin/bash", "-c", DB_PIPE]
 }
 
-/// 每個連線執行的指令 (容器名稱之後只有固定的程式與 port 數字)。
-pub fn exec_args(container_port: u16) -> Vec<String> {
-    exec_args_in(agent::CONTAINER, container_port)
-}
-
-/// 同 [`exec_args`]，指定 Environment 的容器
+/// 每個連線在 Environment 的容器內執行的指令 (容器名稱之後只有固定的程式與 port 數字)
 pub fn exec_args_in(container: &str, container_port: u16) -> Vec<String> {
     ["exec", "-i", container, NODE, "-e", PIPE]
         .iter()
@@ -55,7 +51,37 @@ pub fn exec_args_in(container: &str, container_port: u16) -> Vec<String> {
         .collect()
 }
 
-pub fn run(ctx: &Context, container_port: u16, host_port: Option<u16>) -> Result<ExitCode> {
+/// 執行中的 `uran forward` 的紀錄 (`state/forwards/<pid>`，內容為 Environment)：daemon 的閒置停止據此不停它的容器。
+/// Ctrl-C 直接結束程序、不會刪除，所以由 [`running`] 清除程序已不在的
+const RECORDS: &str = "forwards";
+
+fn record(state: &Path, env: &str) -> Result<()> {
+    let dir = home::create_dirs_nofollow(state, Path::new(RECORDS))?;
+    home::write_atomic(&dir.join(std::process::id().to_string()), env.as_bytes())
+}
+
+/// 有沒有轉送到 `env` 的容器、執行中的 `uran forward` (舊版的紀錄沒有內容：default)
+pub(super) fn running(state: &Path, env: &str) -> bool {
+    let dir = state.join(RECORDS);
+    // 先清除程序已不在的紀錄
+    if agent::live_records(&dir) == 0 {
+        return false;
+    }
+    std::fs::read_dir(&dir).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+            .any(|x| x == env || (x.is_empty() && env == crate::agents::DEFAULT_ENV))
+    })
+}
+
+pub fn run(ctx: &Context, env: &str, container_port: u16, host_port: Option<u16>) -> Result<ExitCode> {
+    if crate::agents::environment(&ctx.cfg.environments, env).is_none() {
+        return Err(Error::new(format!(
+            "no environment {}",
+            crate::sanitize::terminal_safe(env)
+        )));
+    }
     let host_port = host_port.unwrap_or(container_port);
     if host_port < 1024 {
         return Err(Error::new(format!(
@@ -63,30 +89,49 @@ pub fn run(ctx: &Context, container_port: u16, host_port: Option<u16>) -> Result
         )));
     }
     let engine = ctx.engine()?;
-    let running = process::output(
-        engine
-            .cli()
-            .args(["inspect", "-f", "{{.State.Running}}", agent::CONTAINER]),
-    )
-    .map(|s| s.trim() == "true")
-    .unwrap_or(false);
+    let container = crate::agents::container(env);
+    record(&ctx.path(home::STATE), env)?;
+    let running = process::output(engine.cli().args(["inspect", "-f", "{{.State.Running}}", &container]))
+        .map(|s| s.trim() == "true")
+        .unwrap_or(false);
     if !running {
-        return Err(Error::new("the agent container is not running; run `uran start` first"));
+        return Err(Error::new(if env == crate::agents::DEFAULT_ENV {
+            "the agent container is not running; run `uran start` first".to_string()
+        } else {
+            format!(
+                "the agent container of {env} is not running; open a session of one of its agents first (uran agent <name>)"
+            )
+        }));
     }
     let listener =
         TcpListener::bind(("127.0.0.1", host_port)).map_err(|e| Error::io(format!("127.0.0.1:{host_port}"), e))?;
     println!(
-        "forwarding http://127.0.0.1:{host_port} → agent container port {container_port} (Ctrl-C to stop)\n\
+        "forwarding http://127.0.0.1:{host_port} → {container} port {container_port} (Ctrl-C to stop)\n\
          WARNING: the page is written by the agent and runs in your browser, outside the egress allowlist and audit: \
          its JavaScript can send data out (or fetch data in) and reach other services on this Mac. \
          Open only pages you expect, in a separate browser profile, and stop the forward when done"
     );
-    let args = exec_args(container_port);
-    serve(listener, MAX_CONNECTIONS, &|| {
+    let args = exec_args_in(&container, container_port);
+    let make = || {
         let mut cmd = engine.cli();
         cmd.args(&args);
         cmd
-    });
+    };
+    let told = std::sync::atomic::AtomicBool::new(false);
+    let refused = || {
+        if !told.swap(true, Ordering::SeqCst) {
+            eprintln!(
+                "[uran] nothing answers on port {container_port} in {container}: start the server there (it may listen on localhost only)"
+            );
+        }
+    };
+    serve_noting(
+        listener,
+        MAX_CONNECTIONS,
+        &Arc::new(AtomicUsize::new(0)),
+        &make,
+        Some(&refused),
+    );
     Ok(ExitCode::SUCCESS)
 }
 
@@ -133,9 +178,26 @@ pub fn serve_counted(
     active: &Arc<AtomicUsize>,
     make: &(dyn Fn() -> Command + Sync),
 ) {
+    serve_noting(listener, max, active, make, None);
+}
+
+/// 容器內的 port 沒有服務時呼叫 (每個連線一次)
+type Refused<'a> = Option<&'a (dyn Fn() + Sync)>;
+
+fn serve_noting(
+    listener: TcpListener,
+    max: usize,
+    active: &Arc<AtomicUsize>,
+    make: &(dyn Fn() -> Command + Sync),
+    refused: Refused,
+) {
     std::thread::scope(|scope| {
         for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
+            // 接不了 (例如檔案描述符用完)：等一下再試，不空轉
+            let Ok(stream) = stream else {
+                std::thread::sleep(CLOSE_POLL);
+                continue;
+            };
             if active.fetch_add(1, Ordering::SeqCst) >= max {
                 active.fetch_sub(1, Ordering::SeqCst);
                 let _ = stream.shutdown(Shutdown::Both);
@@ -143,7 +205,7 @@ pub fn serve_counted(
             }
             let active = active.clone();
             scope.spawn(move || {
-                let _ = relay(stream, make());
+                let _ = relay_until(stream, make(), || false, refused);
                 active.fetch_sub(1, Ordering::SeqCst);
             });
         }
@@ -152,11 +214,7 @@ pub fn serve_counted(
 
 /// 一個連線 (daemon 的 WebUI 轉送)：同 [`relay_until`]
 pub fn relay_stream(stream: TcpStream, cmd: Command, closed: impl Fn() -> bool + Sync) -> std::io::Result<()> {
-    relay_until(stream, cmd, closed)
-}
-
-fn relay(stream: TcpStream, cmd: Command) -> std::io::Result<()> {
-    relay_until(stream, cmd, || false)
+    relay_until(stream, cmd, closed, None)
 }
 
 /// 檢查 `closed` 的間隔
@@ -164,12 +222,23 @@ const CLOSE_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// 一個連線：socket → 子程序 stdin、子程序 stdout → socket；任一端結束就關閉另一端。
 /// `closed()` 成立 (轉送停止或到期) 時關閉 socket 並結束子程序：長連線 (WebSocket、HMR、long-poll) 也一併中斷
-fn relay_until(stream: TcpStream, mut cmd: Command, closed: impl Fn() -> bool + Sync) -> std::io::Result<()> {
-    let child = cmd
+/// 有 `refused` 時讀 stderr：[`PIPE`] 連不上時印出的錯誤代碼
+fn relay_until(
+    stream: TcpStream,
+    mut cmd: Command,
+    closed: impl Fn() -> bool + Sync,
+    refused: Refused,
+) -> std::io::Result<()> {
+    let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(if refused.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .spawn()?;
+    let stderr = child.stderr.take();
     let child = std::sync::Mutex::new(child);
     let lock = || child.lock().unwrap_or_else(|e| e.into_inner());
     let taken = {
@@ -201,6 +270,23 @@ fn relay_until(stream: TcpStream, mut cmd: Command, closed: impl Fn() -> bool + 
                 std::thread::sleep(CLOSE_POLL);
             }
         });
+        if let (Some(e), Some(refused)) = (stderr, refused) {
+            // 一直讀到結束 (pipe 滿了會卡住子程序)；一行只看前面一小段
+            s.spawn(move || {
+                let mut lines = std::io::BufReader::new(e);
+                let mut line = Vec::new();
+                while (&mut lines)
+                    .take(4096)
+                    .read_until(b'\n', &mut line)
+                    .is_ok_and(|n| n > 0)
+                {
+                    if line.trim_ascii() == b"ECONNREFUSED" {
+                        refused();
+                    }
+                    line.clear();
+                }
+            });
+        }
         let _ = copy(&mut stdout, &mut to);
         let _ = to.shutdown(Shutdown::Both);
         done.store(true, Ordering::SeqCst);
@@ -231,7 +317,7 @@ mod tests {
     /// 容器名稱之後是固定的程式 (絕對路徑) 與數字，不經 shell、不帶 -t
     #[test]
     fn exec_runs_a_fixed_program() {
-        let a = exec_args(3000);
+        let a = exec_args_in(agent::CONTAINER, 3000);
         assert_eq!(&a[..4], ["exec", "-i", "uran-agent", "/usr/local/bin/node"]);
         assert_eq!(a[4], "-e");
         assert_eq!(a.last().unwrap(), "3000");
@@ -405,6 +491,49 @@ mod tests {
         assert!(roundtrip(port, b"x").is_empty());
         let port = start(MAX_CONNECTIONS, || Command::new("/nonexistent-uran-test"));
         assert!(roundtrip(port, b"x").is_empty());
+    }
+
+    /// 只接受設定中的 Environment：其他名稱 (含大小寫、旗標、路徑變形) 不會組成容器名稱
+    #[test]
+    fn only_configured_environments_are_forwarded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let ctx = Context::for_test(home, Default::default());
+        for env in ["web", "Default", "default ", "--privileged", "../default", ""] {
+            let e = run(&ctx, env, 3000, None).unwrap_err().0;
+            assert!(e.contains("no environment"), "{env:?}: {e}");
+        }
+        assert!(
+            !run(&ctx, "default", 3000, None)
+                .unwrap_err()
+                .0
+                .contains("no environment")
+        );
+    }
+
+    /// 容器內的 port 沒有服務：通知 (只認 [`PIPE`] 印的代碼)；其他訊息不通知，大量的 stderr 不卡住連線
+    #[test]
+    fn a_refused_port_is_reported() {
+        let count = |script: &str| {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let n = AtomicUsize::new(0);
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            let out = std::thread::scope(|s| {
+                let client = s.spawn(move || roundtrip(port, b"x"));
+                let (stream, _) = listener.accept().unwrap();
+                let refused = || {
+                    n.fetch_add(1, Ordering::SeqCst);
+                };
+                relay_until(stream, cmd, || false, Some(&refused)).unwrap();
+                client.join().unwrap()
+            });
+            (n.into_inner(), out)
+        };
+        assert_eq!(count("echo ECONNREFUSED >&2; exit 1"), (1, vec![]));
+        assert_eq!(count("echo 'warning: ECONNREFUSED' >&2; cat"), (0, b"x".to_vec()));
+        assert_eq!(count("head -c 300000 /dev/zero >&2; cat"), (0, b"x".to_vec()));
     }
 
     /// 轉送停止 (`closed` 成立) 時已建立的長連線也中斷：用戶端讀到 EOF、子程序結束

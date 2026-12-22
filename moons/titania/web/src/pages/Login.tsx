@@ -1,11 +1,32 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError, login } from "../api/client";
 import { Btn, Txt } from "../components/ui";
 import { useBusy } from "../lib/useApi";
+import { clean } from "../lib/text";
 import { checkPassword, checkUsername } from "../lib/validate";
 
-export function Login({ onLogin }: { onLogin: (user: string) => void }) {
-  const [user, setUser] = useState("");
+/**
+ * session 到期而頁面有未儲存的修改：蓋住整個畫面的登入頁。`dropped`：到期時清掉了輸入中的秘密。
+ * 以 modal dialog 開在最上層：頁面上若有開著的對話框，也不會擋住登入；Esc 不關閉
+ */
+export function Relogin({ user, dropped = false, onLogin }: { user: string; dropped?: boolean; onLogin: (user: string) => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const show = () => {
+    const d = ref.current;
+    if (!d || d.open) return;
+    d.showModal();
+    d.querySelector<HTMLInputElement>("input[name=password]")?.focus();
+  };
+  useLayoutEffect(show, []);
+  return (
+    <dialog ref={ref} className="relogin" aria-label="重新登入" onCancel={(e) => e.preventDefault()} onClose={show}>
+      <Login initialUser={user} note={`登入已到期。以 ${clean(user)} 重新登入後，未儲存的修改還在${dropped ? " (Secret 與憑證已清除，要重新輸入)" : ""}；換帳號登入時會清除。`} onLogin={onLogin} />
+    </dialog>
+  );
+}
+
+export function Login({ onLogin, initialUser = "", note }: { onLogin: (user: string) => void; initialUser?: string; note?: string }) {
+  const [user, setUser] = useState(initialUser);
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const { busy, run } = useBusy();
@@ -59,6 +80,7 @@ export function Login({ onLogin }: { onLogin: (user: string) => void }) {
       <form className="login-card" onSubmit={submit} noValidate>
         <img src="/uran-logo.svg" width={64} height={64} alt="" />
         <h1>uran</h1>
+        {note && <p className="login-note">{note}</p>}
         <input name="username" autoComplete="username" placeholder="帳號" aria-label="帳號" value={user} onChange={(e) => setUser(e.target.value)} autoFocus spellCheck={false} autoCapitalize="none" maxLength={32} />
         <input name="password" type="password" autoComplete="current-password" placeholder="密碼" aria-label="密碼" value={password} onChange={(e) => setPassword(e.target.value)} />
         {error && (

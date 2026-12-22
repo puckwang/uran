@@ -2,9 +2,12 @@
 // GitLab 內容中的連結與參照 (`!123`、`#45`、`group/project!12`、`@user`)。
 
 import type { GitLabKind, GitLabNews, GitLabOverview } from "../api/types";
+import type { Check } from "./validate";
 
 export type ListState = "opened" | "merged" | "closed" | "all";
 export type Section = "overview" | "commits" | "pipelines" | "changes" | "uran" | "labels";
+/** 詳細中概要以外的分頁 */
+export type Tab = "commits" | "pipelines" | "changes" | "uran";
 export type MineTab = "review" | "mine" | "assigned" | "mention";
 
 export interface ItemRef {
@@ -21,9 +24,14 @@ export interface GitLabQuery {
   project: number | null;
   q: string;
   item: ItemRef | null;
+  /** 詳細的分頁 (省略為概要；要有 item) */
+  tab?: Tab;
 }
 
 export const GITLAB_QUERY: GitLabQuery = { kind: "mr", state: "opened", project: null, q: "", item: null };
+
+/** 各類項目在概要之外的分頁 */
+export const TABS: Record<GitLabKind, readonly Tab[]> = { mr: ["commits", "pipelines", "changes", "uran"], issue: ["uran"] };
 
 /** 搜尋字的上限 (字元；同 proto 的 Search) */
 export const MAX_SEARCH = 100;
@@ -46,13 +54,13 @@ function parseItem(v: string, kind: GitLabKind): ItemRef | null {
   return project !== null && iid !== null ? { kind, project, iid } : null;
 }
 
-/** `?kind=&state=&project=&q=&item=`：只認這些鍵、各一次；任何一個不合格就整個忽略 */
+/** `?kind=&state=&project=&q=&item=&tab=`：只認這些鍵、各一次；任何一個不合格就整個忽略 */
 export function gitlabQuery(search: string): GitLabQuery {
   const out: GitLabQuery = { ...GITLAB_QUERY };
   if (search === "") return out;
   const seen = new Map<string, string>();
   for (const part of search.split("&")) {
-    const m = /^(kind|state|project|q|item)=([^&=]*)$/.exec(part);
+    const m = /^(kind|state|project|q|item|tab)=([^&=]*)$/.exec(part);
     if (!m || seen.has(m[1]!)) return { ...GITLAB_QUERY };
     let v: string;
     try {
@@ -87,6 +95,12 @@ export function gitlabQuery(search: string): GitLabQuery {
     if (it === null) return { ...GITLAB_QUERY };
     out.item = it;
   }
+  const tab = seen.get("tab");
+  if (tab !== undefined) {
+    const t = TABS[kind].find((x) => x === tab);
+    if (!t || out.item === null) return { ...GITLAB_QUERY };
+    out.tab = t;
+  }
   return out;
 }
 
@@ -98,6 +112,7 @@ export function gitlabSearch(q: GitLabQuery): string {
   if (q.project !== null) parts.push(`project=${q.project}`);
   if (q.q !== "") parts.push(`q=${encodeURIComponent(q.q)}`);
   if (q.item !== null) parts.push(`item=${q.item.project}${q.item.kind === "mr" ? "!" : "%23"}${q.item.iid}`);
+  if (q.item !== null && q.tab) parts.push(`tab=${q.tab}`);
   return parts.join("&");
 }
 
@@ -144,6 +159,10 @@ const PIPELINE_TEXT: Record<string, string> = {
   skipped: "略過",
   manual: "待手動",
   created: "已建立",
+  waiting_for_resource: "等待資源",
+  preparing: "準備中",
+  scheduled: "已排程",
+  canceling: "取消中",
 };
 
 export const pipelineText = (s: string) => PIPELINE_TEXT[s] ?? s;
@@ -216,33 +235,6 @@ export type Segment = string | { text: string; href: string };
 /** GitLab 的參照：`group/project!12`、`group/project#3`、`!12`、`#3`、`@user` (前面是開頭、空白、括號或標點，含全形) */
 const REF_RE = /(^|[\s(（:：、，,。;；「『【])(?:((?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+)?([!#])([1-9][0-9]{0,9})|@([A-Za-z0-9_][A-Za-z0-9_.-]{0,254}))(?=$|[\s.,;:!?)）、，。])/g;
 
-/**
- * 文字中最後提到的 GitLab 專案：`base` 之下的 MR、Issue 網址，或有專案路徑的參照 (`group/project!12`)。
- * 對話以它補上 `!12`、`#3` 的專案；沒有時為 null
- */
-export function lastProject(text: string, base: string | null): string | null {
-  if (base === null) return null;
-  const esc = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const url = new RegExp(`${esc}/((?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+)/-/(?:merge_requests|issues)/[1-9]`, "g");
-  let best: { at: number; path: string } | null = null;
-  for (const m of text.matchAll(url)) if (!best || m.index >= best.at) best = { at: m.index, path: m[1]! };
-  for (const m of text.matchAll(REF_RE)) {
-    if (m[2] !== undefined && (!best || m.index >= best.at)) best = { at: m.index, path: m[2] };
-  }
-  return best?.path ?? null;
-}
-
-/** 對話每一則 (seq) 的 `!12`、`#3` 用哪個專案：到這一則為止最後提到的 (含你的訊息) */
-export function projectsBySeq(items: readonly { seq: number; text?: string }[], base: string | null): Map<number, string | null> {
-  const out = new Map<number, string | null>();
-  let cur: string | null = null;
-  for (const it of items) {
-    if (typeof it.text === "string") cur = lastProject(it.text, base) ?? cur;
-    out.set(it.seq, cur);
-  }
-  return out;
-}
-
 /** 文字中的參照換成連結 (沒有 gitlab.url 時不換；`mentions` 為 false 時不換 `@user`) */
 export function linkRefs(text: string, base: string | null, projectPath: string | null, mentions = true): Segment[] {
   if (base === null) return [text];
@@ -284,6 +276,7 @@ export function mergeBlock(o: GitLabOverview): { ok: boolean; reason: string } {
     conflict: "有衝突",
     need_rebase: "需要 rebase",
     checking: "GitLab 檢查中",
+    preparing: "GitLab 準備中",
     unchecked: "GitLab 尚未檢查",
     not_open: "不是 Open",
     jira_association_missing: "缺少 Jira 關聯",
@@ -292,16 +285,28 @@ export function mergeBlock(o: GitLabOverview): { ok: boolean; reason: string } {
   return { ok: false, reason: why[status] ?? (status === "" ? "GitLab 沒有回報狀態" : status) };
 }
 
+/** GitLab 還在算能不能 merge (剛 push、剛標為 Ready)：過幾秒重讀 */
+export const mergePending = (o: Pick<GitLabOverview, "kind" | "state" | "draft" | "detailed_merge_status">): boolean =>
+  o.kind === "mr" && o.state === "opened" && !o.draft && ["checking", "unchecked", "preparing"].includes(o.detailed_merge_status ?? "");
+
+/** 變更分頁中一個檔案沒有 diff 時的說明；有 diff 時為 null */
+export function emptyDiff(c: { diff: string; collapsed?: boolean; truncated?: boolean }): string | null {
+  if (c.diff !== "") return null;
+  return c.collapsed || c.truncated ? "內容過大，GitLab 沒有提供" : "沒有內容差異 (例如只改檔名，或二進位檔)";
+}
+
 /** 未解決的討論數 (可解決且未解決的討論串) */
 export function unresolved(o: GitLabOverview): number {
   return o.discussions.filter((d) => d.resolvable === true && d.resolved === false).length;
 }
 
-/** 分支名稱：以前綴開頭、之後至少一個字元；git 的規則 (簡化，最後由 core 與 oberon 確認) */
-export function branchOk(branch: string, prefix: string): boolean {
-  if (prefix === "" || !branch.startsWith(prefix) || branch.length <= prefix.length || branch.length > 255) return false;
-  if (/[\s~^:?*[\\\x00-\x1f\x7f]/.test(branch) || branch.includes("..") || branch.includes("@{") || branch.includes("//")) return false;
-  return !branch.endsWith("/") && !branch.endsWith(".") && !branch.endsWith(".lock") && !branch.split("/").some((p) => p.startsWith("."));
+/** 分支名稱 (同 proto 的 check_branch)：以前綴開頭、之後至少一個字元；只能用英數與 - _ . / */
+export function checkBranch(branch: string, prefix: string): Check {
+  if (prefix === "" || !branch.startsWith(prefix) || branch.length <= prefix.length) return `需以 ${prefix} 開頭，後面至少一個字元`;
+  if (branch.length > 255) return "最多 255 個字元";
+  if (!/^[A-Za-z0-9_./-]+$/.test(branch)) return "只能用英數與 - _ . /";
+  if (/^[-/.]|[/.]$|\.lock$|\.\.|\/[/.-]/.test(branch)) return "不可有 .. 或 //，每一段不可以 - 或 . 開頭，結尾不可為 / . 或 .lock";
+  return null;
 }
 
 /** Issue 建立分支的預設名稱：`<前綴><iid>-<標題的 slug>` (最多 60 字元) */

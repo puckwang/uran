@@ -675,6 +675,15 @@ pub struct AgentFile {
     pub base: Sha256Hex,
 }
 
+/// `agents.file` 的結果：存好的內容在頁面上的樣子 (遮蔽秘密與隱藏字元) 與它的 SHA-256，
+/// 頁面以它當作下一次儲存的 `base`，不必等重新讀取
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentFileSaved {
+    pub text: String,
+    pub sha256: Sha256Hex,
+}
+
 /// SHA-256：64 個小寫 hex (位元組完全相等比對，不接受大寫或其他長度)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
@@ -728,7 +737,12 @@ pub struct EnvironmentSave {
     pub lifecycle: String,
     #[serde(deserialize_with = "bounded::<_, 5, 1440>")]
     pub idle_minutes: u16,
-    pub memory: Document<MAX_DOCUMENT>,
+    /// Environment 的 CLAUDE.md；省略時不變
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Document<MAX_DOCUMENT>>,
+    /// 新增：同名的已存在時拒絕，不覆寫
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub create: bool,
 }
 
 /// `tasks.mr`：由既有的 MR 或 Issue 建立任務 (amend 任務；review 的結論可放在內文)
@@ -1255,6 +1269,38 @@ pub struct AutoWaiting {
     pub origin: Option<TaskOrigin>,
 }
 
+/// 處理中 (claimed) 但沒有任務回合的任務：Thread 的任務、在對話或 `uran agent` 的 session 中接手的任務
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AutoActive {
+    pub task_id: u64,
+    pub title: String,
+    pub agent: String,
+    /// 在對話 (含 Thread) 中處理的為對話的狀態 (`running`、`waiting`、`idle`、`review`、`failed`) 或 `queued` (回合已排入)；
+    /// 其他為 `session` (接手的 session 還在執行) 或 `stuck` (沒有)
+    #[serde(deserialize_with = "active_state")]
+    pub state: String,
+    /// 處理它的對話 (Thread，或接手它的對話)
+    pub chat_id: Option<String>,
+    pub origin: Option<TaskOrigin>,
+}
+
+pub const ACTIVE_STATES: [&str; 8] = [
+    "queued", "running", "waiting", "idle", "review", "failed", "session", "stuck",
+];
+
+fn active_state<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    if ACTIVE_STATES.contains(&s.as_str()) {
+        Ok(s)
+    } else {
+        Err(serde::de::Error::custom("unknown active state"))
+    }
+}
+
+/// `auto.status` 列出的處理中任務的上限
+pub const MAX_AUTO_ACTIVE: usize = 100;
+
 /// `auto.status` 列出的等待中任務的上限
 pub const MAX_AUTO_WAITING: usize = 100;
 
@@ -1271,6 +1317,12 @@ pub struct AutoStatusView {
     pub waiting: Vec<AutoWaiting>,
     /// 等待中的任務總數 (大於 `waiting` 的筆數時為截斷)
     pub waiting_total: u64,
+    /// 處理中但沒有任務回合的任務 (最多 [`MAX_AUTO_ACTIVE`] 筆)
+    #[serde(default)]
+    pub active: Vec<AutoActive>,
+    /// 上一項的總數 (大於 `active` 的筆數時為截斷)
+    #[serde(default)]
+    pub active_total: u64,
     /// 最近的執行 (新的在前)
     pub history: Vec<AutoRunView>,
     /// 最近結束的任務 (完成序列；新的在前，最多 [`MAX_FINISHED`] 筆)：不論由 Auto、對話或 session 完成
@@ -1654,6 +1706,9 @@ pub struct ForwardView {
     /// 轉送內建 PostgreSQL (`environment` 為空字串)
     #[serde(default)]
     pub db: bool,
+    /// 永久轉送還沒開始時，最近一次失敗的原因
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// `forward.ports`：Environment 容器內正在 listen 的 TCP port

@@ -166,7 +166,7 @@ mod tests {
                     .await;
             }
         });
-        let client = crate::upstream::client(None).unwrap();
+        let client = crate::upstream::client(None, true).unwrap();
         let ok = client.get(format!("http://127.0.0.1:{port}/")).send().await.unwrap();
         assert_eq!(ok.status(), 200);
         for host in ["localhost", "LOCALHOST", "localhost."] {

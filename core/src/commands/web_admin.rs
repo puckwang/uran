@@ -49,12 +49,15 @@ pub fn category_of(event: &str) -> Category {
     }
 }
 
-/// 來源：`via=web` 或 `web_*` 事件為 WebUI；actor 不是 `user` 的任務轉換 (agent、auto、GitLab) 為 daemon；其他為 CLI
+/// 來源：`via` 為 `web` 或 `web_*` 事件為 WebUI；`via` 為 `agent`、`mcp` (agent 自己做的)、`daemon`，或 actor 不是 `user` 的任務轉換 (agent、auto、GitLab) 為 daemon；其他為 CLI
 pub fn origin_of(obj: &serde_json::Map<String, Value>) -> Origin {
     let s = |k: &str| obj.get(k).and_then(Value::as_str).unwrap_or_default();
     if s("via") == "web" || s("event").starts_with("web_") {
         Origin::Web
-    } else if (s("event") == "task" && s("actor") != "user") || category_of(s("event")) == Category::Gitlab {
+    } else if matches!(s("via"), "agent" | "mcp" | "daemon")
+        || (s("event") == "task" && s("actor") != "user")
+        || category_of(s("event")) == Category::Gitlab
+    {
         Origin::Daemon
     } else {
         Origin::Cli
@@ -216,6 +219,9 @@ fn image_created(ctx: &Context) -> Option<i64> {
     v
 }
 
+/// 通知列入待處理多久
+const NOTICE_ALERT_MS: i64 = 86_400_000;
+
 pub(super) fn pending(ctx: &Context) -> OpResult {
     let cfg = load_cfg(ctx)?;
     let now = time::now_ms();
@@ -284,6 +290,13 @@ pub(super) fn pending(ctx: &Context) -> OpResult {
             .ok()
             .and_then(|l| l.values().filter_map(|x| time::parse_rfc3339(&x.at)).max()),
     );
+    // 要管理者注意的通知 (秘密已推送、批次分派暫停等)：最近 24 小時內的 (同鈴鐺略過的期間)
+    let notices = Store::open(&ctx.home)
+        .and_then(|s| s.notices_alert(now - NOTICE_ALERT_MS))
+        .map_err(internal)?;
+    if let Some((n, at)) = notices {
+        push("notices", n, Some(at));
+    }
     // agent 的提問 (`ask_human`)：問題沒有期限，任務保留到有人回答
     let questions = Store::open(&ctx.home)
         .and_then(|s| s.open_questions())
@@ -462,6 +475,9 @@ fn candidates(
         .collect())
 }
 
+/// 審查時最多列出幾個略過的名稱
+const MAX_SKIPPED: usize = 50;
+
 /// 學到的套件與它們的彙整 (版本、次數、時間、來源 Environment、疑似 typosquat)
 pub(super) fn learn_review(ctx: &Context, mask: &Masker, actor: &Username) -> OpResult {
     let (_g, _lock, cfg) = write_lock(ctx)?;
@@ -473,9 +489,17 @@ pub(super) fn learn_review(ctx: &Context, mask: &Masker, actor: &Username) -> Op
             json!({"key": "package.learn", "op": "end", "reason": "expired"}),
         )?;
     }
-    let found = learn::web_candidate_details(&fresh(ctx, cfg.clone())).map_err(safe)?;
-    to_value(
-        found
+    let review = learn::web_candidate_details(&fresh(ctx, cfg.clone())).map_err(safe)?;
+    to_value(uran_web_proto::wire::LearnReview {
+        truncated: review.truncated,
+        skipped: review
+            .skipped
+            .iter()
+            .take(MAX_SKIPPED)
+            .map(|s| mask.field(s).chars().take(300).collect())
+            .collect(),
+        items: review
+            .items
             .into_iter()
             .map(|c| uran_web_proto::wire::LearnCandidate {
                 ecosystem: policy::proto_ecosystem(c.ecosystem),
@@ -487,8 +511,8 @@ pub(super) fn learn_review(ctx: &Context, mask: &Masker, actor: &Username) -> Op
                 clients: c.clients,
                 similar_to: c.similar_to,
             })
-            .collect::<Vec<_>>(),
-    )
+            .collect(),
+    })
 }
 
 /// 勾選的套件必須都在這次學習到的清單中 (不能藉此加入其他套件)；全部加入後結束審查。
@@ -531,7 +555,7 @@ pub(super) fn learn_apply(ctx: &Context, actor: &Username, a: &LearnApply) -> Op
             cfg,
             actor,
             Service::Portia,
-            json!({"key": "package.learn", "op": "review", "added": added}),
+            json!({"key": "package.learn", "op": "review", "added": added, "loosening": !added.is_empty()}),
             |cfg| {
                 for (e, n) in &picked {
                     let list = policy::allowlist_mut(cfg, *e);
@@ -672,6 +696,36 @@ mod tests {
         assert_eq!(raw, json!({"kind": "migration", "count": 1, "at_ms": null}));
     }
 
+    /// 要管理者注意的通知列入待處理 (數量與最新的時間)；其他通知、已讀的與 24 小時前的不列
+    #[test]
+    fn pending_lists_recent_notices_that_need_attention() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
+        let ctx = Context::for_test(home, crate::config::Config::default());
+        let item = || -> Option<Value> {
+            let v = pending(&ctx).unwrap();
+            v.as_array().unwrap().iter().find(|p| p["kind"] == "notices").cloned()
+        };
+        let s = Store::open(&ctx.home).unwrap();
+        for kind in ["action", "rule", "parent", "grant", "draft"] {
+            s.notice_add("dev", kind, "x", None).unwrap();
+        }
+        assert!(item().is_none());
+        let before = time::now_ms();
+        for kind in crate::tasks::ALERT_NOTICES {
+            s.notice_add("dev", kind, "x", None).unwrap();
+        }
+        let got = item().unwrap();
+        assert_eq!(got["count"], 5);
+        assert!(got["at_ms"].as_i64().unwrap() >= before);
+        assert!(
+            s.notices_alert(time::now_ms()).unwrap().is_none(),
+            "older than the window"
+        );
+        s.notices_seen(i64::MAX).unwrap();
+        assert!(item().is_none(), "read");
+    }
+
     /// 有 bot 的 draft note 待送出：任務取消後也列出 (不自動刪除)；處理後 (刪除、GitLab 上已不存在) 消失
     #[test]
     fn pending_lists_drafts_waiting_to_be_published() {
@@ -782,6 +836,18 @@ mod tests {
             Origin::Daemon
         );
         assert_eq!(origin_of(&obj(json!({"event":"task","actor":"user"}))), Origin::Cli);
+        // agent 與 daemon 自己做的變更不算使用者在 CLI 做的
+        for (event, via) in [("settings_changed", "mcp"), ("mirror", "daemon"), ("chat", "agent")] {
+            assert_eq!(
+                origin_of(&obj(json!({"event": event, "via": via}))),
+                Origin::Daemon,
+                "{via}"
+            );
+        }
+        assert_eq!(
+            origin_of(&obj(json!({"event":"settings_changed","via":"cli"}))),
+            Origin::Cli
+        );
         assert_eq!(
             origin_of(&obj(json!({"event":"settings_changed","via":"WEB"}))),
             Origin::Cli

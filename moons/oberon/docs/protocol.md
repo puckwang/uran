@@ -8,6 +8,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - 已有連線時，新的連線直接關閉
 - **格式**：一行一個 JSON，每行上限 1 MiB
     - 超過、非 UTF-8 或格式錯誤就中斷連線
+    - oberon 的結果超過上限時改回錯誤 `the result is too large`，不中斷
 - **開始**：core 先送 `init`
     - 連線中斷時，oberon 丟棄設定與 token，等下一次 `init`
 - **每個 op**：以 GitLab API 重新確認專案在範圍內：id、路徑或群組，且不在排除的專案與群組
@@ -20,12 +21,15 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 - **core → oberon 請求**：`{"id":N,"op":"…","args":{…}}`
 - **oberon → core 回覆**：`{"id":N,"ok":true,"result":…}` 或 `{"id":N,"ok":false,"error":"…"}`
     - `comment` 的錯誤確定沒有改動 GitLab 時加上 `"retry":true` (core 稍後重試)：未初始化，或 GitLab 的錯誤以 `not sent: ` 開頭
-    - 寫入的 op (`comment`、`review`、`resolve_thread`、`drafts`、`draft_publish`、`draft_delete`、`issue_update`、`mr_update`、`create_mr`) 中所有 API 呼叫共用一個 45 秒的總期限
+    - `mr_info`、`issue_info` 失敗時，core 以錯誤為 `not initialized` 或以 `not sent: ` 開頭判斷是暫時的，稍後再讀
+    - 寫入的 op (`comment`、`review`、`resolve_thread`、`drafts`、`draft_publish`、`draft_delete`、`issue_update`、`mr_update`、`create_mr`、`web_update`、帶 `reply` 的 `set_state`) 中所有 API 呼叫共用一個 45 秒的總期限
+    - 不帶 `reply` 的 `set_state` 為 20 秒 (core 只等 30 秒)
 - **oberon → core 事件**：`{"event":"new_task","seq":S,"task":{…}}`
     - `{"event":"poll","report":{…}}`
     - `{"event":"api","calls":[…],"dropped":N}`
     - `poll`、`api` 不需確認
 - **core → oberon 確認**：`{"ack":S,"ok":true|false,"state":…,"reply":…}`
+    - `existing: true`：core 之前就有這個任務 (oberon 重建後重送)，不計入 label 觸發每小時的額度
     - `state` 為任務的狀態 label，省略為 `queued`
     - `reply` 為 core 的固定通知，選用
     - 該 thread (或 MR、Issue) 最新的留言已是 bot 在 10 分鐘內發的同樣內容時不再發出 (上次的確認逾時後重送)
@@ -43,7 +47,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `mr`、`issue`：`label`、`allow_untrusted_creators`、`trigger_users`、`trusted_users`、`triggers` (省略時全部開啟)
         - `trigger_users`、`trusted_users` 選用，設定時取代全域的名單 (空清單為這一類沒有人)
     - 名單各最多 100 個 username，可以是空的
-    - `keep_repo_claude`：`claude_md`、`claude_dir`、`mcp`
+    - `keep_repo_claude`：`claude_md`、`claude_rules`、`claude_dir`、`mcp`
     - `poll_secs`：60..3600
     - `poll`：選用，輪詢 To-Do 與觸發 label；省略為 `false` (不輪詢，GitLab 的請求照常)
     - `since`、`internal_notes`、`state_labels`
@@ -65,11 +69,15 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - core 的預設為 `gitlab/<group>/<project>/-/mr-<iid>/repo`
     - `result`：`path`、`context`：agent 容器內的路徑
         - MR 另有容器內路徑 `repo`、`head`、`created`
-        - `created: false`：已存在的同一個專案的 repo，沒有改動
+        - `created: false`：已存在的同一個專案的 repo，工作目錄不動，只補仍是空目錄的 submodule
+        - `submodules` (`rel`、`repo`、`project_id`、`project`、`head`)：已取得的 submodule；`skipped_submodules` (`path`、`reason`)：略過的；沒有時省略
 - `fetch_discussion` (同 `checkout`，不帶 `repo`)：必須已 checkout
     - `include_untrusted`
     - `result`：`discussion`：`DISCUSSION.md`
         - `untrusted`：`CONTEXT-untrusted.md`，`include_untrusted` 時
+- `mirror_remove` (`project_id`)：刪除這個專案的 mirror (持有它的鎖)；有沒有 repo 使用由 core 檢查
+    - `result`：`removed`：`false` 為本來就沒有
+    - 不是 oberon 建立的、10 分鐘內 fetch 過的拒絕
 - `resolve_project` (`project`)：id 或 `group/project`
     - `purpose`：選用，`link` 或 `read_mr`
         - `read_mr`：範圍外但 bot 看得到、未排除的專案也可以 (core 依 `gitlab.read_mr_out_of_scope` 決定是否核准)，回傳正規的 id 與路徑；需要 `allow.review_mr`
@@ -79,8 +87,8 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 - `clone` (`agent`、`project_id`)
     - `repo`：同 `checkout`
         - core 的預設為 `gitlab/<group>/<project>/-/repo`
-    - `result`：`project_id`、`project`、`branch`、`repo`、`head`、`created`
-        - 預設分支交付到 `repo`，處理同 `checkout` 的 MR，沒有 `CONTEXT.md`
+    - `result`：`project_id`、`project`、`branch`、`repo`、`head`、`created`，有 submodule 時另有 `submodules`、`skipped_submodules`
+        - 預設分支交付到 `repo`，處理同 `checkout` 的 MR，沒有 `CONTEXT.md`；`repo` 也可以是空目錄
 - `mr_info` (`project`)：id 或 `group/project`
     - `iid`
     - `result`：`project_id`、`path`、`iid`、`state`
@@ -129,7 +137,8 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 - `read_threads` (`kind`、`project_id`、`iid`)：任務的 MR 或 Issue
     - `note_offset`：選用，只回 `offset` 那一個討論串、從第 `note_offset` 則留言起 (用於前一頁標示 `next_note_offset` 的討論串)
     - `offset`：選用，討論串的起點 (從 0 起算)。`read_threads`、`read_issue`、`mr_versions`、`read_reports`、`search_code` 都分頁：一頁約 24 KiB (JSON 長度，至少一項)，`next_offset` 為下一頁的起點，最後一頁為 `null`
-    - `result`：`total`、`threads`：非系統留言的討論串 (`index` 為序號)、`next_offset`；`truncated` 在內容因上限截斷 (每則 8 KiB；一個討論串超過一頁時只留前面的留言) 或達 500 筆時為 `true`
+    - 機密 Issue (或沒有 `confidential` 欄位) 拒絕；Issue 的 internal note 不列出
+    - `result`：`total`、`threads`：非系統留言的討論串 (`index` 為序號)、`next_offset`；`truncated` 在內容因上限截斷 (每則 8 KiB；一個討論串超過一頁時只留前面的留言) 或達 500 筆時為 `true`；超過 500 筆時保留最新的
         - `discussion_id`：hex，不合法時 `null`
         - `by_bot`：第一則留言是 `bot_username`
         - 一頁放不下的討論串：`note_offset` (這頁的第一則)、`omitted_notes` (略過的則數)、`next_note_offset` (其餘留言的起點，沒有時 `null`)
@@ -147,6 +156,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `result`：都不給：`versions` (`id`、`head_sha`、`base_sha`、`created_at`)、`truncated`
         - 都給：兩個版本必須是這個 MR 的，回傳 `from`、`to` (head SHA)、`file_count`、`diffs`、`next_offset`、`truncated`
         - `diffs` 為 `repository/compare` 的 `straight=true` (兩個 head 直接比較)，每個檔案 ≤ 16 KiB
+        - GitLab 比對逾時 (`compare_timeout`) 時 `truncated` 為 `true`，另有 `note` 說明
         - 需要 `allow.review_mr`
 - `read_issue` (`project`、`iid`)：範圍內的 Issue
     - `offset`：選用，留言的起點
@@ -161,6 +171,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - `pipeline`、`tests` (`total`、`success`、`failed`、`skipped`、`error`)、`suites` (最多 100 個、合計約 8 KiB) 只在 `offset` 為 0 時
         - `failure_count`、`failures`：`failed` 或 `error` 的測試，`output` ≤ 2 KiB；`next_offset`
         - 來源為 pipeline 的 `test_report`
+        - pipeline 在 fork 執行 (`project_id` 不同) 時不讀 report：只有 `pipeline` 與說明的 `note`
         - 需要 `allow.review_mr`
 - `search_code` (`project`、`query`)：`query` 2..=200 字元，不可有控制字元
     - `offset`：選用，結果的起點
@@ -208,7 +219,8 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - 再 `POST …/draft_notes` 帶 `note`，之後 `POST …/draft_notes/bulk_publish`
         - `bulk_publish` 帶 `{"reviewer_state": "reviewed"}`：送出審查並把 bot 的 reviewer 狀態設為 Reviewed
         - bot 不是 reviewer 時，GitLab 忽略這個欄位
-        - 送出失敗時 `DELETE` 剛建立的 draft，回傳錯誤
+        - 送出失敗時 `DELETE` 剛建立的 draft，回傳錯誤；建立 draft 失敗或 draft 已刪除時什麼都沒有公開，不標示 `may have been applied`
+        - 送出的結果不明 (5xx、逾時) 而 draft 已不存在：視為已送出，回傳成功
         - `keep_drafts: true` (`gitlab.mr.comment_draft`)：已有 draft 時拒絕，不刪除 (等使用者送出或刪除)
         - 這時不 `bulk_publish`：只以 `PUT …/draft_notes/:draft_note_id/publish` 送出剛建立的那一則
         - 之後 agent 並行建立的 draft 不會一起送出；不設 reviewer 狀態
@@ -233,7 +245,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `state`：`queued`、`awaiting-approval`、`reviewing`、`working`、`done`、`needs-human`、`cancelled`、`declined`、`expired`、`skipped`
     - `reply`：選用，core 的固定通知，需要 `allow.comment`
         - bot 已發過同樣的內容時不再發
-    - `reply_to`：選用
+    - `reply_to`：選用；確定沒有送出時 (找不到 thread、GitLab 拒絕) 另發一則，可能已送出 (5xx、逾時) 時回傳錯誤
     - `result`：`state`
         - `state_labels` 開啟時加上 `agent::<state>`、移除其他 `agent::` label
         - 範圍內才可以
@@ -247,7 +259,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `add_reviewers`、`remove_reviewers`：合計 1..=10
         - 加入的只能是 MR 的觸發者、信任的使用者或 bot，oberon 再檢查一次
         - 需要 `allow.mr_update`
-    - `result`：`reviewers`：設定後的人數
+    - `result`：`reviewers`：設定後的人數；GitLab 回應的人與送出的不同時為錯誤
         - 保留其他既有的 reviewer
 - `push` (`agent`、`project_id`、`branch`)
     - `repo`：agent 資料夾內的相對路徑，core 確認是這個 agent 登記的 repo
@@ -258,10 +270,13 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `expect_head`：選用
     - `allow_force`：選用，不是 fast-forward 也 push
     - `expect_replaces`：選用，核准時 GitLab 上的分支，不同就拒絕
-    - `allow_foreign`：選用，使用者已核准推到別人開的 MR 的來源分支
+    - `allow_foreign`：選用，使用者已核准 (或設定為允許) 推到別人的分支
+    - `own_head`：選用，uran 建立的分支最後一次由 uran 推上的 commit (core 的紀錄)；格式不對時忽略
+    - `confirm`：選用，每次 push 都要核准 (`gitlab.approval.push = "ask"`)
+    - `notify_shapes`：選用，key 形狀只通知不擋下 (`gitlab.push_key_shapes = "notify"`)；已設定的秘密照樣擋下
     - `result`：見下表
 - `create_mr` (`project_id`、`title`)
-    - `branch`：bot 前綴、已存在
+    - `branch`：已存在於 GitLab，不可是預設分支；名稱不限前綴，規則見 [push 的分支](../../../docs/gitlab/README.md#push-的分支)
         - 有別人開的開啟中 MR 時拒絕
         - bot 已開過同一個目標的 MR 時回傳它 (`existing: true`)，不再建立；目標不同時拒絕
     - `target_branch`：選用，預設為預設分支
@@ -274,7 +289,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | 情況 | result |
 |---|---|
 | 已 push | `branch`、`head`、`commits`、`new_branch`、`ci_files`、`forced` |
-| 遠端分支已是同一個 commit (前一次 push 已完成) | 同上，`commits: 0`、`up_to_date: true`，不推送 |
+| 遠端分支已是同一個 commit (前一次 push 已完成) | 同上，`commits: 0`、`up_to_date: true`，不推送 (每次 push 都要核准時也不需核准；別人的分支沒有核准時為錯誤) |
 | 含秘密或 key 形狀，不 push | `needs_approval`、`reasons: ["secret"]`、`head`、`secret_hits` (最多 20 處，見下) |
 | 需要核准，不 push | `needs_approval`、`reasons`、`head`、`commits`、`bytes`、`ci_files`、`ci_primary` |
 | | `replaces`：force 時被覆蓋的 commit，否則 `null` |
@@ -282,10 +297,11 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 
 `secret_hits` 的每一處 (不含秘密或該行的內容)：
 
-- `section`：`diff` 最終差異、`commit` 某個 commit 的差異、`message` commit 訊息與作者
+- `section`：`diff` 最終差異、`commit` 某個 commit 的差異、`message` commit 訊息與 header (含作者)、`branch` 分支名稱
 - `commit`：`commit`、`message` 時的 commit
-- `file`、`line`：新版本的路徑 (git 的寫法) 與行號，`message` 時沒有
+- `file`、`line`：新版本的路徑 (git 的寫法) 與行號，`message`、`branch` 時沒有；秘密在路徑本身時 `file` 固定為 `(a path that contains a secret)`，沒有 `line`
 - `kind`：`secret` 或 key 形狀的前綴 (`glpat-`、`PRIVATE KEY` 等)
+- `merge`：`section` 為 `commit` 且是 merge commit 時為 `true` (內容可能來自併入的分支)，否則沒有
 - `digest`：`secret` 時命中的 `secret_digests` 索引，core 換成秘密的名稱，只給管理者
 
 - `ci`：改到 CI 且 `allow_ci = false`
@@ -294,10 +310,10 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - 核准後的絕對上限 5000 個 commit、500 MB
 - `force`：既有分支不是祖先、分支符合 `force_push_branches`，且 `allow_force = false`
     - 不符合 pattern 時直接拒絕
-- `foreign`：分支有不是 bot 開的開啟中 MR，且 `allow_foreign = false`
+- `foreign`：別人的分支，且 `allow_foreign = false`：有不是 bot 開的開啟中 MR，或已存在、不在 `branch_prefix` 與 `extra_branch_prefixes` 內、也不是 uran 最後推上的 commit
     - 限同一個專案的來源分支
-    - fork 的 MR、不合法的作者名稱直接拒絕
-    - 這時不要求 `branch_prefix`，仍不可是預設分支
+    - 來源專案明確不同 (fork) 的 MR 不算；判斷不出來源專案、作者名稱不合法時直接拒絕
+    - 仍不可是預設分支
 
 `ci_primary` 是 `ci_files` 中的 CI 設定本身，core 排在核准摘要最前面。根設定在前，其次是 `.gitlab-ci.yml` 與 `local:` 引用的檔案。根設定指自訂的 `ci_config_path` 或 `.gitlab-ci.yml`。
 
@@ -306,14 +322,19 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 [GitLab 頁](../../../docs/web/gitlab.md)用。範圍檢查同 `resolve_project`，機密 Issue 拒絕，不檢查 `allow.*`。文字清除控制字元，上限同 GitLab 頁的文件。
 
 - `web_list` (`kind`、`project`、`state`、`search`、`labels`、`author`、`page`)：每頁 50 筆
+    - 整頁都在範圍外時往下讀，最多 5 頁；`next_page` 為實際讀到的下一頁
     - `result`：`items` (`project_id`、`path`、`iid`、`title`、`state`、`author`、`created_at`、`updated_at`、`labels`、`user_notes_count`、`web_url`；MR 另有 `draft`、`sha`)、`page`、`next_page`
 - `web_item` (`kind`、`project_id`、`iid`、`section`、`page`、`search`)：`section` 為 `overview`、`commits`、`pipelines`、`changes`、`labels`；結果帶專案的 `path` (core 再確認範圍)
     - `labels`：專案可用的 label (含上層群組的) 的名稱、顏色、說明，最多 200 個；`search` (1..=100 字元) 只取符合的，`more` 表示可能還有更多
     - `overview`：描述、屬性 (assignee、reviewer、label、milestone、到期日)、討論串 (`discussion_id`、`resolvable`、`resolved`、留言的 `note_id`、`author`、`created_at`、`body`、`internal`、`file`、`line`)；MR 另有 `source_branch`、`target_branch`、`sha`、`detailed_merge_status`、`head_pipeline`、核准數與核准者、`force_remove_source_branch`
+        - `description_stripped`：描述有不可見的字元被移除 (例如組合 emoji 的 ZWJ)；以這份描述 `edit` 會從 GitLab 移除它們
+    - `pipelines`：`jobs` 最多 100 個，`jobs_more` 表示可能還有更多；在 fork 執行的 pipeline 標 `fork`，不讀它的 job，`retry_pipeline` 也拒絕
 - `web_mine` (`tab`)：`review`、`mine`、`assigned`、`mention`，每個最多 50 筆，欄位同 `web_list`
     - `mention`：bot 的 To-Do (`pending` 與 `done`)，`action` 為 `mentioned`、`directly_addressed`，最近 30 天
 - `web_watch` (`items`：1..=200 個 `{kind, project_id, iid}`)：每項的專案 `path`、`title`、`updated_at`、`user_notes_count`、`state`、MR 的 `sha` 與 `head_pipeline` 狀態；不存在、範圍外或機密的標 `gone`
+    - 專案的 MR、Issue 讀不到 (403，或清單 404) 時不回傳它的項目；其他專案照常
 - `web_update` (`kind`、`project_id`、`iid`、`action`、參數)：`action` 與參數同 GitLab 頁的 `POST /api/gitlab/update`
+    - `merge` 失敗時重讀 MR：已 merge 且 HEAD 等於 `sha` 時視為成功
     - `comment`、`edit` 的內容由 core 清洗後交來，oberon 不再改寫
     - `approve`、`unapprove`、`merge` 帶 `sha`，GitLab 的 MR HEAD 不同時拒絕
     - `merge`：`detailed_merge_status` 不是 `mergeable` 時拒絕，不送出

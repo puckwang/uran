@@ -10,6 +10,7 @@ uran 只有一個 binary。compose、預設設定與各容器的原始碼都內�
     - Podman 不支援 podman-compose，設定見下方
 - **資源**：agent 容器預設 8 GB 記憶體、4 個 CPU
     - 調整見 [`agent.memory`、`agent.cpus`](configuration.md#agent-容器)
+    - 容器引擎的 VM 記憶體要大於 `agent.memory`，否則負載高時 agent 的程序會被 VM 終止
 - **Claude**：Anthropic API key 或 claude.ai 帳號
 
 建置 image 時會連線下列網站。之後執行時，agent 只連得到白名單內的網站，見 [security.md](security.md#信任邊界)。
@@ -19,8 +20,9 @@ uran 只有一個 binary。compose、預設設定與各容器的原始碼都內�
 | `docker.io` | base image |
 | crates.io | 編譯衛星的 Rust 相依 |
 | Alpine、Ubuntu 套件庫 | 系統套件 |
-| `registry.npmjs.org` | Claude Code、Playwright、程式分析工具 |
-| `cdn.playwright.dev` | Chromium |
+| `registry.npmjs.org` | Claude Code、Playwright、程式分析工具；啟用 WebUI 時另有前端的建置工具 |
+| `cdn.playwright.dev`，連不到時改用 `playwright.download.prss.microsoft.com` | Chromium |
+| `api.nuget.org` | C# 的 language server，只在 `agent.lsp` 含 `csharp` 時 |
 
 ## 準備容器引擎
 
@@ -28,6 +30,14 @@ uran 只有一個 binary。compose、預設設定與各容器的原始碼都內�
 |---|---|
 | Docker | 啟動 Docker Desktop 或其他 Docker 服務 |
 | Podman | 啟動 Podman machine，再把 compose provider 設為 Docker Compose |
+
+VM 的記憶體：Docker Desktop 在 Settings > Resources 調整。Podman 用下列指令，單位為 MiB：
+
+```sh
+podman machine stop
+podman machine set --memory 10240
+podman machine start
+```
 
 Podman 的 compose provider：
 
@@ -43,7 +53,7 @@ podman compose version   # 應顯示 Docker Compose version …
 ```
 
 - 執行中重建 `~/.uran` 或 workspace 後，要重啟 Podman machine，見 [CLI](cli/README.md#podman)。
-- 兩種引擎都在時，uran 優先用 Podman。要固定用 Docker 時執行 `uran config set engine docker`。
+- 兩種引擎都在時，uran 優先用 Podman；啟動過後沿用同一個，直到 `uran down`。要固定用 Docker 時執行 `uran config set engine docker`；已用另一個引擎啟動過時，先 `uran down`。
 - 偵測規則見 [CLI](cli/README.md#共通行為)。
 
 ## 安裝 binary
@@ -105,7 +115,8 @@ uran status
 
 - **image**：內嵌內容有變的 image 自動重建
 - **core daemon**：自動重啟
-    - 任務回合仍在執行時不重啟，只警告
+    - 任務、對話或 Thread 的回合仍在執行時不重啟，只警告：回合結束後要再執行一次 `uran start`，否則 daemon 一直是舊版 (`uran status` 會標示)
+    - 設定或秘密也改變時照常重啟，並列出被中斷的回合數
 - **設定**：`settings.toml` 自動遷移，原檔先備份
     - 會放寬權限的遷移要 `uran config migrate --yes` 才套用，見 [configuration.md](configuration.md#設定遷移)
 

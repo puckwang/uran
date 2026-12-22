@@ -53,7 +53,8 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - MR 的大小由 core 判斷
     - MR 同一個 HEAD 只交出一次
     - 新 commit 穩定 10 分鐘後才交出
-    - 每小時最多 20 個
+    - 每小時最多 20 個；重新 `init` (同一個 GitLab) 時保留已成為任務的項目、這個計數與 commit 第一次看到的時間，舊項目不重新佔用額度，等待中的不從頭等
+    - 查過的項目 `updated_at` 沒變就不重查 label 事件；因額度用完而略過的，額度恢復後再查
 - **狀態 label**：`state_labels` 開啟時，依 core 的確認或 `set_state` 寫入 `agent::<state>`
     - 只限範圍內，並移除其他 `agent::` 狀態
     - core 的固定通知回在觸發的 thread，例如大 MR 被略過
@@ -73,12 +74,14 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - 已存在時逐項檢查
     - 建立時另寫 `fetch.prune=true`，不檢查：fetch 一律明確帶 `--prune`
     - agent 的 repo 以 alternates 借用物件，mirror 不刪除任何物件
-- **更新**：只在 MR 的 `checkout` 與 `clone` 時 fetch
+- **刪除**：先改名為 `.gone-<id>` 再刪；中途停止留下的，重試或下次啟動時清掉
+- **更新**：在 MR 的 `checkout`、`clone` 時與 [push 成功後](#push) fetch
     - 以[隔離的 git 設定](#checkout)、token 帶在環境變數
     - `+refs/heads/*:refs/heads/*`，MR 另加 `refs/merge-requests/<iid>/head`
     - 帶 `--prune`：上游已刪除的分支 ref 先刪除，只刪 ref，物件保留
     - 上游刪除 `feature` 後再推 `feature/x`，不會因 ref 的目錄、檔案衝突而失敗
     - 同一個 mirror 以 mutex 序列化，不同專案可同時
+- **中斷後的清理**：每次使用前 (持有同一個 mutex) 刪除上次中斷的 git 留下的 `objects/pack/tmp_*`、`.tmp-*`、`tmp_obj_*`、`*.lock`、`packed-refs.new`，不跟隨 symlink
 - **整理**：MR 的 fetch 後刪除已不是開啟中的 MR 的 `refs/merge-requests/<iid>/head` (只刪 ref；清單取得失敗或超過上限時不刪)
     - loose object ≥ 5000 或 pack ≥ 30 時，交付後在背景 `repack -a -d --keep-unreachable`，持有同一個 mutex；物件不刪除
 - **驗證**：fetch 後，MR 的 `refs/merge-requests/<iid>/head` 或 clone 的 `refs/heads/<預設分支>` 必須等於 GitLab 回報的 SHA
@@ -100,9 +103,10 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - `origin` 設為 `/mirrors/<id>.git`
     - fetch：`+refs/heads/*:refs/remotes/origin/*`、`+refs/merge-requests/*/head:refs/remotes/origin/merge-requests/*`
     - `fetch.prune=true`：agent 自己 `git fetch origin` 時，也刪除 mirror 已刪除的分支
+    - agent 的 `git fetch origin` 經 `git-remote-uran` 先以 `fetch_repo` 更新 mirror；`clone` 的權限不是允許時只讀目前的 mirror
     - 從 mirror fetch、sparse-checkout，以 detached checkout 目標 commit
     - `origin/HEAD` 指向目標分支
-    - 再複製到目的地
+    - 再複製到目的地同一層的 `.uran-partial-<雜湊>`，完成後才改名：途中被強制結束不會留下像是完整的 repo，殘留的暫存目錄在下次交付同一個路徑時刪除
     - 上層的 fd 在 fetch 前開啟並持有
     - 每個目錄 `mkdir` 後以 fd 開啟，每個檔案 `O_CREAT|O_EXCL`
     - 不覆寫既有的、不跟隨 symlink
@@ -131,9 +135,10 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - `.git/config` 不含任何憑證
 - **驗證**：HEAD 必須等於 GitLab 回報的 SHA：MR head 或預設分支
 - **repo 的 Claude 設定**：`keep_repo_claude` 以外的層，以 non-cone 的 sparse-checkout 排除
-    - `keep_repo_claude` 是 core 的 `gitlab.repo_claude.keep`，預設只保留 `claude_md`
+    - `keep_repo_claude` 是 core 的 `gitlab.repo_claude.keep`，預設保留 `claude_md`、`claude_rules`
     - `claude_md` 層：`CLAUDE.md`、`CLAUDE.local.md`
-    - `claude_dir` 層：`.claude/`
+    - `claude_rules` 層：`.claude/rules/`，只有這個資料夾；`.claude/` 底下的其他項目仍排除
+    - `claude_dir` 層：整個 `.claude/`
     - `mcp` 層：`.mcp.json`、`.claude.json`
     - 名稱不分大小寫，並比照 Unicode case folding：`ſ` 視為 `s`
     - 因為 workspace 可能在不分大小寫的檔案系統，像 macOS
@@ -161,6 +166,9 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - `CONTEXT-untrusted.md` 放不是觸發者或信任的使用者寫的內容，逐則標示
     - 建立者不受信任時的標題與描述、commit message 也放在 `CONTEXT-untrusted.md`
     - `CONTEXT-untrusted.md` 開頭警告是不可信內容
+- **Issue 的 internal note**：三個檔案都不寫入，只寫略過的則數
+    - 觸發的 thread 是 internal 時保留整個 thread；公開的 thread 內只保留觸發的那則
+- **順序**：留言依時間由舊到新，超過總量時先略過較舊的
 - **標記**：GitLab 使用者寫的內容以隨機標記包住
     - 內容中的同名標記先移除
     - 截斷描述與留言
@@ -182,27 +190,34 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - 對方只執行 `git-upload-pack`，不跑 hook
     - 我們的 `-c` 設定以 command scope 傳下去，蓋過對方的 repo 設定，如 hooksPath、fsmonitor
     - 不帶 token
-- **分支**：`branch_prefix` 或 `extra_branch_prefixes` 任一個開頭 (前綴之後至少一個字元)、合法的 ref、不是預設分支
+    - 新 repo 以 alternates 借用專案的 mirror (要是 oberon 建立的、沒有自己的 alternates)，從 GitLab 只下載 mirror 沒有的物件；基準的 ref 照樣從 GitLab 取得，檢查的範圍不變
+    - 沒有可借用的 mirror 時下載預設分支的整個歷史，要放得進 tmpfs (2 GB)
+- **分支**：合法的 ref、不是預設分支；新分支不限名稱
+    - 以 `branch_prefix` 或 `extra_branch_prefixes` 任一個開頭 (前綴之後至少一個字元)，或 GitLab 上仍是 uran 最後推上的 commit 的既有分支，視為 uran 的，直接推
+    - 其他既有分支是別人的：core 沒帶 `allow_foreign` 時回報 `needs_approval` 的 `foreign`
     - 已存在的分支受保護時一律拒絕
     - 依 `GET /repository/branches/:branch` 的 `protected`，Developer 讀得到
     - 沒有欄位時視為受保護
     - 不讀受保護分支的設定清單：那需要 Maintainer 權限
     - 新分支符合受保護的 pattern 時，由 GitLab 依權限判斷
-    - 分支有別人開的開啟中 MR 時，不要求 `branch_prefix`，但要：
+    - 分支有別人開的開啟中 MR 時，不論前綴都是別人的，另外要求：
     - 來源分支必須在同一個專案
-    - fork 拒絕：push 到這個專案不會更新那個 MR
+    - `source_project_id` 明確是其他專案 (fork) 的 MR 不算：只是同名，push 到這個專案不會更新它；`create_mr` 也一樣
+    - `source_project_id` 缺少、`null` 或 0 (例如 fork 已刪除) 時判斷不出來，拒絕，fail closed
     - 作者名稱合法、不是預設分支
     - 只能 fast-forward，不可 force push
-    - core 沒帶 `allow_foreign` 時回報 `needs_approval` 的 `foreign`
 - **內容**：既有分支必須是祖先
     - 例外：分支符合 `force_push_branches`
     - 沒帶 `allow_force` 時回報 `needs_approval` 的 `force`
     - force 時，比對與掃描的基準改為預設分支
     - 被覆蓋的 commit 與核准時的 `expect_replaces` 不同就拒絕
     - 超過 50 個 commit 或 50 MB 新物件時回報 `needs_approval`，上限見[協定](protocol.md#請求)
-    - 新增的行與 commit 訊息不可含秘密或 key 形狀：最終差異、每個 commit 的差異 (merge 以第一個 parent 為準)、每個 commit 的訊息與作者、committer 的名稱和 email 都掃描
+    - 新增的行與 commit 物件不可含秘密或 key 形狀：最終差異、每個 commit 的差異 (merge 以第一個 parent 為準)、每個 commit 的訊息與所有 header (含作者、committer) 都掃描
+        - commit 物件掃原始 bytes (`git cat-file --batch`)，另掃 git 依 `encoding` 轉成 UTF-8 的訊息與作者
+        - 宣告 UTF-8 以外的 `encoding`，或有讀不懂的 header 的 commit 拒絕：不能確定掃得完整
+    - 新增的路徑 (含空檔、空目錄) 與 GitLab 上還沒有的分支名稱不可含已設定的秘密；不看 key 形狀 (以 `-` 連接的長檔名會誤擋)，既有目錄的名稱不算
     - 中間 commit 加入又刪除的秘密也擋下 (會留在推上去的歷史)；`link_repo` 或空專案的第一次 push 掃描整段歷史
-    - 擋下時回報每處的位置與類別 (三段合計最多 20 處，不含內容)，core 據此告訴 agent 與管理者
+    - 擋下時回報每處的位置、類別與是否為 merge commit (合計最多 20 處，不含內容)，core 據此告訴 agent 與管理者
     - 以串流逐批掃描 (不整份載入記憶體)：單行超過 64 MiB 或合計超過 4 GiB 時拒絕
     - 推上去的每個 commit 中 Git LFS 管理的變更檔案 (`git check-attr --source=<該 commit> filter` 為 `lfs`，含子目錄的 `.gitattributes` 與巨集) 必須是 LFS pointer (spec v1，≤ 1024 bytes) 或空檔，否則拒絕：oberon 不上傳 LFS 物件 (中間 commit 放進原始內容也會留在歷史)；用到 LFS 的 commit 變更的路徑不是 UTF-8 時拒絕
     - 刪除的檔案不檢查；超過 2000 個時拒絕
@@ -232,9 +247,11 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 |---|---|
 | 429 | 任何 method 都重試 (GitLab 在處理前拒絕) |
 | 502、503、504 | 只重試 GET、HEAD、PUT、DELETE；POST 與送出 draft (`PUT …/publish`) 可能已處理 (留言、建立 MR、公開 draft)，不重試，錯誤標示 `may have been applied` |
-| 重試後的 404 | 送出 draft 在 429 之後重試得到 404：可能已送出，錯誤標示 `may have been applied` |
+| 寫入的結果不明 | 請求送出後逾時或中斷、其他 5xx、回應讀不完或格式不對：不重試，錯誤標示 `may have been applied` |
+| 重試後的 404 | 送出 draft 在 429 之後、其他寫入在 5xx 之後重試得到 404：可能已處理，錯誤標示 `may have been applied`；刪除 draft 時視為已刪除 |
 | 等待 | 依 `Retry-After` (秒)，沒有時 1、2 秒；最多重試 2 次、合計 5 秒 |
 | 總期限 | 寫入的控制請求 (`comment`、`review`、`draft_publish` 等) 內所有 API 呼叫的請求 (每次最多 30 秒) 與等待合計 45 秒，其他的每次呼叫 45 秒；小於 core 的留言逾時 60 秒 |
+| 回應大小 | 一個 JSON 回應最多 64 MiB，超過時錯誤 |
 | | 期限到時中止請求、不再重試：core 放棄等待後，oberon 不會再送出 |
 | 超過上限 | 錯誤訊息標示 `retryable` 與 `Retry-After` |
 | 確定沒送出 | 錯誤以 `not sent: ` 開頭：429、送出前期限已到、連線沒建立 (connection refused 等)、讀取 (GET、HEAD) 的失敗；寫入在 5xx 後重試過的不算 |
@@ -274,6 +291,12 @@ github.com ◀─ egress-github (只放行 github.com) ◀─ oberon-github ─�
 
 ## 已知限制
 
+- **分支名稱**：只處理 ASCII 英數與 `-_./` 的名稱 (`valid_branch`)：預設分支、MR 的目標分支、要 push 的分支是其他名稱 (例如含 `+`、`#`、`@` 或中文) 時拒絕，錯誤附上名稱
+- **檔名**：checkout 的檔名必須是 UTF-8，錯誤附上跳脫後的路徑
+- **不分大小寫的主機檔案系統** (macOS 預設)：只差大小寫的分支或檔案不能 checkout、clone，錯誤列出名稱
+- **submodule**：只取分支可達的 commit，只有 tag 可達的略過 (留下空目錄，git 不視為刪除)；repo 已存在時補的是 GitLab 目前 HEAD 記錄的 commit，工作目錄在別的 commit 時 `git status` 可能顯示 submodule 已變更
+- **checkout 的時間**：fetch 與 checkout 工作目錄合計約 540 秒 (工作目錄至少 60 秒)
+- **merge commit 的掃描**：差異以第一個 parent 為準，把預設分支併入舊的分支時，併入的內容也算這次的變更：其中有 key 形狀或 LFS 原始檔時擋下，改用 rebase
 - **push 時 agent repo 的路徑競態**：fetch 前後都檢查，但 agent 可在 fetch 期間換掉再換回
     - 最壞讓 oberon 讀到 workspace 內其他 repo 的物件
     - 且只會被推到 bot 自己的分支，仍經秘密與 CI 檢查

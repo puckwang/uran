@@ -1,5 +1,7 @@
-// core 的代碼與英文訊息 → 中文：主機稽核的事件、MCP tool、Auto 執行的結果、操作失敗的訊息。
+// core 的代碼與英文訊息 → 中文：主機稽核的事件、MCP tool、任務回合的結果、操作失敗的訊息。
 // 只翻譯認得的 (整句比對)；不認得的照原文 (清洗後)。畫面上原文放 title 或「展開」。
+
+import { actionLabel } from "./approvals";
 
 const lookup = (table: Record<string, string>, v: string): string | null => (Object.hasOwn(table, v) ? table[v]! : null);
 
@@ -22,6 +24,9 @@ const HOST_EVENT: Record<string, string> = {
 
 /** 主機稽核的事件代碼 → 中文；不認得的為 null (照原文) */
 export const hostEventLabel = (event: string): string | null => lookup(HOST_EVENT, event);
+
+/** 有中文名稱的事件代碼 (篩選的選項) */
+export const HOST_EVENTS: readonly string[] = Object.keys(HOST_EVENT);
 
 // ---------------------------------------------------------------- MCP tool
 
@@ -52,7 +57,7 @@ const TOOL: Record<string, string> = {
   comment: "留言",
   propose_reply: "提出回覆",
   comment_on: "對 MR／Issue 留言",
-  review: "要求修改",
+  review: "審查",
   resolve_thread: "解決討論串",
   issue_update: "更新 Issue",
   mr_update: "設定 reviewer",
@@ -61,6 +66,20 @@ const TOOL: Record<string, string> = {
   approval_status: "查核准結果",
   request_package: "申請套件",
   request_forward: "申請轉送",
+  wait_approval: "等待核准",
+  fetch_repo: "更新 repo 的 mirror",
+  draft_issue: "擬 Issue 草稿",
+  spawn_thread: "開 Thread",
+  message_thread: "傳訊息給 Thread",
+  read_thread: "讀取 Thread",
+  list_threads: "Thread 清單",
+  close_thread: "封存 Thread",
+  report: "回報進度",
+  approve_request: "代為核准",
+  set_title: "改標題",
+  tune_self: "調整自己的設定",
+  usage_report: "用量報告",
+  permission_prompt: "權限詢問",
 };
 
 /** tool 名稱 → 中文短名 (uran 的 MCP tool，可帶 `mcp__uran__`)；其他 tool (Bash、Edit…) 為 null */
@@ -69,27 +88,34 @@ export function toolLabel(name: string): string | null {
   return lookup(TOOL, short);
 }
 
-// ---------------------------------------------------------------- Auto 執行的結果
+// ---------------------------------------------------------------- 任務回合的結果
 
 const AGENT = "([a-z][a-z0-9-]{0,31})";
+/** 對象是去掉 `task: ` (舊紀錄為 `auto: `) 前綴後的整句；字串在 core 的 task_run.rs、chat.rs、web_chats.rs、threads.rs (tests/coreText.test.ts 直接比對) */
 const REASON: [RegExp, (m: RegExpExecArray) => string][] = [
-  [/^(?:auto: )?timed out after ([0-9]{1,6}) minutes$/, (m) => `逾時 (${m[1]} 分)`],
-  [/^auto: the core daemon restarted$/, () => "core daemon 重新啟動"],
-  [/^auto: lost the agent process$/, () => "agent 的程序不見了"],
-  [/^auto: the agent finished$/, () => "agent 結束但沒有完成任務"],
-  [/^auto: stopped$/, () => "Auto 已停止"],
-  [/^auto: the task no longer exists$/, () => "任務已不存在"],
-  [/^auto: the task was cancelled$/, () => "任務已取消"],
-  [new RegExp(`^auto: the task is no longer claimed by ${AGENT}$`), (m) => `任務已不由 ${m[1]} 處理`],
-  [/^auto: could not record the start$/, () => "無法記錄開始"],
-  [/^auto: could not start the agent: (.+)$/, (m) => `無法啟動 agent：${m[1]}`],
+  [/^timed out after ([0-9]{1,6}) minutes$/, (m) => `逾時 (${m[1]} 分)`],
+  [/^the core daemon restarted(?: during this turn)?$/, () => "core daemon 重新啟動"],
+  [/^lost the agent process$/, () => "agent 的程序不見了"],
+  [/^the agent finished$/, () => "agent 結束但沒有完成任務"],
+  [/^the agent reported an error(?:: (.+))?$/s, (m) => `agent 回報錯誤${m[1] ? `：${m[1]}` : ""}`],
+  [/^the agent exited \((.+?)\)(?:: (.+))?$/s, (m) => `agent 異常結束 (${m[1]})${m[2] ? `：${m[2]}` : ""}`],
+  [/^stopped by the user$/, () => "已由你停止"],
+  [/^the chat reached its ([0-9]+) MiB limit, so the rest of the output is not recorded; the turn was stopped$/, (m) => `對話到達 ${m[1]} MiB 上限，之後的輸出不記錄，回合已停止`],
+  [/^stopped$/, () => "Auto 已停止"],
+  [/^the task no longer exists$/, () => "任務已不存在"],
+  [/^the task was cancelled$/, () => "任務已取消"],
+  [/^the task was started again$/, () => "任務已重新開始"],
+  [/^task ([0-9]+) was cancelled$/, (m) => `任務 #${m[1]} 已取消`],
+  [new RegExp(`^the task is no longer claimed by ${AGENT}$`), (m) => `任務已不由 ${m[1]} 處理`],
+  [/^could not record the start$/, () => "無法記錄開始"],
+  [/^could not start the agent: (.+)$/s, (m) => `無法啟動 agent：${m[1]}`],
 ];
 
 /** core 的停止原因 → 中文 (結尾的 ` without completing the task` 為「，未完成任務」)；不認得的照原文 */
 export function reasonText(reason: string): string {
   const tail = " without completing the task";
   const cut = reason.endsWith(tail);
-  const body = cut ? reason.slice(0, -tail.length) : reason;
+  const body = (cut ? reason.slice(0, -tail.length) : reason).replace(/^(?:auto|task): /, "");
   for (const [re, f] of REASON) {
     const m = re.exec(body);
     if (m) return cut ? `${f(m)}，未完成任務` : f(m);
@@ -97,23 +123,99 @@ export function reasonText(reason: string): string {
   return reason;
 }
 
-/** 執行的結果 (`done: …`、`failed: …`、`cancelled: …`，取第一行) → 中文：完成、失敗、已取消與原因；不認得的照原文 */
-export function runResultText(result: string): string {
-  const line = result.split("\n", 1)[0]!;
-  const m = /^(done|failed|cancelled)\s*(?::\s*(.*))?$/.exec(line);
-  if (!m) return reasonText(line);
-  const head = m[1] === "done" ? "完成" : m[1] === "failed" ? "失敗" : "已取消";
-  return m[2] ? `${head}：${reasonText(m[2])}` : head;
+/** 任務的結果或失敗原因：第一行翻譯，其他照原文 */
+export function resultText(result: string): string {
+  const [first = "", ...rest] = result.split("\n");
+  return [reasonText(first), ...rest].join("\n");
+}
+
+// ---------------------------------------------------------------- 通知 (核准頁)
+
+const NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [new RegExp(`^${AGENT} approved approval ([0-9]+) \\((.+?)\\): (.*) — runs in 30 s unless you cancel$`, "s"), (m) => `主對話 ${m[1]} 核准 #${m[2]} (${actionLabel(m[3]!)})：${m[4]}`],
+  [new RegExp(`^${AGENT} denied approval ([0-9]+) \\((.+?)\\)$`), (m) => `主對話 ${m[1]} 拒絕 #${m[2]} (${actionLabel(m[3]!)})`],
+  [
+    new RegExp(`^${AGENT}: its task turns keep failing right away, so ([0-9]+) dispatched task\\(s\\) wait until (.+) \\(see the last failed task for the reason\\); after fixing it, start one of them yourself: when its turn succeeds, the queue continues$`),
+    (m) => `${m[1]} 的任務一開始就失敗，佇列中的 ${m[2]} 個任務等到 ${m[3]} 再開始 (原因見最近失敗的任務)；修好後自己開始其中一個，成功後佇列就繼續`,
+  ],
+  [
+    new RegExp(`^${AGENT}: gave up starting ([0-9]+) dispatched task\\(s\\) \\((.+?)\\) after about 30 minutes: (.*); they stay in the Task List, start them again when it is fixed$`, "s"),
+    (m) => `${m[1]} 的 ${m[2]} 個任務 (${m[3]!.replace(/[0-9]+/g, "#$&")}) 約 30 分鐘開始不了，已移出佇列：${errorText(m[4]!) ?? m[4]}。任務還在清單，修好後再開始`,
+  ],
+];
+
+/** core 的通知 → 中文；不認得的照原文 */
+export function noticeText(text: string): string {
+  for (const [re, f] of NOTICE) {
+    const m = re.exec(text);
+    if (m) return f(m);
+  }
+  return text;
 }
 
 // ---------------------------------------------------------------- 操作失敗的訊息
 
+const CHECK_FIRST = "先確認 GitLab 上的內容，再決定要不要重試";
+
+/** 送出後結果不明 (GitLab 或中間的服務沒有正常回應)：操作可能已生效，要重讀才知道 */
+export const maybeApplied = (message: string): boolean => /\bmay (?:already )?have been applied\b|^(?:oberon: )?oberon (?:did not answer in time|disconnected)|^uran core did not answer in time$/.test(message);
+
+/** 「已有進行中的任務」的訊息中的任務 id (不是這種訊息時為 null) */
+export function openTaskOf(message: string): number | null {
+  const id = /\btask ([1-9][0-9]{0,15}) is already open for (?:this|the same) /.exec(message)?.[1];
+  return id === undefined ? null : Number(id);
+}
+
 const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^at most ([0-9]+) minutes$/, (m) => `最多 ${m[1]} 分鐘`],
   [/^at most ([0-9]+) forwards at a time$/, (m) => `同時最多 ${m[1]} 個轉送`],
+  [/^port ([0-9]+) is uran's WebUI port and cannot be forwarded$/, (m) => `主機的 port ${m[1]} 由 uran 的 WebUI 使用，不能轉送`],
+  [/^port ([0-9]+) is already forwarded$/, (m) => `主機的 port ${m[1]} 已在轉送`],
+  [/^(?:host )?ports below 1024 cannot be (?:forwarded to the host|used; give a host_port of 1024 or above)$/, () => "主機的 port 要 1024 以上"],
   [/^too many requests(?:; try again in a minute)?$/, () => "請求太頻繁，請稍後再試"],
   [/^too many pending changes \(at most ([0-9]+)\); confirm or cancel some first$/, (m) => `待確認的變更太多 (最多 ${m[1]} 個)，請先確認或取消`],
   [/^too many (?:items|packages|forwards|agents)$/, () => "數量超過上限"],
+  // titania 的固定訊息 (moons/titania/src/api.rs)；連線中斷與逾時時操作可能已經送到 core
+  [/^uran core is not connected$/, () => "沒有連上 uran core：稍後重新整理，確認操作是否完成後再試"],
+  [/^uran core did not answer in time$/, () => "uran core 沒有及時回應，操作可能已完成：重新整理確認後再試"],
+  [/^unexpected reply from uran core; if uran was just updated, run uran start$/, () => "uran core 的回應不符預期；剛更新 uran 時請先執行 uran start"],
+  [/^the result is too large$/, () => "結果太大，無法顯示"],
+  [/^request body is too large$/, () => "內容太大，沒有送出"],
+  [/^request body timed out$/, () => "內容傳送逾時，請再試一次"],
+  [/^(?:not ready|unavailable)$/, () => "WebUI 還沒準備好，稍後再試"],
+  [/^(?:login required|invalid CSRF token)$/, () => "登入已到期，剛才的操作沒有完成"],
+  // oberon 的固定訊息：GitLab 上的內容在讀取之後改過
+  [/^changed on GitLab since it was opened; reload$/, () => "GitLab 上已有更新 (例如新的留言)，沒有儲存；已重新讀取，確認後再儲存"],
+  [/^new commits were pushed; reload(?: \(.*\))?$/, () => "已有新的 commit，沒有送出；已重新讀取，確認後再操作"],
+  [/^(?:POST|PUT|DELETE) \S+: (?:.*\b)?HTTP ([0-9]{3}) \((?:.*, not retried: |after a retry: )?may have been applied\)$/, (m) => `GitLab 回應 HTTP ${m[1]}，但操作可能已生效：${CHECK_FIRST}`],
+  [/^(?:POST|PUT|DELETE) .*\(may have been applied\)$/, () => `GitLab 的回應中斷，但操作可能已生效：${CHECK_FIRST}`],
+  [/^oberon (?:did not answer in time|disconnected)$/, () => `GitLab connector 沒有及時回應；剛才若是送出操作，可能已生效：${CHECK_FIRST}`],
+  [/^task ([0-9]+) is already open for (?:this|the same) (merge request|issue)$/, (m) => `這個 ${m[2] === "issue" ? "Issue" : "MR"} 已有進行中的任務 #${m[1]}，沒有另外建立`],
+  [/^branch (\S+) already exists$/, (m) => `分支 ${m[1]} 已存在：換一個分支名稱`],
+  [/^branch (\S+) was created, but the merge request was not: (.+?)(?:; create it on GitLab or use another branch name)?$/, (m) => `分支 ${m[1]} 已建立，但 MR 沒有建立 (${errorText(m[2]!) ?? m[2]})：在 GitLab 由這個分支開 MR，或換一個分支名稱再建立`],
+  [/^task ([0-9]+) is untrusted: confirm that you want to start it$/, (m) => `任務 #${m[1]} 不受信任：重新開啟對話框，確認來源後再開始`],
+  [new RegExp(`^${AGENT} has the task queue off; turn it on first \\(.*\\)$`), (m) => `${m[1]} 沒有開任務佇列：先在「設定 → 工作模式」開啟`],
+  // 立即開始與對話 (web_chats.rs、chats.rs、chat.rs、task_run.rs、web.rs)
+  [/^task ([0-9]+) is not waiting in the queue$/, (m) => `任務 #${m[1]} 已不在佇列 (可能已由 Agent 接手、完成或取消)`],
+  [/^task ([0-9]+) is held \(waiting for the user's (answer|approval)(?:: uran task questions)?\)$/, (m) => `任務 #${m[1]} 保留中：等你${m[2] === "answer" ? "回答提問" : "核准"}`],
+  [/^task ([0-9]+) is held \(checking the item on GitLab; it starts after the check\)$/, (m) => `任務 #${m[1]} 正在向 GitLab 確認，確認後才能開始`],
+  [/^task ([0-9]+) cannot be started from the WebUI$/, (m) => `任務 #${m[1]} 不能在 WebUI 開始`],
+  [new RegExp(`^task ([0-9]+) is assigned to ${AGENT}$`), (m) => `任務 #${m[1]} 已指派給 ${m[2]}`],
+  [/^(?:the GitLab connector \(oberon\)|oberon \(GitLab connector\)) is not connected$/, () => "GitLab connector 沒有連線：稍後再試，或以 uran status 確認"],
+  [new RegExp(`^${AGENT} is already running ([0-9]+) task\\(s\\) \\(agents\\.\\S+\\.parallel = ([0-9]+)\\); wait for one to finish$`), (m) => `${m[1]} 正在執行 ${m[2]} 個任務 (同時最多 ${m[3]} 個)：等其中一個結束再開始`],
+  [/^(?:at most|there are already) ([0-9]+) open chats; (?:close|archive) some first$/, (m) => `開啟的對話已達上限 (${m[1]} 段)：先封存一些`],
+  [new RegExp(`^chat \\S+ runs in Environment (\\S+), but ${AGENT} now uses (\\S+); start a new chat$`), (m) => `這段對話在 Environment ${m[1]}，但 ${m[2]} 已改用 ${m[3]}：請開一段新對話`],
+  [/^this chat has reached its size limit; start a new chat$/, () => "這段對話已達大小上限：請開一段新對話"],
+  [/^the permission prompt was already answered or expired$/, () => "這個權限詢問已回答過或已過期"],
+  [/^the message has already been sent or canceled$/, () => "這則訊息已送出或已取消"],
+  [/^the core daemon is busy; try again$/, () => "core daemon 忙碌中，請再試一次"],
+  // 網路白名單 (policy.rs)
+  [/^(\S+) is paused; resume it to allow it again \(`uran network resume \S+`\)$/, (m) => `${m[1]} 已暫停：在清單按「恢復」`],
+  [/^(\S+) is still allowed by (\S+); pause \S+ first$/, (m) => `${m[1]} 仍被 ${m[2]} 允許：先暫停 ${m[2]}`],
+  [/^(\S+) is not in the allowlist$/, (m) => `${m[1]} 已不在白名單`],
+  [/^(\S+) is required by Claude Code and cannot be (removed|paused)$/, (m) => `${m[1]} 是 Claude Code 必要的網域，不能${m[2] === "removed" ? "移除" : "暫停"}`],
+  [/^(\S+) is already paused$/, (m) => `${m[1]} 已經是暫停`],
+  [/^(\S+) is not paused$/, (m) => `${m[1]} 沒有暫停`],
   [/^already exists$/, () => "已存在"],
   [/^must not be blank$/, () => "不可空白"],
   [/^too long$/, () => "太長"],
@@ -122,19 +224,24 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^must be ([0-9]+)-([0-9]+) characters$/, (m) => `需為 ${m[1]}–${m[2]} 個字元`],
   [/^must be a positive integer$/, () => "需為正整數"],
   [/^must be a JSON object$/, () => "需為 JSON 物件"],
+  [/^not found$/, () => "找不到 (可能已刪除)"],
   [/^is not running$/, () => "沒有在執行"],
   [/^the file was changed after the page was loaded \(for example by the agent\); reload the page and apply your edits again$/, () => "檔案在開頁之後被改過 (例如 Agent 自己修改)，沒有儲存：重新載入頁面後再修改"],
-  [/^no such (agent|question|branch or tag)$/, (m) => `找不到${({ agent: " Agent", question: "提問", "branch or tag": "分支或 tag" } as Record<string, string>)[m[1]!]}`],
+  [/^no such (agent|chat|question|branch or tag)$/, (m) => `找不到${({ agent: " Agent", chat: "對話 (可能已刪除：封存後保留 30 天)", question: "提問", "branch or tag": "分支或 tag" } as Record<string, string>)[m[1]!]}`],
   [/^unknown (field|setting|parameter|task)$/, (m) => `不認得的${({ field: "欄位", setting: "設定", parameter: "參數", task: "任務" } as Record<string, string>)[m[1]!]}`],
 ];
+
+/** 錯誤是關於轉送的主機 port (core 沒有附欄位) */
+export const isHostPortError = (message: string): boolean => /^(?:port [0-9]+ is |(?:host )?ports below 1024 )/.test(message);
 
 /**
  * 操作失敗的訊息 → 中文。訊息可帶欄位前綴 (`<欄位>: <訊息>`，欄位為 ASCII 的名稱)，前綴保留。
  * 回傳 null：不認得 (照原文顯示)
  */
 export function errorText(message: string): string | null {
-  const m = /^([A-Za-z0-9_.[\]-]{1,64}): (.+)$/.exec(message);
-  const [prefix, body] = m ? [`${m[1]}：`, m[2]!] : ["", message];
+  // oberon 的錯誤由 core 加上 `oberon: `
+  const m = /^([A-Za-z0-9_.[\]-]{1,64}): (.+)$/.exec(message.replace(/^oberon: /, ""));
+  const [prefix, body] = m?.[1] === "conflict" ? ["", m[2]!] : m ? [`${m[1]}：`, m[2]!] : ["", message.replace(/^oberon: /, "")];
   for (const [re, f] of ERROR) {
     const x = re.exec(body);
     if (x) return prefix + f(x);

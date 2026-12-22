@@ -1,6 +1,7 @@
 // 轉送 (環境容器內 listen 的 port → 主機的 127.0.0.1)
 
 import type { ForwardStop, ForwardView } from "../api/types";
+import { clean } from "./text";
 import { formatDuration, secondsLeft } from "./usage";
 
 /** 暫時轉送的期間上限 (分鐘)；永久轉送也帶這個值 */
@@ -30,8 +31,9 @@ export function forwardPeriod(f: Pick<ForwardView, "permanent" | "until_ms">, no
   return `剩餘 ${formatDuration(secondsLeft(f.until_ms, now))}`;
 }
 
-/** 還沒開始的轉送：容器沒在執行時等容器，執行中時多半是主機的 port 被占用 */
-export function forwardWait(running: boolean): { label: string; why: string } {
+/** 還沒開始的轉送：有失敗的原因時照實顯示；否則容器沒在執行時等容器，執行中時多半是主機的 port 被占用 */
+export function forwardWait(running: boolean, error?: string | null): { label: string; why: string } {
+  if (error) return { label: /in use|used by another forward/.test(error) ? "port 被占用" : "開始失敗", why: `${clean(error)}；每 30 秒重試` };
   return running
     ? { label: "port 被占用", why: "容器在執行，但主機的 127.0.0.1 這個 port 可能被其他程式占用 (或容器剛啟動)；每 30 秒重試" }
     : { label: "等待容器", why: "容器沒在執行：容器啟動後開始轉送；每 30 秒重試" };

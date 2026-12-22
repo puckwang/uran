@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
+import { onSignedBackIn } from "./session";
 import { olderThan, subscribe } from "./stream";
 
 export interface ApiState<T> {
@@ -15,6 +16,8 @@ export interface ApiState<T> {
   initial: boolean;
   /** 使用者觸發的載入進行中 (重新整理、換頁、篩選；背景輪詢不算)：按鈕轉圈、表格上方的進度條 */
   refreshing: boolean;
+  /** 畫面上的資料是何時開始讀取的 (performance.now；推送為收到的時間)：用來分辨比某個寫入早讀的資料 */
+  at: number;
   reload: () => void;
 }
 
@@ -30,6 +33,7 @@ export interface ApiOptions {
 export function useApi<T>(path: string | null, opts: ApiOptions = {}): ApiState<T> {
   const { poll: live = false, keep = false, keepKey = "" } = opts;
   const [data, setData] = useState<T | null>(null);
+  const [dataAt, setDataAt] = useState(-Infinity);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [userLoad, setUserLoad] = useState(false);
@@ -41,6 +45,8 @@ export function useApi<T>(path: string | null, opts: ApiOptions = {}): ApiState<
   const shownRef = useRef<string | null>(null);
   /** 畫面上 GET 結果的請求開始時間 (performance.now)：比它早抓的推送不套用 */
   const getAtRef = useRef(-Infinity);
+  /** 上一次讀取因為 session 到期而失敗：重新登入後重讀 */
+  const expired = useRef(false);
 
   useEffect(() => {
     if (pathRef.current !== path) {
@@ -62,14 +68,17 @@ export function useApi<T>(path: string | null, opts: ApiOptions = {}): ApiState<
     api<T>(path, { signal: ctl.signal })
       .then((d) => {
         setData(d);
+        setDataAt(at);
         shownRef.current = path;
         getAtRef.current = at;
+        expired.current = false;
         setError(null);
       })
       .catch((e: unknown) => {
         if (ctl.signal.aborted) return;
         // 保留的是別的路徑 (前一頁) 的資料：失敗時不和錯誤一起留在畫面上
         if (shownRef.current !== path) setData(null);
+        expired.current = e instanceof ApiError && (e.status === 401 || e.status === 403);
         setError(e instanceof ApiError ? e.message : "請求失敗");
       })
       .finally(() => {
@@ -81,6 +90,17 @@ export function useApi<T>(path: string | null, opts: ApiOptions = {}): ApiState<
     return () => ctl.abort();
   }, [path, tick, keep, keepKey]);
 
+  useEffect(
+    () =>
+      onSignedBackIn(() => {
+        if (!expired.current) return;
+        expired.current = false;
+        setError(null);
+        reload();
+      }),
+    [reload],
+  );
+
   useEffect(() => {
     if (!live || path === null) return;
     return subscribe(path, (e) => {
@@ -88,6 +108,7 @@ export function useApi<T>(path: string | null, opts: ApiOptions = {}): ApiState<
       if (olderThan(e, getAtRef.current, performance.now())) return;
       if (e.status >= 200 && e.status < 300) {
         setData(e.body as T);
+        setDataAt(performance.now());
         shownRef.current = path;
         setError(null);
         return;
@@ -98,7 +119,7 @@ export function useApi<T>(path: string | null, opts: ApiOptions = {}): ApiState<
     });
   }, [live, path]);
 
-  return { data, error, loading, initial: data === null && loading && error === null, refreshing: userLoad && loading, reload };
+  return { data, error, loading, initial: data === null && loading && error === null, refreshing: userLoad && loading, at: dataAt, reload };
 }
 
 /** `key` 改變時呼叫 `reload` (第一次 render 不呼叫：useApi 已在讀取)。例如清單即時更新後重讀詳情 */
@@ -130,6 +151,23 @@ export function useBusy() {
     }
   }, []);
   return { busy, run };
+}
+
+/**
+ * 對話框在送出中關閉：結果到達時不寫回表單 (可能已清空或重新開啟)。
+ * 送出前 `const gone = mark()`，關閉時呼叫 `leave()`；之後 `gone()` 為 true。
+ */
+export function useLeft() {
+  const n = useRef(0);
+  return {
+    leave: () => {
+      n.current += 1;
+    },
+    mark: () => {
+      const at = n.current;
+      return () => n.current !== at;
+    },
+  };
 }
 
 /** 成功訊息顯示的時間 */

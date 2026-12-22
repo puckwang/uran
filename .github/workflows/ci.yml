@@ -50,7 +50,16 @@ jobs:
           workspaces: ${{ matrix.dir }}
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      # 缺少測試需要的工具 (jq、node、script) 時失敗，不會默默略過
       - run: cargo test --locked
+        env:
+          URAN_REQUIRE_TOOL_TESTS: "1"
+          URAN_REQUIRE_HELPER_TESTS: "1"
+      # 誘餌檔 watcher 在容器內以 root 執行：symlink、硬連結等繞過案例需要 root
+      - if: matrix.dir == 'core'
+        run: cargo test --locked --test decoy_watch
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo env URAN_REQUIRE_ROOT_TESTS=1
 
   # uran-sinks 的規則 (core/tests/sinks.rs)：以 agent image 相同版本的 ast-grep (比對 runtime/compose.yml 的 SHA-256) 實際掃描
   sinks:

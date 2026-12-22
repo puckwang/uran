@@ -2,7 +2,7 @@
 // Agent 頁的模式卡片與「設定 → 工作模式」的表共用：讀出目前的狀態、算出要送的欄位與放寬的項目。
 // modes、thread_depth、approves、effort 只在使用者改過時才送 (省略時 core 保留原值)。
 
-import type { AgentDetail } from "../api/types";
+import type { AgentDetail, AgentView } from "../api/types";
 
 /** 指揮其他 Agent 的範圍：不行、勾選的、全部 */
 export type CoordScope = "none" | "picked" | "all";
@@ -75,11 +75,6 @@ export function modesOf(s: ModeState): string[] {
 
 const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && [...a].sort().join(",") === [...b].sort().join(",");
 
-/** 兩個狀態是否不同 (勾選的 Agent 只在範圍為勾選時才算) */
-export function modesDirty(a: ModeState, b: ModeState): boolean {
-  return a.coordinate !== b.coordinate || a.tasks !== b.tasks || !sameSet(coordinatesOf(a), coordinatesOf(b)) || a.depth !== b.depth || a.parallel !== b.parallel || !sameSet(a.approves, b.approves);
-}
-
 /**
  * 存檔 body 的模式欄位：`coordinates`、`parallel` 一律送 (既有的欄位)；`modes`、`thread_depth`、`approves` 只在改過時送
  * (舊版 core 不認得這些欄位)
@@ -91,6 +86,9 @@ export function modeFields(before: ModeState, after: ModeState): Record<string, 
   if (!sameSet(before.approves, after.approves)) out.approves = APPROVABLE.map((a) => a.value).filter((v) => after.approves.includes(v));
   return out;
 }
+
+/** 可以指定任務的 Agent：設定好且開著任務佇列 (core 的 `require_task_queue`；舊版 core 沒有 modes 時列出全部) */
+export const queueNames = (agents: readonly Pick<AgentView, "name" | "configured" | "modes">[]): string[] => agents.filter((a) => a.configured && (a.modes === undefined || a.modes.includes("tasks"))).map((a) => a.name);
 
 /** 放寬的項目 (存檔前確認)：開指揮、開任務佇列、多了可指揮的 Agent 或改成全部、加深層數 (指揮開著時)、多了代你核准的請求 */
 export function loosening(before: ModeState, after: ModeState): string[] {
@@ -119,7 +117,7 @@ export const approveLabel = (v: string) => APPROVABLE.find((a) => a.value === v)
 /** 放寬時確認對話框列出的後果 */
 export const LOOSEN_FACTS = [
   ["指揮", "主對話可以開 Thread、送下一句、讀回報、結束 Thread；Thread 用自己 Agent 的權限"],
-  ["任務佇列", "GitLab 上 @bot、label、指定 reviewer 時自動建任務並開始執行；開著時輪詢 GitLab To-Do"],
+  ["任務佇列", "GitLab 上 @bot、label、指定 reviewer 時自動建立任務，等你開始或由 Agent 接手；開著時輪詢 GitLab To-Do"],
   ["用量", "Thread 與任務回合都耗用訂閱用量"],
   ["稽核", "記為放寬 (loosening)"],
 ] as const;

@@ -22,7 +22,7 @@ sequenceDiagram
   O->>G: REST API (bot token)
   G-->>O: 結果
   O-->>D: 嚴格解析、清除控制字元
-  D-->>T: 遮蔽秘密，標示不可信
+  D-->>T: 遮蔽秘密，標示不受信任
   T-->>U: 顯示
 ```
 
@@ -38,7 +38,7 @@ sequenceDiagram
 - **身分**：讀寫都以 bot 的 token；「我」就是 `gitlab.bot_username`
     - 使用者與 bot 是同一個帳號時，GitLab 上顯示的就是你的名字
 - **前提**：GitLab 已啟用、oberon 已連線；否則頁面與 widget 顯示原因，不能操作
-- **不可信**：作者或留言者不是觸發者或信任的使用者時以 `!` 標示，內容只顯示，不會交給 Agent 當作指示
+- **不受信任**：作者或留言者不是觸發者或信任的使用者時以 `!` 標示，內容只顯示，不會交給 Agent 當作指示
 
 ### 清單
 
@@ -46,17 +46,19 @@ sequenceDiagram
 |---|---|
 | 類型 | `Merge requests`、`Issues` |
 | 狀態 | MR：Open、Merged、Closed、All；Issue：Open、Closed、All |
-| 篩選 | 專案 (點列上的專案)、搜尋 (標題與描述)、label (點列上的 label，最多 10 個；含逗號的不能篩選)、作者 (點列上的作者)；label 與作者不寫進網址，換類型時清除 label |
+| 篩選 | 專案 (點列或卡片上的專案)、搜尋 (標題與描述)、label (點列上的 label，最多 10 個；含逗號的不能篩選)、作者 (點列上的作者)；label 與作者不寫進網址，換類型時清除 label。搜尋在停止輸入 300 ms 後才查 |
 | 每列 | 編號、標題、專案、作者、更新時間、label (`key::value` 顯示為 scoped label)、留言數 |
 | | MR 另有 Draft 標示；有 uran 任務時顯示任務狀態 (pipeline 在詳細與追蹤顯示：GitLab 的清單不含 pipeline) |
 | 排序 | 更新時間，新的在前 |
-| 分頁 | 每頁 50 筆；範圍有多個專案或群組且沒有選專案時，以 bot 看得到的全部查詢再去掉範圍外的，一頁可能少於 50 筆 |
+| 分頁 | 每頁 50 筆；範圍有多個專案或群組且沒有選專案時，以 bot 看得到的全部查詢再去掉範圍外的，一頁可能少於 50 筆；整頁都在範圍外時往下讀幾頁，仍沒有時說明下一頁可能有 |
 
 - **檢視**：列表或卡片 (同總覽的處理序列：編號、狀態、標題、label、作者、留言數、更新時間，有 uran 任務時底部為任務與 Agent 頭像)，存在這個瀏覽器
     - 列表以上一頁、下一頁換頁；卡片捲到底自動讀下一頁 (無限捲動)，底部顯示已載入的筆數，換篩選或檢視時從第一頁開始
-- **選取**：列表的勾選欄或卡片左上角的勾選框，最多 50 個 (換頁、換檢視保留，重新整理清空)；已有進行中任務的項目不能選。表頭的勾選框選取這頁所有能選的
+    - 卡片在操作後與按「重新整理」時從第一頁重讀；某一頁讀取失敗時保留已載入的卡片，底部可重試
+    - 兩種檢視都有 ☆ (追蹤)
+- **選取**：列表的勾選欄或卡片左上角的勾選框，最多 50 個 (換頁、換檢視保留，重新整理瀏覽器清空)；選滿後其他勾選框停用；已有進行中任務的項目不能選。表頭的勾選框選取這頁所有能選的
 
-網址記錄目前的選擇：`#/gitlab?kind=mr|issue&state=&project=&q=&item=<project_id>!<iid>` (Issue 為 `#`)，重新整理後保留。不合格的參數整個忽略。
+網址記錄目前的選擇：`#/gitlab?kind=mr|issue&state=&project=&q=&item=<project_id>!<iid>&tab=commits|pipelines|changes|uran` (Issue 為 `#`，分頁只有 `uran`；概要不寫)，重新整理後保留。不合格的參數整個忽略。
 
 ### 詳細
 
@@ -66,14 +68,19 @@ sequenceDiagram
 |---|---|---|
 | 概要 | 描述、merge 區塊、活動 (留言與討論串) | 描述、活動 |
 | Commits | commit 清單：sha、標題、作者、時間 | — |
-| Pipelines | 最近的 pipeline 與每個 job 的狀態 | — |
-| 變更 | 每個檔案的 diff，大檔案收合 | — |
+| Pipelines | 最近的 pipeline 與每個 job 的狀態；在 fork 執行的標示「在 fork 執行」，不列 job | — |
+| 變更 | 每個檔案的 diff，大檔案收合；收起屬性欄 | — |
 | uran | 相關的任務、待核准 | 相關的任務、待核准 |
 
-- **屬性欄**：Assignee、Reviewers (只限 MR)、Labels、Milestone；Issue 另有到期日。各有「編輯」
+- **屬性欄**：面板寬度 600 px 以下時接在內容下方。Assignee、Reviewers (只限 MR)、Labels、Milestone；Issue 另有到期日。各有「編輯」
+    - Milestone 填 GitLab 的全域 id (不是網址最後的 iid)
+- **切換分頁**：打到一半的留言、各討論串的回覆與展開的討論保留
+- **草稿**：打到一半的留言與回覆在換項目、關閉或換頁後仍在，只留在記憶體，登出或重新整理時清除；送出失敗時還原。編輯標題與描述等對話框改過後，關閉前先確認
+- **重新整理**：標題列的按鈕重讀概要、追蹤與目前的分頁；送出操作與指派後也會重讀
 - **merge 區塊**：pipeline 結果、核准數 (已核准 n/m 與誰)、Approve、Merge…，見 [Merge](#merge)
-- **活動**：討論串依時間排序，可展開已解決的；行內留言顯示檔案與行號
-- **上限**：描述 64 KiB、每則留言 16 KiB、每頁討論 200 則、diff 每個檔案 1 MiB；超過的截斷並標示，附「在 GitLab 看 ↗」
+    - GitLab 還在檢查能不能 merge 時每 5 秒重讀，最多 6 次
+- **活動**：討論串依時間排序，已解決的可展開、收合；行內留言顯示檔案與行號
+- **上限**：描述 64 KiB、每則留言 16 KiB、每頁討論 200 則、diff 每個檔案 1 MiB，一頁的留言或 diff 合計 600 KiB；超過的截斷並標示，附「在 GitLab 看 ↗」；GitLab 沒有提供 diff 的檔案同樣說明並附連結。討論截斷時仍可讀下一頁，放不下的討論串保留最新的留言
 
 ### 內容的顯示
 
@@ -94,7 +101,7 @@ sequenceDiagram
 
 | 操作 | MR | Issue | 確認 |
 |---|---|---|---|
-| 留言、回覆討論串 (可選 internal note) | ✓ | ✓ | |
+| 留言 (可選 internal note)、回覆討論串 | ✓ | ✓ | |
 | 解決、重新開啟討論串 | ✓ | — | |
 | label 的新增、移除 (只能選專案已有的 label) | ✓ | ✓ | |
 | reviewer | ✓ | — | |
@@ -102,10 +109,10 @@ sequenceDiagram
 | Draft、Ready | ✓ | — | |
 | approve、unapprove | ✓ | — | 先確認 |
 | merge | ✓ | — | 先確認，見 [Merge](#merge) |
-| 重新執行 pipeline | ✓ | — | |
+| 重新執行 pipeline | ✓ | — | 在 fork 執行的不行 |
 | 關閉、重新開啟 | ✓ | ✓ | 先確認 |
 | 刪除 bot 的留言 (只在 `gitlab.bot_username` 的留言顯示) | ✓ | ✓ | 先確認 |
-| 到期日、機密 | — | ✓ | 設為機密先確認，之後 uran 不再列出 |
+| 到期日、機密 | — | ✓ | 設為機密先確認，之後 uran 不再列出，面板關閉 |
 | 由 Issue 建立分支與 MR | — | ✓ | |
 | 指派給 Agent | ✓ | ✓ | 見[指派給 Agent](#指派給-agent) |
 
@@ -113,8 +120,15 @@ sequenceDiagram
 - **留言**：照 agent 的規則清洗 (不加 agent 的前綴)：比對秘密 (含有時拒絕)、清掉 quick actions，見 [GitLab](../gitlab/README.md#能力與核准)
     - 預覽為 markdown 的原文；送出的是清洗後的內容
     - 不受 `gitlab.allow.*`、`gitlab.comment_any` 限制：那是 agent 的開關，這裡是你本人操作
-- **衝突**：編輯描述、標題時帶開啟時的 `updated_at`；GitLab 上之後被改過時回 409，請重新整理
+- **衝突**：編輯描述、標題時帶開啟時的 `updated_at`；GitLab 上之後有更新 (含留言) 時回 409，頁面自動重讀並保留草稿
+    - 標題或描述沒被改過：直接再儲存
+    - 你改的欄位也被別人改過：儲存前列出兩邊的值，確認後才蓋掉
+- **內容檢查**：留言、回覆、標題、描述與分支送出前先檢查，不合格時在欄位下方寫原因
+    - 描述過長被截斷時只能改標題，描述在 GitLab 編輯
+- **送出中**：只有按下的按鈕轉圈，其他操作停用
 - **結果**：成功後重新讀取這個項目；失敗時顯示 GitLab 的錯誤 (遮蔽秘密、截到 500 字元)
+    - 結果不明 (GitLab 回 5xx、逾時或斷線) 時說明操作可能已生效並重讀，先確認再決定要不要重試
+    - 由 Issue 建立分支與 MR 後附 MR 的連結；分支已建立但 MR 失敗時說明下一步
 
 ### Merge
 
@@ -130,10 +144,10 @@ sequenceDiagram
 
 ### 指派給 Agent
 
-- **指派**：沿用[由既有的 MR 或 Issue 建立任務](api.md#前端-api)：選 Agent、填指示 (選填)
-    - 勾「建立後立即開始」時排入[分派佇列](../tasks.md#批次分派)，daemon 向 GitLab 確認範圍與信任後開始 (確認前任務保留中)，規則同批次分派；建立後開啟這個任務
-    - 不受信任的作者：照現有的規則，交給 Agent 前要核准 `auto untrusted`
-    - 已有進行中的任務時不另開，顯示那個任務
+- **指派**：沿用[由既有的 MR 或 Issue 建立任務](api.md#前端-api)：選 Agent (預設為上次選的，記在瀏覽器)、填指示 (選填)
+    - 勾「建立後立即開始」(預設勾選) 時排入[分派佇列](../tasks.md#批次分派)，daemon 向 GitLab 確認範圍與信任後開始 (確認前任務保留中)，規則同批次分派；建立後開啟這個任務
+    - 不受信任的作者：只建立任務，不自動開始；在任務頁按「立即開始」並確認
+    - 已有進行中的任務時不另開 (以專案 id 確認)，附那個任務的連結
 
 ### 批次分派
 
@@ -141,7 +155,7 @@ sequenceDiagram
 
 - 每個項目以[指派](#指派給-agent)的規則建立任務，結果逐項列出；已有進行中任務的項目失敗 (以專案 id 確認)
 - 部分失敗時，成功的取消選取、清單重新讀取，對話框只留失敗的項目可重試
-- 立即開始時排入[分派佇列](../tasks.md#批次分派)，daemon 依 Agent 的 [`parallel`](../configuration.md#agents名稱) 依序開始，不超過同時執行數；oberon 未連線、容器啟動失敗等暫時的問題每分鐘再試，約 30 分鐘後放棄
+- 立即開始時排入[分派佇列](../tasks.md#批次分派)，daemon 依 Agent 的 [`parallel`](../configuration.md#agents名稱) 依序開始，不超過同時執行數；oberon 未連線、容器啟動失敗等暫時的問題每分鐘再試，約 30 分鐘後放棄，並發通知說明原因 (同一批合併成一則)
 - 不受信任的項目只建立任務，不自動開始 (daemon 開始前檢查，移出佇列並記在任務事件；照現有規則在任務清單開始)
 - 一次最多 50 個；op `tasks.dispatch`，稽核先記一筆 `tasks.dispatch` (立即開始時標 `loosening`)，開始時另記 `start`
 
@@ -191,7 +205,7 @@ sequenceDiagram
 | `comment` | `body`，選用 `discussion_id` (回覆)、`internal` |
 | `resolve` | `discussion_id`、`resolved` |
 | `labels` | `add`、`remove`：合計 1..=20；`add` 只接受專案 (含上層群組) 已有的 label，不存在時拒絕，不會自動建立 |
-| `reviewers`、`assignees` | `add`、`remove`：合計 1..=10，GitLab username 格式 |
+| `reviewers`、`assignees` | `add`、`remove`：合計 1..=10，GitLab username 格式；GitLab 沒有照做時 (例如 GitLab Free 只能有一位) 回錯誤 |
 | `milestone` | `milestone_id` 或 `null` |
 | `edit` | `title`、`description` 至少一個，`updated_at` |
 | `draft` | `draft`：`true`、`false` |
@@ -210,10 +224,10 @@ sequenceDiagram
 | `project` | 範圍內的專案 id |
 | `iid`、`note_id`、`pipeline_id`、`milestone_id` | 1 到 2^53−1 |
 | `body`、`description` | 1 到 64 KiB (`description` 可為空)，NFC，可換行與 tab，無其他看不見的字元 |
-| `title` | 同[任務標題](validation.md) |
+| `title` | 同[任務標題](validation.md)，但上限為 255 個字元 (同 GitLab) |
 | `sha` | 40 位小寫 hex |
 | `discussion_id` | 1 到 64 個 hex 字元 |
-| `branch` | 同 agent 的分支規則，要以 `gitlab.branch_prefix` 開頭 |
+| `branch` | 同 agent 的分支規則 (英數與 `- _ . /`)，要以 `gitlab.branch_prefix` 開頭 |
 
 ### op
 
@@ -243,8 +257,8 @@ sequenceDiagram
 |---|---|
 | 更新 (`gitlab.update`) 每個 WebUI 使用者每分鐘 30 次 | 429 |
 | 清單與詳細的讀取每個 WebUI 使用者每分鐘 120 次 | 429 |
-| 開啟紀錄 (`gitlab.seen`) | 不計入上面的上限：不查 GitLab，狀態取自詳細的快取 (快取沒有概要時不記，也不清除新動態)；同一個項目 10 秒內只記一次 |
-| 同一個清單、詳細 | core 快取 15 秒，寫入後清除 |
+| 開啟紀錄 (`gitlab.seen`) | 不計入上面的上限：不查 GitLab，狀態取自詳細的快取 (快取沒有概要時不記，也不清除新動態)；同一個項目 10 秒內狀態沒變時只記一次；停留時重讀到新的狀態再記一次 |
+| 同一個清單、詳細 | core 快取 15 秒 (GitLab 還在檢查能不能 merge 的概要為 2 秒)，寫入後清除 |
 
 ## 限制
 

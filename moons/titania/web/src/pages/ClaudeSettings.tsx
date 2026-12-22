@@ -6,6 +6,7 @@ import { api } from "../api/client";
 import type { AgentFileKind, ClaudeItem, ClaudeUserFile, ClaudeView, MarketItem, MarketView, MirrorView } from "../api/types";
 import { ClaudeAddDialog } from "../components/ClaudeAddDialog";
 import { FILE_TITLE, RiskyConfirm, useClaudeFile } from "../components/ClaudeFile";
+import { StaleNote } from "../components/Conflict";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { Icon } from "../components/Icon";
 import { Btn, Cmd, Confirm, Field, InfoTip, LIVE_HELP, CmdBar, DetailTitle, Empty, GridCount, LoadBar, MessageBar, SortTh, Txt, When } from "../components/ui";
@@ -15,6 +16,7 @@ import { MARKET_STATUS, marketSourceError, nameError, shortSource, updateDraft, 
 import { go, href } from "../lib/router";
 import { formatBytes } from "../lib/usage";
 import { useAction, useApi } from "../lib/useApi";
+import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
 
 const NOTE: Record<AgentFileKind, string> = {
@@ -388,7 +390,8 @@ export function ClaudeSettings() {
 
 /** 設定 → Claude → CLAUDE.md、settings.json 或 status line (整頁編輯) */
 export function ClaudeFilePage({ file }: { file: ClaudeUserFile }) {
-  const { data, error, reload } = useApi<ClaudeView>("/api/settings/claude");
+  const { data, error, at, reload } = useApi<ClaudeView>("/api/settings/claude");
+  usePageDetail(FILE_TITLE[file]);
   return (
     <div className="page">
       <DetailTitle icon="gear" parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "Claude", href: BACK }]} title={FILE_TITLE[file]} />
@@ -398,13 +401,13 @@ export function ClaudeFilePage({ file }: { file: ClaudeUserFile }) {
           <span className="skel skel-line" aria-hidden="true" />
         </div>
       )}
-      {data && <ClaudeFileEditor file={file} text={data[file] ?? ""} onSaved={reload} />}
+      {data && <ClaudeFileEditor file={file} text={data[file] ?? ""} at={at} onSaved={reload} />}
     </div>
   );
 }
 
-function ClaudeFileEditor({ file, text, onSaved }: { file: ClaudeUserFile; text: string; onSaved: () => void }) {
-  const s = useClaudeFile({ file, text, path: "/api/settings/claude/save", onSaved });
+function ClaudeFileEditor({ file, text, at, onSaved }: { file: ClaudeUserFile; text: string; at: number; onSaved: () => void }) {
+  const s = useClaudeFile({ file, text, at, path: "/api/settings/claude/save", onSaved });
   return (
     <>
       <CmdBar>
@@ -413,16 +416,14 @@ function ClaudeFileEditor({ file, text, onSaved }: { file: ClaudeUserFile; text:
       </CmdBar>
       <MessageBar error={s.act.error} notice={s.act.notice ? `${s.act.notice}；${file === "statusline" ? "狀態列下次更新時生效" : "新的 session 立即生效"}` : null} onClose={s.act.error ? () => s.act.setError(null) : undefined} />
       <div className="detail cl-full" aria-label={FILE_TITLE[file]} role="region">
-        {file === "statusline" ? (
-          <InfoTip id="cl-statusline-page" text={STATUSLINE_HELP} label="Status line 的說明" />
-        ) : (
-          <>
-            <InfoTip id={`cl-full-help-${file}`} text={`${NOTE[file]} ${LIVE_HELP}`} label={`${FILE_TITLE[file]} 的說明`} />
-            <ClaudeLayers file={file} scope="global" />
-          </>
-        )}
+        {file !== "statusline" && <ClaudeLayers file={file} scope="global" />}
         <div className="field cl-field">
+          <span className="field-l">
+            內容
+            <InfoTip id={`cl-full-help-${file}`} text={file === "statusline" ? STATUSLINE_HELP : `${NOTE[file]} ${LIVE_HELP}`} label={`${FILE_TITLE[file]} 的說明`} />
+          </span>
           <FileEditor kind={editorKind(file)} className="cl-area" name={file} label={FILE_TITLE[file]} value={s.draft} onChange={s.setDraft} />
+          {s.stale && <StaleNote what={FILE_TITLE[file]} onReset={s.reset} />}
           {s.err && (
             <span className="field-e" role="alert">
               <Txt value={s.err} />
@@ -460,23 +461,28 @@ export function Mirrors() {
         <table className="grid">
           <thead>
             <tr>
-              <SortTh k="id" label="專案 ID" className="num" sort={sort} onSort={onSort} />
+              <SortTh k="id" label="專案 ID" className="num t-opt-s" sort={sort} onSort={onSort} />
               <SortTh k="project" label="專案" sort={sort} onSort={onSort} />
               <SortTh k="bytes" label="大小" className="num" sort={sort} onSort={onSort} />
-              <SortTh k="fetched" label="最後 fetch" sort={sort} onSort={onSort} />
-              <SortTh k="repos" label="Repo" className="num" sort={sort} onSort={onSort} />
+              <SortTh k="fetched" label="最後 fetch" className="t-opt-s" sort={sort} onSort={onSort} />
+              <SortTh k="repos" label="Repo" className="num t-opt-s" sort={sort} onSort={onSort} />
               <th className="up-acts-h">操作</th>
             </tr>
           </thead>
           <tbody>
-            {rows.length === 0 && <Empty cols={6} loading={initial} />}
+            {rows.length === 0 && <Empty cols={6} loading={initial} error={data === null ? error : null} onRetry={reload} />}
             {rows.map((m) => (
               <tr key={m.project_id}>
-                <td className="num">{m.project_id}</td>
-                <td className="mono">{m.project ? <Txt value={m.project} /> : <span className="mute">—</span>}</td>
+                <td className="num t-opt-s">{m.project_id}</td>
+                <td className="mono t-main">
+                  {m.project ? <Txt value={m.project} /> : <span className="mute">—</span>}
+                  <span className="t-more-s t-sub">
+                    #{m.project_id} · fetch <When ts={m.fetched_ms} /> · {m.repos} 個 repo
+                  </span>
+                </td>
                 <td className="num">{formatBytes(m.bytes)}</td>
-                <td className="dim"><When ts={m.fetched_ms} /></td>
-                <td className="num">{m.repos}</td>
+                <td className="dim t-opt-s"><When ts={m.fetched_ms} /></td>
+                <td className="num t-opt-s">{m.repos}</td>
                 <td>
                   <button
                     type="button"

@@ -4,28 +4,36 @@ import { AgentRepos } from "./AgentRepos";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { AGENT_ICONS } from "../lib/agentColor";
 import { formatUsd } from "../lib/board";
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
-import { type AgentDetail, type ChatList, type AgentFileKind, type AgentUsage, type AgentView, type AutoStatusView, type HookUsage, type EnvironmentView, type SystemView, type UsageView } from "../api/types";
+import { type AgentDetail, type AgentFileSaved, type ChatList, type AgentFileKind, type AgentUsage, type AgentView, type AutoStatusView, type HookUsage, type EnvironmentView, type SystemView, type UsageView } from "../api/types";
 import { BarCell, UsagePie } from "../components/Charts";
 import { ClaudeLayers } from "../components/ClaudeLayers";
+import { ClashConfirm, StaleNote, type Clash } from "../components/Conflict";
 import { RenameDialog } from "../components/RenameDialog";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { SettingsSide } from "./Settings";
 import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dialog, Dot, Field, InfoTip, InlineError, MessageBar, SelectField, SubNav, Switch, Tip, Txt, When } from "../components/ui";
 import { Icon, type IconName } from "../components/Icon";
 import { Select } from "../components/Select";
+import { errorText } from "../lib/coreText";
 import { setFlash, useFlash } from "../lib/flash";
 import { AGENT_SECTIONS, go, href, type AgentSection } from "../lib/router";
 import { checkName, checkSettingsJson, liveName, NAME_MAX, NAME_RULE, runSeconds } from "../lib/fields";
 import { formatMs, formatNumber, query } from "../lib/format";
 import { agentLabel, chatLabel } from "../lib/labels";
 import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
-import { useAction, useApi, useBusy } from "../lib/useApi";
+import { agentBody, agentFieldLabel, agentFieldText, agentForm, formModes, joinList, mergeAgent, modesForm, splitNames, type AgentForm } from "../lib/agentForm";
+import { useServerDraft } from "../lib/serverDraft";
+import { discardUnsaved, useUnsaved } from "../lib/unsaved";
+import { usePageDetail } from "../lib/pageTitle";
+import { useAction, useApi, useBusy, useLeft } from "../lib/useApi";
+import { nfc } from "../lib/validate";
+import { moveWidens } from "../lib/environments";
 import { clean } from "../lib/text";
 import { COORDINATE_HELP, coordinateOptions, MAX_COORDINATES } from "../lib/coordinate";
-import { APPROVABLE, depthHint, EFFORTS, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_LABEL, modeFields, modesDirty, modeState, type CoordScope, type ModeState } from "../lib/modes";
-import { isCustomModel, MODEL_CUSTOM, modelOptions, parseModel, parsePermissionMode, PERMISSION_MODE_HELP, PERMISSION_MODE_OPTIONS, toggle, usedModels } from "../lib/agentModel";
+import { APPROVABLE, depthHint, EFFORTS, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_LABEL, modeState, type CoordScope, type ModeState } from "../lib/modes";
+import { isCustomModel, MODEL_CUSTOM, modelOptions, parseModel, PERMISSION_MODE_HELP, PERMISSION_MODE_OPTIONS, toggle, usedModels } from "../lib/agentModel";
 
 const CHIP: Record<string, string> = { run: "chip run", warn: "chip warn", ok: "chip ok" };
 /** 程序的指令：預設截斷；按下 (滑鼠或鍵盤) 展開完整內容 (伺服器已遮蔽、截到 200 字元) */
@@ -82,7 +90,7 @@ function AgentChecks({ label, options, picked, onChange, empty }: { label: strin
   const all = [...options, ...picked.filter((n) => !options.includes(n))];
   return (
     <fieldset className="ag-checks" aria-label={label}>
-      <legend className="ag-checks-l">{label}</legend>
+      <legend className="sr-only">{label}</legend>
       {all.length === 0 ? (
         <span className="dim">{empty}</span>
       ) : (
@@ -139,51 +147,6 @@ function IconPicker({ name, value, onChange }: { name: string; value: string; on
         </button>
       ))}
     </div>
-  );
-}
-
-/** Agent 設定表單的編輯中的值 */
-export interface AgentDraft {
-  environment: string;
-  model: string;
-  permission_mode: string;
-  /** 頭像的圖示；空字串為名稱的第一個字 */
-  icon: string;
-  /** 自動壓縮 (字串：選單的值；空字串為預設) */
-  compact: string;
-  /** 關掉的內建 tool */
-  disabled_tools: string[];
-  /** 自動壓縮的 context 容量 (字串；空字串為模型的 context) */
-  compact_tokens: string;
-  /** "false" 關閉 1M context；空字串為預設 */
-  context_1m: string;
-  /** subagent 的模型；空字串為預設 */
-  subagent_model: string;
-  read_gate: string;
-  /** effort；空字串為 Claude Code 的預設 */
-  effort: string;
-  /** 工作模式 (指揮、任務佇列) */
-  modes: ModeState;
-}
-
-const str = (v: number | boolean | string | null | undefined) => (v == null ? "" : String(v));
-
-/** 表單是否與伺服器的值不同 (沒有修改時停用「儲存 Agent 設定」) */
-export function agentDirty(detail: AgentDetail, x: AgentDraft): boolean {
-  const set = (v: readonly string[]) => [...v].sort().join(",");
-  return (
-    x.environment !== detail.environment ||
-    x.model.trim() !== (detail.model ?? "") ||
-    parsePermissionMode(x.permission_mode) !== detail.permission_mode ||
-    modesDirty(modeState(detail), x.modes) ||
-    x.icon !== (detail.icon ?? "") ||
-    x.compact !== str(detail.compact) ||
-    x.compact_tokens !== str(detail.compact_tokens) ||
-    x.context_1m !== str(detail.context_1m) ||
-    x.subagent_model !== str(detail.subagent_model) ||
-    x.read_gate !== str(detail.read_gate) ||
-    x.effort !== str(detail.effort) ||
-    set(x.disabled_tools) !== set(detail.disabled_tools ?? [])
   );
 }
 
@@ -296,7 +259,7 @@ function ModeCards({ name, modes, onChange, agents, chats, errors }: { name: str
           </div>
         </ModeRow>
       </ModeCard>
-      <ModeCard icon="list" title={MODE_LABEL.tasks} on={modes.tasks} onToggle={(v) => set({ tasks: v })} desc="自動接單：GitLab 上 @bot、label、指定 reviewer 時自動建任務並開始執行；沒開也能被主對話派任務。" where="出現在：任務頁；開著才會輪詢 GitLab To-Do">
+      <ModeCard icon="list" title={MODE_LABEL.tasks} on={modes.tasks} onToggle={(v) => set({ tasks: v })} desc="自動接單：GitLab 上 @bot、label、指定 reviewer 時自動建立任務，等你開始或由 Agent 接手；沒開也能被主對話派任務。" where="出現在：任務頁；開著才會輪詢 GitLab To-Do">
         <ModeRow
           label={
             <>
@@ -318,45 +281,45 @@ const APPROVES_HELP = "主對話可以代你核准 Thread 的哪些請求 (appro
 
 /** Agent 的設定：模式、執行、Context、Tool 四個區塊共用一張表單，由底部的「儲存 Agent 設定」送出 (換區塊不會丟掉修改)。
  * 開指揮、開任務佇列、擴大指揮範圍等放寬先確認 */
-function AgentSettings({ detail, envs, agents, chats, section, onSaved }: { detail: AgentDetail; envs: EnvironmentView[]; agents: readonly AgentView[]; chats: number | null; section: AgentSection; onSaved: () => void }) {
+function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { detail: AgentDetail; at: number; envs: EnvironmentView[]; agents: readonly AgentView[]; chats: number | null; section: AgentSection; onSaved: () => void }) {
   const act = useAction();
-  const [env, setEnv] = useState(detail.environment);
-  const [model, setModel] = useState(detail.model ?? "");
-  const [customModel, setCustomModel] = useState(() => isCustomModel(detail.model));
-  const [mode, setMode] = useState<string>(detail.permission_mode ?? "");
-  const [modes, setModes] = useState<ModeState>(() => modeState(detail));
-  const [icon, setIcon] = useState(detail.icon ?? "");
-  const [compact, setCompact] = useState(str(detail.compact));
-  const [compactTokens, setCompactTokens] = useState(str(detail.compact_tokens));
-  const [context1m, setContext1m] = useState(str(detail.context_1m));
-  const [subagentModel, setSubagentModel] = useState(str(detail.subagent_model));
-  const [readGate, setReadGate] = useState(str(detail.read_gate));
-  const [effort, setEffort] = useState(str(detail.effort));
-  const [disabledTools, setDisabledTools] = useState<string[]>(detail.disabled_tools ?? []);
+  // 沒改過的欄位跟著伺服器 (重新整理、儲存後)，改過的保留
+  const draft = useServerDraft(agentForm(detail), at);
+  const f = draft.draft;
+  const set = <K extends keyof AgentForm>(k: K) => (v: AgentForm[K]) => draft.edit({ [k]: v } as Partial<AgentForm>);
+  const { environment: env, model, permission_mode: mode, compact, compact_tokens: compactTokens, context_1m: context1m, subagent_model: subagentModel, read_gate: readGate, effort, icon } = f;
+  const disabledTools = splitNames(f.disabled_tools);
+  // 選了「其他」：值還是別名 (或空白) 時也顯示輸入框
+  const [otherModel, setOtherModel] = useState(false);
+  const customModel = otherModel || isCustomModel(model);
+  // 選了「勾選的」而還沒勾，或改成不行、全部之後：記住勾選過的 (不是要存的值)
+  const [picks, setPicks] = useState<{ open: boolean; names: string[] }>(() => ({ open: false, names: formModes(f).picked }));
+  const stored = formModes(f);
+  const modes: ModeState = stored.scope === "picked" ? stored : { ...stored, scope: stored.scope === "none" && picks.open ? "picked" : stored.scope, picked: stored.scope === "none" && picks.open ? [] : picks.names };
+  const setModes = (m: ModeState) => {
+    setPicks({ open: m.scope === "picked", names: m.picked });
+    draft.edit(modesForm(m));
+  };
   const [errors, setErrors] = useState<Record<string, string | null>>({});
-  const [confirm, setConfirm] = useState<{ items: string[]; body: unknown } | null>(null);
-  // 儲存後重新讀取：以伺服器的值為準
-  const sig = JSON.stringify([detail.environment, detail.model, detail.permission_mode, detail.coordinates, detail.modes, detail.thread_depth, detail.approves, detail.effort, detail.icon, detail.parallel, detail.compact, detail.compact_tokens, detail.context_1m, detail.subagent_model, detail.read_gate, detail.disabled_tools]);
+  /** 儲存前的確認：先是會蓋掉的別處修改，再來是放寬的項目 */
+  const [ask, setAsk] = useState<{ clash: Clash[]; loosen: string[]; wider: string[]; body: Record<string, unknown>; sent: AgentForm; form: AgentForm } | null>(null);
+  // 儲存時有錯：切到出錯的區塊並移到那個欄位
+  const form = useRef<HTMLFormElement>(null);
+  const [wrong, setWrong] = useState<{ section: AgentSection; field: string } | null>(null);
   useEffect(() => {
-    setEnv(detail.environment);
-    setModel(detail.model ?? "");
-    setCustomModel(isCustomModel(detail.model));
-    setMode(detail.permission_mode ?? "");
-    setModes(modeState(detail));
-    setIcon(detail.icon ?? "");
-    setCompact(str(detail.compact));
-    setCompactTokens(str(detail.compact_tokens));
-    setContext1m(str(detail.context_1m));
-    setSubagentModel(str(detail.subagent_model));
-    setReadGate(str(detail.read_gate));
-    setEffort(str(detail.effort));
-    setDisabledTools(detail.disabled_tools ?? []);
-  }, [sig]);
-  const dirty = agentDirty(detail, { environment: env, model, permission_mode: mode, modes, icon, compact, compact_tokens: compactTokens, context_1m: context1m, subagent_model: subagentModel, read_gate: readGate, effort, disabled_tools: disabledTools });
+    if (wrong === null || wrong.section !== section) return;
+    form.current?.querySelector<HTMLElement>(wrong.field)?.focus();
+    setWrong(null);
+  }, [wrong, section]);
+  const dirty = draft.dirty;
   const envOptions = envs.some((e) => e.name === env) ? envs.map((e) => ({ value: e.name, label: e.name })) : [...envs.map((e) => ({ value: e.name, label: e.name })), { value: env, label: env }];
-  const send = async (body: unknown) => {
-    const ok = await act.run(() => api("/api/agents/save", { method: "POST", body }), "已儲存 Agent 設定");
-    if (ok) onSaved();
+  const send = async (x: NonNullable<typeof ask>) => {
+    await api("/api/agents/save", { method: "POST", body: x.body });
+    draft.saved(x.sent, x.form);
+    setOtherModel(false);
+    setPicks({ open: false, names: formModes(x.form).picked });
+    act.setNotice("已儲存 Agent 設定");
+    onSaved();
   };
   const save = async (e: FormEvent) => {
     e.preventDefault();
@@ -366,31 +329,34 @@ function AgentSettings({ detail, envs, agents, chats, section, onSaved }: { deta
       coordinate: modes.scope === "picked" && modes.picked.length > MAX_COORDINATES ? `最多 ${MAX_COORDINATES} 個 Agent` : null,
     };
     setErrors(local);
-    if (Object.values(local).some(Boolean) || "error" in m) return;
-    const before = modeState(detail);
-    const body: Record<string, unknown> = {
-      name: detail.name,
-      environment: env,
-      model: m.model,
-      permission_mode: parsePermissionMode(mode),
-      icon: icon || null,
-      compact: compact === "" ? null : Number(compact),
-      compact_tokens: compactTokens === "" ? null : Number(compactTokens),
-      context_1m: context1m === "" ? null : context1m === "true",
-      subagent_model: subagentModel || null,
-      read_gate: readGate === "" ? null : Number(readGate),
-      disabled_tools: BUILTIN_TOOLS.filter((t) => disabledTools.includes(t)),
-      ...modeFields(before, modes),
-    };
-    // effort：改過才送 (舊版 core 不認得)
-    if (effort !== str(detail.effort)) body.effort = effort || null;
-    const items = loosening(before, modes);
-    if (items.length > 0) setConfirm({ items, body });
-    else await send(body);
+    const bad = local.model ? ({ section: "run", field: "[name=model]" } as const) : local.coordinate ? ({ section: "modes", field: ".mode-chips input" } as const) : null;
+    if (bad) {
+      setWrong(bad);
+      if (bad.section !== section) go({ page: "agent", name: detail.name, section: bad.section });
+      return;
+    }
+    // 存檔會寫入每個欄位：先重讀，開頁之後在別處 (CLI、Agent 自己) 改過的不用開頁時的值蓋回去
+    await act.run(async () => {
+      const fresh = await api<AgentDetail>(`/api/agents/detail${query({ name: detail.name })}`);
+      const merged = mergeAgent({ base: draft.base, draft: f }, fresh);
+      const server = agentForm(fresh);
+      const x = {
+        clash: merged.clash.map((k) => ({ label: agentFieldLabel(k), theirs: agentFieldText(k, server), mine: agentFieldText(k, f) })),
+        loosen: loosening(modeState(fresh), formModes(merged.form)),
+        // 換到較寬的環境 (同 uran env assign 的 --yes)
+        wider: merged.form.environment === fresh.environment ? [] : moveWidens(envs.find((e) => e.name === fresh.environment), envs.find((e) => e.name === merged.form.environment)),
+        body: agentBody(fresh, merged.form),
+        sent: f,
+        form: merged.form,
+      };
+      if (x.clash.length > 0) onSaved();
+      if (x.clash.length > 0 || x.loosen.length > 0 || x.wider.length > 0) setAsk(x);
+      else await send(x);
+    });
   };
   const show = (s: AgentSection) => (section === s ? undefined : true);
   return (
-    <form className="ag-form" aria-label="Agent 設定" onSubmit={(e) => void save(e)} noValidate>
+    <form ref={form} className="ag-form" aria-label="Agent 設定" onSubmit={(e) => void save(e)} noValidate>
       <section id="ag-sec-modes" tabIndex={-1} className="ag-sec" aria-label="模式" hidden={show("modes")}>
         <h2 className="ag-h">
           模式 <InfoTip id="ag-co-help" text={COORDINATE_HELP} label="模式的說明" />
@@ -400,57 +366,57 @@ function AgentSettings({ detail, envs, agents, chats, section, onSaved }: { deta
       <section id="ag-sec-run" tabIndex={-1} className="dsec" aria-label="執行" hidden={show("run")}>
         <h2 className="ag-h">執行</h2>
         <div className="ag-nums3">
-          <SelectField name="environment" label="Environment" value={env} options={envOptions} onChange={setEnv} />
+          <SelectField name="environment" label="環境" value={env} options={envOptions} onChange={set("environment")} />
           <SelectField
             name="model_choice"
             label="模型"
-            value={customModel ? MODEL_CUSTOM : model.trim()}
+            value={customModel ? MODEL_CUSTOM : model}
             options={modelOptions(usedModels(detail.usage.tokens).map(clean))}
             onChange={(v) => {
-              setCustomModel(v === MODEL_CUSTOM);
+              setOtherModel(v === MODEL_CUSTOM);
               // 選「其他」時保留原本的值，方便從別名改成完整的 model ID
-              if (v !== MODEL_CUSTOM) setModel(v);
+              if (v !== MODEL_CUSTOM) set("model")(v);
             }}
           />
           {customModel && (
             <Field label="Model ID" error={errors.model}>
-              <input name="model" className="mono" value={model} placeholder="claude-opus-5-5" onChange={(e) => setModel(e.target.value)} spellCheck={false} autoCapitalize="none" />
+              <input name="model" className="mono" value={model} placeholder="claude-opus-5-5" onChange={(e) => set("model")(e.target.value.trim())} spellCheck={false} autoCapitalize="none" />
             </Field>
           )}
           <div className="ag-mode">
-            <SelectField name="permission_mode" label="Permission mode" value={mode} options={PERMISSION_MODE_OPTIONS} onChange={setMode} />
+            <SelectField name="permission_mode" label="Permission mode" value={mode} options={PERMISSION_MODE_OPTIONS} onChange={set("permission_mode")} />
             <InfoTip id="ag-mode-help" text={PERMISSION_MODE_HELP} label="Permission mode 的說明" />
             {mode === "plan" && <Tip text="plan 只能提出計畫、不能改檔：開始任務前請改成其他模式" />}
           </div>
           <div className="ag-mode">
-            <SelectField name="effort" label="Effort" value={effort} options={withCurrent(EFFORT_OPTIONS, effort)} onChange={setEffort} />
+            <SelectField name="effort" label="Effort" value={effort} options={withCurrent(EFFORT_OPTIONS, effort)} onChange={set("effort")} />
             <InfoTip id="ag-effort-help" text="模型思考的程度 (Claude Code 的 CLAUDE_CODE_EFFORT_LEVEL)。越高越仔細，也越耗用量；可用的值依 Claude Code 的版本。主對話開 Thread 時可以另外指定" label="Effort 的說明" />
           </div>
           <div className="ag-mode">
-            <SelectField name="subagent_model" label="Subagent 模型" value={subagentModel} options={withCurrent([{ value: "", label: "預設" }, ...SUBAGENT_MODELS.map((m) => ({ value: m, label: m }))], subagentModel)} onChange={setSubagentModel} />
+            <SelectField name="subagent_model" label="Subagent 模型" value={subagentModel} options={withCurrent([{ value: "", label: "預設" }, ...SUBAGENT_MODELS.map((m) => ({ value: m, label: m }))], subagentModel)} onChange={set("subagent_model")} />
             <InfoTip id="ag-sub-help" text="Agent 自己開的 subagent (Task/Agent tool) 用的模型 (Claude Code 的 CLAUDE_CODE_SUBAGENT_MODEL)。分析專案、讀大量程式的 subagent 用 sonnet 或 haiku 可省大半用量" label="Subagent 模型的說明" />
           </div>
         </div>
         <h3 className="ag-h3">頭像</h3>
-        <IconPicker name={detail.name} value={icon} onChange={setIcon} />
+        <IconPicker name={detail.name} value={icon} onChange={set("icon")} />
       </section>
       <section id="ag-sec-context" tabIndex={-1} className="dsec" aria-label="Context" hidden={show("context")}>
         <h2 className="ag-h">Context</h2>
         <div className="ag-nums3">
           <div className="ag-mode">
-            <SelectField name="compact" label="自動壓縮" value={compact} options={COMPACT_OPTIONS} onChange={setCompact} />
+            <SelectField name="compact" label="自動壓縮" value={compact} options={COMPACT_OPTIONS} onChange={set("compact")} />
             <InfoTip id="ag-compact-help" text="context 接近容量時自動壓縮對話。關閉時只能手動 /compact，context 會一直長大" label="自動壓縮的說明" />
           </div>
           <div className="ag-mode">
-            <SelectField name="compact_tokens" label="壓縮的 context 容量" value={compactTokens} options={withCurrent(COMPACT_TOKENS_OPTIONS, compactTokens)} onChange={setCompactTokens} />
+            <SelectField name="compact_tokens" label="壓縮的 context 容量" value={compactTokens} options={withCurrent(COMPACT_TOKENS_OPTIONS, compactTokens)} onChange={set("compact_tokens")} />
             <InfoTip id="ag-ctok-help" text="context 接近這個 token 數就壓縮 (Claude Code 的 CLAUDE_CODE_AUTO_COMPACT_WINDOW)。預設 400k 同 Claude Code 對 1M 模型調的值；context 越大，每一輪重讀的 cache 越多。關閉 1M context 時最多 200k" label="壓縮的 context 容量的說明" />
           </div>
           <div className="ag-mode">
-            <SelectField name="context_1m" label="1M context" value={context1m} options={withCurrent(CONTEXT_1M_OPTIONS, context1m)} onChange={setContext1m} />
+            <SelectField name="context_1m" label="1M context" value={context1m} options={withCurrent(CONTEXT_1M_OPTIONS, context1m)} onChange={set("context_1m")} />
             <InfoTip id="ag-1m-help" text="關閉時模型的 context 為 200k (Claude Code 的 CLAUDE_CODE_DISABLE_1M_CONTEXT)" label="1M context 的說明" />
           </div>
           <div className="ag-mode">
-            <SelectField name="read_gate" label="大檔分段讀" value={readGate} options={withCurrent(READ_GATE_OPTIONS, readGate)} onChange={setReadGate} />
+            <SelectField name="read_gate" label="大檔分段讀" value={readGate} options={withCurrent(READ_GATE_OPTIONS, readGate)} onChange={set("read_gate")} />
             <InfoTip id="ag-rg-help" text="Read 不帶 limit 讀超過這個大小的檔案時擋下，請 Agent 先 grep 再以 offset/limit 讀需要的部分 (帶 limit 仍可讀整份)。整份讀大檔會塞滿 context，之後每一輪都要重讀" label="大檔分段讀的說明" />
           </div>
         </div>
@@ -459,8 +425,9 @@ function AgentSettings({ detail, envs, agents, chats, section, onSaved }: { deta
         <h2 className="ag-h">
           關掉的內建 tool <InfoTip id="ag-tools-help" text={DISABLED_TOOLS_HELP} label="關掉的內建 tool 的說明" />
         </h2>
-        <AgentChecks label="關掉的內建 tool" options={BUILTIN_TOOLS} picked={disabledTools} onChange={setDisabledTools} empty="" />
+        <AgentChecks label="關掉的內建 tool" options={BUILTIN_TOOLS} picked={disabledTools} onChange={(v) => set("disabled_tools")(joinList(v))} empty="" />
       </section>
+      {draft.conflicts.length > 0 && <StaleNote what={draft.conflicts.map(agentFieldLabel).join("、")} onReset={() => (setOtherModel(false), draft.reset())} />}
       {/* 有未儲存的變更時固定在畫面底部 (模式、執行、Context、Tool 都由這裡儲存) */}
       {/* 其他區塊 (CLAUDE.md、用量等) 只在有未儲存的變更時顯示 */}
       {(dirty || FORM_SECTIONS.includes(section)) && (
@@ -473,16 +440,28 @@ function AgentSettings({ detail, envs, agents, chats, section, onSaved }: { deta
         </div>
       )}
       <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
-      <Confirm
-        message={confirm ? `放寬 ${detail.name} 的工作模式：${confirm.items.join("、")}` : null}
-        facts={LOOSEN_FACTS}
-        title="放寬工作模式"
-        confirmLabel="儲存"
-        onCancel={() => setConfirm(null)}
+      <ClashConfirm
+        rows={ask?.clash ?? []}
+        onCancel={() => setAsk(null)}
         onConfirm={() => {
-          const body = confirm?.body;
-          setConfirm(null);
-          if (body) void send(body);
+          if (!ask) return;
+          if (ask.loosen.length > 0 || ask.wider.length > 0) return setAsk({ ...ask, clash: [] });
+          setAsk(null);
+          void act.run(() => send(ask));
+        }}
+      />
+      <Confirm
+        message={ask && ask.clash.length === 0 ? [ask.loosen.length > 0 && `放寬 ${detail.name} 的工作模式：${ask.loosen.join("、")}`, ask.wider.length > 0 && `把 ${detail.name} 換到較寬的環境 ${ask.form.environment}`].filter(Boolean).join("；") : null}
+        facts={[
+          ...(ask && ask.wider.length > 0 ? [["多了", <Txt className="mono" value={ask.wider.join("；")} />] as const, ...(ask.loosen.length === 0 ? [["稽核", "記為放寬 (loosening)"] as const] : [])] : []),
+          ...(ask && ask.loosen.length > 0 ? LOOSEN_FACTS : []),
+        ]}
+        title={ask && ask.loosen.length === 0 ? "換到較寬的環境" : "放寬工作模式"}
+        confirmLabel="儲存"
+        onCancel={() => setAsk(null)}
+        onConfirm={() => {
+          setAsk(null);
+          if (ask) void act.run(() => send(ask));
         }}
       />
     </form>
@@ -497,25 +476,47 @@ const FILE_TEXT: Record<AgentFileKind, { title: string; note: string; button: st
   settings: { title: "Tool 權限", note: "settings.json：只接受 permissions 的 allow、ask、deny。任務回合 (headless) 執行時「ask」改為在對話中詢問你。", button: "儲存 Tool 權限" },
 };
 
-/** Agent 的 CLAUDE.md 或 Tool 權限 (整個檔案) */
-function AgentFile({ name, file, text, base, onSaved }: { name: string; file: AgentFileKind; text: string; base: string; onSaved: () => void }) {
+/** core 沒有讀入 CLAUDE.md 時回傳的說明 (core 的 `MEMORY_NOT_LOADED`；以它開頭的內容不能存檔) → 原因；是檔案內容時為 null */
+export function notLoaded(text: string): string | null {
+  if (!text.startsWith("\uFFFD uran: CLAUDE.md is not loaded")) return null;
+  if (text.includes(" is locked by a decoy file ")) return "環境因誘餌檔被碰到而鎖住";
+  return text.includes(" is not running.") ? "環境的容器沒在執行" : "無法確認環境的容器是否在執行";
+}
+
+/** Agent 的 CLAUDE.md 或 Tool 權限 (整個檔案)；`loaded` 是讀到這份內容的那次讀取 (每次重新讀取都是新的物件)，`loadedAt` 是它開始讀取的時間 */
+function AgentFile({ name, file, text, base, loaded, loadedAt, onSaved }: { name: string; file: AgentFileKind; text: string; base: string; loaded: object; loadedAt: number; onSaved: () => void }) {
   const [draft, setDraft] = useState(text);
   // 草稿的起點 (內容與 SHA-256)：沒有未儲存的修改時跟著重新讀到的檔案；有草稿時保留草稿與原本的基準，
   // 存檔時以原本的基準送出，檔案已被改過 (例如 Agent 自己改了) 時由伺服器拒絕，不蓋掉別人的修改
   const [from, setFrom] = useState({ text, base });
+  // 每次重新讀取都比對一次 (內容相同也算：可能是 Agent 把檔案改回存檔前的樣子)
+  const [seen, setSeen] = useState(loaded);
   const [stale, setStale] = useState(false);
-  if (from.text !== text || from.base !== base) {
-    if (draft === from.text) {
+  // 最近一次存檔完成的時間：比它早開始的讀取可能是存檔前的內容，不比對
+  const [savedAt, setSavedAt] = useState(-Infinity);
+  if (seen !== loaded) {
+    setSeen(loaded);
+    if (loadedAt < savedAt) {
+      // 存檔完成前就開始的讀取 (晚到)：不動草稿與基準
+    } else if (draft !== from.text && notLoaded(text) !== null) {
+      // 編輯時容器停了：讀到的是說明而不是檔案，草稿與基準照留 (存檔時 core 會啟動容器再比對)
+    } else if (draft === from.text) {
       setDraft(text);
       setFrom({ text, base });
       setStale(false);
-    } else if (!stale) {
+    } else if (from.text === text) {
+      // 內容沒變、只有基準換了：基準就是這份內容的 SHA-256，直接接上，草稿照留 (之前較舊的讀取造成的提示也收起)
+      setFrom({ text, base });
+      setStale(false);
+    } else {
       setStale(true);
     }
   }
+  useUnsaved(draft === from.text ? 0 : 1);
   const [err, setErr] = useState<string | null>(null);
   const act = useAction();
   const t = FILE_TEXT[file];
+  const missing = notLoaded(from.text);
   return (
     <section className="dsec ag-file" aria-label={t.title}>
       <h2 className="ag-h">
@@ -523,7 +524,12 @@ function AgentFile({ name, file, text, base, onSaved }: { name: string; file: Ag
       </h2>
       <ClaudeLayers file={file} scope="agent" agent={name} />
       <div className="field">
-        <FileEditor kind={editorKind(file)} name={file} label={t.title} rows={file === "memory" ? 12 : 8} value={draft} onChange={setDraft} />
+        <FileEditor kind={editorKind(file)} name={file} label={t.title} rows={file === "memory" ? 12 : 8} value={missing === null ? draft : ""} onChange={setDraft} disabled={missing !== null} />
+        {missing !== null && (
+          <span className="field-e" role="status">
+            沒有讀入 CLAUDE.md：{missing} <InfoTip id="ag-file-missing" text="打開頁面不會啟動環境的容器。這個 Agent 開始 session 後按「重新整理」，就能看到與編輯內容。" label="沒有讀入的說明" />
+          </span>
+        )}
         {err && (
           <span className="field-e" role="alert">
             <Txt value={err} />
@@ -553,14 +559,23 @@ function AgentFile({ name, file, text, base, onSaved }: { name: string; file: Ag
           onClick={() => {
             const local = file === "settings" ? checkSettingsJson(draft) : null;
             setErr(local);
-            if (local === null)
-              void act.run(() => api("/api/agents/file", { method: "POST", body: { name, file, text: draft, base: from.base } }), `已儲存 ${t.title}`).then((ok) => {
-                if (!ok) return;
-                // 存好的內容成為新的起點 (之後重新讀到同樣的內容時不算檔案被改過)
-                setFrom({ text: draft, base: from.base });
-                setStale(false);
-                onSaved();
-              });
+            if (local === null) {
+              const sent = nfc(draft);
+              void act
+                .run(async () => {
+                  const saved = await api<AgentFileSaved>("/api/agents/file", { method: "POST", body: { name, file, text: sent, base: from.base } });
+                  // 存好的內容 (伺服器遮蔽後的樣子) 與它的 SHA-256 成為新的起點：不等重新讀取就能接著存；
+                  // 存檔時沒再打字才換成遮蔽後的內容
+                  setFrom({ text: saved.text, base: saved.sha256 });
+                  // 存檔完成之前開始的讀取都可能是存檔前的內容：不比對，等存檔後的重新讀取
+                  setSavedAt(performance.now());
+                  setDraft((d) => (d === draft ? saved.text : d));
+                  setStale(false);
+                }, `已儲存 ${t.title}`)
+                .then((ok) => {
+                  if (ok) onSaved();
+                });
+            }
           }}
         >
           {t.button}
@@ -664,6 +679,7 @@ function HookUsageSection({ usage }: { usage: HookUsage }) {
 
 /** Agent 的詳細頁 (#/agents/<名稱>[?section=<區塊>])：左側選單切換區塊 (模式、執行、Context、Tool、Tool 權限、CLAUDE.md、用量、對話、Repository、程序) */
 export function AgentPage({ name, section: asked }: { name: string; section?: AgentSection }) {
+  usePageDetail(clean(name));
   const detail = useApi<AgentDetail>(`/api/agents/detail${query({ name })}`);
   const list = useApi<AgentView[]>("/api/agents", POLL);
   const usage = useApi<UsageView>("/api/agents/usage", POLL);
@@ -697,6 +713,7 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
       await api("/api/agents/delete", { method: "POST", body: { name } });
       setFlash(`已刪除 ${name}`);
       overview.reload();
+      discardUnsaved();
       go({ page: "agents" });
     });
   return (
@@ -724,7 +741,7 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
                   </>
                 )}
                 <span>
-                  Environment{" "}
+                  環境{" "}
                   <a href={href({ page: "environment", name: d.environment })} className="mono">
                     {clean(d.environment)}
                   </a>
@@ -736,6 +753,7 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
             {d && (
               <AgentSettings
                 detail={d}
+                at={detail.at}
                 envs={envs.data ?? []}
                 agents={list.data ?? []}
                 chats={chats.data ? myChats.length : null}
@@ -750,12 +768,12 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
             {/* 兩個編輯器一直掛著、只隱藏另一個：切換區塊不丟掉未儲存的草稿 */}
             {d && (
               <div id="ag-sec-permissions" tabIndex={-1} className="ag-files" hidden={section !== "permissions"}>
-                <AgentFile name={name} file="settings" text={d.settings} base={d.settings_sha256} onSaved={detail.reload} />
+                <AgentFile name={name} file="settings" text={d.settings} base={d.settings_sha256} loaded={d} loadedAt={detail.at} onSaved={detail.reload} />
               </div>
             )}
             {d && (
               <div id="ag-sec-claude" tabIndex={-1} className="ag-files" hidden={section !== "claude"}>
-                <AgentFile name={name} file="memory" text={d.memory} base={d.memory_sha256} onSaved={detail.reload} />
+                <AgentFile name={name} file="memory" text={d.memory} base={d.memory_sha256} loaded={d} loadedAt={detail.at} onSaved={detail.reload} />
               </div>
             )}
             {d && section === "usage" && <HookUsageSection usage={d.usage} />}
@@ -797,6 +815,7 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
         onRenamed={(to) => {
           setFlash(`已把 ${name} 改名為 ${to}`);
           overview.reload();
+          discardUnsaved();
           go({ page: "agent", name: to });
         }}
       />
@@ -851,7 +870,7 @@ const AGENT_RENAME_FACTS = [
 /** 新增時的預設值 (說明 icon) */
 const NEW_AGENT_HELP = "預設模型、沿用 settings.json 的 permission mode；建立後在 Agent 的頁面修改。";
 /** 新增 Agent：名稱、環境。其他設定在 Agent 頁 */
-function NewAgentDialog({ open, envs, agents, onClose, onCreated }: { open: boolean; envs: EnvironmentView[]; agents: readonly AgentView[]; onClose: () => void; onCreated: (name: string) => void }) {
+function NewAgentDialog({ open, envs, agents, onClose, onCreated }: { open: boolean; envs: EnvironmentView[]; agents: readonly AgentView[]; onClose: () => void; /** closed：送出中已關閉對話框 (不換頁) */ onCreated: (name: string, closed: boolean) => void }) {
   const [name, setName] = useState("");
   const [env, setEnv] = useState("default");
   const [errors, setErrors] = useState<{ name?: string | null; form?: string | null }>({});
@@ -860,19 +879,26 @@ function NewAgentDialog({ open, envs, agents, onClose, onCreated }: { open: bool
   useEffect(() => {
     if (open && envs.length > 0 && !envs.some((e) => e.name === env)) setEnv(envs[0]!.name);
   }, [open, envs, env]);
+  // 送出中關閉對話框後才失敗：顯示在頁面的訊息列
+  const [late, setLate] = useState<string | null>(null);
+  const { leave, mark } = useLeft();
   const close = () => {
+    leave();
     setName("");
     setErrors({});
     onClose();
   };
   const create = async () => {
+    setLate(null);
+    const gone = mark();
     await run(async () => {
       try {
         await api("/api/agents/save", { method: "POST", body: { name, environment: env, model: null, permission_mode: null, coordinates: [] } });
-        onCreated(name);
-        close();
+        onCreated(name, gone());
+        if (!gone()) close();
       } catch (err) {
         const msg = err instanceof ApiError ? err.message : "請求失敗";
+        if (gone()) return setLate(msg);
         setErrors(err instanceof ApiError && err.field === "name" ? { name: msg } : { form: msg });
       }
     });
@@ -886,6 +912,8 @@ function NewAgentDialog({ open, envs, agents, onClose, onCreated }: { open: bool
     void create();
   };
   return (
+    <>
+    <MessageBar error={late && `新增 Agent：${errorText(late) ?? late}`} onClose={() => setLate(null)} />
     <Dialog open={open} title="新增 Agent" onClose={close}>
       <form onSubmit={submit} noValidate>
         <div className="dialog-b">
@@ -904,6 +932,7 @@ function NewAgentDialog({ open, envs, agents, onClose, onCreated }: { open: bool
         </div>
       </form>
     </Dialog>
+    </>
   );
 }
 
@@ -1030,9 +1059,14 @@ export function Agents() {
         envs={envs.data ?? []}
         agents={data ?? []}
         onClose={() => setAdding(false)}
-        onCreated={(name) => {
-          setFlash(`已新增 ${name}`);
+        onCreated={(name, closed) => {
           overview.reload();
+          if (closed) {
+            action.setNotice(`已新增 ${name}`);
+            reload();
+            return;
+          }
+          setFlash(`已新增 ${name}`);
           go({ page: "agent", name });
         }}
       />

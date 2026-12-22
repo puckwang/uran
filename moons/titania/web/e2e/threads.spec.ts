@@ -1,0 +1,188 @@
+// Thread 與核准：第 2 層 Thread 的面板與通知、左側清單標出 Thread 在等你、並排時各顯示各的待核准、
+// 停止與封存前列出後果、主對話代核准的倒數、要注意的通知列入鈴鐺、審查回覆的草稿換頁前先確認
+
+import { expect, test, type Page } from "@playwright/test";
+
+async function login(page: Page) {
+  await page.goto("/");
+  await page.getByLabel("帳號").fill("uran");
+  await page.getByLabel("密碼").fill("correct horse battery");
+  await page.getByRole("button", { name: "登入" }).click();
+  await expect(page.locator("#main")).toBeVisible();
+}
+
+/** CSP 違規、頁面錯誤、alert、style 屬性 (測試刻意觸發的 409 以外不可有 console 錯誤) */
+async function guard(page: Page) {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => {
+    if ((m.type() === "error" || m.type() === "warning") && !/status of 409/.test(m.text())) errors.push(m.text());
+  });
+  page.on("dialog", async (d) => {
+    errors.push(`dialog: ${d.message()}`);
+    await d.dismiss();
+  });
+  await page.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (e) => {
+      (window as unknown as { __v: string[] }).__v = [...((window as unknown as { __v?: string[] }).__v ?? []), e.effectiveDirective];
+    });
+  });
+  return async () => {
+    expect(await page.evaluate(() => (window as unknown as { __v?: string[] }).__v ?? [])).toEqual([]);
+    expect(errors).toEqual([]);
+    expect(await page.locator("main [style], dialog [style]").count()).toBe(0);
+  };
+}
+
+
+const reset = async ({ request }: { request: { get: (u: string) => Promise<unknown> } }) => {
+  await request.get("/__e2e/approvals?reset=1");
+  await request.get("/__e2e/reset");
+};
+test.beforeEach(reset);
+test.afterEach(reset);
+
+const LEAD = "00000000-0000-4000-8000-000000000001";
+
+async function nested(page: Page): Promise<{ middle: string; leaf: string; same: string }> {
+  await page.request.get("/__e2e/coordinator");
+  return (await (await page.request.get("/__e2e/nested")).json()) as { middle: string; leaf: string; same: string };
+}
+
+test("開過 Thread 的 Thread：有自己的 Thread 面板，喚醒通知顯示標題與「請求核准」；左側的主對話標「Thread 等你」", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const done = await guard(page);
+  const { middle, leaf } = await nested(page);
+  await login(page);
+  // 預設不顯示 Thread：最上層的主對話排第一並標出
+  const first = page.locator(".navc-rows").first().locator(".navc-row").first();
+  await expect(first).toHaveAttribute("href", `#/chats/${LEAD}`);
+  await expect(first.locator(".navc-wait")).toHaveText("Thread 等你");
+  await page.goto(`/#/chats/${middle}`);
+  const wakes = page.locator(".ch-wake");
+  await expect(wakes).toHaveCount(2);
+  await expect(wakes.nth(0)).toContainText("查 limit 的用法");
+  await expect(wakes.nth(0)).toContainText("等你回答");
+  await expect(wakes.nth(1)).toContainText("查 limit 的用法");
+  await expect(wakes.nth(1)).toContainText("請求核准");
+  await expect(page.getByRole("link", { name: "主對話", exact: true })).toHaveAttribute("href", `#/chats/${LEAD}`);
+  // 有 Thread 等你：面板自動展開，只列它自己開的
+  const board = page.getByRole("complementary", { name: "Thread" });
+  await expect(board.locator(".co-card")).toHaveCount(1);
+  await board.locator(".co-card").click();
+  await expect(page).toHaveURL(new RegExp(`#/chats/${middle}\\?side=${leaf}$`));
+  // 在主對話的右分割看這段 Thread：通知一樣有標題
+  await page.goto(`/#/chats/${LEAD}?side=${middle}`);
+  await expect(page.locator("#ch-side .ch-wake").first()).toContainText("查 limit 的用法");
+  // 沒開過 Thread 的 Thread：沒有面板
+  await page.goto(`/#/chats/${leaf}`);
+  await expect(page.getByRole("link", { name: "主對話", exact: true })).toHaveAttribute("href", `#/chats/${middle}`);
+  await expect(page.locator(".co-toggle")).toHaveCount(0);
+  await done();
+});
+
+test("並排的主對話與 Thread 是同一個 Agent：待核准各顯示各的，不重複", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { same } = await nested(page);
+  await login(page);
+  await page.goto(`/#/chats/${LEAD}`);
+  await expect(page.locator(".ch-appr")).toContainText("2 筆等你核准");
+  await page.goto(`/#/chats/${LEAD}?side=${same}`);
+  const main = page.getByRole("region", { name: "對話", exact: true }).locator(".ch-appr");
+  const side = page.locator("#ch-side .ch-appr");
+  await expect(main).toContainText("1 筆等你核准");
+  await expect(main).toContainText("left-pad");
+  await expect(side).toContainText("1 筆等你核准");
+  await expect(side).toContainText("csv-writer");
+});
+
+test("停止回合：有排入的訊息時先列出會清除幾則，停止後標示「已由你停止」；Thread 的任務維持進行中", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/chats/new?agent=main");
+  await page.getByRole("textbox", { name: "第一句" }).fill("暖身");
+  await page.getByRole("textbox", { name: "第一句" }).press("Enter");
+  await expect(page.getByRole("region", { name: "權限詢問" }).getByRole("button", { name: "允許", exact: true })).toBeVisible();
+  const next = page.getByRole("textbox", { name: "下一句" });
+  await next.fill("第一則");
+  await next.press("Enter");
+  await expect(page.locator(".ch-queued")).toHaveCount(1);
+  await page.getByRole("button", { name: "停止", exact: true }).click();
+  const dlg = page.getByRole("dialog", { name: "停止回合" });
+  await expect(dlg.locator(".risk-facts")).toContainText("1 則一併清除，不會送出");
+  await expect(dlg.locator(".risk-facts")).not.toContainText("任務");
+  await dlg.getByRole("button", { name: "停止" }).click();
+  await expect(page.locator(".ch-end")).toHaveText("已由你停止");
+  await expect(page.locator(".ch-queued")).toHaveCount(0);
+  await expect(page.locator(".ch-ended")).toContainText("等你的下一句");
+  await expect(page.locator(".ch-ended")).not.toContainText("回合結束");
+
+  await page.request.get("/__e2e/coordinator");
+  await page.request.get("/__e2e/thread-tasks");
+  const { same } = (await (await page.request.get("/__e2e/nested")).json()) as { same: string };
+  await page.goto(`/#/chats/${same}`);
+  await page.getByRole("button", { name: "停止", exact: true }).click();
+  await expect(dlg.locator(".risk-facts")).toContainText("#50 維持進行中");
+  await expect(dlg.locator(".risk-facts")).not.toContainText("失敗");
+  await dlg.getByRole("button", { name: "取消" }).click();
+  // 封存待審查的 Thread：任務一併結束
+  await page.goto("/#/chats/00000000-0000-4000-8000-000000000004");
+  await page.getByRole("button", { name: "對話操作" }).click();
+  await page.getByRole("menuitem", { name: "封存…" }).click();
+  await expect(page.getByRole("dialog", { name: "封存對話" }).locator(".risk-facts")).toContainText("#41 還沒結束時一併標為完成");
+  await done();
+});
+
+test("主對話代核准：通知與卡片倒數、可取消；已處理的寫出由誰決定", async ({ page }) => {
+  const done = await guard(page);
+  await nested(page);
+  await page.request.get("/__e2e/notices?parent=51");
+  await login(page);
+  await page.goto("/#/approvals");
+  const card = page.locator('.ap-card[data-row="51"]');
+  await expect(card.locator(".ap-sched")).toContainText(/主對話已核准，\d+ 秒後生效/);
+  await expect(page.locator('.ap-card[data-row="50"] .ap-sched')).toHaveCount(0);
+  const notice = page.getByRole("region", { name: "通知" }).locator(".ap-line");
+  await expect(notice).toContainText("主對話 lead 核准 #51 (套件申請)：npm left-pad 1.3.0");
+  const left = async () => Number(/(\d+) 秒/.exec((await notice.textContent())!)![1]);
+  const before = await left();
+  expect(before).toBeLessThanOrEqual(30);
+  await expect.poll(left).toBeLessThan(before);
+  await card.getByRole("button", { name: "取消" }).click();
+  await expect(card).toHaveCount(0);
+  await expect(notice.getByRole("button", { name: "取消" })).toHaveCount(0);
+  await page.goto("/#/approvals?status=done");
+  await expect(page.locator(".ap-line").first()).toContainText("由你決定");
+  await done();
+});
+
+test("要注意的通知列在鈴鐺並連到核准頁，看過後不再列", async ({ page }) => {
+  await login(page);
+  await page.request.get(`/__e2e/notices?kind=secret_pushed&text=${encodeURIComponent("dev push x to group/app pushed, 1 place(s): .env:1: secret db")}`);
+  await page.reload();
+  const bell = page.getByRole("button", { name: /待處理/ });
+  await bell.click();
+  const row = page.locator("li").filter({ hasText: "1 則通知要注意" }).first();
+  await expect(row).toBeVisible();
+  await row.getByRole("link", { name: "查看" }).click();
+  await expect(page.getByRole("region", { name: "通知" })).toContainText("秘密已推送 (要換掉)");
+  await bell.click();
+  await expect(page.locator("li").filter({ hasText: "1 則通知要注意" }).getByRole("link", { name: "查看" })).toHaveCount(0);
+});
+
+test("審查回覆改過內容：按上一頁先確認，留下時內容還在", async ({ page }) => {
+  await page.request.get("/__e2e/approvals?reply=1");
+  await login(page);
+  await page.goto("/#/tasks");
+  await page.goto("/#/approvals");
+  await page.getByRole("button", { name: "審查並核准" }).click();
+  const dlg = page.getByRole("dialog", { name: "審查回覆" });
+  await dlg.getByRole("button", { name: "編輯" }).click();
+  await dlg.getByRole("textbox", { name: "回覆內容" }).fill("改過的回覆");
+  await page.goBack();
+  const ask = page.getByRole("dialog").filter({ hasText: "未儲存" });
+  await expect(ask).toBeVisible();
+  await ask.getByRole("button", { name: /留在|取消/ }).click();
+  await expect(page).toHaveURL(/#\/approvals/);
+  await expect(dlg.getByRole("textbox", { name: "回覆內容" })).toHaveValue("改過的回覆");
+});

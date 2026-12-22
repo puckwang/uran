@@ -83,7 +83,8 @@ test("任務：欄位排序、篩選寫進網址 (重新整理、開面板後保
   await expect(page.getByRole("combobox", { name: "狀態", exact: true })).toContainText("未結束");
 });
 
-test("失敗任務：依原因的下一步；交給其他 Agent 先重新排入再立即開始", async ({ page }) => {
+test("失敗任務：依原因的下一步；交給其他 Agent 先重新排入再立即開始", async ({ page, request }) => {
+  await request.get("/__e2e/queue?agents=main");
   await login(page);
   await page.goto("/#/tasks?id=7");
   const steps = page.getByRole("group", { name: "下一步" });
@@ -181,4 +182,62 @@ test("無障礙：篩選是 search 地標、總覽的列說明可按 Enter、wid
   await expect(page.locator("#ov-row-hint")).toHaveText("按 Enter 在側邊欄看詳細");
   // 圖表的文字替代含時間範圍與合計
   await expect(page.locator("svg.ov-trend")).toHaveAttribute("aria-label", /^過去 1 小時 \d+ 個任務：完成 \d+、失敗 \d+、核准請求 \d+$/);
+});
+
+test("新對話：送出成功後馬上回到新增對話 (同一輪換頁)，輸入框仍可用", async ({ page }) => {
+  // 比 App 早登記：處理換到新對話的 hashchange 時，網址已經又是新增對話 (元件沒有卸載)
+  await page.addInitScript(() => {
+    window.addEventListener("hashchange", (e) => {
+      if (/#\/chats\/[0-9a-f-]{36}$/.test(e.newURL)) history.replaceState(null, "", "#/chats/new");
+    });
+  });
+  await login(page);
+  await page.goto("/#/chats/new");
+  const first = page.getByRole("textbox", { name: "第一句" });
+  await first.fill("你好");
+  await first.press("Enter");
+  await expect(first).toHaveValue("");
+  await expect(page).toHaveURL(/#\/chats\/new$/);
+  await expect(first).toBeEnabled();
+});
+
+test("開始對話期間離開或取消：不被拉回，以通知附對話連結", async ({ page, request }) => {
+  await login(page);
+  await request.get("/__e2e/delay?method=POST&path=/api/chats/start&ms=800");
+  try {
+    await page.goto("/#/chats/new");
+    const first = page.getByRole("textbox", { name: "第一句" });
+    await first.fill("你好");
+    await first.press("Enter");
+    await page.getByRole("navigation", { name: "主要" }).getByRole("link", { name: "任務", exact: true }).click();
+    const link = page.getByRole("status").getByRole("link", { name: "開啟對話" });
+    await expect(link).toBeVisible();
+    await expect(page).toHaveURL(/#\/tasks$/);
+    await link.click();
+    await expect(page).toHaveURL(/#\/chats\/[0-9a-f-]{36}$/);
+    // 任務的「立即開始」按了開始後取消對話框
+    await page.goto("/#/tasks?id=16");
+    await page.locator(".blade").getByRole("button", { name: "立即開始" }).click();
+    const dialog = page.getByRole("dialog", { name: /^立即開始/ });
+    await dialog.getByRole("checkbox", { name: "我看過來源與內容，仍要開始" }).check();
+    await dialog.getByRole("button", { name: "開始", exact: true }).click();
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await expect(page.getByRole("status").getByRole("link", { name: "開啟對話" })).toBeVisible();
+    await expect(page).toHaveURL(/#\/tasks\?id=16$/);
+  } finally {
+    await request.get("/__e2e/delay?clear=1");
+  }
+});
+
+test("立即開始：讀不到對話清單時顯示錯誤並可重試", async ({ page }) => {
+  let fail = true;
+  await login(page);
+  await page.goto("/#/tasks?id=16");
+  await page.route("**/api/chats?*", (r) => (fail ? r.fulfill({ status: 503, json: { error: "too many requests" } }) : r.continue()));
+  await page.locator(".blade").getByRole("button", { name: "立即開始" }).click();
+  const err = page.getByRole("dialog", { name: /^立即開始/ }).getByRole("alert");
+  await expect(err).toBeVisible();
+  fail = false;
+  await err.getByRole("button", { name: "重試" }).click();
+  await expect(err).toHaveCount(0);
 });

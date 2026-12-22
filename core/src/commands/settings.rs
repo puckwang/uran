@@ -1,7 +1,7 @@
 //! `uran secret`、`uran config`、`uran db`：只經子指令修改設定。
 //! 放寬安全設定需 `--yes`；所有變更寫入主機稽核 (`state/audit/`)，不記錄秘密的值。
 
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{IsTerminal, Write};
 
 use serde_json::json;
 
@@ -46,10 +46,13 @@ pub fn secret(ctx: &Context, cmd: SecretCmd) -> Result<()> {
                 return Err(Error::new("set the WebUI password with `uran web passwd`"));
             }
             let value = read_value(&name)?;
+            let had = secrets::is_set(&ctx.home, &name)?;
             secrets::set(&ctx.home, &name, &value)?;
             audit(ctx, json!({"key": "secret", "op": "set", "name": name}));
             println!("saved");
-            notice_agent(&name);
+            if let Some(n) = set_notice(&name, had) {
+                println!("{n}");
+            }
             Ok(())
         }
         SecretCmd::Unset { name } => {
@@ -57,10 +60,11 @@ pub fn secret(ctx: &Context, cmd: SecretCmd) -> Result<()> {
                 return super::policy::unset_registry_secret(ctx, &name, upstream);
             }
             let before = crate::terms::Terms::load(&ctx.home);
+            let had = secrets::is_set(&ctx.home, &name)?;
             secrets::unset(&ctx.home, &name)?;
             audit(ctx, json!({"key": "secret", "op": "unset", "name": name}));
             warn_would_block(&before, &crate::terms::Terms::load(&ctx.home));
-            notice_agent(&name);
+            println!("{}", unset_notice(&name, had));
             Ok(())
         }
     }
@@ -75,37 +79,95 @@ fn warn_would_block(before: &crate::terms::Terms, after: &crate::terms::Terms) {
     }
 }
 
-/// agent 容器的環境變數來自這些秘密：容器持續執行，不會自己換掉舊值。
-fn notice_agent(name: &str) {
-    if matches!(name, "anthropic-api-key" | "claude-oauth-token" | "github") {
-        println!(
+const AGENT_SECRETS: [&str; 3] = ["anthropic-api-key", "claude-oauth-token", "github"];
+
+/// `uran secret set` 的說明：何時改用新值 (`had`：原本就有值)。
+/// agent 容器的環境變數來自 [`AGENT_SECRETS`]：容器持續執行，不會自己換掉舊值
+fn set_notice(name: &str, had: bool) -> Option<String> {
+    if AGENT_SECRETS.contains(&name) {
+        return Some(
             "the agent container gets the new value on the next `uran start` or `uran agent` (recreated when no session is open); revoke the old value at its provider too"
+                .into(),
         );
     }
     if name == "gitlab-bot-token" {
-        println!(
+        return Some(
             "the core daemon and oberon use the new token after the next `uran start`; revoke the old token in GitLab too"
+                .into(),
         );
     }
+    had.then(|| db_notice(name)).flatten()
 }
 
-/// 從 stdin 讀值；終端機時關閉回顯 (`stty -echo`)。值不可放在參數 (會留在 shell history 與 `ps`)。
+/// `uran secret unset` 的說明：哪些功能何時停止
+fn unset_notice(name: &str, had: bool) -> String {
+    if !had {
+        return format!("{name} was not set");
+    }
+    let effect = match name {
+        n if AGENT_SECRETS.contains(&n) => {
+            "the agent container keeps it until the next `uran start` or `uran agent` (recreated when no session is open); revoke it at its provider too".to_string()
+        }
+        "gitlab-bot-token" => {
+            "GitLab stops after the next `uran start` (oberon is removed); revoke the token in GitLab too".to_string()
+        }
+        "web-password" => {
+            "the WebUI keeps the old password until the next `uran start`, which removes it; set a new one with `uran web passwd`"
+                .to_string()
+        }
+        n => match db_notice(n) {
+            Some(d) => format!("a new one is generated when the database is used; {d}"),
+            None => return format!("removed {name}"),
+        },
+    };
+    format!("removed {name}; {effect}")
+}
+
+/// 資料庫的密碼只在 volume 第一次建立時寫進資料庫 (`runtime/db/init/`)：之後改了，agent 就連不上
+fn db_notice(name: &str) -> Option<String> {
+    let role = match name {
+        "db-agent-password" => "agent_db_user",
+        "db-password" => "postgres",
+        _ => return None,
+    };
+    Some(format!(
+        "warning: an existing database keeps its old password, so the new one does not work until you change it there too (as postgres: ALTER ROLE {role} PASSWORD '...')"
+    ))
+}
+
+/// 從 stdin 讀值；終端機時關閉回顯與行模式 (`stty -echo -icanon`：macOS 的行模式一行最多 1024 bytes，貼上更長的 token
+/// 時後面的字與 Enter 都進不來)。值不可放在參數 (會留在 shell history 與 `ps`)。
 pub(super) fn read_value(name: &str) -> Result<String> {
     if !std::io::stdin().is_terminal() {
         return secrets::read_stdin();
     }
     // 先關閉回顯再顯示提示：看到提示後輸入的字一定不會回顯
-    let echo_off = process::succeeds_on_terminal(std::process::Command::new("stty").arg("-echo"));
+    let stty = |args: &[&str]| process::succeeds_on_terminal(std::process::Command::new("stty").args(args));
+    let echo_off = stty(&["-echo", "-icanon", "min", "1", "time", "0"]) || stty(&["-echo"]);
     eprint!("{name}: ");
     let _ = std::io::stderr().flush();
-    let mut line = String::new();
-    let res = std::io::stdin().lock().read_line(&mut line);
+    let line = read_typed_line(std::io::stdin().lock());
     if echo_off {
-        process::succeeds_on_terminal(std::process::Command::new("stty").arg("echo"));
+        stty(&["echo", "icanon"]);
     }
     eprintln!();
-    res.map_err(|e| Error::io("stdin", e))?;
+    let line = String::from_utf8(line.map_err(|e| Error::io("stdin", e))?)
+        .map_err(|_| Error::new("the value must be UTF-8 text"))?;
     secrets::validate(&line)
+}
+
+/// 讀到 Enter 或 Ctrl-D 為止；沒有行模式時自己處理 Backspace (一個字元) 與 Ctrl-U (整行)
+fn read_typed_line(input: impl std::io::BufRead) -> std::io::Result<Vec<u8>> {
+    let mut line = Vec::new();
+    for b in input.bytes() {
+        match b? {
+            b'\n' | b'\r' | 0x04 => break,
+            0x08 | 0x7f => while line.pop().is_some_and(|c: u8| c & 0xc0 == 0x80) {},
+            0x15 => line.clear(),
+            c => line.push(c),
+        }
+    }
+    Ok(line)
 }
 
 /// 可設定的鍵；網路、套件、db、秘密各有自己的指令。
@@ -568,13 +630,8 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || lsp_runs_repo_code_added(old, new)
         || npm_cooldown_shortened(old, new)
         || telemetry_enabled(old, new)
-        || (old.agent.audit_source != "hook" && new.agent.audit_source == "hook")
-        || (old.agent.decoys && !new.agent.decoys)
-        || old
-            .agent
-            .decoy_location_list()
-            .iter()
-            .any(|l| !new.agent.decoy_location_list().contains(l))
+        || audit_from_hook(old, new)
+        || decoys_reduced(old, new)
         || environments_widened(old, new)
         || web_opened(old, new)
         || web_session_longer(old, new)
@@ -604,6 +661,48 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
             .any(|((_, new), (_, old))| *new == "auto" && old != "auto")
 }
 
+/// 誘餌檔關閉或位置變少 (agent 亂翻檔案時較不會被發現)。
+fn decoys_reduced(old: &Config, new: &Config) -> bool {
+    let kept = new.agent.decoy_location_list();
+    (old.agent.decoys && !new.agent.decoys) || old.agent.decoy_location_list().iter().any(|l| !kept.contains(l))
+}
+
+/// tool 稽核改由 agent 容器內的 hook 產生。
+fn audit_from_hook(old: &Config, new: &Config) -> bool {
+    old.agent.audit_source != "hook" && new.agent.audit_source == "hook"
+}
+
+/// [`loosening`] 的說明 (接在設定鍵之後)
+fn loosening_what(old: &Config, new: &Config) -> &'static str {
+    if workspace_moved(old, new) {
+        "moves the directory the agent can write"
+    } else if apt_packages_added(old, new) {
+        "adds packages to the agent image (their install scripts run as root at build time)"
+    } else if lsp_runs_repo_code_added(old, new) {
+        "loads the C# language server, which runs MSBuild and the targets of every C# project it opens (repo code)"
+    } else if npm_cooldown_shortened(old, new) {
+        "shortens the npm cooldown (newly published, possibly malicious versions get installed sooner)"
+    } else if web_opened(old, new) {
+        "opens the WebUI (an admin page for this system) on localhost"
+    } else if telemetry_enabled(old, new) {
+        "sends Claude Code usage data to Anthropic"
+    } else if decoys_reduced(old, new) {
+        "removes decoy files, so an agent that searches for credentials is less likely to be noticed"
+    } else if audit_from_hook(old, new) {
+        "audits tools and prompts from a hook instead of OpenTelemetry (denials are recorded only with the next prompt)"
+    } else if web_session_longer(old, new) {
+        "keeps WebUI logins valid or unattended chat turns running for longer"
+    } else if git_loosened(old, new) {
+        "allows more force pushes or discarding of git changes"
+    } else if new.gitlab.comment_visibility == "public" && old.gitlab.comment_visibility != "public" {
+        "makes the bot's comments visible to everyone who can see the merge request or issue (not only project members)"
+    } else if new.gitlab != old.gitlab {
+        "widens what the GitLab connector may read or post"
+    } else {
+        "allows agents to do more than before"
+    }
+}
+
 /// `new` 有 `old` 沒有的名稱 (只差 ASCII 大小寫視為相同)
 fn added(new: &[String], old: &[String]) -> bool {
     new.iter().any(|a| !old.iter().any(|b| b.eq_ignore_ascii_case(a)))
@@ -626,10 +725,39 @@ fn get_path<'a>(table: &'a toml::Table, key: &str) -> Option<&'a toml::Value> {
     Some(v)
 }
 
+/// `uran config get` 列出、但由其他指令管理的設定：該用的指令
+fn other_command(key: &str) -> Option<&'static str> {
+    Some(match key.split('.').next()? {
+        "db" => "`uran db enable` or `uran db disable`",
+        "network" | "network_paused" => "`uran network allow|remove|pause|resume`",
+        "package" => "`uran package allow|remove` or `uran package upstream`",
+        "permissions" => "`uran permission set|unset`",
+        "agents" => "`uran agent <name> --model|--modes|…` or the WebUI",
+        "environments" => "`uran env add|set|remove`",
+        _ => return None,
+    })
+}
+
+/// `uran config get <key>` 沒有值時：認得的鍵 (含一整段，例如 `gitlab.mr`) 為未設定，否則是打錯
+fn no_value(key: &str) -> Error {
+    let section = format!("{key}.");
+    if key == "gitlab.since"
+        || other_command(key).is_some()
+        || KEYS.iter().any(|k| *k == key || k.starts_with(&section))
+    {
+        Error::new(format!("{key} is not set"))
+    } else {
+        Error::new(format!("unknown key {key:?}; see `uran config get`"))
+    }
+}
+
 /// 設定一個鍵 (`raw` 為 `None` 時恢復預設值)：格式檢查後回傳新設定 (呼叫端存檔)。
 pub fn apply_set(cfg: &Config, key: &str, raw: Option<&str>) -> Result<Config> {
     if !KEYS.contains(&key) {
-        return Err(Error::new(format!("unknown key {key:?}; see `uran config get`")));
+        return Err(match other_command(key) {
+            Some(cmd) => Error::new(format!("{key} is not set with `uran config`; use {cmd}")),
+            None => Error::new(format!("unknown key {key:?}; see `uran config get`")),
+        });
     }
     if raw.is_some_and(|r| r.chars().any(char::is_control)) {
         return Err(Error::new("value must not contain control characters"));
@@ -679,7 +807,7 @@ pub fn config(ctx: &mut Context, cmd: ConfigCmd) -> Result<()> {
                 None => print!("{}", toml::to_string(&table).map_err(|e| Error::new(e.to_string()))?),
                 Some(k) => match get_path(&table, &k) {
                     Some(v) => println!("{v}"),
-                    None => return Err(Error::new(format!("{k} is not set"))),
+                    None => return Err(no_value(&k)),
                 },
             }
             Ok(())
@@ -716,7 +844,10 @@ fn migrate(ctx: &mut Context, yes: bool) -> Result<()> {
     }
     Config::migrate_confirmed(&ctx.home)?;
     ctx.cfg = Config::load(&ctx.home)?;
-    audit(ctx, json!({"op": "migrate", "migration": p.id}));
+    audit(
+        ctx,
+        json!({"op": "migrate", "migration": p.id, "name": p.name, "loosening": true}),
+    );
     // GitLab 等設定改變：daemon 以新的設定重新啟動
     daemon::stop(ctx)?;
     println!("applied {} {}; applies on the next `uran start`", p.id, p.name);
@@ -734,7 +865,7 @@ fn editor() -> Vec<String> {
 }
 
 /// `uran config edit claude|claude-settings`：編輯暫存複本，存檔後檢查格式；沒問題才取代原檔，
-/// 有錯時原檔不變，編輯的內容留在 `<檔名>.rejected` 供修正。之後的 `uran start` 依內容重建 agent 容器。
+/// 有錯或編輯期間原檔被別人改過時不取代，編輯的內容留在 `<檔名>.rejected` 供修正。之後的 `uran start` 依內容重建 agent 容器。
 fn edit_claude(ctx: &Context, target: EditTarget) -> Result<()> {
     use crate::claude;
     let dir = claude::ensure(&ctx.home)?;
@@ -764,15 +895,32 @@ fn edit_claude(ctx: &Context, target: EditTarget) -> Result<()> {
             return Ok(false);
         }
         // 暫存檔本身 (一般檔案、權限、大小、UTF-8、settings.json 的格式) 通過才取代原檔
-        if let Err(e) = claude::check_file(&tmp, name) {
+        let keep = |e: Error| {
             let rejected = dir.join(format!("{name}.rejected"));
-            home::write_atomic(&rejected, &after)?;
-            return Err(Error::new(format!(
-                "{name}: {}; the file is unchanged and your edit is saved in {}",
-                e.0,
-                rejected.display()
-            )));
-        }
+            match home::write_atomic(&rejected, &after) {
+                Ok(()) => Error::new(format!(
+                    "{name}: {}; your edit was not applied and is saved in {}",
+                    e.0,
+                    rejected.display()
+                )),
+                Err(w) => w,
+            }
+        };
+        claude::check_file(&tmp, name).map_err(&keep)?;
+        // 編輯期間 (沒有鎖) WebUI、`uran claude add` 可能改了同一個檔案：鎖內重讀，不蓋掉對方的變更
+        let _lock = crate::lock::Lock::wait_at(
+            &ctx.path(crate::lock::START_FILE),
+            "another uran is starting services",
+            30,
+        )
+        .and_then(|l| match std::fs::read(&path) {
+            Ok(now) if now == before => Ok(l),
+            Ok(_) => Err(Error::new(format!(
+                "{name} was changed by something else while you were editing"
+            ))),
+            Err(e) => Err(Error::io(path.display(), e)),
+        })
+        .map_err(&keep)?;
         std::fs::rename(&tmp, &path).map_err(|e| Error::io(path.display(), e))?;
         claude::check(&dir)?;
         Ok(true)
@@ -788,9 +936,26 @@ fn edit_claude(ctx: &Context, target: EditTarget) -> Result<()> {
     Ok(())
 }
 
+/// `uran config set|unset` 存檔後的說明：何時生效 (docs/configuration.md、docs/gitlab/configuration.md)
+fn set_effect(key: &str) -> &'static str {
+    match key {
+        "agent.decoys" | "agent.decoy_locations" => {
+            "saved; the core daemon applies it within 20 s (or when `uran start` starts it)"
+        }
+        "agent.telemetry" => "saved; applies to the next session",
+        "agent.image_max_age_days" => "saved; applies to the next check",
+        "web.chat_minutes" => "saved; applies to the next turn",
+        k if k.starts_with("gitlab.") => {
+            "saved; a stricter value applies now, any other change on the next `uran start`"
+        }
+        k if k.starts_with("web.") => "saved; applies on the next `uran start` (existing WebUI sessions end then)",
+        _ => "saved; applies on the next `uran start` (the agent is recreated when no session is open)",
+    }
+}
+
 /// 確認、存檔、稽核。workspace 改變時：有 session 時拒絕 (容器仍掛著舊的位置)、新位置先完整檢查、
 /// 停止 core daemon (下次啟動讀入新位置)，舊位置的資料不搬移。
-pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, fields: serde_json::Value) -> Result<()> {
+pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, mut fields: serde_json::Value) -> Result<()> {
     // 等待確認的遷移：這次讀到的是 fail closed 的設定，存檔會蓋掉原本的設定
     if let Some(p) = &ctx.cfg.pending_migration {
         return Err(Error::new(format!(
@@ -798,26 +963,12 @@ pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, fields:
             p.id, p.name
         )));
     }
-    if loosening(&ctx.cfg, &new) && !yes {
-        let what = if workspace_moved(&ctx.cfg, &new) {
-            "moves the directory the agent can write"
-        } else if apt_packages_added(&ctx.cfg, &new) {
-            "adds packages to the agent image (their install scripts run as root at build time)"
-        } else if lsp_runs_repo_code_added(&ctx.cfg, &new) {
-            "loads the C# language server, which runs MSBuild and the targets of every C# project it opens (repo code)"
-        } else if npm_cooldown_shortened(&ctx.cfg, &new) {
-            "shortens the npm cooldown (newly published, possibly malicious versions get installed sooner)"
-        } else if web_opened(&ctx.cfg, &new) {
-            "opens the WebUI (an admin page for this system) on localhost"
-        } else if telemetry_enabled(&ctx.cfg, &new) {
-            "sends Claude Code usage data to Anthropic"
-        } else if new.gitlab.comment_visibility == "public" && ctx.cfg.gitlab.comment_visibility != "public" {
-            "makes the bot's comments visible to everyone who can see the merge request or issue (not only project members)"
-        } else {
-            "widens what the GitLab connector may read or post"
-        };
+    let loosens = loosening(&ctx.cfg, &new);
+    if loosens && !yes {
+        let what = loosening_what(&ctx.cfg, &new);
         return Err(Error::new(format!("{key} {what}; add --yes to confirm")));
     }
+    super::services::check_engine_change(ctx, new.engine)?;
     let moved = new.workspace != ctx.cfg.workspace;
     let old_ws = agent::workspace_path(&ctx.cfg).ok();
     if moved {
@@ -835,11 +986,12 @@ pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, fields:
         crate::terms::Terms::new(auth, &ctx.cfg.gitlab),
         crate::terms::Terms::new(auth, &new.gitlab),
     );
+    fields["loosening"] = json!(loosens);
     new.save(&ctx.home)?;
     ctx.cfg = new;
     audit(ctx, fields);
     warn_would_block(&before, &after);
-    println!("saved; applies on the next `uran start` (the agent is recreated when no session is open)");
+    println!("{}", set_effect(key));
     if moved {
         daemon::stop(ctx)?;
         let ws = agent::workspace_path(&ctx.cfg)?;
@@ -918,6 +1070,62 @@ pub fn connection_url(password: &str, port: u16) -> String {
 mod tests {
     use super::*;
     use crate::config::ProjectRef;
+
+    /// 沒有行模式的輸入：超過 1024 bytes 也完整；Enter、Ctrl-D 結束，Backspace 與 Ctrl-U 照常
+    #[test]
+    fn typed_values_can_be_long_and_edited() {
+        let read = |s: &str| String::from_utf8(super::read_typed_line(s.as_bytes()).unwrap()).unwrap();
+        let long = "x".repeat(4000);
+        assert_eq!(read(&format!("{long}\nrest")), long);
+        assert_eq!(read("abc\r"), "abc");
+        assert_eq!(read("abc\u{4}def"), "abc");
+        assert_eq!(read("ab界\u{7f}\u{8}c\n"), "ac");
+        assert_eq!(read("\u{7f}old\u{15}new\n"), "new");
+        assert_eq!(read("no newline"), "no newline");
+    }
+
+    /// `config get` 列出、但由其他指令管理的鍵說明該用哪個指令；`config get` 打錯的鍵與未設定的鍵分開
+    #[test]
+    fn unknown_keys_point_to_the_right_command() {
+        let cfg = Config::default();
+        for (key, cmd) in [
+            ("db.enabled", "uran db enable"),
+            ("network", "uran network allow"),
+            ("package.npm", "uran package allow"),
+            ("agents.main.model", "uran agent <name>"),
+        ] {
+            let e = super::apply_set(&cfg, key, Some("true")).unwrap_err().0;
+            assert!(e.contains(cmd), "{key}: {e}");
+            assert!(super::no_value(key).0.contains("is not set"), "{key}");
+        }
+        let e = super::apply_set(&cfg, "agnt.memory", Some("8g")).unwrap_err().0;
+        assert!(e.contains("unknown key"), "{e}");
+        for key in ["agnt.memory", "agent.memry", "gitlab.m", ""] {
+            assert!(super::no_value(key).0.contains("unknown key"), "{key}");
+        }
+        for key in ["workspace", "gitlab.mr", "gitlab.bot_username"] {
+            assert!(super::no_value(key).0.contains("is not set"), "{key}");
+        }
+    }
+
+    /// 確認訊息說的是實際放寬的東西：與 GitLab 無關的不說成放寬 GitLab connector
+    #[test]
+    fn loosening_is_described_by_what_changed() {
+        let old = Config::default();
+        for (key, value, want) in [
+            ("agent.decoys", "false", "decoy"),
+            ("agent.audit_source", "hook", "hook"),
+            ("web.max_hours", "72", "logins"),
+            ("agent.git_discard", "allow", "git"),
+            ("gitlab.trigger_users", "alice", "GitLab"),
+        ] {
+            let new = apply_set(&old, key, Some(value)).unwrap();
+            assert!(loosening(&old, &new), "{key}");
+            let what = loosening_what(&old, &new);
+            assert!(what.contains(want), "{key}: {what}");
+            assert_eq!(what.contains("GitLab"), key.starts_with("gitlab."), "{key}: {what}");
+        }
+    }
 
     /// 連線網址：密碼的保留字元以百分比編碼，不會切斷或改寫網址；只連 127.0.0.1
     #[test]
@@ -1868,5 +2076,36 @@ mod tests {
         );
         assert_eq!(current_value(&cfg, "gitlab.mr.trusted_users"), None);
         assert_eq!(current_value(&cfg, "db.enabled"), Some(toml::Value::Boolean(false)));
+    }
+
+    /// 移除與更換的說明不同；資料庫的密碼只在第一次建立 volume 時寫進資料庫
+    #[test]
+    fn secret_notices_match_what_happens() {
+        for name in AGENT_SECRETS {
+            assert!(set_notice(name, false).unwrap().contains("new value"));
+            let u = unset_notice(name, true);
+            assert!(u.starts_with("removed") && !u.contains("new value"), "{u}");
+        }
+        let u = unset_notice("gitlab-bot-token", true);
+        assert!(u.contains("GitLab") && !u.contains("new token"), "{u}");
+        assert!(unset_notice("web-password", true).contains("WebUI"));
+        assert_eq!(unset_notice("github", false), "github was not set");
+        for (name, role) in [("db-agent-password", "agent_db_user"), ("db-password", "postgres")] {
+            assert_eq!(set_notice(name, false), None, "first value: nothing to warn about");
+            let compose = include_str!("../../../runtime/compose.yml");
+            assert!(compose.contains(&format!("_USER: {role}")), "{role}");
+            for n in [set_notice(name, true).unwrap(), unset_notice(name, true)] {
+                assert!(n.contains("ALTER ROLE") && n.contains(role), "{n}");
+            }
+        }
+    }
+
+    #[test]
+    fn config_set_says_when_it_applies() {
+        assert!(set_effect("web.chat_minutes").contains("next turn"));
+        assert!(set_effect("agent.decoys").contains("20 s"));
+        assert!(set_effect("agent.telemetry").contains("next session"));
+        assert!(set_effect("gitlab.enabled").contains("applies now"));
+        assert!(set_effect("agent.memory").contains("uran start"));
     }
 }

@@ -7,7 +7,7 @@
 //! - 寫入：留言與描述照 agent 的規則清洗 (含秘密時整則拒絕)；`create_mr` 的分支要以 `gitlab.branch_prefix` 開頭；
 //!   送出前寫稽核 (`gitlab_web`)，寫不進去就不送
 //!
-//! 清單與詳細快取 [`CACHE_MS`]，寫入後整個清除。追蹤的輪詢見 [`poll`] (daemon 每 [`POLL_EVERY`] 一次)。
+//! 清單與詳細快取 [`CACHE_MS`] (merge 狀態未定的概要較短)，寫入後整個清除。追蹤的輪詢見 [`poll`] (daemon 每 [`POLL_EVERY`] 一次)。
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -29,14 +29,29 @@ use crate::tasks::gitlab_watch::{Added, Item, news, state_of};
 
 /// 清單與詳細的快取時間
 pub const CACHE_MS: u128 = 15_000;
+/// GitLab 還在計算能不能 merge 的概要：前端每幾秒重讀，快取要比它短
+const PENDING_CACHE_MS: u128 = 2_000;
 /// 快取的項目上限 (超過時整個清除)
 const CACHE_MAX: usize = 200;
 /// 追蹤的輪詢間隔
 pub const POLL_EVERY: Duration = Duration::from_secs(120);
 /// oberon 的讀寫逾時 (GitLab 的 API 呼叫，merge 也在這之內)
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// `gitlab.update` 的三次查詢與寫入合計的上限：titania 等寫入類 90 秒，回覆要在這之前 (否則寫入已生效卻顯示逾時，
+/// 使用者重送就重複留言)
+const UPDATE_WITHIN: Duration = Duration::from_secs(80);
+const _: () = assert!(UPDATE_WITHIN.as_secs() < 90);
+/// 其中寫入前查詢的上限
+const CHECK_WITHIN: Duration = Duration::from_secs(25);
 
-type Cache = Mutex<HashMap<String, (Instant, Value)>>;
+#[derive(Default)]
+struct CacheState {
+    entries: HashMap<String, (Instant, Value)>,
+    /// 每次清除加一：清除之前開始的讀取不放進快取 (結果可能是寫入前的)
+    generation: u64,
+}
+
+type Cache = Mutex<CacheState>;
 
 /// 清單一列的 uran 任務：編號、狀態、處理中或指定的 Agent
 fn task_ref(mask: &Masker, t: &crate::tasks::Task) -> Value {
@@ -50,30 +65,59 @@ fn cache() -> &'static Cache {
 }
 
 fn clear_cache() {
-    cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    clear(cache());
+}
+
+fn clear(cache: &Cache) {
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    c.entries.clear();
+    c.generation += 1;
 }
 
 /// oberon 的讀取 (同一個 op 與參數 [`CACHE_MS`] 內用快取)
 fn cached_call(link: &Oberon, op: &str, args: Value) -> std::result::Result<Value, String> {
     let key = format!("{op} {args}");
-    if let Some((at, v)) = cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key)
-        && at.elapsed().as_millis() < CACHE_MS
-    {
-        return Ok(v.clone());
+    cached(cache(), key, || link.call(op, args, TIMEOUT).map_err(|e| e.0))
+}
+
+/// 一筆結果的快取時間 (清單與分頁沒有 merge 狀態)
+fn cache_ms(v: &Value) -> u128 {
+    match v.get("detailed_merge_status").and_then(Value::as_str) {
+        Some("checking" | "unchecked" | "preparing") => PENDING_CACHE_MS,
+        _ => CACHE_MS,
     }
-    let v = link.call(op, args, TIMEOUT).map_err(|e| e.0)?;
-    let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
-    if c.len() >= CACHE_MAX {
-        c.clear();
+}
+
+fn cached(
+    cache: &Cache,
+    key: String,
+    read: impl FnOnce() -> std::result::Result<Value, String>,
+) -> std::result::Result<Value, String> {
+    let generation = {
+        let c = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, v)) = c.entries.get(&key)
+            && at.elapsed().as_millis() < cache_ms(v)
+        {
+            return Ok(v.clone());
+        }
+        c.generation
+    };
+    let v = read()?;
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if c.generation == generation {
+        if c.entries.len() >= CACHE_MAX {
+            c.entries.clear();
+        }
+        c.entries.insert(key, (Instant::now(), v.clone()));
     }
-    c.insert(key, (Instant::now(), v.clone()));
     Ok(v)
 }
 
 /// 詳細 (概要) 的快取中這個項目的狀態
 fn cached_state(it: &Item) -> Option<Value> {
     let c = cache().lock().unwrap_or_else(|e| e.into_inner());
-    c.iter()
+    c.entries
+        .iter()
         .filter(|(k, (at, _))| k.starts_with("web_item ") && at.elapsed().as_millis() < CACHE_MS)
         .map(|(_, (_, v))| v)
         .find(|v| row_item(v).as_ref() == Some(it) && v.get("user_notes_count").is_some())
@@ -87,9 +131,14 @@ fn cached_state(it: &Item) -> Option<Value> {
         })
 }
 
+/// 啟動時與目前存檔的設定中較嚴格的一方 (同 daemon 處理 agent 的請求)：排除專案、縮小範圍、停用立即生效
+fn saved_scope(ctx: &Context) -> GitLabConfig {
+    ctx.cfg.gitlab.current(&ctx.home)
+}
+
 /// GitLab 啟用且 oberon 已連線
 pub(super) fn link(ctx: &Context) -> std::result::Result<Arc<Oberon>, String> {
-    if !ctx.cfg.gitlab.enabled {
+    if !saved_scope(ctx).enabled {
         return Err("GitLab is not enabled (gitlab.enabled)".into());
     }
     super::web_review::link()
@@ -151,7 +200,7 @@ fn decorate(
     rows: &[Value],
     with_news: bool,
 ) -> std::result::Result<Vec<Value>, String> {
-    let cfg = &ctx.cfg.gitlab;
+    let cfg = &saved_scope(ctx);
     let rows: Vec<(Item, Value)> = rows
         .iter()
         .filter(|r| in_scope(cfg, r))
@@ -221,7 +270,7 @@ pub(super) fn list(
 
 /// `gitlab.item`：`uran` 分頁由 core (這個項目的任務與等待中的核准)，其餘經 oberon
 pub(super) fn item(ctx: &Context, link: &Oberon, store: &Store, mask: &Masker, a: &GitLabItem) -> OpResult {
-    let cfg = &ctx.cfg.gitlab;
+    let cfg = &saved_scope(ctx);
     let it = item_of(a.kind, a.project.get(), a.iid.get());
     if a.section == Section::Uran {
         // 範圍以 oberon 的概要確認 (快取)：範圍外的項目不回任務
@@ -282,7 +331,7 @@ pub(super) fn mine(
 
 /// `gitlab.watch_list`：追蹤的項目 (有新動態的在前)；GitLab 沒有連線時也回保存的狀態
 pub(super) fn watch_list(ctx: &Context, store: &Store, mask: &Masker, actor: &Username) -> OpResult {
-    let cfg = &ctx.cfg.gitlab;
+    let cfg = &saved_scope(ctx);
     if !cfg.enabled {
         return Err("GitLab is not enabled (gitlab.enabled)".into());
     }
@@ -316,12 +365,17 @@ pub(super) fn watch_list(ctx: &Context, store: &Store, mask: &Masker, actor: &Us
 }
 
 /// 一個項目目前的狀態 (oberon `web_watch`)：不存在、範圍外或機密時 `None`
-fn current(link: &Oberon, cfg: &GitLabConfig, it: &Item) -> std::result::Result<Option<Value>, String> {
+fn current(
+    link: &Oberon,
+    cfg: &GitLabConfig,
+    it: &Item,
+    within: Duration,
+) -> std::result::Result<Option<Value>, String> {
     let v = link
         .call(
             "web_watch",
             json!({"items": [{"kind": it.kind, "project_id": it.project_id, "iid": it.iid}]}),
-            TIMEOUT,
+            within,
         )
         .map_err(|e| e.0)?;
     let row = v
@@ -348,7 +402,7 @@ pub(super) fn watch(
         store.watch_remove(user, &it).map_err(internal)?;
         return Ok(json!({}));
     }
-    let state = current(link, &ctx.cfg.gitlab, &it)
+    let state = current(link, &saved_scope(ctx), &it, TIMEOUT)
         .map_err(|e| mask.field(&e))?
         .ok_or("the item does not exist, is not in the gitlab scope or is confidential")?;
     // 滿了的不寫稽核
@@ -375,13 +429,10 @@ fn watch_fields(it: &Item, watch: bool) -> Value {
     json!({"action": "watch", "kind": it.kind, "project_id": it.project_id, "iid": it.iid, "watch": watch})
 }
 
-/// `gitlab.seen`：記下開啟 (10 秒內同一個項目只記一次)，清除追蹤的新動態；詳細的快取沒有概要時不記
+/// `gitlab.seen`：記下開啟 (10 秒內狀態沒變時只記一次)，清除追蹤的新動態；詳細的快取沒有概要時不記
 pub(super) fn seen(store: &Store, actor: &Username, a: &GitLabRef) -> OpResult {
     let it = item_of(a.kind, a.project.get(), a.iid.get());
     let user = actor.as_str();
-    if store.seen_recent(user, &it).map_err(internal)? {
-        return Ok(json!({"recorded": false}));
-    }
     // 當時的狀態：取自詳細的快取 (不另外查 GitLab)。沒有時不記：清掉新動態卻沒有新基準，下次比對會再算一次
     let Some(state) = cached_state(&it) else {
         return Ok(json!({"recorded": false}));
@@ -424,11 +475,13 @@ pub(super) fn update(
     actor: &Username,
     a: &GitLabUpdate,
 ) -> OpResult {
-    let cfg = &ctx.cfg.gitlab;
+    let cfg = &saved_scope(ctx);
     let kind = a.kind.as_str();
     let it = item_of(a.kind, a.project.get(), a.iid.get());
+    let until = Instant::now() + UPDATE_WITHIN;
+    let left = || until.saturating_duration_since(Instant::now());
     // core 的範圍檢查 (oberon 回報的路徑)：不存在、範圍外、機密的不送出
-    current(link, cfg, &it)
+    current(link, cfg, &it, CHECK_WITHIN)
         .map_err(|e| mask.field(&e))?
         .ok_or("the item does not exist, is not in the gitlab scope or is confidential")?;
     let mut action = serde_json::to_value(&a.action).map_err(|e| e.to_string())?;
@@ -487,14 +540,14 @@ pub(super) fn update(
     action["kind"] = json!(kind);
     action["project_id"] = json!(a.project.get());
     action["iid"] = json!(a.iid.get());
-    let res = link.call("web_update", action, TIMEOUT);
+    let res = link.call("web_update", action, left().min(TIMEOUT));
     clear_cache();
     match res {
         Ok(v) => {
             fields["result"] = json!("ok");
             let _ = audit_first(ctx, "gitlab_web", Some(actor), fields);
-            // 自己的操作不算新動態：記下操作後的狀態 (清除追蹤的新動態)
-            if let Ok(Some(after)) = current(link, cfg, &it) {
+            // 自己的操作不算新動態：記下操作後的狀態 (清除追蹤的新動態)；只用剩下的時間，來不及就不記
+            if let Ok(Some(after)) = current(link, cfg, &it, left()) {
                 let _ = store.seen_set(actor.as_str(), &it, &after);
             }
             let mut v = v;
@@ -511,7 +564,8 @@ pub(super) fn update(
 }
 
 /// 追蹤的輪詢 (daemon)：所有使用者追蹤的項目經 oberon `web_watch` 查一次，
-/// 累積新動態；已刪除、範圍外或機密的移除。GitLab 的錯誤時整次跳過 (不誤刪)
+/// 累積新動態；已刪除、範圍外或機密的移除。GitLab 的錯誤時整次跳過 (不誤刪)；
+/// 某個專案暫時讀不到時 oberon 不回傳它的項目，這裡維持原樣
 pub fn poll(store: &Store, cfg: &GitLabConfig, link: &Oberon) -> crate::error::Result<()> {
     let all = store.watch_all()?;
     let mut items: Vec<Item> = all.into_iter().map(|w| w.item).collect();
@@ -545,6 +599,46 @@ mod tests {
     use super::*;
     use crate::config::{Config, ProjectRef};
 
+    /// 寫入 (清快取) 之前開始的讀取，完成後不放進快取；之後的讀取照常快取
+    /// GitLab 還在計算能不能 merge：不沿用 15 秒的快取，重讀才看得到結果
+    #[test]
+    fn a_pending_merge_status_is_cached_briefly() {
+        for s in ["checking", "unchecked", "preparing"] {
+            assert_eq!(cache_ms(&json!({"detailed_merge_status": s})), 2_000);
+        }
+        assert_eq!(cache_ms(&json!({"detailed_merge_status": "mergeable"})), 15_000);
+        assert_eq!(cache_ms(&json!({"items": []})), 15_000);
+        let c = Cache::default();
+        let old = Instant::now()
+            .checked_sub(Duration::from_secs(3))
+            .expect("uptime over 3 s");
+        for (key, status) in [("a", "checking"), ("b", "mergeable")] {
+            let v = json!({"detailed_merge_status": status});
+            c.lock().unwrap().entries.insert(key.into(), (old, v));
+        }
+        let read = |k: &str| cached(&c, k.into(), || Ok(json!("new"))).unwrap();
+        assert_eq!(read("a"), json!("new"));
+        assert_ne!(read("b"), json!("new"));
+    }
+
+    #[test]
+    fn reads_started_before_a_write_are_not_cached() {
+        let c = Cache::default();
+        let read = |v: i64, during: &dyn Fn()| {
+            cached(&c, "k".into(), || {
+                during();
+                Ok(json!(v))
+            })
+            .unwrap()
+        };
+        let clear = || clear(&c);
+        assert_eq!(read(1, &clear), 1, "the caller still gets its result");
+        assert_eq!(read(2, &|| ()), 2, "the old result was not kept");
+        assert_eq!(read(3, &|| ()), 2, "cached");
+        clear();
+        assert_eq!(read(4, &|| ()), 4);
+    }
+
     fn ctx() -> (tempfile::TempDir, Context) {
         let tmp = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
@@ -554,6 +648,8 @@ mod tests {
         cfg.gitlab.groups = vec!["team".into()];
         cfg.gitlab.exclude.projects = vec![ProjectRef::Id(99)];
         cfg.gitlab.trigger_users = vec!["alice".into()];
+        cfg.gitlab.bot_username = "uran-bot".into();
+        cfg.save(&home).unwrap();
         (tmp, Context::for_test(home, cfg))
     }
 
@@ -593,6 +689,61 @@ mod tests {
         for r in &out {
             serde_json::from_value::<uran_web_proto::gitlab_view::Row>(r.clone()).unwrap();
         }
+    }
+
+    /// 啟動後存檔的收緊立即生效 (繞過)：排除的專案 (路徑大小寫變形) 不列出、讀不到、也不能寫入；停用時整頁關閉；
+    /// 啟動後放寬的不生效
+    #[test]
+    fn saved_tightening_applies_without_restart() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let m = Masker::new(&[]);
+        let log: Log = Default::default();
+        let link = fake(log.clone(), |op, a| match op {
+            "web_watch" => {
+                let mut r = row(41, "team/late", a["items"][0]["iid"].as_u64().unwrap(), "alice");
+                r["gone"] = json!(false);
+                json!({"items": [r]})
+            }
+            "web_item" => row(41, "team/late", a["iid"].as_u64().unwrap(), "alice"),
+            _ => json!({}),
+        });
+        let rows = [row(41, "team/late", 1, "alice"), row(1, "team/api", 2, "alice")];
+        let listed = || decorate(&c, &s, &m, "admin", &rows, false).unwrap().len();
+        let get = |iid: u64| {
+            let a = serde_json::from_value(json!({"kind": "mr", "project": 41, "iid": iid, "section": "overview"}))
+                .unwrap();
+            item(&c, &link, &s, &m, &a)
+        };
+        let comment = || {
+            let a = update_of(json!({"kind": "mr", "project": 41, "iid": 1, "action": "comment", "body": "hi"}));
+            update(&c, &link, &s, &m, &actor(), &a)
+        };
+        assert_eq!(listed(), 2);
+        get(9001).unwrap();
+        comment().unwrap();
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.gitlab.exclude.projects.push(ProjectRef::Path("Team/LATE".into()));
+        cfg.gitlab.groups.push("other".into());
+        cfg.save(&c.home).unwrap();
+        assert_eq!(listed(), 1);
+        assert_eq!(
+            decorate(&c, &s, &m, "admin", &[row(5, "other/x", 1, "alice")], false)
+                .unwrap()
+                .len(),
+            0,
+            "loosening waits for a restart"
+        );
+        // 快取的內容與沒讀過的都一樣
+        assert!(get(9001).unwrap_err().contains("not in the gitlab scope"));
+        assert!(get(9002).unwrap_err().contains("not in the gitlab scope"));
+        log.lock().unwrap().clear();
+        assert!(comment().unwrap_err().contains("not in the gitlab scope"));
+        assert!(log.lock().unwrap().iter().all(|(op, _)| op != "web_update"));
+        cfg.gitlab.enabled = false;
+        cfg.save(&c.home).unwrap();
+        assert!(super::link(&c).err().unwrap().contains("not enabled"));
+        assert!(watch_list(&c, &s, &m, &actor()).is_err());
     }
 
     #[test]
@@ -872,7 +1023,7 @@ mod tests {
         assert_eq!(s.watch_list("admin").unwrap()[0].news, Some(json!({"notes": 1})));
         assert!(s.seen_states("admin", std::slice::from_ref(&it)).unwrap().is_empty());
         // 概要回來後：記下並清除
-        cache().lock().unwrap().insert(
+        cache().lock().unwrap().entries.insert(
             "web_item {\"test\":77}".into(),
             (
                 Instant::now(),
@@ -951,7 +1102,14 @@ mod tests {
             .unwrap();
         s.watch_add("admin", &x, &json!({"user_notes_count": 0, "state": "opened"}))
             .unwrap();
+        let unread = Item {
+            project_id: 2,
+            ..x.clone()
+        };
+        s.watch_add("admin", &unread, &json!({"user_notes_count": 0, "state": "opened"}))
+            .unwrap();
         let link = Oberon::fake(|_, _| {
+            // 專案 2 讀不到：沒有回傳
             Ok(json!({"items": [
                 {"kind": "mr", "project_id": 1, "iid": 1, "gone": false, "path": "team/api", "user_notes_count": 1, "sha": "a1", "pipeline": "failed", "state": "opened"},
                 {"kind": "issue", "project_id": 1, "iid": 2, "gone": true},
@@ -960,12 +1118,14 @@ mod tests {
         });
         poll(&s, &c.cfg.gitlab, &link).unwrap();
         let l = s.watch_list("admin").unwrap();
-        assert_eq!(l.len(), 1, "gone 與範圍外的移除");
-        assert_eq!(l[0].news, Some(json!({"push": true, "pipeline": "failed"})));
+        assert_eq!(l.len(), 2, "gone 與範圍外的移除，讀不到的留著");
+        let first = l.iter().find(|w| w.item == a).unwrap();
+        assert_eq!(first.news, Some(json!({"push": true, "pipeline": "failed"})));
+        assert!(l.iter().any(|w| w.item == unread && w.news.is_none()));
         // GitLab 的錯誤：不動
         let broken = Oberon::fake(|_, _| Err("HTTP 500".into()));
         assert!(poll(&s, &c.cfg.gitlab, &broken).is_err());
-        assert_eq!(s.watch_list("admin").unwrap().len(), 1);
+        assert_eq!(s.watch_list("admin").unwrap().len(), 2);
     }
 
     #[test]

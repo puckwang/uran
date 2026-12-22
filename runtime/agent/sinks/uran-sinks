@@ -4,6 +4,8 @@
 set -euo pipefail
 
 CATEGORIES=(eval process http net file deserialize sql xss redirect xml ldap regex proto crypto config memory)
+# 沒有規則的程式語言與樣板的副檔名 (規則在 rules/)
+NO_RULES="c cc cpp cxx h hh hpp hxx m mm go java kt kts scala groovy clj php phtml rb erb swift dart ex exs erl hs lua pl pm r jl zig nim fs vb cshtml razor vue svelte astro sh bash zsh ps1 psm1"
 MAX_HITS=500
 MAX_SNIPPET=120
 CONFIG=${URAN_SINKS_CONFIG:-/opt/uran/sinks/sgconfig.yml}
@@ -51,23 +53,38 @@ path=${path:-.}
 # 以 - 開頭的值會被 git、ast-grep 當成選項
 [[ $path != -* ]] || die "path must not start with -"
 [[ -e $path ]] || die "no such file or directory: $path"
-# --diff 的檔名是相對於目前目錄：絕對路徑會對不上
-((diff == 0)) || [[ $path != /* ]] || die "--diff needs a relative path"
+# --diff 的檔名是相對於目前目錄：絕對路徑與目錄以外的會對不上，`sub/../x`、`a//b` 先正規化
+if ((diff)); then
+	[[ $path != /* ]] || die "--diff needs a relative path"
+	path=$(realpath -s --relative-to=. -- "$path")
+	[[ $path != .. && $path != ../* ]] || die "--diff needs a path inside the current directory"
+	[[ $path == . ]] || path=./$path
+fi
 # 類別一律依固定順序，重複的只留一個
 cats=()
 for c in "${CATEGORIES[@]}"; do
 	if ((${#selected[@]} == 0)) || [[ " ${selected[*]} " == *" $c "* ]]; then cats+=("$c"); fi
 done
 
-# --diff：和 <ref> 相比新增或修改的行 ({"檔案": [[起, 迄], ...]})，包括還沒 commit 的修改與新檔案。
-# 不讓 repo 的設定在這裡執行程式：關掉 fsmonitor、外部 diff 與 textconv
-changed='{}'
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+# 不讓 repo 的設定在這裡執行程式：關掉 fsmonitor、hooks (diff 另關掉外部 diff 與 textconv)
+# core.quotePath=false：非 ASCII 的檔名不加引號；路徑一律照字面 (`:!x` 不是排除)
+git() {
+	command git --literal-pathspecs -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.quotePath=false \
+		-c core.attributesFile=/dev/null "$@"
+}
+
+# --diff：和 <ref> 的分歧點相比新增或修改的行 ({"檔案": [[起, 迄], ...]})，包括還沒 commit 的修改與新檔案。
+# 寫到暫存檔再交給 jq：檔案很多時會超過單一參數的長度上限
+changed=$tmp/changed
+echo '{}' >"$changed"
 if ((diff)); then
 	[[ $ref != -* && -n $ref ]] || die "ref must not be empty or start with -"
-	# core.quotePath=false：非 ASCII 的檔名不加引號
-	git() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.quotePath=false "$@"; }
 	git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "--diff needs a git repository"
 	git rev-parse --verify --quiet --end-of-options "$ref^{commit}" >/dev/null || die "unknown ref: $ref"
+	# 分歧點：<ref> 上別人的變更不會變成反向的項目；沒有共同的祖先時直接和 <ref> 比
+	ref=$(git merge-base "$ref" HEAD) || ref=$(git rev-parse --verify --end-of-options "$ref^{commit}")
 	# 仍需加引號的檔名 (含控制字元、雙引號、反斜線) 對應不到 ast-grep 的結果：拒絕，不默默漏掉 (fail closed)
 	# grep -z：檔名以 NUL 分隔；C locale 的 [:cntrl:] 只有 ASCII 控制字元 (非 ASCII 的檔名不受影響)。
 	# 用 -c 讀完全部輸入 (-q 提早結束會讓 git 收到 SIGPIPE，pipefail 下反而判成沒有)
@@ -76,24 +93,89 @@ if ((diff)); then
 		git ls-files --others --exclude-standard -z -- "$path"
 	} | LC_ALL=C grep -cz '[[:cntrl:]"\\]' || true)
 	((${bad:-0} == 0)) || die "--diff cannot handle file names with control characters, quotes or backslashes; run without --diff"
-	changed=$(
-		{
-			git diff -U0 --no-color --no-ext-diff --no-textconv --relative --end-of-options "$ref" -- "$path" |
-				awk '
-					/^\+\+\+ / { f = substr($0, 5); sub(/^b\//, "", f); next }
-					/^@@ / {
-						split($3, a, ","); s = substr(a[1], 2) + 0; n = (2 in a) ? a[2] + 0 : 1
-						if (n > 0 && f != "/dev/null") printf "%s\t%d\t%d\n", f, s, s + n - 1
-					}'
-			git ls-files --others --exclude-standard -z -- "$path" | tr '\0' '\n' | awk 'NF { printf "%s\t1\t1000000000\n", $0 }'
-		} | jq -Rn 'reduce (inputs | split("\t")) as [$f, $s, $e] ({}; .[$f] += [[($s | tonumber), ($e | tonumber)]])'
-	)
+	# `+++ ` 只在檔頭 (`diff --git` 之後、第一個 `@@` 之前) 是檔名：新增的 `++ i;` 在 diff 中也是 `+++ i;`。
+	# --text：repo 的 .gitattributes (`*.js -diff`、`binary`) 不能讓檔案變成沒有行號的 binary。
+	# 檔名含空白時 git 在後面加一個 tab；前綴固定為 a/、b/ (不受 diff.noprefix 等設定影響)
+	{
+		git diff --text -U0 --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --relative --end-of-options "$ref" -- "$path" |
+			awk '
+				/^diff --git / { head = 1; f = "/dev/null"; next }
+				head && /^\+\+\+ / { f = substr($0, 5); sub(/^b\//, "", f); sub(/\t$/, "", f); next }
+				/^@@ / {
+					head = 0
+					split($3, a, ","); s = substr(a[1], 2) + 0; n = (2 in a) ? a[2] + 0 : 1
+					if (n > 0 && f != "/dev/null") printf "%s\t%d\t%d\n", f, s, s + n - 1
+				}'
+		git ls-files --others --exclude-standard -z -- "$path" | tr '\0' '\n' | awk 'NF { printf "%s\t1\t1000000000\n", $0 }'
+	} | jq -Rn 'reduce (inputs | split("\t")) as [$f, $s, $e] ({}; .[$f] += [[($s | tonumber), ($e | tonumber)]])' >"$changed"
 fi
 
-# 先收完 ast-grep 的輸出再彙整：ast-grep 失敗時不印出全是 0 的數量 (fail closed)
-hits=$("$AST_GREP" scan -c "$CONFIG" --json=stream "$path") || die "ast-grep failed"
+# 掃描：先收完 ast-grep 的輸出再彙整，失敗時不印出全是 0 的數量 (fail closed)。
+# 不讀 repo 的 .ignore，也掃描 . 開頭的檔案；--inspect 列出掃描與略過的檔案
+scan() { "$AST_GREP" scan -c "$CONFIG" --json=stream --no-ignore dot --no-ignore hidden --globs '!**/.git' "$@"; }
+scan --inspect entity "$path" >"$tmp/hits" 2>"$tmp/log" || {
+	cat "$tmp/log" >&2
+	die "ast-grep failed"
+}
+
+# repo 的內容可以讓 ast-grep 漏掉檔案或結果；這些檔案改以複本再掃一次：
+# - `ast-grep-ignore` 註解會隱藏結果：換成等長的文字
+# - 不是 UTF-8 的檔案整個略過：UTF-16 轉碼，其他把非 ASCII 的位元組換成 `?` (行號不變)
+# - 已追蹤卻列在 .gitignore 的檔案
+{
+	sed -n 's/^sg: entity|file|\(.*\): language=.*/\1/p' "$tmp/log" | tr '\n' '\0' |
+		{ xargs -0r grep -lZFs -e ast-grep-ignore -- || true; }
+	sed -n 's/^sg: entity|file|\(.*\): skipped=.*/\1/p' "$tmp/log" | tr '\n' '\0'
+	if [[ -d $path ]]; then
+		{ git -C "$path" ls-files -ciz --exclude-standard 2>/dev/null || true; } |
+			while IFS= read -r -d '' f; do printf '%s\0' "${path%/}/$f"; done
+	fi
+} >"$tmp/again"
+mkdir "$tmp/copy"
+n=0
+while IFS= read -r -d '' f; do
+	name=${f##*/}
+	[[ -f $f && ! -L $f && $name == *.* ]] || continue
+	n=$((n + 1)) copy="$tmp/copy/$n.${name##*.}"
+	printf '%s\0' "$f" >>"$tmp/names"
+	case $(head -c 2 -- "$f" | od -An -tx1 | tr -d ' ') in
+	fffe | feff) iconv -c -f UTF-16 -t UTF-8 -- "$f" || true ;;
+	*) if iconv -f UTF-8 -t UTF-8 -- "$f" >/dev/null 2>&1; then cat -- "$f"; else LC_ALL=C tr '\200-\377' '?' <"$f"; fi ;;
+	esac | LC_ALL=C sed 's/ast-grep-ignore/ast_grep-ignore/g' >"$copy" || die "cannot read a file"
+done <"$tmp/again"
+: >"$tmp/more"
+: >"$tmp/skipped"
+if ((n)); then
+	(cd "$tmp/copy" && scan --inspect entity .) >"$tmp/more" 2>"$tmp/log" || {
+		cat "$tmp/log" >&2
+		die "ast-grep failed"
+	}
+	# 複本仍被略過的 (例如超過 ast-grep 的大小上限)：列出編號，不當成沒有結果
+	sed -n 's/^sg: entity|file|\(\.\/\)\{0,1\}\([0-9]*\)\..*: skipped=.*/\2/p' "$tmp/log" >"$tmp/skipped"
+fi
+touch "$tmp/names"
+
+# 沒有規則的程式語言：以副檔名計數，不讓全部是 0 看起來像掃描過 (--diff 時只算有變更的檔案)。
+# 依 .gitignore 略過未追蹤的檔案；不在 git repo 時算全部 (node_modules 除外)
+files() {
+	if ((diff)); then
+		jq -j 'keys[] | . + "\u0000"' "$changed"
+	elif [[ ! -d $path ]]; then
+		printf '%s\0' "$path"
+	elif ! git -C "$path" ls-files -coz --exclude-standard 2>/dev/null; then
+		find "$path" \( -name .git -o -name node_modules \) -prune -o -type f -print0
+	fi
+}
+norules=$(files | tr '\0' '\n' | awk -v exts="$NO_RULES" '
+	BEGIN { n = split(exts, e, " "); for (i = 1; i <= n; i++) known[e[i]] = 1 }
+	{ sub(/.*\//, ""); if (sub(/.*\./, "")) { x = tolower($0); if (x in known) count[x]++ } }
+	END { for (i = 1; i <= n; i++) if (e[i] in count) { printf "%s%s %d", sep, e[i], count[e[i]]; sep = ", " } }')
+
 jq -rn \
-		--argjson changed "$changed" \
+		--slurpfile changed "$changed" \
+		--rawfile names "$tmp/names" \
+		--slurpfile more "$tmp/more" \
+		--slurpfile skipped "$tmp/skipped" \
 		--argjson diff "$diff" \
 		--argjson max "$MAX_HITS" \
 		--argjson snip "$MAX_SNIPPET" \
@@ -101,17 +183,22 @@ jq -rn \
 		# 控制字元換成 U+FFFD (檔名與程式碼都可能含有)
 		def clean: gsub("[\u0000-\u001f\u007f-\u009f]"; "�");
 		($ARGS.positional) as $cats
-		| [inputs
+		| ($names | split("\u0000")) as $names
+		| [(inputs, ($more[] | .file |= $names[(ltrimstr("./") | split(".")[0] | tonumber) - 1]
+				| .lines |= gsub("ast_grep-ignore"; "ast-grep-ignore")))
 			| {cat: (.ruleId | split("-")[0]), file: (.file | ltrimstr("./")),
 			   start: (.range.start.line + 1), end: (.range.end.line + 1),
 			   code: (.lines | split("\n")[0] | sub("^\\s+"; ""))}
 			| select(.cat as $c | $cats | index($c))
 			| select($diff == 0 or (.file as $f | .start as $s | .end as $e
-				| any(($changed[$f] // [])[]; .[0] <= $e and .[1] >= $s)))]
+				| any(($changed[0][$f] // [])[]; .[0] <= $e and .[1] >= $s)))]
 		| unique_by([.file, .start, .cat])
 		| sort_by([.file, .start, (.cat as $c | $cats | index($c))])
 		| . as $hits
 		| "uran-sinks: " + ([$cats[] as $c | "\($c) \([$hits[] | select(.cat == $c)] | length)"] | join(", ")),
 		  ($hits[:$max][] | "[\(.cat)] \(.file | clean):\(.start)  \(.code | clean | .[:$snip])"),
-		  (if ($hits | length) > $max then "uran-sinks: \(($hits | length) - $max) more not shown" else empty end)
-		' "${cats[@]}" <<<"$hits"
+		  (if ($hits | length) > $max then "uran-sinks: \(($hits | length) - $max) more not shown" else empty end),
+		  ([$skipped[] | $names[. - 1] | ltrimstr("./") | select($diff == 0 or $changed[0][.])] | unique
+			| .[:$max][] | "uran-sinks: not scanned (skipped by ast-grep, e.g. too large): \(. | clean)")
+		' "${cats[@]}" <"$tmp/hits"
+[[ -z $norules ]] || echo "uran-sinks: no rules for these files (not scanned; review them yourself): $norules"

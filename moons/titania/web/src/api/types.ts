@@ -47,6 +47,10 @@ export interface TaskView {
   chat_title?: string | null;
   /** 父任務 (多層 Thread 時) */
   parent?: number | null;
+  /** `queued` 的任務指定給哪個 Agent (只有它能開始) */
+  assignee?: string | null;
+  /** 保留中 (不能開始) 在等什麼：向 GitLab 確認、你的回答、核准 */
+  waiting?: "checking" | "answer" | "approval" | string | null;
 }
 
 export interface QuestionView {
@@ -77,7 +81,7 @@ export interface NoticeView {
   id: number;
   created: string;
   agent: string;
-  kind: "action" | "rule" | "parent" | "grant" | "secret" | string;
+  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_pushed" | "key_shape" | "draft" | "dispatch" | "dispatch_dropped" | string;
   text: string;
   approval_id?: number;
   /** 相關核准的狀態 (主對話的核准在 `pending` 時可取消) */
@@ -127,6 +131,12 @@ export interface NetworkEntry {
   include_subdomains: boolean;
   /** 暫停中 (留在清單上，egress 不允許) */
   paused?: boolean;
+}
+
+/** POST /api/settings/network/remove */
+export interface NetworkRemoved {
+  /** 移除後仍允許這個網域的項目 (`.example.com`)；沒有時省略 */
+  covered_by?: string;
 }
 
 export type Ecosystem = "npm" | "nuget" | "pypi";
@@ -286,7 +296,7 @@ export interface Responses {
   "GET /api/audit": AuditPage;
   "GET /api/settings/network": NetworkEntry[];
   "POST /api/settings/network": Record<string, never>;
-  "POST /api/settings/network/remove": Record<string, never>;
+  "POST /api/settings/network/remove": NetworkRemoved;
   "GET /api/settings/packages": PackageEntry[];
   "POST /api/settings/packages": Record<string, never>;
   "POST /api/settings/packages/remove": Record<string, never>;
@@ -308,7 +318,7 @@ export interface Responses {
   "GET /api/auto": AutoStatusView;
   "GET /api/agents/detail": AgentDetail;
   "POST /api/agents/save": Record<string, never>;
-  "POST /api/agents/file": Record<string, never>;
+  "POST /api/agents/file": AgentFileSaved;
   "POST /api/agents/delete": Record<string, never>;
   "GET /api/environments": EnvironmentView[];
   "POST /api/environments/save": Record<string, never>;
@@ -347,7 +357,7 @@ export interface Responses {
   "GET /api/learn": LearnView;
   "POST /api/learn/start": Record<string, never>;
   "POST /api/learn/stop": Record<string, never>;
-  "GET /api/learn/review": LearnCandidate[];
+  "GET /api/learn/review": LearnReviewView;
   "POST /api/learn/apply": Record<string, never>;
   "GET /api/sessions": SessionItem[];
   "POST /api/sessions/revoke-others": { revoked: number };
@@ -404,10 +414,11 @@ export interface OutdatedEnv {
   sessions: number;
 }
 
-/** POST /api/system/apply：立即重建的與等 session 結束的 Environment (伺服器沒給時視為空) */
+/** POST /api/system/apply：立即重建的、等 session 結束的與重建失敗的 Environment (伺服器沒給時視為空) */
 export interface SystemApplied {
   applied?: string[];
   waiting?: string[];
+  failed?: { environment: string; reason: string }[];
 }
 
 export interface ProcView {
@@ -612,6 +623,16 @@ export interface AutoWaiting {
   origin?: TaskOrigin | null;
 }
 
+/** 處理中但沒有任務回合的任務；`state`：對話 (含 Thread) 的狀態或 `queued` (回合已排入)，其他為 `session` (接手的 session 還在執行)、`stuck` */
+export interface AutoActive {
+  task_id: number;
+  title: string;
+  agent: string;
+  state: "queued" | "running" | "waiting" | "idle" | "review" | "failed" | "session" | "stuck";
+  chat_id: string | null;
+  origin?: TaskOrigin | null;
+}
+
 /** GET /api/auto */
 export interface AutoStatusView {
   agents: AutoAgentView[];
@@ -622,6 +643,9 @@ export interface AutoStatusView {
   waiting: AutoWaiting[];
   /** 等待中的總數 (大於 waiting 的筆數時為截斷) */
   waiting_total: number;
+  /** 處理中但沒有任務回合的任務 (最多 100 筆，新的在前)：Thread 的任務、在對話或 session 中接手的；舊版 core 沒有 */
+  active?: AutoActive[];
+  active_total?: number;
   /** 新的在前 */
   history: AutoRunView[];
   /** 最近結束的任務 (完成序列，新的在前，最多 100 筆)：不論由 Auto、對話或 session 完成 */
@@ -728,6 +752,12 @@ export interface ClaudeChanged {
   item: string;
 }
 
+/** `POST /api/agents/file` 的結果：存好的內容在頁面上的樣子 (遮蔽秘密與隱藏字元) 與它的 SHA-256 (下一次儲存的 `base`) */
+export interface AgentFileSaved {
+  text: string;
+  sha256: string;
+}
+
 /** POST /api/settings/claude/save：needs_confirm 不為空且 saved 為 false 時，確認後帶 confirmed 再送 */
 export interface ClaudeSaved {
   saved: boolean;
@@ -748,6 +778,8 @@ export interface ForwardView {
   active: boolean;
   /** 轉送內建 PostgreSQL (`environment` 為空字串)；舊版 core 沒有這個欄位 */
   db?: boolean;
+  /** 還沒開始時，最近一次失敗的原因 */
+  error?: string | null;
 }
 
 /** POST /api/forwards/start */
@@ -893,7 +925,16 @@ export interface LogView {
   entries: LogEntry[];
 }
 
-/** GET /api/learn/review：學習期間 Portia 看到的一個套件 */
+/** GET /api/learn/review */
+export interface LearnReviewView {
+  items: LearnCandidate[];
+  /** 下載紀錄達到報表的上限：可能有套件沒有列出 */
+  truncated: boolean;
+  /** 名稱不合法而略過的 (最多 50 個) */
+  skipped: string[];
+}
+
+/** 學習期間 Portia 看到的一個套件 */
 export interface LearnCandidate {
   ecosystem: Ecosystem;
   name: string;
@@ -1014,6 +1055,8 @@ export interface DashboardView {
   agent_meta: AgentMeta[];
   /** Environment 的固定 IP (egress 紀錄的來源 IP → Environment) */
   env_ips: { environment: string; ip: string }[];
+  /** 主機稽核讀不到：security、gitlab 為空不代表沒有事件 */
+  audit_error?: boolean;
   /** 安全事件 (最近 7 天，新到舊)：kind 為 decoy、watch_failed、login_failed、secret */
   security: SecurityEvent[];
   /** GitLab 操作 (範圍內，新到舊)：kind 為 issue、mr、push、pull、other；result 為 ok、pending、error */
@@ -1168,6 +1211,8 @@ export interface ChatEvent {
   tool?: string;
   /** tool 的輸入 (JSON 文字) */
   input?: string;
+  /** tool 呼叫的 id：結果依它接到呼叫 (之前記錄的事件沒有) */
+  tool_use_id?: string;
   /** tool 的結果是錯誤、回合失敗、權限詢問被拒絕 */
   error?: boolean;
   allow?: boolean | null;
@@ -1286,6 +1331,14 @@ export interface GitLabRow {
   mentioned_by?: string;
 }
 
+/** `POST /api/gitlab/update` 的結果：留言的 id、由 Issue 建立的 MR */
+export interface GitLabUpdated {
+  ok: boolean;
+  note_id?: number;
+  iid?: number;
+  web_url?: string;
+}
+
 export interface GitLabListView {
   items: GitLabRow[];
   page: number;
@@ -1333,6 +1386,8 @@ export interface GitLabOverview {
   updated_at: string;
   description: string;
   description_truncated: boolean;
+  /** 移除過不可見的字元 (例如組合 emoji 的 ZWJ)：儲存描述後 GitLab 上也會消失 */
+  description_stripped: boolean;
   labels: string[];
   assignees: string[];
   milestone: GitLabMilestone | null;
@@ -1381,6 +1436,8 @@ export interface GitLabPipeline {
   ref?: string;
   created_at: string;
   web_url?: string;
+  /** 在 fork (來源專案) 執行：沒有 job，也不能重新執行 */
+  fork?: boolean;
 }
 
 export interface GitLabChange {
@@ -1453,11 +1510,14 @@ export interface UsageSession {
   tool_failures: number;
 }
 
-export interface UsageView {
+export interface UsageStatsView {
   from_ms: number;
   bucket_ms: number;
   trend: TokenCounts[];
+  /** token 多的在前，最多 200 個 */
   sessions: UsageSession[];
+  /** 期間內所有 session 的數量；trend、models、tools 含沒有列在 sessions 的 */
+  session_count: number;
   models: { model: string; tokens: TokenCounts; cost_micro_usd: number }[];
   tools: { tool: string; count: number; failures: number }[];
 }

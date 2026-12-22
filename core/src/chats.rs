@@ -431,22 +431,39 @@ impl Store {
 
     /// 狀態轉移：目前的狀態不允許時拒絕 (同一個交易內讀取再寫入)。`StartTurn` 時回合數加一
     pub fn chat_transition(&self, id: &str, t: Transition) -> Result<Chat> {
+        self.immediate(|| self.transition_row(id, t))?;
+        self.chat(id)?.ok_or_else(|| Error::new("no such chat"))
+    }
+
+    /// 開始回合 ([`Transition::StartTurn`])。`queued` 為主對話排入的那一句；其他的在有排入時拒絕
+    /// (先開始會讓排入的那句以為已經開始過)。檢查與轉移在同一個 transaction
+    pub fn chat_start_turn(&self, id: &str, queued: bool) -> Result<Chat> {
         self.immediate(|| {
-            let c = self.chat(id)?.ok_or_else(|| Error::new("no such chat"))?;
-            let to = next(c.state, t)
-                .ok_or_else(|| Error::new(format!("the chat is {}; it cannot {}", c.state.as_str(), describe(t))))?;
-            let start = t == Transition::StartTurn;
-            let turn = c.turn + i64::from(start);
-            self.conn
-                .execute(
-                    "UPDATE chats SET state = ?2, turn = ?3, updated_ms = ?4,
-                         review_pending = CASE WHEN ?5 THEN 0 ELSE review_pending END WHERE id = ?1",
-                    params![id, to.as_str(), turn, time::now_ms(), start],
-                )
-                .map_err(|e| self.db(e))?;
-            self.chat_run_mark(&c, t)
+            if !queued && self.thread_is_queued(id)? {
+                return Err(Error::new(
+                    "a message from the coordinator chat is starting; try again after that turn",
+                ));
+            }
+            self.transition_row(id, Transition::StartTurn)
         })?;
         self.chat(id)?.ok_or_else(|| Error::new("no such chat"))
+    }
+
+    /// [`Store::chat_transition`] 的檢查與轉移 (在呼叫端的 transaction 內)
+    fn transition_row(&self, id: &str, t: Transition) -> Result<()> {
+        let c = self.chat(id)?.ok_or_else(|| Error::new("no such chat"))?;
+        let to = next(c.state, t)
+            .ok_or_else(|| Error::new(format!("the chat is {}; it cannot {}", c.state.as_str(), describe(t))))?;
+        let start = t == Transition::StartTurn;
+        let turn = c.turn + i64::from(start);
+        self.conn
+            .execute(
+                "UPDATE chats SET state = ?2, turn = ?3, updated_ms = ?4,
+                     review_pending = CASE WHEN ?5 THEN 0 ELSE review_pending END WHERE id = ?1",
+                params![id, to.as_str(), turn, time::now_ms(), start],
+            )
+            .map_err(|e| self.db(e))?;
+        self.chat_run_mark(&c, t)
     }
 
     /// 回合的執行時間 (`chat_runs`)：`StartTurn` 開一段 (先結束沒有結束的)，回合結束時結束
@@ -828,12 +845,12 @@ impl Store {
         }
     }
 
-    /// Thread 的回報：`review_ready` 時這個回合正常結束後進入 `review`
+    /// Thread 的回報：`review_ready` 時這個回合正常結束後進入 `review`；之後又回報 `blocked` 時不進入
     pub fn chat_report(&self, id: &str, status: &str, summary: &str) -> Result<()> {
         self.conn
             .execute(
                 "UPDATE chats SET report_status = ?2, report_summary = ?3, report_ms = ?4,
-                     review_pending = CASE WHEN ?2 = 'review_ready' THEN 1 ELSE review_pending END,
+                     review_pending = CASE ?2 WHEN 'review_ready' THEN 1 WHEN 'blocked' THEN 0 ELSE review_pending END,
                      updated_ms = ?4
                  WHERE id = ?1",
                 params![id, status, summary, time::now_ms()],
@@ -1335,8 +1352,9 @@ pub fn stop_path(home: &Home, id: &str) -> Result<PathBuf> {
     Ok(p.with_extension("stop"))
 }
 
-/// 附加事件 (每個一行)：檔案不存在時以 0600 建立；是 symlink 或不是一般檔案時拒絕。回傳附加後的大小
-pub fn append(path: &Path, events: &[ChatEvent]) -> Result<u64> {
+/// 附加事件 (每個一行)：檔案不存在時以 0600 建立；是 symlink 或不是一般檔案時拒絕。寫完以附加後的大小呼叫 `commit`
+/// (記下序號與大小)；寫入或 `commit` 失敗時截回原本的長度，不留下殘缺或序號會重複的行。回傳附加後的大小
+pub fn append(path: &Path, events: &[ChatEvent], commit: impl FnOnce(u64) -> Result<()>) -> Result<u64> {
     if events.is_empty() {
         return Ok(std::fs::symlink_metadata(path).map(|m| m.len()).unwrap_or(0));
     }
@@ -1344,13 +1362,30 @@ pub fn append(path: &Path, events: &[ChatEvent]) -> Result<u64> {
         home::write_new_private(path, b"")?;
     }
     let mut f = home::open_append_nofollow(path)?;
+    let io = |e| Error::io(path.display(), e);
+    let len = f.metadata().map_err(io)?.len();
     let mut buf = Vec::new();
+    // 上次寫到一半就結束 (檔尾沒有換行)：另起一行，不接在殘缺的行上
+    if len > 0 {
+        let mut last = [0];
+        let mut r = home::open_nofollow(path)?;
+        r.seek(SeekFrom::Start(len - 1)).map_err(io)?;
+        r.read_exact(&mut last).map_err(io)?;
+        if last != *b"\n" {
+            buf.push(b'\n');
+        }
+    }
     for e in events {
         serde_json::to_writer(&mut buf, e).map_err(|e| Error::new(e.to_string()))?;
         buf.push(b'\n');
     }
-    f.write_all(&buf).map_err(|e| Error::io(path.display(), e))?;
-    Ok(f.metadata().map_err(|e| Error::io(path.display(), e))?.len())
+    let size = len + buf.len() as u64;
+    let res = f.write_all(&buf).map_err(io).and_then(|()| commit(size));
+    if let Err(e) = res {
+        let _ = f.set_len(len);
+        return Err(e);
+    }
+    Ok(size)
 }
 
 /// 事件行開頭的序號 (`{"seq":N,`，由 [`append`] 以 struct 序列化，`seq` 一定在最前面)；其他格式回 `None` (改為整行解析)
@@ -1413,6 +1448,12 @@ fn seek_after<R: BufRead + Seek>(r: &mut R, len: u64, after: u64) -> std::io::Re
 /// `after` 之後的事件，最多 `limit` 個；第二個值是還有更多。檔案不存在時為空。
 /// 先以二分搜尋找到 `after` 之後的位置 (不從檔頭掃描；串流每有新事件就重讀，檔案最大 16 MiB)
 pub fn read_after(path: &Path, after: u64, limit: usize) -> Result<(Vec<ChatEvent>, bool)> {
+    read_page(path, after, limit, usize::MAX)
+}
+
+/// 同 [`read_after`]，另限制合計大小：一行就是事件序列化後的 JSON，合計不超過 `max_bytes`。
+/// 至少給一個事件 (單一事件超過時也給，否則永遠讀不到後面的)
+pub fn read_page(path: &Path, after: u64, limit: usize, max_bytes: usize) -> Result<(Vec<ChatEvent>, bool)> {
     let f = match home::open_nofollow(path) {
         Ok(f) => f,
         Err(_) if std::fs::symlink_metadata(path).is_err() => return Ok((Vec::new(), false)),
@@ -1424,6 +1465,7 @@ pub fn read_after(path: &Path, after: u64, limit: usize) -> Result<(Vec<ChatEven
     let start = seek_after(&mut r, len, after).map_err(io)?;
     r.seek(SeekFrom::Start(start)).map_err(io)?;
     let mut out = Vec::new();
+    let mut used = 0usize;
     for line in r.lines() {
         let line = line.map_err(io)?;
         // 已讀過的行只看開頭的序號，不解析整行
@@ -1437,7 +1479,8 @@ pub fn read_after(path: &Path, after: u64, limit: usize) -> Result<(Vec<ChatEven
         if ev.seq <= after {
             continue;
         }
-        if out.len() == limit {
+        used = used.saturating_add(line.len() + 1);
+        if out.len() == limit || (used > max_bytes && !out.is_empty()) {
             return Ok((out, true));
         }
         out.push(ev);
@@ -1509,10 +1552,20 @@ pub fn result_costs(line: &str) -> Vec<(Option<String>, f64)> {
 }
 
 /// 一行 stream-json → 0 個以上的事件 (`seq`、`ts_ms`、`turn` 由呼叫端填)。
-/// 只取 `assistant` 的文字與 tool 呼叫、`user` 的 tool 結果與 `result`；思考內容與其他型別丟棄。格式不符時為 `None`
+/// 只取 `assistant` 的文字與 tool 呼叫、`user` 的 tool 結果與 `result`；思考內容與其他型別丟棄。格式不符時為 `None`。
+/// subagent 的訊息 (帶 `parent_tool_use_id`) 只取 tool 呼叫與結果：它的文字不是 Agent 對使用者的回覆
 pub fn parse_line(line: &str, mask: &dyn Fn(&str) -> String) -> Option<Vec<ChatEvent>> {
     let v: Value = serde_json::from_str(line).ok()?;
     let ev = |kind: &str| event(kind, None);
+    let subagent = v.get("parent_tool_use_id").is_some_and(|p| !p.is_null());
+    // 只當成比對用的代號：格式不同的不記 (前端改用先後)
+    let tool_id = |id: Option<&Value>| {
+        id.and_then(Value::as_str)
+            .filter(|s| {
+                (1..=200).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            })
+            .map(str::to_string)
+    };
     let content = || {
         v.get("message")
             .and_then(|m| m.get("content"))
@@ -1525,6 +1578,7 @@ pub fn parse_line(line: &str, mask: &dyn Fn(&str) -> String) -> Option<Vec<ChatE
         Some("assistant") => {
             for c in content() {
                 match c.get("type").and_then(Value::as_str) {
+                    Some("text") if subagent => {}
                     Some("text") => {
                         let (text, cut) = clean(c.get("text").and_then(Value::as_str).unwrap_or(""), mask);
                         if !text.trim().is_empty() {
@@ -1542,6 +1596,7 @@ pub fn parse_line(line: &str, mask: &dyn Fn(&str) -> String) -> Option<Vec<ChatE
                         out.push(ChatEvent {
                             tool: Some(tool.chars().take(200).collect()),
                             input: Some(input),
+                            tool_use_id: tool_id(c.get("id")),
                             truncated: cut,
                             ..ev("tool_use")
                         });
@@ -1571,6 +1626,7 @@ pub fn parse_line(line: &str, mask: &dyn Fn(&str) -> String) -> Option<Vec<ChatE
                 let (text, cut) = clean(&text, mask);
                 out.push(ChatEvent {
                     text: Some(text),
+                    tool_use_id: tool_id(c.get("tool_use_id")),
                     error: c.get("is_error").and_then(Value::as_bool).unwrap_or(false),
                     truncated: cut,
                     ..ev("tool_result")
@@ -1835,6 +1891,7 @@ pub fn event(kind: &str, text: Option<String>) -> ChatEvent {
         text,
         tool: None,
         input: None,
+        tool_use_id: None,
         error: false,
         allow: None,
         duration_ms: None,
@@ -1931,6 +1988,11 @@ mod tests {
             c.report.map(|r| (r.status, r.summary)),
             Some(("review_ready".into(), "done".into()))
         );
+        // 之後的 note 不影響，blocked 取消待審查
+        for (status, pending) in [("note", true), ("blocked", false), ("review_ready", true)] {
+            s.chat_report(A, status, "x").unwrap();
+            assert_eq!(s.chat(A).unwrap().unwrap().review_pending, pending, "{status}");
+        }
         s.chat_transition(A, Transition::TurnReview).unwrap();
         let c = s.chat_transition(A, Transition::StartTurn).unwrap();
         assert!(!c.review_pending && c.state == State::Running);
@@ -2768,6 +2830,11 @@ mod tests {
         }
     }
 
+    /// `append` 的 `commit`：不做事
+    fn ok(_: u64) -> Result<()> {
+        Ok(())
+    }
+
     /// 二分搜尋：任何 after 都與從頭掃描的結果相同 (含檔尾、超過最後一筆、行長不一)
     #[test]
     fn read_after_seeks_like_a_full_scan() {
@@ -2779,7 +2846,7 @@ mod tests {
                 ..event("text", Some("y".repeat((i as usize * 37) % 300)))
             })
             .collect();
-        append(&path, &evs).unwrap();
+        append(&path, &evs, ok).unwrap();
         let len = std::fs::metadata(&path).unwrap().len();
         let mut r = std::io::BufReader::new(std::fs::File::open(&path).unwrap());
         // 第 n 行的行首
@@ -2811,10 +2878,37 @@ mod tests {
                 seq: 41,
                 ..event("text", Some("z".into()))
             }],
+            ok,
         )
         .unwrap();
         let (got, _) = read_after(&path, 39, 10).unwrap();
         assert_eq!(got.iter().map(|e| e.seq).collect::<Vec<_>>(), [40, 41]);
+    }
+
+    /// 合計大小的上限：剛好等於時放得下，多 1 byte 就留到下一頁；單一事件超過時仍給一個
+    #[test]
+    fn read_page_stops_at_the_byte_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.jsonl");
+        let evs: Vec<ChatEvent> = (1..=5)
+            .map(|i| ChatEvent {
+                seq: i,
+                ..event("text", Some("\n".repeat(100)))
+            })
+            .collect();
+        append(&path, &evs, ok).unwrap();
+        // 每行長度相同 (含換行)
+        let line = std::fs::metadata(&path).unwrap().len() as usize / 5;
+        let page = |after, limit, max| {
+            let (got, more) = read_page(&path, after, limit, max).unwrap();
+            (got.iter().map(|e| e.seq).collect::<Vec<_>>(), more)
+        };
+        assert_eq!(page(0, 10, line * 2), (vec![1, 2], true));
+        assert_eq!(page(0, 10, line * 2 - 1), (vec![1], true));
+        assert_eq!(page(0, 1, line * 2), (vec![1], true));
+        assert_eq!(page(3, 10, line * 2), (vec![4, 5], false));
+        assert_eq!(page(0, 10, 0), (vec![1], true));
+        assert_eq!(page(4, 10, 0), (vec![5], false));
     }
 
     #[test]
@@ -2850,8 +2944,8 @@ mod tests {
                 ..event("text", Some(format!("e{i}")))
             })
             .collect();
-        append(&path, &evs[..2]).unwrap();
-        let size = append(&path, &evs[2..]).unwrap();
+        append(&path, &evs[..2], ok).unwrap();
+        let size = append(&path, &evs[2..], ok).unwrap();
         assert_eq!(size, std::fs::metadata(&path).unwrap().len());
         #[cfg(unix)]
         {
@@ -2867,9 +2961,31 @@ mod tests {
         // symlink：寫入與讀取都拒絕
         let link = dir.path().join("link.jsonl");
         std::os::unix::fs::symlink(&path, &link).unwrap();
-        assert!(append(&link, &evs[..1]).is_err());
+        assert!(append(&link, &evs[..1], ok).is_err());
         assert!(read_after(&link, 0, 10).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 5);
+    }
+
+    /// 失敗的附加截回原本的長度 (之後的序號不重複)；檔尾有殘缺的行時另起一行，後面的事件讀得到
+    #[test]
+    fn failed_appends_leave_no_partial_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.jsonl");
+        let ev = |seq: u64| ChatEvent {
+            seq,
+            ..event("text", Some(format!("e{seq}")))
+        };
+        let seqs = || -> Vec<u64> { read_after(&path, 0, 10).unwrap().0.iter().map(|e| e.seq).collect() };
+        append(&path, &[ev(1)], ok).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(append(&path, &[ev(2)], |_| Err(Error::new("db is locked"))).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        append(&path, &[ev(2)], ok).unwrap();
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut f, b"{\"seq\":3,\"ts").unwrap();
+        let size = append(&path, &[ev(3), ev(4)], ok).unwrap();
+        assert_eq!(size, std::fs::metadata(&path).unwrap().len());
+        assert_eq!(seqs(), [1, 2, 3, 4]);
     }
 
     #[test]
@@ -3081,6 +3197,36 @@ mod tests {
         assert!(evs[5].error, "non-success subtype");
         assert!(parse_line("not json", &no_mask).is_none());
         assert!(parse_line(r#"{"no":"type"}"#, &no_mask).is_none());
+    }
+
+    /// subagent (`parent_tool_use_id`，Claude Code 2.1 的 stream-json) 的文字不當成回覆；它的 tool 呼叫與結果
+    /// 帶 id，主對話的 Task 還沒完成時不會接錯
+    #[test]
+    fn subagent_text_is_not_a_reply_and_results_keep_their_call() {
+        let lines = [
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"toolu_task","name":"Task","input":{"description":"d"}}]}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":"toolu_task","message":{"content":[{"type":"text","text":"internal note"},{"type":"tool_use","id":"toolu_bash","name":"Bash","input":{"command":"ls"}}]}}"#,
+            r#"{"type":"user","parent_tool_use_id":"toolu_task","message":{"content":[{"type":"text","text":"prompt"},{"type":"tool_result","tool_use_id":"toolu_bash","content":"a.txt"}]}}"#,
+            r#"{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_task","content":"done"}]}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"reply"}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a b\u001b","content":"x"}]}}"#,
+        ];
+        let evs: Vec<ChatEvent> = lines.iter().flat_map(|l| parse_line(l, &no_mask).unwrap()).collect();
+        let got: Vec<(&str, Option<&str>, Option<&str>)> = evs
+            .iter()
+            .map(|e| (e.kind.as_str(), e.tool_use_id.as_deref(), e.text.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("tool_use", Some("toolu_task"), None),
+                ("tool_use", Some("toolu_bash"), None),
+                ("tool_result", Some("toolu_bash"), Some("a.txt")),
+                ("tool_result", Some("toolu_task"), Some("done")),
+                ("text", None, Some("reply")),
+                ("tool_result", None, Some("x")),
+            ]
+        );
     }
 
     #[test]

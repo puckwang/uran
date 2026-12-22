@@ -19,4 +19,4 @@ pub mod usage;
 pub mod wire;
 
 pub use domain::{Ecosystem, parse_domain, parse_package};
-pub use text::{Invalid, Password, TaskBody, TaskTitle, Username, WebHost};
+pub use text::{GitLabTitle, Invalid, Password, TaskBody, TaskTitle, Username, WebHost};

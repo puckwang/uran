@@ -8,6 +8,7 @@ use portia::adapters::Kind;
 use portia::audit::Audit;
 use portia::config::Config;
 use portia::policy::Decision;
+use std::time::Duration;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -397,6 +398,49 @@ async fn any_ok() -> MockServer {
     up
 }
 
+/// GitLab 的 npm registry：tarball 的檔名帶 scope。metadata 改寫後的網址在 enforce 下可下載並記錄；scope 不同時拒絕
+#[tokio::test]
+async fn enforce_serves_tarballs_with_the_scope_in_the_file_name() {
+    let up = MockServer::start().await;
+    let tarball = format!("{}/@corp/ui/-/@corp/ui-1.0.0.tgz", up.uri());
+    Mock::given(method("GET"))
+        .and(path("/@corp%2fui"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            serde_json::json!({"name": "@corp/ui", "versions": {"1.0.0": {"dist": {"tarball": tarball}}}}),
+        ))
+        .mount(&up)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/@corp/ui/-/@corp/ui-1.0.0.tgz"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(b"tarball".to_vec(), "application/octet-stream"))
+        .expect(1)
+        .mount(&up)
+        .await;
+    let mut p = Proxy::start(&format!(
+        "[npm]\nupstream = \"{}/\"\nmode = \"enforce\"\nallow = [\"@corp/ui\"]",
+        up.uri()
+    ))
+    .await;
+    let body = p.get("/npm/@corp%2fui").await.text().await.unwrap();
+    let rewritten = "/npm/@corp/ui/-/@corp/ui-1.0.0.tgz";
+    assert!(body.contains(&format!("{}{rewritten}", p.base)), "{body}");
+    p.event().await;
+    assert_eq!(p.get(rewritten).await.bytes().await.unwrap(), &b"tarball"[..]);
+    let ev = p.event().await;
+    assert_eq!((ev.kind, ev.reason), (Kind::Download, "allowlisted"));
+    assert_eq!(
+        (ev.package.as_deref(), ev.version.as_deref()),
+        (Some("@corp/ui"), Some("1.0.0"))
+    );
+    for bad in [
+        "/npm/@corp/ui/-/@evil/ui-1.0.0.tgz",
+        "/npm/@evil/ui/-/@corp/ui-1.0.0.tgz",
+    ] {
+        assert_eq!(p.get(bad).await.status(), 403, "{bad}");
+        assert_eq!(p.event().await.decision, Decision::Deny, "{bad}");
+    }
+}
+
 #[tokio::test]
 async fn enforce_requires_public_url() {
     let cfg = Config::parse("[npm]\nmode = \"enforce\"").unwrap();
@@ -702,4 +746,209 @@ async fn empty_forwarded_for_falls_back_to_peer() {
         .await
         .unwrap();
     assert_eq!(p.event().await.client_ip, "127.0.0.1");
+}
+
+/// 繞過：不等回應就斷線 (上游已收到請求) 仍留下紀錄，不能藉此查詢上游而不留痕跡
+#[tokio::test]
+async fn requests_abandoned_before_the_response_are_audited() {
+    let up = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({}))
+                .set_delay(std::time::Duration::from_secs(30)),
+        )
+        .mount(&up)
+        .await;
+    let single = format!("[npm]\nupstream = \"{0}/\"\nhosts = [\"{0}/\"]", up.uri());
+    let ordered = format!(
+        "[[npm.upstreams]]\nname = \"corp\"\nurl = \"{0}/\"\nallow_http = true\n[[npm.upstreams]]\nname = \"pub\"\nurl = \"{0}/\"\nallow_http = true",
+        up.uri()
+    );
+    for (config, path, package) in [
+        (&single, "/npm/-/v1/search?text=EXFIL", None),
+        (&single, "/npm/react", Some("react")),
+        (&single, "/npm/react/-/react-19.0.0.tgz", Some("react")),
+        (&ordered, "/npm/react", Some("react")),
+        // 還在查擁有者時斷線
+        (&ordered, "/npm/react/-/react-19.0.0.tgz", Some("react")),
+    ] {
+        let mut p = Proxy::start(config).await;
+        let before = up.received_requests().await.unwrap().len();
+        let url = format!("{}{path}", p.base);
+        let request = tokio::spawn(p.http.get(url).send());
+        for _ in 0..100 {
+            if up.received_requests().await.unwrap().len() > before {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(
+            up.received_requests().await.unwrap().len() > before,
+            "{path}: reached the upstream"
+        );
+        request.abort();
+        let _ = request.await;
+        p.http = reqwest::Client::new();
+        let ev = p.event().await;
+        assert_eq!(ev.path, path);
+        assert_eq!(ev.package.as_deref(), package, "{path}");
+        assert_eq!((ev.reason, ev.status, ev.complete), ("client-disconnected", 0, false));
+        assert!(p.events.try_recv().is_err(), "{path}: only one record");
+    }
+}
+
+/// 上游把 .tgz 標成 `Content-Encoding: gzip`：內容與 sha256 仍是上游的檔案，不解壓
+#[tokio::test]
+async fn packages_labelled_gzip_are_not_decompressed() {
+    // `printf x | gzip -n`
+    let tgz: Vec<u8> = vec![
+        0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 0xab, 0, 0, 0x83, 0x16, 0xdc, 0x8c, 1, 0, 0, 0,
+    ];
+    let up = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-encoding", "gzip")
+                .set_body_raw(tgz.clone(), "application/octet-stream"),
+        )
+        .mount(&up)
+        .await;
+    let single = format!("[npm]\nupstream = \"{}/\"", up.uri());
+    let several = format!(
+        "[[npm.upstreams]]\nname = \"corp\"\nurl = \"{}/\"\nallow_http = true",
+        up.uri()
+    );
+    for toml in [single, several] {
+        let mut p = Proxy::start(&toml).await;
+        let got = p.get("/npm/left-pad/-/left-pad-1.0.0.tgz").await.bytes().await.unwrap();
+        assert_eq!(got, tgz, "{toml}");
+        let ev = p.event().await;
+        assert_eq!(ev.sha256, Some(sha256_hex(&tgz)));
+        assert!(ev.complete);
+    }
+}
+
+/// 不讀回應的客戶端一直佔著 metadata 的名額 (內容仍在記憶體)，斷線才歸還
+#[tokio::test]
+async fn unread_metadata_keeps_its_slot() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let up = MockServer::start().await;
+    let big = format!("\"{}\"", "x".repeat(8 << 20));
+    for (name, body) in [("/big", big.as_str()), ("/small", "{}")] {
+        Mock::given(path(name))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "application/json"))
+            .mount(&up)
+            .await;
+    }
+    let p = Proxy::start(&format!("[npm]\nupstream = \"{}/\"", up.uri())).await;
+    let addr: std::net::SocketAddr = p.base.strip_prefix("http://").unwrap().parse().unwrap();
+    let mut held = Vec::new();
+    // 同一來源對同一上游的份 (24)
+    for _ in 0..24 {
+        let sock = tokio::net::TcpSocket::new_v4().unwrap();
+        sock.set_recv_buffer_size(4096).unwrap();
+        let mut s = sock.connect(addr).await.unwrap();
+        s.write_all(b"GET /npm/big HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+        // 回應已開始送，之後不再讀
+        s.read_exact(&mut [0u8; 15]).await.unwrap();
+        held.push(s);
+    }
+    let small = p.get("/npm/small");
+    tokio::pin!(small);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(700), &mut small)
+            .await
+            .is_err(),
+        "the slots were released while the bodies are still in memory"
+    );
+    // 排隊的請求還沒送到上游：不會收到 header 後閒置到逾時
+    let sent = up.received_requests().await.unwrap();
+    assert_eq!(sent.iter().filter(|r| r.url.path() == "/small").count(), 0);
+    held.clear();
+    let r = tokio::time::timeout(Duration::from_secs(5), small)
+        .await
+        .expect("slots are returned");
+    assert_eq!(r.status(), 200);
+}
+
+/// 只回 `body` 的 HTTPS 上游，提供 `alpn` 的協定；回傳網址與 CA 檔 (在自己的暫存目錄)
+async fn tls_upstream(alpn: &[&str], body: bytes::Bytes) -> (String, std::path::PathBuf) {
+    use portia::conn::{Limits, Listener, Peer};
+    use portia::tls::{TlsListener, server_config};
+    let dir = std::env::temp_dir().join(format!("portia-alpn-{}-{}", std::process::id(), alpn.len()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("cnf"), "[req]\ndistinguished_name = dn\n[dn]\n").unwrap();
+    let openssl = |name: &str, extra: &[&str]| {
+        let (key, crt, subject) = (format!("{name}.key"), format!("{name}.crt"), format!("/CN={name}"));
+        let out = std::process::Command::new("openssl")
+            .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256"])
+            .args(["-nodes", "-days", "30", "-config", "cnf", "-subj", &subject])
+            .args(["-keyout", &key, "-out", &crt])
+            .args(extra)
+            .current_dir(&dir)
+            .output()
+            .expect("openssl");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    openssl("ca", &["-addext", "basicConstraints=critical,CA:TRUE"]);
+    let leaf = ["-addext", "basicConstraints=critical,CA:FALSE", "-addext"];
+    openssl(
+        "leaf",
+        &[
+            &leaf[..],
+            &["subjectAltName=IP:127.0.0.1", "-CA", "ca.crt", "-CAkey", "ca.key"],
+        ]
+        .concat(),
+    );
+    let mut tls = (*server_config(&dir.join("leaf.crt"), &dir.join("leaf.key")).unwrap()).clone();
+    tls.alpn_protocols = alpn.iter().map(|p| p.as_bytes().to_vec()).collect();
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}/", tcp.local_addr().unwrap());
+    let listener = TlsListener::new(Listener::new(tcp, Limits::default()), tls.into()).unwrap();
+    let app = axum::Router::new().fallback(move || async move { body });
+    tokio::spawn(async move {
+        axum::serve(listener, app.into_make_service_with_connect_info::<Peer>())
+            .await
+            .unwrap();
+    });
+    (url, dir.join("ca.crt"))
+}
+
+/// 不讀內容的下載不影響其他人對同一個上游的下載：上游同時支援 HTTP/2 時也各用一條連線
+#[tokio::test]
+async fn unread_downloads_do_not_stall_others() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // 大於 HTTP/2 每個 stream 的 window (2 MB)；三個就超過連線的 window (5 MB)
+    const LEN: usize = 32 << 20;
+    let body = bytes::Bytes::from(vec![7u8; LEN]);
+    for alpn in [&["h2", "http/1.1"][..], &["http/1.1"]] {
+        let (url, ca) = tls_upstream(alpn, body.clone()).await;
+        let p = Proxy::start(&format!(
+            "[[npm.upstreams]]\nname = \"corp\"\nurl = \"{url}\"\nca_file = {:?}",
+            ca.display().to_string()
+        ))
+        .await;
+        let addr: std::net::SocketAddr = p.base.strip_prefix("http://").unwrap().parse().unwrap();
+        let mut held = Vec::new();
+        for i in 0..4 {
+            let sock = tokio::net::TcpSocket::new_v4().unwrap();
+            sock.set_recv_buffer_size(4096).unwrap();
+            let mut s = sock.connect(addr).await.unwrap();
+            let req = format!("GET /npm/big/-/big-1.0.{i}.tgz HTTP/1.1\r\nHost: x\r\n\r\n");
+            s.write_all(req.as_bytes()).await.unwrap();
+            s.read_exact(&mut [0u8; 15]).await.unwrap();
+            held.push(s);
+        }
+        // 等未讀的資料填滿途中的 buffer
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let other = async { p.get("/npm/big/-/big-2.0.0.tgz").await.bytes().await.unwrap() };
+        let got = tokio::time::timeout(Duration::from_secs(15), other)
+            .await
+            .unwrap_or_else(|_| panic!("{alpn:?}: stalled by the unread downloads"));
+        assert_eq!(got.len(), LEN, "{alpn:?}");
+        drop(held);
+        std::fs::remove_dir_all(ca.parent().unwrap()).unwrap();
+    }
 }

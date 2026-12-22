@@ -1,7 +1,8 @@
+import chatRs from "../../../../core/src/commands/chat.rs?raw";
 import { describe, expect, it } from "vitest";
 import type { ChatView } from "../src/api/types";
-import { boardVisible, needsYou, THREAD_GROUPS, threadMeta } from "../src/components/ThreadBoard";
-import { canClose, canReopen, foldLabel, foldRows, hiddenItem, quietItem, spawnedThread, type Item } from "../src/lib/chat";
+import { boardVisible, byNeed, needsYou, THREAD_GROUPS, threadMeta } from "../src/components/ThreadBoard";
+import { canClose, canReopen, foldLabel, foldRows, hiddenItem, quietItem, spawnedThread, stoppedItem, type Item } from "../src/lib/chat";
 
 const t = (state: string) => ({ state }) as unknown as ChatView;
 const tool = (result: { text: string; error: boolean } | null, name = "mcp__uran__spawn_thread"): Item => ({ kind: "tool", seq: 1, tool: name, input: "", inputTruncated: false, summary: "", result: result && { ...result, truncated: false }, startedMs: null });
@@ -14,6 +15,10 @@ describe("Thread 面板", () => {
     }
     expect(THREAD_GROUPS.map((g) => g.title)).toEqual(["處理中", "已封存"]);
     expect(THREAD_GROUPS[1]).toMatchObject({ states: ["closed"], folded: true });
+  });
+  it("等你回答的排最前，其他依更新時間", () => {
+    const c = (id: string, state: string, updated_ms: number) => ({ id, state, updated_ms }) as unknown as ChatView;
+    expect([c("a", "running", 3), c("b", "waiting", 1), c("c", "failed", 5), c("d", "waiting", 2)].sort(byNeed).map((x) => x.id)).toEqual(["d", "b", "c", "a"]);
   });
   it("收起時的點：有等你回答或失敗的 Thread", () => {
     expect(needsYou([t("idle"), t("review")])).toBe(false);
@@ -49,6 +54,13 @@ describe("Thread 面板", () => {
     expect(boardVisible("auto", [t("failed")])).toBe(true);
     expect(boardVisible("hidden", [t("waiting")])).toBe(false);
     expect(boardVisible("shown", [])).toBe(true);
+  });
+  it("你停止的回合：一般對話與折疊的主對話都顯示；agent 自己寫同一句不算", () => {
+    expect(chatRs).toContain('STOPPED_BY_USER: &str = "stopped by the user"');
+    const end = (text: string, durationMs: number | null, error = false): Item => ({ kind: "end", seq: 1, text, error, truncated: false, durationMs, tokens: null });
+    expect([end("stopped by the user", null), end("stopped by the user", 900), end("ok", null), end("stopped by the user", null, true), undefined].map(stoppedItem)).toEqual([true, false, false, false, false]);
+    expect(foldRows([end("stopped by the user", null)], true)).toHaveLength(1);
+    expect(foldRows([end("stopped by the user", 900)], false)).toHaveLength(0);
   });
   it("主對話折疊成功的 Thread 操作；正常的回合結束不顯示，失敗的回合照常顯示", () => {
     const ok = { text: "{}", error: false };

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { QuotaView } from "../src/api/types";
-import { chatRing, navChats } from "../src/components/NavChats";
+import { approvalLink } from "../src/pages/Chats";
+import { chatRing, navAgent, navChats, threadsWaiting } from "../src/components/NavChats";
 import { quotaText } from "../src/components/Shell";
 
 describe("左側導覽的對話清單", () => {
@@ -17,8 +18,17 @@ describe("左側導覽的對話清單", () => {
     // 等你處理的排在最上面
     expect(ids(navChats(rows, true))).toEqual([["b", "a", "c"], ["d", "e"]]);
   });
+  it("Thread (含下層) 等你時標在最上層的主對話並排前面", () => {
+    const deep = [{ id: "x", state: "idle" }, ...rows, { id: "t1", parent: "c", state: "idle" }, { id: "t2", parent: "t1", state: "waiting" }, { id: "loop", parent: "loop", state: "waiting" }, { id: "gone", parent: "zz", state: "waiting" }];
+    const w = threadsWaiting(deep);
+    expect([...w].sort()).toEqual(["a", "c"]);
+    expect(navChats(deep, false, "", w).open.map((c) => c.id)).toEqual(["a", "c", "x"]);
+  });
   it("依 Agent 篩選", () => {
     expect(ids(navChats(rows, true, "dev"))).toEqual([["b", "c"], ["e"]]);
+    // 篩選的 Agent 已經沒有對話 (刪除、改名)：當成全部
+    expect(navAgent(["dev", "main"], "dev")).toBe("dev");
+    expect(navAgent(["main"], "dev")).toBe("");
     expect(ids(navChats(rows, false, "nobody"))).toEqual([[], []]);
   });
   it("頭像外框：完成綠、執行中藍 (轉圈)、等你琥珀、閒置黑、封存灰、失敗紅；未知狀態當閒置", () => {
@@ -52,5 +62,16 @@ describe("頂列的配額用量", () => {
     expect(tip[0]).toMatch(/^5h：已用 12%，10 分後重置 \(\d{2}:\d{2}\)$/);
     expect(tip[1]).toMatch(/^7d：已用 40%，1 天 0 小時後重置 \(\d{2}\/\d{2} \d{2}:\d{2}\)$/);
     expect(tip[2]).toBe("訂閱配額，agent 回報");
+  });
+});
+
+describe("檢視並核准的連結", () => {
+  const thread = { id: "t", agent: "dev" };
+  it("右分割的 Thread：左側的主對話不變", () => {
+    expect(approvalLink(thread, { id: "m" }, false)).toBe("#/chats/m?side=approvals");
+    expect(approvalLink({ id: "m", agent: "main" }, undefined, false)).toBe("#/chats/m?side=approvals");
+  });
+  it("放不下左右分割：這個 Agent 的核准頁", () => {
+    expect(approvalLink(thread, { id: "m" }, true)).toBe("#/approvals?agent=dev");
   });
 });

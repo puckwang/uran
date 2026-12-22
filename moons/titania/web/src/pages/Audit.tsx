@@ -1,13 +1,15 @@
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { AgentView, AuditPage, AuditRecord, AuditSummary, HostCategory, HostOrigin, NetworkEntry, PackageEntry, RecordKind } from "../api/types";
+import type { AgentView, AuditPage, AuditRecord, AuditSummary, DashboardView, EnvironmentView, HostCategory, HostOrigin, NetworkEntry, PackageEntry, RecordKind } from "../api/types";
 import { BadText, Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Empty, Filters, LoadBar, MessageBar, PageTitle, Pager, SearchBox, SubNav, Txt } from "../components/ui";
-import { hostEventLabel, toolLabel } from "../lib/coreText";
+import { HOST_EVENTS, hostEventLabel, toolLabel } from "../lib/coreText";
+import { domainCovered, envHasDomain, envHasPackage } from "../lib/environments";
 import { formatNumber, formatTime, query, withDays } from "../lib/format";
 import { gitlabEventText, gitlabFields, gitlabResultLabel, isBadOutcome, isBadStatus, isGitlabEvent, hostFields, kvLabel, loginEventText, originText, outcomeText, summaryFields } from "../lib/labels";
 import { clampPage, pageCount, usePageSize } from "../lib/paging";
 import { AUDIT_TABS, href, type AuditTab } from "../lib/router";
 import { LogViewer } from "./System";
+import { eventText } from "../lib/taskList";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { checkAuditQuery, checkDomain, checkPackage, isEcosystem } from "../lib/validate";
@@ -47,7 +49,16 @@ const MAX_PAGE = 1000;
 
 /** 事件名稱篩選：空白或 1 到 64 個 a-z、_ */
 export function checkEventName(s: string): string | null {
-  return /^[a-z_]{0,64}$/.test(s) ? null : "只能用 a-z 與 _";
+  return /^[a-z_]{0,64}$/.test(s) ? null : "沒有這個事件：從清單選，或輸入代碼 (只能用 a-z 與 _)";
+}
+
+/** 事件篩選的選項：畫面上的中文名稱與代碼 */
+const EVENT_OPTIONS = [...HOST_EVENTS, "web_login", "web_login_failed", "web_login_failed_suppressed", "web_logout", "gitlab", "gitlab_api", "gitlab_api_dropped"].map((code) => ({ value: hostEventText(code), note: code }));
+
+/** 輸入的中文名稱 → 事件代碼；不是清單上的名稱照原文 (代碼) */
+export function eventCode(s: string): string {
+  const t = s.trim();
+  return EVENT_OPTIONS.find((o) => o.value === t)?.note ?? t;
 }
 
 /** agent 名稱篩選：空白或 agent 名稱規則 */
@@ -72,11 +83,6 @@ export function blockedByAllowlist(host: string, method: string): { domain: stri
   const domain = domainOfHost(host);
   const err = checkDomain(domain);
   return err ? { why: err } : { domain };
-}
-
-/** 網域是否已被白名單涵蓋 (含子網域的項目以 `.` 開頭，也涵蓋網域本身) */
-export function domainCovered(domain: string, list: readonly NetworkEntry[] | null | undefined): boolean {
-  return (list ?? []).some((e) => (e.include_subdomains ? domain === e.domain.slice(1) || domain.endsWith(e.domain) : domain === e.domain));
 }
 
 /** 套件紀錄的 detail (`<動作> <版本>`) → 版本；沒有版本 (`-`) 時為 — */
@@ -114,7 +120,14 @@ function useKeyword(initial: string) {
     setErr(e);
     if (!e) setQ(draft);
   };
-  return { draft, setDraft, q, err, submit };
+  // 清空 (含搜尋框的 ×) 時立即取消篩選，不必再按 Enter
+  const change = (v: string) => {
+    setDraft(v);
+    if (v !== "") return;
+    setErr(null);
+    setQ("");
+  };
+  return { draft, setDraft: change, q, err, submit };
 }
 
 /** 日期標題列 (同一天的列只顯示時間) */
@@ -137,12 +150,16 @@ function TimeCell({ ts, time }: { ts: string; time: string }) {
   );
 }
 
+/** 主機稽核的事件代碼 → 中文；不認得的照原文 */
+export function hostEventText(event: string): string {
+  if (isGitlabEvent(event)) return clean(gitlabEventText(event));
+  return hostEventLabel(event) ?? clean(event.startsWith("web_log") ? loginEventText(event, new Map()) : event);
+}
+
 /** 事件：認得的代碼以中文顯示，代碼在 title */
 function EventName({ event }: { event: string }) {
-  if (isGitlabEvent(event)) return <>{gitlabEventText(event)}</>;
-  const zh = hostEventLabel(event) ?? (event.startsWith("web_log") ? loginEventText(event, new Map()) : null);
-  if (zh === null || zh === event) return <Txt value={event} />;
-  return <span title={clean(event)}>{zh}</span>;
+  const text = hostEventText(event);
+  return <span title={text === clean(event) || isGitlabEvent(event) ? undefined : clean(event)}>{text}</span>;
 }
 
 /** Tool：uran 的 MCP tool 以中文短名顯示，MCP 名稱在 title */
@@ -152,17 +169,18 @@ function ToolName({ name }: { name: string }) {
   return <span title={clean(name)}>{zh}</span>;
 }
 
-function Table({ head, cols, loading, empty, children }: { head: ReactNode; cols: number; loading: boolean; empty: boolean; children: ReactNode }) {
+function Table({ head, cols, state, empty, children }: { head: ReactNode; cols: number; state: { data: unknown; initial: boolean; error: string | null; reload: () => void }; empty: boolean; children: ReactNode }) {
+  const loading = state.initial;
   return (
     <>
     <LoadBar on={loading && !empty} />
     <div className="tablewrap">
-      <table className="grid mono au-table">
+      <table className="grid mono au-table t-cards">
         <thead>
           <tr>{head}</tr>
         </thead>
         <tbody>
-          {empty && <Empty cols={cols} loading={loading} />}
+          {empty && <Empty cols={cols} loading={loading} error={state.data === null ? state.error : null} onRetry={state.reload} />}
           {children}
         </tbody>
       </table>
@@ -256,18 +274,26 @@ function Host({ initialQ }: { initialQ: string }) {
         <SearchBox
           className="au-event"
           value={eventDraft}
-          onChange={setEventDraft}
+          onChange={(v) => {
+            setEventDraft(v);
+            // 清空，或從清單選了一個：立即套用
+            if (v !== "" && eventCode(v) === v.trim()) return;
+            setEventErr(null);
+            setEvent(eventCode(v));
+          }}
           placeholder="事件名稱"
           label="事件"
           submitOnBlur
           onSubmit={() => {
-            const err = checkEventName(eventDraft);
+            const code = eventCode(eventDraft);
+            const err = checkEventName(code);
             setEventErr(err);
-            if (!err) setEvent(eventDraft);
+            if (!err) setEvent(code);
           }}
+          options={EVENT_OPTIONS}
         />
       </Filters>
-      <Table head={<><th>時間</th><th>來源</th><th>事件</th><th>內容</th></>} cols={4} loading={p.initial} empty={entries.length === 0}>
+      <Table head={<><th>時間</th><th>來源</th><th>事件</th><th>內容</th></>} cols={4} state={p} empty={entries.length === 0}>
         {withDays(entries, (e) => e.ts).map(({ row: e, day, time }, i) => (
           <Fragment key={`${p.page}-${i}`}>
             {day && <DayRow day={day} cols={4} />}
@@ -347,7 +373,7 @@ function GitlabSummary({ event, summary }: { event: string; summary: string }) {
     );
   }
   const r = gitlabResultLabel(v("result"));
-  const mr = v("project") !== "" ? `${v("project")}${v("iid") !== "" ? ` !${v("iid")}` : ""}` : "";
+  const item = v("project") !== "" ? `${v("project")}${v("iid") !== "" ? ` ${v("kind") === "issue" ? "#" : "!"}${v("iid")}` : ""}` : "";
   return (
     <span className="au-gl">
       {r.tone === "bad" ? (
@@ -360,10 +386,10 @@ function GitlabSummary({ event, summary }: { event: string; summary: string }) {
       <span>
         <Txt value={v("agent")} /> · <span className="mono">{clean(v("op"))}</span>
         {v("task_id") !== "" && <> · 任務 #{clean(v("task_id"))}</>}
-        {mr !== "" && (
+        {item !== "" && (
           <>
             {" "}
-            · <span className="mono">{clean(mr)}</span>
+            · <span className="mono">{clean(item)}</span>
           </>
         )}
       </span>
@@ -375,7 +401,8 @@ function GitlabSummary({ event, summary }: { event: string; summary: string }) {
 
 function TaskEvents({ initialQ }: { initialQ: string }) {
   const kw = useKeyword(initialQ);
-  const [days, setDays] = useState(7);
+  // 由任務連過來 (`task=<id>`) 的可能是舊任務：預設最長的期間
+  const [days, setDays] = useState(initialQ.startsWith("task=") ? 90 : 7);
   const p = useServerPage<AuditPage["entries"][number]>("/api/audit", { source: "tasks", days, q: kw.q }, `${days}|${kw.q}`);
   const entries = p.data?.entries ?? [];
   return (
@@ -388,14 +415,14 @@ function TaskEvents({ initialQ }: { initialQ: string }) {
         <SearchBox value={kw.draft} onChange={kw.setDraft} placeholder="關鍵字" onSubmit={kw.submit} />
         <Dropdown label="時間" value={days} options={DAYS} onChange={setDays} />
       </Filters>
-      <Table head={<><th>時間</th><th>事件</th><th>內容</th></>} cols={3} loading={p.initial} empty={entries.length === 0}>
+      <Table head={<><th>時間</th><th>事件</th><th>內容</th></>} cols={3} state={p} empty={entries.length === 0}>
         {withDays(entries, (e) => e.ts).map(({ row: e, day, time }, i) => (
           <Fragment key={`${p.page}-${i}`}>
             {day && <DayRow day={day} cols={3} />}
             <tr>
               <TimeCell ts={e.ts} time={time} />
-              <td className="au-ev">
-                <Txt value={e.event} />
+              <td className="au-ev" title={clean(e.event)}>
+                <Txt value={eventText(clean(e.event))} />
               </td>
               <td className="wrap-cell">
                 <Txt value={e.summary} />
@@ -409,7 +436,20 @@ function TaskEvents({ initialQ }: { initialQ: string }) {
   );
 }
 
-type Allow = { what: string; send: () => Promise<unknown>; warn?: boolean };
+export type Allow = { what: string; send: () => Promise<unknown>; warn?: boolean };
+/** 加入全域白名單沒有用：到別的地方處理 (`why`：原因) */
+export type Elsewhere = { label: string; href: string; why: string };
+
+/** 確認對話框的影響範圍 */
+export const ALLOW_SCOPE = "加入全域白名單：只用自己清單的環境不受影響，其他環境都能使用。寫一筆稽核。";
+const elsewhere = (env: string, what: string): Elsewhere => ({ label: "到環境加入", href: href({ page: "environment", name: env }), why: `環境 ${env} 的${what}只用自己的清單：加入全域白名單後仍會被擋` });
+
+/** 到別的地方處理的連結 (原因在 title 與 aria-label) */
+export const ElsewhereLink = ({ to, className = "btn sm" }: { to: Elsewhere; className?: string }) => (
+  <a className={className} href={to.href} title={clean(to.why)} aria-label={clean(`${to.label}：${to.why}`)}>
+    {to.label}
+  </a>
+);
 
 /** 確認對話框的提醒：網域與套件名稱來自 agent 的請求，可能是仿冒或外洩用的名稱 */
 export const FROM_AGENT = "名稱來自 agent 的請求，請確認確實需要。";
@@ -422,15 +462,21 @@ export function lookalikeDomain(domain: string): boolean {
 
 /**
  * 網站與套件的「允許」：只對加入白名單就能解決的列 (網站：只因不在白名單而封鎖；套件：`deny:not-allowlisted`)。
- * 先在前端以白名單的規則檢查，確認後才送出 (與設定頁相同的 API 與規則)；已在白名單的顯示「已允許」。
+ * 先在前端以白名單的規則檢查，確認後才送出 (與設定頁相同的 API 與規則)；已在白名單的顯示「已允許」，只有暫停中的項目涵蓋時到設定恢復。
+ * `env`：發出請求的環境；它只用自己的清單時，改到那個環境加入。
  * 名稱來自 agent 的請求：確認對話框提醒使用者確認，網域含 `xn--` 或非 ASCII 字元時另外標示。
  */
-export function allowFor(kind: RecordKind, r: AuditRecord, lists: { network: NetworkEntry[] | null; packages: PackageEntry[] | null }): Allow | "done" | string | null {
+export function allowFor(kind: RecordKind, r: AuditRecord, lists: { network: NetworkEntry[] | null; packages: PackageEntry[] | null; env?: EnvironmentView | undefined }): Allow | Elsewhere | "done" | string | null {
+  const { env } = lists;
   if (kind === "hosts" && r.outcome === "blocked") {
     const b = blockedByAllowlist(r.name, r.group);
     if ("why" in b) return b.why;
     const domain = b.domain;
-    if (domainCovered(domain, lists.network)) return "done";
+    if (env && envHasDomain(env, domain)) return "done";
+    if (env?.domains_mode === "ignore") return elsewhere(env.name, "網域");
+    const covered = domainCovered(domain, lists.network);
+    if (covered === "paused") return { label: "已暫停", href: href({ page: "settings", section: "network" }), why: "白名單上有這個網域，但暫停中：到設定恢復" };
+    if (covered) return "done";
     const warn = lookalikeDomain(domain) ? IDN_WARNING : "";
     return { what: `允許 agent 連線到 ${domain}？${FROM_AGENT}${warn}`, warn: warn !== "", send: () => api("/api/settings/network", { method: "POST", body: { domain, include_subdomains: false } }) };
   }
@@ -439,6 +485,8 @@ export function allowFor(kind: RecordKind, r: AuditRecord, lists: { network: Net
     const err = checkPackage(r.group, r.name);
     if (err) return err;
     const ecosystem = r.group;
+    if (env && envHasPackage(env, ecosystem, r.name)) return "done";
+    if (env?.packages_mode === "ignore") return elsewhere(env.name, "套件");
     if ((lists.packages ?? []).some((p) => p.ecosystem === ecosystem && p.name === r.name)) return "done";
     return { what: `允許 ${ecosystem} 套件 ${r.name}？${FROM_AGENT}`, send: () => api("/api/settings/packages", { method: "POST", body: { ecosystem, name: r.name } }) };
   }
@@ -478,6 +526,13 @@ function Records({ kind, initialQ }: { kind: RecordKind; initialQ: string }) {
   const agents = useApi<AgentView[]>(byAgent ? "/api/agents" : null);
   const network = useApi<NetworkEntry[]>(kind === "hosts" ? "/api/settings/network" : null);
   const packages = useApi<PackageEntry[]>(kind === "packages" ? "/api/settings/packages" : null);
+  // 只用自己清單的環境：加入全域白名單沒有用。網站紀錄只有來源 IP，由總覽資料對到環境 (有這種環境時才讀)
+  const envs = useApi<EnvironmentView[]>(allowCol ? "/api/environments" : null);
+  const dash = useApi<DashboardView>(kind === "hosts" && envs.data?.some((e) => e.domains_mode === "ignore") ? "/api/dashboard?range=1h" : null);
+  const envOf = (r: AuditRecord) => {
+    const name = kind === "hosts" ? dash.data?.env_ips.find((x) => x.ip === r.agent)?.environment : r.agent;
+    return envs.data?.find((e) => e.name === name);
+  };
   const agentOptions = [
     { value: ALL_AGENTS, label: "全部" },
     ...(byAgent && Array.isArray(agents.data) ? agents.data.filter((a) => checkAgentName(a.name) === null).map((a) => ({ value: a.name, label: a.name })) : []),
@@ -499,6 +554,7 @@ function Records({ kind, initialQ }: { kind: RecordKind; initialQ: string }) {
     ) : kind === "packages" ? (
       <>
         <th>時間</th>
+        <th>環境</th>
         <th>生態系</th>
         <th>套件</th>
         <th>版本</th>
@@ -516,15 +572,21 @@ function Records({ kind, initialQ }: { kind: RecordKind; initialQ: string }) {
         <th>{kind === "rejected" ? "來源" : "結果"}</th>
       </>
     );
-  const cols = kind === "hosts" ? 7 : kind === "packages" ? 6 : 5;
+  const cols = kind === "hosts" ? 7 : kind === "packages" ? 7 : 5;
   const allowCell = (r: AuditRecord) => {
-    const a = allowFor(kind, r, lists);
+    const a = allowFor(kind, r, { ...lists, env: envOf(r) });
     if (a === null) return <td className="au-act" />;
     if (a === "done") return <td className="au-act au-font dim">已允許</td>;
     if (typeof a === "string")
       return (
         <td className="dim au-act au-na" title={a}>
           —
+        </td>
+      );
+    if ("href" in a)
+      return (
+        <td className="au-act">
+          <ElsewhereLink to={a} />
         </td>
       );
     return (
@@ -551,7 +613,7 @@ function Records({ kind, initialQ }: { kind: RecordKind; initialQ: string }) {
         <Dropdown label="時間" value={days} options={DAYS} onChange={setDays} />
         {byAgent && <Dropdown label="Agent" value={agent} options={agentOptions} onChange={setAgent} />}
       </Filters>
-      <Table head={head} cols={cols} loading={p.initial} empty={entries.length === 0}>
+      <Table head={head} cols={cols} state={p} empty={entries.length === 0}>
         {withDays(entries, (r) => r.ts).map(({ row: r, day, time }, i) => (
           <Fragment key={`${p.page}-${i}`}>
           {day && <DayRow day={day} cols={cols} />}
@@ -575,6 +637,9 @@ function Records({ kind, initialQ }: { kind: RecordKind; initialQ: string }) {
               </>
             ) : kind === "packages" ? (
               <>
+                <td className="dim">
+                  <Txt value={r.agent} />
+                </td>
                 <td>
                   <Txt value={r.group} />
                 </td>
@@ -614,6 +679,7 @@ function Records({ kind, initialQ }: { kind: RecordKind; initialQ: string }) {
       <Pager page={p.page} pages={p.pages} total={p.total} onPage={p.setPage} />
       <Confirm
         message={ask?.what ?? null}
+        notes={[ALLOW_SCOPE]}
         title="確認允許"
         confirmLabel="允許"
         onCancel={() => setAsk(null)}

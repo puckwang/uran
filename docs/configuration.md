@@ -33,6 +33,8 @@
 ## engine
 
 - `engine` (預設 `auto`)：`auto`、`podman`、`docker`，偵測規則見 [CLI](cli/README.md#共通行為)
+    - 改變後執行 `uran start` 生效 (重啟 daemon)
+    - 舊引擎上還有 uran 的容器 (含已停止的) 時，`uran config set engine` 拒絕：先 `uran down`，之後的指令管不到它們。WebUI 儲存時不檢查，改由下次 `uran start` 拒絕，同樣先 `uran down`
 
 ## workspace
 
@@ -64,6 +66,7 @@
 - `db.enabled` (預設 `false`)：內建 PostgreSQL，以 [`uran db enable`、`disable`](cli/README.md#uran-db) 修改
     - 啟用後下次 `uran start` 啟動
     - 停用時移除 db 容器，保留 volume `uran_db-data`
+    - agent 的帳號是一般 role，只能連自己的 DB (不含 `postgres`、`template1`)。初始化只在 volume 建立時執行，較早建立的 volume 可能仍可連 `template1`
 - `db.forward` (預設 未設定)：永久把 db 轉送到主機 `127.0.0.1:<port>`，只能由 WebUI「設定 → 資料庫」設定與停止 (`uran config` 不可改)
     - 1024 以上，不可等於 `web.port` 或 Environment 的 `forwards`；停用 db 時移除
 
@@ -104,7 +107,7 @@
 `[[package.upstreams.npm]]`、`[[package.upstreams.nuget]]` 是 Portia 的上游，依順序查詢。以 [`uran package upstream`](cli/policy.md#私有套件-registry) 修改，網址與名稱的規則也在那裡。沒有設定時只用公有 registry。
 
 - `name` (預設 必填)：`public` 為公有 registry，不帶其他欄位
-- `url` (預設 必填，`public` 除外)：不可為本機、link-local、metadata 服務或 uran 的服務
+- `url` (預設 必填，`public` 除外)：不可為本機、link-local、metadata 服務或 uran 的服務、容器 (含其他 Environment 與 agent 網段)
     - 區域網路的私有位址可用
 - `auth` (預設 `none`)：`basic`、`bearer`、`apikey`
 - `allow_http` (預設 `false`)：接受 `http://`
@@ -114,6 +117,7 @@
 
 - **憑證**：存在秘密 `registry-<名稱>`，只交給 portia ([security.md](security.md#憑證))
     - 列入已知秘密，basic 另含密碼本身，用於 GitLab 留言與 push 的比對、WebUI 與 Prospero 紀錄的遮蔽
+    - 少於 8 個字元的不遮蔽也不比對，設定時警告
     - 讀不到時 GitLab 留言與 push 拒絕
 - **檢查**：手動改成不合規則的值時所有指令拒絕
 - **上限**：每個生態系 8 個上游
@@ -140,7 +144,7 @@
 - `agent.git_discard` (預設 `ask`)：丟棄未提交變更的 `git reset --hard`、`git clean -fd`
     - `deny`、`ask`、`allow`
     - 放寬要 `--yes`，下次 `uran start` 生效
-    - 任務回合 (headless) 遇到 `ask` 等於拒絕
+    - 任務回合遇到 `ask` 時在[對話中詢問](web/chats.md#權限詢問)；不受信任的任務等於拒絕
 - `agent.decoys` (預設 `true`)：[誘餌檔](tasks.md#誘餌檔)：碰到時停止並鎖住整個 Environment
     - 關閉是放寬，要 `--yes`，daemon 20 秒內套用
 - `agent.decoy_locations` (預設 `system home root`)：三者的子集合
@@ -169,8 +173,9 @@
 - **Claude Code 對外流量**：容器固定設 `DISABLE_TELEMETRY`、`DISABLE_ERROR_REPORTING`、`DISABLE_AUTOUPDATER`
     - 在使用者層級 settings 的 `env` 設 `"0"` 無效
     - 使用統計的 host 不在 egress 白名單時仍會被擋
-- **權限規則**：managed deny：遠端破壞性 git、網路工具、環境變數列印、憑證檔
+- **權限規則**：managed deny：網路工具、環境變數列印、憑證檔、改套件來源、發佈套件
     - managed ask：修改 Claude 設定
+    - 預設 notify (執行並通知)：刪除遠端分支與 `git push --mirror`，見[權限模式](#權限模式)
     - force push 依 `gitlab.force_push`，丟棄變更依 `agent.git_discard`，放進 deny、ask 或移除
     - 其他規則依[權限模式](#權限模式)放進 deny、ask 或移除
     - managed 設定改變時重建 agent 容器
@@ -235,7 +240,7 @@ flowchart LR
 
 ### `[agents.<名稱>]`
 
-以 `uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--modes`／`--coordinate`／`--thread-depth`／`--effort` 或 WebUI 的 Agent 頁 (含模型、permission mode、工作模式、指揮、頭像、同時執行的任務、關掉的內建 tool) 修改。最多 64 個 Agent。
+以 `uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--modes`／`--coordinate`／`--thread-depth`／`--effort`／`--parallel`／`--subagent-model`／`--compact` 或 WebUI 的 Agent 頁 (含模型、permission mode、工作模式、指揮、頭像、同時執行的任務、關掉的內建 tool) 修改。最多 64 個 Agent。
 
 - `environment` (預設 `default`)：所屬 Environment，要已存在，下一個 session 生效
 - `model` (預設 無)：claude 的 `--model`，例：`opus`、`sonnet`、`claude-opus-5-5`
@@ -259,6 +264,8 @@ flowchart LR
     - 不能重複；新增屬於放寬
 - `icon` (預設 無)：WebUI 頭像的圖示，`bot`、`term`、`branch`、`shield`、`doc`、`globe`、`wand`、`chart`、`server`、`key`、`star`、`bolt`、`bug`、`rocket`、`book`、`eye` 之一；無為名稱的第一個字
 - `parallel` (預設 `1`)：同時執行的任務回合上限，1..=8
+    - 計入這個 Agent 所有還沒結束的任務回合 (WebUI 開始的、批次分派的)；互動的對話不算
+    - 開始任務時已達上限則拒絕；[批次分派](tasks.md#批次分派)超過的排隊，前面的結束後依序開始
 - `compact` (省略為開啟)：只能設 `0`，關閉自動壓縮 (`DISABLE_AUTO_COMPACT`，仍可手動 `/compact`)
 - `compact_tokens` (省略為 `400000`)：context 接近這個 token 數時自動壓縮 (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`)，`100000..=1000000`
     - 自動壓縮開啟時一律帶這個值；`compact = 0` 時不帶
@@ -269,8 +276,6 @@ flowchart LR
 - `read_gate` (省略為 `40000`)：Read 不帶 `limit` 讀超過這個大小 (bytes) 的檔案時，hook (`read-gate`) 擋下並請 Agent 先 grep 再以 `offset`/`limit` 分段讀；`0` 關閉，否則 `10000..=1000000`。帶 `limit` 仍可讀整份，只用來省用量，不是安全邊界 (`URAN_READ_GATE`)
 - 以上都寫進 session.json 的 `env`，下一個 session 或回合生效；沒有 `agents.<名稱>` 的 Agent 也帶預設的 `compact_tokens`
 - Agent 可用 MCP 的 [`tune_self`](mcp-tools.md#用量與自我調整) 調整自己的 `model`、`subagent_model`、`parallel`、`compact_tokens` (100000..=400000)、`context_1m`、`read_gate` (10000..=100000)，範圍比上面窄
-    - 計入這個 Agent 所有還沒結束的任務回合 (WebUI 開始的、批次分派的)；互動的對話不算
-    - 開始任務時已達上限則拒絕；[批次分派](tasks.md#批次分派)超過的排隊，前面的結束後依序開始
 - `disabled_tools` (預設 空)：關掉的 Claude Code 內建 tool，寫進 session.json 的 `permissions.deny` (只寫名稱，tool 從 context 拿掉，省下 tool 清單的 token)
     - session 與任務回合都套用，下一個 session 或回合生效
     - 只接受這些名稱 (大小寫完全相等、不重複)：`Agent`、`AskUserQuestion`、`Bash`、`CronCreate`、`CronDelete`、`CronList`、`Edit`、`EnterPlanMode`、`EnterWorktree`、`ExitPlanMode`、`ExitWorktree`、`Glob`、`Grep`、`LSP`、`Monitor`、`NotebookEdit`、`PushNotification`、`Read`、`Skill`、`TaskCreate`、`TaskGet`、`TaskList`、`TaskStop`、`TaskUpdate`、`TodoWrite`、`ToolSearch`、`WebFetch`、`WebSearch`、`Workflow`、`Write`
@@ -279,8 +284,8 @@ flowchart LR
     - 無：沿用合併後 `settings.json` 的 `defaultMode` (預設 `auto`)
     - 寫進 `--settings` 的 `session.json`，優先於 `settings.json`；使用者在 `uran agent -- --permission-mode …` 自己指定時以使用者的為準
     - 不可為 `bypassPermissions`：managed 設定一律 `disableBypassPermissionsMode: "disable"`
-    - 任務回合為 headless：需要詢問的操作一律拒絕
-    - `plan`：`uran agent --permission-mode plan` 警告，WebUI 以 `!` 提示
+    - 任務回合：需要詢問的操作在[對話中詢問](web/chats.md#權限詢問)；不受信任的任務一律拒絕
+    - `plan`：任務回合只會產生計畫，WebUI 以 `!` 提示
     - 改成 `acceptEdits`、`auto` 時稽核記 `loosening` (未設定以 `default` 計)
     - 下一個 session 生效
 <!-- -->
@@ -346,13 +351,13 @@ flowchart LR
 | `silent` | 直接執行，只留稽核 |
 
 - `permissions.<動作>` (預設 `ask`)：`package`、`forward`、`transfer`
-    - `notify`、`silent`：請求立即核准 (核准者 `auto`)，30 秒內套用
+    - `notify`、`silent`：請求立即核准 (核准者 `auto`) 並套用，失敗時每 30 秒重試
 - `permissions.rules."<規則>"`：內嵌 managed-settings 的 deny、ask 規則 (`uran permission list` 列出)，下次 session 生效
     - 預設依風險分類 (寫死在程式，設定不能改分類)
 
 | 分類 | 例子 | 預設 |
 |---|---|---|
-| 高風險：讀秘密、改 credential、registry 或 remote、外送、繞過規則比對 | `Read(~/.netrc)`、`Bash(curl*-d *)`、`Bash(git config *)`、`Bash(ssh *)`、`WebSearch` | `deny` |
+| 高風險：讀秘密、改 credential、registry 或 remote、外送、繞過規則比對 | `Read(~/.netrc)`、`Bash(npm *--userconfig*)`、`Bash(curl*-d *)`、`Bash(git config *)`、`Bash(ssh *)`、`WebSearch` | `deny` |
 | 高風險：在主機上會執行的 workspace 檔案 (你執行 git、開 VS Code、進入資料夾、用 Claude Code 時) | `.git/hooks`、`.vscode`、`.envrc`、`.husky`、`.pre-commit-config.yaml`、`.mcp.json` | `deny` |
 | 編輯 workspace 的 `CLAUDE.md`、`.claude/` | `Edit(//workspace/**/CLAUDE.md)` | `ask` |
 | 背景執行 | `Bash(uran-bg start*)` | `notify` |
@@ -365,7 +370,7 @@ flowchart LR
 - **暫時允許**：WebUI 對話中編輯 `CLAUDE.md`、`.claude/` 的詢問可選「允許 1 小時」、「這段對話都允許」、「永久允許」
     - 1 小時與這段對話記在 core daemon 的記憶體，daemon 重啟後失效
     - 永久允許把那條規則改為 `notify` (放寬，寫稽核)
-    - 任務回合與 `uran agent` 的 session 沒有權限詢問，照 managed-settings 處理
+    - 不受信任的任務回合與 `uran agent` 的 session 沒有 WebUI 的權限詢問，照 managed-settings 處理
 
 ## web
 
@@ -416,11 +421,12 @@ WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#
     - 沒寫的 `gitlab.allow.approve`、`gitlab.allow.mr_update` 寫成 `false`，`gitlab.approval.claim` 寫成 `ask` (保留舊版較嚴的行為)
 - `2026122103_split_gitlab_triggers`：拆開觸發者與信任的使用者，自動套用
     - `gitlab.trigger_users` 設為空 (沒有人能觸發，要用時以 `uran config set gitlab.trigger_users ... --yes` 設定)；`trusted_users` 保持原樣，之後只決定內容是否可信
+- `2026122101_compact_window`：移除各 Agent 的 `compact` 百分比 (1–100，改用預設的容量；`0` 不動)，`compact_tokens` 低於 100000 的改成 100000，自動套用
 - `2026120801_web_hostname`：`web.hostname = "localhost"` 且沒有自備憑證時改為 `uran.localhost`，自動套用
 - `2026122110_remove_supervises`：移除各 Agent 的 `supervises` (Supervisor 已移除)，自動套用
 - `2026122120_work_modes`：`coordinates` 不是空的 Agent 加上 `modes = ["coordinate"]` (清單保留)，其他 Agent 不加 (只有對話、任務佇列關閉)，自動套用
 
-`tasks.db` 的遷移自動套用，不需確認。既有的 `tasks.db` 改 schema 前先以 `VACUUM INTO` 備份為同目錄的 `tasks.db.bak-<原本的版本>` (0600，只留最新的 3 個)，備份失敗時不遷移。退回上一版時，停止 daemon 後以備份取代 `tasks.db` (之後新增的任務與核准不在備份內)。
+`tasks.db` 的遷移自動套用，不需確認。既有的 `tasks.db` 改 schema 前先以 `VACUUM INTO` 備份為同目錄的 `tasks.db.bak-<原本的版本>` (0600，只留最新的 3 個)，備份失敗時不遷移。退回上一版時，`uran stop` 後以備份取代 `tasks.db`，並刪除同目錄的 `tasks.db-wal`、`tasks.db-shm` (留著時 SQLite 會把備份之後的內容寫回來)；之後新增的任務與核准不在備份內。
 
 ## 稽核
 

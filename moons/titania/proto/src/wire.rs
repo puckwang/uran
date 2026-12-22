@@ -271,6 +271,14 @@ pub struct NetworkRemove {
     pub domain: String,
 }
 
+/// `network.remove` 的結果
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct NetworkRemoved {
+    /// 仍允許這個網域的萬用項目 (例：移除 `api.example.com` 後的 `.example.com`)；沒有時省略
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered_by: Option<String>,
+}
+
 /// `network.pause`：暫停 (`paused: true`) 或恢復白名單上的網域
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -1125,6 +1133,12 @@ pub struct TaskView {
     /// 父任務 (開這段 Thread 的對話也是 Thread 時，它的任務)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<u64>,
+    /// `queued` 的任務指定給哪個 Agent (只有它能開始)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    /// 保留中 (不能開始) 的任務在等什麼：`checking` (向 GitLab 確認項目)、`answer` (使用者的回答)、`approval` (核准)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1261,6 +1275,17 @@ pub struct LearnCandidate {
     pub similar_to: Option<String>,
 }
 
+/// `learn.review` 的結果
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LearnReview {
+    pub items: Vec<LearnCandidate>,
+    /// 下載紀錄達到報表的上限：可能有套件沒有列出
+    pub truncated: bool,
+    /// 名稱不合法而略過的 (`<ecosystem> "<名稱>"`，最多 50 個)
+    pub skipped: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct VersionView {
@@ -1326,7 +1351,7 @@ mod tests {
             r#"{"packages":[]}"#.into(),
             r#"{"packages":[{"ecosystem":"npm","name":"react"},{"ecosystem":"npm","name":"react"}]}"#.into(),
             r#"{"packages":[{"ecosystem":"npm","name":"a b"}]}"#.into(),
-            r#"{"packages":[{"ecosystem":"npm","name":"React"}]}"#.into(),
+            r#"{"packages":[{"ecosystem":"npm","name":"Re%61ct"}]}"#.into(),
             r#"{"packages":[{"ecosystem":"cargo","name":"serde"}]}"#.into(),
             r#"{"packages":[{"ecosystem":"npm","name":1}]}"#.into(),
             r#"{"packages":{"ecosystem":"npm","name":"react"}}"#.into(),

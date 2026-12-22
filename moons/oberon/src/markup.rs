@@ -2,6 +2,11 @@
 //!
 //! review bot 的留言常是 HTML 表格、`<details>`、圖片與 HTML 註解：只留文字。
 //! fenced code block 內不動 (程式碼的 `<T>` 不是標記)；只拿掉已知的 HTML 標籤，其他 `<…>` 原樣保留。
+//!
+//! 內容由任何人寫，而且在 async 執行緒內處理：時間必須隨長度線性。
+
+/// inline code 找結尾的範圍 (bytes)：超過時視為沒有結尾
+const MAX_SPAN: usize = 16 * 1024;
 
 /// 只拿掉這些 HTML 標籤 (小寫比對)；`a` 留下連結文字
 const TAGS: &[&str] = &[
@@ -62,28 +67,34 @@ const BLOCK: &[&str] = &[
     "br", "details", "div", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "p", "pre", "summary", "table", "tr",
 ];
 
-/// fenced code block 的狀態：開頭的 ```` ``` ```` 或 `~~~` 要以同一種結束 (三個 pass 共用)
+/// fenced code block 的狀態 (三個 pass 共用)：開頭的字元與長度。規則同 CommonMark：至少三個 `` ` `` 或 `~`；
+/// 結尾是同一種字元、至少一樣長、後面只有空白；`` ` `` 的開頭那一行之後不能再有 `` ` `` (那是 inline code)
 #[derive(Default)]
-struct Fence(Option<&'static str>);
+struct Fence(Option<(char, usize)>);
 
 impl Fence {
     /// 這一行在 code block 內 (含開頭與結尾那一行) 時回傳 true
     fn feed(&mut self, line: &str) -> bool {
         let t = line.trim_start();
+        if self.0.is_none() && !t.starts_with(['`', '~']) {
+            return false;
+        }
+        let t = t.trim_end();
+        let run = |c: char| t.chars().take_while(|x| *x == c).count();
         match self.0 {
-            Some(f) => {
-                if t.trim_end().starts_with(f) {
+            Some((c, n)) => {
+                if run(c) >= n && t.chars().all(|x| x == c) {
                     self.0 = None;
                 }
                 true
             }
-            None => match ["```", "~~~"].into_iter().find(|f| t.starts_with(f)) {
-                Some(f) => {
-                    self.0 = Some(f);
-                    true
-                }
-                None => false,
-            },
+            None => {
+                self.0 = ['`', '~']
+                    .into_iter()
+                    .map(|c| (c, run(c)))
+                    .find(|(c, n)| *n >= 3 && !(*c == '`' && t[*n..].contains('`')));
+                self.0.is_some()
+            }
         }
     }
 }
@@ -104,27 +115,28 @@ pub fn compact(s: &str) -> String {
     tidy(&out)
 }
 
-/// inline code 的長度：`` ` `` 開頭，到同樣長度的 backtick 為止 (同一行內)；沒有結尾時為 None
+/// inline code 的長度：`` ` `` 開頭，到同樣長度的 backtick 為止 (同一行、[`MAX_SPAN`] 內)；沒有結尾時為 None
 fn code_span(s: &str) -> Option<usize> {
     let n = s.bytes().take_while(|b| *b == b'`').count();
     if n == 0 {
         return None;
     }
-    let tick = &s[..n];
-    let mut k = n;
-    while let Some(p) = s[k..].find(tick) {
-        let at = k + p;
-        if s[..at].contains('\n') {
+    // 剛好 n 個 backtick 的一段 (每個 byte 只看一次)
+    let mut run = 0;
+    for (i, b) in s.bytes().enumerate().skip(n).take(MAX_SPAN) {
+        if b == b'`' {
+            run += 1;
+            continue;
+        }
+        if run == n {
+            return Some(i);
+        }
+        if b == b'\n' {
             return None;
         }
-        // 剛好 n 個 (後面不是更多 backtick)
-        let run = s[at..].bytes().take_while(|b| *b == b'`').count();
-        if run == n {
-            return Some(at + n);
-        }
-        k = at + run;
+        run = 0;
     }
-    None
+    (run == n && s.len() - n <= MAX_SPAN).then_some(s.len())
 }
 
 /// HTML 註解 (fenced code block 與 inline code 外；跨行也拿掉)。沒有結尾的 `<!--` 原樣保留
@@ -132,12 +144,19 @@ fn strip_comments(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut fence = Fence::default();
     let mut rest = s;
+    // 目前這一行的長度 (含換行)：同一行有很多註解時不重找
+    let mut line_end = 0;
+    // `rest` 在行首：只有這時判斷 fence。註解後面的剩餘部分不是行首 (每拿掉一個註解就判斷一次會是 O(n²))
+    let mut at_start = true;
     while !rest.is_empty() {
-        let line_end = rest.find('\n').map_or(rest.len(), |i| i + 1);
+        if line_end == 0 {
+            line_end = rest.find('\n').map_or(rest.len(), |i| i + 1);
+        }
         let line = &rest[..line_end];
-        if fence.feed(line) || !line.contains("<!--") {
+        if (at_start && fence.feed(line)) || !line.contains("<!--") {
             out.push_str(line);
-            rest = &rest[line_end..];
+            at_start = true;
+            rest = &rest[std::mem::take(&mut line_end)..];
             continue;
         }
         // 這一行：逐段找 inline code 外的 `<!--`
@@ -150,19 +169,26 @@ fn strip_comments(s: &str) -> String {
             } else if r.starts_with("<!--") {
                 cut = Some(i);
                 break;
+            } else if r.starts_with('`') {
+                // 沒有結尾的一段整個略過 (同 compact_line)
+                i += r.bytes().take_while(|b| *b == b'`').count();
             } else {
                 i += r.chars().next().map_or(1, char::len_utf8);
             }
         }
         let Some(start) = cut else {
             out.push_str(line);
-            rest = &rest[line_end..];
+            at_start = true;
+            rest = &rest[std::mem::take(&mut line_end)..];
             continue;
         };
         match rest[start + 4..].find("-->") {
             Some(e) => {
                 out.push_str(&rest[..start]);
-                rest = &rest[start + 4 + e + 3..];
+                let end = start + 4 + e + 3;
+                rest = &rest[end..];
+                line_end = line_end.saturating_sub(end);
+                at_start = false;
             }
             None => {
                 out.push_str(rest);
@@ -187,7 +213,13 @@ fn compact_line(line: &str) -> String {
             out.push_str(&rest[..n]);
             rest = &rest[n..];
         } else if let Some((n, tag)) = html_tag(rest) {
-            if BLOCK.contains(&tag.as_str()) && !out.ends_with('\n') && !out.is_empty() {
+            if matches!(tag.as_str(), "td" | "th") && !rest.starts_with("</") {
+                // 同一行的下一個儲存格：隔開，否則 `High`、`3` 會變成 `High3`
+                out.truncate(out.trim_end_matches(|c: char| c != '\n' && c.is_whitespace()).len());
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push_str(" | ");
+                }
+            } else if BLOCK.contains(&tag.as_str()) && !out.ends_with('\n') && !out.is_empty() {
                 out.push('\n');
             }
             rest = &rest[n..];
@@ -236,11 +268,11 @@ fn html_tag(s: &str) -> Option<(usize, String)> {
 /// Markdown 圖片 `![alt](url)`：回傳長度 (badge、截圖對 agent 沒有內容)
 fn md_image(s: &str) -> Option<usize> {
     let b = s.strip_prefix("![")?;
-    let close = b.find("](")?;
-    if b[..close].contains(['\n', '[', ']']) {
-        return None;
-    }
-    let url = &b[close + 2..];
+    // alt 內不可有這些字元：遇到第一個就停，不掃到行尾
+    let close = b.find(['\n', '[', ']'])?;
+    let url = b[close..].strip_prefix("](")?;
+    // 網址只看到下一個 `![` 為止：大量重複的開頭不會每個都掃到行尾
+    let url = &url[..url.find("![").unwrap_or(url.len())];
     let end = url.find(')')?;
     if url[..end].contains(['\n', ' ']) && !url[..end].contains('"') {
         return None;
@@ -320,6 +352,88 @@ mod tests {
         // ``` 的 block 內的 ~~~ 不結束 block
         let s = "```\n~~~\n<!-- in code --> <b>x</b>\n```\n<b>y</b>";
         assert_eq!(compact(s), "```\n~~~\n<!-- in code --> <b>x</b>\n```\ny");
+    }
+
+    #[test]
+    fn fences_end_only_with_a_matching_line() {
+        // 較短的、有 info string 的都不是結尾
+        for (open, inner, close) in [
+            ("````md", "```\n<div>a</div>\n```", "````"),
+            ("```", "```js\n<div>a</div> <!-- b -->", "```"),
+            ("```", "<div>a</div>", "`````  "),
+            ("~~~~", "~~~\n![x](y)", "~~~~"),
+        ] {
+            let block = format!("{open}\n{inner}\n{close}");
+            assert_eq!(compact(&format!("{block}\n<b>after</b>")), format!("{block}\nafter"));
+        }
+        // 只有行首的才是開頭：同一行的註解後面、跨行註解結尾後面的不是，之後的註解照樣拿掉
+        assert_eq!(compact("a <!-- 1 -->~~~\nb <!-- 2 -->\nc"), "a ~~~\nb\nc");
+        assert_eq!(compact("a <!-- 1\n--> ~~~ d\nb <!-- 2 -->\nc"), "a  ~~~ d\nb\nc");
+        // 一行內的 ```…``` 是 inline code，不是開頭
+        assert_eq!(compact("```<b>```\n<b>x</b>"), "```<b>```\nx");
+    }
+
+    #[test]
+    fn table_cells_are_separated() {
+        let s = "<table><tr><th>Level</th><th>Count</th></tr>\n<tr><td>High</td> <td align=\"right\">3</td></tr>\n<tr><td>a</td><td></td><td>b</td></tr></table>";
+        assert_eq!(compact(s), "Level | Count\n\nHigh | 3\n\na | | b");
+    }
+
+    /// 任何人都能寫的留言 (GitLab 上限約 100 萬字元)：時間隨長度線性，不會卡住執行緒 (修正前要數十秒到數分鐘)
+    #[test]
+    fn hostile_input_takes_linear_time() {
+        const LEN: usize = 1_000_000;
+        let fill = |s: &str| s.repeat(LEN / s.len());
+        let runs: String = (1..1400).map(|n| "`".repeat(n) + " ").collect();
+        for (name, s) in [
+            ("image", fill("![")),
+            ("image alt", fill("![a")),
+            ("image url", format!("{} )", fill("![a]("))),
+            ("image title", format!("{} )", fill("![a](b "))),
+            ("code runs", runs.clone()),
+            ("code runs and comments", runs + &fill("<!---->")),
+            ("comments", fill("<!---->")),
+            (
+                "comments and spaces",
+                fill("<!---->")[..LEN / 2].to_string() + &" ".repeat(LEN / 2),
+            ),
+            ("cells", format!("x{}", fill("<td>"))),
+            ("indented cells", " ".repeat(LEN / 2) + &fill("<td>")[..LEN / 2]),
+            ("open tags", fill("<a \"<b '")),
+            ("open comments", fill("<!--")),
+            // 註解後面以 fence 的字元開頭、行尾是大量空白：每一行只判斷一次 fence
+            (
+                "tilde after comments",
+                fill("~<!---->")[..LEN / 2].to_string() + &" ".repeat(LEN / 2),
+            ),
+            (
+                "code after comments",
+                fill("`x`<!---->")[..LEN / 2].to_string() + &" ".repeat(LEN / 2),
+            ),
+            (
+                "tildes and comments",
+                "~".repeat(LEN / 2) + &fill("<!---->~")[..LEN / 2],
+            ),
+            ("multiline comments", fill("<!--\n-->~")),
+            ("quoted tags", fill("<a '\"")),
+            ("long tag names", fill(&format!("<{}", "a".repeat(1000)))),
+            ("fence lines", fill("~~\n")),
+            ("entities", fill("&&amp;")),
+            // 每一段 backtick 都看完 MAX_SPAN 才知道沒有結尾 (每個 byte 固定倍數，取四分之一長)
+            (
+                "unclosed code runs",
+                fill(&(1..=185).map(|n| "`".repeat(n) + " ").collect::<String>())[..LEN / 4].to_string() + "<!-- x -->",
+            ),
+        ] {
+            let t = std::time::Instant::now();
+            let _ = compact(&s);
+            assert!(t.elapsed().as_secs() < 5, "{name}: {:?}", t.elapsed());
+        }
+        // 圖片與 inline code 照常處理；相鄰的 `![` 不影響後面的圖片
+        assert_eq!(compact("![ ![a](b)c"), "![ c");
+        assert_eq!(compact("![a](b \"t\") ![a](b c)"), " ![a](b c)");
+        assert_eq!(compact("`` ` <b> `` <b>x</b> `<i>`"), "`` ` <b> `` x `<i>`");
+        assert_eq!(compact("a <!-- 1 --> b <!-- 2\n3 --> c <!-- 4 --> d"), "a  b  c  d");
     }
 
     #[test]

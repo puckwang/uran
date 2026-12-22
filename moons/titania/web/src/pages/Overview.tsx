@@ -46,7 +46,7 @@ import {
   type BladeTarget,
   type Shared,
 } from "./OverviewWidgets";
-import { TaskPanel } from "./Tasks";
+import { createdLink, TaskPanel } from "./Tasks";
 import { GitLabDetail } from "./GitLab";
 import { GitLabMineBody, GitLabWatchBody } from "./GitLabWidgets";
 import { GITLAB_QUERY, type ItemRef } from "../lib/gitlab";
@@ -497,7 +497,7 @@ export function Overview({ task = null }: { task?: number | null }) {
         {board.counts && board.agentNames.length === 0 && (
           <section className="ov-start" aria-label="開始使用">
             <h2>開始使用</h2>
-            <a className="btn primary" href={href({ page: "agents" })}>
+            <a className="btn pri" href={href({ page: "agents" })}>
               <Icon name="bot" size={14} /> 新增 Agent
             </a>
             <a className="btn" href={href({ page: "settings", section: "gitlab" })}>
@@ -534,7 +534,7 @@ export function Overview({ task = null }: { task?: number | null }) {
             </Btn>
           </div>
         )}
-        <MessageBar error={err} notice={action.notice ?? board.action.notice} onClose={action.error ? () => action.setError(null) : board.action.error ? () => board.action.setError(null) : undefined} />
+        <MessageBar error={err} notice={action.notice ?? board.action.notice} link={createdLink(action.notice)} onClose={action.error ? () => action.setError(null) : board.action.error ? () => board.action.setError(null) : undefined} />
         <LoadBar on={board.refreshing} />
         {!data && !error && <OverviewSkeleton />}
         {data && (
@@ -583,7 +583,7 @@ export function Overview({ task = null }: { task?: number | null }) {
             {target.kind === "agent" && <AgentBlade s={s} name={target.name} />}
             {target.kind === "env" && <EnvBlade s={s} name={target.name} />}
             {target.kind === "row" && <RowBlade fields={target.fields} />}
-            {target.kind === "gitlab" && <GitLabDetail key={`${target.ref.kind}${target.ref.project}-${target.ref.iid}`} r={target.ref} />}
+            {target.kind === "gitlab" && <GitLabDetail key={`${target.ref.kind}${target.ref.project}-${target.ref.iid}`} r={target.ref} onGone={(msg) => (setTarget(null), board.action.setNotice(msg))} />}
           </Blade>
         )}
       </BladeTools.Provider>
