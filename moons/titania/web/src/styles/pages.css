@@ -6393,7 +6393,7 @@ button.co-tc-n:hover {
 .us-in { background: #8250df; fill: #8250df; }
 .us-legend { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 4px; font-variant-numeric: tabular-nums; }
 .us-dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
-.us-trend { width: 100%; height: auto; }
+.us-trend { display: block; width: 100%; }
 .us-trend text { fill: var(--dim); font-size: 10px; }
 .us-key { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0 0; padding: 0; color: var(--dim); font-size: 12px; }
 .us-dash { display: inline-block; width: 18px; margin-right: 6px; border-top: 2px dashed var(--fg); vertical-align: middle; }
