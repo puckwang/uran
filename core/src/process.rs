@@ -277,6 +277,31 @@ pub fn run_terminal_safe_with(
     }
 }
 
+/// 有時間上限、靜默執行，不看結果：逾時時終止整個程序群組 (引擎沒有回應時呼叫端不會卡住)。回傳是否在時限內結束
+pub fn finished_within(cmd: &mut Command, timeout: Duration) -> bool {
+    use std::os::unix::process::CommandExt;
+    let Ok(mut child) = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                kill_group(&mut child);
+                return false;
+            }
+        }
+    }
+}
+
 /// 有時間上限、靜默執行，只回傳是否成功。
 pub fn succeeds_within(cmd: &mut Command, timeout: Duration) -> bool {
     run_timeout(cmd.stderr(Stdio::null()), timeout).is_ok()

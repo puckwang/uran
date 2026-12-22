@@ -745,7 +745,7 @@ fn begin_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat, text: &str, untr
 }
 
 /// 回合結束後：排入的訊息合併 (空行分隔) 成下一個回合開始。回合還在進行時不動；對話已封存或不存在時丟棄。
-/// 開始前就失敗時丟棄並在對話中記一則通知 (不重試，避免每秒失敗一次)。回傳是否已處理
+/// 開始前就失敗時不重試 (避免每秒失敗一次)，在對話中記一則通知：原因與沒送出的原文 (可以複製再送)。回傳是否已處理
 pub(super) fn send_queued(ctx: &Context, cfg: &Config, s: &Store, chat_id: &str) -> bool {
     let drop_all = |q: &[store_chats::Queued]| q.iter().for_each(|m| drop(s.inbox_remove(chat_id, m.id)));
     // 主對話排入 Thread 的一句還沒開始時也等
@@ -789,15 +789,12 @@ pub(super) fn send_queued(ctx: &Context, cfg: &Config, s: &Store, chat_id: &str)
         && !chat::started(&why)
     {
         let why = crate::sanitize::terminal_safe(&why);
-        let _ = chat::push(
-            &ctx.home,
-            &c.id,
-            c.turn,
-            vec![store_chats::event(
-                "notice",
-                Some(format!("queued messages were not sent: {why}")),
-            )],
-        );
+        // 每則一個事件：合在一起可能超過單一事件的長度上限而截斷
+        let notices = std::iter::once(format!("queued messages were not sent: {why}"))
+            .chain(q.iter().map(|m| format!("not sent: {}", chat::cleaned(&m.text))))
+            .map(|t| store_chats::event("notice", Some(t)))
+            .collect();
+        let _ = chat::push(&ctx.home, &c.id, c.turn, notices);
     }
     true
 }
@@ -938,17 +935,7 @@ pub(super) fn permit(ctx: &Context, actor: &Username, a: &ChatPermit) -> OpResul
         }
     };
     audit_first(ctx, "chat", Some(actor), fields.clone())?;
-    if let Some((g, agent, rule)) = &grant {
-        use uran_web_proto::chats::PermitGrant;
-        let now = crate::time::now_ms();
-        match g {
-            PermitGrant::Hour => chat::grant(agent, rule, None, now + chat::GRANT_HOUR_MS),
-            PermitGrant::Chat => chat::grant(agent, rule, Some(&c.id), now + 24 * chat::GRANT_HOUR_MS),
-            PermitGrant::Always => {
-                super::policy::set_rule_mode(ctx, rule, crate::permits::Mode::Notify).map_err(|e| e.0)?
-            }
-        }
-    }
+    // 先回答再套用暫時或永久允許：已回答 (例如另一個分頁拒絕了)、逾時的詢問不放寬任何東西
     match chat::permit_answer(&ctx.home, &c.id, a.request_id.as_str(), a.allow) {
         Ok(done) => {
             fields["tool"] = json!(done.tool);
@@ -956,6 +943,16 @@ pub(super) fn permit(ctx: &Context, actor: &Username, a: &ChatPermit) -> OpResul
             fields["bind_sha256"] = json!(done.bind_sha256);
             fields["result"] = json!("answered");
             let _ = audit_first(ctx, "chat", Some(actor), fields);
+            if let Some((g, agent, rule)) = &grant {
+                use uran_web_proto::chats::PermitGrant;
+                let now = crate::time::now_ms();
+                match g {
+                    PermitGrant::Hour => chat::grant(agent, rule, None, now + chat::GRANT_HOUR_MS),
+                    PermitGrant::Chat => chat::grant(agent, rule, Some(&c.id), now + 24 * chat::GRANT_HOUR_MS),
+                    PermitGrant::Always => super::policy::set_rule_mode(ctx, rule, crate::permits::Mode::Notify)
+                        .map_err(|e| format!("this call was allowed, but the rule was not changed: {}", e.0))?,
+                }
+            }
             Ok(json!({}))
         }
         Err(e) => {
@@ -1411,12 +1408,16 @@ mod tests {
         assert!(send_queued(&c, &cfg, &s, &ghost));
         assert!(s.inbox(&ghost).unwrap().is_empty());
         let idle = chat_in(&c, "idle");
-        s.inbox_add(&idle, "a").unwrap();
-        s.inbox_add(&idle, "b").unwrap();
+        s.inbox_add(&idle, "first words").unwrap();
+        s.inbox_add(&idle, "second words").unwrap();
         assert!(send_queued(&c, &cfg, &s, &idle));
         assert!(s.inbox(&idle).unwrap().is_empty());
         let page = call(&c, "chats.events", json!({"id": idle, "after": 0}));
         assert!(page.to_string().contains("queued messages were not sent"), "{page}");
+        // 原文留在通知裡，不遺失
+        for text in ["not sent: first words", "not sent: second words"] {
+            assert!(page.to_string().contains(text), "{page}");
+        }
     }
 
     /// 立即開始不能接續 Thread (會蓋掉 Thread 自己的任務)：Thread 的任務與這個任務都不變，不寫稽核

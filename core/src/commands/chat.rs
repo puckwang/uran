@@ -229,6 +229,8 @@ struct Rt {
     starting: BTreeMap<String, Option<String>>,
     /// 結束的回合 (chat, turn) → 結果與結束的時間：Auto 取走
     done: BTreeMap<(String, i64), (Outcome, Instant)>,
+    /// 異常結束、容器內的 claude 不一定已停的回合：對話 → (Environment, session)；下一個回合開始前再停一次
+    leftover: BTreeMap<String, (String, String)>,
 }
 
 static RT: OnceLock<Mutex<Rt>> = OnceLock::new();
@@ -258,6 +260,11 @@ pub fn add_secret(s: &str) {
 
 fn mask_fn(s: &str) -> String {
     mask().editable(s)
+}
+
+/// 使用者的文字存入事件前的處理 (同 `user` 事件)：遮蔽秘密、換掉看不見的字元、限制長度
+pub fn cleaned(s: &str) -> String {
+    chats::clean(s, &mask_fn).0
 }
 
 /// 新的對話 id、權限詢問 id：UUID v4 (小寫)。讀不到亂數時拒絕
@@ -632,6 +639,11 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>) -> Result<()
     // Thread 指定的 effort：另一個 session 設定檔 (每個回合都沿用)
     crate::claude::write_session_settings_for(&ctx.home, cfg, &chat.agent, chat.turn_effort.as_deref())?;
     let session = spec.session.clone();
+    // 上一個回合異常結束、當時可能沒停到 (例如引擎斷線)：開始前再停一次，兩個 claude 不會同時改檔
+    let left = rt().leftover.remove(&chat.id);
+    if let Some((env, old)) = left {
+        kill_in_container(ctx, &env, Some(&old));
+    }
     let plugins = super::services::container_plugins(ctx, &chat.environment);
     let args = turn_args(
         chat,
@@ -732,26 +744,36 @@ fn kill_pattern(session: Option<&str>) -> String {
 }
 
 /// 容器內以 `pkill -f` 停止回合 (`session` 的回合；`None` 時這個 Environment 的全部回合)。
-/// 只是保險：失敗只略過
+/// 只是保險：失敗只略過；引擎沒有回應時最多等 [`KILL_TIMEOUT`] (呼叫端是收尾的 thread，不能卡住其他對話)
 pub(super) fn kill_in_container(ctx: &Context, env: &str, session: Option<&str>) {
-    let Ok(engine) = ctx.engine() else { return };
-    let pattern = kill_pattern(session);
-    let _ = engine
-        .cli()
-        .args([
-            "exec",
-            &crate::agents::container(env),
-            "pkill",
-            "-TERM",
-            "-f",
-            "--",
-            &pattern,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let Some(mut cmd) = kill_program(ctx) else { return };
+    cmd.args([
+        "exec",
+        &crate::agents::container(env),
+        "pkill",
+        "-TERM",
+        "-f",
+        "--",
+        &kill_pattern(session),
+    ]);
+    if !crate::process::finished_within(&mut cmd, KILL_TIMEOUT) {
+        dlog!("chat: could not stop the turns in {env}: the container engine did not respond");
+    }
 }
+
+const KILL_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+
+/// 容器引擎的指令 (測試時為 [`TEST_KILL`])
+fn kill_program(ctx: &Context) -> Option<std::process::Command> {
+    #[cfg(test)]
+    if let Some(p) = TEST_KILL.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Some(std::process::Command::new(p));
+    }
+    ctx.engine().ok().map(|e| e.cli())
+}
+
+#[cfg(test)]
+static TEST_KILL: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 // ---------------------------------------------------------------- 停止與收尾
 
@@ -1073,11 +1095,18 @@ fn finish(ctx: &Context, mut l: Live) {
         None => (None, String::new()),
     };
     set_turn_model(&l.session, None);
+    let ok_exit = status.is_some_and(|s| s.success());
+    // 沒有要求停止而 exec 異常結束 (引擎斷線、exec 程序被終止)：容器內的 claude 可能還在執行，同樣先停
+    // (claude 自己回報錯誤後結束的除外)
+    let lost = ended.as_ref().is_none_or(|(failed, _)| !failed && !ok_exit);
+    if l.stop.is_none() && lost {
+        kill_in_container(ctx, &l.env, Some(&l.session));
+        rt().leftover.insert(l.chat.clone(), (l.env.clone(), l.session.clone()));
+    }
     let (ended, said) = match ended {
         Some((failed, text)) => (Some(failed), text),
         None => (None, String::new()),
     };
-    let ok_exit = status.is_some_and(|s| s.success());
     let stopped = l.stop.as_ref().map(|(why, _)| why.clone());
     let user_stop = stopped.as_deref() == Some(STOPPED_BY_USER);
     // 使用者停止 → idle；正常結束 → idle；其他 → failed
@@ -2094,6 +2123,64 @@ exit 1"#,
         assert!(kept.exists() && note.exists() && dir.exists());
     }
 
+    /// 假的容器引擎：記錄每次停止的參數，再執行 `then`
+    fn fake_kill(f: &Fake, then: &str) -> PathBuf {
+        let log = f._tmp.path().join("kills");
+        let prog = f._tmp.path().join("engine.sh");
+        std::fs::write(
+            &prog,
+            format!("#!/bin/sh\necho \"$*\" >> '{}'\n{then}\n", log.display()),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+        *TEST_KILL.lock().unwrap() = Some(prog);
+        log
+    }
+
+    /// exec 異常結束 (沒有 result) 時也停止容器內的回合，下一個回合開始前再停一次；正常結束、claude 自己回報錯誤的不停
+    #[test]
+    fn a_lost_turn_is_stopped_in_the_container() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f =
+            fake("[ -f \"$ARGS.ok\" ] || exit 125\necho '{\"type\":\"result\",\"is_error\":false,\"result\":\"ok\"}'");
+        let log = fake_kill(&f, "");
+        let c = new_chat(&f);
+        turn(&f, &c, "go").unwrap();
+        let session = session_of(&c.id);
+        assert_eq!(settle(&f, &c.id).state, State::Failed);
+        let kills = || std::fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(kills().matches(&session).count(), 1, "{}", kills());
+        std::fs::write(format!("{}.ok", f.args.display()), "").unwrap();
+        turn(&f, &c, "again").unwrap();
+        assert_eq!(kills().matches(&session).count(), 2, "before the next turn");
+        assert_eq!(settle(&f, &c.id).state, State::Idle);
+        turn(&f, &c, "again").unwrap();
+        assert_eq!(settle(&f, &c.id).state, State::Idle);
+        let f2 = fake("echo '{\"type\":\"result\",\"is_error\":true,\"result\":\"limit\"}'\nexit 1");
+        let c2 = new_chat(&f2);
+        turn(&f2, &c2, "go").unwrap();
+        assert_eq!(settle(&f2, &c2.id).state, State::Failed);
+        *TEST_KILL.lock().unwrap() = None;
+        assert_eq!(kills().lines().count(), 2, "{}", kills());
+    }
+
+    /// 容器引擎沒有回應：停止回合有期限，不卡住其他對話的收尾
+    #[test]
+    fn an_unresponsive_engine_does_not_block_the_cleanup() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake("exec sleep 30");
+        let log = fake_kill(&f, "sleep 30");
+        let c = new_chat(&f);
+        turn(&f, &c, "go").unwrap();
+        let t = Instant::now();
+        assert!(stop(&c.id, None));
+        assert_eq!(settle(&f, &c.id).state, State::Idle);
+        *TEST_KILL.lock().unwrap() = None;
+        assert!(log.exists());
+        assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
+    }
+
     #[test]
     fn a_stopped_turn_returns_to_idle() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -2568,6 +2655,61 @@ exit 1"#,
         let rid = edit(&cfg, "/workspace/q/.claude/settings.json").unwrap();
         assert_eq!(permit_poll("main", &session, &rid)["behavior"], "allow");
         GRANTS.lock().unwrap().clear();
+        stop(&c.id, None);
+        settle(&f, &c.id);
+    }
+
+    /// 已逾時或已回答的詢問：選「允許一小時、這段對話、永久」都不生效 (畫面沒更新時仍按得到)；有效的回答才生效
+    #[test]
+    fn stale_answers_grant_nothing() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake("exec sleep 30");
+        f.cfg.save(&f.ctx.home).unwrap();
+        let c = new_chat(&f);
+        turn(&f, &c, "go").unwrap();
+        let session = session_of(&c.id);
+        let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+        let input = json!({"file_path": "/workspace/p/CLAUDE.md", "old_string": "a", "new_string": "b"});
+        let rid = permit_ask(&f.ctx.home, &f.cfg, "main", &session, Some(&ip), "Edit", input).unwrap();
+        let rule = "Edit(//workspace/**/CLAUDE.md)";
+        let actor = uran_web_proto::Username::parse("uran").unwrap();
+        let permit = |grant: &str| {
+            let a = json!({"id": c.id, "request_id": rid, "allow": true, "grant": grant});
+            super::super::web_chats::permit(&f.ctx, &actor, &serde_json::from_value(a).unwrap())
+        };
+        let applied = || {
+            let mode = Config::load_readonly(&f.ctx.home)
+                .unwrap()
+                .permissions
+                .rules
+                .get(rule)
+                .cloned();
+            (granted("main", rule, &c.id, time::now_ms()), mode)
+        };
+        let ask = |set: &dyn Fn(&mut Ask)| {
+            let mut rt = rt();
+            set(rt
+                .live
+                .iter_mut()
+                .find(|l| l.chat == c.id)
+                .unwrap()
+                .ask
+                .as_mut()
+                .unwrap());
+        };
+        let expires = time::now_ms() + PERMIT_MS;
+        for grant in ["hour", "chat", "always"] {
+            ask(&|a| a.expires_ms = 0);
+            assert!(permit(grant).unwrap_err().contains("already answered or expired"));
+            assert_eq!(applied(), (false, None), "expired: {grant}");
+            ask(&|a| (a.expires_ms, a.answer) = (expires, Some(false)));
+            assert!(permit(grant).unwrap_err().contains("already answered or expired"));
+            assert_eq!(applied(), (false, None), "answered: {grant}");
+            ask(&|a| a.answer = None);
+        }
+        permit("always").unwrap();
+        assert_eq!(applied(), (false, Some("notify".into())));
+        assert_eq!(permit_poll("main", &session, &rid)["behavior"], "allow");
         stop(&c.id, None);
         settle(&f, &c.id);
     }
