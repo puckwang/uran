@@ -250,6 +250,7 @@
 - WebUI「提到我」不再被其他類型的 To-Do 擠掉；「待我 Review」「我的 MR」「指派給我」在範圍外的項目很多時不再漏列
 - 套件 proxy (portia)：一個慢的 registry 或一個 Environment 不再能佔滿名額或記憶體而卡住其他 Environment 的安裝；連線數、逾時與容器記憶體 (4 GB) 都有上限
 - 私有 registry 把 `.tgz` 標成 `Content-Encoding: gzip` 時，套件檔不再被解壓而使 integrity 不符
+- miranda：有等待中的核准時 `uran down` 與重建不再等到強制終止；連線數與記憶體 (1 GB) 有上限，core 停住時 tool 會逾時而不是一直等
 
 ## [0.5.0] - 2026-12-22
 

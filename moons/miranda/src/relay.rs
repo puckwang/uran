@@ -6,14 +6,14 @@
 //! 每行上限 [`MAX_LINE`]；超過、非 UTF-8 或格式錯誤的回覆一律丟棄並中斷連線 (fail closed)。
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::MAX_LINE;
 
@@ -43,6 +43,18 @@ pub struct Relay {
     inner: Mutex<Inner>,
     next_id: AtomicU64,
     timeout: Duration,
+}
+
+/// 等待回覆的請求：回覆、逾時或呼叫端斷線 (future 被丟棄) 時都移除
+struct Waiting<'a> {
+    relay: &'a Relay,
+    id: u64,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.relay.lock().pending.remove(&self.id);
+    }
 }
 
 #[derive(Deserialize)]
@@ -90,8 +102,12 @@ impl Relay {
         self.timeout
     }
 
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub async fn connected(&self) -> bool {
-        self.inner.lock().await.tx.is_some()
+        self.lock().tx.is_some()
     }
 
     /// 把請求交給 core 並等回覆 (逾時、未連線或連線中斷都是錯誤)。
@@ -123,7 +139,7 @@ impl Relay {
         let line = line.to_string();
         let (otx, orx) = oneshot::channel();
         let tx = {
-            let mut g = self.inner.lock().await;
+            let mut g = self.lock();
             let Some((_, tx)) = &g.tx else {
                 return Err(NOT_CONNECTED.into());
             };
@@ -131,18 +147,17 @@ impl Relay {
             g.pending.insert(id, otx);
             tx
         };
-        if tx.send(line).await.is_err() {
-            self.inner.lock().await.pending.remove(&id);
-            return Err(NOT_CONNECTED.into());
-        }
-        match tokio::time::timeout(timeout, orx).await {
-            Ok(Ok(reply)) => reply,
-            Ok(Err(_)) => Err(DISCONNECTED.into()),
-            Err(_) => {
-                self.inner.lock().await.pending.remove(&id);
-                Err(TIMED_OUT.into())
+        let _waiting = Waiting { relay: self, id };
+        // core 不讀取時佇列會滿：送出也算在等待時間內
+        let answer = async {
+            if tx.send(line).await.is_err() {
+                return Err(NOT_CONNECTED.into());
             }
-        }
+            orx.await.unwrap_or_else(|_| Err(DISCONNECTED.into()))
+        };
+        tokio::time::timeout(timeout, answer)
+            .await
+            .unwrap_or_else(|_| Err(TIMED_OUT.into()))
     }
 
     /// 服務一條控制連線直到它結束。已有連線時回傳 `false` 並立即關閉新的連線。
@@ -153,7 +168,7 @@ impl Relay {
     {
         let (tx, mut rx) = mpsc::channel::<String>(64);
         let generation = {
-            let mut g = self.inner.lock().await;
+            let mut g = self.lock();
             if g.tx.is_some() {
                 return false;
             }
@@ -182,12 +197,13 @@ impl Relay {
             } else {
                 Err(reply.error.unwrap_or_else(|| "request failed".into()))
             };
-            if let Some(waiter) = self.inner.lock().await.pending.remove(&reply.id) {
+            let waiter = self.lock().pending.remove(&reply.id);
+            if let Some(waiter) = waiter {
                 let _ = waiter.send(value);
             }
         }
         write.abort();
-        let mut g = self.inner.lock().await;
+        let mut g = self.lock();
         if g.tx.as_ref().is_some_and(|(n, _)| *n == generation) {
             g.tx = None;
             // 等待中的請求立即失敗，不必等到逾時
@@ -317,6 +333,37 @@ mod tests {
             TIMED_OUT
         );
         assert!(TIMED_OUT.starts_with("uran core did not answer in time"));
+    }
+
+    /// core 停止讀取 (連線未斷)：佇列滿了之後的請求一樣逾時；逾時與中途放棄的都不留在等待清單
+    #[tokio::test]
+    async fn a_stuck_core_times_out_every_request() {
+        let relay = Relay::new(Duration::from_millis(200));
+        let (_ours, theirs) = tokio::io::duplex(64);
+        let (r, w) = tokio::io::split(theirs);
+        let relay2 = relay.clone();
+        tokio::spawn(async move { relay2.attach(r, w).await });
+        while !relay.connected().await {
+            tokio::task::yield_now().await;
+        }
+        let calls: Vec<_> = (0..80)
+            .map(|_| {
+                let relay = relay.clone();
+                tokio::spawn(async move {
+                    relay
+                        .call("list_tasks", "main", "", json!({"x": "y".repeat(100)}))
+                        .await
+                })
+            })
+            .collect();
+        for c in calls {
+            let r = tokio::time::timeout(Duration::from_secs(5), c).await.expect("hangs");
+            assert_eq!(r.unwrap().unwrap_err(), TIMED_OUT);
+        }
+        assert!(relay.lock().pending.is_empty());
+        let dropped = relay.call_with("list_tasks", "main", "", json!({}), Duration::from_secs(60));
+        assert!(tokio::time::timeout(Duration::from_millis(50), dropped).await.is_err());
+        assert!(relay.lock().pending.is_empty(), "an abandoned request is still tracked");
     }
 
     #[tokio::test]

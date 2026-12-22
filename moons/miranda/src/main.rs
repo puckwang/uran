@@ -5,6 +5,7 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
+use miranda::conn::{Limits, Listener, Peer};
 use miranda::relay::Relay;
 use miranda::server;
 
@@ -13,6 +14,16 @@ const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
 const DEFAULT_SOCKET: &str = "/tmp/miranda/control.sock";
 /// 等待 core 回覆的上限
 const CORE_TIMEOUT: Duration = Duration::from_secs(15);
+/// 收到停止訊號後，等進行中的請求多久：等核准的請求最長 10 分鐘，引擎預設 10 秒後強制結束
+const GRACE: Duration = Duration::from_secs(5);
+/// 連線上限：每個 Environment (IP) 512 條 (一個等待中的 tool 或 hook 一條)，全部 2048 條
+fn limits() -> Limits {
+    Limits {
+        total: 2048,
+        per_ip: 512,
+        ..Limits::default()
+    }
+}
 
 fn env(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.to_string())
@@ -71,13 +82,27 @@ async fn serve() -> Result<(), String> {
         .map_err(|e| format!("{listen}: {e}"))?;
     eprintln!("miranda: listening on {listen}");
     // 來源 IP：core 確認在容器內執行的 tool (checklist_gen) 來自 agent 所屬 Environment 的容器
-    axum::serve(
-        tcp,
-        server::router(relay).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    let (stopping, stopped) = tokio::sync::oneshot::channel();
+    let served = axum::serve(
+        Listener::new(tcp, limits()),
+        server::router(relay).into_make_service_with_connect_info::<Peer>(),
     )
-    .with_graceful_shutdown(shutdown())
-    .await
-    .map_err(|e| e.to_string())
+    .with_graceful_shutdown(async move {
+        shutdown().await;
+        let _ = stopping.send(());
+    });
+    tokio::select! {
+        r = served => r.map_err(|e| e.to_string()),
+        () = async {
+            if stopped.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+            tokio::time::sleep(GRACE).await;
+        } => {
+            eprintln!("miranda: requests are still open after {}s; closing them", GRACE.as_secs());
+            Ok(())
+        }
+    }
 }
 
 /// SIGTERM (容器停止) 或 SIGINT：PID 1 沒有處理 SIGTERM 時會被忽略，要等到逾時被 kill

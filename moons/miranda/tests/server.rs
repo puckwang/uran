@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use miranda::conn::{Limits, Listener, Peer};
 use miranda::relay::{Relay, read_line};
 use miranda::{MAX_BODY, MAX_LINE, server};
 use serde_json::{Value, json};
@@ -47,8 +48,8 @@ async fn start(core: bool) -> u16 {
     let port = tcp.local_addr().unwrap().port();
     tokio::spawn(async move {
         axum::serve(
-            tcp,
-            server::router(relay).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            Listener::new(tcp, Limits::default()),
+            server::router(relay).into_make_service_with_connect_info::<Peer>(),
         )
         .await
         .unwrap()
