@@ -73,6 +73,7 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - 已存在時逐項檢查
     - 建立時另寫 `fetch.prune=true`，不檢查：fetch 一律明確帶 `--prune`
     - agent 的 repo 以 alternates 借用物件，mirror 不刪除任何物件
+- **刪除**：先改名為 `.gone-<id>` 再刪；中途停止留下的，重試或下次啟動時清掉
 - **更新**：只在 MR 的 `checkout` 與 `clone` 時 fetch
     - 以[隔離的 git 設定](#checkout)、token 帶在環境變數
     - `+refs/heads/*:refs/heads/*`，MR 另加 `refs/merge-requests/<iid>/head`

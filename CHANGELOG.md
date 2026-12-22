@@ -92,6 +92,7 @@
 - `CONTEXT.md`、`DISCUSSION.md` 的留言改依時間排序；以前依討論串，舊 thread 的新回覆排在前面，超過總量時先被略過
 - 交給 Agent 的留言：較長的 code block 內的 ``` 不再提早結束 block；HTML 表格同一列的儲存格以 `|` 分開
 - 既有 repo 有排除的 Claude 設定而無法 `checkout`、`clone` 時，錯誤說明是哪個檔案，或是檔案太多
+- 刪除 mirror 途中容器停止時，留下的資料夾不再一直佔用空間
 - `read_threads` 拒絕任務建立後才改成機密的 Issue，並濾掉 Issue 的 internal note
 - GitLab 逾時或 5xx 時不再發出重複的通知與審查完成留言；刪除 draft 重試後不再誤報失敗；狀態 label 的重送不會與上一次同時執行
 - 加入 GitLab 的 skill、plugin 時，讀取檔案遇到限流會重試
