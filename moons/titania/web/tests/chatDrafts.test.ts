@@ -24,15 +24,23 @@ describe("對話的草稿", () => {
     expect(chatDraft("a")).toBe("這句\n下一句");
   });
 
-  it("登出時清除", () => {
+  it("登出或換帳號時清除", () => {
     setChatDraft("a", "x");
-    clearChatCache();
+    clearChatDrafts();
     expect(chatDraft("a")).toBe("");
-    // 送出中 session 失效 (401)：清除之後才失敗，不把草稿放回來
+    // 送出期間登出：清除之後才失敗，不把草稿放回來
+    setChatDraft("a", "x");
+    const restore = takeChatDraft("a");
+    clearChatDrafts();
+    restore();
+    expect(chatDraft("a")).toBe("");
+  });
+
+  it("session 到期 (清除對話的快取) 時留著，送出失敗也還原：同一個帳號重新登入後還在", () => {
     setChatDraft("a", "x");
     const restore = takeChatDraft("a");
     clearChatCache();
     restore();
-    expect(chatDraft("a")).toBe("");
+    expect(chatDraft("a")).toBe("x");
   });
 });

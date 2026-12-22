@@ -1,5 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { loadSession, logout, setUnauthorizedHandler } from "./api/client";
+import { onOtherLogout, tellLogout } from "./lib/authChannel";
+import { clearChatDrafts } from "./lib/chatDrafts";
+import { resumeStream } from "./lib/stream";
+import { discardUnsaved, unsavedCount } from "./lib/unsaved";
 import { clearChatCache } from "./lib/useChat";
 import { Announcer } from "./components/Announcer";
 import { OverviewProvider } from "./components/OverviewContext";
@@ -14,14 +18,15 @@ import { Audit } from "./pages/Audit";
 import { Chats } from "./pages/Chats";
 import { EnvironmentPage, Environments } from "./pages/Environments";
 import { GitLab } from "./pages/GitLab";
-import { Login } from "./pages/Login";
+import { Login, Relogin } from "./pages/Login";
 import { Overview } from "./pages/Overview";
 import { Settings } from "./pages/Settings";
 import { System } from "./pages/System";
 import { Tasks } from "./pages/Tasks";
 import { Usage } from "./pages/Usage";
 
-type Auth = { state: "loading" } | { state: "out" } | { state: "in"; user: string } | { state: "error" };
+/** held：session 到期時有未儲存的修改，頁面留在記憶體 (不顯示)，同一個帳號重新登入後接著編輯 */
+type Auth = { state: "loading" } | { state: "out" } | { state: "in" | "held"; user: string } | { state: "error" };
 
 function PageFor({ route }: { route: Route }) {
   switch (route.page) {
@@ -68,23 +73,48 @@ export function App() {
       .catch(() => setAuth({ state: "error" }));
   }, []);
 
+  // 目前記憶體裡的草稿屬於哪個帳號 (登出後為 null)
+  const owner = useRef<string | null>(null);
+  if (auth.state === "in") owner.current = auth.user;
+
+  /** 登出：不留下任何草稿 */
+  const signedOut = useCallback(() => {
+    owner.current = null;
+    clearChatCache();
+    clearChatDrafts();
+    discardUnsaved();
+    setAuth({ state: "out" });
+  }, []);
+
   useEffect(() => {
+    // session 到期：只留草稿；有未儲存的修改時頁面也留著，但不顯示
     setUnauthorizedHandler(() => {
       clearChatCache();
-      setAuth({ state: "out" });
+      setAuth((a) => ((a.state === "in" || a.state === "held") && unsavedCount() > 0 ? { state: "held", user: a.user } : { state: "out" }));
     });
     check();
-  }, [check]);
+    return onOtherLogout(signedOut);
+  }, [check, signedOut]);
+
+  const onLogin = useCallback((user: string) => {
+    // 換了帳號：前一個帳號的草稿不留 (頁面以帳號為 key，跟著重新掛載)
+    if (user !== owner.current) {
+      clearChatDrafts();
+      discardUnsaved();
+    }
+    setAuth({ state: "in", user });
+    resumeStream();
+  }, []);
 
   const onLogout = useCallback(
     () =>
       logout()
         .catch(() => undefined)
         .finally(() => {
-          clearChatCache();
-          setAuth({ state: "out" });
+          tellLogout();
+          signedOut();
         }),
-    [],
+    [signedOut],
   );
 
   switch (auth.state) {
@@ -100,17 +130,25 @@ export function App() {
         </div>
       );
     case "out":
-      return <Login onLogin={(user) => setAuth({ state: "in", user })} />;
+      return <Login onLogin={onLogin} />;
     case "in":
+    case "held": {
+      const held = auth.state === "held";
       return (
-        <OverviewProvider>
-          <Shell route={route} user={auth.user} onLogout={onLogout}>
-            <PageFor key={gen} route={route} />
-          </Shell>
-          <LeaveGuard />
-          <Announcer />
-          <TipLayer />
-        </OverviewProvider>
+        <Fragment key={auth.user}>
+          <div className={held ? "app-held" : "app-shown"}>
+            <OverviewProvider>
+              <Shell route={route} user={auth.user} onLogout={onLogout}>
+                <PageFor key={gen} route={route} />
+              </Shell>
+              <LeaveGuard paused={held} />
+              <Announcer />
+              <TipLayer />
+            </OverviewProvider>
+          </div>
+          {held && <Relogin user={auth.user} onLogin={onLogin} />}
+        </Fragment>
       );
+    }
   }
 }
