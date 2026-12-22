@@ -70,6 +70,7 @@ import { Approvals } from "./Approvals";
 import { actionIcon, actionLabel, chatApprovals } from "../lib/approvals";
 import { setRootVar } from "../lib/rootVars";
 import { clean } from "../lib/text";
+import { usePageDetail } from "../lib/pageTitle";
 import { useSeen } from "../lib/unread";
 import { modeTags } from "../lib/modes";
 import { nfc } from "../lib/validate";
@@ -327,6 +328,7 @@ function SpawnedThread({ id, agent, link }: { id: string; agent: string; link: s
 function ChatPage({ id, side }: { id: string; side: string | null }) {
   const [current, setCurrent] = useState<ChatView | null>(null);
   // 主對話：開啟的是 Thread 時為其 parent；開啟的對話開過 Thread 時為它自己
+  usePageDetail(current ? clean(current.title) : "");
   const boardMain = current ? (current.parent ?? ((current.threads ?? 0) > 0 ? current.id : null)) : null;
   const [boardPref, setBoardPref] = threadBoardShown.use();
   const board = useApi<ThreadList>(boardMain === null ? null : `/api/chats/threads${query({ id: boardMain })}`, { ...POLL, keep: true, keepKey: boardMain ?? "" });

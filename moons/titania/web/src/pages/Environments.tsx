@@ -16,6 +16,7 @@ import { defaultHostPort, FORWARD_MAX, forwardable, forwardedFrom, forwardPeriod
 import { envContainerLabel } from "../lib/labels";
 import { go, href } from "../lib/router";
 import { splitList } from "../lib/settings";
+import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
 import { discardUnsaved, useUnsavedDraft } from "../lib/unsaved";
 import { useAction, useApi } from "../lib/useApi";
@@ -454,6 +455,7 @@ export function EnvironmentPage({ name }: { name: string | null }) {
   const current = name === null ? null : (list.data?.find((e) => e.name === name) ?? null);
   const missing = name !== null && list.data !== null && current === null;
   const title = name === null ? "新增環境" : clean(name);
+  usePageDetail(title);
   return (
     <div className="page">
       <DetailTitle icon="box" parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "環境", href: LIST }]} title={title} />

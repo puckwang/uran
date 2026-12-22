@@ -11,6 +11,7 @@ import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog
 import { loginEventText, summaryFields } from "../lib/labels";
 import { formatMs, formatTime, query } from "../lib/format";
 import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_APPLY_MAX, LEARN_ECO_OPTIONS, learnKey, overApplyLimit, pickedPackages, toggleVisible, type LearnEco } from "../lib/learn";
+import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
 import { disableNotify, enableNotify, useNotifyPref } from "../lib/notify";
 import { formatDuration, secondsLeft } from "../lib/usage";
@@ -1326,10 +1327,13 @@ export function SettingsSide({ current, children }: { current: SettingsSection |
 }
 
 export function Settings({ section }: { section: SettingsSection }) {
+  const label = SECTIONS.find((s) => s.id === section)?.label ?? "";
+  usePageDetail(label);
   return (
     <div className="page">
       <PageTitle icon="gear" title="設定" />
       <SettingsSide current={section}>
+        <h2 className="sr-only">{label}</h2>
         {isForm(section) && <ConfigForm key={section} section={section} head={section === "queue" ? <QueueAgents /> : undefined} />}
         {section === "modes" && <WorkModes />}
         {section === "network" && <Network />}

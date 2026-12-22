@@ -22,9 +22,10 @@ import { formatMs, formatNumber, query } from "../lib/format";
 import { agentLabel, chatLabel } from "../lib/labels";
 import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
 import { discardUnsaved, useUnsaved, useUnsavedDraft } from "../lib/unsaved";
+import { usePageDetail } from "../lib/pageTitle";
 import { useAction, useApi, useBusy } from "../lib/useApi";
-import { clean } from "../lib/text";
 import { nfc } from "../lib/validate";
+import { clean } from "../lib/text";
 import { COORDINATE_HELP, coordinateOptions, MAX_COORDINATES } from "../lib/coordinate";
 import { APPROVABLE, depthHint, EFFORTS, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_LABEL, modeFields, modesDirty, modeState, type CoordScope, type ModeState } from "../lib/modes";
 import { isCustomModel, MODEL_CUSTOM, modelOptions, parseModel, parsePermissionMode, PERMISSION_MODE_HELP, PERMISSION_MODE_OPTIONS, toggle, usedModels } from "../lib/agentModel";
@@ -705,6 +706,7 @@ function HookUsageSection({ usage }: { usage: HookUsage }) {
 
 /** Agent 的詳細頁 (#/agents/<名稱>[?section=<區塊>])：左側選單切換區塊 (模式、執行、Context、Tool、Tool 權限、CLAUDE.md、用量、對話、Repository、程序) */
 export function AgentPage({ name, section: asked }: { name: string; section?: AgentSection }) {
+  usePageDetail(clean(name));
   const detail = useApi<AgentDetail>(`/api/agents/detail${query({ name })}`);
   const list = useApi<AgentView[]>("/api/agents", POLL);
   const usage = useApi<UsageView>("/api/agents/usage", POLL);
