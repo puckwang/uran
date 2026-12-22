@@ -1498,6 +1498,18 @@ async fn mr_reviewers_are_limited_to_trusted_users_and_the_bot() {
     )
     .await;
     assert_eq!(v["result"]["reviewers"], 2, "{v}");
+    // GitLab 只留下一位 (Free)：不回報成功，說明現在是誰
+    Mock::given(method("PUT"))
+        .and(path("/api/v4/projects/7/merge_requests/3"))
+        .and(body_json(json!({"reviewer_ids": [11, 10, 99]})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"reviewers": [{"id": 11, "username": "bob"}]})))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let args = json!({"project_id": 7, "iid": 3, "add_reviewers": ["uran-bot"]});
+    let v = call(&mut cw, &mut cr, &upd(20, args)).await;
+    let e = v["error"].as_str().unwrap();
+    assert!(e.contains("it now has bob") && e.contains("only one reviewer"), "{v}");
     let many: Vec<String> = (0..11).map(|_| "alice".to_string()).collect();
     for (id, bad, why) in [
         (

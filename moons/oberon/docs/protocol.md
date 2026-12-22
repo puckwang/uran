@@ -259,7 +259,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `add_reviewers`、`remove_reviewers`：合計 1..=10
         - 加入的只能是 MR 的觸發者、信任的使用者或 bot，oberon 再檢查一次
         - 需要 `allow.mr_update`
-    - `result`：`reviewers`：設定後的人數
+    - `result`：`reviewers`：設定後的人數；GitLab 回應的人與送出的不同時為錯誤
         - 保留其他既有的 reviewer
 - `push` (`agent`、`project_id`、`branch`)
     - `repo`：agent 資料夾內的相對路徑，core 確認是這個 agent 登記的 repo

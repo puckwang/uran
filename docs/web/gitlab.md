@@ -205,7 +205,7 @@ sequenceDiagram
 | `comment` | `body`，選用 `discussion_id` (回覆)、`internal` |
 | `resolve` | `discussion_id`、`resolved` |
 | `labels` | `add`、`remove`：合計 1..=20；`add` 只接受專案 (含上層群組) 已有的 label，不存在時拒絕，不會自動建立 |
-| `reviewers`、`assignees` | `add`、`remove`：合計 1..=10，GitLab username 格式 |
+| `reviewers`、`assignees` | `add`、`remove`：合計 1..=10，GitLab username 格式；GitLab 沒有照做時 (例如 GitLab Free 只能有一位) 回錯誤 |
 | `milestone` | `milestone_id` 或 `null` |
 | `edit` | `title`、`description` 至少一個，`updated_at` |
 | `draft` | `draft`：`true`、`false` |

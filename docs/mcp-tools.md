@@ -257,6 +257,7 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
 - `mr_update`：設定 MR 的 reviewer，一次合計 ≤ 10
     - `mr`：這個任務開的 MR 的編號，省略時為 MR 任務本身；任務在不同專案開了相同編號的 MR 時要加 `project` (id 或路徑)
     - 只能指定 MR 的觸發者、信任的使用者與 bot
+    - GitLab 沒有照做時 (例如 GitLab Free 只能有一位) 回錯誤，說明現在是誰
     - 指定 bot 等於請另一個 agent 審查，套用任務鏈上限
     - 開關：`mr_update`，預設詢問
 - `request_related_mrs`：一併處理範圍內其他開啟中的 MR
