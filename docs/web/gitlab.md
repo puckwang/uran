@@ -74,10 +74,10 @@ sequenceDiagram
 
 - **屬性欄**：Assignee、Reviewers (只限 MR)、Labels、Milestone；Issue 另有到期日。各有「編輯」
     - Milestone 填 GitLab 的全域 id (不是網址最後的 iid)
-- **切換分頁**：打到一半的留言、回覆與展開的討論保留；換項目或關閉後清空
+- **切換分頁**：打到一半的留言、各討論串的回覆與展開的討論保留；換項目或關閉後清空
 - **Pipelines**：重新執行後自動重讀，也可按「重新整理」
 - **merge 區塊**：pipeline 結果、核准數 (已核准 n/m 與誰)、Approve、Merge…，見 [Merge](#merge)
-- **活動**：討論串依時間排序，可展開已解決的；行內留言顯示檔案與行號
+- **活動**：討論串依時間排序，已解決的可展開、收合；行內留言顯示檔案與行號
 - **上限**：描述 64 KiB、每則留言 16 KiB、每頁討論 200 則、diff 每個檔案 1 MiB，一頁的留言或 diff 合計 600 KiB；超過的截斷並標示，附「在 GitLab 看 ↗」。討論截斷時仍可讀下一頁，放不下的討論串保留最新的留言
 
 ### 內容的顯示
@@ -119,6 +119,7 @@ sequenceDiagram
     - 預覽為 markdown 的原文；送出的是清洗後的內容
     - 不受 `gitlab.allow.*`、`gitlab.comment_any` 限制：那是 agent 的開關，這裡是你本人操作
 - **衝突**：編輯描述、標題時帶開啟時的 `updated_at`；GitLab 上之後被改過時回 409，請重新整理
+- **內容檢查**：留言、回覆、標題、描述與分支送出前先檢查，不合格時在欄位下方寫原因
 - **送出中**：只有按下的按鈕轉圈，其他操作停用
 - **結果**：成功後重新讀取這個項目；失敗時顯示 GitLab 的錯誤 (遮蔽秘密、截到 500 字元)
 
@@ -219,7 +220,7 @@ sequenceDiagram
 | `title` | 同[任務標題](validation.md) |
 | `sha` | 40 位小寫 hex |
 | `discussion_id` | 1 到 64 個 hex 字元 |
-| `branch` | 同 agent 的分支規則，要以 `gitlab.branch_prefix` 開頭 |
+| `branch` | 同 agent 的分支規則 (英數與 `- _ . /`)，要以 `gitlab.branch_prefix` 開頭 |
 
 ### op
 

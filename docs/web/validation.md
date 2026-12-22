@@ -2,7 +2,7 @@
 
 WebUI 的其他行為見 [README.md](README.md)。
 
-titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不符合就拒絕，不修正。
+titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不符合就拒絕，不修正。前端在送出前把文字內容 (任務、對話、回答、GitLab 的留言與描述、CLAUDE.md) 轉成 NFC；名稱、密碼與秘密不轉。
 
 - **所有 JSON**：無未知欄位、重複的 key
     - 型別相符，`"1"` 不等於 `1`
