@@ -178,7 +178,7 @@ const SEARCH_MS = 300;
 const MAX_FILTER_LABELS = 10;
 
 /** 專案路徑：放不下時省略前面的群組，最後一段留著 */
-function PathText({ path }: { path: string }) {
+export function PathText({ path }: { path: string }) {
   const p = clean(path);
   const at = p.lastIndexOf("/") + 1;
   return (

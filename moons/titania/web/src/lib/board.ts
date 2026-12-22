@@ -150,7 +150,14 @@ export function resultText(result: string | null): string {
   if (/^(done|failed)\s*$/.test(line)) return "";
   const c = /^cancelled\s*(?::\s*(.*))?$/.exec(line);
   if (c) return c[1] ? `已取消：${reasonText(c[1])}` : "已取消";
-  return reasonText(line.replace(/^(done|failed)\s*:\s*/, ""));
+  // 執行期間任務又開始了另一次執行 (core 的 task_run.rs)
+  const s = /^superseded: (.*)$/.exec(line);
+  if (s) {
+    const again = reasonText("task: the task was started again");
+    const why = reasonText(s[1]!);
+    return why === again ? again : `${again} (${why})`;
+  }
+  return reasonText(line.replace(/^(done|failed|queued|claimed)\s*:\s*/, ""));
 }
 
 /** 來源的類型 → 畫面的文字 */

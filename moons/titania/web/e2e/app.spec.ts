@@ -256,7 +256,7 @@ test("含 HTML、bidi、零寬字元的任務標題只顯示成文字", async ({
   await expect(cell).toHaveCount(1);
   const text = await cell.locator("td").nth(2).innerText();
   expect(text).toBe("<img src=x onerror=alert(1)> �gnp.exe�尾");
-  expect(text).not.toMatch(/[‪-‮⁦-⁩​-‍⁠﻿]/);
+  expect(text).not.toMatch(/[\u202a-\u202e\u2066-\u2069\u200b-\u200d\u2060\ufeff]/);
   // 不會產生 <img>，也沒有 alert
   expect(await page.locator("main img, main script").count()).toBe(0);
 
@@ -289,7 +289,7 @@ test("任務：前端檢查、新增、取消", async ({ page }) => {
   await page.goto("/#/tasks");
   await page.getByRole("button", { name: "新增" }).click();
   const dialog = page.getByRole("dialog", { name: "新增任務" });
-  await dialog.getByLabel("標題").fill("含‮的標題");
+  await dialog.getByLabel("標題").fill("含\u202e的標題");
   await dialog.getByRole("button", { name: "新增" }).click();
   await expect(dialog.getByRole("alert")).toHaveText("不可包含 bidi 控制字元");
 

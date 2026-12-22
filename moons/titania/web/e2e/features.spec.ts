@@ -641,7 +641,7 @@ test("稽核：GitLab 操作 (agent 的 tool 結果與原因、API 呼叫的狀�
   await expect(rows.nth(2)).not.toContainText("null");
   const err = rows.nth(1);
   await expect(err.locator(".c-bad .bad-t")).toHaveText("錯誤");
-  await expect(err.locator(".au-gl-why")).toHaveText("原因：branch is protected <img src=x onerror=alert(1)> ‮gnp.exe​尾".replace(/[\u202e\u200b]/g, "�"));
+  await expect(err.locator(".au-gl-why")).toHaveText("原因：branch is protected <img src=x onerror=alert(1)> \u202egnp.exe\u200b尾".replace(/[\u202e\u200b]/g, "�"));
   expect(await page.locator("main img").count()).toBe(0);
   await expect(rows.nth(2)).toContainText("待核准");
   await expect(rows.nth(2)).toContainText("原因：needs approval");

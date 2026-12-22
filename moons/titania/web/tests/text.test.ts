@@ -16,13 +16,13 @@ describe("clean", () => {
   });
 
   it("bidi 控制字元換成 �", () => {
-    const bidi = ["‪", "‫", "‬", "‭", "‮", "⁦", "⁧", "⁨", "⁩", "‎", "‏", "؜"];
+    const bidi = ["\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069", "\u200e", "\u200f", "\u061c"];
     for (const c of bidi) expect(clean(`a${c}b`)).toBe(`a${R}b`);
-    expect(clean("invoice‮gpj.exe")).toBe(`invoice${R}gpj.exe`);
+    expect(clean("invoice\u202egpj.exe")).toBe(`invoice${R}gpj.exe`);
   });
 
   it("零寬字元換成 �", () => {
-    for (const c of ["​", "‌", "‍", "⁠", "﻿"]) expect(clean(`a${c}b`)).toBe(`a${R}b`);
+    for (const c of ["\u200b", "\u200c", "\u200d", "\u2060", "\ufeff"]) expect(clean(`a${c}b`)).toBe(`a${R}b`);
   });
 
   it("其他看不見的字元 (含 tag 字元) 換成 �，emoji 的 variation selector 保留", () => {

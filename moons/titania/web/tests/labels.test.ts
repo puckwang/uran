@@ -27,8 +27,8 @@ describe("稽核的顯示", () => {
     expect(loginEventText("web_logout", f("reason=others count=3"))).toBe("登出其他 session ×3");
     expect(loginEventText("web_logout", f("reason=others count=x"))).toBe("登出其他 session");
     // 不認得的原因、事件以清洗後的原文顯示
-    expect(loginEventText("web_logout", f("reason=a‮b"))).toBe("登出 (a�b)");
-    expect(loginEventText("web_x​", f(""))).toBe("web_x�");
+    expect(loginEventText("web_logout", f("reason=a\u202eb"))).toBe("登出 (a�b)");
+    expect(loginEventText("web_x\u200b", f(""))).toBe("web_x�");
   });
 
   it("主機稽核的來源：伺服器的 origin 優先，否則同 core 的判斷", () => {
@@ -51,7 +51,7 @@ describe("稽核的顯示", () => {
     expect(outcomeText("deny:not-allowlisted")).toBe("拒絕：不在白名單");
     expect(outcomeText("deny:unattributed-request")).toBe("拒絕：無法辨識的請求");
     expect(outcomeText("deny:no-upstream-route")).toBe("拒絕：沒有對應的上游");
-    expect(outcomeText("deny:x‮")).toBe("拒絕：x�");
+    expect(outcomeText("deny:x\u202e")).toBe("拒絕：x�");
     expect(outcomeText("deny:__proto__")).toBe("拒絕：__proto__");
     expect(outcomeText("toString")).toBe("toString");
     expect(outcomeText("failed:upstream-auth-failed")).toBe("失敗：上游拒絕憑證");

@@ -824,7 +824,7 @@ function SessionCards() {
           <InlineError error={logins.error} onRetry={logins.reload} />
         ) : (
         <div className="tablewrap">
-          <table className="grid set-logins">
+          <table className="grid set-logins t-cards">
             <thead>
               <tr>
                 <th>時間</th>
@@ -841,7 +841,7 @@ function SessionCards() {
                 return (
                   <tr key={i}>
                     <td className="dim set-col-time">{formatTime(e.ts)}</td>
-                    <td>
+                    <td className="t-full">
                       {failed ? (
                         <span className="c-bad">
                           <BadText>{text}</BadText>

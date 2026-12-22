@@ -74,7 +74,7 @@ function securityHeaders(nonce) {
 
 const now = Date.now();
 const iso = (offsetMin) => new Date(now + offsetMin * 60_000).toISOString();
-export const XSS_TITLE = "<img src=x onerror=alert(1)> ‮gnp.exe​尾";
+export const XSS_TITLE = "<img src=x onerror=alert(1)> \u202egnp.exe\u200b尾";
 
 /** 開著任務佇列 (同 core 的 require_task_queue) */
 const hasQueue = (name) => (state.agents[name]?.modes ?? []).includes("tasks");
@@ -259,7 +259,7 @@ const state = {
   publishedDrafts: [],
   tasks: [
     { id: 12, title: "MR !34 review: 修正登入流程", body: "第一行\n第二行", status: "claimed", source: "gitlab", agent: "main", untrusted: false, created: iso(-90), updated: iso(-5) },
-    { id: 16, title: XSS_TITLE, body: "<script>alert(1)</script>\n‮evil", status: "queued", source: "gitlab", agent: null, untrusted: true, created: iso(-120), updated: iso(-120) },
+    { id: 16, title: XSS_TITLE, body: "<script>alert(1)</script>\n\u202eevil", status: "queued", source: "gitlab", agent: null, untrusted: true, created: iso(-120), updated: iso(-120) },
     { id: 18, title: "整理 roadmap", body: "", status: "queued", source: "user", agent: null, untrusted: false, created: iso(-300), updated: iso(-300), question: { id: 3, agent: "main", text: "要放進 Q1 嗎？", asked: iso(-20) } },
     { id: 9, title: "已完成的任務", body: "", status: "done", source: "user", agent: "auto-1", untrusted: false, created: iso(-900), updated: iso(-600), result: "LGTM" },
     { id: 7, title: "失敗的任務", body: "", status: "failed", source: "mr", agent: "reviewer", untrusted: false, created: iso(-1000), updated: iso(-950), result: "auto: the agent ended without complete_task (timeout)" },

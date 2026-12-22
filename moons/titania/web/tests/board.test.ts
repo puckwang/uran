@@ -288,6 +288,12 @@ describe("格式", () => {
     expect(resultText("其他")).toBe("其他");
     expect(resultText("doneness check")).toBe("doneness check");
     expect(resultText("failed_over")).toBe("failed_over");
+    // 任務沒有結束的執行：狀態已在標籤，任務被重新開始時附上這次執行怎麼結束的 (core 的 task_run.rs)
+    expect(resultText("queued: task: the agent finished")).toBe("agent 結束但沒有完成任務");
+    expect(resultText("claimed: task: the task is no longer claimed by auto-1")).toBe("任務已不由 auto-1 處理");
+    expect(resultText("superseded: task: the task was started again")).toBe("任務已重新開始");
+    expect(resultText("superseded: task: the agent finished")).toBe("任務已重新開始 (agent 結束但沒有完成任務)");
+    expect(resultText("done: superseded: x")).toBe("superseded: x");
   });
 
   it("secondsUntil", () => {

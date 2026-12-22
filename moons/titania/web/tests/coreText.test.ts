@@ -14,6 +14,7 @@ import { notLoaded } from "../src/pages/Agents";
 import { errorText, maybeApplied, openTaskOf, isHostPortError, hostEventLabel, noticeText, reasonText, resultText, toolLabel } from "../src/lib/coreText";
 import { formatNumber, withDays } from "../src/lib/format";
 import { serviceRole } from "../src/lib/services";
+import { withoutTests } from "./rust";
 
 describe("core 的代碼與訊息 → 中文", () => {
   it("立即開始被拒：不受信任、沒有開任務佇列", () => {
@@ -88,6 +89,7 @@ describe("core 的代碼與訊息 → 中文", () => {
       [taskRunRs, '"task: lost the agent process"', "task: lost the agent process", "agent 的程序不見了"],
       [taskRunRs, '"task: the task no longer exists"', "task: the task no longer exists", "任務已不存在"],
       [taskRunRs, '"task: the task was cancelled"', "task: the task was cancelled", "任務已取消"],
+      [taskRunRs, '"task: the task was started again"', "task: the task was started again", "任務已重新開始"],
       [taskRunRs, '"task: the task is no longer claimed by {agent}"', "task: the task is no longer claimed by auto-1", "任務已不由 auto-1 處理"],
       [taskRunRs, '"task: {e}"', "task: timed out after 300 minutes", "逾時 (300 分)"],
       [taskRunRs, '"task: {s}"', "task: stopped by the user", "已由你停止"],
@@ -109,7 +111,7 @@ describe("core 的代碼與訊息 → 中文", () => {
       expect(reasonText(sent), sent).toBe(text);
     }
     // task_run.rs 新增的 `task: …` 也要加進上面 (測試模組與 log 除外)
-    const body = taskRunRs.split("#[cfg(test)]")[0]!.replace(/dlog!\([\s\S]*?\);/g, "");
+    const body = withoutTests(taskRunRs).replace(/dlog!\([\s\S]*?\);/g, "");
     const all = [...body.matchAll(/"task: [^"\n]*"/g)].map((m) => m[0]).filter((x) => x !== '"task: "');
     expect(all.filter((x) => !cases.some((c) => c[0] === taskRunRs && c[1] === x))).toEqual([]);
   });
