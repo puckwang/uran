@@ -319,13 +319,7 @@ impl Upstream {
             })?;
         match resp.status() {
             s if s.is_success() => {
-                let mut owned = self.owned.lock().unwrap_or_else(PoisonError::into_inner);
-                if owned.len() >= MAX_OWNED {
-                    owned.retain(|_, at| at.elapsed() < OWNED_TTL);
-                }
-                if owned.len() < MAX_OWNED {
-                    owned.insert(tail.to_string(), Instant::now());
-                }
+                self.record_owned(tail);
                 Ok(Has::Yes)
             }
             StatusCode::NOT_FOUND => Ok(Has::No),
@@ -334,6 +328,17 @@ impl Upstream {
                 status: Some(s.as_u16()),
                 reason: "upstream-probe-failed",
             }),
+        }
+    }
+
+    /// 記下這個上游剛確認有這個套件 (`tail`：metadata 路徑)。
+    pub fn record_owned(&self, tail: &str) {
+        let mut owned = self.owned.lock().unwrap_or_else(PoisonError::into_inner);
+        if owned.len() >= MAX_OWNED {
+            owned.retain(|_, at| at.elapsed() < OWNED_TTL);
+        }
+        if owned.len() < MAX_OWNED {
+            owned.insert(tail.to_string(), Instant::now());
         }
     }
 

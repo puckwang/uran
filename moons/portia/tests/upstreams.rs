@@ -354,6 +354,33 @@ async fn a_known_private_package_is_not_replaced_after_a_redirect() {
     assert!(paths(&public).await.is_empty());
 }
 
+/// metadata 請求本身得到 200 或 304 也算確認過：之後改回 redirect 時，套件檔與 metadata 都不改由公有的頂替
+#[tokio::test]
+async fn a_served_package_is_not_replaced_after_a_redirect() {
+    for status in [200, 304] {
+        let (private, public) = (MockServer::start().await, MockServer::start().await);
+        packument(&public, "left-pad", "public").await;
+        respond(&private, "/left-pad", ResponseTemplate::new(status)).await;
+        let mut p = Proxy::start(&deferring("npm", "record", &corp_then_public(&private, &public))).await;
+        assert_eq!(p.get("/npm/left-pad").await.status(), status);
+        p.event().await;
+
+        private.reset().await;
+        let to_public = ResponseTemplate::new(302).insert_header("location", "https://registry.npmjs.org/left-pad");
+        respond(&private, "/left-pad", to_public).await;
+        for (path, want) in [("/npm/left-pad/-/left-pad-1.0.0.tgz", 404), ("/npm/left-pad", 502)] {
+            assert_eq!(p.get(path).await.status(), want, "{status} {path}");
+            let ev = p.event().await;
+            assert_eq!(
+                (ev.upstream_name.as_deref(), ev.deferred_upstreams.len()),
+                (Some("corp"), 0),
+                "{status} {path}"
+            );
+        }
+        assert!(paths(&public).await.is_empty(), "{status}");
+    }
+}
+
 /// 沒有下一個上游時回 404；設定以上游為單位，其他上游的 redirect 仍拒絕。
 #[tokio::test]
 async fn public_redirect_is_per_upstream() {
