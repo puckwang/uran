@@ -752,6 +752,7 @@ function SessionCards() {
   const others = (data ?? []).filter((s) => !s.current).length;
   return (
     <>
+      <MessageBar error={null} notice={act.notice} />
       <section className="fcard" aria-label="Session">
         <h3>Session</h3>
         {data === null && <InlineError error={error} onRetry={reload} />}
@@ -768,7 +769,7 @@ function SessionCards() {
         <div className="frow">
           <span className="frow-k" />
           <div className="frow-c">
-            <Btn busy={act.busy} disabled={others === 0} onClick={() => void act.run(() => api("/api/sessions/revoke-others", { method: "POST" })).then(reload)}>
+            <Btn busy={act.busy} disabled={others === 0} onClick={() => void act.run(() => api("/api/sessions/revoke-others", { method: "POST" }), `已登出其他 ${others} 個 session`).then(reload)}>
               登出其他 session
             </Btn>
             {act.error && (

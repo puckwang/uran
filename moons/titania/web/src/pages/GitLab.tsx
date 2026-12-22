@@ -568,6 +568,8 @@ function DispatchDialog({ rows, onClose, onDispatched, onDone }: { rows: GitLabR
             ))}
           </ul>
           <SelectField name="agent" label="Agent" value={pick} options={agents.map((a) => ({ value: a, label: a }))} onChange={setAgent} />
+          <InlineError error={agentList.error && `讀不到 Agent 清單：${agentList.error}`} onRetry={agentList.reload} />
+          {agentList.data !== null && agents.length === 0 && <InlineError error="沒有設定好的 Agent" />}
           <Field label="給 Agent 的說明 (每個任務共用，可留空)" error={null}>
             <textarea name="body" rows={4} value={body} onChange={(e) => setBody(e.target.value)} />
           </Field>
@@ -1241,6 +1243,9 @@ function UranSection({ r }: { r: ItemRef }) {
 
 // ---------------------------------------------------------------- 對話框
 
+/** 一次最多改幾個 label (伺服器的上限) */
+const MAX_LABEL_CHANGES = 20;
+
 /** label：只能選專案已有的 (以搜尋縮小，最多 200 個) */
 function LabelsDialog({ busy, r, current, onClose, onSave }: { r: ItemRef; current: string[]; busy: boolean; onClose: () => void; onSave: (add: string[], remove: string[]) => Promise<boolean> }) {
   const [q, setQ] = useState("");
@@ -1250,6 +1255,7 @@ function LabelsDialog({ busy, r, current, onClose, onSave }: { r: ItemRef; curre
   const v = useApi<{ items: GitLabLabel[]; more: boolean }>(itemPath(r, "labels", 1, Array.from(t).length <= MAX_SEARCH ? t : ""), { keep: true });
   const add = [...picked].filter((l) => !current.includes(l));
   const remove = current.filter((l) => !picked.has(l));
+  const changes = add.length + remove.length;
   const toggle = (n: string) => {
     const s = new Set(picked);
     if (s.has(n)) s.delete(n);
@@ -1261,7 +1267,7 @@ function LabelsDialog({ busy, r, current, onClose, onSave }: { r: ItemRef; curre
     <Dialog open title="Labels" onClose={onClose}>
       <div className="dialog-b">
         <SearchBox value={q} onChange={setQ} placeholder="搜尋 label" />
-        {v.error && <InlineError error={v.error} />}
+        <InlineError error={v.error} onRetry={v.reload} />
         <ul className="gl-pick">
           {current
             .filter((l) => !shown.some((x) => x.name === l))
@@ -1282,13 +1288,15 @@ function LabelsDialog({ busy, r, current, onClose, onSave }: { r: ItemRef; curre
             </li>
           ))}
         </ul>
+        {v.data !== null && !v.loading && shown.length === 0 && <p className="mute">{t === "" ? "這個專案沒有 label" : "沒有符合的 label"}</p>}
         {v.data?.more && <p className="dim">還有更多 label，以搜尋縮小</p>}
+        {changes > MAX_LABEL_CHANGES && <InlineError error={`一次最多改 ${MAX_LABEL_CHANGES} 個 (目前 ${changes} 個)`} />}
       </div>
       <div className="dialog-f">
         <Btn
           primary
           busy={busy}
-          disabled={add.length + remove.length === 0 || add.length + remove.length > 20}
+          disabled={changes === 0 || changes > MAX_LABEL_CHANGES}
           onClick={() =>
             void onSave(add, remove).then((ok) => {
               if (ok) onClose();
@@ -1425,7 +1433,7 @@ export function AssignDialog({ draft, onClose, onCreated }: { draft: MrDraft; on
   const agentList = useApi<AgentView[]>("/api/agents");
   const agents = (agentList.data ?? []).filter((a) => a.configured).map((a) => a.name);
   if (agentList.data === null && agentList.error === null) return null;
-  return <MrDialog initial={draft} agents={agents} onClose={onClose} onCreated={onCreated} startable />;
+  return <MrDialog initial={draft} agents={agents} agentsError={agentList.error} onAgentsRetry={agentList.reload} onClose={onClose} onCreated={onCreated} startable />;
 }
 
 /** 一列的新動態 (我的 GitLab、追蹤) */

@@ -169,3 +169,13 @@ test("用量分析：可勾選多個 session，合計只算勾選的；沒有符
   await page.getByRole("button", { name: "清除篩選" }).last().click();
   await expect(boxes).toHaveCount(n);
 });
+
+test("設定：登出其他 session 後顯示幾個", async ({ page, browser }) => {
+  const other = await browser.newPage();
+  await login(other);
+  await login(page);
+  await page.goto("/#/settings/webui");
+  await page.getByRole("button", { name: "登出其他 session" }).click();
+  await expect(page.locator(".toast-t")).toHaveText(/^已登出其他 \d+ 個 session$/);
+  await other.close();
+});

@@ -457,3 +457,42 @@ test("編輯標題與描述：改過後按 Esc 或取消先問，沒改直接關
   await ask.getByRole("button", { name: "放棄修改" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
+
+test("批次分派：讀不到 Agent 清單時說明原因並可重試", async ({ page }) => {
+  await page.route("**/api/gitlab/list?*", (r) => json(r, { items: [row(1)], page: 1, next_page: null }));
+  await login(page);
+  await page.goto("/#/gitlab");
+  let fail = true;
+  await page.route("**/api/agents", (r) => (fail ? json(r, { error: "core is not connected" }, 502) : r.continue()));
+  await page.getByRole("checkbox", { name: "選取 group/app!1" }).check();
+  await page.getByRole("button", { name: /^分派給 Agent/ }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("alert")).toContainText("讀不到 Agent 清單");
+  await expect(dialog.getByRole("button", { name: "分派", exact: true })).toBeDisabled();
+  fail = false;
+  await dialog.getByRole("button", { name: "重試" }).click();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "分派", exact: true })).toBeEnabled();
+});
+
+test("Labels：超過 20 個時說明原因，沒有符合與讀取失敗分開顯示", async ({ page }) => {
+  const s = await item(page);
+  const all = Array.from({ length: 25 }, (_, i) => ({ name: `label-${i}`, description: "", color: "#fff" }));
+  s.sections.labels = (u) => ({ items: all.filter((l) => l.name.includes(u.searchParams.get("search") ?? u.searchParams.get("q") ?? "")), more: false });
+  await login(page);
+  await page.goto("/#/gitlab?item=7!1");
+  await page.locator(".gl-attr").filter({ hasText: "Labels" }).getByRole("button", { name: "編輯" }).click();
+  const dialog = page.getByRole("dialog", { name: "Labels" });
+  const save = dialog.getByRole("button", { name: "儲存" });
+  await expect(dialog.getByRole("checkbox")).toHaveCount(25);
+  for (let i = 0; i < 20; i++) await dialog.getByRole("checkbox").nth(i).check();
+  await expect(save).toBeEnabled();
+  await dialog.getByRole("checkbox").nth(20).check();
+  await expect(save).toBeDisabled();
+  await expect(dialog.getByRole("alert")).toHaveText(/一次最多改 20 個 \(目前 21 個\)/);
+  await dialog.getByPlaceholder("搜尋 label").fill("zzz");
+  await expect(dialog.getByText("沒有符合的 label")).toBeVisible();
+  delete s.sections.labels;
+  await dialog.getByPlaceholder("搜尋 label").fill("label-1");
+  await expect(dialog.getByRole("button", { name: "重試" })).toBeVisible();
+});
