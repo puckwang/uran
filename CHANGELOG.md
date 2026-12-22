@@ -65,6 +65,8 @@
 - `uran config set` 對 `db`、`network`、`package` 等鍵說明該用的指令；`uran config get` 對打錯的鍵回 unknown key
 
 ### Fixed
+- WebUI 總覽的環境側邊欄在系統資料還沒讀到時不再寫「未建立」；容器狀態與 GitLab 操作改為中文
+- WebUI 總覽的待核准不屬於任務時連到核准頁，不再連到不存在的任務 #0
 - WebUI 的網路白名單、立即開始與對話的常見拒絕訊息改為中文，並說明下一步
 - WebUI 的對話框在詢問放棄後馬上再按 Esc，偶爾沒有再問
 - `engine = auto` 時沿用上次啟動的容器引擎，不再因 Podman 後來啟動而在另一個引擎多啟動一份服務；引擎改變時重啟 daemon
