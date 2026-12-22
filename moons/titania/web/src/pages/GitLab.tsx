@@ -74,7 +74,7 @@ import { useServerDraft } from "../lib/serverDraft";
 import { useAction, useApi, useBusy, useReloadOn, type ApiState } from "../lib/useApi";
 import { accPage, accRows, useDebounced, type PageAcc } from "../lib/paging";
 import { createdLink, createdText, MrDialog, type MrDraft } from "./Tasks";
-import { chatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
+import { chatDraft, setChatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { gitlabView, lastAssigned } from "../lib/prefs";
 import { checkGitlabTitle, checkNoteBody, checkTaskBody, nfc } from "../lib/validate";
 import { AgentAvatar } from "../components/AgentAvatar";
@@ -1121,7 +1121,11 @@ const draftKey = (r: ItemRef, thread = "") => `gitlab ${r.kind} ${r.project} ${r
 function Composer({ draft, onSend, busy, locked, reply = false }: { draft: string; onSend: (body: string, internal: boolean) => Promise<boolean>; busy: boolean; locked: boolean; reply?: boolean }) {
   const [text, onText] = useChatDraft(draft);
   const [error, setError] = useState<string | null>(null);
-  const [internal, setInternal] = useState(false);
+  // 「internal note」與文字一起保留：換項目再回來、送出失敗還原時不會變成公開留言
+  const flag = `${draft} internal`;
+  const [mark, setMark] = useChatDraft(flag);
+  const internal = mark !== "";
+  const setInternal = (v: boolean) => setMark(v ? "1" : "");
   const [preview, setPreview] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -1133,7 +1137,12 @@ function Composer({ draft, onSend, busy, locked, reply = false }: { draft: strin
     // 先清空，等待期間可以接著打；失敗時還原 (同對話的輸入框)
     const restore = takeChatDraft(draft);
     setPreview(false);
-    if (!(await onSend(body, internal))) restore();
+    const sent = await onSend(body, internal);
+    if (!sent) restore();
+    // 送出後清除勾選 (等待期間又打的字留著原本的勾選)；失敗時還原的文字含 internal 的內容，一定勾回來 (期間登出時文字已清除，不還原)
+    const rest = chatDraft(draft) !== "";
+    if (sent && !rest) setChatDraft(flag, "");
+    if (!sent && internal && rest) setChatDraft(flag, "1");
   };
   return (
     <form className="gl-compose" onSubmit={(e) => void submit(e)} noValidate>

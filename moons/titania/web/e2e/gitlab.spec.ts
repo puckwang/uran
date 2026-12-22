@@ -526,6 +526,7 @@ test("☆：以鍵盤切換後焦點留在按鈕；清單的時間每分鐘前�
 });
 
 test("指派給 Agent：讀取清單時就開啟，焦點在 Agent，預設立即開始並記住上次選的 Agent", async ({ page, request }) => {
+  await request.get("/__e2e/queue?agents=reviewer");
   await login(page);
   await item(page);
   await open(page);
@@ -659,7 +660,8 @@ test("Issue 設為機密後關閉面板、重讀清單並通知", async ({ page 
   expect(s.gets.length).toBe(gets);
 });
 
-test("指派給 Agent：已有進行中的任務時說明並附連結，不另建立", async ({ page }) => {
+test("指派給 Agent：已有進行中的任務時說明並附連結，不另建立", async ({ page, request }) => {
+  await request.get("/__e2e/queue?agents=reviewer");
   await login(page);
   await item(page);
   await page.route("**/api/tasks/mr", (r) => json(r, { error: "task 12 is already open for this merge request" }, 409));
@@ -804,4 +806,59 @@ test("排隊中的任務已指派：開始時固定為那個 Agent", async ({ pa
   const dlg = page.getByRole("dialog");
   await expect(dlg).toContainText("reviewer");
   await expect(dlg.getByRole("combobox", { name: "Agent" })).toHaveCount(0);
+});
+
+test("留言：internal note 的勾選與草稿一起保留；送出失敗也還原，成功後清除", async ({ page }) => {
+  await login(page);
+  const s = await item(page);
+  const d = await open(page);
+  const internal = d.getByRole("checkbox", { name: "internal note" });
+  await d.locator("textarea").last().fill("內部討論");
+  await internal.check();
+  // 換頁再回來
+  await page.goto("/#/tasks");
+  await expect(d).toHaveCount(0);
+  await open(page);
+  await expect(d.locator("textarea").last()).toHaveValue("內部討論");
+  await expect(internal).toBeChecked();
+  // 送出失敗；等待期間取消勾選、又打了字，還原的文字仍是 internal
+  const g = gate();
+  await page.route("**/api/gitlab/update", async (r) => {
+    await g.p;
+    return json(r, { error: "oberon is not connected" }, 409);
+  });
+  await d.getByRole("button", { name: "留言", exact: true }).click();
+  await internal.uncheck();
+  await d.locator("textarea").last().fill("再一句");
+  g.done();
+  await expect(d.locator("textarea").last()).toHaveValue("內部討論\n再一句");
+  await expect(internal).toBeChecked();
+  await page.unroute("**/api/gitlab/update");
+  await page.route("**/api/gitlab/update", (r) => {
+    s.updates.push(r.request().postDataJSON() as Record<string, unknown>);
+    return json(r, {});
+  });
+  await d.getByRole("button", { name: "留言", exact: true }).click();
+  await expect(d.locator("textarea").last()).toHaveValue("");
+  await expect(internal).not.toBeChecked();
+  expect(s.updates).toMatchObject([{ action: "comment", internal: true }]);
+});
+
+test("詳細：重讀到新的狀態時再記下已開啟，內容沒變時不重送", async ({ page }) => {
+  await login(page);
+  const s = await item(page);
+  let seen = 0;
+  await page.route("**/api/gitlab/seen", (r) => {
+    seen += 1;
+    return json(r, {});
+  });
+  const d = await open(page);
+  await expect.poll(() => seen).toBe(1);
+  const reload = d.getByRole("button", { name: "重新整理" });
+  const reads = s.gets.filter((x) => x === "overview").length;
+  await reload.click();
+  await expect.poll(() => s.gets.filter((x) => x === "overview").length).toBe(reads + 1);
+  s.sections.overview = () => overview({ user_notes_count: 3 });
+  await reload.click();
+  await expect.poll(() => seen).toBe(2);
 });

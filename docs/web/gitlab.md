@@ -101,7 +101,7 @@ sequenceDiagram
 
 | 操作 | MR | Issue | 確認 |
 |---|---|---|---|
-| 留言、回覆討論串 (可選 internal note) | ✓ | ✓ | |
+| 留言 (可選 internal note)、回覆討論串 | ✓ | ✓ | |
 | 解決、重新開啟討論串 | ✓ | — | |
 | label 的新增、移除 (只能選專案已有的 label) | ✓ | ✓ | |
 | reviewer | ✓ | — | |
