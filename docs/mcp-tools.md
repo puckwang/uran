@@ -266,6 +266,7 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - 別的 agent 持有的 MR 回報持有者；指定給別的 agent 的回報是誰，不接手
     - 由你指定的 MR 延伸的，新的任務同樣算你指定的 (沒有觸發者)
     - 直接接手時，沒開[任務佇列](tasks.md#任務佇列)的 Agent 不能接已在佇列、未指派的任務
+    - 處理途中任務被轉移或取消時停止，其餘的 MR 標為 `failed`
     - 開關：`review_mr`
     - 核准：有 MR 不能直接接手時
         - `gitlab.approval` 設為 `auto` 也要
