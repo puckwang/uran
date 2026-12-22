@@ -52,6 +52,7 @@
 - 用量回報：一回合用了多個 model 時 token 各記到自己的 model，不再全部算最後一個；同一則訊息跨兩次回報不再重複計；tool 輸入或回應超過 1 MiB 時不再漏計
 - 權限模式「通知」：hook 送出的指令與路徑被誤換成空白，通知比對不到規則
 - 稽核的 hook：tool 輸入或回應超過 1 MiB 時不再漏記或誤記成拒絕
+- `uran-bg`：不同 Environment 的同名工作不再互相覆蓋而停不掉；容器重啟後 pid 被重用時不再誤判為執行中、誤停別的程式
 - `uran claude add <資料夾>`：略過 `.git`、`.hg`、`.svn`，git repo 內的 skill 不再因 `.git/index` 非 UTF-8 而失敗
 - `uran claude add gitlab:`：資料夾的檔案與子資料夾合計超過 499 個時錯誤「too many entries (max 499)」；改為最多讀 3000 個項目 (檔案上限仍為 1024)
 - WebUI「指派給 Agent」勾「建立後立即開始」時錯誤「task N is not waiting in the queue」：任務建立後要先向 GitLab 確認，改為排入分派佇列，確認後自動開始；保留中的任務按「立即開始」時說明在等什麼
