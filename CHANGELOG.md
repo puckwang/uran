@@ -12,6 +12,8 @@
 - WebUI 的 GitLab 卡片與詳細可用 ☆ 追蹤；Pipelines 分頁可重新整理
 - `uran task show <id>`：任務的內文、結果與最近的事件
 - `uran audit --section requests --json` 的 `requests_total`：區間內全部 API 請求的金額與 token 合計，不受 `--limit` 限制
+- `uran agent <名稱> --parallel`、`--subagent-model`、`--compact`
+- `uran forward --env <名稱>`：轉送其他 Environment 的容器
 
 ### Changed
 - 設定值不合格時的錯誤說明規則，清單類的設定指出是哪一項
@@ -41,6 +43,8 @@
 - `uran env set` 說明何時生效；Environment 不能改名或刪除時列出要執行的指令
 - `uran claude update` 在來源沒有變更時直接結束，不再要求確認
 - WebUI 的永久轉送還沒開始時顯示原因 (例如主機 port 被其他程式占用)，`daemon.log` 不再每 30 秒重複記錄
+- `uran forward` 的容器 port 沒有程式 listen 時印出提示
+- 批次分派的任務約 30 分鐘仍開始不了而移出佇列時，WebUI 發通知並附上原因
 
 ### Fixed
 - 任務與事件累積很多後，每 30 秒的 GitLab 通知檢查、WebUI 的鈴鐺與近期事件、push 不再愈來愈慢；讀核准清單不再等其他寫入 (`database is locked`)

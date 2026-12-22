@@ -81,10 +81,12 @@ uran repo remove main gitlab/g/p/-/mr-3/repo     # 刪除登記 (也接受 /work
 ```sh
 uran forward 3000          # http://127.0.0.1:3000 → 容器內的 3000
 uran forward 5173 8080     # http://127.0.0.1:8080 → 容器內的 5173
+uran forward 5173 --env frontend   # Environment frontend 的容器
 ```
 
-- **運作方式**：在主機監聽 `127.0.0.1`，接到 default Environment 容器內的 `127.0.0.1:<port>`，連不上時改連 `[::1]:<port>` (只聽 IPv6 loopback 的 dev server)
-    - 其他 Environment 的容器用 [WebUI 的轉送](../web/screens.md)
+- **運作方式**：在主機監聽 `127.0.0.1`，接到 Environment (`--env`，預設 `default`) 容器內的 `127.0.0.1:<port>`，連不上時改連 `[::1]:<port>` (只聽 IPv6 loopback 的 dev server)
+    - 容器要在執行；轉送期間不因閒置停止
+    - 容器內沒有程式 listen 這個 port 時印出一次提示
     - 容器網路不變：agents 仍是 internal、不發佈 port
 - **主機 port**：預設同容器 port
     - 1024 以上

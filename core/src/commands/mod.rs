@@ -392,13 +392,19 @@ pub fn run(command: Command) -> Result<ExitCode> {
             modes,
             thread_depth,
             effort,
+            parallel,
+            subagent_model,
+            compact,
             ..
         } if model.is_some()
             || permission_mode.is_some()
             || coordinate.is_some()
             || modes.is_some()
             || thread_depth.is_some()
-            || effort.is_some() =>
+            || effort.is_some()
+            || parallel.is_some()
+            || subagent_model.is_some()
+            || compact.is_some() =>
         {
             agent::set_cli(
                 &mut ctx,
@@ -410,6 +416,9 @@ pub fn run(command: Command) -> Result<ExitCode> {
                     modes: modes.as_deref(),
                     thread_depth,
                     effort: effort.as_deref(),
+                    parallel,
+                    subagent_model: subagent_model.as_deref(),
+                    compact: compact.map(|c| c == "on"),
                 },
             )
         }
@@ -417,7 +426,8 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Forward {
             container_port,
             host_port,
-        } => return forward::run(&ctx, container_port, host_port),
+            env,
+        } => return forward::run(&ctx, &env, container_port, host_port),
         Command::Status => services::status(&ctx),
         Command::Task { cmd } => task::run(&ctx, cmd),
         Command::Approval { cmd } => task::approval(&ctx, cmd),

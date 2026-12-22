@@ -74,7 +74,11 @@
     - 稽核 `agents` `set`，變大時記 `loosening`
 - `uran agent <名稱> --effort <值>`：設定 [`effort`](../configuration.md#agents名稱)：`low`、`medium`、`high`、`xhigh`、`max`；`default` 清除
     - 下一個 session 或回合生效；稽核 `agents` `set`
-- `--model`、`--permission-mode`、`--modes`、`--coordinate`、`--thread-depth`、`--effort` 可一起用，沒有設定的名稱自動建立 Agent
+- `uran agent <名稱> --parallel <N>`：設定同時執行的任務回合上限 ([`parallel`](../configuration.md#agents名稱))，1..=8
+- `uran agent <名稱> --subagent-model <模型>`：設定 Agent 自己開的 subagent 的 [`subagent_model`](../configuration.md#agents名稱)；`default` 清除
+- `uran agent <名稱> --compact on|off`：自動壓縮 context ([`compact`](../configuration.md#agents名稱))
+- `--model`、`--permission-mode`、`--modes`、`--coordinate`、`--thread-depth`、`--effort`、`--parallel`、`--subagent-model`、`--compact` 可一起用，沒有設定的名稱自動建立 Agent
+    - `compact_tokens`、`context_1m`、`read_gate`、`approves`、`disabled_tools`、`icon` 只能在 WebUI 的 Agent 頁修改 (部分欄位 Agent 可用 [`tune_self`](../mcp-tools.md#用量與自我調整) 調整)
 - `uran agent <名稱> --permission-mode <mode>`：設定 Agent 的 [`permission_mode`](../configuration.md#agents名稱)：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`；`inherit` 清除
     - 不接受 `bypassPermissions`；下一個 session 生效
     - 稽核 `agents` `set`，改成較寬鬆的 mode 時記 `loosening`
@@ -83,7 +87,7 @@
 - `uran agent --edit-claude [--no-ask]`：在編輯容器內修改所有 agent 共用的 Claude 設定 `~/.uran/claude/`
     - 確認差異後套用
     - [說明](../claude-settings.md#uran-agent---edit-claude)
-- `uran forward <容器 port> [主機 port]`：把 default Environment 的 agent 容器內的服務轉送到主機 `127.0.0.1`
+- `uran forward <容器 port> [主機 port] [--env <名稱>]`：把 Environment (預設 `default`) 的 agent 容器內的服務轉送到主機 `127.0.0.1`
     - [說明](agents.md#uran-forward)
 - `uran env list|add|remove|rename|set|assign`、`claude <名稱> show|edit|stop|review`：Environment：agent 容器、網域與套件白名單、生命週期、Claude 設定
     - [說明](agents.md#uran-env)

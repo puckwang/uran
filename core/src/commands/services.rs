@@ -1212,7 +1212,7 @@ fn in_use(ctx: &Context, env: &str, e: &crate::agents::EnvironmentConfig) -> boo
     !e.forwards.is_empty()
         || agent::live_session_list(&state).iter().any(|s| s.environment == env)
         || super::web_agents::forwarded_environments().iter().any(|f| f == env)
-        || (env == crate::agents::DEFAULT_ENV && super::forward::running(&state))
+        || super::forward::running(&state, env)
 }
 
 /// 是否要 `compose up`，以及是否強制重建 (`Some(force)`)：
@@ -2030,7 +2030,7 @@ mod tests {
         assert!(in_use(&ctx, "idle-a", &e));
         assert!(!in_use(&ctx, "idle-b", &e));
         std::fs::remove_file(session).unwrap();
-        // `uran forward` 的紀錄：只算 default；程序已不在的不算 (並清除)
+        // `uran forward` 的紀錄：內容是 Environment (空的為 default)；程序已不在的不算 (並清除)
         std::fs::create_dir_all(state.join("forwards")).unwrap();
         std::fs::write(state.join("forwards/4194300"), "").unwrap();
         assert!(!in_use(&ctx, "default", &e));
@@ -2038,6 +2038,9 @@ mod tests {
         std::fs::write(state.join("forwards").join(std::process::id().to_string()), "").unwrap();
         assert!(in_use(&ctx, "default", &e));
         assert!(!in_use(&ctx, "idle-a", &e));
+        std::fs::write(state.join("forwards").join(std::process::id().to_string()), "idle-a").unwrap();
+        assert!(in_use(&ctx, "idle-a", &e));
+        assert!(!in_use(&ctx, "default", &e) && !in_use(&ctx, "idle-b", &e));
     }
 
     /// Environment `idle-a`、`idle-b` (lifecycle 預設 idle)
