@@ -52,7 +52,7 @@ prospero report [--since today|week|all|YYYY-MM-DD] [--until YYYY-MM-DD] [--tz +
 | `--limit` | `20` | 每個列表的筆數，1–10000 |
 | `--json` | 關 | 改輸出 JSON |
 | `--worker-stdin` | 關 | 由 stdin 讀 worker 稽核 JSONL |
-| | | 目前 uran 不傳入 |
+| | | 目前 uran 不傳入；沒有傳入時，表格不列 worker 的摘要與段落 (`--json` 的欄位不變) |
 | `--worker-unreadable` | 關 | 摘要標示「worker (未讀取)」 |
 
 `--json` 的 `packages.downloaded` 列出完整送達的下載 (失敗的在 `packages.failed`，沒有時間與來源)，依次數排序，最多 `--limit` 筆：

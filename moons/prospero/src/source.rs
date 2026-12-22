@@ -105,6 +105,8 @@ pub struct Data {
     pub egress: Vec<Egress>,
     pub packages: Vec<Package>,
     pub worker: Vec<WorkerEvent>,
+    /// 有沒有傳入 worker 稽核：沒有時報表不列 worker (0 筆會被當成沒有任務)
+    pub worker_read: bool,
     pub unparsed: usize,
     /// 目錄不存在的來源 (報表明示，不當作「沒有紀錄」)。
     pub missing: Vec<String>,

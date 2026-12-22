@@ -333,7 +333,10 @@ fn report_stdin(root: &Path, args: &[&str], stdin: &[u8]) -> Output {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    // 不帶 --worker-stdin 時 prospero 不讀 stdin，可能已結束
+    if let Err(e) = child.stdin.take().unwrap().write_all(stdin) {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+    }
     child.wait_with_output().unwrap()
 }
 
@@ -364,13 +367,9 @@ fn worker_audit_from_stdin() {
     assert!(out.contains("| gl1-m2-1 | 1!2 | failed | 逾時 \\| x |"), "{out}");
     // fixture 本身有 1 筆無法解析，加上偽造 source 的 1 行
     assert!(out.contains("| 無法解析的紀錄 | 2 |"), "{out}");
-    // 沒有 --worker-stdin 時不讀 stdin
-    let out = text(&report_stdin(
-        tmp.path(),
-        &["--since", "all", "--section", "summary"],
-        input.as_bytes(),
-    ));
-    assert!(out.contains("| worker job | 0 (失敗 0) |"), "{out}");
+    // 沒有 --worker-stdin 時不讀 stdin，也不列 worker：0 會被當成沒有任務
+    let out = text(&report_stdin(tmp.path(), &["--since", "all"], input.as_bytes()));
+    assert!(!out.contains("worker") && out.contains("## 摘要"), "{out}");
     // uran 讀不到 worker 稽核時明示
     let out = text(&report_stdin(
         tmp.path(),
