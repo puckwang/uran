@@ -1,6 +1,6 @@
 // 用量分析頁的計算 (純函式，方便測試)
 
-import type { TokenCounts, TraceView, UsageSession, UsageView } from "../api/types";
+import type { TokenCounts, TraceView, UsageSession, UsageStatsView } from "../api/types";
 
 export const ZERO: TokenCounts = { input: 0, output: 0, cache_read: 0, cache_creation: 0, cache_creation_1h: 0 };
 
@@ -57,8 +57,8 @@ export function filterSessions(list: readonly UsageSession[], f: { agent: string
 }
 
 /** 依模型彙總篩選後的 session (依金額由高到低)；session 只記最後用的模型，用過多個模型的整段算在它 */
-export function modelTotals(list: readonly UsageSession[]): UsageView["models"] {
-  const by = new Map<string, UsageView["models"][number]>();
+export function modelTotals(list: readonly UsageSession[]): UsageStatsView["models"] {
+  const by = new Map<string, UsageStatsView["models"][number]>();
   for (const s of list) {
     const model = s.model ?? "";
     const m = by.get(model) ?? { model, tokens: ZERO, cost_micro_usd: 0 };

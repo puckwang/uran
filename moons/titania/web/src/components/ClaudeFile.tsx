@@ -7,6 +7,7 @@ import type { ClaudeSaved, ClaudeUserFile } from "../api/types";
 import { checkSettingsJson } from "../lib/fields";
 import { useUnsavedDraft } from "../lib/unsaved";
 import { useAction } from "../lib/useApi";
+import { nfc } from "../lib/validate";
 import { Confirm } from "./ui";
 
 export const FILE_TITLE: Record<ClaudeUserFile, string> = { memory: "CLAUDE.md", settings: "settings.json", statusline: "Status line" };
@@ -28,9 +29,10 @@ export function useClaudeFile({ file, text, path, extra, onSaved }: { file: Clau
     const local = file === "settings" ? checkSettingsJson(draft) : null;
     setErr(local);
     if (local) return false;
+    const sent = nfc(draft);
     let r: ClaudeSaved | null = null;
     const ok = await act.run(async () => {
-      r = await api<ClaudeSaved>(path, { method: "POST", body: { ...extra, file, text: draft, ...(confirmed ? { confirmed: true } : {}) } });
+      r = await api<ClaudeSaved>(path, { method: "POST", body: { ...extra, file, text: sent, ...(confirmed ? { confirmed: true } : {}) } });
     });
     const res = r as ClaudeSaved | null;
     if (!ok || res === null) return false;
@@ -40,6 +42,7 @@ export function useClaudeFile({ file, text, path, extra, onSaved }: { file: Clau
     }
     if (res.saved) {
       stored();
+      if (sent !== draft) setDraft((d) => (d === draft ? sent : d));
       act.setNotice(`已儲存 ${FILE_TITLE[file]}`);
       onSaved();
       return true;

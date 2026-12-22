@@ -420,7 +420,7 @@ test("回覆的審查：markdown 的安全預覽 (HTML、圖片、非 https 的�
   await card.getByRole("button", { name: "審查並核准" }).click();
   const dlg = page.getByRole("dialog", { name: "審查回覆" });
   const preview = dlg.locator(".reply-preview");
-  await expect(preview.locator("h2")).toHaveText("修改建議");
+  await expect(preview.locator("h4.md-h2")).toHaveText("修改建議");
   await expect(preview.locator("strong")).toHaveText("請補上測試");
   // 連結只有 https 的兩個：文件，與圖片語法 (image 規則關閉，剩下 `!` 與 https 的連結，不載入圖片)
   await expect(preview.locator("a")).toHaveCount(2);
@@ -617,4 +617,17 @@ test("長標題以省略號截斷；任務面板的副標題一行；GitLab 分�
   await page.goto("/#/gitlab");
   const main = (await page.locator("#main").boundingBox())!;
   expect((await page.locator(".gl-pager .btn").first().boundingBox())!.x - main.x).toBeGreaterThanOrEqual(12);
+});
+
+test("桌面開啟任務面板：流程改三欄以下，內容不被切掉；來源與事件為中文", async ({ page }) => {
+  await login(page);
+  await page.setViewportSize({ width: 1366, height: 800 });
+  await page.goto("/#/tasks?id=12");
+  const blade = page.locator(".blade");
+  await expect(blade.locator(".tk-ev").first()).toHaveText("建立");
+  await expect(blade.locator(".kv dd").first()).toHaveText("GitLab");
+  const flow = page.getByRole("list", { name: "流程" });
+  const cells = await flow.locator("> li").evaluateAll((els) => els.map((e) => ({ x: Math.round(e.getBoundingClientRect().x), over: e.scrollWidth - e.clientWidth })));
+  expect(new Set(cells.map((c) => c.x)).size).toBeLessThanOrEqual(3);
+  for (const c of cells) expect(c.over).toBeLessThanOrEqual(0);
 });

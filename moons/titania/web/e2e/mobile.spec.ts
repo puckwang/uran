@@ -289,3 +289,64 @@ test("手機：ⓘ 按一下顯示完整的說明，不超出畫面；Esc 收起
   }
   await done();
 });
+
+test("更窄的手機：頂列不超出畫面，待核准為 99+ 時按鈕仍在畫面內", async ({ page }) => {
+  await page.request.get("/__e2e/approvals?many=120");
+  await login(page);
+  await expect(page.getByRole("banner")).toContainText("99+");
+  for (const w of [390, 375, 360, 320]) {
+    await page.setViewportSize({ width: w, height: 800 });
+    await noHScroll(page, String(w));
+    const user = (await page.locator(".hdr-user").boundingBox())!;
+    expect(user.x + user.width, String(w)).toBeLessThanOrEqual(w);
+    // 配額以外的按鈕維持 44px (320px 放不下，為 38px)
+    for (const b of await page.locator(".navtog, .hdr .menu-wrap > .hdr-btn, .hdr-user").all()) expect((await b.boundingBox())!.width, String(w)).toBeGreaterThanOrEqual(w === 320 ? 38 : 44);
+  }
+});
+
+test("手機的任務頁：流程收成一行摘要，按下展開；沒有對話欄，表格不比畫面寬", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/tasks");
+  const sum = page.getByRole("region", { name: "任務總覽" }).getByRole("button", { name: /佇列中/ });
+  const flow = page.getByRole("list", { name: "流程" });
+  await expect(sum).toHaveAttribute("aria-expanded", "false");
+  await expect(flow).toBeHidden();
+  await expect(page.locator("#main tbody tr").first()).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "對話" })).toBeHidden();
+  const wrap = page.locator("#main .tablewrap");
+  expect(await wrap.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+  // 清單有一半以上的畫面高
+  expect((await wrap.boundingBox())!.height).toBeGreaterThan(422);
+  await sum.click();
+  await expect(sum).toHaveAttribute("aria-expanded", "true");
+  await expect(flow).toBeVisible();
+  await done();
+});
+
+test("手機的用量趨勢圖：文字不跟著圖縮小", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/usage");
+  const label = page.locator(".us-trend text").first();
+  await expect(label).toBeVisible();
+  // 實際顯示的字級 = font-size × viewBox 的縮放
+  await expect
+    .poll(() => label.evaluate((t) => parseFloat(getComputedStyle(t).fontSize) * (t as unknown as SVGGraphicsElement).getScreenCTM()!.a))
+    .toBeGreaterThanOrEqual(9.5);
+});
+
+test.describe("觸控", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  test("Agent 回覆的複製鈕與第一行並排，不另外佔一列", async ({ page }) => {
+    const { main } = (await (await page.request.get("/__e2e/coordinator")).json()) as { main: number };
+    await login(page);
+    await page.goto(`/#/chats/${main}`);
+    const msg = page.locator(".ch-text").first();
+    const copy = msg.locator(".ch-copy");
+    await expect(copy).toBeVisible();
+    const [m, c, p] = [(await msg.boundingBox())!, (await copy.boundingBox())!, (await msg.locator("p").first().boundingBox())!];
+    expect(c.y - m.y).toBeLessThan(6);
+    expect(p.y - m.y).toBeLessThan(6);
+    expect(m.x + m.width - (c.x + c.width)).toBeLessThan(2);
+  });
+});

@@ -30,7 +30,7 @@ import type {
 } from "../api/types";
 import { Icon, type IconName } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
-import { Btn, Confirm, Dot, Dropdown, Ii, LoadBar, SearchBox, Tip, Txt, type Tone } from "../components/ui";
+import { Btn, Confirm, Dot, Dropdown, Ii, LoadBar, SearchBox, Tip, Txt, useInert, type Tone } from "../components/ui";
 import { actionLabel, firstLines } from "../lib/approvals";
 import {
   compact,
@@ -67,6 +67,8 @@ import { agentLabel } from "../lib/labels";
 import { clean } from "../lib/text";
 import { cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
 import { useApi, type useAction } from "../lib/useApi";
+import type { Verb } from "../lib/useDecide";
+import { useRowGuard } from "../lib/useRowGuard";
 import { allowFor, IDN_WARNING } from "./Audit";
 import type { ItemRef } from "../lib/gitlab";
 import type { BoardState } from "./BoardWidgets";
@@ -590,7 +592,31 @@ function TrendBars({ d, range }: { d: DashboardView; range: string }) {
   );
 }
 
-function ApprovalRow({ a, s, now }: { a: ApprovalView; s: Shared; now: number }) {
+/** 就地核准、拒絕的小按鈕；paused 時停用但保留焦點 */
+function ApprovalBtn({ verb, a, s, paused, disabled }: { verb: Verb; a: ApprovalView; s: Shared; paused: boolean; disabled: boolean }) {
+  const text = verb === "approve" ? "核准" : "拒絕";
+  const { inert, props } = useInert(paused || s.board.act.busy, disabled);
+  return (
+    <button {...props} type="button" className={verb === "approve" ? "apb ok" : "apb no"} aria-label={`${text} ${clean(a.agent)} 的 ${clean(actionLabel(a.action))}`} onClick={() => !inert && s.board.act.onDecide(a, verb)}>
+      {text}
+    </button>
+  );
+}
+
+/** 待核准的清單 (趨勢卡片)：處理完一筆後下一筆的按鈕暫停一下，焦點移到下一筆 */
+function ApprovalRows({ rows, s, now, more }: { rows: readonly ApprovalView[]; s: Shared; now: number; more: ReactNode }) {
+  const { paused, box } = useRowGuard(rows.map((a) => String(a.id)));
+  return (
+    <ul className="ov-aplist" aria-label="待核准" tabIndex={-1} {...box}>
+      {rows.map((a) => (
+        <ApprovalRow key={a.id} a={a} s={s} now={now} paused={paused} />
+      ))}
+      {more}
+    </ul>
+  );
+}
+
+function ApprovalRow({ a, s, now, paused }: { a: ApprovalView; s: Shared; now: number; paused: boolean }) {
   const waited = waitedMinutes(a.created, now);
   const late = waited !== null && waited >= s.layout.opts.overdueMin;
   const summary = firstLines(clean(a.summary), 1).head;
@@ -603,8 +629,8 @@ function ApprovalRow({ a, s, now }: { a: ApprovalView; s: Shared; now: number })
   };
   return (
     // 整列可點 (滑鼠)；鍵盤與螢幕閱讀器用動作名稱的連結 (列內有按鈕，列本身不做成按鈕)
-    <li className="ov-row" onClick={openTask}>
-      <span className="ov-model">
+    <li className="ov-row" onClick={openTask} data-row={a.id}>
+      <span className="ov-model" tabIndex={-1} data-row-focus="">
         {a.task_id !== null && a.task_id !== undefined ? (
           <a href={href({ page: "overview", task: a.task_id })} className="ov-row-a">
             <Txt value={actionLabel(a.action)} />
@@ -622,12 +648,8 @@ function ApprovalRow({ a, s, now }: { a: ApprovalView; s: Shared; now: number })
         </span>
       </span>
       {waited !== null && <span className={late ? "num c-bad nw" : "num dim nw"}>{waited < 1 ? "剛剛" : `等 ${formatDuration(waited * 60)}`}</span>}
-      <button type="button" className="apb ok" disabled={s.board.act.busy || expired} aria-label={`核准 ${clean(a.agent)} 的 ${clean(actionLabel(a.action))}`} onClick={() => s.board.act.onDecide(a, "approve")}>
-        核准
-      </button>
-      <button type="button" className="apb no" disabled={s.board.act.busy || expired} aria-label={`拒絕 ${clean(a.agent)} 的 ${clean(actionLabel(a.action))}`} onClick={() => s.board.act.onDecide(a, "deny")}>
-        拒絕
-      </button>
+      <ApprovalBtn verb="approve" a={a} s={s} paused={paused} disabled={expired} />
+      <ApprovalBtn verb="deny" a={a} s={s} paused={paused} disabled={expired} />
     </li>
   );
 }
@@ -671,18 +693,21 @@ export function TrendBody({ s, full }: { s: Shared; full: boolean }) {
         <span>現在</span>
       </div>
       {pending.length > 0 && (
-        <ul className="ov-aplist">
-          {(full ? pending : pending.slice(0, 4)).map((a) => (
-            <ApprovalRow key={a.id} a={a} s={s} now={now} />
-          ))}
-          {!full && pending.length > 4 && (
-            <li>
-              <button type="button" className="linkish" onClick={() => s.open({ kind: "widget", id: "trend" })}>
-                另有 {pending.length - 4} 筆待核准
-              </button>
-            </li>
-          )}
-        </ul>
+        <ApprovalRows
+          rows={full ? pending : pending.slice(0, 4)}
+          s={s}
+          now={now}
+          more={
+            !full &&
+            pending.length > 4 && (
+              <li>
+                <button type="button" className="linkish" onClick={() => s.open({ kind: "widget", id: "trend" })}>
+                  另有 {pending.length - 4} 筆待核准
+                </button>
+              </li>
+            )
+          }
+        />
       )}
     </>
   );

@@ -65,11 +65,14 @@ import { formatMs, query, shortTime } from "../lib/format";
 import { chatLabel } from "../lib/labels";
 import { chatGitlabBase, Markdown } from "../lib/markdown";
 import { projectsBySeq } from "../lib/gitlab";
+import { focusDone, shouldFocus } from "../lib/openFocus";
 import { APPROVAL_QUERY, go, href, SIDE_APPROVALS } from "../lib/router";
 import { Approvals } from "./Approvals";
 import { actionIcon, actionLabel, chatApprovals } from "../lib/approvals";
 import { setRootVar } from "../lib/rootVars";
+import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
+import { nfc } from "../lib/validate";
 import { useSeen } from "../lib/unread";
 import { modeTags } from "../lib/modes";
 import { useAgentModes } from "../lib/useAgentModes";
@@ -325,6 +328,7 @@ function SpawnedThread({ id, agent, link }: { id: string; agent: string; link: s
 /** 單一對話 (#/chats/<id>[?side=<Thread id>])：主對話開過 Thread 時，右邊為 Thread 面板或點選的 Thread (左右分割) */
 function ChatPage({ id, side }: { id: string; side: string | null }) {
   const [current, setCurrent] = useState<ChatView | null>(null);
+  usePageDetail(current ? clean(current.title) : "");
   // 主對話：開啟的是 Thread 時為其 parent；開啟的對話開過 Thread 時為它自己
   const boardMain = current ? (current.parent ?? ((current.threads ?? 0) > 0 ? current.id : null)) : null;
   const [boardPref, setBoardPref] = threadBoardShown.use();
@@ -339,6 +343,25 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
   }, [narrow, side]);
   const boardShown = !narrow && boardMain === id && side === null && boardVisible(boardPref, threads);
   const split = !narrow && (side !== null || boardShown);
+  // 右分割開關時，按下的連結跟著面板消失：開啟時焦點移到右分割的標題，關閉時回到對應的 Thread 卡片 (同 Blade)
+  const lastSide = useRef(side);
+  useEffect(() => {
+    const from = lastSide.current;
+    lastSide.current = side;
+    if (from === side || narrow) return;
+    const lost = document.activeElement === null || document.activeElement === document.body;
+    if (side !== null) {
+      // 頂列的核准按鈕留著焦點 (再按一次關閉)
+      if (lost || !document.activeElement?.closest(".hdr")) document.querySelector<HTMLElement>("#ch-side h2")?.focus({ preventScroll: true });
+      return;
+    }
+    if (!lost) return;
+    const link = CSS.escape(href({ page: "chats", id, side: from }));
+    for (const el of [`a.co-card[href="${link}"]`, `.ch-wrap a[href="${link}"]`, ".co-toggle", ".ch-body"]) {
+      const to = document.querySelector<HTMLElement>(el);
+      if (to) return to.focus();
+    }
+  }, [side, narrow, id]);
   const sideOf = boardMain === id ? (t: string) => href({ page: "chats", id, side: t }) : undefined;
   return (
     <ThreadsOf.Provider value={threads}>
@@ -365,7 +388,9 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
                 <a className="icon-btn" href={href({ page: "chats", id })} aria-label="關閉右分割" title="關閉">
                   <Icon name="x" />
                 </a>
-                <h2 className="ch-title">核准</h2>
+                <h2 className="ch-title" tabIndex={-1}>
+                  核准
+                </h2>
               </div>
               <Approvals side />
             </section>
@@ -440,12 +465,13 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
   const [busy, setBusy] = useState(false);
   const mounted = useMounted();
   const submit = async () => {
-    const local = agent === "" ? "請選擇 Agent" : checkChatText(text);
+    const first = nfc(text);
+    const local = agent === "" ? "請選擇 Agent" : checkChatText(first);
     setErr(local);
     if (local || busy) return;
     setBusy(true);
     try {
-      const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, text } });
+      const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, text: first } });
       setText("");
       openStarted(r.id, mounted());
     } catch (x) {
@@ -532,6 +558,10 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
     setDoing("stop");
     void post("/api/chats/stop", { id }, "已停止這個回合");
   };
+  const reopen = () => {
+    setDoing("reopen");
+    void post("/api/chats/reopen", { id }, "已取消封存");
+  };
   const state = chat?.state ?? "";
   // 讀不到這段對話 (不存在、已刪除)：在內容區說明
   const missing = chat === null && ev.error !== null;
@@ -540,7 +570,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
     <section id={side ? "ch-side" : undefined} className={side ? "ch-main ch-side" : `ch-main cw-${width}`} aria-label={side ? "Thread" : "對話"}>
       <div className="ch-head">
         {lead}
-        {side ? <h2 className="ch-title">{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h2> : <h1 className="ch-title">{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h1>}
+        {side ? <h2 className="ch-title" tabIndex={-1}>{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h2> : <h1 className="ch-title">{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h1>}
         {chat && (
           <span className="ch-tags">
             <Dot tone={chatLabel(state).tone}>{chatLabel(state).text}</Dot>
@@ -610,7 +640,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
                     role="menuitem"
                     className="menu-item"
                     onClick={() => {
-                      close(false);
+                      close();
                       setRenaming(true);
                     }}
                   >
@@ -626,7 +656,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
                   role="menuitem"
                   className="menu-item"
                   onClick={() => {
-                    close(false);
+                    close();
                     setClosing(true);
                   }}
                 >
@@ -640,8 +670,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
                   className="menu-item"
                   onClick={() => {
                     close(true);
-                    setDoing("reopen");
-                    void post("/api/chats/reopen", { id }, "已取消封存");
+                    reopen();
                   }}
                 >
                   取消封存
@@ -669,13 +698,16 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
       }} onAnswer={(text) => {
         setDoing(null);
         setSent((n) => n + 1);
-        void post("/api/chats/send", { id, text });
+        void post("/api/chats/send", { id, text: nfc(text) });
       }} />
       )}
       {chat && (
         <SendBox
           key={id}
           chat={chat}
+          busy={act.busy}
+          reopening={doing === "reopen"}
+          onReopen={reopen}
           onSend={(text) => {
             setDoing(null);
             setSent((n) => n + 1);
@@ -759,25 +791,50 @@ function ChatApprovalBar({ chat }: { chat: ChatView }) {
 
 /** 下一句：回合結束時送出；回合進行中送出的排入 (回合結束後合併成下一個回合自動送出，送出前可取消)。
  *  Enter 送出、Shift+Enter 換行 */
-function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: string) => Promise<boolean>; onUnqueue: (id: number) => void }) {
+function SendBox({ chat, busy: acting, reopening, onSend, onUnqueue, onReopen }: { chat: ChatView; busy: boolean; reopening: boolean; onSend: (text: string) => Promise<boolean>; onUnqueue: (id: number) => void; onReopen: () => void }) {
   const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [opened] = useState(() => shouldFocus(chat.id));
+  useEffect(() => focusDone(chat.id), [chat.id]);
   const ok = canType(chat.state);
   const queued = chat.queued ?? [];
   const submit = async () => {
     if (!ok || busy) return;
-    const local = checkChatText(text);
+    const say = nfc(text);
+    const local = checkChatText(say);
     setErr(local);
     if (local) return;
     setBusy(true);
     // 先清空，等待期間可以接著打下一句；失敗時還原 (換到別的對話後才失敗也還原)
     const restore = takeChatDraft(chat.id);
-    if (!(await onSend(text))) restore();
+    if (!(await onSend(say))) restore();
     setBusy(false);
   };
+  // 剛取消封存：按鈕換成輸入框，焦點跟著移過去
+  const [reopened, setReopened] = useState(false);
+  if (canReopen(chat.state)) {
+    return (
+      <div className="ch-send">
+        <ChatApprovalBar chat={chat} />
+        <div className="ch-closed">
+          <span>對話已封存</span>
+          <Btn
+            busy={acting && reopening}
+            disabled={acting}
+            onClick={() => {
+              setReopened(true);
+              onReopen();
+            }}
+          >
+            取消封存
+          </Btn>
+        </div>
+      </div>
+    );
+  }
   const placeholder =
-    chat.state === "closed" ? "對話已封存，取消封存後可以送出" : canSend(chat.state) ? `回覆 ${clean(chat.agent)}` : ok ? "回合進行中：送出的訊息會在回合結束後送出" : "這個狀態不能送出";
+    canSend(chat.state) ? `回覆 ${clean(chat.agent)}` : ok ? "回合進行中：送出的訊息會在回合結束後送出" : "這個狀態不能送出";
   return (
     <div className="ch-send">
       <ChatApprovalBar chat={chat} />
@@ -805,6 +862,7 @@ function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: s
         disabled={!ok}
         busy={busy}
         error={err}
+        autoFocus={opened || reopened}
         tools={
           <>
             <AgentName name={chat.agent} />
@@ -1169,9 +1227,9 @@ function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit, answer
     case "text":
       return (
         <div className="ch-text">
+          <MsgCopy text={it.text} />
           <ReplyMarkdown text={it.text} seq={it.seq} />
           {it.truncated && <p className="dim">{TRUNCATED_MARK}</p>}
-          <MsgCopy text={it.text} />
         </div>
       );
     case "tool": {
@@ -1257,13 +1315,18 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
     setAnswer(grant ?? (allow ? "allow" : "deny"));
     onPermit(permit.request_id, allow, grant);
   };
+  // 按鈕隨回答消失：焦點留在這張卡片 (讀出結果)，下一個詢問就在後面
+  const card = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (answer !== null && st !== "ask" && (document.activeElement === null || document.activeElement === document.body)) card.current?.focus({ preventScroll: true });
+  }, [st]);
   const input = permit ? permitInput(permit) : shown(it.input, it.truncated);
   const truncated = permit ? permit.truncated : it.truncated;
   const tool = permit ? clean(permit.tool) : it.tool;
   // Write、Edit、Bash：檔案內容與指令以原本的換行顯示 (截斷的 JSON 解析不了，照原樣)
   const sections = truncated ? null : permitSections(tool, permit ? permit.input : it.input);
   return (
-    <section className={st === "ask" ? "ch-permit ask" : "ch-permit"} aria-label="權限詢問">
+    <section ref={card} tabIndex={-1} className={st === "ask" ? "ch-permit ask" : "ch-permit"} aria-label={st === "ask" ? "權限詢問" : `權限詢問：${PERMIT_TEXT[st].text}`}>
       <div className="ch-permit-h">
         <span>
           要執行 <strong>{permit ? clean(permit.tool) : it.tool}</strong> 嗎？

@@ -296,3 +296,104 @@ test("卡片：某一頁讀取失敗時可重試；重新整理從第一頁重�
   await cards.first().getByRole("button", { name: "追蹤", exact: true }).click();
   await expect(cards.first().getByRole("button", { name: "取消追蹤" })).toBeVisible();
 });
+
+test("回覆：每一串各自的草稿、焦點進輸入框、展開狀態；內容不合格時說明原因，送出前轉成 NFC", async ({ page }) => {
+  await login(page);
+  const s = await item(page);
+  const d = await open(page);
+  const reply = (n: number) => d.locator(".gl-thread").nth(n).getByRole("button", { name: "回覆", exact: true }).first();
+  const text = d.getByRole("textbox", { name: "回覆內容" });
+  await reply(0).focus();
+  await expect(reply(0)).toHaveAttribute("aria-expanded", "false");
+  await page.keyboard.press("Enter");
+  await expect(text).toBeFocused();
+  await expect(reply(0)).toHaveAttribute("aria-expanded", "true");
+  await text.fill("第一串的草稿");
+  await reply(1).click();
+  await expect(text).toHaveValue("");
+  await text.fill("第二串的草稿");
+  await reply(0).click();
+  await expect(text).toHaveValue("第一串的草稿");
+  // 組合 emoji 含零寬字元：不送出，寫出原因
+  await text.fill("👩\u200d💻");
+  const send = d.locator(".gl-thread").first().locator("form").getByRole("button", { name: "回覆" });
+  await send.click();
+  await expect(d.getByRole("alert")).toHaveText("不可包含零寬字元");
+  expect(s.updates).toHaveLength(0);
+  await text.fill("cafe\u0301");
+  await send.focus();
+  await page.keyboard.press("Enter");
+  await expect(text).toHaveCount(0);
+  expect(s.updates[0]!.body).toBe("caf\u00e9");
+  // 送出後焦點回到「回覆」
+  await expect(reply(0)).toBeFocused();
+});
+
+test("已解決的討論：同一顆按鈕展開與收合，焦點不動", async ({ page }) => {
+  await login(page);
+  const s = await item(page);
+  s.sections.overview = () => overview({ discussions: [{ discussion_id: "d1", resolvable: true, resolved: true, notes: [note(1, "第一串")] }] });
+  const d = await open(page);
+  const fold = d.getByRole("button", { name: "已解決的討論 (1 則)" });
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  await fold.focus();
+  await page.keyboard.press("Enter");
+  await expect(d.getByText("第一串")).toBeVisible();
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
+  await expect(fold).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(d.getByText("第一串")).toHaveCount(0);
+});
+
+test("解決討論後收合，焦點在展開的按鈕", async ({ page }) => {
+  await login(page);
+  const s = await item(page);
+  let resolved = false;
+  s.sections.overview = () => overview({ discussions: [{ discussion_id: "d1", resolvable: true, resolved, notes: [note(1, "第一串")] }] });
+  const d = await open(page);
+  await d.getByRole("button", { name: "解決", exact: true }).focus();
+  resolved = true;
+  await page.keyboard.press("Enter");
+  await expect(d.getByRole("button", { name: "已解決的討論 (1 則)" })).toBeFocused();
+});
+
+test("編輯對話框：標題按 Enter 送出；描述超過 64 KiB 時說明原因", async ({ page }) => {
+  await login(page);
+  const s = await item(page);
+  const d = await open(page);
+  await d.getByRole("button", { name: "編輯標題與描述" }).click();
+  const dlg = page.getByRole("dialog", { name: "編輯標題與描述" });
+  await dlg.getByLabel("描述").fill("中".repeat(21846));
+  await expect(dlg.getByRole("alert")).toHaveText("不可超過 65536 bytes");
+  await expect(dlg.getByRole("button", { name: "儲存" })).toBeDisabled();
+  await dlg.getByLabel("描述").fill("說明");
+  await dlg.getByLabel("標題").fill("新的標題");
+  await page.keyboard.press("Enter");
+  await expect(dlg).toHaveCount(0);
+  expect(s.updates).toEqual([expect.objectContaining({ action: "edit", title: "新的標題" })]);
+  expect(s.updates[0]).not.toHaveProperty("description");
+});
+
+test("uran 分頁：待核准顯示中文名稱，連到核准頁的那一筆", async ({ page }) => {
+  await page.request.get("/__e2e/approvals?more=1");
+  await login(page);
+  const s = await item(page);
+  s.sections.uran = () => ({ tasks: [], approvals: [{ id: 13, action: "gitlab create_mr", summary: "open MR", agent: "main", task_id: 0, status: "pending", created: AT, expires: AT }] });
+  const d = await open(page);
+  await d.getByRole("tab", { name: "uran", exact: true }).click();
+  await expect(d.getByText("開 MR")).toBeVisible();
+  await d.getByRole("link", { name: "#13" }).click();
+  await expect(page.locator(".ap-card")).toHaveCount(1);
+  await expect(page.locator(".ap-card")).toContainText("開 MR");
+  await page.request.get("/__e2e/approvals?reset=1");
+});
+
+test("手機的詳細：分頁名稱在同一行，不折成直排", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await item(page);
+  await login(page);
+  const blade = await open(page);
+  const tabs = blade.locator(".gl-tabs .tab");
+  for (const t of await tabs.all()) expect((await t.boundingBox())!.height).toBeLessThan(48);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+});

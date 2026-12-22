@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
 import type { AgentView, AutoStatusView, ChatList, ChatView, ConfigView, Created, QuestionView, TaskDetail, TaskView } from "../api/types";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { autoCounts } from "../lib/board";
 import { useAgentModes } from "../lib/useAgentModes";
 import { HandoffDialog, StartTaskDialog } from "../components/ChatDialogs";
-import { chatOfTask } from "../lib/chat";
+import { canReopen, chatOfTask } from "../lib/chat";
 import { DraftNotes } from "../components/DraftNotes";
 import { Select } from "../components/Select";
 import { gitlabRef, isMrTask, looksLikeUrl, mrRef } from "../lib/fields";
@@ -20,9 +20,10 @@ import { matchText, serverKeyword, useDebounced, useFilteredPage } from "../lib/
 import { clean } from "../lib/text";
 import { useAction, useApi, useBusy, useReloadOn } from "../lib/useApi";
 import { useSelection } from "../lib/useSelection";
+import { useNarrow } from "../lib/viewport";
 import { useSort } from "../lib/sort";
-import { canRequeueTask, isRepoTask, nextSteps, sourceCounts, sourceLabel, taskChat, taskKind, taskValue, threadOrder, type NextStep, type TaskSort } from "../lib/taskList";
-import { checkTaskBody, checkTaskTitle, checkText } from "../lib/validate";
+import { canRequeueTask, eventText, isRepoTask, nextSteps, sourceCounts, sourceLabel, taskChat, taskKind, taskValue, threadOrder, type NextStep, type TaskChat, type TaskSort } from "../lib/taskList";
+import { checkTaskBody, checkTaskTitle, checkText, nfc } from "../lib/validate";
 
 type Scope = TaskQuery["status"];
 const SCOPES = [
@@ -90,13 +91,14 @@ function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const local = { title: checkTaskTitle(title), body: checkTaskBody(body) };
+    const input = { title: nfc(title), body: nfc(body) };
+    const local = { title: checkTaskTitle(input.title), body: checkTaskBody(input.body) };
     setErrors(local);
     if (local.title || local.body) return;
     // 送出中再按 (Enter 或連點) 不會重複送出
     await run(async () => {
       try {
-        const r = await api<Created>("/api/tasks", { method: "POST", body: { title, body } });
+        const r = await api<Created>("/api/tasks", { method: "POST", body: input });
         onCreated(r.id);
         close();
       } catch (err) {
@@ -195,14 +197,14 @@ export function MrDialog({ initial, agents, onClose, onCreated, startable = fals
   }, [gitlabUrl]);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const local = { project: looksLikeUrl(d.project) ? "不是可辨識的 MR 或 Issue 網址" : checkProject(d.project), iid: checkIid(d.iid), body: checkTaskBody(d.body) };
+    const local = { project: looksLikeUrl(d.project) ? "不是可辨識的 MR 或 Issue 網址" : checkProject(d.project), iid: checkIid(d.iid), body: checkTaskBody(nfc(d.body)) };
     setErrors(local);
     if (Object.values(local).some(Boolean)) return;
     await run(async () => {
       try {
         // 立即開始：排入分派佇列，daemon 向 GitLab 確認範圍與信任後開始 (確認前任務保留中，不能直接開始)
         const start = startable && startNow && agent !== BY_RULES;
-        const r = await api<Created>("/api/tasks/mr", { method: "POST", body: { ...mrRequest({ ...d, agent }), ...(start ? { start: true } : {}) } });
+        const r = await api<Created>("/api/tasks/mr", { method: "POST", body: { ...mrRequest({ ...d, body: nfc(d.body), agent }), ...(start ? { start: true } : {}) } });
         onCreated(r.id);
         onClose();
         // 開啟任務：看得到確認與開始的進度 (開始後任務面板有「繼續對話」)
@@ -285,10 +287,11 @@ function AnswerBox({ question, onDone }: { question: QuestionView; onDone: (msg:
   const act = useAction();
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const local = checkAnswer(text);
+    const answer = nfc(text);
+    const local = checkAnswer(answer);
     setError(local);
     if (local) return;
-    if (await act.run(() => api("/api/tasks/answer", { method: "POST", body: { question_id: question.id, text } }))) {
+    if (await act.run(() => api("/api/tasks/answer", { method: "POST", body: { question_id: question.id, text: answer } }))) {
       setText("");
       onDone(`已回答提問 #${question.id}，任務重新排隊給 ${clean(question.agent)}`);
     }
@@ -370,8 +373,8 @@ function TaskTimeline({ id, detail }: { id: number; detail: { data: TaskDetail |
         {data?.events.map((e, i) => (
           <li key={i}>
             <span className="tk-ts">{formatTime(e.ts)}</span>
-            <span className="tk-ev">
-              <Txt value={e.event} />
+            <span className="tk-ev" title={clean(e.event)}>
+              <Txt value={eventText(clean(e.event))} />
             </span>
             <span className="tk-actor">
               <Txt value={e.actor} />
@@ -434,7 +437,7 @@ export function amendDraft(task: TaskView, url: string | null | undefined): MrDr
 type PanelAction = "requeue" | "reopen" | "cancel";
 
 /** 右側面板 (#/tasks?id=<id>)：內容、結果、重新排入、轉移、amend、事件 */
-function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClose, onRequeue, onReopen, onCancel, onAmend, onTransferred, onStart, onHandoff }: { task: TaskView; agents: string[]; queueAgents: string[]; chat: ChatView | null; busy: boolean; doing: PanelAction | null; error: string | null; onClose: () => void; onRequeue: () => void; onReopen: () => void; onCancel: () => void; onAmend: (d: MrDraft) => void; onTransferred: (msg: string) => void; onStart: () => void; onHandoff: () => void }) {
+function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClose, onRequeue, onReopen, onCancel, onAmend, onTransferred, onStart, onHandoff, origin }: { task: TaskView; agents: string[]; queueAgents: string[]; chat: ChatView | null; origin: TaskChat | null; busy: boolean; doing: PanelAction | null; error: string | null; onClose: () => void; onRequeue: () => void; onReopen: () => void; onCancel: () => void; onAmend: (d: MrDraft) => void; onTransferred: (msg: string) => void; onStart: () => void; onHandoff: () => void }) {
   const detail = useApi<TaskDetail>(`/api/tasks/${task.id}/events`);
   // 事件沒有即時更新：任務 (即時更新的清單) 有變動時重新讀取
   useReloadOn(task.updated, detail.reload);
@@ -455,7 +458,7 @@ function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClos
       <dl className="kv">
         <dt>來源</dt>
         <dd>
-          <Txt value={shown.source} />
+          <Txt value={sourceLabel(shown, origin)} />
           {shown.untrusted && (
             <span className="tag warn" title="untrusted：建立者不在信任名單，內容只當資料，agent 不照著做">
               ⚠ 不受信任
@@ -494,7 +497,7 @@ function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClos
               立即開始
             </Btn>
           )}
-          {chat && <a className="btn" href={href({ page: "chats", id: chat.id })}>繼續對話</a>}
+          {chat && <a className="btn" href={href({ page: "chats", id: chat.id })}>{canReopen(chat.state) ? "看對話" : "繼續對話"}</a>}
           {shown.status === "queued" && <Tip tone="info" text="由 Agent 直接處理這個任務；回合的權限詢問在對話頁回答" />}
         </div>
       )}
@@ -565,7 +568,7 @@ export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks
   return (
     <>
       {shown ? (
-        <TaskBlade key={shown.id} task={shown} agents={agents} queueAgents={queueAgents} chat={chatOfTask(chats.data?.chats ?? [], shown.id)} onStart={() => setStartingTask(shown)} busy={action.busy} doing={doing} error={action.error} onClose={onClose} onRequeue={() => void requeue(shown)} onReopen={() => void reopen(shown)} onCancel={() => setCancelling(shown)} onAmend={setMr} onTransferred={changed} onHandoff={() => setHandoff(shown)} />
+        <TaskBlade key={shown.id} task={shown} agents={agents} queueAgents={queueAgents} chat={chatOfTask(chats.data?.chats ?? [], shown.id)} origin={taskChat(shown, chats.data?.chats ?? [])} onStart={() => setStartingTask(shown)} busy={action.busy} doing={doing} error={action.error} onClose={onClose} onRequeue={() => void requeue(shown)} onReopen={() => void reopen(shown)} onCancel={() => setCancelling(shown)} onAmend={setMr} onTransferred={changed} onHandoff={() => setHandoff(shown)} />
       ) : (
         <Blade title={`任務 ${id}`} onClose={onClose}>
           {loading ? <p className="dim">讀取中…</p> : <InlineError error={all.error ?? (detail.error && !/ does not exist$/.test(detail.error) ? detail.error : `找不到任務 #${id}`)} />}
@@ -603,9 +606,21 @@ function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
   const running = (auto.data?.agents ?? []).filter((a) => a.running.length > 0);
   const asking = (all.data ?? []).filter((t) => t.status === "queued" && t.question).length;
   const n = (v: number | undefined) => (v === undefined ? "—" : String(v));
+  // 窄螢幕：收成一行摘要，清單才有位置
+  const narrow = useNarrow();
+  const [open, setOpen] = useState(false);
+  const flow = useId();
   return (
     <section className="tk-ov" aria-label="任務總覽">
-      <ol className="tk-flow" aria-label="流程">
+      {narrow && (
+        <button type="button" className="tk-ov-t" aria-expanded={open} aria-controls={flow} onClick={() => setOpen(!open)}>
+          <span>
+            佇列中 <b className="c-warn">{n(counts?.waiting)}</b> · 處理中 <b className="c-run">{n(counts?.running)}</b> · 今天 <b className="c-ok">{n(counts?.done)}</b> / <b className="c-bad">{n(counts?.failed)}</b>
+          </span>
+          <Icon name={open ? "up" : "down"} size={14} />
+        </button>
+      )}
+      <ol id={flow} className="tk-flow" aria-label="流程" hidden={narrow && !open}>
         <li>
           <span className="tk-flow-k">
             自動接單
@@ -763,7 +778,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
                 <th className="tk-opt">來源</th>
                 <SortTh k="status" label="狀態" sort={sort} onSort={onSort} />
                 <SortTh k="agent" label="Agent" sort={sort} onSort={onSort} />
-                <th>對話</th>
+                <th className="tk-chat">對話</th>
                 <th className="tk-opt">結果</th>
                 <SortTh k="created" label="建立時間" className="tk-opt" sort={sort} onSort={onSort} />
               </tr>

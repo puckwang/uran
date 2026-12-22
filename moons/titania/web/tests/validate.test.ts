@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   checkAuditQuery,
   checkDomain,
+  checkNoteBody,
   checkPackage,
   checkPassword,
   checkTaskBody,
+  checkGitlabTitle,
   checkTaskTitle,
   checkUsername,
+  nfc,
 } from "../src/lib/validate";
 
 const ok = (v: string | null) => expect(v).toBeNull();
@@ -36,6 +39,9 @@ describe("任務", () => {
     ok(checkTaskTitle("😀".repeat(200)));
     bad(checkTaskTitle(""));
     bad(checkTaskTitle("字".repeat(201)));
+    ok(checkGitlabTitle("字".repeat(255)));
+    bad(checkGitlabTitle("字".repeat(256)));
+    bad(checkGitlabTitle(" "));
   });
 
   it("標題只有空白時拒絕 (與 proto 的 str::trim 相同)", () => {
@@ -159,5 +165,26 @@ describe("看不見的字元", () => {
       expect(checkTaskTitle(bad)).not.toBeNull();
     }
     expect(checkTaskTitle("\u2764\uFE0F")).toBeNull();
+  });
+});
+
+describe("GitLab 的留言與描述", () => {
+  it("上限以 UTF-8 bytes 計，可用換行與 tab，不可用零寬字元", () => {
+    ok(checkNoteBody(""));
+    ok(checkNoteBody("a\n\tb"));
+    ok(checkNoteBody("a".repeat(65536)));
+    // 21846 個中文字為 65538 bytes
+    bad(checkNoteBody("中".repeat(21846)));
+    bad(checkNoteBody("👩\u200d💻"));
+    bad(checkNoteBody("a\u202eb"));
+  });
+
+  it("送出前轉成 NFC 就通過檢查", () => {
+    for (const s of ["e\u0301", "\ufa0c", "\u1100\u1161"]) {
+      bad(checkTaskBody(s));
+      ok(checkTaskBody(nfc(s)));
+    }
+    // 不改其他字元：隱藏字元照樣擋下
+    bad(checkTaskBody(nfc("a\u200bb")));
   });
 });

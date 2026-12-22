@@ -120,20 +120,46 @@ export function Spinner({ size = 16 }: { size?: number }) {
   );
 }
 
+/**
+ * 送出中的按鈕：不設 disabled (瀏覽器會讓停用的元素失去焦點)，改用 aria-disabled 並忽略點擊；
+ * 完成後才變成停用的 (例如已沒有變更) 維持到焦點離開。
+ * 呼叫端在 onClick 先擋 `inert` (preventDefault：submit 按鈕與輸入框的 Enter 也不會再送出)
+ */
+export function useInert(busy: boolean, disabled = false) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const [held, setHeld] = useState(false);
+  if (busy && !held) setHeld(true);
+  useEffect(() => {
+    if (held && !busy && document.activeElement !== ref.current) setHeld(false);
+  }, [held, busy]);
+  const soft = busy || held;
+  const inert = busy || disabled;
+  return { inert, props: { ref, disabled: inert && !soft, "aria-disabled": (inert && soft) || undefined, onBlur: () => setHeld(false) } };
+}
+
 /** 操作列的按鈕；busy 時圖示換成轉圈並停用 */
 export function Cmd({ icon, label, onClick, disabled, busy = false, danger = false }: { icon: IconName; label: string; onClick?: () => void; disabled?: boolean; busy?: boolean; danger?: boolean }) {
+  const { inert, props } = useInert(busy, disabled);
   return (
-    <button type="button" className={danger ? "cmd danger" : "cmd"} onClick={onClick} disabled={disabled || busy} aria-busy={busy || undefined}>
+    <button {...props} type="button" className={danger ? "cmd danger" : "cmd"} onClick={() => !inert && onClick?.()} aria-busy={busy || undefined}>
       {busy ? <Spinner /> : <Icon name={icon} />}
       {label}
     </button>
   );
 }
 
-/** 一般按鈕 (`.btn`)；busy 時顯示轉圈並停用，防止重複送出 */
-export function Btn({ primary = false, success = false, busy = false, disabled, className, children, type = "button", ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean; success?: boolean; busy?: boolean }) {
+/** 一般按鈕 (`.btn`)；busy 時顯示轉圈並停用，防止重複送出；paused 為暫時停用 (保留焦點，不轉圈) */
+export function Btn({ primary = false, success = false, busy = false, paused = false, disabled, className, children, type = "button", onClick, ...rest }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onBlur"> & { primary?: boolean; success?: boolean; busy?: boolean; paused?: boolean }) {
+  const { inert, props } = useInert(busy || paused, disabled);
   return (
-    <button {...rest} type={type} className={["btn", primary ? "pri" : "", success ? "ok" : "", className ?? ""].filter(Boolean).join(" ")} disabled={disabled || busy} aria-busy={busy || undefined}>
+    <button
+      {...rest}
+      {...props}
+      type={type}
+      className={["btn", primary ? "pri" : "", success ? "ok" : "", className ?? ""].filter(Boolean).join(" ")}
+      onClick={(e) => (inert ? e.preventDefault() : onClick?.(e))}
+      aria-busy={busy || undefined}
+    >
       {busy && <Spinner />}
       {children}
     </button>
@@ -753,6 +779,8 @@ export function Dialog({ open, title, onClose, children, wide = false, full = fa
   const ref = useRef<HTMLDialogElement>(null);
   // 開啟它的元素：關閉後焦點回到這裡 (還在畫面上、焦點沒有被移到別處時)
   const opener = useRef<HTMLElement | null>(null);
+  // 瀏覽器自己關閉的次數 (連按兩次 Esc 時 cancel 擋不住)：呼叫端仍是 open (例如改過的內容先問) 就重新開啟
+  const [closed, setClosed] = useState(0);
   const restore = () => {
     const el = opener.current;
     opener.current = null;
@@ -774,7 +802,7 @@ export function Dialog({ open, title, onClose, children, wide = false, full = fa
       placeToasts(d);
       restore();
     }
-  }, [open]);
+  }, [open, closed]);
   // 卸載 (例如換頁) 時不會呼叫 close：浮動訊息的容器在這個對話框內時先移出 (其他對話框不動，避免移進正要移除的對話框)
   useLayoutEffect(() => {
     const d = ref.current;
@@ -787,10 +815,19 @@ export function Dialog({ open, title, onClose, children, wide = false, full = fa
       ref={ref}
       className={["dialog", wide ? "wide" : "", full ? "full" : ""].filter(Boolean).join(" ")}
       aria-label={title}
+      // Esc：只通知呼叫端，由 open 決定關不關 (檔案欄位的 cancel 不算)
+      onCancel={(e) => {
+        if (e.target !== e.currentTarget) return;
+        e.preventDefault();
+        onClose();
+      }}
       onClose={() => {
+        // open 改為 false 而關閉的，上面已處理
+        if (!open) return;
         if (ref.current) placeToasts(ref.current);
         onClose();
         restore();
+        setClosed((n) => n + 1);
       }}
     >
       {open && (

@@ -132,3 +132,51 @@ export function sourceCounts(tasks: readonly TaskView[], chats: readonly ChatVie
   }
   return out;
 }
+
+/** 任務事件 (core 的固定寫法 `<動作> <對象>`) 的動作 → 中文；較長的在前 */
+const EVENT_TEXT: readonly (readonly [string, string])[] = [
+  ["add thread", "開 Thread 任務"],
+  ["add", "建立"],
+  ["added", "建立"],
+  ["claim", "接手"],
+  ["claimed", "接手"],
+  ["assignee renamed", "Agent 改名"],
+  ["assign -", "取消指派"],
+  ["assign", "指派給"],
+  ["transfer", "轉移"],
+  ["requeue", "重新排入"],
+  ["reopen", "重新開啟"],
+  ["auto start", "自動開始"],
+  ["done", "完成"],
+  ["failed", "失敗"],
+  ["cancel", "取消"],
+  ["cancelled", "取消"],
+  ["close", "取消"],
+  ["ask_human", "提問"],
+  ["answer", "回答提問"],
+  ["approval_requested", "要求核准"],
+  ["approval_approved", "已核准"],
+  ["approval_denied", "已拒絕核准"],
+  ["approval_expired", "核准逾期"],
+  ["approval_revoked", "核准已撤銷"],
+  ["approval_used", "核准已使用"],
+  ["approval_failed", "核准後執行失敗"],
+  ["clone", "clone"],
+  ["push", "push"],
+  ["created mr", "開 MR"],
+  ["mr_update", "修改 MR"],
+  ["comment", "留言"],
+  ["reply_sending", "發出回覆"],
+  ["reply_sent", "回覆已發出"],
+  ["reply_failed", "回覆失敗"],
+];
+
+/** 事件的文字：動作換成中文，對象照原文；不認得的整句照原文 */
+export function eventText(event: string): string {
+  for (const [key, text] of EVENT_TEXT) {
+    if (!event.startsWith(key)) continue;
+    const rest = event.slice(key.length);
+    if (rest === "" || rest[0] === " " || rest[0] === ":") return text + rest;
+  }
+  return event;
+}

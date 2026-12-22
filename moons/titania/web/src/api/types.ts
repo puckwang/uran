@@ -1461,7 +1461,7 @@ export interface UsageSession {
   tool_failures: number;
 }
 
-export interface UsageView {
+export interface UsageStatsView {
   from_ms: number;
   bucket_ms: number;
   trend: TokenCounts[];

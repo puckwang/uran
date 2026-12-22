@@ -22,7 +22,9 @@ import { formatMs, formatNumber, query } from "../lib/format";
 import { agentLabel, chatLabel } from "../lib/labels";
 import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
 import { discardUnsaved, useUnsaved, useUnsavedDraft } from "../lib/unsaved";
+import { usePageDetail } from "../lib/pageTitle";
 import { useAction, useApi, useBusy } from "../lib/useApi";
+import { nfc } from "../lib/validate";
 import { clean } from "../lib/text";
 import { COORDINATE_HELP, coordinateOptions, MAX_COORDINATES } from "../lib/coordinate";
 import { APPROVABLE, depthHint, EFFORTS, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_LABEL, modeFields, modesDirty, modeState, type CoordScope, type ModeState } from "../lib/modes";
@@ -585,7 +587,7 @@ function AgentFile({ name, file, text, base, loaded, loadedAt, onSaved }: { name
             const local = file === "settings" ? checkSettingsJson(draft) : null;
             setErr(local);
             if (local === null) {
-              const sent = draft;
+              const sent = nfc(draft);
               void act
                 .run(async () => {
                   const saved = await api<AgentFileSaved>("/api/agents/file", { method: "POST", body: { name, file, text: sent, base: from.base } });
@@ -594,7 +596,7 @@ function AgentFile({ name, file, text, base, loaded, loadedAt, onSaved }: { name
                   setFrom({ text: saved.text, base: saved.sha256 });
                   // 存檔完成之前開始的讀取都可能是存檔前的內容：不比對，等存檔後的重新讀取
                   setSavedAt(performance.now());
-                  setDraft((d) => (d === sent ? saved.text : d));
+                  setDraft((d) => (d === draft ? saved.text : d));
                   setStale(false);
                 }, `已儲存 ${t.title}`)
                 .then((ok) => {
@@ -704,6 +706,7 @@ function HookUsageSection({ usage }: { usage: HookUsage }) {
 
 /** Agent 的詳細頁 (#/agents/<名稱>[?section=<區塊>])：左側選單切換區塊 (模式、執行、Context、Tool、Tool 權限、CLAUDE.md、用量、對話、Repository、程序) */
 export function AgentPage({ name, section: asked }: { name: string; section?: AgentSection }) {
+  usePageDetail(clean(name));
   const detail = useApi<AgentDetail>(`/api/agents/detail${query({ name })}`);
   const list = useApi<AgentView[]>("/api/agents", POLL);
   const usage = useApi<UsageView>("/api/agents/usage", POLL);

@@ -16,11 +16,12 @@ import { defaultHostPort, FORWARD_MAX, forwardable, forwardedFrom, forwardPeriod
 import { envContainerLabel } from "../lib/labels";
 import { go, href } from "../lib/router";
 import { splitList } from "../lib/settings";
+import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
 import { discardUnsaved, useUnsavedDraft } from "../lib/unsaved";
 import { useAction, useApi } from "../lib/useApi";
 import { EnvClaude } from "./EnvClaude";
-import { checkText } from "../lib/validate";
+import { checkText, nfc } from "../lib/validate";
 
 const REQUESTS = [
   { value: "approve", label: "建立核准" },
@@ -103,7 +104,7 @@ export function buildEnvironment(d: EnvDraft): { env: EnvironmentSave } | { erro
   put("name", checkName(d.name));
   const idleBad = checkRange(d.idle_minutes, 5, 1440) !== null;
   if (d.lifecycle === "idle") put("idle_minutes", idleBad ? "5 到 1440 分鐘" : null);
-  put("memory", checkText(d.memory.replace(/\t/g, " "), true));
+  put("memory", checkText(nfc(d.memory).replace(/\t/g, " "), true));
   if (Object.keys(errors).length > 0) return { errors };
   return {
     env: {
@@ -114,7 +115,7 @@ export function buildEnvironment(d: EnvDraft): { env: EnvironmentSave } | { erro
       package_requests: d.package_requests,
       lifecycle: d.lifecycle,
       idle_minutes: idleBad ? Number(NEW_ENV.idle_minutes) : Number(d.idle_minutes),
-      memory: d.memory,
+      memory: nfc(d.memory),
     },
   };
 }
@@ -175,14 +176,14 @@ function PortsTable({ env, ports, forwards, running, onAsk }: { env: string; por
                     {({ close }) => (
                       <>
                         <button type="button" role="menuitem" className="menu-item" aria-label={`暫時轉送 ${p.environment} 的 ${p.port}`} onClick={() => {
-                            close(false);
+                            close();
                             onAsk({ kind: "temporary", port: p });
                           }}
                         >
                           暫時轉送…
                         </button>
                         <button type="button" role="menuitem" className="menu-item" aria-label={`永久轉送 ${p.environment} 的 ${p.port}`} disabled={!permanentOk} title={permanentOk ? undefined : "永久轉送的主機 port 同容器的 port，要 1024 以上"} onClick={() => {
-                            close(false);
+                            close();
                             onAsk({ kind: "permanent", port: p });
                           }}
                         >
@@ -454,6 +455,7 @@ export function EnvironmentPage({ name }: { name: string | null }) {
   const current = name === null ? null : (list.data?.find((e) => e.name === name) ?? null);
   const missing = name !== null && list.data !== null && current === null;
   const title = name === null ? "新增環境" : clean(name);
+  usePageDetail(title);
   return (
     <div className="page">
       <DetailTitle icon="box" parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "環境", href: LIST }]} title={title} />

@@ -15,6 +15,7 @@ import { MARKET_STATUS, marketSourceError, nameError, shortSource, updateDraft, 
 import { go, href } from "../lib/router";
 import { formatBytes } from "../lib/usage";
 import { useAction, useApi } from "../lib/useApi";
+import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
 
 const NOTE: Record<AgentFileKind, string> = {
@@ -389,6 +390,7 @@ export function ClaudeSettings() {
 /** 設定 → Claude → CLAUDE.md、settings.json 或 status line (整頁編輯) */
 export function ClaudeFilePage({ file }: { file: ClaudeUserFile }) {
   const { data, error, reload } = useApi<ClaudeView>("/api/settings/claude");
+  usePageDetail(FILE_TITLE[file]);
   return (
     <div className="page">
       <DetailTitle icon="gear" parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "Claude", href: BACK }]} title={FILE_TITLE[file]} />

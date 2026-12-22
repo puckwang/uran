@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { TokenCounts, TraceView, UsageSessionView, UsageView } from "../api/types";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { TokenCounts, TraceView, UsageSessionView, UsageStatsView } from "../api/types";
 import { activeCount, Btn, Cmd, CmdBar, Dropdown, Filters, InfoTip, InlineError, LoadBar, PageTitle, SearchBox, Spinner, Tip } from "../components/ui";
 import { formatUsd } from "../lib/board";
 import { query, shortTime } from "../lib/format";
@@ -44,9 +44,23 @@ function StackBar({ t }: { t: TokenCounts }) {
   );
 }
 
+/** 圖的寬度跟著容器 (viewBox 的 1 單位就是 1px)：窄螢幕的文字不會跟著縮小 */
+function useWidth(): [(el: SVGSVGElement | null) => (() => void) | undefined, number] {
+  const [w, setW] = useState(960);
+  const attach = useCallback((el: SVGSVGElement | null) => {
+    if (!el) return;
+    const measure = () => setW(Math.max(240, Math.round(el.getBoundingClientRect().width)));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [attach, w];
+}
+
 /** 每格的堆疊柱與 Cache hit 折線；period：期間的名稱 */
-function Trend({ view, period }: { view: UsageView; period: string }) {
-  const W = 960;
+function Trend({ view, period }: { view: UsageStatsView; period: string }) {
+  const [svg, W] = useWidth();
   const H = 160;
   const n = view.trend.length;
   const bw = (W - 40) / Math.max(n, 1);
@@ -57,13 +71,13 @@ function Trend({ view, period }: { view: UsageView; period: string }) {
   const ticks = [...new Set([0, Math.floor(n / 2), n - 1])].filter((i) => i >= 0);
   return (
     <>
-    <svg className="us-trend" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`過去 ${period}共 ${shortTokens(totalTokens(all))} token：${PARTS.map((p) => `${p.label} ${shortTokens(all[p.key])}`).join("、")}；Cache hit ${percent(cacheHit(all))}`}>
+    <svg ref={svg} className="us-trend" height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`過去 ${period}共 ${shortTokens(totalTokens(all))} token：${PARTS.map((p) => `${p.label} ${shortTokens(all[p.key])}`).join("、")}；Cache hit ${percent(cacheHit(all))}`}>
       {view.trend.map((t, i) => {
         let top = H - 20;
         return PARTS.map((p) => {
           const h = (t[p.key] / max) * (H - 30);
           top -= h;
-          return <rect key={`${i}-${p.key}`} className={p.cls} x={36 + i * bw + 1} y={top} width={Math.max(bw - 2, 1)} height={h} />;
+          return <rect key={`${i}-${p.key}`} className={p.cls} x={36 + i * bw + 1} y={top} width={Math.max(bw - 2, bw / 2)} height={h} />;
         });
       })}
       {hits.length > 1 && <polyline className="us-hitline" points={hits.map(({ i, h }) => `${36 + i * bw + bw / 2},${10 + (1 - h) * (H - 30)}`).join(" ")} />}
@@ -94,7 +108,7 @@ function Trend({ view, period }: { view: UsageView; period: string }) {
 
 /** session 的時間軸：context 折線、output 柱、壓縮點、大的 tool 結果 */
 function Timeline({ trace, subs }: { trace: TraceView; subs: readonly TraceView[] }) {
-  const W = 960;
+  const [svg, W] = useWidth();
   const H = 200;
   const calls = trace.calls;
   const first = calls[0];
@@ -108,7 +122,7 @@ function Timeline({ trace, subs }: { trace: TraceView; subs: readonly TraceView[
   const y = (v: number) => H - 20 - (v / maxCtx) * (H - 30);
   const starts = subs.map((s) => s.calls[0]?.ts_ms).filter((v): v is number => typeof v === "number" && v >= t0 && v <= t1);
   return (
-    <svg className="us-trend" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="context 的時間軸">
+    <svg ref={svg} className="us-trend" height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="context 的時間軸">
       {calls.map((c, i) => (
         <rect key={i} className="us-out" opacity={0.5} x={x(c.ts_ms) - 2} y={H - 20 - (c.tokens.output / maxOut) * 40} width={4} height={(c.tokens.output / maxOut) * 40} />
       ))}
@@ -226,7 +240,7 @@ export function Usage() {
   const [sort, setSort] = useState<SessionSort>("tokens");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [open, setOpen] = useState<{ agent: string; session: string } | null>(null);
-  const { data, loading, refreshing, error, reload } = useApi<UsageView>(`/api/usage${query({ range })}`, { poll: true });
+  const { data, loading, refreshing, error, reload } = useApi<UsageStatsView>(`/api/usage${query({ range })}`, { poll: true });
   const agents = [...new Set(data?.sessions.map((s) => s.agent) ?? [])].sort();
   const models = [...new Set(data?.sessions.map((s) => s.model ?? "").filter(Boolean) ?? [])].sort();
   // 換期間後選的不在新資料：當成全部 (同下拉顯示的)

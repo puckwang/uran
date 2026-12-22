@@ -14,6 +14,7 @@ import { matchText, useFilteredPage } from "../lib/paging";
 import { useTick } from "../lib/stamp";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
+import { useRowGuard } from "../lib/useRowGuard";
 import { highRiskFacts, highRiskMessage, useDecide, type Verb } from "../lib/useDecide";
 
 export type Scope = "pending" | "done";
@@ -32,11 +33,12 @@ interface ApprovalFilter {
   q: string;
 }
 
+/** 關鍵字另認 `#<編號>` (其他頁連到某一筆) */
 const matches = (a: ApprovalView, f: ApprovalFilter) =>
   (f.scope === "pending" ? a.status === "pending" : a.status !== "pending") &&
   (f.action === ALL || a.action === f.action) &&
   (f.agent === ALL || a.agent === f.agent) &&
-  (matchText(a.action, f.q) || matchText(actionLabel(a.action), f.q) || matchText(a.summary, f.q) || matchText(a.agent, f.q) || (approvalTask(a.task_id) !== null && matchText(String(a.task_id), f.q)));
+  (f.q.trim() === `#${a.id}` || matchText(a.action, f.q) || matchText(actionLabel(a.action), f.q) || matchText(a.summary, f.q) || matchText(a.agent, f.q) || (approvalTask(a.task_id) !== null && matchText(String(a.task_id), f.q)));
 
 const expiresAt = (a: ApprovalView) => {
   const t = Date.parse(a.expires);
@@ -119,18 +121,19 @@ function AgentTask({ a, link }: { a: ApprovalView; link: boolean }) {
 }
 
 /** 待核准的卡片：風險 (圖示與色調)、剩餘時間、Agent 與任務、摘要 (前 5 行，可展開)、拒絕與核准 */
-function PendingCard({ a, now, busy, deciding, onDecide }: { a: ApprovalView; now: number; busy: boolean; deciding: Verb | null; onDecide: (v: Verb) => void }) {
+/** paused：剛補到這個位置，按鈕先停用 (連按兩下不會處理到它) */
+function PendingCard({ a, now, busy, paused, deciding, onDecide }: { a: ApprovalView; now: number; busy: boolean; paused: boolean; deciding: Verb | null; onDecide: (v: Verb) => void }) {
   const [open, setOpen] = useState(false);
   const r = approvalRisk(a.action, a.summary);
   const left = secondsUntil(a.expires, now);
   const { head, more } = firstLines(clean(a.summary), SUMMARY_LINES);
   return (
-    <article className={`ap-card ap-${r.risk}`} aria-label={clean(actionLabel(a.action))}>
+    <article className={`ap-card ap-${r.risk}`} aria-label={clean(actionLabel(a.action))} data-row={a.id}>
       <div className="ap-h">
         <span className="ap-ic" aria-hidden="true">
           <Icon name={actionIcon(a.action, a.summary)} />
         </span>
-        <h2>
+        <h2 tabIndex={-1} data-row-focus="">
           <ActionName action={a.action} />
         </h2>
         <span className={`ap-risk ap-risk-${r.risk}`}>{RISK_TEXT[r.risk]}</span>
@@ -157,10 +160,10 @@ function PendingCard({ a, now, busy, deciding, onDecide }: { a: ApprovalView; no
         </button>
       )}
       <div className="ap-f">
-        <Btn className="danger" busy={deciding === "deny"} disabled={busy} onClick={() => onDecide("deny")}>
+        <Btn className="danger" busy={deciding === "deny"} paused={paused} disabled={busy} onClick={() => onDecide("deny")}>
           拒絕
         </Btn>
-        <Btn success busy={deciding === "approve"} disabled={busy} onClick={() => onDecide("approve")}>
+        <Btn success busy={deciding === "approve"} paused={paused} disabled={busy} onClick={() => onDecide("approve")}>
           {a.action === "reply" ? "審查並核准" : "核准"}
         </Btn>
       </div>
@@ -285,6 +288,9 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
     overview.reload();
   };
   const { deciding, decide, link } = useDecide(action, refresh);
+  // 待核准：同一個任務的多個核准放在一組
+  const groups = scope === "pending" ? groupByTask(view.rows) : [];
+  const { paused, box } = useRowGuard(groups.flatMap((g) => g.items.map((a) => String(a.id))));
 
   return (
     <div className={side ? "ap-side" : "page"}>
@@ -305,7 +311,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
       <LoadBar on={refreshing && !initial} />
       <div className="page-body">
         {scope === "pending" && <Notices action={action} onChange={refresh} />}
-        <div className="ap-list" aria-busy={initial || undefined}>
+        <div className="ap-list" aria-busy={initial || undefined} aria-label={scope === "pending" ? "待核准" : "已處理"} role="group" tabIndex={-1} {...box}>
           {initial && <span className="skel skel-line" aria-hidden="true" />}
           {!initial && view.rows.length === 0 && (
             <div className="empty">
@@ -324,35 +330,34 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
             </div>
           )}
           {scope === "done" && view.rows.map((a) => <DoneLine key={a.id} a={a} />)}
-          {/* 待核准：同一個任務的多個核准放在一組 */}
-          {scope === "pending" &&
-            groupByTask(view.rows).map((g) => {
-              const cards = g.items.map((a) => (
-                <PendingCard
-                  key={a.id}
-                  a={a}
-                  now={now}
-                  busy={action.busy}
-                  deciding={deciding?.id === a.id ? deciding.verb : null}
-                  onDecide={(v) =>
-                    v === "approve" && a.action === "reply" ? setReviewing(a) : v === "approve" && approvalRisk(a.action, a.summary).risk === "high" ? setConfirming(a) : void decide(a, v)
-                  }
-                />
-              ));
-              if (g.items.length === 1) return cards[0];
-              return (
-                <section key={`t${g.task}`} className="ap-group" aria-label={`任務 #${g.task} 的核准`}>
-                  <h2 className="ap-group-h">
-                    <a href={`#/tasks?id=${g.task}`}>任務 #{g.task}</a>
-                    <span className="dim">
-                      <Txt value={g.items[0]!.agent} />
-                    </span>
-                    <span className="ag-h-n">{g.items.length}</span>
-                  </h2>
-                  {cards}
-                </section>
-              );
-            })}
+          {groups.map((g) => {
+            const cards = g.items.map((a) => (
+              <PendingCard
+                key={a.id}
+                a={a}
+                now={now}
+                busy={action.busy}
+                paused={paused}
+                deciding={deciding?.id === a.id ? deciding.verb : null}
+                onDecide={(v) =>
+                  v === "approve" && a.action === "reply" ? setReviewing(a) : v === "approve" && approvalRisk(a.action, a.summary).risk === "high" ? setConfirming(a) : void decide(a, v)
+                }
+              />
+            ));
+            if (g.items.length === 1) return cards[0];
+            return (
+              <section key={`t${g.task}`} className="ap-group" aria-label={`任務 #${g.task} 的核准`}>
+                <h2 className="ap-group-h">
+                  <a href={`#/tasks?id=${g.task}`}>任務 #{g.task}</a>
+                  <span className="dim">
+                    <Txt value={g.items[0]!.agent} />
+                  </span>
+                  <span className="ag-h-n">{g.items.length}</span>
+                </h2>
+                {cards}
+              </section>
+            );
+          })}
         </div>
         {/* 分頁列跟在卡片後面 (不貼在視窗底部)；只有一頁時不顯示 */}
         <Pager page={view.page} pages={view.pages} total={view.total} onPage={view.setPage} hideSingle />

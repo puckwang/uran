@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatView, TaskView } from "../src/api/types";
-import { isRepoTask, sourceCounts, sourceGroup, sourceLabel, taskChat, taskKind, threadOrder } from "../src/lib/taskList";
+import { eventText, isRepoTask, sourceCounts, sourceGroup, sourceLabel, taskChat, taskKind, threadOrder } from "../src/lib/taskList";
 
 const task = (id: number, patch: Partial<TaskView> = {}): TaskView => ({ id, title: `t${id}`, body: "", status: "queued", source: "user", agent: null, untrusted: false, created: "2026-12-21T10:00:00Z", updated: "2026-12-21T10:00:00Z", ...patch });
 const chat = (id: string, patch: Partial<ChatView> = {}): ChatView => ({ id, agent: "main", environment: "default", origin: "web", state: "idle", task_id: null, title: `c-${id}`, turn: 1, created_ms: 0, updated_ms: 0, permit: null, ...patch });
@@ -69,4 +69,18 @@ describe("任務頁：類型、來源、對話", () => {
     ];
     expect(sourceCounts(tasks, [], now)).toEqual({ chat: 1, gitlab: 2, user: 1, other: 1 });
   });
+});
+
+it("任務事件：動作換成中文，對象照原文，不認得的不變", () => {
+  expect(eventText("add")).toBe("建立");
+  expect(eventText("added")).toBe("建立");
+  expect(eventText("add thread 12")).toBe("開 Thread 任務 12");
+  expect(eventText("add mr request for main")).toBe("建立 mr request for main");
+  expect(eventText("claim")).toBe("接手");
+  expect(eventText("assign -")).toBe("取消指派");
+  expect(eventText("assign main")).toBe("指派給 main");
+  expect(eventText("requeue (was failed: x)")).toBe("重新排入 (was failed: x)");
+  expect(eventText("approval_failed 3: why")).toBe("核准後執行失敗 3: why");
+  expect(eventText("closed")).toBe("closed");
+  expect(eventText("branch_head x")).toBe("branch_head x");
 });
