@@ -111,6 +111,8 @@ function Network() {
   const [errors, setErrors] = useState<Errors>({});
   // 恢復暫停的網域是放寬：先確認
   const [resuming, setResuming] = useState<string | null>(null);
+  /** 確認中的移除 (按下時的選取) */
+  const [removing, setRemoving] = useState<string[] | null>(null);
   const setPaused = async (d: string, paused: boolean) => {
     await action.run(() => api("/api/settings/network/pause", { method: "POST", body: { domain: d, paused } }), paused ? `已暫停 ${d}` : `已恢復 ${d}`);
     reload();
@@ -123,17 +125,17 @@ function Network() {
     setErrors({});
   };
 
-  const remove = async () => {
+  const remove = async (list: string[]) => {
     const ok = await action.run(async () => {
-      for (const d of sel.selected) await api("/api/settings/network/remove", { method: "POST", body: { domain: d } });
-    }, `已移除 ${sel.selected.size} 個網域`);
+      for (const d of list) await api("/api/settings/network/remove", { method: "POST", body: { domain: d } });
+    }, `已移除 ${list.length} 個網域`);
     if (ok) sel.clear();
     reload();
   };
 
   return (
     <>
-      <ListCommands onAdd={() => setAdding(true)} onRemove={remove} canRemove={sel.selected.size > 0 && !action.busy} onRefresh={reload} refreshing={refreshing} />
+      <ListCommands onAdd={() => setAdding(true)} onRemove={() => setRemoving([...sel.selected])} canRemove={sel.selected.size > 0 && !action.busy} onRefresh={reload} refreshing={refreshing} />
       <MessageBar error={action.error ?? error} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
       <Filters>
         <SearchBox value={q} onChange={setQ} placeholder={NAME_FILTER} />
@@ -154,7 +156,7 @@ function Network() {
             </tr>
           </thead>
           <tbody>
-            {rows.length === 0 && <Empty cols={4} loading={loading} />}
+            {rows.length === 0 && <Empty cols={4} loading={loading} error={data === null ? error : null} onRetry={reload} />}
             {rows.map((r) => (
               <tr key={r.domain} className={sel.selected.has(r.domain) ? "picked" : undefined}>
                 <td className="cb">
@@ -194,6 +196,22 @@ function Network() {
           const d = resuming;
           setResuming(null);
           if (d !== null) void setPaused(d, false);
+        }}
+      />
+      <Confirm
+        message={removing === null ? null : `移除 ${removing.length} 個網域？`}
+        title="移除網域"
+        confirmLabel="移除"
+        danger
+        facts={[
+          ["網域", <Txt className="mono" value={(removing ?? []).join("、")} />],
+          ["之後", "agent 不能再連到 (Environment 自己的網域不受影響)"],
+        ]}
+        onCancel={() => setRemoving(null)}
+        onConfirm={() => {
+          const list = removing;
+          setRemoving(null);
+          if (list) void remove(list);
         }}
       />
       <AddDialog
@@ -248,8 +266,9 @@ function Packages() {
     setErrors({});
   };
 
-  const remove = async () => {
-    const picked = rows.filter((p) => sel.selected.has(keyOf(p)));
+  /** 確認中的移除 (按下時的選取) */
+  const [removing, setRemoving] = useState<PackageEntry[] | null>(null);
+  const remove = async (picked: PackageEntry[]) => {
     // 一次送出 (portia 只重建一次)；有一筆已不在清單時整批不移除
     const ok = await action.run(
       () => api("/api/settings/packages/remove", { method: "POST", body: { packages: picked.map((p) => ({ ecosystem: p.ecosystem, name: p.name })) } }),
@@ -261,7 +280,7 @@ function Packages() {
 
   return (
     <>
-      <ListCommands onAdd={() => setAdding(true)} onRemove={remove} canRemove={sel.selected.size > 0 && !action.busy} onRefresh={() => (reload(), learn.refresh())} refreshing={refreshing} extra={<LearnCommands learn={learn} />} />
+      <ListCommands onAdd={() => setAdding(true)} onRemove={() => setRemoving(rows.filter((p) => sel.selected.has(keyOf(p))))} canRemove={sel.selected.size > 0 && !action.busy} onRefresh={() => (reload(), learn.refresh())} refreshing={refreshing} extra={<LearnCommands learn={learn} />} />
       <MessageBar error={action.error ?? error} notice={action.notice ?? learn.act.notice} onClose={action.error ? () => action.setError(null) : undefined} />
       <LearnPanel learn={learn} />
       <Filters>
@@ -282,7 +301,7 @@ function Packages() {
             </tr>
           </thead>
           <tbody>
-            {rows.length === 0 && <Empty cols={4} loading={loading} />}
+            {rows.length === 0 && <Empty cols={4} loading={loading} error={data === null ? error : null} onRetry={reload} />}
             {rows.map((p) => {
               const k = keyOf(p);
               return (
@@ -304,6 +323,22 @@ function Packages() {
         </table>
       </div>
       <Pager page={view.page} pages={view.pages} total={view.total} onPage={view.setPage} selected={sel.selected.size} />
+      <Confirm
+        message={removing === null ? null : `移除 ${removing.length} 個套件？`}
+        title="移除套件"
+        confirmLabel="移除"
+        danger
+        facts={[
+          ["套件", <Txt className="mono" value={(removing ?? []).map((p) => `${p.ecosystem} ${p.name}`).join("、")} />],
+          ["之後", "agent 不能再安裝 (Environment 自己的套件不受影響)"],
+        ]}
+        onCancel={() => setRemoving(null)}
+        onConfirm={() => {
+          const list = removing;
+          setRemoving(null);
+          if (list) void remove(list);
+        }}
+      />
       <AddDialog
         open={adding}
         title="新增套件"
@@ -332,13 +367,19 @@ function Packages() {
 /** 待核准的瀏覽器通知 (存在這個瀏覽器，不寫進 uran 設定)；瀏覽器不支援時不顯示 */
 function BrowserNotify() {
   const [pref] = useNotifyPref();
+  // 瀏覽器封鎖了這個網站的通知，或你沒有允許：開不起來時說明怎麼辦
+  const [refused, setRefused] = useState(false);
   if (typeof Notification === "undefined") return null;
   const on = pref === "on" && Notification.permission === "granted";
+  const change = async (v: boolean) => {
+    if (!v) disableNotify();
+    setRefused(v && !(await enableNotify()));
+  };
   return (
     <section className="fcard" aria-label="這個瀏覽器">
       <h3>這個瀏覽器</h3>
-      <FormRow label="核准通知" labelId="set-notify" help="有新的待核准時由瀏覽器通知；只對這個瀏覽器生效。">
-        <Switch checked={on} label="核准通知" onChange={(v) => (v ? void enableNotify() : disableNotify())} />
+      <FormRow label="核准通知" labelId="set-notify" help="有新的待核准時由瀏覽器通知；只對這個瀏覽器生效。" error={refused && !on ? "瀏覽器沒有允許通知：在瀏覽器的網站設定允許這個網站的通知，再開啟" : null}>
+        <Switch checked={on} label="核准通知" onChange={(v) => void change(v)} />
       </FormRow>
     </section>
   );

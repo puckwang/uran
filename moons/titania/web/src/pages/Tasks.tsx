@@ -12,7 +12,7 @@ import { gitlabRef, isMrTask, looksLikeUrl, mrRef } from "../lib/fields";
 import { Icon } from "../components/Icon";
 import { go, href, TASK_QUERY, type TaskQuery } from "../lib/router";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { activeCount, Blade, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, InfoTip, LoadBar, InlineError, MessageBar, PageTitle, Pager, SearchBox, SelectField, SortTh, Tip, Txt, When } from "../components/ui";
+import { activeCount, Blade, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, InfoTip, LoadBar, InlineError, MessageBar, PageTitle, Pager, SearchBox, SelectField, SortTh, Tip, Txt, When, type ToastLink } from "../components/ui";
 import { reasonText } from "../lib/coreText";
 import { formatTime, query } from "../lib/format";
 import { isOpenTask, taskLabel } from "../lib/labels";
@@ -66,7 +66,16 @@ async function batch(list: readonly TaskView[], verb: string, path: (t: TaskView
   if (r.failed) throw new ApiError(0, batchError(verb, r.done, list.length, r.failed.item.id, r.failed.error));
 }
 
-function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: () => void }) {
+/** 建立任務後的訊息 */
+export const createdText = (id: number): string => `已建立任務 #${id}`;
+
+/** 建立任務的訊息附任務的連結 (其他訊息沒有) */
+export function createdLink(notice: string | null): ToastLink | null {
+  const id = /^已建立任務 #([1-9][0-9]*)$/.exec(notice ?? "")?.[1];
+  return id === undefined ? null : { href: href({ page: "tasks", id: Number(id) }), label: "查看任務" };
+}
+
+function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (id: number) => void }) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [errors, setErrors] = useState<{ title?: string | null; body?: string | null; form?: string | null }>({});
@@ -87,8 +96,8 @@ function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
     // 送出中再按 (Enter 或連點) 不會重複送出
     await run(async () => {
       try {
-        await api<Created>("/api/tasks", { method: "POST", body: { title, body } });
-        onCreated();
+        const r = await api<Created>("/api/tasks", { method: "POST", body: { title, body } });
+        onCreated(r.id);
         close();
       } catch (err) {
         const msg = err instanceof ApiError ? err.message : "請求失敗";
@@ -562,7 +571,7 @@ export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks
           {loading ? <p className="dim">讀取中…</p> : <InlineError error={all.error ?? (detail.error && !/ does not exist$/.test(detail.error) ? detail.error : `找不到任務 #${id}`)} />}
         </Blade>
       )}
-      {mr && <MrDialog initial={mr} agents={agents} onClose={() => setMr(null)} onCreated={(nid) => changed(`已建立任務 #${nid}`)} />}
+      {mr && <MrDialog initial={mr} agents={agents} onClose={() => setMr(null)} onCreated={(nid) => changed(createdText(nid))} />}
       <StartTaskDialog task={startingTask} onClose={() => setStartingTask(null)} />
       <HandoffDialog task={handoff} onClose={() => setHandoff(null)} onFailed={() => changed(handoff ? `已重新排入任務 #${handoff.id}` : "")} />
       <Confirm
@@ -700,6 +709,11 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
     overview.reload();
   };
 
+  const created = (id: number) => {
+    action.setNotice(createdText(id));
+    refresh();
+  };
+
   /** 批次動作中按下的那顆 (只有它轉圈) */
   const [batchDoing, setBatchDoing] = useState<PanelAction | null>(null);
   const cancel = async (list: TaskView[]) => {
@@ -730,7 +744,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
           <CmdSep />
           <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
         </CmdBar>
-        <MessageBar error={action.error ?? error} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
+        <MessageBar error={action.error ?? error} notice={action.notice} link={createdLink(action.notice)} onClose={action.error ? () => action.setError(null) : undefined} />
         <Filters active={activeCount([[filter, ""], [scope, SCOPES[0]!.value]])}>
           <SearchBox value={filter} onChange={(v) => set({ q: v })} placeholder="依標題篩選" />
           <Dropdown label="狀態" value={scope} options={SCOPES} onChange={(v) => set({ status: v })} />
@@ -756,7 +770,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
             </thead>
             <tbody>
               {rows.length === 0 && (
-                <Empty cols={10} loading={initial}>
+                <Empty cols={10} loading={initial} error={data === null ? error : null} onRetry={reload}>
                   {filter.trim() === "" && scope === "open" && (
                     <Btn onClick={() => setAdding(true)}>
                       <Icon name="add" size={14} /> 新增任務
@@ -840,13 +854,10 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
           initial={mr}
           agents={agents}
           onClose={() => setMr(null)}
-          onCreated={(id) => {
-            action.setNotice(`已建立任務 #${id}`);
-            refresh();
-          }}
+          onCreated={created}
         />
       )}
-      <NewTaskDialog open={adding} onClose={() => setAdding(false)} onCreated={refresh} />
+      <NewTaskDialog open={adding} onClose={() => setAdding(false)} onCreated={created} />
       <Confirm
         message={cancelling ? (cancelling.length === 1 ? `取消任務 #${cancelling[0]!.id}？` : `取消 ${cancelling.length} 個任務？`) : null}
         facts={CANCEL_FACTS}

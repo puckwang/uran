@@ -47,6 +47,8 @@
 - WebUI 對話往上看時右下角顯示「回到最新」，有新內容或等你回答時標出；送出訊息後自動捲到最新；螢幕閱讀器會讀出新的回覆
 - WebUI 的設定、Agent、Environment 與 Claude 檔案有未儲存的修改時，換頁 (含頂列、左側清單與上一頁) 都先確認，重新整理由瀏覽器提醒；以前只有設定的左側選單會問
 - WebUI 手機上的小型按鈕與圖示按鈕 (含總覽卡片的核准、拒絕) 點擊區至少 44 px
+- WebUI 移除網路白名單、套件白名單的項目前先確認，並列出名稱
+- WebUI 建立任務後顯示任務編號與連結；核准的剩餘時間自動倒數，剩不到 10 分鐘時標色
 
 ### Fixed
 - Bash 規則的指令解析：`bash << EOF` (`<<` 後有空白)、`git -C <目錄> push --force` 等帶全域選項的 git、`coproc`、`function`、`trap`、`find` 的第二個 `-exec` 不再繞過 deny、ask 規則；註解與單引號內的文字不再造成不必要的詢問
@@ -116,6 +118,8 @@
 - WebUI 深色主題的紅色按鈕、對話送出鈕與待處理的標記對比不足；審查回覆看不出目前是預覽或編輯
 - WebUI 用量分析：篩選後「依模型」與匯出仍是全部的資料；趨勢與依 tool 標示不受篩選影響。點 session 標題後捲到頁尾的詳細
 - WebUI 左側的「已封存」只列前 40 段，之後的看不到
+- WebUI 清單讀取失敗時顯示「沒有資料」(例如誤以為沒有待核准)；改為「讀取失敗」與重試。總覽的 Portia、Repo widget 讀取失敗時以 `!` 顯示原因
+- WebUI 核准頁篩選的類型或 Agent 處理完後，篩選框變空白、其他待核准被隱藏；瀏覽器封鎖通知時「核准通知」打不開也沒有說明；draft note 讀取失敗後沒有重試
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除

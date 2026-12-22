@@ -10,7 +10,7 @@ import { href } from "../lib/router";
 import { clean } from "../lib/text";
 import { useApi } from "../lib/useApi";
 import { AssignDialog, Author, LabelChip, NewsTag, refOf, WatchButton } from "./GitLab";
-import type { MrDraft } from "./Tasks";
+import { createdText, type MrDraft } from "./Tasks";
 import type { Shared } from "./OverviewWidgets";
 
 const TABS: { key: MineTab; label: string }[] = [
@@ -81,7 +81,7 @@ export function GitLabMineBody({ s, full }: { s: Shared; full: boolean }) {
           全部 ({v.data?.items.length})
         </Btn>
       )}
-      {assign && <AssignDialog draft={assign} onClose={() => setAssign(null)} onCreated={() => v.reload()} />}
+      {assign && <AssignDialog draft={assign} onClose={() => setAssign(null)} onCreated={(id) => (s.action.setNotice(createdText(id)), v.reload())} />}
     </>
   );
 }

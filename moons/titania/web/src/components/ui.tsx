@@ -715,9 +715,31 @@ export function FormSkeleton({ rows }: { rows: number }) {
   );
 }
 
-/** 表格沒有列：第一次載入時為骨架列，之後為「沒有資料」；`children` 為空狀態的動作 (例如新增) */
-export function Empty({ cols, loading, children }: { cols: number; loading: boolean; children?: ReactNode }) {
+/** 清單讀不到 (還沒有資料)：與「沒有資料」分得出來；原因在 `!` (頁面的錯誤訊息關掉後仍看得到) */
+export function LoadFailed({ error, onRetry }: { error: string; onRetry: () => void }) {
+  return (
+    <>
+      <BadText>讀取失敗</BadText> <Tip tone="bad" text={errorText(error) ?? error} />
+      <span className="empty-act">
+        <Btn className="sm" onClick={onRetry}>
+          重試
+        </Btn>
+      </span>
+    </>
+  );
+}
+
+/** 表格沒有列：第一次載入時為骨架列，讀取失敗 (`error`) 時可重試，之後為「沒有資料」；`children` 為空狀態的動作 (例如新增) */
+export function Empty({ cols, loading, error = null, onRetry, children }: { cols: number; loading: boolean; error?: string | null; onRetry?: () => void; children?: ReactNode }) {
   if (loading) return <SkeletonRows cols={cols} />;
+  if (error !== null && onRetry)
+    return (
+      <tr>
+        <td colSpan={cols} className="empty">
+          <LoadFailed error={error} onRetry={onRetry} />
+        </td>
+      </tr>
+    );
   return (
     <tr>
       <td colSpan={cols} className="empty">

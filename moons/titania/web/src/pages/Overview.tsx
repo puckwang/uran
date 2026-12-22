@@ -46,7 +46,7 @@ import {
   type BladeTarget,
   type Shared,
 } from "./OverviewWidgets";
-import { TaskPanel } from "./Tasks";
+import { createdLink, TaskPanel } from "./Tasks";
 import { GitLabDetail } from "./GitLab";
 import { GitLabMineBody, GitLabWatchBody } from "./GitLabWidgets";
 import { GITLAB_QUERY, type ItemRef } from "../lib/gitlab";
@@ -534,7 +534,7 @@ export function Overview({ task = null }: { task?: number | null }) {
             </Btn>
           </div>
         )}
-        <MessageBar error={err} notice={action.notice ?? board.action.notice} onClose={action.error ? () => action.setError(null) : board.action.error ? () => board.action.setError(null) : undefined} />
+        <MessageBar error={err} notice={action.notice ?? board.action.notice} link={createdLink(action.notice)} onClose={action.error ? () => action.setError(null) : board.action.error ? () => board.action.setError(null) : undefined} />
         <LoadBar on={board.refreshing} />
         {!data && !error && <OverviewSkeleton />}
         {data && (

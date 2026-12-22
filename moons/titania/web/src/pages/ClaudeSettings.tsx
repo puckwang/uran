@@ -469,7 +469,7 @@ export function Mirrors() {
             </tr>
           </thead>
           <tbody>
-            {rows.length === 0 && <Empty cols={6} loading={initial} />}
+            {rows.length === 0 && <Empty cols={6} loading={initial} error={data === null ? error : null} onRetry={reload} />}
             {rows.map((m) => (
               <tr key={m.project_id}>
                 <td className="num">{m.project_id}</td>

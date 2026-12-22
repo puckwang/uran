@@ -1816,6 +1816,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+.ap-left.warn {
+  color: var(--late);
+  font-weight: 700;
+}
+
 .ap-meta {
   margin: 4px 0 8px;
   color: var(--dim);

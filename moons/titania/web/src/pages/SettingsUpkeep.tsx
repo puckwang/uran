@@ -169,7 +169,7 @@ export function Registries() {
             </tr>
           </thead>
           <tbody>
-            {list.length === 0 && <Empty cols={6} loading={initial} />}
+            {list.length === 0 && <Empty cols={6} loading={initial} error={data === null ? error : null} onRetry={reload} />}
             {UPSTREAM_ECOSYSTEMS.map((eco) => {
               const rows = upstreamsOf(list, eco);
               return (
