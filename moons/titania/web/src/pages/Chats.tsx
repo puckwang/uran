@@ -1,13 +1,13 @@
 // 對話頁 (#/chats[/<id>|/new]，docs/web/chats.md)：全部對話 (未封存、已封存兩群) 與單一對話：對話 (即時更新、權限詢問、下一句)；
 // 新對話與 Claude 網頁版相同：在右側直接輸入第一句 (選 Agent)，送出後開始。Agent 以頭像的顏色與名稱區分
 
-import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, ThreadList } from "../api/types";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, openStarted, useAgentList, useMounted } from "../components/ChatDialogs";
 import { RenameChatDialog } from "../components/ChatMenu";
-import { Composer } from "../components/Composer";
+import { Composer, sendsOnEnter } from "../components/Composer";
 import { chatRing } from "../components/NavChats";
 import { Icon, type IconName } from "../components/Icon";
 import { NewWindowItem } from "../components/NewWindowItem";
@@ -1112,6 +1112,8 @@ function QuestionCard({ questions, active, busy, onAnswer }: { questions: Questi
   const [picks, setPicks] = useState<string[][]>(() => questions.map(() => []));
   // 每題「其他」的輸入；null 表示沒選「其他」
   const [others, setOthers] = useState<(string | null)[]>(() => questions.map(() => null));
+  // 同一段對話可以有好幾張卡片：radio 的群組名稱不能相同
+  const group = useId();
   const single = questions.length === 1 && !questions[0]!.multiSelect;
   const final = questions.map((q, i) => withOther(picks[i]!, q.multiSelect, others[i]!));
   const text = answerText(questions, final);
@@ -1147,7 +1149,7 @@ function QuestionCard({ questions, active, busy, onAnswer }: { questions: Questi
                 </Btn>
               ) : (
                 <label key={o.label} className="check" title={o.description || undefined}>
-                  <input type={q.multiSelect ? "checkbox" : "radio"} name={`q${qi}`} checked={picks[qi]!.includes(o.label)} onChange={(e) => pick(qi, o.label, e.target.checked)} />
+                  <input type={q.multiSelect ? "checkbox" : "radio"} name={`${group}-${qi}`} checked={picks[qi]!.includes(o.label)} onChange={(e) => pick(qi, o.label, e.target.checked)} />
                   {o.label}
                 </label>
               ),
@@ -1158,7 +1160,7 @@ function QuestionCard({ questions, active, busy, onAnswer }: { questions: Questi
               </Btn>
             ) : (
               <label className="check">
-                <input type={q.multiSelect ? "checkbox" : "radio"} name={`q${qi}`} checked={others[qi] !== null} onChange={(e) => setOther(qi, e.target.checked ? (others[qi] ?? "") : null)} />
+                <input type={q.multiSelect ? "checkbox" : "radio"} name={`${group}-${qi}`} checked={others[qi] !== null} onChange={(e) => setOther(qi, e.target.checked ? (others[qi] ?? "") : null)} />
                 其他
               </label>
             )}
@@ -1173,7 +1175,7 @@ function QuestionCard({ questions, active, busy, onAnswer }: { questions: Questi
               value={others[qi]!}
               onChange={(e) => setOthers(others.map((o, i) => (i === qi ? e.target.value : o)))}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing && single && text !== null) {
+                if (sendsOnEnter(e) && single && text !== null) {
                   e.preventDefault();
                   onAnswer(text);
                 }

@@ -1639,6 +1639,7 @@ div.empty {
 .subnav.subnav-drop {
   flex: none;
   display: block;
+  border-right: 0;
   padding: 8px 16px;
 }
 

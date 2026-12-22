@@ -151,6 +151,7 @@ test("核准的按鈕：核准頁、總覽、審查回覆與對話的詢問都�
   await page.request.get("/__e2e/coordinator");
   await page.goto("/#/chats");
   await page.locator(".ch-row").filter({ hasText: "等你回答" }).first().click();
+  await expect(page.locator(".ch-permit-a").getByRole("button").first()).toBeVisible();
   expect((await page.locator(".ch-permit-a").getByRole("button").allTextContents()).slice(0, 2)).toEqual(["拒絕", "允許"]);
 });
 

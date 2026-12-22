@@ -438,7 +438,7 @@ test("轉送 (Environment 頁)：listen 的 port、暫時轉送 (警示、分鐘
   await expect(dlg).toContainText("1024 到 65535");
   await dlg.getByLabel("主機 port").fill("8080");
   await dlg.getByRole("button", { name: "確認轉送" }).click();
-  await expect(dlg.getByRole("alert")).toContainText("port 8080 is already forwarded");
+  await expect(dlg.getByRole("alert")).toContainText("主機的 port 8080 已在轉送");
   await dlg.getByLabel("主機 port").fill("5173");
   let start = page.waitForRequest((r) => r.url().endsWith("/api/forwards/start"));
   await dlg.getByRole("button", { name: "確認轉送" }).click();

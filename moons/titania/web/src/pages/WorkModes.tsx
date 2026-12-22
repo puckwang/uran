@@ -7,10 +7,12 @@ import type { AgentDetail } from "../api/types";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { Icon, type IconName } from "../components/Icon";
 import { useOverview } from "../components/OverviewContext";
-import { Confirm, InfoTip, MessageBar, Txt } from "../components/ui";
+import { Btn, Confirm, InfoTip, LoadFailed, MessageBar, Tip, Txt } from "../components/ui";
 import { baseBody, coordinateSummary, loosening, LOOSEN_FACTS, MODE_LABEL, modeFields, modeState, type ModeState } from "../lib/modes";
+import { errorText } from "../lib/coreText";
 import { query } from "../lib/format";
 import { href } from "../lib/router";
+import { clean } from "../lib/text";
 import { useAction } from "../lib/useApi";
 import { useAgentModes } from "../lib/useAgentModes";
 
@@ -29,7 +31,7 @@ export function toggleMode(d: AgentDetail, mode: "coordinate" | "tasks", on: boo
 }
 
 export function WorkModes() {
-  const { agents, details, error, reload } = useAgentModes();
+  const { agents, details, failed, error, reload } = useAgentModes();
   const overview = useOverview();
   const act = useAction();
   const [ask, setAsk] = useState<{ name: string; items: string[]; body: Record<string, unknown> } | null>(null);
@@ -102,9 +104,7 @@ export function WorkModes() {
             <tbody>
               {agents === null && (
                 <tr>
-                  <td colSpan={5}>
-                    <span className="skel skel-line" aria-hidden="true" />
-                  </td>
+                  <td colSpan={5}>{error ? <LoadFailed error={error} onRetry={reload} /> : <span className="skel skel-line" aria-hidden="true" />}</td>
                 </tr>
               )}
               {agents !== null && rows.length === 0 && (
@@ -117,28 +117,47 @@ export function WorkModes() {
               {rows.map((a) => {
                 const d = details?.get(a.name);
                 const s = d ? modeState(d) : null;
+                const why = failed.get(a.name);
+                // 不知道時不畫勾選框 (會看成關著)：讀取中為骨架，讀取失敗為「—」與原因
+                const unknown = why === undefined ? <span className="skel skel-line" aria-hidden="true" /> : <span className="dim">—</span>;
                 return (
                   <tr key={a.name}>
                     <td>
                       <span className="wm-agent">
                         <AgentAvatar name={a.name} icon={a.icon ?? null} />
                         <Txt value={a.name} />
+                        {why !== undefined && (
+                          <>
+                            <Tip tone="bad" text={`讀不到 ${a.name} 的工作模式：${errorText(why) ?? why}`} />
+                            <Btn className="sm" aria-label={`重試讀取 ${a.name} 的工作模式`} onClick={reload}>
+                              重試
+                            </Btn>
+                          </>
+                        )}
                       </span>
                     </td>
                     <td>
                       <input type="checkbox" checked disabled aria-label={`${a.name} 的對話 (一律開著)`} />
                     </td>
                     <td>
-                      <label className="wm-cell">
-                        <input type="checkbox" checked={s?.coordinate ?? false} disabled={!d} aria-disabled={act.busy || undefined} aria-label={`${a.name} 的指揮`} onChange={(e) => d && change(d, "coordinate", e.target.checked)} />
-                        {s?.coordinate && <Txt value={coordinateSummary(s)} />}
-                      </label>
+                      {d && s ? (
+                        <label className="wm-cell">
+                          <input type="checkbox" checked={s.coordinate} aria-disabled={act.busy || undefined} aria-label={`${a.name} 的指揮`} onChange={(e) => change(d, "coordinate", e.target.checked)} />
+                          {s.coordinate && <Txt value={coordinateSummary(s)} />}
+                        </label>
+                      ) : (
+                        unknown
+                      )}
                     </td>
                     <td>
-                      <label className="wm-cell">
-                        <input type="checkbox" checked={s?.tasks ?? false} disabled={!d} aria-disabled={act.busy || undefined} aria-label={`${a.name} 的任務佇列`} onChange={(e) => d && change(d, "tasks", e.target.checked)} />
-                        {s?.tasks && <span>{s.parallel}</span>}
-                      </label>
+                      {d && s ? (
+                        <label className="wm-cell">
+                          <input type="checkbox" checked={s.tasks} aria-disabled={act.busy || undefined} aria-label={`${a.name} 的任務佇列`} onChange={(e) => change(d, "tasks", e.target.checked)} />
+                          {s.tasks && <span>{s.parallel}</span>}
+                        </label>
+                      ) : (
+                        unknown
+                      )}
                     </td>
                     <td className="wm-link">
                       <a href={href({ page: "agent", name: a.name, section: "modes" })} aria-label={`${a.name} 的 Agent 頁`}>
@@ -170,7 +189,7 @@ export function WorkModes() {
 
 /** 設定 → 任務佇列的頂部：開著任務佇列的 Agent；沒有時不輪詢 GitLab To-Do */
 export function QueueAgents() {
-  const { agents, details, error } = useAgentModes();
+  const { agents, details, failed, error, reload } = useAgentModes();
   const on = (agents ?? []).filter((a) => a.configured && details?.get(a.name) && modeState(details.get(a.name)!).tasks);
   const ready = agents !== null && details !== null;
   return (
@@ -179,9 +198,17 @@ export function QueueAgents() {
         開著任務佇列的 Agent <InfoTip id="wm-queue-help" text="這一頁只影響「從 GitLab 建任務」與「誰能接任務」；連線、範圍、push、留言在「設定 → GitLab」。Agent 的開關在「設定 → 工作模式」或 Agent 頁的「模式」。" label="任務佇列的說明" />
       </h3>
       <div className="wm-queue-b">
-        {error && <span className="c-bad">{error}</span>}
+        {error && !ready && <LoadFailed error={error} onRetry={reload} />}
+        {ready && failed.size > 0 && (
+          <>
+            <span className="c-bad">讀不到 {[...failed.keys()].map((n) => clean(n)).join("、")} 的工作模式</span> <Tip tone="bad" text={[...failed.values()].map((x) => errorText(x) ?? x)[0]!} />
+            <Btn className="sm" onClick={reload}>
+              重試
+            </Btn>
+          </>
+        )}
         {!ready && !error && <span className="skel skel-line" aria-hidden="true" />}
-        {ready && on.length === 0 && <span className="dim">沒有 Agent 開著任務佇列：不輪詢 GitLab To-Do (GitLab tool 照常可用)</span>}
+        {ready && on.length === 0 && failed.size === 0 && <span className="dim">沒有 Agent 開著任務佇列：不輪詢 GitLab To-Do (GitLab tool 照常可用)</span>}
         {ready &&
           on.map((a) => (
             <a key={a.name} className="mode-chip on" href={href({ page: "agent", name: a.name, section: "modes" })}>

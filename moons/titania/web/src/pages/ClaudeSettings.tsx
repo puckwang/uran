@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { AgentFileKind, ClaudeItem, ClaudeUserFile, ClaudeView, MarketItem, MarketView, MirrorView } from "../api/types";
 import { ClaudeAddDialog } from "../components/ClaudeAddDialog";
-import { FILE_TITLE, RiskyConfirm, useClaudeFile } from "../components/ClaudeFile";
+import { FILE_TITLE, RiskyConfirm, StaleNote, useClaudeFile } from "../components/ClaudeFile";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { Icon } from "../components/Icon";
 import { Btn, Cmd, Confirm, Field, InfoTip, LIVE_HELP, CmdBar, DetailTitle, Empty, GridCount, LoadBar, MessageBar, SortTh, Txt, When } from "../components/ui";
@@ -389,7 +389,7 @@ export function ClaudeSettings() {
 
 /** 設定 → Claude → CLAUDE.md、settings.json 或 status line (整頁編輯) */
 export function ClaudeFilePage({ file }: { file: ClaudeUserFile }) {
-  const { data, error, reload } = useApi<ClaudeView>("/api/settings/claude");
+  const { data, error, at, reload } = useApi<ClaudeView>("/api/settings/claude");
   usePageDetail(FILE_TITLE[file]);
   return (
     <div className="page">
@@ -400,13 +400,13 @@ export function ClaudeFilePage({ file }: { file: ClaudeUserFile }) {
           <span className="skel skel-line" aria-hidden="true" />
         </div>
       )}
-      {data && <ClaudeFileEditor file={file} text={data[file] ?? ""} onSaved={reload} />}
+      {data && <ClaudeFileEditor file={file} text={data[file] ?? ""} at={at} onSaved={reload} />}
     </div>
   );
 }
 
-function ClaudeFileEditor({ file, text, onSaved }: { file: ClaudeUserFile; text: string; onSaved: () => void }) {
-  const s = useClaudeFile({ file, text, path: "/api/settings/claude/save", onSaved });
+function ClaudeFileEditor({ file, text, at, onSaved }: { file: ClaudeUserFile; text: string; at: number; onSaved: () => void }) {
+  const s = useClaudeFile({ file, text, at, path: "/api/settings/claude/save", onSaved });
   return (
     <>
       <CmdBar>
@@ -425,6 +425,7 @@ function ClaudeFileEditor({ file, text, onSaved }: { file: ClaudeUserFile; text:
         )}
         <div className="field cl-field">
           <FileEditor kind={editorKind(file)} className="cl-area" name={file} label={FILE_TITLE[file]} value={s.draft} onChange={s.setDraft} />
+          {s.stale && <StaleNote what={FILE_TITLE[file]} onReset={s.reset} />}
           {s.err && (
             <span className="field-e" role="alert">
               <Txt value={s.err} />

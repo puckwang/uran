@@ -4,9 +4,10 @@ import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffe
 import { createPortal } from "react-dom";
 import { ApiError } from "../api/client";
 import { BLADE_MIN, BLADE_STEP, bladeMax, clampBlade, loadBladeWidth, setBladeWidth } from "../lib/bladeWidth";
-import { errorText } from "../lib/coreText";
+import { errorText, isHostPortError } from "../lib/coreText";
 import { endAt, relTime } from "../lib/format";
 import { PAGE_SIZES, pageItems, rangeText, usePageSize } from "../lib/paging";
+import { useTick } from "../lib/stamp";
 import { clean } from "../lib/text";
 import { checkHostPort, checkMinutes } from "../lib/validate";
 import { useNarrow } from "../lib/viewport";
@@ -67,11 +68,13 @@ export function DetailTitle({ icon, parent, parentHref, more = [], title }: { ic
   );
 }
 
-/** 頁內的子選單 (設定、稽核)：寬螢幕為左側清單，窄螢幕為頂部的下拉 */
-/** 頁內的子選單：`sub` 的項目縮排在上一個項目下 (例：GitLab 的 MR、Issue) */
-export function SubNav<K extends string>({ label, items, current, tabs = false }: { label: string; items: readonly { key: K; label: string; href: string; sub?: boolean }[]; current: K; tabs?: boolean }) {
+/**
+ * 頁內的子選單 (設定、稽核)：寬螢幕為左側清單，窄螢幕或 `drop` (內容區放不下) 時為頂部的下拉；
+ * `sub` 的項目縮排在上一個項目下 (例：GitLab 的 MR、Issue)
+ */
+export function SubNav<K extends string>({ label, items, current, tabs = false, drop = false }: { label: string; items: readonly { key: K; label: string; href: string; sub?: boolean }[]; current: K; tabs?: boolean; drop?: boolean }) {
   const narrow = useNarrow();
-  if (narrow) {
+  if (narrow || drop) {
     return (
       <nav className="subnav subnav-drop" aria-label={label}>
         <Select
@@ -196,7 +199,7 @@ function toastRoot(): HTMLElement {
 
 /** 對話框開關後重新安置浮動訊息的容器；`leaving` 是正在關閉或移除的對話框 */
 function placeToasts(leaving?: HTMLDialogElement) {
-  const open = [...document.querySelectorAll<HTMLDialogElement>("dialog[open]")].filter((d) => d !== leaving);
+  const open = [...document.querySelectorAll<HTMLDialogElement>("dialog[open]:not(.relogin)")].filter((d) => d !== leaving);
   const host = open.at(-1) ?? document.body;
   const el = toastRoot();
   if (el.parentElement !== host) host.appendChild(el);
@@ -555,6 +558,7 @@ export function MinutesDialog({
   initial,
   confirmLabel,
   hostPort,
+  startsLater = false,
   onClose,
   onSubmit,
 }: {
@@ -566,6 +570,8 @@ export function MinutesDialog({
   confirmLabel: string;
   /** 轉送：另外輸入主機的 port (初始值；空字串時要使用者輸入) */
   hostPort?: string;
+  /** 送出後要等一段時間才開始計時 (讓 Agent 修改)：不寫結束的時刻 */
+  startsLater?: boolean;
   onClose: () => void;
   onSubmit: (minutes: number, hostPort?: number) => Promise<void>;
 }) {
@@ -573,7 +579,10 @@ export function MinutesDialog({
   const [host, setHost] = useState(hostPort ?? "");
   const [err, setErr] = useState<string | null>(null);
   const [hostErr, setHostErr] = useState<string | null>(null);
+  const [formErr, setFormErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // 對話框一直開著時，結束的時刻跟著往後
+  useTick(10_000);
   const endId = useId();
   const check = (s: string) => checkMinutes(s, max);
   const valid = check(minutes) === null;
@@ -583,13 +592,18 @@ export function MinutesDialog({
     const localHost = hostPort === undefined ? null : checkHostPort(host);
     setErr(local);
     setHostErr(localHost);
+    setFormErr(null);
     if (local || localHost || busy) return;
     setBusy(true);
     try {
       await onSubmit(Number(minutes), hostPort === undefined ? undefined : Number(host));
       onClose();
     } catch (x) {
-      setErr(x instanceof ApiError ? x.message : "請求失敗");
+      const msg = x instanceof ApiError ? x.message : "請求失敗";
+      const field = x instanceof ApiError ? x.field : undefined;
+      if (hostPort !== undefined && (field === "host_port" || isHostPortError(msg))) setHostErr(msg);
+      else if (field === "minutes") setErr(msg);
+      else setFormErr(msg);
     } finally {
       setBusy(false);
     }
@@ -608,11 +622,11 @@ export function MinutesDialog({
             </span>
           </label>
           <span id={endId} className="lz-end" aria-live="polite">
-            {valid ? `將於 ${endAt(Number(minutes))} 結束` : ""}
+            {!valid ? "" : startsLater ? `開始後 ${Number(minutes)} 分鐘結束` : `將於 ${endAt(Number(minutes))} 結束`}
           </span>
           {err && (
             <span className="field-e" role="alert">
-              <Txt value={err} />
+              <Txt value={errorText(err) ?? err} />
             </span>
           )}
         </div>
@@ -624,11 +638,12 @@ export function MinutesDialog({
             </label>
             {hostErr && (
               <span className="field-e" role="alert">
-                {hostErr}
+                <Txt value={errorText(hostErr) ?? hostErr} />
               </span>
             )}
           </div>
         )}
+        <InlineError error={formErr} />
         </div>
         <div className="dialog-f">
           <Btn type="submit" primary busy={busy}>
@@ -759,8 +774,8 @@ export function LoadFailed({ error, onRetry }: { error: string; onRetry: () => v
 }
 
 /** 表格沒有列：第一次載入時為骨架列，讀取失敗 (`error`) 時可重試，之後為「沒有資料」；`children` 為空狀態的動作 (例如新增) */
-export function Empty({ cols, loading, error = null, onRetry, children }: { cols: number; loading: boolean; error?: string | null; onRetry?: () => void; children?: ReactNode }) {
-  if (loading) return <SkeletonRows cols={cols} />;
+export function Empty({ cols, rows, loading, error = null, onRetry, children }: { cols: number; rows?: number; loading: boolean; error?: string | null; onRetry?: () => void; children?: ReactNode }) {
+  if (loading) return <SkeletonRows cols={cols} rows={rows} />;
   if (error !== null && onRetry)
     return (
       <tr>
@@ -1001,7 +1016,7 @@ export function Field({ label, error, children, help, htmlFor }: { label: string
       )}
       {error && (
         <span className="field-e" role="alert">
-          <Txt value={error} />
+          <Txt value={errorText(error) ?? error} />
         </span>
       )}
     </div>
@@ -1022,7 +1037,7 @@ export function SelectField<V extends string | number>({ label, name, value, opt
       </div>
       {error && (
         <span className="field-e" role="alert">
-          <Txt value={error} />
+          <Txt value={errorText(error) ?? error} />
         </span>
       )}
     </div>

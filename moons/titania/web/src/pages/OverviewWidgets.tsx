@@ -30,7 +30,7 @@ import type {
 } from "../api/types";
 import { Icon, type IconName } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
-import { Btn, Confirm, Dot, Dropdown, Ii, LoadBar, SearchBox, Tip, Txt, useInert, type Tone } from "../components/ui";
+import { Btn, Confirm, Dot, Dropdown, Ii, LoadBar, LoadFailed, SearchBox, SkeletonRows, Tip, Txt, useInert, type Tone } from "../components/ui";
 import { actionLabel, firstLines } from "../lib/approvals";
 import {
   compact,
@@ -61,15 +61,16 @@ import {
 } from "../lib/dashboard";
 import { ago, formatUsd, secondsUntil, usageTip } from "../lib/board";
 import { go, href } from "../lib/router";
+import { errorText } from "../lib/coreText";
 import { formatClock, formatMs, parseIso, shortTime } from "../lib/format";
 import { loadPref, savePref } from "../lib/prefs";
 import { agentLabel } from "../lib/labels";
 import { clean } from "../lib/text";
 import { cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
-import { useApi, type useAction } from "../lib/useApi";
+import { useApi, type ApiState, type useAction } from "../lib/useApi";
 import type { Verb } from "../lib/useDecide";
 import { useRowGuard } from "../lib/useRowGuard";
-import { allowFor, IDN_WARNING } from "./Audit";
+import { allowFor, hostEventText, IDN_WARNING } from "./Audit";
 import type { ItemRef } from "../lib/gitlab";
 import type { BoardState } from "./BoardWidgets";
 
@@ -162,6 +163,25 @@ function EmptyRow({ cols, total, none }: { cols: number; total: number; none: st
     </tr>
   );
 }
+
+/** widget 自己讀的資料還沒讀到：骨架，或「讀取失敗」與重試 */
+function Unread({ api }: { api: Pick<ApiState<unknown>, "error" | "reload"> }) {
+  return api.error !== null ? (
+    <p className="dim">
+      <LoadFailed error={api.error} onRetry={api.reload} />
+    </p>
+  ) : (
+    <span className="skel skel-line" aria-hidden="true" />
+  );
+}
+
+/** 背景更新失敗：保留先前的內容，上方加一行 (原因在 `!`) */
+const StaleTip = ({ error }: { error: string | null }) =>
+  error === null ? null : (
+    <p className="dim">
+      <Tip tone="bad" text={errorText(error) ?? error} /> 更新失敗，顯示的是先前的資料
+    </p>
+  );
 
 const has = (q: string, ...fields: string[]) => q === "" || fields.some((f) => f.toLowerCase().includes(q.toLowerCase()));
 const options = <V extends string>(all: string, values: readonly V[], label: (v: V) => string = (v) => v) => [{ value: "" as V | "", label: all }, ...values.map((v) => ({ value: v as V | "", label: label(v) }))];
@@ -1548,7 +1568,7 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
 const LOG_SOURCES: readonly LogSource[] = ["egress", "portia", "miranda", "oberon", "titania", "agent", "tasks", "daemon"];
 
 /** 各服務的 log：選「全部」時每個服務各取一次 (服務數固定，hook 的數量不變)；讀不到的服務另外回傳 */
-function useLogs(source: LogSource | "", lines: number): { rows: { svc: LogSource; e: LogEntry }[]; failed: string[] } {
+function useLogs(source: LogSource | "", lines: number): { rows: { svc: LogSource; e: LogEntry }[]; failed: string[]; loading: boolean } {
   const url = (x: LogSource) => (source === "" || source === x ? `/api/logs?service=${x}&lines=${lines}` : null);
   const all = [
     useApi<LogView>(url("egress"), POLL),
@@ -1564,12 +1584,13 @@ function useLogs(source: LogSource | "", lines: number): { rows: { svc: LogSourc
     rows: mergeLogs(LOG_SOURCES.map((svc, i) => ({ svc, entries: all[i]!.data?.entries ?? [] }))),
     // 只算目前選的服務 (沒在讀的服務留著舊的錯誤不算)
     failed: LOG_SOURCES.filter((svc, i) => (source === "" || source === svc) && all[i]!.error),
+    loading: LOG_SOURCES.some((svc, i) => (source === "" || source === svc) && all[i]!.data === null && !all[i]!.error),
   };
 }
 
 export function LogsBody({ s, full }: { s: Shared; full: boolean }) {
   const [source, setSource] = useState<LogSource | "">("");
-  const { rows: entries, failed } = useLogs(source, full ? 500 : 100);
+  const { rows: entries, failed, loading } = useLogs(source, full ? 500 : 100);
   const [q, setQ] = useState("");
   const [level, setLevel] = useState<LogLevel | "">("");
   const rows = entries.map(({ svc, e }) => ({ ...e, svc, level: logLevel(e.message) })).filter((e) => (level === "" || e.level === level) && has(q, e.message, e.svc));
@@ -1624,7 +1645,7 @@ export function LogsBody({ s, full }: { s: Shared; full: boolean }) {
                 </td>
               </tr>
             ))}
-            {rows.length === 0 && <EmptyRow cols={4} total={entries.length} none="沒有 log" />}
+            {rows.length === 0 && (loading ? <SkeletonRows cols={4} rows={1} /> : <EmptyRow cols={4} total={entries.length} none={failed.length > 0 ? "讀取失敗" : "沒有 log"} />)}
           </tbody>
         </table>
       </div>
@@ -1681,11 +1702,12 @@ export function EnvsBody({ s, full }: { s: Shared; full: boolean }) {
   const cpus = s.sys?.cpus ?? 0;
   const containers = s.sys?.containers ?? [];
   const maxMem = Math.max(1, ...containers.map((c) => c.mem_used ?? 0));
-  if (envs.error) return <Tip tone="bad" text={`讀不到環境：${envs.error}`} />;
-  if (envs.data && list.length === 0) return <p className="dim">沒有環境</p>;
+  if (envs.data === null) return <Unread api={envs} />;
+  if (list.length === 0) return <p className="dim">沒有環境</p>;
   return (
     <div className={full ? "ov-scroll full" : undefined}>
-      <table className="mini ov-fit">
+      <StaleTip error={envs.error} />
+      <table className="mini ov-fit ov-envs">
         <thead>
           <tr>
             <th className="ov-grow">名稱</th>
@@ -1771,35 +1793,38 @@ export function ForwardBody({ s }: { s: Shared }) {
   const f = useApi<ForwardView[]>("/api/forwards", POLL);
   const list = f.data ?? [];
   const now = Date.now();
-  if (f.error) return <Tip tone="bad" text={`讀不到轉送：${f.error}`} />;
-  if (f.data && list.length === 0) return <p className="dim">沒有轉送</p>;
+  if (f.data === null) return <Unread api={f} />;
+  if (list.length === 0) return <p className="dim">沒有轉送</p>;
   return (
-    <ul className="ov-list">
-      {list.map((x) => (
-        <li key={`${x.db ? "db" : x.environment}-${x.port}`}>
-          {x.db ? (
-            <>
-              <a href="#/settings/db">資料庫</a>
-              <span className="mono">:5432 → 127.0.0.1:{x.port}</span>
-            </>
-          ) : (
-            <>
-              <Open s={s} to={{ kind: "env", name: x.environment }}>
-                <Txt value={x.environment} />
-              </Open>
-              <span className="mono">
-                :{x.port} → 127.0.0.1:{x.port}
-              </span>
-            </>
-          )}
-          {!x.active && <Tip text="沒有在轉送：容器沒在執行或 port 被占用 (每 30 秒重試)" />}
-          <span className="sp" />
-          <span className="dim" title={x.until_ms === null ? undefined : formatMs(x.until_ms)}>
-            {x.permanent ? "永久" : x.until_ms === null ? "" : `剩 ${formatDuration(Math.max(0, (x.until_ms - now) / 1000))}`}
-          </span>
-        </li>
-      ))}
-    </ul>
+    <>
+      <StaleTip error={f.error} />
+      <ul className="ov-list">
+        {list.map((x) => (
+          <li key={`${x.db ? "db" : x.environment}-${x.port}`}>
+            {x.db ? (
+              <>
+                <a href="#/settings/db">資料庫</a>
+                <span className="mono">:5432 → 127.0.0.1:{x.port}</span>
+              </>
+            ) : (
+              <>
+                <Open s={s} to={{ kind: "env", name: x.environment }}>
+                  <Txt value={x.environment} />
+                </Open>
+                <span className="mono">
+                  :{x.container_port} → 127.0.0.1:{x.port}
+                </span>
+              </>
+            )}
+            {!x.active && <Tip text="沒有在轉送：容器沒在執行或 port 被占用 (每 30 秒重試)" />}
+            <span className="sp" />
+            <span className="dim" title={x.until_ms === null ? undefined : formatMs(x.until_ms)}>
+              {x.permanent ? "永久" : x.until_ms === null ? "" : `剩 ${formatDuration(Math.max(0, (x.until_ms - now) / 1000))}`}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 
@@ -1811,13 +1836,12 @@ export function AuditBody({ s, full }: { s: Shared; full: boolean }) {
   const all = full ? (host.data?.entries ?? []) : (s.overview?.events ?? []).slice(0, 8);
   const now = Date.now();
   const view = all.map((e) => ({ e, time: parseIso(e.ts) }));
-  const rows = view.filter(({ e }) => (event === "" || e.event === event) && has(q, e.event, e.summary));
-  if (full && host.error) return <Tip tone="bad" text={`讀不到主機稽核：${host.error}`} />;
-  if (full && !host.data) return <span className="skel skel-line" aria-hidden="true" />;
+  const rows = view.filter(({ e }) => (event === "" || e.event === event) && has(q, e.event, hostEventText(e.event), e.summary));
+  if (full && host.data === null) return <Unread api={host} />;
   return (
     <>
-      <ListBar q={q} setQ={setQ} label="搜尋稽核" count={rows.length} total={all.length}>
-        <Dropdown label="事件" value={event} options={options("全部", uniq(all.map((e) => e.event)))} onChange={setEvent} />
+      <ListBar q={q} setQ={setQ} label="搜尋稽核" count={rows.length} total={all.length} error={full && host.error ? `更新失敗，顯示的是先前的資料：${errorText(host.error) ?? host.error}` : null}>
+        <Dropdown label="事件" value={event} options={options("全部", uniq(all.map((e) => e.event)), hostEventText)} onChange={setEvent} />
       </ListBar>
       <div className={full ? "ov-scroll full" : "ov-scroll"}>
         <table className="mini mono ov-fit">
@@ -1834,7 +1858,7 @@ export function AuditBody({ s, full }: { s: Shared; full: boolean }) {
                 key={`${e.ts}-${i}`}
                 {...rowProps(s, {
                   kind: "row",
-                  title: e.event,
+                  title: hostEventText(e.event),
                   fields: [
                     ["時間", time === null ? e.ts : formatMs(time)],
                     ["事件", e.event],
@@ -1844,8 +1868,8 @@ export function AuditBody({ s, full }: { s: Shared; full: boolean }) {
                 })}
               >
                 <td className="dim col-time">{time === null ? formatClock(e.ts) : shortTime(time, now)}</td>
-                <td>
-                  <Txt value={e.event} />
+                <td title={clean(e.event)}>
+                  <Txt value={hostEventText(e.event)} />
                 </td>
                 <td className={full ? "dim ov-wrap ov-grow" : "dim ellipsis ov-grow"}>
                   <Txt value={e.summary} />

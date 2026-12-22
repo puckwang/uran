@@ -390,6 +390,11 @@ export function subscribe(topic: string, fn: StreamListener): () => void {
   return hub.subscribe(topic, fn);
 }
 
+/** 重新登入後立即恢復訂閱 (頁面沒有重新掛載時) */
+export function resumeStream(): void {
+  hub.visibilityChanged();
+}
+
 /** 與 uran 的連線狀態 (頁首的離線提示) */
 export function useConnection(): ConnState {
   return useSyncExternalStore(

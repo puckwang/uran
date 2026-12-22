@@ -690,6 +690,30 @@ a.menu-item {
   color: var(--login-fg);
 }
 
+/* session 到期時留著的頁面：不顯示 (包含它的對話框與浮動訊息)，由重新登入的畫面蓋住 */
+.app-shown {
+  display: contents;
+}
+.app-held,
+body:has(.app-held) #toasts {
+  display: none;
+}
+.relogin {
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--login-bg);
+}
+.login-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+
 .login-card {
   width: 340px;
   max-width: calc(100% - 32px);

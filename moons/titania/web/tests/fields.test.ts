@@ -6,7 +6,7 @@ import { parseRoute } from "../src/lib/router";
 import { approvalOrder, byExpiry } from "../src/pages/Approvals";
 import { ApiError } from "../src/api/client";
 import { amendDraft, batchError, checkAnswer, checkIid, checkProject, eachInOrder, mrRequest, needsHuman } from "../src/pages/Tasks";
-import { buildEnvironment, envDirty, NEW_ENV } from "../src/pages/Environments";
+import { buildEnvironment } from "../src/pages/Environments";
 import { agentDirty } from "../src/pages/Agents";
 import { modeState } from "../src/lib/modes";
 import type { AgentDetail } from "../src/api/types";
@@ -179,16 +179,6 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     // 關掉的內建 tool：沒有欄位時為空，順序不同不算修改
     expect(agentDirty(detail, { ...same, disabled_tools: ["WebFetch"] })).toBe(true);
     expect(agentDirty({ ...detail, disabled_tools: ["WebFetch", "Agent"] }, { ...same, disabled_tools: ["Agent", "WebFetch"] })).toBe(false);
-  });
-  it("Environment 設定：CLAUDE.md 不算修改，其他欄位都算", () => {
-    const env = { ...NEW_ENV, name: "web", domains: "a.example.com" };
-    expect(envDirty(env, { ...env })).toBe(false);
-    // CLAUDE.md 在下方的 Claude 設定儲存
-    expect(envDirty(env, { ...env, memory: "# x" })).toBe(false);
-    for (const k of Object.keys(env) as (keyof typeof env)[]) {
-      if (k === "memory") continue;
-      expect(envDirty(env, { ...env, [k]: `${env[k]}x` }), k).toBe(true);
-    }
   });
 });
 

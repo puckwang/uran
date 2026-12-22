@@ -8,6 +8,7 @@ import { gitlabEventText, gitlabFields, gitlabResultLabel, isBadOutcome, isBadSt
 import { clampPage, pageCount, usePageSize } from "../lib/paging";
 import { AUDIT_TABS, href, type AuditTab } from "../lib/router";
 import { LogViewer } from "./System";
+import { eventText } from "../lib/taskList";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { checkAuditQuery, checkDomain, checkPackage, isEcosystem } from "../lib/validate";
@@ -144,12 +145,16 @@ function TimeCell({ ts, time }: { ts: string; time: string }) {
   );
 }
 
+/** 主機稽核的事件代碼 → 中文；不認得的照原文 */
+export function hostEventText(event: string): string {
+  if (isGitlabEvent(event)) return clean(gitlabEventText(event));
+  return hostEventLabel(event) ?? clean(event.startsWith("web_log") ? loginEventText(event, new Map()) : event);
+}
+
 /** 事件：認得的代碼以中文顯示，代碼在 title */
 function EventName({ event }: { event: string }) {
-  if (isGitlabEvent(event)) return <>{gitlabEventText(event)}</>;
-  const zh = hostEventLabel(event) ?? (event.startsWith("web_log") ? loginEventText(event, new Map()) : null);
-  if (zh === null || zh === event) return <Txt value={event} />;
-  return <span title={clean(event)}>{zh}</span>;
+  const text = hostEventText(event);
+  return <span title={text === clean(event) || isGitlabEvent(event) ? undefined : clean(event)}>{text}</span>;
 }
 
 /** Tool：uran 的 MCP tool 以中文短名顯示，MCP 名稱在 title */
@@ -407,8 +412,8 @@ function TaskEvents({ initialQ }: { initialQ: string }) {
             {day && <DayRow day={day} cols={3} />}
             <tr>
               <TimeCell ts={e.ts} time={time} />
-              <td className="au-ev">
-                <Txt value={e.event} />
+              <td className="au-ev" title={clean(e.event)}>
+                <Txt value={eventText(clean(e.event))} />
               </td>
               <td className="wrap-cell">
                 <Txt value={e.summary} />

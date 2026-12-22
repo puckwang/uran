@@ -1,15 +1,16 @@
 // 環境：Agent 執行的環境 (網域與套件清單、套件請求、容器的生命週期、CLAUDE.md) 與轉送 (容器內 listen 的 port)。
 // 清單頁 #/environments；編輯頁 #/environments/<名稱> (新增為 #/environments/_new；Claude 設定在 EnvClaude.tsx)
 
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
 import type { EnvironmentSave, EnvironmentView, ForwardStart, ForwardView, ListeningPort } from "../api/types";
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
 import { POLL } from "../components/OverviewContext";
 import { SettingsSide } from "./Settings";
-import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Field, type Fact, InfoTip, LoadBar, MessageBar, MinutesDialog, SectionNav, SelectField, Tip, Txt } from "../components/ui";
+import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Empty, Field, type Fact, InfoTip, LoadBar, MessageBar, MinutesDialog, SectionNav, SelectField, Tip, Txt } from "../components/ui";
 import { checkName, checkRange, LIST_MODES, liveName, modeText, NAME_MAX, NAME_RULE } from "../lib/fields";
+import { StaleNote } from "../components/ClaudeFile";
 import { RenameDialog } from "../components/RenameDialog";
 import { useFlash, setFlash } from "../lib/flash";
 import { defaultHostPort, FORWARD_MAX, forwardable, forwardedFrom, forwardPeriod, forwardUrl, forwardWait, stopBody } from "../lib/forwards";
@@ -18,8 +19,9 @@ import { go, href } from "../lib/router";
 import { splitList } from "../lib/settings";
 import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
-import { discardUnsaved, useUnsavedDraft } from "../lib/unsaved";
-import { useAction, useApi } from "../lib/useApi";
+import { useServerDraft } from "../lib/serverDraft";
+import { discardUnsaved } from "../lib/unsaved";
+import { useAction, useApi, type ApiState } from "../lib/useApi";
 import { EnvClaude } from "./EnvClaude";
 import { checkText, nfc } from "../lib/validate";
 
@@ -52,7 +54,7 @@ export interface EnvDraft {
 
 export const NEW_ENV: EnvDraft = { name: "", domains_mode: "inherit", domains: "", packages_mode: "inherit", npm: "", nuget: "", pypi: "", package_requests: "approve", lifecycle: "idle", idle_minutes: "30", memory: "" };
 
-export const draftOf = (e: EnvironmentView): EnvDraft => ({
+export const draftOf = (e: EnvironmentSave & { memory: string }): EnvDraft => ({
   name: e.name,
   domains_mode: e.domains_mode,
   domains: e.domains.join("\n"),
@@ -65,11 +67,6 @@ export const draftOf = (e: EnvironmentView): EnvDraft => ({
   idle_minutes: String(e.idle_minutes),
   memory: e.memory,
 });
-
-/** 表單是否與伺服器的值不同；CLAUDE.md 在 Claude 設定編輯，不算 */
-export function envDirty(initial: EnvDraft, d: EnvDraft): boolean {
-  return (Object.keys(initial) as (keyof EnvDraft)[]).some((k) => k !== "memory" && d[k] !== initial[k]);
-}
 
 /** 清單：最多 500 項，每項 1..=max bytes、不含隱藏字元 */
 function checkList(items: string[], max: number): string | null {
@@ -143,7 +140,15 @@ const forwardFacts = (p: ListeningPort, period: string, hostPort: number | null 
 
 type Ask = { kind: "temporary" | "permanent"; port: ListeningPort } | { kind: "stop"; forward: ForwardView } | null;
 
-function PortsTable({ env, ports, forwards, running, onAsk }: { env: string; ports: ListeningPort[]; forwards: ForwardView[]; running: boolean; onAsk: (a: Ask) => void }) {
+/** 還沒有資料的清單：讀取中 (骨架) 或讀取失敗 (可重試)；讀到之後兩者都沒有 */
+interface Reading {
+  loading: boolean;
+  error: string | null;
+  onRetry: () => void;
+}
+const readingOf = (a: ApiState<unknown>): Reading => ({ loading: a.initial, error: a.data === null ? a.error : null, onRetry: a.reload });
+
+function PortsTable({ env, ports, reading, forwards, running, onAsk }: { env: string; ports: ListeningPort[]; reading: Reading; forwards: ForwardView[]; running: boolean; onAsk: (a: Ask) => void }) {
   return (
     <table className="grid env-ports" aria-label={`${env} 的 port`}>
       <thead>
@@ -154,7 +159,8 @@ function PortsTable({ env, ports, forwards, running, onAsk }: { env: string; por
         </tr>
       </thead>
       <tbody>
-        {ports.length === 0 && (
+        {ports.length === 0 && (reading.loading || reading.error !== null) && <Empty cols={3} rows={1} {...reading} />}
+        {ports.length === 0 && !reading.loading && reading.error === null && (
           <tr>
             <td colSpan={3} className="empty">
               {running ? "沒有 listen 的 port" : "容器沒在執行"}
@@ -202,7 +208,7 @@ function PortsTable({ env, ports, forwards, running, onAsk }: { env: string; por
   );
 }
 
-function ForwardsTable({ env, forwards, running, stopping, busy, onStop }: { env: string; forwards: ForwardView[]; running: boolean; stopping: number | null; busy: boolean; onStop: (f: ForwardView) => void }) {
+function ForwardsTable({ env, forwards, reading, running, stopping, busy, onStop }: { env: string; forwards: ForwardView[]; reading: Reading; running: boolean; stopping: number | null; busy: boolean; onStop: (f: ForwardView) => void }) {
   return (
     <table className="grid env-fwds" aria-label={`${env} 的轉送`}>
       <thead>
@@ -215,7 +221,8 @@ function ForwardsTable({ env, forwards, running, stopping, busy, onStop }: { env
         </tr>
       </thead>
       <tbody>
-        {forwards.length === 0 && (
+        {forwards.length === 0 && (reading.loading || reading.error !== null) && <Empty cols={5} rows={1} {...reading} />}
+        {forwards.length === 0 && !reading.loading && reading.error === null && (
           <tr>
             <td colSpan={5} className="empty">
               沒有轉送
@@ -253,7 +260,7 @@ function ForwardsTable({ env, forwards, running, stopping, busy, onStop }: { env
   );
 }
 
-function EnvCard({ e, ports, forwards, stopping, busy, onAsk, onStop }: { e: EnvironmentView; ports: ListeningPort[]; forwards: ForwardView[]; stopping: number | null; busy: boolean; onAsk: (a: Ask) => void; onStop: (f: ForwardView) => void }) {
+function EnvCard({ e, ports, portsReading, forwards, forwardsReading, stopping, busy, onAsk, onStop }: { e: EnvironmentView; ports: ListeningPort[]; portsReading: Reading; forwards: ForwardView[]; forwardsReading: Reading; stopping: number | null; busy: boolean; onAsk: (a: Ask) => void; onStop: (f: ForwardView) => void }) {
   const c = envContainerLabel(e.container);
   const items: [string, ReactNode][] = [
     ["網域", <>{modeText(e.domains_mode)} <span className="dim">· {e.effective_domains} 個</span></>],
@@ -296,13 +303,13 @@ function EnvCard({ e, ports, forwards, stopping, busy, onAsk, onStop }: { e: Env
       <div className="env-fwd-g">
         <div>
           <h3 className="ag-h">Listen 的 port</h3>
-          <PortsTable env={e.name} ports={ports} forwards={forwards} running={e.container === "running"} onAsk={onAsk} />
+          <PortsTable env={e.name} ports={ports} reading={portsReading} forwards={forwards} running={e.container === "running"} onAsk={onAsk} />
         </div>
         <div>
           <h3 className="ag-h">
             轉送 <InfoTip id={`env-fwd-${clean(e.name)}`} text={FORWARD_HELP} label="轉送的說明" />
           </h3>
-          <ForwardsTable env={e.name} forwards={forwards} running={e.container === "running"} stopping={stopping} busy={busy} onStop={onStop} />
+          <ForwardsTable env={e.name} forwards={forwards} reading={forwardsReading} running={e.container === "running"} stopping={stopping} busy={busy} onStop={onStop} />
         </div>
       </div>
     </section>
@@ -355,7 +362,9 @@ export function Environments() {
             key={e.name}
             e={e}
             ports={(ports.data ?? []).filter((p) => p.environment === e.name)}
+            portsReading={readingOf(ports)}
             forwards={(fwd.data ?? []).filter((f) => f.environment === e.name)}
+            forwardsReading={readingOf(fwd)}
             stopping={stopping}
             busy={act.busy}
             onAsk={setAsk}
@@ -472,11 +481,11 @@ export function EnvironmentPage({ name }: { name: string | null }) {
           </div>
         </>
       )}
-      {name === null && <EnvironmentForm key="_new" initial={NEW_ENV} isNew agents={[]} onReload={list.reload} reloading={false} />}
+      {name === null && <EnvironmentForm key="_new" initial={NEW_ENV} at={0} isNew agents={[]} onReload={list.reload} reloading={false} />}
       {current && (
         <>
-          <EnvironmentForm key={current.name} initial={draftOf(current)} isNew={false} agents={current.agents} onReload={list.reload} reloading={list.refreshing}>
-            <EnvClaude env={current} onReload={list.reload} />
+          <EnvironmentForm key={current.name} initial={{ ...draftOf(current), memory: "" }} at={list.at} isNew={false} agents={current.agents} onReload={list.reload} reloading={list.refreshing}>
+            <EnvClaude env={current} at={list.at} onReload={list.reload} />
           </EnvironmentForm>
         </>
       )}
@@ -485,22 +494,34 @@ export function EnvironmentPage({ name }: { name: string | null }) {
   );
 }
 
+/** 在別處改過的欄位 (衝突的提示) */
+const FIELD_LABEL: Record<keyof EnvDraft, string> = {
+  name: "名稱",
+  domains_mode: "網域與全域白名單",
+  domains: "網域",
+  packages_mode: "套件與全域白名單",
+  npm: "npm",
+  nuget: "NuGet",
+  pypi: "PyPI",
+  package_requests: "清單外的套件請求",
+  lifecycle: "生命週期",
+  idle_minutes: "閒置多久停止",
+  memory: "CLAUDE.md",
+};
+
 /** children：表單下方的其他區塊 (Claude 設定；與表單在同一個捲動區) */
-function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children }: { initial: EnvDraft; isNew: boolean; agents: string[]; onReload: () => void; reloading: boolean; children?: ReactNode }) {
-  const [d, setD] = useState<EnvDraft>(initial);
-  // 儲存或重新整理後：以伺服器的值為準。CLAUDE.md 在下方的 Claude 設定編輯 (這個表單不送)，改變時不重設表單
-  const sig = JSON.stringify({ ...initial, memory: "" });
-  useEffect(() => setD((x) => ({ ...(JSON.parse(sig) as EnvDraft), memory: x.memory })), [sig]);
-  useEffect(() => setD((x) => ({ ...x, memory: initial.memory })), [initial.memory]);
+function EnvironmentForm({ initial, at, isNew, agents, onReload, reloading, children }: { initial: EnvDraft; at: number; isNew: boolean; agents: string[]; onReload: () => void; reloading: boolean; children?: ReactNode }) {
+  // 沒改過的欄位跟著伺服器 (即時更新)，改過的保留。CLAUDE.md 在下方的 Claude 設定編輯 (既有的環境不送，initial 為空)
+  const form = useServerDraft(initial, at);
+  const d = form.draft;
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [asking, setAsking] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const save = useAction();
   const del = useAction();
   useFlash(save.setNotice);
-  const set = (k: keyof EnvDraft) => (v: string) => setD((x) => ({ ...x, [k]: v }));
-  const edited = envDirty(initial, d);
-  const stored = useUnsavedDraft(edited ? 1 : 0, d);
+  const set = (k: keyof EnvDraft) => (v: string) => form.edit({ [k]: v });
+  const edited = form.dirty;
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const built = buildEnvironment(d);
@@ -529,7 +550,7 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
         go({ page: "environment", name: d.name }, true);
       } else {
         save.setNotice(`已儲存 ${d.name}`);
-        stored();
+        form.saved(d, draftOf({ ...built.env, memory: "" }));
         onReload();
       }
     });
@@ -601,6 +622,7 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
               </Field>
             </div>
           </Group>
+          {form.conflicts.length > 0 && <StaleNote what={form.conflicts.map((k) => FIELD_LABEL[k]).join("、")} onReset={form.reset} />}
           <div className={dirty && !isNew ? "ag-actions ag-save dirty" : "ag-actions"}>
             {dirty && !isNew && <span className="c-warn ag-dirty">有未儲存的變更</span>}
             {isNew && <InfoTip id="env-new-help" text="建立後可以在這一頁編輯這個環境的 CLAUDE.md 與 settings.json。" label="建立後的說明" />}
