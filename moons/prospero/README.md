@@ -15,7 +15,7 @@ Portia ────────────────────────�
 | `rejected` | 被權限規則拒絕的 tool 呼叫與參數 |
 | `prompts` | 使用者 prompt，預設不顯示 |
 | `hosts`、`denied` | 放行與被封鎖網站的 host |
-| `packages` | 下載過的套件與被拒絕的套件 |
+| `packages` | 下載過、下載失敗與被拒絕的套件 |
 
 `prospero records` 另輸出可篩選、分頁的逐筆紀錄，供 WebUI 查詢，見[設定](docs/configuration.md#逐筆紀錄-webui)。
 

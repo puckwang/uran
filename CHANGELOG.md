@@ -10,6 +10,7 @@
 ### Added
 - `uran-sinks`：Python 的 `config`、`crypto`、`xss` 類別 (例如 `verify=False`、`hashlib.md5`、`mark_safe`)
 - WebUI 的 GitLab 卡片與詳細可用 ☆ 追蹤；Pipelines 分頁可重新整理
+- `uran audit --section requests --json` 的 `requests_total`：區間內全部 API 請求的金額與 token 合計，不受 `--limit` 限制
 
 ### Changed
 - WebUI 對話往上看時右下角顯示「回到最新」，有新內容或等你回答時標出；送出訊息後自動捲到最新；螢幕閱讀器會讀出新的回覆
@@ -155,6 +156,8 @@
 - `read_reports` 沒有 pipeline 時明確回報 `none`；`mr_versions` 不再說截斷的部分可用 `read_mr` 取得
 - miranda、oberon 接受 core 的連線失敗一次後，不再永久停止接受
 - 套件請求的稽核：客戶端不等回應就斷線的請求也留下紀錄 (`client-disconnected`)
+- `uran audit` 與套件學習模式不再把失敗的下載 (404、502、傳送中斷) 算成已下載，改列在「套件下載 (失敗)」
+- `uran audit` 讀取期間稽核檔輪替或過期刪除時，不再漏掉最新的紀錄或整份失敗
 
 ## [0.5.0] - 2026-12-22
 

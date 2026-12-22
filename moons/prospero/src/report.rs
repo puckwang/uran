@@ -88,26 +88,63 @@ fn files(dir: &Path, prefix: &str) -> Result<Option<Vec<PathBuf>>, String> {
 
 /// 最後修改時間早於區間開始的檔案不可能含區間內的紀錄 (append 寫入)，略過不讀。
 /// 取不到 mtime 時照常讀取 (只影響效能，不影響正確性)。
-fn modified_before(path: &Path, start_ms: i64) -> bool {
+fn modified_before(meta: &std::fs::Metadata, start_ms: i64) -> bool {
     if start_ms == i64::MIN {
         return false;
     }
-    std::fs::metadata(path)
-        .and_then(|m| m.modified())
+    meta.modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .is_some_and(|d| (d.as_millis() as i64) < start_ms)
 }
 
-/// 逐行讀取；不是 UTF-8 的行交給 `bad` 計數 (不中止，也不吞掉後面的行)，讀取錯誤則報錯。
-fn each_line(path: &Path, mut f: impl FnMut(&str), mut bad: impl FnMut()) -> Result<(), String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+/// 讀取期間最多重新列出目錄的次數
+const MAX_LISTINGS: usize = 5;
+
+/// 逐行讀取目錄內的檔案 (見 [`files`])；`line` 收到 `None` 代表那一行不是 UTF-8。目錄不存在時回傳 `false`。
+///
+/// 讀取期間 collector 可能輪替檔案 (改名後另開新檔) 或刪除過期的檔案：讀完後重新列出，補讀還沒讀過的檔案
+/// (以 inode 辨識；檔案保持開啟，inode 不會被重用)；開檔時已不存在的檔案視為過期。
+fn each_file(dir: &Path, prefix: &str, start_ms: i64, mut line: impl FnMut(Option<&str>)) -> Result<bool, String> {
+    use std::os::unix::fs::MetadataExt;
+    let mut seen = std::collections::HashMap::new();
+    for pass in 0..MAX_LISTINGS {
+        let Some(paths) = files(dir, prefix)? else {
+            return Ok(pass > 0);
+        };
+        let before = seen.len();
+        for path in paths {
+            let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+            let file = match std::fs::File::open(&path) {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(fail(e)),
+            };
+            let meta = file.metadata().map_err(fail)?;
+            let key = (meta.dev(), meta.ino());
+            if seen.contains_key(&key) {
+                continue;
+            }
+            if !modified_before(&meta, start_ms) {
+                each_line(&file, &mut line).map_err(fail)?;
+            }
+            seen.insert(key, file);
+        }
+        if seen.len() == before {
+            break;
+        }
+    }
+    Ok(true)
+}
+
+/// 逐行讀取；不是 UTF-8 的行以 `None` 交給 `f` (不中止，也不吞掉後面的行)，讀取錯誤則報錯。
+fn each_line(file: &std::fs::File, f: &mut impl FnMut(Option<&str>)) -> std::io::Result<()> {
     for line in BufReader::new(file).split(b'\n') {
-        let line = line.map_err(|e| format!("{}: {e}", path.display()))?;
+        let line = line?;
         match std::str::from_utf8(&line) {
             Ok(l) if l.trim().is_empty() => {}
-            Ok(l) => f(l),
-            Err(_) => bad(),
+            Ok(l) => f(Some(l)),
+            Err(_) => f(None),
         }
     }
     Ok(())
@@ -135,43 +172,26 @@ pub fn load(dirs: &Dirs, range: Range) -> Result<Data, String> {
         (&dirs.egress, "", "egress", source::parse_egress_otlp_line),
     ];
     for (dir, prefix, label, parse) in sources {
-        let Some(paths) = files(dir, prefix)? else {
+        let found = each_file(dir, prefix, range.start_ms, |l| {
+            let mut part = Data::default();
+            if !l.is_some_and(|l| parse(l, &mut part)) {
+                part.unparsed += 1;
+            }
+            keep(part, &mut data);
+        })?;
+        if !found {
             data.missing.push(label.to_string());
-            continue;
-        };
-        for path in paths.into_iter().filter(|p| !modified_before(p, range.start_ms)) {
-            let mut bad = 0;
-            each_line(
-                &path,
-                |l| {
-                    let mut part = Data::default();
-                    if !parse(l, &mut part) {
-                        part.unparsed += 1;
-                    }
-                    keep(part, &mut data);
-                },
-                || bad += 1,
-            )?;
-            data.unparsed += bad;
         }
     }
-    match files(&dirs.portia, "audit-")? {
-        None => data.missing.push("portia".into()),
-        Some(paths) => {
-            for path in paths.into_iter().filter(|p| !modified_before(p, range.start_ms)) {
-                let mut bad = 0;
-                each_line(
-                    &path,
-                    |l| match source::parse_portia_line(l) {
-                        Some(p) if range.contains(p.ms) => data.packages.push(p),
-                        Some(_) => {}
-                        None => data.unparsed += 1,
-                    },
-                    || bad += 1,
-                )?;
-                data.unparsed += bad;
-            }
+    let found = each_file(&dirs.portia, "audit-", range.start_ms, |l| {
+        match l.and_then(source::parse_portia_line) {
+            Some(p) if range.contains(p.ms) => data.packages.push(p),
+            Some(_) => {}
+            None => data.unparsed += 1,
         }
+    })?;
+    if !found {
+        data.missing.push("portia".into());
     }
     // 「最新 N 筆」依事件時間：批次寫入順序可能與事件時間交錯
     data.tools.sort_by_key(|t| t.ms);
@@ -373,6 +393,25 @@ pub struct Report {
     pub limit: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PackageList {
+    /// 完整送達的下載
+    Downloaded,
+    /// 放行但失敗的下載 (上游沒有這個版本、連線失敗、傳送中斷)
+    Failed,
+    Denied,
+}
+
+impl PackageList {
+    fn contains(self, p: &source::Package) -> bool {
+        match self {
+            PackageList::Downloaded => p.allowed && !p.failed && p.kind == "download",
+            PackageList::Failed => p.allowed && p.failed && p.kind == "download",
+            PackageList::Denied => !p.allowed,
+        }
+    }
+}
+
 /// (生態系, 套件, 版本) → (第一次, 最後一次, 來源)
 type PackageSources = std::collections::HashMap<(String, String, String), (i64, i64, Vec<String>)>;
 
@@ -410,27 +449,29 @@ impl Report {
         )
     }
 
-    fn packages(d: &Data, allowed: bool, limit: usize) -> Vec<((String, String, String), u64, u64)> {
+    /// 次數最多的套件：(生態系, 套件, 版本；拒絕的為原因)
+    fn packages(d: &Data, list: PackageList, limit: usize) -> Vec<((String, String, String), u64, u64)> {
         top(
-            d.packages
-                .iter()
-                .filter(|p| p.allowed == allowed && (!allowed || p.kind == "download"))
-                .map(|p| {
-                    let third = if allowed {
-                        p.version.clone().unwrap_or_else(|| "-".into())
-                    } else {
-                        p.reason.clone()
-                    };
-                    ((p.ecosystem.clone(), p.package.clone(), third), 0)
-                }),
+            d.packages.iter().filter(|p| list.contains(p)).map(|p| {
+                let third = if list == PackageList::Denied {
+                    p.reason.clone()
+                } else {
+                    p.version.clone().unwrap_or_else(|| "-".into())
+                };
+                ((p.ecosystem.clone(), p.package.clone(), third), 0)
+            }),
             limit,
         )
+    }
+
+    fn packages_failed(d: &Data) -> usize {
+        d.packages.iter().filter(|p| p.allowed && p.failed).count()
     }
 
     /// 下載過的套件版本 → (第一次與最後一次的時間、請求的來源：Portia 的 `client_name`，最多 20 個，依名稱)
     fn package_sources(d: &Data) -> PackageSources {
         let mut out = PackageSources::new();
-        for p in d.packages.iter().filter(|p| p.allowed && p.kind == "download") {
+        for p in d.packages.iter().filter(|p| PackageList::Downloaded.contains(p)) {
             let key = (
                 p.ecosystem.clone(),
                 p.package.clone(),
@@ -450,6 +491,19 @@ impl Report {
             v.2.sort();
         }
         out
+    }
+
+    /// 區間內全部 API 請求的合計 (不受 `limit` 影響)
+    fn requests_total(d: &Data) -> Value {
+        let sum = |f: fn(&source::ApiRequest) -> u64| d.requests.iter().map(f).fold(0, u64::saturating_add);
+        json!({
+            "count": d.requests.len(),
+            "cost_usd": d.requests.iter().map(|r| r.cost_usd).sum::<f64>(),
+            "input_tokens": sum(|r| r.input_tokens),
+            "output_tokens": sum(|r| r.output_tokens),
+            "cache_read_tokens": sum(|r| r.cache_read_tokens),
+            "cache_creation_tokens": sum(|r| r.cache_creation_tokens),
+        })
     }
 
     fn worker_jobs(d: &Data) -> usize {
@@ -494,7 +548,11 @@ impl Report {
                     o += &format!("| 被拒絕的 tool | {} |\n", d.rejections.len());
                     o += &format!("| prompt | {} |\n", d.prompts.len());
                     o += &format!("| 對外連線 | {} (封鎖 {blocked}) |\n", d.egress.len());
-                    o += &format!("| 套件請求 | {} (拒絕 {denied}) |\n", d.packages.len());
+                    o += &format!(
+                        "| 套件請求 | {} (拒絕 {denied}，失敗 {}) |\n",
+                        d.packages.len(),
+                        Self::packages_failed(d)
+                    );
                     o += &format!(
                         "| worker job | {} (失敗 {}) |\n",
                         Self::worker_jobs(d),
@@ -590,11 +648,15 @@ impl Report {
                 }
                 Section::Packages => {
                     o += "\n## 套件下載 (放行)\n\n| 生態系 | 套件 | 版本 | 次數 |\n|---|---|---|---|\n";
-                    for ((e, p, v), n, _) in Self::packages(d, true, lim) {
+                    for ((e, p, v), n, _) in Self::packages(d, PackageList::Downloaded, lim) {
+                        o += &format!("| {} | {} | {} | {n} |\n", cell(&e, 16), cell(&p, 120), cell(&v, 60));
+                    }
+                    o += "\n## 套件下載 (失敗)\n\n| 生態系 | 套件 | 版本 | 次數 |\n|---|---|---|---|\n";
+                    for ((e, p, v), n, _) in Self::packages(d, PackageList::Failed, lim) {
                         o += &format!("| {} | {} | {} | {n} |\n", cell(&e, 16), cell(&p, 120), cell(&v, 60));
                     }
                     o += "\n## 套件 (拒絕)\n\n| 生態系 | 套件 | 原因 | 次數 |\n|---|---|---|---|\n";
-                    for ((e, p, r), n, _) in Self::packages(d, false, lim) {
+                    for ((e, p, r), n, _) in Self::packages(d, PackageList::Denied, lim) {
                         o += &format!("| {} | {} | {} | {n} |\n", cell(&e, 16), cell(&p, 120), cell(&r, 60));
                     }
                 }
@@ -628,6 +690,7 @@ impl Report {
                         "egress_blocked": d.egress.iter().filter(|e| !e.allowed).count(),
                         "package_requests": d.packages.len(),
                         "package_denied": d.packages.iter().filter(|p| !p.allowed).count(),
+                        "package_failed": Self::packages_failed(d),
                         "worker_jobs": Self::worker_jobs(d),
                         "worker_failed": Self::worker_failed(d),
                         "unparsed": d.unparsed,
@@ -678,7 +741,7 @@ impl Report {
                     json!({
                         "downloaded": ({
                             let sources = Self::package_sources(d);
-                            Self::packages(d, true, lim).into_iter().map(|((e, p, v), n, _)| {
+                            Self::packages(d, PackageList::Downloaded, lim).into_iter().map(|((e, p, v), n, _)| {
                                 let (first, last, clients) = sources
                                     .get(&(e.clone(), p.clone(), v.clone()))
                                     .map(|(f, l, c)| (Some(*f), Some(*l), c.clone()))
@@ -687,11 +750,15 @@ impl Report {
                                     "first_ms": first, "last_ms": last, "clients": clients})
                             }).collect::<Vec<_>>()
                         }),
-                        "denied": Self::packages(d, false, lim).into_iter().map(|((e, p, r), n, _)| json!({"ecosystem": e, "package": p, "reason": r, "count": n})).collect::<Vec<_>>(),
+                        "failed": Self::packages(d, PackageList::Failed, lim).into_iter().map(|((e, p, v), n, _)| json!({"ecosystem": e, "package": p, "version": v, "count": n})).collect::<Vec<_>>(),
+                        "denied": Self::packages(d, PackageList::Denied, lim).into_iter().map(|((e, p, r), n, _)| json!({"ecosystem": e, "package": p, "reason": r, "count": n})).collect::<Vec<_>>(),
                     }),
                 ),
             };
             out.insert(key.into(), value);
+            if *s == Section::Requests {
+                out.insert("requests_total".into(), Self::requests_total(d));
+            }
         }
         Value::Object(out)
     }
@@ -795,10 +862,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as i64;
-        assert!(modified_before(&p, now_ms + 60_000));
-        assert!(!modified_before(&p, now_ms - 60_000));
-        assert!(!modified_before(&p, i64::MIN));
-        assert!(!modified_before(&tmp.path().join("missing"), now_ms));
+        let meta = std::fs::metadata(&p).unwrap();
+        assert!(modified_before(&meta, now_ms + 60_000));
+        assert!(!modified_before(&meta, now_ms - 60_000));
+        assert!(!modified_before(&meta, i64::MIN));
     }
 
     #[cfg(unix)]
@@ -999,9 +1066,35 @@ mod tests {
         let path = tmp.path().join("x.jsonl");
         std::fs::write(&path, b"one\n\xff\xfe bad\n\nthree\n").unwrap();
         let (mut seen, mut bad) = (Vec::new(), 0);
-        each_line(&path, |l| seen.push(l.to_string()), || bad += 1).unwrap();
+        let found = each_file(tmp.path(), "", i64::MIN, |l| match l {
+            Some(l) => seen.push(l.to_string()),
+            None => bad += 1,
+        });
+        assert_eq!(found, Ok(true));
         assert_eq!(seen, ["one", "three"]);
         assert_eq!(bad, 1);
-        assert!(each_line(&tmp.path().join("nope.jsonl"), |_| {}, || {}).is_err());
+        assert_eq!(each_file(&tmp.path().join("nope"), "", i64::MIN, |_| {}), Ok(false));
+    }
+
+    /// 讀取期間輪替：改名後的檔案與新開的檔案都讀到、各讀一次；剛被刪除的過期檔案不讓整份失敗
+    #[test]
+    fn rotation_while_reading_neither_loses_nor_repeats_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |n: &str| tmp.path().join(n);
+        std::fs::write(at("claude-1.jsonl"), "oldest\n").unwrap();
+        std::fs::write(at("claude-2.jsonl"), "expired\n").unwrap();
+        std::fs::write(at("claude.jsonl"), "latest\n").unwrap();
+        let mut seen = Vec::new();
+        let found = each_file(tmp.path(), "", i64::MIN, |l| {
+            if seen.is_empty() {
+                std::fs::rename(at("claude.jsonl"), at("claude-3.jsonl")).unwrap();
+                std::fs::write(at("claude.jsonl"), "new\n").unwrap();
+                std::fs::remove_file(at("claude-2.jsonl")).unwrap();
+            }
+            seen.push(l.unwrap().to_string());
+        });
+        assert_eq!(found, Ok(true));
+        seen.sort();
+        assert_eq!(seen, ["latest", "new", "oldest"]);
     }
 }
