@@ -171,6 +171,7 @@ release notes 取 `CHANGELOG.md` 中該版本的段落。
 | 輸入的版本不是 `x.y.z`，或與 `core/Cargo.toml` 不同 | Release 失敗 |
 | tag `vx.y.z` 已存在且指向別的 commit | Release 失敗 |
 | `CHANGELOG.md` 沒有這個版本的條目 | Release 失敗 |
+| 這個版本的條目有裸的 `@名稱` (不在反引號內) | Release 失敗，列出 `CHANGELOG.md` 的行號；`@名稱` 會 mention 該帳號並列進 Release 的 Contributors |
 | 測試失敗 | Release 失敗，不建立 tag、不上傳任何檔案 |
 | 建立 tag 或 Release 時中途失敗 | 一週內在該次執行按 Re-run failed jobs |
 | | tag 已指向同一個 commit 就沿用，已有的 Release 會覆寫檔案與 notes |
