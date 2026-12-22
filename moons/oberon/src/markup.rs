@@ -62,28 +62,30 @@ const BLOCK: &[&str] = &[
     "br", "details", "div", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "p", "pre", "summary", "table", "tr",
 ];
 
-/// fenced code block 的狀態：開頭的 ```` ``` ```` 或 `~~~` 要以同一種結束 (三個 pass 共用)
+/// fenced code block 的狀態 (三個 pass 共用)：開頭的字元與長度。規則同 CommonMark：至少三個 `` ` `` 或 `~`；
+/// 結尾是同一種字元、至少一樣長、後面只有空白；`` ` `` 的開頭那一行之後不能再有 `` ` `` (那是 inline code)
 #[derive(Default)]
-struct Fence(Option<&'static str>);
+struct Fence(Option<(char, usize)>);
 
 impl Fence {
     /// 這一行在 code block 內 (含開頭與結尾那一行) 時回傳 true
     fn feed(&mut self, line: &str) -> bool {
-        let t = line.trim_start();
+        let t = line.trim();
+        let run = |c: char| t.chars().take_while(|x| *x == c).count();
         match self.0 {
-            Some(f) => {
-                if t.trim_end().starts_with(f) {
+            Some((c, n)) => {
+                if run(c) >= n && t.chars().all(|x| x == c) {
                     self.0 = None;
                 }
                 true
             }
-            None => match ["```", "~~~"].into_iter().find(|f| t.starts_with(f)) {
-                Some(f) => {
-                    self.0 = Some(f);
-                    true
-                }
-                None => false,
-            },
+            None => {
+                self.0 = ['`', '~']
+                    .into_iter()
+                    .map(|c| (c, run(c)))
+                    .find(|(c, n)| *n >= 3 && !(*c == '`' && t[*n..].contains('`')));
+                self.0.is_some()
+            }
         }
     }
 }
@@ -187,7 +189,15 @@ fn compact_line(line: &str) -> String {
             out.push_str(&rest[..n]);
             rest = &rest[n..];
         } else if let Some((n, tag)) = html_tag(rest) {
-            if BLOCK.contains(&tag.as_str()) && !out.ends_with('\n') && !out.is_empty() {
+            if matches!(tag.as_str(), "td" | "th") && !rest.starts_with("</") {
+                // 同一行的下一個儲存格：隔開，否則 `High`、`3` 會變成 `High3`
+                let line = out.rfind('\n').map_or(0, |i| i + 1);
+                let end = line + out[line..].trim_end().len();
+                if end > line {
+                    out.truncate(end);
+                    out.push_str(" | ");
+                }
+            } else if BLOCK.contains(&tag.as_str()) && !out.ends_with('\n') && !out.is_empty() {
                 out.push('\n');
             }
             rest = &rest[n..];
@@ -320,6 +330,28 @@ mod tests {
         // ``` 的 block 內的 ~~~ 不結束 block
         let s = "```\n~~~\n<!-- in code --> <b>x</b>\n```\n<b>y</b>";
         assert_eq!(compact(s), "```\n~~~\n<!-- in code --> <b>x</b>\n```\ny");
+    }
+
+    #[test]
+    fn fences_end_only_with_a_matching_line() {
+        // 較短的、有 info string 的都不是結尾
+        for (open, inner, close) in [
+            ("````md", "```\n<div>a</div>\n```", "````"),
+            ("```", "```js\n<div>a</div> <!-- b -->", "```"),
+            ("```", "<div>a</div>", "`````  "),
+            ("~~~~", "~~~\n![x](y)", "~~~~"),
+        ] {
+            let block = format!("{open}\n{inner}\n{close}");
+            assert_eq!(compact(&format!("{block}\n<b>after</b>")), format!("{block}\nafter"));
+        }
+        // 一行內的 ```…``` 是 inline code，不是開頭
+        assert_eq!(compact("```<b>```\n<b>x</b>"), "```<b>```\nx");
+    }
+
+    #[test]
+    fn table_cells_are_separated() {
+        let s = "<table><tr><th>Level</th><th>Count</th></tr>\n<tr><td>High</td> <td align=\"right\">3</td></tr>\n<tr><td>a</td><td></td><td>b</td></tr></table>";
+        assert_eq!(compact(s), "Level | Count\n\nHigh | 3\n\na | | b");
     }
 
     #[test]
