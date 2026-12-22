@@ -41,6 +41,7 @@ describe("core 的代碼與訊息 → 中文", () => {
     expect(errorText("too many requests; try again in a minute")).toBe("請求太頻繁，請稍後再試");
     expect(errorText("name: already exists")).toBe("name：已存在");
     expect(errorText("no such agent")).toBe("找不到 Agent");
+    expect(errorText("no such chat")).toBe("找不到對話 (可能已刪除：封存後保留 30 天)");
     expect(errorText("unknown field")).toBe("不認得的欄位");
     expect(errorText("password: must be 12-128 characters")).toBe("password：需為 12–128 個字元");
     expect(errorText("already exists here")).toBeNull();

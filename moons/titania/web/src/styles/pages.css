@@ -4993,10 +4993,15 @@ button.ov-quota:hover {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-wrap: wrap;
   gap: 10px;
   font-size: 22px;
   font-weight: 600;
   overflow-wrap: anywhere;
+}
+.ch-hello .msgbar {
+  font-size: 13px;
+  font-weight: 400;
 }
 .radios {
   display: flex;

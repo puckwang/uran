@@ -240,12 +240,17 @@ export function MessageBar({ error, notice, onClose, link }: { error: string | n
   return createPortal(<Toast key={`${tone}:${text}`} tone={tone} text={clean(zh ?? text)} detail={zh === null ? undefined : clean(text)} onClose={error ? onClose : undefined} link={error ? undefined : (link ?? undefined)} />, toastRoot());
 }
 
-/** 留在原位的錯誤：對話框內的表單錯誤 (靠近輸入欄位)、面板內容的錯誤 */
-export function InlineError({ error }: { error: string | null }) {
+/** 留在原位的錯誤：對話框內的表單錯誤 (靠近輸入欄位)、面板內容的錯誤 (讀取失敗時以 onRetry 重試) */
+export function InlineError({ error, onRetry }: { error: string | null; onRetry?: () => void }) {
   if (!error) return null;
   return (
     <div className="msgbar" role="alert">
-      <Txt value={error} />
+      <Txt value={errorText(error) ?? error} />
+      {onRetry && (
+        <Btn className="sm" onClick={onRetry}>
+          重試
+        </Btn>
+      )}
     </div>
   );
 }

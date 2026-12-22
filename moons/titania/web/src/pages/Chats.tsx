@@ -17,7 +17,7 @@ import { planFraction, planText } from "../lib/plan";
 import { boardVisible, ChatAvatar, ThreadBoard, ThreadBoardToggle, ThreadPlanCard } from "../components/ThreadBoard";
 import { POLL } from "../components/OverviewContext";
 import { Select } from "../components/Select";
-import { BadText, Btn, Confirm, CopyButton, Dot, Dropdown, InfoTip, MessageBar, SearchBox, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
+import { BadText, Btn, Confirm, CopyButton, Dot, Dropdown, InfoTip, InlineError, MessageBar, SearchBox, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
 import { compactCount } from "../lib/board";
 import { archivedOpen, CHAT_WIDTHS, chatSideWidth, chatToolsShown, chatWidth, threadBoardShown, type ChatWidth } from "../lib/prefs";
 import {
@@ -427,7 +427,8 @@ function AgentModeMarks({ agent }: { agent: string }) {
 
 /** 新對話：選 Agent、輸入第一句，送出後開始並開啟那段對話 */
 function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
-  const loaded = useAgentList();
+  const list = useAgentList();
+  const loaded = list.names;
   const names = loaded ?? [];
   const [picked, setPicked] = useState<string | null>(want);
   // 指定的 Agent 不存在時不改選別的 (避免把第一句送給另一個 Agent)
@@ -456,22 +457,30 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
         <h1 className="ch-title">新增對話</h1>
       </div>
       <div className="ch-new-b">
-        <p className="ch-hello">
-          {loaded === null ? (
+        <div className="ch-hello">
+          {loaded === null && list.error ? (
+            <InlineError error={list.error} onRetry={list.reload} />
+          ) : loaded === null ? (
             <span className="skel skel-line" aria-hidden="true" />
           ) : missing ? (
             <BadText>
               <Txt value={`找不到 Agent ${picked}`} />
             </BadText>
           ) : agent === "" ? (
-            "沒有設定好的 Agent"
+            <>
+              <span>沒有設定好的 Agent</span>
+              <a className="btn pri" href={href({ page: "agents" })}>
+                <Icon name="add" />
+                新增 Agent
+              </a>
+            </>
           ) : (
             <>
               <AgentAvatar name={agent} />
               <span>要 {clean(agent)} 做什麼？</span>
             </>
           )}
-        </p>
+        </div>
         <Composer
           value={text}
           onChange={setText}
@@ -519,12 +528,14 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
     void post("/api/chats/stop", { id }, "已停止這個回合");
   };
   const state = chat?.state ?? "";
+  // 讀不到這段對話 (不存在、已刪除)：在內容區說明
+  const missing = chat === null && ev.error !== null;
   const taskId = chat?.task_id ?? null;
   return (
     <section id={side ? "ch-side" : undefined} className={side ? "ch-main ch-side" : `ch-main cw-${width}`} aria-label={side ? "Thread" : "對話"}>
       <div className="ch-head">
         {lead}
-        {side ? <h2 className="ch-title">{chat ? <Txt value={chat.title} /> : "…"}</h2> : <h1 className="ch-title">{chat ? <Txt value={chat.title} /> : "…"}</h1>}
+        {side ? <h2 className="ch-title">{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h2> : <h1 className="ch-title">{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h1>}
         {chat && (
           <span className="ch-tags">
             <Dot tone={chatLabel(state).tone}>{chatLabel(state).text}</Dot>
@@ -636,7 +647,17 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
         </Menu>
       </div>
       {chat && <PlanBar plan={chat.plan} id={id} />}
-      <MessageBar error={act.error ?? ev.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+      <MessageBar error={act.error ?? (missing ? null : ev.error)} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+      {missing ? (
+        <div className="ch-body">
+          <InlineError error={ev.error} onRetry={ev.refresh} />
+          <div className="empty-act">
+            <a className="btn" href={href({ page: "chats", id: null })}>
+              全部對話
+            </a>
+          </div>
+        </div>
+      ) : (
       <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={(request_id, allow, grant) => {
         setDoing(null);
         void post("/api/chats/permit", grant ? { id, request_id, allow, grant } : { id, request_id, allow }, allow ? (grant ? GRANT_DONE[grant] : "已允許") : "已拒絕");
@@ -645,6 +666,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
         setSent((n) => n + 1);
         void post("/api/chats/send", { id, text });
       }} />
+      )}
       {chat && (
         <SendBox
           key={id}

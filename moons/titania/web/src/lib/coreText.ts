@@ -124,7 +124,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^must be a JSON object$/, () => "需為 JSON 物件"],
   [/^is not running$/, () => "沒有在執行"],
   [/^the file was changed after the page was loaded \(for example by the agent\); reload the page and apply your edits again$/, () => "檔案在開頁之後被改過 (例如 Agent 自己修改)，沒有儲存：重新載入頁面後再修改"],
-  [/^no such (agent|question|branch or tag)$/, (m) => `找不到${({ agent: " Agent", question: "提問", "branch or tag": "分支或 tag" } as Record<string, string>)[m[1]!]}`],
+  [/^no such (agent|chat|question|branch or tag)$/, (m) => `找不到${({ agent: " Agent", chat: "對話 (可能已刪除：封存後保留 30 天)", question: "提問", "branch or tag": "分支或 tag" } as Record<string, string>)[m[1]!]}`],
   [/^unknown (field|setting|parameter|task)$/, (m) => `不認得的${({ field: "欄位", setting: "設定", parameter: "參數", task: "任務" } as Record<string, string>)[m[1]!]}`],
 ];
 

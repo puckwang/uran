@@ -210,3 +210,29 @@ test("權限詢問的延長選項：送出中只有按下的那顆轉圈，說�
   await expect(hour).toHaveAttribute("aria-busy", "true");
   await expect(ask.locator(".ch-permit-a [aria-busy]")).toHaveCount(1);
 });
+
+test("開啟已刪除的對話：說明原因並可回到全部對話", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/chats/20000000-0000-4000-8000-000000000001");
+  const pane = page.getByRole("region", { name: "對話", exact: true });
+  await expect(pane.getByRole("alert")).toContainText("找不到對話");
+  await expect(pane.getByRole("heading")).toHaveText("對話");
+  await pane.getByRole("link", { name: "全部對話" }).click();
+  await expect(page).toHaveURL(/#\/chats$/);
+});
+
+test("新增對話：Agent 清單讀取失敗時可重試；沒有 Agent 時連到新增", async ({ page }) => {
+  await login(page);
+  let mode: "fail" | "none" | "ok" = "fail";
+  await page.route("**/api/stream", (r) => r.abort());
+  await page.route("**/api/agents", (r) => (mode === "fail" ? r.fulfill({ status: 503, json: { error: "busy" } }) : mode === "none" ? r.fulfill({ json: [] }) : r.continue()));
+  await page.goto("/#/chats/new");
+  const pane = page.getByRole("region", { name: "新對話" });
+  await expect(pane.getByRole("alert")).toContainText("busy");
+  mode = "none";
+  await pane.getByRole("button", { name: "重試" }).click();
+  await expect(pane.getByRole("link", { name: "新增 Agent" })).toHaveAttribute("href", "#/agents");
+  mode = "ok";
+  await page.reload();
+  await expect(pane.locator(".ch-hello")).toContainText("要 main 做什麼？");
+});
