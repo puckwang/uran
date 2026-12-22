@@ -18,6 +18,9 @@
 - WebUI 的 GitLab 詳細把分頁寫進網址，重新整理與分享連結後保留
 
 ### Changed
+- `uran network remove` 移除的網域仍被萬用項目允許時列出是哪一筆；暫停中的網域 `uran network allow` 說明已暫停，不再說已經允許
+- `uran permission set` 對動作 (例如 `forward`) 說明下一個請求就生效
+- `uran config set` 依設定說明何時生效 (例如下一個回合、20 秒內、收緊立即)，不再一律說下次 `uran start`
 - 設定值不合格時的錯誤說明規則，清單類的設定指出是哪一項
 - 設定少於 8 個字元的秘密時警告它不會被遮蔽與比對
 - WebUI 對話往上看時右下角顯示「回到最新」，有新內容或等你回答時標出；送出訊息後自動捲到最新；螢幕閱讀器會讀出新的回覆
@@ -54,6 +57,20 @@
 - WebUI 已處理的核准顯示摘要，可展開全文；等你回答的 Thread 排最前並標「等你」；稽核的事件可用中文名稱篩選
 
 ### Fixed
+- GitLab 的留言、MR 標題與描述也拒絕 push 會擋的 key 形狀 (`glpat-`、`ghp_`、`AKIA`、私鑰等)，以前只有 `sk-ant-`；`gitlab.push_key_shapes = notify` 時一樣拒絕
+- WebUI 對話：Agent 用 subagent 或並行呼叫 tool 時，結果不再接到別的呼叫；subagent 的文字不再當成 Agent 的回覆
+- `uran agent <新名稱>` 帶不合格的值時不再留下新建立的 Agent
+- 套件學習模式不再列出 Environment 自己已允許的套件，避免確認後放寬到所有 Environment；`packages_mode = ignore` 的 Environment 另外提示
+- `uran package upstream add`、`remove` 中途失敗時不再留下沒有人用的憑證，或漏掉稽核與 portia 的更新
+- 改用另一個容器引擎前，舊引擎上還有 uran 的容器時 `uran config set engine` 拒絕並提示先 `uran down`，不再留下管不到的容器
+- `uran secret unset` 說明移除後的影響，不再說會改用新的值；更換或移除已在使用的資料庫密碼時警告
+- `uran start --rebuild` 後，default 以外的 Environment 也改用新的 agent image，不再沿用舊的 Claude Code
+- 只改 Environment 的網域、閒置時間等設定時不再重建 portia，其他 Environment 正在下載的套件不中斷
+- 系統頁的「套用」與「讓 Agent 修改 Claude 設定」重建容器時，不再和 `uran start`、`uran agent` 同時重建同一個容器
+- 停用 GitLab 或移除 bot token 後，`uran start` 移除還在執行的 oberon 與 egress-oberon
+- 一個常駐的 Environment 啟動失敗時，`uran start` 照常啟動其他 Environment 與 core daemon，最後回報失敗的名稱
+- `uran status` 檢查每個執行中 Environment 的唯讀掛載，不再只看 default
+- 常駐 Environment 的 `uran env set lifecycle always` 與改名的說明，不再叫人等待不會發生的啟動或閒置停止
 - 套件 proxy (portia)：一個 Environment 開著下載不讀，不再讓其他 Environment 對同一個 registry 的下載停住；大量並行安裝時，排隊的套件資訊請求不再逾時回 502
 - 一個 Environment 開大量連線時，portia 與 miranda 不再先用完 fd 而讓其他 Environment 連不上
 - 取得 submodule 途中中斷或失敗後，再次 `checkout`、`clone` 會補上仍是空目錄的 submodule；也可以直接 clone 到那個空目錄

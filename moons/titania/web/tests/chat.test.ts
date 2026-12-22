@@ -185,6 +185,20 @@ describe("tool 呼叫與結果", () => {
     expect(items[1]).toMatchObject({ tool: "Grep", summary: "foo", result: { text: "B", error: true } });
   });
 
+  it("有 id 時依 id 接到呼叫：subagent 的結果先到、並行的順序不同都不錯位", () => {
+    const items = groupEvents([
+      ev(1, "tool_use", { tool: "Task", input: "{}", tool_use_id: "t1" }),
+      ev(2, "tool_use", { tool: "Bash", input: "{}", tool_use_id: "t2" }),
+      ev(3, "tool_result", { text: "bash", error: true, tool_use_id: "t2" }),
+      ev(4, "tool_result", { text: "other", tool_use_id: "t9" }),
+      ev(5, "tool_result", { text: "task", tool_use_id: "t1" }),
+    ]);
+    expect(items).toHaveLength(3);
+    expect(items[0]).toMatchObject({ tool: "Task", result: { text: "task", error: false } });
+    expect(items[1]).toMatchObject({ tool: "Bash", result: { text: "bash", error: true } });
+    expect(items[2]).toMatchObject({ tool: "", result: { text: "other" } });
+  });
+
   it("找不到呼叫的結果 (別的回合) 單獨顯示", () => {
     const items = groupEvents([ev(1, "tool_use", { tool: "Read", input: "{}" }), ev(2, "turn_end", { text: "" }), ev(3, "tool_result", { text: "orphan", turn: 2 })]);
     expect(items.map((i) => i.kind)).toEqual(["tool", "end", "tool"]);

@@ -975,13 +975,15 @@ fn push_prefix(out: &mut String, line: &str, f: &ContainerFence, policy: &Policy
     }
 }
 
-/// 留言是否含已知秘密 (原文、base64、hex，忽略空白) 或 Anthropic key 樣式 (`sk-ant-`)。
+/// 留言是否含已知秘密 (原文、base64、hex，忽略空白) 或 key 形狀 ([`has_key_shape`]，與 push 的掃描同一份)。
+/// `gitlab.push_key_shapes` 只管 push：這裡的 key 形狀一律算 (留言貼出後就公開，不能只通知)。
 /// 輔助檢查 (可被其他編碼繞過)：擋住不經 LLM 的固定 payload；命中時整則拒絕。
 pub fn leaks_secret(body: &str, secrets: &[String]) -> bool {
     // 與 sanitize_comment 相同會被刪掉的字元 (零寬等) 也先去掉，避免以它們切開秘密而繞過
     let compact: String = body.chars().filter(|&c| !c.is_whitespace() && !is_unsafe(c)).collect();
     let lower = compact.to_ascii_lowercase();
-    if looks_like_anthropic_key(&lower) {
+    let text: String = body.chars().filter(|&c| !is_unsafe(c)).collect();
+    if has_key_shape(&text, &compact) {
         return true;
     }
     secrets
@@ -995,15 +997,48 @@ pub fn leaks_secret(body: &str, secrets: &[String]) -> bool {
         })
 }
 
-/// `sk-ant-` 後接至少 20 個 key 字元 (只提到前綴的程式碼不算)。
-fn looks_like_anthropic_key(s: &str) -> bool {
-    s.match_indices("sk-ant-").any(|(i, m)| {
-        s[i + m.len()..]
-            .bytes()
-            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            .count()
-            >= 20
-    })
+/// key 的前綴與其後至少幾個 key 字元 (只提到前綴的程式碼不算)；與 `moons/oberon/src/push.rs` 的 `key_shape` 相同 (測試確認)
+const KEY_SHAPES: [(&str, usize); 8] = [
+    ("sk-ant-", 20),
+    ("glpat-", 20),
+    ("ghp_", 30),
+    ("gho_", 30),
+    ("ghu_", 30),
+    ("ghs_", 30),
+    ("github_pat_", 22),
+    ("xoxb-", 20),
+];
+const KEY_MARK: &str = "PRIVATE KEY-----";
+const AWS_KEY: (&str, usize) = ("AKIA", 16);
+
+/// 含 key 形狀：push 會擋的一律算 (`text`)，前綴不分大小寫；`compact` (去掉空白) 找出以空白、換行切開的 key。
+/// 去掉空白後一般的句子也會連成一長串 (「glpat- prefix and other tokens」)：除了 `sk-ant-`，要含數字才算
+fn has_key_shape(text: &str, compact: &str) -> bool {
+    let key = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
+    let runs = |s: &str, prefix: &str, min: usize, digit: bool| {
+        s.match_indices(prefix).any(|(i, m)| {
+            let run = s[i + m.len()..].bytes().take_while(key).take(min).collect::<Vec<u8>>();
+            run.len() == min && (!digit || run.iter().any(u8::is_ascii_digit))
+        })
+    };
+    let (lower, lower_compact) = (text.to_ascii_lowercase(), compact.to_ascii_lowercase());
+    let aws = |s: &str, digit: bool| {
+        s.match_indices(AWS_KEY.0).any(|(i, m)| {
+            let run: Vec<u8> = s[i + m.len()..]
+                .bytes()
+                .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                .take(AWS_KEY.1)
+                .collect();
+            run.len() == AWS_KEY.1 && (!digit || run.iter().any(u8::is_ascii_digit))
+        })
+    };
+    KEY_SHAPES
+        .iter()
+        .any(|(p, n)| runs(&lower, p, *n, false) || runs(&lower_compact, p, *n, *p != "sk-ant-"))
+        || text.contains(KEY_MARK)
+        || compact.contains("-----BEGIN") && compact.contains("PRIVATEKEY-----")
+        || aws(text, false)
+        || aws(compact, true)
 }
 
 #[cfg(test)]
@@ -1632,6 +1667,83 @@ mod tests {
             "secrets shorter than 8 are ignored"
         );
         assert!(!leaks_secret("normal review comment", &secrets));
+    }
+
+    /// key 形狀與 push 的掃描 (oberon) 是同一份：改了一邊就失敗
+    #[test]
+    fn key_shapes_match_the_push_scan() {
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../moons/oberon/src/push.rs")).unwrap();
+        let body = src
+            .split("fn key_shape(")
+            .nth(1)
+            .unwrap()
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        let table = body.split("const SHAPES").nth(1).unwrap().split("];").next().unwrap();
+        let theirs: Vec<(String, usize)> = table
+            .lines()
+            .filter_map(|l| {
+                let (p, n) = l.trim().strip_prefix("(\"")?.strip_suffix("),")?.split_once("\", ")?;
+                Some((p.to_string(), n.parse().ok()?))
+            })
+            .collect();
+        assert_eq!(theirs, KEY_SHAPES.map(|(p, n)| (p.to_string(), n)));
+        assert!(body.contains(&format!("t.contains({KEY_MARK:?})")));
+        assert!(body.contains(&format!("match_indices({:?})", AWS_KEY.0)));
+        assert!(body.contains(&format!(">= {}", AWS_KEY.1)));
+        // 其他形狀沒有漏掉：`Some(\"…\")` 只有 PRIVATE KEY，`then_some` 只有 AKIA
+        assert_eq!(body.matches("return Some(").count(), 1);
+        assert_eq!(body.matches("then_some(").count(), 1);
+    }
+
+    /// push 會擋的 key 形狀，留言一樣拒絕；以空白、看不見的字元、大小寫、程式碼區塊切開也擋。
+    /// 只提到前綴、太短的不擋
+    #[test]
+    fn keys_that_a_push_refuses_are_refused_in_comments() {
+        let body = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6";
+        for (p, n) in KEY_SHAPES {
+            let run = &body[..n];
+            let sep = |s: &str| format!("{p}{}{s}{}", &run[..5], &run[5..]);
+            for bad in [
+                format!("{p}{run}"),
+                format!("log:\n```\ntoken={p}{run}\n```"),
+                sep(" "),
+                sep("\n"),
+                sep("\u{200B}"),
+                sep("\u{00AD}"),
+                format!("{}{run}", p.to_ascii_uppercase()),
+                format!("{p} {run}"),
+            ] {
+                assert!(leaks_secret(&bad, &[]), "{bad:?}");
+            }
+            for ok in [
+                format!("{p}{}", &run[..n - 1]),
+                format!("{p} tokens are refused by the push scan of uran"),
+            ] {
+                assert!(!leaks_secret(&ok, &[]) || p == "sk-ant-", "{ok:?}");
+            }
+        }
+        for bad in [
+            "AKIAIOSFODNN7EXAMPLE",
+            "AKIAIOSF ODNN7EXAMPLE",
+            "AKIA\u{200B}IOSFODNN7EXAMPLE",
+            "-----BEGIN PRIVATE KEY-----\nMIIB",
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "-----BEGIN OPENSSH PRIVATE\nKEY-----",
+            "-----BEGIN PRIVATE\u{200B} KEY-----",
+        ] {
+            assert!(leaks_secret(bad, &[]), "{bad:?}");
+        }
+        for ok in [
+            "AKIA prefixes",
+            "AKIA AND OTHER UPPERCASE WORDS",
+            "store the PRIVATE KEY elsewhere",
+            "About the PRIVATE KEY\n-----",
+            "MR !12 的 `glpat-` 前綴與 ghp_ 前綴都會被擋",
+        ] {
+            assert!(!leaks_secret(ok, &[]), "{ok:?}");
+        }
     }
 
     #[test]

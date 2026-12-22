@@ -208,12 +208,12 @@ export function reactionOf(text: string): { reaction: Reaction; rest: string } |
 }
 
 /**
- * 事件 → 顯示項目：tool 結果接到同一回合最早還沒有結果的 tool 呼叫；權限的回答接到同一回合最後一個還沒回答的詢問。
+ * 事件 → 顯示項目：tool 結果接到同一回合 id 相同的 tool 呼叫，沒有 id (之前記錄的事件) 時接到最早還沒有結果的；權限的回答接到同一回合最後一個還沒回答的詢問。
  * 找不到對應的呼叫或詢問時單獨顯示。
  */
 export function groupEvents(events: readonly ChatEvent[]): Item[] {
   const out: Item[] = [];
-  const openTools: { turn: number; item: Extract<Item, { kind: "tool" }> }[] = [];
+  const openTools: { turn: number; id: string | undefined; item: Extract<Item, { kind: "tool" }> }[] = [];
   const openAsks: { turn: number; item: Extract<Item, { kind: "permit" }> }[] = [];
   for (const e of events) {
     switch (e.kind) {
@@ -244,12 +244,12 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
       case "tool_use": {
         const item = { kind: "tool" as const, seq: e.seq, tool: clean(e.tool ?? "?"), input: cleanBlock(e.input), inputTruncated: e.truncated === true, summary: toolSummary(e.input), result: null, startedMs: e.ts_ms };
         out.push(item);
-        openTools.push({ turn: e.turn, item });
+        openTools.push({ turn: e.turn, id: e.tool_use_id, item });
         break;
       }
       case "tool_result": {
         const result = { text: cleanBlock(e.text), error: e.error === true, truncated: e.truncated === true };
-        const i = openTools.findIndex((t) => t.turn === e.turn);
+        const i = openTools.findIndex((t) => t.turn === e.turn && t.id === e.tool_use_id);
         if (i >= 0) openTools.splice(i, 1)[0]!.item.result = result;
         else out.push({ kind: "tool", seq: e.seq, tool: "", input: "", inputTruncated: false, summary: "", result, startedMs: null });
         break;

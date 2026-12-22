@@ -33,7 +33,8 @@
 ## engine
 
 - `engine` (預設 `auto`)：`auto`、`podman`、`docker`，偵測規則見 [CLI](cli/README.md#共通行為)
-    - 改變後執行 `uran start` 生效 (重啟 daemon)；換引擎前先 `uran down`，舊引擎的容器不會自動停止
+    - 改變後執行 `uran start` 生效 (重啟 daemon)
+    - 舊引擎上還有 uran 的容器 (含已停止的) 時，`uran config set engine` 拒絕：先 `uran down`，之後的指令管不到它們。WebUI 不檢查，同樣先 `uran down`
 
 ## workspace
 

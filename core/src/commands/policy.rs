@@ -97,6 +97,11 @@ pub fn network(ctx: &mut Context, cmd: NetworkCmd) -> Result<()> {
                     "{domain} allows every subdomain; add --yes to confirm"
                 )));
             }
+            if ctx.cfg.network_paused.contains(&domain) {
+                return Err(Error::new(format!(
+                    "{domain} is paused; run `uran network resume {domain}` to allow it again"
+                )));
+            }
             if list.contains(&domain) {
                 println!("{domain} is already allowed");
                 return Ok(());
@@ -108,6 +113,9 @@ pub fn network(ctx: &mut Context, cmd: NetworkCmd) -> Result<()> {
             let domain = domain.trim().to_ascii_lowercase();
             let mut cfg = ctx.cfg.clone();
             remove_domain(&mut cfg, &domain).map_err(Error::new)?;
+            if let Some(wide) = covered_by(&cfg, &domain) {
+                println!("note: {domain} is still allowed by {wide}; remove {wide} too to block it");
+            }
             let event = json!({"key": "network", "op": "remove", "value": domain});
             return save_and_apply(ctx, cfg, Service::Egress, event);
         }
@@ -134,6 +142,13 @@ pub fn remove_domain(cfg: &mut crate::config::Config, domain: &str) -> std::resu
     Ok(())
 }
 
+/// 生效中、涵蓋 `domain` 的另一個萬用項目 (`.example.com` 也放行 `example.com`)
+fn covered_by(cfg: &crate::config::Config, domain: &str) -> Option<String> {
+    assets::active_allowlist(cfg)
+        .into_iter()
+        .find(|e| e != domain && e.starts_with('.') && (domain == &e[1..] || domain.ends_with(e.as_str())))
+}
+
 /// 暫停或恢復白名單上的網域 (CLI 與 WebUI 共用)。`domain` 要是清單上的原樣 (小寫，含子網域時以 `.` 開頭)；
 /// 不在清單上、已是那個狀態、Claude Code 必要的網域 (暫停會讓登入與編輯容器失效)、仍被生效中的萬用項目涵蓋的都拒絕
 pub fn set_paused(cfg: &mut crate::config::Config, domain: &str, paused: bool) -> std::result::Result<(), String> {
@@ -143,12 +158,8 @@ pub fn set_paused(cfg: &mut crate::config::Config, domain: &str, paused: bool) -
     if paused && crate::agents::REQUIRED_DOMAINS.contains(&domain) {
         return Err(format!("{domain} is required by Claude Code and cannot be paused"));
     }
-    // 生效中的萬用項目 (`.example.com` 也放行 `example.com`) 仍涵蓋它時，暫停沒有效果：先暫停涵蓋的那個
-    if paused
-        && let Some(wide) = assets::active_allowlist(cfg)
-            .into_iter()
-            .find(|e| e != domain && e.starts_with('.') && (domain == &e[1..] || domain.ends_with(e.as_str())))
-    {
+    // 仍被涵蓋時，暫停沒有效果：先暫停涵蓋的那個
+    if paused && let Some(wide) = covered_by(cfg, domain) {
         return Err(format!("{domain} is still allowed by {wide}; pause {wide} first"));
     }
     let now = cfg.network_paused.iter().any(|d| d == domain);
@@ -287,8 +298,17 @@ pub fn permission(ctx: &mut Context, cmd: PermissionCmd) -> Result<()> {
     ctx.cfg = cfg;
     audit(ctx, event);
     assets::write_build_dir(&ctx.home.build_dir(), &ctx.cfg, super::learn::portia_until(&ctx.home))?;
-    println!("saved; rules take effect when the agents start next time");
+    println!("{}", permission_effect(&name));
     Ok(())
+}
+
+/// `uran permission set|unset` 何時生效：動作由 daemon 每次讀取，規則在 managed-settings
+fn permission_effect(name: &str) -> &'static str {
+    if crate::permits::ACTIONS.contains(&name) {
+        "saved; applies to the next request"
+    } else {
+        "saved; rules take effect when the agents start next time"
+    }
 }
 
 /// 改一條規則的模式 (WebUI 的「永久允許」)：持鎖重讀設定、存檔、重寫 managed-settings 並寫稽核
@@ -524,14 +544,18 @@ fn upstream_with(ctx: &mut Context, cmd: UpstreamCmd, read: impl FnOnce(&str) ->
     let mut cfg = ctx.cfg.clone();
     // 移除後不再使用的秘密
     let mut drop_secret = None;
+    // 加入時寫入的憑證與它原本的值 (存檔失敗時還原)
+    let mut added_secret = None;
     let event = match cmd {
         UpstreamCmd::List => return Ok(()),
         UpstreamCmd::Add { ecosystem, .. } => {
             let (up, credential) = new.ok_or_else(|| Error::new("no upstream to add"))?;
             add_upstream(&mut cfg, ecosystem, &up)?;
             if let Some((secret, value)) = credential {
+                // 讀不到的殘留視為沒有 (同 WebUI)
+                let old = crate::secrets::get(&ctx.home, &secret).unwrap_or(None);
                 crate::secrets::set(&ctx.home, &secret, &value)?;
-                audit(ctx, json!({"key": "secret", "op": "set", "name": secret}));
+                added_secret = Some((secret, old));
             }
             json!({"key": "package.upstream", "op": "add", "ecosystem": ecosystem.name(), "name": up.name,
                    "url": up.url, "auth": up.auth.name(), "allow_http": up.allow_http, "ca": up.ca.is_some(),
@@ -566,12 +590,24 @@ fn upstream_with(ctx: &mut Context, cmd: UpstreamCmd, read: impl FnOnce(&str) ->
                    "loosening": widens})
         }
     };
-    cfg.save(&ctx.home)?;
-    // 設定已不再引用：刪除憑證 (存檔失敗時保留，設定仍需要它)
+    if let Err(e) = cfg.save(&ctx.home) {
+        if let Some((secret, old)) = added_secret {
+            match old {
+                Some(v) => crate::secrets::set(&ctx.home, &secret, &v)?,
+                None => crate::secrets::unset(&ctx.home, &secret)?,
+            }
+        }
+        return Err(e);
+    }
+    if let Some((secret, _)) = added_secret {
+        audit(ctx, json!({"key": "secret", "op": "set", "name": secret}));
+    }
+    let applied = save_and_apply(ctx, cfg, Service::Portia, event);
+    // 設定已存檔、不再引用：刪除憑證。在稽核與套用之後，刪除失敗時不會漏掉它們
     if let Some(secret) = drop_secret {
         crate::secrets::unset(&ctx.home, &secret)?;
     }
-    save_and_apply(ctx, cfg, Service::Portia, event)
+    applied
 }
 
 #[cfg(test)]
@@ -797,5 +833,85 @@ mod tests {
         )
         .unwrap();
         assert_eq!(audits(&ctx).matches(r#""loosening":true"#).count(), 3);
+    }
+
+    /// 移除仍被萬用項目涵蓋的網域：照做，並找出涵蓋它的那筆；暫停中的不算
+    #[test]
+    fn removed_domains_still_covered_are_reported() {
+        let mut cfg = crate::config::Config {
+            network: Some([".github.com", "api.github.com"].map(String::from).to_vec()),
+            ..Default::default()
+        };
+        remove_domain(&mut cfg, "api.github.com").unwrap();
+        assert_eq!(covered_by(&cfg, "api.github.com").as_deref(), Some(".github.com"));
+        assert_eq!(covered_by(&cfg, "evilgithub.com"), None);
+        set_paused(&mut cfg, ".github.com", true).unwrap();
+        assert_eq!(covered_by(&cfg, "api.github.com"), None);
+    }
+
+    /// 暫停中的網域再 allow：說明已暫停 (仍被擋)，不說已經允許
+    #[test]
+    fn allowing_a_paused_domain_says_it_is_paused() {
+        let (_t, mut ctx) = ctx(crate::config::Config {
+            network: Some(vec!["github.com".into()]),
+            network_paused: vec!["github.com".into()],
+            ..Default::default()
+        });
+        let cmd = NetworkCmd::Allow {
+            domain: "GitHub.com".into(),
+            yes: true,
+        };
+        let e = network(&mut ctx, cmd).unwrap_err().0;
+        assert!(e.contains("uran network resume github.com"), "{e}");
+        assert_eq!(ctx.cfg.network_paused, ["github.com"]);
+    }
+
+    #[test]
+    fn permission_changes_say_when_they_apply() {
+        assert!(permission_effect("forward").contains("next request"));
+        assert!(permission_effect("Bash(tmux kill-*)").contains("start next time"));
+    }
+
+    /// 加入的存檔失敗時不留下憑證；移除時刪除憑證失敗，設定、稽核與 build/ 仍是移除後的
+    #[test]
+    fn upstream_changes_do_not_stop_halfway() {
+        let (_t, mut ctx) = ctx(crate::config::Config::default());
+        let root = ctx.home.clone();
+        let add = |name: &str| UpstreamCmd::Add {
+            ecosystem: Ecosystem::Npm,
+            name: name.into(),
+            url: "https://nexus.example.com/repository/npm/".into(),
+            auth: registry::Auth::Bearer,
+            ca: None,
+            allow_http: false,
+            yes: true,
+        };
+        // 讀得到、但不能存檔的設定 (手動改的 agent.apt_packages)
+        let err = upstream_with(&mut ctx, add("nexus"), |_| {
+            let mut bad = crate::config::Config::default();
+            bad.agent.apt_packages = vec!["BAD NAME".into()];
+            std::fs::write(root.path(crate::home::SETTINGS), toml::to_string(&bad).unwrap()).unwrap();
+            Ok("token-12345".into())
+        });
+        assert!(err.is_err());
+        assert!(!crate::secrets::is_set(&ctx.home, "registry-nexus").unwrap());
+        assert!(!audits(&ctx).contains("registry-nexus"));
+
+        std::fs::remove_file(root.path(crate::home::SETTINGS)).unwrap();
+        crate::config::Config::default().save(&root).unwrap();
+        upstream_with(&mut ctx, add("nexus"), |_| Ok("token-12345".into())).unwrap();
+        let p = crate::secrets::path(&ctx.home, "registry-nexus").unwrap();
+        // 刪除會失敗：`secrets` 變成一般檔案
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p.parent().unwrap(), "").unwrap();
+        let rm = UpstreamCmd::Remove {
+            ecosystem: Ecosystem::Npm,
+            name: "nexus".into(),
+            yes: true,
+        };
+        assert!(upstream_with(&mut ctx, rm, |_| unreachable!()).is_err());
+        assert!(audits(&ctx).contains(r#""op":"remove""#), "{}", audits(&ctx));
+        let build = std::fs::read_to_string(ctx.home.build_dir().join(assets::PORTIA)).unwrap();
+        assert!(!build.contains("nexus.example.com"), "{build}");
     }
 }

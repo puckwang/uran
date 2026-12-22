@@ -148,7 +148,8 @@
     - Chromium 隨 Playwright
     - base image 以 digest 固定
     - 實際版本見 `uran status`
-- `--rebuild`：agent image 不用快取重建，並重建 agent 容器
+- `--rebuild`：agent image 不用快取重建，並重建 default 與常駐 (`lifecycle = always`) 的 agent 容器
+    - 其他執行中的 Environment 在下次開 session 或系統頁的「套用」時重建
     - 其他 image 缺少或過期才建置
     - 有 session 時拒絕
     - 建置失敗時沿用舊 image 與容器
@@ -205,7 +206,8 @@ uran secret list
 - `github`：agent 的 GitHub fine-grained PAT，只對 `https://github.com` 提供
     - `github.com` 需另加入白名單
 - `gitlab-bot-token`：GitLab bot 的 token：只交給 oberon，agent 拿不到
-- `db-password`、`db-agent-password`：自動產生
+- `db-password`、`db-agent-password`：自動產生，不需要自己設定
+    - 只在第一次建立資料庫的 volume 時寫進資料庫；之後 `set`、`unset` 會警告：資料庫內仍是舊密碼，要另外以 `ALTER ROLE` 改
 - `registry-<名稱>`：[私有套件 registry](policy.md#私有套件-registry) 的憑證：只交給 portia，agent 拿不到
     - 只接受已設定且需要憑證的上游
     - `set` 後重建執行中的 portia

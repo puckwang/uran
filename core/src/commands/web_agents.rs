@@ -722,14 +722,14 @@ pub(super) fn system_apply(ctx: &Context, actor: &Username) -> OpResult {
     let cfg = load_cfg(ctx)?;
     let fresh = super::web::fresh(ctx, cfg);
     to_value(apply_outdated(outdated, |env| {
-        services::ensure_agent_container(&fresh, env)
+        services::recreate_environment(&fresh, env)
     }))
 }
 
-/// 逐一重建；一個失敗時繼續其他的，最後一起回報
+/// 逐一重建；一個失敗時繼續其他的，最後一起回報。`recreate` 回 `false`：剛有 session 開始，等它結束
 fn apply_outdated(
     outdated: Vec<uran_web_proto::admin::OutdatedEnv>,
-    recreate: impl Fn(&str) -> crate::error::Result<()>,
+    recreate: impl Fn(&str) -> crate::error::Result<bool>,
 ) -> uran_web_proto::admin::ApplyResult {
     let mut out = uran_web_proto::admin::ApplyResult {
         applied: Vec::new(),
@@ -737,16 +737,20 @@ fn apply_outdated(
         failed: Vec::new(),
     };
     for o in outdated {
-        if o.sessions > 0 {
-            APPLY_PENDING
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(o.environment.clone());
-            out.waiting.push(o.environment);
-            continue;
-        }
-        match recreate(&o.environment) {
-            Ok(()) => out.applied.push(o.environment),
+        let done = if o.sessions > 0 {
+            Ok(false)
+        } else {
+            recreate(&o.environment)
+        };
+        match done {
+            Ok(true) => out.applied.push(o.environment),
+            Ok(false) => {
+                APPLY_PENDING
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(o.environment.clone());
+                out.waiting.push(o.environment);
+            }
             Err(e) => {
                 let reason = safe(e);
                 dlog!("environment {}: not recreated: {reason}", o.environment);
@@ -784,8 +788,9 @@ pub fn apply_pending(ctx: &Context) {
             None => {
                 APPLY_PENDING.lock().unwrap_or_else(|e| e.into_inner()).remove(&env);
             }
-            Some(o) if o.sessions == 0 => match services::ensure_agent_container(&fresh, &env) {
-                Ok(()) => {
+            Some(o) if o.sessions == 0 => match services::recreate_environment(&fresh, &env) {
+                Ok(false) => {}
+                Ok(true) => {
                     dlog!("environment {env}: recreated after its sessions ended");
                     APPLY_PENDING.lock().unwrap_or_else(|e| e.into_inner()).remove(&env);
                 }
@@ -2485,13 +2490,21 @@ mod tests {
             environment: e.into(),
             sessions,
         };
-        let list = vec![env("zza", 0), env("zzb", 0), env("zzbusy", 1), env("zzc", 0)];
+        let list = vec![
+            env("zza", 0),
+            env("zzb", 0),
+            env("zzbusy", 1),
+            env("zzc", 0),
+            env("zznew", 0),
+        ];
         let r = apply_outdated(list, |e| match e {
             "zzb" => Err(Error::new("no image\x1b[2J")),
-            _ => Ok(()),
+            // 列出之後才開始的 session：沒有重建，不可回報為已套用
+            "zznew" => Ok(false),
+            _ => Ok(true),
         });
         assert_eq!(r.applied, ["zza", "zzc"]);
-        assert_eq!(r.waiting, ["zzbusy"]);
+        assert_eq!(r.waiting, ["zzbusy", "zznew"]);
         assert_eq!(r.failed.len(), 1);
         assert_eq!(
             (r.failed[0].environment.as_str(), r.failed[0].reason.as_str()),
@@ -2504,6 +2517,7 @@ mod tests {
         assert!(services::outdated_environments(&ctx).is_err());
         apply_pending(&ctx);
         assert!(APPLY_PENDING.lock().unwrap().remove("zzbusy"), "still waiting");
+        assert!(APPLY_PENDING.lock().unwrap().remove("zznew"), "still waiting");
     }
 
     /// 讀 LISTEN 的表：沒有 `tcp6` (主機核心停用 IPv6) 時仍讀得到 `tcp`

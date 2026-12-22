@@ -1690,6 +1690,23 @@ fn fd_limits_cover_the_connection_limits() {
     }
 }
 
+/// miranda 與 portia 的 `conn.rs` 是同一份 (各自建置，沒有共用的 crate)：除了檔頭互相指到對方的那一行都要相同
+#[test]
+fn the_two_connection_limiters_are_the_same() {
+    let read = |moon: &str, other: &str| {
+        let p = format!("{}/../moons/{moon}/src/conn.rs", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(p).unwrap();
+        let pointer = format!("//! moons/{other} 的 `conn.rs` 與這份相同");
+        let (skipped, rest): (Vec<&str>, Vec<&str>) = text.lines().partition(|l| l.starts_with(&pointer));
+        assert_eq!(skipped.len(), 1, "{moon}: {pointer}");
+        rest.join("\n")
+    };
+    let (miranda, portia) = (read("miranda", "portia"), read("portia", "miranda"));
+    let differ: Vec<(&str, &str)> = miranda.lines().zip(portia.lines()).filter(|(a, b)| a != b).collect();
+    assert!(differ.is_empty(), "change both files together: {differ:?}");
+    assert_eq!(miranda.lines().count(), portia.lines().count());
+}
+
 #[test]
 fn credentials_come_only_from_their_scoped_sources() {
     let svc = services(&read("compose.yml"));

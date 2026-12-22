@@ -1188,6 +1188,8 @@ export interface ChatEvent {
   tool?: string;
   /** tool 的輸入 (JSON 文字) */
   input?: string;
+  /** tool 呼叫的 id：結果依它接到呼叫 (之前記錄的事件沒有) */
+  tool_use_id?: string;
   /** tool 的結果是錯誤、回合失敗、權限詢問被拒絕 */
   error?: boolean;
   allow?: boolean | null;

@@ -12,6 +12,7 @@
 | 設定讀不到 | 停止處理 GitLab |
 
 - `gitlab.enabled` (預設 `false`)：為 `true` 且已設定 `gitlab-bot-token` 時，`uran start` 才啟動 oberon 與 egress-oberon
+    - 停用或移除 token 後，下次 `uran start` 移除這兩個容器
     - 開啟需 `--yes`
 - `gitlab.url` (預設 無)：`https://host[:port]`，host 小寫
     - 不含路徑、帳密、query
@@ -175,6 +176,7 @@
     - `block`：擋下，錯誤列出位置
     - `notify`：照常推送；WebUI 核准頁的通知、稽核 (`push_key_shape`) 與總覽的安全事件列出位置，agent 的結果也列出
     - 已設定的秘密 (`uran secret`) 一律擋下，不受這個設定影響
+    - 只管 push：留言、MR 的標題與描述有 key 形狀時一律拒絕
     - 改為 `notify` 是放寬，需 `--yes`
 - `gitlab.force_push` (預設 `ask`)：不是 fast-forward 的 push
     - `deny`：拒絕

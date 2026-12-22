@@ -53,7 +53,7 @@ podman compose version   # 應顯示 Docker Compose version …
 ```
 
 - 執行中重建 `~/.uran` 或 workspace 後，要重啟 Podman machine，見 [CLI](cli/README.md#podman)。
-- 兩種引擎都在時，uran 優先用 Podman。要固定用 Docker 時執行 `uran config set engine docker`。
+- 兩種引擎都在時，uran 優先用 Podman。要固定用 Docker 時執行 `uran config set engine docker`；已用另一個引擎啟動過時，先 `uran down`。
 - 偵測規則見 [CLI](cli/README.md#共通行為)。
 
 ## 安裝 binary
