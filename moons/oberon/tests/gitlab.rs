@@ -4720,3 +4720,158 @@ async fn too_many_submodules_do_not_fail_the_clone() {
         "{cl:?}"
     );
 }
+
+async fn mount(s: &MockServer, m: &str, p: &str, r: ResponseTemplate) {
+    Mock::given(method(m)).and(path(p)).respond_with(r).mount(s).await;
+}
+
+fn ok(body: Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(body)
+}
+
+async fn project7(s: &MockServer) {
+    mount(
+        s,
+        "GET",
+        "/api/v4/projects/7",
+        ok(
+            json!({"id": 7, "path_with_namespace": "g/p", "http_url_to_repo": format!("{}/g/p.git", s.uri()),
+                  "default_branch": "main"}),
+        ),
+    )
+    .await;
+}
+
+/// 接上控制通道並 init；回傳 (寫, 讀)
+async fn connect(
+    link: &std::sync::Arc<Link>,
+    s: &MockServer,
+    c: Init,
+) -> (impl AsyncWriteExt + Unpin, impl AsyncBufReadExt + Unpin) {
+    mount(s, "GET", "/api/v4/user", ok(json!({"id": 99, "username": "uran-bot"}))).await;
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (r, w) = tokio::io::split(theirs);
+    let l2 = link.clone();
+    tokio::spawn(async move { l2.attach(r, w).await });
+    let (cr, mut cw) = tokio::io::split(ours);
+    let mut cr = BufReader::new(cr);
+    let init = json!({"id": 1, "op": "init", "args": c.token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    (cw, cr)
+}
+
+fn thread(n: u64, body: &str) -> Value {
+    json!({"id": format!("{n:x}"), "notes": [{"id": n, "body": body, "created_at": "2026-11-02T00:00:00Z",
+           "author": {"id": 10, "username": "alice"}}]})
+}
+
+/// commit 的 To-Do (target 沒有 iid)、群組層級的 To-Do (project 為 null) 與格式不明的一筆不影響其他 To-Do：
+/// 前兩種標為 done，不是任務
+#[tokio::test]
+async fn unusual_todos_do_not_stop_the_poll() {
+    let s = MockServer::start().await;
+    let mut commit = todo(1, 10, "alice", "Commit", "directly_addressed");
+    commit["target"] = json!({"id": "a".repeat(40), "short_id": "aaaaaaaa", "title": "Fix"});
+    let mut group = todo(2, 10, "alice", "Issue", "mentioned");
+    group["project"] = Value::Null;
+    let mut empty = todo(3, 10, "alice", "Namespace", "member_access_requested");
+    empty["target"] = Value::Null;
+    empty["target_url"] = Value::Null;
+    mount(
+        &s,
+        "GET",
+        "/api/v4/todos",
+        ok(json!([commit, group, empty, {"id": 4, "author": "?"},
+                  todo(5, 10, "alice", "MergeRequest", "mentioned")])),
+    )
+    .await;
+    mount(
+        &s,
+        "GET",
+        "/api/v4/projects/7/members/all/10",
+        ok(json!({"access_level": 30, "state": "active"})),
+    )
+    .await;
+    mount(
+        &s,
+        "GET",
+        "/api/v4/projects/7/merge_requests/3",
+        ok(
+            json!({"iid": 3, "title": "Fix", "state": "opened", "author": {"id": 10, "username": "alice"},
+                  "sha": "a".repeat(40), "source_branch": "fix", "target_branch": "main"}),
+        ),
+    )
+    .await;
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let out = poll::poll_once(&gl, &cfg(&s.uri()), &mut poll::Memory::default())
+        .await
+        .unwrap();
+    assert_eq!(out.tasks.iter().map(|t| t.todo_id).collect::<Vec<_>>(), [5]);
+    assert_eq!(out.dismiss, [1, 2, 3]);
+    let reasons: Vec<_> = out.skipped.iter().map(|k| (k.todo_id, k.reason, k.iid)).collect();
+    assert_eq!(
+        reasons,
+        [
+            (1, poll::Reason::Action, 0),
+            (2, poll::Reason::Scope, 3),
+            (3, poll::Reason::Action, 0)
+        ]
+    );
+}
+
+/// 讀取檔案資訊與內容遇到限流時重試；內容的上限不變
+#[tokio::test]
+async fn file_reads_are_retried_when_rate_limited() {
+    let s = MockServer::start().await;
+    let (sha, blob) = ("a".repeat(40), "b".repeat(40));
+    let file = "/api/v4/projects/7/repository/files/x.md";
+    let raw = format!("/api/v4/projects/7/repository/blobs/{blob}/raw");
+    for (m, p) in [("HEAD", file), ("GET", raw.as_str())] {
+        Mock::given(method(m))
+            .and(path(p))
+            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
+            .up_to_n_times(1)
+            .mount(&s)
+            .await;
+    }
+    let info = ResponseTemplate::new(200)
+        .insert_header("X-Gitlab-Blob-Id", blob.as_str())
+        .insert_header("X-Gitlab-Size", "3");
+    mount(&s, "HEAD", file, info).await;
+    mount(
+        &s,
+        "GET",
+        &raw,
+        ResponseTemplate::new(200).set_body_bytes(b"abc".to_vec()),
+    )
+    .await;
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let info = gl.file_info(7, &sha, "x.md").await.unwrap().unwrap();
+    assert_eq!((info.blob_id.as_str(), info.size), (blob.as_str(), 3));
+    assert_eq!(gl.blob(7, &blob, 3).await.unwrap(), b"abc");
+    assert!(gl.blob(7, &blob, 2).await.unwrap_err().contains("larger than"));
+}
+
+/// test report 的欄位為 null (JUnit 沒有 classname) 時照樣讀得到
+#[tokio::test]
+async fn null_fields_in_test_reports_are_empty() {
+    let s = MockServer::start().await;
+    mount(
+        &s,
+        "GET",
+        "/api/v4/projects/7/pipelines/50/test_report",
+        ok(json!({"total_count": 2, "failed_count": 1, "test_suites": [
+            {"name": null, "total_count": 1, "test_cases": [{"status": "failed", "name": "adds", "classname": null},
+                                                            {"status": null, "name": null}]},
+            {"name": "empty", "test_cases": null}]})),
+    )
+    .await;
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let r = gl.test_report(7, 50).await.unwrap();
+    let c = &r.test_suites[0].test_cases[0];
+    assert_eq!(
+        (c.status.as_str(), c.name.as_str(), c.classname.as_str()),
+        ("failed", "adds", "")
+    );
+    assert!(r.test_suites[0].name.is_empty() && r.test_suites[1].test_cases.is_empty());
+}

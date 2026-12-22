@@ -51,6 +51,9 @@
 - WebUI「指派給 Agent」勾「建立後立即開始」時錯誤「task N is not waiting in the queue」：任務建立後要先向 GitLab 確認，改為排入分派佇列，確認後自動開始；保留中的任務按「立即開始」時說明在等什麼
 - WebUI 左側對話清單的「⋯」選單被下一列的文字蓋住；下方放不下時改為往上展開
 - WebUI 每次開對話都從頭讀取並顯示載入中：最近開過的 8 段對話留在記憶體，再開時立即顯示，只讀新的事件
+- GitLab：bot 的 To-Do 有 commit 留言的 @bot 或群組層級的項目時，輪詢整個失敗、不再收到任務
+- 加入 GitLab 的 skill、plugin 時，讀取檔案遇到限流會重試
+- 測試報告缺少 classname 時 `read_reports` 失敗
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除
