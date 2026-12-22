@@ -213,12 +213,15 @@ impl DailyFile {
     async fn append(&mut self, date: &str, line: &[u8]) -> Result<(), String> {
         let at = |p: &std::path::Path, e: std::io::Error| format!("{}: {e}", p.display());
         if let Some((path, len)) = &self.torn {
-            let f = tokio::fs::OpenOptions::new().write(true).open(path).await;
-            let cut = match f {
-                Ok(f) => f.set_len(*len).await,
-                Err(e) => Err(e),
-            };
-            cut.map_err(|e| at(path, e))?;
+            // 檔案已被刪除或清空 (例如騰出磁碟空間)：沒有半行要截；不可用 set_len 把檔案加長
+            match tokio::fs::OpenOptions::new().write(true).open(path).await {
+                Ok(f) if f.metadata().await.map_err(|e| at(path, e))?.len() > *len => {
+                    f.set_len(*len).await.map_err(|e| at(path, e))?;
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(at(path, e)),
+            }
             self.torn = None;
         }
         let name = format!("audit-{date}.jsonl");
@@ -484,6 +487,30 @@ mod tests {
         );
         assert_eq!(f.open.as_ref().unwrap().2, 24, "length is tracked");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 只寫了一部分之後，檔案被刪除或清空 (騰出磁碟空間)：照常補寫，不卡住也不填入 NUL
+    #[tokio::test]
+    async fn a_deleted_or_emptied_file_does_not_block_the_retry() {
+        for emptied in [false, true] {
+            let dir = std::env::temp_dir().join(format!("portia-freed-{emptied}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("audit-2026-11-04.jsonl");
+            if emptied {
+                std::fs::write(&path, "").unwrap();
+            }
+            let mut f = DailyFile {
+                dir: dir.clone(),
+                retention_days: 0,
+                open: None,
+                torn: Some((path.clone(), 8)),
+                pruned_day: None,
+            };
+            let r = f.append("2026-11-04", b"{\"b\":2}\n").await;
+            assert_eq!(r, Ok(()), "emptied: {emptied}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"b\":2}\n");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]

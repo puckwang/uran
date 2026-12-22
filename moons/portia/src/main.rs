@@ -31,6 +31,7 @@ fn main() -> ExitCode {
 const GRACE: Duration = Duration::from_secs(8);
 /// 之後等稽核紀錄寫完的上限
 const FLUSH: Duration = Duration::from_millis(1500);
+const _: () = assert!(GRACE.as_millis() + FLUSH.as_millis() < 10_000);
 
 fn run() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1).peekable();
