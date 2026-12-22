@@ -41,7 +41,7 @@ const TITANIA_IMAGE: &str = "localhost/uran-titania:latest";
 /// `uran start`：image 缺少或過期就建置，服務缺少或設定改變就啟動。
 /// 任何步驟失敗都中止 (不沿用舊 image)；同時只有一個程序在做 (全域鎖)。
 /// `rebuild`：agent image 不用快取重建 (取得最新的 Claude Code) 並重建 agent 容器；有 session 時拒絕。
-pub fn start(ctx: &Context, rebuild: bool) -> Result<()> {
+pub fn start(ctx: &mut Context, rebuild: bool) -> Result<()> {
     let rebuild_note = " (--rebuild recreates the agent container)";
     if rebuild {
         // 先檢查一次：不必準備路徑或等待鎖就能回報
@@ -55,6 +55,9 @@ pub fn start(ctx: &Context, rebuild: bool) -> Result<()> {
         );
     }
     let _lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 900)?;
+    if ctx.reload()? {
+        agent::prepare(ctx)?;
+    }
     if rebuild {
         // session 在持有全域鎖時登記：取得鎖後再確認一次
         require_no_sessions(&ctx.path(home::STATE), rebuild_note)?;

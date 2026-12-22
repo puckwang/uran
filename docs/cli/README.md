@@ -288,6 +288,6 @@ apply? [yes/no/skip]: yes
 - **參數**：claude 的參數接在 `exec <Environment 的容器> claude --settings <Tool 權限>` 之後，不經 shell
 - **資料目錄**：擁有者為目前使用者、0700、非 symlink
     - agent 可寫的目錄不跟隨 symlink
-- **稽核**：設定變更寫入 `~/.uran/state/audit/`，不記錄秘密的值，見[稽核](../configuration.md#稽核)
+- **稽核**：設定變更寫入 `~/.uran/state/audit/`，放寬的記 `loosening`，不記錄秘密的值，見[稽核](../configuration.md#稽核)
 
 compose 的執行方式見 [architecture.md](../architecture.md#安裝與資料)。

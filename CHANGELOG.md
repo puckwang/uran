@@ -19,6 +19,9 @@
 - WebUI 的 GitLab 搜尋在停止輸入後才查，不再每個字查一次；操作送出中時停用其他按鈕，並標示是哪一個在執行
 
 ### Fixed
+- `uran claude add`、`update`、`remove`、`uran agent --edit-claude` 與套件學習模式不再蓋掉 WebUI 同時存的設定
+- `uran agent`、`uran start` 等其他 uran 指令結束後以最新的設定啟動，不再用等待前的設定
+- `uran claude add`、`update`、`remove` 寫入主機稽核；`uran env set`、`uran config set`、`uran package learn start` 的放寬在稽核記 `loosening`
 - 「讓 Agent 修改 Claude 設定」期間改了全域設定 (例如收回一條 allow) 時，提案不再把舊的全域值寫進 Environment
 - 「讓 Agent 修改 Claude 設定」的開啟、結束、檢視被拒絕時不再留下稽核
 - WebUI 儲存 Environment 的網域、套件等設定時，不再以頁面載入時的內容蓋掉 CLAUDE.md

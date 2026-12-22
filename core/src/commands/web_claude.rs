@@ -188,13 +188,7 @@ pub(super) fn claude_add_confirm(ctx: &Context, actor: &Username, a: &ClaudeAddC
     };
     let prep = pending.prep;
     let item = prep.base.clone();
-    audit_first(
-        ctx,
-        "claude_added",
-        Some(actor),
-        json!({"item": item, "source": prep.source, "track": prep.track, "replacing": prep.replacing,
-               "files": prep.add.len(), "runs_code": prep.risky}),
-    )?;
+    audit_first(ctx, "claude_added", Some(actor), prep.audit_fields())?;
     claude_cmd::apply(ctx, prep).map_err(safe)?;
     to_value(ClaudeChanged { item })
 }

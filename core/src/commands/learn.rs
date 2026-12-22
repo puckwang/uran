@@ -15,6 +15,7 @@ use crate::assets;
 use crate::cli::{Ecosystem, LearnCmd, Service};
 use crate::error::{Error, Result};
 use crate::home::{self, Home};
+use crate::lock::{self, Lock};
 use crate::time;
 
 const FILE: &str = "learn.toml";
@@ -91,13 +92,25 @@ fn end(ctx: &Context, s: &mut State) -> Result<()> {
     save(&ctx.home, s)
 }
 
+/// 到期的學習期：恢復 Portia 的阻擋 (呼叫端持有全域鎖；鎖內重讀狀態，WebUI 可能已結束或審查完)
+fn end_expired(ctx: &Context) -> Result<()> {
+    match load(&ctx.home) {
+        Some(mut s) if !s.active(now_unix()) => end(ctx, &mut s),
+        _ => Ok(()),
+    }
+}
+
 /// 其他指令開頭：到期後確保 Portia 已恢復阻擋，失敗只警告 (下次指令再試)。
-pub fn expire(ctx: &Context) {
-    let Some(mut s) = load(&ctx.home) else { return };
-    if s.ended || s.active(now_unix()) {
+/// 不等全域鎖：`uran start` 等持有它時啟動的 daemon 也會執行到這裡
+pub fn expire(ctx: &mut Context) {
+    if !web_needs_end(&ctx.home) {
         return;
     }
-    if let Err(e) = end(ctx, &mut s) {
+    let ended = Lock::acquire_at(&ctx.path(lock::START_FILE), "another uran is starting services").and_then(|_lock| {
+        ctx.reload()?;
+        end_expired(ctx)
+    });
+    if let Err(e) = ended {
         eprintln!(
             "[uran] warning: could not restart portia after learn mode ({e}); it may still allow unlisted packages"
         );
@@ -471,6 +484,7 @@ pub fn run(ctx: &mut Context, cmd: LearnCmd) -> Result<()> {
     match cmd {
         LearnCmd::Start { minutes, yes } => start(ctx, minutes, yes),
         LearnCmd::Stop { yes } => {
+            let lock = policy::lock_and_reload(ctx)?;
             let Some(mut s) = load(&ctx.home) else {
                 return Err(Error::new("package learn mode is not active"));
             };
@@ -488,14 +502,17 @@ pub fn run(ctx: &mut Context, cmd: LearnCmd) -> Result<()> {
                 })?;
                 println!("learn mode stopped; unlisted packages are blocked again");
             }
+            drop(lock);
             review(ctx, yes)
         }
         LearnCmd::Review { yes } => review(ctx, yes),
     }
 }
 
-fn start(ctx: &Context, minutes: u64, yes: bool) -> Result<()> {
+fn start(ctx: &mut Context, minutes: u64, yes: bool) -> Result<()> {
     check_minutes(minutes)?;
+    // 狀態的檢查、寫入與 build/ 都在全域鎖內 (WebUI 可能同時存白名單或開始學習)
+    let _lock = policy::lock_and_reload(ctx)?;
     if let Some(s) = load(&ctx.home) {
         return Err(Error::new(if s.active(now_unix()) {
             "package learn mode is already active (uran package learn stop)"
@@ -515,7 +532,10 @@ fn start(ctx: &Context, minutes: u64, yes: bool) -> Result<()> {
         ended: false,
     };
     save(&ctx.home, &s)?;
-    policy::audit(ctx, json!({"key": "package.learn", "op": "start", "minutes": minutes}));
+    policy::audit(
+        ctx,
+        json!({"key": "package.learn", "op": "start", "minutes": minutes, "loosening": true}),
+    );
     if apply(ctx)? {
         println!("learn mode on for {minutes} min; Portia blocks again by itself when it ends");
     } else {
@@ -644,7 +664,7 @@ fn confirm(question: &str) -> Result<bool> {
 }
 
 fn review(ctx: &mut Context, yes: bool) -> Result<()> {
-    let Some(mut s) = load(&ctx.home) else {
+    let Some(s) = load(&ctx.home) else {
         return Err(Error::new("nothing to review (uran package learn start)"));
     };
     let now = now_unix();
@@ -655,7 +675,10 @@ fn review(ctx: &mut Context, yes: bool) -> Result<()> {
         )));
     }
     // 確認 Portia 已恢復阻擋後才審查 (學習中的下載不會漏掉)
-    end(ctx, &mut s)?;
+    if !s.ended {
+        let _lock = policy::lock_and_reload(ctx)?;
+        end_expired(ctx)?;
+    }
     let report = report(ctx, &s)?;
     let (found, skipped) = learned(&report, &ctx.cfg);
     for s in &skipped {

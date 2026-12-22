@@ -465,13 +465,13 @@ pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]
     // 手動修改的 agent.apt_packages：在存檔、建立資料夾、偵測容器引擎之前拒絕
     ctx.cfg.agent.apt_packages_arg()?;
     ensure_agent(ctx, &name)?;
-    let env = ctx
-        .cfg
-        .agents
-        .get(&name)
-        .map(|a| a.environment.clone())
-        .unwrap_or_default();
-    let workspace = prepare(ctx)?;
+    let mut workspace = prepare(ctx)?;
+    let lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 900)?;
+    // 等鎖期間設定可能改變 (Agent 改名、刪除、移到別的 Environment)：以現在的設定開始
+    if ctx.reload()? {
+        workspace = prepare(ctx)?;
+    }
+    let env = environment_of(&ctx.cfg, &name)?;
     // agent 可能把自己的資料夾換成 symlink：不跟隨 (fail closed)
     create_dirs_nofollow(&workspace, Path::new(&name))?;
     // --settings 帶入的 Tool 權限與 managed 設定的備援 (shell 也產生：之後的 claude 指令可以用)
@@ -514,6 +514,14 @@ pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]
         None => ExitCode::FAILURE,
     })
 }
+/// Agent 的 Environment；Agent 已不在設定中 (等鎖期間被刪除或改名) 時為錯誤
+fn environment_of(cfg: &crate::config::Config, name: &str) -> Result<String> {
+    cfg.agents
+        .get(name)
+        .map(|a| a.environment.clone())
+        .ok_or_else(|| Error::new(format!("agent {name} was removed or renamed; run the command again")))
+}
+
 
 /// 沒有設定的 Agent：以預設值加入 `settings.toml` (Default Environment) 並建立預設的 Tool 權限
 pub fn ensure_agent(ctx: &mut Context, name: &str) -> Result<()> {
@@ -1240,6 +1248,57 @@ mod tests {
     fn args(cmd: &Command) -> Vec<String> {
         cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
     }
+    /// 刪除時設定存不進去：Agent 還在，對話不封存
+    #[test]
+    fn a_failed_removal_keeps_the_chats() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = crate::config::Config::default();
+        cfg.agents.insert("x".into(), Default::default());
+        let store = crate::tasks::Store::open(&home).unwrap();
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        store.chat_create(id, "x", "default", "web", None, "hi").unwrap();
+        let open = || store.chats_open_web().unwrap();
+        // settings.toml 是目錄：寫不進去
+        let settings = home.path(home::SETTINGS);
+        let _ = std::fs::remove_file(&settings);
+        std::fs::create_dir(&settings).unwrap();
+        assert!(remove_agent(&home, &mut cfg, &store, "x", "cli").is_err());
+        assert!(cfg.agents.contains_key("x"));
+        assert_eq!(open(), 1);
+        std::fs::remove_dir(&settings).unwrap();
+        remove_agent(&home, &mut cfg, &store, "x", "cli").unwrap();
+        assert!(!cfg.agents.contains_key("x"));
+        assert_eq!(open(), 0);
+    }
+
+    /// 等鎖期間設定改變：重讀後用新的 Environment；Agent 被刪除時拒絕
+    #[test]
+    fn settings_are_reread_after_waiting_for_the_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = crate::config::Config::load(&home).unwrap();
+        cfg.agents.insert("x".into(), Default::default());
+        cfg.save(&home).unwrap();
+        let mut ctx = Context::with(home.clone(), crate::config::Config::load(&home).unwrap());
+        assert!(!ctx.reload().unwrap());
+        cfg.environments.insert(
+            "web".into(),
+            crate::agents::EnvironmentConfig {
+                slot: 1,
+                ..Default::default()
+            },
+        );
+        cfg.agents.get_mut("x").unwrap().environment = "web".into();
+        cfg.save(&home).unwrap();
+        assert!(ctx.reload().unwrap());
+        assert_eq!(environment_of(&ctx.cfg, "x").unwrap(), "web");
+        cfg.agents.remove("x");
+        cfg.save(&home).unwrap();
+        assert!(ctx.reload().unwrap());
+        assert!(environment_of(&ctx.cfg, "x").is_err());
+    }
+
 
     #[test]
     fn agent_names_are_strict() {

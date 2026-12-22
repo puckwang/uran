@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 
+use serde_json::json;
+
 use super::Context;
 use crate::claude;
 use crate::claude::PLUGIN_MANIFEST;
@@ -381,7 +383,22 @@ fn set_source(home: &crate::home::Home, base: &str, p: Option<&Prepared>) -> Res
     })
 }
 
-/// 寫入 (目前的內容加上或取代 `p.base` 底下的檔案) 並記錄來源。預覽之後有人加入或移除了同名的項目時拒絕
+impl Prepared {
+    /// 稽核 `claude_added` 的欄位 (CLI 與 WebUI 相同)
+    pub fn audit_fields(&self) -> serde_json::Value {
+        json!({"item": self.base, "source": self.source, "track": self.track, "replacing": self.replacing,
+               "files": self.add.len(), "runs_code": self.risky})
+    }
+}
+
+/// CLI 的稽核 (套用成功後)
+fn audit(ctx: &Context, event: &str, fields: serde_json::Value) {
+    if let Ok(a) = crate::audit::Audit::open_host(&ctx.home.root) {
+        a.record(event, fields);
+    }
+}
+
+/// 呼叫端持有全域鎖。寫入 (目前的內容加上或取代 `p.base` 底下的檔案) 並記錄來源。預覽之後有人加入或移除了同名的項目時拒絕
 /// (「新增」與「取代」不同，要重新預覽)
 pub fn apply(ctx: &Context, mut p: Prepared) -> Result<()> {
     let dir = claude::ensure(&ctx.home)?;
@@ -405,7 +422,7 @@ fn record_source(home: &crate::home::Home, base: &str, p: Option<&Prepared>) {
     }
 }
 
-/// 移除 `<種類>/<名稱>`；回傳移除的檔案數 (不存在時錯誤)
+/// 移除 `<種類>/<名稱>` (呼叫端持有全域鎖)；回傳移除的檔案數 (不存在時錯誤)
 pub fn remove(ctx: &Context, item: &str) -> Result<usize> {
     let base = check_item(item)?;
     let dir = claude::ensure(&ctx.home)?;
@@ -548,7 +565,12 @@ fn confirm_and_apply(ctx: &Context, dir: &Path, p: Prepared, yes: bool) -> Resul
         return Err(Error::new("cancelled"));
     }
     let saved = dir.join(&p.base);
-    apply(ctx, p)?;
+    let event = p.audit_fields();
+    {
+        let _lock = super::policy::lock_only(ctx)?;
+        apply(ctx, p)?;
+    }
+    audit(ctx, "claude_added", event);
     println!(
         "saved to {}; applies on the next `uran start` (the agent is recreated when no session is open)",
         saved.display()
@@ -661,7 +683,11 @@ pub fn run(ctx: &Context, cmd: ClaudeCmd) -> Result<()> {
             if !yes && !confirm(&format!("remove {} ({n} files)?", terminal_safe(&base)))? {
                 return Err(Error::new("cancelled"));
             }
-            remove(ctx, &base)?;
+            {
+                let _lock = super::policy::lock_only(ctx)?;
+                remove(ctx, &base)?;
+            }
+            audit(ctx, "claude_removed", json!({"item": base}));
             println!("removed {}; applies on the next `uran start`", terminal_safe(&base));
             Ok(())
         }
