@@ -265,7 +265,8 @@ fn irregular_files_are_never_opened() {
 }
 
 /// 繞過：`core.excludesFile`、`core.attributesFile` 指向 FIFO (預設檔案、自訂的路徑、以 symlink 指向)：啟動後 git 與
-/// 變更 (checklist) 的指令在期限內完成；自訂的路徑不移動。使用者自訂的一般檔案、目錄與 `/dev/null` 不改設定
+/// 變更 (checklist) 的指令在期限內完成；自訂的路徑不移動。使用者自訂的一般檔案、目錄與 `/dev/null` (含指向它的 symlink)
+/// 不改設定，也不移開
 #[test]
 fn global_git_files_never_block_git() {
     let repo = |home: &Path| {
@@ -343,7 +344,11 @@ fn global_git_files_never_block_git() {
         let t = home();
         std::fs::write(t.path().join("mine"), "x\n").unwrap();
         std::fs::create_dir(t.path().join("dir")).unwrap();
-        for value in ["~/mine", "~/dir", "/dev/null"] {
+        for link in ["none", default] {
+            std::os::unix::fs::symlink("/dev/null", t.path().join(link)).unwrap();
+        }
+        let default_path = t.path().join(default).display().to_string();
+        for value in ["~/mine", "~/dir", "/dev/null", "~/none", &default_path] {
             std::fs::write(
                 t.path().join(".gitconfig"),
                 format!("[core]\n\t{} = {value}\n", &key["core.".len()..]),
@@ -353,6 +358,15 @@ fn global_git_files_never_block_git() {
             assert_eq!(git_config(t.path(), key), [value], "{key}");
         }
         assert!(t.path().join("dir").is_dir());
+        for link in ["none", default] {
+            let to = std::fs::read_link(t.path().join(link)).unwrap();
+            assert_eq!(to, Path::new("/dev/null"), "{key} {link}");
+        }
+        // 沒有設定、預設檔案指向 /dev/null：設為預設檔案，symlink 保留
+        std::fs::write(t.path().join(".gitconfig"), "").unwrap();
+        check(start(t.path()));
+        assert_eq!(git_config(t.path(), key), [default_path], "{key}");
+        assert!(t.path().join(default).is_symlink(), "{key}");
     }
 }
 
