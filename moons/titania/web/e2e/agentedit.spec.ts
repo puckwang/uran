@@ -101,6 +101,35 @@ test("未儲存的修改：從導覽、上一頁離開都先確認；換 Agent �
   expect(asked).toBe("beforeunload");
 });
 
+test("有未儲存的修改時按上一頁：取消後瀏覽紀錄不變；放棄後回到上一頁，還能再往下一頁", async ({ page }) => {
+  await login(page);
+  const hash = (h: string) => page.evaluate((x) => void (location.hash = x), h);
+  await hash("/tasks");
+  await expect(page.getByRole("heading", { name: "任務", level: 1 })).toBeVisible();
+  await hash("/agents/main?section=claude");
+  const area = page.getByRole("textbox", { name: "CLAUDE.md" });
+  const old = await area.inputValue();
+  await area.fill("# 還沒存");
+  const dialog = page.getByRole("dialog");
+  await page.goBack();
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(page).toHaveURL(/section=claude$/);
+  await expect(area).toHaveValue("# 還沒存");
+  // 還原後再按上一頁：到任務，不是跳過它到總覽
+  await area.fill(old);
+  await page.goBack();
+  await expect(page).toHaveURL(/#\/tasks$/);
+  await page.goForward();
+  await area.fill("# 又改了");
+  await page.goBack();
+  await dialog.getByRole("button", { name: "放棄變更" }).click();
+  await expect(page).toHaveURL(/#\/tasks$/);
+  await expect(page.getByRole("heading", { name: "任務", level: 1 })).toBeVisible();
+  await page.goForward();
+  await expect(page).toHaveURL(/section=claude$/);
+  await expect(area).toHaveValue(old);
+});
+
 test("設定：取消待確認的變更時，其他未儲存的修改留著", async ({ page }) => {
   await login(page);
   await page.goto("/#/settings/general");
