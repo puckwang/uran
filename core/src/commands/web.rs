@@ -4576,6 +4576,61 @@ mod tests {
         assert_eq!(get(), json!([]));
     }
 
+    /// 不能進行的「讓 Agent 修改」開啟、結束、檢視：拒絕且不留稽核
+    #[test]
+    fn refused_claude_edits_are_not_audited() {
+        let (_t, c) = ctx();
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.environments.insert(
+            "web".into(),
+            crate::agents::EnvironmentConfig {
+                slot: 1,
+                ..Default::default()
+            },
+        );
+        cfg.save(&c.home).unwrap();
+        let op = |op: &str, args: Value| {
+            call(
+                &c,
+                &json!({"id": 1, "op": format!("environments.claude_{op}"), "actor": "uran", "args": args}).to_string(),
+            )
+        };
+        let audited = || {
+            let lines = host_lines(&c, 1).unwrap();
+            lines.iter().filter(|l| l.contains("\"via\":\"web\"")).count()
+        };
+        let before = audited();
+        assert!(op("edit_stop", json!({"name": "web"}))["error"].is_string());
+        for apply in [true, false] {
+            assert!(op("review", json!({"name": "web", "apply": apply}))["error"].is_string());
+        }
+        assert_eq!(audited(), before);
+        assert_eq!(op("edit", json!({"name": "web", "minutes": 30}))["ok"], true);
+        assert_eq!(audited(), before + 1);
+        assert!(op("edit", json!({"name": "web", "minutes": 30}))["error"].is_string());
+        assert_eq!(audited(), before + 1);
+    }
+
+    /// 儲存 Environment 時省略 memory：CLAUDE.md 不變；有給時寫入
+    #[test]
+    fn saving_an_environment_without_memory_keeps_claude_md() {
+        let (_t, c) = ctx();
+        let save = |memory: Option<&str>| {
+            let mut a = json!({"name": "web", "domains_mode": "inherit", "domains": [], "packages_mode": "inherit",
+                "npm": [], "nuget": [], "pypi": [], "package_requests": "approve", "lifecycle": "idle", "idle_minutes": 30});
+            if let Some(m) = memory {
+                a["memory"] = json!(m);
+            }
+            let line = json!({"id": 1, "op": "environments.save", "actor": "uran", "args": a}).to_string();
+            let r = call(&c, &line);
+            assert_eq!(r["ok"], true, "{r}");
+            crate::claude::read_environment_memory(&c.home, "web").unwrap()
+        };
+        assert_eq!(save(Some("v1\n")), "v1\n");
+        crate::claude::write_environment_memory(&c.home, "web", "v2\n").unwrap();
+        assert_eq!(save(None), "v2\n");
+    }
+
     /// 刪除 Agent：持有任務、指定給它的任務、Auto 開啟時拒絕；刪除設定、分派順序與 Tool 權限，workspace 不動
     #[test]
     fn agents_are_deleted_only_when_idle() {

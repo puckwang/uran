@@ -486,7 +486,7 @@ export function EnvironmentPage({ name }: { name: string | null }) {
 /** children：表單下方的其他區塊 (Claude 設定；與表單在同一個捲動區) */
 function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children }: { initial: EnvDraft; isNew: boolean; agents: string[]; onReload: () => void; reloading: boolean; children?: ReactNode }) {
   const [d, setD] = useState<EnvDraft>(initial);
-  // 儲存或重新整理後：以伺服器的值為準。CLAUDE.md 在下方的 Claude 設定編輯 (儲存時送伺服器目前的內容)，改變時不重設表單
+  // 儲存或重新整理後：以伺服器的值為準。CLAUDE.md 在下方的 Claude 設定編輯 (這個表單不送)，改變時不重設表單
   const sig = JSON.stringify({ ...initial, memory: "" });
   useEffect(() => setD((x) => ({ ...(JSON.parse(sig) as EnvDraft), memory: x.memory })), [sig]);
   useEffect(() => setD((x) => ({ ...x, memory: initial.memory })), [initial.memory]);
@@ -509,7 +509,9 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
     setErrors({});
     await save.run(async () => {
       try {
-        await api("/api/environments/save", { method: "POST", body: built.env });
+        // 既有的環境不送 CLAUDE.md：在下方的 Claude 設定編輯，不以頁面載入時的內容蓋掉
+        const { memory, ...rest } = built.env;
+        await api("/api/environments/save", { method: "POST", body: isNew ? { ...rest, memory } : rest });
       } catch (err) {
         // 欄位的錯誤顯示在欄位下方；其他的在訊息列
         const field = err instanceof ApiError ? err.field : undefined;

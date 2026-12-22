@@ -31,6 +31,7 @@
 | `POST /api/agents/rename` | Agent 改名：`{name, to}`，條件同 `uran agent --rename` |
 | `GET /api/environments` | Environment，含 `settings`、`claude_edit` |
 | `POST /api/environments/save`、`/api/environments/delete` | 儲存、刪除 |
+| | 儲存時 `memory` (Environment 的 CLAUDE.md) 可省略，省略時不變 |
 | `POST /api/environments/rename` | Environment 改名：`{name, to}`，條件同 `uran env rename`，暫時轉送與[對話](chats.md)跟著改 |
 | `POST /api/environments/claude/save` | Environment 的 CLAUDE.md、settings.json |
 | `POST /api/environments/claude/edit` | 讓 Agent 修改：`{name, minutes}`，放寬 |

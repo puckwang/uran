@@ -654,6 +654,7 @@ pub(super) fn env_claude_edit(ctx: &Context, actor: &Username, a: &uran_web_prot
         if agents::environment(&cfg.environments, env).is_none() {
             return Err(format!("no environment {env}"));
         }
+        crate::env_claude::check_on(&ctx.home, env, u64::from(a.minutes)).map_err(safe)?;
         audit_first(
             ctx,
             "settings_changed",
@@ -670,6 +671,7 @@ pub(super) fn env_claude_edit(ctx: &Context, actor: &Username, a: &uran_web_prot
 pub(super) fn env_claude_edit_stop(ctx: &Context, actor: &Username, env: &str) -> OpResult {
     {
         let (_g, _lock, _cfg) = write_lock(ctx)?;
+        crate::env_claude::check_off(&ctx.home, env).map_err(safe)?;
         audit_first(
             ctx,
             "settings_changed",
@@ -690,6 +692,7 @@ pub(super) fn env_claude_review(
 ) -> OpResult {
     let (_g, _lock, _cfg) = write_lock(ctx)?;
     let env = a.name.as_str();
+    crate::env_claude::check_decide(&ctx.home, env, a.apply).map_err(safe)?;
     audit_first(
         ctx,
         "settings_changed",
@@ -774,10 +777,14 @@ fn inherit(s: &str) -> std::result::Result<Inherit, String> {
 pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a: &EnvironmentSave) -> OpResult {
     let (_g, _lock, mut cfg) = write_lock(ctx)?;
     let name = a.name.as_str().to_string();
-    mask.check_edit(
-        &crate::claude::read_environment_memory(&ctx.home, &name).unwrap_or_default(),
-        a.memory.as_str(),
-    )?;
+    // 省略時不動 CLAUDE.md (既有的在 Claude 設定編輯，不以頁面載入時的內容蓋掉)
+    let memory = a.memory.as_ref().map(|m| m.as_str());
+    if let Some(m) = memory {
+        mask.check_edit(
+            &crate::claude::read_environment_memory(&ctx.home, &name).unwrap_or_default(),
+            m,
+        )?;
+    }
     let mut domains = Vec::new();
     for d in a.domains.items() {
         domains.push(uran_web_proto::parse_domain(d).map_err(|why| format!("{d}: {why}"))?.0);
@@ -816,10 +823,12 @@ pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a
         Some(actor),
         json!({"key": format!("environments.{name}"), "op": if old.is_some() { "set" } else { "add" },
                "value": serde_json::to_value(&new).unwrap_or_default(), "loosening": loosening,
-               "memory_sha256": crate::assets::sha256_hex(a.memory.as_str().as_bytes())}),
+               "memory_sha256": memory.map(|m| crate::assets::sha256_hex(m.as_bytes()))}),
     )?;
     cfg.environments.insert(name.clone(), new);
-    crate::claude::write_environment_memory(&ctx.home, &name, a.memory.as_str()).map_err(safe)?;
+    if let Some(m) = memory {
+        crate::claude::write_environment_memory(&ctx.home, &name, m).map_err(safe)?;
+    }
     save_config(ctx, cfg, true)?;
     Ok(json!({}))
 }
