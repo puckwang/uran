@@ -200,7 +200,8 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - 新分支符合受保護的 pattern 時，由 GitLab 依權限判斷
     - 分支有別人開的開啟中 MR 時，不論前綴都是別人的，另外要求：
     - 來源分支必須在同一個專案
-    - fork 拒絕：push 到這個專案不會更新那個 MR
+    - `source_project_id` 明確是其他專案 (fork) 的 MR 不算：只是同名，push 到這個專案不會更新它；`create_mr` 也一樣
+    - `source_project_id` 缺少、`null` 或 0 (例如 fork 已刪除) 時判斷不出來，拒絕，fail closed
     - 作者名稱合法、不是預設分支
     - 只能 fast-forward，不可 force push
 - **內容**：既有分支必須是祖先

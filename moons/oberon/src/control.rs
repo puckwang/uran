@@ -2262,7 +2262,8 @@ impl Link {
                 let default = project.default_branch.clone().unwrap_or_default();
                 push::branch_allowed(&a.branch, &default)?;
                 let open = r.gl.open_mrs_from(a.project_id, &a.branch).await?;
-                for mr in &open {
+                // 來源分支明確在別的專案 (fork) 的 MR 只是同名，與這個分支無關；判斷不出來源的照樣算
+                for mr in open.iter().filter(|m| !m.from_elsewhere(a.project_id)) {
                     if !mr.author.username.eq_ignore_ascii_case(&r.cfg.bot_username) {
                         return Err(format!(
                             "branch {} belongs to MR !{} not created by the bot",
@@ -2271,10 +2272,7 @@ impl Link {
                     }
                 }
                 // bot 已開過這個分支的 MR (重跑、requeue)：同一個目標回傳既有的，不再建立 (GitLab 會回 409)
-                if let Some(mr) = open
-                    .iter()
-                    .find(|m| m.source_project_id == 0 || m.source_project_id == a.project_id)
-                {
+                if let Some(mr) = open.iter().find(|m| !m.from_elsewhere(a.project_id)) {
                     if mr.target_branch != target {
                         return Err(format!(
                             "branch {} already has MR !{} into {}",

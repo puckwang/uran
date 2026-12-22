@@ -5508,3 +5508,113 @@ async fn writes_without_a_readable_result_may_have_been_applied() {
     let e = gl.post_note(Kind::Issue, 7, 3, "x", false).await.unwrap_err();
     assert!(marked(&e), "{e}");
 }
+
+/// 開啟中的 MR 清單的一筆 (`source`：來源專案 id；`null` 為 fork 已刪除)
+fn open_mr(iid: u64, who: &str, source: Value) -> Value {
+    json!({"iid": iid, "author": {"id": 10, "username": who}, "source_project_id": source, "target_branch": "main",
+           "web_url": ""})
+}
+
+/// 只有來源專案明確是別的專案 (fork) 的 MR 才與這個專案的同名分支無關。繞過：`null`、缺欄位、0 與同專案的 MR
+/// 混在 fork 的 MR 之間照樣擋下；既有的別人的分支也不因 fork 的 MR 而變成 uran 的
+#[cfg(unix)]
+#[tokio::test]
+async fn fork_mrs_do_not_block_branches_of_the_same_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    std::fs::create_dir_all(&up).unwrap();
+    sh(&up, &["init", "-q", "-b", "main"]);
+    commit_files(&up, &["README.md"], "init");
+    sh(&up, &["checkout", "-q", "-b", "uran/x"]);
+    let head = commit_files(&up, &["new.txt"], "work");
+    sh(&up, &["branch", "-q", "other"]);
+    sh(&up, &["checkout", "-q", "main"]);
+    let d = Delivery::new(tmp.path());
+    let repo = d.ws.join("main/a");
+    sh(
+        tmp.path(),
+        &["clone", "-q", up.to_str().unwrap(), repo.to_str().unwrap()],
+    );
+    for b in ["uran/x", "other"] {
+        sh(&repo, &["branch", "-q", b, &head]);
+    }
+    let fork = || open_mr(5, "mallory", json!(9));
+    let mut missing = open_mr(6, "mallory", json!(0));
+    missing.as_object_mut().unwrap().remove("source_project_id");
+    // (開啟中的 MR、push uran/x 的錯誤、create_mr 的錯誤)
+    let cases = [
+        (json!([fork()]), None, None),
+        (
+            json!([fork(), open_mr(6, "mallory", Value::Null)]),
+            Some("which project MR !6"),
+            Some("belongs to MR !6"),
+        ),
+        (
+            json!([fork(), missing]),
+            Some("which project MR !6"),
+            Some("belongs to MR !6"),
+        ),
+        (
+            json!([open_mr(6, "mallory", json!(0)), fork()]),
+            Some("which project MR !6"),
+            Some("belongs to MR !6"),
+        ),
+        // 同專案：是別人的分支，沒有核准不推
+        (
+            json!([fork(), open_mr(7, "alice", json!(7))]),
+            Some("nothing to push"),
+            Some("belongs to MR !7"),
+        ),
+    ];
+    for (i, (mrs, push_err, create_err)) in cases.into_iter().enumerate() {
+        let s = MockServer::start().await;
+        serve_upstream(&s, &up, &tmp.path().join(format!("bare{i}.git")), vec![]).await;
+        mount(&s, "GET", "/api/v4/projects/7/merge_requests", ok(mrs.clone())).await;
+        for b in ["uran%2Fx", "other", "main"] {
+            let p = format!("/api/v4/projects/7/repository/branches/{b}");
+            mount(&s, "GET", &p, ok(json!({"commit": {"id": head}, "protected": false}))).await;
+        }
+        mount(&s, "GET", "/api/v4/projects/7/labels", ok(json!([]))).await;
+        Mock::given(method("POST"))
+            .and(path("/api/v4/projects/7/merge_requests"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({"iid": 13, "web_url": ""})))
+            .expect(u64::from(create_err.is_none()))
+            .mount(&s)
+            .await;
+        let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+        let c = cfg(&s.uri());
+        for (branch, want) in [("uran/x", push_err), ("other", push_err.or(Some("nothing to push")))] {
+            let req = oberon::push::Request {
+                agent: "main",
+                project: 7,
+                repo: "a",
+                branch,
+                digests: &[],
+                allow_ci: false,
+                allow_large: false,
+                expect_head: None,
+                allow_force: false,
+                expect_replaces: None,
+                allow_foreign: false,
+                own_head: None,
+                confirm: false,
+                notify_shapes: false,
+            };
+            let r = oberon::push::run(&gl, &c, &d.env(), &req).await;
+            match want {
+                None => assert_eq!(r.unwrap()["up_to_date"], true, "{mrs}"),
+                Some(e) => assert!(r.as_ref().is_err_and(|x| x.contains(e)), "{branch} {mrs}: {r:?}"),
+            }
+        }
+        let sock = tempfile::tempdir().unwrap();
+        let link = link(sock.path());
+        let (mut w, mut r) = connect(&link, &s, c).await;
+        let req = json!({"id": 2, "op": "create_mr",
+                         "args": {"project_id": 7, "branch": "uran/x", "title": "t", "description": ""}});
+        let v = call(&mut w, &mut r, &req.to_string()).await;
+        match create_err {
+            None => assert_eq!(v["result"]["iid"], 13, "{v}"),
+            Some(e) => assert!(v["error"].as_str().unwrap_or_default().contains(e), "{mrs}: {v}"),
+        }
+    }
+}

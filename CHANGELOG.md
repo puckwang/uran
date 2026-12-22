@@ -33,6 +33,7 @@
 
 ### Fixed
 - 磁碟滿時刪除或清空當天的套件稽核檔騰出空間後，portia 自動恢復，不再持續拒絕所有套件請求 (503)
+- 別人從 fork 開了同名分支的 MR 時，不再擋住 uran 對自己專案分支的 push 與開 MR；GitLab 沒有給來源專案時仍拒絕
 - WebUI 核准或拒絕後，總覽與待核准數立即更新
 - Bash 規則的指令解析：`uran-bg start <名稱> --` 之後的指令與 npm 的縮寫、別名 (`npm publis`、`npm add-user`、`npm set registry`) 不再繞過 deny、ask 規則
 - GitLab 留言與修改建議：程式碼區塊內 `//`、`/*` 開頭的行不再多一個空白，套用建議後縮排正確

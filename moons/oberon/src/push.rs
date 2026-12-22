@@ -645,16 +645,20 @@ pub fn foreign_branch(
     other_mr || (existing.is_some() && !own && !prefixed(cfg, branch))
 }
 
-/// 分支的開啟中 MR 有不是 bot 開的：回傳 (MR iid, 作者)。來源分支在別的專案 (fork) 時拒絕：
-/// 那是另一個 repo 的同名分支，push 到這個專案不會更新那個 MR
+/// 分支的開啟中 MR 有不是 bot 開的：回傳 (MR iid, 作者)。來源分支明確在別的專案 (fork) 的略過：
+/// 那是另一個 repo 的同名分支，和這個專案的分支無關 (既有分支是誰的仍由 [`foreign_branch`] 判斷)；
+/// 判斷不出來源專案時拒絕
 fn foreign_mr(cfg: &Init, mrs: &[crate::gitlab::MrRef], project: u64) -> Result<Option<(u64, String)>, String> {
     let mut found = None;
     for mr in mrs {
-        if mr.author.username.eq_ignore_ascii_case(&cfg.bot_username) {
+        if mr.author.username.eq_ignore_ascii_case(&cfg.bot_username) || mr.from_elsewhere(project) {
             continue;
         }
         if mr.source_project_id != project {
-            return Err(format!("MR !{} comes from a fork; push to it is not supported", mr.iid));
+            return Err(format!(
+                "GitLab does not say which project MR !{} comes from (its fork may be deleted); refusing to push to a branch of the same name",
+                mr.iid
+            ));
         }
         if !crate::config::valid_username(&mr.author.username) {
             return Err(format!("MR !{} has an invalid author", mr.iid));
@@ -1182,8 +1186,14 @@ mod tests {
             Some((3, "alice".to_string()))
         );
         // fork (來源專案不同，或 GitLab 沒給)：同名分支在別的 repo
-        assert!(foreign_mr(&cfg, &[mr(3, "alice", 9)], 7).is_err());
+        // fork 的同名分支與這個專案的分支無關，也不能蓋住同專案的 MR (不論順序)
+        assert_eq!(foreign_mr(&cfg, &[mr(3, "alice", 9)], 7).unwrap(), None);
+        let own = Some((4, "bob".to_string()));
+        assert_eq!(foreign_mr(&cfg, &[mr(3, "alice", 9), mr(4, "bob", 7)], 7).unwrap(), own);
+        assert_eq!(foreign_mr(&cfg, &[mr(4, "bob", 7), mr(3, "alice", 9)], 7).unwrap(), own);
+        // 判斷不出來源專案：拒絕，也不因其他 fork 的 MR 而放行
         assert!(foreign_mr(&cfg, &[mr(3, "alice", 0)], 7).is_err());
+        assert!(foreign_mr(&cfg, &[mr(5, "alice", 9), mr(3, "alice", 0)], 7).is_err());
         assert!(foreign_mr(&cfg, &[mr(3, "al\u{202e}ice", 7)], 7).is_err());
     }
 

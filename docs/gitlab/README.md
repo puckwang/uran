@@ -130,7 +130,9 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限範圍內
 - **別人的分支**：已存在、不是 uran 建立的分支，或別人開的 MR 的來源分支
     - 依 [`gitlab.push_foreign`](configuration.md)：`ask` (預設) 每次都要核准，核准綁定 commit；`allow` 直接推；`deny` 拒絕
     - 只能 fast-forward，不可 force push
-    - 只限同一個專案的分支，fork 的 MR 拒絕
+    - 只限同一個專案的分支，不能更新 fork 的 MR
+        - 來源明確是其他專案 (fork) 的 MR 只是分支同名，不影響這個專案的分支：push 不會更新那個 MR，既有的分支照上面的規則判斷是不是別人的
+        - GitLab 沒有給來源專案時 (例如 fork 已刪除) 拒絕 push 與開 MR
     - 別人的 MR 的核准摘要 `OTHER'S MR: pushes to the source branch of !<iid> opened by @<作者>`
 - **預設分支**：一律拒絕，不受權限影響
 - **名稱**：只接受英數與 `-_./`；預設分支或 MR 的目標分支是其他名稱時，也不能 clone、checkout、push，見 [oberon 的已知限制](../../moons/oberon/docs/architecture.md#已知限制)

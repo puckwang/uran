@@ -474,13 +474,21 @@ pub struct FileDiff {
 pub struct MrRef {
     pub iid: u64,
     pub author: User,
-    /// 來源分支所在的專案 (fork 的 MR 與目標專案不同)；沒有時為 0
-    #[serde(default)]
+    /// 來源分支所在的專案 (fork 的 MR 與目標專案不同)；沒有或為 `null` (fork 已刪除) 時為 0
+    #[serde(default, deserialize_with = "nullable")]
     pub source_project_id: u64,
     #[serde(default)]
     pub target_branch: String,
     #[serde(default)]
     pub web_url: String,
+}
+
+impl MrRef {
+    /// 來源分支明確在 `project` 以外的專案 (fork)：只是同名，與 `project` 的分支無關。
+    /// 判斷不出來源 (0) 時不算
+    pub fn from_elsewhere(&self, project: u64) -> bool {
+        self.source_project_id != 0 && self.source_project_id != project
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
