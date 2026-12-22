@@ -32,6 +32,8 @@
 - push 被秘密或 LFS 檢查擋下時，標示位置在 merge commit 並說明下一步 (改用 rebase)
 
 ### Fixed
+- 給 agent 的規則：GitLab 的 repo 用 `uran/` 前綴的分支 (以前寫 `agent/`，因此不能 force push、WebUI 也不能開 MR)，並說明 install script 已停用、不要加 `--ignore-scripts`
+- 預設的 `~/.uran/claude/CLAUDE.md` 的位置與生效時機寫錯 (只影響新安裝)
 - Bash 規則的指令解析：`curl -sd`、`curl --json`、`wget --body-file`、`pip install -iURL`、`git remote -v add`、`npm config -g set`、`python -m twine`、`uv run`、`uvx`、`corepack`、`yarn npm` 與加引號的重導向目標 (`> .git/'config'`) 不再繞過 deny、ask 規則
 - 不再誤擋一般指令：`"$VIRTUAL_ENV/bin/pytest"`、含大寫 `PARSE` 的文字、路徑結尾是 `host`、`ssh` 等的參數、`git push origin x-f main`；`permissions.rules` 中改寫過的規則自動換成新的寫法
 - Bash 規則的指令解析：`uran-bg start <名稱> --` 之後的指令與 npm 的縮寫、別名 (`npm publis`、`npm add-user`、`npm set registry`) 不再繞過 deny、ask 規則

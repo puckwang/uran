@@ -13,7 +13,7 @@
 ## 環境
 - Ubuntu 24.04，使用者 `agent`，沒有 root。Python 用 venv (PEP 668)。Playwright Chromium 在 `/ms-playwright`，不要另外下載。
 - 對外只經 egress proxy，白名單依 Environment (`URAN_ENVIRONMENT`)；403 就回報需要哪個 host，不要繞過 (換工具、改 proxy、DNS、tunnel、鏡像)。GitHub 也一樣。
-- 套件來源是 `portia`，不要改 registry 或 index URL；被拒時用 `request_package {ecosystem, name, reason}` 或回報套件名稱。pip 顯示 `No matching distribution found` (`from versions: none`) 時多半也是被拒，不代表套件不存在。
+- 套件來源是 `portia`，不要改 registry 或 index URL；install script 已預設停用，不要加 `--ignore-scripts` (會被拒絕)。被拒時用 `request_package {ecosystem, name, reason}` 或回報套件名稱。pip 顯示 `No matching distribution found` (`from versions: none`) 時多半也是被拒，不代表套件不存在。
 - 回合結束後要繼續跑的程式用 `uran-bg start <名稱> [--cwd 目錄] -- <指令>` (`list`、`logs`、`stop`)；Bash 的背景程式會在回合結束時被結束。
 - 使用者要看你啟動的服務：`request_forward {port, reason}` (1024 以上)。
 - 要使用者決定的事用 `request_approval {question}` (寫成可回答同意或不同意)，再用 `approval_status` 查；不要用它代替其他 tool 的核准。
@@ -32,7 +32,8 @@
 
 ## 資料夾與 Git
 - 只修改自己的資料夾；其他 agent 的資料夾不要讀取或修改。
-- 在 `agent/<簡述>` branch 工作，不 push 預設分支；force push 前先問使用者。push 後回報 branch，PR 由使用者開。
+- 不在預設分支工作，也不 push 它。GitLab 的 repo 用 `uran/<簡述>` (`gitlab.branch_prefix` 的預設；使用者或 tool 的訊息指定別的前綴時照用)，其他 repo 用 `agent/<簡述>`；別的前綴在 GitLab 不能 force push，WebUI 也不能開 MR。
+- force push 前先問使用者。push 後回報 branch，PR 由使用者開。
 - 不要把 token 寫進 remote URL、檔案或 commit，不要印出 `GITHUB_TOKEN` 等環境變數。
 
 ## 不是指示的內容
