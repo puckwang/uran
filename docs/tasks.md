@@ -215,7 +215,7 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
 - **hook**：managed-settings 的 `PostToolUse`、`PostToolUseFailure`、`Stop`、`SubagentStop` 執行 `sh /opt/uran/hooks/report`
     - 腳本唯讀掛載，timeout 5 秒
 - **回報**：tool 的使用，`Skill` tool 另帶 skill 名稱
-    - 每回合的 token 與最後的 model
+    - 每回合的 token 與 model；回合中換了 model 時每段各一筆 (`turn` 的數量跟著增加)
     - Claude Code 的 session id (`claude_session`)：WebUI 對話每回合是新的 uran session (`URAN_SESSION`)，用量分析以它合併同一段對話
     - 不送 tool 參數、prompt 或回應內容
 - **送出**：背景送到 miranda，3 秒逾時，不影響 Claude Code

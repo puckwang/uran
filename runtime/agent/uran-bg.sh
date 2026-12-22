@@ -8,10 +8,12 @@
 #   uran-bg logs <名稱> [行數]                    log 的最後幾行 (預設 50，最多 500)
 #   uran-bg stop <名稱>                           TERM 整個 process group，5 秒後仍在時 KILL
 #
-# 狀態在 ~/.cache/uran-bg/<名稱>.{pid,cmd,cwd,log}；名稱 [a-z0-9][a-z0-9-]{0,31}。log 超過 10 MB 時只留最後 5 MB
+# 狀態在 ~/.cache/uran-bg/<Environment>/<名稱>.{pid,cmd,cwd,log} (agent home 由所有 Environment 共用，PID 各自獨立)；名稱 [a-z0-9][a-z0-9-]{0,31}。log 超過 10 MB 時只留最後 5 MB
 # (start 與 logs 時整理)。要讓使用者在自己的電腦上看，另以 MCP 的 request_forward 申請轉送 port。
 set -u
-dir="${HOME}/.cache/uran-bg"
+environment="${URAN_ENVIRONMENT:-default}"
+[[ "$environment" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || environment=default
+dir="${HOME}/.cache/uran-bg/$environment"
 max_log=$((10 * 1024 * 1024))
 
 die() {
@@ -20,11 +22,21 @@ die() {
 }
 usage() { die "usage: uran-bg start <name> [--cwd DIR] -- <command...> | list | logs <name> [lines] | stop <name>"; }
 check_name() { [[ "${1:-}" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || die "invalid name (use [a-z0-9-], up to 32)"; }
-# 執行中：pid 檔是數字，且仍是我們啟動的 process group 的 leader
+# 程序的開始時間 (/proc/<pid>/stat 第 22 欄；指令名稱可能含空白與括號，從最後一個 `)` 之後數)
+started() {
+	local stat
+	stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+	read -ra stat <<<"${stat##*)}"
+	echo "${stat[19]}"
+}
+# pid 檔 (`<pid> <開始時間>`) 的 pid
+pid_of() { cut -d ' ' -f 1 "$dir/$1.pid"; }
+# 執行中：pid 檔的程序仍是我們啟動的那一個 (容器重啟後 pid 會被重用，開始時間不同)，且是 process group 的 leader
 alive() {
-	local pid
-	pid=$(cat "$dir/$1.pid" 2>/dev/null) || return 1
-	[[ "$pid" =~ ^[0-9]+$ ]] || return 1
+	local pid start
+	read -r pid start 2>/dev/null <"$dir/$1.pid" || return 1
+	[[ "$pid" =~ ^[0-9]+$ && "$start" =~ ^[0-9]+$ ]] || return 1
+	[ "$(started "$pid")" = "$start" ] || return 1
 	kill -0 "$pid" 2>/dev/null && [ "$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')" = "$pid" ]
 }
 trim_log() {
@@ -61,7 +73,7 @@ start)
 	# setsid：新的 session 與 process group (回合結束時不會一起被結束)；stdin 關閉
 	(cd "$cwd" && exec setsid "$@" </dev/null >>"$dir/$name.log" 2>&1) &
 	pid=$!
-	echo "$pid" >"$dir/$name.pid"
+	echo "$pid $(started "$pid")" >"$dir/$name.pid"
 	sleep 1
 	if alive "$name"; then
 		echo "started $name (pid $pid); logs: uran-bg logs $name"
@@ -75,7 +87,7 @@ list)
 	shopt -s nullglob
 	for f in "$dir"/*.cmd; do
 		name=$(basename "$f" .cmd)
-		if alive "$name"; then state="running pid $(cat "$dir/$name.pid")"; else state="exited"; fi
+		if alive "$name"; then state="running pid $(pid_of "$name")"; else state="exited"; fi
 		printf '%s\t%s\t%s\t%s\n' "$name" "$state" "$(cat "$dir/$name.cwd" 2>/dev/null)" "$(cat "$f")"
 	done
 	;;
@@ -93,7 +105,7 @@ stop)
 	check_name "$name"
 	[ -f "$dir/$name.cmd" ] || die "no such job: $name"
 	if alive "$name"; then
-		pid=$(cat "$dir/$name.pid")
+		pid=$(pid_of "$name")
 		kill -TERM -- "-$pid" 2>/dev/null
 		for _ in 1 2 3 4 5 6 7 8 9 10; do
 			alive "$name" || break

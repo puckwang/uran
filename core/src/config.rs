@@ -1050,6 +1050,7 @@ impl GitlabConfig {
         g.issue.allow_untrusted_creators = self.issue.allow_untrusted_creators && now.issue.allow_untrusted_creators;
         g.mr.large_mr = stricter_of(&self.mr.large_mr, &now.mr.large_mr, &["skip", "ask", "review"]);
         g.mr.max_changed_files = self.mr.max_changed_files.min(now.mr.max_changed_files);
+        g.mr.comment_draft = self.mr.comment_draft || now.mr.comment_draft;
         g.repo_claude.keep = both(&self.repo_claude.keep, &now.repo_claude.keep, same);
         g.comment_visibility = stricter_of(
             &self.comment_visibility,
@@ -1637,7 +1638,10 @@ mod tests {
         now.comment_any = "deny".into();
         now.force_push = "deny".into();
         now.mr.allow_untrusted_creators = false;
+        now.mr.comment_draft = true;
         let g = start.stricter(&now);
+        assert!(g.mr.comment_draft);
+        assert!(now.stricter(&start).mr.comment_draft, "turning it off is a loosening");
         assert!(!g.allow.push && !g.allow.comment && g.allow.clone);
         assert!(g.trusted_for("mr", "alice") && g.trusted_for("issue", "ALICE"));
         assert!(!g.trusted_for("mr", "bob") && !g.trusted_for("issue", "Bob"));

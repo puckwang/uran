@@ -828,12 +828,12 @@ impl Store {
         }
     }
 
-    /// Thread 的回報：`review_ready` 時這個回合正常結束後進入 `review`
+    /// Thread 的回報：`review_ready` 時這個回合正常結束後進入 `review`；之後又回報 `blocked` 時不進入
     pub fn chat_report(&self, id: &str, status: &str, summary: &str) -> Result<()> {
         self.conn
             .execute(
                 "UPDATE chats SET report_status = ?2, report_summary = ?3, report_ms = ?4,
-                     review_pending = CASE WHEN ?2 = 'review_ready' THEN 1 ELSE review_pending END,
+                     review_pending = CASE ?2 WHEN 'review_ready' THEN 1 WHEN 'blocked' THEN 0 ELSE review_pending END,
                      updated_ms = ?4
                  WHERE id = ?1",
                 params![id, status, summary, time::now_ms()],
@@ -1335,8 +1335,9 @@ pub fn stop_path(home: &Home, id: &str) -> Result<PathBuf> {
     Ok(p.with_extension("stop"))
 }
 
-/// 附加事件 (每個一行)：檔案不存在時以 0600 建立；是 symlink 或不是一般檔案時拒絕。回傳附加後的大小
-pub fn append(path: &Path, events: &[ChatEvent]) -> Result<u64> {
+/// 附加事件 (每個一行)：檔案不存在時以 0600 建立；是 symlink 或不是一般檔案時拒絕。寫完以附加後的大小呼叫 `commit`
+/// (記下序號與大小)；寫入或 `commit` 失敗時截回原本的長度，不留下殘缺或序號會重複的行。回傳附加後的大小
+pub fn append(path: &Path, events: &[ChatEvent], commit: impl FnOnce(u64) -> Result<()>) -> Result<u64> {
     if events.is_empty() {
         return Ok(std::fs::symlink_metadata(path).map(|m| m.len()).unwrap_or(0));
     }
@@ -1344,13 +1345,30 @@ pub fn append(path: &Path, events: &[ChatEvent]) -> Result<u64> {
         home::write_new_private(path, b"")?;
     }
     let mut f = home::open_append_nofollow(path)?;
+    let io = |e| Error::io(path.display(), e);
+    let len = f.metadata().map_err(io)?.len();
     let mut buf = Vec::new();
+    // 上次寫到一半就結束 (檔尾沒有換行)：另起一行，不接在殘缺的行上
+    if len > 0 {
+        let mut last = [0];
+        let mut r = home::open_nofollow(path)?;
+        r.seek(SeekFrom::Start(len - 1)).map_err(io)?;
+        r.read_exact(&mut last).map_err(io)?;
+        if last != *b"\n" {
+            buf.push(b'\n');
+        }
+    }
     for e in events {
         serde_json::to_writer(&mut buf, e).map_err(|e| Error::new(e.to_string()))?;
         buf.push(b'\n');
     }
-    f.write_all(&buf).map_err(|e| Error::io(path.display(), e))?;
-    Ok(f.metadata().map_err(|e| Error::io(path.display(), e))?.len())
+    let size = len + buf.len() as u64;
+    let res = f.write_all(&buf).map_err(io).and_then(|()| commit(size));
+    if let Err(e) = res {
+        let _ = f.set_len(len);
+        return Err(e);
+    }
+    Ok(size)
 }
 
 /// 事件行開頭的序號 (`{"seq":N,`，由 [`append`] 以 struct 序列化，`seq` 一定在最前面)；其他格式回 `None` (改為整行解析)
@@ -1931,6 +1949,11 @@ mod tests {
             c.report.map(|r| (r.status, r.summary)),
             Some(("review_ready".into(), "done".into()))
         );
+        // 之後的 note 不影響，blocked 取消待審查
+        for (status, pending) in [("note", true), ("blocked", false), ("review_ready", true)] {
+            s.chat_report(A, status, "x").unwrap();
+            assert_eq!(s.chat(A).unwrap().unwrap().review_pending, pending, "{status}");
+        }
         s.chat_transition(A, Transition::TurnReview).unwrap();
         let c = s.chat_transition(A, Transition::StartTurn).unwrap();
         assert!(!c.review_pending && c.state == State::Running);
@@ -2768,6 +2791,11 @@ mod tests {
         }
     }
 
+    /// `append` 的 `commit`：不做事
+    fn ok(_: u64) -> Result<()> {
+        Ok(())
+    }
+
     /// 二分搜尋：任何 after 都與從頭掃描的結果相同 (含檔尾、超過最後一筆、行長不一)
     #[test]
     fn read_after_seeks_like_a_full_scan() {
@@ -2779,7 +2807,7 @@ mod tests {
                 ..event("text", Some("y".repeat((i as usize * 37) % 300)))
             })
             .collect();
-        append(&path, &evs).unwrap();
+        append(&path, &evs, ok).unwrap();
         let len = std::fs::metadata(&path).unwrap().len();
         let mut r = std::io::BufReader::new(std::fs::File::open(&path).unwrap());
         // 第 n 行的行首
@@ -2811,6 +2839,7 @@ mod tests {
                 seq: 41,
                 ..event("text", Some("z".into()))
             }],
+            ok,
         )
         .unwrap();
         let (got, _) = read_after(&path, 39, 10).unwrap();
@@ -2850,8 +2879,8 @@ mod tests {
                 ..event("text", Some(format!("e{i}")))
             })
             .collect();
-        append(&path, &evs[..2]).unwrap();
-        let size = append(&path, &evs[2..]).unwrap();
+        append(&path, &evs[..2], ok).unwrap();
+        let size = append(&path, &evs[2..], ok).unwrap();
         assert_eq!(size, std::fs::metadata(&path).unwrap().len());
         #[cfg(unix)]
         {
@@ -2867,9 +2896,31 @@ mod tests {
         // symlink：寫入與讀取都拒絕
         let link = dir.path().join("link.jsonl");
         std::os::unix::fs::symlink(&path, &link).unwrap();
-        assert!(append(&link, &evs[..1]).is_err());
+        assert!(append(&link, &evs[..1], ok).is_err());
         assert!(read_after(&link, 0, 10).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 5);
+    }
+
+    /// 失敗的附加截回原本的長度 (之後的序號不重複)；檔尾有殘缺的行時另起一行，後面的事件讀得到
+    #[test]
+    fn failed_appends_leave_no_partial_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.jsonl");
+        let ev = |seq: u64| ChatEvent {
+            seq,
+            ..event("text", Some(format!("e{seq}")))
+        };
+        let seqs = || -> Vec<u64> { read_after(&path, 0, 10).unwrap().0.iter().map(|e| e.seq).collect() };
+        append(&path, &[ev(1)], ok).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(append(&path, &[ev(2)], |_| Err(Error::new("db is locked"))).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        append(&path, &[ev(2)], ok).unwrap();
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut f, b"{\"seq\":3,\"ts").unwrap();
+        let size = append(&path, &[ev(3), ev(4)], ok).unwrap();
+        assert_eq!(size, std::fs::metadata(&path).unwrap().len());
+        assert_eq!(seqs(), [1, 2, 3, 4]);
     }
 
     #[test]

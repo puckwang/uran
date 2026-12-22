@@ -4,7 +4,7 @@
 Claude Code 以字串比對 managed-settings 的 `Bash(...)` deny、ask 規則，`sh -c "uran-bg start"`、
 `env X=1 git push --force`、`/usr/local/bin/uran-bg start`、`$(uran-bg start)` 這類寫法比對不到。
 這裡把指令拆成各個簡單指令 (`;`、`&&`、`||`、`|`、`&`、換行、`$(...)`、反引號)，去掉引號、
-路徑、包裝指令 (sh -c、env、timeout、xargs、eval ...) 後再比對同一份規則：
+路徑、包裝指令 (sh -c、env、timeout、xargs、eval ...) 與 git 的全域選項 (-C、-c ...) 後再比對同一份規則：
 符合 deny 回 deny，符合 ask 回 ask，其餘不輸出 (照 Claude Code 原本的判斷)。
 
 看不出要執行什麼時 (指令名稱是變數、`echo ... | sh` 由 stdin 讀指令、包裝過深) 回 ask (fail closed)。
@@ -26,11 +26,20 @@ MAX_COMMAND = 16384
 BUDGET = 3
 
 SHELLS = {"sh", "bash", "dash", "zsh", "ksh", "ash", "mksh", "busybox"}
-RESERVED = {"!", "{", "}", "(", ")", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "time", "in"}
+RESERVED = {"!", "{", "}", "(", ")", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "in"}
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # 重導向的字詞：(運算子, 同一個字詞裡的目標)；目標為空時下一個字詞是目標
-REDIRECT = re.compile(r"^\d*(>>|>\||<>|<<<|>|<)(.*)$", re.S)
+REDIRECT = re.compile(r"^\d*(>>|>\||<>|<<<|<<-?|>|<)(.*)$", re.S)
 SEPARATORS = set(";&|()`\n")
+# git 子指令前另吃一個參數的全域選項
+GIT_OPTS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source")
+FIND_EXEC = ("-exec", "-execdir", "-ok", "-okdir")
+# 單引號內的 `$`、反引號 (文字，不是命令替換) 在拆字詞時的替身
+MASK = {"$": "\ue000", "`": "\ue001"}
+# plain() 看不準的地方 (雙引號內、外都是；只在雙引號外)
+UNSURE_QUOTED = re.compile(r"`|\$\[|\$\(\(|\$\{(?!\w+\})")
+UNSURE = re.compile(r"\$'|\(\(|\[\[|(?<=[?*+@!=])\(|(?<=\w)\[")
+UNMASK = str.maketrans({v: k for k, v in MASK.items()})
 
 
 class Unclear(Exception):
@@ -76,15 +85,56 @@ def substitutions(text):
             i = e + 1
 
 
+def plain(text):
+    """去掉沒加引號的註解，單引號內的 `$`、反引號換成替身 (MASK)。回傳 (結果, 是否看完全部)。
+    看不準的地方就停下，其後照原樣保留：引號內的命令替換、`${...}` 運算式、反引號、`$'`、`((`、`[[`、陣列、extglob
+    (那裡的 `#` 不一定是註解，誤刪會漏掉後面的指令)"""
+    out, i, quoted = [], 0, False
+    start = True  # 在字詞的開頭 (`#` 是註解)
+    while i < len(text):
+        c = text[i]
+        if UNSURE_QUOTED.match(text, i) or (text.startswith("$(", i) if quoted else UNSURE.match(text, i)):
+            return "".join(out) + text[i:], False
+        if c == "\\":
+            out.append(text[i : i + 2])
+            # 接續下一行的 `\` 不算字元，字詞的狀態不變
+            start = start and text[i + 1 : i + 2] == "\n"
+            i += 2
+            continue
+        if quoted:
+            quoted = c != '"'
+        elif c == '"':
+            quoted, start = True, False
+        elif c == "'":
+            e = text.find("'", i + 1)
+            if e < 0:
+                return "".join(out) + text[i:], False
+            out.append("".join(MASK.get(x, x) for x in text[i : e + 1]))
+            i, start = e + 1, False
+            continue
+        elif c == "#" and start:
+            e = text.find("\n", i)
+            i = len(text) if e < 0 else e
+            continue
+        else:
+            start = c in " \t\n;&|()"
+        out.append(c)
+        i += 1
+    return "".join(out), True
+
+
 def strip_heredocs(cmd):
     """heredoc 的內文是資料：去掉 (到結束標記那一行為止)，只留其中的命令替換 (沒加引號的標記時 shell 會執行)。
     `<<` 要是沒加引號的運算子 (逐行累積到引號成對再拆字詞；`<<<` 與引號內的 `<<` 不算)；找不到結束標記時看不出來"""
     lines = cmd.split("\n")
     out, buf, i = [], [], 0
+    sure = not any(m in cmd for m in MASK.values())
     while i < len(lines):
         buf.append(lines[i])
         i += 1
         text = "\n".join(buf)
+        # 一旦看不準，之後的行也不去註解 (`${x:-`、陣列可以跨行)
+        text, seen_all = plain(text) if sure else (text, False)
         try:
             lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()`<>")
             lex.whitespace_split = True
@@ -93,11 +143,11 @@ def strip_heredocs(cmd):
         except ValueError:
             continue
         out.append(text)
-        buf = []
+        buf, sure = [], seen_all
         for n, t in enumerate(toks[:-1]):
             if t not in ("<<", "<<-"):
                 continue
-            end = toks[n + 1]
+            end = toks[n + 1].translate(UNMASK)
             if t == "<<" and end.startswith("-"):
                 end = end[1:]
             body = []
@@ -109,7 +159,7 @@ def strip_heredocs(cmd):
             i += 1
             out.extend(substitutions("\n".join(body)))
     if buf:
-        out.append("\n".join(buf))
+        out.append(text)
     return "\n".join(out)
 
 
@@ -128,8 +178,9 @@ def segments(cmd):
     seg, out = [], []
     # `(` 的堆疊：True 表示 `$(` 出現在指令名稱的位置 (`$(...) args`：指令名稱是命令替換的結果)
     opened, dollar, named = [], False, False
-    # 行尾的 `\` 接續下一行 (shell 先去掉 `\` 與換行)
-    for t in tokens(strip_heredocs(cmd).replace("\\\n", "")):
+    # 行尾的 `\` 接續下一行 (shell 先去掉 `\` 與換行)；`\\` 是跳脫的反斜線，不接續
+    text = re.sub(r"\\(.)", lambda m: "" if m[1] == "\n" else m[0], strip_heredocs(cmd), flags=re.S)
+    for t in tokens(text):
         if t and set(t) <= SEPARATORS:
             if seg:
                 out.append(seg)
@@ -152,12 +203,13 @@ def segments(cmd):
             seg.append(t.removesuffix("$") if len(t) > 1 else t)
     if seg:
         out.append(seg)
-    # 引號內的 `$(...)`、反引號 (shlex 留在字詞裡)：內文也是指令
-    for words in list(out):
+    # 雙引號內的 `$(...)`、反引號 (shlex 留在字詞裡)：內文也是指令
+    plain_out = [[w.translate(UNMASK) for w in words] for words in out]
+    for words in out:
         for w in words:
             for inner in substitutions(w):
-                out.extend(segments(inner))
-    return out
+                plain_out.extend(segments(inner.translate(UNMASK)))
+    return plain_out
 
 
 def skip_opts(words, with_arg=()):
@@ -204,8 +256,11 @@ def unwrap_one(words, depth):
     if depth > MAX_DEPTH:
         raise Unclear("the command is wrapped too deeply")
     assigns = []
-    while words and (words[0] in RESERVED or ASSIGN.match(words[0])):
-        if ASSIGN.match(words[0]):
+    while words and (words[0] in RESERVED or words[0] in ("coproc", "function") or ASSIGN.match(words[0])):
+        # `function 名稱 {`、`coproc 名稱 {`：名稱不是指令
+        if words[0] == "function" or words[0] == "coproc" and words[2:3] and words[2] in RESERVED:
+            words = words[1:]
+        elif ASSIGN.match(words[0]):
             assigns.append(words[0])
         words = words[1:]
     if not words:
@@ -254,9 +309,11 @@ def unwrap_one(words, depth):
             if w in ("-u", "--unset", "-C", "--chdir"):
                 i += 2
             elif w in ("-S", "--split-string"):
-                return found + script(" ".join(rest[i + 1 :]))
+                # 只拆第一個參數，其餘原樣接在後面 (`#` 不是註解)
+                return found + script(" ".join(rest[i + 1 : i + 2]) + " " + shlex.join(rest[i + 2 :]))
             elif w.startswith("--split-string=") or w.startswith("-S") and len(w) > 2:
-                return found + script(w.split("=", 1)[1] if w.startswith("--") else w[2:])
+                text = w.split("=", 1)[1] if w.startswith("--") else w[2:]
+                return found + script(text + " " + shlex.join(rest[i + 1 :]))
             elif w == "--":
                 i += 1
                 break
@@ -298,10 +355,16 @@ def unwrap_one(words, depth):
             if w in ("-c", "--command") and i + 1 < len(rest):
                 return found + script(rest[i + 1])
         return found
-    if base == "find":
-        for i, w in enumerate(rest):
-            if w in ("-exec", "-execdir", "-ok", "-okdir") and i + 1 < len(rest):
-                return found + again(rest[i + 1 :])
+    if base == "git":
+        sub = skip_opts(rest, GIT_OPTS)
+        return found if sub == rest else found + [(assigns, [base] + sub)]
+    if base == "trap":
+        return found + script(" ".join(skip_opts(rest)[:1]))
+    # `\\;`、`\\(` 會切開字詞：find 其餘的部分以 `-` 開頭
+    if base == "find" or name.startswith("-"):
+        for i, w in enumerate(words):
+            if w in FIND_EXEC and i + 1 < len(words):
+                found += again(words[i + 1 :])
         return found
     return found
 

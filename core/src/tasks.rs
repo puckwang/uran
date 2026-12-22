@@ -889,7 +889,8 @@ impl Store {
     }
 
     /// agent 提問 (`ask_human`)：自己 claim 中的任務回到 queued、保留 (held)、指定給自己，並記下問題。
-    /// 使用者回答 ([`Store::answer`]) 後放行，同一個 agent 再 claim 時附上問答。每個任務同時只有一個未回答的問題
+    /// 使用者回答 ([`Store::answer`]) 後放行，同一個 agent 再 claim 時附上問答。每個任務同時只有一個未回答的問題：
+    /// 之前沒回答就取消、重新排入的舊問題作廢 (`answered_ms` 有值而沒有 `answer`)，不能再回答
     /// Thread 的任務 (`source = thread`) 拒絕：它跟著 Thread 結束 ([`THREAD_TASK_ASK`])
     pub fn ask(&self, id: i64, agent: &str, question: &str) -> Result<i64> {
         let question = clean_text(question, MAX_QUESTION, "question")?;
@@ -907,6 +908,13 @@ impl Store {
             if n != 1 {
                 return Err(Error::new(format!("task {id} is not claimed by {agent}")));
             }
+            self.conn
+                .execute(
+                    "UPDATE questions SET answered_ms = ?2, answered_by = 'uran'
+                     WHERE task_id = ?1 AND answer IS NULL AND answered_ms IS NULL",
+                    params![id, now],
+                )
+                .map_err(|e| self.db(e))?;
             self.conn
                 .execute(
                     "INSERT INTO questions (task_id, agent, question, asked_ms) VALUES (?1, ?2, ?3, ?4)",
@@ -998,7 +1006,7 @@ impl Store {
     /// 等待回答的問題：任務仍保留中 (取消或結束的不列)
     pub fn open_questions(&self) -> Result<Vec<Question>> {
         self.question_rows(
-            "WHERE answer IS NULL AND task_id IN (SELECT id FROM tasks WHERE status = 'queued' AND held = 1) ORDER BY id",
+            "WHERE answer IS NULL AND answered_ms IS NULL AND task_id IN (SELECT id FROM tasks WHERE status = 'queued' AND held = 1) ORDER BY id",
             &[],
         )
     }
@@ -1034,7 +1042,7 @@ impl Store {
             let task: i64 = self
                 .conn
                 .query_row(
-                    "SELECT task_id FROM questions WHERE id = ?1 AND answer IS NULL",
+                    "SELECT task_id FROM questions WHERE id = ?1 AND answer IS NULL AND answered_ms IS NULL",
                     [qid],
                     |r| r.get(0),
                 )
@@ -1310,7 +1318,8 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
-    /// Agent 改名：它的 repo 登記、checklist、提問、用量、Auto 執行紀錄與指定給它的未結束任務跟著改名
+    /// Agent 改名：它的 repo 登記、checklist、提問、用量、Auto 執行紀錄、排隊的批次分派、`tune_self` 的紀錄與
+    /// 指定給它的未結束任務跟著改名
     /// (任務各寫一筆事件)；已結束的任務 (claimed_by) 與稽核維持舊名 (歷史)。舊名已核准未使用的核准失效
     /// (之後建立的同名 Agent 不能用掉)。呼叫端先確認沒有 claim 中的任務與待核准
     /// `name` 在 repos 還有資料列 (例如移除的 Agent 留下的)：改名成它時會合併或衝突
@@ -1330,6 +1339,8 @@ impl Store {
             exec("UPDATE usage SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE auto_runs SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE checklists SET agent = ?2 WHERE agent = ?1")?;
+            exec("UPDATE task_dispatch SET agent = ?2 WHERE agent = ?1")?;
+            exec("UPDATE self_tunings SET agent = ?2 WHERE agent = ?1")?;
             let ids: Vec<i64> = {
                 let mut q = self
                     .conn
@@ -1593,11 +1604,13 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
-    /// 同一個 MR／Issue 進行中 (queued 或 claimed) 的 GitLab 任務。
+    /// 同一個 MR／Issue 進行中 (queued 或 claimed) 的任務：由 GitLab 觸發的，與使用者指定而已確認的。
+    /// 使用者指定而還沒確認的 ([`Task::is_unresolved_item`]) 不算：確認時才檢查，已有其他任務就關閉
     pub fn open_external(&self, kind: &str, project_id: u64, iid: u64) -> Result<Option<i64>> {
         self.conn
             .query_row(
-                "SELECT id FROM tasks WHERE source = 'gitlab' AND status IN ('queued','claimed')
+                "SELECT id FROM tasks WHERE status IN ('queued','claimed')
+                 AND (source = 'gitlab' OR (source = 'user' AND COALESCE(json_extract(ext, '$.web_url'), '') != ''))
                  AND json_extract(ext, '$.kind') = ?1 AND json_extract(ext, '$.project_id') = ?2
                  AND json_extract(ext, '$.iid') = ?3 ORDER BY id LIMIT 1",
                 params![kind, project_id as i64, iid as i64],
@@ -3418,6 +3431,55 @@ mod tests {
         assert!(s.open_questions().unwrap().is_empty());
         assert!(s.answer(q2, "x", "user").unwrap_err().0.contains("no longer waiting"));
         assert_eq!(s.all_questions().unwrap().len(), 2);
+        // 重新排入後再提問：舊的問題作廢，只有新的能回答
+        s.requeue(id, "user").unwrap();
+        s.claim(id, "a").unwrap();
+        let q3 = s.ask(id, "a", "third?").unwrap();
+        assert_eq!(
+            s.open_questions().unwrap().iter().map(|q| q.id).collect::<Vec<_>>(),
+            [q3]
+        );
+        assert!(s.answer(q2, "x", "user").is_err(), "superseded");
+        assert!(s.get(id).unwrap().unwrap().held);
+        assert_eq!(s.answer(q3, "y", "user").unwrap(), id);
+    }
+
+    /// 使用者指定的 MR 也算進行中：另一個指定與 GitLab 的觸發都找得到它；兩個都還沒確認時先確認的留下
+    #[test]
+    fn user_requested_items_are_open_for_the_same_mr() {
+        let (_d, s) = store();
+        let status = |id: i64| s.get(id).unwrap().unwrap().status;
+        let resolved = External {
+            web_url: "https://gitlab.example.com/g/p/-/merge_requests/3".into(),
+            ..ext(3)
+        };
+        let project = resolved.project_id;
+        // 兩個都以路徑指定 (還不知道專案 id)
+        let a = s.add_item_request("mr", "g/p", 3, None, "").unwrap();
+        // 去重鍵含毫秒
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let b = s.add_item_request("mr", "g/p", 3, None, "").unwrap();
+        assert_eq!(s.open_external("mr", project, 3).unwrap(), None, "not resolved yet");
+        s.resolve_item_request(a, &resolved, "t", false).unwrap();
+        s.resolve_item_request(b, &resolved, "t", false).unwrap();
+        assert_eq!((status(a), status(b)), (Status::Queued, Status::Cancelled));
+        assert_eq!(
+            s.open_external("mr", project, 3).unwrap(),
+            Some(a),
+            "a GitLab trigger is merged"
+        );
+        assert!(s.add_item_request("mr", &project.to_string(), 3, None, "").is_err());
+        // 重新排入的指定再確認一次：一樣關閉
+        s.requeue(b, "user").unwrap();
+        s.resolve_item_request(b, &resolved, "t", false).unwrap();
+        assert_eq!(status(b), Status::Cancelled);
+        s.cancel(a).unwrap();
+        assert_eq!(s.open_external("mr", project, 3).unwrap(), None);
+        // GitLab 的觸發先到，使用者的指定還沒確認 (id 較小)：確認時關閉
+        let c = s.add_item_request("mr", &project.to_string(), 3, None, "").unwrap();
+        let (d, _) = s.add_external("MR !3", "", "gitlab", "k9", &resolved, false).unwrap();
+        s.resolve_item_request(c, &resolved, "t", false).unwrap();
+        assert_eq!((status(c), status(d)), (Status::Cancelled, Status::Queued));
     }
 
     #[test]
@@ -4114,7 +4176,18 @@ mod tests {
         s.auto_run_end(run, "done: ok").unwrap();
         let ap = s.request_approval(id, "old", "read mr", "r", "read", "").unwrap();
         s.decide(ap, true).unwrap();
+        s.dispatch_add(id, "old", "user").unwrap();
+        s.self_tune_add("old", "effort", &"low".into(), &"high".into(), "r", 5)
+            .unwrap();
         s.rename_agent("old", "new", "cli").unwrap();
+        assert_eq!(s.dispatch_list().unwrap(), [(id, "new".into(), "user".into())]);
+        assert_eq!(
+            (
+                s.self_tunes_since("new", 0).unwrap(),
+                s.self_tunes_since("old", 0).unwrap()
+            ),
+            (1, 0)
+        );
         assert_eq!(s.questions(id).unwrap()[0].agent, "new");
         assert_eq!(s.auto_runs(false, 10).unwrap()[0].agent, "new");
         let n: i64 = s

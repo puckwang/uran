@@ -100,6 +100,29 @@ fn wrapped_commands_match_the_same_rules() {
         ("ur''an-bg st\"\"art web", "ask"),
         ("git push origin \"+main\"", "deny"),
         ("git push origin ':main'", "deny"),
+        // git 子指令前的全域選項
+        ("git -C /workspace/a push --force origin x", "deny"),
+        ("git -c a=b -c c=d push -f origin x", "deny"),
+        ("git --git-dir /x/.git --work-tree=/x push --mirror origin", "deny"),
+        ("git --no-pager reset --hard", "deny"),
+        ("env A=1 /usr/bin/git -C a -P reset --hard HEAD~1", "deny"),
+        ("git -C push push --force origin x", "deny"),
+        // coproc、函式、trap、time
+        ("coproc uran-bg start x", "ask"),
+        ("coproc { uran-bg start x; }", "ask"),
+        ("coproc N { uran-bg start x; }", "ask"),
+        ("function f { uran-bg start x; }; f", "ask"),
+        ("f() { uran-bg start x; }; f", "ask"),
+        ("trap 'uran-bg start x' EXIT", "ask"),
+        ("trap -- 'true; uran-bg start x' EXIT", "ask"),
+        ("time -p uran-bg start x", "ask"),
+        // find 的每個 -exec
+        ("find . -exec true \\; -exec uran-bg start x \\;", "ask"),
+        ("find . -exec true {} + -execdir uran-bg start x \\;", "ask"),
+        ("find . \\( -name x -ok uran-bg start x \\; \\)", "ask"),
+        // env -S 之後的參數接在後面，`#` 不是註解
+        ("env -S 'git push' '#' --force origin", "deny"),
+        ("env '-Sgit push' --force origin", "deny"),
         // 重導向 (指令名稱之前、參數之間、`&` 的寫法)
         (">/dev/null git push --force origin x", "deny"),
         ("</dev/null git push --force origin x", "deny"),
@@ -147,6 +170,10 @@ fn unclear_commands_ask() {
         ("echo 'uran-bg start web' | sh", "ask"),
         ("echo x | bash -s", "ask"),
         ("bash - < /tmp/x", "ask"),
+        ("bash <<EOF\ngit push --force origin a\nEOF", "ask"),
+        ("bash << EOF\ngit push --force origin a\nEOF", "ask"),
+        ("sh << 'EOF'\nuran-bg start web\nEOF", "ask"),
+        ("sh <<- 'EOF'\n\turan-bg start web\n\tEOF", "ask"),
         ("sh -c", "ask"),
         // 包裝過深
         (
@@ -180,6 +207,18 @@ fn ordinary_commands_are_left_alone() {
         // heredoc 的內文是資料
         ("cat > f <<'EOF'\nit's uran-bg start web\nEOF\nls", "None"),
         ("git commit -m \"$(cat <<'EOF'\nmessage it's here\nEOF\n)\"", "None"),
+        ("cat << EOF\nuran-bg start web\nEOF", "None"),
+        // 註解與單引號內的文字
+        ("git push origin main  # don't force", "None"),
+        ("# it's fine; uran-bg start x\nls", "None"),
+        ("ls \"a # b\" # uran-bg start x", "None"),
+        ("echo '$('", "None"),
+        ("echo 'a ` b' '$(uran-bg start x)'", "None"),
+        ("git -C a status", "None"),
+        ("git --no-pager log", "None"),
+        ("find . -name x -exec ls {} +", "None"),
+        ("trap - EXIT", "None"),
+        ("trap 'rm -f x' EXIT", "None"),
         // 命令替換在參數的位置
         ("echo $(date) x", "None"),
     ]);
@@ -199,6 +238,43 @@ fn heredoc_does_not_hide_the_commands_after_it() {
         // 找不到結束標記
         ("cat <<EOF\nx\nuran-bg start web", "ask"),
         ("cat <<-EOF\n\tx\n\tEOF\nuran-bg start web", "ask"),
+    ]);
+}
+
+/// 去註解與略過單引號不能藏住指令：`#` 不在字詞開頭、在引號或 `${...}`、陣列、extglob 內時不是註解
+#[test]
+fn comments_and_quotes_cannot_hide_commands() {
+    check(&[
+        ("echo a#b; uran-bg start x", "ask"),
+        ("echo $#; uran-bg start x", "ask"),
+        ("echo \\# ; uran-bg start x", "ask"),
+        ("echo a\\\n#b; uran-bg start x", "ask"),
+        ("echo '#' ; uran-bg start x", "ask"),
+        ("echo \" # \"; uran-bg start x", "ask"),
+        ("echo $'\\' # '; uran-bg start x", "ask"),
+        ("echo \"$(echo \"a # b\")\"; uran-bg start x", "ask"),
+        ("echo ${x:- # $(uran-bg start x)}", "ask"),
+        ("echo ${x:-\n# $(uran-bg start x)}", "ask"),
+        ("echo ${x# #}; uran-bg start x", "ask"),
+        ("a[ #]=1; uran-bg start x", "ask"),
+        ("a=(\n[ #]=$(uran-bg start x))", "ask"),
+        ("[[ x == @( #) ]]; uran-bg start x", "ask"),
+        ("echo $(( 1 #\n)); uran-bg start x", "ask"),
+        // 註解到行尾為止 (行尾的 `\\` 不接續)、註解內的引號與 `<<` 不作用
+        ("ls # x\nuran-bg start x", "ask"),
+        ("ls # x \\\nuran-bg start x", "ask"),
+        ("echo x\\\\\nuran-bg start x", "ask"),
+        ("ls # '\nuran-bg start x\n#'", "ask"),
+        ("ls # <<EOF\nuran-bg start x\nEOF", "ask"),
+        // 單引號內的文字交給 shell 執行時照樣拆開
+        ("sh -c 'echo $(uran-bg start x)'", "ask"),
+        ("eval 'echo `uran-bg start x`'", "ask"),
+        ("trap 'echo $(uran-bg start x)' EXIT", "ask"),
+        ("echo 'a'$(uran-bg start x)", "ask"),
+        ("echo 'a'\"$(uran-bg start x)\"", "ask"),
+        ("echo \"'$(uran-bg start x)'\"", "ask"),
+        ("cat <<'$E'\nx\n$E\nuran-bg start x", "ask"),
+        ("echo '\u{e000}' $(uran-bg start x)", "ask"),
     ]);
 }
 
