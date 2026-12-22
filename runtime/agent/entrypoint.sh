@@ -19,6 +19,18 @@ if [[ ! -f "$HOME/.claude.json" ]]; then
   echo '{"hasCompletedOnboarding":true}' > "$HOME/.claude.json"
 fi
 
+# agent home 由所有 Environment 的容器共用：以下的設定以 flock 依序寫 (同時啟動時 `git config` 會因 ~/.gitconfig.lock 失敗)。
+# 開不了或等不到鎖時照樣往下
+mkdir -p "$HOME/.cache"
+{ exec 9>>"$HOME/.cache/uran-entrypoint.lock"; } 2>/dev/null && flock -w 60 9 ||
+  echo "[entrypoint] warn: cannot lock ~/.cache/uran-entrypoint.lock" >&2
+# 容器在 `git config` 途中被結束會留下鎖檔，之後每次都失敗：`git config` 只持有一瞬間，等 2 秒仍在就是殘留的
+for _ in {1..20}; do
+  [[ -e "$HOME/.gitconfig.lock" ]] || break
+  sleep 0.1
+done
+rm -f -- "$HOME/.gitconfig.lock"
+
 # Git：credential helper 只對 https://github.com 回傳 GITHUB_TOKEN；github.com 預設不在 egress 白名單 (使用者以 uran network allow 加入)
 # egress 只放行 443，SSH remote 改走 HTTPS
 git config --global credential.helper env
@@ -77,4 +89,6 @@ if [[ ! -f "$nuget_dir/NuGet.Config" ]]; then
   cp /opt/uran/nuget.config "$nuget_dir/NuGet.Config"
 fi
 
+# 放開鎖 (不讓 CMD 繼承)
+exec 9>&-
 exec "$@"
