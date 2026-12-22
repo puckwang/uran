@@ -4687,6 +4687,65 @@ mod tests {
         assert_eq!((fresh.modes.len(), fresh.thread_depth, fresh.effort), (0, 1, None));
     }
 
+    /// 等待中的核准上限：agents.save 省略保留、`null` 回到預設；提高記 loosening；範圍外與型別混淆拒絕且設定不變
+    #[test]
+    fn agents_save_sets_pending_limits() {
+        let (_t, c) = ctx();
+        let save = |extra: Value| {
+            let mut args = json!({"name": "lead", "environment": "default", "model": null, "permission_mode": null,
+                                  "coordinates": []});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            call(
+                &c,
+                &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": args}).to_string(),
+            )
+        };
+        let looser = || {
+            audit_lines(&c)
+                .lines()
+                .rfind(|l| l.contains("settings_changed"))
+                .unwrap()
+                .contains(r#""loosening":true"#)
+        };
+        let limits = || {
+            let r = call(
+                &c,
+                r#"{"id":2,"op":"agents.get","actor":"uran","args":{"name":"lead"}}"#,
+            );
+            (
+                r["result"]["pending_approvals"].clone(),
+                r["result"]["pending_per_action"].clone(),
+            )
+        };
+        for (args, want, loosening) in [
+            (json!({}), (Value::Null, Value::Null), false),
+            (json!({"pending_approvals": 50}), (json!(50), Value::Null), true),
+            (json!({"model": "opus"}), (json!(50), Value::Null), false),
+            (json!({"pending_per_action": 1}), (json!(50), json!(1)), false),
+            (json!({"pending_per_action": null}), (json!(50), Value::Null), true),
+            (json!({"pending_approvals": null}), (Value::Null, Value::Null), false),
+        ] {
+            assert_eq!(save(args.clone())["ok"], true, "{args}");
+            assert_eq!((limits(), looser()), (want, loosening), "{args}");
+        }
+        for bad in [
+            json!(0),
+            json!(-1),
+            json!(101),
+            json!(300),
+            json!(20.5),
+            json!("20"),
+            json!(true),
+            json!([20]),
+        ] {
+            assert_eq!(save(json!({"pending_approvals": bad}))["ok"], false, "{bad}");
+        }
+        assert_eq!(save(json!({"pending_per_action": 21}))["ok"], false);
+        assert_eq!(limits(), (Value::Null, Value::Null));
+    }
+
     /// 代你核准 (approves)：agents.get 回傳實際的清單 (沒設時為預設)；省略保留、有送才改；多了請求記 loosening，
     /// 收窄不記。繞過：大小寫、空白與隱藏字元、不可代核准的動作、重複、null、型別混淆都拒絕且設定不變
     #[test]

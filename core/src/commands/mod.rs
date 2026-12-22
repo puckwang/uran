@@ -422,6 +422,9 @@ pub fn run(command: Command) -> Result<ExitCode> {
             parallel,
             subagent_model,
             compact,
+            pending_approvals,
+            pending_per_action,
+            yes,
             ..
         } if model.is_some()
             || permission_mode.is_some()
@@ -431,7 +434,10 @@ pub fn run(command: Command) -> Result<ExitCode> {
             || effort.is_some()
             || parallel.is_some()
             || subagent_model.is_some()
-            || compact.is_some() =>
+            || compact.is_some()
+            || pending_approvals.is_some()
+            || pending_per_action.is_some()
+            || yes =>
         {
             agent::set_cli(
                 &mut ctx,
@@ -446,6 +452,9 @@ pub fn run(command: Command) -> Result<ExitCode> {
                     parallel,
                     subagent_model: subagent_model.as_deref(),
                     compact: compact.map(|c| c == "on"),
+                    pending_approvals,
+                    pending_per_action,
+                    yes,
                 },
             )
         }

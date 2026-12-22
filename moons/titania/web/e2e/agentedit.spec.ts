@@ -31,6 +31,38 @@ test("Agent 設定：在其他區塊儲存時，切到出錯的區塊並移到�
   await expect(form.getByRole("alert")).toBeVisible();
 });
 
+test("等待中的核准上限：提高要先確認 (取消不送出)，降低直接儲存", async ({ page }) => {
+  const sent: Record<string, unknown>[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/agents/save")) sent.push(r.postDataJSON() as Record<string, unknown>);
+  });
+  await login(page);
+  await page.goto("/#/agents/main?section=run");
+  const form = page.getByRole("form", { name: "Agent 設定" });
+  const pick = async (label: string, option: string) => {
+    await form.getByRole("combobox", { name: label, exact: true }).click();
+    await page.getByRole("option", { name: option, exact: true }).click();
+  };
+  const save = form.getByRole("button", { name: "儲存 Agent 設定" });
+  await pick("等待核准上限", "50 筆");
+  await save.click();
+  const ask = page.getByRole("dialog", { name: "提高等待中的核准上限" });
+  await expect(ask).toContainText("等待核准上限 20 → 50 筆");
+  await expect(ask).toContainText("記為放寬");
+  await ask.getByRole("button", { name: "取消" }).click();
+  expect(sent).toHaveLength(0);
+  await save.click();
+  await ask.getByRole("button", { name: "儲存" }).click();
+  await expect(page.locator("#toasts")).toContainText("已儲存");
+  expect(sent[0]).toMatchObject({ name: "main", pending_approvals: 50 });
+  expect("pending_per_action" in sent[0]!).toBe(false);
+  await pick("同一種操作上限", "1 筆");
+  await save.click();
+  await expect.poll(() => sent.length).toBe(2);
+  expect(sent[1]).toMatchObject({ pending_per_action: 1 });
+  await expect(ask).toHaveCount(0);
+});
+
 test("CLAUDE.md：儲存後馬上接著打字，不誤報檔案被改過，之後還能儲存", async ({ page, request }) => {
   await login(page);
   await page.goto("/#/agents/main?section=claude");

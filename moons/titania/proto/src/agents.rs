@@ -185,6 +185,37 @@ impl<'de> Deserialize<'de> for ReadGate {
     }
 }
 
+/// 等待中的核准上限的預設值與範圍：全部 (`agents.<名稱>.pending_approvals`)、同一種操作 (`pending_per_action`)
+pub const DEFAULT_PENDING_APPROVALS: u8 = 20;
+pub const PENDING_APPROVALS: std::ops::RangeInclusive<u8> = 1..=100;
+pub const DEFAULT_PENDING_PER_ACTION: u8 = 3;
+pub const PENDING_PER_ACTION: std::ops::RangeInclusive<u8> = 1..=20;
+
+/// 等待中的核准上限：`1..=MAX`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct PendingLimit<const MAX: u8>(u8);
+
+impl<const MAX: u8> PendingLimit<MAX> {
+    pub fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl<'de, const MAX: u8> Deserialize<'de> for PendingLimit<MAX> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let n = u8::deserialize(d)?;
+        if (1..=MAX).contains(&n) {
+            Ok(Self(n))
+        } else {
+            Err(serde::de::Error::custom("the pending approval limit is out of range"))
+        }
+    }
+}
+
+pub type PendingApprovals = PendingLimit<{ *PENDING_APPROVALS.end() }>;
+pub type PendingPerAction = PendingLimit<{ *PENDING_PER_ACTION.end() }>;
+
 fn one() -> u8 {
     1
 }
@@ -661,6 +692,12 @@ pub struct AgentSave {
     /// 擋下整份讀取的大小 (bytes，0 關閉)；`null` 或省略為 uran 的預設
     #[serde(default)]
     pub read_gate: Option<ReadGate>,
+    /// 等待中的核准上限；省略為保留原值，`null` 為 [`DEFAULT_PENDING_APPROVALS`]
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+    pub pending_approvals: Option<Option<PendingApprovals>>,
+    /// 其中同一種操作的上限；省略為保留原值，`null` 為 [`DEFAULT_PENDING_PER_ACTION`]
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+    pub pending_per_action: Option<Option<PendingPerAction>>,
 }
 
 /// `agents.file`：Agent 的 CLAUDE.md (`memory`，workspace 內) 或 Tool 權限 (`settings`)
@@ -1085,6 +1122,12 @@ pub struct AgentDetail {
     /// 擋下整份讀取的大小 (bytes，0 關閉)；`None` 為 uran 的預設
     #[serde(default)]
     pub read_gate: Option<u32>,
+    /// 等待中的核准上限；`None` 為 [`DEFAULT_PENDING_APPROVALS`]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_approvals: Option<u8>,
+    /// 其中同一種操作的上限；`None` 為 [`DEFAULT_PENDING_PER_ACTION`]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_per_action: Option<u8>,
     /// `/workspace/<name>/CLAUDE.md` (沒有時為空字串)
     pub memory: String,
     /// `~/.uran/agents/<name>/settings.json`

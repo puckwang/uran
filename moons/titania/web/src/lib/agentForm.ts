@@ -21,6 +21,9 @@ export interface AgentForm {
   context_1m: string;
   subagent_model: string;
   read_gate: string;
+  /** 等待中的核准上限 (全部、同一種操作) */
+  pending_approvals: string;
+  pending_per_action: string;
   effort: string;
   /** 關掉的內建 tool */
   disabled_tools: string;
@@ -59,15 +62,27 @@ export function agentForm(d: AgentDetail): AgentForm {
     context_1m: str(d.context_1m),
     subagent_model: str(d.subagent_model),
     read_gate: str(d.read_gate),
+    pending_approvals: str(d.pending_approvals),
+    pending_per_action: str(d.pending_per_action),
     effort: str(d.effort),
     disabled_tools: joinList(d.disabled_tools ?? []),
     ...modesForm(modeState(d)),
   };
 }
 
+/** 等待中的核准上限的預設值 (core 的 `DEFAULT_PENDING_*`) */
+export const PENDING_DEFAULTS = { pending_approvals: 20, pending_per_action: 3 } as const;
+
+/** 等待中的核准上限中提高的項目 (放寬，存檔前確認) */
+export function pendingLoosening(before: AgentForm, after: AgentForm): string[] {
+  const keys = ["pending_approvals", "pending_per_action"] as const;
+  const of = (f: AgentForm, k: (typeof keys)[number]) => num(f[k]) ?? PENDING_DEFAULTS[k];
+  return keys.filter((k) => of(after, k) > of(before, k)).map((k) => `${agentFieldLabel(k)} ${of(before, k)} → ${of(after, k)} 筆`);
+}
+
 const num = (v: string) => (v === "" ? null : Number(v));
 
-/** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、effort 改過才送 (舊版 core 不認得) */
+/** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、effort、等待中的核准上限改過才送 (舊版 core 不認得) */
 export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unknown> {
   const off = splitNames(f.disabled_tools);
   return {
@@ -84,6 +99,8 @@ export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unkn
     disabled_tools: BUILTIN_TOOLS.filter((t) => off.includes(t)),
     ...modeFields(modeState(fresh), formModes(f)),
     ...(f.effort === str(fresh.effort) ? {} : { effort: f.effort || null }),
+    ...(f.pending_approvals === str(fresh.pending_approvals) ? {} : { pending_approvals: num(f.pending_approvals) }),
+    ...(f.pending_per_action === str(fresh.pending_per_action) ? {} : { pending_per_action: num(f.pending_per_action) }),
   };
 }
 
@@ -103,6 +120,8 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   context_1m: "1M context",
   subagent_model: "Subagent 模型",
   read_gate: "大檔分段讀",
+  pending_approvals: "等待核准上限",
+  pending_per_action: "同一種操作上限",
   effort: "Effort",
   disabled_tools: "關掉的內建 tool",
   coordinate: "指揮",

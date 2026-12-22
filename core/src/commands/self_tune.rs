@@ -502,6 +502,8 @@ mod tests {
             ("read_gate", json!(0)),
             ("read_gate", json!(9_999)),
             ("read_gate", json!(100_001)),
+            ("pending_approvals", json!(50)),
+            ("pending_per_action", json!(1)),
         ] {
             assert!(apply(&mut e, k, &v).is_err(), "{k} {v}");
             assert_eq!(e, snapshot, "{k} {v}: unchanged");
