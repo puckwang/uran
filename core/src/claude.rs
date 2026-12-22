@@ -880,11 +880,15 @@ mod tests {
         std::fs::write(src.join(".gitignore"), "x").unwrap();
         let rels: Vec<String> = read_source(&src).unwrap().into_iter().map(|(r, _)| r).collect();
         assert_eq!(rels, [".gitignore", "SKILL.md"]);
+        // 另一個沒有 `.git` 的來源：macOS 的檔案系統不分大小寫，`.GIT` 會開到上面的 `.git`
+        let other = t.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("SKILL.md"), "s").unwrap();
         for bad in [".GIT", ".git2", "x.git"] {
-            std::fs::create_dir_all(src.join(bad)).unwrap();
-            std::fs::write(src.join(bad).join("index"), [0xffu8]).unwrap();
-            assert!(read_source(&src).is_err(), "{bad}");
-            std::fs::remove_dir_all(src.join(bad)).unwrap();
+            std::fs::create_dir_all(other.join(bad)).unwrap();
+            std::fs::write(other.join(bad).join("index"), [0xffu8]).unwrap();
+            assert!(read_source(&other).is_err(), "{bad}");
+            std::fs::remove_dir_all(other.join(bad)).unwrap();
         }
         let (_t, h) = home();
         let d = ensure(&h).unwrap();

@@ -7,6 +7,14 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-22
+
+### 升級注意
+- GitLab 的觸發者與信任的使用者拆開，升級後觸發者是空的：在設定好之前，GitLab 上 @bot、觸發 label、指派都不會建立任務。用 `uran config set gitlab.trigger_users <你> --yes` 或 WebUI 的「設定 → 任務佇列」設定
+- 任務佇列升級後是關的：要接 GitLab 任務的 Agent 需在 `modes` 加上 `tasks` (`uran agent <名稱> --modes …,tasks`，或 WebUI 的「設定 → 工作模式」)；沒開之前 oberon 不輪詢 GitLab
+- Supervisor 和 Agent 的待辦已移除：`supervises` 由遷移自動刪除，`tasks.db` 裡的建議和待辦也會刪除
+- `settings.toml` 與 `tasks.db` 都有遷移，不支援降回 0.4.0
+
 ### Added
 - 可用 Homebrew 安裝 (`brew tap puckwang/uran https://github.com/puckwang/uran`、`brew install uran`)；release workflow 釋出後自動更新 `Formula/uran.rb`
 - WebUI 對話中 Agent 的選擇題可選「其他」自行輸入回答
