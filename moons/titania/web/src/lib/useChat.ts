@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { ChatEvent, ChatEventsPage, ChatView } from "../api/types";
+import { clearChatDrafts } from "./chatDrafts";
 import { ChatCache, lastSeq, mergeEvents, streamBase } from "./chat";
 import { query } from "./format";
 import { subscribe } from "./stream";
@@ -26,9 +27,10 @@ export interface ChatEvents {
 /** 最近開過的對話 (登出時清除：clearChatCache) */
 const cache = new ChatCache<ChatView, ChatEvent>();
 
-/** 登出、session 失效時清除記憶體裡的對話 */
+/** 登出、session 失效時清除記憶體裡的對話與草稿 */
 export function clearChatCache(): void {
   cache.clear();
+  clearChatDrafts();
 }
 
 const path = (id: string, after: number) => `/api/chats/events${query({ id, after })}`;

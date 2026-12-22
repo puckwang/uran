@@ -801,6 +801,21 @@ function chatTurn(c, text) {
       chatEnd(c, "請在上面選一個。");
       return;
     }
+    // 很多則回覆：清單比畫面高，之後每秒再一則，共 5 則
+    if (text === "很多內容") {
+      chatPush(c, Array.from({ length: 40 }, (_, i) => ({ kind: "text", text: `第 ${i + 1} 則` })));
+      for (let i = 1; i <= 5; i++) setTimeout(() => chatPush(c, [{ kind: "text", text: `之後 ${i}` }]), i * 1000);
+      setTimeout(() => chatEnd(c, "完成"), 5500);
+      return;
+    }
+    // 長的權限詢問 (輸入超過 30 行)
+    if (text === "長輸出") {
+      const command = Array.from({ length: 60 }, (_, i) => `echo ${i}`).join("\n");
+      chatPush(c, [{ kind: "permit", tool: "Bash", input: JSON.stringify({ command }) }]);
+      c.view.state = "waiting";
+      c.view.permit = { request_id: randomUUID(), tool: "Bash", input: JSON.stringify({ command }), truncated: false, sha256: "a".repeat(64), expires_ms: Date.now() + 10 * 60_000 };
+      return;
+    }
     if (turn === 1) {
       chatPush(c, [
         { kind: "text", text: "先看報表頁的結構，再加上**匯出**。" },
@@ -1975,8 +1990,16 @@ const server = createServer(async (req, res) => {
     // prototype：指揮頁的假資料 (一段主對話與各狀態的 Thread)
     // 測試用：目前開著的串流數、開過的次數與最近一次訂閱的 topic
     if (url.pathname === "/__e2e/streams") return send(res, 200, { open: state.openStreams, count: state.streams.length, last: state.streams.at(-1) ?? [] });
+    // 一段閒置的對話與 n 段已封存的
+    if (url.pathname === "/__e2e/archived") {
+      const view = (i, st) => ({ id: `10000000-0000-4000-8000-${String(i).padStart(12, "0")}`, agent: "main", environment: "default", origin: "web", state: st, task_id: null, title: `${st === "closed" ? "舊對話" : "對話"} ${i}`, turn: 1, created_ms: Date.now(), updated_ms: Date.now() - i * 1000, permit: null, parent: null, threads: 0 });
+      state.chats = Array.from({ length: Number(url.searchParams.get("n")) + 1 }, (_, i) => ({ view: view(i, i === 0 ? "idle" : "closed"), events: [] }));
+      return send(res, 200, {});
+    }
     if (url.pathname === "/__e2e/coordinator") {
       state.chats = seedCoordinator();
+      // 可延長的權限詢問 (編輯 CLAUDE.md、.claude/)
+      if (url.searchParams.get("grantable")) for (const c of state.chats) if (c.view.permit) c.view.permit.grantable = "Edit(//workspace/**/CLAUDE.md)";
       return send(res, 200, { main: state.chats[0].view.id });
     }
     // 測試用：收到的私有 registry 新增、repo 刪除、遷移套用
@@ -1995,6 +2018,13 @@ const server = createServer(async (req, res) => {
       );
       Object.assign(ci.view, { task_id: 40 });
       Object.assign(mr.view, { task_id: 41, model: "opus", effort: "high" });
+      return send(res, 200, {});
+    }
+    // 測試用：學習模式 seconds 秒後結束 (0：關閉)
+    if (url.pathname === "/__e2e/learn") {
+      const ms = Number(url.searchParams.get("seconds")) * 1000;
+      state.learn = ms > 0 ? { state: "active", started: Date.now(), until: Date.now() + ms } : { state: "off", started: null, until: null };
+      if (ms > 0) setTimeout(() => (state.learn = { ...state.learn, state: "review" }), ms);
       return send(res, 200, {});
     }
     if (url.pathname === "/__e2e/upkeep") return send(res, 200, state.upkeep);

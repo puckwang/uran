@@ -17,7 +17,7 @@ import { planFraction, planText } from "../lib/plan";
 import { boardVisible, ChatAvatar, ThreadBoard, ThreadBoardToggle, ThreadPlanCard } from "../components/ThreadBoard";
 import { POLL } from "../components/OverviewContext";
 import { Select } from "../components/Select";
-import { BadText, Btn, Confirm, CopyButton, Dot, Dropdown, InfoTip, MessageBar, SearchBox, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
+import { BadText, Btn, Confirm, CopyButton, Dot, Dropdown, InfoTip, InlineError, MessageBar, SearchBox, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
 import { compactCount } from "../lib/board";
 import { archivedOpen, CHAT_WIDTHS, chatSideWidth, chatToolsShown, chatWidth, threadBoardShown, type ChatWidth } from "../lib/prefs";
 import {
@@ -40,6 +40,7 @@ import {
   canType,
   canStop,
   clampSideWidth,
+  sideRoom,
   checkChatText,
   countdown,
   SIDE_WIDTH,
@@ -58,6 +59,7 @@ import {
   type Item,
   type PermitState,
 } from "../lib/chat";
+import { NEW, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { formatMs, query, shortTime } from "../lib/format";
 import { chatLabel } from "../lib/labels";
 import { chatGitlabBase, Markdown } from "../lib/markdown";
@@ -130,44 +132,58 @@ function ChatGroupRows({ group, id, now, threads }: { group: ChatGroup<ChatView>
 /** 右分割與主對話之間的分隔線：拖拉或 ←→、Home、End 調整右分割的寬度，連點兩下回到預設 */
 function SideSplitter() {
   const [width, setWidth] = chatSideWidth.use();
+  const ref = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; w: number; now: number } | null>(null);
+  // 視窗放不下存下來的寬度時以放得下的為準 (偏好不改，視窗變寬後恢復)
+  const [room, setRoom] = useState<number>(SIDE_WIDTH.max);
+  useLayoutEffect(() => {
+    const wrap = ref.current?.parentElement;
+    if (!wrap) return;
+    const measure = () => setRoom(sideRoom(wrap.clientWidth));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(wrap);
+    return () => ro.disconnect();
+  }, []);
+  const shown = Math.min(width, room);
   const show = (w: number) => setRootVar("--ch-side-w", w);
   const down = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { x: e.clientX, w: width, now: width };
+    drag.current = { x: e.clientX, w: shown, now: shown };
   };
   const move = (e: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
     if (!d) return;
     // 分隔線在右分割的左邊：往左拖變寬
-    d.now = clampSideWidth(d.w - (e.clientX - d.x));
+    d.now = Math.min(room, clampSideWidth(d.w - (e.clientX - d.x)));
     show(d.now);
   };
   const up = () => {
     const d = drag.current;
     drag.current = null;
-    if (d) setWidth(d.now);
+    if (d && d.now !== d.w) setWidth(d.now);
   };
   const key = (e: KeyboardEvent<HTMLDivElement>) => {
     // ← 讓右分割變寬
     const k = e.key === "ArrowLeft" ? "ArrowRight" : e.key === "ArrowRight" ? "ArrowLeft" : e.key;
-    const next = stepSideWidth(width, k);
+    const next = stepSideWidth(shown, k);
     if (next === null) return;
     e.preventDefault();
-    setWidth(next);
+    setWidth(Math.min(room, next));
   };
   return (
     <div
+      ref={ref}
       className="ch-sep"
       role="separator"
       aria-orientation="vertical"
       aria-label="右分割的寬度"
       aria-controls="ch-side"
-      aria-valuemin={SIDE_WIDTH.min}
-      aria-valuemax={SIDE_WIDTH.max}
-      aria-valuenow={width}
+      aria-valuemin={Math.min(SIDE_WIDTH.min, room)}
+      aria-valuemax={room}
+      aria-valuenow={shown}
       tabIndex={0}
       onPointerDown={down}
       onPointerMove={move}
@@ -240,6 +256,7 @@ function AllChats() {
       )}
       {list.initial && <span className="skel skel-line" aria-hidden="true" />}
       {list.data && open.length === 0 && <div className="empty">{all.length === 0 ? "沒有對話" : rows.length === 0 ? "沒有符合的對話" : "沒有未封存的對話"}</div>}
+      <div className="ch-all-b">
       <ul className="ch-rows ch-all-rows" aria-label="對話">
         {open.map((g) => (
           <ChatGroupRows key={g.chat.id} group={g} id={null} now={now} threads={g.chat.threads ?? 0} />
@@ -260,6 +277,7 @@ function AllChats() {
           )}
         </section>
       )}
+      </div>
     </div>
   );
 }
@@ -409,13 +427,14 @@ function AgentModeMarks({ agent }: { agent: string }) {
 
 /** 新對話：選 Agent、輸入第一句，送出後開始並開啟那段對話 */
 function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
-  const loaded = useAgentList();
+  const list = useAgentList();
+  const loaded = list.names;
   const names = loaded ?? [];
   const [picked, setPicked] = useState<string | null>(want);
   // 指定的 Agent 不存在時不改選別的 (避免把第一句送給另一個 Agent)
   const agent = picked !== null ? (names.includes(picked) ? picked : "") : (names[0] ?? "");
   const missing = loaded !== null && picked !== null && !names.includes(picked);
-  const [text, setText] = useState("");
+  const [text, setText] = useChatDraft(NEW);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const submit = async () => {
@@ -425,6 +444,7 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
     setBusy(true);
     try {
       const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, text } });
+      setText("");
       go({ page: "chats", id: r.id });
     } catch (x) {
       setErr(errText(x));
@@ -437,29 +457,37 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
         <h1 className="ch-title">新增對話</h1>
       </div>
       <div className="ch-new-b">
-        <p className="ch-hello">
-          {loaded === null ? (
+        <div className="ch-hello">
+          {loaded === null && list.error ? (
+            <InlineError error={list.error} onRetry={list.reload} />
+          ) : loaded === null ? (
             <span className="skel skel-line" aria-hidden="true" />
           ) : missing ? (
             <BadText>
               <Txt value={`找不到 Agent ${picked}`} />
             </BadText>
           ) : agent === "" ? (
-            "沒有設定好的 Agent"
+            <>
+              <span>沒有設定好的 Agent</span>
+              <a className="btn pri" href={href({ page: "agents" })}>
+                <Icon name="add" />
+                新增 Agent
+              </a>
+            </>
           ) : (
             <>
               <AgentAvatar name={agent} />
               <span>要 {clean(agent)} 做什麼？</span>
             </>
           )}
-        </p>
+        </div>
         <Composer
           value={text}
           onChange={setText}
           onSubmit={() => void submit()}
           label="第一句"
           placeholder="輸入要做的事"
-          disabled={agent === ""}
+          disabled={agent === "" || busy}
           busy={busy}
           error={err}
           autoFocus={entry}
@@ -491,6 +519,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
   const [closing, setClosing] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [sent, setSent] = useState(0);
   /** 送出中的是停止或結束 (只在按下的那顆轉圈) */
   const [doing, setDoing] = useState<"stop" | "close" | "reopen" | null>(null);
   const post = (path: string, body: unknown, done?: string) => act.run(() => api(path, { method: "POST", body }), done).then((ok) => (ev.refresh(), ok));
@@ -499,12 +528,14 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
     void post("/api/chats/stop", { id }, "已停止這個回合");
   };
   const state = chat?.state ?? "";
+  // 讀不到這段對話 (不存在、已刪除)：在內容區說明
+  const missing = chat === null && ev.error !== null;
   const taskId = chat?.task_id ?? null;
   return (
     <section id={side ? "ch-side" : undefined} className={side ? "ch-main ch-side" : `ch-main cw-${width}`} aria-label={side ? "Thread" : "對話"}>
       <div className="ch-head">
         {lead}
-        {side ? <h2 className="ch-title">{chat ? <Txt value={chat.title} /> : "…"}</h2> : <h1 className="ch-title">{chat ? <Txt value={chat.title} /> : "…"}</h1>}
+        {side ? <h2 className="ch-title">{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h2> : <h1 className="ch-title">{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h1>}
         {chat && (
           <span className="ch-tags">
             <Dot tone={chatLabel(state).tone}>{chatLabel(state).text}</Dot>
@@ -523,7 +554,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
         )}
         {tail}
         {/* 不常用、不急的操作與檢視設定收在「⋯」選單 (停止要即時，留在外面) */}
-        <Menu label="對話操作" title="對話操作" buttonClass="icon-btn ch-more" disabled={act.busy} button={act.busy && (doing === "close" || doing === "reopen") ? <Spinner size={16} /> : <Icon name="more" />}>
+        <Menu label="對話操作" title="對話操作" buttonClass="icon-btn ch-menu" disabled={act.busy} button={act.busy && (doing === "close" || doing === "reopen") ? <Spinner size={16} /> : <Icon name="more" />}>
           {({ close }) => (
             <>
               <button type="button" role="menuitemcheckbox" aria-checked={tools === "shown"} className="menu-item" onClick={() => setTools(tools === "shown" ? "hidden" : "shown")}>
@@ -616,20 +647,33 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
         </Menu>
       </div>
       {chat && <PlanBar plan={chat.plan} id={id} />}
-      <MessageBar error={act.error ?? ev.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
-      <Conversation key={id} ev={ev} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={(request_id, allow, grant) => {
+      <MessageBar error={act.error ?? (missing ? null : ev.error)} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+      {missing ? (
+        <div className="ch-body">
+          <InlineError error={ev.error} onRetry={ev.refresh} />
+          <div className="empty-act">
+            <a className="btn" href={href({ page: "chats", id: null })}>
+              全部對話
+            </a>
+          </div>
+        </div>
+      ) : (
+      <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={(request_id, allow, grant) => {
         setDoing(null);
         void post("/api/chats/permit", grant ? { id, request_id, allow, grant } : { id, request_id, allow }, allow ? (grant ? GRANT_DONE[grant] : "已允許") : "已拒絕");
       }} onAnswer={(text) => {
         setDoing(null);
+        setSent((n) => n + 1);
         void post("/api/chats/send", { id, text });
       }} />
+      )}
       {chat && (
         <SendBox
           key={id}
           chat={chat}
           onSend={(text) => {
             setDoing(null);
+            setSent((n) => n + 1);
             return post("/api/chats/send", { id, text }, canSend(chat.state) ? undefined : "已排入，回合結束後送出");
           }}
           onUnqueue={(queue_id) => void post("/api/chats/unqueue", { id, queue_id }, "已取消排入的訊息")}
@@ -711,7 +755,7 @@ function ChatApprovalBar({ chat }: { chat: ChatView }) {
 /** 下一句：回合結束時送出；回合進行中送出的排入 (回合結束後合併成下一個回合自動送出，送出前可取消)。
  *  Enter 送出、Shift+Enter 換行 */
 function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: string) => Promise<boolean>; onUnqueue: (id: number) => void }) {
-  const [text, setText] = useState("");
+  const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const ok = canType(chat.state);
@@ -722,7 +766,9 @@ function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: s
     setErr(local);
     if (local) return;
     setBusy(true);
-    if (await onSend(text)) setText("");
+    // 先清空，等待期間可以接著打下一句；失敗時還原 (換到別的對話後才失敗也還原)
+    const restore = takeChatDraft(chat.id);
+    if (!(await onSend(text))) restore();
     setBusy(false);
   };
   const placeholder =
@@ -770,7 +816,8 @@ function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: s
 /** 接近底部時才自動捲到最新 (往上看舊的內容時不打擾) */
 const STICK_PX = 80;
 
-function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit, onAnswer }: { ev: ReturnType<typeof useChatEvents>; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onAnswer: (text: string) => void }) {
+/** sent：在這裡送出過幾次 (增加時捲到最新) */
+function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onAnswer }: { ev: ReturnType<typeof useChatEvents>; sent: number; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onAnswer: (text: string) => void }) {
   // 完成未讀 (左側清單)：畫面上的對話 (含右分割的 Thread) 記為看過，含之後的更新
   const [, markSeen] = useSeen();
   const seenId = ev.chat?.id;
@@ -791,31 +838,75 @@ function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit, onAnswer }
   const coordinator = (ev.chat?.threads ?? 0) > 0 && ev.chat?.parent === null;
   const ask = activeAsk(items, ev.chat);
   const box = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  // 跟著最新內容捲動；離開底部時 away 為當時的項目數 (顯示「回到最新」，之後多的為新內容)
   const stick = useRef(true);
+  const top = useRef(0);
+  const count = useRef(0);
+  count.current = items.length;
+  const [away, setAway] = useState<number | null>(null);
+  const setStick = (on: boolean) => {
+    stick.current = on;
+    setAway((n) => (on ? null : (n ?? count.current)));
+  };
+  const atBottom = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX;
+  const follow = () => {
+    const el = box.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  };
+  const toLatest = () => {
+    setStick(true);
+    follow();
+  };
   // 長的對話只把最後 shown 項放進 DOM；「顯示較早的」往前加 WINDOW 項，捲動位置維持在原本的內容
   const [shown, setShown] = useState(WINDOW);
   const from = visibleFrom(items.length, shown);
   const fromBottom = useRef<number | null>(null);
+  // 正在加入較早的內容 (不讓螢幕閱讀器整串讀出)
+  const [earlier, setEarlier] = useState(false);
   const sig = `${items.length}:${ev.chat?.state ?? ""}:${ask ?? ""}`;
+  useLayoutEffect(follow, [sig]);
+  // 項目沒變而高度變了 (Thread 卡片、輸入區變高、視窗)：停在底部時維持貼底
   useLayoutEffect(() => {
     const el = box.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [sig]);
+    if (!el || !content.current) return;
+    const ro = new ResizeObserver(() => {
+      if (stick.current) follow();
+      else if (atBottom(el)) setStick(true);
+    });
+    ro.observe(el);
+    ro.observe(content.current);
+    return () => ro.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    if (sent > 0) toLatest();
+  }, [sent]);
   useLayoutEffect(() => {
     const el = box.current;
     if (el && fromBottom.current !== null) el.scrollTop = el.scrollHeight - fromBottom.current;
     fromBottom.current = null;
+    setEarlier(false);
   }, [shown]);
   return (
     <div
       ref={box}
       className="ch-body"
+      tabIndex={-1}
       aria-busy={ev.loading || undefined}
       onScroll={(e) => {
         const el = e.currentTarget;
-        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX;
+        // 只有往上捲才算離開底部 (內容剛變長時的 scroll 事件不算)
+        const up = el.scrollTop < top.current;
+        top.current = el.scrollTop;
+        if (atBottom(el)) setStick(true);
+        else if (up) setStick(false);
+      }}
+      onClickCapture={(e) => {
+        // 展開內容時停在原處，不捲到底
+        if (e.target instanceof Element && e.target.closest("summary, [aria-expanded]")) setStick(false);
       }}
     >
+      <div ref={content}>
       {ev.loading && items.length === 0 && <span className="skel skel-line" aria-hidden="true" />}
       {!ev.loading && items.length === 0 && <div className="empty">沒有內容</div>}
       {from > 0 && (
@@ -825,7 +916,8 @@ function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit, onAnswer }
           onClick={() => {
             const el = box.current;
             if (el) fromBottom.current = el.scrollHeight - el.scrollTop;
-            stick.current = false;
+            setStick(false);
+            setEarlier(true);
             setShown((n) => n + WINDOW);
           }}
         >
@@ -833,6 +925,7 @@ function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit, onAnswer }
         </button>
       )}
       <GitlabUrl.Provider value={gitlabCtx}>
+      <div role="log" aria-label="訊息" aria-live={ev.loading || earlier ? "off" : "polite"} aria-relevant="additions">
       <ol className="ch-items">
         {foldRows(items.slice(from), coordinator, from, hideTools).map((row) => {
           const i = row.index;
@@ -864,12 +957,29 @@ function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit, onAnswer }
           );
         })}
       </ol>
+      </div>
       </GitlabUrl.Provider>
       {ev.chat?.state === "running" && <RunningLine tool={runningTool(items)} />}
       {ev.chat && (ev.chat.state === "idle" || ev.chat.state === "review") && items.length > 0 && items[items.length - 1]!.kind !== "user" && (
         <p className="ch-run ch-ended" role="status">
           <Icon name="check" size={14} /> 回合結束，等你的下一句 · {formatMs(ev.chat.updated_ms)}
         </p>
+      )}
+      </div>
+      {away !== null && (
+        <div className="ch-latest">
+          <Btn
+            className={ask !== null || items.length > away ? "sm new" : "sm"}
+            onClick={() => {
+              toLatest();
+              // 按鈕隨即消失：焦點留在對話區
+              box.current?.focus({ preventScroll: true });
+            }}
+          >
+            <Icon name="down" size={14} />
+            {ask !== null ? "等你回答" : items.length > away ? "有新內容" : "回到最新"}
+          </Btn>
+        </div>
       )}
     </div>
   );
@@ -1119,6 +1229,11 @@ const GRANTS: { value: PermitGrant; label: string }[] = [
   { value: "chat", label: "這段對話都允許" },
   { value: "always", label: "永久允許 (改為通知)" },
 ];
+/** 詢問的說明：可延長時列出各選項的範圍 */
+export const permitHelp = (grantable: boolean) =>
+  grantable
+    ? "允許、拒絕：只對這一次呼叫。允許 1 小時：這個 Agent 的所有對話。這段對話都允許：最多 24 小時。永久允許：所有 Agent，之後改為通知。10 分鐘沒有回答視為拒絕。"
+    : "只對這一次呼叫生效；要一律允許時修改 Agent 的 Tool 權限。10 分鐘沒有回答視為拒絕。";
 const GRANT_DONE: Record<PermitGrant, string> = { hour: "已允許 1 小時", chat: "這段對話都允許", always: "已永久允許，之後改為通知" };
 
 function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: "permit" }>; permit: PermitView | null; busy: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void }) {
@@ -1130,11 +1245,11 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
     return () => window.clearInterval(t);
   }, [live]);
   const st = permitState(it, live, now, permit?.expires_ms ?? null);
-  // 按下的是允許或拒絕 (送出中只在那顆轉圈)
-  const [answer, setAnswer] = useState<boolean | null>(null);
+  // 按下的是哪一顆 (送出中只在那顆轉圈)
+  const [answer, setAnswer] = useState<PermitGrant | "allow" | "deny" | null>(null);
   const answerWith = (allow: boolean, grant?: PermitGrant) => {
     if (!permit) return;
-    setAnswer(allow);
+    setAnswer(grant ?? (allow ? "allow" : "deny"));
     onPermit(permit.request_id, allow, grant);
   };
   const input = permit ? permitInput(permit) : shown(it.input, it.truncated);
@@ -1184,20 +1299,20 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
       )}
       {st === "ask" && permit ? (
         <div className="ch-permit-a">
-          <Btn primary busy={busy && answer === true} disabled={busy} onClick={() => answerWith(true)}>
+          <Btn primary busy={busy && answer === "allow"} disabled={busy} onClick={() => answerWith(true)}>
             允許
           </Btn>
           {permit.grantable &&
             GRANTS.map((g) => (
-              <Btn key={g.value} disabled={busy} onClick={() => answerWith(true, g.value)}>
+              <Btn key={g.value} busy={busy && answer === g.value} disabled={busy} onClick={() => answerWith(true, g.value)}>
                 {g.label}
               </Btn>
             ))}
-          <Btn busy={busy && answer === false} disabled={busy} onClick={() => answerWith(false)}>
+          <Btn busy={busy && answer === "deny"} disabled={busy} onClick={() => answerWith(false)}>
             拒絕
           </Btn>
           <span className="sp" />
-          <InfoTip id={`permit-${it.seq}`} text="只對這一次呼叫生效；要一律允許時修改 Agent 的 Tool 權限。10 分鐘沒有回答視為拒絕。" />
+          <InfoTip id={`permit-${it.seq}`} text={permitHelp(Boolean(permit.grantable))} />
         </div>
       ) : (
         st !== "ask" && (

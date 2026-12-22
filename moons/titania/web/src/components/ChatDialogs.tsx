@@ -10,16 +10,14 @@ import { query } from "../lib/format";
 import { go } from "../lib/router";
 import { clean } from "../lib/text";
 import { useApi } from "../lib/useApi";
-import { Btn, Dialog, SelectField, Txt } from "./ui";
+import { POLL } from "./OverviewContext";
+import { Btn, Dialog, InlineError, SelectField, Txt } from "./ui";
 
-/** 設定中的 Agent 名稱 */
-/** 設定好的 Agent 名稱；讀到之前為 `null` */
-export function useAgentList(): string[] | null {
-  const list = useApi<AgentView[]>("/api/agents");
-  return list.data ? list.data.filter((a) => a.configured).map((a) => a.name) : null;
+/** 設定好的 Agent 名稱 (讀到之前為 `null`)、讀取的錯誤與重試 */
+export function useAgentList(): { names: string[] | null; error: string | null; reload: () => void } {
+  const { data, error, reload } = useApi<AgentView[]>("/api/agents", POLL);
+  return { names: data ? data.filter((a) => a.configured).map((a) => a.name) : null, error, reload };
 }
-
-export const useAgentNames = (): string[] => useAgentList() ?? [];
 
 export const errText = (e: unknown) => (e instanceof ApiError ? e.message : "請求失敗");
 
@@ -44,7 +42,8 @@ export function HandoffDialog({ task, onClose, onFailed }: { task: TaskView | nu
 const NEW = "";
 
 function StartTaskForm({ task, onClose, exclude = null, requeueId = null, onRequeued }: { task: TaskView; onClose: () => void; exclude?: string | null; requeueId?: number | null; onRequeued?: () => void }) {
-  const names = useAgentNames().filter((n) => n !== exclude);
+  const list = useAgentList();
+  const names = (list.names ?? []).filter((n) => n !== exclude);
   const chats = useApi<ChatList>(`/api/chats${query({ status: "open" })}`);
   const [picked, setPicked] = useState("");
   const agent = task.agent ?? (names.includes(picked) ? picked : (names[0] ?? ""));
@@ -101,6 +100,7 @@ function StartTaskForm({ task, onClose, exclude = null, requeueId = null, onRequ
             </label>
           ))}
         </fieldset>
+        {list.names === null && <InlineError error={list.error} onRetry={list.reload} />}
         {err && (
           <span className="field-e" role="alert">
             <Txt value={err} />

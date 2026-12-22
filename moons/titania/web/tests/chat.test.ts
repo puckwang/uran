@@ -4,6 +4,7 @@ import {
   noticeLines,
   ChatCache,
   clampSideWidth,
+  sideRoom,
   nestThreads,
   SIDE_WIDTH,
   parseSideWidth,
@@ -295,6 +296,14 @@ describe("操作與輸入", () => {
 });
 
 describe("右分割的寬度", () => {
+  it("主對話至少留 480px，容器不夠寬時各一半；上限 960", () => {
+    expect(sideRoom(1600)).toBe(960);
+    expect(sideRoom(1440)).toBe(960);
+    expect(sideRoom(1160)).toBe(680);
+    expect(sideRoom(960)).toBe(480);
+    expect(sideRoom(801)).toBe(400);
+    for (const bad of [0, -1, Number.NaN]) expect(sideRoom(bad)).toBe(960);
+  });
   it("限制在 320–960 並取整數", () => {
     expect(clampSideWidth(100)).toBe(320);
     expect(clampSideWidth(320)).toBe(320);

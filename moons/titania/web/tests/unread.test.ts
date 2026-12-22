@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isUnread, markSeen, parseSeen, SEEN_MAX } from "../src/lib/unread";
+import { isUnread, markSeen, mergeSeen, parseSeen, SEEN_MAX } from "../src/lib/unread";
 
 const chat = (id: string, state: string, updated_ms: number) => ({ id, state, updated_ms });
 
@@ -35,5 +35,12 @@ describe("對話的完成未讀", () => {
     expect(s.base).toBe(1004);
     for (let i = 0; i < 5; i++) expect(isUnread(chat(`c${i}`, "idle", 1000 + i), s, null)).toBe(false);
     expect(isUnread(chat("c0", "idle", 1005), s, null)).toBe(true);
+  });
+  it("合併另一個視窗的紀錄：各取較晚的，沒有新的時回原物件", () => {
+    const a = parseSeen('{"base":100,"ids":{"x":200,"y":300}}', 0);
+    expect(mergeSeen(a, parseSeen('{"base":100,"ids":{"x":250,"y":150,"z":400,"old":90}}', 0))).toEqual({ base: 100, ids: { x: 250, y: 300, z: 400 } });
+    expect(mergeSeen(a, parseSeen('{"base":50,"ids":{"x":200,"old":90}}', 0))).toBe(a);
+    expect(mergeSeen(a, parseSeen("壞掉的內容", 0))).toBe(a);
+    expect(mergeSeen(a, parseSeen('{"base":120,"ids":{}}', 0)).base).toBe(120);
   });
 });

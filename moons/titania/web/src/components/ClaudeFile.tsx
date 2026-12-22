@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { ClaudeSaved, ClaudeUserFile } from "../api/types";
 import { checkSettingsJson } from "../lib/fields";
+import { useUnsavedDraft } from "../lib/unsaved";
 import { useAction } from "../lib/useApi";
 import { Confirm } from "./ui";
 
@@ -22,6 +23,7 @@ export function useClaudeFile({ file, text, path, extra, onSaved }: { file: Clau
   const [err, setErr] = useState<string | null>(null);
   const act = useAction();
   const dirty = draft !== text;
+  const stored = useUnsavedDraft(dirty ? 1 : 0, draft);
   const send = async (confirmed: boolean): Promise<boolean> => {
     const local = file === "settings" ? checkSettingsJson(draft) : null;
     setErr(local);
@@ -37,6 +39,7 @@ export function useClaudeFile({ file, text, path, extra, onSaved }: { file: Clau
       return false;
     }
     if (res.saved) {
+      stored();
       act.setNotice(`已儲存 ${FILE_TITLE[file]}`);
       onSaved();
       return true;

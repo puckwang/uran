@@ -305,6 +305,8 @@ test("浮動訊息：錯誤在右上角、不自動消失、長訊息收合可�
   await page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "改名" }).click();
   await expect(page.getByRole("dialog", { name: /改名/ })).toBeVisible();
   await page.evaluate(() => (location.hash = "#/tasks"));
+  // 表單改過還沒儲存：換頁前確認
+  await page.getByRole("dialog", { name: "離開這一頁" }).getByRole("button", { name: "放棄變更" }).click();
   await expect(page).toHaveURL(/#\/tasks$/);
   expect(await page.evaluate(() => document.getElementById("toasts")?.parentElement === document.body)).toBe(true);
   await done();
@@ -340,6 +342,8 @@ test("Claude 設定：卡片預覽、整頁編輯 (CLAUDE.md 直接儲存；sett
 
   await page.goto("/#/settings/claude/settings");
   const settings = page.getByRole("textbox", { name: "settings.json" });
+  await expect(settings).toHaveValue(/Bash\(curl:\*\)/);
+  const before = await settings.inputValue();
   await settings.fill("[1, 2");
   await bar.getByRole("button", { name: "儲存" }).click();
   await expect(page.locator("main")).toContainText("不是有效的 JSON");
@@ -351,6 +355,8 @@ test("Claude 設定：卡片預覽、整頁編輯 (CLAUDE.md 直接儲存；sett
   const dlg = page.getByRole("dialog", { name: "確認高風險的變更" });
   await expect(dlg).toContainText("hooks、permissions");
   await dlg.getByRole("button", { name: "取消" }).click();
+  // 復原草稿：有未儲存的修改時重新整理會被瀏覽器提醒
+  await settings.fill(before);
   await page.reload();
   await expect(settings).toHaveValue(/Bash\(curl:\*\)/);
   await settings.fill(risky);

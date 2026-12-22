@@ -50,6 +50,9 @@ export function navChats<T extends { parent?: string | null; state: string; agen
   return { open: [...open.filter((c) => c.state === "waiting"), ...open.filter((c) => c.state !== "waiting")], archived: shown.filter((c) => c.state === "closed") };
 }
 
+/** 篩選的 Agent：已經沒有它的對話 (刪除、改名) 時當成全部 (同全部對話頁) */
+export const navAgent = (agents: readonly string[], agent: string): string => (agents.includes(agent) ? agent : "");
+
 function Row({ c, current, unread = false, onPick, onRename, onChanged }: { c: ChatView; current: string | null; unread?: boolean; onPick: () => void; onRename: (c: ChatView) => void; onChanged: () => void }) {
   const on = c.id === current;
   const l = chatLabel(c.state);
@@ -71,9 +74,9 @@ function Row({ c, current, unread = false, onPick, onRename, onChanged }: { c: C
 }
 
 /** 篩選的選單：Thread 的顯示與 Agent */
-function Filters({ agents }: { agents: string[] }) {
+function Filters({ agents, agent }: { agents: string[]; agent: string }) {
   const [threads, setThreads] = navThreadsShown.use();
-  const [agent, setAgent] = navAgentFilter.use();
+  const [, setAgent] = navAgentFilter.use();
   const active = threads === "shown" || agent !== "";
   return (
     <Menu label="篩選對話" title="篩選" buttonClass={active ? "navc-f on" : "navc-f"} button={<Icon name="filter" size={14} />}>
@@ -109,11 +112,12 @@ function Filters({ agents }: { agents: string[] }) {
 export function NavChats({ current, onPick }: { current: string | null; onPick: () => void }) {
   const list = useApi<ChatList>("/api/chats?status=all", { ...POLL, keep: true });
   const [threads] = navThreadsShown.use();
-  const [agent] = navAgentFilter.use();
+  const [picked] = navAgentFilter.use();
   const [arch, setArch] = archivedOpen.use();
   const all = list.data?.chats ?? [];
-  const { open, archived } = navChats(all, threads === "shown", agent);
   const agents = [...new Set(all.map((c) => c.agent))].sort();
+  const agent = navAgent(agents, picked);
+  const { open, archived } = navChats(all, threads === "shown", agent);
   const [count, setCount] = useState(STEP);
   const [renaming, setRenaming] = useState<ChatView | null>(null);
   const end = useRef<HTMLLIElement>(null);
@@ -134,7 +138,7 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
       <div className="navc-h">
         <span className="navc-t">對話</span>
         <span className="sp" />
-        <Filters agents={agents} />
+        <Filters agents={agents} agent={agent} />
       </div>
       <ul className="navc-rows">
         {list.data && open.length === 0 && <li className="navc-empty">{agent ? "沒有符合的對話" : "沒有對話"}</li>}

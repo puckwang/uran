@@ -1,5 +1,5 @@
 // 對話的輸入框 (同 Claude 網頁版)：Enter 送出、Shift+Enter 換行 (輸入法組字中的 Enter 不送出)；
-// 高度隨內容增加 (最多 MAX_ROWS 行)；下方左側放 Agent 等標籤，右側為送出按鈕。
+// 高度隨內容增加 (最多 MAX_ROWS 行，自動折行的也算；CSS 的 field-sizing，不支援時只算換行)；下方左側放 Agent 等標籤，右側為送出按鈕。
 
 import { useEffect, useRef, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Icon } from "./Icon";

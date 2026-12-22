@@ -17,6 +17,7 @@ import { envContainerLabel } from "../lib/labels";
 import { go, href } from "../lib/router";
 import { splitList } from "../lib/settings";
 import { clean } from "../lib/text";
+import { discardUnsaved, useUnsavedDraft } from "../lib/unsaved";
 import { useAction, useApi } from "../lib/useApi";
 import { EnvClaude } from "./EnvClaude";
 import { checkText } from "../lib/validate";
@@ -496,6 +497,8 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
   const del = useAction();
   useFlash(save.setNotice);
   const set = (k: keyof EnvDraft) => (v: string) => setD((x) => ({ ...x, [k]: v }));
+  const edited = envDirty(initial, d);
+  const stored = useUnsavedDraft(edited ? 1 : 0, d);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const built = buildEnvironment(d);
@@ -518,9 +521,11 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
       }
       if (isNew) {
         setFlash(`已建立 ${d.name}`);
+        discardUnsaved();
         go({ page: "environment", name: d.name }, true);
       } else {
         save.setNotice(`已儲存 ${d.name}`);
+        stored();
         onReload();
       }
     });
@@ -529,11 +534,12 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
     void del.run(async () => {
       await api("/api/environments/delete", { method: "POST", body: { name: d.name } });
       setFlash(`已刪除 ${d.name}`);
+      discardUnsaved();
       go({ page: "environments" });
     });
   const canDelete = !isNew && d.name !== "default";
   // 新增時一律可按；編輯時沒有修改就停用
-  const dirty = isNew || envDirty(initial, d);
+  const dirty = isNew || edited;
   return (
     <>
       {!isNew && (
@@ -613,6 +619,7 @@ function EnvironmentForm({ initial, isNew, agents, onReload, reloading, children
           onClose={() => setRenaming(false)}
           onRenamed={(to) => {
             setFlash(`已把 ${d.name} 改名為 ${to}`);
+            discardUnsaved();
             go({ page: "environment", name: to }, true);
           }}
         />

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { loadSession, logout, setUnauthorizedHandler } from "./api/client";
 import { clearChatCache } from "./lib/useChat";
 import { OverviewProvider } from "./components/OverviewContext";
+import { LeaveGuard } from "./components/LeaveGuard";
 import { Shell } from "./components/Shell";
 import { TipLayer } from "./components/TipLayer";
 import { useRoute, type Route } from "./lib/router";
@@ -105,6 +106,7 @@ export function App() {
           <Shell route={route} user={auth.user} onLogout={onLogout}>
             <PageFor route={route} />
           </Shell>
+          <LeaveGuard />
           <TipLayer />
         </OverviewProvider>
       );

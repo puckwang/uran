@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ConfigEntry } from "../src/api/types";
-import { buildChanges, changedRows, checkSecret, draftOf, FORMS, pendingTip, permChanges, permState, rowKeys, rowsOf, splitList, toggleSubset, toValue, type Group, type Kind } from "../src/lib/settings";
+import { buildChanges, changedRows, checkSecret, draftOf, FORMS, pendingTip, permChanges, permState, rebaseDraft, rowKeys, rowsOf, splitList, toggleSubset, toValue, type Group, type Kind } from "../src/lib/settings";
 
 const entries: ConfigEntry[] = [
   { key: "engine", value: "auto", writable: true, pending: false },
@@ -154,5 +154,20 @@ describe("待確認的提案", () => {
     expect(pendingTip(null)).toBe("提議的值：恢復預設。在終端機執行 uran confirm 才套用 (輸入框是目前的值)");
     expect(pendingTip(undefined)).toBe(pendingTip(null));
     expect(pendingTip("")).toBe("提議的值：(空白)。在終端機執行 uran confirm 才套用 (輸入框是目前的值)");
+  });
+});
+
+describe("重新讀取設定後的草稿", () => {
+  it("沒改過的鍵採用新值，改過的保留", () => {
+    const from = { a: "1", b: "2", c: true };
+    expect(rebaseDraft(from, { a: "9", b: "8", c: false }, { a: "1", b: "x", c: true })).toEqual({ a: "9", b: "x", c: false });
+  });
+  it("儲存後以送出的草稿為起點：一律採用伺服器的值，送出之後又改的保留", () => {
+    const sent = { a: "想放寬", b: "2" };
+    expect(rebaseDraft(sent, { a: "原值", b: "2" }, sent)).toEqual({ a: "原值", b: "2" });
+    expect(rebaseDraft(sent, { a: "原值", b: "2" }, { a: "想放寬", b: "3" })).toEqual({ a: "原值", b: "3" });
+  });
+  it("只有新的設定鍵", () => {
+    expect(rebaseDraft({ old: "1" }, { a: "1" }, { old: "2" })).toEqual({ a: "1" });
   });
 });

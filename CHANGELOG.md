@@ -44,6 +44,8 @@
 - 自動壓縮預設在 context 接近 400k 時壓縮 (`agents.<名稱>.compact_tokens` 預設 `400000`，同 Claude Code 對 1M 模型的建議值)，並一律明確帶給 Claude Code，避免 resume 超過 400k 的對話時放大到 1M 才壓縮
 - `agents.<名稱>.compact` 只能設 `0` (關閉)，移除百分比 (1M 模型上百分比會把容量放大到 1M)；`compact_tokens` 最小改為 `100000` (Claude Code 的下限)。既有設定自動遷移：百分比刪除改用預設，低於 100000 的容量改為 100000
 - `tune_self` 不再能調 `compact`，`compact_tokens` 範圍改為 `100000..=400000`
+- WebUI 對話往上看時右下角顯示「回到最新」，有新內容或等你回答時標出；送出訊息後自動捲到最新；螢幕閱讀器會讀出新的回覆
+- WebUI 的設定、Agent、Environment 與 Claude 檔案有未儲存的修改時，換頁 (含頂列、左側清單與上一頁) 都先確認，重新整理由瀏覽器提醒；以前只有設定的左側選單會問
 
 ### Fixed
 - Bash 規則的指令解析：`bash << EOF` (`<<` 後有空白)、`git -C <目錄> push --force` 等帶全域選項的 git、`coproc`、`function`、`trap`、`find` 的第二個 `-exec` 不再繞過 deny、ask 規則；註解與單引號內的文字不再造成不必要的詢問
@@ -97,6 +99,17 @@
 - daemon 重新啟動後，已處理過的 label 項目不再佔用每小時 20 個的額度
 - `@bot.xxx` 這類別人的帳號不再被當成提到 bot
 - 稽核頁可以搜尋與顯示 `⚠️` 等 emoji
+- WebUI 全部對話展開很多已封存的對話時，未封存的清單被壓到看不見、已封存的捲不到底
+- WebUI 對話的右分割在較窄的視窗把主對話擠到看不見；改為主對話至少留 480 px
+- WebUI 權限詢問的按鈕在右分割與手機上文字溢出、對話多出橫向捲軸；「顯示全部」折成兩行；手機上 CLAUDE.md 與 Tool 權限的編輯區超出螢幕
+- WebUI 對話輸入框的草稿換頁後不見；送出後接著打的字被清掉；長段落自動折行時輸入框仍只有一行高
+- WebUI 對話停在底部時，輸入框變高或 Thread 卡片展開後最新內容被遮住
+- WebUI 權限詢問按延長選項時轉圈的是「允許」；權限詢問、Permission mode、丟棄變更的說明改為實際行為 (任務回合會在對話中詢問，不受信任的任務一律拒絕)
+- WebUI 開啟已刪除的對話時只顯示「…」與「沒有內容」；新增對話在 Agent 清單讀取失敗時一直載入中 (改為顯示錯誤與重試)，沒有 Agent 時連到新增 Agent
+- WebUI 多個視窗的未讀標記不同步，後存的視窗會蓋掉另一個的已讀紀錄
+- WebUI 左側對話清單篩選的 Agent 刪除或改名後，清單一直是空的
+- WebUI Agent 頁在其他區塊儲存時，看不到區塊外的欄位錯誤 (改為切到出錯的區塊)；儲存 CLAUDE.md 後接著打字會誤報檔案被改過而無法儲存
+- WebUI 設定：取消待確認的變更會清掉同頁其他未儲存的修改；新增套件的生態系下拉選了又打開；登入紀錄與 session 讀取失敗顯示成沒有資料；學習模式的剩餘時間與狀態不更新
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除

@@ -69,10 +69,8 @@ export function DetailTitle({ icon, parent, parentHref, more = [], title }: { ic
 
 /** 頁內的子選單 (設定、稽核)：寬螢幕為左側清單，窄螢幕為頂部的下拉 */
 /** 頁內的子選單：`sub` 的項目縮排在上一個項目下 (例：GitLab 的 MR、Issue) */
-export function SubNav<K extends string>({ label, items, current, tabs = false, onLeave }: { label: string; items: readonly { key: K; label: string; href: string; sub?: boolean }[]; current: K; tabs?: boolean; onLeave?: (href: string) => boolean }) {
+export function SubNav<K extends string>({ label, items, current, tabs = false }: { label: string; items: readonly { key: K; label: string; href: string; sub?: boolean }[]; current: K; tabs?: boolean }) {
   const narrow = useNarrow();
-  /** 換分頁前的確認 (例如有未儲存的變更)：回傳 false 時不換 */
-  const leave = (h: string) => onLeave === undefined || onLeave(h);
   if (narrow) {
     return (
       <nav className="subnav subnav-drop" aria-label={label}>
@@ -82,7 +80,7 @@ export function SubNav<K extends string>({ label, items, current, tabs = false, 
           options={items.map((i) => ({ value: i.key, label: i.sub ? `└ ${i.label}` : i.label }))}
           onChange={(k) => {
             const to = items.find((i) => i.key === k);
-            if (to && leave(to.href)) window.location.hash = to.href.replace(/^#/, "");
+            if (to) window.location.hash = to.href.replace(/^#/, "");
           }}
         />
       </nav>
@@ -96,9 +94,6 @@ export function SubNav<K extends string>({ label, items, current, tabs = false, 
           href={i.href}
           className={[i.key === current ? "on" : "", i.sub ? "sub" : ""].filter(Boolean).join(" ") || undefined}
           aria-current={i.key === current ? "page" : undefined}
-          onClick={(e) => {
-            if (i.key !== current && !leave(i.href)) e.preventDefault();
-          }}
         >
           {i.label}
         </a>
@@ -240,12 +235,17 @@ export function MessageBar({ error, notice, onClose, link }: { error: string | n
   return createPortal(<Toast key={`${tone}:${text}`} tone={tone} text={clean(zh ?? text)} detail={zh === null ? undefined : clean(text)} onClose={error ? onClose : undefined} link={error ? undefined : (link ?? undefined)} />, toastRoot());
 }
 
-/** 留在原位的錯誤：對話框內的表單錯誤 (靠近輸入欄位)、面板內容的錯誤 */
-export function InlineError({ error }: { error: string | null }) {
+/** 留在原位的錯誤：對話框內的表單錯誤 (靠近輸入欄位)、面板內容的錯誤 (讀取失敗時以 onRetry 重試) */
+export function InlineError({ error, onRetry }: { error: string | null; onRetry?: () => void }) {
   if (!error) return null;
   return (
     <div className="msgbar" role="alert">
-      <Txt value={error} />
+      <Txt value={errorText(error) ?? error} />
+      {onRetry && (
+        <Btn className="sm" onClick={onRetry}>
+          重試
+        </Btn>
+      )}
     </div>
   );
 }
@@ -919,7 +919,7 @@ export function Field({ label, error, children, help, htmlFor }: { label: string
 /**
  * 下拉的欄位：外框不用 <label> (點選項時 label 會把點擊轉給下拉按鈕，又把它打開)；名稱由 Select 的 label 提供
  */
-export function SelectField<V extends string | number>({ label, name, value, options, onChange, disabled }: { label: string; name?: string; value: V; options: readonly { value: V; label: string }[]; onChange: (v: V) => void; disabled?: boolean }) {
+export function SelectField<V extends string | number>({ label, name, value, options, onChange, disabled, error }: { label: string; name?: string; value: V; options: readonly { value: V; label: string }[]; onChange: (v: V) => void; disabled?: boolean; error?: string | null }) {
   return (
     <div className="field">
       <div className="field-c">
@@ -928,6 +928,11 @@ export function SelectField<V extends string | number>({ label, name, value, opt
         </span>
         <Select name={name} label={label} value={value} options={options} onChange={onChange} disabled={disabled} />
       </div>
+      {error && (
+        <span className="field-e" role="alert">
+          <Txt value={error} />
+        </span>
+      )}
     </div>
   );
 }

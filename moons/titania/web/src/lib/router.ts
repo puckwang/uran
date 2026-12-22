@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import type { ClaudeUserFile } from "../api/types";
 import { CHAT_ID_RE } from "./chat";
+import { holdLeave } from "./unsaved";
 import { gitlabQuery, gitlabSearch, type GitLabQuery } from "./gitlab";
 
 export type SettingsSection = "general" | "modes" | "queue" | "agent" | "gitlab" | "gitlab-mr" | "gitlab-push" | "permissions" | "db" | "webui" | "network" | "packages" | "registries" | "secrets" | "claude" | "mirror" | "version";
@@ -297,10 +298,24 @@ export function go(route: Route, replace = false) {
   else window.location.hash = h;
 }
 
+/** 換了網址而頁面不變 (Agent 頁的區塊)：修改中的內容不會不見 */
+export function samePage(a: Route, b: Route): boolean {
+  return href(a) === href(b) || (a.page === "agent" && b.page === "agent" && a.name === b.name);
+}
+
 export function useRoute(): Route {
   const [route, setRoute] = useState(() => parseRoute(window.location.hash));
   useEffect(() => {
-    const onChange = () => setRoute(parseRoute(window.location.hash));
+    const onChange = (e: HashChangeEvent) => {
+      const next = parseRoute(window.location.hash);
+      // 有未儲存的修改：網址先換回來，等你確認 (components/LeaveGuard)
+      const old = new URL(e.oldURL || window.location.href).hash;
+      if (!samePage(parseRoute(old), next) && holdLeave(window.location.hash || "#/")) {
+        window.history.replaceState(window.history.state, "", old || "#/");
+        return;
+      }
+      setRoute(next);
+    };
     window.addEventListener("hashchange", onChange);
     return () => window.removeEventListener("hashchange", onChange);
   }, []);

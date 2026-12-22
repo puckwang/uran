@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import { AddDialog, type Errors } from "../components/AddDialog";
 import { ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type LearnCandidate, type NetworkEntry, type PackageEntry, type SecretView, type VersionView } from "../api/types";
@@ -7,7 +7,7 @@ import { Callout } from "../components/Callout";
 import { LegalLink, TermsCallout } from "../components/Terms";
 import { Select } from "../components/Select";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, LoadBar, MessageBar, MinutesDialog, PageTitle, Pager, SearchBox, SortTh, StartHint, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
+import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, InlineError, LoadBar, MessageBar, MinutesDialog, PageTitle, Pager, SearchBox, SelectField, SortTh, StartHint, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
 import { loginEventText, summaryFields } from "../lib/labels";
 import { formatMs, formatTime, query } from "../lib/format";
 import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_APPLY_MAX, LEARN_ECO_OPTIONS, learnKey, overApplyLimit, pickedPackages, toggleVisible, type LearnEco } from "../lib/learn";
@@ -18,7 +18,9 @@ import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwar
 import { matchText, useFilteredPage } from "../lib/paging";
 import { href, type SettingsSection } from "../lib/router";
 import { GITHUB_TOKEN_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
-import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
+import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, rebaseDraft, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
+import { useTick } from "../lib/stamp";
+import { useUnsaved, useUnsavedDraft } from "../lib/unsaved";
 import { useAction, useApi } from "../lib/useApi";
 import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
 import { QueueAgents, WorkModes } from "./WorkModes";
@@ -259,7 +261,7 @@ function Packages() {
 
   return (
     <>
-      <ListCommands onAdd={() => setAdding(true)} onRemove={remove} canRemove={sel.selected.size > 0 && !action.busy} onRefresh={reload} refreshing={refreshing} extra={<LearnCommands learn={learn} />} />
+      <ListCommands onAdd={() => setAdding(true)} onRemove={remove} canRemove={sel.selected.size > 0 && !action.busy} onRefresh={() => (reload(), learn.refresh())} refreshing={refreshing} extra={<LearnCommands learn={learn} />} />
       <MessageBar error={action.error ?? error} notice={action.notice ?? learn.act.notice} onClose={action.error ? () => action.setError(null) : undefined} />
       <LearnPanel learn={learn} />
       <Filters>
@@ -316,9 +318,7 @@ function Packages() {
           reload();
         }}
       >
-        <Field label="生態系" error={errors.ecosystem}>
-          <Select name="ecosystem" label="生態系" value={eco} options={ECOSYSTEMS.map((x) => ({ value: x, label: x }))} onChange={setEco} />
-        </Field>
+        <SelectField name="ecosystem" label="生態系" value={eco} options={ECOSYSTEMS.map((x) => ({ value: x, label: x }))} onChange={setEco} error={errors.ecosystem} />
         <Field label="名稱" error={errors.name}>
           <input name="name" className="mono" value={name} maxLength={214} onChange={(e) => setName(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
         </Field>
@@ -470,7 +470,7 @@ export function checkLearnMinutes(s: string): string | null {
 
 /** 學習模式的狀態與操作 (操作在工具列，狀態與審查在工具列下方) */
 function useLearn(onApplied: () => void) {
-  const { data, reload } = useApi<LearnView>("/api/learn");
+  const { data, reload } = useApi<LearnView>("/api/learn", POLL);
   const overview = useOverview();
   const act = useAction();
   const [asking, setAsking] = useState(false);
@@ -507,11 +507,20 @@ function LearnCommands({ learn }: { learn: Learn }) {
   return null;
 }
 
+/** 學習模式的剩餘時間 (每秒更新，不逐次讀給螢幕閱讀器) */
+function LearnLeft({ until }: { until: number | null }) {
+  const now = useTick(1000);
+  return (
+    <span className="stbar-i" aria-live="off">
+      剩餘 {formatDuration(secondsLeft(until, now))}
+    </span>
+  );
+}
+
 /** 學習模式的狀態 (關閉時不顯示)、審查表格與對話框 */
 function LearnPanel({ learn }: { learn: Learn }) {
   const { data, review } = learn;
   if (!data) return null;
-  const left = secondsLeft(data.until_ms);
   const tone = data.state === "active" ? "warn" : data.state === "review" ? "run" : "off";
   const text = data.state === "active" ? "進行中" : data.state === "review" ? "已結束，待勾選" : "關閉";
   return (
@@ -519,7 +528,7 @@ function LearnPanel({ learn }: { learn: Learn }) {
       {data.state !== "off" && (
         <StatusBar label="學習模式" error={learn.act.error}>
           <Dot tone={tone}>學習模式 {text}</Dot>
-          {data.state === "active" && <span className="stbar-i">剩餘 {formatDuration(left)}</span>}
+          {data.state === "active" && <LearnLeft until={data.until_ms} />}
         </StatusBar>
       )}
       {data.state === "off" && <MessageBar error={learn.act.error} />}
@@ -695,7 +704,7 @@ function LearnReview({ list, busy, onApply, onDiscard, onCancel }: { list: Learn
 
 /** WebUI：登入中的 session (登出其他) 與最近的登入紀錄 */
 function SessionCards() {
-  const { data, reload } = useApi<SessionItem[]>("/api/sessions");
+  const { data, error, reload } = useApi<SessionItem[]>("/api/sessions");
   const logins = useApi<AuditPage>(`/api/audit/host${query({ days: 30, q: "", category: "logins", origin: "all", event: "", page: 1, size: 20 })}`);
   const act = useAction();
   const others = (data ?? []).filter((s) => !s.current).length;
@@ -703,6 +712,7 @@ function SessionCards() {
     <>
       <section className="fcard" aria-label="Session">
         <h3>Session</h3>
+        {data === null && <InlineError error={error} onRetry={reload} />}
         {(data ?? []).map((s, i) => (
           <div key={i} className="frow">
             <span className="frow-k">{s.current ? "這個瀏覽器" : "其他"}</span>
@@ -729,6 +739,9 @@ function SessionCards() {
       </section>
       <section className="fcard" aria-label="登入紀錄">
         <h3>登入紀錄</h3>
+        {logins.data === null && logins.error ? (
+          <InlineError error={logins.error} onRetry={logins.reload} />
+        ) : (
         <table className="grid set-logins">
           <thead>
             <tr>
@@ -763,6 +776,7 @@ function SessionCards() {
             })}
           </tbody>
         </table>
+        )}
       </section>
     </>
   );
@@ -791,7 +805,7 @@ function entryOf(r: Row, entries: ReadonlyMap<string, ConfigEntry>): ConfigEntry
 /** GitLab 的設定 (GitLab 的三個項目與任務佇列)：儲存前檢查會不會停止處理 GitLab 任務、觸發者旁顯示條款風險 */
 const GITLAB_FORMS: readonly FormSection[] = ["gitlab", "gitlab-mr", "gitlab-push", "queue"];
 
-function ConfigForm({ section, onDirty, head }: { section: FormSection; onDirty: (n: number) => void; head?: ReactNode }) {
+function ConfigForm({ section, head }: { section: FormSection; head?: ReactNode }) {
   const groups = FORMS[section];
   const webui = section === "webui";
   const { data, error, loading, reload } = useApi<ConfigView>("/api/settings/config");
@@ -805,18 +819,21 @@ function ConfigForm({ section, onDirty, head }: { section: FormSection; onDirty:
   // 條款風險 (GitLab 分頁)：觸發者下方的警告；儲存前的檢查 (B)
   const terms = useApi<TermsView>(section === "queue" ? "/api/terms" : null, POLL);
   const [stopWarn, setStopWarn] = useState<{ message: string; run: () => void } | null>(null);
-  // 讀取 (含儲存後重新讀取) 時以伺服器的值為準：在同一次 render 換掉草稿 (不留一個畫面的空白值可以輸入)
+  // 重新讀取時沒改過的鍵採用伺服器的值，改過的保留：在同一次 render 換掉草稿 (不留一個畫面的空白值可以輸入)。
+  // origin：草稿的起點；儲存後為送出的草稿 (送出的值一律以伺服器的為準，例如放寬的留在待確認)
   const [lastBase, setLastBase] = useState(base);
+  const [origin, setOrigin] = useState(base);
   if (base !== lastBase) {
     setLastBase(base);
-    setDraft(base);
+    setOrigin(base);
+    setDraft(rebaseDraft(origin, base, draft));
     setErrors({});
   }
 
   const writable = (key: string) => entries.get(key)?.writable === true;
   const changed = changedRows(groups, writable, base, draft);
   const dirty = changed.length > 0;
-  useEffect(() => onDirty(changed.length), [changed.length, onDirty]);
+  const stored = useUnsavedDraft(changed.length, draft);
   // 輸入中就檢查 (修改過的欄位)：格式錯誤不必等到儲存
   const built = buildChanges(changed, draft);
   const live = "errors" in built ? built.errors : {};
@@ -832,6 +849,8 @@ function ConfigForm({ section, onDirty, head }: { section: FormSection; onDirty:
     const commit = async () => {
       const ok = await save.run(() => api<ConfigSaved>("/api/settings/config", { method: "POST", body: { changes: built.changes } }), need.length > 0 ? "已儲存；需要在終端機執行 uran start 才會生效" : "已儲存");
       if (ok) {
+        stored();
+        setOrigin(draft);
         setStartItems(need);
         reload();
         terms.reload();
@@ -1108,7 +1127,7 @@ function GitLabTokenLink({ base }: { base: string | null }) {
 const dateOf = (s: string | null) => formatTime(s, false).slice(0, 10);
 
 /** Secret：只寫；已設定的顯示設定日期，不回填、不顯示輸入的值 */
-function Secrets({ onDirty }: { onDirty: (n: number) => void }) {
+function Secrets() {
   const { data, error, reload } = useApi<SecretView[]>("/api/settings/secrets");
   const config = useApi<ConfigView>("/api/settings/config");
   const gitlabUrl = config.data?.entries.find((e) => e.key === "gitlab.url")?.value;
@@ -1118,7 +1137,7 @@ function Secrets({ onDirty }: { onDirty: (n: number) => void }) {
   const save = useAction();
   const count = SECRET_NAMES.filter((n) => draft[n] !== "").length;
   const dirty = count > 0;
-  useEffect(() => onDirty(count), [count, onDirty]);
+  useUnsaved(count);
   // 儲存過的 Secret：agent 容器與 core daemon 在下次 uran start 才拿到新值
   const [startItems, setStartItems] = useState<string[]>([]);
 
@@ -1251,7 +1270,7 @@ function Version() {
 }
 
 /** 設定的左側內層選單 + 右側內容；管理 Agent、管理環境是自己的頁面，排在私有 registry 之後，進去後仍顯示這個選單 */
-export function SettingsSide({ current, onLeave, children }: { current: SettingsSection | "agents" | "environments"; onLeave?: (href: string) => boolean; children: ReactNode }) {
+export function SettingsSide({ current, children }: { current: SettingsSection | "agents" | "environments"; children: ReactNode }) {
   const items = SECTIONS.flatMap((s) => {
     const item = { key: s.id as SettingsSection | "agents" | "environments", label: s.label, href: href({ page: "settings", section: s.id }), sub: s.sub };
     if (s.id !== "registries") return [item];
@@ -1259,57 +1278,27 @@ export function SettingsSide({ current, onLeave, children }: { current: Settings
   });
   return (
     <div className="side">
-      <SubNav label="設定" current={current} items={items} onLeave={onLeave} />
+      <SubNav label="設定" current={current} items={items} />
       <div className="side-main">{children}</div>
     </div>
   );
 }
 
 export function Settings({ section }: { section: SettingsSection }) {
-  // 未儲存的變更數 (表單與 Secret 回報)：換分頁前確認、關閉分頁前由瀏覽器提醒
-  const [dirty, setDirty] = useState(0);
-  const [leaving, setLeaving] = useState<string | null>(null);
-  useEffect(() => setDirty(0), [section]);
-  useEffect(() => {
-    if (dirty === 0) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
   return (
     <div className="page">
       <PageTitle icon="gear" title="設定" />
-      <SettingsSide
-        current={section}
-        onLeave={(to) => {
-          if (dirty === 0) return true;
-          setLeaving(to);
-          return false;
-        }}
-      >
-        {isForm(section) && <ConfigForm key={section} section={section} onDirty={setDirty} head={section === "queue" ? <QueueAgents /> : undefined} />}
+      <SettingsSide current={section}>
+        {isForm(section) && <ConfigForm key={section} section={section} head={section === "queue" ? <QueueAgents /> : undefined} />}
         {section === "modes" && <WorkModes />}
         {section === "network" && <Network />}
         {section === "packages" && <Packages />}
-        {section === "secrets" && <Secrets onDirty={setDirty} />}
+        {section === "secrets" && <Secrets />}
         {section === "claude" && <ClaudeSettings />}
         {section === "registries" && <Registries />}
         {section === "mirror" && <Mirrors />}
         {section === "version" && <Version />}
       </SettingsSide>
-      <Confirm
-        message={leaving === null ? null : `放棄 ${dirty} 項未儲存的變更？`}
-        title="離開這個分頁"
-        confirmLabel="放棄變更"
-        danger
-        onCancel={() => setLeaving(null)}
-        onConfirm={() => {
-          const to = leaving;
-          setLeaving(null);
-          setDirty(0);
-          if (to) window.location.hash = to.replace(/^#/, "");
-        }}
-      />
     </div>
   );
 }
