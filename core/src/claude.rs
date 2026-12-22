@@ -743,12 +743,16 @@ fn prompt_runs_commands(data: &[u8]) -> bool {
     text.contains("!`") || text.contains("```!")
 }
 
-/// 會在 agent 容器內執行程式的內容：hook 腳本、plugin 的 hook 與 MCP server (`hooks/hooks.json`、`.mcp.json`，
-/// 或 plugin.json 的 `hooks`、`mcpServers`、`lspServers`)、Markdown frontmatter 的 `hooks`、`mcpServers`、skill 與 command 內文會執行的指令。
+/// 會在 agent 容器內執行程式的內容：hook 腳本、plugin 的 hook、MCP 與 LSP server、背景 monitor、PATH 上的 `bin/`、
+/// 狀態列的指令 ([`plugin_code`]，或 plugin.json 的對應欄位 [`manifest_code`])、Markdown frontmatter 的 `hooks`、`mcpServers`、skill 與 command 內文會執行的指令。
 /// 檔名不分大小寫 (macOS 的掛載不分大小寫)。回傳原因 (空的表示沒有)。
 pub fn runs_code(base: &str, files: &[(String, Vec<u8>)]) -> Vec<String> {
-    let mut why: Vec<String> = code_files(base, files).into_iter().map(|(w, _)| w).collect();
-    why.dedup();
+    let mut why: Vec<String> = Vec::new();
+    for (w, _) in code_files(base, files) {
+        if !why.contains(&w) {
+            why.push(w);
+        }
+    }
     why
 }
 
@@ -768,7 +772,46 @@ pub fn code_files<'a>(base: &str, files: &'a [(String, Vec<u8>)]) -> Vec<(String
     why
 }
 
-/// 宣告 hook、MCP 或 LSP server 的檔案 (同一個資料夾內的任何檔案都可能被它執行)
+/// plugin 內 Claude Code 自動載入而會執行程式的檔案 (`tail`：plugin 內的小寫路徑)
+fn plugin_code(tail: &str, data: &[u8]) -> Option<&'static str> {
+    match tail {
+        "hooks/hooks.json" => Some("plugin hooks (hooks/hooks.json)"),
+        ".mcp.json" => Some("MCP servers (.mcp.json)"),
+        ".lsp.json" => Some("LSP servers (.lsp.json)"),
+        "monitors/monitors.json" => Some("background monitors (monitors/monitors.json)"),
+        // 解析失敗時視為有 (fail closed)
+        "settings.json" => serde_json::from_slice::<serde_json::Value>(data)
+            .map_or(true, |v| v.get(STATUS_LINE).is_some())
+            .then_some("subagentStatusLine in settings.json"),
+        // hook 的 module (不經 hooks.json)
+        t if t.starts_with("hooks/") && !t.ends_with(".md") => Some("plugin hooks (hooks/)"),
+        t if t.starts_with("bin/") => Some("commands added to PATH (bin/)"),
+        _ => None,
+    }
+}
+
+const STATUS_LINE: &str = "subagentStatusLine";
+
+/// plugin.json 中會執行程式的欄位；解析失敗時全部視為有 (fail closed)
+fn manifest_code(data: &[u8]) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_slice(data).unwrap_or_default();
+    [
+        "/hooks",
+        "/mcpServers",
+        "/lspServers",
+        "/monitors",
+        "/experimental/monitors",
+        // 安裝時下載到 bin/ 的執行檔
+        "/binaries",
+        "/settings/subagentStatusLine",
+    ]
+    .into_iter()
+    .filter(|p| v.is_null() || v.pointer(p).is_some())
+    .map(|p| format!("{} in plugin.json", p[1..].replace('/', ".")))
+    .collect()
+}
+
+/// 宣告會執行程式的內容 (hook、MCP 與 LSP server 等) 的檔案 (同一個資料夾內的任何檔案都可能被它執行)
 fn code_declarations<'a>(base: &str, files: &'a [(String, Vec<u8>)]) -> Vec<(String, &'a str)> {
     let mut why = Vec::new();
     if base.to_ascii_lowercase().starts_with("hooks/") {
@@ -777,6 +820,10 @@ fn code_declarations<'a>(base: &str, files: &'a [(String, Vec<u8>)]) -> Vec<(Str
             why.push(("a hook script".to_string(), rel.as_str()));
         }
     }
+    // 有 plugin.json 的 skill 資料夾也當成 plugin 載入
+    let manifest = format!("{base}/{PLUGIN_MANIFEST}").to_ascii_lowercase();
+    let plugin = base.to_ascii_lowercase().starts_with("plugins/")
+        || files.iter().any(|(rel, _)| rel.to_ascii_lowercase() == manifest);
     for (rel, data) in files {
         // 單一檔案 (rule、command 等) 的相對路徑是空的
         let tail = if rel.is_empty() || rel == base {
@@ -798,23 +845,18 @@ fn code_declarations<'a>(base: &str, files: &'a [(String, Vec<u8>)]) -> Vec<(Str
                 rel.as_str(),
             ));
         }
-        if tail == "hooks/hooks.json" {
-            why.push(("plugin hooks (hooks/hooks.json)".into(), rel.as_str()));
-        }
-        if tail == ".mcp.json" {
-            why.push(("MCP servers (.mcp.json)".into(), rel.as_str()));
-        }
-        if tail == ".lsp.json" {
-            why.push(("LSP servers (.lsp.json)".into(), rel.as_str()));
+        // 不是 plugin 的資料夾：`bin/`、`settings.json`、`hooks/` 的其他檔案不會自動載入
+        let exact = matches!(
+            tail,
+            "hooks/hooks.json" | ".mcp.json" | ".lsp.json" | "monitors/monitors.json"
+        );
+        if (plugin || exact)
+            && let Some(w) = plugin_code(tail, data)
+        {
+            why.push((w.into(), rel.as_str()));
         }
         if tail == PLUGIN_MANIFEST {
-            // 解析失敗時視為可能含有 (fail closed)
-            let v: serde_json::Value = serde_json::from_slice(data).unwrap_or(serde_json::Value::Null);
-            for key in ["hooks", "mcpServers", "lspServers"] {
-                if v.is_null() || v.get(key).is_some() {
-                    why.push((format!("{key} in plugin.json"), rel.as_str()));
-                }
-            }
+            why.extend(manifest_code(data).into_iter().map(|w| (w, rel.as_str())));
         }
     }
     why.dedup();
@@ -1316,6 +1358,8 @@ mod tests {
             f("Plugins/P/Hooks/Hooks.JSON", "{}"),
             f("plugins/p/.mcp.json", "{}"),
             f("plugins/p/.MCP.json", "{}"),
+            f("plugins/p/Monitors/monitors.json", "[]"),
+            f("plugins/p/bin/git", "x"),
             f(
                 "plugins/p/.claude-plugin/plugin.json",
                 r#"{"name":"p","hooks":"./h.json"}"#,

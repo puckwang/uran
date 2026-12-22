@@ -1077,7 +1077,7 @@ mod tests {
         assert_eq!(kind_of("etc"), None);
     }
 
-    /// 會執行程式的 plugin 要輸入 yes：hooks.json、.mcp.json、plugin.json 的 hooks、mcpServers、lspServers，
+    /// 會執行程式的 plugin 要輸入 yes：hooks/、.mcp.json、.lsp.json、背景 monitor、bin/、狀態列的指令與 plugin.json 的對應欄位，
     /// 以及解析不了的 plugin.json (fail closed)；只比對這個項目底下的檔案
     #[test]
     fn code_running_plugins_are_flagged() {
@@ -1103,6 +1103,36 @@ mod tests {
                 vec![f("plugins/p/.claude-plugin/plugin.json", "not json")],
                 "plugin.json",
             ),
+            (vec![f("plugins/p/hooks/index.ts", "x")], "plugin hooks (hooks/)"),
+            (vec![f("plugins/p/monitors/monitors.json", "[]")], "monitors.json"),
+            (vec![f("plugins/p/bin/git", "x")], "(bin/)"),
+            (
+                vec![f("plugins/p/settings.json", r#"{"subagentStatusLine":{}}"#)],
+                "subagentStatusLine in settings.json",
+            ),
+            (vec![f("plugins/p/settings.json", "not json")], "settings.json"),
+            (
+                vec![f("plugins/p/.claude-plugin/plugin.json", r#"{"monitors":"./m.json"}"#)],
+                "monitors in plugin.json",
+            ),
+            (
+                vec![f(
+                    "plugins/p/.claude-plugin/plugin.json",
+                    r#"{"experimental":{"monitors":[]}}"#,
+                )],
+                "experimental.monitors in plugin.json",
+            ),
+            (
+                vec![f("plugins/p/.claude-plugin/plugin.json", r#"{"binaries":{}}"#)],
+                "binaries in plugin.json",
+            ),
+            (
+                vec![f(
+                    "plugins/p/.claude-plugin/plugin.json",
+                    r#"{"settings":{"subagentStatusLine":{}}}"#,
+                )],
+                "settings.subagentStatusLine in plugin.json",
+            ),
         ] {
             let why = runs_code(base, &files);
             assert!(why.iter().any(|w| w.contains(want)), "{want}: {why:?}");
@@ -1118,6 +1148,20 @@ mod tests {
             runs_code(base, &[f("plugins/p/x/hooks/hooks.json", "{}")]).is_empty(),
             "nested is not loaded"
         );
+        // 只有同樣會被載入的位置才算；一般 skill 的 bin/ 不在 PATH 上，有 plugin.json 的 skill 是 plugin。同樣的原因只列一次
+        for rel in [
+            "plugins/p/x/bin/git",
+            "plugins/p/x/monitors/monitors.json",
+            "plugins/p/x/settings.json",
+        ] {
+            assert!(runs_code(base, &[f(rel, "{}")]).is_empty(), "{rel}");
+        }
+        assert!(runs_code(base, &[f("plugins/p/settings.json", r#"{"agent":"a"}"#)]).is_empty());
+        let skill = [f("skills/a/bin/x", "x"), f("skills/a/bin/y", "y")];
+        assert!(runs_code("skills/a", &skill).is_empty());
+        let mut packed = skill.to_vec();
+        packed.push(f("skills/a/.Claude-Plugin/plugin.json", "{}"));
+        assert_eq!(runs_code("skills/a", &packed), ["commands added to PATH (bin/)"]);
         assert_eq!(runs_code("hooks/check.sh", &[]), ["a hook script"]);
         assert!(runs_code("skills/a", &[f("skills/a/SKILL.md", "x")]).is_empty());
         // frontmatter 的 hooks、mcpServers (skill、subagent、command、單一檔案)：大小寫、引號、BOM、沒結尾都算
@@ -1166,6 +1210,8 @@ mod tests {
             "plugins/p/Hooks/hooks.json",
             "plugins/p/.MCP.json",
             "plugins/p/.Lsp.JSON",
+            "plugins/p/Monitors/Monitors.json",
+            "plugins/p/Bin/git",
         ] {
             assert!(!runs_code("plugins/p", &[f(rel, "{}")]).is_empty(), "{rel}");
         }
