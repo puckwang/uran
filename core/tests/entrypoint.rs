@@ -102,6 +102,43 @@ fn custom_ignore_files_never_stop_the_container() {
     assert_eq!(err.matches("warn: cannot write").count(), 2, "{err}");
 }
 
+/// agent home 的 `.cache`、`.nuget`、`.claude.json`、`.gitconfig.lock` 壞掉 (懸空的 symlink、檔案、目錄)：只警告，照常啟動，
+/// git 的設定照樣寫入
+#[test]
+fn broken_agent_home_paths_never_stop_the_container() {
+    use std::os::unix::fs::symlink;
+    let gone = "/nonexistent-uran/x";
+    type Break = fn(&Path, &str);
+    let cases: [(&str, &str, Break); 6] = [
+        (".cache", "cannot lock", |p, g| symlink(g, p).unwrap()),
+        (".cache", "cannot lock", |p, _| std::fs::write(p, "x").unwrap()),
+        (".nuget", "NuGet.Config", |p, g| symlink(g, p).unwrap()),
+        (".nuget", "NuGet.Config", |p, _| std::fs::write(p, "x").unwrap()),
+        (".claude.json", "cannot write ~/.claude.json", |p, _| {
+            std::fs::create_dir(p).unwrap()
+        }),
+        (".gitconfig.lock", "cannot remove", |p, _| {
+            std::fs::create_dir(p).unwrap()
+        }),
+    ];
+    for (name, want, broken) in cases {
+        let t = home();
+        let path = t.path().join(name);
+        if name == ".nuget" {
+            std::fs::remove_dir_all(&path).unwrap();
+        }
+        broken(&path, gone);
+        let o = start(t.path()).wait_with_output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success(), "{name}: {err}");
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "ok\n", "{name}");
+        assert!(err.contains(want), "{name}: {err}");
+        if name != ".gitconfig.lock" {
+            assert_eq!(git_config(t.path(), "credential.helper"), ["env"], "{name}");
+        }
+    }
+}
+
 #[test]
 fn a_stale_gitconfig_lock_is_removed() {
     let t = home();

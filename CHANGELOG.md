@@ -411,6 +411,7 @@
 - Bash 規則補上會漏掉的寫法：`git -c remote.*.push`、`mirror`、`url.*.insteadOf` 等改變 push 的設定，`git fetch --upload-pack` 等選項內的指令，`cd /proc/self` 後讀 `environ`；定義 `alias`、`hash -p`、`git -c include.path` 改為詢問
 - 改套件來源的規則加上 `UV_EXTRA_INDEX_URL` 與指向網址的 `--find-links` (含環境變數)
 - 加入含背景 monitor、`bin/`、hook module 或狀態列指令的 plugin 時，也標示會執行程式並要求輸入來源的 repo
+- agent home 的 `~/.cache`、`~/.nuget`、`~/.claude.json` 壞掉 (例如懸空的 symlink) 時，agent 容器不再起不來
 - Agent 提問獲准後，其他核准被拒絕或逾期時，GitLab 的 label 不再停在 `agent::awaiting-approval`
 
 ## [0.5.0] - 2026-12-22

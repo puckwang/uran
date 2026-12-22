@@ -14,22 +14,25 @@ if [[ -z "${GITHUB_TOKEN:-}" ]]; then
   echo "[entrypoint] warn: GITHUB_TOKEN is unset; private repos on github.com will fail (github.com also needs to be in the egress allowlist)" >&2
 fi
 
+# agent home 由所有 Environment 共用、agent 可寫：以下每一步失敗都只警告，壞掉的檔案或 symlink 不讓全部的容器起不來
+
 # 首次啟動略過互動式 onboarding (無人看守模式需要)
 if [[ ! -f "$HOME/.claude.json" ]]; then
-  echo '{"hasCompletedOnboarding":true}' > "$HOME/.claude.json"
+  { echo '{"hasCompletedOnboarding":true}' > "$HOME/.claude.json"; } 2>/dev/null ||
+    echo "[entrypoint] warn: cannot write ~/.claude.json" >&2
 fi
 
 # agent home 由所有 Environment 的容器共用：以下的設定以 flock 依序寫 (同時啟動時 `git config` 會因 ~/.gitconfig.lock 失敗)。
 # 開不了或等不到鎖時照樣往下
-mkdir -p "$HOME/.cache"
-{ exec 9>>"$HOME/.cache/uran-entrypoint.lock"; } 2>/dev/null && flock -w 60 9 ||
+mkdir -p "$HOME/.cache" 2>/dev/null &&
+  { exec 9>>"$HOME/.cache/uran-entrypoint.lock"; } 2>/dev/null && flock -w 60 9 ||
   echo "[entrypoint] warn: cannot lock ~/.cache/uran-entrypoint.lock" >&2
 # 容器在 `git config` 途中被結束會留下鎖檔，之後每次都失敗：`git config` 只持有一瞬間，等 2 秒仍在就是殘留的
 for _ in {1..20}; do
   [[ -e "$HOME/.gitconfig.lock" ]] || break
   sleep 0.1
 done
-rm -f -- "$HOME/.gitconfig.lock"
+rm -f -- "$HOME/.gitconfig.lock" 2>/dev/null || echo "[entrypoint] warn: cannot remove ~/.gitconfig.lock" >&2
 
 # 語法錯誤的 git 設定檔 (agent 可改) 會讓每個 `git config` 都失敗：改名保留後重建
 for f in "$HOME/.gitconfig" "$HOME/.config/git/config"; do
@@ -104,11 +107,11 @@ fi
 nuget_dir="$HOME/.nuget/NuGet"
 # 舊版的設定 (http://portia:8080) 換成新的 (HTTPS)；使用者自己改過的其他設定不動
 if [[ -f "$nuget_dir/NuGet.Config" ]] && grep -q 'http://portia:8080' "$nuget_dir/NuGet.Config"; then
-  rm -f "$nuget_dir/NuGet.Config"
+  rm -f "$nuget_dir/NuGet.Config" 2>/dev/null || true
 fi
 if [[ ! -f "$nuget_dir/NuGet.Config" ]]; then
-  mkdir -p "$nuget_dir"
-  cp /opt/uran/nuget.config "$nuget_dir/NuGet.Config"
+  { mkdir -p "$nuget_dir" && cp /opt/uran/nuget.config "$nuget_dir/NuGet.Config"; } 2>/dev/null ||
+    echo "[entrypoint] warn: cannot write ~/.nuget/NuGet/NuGet.Config; NuGet restores will not use portia" >&2
 fi
 
 # 放開鎖 (不讓 CMD 繼承)
