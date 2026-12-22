@@ -66,6 +66,7 @@
     - 沒有設定的名稱自動建立 Agent
     - 稽核 `agents` `set`
 - `uran agent <名稱> --modes <模式,…>`：設定 Agent 的[工作模式](../web/modes.md) ([`modes`](../configuration.md#agents名稱))：`chat`、`coordinate`、`tasks`
+    - 取代整個清單：要列出想保留的模式，例如已開指揮時加開任務佇列為 `--modes coordinate,tasks`
     - `chat` 一律開，可寫可不寫；`--modes chat` 為只有對話
     - 稽核 `agents` `set`，開了新的模式時記 `loosening`
 - `uran agent <名稱> --coordinate <Agent,…|*>`：設定開了指揮時可指揮的其他 Agent ([`coordinates`](../configuration.md#agents名稱))

@@ -459,9 +459,18 @@ pub fn prepare(ctx: &Context) -> Result<PathBuf> {
     Ok(workspace)
 }
 
+/// `uran agent` 省略名稱時的 Agent：`main`；沒有 `main` 而有 `default` (`uran start` 自動建立的) 時用它，不另外建立
+fn default_name(cfg: &crate::config::Config) -> &'static str {
+    if !cfg.agents.contains_key(DEFAULT_NAME) && cfg.agents.contains_key(DEFAULT_AGENT) {
+        DEFAULT_AGENT
+    } else {
+        DEFAULT_NAME
+    }
+}
+
 /// `uran agent [name] [--shell] [-- args]`。沒有設定的名稱自動建立 Agent (Default Environment、預設的 Tool 權限)。
 pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]) -> Result<ExitCode> {
-    let name = parse_name(name.unwrap_or(DEFAULT_NAME))?.to_string();
+    let name = parse_name(name.unwrap_or(default_name(&ctx.cfg)))?.to_string();
     // 手動修改的 agent.apt_packages：在存檔、建立資料夾、偵測容器引擎之前拒絕
     ctx.cfg.agent.apt_packages_arg()?;
     ensure_agent(ctx, &name)?;
@@ -486,7 +495,8 @@ pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]
         &session_label(SessionKind::Agent, &name, &sid, &env, None),
     )?;
     drop(lock);
-    let interactive = std::io::stdin().is_terminal();
+    // 輸出導到檔案或 pipe 時不配置 TTY：pty 會把 stderr 混進 stdout，並把換行改成 CRLF
+    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     // 使用者自己開的 session：設定的語言全部載入 (含會執行 repo 程式的 C#)
     let lsp = ctx.cfg.agent.lsp_languages(true);
     let plugins = services::container_plugins(ctx, &env);
@@ -1945,6 +1955,31 @@ mod tests {
         std::fs::write(state.join("settings.json"), "x").unwrap();
         assert!(!ensure_mountpoint(&state.join("settings.json"), false).unwrap());
         assert_eq!(std::fs::read_to_string(state.join("settings.json")).unwrap(), "x");
+    }
+
+    /// 省略名稱：`main`；只有 `default` (自動建立的) 時用它，不多建立一個
+    #[test]
+    fn the_default_name_prefers_an_existing_agent() {
+        let mut cfg = crate::config::Config::default();
+        assert_eq!(super::default_name(&cfg), "main");
+        assert!(super::add_default_agent(&mut cfg));
+        assert_eq!(super::default_name(&cfg), "default");
+        cfg.agents.insert("main".into(), Default::default());
+        assert_eq!(super::default_name(&cfg), "main");
+    }
+
+    /// daemon 重啟會中斷的回合：任務與對話 (含 Thread) 都算，`uran agent` 的 session 不算
+    #[test]
+    fn chat_turns_count_as_turns() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sessions");
+        std::fs::create_dir(&dir).unwrap();
+        let record = dir.join(std::process::id().to_string());
+        for (kind, turns) in [(SessionKind::Agent, 0), (SessionKind::Chat, 1), (SessionKind::Auto, 1)] {
+            let label = session_label(kind, "main", "0123456789abcdef", "default", None);
+            std::fs::write(&record, label).unwrap();
+            assert_eq!(super::live_turns(tmp.path()), turns, "{kind:?}");
+        }
     }
 
     #[test]

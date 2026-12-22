@@ -5,19 +5,20 @@
 ## `uran agent`
 
 ```
-uran agent                         # agent「main」，工作目錄 <workspace>/main/
+uran agent                         # agent「main」，工作目錄 <workspace>/main/ (沒有 main 而有 default 時為 default)
 uran agent reviewer                # 另一個 agent，工作目錄 <workspace>/reviewer/
 uran agent reviewer -- -p "修 bug"  # `--` 之後的參數原樣交給 claude
 uran agent --shell                 # bash (不讀 agent 可寫的 ~/.bashrc)
 ```
 
 - **名稱**：小寫英數與 `-`，英文字母開頭，最長 32 字元
-    - 預設 `main`
+    - 省略時為 `main`；沒有 `main` 而有 `default` (`uran start` 自動建立的) 時用 `default`，兩者都沒有時建立 `main`
     - 沒有設定的名稱自動建立，印出 `created agent <名稱>`
     - 預設：Default Environment
 - **session**：每次在 Agent 所屬 Environment 的容器開新的 session
     - 可同時開多個
     - 容器沒在執行時先啟動，例如閒置停止
+    - stdin 或 stdout 不是終端機時 (例如 `-- -p "…" > out.md`、`| jq`) 不配置 TTY：stderr 不混進輸出，換行不變
 - **Tool 權限**：claude 一律帶 Agent 的 [Tool 權限](../claude-settings.md)與[已加入的 plugin](claude.md#uran-claude)
     - `--shell` 不帶
 - **workspace**：掛在 `/workspace`，見[檢查規則](../architecture.md#安裝與資料)

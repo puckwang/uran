@@ -33,7 +33,7 @@ pub enum Command {
     Down,
     /// 在 agent 容器內開一個 session (claude)；每個名稱有自己的資料夾 `<workspace>/<name>/` (預設 `~/uran-workspace`)
     Agent {
-        /// agent 名稱 (小寫英數與 `-`，英文字母開頭)；省略時為 `main`
+        /// agent 名稱 (小寫英數與 `-`，英文字母開頭)；省略時為 `main` (沒有 `main` 而有 `default` 時為 `default`)
         name: Option<String>,
         /// 開 bash 而不是 claude
         #[arg(long)]
@@ -244,7 +244,12 @@ pub enum TaskCmd {
         all: bool,
     },
     /// 回答提問：任務重新排隊給提問的 agent
-    Answer { id: i64, text: String },
+    Answer {
+        /// 提問的編號 (不是任務的編號；`uran task questions` 列出的 `question N`)
+        #[arg(value_name = "QUESTION_ID")]
+        id: i64,
+        text: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]

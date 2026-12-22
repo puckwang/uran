@@ -11,7 +11,7 @@ uran task add "改 README" --agent docs < note.md   # 指定給 Agent
 uran task add --mr team/app!12 --agent amend < review.md   # 把 MR 指定給 Agent (例如依 review 修改)
 uran task add --issue team/app#7 < /dev/null                # 由 Issue 建立任務，不指定 Agent
 uran task questions                        # agent 的提問 (ask_human)；--all 含已回答
-uran task answer 4 "用 PostgreSQL"          # 回答：任務重新排隊給提問的 agent
+uran task answer 4 "用 PostgreSQL"          # 回答提問 4 (提問的編號，不是任務的)：任務重新排隊給提問的 agent
 uran task show 3                           # 內文、結果與最近 100 筆事件
 uran task cancel 3
 uran task requeue 3                        # 失敗或取消的任務送回佇列
@@ -26,7 +26,7 @@ uran task requeue 3                        # 失敗或取消的任務送回佇�
     - 未指派的只有開了[任務佇列](../tasks.md#任務佇列)的 agent 能 claim，再依 `claim` 權限 ([GitLab 設定](../gitlab/configuration.md))：允許直接 claim (不受信任的任務除外)，詢問時第一次回傳 `pending_approval`，核准動作 `claim`，綁定任務與 agent，拒絕時錯誤
     - 指定給別的 agent 的任務不能 claim，`list_tasks` 也不列出
     - 設定讀不到時未指派的任務一律不能 claim
-- `--agent`：指定給 Agent，要已設定且開了[任務佇列](../tasks.md#任務佇列) (`uran agent <名稱> --modes tasks`)
+- `--agent`：指定給 Agent，要已設定且開了[任務佇列](../tasks.md#任務佇列) (`uran agent <名稱> --modes coordinate,tasks`；`--modes` 取代整個清單，要列出想保留的模式)
     - 只有它能 claim
 - `--mr <專案>!<iid>`、`--issue <專案>#<iid>`：由既有的 MR 或 Issue 建立任務
     - 觸發關閉時用這個補建
@@ -39,6 +39,7 @@ uran task requeue 3                        # 失敗或取消的任務送回佇�
     - 不符時關閉並寫明原因；GitLab 暫時讀不到 (斷線、逾時、限流、5xx) 時每 30 秒重試，約 30 分鐘後才關閉，並在 WebUI 通知
     - 同一個 MR 已有進行中的任務時拒絕
 - `questions`、`answer`：agent 以 `ask_human` 提問時，任務回到 `queued`，等回答後只交給它
+    - `answer` 的編號是 `questions` 列出的 `question N`，不是任務的編號
     - 回答 ≤ 4000 字元，只能回答一次
     - 取消或結束的任務不能回答
     - WebUI 任務頁也可回答
