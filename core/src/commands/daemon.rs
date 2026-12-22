@@ -952,16 +952,16 @@ fn thread_target(env: &Env, t: &super::threads::Target) -> Result<super::threads
     let ready = || {
         env.gitlab()
             .require(env.gitlab().handles(t.kind), kind_switch(t.kind))?;
-        env.terms().check_new()
+        env.terms().check_new()?;
+        oberon_link(env)
     };
-    ready()?;
-    let link = oberon_link(env)?;
+    let link = ready()?;
     let m = if t.kind == "issue" {
         issue_info(env, link, &t.project, t.iid)?
     } else {
         mr_info(env, link, &t.project, t.iid)?
     };
-    // 等 GitLab 的期間設定可能已收緊 (範圍與信任在讀到之後才判斷)
+    // 等 GitLab 的期間設定可能已收緊 (含關閉 GitLab、改 url；範圍與信任在讀到之後才判斷)
     ready()?;
     // oberon 已檢查，core 再檢查一次 (路徑大小寫不同、排除的群組)
     if !env.gitlab().contains(m.project_id, &m.path) {
@@ -8625,8 +8625,10 @@ mod tests {
     #[test]
     fn thread_targets_recheck_the_settings_after_reading() {
         type Tighten = fn(&mut GitlabConfig);
-        let cases: [Option<Tighten>; 4] = [
+        let cases: [Option<Tighten>; 6] = [
             Some(|_| {}),
+            Some(|g| g.enabled = false),
+            Some(|g| g.url = "https://other.example.com".into()),
             Some(|g| g.allow.review_mr = false),
             Some(|g| g.trigger_users.push("bob".into())),
             None,
