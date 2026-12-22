@@ -10,6 +10,7 @@ import { Btn, Cmd, CmdBar, CmdSep, Confirm, Dot, Empty, Field, GridCount, InfoTi
 import { clean } from "../lib/text";
 import { AUTH_LABEL, authOptions, checkUpstreamForm, credentialHint, EMPTY_UPSTREAM, isPlainHttp, moveName, PUBLIC, publicShadowsPrivate, removeWidens, upstreamBody, upstreamsOf, type UpstreamForm } from "../lib/upkeep";
 import { useAction, useApi } from "../lib/useApi";
+import { useSecret } from "../lib/unsaved";
 
 // ---- 私有 registry ----
 
@@ -72,6 +73,8 @@ export function Registries() {
   const hint = credentialHint(form.ecosystem, form.auth);
   const [errors, setErrors] = useState<Errors>({});
   const [ask, setAsk] = useState<Ask | null>(null);
+  // session 到期時立即清掉憑證 (不留在隱藏的頁面)
+  useSecret(form.credential === "" ? 0 : 1, () => setForm((f) => ({ ...f, credential: "" })), false);
   const list = data ?? [];
   const set = <K extends keyof UpstreamForm>(k: K, v: UpstreamForm[K]) => setForm((f) => ({ ...f, [k]: v }));
 

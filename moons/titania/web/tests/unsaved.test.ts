@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { historyMoves, parseRoute, samePage } from "../src/lib/router";
-import { cancelLeave, confirmLeave, discardUnsaved, holdLeave, setUnsaved, takeDiscarded, unsavedCount } from "../src/lib/unsaved";
+import { cancelLeave, confirmLeave, discardUnsaved, dropSecrets, holdLeave, setSecret, setUnsaved, takeDiscarded, unsavedCount } from "../src/lib/unsaved";
 
 describe("未儲存的修改", () => {
   beforeEach(discardUnsaved);
@@ -18,6 +18,20 @@ describe("未儲存的修改", () => {
     expect(unsavedCount()).toBe(1);
     discardUnsaved();
     expect(holdLeave("#/tasks", () => {})).toBe(false);
+  });
+
+  it("session 到期：秘密類欄位清掉內容並不再算未儲存，其他修改留著", () => {
+    const secret = Symbol();
+    let value = "glpat-secret";
+    setUnsaved(secret, 1);
+    setSecret(secret, () => (value = ""));
+    const dialog = setSecret(Symbol(), () => (value += "!"));
+    dialog();
+    setUnsaved(Symbol(), 2);
+    expect(dropSecrets()).toBe(true);
+    expect(value).toBe("");
+    expect(unsavedCount()).toBe(2);
+    expect(dropSecrets()).toBe(false);
   });
 
   it("確認放棄：清掉未儲存的修改並換頁；取消時不換", () => {

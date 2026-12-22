@@ -1,6 +1,6 @@
 // 未儲存的修改：各編輯元件以 useUnsaved 登記項數；換頁 (lib/router 的 useRoute，含上一頁) 前先確認，關閉或重新整理時由瀏覽器提醒。
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 const counts = new Map<symbol, number>();
 /** 等你確認要不要離開的網址 (hash)；null：沒有 */
@@ -9,6 +9,8 @@ let leaving: string | null = null;
 let proceed: () => void = () => {};
 /** 確認放棄後還沒換頁：換頁時一定重新掛載頁面 (見 [`takeDiscarded`]) */
 let discarded = false;
+/** 秘密類欄位 (Secret、憑證) 的清除函式：session 到期時立即清掉，不等重新登入 */
+const secrets = new Map<symbol, () => void>();
 const listeners = new Set<() => void>();
 const notify = () => {
   for (const l of listeners) l();
@@ -74,6 +76,45 @@ export function cancelLeave(): void {
 /** 這個元件目前未儲存的項數 (卸載時清除) */
 export function useUnsaved(count: number): void {
   useEffect(() => setUnsaved(Symbol(), count), [count]);
+}
+
+/** 登記有內容的秘密類欄位；`clear` 清掉 state (受控的輸入框跟著清空)。回傳取消登記 */
+export function setSecret(key: symbol, clear: () => void): () => void {
+  secrets.set(key, clear);
+  return () => {
+    secrets.delete(key);
+  };
+}
+
+/** session 到期：清掉所有秘密類欄位，也不再算未儲存 (頁面不因為它們而留在記憶體)；回傳是否清掉了內容 */
+export function dropSecrets(): boolean {
+  const all = [...secrets];
+  secrets.clear();
+  for (const [key, clear] of all) {
+    counts.delete(key);
+    clear();
+  }
+  if (all.length > 0) notify();
+  return all.length > 0;
+}
+
+/**
+ * 秘密類欄位 (Secret、密碼、憑證)：`count` 為有內容的欄位數，session 到期時呼叫 `clear`。
+ * `unsaved`：算進未儲存的修改 (對話框裡的欄位不算)
+ */
+export function useSecret(count: number, clear: () => void, unsaved = true): void {
+  const latest = useRef(clear);
+  latest.current = clear;
+  useEffect(() => {
+    if (count === 0) return;
+    const key = Symbol();
+    const forget = setSecret(key, () => latest.current());
+    const undo = unsaved ? setUnsaved(key, count) : null;
+    return () => {
+      forget();
+      undo?.();
+    };
+  }, [count, unsaved]);
 }
 
 /** 同 useUnsaved；儲存成功時呼叫回傳的函式：送出的草稿在重新讀取完成前就不算未儲存 */

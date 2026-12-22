@@ -6,10 +6,10 @@ import { clean } from "../lib/text";
 import { checkPassword, checkUsername } from "../lib/validate";
 
 /**
- * session 到期而頁面有未儲存的修改：蓋住整個畫面的登入頁。
+ * session 到期而頁面有未儲存的修改：蓋住整個畫面的登入頁。`dropped`：到期時清掉了輸入中的秘密。
  * 以 modal dialog 開在最上層：頁面上若有開著的對話框，也不會擋住登入；Esc 不關閉
  */
-export function Relogin({ user, onLogin }: { user: string; onLogin: (user: string) => void }) {
+export function Relogin({ user, dropped = false, onLogin }: { user: string; dropped?: boolean; onLogin: (user: string) => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const show = () => {
     const d = ref.current;
@@ -20,7 +20,7 @@ export function Relogin({ user, onLogin }: { user: string; onLogin: (user: strin
   useLayoutEffect(show, []);
   return (
     <dialog ref={ref} className="relogin" aria-label="重新登入" onCancel={(e) => e.preventDefault()} onClose={show}>
-      <Login initialUser={user} note={`登入已到期。以 ${clean(user)} 重新登入後，未儲存的修改還在；換帳號登入時會清除。`} onLogin={onLogin} />
+      <Login initialUser={user} note={`登入已到期。以 ${clean(user)} 重新登入後，未儲存的修改還在${dropped ? " (Secret 與憑證已清除，要重新輸入)" : ""}；換帳號登入時會清除。`} onLogin={onLogin} />
     </dialog>
   );
 }

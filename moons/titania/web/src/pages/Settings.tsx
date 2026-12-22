@@ -22,7 +22,7 @@ import { GITHUB_TOKEN_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/to
 import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, rebaseDraft, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { useTick } from "../lib/stamp";
 import { useTight } from "../lib/viewport";
-import { useUnsaved, useUnsavedDraft } from "../lib/unsaved";
+import { useSecret, useUnsavedDraft } from "../lib/unsaved";
 import { useAction, useApi } from "../lib/useApi";
 import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
 import { QueueAgents, WorkModes } from "./WorkModes";
@@ -1195,7 +1195,8 @@ function Secrets() {
   const save = useAction();
   const count = SECRET_NAMES.filter((n) => draft[n] !== "").length;
   const dirty = count > 0;
-  useUnsaved(count);
+  // session 到期時立即清掉輸入的值 (不留在隱藏的頁面)
+  useSecret(count, () => setDraft(empty));
   // 儲存過的 Secret：agent 容器與 core daemon 在下次 uran start 才拿到新值
   const [startItems, setStartItems] = useState<string[]>([]);
 

@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
+import { onSignedBackIn } from "./session";
 import { olderThan, subscribe } from "./stream";
 
 export interface ApiState<T> {
@@ -44,6 +45,8 @@ export function useApi<T>(path: string | null, opts: ApiOptions = {}): ApiState<
   const shownRef = useRef<string | null>(null);
   /** 畫面上 GET 結果的請求開始時間 (performance.now)：比它早抓的推送不套用 */
   const getAtRef = useRef(-Infinity);
+  /** 上一次讀取因為 session 到期而失敗：重新登入後重讀 */
+  const expired = useRef(false);
 
   useEffect(() => {
     if (pathRef.current !== path) {
@@ -68,12 +71,14 @@ export function useApi<T>(path: string | null, opts: ApiOptions = {}): ApiState<
         setDataAt(at);
         shownRef.current = path;
         getAtRef.current = at;
+        expired.current = false;
         setError(null);
       })
       .catch((e: unknown) => {
         if (ctl.signal.aborted) return;
         // 保留的是別的路徑 (前一頁) 的資料：失敗時不和錯誤一起留在畫面上
         if (shownRef.current !== path) setData(null);
+        expired.current = e instanceof ApiError && (e.status === 401 || e.status === 403);
         setError(e instanceof ApiError ? e.message : "請求失敗");
       })
       .finally(() => {
@@ -84,6 +89,17 @@ export function useApi<T>(path: string | null, opts: ApiOptions = {}): ApiState<
       });
     return () => ctl.abort();
   }, [path, tick, keep, keepKey]);
+
+  useEffect(
+    () =>
+      onSignedBackIn(() => {
+        if (!expired.current) return;
+        expired.current = false;
+        setError(null);
+        reload();
+      }),
+    [reload],
+  );
 
   useEffect(() => {
     if (!live || path === null) return;
