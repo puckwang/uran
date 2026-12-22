@@ -102,7 +102,7 @@ pub fn network(ctx: &mut Context, cmd: NetworkCmd) -> Result<()> {
                 return Ok(());
             }
             list.push(domain.clone());
-            json!({"key": "network", "op": "allow", "value": domain})
+            json!({"key": "network", "op": "allow", "value": domain, "loosening": true})
         }
         NetworkCmd::Remove { domain } => {
             let domain = domain.trim().to_ascii_lowercase();
@@ -209,7 +209,7 @@ pub fn package(ctx: &mut Context, cmd: PackageCmd) -> Result<()> {
                 return Ok(());
             }
             list.push(name.clone());
-            json!({"key": "package", "op": "allow", "ecosystem": ecosystem.name(), "value": name})
+            json!({"key": "package", "op": "allow", "ecosystem": ecosystem.name(), "value": name, "loosening": true})
         }
         PackageCmd::Learn { cmd } => return super::learn::run(ctx, cmd),
         PackageCmd::Upstream { cmd } => return upstream(ctx, cmd),
@@ -275,13 +275,14 @@ pub fn permission(ctx: &mut Context, cmd: PermissionCmd) -> Result<()> {
         }
     }
     cfg.check()?;
-    if permits::loosened(&ctx.cfg, &cfg) && !yes {
+    let loosening = permits::loosened(&ctx.cfg, &cfg);
+    if loosening && !yes {
         return Err(Error::new(format!(
             "{name}: this runs actions without asking you first; add --yes to confirm"
         )));
     }
-    let event =
-        json!({"key": "permissions", "op": if mode.is_some() { "set" } else { "unset" }, "name": name, "value": mode});
+    let event = json!({"key": "permissions", "op": if mode.is_some() { "set" } else { "unset" }, "name": name,
+        "value": mode, "loosening": loosening});
     cfg.save(&ctx.home)?;
     ctx.cfg = cfg;
     audit(ctx, event);
@@ -384,15 +385,19 @@ pub(super) fn set_registry_secret(
     name: &str,
     read: impl FnOnce() -> Result<String>,
 ) -> Result<()> {
-    let _lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 30)?;
-    let cfg = crate::config::Config::load(&ctx.home)?;
-    let up = upstream_with_auth(&cfg, name).ok_or_else(|| {
-        Error::new(format!(
-            "no upstream named {name} needs a credential; see `uran package upstream list`"
-        ))
-    })?;
+    let auth = |cfg: &crate::config::Config| {
+        upstream_with_auth(cfg, name).map(|u| u.auth).ok_or_else(|| {
+            Error::new(format!(
+                "no upstream named {name} needs a credential; see `uran package upstream list`"
+            ))
+        })
+    };
+    // 先讀值再取鎖：等使用者輸入時不擋住其他變更；取得鎖後以當時的設定再檢查一次
+    auth(&crate::config::Config::load_readonly(&ctx.home)?)?;
     let value = read()?;
-    check_credential(up.auth, &value)?;
+    let _lock = lock_only(ctx)?;
+    let cfg = crate::config::Config::load(&ctx.home)?;
+    check_credential(auth(&cfg)?, &value)?;
     crate::secrets::set(&ctx.home, secret, &value)?;
     audit(ctx, json!({"key": "secret", "op": "set", "name": secret}));
     let fresh = Context::with(ctx.home.clone(), cfg);
@@ -451,10 +456,69 @@ fn print_upstreams(cfg: &crate::config::Config) -> Result<()> {
     Ok(())
 }
 
+/// 加入私有上游：名稱重複、設定不合法時拒絕
+fn add_upstream(cfg: &mut crate::config::Config, eco: Ecosystem, up: &registry::Upstream) -> Result<()> {
+    if cfg.package.upstreams.private().any(|u| u.name == up.name) {
+        return Err(Error::new(format!(
+            "{} already exists; remove it first or choose another name",
+            up.name
+        )));
+    }
+    registry::add(cfg.package.upstreams.list_mut(eco)?, up.clone());
+    cfg.check()
+}
+
 /// `uran package upstream`：私有 registry 與順序。憑證不經參數 (從 stdin 讀，存成秘密)。
 fn upstream(ctx: &mut Context, cmd: UpstreamCmd) -> Result<()> {
+    upstream_with(ctx, cmd, super::settings::read_value)
+}
+
+/// 同 [`upstream`]；`read` 讀入名稱對應的憑證
+fn upstream_with(ctx: &mut Context, cmd: UpstreamCmd, read: impl FnOnce(&str) -> Result<String>) -> Result<()> {
     if cmd == UpstreamCmd::List {
         return print_upstreams(&ctx.cfg);
+    }
+    // 先檢查並讀入憑證再取鎖：等使用者輸入時不擋住其他變更；取得鎖後以當時的設定再檢查一次
+    let mut new = None;
+    if let UpstreamCmd::Add {
+        ecosystem,
+        name,
+        url,
+        auth,
+        ca,
+        allow_http,
+        yes,
+    } = &cmd
+    {
+        let url = registry::check_url(*ecosystem, url, *allow_http)?;
+        if !registry::valid_name(name) {
+            return Err(Error::new(format!(
+                "invalid upstream name {name:?} (lowercase letters, digits and -; `public` is reserved)"
+            )));
+        }
+        let up = registry::Upstream {
+            name: name.clone(),
+            url: Some(url.clone()),
+            auth: *auth,
+            allow_http: *allow_http,
+            ca: ca.as_deref().map(read_ca).transpose()?,
+        };
+        add_upstream(&mut ctx.cfg.clone(), *ecosystem, &up)?;
+        if !yes {
+            return Err(Error::new(format!(
+                "portia will connect to {url} and try it before the public registry{}; add --yes to confirm",
+                if *allow_http { " over plain http" } else { "" }
+            )));
+        }
+        let credential = match up.secret() {
+            Some(secret) => {
+                let value = read(&secret)?;
+                check_credential(*auth, &value)?;
+                Some((secret, value))
+            }
+            None => None,
+        };
+        new = Some((up, credential));
     }
     let _lock = lock_and_reload(ctx)?;
     let mut cfg = ctx.cfg.clone();
@@ -462,50 +526,16 @@ fn upstream(ctx: &mut Context, cmd: UpstreamCmd) -> Result<()> {
     let mut drop_secret = None;
     let event = match cmd {
         UpstreamCmd::List => return Ok(()),
-        UpstreamCmd::Add {
-            ecosystem,
-            name,
-            url,
-            auth,
-            ca,
-            allow_http,
-            yes,
-        } => {
-            let url = registry::check_url(ecosystem, &url, allow_http)?;
-            if !registry::valid_name(&name) {
-                return Err(Error::new(format!(
-                    "invalid upstream name {name:?} (lowercase letters, digits and -; `public` is reserved)"
-                )));
-            }
-            if cfg.package.upstreams.private().any(|u| u.name == name) {
-                return Err(Error::new(format!(
-                    "{name} already exists; remove it first or choose another name"
-                )));
-            }
-            let up = registry::Upstream {
-                name: name.clone(),
-                url: Some(url.clone()),
-                auth,
-                allow_http,
-                ca: ca.as_deref().map(read_ca).transpose()?,
-            };
-            let secret = up.secret();
-            registry::add(cfg.package.upstreams.list_mut(ecosystem)?, up);
-            cfg.check()?;
-            if !yes {
-                return Err(Error::new(format!(
-                    "portia will connect to {url} and try it before the public registry{}; add --yes to confirm",
-                    if allow_http { " over plain http" } else { "" }
-                )));
-            }
-            if let Some(secret) = &secret {
-                let value = super::settings::read_value(secret)?;
-                check_credential(auth, &value)?;
-                crate::secrets::set(&ctx.home, secret, &value)?;
+        UpstreamCmd::Add { ecosystem, .. } => {
+            let (up, credential) = new.ok_or_else(|| Error::new("no upstream to add"))?;
+            add_upstream(&mut cfg, ecosystem, &up)?;
+            if let Some((secret, value)) = credential {
+                crate::secrets::set(&ctx.home, &secret, &value)?;
                 audit(ctx, json!({"key": "secret", "op": "set", "name": secret}));
             }
-            json!({"key": "package.upstream", "op": "add", "ecosystem": ecosystem.name(), "name": name,
-                   "url": url, "auth": auth.name(), "allow_http": allow_http, "ca": ca.is_some()})
+            json!({"key": "package.upstream", "op": "add", "ecosystem": ecosystem.name(), "name": up.name,
+                   "url": up.url, "auth": up.auth.name(), "allow_http": up.allow_http, "ca": up.ca.is_some(),
+                   "loosening": true})
         }
         UpstreamCmd::Remove { ecosystem, name, yes } => {
             let list = cfg.package.upstreams.list_mut(ecosystem)?;
@@ -519,7 +549,8 @@ fn upstream(ctx: &mut Context, cmd: UpstreamCmd) -> Result<()> {
             if name != registry::PUBLIC {
                 drop_secret = Some(registry::secret_name(&name));
             }
-            json!({"key": "package.upstream", "op": "remove", "ecosystem": ecosystem.name(), "name": name})
+            json!({"key": "package.upstream", "op": "remove", "ecosystem": ecosystem.name(), "name": name,
+                   "loosening": widens})
         }
         UpstreamCmd::Order { ecosystem, names, yes } => {
             let list = cfg.package.upstreams.list_mut(ecosystem)?;
@@ -531,7 +562,8 @@ fn upstream(ctx: &mut Context, cmd: UpstreamCmd) -> Result<()> {
                 )));
             }
             *list = out;
-            json!({"key": "package.upstream", "op": "order", "ecosystem": ecosystem.name(), "value": names})
+            json!({"key": "package.upstream", "op": "order", "ecosystem": ecosystem.name(), "value": names,
+                   "loosening": widens})
         }
     };
     cfg.save(&ctx.home)?;
@@ -657,5 +689,113 @@ mod tests {
         ] {
             assert!(parse_package(eco, bad).is_err(), "{bad:?}");
         }
+    }
+
+    fn ctx(cfg: crate::config::Config) -> (tempfile::TempDir, Context) {
+        let t = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&t.path().join("u")).unwrap();
+        cfg.save(&home).unwrap();
+        (t, Context::for_test(home, cfg))
+    }
+
+    fn audits(ctx: &Context) -> String {
+        std::fs::read_dir(ctx.path(crate::audit::HOST_DIR))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
+            .collect()
+    }
+
+    /// 等使用者輸入憑證時不持有全域鎖；輸入期間設定改變 (同名的上游已加入、上游已移除) 時拒絕，不留下憑證
+    #[test]
+    fn credentials_are_read_without_the_lock() {
+        let (_t, mut ctx) = ctx(crate::config::Config::default());
+        let root = ctx.home.clone();
+        let free = || drop(Lock::acquire_at(&root.path(lock::START_FILE), "held").unwrap());
+        let add = |name: &str| UpstreamCmd::Add {
+            ecosystem: Ecosystem::Npm,
+            name: name.into(),
+            url: "https://nexus.example.com/repository/npm/".into(),
+            auth: registry::Auth::Bearer,
+            ca: None,
+            allow_http: false,
+            yes: true,
+        };
+        upstream_with(&mut ctx, add("nexus"), |_| {
+            free();
+            Ok("token-12345".into())
+        })
+        .unwrap();
+        set_registry_secret(&ctx, "registry-nexus", "nexus", || {
+            free();
+            Ok("token-67890".into())
+        })
+        .unwrap();
+        assert!(crate::secrets::is_set(&ctx.home, "registry-nexus").unwrap());
+        // 輸入期間別人加了同名的上游
+        let err = upstream_with(&mut ctx, add("late"), |_| {
+            let mut cfg = crate::config::Config::load(&root).unwrap();
+            let mut other = cfg.package.upstreams.private().next().unwrap().clone();
+            other.name = "late".into();
+            add_upstream(&mut cfg, Ecosystem::Npm, &other).unwrap();
+            cfg.save(&root).unwrap();
+            Ok("token-12345".into())
+        })
+        .unwrap_err();
+        assert!(err.0.contains("already exists"), "{err}");
+        assert!(!crate::secrets::is_set(&ctx.home, "registry-late").unwrap());
+        // 輸入期間上游被移除
+        let err = set_registry_secret(&ctx, "registry-late", "late", || {
+            crate::config::Config::default().save(&root).unwrap();
+            Ok("token-12345".into())
+        })
+        .unwrap_err();
+        assert!(err.0.contains("no upstream named"), "{err}");
+        assert!(!crate::secrets::is_set(&ctx.home, "registry-late").unwrap());
+    }
+
+    /// 放寬的變更在稽核記 loosening (CLI 與 WebUI 相同)；收緊的不記
+    #[test]
+    fn loosening_changes_are_marked_in_the_audit() {
+        let (_t, mut ctx) = ctx(crate::config::Config::default());
+        network(
+            &mut ctx,
+            NetworkCmd::Allow {
+                domain: ".example.com".into(),
+                yes: true,
+            },
+        )
+        .unwrap();
+        package(
+            &mut ctx,
+            PackageCmd::Allow {
+                ecosystem: Ecosystem::Npm,
+                name: "react".into(),
+                yes: false,
+            },
+        )
+        .unwrap();
+        let mode = |ctx: &mut Context, mode: &str| {
+            let cmd = PermissionCmd::Set {
+                name: "forward".into(),
+                mode: mode.into(),
+                yes: true,
+            };
+            permission(ctx, cmd).unwrap();
+        };
+        mode(&mut ctx, "silent");
+        let log = audits(&ctx);
+        assert_eq!(log.lines().count(), 3, "{log}");
+        assert!(log.lines().all(|l| l.contains(r#""loosening":true"#)), "{log}");
+        mode(&mut ctx, "ask");
+        network(
+            &mut ctx,
+            NetworkCmd::Remove {
+                domain: ".example.com".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(audits(&ctx).matches(r#""loosening":true"#).count(), 3);
     }
 }

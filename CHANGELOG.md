@@ -211,6 +211,10 @@
 - 權限模式為 `notify`、`silent` 的套件、轉送、轉移核准後立即套用，套用完才回給 Agent，不再馬上安裝卻被擋下
 - 轉移 GitLab 任務後，狀態 label 回到 `agent::queued`
 - 事前審查的回覆已貼出但紀錄寫不進資料庫時，daemon 重新啟動後不再顯示為被拒絕
+- 稽核：允許網域與套件、放寬權限模式、registry 的上游、`uran config migrate` 都記 `loosening`，CLI 與 WebUI 一致
+- 在終端機輸入 registry 憑證時，不再擋住 WebUI 存檔與其他 uran 指令
+- 第一次查 CPU 數失敗後，系統頁與趨勢的 CPU 用量不再一直空白
+- 有 Environment 沒有回應時，轉送頁仍列出其他 Environment 的 port
 
 ## [0.5.0] - 2026-12-22
 

@@ -753,7 +753,10 @@ fn migrate(ctx: &mut Context, yes: bool) -> Result<()> {
     }
     Config::migrate_confirmed(&ctx.home)?;
     ctx.cfg = Config::load(&ctx.home)?;
-    audit(ctx, json!({"op": "migrate", "migration": p.id}));
+    audit(
+        ctx,
+        json!({"op": "migrate", "migration": p.id, "name": p.name, "loosening": true}),
+    );
     // GitLab 等設定改變：daemon 以新的設定重新啟動
     daemon::stop(ctx)?;
     println!("applied {} {}; applies on the next `uran start`", p.id, p.name);

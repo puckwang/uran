@@ -720,7 +720,7 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
             // 稽核寫不進去就不變更；存檔後立即消耗核准 (之後的步驟失敗也不重複套用)
             audit_required(
                 ctx,
-                json!({"key": "package", "op": "allow", "ecosystem": eco.name(), "value": name, "environment": env, "approval": id}),
+                json!({"key": "package", "op": "allow", "ecosystem": eco.name(), "value": name, "environment": env, "approval": id, "loosening": true}),
             )?;
             cfg.save(&ctx.home)?;
             store.use_approval(id)?;

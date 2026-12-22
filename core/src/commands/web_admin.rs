@@ -534,7 +534,7 @@ pub(super) fn learn_apply(ctx: &Context, actor: &Username, a: &LearnApply) -> Op
             cfg,
             actor,
             Service::Portia,
-            json!({"key": "package.learn", "op": "review", "added": added}),
+            json!({"key": "package.learn", "op": "review", "added": added, "loosening": !added.is_empty()}),
             |cfg| {
                 for (e, n) in &picked {
                     let list = policy::allowlist_mut(cfg, *e);
