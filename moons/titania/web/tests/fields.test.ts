@@ -7,7 +7,8 @@ import { approvalOrder, byExpiry } from "../src/pages/Approvals";
 import { ApiError } from "../src/api/client";
 import { amendDraft, batchError, checkAnswer, checkIid, checkProject, eachInOrder, mrRequest, needsHuman } from "../src/pages/Tasks";
 import { buildEnvironment } from "../src/pages/Environments";
-import { agentDirty } from "../src/pages/Agents";
+import { agentBody, agentForm, joinList, mergeAgent, modesForm, type AgentForm } from "../src/lib/agentForm";
+import { parsePermissionMode } from "../src/lib/agentModel";
 import { modeState } from "../src/lib/modes";
 import type { AgentDetail } from "../src/api/types";
 import { forwardable, forwardPeriod, forwardUrl, stopBody } from "../src/lib/forwards";
@@ -141,6 +142,27 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
   } as unknown as AgentDetail;
   const modes = modeState(detail);
   const same = { environment: "web", model: "opus", permission_mode: "plan", modes: { ...modes, picked: ["y", "x"] }, icon: "", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", effort: "", disabled_tools: [] as string[] };
+  /** 表單的值 (同 Agent 頁的欄位) 與伺服器的不同 */
+  const agentDirty = (d: AgentDetail, { modes, disabled_tools, ...x }: typeof same) => {
+    const form: AgentForm = { ...x, model: x.model.trim(), permission_mode: parsePermissionMode(x.permission_mode) ?? "", disabled_tools: joinList(disabled_tools), ...modesForm(modes) };
+    const server = agentForm(d);
+    return (Object.keys(server) as (keyof AgentForm)[]).some((k) => server[k] !== form[k]);
+  };
+  it("Agent 設定：儲存前重讀，沒改過的欄位用別處的新值，兩邊都改過的列為衝突", () => {
+    const base = agentForm(detail);
+    const fresh = { ...detail, model: "sonnet", permission_mode: "auto", coordinates: ["*"], effort: "high" };
+    const mine = mergeAgent({ base, draft: { ...base, icon: "rocket" } }, fresh);
+    expect(mine.clash).toEqual([]);
+    const body = agentBody(fresh, mine.form);
+    expect(body).toMatchObject({ name: "main", model: "sonnet", permission_mode: "auto", coordinates: ["*"], icon: "rocket" });
+    // 沒改過的不送 (舊版 core 不認得)
+    for (const k of ["effort", "modes", "thread_depth", "approves"]) expect(k in body, k).toBe(false);
+    const both = mergeAgent({ base, draft: { ...base, model: "haiku" } }, fresh);
+    expect(both.clash).toEqual(["model"]);
+    expect(agentBody(fresh, both.form)).toMatchObject({ model: "haiku", permission_mode: "auto" });
+    // 改成預設：送 null
+    expect(agentBody(fresh, { ...agentForm(fresh), model: "", effort: "" })).toMatchObject({ model: null, effort: null });
+  });
   it("Agent 設定：與伺服器的值相同時沒有修改", () => {
     expect(agentDirty(detail, same)).toBe(false);
   });

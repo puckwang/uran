@@ -1463,6 +1463,20 @@ div.empty {
   overflow-wrap: anywhere;
 }
 
+.clash {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 12px;
+}
+
+.clash-k {
+  color: var(--dim);
+}
+
+.clash-v {
+  white-space: pre-wrap;
+}
+
 .risk-note {
   display: flex;
   align-items: flex-start;

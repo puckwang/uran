@@ -1,0 +1,127 @@
+// Agent 設定表單的值 (Agent 頁)：每個欄位都是字串、數字或布林，可以逐欄與伺服器比對 (lib/serverDraft)；清單排序後以逗號相接。
+
+import type { AgentDetail } from "../api/types";
+import { parsePermissionMode } from "./agentModel";
+import { BUILTIN_TOOLS } from "./builtinTools";
+import { ALL_AGENTS, approveLabel, coordinatesOf, modeFields, modeState, type ModeState } from "./modes";
+import { conflicts, rebase, type ServerDraft } from "./serverDraft";
+
+/** 空字串一律為預設 */
+export interface AgentForm {
+  environment: string;
+  model: string;
+  permission_mode: string;
+  /** 頭像的圖示；空字串為名稱的第一個字 */
+  icon: string;
+  /** 自動壓縮 (選單的值) */
+  compact: string;
+  /** 自動壓縮的 context 容量 */
+  compact_tokens: string;
+  /** "false" 關閉 1M context */
+  context_1m: string;
+  subagent_model: string;
+  read_gate: string;
+  effort: string;
+  /** 關掉的內建 tool */
+  disabled_tools: string;
+  coordinate: boolean;
+  tasks: boolean;
+  /** 可指揮的 Agent：`*` 為全部，空字串為不行 */
+  coordinates: string;
+  depth: number;
+  parallel: number;
+  approves: string;
+}
+
+const str = (v: number | boolean | string | null | undefined) => (v == null ? "" : String(v));
+export const joinList = (v: readonly string[]) => [...v].sort().join(",");
+export const splitNames = (v: string) => (v === "" ? [] : v.split(","));
+
+/** 模式的狀態 → 表單的欄位 */
+export function modesForm(m: ModeState): Pick<AgentForm, "coordinate" | "tasks" | "coordinates" | "depth" | "parallel" | "approves"> {
+  return { coordinate: m.coordinate, tasks: m.tasks, coordinates: joinList(coordinatesOf(m)), depth: m.depth, parallel: m.parallel, approves: joinList(m.approves) };
+}
+
+/** 表單的欄位 → 模式的狀態 */
+export function formModes(f: AgentForm): ModeState {
+  const picked = splitNames(f.coordinates).filter((n) => n !== ALL_AGENTS);
+  return { coordinate: f.coordinate, tasks: f.tasks, scope: f.coordinates === ALL_AGENTS ? "all" : picked.length > 0 ? "picked" : "none", picked, depth: f.depth, parallel: f.parallel, approves: splitNames(f.approves) };
+}
+
+export function agentForm(d: AgentDetail): AgentForm {
+  return {
+    environment: d.environment,
+    model: d.model ?? "",
+    permission_mode: d.permission_mode ?? "",
+    icon: d.icon ?? "",
+    compact: str(d.compact),
+    compact_tokens: str(d.compact_tokens),
+    context_1m: str(d.context_1m),
+    subagent_model: str(d.subagent_model),
+    read_gate: str(d.read_gate),
+    effort: str(d.effort),
+    disabled_tools: joinList(d.disabled_tools ?? []),
+    ...modesForm(modeState(d)),
+  };
+}
+
+const num = (v: string) => (v === "" ? null : Number(v));
+
+/** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、effort 改過才送 (舊版 core 不認得) */
+export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unknown> {
+  const off = splitNames(f.disabled_tools);
+  return {
+    name: fresh.name,
+    environment: f.environment,
+    model: f.model || null,
+    permission_mode: parsePermissionMode(f.permission_mode),
+    icon: f.icon || null,
+    compact: num(f.compact),
+    compact_tokens: num(f.compact_tokens),
+    context_1m: f.context_1m === "" ? null : f.context_1m === "true",
+    subagent_model: f.subagent_model || null,
+    read_gate: num(f.read_gate),
+    disabled_tools: BUILTIN_TOOLS.filter((t) => off.includes(t)),
+    ...modeFields(modeState(fresh), formModes(f)),
+    ...(f.effort === str(fresh.effort) ? {} : { effort: f.effort || null }),
+  };
+}
+
+/** 存檔前以重讀的內容比對：沒改過的欄位用伺服器的值，兩邊都改過的列為衝突 (值為你的) */
+export function mergeAgent(s: ServerDraft<AgentForm>, fresh: AgentDetail): { form: AgentForm; clash: (keyof AgentForm)[] } {
+  const server = agentForm(fresh);
+  return { form: rebase(s, server).draft, clash: conflicts(s, server) };
+}
+
+const FIELD_LABEL: Record<keyof AgentForm, string> = {
+  environment: "環境",
+  model: "模型",
+  permission_mode: "Permission mode",
+  icon: "頭像",
+  compact: "自動壓縮",
+  compact_tokens: "壓縮的 context 容量",
+  context_1m: "1M context",
+  subagent_model: "Subagent 模型",
+  read_gate: "大檔分段讀",
+  effort: "Effort",
+  disabled_tools: "關掉的內建 tool",
+  coordinate: "指揮",
+  tasks: "任務佇列",
+  coordinates: "可指揮的 Agent",
+  depth: "最多幾層",
+  parallel: "同時執行",
+  approves: "代你核准",
+};
+export const agentFieldLabel = (k: keyof AgentForm): string => FIELD_LABEL[k];
+
+/** 衝突時列出的值 */
+export function agentFieldText(k: keyof AgentForm, f: AgentForm): string {
+  const v = f[k];
+  if (typeof v === "boolean") return v ? "開" : "關";
+  if (k === "coordinates") return v === ALL_AGENTS ? "全部" : v === "" ? "不行" : splitNames(String(v)).join("、");
+  if (k === "approves") return v === "" ? "沒有" : splitNames(String(v)).map(approveLabel).join("、");
+  if (k === "disabled_tools") return v === "" ? "沒有" : splitNames(String(v)).join("、");
+  if (k === "compact") return v === "0" ? "關閉" : v === "" ? "開啟" : String(v);
+  if (k === "context_1m" && v === "false") return "關閉";
+  return v === "" ? "預設" : String(v);
+}

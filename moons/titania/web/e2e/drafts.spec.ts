@@ -48,6 +48,17 @@ test("環境設定：別處改了其他欄位時草稿留著並跟上；改到�
   await page.getByRole("button", { name: "重新整理" }).click();
   await expect(form.getByText("「網域」在你編輯時已在別處改過")).toBeVisible();
   await expect(domains).toHaveValue("mine.example.com");
+  // 儲存前列出兩邊的值，確認後才蓋掉
+  const saves: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/environments/save")) saves.push(r.url());
+  });
+  await form.getByRole("button", { name: "儲存環境設定" }).click();
+  const ask = page.getByRole("dialog", { name: "蓋掉別處的修改" });
+  await expect(ask).toContainText("theirs.example.com");
+  await expect(ask).toContainText("mine.example.com");
+  await ask.getByRole("button", { name: "取消" }).click();
+  expect(saves).toEqual([]);
   await form.getByRole("button", { name: "讀入最新內容" }).click();
   await expect(domains).toHaveValue("theirs.example.com");
   await expect(form.getByText("有未儲存的變更")).toHaveCount(0);

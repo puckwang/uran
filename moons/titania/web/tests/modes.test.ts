@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { AgentDetail } from "../src/api/types";
 import { agentMenu } from "../src/pages/Agents";
-import { baseBody, coordinatesOf, coordinateSummary, DEFAULT_APPROVES, depthHint, loosening, modeFields, modesDirty, modeState, modeTags, type ModeState } from "../src/lib/modes";
+import { baseBody, coordinatesOf, coordinateSummary, DEFAULT_APPROVES, depthHint, loosening, modeFields, modeState, modeTags, type ModeState } from "../src/lib/modes";
+import { modesForm } from "../src/lib/agentForm";
 
 const detail = (patch: Partial<AgentDetail> = {}): AgentDetail =>
   ({
@@ -21,6 +22,9 @@ const detail = (patch: Partial<AgentDetail> = {}): AgentDetail =>
     usage: { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: false },
     ...patch,
   }) as AgentDetail;
+
+/** Agent 頁的表單是否算改過 */
+const modesDirty = (a: ModeState, b: ModeState) => JSON.stringify(modesForm(a)) !== JSON.stringify(modesForm(b));
 
 describe("模式的狀態", () => {
   it("新版 core：依 modes、coordinates (`*` 為全部)、thread_depth、approves", () => {

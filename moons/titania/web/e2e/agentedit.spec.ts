@@ -205,3 +205,98 @@ test("放棄變更後，換頁還沒處理就按上一頁：草稿不留下", as
   await page.getByRole("navigation", { name: "主要" }).getByRole("link", { name: "全部對話" }).click();
   await expect(page.getByRole("dialog")).toContainText("放棄 1 項未儲存的變更？");
 });
+
+/** 別處 (CLI、Agent 自己) 改了 Agent 的設定 */
+async function saveElsewhere(page: Page, patch: Record<string, unknown>) {
+  const status = await page.evaluate(async (p) => {
+    const headers = { "Content-Type": "application/json", "X-Uran-CSRF": localStorage.getItem("uran.csrf")! };
+    const d = (await (await fetch("/api/agents/detail?name=main", { headers })).json()) as Record<string, unknown>;
+    const keys = ["name", "environment", "model", "permission_mode", "coordinates", "icon", "parallel", "compact", "compact_tokens", "context_1m", "subagent_model", "read_gate", "disabled_tools"];
+    const body = { ...Object.fromEntries(keys.map((k) => [k, d[k]])), ...p };
+    return (await fetch("/api/agents/save", { method: "POST", headers, body: JSON.stringify(body) })).status;
+  }, patch);
+  expect(status).toBe(200);
+}
+
+test("Agent 設定：別處改了其他欄位時草稿留著，儲存不蓋掉別處的修改", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/agents/main?section=tools");
+  const form = page.getByRole("form", { name: "Agent 設定" });
+  const tool = form.getByRole("checkbox", { name: "WebFetch" });
+  await tool.check();
+  await saveElsewhere(page, { model: "haiku" });
+  await page.getByRole("button", { name: "重新整理" }).click();
+  await page.getByRole("navigation", { name: "Agent 的區塊" }).getByRole("link", { name: "執行" }).click();
+  const model = form.getByRole("combobox", { name: "模型", exact: true });
+  await expect(model).toContainText("haiku");
+  await expect(form.getByText("有未儲存的變更")).toBeVisible();
+  // 頁面還沒重新整理時別處又改了：儲存前重讀
+  await saveElsewhere(page, { model: "sonnet" });
+  const save = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
+  await form.getByRole("button", { name: "儲存 Agent 設定" }).click();
+  expect((await save).postDataJSON()).toMatchObject({ model: "sonnet", disabled_tools: ["WebFetch"] });
+  await expect(model).toContainText("sonnet");
+  await expect(form.getByText("有未儲存的變更")).toHaveCount(0);
+});
+
+test("Agent 設定：同一個欄位兩邊都改過時先列出兩邊的值，確認後才蓋掉", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/agents/main?section=run");
+  const form = page.getByRole("form", { name: "Agent 設定" });
+  const model = form.getByRole("combobox", { name: "模型", exact: true });
+  await model.click();
+  await page.getByRole("option", { name: "haiku" }).click();
+  await saveElsewhere(page, { model: "sonnet" });
+  const saves: unknown[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/agents/save")) saves.push(r.postDataJSON());
+  });
+  await form.getByRole("button", { name: "儲存 Agent 設定" }).click();
+  const ask = page.getByRole("dialog", { name: "蓋掉別處的修改" });
+  await expect(ask).toContainText("目前的值sonnet你的值haiku");
+  await ask.getByRole("button", { name: "取消" }).click();
+  expect(saves).toEqual([]);
+  await expect(form.getByText("「模型」在你編輯時已在別處改過")).toBeVisible();
+  await expect(model).toContainText("haiku");
+  await form.getByRole("button", { name: "儲存 Agent 設定" }).click();
+  await ask.getByRole("button", { name: "蓋掉並儲存" }).click();
+  await expect(form.getByText("有未儲存的變更")).toHaveCount(0);
+  expect(saves).toHaveLength(1);
+  expect(saves[0]).toMatchObject({ model: "haiku" });
+});
+
+test("改名：有未儲存的修改時在對話框標示會捨棄", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/agents/main?section=claude");
+  await page.getByRole("button", { name: "改名" }).click();
+  const dlg = page.getByRole("dialog", { name: "Agent main 改名" });
+  await expect(dlg.getByRole("button", { name: "改名", exact: true })).toBeVisible();
+  await expect(dlg.getByText("未儲存的變更")).toHaveCount(0);
+  await dlg.getByRole("button", { name: "取消" }).click();
+  await page.getByRole("textbox", { name: "CLAUDE.md" }).fill("# 還沒存");
+  await page.getByRole("button", { name: "改名" }).click();
+  await expect(dlg.getByText("這一頁有 1 項未儲存的變更，改名後會捨棄")).toBeVisible();
+  await expect(dlg.getByRole("button", { name: "放棄變更並改名" })).toBeVisible();
+});
+
+test("新增 Agent：送出中關閉對話框後不換頁，只顯示通知；失敗也看得到", async ({ page, request }) => {
+  await login(page);
+  await page.goto("/#/agents");
+  await request.get("/__e2e/delay?method=POST&path=/api/agents/save&ms=700");
+  const dlg = page.getByRole("dialog", { name: "新增 Agent" });
+  const add = async (name: string) => {
+    await page.getByRole("button", { name: "新增 Agent" }).click();
+    await dlg.getByLabel("名稱", { exact: true }).fill(name);
+    await dlg.getByRole("button", { name: "新增" }).click();
+    await dlg.getByRole("button", { name: "取消" }).click();
+  };
+  await add("late-one");
+  await expect(page.locator("#toasts").getByText("已新增 late-one")).toBeVisible();
+  await expect(page).toHaveURL(/#\/agents$/);
+  await page.route("**/api/agents/save", async (r) => {
+    await new Promise((ok) => setTimeout(ok, 500));
+    await r.fulfill({ status: 409, json: { error: "too many agents" } });
+  });
+  await add("late-two");
+  await expect(page.locator("#toasts").getByRole("alert")).toContainText("新增 Agent：數量超過上限");
+});

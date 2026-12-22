@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
 import { checkName, liveName, NAME_MAX, NAME_RULE } from "../lib/fields";
 import { errorText } from "../lib/coreText";
+import { useLeaving } from "../lib/unsaved";
 import { useBusy, useLeft } from "../lib/useApi";
 import { Btn, Dialog, Field, InlineError, MessageBar, RiskNote, type Fact } from "./ui";
 
@@ -11,6 +12,8 @@ export function RenameDialog({ open, kind, name, path, facts, onClose, onRenamed
   const [to, setTo] = useState("");
   const [errors, setErrors] = useState<{ to?: string | null; form?: string | null }>({});
   const { busy, run } = useBusy();
+  // 改名後換到新名稱的頁面：這一頁未儲存的修改不會留下
+  const { count } = useLeaving();
   // 送出中關閉對話框後才失敗：顯示在頁面的訊息列
   const [late, setLate] = useState<string | null>(null);
   const { leave, mark } = useLeft();
@@ -49,11 +52,12 @@ export function RenameDialog({ open, kind, name, path, facts, onClose, onRenamed
               <input id="rename-to" name="to" className="mono" value={to} maxLength={NAME_MAX} onChange={(e) => setTo(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
             </Field>
             <RiskNote tone="plain" headline={`閒置時才能改名；改名後 ${kind} 的資料跟著搬移。`} facts={facts} />
+            {count > 0 && <InlineError error={`這一頁有 ${count} 項未儲存的變更，改名後會捨棄。要保留時先取消並儲存。`} />}
             <InlineError error={errors.form ?? null} />
           </div>
           <div className="dialog-f">
-            <Btn type="submit" primary busy={busy}>
-              改名
+            <Btn type="submit" primary={count === 0} className={count > 0 ? "danger" : undefined} busy={busy}>
+              {count > 0 ? "放棄變更並改名" : "改名"}
             </Btn>
             <Btn onClick={close}>取消</Btn>
           </div>

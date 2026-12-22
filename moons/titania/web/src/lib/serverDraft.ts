@@ -54,6 +54,7 @@ export function useServerDraft<T extends object>(server: T, at: number) {
   const dirty = keysOf(current).some((k) => s.draft[k] !== current[k]);
   useUnsaved(dirty ? 1 : 0);
   return {
+    base: s.base,
     draft: s.draft,
     dirty,
     conflicts: fresh ? conflicts(s, server) : [],
