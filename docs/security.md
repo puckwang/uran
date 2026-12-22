@@ -310,14 +310,14 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 經 Bash 執行，不由 core 代為執行；`--` 之後的指令由 Bash 規則的解析 hook 拆開比對同一份規則 (Claude Code 自己的字串比對看不到)，`uran-bg start` 另列一條規則：預設執行並通知，可在「設定 → 權限」改成詢問或拒絕
 - **Bash 規則的指令解析**：Claude Code 以字串比對 `Bash(...)` 規則，managed 的 PreToolUse hook (`hooks/bash-rules.py`) 另把指令拆開再比對同一份 deny、ask 規則
     - 依 bash 的語法拆開 `;`、`&&`、`|`、換行、`$(...)`、反引號、`<(...)`，去掉引號、路徑與包裝指令 (`sh -c`、`env`、`timeout`、`xargs`、`eval`、`script`、`taskset`、`uran-bg start`、`find` 的每個 `-exec` 等)；子指令前的全域選項 (`git -C`、`npm --silent`、`cargo +stable` 等) 去掉後再比對一次；`git push`、`reset`、`clean` 的選項換成固定寫法 (合併的短選項、縮寫、順序) 再比對一次；npm 子指令的縮寫與別名 (`publis`、`add-user`、`set`) 還原後再比對一次
-    - `curl -sd`、`--upload-f`、`pip install -iURL` 等合併、縮寫的選項，與 `git remote -v add`、`npm config -g set` 等第二層子指令前的選項也換成規則的寫法；`python -m pip`、`python -m twine`、`uv run`、`uvx`、`corepack`、`yarn npm` 視為它們執行的指令
-    - 改套件來源的寫法換成規則的寫法：`npx`、`pnpx`、`npm exec` 的 `--registry`，`dotnet` 各子指令的 `--source`、`--add-source`、`--configfile` 與 `-p:RestoreSources=`，`--userconfig`、`uv --config-file`，大小寫混合的 `npm_config_*`
-    - 不帶指令的 `env -0`、`export -p`、`declare -x`、`set` 視為 `env`；`/proc/<pid>/environ` 含萬用字元與大括號展開也比對
+    - `curl -sd`、`--upload-f`、`pip install -iURL` 等合併、縮寫的選項，與 `git remote -v add`、`npm config -g set` 等第二層子指令前的選項也換成規則的寫法；`git -c` 改變 push 的目標或內容 (`remote.*.push`、`mirror`、`pushurl`、`url.*.insteadOf` 等) 時換成 `git push` 參數的寫法；`python -m pip`、`python -m twine`、`uv run`、`uvx`、`corepack`、`yarn npm` 視為它們執行的指令
+    - 改套件來源的寫法換成規則的寫法：`npx`、`pnpx`、`npm exec` 的 `--registry`，`dotnet` 各子指令的 `--source`、`--add-source`、`--configfile` 與 `-p:RestoreSources=`，`--userconfig`、`uv --config-file`，大小寫混合的 `npm_config_*`；`pip`、`uv` 的 `--find-links` 只擋網址，本機目錄不擋
+    - 不帶指令的 `env -0`、`export -p`、`declare -x`、`set` 視為 `env`；`/proc/<pid>/environ` 含萬用字元與大括號展開也比對，先 `cd` (或 `env -C`) 到 `/proc` 再用相對路徑也算
     - 重導向的目標去掉引號後也比對 (`> .git/'config'`)；`sparse-checkout` 的規則不分大小寫
-    - 參數內的指令字串也檢查：`git submodule foreach`、`filter-branch` 的 `--*-filter`、`difftool -x`、`git -c core.pager=…` 等設定、`npx -c`、`npm exec`、`mapfile -C`、`compgen -C`
+    - 參數內的指令字串也檢查：`git submodule foreach`、`filter-branch` 的 `--*-filter`、`difftool -x`、`git -c core.pager=…` 等設定、`git fetch --upload-pack` 與 `git push --receive-pack` 等遠端指令的選項、`npx -c`、`npm exec`、`mapfile -C`、`compgen -C`
     - 註解、引號內的文字、加引號的 heredoc (`<<'EOF'`) 與算術的 `<<` 不當成指令；沒加引號的 heredoc 只檢查其中的命令替換
-    - 改為詢問：指令名稱或子指令 (`git`、`uran-bg` 等) 來自變數、有規則的子指令用大括號展開 (`git add {a,b}` 這類沒有規則的不問；npm、pip 有涵蓋所有子指令的規則)、`xargs` 補上子指令或有規則的子指令的參數、shell 或 `source` 由 stdin 讀指令、`git -c alias.*`、以 `git --config-env` 設定要執行的指令、`sh -c` 中各 shell 解讀不同的寫法、語法看不懂、包裝過深、指令太長 (heredoc 以外超過 16 KiB)、檢查超過 3 秒、hook 出錯；引號沒有結尾而含規則的指令名稱時也詢問
-    - 擋不住：先寫成腳本檔再執行、其他直譯器 (`python -c` 等) 內呼叫、子指令以外的參數來自變數 (`F=--force; git push origin a $F`)、由環境變數指定的程式 (`GIT_PAGER` 等)、python 無法啟動 (Claude Code 照原本的判斷)
+    - 改為詢問：指令名稱或子指令 (`git`、`uran-bg` 等) 來自變數、有規則的子指令用大括號展開 (`git add {a,b}` 這類沒有規則的不問；npm、pip 有涵蓋所有子指令的規則)、`xargs` 補上子指令或有規則的子指令的參數、shell 或 `source` 由 stdin 讀指令、`git -c alias.*`、`git -c include.path`、以 `git --config-env` 設定要執行的指令或 push 的目標、定義 `alias` (含 `BASH_ALIASES`)、`hash -p`、`sh -c` 中各 shell 解讀不同的寫法、語法看不懂、包裝過深、指令太長 (heredoc 以外超過 16 KiB)、檢查超過 3 秒、hook 出錯；引號沒有結尾而含規則的指令名稱時也詢問
+    - 擋不住：先寫成腳本檔再執行、其他直譯器 (`python -c` 等) 內呼叫、子指令以外的參數來自變數 (`F=--force; git push origin a $F`)、由環境變數指定的程式與 git 設定 (`GIT_PAGER`、`GIT_CONFIG_*` 等)、python 無法啟動 (Claude Code 照原本的判斷)
     - repo 的 `.claude/settings.json` 無法放寬：deny、ask 規則不受其他層的 allow 或 hook 的 allow 影響，也停不掉 managed hook (`disableAllHooks` 只在 managed 層有效)
     - notify 的通知仍以原文比對 (只是通知)
     - 對外連線一樣經 egress 白名單；給使用者看要另以 `request_forward` 申請 (只到主機的 127.0.0.1)
