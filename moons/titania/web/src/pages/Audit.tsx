@@ -175,7 +175,7 @@ function Table({ head, cols, state, empty, children }: { head: ReactNode; cols: 
     <>
     <LoadBar on={loading && !empty} />
     <div className="tablewrap">
-      <table className="grid mono au-table">
+      <table className="grid mono au-table t-cards">
         <thead>
           <tr>{head}</tr>
         </thead>

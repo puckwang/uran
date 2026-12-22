@@ -859,11 +859,7 @@
   white-space: nowrap;
 }
 
-/* 放不下時次要欄位 (Swap、網路、PIDs、Port) 移到服務名稱下方一行；再窄時不畫長條 */
-.sys-wrap {
-  container-type: inline-size;
-}
-
+/* 放不下時次要欄位 (Swap、網路、PIDs、Port) 移到服務名稱下方一行；再窄時不畫長條，最窄時 CPU、RAM 也移下來 */
 .sys-more {
   display: none;
   padding-bottom: 6px;
@@ -872,7 +868,7 @@
   white-space: normal;
 }
 
-@container (max-width: 1290px) {
+@container tw (max-width: 1290px) {
   .sys-grid .sys-opt {
     display: none;
   }
@@ -882,7 +878,7 @@
   }
 }
 
-@container (max-width: 760px) {
+@container tw (max-width: 760px) {
   .sys-grid .ch-bar {
     display: none;
   }
@@ -3755,6 +3751,7 @@ a.ov-plain:hover {
 
 .bd-donelist {
   margin-top: 8px;
+  overflow-x: auto;
 }
 
 /* 卡片底部列的空白撐開 (按鈕與剩餘時間靠右) */
@@ -4873,10 +4870,6 @@ a.ov-plain:hover {
 }
 
 /* 網址讓出寬度 (完整的在 title)，操作一直看得到 */
-.up-wrap {
-  container-type: inline-size;
-}
-
 .grid .up-url {
   width: 100%;
   max-width: 0;
@@ -4886,7 +4879,7 @@ a.ov-plain:hover {
 }
 
 /* 放不下時一筆兩行：名稱與認證、網址與操作 */
-@container (max-width: 760px) {
+@container tw (max-width: 760px) {
   /* 表頭只留有說明的欄 */
   .up-t thead tr {
     display: flex;
@@ -4979,14 +4972,27 @@ a.ov-plain:hover {
   min-width: 200px;
 }
 
-@media (max-width: 1100px) {
+@container tw (max-width: 1240px) {
+  .grid .tk-result {
+    display: none;
+  }
+}
+
+@container tw (max-width: 1030px) {
+  .grid .tk-kind,
+  .grid .tk-created {
+    display: none;
+  }
+}
+
+@container tw (max-width: 860px) {
   .grid .tk-opt {
     display: none;
   }
 }
 
-/* 窄螢幕：只留選取、標題、狀態、Agent (其他在任務面板) */
-@media (max-width: 720px) {
+/* 更窄 (手機、平板、開著任務面板)：只留選取、標題、狀態、Agent (其他在任務面板) */
+@container tw (max-width: 640px) {
   .grid .tk-id,
   .grid .tk-chat {
     display: none;
@@ -4995,7 +5001,7 @@ a.ov-plain:hover {
   .grid th.tk-title,
   .grid td.tk-title {
     min-width: 110px;
-    max-width: 40vw;
+    max-width: 40cqi;
   }
 
   /* 標題最多兩行、狀態的標籤換行：Agent 欄留在畫面內 */
@@ -5014,8 +5020,12 @@ a.ov-plain:hover {
     -webkit-line-clamp: 2;
   }
 
+  .grid td.tk-child a {
+    display: inline;
+  }
+
   .grid td.tk-st {
-    min-width: 72px;
+    min-width: 84px;
     white-space: normal;
   }
 
@@ -5040,18 +5050,18 @@ a.ov-plain:hover {
   border-bottom: 1px solid var(--line2);
 }
 
-/* 窄螢幕：稽核的表格改為卡片列 (時間、來源、事件在第一行，內容在下一行) */
-@media (max-width: 720px) {
-  .au-table thead {
+/* 放不下時改為卡片列 (稽核、log、工作模式)：短欄位在第一行，長的 (wrap-cell、t-full) 在下一行；表頭隱藏，需要時以 data-label 標示 */
+@container tw (max-width: 720px) {
+  .t-cards thead {
     display: none;
   }
 
-  .au-table,
-  .au-table tbody {
+  .t-cards,
+  .t-cards tbody {
     display: block;
   }
 
-  .au-table tbody tr {
+  .t-cards tbody tr {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
@@ -5060,7 +5070,7 @@ a.ov-plain:hover {
     border-bottom: 1px solid var(--line2);
   }
 
-  .grid.au-table td {
+  .grid.t-cards td {
     display: block;
     height: auto;
     padding: 0;
@@ -5069,17 +5079,18 @@ a.ov-plain:hover {
     overflow-wrap: anywhere;
   }
 
-  .grid.au-table td.wrap-cell,
-  .grid.au-table td.empty {
+  .grid.t-cards td.wrap-cell,
+  .grid.t-cards td.t-full,
+  .grid.t-cards td[colspan] {
     flex-basis: 100%;
   }
 
-  .grid.au-table tr.au-day {
+  .grid.t-cards tr.au-day {
     padding: 4px 12px;
     background: var(--surface2);
   }
 
-  .grid.au-table tr.au-day th {
+  .grid.t-cards tr.au-day th {
     display: block;
     height: auto;
     padding: 0;
@@ -5087,11 +5098,103 @@ a.ov-plain:hover {
     background: none;
   }
 
-  .grid.au-table td.au-act {
+  .grid.t-cards td.au-act {
     width: auto;
+    margin-left: auto;
   }
 
-  .grid.au-table td.au-act:empty {
+  .grid.t-cards td.au-act:empty {
+    display: none;
+  }
+
+  .t-cards td[data-label]::before {
+    content: attr(data-label);
+    margin-right: 8px;
+    color: var(--dim);
+  }
+
+  .wm-table.t-cards tbody tr {
+    align-items: center;
+  }
+
+  /* 名稱與連結在第一行，三個模式在下一行 */
+  .t-cards .wm-name {
+    order: -2;
+    flex: 1 0 calc(100% - 100px);
+  }
+
+  .t-cards .wm-link {
+    order: -1;
+  }
+}
+
+/* 主要欄位下方的次要資訊 (同時是 t-more 或 t-more-s) */
+.t-sub {
+  display: block;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+/* 名稱 (Agent)：過長省略 */
+.t-name {
+  display: inline-block;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+@container tw (max-width: 640px) {
+  .t-name {
+    max-width: 110px;
+  }
+}
+
+/* 放不下時隱藏的欄 (t-opt) 與改寫在主要欄位下方的一行 (t-more)；-s 為手機寬度才切換 */
+@container tw (max-width: 720px) {
+  .t-opt {
+    display: none;
+  }
+}
+
+/* 兩行的儲存格留出上下間距 */
+@container tw (max-width: 720px) {
+  .grid td:has(> .t-more) {
+    padding-block: 6px;
+  }
+}
+
+@container tw (min-width: 720.02px) {
+  .t-more {
+    display: none;
+  }
+}
+
+@container tw (max-width: 480px) {
+  .t-opt-s,
+  .grid .sys-col-bar.t-opt-s {
+    display: none;
+  }
+
+  .grid td.t-main {
+    width: 100%;
+    padding-block: 8px;
+  }
+
+  .t-name {
+    max-width: 90px;
+  }
+}
+
+/* 主要欄位 (網域、專案) 換行，動作留在畫面內 */
+.grid td.t-main {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@container tw (min-width: 480.02px) {
+  .t-more-s {
     display: none;
   }
 }
@@ -5326,6 +5429,40 @@ a.ov-plain:hover {
   gap: 8px;
   align-items: center;
   padding: 8px 0;
+}
+
+/* 編號：專案路徑過長時省略前面的群組 */
+.gl-num {
+  display: inline-flex;
+  max-width: 100%;
+}
+
+.gl-num .lnk {
+  min-width: 0;
+}
+
+.gl-path {
+  display: flex;
+  max-width: 240px;
+}
+
+.t-more .gl-path {
+  max-width: 100%;
+}
+
+.gl-path-d,
+.gl-path-n {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.gl-path-d {
+  flex: 0 100 auto;
+}
+
+.gl-path-n {
+  flex: 0 1 auto;
 }
 
 /* 清單的分頁列：左右留白同 .foot */
@@ -5857,6 +5994,8 @@ a.ov-plain:hover {
   font-size: 13px;
 }
 .co-tc-a {
+  flex: 0 1 auto;
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -5874,13 +6013,18 @@ a.ov-plain:hover {
   white-space: nowrap;
 }
 .co-tc-m {
-  flex: 0 1 auto;
+  flex: 0 100 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--mute);
   font-size: 12px;
+}
+/* 狀態不折行，標題至少留一半：長的 Agent 名稱與 model 先省略 */
+.co-tc-h .st {
+  flex: none;
+  white-space: nowrap;
 }
 .co-tc-h .sp {
   flex: 1;
@@ -6432,13 +6576,6 @@ button.co-tc-n:hover {
   gap: 8px;
 }
 
-@container form (max-width: 560px) {
-  .wm-table :is(th, td) {
-    padding-inline: 8px;
-    white-space: normal;
-  }
-}
-
 .wm-link {
   text-align: right;
 }
@@ -6577,7 +6714,7 @@ a.mode-chip:hover {
 
 .tk-src {
   display: inline-block;
-  max-width: 100%;
+  max-width: 140px;
   padding: 0 6px;
   overflow: hidden;
   border: 1px solid var(--line);

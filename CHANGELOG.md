@@ -71,6 +71,11 @@
 - push 的秘密掃描可用 commit 的 `encoding` header (例如 IBM037)、NUL 或自訂 header 繞過：改掃原始 commit 物件，宣告 UTF-8 以外 encoding 的 commit 拒絕
 - push 的秘密掃描不看檔案路徑與新分支名稱：含已設定的秘密時也擋下
 - 指派 reviewer 或 assignee 而 GitLab 沒有照做時 (例如 GitLab Free 只能有一位) 回報錯誤，不再顯示已更新
+- WebUI 的表格在手機與平板 (含開著左側導覽或面板) 不再超出畫面：log、工作模式與稽核改為卡片，GitLab、任務、系統、網路白名單、維護的次要欄位隱藏或移到名稱下方，過長的名稱省略；分段切換的文字不再被裁掉
+- WebUI 總覽的環境側邊欄在系統資料還沒讀到時不再寫「未建立」；容器狀態與 GitLab 操作改為中文
+- WebUI 總覽的待核准不屬於任務時連到核准頁，不再連到不存在的任務 #0
+- WebUI 的網路白名單、立即開始與對話的常見拒絕訊息改為中文，並說明下一步
+- WebUI 的對話框在詢問放棄後馬上再按 Esc，偶爾沒有再問
 - `engine = auto` 時沿用上次啟動的容器引擎，不再因 Podman 後來啟動而在另一個引擎多啟動一份服務；引擎改變時重啟 daemon
 - 升級後的 `uran start`、`uran agent` 不再中斷執行中的 WebUI 對話與 Thread；設定改變而必須中斷時列出回合數
 - WebUI 沒有啟動 (沒有密碼、憑證或 port 被占用) 時 `uran start` 警告原因，修好後再執行就會重試

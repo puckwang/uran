@@ -177,6 +177,18 @@ const SEARCH_MS = 300;
 /** label 篩選的上限 (同 proto 的 1..=10) */
 const MAX_FILTER_LABELS = 10;
 
+/** 專案路徑：放不下時省略前面的群組，最後一段留著 */
+function PathText({ path }: { path: string }) {
+  const p = clean(path);
+  const at = p.lastIndexOf("/") + 1;
+  return (
+    <span className="gl-path">
+      {at > 0 && <span className="gl-path-d">{p.slice(0, at)}</span>}
+      <span className="gl-path-n">{p.slice(at)}</span>
+    </span>
+  );
+}
+
 export function GitLab({ query }: { query: GitLabQuery }) {
   // 相對時間 (更新) 每分鐘前進
   useTick(TICK_MS);
@@ -355,7 +367,7 @@ export function GitLab({ query }: { query: GitLabQuery }) {
                   <input type="checkbox" aria-label="選取這頁可分派的項目" checked={allOnPage} disabled={pickable.length === 0 || (full && !allOnPage)} onChange={(e) => pickPage(e.target.checked)} />
                 </th>
                 <th className="gl-star-h" aria-label="追蹤" />
-                <th>編號</th>
+                <th className="t-opt">編號</th>
                 <th className="gl-title">標題</th>
                 <th className="tk-opt">作者</th>
                 <th>uran</th>
@@ -367,6 +379,15 @@ export function GitLab({ query }: { query: GitLabQuery }) {
               {rows.length === 0 && <Empty cols={8} loading={list.initial} error={failed ? list.error : null} onRetry={list.reload}>{none}</Empty>}
               {rows.map((r) => {
                 const ref = refOf(r);
+                const number = (
+                  <span className="gl-num">
+                    <button type="button" className="lnk" title={`只看這個專案：${clean(r.path)}`} aria-label={clean(r.path)} onClick={() => set({ project: r.project_id })}>
+                      <PathText path={r.path} />
+                    </button>
+                    {r.kind === "mr" ? "!" : "#"}
+                    {r.iid}
+                  </span>
+                );
                 return (
                   <tr key={`${r.kind}${r.project_id}-${r.iid}`} className={sameItem(ref, query.item) ? "picked" : undefined}>
                     <td className="gl-pick">
@@ -375,13 +396,7 @@ export function GitLab({ query }: { query: GitLabQuery }) {
                     <td>
                       <WatchButton r={ref} watched={r.watched} onDone={(m, e) => watched(r, m, e)} />
                     </td>
-                    <td className="mono dim">
-                      <button type="button" className="lnk" title="只看這個專案" onClick={() => set({ project: r.project_id })}>
-                        {clean(r.path)}
-                      </button>
-                      {r.kind === "mr" ? "!" : "#"}
-                      {r.iid}
-                    </td>
+                    <td className="mono dim t-opt">{number}</td>
                     <td className="ellipsis wide gl-title">
                       <a className="lnk" href={href({ page: "gitlab", query: { ...query, item: ref, tab: undefined } })}>
                         {r.draft && <span className="tag">Draft</span>} {clean(r.title)}
@@ -389,6 +404,7 @@ export function GitLab({ query }: { query: GitLabQuery }) {
                       {r.labels.map((l) => (
                         <LabelBtn key={l} name={l} onPick={addLabel} />
                       ))}
+                      <span className="t-more t-sub mono">{number}</span>
                     </td>
                     <td className="tk-opt">
                       <AuthorBtn r={r} onPick={setAuthor} />

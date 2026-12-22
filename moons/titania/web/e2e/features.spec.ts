@@ -376,9 +376,9 @@ test("Mirror：表格 (專案 id、專案、大小、最後 fetch 的本地時�
   await page.goto("/#/settings/mirror");
   const rows = page.locator("table.grid tbody tr");
   await expect(rows).toHaveCount(2);
-  await expect(rows.first().locator("td")).toHaveText(["7", "group/app", "52.3 MiB", /^(剛剛|\d+ (分|小時)前|\d{4}-\d{2}-\d{2})$/, "3", "刪除"]);
+  await expect(rows.first().locator("td")).toHaveText(["7", "group/app", "52.3 MiB", /^(剛剛|\d+ (分|小時)前|\d{4}-\d{2}-\d{2})$/, "3", "刪除"], { useInnerText: true });
   await expect(rows.first().locator("td").nth(3).locator("[title]")).toHaveAttribute("title", /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
-  await expect(rows.nth(1).locator("td")).toHaveText(["12", "—", "900 KiB", "—", "0", "刪除"]);
+  await expect(rows.nth(1).locator("td")).toHaveText(["12", "—", "900 KiB", "—", "0", "刪除"], { useInnerText: true });
   // 有 repo 使用中：停用
   await expect(page.getByRole("button", { name: "刪除 group/app 的 mirror" })).toBeDisabled();
   // 取消不送出；確認後刪除

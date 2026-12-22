@@ -30,8 +30,8 @@ import type {
 } from "../api/types";
 import { Icon, type IconName } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
-import { Btn, Confirm, Dot, Dropdown, Ii, LoadBar, LoadFailed, SearchBox, SkeletonRows, Tip, Txt, useInert, type Tone } from "../components/ui";
-import { actionLabel, firstLines } from "../lib/approvals";
+import { BadText, Btn, Confirm, Dot, Dropdown, Ii, LoadBar, LoadFailed, SearchBox, SkeletonRows, Tip, Txt, useInert, type Tone } from "../components/ui";
+import { actionLabel, approvalTask, firstLines } from "../lib/approvals";
 import {
   compact,
   failureRate,
@@ -60,11 +60,11 @@ import {
   type LogLevel,
 } from "../lib/dashboard";
 import { ago, formatUsd, secondsUntil, usageTip } from "../lib/board";
-import { go, href } from "../lib/router";
+import { APPROVAL_QUERY, go, href, type Route } from "../lib/router";
 import { errorText } from "../lib/coreText";
 import { formatClock, formatMs, parseIso, shortTime } from "../lib/format";
 import { loadPref, savePref } from "../lib/prefs";
-import { agentLabel } from "../lib/labels";
+import { agentLabel, containerLabel } from "../lib/labels";
 import { clean } from "../lib/text";
 import { cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
 import { useApi, type ApiState, type useAction } from "../lib/useApi";
@@ -639,6 +639,12 @@ function ApprovalRows({ rows, s, now, more }: { rows: readonly ApprovalView[]; s
   );
 }
 
+/** 待核准的一列開到哪裡：任務面板；不屬於任務的 (主對話的 push 等) 到核准頁 */
+export function approvalRowLink(taskId: number): Route {
+  const task = approvalTask(taskId);
+  return task === null ? { page: "approvals", filter: APPROVAL_QUERY } : { page: "overview", task };
+}
+
 function ApprovalRow({ a, s, now, paused }: { a: ApprovalView; s: Shared; now: number; paused: boolean }) {
   const waited = waitedMinutes(a.created, now);
   const late = waited !== null && waited >= s.layout.opts.overdueMin;
@@ -646,21 +652,19 @@ function ApprovalRow({ a, s, now, paused }: { a: ApprovalView; s: Shared; now: n
   // 期限到了就不能再核准或拒絕 (伺服器也會拒絕)
   const left = secondsUntil(a.expires, now);
   const expired = left !== null && left <= 0;
-  const openTask = (e: { target: EventTarget }) => {
-    if (e.target instanceof Element && e.target.closest("button")) return;
-    if (a.task_id !== null && a.task_id !== undefined) go({ page: "overview", task: a.task_id });
+  const to = approvalRowLink(a.task_id);
+  const open = (e: { target: EventTarget }) => {
+    // 按鈕與連結自己處理
+    if (e.target instanceof Element && e.target.closest("button, a")) return;
+    go(to);
   };
   return (
     // 整列可點 (滑鼠)；鍵盤與螢幕閱讀器用動作名稱的連結 (列內有按鈕，列本身不做成按鈕)
-    <li className="ov-row" onClick={openTask} data-row={a.id}>
+    <li className="ov-row" onClick={open} data-row={a.id}>
       <span className="ov-model" tabIndex={-1} data-row-focus="">
-        {a.task_id !== null && a.task_id !== undefined ? (
-          <a href={href({ page: "overview", task: a.task_id })} className="ov-row-a">
-            <Txt value={actionLabel(a.action)} />
-          </a>
-        ) : (
+        <a href={href(to)} className="ov-row-a">
           <Txt value={actionLabel(a.action)} />
-        )}
+        </a>
       </span>
       <span className="apt tip" tabIndex={0} data-tip={`${clean(a.agent)} · ${summary}`}>
         <b>
@@ -1235,7 +1239,7 @@ const GITLAB_KIND: Record<string, { label: string; icon: IconName }> = {
 };
 const GITLAB_RESULT: Record<string, string> = { ok: "完成", pending: "待核准", error: "被拒或失敗" };
 /** GitLab tool 的中文名稱 (認不得的照原樣) */
-const GITLAB_OP: Record<string, string> = {
+export const GITLAB_OP: Record<string, string> = {
   push: "push",
   clone: "clone",
   checkout: "checkout",
@@ -1254,6 +1258,10 @@ const GITLAB_OP: Record<string, string> = {
   request_related_mrs: "相關 MR",
   link_repo: "連結 repo",
   search_code: "搜尋程式碼",
+  comment_on: "留言",
+  list_mrs: "MR 清單",
+  list_issues: "Issue 清單",
+  fetch_repo: "更新 mirror",
 };
 
 /** 專案加上 MR (`!`) 或 Issue (`#`) 的編號：依任務的來源 (push、clone 等也帶任務的編號)；來源不明時不加 */
@@ -2005,13 +2013,14 @@ export function AgentBlade({ s, name }: { s: Shared; name: string }) {
 /** 環境的摘要 (側邊欄)：容器、其中的 Agent 與用量 */
 export function EnvBlade({ s, name }: { s: Shared; name: string }) {
   const c = s.sys?.containers.find((x) => x.name === (name === "default" ? "agent" : `agent-env-${name}`));
+  const st = c ? containerLabel(c.state) : null;
   const agents = (s.overview?.agents ?? []).filter((a) => a.environment === name);
   const lock = s.dash?.decoys?.find((d) => d.environment === name);
   return (
     <>
       <dl className="ov-dl">
         <dt>容器</dt>
-        <dd>{lock ? <span className="c-bad">誘餌檔被碰到，已停止並鎖住</span> : c ? <Dot tone={c.state === "running" ? "ok" : "off"}>{clean(c.state)}</Dot> : "未建立"}</dd>
+        <dd>{lock ? <span className="c-bad">誘餌檔被碰到，已停止並鎖住</span> : c && st ? <Dot tone={st.tone}>{st.text}</Dot> : s.sys !== null ? "未建立" : s.errors.includes("系統") ? <BadText>讀取失敗</BadText> : "讀取中…"}</dd>
         <dt>CPU</dt>
         <dd className="num">{c ? formatCpu(c.cpu_x10, s.sys?.cpus) : "—"}</dd>
         <dt>RAM</dt>

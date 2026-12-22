@@ -832,13 +832,13 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
                 </th>
                 <SortTh k="id" label="ID" className="tk-id" sort={sort} onSort={onSort} />
                 <th className="tk-title">標題</th>
-                <th className="tk-opt">類型</th>
+                <th className="tk-opt tk-kind">類型</th>
                 <th className="tk-opt">來源</th>
                 <SortTh k="status" label="狀態" sort={sort} onSort={onSort} />
                 <SortTh k="agent" label="Agent" sort={sort} onSort={onSort} />
                 <th className="tk-chat">對話</th>
-                <th className="tk-opt">結果</th>
-                <SortTh k="created" label="建立時間" className="tk-opt" sort={sort} onSort={onSort} />
+                <th className="tk-opt tk-result">結果</th>
+                <SortTh k="created" label="建立時間" className="tk-opt tk-created" sort={sort} onSort={onSort} />
               </tr>
             </thead>
             <tbody>
@@ -871,9 +871,9 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
                         {clean(t.title)}
                       </a>
                     </td>
-                    <td className="tk-opt">{taskKind(t)}</td>
+                    <td className="tk-opt tk-kind">{taskKind(t)}</td>
                     <td className="tk-opt">
-                      <span className="tk-src">
+                      <span className="tk-src" title={clean(sourceLabel(t, chat))}>
                         <Txt value={sourceLabel(t, chat)} />
                       </span>
                     </td>
@@ -888,7 +888,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
                         </span>
                       )}
                     </td>
-                    <td>{t.agent ? <Txt value={t.agent} /> : t.assignee ? <span className="dim">指派給 {clean(t.assignee)}</span> : <span className="mute">—</span>}</td>
+                    <td>{t.agent ? <Txt className="t-name" value={t.agent} /> : t.assignee ? <span className="dim t-name" title={`指派給 ${clean(t.assignee)}`}>指派給 {clean(t.assignee)}</span> : <span className="mute">—</span>}</td>
                     <td className="tk-chat">
                       {chat ? (
                         <a href={href({ page: "chats", id: chat.id })}>
@@ -903,7 +903,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
                     <td className={t.status === "failed" ? "ellipsis tk-result tk-opt c-bad" : "ellipsis tk-result tk-opt dim"} title={t.result ? clean(t.result) : undefined}>
                       {t.result ? clean(reasonText(t.result.split("\n", 1)[0]!)) : <span className="mute">—</span>}
                     </td>
-                    <td className="dim tk-opt"><When ts={t.created} /></td>
+                    <td className="dim tk-opt tk-created"><When ts={t.created} /></td>
                   </tr>
                 );
               })}
