@@ -4,11 +4,35 @@ import taskRunRs from "../../../../core/src/commands/task_run.rs?raw";
 import threadsRs from "../../../../core/src/commands/threads.rs?raw";
 import webChatsRs from "../../../../core/src/commands/web_chats.rs?raw";
 import mcpRs from "../../../miranda/src/mcp.rs?raw";
-import { errorText, maybeApplied, openTaskOf, isHostPortError, hostEventLabel, noticeText, reasonText, toolLabel } from "../src/lib/coreText";
+import daemonRs from "../../../../core/src/commands/daemon.rs?raw";
+import webAgentsRs from "../../../../core/src/commands/web_agents.rs?raw";
+import { notLoaded } from "../src/pages/Agents";
+import { errorText, maybeApplied, openTaskOf, isHostPortError, hostEventLabel, noticeText, reasonText, resultText, toolLabel } from "../src/lib/coreText";
 import { formatNumber, withDays } from "../src/lib/format";
 import { serviceRole } from "../src/lib/services";
 
 describe("core 的代碼與訊息 → 中文", () => {
+  it("立即開始被拒：不受信任、沒有開任務佇列", () => {
+    expect(webChatsRs).toContain("task {} is untrusted: confirm that you want to start it");
+    expect(errorText("task 16 is untrusted: confirm that you want to start it")).toContain("任務 #16 不受信任");
+    expect(daemonRs).toContain("{agent} has the task queue off; turn it on first (uran agent {agent} --modes …,tasks or the Agent page)");
+    expect(errorText("main has the task queue off; turn it on first (uran agent main --modes …,tasks or the Agent page)")).toBe("main 沒有開任務佇列：先在「設定 → 工作模式」開啟");
+  });
+  it("失敗原因：只翻譯第一行", () => {
+    expect(resultText("task: timed out after 60 minutes")).toBe("逾時 (60 分)");
+    expect(resultText("task: timed out after 60 minutes\nstopped")).toBe("逾時 (60 分)\nstopped");
+    expect(resultText("需要修改：\n- 補測試")).toBe("需要修改：\n- 補測試");
+  });
+  it("Agent 的 CLAUDE.md 沒有讀入：說明不當成內容", () => {
+    expect(webAgentsRs).toContain('"\\u{FFFD} uran: CLAUDE.md is not loaded"');
+    for (const why of ["is locked by a decoy file (uran decoy ack)", "is not running", "could not be checked"]) expect(webAgentsRs).toContain(`"${why}"`);
+    const text = (why: string) => `\uFFFD uran: CLAUDE.md is not loaded: the container of environment web ${why}. It is shown after a session of this agent starts; saving this text is refused.`;
+    expect(notLoaded(text("is not running"))).toBe("環境的容器沒在執行");
+    expect(notLoaded(text("is locked by a decoy file (uran decoy ack)"))).toBe("環境因誘餌檔被碰到而鎖住");
+    expect(notLoaded(text("could not be checked"))).toBe("無法確認環境的容器是否在執行");
+    expect(notLoaded("# CLAUDE.md is not loaded")).toBeNull();
+    expect(notLoaded("")).toBeNull();
+  });
   it("titania 的固定訊息：沒有連線、逾時、太大、登入到期；轉送的主機 port", () => {
     expect(errorText("uran core is not connected")).toContain("沒有連上 uran core");
     expect(errorText("uran core did not answer in time")).toContain("重新整理確認後再試");

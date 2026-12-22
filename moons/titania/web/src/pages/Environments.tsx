@@ -12,6 +12,7 @@ import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Empty, Field, type
 import { checkName, checkRange, LIST_MODES, liveName, modeText, NAME_MAX, NAME_RULE } from "../lib/fields";
 import { ClashConfirm, StaleNote } from "../components/Conflict";
 import { RenameDialog } from "../components/RenameDialog";
+import { wideAdditions } from "../lib/environments";
 import { useFlash, setFlash } from "../lib/flash";
 import { defaultHostPort, FORWARD_MAX, forwardable, forwardedFrom, forwardPeriod, forwardUrl, forwardWait, stopBody } from "../lib/forwards";
 import { envContainerLabel } from "../lib/labels";
@@ -67,6 +68,9 @@ export const draftOf = (e: EnvironmentSave & { memory: string }): EnvDraft => ({
   idle_minutes: String(e.idle_minutes),
   memory: e.memory,
 });
+
+/** 沒有任何項目的清單 (比較的起點) */
+const NEW_LISTS = { domains_mode: "inherit", domains: [], packages_mode: "inherit", npm: [], nuget: [], pypi: [] };
 
 /** 清單：最多 500 項，每項 1..=max bytes、不含隱藏字元 */
 function checkList(items: string[], max: number): string | null {
@@ -481,7 +485,7 @@ export function EnvironmentPage({ name }: { name: string | null }) {
           </div>
         </>
       )}
-      {name === null && <EnvironmentForm key="_new" initial={NEW_ENV} at={0} isNew agents={[]} onReload={list.reload} reloading={false} />}
+      {name === null && <EnvironmentForm key="_new" initial={NEW_ENV} at={0} isNew names={(list.data ?? []).map((e) => e.name)} agents={[]} onReload={list.reload} reloading={false} />}
       {current && (
         <>
           <EnvironmentForm key={current.name} initial={{ ...draftOf(current), memory: "" }} at={list.at} isNew={false} agents={current.agents} onReload={list.reload} reloading={list.refreshing}>
@@ -516,7 +520,7 @@ function fieldText(k: keyof EnvDraft, v: string): string {
 }
 
 /** children：表單下方的其他區塊 (Claude 設定；與表單在同一個捲動區) */
-function EnvironmentForm({ initial, at, isNew, agents, onReload, reloading, children }: { initial: EnvDraft; at: number; isNew: boolean; agents: string[]; onReload: () => void; reloading: boolean; children?: ReactNode }) {
+function EnvironmentForm({ initial, at, isNew, names = [], agents, onReload, reloading, children }: { initial: EnvDraft; at: number; isNew: boolean; /** 新增時：已有的環境 (不能同名，同名會蓋掉它) */ names?: readonly string[]; agents: string[]; onReload: () => void; reloading: boolean; children?: ReactNode }) {
   // 沒改過的欄位跟著伺服器 (即時更新)，改過的保留。CLAUDE.md 在下方的 Claude 設定編輯 (既有的環境不送，initial 為空)
   const form = useServerDraft(initial, at);
   const d = form.draft;
@@ -531,10 +535,22 @@ function EnvironmentForm({ initial, at, isNew, agents, onReload, reloading, chil
   /** 儲存會蓋掉別處的修改：先確認 */
   const [clash, setClash] = useState(false);
   if (clash && form.conflicts.length === 0) setClash(false);
+  /** 放寬的項目：先確認 */
+  const [wider, setWider] = useState<string[] | null>(null);
+  const taken = isNew && names.includes(d.name) ? `已有環境 ${d.name}，請到它的頁面修改` : null;
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const built = buildEnvironment(d);
-    if (!("errors" in built) && form.conflicts.length > 0) setClash(true);
+    if ("errors" in built || taken) setErrors({ ...("errors" in built ? built.errors : {}), ...(taken ? { name: taken } : {}) });
+    else if (form.conflicts.length > 0) setClash(true);
+    else confirmWider();
+  };
+  /** 儲存；有放寬的項目時先確認 */
+  const confirmWider = () => {
+    const [before, after] = [buildEnvironment(initial), buildEnvironment(d)];
+    if ("errors" in after) return setErrors(after.errors);
+    const wide = wideAdditions("errors" in before ? NEW_LISTS : before.env, after.env);
+    if (wide.length > 0) setWider(wide);
     else void send();
   };
   const send = async () => {
@@ -548,8 +564,13 @@ function EnvironmentForm({ initial, at, isNew, agents, onReload, reloading, chil
       try {
         // 既有的環境不送 CLAUDE.md：在下方的 Claude 設定編輯，不以頁面載入時的內容蓋掉
         const { memory, ...rest } = built.env;
-        await api("/api/environments/save", { method: "POST", body: isNew ? { ...rest, memory } : rest });
+        await api("/api/environments/save", { method: "POST", body: isNew ? { ...rest, memory, create: true } : rest });
       } catch (err) {
+        // 清單還沒讀到、或另一個分頁同時建立：core 拒絕同名
+        if (isNew && err instanceof ApiError && err.message === "name: already exists") {
+          setErrors({ name: `已有環境 ${d.name}，請到它的頁面修改` });
+          return;
+        }
         // 欄位的錯誤顯示在欄位下方；其他的在訊息列
         const field = err instanceof ApiError ? err.field : undefined;
         if (field && field in d) {
@@ -610,7 +631,7 @@ function EnvironmentForm({ initial, at, isNew, agents, onReload, reloading, chil
           )}
           {isNew && (
             <Group title="基本">
-              <Field label="名稱" error={errors.name ?? liveName(d.name)} help={NAME_RULE} htmlFor="env-new-name">
+              <Field label="名稱" error={taken ?? errors.name ?? liveName(d.name)} help={NAME_RULE} htmlFor="env-new-name">
                 <input id="env-new-name" name="name" className="mono" value={d.name} maxLength={NAME_MAX} onChange={(e) => set("name")(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
               </Field>
             </Group>
@@ -669,6 +690,20 @@ function EnvironmentForm({ initial, at, isNew, agents, onReload, reloading, chil
         onCancel={() => setClash(false)}
         onConfirm={() => {
           setClash(false);
+          confirmWider();
+        }}
+      />
+      <Confirm
+        message={wider === null ? null : `放寬${isNew ? "新環境" : `環境 ${d.name}`} 可以連線或下載的範圍？`}
+        facts={[
+          ["多了", <Txt className="mono" value={(wider ?? []).join("、")} />],
+          ["稽核", "記為放寬 (loosening)"],
+        ]}
+        title="確認放寬環境"
+        confirmLabel={isNew ? "建立環境" : "儲存"}
+        onCancel={() => setWider(null)}
+        onConfirm={() => {
+          setWider(null);
           void send();
         }}
       />

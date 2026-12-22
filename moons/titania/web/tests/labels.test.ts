@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { containerLabel, isBadOutcome, loginEventText, originText, outcomeText, summaryFields } from "../src/lib/labels";
 import { endAt } from "../src/lib/format";
 import { checkMinutes } from "../src/lib/validate";
-import { blockedByAllowlist, domainCovered, lookalikeDomain, versionOf } from "../src/pages/Audit";
+import { domainCovered } from "../src/lib/environments";
+import { blockedByAllowlist, lookalikeDomain, versionOf } from "../src/pages/Audit";
 import { systemHealth } from "../src/pages/Overview";
 
 describe("稽核的顯示", () => {

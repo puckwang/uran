@@ -70,7 +70,7 @@ import { cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../
 import { useApi, type ApiState, type useAction } from "../lib/useApi";
 import type { Verb } from "../lib/useDecide";
 import { useRowGuard } from "../lib/useRowGuard";
-import { allowFor, hostEventText, IDN_WARNING } from "./Audit";
+import { ALLOW_SCOPE, allowFor, ElsewhereLink, hostEventText, IDN_WARNING, type Allow } from "./Audit";
 import type { ItemRef } from "../lib/gitlab";
 import type { BoardState } from "./BoardWidgets";
 
@@ -1407,7 +1407,8 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
   const records = useApi<RecordPage>("/api/audit/records?kind=hosts&days=1&q=&agent=&page=1&size=100", HEAVY);
   const summary = useApi<AuditSummary>("/api/audit/summary?days=1", HEAVY);
   const network = useApi<NetworkEntry[]>("/api/settings/network", HEAVY);
-  const [ask, setAsk] = useState<{ what: string; send: () => Promise<unknown>; warn?: boolean } | null>(null);
+  const envs = useApi<EnvironmentView[]>("/api/environments", HEAVY);
+  const [ask, setAsk] = useState<Allow | null>(null);
   const [q, setQ] = useState("");
   const [env, setEnv] = useState("");
   const [result, setResult] = useState("");
@@ -1437,7 +1438,7 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
     [entries],
   );
   // 一鍵允許用組內最新一筆，網域與顯示一樣用小寫
-  const allow = (r: HostRow) => allowFor("hosts", { ...entries[r.last]!, name: entries[r.last]!.name.toLowerCase() }, { network: network.data, packages: null });
+  const allow = (r: HostRow) => allowFor("hosts", { ...entries[r.last]!, name: entries[r.last]!.name.toLowerCase() }, { network: network.data, packages: null, env: envs.data?.find((e) => e.name === r.environment) });
   const sum = summary.data;
   return (
     <>
@@ -1462,6 +1463,7 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
             records.reload();
             summary.reload();
             network.reload();
+            envs.reload();
           }}
         >
           <Icon name="refresh" size={14} />
@@ -1533,6 +1535,8 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
                   <td>
                     {a === "done" ? (
                       <span className="dim">已允許</span>
+                    ) : a !== null && typeof a === "object" && "href" in a ? (
+                      <ElsewhereLink to={a} />
                     ) : a !== null && typeof a === "object" ? (
                       <Btn className="sm" disabled={s.action.busy} onClick={() => setAsk(a)}>
                         允許
@@ -1552,7 +1556,7 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
         // 仿冒的網域：警示放最上面 (紅框)，問句與影響範圍在下面
         message={ask === null ? null : ask.warn ? IDN_WARNING : ask.what}
         danger={ask?.warn ?? false}
-        notes={ask === null ? [] : [...(ask.warn ? [ask.what.replace(IDN_WARNING, "")] : []), "加入後所有環境都能連線，並寫一筆稽核。"]}
+        notes={ask === null ? [] : [...(ask.warn ? [ask.what.replace(IDN_WARNING, "")] : []), ALLOW_SCOPE]}
         title="加入網路白名單"
         confirmLabel="允許"
         onCancel={() => setAsk(null)}

@@ -1,7 +1,7 @@
 import { Fragment, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
 import { AddDialog, type Errors } from "../components/AddDialog";
-import { ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigChange, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type LearnReviewView, type NetworkEntry, type PackageEntry, type SecretView, type VersionView } from "../api/types";
+import { ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigChange, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type EnvironmentView, type LearnReviewView, type NetworkEntry, type NetworkRemoved, type PackageEntry, type SecretView, type VersionView } from "../api/types";
 import { Icon } from "../components/Icon";
 import { Callout } from "../components/Callout";
 import { ClashConfirm, type Clash } from "../components/Conflict";
@@ -10,6 +10,7 @@ import { Select } from "../components/Select";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, InlineError, LoadBar, LoadFailed, MessageBar, MinutesDialog, PageTitle, Pager, PlainBtn, SearchBox, SelectField, SortTh, StartHint, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
 import { eachInOrder, partialError } from "../lib/batch";
+import { unaffectedEnvs } from "../lib/environments";
 import { loginEventText, summaryFields } from "../lib/labels";
 import { formatMs, formatTime, query } from "../lib/format";
 import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_APPLY_MAX, LEARN_ECO_OPTIONS, learnKey, learnNotice, overApplyLimit, pickedPackages, toggleVisible, type LearnEco } from "../lib/learn";
@@ -97,6 +98,12 @@ export function checkAllowDomain(domain: string): string | null {
   return checkDomain(domain);
 }
 
+/** 移除後的訊息；`still`：仍被其他項目允許的 (那個項目也一起移除的不列) */
+export function removedText(list: readonly string[], still: readonly (readonly [string, string])[]): string {
+  const left = still.filter(([, by]) => !list.includes(by)).map(([d, by]) => `${d} 仍被 ${by} 允許`);
+  return [`已移除 ${list.length} 個網域`, ...left].join("；");
+}
+
 /** Claude Code 必要的網域 (不能暫停、不能移除；同 core 的 REQUIRED_DOMAINS) */
 const REQUIRED_DOMAINS = ["api.anthropic.com", "platform.claude.com"];
 const PAUSE_HELP = "暫停的網域留在清單上，但 agent 不能連線 (全域白名單；環境自己的網域不受影響)。恢復後再次允許。";
@@ -131,11 +138,19 @@ function Network() {
   };
 
   const remove = async (list: string[]) => {
+    /** 移除後仍被其他項目 (含子網域) 允許的 */
+    const still: [string, string][] = [];
     const ok = await action.run(async () => {
-      const r = await eachInOrder(list, (d) => api("/api/settings/network/remove", { method: "POST", body: { domain: d } }));
+      const r = await eachInOrder(list, async (d) => {
+        const { covered_by: by } = await api<NetworkRemoved>("/api/settings/network/remove", { method: "POST", body: { domain: d } });
+        if (by) still.push([d, by]);
+      });
       if (r.failed) throw new ApiError(0, partialError("移除", "網域", r.done, list.length, r.failed.item, r.failed.error));
-    }, `已移除 ${list.length} 個網域`);
-    if (ok) sel.clear();
+    });
+    if (ok) {
+      sel.clear();
+      action.setNotice(removedText(list, still));
+    }
     reload();
   };
 
@@ -640,6 +655,7 @@ function ListCell({ items, className }: { items: readonly string[]; className: s
  */
 function LearnReview({ review, busy, onApply, onDiscard, onCancel }: { review: LearnReviewView; busy: boolean; onApply: (p: { ecosystem: Ecosystem; name: string }[]) => void; onDiscard: () => void; onCancel: () => void }) {
   const list = review.items;
+  const envs = useApi<EnvironmentView[]>("/api/environments");
   const notice = learnNotice(review);
   const [eco, setEco] = useState<LearnEco>("all");
   const [q, setQ] = useState("");
@@ -710,6 +726,7 @@ function LearnReview({ review, busy, onApply, onDiscard, onCancel }: { review: L
             {visible.map((c) => {
               const k = learnKey(c);
               const on = selected.has(k);
+              const unaffected = unaffectedEnvs(c, envs.data ?? []);
               return (
                 <tr key={k} className={on ? "picked" : undefined}>
                   <td className="cb">
@@ -733,6 +750,11 @@ function LearnReview({ review, busy, onApply, onDiscard, onCancel }: { review: L
                     {isRisky(c) && (
                       <span className="chip warn pk-risk">
                         疑似 typosquat：像 <Txt className="mono" value={c.similar_to} />
+                      </span>
+                    )}
+                    {unaffected.length > 0 && (
+                      <span className="chip warn pk-risk" title="這些環境只用自己的套件清單：加入全域白名單後仍會被擋，要到環境頁加入">
+                        仍會擋：<Txt value={unaffected.join("、")} />
                       </span>
                     )}
                   </td>
