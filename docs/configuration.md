@@ -377,7 +377,7 @@ flowchart LR
 | 其他內嵌在 ask 的 | `Bash(claude mcp *)` | `ask` |
 
 - 放寬 (`deny` < `ask` < `notify` < `silent`) 需 `--yes`；不認得的值視為內嵌的位置 (動作為 `ask`)
-- **通知**：hook 回報的 Bash 指令與檔案路徑 (前 256 字元) 比對到 `notify` 的規則時通知，通知存遮蔽秘密後的前 300 字元 (hook 可被 agent 偽造，只用於通知)
+- **通知**：hook 回報的 Bash 指令與檔案路徑 (前 256 字元) 比對到 `notify` 的規則時通知，通知存遮蔽秘密後的前 300 字元 (hook 可被 agent 偽造，只用於通知)；`permissions.redefine` 的規則在執行前就通知，指令失敗也算
 - `agents.<名稱>.approves` 多了可代核准的名稱也是放寬
 - **暫時允許**：WebUI 對話中編輯 `CLAUDE.md`、`.claude/` 的詢問可選「允許 1 小時」、「這段對話都允許」、「永久允許」
     - 1 小時與這段對話記在 core daemon 的記憶體，daemon 重啟後失效

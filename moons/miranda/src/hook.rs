@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 一筆用量：`tool` (PostToolUse)、`tool_failure` (PostToolUseFailure)、`turn` (Stop、SubagentStop 時從
+/// 一筆用量：`redefine` (Bash 的 PreToolUse：定義 alias、hash 表或 git include，只用於通知)、`tool` (PostToolUse)、`tool_failure` (PostToolUseFailure)、`turn` (Stop、SubagentStop 時從
 /// transcript 加總的 token)。agent 可以偽造 (同一個容器)，只用於統計，不作為任何決定的依據
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -16,7 +16,7 @@ pub struct HookEvent {
     pub skill: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
-    /// Bash 的指令或檔案路徑 (只有 `tool`)：core 比對權限模式 notify 的規則後發通知，不儲存
+    /// Bash 的指令或檔案路徑 (只有 `tool` 與 `redefine`)：core 比對權限模式 notify 的規則後發通知，不儲存
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     #[serde(default)]
@@ -106,6 +106,7 @@ impl HookEvent {
             .is_none_or(|t| (1..=MAX_TARGET).contains(&t.len()) && !t.chars().any(char::is_control));
         let shape = match self.kind.as_str() {
             "tool" => self.tool.is_some() && self.model.is_none(),
+            "redefine" => self.tool.is_some() && self.model.is_none() && self.target.is_some(),
             "tool_failure" => self.tool.is_some() && self.model.is_none() && self.target.is_none(),
             "turn" => self.tool.is_none() && self.skill.is_none() && self.target.is_none(),
             _ => false,
@@ -169,6 +170,9 @@ mod tests {
             assert!(parse(&bad).is_none(), "{bad}");
         }
         assert!(parse(r#"{"kind":"tool_failure","tool":"mcp__uran__push"}"#).is_some());
+        assert!(parse(r#"{"kind":"redefine","tool":"Bash","target":"alias g=git push"}"#).is_some());
+        assert!(parse(r#"{"kind":"redefine","tool":"Bash"}"#).is_none());
+        assert!(parse(r#"{"kind":"redefine","target":"alias g=x"}"#).is_none());
         assert!(parse(r#"{"kind":"turn","model":"claude-x","input_tokens":10,"output_tokens":5}"#).is_some());
         assert!(parse(r#"{"kind":"turn","cache_creation_tokens":10,"cache_creation_1h_tokens":10}"#).is_some());
         assert!(parse(r#"{"kind":"turn","claude_session":"2926dd8c-1234-4abc-9def-0123456789ab"}"#).is_some());

@@ -224,6 +224,7 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
     - 每回合的 token 與 model；回合中換了 model 時每段各一筆 (`turn` 的數量跟著增加)
     - Claude Code 的 session id (`claude_session`)：WebUI 對話每回合是新的 uran session (`URAN_SESSION`)，用量分析以它合併同一段對話
     - `Bash` 的指令，與 `Read`、`Edit` 等的檔案路徑 (`target`，前 256 字元)；失敗的不送。其他 tool 參數、prompt 與回應內容不送
+- **改變指令名稱意義的 Bash 指令** (alias、`hash -p`、`git -c include.path`)：`PreToolUse` 的 `bash-rules.py` 在執行前回報 (`redefine`)，指令失敗也通知；不算用量，每次最多 5 筆，每個 Agent 每分鐘最多 100 筆
 - **送出**：背景送到 miranda，3 秒逾時，不影響 Claude Code
 - **檢查**：miranda 與 core 各以嚴格 schema 檢查一次，見 [miranda 協定](../moons/miranda/docs/protocol.md#hook-agent--miranda)
 - **用途**：統計，以及以 `target` 比對權限模式為「通知」的規則，符合時在 WebUI 顯示通知

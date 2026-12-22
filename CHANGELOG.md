@@ -24,7 +24,7 @@
 - **不相容**：Bash 規則改依 bash 的語法解析指令，原本比對不到的寫法也會套用 deny、詢問規則：
     - 換順序、合併或縮寫的選項，包裝指令與選項內的指令，heredoc、由 stdin 或 `xargs` 補上的指令，`uran-bg start` 之後的指令
     - 一律詢問：`git -c` 的 alias，以及指令名稱或子指令來自變數的寫法
-    - 執行並通知：定義 `alias`、`hash -p`、`git -c include.path`，看得懂的內容仍照其他規則。以 `permissions.redefine` 改成詢問或拒絕
+    - 執行並通知：定義看得懂的 `alias`、`hash -p`、`git -c include.path`，內容與之後的使用仍照其他規則；名稱、內容或路徑看不懂，或重複定義成不同內容時詢問。以 `permissions.redefine` 改成詢問或拒絕
     - 一律拒絕：以 `git -c` 改變 push 的目的地或內容
 - **不相容**：指令臨時換套件來源時先詢問：`npx`、`yarn`、`uvx` 換 registry 或 index，另一份 npm、pip、uv、NuGet 設定檔，`UV_EXTRA_INDEX_URL`，`--find-links` 網址。不受信任的任務沒有人能回答，等於拒絕。以 `permissions.package_source` 改成拒絕或放寬；`npm --registry` 等原本就拒絕的不變
 - **不相容**：managed-settings 新增 deny：pnpm 與 yarn 的登入和改 registry，`uv publish`，`curl --json` 與 wget 的上傳選項，以及其他印出環境變數的寫法。可在權限設定放寬
