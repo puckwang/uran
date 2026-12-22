@@ -2055,6 +2055,7 @@ const server = createServer(async (req, res) => {
           ...state.approvals.filter((a) => a.id < 10),
           { id: 10, action: "push ci", agent: "main", task_id: 0, summary: "push 3 commits to uran/ci (changes .gitlab-ci.yml)", status: "pending", created: isoNow(-1), expires: isoNow(30) },
           { id: 11, action: "claim", agent: "reviewer", task_id: 18, summary: "claim task 18 (not in the auto rules)", status: "pending", created: isoNow(-1), expires: isoNow(40) },
+          { id: 13, action: "gitlab create_mr", agent: "main", task_id: 0, summary: "open MR uran/ci -> main in group/app", status: "pending", created: isoNow(-1), expires: isoNow(45) },
           { id: 12, action: "related mrs", agent: "main", task_id: 0, summary: "read MR !12, !13", status: "denied", created: isoNow(-30), expires: isoNow(30) },
         ];
       // ?many=N：N 筆待核准 (分頁列的位置)

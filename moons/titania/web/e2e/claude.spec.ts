@@ -98,7 +98,7 @@ test("核准：core 的動作名稱以中文顯示 (卡片、類型篩選、已�
   await login(page);
   await page.goto("/#/approvals");
   const cards = page.locator("article.ap-card");
-  await expect(cards.locator("h2")).toHaveText(["推送", "接手任務", "改 CI 的 push"]);
+  await expect(cards.locator("h2")).toHaveText(["推送", "接手任務", "開 MR", "改 CI 的 push"]);
   const push = page.getByRole("article", { name: "推送" });
   await expect(push.locator(".ap-meta")).toHaveText(/^main · 會觸發 CI/);
   await expect(push.locator(".ap-meta")).not.toContainText("任務 #");
@@ -106,7 +106,7 @@ test("核准：core 的動作名稱以中文顯示 (卡片、類型篩選、已�
   await expect(page.getByRole("article", { name: "接手任務" }).locator(".ap-meta").getByRole("link", { name: "任務 #18" })).toHaveAttribute("href", "#/tasks?id=18");
   // 類型篩選：中文名稱
   await page.getByRole("combobox", { name: "類型" }).click();
-  await expect(page.getByRole("listbox").getByRole("option")).toHaveText(["全部", "接手任務", "推送", "改 CI 的 push"]);
+  await expect(page.getByRole("listbox").getByRole("option")).toHaveText(["全部", "接手任務", "開 MR", "推送", "改 CI 的 push"]);
   await page.getByRole("option", { name: "推送" }).click();
   await expect(cards.locator("h2")).toHaveText(["推送"]);
   // 關鍵字也比對中文名稱
