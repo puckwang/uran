@@ -2,7 +2,7 @@
 //! `<workspace>/<agent>/gitlab/<group>/<project>/-/<mr|issue>-<iid>/`。
 //!
 //! - GitLab 只 fetch 到唯讀的 mirror ([`crate::mirror`])；agent 的 repo 以 alternates 借用 mirror 的物件，
-//!   `origin` 指向 mirror (agent 自己 `git fetch origin`，不需網路)
+//!   `origin` 指向 mirror (agent 的 `git fetch origin` 先以 `fetch_repo` 請 uran 更新 mirror)
 //! - git 只在 oberon 私有的暫存目錄 (`stage`，agent 碰不到) 與 mirror 執行：agent 無法在 clone 期間改寫 `.git/config`
 //!   (例如加入 filter、`core.askPass`、`url.*.insteadOf`) 讓 git 在持有 token 的容器內執行指令
 //! - 完成後才複製到 workspace：每個目錄以 `create_dir`、每個檔案以 `create_new` 建立 (已存在，含 symlink，即失敗)
@@ -631,7 +631,7 @@ pub fn context(m: &Material, cfg: &Init, head: &str, diff_stat: &str, doc: Doc<'
                     .unwrap_or("?");
                 out.push_str(&format!(
                     "- 目標分支 `origin/{target}`；以 `git diff origin/{target}...HEAD` 檢視變更 (新建的 repo 的 `origin/HEAD` 指向它)。\
-                     `git fetch origin` 從唯讀的 mirror 取得 MR (`origin/merge-requests/{}`) 與分支，不經網路；mirror 只在 checkout、clone 與 push 後更新\n\
+                     `git fetch origin` 先請 uran 從 GitLab 更新 mirror，再取得 MR (`origin/merge-requests/{}`) 與分支；`clone` 的權限不是允許時只讀目前的 mirror (會警告)\n\
                      - Claude Code 內建的 `/code-review`、`/security-review` 以 `origin/HEAD` 為基準：已存在的 repo 先執行 `git remote set-head origin {target}`\n\
                      - review 前在 repo 內執行 `uran-sinks --diff origin/{target}`，逐筆追查；repo 旁的 `FINDINGS.md` 只寫真問題 (位置與原因)，誤報只寫類別與筆數\n",
                     m.iid

@@ -208,6 +208,8 @@ pub struct Labeled {
     pub author: User,
     #[serde(default)]
     pub labels: Vec<String>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub updated_at: String,
     /// MR：草稿
     #[serde(default)]
     pub draft: bool,
@@ -289,6 +291,16 @@ pub struct PipelineRef {
     /// 覆蓋率 (字串，例如 `"87.5"`)
     #[serde(default)]
     pub coverage: Option<String>,
+    /// 執行 pipeline 的專案 (fork 的 MR 可能在來源專案執行)；沒有時為 0
+    #[serde(default, deserialize_with = "nullable")]
+    pub project_id: u64,
+}
+
+impl PipelineRef {
+    /// 在 `project` 以外的專案 (fork) 執行：它的 job 與 report 不在 `project`
+    pub fn elsewhere(&self, project: u64) -> bool {
+        self.project_id != 0 && self.project_id != project
+    }
 }
 
 /// MR 的一個版本 (每次 push 一個)
@@ -296,7 +308,8 @@ pub struct PipelineRef {
 pub struct MrVersion {
     pub id: u64,
     pub head_commit_sha: String,
-    #[serde(default)]
+    /// 和目標分支沒有共同祖先時 GitLab 回 `null`
+    #[serde(default, deserialize_with = "nullable")]
     pub base_commit_sha: String,
     #[serde(default)]
     pub created_at: String,
@@ -306,9 +319,9 @@ pub struct MrVersion {
 #[derive(Debug, Clone, Deserialize)]
 pub struct MrVersionDetail {
     pub head_commit_sha: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     pub base_commit_sha: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     pub start_commit_sha: String,
     #[serde(default)]
     pub diffs: Vec<FileDiff>,
@@ -319,6 +332,9 @@ pub struct MrVersionDetail {
 pub struct Compare {
     #[serde(default)]
     pub diffs: Vec<FileDiff>,
+    /// GitLab 比對逾時：`diffs` 不完整或是空的
+    #[serde(default, deserialize_with = "nullable")]
+    pub compare_timeout: bool,
 }
 
 /// pipeline 的 test report
@@ -399,8 +415,12 @@ pub struct Blob {
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct DiffRefs {
+    /// 和目標分支沒有共同祖先時 GitLab 回 `null`
+    #[serde(default, deserialize_with = "nullable")]
     pub base_sha: String,
+    #[serde(default, deserialize_with = "nullable")]
     pub head_sha: String,
+    #[serde(default, deserialize_with = "nullable")]
     pub start_sha: String,
 }
 
@@ -474,13 +494,21 @@ pub struct FileDiff {
 pub struct MrRef {
     pub iid: u64,
     pub author: User,
-    /// 來源分支所在的專案 (fork 的 MR 與目標專案不同)；沒有時為 0
-    #[serde(default)]
+    /// 來源分支所在的專案 (fork 的 MR 與目標專案不同)；沒有或為 `null` (fork 已刪除) 時為 0
+    #[serde(default, deserialize_with = "nullable")]
     pub source_project_id: u64,
     #[serde(default)]
     pub target_branch: String,
     #[serde(default)]
     pub web_url: String,
+}
+
+impl MrRef {
+    /// 來源分支明確在 `project` 以外的專案 (fork)：只是同名，與 `project` 的分支無關。
+    /// 判斷不出來源 (0) 時不算
+    pub fn from_elsewhere(&self, project: u64) -> bool {
+        self.source_project_id != 0 && self.source_project_id != project
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
@@ -1348,6 +1376,17 @@ impl GitLab {
         )
         .await
         .map(drop)
+        .map_err(|e| {
+            // GitLab 對沒有核准資格也回 401，不代表 token 失效
+            if approve && e.ends_with("HTTP 401") {
+                format!(
+                    "{e} (the bot is not allowed to approve this merge request or has already approved it; \
+                     if the token were invalid, other GitLab operations would fail too)"
+                )
+            } else {
+                e
+            }
+        })
     }
 
     /// MR 的 draft note (審查中的留言，送出前只有 bot 看得到)；回傳 draft note 的 id。

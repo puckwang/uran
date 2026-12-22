@@ -151,6 +151,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `result`：都不給：`versions` (`id`、`head_sha`、`base_sha`、`created_at`)、`truncated`
         - 都給：兩個版本必須是這個 MR 的，回傳 `from`、`to` (head SHA)、`file_count`、`diffs`、`next_offset`、`truncated`
         - `diffs` 為 `repository/compare` 的 `straight=true` (兩個 head 直接比較)，每個檔案 ≤ 16 KiB
+        - GitLab 比對逾時 (`compare_timeout`) 時 `truncated` 為 `true`，另有 `note` 說明
         - 需要 `allow.review_mr`
 - `read_issue` (`project`、`iid`)：範圍內的 Issue
     - `offset`：選用，留言的起點
@@ -165,6 +166,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - `pipeline`、`tests` (`total`、`success`、`failed`、`skipped`、`error`)、`suites` (最多 100 個、合計約 8 KiB) 只在 `offset` 為 0 時
         - `failure_count`、`failures`：`failed` 或 `error` 的測試，`output` ≤ 2 KiB；`next_offset`
         - 來源為 pipeline 的 `test_report`
+        - pipeline 在 fork 執行 (`project_id` 不同) 時不讀 report：只有 `pipeline` 與說明的 `note`
         - 需要 `allow.review_mr`
 - `search_code` (`project`、`query`)：`query` 2..=200 字元，不可有控制字元
     - `offset`：選用，結果的起點
@@ -302,7 +304,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - 不符合 pattern 時直接拒絕
 - `foreign`：別人的分支，且 `allow_foreign = false`：有不是 bot 開的開啟中 MR，或已存在、不在 `branch_prefix` 與 `extra_branch_prefixes` 內、也不是 uran 最後推上的 commit
     - 限同一個專案的來源分支
-    - fork 的 MR、不合法的作者名稱直接拒絕
+    - 來源專案明確不同 (fork) 的 MR 不算；判斷不出來源專案、作者名稱不合法時直接拒絕
     - 仍不可是預設分支
 
 `ci_primary` 是 `ci_files` 中的 CI 設定本身，core 排在核准摘要最前面。根設定在前，其次是 `.gitlab-ci.yml` 與 `local:` 引用的檔案。根設定指自訂的 `ci_config_path` 或 `.gitlab-ci.yml`。
@@ -317,7 +319,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `labels`：專案可用的 label (含上層群組的) 的名稱、顏色、說明，最多 200 個；`search` (1..=100 字元) 只取符合的，`more` 表示可能還有更多
     - `overview`：描述、屬性 (assignee、reviewer、label、milestone、到期日)、討論串 (`discussion_id`、`resolvable`、`resolved`、留言的 `note_id`、`author`、`created_at`、`body`、`internal`、`file`、`line`)；MR 另有 `source_branch`、`target_branch`、`sha`、`detailed_merge_status`、`head_pipeline`、核准數與核准者、`force_remove_source_branch`
         - `description_stripped`：描述有不可見的字元被移除 (例如組合 emoji 的 ZWJ)；以這份描述 `edit` 會從 GitLab 移除它們
-    - `pipelines`：`jobs` 最多 100 個，`jobs_more` 表示可能還有更多
+    - `pipelines`：`jobs` 最多 100 個，`jobs_more` 表示可能還有更多；在 fork 執行的 pipeline 標 `fork`，不讀它的 job，`retry_pipeline` 也拒絕
 - `web_mine` (`tab`)：`review`、`mine`、`assigned`、`mention`，每個最多 50 筆，欄位同 `web_list`
     - `mention`：bot 的 To-Do (`pending` 與 `done`)，`action` 為 `mentioned`、`directly_addressed`，最近 30 天
 - `web_watch` (`items`：1..=200 個 `{kind, project_id, iid}`)：每項的專案 `path`、`title`、`updated_at`、`user_notes_count`、`state`、MR 的 `sha` 與 `head_pipeline` 狀態；不存在、範圍外或機密的標 `gone`

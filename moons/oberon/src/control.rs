@@ -905,6 +905,12 @@ async fn line_ref(r: &Ready, project: u64, iid: u64, p: &PositionArgs) -> Result
         .iter()
         .all(|s| git::valid_sha(s))
     {
+        if refs.base_sha.is_empty() {
+            return Err(
+                "the merge request has no common ancestor with its target branch, so GitLab cannot place a comment on a line; comment without file and line"
+                    .into(),
+            );
+        }
         return Err("merge request has invalid diff refs".into());
     }
     // 改名的檔案的舊路徑、未變更的行的另一側行號 (查不到 diff 時只給指定的一側)
@@ -1582,10 +1588,14 @@ impl Link {
                 let (from_sha, to_sha) = (head(from)?, head(to)?);
                 let cmp = r.gl.compare(a.project_id, &from_sha, &to_sha).await?;
                 let (diffs, truncated, next) = diffs_page(&cmp.diffs, a.offset);
-                Ok(
-                    json!({"from": from_sha, "to": to_sha, "file_count": cmp.diffs.len(), "diffs": diffs,
-                    "next_offset": next, "truncated": truncated}),
-                )
+                let mut out = json!({"from": from_sha, "to": to_sha, "file_count": cmp.diffs.len(), "diffs": diffs,
+                    "next_offset": next, "truncated": truncated || cmp.compare_timeout});
+                if cmp.compare_timeout {
+                    out["note"] = json!(
+                        "GitLab timed out comparing these versions: files are missing; compare the two commits in the checked out repo"
+                    );
+                }
+                Ok(out)
             }
             "read_issue" => {
                 let a: ReadIssueArgs =
@@ -1654,6 +1664,17 @@ impl Link {
                 let Some(p) = mr.head_pipeline.filter(|p| p.id > 0) else {
                     return Ok(json!({"pipeline": null}));
                 };
+                let pipeline = json!({
+                    "id": p.id,
+                    "status": clean(&p.status, 32, true),
+                    "sha": Some(&p.sha).filter(|s| git::valid_sha(s)),
+                    "coverage": p.coverage.as_deref().map(|c| clean(c, 16, true)),
+                });
+                // 在 fork 執行的：test report 屬於來源專案 (不在範圍內)，不讀
+                if p.elsewhere(a.project_id) {
+                    return Ok(json!({"pipeline": pipeline,
+                        "note": "the pipeline ran in the fork the merge request comes from; its test report is not available"}));
+                }
                 let report = r.gl.test_report(a.project_id, p.id).await?;
                 let failed: Vec<_> = report
                     .test_suites
@@ -1674,12 +1695,7 @@ impl Link {
                         (v, false)
                     });
                     truncated |= cut || more.is_some() || report.test_suites.len() > 100;
-                    out["pipeline"] = json!({
-                        "id": p.id,
-                        "status": clean(&p.status, 32, true),
-                        "sha": Some(&p.sha).filter(|s| git::valid_sha(s)),
-                        "coverage": p.coverage.as_deref().map(|c| clean(c, 16, true)),
-                    });
+                    out["pipeline"] = pipeline;
                     out["tests"] = json!({"total": report.total_count, "success": report.success_count,
                         "failed": report.failed_count, "skipped": report.skipped_count, "error": report.error_count});
                     out["suites"] = json!(suites);
@@ -2262,7 +2278,8 @@ impl Link {
                 let default = project.default_branch.clone().unwrap_or_default();
                 push::branch_allowed(&a.branch, &default)?;
                 let open = r.gl.open_mrs_from(a.project_id, &a.branch).await?;
-                for mr in &open {
+                // 來源分支明確在別的專案 (fork) 的 MR 只是同名，與這個分支無關；判斷不出來源的照樣算
+                for mr in open.iter().filter(|m| !m.from_elsewhere(a.project_id)) {
                     if !mr.author.username.eq_ignore_ascii_case(&r.cfg.bot_username) {
                         return Err(format!(
                             "branch {} belongs to MR !{} not created by the bot",
@@ -2271,10 +2288,7 @@ impl Link {
                     }
                 }
                 // bot 已開過這個分支的 MR (重跑、requeue)：同一個目標回傳既有的，不再建立 (GitLab 會回 409)
-                if let Some(mr) = open
-                    .iter()
-                    .find(|m| m.source_project_id == 0 || m.source_project_id == a.project_id)
-                {
+                if let Some(mr) = open.iter().find(|m| !m.from_elsewhere(a.project_id)) {
                     if mr.target_branch != target {
                         return Err(format!(
                             "branch {} already has MR !{} into {}",

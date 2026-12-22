@@ -167,6 +167,16 @@ test("詳細：送出時只有按下的按鈕轉圈，其他停用，不重複�
   expect(s.updates).toHaveLength(2);
 });
 
+test("詳細：在 fork 執行的 pipeline 標示出來，不能重新執行", async ({ page }) => {
+  await login(page);
+  const s = await item(page);
+  s.sections.pipelines = () => ({ items: [{ id: 5, status: "failed", sha: "b".repeat(40), created_at: AT, fork: true }], jobs: [], jobs_more: false });
+  const d = await open(page);
+  await d.getByRole("tab", { name: "Pipelines" }).click();
+  await expect(d.getByText("在 fork 執行")).toBeVisible();
+  await expect(d.getByRole("button", { name: "重新執行" })).toHaveCount(0);
+});
+
 test("詳細：pipeline 重新執行後重讀，可手動重新整理；沒有資料與讀取失敗分開顯示", async ({ page }) => {
   await login(page);
   const s = await item(page);

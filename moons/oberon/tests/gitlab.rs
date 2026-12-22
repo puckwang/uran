@@ -5508,3 +5508,294 @@ async fn writes_without_a_readable_result_may_have_been_applied() {
     let e = gl.post_note(Kind::Issue, 7, 3, "x", false).await.unwrap_err();
     assert!(marked(&e), "{e}");
 }
+
+/// 開啟中的 MR 清單的一筆 (`source`：來源專案 id；`null` 為 fork 已刪除)
+fn open_mr(iid: u64, who: &str, source: Value) -> Value {
+    json!({"iid": iid, "author": {"id": 10, "username": who}, "source_project_id": source, "target_branch": "main",
+           "web_url": ""})
+}
+
+/// 只有來源專案明確是別的專案 (fork) 的 MR 才與這個專案的同名分支無關。繞過：`null`、缺欄位、0 與同專案的 MR
+/// 混在 fork 的 MR 之間照樣擋下；既有的別人的分支也不因 fork 的 MR 而變成 uran 的
+#[cfg(unix)]
+#[tokio::test]
+async fn fork_mrs_do_not_block_branches_of_the_same_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    std::fs::create_dir_all(&up).unwrap();
+    sh(&up, &["init", "-q", "-b", "main"]);
+    commit_files(&up, &["README.md"], "init");
+    sh(&up, &["checkout", "-q", "-b", "uran/x"]);
+    let head = commit_files(&up, &["new.txt"], "work");
+    sh(&up, &["branch", "-q", "other"]);
+    sh(&up, &["checkout", "-q", "main"]);
+    let d = Delivery::new(tmp.path());
+    let repo = d.ws.join("main/a");
+    sh(
+        tmp.path(),
+        &["clone", "-q", up.to_str().unwrap(), repo.to_str().unwrap()],
+    );
+    for b in ["uran/x", "other"] {
+        sh(&repo, &["branch", "-q", b, &head]);
+    }
+    let fork = || open_mr(5, "mallory", json!(9));
+    let mut missing = open_mr(6, "mallory", json!(0));
+    missing.as_object_mut().unwrap().remove("source_project_id");
+    // (開啟中的 MR、push uran/x 的錯誤、create_mr 的錯誤)
+    let cases = [
+        (json!([fork()]), None, None),
+        (
+            json!([fork(), open_mr(6, "mallory", Value::Null)]),
+            Some("which project MR !6"),
+            Some("belongs to MR !6"),
+        ),
+        (
+            json!([fork(), missing]),
+            Some("which project MR !6"),
+            Some("belongs to MR !6"),
+        ),
+        (
+            json!([open_mr(6, "mallory", json!(0)), fork()]),
+            Some("which project MR !6"),
+            Some("belongs to MR !6"),
+        ),
+        // 同專案：是別人的分支，沒有核准不推
+        (
+            json!([fork(), open_mr(7, "alice", json!(7))]),
+            Some("nothing to push"),
+            Some("belongs to MR !7"),
+        ),
+    ];
+    for (i, (mrs, push_err, create_err)) in cases.into_iter().enumerate() {
+        let s = MockServer::start().await;
+        serve_upstream(&s, &up, &tmp.path().join(format!("bare{i}.git")), vec![]).await;
+        mount(&s, "GET", "/api/v4/projects/7/merge_requests", ok(mrs.clone())).await;
+        for b in ["uran%2Fx", "other", "main"] {
+            let p = format!("/api/v4/projects/7/repository/branches/{b}");
+            mount(&s, "GET", &p, ok(json!({"commit": {"id": head}, "protected": false}))).await;
+        }
+        mount(&s, "GET", "/api/v4/projects/7/labels", ok(json!([]))).await;
+        Mock::given(method("POST"))
+            .and(path("/api/v4/projects/7/merge_requests"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({"iid": 13, "web_url": ""})))
+            .expect(u64::from(create_err.is_none()))
+            .mount(&s)
+            .await;
+        let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+        let c = cfg(&s.uri());
+        for (branch, want) in [("uran/x", push_err), ("other", push_err.or(Some("nothing to push")))] {
+            let req = oberon::push::Request {
+                agent: "main",
+                project: 7,
+                repo: "a",
+                branch,
+                digests: &[],
+                allow_ci: false,
+                allow_large: false,
+                expect_head: None,
+                allow_force: false,
+                expect_replaces: None,
+                allow_foreign: false,
+                own_head: None,
+                confirm: false,
+                notify_shapes: false,
+            };
+            let r = oberon::push::run(&gl, &c, &d.env(), &req).await;
+            match want {
+                None => assert_eq!(r.unwrap()["up_to_date"], true, "{mrs}"),
+                Some(e) => assert!(r.as_ref().is_err_and(|x| x.contains(e)), "{branch} {mrs}: {r:?}"),
+            }
+        }
+        let sock = tempfile::tempdir().unwrap();
+        let link = link(sock.path());
+        let (mut w, mut r) = connect(&link, &s, c).await;
+        let req = json!({"id": 2, "op": "create_mr",
+                         "args": {"project_id": 7, "branch": "uran/x", "title": "t", "description": ""}});
+        let v = call(&mut w, &mut r, &req.to_string()).await;
+        match create_err {
+            None => assert_eq!(v["result"]["iid"], 13, "{v}"),
+            Some(e) => assert!(v["error"].as_str().unwrap_or_default().contains(e), "{mrs}: {v}"),
+        }
+    }
+}
+
+/// 在 fork 執行的 pipeline：回報狀態並說明，不讀 test report (不以目標專案查，也不查來源專案)
+#[tokio::test]
+async fn reports_of_fork_pipelines_are_not_read() {
+    let s = MockServer::start().await;
+    project7(&s).await;
+    mount(
+        &s,
+        "GET",
+        "/api/v4/projects/7/merge_requests/3",
+        ok(json!({"iid": 3, "title": "t", "state": "opened",
+            "author": {"id": 1, "username": "alice"}, "sha": null, "source_branch": "f", "target_branch": "main",
+            "head_pipeline": {"id": 50, "project_id": 9, "status": "failed", "sha": "e".repeat(40)}})),
+    )
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (mut w, mut r) = connect(&link, &s, cfg(&s.uri())).await;
+    let req = json!({"id": 2, "op": "read_reports", "args": {"kind": "mr", "project_id": 7, "iid": 3}});
+    let v = call(&mut w, &mut r, &req.to_string()).await;
+    assert_eq!(v["result"]["pipeline"]["status"], "failed", "{v}");
+    assert!(v["result"]["note"].as_str().unwrap().contains("fork"), "{v}");
+    assert_eq!(v["result"].get("failure_count"), None, "no made-up zero: {v}");
+    let all = s.received_requests().await.unwrap();
+    assert!(all.iter().all(|r| !r.url.path().contains("/pipelines/")));
+}
+
+/// 沒有共同祖先的 MR (`base` 為 null)：版本照列；行上留言說明原因而不送出。比對逾時標示為不完整
+#[tokio::test]
+async fn null_bases_and_compare_timeouts_are_reported() {
+    let s = MockServer::start().await;
+    project7(&s).await;
+    let (v1, v2) = ("1".repeat(40), "2".repeat(40));
+    mount(
+        &s,
+        "GET",
+        "/api/v4/projects/7/merge_requests/3",
+        ok(json!({"iid": 3, "title": "t", "state": "opened",
+            "author": {"id": 1, "username": "alice"}, "sha": v2, "source_branch": "f", "target_branch": "main",
+            "diff_refs": {"base_sha": null, "head_sha": v2, "start_sha": v1}})),
+    )
+    .await;
+    mount(
+        &s,
+        "GET",
+        "/api/v4/projects/7/merge_requests/3/versions",
+        ok(json!([{"id": 12, "head_commit_sha": v2, "base_commit_sha": null},
+                  {"id": 11, "head_commit_sha": v1, "base_commit_sha": null}])),
+    )
+    .await;
+    mount(
+        &s,
+        "GET",
+        "/api/v4/projects/7/repository/compare",
+        ok(json!({"diffs": [], "compare_timeout": true})),
+    )
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (mut w, mut r) = connect(&link, &s, cfg(&s.uri())).await;
+    let mut ask =
+        async |op: &str, args: Value| call(&mut w, &mut r, &json!({"id": 2, "op": op, "args": args}).to_string()).await;
+    let v = ask("mr_versions", json!({"project_id": 7, "iid": 3})).await;
+    assert_eq!(v["result"]["versions"][0]["base_sha"], Value::Null, "{v}");
+    assert_eq!(v["result"]["versions"].as_array().unwrap().len(), 2);
+    let v = ask("mr_versions", json!({"project_id": 7, "iid": 3, "from": 11, "to": 12})).await;
+    assert_eq!(v["result"]["truncated"], true, "{v}");
+    assert!(v["result"]["note"].as_str().unwrap().contains("timed out"), "{v}");
+    let v = ask(
+        "comment",
+        json!({"kind": "mr", "project_id": 7, "iid": 3, "body": "x",
+               "position": {"path": "a.rs", "line": 1, "side": "new"}}),
+    )
+    .await;
+    assert!(
+        v["error"].as_str().unwrap_or_default().contains("no common ancestor"),
+        "{v}"
+    );
+}
+
+/// 沒有核准資格時 GitLab 回 401：說明不一定是 token 失效；unapprove 不加說明
+#[tokio::test]
+async fn refused_approvals_are_explained() {
+    let s = MockServer::start().await;
+    for what in ["approve", "unapprove"] {
+        let p = format!("/api/v4/projects/7/merge_requests/3/{what}");
+        mount(&s, "POST", &p, ResponseTemplate::new(401)).await;
+    }
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let e = gl.approval(7, 3, true, None).await.unwrap_err();
+    assert!(e.contains("HTTP 401 (the bot is not allowed to approve"), "{e}");
+    let e = gl.approval(7, 3, false, None).await.unwrap_err();
+    assert!(e.ends_with("/unapprove: HTTP 401"), "{e}");
+}
+
+/// 沒有變動的項目不重查 label 事件；`updated_at` 改變後 (信任的人重新加 label) 照常觸發；
+/// 額度用完時不再逐項重查，額度恢復後處理
+#[tokio::test]
+async fn unchanged_label_items_are_not_looked_up_again() {
+    let s = MockServer::start().await;
+    project7(&s).await;
+    let list = |at: &str| {
+        let items: Vec<Value> = (1..=22u64)
+            .map(|iid| {
+                json!({"iid": iid, "project_id": 7, "title": "t", "author": {"id": 10, "username": "alice"},
+                       "labels": ["ai-task"], "confidential": false, "web_url": "",
+                       "updated_at": if iid == 1 { at } else { "u1" }})
+            })
+            .collect();
+        ok(json!(items))
+    };
+    let event = |id: u64, who: &str| {
+        ok(
+            json!([{"id": id, "user": {"id": 10, "username": who}, "label": {"name": "ai-task"}, "action": "add",
+                   "created_at": "2026-11-02T00:00:00Z"}]),
+        )
+    };
+    let events = |iid: u64| format!("/api/v4/projects/7/issues/{iid}/resource_label_events");
+    let issues = Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/issues"))
+        .respond_with(list("u1"))
+        .mount_as_scoped(&s)
+        .await;
+    let untrusted = Mock::given(method("GET"))
+        .and(path(events(1)))
+        .respond_with(event(100, "mallory"))
+        .mount_as_scoped(&s)
+        .await;
+    for iid in 2..=22 {
+        mount(&s, "GET", &events(iid), event(100 + iid, "alice")).await;
+    }
+    mount(
+        &s,
+        "GET",
+        "/api/v4/projects/7/members/all/10",
+        ok(json!({"access_level": 40})),
+    )
+    .await;
+    let mut c = cfg(&s.uri());
+    c.issue.label = "ai-task".into();
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let mut mem = poll::Memory::default();
+    let now = 1_800_000_000_000;
+    let lookups = async || {
+        let all = s.received_requests().await.unwrap();
+        all.iter()
+            .filter(|r| r.url.path().ends_with("/resource_label_events"))
+            .count()
+    };
+    // 第一輪：1 不受信任、2–21 交出、22 額度用完 (不查角色)
+    let (tasks, skipped) = poll::poll_labels(&gl, &c, &mut mem, now).await.unwrap();
+    assert_eq!(tasks.len(), poll::LABEL_TASKS_PER_HOUR);
+    let reasons: Vec<_> = skipped.iter().map(|k| (k.iid, k.reason)).collect();
+    assert_eq!(
+        reasons,
+        [(1, poll::Reason::UntrustedTrigger), (22, poll::Reason::RateLimited)]
+    );
+    let roles = s.received_requests().await.unwrap();
+    let roles = roles.iter().filter(|r| r.url.path().contains("/members/")).count();
+    assert_eq!(roles, poll::LABEL_TASKS_PER_HOUR);
+    for t in tasks {
+        mem.delivered(t.key, false, Some(now));
+    }
+    // 第二輪：已交出的確認一次；第三輪起沒有任何查詢
+    poll::poll_labels(&gl, &c, &mut mem, now + 1).await.unwrap();
+    let before = lookups().await;
+    let (tasks, skipped) = poll::poll_labels(&gl, &c, &mut mem, now + 2).await.unwrap();
+    assert!(tasks.is_empty() && skipped.is_empty());
+    assert_eq!(lookups().await, before, "nothing changed");
+    // alice 重新加 label：updated_at 改變，額度恢復後 1 與 22 都交出
+    drop((issues, untrusted));
+    mount(&s, "GET", "/api/v4/projects/7/issues", list("u2")).await;
+    mount(&s, "GET", &events(1), event(200, "alice")).await;
+    let (tasks, _) = poll::poll_labels(&gl, &c, &mut mem, now + 60 * 60 * 1000)
+        .await
+        .unwrap();
+    let mut iids: Vec<u64> = tasks.iter().map(|t| t.task.iid).collect();
+    iids.sort_unstable();
+    assert_eq!(iids, [1, 22]);
+    assert_eq!(lookups().await, before + 2);
+}

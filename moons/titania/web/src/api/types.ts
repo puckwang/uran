@@ -1389,6 +1389,8 @@ export interface GitLabPipeline {
   ref?: string;
   created_at: string;
   web_url?: string;
+  /** 在 fork (來源專案) 執行：沒有 job，也不能重新執行 */
+  fork?: boolean;
 }
 
 export interface GitLabChange {

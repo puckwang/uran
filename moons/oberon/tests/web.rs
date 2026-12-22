@@ -734,3 +734,57 @@ async fn long_job_lists_are_flagged() {
         );
     }
 }
+
+/// 在 fork 執行的 pipeline：照列並標示，不讀來源專案 (範圍外) 的 job，也不能重新執行
+#[tokio::test]
+async fn fork_pipelines_are_listed_without_jobs() {
+    let (s, gl, c) = server().await;
+    get(
+        &s,
+        "/projects/7/merge_requests/3/pipelines",
+        json!([{"id": 50, "project_id": 9, "status": "failed"}, {"id": 49, "project_id": 7, "status": "success"}]),
+    )
+    .await;
+    for p in ["/projects/7/pipelines/50/jobs", "/projects/9/pipelines/50/jobs"] {
+        never(&s, "GET", p).await;
+    }
+    for p in ["/projects/7/pipelines/50/retry", "/projects/9/pipelines/50/retry"] {
+        never(&s, "POST", p).await;
+    }
+    let v = item(&gl, &c, "pipelines", 1).await;
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(
+        items.iter().map(|p| &p["fork"]).collect::<Vec<_>>(),
+        [&json!(true), &json!(false)],
+        "{v}"
+    );
+    assert_eq!(v["jobs"], json!([]));
+    let e = update(&gl, &c, mr(json!({"action": "retry_pipeline", "pipeline_id": 50})))
+        .await
+        .unwrap_err();
+    assert!(e.contains("runs in the fork"), "{e}");
+}
+
+/// 加上 `Draft: ` 後超過 GitLab 的 255 個字元：說明原因，不送出；剛好 255 個照送
+#[tokio::test]
+async fn long_titles_cannot_become_drafts() {
+    for (n, sent) in [(248usize, true), (249, false)] {
+        let (s, gl, c) = server().await;
+        get(
+            &s,
+            "/projects/7/merge_requests/20",
+            json!({"iid": 20, "title": "字".repeat(n), "state": "opened", "sha": HEAD}),
+        )
+        .await;
+        Mock::given(method("PUT"))
+            .and(path("/api/v4/projects/7/merge_requests/20"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(u64::from(sent))
+            .mount(&s)
+            .await;
+        let v = json!({"kind": "mr", "project_id": 7, "iid": 20, "action": "draft", "draft": true});
+        let r = update(&gl, &c, v).await;
+        assert_eq!(r.is_ok(), sent, "{n}: {r:?}");
+        assert!(sent || r.unwrap_err().contains("255 characters"));
+    }
+}
