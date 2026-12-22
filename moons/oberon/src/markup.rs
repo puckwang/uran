@@ -146,13 +146,16 @@ fn strip_comments(s: &str) -> String {
     let mut rest = s;
     // 目前這一行的長度 (含換行)：同一行有很多註解時不重找
     let mut line_end = 0;
+    // `rest` 在行首：只有這時判斷 fence。註解後面的剩餘部分不是行首 (每拿掉一個註解就判斷一次會是 O(n²))
+    let mut at_start = true;
     while !rest.is_empty() {
         if line_end == 0 {
             line_end = rest.find('\n').map_or(rest.len(), |i| i + 1);
         }
         let line = &rest[..line_end];
-        if fence.feed(line) || !line.contains("<!--") {
+        if (at_start && fence.feed(line)) || !line.contains("<!--") {
             out.push_str(line);
+            at_start = true;
             rest = &rest[std::mem::take(&mut line_end)..];
             continue;
         }
@@ -175,6 +178,7 @@ fn strip_comments(s: &str) -> String {
         }
         let Some(start) = cut else {
             out.push_str(line);
+            at_start = true;
             rest = &rest[std::mem::take(&mut line_end)..];
             continue;
         };
@@ -184,6 +188,7 @@ fn strip_comments(s: &str) -> String {
                 let end = start + 4 + e + 3;
                 rest = &rest[end..];
                 line_end = line_end.saturating_sub(end);
+                at_start = false;
             }
             None => {
                 out.push_str(rest);
@@ -361,6 +366,9 @@ mod tests {
             let block = format!("{open}\n{inner}\n{close}");
             assert_eq!(compact(&format!("{block}\n<b>after</b>")), format!("{block}\nafter"));
         }
+        // 只有行首的才是開頭：同一行的註解後面、跨行註解結尾後面的不是，之後的註解照樣拿掉
+        assert_eq!(compact("a <!-- 1 -->~~~\nb <!-- 2 -->\nc"), "a ~~~\nb\nc");
+        assert_eq!(compact("a <!-- 1\n--> ~~~ d\nb <!-- 2 -->\nc"), "a  ~~~ d\nb\nc");
         // 一行內的 ```…``` 是 inline code，不是開頭
         assert_eq!(compact("```<b>```\n<b>x</b>"), "```<b>```\nx");
     }
@@ -393,6 +401,29 @@ mod tests {
             ("indented cells", " ".repeat(LEN / 2) + &fill("<td>")[..LEN / 2]),
             ("open tags", fill("<a \"<b '")),
             ("open comments", fill("<!--")),
+            // 註解後面以 fence 的字元開頭、行尾是大量空白：每一行只判斷一次 fence
+            (
+                "tilde after comments",
+                fill("~<!---->")[..LEN / 2].to_string() + &" ".repeat(LEN / 2),
+            ),
+            (
+                "code after comments",
+                fill("`x`<!---->")[..LEN / 2].to_string() + &" ".repeat(LEN / 2),
+            ),
+            (
+                "tildes and comments",
+                "~".repeat(LEN / 2) + &fill("<!---->~")[..LEN / 2],
+            ),
+            ("multiline comments", fill("<!--\n-->~")),
+            ("quoted tags", fill("<a '\"")),
+            ("long tag names", fill(&format!("<{}", "a".repeat(1000)))),
+            ("fence lines", fill("~~\n")),
+            ("entities", fill("&&amp;")),
+            // 每一段 backtick 都看完 MAX_SPAN 才知道沒有結尾 (每個 byte 固定倍數，取四分之一長)
+            (
+                "unclosed code runs",
+                fill(&(1..=185).map(|n| "`".repeat(n) + " ").collect::<String>())[..LEN / 4].to_string() + "<!-- x -->",
+            ),
         ] {
             let t = std::time::Instant::now();
             let _ = compact(&s);

@@ -11,6 +11,7 @@ uran config set gitlab.bot_username uran-bot --yes
 uran config set gitlab.groups team --yes                           # bot 管的群組 (含子群組)
 uran config set gitlab.projects team/app,34 --yes                  # bot 管的專案：路徑或 id
 uran config set gitlab.enabled true --yes                          # 這之後建立的 To-Do 才處理
+uran agent default --modes coordinate,tasks                        # 開任務佇列；沒有 Agent 開著時不輪詢 (coordinate 是 default 原有的指揮)
 uran start
 ```
 
@@ -97,7 +98,7 @@ uran start
     uran start
     ```
 
-6. 用 `uran status` 的 `gitlab poll:` 確認輪詢成功。
+6. 用 `uran status` 的 `gitlab poll:` 確認輪詢成功。顯示 `gitlab polling: off` 時先開任務佇列：`uran agent <名稱> --modes coordinate,tasks`。
 
 token 的擁有者要等於 `gitlab.bot_username`，否則 oberon 拒絕設定，`~/.uran/state/daemon.log` 說明原因。
 
