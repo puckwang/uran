@@ -30,6 +30,8 @@ const MAX_OWNED: usize = 10_000;
 const MAX_INDEX_BYTES: usize = 1024 * 1024;
 /// 憑證檔的大小上限
 const MAX_CREDENTIAL_BYTES: usize = 4096;
+/// 每個上游保留的閒置連線：大量並行的下載結束後不留著等數量的 fd
+const MAX_IDLE: usize = 64;
 /// `RegistrationsBaseUrl` 的版本，偏好的在前 (含 SemVer 2.0 的優先)
 const REGISTRATION_TYPES: [&str; 6] = [
     "RegistrationsBaseUrl/3.6.0",
@@ -142,9 +144,12 @@ pub struct Upstream {
 type IndexCache = Option<(Instant, Result<Arc<Resources>, Fail>)>;
 
 /// 上游用的 HTTP client：不跟隨 redirect；DNS 解析剔除本機與 metadata 的位址 ([`crate::resolve`])；
-/// `ca_file` 有設定時只信任其中的 CA。
+/// `ca_file` 有設定時只信任其中的 CA。只用 HTTP/1.1：HTTP/2 的下載共用一條連線與它的 window，
+/// 一個不讀內容的客戶端會讓其他 Environment 對同一個上游的下載一起停住。
 pub(crate) fn client(ca_file: Option<&Path>, gzip: bool) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
+        .http1_only()
+        .pool_max_idle_per_host(MAX_IDLE)
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(crate::resolve::Guarded))
         .connect_timeout(crate::proxy::CONNECT_TIMEOUT)

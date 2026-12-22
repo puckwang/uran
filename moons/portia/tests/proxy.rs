@@ -862,9 +862,93 @@ async fn unread_metadata_keeps_its_slot() {
             .is_err(),
         "the slots were released while the bodies are still in memory"
     );
+    // 排隊的請求還沒送到上游：不會收到 header 後閒置到逾時
+    let sent = up.received_requests().await.unwrap();
+    assert_eq!(sent.iter().filter(|r| r.url.path() == "/small").count(), 0);
     held.clear();
     let r = tokio::time::timeout(Duration::from_secs(5), small)
         .await
         .expect("slots are returned");
     assert_eq!(r.status(), 200);
+}
+
+/// 只回 `body` 的 HTTPS 上游，提供 `alpn` 的協定；回傳網址與 CA 檔 (在自己的暫存目錄)
+async fn tls_upstream(alpn: &[&str], body: bytes::Bytes) -> (String, std::path::PathBuf) {
+    use portia::conn::{Limits, Listener, Peer};
+    use portia::tls::{TlsListener, server_config};
+    let dir = std::env::temp_dir().join(format!("portia-alpn-{}-{}", std::process::id(), alpn.len()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("cnf"), "[req]\ndistinguished_name = dn\n[dn]\n").unwrap();
+    let openssl = |name: &str, extra: &[&str]| {
+        let (key, crt, subject) = (format!("{name}.key"), format!("{name}.crt"), format!("/CN={name}"));
+        let out = std::process::Command::new("openssl")
+            .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256"])
+            .args(["-nodes", "-days", "30", "-config", "cnf", "-subj", &subject])
+            .args(["-keyout", &key, "-out", &crt])
+            .args(extra)
+            .current_dir(&dir)
+            .output()
+            .expect("openssl");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    openssl("ca", &["-addext", "basicConstraints=critical,CA:TRUE"]);
+    let leaf = ["-addext", "basicConstraints=critical,CA:FALSE", "-addext"];
+    openssl(
+        "leaf",
+        &[
+            &leaf[..],
+            &["subjectAltName=IP:127.0.0.1", "-CA", "ca.crt", "-CAkey", "ca.key"],
+        ]
+        .concat(),
+    );
+    let mut tls = (*server_config(&dir.join("leaf.crt"), &dir.join("leaf.key")).unwrap()).clone();
+    tls.alpn_protocols = alpn.iter().map(|p| p.as_bytes().to_vec()).collect();
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}/", tcp.local_addr().unwrap());
+    let listener = TlsListener::new(Listener::new(tcp, Limits::default()), tls.into()).unwrap();
+    let app = axum::Router::new().fallback(move || async move { body });
+    tokio::spawn(async move {
+        axum::serve(listener, app.into_make_service_with_connect_info::<Peer>())
+            .await
+            .unwrap();
+    });
+    (url, dir.join("ca.crt"))
+}
+
+/// 不讀內容的下載不影響其他人對同一個上游的下載：上游同時支援 HTTP/2 時也各用一條連線
+#[tokio::test]
+async fn unread_downloads_do_not_stall_others() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // 大於 HTTP/2 每個 stream 的 window (2 MB)；三個就超過連線的 window (5 MB)
+    const LEN: usize = 32 << 20;
+    let body = bytes::Bytes::from(vec![7u8; LEN]);
+    for alpn in [&["h2", "http/1.1"][..], &["http/1.1"]] {
+        let (url, ca) = tls_upstream(alpn, body.clone()).await;
+        let p = Proxy::start(&format!(
+            "[[npm.upstreams]]\nname = \"corp\"\nurl = \"{url}\"\nca_file = {:?}",
+            ca.display().to_string()
+        ))
+        .await;
+        let addr: std::net::SocketAddr = p.base.strip_prefix("http://").unwrap().parse().unwrap();
+        let mut held = Vec::new();
+        for i in 0..4 {
+            let sock = tokio::net::TcpSocket::new_v4().unwrap();
+            sock.set_recv_buffer_size(4096).unwrap();
+            let mut s = sock.connect(addr).await.unwrap();
+            let req = format!("GET /npm/big/-/big-1.0.{i}.tgz HTTP/1.1\r\nHost: x\r\n\r\n");
+            s.write_all(req.as_bytes()).await.unwrap();
+            s.read_exact(&mut [0u8; 15]).await.unwrap();
+            held.push(s);
+        }
+        // 等未讀的資料填滿途中的 buffer
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let other = async { p.get("/npm/big/-/big-2.0.0.tgz").await.bytes().await.unwrap() };
+        let got = tokio::time::timeout(Duration::from_secs(15), other)
+            .await
+            .unwrap_or_else(|_| panic!("{alpn:?}: stalled by the unread downloads"));
+        assert_eq!(got.len(), LEN, "{alpn:?}");
+        drop(held);
+        std::fs::remove_dir_all(ca.parent().unwrap()).unwrap();
+    }
 }
