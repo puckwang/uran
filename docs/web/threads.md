@@ -27,7 +27,8 @@ sequenceDiagram
 ```
 
 - core 以 miranda 的 `X-Uran-Session` 對到呼叫的回合，認出主對話；請求要來自那個回合的 Environment 的固定 IP
-- 回合之間沒有程序在執行。spawn、message 送出後，daemon 在 1 秒內開始那個回合
+- 回合之間沒有程序在執行。spawn、message 送出後，daemon 在 1 秒內開始那個回合；各 Environment 分開進行，一個在等容器啟動時不影響其他的
+    - 主對話的那一句還沒開始時，你送出的下一句先排入，等那個回合結束
 
 ## 行為
 
