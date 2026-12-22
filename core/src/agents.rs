@@ -284,6 +284,24 @@ pub struct AgentEntry {
     /// 其中同一種操作的上限 ([`PENDING_PER_ACTION`])；省略時為 [`uran_web_proto::agents::DEFAULT_PENDING_PER_ACTION`]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_per_action: Option<u8>,
+    /// 配額用完而中斷的回合 (`docs/tasks.md`「配額用完後續跑」)：`auto` 重置後自動續跑、`notify` 只通知、`off`；
+    /// 省略為 `auto`。只有使用者能改 (不在 `tune_self` 的範圍)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_resume: Option<String>,
+}
+
+/// `quota_resume` 的值 (第一個是省略時的值)
+pub const QUOTA_RESUME: [&str; 3] = uran_web_proto::agents::QUOTA_RESUME;
+
+impl AgentEntry {
+    /// 配額用完時的做法 ([`QUOTA_RESUME`] 之一；不合規則的值當 `notify`：不自動開始回合)
+    pub fn quota_resume(&self) -> &str {
+        match self.quota_resume.as_deref() {
+            None => QUOTA_RESUME[0],
+            Some(v) if QUOTA_RESUME.contains(&v) => v,
+            Some(_) => "notify",
+        }
+    }
 }
 
 /// 等待中的核准上限的範圍
@@ -427,6 +445,7 @@ impl Default for AgentEntry {
             read_gate: None,
             pending_approvals: None,
             pending_per_action: None,
+            quota_resume: None,
         }
     }
 }
@@ -544,6 +563,12 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
                 "agents.{name}.compact_tokens must be between {} and {}",
                 COMPACT_TOKENS.start(),
                 COMPACT_TOKENS.end()
+            )));
+        }
+        if a.quota_resume.as_deref().is_some_and(|v| !QUOTA_RESUME.contains(&v)) {
+            return Err(Error::new(format!(
+                "agents.{name}.quota_resume must be one of {}",
+                QUOTA_RESUME.join(", ")
             )));
         }
         if a.read_gate.is_some_and(|g| g != 0 && !READ_GATE.contains(&g)) {

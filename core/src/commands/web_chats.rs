@@ -12,7 +12,7 @@ use uran_web_proto::chats::{
 use super::chat::{self, Spec};
 use super::daemon::ASK_ACTION;
 use super::web::{Masker, OpResult, audit_first, fit, fresh, id_i64, internal, load_cfg, to_value};
-use super::{Context, agent, services, task_run};
+use super::{Context, agent, quota_resume, services, task_run};
 use crate::config::Config;
 use crate::tasks::chats::{self as store_chats, Chat, State};
 use crate::tasks::{Status, Store, Task};
@@ -57,8 +57,10 @@ pub(super) fn list(ctx: &Context, all: bool) -> OpResult {
     let s = store(ctx)?;
     let (list, more) = s.chats_page(all, LIST_MAX).map_err(internal)?;
     let totals = s.thread_totals().map_err(internal)?;
+    let waits = s.quota_waits_pending().unwrap_or_default();
     let chats = fit(list.iter().map(|c| {
         let mut v = chat::view(c);
+        v.quota_wait = waits.iter().find(|w| w.chat == c.id).map(quota_view);
         v.threads = totals.get(&c.id).copied().unwrap_or(0);
         brief_plan(&mut v);
         v
@@ -67,6 +69,17 @@ pub(super) fn list(ctx: &Context, all: bool) -> OpResult {
         truncated: more || chats.len() < list.len(),
         chats,
     })
+}
+
+/// 等配額重置的顯示 (交接是 agent 寫的文字：已遮蔽，前端只以純文字顯示)
+fn quota_view(w: &crate::tasks::quota_waits::Wait) -> uran_web_proto::chats::QuotaWaitView {
+    uran_web_proto::chats::QuotaWaitView {
+        window: w.window.as_str().to_string(),
+        resume_ms: w.resume_ms,
+        attempts: u32::try_from(w.attempts).unwrap_or(0),
+        source: w.source.clone(),
+        note: w.note.as_deref().map(|n| chat::mask().field(n)),
+    }
 }
 
 /// 清單只帶計畫的進度 (完整的項目在事件頁)，避免計畫長的對話擠掉清單的其他對話
@@ -83,6 +96,12 @@ pub(super) fn events(ctx: &Context, a: &ChatEvents) -> OpResult {
     let (events, more) =
         store_chats::read_after(&path, a.after, uran_web_proto::chats::MAX_EVENTS).map_err(internal)?;
     let mut view = chat::view(&c);
+    view.quota_wait = s
+        .quota_wait(&c.id)
+        .map_err(internal)?
+        .filter(|w| !w.resumed)
+        .as_ref()
+        .map(quota_view);
     view.threads = s.thread_totals().map_err(internal)?.get(&c.id).copied().unwrap_or(0);
     view.queued = s
         .inbox(&c.id)
@@ -179,7 +198,8 @@ pub(super) fn continue_after_approvals(ctx: &Context) {
     let Ok(chats) = s.chats_after_turn() else { return };
     for (c, session, notified) in chats {
         // 主對話排入的下一句還沒開始：先讓它開始 (同使用者送出了下一句，不再接續)
-        if s.thread_is_queued(&c.id).unwrap_or(true) {
+        // 等配額重置：續跑之後再接續 (現在開回合只會再被擋)
+        if s.thread_is_queued(&c.id).unwrap_or(true) || quota_resume::holds(&s, &c.id) {
             continue;
         }
         let Ok(list) = s.approvals_of_session(&c.agent, &session) else {
@@ -469,12 +489,48 @@ fn launch(
     }
 }
 
-/// 批次分派佇列的 thread：每 [`DISPATCH_TICK`] 檢查一次
+/// 配額重置後接著做任務 (`quota_resume`)：任務還是這個 Agent claim 中的，在原本的對話以 `--resume` 開一次新的執行。
+/// 開始前就失敗時任務標為 failed (同 [`launch`])
+pub(super) fn resume_task(ctx: &Context, cfg: &Config, s: &Store, name: &str, t: &Task, c: &Chat, lead: &str) {
+    let chat_id = c.id.as_str();
+    let _guard = START.lock().unwrap_or_else(|e| e.into_inner());
+    let sid = agent::new_session_id();
+    let fail = |why: &str| {
+        if s.complete(t.id, name, Status::Failed, why).is_ok() && t.ext.is_some() {
+            let _ = s.event(t.id, "uran", "notice needs-human");
+        }
+        let _ = chat::push(
+            &ctx.home,
+            chat_id,
+            c.turn,
+            vec![chat::cleaned_event("notice", &format!("[uran] 沒有續跑：{why}"))],
+        );
+    };
+    let run_id = match s.auto_run_start_by(name, t.id, &sid, true) {
+        Ok(id) => id,
+        Err(_) => return fail("could not record the start"),
+    };
+    let _ = s.event(t.id, "uran", "quota resume");
+    let kind = task_run::task_kind(t).unwrap_or("task").to_string();
+    match task_run::start_turn_with(ctx, cfg, s, name, t, &kind, &sid, run_id, Some(chat_id), Some(lead)) {
+        Ok(run) => task_run::adopt(run),
+        Err(e) => {
+            let why = format!("could not start the agent: {}", e.0);
+            fail(&why);
+            let _ = s.auto_run_end(run_id, &format!("failed: {why}"));
+        }
+    }
+}
+
+/// 批次分派佇列的 thread：每 [`DISPATCH_TICK`] 檢查一次 (配額重置後的續跑也在這裡)
 pub(super) fn dispatch_serve(ctx: &Context) -> ! {
     let mut retry = DispatchRetry::new();
     loop {
         match Store::open(&ctx.home) {
-            Ok(s) => dispatch_tick(ctx, &s, &mut retry),
+            Ok(s) => {
+                dispatch_tick(ctx, &s, &mut retry);
+                quota_resume::tick(ctx, &s);
+            }
             Err(e) => dlog!("dispatch: {}", crate::sanitize::terminal_safe(&e.0)),
         }
         std::thread::sleep(DISPATCH_TICK);
@@ -703,6 +759,12 @@ fn check_task(ctx: &Context, cfg: &Config, s: &Store, t: &Task, name: &str, untr
     if t.untrusted && !untrusted_ok && task_run::untrusted_approval(s, t).is_none() {
         return Err(format!("task {} is untrusted: confirm that you want to start it", t.id));
     }
+    run_checks(ctx, cfg, t, name)
+}
+
+/// 開始任務回合前的連線與條款檢查 (開始、批次分派、配額重置後的續跑)：GitLab 任務要 oberon 已連線；
+/// 多人可觸發的任務要 API key
+pub(super) fn run_checks(ctx: &Context, cfg: &Config, t: &Task, name: &str) -> Result<(), String> {
     if t.ext.is_some() && !super::web_review::link().is_ok_and(|l| l.connected_now()) {
         return Err("the GitLab connector (oberon) is not connected".into());
     }
@@ -718,8 +780,8 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;
     let text = a.text.as_str();
-    // Thread 有主對話排入、還沒開始的一句：同樣排入，等那個回合結束
-    if c.state.active() || s.thread_is_queued(&c.id).map_err(internal)? {
+    // Thread 有主對話排入、還沒開始的一句：同樣排入，等那個回合結束。等配額重置時排入，續跑時接在固定訊息後面
+    if c.state.active() || s.thread_is_queued(&c.id).map_err(internal)? || quota_resume::holds(&s, &c.id) {
         audit_first(
             ctx,
             "chat",
@@ -786,11 +848,20 @@ const NOT_SENT: &str = "not sent: ";
 /// 回合結束後：排入的訊息合併 (空行分隔) 成下一個回合開始。回合還在進行時不動；對話已封存或不存在時丟棄。
 /// 開始前就失敗時不重試 (避免每秒失敗一次)，在對話中記一則通知：原因與沒送出的原文 (可以複製再送)。回傳是否已處理
 pub(super) fn send_queued(ctx: &Context, cfg: &Config, s: &Store, chat_id: &str) -> bool {
+    // 等配額重置：留著，續跑時一起送 ([`send_queued_with`])
+    if quota_resume::holds(s, chat_id) {
+        return false;
+    }
+    send_queued_with(ctx, cfg, s, chat_id, None)
+}
+
+/// [`send_queued`]；`lead`：配額重置後的續跑 (`quota_resume`)，固定訊息在前、排入的訊息接在後面，沒有排入的也送
+pub(super) fn send_queued_with(ctx: &Context, cfg: &Config, s: &Store, chat_id: &str, lead: Option<&str>) -> bool {
     let drop_all = |q: &[store_chats::Queued]| q.iter().for_each(|m| drop(s.inbox_remove(chat_id, m.id)));
     // 主對話排入 Thread 的一句還沒開始時也等
     let busy = |c: &Chat| c.state.active() || chat::running(&c.id) || s.thread_is_queued(&c.id).unwrap_or(true);
     let Ok(q) = s.inbox(chat_id) else { return false };
-    if q.is_empty() {
+    if q.is_empty() && lead.is_none() {
         return true;
     }
     let c = match s.chat(chat_id) {
@@ -808,10 +879,14 @@ pub(super) fn send_queued(ctx: &Context, cfg: &Config, s: &Store, chat_id: &str)
         return false;
     }
     let Ok(q) = s.inbox(chat_id) else { return false };
-    if q.is_empty() {
+    if q.is_empty() && lead.is_none() {
         return true;
     }
-    let text = q.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n");
+    let text = lead
+        .into_iter()
+        .chain(q.iter().map(|m| m.text.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n\n");
     // 開始前先刪除：開始後 daemon 重啟也不會再送一次
     drop_all(&q);
     let result = ready.and_then(|untrusted| {
@@ -868,6 +943,48 @@ pub(super) fn stop(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult {
     }
     audit_first(ctx, "chat", Some(actor), json!({"action": "stop", "chat": c.id}))?;
     chat::stop(&c.id, None);
+    Ok(json!({}))
+}
+
+/// `chats.resume_now`：等配額重置的對話現在續跑 (下一輪分派開始；配額還沒重置時會再被擋，算一次)
+pub(super) fn resume_now(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult {
+    let s = store(ctx)?;
+    let c = get(&s, a.id.as_str())?;
+    if !quota_resume::holds(&s, &c.id) || s.quota_wait(&c.id).map_err(internal)?.is_none() {
+        return Err(format!("chat {} is not waiting for the quota to reset", c.id));
+    }
+    audit_first(
+        ctx,
+        "chat",
+        Some(actor),
+        json!({"action": "quota_resume_now", "chat": c.id}),
+    )?;
+    if !quota_resume::resume_now(&s, &c.id, crate::time::now_ms()).map_err(internal)? {
+        return Err(format!("chat {} is not waiting for the quota to reset", c.id));
+    }
+    Ok(json!({}))
+}
+
+/// `chats.resume_cancel`：取消配額重置後的續跑 (對話的任務標為 failed，排入的訊息照常送出)
+pub(super) fn resume_cancel(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult {
+    let s = store(ctx)?;
+    let c = get(&s, a.id.as_str())?;
+    let Some(w) = s.quota_wait(&c.id).map_err(internal)?.filter(|w| !w.resumed) else {
+        return Err(format!("chat {} is not waiting for the quota to reset", c.id));
+    };
+    audit_first(
+        ctx,
+        "chat",
+        Some(actor),
+        json!({"action": "quota_resume_cancel", "chat": c.id}),
+    )?;
+    quota_resume::end(&s, &w, "the user cancelled the resume after the quota reset");
+    let _ = chat::push(
+        &ctx.home,
+        &c.id,
+        c.turn,
+        vec![chat::cleaned_event("notice", "[uran] 已取消配額重置後的續跑")],
+    );
     Ok(json!({}))
 }
 

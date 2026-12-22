@@ -181,6 +181,7 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         read_gate: a.read_gate,
         pending_approvals: a.pending_approvals,
         pending_per_action: a.pending_per_action,
+        quota_resume: a.quota_resume.clone(),
         memory_sha256: crate::assets::sha256_hex(memory.as_bytes()),
         settings_sha256: crate::assets::sha256_hex(settings.as_bytes()),
         memory,
@@ -290,6 +291,9 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         if let Some(n) = a.pending_per_action {
             entry.pending_per_action = n.map(|n| n.get());
         }
+        if let Some(q) = a.quota_resume {
+            entry.quota_resume = q.map(|q| q.as_str().to_string());
+        }
     }
     // 開指揮或任務佇列、多了可指揮的 Agent (含改成 *)、Thread 層數變大是放寬：它的對話可以讓那個 Agent 執行回合
     // (docs/web/threads.md)。重新打開關掉的內建 tool、多了代你核准的請求、提高等待中的核准上限也是放寬 (稽核記 loosening)
@@ -302,7 +306,9 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
             .any(|n| !approves_before.contains(n))
         || disabled_before
             .iter()
-            .any(|t| !cfg.agents[&name].disabled_tools.contains(t));
+            .any(|t| !cfg.agents[&name].disabled_tools.contains(t))
+        // 改成配額重置後自動續跑：core 會自己開回合
+        || (modes_before.quota_resume() != "auto" && cfg.agents[&name].quota_resume() == "auto");
     let after = snapshot(&cfg);
     // permission mode 改成較寬鬆的 (acceptEdits、auto) 是放寬
     let mode_before = before

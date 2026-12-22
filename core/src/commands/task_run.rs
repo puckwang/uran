@@ -216,6 +216,19 @@ impl Runner {
                 Ok((_, Some(t))) if matches!(t.status, Status::Done | Status::Failed) => {
                     format!("{}: {}", t.status.as_str(), t.result.unwrap_or_default())
                 }
+                // 等配額重置後接著做 (`quota_resume`)：任務留給這個 Agent，這次執行結束
+                Ok((_, Some(t)))
+                    if t.status == Status::Claimed
+                        && t.claimed_by.as_deref() == Some(run.agent.as_str())
+                        && let Some(w) = waiting_for_quota(store, &run) =>
+                {
+                    let _ = store.event(t.id, "uran", &format!("quota wait {}", w.window.as_str()));
+                    format!(
+                        "waiting: quota {} resets; resumes at {}",
+                        w.window.as_str(),
+                        time::friendly(w.resume_ms)
+                    )
+                }
                 Ok((_, Some(t)))
                     if t.status == Status::Claimed && t.claimed_by.as_deref() == Some(run.agent.as_str()) =>
                 {
@@ -251,6 +264,15 @@ impl Runner {
     }
 }
 
+/// 這次執行的對話在等配額重置、之後接著做這個任務
+fn waiting_for_quota(store: &Store, run: &Run) -> Option<crate::tasks::quota_waits::Wait> {
+    store
+        .quota_wait(&run.chat)
+        .ok()
+        .flatten()
+        .filter(|w| !w.resumed && w.task_id == Some(run.task))
+}
+
 /// 任務還是這個 agent claim 中的：標為 failed 並通知 GitLab
 fn fail_task(store: &Store, env: &Env, agent: &str, id: i64, reason: &str) {
     if store.complete(id, agent, Status::Failed, reason).is_ok() {
@@ -284,6 +306,23 @@ pub(super) fn start_turn_in(
     run_id: i64,
     chat: Option<&str>,
 ) -> Result<Run> {
+    start_turn_with(ctx, cfg, store, agent, task, kind, sid, run_id, chat, None)
+}
+
+/// [`start_turn_in`]；`lead`：接在任務提示之前的一段 (配額重置後的續跑，`quota_resume`)，也記成對話的通知
+#[allow(clippy::too_many_arguments)]
+pub(super) fn start_turn_with(
+    ctx: &Context,
+    cfg: &Config,
+    store: &Store,
+    agent: &str,
+    task: &Task,
+    kind: &str,
+    sid: &str,
+    run_id: i64,
+    chat: Option<&str>,
+    lead: Option<&str>,
+) -> Result<Run> {
     let a = cfg
         .agents
         .get(agent)
@@ -313,12 +352,18 @@ pub(super) fn start_turn_in(
             kind: super::agent::SessionKind::Auto,
             web: true,
             user_text: None,
-            prompt: prompt(agent, task.id, kind, u64::from(cfg.web.chat_minutes)),
+            prompt: match lead {
+                Some(l) => format!(
+                    "{l}\n\n{}",
+                    prompt(agent, task.id, kind, u64::from(cfg.web.chat_minutes))
+                ),
+                None => prompt(agent, task.id, kind, u64::from(cfg.web.chat_minutes)),
+            },
             task: Some(task.id),
             // 接續的對話曾經處理過不受信任的任務時，受信任的任務也當不受信任 (上下文已被污染)
             untrusted: task.untrusted || chat.untrusted,
             from: None,
-            notice: None,
+            notice: lead,
         },
     )?;
     Ok(Run {
@@ -589,6 +634,75 @@ mod tests {
         assert_eq!(t.status, Status::Failed);
         assert!(t.result.unwrap().contains("usage limit reached"));
         assert!(s.auto_runs(true, 10).unwrap().is_empty());
+    }
+
+    /// 等配額重置後接著做的任務：這次執行結束，任務留給這個 Agent；等的是別的任務、已續跑的照常標為 failed
+    #[test]
+    fn a_run_waiting_for_the_quota_keeps_its_task() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Store::open_at(&tmp.path().join("tasks.db"), None).unwrap();
+        let env = Env::default();
+        let chat = "0f8fad5b-d9cb-469f-a165-70867728950d";
+        s.chat_create(chat, "main", "default", "web", None, "t").unwrap();
+        let run = |id: i64, run_id: i64| Run {
+            agent: "main".into(),
+            task: id,
+            run_id,
+            chat: chat.into(),
+            turn: 1,
+            outcome: Some(super::super::chat::Outcome {
+                stopped: None,
+                error: Some("the agent reported an error: You have hit your limit".into()),
+            }),
+        };
+        let wait = |task: i64, resumed: bool| crate::tasks::quota_waits::Wait {
+            chat: chat.into(),
+            agent: "main".into(),
+            window: crate::tasks::quota_waits::Window::FiveHour,
+            reset_at: 1,
+            resume_ms: 1,
+            attempts: 1,
+            source: "limit".into(),
+            note: None,
+            task_id: Some(task),
+            resumed,
+            created_ms: 1,
+        };
+        for (other_task, resumed, keeps) in [(false, false, true), (true, false, false), (false, true, false)] {
+            let id = s.add("t", "", "user").unwrap();
+            s.claim(id, "main").unwrap();
+            let run_id = s.auto_run_start_by("main", id, "q-run", true).unwrap();
+            s.quota_wait_put(&wait(if other_task { id + 1000 } else { id }, resumed))
+                .unwrap();
+            Runner::with(vec![run(id, run_id)]).reap(&s, &env);
+            let t = s.get(id).unwrap().unwrap();
+            assert_eq!(t.status == Status::Claimed, keeps, "{other_task} {resumed}");
+            let r = s
+                .auto_runs(false, 10)
+                .unwrap()
+                .into_iter()
+                .find(|r| r.run_id == run_id)
+                .unwrap();
+            assert_eq!(
+                r.result.unwrap().starts_with("waiting: quota 5h"),
+                keeps,
+                "{other_task} {resumed}"
+            );
+        }
+        // 同一個回合中預約後又完成任務：照常記為 done (不是等待)
+        let id = s.add("t", "", "user").unwrap();
+        s.claim(id, "main").unwrap();
+        let run_id = s.auto_run_start_by("main", id, "q-done", true).unwrap();
+        s.quota_wait_put(&wait(id, false)).unwrap();
+        s.complete(id, "main", Status::Done, "ok").unwrap();
+        Runner::with(vec![run(id, run_id)]).reap(&s, &env);
+        let r = s
+            .auto_runs(false, 10)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.run_id == run_id)
+            .unwrap();
+        assert!(r.result.unwrap().starts_with("done: "));
     }
 
     /// 任務在舊回合結束前又開始了 (取消後重新排入、回答提問後再接手)：舊回合只結束自己的紀錄，不動新的執行；

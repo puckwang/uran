@@ -80,7 +80,8 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | | 別人的既有分支 (含別人 MR 的來源分支)，`gitlab.push_foreign = ask` 時 | |
 | `create_mr` | `id`、`branch`、`title`、`description` | `iid`、`web_url` | 130 秒 |
 | | `target_branch`：選用 | | |
-| `usage_report` | `range`：選用，`5h`、`24h` (預設)、`7d`；`session`：選用，Claude Code 的 session id (小寫 hex 與 `-`，8..=64) | `untrusted: true`、`sessions` (自己的，token 多的前 10 個)、`cost_usd`、`diagnosis` (`max_context`、`compactions`、`subagents`、`findings`)、`settings` (值與可調範圍)、`tunes_left_today`、`how_to` | |
+| `resume_after_reset` | `window`：`5h`、`7d`；`note`：選用，最多 500 字元 | `scheduled`、`window`、`resumes_at_ms`、`next` | |
+| `usage_report` | `range`：選用，`5h`、`24h` (預設)、`7d`、`quota` (只回 `quota`)；`session`：選用，Claude Code 的 session id (小寫 hex 與 `-`，8..=64) | `untrusted: true`、`sessions` (自己的，token 多的前 10 個)、`cost_usd`、`diagnosis` (`max_context`、`compactions`、`subagents`、`findings`)、`settings` (值與可調範圍)、`tunes_left_today`、`quota` (`five_hour`、`seven_day` 的 `used_pct` 與 `resets_at`，`limited`、`waiting_chats`)、`how_to` | |
 | | | `session` 不是自己有用量紀錄的時拒絕；省略時為目前的 session，再來是 token 最多的 | |
 | `tune_self` | `setting`：`model`、`subagent_model`、`parallel`、`compact_tokens`、`context_1m`、`read_gate` | `setting`、`before`、`after`、`tunes_left_today` | |
 | | `value`：字串 (1..=64 bytes)、非負整數、布林或 null (範圍由 core 檢查)；`reason`：1..=500 字元，不可只有空白 | 不是來自自己的 Environment、範圍外、24 小時超過 10 次時拒絕 | |

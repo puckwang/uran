@@ -46,6 +46,15 @@ struct PermitAskArgs {
     tool_use_id: Option<String>,
 }
 
+/// `resume_after_reset` 的參數
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResumeAfterResetArgs {
+    window: String,
+    #[serde(default)]
+    note: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PermitPollArgs {
@@ -3247,6 +3256,29 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
         "tune_self" => {
             let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
             super::self_tune::tune_self(store, home, agent, req.source.as_deref(), args(req.args)?)
+        }
+        // 配額重置後續跑 (commands/quota_resume.rs)：只在 core 開的回合 (WebUI 對話、Thread、任務回合) 內
+        "resume_after_reset" => {
+            let a: ResumeAfterResetArgs = args(req.args)?;
+            let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+            let window = crate::tasks::quota_waits::Window::parse(&a.window)
+                .ok_or_else(|| Error::new("window must be 5h or 7d"))?;
+            let chat = super::chat::live_turn(agent, &req.session)
+                .filter(|_| !env.maybe_remote(agent, &req.session))
+                .map(|(chat, _)| chat)
+                .ok_or_else(|| {
+                    Error::new("only a turn uran started (a WebUI chat, thread or task turn) can be resumed; tell the user instead")
+                })?;
+            super::quota_resume::schedule(
+                store,
+                home,
+                &env.config(),
+                agent,
+                &chat,
+                window,
+                a.note,
+                crate::time::now_ms(),
+            )
         }
         "draft_issue" => super::self_tune::draft_issue(&env.config(), env.secrets()?, &env.host_paths, args(req.args)?),
         "approve_request" => {
@@ -11140,6 +11172,129 @@ mod tests {
                 .starts_with("https://github.com/puckwang/uran/issues/new?"),
             "{r}"
         );
+    }
+
+    /// `resume_after_reset`：只在 core 開的回合內、配額用到 80% 以上、這個對話還沒預約時接受；
+    /// `usage_report` 帶配額 (`range: quota` 只回配額)
+    #[test]
+    fn agents_schedule_a_resume_only_near_the_limit_in_their_own_turn() {
+        let (t, s) = store();
+        let home = crate::home::Home::open_at(&t.path().join("u")).unwrap();
+        let mut cfg = crate::config::Config::default();
+        cfg.agents.insert("dev".into(), agent_cfg());
+        cfg.agents.insert(
+            "quiet".into(),
+            crate::agents::AgentEntry {
+                quota_resume: Some("notify".into()),
+                ..agent_cfg()
+            },
+        );
+        cfg.save(&home).unwrap();
+        let env = Env {
+            home: Some(home.clone()),
+            ..Default::default()
+        };
+        let call = |agent: &str, session: &str, op: &str, args: Value| -> Value {
+            let line = json!({"id": 1, "op": op, "agent": agent, "session": session, "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let now = (crate::time::now_ms() / 1000) as u64;
+        let report = |five: f64| crate::quota::Report {
+            five_hour: Some(crate::quota::Window {
+                used_percentage: five,
+                resets_at: now + 1800,
+            }),
+            seven_day: Some(crate::quota::Window {
+                used_percentage: 30.0,
+                resets_at: now + 86400,
+            }),
+        };
+        crate::quota::record(&home, "dev", report(85.0), now).unwrap();
+        let (chat, quiet) = (
+            "0b6d31cb-f129-4d64-9162-ca86af5d9186",
+            "1b6d31cb-f129-4d64-9162-ca86af5d9186",
+        );
+        s.chat_create(chat, "dev", "default", "web", None, "c").unwrap();
+        s.chat_create(quiet, "quiet", "default", "web", None, "q").unwrap();
+        let (sd, sq) = ("3333333333333333", "4444444444444444");
+        super::super::chat::fake_turn_for_test("dev", sd, chat, "default");
+        super::super::chat::fake_turn_for_test("quiet", sq, quiet, "default");
+        // 不在 core 開的回合 (互動 session、別的 Agent 的 session)：拒絕
+        for (agent, session) in [("dev", "5555555555555555"), ("dev", ""), ("quiet", sd)] {
+            let r = call(agent, session, "resume_after_reset", json!({"window": "5h"}));
+            assert!(
+                r["error"].as_str().unwrap().contains("only a turn uran started"),
+                "{agent} {session} {r}"
+            );
+        }
+        // quota_resume 不是 auto：拒絕
+        assert!(call("quiet", sq, "resume_after_reset", json!({"window": "5h"}))["error"].is_string());
+        // 每週只用 30%：拒絕；區間名稱的變形
+        let r = call("dev", sd, "resume_after_reset", json!({"window": "7d"}));
+        assert!(r["error"].as_str().unwrap().contains("30%"), "{r}");
+        for w in ["5H", "five_hour", " 5h", "1h"] {
+            assert!(
+                call("dev", sd, "resume_after_reset", json!({"window": w}))["error"].is_string(),
+                "{w}"
+            );
+        }
+        assert!(s.quota_wait(chat).unwrap().is_none());
+        // 85%：接受；交接遮蔽秘密、截到 500 字元
+        crate::commands::chat::add_secret("sekrit-quota-777");
+        let note = format!("token sekrit-quota-777 {}", "x".repeat(600));
+        let r = call("dev", sd, "resume_after_reset", json!({"window": "5h", "note": note}));
+        assert_eq!(r["result"]["scheduled"], true, "{r}");
+        let w = s.quota_wait(chat).unwrap().unwrap();
+        assert_eq!(
+            (w.window.as_str(), w.reset_at, w.source.as_str(), w.attempts),
+            ("5h", now + 1800, "agent", 1)
+        );
+        assert_eq!(
+            w.resume_ms,
+            ((now + 1800) * 1000) as i64 + super::super::quota_resume::AFTER_RESET_MS
+        );
+        let n = w.note.unwrap();
+        assert!(
+            !n.contains("sekrit-quota-777") && n.chars().count() <= super::super::quota_resume::MAX_NOTE,
+            "{n}"
+        );
+        // 同一個對話只能預約一次
+        let r = call("dev", sd, "resume_after_reset", json!({"window": "5h"}));
+        assert!(r["error"].as_str().unwrap().contains("already scheduled"), "{r}");
+        // 繞過：續跑的回合中一再預約 (次數接著算，超過上限拒絕)
+        for attempt in 2..=super::super::quota_resume::MAX_ATTEMPTS {
+            let w = s.quota_wait(chat).unwrap().unwrap();
+            assert!(s.quota_wait_resumed(chat, w.resume_ms).unwrap());
+            let r = call("dev", sd, "resume_after_reset", json!({"window": "5h"}));
+            assert_eq!(r["result"]["scheduled"], true, "{r}");
+            assert_eq!(s.quota_wait(chat).unwrap().unwrap().attempts, attempt);
+        }
+        let w = s.quota_wait(chat).unwrap().unwrap();
+        assert!(s.quota_wait_resumed(chat, w.resume_ms).unwrap());
+        let r = call("dev", sd, "resume_after_reset", json!({"window": "5h"}));
+        assert!(r["error"].as_str().unwrap().contains("already resumed"), "{r}");
+        s.quota_wait_remove(chat).unwrap();
+        let r = call("dev", sd, "resume_after_reset", json!({"window": "5h"}));
+        assert_eq!(r["result"]["scheduled"], true, "{r}");
+        // usage_report 的配額
+        let r = call("dev", sd, "usage_report", json!({"range": "quota"}));
+        assert_eq!(r["result"]["quota"]["five_hour"]["used_pct"], 85.0, "{r}");
+        assert_eq!(
+            r["result"]["quota"]["limited"],
+            Value::Null,
+            "agent-scheduled is not limited: {r}"
+        );
+        assert_eq!(r["result"]["quota"]["waiting_chats"], 1, "{r}");
+        assert!(r["result"].get("sessions").is_none(), "{r}");
+        let r = call("dev", sd, "usage_report", json!({}));
+        assert_eq!(r["result"]["quota"]["seven_day"]["used_pct"], 30.0, "{r}");
+        // tune_self 不能改 quota_resume
+        let ip = crate::agents::ip_of(&cfg.environments, crate::agents::DEFAULT_ENV).unwrap();
+        let line = json!({"id": 1, "op": "tune_self", "agent": "dev", "session": sd, "source": ip,
+                          "args": {"setting": "quota_resume", "value": "off", "reason": "x"}})
+        .to_string();
+        let r: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
+        assert!(r["error"].is_string(), "{r}");
     }
 
     /// checklist_gen 的 git diff (最多 60 秒) 另開 thread：同一條控制通道上的其他請求先得到回覆，不被阻塞

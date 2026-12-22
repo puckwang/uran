@@ -78,6 +78,7 @@ const TOOL: Record<string, string> = {
   approve_request: "代為核准",
   set_title: "改標題",
   tune_self: "調整自己的設定",
+  resume_after_reset: "預約配額重置後續跑",
   usage_report: "用量報告",
   permission_prompt: "權限詢問",
 };

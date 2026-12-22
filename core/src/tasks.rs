@@ -46,6 +46,8 @@ pub mod checklists;
 pub mod dashboard;
 #[path = "gitlab_watch.rs"]
 pub mod gitlab_watch;
+#[path = "quota_waits.rs"]
+pub mod quota_waits;
 #[path = "usage_stats.rs"]
 pub mod usage_stats;
 

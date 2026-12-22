@@ -17,7 +17,7 @@
 - `GET /api/agents`：`AgentView[]`：`{name, state, task_id, task_title, environment, sessions, stuck_task, configured, icon, modes, coordinates, thread_depth, effort}`
     - `configured` 為 `false`：已從設定移除、但還有 session、claim 中的任務或待核准的名稱
     - `state` 為 `waiting`、`working`、`session`、`idle`、`off`
-- `GET /api/agents/detail?name=`：`AgentDetail`：`{name, environment, model, permission_mode, coordinates, modes, thread_depth, effort, approves, icon, parallel, compact, disabled_tools, compact_tokens, context_1m, subagent_model, read_gate, pending_approvals?, pending_per_action?, memory, settings, memory_sha256, settings_sha256, usage: {tools: [{name, count, failures}], skills: [{name, count}], tokens: [{model, input, output, cache_read, cache_creation, turns}], last_ms, hook_warning}}`
+- `GET /api/agents/detail?name=`：`AgentDetail`：`{name, environment, model, permission_mode, coordinates, modes, thread_depth, effort, approves, icon, parallel, compact, disabled_tools, compact_tokens, context_1m, subagent_model, read_gate, pending_approvals?, pending_per_action?, quota_resume?, memory, settings, memory_sha256, settings_sha256, usage: {tools: [{name, count, failures}], skills: [{name, count}], tokens: [{model, input, output, cache_read, cache_creation, turns}], last_ms, hook_warning}}`
     - `model` 為 `null` 時用 Claude Code 的預設；`permission_mode` 為 `null` 時沿用 settings.json
 - `GET /api/environments`：`EnvironmentView[]`：`{name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, effective_domains, effective_packages, agents, container, forwards, settings, claude_edit}`
     - `container` 為 `running`、`stopped`、`unknown`
@@ -149,7 +149,7 @@
 - `GET /api/sessions`：`[{current, created_ms, last_ms}]`
     - 新登入的在前，不含 id 與 token
 - `POST /api/sessions/revoke-others`：`{revoked}`
-- `GET /api/chats?status=open|all`：`{chats: ChatView[], truncated}`：`ChatView` 為 `{id, agent, environment, origin, state, task_id, title, turn, created_ms, updated_ms, permit, parent, report, threads, queued, plan, model, effort?}`；`plan` 為 `{done, total, current, steps: [{text, status}]}` 或 `null` (清單的 `steps` 為空，事件頁帶完整項目)；未封存的在前，見[計畫](../../../docs/web/chats.md#計畫)，最近有活動的在前，最多 200 段；`truncated` 為還有更舊的對話沒有列出
+- `GET /api/chats?status=open|all`：`{chats: ChatView[], truncated}`：`ChatView` 為 `{id, agent, environment, origin, state, task_id, title, turn, created_ms, updated_ms, permit, parent, report, threads, queued, plan, model, effort?, quota_wait?}` (`quota_wait`：`{window, resume_ms, attempts, source, note?}`，等配額重置時才有)；`plan` 為 `{done, total, current, steps: [{text, status}]}` 或 `null` (清單的 `steps` 為空，事件頁帶完整項目)；未封存的在前，見[計畫](../../../docs/web/chats.md#計畫)，最近有活動的在前，最多 200 段；`truncated` 為還有更舊的對話沒有列出
     - `state`：`running`、`waiting`、`idle`、`review`、`failed`、`closed` (已封存)；`origin`：`web`、`auto`
     - `parent` 為主對話的 id (不是 Thread 時為 `null`)；`report` 為 Thread 最後一次回報 `{status, summary, ts_ms}` (摘要遮蔽秘密)，沒有時為 `null`；`threads` 為開過的 Thread 數
     - `queued` 為回合進行中排入的訊息 `[{id, text, created_ms}]`，只有事件頁帶上；`model` 為最近一個回合實際使用的模型 (還沒有回合時為 `null`，Thread 為指定的)；`effort` 為 Thread 指定的 effort (沒有指定時省略)
@@ -160,7 +160,7 @@
 - `GET /api/chats/threads?id=`：`{threads: ChatView[], truncated}`：主對話的所有 Thread (含已封存的)，最近有活動的在前
 - `GET /api/chats/diff?id=&repo=：`{repos, diff, truncated, running}`：Agent 登記的 repo、`git diff` (遮蔽秘密，最多 2 MiB；超過時只留前面的完整行，`truncated` 為 `true`)、Environment 的容器是否在執行 (沒在執行時 `diff` 為空字串，不讀取)
 - **`POST /api/chats/start` `{agent, text}` 或 `{agent, task_id, chat_id?}`**：`{id}`
-- `POST /api/chats/send` `{id, text}` (回合進行中時排入，回合結束後合併送出)、`/unqueue` `{id, queue_id}` (取消排入)、`/stop` `{id}`、`/close` `{id}` (封存)、`/reopen` `{id}` (取消封存)、`/permit` `{id, request_id, allow, grant?}` (`grant`：`hour`、`chat`、`always`，只限 `permit.grantable` 有值的詢問)：`{}`
+- `POST /api/chats/send` `{id, text}` (回合進行中或等配額重置時排入，回合結束或續跑時合併送出)、`/resume_now` `{id}` (等配額重置的對話現在續跑)、`/resume_cancel` `{id}` (取消續跑)、`/unqueue` `{id, queue_id}` (取消排入)、`/stop` `{id}`、`/close` `{id}` (封存)、`/reopen` `{id}` (取消封存)、`/permit` `{id, request_id, allow, grant?}` (`grant`：`hour`、`chat`、`always`，只限 `permit.grantable` 有值的詢問)：`{}`
 - `GET /api/settings/upstreams`：`UpstreamView[]`：`{ecosystem, position, name, url, auth, secret, credential_set, ca, allow_http, public_redirect, default}`；不含憑證與 CA 的內容
     - 沒有設定時只有 `default: true` 的公有 registry
 - `POST /api/settings/upstreams` `{ecosystem, name, url, auth, credential?, ca?, allow_http?, public_redirect?}`：`{}`，不回傳憑證

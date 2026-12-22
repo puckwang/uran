@@ -316,7 +316,33 @@ claude -p (對話、任務回合) ─stream-json 的 rate_limit_event─▶ core
 - **檢查**：百分比 0..=100
     - 重置時間不早於 1 小時前
     - 5 小時配額不晚於 6 小時後，每週配額不晚於 8 天後
-- **用途**：只用於顯示，agent 可偽造或不送
+- **用途**：顯示，與[配額用完後續跑](#配額用完後續跑)的時間；agent 可偽造或不送，不作為核准或權限的依據
+
+## 配額用完後續跑
+
+WebUI 對話、Thread 與任務的 headless 回合因訂閱配額用完而中斷時，重置後自動以 `--resume` 續跑同一個 session。互動 session (`uran agent`) 不處理。
+
+```
+回合 ─rate_limit_event status=rejected─▶ claude 回報錯誤、回合結束
+  └─▶ core 記下等待 (tasks.db quota_waits：區間、重置時間、次數) ─▶ 對話顯示「HH:MM 自動續跑」
+                                                                        │ 期間的下一句、Thread 的下一句與通知、核准後的接續都等著
+分派迴圈 (每 5 秒) ─ 到重置後 1 分鐘 ─▶ 檢查 ─▶ --resume：固定訊息＋期間排入的訊息 (任務回合：固定訊息＋任務提示)
+```
+
+- **偵測**：回合中有 `rate_limit_event` 的 `status = "rejected"` (`isUsingOverage` 為 true 時不算)，而且 claude 自己以錯誤結束回合
+    - 區間依 `rateLimitType`：`five_hour` 開頭為 5 小時，其他為每週；重置時間取 `resetsAt`
+    - 備援：沒有這個事件，但錯誤文字是配額用完 (`usage limit`、`hit your limit`、`limit reached`) 時，取 `quota.json` 中使用率 99% 以上、還沒重置的區間
+    - 重置時間套用[訂閱配額](#訂閱配額)的檢查，不合理時不續跑
+- **設定**：[`agents.<名稱>.quota_resume`](configuration.md#agents名稱) 為 `auto` (預設) 續跑、`notify` 只在對話中通知、`off` 不處理；Agent 不能自己改
+- **續跑**：重置後 1 分鐘
+    - 同一個 Agent 兩次續跑至少隔 10 秒；任務的續跑受 `parallel` 限制
+    - 對話已在回合中時等它結束；容器、Environment 還不能用時 1 分鐘後再試，重置後 1 天內都沒續跑成就放棄
+    - Agent 已刪除、`quota_resume` 改掉、對話已封存、任務不再是這個 Agent claim 中的：不續跑，在對話中通知
+    - 固定訊息要 Agent 先確認做過的步驟 (push、留言、任務) 再接著做；不重送上一句，避免重複動作
+- **次數**：同一段對話續跑後又被擋時次數加 1，第 3 次之後不再續跑；續跑的回合正常結束或因別的原因失敗時刪除等待
+- **任務**：等待中的任務回合結束這次執行 (結果 `waiting: quota …`)，任務仍由這個 Agent claim，不標為 failed，不算進批次分派的「很快失敗」；續跑時在原對話開一次新的執行
+- **Agent 預約**：`resume_after_reset` ([MCP tool](mcp-tools.md#用量與自我調整)) 讓 Agent 在快用完時先寫交接再結束回合，重置後同樣續跑，交接附在固定訊息後面
+- **WebUI**：對話的輸入框上方顯示區間、續跑時間、次數與交接，可「立即續跑」(配額還沒重置時會再被擋，算一次) 或「取消」(對話的任務標為 failed)；使用者停止回合時也清除等待
 
 ## 系統用量取樣
 

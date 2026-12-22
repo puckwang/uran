@@ -43,6 +43,8 @@
 - 選用的 db：agent 的帳號不能再連 `template1` (只對新建立的 volume 生效)
 
 ### Added
+- 配額用完後自動續跑：WebUI 對話、Thread 與任務的回合因 5 小時或每週配額用完而中斷時，重置後 1 分鐘以同一個 session 續跑 (同一段對話最多 3 次)，任務不再被標為 failed；對話顯示續跑時間，可立即續跑或取消。以 `agents.<名稱>.quota_resume` (`auto`、`notify`、`off`) 設定，預設 `auto`
+- MCP tool `resume_after_reset`：Agent 在配額用到 80% 以上時預約重置後續跑並留下交接；`usage_report` 帶 5 小時與每週配額 (`range: quota` 只回配額)
 - `uran agent <名稱> --remote`：啟動 Claude Code 的 Remote Control server，用手機的 Claude app 對 Agent 開 session，並套用 Agent 的 Tool 權限、plugin 與模型。對話會存在 Anthropic 的伺服器
 - `gitlab.push_ci_merge_base`：指定專案的 push 改以和預設分支的 merge base 比對是否改到 CI，別人之後在預設分支改的 CI 不再需要核准；分支自己改過的 CI 在併入時被換回預設分支的版本仍要核准；核准摘要寫出比對的基準。預設空 (照舊)，增加專案是放寬
 - `gitlab.push_merge_own_only`：指定專案的 push 不掃 merge 進來、已在 GitLab 上的內容 (秘密與 LFS)，merge commit 只查與每個 parent 都不同的部分。預設空 (照舊全掃)，增加專案是放寬

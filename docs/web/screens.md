@@ -122,7 +122,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
     - 指揮：Thread 的 Agent 為自己 (一律可以) 與其他 Agent (不行、勾選的、全部，勾選的以 chip 勾選；不能勾自己)；最多幾層 (1、2、3)；代你核准 ([`approves`](../configuration.md#agents名稱)，以 chip 勾選；顯示 core 回傳的實際清單)。出現在對話頁右側的 Thread 面板，見 [Thread](threads.md#誰能指揮)。
     - 任務佇列：同時執行的任務 (1–8，見 [`parallel`](../configuration.md#agents名稱))；接未指派的任務依「設定 → 任務佇列」的接手權限。開著才輪詢 GitLab To-Do，自動建立任務，等你開始或由 Agent 接手。
     - 放寬 (開指揮、開任務佇列、多了可指揮的 Agent 或改成全部、加深層數、多了代你核准的請求；層數與範圍只在指揮開著時算) 儲存前先確認「放寬工作模式」，稽核記 `loosening`；收窄不必確認。
-    - `modes`、`thread_depth`、`approves`、`effort`、`pending_approvals`、`pending_per_action` 只在改過時送出，省略時 core 保留原值 (其他欄位每次都送)。core 沒有回傳 `modes` 時，`coordinates` 有值視為開著指揮、任務佇列關著。
+    - `modes`、`thread_depth`、`approves`、`effort`、`pending_approvals`、`pending_per_action`、`quota_resume` 只在改過時送出，省略時 core 保留原值 (其他欄位每次都送)。core 沒有回傳 `modes` 時，`coordinates` 有值視為開著指揮、任務佇列關著。
 - 執行：Environment、模型、permission mode、Effort (預設與 `low`、`medium`、`high`、`xhigh`、`max`，見 `effort`)、Subagent 模型、等待核准上限與同一種操作上限 (見 [`pending_approvals`](../configuration.md#agents名稱)；調高先確認)、頭像。
   - 換到網域或套件較多的 Environment 時先確認，並列出多了什麼。前端不讀全域白名單，新 Environment 自己的項目已在全域時也會問。
   - 頭像：名稱的第一個字 (預設) 或 16 個圖示之一，見 [`icon`](../configuration.md#agents名稱)。導覽、對話、卡片的頭像都跟著換。
@@ -153,7 +153,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
     - tool 呼叫預設隱藏，只顯示執行中的一個 (名稱與經過時間，每秒更新)；連續的 tool 呼叫與 Thread 操作折疊成一列，例如「3 個 tool 呼叫」，點了展開。正常的回合結束不顯示，失敗的顯示原因。Agent 的文字只有 👍 或 👀 時不顯示為回覆，改以表情標在使用者 (或主對話) 最後一則訊息的右下角。
     - 標題列下方為[計畫](chats.md#計畫)：完成數、進度條與進行中的項目，點了列出所有項目 (勾選清單)。
     - Agent 以頭像 (名稱的第一個字或設定的圖示，顏色由名稱決定) 與名稱區分。
-    - 輸入框：Enter 送出，Shift+Enter 換行，輸入法組字中的 Enter 不送出。回合進行中仍可輸入，送出的排入 (最多 5 則)，顯示在輸入框上方，可逐則取消；回合結束後合併送出。還沒送出的文字換頁後仍在 (新對話的第一句也是)，只留在記憶體，登出或重新整理時清除。
+    - 輸入框：Enter 送出，Shift+Enter 換行，輸入法組字中的 Enter 不送出。回合進行中仍可輸入，送出的排入 (最多 5 則)，顯示在輸入框上方，可逐則取消；回合結束後合併送出。[等配額重置](../tasks.md#配額用完後續跑)時，輸入框上方顯示區間、續跑時間、次數與 Agent 的交接 (純文字)，可「立即續跑」或「取消」；這時送出的同樣排入，續跑時接在固定訊息後面。還沒送出的文字換頁後仍在 (新對話的第一句也是)，只留在記憶體，登出或重新整理時清除。
     - 已封存的對話沒有輸入框，原位置為「取消封存」。
     - 權限詢問顯示在對話內，按「允許」或「拒絕」，並顯示剩餘時間。
     - 鍵盤焦點：開始新對話、按送出鈕後在輸入框 (觸控裝置除外)；回答權限詢問後在那張卡片；開啟右分割時在 Thread 的標題，關閉後回到原來的卡片。

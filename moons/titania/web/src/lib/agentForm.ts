@@ -24,6 +24,8 @@ export interface AgentForm {
   /** 等待中的核准上限 (全部、同一種操作) */
   pending_approvals: string;
   pending_per_action: string;
+  /** 配額用完後：空字串為預設 (auto) */
+  quota_resume: string;
   effort: string;
   /** 關掉的內建 tool */
   disabled_tools: string;
@@ -64,6 +66,7 @@ export function agentForm(d: AgentDetail): AgentForm {
     read_gate: str(d.read_gate),
     pending_approvals: str(d.pending_approvals),
     pending_per_action: str(d.pending_per_action),
+    quota_resume: str(d.quota_resume),
     effort: str(d.effort),
     disabled_tools: joinList(d.disabled_tools ?? []),
     ...modesForm(modeState(d)),
@@ -101,6 +104,7 @@ export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unkn
     ...(f.effort === str(fresh.effort) ? {} : { effort: f.effort || null }),
     ...(f.pending_approvals === str(fresh.pending_approvals) ? {} : { pending_approvals: num(f.pending_approvals) }),
     ...(f.pending_per_action === str(fresh.pending_per_action) ? {} : { pending_per_action: num(f.pending_per_action) }),
+    ...(f.quota_resume === str(fresh.quota_resume) ? {} : { quota_resume: f.quota_resume || null }),
   };
 }
 
@@ -122,6 +126,7 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   read_gate: "大檔分段讀",
   pending_approvals: "等待核准上限",
   pending_per_action: "同一種操作上限",
+  quota_resume: "配額用完後",
   effort: "Effort",
   disabled_tools: "關掉的內建 tool",
   coordinate: "指揮",
@@ -133,6 +138,9 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
 };
 export const agentFieldLabel = (k: keyof AgentForm): string => FIELD_LABEL[k];
 
+/** 配額用完後的選項 (空字串為預設 auto) */
+export const QUOTA_RESUME_LABEL: Record<string, string> = { "": "預設 (重置後自動續跑)", auto: "重置後自動續跑", notify: "只通知", off: "不處理" };
+
 /** 衝突時列出的值 */
 export function agentFieldText(k: keyof AgentForm, f: AgentForm): string {
   const v = f[k];
@@ -142,5 +150,6 @@ export function agentFieldText(k: keyof AgentForm, f: AgentForm): string {
   if (k === "disabled_tools") return v === "" ? "沒有" : splitNames(String(v)).join("、");
   if (k === "compact") return v === "0" ? "關閉" : v === "" ? "開啟" : String(v);
   if (k === "context_1m" && v === "false") return "關閉";
+  if (k === "quota_resume") return QUOTA_RESUME_LABEL[String(v)] ?? String(v);
   return v === "" ? "預設" : String(v);
 }

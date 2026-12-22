@@ -125,6 +125,52 @@ pub fn from_stream(v: &serde_json::Value) -> Option<Report> {
     (r.five_hour.is_some() || r.seven_day.is_some()).then_some(r)
 }
 
+use crate::tasks::quota_waits::Window as Limit;
+
+/// stream-json 的 `rate_limit_event` 說這次請求被配額擋下：`status` 為 `rejected`、沒有改用 extra usage
+/// (`isUsingOverage` 為 true 時請求會照常進行)。回傳區間與重置時間 (epoch 秒)。
+/// `rateLimitType` 以 `five_hour` 開頭為 5 小時，其他 (`seven_day`、`seven_day_opus` 等) 為每週
+pub fn rejected(v: &serde_json::Value) -> Option<(Limit, u64)> {
+    if v.get("type")?.as_str()? != "rate_limit_event" {
+        return None;
+    }
+    let info = v.get("rate_limit_info")?;
+    if info.get("status")?.as_str()? != "rejected" || info.get("isUsingOverage").and_then(|o| o.as_bool()) == Some(true)
+    {
+        return None;
+    }
+    let kind = info.get("rateLimitType").and_then(|t| t.as_str()).unwrap_or("");
+    let window = if kind.starts_with("five_hour") {
+        Limit::FiveHour
+    } else {
+        Limit::SevenDay
+    };
+    Some((window, info.get("resetsAt")?.as_u64()?))
+}
+
+/// claude 回報的錯誤看起來是訂閱配額用完 (沒有收到 [`rejected`] 時的備援)：
+/// `Claude AI usage limit reached`、`You've hit your limit`、`5-hour limit reached` 等 (大小寫不拘)
+pub fn limit_message(text: &str) -> bool {
+    let t = text.to_lowercase();
+    t.contains("usage limit") || t.contains("hit your limit") || t.contains("limit reached")
+}
+
+/// [`limit_message`] 時用：最新一筆配額中用完的區間 (使用率 99% 以上、還沒重置；兩個都是時取較晚重置的)
+pub fn exhausted(s: &Stored, now: u64) -> Option<(Limit, u64)> {
+    let full = |w: &Option<Window>, l: Limit| {
+        w.as_ref()
+            .filter(|w| w.used_percentage >= 99.0 && w.resets_at > now)
+            .map(|w| (l, w.resets_at))
+    };
+    [
+        full(&s.report.five_hour, Limit::FiveHour),
+        full(&s.report.seven_day, Limit::SevenDay),
+    ]
+    .into_iter()
+    .flatten()
+    .max_by_key(|x| x.1)
+}
+
 /// 最新一筆；沒有、讀不到或格式不對時為 `None`
 pub fn load(home: &Home) -> Option<Stored> {
     let bytes = std::fs::read(path(home)).ok()?;
@@ -137,6 +183,69 @@ pub fn load(home: &Home) -> Option<Stored> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejected_events_name_the_window_and_reset() {
+        let ev = |status: &str, kind: &str, overage: bool| {
+            serde_json::json!({"type":"rate_limit_event","rate_limit_info":{"status":status,"resetsAt":1_796_924_050u64,
+                "rateLimitType":kind,"isUsingOverage":overage}})
+        };
+        assert_eq!(
+            rejected(&ev("rejected", "five_hour", false)),
+            Some((Limit::FiveHour, 1_796_924_050))
+        );
+        assert_eq!(
+            rejected(&ev("rejected", "seven_day_opus", false)),
+            Some((Limit::SevenDay, 1_796_924_050))
+        );
+        assert_eq!(
+            rejected(&ev("rejected", "", false)),
+            Some((Limit::SevenDay, 1_796_924_050))
+        );
+        // extra usage 接手、只是警告、允許：不是中斷
+        assert_eq!(rejected(&ev("rejected", "five_hour", true)), None);
+        assert_eq!(rejected(&ev("allowed_warning", "five_hour", false)), None);
+        assert_eq!(rejected(&ev("allowed", "five_hour", false)), None);
+        // 大小寫、其他事件類型、巢在別的事件裡、重置時間不是正整數
+        assert_eq!(rejected(&ev("Rejected", "five_hour", false)), None);
+        let mut other = ev("rejected", "five_hour", false);
+        other["type"] = "assistant".into();
+        assert_eq!(rejected(&other), None);
+        let nested = serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result",
+            "content": ev("rejected", "five_hour", false).to_string()}]}});
+        assert_eq!(rejected(&nested), None);
+        let mut neg = ev("rejected", "five_hour", false);
+        neg["rate_limit_info"]["resetsAt"] = (-5).into();
+        assert_eq!(rejected(&neg), None);
+    }
+
+    #[test]
+    fn limit_messages_and_exhausted_windows() {
+        assert!(limit_message("Claude AI usage limit reached|1796924050"));
+        assert!(limit_message("You've hit your limit · resets 3pm (Asia/Taipei)"));
+        assert!(limit_message("5-hour limit reached ∙ resets 3pm"));
+        assert!(!limit_message("Invalid API key"));
+        assert!(!limit_message("API Error: 529 overloaded"));
+        let s = |five: f64, week: f64| Stored {
+            agent: "a".into(),
+            updated: 0,
+            report: Report {
+                five_hour: Some(Window {
+                    used_percentage: five,
+                    resets_at: 2_000,
+                }),
+                seven_day: Some(Window {
+                    used_percentage: week,
+                    resets_at: 9_000,
+                }),
+            },
+        };
+        assert_eq!(exhausted(&s(100.0, 40.0), 1_000), Some((Limit::FiveHour, 2_000)));
+        assert_eq!(exhausted(&s(100.0, 99.0), 1_000), Some((Limit::SevenDay, 9_000)));
+        assert_eq!(exhausted(&s(98.9, 10.0), 1_000), None);
+        // 已經重置的不算
+        assert_eq!(exhausted(&s(100.0, 10.0), 2_000), None);
+    }
 
     const NOW: u64 = 1_796_600_000;
 

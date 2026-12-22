@@ -30,6 +30,7 @@ mod learn;
 mod monitor;
 pub mod oberon;
 mod policy;
+mod quota_resume;
 mod self_tune;
 mod services;
 mod settings;

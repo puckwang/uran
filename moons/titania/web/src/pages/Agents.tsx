@@ -23,7 +23,7 @@ import { checkName, checkSettingsJson, liveName, NAME_MAX, NAME_RULE, runSeconds
 import { formatMs, formatNumber, query } from "../lib/format";
 import { agentLabel, chatLabel } from "../lib/labels";
 import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
-import { agentBody, agentFieldLabel, agentFieldText, agentForm, formModes, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, splitNames, type AgentForm } from "../lib/agentForm";
+import { agentBody, agentFieldLabel, agentFieldText, agentForm, formModes, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, QUOTA_RESUME_LABEL, splitNames, type AgentForm } from "../lib/agentForm";
 import { useServerDraft } from "../lib/serverDraft";
 import { discardUnsaved, useUnsaved } from "../lib/unsaved";
 import { usePageDetail } from "../lib/pageTitle";
@@ -407,6 +407,10 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
           <div className="ag-mode">
             <SelectField name="pending_per_action" label={agentFieldLabel("pending_per_action")} value={f.pending_per_action} options={withCurrent(PENDING_PER_ACTION_OPTIONS, f.pending_per_action)} onChange={set("pending_per_action")} />
             <InfoTip id="ag-pact-help" text="上面的總數中，同一種操作 (留言、回覆、提問、每種 GitLab 操作) 最多幾筆。push、接任務與套件等只算總數。調高算放寬" label="同一種操作上限的說明" />
+          </div>
+          <div className="ag-mode">
+            <SelectField name="quota_resume" label={agentFieldLabel("quota_resume")} value={f.quota_resume} options={withCurrent(Object.entries(QUOTA_RESUME_LABEL).map(([value, label]) => ({ value, label })), f.quota_resume)} onChange={set("quota_resume")} />
+            <InfoTip id="ag-quota-help" text="WebUI 對話、Thread 與任務的回合因訂閱配額用完而中斷時：在重置後 1 分鐘以同一個 session 續跑 (同一段對話最多 3 次)，或只在對話中通知。Agent 也可以在快用完時自己預約。互動 session 不受影響。Agent 不能自己改" label="配額用完後的說明" />
           </div>
         </div>
         <h3 className="ag-h3">頭像</h3>

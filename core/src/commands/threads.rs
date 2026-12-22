@@ -560,6 +560,10 @@ fn read(store: &Store, home: &Home, t: &Chat) -> Result<Value> {
 /// Thread 的狀態改變：給主對話一則通知 (`waiting`、`review`、`idle`、`failed`)。`tool` 是等待回答的 tool
 pub fn on_state(store: &Store, c: &Chat, tool: Option<&str>) {
     let Some(parent) = &c.parent else { return };
+    // 因配額中斷、重置後自己續跑：不叫醒主對話 (同一份配額，主對話的回合也會被擋，也不要重做 Thread 的工作)
+    if c.state == State::Failed && super::quota_resume::holds(store, &c.id) {
+        return;
+    }
     let what = match c.state {
         State::Waiting => format!(
             "is waiting for the user to answer a permission prompt ({})",
@@ -997,6 +1001,10 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn) -> b
     if t.turn != j.turn {
         return true;
     }
+    // Thread 在等配額重置：留在佇列，續跑的回合結束後才開始
+    if super::quota_resume::holds(store, &t.id) {
+        return false;
+    }
     let task = t.task_id.and_then(|id| store.get(id).ok().flatten());
     let ready = super::web_chats::ready(ctx, cfg, &t).and_then(|()| untrusted(store, &t).map_err(|e| e.0));
     let result = ready.and_then(|untrusted| {
@@ -1045,6 +1053,7 @@ pub(super) fn due(store: &Store, c: &Chat, now: i64) -> bool {
     c.state.resting()
         && !chat::running(&c.id)
         && !store.thread_is_queued(&c.id).unwrap_or(true)
+        && !super::quota_resume::holds(store, &c.id)
         && store.wakes_last_hour(&c.id, now).unwrap_or(usize::MAX) < chats::MAX_WAKES_PER_HOUR
         && (c.bytes.max(0) as u64) < chats::MAX_CHAT_BYTES
 }

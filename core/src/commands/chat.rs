@@ -99,6 +99,8 @@ struct Output {
     /// claude 送出的 `result`：`Some((是否失敗, 已遮蔽的文字))`
     ended: Arc<Mutex<Option<(bool, String)>>>,
     stderr_tail: Arc<Mutex<Vec<u8>>>,
+    /// 回合中最後一個被配額擋下的 `rate_limit_event` ([`crate::quota::rejected`])
+    rejected: Arc<Mutex<Option<(crate::tasks::quota_waits::Window, u64)>>>,
 }
 
 struct Ask {
@@ -409,13 +411,15 @@ fn record_quota(home: &Home, agent: &str, line: &str, last: &mut Option<crate::q
 fn read_output(home: &Home, chat: &str, agent: &str, session: &str, turn: i64, child: &mut Child) -> Output {
     let ended = Arc::new(Mutex::new(None));
     let stderr_tail = Arc::new(Mutex::new(Vec::new()));
+    let rejected = Arc::new(Mutex::new(None));
     let reader = {
-        let (home, chat, agent, session, ended) = (
+        let (home, chat, agent, session, ended, rejected) = (
             home.clone(),
             chat.to_string(),
             agent.to_string(),
             session.to_string(),
             ended.clone(),
+            rejected.clone(),
         );
         let out = child.stdout.take();
         std::thread::spawn(move || {
@@ -455,6 +459,14 @@ fn read_output(home: &Home, chat: &str, agent: &str, session: &str, turn: i64, c
                 // 訂閱的配額：headless 不執行 statusLine，由這裡記錄 (只用於顯示，同 statusLine 的回報)
                 if !cut && text.contains("\"rate_limit_event\"") {
                     record_quota(&home, &agent, &text, &mut quota);
+                    // 被配額擋下：回合以錯誤結束時，重置後續跑 (`quota_resume`)
+                    if let Some(r) = serde_json::from_str::<Value>(&text)
+                        .ok()
+                        .as_ref()
+                        .and_then(crate::quota::rejected)
+                    {
+                        *rejected.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+                    }
                 }
                 // 金額：headless 的 result 才有 (hook 的 transcript 沒有)，記在用量 (kind cost)
                 if !cut && text.contains("\"total_cost_usd\"") {
@@ -518,6 +530,7 @@ fn read_output(home: &Home, chat: &str, agent: &str, session: &str, turn: i64, c
         stderr,
         ended,
         stderr_tail,
+        rejected,
     }
 }
 
@@ -1101,15 +1114,16 @@ fn finish(ctx: &Context, mut l: Live) {
     let _ = std::fs::remove_file(&l.record);
     // 回合結束後才到的停止要求不再適用
     let _ = stop_requested(&ctx.home, &l.chat);
-    let (ended, tail) = match l.output.take() {
+    let (ended, tail, rejected) = match l.output.take() {
         Some(o) => {
             let _ = o.reader.join();
             let _ = o.stderr.join();
             let ended = o.ended.lock().unwrap_or_else(|e| e.into_inner()).take();
             let tail = String::from_utf8_lossy(&o.stderr_tail.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
-            (ended, tail)
+            let rejected = o.rejected.lock().unwrap_or_else(|e| e.into_inner()).take();
+            (ended, tail, rejected)
         }
-        None => (None, String::new()),
+        None => (None, String::new(), None),
     };
     set_turn_model(&l.session, None);
     let ok_exit = status.is_some_and(|s| s.success());
@@ -1159,6 +1173,20 @@ fn finish(ctx: &Context, mut l: Live) {
         events.push(turn_end(e, true));
     }
     let _ = push(&ctx.home, &l.chat, l.turn, events);
+    // 配額用完後續跑 (在改狀態與交給任務收尾之前：收尾看得到等待)
+    let end = if user_stop {
+        super::quota_resume::End::UserStop
+    } else if error.is_none() {
+        super::quota_resume::End::Done
+    } else if ended == Some(true) && stopped.is_none() {
+        super::quota_resume::End::Failed { rejected, said: &said }
+    } else {
+        super::quota_resume::End::Failed {
+            rejected: None,
+            said: "",
+        }
+    };
+    super::quota_resume::on_turn_end(ctx, &l.chat, &l.agent, l.turn, end);
     if let Ok(store) = Store::open(&ctx.home) {
         // 回合中以 `report` 回報 `review_ready`、而且正常結束 (不是被停止)：進入 `review`
         let review = stopped.is_none() && store.chat(&l.chat).ok().flatten().is_some_and(|c| c.review_pending);
@@ -1567,6 +1595,7 @@ pub fn view(c: &Chat) -> ChatView {
         plan: chats::Plan::parse(c.plan.as_deref()).view(true),
         model: c.model.clone().or_else(|| c.turn_model.clone()),
         effort: c.turn_effort.clone(),
+        quota_wait: None,
         report: c.report.as_ref().map(|r| uran_web_proto::chats::ReportView {
             status: r.status.clone(),
             summary: mask().field(&r.summary),
@@ -2015,6 +2044,200 @@ echo '{{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"re
         );
         // 配額事件不寫進對話
         assert_eq!(kinds(&events(&f, &c.id)), ["user", "turn_end"]);
+    }
+
+    /// 被配額擋下的回合 (`rate_limit_event` 的 rejected ＋ claude 回報錯誤)：記下等待，重置後續跑
+    fn limited(reset: u64, extra: &str) -> String {
+        format!(
+            r#"echo '{{"type":"system","subtype":"init"}}'
+{extra}echo '{{"type":"rate_limit_event","rate_limit_info":{{"status":"rejected","resetsAt":{reset},"rateLimitType":"five_hour","isUsingOverage":false}}}}'
+echo '{{"type":"result","subtype":"success","is_error":true,"result":"You have hit your limit"}}'"#
+        )
+    }
+
+    #[test]
+    fn a_turn_cut_off_by_the_quota_waits_for_the_reset() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let now = (crate::time::now_ms() / 1000) as u64;
+        let f = fake(&limited(now + 3600, ""));
+        f.cfg.save(&f.ctx.home).unwrap();
+        let c = new_chat(&f);
+        turn(&f, &c, "hi").unwrap();
+        assert_eq!(settle(&f, &c.id).state, State::Failed);
+        let s = Store::open(&f.ctx.home).unwrap();
+        let w = s.quota_wait(&c.id).unwrap().expect("waiting");
+        assert_eq!(
+            (
+                w.window.as_str(),
+                w.reset_at,
+                w.resume_ms,
+                w.attempts,
+                w.source.as_str(),
+                w.resumed
+            ),
+            (
+                "5h",
+                now + 3600,
+                ((now + 3600) * 1000) as i64 + super::super::quota_resume::AFTER_RESET_MS,
+                1,
+                "limit",
+                false
+            )
+        );
+        assert!(super::super::quota_resume::holds(&s, &c.id));
+        let shown = events(&f, &c.id);
+        assert!(
+            shown
+                .iter()
+                .any(|e| e.kind == "notice" && e.text.as_deref().is_some_and(|t| t.contains("自動續跑 (1/3)")))
+        );
+        // 使用者停止 (下一個回合) 清除等待
+        s.quota_wait_remove(&c.id).unwrap();
+    }
+
+    /// 繞過：不是被擋下的回合不記等待 (rejected 只在 tool 結果的文字裡、改用 extra usage、回合成功、
+    /// 重置時間太遠或太早、Agent 設為 off 或 notify)
+    #[test]
+    fn only_real_quota_cutoffs_wait() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let now = (crate::time::now_ms() / 1000) as u64;
+        let nested = format!(
+            r#"echo '{{"type":"system","subtype":"init"}}'
+echo '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t","content":"{{\"type\":\"rate_limit_event\",\"rate_limit_info\":{{\"status\":\"rejected\",\"resetsAt\":{r}}}}}"}}]}}}}'
+echo '{{"type":"result","subtype":"success","is_error":true,"result":"boom"}}'"#,
+            r = now + 3600
+        );
+        let overage = limited(now + 3600, "").replace("\"isUsingOverage\":false", "\"isUsingOverage\":true");
+        let success = limited(now + 3600, "").replace("\"is_error\":true", "\"is_error\":false");
+        for (script, why) in [
+            (nested, "nested in a tool result"),
+            (overage.replace("You have hit your limit", "boom"), "extra usage"),
+            (success, "the turn succeeded"),
+            (
+                limited(now + 30 * 86400, "").replace("five_hour", "seven_day"),
+                "too far ahead",
+            ),
+            (limited(now + 7 * 3600, ""), "5h too far ahead"),
+            (limited(now.saturating_sub(7200), ""), "already reset"),
+        ] {
+            let f = fake(&script);
+            f.cfg.save(&f.ctx.home).unwrap();
+            let c = new_chat(&f);
+            turn(&f, &c, "hi").unwrap();
+            settle(&f, &c.id);
+            let s = Store::open(&f.ctx.home).unwrap();
+            assert_eq!(s.quota_wait(&c.id).unwrap(), None, "{why}");
+            assert!(!super::super::quota_resume::holds(&s, &c.id), "{why}");
+        }
+        for mode in ["off", "notify"] {
+            let mut f = fake(&limited(now + 3600, ""));
+            f.cfg.agents.get_mut("main").unwrap().quota_resume = Some(mode.into());
+            f.cfg.save(&f.ctx.home).unwrap();
+            let c = new_chat(&f);
+            turn(&f, &c, "hi").unwrap();
+            settle(&f, &c.id);
+            let s = Store::open(&f.ctx.home).unwrap();
+            assert_eq!(s.quota_wait(&c.id).unwrap(), None, "{mode}");
+            let notified = events(&f, &c.id)
+                .iter()
+                .any(|e| e.kind == "notice" && e.text.as_deref().is_some_and(|t| t.contains("只通知")));
+            assert_eq!(notified, mode == "notify", "{mode}");
+        }
+    }
+
+    /// 續跑的回合又被擋：次數加 1，超過上限就不再續跑；續跑的回合成功時刪除等待
+    #[test]
+    fn resumed_turns_count_attempts_and_clear_on_success() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let now = (crate::time::now_ms() / 1000) as u64;
+        let f = fake(&limited(now + 3600, ""));
+        f.cfg.save(&f.ctx.home).unwrap();
+        let c = new_chat(&f);
+        let s = Store::open(&f.ctx.home).unwrap();
+        for attempt in 1..=super::super::quota_resume::MAX_ATTEMPTS {
+            turn(&f, &c, "hi").unwrap();
+            settle(&f, &c.id);
+            let w = s.quota_wait(&c.id).unwrap().expect("waiting");
+            assert_eq!(w.attempts, attempt);
+            // 續跑 (同 tick)：記為已續跑
+            assert!(s.quota_wait_resumed(&c.id, w.resume_ms).unwrap());
+            assert!(!super::super::quota_resume::holds(&s, &c.id));
+        }
+        turn(&f, &c, "hi").unwrap();
+        settle(&f, &c.id);
+        assert_eq!(s.quota_wait(&c.id).unwrap(), None, "gave up");
+        assert!(
+            events(&f, &c.id)
+                .iter()
+                .any(|e| e.text.as_deref().is_some_and(|t| t.contains("不再自動續跑")))
+        );
+        // 續跑的回合成功：刪除
+        let ok = fake(OK);
+        ok.cfg.save(&ok.ctx.home).unwrap();
+        let c2 = new_chat(&ok);
+        let s2 = Store::open(&ok.ctx.home).unwrap();
+        let w = crate::tasks::quota_waits::Wait {
+            chat: c2.id.clone(),
+            agent: "main".into(),
+            window: crate::tasks::quota_waits::Window::FiveHour,
+            reset_at: now,
+            resume_ms: 1,
+            attempts: 1,
+            source: "limit".into(),
+            note: None,
+            task_id: None,
+            resumed: true,
+            created_ms: 1,
+        };
+        s2.quota_wait_put(&w).unwrap();
+        turn(&ok, &c2, "hi").unwrap();
+        settle(&ok, &c2.id);
+        assert_eq!(s2.quota_wait(&c2.id).unwrap(), None);
+        // agent 在這個回合預約 (還沒續跑) 的：回合成功時留著
+        s2.quota_wait_put(&crate::tasks::quota_waits::Wait {
+            resumed: false,
+            source: "agent".into(),
+            ..w
+        })
+        .unwrap();
+        turn(&ok, &c2, "hi").unwrap();
+        settle(&ok, &c2.id);
+        assert!(s2.quota_wait(&c2.id).unwrap().is_some_and(|w| !w.resumed));
+    }
+
+    /// 到期的等待：容器還不能用時延後 1 分鐘再試 (不記為已續跑、不丟掉排入的訊息)；
+    /// 等待期間排入的訊息不開回合。續跑的訊息：固定文字、agent 的交接
+    #[test]
+    fn due_waits_retry_until_ready_and_keep_queued_messages() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let now = (crate::time::now_ms() / 1000) as u64;
+        let f = fake(&limited(now + 3600, ""));
+        f.cfg.save(&f.ctx.home).unwrap();
+        let c = new_chat(&f);
+        turn(&f, &c, "hi").unwrap();
+        settle(&f, &c.id);
+        let s = Store::open(&f.ctx.home).unwrap();
+        let w = s.quota_wait(&c.id).unwrap().unwrap();
+        s.inbox_add(&c.id, "also this").unwrap();
+        assert!(!super::super::web_chats::send_queued(&f.ctx, &f.cfg, &s, &c.id));
+        assert!(!running(&c.id));
+        // 還沒到期：不動
+        super::super::quota_resume::tick(&f.ctx, &s);
+        assert_eq!(s.quota_wait(&c.id).unwrap().unwrap().resume_ms, w.resume_ms);
+        // 到期但容器不能用 (單元測試沒有容器引擎)：延後
+        assert!(s.quota_wait_postpone(&c.id, w.resume_ms, 0).unwrap());
+        let before = crate::time::now_ms();
+        super::super::quota_resume::tick(&f.ctx, &s);
+        let later = s.quota_wait(&c.id).unwrap().unwrap();
+        assert!(!later.resumed && later.resume_ms >= before + 60_000, "{later:?}");
+        assert!(!running(&c.id));
+        assert_eq!(s.inbox(&c.id).unwrap().len(), 1);
+        let text = super::super::quota_resume::resume_text(&crate::tasks::quota_waits::Wait {
+            note: Some("tests pass; push next".into()),
+            ..later
+        });
+        assert!(text.starts_with("[uran] The 5h usage limit has reset."), "{text}");
+        assert!(text.ends_with("Your handoff note: tests pass; push next"), "{text}");
     }
 
     #[test]
