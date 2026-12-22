@@ -164,6 +164,10 @@ pub(super) fn continue_after_approvals(ctx: &Context) {
     let Ok(s) = Store::open(&ctx.home) else { return };
     let Ok(chats) = s.chats_after_turn() else { return };
     for (c, session, notified) in chats {
+        // 主對話排入的下一句還沒開始：先讓它開始 (同使用者送出了下一句，不再接續)
+        if s.thread_is_queued(&c.id).unwrap_or(true) {
+            continue;
+        }
         let Ok(list) = s.approvals_of_session(&c.agent, &session) else {
             continue;
         };
@@ -342,7 +346,8 @@ fn start_task(
     // 立即開始：只交給開了任務佇列的 Agent
     super::daemon::require_task_queue(cfg, name).map_err(|e| crate::sanitize::terminal_safe(&e.0))?;
     check_task(ctx, cfg, &s, &t, name, untrusted_ok)?;
-    if let Some(id) = chat_id {
+    let check_chat = || -> Result<(), String> {
+        let Some(id) = chat_id else { return Ok(()) };
         let c = get(&s, id)?;
         if c.agent != name {
             return Err(format!("chat {id} belongs to agent {}", c.agent));
@@ -357,12 +362,15 @@ fn start_task(
                 c.state.as_str()
             ));
         }
-        same_environment(cfg, &c)?;
-    }
+        same_environment(cfg, &c)
+    };
+    check_chat()?;
     check_parallel(cfg, &s, name)?;
     check_agent(ctx, cfg, name)?;
     let _guard = START.lock().unwrap_or_else(|e| e.into_inner());
     check_parallel(cfg, &s, name)?;
+    // 等容器啟動的期間，那段對話可能已開始別的回合
+    check_chat()?;
     audit_first(
         ctx,
         "chat",
@@ -578,14 +586,15 @@ fn check_task(ctx: &Context, cfg: &Config, s: &Store, t: &Task, name: &str, untr
     terms.check_run(t, key).map_err(|e| e.0)
 }
 
-/// `chats.send`：回合已結束時開始下一個回合；回合進行中時排入 (最多 [`store_chats::MAX_INBOX`] 則)，
-/// 回合結束後由 [`super::threads::tick`] 合併成下一個回合自動開始 ([`send_queued`])
+/// `chats.send`：回合已結束時開始下一個回合；回合進行中 (含主對話排入 Thread 的一句還沒開始) 時排入 (最多 [`store_chats::MAX_INBOX`] 則)，
+/// 回合結束後由 [`super::threads::serve`] 合併成下一個回合自動開始 ([`send_queued`])
 pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend) -> OpResult {
     let cfg = load_cfg(ctx)?;
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;
     let text = a.text.as_str();
-    if c.state.active() {
+    // Thread 有主對話排入、還沒開始的一句：同樣排入，等那個回合結束
+    if c.state.active() || s.thread_is_queued(&c.id).map_err(internal)? {
         audit_first(
             ctx,
             "chat",
@@ -649,37 +658,41 @@ fn begin_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat, text: &str, untr
 /// 回合結束後：排入的訊息合併 (空行分隔) 成下一個回合開始。回合還在進行時不動；對話已封存或不存在時丟棄。
 /// 開始前就失敗時丟棄並在對話中記一則通知 (不重試，避免每秒失敗一次)。回傳是否已處理
 pub(super) fn send_queued(ctx: &Context, cfg: &Config, s: &Store, chat_id: &str) -> bool {
+    let drop_all = |q: &[store_chats::Queued]| q.iter().for_each(|m| drop(s.inbox_remove(chat_id, m.id)));
+    // 主對話排入 Thread 的一句還沒開始時也等
+    let busy = |c: &Chat| c.state.active() || chat::running(&c.id) || s.thread_is_queued(&c.id).unwrap_or(true);
     let Ok(q) = s.inbox(chat_id) else { return false };
     if q.is_empty() {
         return true;
     }
     let c = match s.chat(chat_id) {
-        Ok(Some(c)) => c,
-        Ok(None) => {
-            q.iter().for_each(|m| drop(s.inbox_remove(chat_id, m.id)));
+        Ok(Some(c)) if busy(&c) => return false,
+        Ok(Some(c)) if c.state.resting() => c,
+        Ok(_) => {
+            drop_all(&q);
             return true;
         }
         Err(_) => return false,
     };
-    if c.state.active() || chat::running(&c.id) {
+    // 可能要等容器啟動：之後重讀 (期間可能已開始別的回合、又排入或取消了訊息)
+    let ready = prepare_send(ctx, cfg, s, &c);
+    if !s.chat(chat_id).is_ok_and(|c| c.is_some_and(|c| !busy(&c))) {
         return false;
     }
-    let ids: Vec<i64> = q.iter().map(|m| m.id).collect();
-    let drop_all = || ids.iter().for_each(|id| drop(s.inbox_remove(chat_id, *id)));
-    if !c.state.resting() {
-        drop_all();
+    let Ok(q) = s.inbox(chat_id) else { return false };
+    if q.is_empty() {
         return true;
     }
     let text = q.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n");
     // 開始前先刪除：開始後 daemon 重啟也不會再送一次
-    drop_all();
-    let result = prepare_send(ctx, cfg, s, &c).and_then(|untrusted| {
+    drop_all(&q);
+    let result = ready.and_then(|untrusted| {
         audit_first(
             ctx,
             "chat",
             None,
             json!({"action": "send_queued", "chat": c.id, "agent": c.agent, "sha256": sha(&text),
-                   "bytes": text.len(), "messages": ids.len(), "loosening": true}),
+                   "bytes": text.len(), "messages": q.len(), "loosening": true}),
         )?;
         begin_send(ctx, cfg, s, &c, &text, untrusted)
     });
@@ -724,6 +737,7 @@ pub(super) fn unqueue(ctx: &Context, actor: &Username, a: &ChatUnqueue) -> OpRes
 pub(super) fn stop(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult {
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;
+    // 正在啟動、還沒登記程序的回合也算
     if !chat::running(&c.id) {
         return Err(format!("chat {} has no running turn", c.id));
     }
@@ -1860,5 +1874,41 @@ mod tests {
             json!(null)
         );
         assert_eq!(task_of(user).0, Status::Done);
+    }
+
+    fn thread_in(s: &Store, lead: &str, task: bool) -> (String, Option<i64>) {
+        let id = chat::new_uuid().unwrap();
+        let t = store_chats::NewThread {
+            id: &id,
+            agent: "chatty",
+            environment: "default",
+            parent: lead,
+            title: "x",
+            depth: 1,
+            task: task.then(|| store_chats::ThreadTask {
+                title: "x",
+                body: "do it",
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let task = s.thread_spawn(&t, "do it", "main").unwrap().task_id;
+        (id, task)
+    }
+
+    /// Thread 有主對話排入、還沒開始的一句：使用者的訊息排入等那個回合，不拒絕也不搶先
+    #[test]
+    fn messages_wait_for_the_queued_coordinator_turn() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let lead = chat_in(&c, "idle");
+        let (id, _) = thread_in(&s, &lead, false);
+        let r = call(&c, "chats.send", json!({"id": id, "text": "and this"}));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(s.inbox(&id).unwrap().len(), 1);
+        assert!(!send_queued(&c, &c.cfg, &s, &id), "still waiting");
+        assert_eq!(s.inbox(&id).unwrap().len(), 1);
+        assert_eq!(s.thread_queue().unwrap().len(), 1);
+        assert_eq!(s.chat(&id).unwrap().unwrap().turn, 0);
     }
 }

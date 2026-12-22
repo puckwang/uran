@@ -155,6 +155,8 @@
 - `read_reports` 沒有 pipeline 時明確回報 `none`；`mr_versions` 不再說截斷的部分可用 `read_mr` 取得
 - miranda、oberon 接受 core 的連線失敗一次後，不再永久停止接受
 - GitLab 操作在 oberon 未連線、限流等確定沒有送出時，不再用掉核准；重試已送出的留言、`create_mr` 時告訴 agent 上次的結果
+- Thread 有主對話排入的一句時，你送出的訊息不再讓那句消失
+- 對話回合剛開始時按「停止」不再無效
 - Thread 內的 `link_repo` 用 Thread 的任務，不再留下沒有結束的 repo 任務
 
 ## [0.5.0] - 2026-12-22

@@ -890,7 +890,8 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn) -> b
         Ok(None) => return true,
         Err(_) => return false,
     };
-    // 排入後回合數變了：已經開始過 (daemon 在開始後、刪除前重啟)，不再送一次
+    // 排入後回合數變了：已經開始過 (daemon 在開始後、刪除前重啟)，不再送一次。
+    // 排入期間其他回合不能開始 (`Store::chat_start_turn`)，所以不會是別的回合
     if t.turn != j.turn {
         return true;
     }
@@ -941,6 +942,7 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn) -> b
 pub(super) fn due(store: &Store, c: &Chat, now: i64) -> bool {
     c.state.resting()
         && !chat::running(&c.id)
+        && !store.thread_is_queued(&c.id).unwrap_or(true)
         && store.wakes_last_hour(&c.id, now).unwrap_or(usize::MAX) < chats::MAX_WAKES_PER_HOUR
         && (c.bytes.max(0) as u64) < chats::MAX_CHAT_BYTES
 }
