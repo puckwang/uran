@@ -226,7 +226,7 @@
 | 寫入 | 60 | |
 | Secret 寫入，含私有 registry 的新增 | 5 | |
 | 開始對話、送出下一句 | 20 | |
-| GitLab 頁的讀取：`gitlab.list`、`gitlab.item`、`gitlab.mine`、`gitlab.watch_list` | 120 | |
+| GitLab 頁的讀取：`gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list` | 120 | |
 | GitLab 頁的寫入：`gitlab.update`、`gitlab.watch` | 30 | |
 | 其他帳號登入失敗 | 30 | |
 | `web.user` 登入失敗 | 20 | `web_login_failed_suppressed` |

@@ -143,6 +143,12 @@ fn default_answer() -> Answer {
                 json!({"items": [], "more": false, "path": "team/api"})
             }
             "gitlab.item" => json!({"items": [], "page": 1, "next_page": null, "path": "team/api", "html": "<b>x</b>"}),
+            "gitlab.milestones" if req["args"]["project"] == 8 => {
+                json!({"items": [{"id": 1, "title": "x", "group": false, "description": "<b>"}], "more": false, "project_id": 8, "path": "team/api"})
+            }
+            "gitlab.milestones" => {
+                json!({"items": [{"id": 501, "title": "v1.0", "group": true}], "more": false, "project_id": 7, "path": "team/api"})
+            }
             "gitlab.mine" | "gitlab.watch_list" => json!({"items": []}),
             "gitlab.update" => json!({"ok": true}),
             "network.allow" | "network.remove" | "packages.allow" | "packages.remove" => json!({"applied": true}),
@@ -1330,8 +1336,9 @@ async fn cookie_alone_is_useless_on_every_api() {
                 "/api/dashboard" => "/api/dashboard?range=1h".to_string(),
                 "/api/usage" => "/api/usage?range=5h".to_string(),
                 "/api/usage/session" => "/api/usage/session?agent=main&session=2926dd8c-1234".to_string(),
-                "/api/gitlab/list" => "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&page=".to_string(),
+                "/api/gitlab/list" => "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=".to_string(),
                 "/api/gitlab/item" => "/api/gitlab/item?kind=mr&project=1&iid=2&section=overview&page=&q=".to_string(),
+                "/api/gitlab/milestones" => "/api/gitlab/milestones?project=1&q=".to_string(),
                 "/api/gitlab/mine" => "/api/gitlab/mine?tab=review".to_string(),
                 p => p.to_string(),
             };
@@ -1353,8 +1360,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 119 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 119, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 120 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 120, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -4655,7 +4662,7 @@ async fn gitlab_routes_check_queries_and_bodies() {
     let r = send(
         h.addr,
         "GET",
-        "/api/gitlab/list?kind=issue&state=closed&project=&q=fix%20login&labels=bug,workflow%3A%3Areview&author=&page=2",
+        "/api/gitlab/list?kind=issue&state=closed&project=&q=fix%20login&labels=bug,workflow%3A%3Areview&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=2",
         &l.get(),
         "",
     )
@@ -4672,6 +4679,20 @@ async fn gitlab_routes_check_queries_and_bodies() {
     let r = send(
         h.addr,
         "GET",
+        "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&assignee=bob&reviewer=carol&milestone=v1%20%26%20v2&draft=false&target=release%2F1&updated=7d&sort=created_asc&page=",
+        &l.get(),
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        h.core.last()["args"],
+        json!({"kind": "mr", "assignee": "bob", "reviewer": "carol", "milestone": "v1 & v2", "draft": false,
+            "target": "release/1", "updated": "7d", "sort": "created_asc"})
+    );
+    let r = send(
+        h.addr,
+        "GET",
         "/api/gitlab/item?kind=mr&project=7&iid=3&section=labels&page=&q=ui",
         &l.get(),
         "",
@@ -4682,6 +4703,24 @@ async fn gitlab_routes_check_queries_and_bodies() {
         h.core.last()["args"],
         json!({"kind": "mr", "project": 7, "iid": 3, "section": "labels", "q": "ui"})
     );
+    let get = l.get();
+    let r = send(
+        h.addr,
+        "GET",
+        "/api/gitlab/milestones?project=7&q=v1%20%26%20x",
+        &get,
+        "",
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.json()["items"][0]["id"].clone()),
+        (200, json!(501)),
+        "{}",
+        r.body
+    );
+    assert_eq!(h.core.last()["args"], json!({"project": 7, "q": "v1 & x"}));
+    let r = send(h.addr, "GET", "/api/gitlab/milestones?project=8&q=", &get, "").await;
+    assert_eq!(r.status, 502, "{}", r.body);
     // core 的結果有多的欄位：502 (不原樣轉送)
     let r = send(
         h.addr,
@@ -4696,18 +4735,29 @@ async fn gitlab_routes_check_queries_and_bodies() {
     let n = h.core.ops().len();
     for bad in [
         // Issue 沒有 merged、commits；搜尋字只給 labels
-        "/api/gitlab/list?kind=issue&state=merged&project=&q=&labels=&author=&page=",
-        "/api/gitlab/list?kind=MR&state=&project=&q=&labels=&author=&page=",
-        "/api/gitlab/list?kind=mr&state=&project=01&q=&labels=&author=&page=",
-        "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&page=51",
-        "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=a%20b&page=",
-        "/api/gitlab/list?kind=mr&state=&project=&q=%E2%80%AEx&labels=&author=&page=",
+        "/api/gitlab/list?kind=issue&state=merged&project=&q=&labels=&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=",
+        "/api/gitlab/list?kind=MR&state=&project=&q=&labels=&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=",
+        "/api/gitlab/list?kind=mr&state=&project=01&q=&labels=&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=",
+        "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=51",
+        "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=a%20b&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=",
+        "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&assignee=&reviewer=&milestone=&draft=yes&target=&updated=&sort=&page=",
+        "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&assignee=&reviewer=&milestone=&draft=&target=..%2Fx&updated=&sort=&page=",
+        "/api/gitlab/list?kind=issue&state=&project=&q=&labels=&author=&assignee=&reviewer=bob&milestone=&draft=&target=&updated=&sort=&page=",
+        "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&page=",
+        "/api/gitlab/list?kind=mr&state=&project=&q=%E2%80%AEx&labels=&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=",
         "/api/gitlab/list?kind=mr",
         "/api/gitlab/item?kind=issue&project=7&iid=3&section=commits&page=&q=",
         "/api/gitlab/item?kind=mr&project=7&iid=3&section=overview&page=&q=x",
         "/api/gitlab/item?kind=mr&project=7&iid=&section=overview&page=&q=",
         "/api/gitlab/item?kind=mr&project=9007199254740992&iid=3&section=overview&page=&q=",
         "/api/gitlab/item?kind=mr&project=7&iid=3&section=../overview&page=&q=",
+        "/api/gitlab/milestones?project=&q=",
+        "/api/gitlab/milestones?project=0&q=",
+        "/api/gitlab/milestones?project=7%2F..%2F8&q=",
+        "/api/gitlab/milestones?project=7&q=%E2%80%AEx",
+        "/api/gitlab/milestones?project=7",
+        "/api/gitlab/milestones?project=7&q=&state=closed",
+        "/api/gitlab/milestones?project=7&project=8&q=",
         "/api/gitlab/mine?tab=all",
         "/api/gitlab/watch?x=1",
     ] {

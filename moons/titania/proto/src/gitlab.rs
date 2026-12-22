@@ -228,6 +228,29 @@ pub enum ListState {
     All,
 }
 
+/// 清單的排序：更新或建立時間，新的或舊的在前
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListSort {
+    UpdatedDesc,
+    UpdatedAsc,
+    CreatedDesc,
+    CreatedAsc,
+}
+
+/// 清單只列最近更新的
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub enum UpdatedWithin {
+    #[serde(rename = "1d")]
+    Day,
+    #[serde(rename = "7d")]
+    Week,
+    #[serde(rename = "30d")]
+    Month,
+    #[serde(rename = "90d")]
+    Quarter,
+}
+
 /// `gitlab.list`
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -244,14 +267,43 @@ pub struct GitLabList {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<GitLabUser>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<GitLabUser>,
+    /// 只限 MR
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<GitLabUser>,
+    /// milestone 的標題 (完全相同)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<Search>,
+    /// 只限 MR：只列 Draft (`true`) 或只列不是 Draft 的 (`false`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<bool>,
+    /// 只限 MR：目標分支
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<BranchName>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated: Option<UpdatedWithin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort: Option<ListSort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<Page>,
 }
 
 impl GitLabList {
-    /// Issue 沒有 `merged`
+    /// Issue 沒有 `merged`、reviewer、Draft 與目標分支
     pub fn check(&self) -> Result<(), Invalid> {
         if self.kind == Kind::Issue && self.state == Some(ListState::Merged) {
             return Err(invalid("state", "issues are not merged"));
+        }
+        if self.kind == Kind::Issue {
+            for (field, given) in [
+                ("reviewer", self.reviewer.is_some()),
+                ("draft", self.draft.is_some()),
+                ("target", self.target.is_some()),
+            ] {
+                if given {
+                    return Err(invalid(field, "only for merge requests"));
+                }
+            }
         }
         Ok(())
     }
@@ -303,6 +355,15 @@ impl GitLabItem {
         }
         Ok(())
     }
+}
+
+/// `gitlab.milestones`：專案可用的 milestone (篩選與設定的選單共用)
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GitLabMilestones {
+    pub project: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q: Option<Search>,
 }
 
 /// 我的 GitLab 的分頁
@@ -596,6 +657,25 @@ mod tests {
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
+    #[test]
+    fn milestones_are_strict() {
+        let m: GitLabMilestones = de(r#"{"project":7,"q":"v1 & ../x"}"#).unwrap();
+        assert_eq!(m.project.get(), 7);
+        for bad in [
+            r#"{}"#,
+            r#"{"project":0}"#,
+            r#"{"project":"7"}"#,
+            r#"{"project":"7/../8"}"#,
+            r#"{"project":9007199254740992}"#,
+            r#"{"project":7,"q":""}"#,
+            r#"{"project":7,"q":"a\nb"}"#,
+            r#"{"project":7,"q":"a\u202eb"}"#,
+            r#"{"project":7,"state":"closed"}"#,
+        ] {
+            assert!(de::<GitLabMilestones>(bad).is_err(), "{bad}");
+        }
+    }
+
     /// 清單：值的格式、數量、未知欄位
     #[test]
     fn lists_are_strict() {
@@ -603,7 +683,27 @@ mod tests {
         assert!(l.check().is_ok());
         let i: GitLabList = de(r#"{"kind":"issue","state":"merged"}"#).unwrap();
         assert!(i.check().is_err());
+        let l: GitLabList = de(r#"{"kind":"mr","assignee":"bob","reviewer":"carol","milestone":"v1.0 & more","draft":false,"target":"release/1.0","updated":"7d","sort":"created_asc"}"#).unwrap();
+        assert!(l.check().is_ok());
+        let i: GitLabList =
+            de(r#"{"kind":"issue","assignee":"bob","milestone":"v1","updated":"90d","sort":"updated_desc"}"#).unwrap();
+        assert!(i.check().is_ok());
+        for mr_only in [r#""reviewer":"bob""#, r#""draft":true"#, r#""target":"main""#] {
+            let i: GitLabList = de(&format!(r#"{{"kind":"issue",{mr_only}}}"#)).unwrap();
+            assert!(i.check().is_err(), "{mr_only}");
+        }
         for bad in [
+            r#"{"kind":"mr","assignee":"a&scope=all"}"#,
+            r#"{"kind":"mr","reviewer":"None "}"#,
+            r#"{"kind":"mr","milestone":""}"#,
+            r#"{"kind":"mr","milestone":"a\u202eb"}"#,
+            r#"{"kind":"mr","draft":"yes"}"#,
+            r#"{"kind":"mr","target":"../x"}"#,
+            r#"{"kind":"mr","target":"-x"}"#,
+            r#"{"kind":"mr","updated":"2d"}"#,
+            r#"{"kind":"mr","updated":7}"#,
+            r#"{"kind":"mr","sort":"title"}"#,
+            r#"{"kind":"mr","sort":"UPDATED_DESC"}"#,
             r#"{"kind":"MR"}"#,
             r#"{"kind":"mr","state":"Opened"}"#,
             r#"{"kind":"mr","project":0}"#,

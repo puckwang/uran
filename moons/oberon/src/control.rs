@@ -1354,7 +1354,7 @@ impl Link {
                 out
             }
             // WebUI 的 GitLab 頁 (使用者本人的操作；不檢查 gitlab.allow.*)
-            "web_list" | "web_item" | "web_mine" | "web_watch" | "web_update" => {
+            "web_list" | "web_item" | "web_milestones" | "web_mine" | "web_watch" | "web_update" => {
                 let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 crate::web::dispatch(&r.gl, &r.cfg, &req.op, req.args).await
             }

@@ -466,7 +466,9 @@ mod tests {
             assert!(r.streamable());
             assert_eq!(interval(r), Duration::from_secs(60), "{r:?}");
         }
-        assert!(!Route::GitLabList.streamable() && !Route::GitLabItem.streamable());
+        assert!(
+            !Route::GitLabList.streamable() && !Route::GitLabItem.streamable() && !Route::GitLabMilestones.streamable()
+        );
         assert!(parse(br#"{"topics":["/api/gitlab/mine?tab=review"]}"#).is_ok());
         assert!(parse(br#"{"topics":["/api/gitlab/mine?tab=review&x=1"]}"#).is_err());
     }

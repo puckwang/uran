@@ -286,6 +286,26 @@ pub struct LabelsView {
     pub path: String,
 }
 
+/// 選單的一個 milestone；`group`：上層群組的
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MilestoneOption {
+    pub id: u64,
+    pub title: String,
+    pub group: bool,
+}
+
+/// `gitlab.milestones`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MilestonesView {
+    pub items: Vec<MilestoneOption>,
+    /// 超過上限 (以搜尋縮小)
+    pub more: bool,
+    pub project_id: u64,
+    pub path: String,
+}
+
 /// `uran` 分頁：這個項目的任務與等待中的核准
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

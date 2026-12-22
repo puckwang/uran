@@ -1427,6 +1427,15 @@ export interface GitLabMilestone {
   title: string;
 }
 
+/** `GET /api/gitlab/milestones`：專案可用的 milestone；`group`：上層群組的 */
+export interface GitLabMilestonesView {
+  items: { id: number; title: string; group: boolean }[];
+  /** 超過上限 (以搜尋縮小) */
+  more: boolean;
+  project_id: number;
+  path: string;
+}
+
 /** 詳細的概要 */
 export interface GitLabOverview {
   kind: GitLabKind;

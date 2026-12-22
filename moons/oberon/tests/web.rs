@@ -180,6 +180,133 @@ async fn lists_filter_rows() {
     assert!(v["next_page"].is_null());
 }
 
+/// milestone 的選單：只列進行中的 (含上層群組)，搜尋字編碼；範圍外的專案、夾帶路徑或參數的值拒絕，不讀 milestone
+#[tokio::test]
+async fn milestones_are_scoped_and_encoded() {
+    let (s, gl, c) = server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/milestones"))
+        .and(query_param("state", "active"))
+        .and(query_param("include_ancestors", "true"))
+        .and(query_param("search", "../8/milestones?state=all&x=#"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": 501, "iid": 1, "project_id": 7, "title": "v1\u{202e}.0", "description": "secret", "state": "active"},
+            {"id": 502, "iid": 1, "group_id": 3, "title": "Q1"},
+            {"id": 0, "title": "bad id"},
+            {"id": 503, "title": ""},
+            {"title": "no id"},
+        ])))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let v = web::dispatch(
+        &gl,
+        &c,
+        "web_milestones",
+        json!({"project_id": 7, "search": "../8/milestones?state=all&x=#"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        v["items"],
+        json!([{"id": 501, "title": "v1.0", "group": false}, {"id": 502, "title": "Q1", "group": true}])
+    );
+    assert_eq!(
+        (&v["more"], &v["project_id"], &v["path"]),
+        (&json!(false), &json!(7), &json!("g/p"))
+    );
+    for bad in [
+        json!({"project_id": 8}),
+        json!({"project_id": 9}),
+        json!({"project_id": 0}),
+        json!({"project_id": 1u64 << 53}),
+        json!({"project_id": "7/../8"}),
+        json!({"project_id": -7}),
+        json!({"project_id": 7, "search": ""}),
+        json!({"project_id": 7, "search": "a\nb"}),
+        json!({"project_id": 7, "search": "x".repeat(101)}),
+        json!({"project_id": 7, "state": "closed"}),
+        json!({}),
+    ] {
+        assert!(
+            web::dispatch(&gl, &c, "web_milestones", bad.clone()).await.is_err(),
+            "{bad}"
+        );
+    }
+    let reqs = s.received_requests().await.unwrap();
+    assert_eq!(reqs.iter().filter(|r| r.url.path().contains("milestones")).count(), 1);
+}
+
+/// 滿一頁時標示還有更多
+#[tokio::test]
+async fn many_milestones_are_marked() {
+    let (s, gl, c) = server().await;
+    let all: Vec<Value> = (1..=100).map(|i| json!({"id": i, "title": format!("m{i}")})).collect();
+    get(&s, "/projects/7/milestones", json!(all)).await;
+    let v = web::dispatch(&gl, &c, "web_milestones", json!({"project_id": 7}))
+        .await
+        .unwrap();
+    assert_eq!((v["items"].as_array().unwrap().len(), &v["more"]), (100, &json!(true)));
+}
+
+/// 清單的篩選：每項對應 GitLab 的參數並編碼；不合格的值與 Issue 沒有的篩選拒絕，不呼叫 GitLab
+#[tokio::test]
+async fn list_filters_are_checked_and_encoded() {
+    let (s, gl, c) = server().await;
+    let before = |v: &str| oberon::time::parse_rfc3339(v).unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/merge_requests"))
+        .and(query_param("assignee_username", "bob"))
+        .and(query_param("reviewer_username", "carol"))
+        .and(query_param("milestone", "v1 & state=all"))
+        .and(query_param("wip", "no"))
+        .and(query_param("target_branch", "release/1"))
+        .and(query_param("state", "opened"))
+        .and(query_param("order_by", "created_at"))
+        .and(query_param("sort", "asc"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(1)
+        .mount(&s)
+        .await;
+    web::dispatch(
+        &gl,
+        &c,
+        "web_list",
+        json!({"kind": "mr", "assignee": "bob", "reviewer": "carol", "milestone": "v1 & state=all", "draft": false,
+            "target": "release/1", "updated": "7d", "sort": "created_asc"}),
+    )
+    .await
+    .unwrap();
+    let reqs = s.received_requests().await.unwrap();
+    let sent = reqs.last().unwrap();
+    let after = sent
+        .url
+        .query_pairs()
+        .find(|(k, _)| k == "updated_after")
+        .map(|(_, v)| before(&v))
+        .unwrap();
+    let want = oberon::time::now_ms() - 7 * 86_400_000;
+    assert!((want - after).abs() < 60_000, "{after} {want}");
+    let n = reqs.len();
+    for bad in [
+        json!({"kind": "mr", "assignee": "bob&state=all"}),
+        json!({"kind": "mr", "reviewer": "../x"}),
+        json!({"kind": "mr", "milestone": ""}),
+        json!({"kind": "mr", "milestone": "a\nb"}),
+        json!({"kind": "mr", "target": "a b"}),
+        json!({"kind": "mr", "target": "--x"}),
+        json!({"kind": "mr", "updated": "1y"}),
+        json!({"kind": "mr", "sort": "title"}),
+        json!({"kind": "mr", "sort": "updated_at&state=all"}),
+        json!({"kind": "issue", "reviewer": "carol"}),
+        json!({"kind": "issue", "draft": true}),
+        json!({"kind": "issue", "target": "main"}),
+    ] {
+        assert!(web::dispatch(&gl, &c, "web_list", bad.clone()).await.is_err(), "{bad}");
+    }
+    assert_eq!(s.received_requests().await.unwrap().len(), n);
+}
+
 /// 清單：整頁都在範圍外時往下讀到有項目的那頁，next_page 接著那頁；一直沒有時到上限為止，next_page 仍有值
 #[tokio::test]
 async fn lists_read_past_out_of_scope_pages() {

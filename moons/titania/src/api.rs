@@ -1193,6 +1193,13 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                     ("q", json!(param(q, "q"))),
                     ("labels", if labels.is_empty() { json!("") } else { json!(labels) }),
                     ("author", json!(param(q, "author"))),
+                    ("assignee", json!(param(q, "assignee"))),
+                    ("reviewer", json!(param(q, "reviewer"))),
+                    ("milestone", json!(param(q, "milestone"))),
+                    ("draft", yes_no(param(q, "draft"))),
+                    ("target", json!(param(q, "target"))),
+                    ("updated", json!(param(q, "updated"))),
+                    ("sort", json!(param(q, "sort"))),
                     ("page", num(q, "page")),
                 ]
             ));
@@ -1220,6 +1227,13 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 gl::Section::Uran => view!(gv::UranView, Op::GitLabItem(args)),
                 gl::Section::Labels => view!(gv::LabelsView, Op::GitLabItem(args)),
             }
+        }
+        Route::GitLabMilestones => {
+            let args: gl::GitLabMilestones = try_parse!(optional_args(
+                json!({"project": 1}),
+                &[("project", num(q, "project")), ("q", json!(param(q, "q")))]
+            ));
+            view!(gv::MilestonesView, Op::GitLabMilestones(args))
         }
         Route::GitLabMine => {
             let args: gl::GitLabMine =
@@ -1423,6 +1437,15 @@ fn optional_args<T: serde::de::DeserializeOwned>(
         });
     }
     query_args(good, &given)
+}
+
+/// `true`、`false` → JSON 的布林值；其他原樣留著，由 proto 拒絕
+fn yes_no(v: &str) -> serde_json::Value {
+    match v {
+        "true" => json!(true),
+        "false" => json!(false),
+        v => json!(v),
+    }
 }
 
 /// `status=<open|pending>` 或 `all`

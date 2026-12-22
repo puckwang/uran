@@ -521,6 +521,7 @@ pub enum Op {
     /// GitLab 頁 (`docs/web/gitlab.md`)：清單、詳細、我的 GitLab、追蹤的項目 (經 oberon 讀 GitLab)
     GitLabList(crate::gitlab::GitLabList),
     GitLabItem(crate::gitlab::GitLabItem),
+    GitLabMilestones(crate::gitlab::GitLabMilestones),
     GitLabMine(crate::gitlab::GitLabMine),
     GitLabWatchList(Empty),
     /// 以 bot 身分更新 MR、Issue (approve、merge、設為機密是放寬)
@@ -647,6 +648,7 @@ impl Op {
             Op::MigrationsApply(_) => "migrations.apply",
             Op::GitLabList(_) => "gitlab.list",
             Op::GitLabItem(_) => "gitlab.item",
+            Op::GitLabMilestones(_) => "gitlab.milestones",
             Op::GitLabMine(_) => "gitlab.mine",
             Op::GitLabWatchList(_) => "gitlab.watch_list",
             Op::GitLabUpdate(_) => "gitlab.update",
@@ -752,6 +754,7 @@ impl Op {
                 | Op::ChatsDiff(_)
                 | Op::GitLabList(_)
                 | Op::GitLabItem(_)
+                | Op::GitLabMilestones(_)
                 | Op::GitLabMine(_)
                 | Op::GitLabWatchList(_)
         )
@@ -865,6 +868,7 @@ impl Op {
             Op::MigrationsApply(a) => serde_json::to_value(a),
             Op::GitLabList(a) => serde_json::to_value(a),
             Op::GitLabItem(a) => serde_json::to_value(a),
+            Op::GitLabMilestones(a) => serde_json::to_value(a),
             Op::GitLabMine(a) => serde_json::to_value(a),
             Op::GitLabWatchList(a) => serde_json::to_value(a),
             Op::GitLabUpdate(a) => serde_json::to_value(a),
@@ -1056,6 +1060,7 @@ impl Request {
                 a.check().map_err(|e| (Some(id), e))?;
                 Op::GitLabItem(a)
             }
+            "gitlab.milestones" => Op::GitLabMilestones(args(raw.args).map_err(|e| (Some(id), e))?),
             "gitlab.mine" => Op::GitLabMine(args(raw.args).map_err(|e| (Some(id), e))?),
             "gitlab.watch_list" => Op::GitLabWatchList(args(raw.args).map_err(|e| (Some(id), e))?),
             "gitlab.update" => Op::GitLabUpdate(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1460,6 +1465,7 @@ mod tests {
             r#"{"id":39,"op":"tasks.draft_publish","actor":"uran","args":{"id":3,"draft_ids":[501,502]}}"#,
             r#"{"id":40,"op":"tasks.draft_delete","actor":"uran","args":{"id":3,"draft_id":501}}"#,
             r#"{"id":41,"op":"approvals.reply","actor":"uran","args":{"id":3}}"#,
+            r#"{"id":44,"op":"gitlab.milestones","actor":"uran","args":{"project":7,"q":"v1"}}"#,
             r#"{"id":42,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":true,"text":"ok\n\tx"}}"#,
         ];
         for l in lines {
@@ -1734,6 +1740,8 @@ mod tests {
             assert!(ok(w).op.writes(), "{w}");
         }
         let read = ok(r#"{"id":1,"op":"tasks.drafts","actor":"uran","args":{"id":3}}"#).op;
+        assert!(!read.writes() && read.heavy_read());
+        let read = ok(r#"{"id":1,"op":"gitlab.milestones","actor":"uran","args":{"project":7}}"#).op;
         assert!(!read.writes() && read.heavy_read());
         assert!(
             !ok(r#"{"id":1,"op":"approvals.reply","actor":"uran","args":{"id":3}}"#)

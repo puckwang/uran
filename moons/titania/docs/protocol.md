@@ -171,8 +171,8 @@
 - `GET /api/settings/migrations`：`[{id, name, reason}]`，等待確認的遷移 (最多一個)
 - `POST /api/settings/migrations/apply` `{name}`：`{}`；下次 `uran start` 生效
 - GitLab 頁 (行為見 [docs/web/gitlab.md](../../../docs/web/gitlab.md))：查詢參數全部都要有，選填的可以空著 (空著的不送給 core)
-    - `GET /api/gitlab/list?kind=&state=&project=&q=&labels=&author=&page=`：`labels` 以逗號分隔
-    - `GET /api/gitlab/item?kind=&project=&iid=&section=&page=&q=`；`GET /api/gitlab/mine?tab=`；`GET /api/gitlab/watch`
+    - `GET /api/gitlab/list?kind=&state=&project=&q=&labels=&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=`：`labels` 以逗號分隔
+    - `GET /api/gitlab/item?kind=&project=&iid=&section=&page=&q=`；`GET /api/gitlab/milestones?project=&q=`；`GET /api/gitlab/mine?tab=`；`GET /api/gitlab/watch`
     - 回應為 core 的結果 (已遮蔽秘密、標示不可信)，以 `proto` 的 `gitlab_view` 嚴格解析後再序列化 (多的欄位、型別不符為 502)
     - `POST /api/gitlab/update`：core 的結果 (`confirm` 選用，`comment`、`edit`、`create_mr` 用)；`POST /api/gitlab/watch`、`/seen`：`{}`
     - 可訂閱的 `/api/gitlab/mine`、`/api/gitlab/watch` 每 60 秒抓取一次

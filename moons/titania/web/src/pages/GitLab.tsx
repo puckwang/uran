@@ -14,6 +14,7 @@ import type {
   GitLabKind,
   GitLabLabel,
   GitLabMilestone,
+  GitLabMilestonesView,
   GitLabListView,
   GitLabOverview,
   GitLabPipeline,
@@ -38,7 +39,11 @@ import {
   dispatchItems,
   dispatchSummary,
   emptyDiff,
+  forKind,
   GITLAB_QUERY,
+  LIST_FILTERS,
+  MAX_FILTER_LABELS,
+  parseFilters,
   MAX_DISPATCH,
   rowKey,
   gitlabBase,
@@ -48,6 +53,9 @@ import {
   MAX_SEARCH,
   mergeBlock,
   mergePending,
+  milestoneProjects,
+  milestonesPath,
+  milestoneTitles,
   newsText,
   pipelineText,
   refText,
@@ -58,9 +66,13 @@ import {
   unresolved,
   WATCH_PATH,
   type GitLabQuery,
+  type FilterText,
   type ItemRef,
+  type ListFilters,
+  type ListSort,
   type ListState,
   type Tab,
+  type UpdatedWithin,
 } from "../lib/gitlab";
 import { actionLabel } from "../lib/approvals";
 import { maybeApplied } from "../lib/coreText";
@@ -175,8 +187,24 @@ export function TaskChip({ task, text = false }: { task: { id: number; status: s
 /** 打字停多久才查 (與其他讀取共用每分鐘的上限) */
 const SEARCH_MS = 300;
 
-/** label 篩選的上限 (同 proto 的 1..=10) */
-const MAX_FILTER_LABELS = 10;
+const SORTS: { value: ListSort; label: string }[] = [
+  { value: "updated_desc", label: "最近更新" },
+  { value: "updated_asc", label: "最久沒更新" },
+  { value: "created_desc", label: "最新建立" },
+  { value: "created_asc", label: "最早建立" },
+];
+const WITHIN: { value: UpdatedWithin; label: string }[] = [
+  { value: "", label: "不限" },
+  { value: "1d", label: "1 天內" },
+  { value: "7d", label: "7 天內" },
+  { value: "30d", label: "30 天內" },
+  { value: "90d", label: "90 天內" },
+];
+const DRAFTS: { value: ListFilters["draft"]; label: string }[] = [
+  { value: "", label: "全部" },
+  { value: "false", label: "不含 Draft" },
+  { value: "true", label: "只看 Draft" },
+];
 
 /** 專案路徑：放不下時省略前面的群組，最後一段留著 */
 export function PathText({ path }: { path: string }) {
@@ -201,13 +229,20 @@ export function GitLab({ query }: { query: GitLabQuery }) {
     setPrevs([]);
   };
   const [search, setSearch] = useState(query.q);
-  // label 與作者的篩選 (點列上的 label、作者加入；不寫進網址)
-  const [labels, setLabels] = useState<string[]>([]);
-  const [author, setAuthor] = useState("");
+  // 其他篩選與排序 (「更多篩選」，或點列上的 label、作者加入；不寫進網址)
+  const [filters, setFilters] = useState<ListFilters>(LIST_FILTERS);
+  // 換類型 (下拉、上一頁、連結) 時清掉另一種類型沒有的篩選：伺服器會拒絕
+  const [kind, setKind] = useState(query.kind);
+  if (kind !== query.kind) {
+    setKind(query.kind);
+    setFilters(forKind);
+  }
+  const filter = (patch: Partial<ListFilters>) => setFilters((f) => ({ ...f, ...patch }));
+  const [more, setMore] = useState(false);
   const action = useAction();
   const set = (patch: Partial<GitLabQuery>, replace = false) => go({ page: "gitlab", query: { ...query, ...patch } }, replace);
   // 換篩選時回到第一頁
-  const key = `${query.kind} ${query.state} ${query.project ?? ""} ${query.q} ${labels.join(",")} ${author}`;
+  const key = `${query.kind} ${query.state} ${query.project ?? ""} ${query.q} ${JSON.stringify(filters)}`;
   const keyRef = useRef(key);
   if (keyRef.current !== key) {
     keyRef.current = key;
@@ -236,11 +271,12 @@ export function GitLab({ query }: { query: GitLabQuery }) {
       setLatest.current({ q: t }, true);
     }, SEARCH_MS);
   };
-  const list = useApi<GitLabListView>(listPath(query, page, labels, author), { keep: true, keepKey: key });
+  const list = useApi<GitLabListView>(listPath(query, page, filters), { keep: true, keepKey: key });
   // 條款風險：停止處理 GitLab 任務時一直顯示在頁面上 (titania/CLAUDE.md)
   const terms = useApi<TermsView>("/api/terms", POLL);
   // 含逗號的 label 無法以清單的 labels 參數篩選 (以逗號分隔)
-  const addLabel = (l: string) => setLabels((x) => (l.includes(",") || x.includes(l) || x.length >= MAX_FILTER_LABELS ? x : [...x, l]));
+  const addLabel = (l: string) => setFilters((f) => (l.includes(",") || f.labels.includes(l) || f.labels.length >= MAX_FILTER_LABELS ? f : { ...f, labels: [...f.labels, l] }));
+  const setAuthor = (author: string) => filter({ author });
   const [view, setView] = gitlabView.use();
   // 卡片模式：無限捲動，接起已讀到的頁 (列表模式照舊換頁)
   const [acc, setAcc] = useState<PageAcc<GitLabRow>>({ key: "", pages: new Map() });
@@ -256,9 +292,9 @@ export function GitLab({ query }: { query: GitLabQuery }) {
   for (const r of rows) paths.current.set(r.project_id, r.path);
   const projectName = query.project === null ? null : paths.current.get(query.project);
   const none = nextPage === null ? null : "這頁沒有範圍內的項目，下一頁可能有";
-  const more = useRef<HTMLDivElement | null>(null);
+  const bottom = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    const el = more.current;
+    const el = bottom.current;
     if (!cards || !el || nextPage === null || list.loading || typeof IntersectionObserver === "undefined") return;
     const io = new IntersectionObserver((es) => {
       if (es.some((e) => e.isIntersecting)) setPage(nextPage);
@@ -280,6 +316,13 @@ export function GitLab({ query }: { query: GitLabQuery }) {
     // 卡片模式直接改這一張，不必從第一頁重讀
     setAcc((a) => ({ ...a, pages: new Map([...a.pages].map(([p, rs]) => [p, rs.map((x) => (rowKey(x) === rowKey(r) ? { ...x, watched: !r.watched } : x))])) }));
   };
+  /** 已套用的篩選 (按一下移除) */
+  const chips: { key: string; name: string; text: ReactNode; off: Partial<ListFilters> }[] = [
+    ...filters.labels.map((l) => ({ key: `label ${l}`, name: "這個 label ", text: <LabelChip name={l} />, off: { labels: filters.labels.filter((x) => x !== l) } })),
+    ...(["author", "assignee", "reviewer"] as const).filter((k) => filters[k] !== "").map((k) => ({ key: k, name: FILTER_NAME[k], text: `${FILTER_NAME[k]} @${clean(filters[k])}`, off: { [k]: "" } })),
+    ...(["milestone", "target"] as const).filter((k) => filters[k] !== "").map((k) => ({ key: k, name: FILTER_NAME[k], text: `${FILTER_NAME[k]} ${clean(filters[k])}`, off: { [k]: "" } })),
+    ...(filters.draft !== "" ? [{ key: "draft", name: " Draft ", text: DRAFTS.find((d) => d.value === filters.draft)?.label, off: { draft: "" as const } }] : []),
+  ];
   const select = (r: ItemRef | null) => set({ item: r, tab: undefined });
   // 批次分派的選取 (換頁保留；分派後清空)
   const [picked, setPicked] = useState<ReadonlyMap<string, GitLabRow>>(new Map());
@@ -324,37 +367,34 @@ export function GitLab({ query }: { query: GitLabQuery }) {
           )}
         </CmdBar>
         <MessageBar error={action.error ?? list.error} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
-        <Filters active={(query.state !== "opened" ? 1 : 0) + (query.project !== null ? 1 : 0) + (query.q !== "" ? 1 : 0) + labels.length + (author !== "" ? 1 : 0)}>
+        <Filters active={(query.state !== "opened" ? 1 : 0) + (query.project !== null ? 1 : 0) + (query.q !== "" ? 1 : 0) + chips.length + (filters.updated !== "" ? 1 : 0) + (filters.sort !== LIST_FILTERS.sort ? 1 : 0)}>
           <Dropdown
             label="類型"
             value={query.kind}
             options={KINDS}
-            onChange={(v) => {
-              setLabels([]);
-              set({ kind: v, state: "opened", item: null, tab: undefined });
-            }}
+            onChange={(v) => set({ kind: v, state: "opened", item: null, tab: undefined })}
           />
           <Dropdown label="狀態" value={query.state} options={STATES[query.kind]} onChange={(v) => set({ state: v })} />
+          <Dropdown label="更新" value={filters.updated} options={WITHIN} onChange={(updated) => filter({ updated })} />
+          <Dropdown label="排序" value={filters.sort} options={SORTS} onChange={(sort) => filter({ sort })} />
           <SearchBox
             value={search}
             onChange={onSearch}
             placeholder="搜尋標題與描述"
           />
+          <Btn onClick={() => setMore(true)}>
+            <Icon name="filter" /> 更多篩選
+          </Btn>
           {query.project !== null && (
             <Btn className="sm" onClick={() => set({ project: null })}>
               專案 {projectName ? clean(projectName) : query.project} <Icon name="x" size={12} />
             </Btn>
           )}
-          {labels.map((l) => (
-            <Btn key={l} className="sm" title="移除這個 label 篩選" onClick={() => setLabels((x) => x.filter((y) => y !== l))}>
-              <LabelChip name={l} /> <Icon name="x" size={12} />
+          {chips.map((c) => (
+            <Btn key={c.key} className="sm" title={`移除${c.name}篩選`} onClick={() => filter(c.off)}>
+              {c.text} <Icon name="x" size={12} />
             </Btn>
           ))}
-          {author !== "" && (
-            <Btn className="sm" title="移除作者篩選" onClick={() => setAuthor("")}>
-              作者 @{clean(author)} <Icon name="x" size={12} />
-            </Btn>
-          )}
         </Filters>
         <LoadBar on={list.refreshing && !list.initial} />
         {view === "cards" ? (
@@ -364,7 +404,7 @@ export function GitLab({ query }: { query: GitLabQuery }) {
           <table className="grid gl-list">
             <thead>
               <tr>
-                <th className="gl-pick">
+                <th className="gl-sel">
                   <input type="checkbox" aria-label="選取這頁可分派的項目" checked={allOnPage} disabled={pickable.length === 0 || (full && !allOnPage)} onChange={(e) => pickPage(e.target.checked)} />
                 </th>
                 <th className="gl-star-h" aria-label="追蹤" />
@@ -391,7 +431,7 @@ export function GitLab({ query }: { query: GitLabQuery }) {
                 );
                 return (
                   <tr key={`${r.kind}${r.project_id}-${r.iid}`} className={sameItem(ref, query.item) ? "picked" : undefined}>
-                    <td className="gl-pick">
+                    <td className="gl-sel">
                       <PickBox r={r} on={picked.has(rowKey(r))} full={full} onChange={(on) => toggle(r, on)} />
                     </td>
                     <td>
@@ -425,7 +465,7 @@ export function GitLab({ query }: { query: GitLabQuery }) {
         </div>
         )}
         {cards ? (
-          <div ref={more} className="gl-more" role="status">
+          <div ref={bottom} className="gl-more" role="status">
             {rows.length > 0 && `${rows.length} 筆`}
             {failed && rows.length > 0 && !list.loading ? (
               <>
@@ -457,6 +497,18 @@ export function GitLab({ query }: { query: GitLabQuery }) {
         </div>
         )}
       </div>
+      {more && (
+        <FilterDialog
+          kind={query.kind}
+          projects={query.project !== null ? [query.project] : milestoneProjects(rows, paths.current.keys())}
+          filters={filters}
+          onClose={() => setMore(false)}
+          onApply={(f) => {
+            setMore(false);
+            filter(f);
+          }}
+        />
+      )}
       {dispatching && (
         <DispatchDialog
           rows={[...picked.values()]}
@@ -483,6 +535,84 @@ export function GitLab({ query }: { query: GitLabQuery }) {
         </Blade>
       )}
     </div>
+  );
+}
+
+const FILTER_NAME = { author: "作者", assignee: "Assignee", reviewer: "Reviewer", milestone: "Milestone", target: "目標分支", labels: "Label" } as const;
+
+/** 各專案的 milestone 合在一起；讀不到的專案略過，`failed` 為全部讀不到 */
+function useMilestones(projects: readonly number[]): { titles: { title: string; note: string }[]; failed: boolean } {
+  const [state, setState] = useState<{ titles: { title: string; note: string }[]; failed: boolean }>({ titles: [], failed: false });
+  const key = projects.join(",");
+  useEffect(() => {
+    const ids = key === "" ? [] : key.split(",").map(Number);
+    const ctl = new AbortController();
+    void Promise.allSettled(ids.map((p) => api<GitLabMilestonesView>(milestonesPath(p), { signal: ctl.signal }))).then((rs) => {
+      if (ctl.signal.aborted) return;
+      const ok = rs.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+      setState({ titles: milestoneTitles(ok), failed: ids.length > 0 && ok.length === 0 });
+    });
+    return () => ctl.abort();
+  }, [key]);
+  return state;
+}
+
+/** 「更多篩選」：以輸入的方式篩選 (label、人、milestone、目標分支、Draft)；全部留空為不篩選 */
+function FilterDialog({ kind, projects, filters, onApply, onClose }: { kind: GitLabKind; /** 列出哪些專案的 milestone */ projects: readonly number[]; filters: ListFilters; onApply: (f: Partial<ListFilters>) => void; onClose: () => void }) {
+  const [text, setText] = useState<FilterText>({ ...filters, labels: filters.labels.join(", ") });
+  const [draft, setDraft] = useState(filters.draft);
+  const [errors, setErrors] = useState<Partial<Record<keyof FilterText, string>>>({});
+  // 開啟時的專案：對話框開著時清單重讀不再換
+  const [from] = useState(projects);
+  const ms = useMilestones(from);
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const r = parseFilters(text, filters.labels);
+    setErrors(r.errors);
+    if (Object.keys(r.errors).length === 0) onApply({ ...r.value, draft });
+  };
+  const field = (k: keyof FilterText, help: string, list?: string) => (
+    <Field label={FILTER_NAME[k]} help={help} htmlFor={`gl-f-${k}`} error={errors[k] ?? null}>
+      <input id={`gl-f-${k}`} name={k} value={text[k]} list={list} autoComplete="off" autoCapitalize="none" spellCheck={false} aria-invalid={errors[k] ? true : undefined} onChange={(e) => setText({ ...text, [k]: e.target.value })} />
+    </Field>
+  );
+  return (
+    <Dialog open title="更多篩選" onClose={onClose}>
+      <form onSubmit={submit} noValidate>
+        <div className="dialog-b">
+          {field("author", "GitLab 帳號，例如 alice")}
+          {field("assignee", "GitLab 帳號，例如 alice")}
+          {kind === "mr" && field("reviewer", "GitLab 帳號，例如 alice")}
+          {field("labels", "多個以逗號分隔，要全部符合")}
+          {field("milestone", ms.failed ? "讀不到 milestone 清單，請輸入完整的標題；None 為沒有 milestone 的" : "從清單選，或輸入完整的標題；None 為沒有 milestone 的", "gl-f-milestones")}
+          <datalist id="gl-f-milestones">
+            <option value="None">沒有 milestone</option>
+            {ms.titles.map((m) => (
+              <option key={m.title} value={m.title}>
+                {clean(m.note)}
+              </option>
+            ))}
+          </datalist>
+          {kind === "mr" && field("target", "完整的分支名稱，例如 main")}
+          {kind === "mr" && <SelectField name="draft" label="Draft" value={draft} options={DRAFTS} onChange={setDraft} />}
+        </div>
+        <div className="dialog-f">
+          <Btn type="submit" primary>
+            套用
+          </Btn>
+          <Btn
+            onClick={() => {
+              setText({ labels: "", author: "", assignee: "", reviewer: "", milestone: "", target: "" });
+              setDraft("");
+              setErrors({});
+            }}
+          >
+            全部清除
+          </Btn>
+          <Btn onClick={onClose}>取消</Btn>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 
@@ -1545,22 +1675,66 @@ function EditDialog({ busy, reading, o, at, onClose, onSave }: { busy: boolean; 
   );
 }
 
+/** milestone：從專案 (含上層群組) 進行中的選一個；目前的不在清單上 (已關閉、讀不到) 時仍列出 */
 function MilestoneDialog({ busy, project, current: now, onClose, onSave }: { busy: boolean; project: number; current: GitLabMilestone | null; onClose: () => void; onSave: (id: number | null) => Promise<boolean> }) {
-  const current = now?.id ?? null;
-  const [v, setV] = useState(current === null ? "" : String(current));
-  const id = v.trim() === "" ? null : /^[1-9][0-9]{0,15}$/.test(v.trim()) ? Number(v.trim()) : NaN;
+  const [q, setQ] = useState("");
+  /** `null`：無；`undefined`：還沒改 */
+  const [picked, setPicked] = useState<number | null | undefined>(undefined);
+  /** 選到的標題：換搜尋字後不在清單上也列出 */
+  const [title, setTitle] = useState("");
+  const t = useDebounced(q.trim(), 300);
+  const v = useApi<GitLabMilestonesView>(milestonesPath(project, Array.from(t).length <= MAX_SEARCH ? t : ""), { keep: true });
+  const shown = v.data?.items ?? [];
+  const current = now === null ? null : (now.id ?? undefined);
+  const value = picked === undefined ? current : picked;
+  const missing = (id: number | null | undefined) => typeof id === "number" && !shown.some((m) => m.id === id);
+  const rows: { id: number | null; title: string; note: string }[] = [
+    { id: null, title: "無", note: "" },
+    ...(now !== null && missing(current) ? [{ id: current as number, title: clean(now.title), note: "目前" }] : []),
+    ...(picked !== current && missing(picked) ? [{ id: picked as number, title, note: "" }] : []),
+    ...shown.map((m) => ({ id: m.id, title: clean(m.title), note: [m.id === current ? "目前" : "", m.group ? "群組" : ""].filter((x) => x !== "").join("、") })),
+  ];
   return (
-    <EditForm title="Milestone" busy={busy} disabled={Number.isNaN(id) || id === current} onSave={() => onSave(id)} onClose={onClose}>
-      {now && <p className="dim">目前：{clean(now.title)}</p>}
-      <Field
-        label="Milestone id (空白為移除)"
-        htmlFor="gl-milestone"
-        help={`GitLab 的全域 id，不是 milestone 網址最後的編號 (iid)：填網址的編號會失敗或指到別的 milestone。在 GitLab API 的 /api/v4/projects/${project}/milestones (群組的為 /api/v4/groups/<群組 id>/milestones) 的 id 欄位查。`}
-        error={Number.isNaN(id) ? "需為正整數" : null}
-      >
-        <input id="gl-milestone" name="milestone" inputMode="numeric" value={v} onChange={(e) => setV(e.target.value)} autoFocus />
-      </Field>
-    </EditForm>
+    <Dialog open title="Milestone" onClose={onClose}>
+      <div className="dialog-b">
+        <SearchBox value={q} onChange={setQ} placeholder="搜尋 milestone" />
+        <InlineError error={v.error} onRetry={v.reload} />
+        <ul className="gl-pick">
+          {rows.map((m) => (
+            <li key={m.id ?? "none"}>
+              <label className="check">
+                <input
+                  type="radio"
+                  name="milestone"
+                  checked={value === m.id}
+                  onChange={() => {
+                    setPicked(m.id);
+                    setTitle(m.title);
+                  }}
+                />
+                {m.title}
+                {m.note !== "" && <span className="dim">{m.note}</span>}
+              </label>
+            </li>
+          ))}
+        </ul>
+        {v.data !== null && !v.loading && shown.length === 0 && <p className="mute">{t === "" ? "這個專案沒有進行中的 milestone" : "沒有符合的 milestone"}</p>}
+        {v.data?.more && <p className="dim">還有更多 milestone，以搜尋縮小</p>}
+      </div>
+      <div className="dialog-f">
+        <Btn
+          primary
+          busy={busy}
+          disabled={picked === undefined || picked === current}
+          onClick={() => {
+            if (picked !== undefined) void onSave(picked).then((ok) => ok && onClose());
+          }}
+        >
+          儲存
+        </Btn>
+        <Btn onClick={onClose}>取消</Btn>
+      </div>
+    </Dialog>
   );
 }
 

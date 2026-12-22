@@ -1,7 +1,7 @@
 // GitLab 頁 (docs/web/gitlab.md)：清單的搜尋、卡片與選取，詳細的分頁、草稿、送出中的按鈕與讀取失敗。
 // GitLab 的內容以 page.route 提供 (假伺服器只有清單)。
 
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 
 async function login(page: Page) {
   await page.goto("/");
@@ -12,6 +12,11 @@ async function login(page: Page) {
 }
 
 const AT = "2026-01-02T03:04:05Z";
+/** 對話框的清單和搜尋框一樣寬 (名稱沒有被切掉) */
+const wide = async (dialog: Locator) => {
+  const [list, box] = [await dialog.locator(".gl-pick").boundingBox(), await dialog.getByRole("searchbox").boundingBox()];
+  expect(list!.width).toBeGreaterThanOrEqual(box!.width);
+};
 const row = (iid: number, over: object = {}) => ({
   kind: "mr", project_id: 7, path: "group/app", iid, title: `項目 ${iid}`, author: "alice", untrusted: false, state: "opened", draft: false, labels: [], user_notes_count: 0,
   updated_at: AT, web_url: `https://gitlab.example.com/group/app/-/merge_requests/${iid}`, task: null, news: null, watched: false, ...over,
@@ -554,6 +559,7 @@ test("Labels：超過 20 個時說明原因，沒有符合與讀取失敗分開�
   const dialog = page.getByRole("dialog", { name: "Labels" });
   const save = dialog.getByRole("button", { name: "儲存" });
   await expect(dialog.getByRole("checkbox")).toHaveCount(25);
+  await wide(dialog);
   for (let i = 0; i < 20; i++) await dialog.getByRole("checkbox").nth(i).check();
   await expect(save).toBeEnabled();
   await dialog.getByRole("checkbox").nth(20).check();
@@ -918,4 +924,111 @@ test("詳細：重讀到新的狀態時再記下已開啟，內容沒變時不�
   s.sections.overview = () => overview({ user_notes_count: 3 });
   await reload.click();
   await expect.poll(() => seen).toBe(2);
+});
+
+test("更多篩選：輸入後套用到清單，套用中的可逐一移除，不合格的值留在對話框", async ({ page }) => {
+  const urls: string[] = [];
+  await page.route("**/api/gitlab/list?*", (r) => {
+    urls.push(r.request().url());
+    return json(r, { items: [row(1)], page: 1, next_page: null });
+  });
+  await login(page);
+  await page.goto("/#/gitlab");
+  await page.getByRole("button", { name: "更多篩選" }).click();
+  const dialog = page.getByRole("dialog", { name: "更多篩選" });
+  await dialog.getByLabel("Reviewer", { exact: true }).fill("a b");
+  await dialog.getByRole("button", { name: "套用" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("帳號名稱");
+  await dialog.getByLabel("Reviewer", { exact: true }).fill("@carol");
+  await dialog.getByLabel("Milestone", { exact: true }).fill("v1.0");
+  await dialog.getByLabel("Label", { exact: true }).fill("bug, ui");
+  await dialog.getByRole("button", { name: "套用" }).click();
+  await expect(dialog).toHaveCount(0);
+  const last = () => new URL(urls.at(-1)!).searchParams;
+  await expect.poll(() => [last().get("reviewer"), last().get("milestone"), last().get("labels")]).toEqual(["carol", "v1.0", "bug,ui"]);
+  await page.getByRole("button", { name: "Reviewer @carol" }).click();
+  await expect.poll(() => last().get("reviewer")).toBe("");
+  expect(last().get("milestone")).toBe("v1.0");
+});
+
+test("Milestone：從清單選、可搜尋與移除；清單讀不到時仍能移除，不影響其他欄位", async ({ page }) => {
+  await login(page);
+  const s = await item(page);
+  // 目前的 milestone 已關閉：不在清單上，仍列出
+  s.sections.overview = () => overview({ milestone: { id: 400, title: "v0.9" } });
+  const d = await open(page);
+  const edit = (label: string) => d.locator(".gl-attr").filter({ hasText: label }).getByRole("button", { name: "編輯" }).click();
+  await edit("Milestone");
+  const dialog = page.getByRole("dialog", { name: "Milestone" });
+  await expect(dialog.getByRole("radio", { name: /v0\.9/ })).toBeChecked();
+  await expect(dialog.getByRole("radio")).toHaveCount(5);
+  await wide(dialog);
+  await expect(dialog.getByRole("button", { name: "儲存" })).toBeDisabled();
+  await dialog.getByRole("radio", { name: /2027 Q1/ }).check();
+  // 換搜尋字後選到的仍在
+  await dialog.getByRole("searchbox").fill("v2");
+  await expect(dialog.getByRole("radio", { name: /v1\.0/ })).toHaveCount(0);
+  await expect(dialog.getByRole("radio", { name: /2027 Q1/ })).toBeChecked();
+  await dialog.getByRole("button", { name: "儲存" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(s.updates).toEqual([{ kind: "mr", project: 7, iid: 1, action: "milestone", milestone_id: 601 }]);
+  await page.route("**/api/gitlab/milestones?*", (r) => json(r, { error: "oberon is not connected" }, 502));
+  await edit("Milestone");
+  await expect(dialog.getByRole("button", { name: "重試" })).toBeVisible();
+  await dialog.getByRole("radio", { name: "無", exact: true }).check();
+  await dialog.getByRole("button", { name: "儲存" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(s.updates.at(-1)).toMatchObject({ action: "milestone", milestone_id: null });
+});
+
+test("更多篩選：按上一頁由 MR 回到 Issue 時清掉只有 MR 有的篩選", async ({ page }) => {
+  const bad: string[] = [];
+  let last = "";
+  await page.route("**/api/gitlab/list?*", (r) => {
+    const p = new URL(r.request().url()).searchParams;
+    last = p.get("kind")!;
+    if (p.get("kind") === "issue" && (p.get("reviewer") !== "" || p.get("draft") !== "" || p.get("target") !== "")) bad.push(r.request().url());
+    return json(r, { items: [row(1)], page: 1, next_page: null });
+  });
+  await login(page);
+  await page.goto("/#/gitlab?kind=issue");
+  await expect.poll(() => last).toBe("issue");
+  await page.getByRole("combobox", { name: "類型" }).click();
+  await page.getByRole("option", { name: /MR|Merge/ }).click();
+  await expect.poll(() => last).toBe("mr");
+  await page.getByRole("button", { name: "更多篩選" }).click();
+  const dialog = page.getByRole("dialog", { name: "更多篩選" });
+  await dialog.getByLabel("Reviewer", { exact: true }).fill("carol");
+  await dialog.getByRole("button", { name: "套用" }).click();
+  await expect(page.getByRole("button", { name: "Reviewer @carol" })).toBeVisible();
+  await page.goBack();
+  await expect.poll(() => last).toBe("issue");
+  await expect(page.getByRole("button", { name: "Reviewer @carol" })).toHaveCount(0);
+  expect(bad).toEqual([]);
+});
+
+test("更多篩選：Milestone 列出各專案的標題，沒列出的也能輸入", async ({ page }) => {
+  const asked: string[] = [];
+  const urls: string[] = [];
+  await page.route("**/api/gitlab/list?*", (r) => {
+    urls.push(r.request().url());
+    return json(r, { items: [row(1), row(2, { project_id: 8, path: "group/web" })], page: 1, next_page: null });
+  });
+  await page.route("**/api/gitlab/milestones?*", (r) => {
+    const project = new URL(r.request().url()).searchParams.get("project")!;
+    asked.push(project);
+    // 一個專案讀不到：其他專案的照列
+    return project === "8" ? json(r, { error: "x" }, 502) : json(r, { items: [{ id: 501, title: "v1.0", group: false }], more: false, project_id: 7, path: "group/app" });
+  });
+  await login(page);
+  await page.goto("/#/gitlab");
+  await expect(page.getByText("group/web").first()).toBeAttached();
+  await page.getByRole("button", { name: "更多篩選" }).click();
+  const dialog = page.getByRole("dialog", { name: "更多篩選" });
+  await expect(dialog.locator("datalist option")).toHaveCount(2);
+  expect(await dialog.locator("datalist option").evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value))).toEqual(["None", "v1.0"]);
+  expect([...new Set(asked)].sort()).toEqual(["7", "8"]);
+  await dialog.getByLabel("Milestone", { exact: true }).fill("closed one");
+  await dialog.getByRole("button", { name: "套用" }).click();
+  await expect.poll(() => new URL(urls.at(-1)!).searchParams.get("milestone")).toBe("closed one");
 });

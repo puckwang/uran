@@ -46,10 +46,13 @@ sequenceDiagram
 |---|---|
 | 類型 | `Merge requests`、`Issues` |
 | 狀態 | MR：Open、Merged、Closed、All；Issue：Open、Closed、All |
-| 篩選 | 專案 (點列或卡片上的專案)、搜尋 (標題與描述)、label (點列上的 label，最多 10 個；含逗號的不能篩選)、作者 (點列上的作者)；label 與作者不寫進網址，換類型時清除 label。搜尋在停止輸入 300 ms 後才查 |
+| 篩選 | 專案 (點列或卡片上的專案)、搜尋 (標題與描述；停止輸入 300 ms 後才查)、更新 (1、7、30、90 天內) |
+| | 點列上的 label、作者，或以「更多篩選」輸入：作者、Assignee、label (最多 10 個，要全部符合；含半形逗號的不能篩選)、Milestone (從清單選或輸入完整標題；`None` 為沒有 milestone 的)；MR 另有 Reviewer、目標分支、Draft |
+| | Milestone 的清單來自篩選中的專案；沒有篩選專案時取目前列表上最先出現的 5 個專案 (列表是空的時取之前看過的)，其他的直接輸入 |
+| | 類型、狀態、專案、搜尋寫進網址，其他不寫；套用中的列在篩選列，按一下移除。換類型時清除 label 與只有 MR 有的 |
 | 每列 | 編號、標題、專案、作者、更新時間、label (`key::value` 顯示為 scoped label)、留言數 |
 | | MR 另有 Draft 標示；有 uran 任務時顯示任務狀態 (pipeline 在詳細與追蹤顯示：GitLab 的清單不含 pipeline) |
-| 排序 | 更新時間，新的在前 |
+| 排序 | 更新或建立時間，新的或舊的在前；預設最近更新的在前 |
 | 分頁 | 每頁 50 筆；範圍有多個專案或群組且沒有選專案時，以 bot 看得到的全部查詢再去掉範圍外的，一頁可能少於 50 筆；整頁都在範圍外時往下讀幾頁，仍沒有時說明下一頁可能有 |
 
 - **檢視**：列表或卡片 (同總覽的處理序列：編號、狀態、標題、label、作者、留言數、更新時間，有 uran 任務時底部為任務與 Agent 頭像)，存在這個瀏覽器
@@ -73,7 +76,7 @@ sequenceDiagram
 | uran | 相關的任務、待核准 | 相關的任務、待核准 |
 
 - **屬性欄**：面板寬度 600 px 以下時接在內容下方。Assignee、Reviewers (只限 MR)、Labels、Milestone；Issue 另有到期日。各有「編輯」
-    - Milestone 填 GitLab 的全域 id (不是網址最後的 iid)
+    - Milestone 從清單選一個或選「無」：專案與上層群組進行中的 milestone，最多 100 個，超過時以搜尋縮小
 - **切換分頁**：打到一半的留言、各討論串的回覆與展開的討論保留
 - **草稿**：打到一半的留言與回覆在換項目、關閉或換頁後仍在，只留在記憶體，登出或重新整理時清除；送出失敗時還原。編輯標題與描述等對話框改過後，關閉前先確認
 - **重新整理**：標題列的按鈕重讀概要、追蹤與目前的分頁；送出操作與指派後也會重讀
@@ -190,8 +193,9 @@ sequenceDiagram
 
 | Method 與路徑 | 用途 |
 |---|---|
-| `GET /api/gitlab/list?kind=&state=&project=&q=&labels=&author=&page=` | 清單 |
+| `GET /api/gitlab/list?kind=&state=&project=&q=&labels=&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=` | 清單 |
 | `GET /api/gitlab/item?kind=&project=&iid=&section=&page=&q=` | 詳細：`section` 為 `overview`、`commits`、`pipelines`、`changes`、`uran`、`labels` (專案可用的 label，最多 200 個，給 label 的選單；`q` 依名稱與說明搜尋，超過 200 個時以搜尋縮小) |
+| `GET /api/gitlab/milestones?project=&q=` | 專案可用的 milestone (含上層群組的，只列進行中的，最多 100 個)，給篩選與設定的選單；`q` 依標題與說明搜尋 |
 | `GET /api/gitlab/mine?tab=` | 我的 GitLab：`tab` 為 `review`、`mine`、`assigned`、`mention` |
 | `GET /api/gitlab/watch` | 追蹤的項目與新動態 |
 | `POST /api/gitlab/update` | 更新：`{kind, project, iid, action, …}`，見下表 |
@@ -248,7 +252,7 @@ sequenceDiagram
 
 ### op
 
-`gitlab.list`、`gitlab.item`、`gitlab.mine`、`gitlab.watch_list` 為讀取；`gitlab.update`、`gitlab.watch`、`gitlab.seen` 為寫入。`gitlab.update` 的 `approve`、`merge`、`confidential` 屬於放寬的操作。讀取都算慢的 op (要等 GitLab)。
+`gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list` 為讀取；`gitlab.update`、`gitlab.watch`、`gitlab.seen` 為寫入。`gitlab.update` 的 `approve`、`merge`、`confidential` 屬於放寬的操作。讀取都算慢的 op (要等 GitLab)。
 
 ### 稽核
 

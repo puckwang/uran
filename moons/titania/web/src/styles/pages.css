@@ -6189,7 +6189,7 @@ button.co-tc-n:hover {
 }
 
 /* GitLab 頁：批次分派的選取與卡片檢視 */
-.gl-pick {
+.gl-sel {
   width: 32px;
   text-align: center;
 }

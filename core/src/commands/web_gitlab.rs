@@ -1,4 +1,4 @@
-//! WebUI 的 GitLab 頁 (`docs/web/gitlab.md`)：`gitlab.list`、`gitlab.item`、`gitlab.mine`、`gitlab.watch_list`、
+//! WebUI 的 GitLab 頁 (`docs/web/gitlab.md`)：`gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list`、
 //! `gitlab.update`、`gitlab.watch`、`gitlab.seen`。
 //!
 //! 一律經 daemon 的 oberon 連線，以 bot 的身分讀寫。core 在 oberon 之外再檢查一次：
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use uran_web_proto::Username;
 use uran_web_proto::gitlab::{
-    Action, GitLabItem, GitLabList, GitLabMine, GitLabRef, GitLabUpdate, GitLabWatch, Kind, Section,
+    Action, GitLabItem, GitLabList, GitLabMilestones, GitLabMine, GitLabRef, GitLabUpdate, GitLabWatch, Kind, Section,
 };
 
 use super::Context;
@@ -257,6 +257,27 @@ pub(super) fn list(
     if let Some(u) = &a.author {
         args["author"] = json!(u.as_str());
     }
+    if let Some(u) = &a.assignee {
+        args["assignee"] = json!(u.as_str());
+    }
+    if let Some(u) = &a.reviewer {
+        args["reviewer"] = json!(u.as_str());
+    }
+    if let Some(m) = &a.milestone {
+        args["milestone"] = json!(m.as_str());
+    }
+    if let Some(d) = a.draft {
+        args["draft"] = json!(d);
+    }
+    if let Some(b) = &a.target {
+        args["target"] = json!(b.as_str());
+    }
+    if let Some(u) = a.updated {
+        args["updated"] = serde_json::to_value(u).map_err(|e| e.to_string())?;
+    }
+    if let Some(s) = a.sort {
+        args["sort"] = serde_json::to_value(s).map_err(|e| e.to_string())?;
+    }
     if let Some(p) = a.page {
         args["page"] = json!(p.get());
     }
@@ -312,6 +333,21 @@ pub(super) fn item(ctx: &Context, link: &Oberon, store: &Store, mask: &Masker, a
         return Err("the project is not in the gitlab scope".into());
     }
     clean(&mut v, mask, cfg, &it.kind);
+    Ok(v)
+}
+
+/// `gitlab.milestones`：專案可用的 milestone。範圍以要求的 id、oberon 回報的 id 與路徑確認
+pub(super) fn milestones(ctx: &Context, link: &Oberon, mask: &Masker, a: &GitLabMilestones) -> OpResult {
+    let cfg = &saved_scope(ctx);
+    let mut args = json!({"project_id": a.project.get()});
+    if let Some(q) = &a.q {
+        args["search"] = json!(q.as_str());
+    }
+    let mut v = cached_call(link, "web_milestones", args).map_err(|e| mask.field(&e))?;
+    if v.get("project_id").and_then(Value::as_u64) != Some(a.project.get()) || !in_scope(cfg, &v) {
+        return Err("the project is not in the gitlab scope".into());
+    }
+    clean(&mut v, mask, cfg, "");
     Ok(v)
 }
 
@@ -1157,6 +1193,40 @@ mod tests {
         }
         // 概要：回報的 project_id 與要求的不同
         assert!(get(501, "overview").unwrap_err().contains("not in the gitlab scope"));
+    }
+
+    /// milestone 的選單 (繞過)：範圍外、排除、路徑穿越、回報別的專案都拒絕；標題遮蔽秘密
+    #[test]
+    fn milestones_outside_the_scope_are_refused() {
+        let (_t, c) = ctx();
+        let m = Masker::new(&["topsecretvalue".into()]);
+        let log: Log = Default::default();
+        let l = fake(log.clone(), |_, a| {
+            let id = a["project_id"].as_u64().unwrap();
+            let (path, reported) = match id {
+                602 => ("other/api", id),
+                603 => ("team/../other", id),
+                604 => ("team/api", 601),
+                605 => ("", id),
+                _ => ("TEAM/api", id),
+            };
+            json!({"items": [{"id": 5, "title": "v1 topsecretvalue\u{202E}", "group": true}], "more": false,
+                   "project_id": reported, "path": path})
+        });
+        let get = |id: u64| {
+            let a = serde_json::from_value(json!({"project": id, "q": "v1"})).unwrap();
+            milestones(&c, &l, &m, &a)
+        };
+        let v = get(601).unwrap();
+        assert_eq!(v["items"][0]["title"], json!("v1 [secret]\u{FFFD}"));
+        serde_json::from_value::<uran_web_proto::gitlab_view::MilestonesView>(v).unwrap();
+        assert_eq!(
+            log.lock().unwrap()[0],
+            ("web_milestones".to_string(), json!({"project_id": 601, "search": "v1"}))
+        );
+        for id in [602, 603, 604, 605, 99] {
+            assert!(get(id).unwrap_err().contains("not in the gitlab scope"), "{id}");
+        }
     }
 
     #[test]

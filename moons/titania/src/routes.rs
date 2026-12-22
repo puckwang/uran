@@ -132,6 +132,8 @@ pub enum Route {
     /// GitLab 頁 (`docs/web/gitlab.md`)：清單、詳細、我的 GitLab、追蹤的項目 (GET) 與追蹤、取消 (同一路徑的 POST)、更新、記下開啟
     GitLabList,
     GitLabItem,
+    /// 專案可用的 milestone
+    GitLabMilestones,
     GitLabMine,
     GitLabWatchList,
     GitLabWatch,
@@ -298,8 +300,24 @@ impl Route {
             Route::Chats => Some(&["status"]),
             Route::ChatsEvents => Some(&["id", "after"]),
             Route::ChatsDiff => Some(&["id", "repo"]),
-            Route::GitLabList => Some(&["kind", "state", "project", "q", "labels", "author", "page"]),
+            Route::GitLabList => Some(&[
+                "kind",
+                "state",
+                "project",
+                "q",
+                "labels",
+                "author",
+                "assignee",
+                "reviewer",
+                "milestone",
+                "draft",
+                "target",
+                "updated",
+                "sort",
+                "page",
+            ]),
             Route::GitLabItem => Some(&["kind", "project", "iid", "section", "page", "q"]),
+            Route::GitLabMilestones => Some(&["project", "q"]),
             Route::GitLabMine => Some(&["tab"]),
             Route::ChatsThreads => Some(&["id"]),
             Route::Asset | Route::Index => None,
@@ -313,7 +331,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 104] = [
+pub const FIXED: [(&str, Route); 105] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -414,6 +432,7 @@ pub const FIXED: [(&str, Route); 104] = [
     ("/api/settings/migrations/apply", Route::MigrationsApply),
     ("/api/gitlab/list", Route::GitLabList),
     ("/api/gitlab/item", Route::GitLabItem),
+    ("/api/gitlab/milestones", Route::GitLabMilestones),
     ("/api/gitlab/mine", Route::GitLabMine),
     ("/api/gitlab/watch", Route::GitLabWatchList),
     ("/api/gitlab/update", Route::GitLabUpdate),

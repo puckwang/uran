@@ -339,6 +339,8 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `overview`：描述、屬性 (assignee、reviewer、label、milestone、到期日)、討論串 (`discussion_id`、`resolvable`、`resolved`、留言的 `note_id`、`author`、`created_at`、`body`、`internal`、`file`、`line`)；MR 另有 `source_branch`、`target_branch`、`sha`、`detailed_merge_status`、`head_pipeline`、核准數與核准者、`force_remove_source_branch`
         - `description_stripped`：描述有不可見的字元被移除 (例如組合 emoji 的 ZWJ)；以這份描述 `edit` 會從 GitLab 移除它們
     - `pipelines`：`jobs` 最多 100 個，`jobs_more` 表示可能還有更多；在 fork 執行的 pipeline 標 `fork`，不讀它的 job，`retry_pipeline` 也拒絕
+- `web_milestones` (`project_id`、`search`)：專案可用的 milestone (含上層群組的)，只列進行中的，最多 100 個；`search` (1..=100 字元) 只取符合的
+    - `result`：`items` (`id`、`title`、`group`：是群組的)、`more` (可能還有更多)、`project_id`、`path` (core 再確認範圍)
 - `web_mine` (`tab`)：`review`、`mine`、`assigned`、`mention`，每個最多 50 筆，欄位同 `web_list`
     - `mention`：bot 的 To-Do (`pending` 與 `done`)，`action` 為 `mentioned`、`directly_addressed`，最近 30 天
 - `web_watch` (`items`：1..=200 個 `{kind, project_id, iid}`)：每項的專案 `path`、`title`、`updated_at`、`user_notes_count`、`state`、MR 的 `sha` 與 `head_pipeline` 狀態；不存在、範圍外或機密的標 `gone`

@@ -40,7 +40,33 @@ pub struct ListArgs {
     pub git_ref: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
+    /// 只有 WebUI 的清單能用：不從 agent 的參數讀 (給了就是不認得的欄位，拒絕)
+    #[serde(skip)]
+    pub web: WebFilters,
 }
+
+/// WebUI 清單另有的篩選與排序 ([`crate::web::list`])
+#[derive(Default)]
+pub struct WebFilters {
+    /// MR 與 Issue 都可以 (agent 的 `assignee` 只限 Issue)
+    pub assignee: Option<String>,
+    pub milestone: Option<String>,
+    /// 只限 MR
+    pub draft: Option<bool>,
+    /// 目標分支 (只限 MR)
+    pub target: Option<String>,
+    /// 這個時間 (unix 毫秒) 之後更新的
+    pub updated_after: Option<i64>,
+    pub sort: Option<String>,
+}
+
+/// 排序的值 → GitLab 的參數
+const SORTS: [(&str, &str); 4] = [
+    ("updated_desc", "order_by=updated_at&sort=desc"),
+    ("updated_asc", "order_by=updated_at&sort=asc"),
+    ("created_desc", "order_by=created_at&sort=desc"),
+    ("created_asc", "order_by=created_at&sort=asc"),
+];
 
 /// 清單的種類
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,7 +168,10 @@ pub fn filters(kind: List, a: &ListArgs) -> Result<String, String> {
     match kind {
         // membership 的條件在 [`path`] (群組的清單不需要)
         List::Projects => q.push("simple=true&archived=false&order_by=last_activity_at".into()),
-        List::Mrs | List::Issues => q.push("order_by=updated_at".into()),
+        List::Mrs | List::Issues => q.push(match a.web.sort.as_deref() {
+            None => "order_by=updated_at".into(),
+            Some(s) => SORTS.iter().find(|(k, _)| *k == s).ok_or("unknown sort")?.1.to_string(),
+        }),
         List::Pipelines => q.push("order_by=id".into()),
         List::Branches => {}
     }
@@ -170,6 +199,7 @@ pub fn filters(kind: List, a: &ListArgs) -> Result<String, String> {
         ("author", "author_username", &a.author),
         ("reviewer", "reviewer_username", &a.reviewer),
         ("assignee", "assignee_username", &a.assignee),
+        ("assignee", "assignee_username", &a.web.assignee),
     ] {
         if let Some(u) = v {
             if !valid_username(u) {
@@ -177,6 +207,28 @@ pub fn filters(kind: List, a: &ListArgs) -> Result<String, String> {
             }
             q.push(format!("{param}={}", encode(u)));
         }
+    }
+    let w = &a.web;
+    if kind != List::Mrs && (w.draft.is_some() || w.target.is_some()) {
+        return Err("draft and target are only for merge requests".into());
+    }
+    if let Some(m) = &w.milestone {
+        if !text_ok(m, MAX_SEARCH) {
+            return Err(format!("milestone must be 1 to {MAX_SEARCH} characters on one line"));
+        }
+        q.push(format!("milestone={}", encode(m)));
+    }
+    if let Some(d) = w.draft {
+        q.push(format!("wip={}", if d { "yes" } else { "no" }));
+    }
+    if let Some(b) = &w.target {
+        if !crate::git::valid_branch(b) {
+            return Err("target must be a branch name".into());
+        }
+        q.push(format!("target_branch={}", encode(b)));
+    }
+    if let Some(t) = w.updated_after {
+        q.push(format!("updated_after={}", encode(&crate::time::rfc3339(t))));
     }
     if let Some(r) = &a.git_ref {
         if !ref_ok(r) {
@@ -375,6 +427,19 @@ mod tests {
     }
 
     /// 篩選只接受這種清單的欄位、固定的值；所有值都編碼，注入其他 query 參數或路徑都不可能
+    /// WebUI 才有的篩選不從 agent 的參數讀
+    #[test]
+    fn web_filters_are_not_agent_arguments() {
+        for bad in [
+            json!({"project": "g/p", "web": {"sort": "created_asc"}}),
+            json!({"project": "g/p", "sort": "created_asc"}),
+            json!({"project": "g/p", "milestone": "v1"}),
+            json!({"project": "g/p", "target": "main"}),
+        ] {
+            assert!(serde_json::from_value::<ListArgs>(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn filters_are_strict_and_encoded() {
         let ok = query(

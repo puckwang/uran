@@ -1738,6 +1738,16 @@ async function handleApi(req, res, url) {
   }
   // 總覽的 GitLab widget (我的 GitLab、追蹤)：沒有 GitLab 連線的假資料為空清單
   if ((path === "/api/gitlab/mine" || path === "/api/gitlab/watch") && method === "GET") return send(res, 200, { items: [] });
+  if (path === "/api/gitlab/milestones" && method === "GET") {
+    const project = Number(url.searchParams.get("project"));
+    const q = (url.searchParams.get("q") ?? "").toLowerCase();
+    const items = [
+      { id: 501, title: "v1.0", group: false },
+      { id: 502, title: "v2.0", group: false },
+      { id: 601, title: "2027 Q1", group: true },
+    ].filter((m) => m.title.toLowerCase().includes(q));
+    return send(res, 200, { items, more: false, project_id: project, path: "group/app" });
+  }
   if (path === "/api/gitlab/list" && method === "GET") {
     const kind = url.searchParams.get("kind") === "issue" ? "issue" : "mr";
     return send(res, 200, { items: gitlabRows().filter((r) => r.kind === kind), page: 1, next_page: null });

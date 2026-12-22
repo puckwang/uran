@@ -66,6 +66,9 @@
 - WebUI 用量分析可勾選多個 session 比較
 - WebUI 的待處理 (鈴鐺) 列出 24 小時內未讀的重要通知，例如 push 含秘密、批次分派暫停
 - WebUI 待核准的請求由主對話代為核准時顯示 30 秒倒數，可在卡片上取消；到期沒有生效時通知你自己決定，已處理的核准標出由誰決定
+- WebUI 的 GitLab 清單新增篩選：Assignee、Reviewer、Milestone、目標分支、Draft、最近幾天內更新，label 與作者也可以直接輸入；可依更新或建立時間排序
+- WebUI 設定 GitLab 的 Milestone 改成從清單選 (含上層群組的)，不用再查 id；「更多篩選」的 Milestone 也會列出可選的標題
+- WebUI 對話顯示 Agent 讀到的圖片 (例如截圖)：預設按了才讀取，「⋯」選單可改為自動顯示；圖片存在主機的 `~/.uran/state/chats`，以 `web.chat_images` 關閉
 
 ### Changed
 - WebUI 對話關閉 Claude Code 內建的 `CronCreate`、`CronDelete`、`CronList`、`ScheduleWakeup`，改用 `schedule`：內建的在回合結束後不會觸發。`uran agent` 不受影響
@@ -170,6 +173,8 @@
 - 權限模式為 `notify`、`silent` 的套件、轉送、轉移核准後立即套用，套用完才回給 Agent；主對話請求的套件、轉送、提問核准不再綁到別段 Thread 的任務而跟著失效
 - 等核准期間 daemon 重新啟動時，agent 接著等，不再遺失核准編號；重複送出同一個請求不再重複通知；已貼出的回覆在 daemon 重新啟動後不再顯示為被拒絕；留言等待核准期間有新的觸發時，核准後仍回在原本的討論串；`resolve_thread` 的核准摘要寫出是哪一個討論串
 - 資料累積很多後，GitLab 通知檢查、鈴鐺、近期事件與 push 不再愈來愈慢，讀核准清單不再出現 `database is locked`；稽核寫不進去時，批次分派的任務留在佇列再試，不再離開佇列
+- 核准頁的「通知」不能關閉；改為可關閉一則或「全部清除」
+- WebUI 的 GitLab 頁按上一頁由 MR 回到 Issue 時，清掉只有 MR 有的篩選，不再讀取失敗
 
 #### GitLab
 - 送出留言、開 MR、merge 等操作後逾時、中斷或回 5xx 時，說明可能已經生效並重讀，WebUI 與 agent 都不再因此重複送出；merge 已完成時不再顯示失敗

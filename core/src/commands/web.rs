@@ -784,7 +784,11 @@ impl OpClass {
             Op::SecretsSet(_) | Op::UpstreamsAdd(_) => OpClass::Secret,
             Op::WebView(_) => OpClass::View,
             Op::GitLabUpdate(_) | Op::GitLabWatch(_) => OpClass::GitLabWrite,
-            Op::GitLabList(_) | Op::GitLabItem(_) | Op::GitLabMine(_) | Op::GitLabWatchList(_) => OpClass::GitLabRead,
+            Op::GitLabList(_)
+            | Op::GitLabItem(_)
+            | Op::GitLabMilestones(_)
+            | Op::GitLabMine(_)
+            | Op::GitLabWatchList(_) => OpClass::GitLabRead,
             // 開啟紀錄：不計入 GitLab 的上限 (同一個項目 10 秒內只記一次)
             Op::GitLabSeen(_) => OpClass::Read,
             _ if op.starts_turn() => OpClass::Turn,
@@ -1119,6 +1123,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         }
         Op::GitLabList(a) => super::web_gitlab::list(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a),
         Op::GitLabItem(a) => super::web_gitlab::item(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, a),
+        Op::GitLabMilestones(a) => super::web_gitlab::milestones(ctx, &*super::web_gitlab::link(ctx)?, mask, a),
         Op::GitLabMine(a) => super::web_gitlab::mine(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a),
         Op::GitLabWatchList(_) => super::web_gitlab::watch_list(ctx, &store()?, mask, actor),
         Op::GitLabUpdate(a) => {
