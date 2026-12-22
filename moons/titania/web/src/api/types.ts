@@ -47,6 +47,10 @@ export interface TaskView {
   chat_title?: string | null;
   /** 父任務 (多層 Thread 時) */
   parent?: number | null;
+  /** `queued` 的任務指定給哪個 Agent (只有它能開始) */
+  assignee?: string | null;
+  /** 保留中 (不能開始) 在等什麼：向 GitLab 確認、你的回答、核准 */
+  waiting?: "checking" | "answer" | "approval" | string | null;
 }
 
 export interface QuestionView {
@@ -1306,6 +1310,14 @@ export interface GitLabRow {
   action?: string;
   mentioned_at?: string;
   mentioned_by?: string;
+}
+
+/** `POST /api/gitlab/update` 的結果：留言的 id、由 Issue 建立的 MR */
+export interface GitLabUpdated {
+  ok: boolean;
+  note_id?: number;
+  iid?: number;
+  web_url?: string;
 }
 
 export interface GitLabListView {

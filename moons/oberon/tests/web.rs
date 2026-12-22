@@ -180,6 +180,42 @@ async fn lists_filter_rows() {
     assert!(v["next_page"].is_null());
 }
 
+/// 清單：整頁都在範圍外時往下讀到有項目的那頁，next_page 接著那頁；一直沒有時到上限為止，next_page 仍有值
+#[tokio::test]
+async fn lists_read_past_out_of_scope_pages() {
+    let (s, gl, mut c) = server().await;
+    // 兩個專案：查 bot 看得到的全部再過濾
+    c.scope.project_ids = vec![7, 70];
+    let mr = |pid: u64, path: &str, iid: u64| json!({"iid": iid, "project_id": pid, "title": "t", "state": "opened", "references": {"full": format!("{path}!{iid}")}});
+    let outside = |n: u64| (1..=n).map(|i| mr(8, "g/q", i)).collect::<Vec<_>>();
+    let mut third = outside(49);
+    third.push(mr(7, "g/p", 1));
+    for (page, items) in [("1", outside(50)), ("2", outside(50)), ("3", third)] {
+        Mock::given(path("/api/v4/merge_requests"))
+            .and(query_param("page", page))
+            .respond_with(ResponseTemplate::new(200).set_body_json(items))
+            .expect(1)
+            .mount(&s)
+            .await;
+    }
+    let list = async |page: u32| {
+        web::dispatch(&gl, &c, "web_list", json!({"kind": "mr", "page": page}))
+            .await
+            .unwrap()
+    };
+    let v = list(1).await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!((v["page"].as_u64(), v["next_page"].as_u64()), (Some(1), Some(4)));
+    Mock::given(path("/api/v4/merge_requests"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(outside(50)))
+        .expect(5)
+        .mount(&s)
+        .await;
+    let v = list(4).await;
+    assert!(v["items"].as_array().unwrap().is_empty(), "{v}");
+    assert_eq!((v["page"].as_u64(), v["next_page"].as_u64()), (Some(4), Some(9)));
+}
+
 /// 詳細：描述與留言截斷並標示，控制字元清除；MR 附核准與 merge 狀態
 #[tokio::test]
 async fn overview_is_cleaned_and_clipped() {
@@ -254,6 +290,57 @@ async fn merge_is_bound_to_the_head() {
             .await
             .is_err()
     );
+}
+
+/// merge 的回應遺失 (502 後重試得到 405)：重讀到已 merge 且是同一個 HEAD 才算成功；別的 HEAD、仍開啟時照樣是錯誤
+#[tokio::test]
+async fn a_lost_merge_reply_is_checked() {
+    for (state, head, ok) in [
+        ("merged", HEAD, true),
+        ("merged", OTHER, false),
+        ("opened", HEAD, false),
+    ] {
+        let s = MockServer::start().await;
+        get(
+            &s,
+            "/projects/7",
+            json!({"id": 7, "path_with_namespace": "g/p", "http_url_to_repo": format!("{}/g/p.git", s.uri()),
+                   "default_branch": "main"}),
+        )
+        .await;
+        let mr_path = "/api/v4/projects/7/merge_requests/3";
+        // 第一次讀 (送出前) 是開啟的
+        Mock::given(method("GET"))
+            .and(path(mr_path))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    json!({"iid": 3, "state": "opened", "sha": HEAD, "detailed_merge_status": "mergeable"}),
+                ),
+            )
+            .up_to_n_times(1)
+            .mount(&s)
+            .await;
+        get(
+            &s,
+            "/projects/7/merge_requests/3",
+            json!({"iid": 3, "state": state, "sha": head}),
+        )
+        .await;
+        for (code, times) in [(502, 1), (405, 10)] {
+            Mock::given(method("PUT"))
+                .and(path(format!("{mr_path}/merge")))
+                .respond_with(ResponseTemplate::new(code).insert_header("Retry-After", "0"))
+                .up_to_n_times(times)
+                .mount(&s)
+                .await;
+        }
+        let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+        let r = update(&gl, &cfg(&s.uri()), mr(json!({"action": "merge", "sha": HEAD}))).await;
+        match r {
+            Ok(_) => assert!(ok, "{state} {head}"),
+            Err(e) => assert!(!ok && e.contains("HTTP 405"), "{state} {head}: {e}"),
+        }
+    }
 }
 
 /// 只能刪除 bot 自己的留言 (大小寫不同仍是 bot)；system note、別人的、id 不符的都拒絕

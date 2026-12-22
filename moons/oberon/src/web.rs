@@ -36,6 +36,8 @@ const MENTION_DAYS: i64 = 30;
 pub const MAX_ERROR: usize = 500;
 /// 頁數上限
 const MAX_PAGE: u32 = 50;
+/// 清單的一頁都在範圍外時，一次最多往下讀的頁數
+const LIST_PAGES: u32 = 5;
 /// reviewer、assignee 一次最多加或移除的人數
 const MAX_PEOPLE: usize = 10;
 
@@ -215,20 +217,23 @@ pub async fn list(gl: &GitLab, cfg: &Init, a: WebListArgs) -> Result<Value, Stri
         }
         scoped_project(gl, cfg, id).await?;
     }
-    let raw = gl
-        .web_get(&format!(
-            "{}{q}&per_page={PAGE_SIZE}&page={page}",
-            list_path(k, a.project, cfg)
-        ))
-        .await?;
-    let raw = raw.as_array().cloned().unwrap_or_default();
-    let full = raw.len() >= PAGE_SIZE;
-    let items: Vec<Value> = raw.iter().filter_map(|v| row(k, v, cfg)).collect();
-    Ok(json!({
-        "items": items,
-        "page": page,
-        "next_page": if full && page < MAX_PAGE { json!(page + 1) } else { Value::Null },
-    }))
+    // 整頁都在範圍外時往下讀到有項目為止 (最多 LIST_PAGES 頁)；`next_page` 為實際讀到的下一頁
+    let mut at = page;
+    loop {
+        let raw = gl
+            .web_get(&format!(
+                "{}{q}&per_page={PAGE_SIZE}&page={at}",
+                list_path(k, a.project, cfg)
+            ))
+            .await?;
+        let raw = raw.as_array().map(Vec::as_slice).unwrap_or_default();
+        let next = (raw.len() >= PAGE_SIZE && at < MAX_PAGE).then_some(at + 1);
+        let items: Vec<Value> = raw.iter().filter_map(|v| row(k, v, cfg)).collect();
+        match next {
+            Some(n) if items.is_empty() && n < page + LIST_PAGES => at = n,
+            _ => return Ok(json!({"items": items, "page": page, "next_page": next})),
+        }
+    }
 }
 
 // ---------------------------------------------------------------- web_item
@@ -1348,20 +1353,29 @@ async fn run_update(gl: &GitLab, cfg: &Init, a: WebUpdateArgs) -> Result<Value, 
                 return Err(format!("not mergeable: {}", clean(status, 64, true)));
             }
             // sha 綁定：之後有新的 push 時 GitLab 回 409；刪除來源分支照 MR 的設定
-            gl.web_write(
-                Method::PUT,
-                &format!("/projects/{project}/merge_requests/{iid}/merge"),
-                Some(json!({"sha": want, "squash": squash})),
-            )
-            .await
-            .map_err(|e| {
-                if e.contains("HTTP 409") {
-                    format!("new commits were pushed; reload ({e})")
-                } else {
-                    e
-                }
-            })?;
-            Ok(json!({"ok": true}))
+            let merged = gl
+                .web_write(
+                    Method::PUT,
+                    &format!("/projects/{project}/merge_requests/{iid}/merge"),
+                    Some(json!({"sha": want, "squash": squash})),
+                )
+                .await;
+            let Err(e) = merged else {
+                return Ok(json!({"ok": true}));
+            };
+            // 可能已經 merge，只是回應遺失 (502 後重試得到 405)：重讀確認是這個 HEAD
+            if let Ok(now) = gl.web_get(&put_path(k, project, iid)).await
+                && now.get("iid").and_then(Value::as_u64) == Some(iid)
+                && now.get("state").and_then(Value::as_str) == Some("merged")
+                && sha(now.get("sha")).as_deref() == Some(want.as_str())
+            {
+                return Ok(json!({"ok": true}));
+            }
+            Err(if e.contains("HTTP 409") {
+                format!("new commits were pushed; reload ({e})")
+            } else {
+                e
+            })
         }
         Action::RetryPipeline { pipeline_id } => {
             if !id_ok(pipeline_id) {

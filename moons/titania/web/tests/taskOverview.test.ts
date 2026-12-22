@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatView, TaskView } from "../src/api/types";
-import { eventText, isRepoTask, sourceCounts, sourceGroup, sourceLabel, taskChat, taskKind, threadOrder } from "../src/lib/taskList";
+import { eventText, isInternalEvent, isRepoTask, sourceCounts, sourceGroup, sourceLabel, taskChat, taskKind, threadOrder, waitingText } from "../src/lib/taskList";
 
 const task = (id: number, patch: Partial<TaskView> = {}): TaskView => ({ id, title: `t${id}`, body: "", status: "queued", source: "user", agent: null, untrusted: false, created: "2026-12-21T10:00:00Z", updated: "2026-12-21T10:00:00Z", ...patch });
 const chat = (id: string, patch: Partial<ChatView> = {}): ChatView => ({ id, agent: "main", environment: "default", origin: "web", state: "idle", task_id: null, title: `c-${id}`, turn: 1, created_ms: 0, updated_ms: 0, permit: null, ...patch });
@@ -83,4 +83,26 @@ it("任務事件：動作換成中文，對象照原文，不認得的不變", (
   expect(eventText("approval_failed 3: why")).toBe("核准後執行失敗 3: why");
   expect(eventText("closed")).toBe("closed");
   expect(eventText("branch_head x")).toBe("branch_head x");
+});
+
+it("任務事件：GitLab 狀態通知、Review、draft、分派", () => {
+  expect(eventText("notice needs-human")).toBe("待更新 GitLab 狀態：需要人處理");
+  expect(eventText("notified done")).toBe("已更新 GitLab 狀態：完成");
+  expect(eventText("notify failed working: HTTP 500")).toBe("更新 GitLab 狀態失敗 working: HTTP 500");
+  expect(eventText("notify gave up done")).toBe("放棄更新 GitLab 狀態：完成");
+  expect(eventText("review request_changes abc")).toBe("Review：要求修改 abc");
+  expect(eventText("auto-approved review approve")).toBe("自動核准 Review：核准");
+  expect(eventText("notice constructor")).toBe("待更新 GitLab 狀態 constructor");
+  expect(eventText("drafts published 1 of 3 (stopped: x)")).toBe("送出 draft 1 of 3 (stopped: x)");
+  expect(eventText("dispatch: waiting: oberon is not connected")).toBe("分派等待中: oberon is not connected");
+  expect(isInternalEvent("branch_head uran/x abc")).toBe(true);
+  expect(isInternalEvent("push uran/x")).toBe(false);
+});
+
+it("保留中的任務：說明在等什麼；其他狀態與可以開始的為 null", () => {
+  expect(waitingText({ status: "queued", waiting: "checking" })?.tag).toBe("確認中");
+  expect(waitingText({ status: "queued", waiting: "answer" })?.tag).toBe("等待回答");
+  expect(waitingText({ status: "queued", waiting: "approval" })?.tag).toBe("等待核准");
+  expect(waitingText({ status: "queued" })).toBeNull();
+  expect(waitingText({ status: "claimed", waiting: "checking" })).toBeNull();
 });

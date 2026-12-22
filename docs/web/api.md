@@ -43,6 +43,7 @@
 | | 回 `{applied, waiting, failed}`；一個重建失敗時繼續其他的，`failed` 為 `{environment, reason}` |
 | `GET /api/tasks?status=open\|all&q=` | 任務：最新的 200 筆，新的在前；`q` 篩選標題 (必填，可為空) |
 | | [Thread 的任務](threads.md#任務) 另帶 `chat_id` (執行的 Thread)、`chat_title` (開它的對話的標題，已遮蔽)、`parent` (父任務)；`source` 為 `thread` (自訂) 或 `mr`、`issue` |
+| | `queued` 的任務另帶 `assignee` (指定的 Agent，只有它能開始)；保留中的帶 `waiting`：`checking` (向 GitLab 確認項目)、`answer` (等你回答)、`approval` (等核准) |
 | `POST /api/tasks` | 新增 |
 | `POST /api/tasks/{id}/cancel` | 取消 |
 | `POST /api/tasks/{id}/requeue` | 送回佇列 |

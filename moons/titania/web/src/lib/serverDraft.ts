@@ -39,9 +39,10 @@ export function stored<T extends object>(s: ServerDraft<T>, sent: T, saved: T): 
 
 /**
  * `server` 為讀到的內容，`at` 為讀取開始的時間 (performance.now，同 useApi 的 at)：
- * 比存檔完成更早開始的讀取可能是存檔前的內容，不採用。未儲存的修改登記在 useUnsaved。
+ * 比存檔完成更早開始的讀取可能是存檔前的內容，不採用。未儲存的修改登記在 useUnsaved；
+ * 外層已登記 (例如對話框的 useDirtyClose) 時 `register` 為 false，避免算兩次。
  */
-export function useServerDraft<T extends object>(server: T, at: number) {
+export function useServerDraft<T extends object>(server: T, at: number, register = true) {
   const [state, setState] = useState<ServerDraft<T>>({ base: server, draft: server });
   const [savedAt, setSavedAt] = useState(-Infinity);
   const fresh = at >= savedAt;
@@ -52,7 +53,7 @@ export function useServerDraft<T extends object>(server: T, at: number) {
   }
   const current = fresh ? server : s.base;
   const dirty = keysOf(current).some((k) => s.draft[k] !== current[k]);
-  useUnsaved(dirty ? 1 : 0);
+  useUnsaved(register && dirty ? 1 : 0);
   return {
     base: s.base,
     draft: s.draft,

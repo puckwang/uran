@@ -5,11 +5,11 @@ import { useId, useState } from "react";
 import type { GitLabRow, GitLabWatchItem } from "../api/types";
 import { Icon } from "../components/Icon";
 import { Btn, InlineError, TabList, tabId, When } from "../components/ui";
-import { GITLAB_QUERY, minePath, refText, WATCH_PATH, type MineTab } from "../lib/gitlab";
+import { GITLAB_QUERY, minePath, refText, stateText, WATCH_PATH, type MineTab } from "../lib/gitlab";
 import { href } from "../lib/router";
 import { clean } from "../lib/text";
 import { useApi } from "../lib/useApi";
-import { AssignDialog, Author, LabelChip, NewsTag, refOf, WatchButton } from "./GitLab";
+import { AssignDialog, Author, LabelChip, NewsTag, refOf, TaskChip, WatchButton } from "./GitLab";
 import { createdText, type MrDraft } from "./Tasks";
 import type { Shared } from "./OverviewWidgets";
 
@@ -21,14 +21,6 @@ const TABS: { key: MineTab; label: string }[] = [
 ];
 /** widget 內最多幾列 (側邊欄為全部，最多 50) */
 const ROWS = 8;
-
-function TaskTag({ task }: { task: { id: number; status: string } | null }) {
-  return task === null ? null : (
-    <a className="tag" href={href({ page: "tasks", id: task.id })}>
-      #{task.id} {clean(task.status)}
-    </a>
-  );
-}
 
 export function GitLabMineBody({ s, full }: { s: Shared; full: boolean }) {
   const [tab, setTab] = useState<MineTab>("review");
@@ -55,14 +47,14 @@ export function GitLabMineBody({ s, full }: { s: Shared; full: boolean }) {
             <span className="mono dim">{refText(r.kind, r.path, r.iid)}</span>
             <Author name={r.mentioned_by ?? r.author} untrusted={r.mentioned_by === undefined && r.untrusted} />
             {full && r.labels.map((l) => <LabelChip key={l} name={l} />)}
-            <TaskTag task={r.task} />
+            <TaskChip task={r.task} text />
             <span className="dim">
               <Icon name="chat" size={12} /> {r.user_notes_count}
             </span>
             <span className="dim">
               <When ts={r.mentioned_at ?? r.updated_at} />
             </span>
-            <button type="button" className="lnk gl-wact" title="指派給 Agent" onClick={() => setAssign({ kind: r.kind, project: r.path, iid: String(r.iid), agent: "", body: "" })}>
+            <button type="button" className="lnk gl-wact" title="指派給 Agent" onClick={() => setAssign({ kind: r.kind, project: r.path, projectId: r.project_id, iid: String(r.iid), agent: "", body: "" })}>
               ⇢ Agent
             </button>
             <WatchButton r={refOf(r)} watched={r.watched} onDone={(_, e) => (e ? setErr(e) : (setErr(null), v.reload()))} />
@@ -109,8 +101,8 @@ export function GitLabWatchBody({ s, full }: { s: Shared; full: boolean }) {
             </div>
             <div className="gl-wmeta">
               <span className="mono dim">{refText(w.kind, w.state.path ?? String(w.project_id), w.iid)}</span>
-              {w.state.state && w.state.state !== "opened" && <span className="tag">{clean(w.state.state)}</span>}
-              <TaskTag task={w.task} />
+              {w.state.state && w.state.state !== "opened" && <span className="tag">{stateText(w.state.state)}</span>}
+              <TaskChip task={w.task} text />
               <span className="dim">
                 <When ts={w.news_ms ?? w.state.updated_at ?? w.added_ms} />
               </span>

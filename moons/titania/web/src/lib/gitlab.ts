@@ -159,6 +159,10 @@ const PIPELINE_TEXT: Record<string, string> = {
   skipped: "略過",
   manual: "待手動",
   created: "已建立",
+  waiting_for_resource: "等待資源",
+  preparing: "準備中",
+  scheduled: "已排程",
+  canceling: "取消中",
 };
 
 export const pipelineText = (s: string) => PIPELINE_TEXT[s] ?? s;
@@ -299,12 +303,23 @@ export function mergeBlock(o: GitLabOverview): { ok: boolean; reason: string } {
     conflict: "有衝突",
     need_rebase: "需要 rebase",
     checking: "GitLab 檢查中",
+    preparing: "GitLab 準備中",
     unchecked: "GitLab 尚未檢查",
     not_open: "不是 Open",
     jira_association_missing: "缺少 Jira 關聯",
     requested_changes: "有人要求修改",
   };
   return { ok: false, reason: why[status] ?? (status === "" ? "GitLab 沒有回報狀態" : status) };
+}
+
+/** GitLab 還在算能不能 merge (剛 push、剛標為 Ready)：過幾秒重讀 */
+export const mergePending = (o: Pick<GitLabOverview, "kind" | "state" | "draft" | "detailed_merge_status">): boolean =>
+  o.kind === "mr" && o.state === "opened" && !o.draft && ["checking", "unchecked", "preparing"].includes(o.detailed_merge_status ?? "");
+
+/** 變更分頁中一個檔案沒有 diff 時的說明；有 diff 時為 null */
+export function emptyDiff(c: { diff: string; collapsed?: boolean; truncated?: boolean }): string | null {
+  if (c.diff !== "") return null;
+  return c.collapsed || c.truncated ? "內容過大，GitLab 沒有提供" : "沒有內容差異 (例如只改檔名，或二進位檔)";
 }
 
 /** 未解決的討論數 (可解決且未解決的討論串) */

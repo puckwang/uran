@@ -8,6 +8,8 @@
 ## [Unreleased]
 
 ### Added
+- WebUI 的 GitLab 詳細可重新整理；GitLab 還在檢查能不能 merge 時自動更新
+- WebUI 的 GitLab 卡片可點專案、label、作者篩選；由 Issue 建立 MR 後附 MR 的連結
 - `uran-sinks`：Python 的 `config`、`crypto`、`xss` 類別 (例如 `verify=False`、`hashlib.md5`、`mark_safe`)
 - WebUI 的 GitLab 卡片與詳細可用 ☆ 追蹤；Pipelines 分頁可重新整理
 - `uran task show <id>`：任務的內文、結果與最近的事件
@@ -71,6 +73,16 @@
 - 一個常駐的 Environment 啟動失敗時，`uran start` 照常啟動其他 Environment 與 core daemon，最後回報失敗的名稱
 - `uran status` 檢查每個執行中 Environment 的唯讀掛載，不再只看 default
 - 常駐 Environment 的 `uran env set lifecycle always` 與改名的說明，不再叫人等待不會發生的啟動或閒置停止
+- WebUI 的 GitLab 留言等操作結果不明時說明可能已生效並重讀，避免重複送出
+- WebUI 的 GitLab 清單整頁在範圍外時不再顯示沒有資料；專案篩選顯示名稱而不是 id
+- WebUI 的 GitLab 變更分頁說明沒有提供的 diff；描述過長被截斷時仍可改標題；補上狀態的中文
+- WebUI 任務頁顯示排隊中的任務指派給誰、在等什麼；「立即開始」不再預選會失敗的 Agent
+- 在 WebUI 的 GitLab 詳細或總覽指派已有進行中任務的項目時，不再另開一個隨後被取消的任務
+- WebUI 任務的時間軸補上 GitLab 狀態通知、Review、draft 與分派等事件的中文
+- WebUI 的 GitLab 操作失敗與 uran tool 的名稱以中文顯示；tool 稽核不再把所有 `review` 顯示為「要求修改」
+- WebUI 的 GitLab：Merge 已完成但回應遺失時不再顯示失敗；範圍外的項目占滿一頁時，清單會往下讀，不再顯示成沒有資料
+- WebUI 執行中的對話、對話清單與 Thread 每 3 秒更新，不再最久慢 10 秒才看到 Agent 的回覆與權限詢問
+- agent 的 GitLab tool (`push`、`create_mr`、`mr_update`、`read_mr`、有 `target` 的 `spawn_thread`) 在 GitLab 很慢時，不再於 uran 仍在執行時先得到逾時而拿不到結果或核准
 - 套件 proxy (portia)：一個 Environment 開著下載不讀，不再讓其他 Environment 對同一個 registry 的下載停住；大量並行安裝時，排隊的套件資訊請求不再逾時回 502
 - 一個 Environment 開大量連線時，portia 與 miranda 不再先用完 fd 而讓其他 Environment 連不上
 - 取得 submodule 途中中斷或失敗後，再次 `checkout`、`clone` 會補上仍是空目錄的 submodule；也可以直接 clone 到那個空目錄

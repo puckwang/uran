@@ -322,6 +322,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 [GitLab 頁](../../../docs/web/gitlab.md)用。範圍檢查同 `resolve_project`，機密 Issue 拒絕，不檢查 `allow.*`。文字清除控制字元，上限同 GitLab 頁的文件。
 
 - `web_list` (`kind`、`project`、`state`、`search`、`labels`、`author`、`page`)：每頁 50 筆
+    - 整頁都在範圍外時往下讀，最多 5 頁；`next_page` 為實際讀到的下一頁
     - `result`：`items` (`project_id`、`path`、`iid`、`title`、`state`、`author`、`created_at`、`updated_at`、`labels`、`user_notes_count`、`web_url`；MR 另有 `draft`、`sha`)、`page`、`next_page`
 - `web_item` (`kind`、`project_id`、`iid`、`section`、`page`、`search`)：`section` 為 `overview`、`commits`、`pipelines`、`changes`、`labels`；結果帶專案的 `path` (core 再確認範圍)
     - `labels`：專案可用的 label (含上層群組的) 的名稱、顏色、說明，最多 200 個；`search` (1..=100 字元) 只取符合的，`more` 表示可能還有更多
@@ -333,6 +334,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 - `web_watch` (`items`：1..=200 個 `{kind, project_id, iid}`)：每項的專案 `path`、`title`、`updated_at`、`user_notes_count`、`state`、MR 的 `sha` 與 `head_pipeline` 狀態；不存在、範圍外或機密的標 `gone`
     - 專案的 MR、Issue 讀不到 (403，或清單 404) 時不回傳它的項目；其他專案照常
 - `web_update` (`kind`、`project_id`、`iid`、`action`、參數)：`action` 與參數同 GitLab 頁的 `POST /api/gitlab/update`
+    - `merge` 失敗時重讀 MR：已 merge 且 HEAD 等於 `sha` 時視為成功
     - `comment`、`edit` 的內容由 core 清洗後交來，oberon 不再改寫
     - `approve`、`unapprove`、`merge` 帶 `sha`，GitLab 的 MR HEAD 不同時拒絕
     - `merge`：`detailed_merge_status` 不是 `mergeable` 時拒絕，不送出

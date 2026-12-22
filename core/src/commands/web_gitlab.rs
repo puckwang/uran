@@ -7,7 +7,7 @@
 //! - 寫入：留言與描述照 agent 的規則清洗 (含秘密時整則拒絕)；`create_mr` 的分支要以 `gitlab.branch_prefix` 開頭；
 //!   送出前寫稽核 (`gitlab_web`)，寫不進去就不送
 //!
-//! 清單與詳細快取 [`CACHE_MS`]，寫入後整個清除。追蹤的輪詢見 [`poll`] (daemon 每 [`POLL_EVERY`] 一次)。
+//! 清單與詳細快取 [`CACHE_MS`] (merge 狀態未定的概要較短)，寫入後整個清除。追蹤的輪詢見 [`poll`] (daemon 每 [`POLL_EVERY`] 一次)。
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -29,6 +29,8 @@ use crate::tasks::gitlab_watch::{Added, Item, news, state_of};
 
 /// 清單與詳細的快取時間
 pub const CACHE_MS: u128 = 15_000;
+/// GitLab 還在計算能不能 merge 的概要：前端每幾秒重讀，快取要比它短
+const PENDING_CACHE_MS: u128 = 2_000;
 /// 快取的項目上限 (超過時整個清除)
 const CACHE_MAX: usize = 200;
 /// 追蹤的輪詢間隔
@@ -78,6 +80,14 @@ fn cached_call(link: &Oberon, op: &str, args: Value) -> std::result::Result<Valu
     cached(cache(), key, || link.call(op, args, TIMEOUT).map_err(|e| e.0))
 }
 
+/// 一筆結果的快取時間 (清單與分頁沒有 merge 狀態)
+fn cache_ms(v: &Value) -> u128 {
+    match v.get("detailed_merge_status").and_then(Value::as_str) {
+        Some("checking" | "unchecked" | "preparing") => PENDING_CACHE_MS,
+        _ => CACHE_MS,
+    }
+}
+
 fn cached(
     cache: &Cache,
     key: String,
@@ -86,7 +96,7 @@ fn cached(
     let generation = {
         let c = cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, v)) = c.entries.get(&key)
-            && at.elapsed().as_millis() < CACHE_MS
+            && at.elapsed().as_millis() < cache_ms(v)
         {
             return Ok(v.clone());
         }
@@ -593,6 +603,27 @@ mod tests {
     use crate::config::{Config, ProjectRef};
 
     /// 寫入 (清快取) 之前開始的讀取，完成後不放進快取；之後的讀取照常快取
+    /// GitLab 還在計算能不能 merge：不沿用 15 秒的快取，重讀才看得到結果
+    #[test]
+    fn a_pending_merge_status_is_cached_briefly() {
+        for s in ["checking", "unchecked", "preparing"] {
+            assert_eq!(cache_ms(&json!({"detailed_merge_status": s})), 2_000);
+        }
+        assert_eq!(cache_ms(&json!({"detailed_merge_status": "mergeable"})), 15_000);
+        assert_eq!(cache_ms(&json!({"items": []})), 15_000);
+        let c = Cache::default();
+        let old = Instant::now()
+            .checked_sub(Duration::from_secs(3))
+            .expect("uptime over 3 s");
+        for (key, status) in [("a", "checking"), ("b", "mergeable")] {
+            let v = json!({"detailed_merge_status": status});
+            c.lock().unwrap().entries.insert(key.into(), (old, v));
+        }
+        let read = |k: &str| cached(&c, k.into(), || Ok(json!("new"))).unwrap();
+        assert_eq!(read("a"), json!("new"));
+        assert_ne!(read("b"), json!("new"));
+    }
+
     #[test]
     fn reads_started_before_a_write_are_not_cached() {
         let c = Cache::default();

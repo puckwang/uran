@@ -26,15 +26,17 @@ use crate::routes::{self, Route};
 
 /// 每個 topic 的抓取間隔 (取完後等待的時間)
 pub const INTERVAL: Duration = Duration::from_secs(10);
-/// 要人回應或有到期時間的 topic 的抓取間隔 (core 只讀 Task List 或設定檔，成本低)
+/// 要人回應、有到期時間或正在看著進度的 topic 的抓取間隔 (core 只讀 Task List 或本機的檔案，成本低)
 pub const FAST_INTERVAL: Duration = Duration::from_secs(3);
 
 /// GitLab 的 topic (要等 GitLab)：我的 GitLab、追蹤
 pub const GITLAB_INTERVAL: Duration = Duration::from_secs(60);
-/// topic 的抓取間隔：待核准、待處理、任務用 [`FAST_INTERVAL`]，GitLab 用 [`GITLAB_INTERVAL`]，其他 [`INTERVAL`]
+/// topic 的抓取間隔：待核准、待處理、任務、對話 (清單、事件、Thread) 用 [`FAST_INTERVAL`]，GitLab 用 [`GITLAB_INTERVAL`]，其他 [`INTERVAL`]
 pub fn interval(route: Route) -> Duration {
     match route {
-        Route::Approvals | Route::Pending | Route::Tasks => FAST_INTERVAL,
+        Route::Approvals | Route::Pending | Route::Tasks | Route::Chats | Route::ChatsEvents | Route::ChatsThreads => {
+            FAST_INTERVAL
+        }
         Route::GitLabMine | Route::GitLabWatchList => GITLAB_INTERVAL,
         _ => INTERVAL,
     }
@@ -466,8 +468,16 @@ mod tests {
 
     #[test]
     fn fast_topics_are_fetched_every_3_seconds() {
-        let fast = [Route::Approvals, Route::Pending, Route::Tasks];
+        let fast = [
+            Route::Approvals,
+            Route::Pending,
+            Route::Tasks,
+            Route::Chats,
+            Route::ChatsEvents,
+            Route::ChatsThreads,
+        ];
         for r in fast {
+            assert!(r.streamable());
             assert_eq!(interval(r), Duration::from_secs(3), "{r:?}");
         }
         for r in [
@@ -485,6 +495,10 @@ mod tests {
             Route::Dashboard,
             Route::Logs,
             Route::AuditHost,
+            Route::Terms,
+            Route::Notices,
+            Route::Usage,
+            Route::UsageSession,
         ] {
             assert!(r.streamable());
             assert_eq!(interval(r), Duration::from_secs(10), "{r:?}");
