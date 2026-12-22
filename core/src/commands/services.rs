@@ -465,6 +465,16 @@ fn write_stamp(ctx: &Context, rel: &str, value: &str) -> Result<()> {
     home::write_atomic(&ctx.path(rel), format!("{value}\n").as_bytes())
 }
 
+/// 套用變更前刪掉 stamp：中斷時容器可能已用新設定，之後改回原設定也要再重建。刪不掉時失敗 (不套用)：
+/// 留著的舊紀錄會讓改回原設定被當成已套用
+fn clear_stamp(ctx: &Context, rel: &str) -> Result<()> {
+    let p = ctx.path(rel);
+    match std::fs::remove_file(&p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::io(p.display(), e)),
+        _ => Ok(()),
+    }
+}
+
 /// image 的輸入：內嵌原始碼 ([`assets::image_inputs_hash`]) 與 agent image 的 build arg (`agent.apt_packages`、
 /// `agent.npm_min_age_days`、`agent.lsp`)。
 /// 清單不合法時失敗 (不建置)。
@@ -495,8 +505,8 @@ fn ensure_images(ctx: &Context) -> Result<()> {
         return Ok(());
     }
     eprintln!("[uran] building images (first run or after an update; this can take several minutes)");
-    // 先刪掉 stamp：建置中斷時下次一定重建
-    let _ = std::fs::remove_file(ctx.path(BUILD_STAMP));
+    // 建置中斷時下次一定重建
+    clear_stamp(ctx, BUILD_STAMP)?;
     build::run(ctx)?;
     write_stamp(ctx, BUILD_STAMP, &want)
 }
@@ -834,10 +844,10 @@ fn required(services: Vec<Service>, default_locked: bool) -> Vec<Service> {
         .collect()
 }
 
-/// [`up`]，成功後記下 stamp。重建中斷時容器可能已用新設定：先刪掉 stamp，之後改回原設定也會再重建
+/// [`up`]，成功後記下 stamp；重建前先刪掉 ([`clear_stamp`])
 fn up_stamped(ctx: &Context, services: &[Service], force: bool, want: &str) -> Result<()> {
     if force {
-        let _ = std::fs::remove_file(ctx.path(SERVICES_STAMP));
+        clear_stamp(ctx, SERVICES_STAMP)?;
     }
     up(ctx, services, force)?;
     write_stamp(ctx, SERVICES_STAMP, want)
@@ -942,7 +952,7 @@ pub fn ensure_agent_container(ctx: &Context, env: &str) -> Result<()> {
         audit_broken(ctx, env, &e);
         eprintln!("[uran] recreating the agent container of {env}: {}", e.0);
     }
-    let _ = std::fs::remove_file(ctx.path(&stamp));
+    clear_stamp(ctx, &stamp)?;
     // 掛載點在 agent 可寫的位置：建立容器前再確認一次，建立後以 mountinfo 驗證
     agent::prepare_claude_mountpoints(&ctx.home)?;
     crate::claude::ensure_environment_memory(&ctx.home, env)?;
@@ -1709,6 +1719,10 @@ pub fn apply(ctx: &Context, service: Service) -> Result<bool> {
     if service != Service::Egress && !stamped(ctx, service)? {
         return recreate(ctx, service);
     }
+    if service == Service::Egress {
+        // 熱載中斷時 Squid 可能已用新的白名單 (同 `recreate`)
+        stamp_service(ctx, service, "pending")?;
+    }
     if !running_services(ctx)?.iter().any(|s| s == service.name()) {
         return Ok(false);
     }
@@ -1729,12 +1743,13 @@ pub fn apply(ctx: &Context, service: Service) -> Result<bool> {
 
 /// 重建 egress 或 portia (設定檔改變後)；未執行時不動作，回傳是否已重建。
 pub fn recreate(ctx: &Context, service: Service) -> Result<bool> {
+    // 重建中斷時服務可能已用新設定，引擎沒有回應時容器之後自行重啟也會讀到：先讓紀錄失效 (寫不進去時不重建)，
+    // 之後改回原設定 (收回白名單) 也會再重建
+    stamp_service(ctx, service, "pending")?;
     if !running_services(ctx)?.iter().any(|s| s == service.name()) {
         return Ok(false);
     }
     let hash = service_hash(ctx, service)?;
-    // 重建中斷時服務可能已用新設定：先讓紀錄失效 (寫不進去時不重建)，之後改回原設定 (收回白名單) 也會再重建
-    stamp_service(ctx, service, "pending")?;
     process::run_timeout(
         ctx.compose_all()?
             .args(["up", "-d", "--no-build", "--no-deps", "--force-recreate"])
@@ -3077,6 +3092,37 @@ mod tests {
         std::fs::remove_file(t.path().join("fail")).unwrap();
         up_stamped(&ctx, &services, true, "new").unwrap();
         assert_eq!(read_stamp(&ctx, SERVICES_STAMP), "new");
+        // 舊紀錄刪不掉時不重建 (目錄在這裡代表 unlink 失敗)
+        let before = ups();
+        std::fs::remove_file(ctx.path(SERVICES_STAMP)).unwrap();
+        std::fs::create_dir(ctx.path(SERVICES_STAMP)).unwrap();
+        assert!(up_stamped(&ctx, &services, true, "newer").is_err());
+        assert_eq!(ups(), before);
+    }
+
+    /// 繞過：放寬白名單時引擎沒有回應 (一開始，或熱載到一半：Squid 可能已載入)，改回時也套用失敗：
+    /// 之後 `uran start` 仍要重建，不能只看上次成功的紀錄就當成已收回
+    #[test]
+    fn an_interrupted_hot_reload_is_not_trusted_after_reverting() {
+        // `mid`：查到容器後引擎才沒有回應
+        let running = "[ ! -e $DIR/down ] || exit 1; echo egress; case \"$*\" in *' -q '*) [ ! -e $DIR/mid ] || touch $DIR/down ;; esac";
+        let (t, ctx) = fake_docker(running, "exit 1");
+        let list = ctx.home.build_dir().join(assets::EGRESS_ENV_DIR).join("_global.txt");
+        let old = std::fs::read_to_string(&list).unwrap();
+        for broken in ["down", "mid"] {
+            write_stamp(&ctx, SERVICES_STAMP, &services_hash(&ctx).unwrap()).unwrap();
+            std::fs::write(t.path().join(broken), "").unwrap();
+            std::fs::write(&list, format!("{old}x.example\n")).unwrap();
+            assert!(apply(&ctx, Service::Egress).is_err(), "{broken}");
+            std::fs::write(&list, &old).unwrap();
+            assert!(apply(&ctx, Service::Egress).is_err(), "{broken}");
+            assert_ne!(
+                read_stamp(&ctx, SERVICES_STAMP),
+                services_hash(&ctx).unwrap(),
+                "{broken}: `uran start` must recreate"
+            );
+            std::fs::remove_file(t.path().join("down")).unwrap();
+        }
     }
 
     /// 同一個 Environment 的容器同時只有一個呼叫端在建立；不同的 Environment 互不等待
