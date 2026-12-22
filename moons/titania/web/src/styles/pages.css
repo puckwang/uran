@@ -5083,6 +5083,7 @@ a.ov-plain:hover {
   .grid.t-cards td.t-full,
   .grid.t-cards td[colspan] {
     flex-basis: 100%;
+    max-width: none;
   }
 
   .grid.t-cards tr.au-day {
@@ -5115,6 +5116,11 @@ a.ov-plain:hover {
 
   .wm-table.t-cards tbody tr {
     align-items: center;
+  }
+
+  /* 時間與帳號在第一行，事件在下一行 */
+  .set-logins.t-cards td.t-full {
+    order: 1;
   }
 
   /* 名稱與連結在第一行，三個模式在下一行 */
@@ -5457,8 +5463,9 @@ a.ov-plain:hover {
   white-space: pre;
 }
 
+/* 縮小比例夠大：最後一段不會因為少了零點幾 px 而省略 */
 .gl-path-d {
-  flex: 0 100 auto;
+  flex: 0 100000 auto;
 }
 
 .gl-path-n {
