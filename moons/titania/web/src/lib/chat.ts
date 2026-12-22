@@ -1,7 +1,8 @@
 // 對話頁的顯示邏輯 (docs/web/chats.md)：事件合併、分組 (tool 呼叫與結果、權限詢問與回答)、長內容收合、
 // 截斷標示、看不見的字元換成 �、權限詢問的狀態與剩餘時間、送出的文字檢查。全部是純函式。
 
-import type { ChatEvent, ChatView, PermitView } from "../api/types";
+import type { ChatEvent, ChatImage, ChatView, PermitView } from "../api/types";
+import { visibleImages } from "./chatImages";
 import { noticeText } from "./coreText";
 import { clean } from "./text";
 import { checkText, RUST_BLANK, type Check } from "./validate";
@@ -165,6 +166,8 @@ export type Item =
   /** 權限詢問：allow 為 null 時還沒有回答 (或回合已結束)；text 為逾時等原因 */
   | { kind: "permit"; seq: number; tool: string; input: string; truncated: boolean; allow: boolean | null; answeredMs: number | null; reason: string; /** 沒有詢問、依先前的允許自動允許的規則 */ auto?: string }
   | { kind: "end"; seq: number; text: string; error: boolean; truncated: boolean; durationMs: number | null; tokens: { input: number; output: number } | null }
+  /** tool 結果裡的圖片：和 tool 呼叫分開，隱藏 tool 呼叫時仍看得到 */
+  | { kind: "images"; seq: number; images: { image: ChatImage; n: number }[] }
   | { kind: "other"; seq: number; name: string };
 
 /** 內容相同的項目 (欄位都是純值，或只有一層的 result、tokens) */
@@ -277,6 +280,8 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
         const i = openTools.findIndex((t) => t.turn === e.turn && t.id === e.tool_use_id);
         if (i >= 0) openTools.splice(i, 1)[0]!.item.result = result;
         else out.push({ kind: "tool", seq: e.seq, tool: "", input: "", inputTruncated: false, summary: "", result, startedMs: null });
+        const images = visibleImages(e.images);
+        if (images.length > 0) out.push({ kind: "images", seq: e.seq, images });
         break;
       }
       case "permit": {
@@ -313,7 +318,7 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
 
 /** 執行中的 tool：最後一項是還沒有結果的呼叫時，回名稱與開始時間 (回合進行中才有意義) */
 export function runningTool(items: readonly Item[]): { tool: string; startedMs: number } | null {
-  const last = items.at(-1);
+  const last = items.filter((x) => x.kind !== "images").at(-1);
   if (!last || last.kind !== "tool" || last.result !== null || last.startedMs === null || last.tool === "") return null;
   return { tool: last.tool, startedMs: last.startedMs };
 }

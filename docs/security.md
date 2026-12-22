@@ -150,6 +150,8 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
     - 外側：瀏覽器
     - 隔開的方式：存在主機 `~/.uran/state/chats/`，權限 0600，存入前遮蔽秘密
         - 前端只以純文字與既有的 markdown 規則顯示
+        - tool 結果裡的圖片：類型只看檔頭 (PNG、JPEG、WebP、GIF，不含 SVG)，大小、像素、張數、總量都有上限；core 不解碼，前端只以 `data:` 放進 `<img>`，標為 Agent 提供的，CSP 不放寬
+        - 圖片不能遮蔽秘密：畫面上的秘密會隨圖片留在主機，直到對話刪除 (`web.chat_images` 可關閉)
         - agent 只能請求與查詢狀態
 - **Task List**
     - 內側：可能來自他人的任務內容

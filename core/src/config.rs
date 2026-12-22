@@ -176,6 +176,8 @@ pub struct WebConfig {
     pub chat_minutes: u32,
     /// Agent 在使用者下次開口前，最多可以連續設定幾次稍後喚醒 (整棵 Thread 樹合計)
     pub self_wakes: u32,
+    /// 保存 agent 讀到的圖片 (截圖)，在 WebUI 對話中顯示
+    pub chat_images: bool,
 }
 
 /// `web.chat_minutes` 的預設與範圍 (分鐘)
@@ -199,6 +201,7 @@ impl Default for WebConfig {
             max_hours: 12,
             chat_minutes: DEFAULT_CHAT_MINUTES,
             self_wakes: DEFAULT_SELF_WAKES,
+            chat_images: true,
         }
     }
 }

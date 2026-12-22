@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 use uran_web_proto::chats::{ChatEvent, ChatView, PermitView};
 
 use super::web::Masker;
-use super::{Context, agent};
+use super::{Context, agent, chat_images};
+
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::home::{self, Home};
@@ -408,7 +409,15 @@ fn record_quota(home: &Home, agent: &str, line: &str, last: &mut Option<crate::q
     }
 }
 
-fn read_output(home: &Home, chat: &str, agent: &str, session: &str, turn: i64, child: &mut Child) -> Output {
+fn read_output(
+    home: &Home,
+    chat: &str,
+    agent: &str,
+    session: &str,
+    turn: i64,
+    images: bool,
+    child: &mut Child,
+) -> Output {
     let ended = Arc::new(Mutex::new(None));
     let stderr_tail = Arc::new(Mutex::new(Vec::new()));
     let reader = {
@@ -469,7 +478,7 @@ fn read_output(home: &Home, chat: &str, agent: &str, session: &str, turn: i64, c
                     }
                 }
                 let parsed = if cut { None } else { chats::parse_line(&text, &mask_fn) };
-                let events = match parsed {
+                let mut events = match parsed {
                     Some(e) => e,
                     None => {
                         if !warned {
@@ -479,6 +488,13 @@ fn read_output(home: &Home, chat: &str, agent: &str, session: &str, turn: i64, c
                         continue;
                     }
                 };
+                // 到達上限後的事件不寫入：圖片也不存
+                if !full {
+                    match chat_images::path(&home, &chat) {
+                        Ok(p) => chat_images::attach(&p, &text, &mut events, images),
+                        Err(e) => dlog!("chat {chat}: {}", sanitize::terminal_safe(&e.0)),
+                    }
+                }
                 if let Some(end) = events.iter().find(|e| e.kind == "turn_end") {
                     *ended.lock().unwrap_or_else(|e| e.into_inner()) =
                         Some((end.error, end.text.clone().unwrap_or_default()));
@@ -688,7 +704,15 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>) -> Result<()
             return Err(e);
         }
     };
-    let output = read_output(&ctx.home, &chat.id, &chat.agent, &session, chat.turn, &mut child);
+    let output = read_output(
+        &ctx.home,
+        &chat.id,
+        &chat.agent,
+        &session,
+        chat.turn,
+        cfg.web.chat_images,
+        &mut child,
+    );
     let mut rt = rt();
     // 登記前就按了停止：立即停止
     let stop = rt.starting.remove(&chat.id).flatten().map(|why| (why, Instant::now()));
@@ -947,8 +971,13 @@ fn prune(home: &Home) -> Result<()> {
     let store = Store::open(home)?;
     for id in store.chats_prune(time::now_ms(), chats::MAX_TOTAL_BYTES)? {
         remove_event_file(&chats::event_path(home, &id)?);
+        remove_event_file(&chat_images::path(home, &id)?);
     }
-    prune_orphans(home, &store, std::time::SystemTime::now())
+    prune_orphans(home, &store, std::time::SystemTime::now())?;
+    match chat_images::path(home, "0")?.parent() {
+        Some(dir) => chat_images::prune(dir, chat_images::MAX_TOTAL),
+        None => Ok(()),
+    }
 }
 
 fn remove_event_file(path: &Path) {
@@ -959,7 +988,7 @@ fn remove_event_file(path: &Path) {
     }
 }
 
-/// 資料庫已沒有的對話留下的事件檔 (清理中斷或刪檔失敗)：[`chats::KEEP_DAYS`] 天沒有修改的刪除
+/// 資料庫已沒有的對話留下的事件檔與圖片 (清理中斷或刪檔失敗)：[`chats::KEEP_DAYS`] 天沒有修改的刪除
 /// (不立即刪：`tasks.db` 剛還原為舊的備份時，較新的對話還可以救回)
 fn prune_orphans(home: &Home, store: &Store, now: std::time::SystemTime) -> Result<()> {
     let keep = Duration::from_secs(chats::KEEP_DAYS as u64 * 86_400);
@@ -973,7 +1002,7 @@ fn prune_orphans(home: &Home, store: &Store, now: std::time::SystemTime) -> Resu
         let Some(id) = path
             .file_name()
             .and_then(|n| n.to_str())
-            .and_then(|n| n.strip_suffix(".jsonl"))
+            .and_then(|n| n.strip_suffix(".jsonl").or_else(|| n.strip_suffix(".images")))
         else {
             continue;
         };
@@ -2151,6 +2180,8 @@ exit 1"#,
         let kept = chats::event_path(&f.ctx.home, &c.id).unwrap();
         let orphan = chats::event_path(&f.ctx.home, "0f8fad5b-d9cb-469f-a165-70867728950e").unwrap();
         home::write_new_private(&orphan, b"x\n").unwrap();
+        let images = orphan.with_extension(chat_images::EXT);
+        home::write_new_private(&images, b"x").unwrap();
         let note = orphan.with_file_name("notes.txt");
         home::write_new_private(&note, b"x\n").unwrap();
         let dir = orphan.with_file_name("d.jsonl");
@@ -2159,10 +2190,41 @@ exit 1"#,
         let day = Duration::from_secs(86_400);
         let now = std::time::SystemTime::now();
         prune_orphans(&f.ctx.home, &s, now + day * 29).unwrap();
-        assert!(orphan.exists());
+        assert!(orphan.exists() && images.exists());
         prune_orphans(&f.ctx.home, &s, now + day * 31).unwrap();
-        assert!(!orphan.exists());
+        assert!(!orphan.exists() && !images.exists());
         assert!(kept.exists() && note.exists() && dir.exists());
+    }
+
+    /// Agent 讀到的圖片：存在事件檔旁，事件記位置；`web.chat_images` 關閉時不存，只記原因
+    #[test]
+    fn images_the_agent_reads_are_kept_with_the_chat() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03";
+        let line = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": [
+            {"type": "text", "text": "shot"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": sanitize::base64(png)}},
+        ]}]}});
+        let mut f = fake(&format!("cat <<'EOF'\n{line}\nEOF"));
+        let images = |f: &Fake| {
+            let c = new_chat(f);
+            turn(f, &c, "x").unwrap();
+            settle(f, &c.id);
+            let (ev, _) = chats::read_after(&chats::event_path(&f.ctx.home, &c.id).unwrap(), 0, 99).unwrap();
+            let e = ev.into_iter().find(|e| e.kind == "tool_result").unwrap();
+            assert_eq!(e.text.as_deref(), Some("shot\n[image]"));
+            (chat_images::path(&f.ctx.home, &c.id).unwrap(), e.images)
+        };
+        let (path, got) = images(&f);
+        assert_eq!(
+            (got.len(), got[0].width, got[0].height, &got[0].skipped),
+            (1, 2, 3, &None)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), png);
+        f.cfg.web.chat_images = false;
+        let (path, got) = images(&f);
+        assert_eq!(got[0].skipped.as_deref(), Some("off"));
+        assert!(!path.exists());
     }
 
     /// 假的容器引擎：記錄每次停止的參數，再執行 `then`

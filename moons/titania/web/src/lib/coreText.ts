@@ -264,6 +264,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^must be ([0-9]+)-([0-9]+) characters$/, (m) => `需為 ${m[1]}–${m[2]} 個字元`],
   [/^must be a positive integer$/, () => "需為正整數"],
   [/^must be a JSON object$/, () => "需為 JSON 物件"],
+  [/^the (event has no such image|image has no such part)$/, () => "找不到這張圖片"],
   [/^not found$/, () => "找不到 (可能已刪除)"],
   [/^is not running$/, () => "沒有在執行"],
   [/^the file was changed after the page was loaded \(for example by the agent\); reload the page and apply your edits again$/, () => "檔案在開頁之後被改過 (例如 Agent 自己修改)，沒有儲存：重新載入頁面後再修改"],

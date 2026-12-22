@@ -264,6 +264,7 @@ const KEYS: &[&str] = &[
     "permissions.redefine",
     "permissions.package_source",
     "web.self_wakes",
+    "web.chat_images",
 ];
 
 /// WebUI 能對一個鍵做什麼 (docs/web/README.md「設定」)。表外的鍵一律拒絕 (fail closed)。
@@ -382,6 +383,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("permissions.package_source", Level::Direct),
     // Agent 連續自己喚醒的次數 (提高是放寬，稽核記 loosening)
     ("web.self_wakes", Level::Direct),
+    ("web.chat_images", Level::Direct),
 ];
 
 /// 鍵的級別 (位元組完全相等)；表外為 `None`
@@ -978,7 +980,7 @@ fn set_effect(key: &str) -> &'static str {
         }
         "agent.telemetry" => "saved; applies to the next session",
         "agent.image_max_age_days" => "saved; applies to the next check",
-        "web.chat_minutes" => "saved; applies to the next turn",
+        "web.chat_minutes" | "web.chat_images" => "saved; applies to the next turn",
         k if k.starts_with("permissions.") => {
             "saved; applies when the agent container is recreated (the next `uran start` with no session open)"
         }

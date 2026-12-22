@@ -6,6 +6,7 @@ import { api } from "../api/client";
 import type { AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, ScheduleView, TaskDetail, ThreadList } from "../api/types";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, openStarted, useAgentList, useMounted } from "../components/ChatDialogs";
+import { ChatImages } from "../components/ChatImages";
 import { RenameChatDialog } from "../components/ChatMenu";
 import { Composer, sendsOnEnter } from "../components/Composer";
 import { chatRing, threadsWaiting, waitingFirst } from "../components/NavChats";
@@ -20,7 +21,7 @@ import { POLL } from "../components/OverviewContext";
 import { Select } from "../components/Select";
 import { BadText, Btn, Confirm, CopyButton, Dot, Dropdown, InfoTip, InlineError, MessageBar, SearchBox, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
 import { compactCount } from "../lib/board";
-import { archivedOpen, CHAT_WIDTHS, chatSideWidth, chatToolsShown, chatWidth, threadBoardShown, type ChatWidth } from "../lib/prefs";
+import { archivedOpen, CHAT_WIDTHS, chatImagesAuto, chatSideWidth, chatToolsShown, chatWidth, threadBoardShown, type ChatWidth } from "../lib/prefs";
 import {
   noticeLines,
   WAKE_TEXT,
@@ -590,6 +591,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
   useEffect(() => onChat?.(chat ?? null), [chat, onChat]);
   const [width, setWidth] = chatWidth.use();
   const [tools, setTools] = chatToolsShown.use();
+  const [autoImages, setAutoImages] = chatImagesAuto.use();
   const act = useAction();
   const [closing, setClosing] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -651,6 +653,10 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
         <Menu label="對話操作" title="對話操作" buttonClass="icon-btn ch-menu" disabled={act.busy} button={act.busy && (doing === "close" || doing === "reopen") ? <Spinner size={16} /> : <Icon name="more" />}>
           {({ close }) => (
             <>
+              <button type="button" role="menuitemcheckbox" aria-checked={autoImages === "auto"} className="menu-item" onClick={() => setAutoImages(autoImages === "auto" ? "click" : "auto")}>
+                <Icon name={autoImages === "auto" ? "check" : "eye"} />
+                自動顯示圖片
+              </button>
               <button type="button" role="menuitemcheckbox" aria-checked={tools === "shown"} className="menu-item" onClick={() => setTools(tools === "shown" ? "hidden" : "shown")}>
                 <Icon name={tools === "shown" ? "check" : "tool"} />
                 顯示所有 tool 呼叫
@@ -1091,7 +1097,7 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
           const i = row.index;
           const first = row.kind === "item" ? row.item : row.items[0];
           return (
-          <li key={first?.seq ?? i} className={row.kind === "item" ? `ch-i ch-i-${row.item.kind}` : "ch-i ch-i-fold"}>
+          <li key={first?.kind === "images" ? `i${first.seq}` : (first?.seq ?? i)} className={row.kind === "item" ? `ch-i ch-i-${row.item.kind}` : "ch-i ch-i-fold"}>
             {/* 每段回覆的開頭標出是哪個 Agent (同 Claude 網頁版的回覆開頭) */}
             {first?.kind !== "user" && agent !== "" && (i === 0 || items[i - 1]?.kind === "user") && (
               <div className="ch-who">
@@ -1099,7 +1105,7 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
               </div>
             )}
             {row.kind === "item" ? (
-              <ItemView it={row.item} permit={row.item.seq === ask ? (ev.chat?.permit ?? null) : null} busy={busy && (row.item.seq === ask || row.item.seq === question)} sideOf={sideOf} chipOnly={hideTools} onPermit={onPermit} answerable={row.item.seq === question} onAnswer={onAnswer} />
+              <ItemView chat={ev.chat?.id ?? ""} it={row.item} permit={row.item.seq === ask ? (ev.chat?.permit ?? null) : null} busy={busy && (row.item.seq === ask || row.item.seq === question)} sideOf={sideOf} chipOnly={hideTools} onPermit={onPermit} answerable={row.item.seq === question} onAnswer={onAnswer} />
             ) : (
               <details className="ch-quiet">
                 <summary>
@@ -1108,7 +1114,7 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
                 </summary>
                 {row.items.map((it) => (
                   <div key={it.seq} className={`ch-i-${it.kind}`}>
-                    <ItemView it={it} permit={null} busy={false} onPermit={onPermit} />
+                    <ItemView chat={ev.chat?.id ?? ""} it={it} permit={null} busy={false} onPermit={onPermit} />
                   </div>
                 ))}
               </details>
@@ -1300,7 +1306,7 @@ function Reacted({ r }: { r: string }) {
 }
 
 /** chipOnly：隱藏 tool 呼叫時，開了 Thread 的 spawn_thread 只留連結。內容沒變時不重畫 (sameProps) */
-const ItemView = memo(function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit, answerable = false, onAnswer }: { it: Item; permit: PermitView | null; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; answerable?: boolean; onAnswer?: (text: string) => void }) {
+const ItemView = memo(function ItemView({ chat, it, permit, busy, sideOf, chipOnly = false, onPermit, answerable = false, onAnswer }: { chat: string; it: Item; permit: PermitView | null; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; answerable?: boolean; onAnswer?: (text: string) => void }) {
   switch (it.kind) {
     case "user":
       return it.from === null ? (
@@ -1378,6 +1384,8 @@ const ItemView = memo(function ItemView({ it, permit, busy, sideOf, chipOnly = f
           ))}
         </div>
       );
+    case "images":
+      return <ChatImages chat={chat} seq={it.seq} images={it.images} />;
     case "other":
       return <span className="dim">{it.name}</span>;
   }

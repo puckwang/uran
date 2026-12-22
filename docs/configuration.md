@@ -386,7 +386,7 @@ flowchart LR
 | 其他內嵌在 deny 的 | `Bash(tmux kill-*)`、`Bash(uran-connect *)`、`Edit(//workspace/**/.gitlab-ci.yml)`、`Edit(~/.claude/CLAUDE.md)` | `notify` |
 | 其他內嵌在 ask 的 | `Bash(claude mcp *)` | `ask` |
 
-- 有 SSH 金鑰 (`[ssh]`) 時，`Bash(ssh *)`、`Bash(*/ssh *)` 的預設改為 `notify`
+- 有 SSH 金鑰 (`[ssh]`) 時，`Bash(ssh *)`、`Bash(*/bin/ssh *)` 的預設改為 `notify`
 - 放寬 (`deny` < `ask` < `notify` < `silent`) 需 `--yes`；不認得的值視為內嵌的位置 (動作為 `ask`)
 - **通知**：hook 回報的 Bash 指令與檔案路徑 (前 256 字元) 比對到 `notify` 的規則時通知，通知存遮蔽秘密後的前 300 字元 (hook 可被 agent 偽造，只用於通知)；`permissions.redefine` 的規則在執行前就通知，指令失敗也算
 - `agents.<名稱>.approves` 多了可代核准的名稱也是放寬
@@ -412,11 +412,12 @@ flowchart LR
 - `web.chat_minutes` (預設 `300`)：[對話](web/chats.md#回合)每個回合的時限 (分鐘)：1..=1440，延長要 `--yes`
     - 等使用者回答權限詢問的時間不計入，最多不計入同樣的長度；逾時沒回答的計入
 - `web.self_wakes` (預設 `20`)：你沒有回覆的期間，Agent 在一段對話 (含它的 Thread) 最多可以設幾次[稍後喚醒](web/schedules.md#稍後喚醒)：1..=1000，提高要 `--yes`
+- `web.chat_images` (預設 `true`)：保存 Agent 讀到的圖片，在[對話](web/chats.md#圖片)中顯示；圖片不能遮蔽秘密，不想存在主機時關閉。已保存的留到對話刪除
 
 <!-- -->
 
 - `web.enabled = true` 且已執行 `uran web passwd` 時，`uran start` 啟動 WebUI。
-- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.chat_minutes`、`web.self_wakes` 不用，下一個回合、下一次設定喚醒時生效。
+- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.chat_minutes`、`web.chat_images`、`web.self_wakes` 不用，下一個回合、下一次設定喚醒時生效。
 - 手動改出錯誤值時所有 uran 指令都拒絕，`uran config` 也是，要手動修正 `settings.toml`。
 
 WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#設定)。

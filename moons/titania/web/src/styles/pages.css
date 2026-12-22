@@ -4444,6 +4444,72 @@ a.ov-plain:hover {
   margin: 0;
   font-size: 12px;
 }
+.ch-imgs {
+  display: grid;
+  gap: 6px;
+}
+
+.ch-imgs-h {
+  font-size: 12px;
+}
+
+.ch-imgs-l {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.ch-img {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 0 12px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: inherit;
+  cursor: pointer;
+}
+
+.ch-img:hover {
+  background: var(--hover);
+}
+
+.ch-img.on {
+  padding: 0;
+  cursor: zoom-in;
+}
+
+.ch-img img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.ch-img-none {
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+
+.ch-img-full {
+  min-height: 0;
+  padding: 16px;
+  overflow: auto;
+  text-align: center;
+}
+
+.ch-img-full img {
+  max-width: 100%;
+  height: auto;
+}
+
 .ch-tool {
   border: 1px solid var(--line);
   border-radius: var(--radius);

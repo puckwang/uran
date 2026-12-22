@@ -154,6 +154,7 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 | 80 字以內，去掉表情後只剩「收到」「好的」「了解」「已完成」這類沒有資訊的短句 (可多行，表情在哪裡都算；❌、⚠️ 等除外) | 只標表情，不另外顯示一則 |
 | tool 呼叫 | 預設隱藏，只顯示執行中的一個；「⋯ → 顯示所有 tool 呼叫」或展開折疊列時顯示名稱與輸入 (收合) |
 | tool 結果 | 純文字，預設收合；依呼叫的 id 接到呼叫 |
+| tool 結果裡的圖片 (截圖) | 標為「Agent 提供的圖片」，隱藏 tool 呼叫時也看得到，見[圖片](#圖片) |
 | subagent | 只記錄它的 tool 呼叫與結果，它的文字不當成 Agent 的回覆 |
 | 權限詢問與回答 | tool、輸入、允許或拒絕、回答的時間 |
 | 回合結束 | 正常結束不顯示；你按「停止」結束的顯示「已由你停止」；失敗時顯示原因、耗時、用量 |
@@ -165,6 +166,21 @@ Tool 權限的 `ask` 規則，或 `permission_mode` 要詢問的 tool，在 WebU
 - 最近開過的 8 段對話 (每段 5000 個事件以內) 留在瀏覽器記憶體：再開時先顯示，只讀之後的事件；登出或 session 失效時清除。
 - 長的對話只顯示最後 300 項，按「顯示較早的」每次再往前 300 項；接著讀好幾頁時最多每 500 ms 更新一次畫面。
 - core 讀事件時以序號二分搜尋檔案中的位置，不從檔頭掃描。
+
+### 圖片
+
+Agent 以 Read 或 MCP tool 讀到的圖片 (例如 Playwright 的截圖) 隨 tool 結果存在主機，在對話中顯示。uran 不依 Agent 給的路徑另外讀檔，Agent 回覆中的 markdown 圖片仍不顯示。
+
+- 預設只顯示寬高與大小，按「顯示圖片」才讀取；「⋯ → 自動顯示圖片」改為捲到時就顯示 (存在這個瀏覽器)。點圖片放大。
+- [`web.chat_images`](../configuration.md#web) 關閉時新的圖片不保存，對話中也不列出。
+- 類型只看檔頭，不看 Agent 宣告的：PNG、JPEG、WebP、GIF。SVG 與其他格式不保存。
+
+| 上限 | 超過時 |
+|---|---|
+| 每張 4 MiB、邊長 16384、4000 萬像素 | 不保存，顯示原因 |
+| 每個 tool 結果 20 張 | 其他的不保存，顯示原因 |
+| 每段對話 64 MiB | 之後的不保存，顯示原因；不影響對話 16 MiB 的上限，也不停止回合 |
+| 合計 1 GiB | 每小時檢查，由最久沒有新圖片的對話開始清除，顯示「圖片已清除」；文字保留 |
 
 ### 標題
 
@@ -208,6 +224,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `POST /api/chats/reopen` | 取消封存：`{id}`；Thread 的任務已結束時一併[重新開啟](../tasks.md#重新開啟)；Agent 已不在設定中或曾被刪除、改名，Thread 的主對話已封存，未封存的對話已達 200 段、Thread 的主對話未封存的 Thread 已達 20 段，同一個 MR、Issue 已有其他進行中的任務時 409 |
 | `POST /api/chats/permit` | 回答權限詢問：`{id, request_id, allow, grant?}`；`grant` 為 `hour` (1 小時)、`chat` (這段對話)、`always` (改為通知，放寬)，只限可以暫時或永久允許的詢問 |
 | `GET /api/chats/diff?id=&repo=` | Agent 登記的 repo 相對 `HEAD` 的 diff (core 在容器內以 agent 身分執行 `git diff`，關閉 fsmonitor、hooks、external diff、textconv，不讀全域的 gitattributes；輸出 2 MiB、15 秒；遮蔽秘密)；超過 2 MiB 時 `truncated`。對話頁目前不顯示 |
+| `GET /api/chats/image?id=&seq=&n=&part=` | 事件 `seq` 的第 `n` 張圖片的第 `part` 段 (都從 0；一段 512 KiB)：`{mime, data, parts}`；已清除時 `parts` 為 0 |
 | `GET /api/chats/threads?id=` | 主對話的 Thread，見 [Thread](threads.md#前端-api) |
 
 `/api/chats`、`/api/chats/events` 可以訂閱。
@@ -219,10 +236,12 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `id`、`chat_id`、`request_id` | 小寫的 UUID |
 | `after` | 0 到 2^53−1 |
 | `repo` | 這個 Agent 登記的路徑，1 到 1024 bytes |
+| `seq` | 1 到 2^53−1 |
+| `n`、`part` | 0 到 99 |
 
 ### op
 
-`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.permit`、`chats.diff`、`chats.threads`。`chats.start`、`chats.send` 屬於放寬的操作。
+`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.permit`、`chats.diff`、`chats.image`、`chats.threads`。`chats.start`、`chats.send` 屬於放寬的操作。
 
 ### CLI
 
@@ -247,6 +266,8 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 |---|---|---|
 | 對話紀錄 | `~/.uran/state/chats/` | 每段對話一個檔，權限 0600 |
 | | | 存入前遮蔽秘密 |
+| 圖片 | `~/.uran/state/chats/<id>.images` | 每段對話一個檔，權限 0600；隨對話刪除 |
+| | | 不能遮蔽秘密 |
 | claude 的對話歷史 | agent home | agent 可寫，接續時由 claude 讀取 |
 | 計畫 | `state/tasks.db` 的 `chats.plan` | JSON，最多 50 項 |
 
@@ -263,7 +284,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 - 回合進行中不能插話，只能停止後再送出。
 - 在終端機以 `uran agent` 開的 session 不是對話，不出現在對話頁。
 - 只有編輯 `CLAUDE.md`、`.claude/` 的詢問可以持續允許 (見[權限詢問](#權限詢問))，其他的只對這一次生效。
-- 遮蔽只認得 uran 保存的秘密。Agent 印出的其他秘密，例如 repo 內的 `.env`，會原樣存檔與顯示。
+- 遮蔽只認得 uran 保存的秘密。Agent 印出的其他秘密，例如 repo 內的 `.env`，會原樣存檔與顯示。圖片裡的秘密一律不遮蔽。
 - Agent 可以改寫 agent home 內的對話歷史，下一回合接續的內容可能與主機保存的紀錄不同。
 - Agent 直接呼叫權限詢問的 tool 時，你會看到一個詢問，但回答不會讓任何 tool 被允許。
 - titania 被攻破時的影響見[已知風險](../security.md#已知風險)。

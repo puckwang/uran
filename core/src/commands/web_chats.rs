@@ -5,14 +5,14 @@ use std::time::Duration;
 use serde_json::json;
 use uran_web_proto::Username;
 use uran_web_proto::chats::{
-    ChatById, ChatDiff, ChatEvents, ChatEventsPage, ChatList, ChatPermit, ChatRename, ChatSend, ChatStart, ChatStarted,
-    ChatUnqueue, ChatView, DiffView, QueuedView, ThreadList,
+    ChatById, ChatDiff, ChatEvents, ChatEventsPage, ChatImageRead, ChatList, ChatPermit, ChatRename, ChatSend,
+    ChatStart, ChatStarted, ChatUnqueue, ChatView, DiffView, ImagePart, QueuedView, ThreadList,
 };
 
 use super::chat::{self, Spec};
 use super::daemon::ASK_ACTION;
 use super::web::{LIST_BYTES, Masker, OpResult, audit_first, fit, fresh, id_i64, internal, load_cfg, to_value};
-use super::{Context, agent, services, task_run};
+use super::{Context, agent, chat_images, services, task_run};
 
 use crate::config::Config;
 use crate::tasks::chats::{self as store_chats, Chat, State};
@@ -1020,6 +1020,37 @@ pub(super) fn permit(ctx: &Context, actor: &Username, a: &ChatPermit) -> OpResul
     }
 }
 
+/// 圖片的一段。只讀這段對話的 `tool_result` 事件記下的位置，內容與記下的 SHA-256 不同時當成已清除
+pub(super) fn image(ctx: &Context, a: &ChatImageRead) -> OpResult {
+    let c = get(&store(ctx)?, a.id.as_str())?;
+    let events = store_chats::event_path(&ctx.home, &c.id).map_err(internal)?;
+    let seq = a.seq.get();
+    let (found, _) = store_chats::read_after(&events, seq - 1, 1).map_err(internal)?;
+    let image = found
+        .first()
+        .filter(|e| e.seq == seq && e.kind == "tool_result")
+        .and_then(|e| e.images.get(a.n as usize))
+        .filter(|i| i.skipped.is_none())
+        .ok_or("the event has no such image")?;
+    let file = chat_images::path(&ctx.home, &c.id).map_err(internal)?;
+    let Some(bytes) = chat_images::read(&file, image).map_err(internal)? else {
+        return to_value(ImagePart {
+            mime: String::new(),
+            data: String::new(),
+            parts: 0,
+        });
+    };
+    let part = bytes
+        .chunks(chat_images::PART)
+        .nth(a.part as usize)
+        .ok_or("the image has no such part")?;
+    to_value(ImagePart {
+        mime: image.mime.clone(),
+        data: crate::sanitize::base64(part),
+        parts: bytes.len().div_ceil(chat_images::PART) as u32,
+    })
+}
+
 /// 變更：在 Environment 的容器內 (以 agent 的身分) 對登記的 repo 執行 `git diff HEAD` 與未追蹤的檔案
 pub(super) fn diff(ctx: &Context, mask: &Masker, a: &ChatDiff) -> OpResult {
     let s = store(ctx)?;
@@ -1764,6 +1795,61 @@ mod tests {
         let m = Masker::new(&["sekrit-token-123".to_string()]);
         let cut = whole_lines(b"+x\n+sekrit-tok".to_vec(), true);
         assert!(!m.editable(&String::from_utf8_lossy(&cut)).contains("sekrit"));
+    }
+
+    /// 圖片：分段讀回原本的內容；別的對話、別的事件、沒有保存、超出範圍的都拒絕，清除後 `parts` 為 0
+    #[test]
+    fn images_are_read_in_parts_from_their_own_chat() {
+        let (_t, c) = ctx();
+        let (id, other) = (chat_in(&c, "idle"), chat_in(&c, "idle"));
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03".to_vec();
+        png.extend((0..chat_images::PART).map(|i| i as u8));
+        let line = json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": [
+            {"type": "image", "source": {"type": "base64", "data": crate::sanitize::base64(&png)}},
+            {"type": "image", "source": {"type": "url", "url": "https://example.com/x.png"}},
+        ]}]}})
+        .to_string();
+        let mut ev = store_chats::parse_line(&line, &|s| s.to_string()).unwrap();
+        let file = chat_images::path(&c.home, &id).unwrap();
+        chat_images::attach(&file, &line, &mut ev, true);
+        ev.insert(0, store_chats::event("text", Some("a".into())));
+        chat::push(&c.home, &id, 1, ev).unwrap();
+        let read = |id: &str, seq: u64, n: u64, part: u64| {
+            call(&c, "chats.image", json!({"id": id, "seq": seq, "n": n, "part": part}))
+        };
+        let mut got = Vec::new();
+        for part in 0..2 {
+            let v = read(&id, 2, 0, part);
+            assert_eq!(
+                (v["ok"].clone(), v["result"]["parts"].clone()),
+                (json!(true), json!(2)),
+                "{v}"
+            );
+            assert_eq!(v["result"]["mime"], "image/png");
+            // 控制通道一行的上限內
+            assert!(v.to_string().len() < uran_web_proto::wire::MAX_LINE);
+            got.extend(crate::tls::base64_decode(v["result"]["data"].as_str().unwrap()).unwrap());
+        }
+        assert!(got == png);
+        assert!(err(&read(&id, 2, 0, 2)).contains("no such part"));
+        for (id, seq, n) in [(&id, 1, 0), (&id, 3, 0), (&id, 2, 1), (&id, 2, 2), (&other, 2, 0)] {
+            assert!(err(&read(id, seq, n, 0)).contains("no such image"), "{seq} {n}");
+        }
+        for bad in [
+            json!({"id": id, "seq": 0, "n": 0, "part": 0}),
+            json!({"id": id, "seq": 2, "n": 100, "part": 0}),
+            json!({"id": id, "seq": 2, "n": -1, "part": 0}),
+            json!({"id": format!("../{id}"), "seq": 2, "n": 0, "part": 0}),
+            json!({"id": id, "seq": 2, "n": 0}),
+            json!({"id": id, "seq": 2, "n": 0, "part": 0, "path": "/etc/passwd"}),
+        ] {
+            assert_eq!(call(&c, "chats.image", bad.clone())["ok"], false, "{bad}");
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(
+            read(&id, 2, 0, 0)["result"],
+            json!({"mime": "", "data": "", "parts": 0})
+        );
     }
 
     /// 變更：只接受登記的 repo，位元組完全相等 (大小寫、`..`、前後空白都不是)

@@ -1268,6 +1268,22 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             ));
             view!(chats::DiffView, Op::ChatsDiff(args))
         }
+        Route::ChatsImage => {
+            // `0` 是合法的編號與段 (decimal 不收前導 0)
+            let index = |k: &str| {
+                if param(q, k) == "0" { json!(0) } else { num(q, k) }
+            };
+            let args: chats::ChatImageRead = try_parse!(query_args(
+                json!({"id": "00000000-0000-4000-8000-000000000000", "seq": 1, "n": 0, "part": 0}),
+                &[
+                    ("id", json!(param(q, "id"))),
+                    ("seq", num(q, "seq")),
+                    ("n", index("n")),
+                    ("part", index("part"))
+                ]
+            ));
+            view!(chats::ImagePart, Op::ChatsImage(args))
+        }
         Route::ChatsThreads => {
             let args: chats::ChatById = try_parse!(query_args(
                 json!({"id": "00000000-0000-4000-8000-000000000000"}),

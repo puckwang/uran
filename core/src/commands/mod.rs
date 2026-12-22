@@ -15,6 +15,7 @@ mod agent;
 mod audit;
 mod build;
 mod chat;
+mod chat_images;
 pub(crate) mod claude_cmd;
 mod claude_edit;
 mod claude_market;

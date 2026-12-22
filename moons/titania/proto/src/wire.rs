@@ -23,7 +23,7 @@ use crate::agents::{
     EnvClaudeReview, EnvClaudeSet, EnvironmentSave, ForwardStart, ForwardStop, MarketAdd, MarketName, Rename,
     TaskAnswer, TaskDispatch, TaskMr, TaskTransfer,
 };
-use crate::chats::{ChatById, ChatDiff, ChatEvents, ChatPermit, ChatRename, ChatSend, ChatStart};
+use crate::chats::{ChatById, ChatDiff, ChatEvents, ChatImageRead, ChatPermit, ChatRename, ChatSend, ChatStart};
 use crate::domain::Ecosystem;
 use crate::settings::{ConfigCancel, ConfigSet, SecretSet};
 use crate::text::{Invalid, TaskBody, TaskTitle, Username, check_text};
@@ -487,6 +487,7 @@ pub enum Op {
     ChatsList(ListArgs),
     ChatsEvents(ChatEvents),
     ChatsDiff(ChatDiff),
+    ChatsImage(ChatImageRead),
     /// 主對話的所有 Thread (`docs/web/threads.md`)
     ChatsThreads(ChatById),
     /// 開始對話、送出下一句 (放寬：在 Tool 權限內指揮 Agent)
@@ -625,6 +626,7 @@ impl Op {
             Op::ChatsList(_) => "chats.list",
             Op::ChatsEvents(_) => "chats.events",
             Op::ChatsDiff(_) => "chats.diff",
+            Op::ChatsImage(_) => "chats.image",
             Op::ChatsThreads(_) => "chats.threads",
             Op::ChatsStart(_) => "chats.start",
             Op::ChatsSend(_) => "chats.send",
@@ -851,6 +853,7 @@ impl Op {
             Op::ChatsList(a) => serde_json::to_value(a),
             Op::ChatsEvents(a) => serde_json::to_value(a),
             Op::ChatsDiff(a) => serde_json::to_value(a),
+            Op::ChatsImage(a) => serde_json::to_value(a),
             Op::ChatsStart(a) => serde_json::to_value(a),
             Op::ChatsSend(a) => serde_json::to_value(a),
             Op::ChatsStop(a) | Op::ChatsClose(a) | Op::ChatsReopen(a) | Op::ChatsThreads(a) => serde_json::to_value(a),
@@ -1029,6 +1032,7 @@ impl Request {
             "chats.list" => Op::ChatsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.events" => Op::ChatsEvents(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.diff" => Op::ChatsDiff(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.image" => Op::ChatsImage(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.threads" => Op::ChatsThreads(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.start" => Op::ChatsStart(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.send" => Op::ChatsSend(args(raw.args).map_err(|e| (Some(id), e))?),

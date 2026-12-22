@@ -436,7 +436,7 @@ fn der_time(tag: u8, v: &[u8]) -> Option<i64> {
 }
 
 /// 標準 base64 (忽略空白；`=` 只能在結尾)
-fn base64_decode(s: &str) -> Option<Vec<u8>> {
+pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let (mut acc, mut bits, mut pad) = (0u32, 0u32, 0usize);
     for c in s.bytes().filter(|c| !c.is_ascii_whitespace()) {

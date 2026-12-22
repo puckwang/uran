@@ -100,6 +100,7 @@ pub enum Route {
     Chats,
     ChatsEvents,
     ChatsDiff,
+    ChatsImage,
     ChatsThreads,
     ChatsStart,
     ChatsSend,
@@ -300,6 +301,7 @@ impl Route {
             Route::Chats => Some(&["status"]),
             Route::ChatsEvents => Some(&["id", "after"]),
             Route::ChatsDiff => Some(&["id", "repo"]),
+            Route::ChatsImage => Some(&["id", "seq", "n", "part"]),
             Route::GitLabList => Some(&[
                 "kind",
                 "state",
@@ -331,7 +333,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 105] = [
+pub const FIXED: [(&str, Route); 106] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -410,6 +412,7 @@ pub const FIXED: [(&str, Route); 105] = [
     ("/api/chats", Route::Chats),
     ("/api/chats/events", Route::ChatsEvents),
     ("/api/chats/diff", Route::ChatsDiff),
+    ("/api/chats/image", Route::ChatsImage),
     ("/api/chats/threads", Route::ChatsThreads),
     ("/api/chats/start", Route::ChatsStart),
     ("/api/chats/send", Route::ChatsSend),

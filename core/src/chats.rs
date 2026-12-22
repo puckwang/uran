@@ -1900,6 +1900,7 @@ pub fn event(kind: &str, text: Option<String>) -> ChatEvent {
         input_tokens: None,
         output_tokens: None,
         truncated: false,
+        images: Vec::new(),
     }
 }
 

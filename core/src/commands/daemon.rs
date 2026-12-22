@@ -6630,10 +6630,11 @@ pub fn config_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) ->
     buf.push(0);
     buf.extend_from_slice(super::agent::workspace_path(cfg)?.as_os_str().as_encoded_bytes());
     buf.push(0);
-    // web.chat_minutes 在每個回合開始時讀取、web.self_wakes 在設定喚醒時讀取，不需要重啟 daemon：不列入
+    // web.chat_minutes、web.chat_images 在每個回合開始時讀取，web.self_wakes 在設定喚醒時讀取，不需要重啟 daemon：不列入
     let web = crate::config::WebConfig {
         chat_minutes: crate::config::DEFAULT_CHAT_MINUTES,
         self_wakes: crate::config::DEFAULT_SELF_WAKES,
+        chat_images: true,
         ..cfg.web.clone()
     };
     buf.extend_from_slice(toml::to_string(&web).map_err(|e| Error::new(e.to_string()))?.as_bytes());
@@ -14973,7 +14974,8 @@ mod tests {
         let mut chat = cfg.clone();
         chat.web.chat_minutes = 600;
         chat.web.self_wakes = 50;
-        assert!(!start_needed(&ctx.home, &chat), "both are read when they are used");
+        chat.web.chat_images = false;
+        assert!(!start_needed(&ctx.home, &chat), "these are read when they are used");
         // agent 容器的 compose 變數 (daemon 的 Auto、WebUI 以啟動時的值重建容器) 與 db 的開關
         for (what, f) in [
             (

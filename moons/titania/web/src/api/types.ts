@@ -381,6 +381,7 @@ export interface Responses {
   "POST /api/tasks/dispatch": Dispatched;
   "GET /api/chats/events": ChatEventsPage;
   "GET /api/chats/diff": DiffView;
+  "GET /api/chats/image": ImagePart;
   "POST /api/chats/start": ChatStarted;
   "POST /api/chats/send": Record<string, never>;
   "POST /api/chats/stop": Record<string, never>;
@@ -1247,6 +1248,27 @@ export interface ChatEvent {
   output_tokens?: number | null;
   /** 內容超過上限被截斷 */
   truncated?: boolean;
+  /** `tool_result`：結果裡的圖片 */
+  images?: ChatImage[];
+}
+
+/** tool 結果裡的一張圖片 (Agent 提供的，類型與寬高由 core 依檔頭判斷) */
+export interface ChatImage {
+  mime: string;
+  width: number;
+  height: number;
+  bytes: number;
+  offset: number;
+  sha256: string;
+  /** 沒有保存的原因：off、type、size、pixels、count、full、error */
+  skipped?: string;
+}
+
+/** `GET /api/chats/image`：一段內容 (各自編碼的 base64)；`parts` 為 0 時圖片已清除 */
+export interface ImagePart {
+  mime: string;
+  data: string;
+  parts: number;
 }
 
 export interface ChatEventsPage {

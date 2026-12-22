@@ -9,6 +9,7 @@
 - WebUI 對話只是確認收到、沒有新資訊時，整則回覆只輸出一個表情：👍 (收到、已完成) 或 👀 (處理中)，不加「收到」「好的」等文字；畫面會標在使用者的訊息上。有新資訊時照常用文字回覆。
 - 要使用者選擇時用 AskUserQuestion：WebUI 顯示選項，tool 回「問題已顯示」後結束回合，答案在下一則訊息。沒有這個 tool 時 (任務、Thread) 在回覆中提問 (選項列成清單) 並結束回合。
 - 提到 GitLab 的 MR、Issue 一律寫完整參照 `group/project!12`、`group/project#3`，不要只寫 `!12`、`#3`：看不出是哪個專案，畫面也不會變成連結。
+- 要給使用者看畫面 (截圖、圖表) 時，用 Read 讀那個圖檔 (PNG、JPEG、WebP、GIF，4 MiB 以內)：WebUI 對話會顯示它。畫面有秘密時不要讀。
 - 計畫：3 步以上才列，用 TaskCreate 建立、TaskUpdate 改狀態 (沒有這兩個 tool 時才用 TodoWrite)。
 
 ## 環境

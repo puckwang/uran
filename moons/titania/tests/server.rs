@@ -1360,8 +1360,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 120 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 120, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 121 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 121, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -4171,6 +4171,8 @@ async fn chats_are_strict() {
             "chats.events" => json!({"chat": view, "events": [{"seq": 1, "ts_ms": 1, "turn": 1, "kind": "text",
                 "text": "hi", "error": false, "truncated": false}], "more": false}),
             "chats.diff" => json!({"repos": ["work/app"], "diff": "a\n", "truncated": true, "running": true}),
+            "chats.image" if req["args"]["n"] == 1 => json!({"mime": "", "data": "", "parts": 0, "x": 1}),
+            "chats.image" => json!({"mime": "image/png", "data": "QQ==", "parts": 1}),
             "chats.threads" if req["args"]["id"] == ID => {
                 let mut t = view.clone();
                 t["parent"] = json!(ID);
@@ -4237,6 +4239,12 @@ async fn chats_are_strict() {
         (r.json()["truncated"].clone(), r.json()["diff"].clone()),
         (json!(true), json!("a\n"))
     );
+    let image = |q: &str| format!("/api/chats/image?id={ID}&{q}");
+    let r = send(h.addr, "GET", &image("seq=3&n=0&part=0"), &l.get(), "").await;
+    assert_eq!((r.status, r.json()["data"].clone()), (200, json!("QQ==")), "{}", r.body);
+    assert_eq!(h.core.last()["args"], json!({"id": ID, "seq": 3, "n": 0, "part": 0}));
+    let r = send(h.addr, "GET", &image("seq=3&n=1&part=0"), &l.get(), "").await;
+    assert_eq!(r.status, 502, "extra field from core: {}", r.body);
     let n = h.core.ops().len();
     let upper = ID.to_uppercase();
     for path in [
@@ -4255,6 +4263,16 @@ async fn chats_are_strict() {
         format!("/api/chats/threads?id=..%2F{ID}"),
         format!("/api/chats/threads?id={ID}&id={ID}"),
         format!("/api/chats/threads?id={ID}&x=1"),
+        image("seq=0&n=0&part=0"),
+        image("seq=03&n=0&part=0"),
+        image("seq=3&n=00&part=0"),
+        image("seq=3&n=100&part=0"),
+        image("seq=3&n=0&part=-1"),
+        image("seq=3&n=0&part=+1"),
+        image("seq=3&n=0"),
+        image("seq=3&n=0&part=0&path=%2Fetc%2Fpasswd"),
+        image("seq=3&n=0&n=1&part=0"),
+        format!("/api/chats/image?id={upper}&seq=3&n=0&part=0"),
         format!("/api/chats/diff?id={ID}&repo="),
         format!("/api/chats/diff?id={ID}&repo=a%0Ab"),
         format!("/api/chats/diff?id={ID}&repo=a%E2%80%8Bb"),

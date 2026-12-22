@@ -6,6 +6,7 @@
 // 另在 PORT+1 起一個「localhost 的其他伺服器」(例如 agent 寫的 dev server)，記錄收到的 Cookie：
 // cookie 不分 port，瀏覽器會把 WebUI 的 cookie 也送給它；測試確認只拿到 cookie 時無法使用 API。
 
+import { crc32, deflateSync } from "node:zlib";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -186,6 +187,7 @@ const CONFIG_DEFAULTS = {
   "web.user": "uran",
   "web.idle_minutes": 30,
   "web.chat_minutes": 300,
+  "web.chat_images": true,
   "web.max_hours": 12,
 };
 const AGENT_ICONS = ["bot", "term", "branch", "shield", "doc", "globe", "wand", "chart", "server", "key", "star", "bolt", "bug", "rocket", "book", "eye"];
@@ -862,6 +864,27 @@ function chatTurn(c, text) {
   }, 300);
 }
 
+/** 測試用的圖片：320×180 的漸層 PNG */
+const SHOT_SIZE = [320, 180];
+const SHOT = (() => {
+  const [w, h] = SHOT_SIZE;
+  const raw = Buffer.alloc(h * (1 + w * 3));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) raw.set([40 + (x >> 1), 90 + (y >> 1), 200], y * (1 + w * 3) + 1 + x * 3);
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(8 + data.length + 4);
+    out.writeUInt32BE(data.length);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), 8 + data.length);
+    return out;
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(w);
+  head.writeUInt32BE(h, 4);
+  head.set([8, 2], 8);
+  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", head), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+})();
+
 function chatOf(id) {
   return state.chats.find((c) => c.view.id === id) ?? null;
 }
@@ -955,6 +978,16 @@ async function chatsApi(path, method, url, req, res) {
     const after = Number(url.searchParams.get("after"));
     const rest = c.events.filter((e) => e.seq > after);
     return send(res, 200, { chat: c.view, events: rest.slice(0, 200), more: rest.length > 200 });
+  }
+  if (path === "/api/chats/image" && method === "GET") {
+    const c = chatOf(url.searchParams.get("id"));
+    const n = Number(url.searchParams.get("n"));
+    const image = c?.events.find((e) => e.seq === Number(url.searchParams.get("seq")))?.images?.[n];
+    if (!image || image.skipped) return send(res, 409, { error: "the event has no such image" });
+    if (image.offset === -1) return send(res, 200, { mime: "", data: "", parts: 0 });
+    // 分兩段，各自編碼
+    const raw = [SHOT.subarray(0, 100), SHOT.subarray(100)];
+    return send(res, 200, { mime: "image/png", data: raw[Number(url.searchParams.get("part"))].toString("base64"), parts: 2 });
   }
   if (path === "/api/chats/diff" && method === "GET") {
     const c = chatOf(url.searchParams.get("id"));
@@ -2140,6 +2173,21 @@ const server = createServer(async (req, res) => {
       const c = state.chats[0];
       if (more > 0) chatPush(c, Array.from({ length: more }, (_, i) => ({ kind: "text", text: `新的 ${c.events.length + i + 1}` })));
       return send(res, 200, { id: c.view.id });
+    }
+    // 測試用：tool 結果帶圖片 (一張可顯示、一張已清除、一張太大) 的對話
+    if (url.pathname === "/__e2e/images") {
+      const view = { id: "20000000-0000-4000-8000-000000000002", agent: "main", environment: "default", origin: "web", state: "idle", task_id: null, title: "截圖", turn: 1, created_ms: Date.now(), updated_ms: Date.now(), permit: null, parent: null, threads: 0 };
+      state.chats = [{ view, events: [] }];
+      const shot = { mime: "image/png", width: SHOT_SIZE[0], height: SHOT_SIZE[1], bytes: SHOT.length, offset: 0, sha256: "0".repeat(64) };
+      const none = { mime: "", width: 0, height: 0, bytes: 0, offset: 0, sha256: "" };
+      chatPush(state.chats[0], [
+        { kind: "user", text: "登入頁現在長怎樣？" },
+        { kind: "tool_use", tool: "Read", input: '{"file_path":"/tmp/login.png"}', tool_use_id: "t1" },
+        { kind: "tool_result", text: "[image]", tool_use_id: "t1", images: [shot, { ...shot, offset: -1 }, { ...none, skipped: "size" }, { ...none, skipped: "off" }] },
+        { kind: "text", text: "這是目前的登入頁。" },
+        { kind: "turn_end", text: "", duration_ms: 1000 },
+      ]);
+      return send(res, 200, { id: view.id });
     }
     if (url.pathname === "/__e2e/coordinator") {
       state.chats = seedCoordinator();
