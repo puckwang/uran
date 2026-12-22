@@ -825,7 +825,7 @@ test("任務詳情：事件時間軸、MR 與 Repo 的連結 (新分頁、noopen
   await expect(page).toHaveURL(/#\/tasks\?id=12$/);
   const blade = page.getByRole("complementary", { name: "詳細" });
   await expect(blade.locator(".tk-tl li")).toHaveCount(2);
-  await expect(blade.locator(".tk-tl li").nth(1)).toContainText("claimed");
+  await expect(blade.locator(".tk-tl li").nth(1)).toContainText("接手");
   const gl = blade.getByRole("link", { name: "MR !34" });
   await expect(gl).toHaveAttribute("href", "https://gitlab.example.com/group/app/-/merge_requests/34");
   await expect(gl).toHaveAttribute("target", "_blank");

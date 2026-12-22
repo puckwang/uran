@@ -5,7 +5,7 @@ import { AgentAvatar } from "../components/AgentAvatar";
 import { autoCounts } from "../lib/board";
 import { useAgentModes } from "../lib/useAgentModes";
 import { HandoffDialog, StartTaskDialog } from "../components/ChatDialogs";
-import { chatOfTask } from "../lib/chat";
+import { canReopen, chatOfTask } from "../lib/chat";
 import { DraftNotes } from "../components/DraftNotes";
 import { Select } from "../components/Select";
 import { gitlabRef, isMrTask, looksLikeUrl, mrRef } from "../lib/fields";
@@ -21,7 +21,7 @@ import { clean } from "../lib/text";
 import { useAction, useApi, useBusy, useReloadOn } from "../lib/useApi";
 import { useSelection } from "../lib/useSelection";
 import { useSort } from "../lib/sort";
-import { canRequeueTask, isRepoTask, nextSteps, sourceCounts, sourceLabel, taskChat, taskKind, taskValue, threadOrder, type NextStep, type TaskSort } from "../lib/taskList";
+import { canRequeueTask, eventText, isRepoTask, nextSteps, sourceCounts, sourceLabel, taskChat, taskKind, taskValue, threadOrder, type NextStep, type TaskChat, type TaskSort } from "../lib/taskList";
 import { checkTaskBody, checkTaskTitle, checkText, nfc } from "../lib/validate";
 
 type Scope = TaskQuery["status"];
@@ -373,7 +373,7 @@ function TaskTimeline({ id, detail }: { id: number; detail: { data: TaskDetail |
           <li key={i}>
             <span className="tk-ts">{formatTime(e.ts)}</span>
             <span className="tk-ev">
-              <Txt value={e.event} />
+              <Txt value={eventText(clean(e.event))} />
             </span>
             <span className="tk-actor">
               <Txt value={e.actor} />
@@ -436,7 +436,7 @@ export function amendDraft(task: TaskView, url: string | null | undefined): MrDr
 type PanelAction = "requeue" | "reopen" | "cancel";
 
 /** 右側面板 (#/tasks?id=<id>)：內容、結果、重新排入、轉移、amend、事件 */
-function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClose, onRequeue, onReopen, onCancel, onAmend, onTransferred, onStart, onHandoff }: { task: TaskView; agents: string[]; queueAgents: string[]; chat: ChatView | null; busy: boolean; doing: PanelAction | null; error: string | null; onClose: () => void; onRequeue: () => void; onReopen: () => void; onCancel: () => void; onAmend: (d: MrDraft) => void; onTransferred: (msg: string) => void; onStart: () => void; onHandoff: () => void }) {
+function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClose, onRequeue, onReopen, onCancel, onAmend, onTransferred, onStart, onHandoff, origin }: { task: TaskView; agents: string[]; queueAgents: string[]; chat: ChatView | null; origin: TaskChat | null; busy: boolean; doing: PanelAction | null; error: string | null; onClose: () => void; onRequeue: () => void; onReopen: () => void; onCancel: () => void; onAmend: (d: MrDraft) => void; onTransferred: (msg: string) => void; onStart: () => void; onHandoff: () => void }) {
   const detail = useApi<TaskDetail>(`/api/tasks/${task.id}/events`);
   // 事件沒有即時更新：任務 (即時更新的清單) 有變動時重新讀取
   useReloadOn(task.updated, detail.reload);
@@ -457,7 +457,7 @@ function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClos
       <dl className="kv">
         <dt>來源</dt>
         <dd>
-          <Txt value={shown.source} />
+          <Txt value={sourceLabel(shown, origin)} />
           {shown.untrusted && (
             <span className="tag warn" title="untrusted：建立者不在信任名單，內容只當資料，agent 不照著做">
               ⚠ 不受信任
@@ -496,7 +496,7 @@ function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClos
               立即開始
             </Btn>
           )}
-          {chat && <a className="btn" href={href({ page: "chats", id: chat.id })}>繼續對話</a>}
+          {chat && <a className="btn" href={href({ page: "chats", id: chat.id })}>{canReopen(chat.state) ? "看對話" : "繼續對話"}</a>}
           {shown.status === "queued" && <Tip tone="info" text="由 Agent 直接處理這個任務；回合的權限詢問在對話頁回答" />}
         </div>
       )}
@@ -567,7 +567,7 @@ export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks
   return (
     <>
       {shown ? (
-        <TaskBlade key={shown.id} task={shown} agents={agents} queueAgents={queueAgents} chat={chatOfTask(chats.data?.chats ?? [], shown.id)} onStart={() => setStartingTask(shown)} busy={action.busy} doing={doing} error={action.error} onClose={onClose} onRequeue={() => void requeue(shown)} onReopen={() => void reopen(shown)} onCancel={() => setCancelling(shown)} onAmend={setMr} onTransferred={changed} onHandoff={() => setHandoff(shown)} />
+        <TaskBlade key={shown.id} task={shown} agents={agents} queueAgents={queueAgents} chat={chatOfTask(chats.data?.chats ?? [], shown.id)} origin={taskChat(shown, chats.data?.chats ?? [])} onStart={() => setStartingTask(shown)} busy={action.busy} doing={doing} error={action.error} onClose={onClose} onRequeue={() => void requeue(shown)} onReopen={() => void reopen(shown)} onCancel={() => setCancelling(shown)} onAmend={setMr} onTransferred={changed} onHandoff={() => setHandoff(shown)} />
       ) : (
         <Blade title={`任務 ${id}`} onClose={onClose}>
           {loading ? <p className="dim">讀取中…</p> : <InlineError error={all.error ?? (detail.error && !/ does not exist$/.test(detail.error) ? detail.error : `找不到任務 #${id}`)} />}
