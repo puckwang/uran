@@ -198,20 +198,36 @@ const DENY_REASON: Record<string, string> = {
   "audit-unavailable": "稽核無法寫入",
 };
 
+const FAIL_REASON: Record<string, string> = {
+  "upstream-unreachable": "連不上上游",
+  "upstream-auth-failed": "上游拒絕憑證",
+  "upstream-error": "上游錯誤",
+  "upstream-probe-failed": "上游查詢失敗",
+  "upstream-index-failed": "讀不到上游的 service index",
+  "redirect-outside-proxy": "上游轉址到其他主機",
+  "upstream-status": "上游回錯誤狀態",
+  "stream-interrupted": "傳送中斷",
+  "package-not-found": "找不到套件",
+};
+
 const OUTCOME: Record<string, string> = { ok: "成功", failed: "失敗", allowed: "放行", blocked: "封鎖", allow: "放行" };
 
-/** Prospero 紀錄的結果 → 中文；`deny:<原因>` 翻成「拒絕：原因」，不認得的原因照原文 (清洗後) */
+/** Prospero 紀錄的結果 → 中文；`deny:<原因>`、`failed:<原因>` 翻成「拒絕：原因」、「失敗：原因」，不認得的原因照原文 (清洗後) */
 export function outcomeText(o: string): string {
   if (Object.hasOwn(OUTCOME, o)) return OUTCOME[o]!;
   if (o.startsWith("deny:")) {
     const r = o.slice(5);
     return `拒絕：${Object.hasOwn(DENY_REASON, r) ? DENY_REASON[r]! : clean(r)}`;
   }
+  if (o.startsWith("failed:")) {
+    const r = o.slice(7);
+    return `失敗：${Object.hasOwn(FAIL_REASON, r) ? FAIL_REASON[r]! : clean(r)}`;
+  }
   return clean(o);
 }
 
 /** 失敗、封鎖、拒絕 */
-export const isBadOutcome = (o: string) => o === "failed" || o === "blocked" || o.startsWith("deny");
+export const isBadOutcome = (o: string) => o === "failed" || o.startsWith("failed:") || o === "blocked" || o.startsWith("deny");
 
 // ---- 主機稽核的 GitLab 操作 (gitlab、gitlab_api、gitlab_api_dropped) ----
 

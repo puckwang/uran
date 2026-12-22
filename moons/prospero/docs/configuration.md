@@ -106,6 +106,9 @@ prospero records --kind summary|tools|rejected|hosts|packages --days N [--q TEXT
 
 輸出 `{"total":N,"entries":[{ms,agent,name,group,detail,outcome}]}`，新到舊排列。
 
+- `packages`：`agent` 為 Environment，沒有時空白
+    - `outcome`：`allow`、`deny:<原因>`、`failed:<原因>`
+    - `failed`：Portia 放行，但狀態碼 ≥ 400 或傳送中斷；原因為 Portia 的 [`reason`](../../portia/docs/audit-log.md#reason)，上游直接回 4xx 時為 `upstream-status`
 - 每個欄位遮蔽秘密、清除危險字元並截斷，detail 截到 1000 字元。
 - JSON 再以 `\uXXXX` 改寫。
 - Task、Agent tool 的 detail 只有 `description`、`subagent_type`，不含給 subagent 的 prompt。

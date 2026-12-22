@@ -574,7 +574,7 @@ pub struct AuditSummary {
 /// | tools | agent | tool | — | 參數摘要 | `ok`、`failed`、空 |
 /// | rejected | agent | tool | — | 參數摘要 | 拒絕的來源 |
 /// | hosts | 來源 IP | host[:port] | method | bytes | `allowed`、`blocked` |
-/// | packages | — | 套件 | 生態系 | 版本 | `allow`、`deny:<原因>` |
+/// | packages | Environment | 套件 | 生態系 | 類型與版本 | `allow`、`failed:<原因>`、`deny:<原因>` |
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
