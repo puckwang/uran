@@ -73,9 +73,10 @@ pub fn valid_base(b: &str) -> bool {
 /// 在 agent 容器內執行 git 的 shell 腳本 (`$1` 為 repo、`$2` 為基準；都是位置參數，不經字串組合)：
 /// 1. `git diff -U0 $(git merge-base <基準> HEAD)`：已追蹤的檔案。與基準的分歧點比較 (同 `<基準>...HEAD` 再加上
 ///    工作目錄的修改)：基準 (例如 MR 的目標分支) 在開分支後前進時，基準上別人的變更不會變成反向的項目。
-///    找不到分歧點 (不相關的歷史、shallow clone 缺少 commit) 時直接與基準比較
-/// 2. 還沒 `git add` 的新檔案 (`ls-files --others --exclude-standard`，最多 [`MAX_ITEMS`] 個)：各以
-///    `git diff --no-index /dev/null <檔案>` 輸出 (檔名在 `--` 之後，不會被當成選項)
+///    找不到分歧點 (不相關的歷史、shallow clone 缺少 commit) 時直接與基準比較；還沒有任何 commit 時 `HEAD` 換成空的 tree
+/// 2. 還沒 `git add` 的新檔案 (`ls-files --others --exclude-standard`，不含內層 repo 的資料夾)：最多 [`MAX_ITEMS`] + 1 個，
+///    多的一個讓 [`Store::checklist_add`] 看得出截斷。在暫存的 index (不動 repo 的) 以 `git add -N` 登記後一次 diff；
+///    檔名由 stdin 傳入，不當成選項或 pathspec 的語法
 ///
 /// 關閉 repo 設定能觸發的外部程式 (fsmonitor、hooks、external diff、textconv)，固定 `a/`、`b/` 前綴；
 /// 不讀全域的 gitattributes (agent 容器把 lock 檔設為 `-diff`，審查時仍要看到 lock 檔的變更)；
@@ -85,15 +86,21 @@ C='-c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.attributesFile=/d
 O='--no-ext-diff --no-textconv --no-color --no-renames -U0 --src-prefix=a/ --dst-prefix=b/'
 cd -- \"$1\" || exit 1
 b=$(git $C merge-base --end-of-options \"$2\" HEAD 2>/dev/null) || b=$2
+[ \"$b\" != HEAD ] || git $C rev-parse -q --verify HEAD >/dev/null || b=$(git $C hash-object -t tree /dev/null) || exit 1
 git $C diff $O --end-of-options \"$b\" -- || exit 1
 cd -- \"$(git $C rev-parse --show-toplevel)\" || exit 1
-git $C ls-files -z --others --exclude-standard | head -z -n 2000 | xargs -0 -r -n 1 git $C diff $O --no-index -- /dev/null
-exit 0
+t=$(mktemp -d) || exit 1
+trap 'rm -rf -- \"$t\"' EXIT
+git $C ls-files -z --others --exclude-standard | grep -zv '/$' | head -z -n 2001 >\"$t/new\"
+[ -s \"$t/new\" ] || exit 0
+export GIT_INDEX_FILE=\"$t/index\"
+git $C --literal-pathspecs -c core.sparseCheckout=false add -N --pathspec-from-file=\"$t/new\" --pathspec-file-nul || exit 1
+git $C diff $O || exit 1
 ";
 
 /// 在 agent 容器內執行的指令 (repo 在 `/workspace/<agent>/<rel>`)：固定的 [`GIT_SCRIPT`]，repo 與基準為位置參數
 pub fn git_args(agent: &str, rel: &str, base: &str) -> Vec<String> {
-    debug_assert_eq!(MAX_ITEMS, 2000, "GIT_SCRIPT 的 head -n");
+    debug_assert_eq!(MAX_ITEMS + 1, 2001, "GIT_SCRIPT 的 head -n");
     [
         "/bin/sh",
         "-c",
@@ -660,13 +667,13 @@ diff --git a/my file.txt b/my file.txt
             "--no-textconv",
             "merge-base --end-of-options \"$2\" HEAD",
             "--end-of-options \"$b\" --",
-            "--no-index -- /dev/null",
+            "--literal-pathspecs",
         ] {
             assert!(a[2].contains(want), "{want}");
         }
     }
 
-    /// 實際的 git (主機有 git、GNU head 與 xargs 時)：已追蹤的修改、還沒 `git add` 的新檔案、二進位、
+    /// 實際的 git (主機有 git、GNU head 時)：已追蹤的修改、還沒 `git add` 的新檔案、二進位、
     /// 只改權限、新增的空檔都列出；.gitignore 的檔案不列；`-` 開頭、含空白或引號的檔名不被當成選項
     #[test]
     fn git_script_lists_untracked_binary_and_mode_changes() {
@@ -676,7 +683,7 @@ diff --git a/my file.txt b/my file.txt
                 .output()
                 .is_ok_and(|o| o.status.success())
         };
-        if !has("git") || !has("xargs") || !has("head") {
+        if !has("git") || !has("head") {
             return;
         }
         let t = tempfile::tempdir().unwrap();
@@ -713,6 +720,16 @@ diff --git a/my file.txt b/my file.txt
         std::fs::write(repo.join("sub/-rf my \"f\".txt"), "x\n").unwrap();
         std::fs::write(repo.join("empty"), "").unwrap();
         std::fs::write(repo.join("ignored.txt"), "x\n").unwrap();
+        // 像 pathspec 語法的檔名、symlink、sparse-checkout 排除的路徑、內層的 repo (不列)
+        std::fs::write(repo.join(":(glob)*"), "x\n").unwrap();
+        std::os::unix::fs::symlink("a.txt", repo.join("link")).unwrap();
+        git(&["config", "core.sparseCheckout", "true"]);
+        std::fs::write(repo.join(".git/info/sparse-checkout"), "/*\n!/.claude/\n").unwrap();
+        std::fs::create_dir(repo.join(".claude")).unwrap();
+        std::fs::write(repo.join(".claude/x"), "x\n").unwrap();
+        git(&["init", "-q", "inner"]);
+        std::fs::write(repo.join("inner/y"), "y\n").unwrap();
+        let index = std::fs::read(repo.join(".git/index")).unwrap();
         let mut argv = git_args("main", "x", "HEAD");
         // 從子資料夾執行：新檔案的路徑仍相對於 repo 的根 (與 git diff 相同)
         argv[4] = repo.join("sub").display().to_string();
@@ -727,18 +744,66 @@ diff --git a/my file.txt b/my file.txt
         assert_eq!(
             got,
             [
+                w(".claude/x", 1, 1),
+                w(":(glob)*", 1, 1),
                 w("a.txt", 2, 2),
                 w("empty", 0, 0),
                 w("img.bin", 0, 0),
+                w("link", 1, 1),
                 w("new.rs", 1, 2),
                 w("run.sh", 0, 0),
                 w("sub/-rf my \"f\".txt", 1, 1),
             ]
         );
+        assert_eq!(
+            std::fs::read(repo.join(".git/index")).unwrap(),
+            index,
+            "index unchanged"
+        );
         // 不存在的基準：失敗 (不產生空的 checklist)
         argv[5] = "no-such-ref".into();
         let out = std::process::Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
         assert!(!out.status.success());
+    }
+
+    /// 還沒有任何 commit 的 repo：已 `git add` 與還沒 add 的檔案都列出；其他不存在的基準仍失敗。
+    /// 未追蹤的檔案超過上限時截斷並標示
+    #[test]
+    fn git_script_handles_unborn_head_and_many_untracked_files() {
+        let run = |c: &str, args: &[&str], dir: &std::path::Path| {
+            std::process::Command::new(c).args(args).current_dir(dir).output()
+        };
+        let t = tempfile::tempdir().unwrap();
+        let repo = t.path();
+        if !run("git", &["init", "-q"], repo).is_ok_and(|o| o.status.success()) {
+            return;
+        }
+        let diff = |base: &str| {
+            let mut argv = git_args("main", "x", base);
+            argv[4] = repo.display().to_string();
+            let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
+            let o = run(&argv[0], &args, repo).unwrap();
+            (o.status.success(), parse_diff(&String::from_utf8_lossy(&o.stdout)))
+        };
+        let files = |h: &[Hunk]| h.iter().map(|x| x.file.clone()).collect::<Vec<_>>();
+        assert_eq!(diff("HEAD"), (true, vec![]));
+        std::fs::write(repo.join("a"), "a\n").unwrap();
+        std::fs::write(repo.join("b"), "b\n").unwrap();
+        assert!(run("git", &["add", "a"], repo).unwrap().status.success());
+        let (ok, got) = diff("HEAD");
+        assert!(ok);
+        assert_eq!(files(&got), ["a", "b"]);
+        assert!(!diff("main").0);
+        std::fs::remove_file(repo.join("b")).unwrap();
+        assert!(run("git", &["rm", "-qf", "a"], repo).unwrap().status.success());
+        for i in 0..MAX_ITEMS + 5 {
+            std::fs::write(repo.join(format!("n{i}")), "x\n").unwrap();
+        }
+        let (ok, got) = diff("HEAD");
+        assert!(ok);
+        let (_h, s) = store();
+        let (_, n, cut) = s.checklist_add("main", "big", "work/app", "HEAD", &got).unwrap();
+        assert_eq!((n, cut), (MAX_ITEMS, true));
     }
 
     /// 全域 gitattributes 把 lock 檔設為 `-diff` (agent 容器的設定) 時，審查的 diff 仍列出 lock 檔的每一行變更
@@ -750,7 +815,7 @@ diff --git a/my file.txt b/my file.txt
                 .output()
                 .is_ok_and(|o| o.status.success())
         };
-        if !has("git") || !has("xargs") || !has("head") {
+        if !has("git") || !has("head") {
             return;
         }
         let t = tempfile::tempdir().unwrap();
@@ -814,7 +879,7 @@ diff --git a/my file.txt b/my file.txt
                 .output()
                 .is_ok_and(|o| o.status.success())
         };
-        if !has("git") || !has("xargs") || !has("head") {
+        if !has("git") || !has("head") {
             return;
         }
         let t = tempfile::tempdir().unwrap();

@@ -32,6 +32,8 @@
 - push 被秘密或 LFS 檢查擋下時，標示位置在 merge commit 並說明下一步 (改用 rebase)
 
 ### Fixed
+- 未追蹤的檔案很多時，WebUI 的「變更」不再逾時；checklist 超過 2000 項時正確標示截斷
+- 還沒有任何 commit 的 repo 可以看「變更」與建立 checklist
 - 儲存 Claude 設定時，同時開啟設定頁、預覽或啟動 session 不再使儲存失敗或遺失設定
 - `uran claude add`、`--edit-claude` 帶入的 `#!` 腳本可直接執行，不再 Permission denied
 - SKILL.md 的 frontmatter 用不縮排的清單時，不再被標示為含 hooks 或 MCP server；以單獨的 CR 藏在其中的 `hooks` 視為有

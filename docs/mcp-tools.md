@@ -111,7 +111,7 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 ## review checklist
 
 - `checklist`：`action: gen`：由 repo 的 diff 產生 checklist，一個 hunk 一項
-    - diff 與 `base` 的分歧點 (`git merge-base <base> HEAD`) 比較，含工作目錄的修改；`base` 開分支後新增的 commit 不列
+    - diff 與 `base` 的分歧點 (`git merge-base <base> HEAD`) 比較，含工作目錄的修改；`base` 開分支後新增的 commit 不列；還沒有任何 commit 時以 `HEAD` 列出全部檔案
     - 沒有分歧點 (不相關的歷史、shallow clone 缺少 commit) 時直接與 `base` 比較
     - 含還沒 `git add` 的新檔案 (不含 `.gitignore` 的)
     - 沒有 hunk 的檔案 (二進位、只改權限、空檔) 一個檔案一項，行號 0
