@@ -672,12 +672,12 @@ struct ApprovalArgs {
     approval_id: u64,
 }
 
-/// 等 core 回覆的上限：`checkout` 要等 oberon clone，`comment` 等要等 GitLab；
-/// `push` 要等 oberon fetch、檢查與 push (core 等 oberon 1200 秒，這裡多留 100 秒)
-pub const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(600);
-pub const COMMENT_TIMEOUT: Duration = Duration::from_secs(60);
-/// `review`、`comment_on`：core 最多連續呼叫 oberon 兩次 (各 60 秒)
-pub const REVIEW_TIMEOUT: Duration = Duration::from_secs(130);
+/// 等 core 回覆的上限：都比 core 的總期限 (`core/src/commands/oberon.rs` 的 `op_limit`) 多 10 秒以上，
+/// 那邊的測試會比對。`checkout` 與讀取：解析專案 (60 秒) 加 oberon 的 600 秒
+pub const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(670);
+/// `comment` 等要等 GitLab 的：core 最多連續呼叫 oberon 兩次 (各 60 秒)
+pub const COMMENT_TIMEOUT: Duration = Duration::from_secs(130);
+/// `push`、`clone`：oberon fetch、檢查與 push (core 合計等 1200 秒)
 pub const PUSH_TIMEOUT: Duration = Duration::from_secs(1300);
 /// `request_related_mrs`：core 對每個 MR 呼叫 oberon `mr_info` (各 60 秒，最多 20 個)
 pub const RELATED_TIMEOUT: Duration = Duration::from_secs(1300);
@@ -1585,7 +1585,7 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
             if a.id == 0 || a.approval_id == Some(0) || a.body.as_ref().is_some_and(|b| b.len() > MAX_COMMENT) {
                 return Err("invalid arguments for review".into());
             }
-            Ok(("review", json!(a), Some(REVIEW_TIMEOUT)))
+            Ok(("review", json!(a), Some(COMMENT_TIMEOUT)))
         }
         "issue_update" => {
             let a: IssueUpdateArgs = serde_json::from_value(args).map_err(bad)?;
@@ -1732,7 +1732,9 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
                     ),
                 ],
             )?;
-            Ok(("spawn_thread", json!(a), None))
+            // 有 target 時 core 要向 GitLab 確認
+            let wait = a.target.is_some().then_some(COMMENT_TIMEOUT);
+            Ok(("spawn_thread", json!(a), wait))
         }
         "message_thread" => {
             let a: MessageThreadArgs = serde_json::from_value(args).map_err(bad)?;
@@ -1964,7 +1966,7 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
                 return Err(format!("comment must be 1..={MAX_COMMENT} bytes"));
             }
             line_args_ok(a.file.as_deref(), a.line, a.sha.as_deref())?;
-            Ok(("comment_on", json!(a), Some(REVIEW_TIMEOUT)))
+            Ok(("comment_on", json!(a), Some(COMMENT_TIMEOUT)))
         }
         "ask_human" => {
             let a: AskHumanArgs = serde_json::from_value(args).map_err(bad)?;
@@ -3838,12 +3840,12 @@ mod tests {
         assert_eq!(wait_limit(s(1), s(1)), Duration::ZERO);
         // 實際的數字：等滿 600 秒後，checkout 類 (600 秒) 仍可重試；push、request_related_mrs (1300 秒) 一律不重試
         assert!(can_retry(s(601), CHECKOUT_TIMEOUT, TOOL_BUDGET));
-        assert!(can_retry(s(690), CHECKOUT_TIMEOUT, TOOL_BUDGET));
-        assert!(!can_retry(s(691), CHECKOUT_TIMEOUT, TOOL_BUDGET));
+        assert!(can_retry(s(620), CHECKOUT_TIMEOUT, TOOL_BUDGET));
+        assert!(!can_retry(s(621), CHECKOUT_TIMEOUT, TOOL_BUDGET));
         assert!(!can_retry(Duration::ZERO, PUSH_TIMEOUT, TOOL_BUDGET));
         assert!(!can_retry(Duration::ZERO, RELATED_TIMEOUT, TOOL_BUDGET));
-        assert!(can_retry(s(1230), COMMENT_TIMEOUT, TOOL_BUDGET));
-        assert!(!can_retry(s(1231), COMMENT_TIMEOUT, TOOL_BUDGET));
+        assert!(can_retry(s(1160), COMMENT_TIMEOUT, TOOL_BUDGET));
+        assert!(!can_retry(s(1161), COMMENT_TIMEOUT, TOOL_BUDGET));
     }
 
     /// 拒絕、過期為錯誤；不必重試的 tool 回傳核准的結果；沒人決定時回傳 pending_approval 與提示

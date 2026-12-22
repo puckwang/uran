@@ -31,6 +31,36 @@ pub const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(600);
 pub const COMMENT_TIMEOUT: Duration = Duration::from_secs(60);
 pub const PUSH_TIMEOUT: Duration = Duration::from_secs(1200);
 
+/// agent 的一個 tool 呼叫等 oberon 的總時間 (可能連續呼叫幾次，例如先取得專案再寫入、push 檢查後再推送)：
+/// miranda 對每個 op 的等待都比這個值長，agent 不會在 core 仍在執行時先得到逾時。
+/// 讀取為一次解析專案加一次讀取；其他為兩次 [`COMMENT_TIMEOUT`]
+pub fn op_limit(op: &str) -> Duration {
+    match op {
+        "push" | "clone" | "fetch_repo" | "request_related_mrs" => PUSH_TIMEOUT,
+        "checkout" | "fetch_discussion" | "read_mr" | "read_issue" | "read_threads" | "read_reports"
+        | "mr_versions" | "search_code" | "list_projects" | "list_mrs" | "list_issues" | "list_branches"
+        | "list_pipelines" => COMMENT_TIMEOUT + CHECKOUT_TIMEOUT,
+        _ => COMMENT_TIMEOUT * 2,
+    }
+}
+
+thread_local! {
+    /// 這個 thread 正在處理的 tool 呼叫的期限 ([`within`])
+    static DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// 在 `limit` 的總期限內執行 `f`：其中對 oberon 的呼叫共用這個期限，過了就不再送出
+pub fn within<T>(limit: Duration, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Instant>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DEADLINE.set(self.0);
+        }
+    }
+    let _restore = Restore(DEADLINE.replace(Some(Instant::now() + limit)));
+    f()
+}
+
 #[cfg(test)]
 type Reply = std::result::Result<Value, String>;
 /// 回覆的錯誤：(訊息, `retry`：oberon 確定這個 op 沒有改動 GitLab)
@@ -827,6 +857,13 @@ impl Oberon {
     }
 
     fn send_and_wait(&self, op: &str, args: &Value, timeout: Duration) -> std::result::Result<Value, CallError> {
+        let timeout = match DEADLINE.get() {
+            Some(d) => timeout.min(d.saturating_duration_since(Instant::now())),
+            None => timeout,
+        };
+        if timeout.is_zero() {
+            return Err(CallError::NotSent(Error::new("oberon: out of time; try again")));
+        }
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = mpsc::channel();
         self.pending
@@ -1121,6 +1158,81 @@ mod tests {
             )
             .unwrap();
         assert_eq!(r["note_id"], 6);
+    }
+
+    /// 一個 tool 呼叫的幾次 oberon 呼叫共用一個期限；過了就不再送出 (確定沒送出)，離開後恢復
+    #[test]
+    fn calls_of_one_tool_share_a_deadline() {
+        let silent = Oberon::with_writer(Box::new(std::io::sink()));
+        let start = Instant::now();
+        let (a, b) = within(Duration::from_millis(200), || {
+            let call = || silent.call_checked("mr_head", json!({"iid": 3}), Duration::from_secs(5));
+            (call().unwrap_err(), call().unwrap_err())
+        });
+        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+        assert!(matches!(a, CallError::Unknown(_)), "{a:?}");
+        assert!(matches!(b, CallError::NotSent(_)), "{b:?}");
+        assert!(DEADLINE.get().is_none());
+    }
+
+    /// miranda 對每個 op 的等待都比 core 的總期限多 10 秒以上 (否則 agent 先得到逾時，結果或核准拿不到)
+    #[test]
+    fn miranda_waits_longer_than_core() {
+        let src = include_str!("../../../moons/miranda/src/mcp.rs");
+        let secs = |name: &str| -> Duration {
+            let head = format!("const {name}: Duration = Duration::from_secs(");
+            let line = src
+                .lines()
+                .find_map(|l| l.split_once(&head))
+                .unwrap_or_else(|| panic!("{name}"));
+            Duration::from_secs(line.1.trim_end_matches(");").parse().unwrap())
+        };
+        // `Ok(("<op>", json!(a), Some(<常數>)))`
+        let mut seen = Vec::new();
+        for l in src.lines() {
+            let Some((op, rest)) = l.trim().strip_prefix("Ok((\"").and_then(|r| r.split_once('"')) else {
+                continue;
+            };
+            let Some(name) = rest.split_once("Some(").and_then(|(_, r)| r.split_once(')')) else {
+                continue;
+            };
+            // checklist_gen 不經 oberon，在容器內執行 git (daemon.rs 的 CHECKLIST_TIMEOUT)
+            if op == "checklist_gen" {
+                continue;
+            }
+            let (wait, limit) = (secs(name.0), op_limit(op));
+            assert!(wait >= limit + Duration::from_secs(10), "{op}: {wait:?} {limit:?}");
+            seen.push(op);
+        }
+        for op in [
+            "push",
+            "clone",
+            "create_mr",
+            "mr_update",
+            "read_mr",
+            "comment",
+            "review",
+            "comment_on",
+            "checkout",
+        ] {
+            assert!(seen.contains(&op), "{op}");
+        }
+        // 清單與 spawn_thread 的等待以變數帶入
+        let ten = Duration::from_secs(10);
+        for op in [
+            "list_projects",
+            "list_mrs",
+            "list_issues",
+            "list_branches",
+            "list_pipelines",
+        ] {
+            assert!(secs("CHECKOUT_TIMEOUT") >= op_limit(op) + ten, "{op}");
+        }
+        assert!(secs("COMMENT_TIMEOUT") >= op_limit("spawn_thread") + ten);
+        // core 的總期限放得下它包含的呼叫
+        assert!(op_limit("push") >= PUSH_TIMEOUT && op_limit("clone") >= COMMENT_TIMEOUT + CHECKOUT_TIMEOUT);
+        assert!(op_limit("read_mr") >= COMMENT_TIMEOUT + CHECKOUT_TIMEOUT);
+        assert!(op_limit("create_mr") >= COMMENT_TIMEOUT * 2);
     }
 
     /// 逾時 (結果不明) 的寫入不再送出；執行中的同樣請求立即回錯誤，不同的請求照常進行

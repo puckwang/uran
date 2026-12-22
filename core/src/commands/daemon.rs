@@ -4721,7 +4721,7 @@ pub fn handle_line(store: &Store, env: &Env, line: &[u8]) -> Option<String> {
                 .then(|| gitlab_audit_fields(store, &req));
             let (agent, session, op) = (req.agent.clone(), req.session.clone(), req.op.clone());
             let mut sent = req.args.clone();
-            let reply = dispatch(store, env, req);
+            let reply = oberon::within(oberon::op_limit(&req.op), || dispatch(store, env, req));
             // 建立了核准：記下請求的 session (對話的回合結束後，核准時自動接續那段對話)，
             // 與 tool 及參數 (之後 agent 只帶 approval_id 重試，miranda 以 approval_args 取回)
             if let Ok(v) = &reply

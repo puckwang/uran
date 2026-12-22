@@ -36,16 +36,16 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `complete_task` | `id` | 只能完成自己 claim 的任務 | |
 | | `status`：`done`、`failed` | agent 名稱可偽造，見 [Task List](../../../docs/tasks.md) | |
 | | `result`：UTF-8 ≤ 64 KiB | | |
-| `checkout` | `id` | GitLab 任務：寫 `CONTEXT.md` | 600 秒 |
+| `checkout` | `id` | GitLab 任務：寫 `CONTEXT.md` | 670 秒 |
 | | `path`：選用，1..=512 bytes，只限 MR | MR 另把 repo 放到 `path` 並登記 | |
 | | | `path` 預設 `gitlab/<group>/<project>/-/mr-<iid>/repo` | |
 | | | 回傳 `path`、`context`、`repo`、`head`、`created` | |
 | `clone` | `project`：id 或 `group/project`，1..=255 | clone 預設分支到 `path` 並登記 | 1300 秒 |
 | | `id`：選用，綁定的任務 | `path` 預設 `gitlab/<group>/<project>/-/repo` | |
 | | `path`：選用，1..=512 bytes | 回傳 `id`、`repo`、`head`、`branch`、`created` | |
-| `fetch_discussion` | `id` | 已 checkout 的 GitLab 任務：`DISCUSSION.md` 放 trusted 的背景留言 | 600 秒 |
+| `fetch_discussion` | `id` | 已 checkout 的 GitLab 任務：`DISCUSSION.md` 放 trusted 的背景留言 | 670 秒 |
 | | `include_untrusted`：選用 | `include_untrusted` 時另寫 `CONTEXT-untrusted.md` | |
-| `comment` | `id` | GitLab 任務：清洗後以 bot 身分發出 | 60 秒 |
+| `comment` | `id` | GitLab 任務：清洗後以 bot 身分發出 | 130 秒 |
 | | `body`：1..=64 KiB，不可只有空白 | 回傳 `note_id` | |
 | | `new_thread`：選用 | | |
 | | `file`、`line`、`side`：選用，行內留言 | | |
@@ -61,14 +61,14 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | `approval_id`：選用，只對 `approve`、`unapprove` 有作用，`reviewed` 帶了會拒絕 | `allow.approve` 開啟時，`request_changes` 另撤回 bot 的 approve | |
 | | | 撤回不需核准，失敗時忽略 | |
 | | | `reviewed` 在留言為 internal 時改送固定文字，有 `body` 時回傳 `note` | |
-| `issue_update` | `id` | | 60 秒 |
+| `issue_update` | `id` | | 130 秒 |
 | | `add_labels`、`remove_labels`：合計 ≤ 20 | | |
 | | `state`：`close`、`reopen` | | |
-| `mr_update` | `id` | 設定 MR 的 reviewer | 60 秒 |
+| `mr_update` | `id` | 設定 MR 的 reviewer | 130 秒 |
 | | `mr`：選用，≥ 1 | `mr` 只能是任務本身的 MR 或這個任務開的 MR | |
 | | `project`：選用，1..=255 bytes | 不同專案有相同編號的 MR 時指定 | |
 | | `add_reviewers`、`remove_reviewers`：合計 1..=10，GitLab username 格式 | `add_reviewers` 只能是信任名單的人或 bot | |
-| `link_repo` | `path`：1..=1024 bytes | 登記 repo，回傳 `id`、`repo` | 60 秒 |
+| `link_repo` | `path`：1..=1024 bytes | 登記 repo，回傳 `id`、`repo` | 130 秒 |
 | | core 再檢查去掉 `/workspace/<agent>/` 後 1..=512 bytes | | |
 | | `project`：1..=255 | | |
 | `fetch_repo` | `repo`：自己登記的 repo | 從 GitLab 更新 mirror，不建立任務 | 1300 秒 |
@@ -78,7 +78,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | | 超過 50 個 commit 或 50 MB | |
 | | | force push，`gitlab.force_push = ask` 時 | |
 | | | 別人的既有分支 (含別人 MR 的來源分支)，`gitlab.push_foreign = ask` 時 | |
-| `create_mr` | `id`、`branch`、`title`、`description` | `iid`、`web_url` | 60 秒 |
+| `create_mr` | `id`、`branch`、`title`、`description` | `iid`、`web_url` | 130 秒 |
 | | `target_branch`：選用 | | |
 | `usage_report` | `range`：選用，`5h`、`24h` (預設)、`7d`；`session`：選用，Claude Code 的 session id (小寫 hex 與 `-`，8..=64) | `untrusted: true`、`sessions` (自己的，token 多的前 10 個)、`cost_usd`、`diagnosis` (`max_context`、`compactions`、`subagents`、`findings`)、`settings` (值與可調範圍)、`tunes_left_today`、`how_to` | |
 | | | `session` 不是自己有用量紀錄的時拒絕；省略時為目前的 session，再來是 token 最多的 | |
@@ -86,7 +86,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | `value`：字串 (1..=64 bytes)、非負整數、布林或 null (範圍由 core 檢查)；`reason`：1..=500 字元，不可只有空白 | 不是來自自己的 Environment、範圍外、24 小時超過 10 次時拒絕 | |
 | `draft_issue` | `title`：1..=200 字元；`body`：1..=6000 字元；都不可只有空白 | `url`：預填的 `https://github.com/puckwang/uran/issues/new?…` | |
 | | | 含秘密、主機路徑、GitLab 主機名稱，或網址超過 8000 bytes 時拒絕 | |
-| `spawn_thread` | `agent`：Agent 名稱；`text`：1..=64 KiB (UTF-8 位元組)，不可只有空白；`title` (選填)：1..=60 字元，不可只有空白；`target` (選填)：3..=275 bytes，只有 ASCII 英數、`.`、`_`、`-`、`/` 與恰好一個 `!` 或 `#`；`model` (選填)：1..=64 bytes 可見 ASCII；`effort` (選填)：`low`、`medium`、`high`、`xhigh`、`max` (格式與範圍由 core 再檢查) | `thread_id`、`task_id`、`agent`、`state` | |
+| `spawn_thread` | `agent`：Agent 名稱；`text`：1..=64 KiB (UTF-8 位元組)，不可只有空白；`title` (選填)：1..=60 字元，不可只有空白；`target` (選填)：3..=275 bytes，只有 ASCII 英數、`.`、`_`、`-`、`/` 與恰好一個 `!` 或 `#`；`model` (選填)：1..=64 bytes 可見 ASCII；`effort` (選填)：`low`、`medium`、`high`、`xhigh`、`max` (格式與範圍由 core 再檢查) | `thread_id`、`task_id`、`agent`、`state` | 有 `target` 時 130 秒 |
 | | | 只在 WebUI 對話的回合 (core 以 `X-Uran-Session` 與來源 IP 對到)；沒開 `coordinate`、不是自己也不在 `coordinates` (`["*"]` 為全部)、超過上限時拒絕 | |
 | `message_thread` | `thread_id`：小寫 UUID；`text`：同 `spawn_thread` | `thread_id`、`state` | |
 | `read_thread`、`close_thread` | `thread_id`：小寫 UUID | `read_thread`：狀態、`report`、最後 20 段文字；`close_thread`：`{}` | |
@@ -113,30 +113,30 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | `reason`：1..=1000 字元 | 每個 MR 的 `status` 與 `task_id` | |
 | | `approval_id`：選用 | `status`：`claimed`、`held_by`、`held`、`failed` | |
 | | | `held_by` 另有 `agent`、`sessions` | |
-| `read_mr` | `project`：id 或 `group/project`，1..=255；選用 `section` (`overview`、`discussions`、`diff`)、`path` (1..=1024)、`offset` (≤ 1000000)、`line` (≤ 100000000) | `{untrusted: true, note, merge_request}`：一頁約 24 KiB，`next` 為下一頁的參數 | 600 秒 |
+| `read_mr` | `project`：id 或 `group/project`，1..=255；選用 `section` (`overview`、`discussions`、`diff`)、`path` (1..=1024)、`offset` (≤ 1000000)、`line` (≤ 100000000) | `{untrusted: true, note, merge_request}`：一頁約 24 KiB，`next` 為下一頁的參數 | 670 秒 |
 | | `iid` | 範圍外的 MR 依設定回傳 `pending_approval` 或錯誤 | |
 | | `approval_id`：選用 | | |
-| `read_threads` | `id`；`offset`：選用 | `{untrusted: true, note, threads}`：`total`、`threads`、`next_offset` | 600 秒 |
+| `read_threads` | `id`；`offset`：選用 | `{untrusted: true, note, threads}`：`total`、`threads`、`next_offset` | 670 秒 |
 | | `note_offset`：選用，0..=1000000 | 只讀 `offset` 那個 thread 從第 `note_offset` 則起的留言 (前一頁的 `next_note_offset`) | |
 | | | 每個 thread：`index`、`discussion_id`、`by_bot`、`resolvable`、`resolved`、`file`、`line`、`replies`、`notes` | |
-| `resolve_thread` | `id`：MR 任務 | `{discussion_id, resolved}` | 60 秒 |
+| `resolve_thread` | `id`：MR 任務 | `{discussion_id, resolved}` | 130 秒 |
 | | `discussion_id`：1..=64 個 hex 字元 | 只能處理 bot 開的 thread | |
 | | `resolved`：選用，預設 `true`，`false` 為重新開啟 | | |
-| `mr_versions` | `id`：MR 任務 | `{untrusted: true, note, versions}` | 600 秒 |
+| `mr_versions` | `id`：MR 任務 | `{untrusted: true, note, versions}` | 670 秒 |
 | | `from`、`to`：選用，版本 id，兩個都給或都不給 | 都不給：版本清單；都給：兩次 push 之間的 `diffs` (每個檔案截到 16 KiB)、`file_count`、`next_offset` | |
 | | `offset`：選用，差異的檔案起點 | | |
-| `read_issue` | `project`：id 或 `group/project`，1..=255 | `{untrusted: true, note, issue}`：標題、label、描述 (只在第一頁)、公開留言、`note_count`、`next_offset` | 600 秒 |
+| `read_issue` | `project`：id 或 `group/project`，1..=255 | `{untrusted: true, note, issue}`：標題、label、描述 (只在第一頁)、公開留言、`note_count`、`next_offset` | 670 秒 |
 | | `iid`；`offset`：選用，留言起點 | 只限範圍內；機密 Issue 拒絕，internal note 不回傳 | |
-| `read_reports` | `id`：MR 任務；`offset`：選用，失敗測試的起點 | `{untrusted: true, note, reports}`：最新 pipeline 的狀態、coverage、各 suite 的數字 (只在第一頁)、`failure_count`、失敗的測試、`next_offset` | 600 秒 |
+| `read_reports` | `id`：MR 任務；`offset`：選用，失敗測試的起點 | `{untrusted: true, note, reports}`：最新 pipeline 的狀態、coverage、各 suite 的數字 (只在第一頁)、`failure_count`、失敗的測試、`next_offset` | 670 秒 |
 | | | 沒有 pipeline 時 `pipeline: null` | |
-| `search_code` | `project`：id 或 `group/project`，1..=255 | `{untrusted: true, note, search}`：最多 50 筆 `path`、`line`、`data`，分頁 (`next_offset`) | 600 秒 |
+| `search_code` | `project`：id 或 `group/project`，1..=255 | `{untrusted: true, note, search}`：最多 50 筆 `path`、`line`、`data`，分頁 (`next_offset`) | 670 秒 |
 | | `query`：2..=200 字元，不可有控制字元；`offset`：選用 | 只限範圍內，搜尋預設分支 | |
-| `list_projects` | `search`：選用，1..=100 字元，不可有控制字元；`page`：選用，1..=50 | `{untrusted: true, note, list}`：`items`、`page`、`next_page`；只有範圍內的專案 | 600 秒 |
-| `list_mrs`、`list_issues` | `project`：id 或 `group/project`，1..=255 | 同上；`list_issues` 不含機密 Issue | 600 秒 |
+| `list_projects` | `search`：選用，1..=100 字元，不可有控制字元；`page`：選用，1..=50 | `{untrusted: true, note, list}`：`items`、`page`、`next_page`；只有範圍內的專案 | 670 秒 |
+| `list_mrs`、`list_issues` | `project`：id 或 `group/project`，1..=255 | 同上；`list_issues` 不含機密 Issue | 670 秒 |
 | | `state`、`author`、`reviewer` (只限 MR)、`assignee` (只限 Issue)：選用，1..=255 | 需要對應的 `allow.review_mr` 或 `allow.process_issue` | |
 | | `labels`：選用，1..=10 個；`search`、`page` 同上 | | |
-| `list_branches` | `project`；`search`、`page` 同上 | 同上；每筆含 `protected` (讀不到時視為 `true`) | 600 秒 |
-| `list_pipelines` | `project`；`ref`、`status`：選用，1..=255；`page` 同上 | 同上 | 600 秒 |
+| `list_branches` | `project`；`search`、`page` 同上 | 同上；每筆含 `protected` (讀不到時視為 `true`) | 670 秒 |
+| `list_pipelines` | `project`；`ref`、`status`：選用，1..=255；`page` 同上 | 同上 | 670 秒 |
 | `comment_on` | `project`：id 或 `group/project`；`kind`：`mr`、`issue`；`iid` | 對範圍內任一 MR、Issue 留言 (不需 claim)，清洗同 `comment` | 130 秒 |
 | | `body`：1..=64 KiB | `gitlab.comment_any`：`deny` 時為錯誤、`ask` 時回傳 `pending_approval` (清洗後超過 1500 字元為錯誤，使用者核准時看得到整則)、`allow` 直接發出 | |
 | | `approval_id`：選用 | 核准綁定 agent、專案、iid 與清洗後的內容 | |
@@ -145,7 +145,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `request_human_takeover` | `id`：自己 claim 中的任務 | 任務標為 `failed`，結果為 `needs a human: <reason>`| |
 | | `reason`：1..=1000 字元 | | |
 | `list_agents` | 無 | `[{name, environment, claimed_tasks, sessions: [{session, kind, task}]}]` | |
-| `transfer_task` | `id` | `{id, claimed_by}` | 60 秒 |
+| `transfer_task` | `id` | `{id, claimed_by}` | 130 秒 |
 | | `to`：agent 名稱 | 對方沒有執行中的 session 且規則不符時，回傳 `pending_approval` | |
 | `request_forward` | `port`：1024..=65535 | `status: forwarded`：這個 Environment 已轉送 | |
 | | `reason`：1..=1000 字元 | 或 `pending_approval` | |
