@@ -364,13 +364,30 @@ pub fn repo_target(root: &Path, agent: &str, rel: &str) -> Result<RepoTarget, St
     })
 }
 
+/// 複製中的暫存名稱 (與 `name` 同一層；同一個 `name` 固定，下次交付時清掉中斷留下的)
+fn partial_name(name: &str) -> String {
+    format!(".uran-partial-{}", &crate::push::sha_hex(name.as_bytes())[..32])
+}
+
 /// 把 `src` (oberon 私有) 複製到 `parent` 底下的 `name` (workspace，必須尚不存在)：每個目錄都以 fd 開啟
-/// ([`Dir`])，不跟隨 symlink、不覆寫既有檔案。中途失敗時移除這次建立的 `name` (不留下不完整的 repo)。
+/// ([`Dir`])，不跟隨 symlink、不覆寫既有檔案。先複製到 [`partial_name`]，完成後才改名：
+/// 失敗或途中被強制結束時，`name` 不會是不完整的 repo (之後會被當成已存在而不重建)。
 pub fn copy_tree(src: &Path, parent: &Dir, name: &str) -> Result<(), String> {
-    let dst = parent.create_sub(name)?;
-    let res = copy_entries(src, &dst);
+    if parent.entry(name)?.is_some() {
+        return Err(format!("{}: File exists", parent.path().join(name).display()));
+    }
+    copy_over_empty(src, parent, name)
+}
+
+/// 同 [`copy_tree`]，但 `name` 可以是空目錄 (checkout 留下的 submodule 位置)：改名時才取代，失敗時原樣留著
+fn copy_over_empty(src: &Path, parent: &Dir, name: &str) -> Result<(), String> {
+    let partial = partial_name(name);
+    // 只移除這個名稱本身 (不跟隨 symlink)；不是目錄時由下面的建立回報
+    parent.remove_tree(&partial);
+    let dst = parent.create_sub(&partial)?.shown_as(name);
+    let res = copy_entries(src, &dst).and_then(|()| parent.rename_dir(partial.as_str(), name));
     if res.is_err() {
-        parent.remove_tree(name);
+        parent.remove_tree(&partial);
     }
     res
 }
@@ -959,6 +976,7 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
                 expected: sha,
                 branch: mr.target_branch.clone(),
                 diff_stat: true,
+                placeholder: false,
                 // 讀不到或超過上限時不刪 (只是留著舊的 ref)
                 open_mrs: gl.open_mr_iids(project.id).await.ok().flatten(),
             };
@@ -1010,6 +1028,8 @@ pub(crate) struct Target {
     pub(crate) expected: String,
     pub(crate) branch: String,
     pub(crate) diff_stat: bool,
+    /// 目的地是 checkout 留下的空目錄 (submodule)：視為不存在，交付完成才取代
+    pub(crate) placeholder: bool,
     /// MR 的 checkout：開啟中的 MR (完整清單時)；mirror 中其他 MR 的 head ref 刪除
     pub(crate) open_mrs: Option<Vec<u64>>,
 }
@@ -1117,7 +1137,9 @@ pub(crate) async fn deliver(
 ) -> Result<Delivered, String> {
     let git = env.git;
     // 上層在這裡以 fd 開啟並持有：fetch 期間 agent 把上層換成 symlink，之後的寫入仍落在原本的目錄
-    let dest = repo_target(env.root, agent, rel)?;
+    let mut dest = repo_target(env.root, agent, rel)?;
+    dest.exists &= !t.placeholder;
+    let dest = dest;
     if dest.exists {
         existing_repo(&dest.path, env.mirrors, project.id, &cfg.keep_repo_claude)?;
     }
@@ -1251,7 +1273,8 @@ pub(crate) async fn deliver(
             return Err("checkout did not reach the expected commit".to_string());
         }
         strip_claude_files(&staged, &cfg.keep_repo_claude)?;
-        copy_tree(&staged, &dest.parent, &dest.name).map_err(|e| shown(env.root, e))
+        let copy = if t.placeholder { copy_over_empty } else { copy_tree };
+        copy(&staged, &dest.parent, &dest.name).map_err(|e| shown(env.root, e))
     }
     .await;
     let _ = std::fs::remove_dir_all(&work);
@@ -1487,6 +1510,7 @@ pub async fn clone_project(gl: &GitLab, cfg: &Init, env: &Env<'_>, t: &CloneRequ
         expected: sha,
         branch: branch.clone(),
         diff_stat: false,
+        placeholder: false,
         open_mrs: None,
     };
     let d = deliver(cfg, env, &project, t.agent, t.repo, &target).await?;
@@ -1932,6 +1956,31 @@ mod tests {
         assert_eq!(twin(&names, "README"), None);
     }
 
+    /// 複製期間 (隨時可能被強制結束)：正式名稱還不存在，不會被當成已交付的 repo
+    #[cfg(unix)]
+    #[test]
+    fn the_final_name_appears_only_when_complete() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(src.join(".git")).unwrap();
+        std::fs::write(src.join(".git/config"), "c").unwrap();
+        let large = src.join(".git/large");
+        std::fs::write(&large, vec![b'x'; 64 * 1024 * 1024]).unwrap();
+        std::fs::write(src.join("z-last"), "z").unwrap();
+        let base = Dir::open(tmp.path()).unwrap();
+        let dst = tmp.path().join("dst");
+        std::thread::scope(|s| {
+            let copy = s.spawn(|| copy_tree(&src, &base, "dst"));
+            while !copy.is_finished() {
+                if dst.exists() {
+                    assert!(dst.join("z-last").exists(), "a partial repository is visible");
+                }
+            }
+            copy.join().unwrap().unwrap();
+        });
+        assert!(dst.join("z-last").exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn copy_never_follows_or_overwrites() {
@@ -1958,6 +2007,30 @@ mod tests {
         std::os::unix::fs::symlink(&outside, tmp.path().join("link")).unwrap();
         assert!(copy_tree(&src, &base, "link").is_err());
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        // 途中被強制結束留下的暫存目錄 (含 agent 放的 symlink)：下次清掉，`name` 始終不是半成品
+        let partial_dir = tmp.path().join(partial_name("again"));
+        std::fs::create_dir_all(partial_dir.join("old")).unwrap();
+        copy_tree(&src, &base, "again").unwrap();
+        assert!(!partial_dir.exists() && !tmp.path().join("again/old").exists());
+        std::fs::write(outside.join("keep"), "k").unwrap();
+        std::os::unix::fs::symlink(&outside, tmp.path().join(partial_name("more"))).unwrap();
+        copy_tree(&src, &base, "more").unwrap();
+        assert!(tmp.path().join("more/b").exists() && outside.join("keep").exists());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
+        // 空目錄 (submodule 的位置)：只有 copy_over_empty 取代；期間放進檔案或換成 symlink 時失敗、不覆寫
+        for d in ["empty", "used"] {
+            std::fs::create_dir(tmp.path().join(d)).unwrap();
+        }
+        assert!(copy_tree(&src, &base, "empty").is_err());
+        copy_over_empty(&src, &base, "empty").unwrap();
+        assert!(tmp.path().join("empty/sub/a.sh").exists());
+        std::fs::write(tmp.path().join("used/mine"), "m").unwrap();
+        for d in ["used", "link"] {
+            assert!(copy_over_empty(&src, &base, d).is_err(), "{d}");
+            assert!(!tmp.path().join(partial_name(d)).exists());
+        }
+        assert_eq!(std::fs::read_dir(tmp.path().join("used")).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
         // 中途失敗 (讀不到來源)：這次建立的目的地整個移除
         let broken = tmp.path().join("broken");
         std::fs::create_dir_all(broken.join("a")).unwrap();

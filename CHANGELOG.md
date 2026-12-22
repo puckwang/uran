@@ -245,6 +245,7 @@
 - 在終端機輸入 registry 憑證時，不再擋住 WebUI 存檔與其他 uran 指令
 - 第一次查 CPU 數失敗後，系統頁與趨勢的 CPU 用量不再一直空白
 - 有 Environment 沒有回應時，轉送頁仍列出其他 Environment 的 port
+- GitLab：checkout 途中 oberon 被停止時，不再留下看似完整、實際缺檔的 repo；submodule 取得失敗時留下空目錄，`git add -A` 不再把它從 repo 刪除
 
 ## [0.5.0] - 2026-12-22
 

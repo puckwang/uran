@@ -106,7 +106,7 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - agent 的 `git fetch origin` 經 `git-remote-uran` 先以 `fetch_repo` 更新 mirror；`clone` 的權限不是允許時只讀目前的 mirror
     - 從 mirror fetch、sparse-checkout，以 detached checkout 目標 commit
     - `origin/HEAD` 指向目標分支
-    - 再複製到目的地
+    - 再複製到目的地同一層的 `.uran-partial-<雜湊>`，完成後才改名：途中被強制結束不會留下像是完整的 repo，殘留的暫存目錄在下次交付同一個路徑時刪除
     - 上層的 fd 在 fetch 前開啟並持有
     - 每個目錄 `mkdir` 後以 fd 開啟，每個檔案 `O_CREAT|O_EXCL`
     - 不覆寫既有的、不跟隨 symlink
@@ -248,6 +248,7 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 | 重試後的 404 | 送出 draft 在 429 之後、其他寫入在 5xx 之後重試得到 404：可能已處理，錯誤標示 `may have been applied`；刪除 draft 時視為已刪除 |
 | 等待 | 依 `Retry-After` (秒)，沒有時 1、2 秒；最多重試 2 次、合計 5 秒 |
 | 總期限 | 寫入的控制請求 (`comment`、`review`、`draft_publish` 等) 內所有 API 呼叫的請求 (每次最多 30 秒) 與等待合計 45 秒，其他的每次呼叫 45 秒；小於 core 的留言逾時 60 秒 |
+| 回應大小 | 一個 JSON 回應最多 64 MiB，超過時錯誤 |
 | | 期限到時中止請求、不再重試：core 放棄等待後，oberon 不會再送出 |
 | 超過上限 | 錯誤訊息標示 `retryable` 與 `Retry-After` |
 | 確定沒送出 | 錯誤以 `not sent: ` 開頭：429、送出前期限已到、連線沒建立 (connection refused 等)、讀取 (GET、HEAD) 的失敗；寫入在 5xx 後重試過的不算 |
@@ -290,7 +291,7 @@ github.com ◀─ egress-github (只放行 github.com) ◀─ oberon-github ─�
 - **分支名稱**：只處理 ASCII 英數與 `-_./` 的名稱 (`valid_branch`)：預設分支、MR 的目標分支、要 push 的分支是其他名稱 (例如含 `+`、`#`、`@` 或中文) 時拒絕，錯誤附上名稱
 - **檔名**：checkout 的檔名必須是 UTF-8，錯誤附上跳脫後的路徑
 - **不分大小寫的主機檔案系統** (macOS 預設)：只差大小寫的分支或檔案不能 checkout、clone，錯誤列出名稱
-- **submodule**：只取分支可達的 commit，只有 tag 可達的略過
+- **submodule**：只取分支可達的 commit，只有 tag 可達的略過 (留下空目錄，git 不視為刪除)
 - **checkout 的時間**：fetch 與 checkout 工作目錄合計約 540 秒 (工作目錄至少 60 秒)
 - **merge commit 的掃描**：差異以第一個 parent 為準，把預設分支併入舊的分支時，併入的內容也算這次的變更：其中有 key 形狀或 LFS 原始檔時擋下，改用 rebase
 - **push 時 agent repo 的路徑競態**：fetch 前後都檢查，但 agent 可在 fetch 期間換掉再換回
