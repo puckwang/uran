@@ -251,6 +251,7 @@
 - 套件 proxy (portia)：一個慢的 registry 或一個 Environment 不再能佔滿名額或記憶體而卡住其他 Environment 的安裝；連線數、逾時與容器記憶體 (4 GB) 都有上限
 - 私有 registry 把 `.tgz` 標成 `Content-Encoding: gzip` 時，套件檔不再被解壓而使 integrity 不符
 - miranda：有等待中的核准時 `uran down` 與重建不再等到強制終止；連線數與記憶體 (1 GB) 有上限，core 停住時 tool 會逾時而不是一直等
+- WebUI：寫入逾時但之後完成時，畫面在完成時立即更新，不再等到下一次定時更新；總覽讀取變慢時，核准與取消任務不再跟著變慢
 
 ## [0.5.0] - 2026-12-22
 

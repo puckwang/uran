@@ -3539,6 +3539,90 @@ async fn slow_ops_never_take_every_slot() {
     }
 }
 
+/// 總覽還在等 core 時，寫入照常立即回應；讀取期間有寫入的總覽不存入快取
+#[tokio::test]
+async fn a_slow_overview_does_not_hold_back_writes() {
+    let (addr, mut core, _dir) = start_manual().await;
+    let l = login(addr).await;
+    let h = l.get();
+    let overview = tokio::spawn(async move { send(addr, "GET", "/api/overview", &h, "").await });
+    let mut reads = Vec::new();
+    while reads.len() < 4 {
+        reads.push(core.next(Duration::from_secs(2)).await.expect("overview reads"));
+    }
+    let h = l.post();
+    let write = tokio::spawn(async move { send(addr, "POST", "/api/tasks/7/cancel", &h, "").await });
+    let req = core.next(Duration::from_secs(2)).await.unwrap();
+    assert_eq!(req["op"], "tasks.cancel");
+    core.reply(&req, json!({}));
+    let r = tokio::time::timeout(Duration::from_millis(500), write)
+        .await
+        .expect("the write waits for the overview");
+    assert_eq!(r.unwrap().status, 200);
+    let answer = default_answer();
+    for r in &reads {
+        core.reply(r, answer(r).unwrap()["result"].clone());
+    }
+    assert_eq!(overview.await.unwrap().status, 200);
+    // 寫入前開始讀的結果沒有存入快取：重新讀取
+    let h = l.get();
+    let _again = tokio::spawn(async move { send(addr, "GET", "/api/overview", &h, "").await });
+    assert!(
+        core.next(Duration::from_secs(2)).await.is_some(),
+        "a stale overview was cached"
+    );
+}
+
+/// core 沒有回應時，同時等待的總覽共用一次失敗，不依序各等一次
+#[tokio::test]
+async fn waiting_overviews_share_a_failure() {
+    let (addr, mut core, _dir) = start_manual().await;
+    let l = login(addr).await;
+    let mut all = Vec::new();
+    for _ in 0..3 {
+        let h = l.get();
+        all.push(tokio::spawn(
+            async move { send(addr, "GET", "/api/overview", &h, "").await },
+        ));
+    }
+    for t in all {
+        assert_eq!(t.await.unwrap().status, 504);
+    }
+    let mut ops = 0;
+    while core.next(Duration::from_millis(100)).await.is_some() {
+        ops += 1;
+    }
+    assert_eq!(ops, 4, "core was asked once");
+}
+
+/// 寫入在 titania 逾時 (504) 之後 core 才完成：即時更新的資料在回覆到達時立即重取
+#[tokio::test]
+async fn a_late_write_refreshes_the_streams() {
+    let (addr, mut core, _dir) = start_manual().await;
+    let l = login(addr).await;
+    let _sse = open_sse(addr, &l.post(), &topics(&["/api/gitlab/mine?tab=review"])).await;
+    let first = core.next(Duration::from_secs(2)).await.unwrap();
+    assert_eq!(first["op"], "gitlab.mine");
+    core.reply(&first, json!({"items": []}));
+    let h = l.post();
+    let write = tokio::spawn(async move { send(addr, "POST", "/api/tasks/7/cancel", &h, "").await });
+    let req = core.next(Duration::from_secs(2)).await.unwrap();
+    assert_eq!(req["op"], "tasks.cancel");
+    assert_eq!(write.await.unwrap().status, 504);
+    // 逾時當下重取一次
+    let again = core.next(Duration::from_secs(2)).await.expect("refetch on timeout");
+    assert_eq!(again["op"], "gitlab.mine");
+    core.reply(&again, json!({"items": []}));
+    assert!(core.next(Duration::from_millis(300)).await.is_none());
+    // core 晚完成：再重取
+    core.reply(&req, json!({}));
+    let late = core
+        .next(Duration::from_secs(2))
+        .await
+        .expect("refetch on the late reply");
+    assert_eq!(late["op"], "gitlab.mine");
+}
+
 /// SSE 的串流 (一條連線，讀到結束或逾時)
 struct Sse {
     s: tokio_rustls::client::TlsStream<TcpStream>,

@@ -77,7 +77,9 @@ pub struct App {
     backoff: Mutex<Backoff>,
     /// 登入一次只驗證一個 (argon2 很耗資源；也讓退避計數精確)
     login: tokio::sync::Semaphore,
-    overview: tokio::sync::Mutex<Option<(Instant, Overview)>>,
+    overview: Mutex<OverviewCache>,
+    /// 一次只有一個總覽在讀 core；寫入不等它
+    overview_read: tokio::sync::Mutex<()>,
     csp: Mutex<(Instant, u32)>,
     /// 最近記過的查看 (`路徑?正規化的查詢字串` → 時間)
     views: Mutex<HashMap<String, Instant>>,
@@ -88,18 +90,34 @@ pub struct App {
 
 impl App {
     pub fn new(core: Arc<Core>, site: Site) -> Arc<Self> {
-        Arc::new(Self {
+        let app = Arc::new(Self {
             core: core.clone(),
             site,
             sessions: Mutex::new(Sessions::new()),
             backoff: Mutex::new(Backoff::default()),
             login: tokio::sync::Semaphore::new(1),
-            overview: tokio::sync::Mutex::new(None),
+            overview: Mutex::default(),
+            overview_read: tokio::sync::Mutex::new(()),
             csp: Mutex::new((Instant::now(), 0)),
             views: Mutex::new(HashMap::new()),
-            events: WebEvents::new(core),
+            events: WebEvents::new(core.clone()),
             hub: Hub::default(),
-        })
+        });
+        let weak = Arc::downgrade(&app);
+        core.on_late_write(move || {
+            if let Some(app) = weak.upgrade() {
+                app.invalidate_overview();
+                app.hub.poke();
+            }
+        });
+        app
+    }
+
+    /// 寫入後總覽要立即反映：清除快取，正在讀的那一次也不存入快取。不等進行中的讀取
+    fn invalidate_overview(&self) {
+        let mut c = lock(&self.overview);
+        c.generation += 1;
+        c.data = None;
     }
 
     pub fn cookie_name(&self) -> String {
@@ -148,6 +166,15 @@ struct SessionOut<'a> {
 struct AuditOut {
     entries: Vec<AuditEntry>,
     total: u64,
+}
+
+#[derive(Default)]
+struct OverviewCache {
+    /// 每次寫入加 1：讀取期間有寫入時，讀到的可能是寫入前的資料，不存
+    generation: u64,
+    data: Option<(Instant, Overview)>,
+    /// 最近一次失敗的完成時間：排隊等它的讀取共用結果，不再各等一次
+    failed: Option<(Instant, CallError)>,
 }
 
 #[derive(Clone, Serialize)]
@@ -565,8 +592,8 @@ async fn dispatch(app: &Arc<App>, req: Request<Body>, nonce: &str) -> Response<B
             if view && res.status().is_success() {
                 record_view(app, &user, path, route, &query);
             }
-            // 寫入成功：即時更新的 topic 立即重取
-            if route.changes_data() && res.status().is_success() {
+            // 寫入成功：即時更新的 topic 立即重取。逾時的可能已完成，也重取一次 (core 晚到的回覆另外再觸發)
+            if route.changes_data() && (res.status().is_success() || res.status() == StatusCode::GATEWAY_TIMEOUT) {
                 app.hub.poke();
             }
             res
@@ -686,7 +713,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         ($op:expr) => {{
             let r = core.call_raw(user, $op).await;
             // 寫入後總覽要立即反映
-            *app.overview.lock().await = None;
+            app.invalidate_overview();
             match r {
                 Ok(_) => ok(),
                 Err(e) => core_error(e),
@@ -752,7 +779,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 body: try_parse!(TaskBody::parse(&raw.body)),
             };
             let r = core.call::<Created>(user, Op::TasksAdd(args)).await;
-            *app.overview.lock().await = None;
+            app.invalidate_overview();
             match r {
                 Ok(c) => json_response(StatusCode::OK, &c),
                 Err(e) => core_error(e),
@@ -787,7 +814,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 .call::<uran_web_proto::admin::DecideResult>(user, Op::ApprovalsDecide(Decide { id, approve, text }))
                 .await;
             // 決定後總覽要立即反映；失敗時也清 (可能已經處理)
-            *app.overview.lock().await = None;
+            app.invalidate_overview();
             match r {
                 Ok(mut v) => {
                     v.applied = v.applied.map(|a| core_message(&a));
@@ -872,7 +899,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::ConfigSave => {
             let set = try_parse!(config_set(body));
             let r = core.call::<ConfigSaved>(user, Op::ConfigSet(set)).await;
-            *app.overview.lock().await = None;
+            app.invalidate_overview();
             match r {
                 Ok(v) => json_response(
                     StatusCode::OK,
@@ -908,7 +935,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                     }),
                 )
                 .await;
-            *app.overview.lock().await = None;
+            app.invalidate_overview();
             match r {
                 Ok(v) => json_response(StatusCode::OK, &v),
                 Err(e) => core_error(e),
@@ -931,7 +958,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::AgentFile => {
             let args: ag::AgentFile = try_parse!(structure(body));
             let r = core.call::<ag::AgentFileSaved>(user, Op::AgentsFile(args)).await;
-            *app.overview.lock().await = None;
+            app.invalidate_overview();
             match r {
                 Ok(v) => json_response(StatusCode::OK, &v),
                 Err(e) => core_error(e),
@@ -946,7 +973,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::TaskMr => {
             let args: ag::TaskMr = try_parse!(structure(body));
             let r = core.call::<Created>(user, Op::TasksMr(args)).await;
-            *app.overview.lock().await = None;
+            app.invalidate_overview();
             match r {
                 Ok(c) => json_response(StatusCode::OK, &c),
                 Err(e) => core_error(e),
@@ -955,7 +982,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::TaskDispatch => {
             let args: ag::TaskDispatch = try_parse!(structure(body));
             let r = core.call::<ag::Dispatched>(user, Op::TasksDispatch(args)).await;
-            *app.overview.lock().await = None;
+            app.invalidate_overview();
             match r {
                 Ok(d) => json_response(StatusCode::OK, &d),
                 Err(e) => core_error(e),
@@ -1171,7 +1198,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::GitLabUpdate => {
             let args: gl::GitLabUpdate = try_parse!(structure(body));
             let r = core.call::<gv::Updated>(user, Op::GitLabUpdate(args)).await;
-            *app.overview.lock().await = None;
+            app.invalidate_overview();
             match r {
                 Ok(v) => json_response(StatusCode::OK, &v),
                 Err(e) => core_error(e),
@@ -1194,7 +1221,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::ChatsStart => {
             let args: chats::ChatStart = try_parse!(structure(body));
             let r = core.call::<chats::ChatStarted>(user, Op::ChatsStart(args)).await;
-            *app.overview.lock().await = None;
+            app.invalidate_overview();
             match r {
                 Ok(v) => json_response(StatusCode::OK, &v),
                 Err(e) => core_error(e),
@@ -1609,12 +1636,30 @@ async fn login(app: &App, cfg: &Config, headers: &axum::http::HeaderMap, body: &
 }
 
 async fn overview(app: &App, user: &Username) -> Response<Body> {
-    let mut cache = app.overview.lock().await;
-    if let Some((at, v)) = cache.as_ref()
-        && at.elapsed() < OVERVIEW_TTL
-    {
-        return json_response(StatusCode::OK, v);
+    let cached = || {
+        lock(&app.overview)
+            .data
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < OVERVIEW_TTL)
+            .map(|(_, v)| json_response(StatusCode::OK, v))
+    };
+    if let Some(res) = cached() {
+        return res;
     }
+    let asked = Instant::now();
+    let _reading = app.overview_read.lock().await;
+    if let Some(res) = cached() {
+        return res;
+    }
+    let generation = {
+        let c = lock(&app.overview);
+        if let Some((at, e)) = &c.failed
+            && *at >= asked
+        {
+            return core_error(e.clone());
+        }
+        c.generation
+    };
     let core = &app.core;
     let audit = AuditQuery {
         source: AuditSource::Host,
@@ -1645,9 +1690,16 @@ async fn overview(app: &App, user: &Username) -> Response<Body> {
                 events: audit.entries,
             }
         }
-        (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => return core_error(e),
+        (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => {
+            lock(&app.overview).failed = Some((Instant::now(), e.clone()));
+            return core_error(e);
+        }
     };
-    *cache = Some((Instant::now(), v.clone()));
+    let mut c = lock(&app.overview);
+    if c.generation == generation {
+        c.data = Some((Instant::now(), v.clone()));
+    }
+    drop(c);
     json_response(StatusCode::OK, &v)
 }
 
