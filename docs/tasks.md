@@ -162,6 +162,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 不受信任的任務不自動開始：開始前檢查，移出佇列
     - 任務被保留 (`held`，例如還在確認範圍與信任) 時留在佇列；Agent 或使用者不存在、任務已不是等待這個 Agent、不能從 WebUI 開始時移出佇列，任務事件記原因
     - 暫時的失敗 (oberon 未連線、容器啟動失敗、API key 還沒載入) 留在佇列，任務事件記一次，60 秒後再試；連續 30 次才移出
+    - 同一個 Agent 連續 2 次在 5 分鐘內以錯誤結束 (配額用完、API 過載等) 時，暫停它的佇列 15 分鐘並通知你；之後每再失敗一次加倍，最多 2 小時
 - **daemon**：`uran start` 在背景啟動，`uran stop`、`uran down` 停止
     - log 在 `state/daemon.log`，見 [cli/README.md](cli/README.md#uran-logs)
     - 每分鐘停止閒置的 Environment 容器

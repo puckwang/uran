@@ -439,6 +439,7 @@ fn launch(
             let why = format!("could not start the agent: {}", e.0);
             fail(&why);
             let _ = s.auto_run_end(run_id, &format!("failed: {why}"));
+            notify_pause(s, name);
             Err(why)
         }
     }
@@ -462,6 +463,64 @@ const DISPATCH_RETRY: Duration = Duration::from_secs(60);
 /// 暫時的失敗連續幾次後放棄 (約 30 分鐘)
 const DISPATCH_TRIES: u32 = 30;
 
+/// 任務回合在這個時間內就以錯誤結束算「很快失敗」(配額用完、API 過載、登入失效、容器設定錯誤)
+const QUICK_FAIL_MS: i64 = 5 * 60_000;
+/// 同一個 Agent 連續幾次很快失敗後暫停它的批次分派
+const PAUSE_AFTER: u32 = 2;
+/// 第一次暫停多久；之後每再失敗一次加倍，最多 [`PAUSE_MAX_MS`]
+const PAUSE_MS: i64 = 15 * 60_000;
+const PAUSE_MAX_MS: i64 = 2 * 3_600_000;
+
+/// Agent 的批次分派暫停到什麼時候 (ms)：最近的執行 (新的在前) 連續很快失敗時。
+/// 只看 uran 記的失敗原因：agent 自己完成 (含標為 failed)、你停止的不算
+fn paused_until(runs: &[crate::tasks::AutoRun], agent: &str) -> Option<i64> {
+    let quick = |r: &&crate::tasks::AutoRun| {
+        r.ended_ms.is_some_and(|e| e - r.started_ms < QUICK_FAIL_MS)
+            && r.result.as_deref().is_some_and(|x| {
+                [
+                    "failed: task: the agent reported an error",
+                    "failed: task: the agent exited",
+                    "failed: could not start the agent",
+                ]
+                .iter()
+                .any(|p| x.starts_with(p))
+            })
+    };
+    let failed: Vec<i64> = runs
+        .iter()
+        .filter(|r| r.agent == agent && r.ended_ms.is_some())
+        .take_while(quick)
+        .filter_map(|r| r.ended_ms)
+        .collect();
+    let more = u32::try_from(failed.len())
+        .unwrap_or(u32::MAX)
+        .checked_sub(PAUSE_AFTER)?;
+    Some(failed.iter().max()? + (PAUSE_MS << more.min(8)).min(PAUSE_MAX_MS))
+}
+
+/// 任務回合失敗後：Agent 的批次分派因此暫停、佇列裡還有它的任務時通知你
+pub(super) fn notify_pause(s: &Store, agent: &str) {
+    let now = crate::time::now_ms();
+    let Some(until) = s
+        .auto_runs(false, 1000)
+        .ok()
+        .and_then(|r| paused_until(&r, agent))
+        .filter(|u| *u > now)
+    else {
+        return;
+    };
+    let waiting = s
+        .dispatch_list()
+        .map_or(0, |q| q.iter().filter(|x| x.1 == agent).count());
+    if waiting > 0 {
+        let text = format!(
+            "{agent}: its task turns keep failing right away, so {waiting} dispatched task(s) wait until {} (see the last failed task for the reason)",
+            crate::time::Clock::now().at(until)
+        );
+        let _ = s.notice_replace_unseen(agent, "dispatch", &text);
+    }
+}
+
 /// 任務 → (連續失敗次數, 下次再試的時間)
 type DispatchRetry = std::collections::HashMap<i64, (u32, std::time::Instant)>;
 
@@ -470,7 +529,8 @@ static START: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// 批次分派的佇列 (`docs/tasks.md`「批次分派」)：依加入的順序，Agent 有空位時開始。
 /// 不再成立的 (Agent、使用者、任務不存在，任務不再等這個 Agent、不受信任、不能從 WebUI 開始) 移出佇列並記在任務事件；
-/// 暫時的失敗留在佇列，[`DISPATCH_RETRY`] 後再試，連續 [`DISPATCH_TRIES`] 次才移出
+/// 暫時的失敗留在佇列，[`DISPATCH_RETRY`] 後再試，連續 [`DISPATCH_TRIES`] 次才移出。
+/// Agent 的回合連續很快失敗時整個佇列暫停 ([`paused_until`])，不把佇列中的任務接連標為 failed
 pub(super) fn dispatch_tick(ctx: &Context, s: &Store, retry: &mut DispatchRetry) {
     let Ok(queue) = s.dispatch_list() else { return };
     retry.retain(|id, _| queue.iter().any(|q| q.0 == *id));
@@ -478,6 +538,7 @@ pub(super) fn dispatch_tick(ctx: &Context, s: &Store, retry: &mut DispatchRetry)
         return;
     }
     let Ok(cfg) = load_cfg(ctx) else { return };
+    let Ok(mut runs) = s.auto_runs(false, 1000) else { return };
     let now = std::time::Instant::now();
     for (task_id, name, actor) in queue {
         let drop_with = |why: &str| {
@@ -495,6 +556,9 @@ pub(super) fn dispatch_tick(ctx: &Context, s: &Store, retry: &mut DispatchRetry)
             drop_with("the agent or the user no longer exists");
             continue;
         };
+        if paused_until(&runs, &name).is_some_and(|u| u > crate::time::now_ms()) {
+            continue;
+        }
         if s.runs_open(&name).is_ok_and(|n| n >= usize::from(a.parallel)) {
             continue;
         }
@@ -556,6 +620,7 @@ pub(super) fn dispatch_tick(ctx: &Context, s: &Store, retry: &mut DispatchRetry)
         }
         if let Err(e) = launch(ctx, &cfg, s, &user, &name, &t, None, false) {
             let _ = s.event(task_id, "uran", &format!("dispatch: {e}"));
+            runs = s.auto_runs(false, 1000).unwrap_or(runs);
         }
     }
 }
@@ -1938,5 +2003,84 @@ mod tests {
         assert_eq!(s.chat(&id).unwrap().unwrap().turn, 0);
         let notes = s.wakes_pending(&lead).unwrap();
         assert!(notes.iter().any(|n| n.1.contains("was cancelled")), "{notes:?}");
+    }
+
+    /// 暫停的時間：連續 2 次很快失敗起 15 分鐘，之後每次加倍，最多 2 小時；中間有成功、久才失敗、
+    /// agent 自己標為失敗、使用者停止的都不算
+    #[test]
+    fn quick_failures_pause_the_queue() {
+        const MIN: i64 = 60_000;
+        let run = |agent: &str, end: i64, took: i64, result: &str| crate::tasks::AutoRun {
+            run_id: 0,
+            agent: agent.into(),
+            task_id: 1,
+            session: String::new(),
+            slot: 1,
+            started_ms: end - took,
+            ended_ms: Some(end),
+            result: Some(result.into()),
+            by_user: true,
+        };
+        let bad = "failed: task: the agent reported an error: usage limit without completing the task";
+        let n = |k: i64| {
+            (0..k)
+                .map(|i| run("main", 1000 * MIN - i, MIN, bad))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(paused_until(&n(0), "main"), None);
+        assert_eq!(paused_until(&n(1), "main"), None);
+        for (k, minutes) in [(2, 15), (3, 30), (4, 60), (5, 120), (6, 120), (100, 120)] {
+            assert_eq!(paused_until(&n(k), "main"), Some((1000 + minutes) * MIN), "{k}");
+        }
+        assert_eq!(paused_until(&n(3), "other"), None);
+        for ok in [
+            run("main", 999 * MIN, MIN, "done: ok"),
+            run("main", 999 * MIN, 5 * MIN, bad),
+            run("main", 999 * MIN, MIN, "failed: cannot reproduce"),
+            run(
+                "main",
+                999 * MIN,
+                MIN,
+                "failed: task: stopped by the user without completing the task",
+            ),
+        ] {
+            let mut r = n(1);
+            r.push(ok);
+            r.extend(n(3));
+            assert_eq!(paused_until(&r, "main"), None);
+        }
+        // 別的 Agent 的紀錄不影響
+        let mut r = n(1);
+        r.push(run("other", 999 * MIN, MIN, "done: ok"));
+        r.extend(n(1));
+        assert!(paused_until(&r, "main").is_some());
+    }
+
+    /// 連續很快失敗後：佇列中的任務留著、不嘗試開始，並通知你
+    #[test]
+    fn a_failing_agent_keeps_its_dispatch_queue() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let id = s.add("t", "", "user").unwrap();
+        s.assign(id, Some("main"), "test").unwrap();
+        s.dispatch_add(id, "main", "uran").unwrap();
+        for i in 0..3 {
+            let run = s.auto_run_start_by("main", 100 + i, "sid", true).unwrap();
+            s.auto_run_end(run, "failed: task: the agent reported an error: usage limit reached")
+                .unwrap();
+            notify_pause(&s, "main");
+        }
+        let mut retry = DispatchRetry::new();
+        dispatch_tick(&c, &s, &mut retry);
+        assert!(retry.is_empty(), "not even tried");
+        assert_eq!(s.dispatch_list().unwrap().len(), 1);
+        assert_eq!(s.get(id).unwrap().unwrap().status, Status::Queued);
+        let notes = s.notices(10).unwrap();
+        let text = "1 dispatched task(s) wait until";
+        assert!(notes[0].kind == "dispatch" && notes[0].text.contains(text), "{notes:?}");
+        // 佇列空的：不通知
+        s.dispatch_remove(id).unwrap();
+        notify_pause(&s, "main");
+        assert_eq!(s.notices(10).unwrap().len(), notes.len());
     }
 }

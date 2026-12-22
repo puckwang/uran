@@ -216,6 +216,7 @@ impl Runner {
                 }
             };
             let _ = store.auto_run_end(run.run_id, &result);
+            super::web_chats::notify_pause(store, &run.agent);
             log_line(&format!("[{} #{}] finished: {result}", run.agent, run.task));
             dlog!(
                 "task: {} finished task {} ({})",
