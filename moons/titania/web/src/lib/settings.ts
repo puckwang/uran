@@ -2,6 +2,8 @@
 // 鍵與型別與 moons/titania/proto/src/settings.rs 的 SETTINGS 相同；能不能改 (writable) 以伺服器為準。
 
 import type { ConfigChange, ConfigEntry, SettingValue } from "../api/types";
+import type { Clash } from "../components/Conflict";
+import { conflicts, type ServerDraft } from "./serverDraft";
 import { checkText, type Check } from "./validate";
 
 export type FormSection = "general" | "agent" | "queue" | "gitlab" | "gitlab-mr" | "gitlab-push" | "permissions" | "db" | "webui";
@@ -504,11 +506,21 @@ export function changedRows(groups: Group[], writable: (key: string) => boolean,
   return rowsOf(groups).filter((r) => rowKeys(r).every(writable) && r.key in draft && !same(r.kind, base[r.key] ?? "", draft[r.key]!));
 }
 
-/** 重新讀到設定後的草稿：沒改過 (與 from 相同) 的鍵採用新值，改過的保留 */
-export function rebaseDraft(from: Draft, base: Draft, draft: Draft): Draft {
-  const out: Draft = { ...base };
-  for (const k of Object.keys(base)) if (k in draft && draft[k] !== from[k]) out[k] = draft[k]!;
-  return out;
+/** 草稿的值給人看的文字 (選項用名稱、清單以頓號分隔) */
+export function draftText(kind: Kind, v: string | boolean): string {
+  if (kind.t === "bool") return v === true ? "開啟" : "關閉";
+  const s = String(v);
+  const options: readonly { value: string; label: string }[] = kind.t === "perm" ? PERM_OPTIONS : kind.t === "choice" || kind.t === "subset" ? kind.options : [];
+  const name = (x: string) => options.find((o) => o.value === x)?.label ?? x;
+  return kind.t === "list" || kind.t === "subset" ? splitList(s).map(name).join("、") : name(s);
+}
+
+/** 要儲存的列中，編輯期間已在別處改成其他值的 (`server` 為剛讀到的設定) */
+export function configClash(rows: readonly Row[], form: ServerDraft<Draft>, server: Draft): Clash[] {
+  const keys = conflicts(form, server);
+  return rows
+    .filter((r) => keys.includes(r.key) && !same(r.kind, form.draft[r.key]!, server[r.key]!) && !same(r.kind, form.base[r.key] ?? "", server[r.key]!))
+    .map((r) => ({ label: r.label, theirs: draftText(r.kind, server[r.key]!), mine: draftText(r.kind, form.draft[r.key]!) }));
 }
 
 /** 要送出的變更；有欄位不合格時回各欄位的錯誤 */

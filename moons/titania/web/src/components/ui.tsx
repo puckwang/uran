@@ -503,13 +503,13 @@ export function StatusBar({ label, className, children, actions, error }: { labe
 /** CLAUDE.md、settings.json：原地更新，新的 session 立即生效 (不必重建容器)；接在檔案說明 icon 的文字後面 */
 export const LIVE_HELP = "儲存後新的 session 立即生效 (執行中的 session 下次啟動時套用)，不必重建容器。";
 
-/** 需要在終端機執行 uran start 才生效 (image 重建、core daemon 重啟等) */
-export function StartHint({ items }: { items: readonly string[] }) {
+/** 需要在終端機執行 uran start 才生效 (image 重建、core daemon 重啟等)；partly：收緊的已立即生效 (gitlab.*) */
+export function StartHint({ items, partly }: { items: readonly string[]; partly?: boolean }) {
   return (
     <p className="hint warn" role="note">
       <Icon name="alert" size={14} />
       <span>
-        需要在終端機執行 <code>uran start</code> 才會生效{items.length > 0 ? `：${items.join("、")}` : ""}。
+        {partly && "收緊的變更立即生效；其他"}需要在終端機執行 <code>uran start</code> 才會生效{items.length > 0 ? `：${items.join("、")}` : ""}。
       </span>
     </p>
   );

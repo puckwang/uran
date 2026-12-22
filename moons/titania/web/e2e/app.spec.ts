@@ -1422,9 +1422,9 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   expect(await trusted.evaluate((e) => e.tagName)).toBe("TEXTAREA");
   await trusted.fill("alice bob carol");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
-  // 儲存成功：GitLab 的設定由 core daemon 啟動時讀入，提示 uran start
-  await expect(page.getByRole("status")).toHaveText("已儲存；需要在終端機執行 uran start 才會生效");
-  await expect(page.getByRole("note")).toHaveText("需要在終端機執行 uran start 才會生效：GitLab 觸發者。");
+  // 儲存成功：GitLab 的設定由 core daemon 啟動時讀入，提示 uran start (收緊的立即生效)
+  await expect(page.getByRole("status")).toHaveText("已儲存；收緊的立即生效，其他在終端機執行 uran start 後生效");
+  await expect(page.getByRole("note")).toHaveText("收緊的變更立即生效；其他需要在終端機執行 uran start 才會生效：GitLab 觸發者。");
   await expect(trusted).toHaveValue("alice\nbob\ncarol");
   // 鈴鐺的待處理也列出 (core 比對執行中的 daemon 讀入的設定)；沒有按鈕 (要在終端機執行)
   await page.getByRole("banner").getByRole("button", { name: /^待處理/ }).click();

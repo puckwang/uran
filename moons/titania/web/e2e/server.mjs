@@ -2106,6 +2106,11 @@ const server = createServer(async (req, res) => {
       return send(res, 200, {});
     }
     // 測試用：第 2 層 Thread (reviewer 的 Thread 4 又開了一段，等你回答並請求核准)；主對話同 Agent 的 Thread 2 有任務 #50 的待核准
+    // 測試用：在別處 (CLI) 改一個設定
+    if (url.pathname === "/__e2e/config") {
+      state.config.set(url.searchParams.get("key"), JSON.parse(url.searchParams.get("value")));
+      return send(res, 200, {});
+    }
     if (url.pathname === "/__e2e/nested") {
       const [, t1, , t3] = state.chats;
       const id = "00000000-0000-4000-8000-000000000090";
