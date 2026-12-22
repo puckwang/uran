@@ -108,6 +108,28 @@ fn tracked(repo: &Path, sat: &str) -> Option<Vec<String>> {
     )
 }
 
+/// 只監看存在的路徑：監看不存在的檔案時 cargo 每次都重新建置。之後新增的檔案要 git add 才收，由 index 觸發
+fn watch(p: &Path) {
+    if p.exists() {
+        println!("cargo:rerun-if-changed={}", p.display());
+    }
+}
+
+/// index 的位置 (worktree 的 `.git` 是檔案，index 在別處)
+fn git_index(repo: &Path) -> Option<PathBuf> {
+    if !repo.join(".git").exists() {
+        return None;
+    }
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", "--git-path", "index"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    Some(repo.join(String::from_utf8(out.stdout).ok()?.trim_end_matches('\n')))
+}
+
 fn main() {
     // crate 在 repo 的 core/，衛星在 repo 的 moons/
     let repo = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
@@ -137,17 +159,17 @@ fn main() {
         }
         // 只監看白名單路徑：衛星的 target/ 等變動不觸發重建
         for f in FILES.iter().chain(DIRS.iter()) {
-            println!("cargo:rerun-if-changed={}", base.join(f).display());
+            watch(&base.join(f));
         }
         if sat == "titania" {
             for f in TITANIA_FILES.iter().chain(TITANIA_DIRS.iter()) {
-                println!("cargo:rerun-if-changed={}", base.join(f).display());
+                watch(&base.join(f));
             }
         }
     }
     // git add／rm 改變追蹤清單
-    if repo.join(".git/index").exists() {
-        println!("cargo:rerun-if-changed={}", repo.join(".git/index").display());
+    if let Some(index) = git_index(&repo) {
+        watch(&index);
     }
 
     let mut code = String::new();
