@@ -147,6 +147,30 @@ fn wrapped_commands_match_the_same_rules() {
         ("(uran-bg start web)", "ask"),
         ("{ uran-bg start web; }", "ask"),
         ("if true; then uran-bg start web; fi", "ask"),
+        // util-linux、coreutils 的包裝指令，選項的合併、`=`、長選項與縮寫
+        ("script -qc 'uran-bg start x' /dev/null", "ask"),
+        ("script --command='uran-bg start x' /dev/null", "ask"),
+        ("script /dev/null --comm 'uran-bg start x'", "ask"),
+        ("taskset 1 uran-bg start x", "ask"),
+        ("setpriv --no-new-privs git push --force origin x", "deny"),
+        ("setpriv --inh-caps -all uran-bg start x", "ask"),
+        ("prlimit --nofile=9 uran-bg start x", "ask"),
+        ("choom -n 0 -- uran-bg start x", "ask"),
+        ("setarch x86_64 -R uran-bg start x", "ask"),
+        ("setarch -R uran-bg start x", "ask"),
+        ("linux64 uran-bg start x", "ask"),
+        ("chrt -o 0 uran-bg start x", "ask"),
+        ("eval -- git push --force origin x", "deny"),
+        ("xargs --max-args 1 uran-bg start", "ask"),
+        ("flock --wait 1 l uran-bg start x", "ask"),
+        ("flock -nw1 l uran-bg start x", "ask"),
+        ("env -iu A 1=2 git push --force origin x", "deny"),
+        ("env -vS 'git push' --force origin x", "deny"),
+        ("runuser -u agent -- git push --force origin x", "deny"),
+        ("su agent -- -c 'uran-bg start x'", "ask"),
+        ("git submodule foreach 'git push --force origin x'", "deny"),
+        ("a[0]=1 git push --force origin x", "deny"),
+        ("A+=1 git push --force origin x", "deny"),
         // 變數設定 (規則比對含與不含前置的設定)
         ("npm_config_registry=http://x npm i", "deny"),
         ("env npm_config_registry=http://x npm i", "deny"),
@@ -183,6 +207,22 @@ fn unclear_commands_ask() {
         // 太長 (heredoc 的內文不算)
         (&format!("true {}; uran-bg start web", "x".repeat(20000)), "ask"),
         (&format!("ls {}", "x ".repeat(9000)), "ask"),
+        // 由 stdin 或 process substitution 讀指令
+        (". <(echo 'uran-bg start x')", "ask"),
+        ("source /dev/stdin <<< 'uran-bg start x'", "ask"),
+        (". //proc/self/./fd/0 < x", "ask"),
+        ("echo uran-bg start x | bash /dev/stdin", "ask"),
+        ("bash <(echo uran-bg start x)", "ask"),
+        ("echo 'uran-bg start x' | script -q /dev/null", "ask"),
+        // 子指令來自變數、規則涵蓋的指令用大括號展開
+        ("S=start; uran-bg $S x", "ask"),
+        ("git \"$X\" --force origin x", "ask"),
+        ("uran-bg {start,}", "ask"),
+        ("git push {-f,origin} a", "ask"),
+        ("git -c alias.p='push --force' p origin x", "ask"),
+        // 其他 shell 的解讀和 bash 不同
+        ("sh -c \"echo \\$'a\\\\'; uran-bg start x #'\"", "ask"),
+        ("sh -c '[[ a || uran-bg start x ]]'", "ask"),
         // 解析失敗而含規則的指令名稱
         ("uran-bg start \"web", "ask"),
         ("git push 'x", "ask"),
@@ -221,6 +261,30 @@ fn ordinary_commands_are_left_alone() {
         ("trap 'rm -f x' EXIT", "None"),
         // 命令替換在參數的位置
         ("echo $(date) x", "None"),
+        ("git push -u origin \"$(git branch --show-current)\"", "None"),
+        ("bash \"$DIR/run.sh\"", "None"),
+        (". ~/.nvm/nvm.sh", "None"),
+        ("git stash show stash@{0}", "None"),
+        // 加引號的 heredoc 不展開；沒加引號的只看命令替換
+        (
+            "cat > README.md <<'EOF'\nRun `git config user.name x`, ` $(git push --force x\nEOF",
+            "None",
+        ),
+        ("git commit -m \"$(cat <<'EOF'\n1) 改 a\n2) it's (b\nEOF\n)\"", "None"),
+        ("cat <<- EOF\n\tx\n\tEOF", "None"),
+        // 雙引號內跳脫的反引號與 `$`
+        ("git commit -m \"use \\`foo\\` here\"", "None"),
+        ("echo \"\\$(uran-bg start)\"", "None"),
+        // 算術
+        ("echo $((1<<2))", "None"),
+        ("[ $((1<<4)) -gt 3 ]", "None"),
+        ("echo $(( (1+2)*3 ))", "None"),
+        ("(( x = 1 << 2 )) && ls", "None"),
+        // case、[[、陣列、函式
+        ("case $1 in\n -h|--help) echo x ;;\n (*) exit 1 ;;\nesac", "None"),
+        ("[[ $x =~ ^(a|b)$ ]] && echo y", "None"),
+        ("a=(1 2 'x y'); echo \"${#a[@]}\"", "None"),
+        ("f() { ls; }; f", "None"),
     ]);
 }
 
@@ -239,6 +303,99 @@ fn heredoc_does_not_hide_the_commands_after_it() {
         ("cat <<EOF\nx\nuran-bg start web", "ask"),
         ("cat <<-EOF\n\tx\n\tEOF\nuran-bg start web", "ask"),
     ]);
+}
+
+/// 和真的 bash 比對：以假的 `uran-bg` 執行每段 script，有執行到的一定要詢問 (或拒絕)。
+/// 先是手寫的繞過寫法 (每段都確實執行)，再以固定的亂數組出 script
+#[test]
+fn scripts_that_run_a_command_in_bash_are_never_left_alone() {
+    let hiding = [
+        // heredoc 的結束標記要和 bash 完全一致：縮排、行尾空白、CR、全形空白、`-` 是標記的一部分
+        "cat <<EOF\n EOF\ncat <<'X'\nEOF\nuran-bg start x\nX",
+        ": <<EOF\nEOF \n: <<'X'\nEOF\nuran-bg start x\nX",
+        ": <<EOF\nEOF\r\n: <<'X'\nEOF\nuran-bg start x\nX",
+        ": <<EOF\n\u{3000}EOF\n: <<'X'\nEOF\nuran-bg start x\nX",
+        ": << -EOF\nEOF\n: <<'X'\n-EOF\nuran-bg start x\nX",
+        ": <<-EOF\n EOF\n: <<'X'\n\tEOF\nuran-bg start x\nX",
+        ": <<- EOF\n\n: <<'X'\nEOF\nuran-bg start x\nX",
+        // 行尾的 `\\` 接續下一行 (沒加引號時)
+        ": <<EOF\nx\\\nEOF\n: <<'X'\nEOF\nuran-bg start x\nX",
+        ": <<'EOF'\nx\\\nEOF\nuran-bg start x\n: <<X\nEOF\nX",
+        ": <<EO\\\nF\nEOF\nuran-bg start x",
+        // 標記的引號
+        ": <<$'EOF'\nEOF\nuran-bg start x\n: <<X\n$EOF\nX",
+        ": <<E\"O\"F\nE\"O\"F\nEOF\nuran-bg start x",
+        // 內文的展開
+        ": <<EOF\n\"$(uran-bg start x)\"\nEOF",
+        ": <<EOF\n${x:-`uran-bg start x`}\nEOF",
+        ": <<EOF\n'$(true \"'\"; uran-bg start x)'\nEOF",
+        // 算術的 `<<` 不是 heredoc；`$((` 也可能是巢狀的 subshell
+        ": $((1<<2))\nuran-bg start x\n2",
+        "((1<<2))\nuran-bg start x\n2",
+        ": $((uran-bg start x) )",
+        "((uran-bg start x) )",
+        // 引號
+        "echo $'a\\'';uran-bg start x #'",
+        "echo \"$'\";uran-bg start x #'\"",
+        "echo $\"'\";uran-bg start x #'",
+        "echo ${x:-'}'\"}\"}; uran-bg start x",
+        "echo \"`echo \\\"a\\\"`\"; uran-bg start x",
+        "echo `echo \\`uran-bg start x\\``",
+        "x=\"$(case a in a) uran-bg start x;; esac)\"",
+        "echo \"$(echo \")\"; uran-bg start x)\"",
+        "echo \"$(echo a # )\nuran-bg start x)\"",
+        "echo \"\\\\\n\"; uran-bg start x #\"",
+        ": <<EOF\n\\\\\n\\\n\nEOF\nuran-bg start x",
+        "echo ${x:-\\\n\\}}; uran-bg start x",
+        // 保留字與複合指令
+        "for x in a; { uran-bg start x; }",
+        "case a in (a) uran-bg start x;; esac",
+        "[[ ']]' == a || b == b ]] && uran-bg start x",
+        "a=(x ''[ 'b' # c )\n) ; uran-bg start x",
+        "A=1 [[ a || uran-bg start x ]]",
+        "! { time uran-bg start x; }",
+        "coproc N { uran-bg start x; }; wait",
+        // 其他部分的語法錯誤不影響
+        "`echo '`\nuran-bg start x",
+        "uran-bg start x\necho 'a",
+    ];
+    let code = r##"
+import os, random, subprocess, tempfile
+hiding = json.load(sys.stdin)
+rnd = random.Random(1)
+tok = [" ", " ", "\n", "\n", "; ", "&& ", "| ", "'", '"', "\\", "\\\n", "`", "$(", ")", "(", "$((", "((", "))", "1<<2", "{ ", "; }", "}",
+       "${x:-", "$x", "$'", "\\'", "\\`", '\\"', " # ", "a", "EOF", "\nEOF\n", "\nEOF\n", "\n EOF\n", "\n\tEOF\n", "<<EOF", "<<EOF\n",
+       "<<-EOF\n", "<<- EOF\n", "<< -EOF\n", "<<'EOF'\n", "<<\\EOF\n", "<<$'EOF'\n", "<<<", "> f", "2>&1 ", "&> f ", "<(", "case a in ", "a) ",
+       ";; ", "esac ", "for x do ", "done ", "[[ ", "]] ", " =~ ", "a=(", "a[", "]=1 ", "f() ", "function f ", "coproc ", "echo ", ": ",
+       "eval ", "\r", "\u3000", "$[", "trap "]
+def script():
+    out = "".join(rnd.choice(tok) if rnd.random() < 0.8 else "uran-bg start x" for _ in range(rnd.randint(2, 14)))
+    return out + "\nuran-bg start x"
+with tempfile.TemporaryDirectory() as d:
+    os.makedirs(d + "/bin"); os.makedirs(d + "/cwd")
+    with open(d + "/bin/uran-bg", "w") as f:
+        f.write('#!/bin/sh\n: >"$URAN_RAN"\n')
+    os.chmod(d + "/bin/uran-bg", 0o755)
+    def ran(cmd):
+        mark = d + "/ran"
+        if os.path.exists(mark):
+            os.unlink(mark)
+        subprocess.run(["/bin/bash", "-c", cmd], cwd=d + "/cwd", env={"PATH": d + "/bin", "URAN_RAN": mark, "LC_ALL": "C.UTF-8"},
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+        return os.path.exists(mark)
+    for c in hiding:
+        if not ran(c):
+            print("not run by bash:", repr(c))
+        elif b.decide(c, rs)[0] is None:
+            print("left alone:", repr(c))
+    # 也看沒有最後那一行 uran-bg 的
+    for _ in range(600):
+        c = script()
+        for c in (c, c.rsplit("\n", 1)[0]):
+            if ran(c) and b.decide(c, rs)[0] is None:
+                print("left alone:", repr(c))
+"##;
+    assert_eq!(py(code, Some(&serde_json::to_string(&hiding[..]).unwrap())), "");
 }
 
 /// 去註解與略過單引號不能藏住指令：`#` 不在字詞開頭、在引號或 `${...}`、陣列、extglob 內時不是註解
