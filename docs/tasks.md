@@ -136,7 +136,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - `read mr`：`gitlab.exclude` 的專案不建立核准
     - 核准綁定請求內容的 hash、agent 與任務，push 綁定 commit SHA
     - 核准只能用一次
-    - 每個 agent 最多 20 筆等待中的 (各自計算，uran 自己建立的不限)，超過時拒絕
+    - 每個 agent 最多 20 筆等待中的 (各自計算，uran 自己建立的不限)，同一種 GitLab 操作、留言、提問、回覆各最多 3 筆，超過時拒絕
     - 等待中的請求 24 小時未處理即過期；核准後的有效期從核准時重新起算 24 小時
     - 已核准的大 MR 確認、提問 (`ask`) 與舊版的不受信任任務核准 (`auto untrusted`) 不過期
     - 任務取消時，它等待中與已核准未使用的核准失效
@@ -335,8 +335,9 @@ WebUI 總覽的 Repo。repo 的設定會讓 git 執行程式，所以 core 不�
     - 套用 `.git/info/exclude` 與各層的 `.gitignore`
     - `git add` 後還沒 commit 時，標為「index 可能有未提交的變更」
     - `reset --soft` 等讓 index 與 HEAD 不同時看不出來
-    - 不套用 `.gitattributes` 與 `core.excludesFile`，可能誤判
-    - split index、`.git` 是檔案的 worktree、reftable 為不明
+    - `.DS_Store` 預設忽略，同 agent 容器內的 git
+    - 不套用 `.gitattributes` 與 `core.excludesFile` 的其他規則，可能誤判
+    - split index 與其他必要的 index 延伸、`.git` 是檔案的 worktree、reftable 為不明
 - **上限**：整次比對 2 秒、`.gitignore` 比對 2,000 萬步
     - index 32 MiB、項目 20 萬、比對內容 256 MiB
     - 超過時為不明，不讓病態的 repo 拖住主機
