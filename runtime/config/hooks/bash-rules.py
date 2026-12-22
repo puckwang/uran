@@ -14,6 +14,7 @@ Claude Code 以字串比對 managed-settings 的 `Bash(...)` deny、ask 規則�
 擋不住：先寫成腳本檔再執行、其他直譯器 (python -c 等) 內呼叫、子指令以外的參數來自變數。
 """
 
+import fnmatch
 import json
 import posixpath
 import re
@@ -61,9 +62,9 @@ UPLOAD = ("dFT", "AbcCDeEhHKmoPQrtuUwxXyYz", ("data", "form", "upload-file", "js
 PIP_INDEX = ("i", "rcetfCdwb", ("index-url", "extra-index-url", "pypi-url"))
 UV_INDEX = ("i", "prcefoCPwb", ("index", "index-url", "extra-index-url", "default-index"))
 # `uv run`、`uvx` 的指令之前另吃一個參數的選項
-UV_RUN = ("ipcefoCPwb", UV_INDEX[2] + ("with", "with-editable", "with-requirements", "from", "python", "extra", "no-extra")
+UV_RUN = ("ipcefoCPwb", (*UV_INDEX[2], "config-file") + ("with", "with-editable", "with-requirements", "from", "python", "extra", "no-extra")
     + ("group", "no-group", "only-group", "package", "env-file", "constraints", "build-constraints", "overrides")
-    + ("directory", "project", "config-file", "color", "cache-dir", "allow-insecure-host", "find-links", "link-mode")
+    + ("directory", "project", "color", "cache-dir", "allow-insecure-host", "find-links", "link-mode")
     + ("index-strategy", "keyring-provider", "resolution", "prerelease", "fork-strategy", "exclude-newer")
     + ("exclude-newer-package", "config-setting", "config-settings", "config-settings-package", "no-build-package")
     + ("no-build-isolation-package", "no-binary-package", "no-sources-package", "refresh-package", "reinstall-package")
@@ -82,6 +83,15 @@ GIT_EXEC_CONFIG = re.compile(
 FED = "${URAN_XARGS}"
 # npm 接受子指令不會混淆的縮寫：有規則的 (與 exec) 最短的縮寫。`c`、`set`、`add-user` 是別名
 NPM_ABBREV = {"publish": "pu", "adduser": "addu", "login": "logi", "token": "to", "config": "con", "exec": "exe"}
+# npx 不另吃一個參數的選項 (其他沒有 `=` 的選項，後面的字詞當成它的值)
+NPX_SWITCH = re.compile(r"--?(y|yes|no|no-.*|q|quiet|s|silent|d+|verbose|f|force|g|global|(prefer-)?offline|prefer-online|workspaces|ws)")
+# dotnet 會還原或安裝套件的子指令 (`run`、`test` 等的 `--source` 是程式的參數)；短選項 `-s` 是來源的
+DOTNET_SOURCE = {"restore", "build", "publish", "pack", "add", "package", "list", "tool", "workload", "new"}
+DOTNET_SHORT = {"restore", "add", "package", "list", "workload"}
+# 指定來源的 MSBuild 屬性 (`-p:RestoreSources=`)
+MSBUILD_SOURCE = re.compile(r"(^|[^a-z])restore(additionalproject)?(sources|configfile)=", re.I)
+# npm 的環境變數 (與 pip 的 `PIP_` 之後) 不分大小寫 (npm 的 `_` 同 `-`，另有只改一個 scope 的 `npm_config_@scope:registry`)
+SOURCE_ENV = re.compile(r"(?i:npm_config_)([^\s=]*)|PIP_[A-Za-z_]+")
 FIND_EXEC = ("-exec", "-execdir", "-ok", "-okdir")
 # 包裝指令：(另吃一個參數的短選項, 另吃一個參數的長選項, 指令之前的參數個數)
 WRAPPERS = {
@@ -884,10 +894,70 @@ def before_dashes(words):
     return words[: words.index("--")] if "--" in words else words
 
 
-def changes_registry(w):
-    """npm 的 `--registry` 的其他寫法：縮寫 (`--reg` 起唯一，更短的 npm 不接受)、只改一個 scope (`--@scope:registry=`)"""
-    name = w[2:].partition("=")[0].lower() if w.startswith("--") else ""
-    return len(name) > 2 and "registry".startswith(name) or name.endswith(":registry")
+def npm_source(w):
+    """改 npm 來源的選項 (規則的寫法)，不是時為 None：縮寫 (`--reg` 起唯一，更短的 npm 不接受)、單一個 `-`、
+    只改一個 scope (`--@scope:registry=`)、另一份設定檔"""
+    name = w.lstrip("-").partition("=")[0].lower() if w.startswith("-") else ""
+    if len(name) > 2 and "registry".startswith(name) or name.endswith(":registry"):
+        return "--registry"
+    if len(name) > 4 and "userconfig".startswith(name):
+        return "--userconfig"
+    return "--globalconfig" if len(name) > 6 and "globalconfig".startswith(name) else None
+
+
+def npx_options(words):
+    """npx 的指令之前的選項與它們的值"""
+    i = 0
+    while i < len(words) and words[i].startswith("-") and words[i] != "--":
+        i += 1 if "=" in words[i] or NPX_SWITCH.fullmatch(words[i]) or words[i + 1 : i + 2] == ["--"] else 2
+    return words[:i]
+
+
+def dotnet_source(sub, args):
+    """dotnet 指定套件來源的選項 (規則的寫法)，沒有時為 None"""
+    for w in before_dashes(args):
+        name = re.split("[=:]", w)[0].lower()
+        if MSBUILD_SOURCE.search(w):
+            return "--source"
+        if sub not in DOTNET_SOURCE:
+            continue
+        if name in ("--source", "--add-source", "--nuget-source"):
+            return "--source"
+        if name == "--configfile":
+            return name
+        if sub in DOTNET_SHORT and re.match("-s", w):
+            return "--source"
+    return None
+
+
+def prints_environment(name, args):
+    """不帶名稱而印出所有變數的 `export -p`、`declare -x`、`set`"""
+    if name == "set":
+        return not args
+    if name not in ("export", "declare", "typeset"):
+        return False
+    opts, names = options(args)
+    flags = {o for o, _ in opts}
+    return not names and not flags & {"f", "F"} and (name == "export" or "x" in flags or flags <= {"p", "g"})
+
+
+def reads_environ(text):
+    """/proc/<pid>/environ，含萬用字元 (`/proc/self/env*`) 與大括號展開"""
+    for w in re.findall(r"/proc/\S+", text):
+        last = w.rsplit("/", 1)[-1]
+        if re.search(r"environ(?![A-Za-z0-9_])", w):
+            return True
+        if any(c in last for c in "*?[") and re.search("[a-z]", last) and fnmatch.fnmatchcase("environ", last):
+            return True
+    return False
+
+
+def source_env(m):
+    """環境變數名稱換成規則的寫法"""
+    if m[1] is None:
+        return m[0].upper()
+    name = m[1].lower().replace("-", "_")
+    return "npm_config_" + ("registry" if name.endswith(":registry") else name)
 
 
 def canonical(sub, args):
@@ -909,6 +979,11 @@ def canonical(sub, args):
         names |= {w for w in ("force", "delete") if w[0] in names}
     found = ["--" + w for w in wanted if w in names]
     return [*found, *rest] if found else None
+
+
+def pnpm_command(sub):
+    """pnpm 的別名 (`set` → `config set`)"""
+    return {"c": ["config"], "set": ["config", "set"]}.get(sub, [sub])
 
 
 def npm_command(sub):
@@ -933,7 +1008,7 @@ class Check:
             for kind in rs.values()
             for r, _ in kind
             if (m := re.match(r"Bash\((?:\*/)?([A-Za-z0-9_.-]+) [A-Za-z]", r))
-        }
+        } - {"uv"}  # 由 uv() 處理：`uv run` 等之後是別的指令，參數不必是字面值
         # 各規則第一個 `*` 之前的文字 (不含以 `*` 開頭、對所有指令都適用的規則)
         self.prefixes = {
             m[1] for kind in rs.values() for r, _ in kind if (m := re.match(r"Bash\((?:\*/)?([^*]+)", r[:-1]))
@@ -1013,6 +1088,10 @@ class Check:
             if r[:1] == ["-"]:  # 同 `-i`
                 return again(["env", *r[1:]])
             n = next((i for i, w in enumerate(r) if "=" not in w), len(r))
+            # 沒有指令：印出環境變數 (`env -0`、`env A=1`)
+            quiet = ("i", "ignore-environment", "help", "version")
+            if n == len(r) and not any(o in quiet for o, _ in opts):
+                self.cand(assigns, ["env"])
             again(r[n:], r[:n])
         elif base in WRAPPERS:
             short, long, skip = WRAPPERS[base]
@@ -1062,7 +1141,12 @@ class Check:
                         script(" ".join(args))
                 again(args)
         elif base == "npx":
+            for w in npx_options(rest):
+                if o := npm_source(w):
+                    self.cand(assigns, ["npm", "exec", o, *rest])
             self.npx(rest, script, again)
+        elif base == "pnpx":
+            again(["pnpm", "dlx", *rest])
         elif base == "corepack":
             # `corepack npm@10 publish`
             r = options(rest)[1]
@@ -1122,7 +1206,13 @@ class Check:
         if sub == "tool":
             i += leading(["uv", *rest[i:]])
             sub = "x" if rest[i - 1 : i] == ["run"] else sub
+        if getattr(sub, "dynamic", False) or any(c in getattr(sub, "bare", "") for c in "*?[{"):
+            raise Unclear("the uv subcommand is not literal")
+        if sub == "publish":
+            self.cand(assigns, ["uv", *rest[i - 1 :]])
         cmd = options(rest[i:], *UV_RUN, abbrev=False)[1] if sub in ("run", "x") else []
+        if any(w.partition("=")[0] == "--config-file" for w in rest[: len(rest) - len(cmd)]):
+            self.cand(assigns, ["uv", "--config-file", *rest])
         for o in ruled_options(rest[: len(rest) - len(cmd)], UV_INDEX, abbrev=False):
             self.cand(assigns, ["uv", sub, "--index-url" if o == "-i" else o, *rest])
         if cmd and sub == "x" and not getattr(cmd[0], "dynamic", False):
@@ -1133,6 +1223,8 @@ class Check:
 
     def found(self, assigns, argv):
         self.cand(assigns, argv)
+        if prints_environment(argv[0], argv[1:]):
+            self.cand(assigns, ["env"])
         if argv[0] == "curl":
             for o in ruled_options(argv[1:], UPLOAD):
                 self.cand(assigns, ["curl", o, *argv[1:]])
@@ -1142,8 +1234,9 @@ class Check:
                 self.cand(assigns, argv)
             for o in ruled_options(argv[1:], PIP_INDEX):
                 self.cand(assigns, ["pip", *argv[1:2], "--index-url" if o == "--pypi-url" else o, *argv[2:]])
-        elif argv[0] in ("npm", "pnpm") and any(changes_registry(w) for w in before_dashes(argv[1:])):
-            self.cand(assigns, [argv[0], *argv[1:2], "--registry", *argv[2:]])
+        elif argv[0] in ("npm", "pnpm"):
+            for o in {npm_source(w) for w in before_dashes(argv[1:])} - {None}:
+                self.cand(assigns, [argv[0], *argv[1:2], o, *argv[2:]])
         if argv[0] not in self.subcommands:
             return
         i = leading(argv)
@@ -1166,12 +1259,14 @@ class Check:
             raise Unclear(f"the {argv[0]} subcommand is not literal")
         if argv[0] == "git" and sub in ("push", "reset", "clean") and (fixed := canonical(sub, args)):
             self.cand(assigns, ["git", sub, *fixed])
-        full = npm_command(sub) if argv[0] == "npm" else [sub]
+        if argv[0] == "dotnet" and (o := dotnet_source(sub, args)):
+            self.cand(assigns, ["dotnet", "restore", o, sub, *args])
+        full = {"npm": npm_command, "pnpm": pnpm_command}.get(argv[0], lambda s: [s])(sub)
         if full != [sub]:
-            self.cand(assigns, ["npm", *full, *args])
+            self.cand(assigns, [argv[0], *full, *args])
         # 第二層子指令前的選項：`git remote -v add`、`npm config -g set`
-        if (argv[0], full[0]) in (("git", "remote"), ("npm", "config"), ("yarn", "config")):
-            n = leading(["npm" if argv[0] == "npm" else "", *args]) - 1
+        if (argv[0], full[0]) in (("git", "remote"), ("npm", "config"), ("pnpm", "config"), ("yarn", "config")):
+            n = leading(["npm" if argv[0] in ("npm", "pnpm") else "", *args]) - 1
             if n:
                 self.cand(assigns, [argv[0], *full, *args[n:]])
         if not self.ruled(argv[0], sub):
@@ -1285,6 +1380,9 @@ def decide(cmd, rs):
     parsed = check.script(cmd)
     # git 的設定名稱不分大小寫
     check.cands += [c.lower() for c in check.cands if SPARSE.search(c)]
+    check.cands += [SOURCE_ENV.sub(source_env, c) for c in check.cands if SOURCE_ENV.search(c)]
+    if any(reads_environ(c) for c in check.cands):
+        check.cands.append("cat /proc/self/environ")
     if len(cmd) - parsed.skipped > MAX_COMMAND:
         check.unclear = "the command is too long to check its rules"
     for kind in ("deny", "ask"):

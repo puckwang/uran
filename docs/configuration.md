@@ -171,7 +171,7 @@
 - **Claude Code 對外流量**：容器固定設 `DISABLE_TELEMETRY`、`DISABLE_ERROR_REPORTING`、`DISABLE_AUTOUPDATER`
     - 在使用者層級 settings 的 `env` 設 `"0"` 無效
     - 使用統計的 host 不在 egress 白名單時仍會被擋
-- **權限規則**：managed deny：遠端破壞性 git、網路工具、環境變數列印、憑證檔
+- **權限規則**：managed deny：遠端破壞性 git、網路工具、環境變數列印、憑證檔、改套件來源、發佈套件
     - managed ask：修改 Claude 設定
     - force push 依 `gitlab.force_push`，丟棄變更依 `agent.git_discard`，放進 deny、ask 或移除
     - 其他規則依[權限模式](#權限模式)放進 deny、ask 或移除
@@ -354,7 +354,7 @@ flowchart LR
 
 | 分類 | 例子 | 預設 |
 |---|---|---|
-| 高風險：讀秘密、改 credential、registry 或 remote、外送、繞過規則比對 | `Read(~/.netrc)`、`Bash(curl*-d *)`、`Bash(git config *)`、`Bash(ssh *)`、`WebSearch` | `deny` |
+| 高風險：讀秘密、改 credential、registry 或 remote、外送、繞過規則比對 | `Read(~/.netrc)`、`Bash(npm *--userconfig*)`、`Bash(curl*-d *)`、`Bash(git config *)`、`Bash(ssh *)`、`WebSearch` | `deny` |
 | 高風險：在主機上會執行的 workspace 檔案 (你執行 git、開 VS Code、進入資料夾、用 Claude Code 時) | `.git/hooks`、`.vscode`、`.envrc`、`.husky`、`.pre-commit-config.yaml`、`.mcp.json` | `deny` |
 | 編輯 workspace 的 `CLAUDE.md`、`.claude/` | `Edit(//workspace/**/CLAUDE.md)` | `ask` |
 | 背景執行 | `Bash(uran-bg start*)` | `notify` |
