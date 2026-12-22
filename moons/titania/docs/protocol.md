@@ -161,10 +161,10 @@
 - `GET /api/chats/diff?id=&repo=：`{repos, diff, truncated, running}`：Agent 登記的 repo、`git diff` (遮蔽秘密，最多 2 MiB；超過時只留前面的完整行，`truncated` 為 `true`)、Environment 的容器是否在執行 (沒在執行時 `diff` 為空字串，不讀取)
 - **`POST /api/chats/start` `{agent, text}` 或 `{agent, task_id, chat_id?}`**：`{id}`
 - `POST /api/chats/send` `{id, text}` (回合進行中時排入，回合結束後合併送出)、`/unqueue` `{id, queue_id}` (取消排入)、`/stop` `{id}`、`/close` `{id}` (封存)、`/reopen` `{id}` (取消封存)、`/permit` `{id, request_id, allow, grant?}` (`grant`：`hour`、`chat`、`always`，只限 `permit.grantable` 有值的詢問)：`{}`
-- `GET /api/settings/upstreams`：`UpstreamView[]`：`{ecosystem, position, name, url, auth, secret, credential_set, ca, allow_http, default}`；不含憑證與 CA 的內容
+- `GET /api/settings/upstreams`：`UpstreamView[]`：`{ecosystem, position, name, url, auth, secret, credential_set, ca, allow_http, public_redirect, default}`；不含憑證與 CA 的內容
     - 沒有設定時只有 `default: true` 的公有 registry
-- `POST /api/settings/upstreams` `{ecosystem, name, url, auth, credential?, ca?, allow_http?}`：`{}`，不回傳憑證
-- `POST /api/settings/upstreams/remove` `{ecosystem, name}`、`/order` `{ecosystem, names}`：`{}`
+- `POST /api/settings/upstreams` `{ecosystem, name, url, auth, credential?, ca?, allow_http?, public_redirect?}`：`{}`，不回傳憑證
+- `POST /api/settings/upstreams/remove` `{ecosystem, name}`、`/order` `{ecosystem, names}`、`/redirect` `{ecosystem, name, public_redirect}` (`deny`、`next`)：`{}`
 - `POST /api/repos/remove` `{agent, path}`：`{}`；`path` 為清單上的原樣
 - `GET /api/settings/migrations`：`[{id, name, reason}]`，等待確認的遷移 (最多一個)
 - `POST /api/settings/migrations/apply` `{name}`：`{}`；下次 `uran start` 生效

@@ -6,7 +6,8 @@ use serde_json::json;
 use uran_web_proto::Username;
 use uran_web_proto::agents::{MirrorDelete, RepoRemove};
 use uran_web_proto::registry::{
-    UpstreamAdd, UpstreamAuth, UpstreamEcosystem, UpstreamOrder, UpstreamRemove, UpstreamView,
+    PublicRedirect as WebRedirect, UpstreamAdd, UpstreamAuth, UpstreamEcosystem, UpstreamOrder, UpstreamRedirect,
+    UpstreamRemove, UpstreamView,
 };
 use uran_web_proto::settings::{MigrationApply, MigrationView};
 
@@ -16,7 +17,7 @@ use super::web::{
 use super::{Context, policy};
 use crate::cli::{Ecosystem, Service};
 use crate::config::Config;
-use crate::registry::{self, Auth, Upstream};
+use crate::registry::{self, Auth, PublicRedirect, Upstream};
 use crate::secrets;
 use crate::tasks::Store;
 
@@ -49,6 +50,13 @@ fn err(e: crate::error::Error) -> String {
     crate::sanitize::terminal_safe(&e.0)
 }
 
+fn public_redirect(r: WebRedirect) -> PublicRedirect {
+    match r {
+        WebRedirect::Deny => PublicRedirect::Deny,
+        WebRedirect::Next => PublicRedirect::Next,
+    }
+}
+
 /// `upstreams.list`：同 `uran package upstream list` (沒有設定時列出預設的公有 registry)。不含憑證與 CA 的內容。
 pub(super) fn upstreams_list(ctx: &Context) -> OpResult {
     let cfg = load_cfg(ctx)?;
@@ -67,6 +75,7 @@ pub(super) fn upstreams_list(ctx: &Context) -> OpResult {
                 credential_set: false,
                 ca: false,
                 allow_http: false,
+                public_redirect: WebRedirect::Deny,
                 default: true,
             });
         }
@@ -85,6 +94,10 @@ pub(super) fn upstreams_list(ctx: &Context) -> OpResult {
                 credential_set,
                 ca: u.ca.is_some(),
                 allow_http: u.allow_http,
+                public_redirect: match u.public_redirect {
+                    PublicRedirect::Deny => WebRedirect::Deny,
+                    PublicRedirect::Next => WebRedirect::Next,
+                },
                 default: false,
             });
         }
@@ -107,6 +120,7 @@ pub(super) fn upstreams_add(ctx: &Context, mask: &Masker, actor: &Username, a: &
         auth: auth(a.auth),
         allow_http: a.allow_http,
         ca: a.ca.clone(),
+        public_redirect: public_redirect(a.public_redirect),
     };
     let secret = up.secret();
     let credential = match (&secret, &a.credential) {
@@ -151,7 +165,8 @@ pub(super) fn upstreams_add(ctx: &Context, mask: &Masker, actor: &Username, a: &
         actor,
         Service::Portia,
         json!({"key": "package.upstream", "op": "add", "ecosystem": e.name(), "name": name, "url": url,
-               "auth": up.auth.name(), "allow_http": up.allow_http, "ca": up.ca.is_some(), "loosening": true}),
+               "auth": up.auth.name(), "allow_http": up.allow_http, "ca": up.ca.is_some(),
+               "public_redirect": up.public_redirect.name(), "loosening": true}),
         |cfg| {
             registry::add(cfg.package.upstreams.list_mut(e).map_err(err)?, up);
             Ok(())
@@ -225,6 +240,26 @@ pub(super) fn upstreams_order(ctx: &Context, actor: &Username, a: &UpstreamOrder
         actor,
         Service::Portia,
         json!({"key": "package.upstream", "op": "order", "ecosystem": e.name(), "value": names, "loosening": widens}),
+        |cfg| {
+            *cfg.package.upstreams.list_mut(e).map_err(err)? = out;
+            Ok(())
+        },
+    )
+}
+
+/// `upstreams.redirect`：同 `uran package upstream public-redirect`；改成 `next` 是放寬。
+pub(super) fn upstreams_redirect(ctx: &Context, actor: &Username, a: &UpstreamRedirect) -> OpResult {
+    let (e, name, value) = (eco(a.ecosystem), a.name.as_str(), public_redirect(a.public_redirect));
+    let (_g, _lock, cfg) = write_lock(ctx)?;
+    let (out, widens) =
+        registry::set_public_redirect(cfg.package.upstreams.list(e).map_err(err)?, name, value).map_err(err)?;
+    apply_settings(
+        ctx,
+        cfg,
+        actor,
+        Service::Portia,
+        json!({"key": "package.upstream", "op": "public_redirect", "ecosystem": e.name(), "name": name,
+               "value": value.name(), "loosening": widens}),
         |cfg| {
             *cfg.package.upstreams.list_mut(e).map_err(err)? = out;
             Ok(())
@@ -774,6 +809,35 @@ mod tests {
         assert_eq!(r["ok"], true, "{r}");
         assert!(audits(&c).contains(r#""op":"order""#));
         assert!(audits(&c).lines().last().unwrap().contains(r#""loosening":true"#));
+
+        // redirect 到公有 registry 的處理：預設拒絕；改成 next 是放寬，public 與不存在的名稱拒絕
+        assert_eq!(rows[0]["public_redirect"], "deny");
+        let redirect = |name: &str, v: &str| {
+            call(
+                &c,
+                "upstreams.redirect",
+                json!({"ecosystem": "npm", "name": name, "public_redirect": v}),
+            )
+        };
+        assert!(err(&redirect("public", "next")).contains("no options"));
+        assert!(err(&redirect("other", "next")).contains("not an upstream"));
+        err(&redirect("corp", "follow"));
+        for (value, loosening) in [("next", true), ("next", false), ("deny", false)] {
+            let r = redirect("corp", value);
+            assert_eq!(r["ok"], true, "{r}");
+            let last = audits(&c).lines().last().unwrap().to_string();
+            assert!(last.contains(&format!(r#""value":"{value}""#)), "{last}");
+            assert!(last.contains(r#""op":"public_redirect""#), "{last}");
+            assert!(last.contains(&format!(r#""loosening":{loosening}"#)), "{last}");
+            let rows = call(&c, "upstreams.list", json!({}));
+            let corp = rows["result"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["name"] == "corp")
+                .unwrap();
+            assert_eq!(corp["public_redirect"], value);
+        }
 
         // 移除：不存在的拒絕；移除後刪除憑證，稽核記放寬
         assert!(

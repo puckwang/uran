@@ -477,6 +477,20 @@ pub enum UpstreamCmd {
         /// 允許 http:// (明文，憑證也以明文傳送)
         #[arg(long)]
         allow_http: bool,
+        /// 套件被 redirect 到公有 registry 時：deny 拒絕；next 視為沒有，改查下一個上游
+        #[arg(long, value_enum, default_value_t = crate::registry::PublicRedirect::Deny)]
+        public_redirect: crate::registry::PublicRedirect,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 私有 registry 把套件 redirect 到公有 registry 時的處理 (GitLab 的 package forwarding)；改成 next 需 --yes
+    PublicRedirect {
+        #[arg(value_enum)]
+        ecosystem: Ecosystem,
+        name: String,
+        /// deny：拒絕；next：視為沒有這個套件，改查下一個上游
+        #[arg(value_enum)]
+        value: crate::registry::PublicRedirect,
         #[arg(long)]
         yes: bool,
     },

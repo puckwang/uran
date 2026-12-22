@@ -157,6 +157,24 @@ impl Hosts {
     }
 }
 
+/// 網址指向公有 registry 上哪個套件的 metadata (名稱已正規化)；不是公有 registry 或辨識不出時回 `None`。
+/// host 必須完全相等，只接受 https 與預設的 port，不含帳密。
+pub(crate) fn public_package(eco: Ecosystem, url: &Url) -> Option<String> {
+    let (host, adapter): (&str, Box<dyn Adapter>) = match eco {
+        Ecosystem::Npm => ("registry.npmjs.org", Box::new(npm::Npm::new(None).ok()?)),
+        Ecosystem::Nuget => ("api.nuget.org", Box::new(nuget::Nuget::new(None).ok()?)),
+        Ecosystem::Pypi => return None,
+    };
+    let public = url.scheme() == "https"
+        && url.host_str() == Some(host)
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none();
+    let target = public.then(|| adapter.classify(url))?;
+    let package = target.package.filter(|_| target.kind == Kind::Metadata)?;
+    Some(adapter.normalize(&package))
+}
+
 /// 解析上游網址，必要時補上結尾 `/`。
 pub(crate) fn base_url(raw: &str) -> Result<Url, String> {
     let mut url = Url::parse(raw).map_err(|e| format!("invalid upstream {raw}: {e}"))?;
@@ -242,6 +260,53 @@ mod tests {
                 "~/nexus.local/repository/nuget/".to_string()
             )
         );
+    }
+
+    /// 繞過：相似的 host、其他 scheme 與 port、帳密、路徑穿越、套件檔與索引都不算公有 registry 的套件
+    #[test]
+    fn public_packages_are_recognized_strictly() {
+        let of = |eco, u: &str| public_package(eco, &Url::parse(u).unwrap());
+        let npm = |u: &str| of(Ecosystem::Npm, u);
+        assert_eq!(npm("https://registry.npmjs.org/react").as_deref(), Some("react"));
+        assert_eq!(npm("https://REGISTRY.npmjs.org:443/react").as_deref(), Some("react"));
+        for scoped in ["@corp/ui", "@corp%2fui", "%40corp%2Fui"] {
+            let url = format!("https://registry.npmjs.org/{scoped}");
+            assert_eq!(npm(&url).as_deref(), Some("@corp/ui"), "{url}");
+        }
+        assert_eq!(
+            npm("https://registry.npmjs.org/JSONStream").as_deref(),
+            Some("JSONStream")
+        );
+        for bad in [
+            "http://registry.npmjs.org/react",
+            "https://registry.npmjs.org:8443/react",
+            "https://registry.npmjs.org.evil.example/react",
+            "https://registry.npmjs.org./react",
+            "https://evil.example/registry.npmjs.org/react",
+            "https://registry.npmjs.org@evil.example/react",
+            "https://u:p@registry.npmjs.org/react",
+            "https://xregistry.npmjs.org/react",
+            "https://npmjs.org/react",
+            "https://api.nuget.org/react",
+            "https://registry.npmjs.org/",
+            "https://registry.npmjs.org/-/ping",
+            "https://registry.npmjs.org/react/-/react-1.0.0.tgz",
+            "https://registry.npmjs.org/react%2f..%2fevil",
+            "https://registry.npmjs.org/%252e%252e/react",
+        ] {
+            assert_eq!(npm(bad), None, "{bad}");
+        }
+        let nuget = |u: &str| of(Ecosystem::Nuget, u);
+        assert_eq!(
+            nuget("https://api.nuget.org/v3-flatcontainer/Serilog/index.json").as_deref(),
+            Some("serilog")
+        );
+        assert_eq!(nuget("https://api.nuget.org/v3/index.json"), None);
+        assert_eq!(
+            nuget("https://registry.npmjs.org/v3-flatcontainer/serilog/index.json"),
+            None
+        );
+        assert_eq!(of(Ecosystem::Pypi, "https://pypi.org/simple/django/"), None);
     }
 
     #[test]

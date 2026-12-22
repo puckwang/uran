@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { RepoEntry, UpstreamView } from "../src/api/types";
 import { authOptions, checkCa, checkCredential, credentialHint, checkUpstreamForm, checkUpstreamName, checkUpstreamUrl, EMPTY_UPSTREAM, isPlainHttp, moveName, publicShadowsPrivate, removeWidens, sortRepos, upstreamBody, upstreamsOf } from "../src/lib/upkeep";
 
-const view = (ecosystem: "npm" | "nuget", position: number, name: string): UpstreamView => ({ ecosystem, position, name, url: `https://${name}.corp/`, auth: "none", secret: null, credential_set: false, ca: false, allow_http: false, default: false });
+const view = (ecosystem: "npm" | "nuget", position: number, name: string): UpstreamView => ({ ecosystem, position, name, url: `https://${name}.corp/`, auth: "none", secret: null, credential_set: false, ca: false, allow_http: false, public_redirect: "deny", default: false });
 
 const CA = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
 
@@ -99,9 +99,9 @@ describe("新增私有 registry 的檢查", () => {
     expect(checkUpstreamForm({ ...f, ecosystem: "nuget", url: "https://nexus.corp/index.json" })).toEqual({ name: null, url: null, auth: null, credential: null, ca: null });
   });
 
-  it("body：none 不帶憑證、CA 空白與不允許 http 時省略", () => {
+  it("body：none 不帶憑證、CA 空白、不允許 http 與 redirect 拒絕 (預設) 時省略", () => {
     expect(upstreamBody({ ...EMPTY_UPSTREAM, name: "n", url: "https://n.corp/", credential: "left-over" })).toEqual({ ecosystem: "npm", name: "n", url: "https://n.corp/", auth: "none" });
-    expect(upstreamBody({ ecosystem: "nuget", name: "f", url: "http://f.corp/index.json", auth: "basic", credential: "u:p", ca: CA, allowHttp: true })).toEqual({ ecosystem: "nuget", name: "f", url: "http://f.corp/index.json", auth: "basic", credential: "u:p", ca: CA, allow_http: true });
+    expect(upstreamBody({ ecosystem: "nuget", name: "f", url: "http://f.corp/index.json", auth: "basic", credential: "u:p", ca: CA, allowHttp: true, redirectNext: true })).toEqual({ ecosystem: "nuget", name: "f", url: "http://f.corp/index.json", auth: "basic", credential: "u:p", ca: CA, allow_http: true, public_redirect: "next" });
   });
 
   it("明文 http：允許 http 且網址為 http://", () => {

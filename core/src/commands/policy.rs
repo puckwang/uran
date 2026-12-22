@@ -444,6 +444,11 @@ pub(super) fn unset_registry_secret(ctx: &Context, secret: &str, name: &str) -> 
     Ok(())
 }
 
+/// `public_redirect = next` 的風險 (dependency confusion)
+const PUBLIC_REDIRECT_RISK: &str = "when this registry redirects a package to the public registry, portia asks the next \
+     upstream instead of failing: a private package it stops serving (deleted, or its credential expired) can be \
+     replaced by a public package of the same name";
+
 fn read_ca(path: &std::path::Path) -> Result<String> {
     use std::io::Read;
     let mut text = String::new();
@@ -476,6 +481,9 @@ fn print_upstreams(cfg: &crate::config::Config) -> Result<()> {
             }
             if u.allow_http {
                 line.push_str(" http");
+            }
+            if !u.public_redirect.is_deny() {
+                line.push_str(&format!(" public_redirect={}", u.public_redirect.name()));
             }
             println!("{line}");
         }
@@ -514,6 +522,7 @@ fn upstream_with(ctx: &mut Context, cmd: UpstreamCmd, read: impl FnOnce(&str) ->
         auth,
         ca,
         allow_http,
+        public_redirect,
         yes,
     } = &cmd
     {
@@ -529,12 +538,18 @@ fn upstream_with(ctx: &mut Context, cmd: UpstreamCmd, read: impl FnOnce(&str) ->
             auth: *auth,
             allow_http: *allow_http,
             ca: ca.as_deref().map(read_ca).transpose()?,
+            public_redirect: *public_redirect,
         };
         add_upstream(&mut ctx.cfg.clone(), *ecosystem, &up)?;
         if !yes {
             return Err(Error::new(format!(
-                "portia will connect to {url} and try it before the public registry{}; add --yes to confirm",
-                if *allow_http { " over plain http" } else { "" }
+                "portia will connect to {url} and try it before the public registry{}{}; add --yes to confirm",
+                if *allow_http { " over plain http" } else { "" },
+                if public_redirect.is_deny() {
+                    String::new()
+                } else {
+                    format!(". {PUBLIC_REDIRECT_RISK}")
+                }
             )));
         }
         let credential = match up.secret() {
@@ -566,7 +581,7 @@ fn upstream_with(ctx: &mut Context, cmd: UpstreamCmd, read: impl FnOnce(&str) ->
             }
             json!({"key": "package.upstream", "op": "add", "ecosystem": ecosystem.name(), "name": up.name,
                    "url": up.url, "auth": up.auth.name(), "allow_http": up.allow_http, "ca": up.ca.is_some(),
-                   "loosening": true})
+                   "public_redirect": up.public_redirect.name(), "loosening": true})
         }
         UpstreamCmd::Remove { ecosystem, name, yes } => {
             let list = cfg.package.upstreams.list_mut(ecosystem)?;
@@ -582,6 +597,21 @@ fn upstream_with(ctx: &mut Context, cmd: UpstreamCmd, read: impl FnOnce(&str) ->
             }
             json!({"key": "package.upstream", "op": "remove", "ecosystem": ecosystem.name(), "name": name,
                    "loosening": widens})
+        }
+        UpstreamCmd::PublicRedirect {
+            ecosystem,
+            name,
+            value,
+            yes,
+        } => {
+            let list = cfg.package.upstreams.list_mut(ecosystem)?;
+            let (out, widens) = registry::set_public_redirect(list, &name, value)?;
+            if widens && !yes {
+                return Err(Error::new(format!("{PUBLIC_REDIRECT_RISK}; add --yes to confirm")));
+            }
+            *list = out;
+            json!({"key": "package.upstream", "op": "public_redirect", "ecosystem": ecosystem.name(), "name": name,
+                   "value": value.name(), "loosening": widens})
         }
         UpstreamCmd::Order { ecosystem, names, yes } => {
             let list = cfg.package.upstreams.list_mut(ecosystem)?;
@@ -722,8 +752,9 @@ mod tests {
         assert!(parse_package(Ecosystem::Npm, "@types/*").unwrap());
         assert!(!parse_package(Ecosystem::Nuget, "Newtonsoft.Json").unwrap());
         assert!(parse_package(Ecosystem::Pypi, "*").unwrap());
+        assert!(!parse_package(Ecosystem::Npm, "JSONStream").unwrap());
         for (eco, bad) in [
-            (Ecosystem::Npm, "React"),
+            (Ecosystem::Npm, "Re%61ct"),
             (Ecosystem::Npm, "a\nb"),
             (Ecosystem::Npm, "a\"b"),
             (Ecosystem::Nuget, "a/b"),
@@ -763,6 +794,7 @@ mod tests {
             auth: registry::Auth::Bearer,
             ca: None,
             allow_http: false,
+            public_redirect: registry::PublicRedirect::Deny,
             yes: true,
         };
         upstream_with(&mut ctx, add("nexus"), |_| {
@@ -891,6 +923,7 @@ mod tests {
             auth: registry::Auth::Bearer,
             ca: None,
             allow_http: false,
+            public_redirect: registry::PublicRedirect::Deny,
             yes: true,
         };
         // 讀得到、但不能存檔的設定 (手動改的 agent.apt_packages)

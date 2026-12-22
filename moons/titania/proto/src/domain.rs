@@ -102,12 +102,14 @@ impl Ecosystem {
     }
 }
 
-/// 套件名稱驗證；回傳是否含 `*` (大範圍)。
+/// 套件名稱驗證；回傳是否含 `*` (大範圍)。名稱不改大小寫：npm 的比對區分大小寫
+/// (`JSONStream` 與 `jsonstream` 是不同套件)，NuGet、PyPI 由 Portia 正規化後比對。
 pub fn parse_package(eco: Ecosystem, name: &str) -> Result<bool, &'static str> {
-    let ok_char = |b: u8| match eco {
-        Ecosystem::Npm => b.is_ascii_lowercase() || b.is_ascii_digit() || b"@/._~*-".contains(&b),
-        Ecosystem::Nuget | Ecosystem::Pypi => b.is_ascii_alphanumeric() || b"._*-".contains(&b),
+    let symbols: &[u8] = match eco {
+        Ecosystem::Npm => b"@/._~*-",
+        Ecosystem::Nuget | Ecosystem::Pypi => b"._*-",
     };
+    let ok_char = |b: u8| b.is_ascii_alphanumeric() || symbols.contains(&b);
     if name.is_empty() || name.len() > 214 || !name.bytes().all(ok_char) {
         return Err("invalid package name");
     }
@@ -209,8 +211,14 @@ mod tests {
         assert!(parse_package(Ecosystem::Npm, "@types/*").unwrap());
         assert!(!parse_package(Ecosystem::Nuget, "Newtonsoft.Json").unwrap());
         assert!(parse_package(Ecosystem::Pypi, "*").unwrap());
+        assert!(!parse_package(Ecosystem::Npm, "JSONStream").unwrap());
+        assert!(!parse_package(Ecosystem::Npm, "@Corp/UI").unwrap());
         for (eco, bad) in [
-            (Ecosystem::Npm, "React"),
+            // 編碼變形與相似字：只收 ASCII，不解碼
+            (Ecosystem::Npm, "@corp%2fui"),
+            (Ecosystem::Npm, "%4aSONStream"),
+            (Ecosystem::Npm, "JSONStre\u{0430}m"),
+            (Ecosystem::Npm, "\u{ff2a}SONStream"),
             (Ecosystem::Npm, "a\nb"),
             (Ecosystem::Npm, "a\"b"),
             (Ecosystem::Nuget, "a/b"),

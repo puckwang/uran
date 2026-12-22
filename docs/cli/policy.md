@@ -11,6 +11,7 @@ uran network allow github.com              # agent 要用 GitHub 時 (另需 ura
 uran network pause github.com              # 暫停：留在清單上，但不允許連線
 uran network resume github.com             # 恢復 (含子網域的需 --yes)
 uran package allow npm @types/* --yes      # 含 * 需 --yes
+uran package allow npm JSONStream          # npm 名稱區分大小寫
 ```
 
 - **預設**：只有 `api.anthropic.com` 與 `platform.claude.com`
@@ -37,6 +38,10 @@ uran package allow npm @types/* --yes      # 含 * 需 --yes
 - **移除**：仍被生效中的萬用項目涵蓋時照樣移除，並列出是哪一筆仍允許它
 - **舊項目**：白名單有現在的規則不允許的項目時，`uran start` 逐項警告並提示 `uran network remove <網域>`
     - 移除前仍然生效
+
+- **套件名稱**：最長 214 字元，`*` 代表任意長度字元，不收編碼過的字元 (`%2f`)
+    - npm：英數字與 `@ / . _ ~ -`；大小寫要完全相同，允許 `JSONStream` 不會放行 `jsonstream`，反之亦然
+    - NuGet 不分大小寫，PyPI 依 PEP 503 正規化
 
 ### 學習模式
 
@@ -72,11 +77,12 @@ uran package upstream add npm nexus https://nexus.example.internal/repository/np
 uran package upstream add nuget feed https://nexus.example.internal/repository/nuget-group/index.json --auth basic --yes   # 帳號:密碼
 uran package upstream list                 # 生態系、順序、名稱、網址
 uran package upstream order npm nexus public
+uran package upstream public-redirect npm nexus next --yes   # 被轉向公有 registry 的套件改查下一個上游
 uran package upstream remove npm nexus --yes
 uran secret set registry-nexus             # 更換憑證
 ```
 
-- `list`：每行 `<生態系> <順序> <名稱> <網址>`，另標示認證、`ca`、`http`
+- `list`：每行 `<生態系> <順序> <名稱> <網址>`，另標示認證、`ca`、`http`、`public_redirect=next`
 - `add`：一律要 `--yes`
     - 新的上游排在最前面
     - 清單原本是空的時候，公有 registry `public` 補在它後面
@@ -87,6 +93,8 @@ uran secret set registry-nexus             # 更換憑證
     - `apikey` 為 `X-NuGet-ApiKey`，只限 nuget
     - `--ca <PEM 檔>`：私有 CA，這個上游只信任它
     - `--allow-http`：接受 `http://`，憑證以明文傳送
+    - `--public-redirect deny|next`：同下方 `public-redirect`，預設 `deny`
+- `public-redirect <npm|nuget> <名稱> <deny|next>`：改既有 registry 的設定；改成 `next` 要 `--yes`
 - `remove`：`public` 為公有 registry
     - 移除私有 registry 後，公有 registry 仍在清單或清單變空時要 `--yes`
     - 它的套件名稱改由公有 registry 解析
@@ -108,8 +116,10 @@ uran secret set registry-nexus             # 更換憑證
     - IPv4 只接受點分十進位，數字、十六進位、八進位等其他寫法拒絕
 - **套用**：立即重建執行中的 portia
     - agent 的 egress 白名單不變
-- **不能靠 redirect 轉給公有 registry**：只有上游回 404 才查下一個，redirect 到其他主機時安裝失敗 (502)
-    - GitLab 的 npm registry 要關閉 package forwarding (群組或管理員設定)，否則找不到的套件會 redirect 到 npmjs
+- **redirect 到公有 registry**：預設只有上游回 404 才查下一個，redirect 到其他主機時安裝失敗 (502)
+    - GitLab 的 npm registry 開著 package forwarding 時，找不到的套件會 redirect 到 npmjs。建議在 GitLab 關閉 (群組或管理員設定)
+    - 關不掉時把那個 registry 設為 `public-redirect next`：轉向公有 registry 的同一個套件視為沒有，改查下一個上游；其他 redirect 仍拒絕，白名單照舊，Portia 不跟隨 redirect
+    - 風險 (dependency confusion)：私有套件被刪除、憑證失效或權限不足而被轉向時，別人在公有 registry 註冊的同名套件會取代它
 - **缺少憑證**：`uran start`、`uran agent` 拒絕執行，並提示 `uran secret set registry-<名稱>`
 
 順序的風險見 [security.md](../security.md#已知風險)。

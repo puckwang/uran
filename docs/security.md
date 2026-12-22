@@ -440,6 +440,9 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 把公有排到前面要加 `--yes`
     - 私有在前時，私有 registry 回 401、403、5xx 或逾時會讓安裝失敗並回 502，不改用公有的同名套件
     - 但私有 registry 以 404 回應驗證失敗時，Portia 無法與「沒有這個套件」區分，仍會往下查
+    - 私有 registry 把套件 redirect 到公有 registry 時預設拒絕；以 `public_redirect = next` 改查下一個上游時，私有套件被刪除、憑證失效或權限不足而被轉向，公有的同名套件就會取代它
+        - 開啟要加 `--yes`，稽核記 `loosening`；每次改查記在 Portia 稽核的 `deferred_upstreams`
+        - 只限轉向公有 registry 的同一個套件，不跟隨 redirect，白名單照舊
     - 白名單內的名稱才會被查詢
     - 但學習模式期間任何名稱都會依序查詢各上游，名稱也會送到私有 registry
 - **私有套件 registry 的連線**：Portia 可連到使用者設定的區域網路主機

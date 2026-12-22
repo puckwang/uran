@@ -1399,6 +1399,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::UpstreamsAdd(a) => super::web_upkeep::upstreams_add(ctx, mask, actor, a),
         Op::UpstreamsRemove(a) => super::web_upkeep::upstreams_remove(ctx, actor, a),
         Op::UpstreamsOrder(a) => super::web_upkeep::upstreams_order(ctx, actor, a),
+        Op::UpstreamsRedirect(a) => super::web_upkeep::upstreams_redirect(ctx, actor, a),
         Op::ReposRemove(a) => super::web_upkeep::repos_remove(ctx, actor, a),
         Op::MirrorsDelete(a) => super::web_upkeep::mirrors_delete(ctx, actor, a),
         Op::MigrationsList(_) => super::web_upkeep::migrations_list(ctx, mask),
@@ -2742,7 +2743,7 @@ mod tests {
             r#"{"id":1,"op":"network.allow","actor":"uran","args":{"domain":".pypi.org","include_subdomains":true}}"#,
             r#"{"id":1,"op":"network.allow","actor":"uran","args":{"domain":"10.0.0.1","include_subdomains":false}}"#,
             r#"{"id":1,"op":"packages.allow","actor":"uran","args":{"ecosystem":"maven","name":"x"}}"#,
-            r#"{"id":1,"op":"packages.allow","actor":"uran","args":{"ecosystem":"npm","name":"React"}}"#,
+            r#"{"id":1,"op":"packages.allow","actor":"uran","args":{"ecosystem":"npm","name":"Re%61ct"}}"#,
         ] {
             let r = call(&c, bad);
             assert_eq!(r["ok"], false, "{bad}: {r}");

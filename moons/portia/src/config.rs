@@ -150,6 +150,17 @@ pub enum AuthKind {
     Apikey,
 }
 
+/// 上游把套件 redirect 到公有 registry 時的處理 (Portia 都不跟隨 redirect)。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PublicRedirect {
+    /// 拒絕 (502)
+    #[default]
+    Deny,
+    /// 視為這個上游沒有這個套件，改查下一個上游
+    Next,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpstreamConfig {
@@ -166,6 +177,9 @@ pub struct UpstreamConfig {
     /// 允許 `http://` (明文，憑證也以明文傳送)
     #[serde(default)]
     pub allow_http: bool,
+    /// 套件的 metadata redirect 到公有 registry 的同名套件時的處理；其他 redirect 不受影響
+    #[serde(default)]
+    pub public_redirect: PublicRedirect,
 }
 
 /// 上游名稱：小寫英數字開頭，只含小寫英數字與 `-`，最長 32 字元。

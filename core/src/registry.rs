@@ -75,6 +75,30 @@ impl Auth {
     }
 }
 
+/// 私有上游把套件 redirect 到公有 registry 時的處理 (例如 GitLab 的 package forwarding)。Portia 都不跟隨 redirect。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum PublicRedirect {
+    /// 拒絕，安裝失敗
+    #[default]
+    Deny,
+    /// 視為這個上游沒有這個套件，改查下一個上游 (放寬：dependency confusion)
+    Next,
+}
+
+impl PublicRedirect {
+    pub fn name(self) -> &'static str {
+        match self {
+            PublicRedirect::Deny => "deny",
+            PublicRedirect::Next => "next",
+        }
+    }
+
+    pub fn is_deny(&self) -> bool {
+        *self == PublicRedirect::Deny
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Upstream {
@@ -90,6 +114,8 @@ pub struct Upstream {
     /// 私有 CA 的憑證 (PEM)；設定後這個上游只信任它
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ca: Option<String>,
+    #[serde(default, skip_serializing_if = "PublicRedirect::is_deny")]
+    pub public_redirect: PublicRedirect,
 }
 
 impl Upstream {
@@ -100,6 +126,7 @@ impl Upstream {
             auth: Auth::None,
             allow_http: false,
             ca: None,
+            public_redirect: PublicRedirect::Deny,
         }
     }
 
@@ -175,7 +202,12 @@ impl Upstreams {
             }
             for u in list {
                 if u.is_public() {
-                    if u.url.is_some() || u.auth != Auth::None || u.allow_http || u.ca.is_some() {
+                    if u.url.is_some()
+                        || u.auth != Auth::None
+                        || u.allow_http
+                        || u.ca.is_some()
+                        || !u.public_redirect.is_deny()
+                    {
                         return Err(at(u, "the public registry takes no options"));
                     }
                     continue;
@@ -426,6 +458,21 @@ pub fn remove(list: &[Upstream], name: &str) -> Result<(Vec<Upstream>, bool)> {
     Ok((out, widens))
 }
 
+/// 改一個私有上游的 `public_redirect`，以及是否放寬 (改成 `next`)。
+pub fn set_public_redirect(list: &[Upstream], name: &str, value: PublicRedirect) -> Result<(Vec<Upstream>, bool)> {
+    if name == PUBLIC {
+        return Err(Error::new("the public registry takes no options"));
+    }
+    let mut out = list.to_vec();
+    let u = out
+        .iter_mut()
+        .find(|u| u.name == name)
+        .ok_or_else(|| Error::new(format!("{name} is not an upstream; see `uran package upstream list`")))?;
+    let widens = u.public_redirect == PublicRedirect::Deny && value == PublicRedirect::Next;
+    u.public_redirect = value;
+    Ok((out, widens))
+}
+
 /// 依 `names` 重新排序 (必須恰好是現有的名稱)，以及是否放寬 (公有排到私有之前)。
 pub fn reorder(list: &[Upstream], names: &[String]) -> Result<(Vec<Upstream>, bool)> {
     let mut out = Vec::with_capacity(list.len());
@@ -487,6 +534,7 @@ mod tests {
             auth: Auth::Bearer,
             allow_http: false,
             ca: None,
+            public_redirect: PublicRedirect::Deny,
         }
     }
 
@@ -717,6 +765,36 @@ mod tests {
     }
 
     #[test]
+    fn public_redirect_is_per_upstream_and_reports_widening() {
+        let list = vec![private("a"), private("b"), Upstream::public()];
+        let (next, widens) = set_public_redirect(&list, "a", PublicRedirect::Next).unwrap();
+        assert!(widens);
+        assert_eq!(next[0].public_redirect, PublicRedirect::Next);
+        assert_eq!(next[1..], list[1..], "only the named upstream changes");
+        assert!(!set_public_redirect(&next, "a", PublicRedirect::Next).unwrap().1);
+        assert_eq!(
+            set_public_redirect(&next, "a", PublicRedirect::Deny).unwrap(),
+            (list.clone(), false)
+        );
+        for bad in ["public", "missing", "A"] {
+            assert!(set_public_redirect(&list, bad, PublicRedirect::Next).is_err(), "{bad}");
+        }
+        // 設定檔：預設不寫；未知的值拒絕讀取
+        let text = toml::to_string(&list[0]).unwrap();
+        assert!(!text.contains("public_redirect"), "{text}");
+        assert_eq!(toml::from_str::<Upstream>(&text).unwrap(), list[0]);
+        assert!(
+            toml::to_string(&next[0])
+                .unwrap()
+                .contains("public_redirect = \"next\"")
+        );
+        for bad in ["\"follow\"", "\"NEXT\"", "true", "\"\""] {
+            let text = format!("{text}public_redirect = {bad}\n");
+            assert!(toml::from_str::<Upstream>(&text).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn settings_are_checked() {
         let ok = Upstreams {
             npm: vec![private("a"), Upstream::public()],
@@ -744,6 +822,7 @@ mod tests {
             "public has no url"
         );
         assert!(broken(|u| u.npm[1].auth = Auth::Bearer));
+        assert!(broken(|u| u.npm[1].public_redirect = PublicRedirect::Next));
         assert!(
             broken(|u| u.nuget.push(u.npm[0].clone())),
             "names are unique across ecosystems"

@@ -34,6 +34,7 @@
 | `upstream` | string? | 實際請求的上游網址 | 不含帳密 |
 | `upstream_name` | string? | 實際請求的上游名稱 | 只有設定 [`upstreams`](configuration.md#npmupstreamsnugetupstreams) 的生態系有 |
 | | | | 查詢擁有者失敗時為失敗的那個上游 |
+| `deferred_upstreams` | string[] | 因 redirect 到公有 registry 而略過、改查下一個的上游名稱 | 只有 [`public_redirect = "next"`](configuration.md#npmupstreamsnugetupstreams) 的上游，依查詢順序；沒有時為 `[]` |
 | `decision` | string | `allow`、`deny` | |
 | `reason` | string | 決策原因 | 見下表 |
 | `upstream_status` | number? | 上游狀態碼 | 未請求上游時為 null |
@@ -82,7 +83,7 @@
 ## 範例
 
 ```json
-{"ts":"2026-10-28T01:23:45.678Z","request_id":"9f3c…","client_ip":"10.0.0.5","client_name":null,"user_agent":"npm/10.9.0 node/v22.11.0 linux x64","method":"GET","path":"/npm/react/-/react-19.0.0.tgz","ecosystem":"npm","kind":"download","package":"react","version":"19.0.0","upstream":"https://registry.npmjs.org/react/-/react-19.0.0.tgz","decision":"allow","reason":"record-mode","upstream_status":200,"status":200,"bytes":72315,"sha256":"…","complete":true,"duration_ms":84}
+{"ts":"2026-10-28T01:23:45.678Z","request_id":"9f3c…","client_ip":"10.0.0.5","client_name":null,"user_agent":"npm/10.9.0 node/v22.11.0 linux x64","method":"GET","path":"/npm/react/-/react-19.0.0.tgz","ecosystem":"npm","kind":"download","package":"react","version":"19.0.0","upstream":"https://registry.npmjs.org/react/-/react-19.0.0.tgz","upstream_name":null,"deferred_upstreams":[],"decision":"allow","reason":"record-mode","upstream_status":200,"status":200,"bytes":72315,"sha256":"…","complete":true,"duration_ms":84}
 ```
 
 ## 常用查詢
@@ -92,4 +93,5 @@
 | 實際安裝過的套件與版本 | `jq -r 'select(.kind=="download" and .complete) \| [.ecosystem,.package,.version] \| @tsv' audit-*.jsonl \| sort -u` |
 | 建白名單用：`record` 模式下會被擋的套件 | `jq -r 'select(.reason=="record-mode") \| [.ecosystem,.package] \| @tsv' audit-*.jsonl \| sort -u` |
 | 學習模式期間用到的套件 | `jq -r 'select(.reason=="learn-mode") \| [.ecosystem,.package] \| @tsv' audit-*.jsonl \| sort -u` |
+| 因 redirect 改查其他上游的套件 | `jq -r 'select(.deferred_upstreams \| length > 0) \| [.ecosystem,.package,(.deferred_upstreams\|join(",")),.upstream_name] \| @tsv' audit-*.jsonl \| sort -u` |
 | 被拒絕的請求 | `jq 'select(.decision=="deny")' audit-*.jsonl` |

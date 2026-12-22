@@ -123,7 +123,7 @@
 - `uran package list|allow <npm|nuget|pypi> <名稱>|remove …`：套件白名單
 - `uran package learn start|stop|review`：學習模式：暫時允許所有套件，結束後確認加入白名單
     - [說明](policy.md#學習模式)
-- `uran package upstream list|add <npm|nuget> <名稱> <網址> …|remove <npm|nuget> <名稱>|order <npm|nuget> <名稱>…`：私有套件 registry 與查詢順序
+- `uran package upstream list|add <npm|nuget> <名稱> <網址> …|remove <npm|nuget> <名稱>|public-redirect <npm|nuget> <名稱> <deny|next>|order <npm|nuget> <名稱>…`：私有套件 registry 與查詢順序
     - [說明](policy.md#私有套件-registry)
 - `uran permission list|set <名稱> <模式> [--yes]|unset <名稱>`：權限模式 (詢問、通知、不通知、禁用)
     - [說明](policy.md#uran-permission)

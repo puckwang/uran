@@ -23,8 +23,13 @@ const HELP = {
   url: "只接受 https (勾選「允許 http」才接受 http)，不可含帳密、query。npm 為 registry 的網址 (結尾自動補 /)；NuGet 為 service index (…/index.json)。",
   auth: "無：不認證。Basic：帳號:密碼。Bearer：token。API key：X-NuGet-ApiKey 標頭，只限 NuGet。",
   ca: "選填。私有 CA 的 PEM 憑證 (可多張)，這個 registry 只信任它；不可含私鑰，最多 64 KiB。",
+  redirect:
+    "預設關閉：套件被這個 registry 轉向 (redirect) 到公有 registry 時安裝失敗。開啟後視為這個 registry 沒有這個套件，改查下一個；只限轉向公有 registry 的同一個套件，Portia 不跟隨轉向，白名單照舊。GitLab 的 package forwarding 會這樣轉向。風險 (dependency confusion)：私有套件被刪除或憑證失效而轉向時，別人在公有 registry 註冊的同名套件會頂替它。",
   http: "預設關閉。開啟後接受 http:// 網址，憑證與套件以明文傳送，可被竊聽或竄改。",
 };
+
+const REDIRECT_LABEL = "轉向公有時查下一個";
+const REDIRECT_RISK = "私有套件被刪除或憑證失效而轉向時，別人在公有 registry 註冊的同名套件會頂替它";
 
 const ECO_LABEL: Record<UpstreamEcosystem, string> = { npm: "npm", nuget: "NuGet" };
 
@@ -126,6 +131,26 @@ export function Registries() {
     });
   };
 
+  const redirect = (u: UpstreamView, next: boolean) => {
+    const name = clean(u.name);
+    const send = () =>
+      void act
+        .run(() => api("/api/settings/upstreams/redirect", { method: "POST", body: { ecosystem: u.ecosystem, name: u.name, public_redirect: next ? "next" : "deny" } }), `已儲存 ${name} 的選項`)
+        .then(reload);
+    if (!next) return send();
+    setAsk({
+      title: "轉向公有 registry 時查下一個",
+      label: "確認開啟",
+      message: `${ECO_LABEL[u.ecosystem]} 的 ${name} 把套件轉向公有 registry 時，視為沒有這個套件？`,
+      facts: [
+        ["之後", "Portia 改查順序中的下一個 registry，不再讓安裝失敗"],
+        ["風險", REDIRECT_RISK],
+      ],
+      danger: true,
+      run: send,
+    });
+  };
+
   const addAsk = (): AddAsk => {
     const plain = isPlainHttp(form);
     return {
@@ -135,8 +160,9 @@ export function Registries() {
         ["順序", `排在 ${ECO_LABEL[form.ecosystem]} 的公有 registry 與其他 registry 之前`],
         ["傳送", plain ? "http 明文：憑證與套件內容可被竊聽或竄改" : "https"],
         ["憑證", form.auth === "none" ? "無" : `存成 Secret registry-${form.name}，之後不顯示`],
+        ...(form.redirectNext ? [["轉向公有", `改查下一個 registry。${REDIRECT_RISK}`] as Fact] : []),
       ],
-      danger: plain,
+      danger: plain || form.redirectNext,
     };
   };
 
@@ -167,7 +193,9 @@ export function Registries() {
               <th>
                 認證 <InfoTip id="up-auth-help" text={AUTH_HELP} label="憑證的說明" />
               </th>
-              <th>選項</th>
+              <th>
+                選項 <InfoTip id="up-redirect-help" text={`${REDIRECT_LABEL}：${HELP.redirect}`} label="選項的說明" />
+              </th>
               <th className="up-acts-h">操作</th>
             </tr>
           </thead>
@@ -203,6 +231,12 @@ export function Registries() {
                         <td className="up-opts">
                           {u.ca && <span className="tag up-tag">私有 CA</span>}
                           {u.allow_http && <span className="tag warn up-tag">http</span>}
+                          {u.name !== PUBLIC && (
+                            <label className="check up-redirect">
+                              <input type="checkbox" aria-label={`${name} ${REDIRECT_LABEL}`} checked={u.public_redirect === "next"} disabled={act.busy} onChange={(e) => redirect(u, e.target.checked)} />
+                              {REDIRECT_LABEL}
+                            </label>
+                          )}
                         </td>
                         <td className="up-act">
                           <span className="up-acts">
@@ -287,6 +321,13 @@ export function Registries() {
               憑證以明文傳送
             </span>
           )}
+        </div>
+        <div className="up-http">
+          <label className="check">
+            <input type="checkbox" name="public_redirect" checked={form.redirectNext} onChange={(e) => set("redirectNext", e.target.checked)} />
+            {REDIRECT_LABEL}
+          </label>
+          <InfoTip id="up-redirect-add-help" text={HELP.redirect} label={`${REDIRECT_LABEL}的說明`} />
         </div>
       </AddDialog>
     </>

@@ -112,6 +112,9 @@
 - `auth` (預設 `none`)：`basic`、`bearer`、`apikey`
 - `allow_http` (預設 `false`)：接受 `http://`
 - `ca` (預設 無)：私有 CA 的 PEM，不可含私鑰，64 KiB 以內
+- `public_redirect` (預設 `deny`)：這個 registry 把套件 redirect 到公有 registry 時的處理，以 registry 為單位
+    - `deny`：拒絕，安裝失敗
+    - `next`：視為它沒有這個套件，改查下一個上游；放寬，有 [dependency confusion](security.md#已知風險) 的風險
 
 <!-- -->
 

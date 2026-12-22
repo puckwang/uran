@@ -516,6 +516,9 @@ pub fn render_portia(cfg: &Config, learn_until: Option<u64>) -> Result<String> {
             if u.allow_http {
                 t.insert("allow_http".into(), true.into());
             }
+            if !u.public_redirect.is_deny() {
+                t.insert("public_redirect".into(), u.public_redirect.name().into());
+            }
             items.push(toml::Value::Table(t));
         }
         if let Some(section) = table.get_mut(eco.name()).and_then(toml::Value::as_table_mut) {
@@ -1180,7 +1183,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn registry_upstreams_are_rendered_and_credentials_stay_in_their_directory() {
-        use crate::registry::{Auth, Upstream};
+        use crate::registry::{Auth, PublicRedirect, Upstream};
         const TOKEN: &str = "s3cret-registry-token";
         let cert = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
         let tmp = tempfile::tempdir().unwrap();
@@ -1194,6 +1197,7 @@ mod tests {
                 auth: Auth::Bearer,
                 allow_http: false,
                 ca: Some(cert.into()),
+                public_redirect: PublicRedirect::Next,
             },
             Upstream::public(),
         ];
@@ -1203,6 +1207,7 @@ mod tests {
             auth: Auth::None,
             allow_http: true,
             ca: None,
+            public_redirect: PublicRedirect::Deny,
         }];
         let text = render_portia(&cfg, None).unwrap();
         let t: toml::Table = text.parse().unwrap();
@@ -1211,7 +1216,8 @@ mod tests {
         // 私有上游：網址照常改寫成 Portia (replace-registry-host 只換 registry.npmjs.org)
         assert!(t["npm"].get("restore_tarball_urls").is_none());
         let want: toml::Table = "name = \"nexus\"\nurl = \"https://nexus.corp/repository/npm/\"\nauth = \"bearer\"\n\
-             credential_file = \"/etc/portia/registry/nexus\"\nca_file = \"/etc/portia/registry/nexus.ca.pem\""
+             credential_file = \"/etc/portia/registry/nexus\"\nca_file = \"/etc/portia/registry/nexus.ca.pem\"\n\
+             public_redirect = \"next\""
             .parse()
             .unwrap();
         assert_eq!(npm[0].as_table(), Some(&want));
@@ -1282,6 +1288,7 @@ mod tests {
                 auth: Auth::None,
                 allow_http: false,
                 ca: None,
+                public_redirect: PublicRedirect::Deny,
             }];
             assert!(render_portia(&cfg, None).is_err(), "{bad}");
         }

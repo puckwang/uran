@@ -1353,8 +1353,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 115 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 115, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 116 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 116, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -1795,7 +1795,7 @@ async fn packages_remove_is_one_batch() {
         json!({"packages": []}).to_string(),
         json!({ "packages": many }).to_string(),
         json!({"packages": [{"ecosystem": "npm", "name": "react"}, {"ecosystem": "npm", "name": "react"}]}).to_string(),
-        json!({"packages": [{"ecosystem": "npm", "name": "React"}]}).to_string(),
+        json!({"packages": [{"ecosystem": "npm", "name": "Re%61ct"}]}).to_string(),
         json!({"packages": [{"ecosystem": "npm", "name": 1}]}).to_string(),
         json!({"packages": [{"ecosystem": "npm", "name": "react", "environment": "web"}]}).to_string(),
         json!({"packages": [{"ecosystem": "npm", "name": "react"}], "all": true}).to_string(),
@@ -4341,7 +4341,8 @@ async fn settings_upkeep_is_strict() {
         let r = match req["op"].as_str()? {
             "upstreams.list" => json!([row]),
             "migrations.list" => json!([{"id": 2026120101, "name": "gitlab_single_scope", "reason": "r"}]),
-            "upstreams.add" | "upstreams.remove" | "upstreams.order" | "repos.remove" | "mirrors.delete" => json!({}),
+            "upstreams.add" | "upstreams.remove" | "upstreams.order" | "upstreams.redirect" | "repos.remove"
+            | "mirrors.delete" => json!({}),
             "migrations.apply" => json!({"restart": true}),
             _ => return default_answer()(req),
         };
@@ -4437,6 +4438,26 @@ async fn settings_upkeep_is_strict() {
             "/api/settings/upstreams/order",
             r#"{"ecosystem":"npm","names":"a"}"#.into(),
         ),
+        (
+            "/api/settings/upstreams",
+            r#"{"ecosystem":"npm","name":"corp","url":"https://x/","auth":"none","public_redirect":"follow"}"#.into(),
+        ),
+        (
+            "/api/settings/upstreams/redirect",
+            r#"{"ecosystem":"npm","name":"corp"}"#.into(),
+        ),
+        (
+            "/api/settings/upstreams/redirect",
+            r#"{"ecosystem":"npm","name":"corp","public_redirect":"Next"}"#.into(),
+        ),
+        (
+            "/api/settings/upstreams/redirect",
+            r#"{"ecosystem":"npm","name":"corp","public_redirect":"deny","public_redirect":"next"}"#.into(),
+        ),
+        (
+            "/api/settings/upstreams/redirect",
+            r#"{"ecosystem":"npm","name":"corp","public_redirect":"next","loosening":false}"#.into(),
+        ),
         ("/api/mirrors/delete", r#"{"project_id":0}"#.into()),
         ("/api/mirrors/delete", r#"{"project_id":"7"}"#.into()),
         ("/api/mirrors/delete", r#"{"project_id":-7}"#.into()),
@@ -4492,6 +4513,11 @@ async fn settings_upkeep_is_strict() {
             "/api/settings/upstreams/order",
             r#"{"ecosystem":"nuget","names":["public","corp"]}"#.into(),
             "upstreams.order",
+        ),
+        (
+            "/api/settings/upstreams/redirect",
+            r#"{"ecosystem":"npm","name":"corp","public_redirect":"next"}"#.into(),
+            "upstreams.redirect",
         ),
         (
             "/api/repos/remove",

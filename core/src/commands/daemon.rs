@@ -11228,6 +11228,19 @@ mod tests {
             serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
         };
         assert_eq!(call("a", "react")["result"]["status"], "allowed");
+        // npm 名稱大小寫不同就是另一個套件：React 不因 react 已允許而放行，兩者的核准也不共用；編碼變形拒絕
+        let id = |name: &str| call("a", name)["result"]["pending_approval"].as_i64().unwrap();
+        let (upper, json) = (id("React"), id("JSONStream"));
+        assert_eq!(id("JSONStream"), json);
+        assert!(upper != json && id("jsonstream") != json);
+        assert!(
+            s.approval(json)
+                .unwrap()
+                .unwrap()
+                .summary
+                .contains("package JSONStream in")
+        );
+        assert_eq!(call("a", "%4aSONStream")["ok"], false);
         let ap = call("a", "left-pad")["result"]["pending_approval"].as_i64().unwrap();
         let summary = s.approval(ap).unwrap().unwrap().summary;
         assert!(summary.contains("GLOBAL list"), "{summary}");
@@ -14307,6 +14320,7 @@ mod tests {
             auth,
             allow_http: false,
             ca: None,
+            public_redirect: Default::default(),
         };
         let mut cfg = crate::config::Config::default();
         let ups = &mut cfg.package.upstreams;

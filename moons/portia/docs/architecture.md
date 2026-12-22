@@ -37,7 +37,7 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 | 3 | 路徑轉成資源根之下的相對路徑 | `proxy` | npm：`/npm/{路徑}` |
 | | | | NuGet：`/nuget/v3/flat/…`、`/nuget/v3/registration/…` |
 | | | | NuGet 的 service index 由 Portia 產生 |
-| 6a | 依序以套件的 metadata 查出擁有者 | `upstream` | 404 才問下一個 |
+| 6a | 依序以套件的 metadata 查出擁有者 | `upstream` | 404 才問下一個；`public_redirect = "next"` 的上游 redirect 到公有 registry 時同 404 |
 | | | | 其他失敗回 502 |
 | 6b | 向擁有者請求，附上它的憑證 | `upstream` | 網址為「該上游的資源根 + 相對路徑」 |
 | | | | 不在該上游範圍內不送出 |
@@ -133,6 +133,7 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 - **dependency confusion：私有上游故障時改用公有的同名套件**：只有套件的 metadata 回 404 才問下一個上游
     - 401、403、5xx、逾時、連線失敗回 502
     - redirect 不往下：查擁有者時回 502
+    - 例外：`public_redirect = "next"` 的上游 redirect 到公有 registry 的同一個套件時，視為沒有而問下一個；不跟隨 redirect，見[設定](configuration.md#npmupstreamsnugetupstreams)
     - 直接請求時的 redirect 見上方「redirect 繞過」
 - **以套件檔網址指定上游**：擁有者以套件為單位
     - 套件檔與其他 metadata 只向第一個有該套件的上游請求
@@ -171,6 +172,7 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 | `upstreams`：公有上游排在私有之前 | 任何人可在公有 registry 註冊同名套件取代私有套件 |
 | | 順序由設定者負責 |
 | `upstreams`：上游以 404 回應驗證失敗或權限不足 | 無法與「沒有這個套件」區分，會往下一個上游查 |
+| `upstreams`：`public_redirect = "next"` 的上游以 redirect 到公有 registry 回應驗證失敗或權限不足 | 同上 |
 | `upstreams`：有兩個以上的上游 | 套件檔與版本 metadata 的每個請求，都先對排在前面的上游各探測一次 metadata |
 | | 「有這個套件」快取 60 秒；「沒有」與錯誤不快取，私有上游新增套件後立即以它為準 |
 | | 延遲與上游負載隨上游數與檔案數增加 |
