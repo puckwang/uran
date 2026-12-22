@@ -69,6 +69,12 @@ cargo test --locked
 cargo deny check
 ```
 
+CI 的 `cargo test` 另設 `URAN_REQUIRE_TOOL_TESTS=1`、`URAN_REQUIRE_HELPER_TESTS=1` (缺少 jq、node、script 時失敗，不略過)；誘餌檔 watcher 的測試另以 root 執行一次 (在 `core/`；dev 容器內已是 root，不需要 runner)：
+
+```sh
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env URAN_REQUIRE_ROOT_TESTS=1" cargo test --locked --test decoy_watch
+```
+
 WebUI 前端 (在 `moons/titania/web`，於 node 容器內執行；不執行套件的 install script)：
 
 ```sh

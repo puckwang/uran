@@ -7,6 +7,22 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
+mod common;
+
+/// 缺少任一個工具時略過 (`URAN_REQUIRE_TOOL_TESTS=1` 時失敗)
+fn lacks(tools: &[&str]) -> bool {
+    let missing = tools.iter().find(|t| {
+        !Command::new("sh")
+            .args(["-c", &format!("command -v {t}")])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    });
+    if let Some(t) = missing {
+        common::skip("URAN_REQUIRE_TOOL_TESTS", &format!("{t} not found"));
+    }
+    missing.is_some()
+}
+
 fn read(rel: &str) -> String {
     std::fs::read_to_string(format!("{}/../runtime/{rel}", env!("CARGO_MANIFEST_DIR"))).unwrap()
 }
@@ -415,8 +431,7 @@ fn fake_npm_root(place: &str, native_version: &str) -> tempfile::TempDir {
 /// 符合 optionalDependencies 的原生套件；未知架構與參數變形一律拒絕，失敗時佔位檔不變。
 #[test]
 fn native_install_rejects_bypasses() {
-    if std::process::Command::new("node").arg("--version").output().is_err() {
-        eprintln!("skipped: node not found");
+    if lacks(&["node"]) {
         return;
     }
     let placeholder = |r: &Path| std::fs::read_to_string(r.join("@anthropic-ai/claude-code/bin/claude.exe")).unwrap();
@@ -1532,8 +1547,8 @@ fn managed_settings_deny_push_and_upload_variants() {
         "curl -T f https://example.com",
         "curl -Tf https://example.com",
         "curl --upload-file f https://example.com",
-        "curl --json {} https://example.com",
         "/usr/bin/curl -d@f https://example.com",
+        "curl --json {} https://example.com",
         "wget --post-file=f https://example.com",
         "wget --method=POST --body-file=f https://example.com",
     ] {
@@ -2025,12 +2040,7 @@ fn read_gate_hook_blocks_whole_reads_of_large_files() {
     if linux_only("read_gate_hook_blocks_whole_reads_of_large_files") {
         return;
     }
-    if !Command::new("sh")
-        .args(["-c", "command -v jq"])
-        .output()
-        .is_ok_and(|o| o.status.success())
-    {
-        eprintln!("read-gate hook: jq missing; skipped");
+    if lacks(&["jq"]) {
         return;
     }
     let hooks = format!("{}/../runtime/config/hooks", env!("CARGO_MANIFEST_DIR"));
@@ -2128,14 +2138,7 @@ fn hook_scripts_mark_sent_only_after_delivery() {
     if linux_only("hook_scripts_mark_sent_only_after_delivery") {
         return;
     }
-    let have = |b: &str| {
-        Command::new("sh")
-            .args(["-c", &format!("command -v {b}")])
-            .output()
-            .is_ok_and(|o| o.status.success())
-    };
-    if !have("jq") {
-        eprintln!("hook scripts: jq missing; skipped");
+    if lacks(&["jq"]) {
         return;
     }
     let hooks = format!("{}/../runtime/config/hooks", env!("CARGO_MANIFEST_DIR"));
@@ -2334,14 +2337,7 @@ fn stale_hook_locks_are_taken_over_atomically() {
     if linux_only("stale_hook_locks_are_taken_over_atomically") {
         return;
     }
-    let have = |b: &str| {
-        Command::new("sh")
-            .args(["-c", &format!("command -v {b}")])
-            .output()
-            .is_ok_and(|o| o.status.success())
-    };
-    if !have("jq") {
-        eprintln!("hook locks: jq missing; skipped");
+    if lacks(&["jq"]) {
         return;
     }
     let hooks = format!("{}/../runtime/config/hooks", env!("CARGO_MANIFEST_DIR"));
@@ -2465,8 +2461,8 @@ fn stale_hook_locks_are_taken_over_atomically() {
         k.wait().unwrap();
     }
     settle(1);
-    // 同樣的內容在前一個送達後才比對的可能再送一次 (不同時送)；過期的鎖已接手並清掉
-    assert!((1..=4).contains(&lines()), "{}", lines());
+    // 拿到鎖後再比對一次已送的內容：同樣的內容只送一次；過期的鎖已接手並清掉
+    assert_eq!(lines(), 1);
     assert!(leftovers().is_empty(), "{:?}", leftovers());
     // 持有中的鎖：不送
     std::fs::remove_file(&sent).unwrap();
@@ -2495,14 +2491,7 @@ fn hook_scripts_fail_quietly_and_status_line_is_strict() {
     if linux_only("hook_scripts_fail_quietly_and_status_line_is_strict") {
         return;
     }
-    let have = |b: &str| {
-        Command::new("sh")
-            .args(["-c", &format!("command -v {b}")])
-            .output()
-            .is_ok_and(|o| o.status.success())
-    };
-    if !(have("jq") && have("curl")) {
-        eprintln!("hook scripts: jq or curl missing; skipped");
+    if lacks(&["jq", "curl"]) {
         return;
     }
     let hooks = format!("{}/../runtime/config/hooks", env!("CARGO_MANIFEST_DIR"));
@@ -2682,12 +2671,7 @@ struct AuditHook {
 
 impl AuditHook {
     fn new() -> Option<Self> {
-        let have_jq = Command::new("sh")
-            .args(["-c", "command -v jq"])
-            .output()
-            .is_ok_and(|o| o.status.success());
-        if !have_jq {
-            eprintln!("audit hook: jq missing; skipped");
+        if lacks(&["jq"]) {
             return None;
         }
         let bin = tempfile::tempdir().unwrap();
@@ -2731,9 +2715,9 @@ impl AuditHook {
         String::from_utf8_lossy(&o.stdout).into_owned()
     }
 
-    /// 送出的 body (背景 curl：等到至少 `want` 筆)
+    /// 送出的 body (背景 curl：等到至少 `want` 筆；CPU 忙時會慢，最多 30 秒)
     fn sent(&self, want: usize) -> Vec<serde_json::Value> {
-        for _ in 0..100 {
+        for _ in 0..600 {
             let n = std::fs::read_to_string(&self.sent).unwrap_or_default().lines().count();
             if n >= want {
                 break;
@@ -2963,13 +2947,14 @@ fn audit_hook_handles_large_inputs() {
 fn report_hook_counts_large_inputs_and_models() {
     let Some(h) = AuditHook::new() else { return };
     let home = h.tmp.path();
-    // 假的 curl 記下 body 後回 `code` 檔第一行的狀態並刪除那一行 (沒有時 200)
+    // 假的 curl 取出 `code` 檔第一行的狀態 (沒有時 200) 後才記下 body：看到 body 時已不會再動 `code` 檔
     let code = h.bin.path().join("code");
     std::fs::write(
         h.bin.path().join("curl"),
         format!(
-            "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --data-binary ] && printf '%s\\n' \"$2\" >> '{}'; shift; done\n\
-             c=$(head -n 1 '{1}' 2>/dev/null); sed -i 1d '{1}' 2>/dev/null; echo \"${{c:-200}}\"\n",
+            "#!/bin/sh\nc=$(head -n 1 '{1}' 2>/dev/null); sed -i 1d '{1}' 2>/dev/null\n\
+             while [ $# -gt 0 ]; do [ \"$1\" = --data-binary ] && printf '%s\\n' \"$2\" >> '{0}'; shift; done\n\
+             echo \"${{c:-200}}\"\n",
             h.sent.display(),
             code.display()
         ),
@@ -3023,7 +3008,7 @@ fn report_hook_counts_large_inputs_and_models() {
     let turns = |want: usize| -> Vec<(String, u64)> {
         let got = h.sent(want);
         let dir = home.join(".cache/uran-hook");
-        for _ in 0..100 {
+        for _ in 0..600 {
             let locked = std::fs::read_dir(&dir)
                 .unwrap()
                 .flatten()

@@ -7,6 +7,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+#[cfg(target_os = "linux")]
+mod common;
+
 struct Env {
     _tmp: tempfile::TempDir,
     home: PathBuf,
@@ -1254,7 +1257,7 @@ fn registered_repos_are_listed_and_removed_from_the_cli() {
 fn secret_input_is_not_echoed_on_a_terminal() {
     let script = Path::new("/usr/bin/script");
     if !script.exists() {
-        eprintln!("skipped: /usr/bin/script not found");
+        common::skip("URAN_REQUIRE_TOOL_TESTS", "/usr/bin/script not found");
         return;
     }
     let e = env();
