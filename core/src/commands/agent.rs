@@ -476,7 +476,6 @@ pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]
     create_dirs_nofollow(&workspace, Path::new(&name))?;
     // --settings 帶入的 Tool 權限與 managed 設定的備援 (shell 也產生：之後的 claude 指令可以用)
     crate::claude::write_session_settings(&ctx.home, &ctx.cfg, &name)?;
-    let lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 900)?;
     services::start_locked(ctx)?;
     services::ensure_environment(ctx, &env)?;
     services::ensure_daemon_or_warn(ctx);
@@ -514,6 +513,7 @@ pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]
         None => ExitCode::FAILURE,
     })
 }
+
 /// Agent 的 Environment；Agent 已不在設定中 (等鎖期間被刪除或改名) 時為錯誤
 fn environment_of(cfg: &crate::config::Config, name: &str) -> Result<String> {
     cfg.agents
@@ -521,7 +521,6 @@ fn environment_of(cfg: &crate::config::Config, name: &str) -> Result<String> {
         .map(|a| a.environment.clone())
         .ok_or_else(|| Error::new(format!("agent {name} was removed or renamed; run the command again")))
 }
-
 
 /// 沒有設定的 Agent：以預設值加入 `settings.toml` (Default Environment) 並建立預設的 Tool 權限
 pub fn ensure_agent(ctx: &mut Context, name: &str) -> Result<()> {
@@ -633,6 +632,7 @@ pub fn check_removable(
 /// 刪除 Agent：設定 (`[agents.<名稱>]`、分派順序) 與 Tool 權限 (`~/.uran/agents/<名稱>/`)。
 /// 它等待中與已核准未使用的核准 (含轉移給它的) 先失效：核准頁不再列出、核准後也不生效，
 /// 之後建立的同名 Agent 也不能用掉 (失效失敗時不刪除，fail closed)。
+/// 新的設定不合格時什麼都不動；對話在存檔成功後才封存 (不能復原)，封存失敗時還原設定。
 /// workspace 的資料夾 (含 CLAUDE.md) 保留，同名的 Agent 之後可以再建立
 pub fn remove_agent(
     home: &crate::home::Home,
@@ -641,16 +641,21 @@ pub fn remove_agent(
     name: &str,
     actor: &str,
 ) -> Result<()> {
-    store.revoke_agent_approvals(name, actor)?;
-    // WebUI 的對話：回合已結束 (有 session 時已拒絕)，全部結束
-    store.chats_close_agent(name)?;
-    cfg.agents.remove(name);
+    let mut next = cfg.clone();
+    next.agents.remove(name);
     // 指揮它的 Agent 不再指揮它
-    for a in cfg.agents.values_mut() {
+    for a in next.agents.values_mut() {
         a.coordinates.retain(|n| n != name);
     }
-    cfg.check()?;
-    cfg.save(home)?;
+    next.check()?;
+    store.revoke_agent_approvals(name, actor)?;
+    next.save(home)?;
+    // WebUI 的對話：回合已結束 (有 session 時已拒絕)，全部結束
+    if let Err(e) = store.chats_close_agent(name) {
+        cfg.save(home)?;
+        return Err(e);
+    }
+    *cfg = next;
     crate::assets::remove_tree(&home.path(crate::claude::AGENTS_DIR).join(name))
 }
 
@@ -1243,16 +1248,6 @@ mod tests {
     use super::*;
     use crate::engine::Kind;
 
-    /// `$HOME` 為資料目錄旁的 `home` (測試的 workspace 都不在它底下)
-    fn prep(ws: &Path, data: &Path) -> Result<PathBuf> {
-        let home = data.parent().unwrap().join("home");
-        std::fs::create_dir_all(&home).unwrap();
-        prepare_workspace(ws, data, &home)
-    }
-
-    fn args(cmd: &Command) -> Vec<String> {
-        cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
-    }
     /// 刪除時設定存不進去：Agent 還在，對話不封存
     #[test]
     fn a_failed_removal_keeps_the_chats() {
@@ -1304,6 +1299,16 @@ mod tests {
         assert!(environment_of(&ctx.cfg, "x").is_err());
     }
 
+    /// `$HOME` 為資料目錄旁的 `home` (測試的 workspace 都不在它底下)
+    fn prep(ws: &Path, data: &Path) -> Result<PathBuf> {
+        let home = data.parent().unwrap().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        prepare_workspace(ws, data, &home)
+    }
+
+    fn args(cmd: &Command) -> Vec<String> {
+        cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+    }
 
     #[test]
     fn agent_names_are_strict() {

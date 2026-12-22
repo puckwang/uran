@@ -19,6 +19,9 @@
 - WebUI 的 GitLab 搜尋在停止輸入後才查，不再每個字查一次；操作送出中時停用其他按鈕，並標示是哪一個在執行
 
 ### Fixed
+- WebUI 的 GitLab 操作在 GitLab 回應慢時，不再已送出卻顯示逾時，以致重送造成重複留言
+- 刪除 Agent 時設定存檔失敗，不再把它的對話全部封存
+- 核准後自動接續的回合不再重新命名對話
 - 閒置的 Environment 停止前重新確認，不再中斷剛開始的對話、任務回合或 `uran agent`
 - `uran forward` 執行期間，default Environment 不再因閒置被停止
 - WebUI 改名 Environment 後，它的轉送不再連到舊名稱的容器而失敗

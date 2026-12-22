@@ -228,7 +228,7 @@ fn send_auto(ctx: &Context, s: &Store, c: &Chat, text: &str) -> Result<(), Strin
             kind: agent::SessionKind::Chat,
             web: true,
             user_text: Some(text),
-            prompt: chat_prompt(text, true),
+            prompt: chat_prompt(text, false),
             task: None,
             untrusted,
             from: None,
