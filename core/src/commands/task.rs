@@ -104,6 +104,32 @@ fn details(t: &Task, clock: &crate::time::Clock) -> String {
     out
 }
 
+/// `--agent`：設定中有、而且開了任務佇列的 Agent
+fn assignee<'a>(ctx: &Context, agent: Option<&'a str>) -> Result<Option<&'a str>> {
+    let agent = agent.map(super::agent::parse_name).transpose()?;
+    if let Some(a) = agent {
+        if !ctx.cfg.agents.contains_key(a) {
+            return Err(Error::new(format!("no agent {a} (it is created by `uran agent {a}`)")));
+        }
+        super::daemon::require_task_queue(&ctx.cfg, a)?;
+    }
+    Ok(agent)
+}
+
+/// 送回佇列後的指定：清掉原本的指定時說明怎麼再指定
+fn assignment_note(before: Option<&str>, now: Option<&str>) -> String {
+    match (before, now) {
+        (_, Some(a)) => format!(" for {}", terminal_safe(a)),
+        (Some(a), None) => {
+            let a = terminal_safe(a);
+            format!(
+                "; it is no longer assigned to {a} (to assign it: start it in the WebUI, or `uran task cancel` it and `uran task requeue <id> --agent {a}`)"
+            )
+        }
+        (None, None) => String::new(),
+    }
+}
+
 pub fn run(ctx: &Context, cmd: TaskCmd) -> Result<()> {
     let store = Store::open(&ctx.home)?;
     match cmd {
@@ -114,15 +140,7 @@ pub fn run(ctx: &Context, cmd: TaskCmd) -> Result<()> {
             issue,
             agent,
         } => {
-            let agent = agent.as_deref().map(super::agent::parse_name).transpose()?;
-            if let Some(a) = agent
-                && !ctx.cfg.agents.contains_key(a)
-            {
-                return Err(Error::new(format!("no agent {a} (it is created by `uran agent {a}`)")));
-            }
-            if let Some(a) = agent {
-                super::daemon::require_task_queue(&ctx.cfg, a)?;
-            }
+            let agent = assignee(ctx, agent.as_deref())?;
             let body = read_body(body_file.as_deref())?;
             let item = match (mr, issue) {
                 (Some(r), _) => Some(("mr", '!', r)),
@@ -196,9 +214,15 @@ pub fn run(ctx: &Context, cmd: TaskCmd) -> Result<()> {
             store.cancel(id)?;
             println!("cancelled task {id}");
         }
-        TaskCmd::Requeue { id } => {
-            store.requeue(id, "user")?;
-            println!("queued task {id} again");
+        TaskCmd::Requeue { id, agent } => {
+            let agent = assignee(ctx, agent.as_deref())?;
+            let before = store.get(id)?.and_then(|t| t.assignee);
+            store.requeue_for(id, agent, "user")?;
+            let now = store.get(id)?.and_then(|t| t.assignee);
+            println!(
+                "queued task {id} again{}",
+                assignment_note(before.as_deref(), now.as_deref())
+            );
         }
         TaskCmd::Questions { all } => {
             let list = if all {
@@ -336,6 +360,29 @@ pub fn repo(ctx: &Context, cmd: RepoCmd) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 送回佇列時清掉的指定要說出來；有 --agent 時同時指定
+    #[test]
+    fn requeue_says_who_it_is_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Store::open_at(&tmp.path().join("tasks.db"), None).unwrap();
+        let id = s.add_for("t", "", "user", Some("dev")).unwrap();
+        let round = |agent: Option<&str>| {
+            s.cancel(id).unwrap();
+            s.requeue_for(id, agent, "user").unwrap();
+            s.get(id).unwrap().unwrap().assignee
+        };
+        assert_eq!(round(None), None);
+        assert_eq!(round(Some("ops")).as_deref(), Some("ops"));
+        assert!(s.claim(id, "dev").is_err(), "assigned to ops");
+        let note = assignment_note(Some("dev"), None);
+        assert!(
+            note.contains("no longer assigned to dev") && note.contains("--agent dev"),
+            "{note}"
+        );
+        assert_eq!(assignment_note(Some("dev"), Some("ops")), " for ops");
+        assert_eq!(assignment_note(None, None), "");
+    }
 
     #[test]
     fn terminal_output_is_neutralized() {

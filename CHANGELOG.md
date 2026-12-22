@@ -18,6 +18,7 @@
 - `uran forward --env <名稱>`：轉送其他 Environment 的容器
 - WebUI 任務頁的狀態篩選加「要我處理」「處理中」「失敗」，流程列各自連到對應的篩選
 - WebUI 的 GitLab 詳細把分頁寫進網址，重新整理與分享連結後保留
+- `uran task requeue --agent <名稱>`：送回佇列時同時指定 Agent；清掉原本的指定時會說明
 
 ### Changed
 - WebUI 儲存環境時，新增含子網域或 `*` 的項目、改成也用全域白名單先確認；Agent 換到較寬的環境也先確認

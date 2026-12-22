@@ -74,7 +74,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
 - **狀態**：`queued` → `claimed`：agent claim
     - `claimed` → `done`／`failed`：同一個 agent；Thread 的任務另在 Thread 封存時依封存前的狀態結束 (只結束由那段 Thread 的 Agent claim 中的)
     - `queued`、`claimed` → `cancelled`：使用者；Thread 的任務被取消時 daemon 停止 Thread 的回合
-    - `failed`、`cancelled` → `queued`：使用者的 `requeue`，清掉指定的 Agent，可改由別的 Agent 開始 (還沒向 GitLab 確認的 MR、Issue 任務保留指定；Thread 的任務不行，改用重新開啟)
+    - `failed`、`cancelled` → `queued`：使用者的 `requeue`，清掉指定的 Agent，可改由別的 Agent 開始，`--agent` 時改為指定給它 (還沒向 GitLab 確認的 MR、Issue 任務保留指定；Thread 的任務不行，改用重新開啟)
     - <a id="重新開啟"></a>`done`、`failed`、`cancelled` → 重新開啟 (WebUI 的任務頁與任務面板；在對話頁取消封存 Thread 時也是)：Thread 的任務取消封存那段 Thread、回到 `claimed` (由那段 Thread 的 Agent)，主對話已封存或 Thread 不能取消封存時拒絕並說明；其他任務同 `requeue` 回到 `queued`。寫任務事件與稽核
     - `claimed` → `queued` 並指定給對方：轉移 (`transfer_task`、WebUI)，由對方的 session、對話或任務回合接手；Thread 的任務不能轉移 (跟著 Thread)；GitLab 的 label 回到 `agent::queued`
     - 同時 claim 只有一個成功
