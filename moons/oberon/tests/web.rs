@@ -658,3 +658,79 @@ async fn truncated_discussions_keep_the_next_page() {
     assert_eq!(ids(&v["discussions"][0]), (5051..5251).collect::<Vec<_>>());
     assert_eq!(v["discussions"][1], json!({"truncated": true}));
 }
+
+/// 一個專案讀不到 (403，或清單 404：功能關閉) 只略過它的那一類項目，不標 gone；其他專案照常
+#[tokio::test]
+async fn watch_skips_projects_it_cannot_read() {
+    let (s, gl, mut c) = server().await;
+    c.scope.project_ids = [7, 8, 10].into_iter().collect();
+    for (p, status) in [
+        ("/projects/7/issues", 403),
+        ("/projects/8/issues", 404),
+        ("/projects/10", 403),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4{p}")))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&s)
+            .await;
+    }
+    get(
+        &s,
+        "/projects/8/merge_requests",
+        json!([{"iid": 4, "state": "merged", "updated_at": "u", "user_notes_count": 1}]),
+    )
+    .await;
+    let items = json!({"items": [
+        {"kind": "issue", "project_id": 7, "iid": 5}, {"kind": "issue", "project_id": 8, "iid": 5},
+        {"kind": "mr", "project_id": 8, "iid": 4}, {"kind": "mr", "project_id": 10, "iid": 1}]});
+    let v = web::dispatch(&gl, &c, "web_watch", items).await.unwrap();
+    let got = v["items"].as_array().unwrap();
+    assert_eq!(got.len(), 1, "{v}");
+    assert_eq!((&got[0]["project_id"], &got[0]["gone"]), (&json!(8), &json!(false)));
+}
+
+/// 描述移除過不可見的字元時標示 (編輯後會寫回 GitLab)；一般文字、emoji 與 CRLF 不算
+#[tokio::test]
+async fn stripped_descriptions_are_flagged() {
+    for (text, want) in [
+        ("家庭 \u{1F468}\u{200D}\u{1F469}", true),
+        ("a\u{202E}b", true),
+        ("中文 \u{1F600}\r\n第二行\t", false),
+    ] {
+        let s = MockServer::start().await;
+        get(
+            &s,
+            "/projects/7",
+            json!({"id": 7, "path_with_namespace": "g/p", "http_url_to_repo": format!("{}/g/p.git", s.uri())}),
+        )
+        .await;
+        get(
+            &s,
+            "/projects/7/merge_requests/3",
+            json!({"iid": 3, "title": "x", "state": "opened", "description": text, "author": {"username": "a"}}),
+        )
+        .await;
+        get(&s, "/projects/7/merge_requests/3/discussions", json!([])).await;
+        get(&s, "/projects/7/merge_requests/3/approvals", json!({})).await;
+        let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+        let v = item(&gl, &cfg(&s.uri()), "overview", 1).await;
+        assert_eq!(v["description_stripped"], want, "{text:?}");
+    }
+}
+
+/// job 取滿一頁 (100 個) 時標示可能還有更多
+#[tokio::test]
+async fn long_job_lists_are_flagged() {
+    for (n, more) in [(99u64, false), (100, true)] {
+        let (s, gl, c) = server().await;
+        get(&s, "/projects/7/merge_requests/3/pipelines", json!([{"id": 50}])).await;
+        let jobs: Vec<Value> = (1..=n).map(|i| json!({"id": i, "status": "success"})).collect();
+        get(&s, "/projects/7/pipelines/50/jobs", json!(jobs)).await;
+        let v = item(&gl, &c, "pipelines", 1).await;
+        assert_eq!(
+            (v["jobs"].as_array().unwrap().len() as u64, &v["jobs_more"]),
+            (n, &json!(more))
+        );
+    }
+}

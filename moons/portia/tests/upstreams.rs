@@ -797,3 +797,60 @@ async fn single_upstream_list_behaves_like_a_plain_registry() {
     // 只有一個上游時不需要先查擁有者
     assert_eq!(paths(&private).await, ["/left-pad/-/left-pad-1.0.0.tgz"]);
 }
+
+/// 「有這個套件」短時間快取：不為每個套件檔重查；「沒有」與錯誤不快取，前面的上游每次都先問
+#[tokio::test]
+async fn ownership_is_cached_only_when_the_package_exists() {
+    let (private, public, mut p) = npm_pair("record", true).await;
+    packument(&private, "left-pad", "corp").await;
+    packument(&public, "left-pad", "public").await;
+    packument(&public, "react", "public").await;
+    let count = |all: Vec<String>, path: &str| all.iter().filter(|p| *p == path).count();
+    for name in ["left-pad", "react"] {
+        for _ in 0..3 {
+            assert_eq!(p.get(&format!("/npm/{name}/-/{name}-1.0.0.tgz")).await.status(), 200);
+            p.event().await;
+        }
+    }
+    assert_eq!(count(paths(&private).await, "/left-pad"), 1);
+    assert_eq!(
+        count(paths(&private).await, "/react"),
+        3,
+        "a 404 is asked again every time"
+    );
+    assert_eq!(count(paths(&public).await, "/react"), 1);
+
+    // 繞過：私有上游之後刪除套件，快取期間也不會由公有的同名套件頂替
+    private.reset().await;
+    assert_eq!(p.get("/npm/left-pad/-/left-pad-1.0.0.tgz").await.status(), 404);
+    assert_eq!(p.event().await.upstream_name.as_deref(), Some("corp"));
+    assert_eq!(count(paths(&public).await, "/left-pad/-/left-pad-1.0.0.tgz"), 0);
+    // 私有上游新增了原本只有公有上游有的套件：立即以它為準
+    packument(&private, "react", "corp").await;
+    let body = p.get("/npm/react/-/react-1.0.0.tgz").await.text().await.unwrap();
+    assert_eq!(body, "corp");
+}
+
+/// NuGet 上游的 service index 讀不到：同時的請求共用一次失敗，不排隊各等一次；仍是 502，不往下一個上游查
+#[tokio::test]
+async fn a_failing_service_index_is_not_retried_by_every_waiting_request() {
+    let (private, public) = (MockServer::start().await, MockServer::start().await);
+    let slow = std::time::Duration::from_millis(400);
+    respond(&private, "/index.json", ResponseTemplate::new(500).set_delay(slow)).await;
+    let p = Proxy::start(&config(
+        "nuget",
+        "record",
+        &[
+            ("corp", format!("{}/index.json", private.uri()), None),
+            ("public", format!("{}/index.json", public.uri()), None),
+        ],
+    ))
+    .await;
+    let started = std::time::Instant::now();
+    let get = || async { p.get("/nuget/v3/flat/corp.lib/index.json").await.status().as_u16() };
+    let (a, b, c, d) = tokio::join!(get(), get(), get(), get());
+    assert_eq!([a, b, c, d], [502; 4]);
+    assert!(started.elapsed() < slow * 3, "{:?}", started.elapsed());
+    assert_eq!(paths(&private).await.len(), 1);
+    assert!(paths(&public).await.is_empty());
+}

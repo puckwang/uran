@@ -1192,12 +1192,19 @@ async fn label_triggered_merge_requests() {
     );
     // 交出後同一個 commit 不再交出、略過的原因不再重複回報
     for k in keys {
-        mem.delivered(k, false, t0 + poll::SETTLE_MS);
+        mem.delivered(k, false, Some(t0 + poll::SETTLE_MS));
     }
+    let events_read = async || {
+        let all = s.received_requests().await.unwrap();
+        let of = |iid: u64| format!("/merge_requests/{iid}/resource_label_events");
+        [3, 7, 8].map(|iid| all.iter().filter(|r| r.url.path().ends_with(&of(iid))).count())
+    };
+    let before = events_read().await;
     let (tasks, skipped) = poll::poll_labels(&gl, &c, &mut mem, t0 + 2 * poll::SETTLE_MS)
         .await
         .unwrap();
     assert!(tasks.is_empty() && skipped.is_empty(), "{skipped:?}");
+    assert_eq!(events_read().await, before, "handled commits are not looked up again");
     // MR 的觸發者名單覆寫為空：沒有人能以 label 觸發 (全域名單的 alice 也不行)
     c.mr.trigger_users = Some(vec![]);
     let mut mem = poll::Memory::default();
@@ -1270,7 +1277,7 @@ async fn label_triggered_issues_and_rate_limit() {
     assert_eq!(tasks[0].task.label_event, Some(1002));
     assert_eq!(tasks[0].task.head_sha, None);
     for t in tasks {
-        mem.delivered(t.key, false, now);
+        mem.delivered(t.key, false, Some(now));
     }
     let (tasks, skipped) = poll::poll_labels(&gl, &c, &mut mem, now + 1).await.unwrap();
     assert!(tasks.is_empty());
@@ -2779,6 +2786,10 @@ async fn reviewed_publishes_a_draft_note() {
     .await;
     assert_eq!(v["ok"], false, "{v}");
     assert!(v["error"].as_str().unwrap().contains("draft note was removed"), "{v}");
+    assert!(
+        !v.to_string().contains(oberon::gitlab::MAY_HAVE),
+        "nothing was published: {v}"
+    );
     assert!(!v.to_string().contains(TOKEN));
     // 殘留的 draft 刪不掉：中止 (不建立、不送出)
     Mock::given(method("GET"))
@@ -5284,4 +5295,65 @@ async fn up_to_date_branches_need_no_approval() {
         assert!(e.contains("nothing to push"), "{e}");
         assert_eq!(push("other", true, confirm).await.unwrap()["up_to_date"], true);
     }
+}
+
+/// core 之前就有的任務 (oberon 重建後重送的) 不佔每小時的額度；新的照算
+#[test]
+fn resent_label_tasks_do_not_use_the_hourly_quota() {
+    let mut mem = poll::Memory::default();
+    for i in 0..30 {
+        mem.delivered(format!("mr/7/{i}/old"), false, None);
+    }
+    assert_eq!(mem.recent_tasks(), 0);
+    mem.delivered("mr/7/99/new".into(), false, Some(1000));
+    assert_eq!(mem.recent_tasks(), 1);
+}
+
+/// 寫入送出後讀不到結果 (逾時、連線中斷、回應不完整或不是 JSON、5xx)：標示可能已處理，core 不會重送；
+/// 讀取不標示
+#[tokio::test]
+async fn writes_without_a_readable_result_may_have_been_applied() {
+    let marked = |e: &str| e.contains(oberon::gitlab::MAY_HAVE) && !e.starts_with(oberon::gitlab::NOT_SENT);
+    let s = MockServer::start().await;
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN)
+        .unwrap()
+        .with_send_budget_for_tests(Duration::from_millis(500));
+    let slow = Duration::from_secs(2);
+    for (name, reply) in [
+        ("timeout", ResponseTemplate::new(201).set_delay(slow)),
+        ("not json", ResponseTemplate::new(201).set_body_string("<html>")),
+        ("no id", ResponseTemplate::new(201).set_body_json(json!({}))),
+        ("500", ResponseTemplate::new(500)),
+        ("502", ResponseTemplate::new(502)),
+    ] {
+        s.reset().await;
+        Mock::given(method("POST")).respond_with(reply.clone()).mount(&s).await;
+        Mock::given(method("GET")).respond_with(reply).mount(&s).await;
+        let e = gl.post_note(Kind::Issue, 7, 3, "x", false).await.unwrap_err();
+        assert!(marked(&e) && !e.contains(TOKEN), "{name}: {e}");
+        let e = gl.create_mr(7, "a", "main", "t", "d", &[]).await.unwrap_err();
+        assert!(marked(&e), "{name}: {e}");
+        if name != "no id" {
+            let e = gl.current_user().await.unwrap_err();
+            assert!(!e.contains(oberon::gitlab::MAY_HAVE), "{name}: {e}");
+        }
+    }
+    // 4xx：GitLab 拒絕，可以重試
+    s.reset().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(422))
+        .mount(&s)
+        .await;
+    let e = gl.post_note(Kind::Issue, 7, 3, "x", false).await.unwrap_err();
+    assert!(!e.contains(oberon::gitlab::MAY_HAVE), "{e}");
+    // 收到請求後中斷連線
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gl = GitLab::new_insecure_for_tests(&format!("http://{}", l.local_addr().unwrap()), TOKEN).unwrap();
+    tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let (mut c, _) = l.accept().await.unwrap();
+        let _ = c.read(&mut [0u8; 4096]).await;
+    });
+    let e = gl.post_note(Kind::Issue, 7, 3, "x", false).await.unwrap_err();
+    assert!(marked(&e), "{e}");
 }

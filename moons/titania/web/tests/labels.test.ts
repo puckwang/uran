@@ -53,6 +53,9 @@ describe("稽核的顯示", () => {
     expect(outcomeText("deny:x‮")).toBe("拒絕：x�");
     expect(outcomeText("deny:__proto__")).toBe("拒絕：__proto__");
     expect(outcomeText("toString")).toBe("toString");
+    expect(outcomeText("failed:upstream-auth-failed")).toBe("失敗：上游拒絕憑證");
+    expect(outcomeText("failed:constructor")).toBe("失敗：constructor");
+    expect(isBadOutcome("failed:http-404")).toBe(true);
     expect(isBadOutcome("failed") && isBadOutcome("blocked") && isBadOutcome("deny:x")).toBe(true);
     expect(isBadOutcome("ok") || isBadOutcome("allowed") || isBadOutcome("allow")).toBe(false);
   });

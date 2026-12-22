@@ -96,10 +96,16 @@ async fn serve() -> Result<(), String> {
     {
         let link = link.clone();
         tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                let (r, w) = stream.into_split();
-                let link = link.clone();
-                tokio::spawn(async move { link.attach(r, w).await });
+            loop {
+                match listener.accept().await {
+                    Ok((stream, _)) => {
+                        let (r, w) = stream.into_split();
+                        let link = link.clone();
+                        tokio::spawn(async move { link.attach(r, w).await });
+                    }
+                    // 例如 fd 用完：稍等再試
+                    Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+                }
             }
         });
     }
@@ -182,7 +188,7 @@ async fn poller(link: Arc<Link>) {
                         for lt in tasks {
                             if let Some(a) = link.send_task(&lt.task).await {
                                 delivered += 1;
-                                mem.delivered(lt.key, a.state == "skipped", now);
+                                mem.delivered(lt.key, a.state == "skipped", (!a.existing).then_some(now));
                                 link.after_delivery(&r, &lt.task, &a).await;
                             }
                         }

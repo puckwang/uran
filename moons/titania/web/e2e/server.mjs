@@ -427,7 +427,7 @@ const records = (kind) =>
     }
     // 套件：i = 8 為白名單以外的拒絕原因 (沒有允許)
     if (kind === "packages")
-      return { ts, agent: "", name: i % 4 === 0 ? `left-pad-${i}` : "react", group: i % 5 === 0 ? "pypi" : "npm", detail: "download 1.3.0", outcome: i === 8 ? "deny:unattributed-request" : i % 4 === 0 ? "deny:not-allowlisted" : "allow" };
+      return { ts, agent: "default", name: i % 4 === 0 ? `left-pad-${i}` : "react", group: i % 5 === 0 ? "pypi" : "npm", detail: "download 1.3.0", outcome: i === 8 ? "deny:unattributed-request" : i % 4 === 0 ? "deny:not-allowlisted" : "allow" };
     if (kind === "rejected") return { ts, agent: i % 2 ? "main" : "auto-1", name: "Bash", group: "", detail: "printenv", outcome: "config" };
     return { ts, agent: i % 2 ? "main" : "auto-1", name: i % 3 ? "Bash" : "Read", group: "", detail: i === 0 ? XSS_TITLE : `git status --short ${i}`, outcome: i % 7 === 0 ? "failed" : "ok" };
   });

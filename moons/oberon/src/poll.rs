@@ -469,6 +469,12 @@ async fn label_candidate(
             return Ok(None);
         }
     }
+    // MR 的鍵只看 commit：處理過的不必再查 label 事件
+    let mr_key = sha.as_ref().map(|sha| format!("{base}/{sha}"));
+    let known = |mem: &Memory, key: &str| mem.delivered.contains(key) || mem.label_rejected.contains(key);
+    if mr_key.as_deref().is_some_and(|k| known(mem, k)) {
+        return Ok(None);
+    }
     let events = match gl.label_events(kind, it.project_id, it.iid).await {
         Ok(e) => e,
         Err(e) => {
@@ -489,11 +495,8 @@ async fn label_candidate(
     else {
         return Ok(None);
     };
-    let key = match &sha {
-        Some(sha) => format!("{base}/{sha}"),
-        None => format!("{base}/ev{}", ev.id),
-    };
-    if mem.delivered.contains(&key) || mem.label_rejected.contains(&key) {
+    let key = mr_key.unwrap_or_else(|| format!("{base}/ev{}", ev.id));
+    if known(mem, &key) {
         return Ok(None);
     }
     let Some(user) = ev.user.clone() else {
@@ -532,7 +535,7 @@ async fn label_candidate(
     } else {
         None
     };
-    if mem.recent.len() + issued >= LABEL_TASKS_PER_HOUR {
+    if mem.recent_tasks() + issued >= LABEL_TASKS_PER_HOUR {
         return Err((format!("{key}/rate"), Reason::RateLimited));
     }
     Ok(Some(LabelTask {
@@ -606,13 +609,19 @@ impl Memory {
         }
     }
 
+    /// 最近一小時內計入額度的任務數
+    pub fn recent_tasks(&self) -> usize {
+        self.recent.len()
+    }
+
     /// label 觸發的任務已交給 core；`skipped`：core 依設定略過，沒有成為任務。
-    pub fn delivered(&mut self, key: String, skipped: bool, now_ms: i64) {
+    /// `new_at`：新任務的時間 (計入每小時的額度)，core 之前就有的為 `None`
+    pub fn delivered(&mut self, key: String, skipped: bool, new_at: Option<i64>) {
         if skipped {
             self.declined.insert(key.clone());
         }
         self.delivered.insert(key);
-        self.recent.push_back(now_ms);
+        self.recent.extend(new_at);
     }
 }
 
@@ -924,7 +933,7 @@ mod tests {
         m.rejected.extend(0..=MAX_MEMORY as u64);
         m.reported.insert(1);
         for i in 0..LABEL_TASKS_PER_HOUR {
-            m.delivered(format!("mr/7/{i}/{}", "a".repeat(40)), false, 1000);
+            m.delivered(format!("mr/7/{i}/{}", "a".repeat(40)), false, Some(1000));
         }
         m.first_seen.insert("mr/7/1/b".into(), 5);
         m.trim();
@@ -956,8 +965,8 @@ mod tests {
             let mut m = Memory::default();
             m.rejected.insert(1);
             m.label_rejected.insert("r".into());
-            m.delivered("task".into(), false, 1000);
-            m.delivered("skipped".into(), true, 2000);
+            m.delivered("task".into(), false, Some(1000));
+            m.delivered("skipped".into(), true, Some(2000));
             m
         };
         let m = fill().renewed(true);

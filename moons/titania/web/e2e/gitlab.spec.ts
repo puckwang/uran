@@ -18,7 +18,7 @@ const row = (iid: number, over: object = {}) => ({
 });
 const note = (id: number, body: string) => ({ note_id: id, author: "alice", untrusted: false, created_at: AT, body });
 const overview = (over: object = {}) => ({
-  kind: "mr", project_id: 7, path: "group/app", iid: 1, title: "修正登入", state: "opened", author: "alice", untrusted: false, created_at: AT, updated_at: AT, description: "說明", description_truncated: false,
+  kind: "mr", project_id: 7, path: "group/app", iid: 1, title: "修正登入", state: "opened", author: "alice", untrusted: false, created_at: AT, updated_at: AT, description: "說明", description_truncated: false, description_stripped: false,
   labels: [], assignees: [], reviewers: [], milestone: null, user_notes_count: 2, web_url: "https://gitlab.example.com/group/app/-/merge_requests/1", draft: false, source_branch: "f", target_branch: "main",
   sha: "a".repeat(40), detailed_merge_status: "mergeable", has_conflicts: false, blocking_discussions_resolved: true, head_pipeline: null, approved_by: [], approvals_required: 0, approvals_left: 0,
   discussions: [
@@ -33,7 +33,7 @@ const json = (r: Route, body: unknown, status = 200) => r.fulfill({ status, json
 /** 詳細的 API：各分頁的回應可換 (`sections`)；`gate` 有值時 update 等它完成 */
 async function item(page: Page) {
   const s = {
-    sections: { overview: () => overview(), commits: () => ({ items: [], next_page: null }), pipelines: () => ({ items: [], jobs: [], next_page: null }), changes: () => ({ items: [], next_page: null }) } as Record<string, (u: URL) => unknown>,
+    sections: { overview: () => overview(), commits: () => ({ items: [], next_page: null }), pipelines: () => ({ items: [], jobs: [], jobs_more: false }), changes: () => ({ items: [], next_page: null }) } as Record<string, (u: URL) => unknown>,
     gets: [] as string[],
     updates: [] as Record<string, unknown>[],
     gate: null as Promise<void> | null,
@@ -165,7 +165,7 @@ test("詳細：pipeline 重新執行後重讀，可手動重新整理；沒有�
   await login(page);
   const s = await item(page);
   let status = "failed";
-  s.sections.pipelines = () => ({ items: [{ id: 5, status, sha: "b".repeat(40), created_at: AT }], jobs: [], next_page: null });
+  s.sections.pipelines = () => ({ items: [{ id: 5, status, sha: "b".repeat(40), created_at: AT }], jobs: [], jobs_more: false });
   s.sections.changes = () => undefined;
   const d = await open(page);
   await d.getByRole("tab", { name: "Pipelines" }).click();

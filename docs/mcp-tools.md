@@ -18,7 +18,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 權限為「詢問」的 GitLab 操作 ([三態權限](gitlab/configuration.md)) 也一樣：`clone`、`comment`、`create_mr`、`issue_update`、`mr_update`、`review` 可帶 `approval_id`
 - **身分**：agent 名稱沒有認證，只防誤操作，見[已知風險](security.md#已知風險)
 - **不可信**：讀 GitLab 的結果都標示為不可信
-- **結果格式**：給 Claude Code 的結果是精簡文字，不是 JSON：去掉空值，物件一行一個 `key: value` (依 key 排序，巢狀為 `a.b`)，同樣欄位的清單為表頭一行 (`id|status|…`) 加一筆一行 (`|`、`\` 跳脫)；remote helper 與測試以 header `X-Uran-Format: json` 取得 JSON。permission prompt 一律是 JSON
+- **結果格式**：給 Claude Code 的結果是精簡文字，不是 JSON：去掉空值 (沒有 pipeline、清單沒有項目時為 `none`)，物件一行一個 `key: value` (依 key 排序，巢狀為 `a.b`)，同樣欄位的清單為表頭一行 (`id|status|…`) 加一筆一行 (`|`、`\` 跳脫)；remote helper 與測試以 header `X-Uran-Format: json` 取得 JSON。permission prompt 一律是 JSON
 - **精簡**：留言與描述去掉 HTML 標籤、HTML 註解、Markdown 圖片與多餘空行 (code block 內不動)，再計入大小；`CONTEXT.md`、`DISCUSSION.md` 的留言也一樣
 - **分頁**：大的結果一頁約 24 KiB
     - `read_threads`、`mr_versions` 的差異、`read_issue`、`read_reports`、`search_code`、`checklist` 的 `list`：有 `next_offset` 時以 `offset` 讀下一頁

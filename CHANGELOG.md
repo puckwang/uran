@@ -18,6 +18,7 @@
 - WebUI 移除網路白名單、套件白名單的項目前先確認，並列出名稱
 - WebUI 建立任務後顯示任務編號與連結；核准的剩餘時間自動倒數，剩不到 10 分鐘時標色
 - WebUI 的 GitLab 搜尋在停止輸入後才查，不再每個字查一次；操作送出中時停用其他按鈕，並標示是哪一個在執行
+- `uran status` 顯示 portia 的健康狀態 (稽核寫不進去時為 unhealthy)
 
 ### Fixed
 - WebUI 的 GitLab 操作在 GitLab 回應慢時，不再已送出卻顯示逾時，以致重送造成重複留言
@@ -132,6 +133,18 @@
 - WebUI 的 GitLab 詳細：換分頁或討論換頁失敗時，打到一半的留言不再消失；讀取失敗可重試，沒有資料時會說明
 - WebUI 的 GitLab 卡片：操作後第一頁的卡片會更新；選滿 50 個時不再改動已選的項目
 - WebUI 的 GitLab 分頁列可用方向鍵切換
+- Portia 的稽核檔寫入失敗一次後，套件請求不再永久被拒：補寫成功後自動恢復，之前仍全部拒絕
+- `uran package allow` 等重建 portia 時，還在下載的大檔也留下稽核紀錄 (`stream-interrupted`)
+- 私有 NuGet registry 連不上時，同時的請求共用一次失敗，不再排隊各等一次逾時；有兩個以上的 npm 上游時不再為每個套件檔重查擁有者
+- GitLab：留言、開 MR 等寫入送出後逾時、中斷或回 500 時，說明可能已經處理，不再讓 agent 以為失敗而重複送出
+- GitLab：oberon 重建後，之前處理過的 label 項目不再佔用每小時 20 個的額度，也不再每次輪詢都重查 label 事件
+- WebUI 追蹤的 GitLab 項目：一個專案讀不到時，其他專案照常更新
+- WebUI 編輯 GitLab 描述時，內容有被移除的不可見字元 (例如組合 emoji) 會先提示；pipeline 的 job 超過 100 個時標示還有更多
+- 稽核的套件請求：Portia 放行但失敗的 (例如上游 502) 不再顯示為允許，改為列出原因，並顯示 Environment
+- 等使用者回答權限詢問時，與 core 的連線短暫中斷不再直接判為拒絕
+- 送出審查 (`review`) 與 `comment_on` 等 GitLab 較久時不再提早逾時
+- `read_reports` 沒有 pipeline 時明確回報 `none`；`mr_versions` 不再說截斷的部分可用 `read_mr` 取得
+- miranda、oberon 接受 core 的連線失敗一次後，不再永久停止接受
 
 ## [0.5.0] - 2026-12-22
 

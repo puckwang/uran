@@ -25,6 +25,7 @@ pub const MAX_PAGE_TEXT: usize = 600 * 1024;
 const COMMITS_PAGE: usize = 50;
 const DIFFS_PAGE: usize = 20;
 const PIPELINES_PAGE: usize = 20;
+const JOBS_PAGE: usize = 100;
 /// 專案 label 的上限 (選單用)
 pub const MAX_LABELS_SHOWN: usize = 200;
 /// 追蹤一次查詢的項目數上限
@@ -111,6 +112,12 @@ fn sha(v: Option<&Value>) -> Option<String> {
 /// 多行文字：清除控制字元 (保留換行與 tab)，截到 `max` 字元；回傳 (文字, 是否截斷)
 fn block(v: Option<&Value>, max: usize) -> (String, bool) {
     clean_clipped(v.and_then(Value::as_str).unwrap_or_default(), max, false)
+}
+
+/// [`block`] 會移除其中的字元 (例如組合 emoji 的 ZWJ)：編輯後寫回 GitLab 時就會消失。換行的 `\r` 不算
+fn stripped(v: Option<&Value>) -> bool {
+    v.and_then(Value::as_str)
+        .is_some_and(|t| t.chars().any(|c| c != '\r' && crate::is_unsafe(c)))
 }
 
 fn url(v: &Value, key: &str, cfg: &Init) -> String {
@@ -301,6 +308,7 @@ async fn overview(
         "updated_at": s(v, "updated_at", 40),
         "description": description,
         "description_truncated": description_truncated,
+        "description_stripped": stripped(v.get("description")),
         "labels": labels(v),
         "assignees": users(v.get("assignees")),
         "milestone": milestone(v),
@@ -532,12 +540,14 @@ async fn pipelines(gl: &GitLab, cfg: &Init, project: u64, iid: u64) -> Result<Va
             }))
         })
         .collect();
-    // 最近一個 pipeline 的 job
+    // 最近一個 pipeline 的 job，最多 JOBS_PAGE 個
+    let mut jobs_more = false;
     let jobs = match items.first().and_then(|p| p["id"].as_u64()) {
         Some(id) => {
             let raw = gl
-                .web_get(&format!("/projects/{project}/pipelines/{id}/jobs?per_page=100"))
+                .web_get(&format!("/projects/{project}/pipelines/{id}/jobs?per_page={JOBS_PAGE}"))
                 .await?;
+            jobs_more = raw.as_array().is_some_and(|a| a.len() >= JOBS_PAGE);
             raw.as_array()
                 .map(|a| {
                     a.iter()
@@ -557,7 +567,7 @@ async fn pipelines(gl: &GitLab, cfg: &Init, project: u64, iid: u64) -> Result<Va
         }
         None => Vec::new(),
     };
-    Ok(json!({"items": items, "jobs": jobs}))
+    Ok(json!({"items": items, "jobs": jobs, "jobs_more": jobs_more}))
 }
 
 async fn changes(gl: &GitLab, project: u64, iid: u64, page: u32) -> Result<Value, String> {
@@ -801,8 +811,14 @@ fn not_found(e: &str) -> bool {
     e.contains("HTTP 404")
 }
 
+/// GitLab 的回應是「沒有權限」(403)，例如專案關閉了 Issue
+fn forbidden(e: &str) -> bool {
+    e.contains("HTTP 403")
+}
+
 /// 追蹤的項目目前的狀態：每個 (專案, 類型) 以清單 (`iids[]`) 一次查最多 100 項，開啟中的 MR 另查 pipeline。
-/// 不存在、移出範圍或變成機密的標 `gone`；GitLab 的其他錯誤整個失敗 (不誤標 gone)
+/// 不存在、移出範圍或變成機密的標 `gone`。讀清單或項目回 403、清單回 404 (功能關閉、權限收回) 時不回傳那個專案的
+/// 這一類項目，其他專案照常；GitLab 的其他錯誤整個失敗 (都不誤標 gone)
 pub async fn watch(gl: &GitLab, cfg: &Init, a: WebWatchArgs) -> Result<Value, String> {
     if a.items.is_empty() || a.items.len() > MAX_WATCH {
         return Err(format!("items must be 1 to {MAX_WATCH}"));
@@ -821,7 +837,7 @@ pub async fn watch(gl: &GitLab, cfg: &Init, a: WebWatchArgs) -> Result<Value, St
     let mut out = Vec::new();
     // 專案 id → 範圍內時的路徑
     let mut scoped: std::collections::HashMap<u64, Option<String>> = Default::default();
-    for ((pid, kn), iids) in groups {
+    'groups: for ((pid, kn), iids) in groups {
         let k = kind(kn)?;
         let path = match scoped.get(&pid) {
             Some(b) => b.clone(),
@@ -832,6 +848,10 @@ pub async fn watch(gl: &GitLab, cfg: &Init, a: WebWatchArgs) -> Result<Value, St
                     }
                     Ok(_) => None,
                     Err(e) if not_found(&e) => None,
+                    Err(e) if forbidden(&e) => {
+                        eprintln!("oberon: web_watch: {e}");
+                        continue 'groups;
+                    }
                     Err(e) => return Err(e),
                 };
                 scoped.insert(pid, b.clone());
@@ -842,13 +862,15 @@ pub async fn watch(gl: &GitLab, cfg: &Init, a: WebWatchArgs) -> Result<Value, St
         if path.is_some() {
             for chunk in iids.chunks(100) {
                 let q: Vec<String> = chunk.iter().map(|i| format!("iids[]={i}")).collect();
-                let raw = gl
-                    .web_get(&format!(
-                        "/projects/{pid}/{}?{}&state=all&per_page=100",
-                        k.api(),
-                        q.join("&")
-                    ))
-                    .await?;
+                let path = format!("/projects/{pid}/{}?{}&state=all&per_page=100", k.api(), q.join("&"));
+                let raw = match gl.web_get(&path).await {
+                    Ok(raw) => raw,
+                    Err(e) if forbidden(&e) || not_found(&e) => {
+                        eprintln!("oberon: web_watch: {e}");
+                        continue 'groups;
+                    }
+                    Err(e) => return Err(e),
+                };
                 for v in raw.as_array().cloned().unwrap_or_default() {
                     if let Some(i) = v.get("iid").and_then(Value::as_u64)
                         && chunk.contains(&i)
@@ -892,6 +914,10 @@ pub async fn watch(gl: &GitLab, cfg: &Init, a: WebWatchArgs) -> Result<Value, St
                             );
                         }
                         Err(e) if not_found(&e) => r = gone,
+                        Err(e) if forbidden(&e) => {
+                            eprintln!("oberon: web_watch: {e}");
+                            continue;
+                        }
                         Err(e) => return Err(e),
                     }
                 }

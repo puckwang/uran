@@ -23,10 +23,13 @@ const MAX_RETRY_WAIT: Duration = Duration::from_secs(5);
 /// 控制通道以此在回覆加上 `retry: true` (只用於單一寫入的 op，見 `control.rs`)
 pub const NOT_SENT: &str = "not sent: ";
 
+/// 錯誤訊息的固定標記：寫入的結果不明。core 以此決定不再送出同樣的請求 (`Replays`)
+pub const MAY_HAVE: &str = "may have been applied";
+
 /// 錯誤可能發生在 GitLab 已處理寫入之後 (5xx、逾時、回應讀不到)：不可直接再寫一次。
 /// 確定沒處理的是 [`NOT_SENT`]、寫入前的讀取失敗、找不到留言，與 GitLab 拒絕的 4xx
 pub fn maybe_applied(e: &str) -> bool {
-    let rejected = e.contains(": HTTP 4") && !e.contains("may have been applied");
+    let rejected = e.contains(": HTTP 4") && !e.contains(MAY_HAVE);
     !(rejected || e.starts_with(NOT_SENT) || e.starts_with("GET ") || e.ends_with(" was not found"))
 }
 
@@ -886,13 +889,13 @@ impl GitLab {
             let started = std::time::Instant::now();
             let resp = req.send().await.map_err(|e| {
                 log_call(method, path, 0, started);
-                // 連線沒建立 (connection refused、DNS、proxy 拒絕)：請求沒有送出
-                let sent = if e.is_connect() || read {
-                    not_sent(maybe_applied)
+                // 連線沒建立 (connection refused、DNS、proxy 拒絕)：請求沒有送出；其他的 (逾時、中斷) 寫入可能已處理
+                let (sent, note) = if e.is_connect() || read {
+                    (not_sent(maybe_applied), String::new())
                 } else {
-                    ""
+                    ("", format!(" ({MAY_HAVE})"))
                 };
-                format!("{sent}{method} {path}: {}", e.without_url())
+                format!("{sent}{method} {path}: {}{note}", e.without_url())
             })?;
             let status = resp.status();
             log_call(method, path, status.as_u16(), started);
@@ -909,6 +912,8 @@ impl GitLab {
                     && (attempt > 0 && mode == Retry::RateLimitOnly || maybe_applied)
                 {
                     " (after a retry: may have been applied)"
+                } else if !read && status.is_server_error() {
+                    " (may have been applied)"
                 } else {
                     ""
                 };
@@ -945,14 +950,20 @@ impl GitLab {
         if resp.status() == StatusCode::NO_CONTENT {
             return Ok(Value::Null);
         }
+        // 寫入已成功，只是讀不到結果
+        let note = if matches!(method, Method::GET | Method::HEAD) {
+            String::new()
+        } else {
+            format!(" ({MAY_HAVE})")
+        };
         let bytes = resp
             .bytes()
             .await
-            .map_err(|e| format!("{method} {path}: {}", e.without_url()))?;
+            .map_err(|e| format!("{method} {path}: {}{note}", e.without_url()))?;
         if bytes.is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_slice(&bytes).map_err(|e| format!("{method} {path}: invalid JSON: {e}"))
+        serde_json::from_slice(&bytes).map_err(|e| format!("{method} {path}: invalid JSON: {e}{note}"))
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
@@ -1320,7 +1331,7 @@ impl GitLab {
             .and_then(|n| n.get(0))
             .and_then(|n| n.get("id"))
             .and_then(Value::as_u64)
-            .ok_or_else(|| "POST discussion: no note id in response".to_string())
+            .ok_or_else(|| format!("POST discussion: no note id in response ({MAY_HAVE})"))
     }
 
     /// `approve` 或 `unapprove` (`sha`：approve 時必須等於 MR 目前的 HEAD)。
@@ -1361,7 +1372,7 @@ impl GitLab {
             .await?;
         v.get("id")
             .and_then(Value::as_u64)
-            .ok_or_else(|| "POST draft_notes: no id in response".to_string())
+            .ok_or_else(|| format!("POST draft_notes: no id in response ({MAY_HAVE})"))
     }
 
     /// bot 在這個 MR 的 draft note (只有自己的看得到) 的 id。超過分頁上限時錯誤 (清不完不送出)。
@@ -1498,7 +1509,7 @@ impl GitLab {
                 })),
             )
             .await?;
-        serde_json::from_value(v).map_err(|e| format!("POST merge_requests: {e}"))
+        serde_json::from_value(v).map_err(|e| format!("POST merge_requests: {e} ({MAY_HAVE})"))
     }
 
     /// 發留言；回傳 note id。
@@ -1519,7 +1530,7 @@ impl GitLab {
             .await?;
         v.get("id")
             .and_then(Value::as_u64)
-            .ok_or_else(|| "POST note: no id in response".to_string())
+            .ok_or_else(|| format!("POST note: no id in response ({MAY_HAVE})"))
     }
 
     /// MR 的版本 (新到舊)，最多 [`MAX_PAGES`] 頁
@@ -1659,7 +1670,7 @@ impl GitLab {
             .await?;
         v.get("id")
             .and_then(Value::as_u64)
-            .ok_or_else(|| "POST reply: no id in response".to_string())
+            .ok_or_else(|| format!("POST reply: no id in response ({MAY_HAVE})"))
     }
 }
 #[cfg(test)]

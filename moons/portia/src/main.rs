@@ -1,7 +1,8 @@
 use std::error::Error;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use portia::audit::Audit;
 use portia::config::Config;
@@ -10,15 +11,14 @@ use tracing_subscriber::EnvFilter;
 
 const DEFAULT_CONFIG: &str = "portia.toml";
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     // 程式 log 走 stderr；stdout 保留給稽核紀錄
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .init();
 
-    match run().await {
+    match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             tracing::error!("{e}");
@@ -27,11 +27,66 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run() -> Result<(), Box<dyn Error>> {
-    let cfg = load_config()?;
-    let (audit, writer) = Audit::spawn(&cfg.audit)?;
-    let state = AppState::new(&cfg, audit)?;
+/// 收到停止訊號後，等進行中的連線多久 (引擎預設 10 秒後強制結束，要留時間寫完稽核)
+const GRACE: Duration = Duration::from_secs(8);
+/// 之後等稽核紀錄寫完的上限
+const FLUSH: Duration = Duration::from_millis(1500);
 
+fn run() -> Result<(), Box<dyn Error>> {
+    let mut args = std::env::args().skip(1).peekable();
+    if args.next_if(|a| a == "health").is_some() {
+        let cfg = load_config(args)?;
+        return Ok(runtime()?.block_on(health(&cfg))?);
+    }
+    let cfg = load_config(args)?;
+    // 稽核寫入與伺服器各用一個 runtime：關閉伺服器的 runtime 會丟棄仍在傳送的連線，
+    // 這些下載在丟棄時送出稽核 (`stream-interrupted`)，再由另一個 runtime 寫完
+    let writing = runtime()?;
+    let (audit, writer) = {
+        let _guard = writing.enter();
+        Audit::spawn(&cfg.audit)?
+    };
+    let state = AppState::new(&cfg, audit)?;
+    let serving = runtime()?;
+    let (stopping, stopped) = tokio::sync::oneshot::channel();
+    let served = serving.block_on(async {
+        tokio::select! {
+            r = serve(&cfg, state, stopping) => r,
+            () = async {
+                // 還沒收到訊號就結束 (啟動失敗)：由另一邊回報
+                if stopped.await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+                tokio::time::sleep(GRACE).await;
+            } => {
+                tracing::warn!("connections are still open after {}s; closing them", GRACE.as_secs());
+                Ok(())
+            }
+        }
+    });
+    serving.shutdown_background();
+    served?;
+
+    // 所有連線結束後，等稽核紀錄寫完
+    writing
+        .block_on(async { tokio::time::timeout(FLUSH, writer).await })
+        .map_err(|_| "audit records were not all written before exit")??;
+    Ok(())
+}
+
+fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()
+}
+
+async fn serve(
+    cfg: &Config,
+    state: AppState,
+    stopping: tokio::sync::oneshot::Sender<()>,
+) -> Result<(), Box<dyn Error>> {
+    let shutdown = async move {
+        shutdown().await;
+        let _ = stopping.send(());
+    };
     let listener = tokio::net::TcpListener::bind(&cfg.server.listen).await?;
     match (&cfg.server.tls_cert, &cfg.server.tls_key) {
         (Some(cert), Some(key)) => {
@@ -45,7 +100,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
                 portia::tls::TlsListener::new(listener, tls)?,
                 app(state).into_make_service_with_connect_info::<portia::tls::TlsPeer>(),
             )
-            .with_graceful_shutdown(shutdown())
+            .with_graceful_shutdown(shutdown)
             .await?;
         }
         _ => {
@@ -55,25 +110,54 @@ async fn run() -> Result<(), Box<dyn Error>> {
                 cfg.server.listen
             );
             axum::serve(listener, app(state).into_make_service_with_connect_info::<SocketAddr>())
-                .with_graceful_shutdown(shutdown())
+                .with_graceful_shutdown(shutdown)
                 .await?;
         }
     }
-
-    // 所有連線結束後，等稽核紀錄寫完
-    writer.await?;
     Ok(())
 }
 
+/// `portia health` (compose healthcheck；image 沒有 shell)：本機的 `/healthz` 回 200 才算健康。
+async fn health(cfg: &Config) -> Result<(), String> {
+    let mut addr: SocketAddr = cfg
+        .server
+        .listen
+        .parse()
+        .map_err(|e| format!("server.listen {}: {e}", cfg.server.listen))?;
+    if addr.ip().is_unspecified() {
+        addr.set_ip(if addr.is_ipv4() {
+            Ipv4Addr::LOCALHOST.into()
+        } else {
+            Ipv6Addr::LOCALHOST.into()
+        });
+    }
+    let scheme = if cfg.server.tls_cert.is_some() { "https" } else { "http" };
+    // 憑證簽給 `server.public_url` 的名稱，這裡以 IP 連自己：不驗證憑證 (不送任何憑證或秘密，只看狀態碼)
+    let resp = reqwest::Client::builder()
+        .no_proxy()
+        .danger_accept_invalid_certs(true)
+        .timeout(Duration::from_secs(3))
+        .build()
+        .map_err(|e| e.to_string())?
+        .get(format!("{scheme}://{addr}/healthz"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if resp.status() == reqwest::StatusCode::OK {
+        Ok(())
+    } else {
+        Err(format!("unhealthy: {}", resp.text().await.unwrap_or_default()))
+    }
+}
+
 /// `--config <path>` > `PORTIA_CONFIG` > `./portia.toml` (不存在則用預設值)
-fn load_config() -> Result<Config, String> {
-    let mut args = std::env::args().skip(1);
+fn load_config(mut args: impl Iterator<Item = String>) -> Result<Config, String> {
     let mut explicit = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-c" | "--config" => explicit = Some(PathBuf::from(args.next().ok_or("--config needs a path")?)),
             "-h" | "--help" => {
-                println!("usage: portia [--config <path>]");
+                println!("usage: portia [health] [--config <path>]");
                 std::process::exit(0);
             }
             other => return Err(format!("unknown argument: {other}")),

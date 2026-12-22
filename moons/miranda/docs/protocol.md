@@ -55,7 +55,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `propose_reply` | `id`：自己 claim 中的 MR、Issue 任務 | `pending_approval`：使用者審查 (可編輯) 後由 daemon 發出 | |
 | | `body`：1..=64 KiB，不可只有空白 | 含秘密、清洗後太長、等待中的回覆超過 3 則時為錯誤 | |
 | | | `approval_status`：`used` 已發出、`denied` 拒絕或不能發出、`expired` | |
-| `review` | `id`、`action` | `approve`、`unapprove` 第一次回傳 `pending_approval` | 60 秒 |
+| `review` | `id`、`action` | `approve`、`unapprove` 第一次回傳 `pending_approval` | 130 秒 |
 | | `action`：`approve`、`unapprove`、`request_changes`、`reviewed` | `approve` 權限為允許時直接送出 | |
 | | `body`：選用，≤ 64 KiB。留言設為 internal 時 `reviewed` 不送 `body`，也不檢查長度 | `request_changes` 以「要求修改」留言發出，需要 `allow.comment` | |
 | | `approval_id`：選用，只對 `approve`、`unapprove` 有作用，`reviewed` 帶了會拒絕 | `allow.approve` 開啟時，`request_changes` 另撤回 bot 的 approve | |
@@ -136,7 +136,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | `labels`：選用，1..=10 個；`search`、`page` 同上 | | |
 | `list_branches` | `project`；`search`、`page` 同上 | 同上；每筆含 `protected` (讀不到時視為 `true`) | 600 秒 |
 | `list_pipelines` | `project`；`ref`、`status`：選用，1..=255；`page` 同上 | 同上 | 600 秒 |
-| `comment_on` | `project`：id 或 `group/project`；`kind`：`mr`、`issue`；`iid` | 對範圍內任一 MR、Issue 留言 (不需 claim)，清洗同 `comment` | 60 秒 |
+| `comment_on` | `project`：id 或 `group/project`；`kind`：`mr`、`issue`；`iid` | 對範圍內任一 MR、Issue 留言 (不需 claim)，清洗同 `comment` | 130 秒 |
 | | `body`：1..=64 KiB | `gitlab.comment_any`：`deny` 時為錯誤、`ask` 時回傳 `pending_approval` (清洗後超過 1500 字元為錯誤，使用者核准時看得到整則)、`allow` 直接發出 | |
 | | `approval_id`：選用 | 核准綁定 agent、專案、iid 與清洗後的內容 | |
 | `ask_human` | `id`：自己 claim 中的任務 | `{question_id, task, status: waiting_for_answer}`：任務回到佇列並暫停 | |
@@ -160,7 +160,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | | 不是自己的核准時為錯誤 | |
 | `permission_prompt` | `tool_name`：1..=200 bytes | 只給 claude 的 `--permission-prompt-tool` 用 (WebUI 對話的回合)，見下方 | 最多 11 分鐘 |
 | | `input`：object | 回覆的文字：`{"behavior":"allow","updatedInput":<原輸入>}` 或 `{"behavior":"deny","message":…}` | |
-| | `tool_use_id`：選用，≤ 200 bytes | 任何錯誤 (參數、沒有 session、core 拒絕或沒連線、逾時) 都回 deny，不回 `isError` | |
+| | `tool_use_id`：選用，≤ 200 bytes | 任何錯誤 (參數、沒有 session、core 拒絕、沒連線或逾時；等答案時斷線或逾時先再查，連續 60 秒才算) 都回 deny，不回 `isError` | |
 
 | 入口檢查 | 失敗時 |
 |---|---|

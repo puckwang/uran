@@ -105,6 +105,8 @@ uran secret set registry-nexus             # 更換憑證
     - IPv4 只接受點分十進位，數字、十六進位、八進位等其他寫法拒絕
 - **套用**：立即重建執行中的 portia
     - agent 的 egress 白名單不變
+- **不能靠 redirect 轉給公有 registry**：只有上游回 404 才查下一個，redirect 到其他主機時安裝失敗 (502)
+    - GitLab 的 npm registry 要關閉 package forwarding (群組或管理員設定)，否則找不到的套件會 redirect 到 npmjs
 - **缺少憑證**：`uran start`、`uran agent` 拒絕執行，並提示 `uran secret set registry-<名稱>`
 
 順序的風險見 [security.md](../security.md#已知風險)。

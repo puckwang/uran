@@ -76,6 +76,8 @@ pub struct Package {
     pub version: Option<String>,
     pub kind: String,
     pub allowed: bool,
+    /// 放行但沒有完整送達 (狀態碼 ≥ 400，或傳送中斷)
+    pub failed: bool,
     pub reason: String,
     /// Portia 的 `client_name` (uran 的 Environment)；沒有時為 `None`
     pub client: Option<String>,
@@ -356,6 +358,8 @@ pub fn parse_portia_line(line: &str) -> Option<Package> {
         version: s("version"),
         kind: s("kind").unwrap_or_default(),
         allowed: s("decision")? == "allow",
+        failed: v.get("status").and_then(Value::as_u64).is_some_and(|n| n >= 400)
+            || v.get("complete").and_then(Value::as_bool) == Some(false),
         reason: s("reason").unwrap_or_default(),
         client: s("client_name"),
     })
@@ -732,6 +736,7 @@ mod tests {
                 version: Some("19.0.0".into()),
                 kind: "download".into(),
                 allowed: true,
+                failed: false,
                 reason: "allowlisted".into(),
                 client: None
             }

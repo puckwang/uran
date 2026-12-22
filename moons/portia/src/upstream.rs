@@ -6,8 +6,9 @@
 //! | 憑證 | 只在 [`Upstream::request`] 附加，所以只會送到 `scope` 之下；不跟隨 redirect |
 //! | NuGet | 讀各上游的 service index，取出 `PackageBaseAddress` 與 `RegistrationsBaseUrl`；不在 `scope` 之下的資源不採用 |
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::http::header::ACCEPT;
@@ -19,6 +20,12 @@ use crate::config::{AuthKind, UpstreamConfig, check_upstream_url};
 
 /// service index 的快取時間；上游更換資源網址後最慢 5 分鐘生效
 const INDEX_TTL: Duration = Duration::from_secs(300);
+/// service index 讀取失敗的快取時間：排隊中的請求共用同一次失敗，不各自再等一次連線逾時
+const INDEX_FAIL_TTL: Duration = Duration::from_secs(5);
+/// 「這個上游有這個套件」的快取時間 (只記有的；沒有與錯誤每次重查)
+const OWNED_TTL: Duration = Duration::from_secs(60);
+/// 上面的快取筆數上限
+const MAX_OWNED: usize = 10_000;
 /// service index 的大小上限
 const MAX_INDEX_BYTES: usize = 1024 * 1024;
 /// 憑證檔的大小上限
@@ -46,7 +53,7 @@ pub enum Res {
 }
 
 /// 上游請求失敗：上游的狀態碼 (有回應時) 與稽核的 `reason`。
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fail {
     pub status: Option<u16>,
     pub reason: &'static str,
@@ -125,10 +132,12 @@ pub struct Upstream {
     client: reqwest::Client,
     /// NuGet 才有：service index 的快取
     index: Option<tokio::sync::Mutex<IndexCache>>,
+    /// 確認過有的套件 (metadata 路徑) 與確認的時間
+    owned: Mutex<HashMap<String, Instant>>,
 }
 
-/// (讀取時間, 資源)
-type IndexCache = Option<(Instant, Arc<Resources>)>;
+/// (讀取完成的時間, 資源或失敗)
+type IndexCache = Option<(Instant, Result<Arc<Resources>, Fail>)>;
 
 /// 上游用的 HTTP client：不跟隨 redirect；DNS 解析剔除本機與 metadata 的位址 ([`crate::resolve`])；
 /// `ca_file` 有設定時只信任其中的 CA。
@@ -179,6 +188,7 @@ impl Upstream {
             auth: Auth::load(c.auth, c.credential_file.as_deref()).map_err(err)?,
             client: client(c.ca_file.as_deref()).map_err(err)?,
             index: (eco == Ecosystem::Nuget).then(Default::default),
+            owned: Mutex::default(),
         })
     }
 
@@ -252,7 +262,12 @@ impl Upstream {
 
     /// 這個上游是否有該套件 (以套件的 metadata 網址查詢)。
     /// 只有 404 代表沒有；401、403、5xx、redirect、連線失敗都是錯誤，呼叫端不可往下一個上游查。
+    /// 「有」快取 [`OWNED_TTL`]：期間在上游刪除時，套件檔的請求仍只送到這個上游 (不會改由下一個上游頂替)。
     pub async fn has(&self, res: Res, tail: &str) -> Result<bool, Fail> {
+        let owned = || self.owned.lock().unwrap_or_else(PoisonError::into_inner);
+        if owned().get(tail).is_some_and(|at| at.elapsed() < OWNED_TTL) {
+            return Ok(true);
+        }
         let url = self.url(res, tail).await?;
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, axum::http::HeaderValue::from_static(PROBE_ACCEPT));
@@ -261,7 +276,16 @@ impl Upstream {
             Fail::new("upstream-unreachable")
         })?;
         match resp.status() {
-            s if s.is_success() => Ok(true),
+            s if s.is_success() => {
+                let mut owned = owned();
+                if owned.len() >= MAX_OWNED {
+                    owned.retain(|_, at| at.elapsed() < OWNED_TTL);
+                }
+                if owned.len() < MAX_OWNED {
+                    owned.insert(tail.to_string(), Instant::now());
+                }
+                Ok(true)
+            }
             StatusCode::NOT_FOUND => Ok(false),
             s => Err(Fail {
                 status: Some(s.as_u16()),
@@ -270,17 +294,23 @@ impl Upstream {
         }
     }
 
-    /// service index 中的資源 (快取 [`INDEX_TTL`])；失敗不快取。
+    /// service index 中的資源 (快取 [`INDEX_TTL`]，失敗為 [`INDEX_FAIL_TTL`])。
     async fn resources(&self) -> Result<Arc<Resources>, Fail> {
         let Some(cache) = &self.index else {
             return Err(Fail::new("no-upstream-route"));
         };
         let mut slot = cache.lock().await;
         if let Some((at, r)) = &*slot
-            && at.elapsed() < INDEX_TTL
+            && at.elapsed() < if r.is_ok() { INDEX_TTL } else { INDEX_FAIL_TTL }
         {
-            return Ok(r.clone());
+            return r.clone();
         }
+        let r = self.read_index().await;
+        *slot = Some((Instant::now(), r.clone()));
+        r
+    }
+
+    async fn read_index(&self) -> Result<Arc<Resources>, Fail> {
         let resp = self
             .request(Method::GET, &self.root, &HeaderMap::new())?
             .send()
@@ -299,9 +329,7 @@ impl Upstream {
             .await
             .map_err(|_| Fail::new("upstream-index-failed"))?;
         let doc: serde_json::Value = serde_json::from_slice(&body).map_err(|_| Fail::new("upstream-index-failed"))?;
-        let r = Arc::new(self.pick_resources(&doc));
-        *slot = Some((Instant::now(), r.clone()));
-        Ok(r)
+        Ok(Arc::new(self.pick_resources(&doc)))
     }
 
     fn pick_resources(&self, index: &serde_json::Value) -> Resources {

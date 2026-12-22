@@ -512,6 +512,7 @@ function Records({ kind, initialQ }: { kind: RecordKind; initialQ: string }) {
     ) : kind === "packages" ? (
       <>
         <th>時間</th>
+        <th>Environment</th>
         <th>生態系</th>
         <th>套件</th>
         <th>版本</th>
@@ -529,7 +530,7 @@ function Records({ kind, initialQ }: { kind: RecordKind; initialQ: string }) {
         <th>{kind === "rejected" ? "來源" : "結果"}</th>
       </>
     );
-  const cols = kind === "hosts" ? 7 : kind === "packages" ? 6 : 5;
+  const cols = kind === "hosts" ? 7 : kind === "packages" ? 7 : 5;
   const allowCell = (r: AuditRecord) => {
     const a = allowFor(kind, r, lists);
     if (a === null) return <td className="au-act" />;
@@ -588,6 +589,9 @@ function Records({ kind, initialQ }: { kind: RecordKind; initialQ: string }) {
               </>
             ) : kind === "packages" ? (
               <>
+                <td className="dim">
+                  <Txt value={r.agent} />
+                </td>
                 <td>
                   <Txt value={r.group} />
                 </td>

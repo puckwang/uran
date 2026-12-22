@@ -111,9 +111,9 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限範圍內
 | 處理 Issue | `process_issue` | |
 | 留言、要求修改、標為已審查 | `comment` | |
 | 對沒有 claim 的 MR、Issue 留言 | `comment` | 依 `gitlab.comment_any`，預設每則 |
-| approve、unapprove MR | `approve`，預設關 | 每次，`gitlab.approval.approve = auto` 時免 |
+| approve、unapprove MR | `approve` | 每次，`gitlab.approval.approve = auto` 時免 |
 | 更新 Issue 的 label、狀態 | `issue_update` | |
-| 設定 MR 的 reviewer | `mr_update`，預設關 | |
+| 設定 MR 的 reviewer | `mr_update` | 每次，`gitlab.approval.mr_update = auto` 時免 |
 | clone 範圍內的專案 | `clone` | |
 | push 分支 | `push` | 見 [`push`](../mcp-tools.md#repo-與-push) |
 | 開 MR | `create_mr`、`push` | |

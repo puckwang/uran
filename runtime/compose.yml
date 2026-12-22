@@ -102,6 +102,12 @@ services:
       - portia-audit:/var/log/portia
     environment:
       RUST_LOG: info
+    # 稽核寫不進去時 unhealthy (套件請求全部拒絕)；`uran status` 看得到
+    healthcheck:
+      test: ["CMD", "/portia", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
 
   # Miranda：agent 與 core 之間的訊息轉送 (MCP over HTTP)。只負責傳輸，不持有秘密、不連外；
   # core 以 `exec -i uran-miranda /miranda control` 接上 (容器內 /tmp 的 unix socket，不經網路)

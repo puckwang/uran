@@ -51,7 +51,7 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 
 | 模組 | 職責 |
 |---|---|
-| `main` | 讀設定、啟動 server、graceful shutdown |
+| `main` | 讀設定、啟動 server、停止 (有期限)、`health` 子指令 |
 | `config` | TOML 設定 |
 | `proxy` | 共通轉發流程 |
 | `policy` | 白名單與 `*` 比對 |
@@ -167,8 +167,8 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 | `upstreams`：公有上游排在私有之前 | 任何人可在公有 registry 註冊同名套件取代私有套件 |
 | | 順序由設定者負責 |
 | `upstreams`：上游以 404 回應驗證失敗或權限不足 | 無法與「沒有這個套件」區分，會往下一個上游查 |
-| `upstreams`：有兩個以上的上游 | 擁有者不快取 |
-| | 套件檔與版本 metadata 的每個請求，都重新對排在前面的上游各探測一次 metadata |
+| `upstreams`：有兩個以上的上游 | 套件檔與版本 metadata 的每個請求，都先對排在前面的上游各探測一次 metadata |
+| | 「有這個套件」快取 60 秒；「沒有」與錯誤不快取，私有上游新增套件後立即以它為準 |
 | | 延遲與上游負載隨上游數與檔案數增加 |
 | `upstreams`：npm 的索引 API 只有 `-/ping` | `npm search`、`npm whoami`、`npm dist-tag ls` 等不可用 |
 | | 安裝不受影響 |

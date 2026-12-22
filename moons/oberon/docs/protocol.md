@@ -28,6 +28,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `{"event":"api","calls":[…],"dropped":N}`
     - `poll`、`api` 不需確認
 - **core → oberon 確認**：`{"ack":S,"ok":true|false,"state":…,"reply":…}`
+    - `existing: true`：core 之前就有這個任務 (oberon 重建後重送)，不計入 label 觸發每小時的額度
     - `state` 為任務的狀態 label，省略為 `queued`
     - `reply` 為 core 的固定通知，選用
     - 該 thread (或 MR、Issue) 最新的留言已是 bot 在 10 分鐘內發的同樣內容時不再發出 (上次的確認逾時後重送)
@@ -211,7 +212,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - 再 `POST …/draft_notes` 帶 `note`，之後 `POST …/draft_notes/bulk_publish`
         - `bulk_publish` 帶 `{"reviewer_state": "reviewed"}`：送出審查並把 bot 的 reviewer 狀態設為 Reviewed
         - bot 不是 reviewer 時，GitLab 忽略這個欄位
-        - 送出失敗時 `DELETE` 剛建立的 draft，回傳錯誤
+        - 送出失敗時 `DELETE` 剛建立的 draft，回傳錯誤；建立 draft 失敗或 draft 已刪除時什麼都沒有公開，不標示 `may have been applied`
         - 送出的結果不明 (5xx、逾時) 而 draft 已不存在：視為已送出，回傳成功
         - `keep_drafts: true` (`gitlab.mr.comment_draft`)：已有 draft 時拒絕，不刪除 (等使用者送出或刪除)
         - 這時不 `bulk_publish`：只以 `PUT …/draft_notes/:draft_note_id/publish` 送出剛建立的那一則
@@ -314,9 +315,12 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 - `web_item` (`kind`、`project_id`、`iid`、`section`、`page`、`search`)：`section` 為 `overview`、`commits`、`pipelines`、`changes`、`labels`；結果帶專案的 `path` (core 再確認範圍)
     - `labels`：專案可用的 label (含上層群組的) 的名稱、顏色、說明，最多 200 個；`search` (1..=100 字元) 只取符合的，`more` 表示可能還有更多
     - `overview`：描述、屬性 (assignee、reviewer、label、milestone、到期日)、討論串 (`discussion_id`、`resolvable`、`resolved`、留言的 `note_id`、`author`、`created_at`、`body`、`internal`、`file`、`line`)；MR 另有 `source_branch`、`target_branch`、`sha`、`detailed_merge_status`、`head_pipeline`、核准數與核准者、`force_remove_source_branch`
+        - `description_stripped`：描述有不可見的字元被移除 (例如組合 emoji 的 ZWJ)；以這份描述 `edit` 會從 GitLab 移除它們
+    - `pipelines`：`jobs` 最多 100 個，`jobs_more` 表示可能還有更多
 - `web_mine` (`tab`)：`review`、`mine`、`assigned`、`mention`，每個最多 50 筆，欄位同 `web_list`
     - `mention`：bot 的 To-Do (`pending` 與 `done`)，`action` 為 `mentioned`、`directly_addressed`，最近 30 天
 - `web_watch` (`items`：1..=200 個 `{kind, project_id, iid}`)：每項的專案 `path`、`title`、`updated_at`、`user_notes_count`、`state`、MR 的 `sha` 與 `head_pipeline` 狀態；不存在、範圍外或機密的標 `gone`
+    - 專案的 MR、Issue 讀不到 (403，或清單 404) 時不回傳它的項目；其他專案照常
 - `web_update` (`kind`、`project_id`、`iid`、`action`、參數)：`action` 與參數同 GitLab 頁的 `POST /api/gitlab/update`
     - `comment`、`edit` 的內容由 core 清洗後交來，oberon 不再改寫
     - `approve`、`unapprove`、`merge` 帶 `sha`，GitLab 的 MR HEAD 不同時拒絕

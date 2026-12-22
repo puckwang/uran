@@ -1,6 +1,7 @@
 //! tool 結果給 agent 的精簡文字 (省 token)：JSON 改成 `key: value` 與表格行。
 //!
 //! - 拿掉 `null`、空字串、空陣列、空物件 (`false` 保留：沒有它時 agent 無法分辨)
+//! - 例外：結果本身是「沒有」([`RESULTS`] 的空清單、`pipeline: null`) 時寫成 `none`，不與讀不到混淆
 //! - 物件：每個欄位一行 `key: value` (依 key 排序，結果穩定)；巢狀物件以 `key.sub` 展開
 //! - 每筆都是只有純量的物件陣列：表頭一行 (`key|key|…`)，之後一筆一行；欄位值的 `|`、`\` 與換行跳脫
 //! - 其他 (多行文字、混合的陣列)：值本身 (多行文字縮排兩格接在 `key:` 下一行)，或一行 JSON
@@ -11,10 +12,11 @@ use serde_json::{Map, Value};
 
 /// 結果文字：是 JSON 物件或陣列時改成精簡格式，其他照舊
 pub fn render_text(text: &str) -> Option<String> {
-    let v: Value = serde_json::from_str(text).ok()?;
+    let mut v: Value = serde_json::from_str(text).ok()?;
     if !(v.is_object() || v.is_array()) {
         return None;
     }
+    mark_none(&mut v, true);
     let v = prune(v)?;
     let mut out = String::new();
     match &v {
@@ -23,6 +25,22 @@ pub fn render_text(text: &str) -> Option<String> {
         other => out.push_str(&other.to_string()),
     }
     Some(out.trim_end().to_string())
+}
+
+/// 清單 tool 的結果欄位
+const RESULTS: [&str; 3] = ["items", "results", "threads"];
+
+/// 最上層與下一層 (`untrusted` 的包裝之內) 的空結果 → `none`
+fn mark_none(v: &mut Value, wrapped: bool) {
+    let Value::Object(m) = v else { return };
+    for (k, v) in m {
+        let empty = v.as_array().is_some_and(Vec::is_empty);
+        if empty && RESULTS.contains(&k.as_str()) || v.is_null() && k == "pipeline" {
+            *v = "none".into();
+        } else if wrapped {
+            mark_none(v, false);
+        }
+    }
 }
 
 /// 拿掉空的值；整個都空時為 None
@@ -173,6 +191,28 @@ mod tests {
             render_text(t).unwrap(),
             "body:\n  line 1\n  line 2\nid: 3\nmr.iid: 4\nmr.labels: a, b\nnotes:\n- author: bot\n  body:\n    x\n    y\nuntrusted: false"
         );
+    }
+
+    /// 結果本身是「沒有」時要看得出來，巢狀的空值照樣拿掉
+    #[test]
+    fn empty_results_are_reported_as_none() {
+        for (t, want) in [
+            (
+                r#"{"untrusted":true,"note":"n","reports":{"pipeline":null}}"#,
+                "note: n\nreports.pipeline: none\nuntrusted: true",
+            ),
+            (
+                r#"{"untrusted":true,"list":{"items":[],"page":1,"next_page":null}}"#,
+                "list.items: none\nlist.page: 1\nuntrusted: true",
+            ),
+            (r#"{"items":[]}"#, "items: none"),
+            (
+                r#"{"mr":{"labels":[],"x":{"pipeline":null},"iid":4},"next":null}"#,
+                "mr.iid: 4",
+            ),
+        ] {
+            assert_eq!(render_text(t).unwrap(), want);
+        }
     }
 
     #[test]
