@@ -8,7 +8,7 @@ import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, openStarted, useAgentList, useMounted } from "../components/ChatDialogs";
 import { RenameChatDialog } from "../components/ChatMenu";
 import { Composer, sendsOnEnter } from "../components/Composer";
-import { chatRing } from "../components/NavChats";
+import { chatRing, threadsWaiting, waitingFirst } from "../components/NavChats";
 import { Icon, type IconName } from "../components/Icon";
 import { NewWindowItem } from "../components/NewWindowItem";
 import { Menu } from "../components/Menu";
@@ -233,7 +233,9 @@ function AllChats() {
   const pick = agents.includes(agent) ? agent : "";
   const needle = q.trim().toLowerCase();
   const rows = all.filter((c) => (pick === "" || c.agent === pick) && (needle === "" || clean(c.title).toLowerCase().includes(needle)));
-  const groups = nestThreads(rows);
+  // 等你回答的 (含 Thread 在等的主對話) 排在最前：鈴鐺的「回答」連到這裡
+  const waits = threadsWaiting(rows);
+  const groups = waitingFirst(nestThreads(rows), (g) => g.chat.state === "waiting" || waits.has(g.chat.id));
   const open = groups.filter((g) => g.chat.state !== "closed");
   const archived = groups.filter((g) => g.chat.state === "closed");
   // 相對時間每分鐘前進
@@ -294,6 +296,8 @@ function AllChats() {
   );
 }
 
+/** 放不下左右分割 (窄螢幕，或對話區太窄) */
+const NoSplit = createContext(false);
 /** 主對話的 Thread (Thread 通知以標題與頭像顯示) */
 const ThreadsOf = createContext<readonly ChatView[]>([]);
 /** 設定的 gitlab.url 與每一則的專案 (對話中的 GitLab 參照換成連結；未設定時 url 為 null) */
@@ -390,6 +394,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
   const openSide = useCallback((t: string) => href({ page: "chats", id, side: t }), [id]);
   const sideOf = boardMain === id ? openSide : undefined;
   return (
+    <NoSplit.Provider value={narrow}>
     <ThreadsOf.Provider value={threads}>
       <div className="page ch-page">
         <div ref={wrap} className={split ? "ch-wrap split" : "ch-wrap"}>
@@ -439,6 +444,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
         </div>
       </div>
     </ThreadsOf.Provider>
+    </NoSplit.Provider>
   );
 }
 
@@ -796,13 +802,19 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
 /** 對話中最多列出的待核准 (其餘以「還有 N 筆」帶過) */
 const MAX_CHAT_APPROVALS = 3;
 
+/** 「檢視並核准」：放得下左右分割時開在右分割 (`main`：右分割的 Thread 旁邊的主對話)，否則為這個 Agent 的核准頁 */
+export function approvalLink(chat: Pick<ChatView, "id" | "agent">, main: Pick<ChatView, "id"> | undefined, narrow: boolean): string {
+  return narrow ? href({ page: "approvals", filter: { ...APPROVAL_QUERY, agent: chat.agent } }) : href({ page: "chats", id: (main ?? chat).id, side: SIDE_APPROVALS });
+}
+
 /** 輸入框上方的待核准：這段對話的 Agent 有等你核准的操作時醒目列出，點了開啟核准 (寬螢幕在右分割，不離開對話) */
 function ChatApprovalBar({ chat, side, beside }: { chat: ChatView; side: boolean; beside?: ChatView }) {
-  const narrow = useNarrow();
+  const narrow = useContext(NoSplit);
   const { data } = useApi<ApprovalView[]>("/api/approvals?status=pending", { ...POLL, keep: true });
   const list = paneApprovals(chatApprovals(data, chat.agent), chat.agent, side, beside ?? null, chat.task_id);
   if (list.length === 0) return null;
-  const to = narrow ? href({ page: "approvals", filter: { ...APPROVAL_QUERY, agent: chat.agent } }) : href({ page: "chats", id: chat.id, side: SIDE_APPROVALS });
+  // 右分割的 Thread：核准取代右分割，左側的主對話不變
+  const to = approvalLink(chat, side ? beside : undefined, narrow);
   return (
     <div className="ch-appr" role="status">
       <div className="ch-appr-head">

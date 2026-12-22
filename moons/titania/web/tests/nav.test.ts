@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QuotaView } from "../src/api/types";
+import { approvalLink } from "../src/pages/Chats";
 import { chatRing, navAgent, navChats, threadsWaiting } from "../src/components/NavChats";
 import { quotaText } from "../src/components/Shell";
 
@@ -61,5 +62,16 @@ describe("頂列的配額用量", () => {
     expect(tip[0]).toMatch(/^5h：已用 12%，10 分後重置 \(\d{2}:\d{2}\)$/);
     expect(tip[1]).toMatch(/^7d：已用 40%，1 天 0 小時後重置 \(\d{2}\/\d{2} \d{2}:\d{2}\)$/);
     expect(tip[2]).toBe("訂閱配額，agent 回報");
+  });
+});
+
+describe("檢視並核准的連結", () => {
+  const thread = { id: "t", agent: "dev" };
+  it("右分割的 Thread：左側的主對話不變", () => {
+    expect(approvalLink(thread, { id: "m" }, false)).toBe("#/chats/m?side=approvals");
+    expect(approvalLink({ id: "m", agent: "main" }, undefined, false)).toBe("#/chats/m?side=approvals");
+  });
+  it("放不下左右分割：這個 Agent 的核准頁", () => {
+    expect(approvalLink(thread, { id: "m" }, true)).toBe("#/approvals?agent=dev");
   });
 });

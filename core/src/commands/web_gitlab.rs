@@ -429,13 +429,10 @@ fn watch_fields(it: &Item, watch: bool) -> Value {
     json!({"action": "watch", "kind": it.kind, "project_id": it.project_id, "iid": it.iid, "watch": watch})
 }
 
-/// `gitlab.seen`：記下開啟 (10 秒內同一個項目只記一次)，清除追蹤的新動態；詳細的快取沒有概要時不記
+/// `gitlab.seen`：記下開啟 (10 秒內狀態沒變時只記一次)，清除追蹤的新動態；詳細的快取沒有概要時不記
 pub(super) fn seen(store: &Store, actor: &Username, a: &GitLabRef) -> OpResult {
     let it = item_of(a.kind, a.project.get(), a.iid.get());
     let user = actor.as_str();
-    if store.seen_recent(user, &it).map_err(internal)? {
-        return Ok(json!({"recorded": false}));
-    }
     // 當時的狀態：取自詳細的快取 (不另外查 GitLab)。沒有時不記：清掉新動態卻沒有新基準，下次比對會再算一次
     let Some(state) = cached_state(&it) else {
         return Ok(json!({"recorded": false}));

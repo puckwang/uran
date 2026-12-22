@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentDetail } from "../src/api/types";
 import { agentMenu } from "../src/pages/Agents";
-import { baseBody, coordinatesOf, coordinateSummary, DEFAULT_APPROVES, depthHint, loosening, modeFields, modeState, modeTags, type ModeState } from "../src/lib/modes";
+import { baseBody, coordinatesOf, coordinateSummary, DEFAULT_APPROVES, depthHint, loosening, modeFields, modeState, modeTags, queueNames, type ModeState } from "../src/lib/modes";
 import { modesForm } from "../src/lib/agentForm";
 
 const detail = (patch: Partial<AgentDetail> = {}): AgentDetail =>
@@ -142,5 +142,12 @@ describe("設定 → 工作模式的表", () => {
     expect(again.loosen).toEqual(["開啟指揮", "可指揮 reviewer", "Thread 最多 2 層"]);
     // 舊版 core (沒有 modes)：coordinates 有值即開著指揮
     expect(toggleMode(detail({ coordinates: ["reviewer"] }), "tasks", true).body).toMatchObject({ modes: ["coordinate", "tasks"] });
+  });
+});
+
+describe("可以指定任務的 Agent", () => {
+  it("設定好且開著任務佇列；舊版 core 沒有 modes 時列出全部", () => {
+    const a = (name: string, modes: string[] | undefined, configured = true) => ({ name, configured, ...(modes ? { modes } : {}) });
+    expect(queueNames([a("chat", []), a("lead", ["coordinate"]), a("dev", ["coordinate", "tasks"]), a("gone", ["tasks"], false), a("old", undefined)])).toEqual(["dev", "old"]);
   });
 });

@@ -74,10 +74,12 @@ import { useServerDraft } from "../lib/serverDraft";
 import { useAction, useApi, useBusy, useReloadOn, type ApiState } from "../lib/useApi";
 import { accPage, accRows, useDebounced, type PageAcc } from "../lib/paging";
 import { createdLink, createdText, MrDialog, type MrDraft } from "./Tasks";
-import { chatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
+import { chatDraft, setChatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { gitlabView, lastAssigned } from "../lib/prefs";
 import { checkGitlabTitle, checkNoteBody, checkTaskBody, nfc } from "../lib/validate";
 import { AgentAvatar } from "../components/AgentAvatar";
+import { NoQueueAgent } from "../components/ChatDialogs";
+import { queueNames } from "../lib/modes";
 
 const KINDS: { value: GitLabKind; label: string }[] = [
   { value: "mr", label: "Merge requests" },
@@ -566,7 +568,7 @@ function GitLabCards({ rows, loading, error, onRetry, current, picked, full, onP
 /** 批次分派：選取的 MR、Issue 各建立一個指定給 Agent 的任務；可選立即開始 (依 Agent 的同時執行數，超過的排隊) */
 function DispatchDialog({ rows, onClose, onDispatched, onDone }: { rows: GitLabRow[]; onClose: () => void; onDispatched: (done: GitLabRow[]) => void; onDone: (msg: string) => void }) {
   const agentList = useApi<AgentView[]>("/api/agents");
-  const agents = (agentList.data ?? []).filter((a) => a.configured).map((a) => a.name);
+  const agents = queueNames(agentList.data ?? []);
   const [agent, setAgent] = useState("");
   const [body, setBody] = useState("");
   const [start, setStart] = useState(true);
@@ -621,7 +623,7 @@ function DispatchDialog({ rows, onClose, onDispatched, onDone }: { rows: GitLabR
           </ul>
           <SelectField name="agent" label="Agent" value={pick} options={agents.map((a) => ({ value: a, label: a }))} onChange={setAgent} />
           <InlineError error={agentList.error && `讀不到 Agent 清單：${agentList.error}`} onRetry={agentList.reload} />
-          {agentList.data !== null && agents.length === 0 && <InlineError error="沒有設定好的 Agent" />}
+          {agentList.data !== null && agents.length === 0 && <NoQueueAgent />}
           <Field label="給 Agent 的說明 (每個任務共用，可留空)" error={null}>
             <textarea name="body" rows={4} value={body} onChange={(e) => setBody(e.target.value)} />
           </Field>
@@ -697,10 +699,10 @@ export function GitLabDetail({ r, tab, onTab, onChanged, onGone }: { r: ItemRef;
   /** 按「重新整理」、送出成功後加 1：開著的分頁重讀 */
   const [rev, setRev] = useState(0);
   const panel = useId();
-  // 概要回來後記下 (core 以概要的快取為這次的基準；之後的新動態以這次為準)
-  const loaded = o !== null && o !== undefined && sameItem(refOf(o), r);
+  // 概要回來後、重讀到新的狀態 (新留言、新 commit 等) 後記下 (core 以概要的快取為這次的基準；之後的新動態以這次為準)
+  const loaded = o && sameItem(refOf(o), r) ? JSON.stringify([o.updated_at, o.state, o.user_notes_count, o.sha ?? null]) : null;
   useEffect(() => {
-    if (!loaded) return;
+    if (loaded === null) return;
     void api("/api/gitlab/seen", { method: "POST", body: { kind: r.kind, project: r.project, iid: r.iid } }).catch(() => undefined);
   }, [loaded, r.kind, r.project, r.iid]);
   useEffect(() => {
@@ -1121,7 +1123,11 @@ const draftKey = (r: ItemRef, thread = "") => `gitlab ${r.kind} ${r.project} ${r
 function Composer({ draft, onSend, busy, locked, reply = false }: { draft: string; onSend: (body: string, internal: boolean) => Promise<boolean>; busy: boolean; locked: boolean; reply?: boolean }) {
   const [text, onText] = useChatDraft(draft);
   const [error, setError] = useState<string | null>(null);
-  const [internal, setInternal] = useState(false);
+  // 「internal note」與文字一起保留：換項目再回來、送出失敗還原時不會變成公開留言
+  const flag = `${draft} internal`;
+  const [mark, setMark] = useChatDraft(flag);
+  const internal = mark !== "";
+  const setInternal = (v: boolean) => setMark(v ? "1" : "");
   const [preview, setPreview] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -1133,7 +1139,12 @@ function Composer({ draft, onSend, busy, locked, reply = false }: { draft: strin
     // 先清空，等待期間可以接著打；失敗時還原 (同對話的輸入框)
     const restore = takeChatDraft(draft);
     setPreview(false);
-    if (!(await onSend(body, internal))) restore();
+    const sent = await onSend(body, internal);
+    if (!sent) restore();
+    // 送出後清除勾選 (等待期間又打的字留著原本的勾選)；失敗時還原的文字含 internal 的內容，一定勾回來 (期間登出時文字已清除，不還原)
+    const rest = chatDraft(draft) !== "";
+    if (sent && !rest) setChatDraft(flag, "");
+    if (!sent && internal && rest) setChatDraft(flag, "1");
   };
   return (
     <form className="gl-compose" onSubmit={(e) => void submit(e)} noValidate>
@@ -1569,7 +1580,7 @@ function BranchDialog({ busy, prefix, iid, title, onClose, onSave }: { busy: boo
 /** 指派給 Agent：沿用「由 MR 或 Issue 建立任務」；讀取 Agent 清單時也先開啟 */
 export function AssignDialog({ draft, onClose, onCreated, onLate }: { draft: MrDraft; onClose: () => void; onCreated: (id: number) => void; onLate: (msg: string) => void }) {
   const agentList = useApi<AgentView[]>("/api/agents");
-  const agents = agentList.data?.filter((a) => a.configured).map((a) => a.name) ?? null;
+  const agents = agentList.data ? queueNames(agentList.data) : null;
   return <MrDialog initial={draft} agents={agents} agentsError={agentList.error} onAgentsRetry={agentList.reload} onClose={onClose} onCreated={onCreated} onLate={onLate} assign />;
 }
 

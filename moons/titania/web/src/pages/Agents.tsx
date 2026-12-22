@@ -29,6 +29,7 @@ import { discardUnsaved, useUnsaved } from "../lib/unsaved";
 import { usePageDetail } from "../lib/pageTitle";
 import { useAction, useApi, useBusy, useLeft } from "../lib/useApi";
 import { nfc } from "../lib/validate";
+import { moveWidens } from "../lib/environments";
 import { clean } from "../lib/text";
 import { COORDINATE_HELP, coordinateOptions, MAX_COORDINATES } from "../lib/coordinate";
 import { APPROVABLE, depthHint, EFFORTS, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_LABEL, modeState, type CoordScope, type ModeState } from "../lib/modes";
@@ -258,7 +259,7 @@ function ModeCards({ name, modes, onChange, agents, chats, errors }: { name: str
           </div>
         </ModeRow>
       </ModeCard>
-      <ModeCard icon="list" title={MODE_LABEL.tasks} on={modes.tasks} onToggle={(v) => set({ tasks: v })} desc="自動接單：GitLab 上 @bot、label、指定 reviewer 時自動建任務並開始執行；沒開也能被主對話派任務。" where="出現在：任務頁；開著才會輪詢 GitLab To-Do">
+      <ModeCard icon="list" title={MODE_LABEL.tasks} on={modes.tasks} onToggle={(v) => set({ tasks: v })} desc="自動接單：GitLab 上 @bot、label、指定 reviewer 時自動建立任務，等你開始或由 Agent 接手；沒開也能被主對話派任務。" where="出現在：任務頁；開著才會輪詢 GitLab To-Do">
         <ModeRow
           label={
             <>
@@ -301,7 +302,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
   };
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   /** 儲存前的確認：先是會蓋掉的別處修改，再來是放寬的項目 */
-  const [ask, setAsk] = useState<{ clash: Clash[]; loosen: string[]; body: Record<string, unknown>; sent: AgentForm; form: AgentForm } | null>(null);
+  const [ask, setAsk] = useState<{ clash: Clash[]; loosen: string[]; wider: string[]; body: Record<string, unknown>; sent: AgentForm; form: AgentForm } | null>(null);
   // 儲存時有錯：切到出錯的區塊並移到那個欄位
   const form = useRef<HTMLFormElement>(null);
   const [wrong, setWrong] = useState<{ section: AgentSection; field: string } | null>(null);
@@ -342,12 +343,14 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
       const x = {
         clash: merged.clash.map((k) => ({ label: agentFieldLabel(k), theirs: agentFieldText(k, server), mine: agentFieldText(k, f) })),
         loosen: loosening(modeState(fresh), formModes(merged.form)),
+        // 換到較寬的環境 (同 uran env assign 的 --yes)
+        wider: merged.form.environment === fresh.environment ? [] : moveWidens(envs.find((e) => e.name === fresh.environment), envs.find((e) => e.name === merged.form.environment)),
         body: agentBody(fresh, merged.form),
         sent: f,
         form: merged.form,
       };
       if (x.clash.length > 0) onSaved();
-      if (x.clash.length > 0 || x.loosen.length > 0) setAsk(x);
+      if (x.clash.length > 0 || x.loosen.length > 0 || x.wider.length > 0) setAsk(x);
       else await send(x);
     });
   };
@@ -442,15 +445,18 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
         onCancel={() => setAsk(null)}
         onConfirm={() => {
           if (!ask) return;
-          if (ask.loosen.length > 0) return setAsk({ ...ask, clash: [] });
+          if (ask.loosen.length > 0 || ask.wider.length > 0) return setAsk({ ...ask, clash: [] });
           setAsk(null);
           void act.run(() => send(ask));
         }}
       />
       <Confirm
-        message={ask && ask.clash.length === 0 ? `放寬 ${detail.name} 的工作模式：${ask.loosen.join("、")}` : null}
-        facts={LOOSEN_FACTS}
-        title="放寬工作模式"
+        message={ask && ask.clash.length === 0 ? [ask.loosen.length > 0 && `放寬 ${detail.name} 的工作模式：${ask.loosen.join("、")}`, ask.wider.length > 0 && `把 ${detail.name} 換到較寬的環境 ${ask.form.environment}`].filter(Boolean).join("；") : null}
+        facts={[
+          ...(ask && ask.wider.length > 0 ? [["多了", <Txt className="mono" value={ask.wider.join("；")} />] as const, ...(ask.loosen.length === 0 ? [["稽核", "記為放寬 (loosening)"] as const] : [])] : []),
+          ...(ask && ask.loosen.length > 0 ? LOOSEN_FACTS : []),
+        ]}
+        title={ask && ask.loosen.length === 0 ? "換到較寬的環境" : "放寬工作模式"}
         confirmLabel="儲存"
         onCancel={() => setAsk(null)}
         onConfirm={() => {
@@ -470,6 +476,13 @@ const FILE_TEXT: Record<AgentFileKind, { title: string; note: string; button: st
   settings: { title: "Tool 權限", note: "settings.json：只接受 permissions 的 allow、ask、deny。任務回合 (headless) 執行時「ask」改為在對話中詢問你。", button: "儲存 Tool 權限" },
 };
 
+/** core 沒有讀入 CLAUDE.md 時回傳的說明 (core 的 `MEMORY_NOT_LOADED`；以它開頭的內容不能存檔) → 原因；是檔案內容時為 null */
+export function notLoaded(text: string): string | null {
+  if (!text.startsWith("\uFFFD uran: CLAUDE.md is not loaded")) return null;
+  if (text.includes(" is locked by a decoy file ")) return "環境因誘餌檔被碰到而鎖住";
+  return text.includes(" is not running.") ? "環境的容器沒在執行" : "無法確認環境的容器是否在執行";
+}
+
 /** Agent 的 CLAUDE.md 或 Tool 權限 (整個檔案)；`loaded` 是讀到這份內容的那次讀取 (每次重新讀取都是新的物件)，`loadedAt` 是它開始讀取的時間 */
 function AgentFile({ name, file, text, base, loaded, loadedAt, onSaved }: { name: string; file: AgentFileKind; text: string; base: string; loaded: object; loadedAt: number; onSaved: () => void }) {
   const [draft, setDraft] = useState(text);
@@ -485,6 +498,8 @@ function AgentFile({ name, file, text, base, loaded, loadedAt, onSaved }: { name
     setSeen(loaded);
     if (loadedAt < savedAt) {
       // 存檔完成前就開始的讀取 (晚到)：不動草稿與基準
+    } else if (draft !== from.text && notLoaded(text) !== null) {
+      // 編輯時容器停了：讀到的是說明而不是檔案，草稿與基準照留 (存檔時 core 會啟動容器再比對)
     } else if (draft === from.text) {
       setDraft(text);
       setFrom({ text, base });
@@ -501,6 +516,7 @@ function AgentFile({ name, file, text, base, loaded, loadedAt, onSaved }: { name
   const [err, setErr] = useState<string | null>(null);
   const act = useAction();
   const t = FILE_TEXT[file];
+  const missing = notLoaded(from.text);
   return (
     <section className="dsec ag-file" aria-label={t.title}>
       <h2 className="ag-h">
@@ -508,7 +524,12 @@ function AgentFile({ name, file, text, base, loaded, loadedAt, onSaved }: { name
       </h2>
       <ClaudeLayers file={file} scope="agent" agent={name} />
       <div className="field">
-        <FileEditor kind={editorKind(file)} name={file} label={t.title} rows={file === "memory" ? 12 : 8} value={draft} onChange={setDraft} />
+        <FileEditor kind={editorKind(file)} name={file} label={t.title} rows={file === "memory" ? 12 : 8} value={missing === null ? draft : ""} onChange={setDraft} disabled={missing !== null} />
+        {missing !== null && (
+          <span className="field-e" role="status">
+            沒有讀入 CLAUDE.md：{missing} <InfoTip id="ag-file-missing" text="打開頁面不會啟動環境的容器。這個 Agent 開始 session 後按「重新整理」，就能看到與編輯內容。" label="沒有讀入的說明" />
+          </span>
+        )}
         {err && (
           <span className="field-e" role="alert">
             <Txt value={err} />

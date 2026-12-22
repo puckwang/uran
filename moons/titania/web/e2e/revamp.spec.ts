@@ -30,7 +30,8 @@ test.afterEach(async ({ request }) => {
   await request.get("/__e2e/reset");
 });
 
-test("GitLab：卡片檢視 (記住選擇)、批次選取 (有任務的不能選)、分派給 Agent (不受信任的不自動開始)", async ({ page }) => {
+test("GitLab：卡片檢視 (記住選擇)、批次選取 (有任務的不能選)、分派給 Agent (不受信任的不自動開始)", async ({ page, request }) => {
+  await request.get("/__e2e/queue?agents=main");
   const done = await guard(page);
   await login(page);
   await page.goto("/#/gitlab");

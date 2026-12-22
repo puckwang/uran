@@ -3,7 +3,7 @@ import { FORMS, HELP, rowsOf } from "../src/lib/settings";
 import { notifyText, shouldNotify, titleFor } from "../src/lib/notify";
 import { checkAgentName, checkEventName, domainOfHost, eventCode } from "../src/pages/Audit";
 import { pendingText } from "../src/lib/alerts";
-import { originLinks, safeLink } from "../src/pages/Tasks";
+import { originLinks, safeLink } from "../src/lib/taskList";
 
 describe("設定說明", () => {
   it("每個設定列都有說明，使用統計在 Claude Code 分組", () => {

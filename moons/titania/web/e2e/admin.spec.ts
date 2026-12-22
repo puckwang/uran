@@ -626,7 +626,8 @@ test("Agent：刪除 (確認說明保留 workspace；有 session、被指定任�
   expect(await del()).toEqual({ name: "main" });
   await expect(page.locator("#toasts").getByRole("alert")).toContainText("agent main has 1 session(s)");
   await expect(page).toHaveURL(/#\/agents\/main$/);
-  // 被指定任務 (指定 MR 給 reviewer)
+  // 被指定任務 (指定 MR 給 reviewer，先開它的任務佇列)
+  await page.request.get("/__e2e/queue?agents=reviewer");
   await page.goto("/#/tasks");
   await page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "由 MR 或 Issue 建立" }).click();
   const mr = page.getByRole("dialog", { name: "由 MR 或 Issue 建立任務" });
@@ -904,7 +905,10 @@ test("設定：說明 (hover、focus 顯示)、使用統計在 Claude Code 分�
   await expect(table.locator("tbody tr").filter({ hasText: "requests-oauthlib" }).locator("td").nth(5)).toHaveText("— / —");
   // 風險：疑似 typosquat 的 chip
   await expect(table.locator("tbody tr").filter({ hasText: "lodahs" }).locator(".chip.warn")).toHaveText("疑似 typosquat：像 lodash");
-  await expect(table.locator(".chip.warn")).toHaveCount(2);
+  await expect(table.locator(".chip.warn").filter({ hasText: "疑似 typosquat" })).toHaveCount(2);
+  // 環境 web 的套件只用自己的清單：加入全域後仍會擋
+  await expect(table.locator(".chip.warn").filter({ hasText: "仍會擋" })).toHaveCount(1);
+  await expect(types.locator(".chip.warn")).toHaveText("仍會擋：web");
   await expect(table.locator("tbody tr").filter({ hasText: "loose-envify" }).locator("td").nth(7)).toHaveText("");
   // 不可信的文字以純文字顯示 (HTML 不解析、bidi 換成 �)
   const bad = table.locator("tbody tr").filter({ hasText: "reqeusts" });

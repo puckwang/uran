@@ -226,7 +226,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 |---|---|---|
 | 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations` | 直接寫入，放寬的也不另外確認 |
 | | `gitlab.*`，`gitlab.url` 除外 | |
-| | `auto.duration_minutes`、`db.enabled`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes` | |
+| | `db.enabled`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes` | |
 | 待確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](../cli/README.md#uran-confirm) 才套用；`config.get` 回傳提議的值 (遮蔽秘密) |
 | | | 與目前值相同時不建提案，包括未設定時恢復預設 |
 | 唯讀 | `web.enabled`、`web.port`、`web.hostname`、`web.user`、`agent.apt_packages` | 只顯示目前值 |
@@ -249,7 +249,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
     - 綁定提出時該鍵的有效值 (套用預設值後)，之後該鍵改變就作廢；其他設定的變更、預設值的寫出不影響
     - 套用或拒絕後刪除
     - 不含 Secret
-- **Secret**：只接受上面 4 個名稱，`db-*`、`web-password` 拒絕
+- **Secret**：只接受 `anthropic-api-key`、`claude-oauth-token`、`github`、`gitlab-bot-token`，`db-*`、`web-password` 拒絕
     - 私有 registry 的憑證 `registry-<名稱>` 只在新增 registry 時寫入
     - 已設定的也直接覆蓋
     - 不能刪除、不能讀出
@@ -274,6 +274,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 |---|---|
 | 查看狀態、Agent、任務、核准、稽核、設定、白名單、秘密是否已設定、版本 | `status`、`agents.list`、`tasks.list`、`approvals.list`、`audit.query`、`config.get`、`network.list`、`packages.list`、`secrets.status`、`version`、`terms.get`、`config.check` (只模擬，不寫入) |
 | 新增、取消任務、送回佇列、重新開啟、指定 MR、批次分派、轉移 | `tasks.add`、`tasks.cancel`、`tasks.requeue`、`tasks.reopen`、`tasks.mr`、`tasks.dispatch`、`tasks.transfer` |
+| 回答 Agent 的提問 (`ask_human`) | `tasks.answer` |
 | 核准、拒絕，核准回覆時送出編輯後的內容 | `approvals.decide` |
 | 查看 Agent 提出的回覆 | `approvals.reply` |
 | 查看 MR 任務上 bot 的 draft note | `tasks.drafts` |
@@ -285,6 +286,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 查看系統、Agent 的資源與程序 | `system.stats`、`agents.usage` |
 | 查看任務詳情、任務回合的狀態 | `tasks.detail`、`auto.status` |
 | 查看稽核摘要與紀錄、主機稽核篩選 | `audit.summary`、`audit.records`、`audit.host` |
+| 查看通知 | `notices.list` |
 | 查看待處理、log、學習模式狀態與學到的套件 | `pending.list`、`logs.get`、`learn.status`、`learn.review` |
 | 查看 Agent 的設定與用量、Environment、mirror | `agents.get`、`environments.list`、`mirrors.list` |
 | 刪除沒有使用的 mirror | `mirrors.delete` |
@@ -318,7 +320,6 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 - 放寬的操作：重新開啟任務、讓 Agent 修改、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移。
 - 放寬的 Environment 修改，稽核記 `loosening: true`。
 - 沒有套用提案的 op。
-- `auto.start` 沒有指定任務或類型的參數。
 - 只在 CLI 的操作：啟動停止整套服務、套用提案、刪除秘密、WebUI 與 db 的密碼、WebUI 的自備憑證 `uran web cert`、唯讀的鍵、從主機上的路徑加入 skill、rule、plugin 等、終端機…
 
 ### WebUI 的稽核

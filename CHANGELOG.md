@@ -20,6 +20,8 @@
 - WebUI 的 GitLab 詳細把分頁寫進網址，重新整理與分享連結後保留
 
 ### Changed
+- WebUI 儲存環境時，新增含子網域或 `*` 的項目、改成也用全域白名單先確認；Agent 換到較寬的環境也先確認
+- WebUI 移除的網域仍被其他項目允許時說明是哪一筆；全部對話把等你回答的排在最前
 - `uran network remove` 移除的網域仍被萬用項目允許時列出是哪一筆；暫停中的網域 `uran network allow` 說明已暫停，不再說已經允許
 - `uran permission set` 對動作 (例如 `forward`) 說明下一個請求就生效
 - `uran config set` 依設定說明何時生效 (例如下一個回合、20 秒內、收緊立即)，不再一律說下次 `uran start`
@@ -71,6 +73,15 @@
 - macOS 終端機貼上超過 1024 bytes 的秘密時不再卡住
 - `uran status` 提示的 `--modes` 保留 Agent 現有的模式，照做不再關掉指揮
 - WebUI 加入暫停中的網域時說明已暫停，不再說已經允許
+- WebUI 可以開始不受信任的任務：列出來源，勾選確認後才開始；以前一律失敗
+- WebUI 立即開始、指派、批次分派、交給其他 Agent 只列開著任務佇列的 Agent；都沒開時說明原因
+- WebUI 新增環境時輸入既有的名稱不再蓋掉那個環境的設定與 CLAUDE.md
+- WebUI 的 GitLab 留言草稿保留「internal note」的勾選，不再變成公開留言
+- WebUI 一鍵允許：網域暫停中、環境只用自己的清單時說明原因並連到處理的頁面，不再顯示「已允許」；學到的套件標示加入後仍會擋的環境
+- WebUI 在另一個分頁重新登入後，停在登入框的分頁不再偶爾沒有恢復
+- WebUI 的 GitLab 詳細重新整理看到新留言後，清單不再標「新動態」
+- WebUI 的 Agent 在環境停止時，CLAUDE.md 顯示原因並停用編輯；任務面板的失敗原因以中文顯示
+- WebUI 右分割的 Thread 按「檢視並核准」不再換掉左側的主對話
 - GitLab 的留言、MR 標題與描述也拒絕 push 會擋的 key 形狀 (`glpat-`、`ghp_`、`AKIA`、私鑰等)，以前只有 `sk-ant-`；`gitlab.push_key_shapes = notify` 時一樣拒絕
 - WebUI 對話：Agent 用 subagent 或並行呼叫 tool 時，結果不再接到別的呼叫；subagent 的文字不再當成 Agent 的回覆
 - `uran agent <新名稱>` 帶不合格的值時不再留下新建立的 Agent

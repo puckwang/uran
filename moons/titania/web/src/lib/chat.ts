@@ -600,17 +600,30 @@ export interface ChatGroup<T> {
 }
 
 /**
- * 把 Thread 收到主對話底下：主對話在清單上時，它的 Thread 移到它底下 (保留原本的相對順序)；
+ * 把 Thread 收到主對話底下：主對話在清單上時，它的 Thread (含下層的) 移到最上層的主對話底下 (保留原本的相對順序)；
  * 主對話不在清單上 (已封存、被篩掉) 的 Thread 留在原位
  */
 export function nestThreads<T extends { id: string; parent?: string | null }>(rows: T[]): ChatGroup<T>[] {
-  const ids = new Set(rows.map((r) => r.id));
-  const under = new Map<string, T[]>();
+  const by = new Map(rows.map((r) => [r.id, r]));
+  const topOf = (r: T): T => {
+    let top = r;
+    // 層數最多 3，另防資料互相指向
+    for (let i = 0; i < 8; i++) {
+      const p = by.get(top.parent ?? "");
+      if (!p || p === top) return top;
+      top = p;
+    }
+    return r;
+  };
+  const groups = new Map<string, ChatGroup<T>>();
+  const under: [string, T][] = [];
   for (const r of rows) {
-    const p = r.parent ?? null;
-    if (p !== null && p !== r.id && ids.has(p)) under.set(p, [...(under.get(p) ?? []), r]);
+    const top = topOf(r);
+    if (top === r) groups.set(r.id, { chat: r, threads: [] });
+    else under.push([top.id, r]);
   }
-  return rows.filter((r) => !(r.parent != null && r.parent !== r.id && ids.has(r.parent))).map((r) => ({ chat: r, threads: under.get(r.id) ?? [] }));
+  for (const [id, r] of under) groups.get(id)?.threads.push(r);
+  return [...groups.values()];
 }
 
 /** Thread 通知的狀態：Thread 進入的狀態，或 `approval` (請求主對話代為核准) */

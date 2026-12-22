@@ -62,10 +62,10 @@ const PENDING: Record<string, (n: number, task: number | null) => { text: string
   web_cert_expired: () => ({ text: "WebUI 的自備憑證已過期：在終端機以 uran web cert 更換", label: null, to: "#/settings/general" }),
   proposals: (n) => ({ text: `${n} 個設定變更待確認`, label: "確認", to: "#/settings/general" }),
   learn_review: () => ({ text: "套件學習已結束，待勾選加入", label: "勾選", to: "#/settings/packages" }),
-  // 連到最早的提問所屬的任務 (面板可回答)；沒有任務 id 時到任務清單
-  // 對話頁沒有指定對話時開最早到期的那段
+  // 全部對話把等你回答的排在最前 (core 只回報數量，不知道是哪一段)
   chat_permit: (n) => ({ text: `${n} 個權限詢問等待回答`, label: "回答", to: "#/chats" }),
   notices: (n) => ({ text: `${n} 則通知要注意 (push 含秘密、批次分派暫停等)`, label: "查看", to: "#/approvals" }),
+  // 連到最早的提問所屬的任務 (面板可回答)；沒有任務 id 時到任務清單
   questions: (n, task) => ({ text: `Agent 有 ${n} 個提問等待回答`, label: "回答", to: task !== null ? `#/tasks?id=${task}` : "#/tasks" }),
   // bot 在 MR 上的 draft note 等待送出 (任務取消或失敗也保留)：連到最早的 draft 所屬的任務 (面板可檢視、送出或刪除)
   drafts: (n, task) => ({ text: `MR 上有 ${n} 則 bot 的 draft note 待送出`, label: "查看", to: task !== null ? `#/tasks?id=${task}` : "#/tasks" }),

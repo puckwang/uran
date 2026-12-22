@@ -122,6 +122,12 @@ export function reasonText(reason: string): string {
   return reason;
 }
 
+/** 任務的結果或失敗原因：第一行翻譯，其他照原文 */
+export function resultText(result: string): string {
+  const [first = "", ...rest] = result.split("\n");
+  return [reasonText(first), ...rest].join("\n");
+}
+
 // ---------------------------------------------------------------- 通知 (核准頁)
 
 const NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
@@ -186,6 +192,8 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^task ([0-9]+) is already open for (?:this|the same) (merge request|issue)$/, (m) => `這個 ${m[2] === "issue" ? "Issue" : "MR"} 已有進行中的任務 #${m[1]}，沒有另外建立`],
   [/^branch (\S+) already exists$/, (m) => `分支 ${m[1]} 已存在：換一個分支名稱`],
   [/^branch (\S+) was created, but the merge request was not: (.+?)(?:; create it on GitLab or use another branch name)?$/, (m) => `分支 ${m[1]} 已建立，但 MR 沒有建立 (${errorText(m[2]!) ?? m[2]})：在 GitLab 由這個分支開 MR，或換一個分支名稱再建立`],
+  [/^task ([0-9]+) is untrusted: confirm that you want to start it$/, (m) => `任務 #${m[1]} 不受信任：重新開啟對話框，確認來源後再開始`],
+  [new RegExp(`^${AGENT} has the task queue off; turn it on first \\(.*\\)$`), (m) => `${m[1]} 沒有開任務佇列：先在「設定 → 工作模式」開啟`],
   [/^already exists$/, () => "已存在"],
   [/^must not be blank$/, () => "不可空白"],
   [/^too long$/, () => "太長"],

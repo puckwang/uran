@@ -133,6 +133,12 @@ export interface NetworkEntry {
   paused?: boolean;
 }
 
+/** POST /api/settings/network/remove */
+export interface NetworkRemoved {
+  /** 移除後仍允許這個網域的項目 (`.example.com`)；沒有時省略 */
+  covered_by?: string;
+}
+
 export type Ecosystem = "npm" | "nuget" | "pypi";
 export const ECOSYSTEMS: readonly Ecosystem[] = ["npm", "nuget", "pypi"];
 
@@ -290,7 +296,7 @@ export interface Responses {
   "GET /api/audit": AuditPage;
   "GET /api/settings/network": NetworkEntry[];
   "POST /api/settings/network": Record<string, never>;
-  "POST /api/settings/network/remove": Record<string, never>;
+  "POST /api/settings/network/remove": NetworkRemoved;
   "GET /api/settings/packages": PackageEntry[];
   "POST /api/settings/packages": Record<string, never>;
   "POST /api/settings/packages/remove": Record<string, never>;
