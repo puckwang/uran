@@ -944,7 +944,8 @@ async function chatsApi(path, method, url, req, res) {
     if (b.task_id !== undefined) {
       const t = state.tasks.find((x) => x.id === b.task_id);
       if (!t || t.status !== "queued") return send(res, 409, { error: `task ${b.task_id} is not waiting in the queue` });
-      if (t.agent !== null && t.agent !== b.agent) return send(res, 409, { error: `task ${t.id} is assigned to ${t.agent}` });
+      const owner = t.agent ?? t.assignee ?? null;
+      if (owner !== null && owner !== b.agent) return send(res, 409, { error: `task ${t.id} is assigned to ${owner}` });
       Object.assign(t, { status: "claimed", agent: b.agent });
       if (b.chat_id) {
         const c = chatOf(b.chat_id);
@@ -1428,7 +1429,7 @@ async function handleApi(req, res, url) {
     if (b.agent !== undefined && !(b.agent in state.agents)) return send(res, 400, { error: "invalid value", field: "agent" });
     if (b.project === "missing/project") return send(res, 409, { error: "MR !" + b.iid + " not found in missing/project" });
     const id = state.nextTask++;
-    state.tasks.unshift({ id, title: b.kind === "issue" ? `Issue #${b.iid} (${b.project})` : `MR !${b.iid} amend (${b.project})`, body: b.body ?? "", status: "queued", source: "user", agent: b.agent ?? null, untrusted: false, created: iso(0), updated: iso(0) });
+    state.tasks.unshift({ id, title: b.kind === "issue" ? `Issue #${b.iid} (${b.project})` : `MR !${b.iid} amend (${b.project})`, body: b.body ?? "", status: "queued", source: "user", agent: null, assignee: b.agent ?? null, waiting: "checking", untrusted: false, created: iso(0), updated: iso(0) });
     return send(res, 200, { id });
   }
   if (path === "/api/tasks/dispatch" && method === "POST") {
@@ -1442,7 +1443,7 @@ async function handleApi(req, res, url) {
     const results = b.items.map((i) => {
       if (i.project === "missing/project") return { kind: i.kind, project: i.project, iid: i.iid, task_id: null, state: "failed", note: "not found" };
       const id = state.nextTask++;
-      state.tasks.unshift({ id, title: i.kind === "issue" ? `Issue #${i.iid} (${i.project})` : `MR !${i.iid} (${i.project})`, body: b.body, status: "queued", source: "user", agent: b.agent, untrusted: false, created: iso(0), updated: iso(0) });
+      state.tasks.unshift({ id, title: i.kind === "issue" ? `Issue #${i.iid} (${i.project})` : `MR !${i.iid} (${i.project})`, body: b.body, status: "queued", source: "user", agent: null, assignee: b.agent, waiting: "checking", untrusted: false, created: iso(0), updated: iso(0) });
       return { kind: i.kind, project: i.project, iid: i.iid, task_id: id, state: b.start ? "queued" : "assigned", note: null };
     });
     return send(res, 200, { results });

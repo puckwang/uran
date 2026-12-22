@@ -1835,12 +1835,26 @@ pub(super) fn task_view(t: &Task, q: Option<&crate::tasks::Question>, mask: &Mas
         chat_id: t.chat_id.clone(),
         chat_title: None,
         parent: t.parent_task.map(|p| p.max(0) as u64),
+        assignee: t
+            .assignee
+            .as_deref()
+            .filter(|_| t.status == crate::tasks::Status::Queued)
+            .map(|a| mask.field(a)),
+        waiting: None,
     }
 }
 
-/// [`task_view`]，Thread 的任務另帶開它的主對話的標題 (已遮蔽)
+/// [`task_view`]，另帶保留中的任務在等什麼 (`q`：它等待回答的提問)，Thread 的任務帶開它的主對話的標題 (已遮蔽)
 pub(super) fn task_view_in(store: &Store, t: &Task, q: Option<&crate::tasks::Question>, mask: &Masker) -> TaskView {
     let mut v = task_view(t, q, mask);
+    v.waiting = (t.status == crate::tasks::Status::Queued && t.held).then(|| {
+        match q {
+            _ if t.is_unresolved_item() => "checking",
+            Some(_) => "answer",
+            None => "approval",
+        }
+        .to_string()
+    });
     v.chat_title = t
         .chat_id
         .as_deref()
@@ -2701,6 +2715,41 @@ mod tests {
         // 拒絕的請求不留下任何變更或稽核
         assert!(Store::open(&c.home).unwrap().list(true).unwrap().is_empty());
         assert!(!audit_lines(&c).contains("\"via\":\"web\""));
+    }
+
+    /// tasks.list：排隊中的帶指定的 Agent，保留中的帶在等什麼；處理中、結束的都沒有
+    #[test]
+    fn task_list_shows_the_assignee_and_why_a_task_waits() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let free = s.add("free", "", "user").unwrap();
+        let mine = s.add("assigned", "", "user").unwrap();
+        s.assign(mine, Some("b"), "user").unwrap();
+        let item = s.add_item_request("mr", "7", 3, Some("b"), "").unwrap();
+        let asked = s.add("asked", "", "user").unwrap();
+        s.claim(asked, "b").unwrap();
+        s.ask(asked, "b", "A or B?").unwrap();
+        let held = s.add("held", "", "user").unwrap();
+        s.set_held(held, true).unwrap();
+        let taken = s.add("taken", "", "user").unwrap();
+        s.assign(taken, Some("b"), "user").unwrap();
+        s.claim(taken, "b").unwrap();
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":""}}"#,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        for (id, assignee, waiting) in [
+            (free, Value::Null, Value::Null),
+            (mine, json!("b"), Value::Null),
+            (item, json!("b"), json!("checking")),
+            (asked, json!("b"), json!("answer")),
+            (held, Value::Null, json!("approval")),
+            (taken, Value::Null, Value::Null),
+        ] {
+            let t = r["result"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap();
+            assert_eq!((&t["assignee"], &t["waiting"]), (&assignee, &waiting), "{t}");
+        }
     }
 
     /// tasks.list：新的在前、最多 LIST_MAX 筆；關鍵字在 core 篩選 (不分大小寫、比對遮蔽後的標題)，

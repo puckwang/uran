@@ -16,11 +16,26 @@ export function taskValue(t: TaskView, k: TaskSort): SortValue {
     case "status":
       return Object.hasOwn(STATUS_RANK, t.status) ? STATUS_RANK[t.status]! : 9;
     case "agent":
-      return t.agent;
+      return t.agent ?? t.assignee ?? null;
     case "created": {
       const ms = Date.parse(t.created);
       return Number.isNaN(ms) ? null : ms;
     }
+  }
+}
+
+/** 保留中的任務在等什麼 (core 的 `waiting`)：狀態旁的標籤與不能立即開始的原因；可以開始時為 null */
+export function waitingText(t: Pick<TaskView, "status" | "waiting">): { tag: string; reason: string } | null {
+  if (t.status !== "queued" || !t.waiting) return null;
+  switch (t.waiting) {
+    case "checking":
+      return { tag: "確認中", reason: "正在向 GitLab 確認這個項目，確認後才能開始" };
+    case "answer":
+      return { tag: "等待回答", reason: "回答提問後才能開始" };
+    case "approval":
+      return { tag: "等待核准", reason: "核准後才能開始" };
+    default:
+      return { tag: "保留中", reason: "任務保留中，還不能開始" };
   }
 }
 
@@ -169,13 +184,54 @@ const EVENT_TEXT: readonly (readonly [string, string])[] = [
   ["reply_sending", "發出回覆"],
   ["reply_sent", "回覆已發出"],
   ["reply_failed", "回覆失敗"],
+  ["notice", "待更新 GitLab 狀態"],
+  ["notified", "已更新 GitLab 狀態"],
+  ["notify failed", "更新 GitLab 狀態失敗"],
+  ["notify gave up", "放棄更新 GitLab 狀態"],
+  ["review", "Review"],
+  ["auto-approved review", "自動核准 Review"],
+  ["auto-approved push ci", "自動核准改 CI 的 push"],
+  ["unapprove failed", "撤回 approve 失敗"],
+  ["resolve_thread", "解決討論串"],
+  ["reopen_thread", "重新開啟討論串"],
+  ["issue_update", "更新 Issue"],
+  ["create_mr", "開 MR"],
+  ["drafts published", "送出 draft"],
+  ["draft deleted", "刪除 draft"],
+  ["draft gone", "GitLab 上已沒有 draft"],
+  ["dispatch: not started", "分派後沒有開始"],
+  ["dispatch: waiting", "分派等待中"],
+  ["dispatch", "分派"],
+  ["mr request resolved", "已向 GitLab 確認 MR"],
+  ["issue request resolved", "已向 GitLab 確認 Issue"],
+  ["merge", "併入新的觸發"],
+  ["link_repo", "登記 repo"],
+  ["bind project", "綁定專案"],
+  ["checkout started", "開始取得 MR／Issue"],
+  ["checkout", "取得 MR／Issue"],
+  ["fetch_discussion started", "開始讀取討論"],
+  ["fetch_discussion", "讀取討論"],
 ];
+
+/** 固定的狀態、動作名稱 (上面這些事件的對象) → 中文 */
+const EVENT_ARG: Record<string, Record<string, string>> = {
+  state: { queued: "佇列中", working: "處理中", reviewing: "審查中", "awaiting-approval": "等待核准", "needs-human": "需要人處理", done: "完成", failed: "失敗", cancelled: "已取消", declined: "已拒絕", expired: "核准逾期" },
+  review: { approve: "核准", unapprove: "撤回核准", request_changes: "要求修改", reviewed: "已審查" },
+};
+const ARG_OF: Record<string, keyof typeof EVENT_ARG> = { notice: "state", notified: "state", "notify failed": "state", "notify gave up": "state", review: "review", "auto-approved review": "review" };
+
+/** 時間軸不列的事件：core 的內部紀錄 (push 後的分支與 commit，另有 `push` 事件) */
+export const isInternalEvent = (event: string): boolean => event.startsWith("branch_head ");
 
 /** 事件的文字：動作換成中文，對象照原文；不認得的整句照原文 */
 export function eventText(event: string): string {
   for (const [key, text] of EVENT_TEXT) {
     if (!event.startsWith(key)) continue;
     const rest = event.slice(key.length);
+    const args = Object.hasOwn(ARG_OF, key) ? EVENT_ARG[ARG_OF[key]!]! : null;
+    // 第一個字是固定的狀態或動作：`review approve abc…`
+    const m = args && /^ ([a-z_-]+)(?= |$)/.exec(rest);
+    if (m && Object.hasOwn(args, m[1]!)) return `${text}：${args[m[1]!]}${rest.slice(m[0].length)}`;
     if (rest === "" || rest[0] === " " || rest[0] === ":") return text + rest;
   }
   return event;

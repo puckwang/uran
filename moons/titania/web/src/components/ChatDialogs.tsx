@@ -58,7 +58,7 @@ export function StartTaskDialog({ task, onClose }: { task: TaskView | null; onCl
 export function HandoffDialog({ task, onClose, onFailed }: { task: TaskView | null; onClose: () => void; onFailed: () => void }) {
   return (
     <Dialog open={task !== null} title={task ? `交給其他 Agent #${task.id}` : "交給其他 Agent"} onClose={onClose} wide>
-      {task && <StartTaskForm task={{ ...task, agent: null }} exclude={task.agent} requeueId={task.id} onRequeued={onFailed} onClose={onClose} />}
+      {task && <StartTaskForm task={{ ...task, agent: null, assignee: null }} exclude={task.agent} requeueId={task.id} onRequeued={onFailed} onClose={onClose} />}
     </Dialog>
   );
 }
@@ -70,7 +70,9 @@ function StartTaskForm({ task, onClose, exclude = null, requeueId = null, onRequ
   const names = (list.names ?? []).filter((n) => n !== exclude);
   const chats = useApi<ChatList>(`/api/chats${query({ status: "open" })}`);
   const [picked, setPicked] = useState("");
-  const agent = task.agent ?? (names.includes(picked) ? picked : (names[0] ?? ""));
+  // 已指派的只有那個 Agent 能開始
+  const fixed = task.agent ?? task.assignee ?? null;
+  const agent = fixed ?? (names.includes(picked) ? picked : (names[0] ?? ""));
   const choices = resumable(chats.data?.chats ?? [], agent);
   const [resume, setResume] = useState(NEW);
   const chatId = choices.some((c) => c.id === resume) ? resume : NEW;
@@ -108,11 +110,11 @@ function StartTaskForm({ task, onClose, exclude = null, requeueId = null, onRequ
   return (
     <form onSubmit={(e) => void submit(e)} noValidate>
       <div className="dialog-b">
-        {task.agent === null ? (
+        {fixed === null ? (
           <SelectField name="agent" label="Agent" value={agent} options={names.map((n) => ({ value: n, label: n }))} onChange={setPicked} />
         ) : (
           <p className="dialog-msg">
-            Agent <strong>{clean(task.agent)}</strong>
+            Agent <strong>{clean(fixed)}</strong>
           </p>
         )}
         <fieldset className="radios">

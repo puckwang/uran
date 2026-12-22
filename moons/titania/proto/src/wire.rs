@@ -1125,6 +1125,12 @@ pub struct TaskView {
     /// 父任務 (開這段 Thread 的對話也是 Thread 時，它的任務)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<u64>,
+    /// `queued` 的任務指定給哪個 Agent (只有它能開始)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    /// 保留中 (不能開始) 的任務在等什麼：`checking` (向 GitLab 確認項目)、`answer` (使用者的回答)、`approval` (核准)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

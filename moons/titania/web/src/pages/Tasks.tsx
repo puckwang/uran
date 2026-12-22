@@ -16,7 +16,7 @@ import { go, href, TASK_QUERY, type TaskQuery, type TaskScope } from "../lib/rou
 import { POLL, useOverview } from "../components/OverviewContext";
 import { activeCount, Blade, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, InfoTip, LoadBar, InlineError, MessageBar, PageTitle, Pager, SearchBox, SelectField, SortTh, Tip, Txt, When, type ToastLink } from "../components/ui";
 import { eachInOrder, partialError } from "../lib/batch";
-import { errorText, reasonText } from "../lib/coreText";
+import { errorText, openTaskOf, reasonText } from "../lib/coreText";
 import { formatTime, query } from "../lib/format";
 import { isOpenTask, taskLabel } from "../lib/labels";
 import { matchText, serverKeyword, useDebounced, useFilteredPage } from "../lib/paging";
@@ -26,7 +26,7 @@ import { useAction, useApi, useBusy, useLeft, useReloadOn } from "../lib/useApi"
 import { useSelection } from "../lib/useSelection";
 import { useNarrow } from "../lib/viewport";
 import { useSort } from "../lib/sort";
-import { canRequeueTask, eventText, isRepoTask, nextSteps, sourceCounts, sourceLabel, taskChat, taskKind, taskValue, threadOrder, type NextStep, type TaskChat, type TaskSort } from "../lib/taskList";
+import { canRequeueTask, eventText, isInternalEvent, isRepoTask, nextSteps, sourceCounts, sourceLabel, taskChat, taskKind, taskValue, threadOrder, waitingText, type NextStep, type TaskChat, type TaskSort } from "../lib/taskList";
 import { checkTaskBody, checkTaskTitle, checkText, nfc } from "../lib/validate";
 
 const SCOPES = [
@@ -158,6 +158,8 @@ export interface MrDraft {
   iid: string;
   agent: string;
   body: string;
+  /** 項目的專案 id (在 GitLab 的項目上指派時)：畫面顯示路徑，送出用 id (core 以 id 確認這個項目已有進行中的任務) */
+  projectId?: number;
 }
 
 const EMPTY_MR: MrDraft = { kind: "mr", project: "", iid: "", agent: "", body: "" };
@@ -169,8 +171,10 @@ const KINDS = [
 const BY_RULES = "";
 
 /** 送出的內容：`agent` 不指定時省略 (由 Agent 在對話中接手) */
-export function mrRequest(d: MrDraft) {
-  return { kind: d.kind ?? "mr", project: d.project, iid: Number(d.iid), ...(d.agent === BY_RULES ? {} : { agent: d.agent }), body: d.body };
+export function mrRequest(d: MrDraft, from: MrDraft | null = null) {
+  // 改過專案欄時用輸入的
+  const project = from?.projectId !== undefined && d.project === from.project ? String(from.projectId) : d.project;
+  return { kind: d.kind ?? "mr", project, iid: Number(d.iid), ...(d.agent === BY_RULES ? {} : { agent: d.agent }), body: d.body };
 }
 
 /** 專案：id 或 `group/project` (不含空白，1..=255 字元) */
@@ -203,6 +207,8 @@ export function MrDialog({ initial, agents, agentsError = null, onAgentsRetry, o
   const { leave, mark } = useLeft();
   const title = assign ? "指派給 Agent" : "由 MR 或 Issue 建立任務";
   const from = initial ?? EMPTY_MR;
+  /** 這個項目已有進行中的任務：不另建立，附上它的連結 */
+  const openTask = openTaskOf(errors.form ?? "");
   const { close, ask } = useDirtyClose({
     dirty: !busy && (d.project !== from.project || d.iid !== from.iid || d.body !== from.body),
     title,
@@ -243,7 +249,7 @@ export function MrDialog({ initial, agents, agentsError = null, onAgentsRetry, o
       try {
         // 立即開始：排入分派佇列，daemon 向 GitLab 確認範圍與信任後開始 (確認前任務保留中，不能直接開始)
         const start = assign && startNow && agent !== BY_RULES;
-        const r = await api<Created>("/api/tasks/mr", { method: "POST", body: { ...mrRequest({ ...d, body: nfc(d.body), agent }), ...(start ? { start: true } : {}) } });
+        const r = await api<Created>("/api/tasks/mr", { method: "POST", body: { ...mrRequest({ ...d, body: nfc(d.body), agent }, initial), ...(start ? { start: true } : {}) } });
         if (assign && agent !== BY_RULES) lastAssigned.set(agent);
         onCreated(r.id);
         // 送出中已關閉：只顯示通知，不換頁
@@ -290,6 +296,11 @@ export function MrDialog({ initial, agents, agentsError = null, onAgentsRetry, o
           </label>
         )}
         <InlineError error={errors.form ?? null} />
+        {openTask !== null && (
+          <a className="lnk" href={href({ page: "tasks", id: openTask })}>
+            查看任務 #{openTask}
+          </a>
+        )}
         </div>
         <div className="dialog-f">
           <Btn type="submit" primary busy={busy} disabled={assign && agents === null && agentsError === null}>
@@ -418,7 +429,7 @@ function TaskTimeline({ id, detail }: { id: number; detail: { data: TaskDetail |
       <MessageBar error={error} />
       {initial && <span className="skel skel-line" aria-hidden="true" />}
       <ol className="tk-tl">
-        {data?.events.map((e, i) => (
+        {data?.events.filter((e) => !isInternalEvent(e.event)).map((e, i) => (
           <li key={i}>
             <span className="tk-ts">{formatTime(e.ts)}</span>
             <span className="tk-ev" title={clean(e.event)}>
@@ -491,6 +502,7 @@ function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClea
   useReloadOn(task.updated, detail.reload);
   const shown = task;
   const amendable = shown.status === "done" && isMrTask(shown.title, detail.data?.url);
+  const waiting = waitingText(shown);
   const steps = nextSteps(shown, agents.filter((a) => a !== shown.agent).length);
   return (
     <Blade
@@ -516,7 +528,7 @@ function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClea
         <dt>Agent</dt>
         <dd>
           {shown.agent === null ? (
-            "—"
+            shown.assignee ? `指派給 ${clean(shown.assignee)}` : "—"
           ) : agents.includes(shown.agent) ? (
             <a href={href({ page: "agent", name: shown.agent })}>{clean(shown.agent)}</a>
           ) : (
@@ -541,12 +553,13 @@ function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClea
       {(shown.status === "queued" || (chat && !canRequeue(shown.status))) && (
         <div className="tk-actions">
           {shown.status === "queued" && (
-            <Btn primary onClick={onStart}>
+            <Btn primary onClick={onStart} disabled={waiting !== null} title={waiting?.reason}>
               立即開始
             </Btn>
           )}
+          {waiting && <span className="dim">{waiting.reason}</span>}
           {chat && <a className="btn" href={href({ page: "chats", id: chat.id })}>{canReopen(chat.state) ? "看對話" : "繼續對話"}</a>}
-          {shown.status === "queued" && <Tip tone="info" text="由 Agent 直接處理這個任務；回合的權限詢問在對話頁回答" />}
+          {shown.status === "queued" && !waiting && <Tip tone="info" text="由 Agent 直接處理這個任務；回合的權限詢問在對話頁回答" />}
         </div>
       )}
       {steps.length > 0 && <NextSteps steps={steps} task={shown} chat={chat} busy={busy} doing={doing} onRequeue={onRequeue} onReopen={onReopen} onHandoff={onHandoff} />}
@@ -857,6 +870,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
               {ordered.map(({ task: t, depth }) => {
                 const l = taskLabel(t.status);
                 const chat = taskChat(t, chats);
+                const waiting = waitingText(t);
                 return (
                   <tr key={t.id} className={sel.selected.has(t.id) || id === t.id ? "picked" : undefined}>
                     <td className="cb">
@@ -881,7 +895,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
                     </td>
                     <td className="tk-st">
                       <Dot tone={l.tone}>{l.text}</Dot>
-                      {t.question && <span className="tag warn">等待回答</span>}
+                      {(t.question || waiting) && <span className="tag warn">{t.question ? "等待回答" : waiting?.tag}</span>}
                       {needsHuman(t) && <span className="tag warn">需要人接手</span>}
                       {/* 放在狀態欄：面板開啟時「來源」欄隱藏，警示仍看得到 */}
                       {t.untrusted && (
@@ -890,7 +904,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
                         </span>
                       )}
                     </td>
-                    <td>{t.agent ? <Txt value={t.agent} /> : <span className="mute">—</span>}</td>
+                    <td>{t.agent ? <Txt value={t.agent} /> : t.assignee ? <span className="dim">指派給 {clean(t.assignee)}</span> : <span className="mute">—</span>}</td>
                     <td className="tk-chat">
                       {chat ? (
                         <a href={href({ page: "chats", id: chat.id })}>
