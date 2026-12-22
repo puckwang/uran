@@ -92,6 +92,8 @@ mod m2026122111;
 mod m2026122130;
 #[path = "2026122201_query_indexes.rs"]
 mod m2026122201;
+#[path = "2026122202_pending_notices.rs"]
+mod m2026122202;
 
 pub struct Migration {
     pub id: i64,
@@ -140,6 +142,7 @@ pub const ALL: &[Migration] = &[
     m2026122111::MIGRATION,
     m2026122130::MIGRATION,
     m2026122201::MIGRATION,
+    m2026122202::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。
@@ -411,6 +414,44 @@ mod tests {
                 .query_row(&format!("EXPLAIN QUERY PLAN {sql}"), [], |r| r.get(3))
                 .unwrap();
             assert!(plan.starts_with("SEARCH") && plan.contains("INDEX"), "{sql}: {plan}");
+        }
+    }
+
+    /// 既有的資料庫：還沒送到的通知留在待送清單，送過的與別人寫的不列；核准的期限查詢使用 index
+    #[test]
+    fn unsent_notices_are_carried_over() {
+        let c = Connection::open_in_memory().unwrap();
+        let before = ALL.iter().position(|m| m.name == "pending_notices").unwrap();
+        run_list(&c, &ALL[..before]).unwrap();
+        c.execute_batch(
+            "INSERT INTO events (id, task_id, ts_ms, actor, event) VALUES
+               (1, 1, 5, 'uran', 'notice queued'),
+               (2, 1, 5, 'uran', 'notified queued'),
+               (3, 1, 5, 'uran', 'notice working'),
+               (4, 2, 5, 'uran', 'notified working'),
+               (5, 2, 5, 'uran', 'notice queued'),
+               (6, 2, 5, 'a', 'notice expired'),
+               (7, 2, 5, 'uran', 'notice expired'),
+               (8, 2, 5, 'a', 'notified expired');",
+        )
+        .unwrap();
+        run(&c).unwrap();
+        let rows: Vec<(i64, i64, String)> = c
+            .prepare("SELECT event_id, task_id, state FROM pending_notices ORDER BY event_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let want = [(3, 1, "working"), (5, 2, "queued"), (7, 2, "expired")];
+        assert_eq!(rows, want.map(|(e, t, s)| (e, t, s.to_string())));
+        for cond in [
+            "status IN ('pending', 'approved') AND expires_ms < 1 AND (status = 'pending' OR action NOT IN ('x'))",
+            "status IN ('denied', 'expired', 'used') AND COALESCE(decided_ms, created_ms) < 1 AND expires_ms < 1",
+        ] {
+            let sql = format!("EXPLAIN QUERY PLAN SELECT 1 FROM approvals WHERE {cond}");
+            let plan: String = c.query_row(&sql, [], |r| r.get(3)).unwrap();
+            assert!(plan.contains("approvals_status"), "{plan}");
         }
     }
 
