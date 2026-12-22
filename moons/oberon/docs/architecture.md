@@ -103,6 +103,7 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - `origin` 設為 `/mirrors/<id>.git`
     - fetch：`+refs/heads/*:refs/remotes/origin/*`、`+refs/merge-requests/*/head:refs/remotes/origin/merge-requests/*`
     - `fetch.prune=true`：agent 自己 `git fetch origin` 時，也刪除 mirror 已刪除的分支
+    - agent 的 `git fetch origin` 經 `git-remote-uran` 先以 `fetch_repo` 更新 mirror；`clone` 的權限不是允許時只讀目前的 mirror
     - 從 mirror fetch、sparse-checkout，以 detached checkout 目標 commit
     - `origin/HEAD` 指向目標分支
     - 再複製到目的地

@@ -905,6 +905,12 @@ async fn line_ref(r: &Ready, project: u64, iid: u64, p: &PositionArgs) -> Result
         .iter()
         .all(|s| git::valid_sha(s))
     {
+        if refs.base_sha.is_empty() {
+            return Err(
+                "the merge request has no common ancestor with its target branch, so GitLab cannot place a comment on a line; comment without file and line"
+                    .into(),
+            );
+        }
         return Err("merge request has invalid diff refs".into());
     }
     // 改名的檔案的舊路徑、未變更的行的另一側行號 (查不到 diff 時只給指定的一側)
@@ -1582,10 +1588,14 @@ impl Link {
                 let (from_sha, to_sha) = (head(from)?, head(to)?);
                 let cmp = r.gl.compare(a.project_id, &from_sha, &to_sha).await?;
                 let (diffs, truncated, next) = diffs_page(&cmp.diffs, a.offset);
-                Ok(
-                    json!({"from": from_sha, "to": to_sha, "file_count": cmp.diffs.len(), "diffs": diffs,
-                    "next_offset": next, "truncated": truncated}),
-                )
+                let mut out = json!({"from": from_sha, "to": to_sha, "file_count": cmp.diffs.len(), "diffs": diffs,
+                    "next_offset": next, "truncated": truncated || cmp.compare_timeout});
+                if cmp.compare_timeout {
+                    out["note"] = json!(
+                        "GitLab timed out comparing these versions: files are missing; compare the two commits in the checked out repo"
+                    );
+                }
+                Ok(out)
             }
             "read_issue" => {
                 let a: ReadIssueArgs =

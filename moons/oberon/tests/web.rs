@@ -764,3 +764,27 @@ async fn fork_pipelines_are_listed_without_jobs() {
         .unwrap_err();
     assert!(e.contains("runs in the fork"), "{e}");
 }
+
+/// 加上 `Draft: ` 後超過 GitLab 的 255 個字元：說明原因，不送出；剛好 255 個照送
+#[tokio::test]
+async fn long_titles_cannot_become_drafts() {
+    for (n, sent) in [(248usize, true), (249, false)] {
+        let (s, gl, c) = server().await;
+        get(
+            &s,
+            "/projects/7/merge_requests/20",
+            json!({"iid": 20, "title": "字".repeat(n), "state": "opened", "sha": HEAD}),
+        )
+        .await;
+        Mock::given(method("PUT"))
+            .and(path("/api/v4/projects/7/merge_requests/20"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(u64::from(sent))
+            .mount(&s)
+            .await;
+        let v = json!({"kind": "mr", "project_id": 7, "iid": 20, "action": "draft", "draft": true});
+        let r = update(&gl, &c, v).await;
+        assert_eq!(r.is_ok(), sent, "{n}: {r:?}");
+        assert!(sent || r.unwrap_err().contains("255 characters"));
+    }
+}

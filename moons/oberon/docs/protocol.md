@@ -151,6 +151,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `result`：都不給：`versions` (`id`、`head_sha`、`base_sha`、`created_at`)、`truncated`
         - 都給：兩個版本必須是這個 MR 的，回傳 `from`、`to` (head SHA)、`file_count`、`diffs`、`next_offset`、`truncated`
         - `diffs` 為 `repository/compare` 的 `straight=true` (兩個 head 直接比較)，每個檔案 ≤ 16 KiB
+        - GitLab 比對逾時 (`compare_timeout`) 時 `truncated` 為 `true`，另有 `note` 說明
         - 需要 `allow.review_mr`
 - `read_issue` (`project`、`iid`)：範圍內的 Issue
     - `offset`：選用，留言的起點

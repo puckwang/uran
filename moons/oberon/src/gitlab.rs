@@ -308,7 +308,8 @@ impl PipelineRef {
 pub struct MrVersion {
     pub id: u64,
     pub head_commit_sha: String,
-    #[serde(default)]
+    /// 和目標分支沒有共同祖先時 GitLab 回 `null`
+    #[serde(default, deserialize_with = "nullable")]
     pub base_commit_sha: String,
     #[serde(default)]
     pub created_at: String,
@@ -318,9 +319,9 @@ pub struct MrVersion {
 #[derive(Debug, Clone, Deserialize)]
 pub struct MrVersionDetail {
     pub head_commit_sha: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     pub base_commit_sha: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     pub start_commit_sha: String,
     #[serde(default)]
     pub diffs: Vec<FileDiff>,
@@ -331,6 +332,9 @@ pub struct MrVersionDetail {
 pub struct Compare {
     #[serde(default)]
     pub diffs: Vec<FileDiff>,
+    /// GitLab 比對逾時：`diffs` 不完整或是空的
+    #[serde(default, deserialize_with = "nullable")]
+    pub compare_timeout: bool,
 }
 
 /// pipeline 的 test report
@@ -411,8 +415,12 @@ pub struct Blob {
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct DiffRefs {
+    /// 和目標分支沒有共同祖先時 GitLab 回 `null`
+    #[serde(default, deserialize_with = "nullable")]
     pub base_sha: String,
+    #[serde(default, deserialize_with = "nullable")]
     pub head_sha: String,
+    #[serde(default, deserialize_with = "nullable")]
     pub start_sha: String,
 }
 
@@ -1368,6 +1376,17 @@ impl GitLab {
         )
         .await
         .map(drop)
+        .map_err(|e| {
+            // GitLab 對沒有核准資格也回 401，不代表 token 失效
+            if approve && e.ends_with("HTTP 401") {
+                format!(
+                    "{e} (the bot is not allowed to approve this merge request or has already approved it; \
+                     if the token were invalid, other GitLab operations would fail too)"
+                )
+            } else {
+                e
+            }
+        })
     }
 
     /// MR 的 draft note (審查中的留言，送出前只有 bot 看得到)；回傳 draft note 的 id。

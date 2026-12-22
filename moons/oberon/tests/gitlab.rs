@@ -5645,6 +5645,74 @@ async fn reports_of_fork_pipelines_are_not_read() {
     assert!(all.iter().all(|r| !r.url.path().contains("/pipelines/")));
 }
 
+/// 沒有共同祖先的 MR (`base` 為 null)：版本照列；行上留言說明原因而不送出。比對逾時標示為不完整
+#[tokio::test]
+async fn null_bases_and_compare_timeouts_are_reported() {
+    let s = MockServer::start().await;
+    project7(&s).await;
+    let (v1, v2) = ("1".repeat(40), "2".repeat(40));
+    mount(
+        &s,
+        "GET",
+        "/api/v4/projects/7/merge_requests/3",
+        ok(json!({"iid": 3, "title": "t", "state": "opened",
+            "author": {"id": 1, "username": "alice"}, "sha": v2, "source_branch": "f", "target_branch": "main",
+            "diff_refs": {"base_sha": null, "head_sha": v2, "start_sha": v1}})),
+    )
+    .await;
+    mount(
+        &s,
+        "GET",
+        "/api/v4/projects/7/merge_requests/3/versions",
+        ok(json!([{"id": 12, "head_commit_sha": v2, "base_commit_sha": null},
+                  {"id": 11, "head_commit_sha": v1, "base_commit_sha": null}])),
+    )
+    .await;
+    mount(
+        &s,
+        "GET",
+        "/api/v4/projects/7/repository/compare",
+        ok(json!({"diffs": [], "compare_timeout": true})),
+    )
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (mut w, mut r) = connect(&link, &s, cfg(&s.uri())).await;
+    let mut ask =
+        async |op: &str, args: Value| call(&mut w, &mut r, &json!({"id": 2, "op": op, "args": args}).to_string()).await;
+    let v = ask("mr_versions", json!({"project_id": 7, "iid": 3})).await;
+    assert_eq!(v["result"]["versions"][0]["base_sha"], Value::Null, "{v}");
+    assert_eq!(v["result"]["versions"].as_array().unwrap().len(), 2);
+    let v = ask("mr_versions", json!({"project_id": 7, "iid": 3, "from": 11, "to": 12})).await;
+    assert_eq!(v["result"]["truncated"], true, "{v}");
+    assert!(v["result"]["note"].as_str().unwrap().contains("timed out"), "{v}");
+    let v = ask(
+        "comment",
+        json!({"kind": "mr", "project_id": 7, "iid": 3, "body": "x",
+               "position": {"path": "a.rs", "line": 1, "side": "new"}}),
+    )
+    .await;
+    assert!(
+        v["error"].as_str().unwrap_or_default().contains("no common ancestor"),
+        "{v}"
+    );
+}
+
+/// 沒有核准資格時 GitLab 回 401：說明不一定是 token 失效；unapprove 不加說明
+#[tokio::test]
+async fn refused_approvals_are_explained() {
+    let s = MockServer::start().await;
+    for what in ["approve", "unapprove"] {
+        let p = format!("/api/v4/projects/7/merge_requests/3/{what}");
+        mount(&s, "POST", &p, ResponseTemplate::new(401)).await;
+    }
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let e = gl.approval(7, 3, true, None).await.unwrap_err();
+    assert!(e.contains("HTTP 401 (the bot is not allowed to approve"), "{e}");
+    let e = gl.approval(7, 3, false, None).await.unwrap_err();
+    assert!(e.ends_with("/unapprove: HTTP 401"), "{e}");
+}
+
 /// 沒有變動的項目不重查 label 事件；`updated_at` 改變後 (信任的人重新加 label) 照常觸發；
 /// 額度用完時不再逐項重查，額度恢復後處理
 #[tokio::test]

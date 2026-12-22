@@ -1285,6 +1285,9 @@ async fn run_update(gl: &GitLab, cfg: &Init, a: WebUpdateArgs) -> Result<Value, 
             } else {
                 bare.to_string()
             };
+            if next.chars().count() > 255 {
+                return Err("the title with \"Draft: \" is longer than 255 characters; shorten the title first".into());
+            }
             gl.web_write(Method::PUT, &put_path(k, project, iid), Some(json!({"title": next})))
                 .await?;
             Ok(json!({"ok": true}))
