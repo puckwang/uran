@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { chatGitlabBase, GitLabMarkdown, Markdown, safeHref } from "../src/lib/markdown";
+import { chatGitlabBase, GitLabMarkdown, Markdown, renderMarkdown, safeHref } from "../src/lib/markdown";
 
 const html = (source: string) => renderToStaticMarkup(createElement(Markdown, { source }));
 
@@ -28,6 +28,31 @@ describe("回覆的 markdown 預覽", () => {
     expect(html("```js\nalert(1)\n```").replace(COPY, "<copy/>")).toBe('<div class="md"><div class="md-pre"><pre><code>alert(1)\n</code></pre><copy/></div></div>');
     expect(html("3. x\n4. y")).toBe('<div class="md"><ol start="3"><li>x</li><li>y</li></ol></div>');
     expect(html("> q\n\n---")).toBe('<div class="md"><blockquote><p>q</p></blockquote><hr/></div>');
+  });
+
+  it("表格：外層可捲動；欄的對齊換成 class (不產生 style)", () => {
+    const out = html("|a|b|c|d|\n|:-|:-:|--:|-|\n|1|2|3|4|");
+    expect(out).toContain('<div class="md-table"><table>');
+    expect(out).toContain('<th>a</th><th class="md-center">b</th><th class="md-right">c</th><th>d</th>');
+    expect(out).toContain('<td>1</td><td class="md-center">2</td><td class="md-right">3</td><td>4</td>');
+    expect(out).not.toContain("style");
+  });
+
+  it("複製程式碼：不含結尾的換行，中間的換行保留", () => {
+    const copied = (source: string) => {
+      const found: string[] = [];
+      const walk = (n: unknown): void => {
+        if (Array.isArray(n)) return n.forEach(walk);
+        const p = (n as { props?: { text?: unknown; label?: unknown; children?: unknown } } | null)?.props;
+        if (!p) return;
+        if (p.label === "程式碼") found.push(String(p.text));
+        walk(p.children);
+      };
+      walk(renderMarkdown(source));
+      return found;
+    };
+    expect(copied("```\nnpm i\n```")).toEqual(["npm i"]);
+    expect(copied("```\na\nb\n\n```")).toEqual(["a\nb\n"]);
   });
 
   it("https 的連結另開分頁、不帶 opener 與 referrer", () => {

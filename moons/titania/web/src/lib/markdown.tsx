@@ -3,7 +3,7 @@
 // - 不解析 HTML (html: false)、不顯示圖片 (image 規則關閉)；只有對話 (`linkify`) 自動連結有 scheme 的網址 (不猜沒有 scheme 的網域)
 // - 只認得下面列出的標籤，其他 token 以純文字顯示
 // - 連結只接受 https:，其他 (javascript:、data:、相對路徑等) 只顯示文字；連結一律另開分頁且不帶 opener 與 referrer
-// - 程式碼區塊附「複製」按鈕 (複製區塊的原文)
+// - 程式碼區塊附「複製」按鈕 (區塊的原文，不含結尾的換行：貼到終端機不會直接執行)
 
 import MarkdownIt, { type Token } from "markdown-it";
 import { createElement, Fragment, memo, type ReactNode } from "react";
@@ -79,6 +79,10 @@ function element(f: Frame, key: number, gl: GitLabContext | null): ReactNode {
   }
   // 內容的標題降兩級 (`#` 為 h3)：不和頁面自己的 h1、h2 混在一起；大小以 class 維持
   const h = /^h([1-6])$/.exec(tag);
+  // 表格：外層可以左右捲動；欄的對齊 (`:-:`、`--:`) 由 markdown-it 寫在 style，只認得 center、right，換成 class
+  if (tag === "table") return createElement("div", { key, className: "md-table" }, createElement("table", null, ...f.children));
+  const align = tag === "th" || tag === "td" ? /^text-align:(center|right)$/.exec(attr(t, "style") ?? "") : null;
+  if (align) return createElement(tag, { key, className: `md-${align[1]}` }, ...f.children);
   if (h) return createElement(`h${Math.min(6, Number(h[1]) + 2)}`, { key, className: `md-${tag}` }, ...f.children);
   return createElement(tag, { key }, ...f.children);
 }
@@ -128,7 +132,7 @@ function build(tokens: Token[], gl: GitLabContext | null = null): ReactNode[] {
             "div",
             { key: key++, className: "md-pre" },
             createElement("pre", null, createElement("code", null, t.content)),
-            createElement("span", { className: "md-copy" }, createElement(CopyButton, { text: t.content, label: "程式碼" })),
+            createElement("span", { className: "md-copy" }, createElement(CopyButton, { text: t.content.replace(/\n$/, ""), label: "程式碼" })),
           ),
         );
         break;
