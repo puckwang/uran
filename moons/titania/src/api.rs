@@ -30,7 +30,7 @@ use uran_web_proto::settings::{
 use uran_web_proto::usage::{UsageArgs, UsageSessionArgs, UsageSessionView, UsageView as UsageStatsView};
 use uran_web_proto::wire::{
     AUDIT_PAGE_SIZES, AddTask, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, ById, Created,
-    Decide, Empty, Id, LearnCandidate, ListArgs, NetworkAllow, NetworkEntry, NetworkPause, NetworkRemove, Op, Package,
+    Decide, Empty, Id, LearnReview, ListArgs, NetworkAllow, NetworkEntry, NetworkPause, NetworkRemove, Op, Package,
     PackageEntry, PackagesRemove, Query, SecretView, StatusView, TaskListArgs, TaskView, VersionView,
 };
 use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username, domain, json as pjson, text};
@@ -1250,7 +1250,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             try_parse!(empty_body(body));
             write_op!(Op::LearnStop(Empty {}))
         }
-        Route::LearnReview => list!(LearnCandidate, Op::LearnReview(Empty {})),
+        Route::LearnReview => view!(LearnReview, Op::LearnReview(Empty {})),
         Route::LearnApply => {
             let raw: RawPackages = try_parse!(structure(body));
             let _: LearnApply = try_parse!(typed(json!({"packages": raw.packages}), "packages"));

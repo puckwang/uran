@@ -1,7 +1,7 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import { AddDialog, type Errors } from "../components/AddDialog";
-import { ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type LearnCandidate, type NetworkEntry, type PackageEntry, type SecretView, type VersionView } from "../api/types";
+import { ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type LearnReviewView, type NetworkEntry, type PackageEntry, type SecretView, type VersionView } from "../api/types";
 import { Icon } from "../components/Icon";
 import { Callout } from "../components/Callout";
 import { LegalLink, TermsCallout } from "../components/Terms";
@@ -10,7 +10,7 @@ import { POLL, useOverview } from "../components/OverviewContext";
 import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, InlineError, LoadBar, MessageBar, MinutesDialog, PageTitle, Pager, PlainBtn, SearchBox, SelectField, SortTh, StartHint, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
 import { loginEventText, summaryFields } from "../lib/labels";
 import { formatMs, formatTime, query } from "../lib/format";
-import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_APPLY_MAX, LEARN_ECO_OPTIONS, learnKey, overApplyLimit, pickedPackages, toggleVisible, type LearnEco } from "../lib/learn";
+import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_APPLY_MAX, LEARN_ECO_OPTIONS, learnKey, learnNotice, overApplyLimit, pickedPackages, toggleVisible, type LearnEco } from "../lib/learn";
 import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
 import { disableNotify, enableNotify, useNotifyPref } from "../lib/notify";
@@ -517,7 +517,7 @@ function useLearn(onApplied: () => void) {
   const act = useAction();
   const [asking, setAsking] = useState(false);
   const [discarding, setDiscarding] = useState(false);
-  const [review, setReview] = useState<LearnCandidate[] | null>(null);
+  const [review, setReview] = useState<LearnReviewView | null>(null);
   const refresh = () => {
     reload();
     overview.reload();
@@ -534,7 +534,7 @@ function useLearn(onApplied: () => void) {
         }
       });
   const stop = () => void act.run(() => api("/api/learn/stop", { method: "POST" }), "學習模式已結束").then(refresh);
-  const view = () => void act.run(async () => setReview(await api<LearnCandidate[]>("/api/learn/review")));
+  const view = () => void act.run(async () => setReview(await api<LearnReviewView>("/api/learn/review")));
   return { data, act, asking, setAsking, discarding, setDiscarding, review, setReview, refresh, apply, stop, view };
 }
 
@@ -574,7 +574,7 @@ function LearnPanel({ learn }: { learn: Learn }) {
         </StatusBar>
       )}
       {data.state === "off" && <MessageBar error={learn.act.error} />}
-      {review !== null && <LearnReview list={review} busy={learn.act.busy} onApply={learn.apply} onDiscard={() => learn.setDiscarding(true)} onCancel={() => learn.setReview(null)} />}
+      {review !== null && <LearnReview review={review} busy={learn.act.busy} onApply={learn.apply} onDiscard={() => learn.setDiscarding(true)} onCancel={() => learn.setReview(null)} />}
       <Confirm
         message={learn.discarding ? "捨棄這次學到的所有套件？" : null}
         facts={[
@@ -633,7 +633,9 @@ function ListCell({ items, className }: { items: readonly string[]; className: s
  * 學到的套件：篩選 (生態系、名稱)、表格勾選、加入白名單或全部捨棄。
  * 全選只勾畫面上的列，且略過疑似 typosquat 的列 (需逐一勾選)；篩選隱藏的勾選保留，送出時一併加入。
  */
-function LearnReview({ list, busy, onApply, onDiscard, onCancel }: { list: LearnCandidate[]; busy: boolean; onApply: (p: { ecosystem: Ecosystem; name: string }[]) => void; onDiscard: () => void; onCancel: () => void }) {
+function LearnReview({ review, busy, onApply, onDiscard, onCancel }: { review: LearnReviewView; busy: boolean; onApply: (p: { ecosystem: Ecosystem; name: string }[]) => void; onDiscard: () => void; onCancel: () => void }) {
+  const list = review.items;
+  const notice = learnNotice(review);
   const [eco, setEco] = useState<LearnEco>("all");
   const [q, setQ] = useState("");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
@@ -652,6 +654,11 @@ function LearnReview({ list, busy, onApply, onDiscard, onCancel }: { list: Learn
     });
   return (
     <div className="pk-review" role="group" aria-label="學到的套件">
+      {notice !== null && (
+        <p className="msgbar" role="status">
+          <Txt value={notice} />
+        </p>
+      )}
       <div className="pk-review-bar">
         <SearchBox value={q} onChange={setQ} placeholder={NAME_FILTER} label="篩選套件名稱" />
         <Dropdown label="生態系" value={eco} options={LEARN_ECO_OPTIONS} onChange={setEco} />

@@ -347,7 +347,7 @@ export interface Responses {
   "GET /api/learn": LearnView;
   "POST /api/learn/start": Record<string, never>;
   "POST /api/learn/stop": Record<string, never>;
-  "GET /api/learn/review": LearnCandidate[];
+  "GET /api/learn/review": LearnReviewView;
   "POST /api/learn/apply": Record<string, never>;
   "GET /api/sessions": SessionItem[];
   "POST /api/sessions/revoke-others": { revoked: number };
@@ -899,7 +899,16 @@ export interface LogView {
   entries: LogEntry[];
 }
 
-/** GET /api/learn/review：學習期間 Portia 看到的一個套件 */
+/** GET /api/learn/review */
+export interface LearnReviewView {
+  items: LearnCandidate[];
+  /** 下載紀錄達到報表的上限：可能有套件沒有列出 */
+  truncated: boolean;
+  /** 名稱不合法而略過的 (最多 50 個) */
+  skipped: string[];
+}
+
+/** 學習期間 Portia 看到的一個套件 */
 export interface LearnCandidate {
   ecosystem: Ecosystem;
   name: string;

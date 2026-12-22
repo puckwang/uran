@@ -1,6 +1,6 @@
 // 套件學習模式的審查表格：篩選、勾選 (全選略過疑似 typosquat)、已選統計；純函式 (可單元測試)
 
-import type { Ecosystem, LearnCandidate } from "../api/types";
+import type { Ecosystem, LearnCandidate, LearnReviewView } from "../api/types";
 import { matchText } from "./paging";
 
 export type LearnEco = Ecosystem | "all";
@@ -22,6 +22,14 @@ export const LEARN_ECO_OPTIONS: readonly { value: LearnEco; label: string }[] = 
 /** 生態系的顯示名稱；未知的值原樣 (由呼叫端清洗) */
 export function ecoLabel(eco: string): string {
   return Object.prototype.hasOwnProperty.call(LEARN_ECO_LABEL, eco) ? LEARN_ECO_LABEL[eco as Ecosystem] : eco;
+}
+
+/** 清單不完整的提醒：報表截斷 (可能遺漏)、名稱不合法而略過的；都沒有時為 null */
+export function learnNotice(r: Pick<LearnReviewView, "truncated" | "skipped">): string | null {
+  const parts = [];
+  if (r.truncated) parts.push("下載紀錄太多，可能有套件沒有列出；結束審查後仍被擋下的請手動加入");
+  if (r.skipped.length > 0) parts.push(`略過名稱不合法的：${r.skipped.join("、")}`);
+  return parts.length > 0 ? parts.join("。") : null;
 }
 
 /** 勾選用的 key：生態系 + NUL + 名稱 */

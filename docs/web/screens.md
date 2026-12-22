@@ -328,7 +328,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 白名單：加入含子網域或 `*` 時先確認範圍；移除前先確認並列出名稱。加入對話框的 ⓘ 以輸入的網域舉例符合哪些主機。網路白名單沒有萬用字元：輸入 `*.` 開頭時即時提示改輸入網域並勾選「含子網域」(也包含網域本身)。
 - 網路白名單、套件白名單、維護的欄位標題可排序 (再按反向)；預設照伺服器的順序。
 - 網路白名單的「狀態」欄：允許或已暫停，旁邊的按鈕暫停或恢復 (見 [`uran network pause`](../cli/policy.md#uran-networkuran-package))；恢復前先確認。`api.anthropic.com`、`platform.claude.com` 沒有暫停按鈕。
-- 套件白名單：[學習模式](components.md#顯示與操作)的開始、結束、勾選學到的套件。與常見套件或白名單只差一點的名稱標示疑似 typosquat。一次最多套用 500 個，已選數旁顯示上限，超過時標紅且不能套用。
+- 套件白名單：[學習模式](components.md#顯示與操作)的開始、結束、勾選學到的套件。與常見套件或白名單只差一點的名稱標示疑似 typosquat。一次最多套用 500 個，已選數旁顯示上限，超過時標紅且不能套用。下載紀錄達到上限 (可能遺漏) 或有名稱不合法而略過的套件時，上方顯示提醒。
 - Secret：已設定的只顯示「設定於 YYYY-MM-DD」，未設定的為「未設定」；不回填、不顯示輸入的值。每個 Secret 的 ⓘ 說明用途與刪除方式 (WebUI 不能刪除，用終端機的 `uran secret unset`)。
 - 建立 token 的連結 (新分頁)：
     - `github`：GitHub fine-grained PAT 的範本網址，帶入名稱、說明與 Contents 讀寫 (agent 只以 git over HTTPS clone、push)；repository 由使用者在 GitHub 頁面選。

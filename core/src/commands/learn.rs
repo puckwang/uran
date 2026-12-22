@@ -68,6 +68,13 @@ fn report_truncated(entries: usize) -> bool {
     entries >= REPORT_LIMIT
 }
 
+fn truncated(report: &Value) -> bool {
+    report
+        .pointer("/packages/downloaded")
+        .and_then(Value::as_array)
+        .is_some_and(|a| report_truncated(a.len()))
+}
+
 pub(crate) fn save(home: &Home, s: &State) -> Result<()> {
     home::write_state(home, FILE, s)
 }
@@ -452,8 +459,17 @@ fn details(report: &Value, found: &[(Ecosystem, String)], cfg: &crate::config::C
         .collect()
 }
 
+/// 審查的內容 (WebUI)
+pub struct Review {
+    pub items: Vec<Candidate>,
+    /// 報表達到上限，可能有遺漏
+    pub truncated: bool,
+    /// 名稱不合法而略過的
+    pub skipped: Vec<String>,
+}
+
 /// 待審查時：學習期間下載、不在白名單的套件與它們的彙整 (確認 Portia 已恢復阻擋後才讀報表)
-pub fn web_candidate_details(ctx: &Context) -> Result<Vec<Candidate>> {
+pub fn web_candidate_details(ctx: &Context) -> Result<Review> {
     let Some(mut s) = load(&ctx.home).filter(|s| !s.active(now_unix())) else {
         return Err(Error::new("nothing to review"));
     };
@@ -466,8 +482,12 @@ pub fn web_candidate_details(ctx: &Context) -> Result<Vec<Candidate>> {
         return Err(Error::new("the container engine is not available yet"));
     }
     let report = report(ctx, &s)?;
-    let found = learned(&report, &ctx.cfg).0;
-    Ok(details(&report, &found, &ctx.cfg))
+    let (found, skipped) = learned(&report, &ctx.cfg);
+    Ok(Review {
+        items: details(&report, &found, &ctx.cfg),
+        truncated: truncated(&report),
+        skipped,
+    })
 }
 
 /// 待審查時：學習期間下載、不在白名單的套件 (確認 Portia 已恢復阻擋後才讀報表)
@@ -674,6 +694,16 @@ fn confirm(question: &str) -> Result<bool> {
     Ok(matches!(line.trim(), "y" | "Y" | "yes"))
 }
 
+/// 狀態檔還是審查開始時的那一次學習 (同樣的起訖時間；`ended` 可能剛被標記)
+fn same_window(home: &Home, s: &State) -> Result<()> {
+    match load(home) {
+        Some(now) if (now.started_unix, now.until_unix) == (s.started_unix, s.until_unix) => Ok(()),
+        _ => Err(Error::new(
+            "this learn window was already reviewed or replaced elsewhere (WebUI); nothing was changed",
+        )),
+    }
+}
+
 fn review(ctx: &mut Context, yes: bool) -> Result<()> {
     let Some(s) = load(&ctx.home) else {
         return Err(Error::new("nothing to review (uran package learn start)"));
@@ -690,19 +720,21 @@ fn review(ctx: &mut Context, yes: bool) -> Result<()> {
         let _lock = policy::lock_and_reload(ctx)?;
         end_expired(ctx)?;
     }
+    // 下載報表與等待確認時沒有持有鎖：結束審查前取鎖，確認還是同一次學習 (WebUI 可能已審查並重新開始)
+    let finish = |ctx: &mut Context| -> Result<crate::lock::Lock> {
+        let lock = policy::lock_and_reload(ctx)?;
+        same_window(&ctx.home, &s).map(|()| lock)
+    };
     let report = report(ctx, &s)?;
     let (found, skipped) = learned(&report, &ctx.cfg);
     for s in &skipped {
         eprintln!("[uran] skipped (invalid name, add by hand if needed): {s}");
     }
-    let truncated = report
-        .pointer("/packages/downloaded")
-        .and_then(Value::as_array)
-        .is_some_and(|a| report_truncated(a.len()));
-    if truncated {
+    if truncated(&report) {
         eprintln!("[uran] warning: the report hit {REPORT_LIMIT} entries; some packages may be missing");
     }
     if found.is_empty() {
+        let _lock = finish(ctx)?;
         println!("no new packages");
         policy::audit(ctx, json!({"key": "package.learn", "op": "review", "added": 0}));
         return clear(&ctx.home);
@@ -711,12 +743,13 @@ fn review(ctx: &mut Context, yes: bool) -> Result<()> {
         println!("{} {n}", e.name());
     }
     if !yes && !confirm(&format!("add these {} packages to the allowlist?", found.len()))? {
+        let _lock = finish(ctx)?;
         println!("discarded; nothing added");
         policy::audit(ctx, json!({"key": "package.learn", "op": "discard"}));
         return clear(&ctx.home);
     }
     // 確認期間 WebUI 可能改過 settings.toml：取得鎖後重讀，再加入 (已存在的略過)
-    let _lock = policy::lock_and_reload(ctx)?;
+    let _lock = finish(ctx)?;
     let mut cfg = ctx.cfg.clone();
     for (e, n) in &found {
         let list = policy::allowlist_mut(&mut cfg, *e);
@@ -877,6 +910,38 @@ mod tests {
                 similar_to: None,
             }]
         );
+    }
+
+    /// 審查等待確認期間，WebUI 結束了這次學習或重新開始：不能動新的狀態
+    #[test]
+    fn a_review_only_ends_its_own_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = Home::open_at(&tmp.path().join("u")).unwrap();
+        let mine = State {
+            started_unix: 1000,
+            until_unix: 1600,
+            ended: false,
+        };
+        assert!(same_window(&h, &mine).is_err(), "already reviewed elsewhere");
+        save(&h, &State { ended: true, ..mine }).unwrap();
+        assert!(same_window(&h, &mine).is_ok(), "only marked as ended");
+        for (a, b) in [(2000, 2600), (1000, 1601), (999, 1600)] {
+            let other = State {
+                started_unix: a,
+                until_unix: b,
+                ended: false,
+            };
+            save(&h, &other).unwrap();
+            assert!(same_window(&h, &mine).is_err(), "{a} {b}");
+            assert_eq!(load(&h), Some(other));
+        }
+    }
+
+    #[test]
+    fn reports_at_the_limit_are_marked_truncated() {
+        let of = |n: usize| json!({"packages": {"downloaded": vec![json!({}); n]}});
+        assert!(!truncated(&of(REPORT_LIMIT - 1)) && !truncated(&json!({})));
+        assert!(truncated(&of(REPORT_LIMIT)));
     }
 
     #[test]

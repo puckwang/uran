@@ -465,6 +465,9 @@ fn candidates(
         .collect())
 }
 
+/// 審查時最多列出幾個略過的名稱
+const MAX_SKIPPED: usize = 50;
+
 /// 學到的套件與它們的彙整 (版本、次數、時間、來源 Environment、疑似 typosquat)
 pub(super) fn learn_review(ctx: &Context, mask: &Masker, actor: &Username) -> OpResult {
     let (_g, _lock, cfg) = write_lock(ctx)?;
@@ -476,9 +479,17 @@ pub(super) fn learn_review(ctx: &Context, mask: &Masker, actor: &Username) -> Op
             json!({"key": "package.learn", "op": "end", "reason": "expired"}),
         )?;
     }
-    let found = learn::web_candidate_details(&fresh(ctx, cfg.clone())).map_err(safe)?;
-    to_value(
-        found
+    let review = learn::web_candidate_details(&fresh(ctx, cfg.clone())).map_err(safe)?;
+    to_value(uran_web_proto::wire::LearnReview {
+        truncated: review.truncated,
+        skipped: review
+            .skipped
+            .iter()
+            .take(MAX_SKIPPED)
+            .map(|s| mask.field(s).chars().take(300).collect())
+            .collect(),
+        items: review
+            .items
             .into_iter()
             .map(|c| uran_web_proto::wire::LearnCandidate {
                 ecosystem: policy::proto_ecosystem(c.ecosystem),
@@ -490,8 +501,8 @@ pub(super) fn learn_review(ctx: &Context, mask: &Masker, actor: &Username) -> Op
                 clients: c.clients,
                 similar_to: c.similar_to,
             })
-            .collect::<Vec<_>>(),
-    )
+            .collect(),
+    })
 }
 
 /// 勾選的套件必須都在這次學習到的清單中 (不能藉此加入其他套件)；全部加入後結束審查。

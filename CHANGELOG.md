@@ -257,6 +257,7 @@
 - 主機稽核：`push`、`create_mr`、`mr_update` 記實際操作的專案，不再記成任務的專案
 - WebUI 的 GitLab 頁與由 GitLab 加入 skill：排除專案、縮小範圍、停用 GitLab 存檔後立即生效，不必重啟
 - agent 查詢用量時，其他 agent 的請求不再跟著等待
+- 套件學習模式：CLI 審查等待確認時，不再清掉 WebUI 重新開始的學習；WebUI 審查時提示紀錄截斷與略過的名稱
 - `uran claude add gitlab:`：daemon 正在處理另一個取得時繼續等待，不再誤報沒有回應
 
 ## [0.5.0] - 2026-12-22
