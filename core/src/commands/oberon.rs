@@ -100,6 +100,38 @@ struct Replays {
     map: Mutex<std::collections::BTreeMap<[u8; 32], Replay>>,
 }
 
+impl Replay {
+    fn fresh(&self) -> bool {
+        match self {
+            Replay::Running => true,
+            Replay::Done(t, _) | Replay::Unknown(t) => t.elapsed() < REPLAY_TTL,
+        }
+    }
+
+    /// 同樣的請求再來時的回覆 (不再送出)
+    fn answer(&self) -> std::result::Result<Value, CallError> {
+        match self {
+            Replay::Running => Err(CallError::Failed(Error::new(
+                "the same request is still being processed and was not sent again; call again later with the same arguments to get its result",
+            ))),
+            Replay::Done(_, v) => {
+                let mut v = v.clone();
+                if let Some(o) = v.as_object_mut() {
+                    o.insert("replayed".into(), json!(true));
+                }
+                Ok(v)
+            }
+            Replay::Unknown(_) => Err(CallError::Failed(Error::new(
+                "an earlier identical request may already have been applied (its result is unknown), so it was not sent again; check GitLab before trying again",
+            ))),
+        }
+    }
+}
+
+fn replay_key(op: &str, args: &Value) -> [u8; 32] {
+    sha2::Sha256::digest(json!({"op": op, "args": args}).to_string()).into()
+}
+
 impl Replays {
     fn run(
         &self,
@@ -110,36 +142,15 @@ impl Replays {
         if !REPLAYED_OPS.contains(&op) {
             return f();
         }
-        let key: [u8; 32] = sha2::Sha256::digest(json!({"op": op, "args": args}).to_string()).into();
+        let key = replay_key(op, args);
         {
             let mut g = self
                 .map
                 .lock()
                 .map_err(|_| CallError::NotSent(Error::new("oberon: lock poisoned")))?;
-            let now = Instant::now();
-            g.retain(|_, r| match r {
-                Replay::Running => true,
-                Replay::Done(t, _) | Replay::Unknown(t) => now.duration_since(*t) < REPLAY_TTL,
-            });
-            match g.get(&key) {
-                Some(Replay::Running) => {
-                    return Err(CallError::Failed(Error::new(
-                        "the same request is still being processed and was not sent again; call again later with the same arguments to get its result",
-                    )));
-                }
-                Some(Replay::Done(_, v)) => {
-                    let mut v = v.clone();
-                    if let Some(o) = v.as_object_mut() {
-                        o.insert("replayed".into(), json!(true));
-                    }
-                    return Ok(v);
-                }
-                Some(Replay::Unknown(_)) => {
-                    return Err(CallError::Failed(Error::new(
-                        "an earlier identical request may already have been applied (its result is unknown), so it was not sent again; check GitLab before trying again",
-                    )));
-                }
-                None => {}
+            g.retain(|_, r| r.fresh());
+            if let Some(r) = g.get(&key) {
+                return r.answer();
             }
             while g.len() >= REPLAY_MAX {
                 let oldest = g
@@ -784,6 +795,13 @@ impl Oberon {
     /// 寫入 GitLab 的 op 經過重送保護 (見 [`REPLAYED_OPS`])
     pub fn call_checked(&self, op: &str, args: Value, timeout: Duration) -> std::result::Result<Value, CallError> {
         self.replays.run(op, &args, || self.send_and_wait(op, &args, timeout))
+    }
+
+    /// 之前送過的同樣請求的結果 (只查重送保護的紀錄，不送出)；沒有紀錄時為 None
+    pub fn recorded(&self, op: &str, args: &Value) -> Option<Result<Value>> {
+        let g = self.replays.map.lock().ok()?;
+        let r = g.get(&replay_key(op, args)).filter(|r| r.fresh())?;
+        Some(r.answer().map_err(CallError::into_error))
     }
 
     fn send_and_wait(&self, op: &str, args: &Value, timeout: Duration) -> std::result::Result<Value, CallError> {

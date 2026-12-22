@@ -2044,7 +2044,12 @@ impl Store {
         match row {
             Some((Some(args), status)) if status == "pending" || status == "approved" => Ok(args),
             Some((_, status)) if status != "pending" && status != "approved" => {
-                Err(Error::new(format!("approval {id} is {status}")))
+                let used = if status == "used" {
+                    ": its request was already sent; to see its result call again with the same arguments and approval_id"
+                } else {
+                    ""
+                };
+                Err(Error::new(format!("approval {id} is {status}{used}")))
             }
             _ => Err(Error::new(format!(
                 "approval {id} has no saved arguments for {op}: call again with the same arguments and approval_id"

@@ -1435,9 +1435,80 @@ fn bind_thread_task(store: &Store, agent: &str, task: i64, project_id: u64, path
     store.bind_project(task, agent, &ext).map(drop)
 }
 
+/// [`ask_gate`] 的結果
+enum Gate {
+    /// 要回給 agent 的「等待核准」
+    Wait(Value),
+    Go(Spent),
+}
+
+/// 這次呼叫帶的核准
+#[derive(Clone, Copy)]
+enum Spent {
+    /// 不需要核准
+    None,
+    /// 這次用掉的：確定沒有送出時還回去 ([`send_spent`])
+    Now(i64),
+    /// 之前已用掉、內容相同：不再送出，只查上次的結果
+    Before(i64),
+}
+
+/// 送出前先消耗核准 (同一個核准平行重送時只有一個成功)。已用掉而且是同一個請求 (任務、agent、操作、內容 hash)
+/// 時為 [`Spent::Before`]；其他的拒絕
+fn spend(store: &Store, ap: i64, task: i64, agent: &str, action: &str, hash: &str) -> Result<Spent> {
+    match store.consume(ap, task, agent, action, hash) {
+        Ok(()) => Ok(Spent::Now(ap)),
+        Err(e) => {
+            let used = store.approval(ap)?.is_some_and(|a| a.status == "used")
+                && store.approval_matches(ap, task, agent, action, hash)?;
+            if used { Ok(Spent::Before(ap)) } else { Err(e) }
+        }
+    }
+}
+
+fn already_used(ap: i64) -> Error {
+    Error::new(format!(
+        "approval {ap} is not approved any more: it was already used and this request was sent. Its result is not known here; check GitLab, and request a new approval (call without approval_id) only if it was not applied"
+    ))
+}
+
+/// 送出經過核准關卡的 op：確定沒有送到或沒有改動 GitLab 時把這次用掉的核准還回去 (agent 以同一個 `approval_id` 重試)；
+/// 核准之前就用掉時不送出，錯誤說明上次的結果
+fn send_spent(store: &Store, env: &Env, spent: Spent, op: &str, args: Value, timeout: Duration) -> Result<Value> {
+    let link = oberon_link(env);
+    if let Spent::Before(id) = spent {
+        return Err(match link?.recorded(op, &args) {
+            Some(Ok(v)) => Error::new(format!(
+                "approval {id} was already used: this same request was sent and succeeded, so it was not sent again. Its result: {v}"
+            )),
+            Some(Err(e)) => e,
+            None => already_used(id),
+        });
+    }
+    link.map_err(oberon::CallError::NotSent)
+        .and_then(|l| l.call_checked(op, args, timeout))
+        .map_err(|e| restore_spent(store, spent, e))
+}
+
+/// 呼叫失敗：確定沒有改動 GitLab 時還回這次用掉的核准
+fn restore_spent(store: &Store, spent: Spent, e: oberon::CallError) -> Error {
+    if let (Spent::Now(id), oberon::CallError::NotSent(_) | oberon::CallError::NotApplied(_)) = (spent, &e) {
+        let restored = store.untake_approval(id).is_ok();
+        let e = e.into_error();
+        return if restored {
+            Error::new(format!(
+                "{} (not sent; approval {id} is still valid: try again with it)",
+                e.0
+            ))
+        } else {
+            e
+        };
+    }
+    e.into_error()
+}
+
 /// 權限為「詢問」(`gitlab.approval.<op> = "ask"`) 的操作：第一次請求使用者核准 (綁定 agent、任務與參數)，
 /// 核准後帶 `approval_id` 重送才執行 (單次使用)。關閉 (`allow.<op>`) 為錯誤；允許時直接執行。
-/// 回傳 `Some` 時是要回給 agent 的「等待核准」
 #[allow(clippy::too_many_arguments)]
 fn ask_gate(
     store: &Store,
@@ -1448,11 +1519,11 @@ fn ask_gate(
     approval_id: Option<i64>,
     raw: &Value,
     summary: &str,
-) -> Result<Option<Value>> {
+) -> Result<Gate> {
     let g = env.gitlab();
     match g.permission(op) {
-        Permission::Allow => Ok(None),
-        Permission::Deny => g.require(false, op).map(|_| None),
+        Permission::Allow => Ok(Gate::Go(Spent::None)),
+        Permission::Deny => g.require(false, op).map(|_| Gate::Go(Spent::None)),
         Permission::Ask => {
             let mut args = raw.clone();
             if let Some(o) = args.as_object_mut() {
@@ -1462,12 +1533,17 @@ fn ask_gate(
             let hash = payload_hash(&json!({"op": op, "task": task, "agent": agent, "args": args}));
             match approval_id {
                 Some(ap) => {
-                    // 送出前先消耗 (同一個核准平行重送時只有一個成功)
-                    store.consume(positive(ap)?, task, agent, &action, &hash)?;
-                    if task > 0 {
+                    let spent = spend(store, positive(ap)?, task, agent, &action, &hash)?;
+                    // 用過的核准只有留言與 create_mr 查得到上次的結果 (重送保護)
+                    if let Spent::Before(id) = spent
+                        && !matches!(op, "comment" | "create_mr")
+                    {
+                        return Err(already_used(id));
+                    }
+                    if task > 0 && matches!(spent, Spent::Now(_)) {
                         notify_claimed(store, env, task);
                     }
-                    Ok(None)
+                    Ok(Gate::Go(spent))
                 }
                 None => {
                     if store.pending_approvals(agent, &action, &hash)? >= MAX_PENDING_ASKS {
@@ -1480,7 +1556,7 @@ fn ask_gate(
                     if task > 0 {
                         notify_state(store, env, task, "awaiting-approval");
                     }
-                    Ok(Some(pending(ap)))
+                    Ok(Gate::Wait(pending(ap)))
                 }
             }
         }
@@ -1979,7 +2055,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let rel = repo_path(agent, a.path.as_deref(), &default_clone_repo(&path))?;
             check_repo_free(store, agent, &rel, project_id)?;
             let summary = format!("{agent} wants to clone {} to {rel}", one_line(&path, 255));
-            if let Some(p) = ask_gate(
+            let spent = match ask_gate(
                 store,
                 env,
                 "clone",
@@ -1989,8 +2065,9 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 &raw,
                 &summary,
             )? {
-                return Ok(p);
-            }
+                Gate::Wait(p) => return Ok(p),
+                Gate::Go(s) => s,
+            };
             let (task, created) = match bound {
                 Some(id) => (id, false),
                 // Thread 內：Thread 的任務是同一個專案，或是還沒有專案的自訂任務時用它
@@ -2008,15 +2085,15 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 }
                 e
             };
-            let mut out = oberon_link(env)
-                .and_then(|l| {
-                    l.call(
-                        "clone",
-                        json!({"agent": agent, "project_id": project_id, "repo": rel}),
-                        oberon::CHECKOUT_TIMEOUT,
-                    )
-                })
-                .map_err(fail)?;
+            let mut out = send_spent(
+                store,
+                env,
+                spent,
+                "clone",
+                json!({"agent": agent, "project_id": project_id, "repo": rel}),
+                oberon::CHECKOUT_TIMEOUT,
+            )
+            .map_err(fail)?;
             store.register_repo(agent, &rel, project_id, &path).map_err(fail)?;
             bind_thread_task(store, agent, task, project_id, &path)?;
             register_submodules(store, env, agent, &out);
@@ -2079,11 +2156,12 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 call["reply_to"] = json!(n);
             }
             let summary = format!("{agent} wants to comment on {}{at}: {shown}", item_ref(&ext));
-            if let Some(p) = ask_gate(store, env, "comment", a.id, agent, a.approval_id, &raw, &summary)? {
-                return Ok(p);
-            }
+            let spent = match ask_gate(store, env, "comment", a.id, agent, a.approval_id, &raw, &summary)? {
+                Gate::Wait(p) => return Ok(p),
+                Gate::Go(s) => s,
+            };
             let draft = as_draft(env, &ext.kind, &mut call);
-            let out = oberon_link(env)?.call("comment", call, oberon::COMMENT_TIMEOUT)?;
+            let out = send_spent(store, env, spent, "comment", call, oberon::COMMENT_TIMEOUT)?;
             store.event(a.id, agent, &draft_event("comment", &out, draft))?;
             Ok(draft_note(out, draft))
         }
@@ -2107,12 +2185,13 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                         item_ref(&ext),
                         ask_text(env.gitlab().permission("comment") == Permission::Ask, &body)?
                     );
-                    if let Some(p) = ask_gate(store, env, "comment", a.id, agent, a.approval_id, &raw, &summary)? {
-                        return Ok(p);
-                    }
+                    let spent = match ask_gate(store, env, "comment", a.id, agent, a.approval_id, &raw, &summary)? {
+                        Gate::Wait(p) => return Ok(p),
+                        Gate::Go(s) => s,
+                    };
                     let mut call = json!({"kind": "mr", "project_id": ext.project_id, "iid": ext.iid, "body": body});
                     let draft = as_draft(env, "mr", &mut call);
-                    let out = link.call("comment", call, oberon::COMMENT_TIMEOUT)?;
+                    let out = send_spent(store, env, spent, "comment", call, oberon::COMMENT_TIMEOUT)?;
                     let event = draft_event("review request_changes", &out, draft);
                     let mut out = draft_note(out, draft);
                     // 撤回 bot 先前的 approve (減少核准是安全的方向，不需核准)
@@ -2154,6 +2233,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     // gitlab.mr.comment_draft：agent 的內容也不送 (留言要經使用者送出)，等待中的 draft 不刪除
                     let public = env.gitlab().comment_visibility == "public";
                     let drafts = env.gitlab().mr.comment_draft;
+                    let mut spent = Spent::None;
                     let body = match a.body.as_deref() {
                         Some(b) if public && !drafts => {
                             let body = decorated(env, agent, &clean_comment(env, "mr", b)?, "")?;
@@ -2163,10 +2243,9 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                                 item_ref(&ext),
                                 ask_text(env.gitlab().permission("comment") == Permission::Ask, &body)?
                             );
-                            if let Some(p) =
-                                ask_gate(store, env, "comment", a.id, agent, a.approval_id, &raw, &summary)?
-                            {
-                                return Ok(p);
+                            match ask_gate(store, env, "comment", a.id, agent, a.approval_id, &raw, &summary)? {
+                                Gate::Wait(p) => return Ok(p),
+                                Gate::Go(s) => spent = s,
                             }
                             body
                         }
@@ -2182,7 +2261,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     if drafts {
                         call["keep_drafts"] = json!(true);
                     }
-                    let mut out = link.call("review", call, oberon::COMMENT_TIMEOUT)?;
+                    let mut out = send_spent(store, env, spent, "review", call, oberon::COMMENT_TIMEOUT)?;
                     if (!public || drafts)
                         && a.body.is_some()
                         && let Some(o) = out.as_object_mut()
@@ -2260,9 +2339,14 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                         }
                         Some(id) => {
                             let sha = approved_detail(store, id, a.id, agent)?;
-                            store.consume(id, a.id, agent, &gate, &review_hash(&sha))?;
-                            notify_claimed(store, env, a.id);
-                            let out = link.call(
+                            let spent = spend(store, id, a.id, agent, &gate, &review_hash(&sha))?;
+                            if matches!(spent, Spent::Now(_)) {
+                                notify_claimed(store, env, a.id);
+                            }
+                            let out = send_spent(
+                                store,
+                                env,
+                                spent,
                                 "review",
                                 json!({"project_id": ext.project_id, "iid": ext.iid, "action": action,
                                     "expect_sha": sha}),
@@ -2300,10 +2384,11 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 item_ref(&ext),
                 one_line(&call.to_string(), 400)
             );
-            if let Some(p) = ask_gate(store, env, "issue_update", a.id, agent, a.approval_id, &raw, &summary)? {
-                return Ok(p);
-            }
-            let out = oberon_link(env)?.call("issue_update", call, oberon::COMMENT_TIMEOUT)?;
+            let spent = match ask_gate(store, env, "issue_update", a.id, agent, a.approval_id, &raw, &summary)? {
+                Gate::Wait(p) => return Ok(p),
+                Gate::Go(s) => s,
+            };
+            let out = send_spent(store, env, spent, "issue_update", call, oberon::COMMENT_TIMEOUT)?;
             store.event(a.id, agent, "issue_update")?;
             Ok(out)
         }
@@ -2376,10 +2461,14 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 one_line(&a.add_reviewers.join(", "), 300),
                 one_line(&a.remove_reviewers.join(", "), 300)
             );
-            if let Some(p) = ask_gate(store, env, "mr_update", a.id, agent, a.approval_id, &raw, &summary)? {
-                return Ok(p);
-            }
-            let out = oberon_link(env)?.call(
+            let spent = match ask_gate(store, env, "mr_update", a.id, agent, a.approval_id, &raw, &summary)? {
+                Gate::Wait(p) => return Ok(p),
+                Gate::Go(s) => s,
+            };
+            let out = send_spent(
+                store,
+                env,
+                spent,
                 "mr_update",
                 json!({"project_id": project_id, "iid": iid,
                     "add_reviewers": a.add_reviewers, "remove_reviewers": a.remove_reviewers}),
@@ -2463,8 +2552,10 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                         v["expect_replaces"] = json!(r);
                     }
                 }
-                link.call("push", v, oberon::PUSH_TIMEOUT)
-                    .and_then(|out| refuse_secret_hits(store, env, agent, task, &project_name, &a.branch, out))
+                link.call_checked("push", v, oberon::PUSH_TIMEOUT).and_then(|out| {
+                    refuse_secret_hits(store, env, agent, task, &project_name, &a.branch, out)
+                        .map_err(oberon::CallError::Failed)
+                })
             };
             let push_hash = |head: &str, replaces: Option<&str>, foreign: bool| {
                 let mut v = json!({"op": "push", "task": task, "agent": agent, "project": project_id,
@@ -2491,21 +2582,20 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                         replaces = Some(p.to_string());
                     }
                 }
-                store.consume(
-                    id,
-                    task,
-                    agent,
-                    "push ci",
-                    &push_hash(&head, replaces.as_deref(), foreign),
-                )?;
-                let out = call(true, Some((&head, replaces.as_deref())), foreign);
+                let hash = push_hash(&head, replaces.as_deref(), foreign);
+                let spent = match spend(store, id, task, agent, "push ci", &hash)? {
+                    Spent::Before(id) => return Err(already_used(id)),
+                    s => s,
+                };
+                let out =
+                    call(true, Some((&head, replaces.as_deref())), foreign).map_err(|e| restore_spent(store, spent, e));
                 // 核准已用掉：回到處理中 (成功或失敗都是)
                 notify_claimed(store, env, task);
                 let out = still_needs_approval(out?)?;
                 pushed(store, task, agent, project_id, &a.branch, &out)?;
                 return Ok(with_task(out, task));
             }
-            let out = call(false, None, false)?;
+            let out = call(false, None, false).map_err(oberon::CallError::into_error)?;
             if out.get("needs_approval").and_then(Value::as_bool) != Some(true) {
                 pushed(store, task, agent, project_id, &a.branch, &out)?;
                 return Ok(with_task(out, task));
@@ -2552,7 +2642,8 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             // gitlab.approval.push_ci = "auto"：只改到 CI 時不經核准 (空專案、超過上限仍要核准)，只推剛檢查過的 commit
             if reasons == ["ci"] && env.gitlab().auto_approves("push_ci") {
                 let head = head.to_string();
-                let done = still_needs_approval(call(true, Some((&head, None)), false)?)?;
+                let done = call(true, Some((&head, None)), false).map_err(oberon::CallError::into_error)?;
+                let done = still_needs_approval(done)?;
                 store.event(task, "uran", &format!("auto-approved push ci {head}"))?;
                 pushed(store, task, agent, project_id, &a.branch, &done)?;
                 return Ok(with_task(done, task));
@@ -2707,10 +2798,11 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             if let Some(t) = &a.target_branch {
                 call["target_branch"] = json!(t);
             }
-            if let Some(p) = ask_gate(store, env, "create_mr", a.id, agent, a.approval_id, &raw, &summary)? {
-                return Ok(p);
-            }
-            let out = oberon_link(env)?.call("create_mr", call, oberon::COMMENT_TIMEOUT)?;
+            let spent = match ask_gate(store, env, "create_mr", a.id, agent, a.approval_id, &raw, &summary)? {
+                Gate::Wait(p) => return Ok(p),
+                Gate::Go(s) => s,
+            };
+            let out = send_spent(store, env, spent, "create_mr", call, oberon::COMMENT_TIMEOUT)?;
             store.event(a.id, agent, &format!("create_mr {}", a.branch))?;
             // 任務鏈：之後 bot 觸發這個 MR 的審查時，深度從這個任務接下去
             if let Some(iid) = out.get("iid").and_then(Value::as_u64) {
@@ -2915,10 +3007,14 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             }
             let verb = if a.resolved { "resolve" } else { "reopen" };
             let summary = format!("{agent} wants to {verb} a thread on {}", item_ref(&ext));
-            if let Some(p) = ask_gate(store, env, "comment", id, agent, a.approval_id, &raw, &summary)? {
-                return Ok(p);
-            }
-            let out = oberon_link(env)?.call(
+            let spent = match ask_gate(store, env, "comment", id, agent, a.approval_id, &raw, &summary)? {
+                Gate::Wait(p) => return Ok(p),
+                Gate::Go(s) => s,
+            };
+            let out = send_spent(
+                store,
+                env,
+                spent,
                 "resolve_thread",
                 json!({"project_id": ext.project_id, "iid": ext.iid,
                     "discussion_id": a.discussion_id, "resolved": a.resolved}),
@@ -3638,6 +3734,7 @@ fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result
         payload_hash(&json!({"op": "comment_on", "agent": agent, "project_id": project_id,
             "kind": a.kind, "iid": a.iid, "body": body, "position": position}))
     };
+    let mut spent = Spent::None;
     if policy == "ask" {
         match a.approval_id {
             None => {
@@ -3652,9 +3749,8 @@ fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result
                 return Ok(pending(ap));
             }
             Some(ap) => {
-                // 送出前先消耗 (單次使用：同一個核准平行送出時只有一個成功；送出失敗時重新申請)
-                let ap = positive(ap)?;
-                store.consume(ap, 0, agent, COMMENT_ACTION, &hash)?;
+                // 送出前先消耗 (單次使用)；確定沒送出時還回去
+                spent = spend(store, positive(ap)?, 0, agent, COMMENT_ACTION, &hash)?;
             }
         }
     }
@@ -3663,7 +3759,7 @@ fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result
         call["position"] = position;
     }
     let draft = as_draft(env, &a.kind, &mut call);
-    let out = link.call("comment", call, oberon::COMMENT_TIMEOUT)?;
+    let out = send_spent(store, env, spent, "comment", call, oberon::COMMENT_TIMEOUT)?;
     // 沒有任務可以列出這則 draft：以通知告訴使用者去審查、發布 (留言已建立：通知寫不進去只記 log)
     if draft {
         let text = format!(
@@ -12702,5 +12798,141 @@ mod tests {
         let line = json!({"id": 1, "op": "comment", "agent": "main", "args": {"id": id, "body": "LGTM"}}).to_string();
         let r: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
         assert_eq!(r["ok"], true, "{r}");
+    }
+
+    /// 核准後確定沒有送到 (oberon 未連線) 或沒有改動 GitLab (`retry`) 時核准還回去，以同一個 approval_id 重試成功；
+    /// 結果不明、GitLab 拒絕的不還。成功後再用同一個核准：不再送出，錯誤說明上次的結果。
+    /// 繞過：內容不同、別的 agent 看不到結果；允許 (不需核准) 時帶舊的 approval_id 失敗，不會讓用過的核准復活
+    #[test]
+    fn unsent_requests_keep_their_approval() {
+        let (_t, s) = store();
+        let id = mr_task(&s);
+        let fail = Arc::new(Mutex::new(None::<(String, bool)>));
+        let sent = Arc::new(Mutex::new(0));
+        let (f2, n2) = (fail.clone(), sent.clone());
+        let link = Oberon::fake_flagged(move |op, _| {
+            *n2.lock().unwrap() += 1;
+            match f2.lock().unwrap().clone() {
+                Some(e) => Err(e),
+                None if op == "mr_info" => Ok(json!({"project_id": 7, "path": "g/p"})),
+                None => Ok(json!({"note_id": 55, "discussion_id": "ab"})),
+            }
+        });
+        let mut env = gitlab_env(link.clone());
+        env.gitlab.approval.comment = "ask".into();
+        env.gitlab.comment_any = "ask".into();
+        let call = |env: &Env, agent: &str, op: &str, args: &Value| -> Value {
+            let line = json!({"id": 1, "op": op, "agent": agent, "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let status = |ap: i64| s.approval(ap).unwrap().unwrap().status;
+        let with = |args: &Value, ap: i64| {
+            let mut a = args.clone();
+            a["approval_id"] = json!(ap);
+            a
+        };
+        let approved = |env: &Env, op: &str, args: &Value| {
+            let r = call(env, "main", op, args);
+            let ap = r["result"]["pending_approval"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{op}: {r}"));
+            s.decide(ap, true).unwrap();
+            ap
+        };
+        let on = |body: &str| json!({"project": "g/p", "kind": "mr", "iid": 3, "body": body});
+        for (op, args) in [
+            ("comment", json!({"id": id, "body": "one"})),
+            ("resolve_thread", json!({"id": id, "discussion_id": "ab"})),
+            ("comment_on", on("two")),
+        ] {
+            let ap = approved(&env, op, &args);
+            let again = with(&args, ap);
+            // oberon 未連線 (comment_on 要先查專案，到不了送出)
+            if op != "comment_on" {
+                env.oberon = Some(Arc::new(Oberon::default()));
+                let r = call(&env, "main", op, &again);
+                env.oberon = Some(link.clone());
+                assert!(
+                    r["error"]
+                        .as_str()
+                        .unwrap()
+                        .contains(&format!("approval {ap} is still valid")),
+                    "{op}: {r}"
+                );
+                assert_eq!(status(ap), "approved", "{op}");
+            }
+            let r = call(&env, "main", op, &again);
+            assert!(r["error"].is_null(), "{op}: {r}");
+            assert_eq!(status(ap), "used", "{op}");
+            // 用過的：不再送出
+            let before = *sent.lock().unwrap();
+            let r = call(&env, "main", op, &again);
+            assert!(r["error"].as_str().unwrap().contains("already used"), "{op}: {r}");
+            if op == "comment" {
+                assert!(r["error"].as_str().unwrap().contains("55"), "{r}");
+                assert_eq!(*sent.lock().unwrap(), before);
+                for (agent, body) in [("main", "One"), ("other", "one")] {
+                    let r = call(&env, agent, op, &with(&json!({"id": id, "body": body}), ap));
+                    assert!(!r["error"].as_str().unwrap().contains("55"), "{agent} {body}: {r}");
+                }
+            }
+            assert_eq!(status(ap), "used", "{op}");
+        }
+        // 限流等 (`retry`)：還回去；其他的錯誤 (可能已送出)：不還
+        let args = json!({"id": id, "body": "three"});
+        let ap = approved(&env, "comment", &args);
+        *fail.lock().unwrap() = Some(("not sent: rate limited".into(), true));
+        assert!(call(&env, "main", "comment", &with(&args, ap))["error"].is_string());
+        assert_eq!(status(ap), "approved");
+        *fail.lock().unwrap() = Some(("HTTP 502".into(), false));
+        assert!(call(&env, "main", "comment", &with(&args, ap))["error"].is_string());
+        assert_eq!(status(ap), "used", "it may have been applied");
+        // 改成不需核准：帶用過的 approval_id 失敗，核准不會復活
+        *fail.lock().unwrap() = Some(("not sent: rate limited".into(), true));
+        env.gitlab.approval.comment = "auto".into();
+        assert!(call(&env, "main", "comment", &with(&args, ap))["error"].is_string());
+        assert_eq!(status(ap), "used");
+    }
+
+    /// 核准的 push 沒有送到時核准還回去；送到而失敗的不還
+    #[test]
+    fn unsent_pushes_keep_their_approval() {
+        let (_t, s) = store();
+        let id = mr_task(&s);
+        s.register_repo("main", "repo", 7, "g/p").unwrap();
+        let fail = Arc::new(Mutex::new(None::<(String, bool)>));
+        let f2 = fail.clone();
+        let h = "a".repeat(40);
+        let env = gitlab_env(Oberon::fake_flagged(move |op, args| match op {
+            "push" if args["allow_ci"] == false => {
+                Ok(json!({"needs_approval": true, "head": h, "ci_files": [".gitlab-ci.yml"]}))
+            }
+            "push" => match f2.lock().unwrap().clone() {
+                Some(e) => Err(e),
+                None => Ok(json!({"head": args["expect_head"], "branch": args["branch"]})),
+            },
+            _ => Ok(json!({"project_id": 7, "path": "g/p"})),
+        }));
+        let call = |args: Value| -> Value {
+            let line = json!({"id": 1, "op": "push", "agent": "main", "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let mut args = json!({"id": id, "repo": "repo", "branch": "feature/x"});
+        let r = call(args.clone());
+        let ap = r["result"]["pending_approval"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{r}"));
+        s.decide(ap, true).unwrap();
+        args["approval_id"] = json!(ap);
+        let status = || s.approval(ap).unwrap().unwrap().status;
+        *fail.lock().unwrap() = Some(("not sent: cannot reach GitLab".into(), true));
+        let r = call(args.clone());
+        assert!(r["error"].as_str().unwrap().contains("still valid"), "{r}");
+        assert_eq!(status(), "approved");
+        *fail.lock().unwrap() = Some(("git push failed".into(), false));
+        assert!(call(args.clone())["error"].is_string());
+        assert_eq!(status(), "used");
+        let r = call(args.clone());
+        assert!(r["error"].as_str().unwrap().contains("already used"), "{r}");
     }
 }
