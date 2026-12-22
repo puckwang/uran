@@ -66,6 +66,7 @@
 | | 移除一次可多個：`{packages: [{ecosystem, name}]}`，1 到 500 個、不重複；有一個不在白名單就整批不移除，只重建 portia 一次 |
 | `GET`、`POST /api/settings/config`、`POST …/config/cancel` | 設定：目前值、儲存、取消提案 |
 | `POST /api/settings/config/check` | 儲存前檢查：這些變更是否使 GitLab 任務停止處理 (不寫入) |
+| `GET /api/notices` | 給管理者的通知 (例如 push 被秘密掃描擋下)，新的在前 |
 | `GET /api/terms` | 條款風險：驗證方式、可觸發的人數與名單、警告 |
 | `GET`、`POST /api/settings/secrets` | Secret：是否已設定與更新時間、寫入 |
 | `GET /api/settings/version` | 版本 |
@@ -214,6 +215,8 @@
 | 寫入 | 60 | |
 | Secret 寫入，含私有 registry 的新增 | 5 | |
 | 開始對話、送出下一句 | 20 | |
+| GitLab 頁的讀取：`gitlab.list`、`gitlab.item`、`gitlab.mine`、`gitlab.watch_list` | 120 | |
+| GitLab 頁的寫入：`gitlab.update`、`gitlab.watch` | 30 | |
 | 其他帳號登入失敗 | 30 | |
 | `web.user` 登入失敗 | 20 | `web_login_failed_suppressed` |
 | CSP 回報 | 30 | |
