@@ -740,6 +740,9 @@ pub struct EnvironmentSave {
     /// Environment 的 CLAUDE.md；省略時不變
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<Document<MAX_DOCUMENT>>,
+    /// 新增：同名的已存在時拒絕，不覆寫
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub create: bool,
 }
 
 /// `tasks.mr`：由既有的 MR 或 Issue 建立任務 (amend 任務；review 的結論可放在內文)

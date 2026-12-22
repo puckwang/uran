@@ -1703,6 +1703,27 @@ async fn network_remove_accepts_entries_as_listed() {
     assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
 }
 
+/// 移除的結果只轉送 `covered_by`；沒有時為空物件
+#[tokio::test]
+async fn network_remove_reports_what_still_allows_the_domain() {
+    let answer: Answer = Arc::new(|req: &Value| match req["op"].as_str()? {
+        "network.remove" if req["args"]["domain"] == "api.example.com" => {
+            reply_ok(req, json!({"covered_by": ".example.com"}))
+        }
+        _ => default_answer()(req),
+    });
+    let h = start_with(answer).await;
+    let l = login(h.addr).await;
+    for (domain, want) in [
+        ("api.example.com", json!({"covered_by": ".example.com"})),
+        ("github.com", json!({})),
+    ] {
+        let body = json!({ "domain": domain }).to_string();
+        let r = send(h.addr, "POST", "/api/settings/network/remove", &l.post(), &body).await;
+        assert_eq!((r.status, r.json()), (200, want));
+    }
+}
+
 /// 暫停／恢復白名單上的網域：清單上的原樣直接交給 core；字元集、長度、型別、缺欄位、未知欄位、重複的 key 在 titania 拒絕
 #[tokio::test]
 async fn network_pause_is_strict() {

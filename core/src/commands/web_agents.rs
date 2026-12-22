@@ -813,6 +813,11 @@ fn inherit(s: &str) -> std::result::Result<Inherit, String> {
 pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a: &EnvironmentSave) -> OpResult {
     let (_g, _lock, mut cfg) = write_lock(ctx)?;
     let name = a.name.as_str().to_string();
+    let old = agents::environment(&cfg.environments, &name).cloned();
+    // 新增：不覆寫同名的 Environment (設定與 CLAUDE.md)
+    if a.create && old.is_some() {
+        return Err("name: already exists".into());
+    }
     // 省略時不動 CLAUDE.md (既有的在 Claude 設定編輯，不以頁面載入時的內容蓋掉)
     let memory = a.memory.as_ref().map(|m| m.as_str());
     if let Some(m) = memory {
@@ -838,7 +843,6 @@ pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a
         slot: 0,
         forwards: Vec::new(),
     };
-    let old = agents::environment(&cfg.environments, &name).cloned();
     let mut new = new;
     // 永久轉送不在這個表單 (由轉送的操作管理)：沿用
     new.forwards = old.as_ref().map(|o| o.forwards.clone()).unwrap_or_default();
