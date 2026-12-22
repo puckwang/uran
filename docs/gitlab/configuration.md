@@ -171,6 +171,7 @@
         - 只關閉 `links` 而 `refs` 開著時，Issue、MR 等會成為引用的網址仍去連結化；只保留 `/-/blob|tree|raw|pipelines|jobs|tags|branches/` 的網址
     - `embeds` (預設 `true`)：擋圖片與影音嵌入、HTML、圍欄的 info string (PlantUML、Kroki 等由伺服器渲染，會向外部發出請求)
         - 關閉後 HTML 仍跳脫，直到 `refs`、`links` 也關閉且 `mentions = any`：HTML 區塊會改變 GitLab 的區塊切分，讓其他規則被繞過
+    - agent 開 MR 的標題同樣依 `mentions`、`refs`、`links` 清洗：GitLab 不解析標題的 markdown，反引號不能保護，不允許的 mention 與跨專案引用的符號換成全形 (`＠all`、`proj＃1`)
     - 不受這些設定影響：行首的 quick action (`/merge` 等) 一律跳脫、含秘密的拒絕、看不見的字元移除
 - `gitlab.push_key_shapes` (預設 `block`)：push 的內容有 key 形狀 (`glpat-`、`PRIVATE KEY` 等) 時
     - `block`：擋下，錯誤列出位置

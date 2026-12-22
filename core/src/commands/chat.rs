@@ -4,7 +4,7 @@
 //! - [`serve`] 每秒收尾：程序結束、逾時、被停止的回合；逾時的權限詢問視為拒絕；每小時清理舊對話
 //! - Auto 交付任務也走這裡 ([`begin`])，任務的收尾仍由 Auto 處理 ([`take_outcome`])
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -227,6 +227,8 @@ struct Rt {
     live: Vec<Live>,
     /// 已改為 `running`、程序還沒登記的回合 → 這段期間要求停止的原因
     starting: BTreeMap<String, Option<String>>,
+    /// 程序已結束、還在收尾的回合 (chat, turn)：結果還沒記進 `done`
+    finishing: BTreeSet<(String, i64)>,
     /// 結束的回合 (chat, turn) → 結果與結束的時間：Auto 取走
     done: BTreeMap<(String, i64), (Outcome, Instant)>,
     /// 異常結束、容器內的 claude 不一定已停的回合：對話 → (Environment, session)；下一個回合開始前再停一次
@@ -876,6 +878,11 @@ pub fn running(chat: &str) -> bool {
     rt.starting.contains_key(chat) || rt.live.iter().any(|l| l.chat == chat)
 }
 
+/// 回合進行中，或程序已結束、結果還沒記下 (收尾要等輸出讀完、停止容器內的程序)
+pub(super) fn unfinished(chat: &str, turn: i64) -> bool {
+    running(chat) || rt().finishing.contains(&(chat.to_string(), turn))
+}
+
 /// daemon 的 thread：每秒收尾 (上一個 daemon 留下的回合由 [`recover`] 在啟動時處理)
 pub fn serve(ctx: &Context, secrets: &[String]) -> ! {
     for s in secrets {
@@ -1042,6 +1049,7 @@ fn tick(ctx: &Context) {
                 keep.push(l);
                 continue;
             }
+            rt.finishing.insert((l.chat.clone(), l.turn));
             finished.push(l);
         }
         rt.live = keep;
@@ -1171,6 +1179,7 @@ fn finish(ctx: &Context, mut l: Live) {
 fn remember(chat: String, turn: i64, outcome: Outcome) {
     let mut rt = rt();
     rt.done.retain(|_, (_, at)| at.elapsed() < DONE_KEEP);
+    rt.finishing.remove(&(chat.clone(), turn));
     rt.done.insert((chat, turn), (outcome, Instant::now()));
 }
 
@@ -2860,6 +2869,40 @@ exit 1"#,
         stop(&c.id, Some("auto: stopped"));
         let done = settle(&f, &c.id);
         assert_eq!(done.state, State::Failed, "stopped by Auto is not the user's stop");
+    }
+
+    /// 收尾要等輸出讀完：這段期間任務的收尾不把回合當成程序不見了，記下的是真正的原因
+    #[test]
+    fn a_turn_being_finished_is_not_a_lost_process() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // 背景的 sleep 仍拿著 stdout：claude 結束後輸出還要等 2 秒
+        let f = fake(
+            r#"echo '{"type":"result","subtype":"success","is_error":true,"result":"usage limit reached"}'
+sleep 2 &
+exit 1"#,
+        );
+        let s = Store::open(&f.ctx.home).unwrap();
+        let id = s.add("t", "body", "user").unwrap();
+        let t = s.claim(id, "main").unwrap();
+        let sid = "0123456789abcdef";
+        let run_id = s.auto_run_start_by("main", id, sid, true).unwrap();
+        let run =
+            super::super::task_run::start_turn_in(&f.ctx, &f.cfg, &s, "main", &t, "task", sid, run_id, None).unwrap();
+        let chat = run.chat.clone();
+        let mut runner = super::super::task_run::Runner::with(vec![run]);
+        let env = super::super::daemon::Env::default();
+        std::thread::sleep(Duration::from_millis(500));
+        std::thread::scope(|sc| {
+            sc.spawn(|| settle(&f, &chat));
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(!running(&chat) && unfinished(&chat, 1), "still being finished");
+            runner.reap(&s, &env);
+            assert_eq!(s.get(id).unwrap().unwrap().status, crate::tasks::Status::Claimed);
+        });
+        assert!(!unfinished(&chat, 1));
+        runner.reap(&s, &env);
+        let result = s.get(id).unwrap().unwrap().result.unwrap();
+        assert!(result.contains("usage limit reached"), "{result}");
     }
 
     /// 任務回合 (WebUI 的「開始」) 留下的 session 紀錄讀得回來：不會被當成閒置，daemon 換版時也等它結束

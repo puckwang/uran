@@ -58,6 +58,8 @@ pub const APPROVAL_TTL_MS: i64 = 24 * 3600 * 1000;
 pub const APPROVAL_KEEP_DAYS: i64 = 30;
 /// 核准仍可使用的條件：不綁任務 (task 0)，或綁定的任務存在且沒有取消 (`approvals` 表的條件，fail closed)
 const LIVE_APPROVAL_TASK: &str = "(approvals.task_id = 0 OR EXISTS (SELECT 1 FROM tasks WHERE tasks.id = approvals.task_id AND tasks.status != 'cancelled'))";
+/// 任務回合自己再 claim 它的任務 (事件，後接 session)
+const CLAIMED_IN_RUN: &str = "claimed in run ";
 pub const MAX_TITLE: usize = 200;
 /// 核准摘要的上限 (字元數)；超過的部分截掉，重要的內容要放在前面
 pub const MAX_SUMMARY: usize = 2000;
@@ -849,22 +851,45 @@ impl Store {
 
     /// queued → claimed (原子操作：同時兩個 agent claim 只有一個成功)。
     pub fn claim(&self, id: i64, agent: &str) -> Result<Task> {
-        self.claim_row(id, agent)?;
-        self.event(id, agent, "claim")?;
-        self.get(id)?
-            .ok_or_else(|| Error::new(format!("task {id} does not exist")))
+        self.claim_in(id, agent, None, "")
     }
 
-    /// 以核准接手：claim 與消耗核准在同一個交易內，任一個失敗時兩個都不生效
-    /// (不會留下「任務已 claim、agent 卻收到錯誤」的狀態，也不會用掉核准卻沒拿到任務)
+    /// 以核准接手 (核准 id、動作、內容的 hash)
+    #[cfg(test)]
     pub fn claim_approved(&self, id: i64, agent: &str, approval: i64, action: &str, hash: &str) -> Result<Task> {
-        self.expire()?;
+        self.claim_in(id, agent, Some((approval, action, hash)), "")
+    }
+
+    /// claim、消耗核准與事件在同一個交易內，任一個失敗時都不生效
+    /// (不會留下「任務已 claim、agent 卻收到錯誤」的狀態，也不會用掉核准卻沒拿到任務)。
+    /// `session`：提出的 session。它是這個任務執行中的任務回合時記下事件，[`Store::run_superseded`] 才知道是同一個回合接著做
+    pub fn claim_in(&self, id: i64, agent: &str, approval: Option<(i64, &str, &str)>, session: &str) -> Result<Task> {
+        if approval.is_some() {
+            self.expire()?;
+        }
         self.immediate(|| {
             self.claim_row(id, agent)?;
-            self.consume_row(approval, id, agent, action, hash)
+            if let Some((ap, action, hash)) = approval {
+                self.consume_row(ap, id, agent, action, hash)?;
+            }
+            self.event(id, agent, "claim")?;
+            if let Some((ap, ..)) = approval {
+                self.event(id, agent, &format!("approval_used {ap}"))?;
+            }
+            let own: bool = self
+                .conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM auto_runs
+                     WHERE task_id = ?1 AND agent = ?2 AND session = ?3 AND ended_ms IS NULL)",
+                    params![id, agent, session],
+                    |r| r.get(0),
+                )
+                .map_err(|e| self.db(e))?;
+            if own {
+                self.event(id, "uran", &format!("{CLAIMED_IN_RUN}{session}"))?;
+            }
+            Ok(())
         })?;
-        self.event(id, agent, "claim")?;
-        self.event(id, agent, &format!("approval_used {approval}"))?;
         self.get(id)?
             .ok_or_else(|| Error::new(format!("task {id} does not exist")))
     }
@@ -1167,13 +1192,18 @@ impl Store {
     /// 使用者把失敗或取消的任務送回佇列 (同一個任務)：清掉 claimed_by、assignee、結果與保留；舊的結果留在 events。
     /// GitLab 任務：同一個 MR／Issue 已有其他進行中的任務時拒絕 (新的觸發已建立任務)；之後送 `agent::queued`。
     pub fn requeue(&self, id: i64, actor: &str) -> Result<()> {
+        self.requeue_for(id, None, actor)
+    }
+
+    /// [`Store::requeue`]，同時指定給 `agent` (同一次寫入，其他 agent 沒有機會先接走)
+    pub fn requeue_for(&self, id: i64, agent: Option<&str>, actor: &str) -> Result<()> {
         // Thread 的任務只跟著它的 Thread 重新開啟：回到佇列會由其他回合 claim，脫離 Thread
         if self.get(id)?.is_some_and(|t| t.source == "thread") {
             return Err(Error::new(format!(
                 "task {id} belongs to a thread: reopen it in the WebUI (the task's page, or unarchive the thread)"
             )));
         }
-        self.requeue_from(id, actor, false)
+        self.requeue_from(id, actor, false, agent)
     }
 
     /// 重新開啟 (`docs/tasks.md`「重新開啟」)：Thread 的任務 ([`Store::thread_task_reopen`]) 取消封存那段 Thread、
@@ -1185,10 +1215,10 @@ impl Store {
         if t.source == "thread" {
             return self.thread_task_reopen(&t, actor).map(Some);
         }
-        self.requeue_from(id, actor, true).map(|()| None)
+        self.requeue_from(id, actor, true, None).map(|()| None)
     }
 
-    fn requeue_from(&self, id: i64, actor: &str, done: bool) -> Result<()> {
+    fn requeue_from(&self, id: i64, actor: &str, done: bool, agent: Option<&str>) -> Result<()> {
         let t = self
             .get(id)?
             .ok_or_else(|| Error::new(format!("task {id} does not exist")))?;
@@ -1224,11 +1254,11 @@ impl Store {
             .conn
             .execute(
                 // 尚未解析的 MR、Issue 指定 (取消時 held 已清除)：重新保留，由 daemon 再解析 (範圍與信任的檢查)
-                // (指定的 Agent 也保留)。其他任務清掉 assignee：可改由別的 Agent 開始
+                // (指定的 Agent 也保留)。其他任務清掉 assignee：可改由別的 Agent 開始。有給 agent 時指定給它
                 "UPDATE tasks SET status = 'queued', claimed_by = NULL, result = NULL, held = ?4, updated_ms = ?3,
-                   assignee = CASE WHEN ?4 THEN assignee END
+                   assignee = COALESCE(?5, CASE WHEN ?4 THEN assignee END)
                  WHERE id = ?1 AND status = ?2",
-                params![id, t.status.as_str(), time::now_ms(), unresolved],
+                params![id, t.status.as_str(), time::now_ms(), unresolved, agent],
             )
             .map_err(|e| self.db(e))?;
         if n != 1 {
@@ -1245,6 +1275,9 @@ impl Store {
                 format!("{verb} (was {was}: {previous})")
             },
         )?;
+        if let Some(a) = agent {
+            self.event(id, actor, &format!("assign {a}"))?;
+        }
         if t.source == "gitlab" {
             self.event(id, "uran", "notice queued")?;
         }
@@ -2631,6 +2664,24 @@ impl Store {
         let id = self.conn.last_insert_rowid();
         self.event(task_id, "uran", &format!("auto start {agent}"))?;
         Ok(id)
+    }
+
+    /// 這次執行開始之後，任務又被 claim 過 (取消後重新排入、回答提問後再開始)，而且不是這個回合自己接回去的：
+    /// 任務已屬於另一次執行。以事件的順序判斷 (`auto start` 之後的 `claim`)，daemon 重啟後結果相同
+    pub fn run_superseded(&self, run: i64) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (
+                    SELECT 1 FROM auto_runs r JOIN events c ON c.task_id = r.task_id AND c.event = 'claim'
+                    WHERE r.id = ?1
+                      AND c.id > (SELECT MIN(s.id) FROM events s WHERE s.task_id = r.task_id AND s.actor = 'uran'
+                                    AND s.event LIKE 'auto start %' AND s.ts_ms >= r.started_ms)
+                      AND NOT EXISTS (SELECT 1 FROM events m WHERE m.task_id = r.task_id AND m.id > c.id
+                                        AND m.actor = 'uran' AND m.event = ?2 || r.session))",
+                params![run, CLAIMED_IN_RUN],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))
     }
 
     /// Auto 的一次執行結束：任務的結果 (done、failed 與原因)

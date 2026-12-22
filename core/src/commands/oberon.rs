@@ -592,8 +592,8 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
         let same_commit = store
             .latest_approval(open, LARGE_MR_ACTION)?
             .is_some_and(|a| a.detail.split(' ').next() == sha);
-        // 保留中的任務只由使用者的確認放行 (新的觸發即使變小也不自動放行)
-        if !task.held || !hold || same_commit {
+        // 保留中的任務只由使用者的確認放行 (新的觸發即使變小也不自動放行)；等回答提問的不是在等確認，不關閉
+        if !task.held || !hold || same_commit || waiting_answer(store, open)? {
             let first = store.merge_trigger(open, &key, t.note_id)?;
             return task_state(open, !first);
         }
@@ -665,6 +665,11 @@ pub const CHAIN_ACTION: &str = "continue agent chain";
 /// GitLab 狀態通知最多重試的次數 (每 30 秒一次，約 10 分鐘)；之後放棄並寫進 events
 pub const NOTIFY_ATTEMPTS: u32 = 20;
 
+/// 任務有還沒回答的提問 (`ask_human`)
+fn waiting_answer(store: &Store, id: i64) -> Result<bool> {
+    Ok(store.questions(id)?.iter().any(|q| q.answer.is_none()))
+}
+
 /// 保留中的大 MR 依確認結果放行或結束，使用者取消的 GitLab 任務標為 cancelled。
 /// 狀態先寫進 Task List (agent 不會被 GitLab 的錯誤卡住)，GitLab 上的 label 與固定通知另以 `notice <state>`
 /// 事件排隊：`notify` 成功才記 `notified <state>`，失敗的下一輪重試，[`NOTIFY_ATTEMPTS`] 次後放棄。
@@ -675,7 +680,7 @@ pub fn process_holds(
 ) -> Result<()> {
     for t in store.held_tasks()? {
         // 等使用者回答 (`ask_human`) 的任務也是保留中：重新排入前留下的拒絕、逾期不是對它的決定
-        if store.questions(t.id)?.iter().any(|q| q.answer.is_none()) {
+        if waiting_answer(store, t.id)? {
             continue;
         }
         let Some(ap) = store
@@ -1730,6 +1735,31 @@ mod tests {
         assert!(!notes.borrow().iter().any(|n| n == "declined"), "{:?}", notes.borrow());
         s.answer(q, "all", "user").unwrap();
         process_holds(&s, &c, &record).unwrap();
+        s.claim(id, "main").unwrap();
+    }
+
+    /// 已核准放行的大 MR 在 agent 提問等回答時有新的 commit：併入，不關閉任務、問題照樣能回答
+    #[test]
+    fn new_commits_do_not_close_a_task_waiting_for_an_answer() {
+        let (_t, s) = store();
+        let c = cfg();
+        let mr = |todo: u64, head: char| {
+            let mut t = task(7, "alice", "Big");
+            (t.todo_id, t.changes, t.mr_sha) = (todo, Some("350".into()), Some(head.to_string().repeat(40)));
+            t
+        };
+        let id = accept_trigger(&s, &c, &oauth(&c), &mr(1, 'a')).unwrap().id.unwrap();
+        let ap = s.latest_approval(id, LARGE_MR_ACTION).unwrap().unwrap();
+        s.decide(ap.id, true).unwrap();
+        process_holds(&s, &c, &|_, _, _| true).unwrap();
+        s.claim(id, "main").unwrap();
+        let q = s.ask(id, "main", "which part?").unwrap();
+        let a = accept_trigger(&s, &c, &oauth(&c), &mr(2, 'b')).unwrap();
+        assert_eq!(a.id, Some(id));
+        assert_eq!(s.merged_count(id).unwrap(), 1);
+        let t = s.get(id).unwrap().unwrap();
+        assert!(t.held && t.status == Status::Queued);
+        assert_eq!(s.answer(q, "all", "user").unwrap(), id);
         s.claim(id, "main").unwrap();
     }
 

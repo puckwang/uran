@@ -476,19 +476,104 @@ fn bracket_ref(chars: &[char], i: usize) -> Option<usize> {
     None
 }
 
+/// `chars[at]` 是 mention 的 `@`：回傳 (是否保留, 名稱結尾的位置)；`used` 是已保留的 mention 數
+fn mention_at(chars: &[char], at: usize, policy: &Policy, used: usize) -> (bool, usize) {
+    let mut j = at + 1;
+    loop {
+        match chars.get(j) {
+            Some(&n) if is_name_char(n) || n == '/' => j += 1,
+            Some('\\') if chars.get(j + 1).is_some_and(char::is_ascii_punctuation) => j += 2,
+            _ => break,
+        }
+    }
+    let mut end = j;
+    while end > at + 1 && chars[end - 1] == '.' {
+        end -= 1;
+    }
+    let name: String = chars[at + 1..end].iter().collect();
+    let plain = !name.contains(['/', '\\']);
+    let allowed = if policy.off.mention_any {
+        true
+    } else if policy.off.mention_users {
+        plain && !["all", "here"].iter().any(|x| x.eq_ignore_ascii_case(&name)) && used < MAX_MENTIONS
+    } else {
+        plain && policy.mentions.iter().any(|m| m.eq_ignore_ascii_case(&name)) && used < MAX_MENTIONS
+    };
+    (allowed, end)
+}
+
+/// GitLab 網址去連結化，依 `links`、`refs` 的設定。
+/// 去連結化關閉、跨專案引用仍開：MR、Issue 等的完整網址 GitLab 也當成引用 (會在該專案留下紀錄)，仍去連結化；
+/// 只有檔案、目錄、pipeline 等不是引用的網址保留
+fn defang(text: &str, policy: &Policy) -> String {
+    match (policy.off.links, policy.off.refs) {
+        (true, true) => text.to_string(),
+        (true, false) => defang_refs_only(text, &policy.gitlab_host),
+        (false, _) => defang_host(text, &policy.gitlab_host),
+    }
+}
+
+/// 清洗 agent 寫的 MR 標題 (一行)。GitLab 對標題不解析 markdown 與 HTML，但照樣找 mention、引用與網址，
+/// 標題也會進 merge、squash 的 commit 訊息：反引號與反斜線不能保護，所以不保留 code span，
+/// 也不插入 `\`、`&lt;` (會原樣顯示)，不允許的 mention 與跨專案引用的符號換成全形。規則的開關同 [`Policy`]。
+/// 行首的 `/指令` 同樣換成全形 (標題被貼進留言或描述時不會執行)
+pub fn sanitize_title(input: &str, policy: &Policy) -> String {
+    let line: String = input
+        .chars()
+        .filter(|c| !is_unsafe(*c))
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .collect();
+    let chars: Vec<char> = defang(line.trim(), policy).chars().collect();
+    let mut out = String::with_capacity(line.len() + 8);
+    let mut colon = None;
+    let mut mentions = 0;
+    let mut i = 0;
+    while let Some(&c) = chars.get(i) {
+        let prev = i.checked_sub(1).map(|p| chars[p]);
+        if c == '[' && !policy.off.refs {
+            colon = bracket_ref(&chars, i).or(colon);
+        }
+        match c {
+            '/' if i == 0 && may_be_quick_action(line.trim()) => out.push('／'),
+            ':' if colon == Some(i) => out.push('：'),
+            '@' if !prev.is_some_and(is_word) && mention_start(&chars, i + 1) => {
+                let (allowed, end) = mention_at(&chars, i, policy, mentions);
+                mentions += usize::from(allowed);
+                out.push(if allowed { '@' } else { '＠' });
+                out.extend(&chars[i + 1..end]);
+                i = end;
+                continue;
+            }
+            _ if !policy.off.refs && prev.is_some_and(is_path_char) && title_ref(&chars, i) => {
+                // `! # $ % & @ ~` 的全形
+                out.push(char::from_u32(c as u32 + 0xFEE0).unwrap_or('?'));
+            }
+            _ => out.push(c),
+        }
+        i += 1;
+    }
+    out
+}
+
+/// `chars[i]` 起的引用 (前面緊鄰專案路徑時是跨專案引用)。標題換掉的字元看得見，所以只算 GitLab 認得的形狀：
+/// `# ! & $` 接數字、`%`、`~` 接名稱、`@` 接 7 個以上 hex (commit)；`axum@0.8`、`R&D` 不動
+fn title_ref(chars: &[char], i: usize) -> bool {
+    let rest = &chars[i + 1..];
+    match chars[i] {
+        '#' | '!' | '&' | '$' => rest.first().is_some_and(char::is_ascii_digit),
+        c @ ('%' | '~') => rest.first().is_some_and(|n| ref_name_start(c, *n)),
+        '@' => rest.iter().take_while(|c| c.is_ascii_hexdigit()).count() >= 7,
+        _ => false,
+    }
+}
+
 /// 行內程式碼以外的文字。
 fn sanitize_inline(text: &str, policy: &Policy, mentions: &mut usize) -> String {
     let off = policy.off;
     // HTML 只在其他規則都關閉時保留：HTML 區塊與標籤會改變 GitLab 的區塊與 code span 切分，
     // 讓這裡當成程式碼原樣保留的文字在 GitLab 成為一般文字 (繞過 mention、引用、去連結化)
     let raw_html = off.embeds && off.refs && off.links && off.mention_any;
-    // 去連結化關閉、跨專案引用仍開：MR、Issue 等的完整網址 GitLab 也當成引用 (會在該專案留下紀錄)，仍去連結化；
-    // 只有檔案、目錄、pipeline 等不是引用的網址保留
-    let text = match (off.links, off.refs) {
-        (true, true) => text.to_string(),
-        (true, false) => defang_refs_only(text, &policy.gitlab_host),
-        (false, _) => defang_host(text, &policy.gitlab_host),
-    };
+    let text = defang(text, policy);
     let mut out = String::with_capacity(text.len() + 8);
     let chars: Vec<char> = text.chars().collect();
     // 方括號引用的 `:`：換成全形 (反斜線跳脫顯示時還原，GitLab 仍會比對到)
@@ -528,34 +613,14 @@ fn sanitize_inline(text: &str, policy: &Policy, mentions: &mut usize) -> String 
             // 反斜線跳脫 (`@alice\/sub`、`@alice\_x` 顯示時去掉反斜線) 一起取，結尾的 `.` 不屬於名稱；
             // 只有整個名稱等於白名單使用者時才保留 (fail closed)
             '@' if !prev.is_some_and(is_word) && mention_start(&chars, i + 1) => {
-                let mut j = i + 1;
-                loop {
-                    match chars.get(j) {
-                        Some(&n) if is_name_char(n) || n == '/' => j += 1,
-                        Some('\\') if chars.get(j + 1).is_some_and(char::is_ascii_punctuation) => j += 2,
-                        _ => break,
-                    }
-                }
-                let mut end = j;
-                while end > i + 1 && chars[end - 1] == '.' {
-                    end -= 1;
-                }
-                let name: String = chars[i + 1..end].iter().collect();
-                let plain = !name.contains(['/', '\\']);
-                let allowed = if off.mention_any {
-                    true
-                } else if off.mention_users {
-                    plain && !["all", "here"].iter().any(|x| x.eq_ignore_ascii_case(&name)) && *mentions < MAX_MENTIONS
-                } else {
-                    plain && policy.mentions.iter().any(|m| m.eq_ignore_ascii_case(&name)) && *mentions < MAX_MENTIONS
-                };
+                let (allowed, end) = mention_at(&chars, i, policy, *mentions);
                 if allowed {
                     *mentions += 1;
                     out.push('@');
                 } else {
                     out.push('＠');
                 }
-                out.push_str(&name);
+                out.extend(&chars[i + 1..end]);
                 i = end;
                 continue;
             }
@@ -1340,6 +1405,72 @@ mod tests {
             "see https://GitLab[.]Example[.]com/g/other/-/issues/1\n"
         );
         assert_eq!(body("https://example.com/x"), "https://example.com/x\n");
+    }
+
+    /// MR 標題 (繞過)：GitLab 不解析標題的 markdown，反引號、反斜線不能保護 mention 與引用；看不見的字元不能切開
+    #[test]
+    fn titles_cannot_mention_or_reference_other_projects() {
+        let p = Policy {
+            mentions: vec!["alice".into()],
+            gitlab_host: "gitlab.example.com".into(),
+            off: Relaxed::default(),
+        };
+        for (input, want) in [
+            ("fix @all", "fix ＠all"),
+            ("fix @ALL now", "fix ＠ALL now"),
+            ("fix `@all`", "fix `＠all`"),
+            ("fix \\@all", "fix \\＠all"),
+            ("fix @\u{200b}all", "fix ＠all"),
+            ("(@group/sub)", "(＠group/sub)"),
+            ("by @alice", "by @alice"),
+            ("by @alice/sub and @alice-x", "by ＠alice/sub and ＠alice-x"),
+            ("fix group/other#12", "fix group/other＃12"),
+            ("Closes `other#12`", "Closes `other＃12`"),
+            ("fix other\u{2060}#12", "fix other＃12"),
+            ("see g/p!3, g&4, p$5", "see g/p！3, g＆4, p＄5"),
+            ("p~bug p~\"a b\" p%v1", "p～bug p～\"a b\" p％v1"),
+            ("p@0123abcd", "p＠0123abcd"),
+            ("see [issue:group/proj/12]", "see [issue：group/proj/12]"),
+            (
+                "see https://GitLab.example.com/g/p/-/issues/1",
+                "see https://GitLab[.]example[.]com/g/p/-/issues/1",
+            ),
+            ("  /merge now", "／merge now"),
+            // 一般的標題不變：同專案的引用、HTML、版本、email、路徑
+            ("Closes #12, !45", "Closes #12, !45"),
+            ("Vec<u8> & Option<T>: R&D", "Vec<u8> & Option<T>: R&D"),
+            ("Bump axum@0.8 (a@example.org)", "Bump axum@0.8 (a@example.org)"),
+            ("feat(api): 修正 src/a.rs", "feat(api): 修正 src/a.rs"),
+            ("a\tb\nc", "a b c"),
+        ] {
+            let got = sanitize_title(input, &p);
+            assert_eq!(got, want, "{input:?}");
+            assert_eq!(sanitize_title(&got, &p), want, "stable: {input:?}");
+        }
+        assert_eq!(
+            sanitize_title("@alice @alice @alice @alice", &p),
+            "@alice @alice @alice ＠alice"
+        );
+        // 依設定關閉的規則不處理；其他照舊
+        let off = |off: Relaxed| Policy { off, ..p.clone() };
+        let refs = off(Relaxed {
+            refs: true,
+            ..Default::default()
+        });
+        assert_eq!(sanitize_title("@all g/p#1", &refs), "＠all g/p#1");
+        let users = off(Relaxed {
+            mention_users: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            sanitize_title("@bob @all @here @g/s g/p#1", &users),
+            "@bob ＠all ＠here ＠g/s g/p＃1"
+        );
+        let any = off(Relaxed {
+            mention_any: true,
+            ..Default::default()
+        });
+        assert_eq!(sanitize_title("/merge @all", &any), "／merge @all");
     }
 
     #[test]

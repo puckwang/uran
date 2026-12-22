@@ -18,6 +18,7 @@
 - `uran forward --env <名稱>`：轉送其他 Environment 的容器
 - WebUI 任務頁的狀態篩選加「要我處理」「處理中」「失敗」，流程列各自連到對應的篩選
 - WebUI 的 GitLab 詳細把分頁寫進網址，重新整理與分享連結後保留
+- `uran task requeue --agent <名稱>`：送回佇列時同時指定 Agent；清掉原本的指定時會說明
 
 ### Changed
 - WebUI 儲存環境時，新增含子網域或 `*` 的項目、改成也用全域白名單先確認；Agent 換到較寬的環境也先確認
@@ -409,6 +410,14 @@
 - 從 0.5.0 升級後，升級前撤銷的核准不再讓 daemon 每 30 秒重送一次 GitLab 的 label
 - Bash 規則補上會漏掉的寫法：`git -c remote.*.push`、`mirror`、`url.*.insteadOf` 等改變 push 的設定，`git fetch --upload-pack` 等選項內的指令，`cd /proc/self` 後讀 `environ`；定義 `alias`、`hash -p`、`git -c include.path` 改為詢問
 - 改套件來源的規則加上 `UV_EXTRA_INDEX_URL` 與指向網址的 `--find-links` (含環境變數)
+- agent 開 MR 的標題依 `gitlab.comment_filters` 清洗 mention 與跨專案引用，不能再以標題 `@all` 繞過留言的規則
+- 大 MR 的任務等你回答提問時，有新 commit 不再把它取消
+- 任務取消後很快又重新開始時，舊的回合會停止，結束時不再把新的執行標為 failed；daemon 重啟也不動已重新接手的任務
+- 任務回合因配額用完、逾時等原因結束時，不再偶爾記成 `lost the agent process`
+- Thread 的下一句已排入、還在啟動時不能封存，以前那一句不會執行
+- 升級後 daemon 因回合進行中延後重啟時，`uran start`、`uran status` 不再說 WebUI 沒有回報
+- `uran claude add` 拒絕和既有項目只差大小寫的名稱，以前在 macOS 上會混進既有項目
+- 總覽的 GitLab 活動把 `propose_reply` 歸到對應的 MR 或 Issue
 
 ## [0.5.0] - 2026-12-22
 

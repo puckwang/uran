@@ -1801,10 +1801,16 @@ fn clean_comment(env: &Env, kind: &str, text: &str) -> Result<String> {
     if sanitize::leaks_secret(text, env.secrets()?) {
         return Err(Error::new(SECRET_REFUSAL));
     }
-    // 可以 @ 的人：這個任務類型的觸發者與信任的使用者 (啟動時的設定)；可關閉的規則依目前的設定 (gitlab.comment_filters)
-    let mut policy = Policy::for_gitlab(&env.gitlab(), kind);
-    policy.mentions = Policy::for_gitlab(&env.gitlab, kind).mentions;
-    check_sanitized_len(sanitize::sanitize_comment(text, &policy))
+    check_sanitized_len(sanitize::sanitize_comment(text, &agent_policy(env, kind)))
+}
+
+/// agent 的文字的清洗規則。可以 @ 的人：這個任務類型的觸發者與信任的使用者 (啟動時的設定)；
+/// 可關閉的規則依目前的設定 (`gitlab.comment_filters`)
+fn agent_policy(env: &Env, kind: &str) -> Policy {
+    Policy {
+        mentions: Policy::for_gitlab(&env.gitlab, kind).mentions,
+        ..Policy::for_gitlab(&env.gitlab(), kind)
+    }
 }
 
 /// agent 寫的留言、回覆、審查總結與 MR 描述：清洗後加上使用者設定的前綴與後綴 (`gitlab.comment_prefix`、
@@ -2094,10 +2100,11 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 }
             }
             // claim 與消耗核准在同一個交易內 (任務已被他人領取時核准留著；核准已失效時任務也不會被 claim)
-            let claimed = match a.approval_id.filter(|_| needs_approval) {
-                Some(ap) => store.claim_approved(id, agent, positive(ap)?, CLAIM_ACTION, &hash)?,
-                None => store.claim(id, agent)?,
+            let approval = match a.approval_id.filter(|_| needs_approval) {
+                Some(ap) => Some((positive(ap)?, CLAIM_ACTION, hash.as_str())),
+                None => None,
             };
+            let claimed = store.claim_in(id, agent, approval, &req.session)?;
             notify_state(store, env, id, oberon::state_of(&claimed));
             let mut out = json!(claimed);
             // ask_human 的問答 (使用者的回答)：接著做這個任務時參考
@@ -2945,18 +2952,17 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             if a.target_branch.as_deref().is_some_and(|t| !valid_branch(t)) {
                 return Err(Error::new("invalid target_branch"));
             }
-            let title: String = a
-                .title
-                .chars()
-                .filter(|c| !crate::sanitize::is_unsafe(*c))
-                .map(|c| if c.is_whitespace() { ' ' } else { c })
-                .collect();
+            // 秘密以原文比對 (清洗會換掉字元)
+            if sanitize::leaks_secret(&a.title, env.secrets()?) {
+                return Err(Error::new("invalid title"));
+            }
+            let title = sanitize::sanitize_title(&a.title, &agent_policy(env, &ext.kind));
             if title.trim().chars().count() > MAX_MR_TITLE {
                 return Err(Error::new(format!(
                     "title is longer than {MAX_MR_TITLE} characters (the GitLab limit); shorten it"
                 )));
             }
-            if title.trim().is_empty() || sanitize::leaks_secret(&title, env.secrets()?) {
+            if title.trim().is_empty() {
                 return Err(Error::new("invalid title"));
             }
             // 從 Issue 開的 MR：引用 Issue (不自動關閉)；路徑由 oberon 回報且已檢查格式
@@ -6259,14 +6265,15 @@ pub fn outdated(ctx: &Context) -> Option<&'static str> {
 }
 
 /// 執行中的 daemon 用的設定與現在不同 (或不明) 時停止它，由呼叫端重新啟動。
-pub fn restart_if_changed(ctx: &Context) -> Result<()> {
+/// 只換了 binary 而仍有回合在執行時延後 (daemon 仍是舊版)，回傳 `true`
+pub fn restart_if_changed(ctx: &Context) -> Result<bool> {
     if running(ctx).ok().flatten().is_none() {
-        return Ok(());
+        return Ok(false);
     }
     let recorded = std::fs::read_to_string(ctx.path(STAMP_FILE)).unwrap_or_default();
     let current = Stamp::current(ctx)?;
     let Some(reason) = current.restart_reason(&recorded) else {
-        return Ok(());
+        return Ok(false);
     };
     let turns = super::agent::live_turns(&ctx.path(crate::home::STATE));
     if defer_restart(&current, &recorded, turns) {
@@ -6274,13 +6281,14 @@ pub fn restart_if_changed(ctx: &Context) -> Result<()> {
             "[uran] warning: {reason}, but {turns} task or chat turn(s) are running, so the core daemon keeps the old \
              version; run `uran start` again when they finish (or stop them with `uran chat stop <id>`)"
         );
-        return Ok(());
+        return Ok(true);
     }
     if turns > 0 {
         eprintln!("[uran] warning: restarting the core daemon interrupts {turns} running task or chat turn(s)");
     }
     eprintln!("[uran] restarting the core daemon ({reason})");
-    stop(ctx)
+    stop(ctx)?;
+    Ok(false)
 }
 
 /// 只有 binary 換了而仍有回合 (任務、對話、Thread) 在執行時，延後重啟：重啟會中斷它們。
@@ -12302,6 +12310,43 @@ mod tests {
         let r = call_op(&s, &env, "create_mr", title(256));
         assert!(r["error"].as_str().unwrap().contains("longer than 255"), "{r}");
         assert_eq!(sent_ops(&calls, "create_mr").len(), 2);
+    }
+
+    /// create_mr 的標題 (繞過)：與描述用同一份名單清洗，核准摘要與送出的都是清洗後的；清洗後變長的、秘密照樣拒絕
+    #[test]
+    fn create_mr_titles_are_sanitized() {
+        let (_t, s) = store();
+        let id = mr_task(&s);
+        let calls = Arc::new(Mutex::new(vec![]));
+        let mut env = gitlab_env(fake_oberon(Arc::new(Mutex::new("a".repeat(40))), calls.clone()));
+        s.event(id, "main", "push feat @7").unwrap();
+        let args = |title: &str| json!({"id": id, "branch": "feat", "title": title, "description": "d"});
+        env.gitlab.approval.create_mr = "ask".into();
+        let r = call_op(&s, &env, "create_mr", args("fix `@all` g/other#12"));
+        let ap = r["result"]["pending_approval"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{r}"));
+        let summary = s.approval(ap).unwrap().unwrap().summary;
+        assert!(summary.contains("fix `＠all` g/other＃12"), "{summary}");
+        env.gitlab.approval.create_mr = "auto".into();
+        for (title, want) in [
+            ("fix @all", "fix ＠all"),
+            ("fix @\u{200b}all", "fix ＠all"),
+            ("Closes g/other#12", "Closes g/other＃12"),
+            ("Draft: @alice see #12", "Draft: @alice see #12"),
+        ] {
+            let r = call_op(&s, &env, "create_mr", args(title));
+            assert_eq!(r["ok"], true, "{r}");
+            assert_eq!(sent_ops(&calls, "create_mr").last().unwrap()["title"], want);
+        }
+        let n = sent_ops(&calls, "create_mr").len();
+        let host = crate::config::gitlab_host(&env.gitlab.url).unwrap().to_string();
+        assert!(host.contains('.'));
+        let long = format!("{}{host}", "x".repeat(255 - host.len()));
+        for bad in [long.as_str(), "key sk-ant-api03-AbCdEfGhIjKlMnOpQrSt", " \u{200b} "] {
+            assert_eq!(call_op(&s, &env, "create_mr", args(bad))["ok"], false, "{bad}");
+        }
+        assert_eq!(sent_ops(&calls, "create_mr").len(), n);
     }
 
     /// 等待核准期間有別的討論串觸發併入時，核准的留言仍回在請求當時的那一串

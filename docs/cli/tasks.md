@@ -14,7 +14,7 @@ uran task questions                        # agent 的提問 (ask_human)；--all
 uran task answer 4 "用 PostgreSQL"          # 回答提問 4 (提問的編號，不是任務的)：任務重新排隊給提問的 agent
 uran task show 3                           # 內文、結果與最近 100 筆事件
 uran task cancel 3
-uran task requeue 3                        # 失敗或取消的任務送回佇列
+uran task requeue 3 [--agent dev]          # 失敗或取消的任務送回佇列，可同時指定 Agent
 ```
 
 - **狀態**：`queued` → `claimed` → `done`／`failed`
@@ -44,7 +44,8 @@ uran task requeue 3                        # 失敗或取消的任務送回佇�
     - 取消或結束的任務不能回答
     - WebUI 任務頁也可回答
 - `requeue`：`failed`、`cancelled` 的任務回到 `queued`，同一個任務
-    - 清除 claim、指定的 Agent 與結果，舊的結果寫進事件 (`uran task show` 看得到)
+    - 清除 claim、指定的 Agent 與結果，舊的結果寫進事件 (`uran task show` 看得到)；清掉指定時印出原本是誰
+    - `--agent <名稱>`：同時指定給它，條件同 `add --agent`；已在佇列的任務要改指定時先 `cancel` 再 `requeue --agent`
     - Thread 的任務拒絕：在 WebUI 的任務頁重新開啟，或取消封存那段 Thread
     - `--mr`、`--issue` 任務還沒確認時保留指定的 Agent，重新確認範圍與信任
     - 同一個 MR／Issue 已有其他進行中的任務時拒絕

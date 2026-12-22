@@ -237,7 +237,12 @@ pub enum TaskCmd {
     /// 取消任務 (queued 或 claimed)
     Cancel { id: i64 },
     /// 失敗或取消的任務送回佇列 (同一個任務；舊的結果留在事件，見 `uran task show`)
-    Requeue { id: i64 },
+    Requeue {
+        id: i64,
+        /// 指定給這個 agent；省略時清掉原本的指定
+        #[arg(long)]
+        agent: Option<String>,
+    },
     /// 列出 agent 的提問 (`ask_human`；--all 含已回答)
     Questions {
         #[arg(long)]
@@ -1068,7 +1073,16 @@ mod tests {
         assert_eq!(
             parse(&["task", "requeue", "3"]).unwrap(),
             Command::Task {
-                cmd: TaskCmd::Requeue { id: 3 }
+                cmd: TaskCmd::Requeue { id: 3, agent: None }
+            }
+        );
+        assert_eq!(
+            parse(&["task", "requeue", "3", "--agent", "dev"]).unwrap(),
+            Command::Task {
+                cmd: TaskCmd::Requeue {
+                    id: 3,
+                    agent: Some("dev".into())
+                }
             }
         );
         assert_eq!(

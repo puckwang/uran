@@ -26,7 +26,7 @@ const SECURITY_DAYS: u16 = 7;
 /// agent repo 的比對內容與大小，整個清單最多等多久
 const REPO_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// GitLab tool → 總覽的類型；留言與連結 repo 依對象或任務的來源 (`kind`：mr、issue) 歸類
+/// GitLab tool → 總覽的類型；留言、回覆與連結 repo 依對象或任務的來源 (`kind`：mr、issue) 歸類
 fn gitlab_kind(op: &str, kind: &str) -> &'static str {
     match op {
         "push" => "push",
@@ -42,7 +42,7 @@ fn gitlab_kind(op: &str, kind: &str) -> &'static str {
         | "mr_versions"
         | "read_reports"
         | "request_related_mrs" => "mr",
-        "comment" | "comment_on" | "link_repo" => match kind {
+        "comment" | "comment_on" | "propose_reply" | "link_repo" => match kind {
             "mr" => "mr",
             "issue" => "issue",
             _ => "other",
@@ -586,6 +586,8 @@ mod tests {
         assert_eq!(gitlab_kind("link_repo", "issue"), "issue");
         assert_eq!(gitlab_kind("comment_on", "mr"), "mr");
         assert_eq!(gitlab_kind("comment_on", "issue"), "issue");
+        assert_eq!(gitlab_kind("propose_reply", "mr"), "mr");
+        assert_eq!(gitlab_kind("propose_reply", "issue"), "issue");
         assert_eq!(gitlab_kind("comment", "repo"), "other");
         assert_eq!(gitlab_kind("comment", ""), "other");
         assert_eq!(gitlab_kind("search_code", "mr"), "other");

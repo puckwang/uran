@@ -122,7 +122,7 @@ uran logs tasks -f        # 每次任務回合的開始與結束；輸出用 ura
     - 每次執行留下紀錄 (`uran logs tasks`、WebUI 稽核的「任務執行」)
 - **結束**：agent 沒有 `complete_task` 就結束時，任務標為 failed，GitLab 任務標 `agent::needs-human`
     - 逾時、停止、daemon 重啟中斷都算，不自動重跑
-    - 任務被取消、轉移或交給別人時，10 秒內停止
+    - 任務被取消、轉移、交給別人或重新開始時，10 秒內停止
 - **核准**：照常等你核准，agent 最多等 10 分鐘；還沒決定時回合結束，之後你決定了自動接續 (見[對話](../web/chats.md#回合))
 - **條款風險**：[Claude 訂閱的觸發者限制](../tasks.md#claude-訂閱的觸發者限制)：OAuth 多人時不開始 GitLab 任務；API key 多人時容器要有 key
     - `uran start`、`uran status` 在停止處理 GitLab 任務時 (警告 A、D) 印到 stderr
