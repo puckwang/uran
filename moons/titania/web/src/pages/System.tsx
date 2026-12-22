@@ -18,7 +18,13 @@ export function appliedText(r: SystemApplied | null | undefined): string {
   const applied = names(r?.applied);
   const waiting = names(r?.waiting);
   const parts = [applied.length > 0 ? `已重建 ${applied.join("、")}` : "", waiting.length > 0 ? `等 session 結束後重建 ${waiting.join("、")}` : ""].filter(Boolean);
-  return parts.length > 0 ? parts.join("；") : "已送出套用";
+  return parts.length > 0 ? parts.join("；") : failedText(r) === null ? "已送出套用" : "";
+}
+
+/** 套用時重建失敗的環境與原因；沒有時為 null */
+export function failedText(r: SystemApplied | null | undefined): string | null {
+  const list = Array.isArray(r?.failed) ? r.failed : [];
+  return list.length > 0 ? `重建失敗：${list.map((f) => `${clean(f.environment)} (${clean(f.reason)})`).join("、")}` : null;
 }
 
 /** 設定已改變、需要重建的環境容器 */
@@ -147,7 +153,12 @@ export function System() {
     const ok = await act.run(async () => {
       r = await api<SystemApplied | null>("/api/system/apply", { method: "POST", body: {} });
     });
-    if (ok) act.setNotice(appliedText(r));
+    if (ok) {
+      const failed = failedText(r);
+      const done = appliedText(r);
+      if (failed === null) act.setNotice(done);
+      else act.setError([failed, done].filter(Boolean).join("；"));
+    }
     reload();
   };
   const open = (c: ContainerStat) => {

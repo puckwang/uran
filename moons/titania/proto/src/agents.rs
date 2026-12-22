@@ -1665,6 +1665,9 @@ pub struct ForwardView {
     /// 轉送內建 PostgreSQL (`environment` 為空字串)
     #[serde(default)]
     pub db: bool,
+    /// 永久轉送還沒開始時，最近一次失敗的原因
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// `forward.ports`：Environment 容器內正在 listen 的 TCP port

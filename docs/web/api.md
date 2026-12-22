@@ -13,6 +13,7 @@
 | `GET /api/session` | 確認 session，只回帳號 |
 | `GET /api/overview` | 總覽，快取 5 秒 |
 | `GET /api/dashboard?range=` | 總覽的 widget 資料，`range` 只接受 `1h`、`24h`、`7d`，位元組完全相等 |
+| | 主機稽核讀不到時 `audit_error` 為 true，`security`、`gitlab` 為空 |
 | `GET /api/quota` | 訂閱配額：5 小時、每週的已用百分比與重置時間，百分比為 0–100 的整數 |
 | `GET /api/usage?range=` | [用量分析](screens.md#用量分析)：`range` 只接受 `1h`、`5h`、`24h`、`7d`、`30d`；趨勢、session (最多 200)、模型、tool (最多 50) |
 | `GET /api/usage/session?agent=&session=` | 一個 session 的每次 API 呼叫 (最多 5000 點，超過時取樣)、大的 tool 結果、壓縮與 subagent；`session` 為小寫 hex 與 `-` (8..=64)；只讀這個 Agent 有用量紀錄的 session，其他回 `found: false` |
@@ -38,7 +39,8 @@
 | `POST /api/environments/claude/edit/stop` | 結束 |
 | `POST /api/environments/claude/review` | 檢視後套用或捨棄：`{name, apply}` |
 | `POST /api/system/apply` | 重建設定已變更的 Environment 容器，即 `GET /api/system` 的 `outdated` |
-| | 有 session 的等結束後由 daemon 重建 |
+| | 有 session 的等結束後由 daemon 重建，失敗時每 30 秒重試 |
+| | 回 `{applied, waiting, failed}`；一個重建失敗時繼續其他的，`failed` 為 `{environment, reason}` |
 | `GET /api/tasks?status=open\|all&q=` | 任務：最新的 200 筆，新的在前；`q` 篩選標題 (必填，可為空) |
 | | [Thread 的任務](threads.md#任務) 另帶 `chat_id` (執行的 Thread)、`chat_title` (開它的對話的標題，已遮蔽)、`parent` (父任務)；`source` 為 `thread` (自訂) 或 `mr`、`issue` |
 | `POST /api/tasks` | 新增 |
@@ -85,6 +87,7 @@
 | `GET /api/auto` | 任務回合的狀態：執行中、等待中、執行紀錄、完成序列 |
 | `GET /api/mirrors` | mirror 清單 |
 | `POST /api/mirrors/delete` | 刪除沒有使用的 mirror：`{project_id}` |
+| | 有 repo 登記、workspace 的資料夾仍借用它，或 workspace 掃描不完時拒絕 |
 | `GET /api/settings/claude` | 使用者層級的 `CLAUDE.md`、`settings.json` |
 | | `statusline`：status line 腳本 |
 | | `items`：加入的 Skill、Rule、Plugin 等 |
@@ -100,7 +103,7 @@
 | `POST /api/settings/claude/marketplaces/remove` | 移除登錄：`{name}` |
 | `POST /api/settings/claude/marketplaces/browse` | 取得 `marketplace.json`，列出 plugin 與狀態：`{name}` |
 | `GET /api/forwards` | 執行中的轉送 |
-| | 永久轉送尚未開始時 `active` 為 false |
+| | 永久轉送尚未開始時 `active` 為 false，`error` 為最近一次失敗的原因 |
 | `GET /api/forwards/ports` | Environment 容器內 listen 的 port |
 | `POST /api/forwards/start` | 開始：`{environment, port, minutes, permanent, host_port?}` |
 | | `port` 為容器內的 port；`host_port` 為主機的 port，省略時同 `port`；永久轉送不能指定不同的 `host_port` |

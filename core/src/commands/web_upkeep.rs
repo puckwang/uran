@@ -276,6 +276,22 @@ pub(super) fn mirrors_delete(ctx: &Context, actor: &Username, a: &MirrorDelete) 
             users.len()
         ));
     }
+    // 登記移除後資料夾可能還在：仍以 alternates 借用這個 mirror 的 repo，刪除後會讀不到物件 (看不完時不刪)
+    let cfg = load_cfg(ctx)?;
+    let workspace = super::agent::workspace_path(&cfg).map_err(internal)?;
+    match alternates_in_use(&workspace) {
+        None => {
+            return Err(format!(
+                "mirror {id} was not deleted: the workspace could not be scanned completely, so a repository that still uses it may exist"
+            ));
+        }
+        Some(used) if used.contains(&id) => {
+            return Err(format!(
+                "mirror {id} is still used by a repository folder in the workspace (its registration was removed); delete the folder first"
+            ));
+        }
+        Some(_) => {}
+    }
     let link = super::web_gitlab::link(ctx)?;
     audit_first(ctx, "mirror", Some(actor), json!({"op": "delete", "project_id": id}))?;
     let out = link
@@ -842,10 +858,22 @@ mod tests {
         assert!(err(&r).contains("too many"), "{r}");
     }
 
-    /// mirror 的刪除：有任何 agent 登記這個專案的 repo 時拒絕 (不呼叫 oberon、不寫稽核)；GitLab 未啟用時拒絕
+    /// mirror 的刪除：有任何 agent 登記這個專案的 repo，或 workspace 裡還有借用它的資料夾 (看不完也算) 時拒絕
+    /// (不呼叫 oberon、不寫稽核)；GitLab 未啟用時拒絕
     #[test]
     fn mirrors_in_use_are_never_deleted() {
-        let (_t, c) = ctx();
+        let (t, c) = ctx();
+        let ws = t.path().join("ws");
+        let mut cfg = c.cfg.clone();
+        cfg.workspace = Some(ws.to_string_lossy().into_owned());
+        cfg.save(&c.home).unwrap();
+        let e = err(&call(&c, "mirrors.delete", json!({"project_id": 9})));
+        assert!(e.contains("could not be scanned"), "{e}");
+        let info = ws.join("main/gitlab/g/q/-/repo/.git/objects/info");
+        std::fs::create_dir_all(&info).unwrap();
+        std::fs::write(info.join("alternates"), "/mirrors/9.git/objects\n").unwrap();
+        let e = err(&call(&c, "mirrors.delete", json!({"project_id": 9})));
+        assert!(e.contains("still used by a repository folder"), "{e}");
         let s = Store::open(&c.home).unwrap();
         s.register_repo("other", "gitlab/g/p/-/repo", 7, "g/p").unwrap();
         let e = err(&call(&c, "mirrors.delete", json!({"project_id": 7})));

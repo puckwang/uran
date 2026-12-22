@@ -73,7 +73,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | | | 超過門檻時標示，預設提醒 70%、警示 85% |
 | 任務 | 顯示 | 完成、失敗、待核准的數量與趨勢 |
 | | | 待核准可核准、拒絕，高風險的先確認 |
-| 安全事件 | 顯示 | 主機稽核最近 7 天的讀取誘餌、誘餌監看失敗、登入失敗 (含超過每分鐘上限)、秘密掃描 |
+| 安全事件 | 顯示 | 主機稽核最近 7 天的讀取誘餌、誘餌監看失敗、登入失敗 (含超過每分鐘上限)、秘密掃描；讀不到稽核時顯示「讀不到稽核紀錄」 |
 | | | 以及 WebUI 登入失敗、秘密掃描擋下的 GitLab 操作 |
 | Agent | 顯示 | 每個 Agent 的狀態、模型、任務、用量、活動 |
 | Repo | 顯示 | GitLab mirror 與 agent 登記的 repo 的大小、最後更新 |
@@ -339,7 +339,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 等待確認的設定遷移在待處理 (鈴鐺) 套用。確認對話框列出放寬的項目。
 - WebUI：登出其他 session (完成後顯示登出幾個)，看最近 30 天的最新 20 筆登入紀錄。除了 `web.idle_minutes`、`web.max_hours`、`web.chat_minutes` 都唯讀，密碼只顯示最後變更時間。
 - 權限：每個 GitLab 操作一列 (接手未指派的任務在任務佇列)，選允許、詢問、拒絕，見 [GitLab 設定](../gitlab/configuration.md)。放寬時確認，稽核記 `loosening`。
-- 維護：每個 mirror 的專案、大小、最後 fetch 時間、使用的 repo 數。沒有 repo 使用的可刪除 (先確認)；10 分鐘內 fetch 過的不能刪。大小一次最多走訪 200,000 個項目、2 秒，超過時是下限；最後 fetch 時間沒變時沿用 10 分鐘內算過的值。
+- 維護：每個 mirror 的專案、大小、最後 fetch 時間、使用的 repo 數。沒有 repo 使用的可刪除 (先確認)，登記已移除但資料夾還在的 repo 也算使用；10 分鐘內 fetch 過的不能刪。大小一次最多走訪 200,000 個項目、2 秒，超過時是下限；最後 fetch 時間沒變時沿用 10 分鐘內算過的值。
 - 版本：唯讀，uran 與 agent 容器內的 Claude Code、Playwright、Chromium。agent image 超過 `agent.image_max_age_days` 時標「建議重建」，旁邊是重建指令 `uran start --rebuild` 與複製鈕。
 
 Claude 分頁：使用者層級 `CLAUDE.md`、`settings.json`、status line 腳本的預覽與編輯，以及 Skill、Rule、Plugin 與 Marketplace。下次 `uran start` 生效。
@@ -376,7 +376,7 @@ Claude 分頁：使用者層級 `CLAUDE.md`、`settings.json`、status line 腳�
 - 整台的 RAM、Swap、CPU 從執行中的 agent 容器讀取：default 優先，沒在執行時用其他 Environment 的容器。
 - Agent 的 RAM 以所在 Environment 容器的上限為 100%。
 - 點服務名稱看 log，100、500、1000 行。
-- 有設定已變更的 Environment 容器時列在上方，按「套用」重建。有 session 的等 session 結束後重建。
+- 有設定已變更的 Environment 容器時列在上方，按「套用」重建。有 session 的等 session 結束後重建；失敗的列出原因，不影響其他的。
 
 ## 共用元件、顯示與操作
 

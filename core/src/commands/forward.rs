@@ -151,7 +151,11 @@ pub fn serve_counted(
 ) {
     std::thread::scope(|scope| {
         for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
+            // 接不了 (例如檔案描述符用完)：等一下再試，不空轉
+            let Ok(stream) = stream else {
+                std::thread::sleep(CLOSE_POLL);
+                continue;
+            };
             if active.fetch_add(1, Ordering::SeqCst) >= max {
                 active.fetch_sub(1, Ordering::SeqCst);
                 let _ = stream.shutdown(Shutdown::Both);

@@ -153,6 +153,9 @@ function ListBar({ q, setQ, label, count, total, error, children }: { q: string;
   );
 }
 
+/** 主機稽核讀不到時，取代「沒有事件」 */
+const AUDIT_UNREADABLE = "讀不到稽核紀錄";
+
 /** 清單沒有列時的一列：有資料但篩選後沒有為「沒有符合的項目」 */
 function EmptyRow({ cols, total, none }: { cols: number; total: number; none: string }) {
   return (
@@ -829,7 +832,7 @@ export function SecurityBody({ s, full }: { s: Shared; full: boolean }) {
                 </tr>
               );
             })}
-            {s.dash && rows.length === 0 && <EmptyRow cols={4} total={all.length} none="最近 7 天沒有安全事件" />}
+            {s.dash && rows.length === 0 && <EmptyRow cols={4} total={all.length} none={s.dash.audit_error ? AUDIT_UNREADABLE : "最近 7 天沒有安全事件"} />}
           </tbody>
         </table>
       </div>
@@ -1362,7 +1365,7 @@ export function GitlabBody({ s, full }: { s: Shared; full: boolean }) {
                 </td>
               </tr>
             ))}
-            {s.dash && rows.length === 0 && <EmptyRow cols={5} total={all.length} none={`${RANGE_LABEL[s.range]}內沒有 GitLab 操作`} />}
+            {s.dash && rows.length === 0 && <EmptyRow cols={5} total={all.length} none={s.dash.audit_error ? AUDIT_UNREADABLE : `${RANGE_LABEL[s.range]}內沒有 GitLab 操作`} />}
           </tbody>
         </table>
       </div>
@@ -1816,7 +1819,7 @@ export function ForwardBody({ s }: { s: Shared }) {
                 </span>
               </>
             )}
-            {!x.active && <Tip text="沒有在轉送：容器沒在執行或 port 被占用 (每 30 秒重試)" />}
+            {!x.active && <Tip text={x.error ? `沒有在轉送：${clean(x.error)} (每 30 秒重試)` : "沒有在轉送：容器沒在執行或 port 被占用 (每 30 秒重試)"} />}
             <span className="sp" />
             <span className="dim" title={x.until_ms === null ? undefined : formatMs(x.until_ms)}>
               {x.permanent ? "永久" : x.until_ms === null ? "" : `剩 ${formatDuration(Math.max(0, (x.until_ms - now) / 1000))}`}

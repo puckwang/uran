@@ -425,7 +425,7 @@ fn collect_system(ctx: &Context, mask: &Masker) -> SystemView {
         ws_disk_used: ws_disk.map(|d| d.1),
         mem_available,
         host_cpu_x10: stat.zip(cpus).and_then(|((a, b), n)| host_cpu_x10(&a, &b, n)),
-        outdated: super::services::outdated_environments(ctx),
+        outdated: super::services::outdated_environments(ctx).unwrap_or_default(),
     }
 }
 

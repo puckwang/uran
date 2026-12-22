@@ -210,6 +210,9 @@ pub struct DashboardView {
     pub decoys: Option<Vec<DecoyLockView>>,
     pub agent_meta: Vec<AgentMeta>,
     pub env_ips: Vec<EnvIp>,
+    /// 主機稽核讀不到：`security`、`gitlab` 為空不代表沒有事件
+    #[serde(default)]
+    pub audit_error: bool,
     /// 新到舊，最多 100 筆
     pub security: Vec<SecurityEvent>,
     /// 範圍內，新到舊，最多 200 筆

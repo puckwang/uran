@@ -40,6 +40,7 @@
 - `uran env claude <名稱> review` 顯示與現況的差異和有風險的變更；改到 hook、權限等時 `--apply` 要加 `--yes`
 - `uran env set` 說明何時生效；Environment 不能改名或刪除時列出要執行的指令
 - `uran claude update` 在來源沒有變更時直接結束，不再要求確認
+- WebUI 的永久轉送還沒開始時顯示原因 (例如主機 port 被其他程式占用)，`daemon.log` 不再每 30 秒重複記錄
 
 ### Fixed
 - 任務與事件累積很多後，每 30 秒的 GitLab 通知檢查、WebUI 的鈴鐺與近期事件、push 不再愈來愈慢；讀核准清單不再等其他寫入 (`database is locked`)
@@ -293,6 +294,11 @@
 - 對話排入的訊息開始不了時，原文留在對話中，不再遺失
 - `uran agent --edit-claude` 沒有套用成功時保留修改後的複本，不再刪除
 - 「讓 Agent 修改 Claude 設定」的狀態檔讀不到時不再被覆寫而遺失其他 Environment 的提案
+- 系統頁「套用」：等待中的環境不再因一次查詢失敗而被忘記；一個環境重建失敗時繼續其他的，並說明哪個失敗
+- WebUI 不能刪除 workspace 裡仍有 repo 資料夾借用的 mirror (登記已移除也算)，以前刪除後該 repo 損壞
+- 總覽的安全事件與 GitLab 操作在讀不到稽核時標示出來，不再顯示為沒有事件
+- 主機停用 IPv6 時，環境頁看得到 listen 的 port
+- `uran forward` 與 WebUI 在檔案描述符用完時不再占滿一個 CPU
 
 ## [0.5.0] - 2026-12-22
 
