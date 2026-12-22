@@ -60,3 +60,25 @@ test("新增任務：有內容時關閉先問；送出中關閉後失敗顯示�
   await expect(dlg.getByLabel("標題")).toHaveValue("");
   await expect(dlg.locator(".dialog-b").getByRole("alert")).toHaveCount(0);
 });
+
+test("詢問放棄的對話框關閉後馬上再按 Esc：仍然會再問 (前一次的 close 事件晚到)", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/tasks");
+  await page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "新增", exact: true }).click();
+  await page.getByRole("dialog", { name: "新增任務" }).getByLabel("內容").fill("一段說明");
+  await page.keyboard.press("Escape");
+  const discard = page.getByRole("button", { name: "放棄修改" });
+  await expect(discard).toBeVisible();
+  // close 事件是排入的 task：在同一個 task 內取消再觸發 cancel，讓第二次開啟一定早於它
+  await page.evaluate(async () => {
+    const [form, ask] = [...document.querySelectorAll<HTMLDialogElement>("dialog[open]")];
+    [...ask!.querySelectorAll("button")].find((b) => b.textContent === "取消")!.click();
+    for (let i = 0; i < 20 && ask!.open; i++) await Promise.resolve();
+    if (ask!.open) throw new Error("the first prompt did not close");
+    form!.dispatchEvent(new Event("cancel", { cancelable: true }));
+  });
+  await page.evaluate(() => new Promise((ok) => setTimeout(ok, 100)));
+  await expect(discard).toBeVisible();
+  await discard.click();
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+});

@@ -65,6 +65,7 @@
 - `uran config set` 對 `db`、`network`、`package` 等鍵說明該用的指令；`uran config get` 對打錯的鍵回 unknown key
 
 ### Fixed
+- WebUI 的對話框在詢問放棄後馬上再按 Esc，偶爾沒有再問
 - `engine = auto` 時沿用上次啟動的容器引擎，不再因 Podman 後來啟動而在另一個引擎多啟動一份服務；引擎改變時重啟 daemon
 - 升級後的 `uran start`、`uran agent` 不再中斷執行中的 WebUI 對話與 Thread；設定改變而必須中斷時列出回合數
 - WebUI 沒有啟動 (沒有密碼、憑證或 port 被占用) 時 `uran start` 警告原因，修好後再執行就會重試

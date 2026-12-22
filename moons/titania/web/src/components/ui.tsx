@@ -861,8 +861,8 @@ export function Dialog({ open, title, onClose, children, wide = false, full = fa
         onClose();
       }}
       onClose={() => {
-        // open 改為 false 而關閉的，上面已處理
-        if (!open) return;
+        // open 改為 false 而關閉的，上面已處理。close 事件是非同步的：關閉後馬上又開啟時，事件到的時候對話框已重新開啟，不當成瀏覽器關閉
+        if (!open || ref.current?.open) return;
         if (ref.current) placeToasts(ref.current);
         onClose();
         restore();
