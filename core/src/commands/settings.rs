@@ -1,7 +1,7 @@
 //! `uran secret`、`uran config`、`uran db`：只經子指令修改設定。
 //! 放寬安全設定需 `--yes`；所有變更寫入主機稽核 (`state/audit/`)，不記錄秘密的值。
 
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{IsTerminal, Write};
 
 use serde_json::json;
 
@@ -135,23 +135,39 @@ fn db_notice(name: &str) -> Option<String> {
     ))
 }
 
-/// 從 stdin 讀值；終端機時關閉回顯 (`stty -echo`)。值不可放在參數 (會留在 shell history 與 `ps`)。
+/// 從 stdin 讀值；終端機時關閉回顯與行模式 (`stty -echo -icanon`：macOS 的行模式一行最多 1024 bytes，貼上更長的 token
+/// 時後面的字與 Enter 都進不來)。值不可放在參數 (會留在 shell history 與 `ps`)。
 pub(super) fn read_value(name: &str) -> Result<String> {
     if !std::io::stdin().is_terminal() {
         return secrets::read_stdin();
     }
     // 先關閉回顯再顯示提示：看到提示後輸入的字一定不會回顯
-    let echo_off = process::succeeds_on_terminal(std::process::Command::new("stty").arg("-echo"));
+    let stty = |args: &[&str]| process::succeeds_on_terminal(std::process::Command::new("stty").args(args));
+    let echo_off = stty(&["-echo", "-icanon", "min", "1", "time", "0"]) || stty(&["-echo"]);
     eprint!("{name}: ");
     let _ = std::io::stderr().flush();
-    let mut line = String::new();
-    let res = std::io::stdin().lock().read_line(&mut line);
+    let line = read_typed_line(std::io::stdin().lock());
     if echo_off {
-        process::succeeds_on_terminal(std::process::Command::new("stty").arg("echo"));
+        stty(&["echo", "icanon"]);
     }
     eprintln!();
-    res.map_err(|e| Error::io("stdin", e))?;
+    let line = String::from_utf8(line.map_err(|e| Error::io("stdin", e))?)
+        .map_err(|_| Error::new("the value must be UTF-8 text"))?;
     secrets::validate(&line)
+}
+
+/// 讀到 Enter 或 Ctrl-D 為止；沒有行模式時自己處理 Backspace (一個字元) 與 Ctrl-U (整行)
+fn read_typed_line(input: impl std::io::BufRead) -> std::io::Result<Vec<u8>> {
+    let mut line = Vec::new();
+    for b in input.bytes() {
+        match b? {
+            b'\n' | b'\r' | 0x04 => break,
+            0x08 | 0x7f => while line.pop().is_some_and(|c: u8| c & 0xc0 == 0x80) {},
+            0x15 => line.clear(),
+            c => line.push(c),
+        }
+    }
+    Ok(line)
 }
 
 /// 可設定的鍵；網路、套件、db、秘密各有自己的指令。
@@ -709,10 +725,39 @@ fn get_path<'a>(table: &'a toml::Table, key: &str) -> Option<&'a toml::Value> {
     Some(v)
 }
 
+/// `uran config get` 列出、但由其他指令管理的設定：該用的指令
+fn other_command(key: &str) -> Option<&'static str> {
+    Some(match key.split('.').next()? {
+        "db" => "`uran db enable` or `uran db disable`",
+        "network" | "network_paused" => "`uran network allow|remove|pause|resume`",
+        "package" => "`uran package allow|remove` or `uran package upstream`",
+        "permissions" => "`uran permission set|unset`",
+        "agents" => "`uran agent <name> --model|--modes|…` or the WebUI",
+        "environments" => "`uran env add|set|remove`",
+        _ => return None,
+    })
+}
+
+/// `uran config get <key>` 沒有值時：認得的鍵 (含一整段，例如 `gitlab.mr`) 為未設定，否則是打錯
+fn no_value(key: &str) -> Error {
+    let section = format!("{key}.");
+    if key == "gitlab.since"
+        || other_command(key).is_some()
+        || KEYS.iter().any(|k| *k == key || k.starts_with(&section))
+    {
+        Error::new(format!("{key} is not set"))
+    } else {
+        Error::new(format!("unknown key {key:?}; see `uran config get`"))
+    }
+}
+
 /// 設定一個鍵 (`raw` 為 `None` 時恢復預設值)：格式檢查後回傳新設定 (呼叫端存檔)。
 pub fn apply_set(cfg: &Config, key: &str, raw: Option<&str>) -> Result<Config> {
     if !KEYS.contains(&key) {
-        return Err(Error::new(format!("unknown key {key:?}; see `uran config get`")));
+        return Err(match other_command(key) {
+            Some(cmd) => Error::new(format!("{key} is not set with `uran config`; use {cmd}")),
+            None => Error::new(format!("unknown key {key:?}; see `uran config get`")),
+        });
     }
     if raw.is_some_and(|r| r.chars().any(char::is_control)) {
         return Err(Error::new("value must not contain control characters"));
@@ -762,7 +807,7 @@ pub fn config(ctx: &mut Context, cmd: ConfigCmd) -> Result<()> {
                 None => print!("{}", toml::to_string(&table).map_err(|e| Error::new(e.to_string()))?),
                 Some(k) => match get_path(&table, &k) {
                     Some(v) => println!("{v}"),
-                    None => return Err(Error::new(format!("{k} is not set"))),
+                    None => return Err(no_value(&k)),
                 },
             }
             Ok(())
@@ -1025,6 +1070,43 @@ pub fn connection_url(password: &str, port: u16) -> String {
 mod tests {
     use super::*;
     use crate::config::ProjectRef;
+
+    /// 沒有行模式的輸入：超過 1024 bytes 也完整；Enter、Ctrl-D 結束，Backspace 與 Ctrl-U 照常
+    #[test]
+    fn typed_values_can_be_long_and_edited() {
+        let read = |s: &str| String::from_utf8(super::read_typed_line(s.as_bytes()).unwrap()).unwrap();
+        let long = "x".repeat(4000);
+        assert_eq!(read(&format!("{long}\nrest")), long);
+        assert_eq!(read("abc\r"), "abc");
+        assert_eq!(read("abc\u{4}def"), "abc");
+        assert_eq!(read("ab界\u{7f}\u{8}c\n"), "ac");
+        assert_eq!(read("\u{7f}old\u{15}new\n"), "new");
+        assert_eq!(read("no newline"), "no newline");
+    }
+
+    /// `config get` 列出、但由其他指令管理的鍵說明該用哪個指令；`config get` 打錯的鍵與未設定的鍵分開
+    #[test]
+    fn unknown_keys_point_to_the_right_command() {
+        let cfg = Config::default();
+        for (key, cmd) in [
+            ("db.enabled", "uran db enable"),
+            ("network", "uran network allow"),
+            ("package.npm", "uran package allow"),
+            ("agents.main.model", "uran agent <name>"),
+        ] {
+            let e = super::apply_set(&cfg, key, Some("true")).unwrap_err().0;
+            assert!(e.contains(cmd), "{key}: {e}");
+            assert!(super::no_value(key).0.contains("is not set"), "{key}");
+        }
+        let e = super::apply_set(&cfg, "agnt.memory", Some("8g")).unwrap_err().0;
+        assert!(e.contains("unknown key"), "{e}");
+        for key in ["agnt.memory", "agent.memry", "gitlab.m", ""] {
+            assert!(super::no_value(key).0.contains("unknown key"), "{key}");
+        }
+        for key in ["workspace", "gitlab.mr", "gitlab.bot_username"] {
+            assert!(super::no_value(key).0.contains("is not set"), "{key}");
+        }
+    }
 
     /// 確認訊息說的是實際放寬的東西：與 GitLab 無關的不說成放寬 GitLab connector
     #[test]

@@ -58,8 +58,19 @@
 - WebUI 的 GitLab「變更」分頁用整個面板的寬度；Issue 設為機密後關閉面板並通知
 - WebUI 已處理的核准顯示摘要，可展開全文；等你回答的 Thread 排最前並標「等你」；稽核的事件可用中文名稱篩選
 - WebUI 的待處理 (鈴鐺) 列出 24 小時內未讀的重要通知，例如 push 含秘密、批次分派暫停
+- `uran agent` 省略名稱時，沒有 `main` 而有 `default` 就用 `default`，不再另外建立 `main`
+- `uran status` 顯示 WebUI 的網址或沒有啟動的原因、待核准的數量，並標示 daemon 需要再執行 `uran start`；沒有啟用 GitLab 時也列出等你回答的提問
+- `uran config set` 對 `db`、`network`、`package` 等鍵說明該用的指令；`uran config get` 對打錯的鍵回 unknown key
 
 ### Fixed
+- `engine = auto` 時沿用上次啟動的容器引擎，不再因 Podman 後來啟動而在另一個引擎多啟動一份服務；引擎改變時重啟 daemon
+- 升級後的 `uran start`、`uran agent` 不再中斷執行中的 WebUI 對話與 Thread；設定改變而必須中斷時列出回合數
+- WebUI 沒有啟動 (沒有密碼、憑證或 port 被占用) 時 `uran start` 警告原因，修好後再執行就會重試
+- 任務送回佇列時清掉指定的 Agent：「交給其他 Agent」不再因任務仍指定給原本的 Agent 而失敗
+- 在終端機把 `uran agent` 的輸出導到檔案或 pipe 時不再混入 stderr 與 CRLF
+- macOS 終端機貼上超過 1024 bytes 的秘密時不再卡住
+- `uran status` 提示的 `--modes` 保留 Agent 現有的模式，照做不再關掉指揮
+- WebUI 加入暫停中的網域時說明已暫停，不再說已經允許
 - GitLab 的留言、MR 標題與描述也拒絕 push 會擋的 key 形狀 (`glpat-`、`ghp_`、`AKIA`、私鑰等)，以前只有 `sk-ant-`；`gitlab.push_key_shapes = notify` 時一樣拒絕
 - WebUI 對話：Agent 用 subagent 或並行呼叫 tool 時，結果不再接到別的呼叫；subagent 的文字不再當成 Agent 的回覆
 - `uran agent <新名稱>` 帶不合格的值時不再留下新建立的 Agent

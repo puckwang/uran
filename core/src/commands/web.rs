@@ -404,39 +404,73 @@ fn check_label(ctx: &Context) -> Result<()> {
     }
 }
 
+/// daemon 啟動 WebUI 的結果 (`{pid, error}`)：`uran start`、`uran status` 讀取 ([`failure`])
+const REPORT_FILE: &str = "state/web.json";
+
+fn report(ctx: &Context, result: std::result::Result<(), &str>) {
+    let v = json!({"pid": std::process::id(), "error": result.err()});
+    if let Err(e) = crate::home::write_atomic(&ctx.path(REPORT_FILE), v.to_string().as_bytes()) {
+        dlog!("web: {}", crate::sanitize::terminal_safe(&e.0));
+    }
+}
+
+/// 執行中的 daemon (`pid`) 的 WebUI：`None` 為還沒回報 (或是之前的 daemon 寫的)，`Some(None)` 為已在監聽，
+/// `Some(Some(原因))` 為沒有啟動
+pub fn failure(ctx: &Context, pid: u32) -> Option<Option<String>> {
+    let text = std::fs::read_to_string(ctx.path(REPORT_FILE)).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    (v["pid"].as_u64() == Some(u64::from(pid))).then(|| {
+        v["error"].as_str().map(|why| {
+            let why = why.strip_prefix("the WebUI is not started: ").unwrap_or(why);
+            crate::sanitize::terminal_safe(why)
+        })
+    })
+}
+
+/// `uran status` 的 WebUI 一行；停用時為 `None`
+pub fn status_line(ctx: &Context, daemon: Option<u32>) -> Option<String> {
+    if !ctx.cfg.web.enabled {
+        return None;
+    }
+    let Some(pid) = daemon else {
+        return Some("webui: not running (uran start)".into());
+    };
+    Some(match failure(ctx, pid) {
+        Some(None) => format!("webui: {}", url(&ctx.cfg.web.hostname, ctx.cfg.web.port)),
+        Some(Some(why)) => format!("webui: NOT running: {why}; fix it and run `uran start`"),
+        None => "webui: no report from the core daemon (see `uran logs daemon`)".into(),
+    })
+}
+
 /// daemon 的 WebUI：轉送與控制通道 (不返回)。前置條件不符或 port 綁不到時記錄原因後返回。
 pub fn serve_daemon(ctx: &Context, secrets: &[String]) {
-    let web = match prepare(ctx) {
-        Ok(Some(w)) => w,
-        Ok(None) => return,
-        Err(why) => {
-            dlog!("{why}");
-            return;
-        }
-    };
-    let listeners = match listen(web.port) {
-        Ok(l) => l,
-        Err(e) => {
-            dlog!(
+    let started = prepare(ctx).and_then(|web| {
+        let Some(web) = web else { return Ok(None) };
+        let listeners = listen(web.port).map_err(|e| {
+            format!(
                 "the WebUI is not started: cannot listen on 127.0.0.1 and [::1] port {} ({e}); \
                  free the port or change web.port",
                 web.port
-            );
+            )
+        })?;
+        let engine = ctx.engine().map_err(|e| format!("the WebUI is not started: {}", e.0))?;
+        Ok(Some((web, listeners, engine)))
+    });
+    let (web, listeners, engine) = match started {
+        Ok(Some(s)) => s,
+        Ok(None) => return,
+        Err(why) => {
+            dlog!("{why}");
+            report(ctx, Err(&why));
             return;
         }
     };
+    report(ctx, Ok(()));
     dlog!(
         "WebUI listening on 127.0.0.1 and [::1] port {} ({})",
         web.port,
         url(web.hostname.as_str(), web.port)
     );
-    let engine = match ctx.engine() {
-        Ok(e) => e,
-        Err(e) => {
-            dlog!("the WebUI is not started: {}", e.0);
-            return;
-        }
-    };
     let checked: Mutex<Option<Instant>> = Mutex::new(None);
     let label_ok = || {
         let mut last = checked.lock().unwrap_or_else(|e| e.into_inner());
@@ -1192,26 +1226,28 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 actor,
                 Service::Egress,
                 json!({"key": "network", "op": "allow", "value": domain, "loosening": true}),
-                |cfg| {
-                    let mut list = assets::effective_allowlist(cfg);
-                    if list.contains(&domain) {
-                        return Err(format!("{domain} is already allowed"));
-                    }
-                    list.push(domain.clone());
-                    cfg.network = Some(list);
-                    Ok(())
+                |cfg| match super::policy::allow_domain(cfg, &domain)? {
+                    true => Ok(()),
+                    false => Err(format!("{domain} is already allowed")),
                 },
             )
         }
         Op::NetworkRemove(a) => {
             let domain = a.domain.clone();
+            let mut covered_by = None;
             change_settings(
                 ctx,
                 actor,
                 Service::Egress,
                 json!({"key": "network", "op": "remove", "value": domain}),
-                |cfg| super::policy::remove_domain(cfg, &domain),
-            )
+                |cfg| {
+                    super::policy::remove_domain(cfg, &domain)?;
+                    covered_by = super::policy::covered_by(cfg, &domain);
+                    Ok(())
+                },
+            )?;
+            // 仍被哪個萬用項目允許 (agent 還連得到)
+            to_value(uran_web_proto::wire::NetworkRemoved { covered_by })
         }
         // 暫停是收緊；恢復是放寬 (WebUI 先確認，稽核記 loosening)
         Op::NetworkPause(a) => {
@@ -4783,6 +4819,83 @@ mod tests {
         assert_eq!(save(Some("v1\n")), "v1\n");
         crate::claude::write_environment_memory(&c.home, "web", "v2\n").unwrap();
         assert_eq!(save(None), "v2\n");
+    }
+
+    /// `create`：同名的 Environment (含 `default`) 已存在時拒絕，設定與 CLAUDE.md 都不動；省略時照常覆寫
+    #[test]
+    fn creating_an_environment_never_overwrites_one() {
+        let (_t, c) = ctx();
+        let save = |name: &str, create: Option<bool>, domains: Value, memory: &str| {
+            let mut a = json!({"name": name, "domains_mode": "append", "domains": domains, "packages_mode": "inherit",
+                "npm": [], "nuget": [], "pypi": [], "package_requests": "approve", "lifecycle": "idle", "idle_minutes": 30,
+                "memory": memory});
+            if let Some(create) = create {
+                a["create"] = json!(create);
+            }
+            call(
+                &c,
+                &json!({"id": 1, "op": "environments.save", "actor": "uran", "args": a}).to_string(),
+            )
+        };
+        assert_eq!(save("web", Some(true), json!(["a.example.com"]), "# web\n")["ok"], true);
+        let before = std::fs::read_to_string(c.home.path("settings.toml")).unwrap();
+        for name in ["web", "default"] {
+            assert_eq!(save(name, Some(true), json!([]), "")["error"], "name: already exists");
+        }
+        assert_eq!(std::fs::read_to_string(c.home.path("settings.toml")).unwrap(), before);
+        let memory = || crate::claude::read_environment_memory(&c.home, "web").unwrap();
+        assert_eq!(memory(), "# web\n");
+        for create in [None, Some(false)] {
+            assert_eq!(save("web", create, json!([]), "v2\n")["ok"], true);
+        }
+        assert_eq!(memory(), "v2\n");
+    }
+
+    /// 加入暫停中的網域：說明已暫停 (不說已經允許)；移除仍被萬用項目涵蓋的網域：回覆是哪一筆
+    #[test]
+    fn network_replies_say_when_a_domain_is_paused_or_still_allowed() {
+        let (_t, c) = ctx();
+        let op = |name: &str, args: Value| {
+            call(
+                &c,
+                &json!({"id": 1, "op": name, "actor": "uran", "args": args}).to_string(),
+            )
+        };
+        let allow = |d: &str, sub: bool| op("network.allow", json!({"domain": d, "include_subdomains": sub}));
+        assert_eq!(allow("github.com", false)["ok"], true);
+        let e = allow("github.com", false);
+        assert_eq!(e["error"], "github.com is already allowed");
+        op("network.pause", json!({"domain": "github.com", "paused": true}));
+        let e = allow("github.com", false);
+        assert!(e["error"].as_str().unwrap().contains("is paused; resume it"), "{e}");
+        let remove = |d: &str| op("network.remove", json!({"domain": d}))["result"].clone();
+        assert_eq!(remove("github.com"), json!({}));
+        assert_eq!(allow("api.example.com", false)["ok"], true);
+        assert_eq!(allow("example.com", true)["ok"], true);
+        assert_eq!(remove("api.example.com"), json!({"covered_by": ".example.com"}));
+        assert_eq!(remove(".example.com"), json!({}));
+    }
+
+    /// WebUI 沒有啟動的原因寫進狀態檔，`uran status` 與 `uran start` 看得到；之前的 daemon 寫的不算
+    #[test]
+    fn a_webui_that_does_not_start_is_reported() {
+        let (_t, mut c) = ctx();
+        let pid = std::process::id();
+        c.cfg.web.enabled = false;
+        serve_daemon(&c, &[]);
+        assert_eq!((failure(&c, pid), status_line(&c, Some(pid))), (None, None), "disabled");
+        c.cfg.web.enabled = true;
+        assert!(status_line(&c, Some(pid)).unwrap().contains("no report"));
+        assert!(!crate::secrets::is_set(&c.home, PASSWORD_SECRET).unwrap());
+        serve_daemon(&c, &[]);
+        let line = status_line(&c, Some(pid)).unwrap();
+        assert!(line.starts_with("webui: NOT running: no password is set"), "{line}");
+        assert_eq!(failure(&c, pid + 1), None, "written by another daemon");
+        assert_eq!(status_line(&c, None).unwrap(), "webui: not running (uran start)");
+        report(&c, Ok(()));
+        assert_eq!(failure(&c, pid), Some(None));
+        let line = status_line(&c, Some(pid)).unwrap();
+        assert!(line.starts_with("webui: https://"), "{line}");
     }
 
     /// 刪除 Agent：持有任務、指定給它的任務、Auto 開啟時拒絕；刪除設定、分派順序與 Tool 權限，workspace 不動

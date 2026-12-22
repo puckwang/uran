@@ -16,7 +16,8 @@
 
 - **執行位置**：只在主機
 - **資料目錄**：`~/.uran`，`URAN_HOME` 可改
-- **容器引擎**：自動偵測，Podman 優先
+- **容器引擎**：自動偵測，Podman 優先；啟動過服務後沿用同一個引擎，直到 `uran down` (不因另一個引擎後來啟動而換)
+    - 沿用的引擎不能用時改用另一個；它還有 uran 的容器時拒絕啟動，沒有回應時只警告並附上清除的指令
     - 只選 `<engine> info` 成功、`<engine> compose version` 為 Docker Compose 的
     - 都不能用時說明原因
     - `uran config set engine podman|docker` 指定後不改用另一個
@@ -65,6 +66,7 @@
     - 沒有設定的名稱自動建立 Agent
     - 稽核 `agents` `set`
 - `uran agent <名稱> --modes <模式,…>`：設定 Agent 的[工作模式](../web/modes.md) ([`modes`](../configuration.md#agents名稱))：`chat`、`coordinate`、`tasks`
+    - 取代整個清單：要列出想保留的模式，例如已開指揮時加開任務佇列為 `--modes coordinate,tasks`
     - `chat` 一律開，可寫可不寫；`--modes chat` 為只有對話
     - 稽核 `agents` `set`，開了新的模式時記 `loosening`
 - `uran agent <名稱> --coordinate <Agent,…|*>`：設定開了指揮時可指揮的其他 Agent ([`coordinates`](../configuration.md#agents名稱))
@@ -97,9 +99,11 @@
     - 有設定時：`agent.apt_packages`、`agent.lsp`
     - npm 冷卻期
     - 使用者層級 Claude 設定的位置與掛載檢查：`mounted read-only` 或 `WARNING: …`
-    - core daemon 是否執行
+    - core daemon 是否執行；binary、設定或容器引擎在它啟動後改變時標示要再執行 `uran start`
+    - 啟用時：WebUI 的網址，或沒有啟動的原因 (`uran start` 也會警告)
+    - 等你回答的提問、待核准的數量 (不論 GitLab 是否啟用)
     - 啟用時：GitLab 輪詢狀態
-- `uran task add <標題> [--body-file 檔案] [--agent 名稱]`、`add --mr <專案>!<iid>|--issue <專案>#<iid> [--agent 名稱]`、`list [--all]`、`show <id>`、`cancel <id>`、`requeue <id>`、`questions [--all]`、`answer <id> <回答>`：Task List
+- `uran task add <標題> [--body-file 檔案] [--agent 名稱]`、`add --mr <專案>!<iid>|--issue <專案>#<iid> [--agent 名稱]`、`list [--all]`、`show <id>`、`cancel <id>`、`requeue <id>`、`questions [--all]`、`answer <提問編號> <回答>`：Task List
     - [說明](tasks.md#uran-task)
 - `uran chat list [--all]`、`show <id>`、`stop <id>`：WebUI 的對話，不能開始或送出
     - [說明](tasks.md#uran-chat)

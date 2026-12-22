@@ -53,7 +53,7 @@ podman compose version   # 應顯示 Docker Compose version …
 ```
 
 - 執行中重建 `~/.uran` 或 workspace 後，要重啟 Podman machine，見 [CLI](cli/README.md#podman)。
-- 兩種引擎都在時，uran 優先用 Podman。要固定用 Docker 時執行 `uran config set engine docker`；已用另一個引擎啟動過時，先 `uran down`。
+- 兩種引擎都在時，uran 優先用 Podman；啟動過後沿用同一個，直到 `uran down`。要固定用 Docker 時執行 `uran config set engine docker`；已用另一個引擎啟動過時，先 `uran down`。
 - 偵測規則見 [CLI](cli/README.md#共通行為)。
 
 ## 安裝 binary
@@ -115,7 +115,8 @@ uran status
 
 - **image**：內嵌內容有變的 image 自動重建
 - **core daemon**：自動重啟
-    - 任務回合仍在執行時不重啟，只警告
+    - 任務、對話或 Thread 的回合仍在執行時不重啟，只警告：回合結束後要再執行一次 `uran start`，否則 daemon 一直是舊版 (`uran status` 會標示)
+    - 設定或秘密也改變時照常重啟，並列出被中斷的回合數
 - **設定**：`settings.toml` 自動遷移，原檔先備份
     - 會放寬權限的遷移要 `uran config migrate --yes` 才套用，見 [configuration.md](configuration.md#設定遷移)
 

@@ -60,10 +60,10 @@ pub fn network(ctx: &mut Context, cmd: NetworkCmd) -> Result<()> {
         NetworkCmd::List => None,
         _ => Some(lock_and_reload(ctx)?),
     };
-    let mut list = assets::effective_allowlist(&ctx.cfg);
+    let mut cfg = ctx.cfg.clone();
     let event = match cmd {
         NetworkCmd::List => {
-            for d in list {
+            for d in assets::effective_allowlist(&cfg) {
                 if ctx.cfg.network_paused.contains(&d) {
                     println!("{d} (paused)");
                 } else {
@@ -79,7 +79,6 @@ pub fn network(ctx: &mut Context, cmd: NetworkCmd) -> Result<()> {
                 _ => unreachable!(),
             };
             let domain = domain.trim().to_ascii_lowercase();
-            let mut cfg = ctx.cfg.clone();
             set_paused(&mut cfg, &domain, !resume).map_err(Error::new)?;
             if resume && domain.starts_with('.') && !yes {
                 return Err(Error::new(format!(
@@ -87,8 +86,7 @@ pub fn network(ctx: &mut Context, cmd: NetworkCmd) -> Result<()> {
                 )));
             }
             let op = if resume { "resume" } else { "pause" };
-            let event = json!({"key": "network", "op": op, "value": domain, "loosening": resume});
-            return save_and_apply(ctx, cfg, Service::Egress, event);
+            json!({"key": "network", "op": op, "value": domain, "loosening": resume})
         }
         NetworkCmd::Allow { domain, yes } => {
             let (domain, wide) = parse_domain(&domain)?;
@@ -97,32 +95,39 @@ pub fn network(ctx: &mut Context, cmd: NetworkCmd) -> Result<()> {
                     "{domain} allows every subdomain; add --yes to confirm"
                 )));
             }
-            if ctx.cfg.network_paused.contains(&domain) {
-                return Err(Error::new(format!(
-                    "{domain} is paused; run `uran network resume {domain}` to allow it again"
-                )));
-            }
-            if list.contains(&domain) {
+            if !allow_domain(&mut cfg, &domain).map_err(Error::new)? {
                 println!("{domain} is already allowed");
                 return Ok(());
             }
-            list.push(domain.clone());
             json!({"key": "network", "op": "allow", "value": domain, "loosening": true})
         }
         NetworkCmd::Remove { domain } => {
             let domain = domain.trim().to_ascii_lowercase();
-            let mut cfg = ctx.cfg.clone();
             remove_domain(&mut cfg, &domain).map_err(Error::new)?;
             if let Some(wide) = covered_by(&cfg, &domain) {
                 println!("note: {domain} is still allowed by {wide}; remove {wide} too to block it");
             }
-            let event = json!({"key": "network", "op": "remove", "value": domain});
-            return save_and_apply(ctx, cfg, Service::Egress, event);
+            json!({"key": "network", "op": "remove", "value": domain})
         }
     };
-    let mut cfg = ctx.cfg.clone();
-    cfg.network = Some(list);
     save_and_apply(ctx, cfg, Service::Egress, event)
+}
+
+/// 加入白名單 (CLI 與 WebUI 共用；`domain` 已正規化)。已在清單上時回 `false`；暫停中的拒絕並說明要恢復
+/// (它在清單上，但 agent 連不到)
+pub fn allow_domain(cfg: &mut crate::config::Config, domain: &str) -> std::result::Result<bool, String> {
+    if cfg.network_paused.iter().any(|d| d == domain) {
+        return Err(format!(
+            "{domain} is paused; resume it to allow it again (`uran network resume {domain}`)"
+        ));
+    }
+    let mut list = assets::effective_allowlist(cfg);
+    if list.iter().any(|d| d == domain) {
+        return Ok(false);
+    }
+    list.push(domain.to_string());
+    cfg.network = Some(list);
+    Ok(true)
 }
 
 /// 從白名單移除網域 (CLI 與 WebUI 共用)，暫停狀態一併拿掉 (之後再加入時是生效的)。
@@ -143,7 +148,7 @@ pub fn remove_domain(cfg: &mut crate::config::Config, domain: &str) -> std::resu
 }
 
 /// 生效中、涵蓋 `domain` 的另一個萬用項目 (`.example.com` 也放行 `example.com`)
-fn covered_by(cfg: &crate::config::Config, domain: &str) -> Option<String> {
+pub fn covered_by(cfg: &crate::config::Config, domain: &str) -> Option<String> {
     assets::active_allowlist(cfg)
         .into_iter()
         .find(|e| e != domain && e.starts_with('.') && (domain == &e[1..] || domain.ends_with(e.as_str())))

@@ -6118,6 +6118,8 @@ pub struct Stamp {
     pub binary: String,
     /// [`config_stamp`]
     pub config: String,
+    /// 啟動服務的容器引擎 ([`super::ENGINE_FILE`])；沒有紀錄時為 `None`
+    pub engine: Option<String>,
 }
 
 impl Stamp {
@@ -6125,11 +6127,18 @@ impl Stamp {
         Ok(Self {
             binary: binary_id().to_string(),
             config: config_stamp(ctx)?,
+            engine: super::last_engine(&ctx.home).map(|k| k.program().to_string()),
         })
     }
 
     pub fn render(&self) -> String {
-        format!("binary {}\nconfig {}\n", self.binary, self.config)
+        let engine = self.engine.as_ref().map(|e| format!("engine {e}\n"));
+        format!(
+            "binary {}\nconfig {}\n{}",
+            self.binary,
+            self.config,
+            engine.unwrap_or_default()
+        )
     }
 
     /// 解析不了 (含舊版只有一行 config hash 的格式) 時為 `None`。
@@ -6137,9 +6146,14 @@ impl Stamp {
         let mut lines = text.lines();
         let binary = lines.next()?.strip_prefix("binary ")?;
         let config = lines.next()?.strip_prefix("config ")?;
+        let engine = match lines.next() {
+            Some(l) => Some(l.strip_prefix("engine ")?.to_string()),
+            None => None,
+        };
         lines.next().is_none().then(|| Self {
             binary: binary.to_string(),
             config: config.to_string(),
+            engine,
         })
     }
 
@@ -6149,12 +6163,20 @@ impl Stamp {
         let Some(old) = Self::parse(recorded) else {
             return Some("the uran binary changed");
         };
+        if self.engine_changed(&old) {
+            return Some("the container engine changed");
+        }
         match (old.binary == self.binary, old.config == self.config) {
             (true, true) => None,
             (false, true) => Some("the uran binary changed"),
             (true, false) => Some("settings, secrets or the workspace changed"),
             (false, false) => Some("the uran binary and settings changed"),
         }
+    }
+
+    /// daemon 啟動時的引擎與現在的不同 (舊版 daemon 沒有記錄時不判斷)
+    fn engine_changed(&self, old: &Self) -> bool {
+        old.engine.is_some() && self.engine.is_some() && old.engine != self.engine
     }
 }
 
@@ -6230,6 +6252,12 @@ pub fn start_needed(home: &crate::home::Home, cfg: &crate::config::Config) -> bo
     Stamp::parse(&recorded).is_some_and(|old| config_stamp_of(home, cfg).map_or(true, |now| now != old.config))
 }
 
+/// 執行中的 daemon 要重啟才會用到現在的 binary、設定或引擎時的原因 (`uran status`)；算不出來時為 `None`
+pub fn outdated(ctx: &Context) -> Option<&'static str> {
+    let recorded = std::fs::read_to_string(ctx.path(STAMP_FILE)).ok()?;
+    Stamp::current(ctx).ok()?.restart_reason(&recorded)
+}
+
 /// 執行中的 daemon 用的設定與現在不同 (或不明) 時停止它，由呼叫端重新啟動。
 pub fn restart_if_changed(ctx: &Context) -> Result<()> {
     if running(ctx).ok().flatten().is_none() {
@@ -6240,24 +6268,32 @@ pub fn restart_if_changed(ctx: &Context) -> Result<()> {
     let Some(reason) = current.restart_reason(&recorded) else {
         return Ok(());
     };
-    let auto = super::agent::live_auto_sessions(&ctx.path(crate::home::STATE));
-    if defer_restart(&current, &recorded, auto) {
+    let turns = super::agent::live_turns(&ctx.path(crate::home::STATE));
+    if defer_restart(&current, &recorded, turns) {
         eprintln!(
-            "[uran] warning: {reason}, but {auto} task turn(s) are running; the core daemon keeps the old version \
-             until they finish (or stop them with `uran chat stop <id>`, then `uran start`)"
+            "[uran] warning: {reason}, but {turns} task or chat turn(s) are running, so the core daemon keeps the old \
+             version; run `uran start` again when they finish (or stop them with `uran chat stop <id>`)"
         );
         return Ok(());
+    }
+    if turns > 0 {
+        eprintln!("[uran] warning: restarting the core daemon interrupts {turns} running task or chat turn(s)");
     }
     eprintln!("[uran] restarting the core daemon ({reason})");
     stop(ctx)
 }
 
-/// 只有 binary 換了而 Auto 的 session 仍在執行時，延後重啟：重啟會讓執行中的 Auto 任務失敗。
-/// 設定改變 (GitLab、秘密、workspace、WebUI) 時照常重啟，daemon 必須讀入新的設定。
+/// 只有 binary 換了而仍有回合 (任務、對話、Thread) 在執行時，延後重啟：重啟會中斷它們。
+/// 設定改變 (GitLab、秘密、workspace、WebUI)、引擎改變時照常重啟，daemon 必須讀入新的設定
+/// (例如新的秘密：沒讀入前留言與 push 的檢查比對不到它)。
 /// 舊版 binary 的 stamp 只有一行設定的 hash (算法相同)；讀不到時設定視為改變 (fail closed)。
-fn defer_restart(current: &Stamp, recorded: &str, live_auto: usize) -> bool {
-    let old_config = Stamp::parse(recorded).map_or_else(|| recorded.trim().to_string(), |old| old.config);
-    live_auto > 0 && !old_config.is_empty() && old_config == current.config
+fn defer_restart(current: &Stamp, recorded: &str, turns: usize) -> bool {
+    let old = Stamp::parse(recorded);
+    if old.as_ref().is_some_and(|old| current.engine_changed(old)) {
+        return false;
+    }
+    let old_config = old.map_or_else(|| recorded.trim().to_string(), |old| old.config);
+    turns > 0 && !old_config.is_empty() && old_config == current.config
 }
 
 /// `uran stop`、`uran down`：停止 daemon (SIGTERM，最多等 5 秒)。
@@ -13493,6 +13529,7 @@ mod tests {
         let stamp = |binary: &str, config: &str| Stamp {
             binary: binary.into(),
             config: config.into(),
+            engine: None,
         };
         let now = stamp("b1", "c1");
         assert_eq!(Stamp::parse(&now.render()), Some(now.clone()));
@@ -13522,21 +13559,45 @@ mod tests {
         }
     }
 
-    /// Auto 執行中只換了 binary 時延後重啟；設定改變或沒有 Auto 時照常重啟
+    /// 引擎換了 (`engine = auto` 時設定不變) 要重啟，也不因回合在跑而延後；舊 stamp 沒有引擎時不判斷
     #[test]
-    fn binary_only_restart_waits_for_auto_sessions() {
+    fn daemon_restarts_when_the_engine_changed() {
+        let stamp = |binary: &str, engine: Option<&str>| Stamp {
+            binary: binary.into(),
+            config: "c".into(),
+            engine: engine.map(String::from),
+        };
+        let now = stamp("b", Some("podman"));
+        assert_eq!(Stamp::parse(&now.render()), Some(now.clone()));
+        assert_eq!(now.restart_reason(&now.render()), None);
+        assert_eq!(
+            now.restart_reason(&stamp("b", Some("docker")).render()),
+            Some("the container engine changed")
+        );
+        assert_eq!(now.restart_reason(&stamp("b", None).render()), None);
+        assert!(!defer_restart(&now, &stamp("a", Some("docker")).render(), 1));
+        assert!(defer_restart(&now, &stamp("a", None).render(), 1));
+        assert_eq!(Stamp::parse("binary b\nconfig c\nengine docker\nextra\n"), None);
+    }
+
+    /// 有回合在執行、只換了 binary 時延後重啟；設定改變或沒有回合時照常重啟
+    #[test]
+    fn binary_only_restart_waits_for_running_turns() {
         let cur = Stamp {
             binary: "new".into(),
             config: "c".into(),
+            engine: None,
         };
         let same_cfg = Stamp {
             binary: "old".into(),
             config: "c".into(),
+            engine: None,
         }
         .render();
         let other_cfg = Stamp {
             binary: "old".into(),
             config: "d".into(),
+            engine: None,
         }
         .render();
         // Auto 執行中：只有 binary 換了 (含舊版只有設定 hash 的 stamp) 時延後

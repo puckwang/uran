@@ -2892,7 +2892,7 @@ exit 1"#,
                 .collect::<Vec<_>>(),
             [("main", "auto", Some(id))]
         );
-        assert_eq!(agent::live_auto_sessions(&state), 1);
+        assert_eq!(agent::live_turns(&state), 1);
         stop(&run.chat, None);
         settle(&f, &run.chat);
     }

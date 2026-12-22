@@ -30,8 +30,8 @@ use uran_web_proto::settings::{
 use uran_web_proto::usage::{UsageArgs, UsageSessionArgs, UsageSessionView, UsageView as UsageStatsView};
 use uran_web_proto::wire::{
     AUDIT_PAGE_SIZES, AddTask, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, ById, Created,
-    Decide, Empty, Id, LearnReview, ListArgs, NetworkAllow, NetworkEntry, NetworkPause, NetworkRemove, Op, Package,
-    PackageEntry, PackagesRemove, Query, SecretView, StatusView, TaskListArgs, TaskView, VersionView,
+    Decide, Empty, Id, LearnReview, ListArgs, NetworkAllow, NetworkEntry, NetworkPause, NetworkRemove, NetworkRemoved,
+    Op, Package, PackageEntry, PackagesRemove, Query, SecretView, StatusView, TaskListArgs, TaskView, VersionView,
 };
 use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username, domain, json as pjson, text};
 
@@ -856,7 +856,12 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             // 清單上的原樣：只檢查 proto 型別的長度與字元集，不套用 parse_domain
             // (舊版允許、現在被禁止的網域也要能移除)；是否在清單上由 core 確認
             let args: NetworkRemove = try_parse!(typed(json!({"domain": raw.domain}), "domain"));
-            write_op!(Op::NetworkRemove(args))
+            let r = core.call::<NetworkRemoved>(user, Op::NetworkRemove(args)).await;
+            app.invalidate_overview();
+            match r {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
         }
         Route::NetworkPause => {
             let raw: RawNetworkPause = try_parse!(structure(body));

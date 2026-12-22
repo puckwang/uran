@@ -33,6 +33,7 @@
 | `GET /api/environments` | Environment，含 `settings`、`claude_edit` |
 | `POST /api/environments/save`、`/api/environments/delete` | 儲存、刪除 |
 | | 儲存時 `memory` (Environment 的 CLAUDE.md) 可省略，省略時不變 |
+| | 新增時帶 `create: true`：同名的已存在時回錯誤 `name: already exists`，什麼都不改；省略或 `false` 時覆寫 |
 | `POST /api/environments/rename` | Environment 改名：`{name, to}`，條件同 `uran env rename`，暫時轉送與[對話](chats.md)跟著改 |
 | `POST /api/environments/claude/save` | Environment 的 CLAUDE.md、settings.json |
 | `POST /api/environments/claude/edit` | 讓 Agent 修改：`{name, minutes}`，放寬 |
@@ -46,7 +47,7 @@
 | | `queued` 的任務另帶 `assignee` (指定的 Agent，只有它能開始)；保留中的帶 `waiting`：`checking` (向 GitLab 確認項目)、`answer` (等你回答)、`approval` (等核准) |
 | `POST /api/tasks` | 新增 |
 | `POST /api/tasks/{id}/cancel` | 取消 |
-| `POST /api/tasks/{id}/requeue` | 送回佇列 |
+| `POST /api/tasks/{id}/requeue` | 送回佇列，清掉指定的 Agent |
 | `POST /api/tasks/{id}/reopen` | [重新開啟](../tasks.md#重新開啟) `done`、`failed`、`cancelled` 的任務：Thread 的任務取消封存那段 Thread、回到 `claimed`；其他回到佇列。放寬 (稽核記 `loosening`) |
 | `POST /api/tasks/mr` | 由既有的 MR 或 Issue 建立任務：`{kind, project, iid, agent, body, start}`；`start` (選填) 時排入分派佇列，需要 `agent` |
 | | `kind` 省略為 `mr`，`agent` 省略時不指定 |
@@ -65,6 +66,7 @@
 | | 不是 MR 任務、draft note 不屬於這個 MR 都回錯誤 |
 | `GET /api/audit?source=&days=&q=&page=&size=` | 稽核 |
 | `GET`、`POST /api/settings/network`、`POST …/network/remove` | 網路白名單；清單每筆 `{domain, include_subdomains, paused}` |
+| | 移除的回覆帶 `covered_by` (字串，沒有則省略)：仍允許這個網域的萬用項目，agent 還連得到；加入暫停中的網域回錯誤，說明要恢復 |
 | `POST /api/settings/network/pause` | 暫停或恢復一筆：`{domain, paused}`，`domain` 為清單上的原樣 (規則同移除) |
 | `GET`、`POST /api/settings/packages`、`POST …/packages/remove` | 套件白名單 |
 | | 移除一次可多個：`{packages: [{ecosystem, name}]}`，1 到 500 個、不重複；有一個不在白名單就整批不移除，只重建 portia 一次 |
