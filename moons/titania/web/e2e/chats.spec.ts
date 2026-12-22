@@ -398,6 +398,9 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   await expect(quiet.getByText("mcp__uran__read_thread")).toBeVisible();
   // 面板只分處理中與已封存 (收合)
   await expect(board.locator(".co-group-h")).toHaveText([/^處理中\d+$/, /^已封存\d+$/]);
+  // 等你回答的排最前，有文字標示
+  await expect(board.locator(".co-card").first().locator(".tag")).toHaveText("等你");
+  await expect(board.locator(".co-card").first().locator(".sr-only")).toContainText("等你回答");
   // 卡片的「⋯」：封存回合已結束的 Thread (先確認)
   const changelog = board.locator(".co-li", { hasText: "更新 v0.3 的 CHANGELOG" });
   const activeN = Number((await board.locator(".co-group-h").first().locator(".co-n").textContent()) ?? "0");
