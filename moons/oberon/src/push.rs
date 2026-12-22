@@ -729,7 +729,11 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         }
         // GitLab 上的分支已是這個 commit (例如上次的 push 在 agent 收到結果前已完成)：不推送，回報已是最新。
         // 別人開的 MR 的分支要先有核准 (否則 agent 可把本地分支設成遠端的 commit，不經核准就留下 push 紀錄)
-        if existing.as_deref() == Some(head.as_str()) && (!foreign || req.allow_foreign) && !req.confirm {
+        // 每次 push 都要核准時也一樣：沒有東西要推，不需核准
+        if existing.as_deref() == Some(head.as_str()) {
+            if foreign && !req.allow_foreign {
+                return Err("nothing to push: the branch on GitLab is already at this commit".into());
+            }
             sync_after_push(env, &project.http_url_to_repo, &header, req, &head).await;
             return Ok(json!({"branch": req.branch, "head": head, "commits": 0, "new_branch": false,
                 "ci_files": [], "forced": false, "up_to_date": true, "foreign": foreign}));

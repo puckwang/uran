@@ -4985,6 +4985,45 @@ async fn read_threads_hides_confidential_issues_and_internal_notes() {
     }
 }
 
+/// 通知回在 thread 失敗：找不到 thread、GitLab 拒絕時另發一則；可能已送出 (5xx) 時不另發
+#[tokio::test]
+async fn notices_fall_back_only_when_not_applied() {
+    for (status, reply_to, posts, done) in [
+        (404, 1, 1, true),
+        (403, 1, 1, true),
+        (502, 1, 0, false),
+        (500, 1, 0, false),
+        (201, 2, 1, true),
+    ] {
+        let s = MockServer::start().await;
+        project7(&s).await;
+        let base = "/api/v4/projects/7/merge_requests/3";
+        let mut t = thread(1, "@uran-bot");
+        t["notes"][0]["internal"] = json!(true);
+        mount(&s, "GET", &format!("{base}/discussions"), ok(json!([t]))).await;
+        mount(&s, "GET", &format!("{base}/notes"), ok(json!([]))).await;
+        mount(
+            &s,
+            "POST",
+            &format!("{base}/discussions/1/notes"),
+            ResponseTemplate::new(status).set_body_json(json!({"id": 5})),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path(format!("{base}/notes")))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 6})))
+            .expect(posts)
+            .mount(&s)
+            .await;
+        let r = oberon::control::Ready {
+            cfg: cfg(&s.uri()),
+            gl: GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap(),
+        };
+        let out = oberon::control::notify(&r, "mr", 7, 3, "declined", Some("notice"), Some(reply_to)).await;
+        assert_eq!(out.is_ok(), done, "{status} {out:?}");
+    }
+}
+
 /// 讀取檔案資訊與內容遇到限流時重試；內容的上限不變
 #[tokio::test]
 async fn file_reads_are_retried_when_rate_limited() {
@@ -5018,6 +5057,71 @@ async fn file_reads_are_retried_when_rate_limited() {
     assert!(gl.blob(7, &blob, 2).await.unwrap_err().contains("larger than"));
 }
 
+/// 送出審查的結果不明 (502) 時依 draft 是否還在判斷：不在就是已送出 (回成功，重試才不會重複留言)；
+/// 明確拒絕 (403) 或 draft 仍在時照樣是錯誤。刪除 draft 重試後的 404 算已刪除
+#[tokio::test]
+async fn published_reviews_and_deleted_drafts_are_recognized() {
+    let retried = || ResponseTemplate::new(502).insert_header("Retry-After", "0");
+    // (送出的狀態, 刪除時先回一次 502, 刪除的狀態, 結果)
+    for (publish, flaky, delete, want) in [
+        (502, false, 404, None),
+        (502, false, 204, Some("draft note was removed")),
+        (502, true, 404, Some("may have been published")),
+        (403, false, 404, Some("draft note was removed")),
+        (502, false, 403, Some("also failed")),
+    ] {
+        let s = server().await;
+        project7(&s).await;
+        let base = "/api/v4/projects/7/merge_requests/3/draft_notes";
+        mount(&s, "GET", base, ok(json!([]))).await;
+        mount(
+            &s,
+            "POST",
+            base,
+            ResponseTemplate::new(201).set_body_json(json!({"id": 77})),
+        )
+        .await;
+        mount(
+            &s,
+            "POST",
+            &format!("{base}/bulk_publish"),
+            ResponseTemplate::new(publish),
+        )
+        .await;
+        if flaky {
+            Mock::given(method("DELETE"))
+                .and(path(format!("{base}/77")))
+                .respond_with(retried())
+                .up_to_n_times(1)
+                .mount(&s)
+                .await;
+        }
+        mount(&s, "DELETE", &format!("{base}/77"), ResponseTemplate::new(delete)).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let link = link(tmp.path());
+        let (mut cw, mut cr) = connect(&link, &s, cfg(&s.uri())).await;
+        let line = r#"{"id":2,"op":"review","args":{"project_id":7,"iid":3,"action":"reviewed","body":"LGTM"}}"#;
+        let v = call(&mut cw, &mut cr, line).await;
+        match want {
+            None => assert_eq!(v["ok"], true, "{v}"),
+            Some(w) => assert!(v["error"].as_str().unwrap().contains(w), "{w}: {v}"),
+        }
+    }
+    let s = MockServer::start().await;
+    let draft = "/api/v4/projects/7/merge_requests/3/draft_notes/70";
+    Mock::given(method("DELETE"))
+        .and(path(draft))
+        .respond_with(retried())
+        .up_to_n_times(1)
+        .mount(&s)
+        .await;
+    mount(&s, "DELETE", draft, ResponseTemplate::new(404)).await;
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    use oberon::gitlab::DraftGone;
+    assert_eq!(gl.delete_draft(7, 3, 70).await, Ok(DraftGone::Unsure));
+    assert_eq!(gl.delete_draft(7, 3, 70).await, Ok(DraftGone::Missing));
+}
+
 /// test report 的欄位為 null (JUnit 沒有 classname) 時照樣讀得到
 #[tokio::test]
 async fn null_fields_in_test_reports_are_empty() {
@@ -5040,4 +5144,72 @@ async fn null_fields_in_test_reports_are_empty() {
         ("failed", "adds", "")
     );
     assert!(r.test_suites[0].name.is_empty() && r.test_suites[1].test_cases.is_empty());
+}
+
+/// GitLab 已是同一個 commit：每次 push 都要核准時也回報已是最新 (沒有東西要核准)；別人的分支沒有核准時仍拒絕
+#[cfg(unix)]
+#[tokio::test]
+async fn up_to_date_branches_need_no_approval() {
+    let s = MockServer::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    std::fs::create_dir_all(&up).unwrap();
+    sh(&up, &["init", "-q", "-b", "main"]);
+    commit_files(&up, &["README.md"], "init");
+    sh(&up, &["checkout", "-q", "-b", "uran/x"]);
+    let head = commit_files(&up, &["new.txt"], "work");
+    sh(&up, &["branch", "-q", "other"]);
+    sh(&up, &["checkout", "-q", "main"]);
+    serve_upstream(&s, &up, &tmp.path().join("bare.git"), vec![]).await;
+    mount(&s, "GET", "/api/v4/projects/7/merge_requests", ok(json!([]))).await;
+    for b in ["uran%2Fx", "other"] {
+        mount(
+            &s,
+            "GET",
+            &format!("/api/v4/projects/7/repository/branches/{b}"),
+            ok(json!({"commit": {"id": head}, "protected": false})),
+        )
+        .await;
+    }
+    let d = Delivery::new(tmp.path());
+    let repo = d.ws.join("main/a");
+    sh(
+        tmp.path(),
+        &["clone", "-q", up.to_str().unwrap(), repo.to_str().unwrap()],
+    );
+    for b in ["uran/x", "other"] {
+        sh(&repo, &["branch", "-q", b, &head]);
+    }
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let c = cfg(&s.uri());
+    let push = async |branch: &str, allow_foreign: bool, confirm: bool| {
+        let req = oberon::push::Request {
+            agent: "main",
+            project: 7,
+            repo: "a",
+            branch,
+            digests: &[],
+            allow_ci: false,
+            allow_large: false,
+            expect_head: None,
+            allow_force: false,
+            expect_replaces: None,
+            allow_foreign,
+            own_head: None,
+            confirm,
+            notify_shapes: false,
+        };
+        oberon::push::run(&gl, &c, &d.env(), &req).await
+    };
+    for confirm in [false, true] {
+        let v = push("uran/x", false, confirm).await.unwrap();
+        assert_eq!(
+            (&v["up_to_date"], &v["head"]),
+            (&json!(true), &json!(head)),
+            "{confirm}: {v}"
+        );
+        let e = push("other", false, confirm).await.unwrap_err();
+        assert!(e.contains("nothing to push"), "{e}");
+        assert_eq!(push("other", true, confirm).await.unwrap()["up_to_date"], true);
+    }
 }

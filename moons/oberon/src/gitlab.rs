@@ -23,6 +23,23 @@ const MAX_RETRY_WAIT: Duration = Duration::from_secs(5);
 /// 控制通道以此在回覆加上 `retry: true` (只用於單一寫入的 op，見 `control.rs`)
 pub const NOT_SENT: &str = "not sent: ";
 
+/// 錯誤可能發生在 GitLab 已處理寫入之後 (5xx、逾時、回應讀不到)：不可直接再寫一次。
+/// 確定沒處理的是 [`NOT_SENT`]、寫入前的讀取失敗、找不到留言，與 GitLab 拒絕的 4xx
+pub fn maybe_applied(e: &str) -> bool {
+    let rejected = e.contains(": HTTP 4") && !e.contains("may have been applied");
+    !(rejected || e.starts_with(NOT_SENT) || e.starts_with("GET ") || e.ends_with(" was not found"))
+}
+
+/// 刪除 draft note 的結果 ([`GitLab::delete_draft`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftGone {
+    Deleted,
+    /// 刪除前就不存在 (例如已送出)
+    Missing,
+    /// 暫時的錯誤後重試才發現不存在：這次刪除的，或原本就不存在
+    Unsure,
+}
+
 tokio::task_local! {
     /// 這個控制請求的總期限 ([`with_deadline`])
     static DEADLINE: std::time::Instant;
@@ -1418,15 +1435,21 @@ impl GitLab {
         .map(drop)
     }
 
-    /// 刪除 draft note (送出前清除殘留的、送出失敗時清除這次的：重試不會重複送出)。
-    pub async fn delete_draft(&self, project: u64, iid: u64, draft: u64) -> Result<(), String> {
-        self.send(
-            Method::DELETE,
-            &format!("/projects/{project}/merge_requests/{iid}/draft_notes/{draft}"),
-            None,
-        )
-        .await
-        .map(drop)
+    /// 刪除 draft note (送出前清除殘留的、送出失敗時清除這次的：重試不會重複送出)。已不存在 (404) 也算完成
+    pub async fn delete_draft(&self, project: u64, iid: u64, draft: u64) -> Result<DraftGone, String> {
+        let res = self
+            .send(
+                Method::DELETE,
+                &format!("/projects/{project}/merge_requests/{iid}/draft_notes/{draft}"),
+                None,
+            )
+            .await;
+        match res {
+            Ok(_) => Ok(DraftGone::Deleted),
+            Err(e) if e.ends_with("HTTP 404") => Ok(DraftGone::Missing),
+            Err(e) if e.contains(": HTTP 404 (after a retry") => Ok(DraftGone::Unsure),
+            Err(e) => Err(e),
+        }
     }
 
     pub async fn update_issue(

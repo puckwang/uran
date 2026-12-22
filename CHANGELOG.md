@@ -54,7 +54,9 @@
 - GitLab：bot 的 To-Do 有 commit 留言的 @bot 或群組層級的項目時，輪詢整個失敗、不再收到任務
 - GitLab：MR、Issue 超過 500 個討論串時保留最新的；觸發的留言一定放進 `CONTEXT.md`，也能回在它的 thread
 - `read_threads` 拒絕任務建立後才改成機密的 Issue，並濾掉 Issue 的 internal note
+- GitLab 逾時或 5xx 時不再發出重複的通知與審查完成留言；刪除 draft 重試後不再誤報失敗；狀態 label 的重送不會與上一次同時執行
 - 加入 GitLab 的 skill、plugin 時，讀取檔案遇到限流會重試
+- `gitlab.approval.push = "ask"` 時，GitLab 已是同一個 commit 的 push 回報已是最新，不再是錯誤
 - 測試報告缺少 classname 時 `read_reports` 失敗
 - `@bot.xxx` 這類別人的帳號不再被當成提到 bot
 

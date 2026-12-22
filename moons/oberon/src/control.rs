@@ -23,7 +23,7 @@ use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
 use crate::checkout::{self, Env, Request as CheckoutRequest};
 use crate::config::Init;
 use crate::git::{self, Git};
-use crate::gitlab::{DiffRefs, DraftAt, GitLab, Kind, LineRef, listing_complete};
+use crate::gitlab::{DiffRefs, DraftAt, DraftGone, GitLab, Kind, LineRef, listing_complete};
 use crate::mirror::Mirrors;
 use crate::poll::NewTask;
 use crate::push::{self, SecretDigest};
@@ -717,6 +717,22 @@ const SHARED_DEADLINE_OPS: [&str; 10] = [
     "create_mr",
 ];
 
+/// 只換狀態 label 的 `set_state` (沒有通知) 的總期限：core 只等 30 秒
+const LABEL_BUDGET: Duration = Duration::from_secs(20);
+
+/// 請求的總期限 (小於 core 的等待：core 逾時重送時，上一次已不再發出請求)；`None` 為每次呼叫各自計算
+fn budget(op: &str, args: &Value) -> Option<Duration> {
+    if op == "set_state" {
+        let notice = args.get("reply").is_some_and(|r| !r.is_null());
+        return Some(if notice {
+            crate::gitlab::SEND_BUDGET
+        } else {
+            LABEL_BUDGET
+        });
+    }
+    SHARED_DEADLINE_OPS.contains(&op).then_some(crate::gitlab::SEND_BUDGET)
+}
+
 /// 回覆的一行。`retry: true`：確定沒有改動 GitLab，core 可以重試 (只用於只有一次寫入、寫入在最後的 `comment`：
 /// 未初始化，或 GitLab 的錯誤以 [`crate::gitlab::NOT_SENT`] 開頭)
 fn reply_line(id: u64, op: &str, reply: Result<Value, String>) -> String {
@@ -926,7 +942,7 @@ pub fn resent(notes: &[crate::gitlab::Note], bot: &str, body: &str, now_ms: i64)
     })
 }
 
-/// 狀態 label 與 core 的固定通知 (通知需要 `allow.comment`；回在觸發的 thread，找不到時另發一則)。
+/// 狀態 label 與 core 的固定通知 (通知需要 `allow.comment`；回在觸發的 thread，確定沒有送出時另發一則)。
 pub async fn notify(
     r: &Ready,
     kind: &str,
@@ -949,10 +965,11 @@ pub async fn notify(
         if already {
             return label;
         }
-        if post(r, k, project, iid, body, reply_to, Visibility::context(reply_to))
-            .await
-            .is_err()
-        {
+        if let Err(e) = post(r, k, project, iid, body, reply_to, Visibility::context(reply_to)).await {
+            // 可能已送出 (5xx、逾時)：不另發一則，core 重送時由 [`resent`] 判斷
+            if reply_to.is_none() || crate::gitlab::maybe_applied(&e) {
+                return Err(e);
+            }
             post(r, k, project, iid, body, None, Visibility::context(reply_to)).await?;
         }
     }
@@ -1948,10 +1965,18 @@ impl Link {
                             r.gl.bulk_publish(a.project_id, a.iid).await
                         };
                         if let Err(e) = sent {
-                            return Err(match r.gl.delete_draft(a.project_id, a.iid, draft).await {
-                                Ok(()) => format!("{e} (the draft note was removed; retry)"),
-                                Err(d) => format!("{e}; removing the draft note also failed: {d}"),
-                            });
+                            let sent = crate::gitlab::maybe_applied(&e);
+                            match r.gl.delete_draft(a.project_id, a.iid, draft).await {
+                                // 送出的結果不明、draft 已不存在：其實已送出 (重試會重複留言)
+                                Ok(DraftGone::Missing) if sent => {}
+                                Ok(DraftGone::Unsure) if sent => {
+                                    return Err(format!(
+                                        "{e}; the review may have been published: check the merge request before retrying"
+                                    ));
+                                }
+                                Ok(_) => return Err(format!("{e} (the draft note was removed; retry)")),
+                                Err(d) => return Err(format!("{e}; removing the draft note also failed: {d}")),
+                            }
                         }
                         return Ok(json!({"action": a.action, "sha": mr.sha.filter(|s| git::valid_sha(s))}));
                     }
@@ -2314,10 +2339,9 @@ impl Link {
                     Ok(req) => {
                         let op = req.op.clone();
                         // 寫入 GitLab 的 op：其中所有 API 呼叫共用一個總期限 (小於 core 的等待)
-                        let reply = if SHARED_DEADLINE_OPS.contains(&op.as_str()) {
-                            crate::gitlab::with_deadline(crate::gitlab::SEND_BUDGET, me.handle(req)).await
-                        } else {
-                            me.handle(req).await
+                        let reply = match budget(&op, &req.args) {
+                            Some(b) => crate::gitlab::with_deadline(b, me.handle(req)).await,
+                            None => me.handle(req).await,
                         };
                         (op, reply)
                     }
