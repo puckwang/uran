@@ -390,6 +390,14 @@ describe("nestThreads", () => {
       ["m", ["t1", "t2"]],
     ]);
   });
+  it("Thread 開的 Thread 也收到最上層的主對話；資料互相指向時不漏列", () => {
+    const g = nestThreads([r("m"), r("t1", "m"), r("t2", "t1"), r("x", "y"), r("y", "x")]);
+    expect(g.map((x) => [x.chat.id, x.threads.map((t) => t.id)])).toEqual([
+      ["m", ["t1", "t2"]],
+      ["x", []],
+      ["y", []],
+    ]);
+  });
   it("主對話不在清單上的 Thread 留在原位；parent 是自己的不當 Thread", () => {
     const g = nestThreads([r("t1", "gone"), r("x", "x"), r("b")]);
     expect(g.map((x) => x.chat.id)).toEqual(["t1", "x", "b"]);

@@ -60,13 +60,14 @@ export function threadsWaiting(rows: readonly { id: string; parent?: string | nu
   return out;
 }
 
+/** 等你處理的排在最前 (其餘維持原本的順序) */
+export const waitingFirst = <T,>(rows: readonly T[], first: (x: T) => boolean): T[] => [...rows.filter(first), ...rows.filter((x) => !first(x))];
+
 /** 篩選後分成未封存與已封存：預設不含 Thread (有主對話的)；agent 不為空時只列它的。`waiting`：Thread 在等你的主對話 */
 export function navChats<T extends { id?: string; parent?: string | null; state: string; agent?: string }>(rows: readonly T[], threads: boolean, agent = "", waiting: ReadonlySet<string> = new Set()): { open: T[]; archived: T[] } {
   const first = (c: T) => c.state === "waiting" || (c.id !== undefined && waiting.has(c.id));
   const shown = rows.filter((c) => (threads || (c.parent ?? null) === null) && (agent === "" || c.agent === agent));
-  // 等你處理的排在最上面 (其餘維持原本的順序)
-  const open = shown.filter((c) => c.state !== "closed");
-  return { open: [...open.filter(first), ...open.filter((c) => !first(c))], archived: shown.filter((c) => c.state === "closed") };
+  return { open: waitingFirst(shown.filter((c) => c.state !== "closed"), first), archived: shown.filter((c) => c.state === "closed") };
 }
 
 /** 篩選的 Agent：已經沒有它的對話 (刪除、改名) 時當成全部 (同全部對話頁) */
