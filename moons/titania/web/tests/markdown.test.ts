@@ -23,7 +23,7 @@ function assertInert(raw: string) {
 describe("回覆的 markdown 預覽", () => {
   it("一般的 markdown", () => {
     expect(html("# 標題\n\n**粗體** _斜體_ `code`\n\n- a\n- b")).toBe(
-      '<div class="md"><h1>標題</h1><p><strong>粗體</strong> <em>斜體</em> <code>code</code></p><ul><li>a</li><li>b</li></ul></div>',
+      '<div class="md"><h3 class="md-h1">標題</h3><p><strong>粗體</strong> <em>斜體</em> <code>code</code></p><ul><li>a</li><li>b</li></ul></div>',
     );
     expect(html("```js\nalert(1)\n```").replace(COPY, "<copy/>")).toBe('<div class="md"><div class="md-pre"><pre><code>alert(1)\n</code></pre><copy/></div></div>');
     expect(html("3. x\n4. y")).toBe('<div class="md"><ol start="3"><li>x</li><li>y</li></ol></div>');

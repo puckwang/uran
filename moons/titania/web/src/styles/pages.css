@@ -4151,6 +4151,24 @@ button.ov-quota:hover {
 .md > :first-child {
   margin-top: 0;
 }
+/* 內容的標題降兩級輸出 (h3 起)，大小照原本的層級 */
+.md :is(.md-h1, .md-h2, .md-h3, .md-h4, .md-h5, .md-h6) {
+  margin: 16px 0 8px;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.md .md-h1 {
+  font-size: 20px;
+}
+.md .md-h2 {
+  font-size: 17px;
+}
+.md .md-h3 {
+  font-size: 15px;
+}
+.md > :is(.md-h1, .md-h2, .md-h3, .md-h4, .md-h5, .md-h6):first-child {
+  margin-top: 0;
+}
 .md pre {
   padding: 8px 10px;
   overflow-x: auto;

@@ -77,6 +77,9 @@ function element(f: Frame, key: number, gl: GitLabContext | null): ReactNode {
     const props = Number.isInteger(start) && start >= 0 && start <= 1_000_000_000 ? { key, start } : { key };
     return createElement("ol", props, ...f.children);
   }
+  // 內容的標題降兩級 (`#` 為 h3)：不和頁面自己的 h1、h2 混在一起；大小以 class 維持
+  const h = /^h([1-6])$/.exec(tag);
+  if (h) return createElement(`h${Math.min(6, Number(h[1]) + 2)}`, { key, className: `md-${tag}` }, ...f.children);
   return createElement(tag, { key }, ...f.children);
 }
 

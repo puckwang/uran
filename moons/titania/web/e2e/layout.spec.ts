@@ -420,7 +420,7 @@ test("回覆的審查：markdown 的安全預覽 (HTML、圖片、非 https 的�
   await card.getByRole("button", { name: "審查並核准" }).click();
   const dlg = page.getByRole("dialog", { name: "審查回覆" });
   const preview = dlg.locator(".reply-preview");
-  await expect(preview.locator("h2")).toHaveText("修改建議");
+  await expect(preview.locator("h4.md-h2")).toHaveText("修改建議");
   await expect(preview.locator("strong")).toHaveText("請補上測試");
   // 連結只有 https 的兩個：文件，與圖片語法 (image 規則關閉，剩下 `!` 與 https 的連結，不載入圖片)
   await expect(preview.locator("a")).toHaveCount(2);
