@@ -44,6 +44,8 @@ export function WorkModes() {
   // 存檔前重讀這個 Agent 的詳細資料：agents.save 會寫入 body 的每個欄位，開頁之後別處 (CLI、tune_self、Agent 頁) 改過的值
   // 若用開頁時的資料送出會被蓋回去
   const change = (d: AgentDetail, mode: "coordinate" | "tasks", on: boolean) => {
+    // 儲存中不停用 (停用會失去焦點)，只忽略
+    if (act.busy) return;
     let saved = false;
     void act
       .run(async () => {
@@ -128,13 +130,13 @@ export function WorkModes() {
                     </td>
                     <td>
                       <label className="wm-cell">
-                        <input type="checkbox" checked={s?.coordinate ?? false} disabled={!d || act.busy} aria-label={`${a.name} 的指揮`} onChange={(e) => d && change(d, "coordinate", e.target.checked)} />
+                        <input type="checkbox" checked={s?.coordinate ?? false} disabled={!d} aria-disabled={act.busy || undefined} aria-label={`${a.name} 的指揮`} onChange={(e) => d && change(d, "coordinate", e.target.checked)} />
                         {s?.coordinate && <Txt value={coordinateSummary(s)} />}
                       </label>
                     </td>
                     <td>
                       <label className="wm-cell">
-                        <input type="checkbox" checked={s?.tasks ?? false} disabled={!d || act.busy} aria-label={`${a.name} 的任務佇列`} onChange={(e) => d && change(d, "tasks", e.target.checked)} />
+                        <input type="checkbox" checked={s?.tasks ?? false} disabled={!d} aria-disabled={act.busy || undefined} aria-label={`${a.name} 的任務佇列`} onChange={(e) => d && change(d, "tasks", e.target.checked)} />
                         {s?.tasks && <span>{s.parallel}</span>}
                       </label>
                     </td>

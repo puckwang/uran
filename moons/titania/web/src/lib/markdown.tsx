@@ -6,7 +6,7 @@
 // - 程式碼區塊附「複製」按鈕 (複製區塊的原文)
 
 import MarkdownIt, { type Token } from "markdown-it";
-import { createElement, Fragment, type ReactNode } from "react";
+import { createElement, Fragment, memo, type ReactNode } from "react";
 import { CopyButton } from "../components/ui";
 import { gitlabHref, isUpload, linkRefs } from "./gitlab";
 
@@ -168,12 +168,13 @@ export function GitLabMarkdown({ source, gl }: { source: string; gl: GitLabConte
 /**
  * linkify：自動連結文字中的 https 網址 (對話的回覆，例如 GitLab 的 MR 網址)；
  * gitlabUrl：另把 `group/project!12`、`group/project#3` 換成 gitlab.url 之下的連結；
- * gitlabProject：`!12`、`#3` 的專案 (對話中最近提到的)
+ * gitlabProject：`!12`、`#3` 的專案 (對話中最近提到的)。
+ * 內容沒變時不重新解析 (長對話每次更新都會重畫)
  */
-export function Markdown({ source, className, linkify = false, gitlabUrl = null, gitlabProject = null }: { source: string; className?: string; linkify?: boolean; gitlabUrl?: string | null; gitlabProject?: string | null }) {
+export const Markdown = memo(function Markdown({ source, className, linkify = false, gitlabUrl = null, gitlabProject = null }: { source: string; className?: string; linkify?: boolean; gitlabUrl?: string | null; gitlabProject?: string | null }) {
   const base = chatGitlabBase(gitlabUrl);
   return <div className={className ? `md ${className}` : "md"}>{renderMarkdown(source, base === null ? null : { base, path: gitlabProject, chat: true }, linkify)}</div>;
-}
+});
 
 /** 設定的 gitlab.url → 參照連結的開頭 (去掉結尾的 `/`)；不是 http(s)、帶帳密、query 或 fragment 時為 null */
 export function chatGitlabBase(url: unknown): string | null {

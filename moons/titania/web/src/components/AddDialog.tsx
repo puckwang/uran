@@ -2,7 +2,7 @@
 
 import { useState, type FormEvent, type ReactNode } from "react";
 import { ApiError } from "../api/client";
-import { Confirm, Dialog, InlineError, type Fact } from "./ui";
+import { Btn, Confirm, Dialog, InlineError, type Fact } from "./ui";
 
 export type Errors = Record<string, string | null | undefined>;
 
@@ -80,9 +80,9 @@ export function AddDialog({
             <InlineError error={errors.form ?? null} />
           </div>
           <div className="dialog-f">
-            <button type="submit" className="btn pri" disabled={busy}>
+            <Btn type="submit" primary busy={busy}>
               新增
-            </button>
+            </Btn>
             <button type="button" className="btn" onClick={close}>
               取消
             </button>

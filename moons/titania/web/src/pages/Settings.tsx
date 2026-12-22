@@ -7,7 +7,7 @@ import { Callout } from "../components/Callout";
 import { LegalLink, TermsCallout } from "../components/Terms";
 import { Select } from "../components/Select";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, InlineError, LoadBar, MessageBar, MinutesDialog, PageTitle, Pager, SearchBox, SelectField, SortTh, StartHint, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
+import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, InlineError, LoadBar, MessageBar, MinutesDialog, PageTitle, Pager, PlainBtn, SearchBox, SelectField, SortTh, StartHint, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
 import { loginEventText, summaryFields } from "../lib/labels";
 import { formatMs, formatTime, query } from "../lib/format";
 import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_APPLY_MAX, LEARN_ECO_OPTIONS, learnKey, overApplyLimit, pickedPackages, toggleVisible, type LearnEco } from "../lib/learn";
@@ -95,7 +95,7 @@ export function checkAllowDomain(domain: string): string | null {
 
 /** Claude Code 必要的網域 (不能暫停；同 core 的 REQUIRED_DOMAINS) */
 const REQUIRED_DOMAINS = ["api.anthropic.com", "platform.claude.com"];
-const PAUSE_HELP = "暫停的網域留在清單上，但 agent 不能連線 (全域白名單；Environment 自己的網域不受影響)。恢復後再次允許。";
+const PAUSE_HELP = "暫停的網域留在清單上，但 agent 不能連線 (全域白名單；環境自己的網域不受影響)。恢復後再次允許。";
 
 function Network() {
   const { data, error, loading, refreshing, reload } = useApi<NetworkEntry[]>("/api/settings/network");
@@ -206,7 +206,7 @@ function Network() {
         danger
         facts={[
           ["網域", <Txt className="mono" value={(removing ?? []).join("、")} />],
-          ["之後", "agent 不能再連到 (Environment 自己的網域不受影響)"],
+          ["之後", "agent 不能再連到 (環境自己的網域不受影響)"],
         ]}
         onCancel={() => setRemoving(null)}
         onConfirm={() => {
@@ -331,7 +331,7 @@ function Packages() {
         danger
         facts={[
           ["套件", <Txt className="mono" value={(removing ?? []).map((p) => `${p.ecosystem} ${p.name}`).join("、")} />],
-          ["之後", "agent 不能再安裝 (Environment 自己的套件不受影響)"],
+          ["之後", "agent 不能再安裝 (環境自己的套件不受影響)"],
         ]}
         onCancel={() => setRemoving(null)}
         onConfirm={() => {
@@ -752,6 +752,7 @@ function SessionCards() {
   const others = (data ?? []).filter((s) => !s.current).length;
   return (
     <>
+      <MessageBar error={null} notice={act.notice} />
       <section className="fcard" aria-label="Session">
         <h3>Session</h3>
         {data === null && <InlineError error={error} onRetry={reload} />}
@@ -768,7 +769,7 @@ function SessionCards() {
         <div className="frow">
           <span className="frow-k" />
           <div className="frow-c">
-            <Btn busy={act.busy} disabled={others === 0} onClick={() => void act.run(() => api("/api/sessions/revoke-others", { method: "POST" })).then(reload)}>
+            <Btn busy={act.busy} disabled={others === 0} onClick={() => void act.run(() => api("/api/sessions/revoke-others", { method: "POST" }), `已登出其他 ${others} 個 session`).then(reload)}>
               登出其他 session
             </Btn>
             {act.error && (
@@ -960,9 +961,9 @@ function ConfigForm({ section, head }: { section: FormSection; head?: ReactNode 
                         待確認
                         <Tip tone="info" text={pendingTip(e.proposed)} />
                       </span>
-                      <button type="button" className="linkbtn" disabled={cancel.busy} onClick={() => void onCancel(r)}>
+                      <PlainBtn className="linkbtn" busy={cancel.busy} onClick={() => void onCancel(r)}>
                         取消
-                      </button>
+                      </PlainBtn>
                     </>
                   )}
                 </FormRow>

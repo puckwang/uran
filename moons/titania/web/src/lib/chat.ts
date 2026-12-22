@@ -166,6 +166,19 @@ export type Item =
   | { kind: "end"; seq: number; text: string; error: boolean; truncated: boolean; durationMs: number | null; tokens: { input: number; output: number } | null }
   | { kind: "other"; seq: number; name: string };
 
+/** 內容相同的項目 (欄位都是純值，或只有一層的 result、tokens) */
+export function sameItem(a: Item, b: Item): boolean {
+  return a === b || same(a, b);
+}
+function same(a: object, b: object): boolean {
+  const x = a as Record<string, unknown>;
+  const y = b as Record<string, unknown>;
+  return [...new Set([...Object.keys(x), ...Object.keys(y)])].every((k) => {
+    const [p, q] = [x[k], y[k]];
+    return Object.is(p, q) || (typeof p === "object" && typeof q === "object" && p !== null && q !== null && same(p, q));
+  });
+}
+
 /** 回覆結尾、前面有空白時當成反應的表情 (整則只有一個表情時不限種類) */
 export const REACTIONS = ["👍", "👀", "✅", "🙏", "🎉", "👌", "👏", "💪", "🚀", "🙂", "😊", "❤️"] as const;
 export type Reaction = string;

@@ -3,7 +3,7 @@
 // 推送與 GET 以 seq 合併 (lib/chat 的 mergeEvents)，重複或較舊的不重複顯示。
 // 最近開過的幾段對話留在記憶體 (lib/chat 的 ChatCache)：再開時先顯示，只讀之後的事件，不必每次從頭讀與顯示載入中。
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { ChatEvent, ChatEventsPage, ChatView } from "../api/types";
 import { clearChatDrafts } from "./chatDrafts";
@@ -13,6 +13,9 @@ import { subscribe } from "./stream";
 
 /** 一次開啟最多接著讀幾頁 (200 筆 × 100 = 20000 筆；對話上限 16 MiB，超過時下一次推送再讀) */
 const MAX_PAGES = 100;
+
+/** 接著讀好幾頁時，最多隔這麼久更新一次畫面 (長對話不必每頁都重畫) */
+const FLUSH_MS = 500;
 
 export interface ChatEvents {
   chat: ChatView | null;
@@ -77,19 +80,34 @@ export function useChatEvents(id: string): ChatEvents {
         return;
       }
       r.busy = true;
+      // 讀到但還沒顯示的事件
+      let held: ChatEvent[] = [];
+      let info: ChatView | null = null;
+      let shownAt = performance.now();
+      const flush = () => {
+        if (info) apply({ chat: info, events: held, more: false });
+        held = [];
+        info = null;
+        shownAt = performance.now();
+      };
       try {
         do {
           r.again = false;
           for (let i = 0; i < MAX_PAGES; i++) {
-            const page = await api<ChatEventsPage>(path(id, lastSeq(ref.current)), { poll });
+            const page = await api<ChatEventsPage>(path(id, Math.max(lastSeq(held), lastSeq(ref.current))), { poll });
             if (!r.live) return;
-            apply(page);
+            held.push(...page.events);
+            info = page.chat;
             setError(null);
             if (!page.more || page.events.length === 0) break;
+            if (performance.now() - shownAt >= FLUSH_MS) flush();
           }
+          flush();
         } while (r.again && r.live);
       } catch (e) {
-        if (r.live) setError(e instanceof ApiError ? e.message : "請求失敗");
+        if (!r.live) return;
+        flush();
+        setError(e instanceof ApiError ? e.message : "請求失敗");
       } finally {
         r.busy = false;
         if (r.live) setLoading(false);
@@ -137,5 +155,5 @@ export function useChatEvents(id: string): ChatEvents {
   }, [id, base, loading, apply, fetchNew]);
 
   const refresh = useCallback(() => void fetchNew(false), [fetchNew]);
-  return { chat, events, error, loading, refresh };
+  return useMemo(() => ({ chat, events, error, loading, refresh }), [chat, events, error, loading, refresh]);
 }

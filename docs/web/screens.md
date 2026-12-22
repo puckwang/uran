@@ -155,11 +155,11 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
     - 輸入框：Enter 送出，Shift+Enter 換行，輸入法組字中的 Enter 不送出。回合進行中仍可輸入，送出的排入 (最多 5 則)，顯示在輸入框上方，可逐則取消；回合結束後合併送出。還沒送出的文字換頁後仍在 (新對話的第一句也是)，只留在記憶體，登出或重新整理時清除。
     - 已封存的對話沒有輸入框，原位置為「取消封存」。
     - 權限詢問顯示在對話內，按「允許」或「拒絕」，並顯示剩餘時間。
-    - 鍵盤焦點：開始新對話後在輸入框 (觸控裝置除外)；回答權限詢問後在那張卡片；開啟右分割時在 Thread 的標題，關閉後回到原來的卡片。
-    - 捲動：在底部時跟著最新內容；往上看時不捲，右下角顯示「回到最新」，有新內容時為「有新內容」，有權限詢問時為「等你回答」。送出訊息後回到最新；展開內容時停在原處。
+    - 鍵盤焦點：開始新對話、按送出鈕後在輸入框 (觸控裝置除外)；回答權限詢問後在那張卡片；開啟右分割時在 Thread 的標題，關閉後回到原來的卡片。
+    - 捲動：在底部時跟著最新內容；往上看時不捲，右下角顯示「回到最新」，有新內容時為「有新內容」，有權限詢問時為「等你回答」。往上看時新內容不移走正在看的。送出訊息後回到最新；展開內容時停在原處。
     - 訊息清單為 `role="log"`，螢幕閱讀器讀出新加入的內容 (載入與「顯示較早的」不讀)。
 - **主對話與 Thread**：主對話中開出的 Thread 為卡片 (頭像、標題、「任務 #N · Agent · model · effort」、狀態、計畫的勾選清單；執行中的預設展開，其他收起只顯示「n/m」)。主對話右側為 Thread 面板 (預設收起，有等你處理的 Thread 時自動打開；卡片只顯示進行中的那一項與「還有 n 項 · 展開」)；點 Thread 時以左右分割在右側開啟 (`?side=`)，中間的分隔線可拖曳或以方向鍵調整寬度 (320–960 px，存在這個瀏覽器；主對話至少留 480 px，不夠寬時各一半)，「⋯ → 開成整頁」切換成整頁。Thread 的頁面左上角有「< 主對話」。見 [Thread](threads.md#對話頁)。
-- 窄螢幕：沒有右分割，點 Thread 開成整頁；不顯示 Thread 面板。
+- 窄螢幕，或對話區窄於 640 px (平板開著左側導覽)：沒有右分割，點 Thread 開成整頁；不顯示 Thread 面板。
 
 ### 任務
 
@@ -185,7 +185,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 寬度不足時依序隱藏次要欄位，標題欄保留最小寬度。
 - 由 MR 或 Issue 建立：類型、專案、iid、Agent、內容。不指定 Agent 時任何 Agent 依 `claim` 權限接手。
 - 專案欄貼上 MR、Issue 的網址時自動填入類型、專案與 iid。只接受 `gitlab.url` 之下的網址 (前綴位元組完全相等)；其他主機、未設定 `gitlab.url`、`.`、`..`、編碼過的路徑一律拒絕。
-- 「等待回答」：agent 以 `ask_human` 提問。在任務面板回答後，任務重新排隊給提問的 agent。
+- 「等待回答」：agent 以 `ask_human` 提問。在任務面板回答後，任務重新排隊給提問的 agent。打到一半的回答換任務、換頁後仍在，登出或重新整理時清除。
 - 「需要人接手」：agent 以 `request_human_takeover` 交給人。任務為 `failed`，結果以 `needs a human: ` 開頭。
 - 點任務開[任務面板](components.md#共用元件)：內容、結果、事件時間軸、GitLab 連結、跳到稽核。
 - 任務面板可重新排入，claim 中的任務可轉移給開著任務佇列的其他 Agent (Thread 的任務不行，跟著 Thread)。
@@ -233,7 +233,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 處理一筆後清單往上移，500 ms 內按鈕停用，避免連按時核准到下一筆；鍵盤焦點移到下一筆的標題 (沒有時為上一筆)。總覽的待核准卡片也一樣。
 - 關鍵字 `#<編號>` 只找那一筆。
 - 處理後的訊息寫編號、動作、Agent，例如 `已核准 #12 推送 (main)`，附「在稽核查看」(任務事件的 `approval_approved <id>`、`approval_denied <id>`)。
-- 排序：待核准為先到期 (預設)、建立時間、Agent；已處理為建立時間 (預設，新的在前)、狀態、Agent。同一任務的核准仍分在一組。排序不寫在網址。
+- 排序：待核准為先到期 (預設)、建立時間、Agent；已處理為建立時間 (預設，新的在前)、狀態、Agent。同一任務的核准仍分在一組，標題列出其中的 Agent。排序不寫在網址。
 - 核准 `package`、`transfer`、`forward` 時直接套用。
 - Agent 的回覆 (`reply`)：按「審查並核准」開審查對話框，核准前一定先看過內容。總覽的待核准卡片也一樣。
 
@@ -292,7 +292,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 ### 用量分析
 
 - 從使用者選單進入。資料來自 hook 回報的用量 (金額依[單價](../tasks.md#用量回報-hook)估算)；session 以 Claude Code 的 session id 合併 (WebUI 對話的多個回合算一個)。
-- 篩選：期間 (1、5、24 小時，7、30 天；每格 1 分鐘到 1 天)、Agent、模型 (換期間後不在資料中時當成全部)、搜尋 session 或標題；勾選 session 後只看勾選的 (上方列出，可逐一取消)。
+- 篩選：期間 (1、5、24 小時，7、30 天；每格 1 分鐘到 1 天)、Agent、模型 (換期間後不在資料中時當成全部)、搜尋 session 或標題；勾選 session 後合計、依模型與 Breakdown 只算勾選的 (可多選，上方列出，可逐一取消)，Sessions 仍列出全部；沒有符合時可「清除篩選」。
 - 總覽：Sessions、Total tokens、Cache hit (cache read ÷ (input + cache read + cache write))、金額、output。
 - 趨勢：每格的 cache read、cache write、output、input 堆疊，加上 Cache hit 折線。
 - Breakdown：四種 token 的比例；cache write 另分 1 小時與 5 分鐘 TTL。
@@ -337,7 +337,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 設定的表單第一次載入時顯示骨架列，不顯示空白的值。
 - 私有 registry：依生態系分組的清單、新增、移除、調整順序，規則同 [`uran package upstream`](../cli/policy.md#私有套件-registry)。新增與 CLI 要 `--yes` 的移除、順序先確認。憑證只能寫入，更換時移除後重新新增；憑證的 ⓘ 依生態系與認證方式說明格式與取得方式 (以 Nexus 為例：Basic 為 `帳號:密碼`，npm 的 Bearer 以 `npm login` 取得 token)。
 - 等待確認的設定遷移在待處理 (鈴鐺) 套用。確認對話框列出放寬的項目。
-- WebUI：登出其他 session，看最近 30 天的最新 20 筆登入紀錄。除了 `web.idle_minutes`、`web.max_hours`、`web.chat_minutes` 都唯讀，密碼只顯示最後變更時間。
+- WebUI：登出其他 session (完成後顯示登出幾個)，看最近 30 天的最新 20 筆登入紀錄。除了 `web.idle_minutes`、`web.max_hours`、`web.chat_minutes` 都唯讀，密碼只顯示最後變更時間。
 - 權限：每個 GitLab 操作一列 (接手未指派的任務在任務佇列)，選允許、詢問、拒絕，見 [GitLab 設定](../gitlab/configuration.md)。放寬時確認，稽核記 `loosening`。
 - 維護：每個 mirror 的專案、大小、最後 fetch 時間、使用的 repo 數。沒有 repo 使用的可刪除 (先確認)；10 分鐘內 fetch 過的不能刪。大小一次最多走訪 200,000 個項目、2 秒，超過時是下限；最後 fetch 時間沒變時沿用 10 分鐘內算過的值。
 - 版本：唯讀，uran 與 agent 容器內的 Claude Code、Playwright、Chromium。agent image 超過 `agent.image_max_age_days` 時標「建議重建」，旁邊是重建指令 `uran start --rebuild` 與複製鈕。

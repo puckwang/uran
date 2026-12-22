@@ -512,7 +512,7 @@ function Records({ kind, initialQ }: { kind: RecordKind; initialQ: string }) {
     ) : kind === "packages" ? (
       <>
         <th>時間</th>
-        <th>Environment</th>
+        <th>環境</th>
         <th>生態系</th>
         <th>套件</th>
         <th>版本</th>

@@ -53,14 +53,14 @@ test("核准：卡片依風險標示、先到期的在前、展開摘要、不�
   await page.goto("/#/approvals");
   const cards = page.locator("article.ap-card");
   // 依到期時間：auto untrusted (20 分)、package (50 分)、push (2 小時)、改 CI 的 push (23 小時)；動作名稱為中文 (不認得的照原樣)
-  await expect(cards.locator("h2")).toHaveText(["不可信任務交給 Auto", "套件申請", "push", "改 CI 的 push"]);
-  const untrusted = page.getByRole("article", { name: "不可信任務交給 Auto" });
+  await expect(cards.locator("h2")).toHaveText(["不受信任的任務交給 Auto", "套件申請", "push", "改 CI 的 push"]);
+  const untrusted = page.getByRole("article", { name: "不受信任的任務交給 Auto" });
   await expect(untrusted).toHaveClass(/ap-high/);
   await expect(untrusted.locator(".ap-risk")).toHaveText("高風險");
-  await expect(untrusted.locator(".ap-untrusted")).toHaveText("⚠ 不可信的內容");
+  await expect(untrusted.locator(".ap-untrusted")).toHaveText("⚠ 不受信任的內容");
   await expect(untrusted.locator("pre")).toContainText("⚠ Issue 內容：<img src=x onerror=alert(1)>");
   expect(await page.locator("main img").count()).toBe(0);
-  await expect(untrusted.locator(".ap-meta")).toContainText("auto-1 · 任務 #16 · 不可信使用者的內容");
+  await expect(untrusted.locator(".ap-meta")).toContainText("auto-1 · 任務 #16 · 不受信任使用者的內容");
   await expect(untrusted.locator(".ap-left")).toHaveText(/^剩餘 (19|20) 分鐘$/);
   const pkg = page.getByRole("article", { name: "套件申請" });
   await expect(pkg).toHaveClass(/ap-medium/);
@@ -94,7 +94,7 @@ test("核准：卡片依風險標示、先到期的在前、展開摘要、不�
   const deny = page.waitForRequest((r) => r.url().endsWith("/api/approvals/5/deny"));
   await untrusted.getByRole("button", { name: "拒絕" }).click();
   await deny;
-  await expect(page.getByRole("status").locator(".toast-t")).toHaveText(/^已拒絕 #\d+ 不可信任務交給 Auto \(.+\)$/);
+  await expect(page.getByRole("status").locator(".toast-t")).toHaveText(/^已拒絕 #\d+ 不受信任的任務交給 Auto \(.+\)$/);
   await expect(cards).toHaveCount(3);
   // 套件請求：核准後顯示套用的結果
   await pkg.getByRole("button", { name: "核准" }).click();
@@ -104,7 +104,7 @@ test("核准：卡片依風險標示、先到期的在前、展開摘要、不�
   // 已處理：一行，沒有核准按鈕
   await choose(page, "狀態", "已處理");
   const lines = page.locator("article.ap-line");
-  await expect(lines.filter({ hasText: "不可信任務交給 Auto" })).toContainText("已拒絕");
+  await expect(lines.filter({ hasText: "不受信任的任務交給 Auto" })).toContainText("已拒絕");
   await expect(lines.filter({ hasText: "套件申請" })).toContainText("已核准");
   await expect(page.locator("article.ap-card")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "核准" })).toHaveCount(0);
@@ -121,12 +121,12 @@ test("Environment：設定裡的獨立頁面、每個 Environment 的卡片；�
   await expect(page.locator("main")).toContainText("request_forward");
   const cards = page.locator("section.env-card");
   await expect(cards).toHaveCount(2);
-  const web = page.getByRole("region", { name: "Environment web" });
+  const web = page.getByRole("region", { name: "環境 web" });
   await expect(web).toContainText("已停止");
   await expect(web).toContainText("全域加上自己的 · 4 個");
   await expect(web).toContainText("只用自己的 · 2 個");
   await expect(web).toContainText("一直執行");
-  const def = page.getByRole("region", { name: "Environment default" });
+  const def = page.getByRole("region", { name: "環境 default" });
   await expect(def).toContainText("閒置 30 分鐘停止");
   // 使用中的 Agent 是 chip，點了到 Agent 頁
   await expect(def.locator(".env-sum a.env-agent")).toHaveText(["main", "auto-1"]);
@@ -401,7 +401,7 @@ test("轉送 (Environment 頁)：listen 的 port、暫時轉送 (警示、分鐘
   const done = await guard(page);
   await login(page);
   await page.goto("/#/environments");
-  const def = page.getByRole("region", { name: "Environment default" });
+  const def = page.getByRole("region", { name: "環境 default" });
   const ports = def.getByRole("table", { name: "default 的 port" }).locator("tbody tr");
   const active = def.getByRole("table", { name: "default 的轉送" }).locator("tbody tr");
   await expect(ports).toHaveCount(2);
@@ -412,7 +412,7 @@ test("轉送 (Environment 頁)：listen 的 port、暫時轉送 (警示、分鐘
   };
   await expect(active).toHaveText(["沒有轉送"]);
   // web：容器停止中的永久轉送 → 尚未開始
-  const web = page.getByRole("region", { name: "Environment web" });
+  const web = page.getByRole("region", { name: "環境 web" });
   await expect(web.getByRole("table", { name: "web 的 port" })).toContainText("容器沒在執行");
   const webFwd = web.getByRole("table", { name: "web 的轉送" }).locator("tbody tr");
   await expect(webFwd).toHaveCount(1);

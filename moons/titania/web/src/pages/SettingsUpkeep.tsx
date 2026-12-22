@@ -6,7 +6,7 @@ import { UPSTREAM_ECOSYSTEMS, type UpstreamAuth, type UpstreamEcosystem, type Up
 import { AddDialog, type AddAsk, type Errors } from "../components/AddDialog";
 import { Icon } from "../components/Icon";
 import { Select } from "../components/Select";
-import { Cmd, CmdBar, CmdSep, Confirm, Dot, Empty, Field, GridCount, InfoTip, LoadBar, MessageBar, Txt, type Fact } from "../components/ui";
+import { Btn, Cmd, CmdBar, CmdSep, Confirm, Dot, Empty, Field, GridCount, InfoTip, LoadBar, MessageBar, Txt, type Fact } from "../components/ui";
 import { clean } from "../lib/text";
 import { AUTH_LABEL, authOptions, checkUpstreamForm, credentialHint, EMPTY_UPSTREAM, isPlainHttp, moveName, PUBLIC, publicShadowsPrivate, removeWidens, upstreamBody, upstreamsOf, type UpstreamForm } from "../lib/upkeep";
 import { useAction, useApi } from "../lib/useApi";
@@ -138,9 +138,9 @@ export function Registries() {
   };
 
   const btn = (label: string, icon: "up" | "down", disabled: boolean, onClick: () => void) => (
-    <button type="button" className="btn sm" aria-label={label} title={label} disabled={disabled || act.busy} onClick={onClick}>
+    <Btn className="sm" aria-label={label} title={label} paused={act.busy} disabled={disabled} onClick={onClick}>
       <Icon name={icon} size={14} />
-    </button>
+    </Btn>
   );
 
   return (

@@ -6,6 +6,7 @@ import { autoCounts } from "../lib/board";
 import { useAgentModes } from "../lib/useAgentModes";
 import { HandoffDialog, StartTaskDialog } from "../components/ChatDialogs";
 import { canReopen, chatOfTask } from "../lib/chat";
+import { useChatDraft } from "../lib/chatDrafts";
 import { DraftNotes } from "../components/DraftNotes";
 import { Select } from "../components/Select";
 import { gitlabRef, isMrTask, looksLikeUrl, mrRef } from "../lib/fields";
@@ -165,7 +166,7 @@ export function checkIid(s: string): string | null {
 }
 
 /** 由既有的 MR 或 Issue 建立任務 (指定 Agent 或不指定；例如依 review 的結論 amend) */
-export function MrDialog({ initial, agents, onClose, onCreated, startable = false }: { initial: MrDraft | null; agents: string[]; onClose: () => void; onCreated: (id: number) => void; startable?: boolean }) {
+export function MrDialog({ initial, agents, agentsError = null, onAgentsRetry, onClose, onCreated, startable = false }: { initial: MrDraft | null; agents: string[]; agentsError?: string | null; onAgentsRetry?: () => void; onClose: () => void; onCreated: (id: number) => void; startable?: boolean }) {
   const [d, setD] = useState<MrDraft>(initial ?? EMPTY_MR);
   /** 建立後立即開始 (選了 Agent 時；docs/web/gitlab.md「指派給 Agent」) */
   const [startNow, setStartNow] = useState(false);
@@ -230,6 +231,7 @@ export function MrDialog({ initial, agents, onClose, onCreated, startable = fals
           </Field>
         </div>
         <SelectField name="agent" label="Agent" value={agent} options={[{ value: BY_RULES, label: "不指定 (由 Agent 在對話中接手)" }, ...agents.map((a) => ({ value: a, label: a }))]} onChange={set("agent")} />
+        <InlineError error={agentsError && `讀不到 Agent 清單：${agentsError}`} onRetry={onAgentsRetry} />
         {errors.agent && (
           <span className="field-e" role="alert">
             <Txt value={errors.agent} />
@@ -282,7 +284,8 @@ function TransferBox({ task, agents, onDone }: { task: TaskView; agents: string[
 
 /** agent 的提問 (`ask_human`)：回答後任務重新排隊給提問的 agent */
 function AnswerBox({ question, onDone }: { question: QuestionView; onDone: (msg: string) => void }) {
-  const [text, setText] = useState("");
+  // 換任務、換頁再回來還在
+  const [text, setText] = useChatDraft(`answer ${question.id}`);
   const [error, setError] = useState<string | null>(null);
   const act = useAction();
   const submit = async (e: FormEvent) => {
@@ -574,7 +577,7 @@ export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks
           {loading ? <p className="dim">讀取中…</p> : <InlineError error={all.error ?? (detail.error && !/ does not exist$/.test(detail.error) ? detail.error : `找不到任務 #${id}`)} />}
         </Blade>
       )}
-      {mr && <MrDialog initial={mr} agents={agents} onClose={() => setMr(null)} onCreated={(nid) => changed(createdText(nid))} />}
+      {mr && <MrDialog initial={mr} agents={agents} agentsError={agentList.error} onAgentsRetry={agentList.reload} onClose={() => setMr(null)} onCreated={(nid) => changed(createdText(nid))} />}
       <StartTaskDialog task={startingTask} onClose={() => setStartingTask(null)} />
       <HandoffDialog task={handoff} onClose={() => setHandoff(null)} onFailed={() => changed(handoff ? `已重新排入任務 #${handoff.id}` : "")} />
       <Confirm
@@ -755,7 +758,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
           <Cmd icon="add" label="新增" onClick={() => setAdding(true)} />
           <Cmd icon="bot" label="由 MR 或 Issue 建立" onClick={() => setMr(EMPTY_MR)} />
           <Cmd icon="x" label="取消" onClick={() => setCancelling(cancellable)} disabled={cancellable.length === 0 || action.busy} busy={action.busy && batchDoing === "cancel"} />
-          <Cmd icon="refresh" label="重新排入" onClick={() => void requeue(requeueable)} disabled={requeueable.length === 0 || action.busy} busy={action.busy && batchDoing === "requeue"} />
+          <Cmd icon="ago" label="重新排入" onClick={() => void requeue(requeueable)} disabled={requeueable.length === 0 || action.busy} busy={action.busy && batchDoing === "requeue"} />
           <CmdSep />
           <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
         </CmdBar>
@@ -868,6 +871,8 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
         <MrDialog
           initial={mr}
           agents={agents}
+          agentsError={agentList.error}
+          onAgentsRetry={agentList.reload}
           onClose={() => setMr(null)}
           onCreated={created}
         />

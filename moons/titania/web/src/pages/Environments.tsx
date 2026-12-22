@@ -276,7 +276,7 @@ function EnvCard({ e, ports, forwards, stopping, busy, onAsk, onStop }: { e: Env
     ],
   ];
   return (
-    <section className="dsec env-card" aria-label={`Environment ${clean(e.name)}`}>
+    <section className="dsec env-card" aria-label={`環境 ${clean(e.name)}`}>
       <div className="env-card-h">
         <h2>
           <a href={href({ page: "environment", name: e.name })} className="mono">
@@ -468,7 +468,7 @@ export function EnvironmentPage({ name }: { name: string | null }) {
         <>
           <MessageBar error={`找不到環境 ${name}`} />
           <div className="detail">
-            <a href={LIST}>回到 Environment</a>
+            <a href={LIST}>回到環境</a>
           </div>
         </>
       )}

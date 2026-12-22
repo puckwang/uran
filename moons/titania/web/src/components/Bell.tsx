@@ -10,7 +10,7 @@ import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { Icon } from "./Icon";
 import { POLL } from "./OverviewContext";
-import { Confirm, InlineError, MessageBar, Txt } from "./ui";
+import { Confirm, InlineError, MessageBar, Txt, PlainBtn } from "./ui";
 
 function Row({ a, now, busy, onSkip, onAck, onApply }: { a: Alert; now: number; busy: boolean; onSkip: () => void; onAck: () => void; onApply: (() => void) | null }) {
   return (
@@ -38,14 +38,14 @@ function Row({ a, now, busy, onSkip, onAck, onApply }: { a: Alert; now: number; 
           </a>
         )}
         {a.migrate && (
-          <button type="button" className="apb" disabled={busy || onApply === null} onClick={onApply ?? undefined}>
+          <PlainBtn className="apb" busy={busy} disabled={onApply === null} onClick={onApply ?? undefined}>
             套用
-          </button>
+          </PlainBtn>
         )}
         {a.ack && (
-          <button type="button" className="apb no" disabled={busy} onClick={onAck}>
+          <PlainBtn className="apb no" busy={busy} onClick={onAck}>
             解除
-          </button>
+          </PlainBtn>
         )}
         {/* 誘餌檔 (紅)、設定遷移不能略過 */}
         {canSkip(a) && (

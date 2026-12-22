@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { ApprovalView, NoticeView } from "../api/types";
+import { DecideButtons } from "../components/DecideButtons";
 import { Icon } from "../components/Icon";
 import { ReplyReview } from "../components/ReplyReview";
 import { POLL, useOverview } from "../components/OverviewContext";
@@ -145,8 +146,8 @@ function PendingCard({ a, now, busy, paused, deciding, onDecide }: { a: Approval
       <div className="ap-meta">
         <AgentTask a={a} link /> · {r.reason}
         {r.untrusted && (
-          <span className="tag warn ap-untrusted" title="內容來自不可信的使用者，請逐字檢查">
-            ⚠ 不可信的內容
+          <span className="tag warn ap-untrusted" title="內容來自不受信任的使用者，請逐字檢查">
+            ⚠ 不受信任的內容
           </span>
         )}
       </div>
@@ -160,12 +161,7 @@ function PendingCard({ a, now, busy, paused, deciding, onDecide }: { a: Approval
         </button>
       )}
       <div className="ap-f">
-        <Btn className="danger" busy={deciding === "deny"} paused={paused} disabled={busy} onClick={() => onDecide("deny")}>
-          拒絕
-        </Btn>
-        <Btn success busy={deciding === "approve"} paused={paused} disabled={busy} onClick={() => onDecide("approve")}>
-          {a.action === "reply" ? "審查並核准" : "核准"}
-        </Btn>
+        <DecideButtons label={a.action === "reply" ? "審查並核准" : "核准"} deciding={deciding} paused={paused} disabled={busy} onDecide={onDecide} />
       </div>
     </article>
   );
@@ -350,7 +346,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
                 <h2 className="ap-group-h">
                   <a href={`#/tasks?id=${g.task}`}>任務 #{g.task}</a>
                   <span className="dim">
-                    <Txt value={g.items[0]!.agent} />
+                    <Txt value={[...new Set(g.items.map((a) => a.agent))].join("、")} />
                   </span>
                   <span className="ag-h-n">{g.items.length}</span>
                 </h2>

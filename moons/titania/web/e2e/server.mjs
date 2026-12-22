@@ -2003,6 +2003,19 @@ const server = createServer(async (req, res) => {
       state.chats = Array.from({ length: Number(url.searchParams.get("n")) + 1 }, (_, i) => ({ view: view(i, i === 0 ? "idle" : "closed"), events: [] }));
       return send(res, 200, {});
     }
+    // 一段 n 筆事件的長對話 (?n=)；?push= 再加幾則回覆
+    if (url.pathname === "/__e2e/long") {
+      const n = Number(url.searchParams.get("n"));
+      if (n > 0) {
+        const view = { id: "20000000-0000-4000-8000-000000000001", agent: "main", environment: "default", origin: "web", state: "running", task_id: null, title: "長對話", turn: 1, created_ms: Date.now(), updated_ms: Date.now(), permit: null, parent: null, threads: 0 };
+        state.chats = [{ view, events: [] }];
+        chatPush(state.chats[0], Array.from({ length: n }, (_, i) => ({ kind: "text", text: `第 ${i + 1} 則：**重點**與 \`code\`\n\n- 項目一\n- 項目二 https://example.com/${i + 1}` })));
+      }
+      const more = Number(url.searchParams.get("push"));
+      const c = state.chats[0];
+      if (more > 0) chatPush(c, Array.from({ length: more }, (_, i) => ({ kind: "text", text: `新的 ${c.events.length + i + 1}` })));
+      return send(res, 200, { id: c.view.id });
+    }
     if (url.pathname === "/__e2e/coordinator") {
       state.chats = seedCoordinator();
       // 可延長的權限詢問 (編輯 CLAUDE.md、.claude/)

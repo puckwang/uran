@@ -73,17 +73,17 @@ export function ReplyReview({
         )}
       </div>
       <div className="dialog-f">
-        <Btn success busy={busy && !denying} disabled={busy || !a || !data || draft?.error !== null} onClick={() => {
-          setDenying(false);
-          if (a && draft) onApprove(a, draft.edited ? draft.text : undefined);
-        }}>
-          {draft?.edited ? "核准編輯後的回覆" : "核准並發出"}
-        </Btn>
         <Btn className="danger" busy={busy && denying} disabled={busy || !a} onClick={() => {
           setDenying(true);
           if (a) onDeny(a);
         }}>
           拒絕
+        </Btn>
+        <Btn success busy={busy && !denying} disabled={busy || !a || !data || draft?.error !== null} onClick={() => {
+          setDenying(false);
+          if (a && draft) onApprove(a, draft.edited ? draft.text : undefined);
+        }}>
+          {draft?.edited ? "核准編輯後的回覆" : "核准並發出"}
         </Btn>
       </div>
     </Dialog>

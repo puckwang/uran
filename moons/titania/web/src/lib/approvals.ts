@@ -21,7 +21,7 @@ export const RISK_TEXT: Record<Risk, string> = { high: "高風險", medium: "中
 export function approvalRisk(action: string, summary = ""): RiskInfo {
   const a = action.toLowerCase();
   const info = (risk: Risk, reason: string, untrusted = false): RiskInfo => ({ risk, reason, icon: ICON[risk], untrusted });
-  if (a.includes("untrusted")) return info("high", "不可信使用者的內容", true);
+  if (a.includes("untrusted")) return info("high", "不受信任使用者的內容", true);
   if (a.includes("force") || summary.startsWith("FORCE PUSH")) return info("high", "覆寫分支歷史");
   if (a === "push ci" || (a.includes("ci") && a.includes("push"))) return info("high", "會觸發 CI");
   if (a.includes("approve") || a.includes("merge")) return info("high", "核准或合併 MR");
@@ -56,7 +56,7 @@ const ACTIONS: Record<string, { label: string; icon: IconName; hint?: string }> 
   "review large MR": { label: "審查大 MR", icon: "mr", hint: "檔案很多，確認後才審查" },
   package: { label: "套件申請", icon: "box" },
   forward: { label: "轉送申請", icon: "link" },
-  "auto untrusted": { label: "不可信任務交給 Auto", icon: "bot" },
+  "auto untrusted": { label: "不受信任的任務交給 Auto", icon: "bot" },
   "continue agent chain": { label: "繼續任務鏈", icon: "branch", hint: "bot 觸發的任務鏈超過 3 層" },
   comment: { label: "GitLab 留言", icon: "chat" },
   reply: { label: "回覆審查", icon: "edit", hint: "可預覽、編輯，核准後由 bot 發出" },

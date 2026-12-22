@@ -1393,23 +1393,6 @@ div.empty {
   font-size: 12px;
 }
 
-/* 不能操作的原因 (連到對應的設定) */
-.stbar-why {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: var(--radius);
-  background: var(--warn-bg);
-  color: var(--warn);
-  font-size: 13px;
-}
-
-.stbar-why:hover {
-  text-decoration: underline;
-}
-
 /* 失敗、封鎖、拒絕：圖示加文字 */
 .bad-t {
   display: inline-flex;
@@ -1578,20 +1561,6 @@ div.empty {
   border-bottom-color: var(--pri);
   color: var(--fg);
 }
-
-.tabs-n {
-  min-width: 20px;
-  padding: 0 6px;
-  border-radius: var(--radius);
-  background: var(--pill);
-  color: var(--dim);
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 20px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-
 
 /* 提示框 (同 GitHub 的 alert)：左側色條、標題列為種類；note 灰、warning 黃、caution 紅 */
 .callout {
@@ -1814,4 +1783,42 @@ div.empty {
 /* 頁面頂端的提示 (例如 GitLab 頁的條款風險) */
 .page > .callout {
   margin: 8px 20px 4px;
+}
+
+/* 強制色彩 (Windows 高對比)：背景色都被換掉，只靠背景表示的狀態改用系統色與框線 */
+@media (forced-colors: active) {
+  .switch-t {
+    forced-color-adjust: none;
+    background: Canvas;
+    outline: 1px solid ButtonText;
+  }
+
+  .switch-t::after {
+    background: ButtonText;
+  }
+
+  .switch[aria-checked="true"] .switch-t {
+    background: Highlight;
+  }
+
+  .switch[aria-checked="true"] .switch-t::after {
+    background: HighlightText;
+  }
+
+  /* 目前選的 (期間、檢視、分頁、導覽) */
+  :is([aria-pressed="true"], [aria-selected="true"], [aria-current]:not([aria-current="false"]), .seg .on):not(:focus-visible) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .donut text {
+    fill: CanvasText;
+  }
+
+  /* 圖例、長條、狀態圓點：顏色就是內容 */
+  .us-dot,
+  .us-bar,
+  .st::before {
+    forced-color-adjust: none;
+  }
 }

@@ -407,3 +407,118 @@ test("手機的詳細：分頁名稱在同一行，不折成直排", async ({ pa
   for (const t of await tabs.all()) expect((await t.boundingBox())!.height).toBeLessThan(48);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 });
+
+test("草稿：換到別的項目或換頁再回來，留言與回覆還在", async ({ page }) => {
+  await item(page);
+  await login(page);
+  await page.goto("/#/gitlab?item=7!1");
+  const note = page.getByRole("textbox", { name: "留言", exact: true });
+  await note.fill("打到一半的留言");
+  await page.getByRole("button", { name: "回覆", exact: true }).first().click();
+  await page.getByRole("textbox", { name: "回覆內容" }).fill("打到一半的回覆");
+  await page.goto("/#/gitlab?item=7!2");
+  await expect(note).toHaveValue("");
+  await page.goto("/#/tasks");
+  await expect(note).toHaveCount(0);
+  await page.goto("/#/gitlab?item=7!1");
+  await expect(note).toHaveValue("打到一半的留言");
+  await page.getByRole("button", { name: "回覆", exact: true }).first().click();
+  await expect(page.getByRole("textbox", { name: "回覆內容" })).toHaveValue("打到一半的回覆");
+});
+
+test("留言：送出期間接著打的字不清掉；失敗時還原送出的內容", async ({ page }) => {
+  const s = await item(page);
+  await login(page);
+  await page.goto("/#/gitlab?item=7!1");
+  const note = page.getByRole("textbox", { name: "留言", exact: true });
+  const send = page.getByRole("button", { name: "留言", exact: true });
+  let open = () => {};
+  s.gate = new Promise((r) => (open = r));
+  await note.fill("第一則");
+  await send.click();
+  await expect(note).toHaveValue("");
+  await note.pressSequentially("接著打的字");
+  open();
+  await expect(page.locator(".toast-t")).toHaveText("已留言");
+  await expect(note).toHaveValue("接著打的字");
+  expect(s.updates.map((u) => u.body)).toEqual(["第一則"]);
+  await page.route("**/api/gitlab/update", (r) => json(r, { error: "oberon is not connected" }, 502));
+  await send.click();
+  await expect(page.locator(".gl-detail").getByRole("alert").or(page.locator("#toasts [role=alert]")).first()).toBeVisible();
+  await expect(note).toHaveValue("接著打的字");
+});
+
+test("編輯標題與描述：改過後按 Esc 或取消先問，沒改直接關閉", async ({ page }) => {
+  await item(page);
+  await login(page);
+  await page.goto("/#/gitlab?item=7!1");
+  const edit = page.getByRole("button", { name: "編輯標題與描述" });
+  const dialog = page.getByRole("dialog", { name: "編輯標題與描述" }).first();
+  await edit.click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await edit.click();
+  await dialog.getByLabel("描述").fill("改到一半");
+  await page.keyboard.press("Escape");
+  const ask = page.getByRole("dialog").filter({ hasText: "放棄這次的修改？" });
+  await ask.getByRole("button", { name: "取消" }).click();
+  await expect(dialog.getByLabel("描述")).toHaveValue("改到一半");
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await ask.getByRole("button", { name: "放棄修改" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("批次分派：讀不到 Agent 清單時說明原因並可重試", async ({ page }) => {
+  await page.route("**/api/gitlab/list?*", (r) => json(r, { items: [row(1)], page: 1, next_page: null }));
+  await login(page);
+  await page.goto("/#/gitlab");
+  let fail = true;
+  await page.route("**/api/agents", (r) => (fail ? json(r, { error: "core is not connected" }, 502) : r.continue()));
+  await page.getByRole("checkbox", { name: "選取 group/app!1" }).check();
+  await page.getByRole("button", { name: /^分派給 Agent/ }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("alert")).toContainText("讀不到 Agent 清單");
+  await expect(dialog.getByRole("button", { name: "分派", exact: true })).toBeDisabled();
+  fail = false;
+  await dialog.getByRole("button", { name: "重試" }).click();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "分派", exact: true })).toBeEnabled();
+});
+
+test("Labels：超過 20 個時說明原因，沒有符合與讀取失敗分開顯示", async ({ page }) => {
+  const s = await item(page);
+  const all = Array.from({ length: 25 }, (_, i) => ({ name: `label-${i}`, description: "", color: "#fff" }));
+  s.sections.labels = (u) => ({ items: all.filter((l) => l.name.includes(u.searchParams.get("search") ?? u.searchParams.get("q") ?? "")), more: false });
+  await login(page);
+  await page.goto("/#/gitlab?item=7!1");
+  await page.locator(".gl-attr").filter({ hasText: "Labels" }).getByRole("button", { name: "編輯" }).click();
+  const dialog = page.getByRole("dialog", { name: "Labels" });
+  const save = dialog.getByRole("button", { name: "儲存" });
+  await expect(dialog.getByRole("checkbox")).toHaveCount(25);
+  for (let i = 0; i < 20; i++) await dialog.getByRole("checkbox").nth(i).check();
+  await expect(save).toBeEnabled();
+  await dialog.getByRole("checkbox").nth(20).check();
+  await expect(save).toBeDisabled();
+  await expect(dialog.getByRole("alert")).toHaveText(/一次最多改 20 個 \(目前 21 個\)/);
+  await dialog.getByPlaceholder("搜尋 label").fill("zzz");
+  await expect(dialog.getByText("沒有符合的 label")).toBeVisible();
+  delete s.sections.labels;
+  await dialog.getByPlaceholder("搜尋 label").fill("label-1");
+  await expect(dialog.getByRole("button", { name: "重試" })).toBeVisible();
+});
+
+test("☆：以鍵盤切換後焦點留在按鈕；清單的時間每分鐘前進", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-01-02T03:18:05Z") });
+  await item(page);
+  await page.route("**/api/gitlab/list?*", (r) => json(r, { items: [row(1)], page: 1, next_page: null }));
+  await login(page);
+  await page.goto("/#/gitlab");
+  const line = page.locator(".gl-list tbody tr").filter({ hasText: "項目 1" });
+  await expect(line).toContainText("14 分前");
+  await line.getByRole("button", { name: "追蹤" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".toast-t")).toHaveText("已加入追蹤");
+  await expect(line.locator(".gl-star")).toBeFocused();
+  await page.clock.fastForward("01:00:00");
+  await expect(line).toContainText("1 小時前");
+});

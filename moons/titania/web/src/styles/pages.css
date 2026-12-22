@@ -126,12 +126,6 @@
   font-size: 12px;
 }
 
-.pair {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 28px;
-}
-
 .c-ok {
   color: var(--ok);
   fill: var(--ok);
@@ -149,22 +143,6 @@
 
 .c-warn {
   color: var(--warn);
-}
-
-.c-off {
-  fill: var(--off);
-}
-
-.taskbar {
-  display: block;
-  width: 100%;
-  height: 8px;
-  margin-top: auto;
-  padding-top: 0;
-}
-
-.taskbar .track {
-  fill: var(--track);
 }
 
 .svc {
@@ -193,16 +171,8 @@
   max-width: none;
 }
 
-.mini .col-name {
-  width: 130px;
-}
-
 .mini .col-time {
   width: 56px;
-}
-
-.mini .col-event {
-  width: 160px;
 }
 
 @media (max-width: 1100px) {
@@ -237,8 +207,11 @@
   box-shadow: var(--shadow);
 }
 
+/* 不用 opacity：連結仍可點，文字對比要夠 */
 .acard.idle {
-  opacity: 0.75;
+  background: var(--surface2);
+  box-shadow: none;
+  color: var(--dim);
 }
 
 .ah {
@@ -342,6 +315,7 @@
 
 /* 設定表單：分組卡片，每列「名稱 | 控制項」；底部固定列 */
 .form {
+  container: form / inline-size;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -465,7 +439,8 @@
   background: var(--surface2);
 }
 
-@media (max-width: 720px) {
+/* 標籤在上方：看設定區的寬度 (平板另有兩層側欄，內容比視窗窄很多) */
+@container form (max-width: 560px) {
   .frow {
     grid-template-columns: minmax(0, 1fr);
     gap: 6px;
@@ -617,30 +592,6 @@
   margin-bottom: 8px;
 }
 
-.mini.ov-usage td {
-  height: 26px;
-}
-
-.mini .ov-col-name {
-  width: 120px;
-}
-
-/* 用量表的小字欄頭 */
-.mini.ov-usage th {
-  height: 20px;
-  padding: 0 4px;
-  color: var(--mute);
-  font-size: 11px;
-  font-weight: 400;
-  text-align: left;
-}
-
-/* Agent widget 不撐滿同列的高度 */
-.w.ov-agents {
-  align-self: start;
-  min-height: 0;
-}
-
 .ov-sum .sp,
 .ov-aplist .sp,
 .ov-list .sp,
@@ -732,7 +683,6 @@
   background: var(--hover);
 }
 
-
 /* 摘要列 (數字、說明、右側的按鈕) */
 .ov-sum {
   display: flex;
@@ -756,29 +706,12 @@
   height: 90px;
 }
 
-.ov-trend-hit {
-  fill: transparent;
-}
-
-.ov-trend g:hover .ov-trend-hit {
-  fill: var(--hover);
-}
-
-.c-ok-f {
-  fill: var(--mute);
-}
-
 .c-bad-f {
   fill: var(--bad);
 }
 
 .c-warn-f {
   fill: var(--ask);
-}
-
-.c-run-f {
-  fill: var(--run);
-  opacity: 0.55;
 }
 
 .ov-axis {
@@ -968,18 +901,6 @@
   gap: 2px 16px;
 }
 
-.ov-outdated {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin: 4px 0 8px;
-  padding: 2px 8px;
-  border-radius: var(--radius);
-  background: var(--warn-bg);
-  color: var(--warn);
-  font-size: 12px;
-}
-
 .sys-logbar {
   display: flex;
   align-items: center;
@@ -996,7 +917,6 @@
 .has-blade.wide .sys-grid .sys-col-bar {
   display: none;
 }
-
 
 .sys-log {
   width: 100%;
@@ -1414,14 +1334,6 @@
   text-align: center;
 }
 
-.pk-review-notes {
-  font-size: 13px;
-}
-
-.pk-review-notes p {
-  margin: 0;
-}
-
 .pk-learn-f {
   display: flex;
   gap: 8px;
@@ -1492,15 +1404,6 @@
   color: var(--ok);
 }
 
-.ag-autorow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 10px;
-  font-size: 13px;
-}
-
-.ag-autorow .sp,
 .ag-actions .sp,
 .dialog-f .sp,
 .ap-h .sp,
@@ -1510,10 +1413,11 @@
 }
 
 /* 卡片上的按鈕與連結蓋在「開詳細」的透明按鈕之上 */
-.ag-autorow .btn,
 .ag-stuck a {
   position: relative;
   z-index: 2;
+  color: inherit;
+  text-decoration: underline;
 }
 
 .ag-stuck {
@@ -1530,24 +1434,6 @@
 .ag-form,
 .ag-file {
   margin-bottom: 8px;
-}
-
-.ag-nums {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 12px;
-}
-
-.ag-sub {
-  margin: 8px 0 4px;
-  font-size: 13px;
-}
-
-.ag-note {
-  margin: 0 0 8px;
-  color: var(--dim);
-  font-size: 12px;
-  line-height: 18px;
 }
 
 .ag-warn {
@@ -1568,26 +1454,6 @@
   color: var(--bad);
 }
 
-.ag-rule {
-  margin: 0 0 10px;
-  padding: 8px 12px 0;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-}
-
-.ag-rule-h {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.ag-rule legend {
-  float: left;
-  padding: 0;
-  font-size: 13px;
-  font-weight: 600;
-}
-
 .ag-checks {
   display: flex;
   flex-wrap: wrap;
@@ -1604,95 +1470,11 @@
   font-size: 12px;
 }
 
-.ag-kinds {
-  display: flex;
-  gap: 16px;
-  margin: 4px 0 8px;
-}
-
 .ag-actions {
   display: flex;
   align-items: center;
   gap: 8px;
   margin: 8px 0;
-}
-
-/* Auto 頁 (ato-) */
-.ato .fcard .grid th {
-  position: static;
-}
-
-.ato-runs {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: grid;
-  gap: 2px;
-  font-size: 13px;
-}
-
-.ato-runs li {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.ato-run-t {
-  max-width: 280px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* Auto 欄：開關 + 狀態文字 */
-.ato-auto {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.ato-on {
-  color: var(--run);
-}
-
-.ato-saving {
-  display: inline-flex;
-  color: var(--pri);
-}
-
-.ato-order {
-  margin: 8px 0;
-  padding: 0 16px;
-  list-style: none;
-}
-
-.ato-order li {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  border-bottom: 1px solid var(--line2);
-}
-
-.ato-n {
-  min-width: 22px;
-  padding: 0 4px;
-  border-radius: var(--radius);
-  background: var(--pill);
-  color: var(--dim);
-  font-size: 12px;
-  line-height: 22px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-
-.ato-name {
-  flex: 1;
-}
-
-.grid tr.ato-failed td {
-  background: var(--bad-bg);
 }
 
 /* 核准：卡片 (ap-) */
@@ -1961,11 +1743,6 @@
 .env-act .btn + .btn {
   margin-left: 6px;
 }
-.env-hint {
-  color: var(--dim);
-  font-size: 12px;
-  line-height: 16px;
-}
 
 .env-top {
   margin-top: 12px;
@@ -1998,12 +1775,6 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 0 16px;
-}
-
-.ag-rules {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
-  gap: 0 12px;
 }
 
 .ag-files {
@@ -2403,27 +2174,7 @@
   margin-top: 8px;
 }
 
-/* 兩欄的說明高度一致：層級說明與編輯區上下對齊 */
-
 /* 看板 (#/board)：正常為灰白；黃框＝等你核准、琥珀＝接近時限；紅只用於錯誤的外框與標籤，不用紅色底 */
-.bd {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.bd h2 {
-  margin: 0 0 8px;
-  color: var(--dim);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.bd ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
 
 .bd-empty {
   margin: 0;
@@ -2444,10 +2195,6 @@
 /* 內文為了兩行截斷是 overflow: hidden：焦點框畫在內側，不被裁掉 */
 .bd-tk-b .bd-task:focus-visible {
   outline-offset: -2px;
-}
-
-.bd .sp {
-  flex: 1;
 }
 
 .bd-task b {
@@ -2479,22 +2226,6 @@
 
 .bd-dot.bad {
   background: var(--bad);
-}
-
-/* 上下排列：處理序列、最近完成 */
-.bd-main {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-/* 狀態列與卡片的最小寬度 */
-.bd-top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 16px;
 }
 
 .bd-width {
@@ -2536,22 +2267,12 @@
   white-space: nowrap;
 }
 
-.bd-kind {
-  flex: none;
-  padding: 0 6px;
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  color: var(--dim);
-  font-size: 11px;
-}
-
 .bd-ref {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
 
 /* 所有卡片等高 (撐到最高的卡片)；底部列貼齊卡片底 */
 .bd-tk {
@@ -2666,11 +2387,6 @@
 .bd-tk-why.warn {
   color: var(--ask-fg);
   font-weight: 700;
-}
-
-.bd-more {
-  margin: 8px 0 0;
-  font-size: 13px;
 }
 
 .bd-tk-t.warn {
@@ -2917,14 +2633,6 @@ a.bd-tk-n {
   white-space: nowrap;
 }
 
-.ov-auto path {
-  fill: currentColor;
-}
-
-.ov-auto.off {
-  color: var(--line);
-}
-
 .mini td.ov-n {
   text-align: left;
   font-variant-numeric: tabular-nums;
@@ -3025,12 +2733,6 @@ a.btn:hover {
   text-decoration: none;
 }
 
-.ov-quota {
-  display: inline-flex;
-  align-items: center;
-  gap: 14px;
-}
-
 .ov-refresh {
   display: inline-flex;
   align-items: center;
@@ -3114,11 +2816,6 @@ a.btn:hover {
 
 .bd-chip.bad {
   border-color: var(--bad);
-}
-
-.bd-chip-why {
-  display: inline-flex;
-  color: var(--ask-fg);
 }
 
 .bd-tks.one {
@@ -3233,14 +2930,6 @@ button.bd-tk-a {
   display: flex;
   align-items: center;
   color: var(--dim);
-}
-
-.ov-outdated {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 6px;
-  font-size: 13px;
 }
 
 .mini.ov-envs tr.grp td {
@@ -3521,7 +3210,6 @@ button.bd-tk-a {
   background: var(--pri-bg);
 }
 
-/* tooltip 文字長時換行 (tip 的預設不換行) */
 /* 嚴重度：待處理的 ! (紅為嚴重、黃為注意) */
 .sev {
   display: inline-grid;
@@ -3957,20 +3645,6 @@ a.ov-plain:hover {
 /* 配額：一般為淺灰藍 (異常才紅、黃)；頂端列整塊是按鈕 */
 .ov-q.ch-ok .ch-fill {
   fill: light-dark(#b7c9dc, #4a5f7d);
-}
-
-button.ov-quota {
-  border: 0;
-  background: none;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-  padding: 4px 8px;
-  border-radius: var(--radius);
-}
-
-button.ov-quota:hover {
-  background: var(--hover);
 }
 
 /* ↻：點擊後轉一圈 */
@@ -4428,6 +4102,9 @@ button.ov-quota:hover {
 }
 .ch-tags .tag {
   text-decoration: none;
+}
+.ch-tags .st {
+  white-space: nowrap;
 }
 .ch-body {
   flex: 1;
@@ -5126,7 +4803,6 @@ button.ov-quota:hover {
   white-space: pre-wrap;
 }
 
-
 /* ---------------------------------------------------------------- 窄螢幕 (手機) */
 @media (max-width: 720px) {
   /* 核准：拒絕、核准在底部整列，各占一半 */
@@ -5459,7 +5135,11 @@ button.ov-quota:hover {
 .gl-star {
   font-size: 16px;
   line-height: 1;
-  color: var(--warn-dot);
+  color: var(--dim);
+}
+
+.gl-star[aria-pressed="true"] {
+  color: var(--ask);
 }
 
 .gl-star-h {
@@ -5777,17 +5457,6 @@ button.ov-quota:hover {
   line-height: 14px;
   text-align: center;
 }
-.co-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--sel);
-  color: var(--pri);
-  font-size: 12px;
-  font-weight: 600;
-}
 .co-back {
   display: inline-flex;
   align-items: center;
@@ -5967,13 +5636,6 @@ button.ov-quota:hover {
   font-weight: 400;
   font-size: 12px;
   color: var(--dim);
-}
-.co-card-m {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  color: var(--dim);
-  font-size: 12px;
 }
 .co-card-r {
   display: -webkit-box;
@@ -6520,7 +6182,7 @@ button.co-tc-n:hover {
 }
 
 .mode-rows.off {
-  opacity: 0.55;
+  color: var(--dim);
 }
 
 .mode-row {
@@ -6743,18 +6405,6 @@ a.mode-chip:hover {
   color: var(--mute);
 }
 
-.tk-d1 {
-  padding-left: 22px;
-}
-
-.tk-d2 {
-  padding-left: 36px;
-}
-
-.tk-d3 {
-  padding-left: 50px;
-}
-
 .tk-src {
   display: inline-block;
   max-width: 100%;
@@ -6857,5 +6507,29 @@ a.mode-chip:hover {
 
   .nav .navc-li > a.navc-row {
     padding-right: 54px;
+  }
+}
+
+/* 高度很小的畫面 (手機橫向、放大到 200% 以上)：捲動區至少 200px，放不下時整頁捲動 */
+@media (max-height: 500px) {
+  .page {
+    overflow-y: auto;
+  }
+
+  .tablewrap,
+  .page-body,
+  .form,
+  .ch-all-b,
+  .ch-body {
+    flex: 1 0 200px;
+  }
+
+  .ch-wrap {
+    flex: 1 0 auto;
+  }
+
+  /* 面板自己捲動，不把整頁撐高 */
+  .ch-wrap.split > .co-board {
+    contain: size;
   }
 }

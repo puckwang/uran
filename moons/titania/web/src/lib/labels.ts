@@ -29,12 +29,6 @@ const AGENT: Record<string, Label> = {
   off: { text: "關閉", tone: "off" },
 };
 
-const SERVICE: Record<string, Label> = {
-  running: { text: "執行中", tone: "ok" },
-  stopped: { text: "已停止", tone: "bad" },
-  missing: { text: "未建立", tone: "off" },
-};
-
 const CHAT: Record<string, Label> = {
   running: { text: "執行中", tone: "run" },
   waiting: { text: "等你回答", tone: "warn" },
@@ -50,7 +44,6 @@ const lookup = (table: Record<string, Label>, v: string): Label =>
 export const taskLabel = (s: string) => lookup(TASK, s);
 export const approvalLabel = (s: string) => lookup(APPROVAL, s);
 export const agentLabel = (s: string) => lookup(AGENT, s);
-export const serviceLabel = (s: string) => lookup(SERVICE, s);
 export const chatLabel = (s: string) => lookup(CHAT, s);
 
 const ENV_CONTAINER: Record<string, Label> = {
