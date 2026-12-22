@@ -354,7 +354,9 @@ test("設定 → WebUI 沒有自動重新整理的選項；舊版存的 uran.ref
   await expect(page.getByRole("combobox", { name: "自動重新整理" })).toHaveCount(0);
   await page.goto("/#/");
   await expect(page.getByRole("heading", { name: "總覽" })).toBeVisible();
-  await page.request.get("/__e2e/requests?clear=1");
+  // 等第一次載入的請求都到了再開始算 (機器忙時標題先出現)
+  const taken = async () => ((await (await page.request.get("/__e2e/requests?clear=1")).json()) as unknown[]).length;
+  await expect.poll(taken, { intervals: [500] }).toBe(0);
   await page.clock.runFor(60_000);
   const reqs = (await (await page.request.get("/__e2e/requests")).json()) as { method: string; path: string }[];
   expect(reqs.filter((r) => r.method === "GET")).toEqual([]);
