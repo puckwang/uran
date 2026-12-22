@@ -41,6 +41,8 @@
 ### Fixed
 - 任務與事件累積很多後，每 30 秒的 GitLab 通知檢查、WebUI 的鈴鐺與近期事件、push 不再愈來愈慢；讀核准清單不再等其他寫入 (`database is locked`)
 - 共用 agent home 的 `~/.gitconfig` 有語法錯誤 (改名保留後重建) 或 `credential.helper` 有多個值時，agent 容器不再起不來
+- Bash 規則：`npx --registry`、`dotnet` 各子指令的來源選項、pnpm 與 yarn 的登入與改 registry、`--userconfig` 等另一份設定檔、`uv publish`、`env -0`、`export -p`、`set` 與 `/proc/*/environ` 不再繞過 deny
+- 給 auto mode 分類器的 Portia 位址改為 `https://portia:8443`
 - Bash 規則：npm、pnpm 的 `--registry` 縮寫 (`--reg`) 與單一 scope 的寫法 (`--@scope:registry=`)、yarn 的 `--registry` 不再繞過 deny
 - GitLab 留言清洗：連結網址以編碼或反斜線藏的 mention、跨專案引用與 GitLab 網址 (`[x](%40all)`、`[x](group/proj#1)`、`gitlab%2Eexample.com`)，以及 `[issue:group/proj/1]` 不再繞過
 - `uran-map` 的 manifest 清單列出 `.slnx` 與 `.vbproj`

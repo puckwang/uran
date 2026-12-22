@@ -1490,6 +1490,18 @@ fn managed_settings_keep_critical_rules() {
     );
 }
 
+/// 給 auto mode 分類器的說明寫的 Portia 位址與 compose.yml 相同
+#[test]
+fn auto_mode_describes_the_real_package_proxy() {
+    let v: serde_json::Value = serde_json::from_str(&read("config/managed-settings.json")).unwrap();
+    let env = v["autoMode"]["environment"].to_string();
+    let compose = read("compose.yml");
+    let url = "https://portia:8443";
+    assert!(compose.contains(&format!("NPM_CONFIG_REGISTRY: {url}/npm/")));
+    assert_eq!(env.matches("://portia").count(), 1);
+    assert!(env.contains(&format!("proxy at {url})")));
+}
+
 /// Claude Code 的 `Bash(...)` 規則比對：`*` 可對應任意字元 (含空白)，其餘逐字比對整個指令
 fn glob_match(pattern: &str, text: &str) -> bool {
     let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
