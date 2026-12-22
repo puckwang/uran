@@ -806,6 +806,15 @@ pub fn check_renamable(
             "tasks data of a removed agent named {new} remains (repos); choose another name"
         )));
     }
+    // 目的地已存在 (例如刪除過的同名 Agent，資料夾會保留)：先拒絕，稽核與改名都不開始
+    for (from, to) in rename_dirs(home, cfg, old, new)? {
+        if from.symlink_metadata().is_ok() && to.symlink_metadata().is_ok() {
+            return Err(Error::new(format!(
+                "{} already exists; move it away or choose another name",
+                to.display()
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -829,6 +838,18 @@ fn move_dir(from: &Path, to: &Path) -> Result<bool> {
     Ok(true)
 }
 
+/// 改名要搬移的資料夾 (從, 到)：workspace 的資料夾與 Tool 權限
+fn rename_dirs(
+    home: &crate::home::Home,
+    cfg: &crate::config::Config,
+    old: &str,
+    new: &str,
+) -> Result<[(PathBuf, PathBuf); 2]> {
+    let ws = workspace_path(cfg)?;
+    let tools = home.path(crate::claude::AGENTS_DIR);
+    Ok([(ws.join(old), ws.join(new)), (tools.join(old), tools.join(new))])
+}
+
 /// Agent 改名 (呼叫端已持有全域鎖並通過 [`check_renamable`])：搬移 workspace 的資料夾與 Tool 權限，
 /// 改寫設定 (`[agents]`、分派順序) 與 Task List (repo 登記、指定給它的未結束任務)。
 /// 任一步失敗時還原已搬移的資料夾；已結束的任務、稽核與 Claude 的對話紀錄維持舊名
@@ -840,11 +861,7 @@ pub fn rename_agent(
     new: &str,
     actor: &str,
 ) -> Result<()> {
-    // WebUI 的對話接續的是舊名的 workspace 與 claude 的 session：全部結束
-    store.chats_close_agent(old)?;
-    let ws = workspace_path(cfg)?;
-    let tools = home.path(crate::claude::AGENTS_DIR);
-    let moves = [(ws.join(old), ws.join(new)), (tools.join(old), tools.join(new))];
+    let moves = rename_dirs(home, cfg, old, new)?;
     let mut done: Vec<(&Path, &Path)> = Vec::new();
     let undo = |done: &[(&Path, &Path)]| {
         for (from, to) in done.iter().rev() {
@@ -879,8 +896,14 @@ pub fn rename_agent(
         undo(&done);
         return Err(e);
     }
-    // Task List 失敗時復原設定與目錄 (不留下設定是新名稱、任務還是舊名稱的狀態)
-    if let Err(e) = store.rename_agent(old, new, actor) {
+    // Task List 失敗時復原設定與目錄 (不留下設定是新名稱、任務還是舊名稱的狀態)。
+    // WebUI 的對話接續的是舊名的 workspace 與 claude 的 session：最後才全部結束 (不能復原，改名失敗時不可先封存)
+    let renamed = store.rename_agent(old, new, actor).and_then(|()| {
+        store.chats_close_agent(old).map(drop).inspect_err(|_| {
+            let _ = store.rename_agent(new, old, actor);
+        })
+    });
+    if let Err(e) = renamed {
         let _ = cfg.save(home);
         undo(&done);
         return Err(e);

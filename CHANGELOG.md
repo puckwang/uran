@@ -54,6 +54,7 @@
 - WebUI「開始」的任務回合不算執行中的 session，因此容器閒置停止或 daemon 換版時被中斷
 - WebUI「開始」你建立的任務時 Agent 看不到內文；`list_tasks` 對自己 claim 中、你建立的任務附上 `body`
 - 錯誤訊息要你執行已移除的 `uran auto stop`；改為 `uran chat stop <id>` 或 WebUI
+- Agent 改名失敗 (例如目的資料夾已存在) 時，它的對話已全部封存
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除
