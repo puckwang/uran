@@ -96,8 +96,8 @@ pub struct Outcome {
 struct Output {
     reader: JoinHandle<()>,
     stderr: JoinHandle<()>,
-    /// claude 送出的 `result`：`Some(是否失敗)`
-    ended: Arc<Mutex<Option<bool>>>,
+    /// claude 送出的 `result`：`Some((是否失敗, 已遮蔽的文字))`
+    ended: Arc<Mutex<Option<(bool, String)>>>,
     stderr_tail: Arc<Mutex<Vec<u8>>>,
 }
 
@@ -454,7 +454,8 @@ fn read_output(home: &Home, chat: &str, agent: &str, session: &str, turn: i64, c
                     }
                 };
                 if let Some(end) = events.iter().find(|e| e.kind == "turn_end") {
-                    *ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(end.error);
+                    *ended.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some((end.error, end.text.clone().unwrap_or_default()));
                 }
                 match push_sized(&home, &chat, turn, events) {
                     // 到達上限：之後的輸出不記錄，停止回合 (不讓 agent 在看不到的情況下繼續改檔、留言)
@@ -1023,13 +1024,17 @@ fn finish(ctx: &Context, mut l: Live) {
         Some(o) => {
             let _ = o.reader.join();
             let _ = o.stderr.join();
-            let ended = *o.ended.lock().unwrap_or_else(|e| e.into_inner());
+            let ended = o.ended.lock().unwrap_or_else(|e| e.into_inner()).take();
             let tail = String::from_utf8_lossy(&o.stderr_tail.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
             (ended, tail)
         }
         None => (None, String::new()),
     };
     set_turn_model(&l.session, None);
+    let (ended, said) = match ended {
+        Some((failed, text)) => (Some(failed), text),
+        None => (None, String::new()),
+    };
     let ok_exit = status.is_some_and(|s| s.success());
     let stopped = l.stop.as_ref().map(|(why, _)| why.clone());
     let user_stop = stopped.as_deref() == Some(STOPPED_BY_USER);
@@ -1038,7 +1043,7 @@ fn finish(ctx: &Context, mut l: Live) {
         (Some(_), _) if user_stop => None,
         (Some(why), _) => Some(why.clone()),
         (None, Some(false)) if ok_exit => None,
-        (None, Some(true)) => Some("the agent reported an error".to_string()),
+        (None, Some(true)) => Some(format!("the agent reported an error{}", error_note(&said))),
         (None, _) => Some(match status {
             Some(s) => format!("the agent exited ({s}){}", stderr_note(&tail)),
             None => "lost the agent process".to_string(),
@@ -1090,6 +1095,20 @@ fn remember(chat: String, turn: i64, outcome: Outcome) {
 }
 
 const DONE_KEEP: Duration = Duration::from_secs(3600);
+
+/// claude 回報的錯誤接在原因後面 (配額用完、API 過載等)：第一行、最多 [`ERROR_NOTE`] 字元
+fn error_note(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map_or(String::new(), |l| {
+            format!(
+                ": {}",
+                sanitize::terminal_safe(&l.chars().take(ERROR_NOTE).collect::<String>())
+            )
+        })
+}
+const ERROR_NOTE: usize = 200;
 
 fn stderr_note(tail: &str) -> String {
     let t = tail.trim();
@@ -3705,6 +3724,26 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             take_outcome(&c.id, c.turn).unwrap().stopped.as_deref(),
             Some(STOPPED_BY_USER)
         );
+    }
+
+    /// claude 回報的錯誤 (配額用完等) 寫進失敗的原因：只有第一行、清除控制字元、限制長度
+    #[test]
+    fn reported_errors_say_why() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake(
+            r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"duration_ms":5,"result":"usage limit reached\nmore"}'"#,
+        );
+        let c = new_chat(&f);
+        turn(&f, &c, "go").unwrap();
+        let done = settle(&f, &c.id);
+        assert_eq!(done.state, State::Failed);
+        assert_eq!(
+            take_outcome(&c.id, 1).unwrap().error.as_deref(),
+            Some("the agent reported an error: usage limit reached")
+        );
+        assert_eq!(error_note(" \n"), "");
+        assert_eq!(error_note("\n a\u{1b}[2J"), ": a?[2J");
+        assert_eq!(error_note(&"字".repeat(500)).chars().count(), 2 + ERROR_NOTE);
     }
 
     /// 主對話代核准的 30 秒內請求的回合已結束 (你停止了 Thread)：到期不核准，留給你

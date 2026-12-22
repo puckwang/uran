@@ -19,6 +19,7 @@
 - WebUI 建立任務後顯示任務編號與連結；核准的剩餘時間自動倒數，剩不到 10 分鐘時標色
 - WebUI 的 GitLab 搜尋在停止輸入後才查，不再每個字查一次；操作送出中時停用其他按鈕，並標示是哪一個在執行
 - `uran status` 顯示 portia 的健康狀態 (稽核寫不進去時為 unhealthy)
+- Agent 回報錯誤而失敗的回合附上原因 (例如 usage limit)
 
 ### Fixed
 - WebUI 的 GitLab 操作在 GitLab 回應慢時，不再已送出卻顯示逾時，以致重送造成重複留言
