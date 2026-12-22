@@ -114,6 +114,14 @@
 - `uran env claude <名稱> review` 保留換行，不再擠成一行
 - Environment 改名或刪除中途失敗時，它的 CLAUDE.md 與 settings.json 會還原
 - `uran config edit claude|claude-settings` 不再蓋掉編輯期間 WebUI 或 `uran claude add` 存的變更 (編輯內容留在 `.rejected`)
+- WebUI 稽核頁：agent 以 MCP tool 與 daemon 自己做的變更，來源不再標成 CLI
+- WebUI 重新連線 (例如更新憑證) 後，之前在網頁設定的新秘密仍會遮蔽
+- WebUI 回答已回答或已取消的問題失敗時，不再留下回答的稽核
+- WebUI 的 GitLab 頁在合併、留言後不再短暫顯示寫入前的內容
+- WebUI 總覽的 GitLab 活動：`comment_on`、`list_mrs`、`list_issues`、`fetch_repo` 不再算在「其他」；安全事件顯示超過每分鐘上限的登入失敗
+- 自動刪除 mirror：workspace 有讀不到的目錄時整次不刪
+- Claude Code 必要的網域 (`api.anthropic.com`、`platform.claude.com`) 不能從白名單移除 (與暫停相同)
+- `uran config set`、`uran env set` 要求 `--yes` 時，說明實際放寬的項目；`uran web open` 開不了瀏覽器時仍印出網址
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除

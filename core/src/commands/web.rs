@@ -304,8 +304,14 @@ fn open(ctx: &Context) -> Result<ExitCode> {
     }
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     let target = url(&ctx.cfg.web.hostname, port);
-    process::run(Command::new(opener).arg(&target))?;
+    // 先印網址：沒有桌面的主機 (沒有 xdg-open) 也看得到，可自行開啟
     println!("{target}");
+    if let Err(e) = process::run(Command::new(opener).arg(&target)) {
+        eprintln!(
+            "[uran] warning: could not open a browser: {}",
+            crate::sanitize::terminal_safe(&e.0)
+        );
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -458,13 +464,15 @@ pub fn serve_daemon(ctx: &Context, secrets: &[String]) {
         }
     };
     let active = Arc::new(AtomicUsize::new(0));
+    // 跨通道的重新連線共用：之後在網頁寫入的秘密一直遮蔽到 daemon 結束
+    let mask = Masker::new(secrets);
     std::thread::scope(|scope| {
         for l in listeners {
             let (active, make) = (&active, &make);
             scope.spawn(move || forward::serve_counted(l, forward::MAX_CONNECTIONS, active, make));
         }
-        let web = &web;
-        scope.spawn(move || daemon::reconnect_forever("titania", || session(ctx, web, secrets)));
+        let (web, mask) = (&web, &mask);
+        scope.spawn(move || daemon::reconnect_forever("titania", || session(ctx, web, mask)));
     });
 }
 
@@ -473,7 +481,7 @@ pub fn pipe_args() -> [&'static str; 5] {
     ["exec", "-i", CONTAINER, PROGRAM, "pipe"]
 }
 
-fn session(ctx: &Context, web: &Web, secrets: &[String]) -> Result<()> {
+fn session(ctx: &Context, web: &Web, mask: &Masker) -> Result<()> {
     check_label(ctx)?;
     // 自備憑證優先 (prepare 已確認不是 localhost、*.localhost 時一定有)；titania 再驗證 SAN 與私鑰配對
     let custom = tls::custom_web(&ctx.home)?;
@@ -493,9 +501,19 @@ fn session(ctx: &Context, web: &Web, secrets: &[String]) -> Result<()> {
     };
     let init = init_line(web, cert_pem, key_pem);
     let child = daemon::spawn_control(ctx, CONTAINER, PROGRAM)?;
-    let mask = Masker::new(secrets);
+    serve_control(ctx, mask, child, &init, renew_at)
+}
+
+/// 一次連線：`mask` 由呼叫端持有 (重新連線後仍含這段期間寫入的秘密)
+fn serve_control(
+    ctx: &Context,
+    mask: &Masker,
+    child: std::process::Child,
+    init: &str,
+    until_ms: Option<i64>,
+) -> Result<()> {
     let limiter = Limiter::default();
-    channel_until(child, &init, &|line| handle(ctx, &mask, &limiter, line), renew_at)
+    channel_until(child, init, &|line| handle(ctx, mask, &limiter, line), until_ms)
 }
 
 pub fn init_line(web: &Web, cert_pem: String, key_pem: String) -> String {
@@ -974,6 +992,13 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         }
         Op::TasksAnswer(a) => {
             let s = store()?;
+            // 不能回答的 (不存在、已回答、任務已取消) 不寫稽核
+            let id = id_i64(a.question_id);
+            if !s.open_questions().map_err(internal)?.iter().any(|q| q.id == id) {
+                return Err(format!(
+                    "question {id} does not exist or is no longer waiting for an answer"
+                ));
+            }
             audit_first(
                 ctx,
                 "web",
@@ -981,11 +1006,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 json!({"op": "tasks.answer", "question_id": a.question_id.get()}),
             )?;
             let task = s
-                .answer(
-                    id_i64(a.question_id),
-                    a.text.as_str(),
-                    &format!("web:{}", actor.as_str()),
-                )
+                .answer(id, a.text.as_str(), &format!("web:{}", actor.as_str()))
                 .map_err(|e| mask.field(&e.0))?;
             Ok(json!({"task": task}))
         }
@@ -1189,17 +1210,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 actor,
                 Service::Egress,
                 json!({"key": "network", "op": "remove", "value": domain}),
-                |cfg| {
-                    let mut list = assets::effective_allowlist(cfg);
-                    let before = list.len();
-                    list.retain(|d| *d != domain);
-                    if list.len() == before {
-                        return Err(format!("{domain} is not in the allowlist"));
-                    }
-                    cfg.network_paused.retain(|d| list.contains(d));
-                    cfg.network = Some(list);
-                    Ok(())
-                },
+                |cfg| super::policy::remove_domain(cfg, &domain),
             )
         }
         // 暫停是收緊；恢復是放寬 (WebUI 先確認，稽核記 loosening)
@@ -2372,6 +2383,55 @@ mod tests {
         serde_json::from_str(&handle(ctx, &m, &Limiter::default(), line.as_bytes())).unwrap()
     }
 
+    /// 重新連線後，之前那條通道寫入的秘密仍遮蔽 (含包在其他文字中的)
+    #[test]
+    fn secrets_set_earlier_stay_masked_after_a_reconnect() {
+        let (t, c) = ctx();
+        let mask = Masker::new(&[]);
+        let connect = |request: &str| -> String {
+            let out = t.path().join("reply");
+            // 讀 init、送出請求、存下回覆後結束
+            let script = r#"read -r init; printf '%s\n' "$1"; read -r reply; printf '%s' "$reply" > "$2""#;
+            let child = piped("sh", &["-c", script, "sh", request, out.to_str().unwrap()]);
+            let _ = serve_control(&c, &mask, child, "INIT", None);
+            std::fs::read_to_string(&out).unwrap()
+        };
+        let r =
+            connect(r#"{"id":1,"op":"secrets.set","actor":"uran","args":{"name":"github","value":"newly-set-value"}}"#);
+        assert!(r.contains(r#""ok":true"#), "{r}");
+        Store::open(&c.home)
+            .unwrap()
+            .add("see xnewly-set-valuex", "", "user")
+            .unwrap();
+        let r = connect(r#"{"id":2,"op":"tasks.list","actor":"uran","args":{"all":true,"q":""}}"#);
+        assert!(r.contains("x[secret]x") && !r.contains("newly-set-value"), "{r}");
+    }
+
+    /// 不能回答的問題 (不存在、已回答、任務已取消) 不留下「回答」的稽核
+    #[test]
+    fn refused_answers_are_not_audited() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let ask = || {
+            let id = s.add("t", "", "user").unwrap();
+            s.claim(id, "a").unwrap();
+            (id, s.ask(id, "a", "which?").unwrap())
+        };
+        let answer = |q: i64| {
+            let line =
+                format!(r#"{{"id":1,"op":"tasks.answer","actor":"uran","args":{{"question_id":{q},"text":"x"}}}}"#);
+            call(&c, &line)["ok"] == true
+        };
+        let (_, q) = ask();
+        assert!(answer(q));
+        assert!(!answer(q), "already answered");
+        assert!(!answer(q + 100), "unknown");
+        let (task, q) = ask();
+        s.cancel(task).unwrap();
+        assert!(!answer(q), "cancelled");
+        assert_eq!(audit_lines(&c).matches("tasks.answer").count(), 1);
+    }
+
     fn audit_lines(ctx: &Context) -> String {
         let dir = ctx.home.path(crate::audit::HOST_DIR);
         let mut s = String::new();
@@ -2965,6 +3025,11 @@ mod tests {
         );
         assert_eq!(op(8, "network.remove", json!({"domain": ".pypi.org"}))["ok"], true);
         assert!(Config::load_readonly(&c.home).unwrap().network_paused.is_empty());
+        // Claude Code 必要的網域不能移除 (同暫停)，也不留下稽核
+        let before = audit_lines(&c);
+        let r = op(9, "network.remove", json!({"domain": "api.anthropic.com"}));
+        assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(audit_lines(&c), before);
         assert_eq!(
             op(
                 9,

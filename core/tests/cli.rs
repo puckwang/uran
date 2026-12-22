@@ -146,6 +146,25 @@ fn network_and_package_allowlists_are_edited_through_commands() {
         Some(2),
         "removing an entry that is not there fails"
     );
+    // Claude Code 必要的網域不能移除 (不分大小寫)
+    for domain in ["api.anthropic.com", "Platform.Claude.com"] {
+        let out = run(&e, &e.home, &["network", "remove", domain], None);
+        assert_eq!(out.status.code(), Some(2), "{domain}");
+        assert!(stderr(&out).contains("cannot be removed"), "{}", stderr(&out));
+    }
+    // 永久轉送的確認說的是 port，不是網域
+    ok(&["env", "add", "dev"]);
+    let out = run(&e, &e.home, &["env", "set", "dev", "forwards", "3000"], None);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("ports") && !stderr(&out).contains("domains"),
+        "{}",
+        stderr(&out)
+    );
+    ok(&["env", "set", "dev", "domains_mode", "append"]);
+    let out = run(&e, &e.home, &["env", "set", "dev", "domains", "a.example.com"], None);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("domains or packages"), "{}", stderr(&out));
     assert_eq!(
         stdout(&ok(&["network", "list"])),
         "api.anthropic.com\nplatform.claude.com\nexample.com\n"

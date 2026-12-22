@@ -36,7 +36,14 @@ pub const POLL_EVERY: Duration = Duration::from_secs(120);
 /// oberon 的讀寫逾時 (GitLab 的 API 呼叫，merge 也在這之內)
 const TIMEOUT: Duration = Duration::from_secs(60);
 
-type Cache = Mutex<HashMap<String, (Instant, Value)>>;
+#[derive(Default)]
+struct CacheState {
+    entries: HashMap<String, (Instant, Value)>,
+    /// 每次清除加一：清除之前開始的讀取不放進快取 (結果可能是寫入前的)
+    generation: u64,
+}
+
+type Cache = Mutex<CacheState>;
 
 /// 清單一列的 uran 任務：編號、狀態、處理中或指定的 Agent
 fn task_ref(mask: &Masker, t: &crate::tasks::Task) -> Value {
@@ -50,30 +57,51 @@ fn cache() -> &'static Cache {
 }
 
 fn clear_cache() {
-    cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    clear(cache());
+}
+
+fn clear(cache: &Cache) {
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    c.entries.clear();
+    c.generation += 1;
 }
 
 /// oberon 的讀取 (同一個 op 與參數 [`CACHE_MS`] 內用快取)
 fn cached_call(link: &Oberon, op: &str, args: Value) -> std::result::Result<Value, String> {
     let key = format!("{op} {args}");
-    if let Some((at, v)) = cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key)
-        && at.elapsed().as_millis() < CACHE_MS
-    {
-        return Ok(v.clone());
+    cached(cache(), key, || link.call(op, args, TIMEOUT).map_err(|e| e.0))
+}
+
+fn cached(
+    cache: &Cache,
+    key: String,
+    read: impl FnOnce() -> std::result::Result<Value, String>,
+) -> std::result::Result<Value, String> {
+    let generation = {
+        let c = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, v)) = c.entries.get(&key)
+            && at.elapsed().as_millis() < CACHE_MS
+        {
+            return Ok(v.clone());
+        }
+        c.generation
+    };
+    let v = read()?;
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if c.generation == generation {
+        if c.entries.len() >= CACHE_MAX {
+            c.entries.clear();
+        }
+        c.entries.insert(key, (Instant::now(), v.clone()));
     }
-    let v = link.call(op, args, TIMEOUT).map_err(|e| e.0)?;
-    let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
-    if c.len() >= CACHE_MAX {
-        c.clear();
-    }
-    c.insert(key, (Instant::now(), v.clone()));
     Ok(v)
 }
 
 /// 詳細 (概要) 的快取中這個項目的狀態
 fn cached_state(it: &Item) -> Option<Value> {
     let c = cache().lock().unwrap_or_else(|e| e.into_inner());
-    c.iter()
+    c.entries
+        .iter()
         .filter(|(k, (at, _))| k.starts_with("web_item ") && at.elapsed().as_millis() < CACHE_MS)
         .map(|(_, (_, v))| v)
         .find(|v| row_item(v).as_ref() == Some(it) && v.get("user_notes_count").is_some())
@@ -545,6 +573,25 @@ mod tests {
     use super::*;
     use crate::config::{Config, ProjectRef};
 
+    /// 寫入 (清快取) 之前開始的讀取，完成後不放進快取；之後的讀取照常快取
+    #[test]
+    fn reads_started_before_a_write_are_not_cached() {
+        let c = Cache::default();
+        let read = |v: i64, during: &dyn Fn()| {
+            cached(&c, "k".into(), || {
+                during();
+                Ok(json!(v))
+            })
+            .unwrap()
+        };
+        let clear = || clear(&c);
+        assert_eq!(read(1, &clear), 1, "the caller still gets its result");
+        assert_eq!(read(2, &|| ()), 2, "the old result was not kept");
+        assert_eq!(read(3, &|| ()), 2, "cached");
+        clear();
+        assert_eq!(read(4, &|| ()), 4);
+    }
+
     fn ctx() -> (tempfile::TempDir, Context) {
         let tmp = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
@@ -872,7 +919,7 @@ mod tests {
         assert_eq!(s.watch_list("admin").unwrap()[0].news, Some(json!({"notes": 1})));
         assert!(s.seen_states("admin", std::slice::from_ref(&it)).unwrap().is_empty());
         // 概要回來後：記下並清除
-        cache().lock().unwrap().insert(
+        cache().lock().unwrap().entries.insert(
             "web_item {\"test\":77}".into(),
             (
                 Instant::now(),

@@ -29,7 +29,7 @@ uran package allow npm @types/* --yes      # 含 * 需 --yes
 - **暫停**：`pause` 的網域留在 `uran network list` (標 `(paused)`)，但不寫進 egress 的白名單，套用方式同 `allow`
     - 只比對清單上的原樣 (小寫、含子網域時以 `.` 開頭)：`github.com` 與 `.github.com` 是不同的兩筆
     - 只影響全域白名單：Environment 自己的 `domains` (`append`、`ignore`) 有同一個網域時仍允許
-    - `api.anthropic.com`、`platform.claude.com` 不能暫停
+    - `api.anthropic.com`、`platform.claude.com` 不能暫停，也不能 `remove`
     - 不在清單上、已是那個狀態的拒絕；`remove` 時暫停狀態一併清除
     - 仍被生效中的萬用項目涵蓋時拒絕 (例：有 `.github.com` 時暫停 `github.com`)，要先暫停涵蓋的那筆
     - 稽核 `settings_changed` 的 `op` 為 `pause`、`resume`；`resume` 記 `loosening`
