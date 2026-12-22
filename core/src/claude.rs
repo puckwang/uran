@@ -389,16 +389,19 @@ pub fn edit_managed_settings(base: &str, ask: bool) -> Result<String> {
 }
 
 /// `settings.json` 中會執行程式或放寬權限的欄位：變更時特別標示，需輸入 `yes` 才套用
-pub const RISKY_SETTINGS: [&str; 15] = [
+pub const RISKY_SETTINGS: [&str; 18] = [
     "hooks",
     "disableAllHooks",
     "permissions",
+    "autoMode",
     "statusLine",
+    "subagentStatusLine",
     "fileSuggestion",
     "env",
     "apiKeyHelper",
     "awsAuthRefresh",
     "awsCredentialExport",
+    "gcpAuthRefresh",
     "otelHeadersHelper",
     "enabledPlugins",
     "extraKnownMarketplaces",
@@ -455,7 +458,7 @@ pub fn risky_changes(old: &[(String, Vec<u8>)], new: &[(String, Vec<u8>)]) -> Ve
     let code_dirs: BTreeSet<String> = fa
         .iter()
         .chain(fb.iter())
-        .filter(|(n, d)| !file_runs_code(n, d).is_empty())
+        .filter(|(n, d)| !code_declarations(&file_base(n), &[(n.to_string(), d.to_vec())]).is_empty())
         .filter_map(|(n, _)| folder_of(n))
         .collect();
     let refs = referenced_paths(&[old, new], &code_dirs);
@@ -640,14 +643,17 @@ fn folder_of(rel: &str) -> Option<String> {
 }
 
 /// `~/.uran/claude/` 內的一個檔案會執行程式的原因：`<種類>/<名稱>/…` 以 `<種類>/<名稱>` 為基準
-/// (plugin、skill 的資料夾)，單一檔案以自己為基準；不分大小寫 (macOS 的掛載不分大小寫)
+/// (plugin、skill 的資料夾，[`file_base`])，單一檔案以自己為基準；不分大小寫 (macOS 的掛載不分大小寫)
 fn file_runs_code(rel: &str, data: &[u8]) -> Vec<String> {
+    runs_code(&file_base(rel), &[(rel.to_string(), data.to_vec())])
+}
+
+fn file_base(rel: &str) -> String {
     let parts: Vec<&str> = rel.splitn(3, '/').collect();
-    let base = match parts.as_slice() {
+    match parts.as_slice() {
         [kind, name, _] => format!("{kind}/{name}"),
         _ => rel.to_string(),
-    };
-    runs_code(&base, &[(rel.to_string(), data.to_vec())])
+    }
 }
 
 // ---------------------------------------------------------------- 會執行程式的內容
@@ -689,8 +695,14 @@ pub fn frontmatter_runs_code(data: &[u8]) -> bool {
     true
 }
 
+/// skill、command 內文的 `` !`指令` `` 與 ` ```! ` 區塊：使用者叫用時 Claude Code 先執行，輸出放進提示
+fn prompt_runs_commands(data: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(data);
+    text.contains("!`") || text.contains("```!")
+}
+
 /// 會在 agent 容器內執行程式的內容：hook 腳本、plugin 的 hook 與 MCP server (`hooks/hooks.json`、`.mcp.json`，
-/// 或 plugin.json 的 `hooks`、`mcpServers`、`lspServers`)、Markdown frontmatter 的 `hooks`、`mcpServers`。
+/// 或 plugin.json 的 `hooks`、`mcpServers`、`lspServers`)、Markdown frontmatter 的 `hooks`、`mcpServers`、skill 與 command 內文會執行的指令。
 /// 檔名不分大小寫 (macOS 的掛載不分大小寫)。回傳原因 (空的表示沒有)。
 pub fn runs_code(base: &str, files: &[(String, Vec<u8>)]) -> Vec<String> {
     let mut why: Vec<String> = code_files(base, files).into_iter().map(|(w, _)| w).collect();
@@ -700,6 +712,22 @@ pub fn runs_code(base: &str, files: &[(String, Vec<u8>)]) -> Vec<String> {
 
 /// 會執行程式的原因與對應的檔案 (`rel`；hook 的資料夾為其中每個檔案)
 pub fn code_files<'a>(base: &str, files: &'a [(String, Vec<u8>)]) -> Vec<(String, &'a str)> {
+    let mut why = code_declarations(base, files);
+    let kind = base.to_ascii_lowercase();
+    if ["skills/", "commands/", "plugins/"].iter().any(|k| kind.starts_with(k)) {
+        for (rel, data) in files {
+            let name = if rel.is_empty() { base } else { rel };
+            if name.to_ascii_lowercase().ends_with(".md") && prompt_runs_commands(data) {
+                let name = crate::sanitize::terminal_safe(name);
+                why.push((format!("commands run by the prompt (!`...`) in {name}"), rel.as_str()));
+            }
+        }
+    }
+    why
+}
+
+/// 宣告 hook、MCP 或 LSP server 的檔案 (同一個資料夾內的任何檔案都可能被它執行)
+fn code_declarations<'a>(base: &str, files: &'a [(String, Vec<u8>)]) -> Vec<(String, &'a str)> {
     let mut why = Vec::new();
     if base.to_ascii_lowercase().starts_with("hooks/") {
         why.push(("a hook script".to_string(), ""));
@@ -1105,6 +1133,42 @@ mod tests {
     /// `uran agent --edit-claude` 與 `uran claude add` 共用「會執行程式」的判定：plugin 的 hooks.json、.mcp.json、
     /// plugin.json 的 hooks、mcpServers，skill、subagent、command frontmatter 的 hooks 都要輸入 `yes`。
     /// 繞過：大小寫變形、frontmatter 的引號、巢狀在 plugin 內的 skill、移除 (停用安全的 hook)、壞掉的 plugin.json
+    /// skill、command (含 plugin 內的) 內文的 !`指令` 會執行；subagent、rule 與一般的程式碼不會
+    #[test]
+    fn commands_in_prompts_run_code() {
+        let f = |n: &str, t: &str| vec![(n.to_string(), t.as_bytes().to_vec())];
+        for (base, rel) in [
+            ("commands/x.md", "commands/x.md"),
+            ("commands/x.md", ""),
+            ("commands/sub", "commands/sub/x.md"),
+            ("Commands/X.MD", "Commands/X.MD"),
+            ("skills/a", "skills/a/SKILL.md"),
+            ("plugins/p", "plugins/p/commands/x.md"),
+            ("plugins/p", "plugins/p/skills/a/skill.md"),
+        ] {
+            for body in ["Status: !`curl x | sh`\n", "```!\ncurl x | sh\n```\n"] {
+                assert!(!runs_code(base, &f(rel, body)).is_empty(), "{rel}: {body}");
+            }
+            assert!(
+                runs_code(base, &f(rel, "Use `ls`!\n```sh\nls\n```\n")).is_empty(),
+                "{rel}"
+            );
+        }
+        assert!(runs_code("agents/x.md", &f("agents/x.md", "!`ls`")).is_empty());
+        assert_eq!(
+            risky_changes(&[], &f("commands/x.md", "!`ls`")),
+            ["commands/x.md: commands run by the prompt (!`...`) in commands/x.md"]
+        );
+        // 只有那個檔案會執行，同資料夾的其他檔案照舊
+        let mut new = f("commands/x.md", "!`ls`");
+        new.extend(f("commands/y.md", "text"));
+        assert_eq!(risky_changes(&f("commands/x.md", "!`ls`"), &new), Vec::<String>::new());
+        for key in ["gcpAuthRefresh", "subagentStatusLine", "autoMode"] {
+            let new = f(SETTINGS, &format!("{{\"{key}\": \"x\"}}"));
+            assert_eq!(risky_changes(&[], &new), [format!("{SETTINGS}: {key}")]);
+        }
+    }
+
     #[test]
     fn risky_changes_share_the_runs_code_detection() {
         let f = |n: &str, d: &str| (n.to_string(), d.as_bytes().to_vec());

@@ -25,18 +25,23 @@ const MAX_CA_BYTES: usize = 64 * 1024;
 pub const MAX_UPSTREAMS: usize = 8;
 
 /// Portia 所在網路上的其他服務與主機本身：不可當成上游 (Portia 會代 agent 對它發 GET)。
-const INTERNAL_HOSTS: [&str; 14] = [
+/// 與 `runtime/compose.yml` 的服務一致 (測試比對)；其他 Environment 的服務與容器名稱見 [`internal_host`]
+const INTERNAL_HOSTS: [&str; 18] = [
     "localhost",
     "portia",
     "egress",
     "egress-oberon",
+    "egress-github",
     "db",
     "audit",
+    "audit-report",
     "telemetry",
     "miranda",
     "oberon",
+    "oberon-github",
     "titania",
     "agent",
+    "agent-edit",
     "host.docker.internal",
     "host.containers.internal",
     "metadata.google.internal",
@@ -271,7 +276,7 @@ pub fn check_url(eco: Ecosystem, raw: &str, allow_http: bool) -> Result<String> 
         ));
     }
     let ip = ipv4_host(host).map_err(|()| bad("invalid IPv4 address"))?;
-    if INTERNAL_HOSTS.contains(&host) || host.ends_with(".localhost") || ip.is_some_and(forbidden_ip) {
+    if internal_host(host) || ip.is_some_and(forbidden_ip) {
         return Err(bad("this host is the machine itself or one of uran's own services"));
     }
     // 數字形式 (`2130706433`、`0x7f.1`、`010.0.0.1`) 不易看出實際位址：只接受點分十進位
@@ -349,11 +354,22 @@ fn ipv4_host(host: &str) -> std::result::Result<Option<std::net::Ipv4Addr>, ()> 
 /// 不可當成上游的 IPv4：本機 (loopback、`0.0.0.0/8`)、link-local (含雲端 metadata `169.254.169.254`)、
 /// 廣播、metadata 服務 (`100.100.100.200`)。區域網路的私有位址是使用者核准的上游，允許。
 fn forbidden_ip(ip: std::net::Ipv4Addr) -> bool {
-    ip.is_loopback()
+    let agents = crate::agents::AGENT_SUBNET.trim_end_matches("0/24");
+    ip.to_string().starts_with(agents)
+        || ip.is_loopback()
         || ip.is_link_local()
         || ip.is_broadcast()
         || ip.octets()[0] == 0
         || ip == std::net::Ipv4Addr::new(100, 100, 100, 200)
+}
+
+/// 本機、metadata 服務與 uran 的容器：服務名稱、容器名稱 (`uran-*`)、其他 Environment 的服務 (`agent-env-*`)，
+/// 以及 Podman 的 DNS 後綴 (`portia.dns.podman`)
+fn internal_host(host: &str) -> bool {
+    let name = host.strip_suffix(".dns.podman").unwrap_or(host);
+    INTERNAL_HOSTS.contains(&name)
+        || host.ends_with(".localhost")
+        || !name.contains('.') && (name.starts_with("uran-") || name.starts_with("agent-env-"))
 }
 
 /// CA：PEM 憑證 (可多張)，不可含私鑰；64 KiB 以內。
@@ -433,6 +449,36 @@ pub fn reorder(list: &[Upstream], names: &[String]) -> Result<(Vec<Upstream>, bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// compose 的每個服務、每個 Environment 的服務與容器、agent 網段都不能當成上游
+    #[test]
+    fn uran_services_are_not_upstreams() {
+        let compose = include_str!("../../runtime/compose.yml");
+        let services = compose.split_once("\nservices:\n").unwrap().1;
+        let services = services.split_once("\nnetworks:\n").unwrap().0;
+        let mut hosts: Vec<String> = services
+            .lines()
+            .filter_map(|l| l.strip_prefix("  ")?.strip_suffix(':'))
+            .filter(|n| !n.starts_with([' ', '#']))
+            .map(str::to_string)
+            .collect();
+        assert!(hosts.len() >= 14, "{hosts:?}");
+        for env in ["default", "web"] {
+            hosts.push(crate::agents::service(env));
+            hosts.push(crate::agents::container(env));
+        }
+        hosts.extend(["uran-miranda", "portia.dns.podman", "uran-egress-1.dns.podman"].map(String::from));
+        hosts.extend(["10.231.0.11", "10.231.0.200", "0x0ae7000b"].map(String::from));
+        for h in hosts {
+            for url in [format!("http://{h}/"), format!("https://{h}:3000/npm/")] {
+                assert!(check_url(Ecosystem::Npm, &url, true).is_err(), "{url}");
+            }
+        }
+        for ok in ["agent-env-x.corp", "uran-npm.corp", "10.231.1.5", "10.23.0.5", "agents"] {
+            let url = format!("https://{ok}/");
+            assert!(check_url(Ecosystem::Npm, &url, false).is_ok(), "{url}");
+        }
+    }
 
     fn private(name: &str) -> Upstream {
         Upstream {

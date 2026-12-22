@@ -545,6 +545,103 @@ fn diff_content_cannot_hide_sinks() {
     }
 }
 
+/// repo 的內容不能讓結果消失：`ast-grep-ignore` 註解、`.ignore`、. 開頭的檔案、已追蹤卻列在 .gitignore 的檔案、
+/// 不是 UTF-8 的檔案；沒有追蹤的忽略檔照舊略過
+#[test]
+fn repo_content_cannot_hide_sinks() {
+    let t = repo(&[]);
+    let write = |f: &str, data: &[u8]| {
+        let p = t.path().join(f);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, data).unwrap();
+    };
+    write("top.js", b"// ast-grep-ignore\n\neval(a);\n");
+    write(
+        "src/line.js",
+        b"// ast-grep-ignore\neval(a);\neval(b); // ast-grep-ignore\n/* ast-grep-ignore: eval-tsx */\neval(\"ast-grep-ignore\");\n",
+    );
+    write("src/.hidden/x.js", b"eval(a);\n");
+    write("src/latin.js", b"// caf\xe9\neval(a);\n");
+    let utf16: Vec<u8> = "\u{feff}\neval(a);\n"
+        .encode_utf16()
+        .flat_map(|c| c.to_le_bytes())
+        .collect();
+    write("src/utf16.js", &utf16);
+    write("src/tracked.js", b"// ast-grep-ignore\neval(a);\n");
+    write(".ignore", b"src/\n");
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-q", "-m", "x"]);
+    write(".gitignore", b"src/tracked.js\nsrc/untracked.js\n");
+    write("src/untracked.js", b"eval(a);\n");
+    let Some(o) = sinks(t.path(), &["--category", "eval"]) else {
+        return;
+    };
+    let expected = "uran-sinks: eval 8\n\
+        [eval] src/.hidden/x.js:1  eval(a);\n\
+        [eval] src/latin.js:2  eval(a);\n\
+        [eval] src/line.js:2  eval(a);\n\
+        [eval] src/line.js:3  eval(b); // ast-grep-ignore\n\
+        [eval] src/line.js:5  eval(\"ast-grep-ignore\");\n\
+        [eval] src/tracked.js:2  eval(a);\n\
+        [eval] src/utf16.js:2  eval(a);\n\
+        [eval] top.js:3  eval(a);\n";
+    assert_eq!(stdout(&o), expected);
+    let o = sinks(t.path(), &["--category", "eval", "--diff", "HEAD~1"]).unwrap();
+    assert_eq!(stdout(&o), expected);
+    let o = sinks(t.path(), &["--category", "eval", "src/line.js"]).unwrap();
+    assert!(stdout(&o).starts_with("uran-sinks: eval 3\n"));
+}
+
+/// --diff：repo 的 .gitattributes (`-diff`、`binary`) 不能讓變更消失
+#[test]
+fn gitattributes_cannot_hide_changes() {
+    for attr in ["*.js -diff\n", "* binary\n"] {
+        let t = repo(&[]);
+        fs::write(t.path().join("a.js"), "a();\n").unwrap();
+        git(t.path(), &["add", "-A"]);
+        git(t.path(), &["commit", "-q", "-m", "x"]);
+        fs::write(t.path().join(".gitattributes"), attr).unwrap();
+        fs::write(t.path().join("a.js"), "a();\neval(x);\n").unwrap();
+        let Some(o) = sinks(t.path(), &["--category", "eval", "--diff", "HEAD"]) else {
+            return;
+        };
+        assert_eq!(stdout(&o), "uran-sinks: eval 1\n[eval] a.js:2  eval(x);\n", "{attr}");
+    }
+}
+
+/// --diff 和分歧點比：基準分支之後的變更不算；路徑先正規化，目錄以外的拒絕
+#[test]
+fn diff_uses_the_merge_base_and_normalized_paths() {
+    let t = repo(&[]);
+    fs::create_dir(t.path().join("sub")).unwrap();
+    fs::write(t.path().join("old.js"), "eval(old);\n").unwrap();
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-q", "-m", "x"]);
+    git(t.path(), &["checkout", "-q", "-b", "f"]);
+    fs::write(t.path().join("sub/new.js"), "eval(x);\n").unwrap();
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-q", "-m", "f"]);
+    git(t.path(), &["checkout", "-q", "main"]);
+    git(t.path(), &["rm", "-q", "old.js"]);
+    git(t.path(), &["commit", "-q", "-m", "main"]);
+    git(t.path(), &["checkout", "-q", "f"]);
+    for path in [".", "sub/..", "sub//", "./sub/../sub/new.js"] {
+        let Some(o) = sinks(t.path(), &["--category", "eval", "--diff", "main", path]) else {
+            return;
+        };
+        assert_eq!(
+            stdout(&o),
+            "uran-sinks: eval 1\n[eval] sub/new.js:1  eval(x);\n",
+            "{path}"
+        );
+    }
+    for path in ["..", "../other", "../../"] {
+        let o = sinks(&t.path().join("sub"), &["--diff", "main", path]).unwrap();
+        assert_eq!(o.status.code(), Some(2), "{path}");
+        assert!(o.stdout.is_empty(), "{path}");
+    }
+}
+
 /// --diff 的檔案很多 (超過單一參數 128 KiB 的上限) 時照常列出
 #[test]
 fn diff_handles_many_files() {

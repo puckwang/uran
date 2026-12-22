@@ -104,7 +104,7 @@
 `[[package.upstreams.npm]]`、`[[package.upstreams.nuget]]` 是 Portia 的上游，依順序查詢。以 [`uran package upstream`](cli/policy.md#私有套件-registry) 修改，網址與名稱的規則也在那裡。沒有設定時只用公有 registry。
 
 - `name` (預設 必填)：`public` 為公有 registry，不帶其他欄位
-- `url` (預設 必填，`public` 除外)：不可為本機、link-local、metadata 服務或 uran 的服務
+- `url` (預設 必填，`public` 除外)：不可為本機、link-local、metadata 服務或 uran 的服務、容器 (含其他 Environment 與 agent 網段)
     - 區域網路的私有位址可用
 - `auth` (預設 `none`)：`basic`、`bearer`、`apikey`
 - `allow_http` (預設 `false`)：接受 `http://`

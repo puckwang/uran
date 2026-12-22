@@ -73,6 +73,7 @@ uran claude marketplace remove acme
     - 範圍：hook 腳本、plugin 的 `hooks/hooks.json`、`.mcp.json`、`.lsp.json`
     - `plugin.json` 的 `hooks`、`mcpServers`、`lspServers`
     - Markdown frontmatter 頂層的 `hooks`、`mcpServers`
+    - skill、command 內文的 `` !`指令` `` 與 ```` ```! ```` 區塊 (叫用時先執行)
     - 解析不了的也算，檔名不分大小寫
     - `--yes` 略過確認，非終端機時沒有 `--yes` 拒絕
     - 下次 `uran start` 重建 agent 容器

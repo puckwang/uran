@@ -6,7 +6,7 @@
 #   uran-bg start <名稱> [--cwd 目錄] -- <指令…>   以新的 session (setsid) 執行，輸出寫到 log
 #   uran-bg list                                 名稱、PID、狀態、目錄、指令
 #   uran-bg logs <名稱> [行數]                    log 的最後幾行 (預設 50，最多 500)
-#   uran-bg stop <名稱>                           TERM 整個 process group，5 秒後仍在時 KILL
+#   uran-bg stop <名稱>                           TERM 整個 process group，5 秒後仍有成員時 KILL
 #
 # 狀態在 ~/.cache/uran-bg/<Environment>/<名稱>.{pid,cmd,cwd,log} (agent home 由所有 Environment 共用，PID 各自獨立)；名稱 [a-z0-9][a-z0-9-]{0,31}。log 超過 10 MB 時只留最後 5 MB
 # (start 與 logs 時整理)。要讓使用者在自己的電腦上看，另以 MCP 的 request_forward 申請轉送 port。
@@ -29,15 +29,20 @@ started() {
 	read -ra stat <<<"${stat##*)}"
 	echo "${stat[19]}"
 }
-# pid 檔 (`<pid> <開始時間>`) 的 pid
+# pid 檔 (`<pid> <開始時間> <容器的 pid 1 的開始時間>`) 的 pid
 pid_of() { cut -d ' ' -f 1 "$dir/$1.pid"; }
-# 執行中：pid 檔的程序仍是我們啟動的那一個 (容器重啟後 pid 會被重用，開始時間不同)，且是 process group 的 leader
+# 執行中：我們啟動的 process group 還有成員 (zombie 不算)，包括 leader 先結束、子程序還在的。
+# 容器重啟後 pid 會被重用：leader 還在時比對它的開始時間，不在時比對 pid 1 的
 alive() {
-	local pid start
-	read -r pid start 2>/dev/null <"$dir/$1.pid" || return 1
+	local pid start boot now
+	read -r pid start boot 2>/dev/null <"$dir/$1.pid" || return 1
 	[[ "$pid" =~ ^[0-9]+$ && "$start" =~ ^[0-9]+$ ]] || return 1
-	[ "$(started "$pid")" = "$start" ] || return 1
-	kill -0 "$pid" 2>/dev/null && [ "$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')" = "$pid" ]
+	if now=$(started "$pid"); then
+		[ "$now" = "$start" ] || return 1
+	else
+		[ -n "$boot" ] && [ "$(started 1)" = "$boot" ] || return 1
+	fi
+	ps -eo pgid=,stat= | awk -v g="$pid" '$1 == g && $2 !~ /^Z/ { found = 1 } END { exit !found }'
 }
 trim_log() {
 	local f="$dir/$1.log" size
@@ -73,7 +78,7 @@ start)
 	# setsid：新的 session 與 process group (回合結束時不會一起被結束)；stdin 關閉
 	(cd "$cwd" && exec setsid "$@" </dev/null >>"$dir/$name.log" 2>&1) &
 	pid=$!
-	echo "$pid $(started "$pid")" >"$dir/$name.pid"
+	echo "$pid $(started "$pid") $(started 1)" >"$dir/$name.pid"
 	sleep 1
 	if alive "$name"; then
 		echo "started $name (pid $pid); logs: uran-bg logs $name"
