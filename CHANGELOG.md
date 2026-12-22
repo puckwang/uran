@@ -87,7 +87,7 @@
 - 套件 proxy (portia)：一個 Environment 開著下載不讀，不再讓其他 Environment 對同一個 registry 的下載停住；大量並行安裝時，排隊的套件資訊請求不再逾時回 502
 - 一個 Environment 開大量連線時，portia 與 miranda 不再先用完 fd 而讓其他 Environment 連不上
 - 取得 submodule 途中中斷或失敗後，再次 `checkout`、`clone` 會補上仍是空目錄的 submodule；也可以直接 clone 到那個空目錄
-- agent 的 tool：`spawn_thread`、`mr_update`、`gitlab_list`、`checklist`、`set_title` 等參數錯誤時指出欄位與規則；核准後一律只帶 `approval_id` 再呼叫；repo 路徑的範例改為目前的結構
+- agent 的 tool 參數錯誤時指出欄位與規則 (含 `push`、`create_mr`、`clone`、`checkout`)；核准後一律只帶 `approval_id` 再呼叫；repo 路徑的範例改為目前的結構
 - `uran audit` 的報表不再列出一律為 0 的 worker
 - 任務與事件累積很多後，每 30 秒的 GitLab 通知檢查、WebUI 的鈴鐺與近期事件、push 不再愈來愈慢；讀核准清單不再等其他寫入 (`database is locked`)
 - 共用 agent home 的 `~/.gitconfig` 有語法錯誤 (改名保留後重建) 或 `credential.helper` 有多個值時，agent 容器不再起不來

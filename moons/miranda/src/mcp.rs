@@ -521,10 +521,6 @@ const MAX_PATH: usize = 512;
 /// 讀取類 tool 的分頁起點 (上一頁的 `next_offset`) 上限
 const MAX_OFFSET: u32 = 1_000_000;
 
-fn offset_ok(o: Option<u32>) -> bool {
-    o.is_none_or(|o| o <= MAX_OFFSET)
-}
-
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ProposeReplyArgs {
@@ -553,8 +549,11 @@ struct CommentArgs {
 
 /// `comment`、`comment_on` 的程式碼行：檔案 1..=MAX_SHORT bytes、行號 ≥ 1、sha 為 40 字元小寫 hex (core 另檢查路徑與成對)
 fn line_args_ok(file: Option<&str>, line: Option<u64>, sha: Option<&str>) -> Result<(), String> {
-    if file.is_some_and(|f| f.is_empty() || f.len() > MAX_SHORT) || line == Some(0) {
-        return Err("invalid file or line".into());
+    if file.is_some_and(|f| f.is_empty() || f.len() > MAX_SHORT) {
+        return Err(format!("file must be 1 to {MAX_SHORT} bytes"));
+    }
+    if line == Some(0) {
+        return Err("line must be >= 1".into());
     }
     if sha.is_some_and(|s| s.len() != 40 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) {
         return Err("sha must be a full 40-character lowercase commit SHA".into());
@@ -1401,11 +1400,6 @@ pub fn tools() -> Value {
     ])
 }
 
-/// agent 資料夾內的路徑 (選用)：1..=[`MAX_PATH`] bytes (格式由 core 檢查)
-fn path_ok(p: Option<&str>) -> bool {
-    p.is_none_or(|p| (1..=MAX_PATH).contains(&p.len()))
-}
-
 /// checklist 的 tag：小寫英數開頭，之後為小寫英數與 `-`、`:` (core 再檢查一次)
 fn tag_ok(t: &str) -> bool {
     (1..=MAX_TAG).contains(&t.len())
@@ -1499,11 +1493,46 @@ fn validate_call(params: Option<Value>) -> Result<(&'static str, Value, Option<D
 }
 
 /// 依序檢查參數：(合格, 欄位與規則)；第一個不合格的寫進錯誤，agent 才知道改哪一個
-fn rules(name: &str, checks: &[(bool, &str)]) -> Result<(), String> {
+fn rules<S: std::fmt::Display>(name: &str, checks: &[(bool, S)]) -> Result<(), String> {
     match checks.iter().find(|(ok, _)| !ok) {
         Some((_, rule)) => Err(format!("invalid arguments for {name}: {rule}")),
         None => Ok(()),
     }
+}
+
+/// 給 [`rules`] 的檢查：編號 ≥ 1 (選用的可省略)。規則只寫欄位名稱與格式，不回顯 agent 給的值
+fn id_rule(field: &str, v: impl Into<Option<u64>>) -> (bool, String) {
+    (v.into() != Some(0), format!("{field} must be >= 1"))
+}
+
+/// 1..=`max` bytes
+fn len_rule<'a>(field: &str, v: impl Into<Option<&'a str>>, max: usize) -> (bool, String) {
+    let ok = v.into().is_none_or(|v| (1..=max).contains(&v.len()));
+    (ok, format!("{field} must be 1 to {max} bytes"))
+}
+
+/// 最多 `max` bytes (可以是空的)
+fn max_rule<'a>(field: &str, v: impl Into<Option<&'a str>>, max: usize) -> (bool, String) {
+    let ok = v.into().is_none_or(|v| v.len() <= max);
+    (ok, format!("{field} must be at most {max} bytes"))
+}
+
+/// 見 [`text_ok`]
+fn text_rule<'a>(field: &str, v: impl Into<Option<&'a str>>, max: usize) -> (bool, String) {
+    let ok = v.into().is_none_or(|v| text_ok(v, max));
+    (ok, format!("{field} must be 1 to {max} characters and not blank"))
+}
+
+/// 分頁起點
+fn offset_rule(field: &str, v: Option<impl Into<u64>>) -> (bool, String) {
+    (
+        v.is_none_or(|o| o.into() <= u64::from(MAX_OFFSET)),
+        format!("{field} must be 0 to {MAX_OFFSET}"),
+    )
+}
+
+fn thread_id_rule(v: &str) -> (bool, &'static str) {
+    (chat_id_ok(v), "thread_id must be a lowercase UUID")
 }
 
 /// spawn_thread、message_thread 的 `text`；太長時寫出大小
@@ -1527,16 +1556,12 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
         }
         "claim_task" => {
             let a: ClaimArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.approval_id == Some(0) {
-                return Err("invalid arguments for claim_task".into());
-            }
+            rules(name, &[id_rule("approval_id", a.approval_id)])?;
             Ok(("claim_task", json!(a), None))
         }
         "complete_task" => {
             let a: CompleteArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.id == 0 {
-                return Err("invalid arguments for complete_task: id must be >= 1".into());
-            }
+            rules(name, &[id_rule("id", a.id)])?;
             if a.result.len() > MAX_RESULT {
                 return Err(format!("result is larger than {MAX_RESULT} bytes"));
             }
@@ -1544,36 +1569,34 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
         }
         "checkout" => {
             let a: CheckoutArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.id == 0 || !path_ok(a.path.as_deref()) {
-                return Err("invalid arguments for checkout".into());
-            }
+            rules(
+                name,
+                &[id_rule("id", a.id), len_rule("path", a.path.as_deref(), MAX_PATH)],
+            )?;
             Ok(("checkout", json!(a), Some(CHECKOUT_TIMEOUT)))
         }
         "clone" => {
             let a: CloneArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.project.is_empty()
-                || a.project.len() > 255
-                || a.id == Some(0)
-                || a.approval_id == Some(0)
-                || !path_ok(a.path.as_deref())
-            {
-                return Err("invalid arguments for clone".into());
-            }
+            rules(
+                name,
+                &[
+                    len_rule("project", a.project.as_str(), 255),
+                    id_rule("id", a.id),
+                    id_rule("approval_id", a.approval_id),
+                    len_rule("path", a.path.as_deref(), MAX_PATH),
+                ],
+            )?;
             // core 先查專案 (60 秒) 再 clone (600 秒)
             Ok(("clone", json!(a), Some(PUSH_TIMEOUT)))
         }
         "fetch_discussion" => {
             let a: FetchArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.id == 0 {
-                return Err("invalid arguments for fetch_discussion: id must be >= 1".into());
-            }
+            rules(name, &[id_rule("id", a.id)])?;
             Ok(("fetch_discussion", json!(a), Some(CHECKOUT_TIMEOUT)))
         }
         "comment" => {
             let a: CommentArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.id == 0 || a.approval_id == Some(0) {
-                return Err("invalid arguments for comment: id must be >= 1".into());
-            }
+            rules(name, &[id_rule("id", a.id), id_rule("approval_id", a.approval_id)])?;
             if a.body.trim().is_empty() || a.body.len() > MAX_COMMENT {
                 return Err(format!("comment must be 1..={MAX_COMMENT} bytes"));
             }
@@ -1582,30 +1605,47 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
         }
         "review" => {
             let a: ReviewArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.id == 0 || a.approval_id == Some(0) || a.body.as_ref().is_some_and(|b| b.len() > MAX_COMMENT) {
-                return Err("invalid arguments for review".into());
-            }
+            rules(
+                name,
+                &[
+                    id_rule("id", a.id),
+                    id_rule("approval_id", a.approval_id),
+                    max_rule("body", a.body.as_deref(), MAX_COMMENT),
+                ],
+            )?;
             Ok(("review", json!(a), Some(COMMENT_TIMEOUT)))
         }
         "issue_update" => {
             let a: IssueUpdateArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.id == 0
-                || a.approval_id == Some(0)
-                || a.add_labels.len() + a.remove_labels.len() > MAX_LABELS
-                || a.add_labels
-                    .iter()
-                    .chain(&a.remove_labels)
-                    .any(|l| l.is_empty() || l.chars().count() > MAX_LABEL_CHARS)
-            {
-                return Err("invalid arguments for issue_update".into());
-            }
+            rules(
+                name,
+                &[
+                    id_rule("id", a.id),
+                    id_rule("approval_id", a.approval_id),
+                    (
+                        a.add_labels.len() + a.remove_labels.len() <= MAX_LABELS,
+                        format!("add_labels and remove_labels together must have at most {MAX_LABELS} labels"),
+                    ),
+                    (
+                        a.add_labels
+                            .iter()
+                            .chain(&a.remove_labels)
+                            .all(|l| (1..=MAX_LABEL_CHARS).contains(&l.chars().count())),
+                        format!("each label must be 1 to {MAX_LABEL_CHARS} characters"),
+                    ),
+                ],
+            )?;
             Ok(("issue_update", json!(a), Some(COMMENT_TIMEOUT)))
         }
         "link_repo" => {
             let a: LinkRepoArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.path.is_empty() || a.path.len() > MAX_SHORT || a.project.is_empty() || a.project.len() > 255 {
-                return Err("invalid arguments for link_repo".into());
-            }
+            rules(
+                name,
+                &[
+                    len_rule("path", a.path.as_str(), MAX_SHORT),
+                    len_rule("project", a.project.as_str(), 255),
+                ],
+            )?;
             Ok(("link_repo", json!(a), Some(COMMENT_TIMEOUT)))
         }
         "mr_update" => {
@@ -1640,47 +1680,53 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
         }
         "fetch_repo" => {
             let a: FetchRepoArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.repo.is_empty() || a.repo.len() > MAX_SHORT {
-                return Err("invalid arguments for fetch_repo".into());
-            }
+            rules(name, &[len_rule("repo", a.repo.as_str(), MAX_SHORT)])?;
             // 同 clone：oberon 更新 mirror
             Ok(("fetch_repo", json!(a), Some(PUSH_TIMEOUT)))
         }
         "push" => {
             let a: PushArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.id == Some(0)
-                || a.approval_id == Some(0)
-                || a.repo.is_empty()
-                || a.repo.len() > MAX_SHORT
-                || a.branch.is_empty()
-                || a.branch.len() > 255
-            {
-                return Err("invalid arguments for push".into());
-            }
+            rules(
+                name,
+                &[
+                    id_rule("id", a.id),
+                    id_rule("approval_id", a.approval_id),
+                    len_rule("repo", a.repo.as_str(), MAX_SHORT),
+                    len_rule("branch", a.branch.as_str(), 255),
+                ],
+            )?;
             Ok(("push", json!(a), Some(PUSH_TIMEOUT)))
         }
         "create_mr" => {
             let a: CreateMrArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.id == 0
-                || a.approval_id == Some(0)
-                || a.branch.is_empty()
-                || a.branch.len() > 255
-                || a.target_branch.as_ref().is_some_and(|t| t.is_empty() || t.len() > 255)
-                || a.title.trim().is_empty()
-                || a.title.len() > MAX_SHORT
-                || a.description.len() > MAX_COMMENT
-            {
-                return Err("invalid arguments for create_mr".into());
-            }
+            rules(
+                name,
+                &[
+                    id_rule("id", a.id),
+                    id_rule("approval_id", a.approval_id),
+                    len_rule("branch", a.branch.as_str(), 255),
+                    len_rule("target_branch", a.target_branch.as_deref(), 255),
+                    (!a.title.trim().is_empty(), "title must not be blank".into()),
+                    len_rule("title", a.title.as_str(), MAX_SHORT),
+                    max_rule("description", a.description.as_str(), MAX_COMMENT),
+                ],
+            )?;
             Ok(("create_mr", json!(a), Some(COMMENT_TIMEOUT)))
         }
         "usage_report" => {
             let a: UsageReportArgs = serde_json::from_value(args).map_err(bad)?;
             let range_ok = a.range.as_deref().is_none_or(|r| matches!(r, "5h" | "24h" | "7d"));
             let session_ok = a.session.as_deref().is_none_or(crate::hook::valid_claude_session);
-            if !range_ok || !session_ok {
-                return Err("invalid arguments for usage_report".into());
-            }
+            rules(
+                name,
+                &[
+                    (range_ok, "range must be one of 5h, 24h, 7d"),
+                    (
+                        session_ok,
+                        "session must be 8 to 64 characters 0-9, a-f, '-' (one of your session ids from this report)",
+                    ),
+                ],
+            )?;
             Ok(("usage_report", json!(a), None))
         }
         "tune_self" => {
@@ -1689,16 +1735,31 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
             let value_ok = matches!(&a.value, Value::Null | Value::Bool(_))
                 || a.value.as_u64().is_some()
                 || a.value.as_str().is_some_and(|v| (1..=64).contains(&v.len()));
-            if !TUNABLE.contains(&a.setting.as_str()) || !value_ok || !text_ok(&a.reason, MAX_TUNE_REASON) {
-                return Err("invalid arguments for tune_self".into());
-            }
+            rules(
+                name,
+                &[
+                    (
+                        TUNABLE.contains(&a.setting.as_str()),
+                        format!("setting must be one of {}", TUNABLE.join(", ")),
+                    ),
+                    (
+                        value_ok,
+                        "value must be null, true, false, an integer >= 0 or a string of 1 to 64 bytes".into(),
+                    ),
+                    text_rule("reason", a.reason.as_str(), MAX_TUNE_REASON),
+                ],
+            )?;
             Ok(("tune_self", json!(a), None))
         }
         "draft_issue" => {
             let a: DraftIssueArgs = serde_json::from_value(args).map_err(bad)?;
-            if !text_ok(&a.title, MAX_ISSUE_TITLE) || !text_ok(&a.body, MAX_ISSUE_BODY) {
-                return Err("invalid arguments for draft_issue".into());
-            }
+            rules(
+                name,
+                &[
+                    text_rule("title", a.title.as_str(), MAX_ISSUE_TITLE),
+                    text_rule("body", a.body.as_str(), MAX_ISSUE_BODY),
+                ],
+            )?;
             Ok(("draft_issue", json!(a), None))
         }
         "spawn_thread" => {
@@ -1738,18 +1799,13 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
         }
         "message_thread" => {
             let a: MessageThreadArgs = serde_json::from_value(args).map_err(bad)?;
-            rules(
-                name,
-                &[(chat_id_ok(&a.thread_id), "thread_id must be a lowercase UUID")],
-            )?;
+            rules(name, &[thread_id_rule(&a.thread_id)])?;
             thread_text_ok(name, &a.text)?;
             Ok(("message_thread", json!(a), None))
         }
         "read_thread" | "close_thread" => {
             let a: ThreadIdArgs = serde_json::from_value(args).map_err(bad)?;
-            if !chat_id_ok(&a.thread_id) {
-                return Err(format!("invalid arguments for {name}"));
-            }
+            rules(name, &[thread_id_rule(&a.thread_id)])?;
             Ok((
                 if name == "read_thread" {
                     "read_thread"
@@ -1766,16 +1822,21 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
         }
         "approve_request" => {
             let a: DecideArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.approval_id == 0 {
-                return Err("invalid arguments for approve_request".into());
-            }
+            rules(name, &[id_rule("approval_id", a.approval_id)])?;
             Ok(("approve_request", json!(a), None))
         }
         "report" => {
             let a: ReportArgs = serde_json::from_value(args).map_err(bad)?;
-            if !REPORT_STATUSES.contains(&a.status.as_str()) || !text_ok(&a.summary, MAX_REPORT) {
-                return Err("invalid arguments for report".into());
-            }
+            rules(
+                name,
+                &[
+                    (
+                        REPORT_STATUSES.contains(&a.status.as_str()),
+                        format!("status must be one of {}", REPORT_STATUSES.join(", ")),
+                    ),
+                    text_rule("summary", a.summary.as_str(), MAX_REPORT),
+                ],
+            )?;
             Ok(("report", json!(a), None))
         }
         "set_title" => {
@@ -1803,14 +1864,15 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
         }
         "checklist_gen" => {
             let a: ChecklistGenArgs = serde_json::from_value(args).map_err(bad)?;
-            if !path_ok(Some(&a.repo))
-                || a.base.is_empty()
-                || a.base.len() > MAX_REF
-                || a.base.starts_with('-')
-                || a.name.as_ref().is_some_and(|n| !text_ok(n, MAX_CHECKLIST_NAME))
-            {
-                return Err("invalid arguments for checklist_gen".into());
-            }
+            rules(
+                name,
+                &[
+                    len_rule("repo", a.repo.as_str(), MAX_PATH),
+                    len_rule("base", a.base.as_str(), MAX_REF),
+                    (!a.base.starts_with('-'), "base must not start with '-'".into()),
+                    text_rule("name", a.name.as_deref(), MAX_CHECKLIST_NAME),
+                ],
+            )?;
             Ok(("checklist_gen", json!(a), Some(CHECKLIST_TIMEOUT)))
         }
         "checklist_tag" => {
@@ -1832,27 +1894,35 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
         }
         "checklist_list" => {
             let a: ChecklistListArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.checklist_id == Some(0)
-                || [&a.tag, &a.missing].into_iter().flatten().any(|t| !tag_ok(t))
-                || !offset_ok(a.offset)
-            {
-                return Err("invalid arguments for checklist_list".into());
-            }
+            rules(
+                name,
+                &[
+                    id_rule("checklist_id", a.checklist_id),
+                    (a.tag.as_deref().is_none_or(tag_ok), TAG_RULE.into()),
+                    (a.missing.as_deref().is_none_or(tag_ok), format!("missing: {TAG_RULE}")),
+                    offset_rule("offset", a.offset),
+                ],
+            )?;
             Ok(("checklist_list", json!(a), None))
         }
         "request_related_mrs" => {
             let a: RelatedArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.id == 0
-                || a.approval_id == Some(0)
-                || a.mrs.is_empty()
-                || a.mrs.len() > MAX_RELATED
-                || a.mrs
-                    .iter()
-                    .any(|m| m.project.is_empty() || m.project.len() > 255 || m.iid == 0)
-                || !text_ok(&a.reason, MAX_REASON)
-            {
-                return Err("invalid arguments for request_related_mrs".into());
-            }
+            rules(
+                name,
+                &[
+                    id_rule("id", a.id),
+                    id_rule("approval_id", a.approval_id),
+                    (
+                        (1..=MAX_RELATED).contains(&a.mrs.len()),
+                        format!("mrs must have 1 to {MAX_RELATED} entries"),
+                    ),
+                    (
+                        a.mrs.iter().all(|m| (1..=255).contains(&m.project.len()) && m.iid != 0),
+                        "each entry of mrs must have a project of 1 to 255 bytes and an iid >= 1".into(),
+                    ),
+                    text_rule("reason", a.reason.as_str(), MAX_REASON),
+                ],
+            )?;
             Ok(("request_related_mrs", json!(a), Some(RELATED_TIMEOUT)))
         }
         "list_agents" => {
@@ -1861,79 +1931,119 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
         }
         "transfer_task" => {
             let a: TransferArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.id == 0 || !crate::valid_agent(&a.to) {
-                return Err("invalid arguments for transfer_task".into());
-            }
+            rules(
+                name,
+                &[
+                    id_rule("id", a.id),
+                    (
+                        crate::valid_agent(&a.to),
+                        "to must be an agent name (see list_agents)".into(),
+                    ),
+                ],
+            )?;
             Ok(("transfer_task", json!(a), Some(COMMENT_TIMEOUT)))
         }
         "read_mr" => {
             let a: ReadMrArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.iid == 0
-                || a.approval_id == Some(0)
-                || !(1..=255).contains(&a.project.len())
-                || a.section
-                    .as_ref()
-                    .is_some_and(|x| !matches!(x.as_str(), "overview" | "discussions" | "diff"))
-                || a.path.as_ref().is_some_and(|p| !(1..=1024).contains(&p.len()))
-                || a.offset.is_some_and(|o| o > 1_000_000)
-                || a.line.is_some_and(|l| l > 100_000_000)
-            {
-                return Err("invalid arguments for read_mr".into());
-            }
+            rules(
+                name,
+                &[
+                    len_rule("project", a.project.as_str(), 255),
+                    id_rule("iid", a.iid),
+                    id_rule("approval_id", a.approval_id),
+                    (
+                        a.section
+                            .as_deref()
+                            .is_none_or(|x| matches!(x, "overview" | "discussions" | "diff")),
+                        "section must be one of overview, discussions, diff".into(),
+                    ),
+                    len_rule("path", a.path.as_deref(), 1024),
+                    offset_rule("offset", a.offset),
+                    (
+                        a.line.is_none_or(|l| l <= 100_000_000),
+                        "line must be 0 to 100000000".into(),
+                    ),
+                ],
+            )?;
             Ok(("read_mr", json!(a), Some(CHECKOUT_TIMEOUT)))
         }
         "read_threads" => {
             let a: ThreadsArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.id == 0 || !offset_ok(a.offset) || !offset_ok(a.note_offset) {
-                return Err("invalid arguments for read_threads".into());
-            }
+            rules(
+                name,
+                &[
+                    id_rule("id", a.id),
+                    offset_rule("offset", a.offset),
+                    offset_rule("note_offset", a.note_offset),
+                ],
+            )?;
             Ok(("read_threads", json!(a), Some(CHECKOUT_TIMEOUT)))
         }
         "read_reports" => {
             let a: TaskOnlyArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.id == 0 || !offset_ok(a.offset) {
-                return Err("invalid arguments for read_reports".into());
-            }
+            rules(name, &[id_rule("id", a.id), offset_rule("offset", a.offset)])?;
             Ok(("read_reports", json!(a), Some(CHECKOUT_TIMEOUT)))
         }
         "resolve_thread" => {
             let a: ResolveThreadArgs = serde_json::from_value(args).map_err(bad)?;
             let id_ok =
                 (1..=64).contains(&a.discussion_id.len()) && a.discussion_id.bytes().all(|b| b.is_ascii_hexdigit());
-            if a.id == 0 || a.approval_id == Some(0) || !id_ok {
-                return Err("invalid arguments for resolve_thread".into());
-            }
+            rules(
+                name,
+                &[
+                    id_rule("id", a.id),
+                    id_rule("approval_id", a.approval_id),
+                    (
+                        id_ok,
+                        "discussion_id must be 1 to 64 hex digits (from read_threads)".into(),
+                    ),
+                ],
+            )?;
             Ok(("resolve_thread", json!(a), Some(COMMENT_TIMEOUT)))
         }
         "mr_versions" => {
             let a: VersionsArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.id == 0
-                || a.from == Some(0)
-                || a.to == Some(0)
-                || a.from.is_some() != a.to.is_some()
-                || !offset_ok(a.offset)
-            {
-                return Err("invalid arguments for mr_versions (give both from and to, or neither)".into());
-            }
+            rules(
+                name,
+                &[
+                    id_rule("id", a.id),
+                    id_rule("from", a.from),
+                    id_rule("to", a.to),
+                    (
+                        a.from.is_some() == a.to.is_some(),
+                        "give both from and to, or neither".into(),
+                    ),
+                    offset_rule("offset", a.offset),
+                ],
+            )?;
             Ok(("mr_versions", json!(a), Some(CHECKOUT_TIMEOUT)))
         }
         "read_issue" => {
             let a: ReadIssueArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.iid == 0 || !(1..=255).contains(&a.project.len()) || !offset_ok(a.offset) {
-                return Err("invalid arguments for read_issue".into());
-            }
+            rules(
+                name,
+                &[
+                    len_rule("project", a.project.as_str(), 255),
+                    id_rule("iid", a.iid),
+                    offset_rule("offset", a.offset),
+                ],
+            )?;
             Ok(("read_issue", json!(a), Some(CHECKOUT_TIMEOUT)))
         }
         "search_code" => {
             let a: SearchCodeArgs = serde_json::from_value(args).map_err(bad)?;
             let q = a.query.chars().count();
-            if !(1..=255).contains(&a.project.len())
-                || !(2..=200).contains(&q)
-                || a.query.chars().any(char::is_control)
-                || !offset_ok(a.offset)
-            {
-                return Err("invalid arguments for search_code".into());
-            }
+            rules(
+                name,
+                &[
+                    len_rule("project", a.project.as_str(), 255),
+                    (
+                        (2..=200).contains(&q) && !a.query.chars().any(char::is_control),
+                        "query must be 2 to 200 characters on one line".into(),
+                    ),
+                    offset_rule("offset", a.offset),
+                ],
+            )?;
             Ok(("search_code", json!(a), Some(CHECKOUT_TIMEOUT)))
         }
         "list_projects" | "list_mrs" | "list_issues" | "list_branches" | "list_pipelines" => {
@@ -1959,9 +2069,14 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
         }
         "comment_on" => {
             let a: CommentOnArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.iid == 0 || a.approval_id == Some(0) || !(1..=255).contains(&a.project.len()) {
-                return Err("invalid arguments for comment_on".into());
-            }
+            rules(
+                name,
+                &[
+                    len_rule("project", a.project.as_str(), 255),
+                    id_rule("iid", a.iid),
+                    id_rule("approval_id", a.approval_id),
+                ],
+            )?;
             if a.body.trim().is_empty() || a.body.len() > MAX_COMMENT {
                 return Err(format!("comment must be 1..={MAX_COMMENT} bytes"));
             }
@@ -1970,37 +2085,48 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
         }
         "ask_human" => {
             let a: AskHumanArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.id == 0 || !text_ok(&a.question, MAX_QUESTION) {
-                return Err("invalid arguments for ask_human".into());
-            }
+            rules(
+                name,
+                &[
+                    id_rule("id", a.id),
+                    text_rule("question", a.question.as_str(), MAX_QUESTION),
+                ],
+            )?;
             Ok(("ask_human", json!(a), None))
         }
         "request_human_takeover" => {
             let a: TakeoverArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.id == 0 || !text_ok(&a.reason, MAX_REASON) {
-                return Err("invalid arguments for request_human_takeover".into());
-            }
+            rules(
+                name,
+                &[id_rule("id", a.id), text_rule("reason", a.reason.as_str(), MAX_REASON)],
+            )?;
             Ok(("request_human_takeover", json!(a), None))
         }
         "request_forward" => {
             let a: ForwardArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.port < 1024 || !text_ok(&a.reason, MAX_REASON) {
-                return Err("invalid arguments for request_forward".into());
-            }
+            rules(
+                name,
+                &[
+                    (a.port >= 1024, "port must be 1024 to 65535".into()),
+                    text_rule("reason", a.reason.as_str(), MAX_REASON),
+                ],
+            )?;
             Ok(("request_forward", json!(a), None))
         }
         "request_package" => {
             let a: PackageArgs = serde_json::from_value(args).map_err(bad)?;
-            if !(1..=214).contains(&a.name.len()) || !text_ok(&a.reason, MAX_REASON) {
-                return Err("invalid arguments for request_package".into());
-            }
+            rules(
+                name,
+                &[
+                    len_rule("name", a.name.as_str(), 214),
+                    text_rule("reason", a.reason.as_str(), MAX_REASON),
+                ],
+            )?;
             Ok(("request_package", json!(a), None))
         }
         "propose_reply" => {
             let a: ProposeReplyArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.id == 0 {
-                return Err("invalid arguments for propose_reply: id must be >= 1".into());
-            }
+            rules(name, &[id_rule("id", a.id)])?;
             if a.body.trim().is_empty() || a.body.len() > MAX_COMMENT {
                 return Err(format!("reply must be 1..={MAX_COMMENT} bytes"));
             }
@@ -2008,24 +2134,24 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
         }
         "request_approval" => {
             let a: AskArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.task_id == Some(0) || !text_ok(&a.question, MAX_REASON) {
-                return Err("invalid arguments for request_approval".into());
-            }
+            rules(
+                name,
+                &[
+                    text_rule("question", a.question.as_str(), MAX_REASON),
+                    id_rule("task_id", a.task_id),
+                ],
+            )?;
             Ok(("request_approval", json!(a), None))
         }
         "approval_status" => {
             let a: ApprovalArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.approval_id == 0 {
-                return Err("invalid arguments for approval_status".into());
-            }
+            rules(name, &[id_rule("approval_id", a.approval_id)])?;
             Ok(("approval_status", json!(a), None))
         }
         // 不是 core 的 op：miranda 以 approval_status 輪詢 (見 [`wait_decision`])
         "wait_approval" => {
             let a: ApprovalArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.approval_id == 0 {
-                return Err("invalid arguments for wait_approval".into());
-            }
+            rules(name, &[id_rule("approval_id", a.approval_id)])?;
             Ok(("wait_approval", json!(a), None))
         }
         other => Err(format!("unknown tool {other:?}")),
@@ -2899,6 +3025,115 @@ mod tests {
             ("mr_update", json!({"id": 1}), "1 to 10 users"),
             ("set_title", json!({"title": "a\nb"}), "one line"),
             (
+                "checkout",
+                json!({"id": 1, "path": ""}),
+                "checkout: path must be 1 to 512 bytes",
+            ),
+            ("clone", json!({"project": ""}), "clone: project must be 1 to 255 bytes"),
+            ("clone", json!({"project": "g/p", "id": 0}), "clone: id must be >= 1"),
+            (
+                "comment",
+                json!({"id": 1, "body": "x", "approval_id": 0}),
+                "comment: approval_id must be >= 1",
+            ),
+            ("comment", json!({"id": 1, "body": "x", "line": 0}), "line must be >= 1"),
+            (
+                "review",
+                json!({"id": 1, "action": "reviewed", "body": s(64 * 1024 + 1)}),
+                "body must be at most 65536 bytes",
+            ),
+            (
+                "issue_update",
+                json!({"id": 1, "add_labels": vec!["a"; 21]}),
+                "at most 20 labels",
+            ),
+            (
+                "issue_update",
+                json!({"id": 1, "remove_labels": [""]}),
+                "each label must be 1 to 255 characters",
+            ),
+            (
+                "push",
+                json!({"repo": "r", "branch": ""}),
+                "push: branch must be 1 to 255 bytes",
+            ),
+            (
+                "push",
+                json!({"repo": s(1025), "branch": "b"}),
+                "push: repo must be 1 to 1024 bytes",
+            ),
+            (
+                "create_mr",
+                json!({"id": 1, "branch": "b", "title": " ", "description": ""}),
+                "create_mr: title must not be blank",
+            ),
+            (
+                "create_mr",
+                json!({"id": 1, "branch": "b", "target_branch": "", "title": "t", "description": ""}),
+                "target_branch must be 1 to 255 bytes",
+            ),
+            (
+                "usage_report",
+                json!({"range": "1y"}),
+                "range must be one of 5h, 24h, 7d",
+            ),
+            (
+                "tune_self",
+                json!({"setting": "secret", "value": null, "reason": "x"}),
+                "setting must be one of model, ",
+            ),
+            (
+                "read_thread",
+                json!({"thread_id": "x"}),
+                "read_thread: thread_id must be",
+            ),
+            (
+                "report",
+                json!({"status": "x", "summary": "x"}),
+                "status must be one of review_ready, ",
+            ),
+            (
+                "checklist",
+                json!({"action": "gen", "repo": "r", "base": "-x"}),
+                "checklist action gen: base must not start with",
+            ),
+            (
+                "checklist",
+                json!({"action": "list", "missing": "A"}),
+                "checklist action list: missing: tag must be",
+            ),
+            (
+                "request_related_mrs",
+                json!({"id": 1, "mrs": [{"project": "g/p", "iid": 0}], "reason": "x"}),
+                "each entry of mrs",
+            ),
+            (
+                "read_mr",
+                json!({"project": "g/p", "iid": 1, "section": "x"}),
+                "section must be one of",
+            ),
+            (
+                "read_threads",
+                json!({"id": 1, "note_offset": 1_000_001}),
+                "note_offset must be 0 to 1000000",
+            ),
+            ("mr_versions", json!({"id": 1, "from": 1}), "both from and to"),
+            (
+                "search_code",
+                json!({"project": "g/p", "query": "a"}),
+                "query must be 2 to 200",
+            ),
+            (
+                "request_forward",
+                json!({"port": 80, "reason": "x"}),
+                "port must be 1024 to 65535",
+            ),
+            (
+                "ask_human",
+                json!({"id": 1, "question": " "}),
+                "question must be 1 to 4000 characters",
+            ),
+            (
                 "checklist",
                 json!({"action": "tag", "checklist_id": 1, "tag": "A"}),
                 "checklist action tag: tag must be",
@@ -2916,6 +3151,16 @@ mod tests {
         ] {
             let err = v(tool, args).unwrap_err();
             assert!(err.contains(want), "{tool}: {err}");
+        }
+        // 規則不回顯 agent 給的值
+        for (tool, args) in [
+            ("usage_report", json!({"range": "<leak>"})),
+            ("transfer_task", json!({"id": 1, "to": "<leak>"})),
+            ("checklist", json!({"action": "list", "tag": "<leak>"})),
+            ("resolve_thread", json!({"id": 1, "discussion_id": "<leak>"})),
+        ] {
+            let err = v(tool, args).unwrap_err();
+            assert!(err.contains(" must be ") && !err.contains("leak"), "{tool}: {err}");
         }
         // title：1–60 字元，空白與型別錯誤拒絕；沒有 title 時不送出這個欄位
         let ok = v(
