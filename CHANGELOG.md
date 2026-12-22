@@ -410,6 +410,7 @@
 - Bash 規則補上會漏掉的寫法：`git -c remote.*.push`、`mirror`、`url.*.insteadOf` 等改變 push 的設定，`git fetch --upload-pack` 等選項內的指令，`cd /proc/self` 後讀 `environ`；定義 `alias`、`hash -p`、`git -c include.path` 改為詢問
 - 改套件來源的規則加上 `UV_EXTRA_INDEX_URL` 與指向網址的 `--find-links` (含環境變數)
 - agent 開 MR 的標題依 `gitlab.comment_filters` 清洗 mention 與跨專案引用，不能再以標題 `@all` 繞過留言的規則
+- 大 MR 的任務等你回答提問時，有新 commit 不再把它取消
 - 任務取消後很快又重新開始時，舊的回合會停止，結束時不再把新的執行標為 failed；daemon 重啟也不動已重新接手的任務
 - 任務回合因配額用完、逾時等原因結束時，不再偶爾記成 `lost the agent process`
 
