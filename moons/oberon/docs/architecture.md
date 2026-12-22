@@ -213,8 +213,10 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - 被覆蓋的 commit 與核准時的 `expect_replaces` 不同就拒絕
     - 超過 50 個 commit 或 50 MB 新物件時回報 `needs_approval`，上限見[協定](protocol.md#請求)
     - 新增的行與 commit 物件不可含秘密或 key 形狀：最終差異、每個 commit 的差異 (merge 以第一個 parent 為準)、每個 commit 的訊息與所有 header (含作者、committer) 都掃描
+        - `merge_own_only` 時不掃 merge 進來、從 GitLab 的分支走得到的 commit 與最終差異；第一個 parent 以外都在 GitLab 上的 merge commit，對每個 parent 各掃一次差異，只取都有的行 (不用 combined diff：它略過二進位檔)。併入 agent 自己的 commit 時照常整個掃
+        - 判斷是否在 GitLab 上只看剛 fetch 的 ref：先看預設分支，有認不出來的 parent 時再 fetch 所有分支 (失敗時當作不在)
         - commit 物件掃原始 bytes (`git cat-file --batch`)，另掃 git 依 `encoding` 轉成 UTF-8 的訊息與作者
-        - 宣告 UTF-8 以外的 `encoding`，或有讀不懂的 header 的 commit 拒絕：不能確定掃得完整
+        - 宣告 UTF-8 以外的 `encoding`，或有讀不懂的 header 的 commit 不能確定掃得完整：沒有命中時回報 `needs_approval` 的 `unscannable`
     - 新增的路徑 (含空檔、空目錄) 與 GitLab 上還沒有的分支名稱不可含已設定的秘密；不看 key 形狀 (以 `-` 連接的長檔名會誤擋)，既有目錄的名稱不算
     - 中間 commit 加入又刪除的秘密也擋下 (會留在推上去的歷史)；`link_repo` 或空專案的第一次 push 掃描整段歷史
     - 擋下時回報每處的位置、類別與是否為 merge commit (合計最多 20 處，不含內容)，core 據此告訴 agent 與管理者
@@ -230,6 +232,10 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - 專案自訂的設定檔 `ci_config_path`
     - 根設定的新舊版本以 `local:` 引用的檔案
     - 根設定有 `include` 時，任何 `.yml`、`.yaml` 都算，fail closed
+    - 預設和 GitLab 上的這個分支 (新分支與 force push 為預設分支最新的 commit) 比對；`ci_merge_base` 時和預設分支的 merge base 比對
+        - 既有分支：和它自己比對；這次併入預設分支時，不算與 merge base 相同、分支自己也沒改過的檔案
+        - 分支自己改過：與它和預設分支原本的 merge base 不同；併入時換成預設分支的版本仍算
+        - 沒有共同祖先或不只一個 merge base 時照預設
     - core 取得使用者核准或設定為自動核准後，帶 `allow_ci` 與核准時的 `expect_head` 再呼叫
 - **推送**：token 只在 push 的 git 環境變數
     - refspec 不帶 `+`

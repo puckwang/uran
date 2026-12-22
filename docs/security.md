@@ -333,6 +333,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 預設為詢問 (`gitlab.allow.approve = true`、`gitlab.approval.approve = ask`)：每次都要使用者核准，核准後 bot 的 approve 計入合併規則
 - **push 觸發 CI**：agent push 的程式會在 GitLab CI 執行
     - 改 CI 設定需要核准，但測試或 build script 本身也會執行
+    - `gitlab.push_ci_merge_base` 的專案只看 agent 自己的修改：從舊 commit 開的分支不經核准就以當時的舊 CI 設定執行，之後在預設分支加上的限制不適用
     - 敏感的 CI 變數請設為只在受保護分支提供，因為 bot 分支不受保護
 - **draft note 送出後公開**：GitLab 的 draft note 沒有 internal：`gitlab.mr.comment_draft` 的留言送出後是一般留言，`comment_visibility = internal` 不適用
     - WebUI 的「全部送出」只逐則送出清單上看過的 draft note (最多 20 則)，檢視後才新增的不送出
@@ -349,6 +350,10 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 大的 push 核准後一次最多可推 5000 個 commit，影響變大
 - **留言清洗可放寬** (`gitlab.comment_filters`)：關閉 `embeds` 後被注入的 agent 可用外部圖片網址夾帶資料，`mentions = any` 可 `@all`；quick action 與秘密比對不能關
     - `gitlab.push_key_shapes = notify` 時 key 形狀只通知 (照常推送，通知與稽核)：推上去的若是真的憑證 (uran 沒有設定的)，已到 GitLab，要撤銷；已設定的秘密一律擋下，不能關
+- **掃不到的 commit 核准後可推**：宣告 UTF-8 以外的 `encoding` 或 header 讀不懂的 commit 不能確定掃得完整，每次都由使用者核准 (`auto` 與主對話都不能代替)
+    - 核准綁定 commit 與掃不到的清單；仍掃原始 bytes，找得到已設定的秘密或 key 形狀時照樣擋下
+- **merge 進來的內容可不掃** (`gitlab.push_merge_own_only`)：只略過從 GitLab 的分支走得到的 commit 與 merge commit 中和某個 parent 相同的內容
+    - 那些內容已在 GitLab 上；其中的秘密不再回報
 - **push 與任務脫鉤**：agent 可經任何自己 claim 的 GitLab 任務，push 到自己登記的任何 repo 的專案
     - 別人的分支、秘密比對、CI 的核准仍適用
     - `link_repo` 本來就能隨時建立任務，實質範圍不變

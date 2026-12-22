@@ -1754,15 +1754,15 @@ fn session_task(store: &Store, agent: &str, session: &str) -> Result<Option<i64>
 }
 
 /// `push` 省略任務時：在 Thread 內且 Thread 的任務是同一個專案時用它；否則為這個 agent claim 中、同一個專案且仍符合設定的
-/// 任務 (最新的)；沒有時建立 `repo` 任務。
-fn push_task(store: &Store, env: &Env, agent: &str, session: &str, project_id: u64, path: &str) -> Result<i64> {
+/// 任務 (最新的)；沒有時為 `None` (呼叫端建立 `repo` 任務)。
+fn push_task(store: &Store, env: &Env, agent: &str, session: &str, project_id: u64) -> Result<Option<i64>> {
     let g = env.gitlab();
     if let Some(t) = thread_task(store, agent, session)
         && let Some(ext) = &t.ext
         && ext.project_id == project_id
         && still_allowed(&g, &t.source, ext).is_ok()
     {
-        return Ok(t.id);
+        return Ok(Some(t.id));
     }
     let mut ids = store.claimed_by(agent)?;
     ids.sort_unstable_by(|a, b| b.cmp(a));
@@ -1774,10 +1774,10 @@ fn push_task(store: &Store, env: &Env, agent: &str, session: &str, project_id: u
             && ext.project_id == project_id
             && still_allowed(&g, &t.source, ext).is_ok()
         {
-            return Ok(id);
+            return Ok(Some(id));
         }
     }
-    new_repo_task(store, agent, project_id, path, &format!("push {path}"), "push")
+    Ok(None)
 }
 
 /// push 成功：記下 push 的分支與專案 (`create_mr` 用)；新建的分支與 uran 自己的分支另記下推上的 commit
@@ -2690,9 +2690,8 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
         }
         "push" => {
             let a: PushArgs = args(req.args)?;
-            let g = env.gitlab();
-            let perm = g.permission("push");
-            g.require(perm != Permission::Deny, "push")?;
+            env.gitlab()
+                .require(env.gitlab().permission("push") != Permission::Deny, "push")?;
             let repo = agent_repo_rel(agent, &a.repo)?;
             // 分支：預設分支以外的合法分支 (oberon 判斷；別人的分支依 gitlab.push_foreign)
             if !valid_branch(&a.branch) {
@@ -2709,6 +2708,17 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             } else {
                 reg.project_path.clone()
             };
+            // 沒有帶 id 時 session_gate 沒有檢查到容器的 API key：較慢，先以會用到的任務查；之後才讀設定與任務
+            // (同 claim_task)。之後選到別的任務也是同一個 agent 的容器，沒查到時拒絕
+            let key = match (a.id, a.approval_id) {
+                (Some(_), _) => None,
+                (None, Some(ap)) => store.approval(ap)?.filter(|x| x.agent == agent).map(|x| x.task_id),
+                (None, None) => push_task(store, env, agent, &req.session, project_id)?,
+            }
+            .map_or(Ok(false), |id| related_key(store, env, id, agent))?;
+            let g = env.gitlab();
+            let perm = g.permission("push");
+            g.require(perm != Permission::Deny, "push")?;
             // 登記的專案要仍在範圍內 (不一定是任務的專案，任務的檢查不算；排除的也不建立任務)
             require_scope(&g, project_id, &reg.project_path)?;
             // 任務：指定時必須是自己 claim 的；重送時沿用核准的任務；省略時找同一個專案的任務或建立 `repo` 任務
@@ -2726,7 +2736,17 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     own_external(store, env, t, agent)?;
                     t
                 }
-                (None, None) => push_task(store, env, agent, &req.session, project_id, &project_name)?,
+                (None, None) => match push_task(store, env, agent, &req.session, project_id)? {
+                    Some(t) => t,
+                    None => new_repo_task(
+                        store,
+                        agent,
+                        project_id,
+                        &project_name,
+                        &format!("push {project_name}"),
+                        "push",
+                    )?,
+                },
             };
             // 沒有帶 id 時 session_gate 沒有檢查到，這裡以實際的任務再檢查一次：Thread 的任務、條款風險
             if a.id.is_none()
@@ -2734,7 +2754,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             {
                 own_thread_only(store, &t, agent, &req.session)?;
                 if t.ext.as_ref().is_some_and(|e| e.kind == "mr" || e.kind == "issue") {
-                    env.terms().check_session(&t, env.key_ok(&t, agent))?;
+                    env.terms().check_session(&t, key)?;
                 }
             }
             let own_head = store.branch_head(project_id, &a.branch)?;
@@ -2743,10 +2763,15 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             // force push：`gitlab.force_push = "allow"` 時不需核准 (分支仍限 force_push_branches，oberon 檢查)
             let force_allowed = env.gitlab().force_push == "allow";
             let shapes_notify = env.gitlab().push_key_shapes == "notify";
+            // 這個專案放寬的檢查 (`gitlab.push_ci_merge_base`、`push_merge_own_only`)
+            let relaxed =
+                |list: &[crate::config::ProjectRef]| crate::config::lists_project(list, project_id, &reg.project_path);
+            let (ci_merge_base, merge_own_only) = (relaxed(&g.push_ci_merge_base), relaxed(&g.push_merge_own_only));
             // expect：(核准時的 commit, force push 時核准時覆蓋的 commit)；foreign：核准時就是推到別人的 MR
             // (沒看過「別人的 MR」提示的核准不能推到別人的 MR：核准後才有人從這個分支開 MR 時拒絕)
             // 每次 push 都要核准 (`gitlab.approval.push = "ask"`)：第一次呼叫帶 confirm，核准後的呼叫不帶
-            let call = |approved: bool, expect: Option<(&str, Option<&str>)>, foreign: bool| {
+            // scan：核准時看到的掃不到的 commit 清單 (oberon 的識別)
+            let call = |approved: bool, expect: Option<(&str, Option<&str>)>, foreign: bool, scan: Option<&str>| {
                 let mut v = json!({"agent": agent, "project_id": project_id,
                     "repo": repo, "branch": a.branch, "secret_digests": secret_digests(secrets),
                     "allow_ci": approved, "allow_large": approved,
@@ -2756,6 +2781,15 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 // key 形狀只通知 (已設定的秘密照樣擋下)
                 if shapes_notify {
                     v["notify_shapes"] = json!(true);
+                }
+                // 沒有放寬時不帶：oberon 照嚴格的規則
+                for (name, on) in [("ci_merge_base", ci_merge_base), ("merge_own_only", merge_own_only)] {
+                    if on {
+                        v[name] = json!(true);
+                    }
+                }
+                if let Some(id) = scan {
+                    v["allow_unscannable"] = json!(id);
                 }
                 if let Some((h, replaces)) = expect {
                     v["expect_head"] = json!(h);
@@ -2768,7 +2802,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                         .map_err(oberon::CallError::Failed)
                 })
             };
-            let push_hash = |head: &str, replaces: Option<&str>, foreign: bool| {
+            let push_hash = |head: &str, replaces: Option<&str>, foreign: bool, scan: Option<&str>| {
                 let mut v = json!({"op": "push", "task": task, "agent": agent, "project": project_id,
                     "repo": repo, "branch": a.branch, "head": head});
                 if let Some(r) = replaces {
@@ -2777,36 +2811,41 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 if foreign {
                     v["foreign"] = json!(true);
                 }
+                if let Some(id) = scan {
+                    v["unscannable"] = json!(id);
+                }
                 payload_hash(&v)
             };
             // 已核准 (改到 CI 設定、force push 等)：只推核准時的 commit (force push 只覆蓋核准時的 commit)，一次呼叫
             if let Some(id) = a.approval_id {
-                // detail：`<head> [<replaces>] [foreign]`
+                // detail：`<head> [<replaces>] [foreign] [unscannable:<識別>]`
                 let detail = approved_detail(store, id, task, agent)?;
                 let mut parts = detail.split(' ');
                 let head = parts.next().unwrap_or_default().to_string();
-                let (mut replaces, mut foreign) = (None, false);
+                let (mut replaces, mut foreign, mut scan) = (None, false, None);
                 for p in parts {
                     if p == "foreign" {
                         foreign = true;
+                    } else if let Some(id) = p.strip_prefix(UNSCANNABLE_DETAIL) {
+                        scan = Some(id.to_string());
                     } else {
                         replaces = Some(p.to_string());
                     }
                 }
-                let hash = push_hash(&head, replaces.as_deref(), foreign);
+                let hash = push_hash(&head, replaces.as_deref(), foreign, scan.as_deref());
                 let spent = match spend(store, id, task, agent, "push ci", &hash)? {
                     Spent::Before(id) => return Err(already_used(id)),
                     s => s,
                 };
-                let out =
-                    call(true, Some((&head, replaces.as_deref())), foreign).map_err(|e| restore_spent(store, spent, e));
+                let out = call(true, Some((&head, replaces.as_deref())), foreign, scan.as_deref())
+                    .map_err(|e| restore_spent(store, spent, e));
                 // 核准已用掉：回到處理中 (成功或失敗都是)
                 notify_claimed(store, env, task);
                 let out = still_needs_approval(out?)?;
                 pushed(store, task, agent, project_id, &a.branch, &out)?;
                 return Ok(with_task(out, task));
             }
-            let out = call(false, None, false).map_err(oberon::CallError::into_error)?;
+            let out = call(false, None, false, None).map_err(oberon::CallError::into_error)?;
             if out.get("needs_approval").and_then(Value::as_bool) != Some(true) {
                 pushed(store, task, agent, project_id, &a.branch, &out)?;
                 return Ok(with_task(out, task));
@@ -2829,10 +2868,12 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             if reasons.is_empty() {
                 reasons.push("ci".into());
             }
-            if !reasons
-                .iter()
-                .all(|r| matches!(r.as_str(), "ci" | "initial" | "large" | "force" | "foreign" | "ask"))
-            {
+            if !reasons.iter().all(|r| {
+                matches!(
+                    r.as_str(),
+                    "ci" | "initial" | "large" | "force" | "foreign" | "unscannable" | "ask"
+                )
+            }) {
                 return Err(Error::new("oberon: invalid push result"));
             }
             // 別人的分支被設定禁止 (`gitlab.push_foreign = "deny"`)
@@ -2853,7 +2894,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             // gitlab.approval.push_ci = "auto"：只改到 CI 時不經核准 (空專案、超過上限仍要核准)，只推剛檢查過的 commit
             if reasons == ["ci"] && env.gitlab().auto_approves("push_ci") {
                 let head = head.to_string();
-                let done = call(true, Some((&head, None)), false).map_err(oberon::CallError::into_error)?;
+                let done = call(true, Some((&head, None)), false, None).map_err(oberon::CallError::into_error)?;
                 let done = still_needs_approval(done)?;
                 store.event(task, "uran", &format!("auto-approved push ci {head}"))?;
                 pushed(store, task, agent, project_id, &a.branch, &done)?;
@@ -2904,6 +2945,15 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             } else {
                 None
             };
+            // 掃不到秘密的 commit：每次都由使用者核准，核准綁定這份清單
+            let scan = if reasons.iter().any(|r| r == "unscannable") {
+                let list = Unscannable::parse(&out)?;
+                why.push(list.summary());
+                Some(list)
+            } else {
+                None
+            };
+            let scan_id = scan.as_ref().map(|s| s.id.as_str());
             let prefix = if why.is_empty() {
                 String::new()
             } else {
@@ -2927,6 +2977,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     commits,
                     &ci_files,
                     &strings("ci_primary"),
+                    ci_base_text(&out)?.as_deref(),
                 )
             };
             let summary = format!("{prefix}{summary}");
@@ -2938,11 +2989,14 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             if foreign {
                 detail.push_str(" foreign");
             }
+            if let Some(id) = scan_id {
+                detail.push_str(&format!(" {UNSCANNABLE_DETAIL}{id}"));
+            }
             let id = store.request_approval(
                 task,
                 agent,
                 "push ci",
-                &push_hash(head, replaces, foreign),
+                &push_hash(head, replaces, foreign, scan_id),
                 &summary,
                 &detail,
             )?;
@@ -2951,7 +3005,11 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             why.dedup();
             store.approval_set_reasons(id, &why.join(" "))?;
             notify_state(store, env, task, "awaiting-approval");
-            Ok(with_task(pending(id), task))
+            let mut reply = pending(id);
+            if let Some(list) = &scan {
+                reply["note"] = json!(list.note());
+            }
+            Ok(with_task(reply, task))
         }
         "create_mr" => {
             let mut raw = req.args.clone();
@@ -3185,10 +3243,15 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let a: TransferArgs = args(req.args)?;
             let id = positive(a.id)?;
             let to = agent::parse_name(&a.to)?;
-            let t = store
-                .get(id)?
-                .filter(|t| t.status == Status::Claimed && t.claimed_by.as_deref() == Some(agent))
-                .ok_or_else(|| Error::new(format!("task {id} is not claimed by you")))?;
+            let task = || {
+                store
+                    .get(id)?
+                    .filter(|t| t.status == Status::Claimed && t.claimed_by.as_deref() == Some(agent))
+                    .ok_or_else(|| Error::new(format!("task {id} is not claimed by you")))
+            };
+            // 容器檢查 (對方的 Environment) 較慢，先做；之後才讀任務與設定 (同 claim_task)
+            let key = env.key_ok(&task()?, to);
+            let t = task()?;
             // Thread 的任務跟著 Thread (封存時結束)：不轉移，也不建立核准
             if t.source == "thread" {
                 return Err(Error::new(format!("task {id} {}", crate::tasks::THREAD_TASK_TRANSFER)));
@@ -3200,7 +3263,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             // 對方要開著任務佇列 (同指派；不能藉轉移繞過接單的限制)
             require_task_queue(&cfg, to)?;
             // 條款風險：轉移後由對方處理 (對方的 Environment 容器)
-            env.terms().check_run(&t, env.key_ok(&t, to))?;
+            env.terms().check_run(&t, key)?;
             // 對方有執行中的 session 或可以直接接手：直接轉移；否則要使用者核准
             let running = env.sessions().iter().any(|s| s.agent == to);
             let hash = payload_hash(&json!({"op": "transfer_task", "task": id, "from": agent, "to": to}));
@@ -4520,7 +4583,7 @@ fn quoted_title(title: &str, max: usize) -> String {
         .unwrap_or_default()
 }
 
-/// 發起相關 MR 的任務 `id` 在 agent 的容器是否載入了 API key ([`Env::key_ok`])
+/// 任務 `id` 在 agent 的容器是否載入了 API key ([`Env::key_ok`])
 fn related_key(store: &Store, env: &Env, id: i64, agent: &str) -> Result<bool> {
     Ok(store.get(id)?.is_some_and(|t| env.key_ok(&t, agent)))
 }
@@ -4543,10 +4606,30 @@ fn related_permission(store: &Store, env: &Env, agent: &str, m: &RelatedMr) -> R
         None => None,
     };
     let holder = task.and_then(|t| t.claimed_by.or(t.assignee));
-    match claim_permission(&env.gitlab(), agent, holder.as_deref()) {
+    related_holder_permission(env, agent, holder.as_deref(), m)
+}
+
+/// [`related_permission`]，`holder`：這個 MR 進行中的任務現在的持有者或指派 (沒有任務時為 `None`)
+fn related_holder_permission(
+    env: &Env,
+    agent: &str,
+    holder: Option<&str>,
+    m: &RelatedMr,
+) -> Result<crate::config::Permission> {
+    match claim_permission(&env.gitlab(), agent, holder) {
         crate::config::Permission::Deny => Err(claim_off(&format!("{}!{}", m.path, m.iid))),
         p => Ok(p),
     }
+}
+
+/// 需要核准而沒有核准 (`ap` = 0) 時為錯誤
+fn related_approved(p: crate::config::Permission, ap: i64) -> Result<()> {
+    if p != crate::config::Permission::Allow && ap == 0 {
+        return Err(Error::new(
+            "taking other tasks now needs the user's approval (gitlab.approval.claim): request again",
+        ));
+    }
+    Ok(())
 }
 
 /// `request_related_mrs`：發起的 MR 任務的 agent 請求一併處理其他 MR。
@@ -4720,12 +4803,7 @@ fn take_over(
     let key = related_key(store, env, from, agent)?;
     let ready = || {
         held(key)?;
-        if related_permission(store, env, agent, m)? != crate::config::Permission::Allow && ap == 0 {
-            return Err(Error::new(
-                "taking other tasks now needs the user's approval (gitlab.approval.claim): request again",
-            ));
-        }
-        Ok(())
+        related_approved(related_permission(store, env, agent, m)?, ap)
     };
     ready()?;
     let cur = mr_info(env, link, &m.project_id.to_string(), m.iid)?;
@@ -4748,9 +4826,24 @@ fn take_over(
             env.gitlab().mr.max_changed_files
         )));
     }
+    take_open(store, env, agent, (from, own, ap, chain), m, &cur, key)
+}
+
+/// [`take_over`] 檢查後的接手，以這個 MR 現在的任務判斷。`cur`：剛查到的 MR，`key`：[`related_key`]
+fn take_open(
+    store: &Store,
+    env: &Env,
+    agent: &str,
+    (from, own, ap, chain): (i64, &crate::tasks::External, i64, i64),
+    m: &RelatedMr,
+    cur: &RelatedMr,
+    key: bool,
+) -> Result<Value> {
     // 兩次：claim 與 oberon 新增任務的競態時再判斷一次
     for _ in 0..2 {
         let Some(tid) = open_mr(store, agent, m)? else {
+            // 檢查時指派給自己的任務可能剛被取消：建立新的任務之前以沒有任務再判斷一次
+            related_approved(related_holder_permission(env, agent, None, m)?, ap)?;
             let name = oberon::item_name("mr", &m.path, m.iid);
             let title: String = if cur.title.is_empty() {
                 format!("{name} review")
@@ -4888,10 +4981,110 @@ fn quote_path(p: &str) -> String {
     out
 }
 
+/// push 核准的 `detail` 中，掃不到的 commit 清單的識別的前綴
+const UNSCANNABLE_DETAIL: &str = "unscannable:";
+/// 核准摘要列出的掃不到的 commit 數 (其餘只列總數)
+const MAX_UNSCANNABLE_SHOWN: usize = 20;
+
+/// oberon 回報的掃不到秘密的 commit (`unscannable`)
+struct Unscannable {
+    /// 清單的識別 (sha256)：核准後的呼叫帶回去，清單不同時 oberon 不推
+    id: String,
+    count: u64,
+    /// (commit, 原因)
+    commits: Vec<(String, &'static str)>,
+}
+
+impl Unscannable {
+    fn parse(out: &Value) -> Result<Self> {
+        let invalid = || Error::new("oberon: invalid push result");
+        let v = out.get("unscannable").ok_or_else(invalid)?;
+        let id = v
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+            .ok_or_else(invalid)?;
+        let mut commits = Vec::new();
+        for c in v.get("commits").and_then(Value::as_array).ok_or_else(invalid)? {
+            let sha = c.get("commit").and_then(Value::as_str).filter(|s| valid_sha(s));
+            let why = match c.get("why").and_then(Value::as_str) {
+                Some("encoding") => "not UTF-8",
+                Some("header") => "unreadable header",
+                _ => return Err(invalid()),
+            };
+            commits.push((sha.ok_or_else(invalid)?.to_string(), why));
+        }
+        let count = v.get("count").and_then(Value::as_u64).ok_or_else(invalid)?;
+        if commits.is_empty() || (commits.len() as u64) > count {
+            return Err(invalid());
+        }
+        Ok(Self {
+            id: id.to_string(),
+            count,
+            commits,
+        })
+    }
+
+    fn list(&self) -> String {
+        let shown: Vec<String> = self
+            .commits
+            .iter()
+            .take(MAX_UNSCANNABLE_SHOWN)
+            .map(|(c, why)| format!("{} ({why})", &c[..12]))
+            .collect();
+        let more = self.count - shown.len() as u64;
+        let more = if more > 0 {
+            format!(", … and {more} more")
+        } else {
+            String::new()
+        };
+        format!("{}{more}", shown.join(", "))
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "NOT FULLY SCANNED: the text of {} commit(s) cannot be checked for secrets: {}",
+            self.count,
+            self.list()
+        )
+    }
+
+    /// 給 agent：為什麼要核准，以及不必核准的作法
+    fn note(&self) -> String {
+        format!(
+            "the text of {} commit(s) is not UTF-8 or has an unreadable header, so it cannot be scanned for secrets and the user \
+             must approve this push: {}. Rewriting them as UTF-8 (git rebase or git commit --amend with i18n.commitEncoding \
+             unset) avoids the approval",
+            self.count,
+            self.list()
+        )
+    }
+}
+
+/// CI 檔比對的基準 (oberon 的 `ci_base`)；舊版 oberon 沒有這個欄位時為 `None`
+fn ci_base_text(out: &Value) -> Result<Option<String>> {
+    let Some(v) = out.get("ci_base") else {
+        return Ok(None);
+    };
+    let invalid = || Error::new("oberon: invalid push result");
+    let commit = v.get("commit").and_then(Value::as_str).filter(|s| valid_sha(s));
+    let what = match v.get("kind").and_then(Value::as_str).ok_or_else(invalid)? {
+        "empty" => return Ok(Some("compared with an empty project".into())),
+        "branch" => "the branch on GitLab",
+        "default" => "the latest default branch",
+        "merge_base" => "the merge base with the default branch",
+        "branch_and_merge_base" => "both the branch on GitLab and the merge base with the default branch",
+        _ => return Err(invalid()),
+    };
+    let commit = commit.ok_or_else(invalid)?;
+    Ok(Some(format!("compared with {what}, {}", &commit[..12])))
+}
+
 /// 改到 CI 設定的 push 的核准摘要 (上限 [`MAX_SUMMARY`] 字元)。agent 控制檔名、數量與排序，所以：
 /// - CI 設定本身 (oberon 回報的 `ci_primary`：根設定、自訂設定檔、`local:` 引用) 與根 `.gitlab-ci.yml` 排最前面，
 ///   其次是 `.gitlab/` 底下，最後是其他 (例如 `*.gitlab-ci.yml`)。
 /// - 每個路徑加引號跳脫；放不下的以 `… and N more` 標示真實的總數 (這段一定保留)。
+#[allow(clippy::too_many_arguments)]
 fn ci_push_summary(
     budget: usize,
     branch: &str,
@@ -4900,6 +5093,7 @@ fn ci_push_summary(
     commits: Option<u64>,
     ci_files: &[String],
     primary: &[String],
+    base: Option<&str>,
 ) -> String {
     // 重複的只算一次；排序依 (類別, primary 中的順序)，同類別保留 oberon 的順序 (stable sort)
     let mut seen = std::collections::HashSet::new();
@@ -4924,8 +5118,9 @@ fn ci_push_summary(
     );
     let project: String = sanitize::terminal_safe(path).chars().take(200).collect();
     let mut out = format!(
-        "push {branch} ({head}) to {project}: {commits}, changes {total} CI file{}",
-        if total == 1 { "" } else { "s" }
+        "push {branch} ({head}) to {project}: {commits}, changes {total} CI file{}{}",
+        if total == 1 { "" } else { "s" },
+        base.map_or(String::new(), |b| format!(" ({b})"))
     );
     // 結尾的 "… and N more" 一定放得下
     let reserve = format!("; … and {total} more").chars().count();
@@ -5271,7 +5466,7 @@ fn refuse_secret_hits(
         .any(|h| h.get("merge") == Some(&json!(true)) && h.get("section").and_then(Value::as_str) == Some("commit"))
     {
         "\nA place in a merge commit may come from the branch you merged, not from your changes: rebase onto that branch \
-         instead of merging it, or ask the user"
+         instead of merging it, or ask the user (gitlab.push_merge_own_only can skip merged content that is already on GitLab)"
     } else {
         ""
     };
@@ -8414,7 +8609,7 @@ mod tests {
             "{e}"
         );
         assert!(
-            e.ends_with("or ask the user") && e.contains("rebase onto that branch"),
+            e.contains("or ask the user (gitlab.push_merge_own_only") && e.contains("rebase onto that branch"),
             "{e}"
         );
         assert!(s.notices(10).unwrap()[0].text.contains("in merge commit cccccccccccc"));
@@ -13166,6 +13361,167 @@ mod tests {
         }
     }
 
+    /// 繞過：最後一次檢查之後，指派給自己的 MR 任務被取消：關閉或要核准時不能不經核准另建已 claim 的任務
+    #[test]
+    fn related_mrs_do_not_replace_a_task_cancelled_after_the_checks() {
+        for (allow, approval, ap, want) in [
+            (false, "auto", 0, Err("gitlab.allow.claim")),
+            (false, "auto", 1, Err("gitlab.allow.claim")),
+            (true, "ask", 0, Err("gitlab.approval.claim")),
+            (true, "ask", 1, Ok(())),
+            (true, "auto", 0, Ok(())),
+        ] {
+            let (_t, s) = store();
+            let from = mr_task(&s);
+            let mut env = gitlab_env(related_oberon(Arc::default(), Arc::default()));
+            env.gitlab.allow.claim = allow;
+            env.gitlab.approval.claim = approval.into();
+            env.gitlab.groups = vec!["g".into()];
+            let (queued, _) = s
+                .add_external("MR", "", "gitlab", "k-4", &mr_ext(8, 40), false)
+                .unwrap();
+            s.assign(queued, Some("main"), "user").unwrap();
+            let m = mr_info(&env, env.oberon.as_ref().unwrap(), "g/q", 40).unwrap();
+            let ctx = format!("{allow} {approval} {ap}");
+            assert_eq!(
+                related_permission(&s, &env, "main", &m).unwrap(),
+                Permission::Allow,
+                "{ctx}"
+            );
+            s.cancel(queued).unwrap();
+            let r = take_open(&s, &env, "main", (from, &mr_ext(7, 3), ap, 0), &m, &m, false);
+            match want {
+                Ok(()) => assert_eq!(r.unwrap()["status"], "claimed", "{ctx}"),
+                Err(e) => assert!(r.unwrap_err().0.contains(e), "{ctx}"),
+            }
+            assert_eq!(s.open_external("mr", 8, 40).unwrap().is_some(), want.is_ok(), "{ctx}");
+        }
+    }
+
+    /// 繞過：transfer_task、沒帶 id 的 push (含核准後的重送) 等容器的 API key 檢查時收緊的設定立即生效
+    #[test]
+    fn transfer_and_push_recheck_after_the_slow_key_check() {
+        type Change = fn(&Store, i64, &mut crate::config::Config);
+        let changes: [(&str, &str, Change); 11] = [
+            ("transfer_task", "none", |_, _, _| {}),
+            ("transfer_task", "queue off", |_, _, c| {
+                c.agents.get_mut("other").unwrap().modes.retain(|m| m != "tasks")
+            }),
+            ("transfer_task", "agent removed", |_, _, c| {
+                c.agents.remove("other");
+            }),
+            ("transfer_task", "cancelled", |s, id, _| s.cancel(id).unwrap()),
+            ("transfer_task", "claim off", |_, _, c| c.gitlab.allow.claim = false),
+            ("push", "none", |_, _, _| {}),
+            ("push", "push off", |_, _, c| {
+                (c.gitlab.allow.push, c.gitlab.allow.create_mr) = (false, false)
+            }),
+            ("push", "scope", |_, _, c| {
+                c.gitlab.exclude.projects = vec![crate::config::ProjectRef::Id(7)]
+            }),
+            ("push", "foreign", |_, _, c| c.gitlab.push_foreign = "deny".into()),
+            ("push", "merge base", |_, _, c| c.gitlab.push_ci_merge_base.clear()),
+            ("push", "transferred", |s, id, _| {
+                s.transfer(id, "main", "other", "user").unwrap()
+            }),
+        ];
+        for (op, name, change) in changes {
+            for approved in [false, true] {
+                if approved && op == "transfer_task" {
+                    continue;
+                }
+                let ctx = format!("{op} {name} {approved}");
+                let (t, s) = store();
+                let id = mr_task(&s);
+                s.register_repo("main", "work/app", 7, "g/p").unwrap();
+                let home = crate::home::Home::open_at(&t.path().join("u")).unwrap();
+                let calls: Arc<Mutex<Vec<Value>>> = Arc::default();
+                let c2 = calls.clone();
+                let mut env = gitlab_env(Oberon::fake(move |op, args| {
+                    if op != "push" {
+                        return Ok(json!({"ok": true}));
+                    }
+                    c2.lock().unwrap().push(args.clone());
+                    let mut out = json!({"head": "a".repeat(40), "branch": args["branch"], "commits": 1});
+                    if args["confirm"] == true {
+                        out["needs_approval"] = json!(true);
+                        out["reasons"] = json!(["ask"]);
+                    }
+                    Ok(out)
+                }));
+                env.gitlab.trigger_users = vec!["alice".into(), "bob".into()];
+                env.gitlab.push_foreign = "allow".into();
+                env.gitlab.push_ci_merge_base = vec![crate::config::ProjectRef::Id(7)];
+                env.gitlab.approval.claim = "auto".into();
+                env.gitlab.approval.push = if approved { "ask" } else { "auto" }.into();
+                let mut cfg = crate::config::Config {
+                    gitlab: env.gitlab.clone(),
+                    ..Default::default()
+                };
+                for a in ["main", "other"] {
+                    let mut e = agent_cfg();
+                    if !e.tasks_on() {
+                        e.modes.push("tasks".into());
+                    }
+                    cfg.agents.insert(a.into(), e);
+                }
+                cfg.save(&home).unwrap();
+                env.home = Some(home.clone());
+                env.terms_override = Some(crate::terms::Terms::new(crate::terms::Auth::ApiKey, &env.gitlab));
+                env.exec = Some(Arc::new(|_: &str, _: &[String]| Some(b"y\n".to_vec())));
+                let mut args = match op {
+                    "push" => json!({"repo": "work/app", "branch": "feat"}),
+                    _ => json!({"id": id, "to": "other"}),
+                };
+                if approved {
+                    let r = call_op(&s, &env, op, args.clone());
+                    let ap = r["result"]["pending_approval"]
+                        .as_i64()
+                        .unwrap_or_else(|| panic!("{ctx}: {r}"));
+                    s.decide(ap, true).unwrap();
+                    args["approval_id"] = json!(ap);
+                    calls.lock().unwrap().clear();
+                }
+                // transfer_task 帶 id：第 1 次在 session_gate (自己的容器)，第 2 次才是對方的
+                let nth = if op == "push" { 1 } else { 2 };
+                let (db, seen) = (t.path().join("tasks.db"), Mutex::new(0));
+                env.exec = Some(Arc::new(move |_: &str, _: &[String]| {
+                    let mut n = seen.lock().unwrap();
+                    *n += 1;
+                    if *n == nth {
+                        let mut c = cfg.clone();
+                        change(&Store::open_at(&db, None).unwrap(), id, &mut c);
+                        c.save(&home).unwrap();
+                    }
+                    Some(b"y\n".to_vec())
+                }));
+                let r = call_op(&s, &env, op, args);
+                let calls = calls.lock().unwrap();
+                match (op, name) {
+                    ("transfer_task", _) => {
+                        let moved = s.get(id).unwrap().unwrap().assignee.as_deref() == Some("other");
+                        assert_eq!(moved, name == "none", "{ctx}: {r}");
+                    }
+                    (_, "none") => {
+                        assert_eq!(r["result"]["id"], id, "{ctx}: {r}");
+                        assert_eq!(
+                            (&calls[0]["allow_foreign"], &calls[0]["ci_merge_base"]),
+                            (&json!(true), &json!(true))
+                        );
+                    }
+                    (_, "foreign") => assert_eq!(calls[0]["allow_foreign"], false, "{ctx}: {r}"),
+                    (_, "merge base") => assert!(calls[0].get("ci_merge_base").is_none(), "{ctx}: {r}"),
+                    // 任務不在手上了：不沿用它 (沒帶核准時建立新的 repo 任務)
+                    (_, "transferred") if !approved => assert_ne!(r["result"]["id"], id, "{ctx}: {r}"),
+                    _ => {
+                        assert_eq!(r["ok"], false, "{ctx}: {r}");
+                        assert!(calls.is_empty(), "{ctx}");
+                    }
+                }
+            }
+        }
+    }
+
     /// request_changes 送出後撤回 bot 先前的 approve 失敗：告訴 agent 並記在任務；沒有 approve 可撤回 (404) 時不提
     #[test]
     fn a_failed_unapprove_is_reported() {
@@ -13814,6 +14170,106 @@ mod tests {
         );
         assert_eq!(last_push()["allow_force"], json!(true));
         env.gitlab.force_push = "ask".into();
+        // 專案放寬的檢查：預設不帶 (嚴格)；清單有這個專案 (g/q，id 8) 或 `*` 才帶
+        for (ci, merge, want) in [
+            (vec!["g/p", "g"], vec!["g/q/x"], (json!(null), json!(null))),
+            (vec!["G/Q"], vec![], (json!(true), json!(null))),
+            (vec![], vec!["*"], (json!(null), json!(true))),
+        ] {
+            let refs = |l: Vec<&str>| {
+                l.into_iter()
+                    .map(|p| crate::config::ProjectRef::Path(p.into()))
+                    .collect()
+            };
+            env.gitlab.push_ci_merge_base = refs(ci);
+            env.gitlab.push_merge_own_only = refs(merge);
+            call(&env, "push", json!({"id": id, "repo": "app", "branch": "uran/f"}));
+            assert_eq!(
+                (
+                    last_push()["ci_merge_base"].clone(),
+                    last_push()["merge_own_only"].clone()
+                ),
+                want
+            );
+        }
+        env.gitlab.push_merge_own_only.clear();
+        // 掃不到的 commit：一律由使用者核准 (push、push_ci 都是 auto、force push 允許時也一樣)，不能由主對話代核准；
+        // 核准綁定 head 與清單
+        env.gitlab.force_push = "allow".into();
+        env.gitlab.approval.push = "auto".into();
+        let (list, commit) = ("5".repeat(64), "9".repeat(40));
+        let unscannable = json!({"needs_approval": true, "reasons": ["ci", "unscannable"], "head": "c".repeat(40), "commits": 30,
+            "ci_files": [".gitlab-ci.yml"], "ci_primary": [], "ci_base": {"kind": "merge_base", "commit": "7".repeat(40)},
+            "unscannable": {"id": list, "count": 25, "commits": vec![json!({"commit": commit, "why": "encoding"}); 25]}});
+        *reply.lock().unwrap() = unscannable.clone();
+        let push = |env: &Env, ap: Option<i64>| {
+            let mut a = json!({"id": id, "repo": "app", "branch": "uran/old"});
+            if let Some(ap) = ap {
+                a["approval_id"] = json!(ap);
+            }
+            call(env, "push", a)
+        };
+        let v = push(&env, None);
+        assert!(v["result"]["note"].as_str().unwrap().contains("UTF-8"), "{v}");
+        let ap = v["result"]["pending_approval"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{v}"));
+        let approval = s.approval(ap).unwrap().unwrap();
+        assert!(
+            approval.summary.starts_with(
+                "NOT FULLY SCANNED: the text of 25 commit(s) cannot be checked for secrets: 999999999999 (not UTF-8), "
+            ) && approval.summary.contains("… and 5 more; push uran/old")
+                && approval
+                    .summary
+                    .contains("changes 1 CI file (compared with the merge base with the default branch, 777777777777)"),
+            "{}",
+            approval.summary
+        );
+        assert_eq!(approval.detail, format!("{} unscannable:{list}", "c".repeat(40)));
+        assert_eq!(approval.reasons.as_deref(), Some("ci unscannable"));
+        let every: Vec<String> = crate::permits::APPROVABLE.iter().map(|n| n.to_string()).collect();
+        assert!(!crate::permits::parent_may_approve(&every, &approval));
+        // 清單不同：另一筆核准，原來的不能用在它上面
+        let mut other = unscannable.clone();
+        other["unscannable"]["id"] = json!("6".repeat(64));
+        *reply.lock().unwrap() = other;
+        let ap2 = push(&env, None)["result"]["pending_approval"].as_i64().unwrap();
+        assert_ne!(ap, ap2);
+        s.decide(ap, true).unwrap();
+        *reply.lock().unwrap() = json!({"head": "c".repeat(40), "branch": "uran/old"});
+        assert_eq!(push(&env, Some(ap))["ok"], true);
+        let p = last_push();
+        assert_eq!(
+            (&p["allow_unscannable"], &p["expect_head"]),
+            (&json!(list), &json!("c".repeat(40)))
+        );
+        assert!(!err(&push(&env, Some(ap))).is_empty(), "an approval is used once");
+        assert!(!err(&push(&env, Some(ap2))).is_empty(), "not approved yet");
+        // 因其他原因核准的 push 不帶清單：oberon 仍要核准時不推
+        *reply.lock().unwrap() =
+            json!({"needs_approval": true, "reasons": ["large"], "head": "d".repeat(40), "commits": 99});
+        let ap = push(&env, None)["result"]["pending_approval"].as_i64().unwrap();
+        s.decide(ap, true).unwrap();
+        *reply.lock().unwrap() = unscannable.clone();
+        assert!(err(&push(&env, Some(ap))).contains("nothing was pushed"));
+        assert!(last_push().get("allow_unscannable").is_none());
+        // 清單缺少、格式不對、數量不合、未知的原因：拒絕
+        for (at, bad) in [
+            ("/unscannable", json!(null)),
+            ("/unscannable/id", json!("5 foreign")),
+            ("/unscannable/count", json!(1)),
+            ("/unscannable/commits", json!([])),
+            ("/unscannable/commits/0/why", json!("fine")),
+            ("/unscannable/commits/0/commit", json!("9999")),
+            ("/ci_base/kind", json!("trust me")),
+            ("/ci_base/commit", json!(null)),
+        ] {
+            let mut v = unscannable.clone();
+            *v.pointer_mut(at).unwrap() = bad;
+            *reply.lock().unwrap() = v;
+            assert!(err(&push(&env, None)).contains("invalid push result"), "{at}");
+        }
+        env.gitlab.force_push = "ask".into();
         // oberon 回報不明的原因：拒絕 (fail closed)
         *reply.lock().unwrap() = json!({"needs_approval": true, "reasons": ["whatever"], "head": "c".repeat(40)});
         assert!(
@@ -14014,6 +14470,7 @@ mod tests {
                 Some(3),
                 &files,
                 &primary,
+                None,
             );
             assert!(
                 s.starts_with(&format!(
@@ -14034,6 +14491,7 @@ mod tests {
             Some(1),
             &files,
             &sv(&["ci/pipeline.yml", "src/main.rs"]),
+            None,
         );
         assert_eq!(
             s,
@@ -14050,6 +14508,7 @@ mod tests {
             None,
             &sv(&[".gitlab/a.yml"]),
             &[],
+            None,
         );
         assert_eq!(
             s,
@@ -14074,6 +14533,7 @@ mod tests {
             Some(1),
             &files,
             &sv(&["ci/pipeline.yml"]),
+            None,
         );
         // 獨立驗算：開頭 92 字元 + "; CI config: " 13 + "\"ci/pipeline.yml\"" 17 = 122；
         // 第一個其他檔 "; other: " 9 + 引號內 120 字元與兩個引號 122 + "…" 1 = 132 → 254；
@@ -14113,6 +14573,7 @@ mod tests {
             Some(2),
             &files,
             &sv(&[".gitlab-ci.yml"]),
+            None,
         );
         assert_eq!(
             s,
@@ -14125,7 +14586,16 @@ mod tests {
         assert!(!s.chars().any(|c| sanitize::is_unsafe(c) || c == '\n'));
         // 跳脫後變長的路徑也有上限
         let ctl = "\u{1b}".repeat(500);
-        let s = ci_push_summary(crate::tasks::MAX_SUMMARY, "uran/x", &sha, "g/p", Some(1), &[ctl], &[]);
+        let s = ci_push_summary(
+            crate::tasks::MAX_SUMMARY,
+            "uran/x",
+            &sha,
+            "g/p",
+            Some(1),
+            &[ctl],
+            &[],
+            None,
+        );
         assert!(s.chars().count() < 400 && s.ends_with('…'), "{s}");
     }
 

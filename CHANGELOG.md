@@ -14,10 +14,10 @@
 - 腳本或 CI 有用到下列指令時要調整：`uran env claude <名稱> review --apply`、`uran network remove`、`uran config set engine`、省略名稱的 `uran agent`，見下方標示「不相容」的條目
 - 以 `uran permission` 設過的規則有改名時自動換成新名稱，模式不變 (見 `docs/configuration.md` 的 `2026122201_rule_names`)
 - shell 曾設 `COMPOSE_PROJECT_NAME` 的人：compose 專案名稱固定為 `uran`，舊專案的容器與 volume (選用的 db、稽核紀錄) 不會搬移，要自己移轉或刪除
-- repo 的歷史有宣告 UTF-8 以外 `encoding` 的 commit 時，含這類新 commit 的 push 會被拒絕，要先改寫成 UTF-8
+- repo 的歷史有宣告 UTF-8 以外 `encoding` 的 commit 時，含這類新 commit 的 push 每次都要你核准；先改寫成 UTF-8 就不需要
 
 ### Security
-- **不相容**：push 的秘密掃描改讀原始的 commit 內容；宣告 UTF-8 以外的 `encoding` 或 header 無法解讀的 commit 一律拒絕，不再有內容掃不到就推上去
+- **不相容**：push 的秘密掃描改讀原始的 commit 內容；宣告 UTF-8 以外的 `encoding` 或 header 無法解讀的 commit 每次都要你核准 (`auto` 與主對話不能代替)，不再有內容掃不到就推上去
 - push 的秘密掃描也檢查檔案路徑與新分支名稱中已設定的秘密
 - agent 與你在 WebUI 送出的 GitLab 留言、MR 標題與描述，含 key 形狀 (`glpat-`、`ghp_`、`AKIA`、私鑰等) 時拒絕；以前只檢查 `sk-ant-`。`gitlab.push_key_shapes = notify` 只影響 push
 - GitLab 留言清洗補上以編碼、連結目的地或方括號語法寫的 mention、跨專案引用與 GitLab 網址 (`docs/a.md#1-intro` 這類相對連結會變成純文字)；agent 開 MR 的標題也依 `gitlab.comment_filters` 清洗，`draft_issue` 的秘密檢查也看編碼過的內容
@@ -31,6 +31,7 @@
 - 核准只屬於請求它的對話、任務與專案：別的對話不能用掉 Thread 的核准或以 Thread 的任務提問，`create_mr` 的核准不能用來在別的專案開 MR；核准摘要列出專案、目標分支與描述
 - `push`、`create_mr`、`mr_update` 帶其他專案的任務時，以及送出已核准的回覆前，都重查專案是否仍在 GitLab 範圍內
 - 排除專案、縮小範圍、停用 GitLab，以及把 `gitlab.read_mr_out_of_scope` 改為 `deny`，存檔後在 WebUI 的 GitLab 頁、加入 skill 與已核准的讀取都立即生效
+- `transfer_task` 與沒帶任務的 `push` 等待容器的 API key 檢查時，途中收緊的設定立即生效
 - 沒開任務佇列的 Agent 不能以 `request_related_mrs` 接手未指派的任務；申請套件後環境的 `packages_mode` 改變時，核准不再套用到不同的範圍
 - 停止 Thread 或請求的回合結束後，主對話先前排定的代核准不再生效；代核准時主對話收到完整的請求內容
 - WebUI 的權限詢問已回答或逾時後，再選「允許 1 小時」「這段對話都允許」「永久允許」不再放寬規則
@@ -42,6 +43,8 @@
 - 選用的 db：agent 的帳號不能再連 `template1` (只對新建立的 volume 生效)
 
 ### Added
+- `gitlab.push_ci_merge_base`：指定專案的 push 改以和預設分支的 merge base 比對是否改到 CI，別人之後在預設分支改的 CI 不再需要核准；分支自己改過的 CI 在併入時被換回預設分支的版本仍要核准；核准摘要寫出比對的基準。預設空 (照舊)，增加專案是放寬
+- `gitlab.push_merge_own_only`：指定專案的 push 不掃 merge 進來、已在 GitLab 上的內容 (秘密與 LFS)，merge commit 只查與每個 parent 都不同的部分。預設空 (照舊全掃)，增加專案是放寬
 - GitLab 的群組與專案路徑可以有 `.` 開頭的區段 (`group/.github`)；agent 資料夾中的預設路徑在這種區段前加 `-`
 - `uran task show <id>`：任務的內文、結果與最近的事件；`uran task requeue --agent <名稱>`：送回佇列時同時指定 Agent
 - `uran package upstream public-redirect` 與 WebUI 私有 registry 的「轉向公有時查下一個」：私有 registry 把套件 redirect 到公有 registry 時 (例如 GitLab 的 package forwarding)，可改查下一個上游。以 registry 為單位，預設仍拒絕，開啟前說明同名套件頂替的風險
