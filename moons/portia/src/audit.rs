@@ -36,6 +36,8 @@ pub struct Event {
     pub upstream: Option<String>,
     /// 多個上游 (`upstreams`) 時，實際請求的上游名稱
     pub upstream_name: Option<String>,
+    /// 因 redirect 到公有 registry 而視為沒有這個套件的上游 (`public_redirect = "next"`)，依查詢順序
+    pub deferred_upstreams: Vec<String>,
     pub decision: Decision,
     pub reason: &'static str,
     pub upstream_status: Option<u16>,
@@ -65,6 +67,7 @@ impl Event {
             version: None,
             upstream: None,
             upstream_name: None,
+            deferred_upstreams: Vec::new(),
             decision: Decision::Allow,
             reason: "",
             upstream_status: None,

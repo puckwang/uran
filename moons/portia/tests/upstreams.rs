@@ -192,6 +192,263 @@ async fn only_404_falls_back() {
     }
 }
 
+/// `public_redirect = "next"` 的設定：只有第一個上游 (私有)
+fn deferring(eco: &str, mode: &str, specs: &[Spec]) -> String {
+    let text = config(eco, mode, specs);
+    text.replacen(
+        "allow_http = true\n",
+        "allow_http = true\npublic_redirect = \"next\"\n",
+        1,
+    )
+}
+
+fn corp_then_public<'a>(private: &MockServer, public: &MockServer) -> [Spec<'a>; 2] {
+    [
+        ("corp", format!("{}/", private.uri()), Some(("bearer", TOKEN))),
+        ("public", format!("{}/", public.uri()), None),
+    ]
+}
+
+/// 轉到公有 registry 的 redirect (GitLab 的 package forwarding)：預設拒絕；`next` 時改查下一個上游，
+/// 不跟隨 redirect、憑證不外送，稽核記下略過的上游。
+#[tokio::test]
+async fn redirect_to_the_public_registry_asks_the_next_upstream_when_enabled() {
+    for status in [301, 302, 303, 307, 308] {
+        let (private, public) = (MockServer::start().await, MockServer::start().await);
+        let to_public = ResponseTemplate::new(status).insert_header("location", "https://registry.npmjs.org/left-pad");
+        respond(&private, "/left-pad", to_public).await;
+        packument(&public, "left-pad", "public").await;
+        let specs = corp_then_public(&private, &public);
+
+        // 預設：拒絕，公有的沒有被問到
+        let mut p = Proxy::start(&config("npm", "record", &specs)).await;
+        for path in ["/npm/left-pad", "/npm/left-pad/-/left-pad-1.0.0.tgz"] {
+            assert_eq!(p.get(path).await.status(), 502, "{status} {path}");
+            let ev = p.event().await;
+            assert_eq!(
+                (ev.upstream_name.as_deref(), ev.deferred_upstreams.len()),
+                (Some("corp"), 0)
+            );
+        }
+        assert!(paths(&public).await.is_empty(), "{status}");
+
+        let mut p = Proxy::start(&deferring("npm", "enforce", &specs)).await;
+        let body = p.get("/npm/left-pad").await.text().await.unwrap();
+        assert!(body.contains("\"from\":\"public\""), "{status}: {body}");
+        let ev = p.event().await;
+        assert_eq!(ev.upstream_name.as_deref(), Some("public"));
+        assert_eq!(
+            (ev.deferred_upstreams, ev.reason),
+            (vec!["corp".to_string()], "allowlisted")
+        );
+        let r = p.get("/npm/left-pad/-/left-pad-1.0.0.tgz").await;
+        assert_eq!(r.text().await.unwrap(), "public");
+        let ev = p.event().await;
+        assert_eq!((ev.kind, ev.upstream_name.as_deref()), (Kind::Download, Some("public")));
+        assert_eq!(ev.deferred_upstreams, ["corp"]);
+        never_saw(&public, &["authorization", "s3cret"]).await;
+
+        // 白名單照樣先檢查：不在名單的名稱不會問任何上游
+        let before = (paths(&private).await.len(), paths(&public).await.len());
+        for path in ["/npm/react", "/npm/Left-Pad", "/npm/left%2dpad%2dx"] {
+            assert_eq!(p.get(path).await.status(), 403, "{path}");
+            assert_eq!(p.event().await.decision, Decision::Deny, "{path}");
+        }
+        assert_eq!((paths(&private).await.len(), paths(&public).await.len()), before);
+    }
+}
+
+/// 繞過：不是「公有 registry 的同一個套件」的 redirect、其他錯誤，在 `next` 時仍拒絕，不問下一個上游。
+#[tokio::test]
+async fn other_redirects_never_ask_the_next_upstream() {
+    let mut cases: Vec<(u16, Vec<String>)> = [
+        "https://evil.example/left-pad",
+        "https://registry.npmjs.org.evil.example/left-pad",
+        "https://registry.npmjs.org@evil.example/left-pad",
+        "https://u:p@registry.npmjs.org/left-pad",
+        "http://registry.npmjs.org/left-pad",
+        "https://registry.npmjs.org:8443/left-pad",
+        "//evil.example/left-pad",
+        // 別的套件、大小寫不同、套件檔、路徑穿越、索引
+        "https://registry.npmjs.org/evil",
+        "https://registry.npmjs.org/Left-Pad",
+        "https://registry.npmjs.org/@corp%2fleft-pad",
+        "https://registry.npmjs.org/left-pad/-/left-pad-1.0.0.tgz",
+        "https://registry.npmjs.org/evil/%2e%2e/left-pad%2f..%2fevil",
+        "https://registry.npmjs.org/left-pad%252f..%252fevil",
+        "https://registry.npmjs.org/",
+        // 登入頁、其他生態系的公有 registry
+        "/users/sign_in",
+        "https://api.nuget.org/left-pad",
+        "",
+    ]
+    .iter()
+    .map(|l| (302, vec![l.to_string()]))
+    .collect();
+    let npmjs = "https://registry.npmjs.org/left-pad".to_string();
+    // 多個 Location：不猜；不是 redirect 的狀態碼帶 Location 不算
+    cases.push((302, vec![npmjs.clone(), "https://evil.example/left-pad".into()]));
+    cases.push((302, vec![]));
+    for status in [300, 304, 401, 403, 500] {
+        cases.push((status, vec![npmjs.clone()]));
+    }
+    // 不跟隨 redirect：指回私有上游的相對位置會改寫成 Portia 的網址
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    for (status, locations) in cases {
+        let (private, public) = (MockServer::start().await, MockServer::start().await);
+        let mut t = ResponseTemplate::new(status);
+        for l in &locations {
+            t = t.append_header("location", l.as_str());
+        }
+        respond(&private, "/left-pad", t).await;
+        packument(&public, "left-pad", "public").await;
+        let mut p = Proxy::start(&deferring("npm", "record", &corp_then_public(&private, &public))).await;
+        for path in ["/npm/left-pad", "/npm/left-pad/-/left-pad-1.0.0.tgz"] {
+            let r = http.get(format!("{}{path}", p.base)).send().await.unwrap();
+            assert_ne!(r.status(), 200, "{status} {locations:?} {path}");
+            let ev = p.event().await;
+            assert_eq!(
+                ev.upstream_name.as_deref(),
+                Some("corp"),
+                "{status} {locations:?} {path}"
+            );
+            assert!(ev.deferred_upstreams.is_empty(), "{status} {locations:?} {path}");
+        }
+        assert!(paths(&public).await.is_empty(), "{status} {locations:?}");
+    }
+}
+
+/// 私有上游剛確認過有的套件，不因它改回 redirect 就改由公有的同名套件頂替；
+/// 套件檔本身的 redirect 也不算 (擁有者以套件的 metadata 決定)。
+#[tokio::test]
+async fn a_known_private_package_is_not_replaced_after_a_redirect() {
+    let (private, public) = (MockServer::start().await, MockServer::start().await);
+    packument(&public, "left-pad", "public").await;
+    let doc = serde_json::json!({ "name": "left-pad" });
+    respond(&private, "/left-pad", ResponseTemplate::new(200).set_body_json(doc)).await;
+    let tarball = "https://registry.npmjs.org/left-pad/-/left-pad-1.0.0.tgz";
+    respond(
+        &private,
+        "/left-pad/-/left-pad-1.0.0.tgz",
+        ResponseTemplate::new(302).insert_header("location", tarball),
+    )
+    .await;
+    let mut p = Proxy::start(&deferring("npm", "record", &corp_then_public(&private, &public))).await;
+    let file = "/npm/left-pad/-/left-pad-1.0.0.tgz";
+    assert_eq!(p.get(file).await.status(), 502);
+    assert_eq!(p.event().await.reason, "redirect-outside-proxy");
+
+    private.reset().await;
+    let to_public = ResponseTemplate::new(302).insert_header("location", "https://registry.npmjs.org/left-pad");
+    respond(&private, "/left-pad", to_public).await;
+    assert_eq!(p.get("/npm/left-pad").await.status(), 502);
+    let ev = p.event().await;
+    assert_eq!(
+        (ev.upstream_name.as_deref(), ev.deferred_upstreams.len()),
+        (Some("corp"), 0)
+    );
+    assert!(paths(&public).await.is_empty());
+}
+
+/// 沒有下一個上游時回 404；設定以上游為單位，其他上游的 redirect 仍拒絕。
+#[tokio::test]
+async fn public_redirect_is_per_upstream() {
+    let (private, other, public) = (
+        MockServer::start().await,
+        MockServer::start().await,
+        MockServer::start().await,
+    );
+    let to_public = || ResponseTemplate::new(302).insert_header("location", "https://registry.npmjs.org/left-pad");
+    respond(&private, "/left-pad", to_public()).await;
+    respond(&other, "/left-pad", to_public()).await;
+    packument(&public, "left-pad", "public").await;
+
+    let only: [Spec; 1] = [("corp", format!("{}/", private.uri()), None)];
+    let mut p = Proxy::start(&deferring("npm", "record", &only)).await;
+    assert_eq!(p.get("/npm/left-pad").await.status(), 404);
+    let ev = p.event().await;
+    assert_eq!(
+        (ev.reason, ev.deferred_upstreams),
+        ("package-not-found", vec!["corp".to_string()])
+    );
+
+    let specs: [Spec; 3] = [
+        ("corp", format!("{}/", private.uri()), None),
+        ("other", format!("{}/", other.uri()), None),
+        ("public", format!("{}/", public.uri()), None),
+    ];
+    let mut p = Proxy::start(&deferring("npm", "record", &specs)).await;
+    assert_eq!(p.get("/npm/left-pad").await.status(), 502);
+    let ev = p.event().await;
+    assert_eq!(ev.upstream_name.as_deref(), Some("other"));
+    assert_eq!(ev.deferred_upstreams, ["corp"]);
+    assert!(paths(&public).await.is_empty());
+
+    // 未知的值拒絕啟動
+    let bad = deferring("npm", "record", &only).replace("\"next\"", "\"follow\"");
+    assert!(Config::parse(&bad).is_err());
+}
+
+/// npm 名稱大小寫完全相同才算，編碼變形解碼後比對：轉送與擁有者的快取也不混用。
+#[tokio::test]
+async fn npm_name_case_is_exact_across_upstreams() {
+    let (private, public) = (MockServer::start().await, MockServer::start().await);
+    packument(&private, "JSONStream", "corp").await;
+    packument(&public, "jsonstream", "public").await;
+    packument(&public, "JSONStream", "public").await;
+    let mut p = Proxy::start(
+        &config("npm", "enforce", &corp_then_public(&private, &public))
+            .replace("\"corp.lib\"", "\"JSONStream\", \"@Corp/*\""),
+    )
+    .await;
+    respond(&private, "/%4aSONStream", ResponseTemplate::new(200)).await;
+    // 編碼的字母解碼後是同一個名稱：允許，且紀錄的是解碼後的名稱
+    for path in [
+        "/npm/JSONStream/-/JSONStream-1.0.0.tgz",
+        "/npm/%4aSONStream",
+        "/npm/JSONStream",
+    ] {
+        assert_eq!(p.get(path).await.status(), 200, "{path}");
+        let ev = p.event().await;
+        assert_eq!(
+            (ev.package.as_deref(), ev.upstream_name.as_deref()),
+            (Some("JSONStream"), Some("corp")),
+            "{path}"
+        );
+    }
+    let seen = paths(&private).await.len();
+    for path in [
+        "/npm/jsonstream",
+        "/npm/JSONSTREAM",
+        "/npm/%6aSONStream",
+        "/npm/%6asonstream",
+        "/npm/JSONStream%2f..%2fjsonstream",
+        "/npm/JSONStream%252fx",
+        "/npm/%254aSONStream",
+        "/npm/jsonstream/-/jsonstream-1.0.0.tgz",
+        "/npm/JSONStream/-/jsonstream-1.0.0.tgz",
+        "/npm/jsonstream/-/JSONStream-1.0.0.tgz",
+        "/npm/@corp%2fui",
+        "/npm/@corp%2Fui",
+        "/npm/@CORP/ui",
+        "/npm/%40corp%2fui",
+    ] {
+        assert_eq!(p.get(path).await.status(), 403, "{path}");
+        assert_eq!(p.event().await.decision, Decision::Deny, "{path}");
+    }
+    assert_eq!(paths(&private).await.len(), seen);
+    assert!(paths(&public).await.is_empty());
+    // scope 大小寫相同：放行 (兩邊都沒有這個套件，所以是 404)
+    for path in ["/npm/@Corp%2fui", "/npm/@Corp%2Fui", "/npm/%40Corp/ui"] {
+        assert_eq!(p.get(path).await.status(), 404, "{path}");
+        assert_eq!(p.event().await.package.as_deref(), Some("@Corp/ui"), "{path}");
+    }
+}
+
 #[tokio::test]
 async fn auth_failures_are_reported_as_bad_gateway() {
     let (private, public, mut p) = npm_pair("record", true).await;
@@ -655,6 +912,35 @@ async fn nuget_sources_are_queried_in_order() {
     never_saw(&public, &["authorization", "s3cret"]).await;
     for r in private.received_requests().await.unwrap() {
         assert_eq!(r.headers["authorization"], BASIC_HEADER);
+    }
+}
+
+/// NuGet 的 `public_redirect`：轉到 api.nuget.org 的同一個 ID (不分大小寫) 才改查下一個
+#[tokio::test]
+async fn nuget_redirect_to_nuget_org_asks_the_next_upstream_when_enabled() {
+    for (location, falls_back) in [
+        ("https://api.nuget.org/v3-flatcontainer/Corp.Lib/index.json", true),
+        ("https://api.nuget.org/v3-flatcontainer/evil.lib/index.json", false),
+        ("https://api.nuget.org/v3/index.json", false),
+        ("https://evil.example/v3-flatcontainer/corp.lib/index.json", false),
+    ] {
+        let private = nuget_feed("corp", &[]).await;
+        let public = nuget_feed("public", &["corp.lib"]).await;
+        let to = ResponseTemplate::new(302).insert_header("location", location);
+        respond(&private, "/repo/v3/content/corp.lib/index.json", to).await;
+        let mut p = Proxy::start(&deferring("nuget", "enforce", &nuget_specs(&private, &public))).await;
+        for path in [
+            "/nuget/v3/flat/corp.lib/index.json",
+            "/nuget/v3/registration/corp.lib/index.json",
+            "/nuget/v3/flat/corp.lib/1.0.0/corp.lib.1.0.0.nupkg",
+        ] {
+            let want = if falls_back { 200 } else { 502 };
+            assert_eq!(p.get(path).await.status(), want, "{location} {path}");
+            let ev = p.event().await;
+            let deferred: &[&str] = if falls_back { &["corp"] } else { &[] };
+            assert_eq!(ev.deferred_upstreams, deferred, "{location} {path}");
+        }
+        never_saw(&public, &["authorization", "s3cret"]).await;
     }
 }
 

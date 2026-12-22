@@ -90,7 +90,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 - **draft note 的送出**：`draft_ids`：清單上看過的 id，1 到 20 個 (清單的顯示上限)，各為 ID，不可重複
     - oberon 重新列出這個 MR 的 draft，有一個不在就整批拒絕；只逐則送出這些 id
 - **私有 registry**：生態系：`npm`、`nuget`
-    - 名稱、網址、`auth`、`allow_http` 的規則同 [`uran package upstream add`](../cli/policy.md#私有套件-registry)
+    - 名稱、網址、`auth`、`allow_http`、`public_redirect` (`deny`、`next`) 的規則同 [`uran package upstream add`](../cli/policy.md#私有套件-registry)
     - 憑證：1 到 4095 個可見 ASCII 字元，`basic` 可含一個 `:`
     - `ca`：0 到 64 KiB 的 PEM，只含憑證
     - 順序：該生態系所有名稱，不重複

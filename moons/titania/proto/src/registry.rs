@@ -31,6 +31,21 @@ pub enum UpstreamAuth {
     Apikey,
 }
 
+/// 上游把套件 redirect 到公有 registry 時的處理：拒絕，或視為沒有這個套件而改查下一個上游 (放寬)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PublicRedirect {
+    #[default]
+    Deny,
+    Next,
+}
+
+impl PublicRedirect {
+    pub fn is_deny(&self) -> bool {
+        *self == PublicRedirect::Deny
+    }
+}
+
 /// 上游名稱 (秘密與掛載檔案的檔名)：小寫英數字開頭，只含小寫英數字與 `-`，最長 32 字元。
 /// `public` 只能出現在順序中 (新增時由 core 拒絕)。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -100,6 +115,17 @@ pub struct UpstreamAdd {
     pub ca: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_http: bool,
+    #[serde(default, skip_serializing_if = "PublicRedirect::is_deny")]
+    pub public_redirect: PublicRedirect,
+}
+
+/// `upstreams.redirect`：改一個私有上游的 `public_redirect`
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpstreamRedirect {
+    pub ecosystem: UpstreamEcosystem,
+    pub name: UpstreamName,
+    pub public_redirect: PublicRedirect,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -147,6 +173,8 @@ pub struct UpstreamView {
     pub credential_set: bool,
     pub ca: bool,
     pub allow_http: bool,
+    #[serde(default)]
+    pub public_redirect: PublicRedirect,
     /// 沒有設定時的預設 (只有公有 registry)
     pub default: bool,
 }
@@ -170,6 +198,7 @@ mod tests {
         assert_eq!(a.name.as_str(), "corp");
         assert_eq!(a.credential.unwrap().expose(), "tok");
         assert!(!a.allow_http);
+        assert_eq!(a.public_redirect, PublicRedirect::Deny, "the default refuses");
         let ca = serde_json::to_string(CA).unwrap();
         let ok = format!(r#"{{"ecosystem":"nuget","name":"n1","url":"https://x/index.json","auth":"none","ca":{ca}}}"#);
         assert_eq!(add(&ok).unwrap().ca.as_deref(), Some(CA));
@@ -200,6 +229,10 @@ mod tests {
             // 型別混淆、未知欄位
             r#"{"ecosystem":"npm","name":"a","url":"https://x/","auth":"none","allow_http":"true"}"#,
             r#"{"ecosystem":"npm","name":"a","url":"https://x/","auth":"none","token":"x"}"#,
+            // public_redirect：未知值、大小寫、型別
+            r#"{"ecosystem":"npm","name":"a","url":"https://x/","auth":"none","public_redirect":"follow"}"#,
+            r#"{"ecosystem":"npm","name":"a","url":"https://x/","auth":"none","public_redirect":"Next"}"#,
+            r#"{"ecosystem":"npm","name":"a","url":"https://x/","auth":"none","public_redirect":true}"#,
         ] {
             assert!(add(bad).is_err(), "{bad}");
         }
@@ -232,6 +265,17 @@ mod tests {
             r#"{"ecosystem":"npm","names":"a"}"#,
         ] {
             assert!(serde_json::from_str::<UpstreamOrder>(bad).is_err(), "{bad}");
+        }
+        let r: UpstreamRedirect =
+            serde_json::from_str(r#"{"ecosystem":"npm","name":"corp","public_redirect":"next"}"#).unwrap();
+        assert_eq!(r.public_redirect, PublicRedirect::Next);
+        for bad in [
+            r#"{"ecosystem":"npm","name":"corp"}"#,
+            r#"{"ecosystem":"npm","name":"corp","public_redirect":"NEXT"}"#,
+            r#"{"ecosystem":"npm","name":"Corp","public_redirect":"next"}"#,
+            r#"{"ecosystem":"npm","name":"corp","public_redirect":"next","public_redirect":"deny"}"#,
+        ] {
+            assert!(serde_json::from_str::<UpstreamRedirect>(bad).is_err(), "{bad}");
         }
         let r: UpstreamRemove = serde_json::from_str(r#"{"ecosystem":"nuget","name":"public"}"#).unwrap();
         assert_eq!(r.name.as_str(), "public");

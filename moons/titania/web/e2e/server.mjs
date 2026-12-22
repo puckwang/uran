@@ -212,7 +212,7 @@ const initialDrafts = () => [
 
 /** 私有 registry 的初始值 */
 function initialUpstreams() {
-  const up = (ecosystem, name, url, extra = {}) => ({ ecosystem, name, url, auth: "none", secret: null, credential_set: false, ca: false, allow_http: false, default: false, ...extra });
+  const up = (ecosystem, name, url, extra = {}) => ({ ecosystem, name, url, auth: "none", secret: null, credential_set: false, ca: false, allow_http: false, public_redirect: "deny", default: false, ...extra });
   return {
     npm: [up("npm", "nexus", "https://nexus.example.internal/repository/npm/", { auth: "bearer", secret: "registry-nexus", credential_set: true, ca: true }), up("npm", "public", "https://registry.npmjs.org/")],
     nuget: [up("nuget", "public", "https://api.nuget.org/v3/index.json", { default: true })],
@@ -1841,7 +1841,7 @@ async function handleApi(req, res, url) {
       if ((b.auth === "none") !== (b.credential === undefined)) return send(res, 409, { error: "credential does not match auth" });
       state.upkeep.added.push({ ...b, credential: b.credential === undefined ? undefined : "[set]" });
       const url = b.ecosystem === "npm" && !b.url.endsWith("/") ? `${b.url}/` : b.url;
-      const item = { ecosystem: b.ecosystem, name: b.name, url, auth: b.auth, secret: b.auth === "none" ? null : `registry-${b.name}`, credential_set: b.auth !== "none", ca: typeof b.ca === "string", allow_http: b.allow_http === true, default: false };
+      const item = { ecosystem: b.ecosystem, name: b.name, url, auth: b.auth, secret: b.auth === "none" ? null : `registry-${b.name}`, credential_set: b.auth !== "none", ca: typeof b.ca === "string", allow_http: b.allow_http === true, public_redirect: b.public_redirect ?? "deny", default: false };
       const rest = list.map((u) => ({ ...u, default: false }));
       state.upstreams[b.ecosystem] = [item, ...rest];
       return send(res, 200, {});
@@ -1850,6 +1850,12 @@ async function handleApi(req, res, url) {
       if (!list.some((u) => u.name === b.name && !u.default)) return send(res, 409, { error: `${b.name} is not an upstream` });
       const out = list.filter((u) => u.name !== b.name);
       state.upstreams[b.ecosystem] = out.length === 0 || out.every((u) => u.name === "public") ? initialUpstreams()[b.ecosystem].map((u) => (u.name === "public" ? { ...u, default: true, auth: "none", secret: null, credential_set: false, ca: false } : u)).filter((u) => u.name === "public") : out;
+      return send(res, 200, {});
+    }
+    if (path === "/api/settings/upstreams/redirect") {
+      const u = list.find((x) => x.name === b.name && x.name !== "public");
+      if (!u || !["deny", "next"].includes(b.public_redirect)) return send(res, 400, { error: "invalid value", field: "name" });
+      u.public_redirect = b.public_redirect;
       return send(res, 200, {});
     }
     if (path === "/api/settings/upstreams/order") {

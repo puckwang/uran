@@ -300,7 +300,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 查看範圍內的 MR、Issue、我的 GitLab、追蹤 | `gitlab.list`、`gitlab.item`、`gitlab.mine`、`gitlab.watch_list` |
 | 以 bot 身分更新 MR、Issue 與留言，含 approve 與 merge | `gitlab.update` |
 | 追蹤、記下已開啟 | `gitlab.watch`、`gitlab.seen` |
-| 查看、新增、移除私有套件 registry，調整順序 | `upstreams.list`、`upstreams.add`、`upstreams.remove`、`upstreams.order` |
+| 查看、新增、移除私有套件 registry，調整順序與轉向公有 registry 時的處理 | `upstreams.list`、`upstreams.add`、`upstreams.remove`、`upstreams.order`、`upstreams.redirect` |
 | 刪除 agent 登記的 repo | `repos.remove` |
 | 查看、套用等待確認的設定遷移 | `migrations.list`、`migrations.apply` |
 | 新增、修改、改名、刪除 Agent | `agents.save`、`agents.rename`、`agents.delete` |
