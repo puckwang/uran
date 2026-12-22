@@ -397,6 +397,49 @@ async fn any_ok() -> MockServer {
     up
 }
 
+/// GitLab 的 npm registry：tarball 的檔名帶 scope。metadata 改寫後的網址在 enforce 下可下載並記錄；scope 不同時拒絕
+#[tokio::test]
+async fn enforce_serves_tarballs_with_the_scope_in_the_file_name() {
+    let up = MockServer::start().await;
+    let tarball = format!("{}/@corp/ui/-/@corp/ui-1.0.0.tgz", up.uri());
+    Mock::given(method("GET"))
+        .and(path("/@corp%2fui"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            serde_json::json!({"name": "@corp/ui", "versions": {"1.0.0": {"dist": {"tarball": tarball}}}}),
+        ))
+        .mount(&up)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/@corp/ui/-/@corp/ui-1.0.0.tgz"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(b"tarball".to_vec(), "application/octet-stream"))
+        .expect(1)
+        .mount(&up)
+        .await;
+    let mut p = Proxy::start(&format!(
+        "[npm]\nupstream = \"{}/\"\nmode = \"enforce\"\nallow = [\"@corp/ui\"]",
+        up.uri()
+    ))
+    .await;
+    let body = p.get("/npm/@corp%2fui").await.text().await.unwrap();
+    let rewritten = "/npm/@corp/ui/-/@corp/ui-1.0.0.tgz";
+    assert!(body.contains(&format!("{}{rewritten}", p.base)), "{body}");
+    p.event().await;
+    assert_eq!(p.get(rewritten).await.bytes().await.unwrap(), &b"tarball"[..]);
+    let ev = p.event().await;
+    assert_eq!((ev.kind, ev.reason), (Kind::Download, "allowlisted"));
+    assert_eq!(
+        (ev.package.as_deref(), ev.version.as_deref()),
+        (Some("@corp/ui"), Some("1.0.0"))
+    );
+    for bad in [
+        "/npm/@corp/ui/-/@evil/ui-1.0.0.tgz",
+        "/npm/@evil/ui/-/@corp/ui-1.0.0.tgz",
+    ] {
+        assert_eq!(p.get(bad).await.status(), 403, "{bad}");
+        assert_eq!(p.event().await.decision, Decision::Deny, "{bad}");
+    }
+}
+
 #[tokio::test]
 async fn enforce_requires_public_url() {
     let cfg = Config::parse("[npm]\nmode = \"enforce\"").unwrap();
