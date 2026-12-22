@@ -67,6 +67,10 @@ describe("zh", () => {
     expect(zh("plugin hooks (hooks/hooks.json)")).toBe("plugin 的 hook (hooks/hooks.json)");
     expect(zh("hooks or MCP servers in the frontmatter of skills/x/SKILL.md")).toBe("skills/x/SKILL.md 的 frontmatter 有 hook 或 MCP server");
     expect(zh("mcpServers in plugin.json")).toBe("plugin.json 的 mcpServers");
+    expect(zh("background monitors (monitors/monitors.json)")).toBe("背景執行的 monitor (monitors/monitors.json)");
+    expect(zh("commands added to PATH (bin/)")).toBe("加入 PATH 的指令 (bin/)");
+    expect(zh("monitors in plugin.json")).toBe("plugin.json 的 monitors (背景執行的 monitor)");
+    expect(zh("experimental.monitors in plugin.json")).toBe("plugin.json 的 experimental.monitors (背景執行的 monitor)");
     expect(zh("something new")).toBe("something new");
   });
 });

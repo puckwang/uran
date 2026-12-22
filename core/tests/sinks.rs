@@ -498,6 +498,52 @@ fn files_too_large_to_scan_are_reported() {
     assert_eq!(stdout(&sinks(t.path(), &args).unwrap()), "uran-sinks: eval 0\n");
 }
 
+/// 沒有規則的語言不能看起來像掃描過：最後列出副檔名與檔案數 (不分大小寫)；--diff 只算有變更的，
+/// 被 .gitignore 略過的不算；有規則的語言與非程式檔不列
+#[test]
+fn languages_without_rules_are_reported() {
+    let t = repo(&[]);
+    let write = |n: &str| {
+        let p = t.path().join(n);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, "x\n").unwrap();
+    };
+    for n in [
+        "a.go",
+        "src/b.GO",
+        "src/no.ext/go",
+        "Main.java",
+        "README.md",
+        "ok.py",
+        "vendor/v.go",
+    ] {
+        write(n);
+    }
+    fs::write(t.path().join(".gitignore"), "vendor/\n").unwrap();
+    let line = |l: &str| {
+        format!("uran-sinks: eval 0\nuran-sinks: no rules for these files (not scanned; review them yourself): {l}\n")
+    };
+    let run = |args: &[&str]| sinks(t.path(), &[&["--category", "eval"], args].concat());
+    let Some(o) = run(&[]) else { return };
+    assert_eq!(stdout(&o), line("go 2, java 1"));
+    assert_eq!(stdout(&run(&["src"]).unwrap()), line("go 1"));
+    assert_eq!(stdout(&run(&["Main.java"]).unwrap()), line("java 1"));
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-q", "-m", "x"]);
+    assert_eq!(stdout(&run(&["--diff", "HEAD"]).unwrap()), "uran-sinks: eval 0\n");
+    write("src/new file.php");
+    fs::write(t.path().join("a.go"), "y\n").unwrap();
+    assert_eq!(stdout(&run(&["--diff", "HEAD"]).unwrap()), line("go 1, php 1"));
+    assert_eq!(stdout(&run(&["--diff", "HEAD", "src"]).unwrap()), line("php 1"));
+    // 不在 git repo
+    let d = tempfile::tempdir().unwrap();
+    fs::create_dir(d.path().join("node_modules")).unwrap();
+    fs::write(d.path().join("node_modules/x.c"), "x").unwrap();
+    fs::write(d.path().join("x.rb"), "x").unwrap();
+    let o = sinks(d.path(), &["--category", "eval"]).unwrap();
+    assert_eq!(stdout(&o), line("rb 1"));
+}
+
 /// JavaScript 的副檔名也用同一份規則
 #[test]
 fn javascript_extensions_use_the_same_rules() {

@@ -72,8 +72,8 @@ uran claude marketplace remove acme
     - `gitlab:` 為 oberon 回報的專案路徑，以數字 ID 指定也一樣
     - 本機路徑為 `yes`
     - 大小寫、空白都要相同
-    - 範圍：hook 腳本、plugin 的 `hooks/hooks.json`、`.mcp.json`、`.lsp.json`
-    - `plugin.json` 的 `hooks`、`mcpServers`、`lspServers`
+    - 範圍：hook 腳本、plugin 的 `hooks/`、`.mcp.json`、`.lsp.json`、`monitors/monitors.json` (背景執行)、`bin/` (加入 PATH)、`settings.json` 的 `subagentStatusLine`
+    - `plugin.json` 的 `hooks`、`mcpServers`、`lspServers`、`monitors`、`experimental.monitors`、`binaries`、`settings.subagentStatusLine`
     - Markdown frontmatter 頂層的 `hooks`、`mcpServers`
     - skill、command 內文的 `` !`指令` `` 與 ```` ```! ```` 區塊 (叫用時先執行)
     - 解析不了的也算，檔名不分大小寫

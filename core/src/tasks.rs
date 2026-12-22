@@ -60,6 +60,9 @@ pub const APPROVAL_KEEP_DAYS: i64 = 30;
 const LIVE_APPROVAL_TASK: &str = "(approvals.task_id = 0 OR EXISTS (SELECT 1 FROM tasks WHERE tasks.id = approvals.task_id AND tasks.status != 'cancelled'))";
 /// 任務回合自己再 claim 它的任務 (事件，後接 session)
 const CLAIMED_IN_RUN: &str = "claimed in run ";
+/// agent 要持有任務才能用的核准 (`approvals` 表的條件)。其他的在任務結束後仍有效：回覆 (`reply`)、套件與轉送由 uran 執行，
+/// 提問 (`ask`) 只供查詢
+const NEEDS_CLAIM: &str = "(action LIKE 'gitlab %' OR action IN ('related mrs', 'read mr', 'transfer'))";
 pub const MAX_TITLE: usize = 200;
 /// 核准摘要的上限 (字元數)；超過的部分截掉，重要的內容要放在前面
 pub const MAX_SUMMARY: usize = 2000;
@@ -920,7 +923,8 @@ impl Store {
         Ok(())
     }
 
-    /// claimed → done / failed：只有 claim 它的 agent 可以完成。
+    /// claimed → done / failed：只有 claim 它的 agent 可以完成。要 claim 中才能執行的核准 ([`NEEDS_CLAIM`]) 同時失效：
+    /// 使用者之後核准也不會執行
     pub fn complete(&self, id: i64, agent: &str, status: Status, result: &str) -> Result<()> {
         if !matches!(status, Status::Done | Status::Failed) {
             return Err(Error::new("status must be done or failed"));
@@ -928,17 +932,27 @@ impl Store {
         if result.len() > MAX_RESULT {
             return Err(Error::new(format!("result is larger than {MAX_RESULT} bytes")));
         }
-        let n = self
-            .conn
-            .execute(
-                "UPDATE tasks SET status = ?3, result = ?4, updated_ms = ?5 WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2",
-                params![id, agent, status.as_str(), result, time::now_ms()],
-            )
-            .map_err(|e| self.db(e))?;
-        if n != 1 {
-            return Err(Error::new(format!("task {id} is not claimed by {agent}")));
-        }
-        self.event(id, agent, status.as_str())
+        let end = || {
+            let n = self
+                .conn
+                .execute(
+                    "UPDATE tasks SET status = ?3, result = ?4, updated_ms = ?5 WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2",
+                    params![id, agent, status.as_str(), result, time::now_ms()],
+                )
+                .map_err(|e| self.db(e))?;
+            if n != 1 {
+                return Err(Error::new(format!("task {id} is not claimed by {agent}")));
+            }
+            self.revoke_rows(&format!("task_id = ?1 AND {NEEDS_CLAIM}"), &id)
+        };
+        // 清理 Thread 時已在交易內 ([`Store::thread_task_end_deleted`])
+        let revoked = if self.conn.is_autocommit() {
+            self.immediate(end)?
+        } else {
+            end()?
+        };
+        self.event(id, agent, status.as_str())?;
+        self.revoked_event("uran", revoked)
     }
 
     /// Thread 的任務 (`source = thread`) 時以 `why` 拒絕 (任務不存在時交給呼叫端的檢查)
@@ -1667,19 +1681,23 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
-    /// 進行中的 GitLab 任務：核准被拒絕或逾期，沒有等待中或已核准未使用的，之後還沒有改回處理中的 label
+    /// 進行中的 GitLab 任務：核准被拒絕或逾期，沒有等待中或已核准未使用的，之後還沒有改回處理中的 label。
+    /// 提問 (`ask`) 與 `read mr` 核准後一直是 approved (不會用掉)，不算未使用
     pub fn approvals_settled(&self) -> Result<Vec<Task>> {
         self.expire()?;
         self.query(
             &format!(
                 "SELECT {} FROM tasks t WHERE status = 'claimed' AND json_extract(ext, '$.kind') IN ('mr', 'issue')
-                 AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.task_id = t.id AND a.status IN ('pending', 'approved'))
+                 AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.task_id = t.id
+                   AND (a.status = 'pending' OR (a.status = 'approved' AND a.action NOT IN ('{}', '{}'))))
                  AND EXISTS (SELECT 1 FROM approvals a WHERE a.task_id = t.id AND a.status IN ('denied', 'expired')
                    AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.actor = 'uran'
                      AND e.event IN ('notice reviewing', 'notice working')
                      AND e.ts_ms >= CASE a.status WHEN 'expired' THEN a.expires_ms ELSE COALESCE(a.decided_ms, 0) END))
                  ORDER BY id LIMIT {LIST_LIMIT}",
-                Self::COLUMNS
+                Self::COLUMNS,
+                crate::commands::daemon::ASK_ACTION,
+                crate::commands::daemon::READ_MR_ACTION
             ),
             &[],
         )
@@ -2020,11 +2038,15 @@ impl Store {
                 .execute(&format!("UPDATE approvals SET status = 'expired' WHERE {due}"), p)
                 .map_err(|e| self.db(e))?;
         }
-        // 已結束超過保留天數的刪除 (任務仍在進行中的保留：例如保留中任務的大 MR 確認)
+        // 已結束超過保留天數的刪除 (任務仍在進行中的保留：例如保留中任務的大 MR 確認)；提問核准後不會用掉，也算已結束
         let old = now_ms - APPROVAL_KEEP_DAYS * time::DAY_MS;
-        let done = "status IN ('denied', 'expired', 'used') AND COALESCE(decided_ms, created_ms) < ?1 AND expires_ms < ?1
-             AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id = approvals.task_id AND tasks.status IN ('queued', 'claimed'))";
-        if !any(done, &[&old])? {
+        let done = format!(
+            "(status IN ('denied', 'expired', 'used') OR (status = 'approved' AND action = '{}'))
+             AND COALESCE(decided_ms, created_ms) < ?1 AND expires_ms < ?1
+             AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id = approvals.task_id AND tasks.status IN ('queued', 'claimed'))",
+            crate::commands::daemon::ASK_ACTION
+        );
+        if !any(&done, &[&old])? {
             return Ok(());
         }
         self.conn
@@ -4319,6 +4341,50 @@ mod tests {
         s.approval(id).unwrap().unwrap().status
     }
 
+    /// 任務完成或失敗：要 claim 中才能執行的核准失效 (核准了也不會執行)；uran 執行的 (回覆、套件、轉送)、提問、
+    /// 其他任務與不綁任務的不動。失效後不能核准、重新開啟後也不能使用
+    #[test]
+    fn ending_a_task_revokes_the_approvals_that_need_it() {
+        use crate::commands::daemon::{
+            ASK_ACTION, FORWARD_ACTION, PACKAGE_ACTION, READ_MR_ACTION, RELATED_ACTION, REPLY_ACTION, TRANSFER_ACTION,
+        };
+        let (_t, s) = store();
+        for end in [Status::Done, Status::Failed] {
+            let (id, other) = (s.add("t", "", "user").unwrap(), s.add("o", "", "user").unwrap());
+            s.claim(id, "main").unwrap();
+            let ask = |task: i64, action: &str| s.request_approval(task, "main", action, "h", "x", "").unwrap();
+            let gone = [
+                "gitlab comment",
+                "gitlab push",
+                RELATED_ACTION,
+                READ_MR_ACTION,
+                TRANSFER_ACTION,
+            ]
+            .map(|a| ask(id, a));
+            let kept = [REPLY_ACTION, PACKAGE_ACTION, FORWARD_ACTION, ASK_ACTION].map(|a| ask(id, a));
+            let others = [ask(other, "gitlab comment"), ask(0, "gitlab clone")];
+            s.decide(gone[1], true).unwrap();
+            // 不是持有的 agent：什麼都不改
+            assert!(s.complete(id, "thief", end, "").is_err());
+            assert_eq!(status(&s, gone[0]), "pending");
+            s.complete(id, "main", end, "").unwrap();
+            for ap in gone {
+                assert_eq!(status(&s, ap), "expired", "{ap}");
+                assert!(s.decide(ap, true).is_err());
+            }
+            for ap in kept.into_iter().chain(others) {
+                assert_eq!(status(&s, ap), "pending", "{ap}");
+                s.decide(ap, false).unwrap();
+            }
+            let events = s.task_events(id, 100).unwrap();
+            assert!(events.iter().any(|e| e.2 == format!("approval_revoked {}", gone[0])));
+            s.reopen(id, "user").unwrap();
+            s.claim(id, "main").unwrap();
+            assert!(s.consume(gone[1], id, "main", "gitlab push", "h").is_err());
+            s.cancel(id).unwrap();
+        }
+    }
+
     /// 任務取消或結束 (close)：等待中與已核准未使用的核准失效 (繞過：取消後核准、取消後使用、送回佇列後使用)
     #[test]
     fn cancelling_a_task_revokes_its_approvals() {
@@ -4437,6 +4503,13 @@ mod tests {
         let kept = s.request_approval(open, "main", "claim", "b", "x", "").unwrap();
         s.decide(kept, false).unwrap();
         let pending = s.request_approval(0, "main", "comment", "c", "x", "").unwrap();
+        // 核准的提問一直是 approved：任務結束後也刪除，進行中的保留
+        let ask = crate::commands::daemon::ASK_ACTION;
+        let [old_ask, live_ask] = [done, open].map(|t| {
+            let ap = s.request_approval(t, "main", ask, "q", "x", "").unwrap();
+            s.decide(ap, true).unwrap();
+            ap
+        });
         s.complete(done, "main", Status::Done, "").unwrap();
         let long_ago = time::now_ms() - (APPROVAL_KEEP_DAYS + 1) * time::DAY_MS;
         s.conn_for_tests()
@@ -4449,6 +4522,8 @@ mod tests {
         assert!(s.approval(old_ap).unwrap().is_none(), "pruned");
         assert!(s.approval_item(old_ap, "7!1").unwrap().is_none());
         assert_eq!(status(&s, kept), "denied", "the task is still open");
+        assert!(s.approval(old_ask).unwrap().is_none(), "an answered question is pruned");
+        assert_eq!(status(&s, live_ask), "approved");
         assert!(s.approval(pending).unwrap().is_none(), "expired long ago: pruned");
     }
 

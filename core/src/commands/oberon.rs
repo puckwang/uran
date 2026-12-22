@@ -2500,6 +2500,21 @@ mod tests {
             .unwrap();
         std::thread::sleep(Duration::from_millis(5));
         assert_eq!(round(&c), ["reviewing"]);
+        // 核准過的提問與範圍外的 MR 一直是 approved：不擋住之後的核准改回 label；已核准還沒用掉的操作仍擋住
+        std::thread::sleep(Duration::from_millis(5));
+        for action in [
+            crate::commands::daemon::ASK_ACTION,
+            crate::commands::daemon::READ_MR_ACTION,
+        ] {
+            let q = s.request_approval(id, "main", action, "q", "x", "").unwrap();
+            s.decide(q, true).unwrap();
+        }
+        let (d, f) = (ask("d"), ask("f"));
+        s.decide(f, true).unwrap();
+        s.decide(d, false).unwrap();
+        assert!(round(&c).is_empty(), "an approved comment is not sent yet");
+        s.use_approval(f).unwrap();
+        assert_eq!(round(&c), ["reviewing"]);
         // 開始失敗
         s.complete(id, "main", Status::Failed, "could not start").unwrap();
         s.event(id, "uran", "notice needs-human").unwrap();
