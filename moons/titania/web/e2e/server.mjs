@@ -1999,7 +1999,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/__e2e/coordinator") {
       state.chats = seedCoordinator();
       // 可延長的權限詢問 (編輯 CLAUDE.md、.claude/)
-      if (url.searchParams.get("grantable")) for (const c of state.chats) if (c.view.permit) c.view.permit.grantable = true;
+      if (url.searchParams.get("grantable")) for (const c of state.chats) if (c.view.permit) c.view.permit.grantable = "Edit(//workspace/**/CLAUDE.md)";
       return send(res, 200, { main: state.chats[0].view.id });
     }
     // 測試用：收到的私有 registry 新增、repo 刪除、遷移套用

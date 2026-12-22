@@ -57,6 +57,7 @@
 - WebUI 權限詢問的按鈕在右分割與手機上文字溢出、對話多出橫向捲軸；「顯示全部」折成兩行；手機上 CLAUDE.md 與 Tool 權限的編輯區超出螢幕
 - WebUI 對話輸入框的草稿換頁後不見；送出後接著打的字被清掉；長段落自動折行時輸入框仍只有一行高
 - WebUI 對話停在底部時，輸入框變高或 Thread 卡片展開後最新內容被遮住
+- WebUI 權限詢問按延長選項時轉圈的是「允許」；權限詢問、Permission mode、丟棄變更的說明改為實際行為 (任務回合會在對話中詢問，不受信任的任務一律拒絕)
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除

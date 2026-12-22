@@ -1207,6 +1207,11 @@ const GRANTS: { value: PermitGrant; label: string }[] = [
   { value: "chat", label: "這段對話都允許" },
   { value: "always", label: "永久允許 (改為通知)" },
 ];
+/** 詢問的說明：可延長時列出各選項的範圍 */
+export const permitHelp = (grantable: boolean) =>
+  grantable
+    ? "允許、拒絕：只對這一次呼叫。允許 1 小時：這個 Agent 的所有對話。這段對話都允許：最多 24 小時。永久允許：所有 Agent，之後改為通知。10 分鐘沒有回答視為拒絕。"
+    : "只對這一次呼叫生效；要一律允許時修改 Agent 的 Tool 權限。10 分鐘沒有回答視為拒絕。";
 const GRANT_DONE: Record<PermitGrant, string> = { hour: "已允許 1 小時", chat: "這段對話都允許", always: "已永久允許，之後改為通知" };
 
 function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: "permit" }>; permit: PermitView | null; busy: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void }) {
@@ -1218,11 +1223,11 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
     return () => window.clearInterval(t);
   }, [live]);
   const st = permitState(it, live, now, permit?.expires_ms ?? null);
-  // 按下的是允許或拒絕 (送出中只在那顆轉圈)
-  const [answer, setAnswer] = useState<boolean | null>(null);
+  // 按下的是哪一顆 (送出中只在那顆轉圈)
+  const [answer, setAnswer] = useState<PermitGrant | "allow" | "deny" | null>(null);
   const answerWith = (allow: boolean, grant?: PermitGrant) => {
     if (!permit) return;
-    setAnswer(allow);
+    setAnswer(grant ?? (allow ? "allow" : "deny"));
     onPermit(permit.request_id, allow, grant);
   };
   const input = permit ? permitInput(permit) : shown(it.input, it.truncated);
@@ -1272,20 +1277,20 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
       )}
       {st === "ask" && permit ? (
         <div className="ch-permit-a">
-          <Btn primary busy={busy && answer === true} disabled={busy} onClick={() => answerWith(true)}>
+          <Btn primary busy={busy && answer === "allow"} disabled={busy} onClick={() => answerWith(true)}>
             允許
           </Btn>
           {permit.grantable &&
             GRANTS.map((g) => (
-              <Btn key={g.value} disabled={busy} onClick={() => answerWith(true, g.value)}>
+              <Btn key={g.value} busy={busy && answer === g.value} disabled={busy} onClick={() => answerWith(true, g.value)}>
                 {g.label}
               </Btn>
             ))}
-          <Btn busy={busy && answer === false} disabled={busy} onClick={() => answerWith(false)}>
+          <Btn busy={busy && answer === "deny"} disabled={busy} onClick={() => answerWith(false)}>
             拒絕
           </Btn>
           <span className="sp" />
-          <InfoTip id={`permit-${it.seq}`} text="只對這一次呼叫生效；要一律允許時修改 Agent 的 Tool 權限。10 分鐘沒有回答視為拒絕。" />
+          <InfoTip id={`permit-${it.seq}`} text={permitHelp(Boolean(permit.grantable))} />
         </div>
       ) : (
         st !== "ask" && (

@@ -340,7 +340,7 @@ export const HELP: Record<string, string> = {
   "gitlab.force_push": "不是 fast-forward 的 push：禁止、詢問 (每次經 uran 核准，綁定新舊 commit) 或允許。容器內的 git push --force 也依此設定。預設詢問；放寬需確認。",
   "gitlab.force_push_branches": "可以 force push 的分支 pattern (* 為萬用字元，仍須符合分支前綴)。空白為只有 bot 的分支 (分支前綴*)。",
   "agent.audit_source": "稽核紀錄 (Tool、Prompt、拒絕的操作) 的來源。預設 OpenTelemetry；組織的 Claude Code 設定以自己的 OTel 變數蓋掉 uran 的時候改用 Hook。Hook 的拒絕由事件推得，使用者拒絕的在下一個 prompt 才送出；改為 Hook 屬於放寬。重建 agent 容器後生效 (系統 → 套用)。",
-  "agent.git_discard": "容器內丟棄未提交變更的 git reset --hard、git clean -fd：禁止、詢問或允許。預設詢問 (auto 為 headless，等於禁止)。重建 agent 容器後生效 (系統 → 套用)。",
+  "agent.git_discard": "容器內丟棄未提交變更的 git reset --hard、git clean -fd：禁止、詢問或允許。預設詢問 (任務回合在對話中詢問你；不受信任的任務等於禁止)。重建 agent 容器後生效 (系統 → 套用)。",
   "gitlab.branch_prefix": "agent 只能 push 這個前綴 (或「其他分支前綴」) 的分支。預設 uran/。",
   "gitlab.extra_branch_prefixes": "除了「分支前綴」以外也允許 push 的前綴 (例：fix/、feat-)，一行一個，最多 10 個，規則同分支前綴。增加會放寬，需確認。",
   "gitlab.comment_visibility": "留言為內部 (只有專案成員看得到) 或公開。預設內部。下次啟動生效。",

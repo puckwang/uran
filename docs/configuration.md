@@ -140,7 +140,7 @@
 - `agent.git_discard` (預設 `ask`)：丟棄未提交變更的 `git reset --hard`、`git clean -fd`
     - `deny`、`ask`、`allow`
     - 放寬要 `--yes`，下次 `uran start` 生效
-    - 任務回合 (headless) 遇到 `ask` 等於拒絕
+    - 任務回合遇到 `ask` 時在[對話中詢問](web/chats.md#權限詢問)；不受信任的任務等於拒絕
 - `agent.decoys` (預設 `true`)：[誘餌檔](tasks.md#誘餌檔)：碰到時停止並鎖住整個 Environment
     - 關閉是放寬，要 `--yes`，daemon 20 秒內套用
 - `agent.decoy_locations` (預設 `system home root`)：三者的子集合
@@ -279,7 +279,7 @@ flowchart LR
     - 無：沿用合併後 `settings.json` 的 `defaultMode` (預設 `auto`)
     - 寫進 `--settings` 的 `session.json`，優先於 `settings.json`；使用者在 `uran agent -- --permission-mode …` 自己指定時以使用者的為準
     - 不可為 `bypassPermissions`：managed 設定一律 `disableBypassPermissionsMode: "disable"`
-    - 任務回合為 headless：需要詢問的操作一律拒絕
+    - 任務回合：需要詢問的操作在[對話中詢問](web/chats.md#權限詢問)；不受信任的任務一律拒絕
     - `plan`：`uran agent --permission-mode plan` 警告，WebUI 以 `!` 提示
     - 改成 `acceptEdits`、`auto` 時稽核記 `loosening` (未設定以 `default` 計)
     - 下一個 session 生效
@@ -365,7 +365,7 @@ flowchart LR
 - **暫時允許**：WebUI 對話中編輯 `CLAUDE.md`、`.claude/` 的詢問可選「允許 1 小時」、「這段對話都允許」、「永久允許」
     - 1 小時與這段對話記在 core daemon 的記憶體，daemon 重啟後失效
     - 永久允許把那條規則改為 `notify` (放寬，寫稽核)
-    - 任務回合與 `uran agent` 的 session 沒有權限詢問，照 managed-settings 處理
+    - 不受信任的任務回合與 `uran agent` 的 session 沒有 WebUI 的權限詢問，照 managed-settings 處理
 
 ## web
 
