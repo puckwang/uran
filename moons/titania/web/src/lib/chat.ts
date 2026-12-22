@@ -88,6 +88,13 @@ export function mergeEvents(have: readonly ChatEvent[], incoming: readonly ChatE
 export const CACHED_CHATS = 8;
 /** 單一對話超過這個事件數時不留 (避免長對話佔用記憶體；再開時從頭讀) */
 export const CACHED_EVENTS = 5000;
+/** 單一對話的文字合計超過這個長度時也不留 (一段對話的紀錄可以到 64 MiB) */
+export const CACHED_CHARS = 16 * 1024 * 1024;
+
+/** 事件的文字合計長度 (tool 的輸入與輸出佔絕大部分) */
+export function textLength(events: readonly ChatEvent[]): number {
+  return events.reduce((n, e) => n + (e.text?.length ?? 0) + (e.input?.length ?? 0), 0);
+}
 
 /**
  * 最近開過的對話 (對話資訊與事件)：最多 max 段，超過時丟掉最久沒用的；事件太多的不留。
@@ -98,6 +105,7 @@ export class ChatCache<C, E> {
   constructor(
     private readonly max = CACHED_CHATS,
     private readonly maxEvents = CACHED_EVENTS,
+    private readonly fits: (events: E[]) => boolean = () => true,
   ) {}
   get(id: string): { chat: C; events: E[] } | undefined {
     const v = this.items.get(id);
@@ -108,7 +116,7 @@ export class ChatCache<C, E> {
   }
   put(id: string, v: { chat: C; events: E[] }): void {
     this.items.delete(id);
-    if (v.events.length > this.maxEvents) return;
+    if (v.events.length > this.maxEvents || !this.fits(v.events)) return;
     this.items.set(id, v);
     while (this.items.size > this.max) {
       const oldest = this.items.keys().next().value;
@@ -235,6 +243,30 @@ export function reactionOf(text: string): { reaction: Reaction; rest: string } |
   return { reaction: tail[2]!, rest: t.slice(0, tail.index).trimEnd() };
 }
 
+/** 清理過的文字 (每個事件只算一次)：長的對話每次更新都要重組項目，不重新掃描全部的文字 */
+interface Cleaned {
+  text: string;
+  input: string;
+  summary: string;
+  reaction: ReturnType<typeof reactionOf>;
+}
+const cleanedEvents = new WeakMap<ChatEvent, Cleaned>();
+function cleaned(e: ChatEvent): Cleaned {
+  let c = cleanedEvents.get(e);
+  if (c === undefined) {
+    const text = cleanBlock(e.text);
+    c = {
+      text,
+      input: cleanBlock(e.input),
+      summary: e.kind === "tool_use" ? toolSummary(e.input) : "",
+      // 截斷的文字結尾不是真正的結尾
+      reaction: e.kind === "text" && e.truncated !== true ? reactionOf(text) : null,
+    };
+    cleanedEvents.set(e, c);
+  }
+  return c;
+}
+
 /**
  * 事件 → 顯示項目：tool 結果接到同一回合 id 相同的 tool 呼叫，沒有 id (之前記錄的事件) 時接到最早還沒有結果的；權限的回答接到同一回合最後一個還沒回答的詢問。
  * 找不到對應的呼叫或詢問時單獨顯示。
@@ -252,9 +284,7 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
         out.push({ kind: "notice", seq: e.seq, text: shown(e.text, e.truncated === true) });
         break;
       case "text": {
-        const text = cleanBlock(e.text);
-        // 截斷的文字結尾不是真正的結尾
-        const r = e.truncated === true ? null : reactionOf(text);
+        const { text, reaction: r } = cleaned(e);
         let user: Extract<Item, { kind: "user" }> | undefined;
         for (let k = out.length - 1; k >= 0 && r !== null; k--) {
           const it = out[k]!;
@@ -270,13 +300,13 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
         break;
       }
       case "tool_use": {
-        const item = { kind: "tool" as const, seq: e.seq, tool: clean(e.tool ?? "?"), input: cleanBlock(e.input), inputTruncated: e.truncated === true, summary: toolSummary(e.input), result: null, startedMs: e.ts_ms };
+        const item = { kind: "tool" as const, seq: e.seq, tool: clean(e.tool ?? "?"), input: cleaned(e).input, inputTruncated: e.truncated === true, summary: cleaned(e).summary, result: null, startedMs: e.ts_ms };
         out.push(item);
         openTools.push({ turn: e.turn, id: e.tool_use_id, item });
         break;
       }
       case "tool_result": {
-        const result = { text: cleanBlock(e.text), error: e.error === true, truncated: e.truncated === true };
+        const result = { text: cleaned(e).text, error: e.error === true, truncated: e.truncated === true };
         const i = openTools.findIndex((t) => t.turn === e.turn && t.id === e.tool_use_id);
         if (i >= 0) openTools.splice(i, 1)[0]!.item.result = result;
         else out.push({ kind: "tool", seq: e.seq, tool: "", input: "", inputTruncated: false, summary: "", result, startedMs: null });
@@ -286,7 +316,7 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
       }
       case "permit": {
         if (e.allow === null || e.allow === undefined) {
-          const item = { kind: "permit" as const, seq: e.seq, tool: clean(e.tool ?? "?"), input: cleanBlock(e.input), truncated: e.truncated === true, allow: null, answeredMs: null, reason: "" };
+          const item = { kind: "permit" as const, seq: e.seq, tool: clean(e.tool ?? "?"), input: cleaned(e).input, truncated: e.truncated === true, allow: null, answeredMs: null, reason: "" };
           out.push(item);
           openAsks.push({ turn: e.turn, item });
           break;
@@ -300,11 +330,11 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
         }
         const answer = { allow: e.allow, answeredMs: e.ts_ms, reason: clean(e.text ?? ""), ...(typeof e.from === "string" && e.from !== "" ? { by: clean(e.from) } : {}) };
         if (i >= 0) Object.assign(openAsks.splice(i, 1)[0]!.item, answer);
-        else out.push({ kind: "permit", seq: e.seq, tool: clean(e.tool ?? "?"), input: cleanBlock(e.input), truncated: e.truncated === true, ...answer, ...(e.allow && answer.reason !== "" ? { auto: answer.reason } : {}) });
+        else out.push({ kind: "permit", seq: e.seq, tool: clean(e.tool ?? "?"), input: cleaned(e).input, truncated: e.truncated === true, ...answer, ...(e.allow && answer.reason !== "" ? { auto: answer.reason } : {}) });
         break;
       }
       case "turn_end":
-        out.push({ kind: "end", seq: e.seq, text: cleanBlock(e.text), error: e.error === true, truncated: e.truncated === true, durationMs: typeof e.duration_ms === "number" ? e.duration_ms : null, tokens: typeof e.input_tokens === "number" && typeof e.output_tokens === "number" ? { input: e.input_tokens, output: e.output_tokens } : null });
+        out.push({ kind: "end", seq: e.seq, text: cleaned(e).text, error: e.error === true, truncated: e.truncated === true, durationMs: typeof e.duration_ms === "number" ? e.duration_ms : null, tokens: typeof e.input_tokens === "number" && typeof e.output_tokens === "number" ? { input: e.input_tokens, output: e.output_tokens } : null });
         // 回合結束：沒有結果的呼叫、沒有回答的詢問不再等
         openTools.length = 0;
         openAsks.length = 0;
