@@ -517,16 +517,6 @@ export function checkChatText(s: string): Check {
 /** 對話 id：小寫的 UUID (同 proto 的 ChatId；大寫、大括號、URN 都不認) */
 export const CHAT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** 未封存的對話中，最早到期的權限詢問 (鈴鐺「回答」開這段)；沒有時為 null */
-export function firstWaiting(chats: readonly ChatView[]): ChatView | null {
-  let best: ChatView | null = null;
-  for (const c of chats) {
-    if (c.state !== "waiting" || !c.permit) continue;
-    if (!best || c.permit.expires_ms < best.permit!.expires_ms) best = c;
-  }
-  return best;
-}
-
 /** 「立即開始」可以接續的對話：這個 Agent 的 idle 主對話 (新的在前)；Thread 有自己的任務，不能接續 */
 export function resumable(chats: readonly ChatView[], agent: string): ChatView[] {
   return chats.filter((c) => c.agent === agent && c.state === "idle" && !c.parent).sort((a, b) => b.updated_ms - a.updated_ms);

@@ -30,7 +30,7 @@ import { QueueAgents, WorkModes } from "./WorkModes";
 import { Registries } from "./SettingsUpkeep";
 import { useSelection } from "../lib/useSelection";
 import { useSort } from "../lib/sort";
-import { checkDomain, checkMinutes, checkPackage, isEcosystem } from "../lib/validate";
+import { checkDomain, checkPackage, isEcosystem } from "../lib/validate";
 
 const SECTIONS: { id: SettingsSection; label: string; sub?: boolean }[] = [
   { id: "general", label: "一般" },
@@ -512,11 +512,6 @@ function Control({ row, entry, value, onChange }: { row: Row; entry: ConfigEntry
 }
 
 const LEARN_MAX = 60;
-
-/** 學習分鐘數：1..=60 的整數 */
-export function checkLearnMinutes(s: string): string | null {
-  return checkMinutes(s, LEARN_MAX);
-}
 
 /** 學習模式的狀態與操作 (操作在工具列，狀態與審查在工具列下方) */
 function useLearn(onApplied: () => void) {

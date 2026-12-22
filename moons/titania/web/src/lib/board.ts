@@ -43,7 +43,7 @@ export interface Timer {
   overtime: boolean;
 }
 
-/** 等待中的原因：core 的英文原因 → 畫面的文字 (正常排隊為空字串，不顯示)；`attention` 為要你處理才會動的 (Auto 沒開、沒有規則、等你確認) */
+/** 等待中的原因：core 的英文原因 → 畫面的文字 ；`attention` 為要你處理才會動的 (未指派、不受信任、等你確認) */
 export interface WaitReason {
   text: string;
   attention: boolean;
@@ -143,13 +143,6 @@ export interface Board {
   done: DoneItem[];
 }
 
-/** 本地時間的今天 0 點 (epoch 毫秒) */
-export function startOfDay(now: number): number {
-  const d = new Date(now);
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
-}
-
 /** `done: …`、`failed: …` → 第一行的說明 (core 的停止原因轉成中文) */
 export function resultText(result: string | null): string {
   if (!result) return "";
@@ -202,28 +195,24 @@ export function compactCount(n: number): string {
   return unit(n / 1_000_000, "M");
 }
 
-/** 使用者指定的 MR、Issue 還在向 GitLab 確認 (core 的 `task_run::CHECKING_ITEM`) */
-export const CHECKING_ITEM = "held (checking the item on GitLab; it starts after the check)";
+const AGENT = "[a-z][a-z0-9-]{0,31}";
+/** core 的 `task_run::waiting_reason` → 畫面的文字 (整句比對；tests/board.test.ts 直接比對 core 的原始碼) */
+const WAITING: readonly [RegExp, string, boolean][] = [
+  [/^held \(checking the item on GitLab; it starts after the check\)$/, "正在向 GitLab 確認，之後開始", false],
+  [/^held \(waiting for the user's approval\)$/, "保留中，等你確認", true],
+  [/^held \(waiting for the user's answer: uran task questions\)$/, "保留中，等你回答", true],
+  [/^the GitLab connector \(oberon\) is not connected$/, "GitLab connector 未連線", true],
+  [new RegExp(`^assigned to ${AGENT}: start it, or tell ${AGENT} to take it in a chat$`), "已指派，還沒開始", false],
+  [new RegExp(`^untrusted; assigned to ${AGENT}: start it, or tell ${AGENT} to take it in a chat$`), "不受信任，等你確認後開始", true],
+  [/^not assigned: assign it to an agent, or tell an agent to take it in a chat$/, "未指派，等你指派給 Agent", true],
+  [/^untrusted; not assigned: assign it to an agent, or tell an agent to take it in a chat$/, "不受信任且未指派，等你處理", true],
+];
 
-/** `auto.status` 的等待原因 (core 的 `waiting_reason`)；認不得的照原樣顯示 */
+/** 等待中任務的原因 (`auto.status` 的 reason)；認不得的照原樣顯示 */
 export function waitReason(reason: string): WaitReason {
-  const busy = /\bis busy \(\d+\/\d+/.exec(reason);
-  if (busy) return { text: "", attention: false };
-  // Agent 名稱可以是 held-*、untrusted-*：比對 core 的完整前綴，Auto 沒開先判斷
-  if (reason.endsWith(": auto is off")) return { text: "Auto 沒開", attention: true };
-  if (reason === CHECKING_ITEM) return { text: "正在向 GitLab 確認，之後開始", attention: false };
-  if (reason.startsWith("held (")) return { text: "保留中，等你確認", attention: true };
-  if (reason.startsWith("untrusted: ")) return { text: "不受信任，等你核准", attention: true };
-  if (/rules? match/.test(reason)) return { text: "沒有 Agent 的規則符合", attention: true };
-  if (reason.endsWith("; Auto does not start it")) return { text: "permission mode 是 plan，Auto 不執行", attention: true };
-  if (reason === "the GitLab connector (oberon) is not connected") return { text: "GitLab connector 未連線", attention: true };
-  if (reason === "cannot read the decoy locks") return { text: "讀不到誘餌檔的鎖", attention: true };
-  if (reason.includes("decoy")) return { text: "環境被誘餌檔鎖住", attention: true };
-  return { text: reason, attention: false };
+  const w = WAITING.find(([re]) => re.test(reason));
+  return w ? { text: w[1], attention: w[2] } : { text: reason, attention: false };
 }
-
-/** 只有 `done` 開頭的結果算成功；`failed`、`cancelled`、`queued`、daemon 寫的原因都算沒有成功 */
-export const isDone = (r: string | null) => r !== null && /^done\s*(:|$)/.test(r);
 
 /** 到 ISO 時間的剩餘秒數 (已過為 0；讀不出為 null，期限不明) */
 export function secondsUntil(iso: string, now: number = Date.now()): number | null {

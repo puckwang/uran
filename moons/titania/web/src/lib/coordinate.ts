@@ -13,8 +13,3 @@ export function coordinateOptions(agents: readonly AgentView[], self: string): s
     .map((a) => a.name)
     .sort();
 }
-
-/** 新增的可指揮 Agent (放寬，存檔前確認) */
-export function addedCoordinates(before: readonly string[], after: readonly string[]): string[] {
-  return after.filter((n) => !before.includes(n));
-}

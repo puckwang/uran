@@ -52,9 +52,6 @@ export const byExpiry = (a: ApprovalView, b: ApprovalView) => expiresAt(a) - exp
 /** 新建立的在前 (id 遞增) */
 export const byNewest = (a: ApprovalView, b: ApprovalView) => b.id - a.id;
 
-/** 待核准：先到期的在前 (要先處理)；已處理：新的在前 */
-export const approvalOrder = (scope: Scope) => (scope === "pending" ? byExpiry : byNewest);
-
 /** 排序：到期 (待核准的預設)、建立時間 (新的在前；已處理的預設)、狀態、Agent；相同時新的在前 */
 export type ApprovalSort = "expiry" | "created" | "status" | "agent";
 const STATUS_RANK: Record<string, number> = { approved: 0, denied: 1, used: 2, expired: 3 };

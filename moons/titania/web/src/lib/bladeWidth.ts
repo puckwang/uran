@@ -9,7 +9,6 @@ export const BLADE_MIN = 420;
 /** 清單至少留下的寬度 */
 export const LIST_MIN = 360;
 export const BLADE_MAX_RATIO = 0.75;
-export const BLADE_DEFAULT_RATIO = 0.55;
 /** 鍵盤每次調整的寬度 */
 export const BLADE_STEP = 32;
 
@@ -28,11 +27,6 @@ export function bladeMax(total: number): number {
 /** 限制在 BLADE_MIN..=bladeMax(total) */
 export function clampBlade(px: number, total: number): number {
   return Math.round(Math.min(Math.max(px, BLADE_MIN), bladeMax(total)));
-}
-
-/** 預設寬度 (55%，同樣受限制) */
-export function bladeDefault(total: number): number {
-  return clampBlade(total * BLADE_DEFAULT_RATIO, total);
 }
 
 function apply(px: number | null) {

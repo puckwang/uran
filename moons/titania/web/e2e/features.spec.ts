@@ -735,8 +735,8 @@ test("總覽的處理序列與完成序列：狀態列、需要處理的在前 (
   const waiting = run.getByRole("list", { name: "等待中的任務" }).getByRole("listitem");
   await expect(waiting).toHaveCount(2);
   await expect(waiting.nth(0).getByRole("link", { name: /^#18/ })).toHaveAttribute("href", "#/?task=18");
-  // 正常排隊 (名額都在用) 不顯示原因
-  await expect(waiting.nth(0).locator(".bd-chip-why")).toHaveCount(0);
+  // 已指派、等開始：原因放在 i 裡，不是警示
+  await expect(waiting.nth(0).getByRole("img", { name: "已指派，還沒開始" })).toBeVisible();
   await expect(waiting.nth(1)).toContainText("未分派");
   // 縮小版的標題一行省略；滑過 (或鍵盤焦點) 時展開到完整標題
   const chipLink = waiting.nth(0).getByRole("link");
@@ -744,7 +744,7 @@ test("總覽的處理序列與完成序列：狀態列、需要處理的在前 (
   await chipLink.hover();
   await expect.poll(() => chipLink.evaluate((el) => getComputedStyle(el).maxWidth)).not.toBe(capped);
   // 要你處理才會動的原因：! 圖示，滑過或 focus 看原因
-  await expect(waiting.nth(1).getByRole("img", { name: "沒有 Agent 的規則符合" })).toBeVisible();
+  await expect(waiting.nth(1).getByRole("img", { name: "未指派，等你指派給 Agent" })).toBeVisible();
   // 點 Agent 名稱：在側邊欄看 Agent (不切頁)，可放大到視窗的 50% (存在這個瀏覽器)
   await cards.nth(2).getByRole("button", { name: "auto-1-1" }).click();
   const side = page.getByRole("complementary", { name: "詳細" });

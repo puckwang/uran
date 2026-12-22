@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { approvalRisk, firstLines } from "../src/lib/approvals";
-import { checkName, gitlabRef, looksLikeUrl, checkRange, checkSettingsJson, isFailedResult, isMrTask, modeText, moveItem, mrRef, runSeconds, waitingReason } from "../src/lib/fields";
+import { checkName, gitlabRef, looksLikeUrl, checkRange, checkSettingsJson, isMrTask, modeText, moveItem, mrRef, runSeconds } from "../src/lib/fields";
 import { agentLabel, envContainerLabel } from "../src/lib/labels";
 import { parseRoute } from "../src/lib/router";
-import { approvalOrder, byExpiry } from "../src/pages/Approvals";
+import { approvalSorter, byExpiry, sortFor } from "../src/pages/Approvals";
 import { ApiError } from "../src/api/client";
 import { eachInOrder } from "../src/lib/batch";
 import { amendDraft, batchError, checkAnswer, checkIid, checkProject, inScope, mrRequest, needsHuman } from "../src/pages/Tasks";
@@ -28,9 +28,6 @@ describe("Agent 與任務", () => {
     expect(runSeconds(start, start + 61_999, 0)).toBe(61);
     expect(runSeconds(start, null, start + 5_000)).toBe(5);
     expect(runSeconds(start, start - 1, 0)).toBe(0);
-    expect(isFailedResult("failed: timeout")).toBe(true);
-    expect(isFailedResult("done: ok")).toBe(false);
-    expect(isFailedResult(null)).toBe(false);
   });
 
   it("分派順序的移動", () => {
@@ -232,8 +229,8 @@ describe("核准的風險", () => {
   it("已處理：新的在前 (不依到期時間)", () => {
     const a = (id: number, expires: string) => ({ id, action: "", agent: "", task_id: 0, summary: "", status: "approved", created: "", expires });
     const list = [a(1, "2026-12-05T10:00:00Z"), a(7, "2026-12-01T00:00:00Z"), a(3, "x")];
-    expect([...list].sort(approvalOrder("done")).map((x) => x.id)).toEqual([7, 3, 1]);
-    expect([...list].sort(approvalOrder("pending")).map((x) => x.id)).toEqual([7, 1, 3]);
+    expect([...list].sort(approvalSorter(sortFor("done", null))).map((x) => x.id)).toEqual([7, 3, 1]);
+    expect([...list].sort(approvalSorter(sortFor("pending", null))).map((x) => x.id)).toEqual([7, 1, 3]);
   });
 });
 
@@ -336,23 +333,6 @@ describe("貼上 MR 或 Issue 的網址", () => {
     expect(looksLikeUrl("javascript://x")).toBe(true);
     expect(looksLikeUrl("group/project")).toBe(false);
     expect(looksLikeUrl("123")).toBe(false);
-  });
-});
-
-describe("任務的等待原因", () => {
-  it("core 的固定句子 → 中文", () => {
-    expect(waitingReason("held (checking the item on GitLab; it starts after the check)")).toBe("保留中 (正在向 GitLab 確認，之後開始)");
-    expect(waitingReason("held (waiting for the user's approval)")).toBe("保留中 (等待使用者回應)");
-    expect(waitingReason("held (waiting for the user's answer: uran task questions)")).toBe("保留中 (等待使用者回答)");
-    expect(waitingReason("assigned to dev: start it, or tell dev to take it in a chat")).toBe("已指派給 dev：開始，或在對話中請它接手");
-    expect(waitingReason("untrusted; assigned to dev: start it, or tell dev to take it in a chat")).toBe("不受信任；已指派給 dev：開始，或在對話中請它接手");
-    expect(waitingReason("not assigned: assign it to an agent, or tell an agent to take it in a chat")).toBe("未指派：指派給 Agent，或在對話中請 Agent 接手");
-    expect(waitingReason("the GitLab connector (oberon) is not connected")).toBe("GitLab connector (oberon) 未連線");
-    expect(waitingReason("Environment web is locked by a decoy file; check the audit log, then uran decoy ack web")).toBe("環境 web 被誘餌檔鎖住");
-    expect(waitingReason("cannot read the decoy locks")).toBe("讀不到誘餌檔的鎖");
-  });
-  it("不認得的照原樣 (部分符合、大小寫不同、前後多字、名稱不一致)", () => {
-    for (const r of ["", "something new", "Not assigned: assign it to an agent, or tell an agent to take it in a chat", "not assigned: assign it to an agent, or tell an agent to take it in a chat ", "assigned to Dev: start it, or tell Dev to take it in a chat", "x held (waiting for the user's approval)"]) expect(waitingReason(r), r).toBe(r);
   });
 });
 

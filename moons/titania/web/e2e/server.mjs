@@ -509,8 +509,8 @@ function autoStatus() {
     duration_minutes: 30,
     gitlab_ready: state.auto.ready,
     waiting: [
-      { task_id: 18, title: "整理 roadmap", agent: "auto-1", reason: "auto-1 is busy (2/2 tasks)" },
-      { task_id: 22, title: "Issue #9: 匯出 CSV", agent: null, reason: "no agent rule matches" },
+      { task_id: 18, title: "整理 roadmap", agent: "auto-1", reason: "assigned to auto-1: start it, or tell auto-1 to take it in a chat" },
+      { task_id: 22, title: "Issue #9: 匯出 CSV", agent: null, reason: "not assigned: assign it to an agent, or tell an agent to take it in a chat" },
     ],
     waiting_total: 2,
     history: [

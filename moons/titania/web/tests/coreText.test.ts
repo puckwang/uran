@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { errorText, isHostPortError, hostEventLabel, reasonText, runResultText, toolLabel } from "../src/lib/coreText";
+import chatRs from "../../../../core/src/commands/chat.rs?raw";
+import taskRunRs from "../../../../core/src/commands/task_run.rs?raw";
+import threadsRs from "../../../../core/src/commands/threads.rs?raw";
+import webChatsRs from "../../../../core/src/commands/web_chats.rs?raw";
+import mcpRs from "../../../miranda/src/mcp.rs?raw";
+import { errorText, isHostPortError, hostEventLabel, reasonText, toolLabel } from "../src/lib/coreText";
 import { formatNumber, withDays } from "../src/lib/format";
 import { serviceRole } from "../src/lib/services";
 
@@ -31,27 +36,61 @@ describe("core 的代碼與訊息 → 中文", () => {
     expect(toolLabel("constructor")).toBeNull();
   });
 
-  it("停止原因：逾時、重啟、取消；未完成任務的後綴；不認得的照原文", () => {
-    expect(reasonText("timed out after 15 minutes")).toBe("逾時 (15 分)");
-    expect(reasonText("auto: timed out after 15 minutes without completing the task")).toBe("逾時 (15 分)，未完成任務");
-    expect(reasonText("auto: the core daemon restarted without completing the task")).toBe("core daemon 重新啟動，未完成任務");
-    expect(reasonText("auto: the task is no longer claimed by auto-1")).toBe("任務已不由 auto-1 處理");
-    expect(reasonText("auto: could not start the agent: no image")).toBe("無法啟動 agent：no image");
-    expect(reasonText("LGTM")).toBe("LGTM");
+  it("MCP tool：miranda 提供的每個 tool 都有中文名稱", () => {
+    const names = [...mcpRs.matchAll(/^ {12}"name": "([a-z_]+)",$/gm)].map((m) => m[1]!);
+    names.push(/const PERMISSION_TOOL: &str = "([a-z_]+)";/.exec(mcpRs)![1]!);
+    expect(names).toContain("spawn_thread");
+    expect(names.length).toBeGreaterThan(40);
+    expect(names.filter((n) => toolLabel(n) === null)).toEqual([]);
   });
 
-  it("執行的結果：完成、失敗與原因 (第一行)", () => {
-    expect(runResultText("done: LGTM")).toBe("完成：LGTM");
-    expect(runResultText("done")).toBe("完成");
-    expect(runResultText("failed: auto: stopped without completing the task\nmore")).toBe("失敗：Auto 已停止，未完成任務");
-    expect(runResultText("auto: lost the agent process")).toBe("agent 的程序不見了");
-    expect(runResultText("cancelled: auto: the task was cancelled")).toBe("已取消：任務已取消");
+  it("停止原因：未完成任務的後綴、舊紀錄的 auto: 前綴；不認得的照原文", () => {
+    expect(reasonText("task: the agent reported an error: usage limit reached without completing the task")).toBe("agent 回報錯誤：usage limit reached，未完成任務");
+    expect(reasonText("timed out after 15 minutes")).toBe("逾時 (15 分)");
+    expect(reasonText("auto: the core daemon restarted without completing the task")).toBe("core daemon 重新啟動，未完成任務");
+    expect(reasonText("auto: stopped")).toBe("Auto 已停止");
+    for (const raw of ["LGTM", "task: something new", "xtask: stopped by the user", "timed out after 15 minutes ago"]) expect(reasonText(raw)).toBe(raw);
+  });
+
+  it("停止原因：core 原始碼現在的每個字串都翻得出來", () => {
+    // 兩個字串都要在 core：改了字串而沒改這裡的對照時失敗
+    const cases: [src: string, literal: string, sent: string, text: string][] = [
+      [taskRunRs, '"task: the core daemon restarted"', "task: the core daemon restarted", "core daemon 重新啟動"],
+      [taskRunRs, '"task: the agent finished"', "task: the agent finished", "agent 結束但沒有完成任務"],
+      [taskRunRs, '"task: lost the agent process"', "task: lost the agent process", "agent 的程序不見了"],
+      [taskRunRs, '"task: the task no longer exists"', "task: the task no longer exists", "任務已不存在"],
+      [taskRunRs, '"task: the task was cancelled"', "task: the task was cancelled", "任務已取消"],
+      [taskRunRs, '"task: the task is no longer claimed by {agent}"', "task: the task is no longer claimed by auto-1", "任務已不由 auto-1 處理"],
+      [taskRunRs, '"task: {e}"', "task: timed out after 300 minutes", "逾時 (300 分)"],
+      [taskRunRs, '"task: {s}"', "task: stopped by the user", "已由你停止"],
+      [taskRunRs, '"{reason} without completing the task"', "task: timed out after 5 minutes without completing the task", "逾時 (5 分)，未完成任務"],
+      [chatRs, '"timed out after {} minutes"', "timed out after 5 minutes", "逾時 (5 分)"],
+      [chatRs, 'STOPPED_BY_USER: &str = "stopped by the user"', "stopped by the user", "已由你停止"],
+      [chatRs, '"the core daemon restarted during this turn"', "the core daemon restarted during this turn", "core daemon 重新啟動"],
+      [chatRs, '"the agent reported an error{}"', "the agent reported an error", "agent 回報錯誤"],
+      [chatRs, '"the agent exited ({s}){}"', "the agent exited (exit status: 1): no space left", "agent 異常結束 (exit status: 1)：no space left"],
+      [chatRs, '"lost the agent process"', "lost the agent process", "agent 的程序不見了"],
+      [chatRs, 'START_FAILED: &str = "could not start the agent: "', "could not start the agent: no image", "無法啟動 agent：no image"],
+      [chatRs, '"the chat reached its 16 MiB limit, so the rest of the output is not recorded; the turn was stopped"', "the chat reached its 16 MiB limit, so the rest of the output is not recorded; the turn was stopped", "對話到達 16 MiB 上限，之後的輸出不記錄，回合已停止"],
+      [threadsRs, '"task {task} was cancelled"', "task 12 was cancelled", "任務 #12 已取消"],
+      [webChatsRs, '"could not start the agent: {}"', "could not start the agent: no image", "無法啟動 agent：no image"],
+      [webChatsRs, '"could not record the start"', "could not record the start", "無法記錄開始"],
+    ];
+    for (const [src, literal, sent, text] of cases) {
+      expect(src, literal).toContain(literal);
+      expect(reasonText(sent), sent).toBe(text);
+    }
+    // task_run.rs 新增的 `task: …` 也要加進上面 (測試模組與 log 除外)
+    const body = taskRunRs.split("#[cfg(test)]")[0]!.replace(/dlog!\([\s\S]*?\);/g, "");
+    const all = [...body.matchAll(/"task: [^"\n]*"/g)].map((m) => m[0]).filter((x) => x !== '"task: "');
+    expect(all.filter((x) => !cases.some((c) => c[0] === taskRunRs && c[1] === x))).toEqual([]);
   });
 
   it("操作失敗的訊息：整句比對，欄位前綴保留；不認得的為 null", () => {
     expect(errorText("minutes: at most 480 minutes")).toBe("minutes：最多 480 分鐘");
     expect(errorText("too many requests; try again in a minute")).toBe("請求太頻繁，請稍後再試");
     expect(errorText("name: already exists")).toBe("name：已存在");
+    expect(errorText("not found")).toBe("找不到 (可能已刪除)");
     expect(errorText("no such agent")).toBe("找不到 Agent");
     expect(errorText("no such chat")).toBe("找不到對話 (可能已刪除：封存後保留 30 天)");
     expect(errorText("unknown field")).toBe("不認得的欄位");

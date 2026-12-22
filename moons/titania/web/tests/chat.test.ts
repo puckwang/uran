@@ -17,7 +17,6 @@ import {
   checkChatText,
   cleanBlock,
   countdown,
-  firstWaiting,
   groupEvents,
   mergeEvents,
   REBASE,
@@ -251,13 +250,6 @@ describe("權限詢問", () => {
     expect(countdown(582_001, 0)).toBe("9:43");
     expect(countdown(1, 0)).toBe("0:01");
     expect(countdown(0, 5)).toBe("0:00");
-  });
-
-  it("最早到期的詢問 (鈴鐺的「回答」開這段)", () => {
-    const a = chat({ id: "a", state: "waiting", permit: { ...permit, expires_ms: 9 } });
-    const b = chat({ id: "b", state: "waiting", permit: { ...permit, expires_ms: 5 } });
-    expect(firstWaiting([chat(), a, b])?.id).toBe("b");
-    expect(firstWaiting([chat()])).toBeNull();
   });
 });
 
