@@ -210,9 +210,12 @@ pub fn deliver_all<'a>(
                     continue;
                 }
             };
-            let Some(branch) = sub.default_branch.clone().filter(|b| crate::git::valid_branch(b)) else {
-                skip!("project has no valid default branch".into());
-                continue;
+            let branch = match crate::git::default_branch(sub.default_branch.as_deref()) {
+                Ok(b) => b.to_string(),
+                Err(e) => {
+                    skip!(e);
+                    continue;
+                }
             };
             // checkout 留下的空目錄 (gitlink) 換成 submodule 的 repo；有內容時不動
             match empty_placeholder(env, agent, &sub_rel) {

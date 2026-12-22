@@ -386,6 +386,9 @@ pub struct Hit {
     pub kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub digest: Option<usize>,
+    /// `commit` 是 merge commit：內容可能來自併入的分支，不是 agent 改的
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub merge: bool,
 }
 
 /// 逐行掃描秘密與 key 形狀，可分批餵入 (每批是完整的行；批次之間保留 hunk 的狀態)。
@@ -530,6 +533,7 @@ impl LeakScanner {
             line: line_no,
             kind,
             digest,
+            merge: false,
         };
         match &mut self.shapes {
             // 只通知：key 形狀不擋下 (最多 MAX_HITS 處)；同一行有已設定的秘密時照樣擋下
@@ -613,7 +617,7 @@ impl git::Scan for LeakScanner {
 /// 分支名稱：合法的 ref、不是預設分支 (預設分支一律拒絕)。受保護分支另外查 (既有的受保護分支不推)。
 pub fn branch_allowed(branch: &str, default: &str) -> Result<(), String> {
     if !git::valid_branch(branch) {
-        return Err("invalid branch name".into());
+        return Err(git::unsupported_branch(branch));
     }
     if branch == default {
         return Err("cannot push to the default branch".into());
@@ -663,11 +667,7 @@ fn foreign_mr(cfg: &Init, mrs: &[crate::gitlab::MrRef], project: u64) -> Result<
 pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> Result<Value, String> {
     let (git, root, stage, mirrors) = (env.git, env.root, env.stage, env.mirrors.root());
     let project = scoped_project(gl, cfg, req.project).await?;
-    let default = project
-        .default_branch
-        .clone()
-        .filter(|b| git::valid_branch(b))
-        .ok_or("project has no valid default branch")?;
+    let default = git::default_branch(project.default_branch.as_deref())?.to_string();
     // 預設分支一律不推；新分支與 bot 的分支直接推；別人的分支 (別人開的 MR 的來源分支、不是 uran 建立的既有分支)
     // 要核准或依 `gitlab.push_foreign` (core 決定 allow_foreign)；只限同一個專案的分支 (不推 fork)
     branch_allowed(req.branch, &default)?;
@@ -819,6 +819,7 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
             let r = git.scan_messages(&work, &range, scanner(true, hits.len()), SCAN_LIMITS).await;
             add_hits(r, &mut hits, &mut shapes)?;
         }
+        mark_merges(git, &work, &mut hits).await;
         if !hits.is_empty() {
             // 不 push。回成需要核准 (reasons 為 secret)：不認得 `secret_hits` 的 core 也不會當成已推送 (fail closed)
             return Ok(json!({"needs_approval": true, "reasons": ["secret"], "secret_hits": hits, "head": head}));
@@ -899,6 +900,24 @@ fn too_large(e: String) -> String {
     e
 }
 
+/// 標出位於 merge commit 的命中 (差異以第一個 parent 為準，含併入的分支帶來的內容)
+async fn mark_merges(git: &git::Git, work: &Path, hits: &mut [Hit]) {
+    let mut known = std::collections::HashMap::new();
+    for h in hits.iter_mut().filter(|h| h.section == "commit") {
+        let Some(c) = h.commit.clone().filter(|c| git::valid_sha(c)) else {
+            continue;
+        };
+        h.merge = match known.get(&c) {
+            Some(m) => *m,
+            None => {
+                let m = git.is_merge(work, &c).await;
+                known.insert(c, m);
+                m
+            }
+        };
+    }
+}
+
 /// Git LFS 的 pointer 檔 (spec v1) 的大小上限
 const MAX_LFS_POINTER: u64 = 1024;
 /// push 時檢查的 LFS 檔案數上限 (超過時拒絕：無法檢查完的不 push)
@@ -965,6 +984,7 @@ pub fn is_lfs_pointer(b: &[u8]) -> bool {
 /// 也一樣留在歷史。不是時錯誤
 async fn check_lfs(git: &git::Git, work: &Path, range: &str) -> Result<(), String> {
     let mut bad = Vec::new();
+    let mut merge = None;
     let mut checked = 0;
     for commit in git.rev_list(work, range, MAX_APPROVED_COMMITS).await? {
         if !git.uses_lfs(work, &commit).await? {
@@ -989,6 +1009,9 @@ async fn check_lfs(git: &git::Git, work: &Path, range: &str) -> Result<(), Strin
             if (size > MAX_LFS_POINTER || !is_lfs_pointer(&git.blob(work, &id, MAX_LFS_POINTER).await?))
                 && !bad.contains(&f)
             {
+                if merge.is_none() && git.is_merge(work, &commit).await {
+                    merge = Some((f.clone(), commit.clone()));
+                }
                 bad.push(f);
             }
         }
@@ -997,9 +1020,14 @@ async fn check_lfs(git: &git::Git, work: &Path, range: &str) -> Result<(), Strin
         None => Ok(()),
         Some(first) => Err(format!(
             "push refused: {} file(s) tracked by Git LFS (filter=lfs in .gitattributes) are not LFS pointers in some commit, for example {}; \
-             uran does not upload LFS objects: restore the pointer files (for example with git checkout <base> -- <path>) and rewrite the commits that changed them",
+             uran does not upload LFS objects: restore the pointer files (for example with git checkout <base> -- <path>) and rewrite the commits that changed them{}",
             bad.len(),
-            crate::clean(first, 255, true)
+            crate::clean(first, 255, true),
+            merge.map_or(String::new(), |(f, c)| format!(
+                ". {} is in merge commit {}: if it came from the merged branch, rebase onto that branch instead of merging it, or ask the user",
+                crate::clean(&f, 255, true),
+                &c[..12]
+            ))
         )),
     }
 }
@@ -1961,6 +1989,23 @@ mod tests {
         sh(&repo, &["commit", "-q", "-am", "no more"]);
         let err = check(before).await.unwrap_err();
         assert!(err.contains("assets/x.dat"), "{err}");
+        // 併入的分支帶來原始內容：仍拒絕，另指出是哪個 merge commit
+        let before = head();
+        sh(&repo, &["checkout", "-q", "-b", "other"]);
+        std::fs::write(repo.join("theirs.bin"), b"raw").unwrap();
+        sh(&repo, &["add", "-A"]);
+        sh(&repo, &["commit", "-q", "-m", "theirs"]);
+        let theirs = head();
+        sh(&repo, &["checkout", "-q", "main"]);
+        assert!(!check(theirs.clone()).await.is_err_and(|e| e.contains("merge commit")));
+        sh(&repo, &["merge", "-q", "--no-ff", "-m", "merge", "other"]);
+        let merge = head();
+        let err = check(theirs).await.unwrap_err();
+        assert!(
+            err.contains(&format!("theirs.bin is in merge commit {}", &merge[..12])) && err.contains("rebase"),
+            "{err}"
+        );
+        assert!(check(before).await.unwrap_err().contains("theirs.bin"));
         // LFS 沒有在用：uses_lfs 為 false
         let plain = tmp.path().join("plain");
         std::fs::create_dir_all(&plain).unwrap();

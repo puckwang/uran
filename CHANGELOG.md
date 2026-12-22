@@ -22,6 +22,7 @@
 - `uran status` 顯示 portia 的健康狀態 (稽核寫不進去時為 unhealthy)
 - WebUI 的 GitLab 標題 (改標題、由 Issue 開 MR) 上限改為 255 個字元，同 GitLab
 - push 只從 GitLab 下載 mirror 沒有的物件，不再每次重新下載預設分支的整個歷史；大 repo 不再因 oberon 的暫存區 (2 GB) 不足而失敗
+- push 被秘密或 LFS 檢查擋下時，標示位置在 merge commit 並說明下一步 (改用 rebase)
 
 ### Fixed
 - WebUI 的 GitLab 操作在 GitLab 回應慢時，不再已送出卻顯示逾時，以致重送造成重複留言
@@ -161,6 +162,8 @@
 - `uran audit` 與套件學習模式不再把失敗的下載 (404、502、傳送中斷) 算成已下載，改列在「套件下載 (失敗)」
 - `uran audit` 讀取期間稽核檔輪替或過期刪除時，不再漏掉最新的紀錄或整份失敗
 - GitLab mirror 的 fetch 中斷後留下的暫存檔與 lock 在下次使用前刪除，不再一直占用磁碟或讓之後的 fetch 失敗
+- 檔案很多的 repo checkout 工作目錄不再固定 60 秒就逾時
+- checkout、clone、push 失敗時指出原因：不支援的分支名稱、不是 UTF-8 的檔名、只差大小寫的分支或檔案、submodule 的 commit 不在任何分支上
 
 ## [0.5.0] - 2026-12-22
 

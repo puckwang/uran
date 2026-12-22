@@ -381,12 +381,26 @@ fn copy_entries(src: &Path, dst: &Dir) -> Result<(), String> {
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
     entries.sort_by_key(|e| e.file_name());
+    let mut done: Vec<String> = Vec::new();
     for entry in entries {
         let ty = entry.file_type().map_err(|e| e.to_string())?;
         let name = entry.file_name();
-        let name = name.to_str().ok_or("the repository has a non UTF-8 file name")?;
+        let Some(name) = name.to_str() else {
+            return Err(format!(
+                "{}/{}: the file name is not UTF-8; rename it in the repository",
+                dst.path().display(),
+                name.as_encoded_bytes().escape_ascii()
+            ));
+        };
+        // workspace 不分大小寫時 (macOS)，只差大小寫的另一個檔案或目錄已經建立
+        let taken = |e: String| match twin(&done, name) {
+            Some(other) if e.contains("File exists") => format!(
+                "{e}: {other:?} and {name:?} differ only in case and the workspace is on a case-insensitive file system; rename one in the repository"
+            ),
+            _ => e,
+        };
         if ty.is_dir() {
-            copy_entries(&entry.path(), &dst.create_sub(name)?)?;
+            copy_entries(&entry.path(), &dst.create_sub(name).map_err(taken)?)?;
         } else if ty.is_file() {
             let mut from = std::fs::File::open(entry.path()).map_err(|e| e.to_string())?;
             #[cfg(unix)]
@@ -397,12 +411,19 @@ fn copy_entries(src: &Path, dst: &Dir) -> Result<(), String> {
             };
             #[cfg(not(unix))]
             let mode = 0o644;
-            let mut out = dst.create_file(name, mode)?;
+            let mut out = dst.create_file(name, mode).map_err(taken)?;
             std::io::copy(&mut from, &mut out).map_err(|e| format!("{}: {e}", dst.path().join(name).display()))?;
         }
         // symlink 與其他類型不複製 (core.symlinks=false 時不會出現)
+        done.push(name.to_string());
     }
     Ok(())
+}
+
+/// `names` 中與 `name` 只差大小寫的
+fn twin<'a>(names: &'a [String], name: &str) -> Option<&'a str> {
+    let fold = name.to_lowercase();
+    names.iter().find(|n| n.to_lowercase() == fold).map(String::as_str)
 }
 
 fn display(root: &Path, p: &Path) -> String {
@@ -927,7 +948,7 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
                 .filter(|s| git::valid_sha(s))
                 .ok_or("merge request has no valid sha")?;
             if !git::valid_branch(&mr.target_branch) {
-                return Err("unsupported target branch name".into());
+                return Err(format!("target branch: {}", git::unsupported_branch(&mr.target_branch)));
             }
             let target = Target {
                 refspecs: vec![
@@ -1101,6 +1122,7 @@ pub(crate) async fn deliver(
         existing_repo(&dest.path, env.mirrors, project.id, &cfg.keep_repo_claude)?;
     }
     let guard = env.mirrors.lock(project.id).await;
+    let started = std::time::Instant::now();
     let mirror = env.mirrors.ensure(git, project.id).await?;
     git.fetch_mirror(
         &mirror,
@@ -1108,7 +1130,8 @@ pub(crate) async fn deliver(
         &git::auth_header(&cfg.token),
         &t.refspecs,
     )
-    .await?;
+    .await
+    .map_err(|e| crate::mirror::case_hint(&mirror, e))?;
     // 已合併、關閉的 MR head 不留在 mirror (否則精確排除每次都讀它們的 tree，越來越慢)。這次的 MR 一律保留
     if let Some(open) = &t.open_mrs {
         let mut keep = open.clone();
@@ -1144,7 +1167,17 @@ pub(crate) async fn deliver(
         guard: Some(guard),
         repack: repack.then(|| (git.protocol, mirror.clone())),
     };
-    let head = git.rev_parse(&mirror, &t.tip).await?;
+    let head = git.rev_parse(&mirror, &t.tip).await.map_err(|e| {
+        // submodule 以 commit 指定：mirror 只有分支 (與 MR) 可達的 commit
+        if git::valid_sha(&t.tip) && !e.ends_with("timed out") {
+            format!(
+                "commit {} is not on any branch of the project (uran only fetches branches, not tags): push a branch that contains it",
+                &t.tip[..12]
+            )
+        } else {
+            e
+        }
+    })?;
     if head != t.expected {
         return Err(format!(
             "HEAD {head} does not match {} (pushed meanwhile?); retry",
@@ -1211,7 +1244,8 @@ pub(crate) async fn deliver(
         git.config(&staged, "fetch.prune", "true", false).await?;
         git.fetch_origin(&staged).await?;
         git.enable_sparse(&staged, &merged_patterns(keep, "", &hits)?).await?;
-        git.checkout(&staged, &head).await?;
+        git.checkout(&staged, &head, git::checkout_timeout(started.elapsed()))
+            .await?;
         git.set_origin_head(&staged, &t.branch).await?;
         if git.head(&staged).await? != head {
             return Err("checkout did not reach the expected commit".to_string());
@@ -1442,11 +1476,7 @@ pub async fn clone_project(gl: &GitLab, cfg: &Init, env: &Env<'_>, t: &CloneRequ
         return Err("invalid clone target".into());
     }
     let project = scoped_project(gl, cfg, t.project).await?;
-    let branch = project
-        .default_branch
-        .clone()
-        .filter(|b| git::valid_branch(b))
-        .ok_or("project has no valid default branch")?;
+    let branch = git::default_branch(project.default_branch.as_deref())?.to_string();
     let sha = gl.branch_head(project.id, &branch).await?;
     if !git::valid_sha(&sha) {
         return Err("default branch has no valid sha".into());
@@ -1881,6 +1911,25 @@ mod tests {
         let after: Vec<usize> = targets.iter().map(|t| count(t)).collect();
         assert_eq!(before, after, "nothing was written outside the agent folder");
         assert!(!mirrors.join("123.git").exists() && !mirrors.join("7.git/refs/heads/123.git").exists());
+    }
+
+    /// 不是 UTF-8 的檔名：錯誤指出是哪個檔案 (跳脫後)；只差大小寫的名稱
+    #[cfg(unix)]
+    #[test]
+    fn copy_errors_name_the_file() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(src.join("doc")).unwrap();
+        std::fs::write(src.join("doc").join(std::ffi::OsStr::from_bytes(b"\xb4\xfa.txt")), "x").unwrap();
+        let base = Dir::open(tmp.path()).unwrap();
+        let e = copy_tree(&src, &base, "dst").unwrap_err();
+        assert!(e.contains(r"dst/doc/\xb4\xfa.txt: the file name is not UTF-8"), "{e}");
+        assert!(!tmp.path().join("dst").exists());
+        let names = ["README.md".to_string(), "\u{c9}t\u{e9}".to_string()];
+        assert_eq!(twin(&names, "Readme.md"), Some("README.md"));
+        assert_eq!(twin(&names, "\u{e9}t\u{e9}"), Some("\u{c9}t\u{e9}"));
+        assert_eq!(twin(&names, "README"), None);
     }
 
     #[cfg(unix)]

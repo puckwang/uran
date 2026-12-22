@@ -4542,6 +4542,10 @@ fn describe_hits(env: &Env, hits: &[Value]) -> Result<Vec<(String, String, Optio
         };
         match (section, commit) {
             ("diff", _) => at.push_str(" (final changes)"),
+            // merge 的差異含併入的分支帶來的內容 (下一步見 refuse_secret_hits)
+            ("commit", Some(c)) if h.get("merge") == Some(&json!(true)) => {
+                at.push_str(&format!(" in merge commit {c}"))
+            }
             (_, Some(c)) => at.push_str(&format!(" in commit {c}")),
             _ => {}
         }
@@ -4683,9 +4687,18 @@ fn refuse_secret_hits(
         hits,
         ("secret", "push_secret", "refused"),
     )?;
+    let merged = if hits
+        .iter()
+        .any(|h| h.get("merge") == Some(&json!(true)) && h.get("section").and_then(Value::as_str) == Some("commit"))
+    {
+        "\nA place in a merge commit may come from the branch you merged, not from your changes: rebase onto that branch \
+         instead of merging it, or ask the user"
+    } else {
+        ""
+    };
     Err(Error::new(format!(
         "{PUSH_SECRET_REFUSAL}. Nothing was pushed. Remove it from every place below by rewriting those commits \
-         (git commit --amend or git rebase -i; a new commit that deletes it is not enough), then push again:\n{}",
+         (git commit --amend or git rebase -i; a new commit that deletes it is not enough), then push again:\n{}{merged}",
         for_agent.join("\n")
     )))
 }
@@ -7616,6 +7629,21 @@ mod tests {
                 .contains("message or author in commit cccccccccccc: secret db-password")
         );
         assert!(!notice.text.contains("web-pass-456") && !notice.text.contains("db-pass-123"));
+        assert!(!e.contains("merge"), "{e}");
+        // merge commit 帶來的內容：標示並說明下一步；仍然擋下、通知
+        let e = run(json!([
+            {"section": "commit", "commit": c, "file": "t/key.pem", "line": 1, "kind": "PRIVATE KEY", "merge": true},
+        ]));
+        assert!(e.starts_with(PUSH_SECRET_REFUSAL), "{e}");
+        assert!(
+            e.contains("- t/key.pem:1 in merge commit cccccccccccc: looks like PRIVATE KEY"),
+            "{e}"
+        );
+        assert!(
+            e.ends_with("or ask the user") && e.contains("rebase onto that branch"),
+            "{e}"
+        );
+        assert!(s.notices(10).unwrap()[0].text.contains("in merge commit cccccccccccc"));
         // 繞過與異常：未知類別、含秘密的路徑、控制字元、超出範圍的索引
         let e = run(json!([
             {"section": "diff", "file": "x/web-pass-456.txt", "line": 1, "kind": "secret", "digest": 99},
