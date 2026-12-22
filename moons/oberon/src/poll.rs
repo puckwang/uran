@@ -226,7 +226,7 @@ pub struct Outcome {
     pub dismiss: Vec<u64>,
 }
 
-/// 跨輪詢的狀態；收到新的 `init` (新 token 或設定) 時整個重設。
+/// 跨輪詢的狀態；收到新的 `init` (新 token 或設定) 時以 [`Memory::renewed`] 重設。
 #[derive(Debug, Default)]
 pub struct Memory {
     /// 經 API 確認不符合 (角色、建立者) 的 To-Do，不再重查
@@ -238,6 +238,8 @@ pub struct Memory {
     label_reported: HashSet<String>,
     /// label 觸發：已交給 core 的任務
     delivered: HashSet<String>,
+    /// `delivered` 中 core 依設定略過的 (設定可能已改：重新 `init` 後再交一次)
+    declined: HashSet<String>,
     /// label 觸發：MR 的 commit 第一次看到的時間 (穩定 [`SETTLE_MS`] 後才審)
     first_seen: HashMap<String, i64>,
     /// label 觸發：最近一小時交出的任務時間
@@ -572,15 +574,43 @@ impl Memory {
                 set.clear();
             }
         }
-        for set in [&mut self.label_rejected, &mut self.label_reported, &mut self.delivered] {
+        for set in [
+            &mut self.label_rejected,
+            &mut self.label_reported,
+            &mut self.delivered,
+            &mut self.declined,
+        ] {
             if set.len() > MAX_MEMORY {
                 set.clear();
             }
         }
     }
 
-    /// label 觸發的任務已交給 core。
-    pub fn delivered(&mut self, key: String, now_ms: i64) {
+    /// 收到新的 `init` 之後的記憶。同一個 GitLab 保留已成為任務的 label 項目與每小時的額度：
+    /// 否則舊項目重新交給 core (都是已存在的任務) 會用完額度，剛加上 label 的要等一小時
+    pub fn renewed(self, same_gitlab: bool) -> Self {
+        if !same_gitlab {
+            return Self::default();
+        }
+        let Self {
+            mut delivered,
+            declined,
+            recent,
+            ..
+        } = self;
+        delivered.retain(|k| !declined.contains(k));
+        Self {
+            delivered,
+            recent,
+            ..Self::default()
+        }
+    }
+
+    /// label 觸發的任務已交給 core；`skipped`：core 依設定略過，沒有成為任務。
+    pub fn delivered(&mut self, key: String, skipped: bool, now_ms: i64) {
+        if skipped {
+            self.declined.insert(key.clone());
+        }
         self.delivered.insert(key);
         self.recent.push_back(now_ms);
     }
@@ -894,7 +924,7 @@ mod tests {
         m.rejected.extend(0..=MAX_MEMORY as u64);
         m.reported.insert(1);
         for i in 0..LABEL_TASKS_PER_HOUR {
-            m.delivered(format!("mr/7/{i}/{}", "a".repeat(40)), 1000);
+            m.delivered(format!("mr/7/{i}/{}", "a".repeat(40)), false, 1000);
         }
         m.first_seen.insert("mr/7/1/b".into(), 5);
         m.trim();
@@ -917,6 +947,25 @@ mod tests {
         m.trim();
         assert!(m.first_seen.is_empty());
         assert_eq!(m.recent.len(), LABEL_TASKS_PER_HOUR);
+    }
+
+    /// 重新 init：同一個 GitLab 保留已成為任務的 label 項目與額度，core 略過的與其他判斷重來；換了 GitLab 全部重來
+    #[test]
+    fn renewed_memory_keeps_delivered_labels() {
+        let fill = || {
+            let mut m = Memory::default();
+            m.rejected.insert(1);
+            m.label_rejected.insert("r".into());
+            m.delivered("task".into(), false, 1000);
+            m.delivered("skipped".into(), true, 2000);
+            m
+        };
+        let m = fill().renewed(true);
+        assert_eq!(m.delivered, HashSet::from(["task".to_string()]));
+        assert_eq!(m.recent, [1000, 2000], "the hourly limit is not reset");
+        assert!(m.rejected.is_empty() && m.label_rejected.is_empty() && m.declined.is_empty());
+        let m = fill().renewed(false);
+        assert!(m.delivered.is_empty() && m.recent.is_empty());
     }
 
     #[test]

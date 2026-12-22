@@ -8,6 +8,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - 已有連線時，新的連線直接關閉
 - **格式**：一行一個 JSON，每行上限 1 MiB
     - 超過、非 UTF-8 或格式錯誤就中斷連線
+    - oberon 的結果超過上限時改回錯誤 `the result is too large`，不中斷
 - **開始**：core 先送 `init`
     - 連線中斷時，oberon 丟棄設定與 token，等下一次 `init`
 - **每個 op**：以 GitLab API 重新確認專案在範圍內：id、路徑或群組，且不在排除的專案與群組
@@ -20,7 +21,8 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 - **core → oberon 請求**：`{"id":N,"op":"…","args":{…}}`
 - **oberon → core 回覆**：`{"id":N,"ok":true,"result":…}` 或 `{"id":N,"ok":false,"error":"…"}`
     - `comment` 的錯誤確定沒有改動 GitLab 時加上 `"retry":true` (core 稍後重試)：未初始化，或 GitLab 的錯誤以 `not sent: ` 開頭
-    - 寫入的 op (`comment`、`review`、`resolve_thread`、`drafts`、`draft_publish`、`draft_delete`、`issue_update`、`mr_update`、`create_mr`) 中所有 API 呼叫共用一個 45 秒的總期限
+    - 寫入的 op (`comment`、`review`、`resolve_thread`、`drafts`、`draft_publish`、`draft_delete`、`issue_update`、`mr_update`、`create_mr`、`web_update`、帶 `reply` 的 `set_state`) 中所有 API 呼叫共用一個 45 秒的總期限
+    - 不帶 `reply` 的 `set_state` 為 20 秒 (core 只等 30 秒)
 - **oberon → core 事件**：`{"event":"new_task","seq":S,"task":{…}}`
     - `{"event":"poll","report":{…}}`
     - `{"event":"api","calls":[…],"dropped":N}`
@@ -129,7 +131,8 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 - `read_threads` (`kind`、`project_id`、`iid`)：任務的 MR 或 Issue
     - `note_offset`：選用，只回 `offset` 那一個討論串、從第 `note_offset` 則留言起 (用於前一頁標示 `next_note_offset` 的討論串)
     - `offset`：選用，討論串的起點 (從 0 起算)。`read_threads`、`read_issue`、`mr_versions`、`read_reports`、`search_code` 都分頁：一頁約 24 KiB (JSON 長度，至少一項)，`next_offset` 為下一頁的起點，最後一頁為 `null`
-    - `result`：`total`、`threads`：非系統留言的討論串 (`index` 為序號)、`next_offset`；`truncated` 在內容因上限截斷 (每則 8 KiB；一個討論串超過一頁時只留前面的留言) 或達 500 筆時為 `true`
+    - 機密 Issue (或沒有 `confidential` 欄位) 拒絕；Issue 的 internal note 不列出
+    - `result`：`total`、`threads`：非系統留言的討論串 (`index` 為序號)、`next_offset`；`truncated` 在內容因上限截斷 (每則 8 KiB；一個討論串超過一頁時只留前面的留言) 或達 500 筆時為 `true`；超過 500 筆時保留最新的
         - `discussion_id`：hex，不合法時 `null`
         - `by_bot`：第一則留言是 `bot_username`
         - 一頁放不下的討論串：`note_offset` (這頁的第一則)、`omitted_notes` (略過的則數)、`next_note_offset` (其餘留言的起點，沒有時 `null`)
@@ -209,6 +212,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - `bulk_publish` 帶 `{"reviewer_state": "reviewed"}`：送出審查並把 bot 的 reviewer 狀態設為 Reviewed
         - bot 不是 reviewer 時，GitLab 忽略這個欄位
         - 送出失敗時 `DELETE` 剛建立的 draft，回傳錯誤
+        - 送出的結果不明 (5xx、逾時) 而 draft 已不存在：視為已送出，回傳成功
         - `keep_drafts: true` (`gitlab.mr.comment_draft`)：已有 draft 時拒絕，不刪除 (等使用者送出或刪除)
         - 這時不 `bulk_publish`：只以 `PUT …/draft_notes/:draft_note_id/publish` 送出剛建立的那一則
         - 之後 agent 並行建立的 draft 不會一起送出；不設 reviewer 狀態
@@ -233,7 +237,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `state`：`queued`、`awaiting-approval`、`reviewing`、`working`、`done`、`needs-human`、`cancelled`、`declined`、`expired`、`skipped`
     - `reply`：選用，core 的固定通知，需要 `allow.comment`
         - bot 已發過同樣的內容時不再發
-    - `reply_to`：選用
+    - `reply_to`：選用；確定沒有送出時 (找不到 thread、GitLab 拒絕) 另發一則，可能已送出 (5xx、逾時) 時回傳錯誤
     - `result`：`state`
         - `state_labels` 開啟時加上 `agent::<state>`、移除其他 `agent::` label
         - 範圍內才可以
@@ -274,7 +278,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | 情況 | result |
 |---|---|
 | 已 push | `branch`、`head`、`commits`、`new_branch`、`ci_files`、`forced` |
-| 遠端分支已是同一個 commit (前一次 push 已完成) | 同上，`commits: 0`、`up_to_date: true`，不推送 |
+| 遠端分支已是同一個 commit (前一次 push 已完成) | 同上，`commits: 0`、`up_to_date: true`，不推送 (每次 push 都要核准時也不需核准；別人的分支沒有核准時為錯誤) |
 | 含秘密或 key 形狀，不 push | `needs_approval`、`reasons: ["secret"]`、`head`、`secret_hits` (最多 20 處，見下) |
 | 需要核准，不 push | `needs_approval`、`reasons`、`head`、`commits`、`bytes`、`ci_files`、`ci_primary` |
 | | `replaces`：force 時被覆蓋的 commit，否則 `null` |

@@ -23,6 +23,14 @@ type Reply = Result<Value, String>;
 pub const TIMED_OUT: &str = "uran core did not answer in time; the request may still complete: \
 call the same tool again with the same arguments to get its result instead of changing them";
 
+const NOT_CONNECTED: &str = "uran core is not connected";
+const DISCONNECTED: &str = "uran core disconnected";
+
+/// 控制通道的錯誤 (core 未連線、斷線、逾時)，不是 core 的回覆：查詢可以稍後再試
+pub fn link_error(e: &str) -> bool {
+    [NOT_CONNECTED, DISCONNECTED, TIMED_OUT].contains(&e)
+}
+
 #[derive(Default)]
 struct Inner {
     /// (連線編號, 寫入端)
@@ -117,7 +125,7 @@ impl Relay {
         let tx = {
             let mut g = self.inner.lock().await;
             let Some((_, tx)) = &g.tx else {
-                return Err("uran core is not connected".into());
+                return Err(NOT_CONNECTED.into());
             };
             let tx = tx.clone();
             g.pending.insert(id, otx);
@@ -125,11 +133,11 @@ impl Relay {
         };
         if tx.send(line).await.is_err() {
             self.inner.lock().await.pending.remove(&id);
-            return Err("uran core is not connected".into());
+            return Err(NOT_CONNECTED.into());
         }
         match tokio::time::timeout(timeout, orx).await {
             Ok(Ok(reply)) => reply,
-            Ok(Err(_)) => Err("uran core disconnected".into()),
+            Ok(Err(_)) => Err(DISCONNECTED.into()),
             Err(_) => {
                 self.inner.lock().await.pending.remove(&id);
                 Err(TIMED_OUT.into())

@@ -73,7 +73,7 @@ sequenceDiagram
 - **屬性欄**：Assignee、Reviewers (只限 MR)、Labels、Milestone；Issue 另有到期日。各有「編輯」
 - **merge 區塊**：pipeline 結果、核准數 (已核准 n/m 與誰)、Approve、Merge…，見 [Merge](#merge)
 - **活動**：討論串依時間排序，可展開已解決的；行內留言顯示檔案與行號
-- **上限**：描述 64 KiB、每則留言 16 KiB、每頁討論 200 則、diff 每個檔案 1 MiB；超過的截斷並標示，附「在 GitLab 看 ↗」
+- **上限**：描述 64 KiB、每則留言 16 KiB、每頁討論 200 則、diff 每個檔案 1 MiB，一頁的留言或 diff 合計 600 KiB；超過的截斷並標示，附「在 GitLab 看 ↗」。討論截斷時仍可讀下一頁，放不下的討論串保留最新的留言
 
 ### 內容的顯示
 

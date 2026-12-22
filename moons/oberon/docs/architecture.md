@@ -53,7 +53,7 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - MR 的大小由 core 判斷
     - MR 同一個 HEAD 只交出一次
     - 新 commit 穩定 10 分鐘後才交出
-    - 每小時最多 20 個
+    - 每小時最多 20 個；重新 `init` (同一個 GitLab) 時保留已成為任務的項目與這個計數，舊項目不重新佔用額度
 - **狀態 label**：`state_labels` 開啟時，依 core 的確認或 `set_state` 寫入 `agent::<state>`
     - 只限範圍內，並移除其他 `agent::` 狀態
     - core 的固定通知回在觸發的 thread，例如大 MR 被略過
@@ -232,7 +232,7 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
 |---|---|
 | 429 | 任何 method 都重試 (GitLab 在處理前拒絕) |
 | 502、503、504 | 只重試 GET、HEAD、PUT、DELETE；POST 與送出 draft (`PUT …/publish`) 可能已處理 (留言、建立 MR、公開 draft)，不重試，錯誤標示 `may have been applied` |
-| 重試後的 404 | 送出 draft 在 429 之後重試得到 404：可能已送出，錯誤標示 `may have been applied` |
+| 重試後的 404 | 送出 draft 在 429 之後、其他寫入在 5xx 之後重試得到 404：可能已處理，錯誤標示 `may have been applied`；刪除 draft 時視為已刪除 |
 | 等待 | 依 `Retry-After` (秒)，沒有時 1、2 秒；最多重試 2 次、合計 5 秒 |
 | 總期限 | 寫入的控制請求 (`comment`、`review`、`draft_publish` 等) 內所有 API 呼叫的請求 (每次最多 30 秒) 與等待合計 45 秒，其他的每次呼叫 45 秒；小於 core 的留言逾時 60 秒 |
 | | 期限到時中止請求、不再重試：core 放棄等待後，oberon 不會再送出 |

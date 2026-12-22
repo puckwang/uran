@@ -20,6 +20,8 @@ pub const MAX_NOTE: usize = 16 * 1024;
 pub const MAX_DIFF: usize = 1024 * 1024;
 /// 每頁的討論串留言數上限、commit 與 diff 每頁的筆數、pipeline 數
 pub const MAX_NOTES: usize = 200;
+/// 一頁的留言或 diff 合計 (放進 JSON 後的位元組)：加上其他欄位仍在控制通道一行的上限 ([`crate::MAX_LINE`]) 之內
+pub const MAX_PAGE_TEXT: usize = 600 * 1024;
 const COMMITS_PAGE: usize = 50;
 const DIFFS_PAGE: usize = 20;
 const PIPELINES_PAGE: usize = 20;
@@ -375,7 +377,28 @@ async fn overview(
     Ok(out)
 }
 
-/// 一頁討論串 (每頁 100 串，留言合計最多 [`MAX_NOTES`] 則，超過的截斷)
+/// 文字放進 JSON 後在 `left` 位元組內的部分 (扣掉用去的)；回傳 (文字, 是否截斷)
+fn fit(text: String, left: &mut usize) -> (String, bool) {
+    let mut used = 0;
+    for (i, c) in text.char_indices() {
+        // `block` 之後只有換行、tab、引號與反斜線會跳脫
+        let n = if matches!(c, '"' | '\\' | '\n' | '\t') {
+            2
+        } else {
+            c.len_utf8()
+        };
+        if used + n > *left {
+            // 之後的項目不再放 (放得下也一樣)：順序在後面的不會比前面的完整
+            *left = 0;
+            return (text[..i].to_string(), true);
+        }
+        used += n;
+    }
+    *left -= used;
+    (text, false)
+}
+
+/// 一頁討論串 (每頁 100 串，留言合計最多 [`MAX_NOTES`] 則、[`MAX_PAGE_TEXT`] 位元組，超過的截斷)
 async fn discussions(
     gl: &GitLab,
     k: Kind,
@@ -391,6 +414,7 @@ async fn discussions(
         .await?;
     let raw = raw.as_array().cloned().unwrap_or_default();
     let mut left = MAX_NOTES;
+    let mut text_left = MAX_PAGE_TEXT;
     let mut out = Vec::new();
     let mut truncated = false;
     for d in &raw {
@@ -398,11 +422,14 @@ async fn discussions(
             continue;
         };
         let notes: Vec<Value> = d.get("notes").and_then(Value::as_array).cloned().unwrap_or_default();
-        if notes.len() > left {
+        if left == 0 && !notes.is_empty() {
             truncated = true;
             break;
         }
-        left -= notes.len();
+        // 放不下的討論串保留最新的留言
+        let skip = notes.len().saturating_sub(left);
+        truncated |= skip > 0;
+        left -= notes.len() - skip;
         let resolvable = notes
             .iter()
             .any(|n| n.get("resolvable").and_then(Value::as_bool) == Some(true));
@@ -413,8 +440,11 @@ async fn discussions(
                 .all(|n| n.get("resolved").and_then(Value::as_bool) == Some(true));
         let notes: Vec<Value> = notes
             .iter()
+            .skip(skip)
             .filter_map(|n| {
-                let (body, body_truncated) = block(n.get("body"), MAX_NOTE);
+                let (body, clipped) = block(n.get("body"), MAX_NOTE);
+                let (body, cut) = fit(body, &mut text_left);
+                let body_truncated = clipped || cut;
                 let pos = n.get("position");
                 let file = pos
                     .and_then(|p| p.get("new_path").or_else(|| p.get("old_path")))
@@ -441,14 +471,8 @@ async fn discussions(
             .collect();
         out.push(json!({"discussion_id": id, "resolvable": resolvable, "resolved": resolved, "notes": notes}));
     }
-    let next = if truncated {
-        // 這頁沒讀完：前端顯示「在 GitLab 看」(同一頁再讀還是會截斷)
-        None
-    } else if raw.len() >= 100 && page < MAX_PAGE {
-        Some(page + 1)
-    } else {
-        None
-    };
+    // 截斷時前端顯示「在 GitLab 看」；下一頁 (較新的討論) 仍可讀
+    let next = (raw.len() >= 100 && page < MAX_PAGE).then_some(page + 1);
     Ok((out, next).map_truncated(truncated))
 }
 
@@ -543,10 +567,12 @@ async fn changes(gl: &GitLab, project: u64, iid: u64, page: u32) -> Result<Value
         ))
         .await?;
     let raw = raw.as_array().cloned().unwrap_or_default();
+    let mut left = MAX_PAGE_TEXT;
     let items: Vec<Value> = raw
         .iter()
         .map(|d| {
             let (diff, clipped) = block(d.get("diff"), MAX_DIFF);
+            let (diff, cut) = fit(diff, &mut left);
             let flag = |k: &str| d.get(k).and_then(Value::as_bool).unwrap_or(false);
             json!({
                 "old_path": s(d, "old_path", 1024),
@@ -555,7 +581,7 @@ async fn changes(gl: &GitLab, project: u64, iid: u64, page: u32) -> Result<Value
                 "deleted_file": flag("deleted_file"),
                 "renamed_file": flag("renamed_file"),
                 "diff": diff,
-                "truncated": clipped || flag("too_large"),
+                "truncated": clipped || cut || flag("too_large"),
                 "collapsed": flag("collapsed"),
             })
         })
@@ -1079,7 +1105,8 @@ fn date_ok(d: &str) -> bool {
 fn undraft(title: &str) -> &str {
     let t = title.trim_start();
     for p in ["draft:", "[draft]", "(draft)"] {
-        if t.len() >= p.len() && t[..p.len()].eq_ignore_ascii_case(p) {
+        // `get`：中文等標題的第 `p.len()` 個 byte 可能不是字元邊界
+        if t.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)) {
             return t[p.len()..].trim_start();
         }
     }
@@ -1563,6 +1590,11 @@ mod tests {
         assert_eq!(undraft("(draft)Fix"), "Fix");
         assert_eq!(undraft("Drafting the plan"), "Drafting the plan");
         assert_eq!(undraft("Fix"), "Fix");
+        // 前綴的長度落在多位元組字元中間、比前綴短
+        for t in ["修正登入", "🎉🎉 Fix", "a修正登入", "修", ""] {
+            assert_eq!(undraft(t), t);
+        }
+        assert_eq!(undraft("[Draft] 修正登入"), "修正登入");
     }
 
     /// 多行文字：空白、太長、bidi 與控制字元拒絕；換行與 tab 可以

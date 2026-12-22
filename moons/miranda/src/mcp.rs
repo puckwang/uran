@@ -2225,7 +2225,8 @@ fn status_view(v: Value) -> Value {
 }
 
 /// 每 [`APPROVAL_POLL`] 以 `approval_status` 查一次，直到不是 `pending` 或再等會超過 `limit`：
-/// 回傳最後一次的回覆 (逾時時 status 仍是 `pending`)。名額滿時立即回傳目前的狀態
+/// 回傳最後一次的回覆 (逾時時 status 仍是 `pending`)。名額滿時立即回傳目前的狀態。
+/// core 暫時斷線 (重新啟動) 時在 `limit` 內繼續查
 async fn wait_decision(
     approval_id: u64,
     limit: Duration,
@@ -2249,9 +2250,13 @@ async fn wait_decision(
     };
     let started = tokio::time::Instant::now();
     loop {
-        let v = ask().await?;
-        if v.get("status").and_then(Value::as_str) != Some("pending") || started.elapsed() + APPROVAL_POLL > limit {
-            return Ok(v);
+        let v = ask().await;
+        let again = match &v {
+            Ok(v) => v.get("status").and_then(Value::as_str) == Some("pending"),
+            Err(e) => crate::relay::link_error(e),
+        };
+        if !again || started.elapsed() + APPROVAL_POLL > limit {
+            return v;
         }
         tokio::time::sleep(APPROVAL_POLL).await;
     }
@@ -2259,7 +2264,7 @@ async fn wait_decision(
 
 /// tool 的呼叫要核准：等使用者決定 ([`wait_decision`])。核准後 [`RETRY_OPS`] 帶 `approval_id` 重試一次
 /// (再得到 `pending_approval` 時直接回傳，不再等)，其他回傳核准的結果；拒絕、過期為錯誤；
-/// 還沒決定時回傳原本的 `pending_approval`，附上可以 `wait_approval` 的提示
+/// 還沒決定或 core 一直沒有恢復連線時回傳原本的 `pending_approval`，附上可以 `wait_approval` 的提示
 #[allow(clippy::too_many_arguments)]
 async fn after_approval(
     op: &str,
@@ -2285,7 +2290,21 @@ async fn after_approval(
     if full {
         return Ok(first);
     }
-    let status = wait_decision(ap, wait_limit(started.elapsed(), budget), agent, session, relay, source).await?;
+    let still_pending = |mut first: Value, note: &str| {
+        if let Some(o) = first.as_object_mut() {
+            o.insert("note".into(), json!(note));
+        }
+        first
+    };
+    let status = match wait_decision(ap, wait_limit(started.elapsed(), budget), agent, session, relay, source).await {
+        Err(e) if crate::relay::link_error(&e) => {
+            return Ok(still_pending(
+                first,
+                "uran core is not reachable right now, so the decision is unknown; call wait_approval later, or call again with approval_id",
+            ));
+        }
+        r => r?,
+    };
     match status.get("status").and_then(Value::as_str) {
         Some("approved") if RETRY_OPS.contains(&op) && can_retry(started.elapsed(), timeout, budget) => {
             let mut again = args;
@@ -2300,16 +2319,10 @@ async fn after_approval(
         })),
         Some("approved" | "used") => Ok(json!({"approval_id": ap, "approval_status": status["status"]})),
         Some(s @ ("denied" | "expired")) => Err(format!("approval {ap} was {s}: the request was not carried out")),
-        Some("pending") => {
-            let mut v = first;
-            if let Some(o) = v.as_object_mut() {
-                o.insert(
-                    "note".into(),
-                    json!("nobody decided in time; call wait_approval to keep waiting, or call again later with approval_id"),
-                );
-            }
-            Ok(v)
-        }
+        Some("pending") => Ok(still_pending(
+            first,
+            "nobody decided in time; call wait_approval to keep waiting, or call again later with approval_id",
+        )),
         _ => Err("invalid reply from uran core".into()),
     }
 }
@@ -3762,6 +3775,57 @@ mod tests {
             .unwrap()["error"]
                 .is_object()
         );
+    }
+
+    /// 等核准期間 core 斷線：恢復後接著等並重試；一直沒恢復時回傳 pending_approval (核准的編號不會遺失)
+    #[tokio::test]
+    async fn waiting_survives_a_core_restart() {
+        use tokio::io::AsyncWriteExt;
+        for back in [true, false] {
+            let relay = Relay::new(Duration::from_secs(2));
+            // 第一個 core：建立核准，收到第一次查詢就斷線
+            let (ours, theirs) = tokio::io::duplex(1 << 20);
+            let (r, w) = tokio::io::split(theirs);
+            let relay2 = relay.clone();
+            let gone = tokio::spawn(async move { relay2.attach(r, w).await });
+            tokio::spawn(async move {
+                let (cr, mut cw) = tokio::io::split(ours);
+                let mut cr = tokio::io::BufReader::new(cr);
+                while let Ok(Some(line)) = crate::relay::read_line(&mut cr, crate::MAX_LINE).await {
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    if req["op"] == "approval_status" {
+                        return;
+                    }
+                    let reply = json!({"id": req["id"], "ok": true, "result": {"pending_approval": 9}});
+                    cw.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+                }
+            });
+            while !relay.connected().await {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            let relay2 = relay.clone();
+            let agent = if back { "restart" } else { "gone" };
+            let tool = tokio::spawn(async move {
+                let body = tool_body("claim_task", json!({"id": 4}));
+                tool_result(&handle(body.as_bytes(), agent, "", &relay2, None).await)
+            });
+            gone.await.unwrap();
+            if back {
+                fake_core(&relay, |req| {
+                    let result = match req["op"].as_str()? {
+                        "approval_status" => json!({"approval_id": 9, "status": "approved"}),
+                        "claim_task" if req["args"]["approval_id"] == 9 => json!({"claimed": 4}),
+                        _ => return None,
+                    };
+                    Some(json!({"id": req["id"], "ok": true, "result": result}).to_string())
+                })
+                .await;
+            }
+            let (err, text) = tool.await.unwrap();
+            let want = if back { "claimed" } else { "\"pending_approval\":9" };
+            assert!(!err && text.contains(want), "{text}");
+            assert_eq!(text.contains("wait_approval"), !back, "{text}");
+        }
     }
 
     /// 每個 agent 同時等待的上限：滿了直接回傳 pending_approval，不等

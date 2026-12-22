@@ -23,6 +23,23 @@ const MAX_RETRY_WAIT: Duration = Duration::from_secs(5);
 /// 控制通道以此在回覆加上 `retry: true` (只用於單一寫入的 op，見 `control.rs`)
 pub const NOT_SENT: &str = "not sent: ";
 
+/// 錯誤可能發生在 GitLab 已處理寫入之後 (5xx、逾時、回應讀不到)：不可直接再寫一次。
+/// 確定沒處理的是 [`NOT_SENT`]、寫入前的讀取失敗、找不到留言，與 GitLab 拒絕的 4xx
+pub fn maybe_applied(e: &str) -> bool {
+    let rejected = e.contains(": HTTP 4") && !e.contains("may have been applied");
+    !(rejected || e.starts_with(NOT_SENT) || e.starts_with("GET ") || e.ends_with(" was not found"))
+}
+
+/// 刪除 draft note 的結果 ([`GitLab::delete_draft`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftGone {
+    Deleted,
+    /// 刪除前就不存在 (例如已送出)
+    Missing,
+    /// 暫時的錯誤後重試才發現不存在：這次刪除的，或原本就不存在
+    Unsure,
+}
+
 tokio::task_local! {
     /// 這個控制請求的總期限 ([`with_deadline`])
     static DEADLINE: std::time::Instant;
@@ -59,6 +76,8 @@ fn retry_after(mode: Retry, resp: &reqwest::Response) -> Option<Option<Duration>
 const PER_PAGE: usize = 100;
 /// 分頁上限：超過時只取前面的頁 (To-Do 會在處理後標為 done，下次輪詢再取)
 const MAX_PAGES: usize = 5;
+/// 找一個討論串 ([`GitLab::find_discussion`]) 最多讀的頁數
+const MAX_FIND_PAGES: usize = 100;
 /// 尚未交給 core 的 API 呼叫紀錄上限 (core 斷線時丟掉最舊的並計數)
 const MAX_PENDING_CALLS: usize = 2000;
 
@@ -138,14 +157,22 @@ pub struct User {
     pub username: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+/// `null` 視同沒有這個欄位 (`#[serde(default)]` 只處理缺少的欄位)
+fn nullable<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    Option::<T>::deserialize(d).map(Option::unwrap_or_default)
+}
+
+/// To-Do 的對象；commit 等沒有 `iid` 的為 0
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct TodoTarget {
+    #[serde(default, deserialize_with = "nullable")]
     pub iid: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     pub title: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+/// To-Do 的專案；群組層級的 To-Do 沒有專案，id 為 0
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct TodoProject {
     pub id: u64,
     #[serde(default)]
@@ -157,11 +184,14 @@ pub struct Todo {
     pub id: u64,
     pub action_name: String,
     pub author: User,
+    #[serde(default, deserialize_with = "nullable")]
     pub target_type: String,
+    #[serde(default, deserialize_with = "nullable")]
     pub target: TodoTarget,
+    #[serde(default, deserialize_with = "nullable")]
     pub project: TodoProject,
     pub created_at: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     pub target_url: String,
 }
 
@@ -301,13 +331,13 @@ pub struct TestReport {
     pub skipped_count: u64,
     #[serde(default)]
     pub error_count: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     pub test_suites: Vec<TestSuite>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct TestSuite {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     pub name: String,
     #[serde(default)]
     pub total_count: u64,
@@ -315,17 +345,17 @@ pub struct TestSuite {
     pub failed_count: u64,
     #[serde(default)]
     pub error_count: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     pub test_cases: Vec<TestCase>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct TestCase {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     pub status: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     pub classname: String,
     #[serde(default)]
     pub file: Option<String>,
@@ -379,6 +409,13 @@ pub struct Discussion {
     pub id: String,
     #[serde(default)]
     pub notes: Vec<Note>,
+}
+
+/// 讀到的討論串 (舊到新)；`complete` 為否時可能還有較舊的沒有讀到
+#[derive(Debug, Clone)]
+pub struct Discussions {
+    pub items: Vec<Discussion>,
+    pub complete: bool,
 }
 
 /// 程式碼行上的留言位置
@@ -812,18 +849,24 @@ impl GitLab {
     /// 限流 (429) 與暫時的錯誤 (502、503、504，只限 [`Retry::Idempotent`]) 重試：最多 [`MAX_RETRIES`] 次、
     /// 等待合計不超過 [`MAX_RETRY_WAIT`]，每次請求與等待都在總期限 (`self.budget` 與 [`with_deadline`] 較早的) 之內：
     /// 期限到了就不再發出請求。確定沒有改動 GitLab 的錯誤以 [`NOT_SENT`] 開頭
-    async fn send_with(&self, method: Method, path: &str, body: Option<Value>, mode: Retry) -> Result<Value, String> {
+    async fn request(
+        &self,
+        method: &Method,
+        path: &str,
+        body: Option<Value>,
+        mode: Retry,
+    ) -> Result<reqwest::Response, String> {
         let mut deadline = std::time::Instant::now() + self.budget;
         if let Ok(d) = DEADLINE.try_with(|d| *d) {
             deadline = deadline.min(d);
         }
-        let read = matches!(method, Method::GET | Method::HEAD);
+        let read = matches!(*method, Method::GET | Method::HEAD);
         // 先前的嘗試可能已經改動 GitLab (冪等的寫入在 5xx 後重試)：之後的錯誤不能標示為沒送出
         let mut maybe_applied = false;
         let not_sent = |maybe_applied: bool| if maybe_applied { "" } else { NOT_SENT };
         let mut waited = Duration::ZERO;
         let mut attempt = 0;
-        let resp = loop {
+        loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
                 return Err(format!(
@@ -842,7 +885,7 @@ impl GitLab {
             // reqwest 的錯誤含網址 (只有 host 與路徑)；不輸出 token
             let started = std::time::Instant::now();
             let resp = req.send().await.map_err(|e| {
-                log_call(&method, path, 0, started);
+                log_call(method, path, 0, started);
                 // 連線沒建立 (connection refused、DNS、proxy 拒絕)：請求沒有送出
                 let sent = if e.is_connect() || read {
                     not_sent(maybe_applied)
@@ -852,17 +895,19 @@ impl GitLab {
                 format!("{sent}{method} {path}: {}", e.without_url())
             })?;
             let status = resp.status();
-            log_call(&method, path, status.as_u16(), started);
+            log_call(method, path, status.as_u16(), started);
             if status.is_success() {
-                break resp;
+                return Ok(resp);
             }
             // redirect 不跟隨：3xx 一律視為錯誤
             let Some(after) = retry_after(mode, &resp) else {
                 // 不重試的暫時錯誤 (POST、送出 draft)：可能已經處理 (例如留言已發出)；
-                // 重試後的 404：先前的嘗試可能已經處理 (例如 draft 已送出而不存在)
+                // 重試後的 404：先前的嘗試可能已經處理 (例如 draft 已送出或已刪除而不存在)
                 let note = if matches!(status.as_u16(), 502..=504) {
                     " (temporary, not retried: may have been applied)"
-                } else if attempt > 0 && status == StatusCode::NOT_FOUND && mode == Retry::RateLimitOnly {
+                } else if status == StatusCode::NOT_FOUND
+                    && (attempt > 0 && mode == Retry::RateLimitOnly || maybe_applied)
+                {
                     " (after a retry: may have been applied)"
                 } else {
                     ""
@@ -892,9 +937,12 @@ impl GitLab {
             tokio::time::sleep(wait).await;
             waited += wait;
             attempt += 1;
-        };
-        let status = resp.status();
-        if status == StatusCode::NO_CONTENT {
+        }
+    }
+
+    async fn send_with(&self, method: Method, path: &str, body: Option<Value>, mode: Retry) -> Result<Value, String> {
+        let resp = self.request(&method, path, body, mode).await?;
+        if resp.status() == StatusCode::NO_CONTENT {
             return Ok(Value::Null);
         }
         let bytes = resp
@@ -1016,9 +1064,18 @@ impl GitLab {
         .map(drop)
     }
 
-    /// bot 未完成的 To-Do。
+    /// bot 未完成的 To-Do。逐筆解析：格式不明的一筆只記 log，不影響其他的
     pub async fn todos(&self) -> Result<Vec<Todo>, String> {
-        self.get_pages("/todos?state=pending").await
+        let items: Vec<Value> = self.get_pages("/todos?state=pending").await?;
+        Ok(items
+            .into_iter()
+            .filter_map(|v| {
+                let id = v.get("id").and_then(Value::as_u64).unwrap_or(0);
+                serde_json::from_value(v)
+                    .map_err(|e| eprintln!("oberon: To-Do {id}: {e}"))
+                    .ok()
+            })
+            .collect())
     }
 
     pub async fn mark_done(&self, todo: u64) -> Result<(), String> {
@@ -1115,10 +1172,78 @@ impl GitLab {
         }
     }
 
-    /// 所有討論串 (含程式碼行上的討論)，舊到新。
-    pub async fn discussions(&self, kind: Kind, project: u64, iid: u64) -> Result<Vec<Discussion>, String> {
-        self.get_pages(&format!("/projects/{project}/{}/{iid}/discussions", kind.api()))
+    /// 一頁討論串與總頁數 (`X-Total-Pages`；GitLab 沒有給時為 `None`)
+    async fn discussions_page(
+        &self,
+        kind: Kind,
+        project: u64,
+        iid: u64,
+        page: usize,
+    ) -> Result<(Vec<Discussion>, Option<usize>), String> {
+        let path = format!(
+            "/projects/{project}/{}/{iid}/discussions?per_page={PER_PAGE}&page={page}",
+            kind.api()
+        );
+        let resp = self.request(&Method::GET, &path, None, Retry::Idempotent).await?;
+        let total = resp
+            .headers()
+            .get("x-total-pages")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok());
+        let bytes = resp
+            .bytes()
             .await
+            .map_err(|e| format!("GET {path}: {}", e.without_url()))?;
+        let items = serde_json::from_slice(&bytes).map_err(|e| format!("GET {path}: invalid JSON: {e}"))?;
+        Ok((items, total))
+    }
+
+    /// 討論串 (含程式碼行上的討論)，舊到新。這個 API 只能由舊到新分頁：超過 [`MAX_PAGES`] 頁時依總頁數
+    /// 改讀最後的幾頁 (保留最新的)
+    pub async fn discussions(&self, kind: Kind, project: u64, iid: u64) -> Result<Discussions, String> {
+        let (mut items, total) = self.discussions_page(kind, project, iid, 1).await?;
+        let mut more = more_pages(items.len());
+        let skipped = total.filter(|_| more).map_or(0, |t| t.saturating_sub(MAX_PAGES));
+        if skipped > 0 {
+            items.clear();
+        }
+        let mut page = 1 + skipped.max(1);
+        while more && page <= skipped + MAX_PAGES {
+            let (next, _) = self.discussions_page(kind, project, iid, page).await?;
+            more = more_pages(next.len());
+            items.extend(next);
+            page += 1;
+        }
+        let complete = skipped == 0 && listing_complete(items.len());
+        Ok(Discussions { items, complete })
+    }
+
+    /// 符合條件的討論串：先找第一頁，再由最新的一頁往前 (沒有總頁數時由舊到新)，最多 [`MAX_FIND_PAGES`] 頁
+    pub async fn find_discussion(
+        &self,
+        kind: Kind,
+        project: u64,
+        iid: u64,
+        want: impl Fn(&Discussion) -> bool,
+    ) -> Result<Option<Discussion>, String> {
+        let (items, total) = self.discussions_page(kind, project, iid, 1).await?;
+        let mut more = more_pages(items.len());
+        if let Some(d) = items.into_iter().find(&want) {
+            return Ok(Some(d));
+        }
+        for n in 2..=total.unwrap_or(MAX_FIND_PAGES).min(MAX_FIND_PAGES) {
+            if !more {
+                break;
+            }
+            let page = total.map_or(n, |t| t + 2 - n);
+            let (items, _) = self.discussions_page(kind, project, iid, page).await?;
+            // 由新到舊時最後一頁本來就可能不滿
+            more = total.is_some() || more_pages(items.len());
+            if let Some(d) = items.into_iter().find(&want) {
+                return Ok(Some(d));
+            }
+        }
+        Ok(None)
     }
 
     /// MR 的檔案差異 (`/diffs`，GitLab 15.7 以上)，最多 [`MAX_PAGES`] 頁
@@ -1310,15 +1435,21 @@ impl GitLab {
         .map(drop)
     }
 
-    /// 刪除 draft note (送出前清除殘留的、送出失敗時清除這次的：重試不會重複送出)。
-    pub async fn delete_draft(&self, project: u64, iid: u64, draft: u64) -> Result<(), String> {
-        self.send(
-            Method::DELETE,
-            &format!("/projects/{project}/merge_requests/{iid}/draft_notes/{draft}"),
-            None,
-        )
-        .await
-        .map(drop)
+    /// 刪除 draft note (送出前清除殘留的、送出失敗時清除這次的：重試不會重複送出)。已不存在 (404) 也算完成
+    pub async fn delete_draft(&self, project: u64, iid: u64, draft: u64) -> Result<DraftGone, String> {
+        let res = self
+            .send(
+                Method::DELETE,
+                &format!("/projects/{project}/merge_requests/{iid}/draft_notes/{draft}"),
+                None,
+            )
+            .await;
+        match res {
+            Ok(_) => Ok(DraftGone::Deleted),
+            Err(e) if e.ends_with("HTTP 404") => Ok(DraftGone::Missing),
+            Err(e) if e.contains(": HTTP 404 (after a retry") => Ok(DraftGone::Unsure),
+            Err(e) => Err(e),
+        }
     }
 
     pub async fn update_issue(
@@ -1465,25 +1596,11 @@ impl GitLab {
             return Err("invalid commit".into());
         }
         let api_path = format!("/projects/{project}/repository/files/{}?ref={sha}", encode(path));
-        let started = std::time::Instant::now();
-        let resp = self
-            .http
-            .head(format!("{}{api_path}", self.api))
-            .header("PRIVATE-TOKEN", &self.token)
-            .send()
-            .await
-            .map_err(|e| {
-                log_call(&Method::HEAD, &api_path, 0, started);
-                format!("HEAD {api_path}: {}", e.without_url())
-            })?;
-        let status = resp.status();
-        log_call(&Method::HEAD, &api_path, status.as_u16(), started);
-        if status == StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        if !status.is_success() {
-            return Err(format!("HEAD {api_path}: HTTP {}", status.as_u16()));
-        }
+        let resp = match self.request(&Method::HEAD, &api_path, None, Retry::Idempotent).await {
+            Ok(r) => r,
+            Err(e) if e.ends_with("HTTP 404") => return Ok(None),
+            Err(e) => return Err(e),
+        };
         let header = |name: &str| {
             resp.headers()
                 .get(name)
@@ -1503,21 +1620,7 @@ impl GitLab {
             return Err("invalid blob".into());
         }
         let path = format!("/projects/{project}/repository/blobs/{blob}/raw");
-        let started = std::time::Instant::now();
-        let mut resp = self
-            .http
-            .get(format!("{}{path}", self.api))
-            .header("PRIVATE-TOKEN", &self.token)
-            .send()
-            .await
-            .map_err(|e| {
-                log_call(&Method::GET, &path, 0, started);
-                format!("GET {path}: {}", e.without_url())
-            })?;
-        log_call(&Method::GET, &path, resp.status().as_u16(), started);
-        if !resp.status().is_success() {
-            return Err(format!("GET {path}: HTTP {}", resp.status().as_u16()));
-        }
+        let mut resp = self.request(&Method::GET, &path, None, Retry::Idempotent).await?;
         let mut out = Vec::new();
         while let Some(chunk) = resp
             .chunk()

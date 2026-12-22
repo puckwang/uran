@@ -297,15 +297,38 @@ pub fn is_unsafe(c: char) -> bool {
         )
 }
 
-/// 清除 [`is_unsafe`] 字元並截斷過長內容。
+/// `prev` 之後的 `c` 是 emoji (或 CJK 異體字) 的 variation selector：只有一個、接在會用到它的字元之後，可以顯示。
+/// 接在英文字母後或連續多個 (可夾帶看不見的文字) 仍是 [`is_unsafe`]
+fn is_emoji_variant(prev: Option<char>, c: char) -> bool {
+    matches!(c, '\u{FE00}'..='\u{FE0F}')
+        && prev
+            .is_some_and(|p| matches!(p, '0'..='9' | '#' | '*') || !p.is_ascii() && !p.is_whitespace() && !is_unsafe(p))
+}
+
+/// 字串含有 [`is_unsafe`] 字元 (emoji 的 variation selector 不算，見 [`is_emoji_variant`])
+pub fn has_unsafe(s: &str) -> bool {
+    let mut prev = None;
+    s.chars().any(|c| {
+        let before = prev.replace(c);
+        is_unsafe(c) && !is_emoji_variant(before, c)
+    })
+}
+
+/// 清除 [`is_unsafe`] 字元 (保留 emoji 的 variation selector) 並截斷過長內容。
 pub fn sanitize(s: &str, max_chars: usize) -> String {
     let mut out = String::new();
+    let mut prev = None;
     for (i, c) in s.chars().enumerate() {
         if i == max_chars {
             out.push('…');
             break;
         }
-        out.push(if is_unsafe(c) { '�' } else { c });
+        let before = prev.replace(c);
+        out.push(if is_unsafe(c) && !is_emoji_variant(before, c) {
+            '�'
+        } else {
+            c
+        });
     }
     out
 }
@@ -696,6 +719,28 @@ mod tests {
             sanitize("a\u{2066}b\u{200B}c\u{FEFF}d\u{2028}e\u{061C}f", 100),
             "a�b�c�d�e�f"
         );
+        // emoji 的 variation selector 保留；開頭、字母後、連續多個 (夾帶看不見的文字)、接在不可見字元後的不留
+        for ok in [
+            "\u{2764}\u{FE0F}",
+            "\u{26A0}\u{FE0F} x",
+            "1\u{FE0F}\u{20E3}",
+            "\u{845B}\u{FE00}",
+        ] {
+            assert_eq!(sanitize(ok, 100), ok);
+            assert!(!has_unsafe(ok), "{ok}");
+        }
+        for (bad, want) in [
+            ("\u{FE0F}", "�"),
+            ("a\u{FE0F}", "a�"),
+            (" \u{FE0F}", " �"),
+            ("\u{3000}\u{FE0F}", "\u{3000}�"),
+            ("\u{2764}\u{FE0F}\u{FE01}\u{FE02}", "\u{2764}\u{FE0F}��"),
+            ("\u{200B}\u{FE0F}", "��"),
+            ("\u{2764}\u{E0100}", "\u{2764}�"),
+        ] {
+            assert_eq!(sanitize(bad, 100), want);
+            assert!(has_unsafe(bad), "{bad:?}");
+        }
     }
 
     #[test]

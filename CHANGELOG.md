@@ -84,6 +84,19 @@
 - Agent 改名失敗 (例如目的資料夾已存在) 時，它的對話已全部封存
 - `gitlab.mr.large_mr = skip` 時，daemon 重啟或存檔 GitLab 設定後又在 MR 留一則相同的略過通知
 - 大 MR 的確認被拒或逾期後重新排入的任務，Agent 一提問就被關閉
+- GitLab：bot 的 To-Do 有 commit 留言的 @bot 或群組層級的項目時，輪詢整個失敗、不再收到任務
+- GitLab：MR、Issue 超過 500 個討論串時保留最新的；觸發的留言一定放進 `CONTEXT.md`，也能回在它的 thread
+- `read_threads` 拒絕任務建立後才改成機密的 Issue，並濾掉 Issue 的 internal note
+- GitLab 逾時或 5xx 時不再發出重複的通知與審查完成留言；刪除 draft 重試後不再誤報失敗；狀態 label 的重送不會與上一次同時執行
+- 加入 GitLab 的 skill、plugin 時，讀取檔案遇到限流會重試
+- `gitlab.approval.push = "ask"` 時，GitLab 已是同一個 commit 的 push 回報已是最新，不再是錯誤
+- 測試報告缺少 classname 時 `read_reports` 失敗
+- 等核准期間 daemon 重新啟動時，agent 接著等，不再以錯誤結束並遺失核准編號
+- WebUI：中文標題的 MR 無法切換 Draft
+- WebUI：diff 或留言很大的 MR 不再中斷與 oberon 的連線；討論截斷時仍可讀下一頁
+- daemon 重新啟動後，已處理過的 label 項目不再佔用每小時 20 個的額度
+- `@bot.xxx` 這類別人的帳號不再被當成提到 bot
+- 稽核頁可以搜尋與顯示 `⚠️` 等 emoji
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除
