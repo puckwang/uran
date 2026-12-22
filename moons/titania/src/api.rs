@@ -23,7 +23,7 @@ use uran_web_proto::admin::{
 use uran_web_proto::dashboard::{DashboardView, QuotaView};
 use uran_web_proto::registry::UpstreamView;
 use uran_web_proto::review::{
-    DraftDelete, DraftIds, DraftList, DraftPublish, KeyWarning, Published, ReplyText, ReplyView,
+    ApprovalFull, DraftDelete, DraftIds, DraftList, DraftPublish, KeyWarning, Published, ReplyText, ReplyView,
 };
 use uran_web_proto::settings::{
     Change, ConfigCancel, ConfigCheck, ConfigSaved, ConfigSet, ConfigView, MigrationView, SecretName, SecretSet,
@@ -989,6 +989,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             }))
         }
         Route::ApprovalReply(id) => view!(ReplyView, Op::ApprovalsReply(ById { id })),
+        Route::ApprovalText(id) => view!(ApprovalFull, Op::ApprovalsText(ById { id })),
         Route::Auto => view!(ag::AutoStatusView, Op::AutoStatus(Empty {})),
         Route::AgentDetail => {
             let name = try_parse!(ag::Name::parse(param(q, "name")));

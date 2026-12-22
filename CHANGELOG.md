@@ -35,6 +35,7 @@
 - `transfer_task` 與沒帶任務的 `push` 等待容器的 API key 檢查時，途中收緊的設定立即生效
 - 沒開任務佇列的 Agent 不能以 `request_related_mrs` 接手未指派的任務；申請套件後環境的 `packages_mode` 改變時，核准不再套用到不同的範圍
 - 停止 Thread 或請求的回合結束後，主對話先前排定的代核准不再生效；代核准時主對話收到完整的請求內容
+- WebUI 核准：摘要認不得格式 (agent 可在 MR 描述放入分隔文字造成)，以及由看板、總覽核准只有一行摘要的請求，都要先看過全文才能核准
 - WebUI 的權限詢問已回答或逾時後，再選「允許 1 小時」「這段對話都允許」「永久允許」不再放寬規則
 - `checkout`、`fetch_discussion`、`read_threads` 不再提供 Issue 的 internal note 給 agent (觸發的討論串是 internal 時保留)；任務建立後才改成機密的 Issue 拒絕讀取
 - `uran claude add`、`uran agent --edit-claude`：skill 與 command 內文會執行的指令、`settings.json` 的 `autoMode` 與狀態列指令，以及 plugin 的背景 monitor、`bin/`、hook module，都標示為會執行程式或放寬權限；plugin 有這類內容時要輸入來源的 repo 才能加入
@@ -89,7 +90,7 @@
 - Claude 設定的上限提高：目錄 8 層改為 16 層，1024 個檔案改為 4096 個，`skills/`、`plugins/` 單檔 256 KiB 改為 8 MiB；新增總計 64 MiB 的上限
 
 #### 任務、核准與 GitLab
-- **不相容**：需要核准的留言超過 1500 字元時拒絕，不再截斷後送核准；程式碼行的留言在核准摘要列出 `檔案:行`
+- 需要核准的長留言與 MR 描述不再只看得到開頭：摘要寫明只顯示多少，核准前以 WebUI 的「看全文後核准」或 `uran approval show <id>` 看全文，內容和送出的完全相同；程式碼行的留言在核准摘要列出 `檔案:行`
 - **不相容**：agent 的 `review` 做 approve、unapprove 時不能帶說明，改用 `comment` 另外留言；以前說明會默默丟掉
 - 每個 agent 最多 20 筆等待中的核准，同一種操作最多 3 筆，超過時拒絕；可依 Agent 調整 (`uran agent <名稱> --pending-approvals`、`--pending-per-action` 或 WebUI 的 Agent 頁，調高需確認)；WebUI 一定列出所有等待中的核准
 - 任務完成、失敗或轉移時，還沒執行的 GitLab 操作、轉移等核准一併失效，不再等你核准了卻不會執行
@@ -101,6 +102,7 @@
 - 別人從 fork 開了同名分支的 MR 時，不再擋住 uran 對自己專案分支的 push 與開 MR；GitLab 沒有給來源專案時仍拒絕
 - clone、push 與其他 GitLab 請求分開計數，每個 agent 也有上限：一個 agent 同時處理多個 repo 時，不再讓其他 agent 的操作立即失敗
 - 標題 (WebUI 改標題、由 Issue 開 MR、agent 的 `create_mr`) 上限改為 255 個字元，同 GitLab；`create_mr` 超過時拒絕，不再截斷
+- 核准的內容改成好讀的版面：警告放最前面，標題、分支、commit、CI 檔案等分成欄位，留言與描述框起來並保留換行；隨時可展開原文
 
 #### WebUI
 - 設定、Agent、環境與 Claude 檔案，以及內容改過的對話框，在換頁、登出、關閉或重新整理前都先確認；以前只有設定的左側選單會問

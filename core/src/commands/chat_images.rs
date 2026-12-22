@@ -1,4 +1,4 @@
-//! 對話中的圖片 (`docs/web/chats.md`「截圖」)：tool 的結果帶的圖片 (Agent 以 Read、MCP tool 讀到的)，
+//! 對話中的圖片 (`docs/web/chats.md`「圖片」)：tool 的結果帶的圖片 (Agent 以 Read、MCP tool 讀到的)，
 //! 存在事件檔旁的 `state/chats/<id>.images` (只附加的原始內容，0600)，事件只記位置與 SHA-256。
 //!
 //! 內容是 agent 給的：類型只看檔頭 (PNG、JPEG、WebP、GIF；SVG 等一律不收)，大小、邊長、像素、張數都有上限，

@@ -3,6 +3,7 @@
 // 推送與 GET 以 seq 合併 (lib/chat 的 mergeEvents)，重複或較舊的不重複顯示。
 // 最近開過的幾段對話留在記憶體 (lib/chat 的 ChatCache)：再開時先顯示，只讀之後的事件，不必每次從頭讀與顯示載入中。
 
+import { clearImages } from "./chatImages";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { ChatEvent, ChatEventsPage, ChatView } from "../api/types";
@@ -29,6 +30,7 @@ const cache = new ChatCache<ChatView, ChatEvent>();
 /** 登出、session 失效時清除記憶體裡的對話 (草稿另見 chatDrafts) */
 export function clearChatCache(): void {
   cache.clear();
+  clearImages();
 }
 
 const path = (id: string, after: number) => `/api/chats/events${query({ id, after })}`;

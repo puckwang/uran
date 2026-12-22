@@ -3392,7 +3392,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let ts = session_of(&tid);
         let ask = |action: &str, detail: &str, hash: &str, sess: &str| {
             let ap = s
-                .request_approval(0, "dev", action, hash, "post a comment", detail)
+                .request_approval(0, "dev", action, hash, "post a comment\nThread x asks\tfor", detail)
                 .unwrap();
             s.approval_set_session(ap, "dev", sess).unwrap();
             ap
@@ -3483,11 +3483,18 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let r = from(&session, Some(&ip), yes(ap)).unwrap();
         assert_eq!(r["status"], "scheduled");
         assert_eq!(s.approval(ap).unwrap().unwrap().status, "pending");
+        assert!(s.notices(10).unwrap().iter().any(|n| n.kind == "parent"
+                    && n.approval_id == Some(ap)
+                    // 摘要的換行改成空白：內容不能假裝成另一則通知
+                    && n.text.contains("post a comment Thread x asks for")
+                    && !n.text.contains(['\n', '\r', '\t'])));
+        super::super::threads::on_approval(&s, &f.cfg, "dev", &ts, ap);
+        let wakes = s.wakes_pending(&main.id).unwrap();
         assert!(
-            s.notices(10)
-                .unwrap()
+            wakes
                 .iter()
-                .any(|n| n.kind == "parent" && n.approval_id == Some(ap))
+                .any(|(_, t)| t.contains("asks for approval") && t.ends_with("post a comment Thread x asks for")),
+            "{wakes:?}"
         );
         let now = crate::time::now_ms();
         super::super::threads::approve_due(&s, &f.cfg, now);

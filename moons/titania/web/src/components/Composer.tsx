@@ -23,6 +23,7 @@ export function Composer({
   disabled = false,
   busy = false,
   error,
+  failed = 0,
   autoFocus,
   tools,
 }: {
@@ -34,6 +35,8 @@ export function Composer({
   disabled?: boolean;
   busy?: boolean;
   error?: string | null;
+  /** 送出失敗的次數：增加時移回輸入框 */
+  failed?: number;
   /** 字串：值改變時再 focus 一次 (同一個輸入框換了用途，例：沒有對話時的新對話 → 按「新對話」) */
   autoFocus?: boolean | string;
   /** 下方左側 (Agent、permission mode 等) */
@@ -56,6 +59,9 @@ export function Composer({
   useEffect(() => {
     if (tries > 0 && error) area.current?.focus();
   }, [error, tries]);
+  useEffect(() => {
+    if (failed > 0) area.current?.focus();
+  }, [failed]);
   return (
     <form className={disabled ? "cmp off" : "cmp"} onSubmit={(e: FormEvent) => (e.preventDefault(), submit())} noValidate onClick={(e) => e.target === e.currentTarget && area.current?.focus()}>
       <textarea

@@ -638,12 +638,7 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
     let (id, _) = store.add_external(&title, &body, "gitlab", &key, &ext, !creator_trusted)?;
     store.set_chain(id, chain)?;
     if chain > MAX_CHAIN && !hold {
-        let summary = format!(
-            "continue the agent chain on {} {}{} (depth {chain} > {MAX_CHAIN}: triggered by the bot itself)",
-            clean_line(&ext.path, 255),
-            if kind == "mr" { "!" } else { "#" },
-            t.iid
-        );
+        let summary = crate::approval_text::chain(&crate::approval_text::item_ref(&ext), chain, MAX_CHAIN);
         hold_for_approval(store, id, CHAIN_ACTION, &format!("{chain}"), &summary)?;
     }
     if let (true, Some(sha)) = (hold, sha) {
@@ -651,9 +646,7 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
         let mut summary = crate::notices::large_mr_approval(&ext.path, t.iid, files, cfg.mr.max_changed_files, sha);
         // 同時超過任務鏈上限：一併讓使用者知道 (核准即一併放行)
         if chain > MAX_CHAIN {
-            summary.push_str(&format!(
-                "; also agent chain depth {chain} > {MAX_CHAIN} (triggered by the bot itself)"
-            ));
+            summary.push_str(&crate::approval_text::also_chain(chain, MAX_CHAIN));
         }
         // 核准綁定這個任務、commit 與檔案數
         hold_for_approval(store, id, LARGE_MR_ACTION, &format!("{sha} {files}"), &summary)?;

@@ -31,7 +31,8 @@ import type {
 import { Icon, type IconName } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
 import { BadText, Btn, Confirm, Dot, Dropdown, Ii, LoadBar, LoadFailed, SearchBox, SkeletonRows, Tip, Txt, useInert, type Tone } from "../components/ui";
-import { actionLabel, approvalTask, firstLines } from "../lib/approvals";
+import { actionLabel, approvalTask } from "../lib/approvals";
+import { approvalLine } from "../lib/approvalText";
 import {
   compact,
   failureRate,
@@ -648,7 +649,7 @@ export function approvalRowLink(taskId: number): Route {
 function ApprovalRow({ a, s, now, paused }: { a: ApprovalView; s: Shared; now: number; paused: boolean }) {
   const waited = waitedMinutes(a.created, now);
   const late = waited !== null && waited >= s.layout.opts.overdueMin;
-  const summary = firstLines(clean(a.summary), 1).head;
+  const summary = clean(approvalLine(a));
   // 期限到了就不能再核准或拒絕 (伺服器也會拒絕)
   const left = secondsUntil(a.expires, now);
   const expired = left !== null && left <= 0;

@@ -46,6 +46,11 @@ const loaded = new Map<string, string>();
 const keyOf = (chat: string, seq: number, n: number) => `${chat}/${seq}/${n}`;
 export const cachedImage = (chat: string, seq: number, n: number): string | null => loaded.get(keyOf(chat, seq, n)) ?? null;
 
+/** 瀏覽器解不開的：重試時重新讀取 */
+export const dropImage = (chat: string, seq: number, n: number): void => void loaded.delete(keyOf(chat, seq, n));
+/** 登出、session 失效時清除 */
+export const clearImages = (): void => loaded.clear();
+
 /** 讀一張圖片：data: 網址；已清除時為 `gone`。讀取失敗時丟出 ApiError */
 export async function loadImage(chat: string, seq: number, n: number): Promise<{ url: string } | "gone" | "bad"> {
   const hit = cachedImage(chat, seq, n);

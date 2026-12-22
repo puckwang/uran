@@ -46,6 +46,8 @@ pub enum Route {
     TaskDraftDelete(Id),
     /// agent 提出的回覆 (`propose_reply`) 的內容
     ApprovalReply(Id),
+    /// 核准的完整摘要與要送出的全文
+    ApprovalText(Id),
     Auto,
     AgentDetail,
     AgentSave,
@@ -443,7 +445,7 @@ pub const FIXED: [(&str, Route); 106] = [
 ];
 
 /// 帶 ID 的 API 路徑 (`{id}` 為正整數)；與 [`FIXED`] 合起來是全部的 API
-pub const WITH_ID: [&str; 10] = [
+pub const WITH_ID: [&str; 11] = [
     "/api/tasks/{id}/cancel",
     "/api/tasks/{id}/requeue",
     "/api/tasks/{id}/reopen",
@@ -454,6 +456,7 @@ pub const WITH_ID: [&str; 10] = [
     "/api/approvals/{id}/approve",
     "/api/approvals/{id}/deny",
     "/api/approvals/{id}/reply",
+    "/api/approvals/{id}/text",
 ];
 
 /// 路徑 → 路由；API 以外的路徑一律是頁面或靜態檔。未知的 API 路徑為 `None` (404)。
@@ -482,6 +485,7 @@ pub fn route(path: &str) -> Option<Route> {
         ["", "api", "tasks", n, "drafts", "publish"] => Some(TaskDraftPublish(id(n)?)),
         ["", "api", "tasks", n, "drafts", "delete"] => Some(TaskDraftDelete(id(n)?)),
         ["", "api", "approvals", n, "reply"] => Some(ApprovalReply(id(n)?)),
+        ["", "api", "approvals", n, "text"] => Some(ApprovalText(id(n)?)),
         ["", "api", "approvals", n, "approve"] => Some(Decide(id(n)?, true)),
         ["", "api", "approvals", n, "deny"] => Some(Decide(id(n)?, false)),
         _ => None,
@@ -712,6 +716,7 @@ mod tests {
         assert_eq!(Route::TaskDrafts(one).method(), Method::GET);
         assert_eq!(Route::TaskDrafts(one).body_limit(), 0);
         assert_eq!(Route::ApprovalReply(one).method(), Method::GET);
+        assert_eq!(Route::ApprovalText(one).method(), Method::GET);
         for r in [Route::TaskDraftPublish(one), Route::TaskDraftDelete(one)] {
             assert_eq!(r.method(), Method::POST, "{r:?}");
             assert_eq!(r.body_limit(), SMALL_BODY, "{r:?}");

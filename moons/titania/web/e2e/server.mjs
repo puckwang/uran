@@ -633,6 +633,8 @@ function gitlabRows() {
   ];
 }
 
+/** 放不進核准摘要的留言 (/__e2e/approvals?long=1) */
+const LONG_COMMENT = `[bot]\n${"一行審查意見\n".repeat(400)}\n最後一行 ${XSS_TITLE}`;
 /** 測試用：多種風險的待核准 (/__e2e/approvals?add=1) */
 const extraApprovals = () => [
   { id: 4, action: "package", agent: "reviewer", task_id: 16, summary: "npm is-odd 3.0.1\nreason: 需要判斷奇數\nline 3\nline 4\nline 5\nline 6 (展開後才看得到)\nline 7", status: "pending", created: isoNow(-5), expires: isoNow(50) },
@@ -1194,6 +1196,12 @@ async function handleApi(req, res, url) {
     const a = state.approvals.find((x) => x.id === Number(m[1]));
     if (!a || a.action !== "reply") return send(res, 409, { error: `approval ${m[1]} is not a reply (or does not exist)` });
     return send(res, 200, { id: a.id, task_id: a.task_id, agent: a.agent, kind: "mr", project: "group/app", iid: 34, body: REPLY_BODY, sha256: "0".repeat(64), status: a.status, edited: false });
+  }
+  m = /^\/api\/approvals\/(\d+)\/text$/.exec(path);
+  if (m && method === "GET") {
+    const a = state.approvals.find((x) => x.id === Number(m[1]));
+    if (!a) return send(res, 409, { error: `approval ${m[1]} does not exist` });
+    return send(res, 200, { id: a.id, status: a.status, summary: a.summary, text: a.partial ? LONG_COMMENT : null });
   }
   m = /^\/api\/approvals\/(\d+)\/(approve|deny)$/.exec(path);
   if (m && method === "POST") {
@@ -2250,10 +2258,16 @@ const server = createServer(async (req, res) => {
       if (Number.isInteger(many) && many > 0 && many <= 200)
         state.approvals = [
           ...state.approvals,
-          ...Array.from({ length: many }, (_, i) => ({ id: 100 + i, action: "package", agent: "main", task_id: 0, summary: `npm pkg-${i} 1.0.0`, status: "pending", created: isoNow(-1), expires: isoNow(60 + i) })),
+          ...Array.from({ length: many }, (_, i) => ({ id: 100 + i, action: "package", agent: "main", task_id: 0, summary: `main asks to allow the npm package pkg-${i} in the default environment; reason: x`, status: "pending", created: isoNow(-1), expires: isoNow(60 + i) })),
         ];
       // ?reply=1：agent 以 propose_reply 提出的回覆
       if (url.searchParams.get("reply") === "1") state.approvals = [...state.approvals.filter((a) => a.id !== 30), { id: 30, action: "reply", agent: "main", task_id: 12, summary: "main proposes a reply on group/app!34", status: "pending", created: isoNow(-1), expires: isoNow(60) }];
+      // ?long=1：摘要沒有列出全部的留言
+      if (url.searchParams.get("long") === "1")
+        state.approvals = [
+          ...state.approvals.filter((a) => a.id !== 31),
+          { id: 31, action: "gitlab comment", agent: "main", task_id: 12, summary: `main wants to comment on group/app!34 (ONLY the first 100 of ${LONG_COMMENT.length} characters): ${LONG_COMMENT.slice(0, 100)}`, status: "pending", created: isoNow(-1), expires: isoNow(5), partial: true },
+        ];
       // ?forward=1：agent 以 request_forward 要求的永久轉送
       if (url.searchParams.get("forward") === "1") state.approvals = [...state.approvals.filter((a) => a.id !== 8), { id: 8, action: "forward", agent: "main", task_id: 12, summary: "forward port 5173 of environment default (permanent)", status: "pending", created: isoNow(-1), expires: isoNow(60) }];
       return send(res, 200, {});

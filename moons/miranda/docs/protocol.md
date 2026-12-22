@@ -140,7 +140,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `list_branches` | `project`；`search`、`page` 同上 | 同上；每筆含 `protected` (讀不到時視為 `true`) | 670 秒 |
 | `list_pipelines` | `project`；`ref`、`status`：選用，1..=255；`page` 同上 | 同上 | 670 秒 |
 | `comment_on` | `project`：id 或 `group/project`；`kind`：`mr`、`issue`；`iid` | 對範圍內任一 MR、Issue 留言 (不需 claim)，清洗同 `comment` | 130 秒 |
-| | `body`：1..=64 KiB | `gitlab.comment_any`：`deny` 時為錯誤、`ask` 時回傳 `pending_approval` (清洗後超過 1500 字元為錯誤，使用者核准時看得到整則)、`allow` 直接發出 | |
+| | `body`：1..=64 KiB | `gitlab.comment_any`：`deny` 時為錯誤、`ask` 時回傳 `pending_approval` (使用者核准前看得到整則)、`allow` 直接發出 | |
 | | `approval_id`：選用 | 核准綁定 agent、專案、iid 與清洗後的內容 | |
 | `ask_human` | `id`：自己 claim 中的任務 | `{question_id, task, status: waiting_for_answer}`：任務回到佇列並暫停 | |
 | | `question`：1..=4000 字元 | 使用者回答後重新排隊給同一個 agent，`claim_task` 的 `questions` 帶回答 | |

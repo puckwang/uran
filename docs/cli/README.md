@@ -146,7 +146,7 @@
     - [說明](../claude-settings.md)
 - `uran claude add <路徑>|<網址>|github:…|gitlab:…|<plugin>@<marketplace> [--as 種類] [--name 名稱] [--yes]`、`update <種類>/<名稱>`、`list`、`remove <種類>/<名稱>`、`marketplace list|add|remove|browse`：把 skill、plugin 等 Claude 設定加入 `~/.uran/claude/`
     - [說明](claude.md#uran-claude)
-- `uran approval list [--all]|approve <id>|deny <id>`：核准 agent 的高風險操作
+- `uran approval list [--all]|show <id>|approve <id>|deny <id>`：核准 agent 的高風險操作
     - [說明](tasks.md#核准)
 - `uran db enable|disable`、`forward [主機 port]`、`url [主機 port]`：內建 PostgreSQL
     - [說明](#uran-db)

@@ -87,6 +87,10 @@
     - `applied` 為直接套用的變更說明，沒有時為 `null`
     - 回覆的核准可帶 `{text, confirm?}` (`ReplyText`，1..=64 KiB；`confirm` 為 64 位小寫 hex)，送 `approvals.decide` 的 `text`、`confirm`；拒絕只能空 body 或 `{}`
 - `GET /api/approvals/{id}/reply`：`ReplyView`：`{id, task_id, agent, kind, project, iid, body, sha256, status, edited}` (op `approvals.reply`)
+- `GET /api/approvals/{id}/text`：`ApprovalFull`：`{id, status, summary, text}` (op `approvals.text`)
+    - `summary` 不縮短；`text` 為核准後要送出的留言或 MR 描述全文，其他核准為 `null`
+    - `ApprovalView` 的 `partial` 為 `true` (`false` 時省略) 表示清單的摘要沒有列出全部，前端核准前先讀這個
+    - JSON 編碼後超過 900 KiB 時錯誤，改用 `uran approval show`
 - `GET /api/tasks/{id}/drafts`：`DraftList`：`{total, drafts: [{id, note, truncated, path, line, reply, task_id, task_ended}]}`，最多 20 則 (op `tasks.drafts`，讀 GitLab)；`task_id` 為建立的任務 (不知道時 `null`)，`task_ended` 為該任務已取消或失敗
 - `POST /api/tasks/{id}/drafts/publish`：body `{draft_ids}` (看過的 id，1 到 20 個，不重複)；`{published, total, failed?}` (中途失敗時 `failed` 為原因；op `tasks.draft_publish`，args `{id, draft_ids}`)
 - `POST /api/tasks/{id}/drafts/delete` `{draft_id}`：`{}` (op `tasks.draft_delete`，args `{id, draft_id}`)

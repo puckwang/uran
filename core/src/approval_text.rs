@@ -1,0 +1,440 @@
+//! 核准摘要的文字：使用者在 `uran approval list` 與 WebUI 看到的內容。
+//!
+//! WebUI 依這裡的格式把摘要拆成欄位 (`moons/titania/web/src/lib/approvalText.ts`；認不得就顯示原文)，
+//! 改格式時兩邊一起改：共用的樣本在 `moons/titania/web/tests/fixtures/approvals.json`，兩邊的測試都比對它。
+//! 摘要裡有 agent 寫的文字：放在固定的位置 (自由文字在最後)，單行的欄位以 [`one_line`] 清除換行。
+
+use crate::tasks::{External, MAX_SUMMARY};
+
+/// 單行顯示：控制、bidi、零寬字元移除，空白類改為空白，最多 `max` 個字元。
+pub(crate) fn one_line(s: &str, max: usize) -> String {
+    s.chars()
+        .filter(|c| !crate::sanitize::is_unsafe(*c))
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .take(max)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// 接在 `head` 後的全文 (留言、描述)：保留換行與空白，放得下時和送出的完全相同；放不下時寫明只顯示多少
+/// (全文記在核准的 `body`)
+fn with_body(head: &str, body: &str) -> String {
+    let total = body.chars().count();
+    // 80：下面的說明
+    let room = MAX_SUMMARY.saturating_sub(head.chars().count() + 80);
+    if total <= room {
+        return format!("{head}: {body}");
+    }
+    let shown: String = body
+        .chars()
+        .filter(|c| !crate::sanitize::is_unsafe(*c))
+        .take(room)
+        .collect();
+    format!("{head} (ONLY the first {room} of {total} characters): {shown}")
+}
+
+/// MR、Issue 的完整參照 (`group/project!3`、`group/project#4`)
+pub(crate) fn item_ref(ext: &External) -> String {
+    let sep = if ext.kind == "mr" { "!" } else { "#" };
+    let path = if ext.path.is_empty() {
+        format!("project {}", ext.project_id)
+    } else {
+        one_line(&ext.path, 255)
+    };
+    format!("{path}{sep}{}", ext.iid)
+}
+
+pub(crate) fn claim(agent: &str, id: i64, title: &str, why: &str) -> String {
+    format!("{agent} wants to take task {id} ({}): {why}", one_line(title, 200))
+}
+
+pub(crate) fn transfer(agent: &str, id: i64, title: &str, to: &str) -> String {
+    format!(
+        "{agent} wants to hand task {id} ({}) to {to}, which has no running session and may not claim it directly",
+        one_line(title, 200)
+    )
+}
+
+pub(crate) fn clone_repo(agent: &str, path: &str, rel: &str) -> String {
+    format!("{agent} wants to clone {} to {rel}", one_line(path, 255))
+}
+
+/// `item`：[`item_ref`] 或同格式的文字；`at`：程式碼行 (` at <檔案>:<行>`，不是行上留言時為空)
+pub(crate) fn comment(agent: &str, item: &str, at: &str, body: &str) -> String {
+    with_body(&format!("{agent} wants to comment on {item}{at}"), body)
+}
+
+pub(crate) fn request_changes(agent: &str, item: &str, body: &str) -> String {
+    with_body(&format!("{agent} wants to request changes on {item}"), body)
+}
+
+pub(crate) fn reviewed(agent: &str, item: &str, body: &str) -> String {
+    with_body(&format!("{agent} wants to mark {item} as reviewed"), body)
+}
+
+pub(crate) fn resolve_thread(agent: &str, resolved: bool, discussion: &str, item: &str) -> String {
+    let verb = if resolved { "resolve" } else { "reopen" };
+    format!("{agent} wants to {verb} the thread {discussion} on {item}")
+}
+
+/// `change`：送出的欄位 (JSON)
+pub(crate) fn update(agent: &str, item: &str, change: &serde_json::Value) -> String {
+    format!("{agent} wants to update {item}: {}", one_line(&change.to_string(), 400))
+}
+
+pub(crate) fn reviewers(agent: &str, path: &str, iid: u64, add: &[String], remove: &[String]) -> String {
+    format!(
+        "{agent} wants to change the reviewers of {}!{iid}: add {}; remove {}",
+        one_line(path, 255),
+        one_line(&add.join(", "), 300),
+        one_line(&remove.join(", "), 300)
+    )
+}
+
+/// 專案、來源與目標分支、標題、描述；描述放不下時寫明只顯示多少
+pub(crate) fn create_mr(
+    agent: &str,
+    path: &str,
+    branch: &str,
+    target: Option<&str>,
+    title: &str,
+    description: &str,
+) -> String {
+    let head = format!(
+        "{agent} wants to open a merge request in {} from {branch} to {}: {title}",
+        one_line(path, 255),
+        target.unwrap_or("the default branch"),
+    );
+    with_body(&format!("{head}; description"), description)
+}
+
+/// `action`：`approve`、`unapprove`
+pub(crate) fn review(action: &str, path: &str, iid: u64, sha: &str) -> String {
+    format!("{action} MR {path}!{iid} ({sha})")
+}
+
+pub(crate) fn read_mr(agent: &str, path: &str, iid: u64, task: i64) -> String {
+    format!(
+        "{agent} wants to read merge request {}!{iid} outside the gitlab scope (for task {task}); its content is untrusted",
+        one_line(path, 255)
+    )
+}
+
+pub(crate) fn forward(agent: &str, port: u16, env: &str, reason: &str) -> String {
+    format!(
+        "{agent} asks to forward port {port} of the {env} environment to the host's 127.0.0.1:{port} PERMANENTLY \
+         (pages served there run in your browser, outside the egress allowlist); reason: {reason}"
+    )
+}
+
+/// `global`：加到全域清單，不只這個環境
+pub(crate) fn package(agent: &str, ecosystem: &str, name: &str, env: &str, global: bool, reason: &str) -> String {
+    let scope = if global {
+        format!("the GLOBAL list (every environment that inherits it, {env} included)")
+    } else {
+        format!("the {env} environment")
+    };
+    format!(
+        "{agent} asks to allow the {ecosystem} package {} in {scope}; reason: {reason}",
+        one_line(name, 214)
+    )
+}
+
+pub(crate) fn ask(agent: &str, question: &str) -> String {
+    format!("{agent} asks: {question}")
+}
+
+/// 內容在 WebUI 審查：摘要只有第一行
+pub(crate) fn reply(agent: &str, item: &str, body: &str) -> String {
+    let first = body.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+    format!(
+        "{agent} proposes a reply on {item} ({} bytes; review and edit it in the WebUI): {}",
+        body.len(),
+        one_line(first, 300)
+    )
+}
+
+/// push 要核准的原因：依序放在摘要前面，每個以 `; ` 結尾
+pub(crate) enum PushNote<'a> {
+    Initial,
+    Large {
+        mb: u64,
+    },
+    OthersMr {
+        path: &'a str,
+        iid: u64,
+        author: &'a str,
+    },
+    ExistingBranch {
+        branch: &'a str,
+    },
+    Force {
+        old: &'a str,
+    },
+    /// `list`：掃不到秘密的 commit 與原因
+    NotScanned {
+        count: u64,
+        list: String,
+    },
+}
+
+impl PushNote<'_> {
+    fn text(&self) -> String {
+        match self {
+            Self::Initial => "FIRST PUSH to an empty project (the branch becomes the default branch)".into(),
+            Self::Large { mb } => {
+                format!("LARGE: more than 50 commits or 50 MB (about {mb} MB of new objects)")
+            }
+            Self::OthersMr { path, iid, author } => format!(
+                "OTHER'S MR: pushes to the source branch of {}!{iid} opened by @{author}",
+                one_line(path, 200)
+            ),
+            Self::ExistingBranch { branch } => {
+                format!("EXISTING BRANCH: {branch} was not created by uran (fast-forward only)")
+            }
+            Self::Force { old } => {
+                format!("FORCE PUSH: replaces {old} (commits after it on the branch are lost)")
+            }
+            Self::NotScanned { count, list } => {
+                format!("NOT FULLY SCANNED: the text of {count} commit(s) cannot be checked for secrets: {list}")
+            }
+        }
+    }
+}
+
+pub(crate) fn push_notes(notes: &[PushNote]) -> String {
+    notes.iter().map(|n| format!("{}; ", n.text())).collect()
+}
+
+pub(crate) fn push(branch: &str, head: &str, project: &str, commits: Option<u64>) -> String {
+    format!(
+        "push {branch} ({head}) to {}: {} commits",
+        one_line(project, 200),
+        commits.map_or("?".into(), |n| n.to_string())
+    )
+}
+
+/// bot 自己觸發的任務鏈超過上限
+pub(crate) fn chain(item: &str, depth: i64, max: i64) -> String {
+    format!("continue the agent chain on {item} (depth {depth} > {max}: triggered by the bot itself)")
+}
+
+/// 大 MR 的核准同時超過任務鏈的上限 (接在 [`crate::notices::large_mr_approval`] 後面)
+pub(crate) fn also_chain(depth: i64, max: i64) -> String {
+    format!("; also agent chain depth {depth} > {max} (triggered by the bot itself)")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 放得下時和送出的完全相同 (含連續的空行與行尾空白)；差一個字元就寫明只顯示多少
+    #[test]
+    fn bodies_are_shown_exactly_or_marked() {
+        let head = "main wants to comment on g/p!3";
+        let body = "a  \n\n\n    b\t\n";
+        assert_eq!(comment("main", "g/p!3", "", body), format!("{head}: {body}"));
+        let room = MAX_SUMMARY - head.len() - 80;
+        let fits = "字".repeat(room);
+        assert_eq!(comment("main", "g/p!3", "", &fits), format!("{head}: {fits}"));
+        let long = comment("main", "g/p!3", "", &format!("{fits}尾"));
+        assert_eq!(
+            long,
+            format!("{head} (ONLY the first {room} of {} characters): {fits}", room + 1)
+        );
+        assert!(long.chars().count() <= MAX_SUMMARY);
+    }
+
+    /// WebUI 解析的樣本就是這裡產生的文字；改了格式時以 `URAN_UPDATE_FIXTURES=1` 重新產生，再改前端的解析
+    #[test]
+    fn fixtures_match_the_web_parser() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let (mr, issue) = ("group/app!42", "group/sub/app#7");
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let ci = |n: usize| -> Vec<String> {
+            let mut f = s(&[".gitlab-ci.yml", ".gitlab/build.yml", "other.gitlab-ci.yml"]);
+            f.extend((0..n).map(|i| format!("ci/{i}-{}.gitlab-ci.yml", "x".repeat(40))));
+            f
+        };
+        let related = |n: usize, untrusted: bool| crate::commands::daemon::related_sample(n, untrusted);
+        let rows: Vec<(&str, &str, String)> = vec![
+            (
+                "claim",
+                "main",
+                claim("main", 12, "修正登入 (急)", "it is not assigned to it"),
+            ),
+            (
+                "claim",
+                "main",
+                claim("main", 12, "x): it is assigned", "the task is untrusted"),
+            ),
+            ("transfer", "main", transfer("main", 12, "修正登入", "reviewer")),
+            (
+                "gitlab clone",
+                "main",
+                clone_repo("main", "group/app", "gitlab/group/app"),
+            ),
+            (
+                "gitlab comment",
+                "main",
+                comment("main", mr, "", "**結論**：可以合併\n\n- 測試通過\n- 沒有風險"),
+            ),
+            (
+                "gitlab comment",
+                "main",
+                comment("main", mr, " at src/a.rs:12 (old)", "這行會溢位；reason: 沒有檢查"),
+            ),
+            (
+                "gitlab comment",
+                "main",
+                comment("main", mr, " at \"src/a.rs:1: ok\":12", "真的留言\n\t縮排"),
+            ),
+            ("comment", "main", comment("main", issue, "", "已修正")),
+            ("comment", "main", comment("main", issue, "", &"長".repeat(3000))),
+            (
+                "gitlab comment",
+                "main",
+                request_changes("main", mr, "**要求修改**\n\n請補測試"),
+            ),
+            ("gitlab comment", "main", reviewed("main", mr, "看過了")),
+            ("gitlab comment", "main", resolve_thread("main", true, "0af3", mr)),
+            ("gitlab comment", "main", resolve_thread("main", false, "0af3", mr)),
+            (
+                "gitlab issue_update",
+                "main",
+                update(
+                    "main",
+                    issue,
+                    &serde_json::json!({"project_id": 7, "iid": 7, "add_labels": ["bug"], "remove_labels": [], "state": "close"}),
+                ),
+            ),
+            (
+                "gitlab mr_update",
+                "main",
+                reviewers("main", "group/app", 42, &s(&["alice", "bob"]), &[]),
+            ),
+            (
+                "gitlab create_mr",
+                "main",
+                create_mr(
+                    "main",
+                    "group/app",
+                    "uran/fix",
+                    Some("main"),
+                    "修正登入",
+                    "## 原因\n\n逾時沒有重試",
+                ),
+            ),
+            (
+                "gitlab create_mr",
+                "main",
+                create_mr("main", "group/app", "uran/fix", None, "修正登入", &"長".repeat(3000)),
+            ),
+            (
+                "gitlab create_mr",
+                "main",
+                create_mr("main", "group/app", "uran/fix", None, "a; description: 假的", "真的"),
+            ),
+            ("review approve", "main", review("approve", "group/app", 42, sha)),
+            ("review unapprove", "main", review("unapprove", "group/app", 42, sha)),
+            ("read mr", "main", read_mr("main", "other/app", 9, 12)),
+            ("forward", "main", forward("main", 5173, "web", "看畫面")),
+            (
+                "package",
+                "main",
+                package("main", "npm", "@scope/pkg", "web", false, "需要; reason: 測試"),
+            ),
+            (
+                "package",
+                "main",
+                package("main", "pypi", "requests", "web", true, "呼叫 API"),
+            ),
+            ("ask", "main", ask("main", "要刪掉舊的 API 嗎？\n1. 刪掉\n2. 保留")),
+            ("reply", "main", reply("main", mr, "\n第一行\n第二行")),
+            (
+                "push ci",
+                "main",
+                crate::commands::daemon::ci_push_summary(
+                    MAX_SUMMARY,
+                    "uran/fix",
+                    sha,
+                    "group/app",
+                    Some(3),
+                    &ci(0),
+                    &[],
+                    Some("compared with the merge base with the default branch, 0123456789ab"),
+                ),
+            ),
+            (
+                "push ci",
+                "main",
+                crate::commands::daemon::ci_push_summary(
+                    400,
+                    "uran/fix",
+                    sha,
+                    "group/app",
+                    Some(1),
+                    &ci(30),
+                    &[],
+                    None,
+                ),
+            ),
+            (
+                "push ci",
+                "main",
+                push_notes(&[
+                    PushNote::Large { mb: 120 },
+                    PushNote::OthersMr {
+                        path: "group/app",
+                        iid: 42,
+                        author: "alice",
+                    },
+                    PushNote::Force { old: sha },
+                ]) + &push("fix", sha, "group/app", Some(3)),
+            ),
+            (
+                "push ci",
+                "main",
+                push_notes(&[PushNote::Initial, PushNote::ExistingBranch { branch: "fix" }])
+                    + &push("fix", sha, "group/app", None),
+            ),
+            (
+                "push ci",
+                "main",
+                push_notes(&[
+                    PushNote::Force { old: sha },
+                    PushNote::NotScanned {
+                        count: 3,
+                        list: "0123456789ab (not UTF-8), ba9876543210 (unreadable header), … and 1 more".into(),
+                    },
+                ]) + &push("fix", sha, "group/app", Some(3)),
+            ),
+            ("related mrs", "main", related(1, false)),
+            ("related mrs", "main", related(3, true)),
+            (
+                "review large MR",
+                "uran",
+                crate::notices::large_mr_approval("group/app", 42, "350", 200, sha),
+            ),
+            (
+                "review large MR",
+                "uran",
+                crate::notices::large_mr_approval("group/app", 42, "1000+", 200, sha) + &also_chain(4, 3),
+            ),
+            ("continue agent chain", "uran", chain(issue, 4, 3)),
+        ];
+        let rows: Vec<serde_json::Value> = rows
+            .into_iter()
+            .map(|(action, agent, summary)| serde_json::json!({"action": action, "agent": agent, "summary": summary}))
+            .collect();
+        let text = serde_json::to_string_pretty(&rows).unwrap() + "\n";
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../moons/titania/web/tests/fixtures/approvals.json");
+        if std::env::var_os("URAN_UPDATE_FIXTURES").is_some() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &text).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+}

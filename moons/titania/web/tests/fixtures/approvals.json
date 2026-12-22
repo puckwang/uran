@@ -1,0 +1,182 @@
+[
+  {
+    "action": "claim",
+    "agent": "main",
+    "summary": "main wants to take task 12 (修正登入 (急)): it is not assigned to it"
+  },
+  {
+    "action": "claim",
+    "agent": "main",
+    "summary": "main wants to take task 12 (x): it is assigned): the task is untrusted"
+  },
+  {
+    "action": "transfer",
+    "agent": "main",
+    "summary": "main wants to hand task 12 (修正登入) to reviewer, which has no running session and may not claim it directly"
+  },
+  {
+    "action": "gitlab clone",
+    "agent": "main",
+    "summary": "main wants to clone group/app to gitlab/group/app"
+  },
+  {
+    "action": "gitlab comment",
+    "agent": "main",
+    "summary": "main wants to comment on group/app!42: **結論**：可以合併\n\n- 測試通過\n- 沒有風險"
+  },
+  {
+    "action": "gitlab comment",
+    "agent": "main",
+    "summary": "main wants to comment on group/app!42 at src/a.rs:12 (old): 這行會溢位；reason: 沒有檢查"
+  },
+  {
+    "action": "gitlab comment",
+    "agent": "main",
+    "summary": "main wants to comment on group/app!42 at \"src/a.rs:1: ok\":12: 真的留言\n\t縮排"
+  },
+  {
+    "action": "comment",
+    "agent": "main",
+    "summary": "main wants to comment on group/sub/app#7: 已修正"
+  },
+  {
+    "action": "comment",
+    "agent": "main",
+    "summary": "main wants to comment on group/sub/app#7 (ONLY the first 1880 of 3000 characters): 長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長"
+  },
+  {
+    "action": "gitlab comment",
+    "agent": "main",
+    "summary": "main wants to request changes on group/app!42: **要求修改**\n\n請補測試"
+  },
+  {
+    "action": "gitlab comment",
+    "agent": "main",
+    "summary": "main wants to mark group/app!42 as reviewed: 看過了"
+  },
+  {
+    "action": "gitlab comment",
+    "agent": "main",
+    "summary": "main wants to resolve the thread 0af3 on group/app!42"
+  },
+  {
+    "action": "gitlab comment",
+    "agent": "main",
+    "summary": "main wants to reopen the thread 0af3 on group/app!42"
+  },
+  {
+    "action": "gitlab issue_update",
+    "agent": "main",
+    "summary": "main wants to update group/sub/app#7: {\"add_labels\":[\"bug\"],\"iid\":7,\"project_id\":7,\"remove_labels\":[],\"state\":\"close\"}"
+  },
+  {
+    "action": "gitlab mr_update",
+    "agent": "main",
+    "summary": "main wants to change the reviewers of group/app!42: add alice, bob; remove "
+  },
+  {
+    "action": "gitlab create_mr",
+    "agent": "main",
+    "summary": "main wants to open a merge request in group/app from uran/fix to main: 修正登入; description: ## 原因\n\n逾時沒有重試"
+  },
+  {
+    "action": "gitlab create_mr",
+    "agent": "main",
+    "summary": "main wants to open a merge request in group/app from uran/fix to the default branch: 修正登入; description (ONLY the first 1818 of 3000 characters): 長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長"
+  },
+  {
+    "action": "gitlab create_mr",
+    "agent": "main",
+    "summary": "main wants to open a merge request in group/app from uran/fix to the default branch: a; description: 假的; description: 真的"
+  },
+  {
+    "action": "review approve",
+    "agent": "main",
+    "summary": "approve MR group/app!42 (0123456789abcdef0123456789abcdef01234567)"
+  },
+  {
+    "action": "review unapprove",
+    "agent": "main",
+    "summary": "unapprove MR group/app!42 (0123456789abcdef0123456789abcdef01234567)"
+  },
+  {
+    "action": "read mr",
+    "agent": "main",
+    "summary": "main wants to read merge request other/app!9 outside the gitlab scope (for task 12); its content is untrusted"
+  },
+  {
+    "action": "forward",
+    "agent": "main",
+    "summary": "main asks to forward port 5173 of the web environment to the host's 127.0.0.1:5173 PERMANENTLY (pages served there run in your browser, outside the egress allowlist); reason: 看畫面"
+  },
+  {
+    "action": "package",
+    "agent": "main",
+    "summary": "main asks to allow the npm package @scope/pkg in the web environment; reason: 需要; reason: 測試"
+  },
+  {
+    "action": "package",
+    "agent": "main",
+    "summary": "main asks to allow the pypi package requests in the GLOBAL list (every environment that inherits it, web included); reason: 呼叫 API"
+  },
+  {
+    "action": "ask",
+    "agent": "main",
+    "summary": "main asks: 要刪掉舊的 API 嗎？\n1. 刪掉\n2. 保留"
+  },
+  {
+    "action": "reply",
+    "agent": "main",
+    "summary": "main proposes a reply on group/app!42 (20 bytes; review and edit it in the WebUI): 第一行"
+  },
+  {
+    "action": "push ci",
+    "agent": "main",
+    "summary": "push uran/fix (0123456789abcdef0123456789abcdef01234567) to group/app: 3 commits, changes 3 CI files (compared with the merge base with the default branch, 0123456789ab); CI config: \".gitlab-ci.yml\"; other: \".gitlab/build.yml\", \"other.gitlab-ci.yml\""
+  },
+  {
+    "action": "push ci",
+    "agent": "main",
+    "summary": "push uran/fix (0123456789abcdef0123456789abcdef01234567) to group/app: 1 commit, changes 33 CI files; CI config: \".gitlab-ci.yml\"; other: \".gitlab/build.yml\", \"other.gitlab-ci.yml\", \"ci/0-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.gitlab-ci.yml\", \"ci/1-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.gitlab-ci.yml\", \"ci/2-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.gitlab-ci.yml\"; … and 27 more"
+  },
+  {
+    "action": "push ci",
+    "agent": "main",
+    "summary": "LARGE: more than 50 commits or 50 MB (about 120 MB of new objects); OTHER'S MR: pushes to the source branch of group/app!42 opened by @alice; FORCE PUSH: replaces 0123456789abcdef0123456789abcdef01234567 (commits after it on the branch are lost); push fix (0123456789abcdef0123456789abcdef01234567) to group/app: 3 commits"
+  },
+  {
+    "action": "push ci",
+    "agent": "main",
+    "summary": "FIRST PUSH to an empty project (the branch becomes the default branch); EXISTING BRANCH: fix was not created by uran (fast-forward only); push fix (0123456789abcdef0123456789abcdef01234567) to group/app: ? commits"
+  },
+  {
+    "action": "push ci",
+    "agent": "main",
+    "summary": "FORCE PUSH: replaces 0123456789abcdef0123456789abcdef01234567 (commits after it on the branch are lost); NOT FULLY SCANNED: the text of 3 commit(s) cannot be checked for secrets: 0123456789ab (not UTF-8), ba9876543210 (unreadable header), … and 1 more; push fix (0123456789abcdef0123456789abcdef01234567) to group/app: 3 commits"
+  },
+  {
+    "action": "related mrs",
+    "agent": "main",
+    "summary": "take over 1 related MR for task 12 (group/app!42): group/lib!1 \"相關 \\\"0\\\"; reason: 假的\"; reason: 同一個功能"
+  },
+  {
+    "action": "related mrs",
+    "agent": "main",
+    "summary": "take over 3 related MRs for task 12 (group/app!42): group/lib!1 \"相關 \\\"0\\\"; reason: 假的\"; group/lib!2 \"相關 \\\"1\\\"; reason: 假的\" (author not trusted); group/lib!3 \"相關 \\\"2\\\"; reason: 假的\" (350 files (over max_changed_files)); reason: 同一個功能"
+  },
+  {
+    "action": "review large MR",
+    "agent": "uran",
+    "summary": "review large MR group/app!42 (350 files > 200, HEAD 0123456789ab)"
+  },
+  {
+    "action": "review large MR",
+    "agent": "uran",
+    "summary": "review large MR group/app!42 (1000+ files > 200, HEAD 0123456789ab); also agent chain depth 4 > 3 (triggered by the bot itself)"
+  },
+  {
+    "action": "continue agent chain",
+    "agent": "uran",
+    "summary": "continue the agent chain on group/sub/app#7 (depth 4 > 3: triggered by the bot itself)"
+  }
+]

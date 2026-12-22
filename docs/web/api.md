@@ -59,6 +59,7 @@
 | | 回覆 (`reply`) 的核准可帶 `{text, confirm}`：編輯後的內容，body 上限 192 KiB；`confirm` 選用，見[內容像金鑰](gitlab.md#內容像金鑰)；其他核准與拒絕的 body 只能是 `{}` |
 | `GET /api/approvals/{id}/reply` | Agent 提出的回覆：`{id, task_id, agent, kind, project, iid, body, sha256, status, edited}` |
 | | `body` 是 markdown 原文，遮蔽秘密；不是回覆的核准回錯誤 |
+| `GET /api/approvals/{id}/text` | 核准的完整摘要與要送出的全文：`{id, status, summary, text}`，遮蔽秘密；沒有全文時 `text` 為 `null` |
 | `GET /api/tasks/{id}/drafts` | MR 任務上 bot 的 draft note：`{total, drafts: [{id, note, truncated, path, line, reply, task_id, task_ended}]}`，最多 20 則 |
 | | `task_id`：建立這則 draft 的任務 (core 的任務事件)，不知道時 `null`；`task_ended`：那個任務已取消或失敗 |
 | `POST /api/tasks/{id}/drafts/publish` | 送出 bot 在這個 MR 上、清單上看過的 draft note：body `{draft_ids}` (1 到 20 個，不重複)，結果 `{published, total, failed?}`：中途失敗時 `failed` 為原因，`published` 為已送出的數量 |

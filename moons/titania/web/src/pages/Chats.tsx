@@ -74,6 +74,7 @@ import { wakesOf } from "../lib/schedules";
 import { APPROVAL_QUERY, go, href, SIDE_APPROVALS } from "../lib/router";
 import { Approvals } from "./Approvals";
 import { actionIcon, actionLabel, chatApprovals, paneApprovals } from "../lib/approvals";
+import { approvalLine } from "../lib/approvalText";
 import { setRootVar } from "../lib/rootVars";
 import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
@@ -846,7 +847,7 @@ function ChatApprovalBar({ chat, side, beside }: { chat: ChatView; side: boolean
             <Icon name={actionIcon(a.action, a.summary)} size={14} />
             <span className="ch-appr-act">{clean(actionLabel(a.action))}</span>
             <span className="ch-appr-sum" title={clean(a.summary)}>
-              <Txt value={a.summary} />
+              <Txt value={approvalLine(a)} />
             </span>
           </li>
         ))}
@@ -891,6 +892,7 @@ function Wakes({ chat }: { chat: string }) {
 function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onUnqueue, onReopen }: { chat: ChatView; side: boolean; beside?: ChatView; busy: boolean; reopening: boolean; onSend: (text: string) => Promise<boolean>; onUnqueue: (id: number) => void; onReopen: () => void }) {
   const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
+  const [failed, setFailed] = useState(0);
   const [busy, setBusy] = useState(false);
   const ok = canType(chat.state);
   const queued = chat.queued ?? [];
@@ -903,7 +905,10 @@ function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onUnqueu
     setBusy(true);
     // 先清空，等待期間可以接著打下一句；失敗時還原 (換到別的對話後才失敗也還原)
     const restore = takeChatDraft(chat.id);
-    if (!(await onSend(say))) restore();
+    if (!(await onSend(say))) {
+      restore();
+      setFailed((n) => n + 1);
+    }
     setBusy(false);
   };
   // 剛取消封存：按鈕換成輸入框，焦點跟著移過去
@@ -958,6 +963,7 @@ function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onUnqueu
         disabled={!ok}
         busy={busy}
         error={err}
+        failed={failed}
         autoFocus={reopened}
         tools={
           <>

@@ -1360,8 +1360,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 121 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 121, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 122 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 122, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -3310,6 +3310,8 @@ async fn drafts_and_reply_review_are_strict() {
             "tasks.draft_publish" => json!({"published": 2, "total": 2}),
             "approvals.reply" => json!({"id": 4, "task_id": 3, "agent": "main", "kind": "issue", "project": "g/p",
                 "iid": 5, "body": "# hi", "sha256": "a".repeat(64), "status": "pending", "edited": false}),
+            "approvals.text" if req["args"]["id"] == 9 => json!({"id": 9, "status": "pending", "summary": "s", "text": null, "x": 1}),
+            "approvals.text" => json!({"id": 4, "status": "pending", "summary": "s", "text": "a\n\nb"}),
             "approvals.decide" => json!({}),
             _ => json!({}),
         };
@@ -3339,6 +3341,16 @@ async fn drafts_and_reply_review_are_strict() {
     let r = send(h.addr, "GET", "/api/approvals/4/reply", &l.get(), "").await;
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(h.core.last()["op"], "approvals.reply");
+    let r = send(h.addr, "GET", "/api/approvals/4/text", &l.get(), "").await;
+    assert_eq!(
+        (r.status, r.json()["text"].clone()),
+        (200, json!("a\n\nb")),
+        "{}",
+        r.body
+    );
+    assert_eq!(h.core.last()["op"], "approvals.text");
+    let r = send(h.addr, "GET", "/api/approvals/9/text", &l.get(), "").await;
+    assert_eq!(r.status, 502, "unknown fields from core: {}", r.body);
     for (path, body, op, args) in [
         (
             "/api/tasks/3/drafts/publish",

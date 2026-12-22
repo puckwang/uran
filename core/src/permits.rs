@@ -80,7 +80,9 @@ pub fn entry_approves(a: &crate::agents::AgentEntry) -> Vec<String> {
 pub fn parent_may_approve(names: &[String], a: &crate::tasks::Approval) -> bool {
     use crate::commands::daemon::{CLAIM_ACTION, FORWARD_ACTION, TRANSFER_ACTION};
     names.iter().any(|n| match n.as_str() {
-        "comment" | "create_mr" | "issue_update" | "mr_update" | "clone" => a.action == format!("gitlab {n}"),
+        // 放不進摘要的留言：主對話只看得到開頭，留給你
+        "comment" => a.action == "gitlab comment" && !a.partial,
+        "create_mr" | "issue_update" | "mr_update" | "clone" => a.action == format!("gitlab {n}"),
         "push" => a.action == "push ci" && !a.detail.contains(' ') && a.reasons.as_deref() == Some("ci"),
         "claim" => a.action == CLAIM_ACTION,
         "transfer" => a.action == TRANSFER_ACTION,

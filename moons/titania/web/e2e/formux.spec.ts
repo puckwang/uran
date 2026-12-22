@@ -122,6 +122,7 @@ test("核准：排序下拉；核准後的訊息連到稽核", async ({ page }) 
   // 核准低風險的一張：訊息含編號與稽核連結
   const card = page.locator(".ap-card.ap-low").first();
   await card.getByRole("button", { name: "核准" }).click();
+  await page.getByRole("dialog", { name: "看全文後核准" }).getByRole("button", { name: "核准", exact: true }).click();
   const toast = page.getByRole("status").filter({ hasText: /已核准 #\d+/ });
   await expect(toast).toBeVisible();
   const link = toast.getByRole("link", { name: "在稽核查看" });

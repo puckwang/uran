@@ -74,6 +74,16 @@ export interface ApprovalView {
   expires: string;
   /** 核准者：`user`、`auto` (權限模式)、`agent:<名稱>` (主對話) */
   decided_by?: string;
+  /** 摘要沒有列出全部：核准前先看全文 (`/api/approvals/<id>/text`) */
+  partial?: boolean;
+}
+
+/** 核准的完整摘要，與核准後要送出的全文 (留言、MR 描述；其他為 null) */
+export interface ApprovalFull {
+  id: number;
+  status: string;
+  summary: string;
+  text: string | null;
 }
 
 /** 通知：權限模式 notify 的動作 (`action`) 與規則 (`rule`)、主對話的核准 (`parent`)、暫時允許 (`grant`) */

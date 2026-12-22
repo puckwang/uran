@@ -44,7 +44,7 @@ test("核准：鍵盤處理後焦點在下一筆的標題，最後一筆處理�
   await page.request.get("/__e2e/approvals?many=3");
   await login(page);
   await page.goto("/#/approvals?kind=package");
-  const card = (n: number) => page.locator(".ap-card").filter({ hasText: `pkg-${n} ` });
+  const card = (n: number) => page.locator(".ap-card").filter({ hasText: `npm 套件 pkg-${n}` });
   await card(0).getByRole("button", { name: "核准", exact: true }).focus();
   await page.keyboard.press("Enter");
   await expect(card(0)).toHaveCount(0);

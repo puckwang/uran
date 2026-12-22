@@ -1139,6 +1139,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             super::web_review::draft_delete(ctx, &store()?, &*super::web_review::link()?, mask, actor, a)
         }
         Op::ApprovalsReply(a) => super::web_review::reply_view(&store()?, mask, a.id),
+        Op::ApprovalsText(a) => super::web_review::full_text(&store()?, mask, a.id),
         Op::ApprovalsList(a) => {
             let s = store()?;
             s.expire().map_err(internal)?;
@@ -1935,11 +1936,13 @@ pub(super) fn approval_view(a: &Approval, mask: &Masker) -> ApprovalView {
         action: mask.field(&a.action),
         agent: mask.field(&a.agent),
         task_id: a.task_id as u64,
-        summary: mask.field(&a.summary),
+        // 保留 tab (留言裡的程式碼縮排)；長度以 MAX_SUMMARY 為限
+        summary: mask.editable(&a.summary),
         status: mask.field(&a.status),
         created: a.created.clone(),
         expires: a.expires.clone(),
         decided_by: a.decided_by.clone(),
+        partial: a.partial,
     }
 }
 
@@ -1961,6 +1964,7 @@ fn approval_list(list: &[Approval], mask: &Masker, limit: usize) -> Vec<Approval
         let total = full.summary.chars().count();
         if total > SHORT_SUMMARY {
             let head: String = full.summary.chars().take(SHORT_SUMMARY).collect();
+            short.partial = true;
             short.summary =
                 format!("ONLY the first {SHORT_SUMMARY} of {total} characters (all: uran approval list): {head}");
         }

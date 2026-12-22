@@ -25,6 +25,7 @@
         - `ssh.rs`：SSH 金鑰的設定與檢查 (目的地、host key、私鑰格式)
         - `tasks.rs`：Task List 與核准 (SQLite)；`schedules.rs`：排程的資料表與規則；`engine.rs`：容器引擎偵測與 compose 指令；`lock.rs`：全域鎖；`audit.rs`：主機端稽核；`time.rs`
         - `sanitize.rs`：代 agent 發出 GitLab 留言前的清洗 (秘密比對、quick actions、圖片與 HTML、mention 白名單)
+        - `approval_text.rs`：核准摘要的格式 (WebUI 的 `lib/approvalText.ts` 依它拆欄位，樣本共用 `tests/fixtures/approvals.json`；改格式時兩邊一起改)
         - `notices.rs`：bot 在 GitLab 上的固定通知 (只含數字；之後要改語言只改這裡)
         - `migrations/`：`settings.toml` 與 `tasks.db` (`tasks/`) 的遷移，每個一個 `yyyymmddNN_<名稱>.rs`
     - `tests/`：整合測試 (實際執行 binary；`protocol.rs` 跨程序協定；`e2e/` 端到端腳本與 CI 專用的假 GitLab image)

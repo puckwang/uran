@@ -232,6 +232,8 @@ pub struct Approval {
     pub decided_by: Option<String>,
     /// push 要核准的原因 (以空白分隔)；其他核准為 None
     pub reasons: Option<String>,
+    /// 摘要沒有列出要送出的全文 (以 [`Store::approval_body`] 看)
+    pub partial: bool,
 }
 
 /// WebUI 的通知 ([`Store::notice_add`])
@@ -2163,7 +2165,7 @@ impl Store {
 
     /// agent 請求核准；同樣的請求 (任務、agent、操作、內容 hash) 已在等待或已核准時回傳既有的 id。
     /// 每個 agent 最多 [`MAX_PENDING_PER_AGENT`] 筆等待中的 (各自計算；uran 自己的不限)，超過時拒絕；
-    /// agent 的請求一律經 [`Store::request_approval_within`] (依 Agent 的設定)。
+    /// agent 的請求一律經 [`Store::request_approval_of`] (依 Agent 的設定)。
     /// 提問 (`ask`) 只沿用等待中的：已回答的再問一次是新的提問 (已核准的提問不過期，不可永遠沿用舊的同意)。
     pub fn request_approval(
         &self,
@@ -2174,12 +2176,13 @@ impl Store {
         summary: &str,
         detail: &str,
     ) -> Result<i64> {
-        self.request_approval_within(task_id, agent, action, hash, summary, detail, MAX_PENDING_PER_AGENT)
+        self.request_approval_of(task_id, agent, action, hash, summary, detail, "", MAX_PENDING_PER_AGENT)
     }
 
-    /// 同 [`Store::request_approval`]，等待中的上限為 `max` (`agents.<名稱>.pending_approvals`)
+    /// 同 [`Store::request_approval`]，另記下核准後要送出的全文 `body` (和摘要在同一個 statement 寫入)；
+    /// 等待中的上限為 `max` (`agents.<名稱>.pending_approvals`)
     #[allow(clippy::too_many_arguments)]
-    pub fn request_approval_within(
+    pub fn request_approval_of(
         &self,
         task_id: i64,
         agent: &str,
@@ -2187,6 +2190,7 @@ impl Store {
         hash: &str,
         summary: &str,
         detail: &str,
+        body: &str,
         max: i64,
     ) -> Result<i64> {
         self.expire()?;
@@ -2213,8 +2217,8 @@ impl Store {
         let added = self
             .conn
             .execute(
-                "INSERT INTO approvals (task_id, agent, action, payload_hash, summary, detail, status, created_ms, expires_ms)
-                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8
+                "INSERT INTO approvals (task_id, agent, action, payload_hash, summary, detail, status, created_ms, expires_ms, body)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8, ?10
                  WHERE ?2 = 'uran' OR (SELECT COUNT(*) FROM approvals WHERE agent = ?2 AND status = 'pending') < ?9",
                 params![
                     task_id,
@@ -2225,7 +2229,8 @@ impl Store {
                     detail,
                     now,
                     now + APPROVAL_TTL_MS,
-                    max
+                    max,
+                    body
                 ],
             )
             .map_err(|e| self.db(e))?;
@@ -2238,6 +2243,17 @@ impl Store {
         let id = self.conn.last_insert_rowid();
         self.event(task_id, agent, &format!("approval_requested {id} {action}"))?;
         Ok(id)
+    }
+
+    /// 核准後要送出的全文；沒有記下 (不是留言或開 MR、舊的核准) 時為 `None`
+    pub fn approval_body(&self, id: i64) -> Result<Option<String>> {
+        self.conn
+            .query_row("SELECT body FROM approvals WHERE id = ?1", [id], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()
+            .map(|b| b.filter(|b| !b.is_empty()))
+            .map_err(|e| self.db(e))
     }
 
     /// agent 等待中的某個動作的核准數，不含內容 hash 相同的 (同樣的請求會沿用既有的 id)
@@ -2257,7 +2273,8 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "SELECT id, task_id, agent, action, summary, detail, status, created_ms, expires_ms, decided_by, reasons FROM approvals {filter} ORDER BY id"
+                "SELECT id, task_id, agent, action, summary, detail, status, created_ms, expires_ms, decided_by, reasons, \
+                 body != '' AND substr(summary, -length(body)) != body FROM approvals {filter} ORDER BY id"
             ))
             .map_err(|e| self.db(e))?;
         let rows = stmt
@@ -2274,6 +2291,7 @@ impl Store {
                     expires: time::rfc3339(r.get(8)?),
                     decided_by: r.get(9)?,
                     reasons: r.get(10)?,
+                    partial: r.get(11)?,
                 })
             })
             .map_err(|e| self.db(e))?;

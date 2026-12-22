@@ -75,6 +75,7 @@ import {
   type UpdatedWithin,
 } from "../lib/gitlab";
 import { actionLabel } from "../lib/approvals";
+import { approvalLine } from "../lib/approvalText";
 import { maybeApplied } from "../lib/coreText";
 import { sendText } from "../lib/keyWarning";
 import { GitLabMarkdown, type GitLabContext } from "../lib/markdown";
@@ -1511,7 +1512,7 @@ function UranSection({ r, rev }: { r: ItemRef; rev: number }) {
       <ul className="gl-rows">
         {d.approvals.map((a) => (
           <li key={a.id}>
-            <a href={href({ page: "approvals", filter: { ...APPROVAL_QUERY, q: `#${a.id}` } })}>#{a.id}</a> {clean(actionLabel(a.action))} <span className="dim">{clean(a.summary)}</span>
+            <a href={href({ page: "approvals", filter: { ...APPROVAL_QUERY, q: `#${a.id}` } })}>#{a.id}</a> {clean(actionLabel(a.action))} <span className="dim">{clean(approvalLine(a))}</span>
           </li>
         ))}
       </ul>

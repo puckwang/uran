@@ -342,14 +342,15 @@ test("核准：卡片 (核准後移到已處理、導覽的待核准數)", async
   await expect(card).toContainText("main · 任務 #12");
   await expect(card).toHaveClass(/ap-high/);
   await expect(card.locator(".ap-left")).toHaveText(/^剩餘 2[34] 小時$/);
-  // 防呆：高風險的核准先確認；取消不送出
-  await card.getByRole("button", { name: "核准" }).click();
-  const dlg = page.getByRole("dialog", { name: "核准高風險的操作" });
-  await expect(dlg).toContainText("確定核准「改 CI 的 push」");
-  await dlg.getByRole("button", { name: "取消" }).click();
+  // 拆不出欄位的核准先看全文；關閉不送出
+  await card.getByRole("button", { name: "看全文後核准" }).click();
+  const dlg = page.getByRole("dialog", { name: "看全文後核准" });
+  await expect(dlg).toContainText("會觸發 CI");
+  await expect(dlg).toContainText("allow_failure: true");
+  await page.keyboard.press("Escape");
   await expect(card).toBeVisible();
   await card.getByRole("button", { name: "核准" }).click();
-  await dlg.getByRole("button", { name: "確認核准" }).click();
+  await dlg.getByRole("button", { name: "核准", exact: true }).click();
   await expect(page.getByRole("status")).toContainText(/已核准 #\d+ 改 CI 的 push \(.+\)/);
   await expect(page.locator(".ap-list")).toContainText("沒有資料");
   await expect(page.locator(".nav-cnt")).toHaveCount(0);
@@ -1223,7 +1224,7 @@ test("核准與拒絕：送出中只有按下的按鈕轉圈，兩個都停用",
     action: "部署 staging",
     agent: "main",
     task_id: 12,
-    summary: "deploy",
+    summary: "main asks: 可以部署嗎？",
     status: "pending",
     created: new Date().toISOString(),
     expires: new Date(Date.now() + 3600_000).toISOString(),

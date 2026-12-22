@@ -110,7 +110,7 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
 | `ask` | `request_approval`：核准只代表同意，不執行任何操作 |
 | `comment` | `comment_on`，`gitlab.comment_any = ask` 時 |
 | | 綁定 agent、專案、iid 與清洗後的內容 |
-| | 摘要是整則留言，清洗後超過 1500 字元時拒絕 |
+| | 摘要是整則留言 (保留換行，`uran approval list` 仍是一筆一行)；放不下時寫明只顯示多少，全文用 `uran approval show <id>` |
 | `gitlab <操作>` | 權限為「詢問」的 GitLab 操作 (`push`、`comment`、`create_mr`、`issue_update`、`mr_update` 等)，綁定 agent、任務與參數；agent 帶 `approval_id` 重試 |
 | `auto untrusted` | 舊版 Auto 留下的不受信任任務核准 (已核准的仍可用來開始) |
 | `reply` | `propose_reply`：核准後 daemon 以 bot 身分發出，agent 不重試 |

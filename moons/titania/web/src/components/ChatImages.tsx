@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError } from "../api/client";
 import type { ChatImage } from "../api/types";
-import { cachedImage, imageSize, loadImage, skippedText } from "../lib/chatImages";
+import { cachedImage, dropImage, imageSize, loadImage, skippedText } from "../lib/chatImages";
 import { chatImagesAuto } from "../lib/prefs";
 import { Icon } from "./Icon";
 import { Dialog, Spinner } from "./ui";
@@ -69,7 +69,7 @@ function OneImage({ chat, seq, n, image }: { chat: string; seq: number; n: numbe
         onClick={() => (url === null ? void load() : setZoom(true))}
       >
         {url !== null ? (
-          <img src={url} alt="" decoding="async" onError={() => (setUrl(null), setError("瀏覽器無法顯示這張圖片"), setState("error"))} />
+          <img src={url} alt="" decoding="async" onError={() => (dropImage(chat, seq, n), setUrl(null), setError("瀏覽器無法顯示這張圖片"), setState("error"))} />
         ) : (
           <>
             {state === "loading" ? <Spinner size={14} /> : <Icon name="eye" size={14} />}

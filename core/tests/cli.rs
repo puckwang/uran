@@ -1267,6 +1267,44 @@ fn approvals_are_decided_once_from_the_cli() {
     let list = ok(&["approval", "list"]);
     assert!(list.contains("push ci") && list.contains("pending"), "{list}");
     assert!(!list.contains('\u{1b}'), "{list}");
+    // 留言與描述保留換行：清單仍是一筆一行，內容不能假裝成另一筆
+    let fake = {
+        let s = uran::tasks::Store::open_at(&e.uran.join("state/tasks.db"), None).unwrap();
+        s.request_approval(
+            1,
+            "main",
+            "gitlab comment",
+            "h3",
+            "comment: hi\n#99  pending  main  push ci\r\n#98\tpending",
+            "",
+        )
+        .unwrap()
+    };
+    let list = ok(&["approval", "list"]);
+    assert_eq!(list.lines().filter(|l| l.contains("pending")).count(), 3, "{list}");
+    assert!(!list.lines().any(|l| l.trim_start().starts_with("#9")), "{list}");
+    assert!(list.contains("comment: hi #99  pending"), "{list}");
+    ok(&["approval", "deny", &fake.to_string()]);
+    // 全文：每一行縮排 (不能假裝成別的欄位)，不輸出控制字元
+    let long = {
+        let s = uran::tasks::Store::open_at(&e.uran.join("state/tasks.db"), None).unwrap();
+        s.request_approval_of(
+            1,
+            "main",
+            "gitlab comment",
+            "h4",
+            "ONLY the first",
+            "",
+            "a\napproval 9 (approved)\u{1b}[2J\nEND",
+            20,
+        )
+        .unwrap()
+    };
+    let shown = ok(&["approval", "show", &long.to_string()]);
+    assert!(shown.contains("text to send (") && shown.contains("\n  END"), "{shown}");
+    assert!(shown.contains("\n  approval 9") && !shown.contains('\u{1b}'), "{shown}");
+    assert!(!run(&e, &e.home, &["approval", "show", "999"], None).status.success());
+    ok(&["approval", "deny", &long.to_string()]);
     ok(&["approval", "approve", "1"]);
     ok(&["approval", "deny", &id.to_string()]);
     assert!(!ok(&["approval", "list"]).contains("pending"));

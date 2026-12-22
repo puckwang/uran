@@ -658,8 +658,8 @@ pub fn on_approval(store: &Store, cfg: &Config, agent: &str, session: &str, ap: 
         c.agent,
         c.title,
         a.action,
-        // 整則附上 (上限 MAX_SUMMARY)：主對話依它決定，不能少一段
-        a.summary
+        // 整則附上 (上限 MAX_SUMMARY)：主對話依它決定，不能少一段；換行改成空白，內容不能假裝成另一則通知
+        crate::approval_text::one_line(&a.summary, crate::tasks::MAX_SUMMARY)
     );
     if let Err(e) = store.wake_add_shown(parent, &text, Some(&shown(&c.id, "approval"))) {
         dlog!("thread {}: {}", c.id, crate::sanitize::terminal_safe(&e.0));
@@ -755,7 +755,9 @@ pub fn approve(store: &Store, cfg: &Config, from: &Origin, a: Value) -> Result<V
         "parent",
         &format!(
             "{} approved approval {id} ({}): {} — runs in 30 s unless you cancel",
-            c.agent, ap.action, ap.summary
+            c.agent,
+            ap.action,
+            crate::approval_text::one_line(&ap.summary, crate::tasks::MAX_SUMMARY)
         ),
         Some(id),
     );

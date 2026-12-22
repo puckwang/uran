@@ -175,11 +175,20 @@ test("對話：送出 (按鈕或 Enter) 後離開輸入框，不跳通知", asyn
   await page.getByRole("button", { name: "送出", exact: true }).first().click();
   await expect(area).toHaveValue("");
   await expect(area).not.toBeFocused();
+  // 回合結束才能再送 (假伺服器在回合進行中回 409)
+  await expect(area).toHaveAttribute("placeholder", /^回覆 /);
   await area.fill("再來");
   await area.press("Enter");
   await expect(area).toHaveValue("");
   await expect(area).not.toBeFocused();
   await expect(page.locator("#toasts").getByRole("status")).toHaveCount(0);
+  await expect(area).toHaveAttribute("placeholder", /^回覆 /);
+  // 送出失敗：還原文字並回到輸入框
+  await page.route("**/api/chats/send", (r) => r.fulfill({ status: 503, contentType: "application/json", body: '{"error":"x"}' }));
+  await area.fill("沒送到");
+  await area.press("Enter");
+  await expect(area).toHaveValue("沒送到");
+  await expect(area).toBeFocused();
 });
 
 test("用量分析：可勾選多個 session，合計只算勾選的；沒有符合時可清除篩選", async ({ page }) => {

@@ -213,7 +213,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 標題中不允許的 mention、跨專案引用的符號與開頭的 `/指令` 換成全形，見 [`gitlab.comment_filters`](gitlab/configuration.md)
     - agent 不能 merge
     - push 的專案要仍在範圍內 (`push`、`mr_update` 也是)，不只任務的專案
-    - 核准的摘要列出專案、來源與目標分支、標題、描述；描述放不下時寫明只顯示多少
+    - 核准的摘要列出專案、來源與目標分支、標題、描述；描述放不下時寫明只顯示多少，核准前可看全文
     - 核准綁定專案：核准後把同名的分支推到別的專案時要重新核准
     - 權限：`create_mr`、`push`
 
@@ -228,7 +228,7 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - 含秘密的拒絕
     - `gitlab.mr.comment_draft` 開啟時，MR 上的留言存成 bot 的 draft note，由你在 WebUI 送出或刪除
     - 開關：`comment`
-    - 核准：`comment` 為詢問時每則；摘要列出 `檔案:行` 與整則內容，含前後綴超過 1500 字元的拒絕 (`request_changes`、公開的 `reviewed` 也是)
+    - 核准：`comment` 為詢問時每則；摘要列出 `檔案:行` 與整則內容；放不下時寫明只顯示多少，你核准前可看全文，內容和送出的完全相同 (`request_changes`、公開的 `reviewed` 也是)
 - `propose_reply`：提出回覆 (markdown，≤ 64 KiB)，你審查後才發出，agent 不能自己發出
     - 你可以先編輯；核准後 daemon 以核准的內容清洗、加前後綴，回在觸發的 thread
     - 一律直接發出，`gitlab.mr.comment_draft` 開啟也不是 draft
@@ -245,7 +245,7 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - 核准綁定行的位置，摘要列出 `檔案:行`
     - 開關：`comment` 與對應的 `review_mr`、`process_issue`
     - 核准：依 `gitlab.comment_any`，預設每則核准
-        - 含前後綴超過 1500 字元的拒絕
+        - 摘要放不下的留言同 `comment`，核准前可看全文
     - 存成 draft note 時通知你 (沒有任務會列出它)
 - `review`
     - `request_changes`：留言要求修改，並撤回 bot 先前的 approve (撤回失敗時結果附 `warning`)

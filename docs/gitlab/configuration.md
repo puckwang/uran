@@ -109,7 +109,7 @@
     - `deny` 拒絕，`allow` 直接發出
     - `ask`：每則都要 `uran approval approve`
     - 核准綁定 agent、專案、iid 與清洗後的內容
-    - 整則放進核准的摘要，清洗後超過 1500 字元的拒絕
+    - 整則放進核准的摘要；放不下時寫明只顯示多少，核准前以 WebUI 或 `uran approval show` 看全文
     - 另需 `allow.comment` 與對應的 `review_mr`、`process_issue`
     - 放寬需 `--yes`：`deny` → `ask` → `allow`
 - `gitlab.mr.triggers` (預設 `reviewer mention`)：MR 的 To-Do 觸發，各自開關：`reviewer` 指定 bot 為 reviewer，`mention` 在 MR 或留言 @bot

@@ -1304,16 +1304,27 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
     assert_eq!(put["path"], "/api/v4/projects/7/issues/5");
     assert_eq!(put["body"]["add_labels"], "bug");
 
-    // comment_on (gitlab.comment_any 預設 ask)：核准的摘要是整則留言；太長的拒絕，核准不能換內容沿用
-    let long = format!("LGTM{}payload", " ".repeat(1600));
-    let err = mcp
+    // comment_on (gitlab.comment_any 預設 ask)：核准的摘要是整則留言；放不下時標明，全文用 approval show 看；核准不能換內容沿用
+    let long = format!("LGTM{}payload", " ".repeat(3000));
+    let pending = mcp
         .tool(
             "main",
             "comment_on",
             json!({"kind": "issue", "project": "7", "iid": 5, "body": long}),
         )
-        .unwrap_err();
-    assert!(err.contains("at most 1500"), "{err}");
+        .unwrap();
+    let ap = pending["pending_approval"]
+        .as_i64()
+        .expect("comment needs approval")
+        .to_string();
+    let listed = String::from_utf8_lossy(&cli(&["approval", "list"]).stdout).to_string();
+    assert!(
+        listed.contains("ONLY the first") && !listed.contains("payload"),
+        "{listed}"
+    );
+    let shown = String::from_utf8_lossy(&cli(&["approval", "show", &ap]).stdout).to_string();
+    assert!(shown.contains("payload"), "{shown}");
+    assert!(cli(&["approval", "deny", &ap]).status.success());
     let notes_before = fake_log(&gl_addr).iter().filter(|e| e["method"] == "POST").count();
     let pending = mcp
         .tool(

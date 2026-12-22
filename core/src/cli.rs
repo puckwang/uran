@@ -283,6 +283,8 @@ pub enum ApprovalCmd {
         #[arg(long)]
         all: bool,
     },
+    /// 一筆的完整內容 (含要送出的留言或 MR 描述的全文)
+    Show { id: i64 },
     /// 核准
     Approve { id: i64 },
     /// 拒絕

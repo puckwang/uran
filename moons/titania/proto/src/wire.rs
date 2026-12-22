@@ -483,6 +483,7 @@ pub enum Op {
     TasksDraftDelete(crate::review::DraftDelete),
     /// agent 提出、等待核准的回覆 (`propose_reply`) 的內容
     ApprovalsReply(ById),
+    ApprovalsText(ById),
     /// 對話 (`docs/web/chats.md`)：清單、事件、repo 的變更
     ChatsList(ListArgs),
     ChatsEvents(ChatEvents),
@@ -623,6 +624,7 @@ impl Op {
             Op::TasksDraftPublish(_) => "tasks.draft_publish",
             Op::TasksDraftDelete(_) => "tasks.draft_delete",
             Op::ApprovalsReply(_) => "approvals.reply",
+            Op::ApprovalsText(_) => "approvals.text",
             Op::ChatsList(_) => "chats.list",
             Op::ChatsEvents(_) => "chats.events",
             Op::ChatsDiff(_) => "chats.diff",
@@ -799,7 +801,9 @@ impl Op {
             Op::UsageGet(a) => serde_json::to_value(a),
             Op::UsageSession(a) => serde_json::to_value(a),
             Op::DecoyAck(a) => serde_json::to_value(a),
-            Op::TasksDetail(a) | Op::TasksDrafts(a) | Op::ApprovalsReply(a) => serde_json::to_value(a),
+            Op::TasksDetail(a) | Op::TasksDrafts(a) | Op::ApprovalsReply(a) | Op::ApprovalsText(a) => {
+                serde_json::to_value(a)
+            }
             Op::TasksDraftPublish(a) => serde_json::to_value(a),
             Op::TasksDraftDelete(a) => serde_json::to_value(a),
             Op::AgentsGet(a) | Op::EnvironmentsDelete(a) | Op::AgentsDelete(a) => serde_json::to_value(a),
@@ -1029,6 +1033,7 @@ impl Request {
             "tasks.draft_publish" => Op::TasksDraftPublish(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.draft_delete" => Op::TasksDraftDelete(args(raw.args).map_err(|e| (Some(id), e))?),
             "approvals.reply" => Op::ApprovalsReply(args(raw.args).map_err(|e| (Some(id), e))?),
+            "approvals.text" => Op::ApprovalsText(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.list" => Op::ChatsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.events" => Op::ChatsEvents(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.diff" => Op::ChatsDiff(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1197,6 +1202,9 @@ pub struct ApprovalView {
     /// 核准者：`user`、`auto` (權限模式)、`agent:<名稱>` (主對話)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_by: Option<String>,
+    /// 摘要沒有列出全部：核准前以 `approvals.text` 看全文
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 /// 通知 (`notices.list`)
@@ -1469,6 +1477,7 @@ mod tests {
             r#"{"id":39,"op":"tasks.draft_publish","actor":"uran","args":{"id":3,"draft_ids":[501,502]}}"#,
             r#"{"id":40,"op":"tasks.draft_delete","actor":"uran","args":{"id":3,"draft_id":501}}"#,
             r#"{"id":41,"op":"approvals.reply","actor":"uran","args":{"id":3}}"#,
+            r#"{"id":43,"op":"approvals.text","actor":"uran","args":{"id":3}}"#,
             r#"{"id":44,"op":"gitlab.milestones","actor":"uran","args":{"project":7,"q":"v1"}}"#,
             r#"{"id":42,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":true,"text":"ok\n\tx"}}"#,
         ];
@@ -1530,6 +1539,8 @@ mod tests {
             r#"{"id":1,"op":"tasks.draft_create","actor":"uran","args":{"id":3}}"#,
             // 回覆的核准：內容的規則 (空白、bidi、零寬、型別)、未知欄位
             r#"{"id":1,"op":"approvals.reply","actor":"uran","args":{"id":3,"text":"x"}}"#,
+            r#"{"id":1,"op":"approvals.text","actor":"uran","args":{"id":0}}"#,
+            r#"{"id":1,"op":"approvals.text","actor":"uran","args":{"id":3,"part":1}}"#,
             r#"{"id":1,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":true,"text":""}}"#,
             r#"{"id":1,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":true,"text":" \n "}}"#,
             r#"{"id":1,"op":"approvals.decide","actor":"uran","args":{"id":3,"approve":true,"text":"a\u202eb"}}"#,

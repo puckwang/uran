@@ -426,7 +426,6 @@ mod tests {
         serde_json::from_value(v).unwrap()
     }
 
-    /// 篩選只接受這種清單的欄位、固定的值；所有值都編碼，注入其他 query 參數或路徑都不可能
     /// WebUI 才有的篩選不從 agent 的參數讀
     #[test]
     fn web_filters_are_not_agent_arguments() {
@@ -440,6 +439,7 @@ mod tests {
         }
     }
 
+    /// 篩選只接受這種清單的欄位、固定的值；所有值都編碼，注入其他 query 參數或路徑都不可能
     #[test]
     fn filters_are_strict_and_encoded() {
         let ok = query(

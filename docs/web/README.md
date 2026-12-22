@@ -278,6 +278,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 回答 Agent 的提問 (`ask_human`) | `tasks.answer` |
 | 核准、拒絕，核准回覆時送出編輯後的內容 | `approvals.decide` |
 | 查看 Agent 提出的回覆 | `approvals.reply` |
+| 查看核准的完整摘要與要送出的全文 | `approvals.text` |
 | 查看 MR 任務上 bot 的 draft note | `tasks.drafts` |
 | 送出看過的、刪除一則 bot 的 draft note | `tasks.draft_publish`、`tasks.draft_delete` |
 | 加入、移除網路與套件白名單，包括子網域、`*` | `network.allow`、`network.remove`、`packages.allow`、`packages.remove` |

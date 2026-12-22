@@ -11,10 +11,12 @@ import type { AgentView, ApprovalView, AutoStatusView, RunUsage, TaskOrigin } fr
 import { POLL, useOverview } from "../components/OverviewContext";
 import { DecideButtons } from "../components/DecideButtons";
 import { Icon } from "../components/Icon";
+import { FullReview } from "../components/FullReview";
 import { ReplyReview } from "../components/ReplyReview";
 import { Btn, Confirm, Ii, Tip, Txt } from "../components/ui";
 import type { IconName } from "../components/Icon";
-import { actionIcon, actionLabel, approvalRisk, firstLines } from "../lib/approvals";
+import { actionIcon, actionLabel, approvalRisk } from "../lib/approvals";
+import { approvalLine, approveStep } from "../lib/approvalText";
 import { ago, APPROVAL_WARN_S, buildBoard, compactCount, earliest, formatUsd, usageTip, keepOrder, originLabel, originText, secondsUntil, workerName, type DoneItem, type Ticket, SOURCE_TEXT, ticketState } from "../lib/board";
 import { applyCardMin, CARD_MAX, CARD_MIN, CARD_STEP, useCardMin, DONE_MAX, DONE_MIN, useDoneMin } from "../lib/cardWidth";
 import { href } from "../lib/router";
@@ -228,7 +230,7 @@ function TicketCard({ t, act, now, known, onAgent }: { t: Ticket; act: TicketAct
   // 一張卡片只處理最先到期的一筆待核准，其他的到核准頁 (卡片不因多筆而變高)
   const a = earliest(t.approvals);
   const more = t.approvals.length - 1;
-  const summary = a ? firstLines(clean(a.summary), 1).head : "";
+  const summary = a ? clean(approvalLine(a)) : "";
   const name = t.agent === null ? "未分派" : workerName(t.agent, t.slot);
   return (
     <article className={cls} aria-label={`${name}${t.taskId !== null ? ` 任務 #${t.taskId}` : ""}`} data-row={t.key}>
@@ -296,14 +298,14 @@ function ApprovalFooter({ a, more, showSummary, act, now }: { a: ApprovalView; m
           <Icon name={actionIcon(a.action, a.summary)} size={14} />
           {clean(actionLabel(a.action))}
         </a>
-        {high && <Tip tone="bad" text={`高風險：${firstLines(clean(a.summary), 1).head}`} />}
+        {high && <Tip tone="bad" text={`高風險：${clean(approvalLine(a))}`} />}
         <span className="sp" />
         <span className={left !== null && left < APPROVAL_WARN_S ? "bd-tk-left warn" : "bd-tk-left"} title={`核准的期限：${formatTime(a.expires)}`}>
           {left === null ? "期限不明" : left > 0 ? `剩 ${formatDuration(left)}` : "已逾期"}
         </span>
       </div>
       {/* 高風險時摘要已在 ! 的 tooltip */}
-      {showSummary && !high && <Txt className="bd-tk-sum" value={firstLines(clean(a.summary), 1).head} />}
+      {showSummary && !high && <Txt className="bd-tk-sum" value={clean(approvalLine(a))} />}
       <div className="bd-tk-btns">
         {more > 0 && (
           <a className="bd-tk-more" href="#/approvals">
@@ -424,6 +426,8 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
   const [confirming, setConfirming] = useState<Pending | null>(null);
   // 回覆 (propose_reply)：核准前一定先看過內容
   const [reviewing, setReviewing] = useState<ApprovalView | null>(null);
+  // 摘要沒有列出全部的：核准前先看全文
+  const [reading, setReading] = useState<ApprovalView | null>(null);
   // 時間以同一個 now 計算：資料更新時與每 TICK_MS 更新 (資料沒有改變時計時仍會走)
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => setNow(Date.now()), [auto.data, agents.data, approvals.data]);
@@ -474,12 +478,14 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
     busy: action.busy,
     paused,
     deciding,
-    onDecide: (a, v) =>
-      v === "approve" && a.action === "reply"
-        ? setReviewing(a)
-        : v === "approve" && approvalRisk(a.action, a.summary).risk === "high"
-          ? setConfirming({ kind: "approve", a })
-          : void decide(a, v),
+    // 看板與總覽的摘要只有一行：核准前都先看得到全部
+    onDecide: (a, v) => {
+      const step = v === "deny" ? "send" : approveStep(a, true);
+      if (step === "reply") setReviewing(a);
+      else if (step === "read") setReading(a);
+      else if (step === "confirm") setConfirming({ kind: "approve", a });
+      else void decide(a, v);
+    },
     onCancel: (id, title) => setConfirming({ kind: "cancel", id, title }),
   };
 
@@ -595,6 +601,12 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
   };
   const dialogs = (
     <>
+    <FullReview
+      a={reading}
+      busy={action.busy}
+      onClose={() => setReading(null)}
+      onDecide={(a, v) => void decide(a, v).then((ok) => ok && setReading(null))}
+    />
     <ReplyReview
       a={reviewing}
       busy={action.busy}

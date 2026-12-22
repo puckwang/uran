@@ -1612,6 +1612,124 @@
   max-height: none;
 }
 
+/* 內容：警告、要做什麼、欄位、Agent 寫的內容 */
+.ap-text {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
+.ap-text > * {
+  max-width: 100%;
+}
+
+.ap-text .ap-more {
+  margin-top: 0;
+}
+
+.ap-warns {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-weight: 600;
+  list-style: none;
+}
+
+.ap-warns + .pre {
+  margin-top: 8px;
+}
+
+.ap-warns li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.ap-warns svg {
+  flex: none;
+  align-self: center;
+}
+
+.ap-lead {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ap-fields {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+
+.ap-fields > div {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.ap-fields dt {
+  color: var(--dim);
+}
+
+.ap-fields dd,
+.ap-fact {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ap-body {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+}
+
+.ap-body-h {
+  font-weight: 600;
+}
+
+.ap-body .ap-more {
+  justify-self: start;
+}
+
+.ap-body .ap-sum {
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.ap-notices-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ap-close {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.ap-close:hover {
+  background: var(--hover);
+  color: inherit;
+}
+
 .ap-sum-u {
   border-color: var(--warn-dot);
 }
@@ -1678,9 +1796,11 @@
   text-overflow: ellipsis;
 }
 
-.ap-line > .ap-sum {
+.ap-line > .ap-line-b {
   flex: 0 0 100%;
   min-width: 0;
+  padding: 4px 0 8px;
+  white-space: normal;
 }
 
 /* 窄螢幕：放不下時換行，時間在第二行 */
@@ -3998,6 +4118,12 @@ a.ov-plain:hover {
 .reply-edit {
   width: 100%;
   resize: vertical;
+}
+.ap-full {
+  max-height: 50vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .reply-preview {
   max-height: 50vh;
