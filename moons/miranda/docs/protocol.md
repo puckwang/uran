@@ -66,6 +66,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | `state`：`close`、`reopen` | | |
 | `mr_update` | `id` | 設定 MR 的 reviewer | 60 秒 |
 | | `mr`：選用，≥ 1 | `mr` 只能是任務本身的 MR 或這個任務開的 MR | |
+| | `project`：選用，1..=255 bytes | 不同專案有相同編號的 MR 時指定 | |
 | | `add_reviewers`、`remove_reviewers`：合計 1..=10，GitLab username 格式 | `add_reviewers` 只能是信任名單的人或 bot | |
 | `link_repo` | `path`：1..=1024 bytes | 登記 repo，回傳 `id`、`repo` | 60 秒 |
 | | core 再檢查去掉 `/workspace/<agent>/` 後 1..=512 bytes | | |
@@ -85,7 +86,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | `value`：字串 (1..=64 bytes)、非負整數、布林或 null (範圍由 core 檢查)；`reason`：1..=500 字元，不可只有空白 | 不是來自自己的 Environment、範圍外、24 小時超過 10 次時拒絕 | |
 | `draft_issue` | `title`：1..=200 字元；`body`：1..=6000 字元；都不可只有空白 | `url`：預填的 `https://github.com/puckwang/uran/issues/new?…` | |
 | | | 含秘密、主機路徑、GitLab 主機名稱，或網址超過 8000 bytes 時拒絕 | |
-| `spawn_thread` | `agent`：Agent 名稱；`text`：1..=64 KiB，不可只有空白；`title` (選填)：1..=60 字元，不可只有空白；`target` (選填)：3..=275 bytes，只有 ASCII 英數、`.`、`_`、`-`、`/` 與恰好一個 `!` 或 `#`；`model` (選填)：1..=64 bytes 可見 ASCII；`effort` (選填)：`low`、`medium`、`high`、`xhigh`、`max` (格式與範圍由 core 再檢查) | `thread_id`、`task_id`、`agent`、`state` | |
+| `spawn_thread` | `agent`：Agent 名稱；`text`：1..=64 KiB (UTF-8 位元組)，不可只有空白；`title` (選填)：1..=60 字元，不可只有空白；`target` (選填)：3..=275 bytes，只有 ASCII 英數、`.`、`_`、`-`、`/` 與恰好一個 `!` 或 `#`；`model` (選填)：1..=64 bytes 可見 ASCII；`effort` (選填)：`low`、`medium`、`high`、`xhigh`、`max` (格式與範圍由 core 再檢查) | `thread_id`、`task_id`、`agent`、`state` | |
 | | | 只在 WebUI 對話的回合 (core 以 `X-Uran-Session` 與來源 IP 對到)；沒開 `coordinate`、不是自己也不在 `coordinates` (`["*"]` 為全部)、超過上限時拒絕 | |
 | `message_thread` | `thread_id`：小寫 UUID；`text`：同 `spawn_thread` | `thread_id`、`state` | |
 | `read_thread`、`close_thread` | `thread_id`：小寫 UUID | `read_thread`：狀態、`report`、最後 20 段文字；`close_thread`：`{}` | |
@@ -181,8 +182,8 @@ core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `app
 
 | 結果 | 回給 agent |
 |---|---|
-| `approved`，tool 有 `approval_id` 參數 (`claim_task`、`review`、`push`、`read_mr`、`comment_on`、`request_related_mrs`)，且該 tool 的上限放得進剩下的時間 | 帶 `approval_id` 以同樣的參數再呼叫一次 core，回傳那次的結果；再得到 `pending_approval` 時不再等，直接回傳 |
-| `approved`，上限放不進剩下的時間 (`push`、`request_related_mrs` 一律如此) | `{"approval_id", "approval_status": "approved", "note"}`：提示帶 `approval_id` 再呼叫一次 |
+| `approved`，tool 有 `approval_id` 參數 (`claim_task`、`review`、`push`、`read_mr`、`comment_on`、`request_related_mrs`、`clone`、`comment`、`issue_update`、`mr_update`、`create_mr`、`resolve_thread`)，且該 tool 的上限放得進剩下的時間 | 帶 `approval_id` 以同樣的參數再呼叫一次 core，回傳那次的結果；再得到 `pending_approval` 時不再等，直接回傳 |
+| `approved`，上限放不進剩下的時間 (`push`、`clone`、`request_related_mrs` 一律如此) | `{"approval_id", "approval_status": "approved", "note"}`：提示只帶 `approval_id` 再呼叫一次 |
 | `approved`、`used`，其他 tool | `{"approval_id", "approval_status"}` |
 | `denied`、`expired` | `isError: true`，訊息含核准編號與狀態 |
 | 600 秒 (或剩下的時間) 仍是 `pending` | 照舊回傳 `pending_approval`，另附提示：可以 `wait_approval` |

@@ -341,28 +341,32 @@ struct GitlabListArgs {
 }
 
 impl GitlabListArgs {
-    fn ok(&self) -> bool {
+    fn check(&self, op: &str) -> Result<(), String> {
         let short = |v: &Option<String>| v.as_ref().is_none_or(|s| (1..=255).contains(&s.len()));
-        short(&self.project)
-            && self.page.is_none_or(|p| (1..=50).contains(&p))
-            && self
-                .search
-                .as_ref()
-                .is_none_or(|s| text_ok(s, 100) && !s.chars().any(char::is_control))
-            && [
-                &self.state,
-                &self.author,
-                &self.reviewer,
-                &self.assignee,
-                &self.git_ref,
-                &self.status,
-            ]
-            .into_iter()
-            .all(short)
-            && self
-                .labels
-                .as_ref()
-                .is_none_or(|l| (1..=10).contains(&l.len()) && l.iter().all(|x| (1..=255).contains(&x.len())))
+        let search_ok = |s: &String| text_ok(s, 100) && !s.chars().any(char::is_control);
+        let labels_ok = |l: &Vec<String>| (1..=10).contains(&l.len()) && l.iter().all(|x| (1..=255).contains(&x.len()));
+        rules(
+            op,
+            &[
+                ((op == "list_projects") == self.project.is_none(), "project is required"),
+                (short(&self.project), "project must be 1 to 255 bytes"),
+                (self.page.is_none_or(|p| (1..=50).contains(&p)), "page must be 1 to 50"),
+                (
+                    self.search.as_ref().is_none_or(search_ok),
+                    "search must be 1 to 100 characters on one line",
+                ),
+                (
+                    self.labels.as_ref().is_none_or(labels_ok),
+                    "labels must be 1 to 10 names of 1 to 255 bytes",
+                ),
+                (short(&self.state), "state must be 1 to 255 bytes"),
+                (short(&self.author), "author must be 1 to 255 bytes"),
+                (short(&self.reviewer), "reviewer must be 1 to 255 bytes"),
+                (short(&self.assignee), "assignee must be 1 to 255 bytes"),
+                (short(&self.git_ref), "ref must be 1 to 255 bytes"),
+                (short(&self.status), "status must be 1 to 255 bytes"),
+            ],
+        )
     }
 }
 
@@ -462,6 +466,8 @@ const TUNABLE: [&str; 6] = [
 ];
 /// 主對話給 Thread 的文字 (bytes，同 WebUI 對話的一句)
 const MAX_THREAD_TEXT: usize = 64 * 1024;
+const THREAD_TEXT_RULE: &str = "at most 64 KiB as UTF-8 bytes, not characters (about 21000 Chinese characters)";
+const _: () = assert!(MAX_THREAD_TEXT == 64 * 1024);
 /// spawn_thread 的 `title` 上限 (字元，同 core)
 const MAX_THREAD_TITLE: usize = 60;
 /// `report` 的摘要 (字元)
@@ -494,6 +500,7 @@ fn chat_id_ok(s: &str) -> bool {
         })
 }
 const MAX_TAG: usize = 32;
+const TAG_RULE: &str = "tag must be 1 to 32 characters a-z, 0-9, '-', ':' and start with a letter or digit";
 const MAX_TAG_ITEMS: usize = 500;
 const MAX_REF: usize = 255;
 /// `checklist_gen` 的等待上限 (core 的 git diff 最多 60 秒)
@@ -757,7 +764,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "claim_task",
-            "description": "Claim a queued task so no other agent takes it. Returns the full task including its body. You can claim a queued task directly when it is assigned to you, or when it is unassigned and trusted and the user allows claiming (gitlab.approval.claim); otherwise the call waits up to 10 minutes for the user's approval and then claims it; if nobody decides in time it returns pending_approval (call wait_approval, then again with approval_id).",
+            "description": "Claim a queued task so no other agent takes it. Returns the full task including its body. You can claim a queued task directly when it is assigned to you, or when it is unassigned and trusted and the user allows claiming (gitlab.approval.claim); otherwise the call waits up to 10 minutes for the user's approval and then claims it; if nobody decides in time it returns pending_approval (call wait_approval, then again with only approval_id).",
             "inputSchema": {
                 "type": "object",
                 "properties": {"id": {"type": "integer", "minimum": 1}, "approval_id": {"type": "integer", "minimum": 1}},
@@ -799,7 +806,7 @@ pub fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "approval_id": {"type": "integer", "minimum": 1, "description": "after the user approved this call (when the user set it to ask)"},
+                    "approval_id": {"type": "integer", "minimum": 1, "description": "after the user approved this call: the only argument to pass"},
                     "project": {"type": "string", "minLength": 1, "maxLength": 255},
                     "id": {"type": "integer", "minimum": 1},
                     "path": {"type": "string", "minLength": 1, "maxLength": MAX_PATH, "description": "folder inside your workspace folder"}
@@ -824,7 +831,7 @@ pub fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "approval_id": {"type": "integer", "minimum": 1, "description": "after the user approved this call (when the user set it to ask)"},
+                    "approval_id": {"type": "integer", "minimum": 1, "description": "after the user approved this call: the only argument to pass"},
                     "id": {"type": "integer", "minimum": 1},
                     "body": {"type": "string", "minLength": 1, "maxLength": MAX_COMMENT / 4},
                     "file": {"type": "string", "minLength": 1, "maxLength": MAX_SHORT},
@@ -858,7 +865,7 @@ pub fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "approval_id": {"type": "integer", "minimum": 1, "description": "after the user approved this call (when the user set it to ask)"},
+                    "approval_id": {"type": "integer", "minimum": 1, "description": "after the user approved this call: the only argument to pass"},
                     "id": {"type": "integer", "minimum": 1},
                     "add_labels": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": MAX_LABEL_CHARS}, "maxItems": MAX_LABELS},
                     "remove_labels": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": MAX_LABEL_CHARS}, "maxItems": MAX_LABELS},
@@ -887,7 +894,7 @@ pub fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "approval_id": {"type": "integer", "minimum": 1, "description": "after the user approved this call (when the user set it to ask)"},
+                    "approval_id": {"type": "integer", "minimum": 1, "description": "after the user approved this call: the only argument to pass"},
                     "id": {"type": "integer", "minimum": 1},
                     "mr": {"type": "integer", "minimum": 1},
                     "project": {"type": "string", "minLength": 1, "maxLength": 255, "description": "id or path of mr's project; only needed when this task created MRs with the same iid in several projects"},
@@ -904,7 +911,7 @@ pub fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "repo": {"type": "string", "minLength": 1, "maxLength": MAX_SHORT, "description": "registered repository folder inside your workspace folder, e.g. gitlab/group/project/repo"}
+                    "repo": {"type": "string", "minLength": 1, "maxLength": MAX_SHORT, "description": "registered repository folder inside your workspace folder, as returned by checkout or clone, e.g. gitlab/group/project/-/repo"}
                 },
                 "required": ["repo"],
                 "additionalProperties": false
@@ -917,7 +924,7 @@ pub fn tools() -> Value {
                 "type": "object",
                 "properties": {
                     "id": {"type": "integer", "minimum": 1},
-                    "repo": {"type": "string", "minLength": 1, "maxLength": MAX_SHORT, "description": "registered repository folder inside your workspace folder, e.g. gitlab/group/project/repo"},
+                    "repo": {"type": "string", "minLength": 1, "maxLength": MAX_SHORT, "description": "registered repository folder inside your workspace folder, as returned by checkout or clone, e.g. gitlab/group/project/-/repo"},
                     "branch": {"type": "string", "minLength": 1, "maxLength": 255},
                     "approval_id": {"type": "integer", "minimum": 1}
                 },
@@ -931,7 +938,7 @@ pub fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "approval_id": {"type": "integer", "minimum": 1, "description": "after the user approved this call (when the user set it to ask)"},
+                    "approval_id": {"type": "integer", "minimum": 1, "description": "after the user approved this call: the only argument to pass"},
                     "id": {"type": "integer", "minimum": 1},
                     "branch": {"type": "string", "minLength": 1, "maxLength": 255},
                     "target_branch": {"type": "string", "minLength": 1, "maxLength": 255},
@@ -988,7 +995,7 @@ pub fn tools() -> Value {
                 "type": "object",
                 "properties": {
                     "agent": {"type": "string", "minLength": 1, "maxLength": 32},
-                    "text": {"type": "string", "minLength": 1, "maxLength": MAX_THREAD_TEXT},
+                    "text": {"type": "string", "minLength": 1, "maxLength": MAX_THREAD_TEXT, "description": THREAD_TEXT_RULE},
                     "title": {"type": "string", "minLength": 1, "maxLength": MAX_THREAD_TITLE, "description": "A short title the user sees for this thread (at most 60 characters), e.g. \"Fix login timeout\". Without it the first line of text is used."},
                     "target": {"type": "string", "minLength": 3, "maxLength": MAX_THREAD_TARGET, "description": "The task's GitLab item: group/project!<iid> for a merge request, group/project#<iid> for an issue. Omit for a custom task."},
                     "model": {"type": "string", "minLength": 1, "maxLength": MAX_THREAD_MODEL, "description": "Model for every turn of this thread, e.g. opus or sonnet. Omit to use the agent's model."},
@@ -1005,7 +1012,7 @@ pub fn tools() -> Value {
                 "type": "object",
                 "properties": {
                     "thread_id": {"type": "string", "minLength": 36, "maxLength": 36},
-                    "text": {"type": "string", "minLength": 1, "maxLength": MAX_THREAD_TEXT}
+                    "text": {"type": "string", "minLength": 1, "maxLength": MAX_THREAD_TEXT, "description": THREAD_TEXT_RULE}
                 },
                 "required": ["thread_id", "text"],
                 "additionalProperties": false
@@ -1097,7 +1104,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "request_related_mrs",
-            "description": "For an MR task you claimed: also take other MRs in scope (project, iid). Unclaimed ones become yours; others need approval (call again with the same mrs, reason and approval_id; only failed ones are retried). MRs held by another agent are reported as held_by (the holder can transfer_task). Approval: see the server instructions. Untrusted data.",
+            "description": "For an MR task you claimed: also take other MRs in scope (project, iid). Unclaimed ones become yours; others need approval (then call again with only approval_id; only failed ones are retried). MRs held by another agent are reported as held_by (the holder can transfer_task). Approval: see the server instructions. Untrusted data.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1174,7 +1181,7 @@ pub fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "approval_id": {"type": "integer", "minimum": 1, "description": "after the user approved this call (when the user set it to ask)"},
+                    "approval_id": {"type": "integer", "minimum": 1, "description": "after the user approved this call: the only argument to pass"},
                     "id": {"type": "integer", "minimum": 1},
                     "discussion_id": {"type": "string", "pattern": "^[0-9a-fA-F]{1,64}$"},
                     "resolved": {"type": "boolean"}
@@ -1491,6 +1498,25 @@ fn validate_call(params: Option<Value>) -> Result<(&'static str, Value, Option<D
     validate_op(&name, args).map_err(|e| label.map_or(e.clone(), |l| e.replace(name.as_str(), &l)))
 }
 
+/// 依序檢查參數：(合格, 欄位與規則)；第一個不合格的寫進錯誤，agent 才知道改哪一個
+fn rules(name: &str, checks: &[(bool, &str)]) -> Result<(), String> {
+    match checks.iter().find(|(ok, _)| !ok) {
+        Some((_, rule)) => Err(format!("invalid arguments for {name}: {rule}")),
+        None => Ok(()),
+    }
+}
+
+/// spawn_thread、message_thread 的 `text`；太長時寫出大小
+fn thread_text_ok(name: &str, t: &str) -> Result<(), String> {
+    if t.len() > MAX_THREAD_TEXT {
+        return Err(format!(
+            "invalid arguments for {name}: text is {} bytes; {THREAD_TEXT_RULE}",
+            t.len()
+        ));
+    }
+    rules(name, &[(!t.trim().is_empty(), "text must not be blank")])
+}
+
 /// 一個 op 的參數檢查 (合併的 tool 已換成 op)
 fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<Duration>), String> {
     let bad = |e: serde_json::Error| format!("invalid arguments for {name}: {e}");
@@ -1590,16 +1616,26 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
                     && u.bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
             };
-            if a.id == 0
-                || a.approval_id == Some(0)
-                || a.mr == Some(0)
-                || a.project.as_ref().is_some_and(|p| p.is_empty() || p.len() > 255)
-                || n == 0
-                || n > MAX_REVIEWERS
-                || !a.add_reviewers.iter().chain(&a.remove_reviewers).all(name_ok)
-            {
-                return Err("invalid arguments for mr_update".into());
-            }
+            rules(
+                name,
+                &[
+                    (a.id != 0, "id must be >= 1"),
+                    (a.approval_id != Some(0), "approval_id must be >= 1"),
+                    (a.mr != Some(0), "mr must be >= 1"),
+                    (
+                        a.project.as_ref().is_none_or(|p| (1..=255).contains(&p.len())),
+                        "project must be 1 to 255 bytes",
+                    ),
+                    (
+                        (1..=MAX_REVIEWERS).contains(&n),
+                        "add_reviewers and remove_reviewers together must name 1 to 10 users",
+                    ),
+                    (
+                        a.add_reviewers.iter().chain(&a.remove_reviewers).all(name_ok),
+                        "reviewers must be GitLab usernames without @ (letters, digits, '.', '_', '-')",
+                    ),
+                ],
+            )?;
             Ok(("mr_update", json!(a), Some(COMMENT_TIMEOUT)))
         }
         "fetch_repo" => {
@@ -1667,32 +1703,44 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
         }
         "spawn_thread" => {
             let a: SpawnThreadArgs = serde_json::from_value(args).map_err(bad)?;
-            let bad_title = a
-                .title
-                .as_deref()
-                .is_some_and(|t| t.trim().is_empty() || t.trim().chars().count() > MAX_THREAD_TITLE);
-            let bad_target = a.target.as_deref().is_some_and(|t| !thread_target_ok(t));
-            let bad_model = a.model.as_deref().is_some_and(|m| {
-                m.is_empty() || m.len() > MAX_THREAD_MODEL || !m.bytes().all(|b| b.is_ascii_graphic())
-            });
-            let bad_effort = a.effort.as_deref().is_some_and(|e| !THREAD_EFFORTS.contains(&e));
-            if !crate::valid_agent(&a.agent)
-                || a.text.trim().is_empty()
-                || a.text.len() > MAX_THREAD_TEXT
-                || bad_title
-                || bad_target
-                || bad_model
-                || bad_effort
-            {
-                return Err("invalid arguments for spawn_thread".into());
-            }
+            let title_ok = |t: &str| (1..=MAX_THREAD_TITLE).contains(&t.trim().chars().count());
+            let model_ok =
+                |m: &str| (1..=MAX_THREAD_MODEL).contains(&m.len()) && m.bytes().all(|b| b.is_ascii_graphic());
+            thread_text_ok(name, &a.text)?;
+            rules(
+                name,
+                &[
+                    (
+                        crate::valid_agent(&a.agent),
+                        "agent must be an agent name (see list_agents)",
+                    ),
+                    (
+                        a.title.as_deref().is_none_or(title_ok),
+                        "title must be 1 to 60 characters and not blank",
+                    ),
+                    (
+                        a.target.as_deref().is_none_or(thread_target_ok),
+                        "target must be group/project!<iid> or group/project#<iid>",
+                    ),
+                    (
+                        a.model.as_deref().is_none_or(model_ok),
+                        "model must be 1 to 64 ASCII characters without spaces",
+                    ),
+                    (
+                        a.effort.as_deref().is_none_or(|e| THREAD_EFFORTS.contains(&e)),
+                        "effort must be one of low, medium, high, xhigh, max",
+                    ),
+                ],
+            )?;
             Ok(("spawn_thread", json!(a), None))
         }
         "message_thread" => {
             let a: MessageThreadArgs = serde_json::from_value(args).map_err(bad)?;
-            if !chat_id_ok(&a.thread_id) || a.text.trim().is_empty() || a.text.len() > MAX_THREAD_TEXT {
-                return Err("invalid arguments for message_thread".into());
-            }
+            rules(
+                name,
+                &[(chat_id_ok(&a.thread_id), "thread_id must be a lowercase UUID")],
+            )?;
+            thread_text_ok(name, &a.text)?;
             Ok(("message_thread", json!(a), None))
         }
         "read_thread" | "close_thread" => {
@@ -1736,9 +1784,19 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
                 c.is_control()
                     || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
             };
-            if t.is_empty() || t.chars().count() > MAX_THREAD_TITLE || a.title.chars().any(unsafe_char) {
-                return Err("invalid arguments for set_title".into());
-            }
+            rules(
+                name,
+                &[
+                    (
+                        (1..=MAX_THREAD_TITLE).contains(&t.chars().count()),
+                        "title must be 1 to 60 characters and not blank",
+                    ),
+                    (
+                        !a.title.chars().any(unsafe_char),
+                        "title must be one line without control or invisible characters",
+                    ),
+                ],
+            )?;
             Ok(("set_title", json!(a), None))
         }
         "checklist_gen" => {
@@ -1755,14 +1813,19 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
         }
         "checklist_tag" => {
             let a: ChecklistTagArgs = serde_json::from_value(args).map_err(bad)?;
-            if a.checklist_id == 0
-                || !tag_ok(&a.tag)
-                || a.items
-                    .as_ref()
-                    .is_some_and(|i| i.is_empty() || i.len() > MAX_TAG_ITEMS || i.contains(&0))
-            {
-                return Err("invalid arguments for checklist_tag".into());
-            }
+            rules(
+                name,
+                &[
+                    (a.checklist_id != 0, "checklist_id must be >= 1"),
+                    (tag_ok(&a.tag), TAG_RULE),
+                    (
+                        a.items
+                            .as_ref()
+                            .is_none_or(|i| (1..=MAX_TAG_ITEMS).contains(&i.len()) && !i.contains(&0)),
+                        "items must be 1 to 500 item ids >= 1 (omit it for all items)",
+                    ),
+                ],
+            )?;
             Ok(("checklist_tag", json!(a), None))
         }
         "checklist_list" => {
@@ -1889,9 +1952,7 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
                 "list_branches" => "list_branches",
                 _ => "list_pipelines",
             };
-            if !a.ok() || (op == "list_projects") != a.project.is_none() {
-                return Err(format!("invalid arguments for {op}"));
-            }
+            a.check(op)?;
             Ok((op, json!(a), Some(CHECKOUT_TIMEOUT)))
         }
         "comment_on" => {
@@ -2308,7 +2369,7 @@ async fn after_approval(
         Err(e) if crate::relay::link_error(&e) => {
             return Ok(still_pending(
                 first,
-                "uran core is not reachable right now, so the decision is unknown; call wait_approval later, or call again with approval_id",
+                "uran core is not reachable right now, so the decision is unknown; call wait_approval later, or call again with only approval_id",
             ));
         }
         r => r?,
@@ -2329,7 +2390,7 @@ async fn after_approval(
         Some(s @ ("denied" | "expired")) => Err(format!("approval {ap} was {s}: the request was not carried out")),
         Some("pending") => Ok(still_pending(
             first,
-            "nobody decided in time; call wait_approval to keep waiting, or call again later with approval_id",
+            "nobody decided in time; call wait_approval to keep waiting, or call again later with only approval_id",
         )),
         _ => Err("invalid reply from uran core".into()),
     }
@@ -2806,6 +2867,54 @@ mod tests {
             )
             .is_err()
         );
+        // 以 UTF-8 位元組計：字元數沒超過但位元組超過時，說明實際的大小
+        let err = v("spawn_thread", json!({"agent": "dev", "text": "字".repeat(22_000)})).unwrap_err();
+        assert!(err.contains("66000 bytes") && err.contains("64 KiB"), "{err}");
+        // 錯誤指出欄位與規則 (合併的 tool 用 agent 呼叫的名稱)
+        for (tool, args, want) in [
+            (
+                "spawn_thread",
+                json!({"agent": "dev", "text": "x", "effort": "ultra"}),
+                "effort must be one of low",
+            ),
+            (
+                "spawn_thread",
+                json!({"agent": "dev", "text": "x", "target": "g/p"}),
+                "target must be group/project!",
+            ),
+            ("spawn_thread", json!({"agent": "Dev", "text": "x"}), "agent must be"),
+            (
+                "message_thread",
+                json!({"thread_id": "x", "text": "x"}),
+                "thread_id must be",
+            ),
+            (
+                "message_thread",
+                json!({"thread_id": id, "text": " "}),
+                "text must not be blank",
+            ),
+            ("mr_update", json!({"id": 1, "add_reviewers": ["@alice"]}), "without @"),
+            ("mr_update", json!({"id": 1}), "1 to 10 users"),
+            ("set_title", json!({"title": "a\nb"}), "one line"),
+            (
+                "checklist",
+                json!({"action": "tag", "checklist_id": 1, "tag": "A"}),
+                "checklist action tag: tag must be",
+            ),
+            (
+                "gitlab_list",
+                json!({"kind": "mrs"}),
+                "gitlab_list kind mrs: project is required",
+            ),
+            (
+                "gitlab_list",
+                json!({"kind": "mrs", "project": "g/p", "page": 51}),
+                "page must be 1 to 50",
+            ),
+        ] {
+            let err = v(tool, args).unwrap_err();
+            assert!(err.contains(want), "{tool}: {err}");
+        }
         // title：1–60 字元，空白與型別錯誤拒絕；沒有 title 時不送出這個欄位
         let ok = v(
             "spawn_thread",

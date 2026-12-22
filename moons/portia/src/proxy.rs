@@ -31,7 +31,7 @@ use crate::config::{Config, EcoConfig};
 use crate::conn::Peer;
 use crate::policy::{Decision, Mode, Policy};
 use crate::slots::{Slot, Slots};
-use crate::upstream::{Fail, Res, Upstream};
+use crate::upstream::{Fail, Res, Upstream, client};
 
 /// 上游連線逾時
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -105,18 +105,6 @@ impl AppState {
             tracing::warn!("server.public_url is not set; rewritten URLs follow the client's Host header");
         }
 
-        // DNS 解析剔除本機與 metadata 的位址 (見 `resolve`)
-        let client = |gzip: bool| {
-            reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .dns_resolver(std::sync::Arc::new(crate::resolve::Guarded))
-                .connect_timeout(CONNECT_TIMEOUT)
-                .read_timeout(READ_TIMEOUT)
-                .gzip(gzip)
-                .build()
-                .map_err(|e| format!("cannot build http client: {e}"))
-        };
-
         let mut entries = Vec::new();
         for (eco, c) in [
             (Ecosystem::Npm, &cfg.npm),
@@ -144,8 +132,8 @@ impl AppState {
 
         Ok(Self {
             entries,
-            client: client(true)?,
-            raw: client(false)?,
+            client: client(None, true)?,
+            raw: client(None, false)?,
             audit,
             metadata_slots: Slots::default(),
             public_url: cfg
@@ -197,6 +185,20 @@ impl AppState {
             event: Some(event),
             audit: self.audit.clone(),
         }
+    }
+
+    /// 可能要整份讀入的請求 (套件檔與 HEAD 以外) 的名額。送出上游請求之前取得：排隊時不佔上游的連線，
+    /// 也不會讓已收到 header 的回應閒置到逾時。
+    async fn metadata_slot(&self, parts: &Parts, kind: Kind, url: &Url) -> Result<Option<Slot>, &'static str> {
+        if kind == Kind::Download || parts.method == Method::HEAD {
+            return Ok(None);
+        }
+        let client = Self::peer_ip(parts).map_or_else(|| "unknown".to_string(), |ip| ip.to_canonical().to_string());
+        let slot = self.metadata_slots.acquire(&client, url.authority()).await;
+        if slot.is_none() {
+            tracing::warn!(%url, "too many metadata requests are waiting");
+        }
+        slot.map(Some).ok_or("metadata-busy")
     }
 
     /// TCP 連線的來源位址 (不看 header)
@@ -369,6 +371,10 @@ async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
         Err((status, reason)) => return deny(ev, status, reason),
     };
 
+    let slot = match st.metadata_slot(&parts, ev.kind, &url).await {
+        Ok(slot) => slot,
+        Err(reason) => return finish(ev, StatusCode::SERVICE_UNAVAILABLE, reason),
+    };
     let mut req = if ev.kind == Kind::Download {
         // 上游把 .tgz 標成 `Content-Encoding: gzip` 時也不解壓：內容必須與上游的檔案相同
         st.raw
@@ -383,7 +389,7 @@ async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
         }
     }
     match req.send().await {
-        Ok(resp) => respond(&st, entry, &entry.rewrites, &parts, &url, resp, ev).await,
+        Ok(resp) => respond(&st, entry, &entry.rewrites, &parts, &url, resp, slot, ev).await,
         Err(e) => {
             tracing::warn!(%url, "upstream request failed: {e}");
             finish(ev, StatusCode::BAD_GATEWAY, "upstream-unreachable")
@@ -458,6 +464,10 @@ async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, 
         } else {
             up.request(parts.method.clone(), &url, &parts.headers, ev.kind == Kind::Download)
         };
+        let slot = match st.metadata_slot(parts, ev.kind, &url).await {
+            Ok(slot) => slot,
+            Err(reason) => return finish(ev, StatusCode::SERVICE_UNAVAILABLE, reason),
+        };
         let sent = match built {
             Ok(req) => req.send().await,
             Err(f) => return fail(ev, f),
@@ -485,7 +495,7 @@ async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, 
         }
         let mut rewrites = up.rewrites().await;
         rewrites.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
-        return respond(st, entry, &rewrites, parts, &url, resp, ev).await;
+        return respond(st, entry, &rewrites, parts, &url, resp, slot, ev).await;
     }
     // 沒有任何上游有這個套件
     ev.upstream = None;
@@ -582,6 +592,8 @@ fn admit(entry: &Entry, rest: &str, parts: &Parts, ev: &mut Event) -> Result<Url
 }
 
 /// 轉送上游回應：改寫 redirect 與 metadata 內的網址，套件檔則串流並計算 hash。
+/// `slot`：[`AppState::metadata_slot`] 取得的名額。
+#[allow(clippy::too_many_arguments)]
 async fn respond(
     st: &AppState,
     entry: &Entry,
@@ -589,6 +601,7 @@ async fn respond(
     parts: &Parts,
     url: &Url,
     resp: reqwest::Response,
+    slot: Option<Slot>,
     mut ev: Pending,
 ) -> Response {
     let status = resp.status();
@@ -648,11 +661,6 @@ async fn respond(
     }
 
     if textual {
-        let client = AppState::peer_ip(parts).map_or_else(|| "unknown".to_string(), |ip| ip.to_canonical().to_string());
-        let Some(slot) = st.metadata_slots.acquire(&client, url.authority()).await else {
-            tracing::warn!(%url, "too many metadata requests are waiting");
-            return finish(ev, StatusCode::SERVICE_UNAVAILABLE, "metadata-busy");
-        };
         let buf = match read_limited(resp, MAX_METADATA_BYTES, METADATA_DEADLINE).await {
             Ok(b) => b,
             Err(reason) => {
@@ -681,6 +689,8 @@ async fn respond(
         return build(out, Body::from(Bytes::from_owner(Held { body, _slot: slot })));
     }
 
+    // 直接串流，不佔記憶體
+    drop(slot);
     let stream = Tracked {
         expected: resp.content_length(),
         inner: Box::pin(resp.bytes_stream()),
@@ -694,7 +704,7 @@ async fn respond(
 /// 還在送出的 metadata 與它佔用的名額
 struct Held {
     body: Bytes,
-    _slot: Slot,
+    _slot: Option<Slot>,
 }
 
 impl AsRef<[u8]> for Held {

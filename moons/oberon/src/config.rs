@@ -112,9 +112,9 @@ pub struct Init {
     /// 信任的使用者：寫的內容可信 (建立者、`CONTEXT.md`)，但只當參考；不能觸發
     pub trusted_users: Vec<String>,
     pub bot_username: String,
-    /// bot 可以 push 的分支前綴
+    /// 這個前綴的既有分支視為 uran 的，可直接推 (不限制新分支的名稱)
     pub branch_prefix: String,
-    /// 另外可以 push 的分支前綴 (規則同 `branch_prefix`，最多 [`MAX_BRANCH_PREFIXES`] 個)
+    /// 另外視為 uran 的分支前綴 (規則同 `branch_prefix`，最多 [`MAX_BRANCH_PREFIXES`] 個)
     #[serde(default)]
     pub extra_branch_prefixes: Vec<String>,
     pub scope: Scope,

@@ -245,6 +245,7 @@ fn load_worker_with(
     lim: &WorkerLimits,
 ) -> Result<(), String> {
     use std::io::Read;
+    data.worker_read = true;
     let mut buf = Vec::new();
     reader
         .take(lim.bytes + lim.trailer + 1)
@@ -553,11 +554,13 @@ impl Report {
                         d.packages.len(),
                         Self::packages_failed(d)
                     );
-                    o += &format!(
-                        "| worker job | {} (失敗 {}) |\n",
-                        Self::worker_jobs(d),
-                        Self::worker_failed(d)
-                    );
+                    if d.worker_read {
+                        o += &format!(
+                            "| worker job | {} (失敗 {}) |\n",
+                            Self::worker_jobs(d),
+                            Self::worker_failed(d)
+                        );
+                    }
                     o += &format!("| 無法解析的紀錄 | {} |\n", d.unparsed);
                     if !d.missing.is_empty() {
                         o += &format!("| ⚠ 來源不存在或不完整 | {} |\n", d.missing.join(", "));
@@ -611,6 +614,7 @@ impl Report {
                         o += &format!("| {} | {n} |\n", cell(&k, 120));
                     }
                 }
+                Section::Worker if !d.worker_read => {}
                 Section::Worker => {
                     o += "\n## worker (GitLab 任務)\n\n| 時間 | 事件 | job | MR | 結果 | 原因 |\n|---|---|---|---|---|---|\n";
                     for e in d.worker.iter().rev().filter(|e| Self::worker_shown(e)).take(lim) {

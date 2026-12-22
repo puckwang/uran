@@ -1665,6 +1665,31 @@ fn agent_has_resource_limits() {
     assert!(has(&svc["agent"], "cpus: ${URAN_AGENT_CPUS:-4}"));
 }
 
+/// 繞過：一個 Environment 開大量連線。fd 上限要大於連線數上限，否則 fd 先用完，每個 IP 的上限不起作用
+#[test]
+fn fd_limits_cover_the_connection_limits() {
+    let svc = services(&read("compose.yml"));
+    // portia 的每條連線另有一條上游連線
+    for (name, src, per_conn) in [
+        ("portia", "portia/src/conn.rs", 2),
+        ("miranda", "miranda/src/main.rs", 1),
+    ] {
+        let nofile: usize = svc[name]
+            .iter()
+            .find_map(|l| l.strip_prefix("ulimits: { nofile: ")?.strip_suffix(" }")?.parse().ok())
+            .unwrap_or_else(|| panic!("{name}: no nofile limit"));
+        let code = std::fs::read_to_string(format!("{}/../moons/{src}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let total: usize = code
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("total: ")?.strip_suffix(',')?.parse().ok())
+            .unwrap_or_else(|| panic!("{src}: no total"));
+        assert!(
+            nofile >= total * per_conn + 1024,
+            "{name}: {nofile} < {total} x {per_conn}"
+        );
+    }
+}
+
 #[test]
 fn credentials_come_only_from_their_scoped_sources() {
     let svc = services(&read("compose.yml"));
