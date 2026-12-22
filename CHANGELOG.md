@@ -35,6 +35,7 @@
 - 磁碟滿時刪除或清空當天的套件稽核檔騰出空間後，portia 自動恢復，不再持續拒絕所有套件請求 (503)
 - 別人從 fork 開了同名分支的 MR 時，不再擋住 uran 對自己專案分支的 push 與開 MR；GitLab 沒有給來源專案時仍拒絕
 - fork 的 MR：WebUI 的 Pipelines 分頁與 `read_reports` 不再整個失敗，標示 pipeline 在 fork 執行
+- GitLab label 觸發：沒有變動的項目不再每輪重查；儲存設定後，等待穩定的 MR 不再重新等 10 分鐘
 - WebUI 核准或拒絕後，總覽與待核准數立即更新
 - Bash 規則的指令解析：`uran-bg start <名稱> --` 之後的指令與 npm 的縮寫、別名 (`npm publis`、`npm add-user`、`npm set registry`) 不再繞過 deny、ask 規則
 - GitLab 留言與修改建議：程式碼區塊內 `//`、`/*` 開頭的行不再多一個空白，套用建議後縮排正確

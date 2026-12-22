@@ -208,6 +208,8 @@ pub struct Labeled {
     pub author: User,
     #[serde(default)]
     pub labels: Vec<String>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub updated_at: String,
     /// MR：草稿
     #[serde(default)]
     pub draft: bool,

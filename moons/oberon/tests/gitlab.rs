@@ -5644,3 +5644,90 @@ async fn reports_of_fork_pipelines_are_not_read() {
     let all = s.received_requests().await.unwrap();
     assert!(all.iter().all(|r| !r.url.path().contains("/pipelines/")));
 }
+
+/// 沒有變動的項目不重查 label 事件；`updated_at` 改變後 (信任的人重新加 label) 照常觸發；
+/// 額度用完時不再逐項重查，額度恢復後處理
+#[tokio::test]
+async fn unchanged_label_items_are_not_looked_up_again() {
+    let s = MockServer::start().await;
+    project7(&s).await;
+    let list = |at: &str| {
+        let items: Vec<Value> = (1..=22u64)
+            .map(|iid| {
+                json!({"iid": iid, "project_id": 7, "title": "t", "author": {"id": 10, "username": "alice"},
+                       "labels": ["ai-task"], "confidential": false, "web_url": "",
+                       "updated_at": if iid == 1 { at } else { "u1" }})
+            })
+            .collect();
+        ok(json!(items))
+    };
+    let event = |id: u64, who: &str| {
+        ok(
+            json!([{"id": id, "user": {"id": 10, "username": who}, "label": {"name": "ai-task"}, "action": "add",
+                   "created_at": "2026-11-02T00:00:00Z"}]),
+        )
+    };
+    let events = |iid: u64| format!("/api/v4/projects/7/issues/{iid}/resource_label_events");
+    let issues = Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/issues"))
+        .respond_with(list("u1"))
+        .mount_as_scoped(&s)
+        .await;
+    let untrusted = Mock::given(method("GET"))
+        .and(path(events(1)))
+        .respond_with(event(100, "mallory"))
+        .mount_as_scoped(&s)
+        .await;
+    for iid in 2..=22 {
+        mount(&s, "GET", &events(iid), event(100 + iid, "alice")).await;
+    }
+    mount(
+        &s,
+        "GET",
+        "/api/v4/projects/7/members/all/10",
+        ok(json!({"access_level": 40})),
+    )
+    .await;
+    let mut c = cfg(&s.uri());
+    c.issue.label = "ai-task".into();
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let mut mem = poll::Memory::default();
+    let now = 1_800_000_000_000;
+    let lookups = async || {
+        let all = s.received_requests().await.unwrap();
+        all.iter()
+            .filter(|r| r.url.path().ends_with("/resource_label_events"))
+            .count()
+    };
+    // 第一輪：1 不受信任、2–21 交出、22 額度用完 (不查角色)
+    let (tasks, skipped) = poll::poll_labels(&gl, &c, &mut mem, now).await.unwrap();
+    assert_eq!(tasks.len(), poll::LABEL_TASKS_PER_HOUR);
+    let reasons: Vec<_> = skipped.iter().map(|k| (k.iid, k.reason)).collect();
+    assert_eq!(
+        reasons,
+        [(1, poll::Reason::UntrustedTrigger), (22, poll::Reason::RateLimited)]
+    );
+    let roles = s.received_requests().await.unwrap();
+    let roles = roles.iter().filter(|r| r.url.path().contains("/members/")).count();
+    assert_eq!(roles, poll::LABEL_TASKS_PER_HOUR);
+    for t in tasks {
+        mem.delivered(t.key, false, Some(now));
+    }
+    // 第二輪：已交出的確認一次；第三輪起沒有任何查詢
+    poll::poll_labels(&gl, &c, &mut mem, now + 1).await.unwrap();
+    let before = lookups().await;
+    let (tasks, skipped) = poll::poll_labels(&gl, &c, &mut mem, now + 2).await.unwrap();
+    assert!(tasks.is_empty() && skipped.is_empty());
+    assert_eq!(lookups().await, before, "nothing changed");
+    // alice 重新加 label：updated_at 改變，額度恢復後 1 與 22 都交出
+    drop((issues, untrusted));
+    mount(&s, "GET", "/api/v4/projects/7/issues", list("u2")).await;
+    mount(&s, "GET", &events(1), event(200, "alice")).await;
+    let (tasks, _) = poll::poll_labels(&gl, &c, &mut mem, now + 60 * 60 * 1000)
+        .await
+        .unwrap();
+    let mut iids: Vec<u64> = tasks.iter().map(|t| t.task.iid).collect();
+    iids.sort_unstable();
+    assert_eq!(iids, [1, 22]);
+    assert_eq!(lookups().await, before + 2);
+}

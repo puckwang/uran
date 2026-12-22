@@ -53,7 +53,8 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - MR 的大小由 core 判斷
     - MR 同一個 HEAD 只交出一次
     - 新 commit 穩定 10 分鐘後才交出
-    - 每小時最多 20 個；重新 `init` (同一個 GitLab) 時保留已成為任務的項目與這個計數，舊項目不重新佔用額度
+    - 每小時最多 20 個；重新 `init` (同一個 GitLab) 時保留已成為任務的項目、這個計數與 commit 第一次看到的時間，舊項目不重新佔用額度，等待中的不從頭等
+    - 查過的項目 `updated_at` 沒變就不重查 label 事件；因額度用完而略過的，額度恢復後再查
 - **狀態 label**：`state_labels` 開啟時，依 core 的確認或 `set_state` 寫入 `agent::<state>`
     - 只限範圍內，並移除其他 `agent::` 狀態
     - core 的固定通知回在觸發的 thread，例如大 MR 被略過
