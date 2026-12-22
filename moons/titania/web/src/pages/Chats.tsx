@@ -1,7 +1,7 @@
 // 對話頁 (#/chats[/<id>|/new]，docs/web/chats.md)：全部對話 (未封存、已封存兩群) 與單一對話：對話 (即時更新、權限詢問、下一句)；
 // 新對話與 Claude 網頁版相同：在右側直接輸入第一句 (選 Agent)，送出後開始。Agent 以頭像的顏色與名稱區分
 
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, ThreadList } from "../api/types";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
@@ -25,6 +25,7 @@ import {
   noticeLines,
   WAKE_TEXT,
   runningTool,
+  sameItem,
   activeAsk,
   canClose,
   canReopen,
@@ -362,7 +363,8 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
       if (to) return to.focus();
     }
   }, [side, narrow, id]);
-  const sideOf = boardMain === id ? (t: string) => href({ page: "chats", id, side: t }) : undefined;
+  const openSide = useCallback((t: string) => href({ page: "chats", id, side: t }), [id]);
+  const sideOf = boardMain === id ? openSide : undefined;
   return (
     <ThreadsOf.Provider value={threads}>
       <div className="page ch-page">
@@ -562,6 +564,16 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
     setDoing("reopen");
     void post("/api/chats/reopen", { id }, "已取消封存");
   };
+  // 固定的函式：內容沒變時 Conversation 不重畫
+  const permit = useStable((request_id: string, allow: boolean, grant?: PermitGrant) => {
+    setDoing(null);
+    void post("/api/chats/permit", grant ? { id, request_id, allow, grant } : { id, request_id, allow }, allow ? (grant ? GRANT_DONE[grant] : "已允許") : "已拒絕");
+  });
+  const answer = useStable((text: string) => {
+    setDoing(null);
+    setSent((n) => n + 1);
+    void post("/api/chats/send", { id, text: nfc(text) });
+  });
   const state = chat?.state ?? "";
   // 讀不到這段對話 (不存在、已刪除)：在內容區說明
   const missing = chat === null && ev.error !== null;
@@ -692,14 +704,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
           </div>
         </div>
       ) : (
-      <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={(request_id, allow, grant) => {
-        setDoing(null);
-        void post("/api/chats/permit", grant ? { id, request_id, allow, grant } : { id, request_id, allow }, allow ? (grant ? GRANT_DONE[grant] : "已允許") : "已拒絕");
-      }} onAnswer={(text) => {
-        setDoing(null);
-        setSent((n) => n + 1);
-        void post("/api/chats/send", { id, text: nfc(text) });
-      }} />
+      <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onAnswer={answer} />
       )}
       {chat && (
         <SendBox
@@ -876,11 +881,20 @@ function SendBox({ chat, busy: acting, reopening, onSend, onUnqueue, onReopen }:
 
 // ---------------------------------------------------------------- 內容
 
+/** 固定的函式 (呼叫時用最新的 `fn`)：給 memo 的元件，不因重新 render 而改變 */
+function useStable<A extends unknown[]>(fn: (...a: A) => void): (...a: A) => void {
+  const latest = useRef(fn);
+  useLayoutEffect(() => {
+    latest.current = fn;
+  });
+  return useCallback((...a: A) => latest.current(...a), []);
+}
+
 /** 接近底部時才自動捲到最新 (往上看舊的內容時不打擾) */
 const STICK_PX = 80;
 
 /** sent：在這裡送出過幾次 (增加時捲到最新) */
-function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onAnswer }: { ev: ReturnType<typeof useChatEvents>; sent: number; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onAnswer: (text: string) => void }) {
+const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onAnswer }: { ev: ReturnType<typeof useChatEvents>; sent: number; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onAnswer: (text: string) => void }) {
   // 完成未讀 (左側清單)：畫面上的對話 (含右分割的 Thread) 記為看過，含之後的更新
   const [, markSeen] = useSeen();
   const seenId = ev.chat?.id;
@@ -890,11 +904,11 @@ function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onAn
   }, [seenId, seenMs]);
   // gitlab.url：回覆中的 `group/project!12` 換成連結 (docs/web/chats.md)
   const gitlabUrl = useApi<ConfigView>("/api/settings/config").data?.entries.find((x) => x.key === "gitlab.url")?.value;
-  const items = groupEvents(ev.events);
+  const items = useMemo(() => groupEvents(ev.events), [ev.events]);
   const gitlabCtx = useMemo(() => {
     const url = typeof gitlabUrl === "string" ? gitlabUrl : null;
     return { url, projects: projectsBySeq(items as readonly { seq: number; text?: string }[], chatGitlabBase(url)) };
-  }, [gitlabUrl, ev.events]);
+  }, [gitlabUrl, items]);
   // 等回答的選擇題：回合結束、可以送出時才能點
   const question = ev.chat && canSend(ev.chat.state) ? openQuestion(items) : null;
   // 主對話：Thread 操作的 tool 與「回合結束」折疊，留下 Thread 的通知與主對話的回覆
@@ -902,15 +916,19 @@ function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onAn
   const ask = activeAsk(items, ev.chat);
   const box = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  // 跟著最新內容捲動；離開底部時 away 為當時的項目數 (顯示「回到最新」，之後多的為新內容)
+  // 跟著最新內容捲動；離開底部時 away 記下當時的項目數 (顯示「回到最新」，之後多的為新內容)
+  // 與畫面上的第一項 (新內容進來也不移走正在看的)
   const stick = useRef(true);
   const top = useRef(0);
-  const count = useRef(0);
-  count.current = items.length;
-  const [away, setAway] = useState<number | null>(null);
+  const [away, setAway] = useState<{ count: number; from: number } | null>(null);
+  // 長的對話只把最後 shown 項放進 DOM；「顯示較早的」往前加 WINDOW 項，捲動位置維持在原本的內容
+  const [shown, setShown] = useState(WINDOW);
+  const from = away?.from ?? visibleFrom(items.length, shown);
+  const now = useRef({ count: 0, from: 0 });
+  now.current = { count: items.length, from };
   const setStick = (on: boolean) => {
     stick.current = on;
-    setAway((n) => (on ? null : (n ?? count.current)));
+    setAway((a) => (on ? null : (a ?? now.current)));
   };
   const atBottom = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX;
   const follow = () => {
@@ -921,9 +939,6 @@ function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onAn
     setStick(true);
     follow();
   };
-  // 長的對話只把最後 shown 項放進 DOM；「顯示較早的」往前加 WINDOW 項，捲動位置維持在原本的內容
-  const [shown, setShown] = useState(WINDOW);
-  const from = visibleFrom(items.length, shown);
   const fromBottom = useRef<number | null>(null);
   // 正在加入較早的內容 (不讓螢幕閱讀器整串讀出)
   const [earlier, setEarlier] = useState(false);
@@ -979,7 +994,8 @@ function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onAn
           onClick={() => {
             const el = box.current;
             if (el) fromBottom.current = el.scrollHeight - el.scrollTop;
-            setStick(false);
+            stick.current = false;
+            setAway((a) => ({ count: a?.count ?? items.length, from: visibleFrom(from, WINDOW) }));
             setEarlier(true);
             setShown((n) => n + WINDOW);
           }}
@@ -1002,7 +1018,7 @@ function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onAn
               </div>
             )}
             {row.kind === "item" ? (
-              <ItemView it={row.item} permit={row.item.seq === ask ? (ev.chat?.permit ?? null) : null} busy={busy} sideOf={sideOf} chipOnly={hideTools} onPermit={onPermit} answerable={row.item.seq === question} onAnswer={onAnswer} />
+              <ItemView it={row.item} permit={row.item.seq === ask ? (ev.chat?.permit ?? null) : null} busy={busy && (row.item.seq === ask || row.item.seq === question)} sideOf={sideOf} chipOnly={hideTools} onPermit={onPermit} answerable={row.item.seq === question} onAnswer={onAnswer} />
             ) : (
               <details className="ch-quiet">
                 <summary>
@@ -1011,7 +1027,7 @@ function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onAn
                 </summary>
                 {row.items.map((it) => (
                   <div key={it.seq} className={`ch-i-${it.kind}`}>
-                    <ItemView it={it} permit={null} busy={busy} onPermit={onPermit} />
+                    <ItemView it={it} permit={null} busy={false} onPermit={onPermit} />
                   </div>
                 ))}
               </details>
@@ -1032,7 +1048,7 @@ function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onAn
       {away !== null && (
         <div className="ch-latest">
           <Btn
-            className={ask !== null || items.length > away ? "sm new" : "sm"}
+            className={ask !== null || items.length > away.count ? "sm new" : "sm"}
             onClick={() => {
               toLatest();
               // 按鈕隨即消失：焦點留在對話區
@@ -1040,13 +1056,13 @@ function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onAn
             }}
           >
             <Icon name="down" size={14} />
-            {ask !== null ? "等你回答" : items.length > away ? "有新內容" : "回到最新"}
+            {ask !== null ? "等你回答" : items.length > away.count ? "有新內容" : "回到最新"}
           </Btn>
         </div>
       )}
     </div>
   );
-}
+});
 
 /** 回合進行中：執行中的 tool 與已執行的時間 (每秒更新) */
 function RunningLine({ tool }: { tool: { tool: string; startedMs: number } | null }) {
@@ -1201,8 +1217,8 @@ function Reacted({ r }: { r: string }) {
   );
 }
 
-/** chipOnly：隱藏 tool 呼叫時，開了 Thread 的 spawn_thread 只留連結 */
-function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit, answerable = false, onAnswer }: { it: Item; permit: PermitView | null; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; answerable?: boolean; onAnswer?: (text: string) => void }) {
+/** chipOnly：隱藏 tool 呼叫時，開了 Thread 的 spawn_thread 只留連結。內容沒變時不重畫 (sameProps) */
+const ItemView = memo(function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit, answerable = false, onAnswer }: { it: Item; permit: PermitView | null; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; answerable?: boolean; onAnswer?: (text: string) => void }) {
   switch (it.kind) {
     case "user":
       return it.from === null ? (
@@ -1276,6 +1292,11 @@ function ItemView({ it, permit, busy, sideOf, chipOnly = false, onPermit, answer
     case "other":
       return <span className="dim">{it.name}</span>;
   }
+}, sameProps);
+
+/** 每次更新 groupEvents 都產生新的項目：項目比內容，其他比參考 */
+function sameProps<P extends { it: Item }>(a: P, b: P): boolean {
+  return (Object.keys({ ...a, ...b }) as (keyof P)[]).every((k) => (k === "it" ? sameItem(a.it, b.it) : Object.is(a[k], b[k])));
 }
 
 const PERMIT_TEXT: Record<Exclude<PermitState, "ask">, { text: string; tone: Tone }> = {

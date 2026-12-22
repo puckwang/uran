@@ -28,6 +28,7 @@ import {
   permitSections,
   preview,
   reactionOf,
+  sameItem,
   resumable,
   shown,
   toolSummary,
@@ -459,5 +460,21 @@ describe("ChatCache", () => {
     expect([c.size, c.get("a")]).toEqual([1, undefined]);
     c.clear();
     expect(c.size).toBe(0);
+  });
+});
+
+describe("sameItem (內容沒變的項目不重畫)", () => {
+  const items = (result?: string) =>
+    groupEvents([ev(1, "user", { text: "改" }), ev(2, "tool_use", { tool: "Bash", input: "{}" }), ...(result === undefined ? [] : [ev(3, "tool_result", { text: result })]), ev(4, "turn_end", { text: "好", input_tokens: 1, output_tokens: 2 })]);
+  it("重新分組後內容相同的視為相同 (含 result、tokens)", () => {
+    const [a, b] = [items("ok"), items("ok")];
+    expect(a[1]).not.toBe(b[1]);
+    expect(a.map((x, i) => sameItem(x, b[i]!))).toEqual([true, true, true]);
+  });
+  it("結果到達或改變、使用者的訊息多了反應時不同", () => {
+    expect(sameItem(items()[1]!, items("ok")[1]!)).toBe(false);
+    expect(sameItem(items("a")[1]!, items("b")[1]!)).toBe(false);
+    const user = groupEvents([ev(1, "user", { text: "改" }), ev(2, "text", { text: "👍" })])[0]!;
+    expect(sameItem(items()[0]!, user)).toBe(false);
   });
 });
