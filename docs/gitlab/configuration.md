@@ -144,7 +144,7 @@
     - `reviewed` 只送出自己那一則 (單則 publish，不設 Reviewed 狀態)，並行新增的 draft 留給你
     - `propose_reply` 核准的回覆一律直接發出
     - 關閉需 `--yes`，WebUI 直接改，稽核記 `loosening: true`
-    - 下次 `uran start` 生效
+    - 開啟存檔後立即生效，關閉下次 `uran start` 生效
 - `gitlab.mr.large_mr` (預設 `ask`)：變更的檔案數超過上限時的處理
     - GitLab 的 `1000+` 或讀不懂的值視為超過
     - 所有觸發方式與 `request_related_mrs` 都套用

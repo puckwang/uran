@@ -69,7 +69,7 @@
     - oberon 在私有 tmpfs 檢查後以 token push，見 [oberon 架構](../../moons/oberon/docs/architecture.md#push)
     - 已存在且受保護的分支一律拒絕，讀不到 `protected` 時視為受保護
     - force push 的核准綁定新的 commit 與被覆蓋的 commit
-    - 別人開的 MR 的來源分支：oberon 回報 `foreign`，每次都要核准
+    - 不是 uran 建立的既有分支與別人開的 MR 的來源分支：oberon 回報 `foreign`，依 [`gitlab.push_foreign`](configuration.md) 核准 (預設，每次)、直接推或拒絕
 - **create_mr**：專案有 `uran-agent` label 時加上
 - **WebUI**：[GitLab 頁](../web/gitlab.md)的讀寫同樣經 core 交給 oberon，以 bot 身分發出
     - 範圍同 agent，core 與 oberon 各檢查一次；不受 `gitlab.allow.*` 限制 (那是 agent 的開關)
