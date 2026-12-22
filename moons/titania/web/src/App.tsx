@@ -23,6 +23,7 @@ import { EnvironmentPage, Environments } from "./pages/Environments";
 import { GitLab } from "./pages/GitLab";
 import { Login, Relogin } from "./pages/Login";
 import { Overview } from "./pages/Overview";
+import { Schedules } from "./pages/Schedules";
 import { Settings } from "./pages/Settings";
 import { System } from "./pages/System";
 import { Tasks } from "./pages/Tasks";
@@ -52,6 +53,8 @@ function PageFor({ route }: { route: Route }) {
       return <EnvironmentPage key={route.name ?? "_new"} name={route.name} />;
     case "tasks":
       return <Tasks id={route.id} filter={route.filter} />;
+    case "schedules":
+      return <Schedules />;
     case "approvals":
       return <Approvals filter={route.filter} />;
     case "system":

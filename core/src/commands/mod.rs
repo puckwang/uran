@@ -30,6 +30,7 @@ mod learn;
 mod monitor;
 pub mod oberon;
 mod policy;
+pub(crate) mod schedules;
 mod self_tune;
 mod services;
 mod settings;
@@ -481,6 +482,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         },
         Command::Env { cmd } => envs::run(&mut ctx, cmd),
         Command::Chat { cmd } => chat::cli(&ctx, cmd),
+        Command::Schedule { cmd } => schedules::cli(&ctx, cmd),
         Command::Repo { cmd } => task::repo(&ctx, cmd),
         Command::Daemon => daemon::run(&ctx),
         Command::Audit { args } => return audit::run(&ctx, &args),

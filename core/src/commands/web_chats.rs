@@ -105,7 +105,7 @@ pub(super) fn events(ctx: &Context, a: &ChatEvents) -> OpResult {
 
 /// 開始回合前的共同檢查：Agent 存在、Environment 的容器可用 (誘餌鎖、設定不符時拒絕)。
 /// 使用者開的回合不受 `auto.concurrency` 限制 (同 `uran agent`)
-fn check_agent(ctx: &Context, cfg: &Config, name: &str) -> Result<(), String> {
+pub(super) fn check_agent(ctx: &Context, cfg: &Config, name: &str) -> Result<(), String> {
     let a = cfg
         .agents
         .get(name)
@@ -395,6 +395,11 @@ fn start_task(
     check_parallel(cfg, &s, name)?;
     // 等容器啟動的期間，那段對話可能已開始別的回合
     check_chat()?;
+    if let Some(id) = chat_id
+        && let Err(e) = s.user_spoke(id)
+    {
+        dlog!("chat {id}: {}", crate::sanitize::terminal_safe(&e.0));
+    }
     audit_first(
         ctx,
         "chat",
@@ -720,6 +725,10 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;
     let text = a.text.as_str();
+    // 使用者說話了：agent 連續自己喚醒的次數重新計算
+    if let Err(e) = s.user_spoke(&c.id) {
+        dlog!("chat {}: {}", c.id, crate::sanitize::terminal_safe(&e.0));
+    }
     // Thread 有主對話排入、還沒開始的一句：同樣排入，等那個回合結束
     if c.state.active() || s.thread_is_queued(&c.id).map_err(internal)? {
         audit_first(

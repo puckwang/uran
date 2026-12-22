@@ -3178,6 +3178,16 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             };
             super::threads::op(store, home, &env.config(), &from, req.op.as_str(), req.args)
         }
+        // 排程 (docs/web/schedules.md)：只有 WebUI 對話的回合可以用
+        "schedule" => {
+            let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+            let from = super::threads::Origin {
+                agent,
+                session: &req.session,
+                source: req.source.as_deref(),
+            };
+            super::schedules::tool(store, home, &env.config(), &from, req.args)
+        }
         // 用量回顧與自我調整 (commands/self_tune.rs)
         "usage_report" => super::self_tune::usage_report(
             store,
@@ -6611,9 +6621,10 @@ pub fn config_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) ->
     buf.push(0);
     buf.extend_from_slice(super::agent::workspace_path(cfg)?.as_os_str().as_encoded_bytes());
     buf.push(0);
-    // web.chat_minutes 在每個回合開始時讀取，不需要重啟 daemon：不列入
+    // web.chat_minutes 在每個回合開始時讀取、web.self_wakes 在設定喚醒時讀取，不需要重啟 daemon：不列入
     let web = crate::config::WebConfig {
         chat_minutes: crate::config::DEFAULT_CHAT_MINUTES,
+        self_wakes: crate::config::DEFAULT_SELF_WAKES,
         ..cfg.web.clone()
     };
     buf.extend_from_slice(toml::to_string(&web).map_err(|e| Error::new(e.to_string()))?.as_bytes());
@@ -14952,7 +14963,8 @@ mod tests {
         assert!(start_needed(&ctx.home, &web), "web setting changed");
         let mut chat = cfg.clone();
         chat.web.chat_minutes = 600;
-        assert!(!start_needed(&ctx.home, &chat), "web.chat_minutes is read per turn");
+        chat.web.self_wakes = 50;
+        assert!(!start_needed(&ctx.home, &chat), "both are read when they are used");
         // agent 容器的 compose 變數 (daemon 的 Auto、WebUI 以啟動時的值重建容器) 與 db 的開關
         for (what, f) in [
             (

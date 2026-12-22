@@ -33,6 +33,8 @@ pub const PERMISSION_TOOL: &str = "mcp__uran__permission_prompt";
 /// Claude Code 的選擇題 tool：WebUI 回合不當成權限詢問，直接拒絕並請 agent 結束回合；WebUI 依對話中的 tool 呼叫
 /// 顯示選項，點選即送出下一則訊息 (`docs/web/screens.md`「對話」)
 pub const ASK_USER_QUESTION: &str = "AskUserQuestion";
+/// claude 內建的排程 tool (`docs/web/schedules.md`「claude 內建的排程」)
+pub const CRON_TOOLS: [&str; 4] = ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup"];
 /// [`ASK_USER_QUESTION`] 的拒絕訊息
 pub const QUESTION_SHOWN: &str = "The question and its options are now shown to the user in the WebUI. End this turn now without further tool calls; the user will answer in the next message.";
 /// 權限詢問等待回答的時間：超過視為拒絕
@@ -560,9 +562,12 @@ pub fn turn_args(
     args.extend(["--output-format".into(), "stream-json".into(), "--verbose".into()]);
     // AskUserQuestion 在 `claude -p` 會變成權限詢問：WebUI 可回答的回合由 permit_ask 拒絕並顯示選項；
     // 其他回合 (沒人回答) 與 Thread (指揮的主對話讀不到 tool 的輸入，問題要寫在回覆裡) 關掉
+    // claude 內建的排程只在它的程序還在時有效，回合結束就沒了：一律關掉，改用 uran 的 `schedule`
+    let mut off = CRON_TOOLS.to_vec();
     if !asks || chat.parent.is_some() {
-        args.extend(["--disallowedTools".into(), ASK_USER_QUESTION.into()]);
+        off.push(ASK_USER_QUESTION);
     }
+    args.extend(["--disallowedTools".into(), off.join(",")]);
     // claude 的 session 還沒建立 (之前的回合在 claude 輸出前就失敗) 時建立，之後接續
     let flag = if chat.session_started {
         "--resume"
@@ -1722,7 +1727,7 @@ fn show_event(e: &ChatEvent, clock: &time::Clock) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::commands) mod tests {
     use super::*;
     use crate::tasks::chats::State;
 
@@ -1785,7 +1790,13 @@ mod tests {
                 .any(|w| w == ["--output-format", "stream-json", "--verbose"])
         );
         // WebUI 可回答的回合：選擇題留著 (permit_ask 拒絕並顯示選項)
-        assert!(!first.iter().any(|a| a == "AskUserQuestion"));
+        assert!(!first.iter().any(|a| a.contains("AskUserQuestion")));
+        // claude 內建的排程一律關掉
+        assert!(
+            first
+                .windows(2)
+                .any(|w| w == ["--disallowedTools", "CronCreate,CronDelete,CronList,ScheduleWakeup"])
+        );
         // 使用者的文字接在標記之後：不會被當成選項
         assert_eq!(first.last().unwrap(), "[uran chat 0123456789abcdef main] -rf hi");
         assert_eq!(first[first.len() - 2], "-p");
@@ -1809,7 +1820,11 @@ mod tests {
         );
         assert!(later.windows(2).any(|w| w == ["--model", "opus"]));
         // 沒人回答的回合：選擇題關掉
-        assert!(later.windows(2).any(|w| w == ["--disallowedTools", "AskUserQuestion"]));
+        assert!(later.windows(2).any(|w| w
+            == [
+                "--disallowedTools",
+                "CronCreate,CronDelete,CronList,ScheduleWakeup,AskUserQuestion"
+            ]));
         assert_eq!(later.last().unwrap(), "[uran chat 0123456789abcdef main task 7] go");
         // 第一回合在 claude 輸出前就失敗：之後的回合仍建立 session (不 --resume 不存在的 session)
         let retry = strs(&turn_args(
@@ -1840,7 +1855,11 @@ mod tests {
             &[],
             None,
         ));
-        assert!(thread.windows(2).any(|w| w == ["--disallowedTools", "AskUserQuestion"]));
+        assert!(thread.windows(2).any(|w| w
+            == [
+                "--disallowedTools",
+                "CronCreate,CronDelete,CronList,ScheduleWakeup,AskUserQuestion"
+            ]));
     }
 
     #[test]
@@ -1893,17 +1912,17 @@ mod tests {
     // ------------------------------------------------ 回合 (假的 claude：shell script，輸出固定的 stream-json)
 
     /// 回合的執行環境是全域的：這些測試一次一個
-    static SERIAL: Mutex<()> = Mutex::new(());
+    pub(in crate::commands) static SERIAL: Mutex<()> = Mutex::new(());
 
-    struct Fake {
+    pub(in crate::commands) struct Fake {
         _tmp: tempfile::TempDir,
-        ctx: Context,
-        cfg: Config,
-        args: PathBuf,
+        pub(in crate::commands) ctx: Context,
+        pub(in crate::commands) cfg: Config,
+        pub(in crate::commands) args: PathBuf,
     }
 
     /// `script` 為假 claude 的內容 (`$ARGS` 為記錄參數的檔案)
-    fn fake(script: &str) -> Fake {
+    pub(in crate::commands) fn fake(script: &str) -> Fake {
         let tmp = tempfile::tempdir().unwrap();
         let home = Home::open_at(&tmp.path().join("uran")).unwrap();
         let mut cfg = Config {
@@ -1934,18 +1953,18 @@ mod tests {
         }
     }
 
-    const OK: &str = r#"echo '{"type":"system","subtype":"init"}'
+    pub(in crate::commands) const OK: &str = r#"echo '{"type":"system","subtype":"init"}'
 echo '{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hmm"},{"type":"text","text":"hello sekrit-value-123"}]}}'
 echo 'not json'
 echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"result":"done"}'"#;
 
-    fn new_chat(f: &Fake) -> Chat {
+    pub(in crate::commands) fn new_chat(f: &Fake) -> Chat {
         let s = Store::open(&f.ctx.home).unwrap();
         s.chat_create(&new_uuid().unwrap(), "main", "default", "web", None, "hi")
             .unwrap()
     }
 
-    fn turn(f: &Fake, c: &Chat, text: &str) -> Result<()> {
+    pub(in crate::commands) fn turn(f: &Fake, c: &Chat, text: &str) -> Result<()> {
         let c = Store::open(&f.ctx.home).unwrap().chat(&c.id).unwrap().unwrap();
         begin(
             &f.ctx,
@@ -1966,7 +1985,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
     }
 
     /// 回合結束前一直收尾 (最多 10 秒)
-    fn settle(f: &Fake, id: &str) -> Chat {
+    pub(in crate::commands) fn settle(f: &Fake, id: &str) -> Chat {
         let start = Instant::now();
         while running(id) {
             assert!(start.elapsed() < Duration::from_secs(10), "turn did not end");
@@ -1976,7 +1995,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         Store::open(&f.ctx.home).unwrap().chat(id).unwrap().unwrap()
     }
 
-    fn events(f: &Fake, id: &str) -> Vec<ChatEvent> {
+    pub(in crate::commands) fn events(f: &Fake, id: &str) -> Vec<ChatEvent> {
         chats::read_after(&chats::event_path(&f.ctx.home, id).unwrap(), 0, 1000)
             .unwrap()
             .0
@@ -3026,7 +3045,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         f
     }
 
-    fn session_of(chat: &str) -> String {
+    pub(in crate::commands) fn session_of(chat: &str) -> String {
         rt().live.iter().find(|l| l.chat == chat).unwrap().session.clone()
     }
 

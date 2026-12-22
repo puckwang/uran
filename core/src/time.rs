@@ -43,7 +43,7 @@ pub fn offset_secs(tz: &str) -> Option<i64> {
     Some(if b[0] == b'-' { -secs } else { secs })
 }
 
-fn host_tz() -> String {
+fn read_tz() -> Option<String> {
     std::process::Command::new("date")
         .arg("+%z")
         .stdin(std::process::Stdio::null())
@@ -51,7 +51,30 @@ fn host_tz() -> String {
         .output()
         .ok()
         .and_then(|o| valid_tz(&String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or_else(|| "+0000".into())
+}
+
+/// 排程用的主機時區位移 (秒) 與讀到它的時刻
+static HOST_OFFSET: Mutex<Option<(i64, Option<i64>)>> = Mutex::new(None);
+/// 排程的時區重讀間隔：以牆上時鐘算 (主機睡眠後 [`Instant`] 可能沒有前進)
+const HOST_OFFSET_REFRESH_MS: i64 = 60_000;
+
+/// 主機時區的位移 (秒)，給排程用：不受 `--utc` 影響；讀取失敗時沿用上次的值，從來沒讀到為 `None` (不能當成 UTC)
+pub fn host_offset() -> Option<i64> {
+    let mut h = HOST_OFFSET.lock().unwrap_or_else(|e| e.into_inner());
+    let now = now_ms();
+    if let Some((at, off)) = *h
+        && (now - at).abs() < HOST_OFFSET_REFRESH_MS
+    {
+        return off;
+    }
+    let off = read_tz().and_then(|tz| offset_secs(&tz)).or(h.and_then(|(_, off)| off));
+    *h = Some((now, off));
+    off
+}
+
+/// 位移 `offset_s` 後的當地時間：1970-01-01 00:00 起的分鐘
+pub fn wall_minutes(ms: i64, offset_s: i64) -> i64 {
+    (ms.div_euclid(1000) + offset_s).div_euclid(60)
 }
 
 /// `at` 讀到的時區到 `now` 已超過 [`DISPLAY_REFRESH`]
@@ -71,7 +94,7 @@ fn display() -> (i64, String) {
     {
         return (*off, tz.clone());
     }
-    let tz = host_tz();
+    let tz = read_tz().unwrap_or_else(|| "+0000".into());
     let off = offset_secs(&tz).unwrap_or(0);
     *d = Some((now, off, tz.clone()));
     (off, tz)

@@ -2,6 +2,7 @@
 // 截斷標示、看不見的字元換成 �、權限詢問的狀態與剩餘時間、送出的文字檢查。全部是純函式。
 
 import type { ChatEvent, ChatView, PermitView } from "../api/types";
+import { noticeText } from "./coreText";
 import { clean } from "./text";
 import { checkText, RUST_BLANK, type Check } from "./validate";
 
@@ -655,9 +656,12 @@ export type WakeState = "waiting" | "review" | "idle" | "failed" | "approval";
 
 /** 主對話的 Thread 通知 (`notice` 的每一行)：`thread:<id>:<狀態>` 顯示為 Thread 與狀態，其他 (舊版的原文、系統訊息) 照原文；
  * 排入後沒送出的一則為 `unsent` (整段原文，保留空行) */
-export type NoticeLine = { kind: "unsent"; text: string } | { kind: "thread"; id: string; state: WakeState } | { kind: "text"; text: string };
+export type NoticeLine = { kind: "unsent"; text: string } | { kind: "thread"; id: string; state: WakeState } | { kind: "schedule"; title: string } | { kind: "wake"; title: string } | { kind: "text"; text: string };
 
 const WAKE_LINE = /^thread:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(waiting|review|idle|failed|approval)$/;
+
+/** 排程開始的回合、Agent 設的稍後喚醒到期 (core/src/commands/schedules.rs 的 shown) */
+const TIMED_LINE = /^(schedule|wake):(.+)$/;
 
 /** core 記下排入的訊息沒送出時的開頭 (`core/src/commands/web_chats.rs` 要一致)：原因、每則原文 */
 const QUEUE_NOT_SENT = "queued messages were not sent: ";
@@ -669,11 +673,13 @@ export function noticeLines(text: string): NoticeLine[] {
   const out: NoticeLine[] = [];
   for (const line of text.split("\n")) {
     const m = WAKE_LINE.exec(line);
+    const timed = TIMED_LINE.exec(line);
     if (m) out.push({ kind: "thread", id: m[1]!, state: m[2] as WakeState });
+    else if (timed) out.push({ kind: timed[1] as "schedule" | "wake", title: timed[2]! });
     else if (line.trim() !== "") {
       const last = out[out.length - 1];
       if (last?.kind === "text") last.text += `\n${line}`;
-      else out.push({ kind: "text", text: line });
+      else out.push({ kind: "text", text: noticeText(line) });
     }
   }
   return out;

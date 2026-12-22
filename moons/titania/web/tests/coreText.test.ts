@@ -3,6 +3,7 @@ import chatRs from "../../../../core/src/commands/chat.rs?raw";
 import taskRunRs from "../../../../core/src/commands/task_run.rs?raw";
 import threadsRs from "../../../../core/src/commands/threads.rs?raw";
 import webChatsRs from "../../../../core/src/commands/web_chats.rs?raw";
+import protoSchedulesRs from "../../proto/src/schedules.rs?raw";
 import mcpRs from "../../../miranda/src/mcp.rs?raw";
 import daemonRs from "../../../../core/src/commands/daemon.rs?raw";
 import chatsRs from "../../../../core/src/chats.rs?raw";
@@ -10,9 +11,11 @@ import policyRs from "../../../../core/src/commands/policy.rs?raw";
 import oberonRs from "../../../../core/src/commands/oberon.rs?raw";
 import webRs from "../../../../core/src/commands/web.rs?raw";
 import webReviewRs from "../../../../core/src/commands/web_review.rs?raw";
+import schedulesCmdRs from "../../../../core/src/commands/schedules.rs?raw";
+import schedulesRs from "../../../../core/src/schedules.rs?raw";
 import webAgentsRs from "../../../../core/src/commands/web_agents.rs?raw";
 import { notLoaded } from "../src/pages/Agents";
-import { errorText, maybeApplied, openTaskOf, isHostPortError, hostEventLabel, noticeText, reasonText, resultText, toolLabel } from "../src/lib/coreText";
+import { errorText, maybeApplied, openTaskOf, isHostPortError, hostEventLabel, noticeText, reasonText, resultText, scheduleNote, toolLabel } from "../src/lib/coreText";
 import { formatNumber, withDays } from "../src/lib/format";
 import { serviceRole } from "../src/lib/services";
 import { withoutTests } from "./rust";
@@ -177,6 +180,28 @@ describe("core 的代碼與訊息 → 中文", () => {
     }
     expect(errorText("task 5 is assigned to dev now")).toBeNull();
     expect(errorText("the package x is not in the allowlist")).toBeNull();
+  });
+
+  it("排程：core 的原因、錯誤與通知", () => {
+    for (const s of ["the turn failed; open the chat to see why", "its agent does not exist", "its cron expression is not valid", "{late} minutes late", "a run was skipped because the previous one was still going", "was paused: {why}", "cron never matches a date", "it is not active", "it is already active", "enable it first", "agent {} does not exist; edit it first", "schedule {} changed meanwhile; try again", "schedule {id} does not exist", "the host time zone cannot be read (date +%z), so schedules cannot be timed", "was paused after {} failures in a row: {why}"]) {
+      expect(withoutTests(schedulesCmdRs), s).toContain(s);
+    }
+    expect(withoutTests(schedulesRs)).toContain("there are already {MAX_RECURRING} schedules; remove some first");
+    expect(scheduleNote("75 minutes late")).toBe("晚了 75 分鐘");
+    expect(scheduleNote("no engine")).toBe("no engine");
+    expect(noticeText('schedule 3 "晨間 "整理"" was paused after 3 failures in a row: its agent does not exist')).toBe("排程「晨間 \"整理\"」連續失敗 3 次，已暫停：Agent 不存在：換一個 Agent 再啟用");
+    expect(withoutTests(threadsRs)).toContain('the wake \\"{}\\" could not start and was dropped: {why}');
+    expect(noticeText('修登入: the wake "看 CI" could not start and was dropped: no engine')).toBe("修登入：喚醒「看 CI」無法開始，已取消：no engine");
+    expect(noticeText('the wake "看 CI" could not start and was dropped: no engine')).toBe("喚醒「看 CI」無法開始，已取消：no engine");
+    expect(withoutTests(schedulesCmdRs)).toContain('{agent} {what} {id} \\"{title}\\" ({})');
+    expect(noticeText('dev proposed schedule 3 "晨間" (0 9 * * *)')).toBe("dev 想新增排程「晨間」(0 9 * * *)：到「排程」頁啟用");
+    expect(noticeText('dev added schedule 3 "晨間" (0 9 * * *)')).toBe("dev 新增了排程「晨間」(0 9 * * *)");
+    const format = /"(must be 5 fields: [^"]+)"/.exec(protoSchedulesRs)![1]!;
+    expect(errorText(format)).toContain("格式或範圍不對");
+    expect(noticeText('schedule 3 "晨間" was paused: its agent does not exist')).toBe("排程「晨間」已暫停：Agent 不存在：換一個 Agent 再啟用");
+    for (const e of ["cron never matches a date", "schedule 3: cron never matches a date", "the host time zone cannot be read (date +%z), so schedules cannot be timed", "there are already 30 schedules; remove some first", "schedule 3 does not exist", "schedule 3: enable it first", "schedule 3: it is not active", "schedule 3: it is already active", "schedule 3: agent dev does not exist; edit it first", "agent dev does not exist", "schedule 3 changed meanwhile; try again"]) {
+      expect(errorText(e), e).toMatch(/[一-龥]/);
+    }
   });
 
   it("服務的短用途", () => {

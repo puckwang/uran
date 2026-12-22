@@ -259,6 +259,7 @@ const KEYS: &[&str] = &[
     "web.chat_minutes",
     "permissions.redefine",
     "permissions.package_source",
+    "web.self_wakes",
 ];
 
 /// WebUI 能對一個鍵做什麼 (docs/web/README.md「設定」)。表外的鍵一律拒絕 (fail closed)。
@@ -375,6 +376,8 @@ const LEVELS: &[(&str, Level)] = &[
     // 一次設定一組規則 (crate::permits::GROUPS)；放寬時稽核記 loosening
     ("permissions.redefine", Level::Direct),
     ("permissions.package_source", Level::Direct),
+    // Agent 連續自己喚醒的次數 (提高是放寬，稽核記 loosening)
+    ("web.self_wakes", Level::Direct),
 ];
 
 /// 鍵的級別 (位元組完全相等)；表外為 `None`
@@ -476,7 +479,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .ok_or_else(|| Error::new(format!("{key} must be a number of days (0 disables)")))?
                 .into(),
         ),
-        "idle_minutes" | "max_hours" | "chat_minutes" => toml::Value::Integer(
+        "idle_minutes" | "max_hours" | "chat_minutes" | "self_wakes" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| !r.is_empty() && r.len() <= 4 && r.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|r| r.parse::<i64>().ok())
@@ -625,11 +628,12 @@ fn git_loosened(old: &Config, new: &Config) -> bool {
             .any(|p| !old.gitlab.force_push_patterns().contains(p))
 }
 
-/// WebUI 的登入維持更久 (閒置或登入上限延長)，或對話的回合時限延長 (agent 無人看管地跑更久)。
+/// WebUI 的登入維持更久 (閒置或登入上限延長)，或對話的回合時限延長、自己喚醒的次數提高 (agent 無人看管地跑更久)。
 fn web_session_longer(old: &Config, new: &Config) -> bool {
     new.web.idle_minutes > old.web.idle_minutes
         || new.web.max_hours > old.web.max_hours
         || new.web.chat_minutes > old.web.chat_minutes
+        || new.web.self_wakes > old.web.self_wakes
 }
 
 /// Claude Code 的使用統計開啟 (使用資料送到 Anthropic)。
@@ -974,6 +978,7 @@ fn set_effect(key: &str) -> &'static str {
         k if k.starts_with("permissions.") => {
             "saved; applies when the agent container is recreated (the next `uran start` with no session open)"
         }
+        "web.self_wakes" => "saved; applies the next time an agent sets a wake",
         k if k.starts_with("gitlab.") => {
             "saved; a stricter value applies now, any other change on the next `uran start`"
         }
@@ -1258,6 +1263,7 @@ mod tests {
             ("web.idle_minutes", "60", "10", "480"),
             ("web.max_hours", "24", "2", "72"),
             ("web.chat_minutes", "600", "60", "1440"),
+            ("web.self_wakes", "50", "5", "1000"),
         ] {
             let n = apply_web(&cfg, key, Some(longer)).unwrap();
             assert!(loosening(&cfg, &n), "{key} longer");

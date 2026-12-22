@@ -501,6 +501,10 @@ pub enum Op {
     /// 回答 Agent 的權限詢問 (允許是放寬)
     ChatsPermit(ChatPermit),
     ChatsUnqueue(crate::chats::ChatUnqueue),
+    /// 排程 (`docs/web/schedules.md`)
+    SchedulesList(Empty),
+    SchedulesSave(crate::schedules::ScheduleSave),
+    SchedulesAct(crate::schedules::ScheduleAct),
     /// 私有套件 registry：清單、新增 (放寬；憑證存成秘密)、移除、順序 (`public` 排到私有之前是放寬)
     UpstreamsList(Empty),
     UpstreamsAdd(crate::registry::UpstreamAdd),
@@ -629,6 +633,9 @@ impl Op {
             Op::ChatsRename(_) => "chats.rename",
             Op::ChatsPermit(_) => "chats.permit",
             Op::ChatsUnqueue(_) => "chats.unqueue",
+            Op::SchedulesList(_) => "schedules.list",
+            Op::SchedulesSave(_) => "schedules.save",
+            Op::SchedulesAct(_) => "schedules.act",
             Op::UpstreamsList(_) => "upstreams.list",
             Op::UpstreamsAdd(_) => "upstreams.add",
             Op::UpstreamsRemove(_) => "upstreams.remove",
@@ -705,6 +712,8 @@ impl Op {
                 | Op::ChatsRename(_)
                 | Op::ChatsPermit(_)
                 | Op::ChatsUnqueue(_)
+                | Op::SchedulesSave(_)
+                | Op::SchedulesAct(_)
                 | Op::UpstreamsAdd(_)
                 | Op::UpstreamsRemove(_)
                 | Op::UpstreamsOrder(_)
@@ -779,6 +788,7 @@ impl Op {
             | Op::SessionLogin(a)
             | Op::QuotaGet(a)
             | Op::UpstreamsList(a)
+            | Op::SchedulesList(a)
             | Op::MigrationsList(a) => serde_json::to_value(a),
             Op::DashboardGet(a) => serde_json::to_value(a),
             Op::UsageGet(a) => serde_json::to_value(a),
@@ -844,6 +854,8 @@ impl Op {
             Op::ChatsRename(a) => serde_json::to_value(a),
             Op::ChatsPermit(a) => serde_json::to_value(a),
             Op::ChatsUnqueue(a) => serde_json::to_value(a),
+            Op::SchedulesSave(a) => serde_json::to_value(a),
+            Op::SchedulesAct(a) => serde_json::to_value(a),
             Op::UpstreamsAdd(a) => serde_json::to_value(a),
             Op::UpstreamsRemove(a) => serde_json::to_value(a),
             Op::UpstreamsOrder(a) => serde_json::to_value(a),
@@ -1022,6 +1034,9 @@ impl Request {
             "chats.rename" => Op::ChatsRename(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.permit" => Op::ChatsPermit(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.unqueue" => Op::ChatsUnqueue(args(raw.args).map_err(|e| (Some(id), e))?),
+            "schedules.list" => Op::SchedulesList(args(raw.args).map_err(|e| (Some(id), e))?),
+            "schedules.save" => Op::SchedulesSave(args(raw.args).map_err(|e| (Some(id), e))?),
+            "schedules.act" => Op::SchedulesAct(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.list" => Op::UpstreamsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.add" => Op::UpstreamsAdd(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.remove" => Op::UpstreamsRemove(args(raw.args).map_err(|e| (Some(id), e))?),

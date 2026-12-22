@@ -234,7 +234,23 @@ function initialPending() {
   return new Map([["workspace", "/Volumes/Data/uran-workspace"]]);
 }
 
+/** 排程 (docs/web/schedules.md)：啟用、暫停、等你啟用 (Agent 提出)；對話的稍後喚醒由 `/__e2e/wakes` 加入 */
+function initialSchedules() {
+  const base = { kind: "recurring", chat: null, same_chat: false, catch_up: true, by_agent: false, created_ms: Date.now(), next_ms: null, last_ms: null, last_result: null, note: null, last_chat: null, last_chat_state: null };
+  const h = 3_600_000;
+  const now = Date.now();
+  return [
+    { ...base, id: 1, agent: "main", title: "整理前一天的 MR", text: "列出昨天合併的 MR，寫成三行摘要", cron: "0 9 * * 1-5", state: "active", next_ms: now + 14 * h, last_ms: now - 10 * h, last_result: "done", last_chat: "0f8fad5b-d9cb-469f-a165-70867728950e", last_chat_state: "idle" },
+    { ...base, id: 2, agent: "reviewer", title: "檢查相依套件 <img src=x>", text: "跑 cargo deny", cron: "30 18 * * 5", state: "paused", last_ms: now - 72 * h, last_result: "failed", note: "the turn failed; open the chat to see why", last_chat: "0f8fad5b-d9cb-469f-a165-70867728950e", last_chat_state: "failed" },
+    { ...base, id: 3, agent: "main", title: "每兩小時看 CI", text: "看 master 的 pipeline，失敗就回報\n1. 看紀錄\n2. 寫摘要", cron: "0 */2 * * *", state: "proposed", by_agent: true, same_chat: true },
+    { ...base, id: 4, agent: "reviewer", title: "清理過期分支", text: "列出 30 天沒動的分支", cron: "15 * * * *", state: "active", catch_up: false, next_ms: now + h / 2, last_ms: now - 2 * h, last_result: "missed", note: "125 minutes late" },
+  ];
+}
+
 const state = {
+  schedules: initialSchedules(),
+  /** /api/schedules/save、act 收到的 body */
+  scheduleCalls: [],
   /** 已刪除的 mirror (專案 id) */
   mirrorsGone: [],
   dispatched: [],
@@ -1849,6 +1865,27 @@ async function handleApi(req, res, url) {
     const all = auditEntries(source).filter((e) => q === "" || e.event.includes(q) || e.summary.includes(q));
     return send(res, 200, { entries: all.slice((page - 1) * size, page * size), total: all.length });
   }
+  if (path === "/api/schedules" && method === "GET") return send(res, 200, state.schedules);
+  if (path === "/api/schedules/save" && method === "POST") {
+    const b = await readBody(req);
+    state.scheduleCalls.push(b);
+    if (b.cron === "0 9 30 2 *") return send(res, 400, { error: "never matches a date", field: "cron" });
+    const old = state.schedules.find((s) => s.id === b.id);
+    const next = { ...(old ?? { ...initialSchedules()[2], id: 10 + state.schedules.length, state: "active", by_agent: false }), ...b };
+    next.next_ms = next.state === "active" ? Date.now() + 3_600_000 : null;
+    state.schedules = old ? state.schedules.map((s) => (s === old ? next : s)) : [...state.schedules, next];
+    return send(res, 200, {});
+  }
+  if (path === "/api/schedules/act" && method === "POST") {
+    const b = await readBody(req);
+    state.scheduleCalls.push(b);
+    const s = state.schedules.find((x) => x.id === b.id);
+    if (!s) return send(res, 409, { error: `schedule ${b.id} does not exist` });
+    if (b.action === "remove" || s.kind === "wake") state.schedules = state.schedules.filter((x) => x !== s);
+    else if (b.action === "pause") Object.assign(s, { state: "paused", next_ms: null });
+    else if (b.action === "resume") Object.assign(s, { state: "active", next_ms: Date.now() + 3_600_000, note: null });
+    return send(res, 200, {});
+  }
   if (path === "/api/settings/upstreams" && method === "GET")
     return send(res, 200, ["npm", "nuget"].flatMap((eco) => state.upstreams[eco].map((u, i) => ({ ...u, position: i + 1 }))));
   if (path.startsWith("/api/settings/upstreams") && method === "POST") {
@@ -2022,9 +2059,22 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/__e2e/csp-reports") return send(res, 200, state.cspReports);
     // 測試用：收到的 Secret 寫入 (只有名稱)
     if (url.pathname === "/__e2e/secret-writes") return send(res, 200, state.secretWrites);
+    // 測試用：排程頁收到的 body；替第一段閒置的對話加兩個稍後喚醒與一個喚醒開始的回合
+    if (url.pathname === "/__e2e/schedule-calls") return send(res, 200, state.scheduleCalls);
+    if (url.pathname === "/__e2e/wakes") {
+      const c = state.chats.find((x) => x.view.state === "idle" && !x.view.parent);
+      if (!c) return send(res, 409, { error: "no idle chat" });
+      const w = { ...initialSchedules()[2], kind: "wake", chat: c.view.id, cron: null, state: "active", text: "pipeline 還在跑就再等 10 分鐘" };
+      state.schedules.push({ ...w, id: 21, title: "看 pipeline 結果 <b>", next_ms: Date.now() + 600_000 }, { ...w, id: 22, title: "提醒 review", next_ms: Date.now() + 7_200_000 });
+      c.view.turn += 1;
+      chatPush(c, [{ kind: "notice", text: "schedule:整理前一天的 MR\nwake:看 pipeline 結果" }, { kind: "text", text: "pipeline 還在跑，10 分鐘後再看。" }, { kind: "turn_end", text: "ok", duration_ms: 4000 }]);
+      return send(res, 200, { id: c.view.id });
+    }
     // 測試用：白名單、學習模式與 auto 回到初始值 (會改變它們的測試結束後呼叫)
     if (url.pathname === "/__e2e/reset") {
       state.drafts = initialDrafts();
+      state.schedules = initialSchedules();
+      state.scheduleCalls = [];
       state.publishedDrafts = [];
       state.failDraft = false;
       state.draftsPending = false;

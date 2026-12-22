@@ -7,7 +7,7 @@
 | 文件 | 命令 |
 |---|---|
 | [agents.md](agents.md) | `uran agent`、`uran repo`、`uran forward`、`uran env`、任務回合 |
-| [tasks.md](tasks.md) | `uran task`、`uran chat`、agent 之間的協作、核准 |
+| [tasks.md](tasks.md) | `uran task`、`uran chat`、`uran schedule`、agent 之間的協作、核准 |
 | [policy.md](policy.md) | `uran network`、`uran package` (含學習模式、私有套件 registry)、`uran permission` |
 | [claude.md](claude.md) | `uran claude` |
 | 本文件 | 其餘命令 |
@@ -127,6 +127,7 @@
     - [說明](policy.md#學習模式)
 - `uran package upstream list|add <npm|nuget> <名稱> <網址> …|remove <npm|nuget> <名稱>|public-redirect <npm|nuget> <名稱> <deny|next>|order <npm|nuget> <名稱>…`：私有套件 registry 與查詢順序
     - [說明](policy.md#私有套件-registry)
+- `uran schedule list|add <agent> <名稱> <cron> <內容>|pause|resume|run|remove <id>`：[定期排程](../web/schedules.md)
 - `uran permission list|set <名稱> <模式> [--yes]|unset <名稱>`：權限模式 (詢問、通知、不通知、禁用)
     - [說明](policy.md#uran-permission)
 - `uran secret list|set <名稱>|unset <名稱>`：秘密

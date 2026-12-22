@@ -54,6 +54,7 @@ The documentation under `docs/` is written in Traditional Chinese.
 | Data directory, settings, secrets | [Configuration](docs/configuration.md) |
 | Layers of Claude settings | [Claude settings](docs/claude-settings.md) |
 | The web admin UI | [WebUI](docs/web/README.md), [Data validation](docs/web/validation.md), [Shared components](docs/web/components.md), [GitLab page](docs/web/gitlab.md) |
+| Running work on a schedule | [Schedules](docs/web/schedules.md) |
 | Letting agents handle GitLab MRs and issues | [GitLab](docs/gitlab/README.md), [Create the bot token](docs/gitlab/README.md#建立-bot-token) |
 | What agents can do through MCP, and what needs your approval | [MCP tools](docs/mcp-tools.md) |
 | The agent's LSP and sensitive-call list | [Code analysis tools](docs/code-analysis.md) |

@@ -1280,6 +1280,33 @@ export type UpstreamEcosystem = "npm" | "nuget";
 export const UPSTREAM_ECOSYSTEMS: readonly UpstreamEcosystem[] = ["npm", "nuget"];
 /** 上游把套件 redirect 到公有 registry 時：拒絕，或視為沒有這個套件而改查下一個上游 */
 export type PublicRedirect = "deny" | "next";
+
+/** GET /api/schedules：一個定期排程 (`recurring`) 或對話的稍後喚醒 (`wake`) */
+export interface ScheduleView {
+  id: number;
+  kind: string;
+  agent: string;
+  /** 稍後喚醒的對話 */
+  chat: string | null;
+  title: string;
+  text: string;
+  cron: string | null;
+  /** `active`、`proposed` (Agent 提出，等你啟用)、`paused` */
+  state: string;
+  same_chat: boolean;
+  catch_up: boolean;
+  by_agent: boolean;
+  created_ms: number;
+  next_ms: number | null;
+  last_ms: number | null;
+  /** `started`、`done`、`failed`、`missed`、`skipped` */
+  last_result: string | null;
+  note: string | null;
+  /** 上一次的對話；這一次開始不了時為 null */
+  last_chat: string | null;
+  last_chat_state: string | null;
+}
+
 export type UpstreamAuth = "none" | "basic" | "bearer" | "apikey";
 
 /** GET /api/settings/upstreams：一個上游 (不含憑證與 CA 的內容)；沒有設定時該生態系只有一列 default 的 public */

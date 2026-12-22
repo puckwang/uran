@@ -470,6 +470,28 @@ const THREAD_TEXT_RULE: &str = "at most 64 KiB as UTF-8 bytes, not characters (a
 const _: () = assert!(MAX_THREAD_TEXT == 64 * 1024);
 /// spawn_thread 的 `title` 上限 (字元，同 core)
 const MAX_THREAD_TITLE: usize = 60;
+/// `schedule` 的文字上限 (bytes)、cron 的上限與稍後喚醒最久的分鐘數 (core 的 `schedules` 相同)
+const MAX_SCHEDULE_TEXT: usize = 8 * 1024;
+const MAX_CRON: usize = 120;
+const MAX_WAKE_MINUTES: i64 = 7 * 24 * 60;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleArgs {
+    action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    minutes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cron: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    same_chat: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<i64>,
+}
 /// `report` 的摘要 (字元)
 const MAX_REPORT: usize = 4000;
 /// spawn_thread 的 `target` 上限 (bytes：`group/project` 255 + `!` + iid 19)
@@ -1081,6 +1103,24 @@ pub fn tools() -> Value {
             }
         },
         {
+            "name": "schedule",
+            "description": "In a uran WebUI chat: run work later. wake (minutes, text): uran starts a new turn in this chat after that many minutes (1 to 10080) with your text; use it instead of sleeping or polling when you wait for something (CI, a deploy, a reply), then end your turn. recurring (title, text, cron, optional same_chat): a schedule that opens a new chat each time (same_chat: continues the last one); cron has 5 numeric fields in the user's local time, at least 15 minutes apart, and by default it waits until the user enables it. list: this chat's wakes and your schedules. cancel (id): one you created. The text must stand on its own: say what to check and what to do next.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["wake", "recurring", "list", "cancel"]},
+                    "minutes": {"type": "integer", "minimum": 1, "maximum": MAX_WAKE_MINUTES, "description": "wake only"},
+                    "text": {"type": "string", "minLength": 1, "maxLength": MAX_SCHEDULE_TEXT, "description": "wake, recurring"},
+                    "title": {"type": "string", "minLength": 1, "maxLength": MAX_THREAD_TITLE, "description": "recurring only"},
+                    "cron": {"type": "string", "minLength": 9, "maxLength": MAX_CRON, "description": "recurring only: minute hour day month weekday, e.g. 0 9 * * 1-5"},
+                    "same_chat": {"type": "boolean", "description": "recurring only"},
+                    "id": {"type": "integer", "minimum": 1, "description": "cancel only"}
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "checklist",
             "description": "Review checklist of the changes in a repo in your folder since your branch left base (uncommitted and untracked included). action gen (repo, base, optional name): one item per changed hunk. tag (checklist_id, tag, optional items, remove): tags are a-z, 0-9, '-', ':' (e.g. reviewed, issue:high, false-positive). list: your checklists, or with checklist_id its items (filter tag or missing; page with offset = next_offset). Workflow: gen, tag each item reviewed, then list with missing: reviewed before finishing.",
             "inputSchema": {
@@ -1535,6 +1575,61 @@ fn thread_id_rule(v: &str) -> (bool, &'static str) {
     (chat_id_ok(v), "thread_id must be a lowercase UUID")
 }
 
+/// `schedule` 的參數：每個動作只收自己的欄位 (cron 的內容由 core 檢查)
+fn schedule_ok(a: &ScheduleArgs) -> Result<(), String> {
+    let name = "schedule";
+    let given = [
+        ("minutes", a.minutes.is_some()),
+        ("text", a.text.is_some()),
+        ("title", a.title.is_some()),
+        ("cron", a.cron.is_some()),
+        ("same_chat", a.same_chat.is_some()),
+        ("id", a.id.is_some()),
+    ];
+    let (need, may): (&[&str], &[&str]) = match a.action.as_str() {
+        "wake" => (&["minutes", "text"], &[]),
+        "recurring" => (&["title", "text", "cron"], &["same_chat"]),
+        "list" => (&[], &[]),
+        "cancel" => (&["id"], &[]),
+        _ => return rules(name, &[(false, "action must be one of wake, recurring, list, cancel")]),
+    };
+    for (field, is) in given {
+        if is && !need.contains(&field) && !may.contains(&field) {
+            return Err(format!(
+                "invalid arguments for {name}: {} does not take {field}",
+                a.action
+            ));
+        }
+        if !is && need.contains(&field) {
+            return Err(format!("invalid arguments for {name}: {} needs {field}", a.action));
+        }
+    }
+    let text = a.text.as_deref().unwrap_or("x");
+    let title = a.title.as_deref().unwrap_or("x");
+    rules(
+        name,
+        &[
+            (
+                a.minutes.is_none_or(|m| (1..=MAX_WAKE_MINUTES).contains(&m)),
+                format!("minutes must be 1 to {MAX_WAKE_MINUTES}"),
+            ),
+            (
+                !text.trim().is_empty() && text.len() <= MAX_SCHEDULE_TEXT,
+                format!("text must be 1 to {MAX_SCHEDULE_TEXT} bytes and not blank"),
+            ),
+            (
+                !title.trim().is_empty() && title.chars().count() <= MAX_THREAD_TITLE,
+                format!("title must be 1 to {MAX_THREAD_TITLE} characters and not blank"),
+            ),
+            (
+                a.cron.as_deref().is_none_or(|c| c.len() <= MAX_CRON),
+                format!("cron must be at most {MAX_CRON} characters"),
+            ),
+            (a.id.is_none_or(|i| i > 0), "id must be a positive integer".to_string()),
+        ],
+    )
+}
+
 /// spawn_thread、message_thread 的 `text`；太長時寫出大小
 fn thread_text_ok(name: &str, t: &str) -> Result<(), String> {
     if t.len() > MAX_THREAD_TEXT {
@@ -1861,6 +1956,11 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
                 ],
             )?;
             Ok(("set_title", json!(a), None))
+        }
+        "schedule" => {
+            let a: ScheduleArgs = serde_json::from_value(args).map_err(bad)?;
+            schedule_ok(&a)?;
+            Ok(("schedule", json!(a), None))
         }
         "checklist_gen" => {
             let a: ChecklistGenArgs = serde_json::from_value(args).map_err(bad)?;
@@ -2851,6 +2951,7 @@ mod tests {
                 "draft_issue",
                 "report",
                 "set_title",
+                "schedule",
                 "checklist",
                 "request_related_mrs",
                 "list_agents",
@@ -3241,6 +3342,21 @@ mod tests {
             json!({"thread_id": id})
         );
         assert_eq!(v("close_thread", json!({"thread_id": id})).unwrap().0, "close_thread");
+        for a in [
+            json!({"action": "wake", "minutes": 10_080, "text": "x".repeat(8192)}),
+            json!({"action": "recurring", "title": "t", "text": "x", "cron": "0 9 * * 1-5", "same_chat": true}),
+            json!({"action": "list"}),
+            json!({"action": "cancel", "id": 3}),
+        ] {
+            assert_eq!(v("schedule", a.clone()).unwrap().1, a);
+        }
+        assert!(
+            v(
+                "schedule",
+                json!({"action": "wake", "minutes": 5, "text": "x".repeat(8193)})
+            )
+            .is_err()
+        );
         assert_eq!(
             v("approve_request", json!({"approval_id": 3, "approve": true}))
                 .unwrap()
@@ -3855,6 +3971,19 @@ mod tests {
             r#"{"name":"report","arguments":{"status":"review_ready","summary":"  "}}"#,
             r#"{"name":"report","arguments":{"status":"review_ready"}}"#,
             r#"{"name":"report","arguments":{"status":"review_ready","summary":"x","thread_id":"0f8fad5b-d9cb-469f-a165-70867728950e"}}"#,
+            r#"{"name":"schedule","arguments":{}}"#,
+            r#"{"name":"schedule","arguments":{"action":"enable","id":1}}"#,
+            r#"{"name":"schedule","arguments":{"action":"wake","minutes":5}}"#,
+            r#"{"name":"schedule","arguments":{"action":"wake","minutes":0,"text":"x"}}"#,
+            r#"{"name":"schedule","arguments":{"action":"wake","minutes":10081,"text":"x"}}"#,
+            r#"{"name":"schedule","arguments":{"action":"wake","minutes":1.5,"text":"x"}}"#,
+            r#"{"name":"schedule","arguments":{"action":"wake","minutes":5,"text":" "}}"#,
+            r#"{"name":"schedule","arguments":{"action":"wake","minutes":5,"text":"x","cron":"* * * * *"}}"#,
+            r#"{"name":"schedule","arguments":{"action":"recurring","title":"t","text":"x"}}"#,
+            r#"{"name":"schedule","arguments":{"action":"recurring","title":"t","text":"x","cron":"0 9 * * *","agent":"dev"}}"#,
+            r#"{"name":"schedule","arguments":{"action":"list","id":1}}"#,
+            r#"{"name":"schedule","arguments":{"action":"cancel"}}"#,
+            r#"{"name":"schedule","arguments":{"action":"cancel","id":0}}"#,
             r#"{"name":"set_title","arguments":{}}"#,
             r#"{"name":"set_title","arguments":{"title":""}}"#,
             r#"{"name":"set_title","arguments":{"title":"   "}}"#,

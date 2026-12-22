@@ -1031,6 +1031,10 @@ pub fn ensure_environment(ctx: &Context, env: &str) -> Result<()> {
     if crate::agents::environment(&ctx.cfg.environments, env).is_none() {
         return Err(Error::new(format!("no environment {env}")));
     }
+    #[cfg(test)]
+    if TEST_READY.get() {
+        return Ok(());
+    }
     // 開始前後都標記：閒置停止正在停這個容器時等它停完 (之後看到沒在執行而啟動)，之後也不會在 session 登記前停掉它
     mark_used(env);
     let ready = ensure_agent_container(ctx, env);
@@ -1042,6 +1046,12 @@ pub fn ensure_environment(ctx: &Context, env: &str) -> Result<()> {
             .insert(env.to_string(), std::time::Instant::now());
     }
     ready
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 這個測試 thread 的 Environment 一律當成已啟動 (不呼叫容器引擎)
+    pub static TEST_READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// 每個 Environment 的 [`ensure_agent_container`] 的鎖 (同一個程序內；CLI 與 daemon 之間以全域鎖互斥)

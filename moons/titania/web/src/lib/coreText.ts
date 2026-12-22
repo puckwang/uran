@@ -77,6 +77,7 @@ const TOOL: Record<string, string> = {
   report: "回報進度",
   approve_request: "代為核准",
   set_title: "改標題",
+  schedule: "排程",
   tune_self: "調整自己的設定",
   usage_report: "用量報告",
   permission_prompt: "權限詢問",
@@ -132,6 +133,10 @@ export function resultText(result: string): string {
 // ---------------------------------------------------------------- 通知 (核准頁)
 
 const NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [/^schedule [0-9]+ "(.*)" was paused: (.+)$/s, (m) => `排程「${m[1]}」已暫停：${scheduleNote(m[2]!)}`],
+  [/^schedule [0-9]+ "(.*)" was paused after ([0-9]+) failures in a row: (.+)$/s, (m) => `排程「${m[1]}」連續失敗 ${m[2]} 次，已暫停：${scheduleNote(m[3]!)}`],
+  [new RegExp(`^${AGENT} (proposed|added) schedule [0-9]+ "(.*)" \\((.+)\\)$`, "s"), (m) => `${m[1]} ${m[2] === "added" ? "新增了排程" : "想新增排程"}「${m[3]}」(${m[4]})${m[2] === "added" ? "" : "：到「排程」頁啟用"}`],
+  [/^(?:(.+?): )?the wake "(.*)" could not start and was dropped: (.+)$/s, (m) => `${m[1] ? `${m[1]}：` : ""}喚醒「${m[2]}」無法開始，已取消：${errorText(m[3]!) ?? m[3]}`],
   [new RegExp(`^${AGENT} approved approval ([0-9]+) \\((.+?)\\): (.*) — runs in 30 s unless you cancel$`, "s"), (m) => `主對話 ${m[1]} 核准 #${m[2]} (${actionLabel(m[3]!)})：${m[4]}`],
   [new RegExp(`^${AGENT} denied approval ([0-9]+) \\((.+?)\\)$`), (m) => `主對話 ${m[1]} 拒絕 #${m[2]} (${actionLabel(m[3]!)})`],
   [
@@ -151,6 +156,26 @@ export function noticeText(text: string): string {
     if (m) return f(m);
   }
   return text;
+}
+
+// ---------------------------------------------------------------- 排程
+
+const NOTE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [/^([0-9]+) minutes late$/, (m) => `晚了 ${m[1]} 分鐘`],
+  [/^a run was skipped because the previous one was still going$/, () => "上一次還在執行，略過了一次"],
+  [/^the turn failed; open the chat to see why$/, () => "回合失敗：打開對話看原因"],
+  [/^its agent does not exist$/, () => "Agent 不存在：換一個 Agent 再啟用"],
+  [/^its agent was deleted$/, () => "Agent 已刪除：換一個 Agent 再啟用"],
+  [/^its cron expression is not valid$/, () => "cron 不正確：修改後再啟用"],
+];
+
+/** 排程上一次沒有執行或失敗的原因 → 中文；不認得的照原文 */
+export function scheduleNote(text: string): string {
+  for (const [re, f] of NOTE) {
+    const m = re.exec(text);
+    if (m) return f(m);
+  }
+  return errorText(text) ?? text;
 }
 
 // ---------------------------------------------------------------- 操作失敗的訊息
@@ -213,6 +238,17 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^the permission prompt was already answered or expired$/, () => "這個權限詢問已回答過或已過期"],
   [/^the message has already been sent or canceled$/, () => "這則訊息已送出或已取消"],
   [/^the core daemon is busy; try again$/, () => "core daemon 忙碌中，請再試一次"],
+  // 排程 (schedules.rs、proto 的 schedules.rs)
+  [/^must be 5 fields: minute hour day month weekday \(.*\)$/, () => "格式或範圍不對：分 0–59、時 0–23、日 1–31、月 1–12、星期 0–7"],
+  [/^(?:schedule [0-9]+: )?(?:cron )?never matches a date$/, () => "這個 cron 永遠不會執行 (例如 2 月 30 日)"],
+  [/^the host time zone cannot be read \(date \+%z\), so schedules cannot be timed$/, () => "讀不到主機的時區，無法排程"],
+  [/^there are already ([0-9]+) schedules; remove some first$/, (m) => `排程已達上限 (${m[1]} 個)：先刪除一些`],
+  [/^schedule ([0-9]+) does not exist$/, () => "排程已不存在 (可能已執行或刪除)：重新整理"],
+  [/^schedule [0-9]+: enable it first$/, () => "先啟用再執行"],
+  [/^schedule [0-9]+: it is (not|already) active$/, (m) => (m[1] === "not" ? "已經是暫停" : "已經是啟用中")],
+  [new RegExp(`^schedule [0-9]+: agent ${AGENT} does not exist; edit it first$`), (m) => `Agent ${m[1]} 不存在：先修改排程，換一個 Agent`],
+  [new RegExp(`^agent ${AGENT} does not exist$`), (m) => `Agent ${m[1]} 不存在`],
+  [/^schedule [0-9]+ changed meanwhile; try again$/, () => "排程剛才有變動，請再試一次"],
   // 網路白名單 (policy.rs)
   [/^(\S+) is paused; resume it to allow it again \(`uran network resume \S+`\)$/, (m) => `${m[1]} 已暫停：在清單按「恢復」`],
   [/^(\S+) is still allowed by (\S+); pause \S+ first$/, (m) => `${m[1]} 仍被 ${m[2]} 允許：先暫停 ${m[2]}`],

@@ -46,6 +46,8 @@
 - `gitlab.push_ci_merge_base`：指定專案的 push 改以和預設分支的 merge base 比對是否改到 CI，別人之後在預設分支改的 CI 不再需要核准；分支自己改過的 CI 在併入時被換回預設分支的版本仍要核准；核准摘要寫出比對的基準。預設空 (照舊)，增加專案是放寬
 - `gitlab.push_merge_own_only`：指定專案的 push 不掃 merge 進來、已在 GitLab 上的內容 (秘密與 LFS)，merge commit 只查與每個 parent 都不同的部分。預設空 (照舊全掃)，增加專案是放寬
 - GitLab 的群組與專案路徑可以有 `.` 開頭的區段 (`group/.github`)；agent 資料夾中的預設路徑在這種區段前加 `-`
+- 排程 (`docs/web/schedules.md`)：WebUI 的「排程」頁與 `uran schedule` 依 cron 定期開一段對話交給 Agent；可接續同一段對話、錯過時補跑一次
+- Agent 可以 MCP tool `schedule` 約好幾分鐘後繼續這段對話或 Thread (例如等 pipeline)，次數上限為 `web.self_wakes` (預設 20，你回覆後重新計算)；也可以提出定期排程，預設等你啟用，可用 `uran permission set schedule notify --yes` 改為立即生效並通知
 - `uran task show <id>`：任務的內文、結果與最近的事件；`uran task requeue --agent <名稱>`：送回佇列時同時指定 Agent
 - `uran package upstream public-redirect` 與 WebUI 私有 registry 的「轉向公有時查下一個」：私有 registry 把套件 redirect 到公有 registry 時 (例如 GitLab 的 package forwarding)，可改查下一個上游。以 registry 為單位，預設仍拒絕，開啟前說明同名套件頂替的風險
 - `uran agent <名稱> --parallel`、`--subagent-model`、`--compact`；`uran forward --env <名稱>`：轉送其他環境的容器；容器的 port 沒有程式 listen 時印出提示
@@ -63,6 +65,7 @@
 - WebUI 待核准的請求由主對話代為核准時顯示 30 秒倒數，可在卡片上取消；到期沒有生效時通知你自己決定，已處理的核准標出由誰決定
 
 ### Changed
+- WebUI 對話關閉 Claude Code 內建的 `CronCreate`、`CronDelete`、`CronList`、`ScheduleWakeup`，改用 `schedule`：內建的在回合結束後不會觸發。`uran agent` 不受影響
 
 #### CLI 與 daemon
 - **不相容**：`uran env claude <名稱> review` 顯示與現況的差異和有風險的變更；改到 hook、權限等時，`--apply` 要加 `--yes`
@@ -130,6 +133,9 @@
 - 分頁在背景時，標題的待核准數會更新，點通知開啟核准頁；瀏覽器不能發通知時說明原因；貼上不是 NFC 的文字 (macOS 檔名、PDF) 不再被拒絕，送出前自動轉換
 - 核准頁連按兩下「核准」不再連下一筆一起核准；篩選的類型或 Agent 處理完後，不再隱藏其他待核准
 - 寫入逾時但之後完成時，畫面在完成時立即更新；核准與取消任務不再因總覽讀取慢而變慢；重新連線後，在網頁設定的新秘密仍會遮蔽
+- GitLab 頁設定 Labels 與 Milestone 的清單不再縮成一個字寬；「更多篩選」的 Milestone 取自目前列表上的專案，名稱含全形逗號的 label 不再被拆成兩個
+- Agent 頁有超出範圍的數字時，在其他區塊按「儲存」不再沒有反應，改為切回那個欄位並說明；放寬確認補上刪除遠端分支與換套件來源
+- 排程頁：開始不了的那一次不再連到更早的對話；啟用 Agent 提出的排程前，多行內容照原樣分行
 
 #### 對話與 Thread
 - 開啟內容多的對話或 Thread 不再出現「the result is too large」：事件依大小分頁，畫面自動接著讀完

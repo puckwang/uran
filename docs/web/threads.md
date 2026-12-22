@@ -110,7 +110,7 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 | Thread 進入 | 通知 |
 |---|---|
 | `waiting` | 等你回答：tool 名稱 |
-| `review`、`idle`、`failed` | 狀態與最後一次 `report` 的摘要 |
+| `review`、`idle`、`failed` | 狀態與最後一次 `report` 的摘要；`idle` 但有等待中的[稍後喚醒](schedules.md#稍後喚醒) (沒有回報 `blocked`) 時不通知 |
 | (回合中) 請求的核准在主對話的 `approves` 內，上一層是最上層的主對話 | 核准的 id、類型與內容，可以 [`approve_request`](../mcp-tools.md#thread) 代你決定 |
 
 - **送達**：主對話為 `idle`、`review`、`failed` 時，daemon 開一個喚醒回合，附上累積的通知
@@ -140,7 +140,7 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 | 主對話回合進行中 (`running`、`waiting`，含排入還沒開始的) 的 Thread (以直接的上一層計) | 4 段 | `spawn_thread`、`message_thread` 拒絕 |
 | 整棵樹 (最上層主對話之下所有層) 回合進行中的 Thread (同上) | 8 段 | `spawn_thread`、`message_thread` 拒絕 |
 | 層數 | 最上層主對話 Agent 的 `thread_depth` (1..=3) | `spawn_thread` 與其他指揮的 tool 拒絕 |
-| 喚醒回合 | 每段主對話每小時 12 個 | 通知累積 |
+| 喚醒回合 (含[稍後喚醒](schedules.md#稍後喚醒)) | 每段主對話每小時 12 個 | 通知累積 |
 | 累積的通知 | 每段主對話 50 則 | 丟棄最舊的 |
 | `report` 的摘要 | 4000 字元 | 拒絕 |
 

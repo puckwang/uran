@@ -13,6 +13,7 @@ pub mod gitlab_view;
 pub mod json;
 pub mod registry;
 pub mod review;
+pub mod schedules;
 pub mod settings;
 pub mod text;
 pub mod usage;

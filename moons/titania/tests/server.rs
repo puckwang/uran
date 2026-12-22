@@ -1353,8 +1353,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 116 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 116, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 119 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 119, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -4152,6 +4152,8 @@ async fn stream_and_topic_limits() {
 #[tokio::test]
 async fn chats_are_strict() {
     const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const SCHEDULE: &str =
+        r#"{"agent":"main","title":"daily","text":"hi","cron":"0 9 * * *","same_chat":false,"catch_up":true}"#;
     let h = start_with(Arc::new(|req: &Value| {
         let view = json!({"id": ID, "agent": "main", "environment": "default", "origin": "web", "state": "idle",
             "task_id": null, "title": "t", "turn": 1, "created_ms": 1, "updated_ms": 2, "permit": null});
@@ -4311,6 +4313,44 @@ async fn chats_are_strict() {
             format!(r#"{{"id":"{ID}","request_id":"{ID}","allow":true,"allow":false}}"#),
         ),
         ("/api/chats/permit", format!(r#"{{"id":"{ID}","allow":true}}"#)),
+        // 排程：欄位齊全、只有定義的欄位、cron 與內容的規則、id 為正整數
+        ("/api/schedules/save", SCHEDULE.replace("0 9 * * *", "0 9 * *")),
+        ("/api/schedules/save", SCHEDULE.replace("0 9 * * *", "60 9 * * *")),
+        ("/api/schedules/save", SCHEDULE.replace("0 9 * * *", "0 9 30 2 *")),
+        (
+            "/api/schedules/save",
+            SCHEDULE.replace("0 9 * * *", "0 9 * * *\\n* * * * *"),
+        ),
+        ("/api/schedules/save", SCHEDULE.replace("hi", "  ")),
+        ("/api/schedules/save", SCHEDULE.replace("hi", "a\\u202eb")),
+        ("/api/schedules/save", SCHEDULE.replace("hi", &"a".repeat(8193))),
+        ("/api/schedules/save", SCHEDULE.replace("daily", "a\\nb")),
+        ("/api/schedules/save", SCHEDULE.replace("main", "../main")),
+        ("/api/schedules/save", SCHEDULE.replace("true", "\"true\"")),
+        (
+            "/api/schedules/save",
+            SCHEDULE.replace("true}", "true,\"catch_up\":false}"),
+        ),
+        (
+            "/api/schedules/save",
+            SCHEDULE.replace("true}", "true,\"by_agent\":true}"),
+        ),
+        (
+            "/api/schedules/save",
+            SCHEDULE.replace("true}", "true,\"state\":\"active\"}"),
+        ),
+        ("/api/schedules/save", SCHEDULE.replace("true}", "true,\"id\":0}")),
+        ("/api/schedules/save", SCHEDULE.replace("true}", "true,\"id\":\"1\"}")),
+        ("/api/schedules/save", r#"{"agent":"main"}"#.into()),
+        ("/api/schedules/act", r#"{"id":1}"#.into()),
+        ("/api/schedules/act", r#"{"id":-1,"action":"run"}"#.into()),
+        ("/api/schedules/act", r#"{"id":1,"action":"Run"}"#.into()),
+        ("/api/schedules/act", r#"{"id":1,"action":"approve"}"#.into()),
+        (
+            "/api/schedules/act",
+            r#"{"id":1,"action":"run","action":"remove"}"#.into(),
+        ),
+        ("/api/schedules/act", r#"{"id":1,"action":"run","agent":"main"}"#.into()),
     ] {
         let r = send(h.addr, "POST", path, &l.post(), &body).await;
         assert!(
@@ -4321,7 +4361,11 @@ async fn chats_are_strict() {
         );
     }
     // GET 不行
-    let r = send(h.addr, "GET", "/api/chats/start", &l.get(), "").await;
+    for path in ["/api/chats/start", "/api/schedules/save", "/api/schedules/act"] {
+        let r = send(h.addr, "GET", path, &l.get(), "").await;
+        assert_ne!(r.status, 200, "{path}");
+    }
+    let r = send(h.addr, "POST", "/api/schedules", &l.post(), "{}").await;
     assert_ne!(r.status, 200);
     assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
     let r = send(
@@ -4334,6 +4378,27 @@ async fn chats_are_strict() {
     .await;
     assert_eq!((r.status, r.json()["id"].as_str()), (200, Some(ID)), "{}", r.body);
     assert_eq!(h.core.last()["op"], "chats.start");
+    for (path, op, body) in [
+        ("/api/schedules/save", "schedules.save", SCHEDULE.to_string()),
+        (
+            "/api/schedules/save",
+            "schedules.save",
+            SCHEDULE.replace("true}", "true,\"id\":7}"),
+        ),
+        (
+            "/api/schedules/act",
+            "schedules.act",
+            r#"{"id":7,"action":"run"}"#.into(),
+        ),
+    ] {
+        let r = send(h.addr, "POST", path, &l.post(), &body).await;
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+        assert_eq!(h.core.last()["op"], op);
+        assert_eq!(
+            h.core.last()["args"],
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()
+        );
+    }
     let r = send(
         h.addr,
         "POST",

@@ -357,8 +357,9 @@ flowchart LR
 | `notify` | 直接執行，WebUI 核准頁顯示通知 |
 | `silent` | 直接執行，只留稽核 |
 
-- `permissions.<動作>` (預設 `ask`)：`package`、`forward`、`transfer`
-    - `notify`、`silent`：請求立即核准 (核准者 `auto`) 並套用，失敗時每 30 秒重試
+- `permissions.<動作>` (預設 `ask`)：`package`、`forward`、`transfer`、`schedule`
+    - `schedule`：Agent 建立[定期排程](web/schedules.md#狀態)。`ask` 時等你啟用，`notify`、`silent` 時立即生效；不經核准頁
+    - 其他的 `notify`、`silent`：請求立即核准 (核准者 `auto`) 並套用，失敗時每 30 秒重試
 - `permissions.redefine` (預設 `notify`)、`permissions.package_source` (預設 `ask`)：一次設定下表同一分類的所有 `Bash(...)` 規則，以 `uran config set` 或 WebUI 的「設定 → 權限」修改
     - 不另外存，等於逐條設定 `permissions.rules`；各條模式不同時顯示 `mixed`
     - 設為 `ask` 的指令，在沒有人能回答的地方 (不受信任的任務回合) 等於拒絕
@@ -400,11 +401,12 @@ flowchart LR
 - `web.max_hours` (預設 `12`)：登入後的有效時間，一直有操作也要重新登入：1..=72，延長要 `--yes`
 - `web.chat_minutes` (預設 `300`)：[對話](web/chats.md#回合)每個回合的時限 (分鐘)：1..=1440，延長要 `--yes`
     - 等使用者回答權限詢問的時間不計入，最多不計入同樣的長度；逾時沒回答的計入
+- `web.self_wakes` (預設 `20`)：你沒有回覆的期間，Agent 在一段對話 (含它的 Thread) 最多可以設幾次[稍後喚醒](web/schedules.md#稍後喚醒)：1..=1000，提高要 `--yes`
 
 <!-- -->
 
 - `web.enabled = true` 且已執行 `uran web passwd` 時，`uran start` 啟動 WebUI。
-- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.chat_minutes` 不用，下一個回合生效。
+- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.chat_minutes`、`web.self_wakes` 不用，下一個回合、下一次設定喚醒時生效。
 - 手動改出錯誤值時所有 uran 指令都拒絕，`uran config` 也是，要手動修正 `settings.toml`。
 
 WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#設定)。

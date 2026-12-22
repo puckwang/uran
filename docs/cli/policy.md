@@ -140,7 +140,7 @@ Bash(curl*-d *)	deny	default deny	high risk
 ```
 
 - `list`：動作與規則目前的模式、預設，高風險的規則標 `high risk`
-- `set <名稱> <模式>`：名稱是動作 (`package`、`forward`、`transfer`) 或規則 (例：`'Bash(tmux kill-*)'`)
+- `set <名稱> <模式>`：名稱是動作 (`package`、`forward`、`transfer`、`schedule`) 或規則 (例：`'Bash(tmux kill-*)'`)
     - 動作不能 `deny`；規則要是內嵌的 (force push、丟棄變更的規則由 `gitlab.force_push`、`agent.git_discard` 設定)
     - 放寬要 `--yes`
 - 整組規則以 `uran config set permissions.redefine|permissions.package_source <模式>` 一次設定，`list` 在每條規則後標出所屬的鍵 ([分類](../configuration.md#權限模式))

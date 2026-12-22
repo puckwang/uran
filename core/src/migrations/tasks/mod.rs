@@ -96,6 +96,8 @@ mod m2026122201;
 mod m2026122202;
 #[path = "2026122203_revoked_approval_expiry.rs"]
 mod m2026122203;
+#[path = "2026122204_schedules.rs"]
+mod m2026122204;
 
 pub struct Migration {
     pub id: i64,
@@ -146,6 +148,7 @@ pub const ALL: &[Migration] = &[
     m2026122201::MIGRATION,
     m2026122202::MIGRATION,
     m2026122203::MIGRATION,
+    m2026122204::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。

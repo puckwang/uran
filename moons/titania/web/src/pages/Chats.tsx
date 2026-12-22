@@ -3,7 +3,7 @@
 
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, TaskDetail, ThreadList } from "../api/types";
+import type { AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, ScheduleView, TaskDetail, ThreadList } from "../api/types";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, openStarted, useAgentList, useMounted } from "../components/ChatDialogs";
 import { RenameChatDialog } from "../components/ChatMenu";
@@ -69,6 +69,7 @@ import { NEW, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { formatMs, query, shortTime } from "../lib/format";
 import { chatLabel } from "../lib/labels";
 import { Markdown } from "../lib/markdown";
+import { wakesOf } from "../lib/schedules";
 import { APPROVAL_QUERY, go, href, SIDE_APPROVALS } from "../lib/router";
 import { Approvals } from "./Approvals";
 import { actionIcon, actionLabel, chatApprovals, paneApprovals } from "../lib/approvals";
@@ -317,7 +318,17 @@ function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => s
   return (
     <div className="ch-notice">
       {lines.map((l, i) => {
-        if (l.kind !== "thread") return <p key={i}>{l.text}</p>;
+        if (l.kind === "schedule" || l.kind === "wake") {
+          return (
+            <p key={i} className="ch-timed">
+              <Icon name={l.kind === "schedule" ? "clock" : "bell"} size={14} />
+              <span>
+                {l.kind === "schedule" ? "排程" : "Agent 設定的喚醒"}：<Txt value={l.title} />
+              </span>
+            </p>
+          );
+        }
+        if (l.kind === "text" || l.kind === "unsent") return <p key={i}>{l.text}</p>;
         const t = threads.find((c) => c.id === l.id);
         const label = WAKE_TEXT[l.state];
         return (
@@ -841,6 +852,36 @@ function ChatApprovalBar({ chat, side, beside }: { chat: ChatView; side: boolean
 
 /** 下一句：回合結束時送出；回合進行中送出的排入 (回合結束後合併成下一個回合自動送出，送出前可取消)。
  *  Enter 送出、Shift+Enter 換行 */
+/** 這段對話等待中的稍後喚醒 (Agent 設的)：立即喚醒、取消 */
+function Wakes({ chat }: { chat: string }) {
+  const { data, reload } = useApi<ScheduleView[]>("/api/schedules", { ...POLL, keep: true });
+  const act = useAction();
+  const wakes = wakesOf(data ?? [], chat);
+  if (wakes.length === 0 && act.error === null) return null;
+  const send = (id: number, action: "run" | "remove") => void act.run(() => api("/api/schedules/act", { method: "POST", body: { id, action } })).then(reload);
+  return (
+    <>
+      <InlineError error={act.error} />
+      <ul className="ch-queue" aria-label="等待中的喚醒">
+        {wakes.map((w) => (
+          <li key={w.id} className="ch-queued">
+            <span className="ch-queued-tag">{w.next_ms !== null && w.next_ms > Date.now() ? `${shortTime(w.next_ms)} 喚醒` : "等著喚醒"}</span>
+            <span className="ch-queued-text" title={clean(w.text)}>
+              <Txt value={w.title} />
+            </span>
+            <button type="button" className="icon-btn sm" aria-label={`立即喚醒：${clean(w.title)}`} title="立即喚醒" disabled={act.busy} onClick={() => send(w.id, "run")}>
+              <Icon name="play" size={14} />
+            </button>
+            <button type="button" className="icon-btn sm" aria-label={`取消喚醒：${clean(w.title)}`} title="取消" disabled={act.busy} onClick={() => send(w.id, "remove")}>
+              <Icon name="x" size={14} />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
 function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onUnqueue, onReopen }: { chat: ChatView; side: boolean; beside?: ChatView; busy: boolean; reopening: boolean; onSend: (text: string) => Promise<boolean>; onUnqueue: (id: number) => void; onReopen: () => void }) {
   const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
@@ -886,6 +927,7 @@ function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onUnqueu
   return (
     <div className="ch-send">
       <ChatApprovalBar chat={chat} side={side} beside={beside} />
+      <Wakes chat={chat.id} />
       {queued.length > 0 && (
         <ul className="ch-queue" aria-label="排入的訊息">
           {queued.map((q) => (

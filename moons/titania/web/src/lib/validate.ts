@@ -7,7 +7,7 @@ import { isBidi, isControl, isInvisible, isZeroWidth } from "./text";
 export type Check = string | null;
 
 const chars = (s: string): string[] => Array.from(s);
-const utf8Bytes = (s: string): number => new TextEncoder().encode(s).length;
+export const utf8Bytes = (s: string): number => new TextEncoder().encode(s).length;
 
 /**
  * 送出前轉成 NFC (macOS 檔名、PDF 等複製來的文字常不是，畫面上看不出來)；伺服器只收 NFC，不替使用者改。

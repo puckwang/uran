@@ -1,4 +1,4 @@
-// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/usage、#/agents[/<名稱>[?section=<區塊>]]、#/chats (全部對話)[/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/approvals、#/environments[/<名稱>|/_new]、
+// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/usage、#/agents[/<名稱>[?section=<區塊>]]、#/chats (全部對話)[/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/schedules、#/approvals、#/environments[/<名稱>|/_new]、
 // #/approvals[?status=&kind=&agent=&q=]、#/gitlab[?kind=&state=&project=&q=&item=&tab=]、#/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
 
 import { useEffect, useState } from "react";
@@ -20,6 +20,8 @@ export type Route =
   | { page: "system" }
   /** 用量分析 (#/usage) */
   | { page: "usage" }
+  /** 排程 (#/schedules) */
+  | { page: "schedules" }
   | { page: "agents" }
   /** section：左側選單的區塊 (省略為模式) */
   | { page: "agent"; name: string; section?: AgentSection }
@@ -192,6 +194,7 @@ export function parseRoute(hash: string): Route {
     }
     case "system":
     case "usage":
+    case "schedules":
       return sub === "" ? { page } : { page: "overview" };
     // 舊的 Auto 頁 (已移除)：任務頁
     case "auto":

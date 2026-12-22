@@ -109,6 +109,10 @@ pub enum Route {
     ChatsRename,
     ChatsUnqueue,
     ChatsPermit,
+    /// 排程 (`docs/web/schedules.md`)：清單、新增與修改、暫停等動作
+    Schedules,
+    SchedulesSave,
+    SchedulesAct,
     /// 私有套件 registry：清單 (GET)、新增 (同一路徑的 POST)、移除、順序
     Upstreams,
     UpstreamsAdd,
@@ -182,7 +186,7 @@ impl Route {
             | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend
             | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsPermit | UpstreamsAdd
             | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | ReposRemove | MirrorsDelete | MigrationsApply
-            | GitLabWatch | GitLabUpdate | GitLabSeen => Method::POST,
+            | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct => Method::POST,
             _ => Method::GET,
         }
     }
@@ -206,6 +210,8 @@ impl Route {
             Route::TaskDispatch => DISPATCH_BODY,
             // 對話的文字 64 KiB (跳脫後最多約兩倍)
             Route::ChatsStart | Route::ChatsSend => DOCUMENT_BODY,
+            // 排程的文字 8 KiB
+            Route::SchedulesSave => DISPATCH_BODY,
             // 私有 registry：CA 64 KiB (換行跳脫後最多約兩倍) 與憑證
             Route::UpstreamsAdd => DOCUMENT_BODY,
             // 回覆的核准：使用者編輯後的內容 (64 KiB，跳脫後最多約兩倍)；拒絕不帶 body
@@ -271,6 +277,7 @@ impl Route {
                 | GitLabMine
                 | GitLabWatchList
                 | ChatsThreads
+                | Schedules
         )
     }
 
@@ -306,7 +313,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 101] = [
+pub const FIXED: [(&str, Route); 104] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -394,6 +401,9 @@ pub const FIXED: [(&str, Route); 101] = [
     ("/api/chats/rename", Route::ChatsRename),
     ("/api/chats/unqueue", Route::ChatsUnqueue),
     ("/api/chats/permit", Route::ChatsPermit),
+    ("/api/schedules", Route::Schedules),
+    ("/api/schedules/save", Route::SchedulesSave),
+    ("/api/schedules/act", Route::SchedulesAct),
     ("/api/settings/upstreams", Route::Upstreams),
     ("/api/settings/upstreams/remove", Route::UpstreamsRemove),
     ("/api/settings/upstreams/order", Route::UpstreamsOrder),

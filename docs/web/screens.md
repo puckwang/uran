@@ -9,6 +9,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | 登入 | | 帳號、密碼；嘗試太多次 (429) 時依 `Retry-After` 倒數，期間停用登入鈕 |
 | 總覽 | `#/`、`#/?task=<id>` | 看系統狀態、各 Agent 在做什麼、哪裡要你處理 |
 | 新增對話 | `#/chats/new[?agent=]` | 選 Agent、輸入第一句 (左側導覽的「新增對話」) |
+| 排程 | `#/schedules` | [定期排程](schedules.md#排程頁) |
 | 全部對話 | `#/chats` | 所有對話的清單 (搜尋、篩選) |
 | 對話 | `#/chats/<id>[?side=<Thread id>]` | 與 Agent 對話、回答權限詢問；`side` 為右分割的 Thread |
 | Agent | `#/agents` | Agent 清單 (設定 → 管理 Agent) |
@@ -35,7 +36,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
     - 訂閱配額：5 小時與 7 天各一個圓餅圖，各自為一顆與旁邊圖示同大小的按鈕，中間為已用的百分比，顏色為級數 (藍、黃、紅，門檻同總覽齒輪的設定，預設 70%、85%)；hover 時提示該窗口的已用、剩多久與重置時刻，點了回總覽
     - 使用者選單：稽核紀錄、用量分析、系統、設定 | 登出；待核准的瀏覽器通知在「設定 → 一般」的「這個瀏覽器」
     - 窄螢幕：不顯示 uran 標誌，改顯示目前的頁名；圓餅圖縮小。400 px 以下不顯示頁名
-- **左側導覽**：上方為總覽、新增對話、全部對話、任務 (一律顯示)、GitLab
+- **左側導覽**：上方為總覽、新增對話、全部對話、任務 (一律顯示)、排程、GitLab
     - 下方為對話清單 (最近有活動的在前，捲到底再載入 40 段)，分未封存與已封存兩群；已封存預設收起 (與全部對話頁共用開合，存在這個瀏覽器)
     - 篩選收在標題列的漏斗按鈕，點了以選單選：顯示 Thread (預設不列)、Agent (所有或一個)；套用中按鈕標示 (存在這個瀏覽器)
     - 狀態以 Agent 頭像的外框顏色表示：綠為待審查、藍為執行中、琥珀為等你回答、黑 (深色主題為白) 為閒置、紅為失敗、灰為已封存 (顏色為共用的狀態色 `--st-*`)；等你回答的另標「等你」並排在最上面。有[計畫](chats.md#計畫)的對話，外框為進度環 (長度為完成比例，顏色仍為狀態)，完成數在 title 與螢幕閱讀器
@@ -228,6 +229,10 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 - GitLab 連結只用 `gitlab.url` 之下的 https 網址。
 
+### 排程
+
+見[排程頁](schedules.md#排程頁)。
+
 ### 核准
 
 - 從頂列的「待核准」進入，顯示待核准數。
@@ -348,7 +353,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 設定的表單第一次載入時顯示骨架列，不顯示空白的值。
 - 私有 registry：依生態系分組的清單 (放不下時一筆兩行)、新增、移除、調整順序，規則同 [`uran package upstream`](../cli/policy.md#私有套件-registry)。新增與 CLI 要 `--yes` 的移除、順序先確認。私有 registry 的選項「轉向公有時查下一個」(`public_redirect`) 預設關閉，ⓘ 說明 dependency confusion，開啟先確認。憑證只能寫入，更換時移除後重新新增；憑證的 ⓘ 依生態系與認證方式說明格式與取得方式 (以 Nexus 為例：Basic 為 `帳號:密碼`，npm 的 Bearer 以 `npm login` 取得 token)。
 - 等待確認的設定遷移在待處理 (鈴鐺) 套用。確認對話框列出放寬的項目。
-- WebUI：登出其他 session (完成後顯示登出幾個)，看最近 30 天的最新 20 筆登入紀錄。除了 `web.idle_minutes`、`web.max_hours`、`web.chat_minutes` 都唯讀，密碼只顯示最後變更時間。
+- WebUI：登出其他 session (完成後顯示登出幾個)，看最近 30 天的最新 20 筆登入紀錄。除了 `web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.self_wakes` 都唯讀，密碼只顯示最後變更時間。
 - 權限：每個 GitLab 操作一列 (接手未指派的任務在任務佇列)，選允許、詢問、拒絕，見 [GitLab 設定](../gitlab/configuration.md)；「Bash 指令」有兩列規則的[權限模式](../configuration.md#權限模式) (定義 alias 等、臨時換套件來源)，以 CLI 逐條設成不同時顯示「各規則不同」。放寬時確認，稽核記 `loosening`。
 - 維護：每個 mirror 的專案、大小、最後 fetch 時間、使用的 repo 數。沒有 repo 使用的可刪除 (先確認)，登記已移除但資料夾還在的 repo 也算使用；10 分鐘內 fetch 過的不能刪。大小一次最多走訪 200,000 個項目、2 秒，超過時是下限；最後 fetch 時間沒變時沿用 10 分鐘內算過的值。
 - 版本：唯讀，uran 與 agent 容器內的 Claude Code、Playwright、Chromium。agent image 超過 `agent.image_max_age_days` 時標「建議重建」，旁邊是重建指令 `uran start --rebuild` 與複製鈕。

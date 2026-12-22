@@ -21,6 +21,7 @@ use crate::error::{Error, Result};
 use crate::home::Home;
 use crate::tasks::Store;
 use crate::tasks::chats::{self, Chat, State, Transition};
+use crate::tasks::schedules::Schedule;
 use crate::time;
 
 /// `read_thread` 回傳 Agent 最後幾段文字
@@ -58,6 +59,11 @@ fn caller(store: &Store, cfg: &Config, agent: &str, session: &str, source: Optio
         chat,
         agent: agent.to_string(),
     })
+}
+
+/// 呼叫 tool 的回合所屬的對話 ([`caller`])
+pub(super) fn calling_chat(store: &Store, cfg: &Config, from: &Origin) -> Result<Chat> {
+    caller(store, cfg, from.agent, from.session, from.source).map(|c| c.chat)
 }
 
 /// 曾經處理過不受信任的任務 (任務找不到時視為不受信任)
@@ -314,7 +320,12 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
             let list: Vec<Value> = store
                 .threads(&c.chat.id)?
                 .iter()
-                .map(|t| untrusted(store, t).map(|u| summary(t, u)))
+                .map(|t| {
+                    let mut v = summary(t, untrusted(store, t)?);
+                    // 閒置但設了稍後喚醒：還會自己繼續
+                    v["wakes_at_ms"] = json!(store.wakes_set(&t.id)?.first().and_then(|w| w.due_ms));
+                    Ok(v)
+                })
                 .collect::<Result<_>>()?;
             Ok(json!({"threads": list}))
         }
@@ -560,6 +571,13 @@ fn read(store: &Store, home: &Home, t: &Chat) -> Result<Value> {
 /// Thread 的狀態改變：給主對話一則通知 (`waiting`、`review`、`idle`、`failed`)。`tool` 是等待回答的 tool
 pub fn on_state(store: &Store, c: &Chat, tool: Option<&str>) {
     let Some(parent) = &c.parent else { return };
+    // 設了稍後喚醒、會自己繼續的 Thread：閒置時不通知主對話 (回報卡住的除外)
+    if c.state == State::Idle
+        && c.report.as_ref().is_none_or(|r| r.status != "blocked")
+        && store.wakes_set(&c.id).is_ok_and(|w| !w.is_empty())
+    {
+        return;
+    }
     let what = match c.state {
         State::Waiting => format!(
             "is waiting for the user to answer a permission prompt ({})",
@@ -581,6 +599,15 @@ pub fn on_state(store: &Store, c: &Chat, tool: Option<&str>) {
     }
     if let Err(e) = store.wake_add_shown(parent, &text, Some(&shown(&c.id, c.state.as_str()))) {
         dlog!("thread {}: {}", c.id, crate::sanitize::terminal_safe(&e.0));
+    }
+}
+
+/// 稍後喚醒不會來了 (使用者取消、放棄)：閒置而沒有其他喚醒的 Thread 補一則通知給主對話
+pub(super) fn wake_gone(store: &Store, chat: &str) {
+    if let Ok(Some(c)) = store.chat(chat)
+        && c.state == State::Idle
+    {
+        on_state(store, &c, None);
     }
 }
 
@@ -809,6 +836,20 @@ fn wake_prompt(notes: &[String]) -> String {
     )
 }
 
+/// 稍後喚醒到期的提示：agent 自己設的提醒
+fn self_prompt(due: &[Schedule], now: i64) -> String {
+    let items: Vec<String> = due
+        .iter()
+        .map(|w| format!("- set {}: {}", time::relative(w.created_ms, now), w.text))
+        .collect();
+    format!(
+        "You are in a uran WebUI chat. A wake you set with the schedule tool is due; this is not a message from the \
+         user, who may be away. Carry on with what you noted, set another wake only if you still have to wait, and tell \
+         the user briefly what changed.\n\nYour notes:\n{}",
+        items.join("\n")
+    )
+}
+
 /// Thread 收到主對話的一句時的提示：這段 Thread 的任務 (`task`)、計畫 (TaskCreate、TaskUpdate) 與回報
 fn thread_prompt(from: &str, text: &str, task: Option<&crate::tasks::Task>) -> String {
     let task = match task {
@@ -948,6 +989,10 @@ fn due_environments(ctx: &Context) -> BTreeSet<String> {
     if let Ok(list) = store.wake_chats() {
         envs.extend(list.iter().filter_map(|c| env_of(c)));
     }
+    envs.extend(super::schedules::due_environments(&store, &cfg));
+    if let Ok(list) = store.wakes_due_chats(time::now_ms()) {
+        envs.extend(list.iter().filter_map(|c| env_of(c)));
+    }
     envs
 }
 
@@ -983,6 +1028,7 @@ fn start_turns(ctx: &Context, env: &str) {
         }
     }
     deliver(ctx, &cfg, &store, &here);
+    super::schedules::run_due(ctx, &cfg, &store, env);
 }
 
 /// 開始 Thread 的回合；開始前就失敗時記一則通知給 Thread 與主對話。回傳是否已處理 (`false`：資料庫讀不到，下一秒再試)
@@ -1049,10 +1095,52 @@ pub(super) fn due(store: &Store, c: &Chat, now: i64) -> bool {
         && (c.bytes.max(0) as u64) < chats::MAX_CHAT_BYTES
 }
 
-/// 送達通知：主對話的回合已結束、這個小時的喚醒還沒到上限時，開一個喚醒回合
+/// 稍後喚醒開始不了時，隔多久再試
+const SELF_RETRY_MS: i64 = 5 * 60_000;
+
+/// 這段對話到期的稍後喚醒。Thread 進行中的數量已達上限 (主對話的、整棵樹的) 時先等著
+fn due_wakes(store: &Store, c: &Chat, now: i64) -> Vec<Schedule> {
+    if let Some(p) = &c.parent {
+        let room = store
+            .thread_counts(p)
+            .and_then(|(_, active)| Ok(active + store.thread_queued(p)?))
+            .is_ok_and(|n| n < chats::MAX_ACTIVE_THREADS)
+            && store.tree_limit(p).is_ok();
+        if !room {
+            return Vec::new();
+        }
+    }
+    let mut list = store.wakes_set(&c.id).unwrap_or_default();
+    list.retain(|w| w.due_ms.is_some_and(|at| at <= now));
+    list
+}
+
+/// 稍後喚醒開始不了：過一會再試，幾次都不行就放棄並告訴使用者
+fn wakes_failed(ctx: &Context, store: &Store, c: &Chat, due: &[Schedule], why: &str) {
+    let why = crate::sanitize::terminal_safe(why);
+    let gone = store.wakes_failed(due, &why, SELF_RETRY_MS).unwrap_or_default();
+    wakes_dropped(ctx, store, c, &gone, &why);
+}
+
+/// 已放棄的稍後喚醒：告訴使用者，Thread 另外通知主對話
+fn wakes_dropped(ctx: &Context, store: &Store, c: &Chat, gone: &[Schedule], why: &str) {
+    for w in gone {
+        let text = format!("the wake \"{}\" could not start and was dropped: {why}", w.title);
+        let _ = chat::push(&ctx.home, &c.id, c.turn, vec![chat::cleaned_event("notice", &text)]);
+        let _ = store.notice_add(&c.agent, "schedule", &format!("{}: {text}", c.title), None);
+    }
+    if !gone.is_empty() {
+        wake_gone(store, &c.id);
+    }
+}
+
+/// 送達 Thread 的通知與到期的稍後喚醒：回合已結束、這個小時的喚醒還沒到上限時，開一個喚醒回合
 fn deliver(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn(&str) -> bool) {
-    let Ok(list) = store.wake_chats() else { return };
+    let Ok(mut list) = store.wake_chats() else { return };
     let now = time::now_ms();
+    list.extend(store.wakes_due_chats(now).unwrap_or_default());
+    list.sort();
+    list.dedup();
     for id in list.into_iter().filter(|id| here(id)) {
         let c = match store.chat(&id) {
             Ok(Some(c)) if c.state != State::Closed => c,
@@ -1065,24 +1153,62 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn(&str) -> bo
         if wake_retry().iter().any(|(id, at)| *id == c.id && *at > now) {
             continue;
         }
-        if !due(store, &c, now) || super::web_chats::ready(ctx, cfg, &c).is_err() {
+        // 對話滿了就不會再有回合：放棄喚醒，不一直等
+        if (c.bytes.max(0) as u64) >= chats::MAX_CHAT_BYTES && c.state.resting() {
+            let mut own = store.wakes_set(&c.id).unwrap_or_default();
+            own.retain(|w| store.schedule_remove(w.id).unwrap_or(false));
+            wakes_dropped(
+                ctx,
+                store,
+                &c,
+                &own,
+                "this chat has reached its size limit; start a new chat",
+            );
+            continue;
+        }
+        if !due(store, &c, now) {
+            continue;
+        }
+        // 只有喚醒而 Thread 的名額滿了：不必看容器
+        if due_wakes(store, &c, now).is_empty() && store.wakes_pending(&c.id).is_ok_and(|n| n.is_empty()) {
+            continue;
+        }
+        // 可能要等容器啟動：之後再讀一次 (期間可能取消了喚醒)
+        let ready = super::web_chats::ready(ctx, cfg, &c);
+        // 等待期間開始了別的回合：等它結束
+        let c = match store.chat(&c.id) {
+            Ok(Some(c)) if due(store, &c, now) => c,
+            _ => continue,
+        };
+        let own = due_wakes(store, &c, now);
+        if let Err(why) = ready {
+            wakes_failed(ctx, store, &c, &own, &why);
             continue;
         }
         let Ok(pending) = store.wakes_pending_shown(&c.id) else {
             continue;
         };
-        if pending.is_empty() {
+        if pending.is_empty() && own.is_empty() {
             continue;
         }
         let ids: Vec<i64> = pending.iter().map(|(i, _, _)| *i).collect();
-        let notice = notice_of(&pending);
+        let mut notice: Vec<String> = own.iter().map(|w| super::schedules::shown("wake", &w.title)).collect();
+        if !pending.is_empty() {
+            notice.push(notice_of(&pending));
+        }
+        let notice = notice.join("\n");
         let notes: Vec<String> = pending.into_iter().map(|(_, t, _)| t).collect();
+        let prompt = match (own.is_empty(), notes.is_empty()) {
+            (true, _) => wake_prompt(&notes),
+            (false, true) => self_prompt(&own, now),
+            (false, false) => format!("{}\n\n{}", self_prompt(&own, now), updates(&notes)),
+        };
         let Ok(untrusted) = untrusted(store, &c) else { continue };
         if crate::audit::Audit::open_host(&ctx.home.root)
             .and_then(|a| {
                 a.try_record(
                     "chat",
-                    json!({"action": "wake", "chat": c.id, "notes": notes.len(), "via": "daemon"}),
+                    json!({"action": "wake", "chat": c.id, "notes": notes.len(), "self": own.len(), "via": "daemon"}),
                 )
             })
             .is_err()
@@ -1098,7 +1224,7 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn(&str) -> bo
                 kind: super::agent::SessionKind::Chat,
                 web: true,
                 user_text: None,
-                prompt: wake_prompt(&notes),
+                prompt,
                 task: None,
                 untrusted,
                 from: None,
@@ -1110,7 +1236,18 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn(&str) -> bo
         retry.retain(|(id, at)| *id != c.id && *at > now);
         if started.as_ref().is_ok() || started.as_ref().is_err_and(|e| chat::started(&e.0)) {
             let _ = store.wakes_delivered(&c.id, &ids, true);
+            let own: Vec<i64> = own.iter().map(|w| w.id).collect();
+            if !own.is_empty() {
+                let _ = store.wakes_done(&c.id, &own, ids.is_empty());
+            }
         } else {
+            // 別的回合先開始不算失敗
+            let resting = store.chat(&c.id).is_ok_and(|c| c.is_some_and(|c| c.state.resting()));
+            if let Err(e) = &started
+                && resting
+            {
+                wakes_failed(ctx, store, &c, &own, &e.0);
+            }
             // 開始前被拒絕：隔一段時間再試，不每秒重試、重複寫稽核
             retry.push((c.id.clone(), now + WAKE_RETRY_MS));
         }

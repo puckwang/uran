@@ -36,6 +36,7 @@ const NAV: NavItem[] = [
   { page: "newChat", to: { page: "newChat", agent: null }, icon: "add", label: "新增對話" },
   { page: "chats", to: { page: "chats", id: null }, icon: "chat", label: "全部對話" },
   { page: "tasks", to: { page: "tasks", id: null }, icon: "list", label: "任務" },
+  { page: "schedules", to: { page: "schedules" }, icon: "clock", label: "排程" },
   { page: "gitlab", to: { page: "gitlab", query: GITLAB_QUERY }, icon: "gitlab", label: "GitLab" },
 ];
 /** 使用者選單裡的頁面 */
@@ -52,6 +53,7 @@ const PAGE_NAMES: Partial<Record<Page, string>> = {
   newChat: "新增對話",
   chats: "對話",
   tasks: "任務",
+  schedules: "排程",
   gitlab: "GitLab",
   approvals: "核准",
   settings: "設定",

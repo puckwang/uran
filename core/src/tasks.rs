@@ -46,6 +46,8 @@ pub mod checklists;
 pub mod dashboard;
 #[path = "gitlab_watch.rs"]
 pub mod gitlab_watch;
+#[path = "schedules.rs"]
+pub mod schedules;
 #[path = "usage_stats.rs"]
 pub mod usage_stats;
 
@@ -247,8 +249,16 @@ pub struct Notice {
     pub approval_status: Option<String>,
 }
 
-/// 要管理者注意、列入待處理 (鈴鐺) 的通知：push 的秘密與 key 形狀、批次分派暫停與放棄
-pub const ALERT_NOTICES: [&str; 5] = ["secret", "secret_pushed", "key_shape", "dispatch", "dispatch_dropped"];
+/// 要管理者注意、列入待處理 (鈴鐺) 的通知：push 的秘密與 key 形狀、批次分派暫停與放棄、
+/// 排程等你啟用與被暫停
+pub const ALERT_NOTICES: [&str; 6] = [
+    "secret",
+    "secret_pushed",
+    "key_shape",
+    "dispatch",
+    "dispatch_dropped",
+    "schedule",
+];
 
 /// 保留的通知數
 pub const MAX_NOTICES: i64 = 500;
@@ -1507,6 +1517,7 @@ impl Store {
             exec("UPDATE task_dispatch SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE self_tunings SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE chat_runs SET agent = ?2 WHERE agent = ?1")?;
+            exec("UPDATE schedules SET agent = ?2 WHERE agent = ?1")?;
             let ids: Vec<i64> = {
                 let mut q = self
                     .conn

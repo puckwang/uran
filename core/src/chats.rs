@@ -531,6 +531,8 @@ impl Store {
                 "there are already {MAX_OPEN} open chats; archive some first"
             )));
         }
+        // 使用者要留著的：排程不再自動封存它
+        self.user_spoke(id)?;
         if let Some(p) = &c.parent
             && self.chat(p)?.is_none_or(|p| p.state == State::Closed)
         {

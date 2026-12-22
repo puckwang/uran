@@ -70,6 +70,22 @@ WebUI 的[對話](../web/chats.md)。開始、送出與回答權限詢問只在 
     - 由 core daemon 停止，15 秒內沒有停止時錯誤 (例如服務未執行)
     - 沒有執行中的回合時錯誤
 
+## `uran schedule`
+
+[排程](../web/schedules.md)：定期排程與對話中等待的喚醒。不需要 core daemon 執行，但到時間要有 daemon 才會開始。
+
+```console
+$ uran schedule add reviewer "晨間 MR 檢查" "0 9 * * 1-5" "看有沒有新的 MR 要審，寫成三行摘要"
+added schedule 3; next: 2026-12-23 09:00
+```
+
+- `list`：id、種類、狀態、Agent、cron、下一次、上一次的結果、名稱；有原因時列在下一行
+- `add <agent> <名稱> <cron> <內容>`：規則同[前端 API](../web/schedules.md#前端-api)；新增後立即啟用
+    - `--same-chat`：接續上一次的對話
+    - `--no-catch-up`：錯過時不補跑
+- `pause`、`resume`、`run`、`remove <id>`：暫停、啟用、立即執行、刪除；喚醒只能 `run`、`remove`
+    - 修改在 WebUI
+
 ## agent 之間的協作
 
 agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協作)。

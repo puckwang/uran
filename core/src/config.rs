@@ -171,11 +171,16 @@ pub struct WebConfig {
     pub max_hours: u32,
     /// WebUI 對話每個回合的時限 (分鐘)；等使用者回答權限詢問的時間不計入 (最多不計入同樣的長度)
     pub chat_minutes: u32,
+    /// Agent 在使用者下次開口前，最多可以連續設定幾次稍後喚醒 (整棵 Thread 樹合計)
+    pub self_wakes: u32,
 }
 
 /// `web.chat_minutes` 的預設與範圍 (分鐘)
 pub const DEFAULT_CHAT_MINUTES: u32 = 300;
 pub const CHAT_MINUTES: std::ops::RangeInclusive<u32> = 1..=1440;
+/// `web.self_wakes` 的預設與範圍 (次)
+pub const DEFAULT_SELF_WAKES: u32 = 20;
+pub const SELF_WAKES: std::ops::RangeInclusive<u32> = 1..=1000;
 
 /// `web.idle_minutes`、`web.max_hours` 的範圍 (與 titania 共用)
 use uran_web_proto::wire::{IDLE_MINUTES as WEB_IDLE_MINUTES, MAX_HOURS as WEB_MAX_HOURS};
@@ -190,6 +195,7 @@ impl Default for WebConfig {
             idle_minutes: 30,
             max_hours: 12,
             chat_minutes: DEFAULT_CHAT_MINUTES,
+            self_wakes: DEFAULT_SELF_WAKES,
         }
     }
 }
@@ -206,6 +212,7 @@ impl WebConfig {
             ("idle_minutes", self.idle_minutes, WEB_IDLE_MINUTES),
             ("max_hours", self.max_hours, WEB_MAX_HOURS),
             ("chat_minutes", self.chat_minutes, CHAT_MINUTES),
+            ("self_wakes", self.self_wakes, SELF_WAKES),
         ] {
             if !range.contains(&v) {
                 return Err(Error::new(format!(

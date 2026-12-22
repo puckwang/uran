@@ -47,11 +47,12 @@ impl Mode {
     }
 }
 
-/// 可設定模式的核准動作 (`permissions.<動作>`，預設 `ask`)：`package`、`forward`、`transfer`
-pub const ACTIONS: [&str; 3] = [
+/// 可設定模式的核准動作 (`permissions.<動作>`，預設 `ask`)：`package`、`forward`、`transfer`、`schedule` (Agent 建立定期排程)
+pub const ACTIONS: [&str; 4] = [
     crate::commands::daemon::PACKAGE_ACTION,
     crate::commands::daemon::FORWARD_ACTION,
     crate::commands::daemon::TRANSFER_ACTION,
+    crate::commands::schedules::ACTION,
 ];
 
 /// 主對話可代核准的請求 (`agents.<名稱>.approves`)。其他 (套件、讀範圍外的 MR、對任意 MR 留言、MR 的 approve 與 review、

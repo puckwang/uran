@@ -113,6 +113,11 @@ pub enum Command {
         #[command(subcommand)]
         cmd: ChatCmd,
     },
+    /// 排程：定期開始一段對話，列出、暫停與立即執行 (含 agent 設定的稍後喚醒)
+    Schedule {
+        #[command(subcommand)]
+        cmd: ScheduleCmd,
+    },
     /// agent 登記的 repo (push 的依據)：列出與刪除登記
     Repo {
         #[command(subcommand)]
@@ -290,6 +295,35 @@ pub enum ChatCmd {
     Show { id: String },
     /// 停止執行中的回合
     Stop { id: String },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum ScheduleCmd {
+    /// 列出定期排程與等待中的稍後喚醒
+    List,
+    /// 新增定期排程 (例：uran schedule add main 晨間整理 "0 9 * * 1-5" "整理昨天的 MR")
+    Add {
+        agent: String,
+        title: String,
+        /// 5 欄 cron (分 時 日 月 星期)，主機的當地時間
+        cron: String,
+        /// 要 agent 做的事
+        text: String,
+        /// 接續上一次的對話 (預設每次開新對話)
+        #[arg(long)]
+        same_chat: bool,
+        /// 錯過時不補跑 (預設補跑一次)
+        #[arg(long)]
+        no_catch_up: bool,
+    },
+    /// 暫停
+    Pause { id: i64 },
+    /// 啟用 (暫停的，或 agent 提出的)
+    Resume { id: i64 },
+    /// 立即執行一次
+    Run { id: i64 },
+    /// 刪除 (稍後喚醒為取消)
+    Remove { id: i64 },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]

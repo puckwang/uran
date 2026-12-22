@@ -437,6 +437,14 @@ describe("noticeLines", () => {
     expect(noticeLines("queued messages were not sent: no engine")).toEqual([{ kind: "text", text: "排入的訊息沒有送出：no engine" }]);
     expect(noticeLines("not sent: a\n\nb\n")).toEqual([{ kind: "unsent", text: "a\n\nb\n" }]);
   });
+  it("排程與稍後喚醒開始的回合：標題照原文 (可含冒號)；沒有標題的照原文", () => {
+    expect(noticeLines(`schedule:晨間: 整理\nwake:看 CI\nthread:${id}:review\nwake:`)).toEqual([
+      { kind: "schedule", title: "晨間: 整理" },
+      { kind: "wake", title: "看 CI" },
+      { kind: "thread", id, state: "review" },
+      { kind: "text", text: "wake:" },
+    ]);
+  });
   it("請求代為核准的通知也是 Thread 的一列", () => {
     expect(noticeLines(`thread:${id}:approval`)).toEqual([{ kind: "thread", id, state: "approval" }]);
     expect(WAKE_TEXT.approval).toBe("請求核准");

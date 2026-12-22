@@ -293,6 +293,7 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "web.idle_minutes", label: "閒置登出 (分鐘)", kind: INT },
         { key: "web.max_hours", label: "登入有效 (小時)", kind: INT },
         { key: "web.chat_minutes", label: "對話每回合時限 (分鐘)", kind: INT },
+        { key: "web.self_wakes", label: "Agent 連續自己喚醒的次數", kind: INT },
       ],
     },
   ],
@@ -381,6 +382,7 @@ export const HELP: Record<string, string> = {
   "web.user": "WebUI 的帳號。預設 uran。網頁上唯讀。",
   "web.idle_minutes": "閒置多久自動登出 (5 到 480 分鐘)。預設 30。延長屬於放寬。重啟 core daemon (uran start) 後生效。",
   "web.max_hours": "登入後最多多久要重新登入 (1 到 72 小時)。預設 12。延長屬於放寬。重啟 core daemon (uran start) 後生效。",
+  "web.self_wakes": "你沒有回覆的期間，Agent 在一段對話 (含它的 Thread) 最多可以設幾次稍後喚醒 (1 到 1000)，你送出訊息後重新計算。預設 20。提高屬於放寬。下一次設定喚醒時生效。",
   "web.chat_minutes": "對話每個回合最多跑多久 (1 到 1440 分鐘)，到了停止，下一句接續。預設 300。等你回答權限詢問的時間不計入 (最多不計入同樣的長度)；沒回答而逾時的不扣除。延長屬於放寬。下一個回合生效。",
 };
 

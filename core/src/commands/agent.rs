@@ -664,6 +664,7 @@ pub fn remove_agent(
     if let Err(e) = store
         .clear_ended_assignee(name)
         .and_then(|()| store.chats_close_agent(name))
+        .and_then(|_| store.schedules_pause_agent(name, "its agent was deleted"))
     {
         cfg.save(home)?;
         return Err(e);

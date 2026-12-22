@@ -57,6 +57,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
     - `lines`：100、500、1000
 - **分鐘數，整數**：學習模式：1 到 60
     - 讓 Agent 修改：1 到 480
+- **排程**：名稱同任務標題；內容 1 到 8 KiB；cron 為 5 欄，見[排程](schedules.md#時間)
 - **Agent、Environment 名稱**：`[a-z][a-z0-9-]{0,31}`
     - Environment 不可為 `edit`
 - **改名**：`{name, to}`，兩者都是上面的名稱規則

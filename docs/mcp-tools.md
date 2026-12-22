@@ -113,6 +113,14 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 - `set_title`：`{title}` 命名目前的 WebUI 對話 (1–60 字元、一行；主對話與 Thread 都能用)；你改過名後不覆蓋，回 `applied: false`
     - 新對話的提示要 Agent 命名一次，見[對話的標題](web/chats.md#標題)
 
+## 排程
+
+- `schedule`：在之後的時間工作，設計見[排程](web/schedules.md)。只在 WebUI 對話 (含 Thread) 的回合中可用；處理過不受信任任務的對話拒絕
+    - `{action: "wake", minutes, text}`：`minutes` (1..=10080) 分鐘後在這段對話開一個回合，附上 `text`；回 `id`、`at`
+    - `{action: "recurring", title, text, cron, same_chat?}`：自己的定期排程，間隔至少 15 分鐘；依 [`permissions.schedule`](configuration.md#權限模式) 等你啟用 (預設) 或立即生效；回 `id`、`state`
+    - `{action: "list"}`：這段對話的喚醒與自己的定期排程
+    - `{action: "cancel", id}`：取消自己建立的；你建立的只能由你刪除
+
 ## review checklist
 
 - `checklist`：`action: gen`：由 repo 的 diff 產生 checklist，一個 hunk 一項

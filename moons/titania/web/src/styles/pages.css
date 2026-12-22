@@ -4323,6 +4323,51 @@ a.ov-plain:hover {
   white-space: pre-wrap;
   text-align: center;
 }
+/* 排程、稍後喚醒開始的回合 */
+.ch-timed {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.ch-timed .ic {
+  flex: none;
+}
+/* 排程頁 */
+.sc-t .sc-name {
+  min-width: 160px;
+}
+.sc-name .linkbtn {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.sc-note {
+  max-width: 320px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.sc-t .nowrap {
+  white-space: nowrap;
+}
+.sc-when,
+.sc-min,
+.sc-check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.sc-when > .sel {
+  flex: 1 1 140px;
+  width: auto;
+}
+.sc-when input[type="time"] {
+  width: auto;
+}
+.sc-min input {
+  width: 56px;
+}
 /* Thread 通知：頭像、標題 (一行，過長截斷) 與狀態 */
 .ch-wake {
   display: inline-flex;
