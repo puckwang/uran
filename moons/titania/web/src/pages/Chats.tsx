@@ -80,7 +80,7 @@ import { useAgentModes } from "../lib/useAgentModes";
 import { useAction, useApi } from "../lib/useApi";
 import { useChatEvents } from "../lib/useChat";
 import { formatDuration } from "../lib/usage";
-import { useNarrow } from "../lib/viewport";
+import { useNarrow, useTight } from "../lib/viewport";
 
 
 const WIDTH_LABEL: Record<ChatWidth, string> = { narrow: "窄", normal: "標準", wide: "寬", full: "全寬" };
@@ -326,6 +326,9 @@ function SpawnedThread({ id, agent, link }: { id: string; agent: string; link: s
   );
 }
 
+/** 左右分割需要的寬度 (主對話與右分割各至少 320px) */
+const SPLIT_MIN = 2 * SIDE_WIDTH.min;
+
 /** 單一對話 (#/chats/<id>[?side=<Thread id>])：主對話開過 Thread 時，右邊為 Thread 面板或點選的 Thread (左右分割) */
 function ChatPage({ id, side }: { id: string; side: string | null }) {
   const [current, setCurrent] = useState<ChatView | null>(null);
@@ -335,7 +338,10 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
   const [boardPref, setBoardPref] = threadBoardShown.use();
   const board = useApi<ThreadList>(boardMain === null ? null : `/api/chats/threads${query({ id: boardMain })}`, { ...POLL, keep: true, keepKey: boardMain ?? "" });
   const threads = board.data?.threads ?? [];
-  const narrow = useNarrow();
+  const wrap = useRef<HTMLDivElement>(null);
+  // 視窗或這一區放不下左右分割 (平板開著導覽)
+  const tight = useTight(wrap, SPLIT_MIN);
+  const narrow = useNarrow() || tight;
   const [width] = chatSideWidth.use();
   useLayoutEffect(() => setRootVar("--ch-side-w", width), [width]);
   // 窄螢幕不分割：Thread 以整頁開啟
@@ -368,7 +374,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
   return (
     <ThreadsOf.Provider value={threads}>
       <div className="page ch-page">
-        <div className={split ? "ch-wrap split" : "ch-wrap"}>
+        <div ref={wrap} className={split ? "ch-wrap split" : "ch-wrap"}>
           <ChatPane
             id={id}
             onChat={setCurrent}

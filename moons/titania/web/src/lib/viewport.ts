@@ -1,7 +1,7 @@
 // 視窗：窄螢幕 (手機) 的判斷、手機鍵盤彈出時的可見高度。
 // 窄螢幕的寬度與 CSS 的 `@media (max-width: 720px)` 相同。
 
-import { useSyncExternalStore } from "react";
+import { useLayoutEffect, useState, useSyncExternalStore, type RefObject } from "react";
 import { setRootVar } from "./rootVars";
 
 export const NARROW_PX = 720;
@@ -23,6 +23,21 @@ const isNarrow = () => media()?.matches ?? false;
 /** 窄螢幕 (寬度 ≤ 720px) */
 export function useNarrow(): boolean {
   return useSyncExternalStore(subscribe, isNarrow, () => false);
+}
+
+/** 元素的寬度小於 `min` (側欄佔去寬度時比視窗窄很多)；第一次畫面就是量過的 */
+export function useTight(ref: RefObject<HTMLElement | null>, min: number): boolean {
+  const [tight, setTight] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setTight(el.clientWidth < min);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref, min]);
+  return tight;
 }
 
 /**

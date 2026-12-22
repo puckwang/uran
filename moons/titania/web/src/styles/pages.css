@@ -207,8 +207,11 @@
   box-shadow: var(--shadow);
 }
 
+/* 不用 opacity：連結仍可點，文字對比要夠 */
 .acard.idle {
-  opacity: 0.75;
+  background: var(--surface2);
+  box-shadow: none;
+  color: var(--dim);
 }
 
 .ah {
@@ -312,6 +315,7 @@
 
 /* 設定表單：分組卡片，每列「名稱 | 控制項」；底部固定列 */
 .form {
+  container: form / inline-size;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -435,7 +439,8 @@
   background: var(--surface2);
 }
 
-@media (max-width: 720px) {
+/* 標籤在上方：看設定區的寬度 (平板另有兩層側欄，內容比視窗窄很多) */
+@container form (max-width: 560px) {
   .frow {
     grid-template-columns: minmax(0, 1fr);
     gap: 6px;
@@ -1411,6 +1416,8 @@
 .ag-stuck a {
   position: relative;
   z-index: 2;
+  color: inherit;
+  text-decoration: underline;
 }
 
 .ag-stuck {
@@ -4096,6 +4103,9 @@ a.ov-plain:hover {
 .ch-tags .tag {
   text-decoration: none;
 }
+.ch-tags .st {
+  white-space: nowrap;
+}
 .ch-body {
   flex: 1;
   min-height: 0;
@@ -5125,7 +5135,11 @@ a.ov-plain:hover {
 .gl-star {
   font-size: 16px;
   line-height: 1;
-  color: var(--warn-dot);
+  color: var(--dim);
+}
+
+.gl-star[aria-pressed="true"] {
+  color: var(--ask);
 }
 
 .gl-star-h {
@@ -6168,7 +6182,7 @@ button.co-tc-n:hover {
 }
 
 .mode-rows.off {
-  opacity: 0.55;
+  color: var(--dim);
 }
 
 .mode-row {
@@ -6493,5 +6507,29 @@ a.mode-chip:hover {
 
   .nav .navc-li > a.navc-row {
     padding-right: 54px;
+  }
+}
+
+/* 高度很小的畫面 (手機橫向、放大到 200% 以上)：捲動區至少 200px，放不下時整頁捲動 */
+@media (max-height: 500px) {
+  .page {
+    overflow-y: auto;
+  }
+
+  .tablewrap,
+  .page-body,
+  .form,
+  .ch-all-b,
+  .ch-body {
+    flex: 1 0 200px;
+  }
+
+  .ch-wrap {
+    flex: 1 0 auto;
+  }
+
+  /* 面板自己捲動，不把整頁撐高 */
+  .ch-wrap.split > .co-board {
+    contain: size;
   }
 }

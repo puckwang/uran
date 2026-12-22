@@ -1,0 +1,140 @@
+// 視窗與顯示設定：平板的設定頁與對話、高度很小的畫面、強制色彩、淡化區塊的對比；
+// 以及草稿、焦點、用量分析的多選與空狀態、核准按鈕的順序。
+
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+async function login(page: Page) {
+  await page.goto("/");
+  await page.getByLabel("帳號").fill("uran");
+  await page.getByLabel("密碼").fill("correct horse battery");
+  await page.getByRole("button", { name: "登入" }).click();
+  await expect(page.locator("#main")).toBeVisible();
+}
+
+const reset = async ({ request }: { request: { get: (u: string) => Promise<unknown> } }) => {
+  await request.get("/__e2e/approvals?reset=1");
+  await request.get("/__e2e/reset");
+};
+test.beforeEach(reset);
+test.afterEach(reset);
+
+const lead = async (page: Page) => ((await (await page.request.get("/__e2e/coordinator")).json()) as { main: string }).main;
+
+for (const w of [768, 820, 900, 1280]) {
+  test(`設定 (寬 ${w})：輸入框至少 200px，不超出卡片`, async ({ page }) => {
+    await page.setViewportSize({ width: w, height: 1000 });
+    await login(page);
+    for (const s of ["queue", "agent", "gitlab", "db", "secrets"]) {
+      await page.goto(`/#/settings/${s}`);
+      const inputs = page.locator(".frow-c :is(.inp, .sel)");
+      await expect(inputs.first()).toBeVisible();
+      const widths = await inputs.evaluateAll((es) => es.filter((e) => e.getClientRects().length > 0).map((e) => Math.round(e.getBoundingClientRect().width)));
+      expect(Math.min(...widths), s).toBeGreaterThanOrEqual(200);
+      expect(await page.locator(".form").first().evaluate((e) => e.scrollWidth - e.clientWidth), s).toBe(0);
+    }
+  });
+}
+
+for (const [w, h] of [[844, 390], [640, 400], [320, 256]] as const) {
+  test(`高度很小 (${w}×${h})：對話與清單至少 200px，整頁可捲到輸入框`, async ({ page }) => {
+    await page.setViewportSize({ width: w, height: h });
+    await login(page);
+    const height = (l: Locator) => l.first().evaluate((e) => e.clientHeight);
+    const id = await lead(page);
+    await page.goto(`/#/chats/${id}`);
+    await expect(page.locator(".ch-main .ch-text").first()).toBeAttached();
+    expect(await height(page.locator(".ch-body"))).toBeGreaterThanOrEqual(199);
+    const area = page.getByRole("textbox", { name: "下一句" });
+    await area.scrollIntoViewIfNeeded();
+    await expect(area).toBeInViewport();
+    for (const p of ["tasks", "gitlab", "audit/tasks"]) {
+      await page.goto(`/#/${p}`);
+      await expect(page.locator(".tablewrap").first()).toBeAttached();
+      expect(await height(page.locator(".tablewrap")), p).toBeGreaterThanOrEqual(185);
+    }
+  });
+}
+
+test("平板的主對話：放不下左右分割時不開面板，狀態標籤在同一行", async ({ page }) => {
+  await login(page);
+  const id = await lead(page);
+  await page.goto(`/#/chats/${id}`);
+  for (const [w, split] of [[1024, 1], [820, 0], [768, 0], [1280, 1]] as const) {
+    await page.setViewportSize({ width: w, height: 1000 });
+    await expect(page.locator(".ch-wrap.split")).toHaveCount(split);
+    expect((await page.locator(".ch-tags .st").first().boundingBox())!.height, String(w)).toBeLessThanOrEqual(24);
+  }
+});
+
+test("強制色彩：開關的狀態、圖例與目前選的期間分得出來", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/settings/gitlab");
+  const sw = page.getByRole("switch").first();
+  await expect(sw).toHaveAttribute("aria-checked", "true");
+  const look = () => sw.locator(".switch-t").evaluate((e) => [getComputedStyle(e).backgroundColor, getComputedStyle(e, "::after").backgroundColor]);
+  await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
+  const a = await look();
+  await sw.click();
+  await expect(sw).toHaveAttribute("aria-checked", "false");
+  await expect.poll(async () => (await look())[0]).not.toBe(a[0]);
+  const b = await look();
+  await sw.click();
+  for (const [track, dot] of [a, b]) expect(dot).not.toBe(track);
+  await page.goto("/#/usage");
+  await expect(page.locator(".us-key .us-dot").first()).toBeVisible();
+  const dots = await page.locator(".us-key .us-dot").evaluateAll((es) => es.map((e) => getComputedStyle(e).backgroundColor));
+  expect(new Set(dots).size).toBe(4);
+  const seg = page.getByRole("group", { name: "期間" });
+  expect(await seg.locator('[aria-pressed="true"]').evaluate((e) => getComputedStyle(e).outlineStyle)).toBe("solid");
+  expect(await seg.locator('[aria-pressed="false"]').first().evaluate((e) => getComputedStyle(e).outlineStyle)).toBe("none");
+});
+
+/** 文字 (含祖先的 opacity) 對背景的對比 */
+const contrast = (l: Locator) =>
+  l.evaluate((e) => {
+    const rgb = (s: string) => (s.match(/[\d.]+/g) ?? []).map(Number);
+    let alpha = 1;
+    let bg = [255, 255, 255];
+    let found = false;
+    for (let x: Element | null = e; x; x = x.parentElement) {
+      const c = getComputedStyle(x);
+      alpha *= Number(c.opacity);
+      const b = rgb(c.backgroundColor);
+      if (!found && (b[3] ?? 1) > 0) [bg, found] = [b, true];
+    }
+    const fg = rgb(getComputedStyle(e).color).slice(0, 3).map((v, i) => v * alpha + bg[i]! * (1 - alpha));
+    const lum = (c: number[]) => {
+      const [r, g, b] = c.map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const [a, z] = [lum(fg), lum(bg)].sort((x, y) => y - x);
+    return (a! + 0.05) / (z! + 0.05);
+  });
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`淡化的區塊 (${scheme})：文字與連結的對比至少 4.5，☆ 至少 3`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await login(page);
+    const all = async (l: Locator, min: number) => {
+      await expect(l.first()).toBeVisible();
+      for (const x of await l.all()) if (await x.isVisible()) expect(await contrast(x), (await x.textContent()) ?? "").toBeGreaterThanOrEqual(min);
+    };
+    await page.goto("/#/agents");
+    await all(page.locator(".acard.idle :is(a, h2, dd, p)"), 4.5);
+    await page.goto("/#/agents/reviewer?section=modes");
+    await all(page.locator(".mode-rows.off :is(a, .mode-k)"), 4.5);
+    await page.goto("/#/gitlab");
+    await all(page.locator(".gl-star"), 3);
+  });
+}
+
+test("對話：按送出鈕後焦點回到輸入框", async ({ page }) => {
+  await login(page);
+  const id = await lead(page);
+  await page.goto(`/#/chats/${id}`);
+  const area = page.getByRole("textbox", { name: "下一句" }).first();
+  await area.fill("好");
+  await page.getByRole("button", { name: "送出", exact: true }).first().click();
+  await expect(area).toHaveValue("");
+  await expect(area).toBeFocused();
+});

@@ -1784,3 +1784,41 @@ div.empty {
 .page > .callout {
   margin: 8px 20px 4px;
 }
+
+/* 強制色彩 (Windows 高對比)：背景色都被換掉，只靠背景表示的狀態改用系統色與框線 */
+@media (forced-colors: active) {
+  .switch-t {
+    forced-color-adjust: none;
+    background: Canvas;
+    outline: 1px solid ButtonText;
+  }
+
+  .switch-t::after {
+    background: ButtonText;
+  }
+
+  .switch[aria-checked="true"] .switch-t {
+    background: Highlight;
+  }
+
+  .switch[aria-checked="true"] .switch-t::after {
+    background: HighlightText;
+  }
+
+  /* 目前選的 (期間、檢視、分頁、導覽) */
+  :is([aria-pressed="true"], [aria-selected="true"], [aria-current]:not([aria-current="false"]), .seg .on):not(:focus-visible) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .donut text {
+    fill: CanvasText;
+  }
+
+  /* 圖例、長條、狀態圓點：顏色就是內容 */
+  .us-dot,
+  .us-bar,
+  .st::before {
+    forced-color-adjust: none;
+  }
+}
