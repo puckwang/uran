@@ -947,8 +947,15 @@ test("即時更新：每個分頁一條串流 (帶 X-Uran-Poll: 1)，不再輪�
   const first = (await requests(page)).filter((r) => r.path === "/api/overview");
   expect(first.every((r) => r.poll === false)).toBe(true);
   // 之後的更新只經一條串流 (POST、帶 X-Uran-Poll)：不再定時 GET
-  await page.clock.runFor(100);
-  await expect.poll(async () => (await requests(page)).filter((r) => r.path === "/api/stream").length).toBe(1);
+  // 總覽讀到後 widget 才加上自己的訂閱而重新連線：等訂閱齊了，同時仍只有一條
+  const streams = async () => (await (await page.request.get("/__e2e/streams")).json()) as { open: number; last: string[] };
+  await expect
+    .poll(async () => {
+      await page.clock.runFor(100);
+      return (await streams()).last.some((t) => t.startsWith("/api/logs?"));
+    })
+    .toBe(true);
+  await expect.poll(async () => (await streams()).open).toBe(1);
   expect((await requests(page)).filter((r) => r.path === "/api/stream").every((r) => r.method === "POST" && r.poll === true)).toBe(true);
   await requests(page, true);
   await page.clock.runFor(30_000);

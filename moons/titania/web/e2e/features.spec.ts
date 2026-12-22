@@ -308,7 +308,8 @@ test("浮動訊息：錯誤在右上角、不自動消失、長訊息收合可�
   // 表單改過還沒儲存：換頁前確認
   await page.getByRole("dialog", { name: "離開這一頁" }).getByRole("button", { name: "放棄變更" }).click();
   await expect(page).toHaveURL(/#\/tasks$/);
-  expect(await page.evaluate(() => document.getElementById("toasts")?.parentElement === document.body)).toBe(true);
+  // 對話框在換頁的 render 之後才關閉
+  await expect.poll(() => page.evaluate(() => document.getElementById("toasts")?.parentElement === document.body)).toBe(true);
   await done();
 });
 
