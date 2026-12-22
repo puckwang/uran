@@ -1069,6 +1069,11 @@ impl Link {
         })
     }
 
+    /// 啟動時清掉刪除到一半的 mirror ([`Mirrors::sweep`])
+    pub async fn sweep_mirrors(&self) {
+        self.mirrors.sweep().await;
+    }
+
     fn env(&self) -> Env<'_> {
         Env {
             git: &self.git,

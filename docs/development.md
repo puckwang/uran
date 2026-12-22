@@ -53,7 +53,7 @@ A 層 core 以正式的控制通道接上真實的 `miranda control`、`oberon c
 | GitLab 任務 | 輪詢、trusted 篩選、去重 |
 | checkout、clone | 不帶 token、只有 trusted 文字、路徑穿越被拒 |
 | comment | 清洗，含 token 時拒絕 |
-| push、create_mr | 預設分支、受保護的分支、不是 bot 前綴也不是別人 MR 的分支被拒 |
+| push、create_mr | 預設分支、受保護的分支被拒 |
 | | 別人 MR 的分支、改 CI、新登記的 repo 要核准，核准只用一次 |
 | WebUI | 登入、CSRF、設定與白名單的拒絕、Secret 不回傳值、稽核 |
 

@@ -298,10 +298,10 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - 核准後的絕對上限 5000 個 commit、500 MB
 - `force`：既有分支不是祖先、分支符合 `force_push_branches`，且 `allow_force = false`
     - 不符合 pattern 時直接拒絕
-- `foreign`：分支有不是 bot 開的開啟中 MR，且 `allow_foreign = false`
+- `foreign`：別人的分支，且 `allow_foreign = false`：有不是 bot 開的開啟中 MR，或已存在、不在 `branch_prefix` 與 `extra_branch_prefixes` 內、也不是 uran 最後推上的 commit
     - 限同一個專案的來源分支
     - fork 的 MR、不合法的作者名稱直接拒絕
-    - 這時不要求 `branch_prefix`，仍不可是預設分支
+    - 仍不可是預設分支
 
 `ci_primary` 是 `ci_files` 中的 CI 設定本身，core 排在核准摘要最前面。根設定在前，其次是 `.gitlab-ci.yml` 與 `local:` 引用的檔案。根設定指自訂的 `ci_config_path` 或 `.gitlab-ci.yml`。
 

@@ -353,7 +353,7 @@ async fn tampered_sparse_checkout_is_detected() {
     let keep: Vec<String> = vec!["claude_md".into()];
     let fresh = |name: &str| sparse_clone(url.clone(), keep.clone(), tmp.path().join(name));
     let (repo, _) = fresh("ok").await;
-    assert!(sparse_intact(&repo, &keep), "untouched");
+    assert!(sparse_intact(&repo, &keep).is_ok(), "untouched");
     // 設定被改
     let cases: [&[&str]; 6] = [
         &["config", "core.spArsecheckout", "false"],
@@ -366,7 +366,7 @@ async fn tampered_sparse_checkout_is_detected() {
     for (i, args) in cases.iter().enumerate() {
         let (r, _) = fresh(&format!("c{i}")).await;
         sh(&r, args);
-        assert!(!sparse_intact(&r, &keep), "{args:?}");
+        assert!(sparse_intact(&r, &keep).is_err(), "{args:?}");
     }
     // 手寫的變形：行尾註解、引號、續行、includeIf、config.worktree、symlink 的 config
     for (i, extra) in [
@@ -384,15 +384,15 @@ async fn tampered_sparse_checkout_is_detected() {
         let mut text = std::fs::read_to_string(&cfg).unwrap();
         text.push_str(extra);
         std::fs::write(&cfg, text).unwrap();
-        assert!(!sparse_intact(&r, &keep), "{extra:?}");
+        assert!(sparse_intact(&r, &keep).is_err(), "{extra:?}");
     }
     let (r, _) = fresh("wt").await;
     std::fs::write(r.join(".git/config.worktree"), "").unwrap();
-    assert!(!sparse_intact(&r, &keep));
+    assert!(sparse_intact(&r, &keep).is_err());
     let (r, _) = fresh("link").await;
     std::fs::rename(r.join(".git/config"), r.join(".git/config.real")).unwrap();
     std::os::unix::fs::symlink(r.join(".git/config.real"), r.join(".git/config")).unwrap();
-    assert!(!sparse_intact(&r, &keep));
+    assert!(sparse_intact(&r, &keep).is_err());
     // 還原到工作目錄 (設定沒動)：任何深度、大小寫變形
     for (i, path) in [".claude/settings.json", "sub/.CLAUDE/x", "a/b/.mcp.json"]
         .iter()
@@ -402,11 +402,22 @@ async fn tampered_sparse_checkout_is_detected() {
         let p = r.join(path);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, "{}").unwrap();
-        assert!(!sparse_intact(&r, &keep), "{path}");
+        // 錯誤說明是哪一個 (資料夾時到那一層)
+        let e = sparse_intact(&r, &keep).unwrap_err();
+        let top = path
+            .strip_suffix("/settings.json")
+            .or(path.strip_suffix("/x"))
+            .unwrap_or(path);
+        assert!(e.contains(&format!("`{top}`")), "{path}: {e}");
     }
+    // 名稱內的控制字元不進錯誤訊息
+    let (r, _) = fresh("esc").await;
+    std::fs::create_dir_all(r.join("a\u{1b}[2J\nb/.claude")).unwrap();
+    let e = sparse_intact(&r, &keep).unwrap_err();
+    assert!(e.contains(".claude`") && !e.contains(['\u{1b}', '\n']), "{e}");
     // 保留的層 (CLAUDE.md) 不算
     let (r, _) = fresh("kept").await;
-    assert!(r.join("CLAUDE.md").exists() && sparse_intact(&r, &keep));
+    assert!(r.join("CLAUDE.md").exists() && sparse_intact(&r, &keep).is_ok());
 }
 
 /// 只保留 `.claude/rules/` (`claude_rules`，不含 `claude_dir`)：任何深度、大小寫變形的 `rules/` 留下，
@@ -452,7 +463,7 @@ async fn rules_only_keeps_claude_rules() {
         assert!(!repo.join(f).exists(), "{f}: {patterns}");
     }
     assert_eq!(sh(&repo, &["status", "--porcelain"]), "", "clean");
-    assert!(sparse_intact(&repo, &keep));
+    assert!(sparse_intact(&repo, &keep).is_ok());
 
     // tree 掃描：排除的路徑停在最上層被排除的那一段，保留的 rules 不列出
     let git = Git::FILE_FOR_TESTS;
@@ -548,7 +559,7 @@ async fn rules_only_keeps_claude_rules() {
         let p = r.join(f);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, "{}").unwrap();
-        assert!(!sparse_intact(&r, &keep), "{f}");
+        assert!(sparse_intact(&r, &keep).is_err(), "{f}");
     }
 
     // 不保留 rules：整個 .claude 都排除

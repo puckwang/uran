@@ -155,17 +155,25 @@ impl Mirrors {
 
     /// 刪除 mirror (WebUI 的「設定 → 維護」；core 已確認沒有登記的 repo 用它)。持有 lock 後再檢查：
     /// 不是 oberon 建立的拒絕；[`REMOVE_IDLE`] 內有 fetch (交付) 的拒絕 (core 確認後才開始的 clone 也擋下)。
-    /// 先改名再刪 (中途失敗不留下半個 mirror 被當成可用)。回傳是否存在
+    /// 先改名再刪 (中途失敗不留下半個 mirror 被當成可用；留下的由重試或 [`Mirrors::sweep`] 清掉)。回傳是否刪了東西
     pub async fn remove(&self, id: u64, now: std::time::SystemTime) -> Result<bool, String> {
         if id == 0 {
             return Err("invalid project".into());
         }
         let _guard = self.lock(id).await;
         let path = self.path(id);
+        let gone = self.root.join(format!(".gone-{id}"));
         match std::fs::symlink_metadata(&path) {
             Ok(m) if m.file_type().is_dir() => {}
             Ok(_) => return Err(format!("mirror {id} is not a directory")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // 上次刪到一半留下的 (remove_dir_all 不跟隨 symlink)
+                return match std::fs::remove_dir_all(&gone) {
+                    Ok(()) => Ok(true),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                    Err(e) => Err(format!("mirror {id}: {e}")),
+                };
+            }
             Err(e) => return Err(format!("mirror {id}: {e}")),
         }
         made_by_oberon(&path)?;
@@ -177,11 +185,35 @@ impl Mirrors {
                 REMOVE_IDLE.as_secs() / 60
             ));
         }
-        let gone = self.root.join(format!(".gone-{id}"));
         let _ = std::fs::remove_dir_all(&gone);
         std::fs::rename(&path, &gone).map_err(|e| format!("mirror {id}: {e}"))?;
         std::fs::remove_dir_all(&gone).map_err(|e| format!("mirror {id}: {e}"))?;
         Ok(true)
+    }
+
+    /// 清掉刪除到一半留下的 `.gone-<id>` (刪除途中容器停止)；oberon 啟動時執行一次。其他名稱不動，失敗只記 log
+    pub async fn sweep(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return;
+        };
+        let ids: Vec<u64> = entries
+            .flatten()
+            .filter_map(|e| {
+                let id = e.file_name().to_str()?.strip_prefix(".gone-")?.parse().ok()?;
+                (e.file_name().to_str() == Some(format!(".gone-{id}").as_str())).then_some(id)
+            })
+            .collect();
+        for id in ids {
+            let _guard = self.lock(id).await;
+            let gone = self.root.join(format!(".gone-{id}"));
+            // 可能有數 GB，不佔用非同步的執行緒
+            let done = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(gone)).await;
+            if let Ok(Err(e)) = done
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                eprintln!("oberon: mirror {id}: {e}");
+            }
+        }
     }
 
     /// mirror 的路徑；不存在時建立 (先在 `.new-<id>` 初始化，完成後才改名，避免留下半成品)。
@@ -258,6 +290,42 @@ mod tests {
         assert!(outside.join("keep").exists());
         std::fs::write(root.join("10.git"), "x").unwrap();
         assert!(m.remove(10, later).await.is_err());
+    }
+
+    /// 刪除到一半留下的 `.gone-<id>`：重試或啟動時清掉；相似的名稱與 symlink 的目標不動
+    #[tokio::test]
+    async fn half_removed_mirrors_are_cleaned_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("m");
+        let outside = tmp.path().join("outside");
+        for d in [&root, &outside] {
+            std::fs::create_dir(d).unwrap();
+        }
+        std::fs::write(outside.join("keep"), "x").unwrap();
+        let m = Mirrors::new(root.clone());
+        let now = std::time::SystemTime::now();
+        let leave = |id: &str| {
+            std::fs::create_dir_all(root.join(format!(".gone-{id}/objects"))).unwrap();
+        };
+        leave("7");
+        assert!(m.remove(7, now).await.unwrap());
+        assert!(!root.join(".gone-7").exists());
+        assert!(!m.remove(7, now).await.unwrap());
+
+        for id in ["7", "8", "07", "+7", "x", "7.git"] {
+            leave(id);
+        }
+        std::os::unix::fs::symlink(&outside, root.join(".gone-9")).unwrap();
+        std::fs::create_dir(root.join("7.git")).unwrap();
+        m.sweep().await;
+        let mut left: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n != ".gone-9")
+            .collect();
+        left.sort();
+        assert_eq!(left, [".gone-+7", ".gone-07", ".gone-7.git", ".gone-x", "7.git"]);
+        assert!(outside.join("keep").exists(), "symlink target untouched");
     }
 
     #[tokio::test]

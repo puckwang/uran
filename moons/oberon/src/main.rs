@@ -105,6 +105,10 @@ async fn serve() -> Result<(), String> {
     }
     tokio::spawn(heartbeat());
     {
+        let link = link.clone();
+        tokio::spawn(async move { link.sweep_mirrors().await });
+    }
+    {
         // GitLab API 呼叫的稽核：每 5 秒交給 core 一次
         let link = link.clone();
         tokio::spawn(async move {

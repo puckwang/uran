@@ -53,8 +53,9 @@
     - 之前建立的 To-Do、加上的 label 不處理
 - `gitlab.poll_interval` (預設 `60`)：輪詢間隔，60..3600 秒
 - `gitlab.mirror_retention_days` (預設 `30`)：沒有 repo 使用、超過這麼多天沒有 fetch 的 mirror，daemon 自動刪除，0..3650，`0` 為不自動刪除 ([mirror](#agent-的-repo))
-- `gitlab.branch_prefix` (預設 `uran/`)：agent 只能 push 這個前綴或 `gitlab.extra_branch_prefixes` 的分支
-- `gitlab.extra_branch_prefixes` (預設 空)：另外允許 push 的分支前綴，例：`fix/`、`feat-`
+- `gitlab.branch_prefix` (預設 `uran/`)：這個前綴或 `gitlab.extra_branch_prefixes` 開頭的既有分支視為 uran 的，可直接推
+    - 不限制新分支的名稱；其他既有分支依 `gitlab.push_foreign`，見 [push 的分支](README.md#push-的分支)
+- `gitlab.extra_branch_prefixes` (預設 空)：另外視為 uran 的分支前綴，例：`fix/`、`feat-`
     - 最多 10 個，不可重複
     - 增加需 `--yes`
     - 規則同 `branch_prefix`：小寫，以 `/` 或 `-` 結尾

@@ -4985,6 +4985,78 @@ async fn read_threads_hides_confidential_issues_and_internal_notes() {
     }
 }
 
+/// checkout、fetch_discussion：Issue 的 internal note 不寫進任何檔案 (只寫則數)；觸發的 thread 是 internal 時保留
+#[tokio::test]
+async fn context_files_leave_out_internal_notes() {
+    let s = MockServer::start().await;
+    project7(&s).await;
+    mount(
+        &s,
+        "GET",
+        "/api/v4/projects/7/issues/3",
+        ok(
+            json!({"iid": 3, "title": "t", "state": "opened", "web_url": "", "confidential": false,
+                   "author": {"id": 10, "username": "alice"}}),
+        ),
+    )
+    .await;
+    let note = |id: u64, user: &str, body: &str, internal: bool| {
+        json!({"id": id, "body": body, "author": {"id": 10, "username": user},
+               "created_at": "2026-11-02T00:00:00Z", "system": false, "internal": internal})
+    };
+    mount(
+        &s,
+        "GET",
+        "/api/v4/projects/7/issues/3/discussions",
+        ok(json!([
+            {"id": "aa", "notes": [note(1, "alice", "@uran-bot secret-a", true), note(2, "alice", "secret-b", true),
+                                    note(3, "mallory", "secret-c", true)]},
+            {"id": "bb", "notes": [note(4, "alice", "@uran-bot open-a", false), note(5, "alice", "open-b", false),
+                                    note(6, "mallory", "open-c", false)]},
+        ])),
+    )
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (mut cw, mut cr) = connect(&link, &s, cfg(&s.uri())).await;
+    let mut read = async |trigger: u64| {
+        for (op, extra) in [
+            ("checkout", json!({})),
+            ("fetch_discussion", json!({"include_untrusted": true})),
+        ] {
+            let mut args = json!({"agent": "main", "kind": "issue", "project_id": 7, "iid": 3, "note_id": trigger});
+            for (k, x) in extra.as_object().unwrap() {
+                args[k] = x.clone();
+            }
+            let v = call(&mut cw, &mut cr, &json!({"id": 2, "op": op, "args": args}).to_string()).await;
+            assert_eq!(v["ok"], true, "{op}: {v}");
+        }
+        ["CONTEXT.md", "DISCUSSION.md", "CONTEXT-untrusted.md"].map(|f| {
+            let mut dirs = vec![tmp.path().to_path_buf()];
+            while let Some(d) = dirs.pop() {
+                for e in std::fs::read_dir(d).unwrap().flatten() {
+                    if e.file_name() == f {
+                        return std::fs::read_to_string(e.path()).unwrap();
+                    }
+                    if e.path().is_dir() {
+                        dirs.push(e.path());
+                    }
+                }
+            }
+            panic!("{f} is missing")
+        })
+    };
+    let files = read(4).await;
+    for (text, own) in files.iter().zip(["open-a", "open-b", "open-c"]) {
+        assert!(text.contains(own) && !text.contains("secret"), "{text}");
+        assert!(text.contains("3 則 internal note"), "{text}");
+    }
+    let files = read(1).await;
+    for (text, own) in files.iter().zip(["secret-a", "secret-b", "secret-c"]) {
+        assert!(text.contains(own) && !text.contains("internal note"), "{text}");
+    }
+}
+
 /// 通知回在 thread 失敗：找不到 thread、GitLab 拒絕時另發一則；可能已送出 (5xx) 時不另發
 #[tokio::test]
 async fn notices_fall_back_only_when_not_applied() {

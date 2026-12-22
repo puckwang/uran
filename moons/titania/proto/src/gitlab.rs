@@ -532,10 +532,37 @@ pub struct GitLabUpdate {
     pub action: Action,
 }
 
+/// 先讀成 map 再分派的型別用：重複的 key 拒絕 (`serde_json::Map` 會留最後一個)
+struct UniqueMap(serde_json::Map<String, serde_json::Value>);
+
+impl<'de> Deserialize<'de> for UniqueMap {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = UniqueMap;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut a: A) -> Result<UniqueMap, A::Error> {
+                let mut m = serde_json::Map::new();
+                while let Some((k, v)) = a.next_entry::<String, serde_json::Value>()? {
+                    if m.insert(k, v).is_some() {
+                        return Err(serde::de::Error::custom("duplicate field"));
+                    }
+                }
+                Ok(UniqueMap(m))
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
 impl<'de> Deserialize<'de> for GitLabUpdate {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         use serde::de::Error;
-        let mut m = serde_json::Map::<String, serde_json::Value>::deserialize(d)?;
+        let UniqueMap(mut m) = UniqueMap::deserialize(d)?;
         let mut take = |k: &str| m.remove(k).ok_or_else(|| D::Error::custom(format!("missing {k}")));
         let kind: Kind = serde_json::from_value(take("kind")?).map_err(D::Error::custom)?;
         let project: Id = serde_json::from_value(take("project")?).map_err(D::Error::custom)?;
@@ -666,6 +693,11 @@ mod tests {
             r#"{"kind":"mr","project":0,"iid":3,"action":"draft","draft":true}"#.into(),
             r#"{"kind":"mr","iid":3,"action":"draft","draft":true}"#.into(),
             r#"{"kind":"mr","project":7,"iid":3,"action":"draft","draft":true,"action":"merge"}"#.into(),
+            r#"{"kind":"mr","project":7,"iid":3,"iid":4,"action":"draft","draft":true}"#.into(),
+            r#"{"kind":"mr","project":7,"iid":3,"\u0069id":4,"action":"draft","draft":true}"#.into(),
+            r#"{"kind":"mr","kind":"mr","project":7,"iid":3,"action":"draft","draft":true}"#.into(),
+            r#"{"kind":"mr","project":7,"iid":3,"action":"draft","action":"draft","draft":true}"#.into(),
+            r#"{"kind":"mr","project":7,"iid":3,"action":"draft","draft":false,"draft":true}"#.into(),
         ] {
             assert!(de::<GitLabUpdate>(&bad).is_err(), "{bad}");
         }

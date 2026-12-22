@@ -341,7 +341,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 分散到多行、其他編碼的秘密可繞過
     - 大的 push 核准後一次最多可推 5000 個 commit，影響變大
 - **push 與任務脫鉤**：agent 可經任何自己 claim 的 GitLab 任務，push 到自己登記的任何 repo 的專案
-    - branch_prefix、秘密比對、CI 核准仍適用
+    - 別人的分支、秘密比對、CI 的核准仍適用
     - `link_repo` 本來就能隨時建立任務，實質範圍不變
     - 但 push 的稽核事件記在那個任務，不一定是目標專案的任務
 - **轉移不一定經使用者核准**：`transfer_task` 在對方有執行中的 session，或任務符合它的規則時直接轉移

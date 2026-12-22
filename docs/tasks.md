@@ -111,8 +111,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 段落只以空白與 tab 的空行切分 (同 CommonMark，NBSP 等 Unicode 空白的行不算空行)
     - mention 只保留白名單使用者，名稱連同 `/` 判斷 (`@user/sub` 是子群組)；行內程式碼原樣保留，配對可能與 GitLab 不同時 (反斜線跳脫的反引號、未配對的反引號、`$`、`[[`、連結語法、跨行、表格) 照一般文字清洗
     - 程式碼區塊只有確定在最上層的圍欄內保留原文：清單、引用 (含 `>>>`)、footnote 定義 (任何 label) 或 description list 出現後的圍欄 (含沒有縮排的)、tab 縮排的不追蹤，每個圍欄字元前加 `\` 跳脫，之後的行照一般文字清洗；圍欄前的 footnote label 不只英數、`_`、`-` 時，前綴也照一般文字清洗
-    - `push` 的分支要符合 `branch_prefix` 或 `extra_branch_prefixes` 任一個，或是別人開的 MR 的來源分支
-    - 推到別人 MR 的來源分支時，每次都要核准
+    - `push` 不可推預設與受保護的分支；別人的分支 (含別人 MR 的來源分支) 依 `gitlab.push_foreign`，預設每次都要核准，見 [push 的分支](gitlab/README.md#push-的分支)
     - `create_mr` 只能用這個任務 push 過的分支
     - `gitlab.mr.comment_draft` 開啟時，MR 的留言存成 bot 的 draft note，使用者在 WebUI 送出或刪除
     - WebUI 的 draft note 操作只用任務的 MR，oberon 以 GitLab 上的清單確認 draft id
