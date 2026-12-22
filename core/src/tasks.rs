@@ -1094,17 +1094,18 @@ impl Store {
         self.revoked_event("user", revoked)
     }
 
-    /// 等待中與已核准未使用的核准標為 expired (`filter` 是 `approvals` 的條件，參數為 `?1`)；回傳失效的 id
+    /// 等待中與已核准未使用的核准標為 expired，期限收到現在 (`filter` 是 `approvals` 的條件，參數為 `?1`)；回傳失效的 id
     fn revoke_rows(&self, filter: &str, arg: &dyn rusqlite::ToSql) -> Result<Vec<(i64, i64)>> {
         let mut st = self
             .conn
             .prepare(&format!(
-                "UPDATE approvals SET status = 'expired' WHERE status IN ('pending', 'approved') AND ({filter})
+                "UPDATE approvals SET status = 'expired', expires_ms = MIN(expires_ms, ?2)
+                 WHERE status IN ('pending', 'approved') AND ({filter})
                  RETURNING id, task_id"
             ))
             .map_err(|e| self.db(e))?;
         let rows = st
-            .query_map([arg], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_map(params![arg, time::now_ms()], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(|e| self.db(e))?;
         let mut out: Vec<(i64, i64)> = rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))?;
         out.sort_unstable();
