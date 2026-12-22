@@ -211,7 +211,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - 再 `POST …/draft_notes` 帶 `note`，之後 `POST …/draft_notes/bulk_publish`
         - `bulk_publish` 帶 `{"reviewer_state": "reviewed"}`：送出審查並把 bot 的 reviewer 狀態設為 Reviewed
         - bot 不是 reviewer 時，GitLab 忽略這個欄位
-        - 送出失敗時 `DELETE` 剛建立的 draft，回傳錯誤
+        - 送出失敗時 `DELETE` 剛建立的 draft，回傳錯誤；建立 draft 失敗或 draft 已刪除時什麼都沒有公開，不標示 `may have been applied`
         - 送出的結果不明 (5xx、逾時) 而 draft 已不存在：視為已送出，回傳成功
         - `keep_drafts: true` (`gitlab.mr.comment_draft`)：已有 draft 時拒絕，不刪除 (等使用者送出或刪除)
         - 這時不 `bulk_publish`：只以 `PUT …/draft_notes/:draft_note_id/publish` 送出剛建立的那一則

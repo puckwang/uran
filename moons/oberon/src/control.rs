@@ -755,6 +755,12 @@ fn reply_line(id: u64, op: &str, reply: Result<Value, String>) -> String {
     line
 }
 
+/// 確認沒有公開之後，拿掉錯誤中的 [`crate::gitlab::MAY_HAVE`]
+fn unmarked(e: &str) -> String {
+    e.replace(&format!(" ({})", crate::gitlab::MAY_HAVE), "")
+        .replace(&format!(": {})", crate::gitlab::MAY_HAVE), ")")
+}
+
 /// `draft_publish` 的 id：1..=[`MAX_DRAFTS_SHOWN`] 個正整數，不重複 (重複的視為格式錯誤，不自動去重)
 pub fn check_draft_ids(ids: &[u64]) -> Result<&[u64], String> {
     let mut seen = std::collections::BTreeSet::new();
@@ -1968,7 +1974,13 @@ impl Link {
                                 .await
                                 .map_err(|e| format!("removing a leftover draft note failed: {e}"))?;
                         }
-                        let draft = r.gl.draft_note(a.project_id, a.iid, body).await?;
+                        // 只建立了 draft (還沒公開)：不標示可能已處理，可以重試
+                        let draft = r.gl.draft_note(a.project_id, a.iid, body).await.map_err(|e| {
+                            format!(
+                                "creating the draft note failed, nothing was published: {}",
+                                unmarked(&e)
+                            )
+                        })?;
                         let sent = if a.keep_drafts {
                             r.gl.publish_draft(a.project_id, a.iid, draft).await
                         } else {
@@ -1981,11 +1993,22 @@ impl Link {
                                 Ok(DraftGone::Missing) if sent => {}
                                 Ok(DraftGone::Unsure) if sent => {
                                     return Err(format!(
-                                        "{e}; the review may have been published: check the merge request before retrying"
+                                        "{e}; the review may have been published ({}): check the merge request before retrying",
+                                        crate::gitlab::MAY_HAVE
                                     ));
                                 }
-                                Ok(_) => return Err(format!("{e} (the draft note was removed; retry)")),
-                                Err(d) => return Err(format!("{e}; removing the draft note also failed: {d}")),
+                                Ok(_) => {
+                                    return Err(format!("{} (the draft note was removed; retry)", unmarked(&e)));
+                                }
+                                Err(d) if sent => {
+                                    return Err(format!(
+                                        "{e}; removing the draft note also failed: {d}; the review may have been published ({}): check the merge request before retrying",
+                                        crate::gitlab::MAY_HAVE
+                                    ));
+                                }
+                                Err(d) => {
+                                    return Err(format!("{e}; removing the draft note also failed: {}", unmarked(&d)));
+                                }
                             }
                         }
                         return Ok(json!({"action": a.action, "sha": mr.sha.filter(|s| git::valid_sha(s))}));

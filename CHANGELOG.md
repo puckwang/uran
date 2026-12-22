@@ -115,6 +115,7 @@
 - Portia 的稽核檔寫入失敗一次後，套件請求不再永久被拒：補寫成功後自動恢復，之前仍全部拒絕
 - `uran package allow` 等重建 portia 時，還在下載的大檔也留下稽核紀錄 (`stream-interrupted`)
 - 私有 NuGet registry 連不上時，同時的請求共用一次失敗，不再排隊各等一次逾時；有兩個以上的 npm 上游時不再為每個套件檔重查擁有者
+- GitLab：留言、開 MR 等寫入送出後逾時、中斷或回 500 時，說明可能已經處理，不再讓 agent 以為失敗而重複送出
 - WebUI 追蹤的 GitLab 項目：一個專案讀不到時，其他專案照常更新
 - WebUI 編輯 GitLab 描述時，內容有被移除的不可見字元 (例如組合 emoji) 會先提示；pipeline 的 job 超過 100 個時標示還有更多
 - 稽核的套件請求：Portia 放行但失敗的 (例如上游 502) 不再顯示為允許，改為列出原因，並顯示 Environment

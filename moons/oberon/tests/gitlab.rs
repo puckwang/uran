@@ -2779,6 +2779,10 @@ async fn reviewed_publishes_a_draft_note() {
     .await;
     assert_eq!(v["ok"], false, "{v}");
     assert!(v["error"].as_str().unwrap().contains("draft note was removed"), "{v}");
+    assert!(
+        !v.to_string().contains(oberon::gitlab::MAY_HAVE),
+        "nothing was published: {v}"
+    );
     assert!(!v.to_string().contains(TOKEN));
     // 殘留的 draft 刪不掉：中止 (不建立、不送出)
     Mock::given(method("GET"))
@@ -5284,4 +5288,53 @@ async fn up_to_date_branches_need_no_approval() {
         assert!(e.contains("nothing to push"), "{e}");
         assert_eq!(push("other", true, confirm).await.unwrap()["up_to_date"], true);
     }
+}
+
+/// 寫入送出後讀不到結果 (逾時、連線中斷、回應不完整或不是 JSON、5xx)：標示可能已處理，core 不會重送；
+/// 讀取不標示
+#[tokio::test]
+async fn writes_without_a_readable_result_may_have_been_applied() {
+    let marked = |e: &str| e.contains(oberon::gitlab::MAY_HAVE) && !e.starts_with(oberon::gitlab::NOT_SENT);
+    let s = MockServer::start().await;
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN)
+        .unwrap()
+        .with_send_budget_for_tests(Duration::from_millis(500));
+    let slow = Duration::from_secs(2);
+    for (name, reply) in [
+        ("timeout", ResponseTemplate::new(201).set_delay(slow)),
+        ("not json", ResponseTemplate::new(201).set_body_string("<html>")),
+        ("no id", ResponseTemplate::new(201).set_body_json(json!({}))),
+        ("500", ResponseTemplate::new(500)),
+        ("502", ResponseTemplate::new(502)),
+    ] {
+        s.reset().await;
+        Mock::given(method("POST")).respond_with(reply.clone()).mount(&s).await;
+        Mock::given(method("GET")).respond_with(reply).mount(&s).await;
+        let e = gl.post_note(Kind::Issue, 7, 3, "x", false).await.unwrap_err();
+        assert!(marked(&e) && !e.contains(TOKEN), "{name}: {e}");
+        let e = gl.create_mr(7, "a", "main", "t", "d", &[]).await.unwrap_err();
+        assert!(marked(&e), "{name}: {e}");
+        if name != "no id" {
+            let e = gl.current_user().await.unwrap_err();
+            assert!(!e.contains(oberon::gitlab::MAY_HAVE), "{name}: {e}");
+        }
+    }
+    // 4xx：GitLab 拒絕，可以重試
+    s.reset().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(422))
+        .mount(&s)
+        .await;
+    let e = gl.post_note(Kind::Issue, 7, 3, "x", false).await.unwrap_err();
+    assert!(!e.contains(oberon::gitlab::MAY_HAVE), "{e}");
+    // 收到請求後中斷連線
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gl = GitLab::new_insecure_for_tests(&format!("http://{}", l.local_addr().unwrap()), TOKEN).unwrap();
+    tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let (mut c, _) = l.accept().await.unwrap();
+        let _ = c.read(&mut [0u8; 4096]).await;
+    });
+    let e = gl.post_note(Kind::Issue, 7, 3, "x", false).await.unwrap_err();
+    assert!(marked(&e), "{e}");
 }
