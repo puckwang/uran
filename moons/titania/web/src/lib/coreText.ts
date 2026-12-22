@@ -55,7 +55,7 @@ const TOOL: Record<string, string> = {
   comment: "留言",
   propose_reply: "提出回覆",
   comment_on: "對 MR／Issue 留言",
-  review: "要求修改",
+  review: "審查",
   resolve_thread: "解決討論串",
   issue_update: "更新 Issue",
   mr_update: "設定 reviewer",
@@ -64,6 +64,19 @@ const TOOL: Record<string, string> = {
   approval_status: "查核准結果",
   request_package: "申請套件",
   request_forward: "申請轉送",
+  wait_approval: "等待核准",
+  fetch_repo: "更新 repo 的 mirror",
+  draft_issue: "擬 Issue 草稿",
+  spawn_thread: "開 Thread",
+  message_thread: "傳訊息給 Thread",
+  read_thread: "讀取 Thread",
+  list_threads: "Thread 清單",
+  close_thread: "關閉 Thread",
+  report: "回報給協調者",
+  approve_request: "決定 Thread 的核准",
+  set_title: "命名對話",
+  tune_self: "調整自己的設定",
+  usage_report: "用量報告",
 };
 
 /** tool 名稱 → 中文短名 (uran 的 MCP tool，可帶 `mcp__uran__`)；其他 tool (Bash、Edit…) 為 null */
@@ -111,6 +124,17 @@ export function runResultText(result: string): string {
 
 // ---------------------------------------------------------------- 操作失敗的訊息
 
+const CHECK_FIRST = "先確認 GitLab 上的內容，再決定要不要重試";
+
+/** 送出後結果不明 (GitLab 或中間的服務沒有正常回應)：操作可能已生效，要重讀才知道 */
+export const maybeApplied = (message: string): boolean => /\bmay (?:already )?have been applied\b|^(?:oberon: )?oberon (?:did not answer in time|disconnected)|^uran core did not answer in time$/.test(message);
+
+/** 「已有進行中的任務」的訊息中的任務 id (不是這種訊息時為 null) */
+export function openTaskOf(message: string): number | null {
+  const id = /\btask ([1-9][0-9]{0,15}) is already open for (?:this|the same) /.exec(message)?.[1];
+  return id === undefined ? null : Number(id);
+}
+
 const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^at most ([0-9]+) minutes$/, (m) => `最多 ${m[1]} 分鐘`],
   [/^at most ([0-9]+) forwards at a time$/, (m) => `同時最多 ${m[1]} 個轉送`],
@@ -132,6 +156,12 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   // oberon 的固定訊息：GitLab 上的內容在讀取之後改過
   [/^changed on GitLab since it was opened; reload$/, () => "GitLab 上已有更新 (例如新的留言)，沒有儲存；已重新讀取，確認後再儲存"],
   [/^new commits were pushed; reload(?: \(.*\))?$/, () => "已有新的 commit，沒有送出；已重新讀取，確認後再操作"],
+  [/^(?:POST|PUT|DELETE) \S+: (?:.*\b)?HTTP ([0-9]{3}) \((?:.*, not retried: |after a retry: )?may have been applied\)$/, (m) => `GitLab 回應 HTTP ${m[1]}，但操作可能已生效：${CHECK_FIRST}`],
+  [/^(?:POST|PUT|DELETE) .*\(may have been applied\)$/, () => `GitLab 的回應中斷，但操作可能已生效：${CHECK_FIRST}`],
+  [/^oberon (?:did not answer in time|disconnected)$/, () => `GitLab connector 沒有及時回應；剛才若是送出操作，可能已生效：${CHECK_FIRST}`],
+  [/^task ([0-9]+) is already open for (?:this|the same) (merge request|issue)$/, (m) => `這個 ${m[2] === "issue" ? "Issue" : "MR"} 已有進行中的任務 #${m[1]}，沒有另外建立`],
+  [/^branch (\S+) already exists$/, (m) => `分支 ${m[1]} 已存在：換一個分支名稱`],
+  [/^branch (\S+) was created, but the merge request was not: (.+?)(?:; create it on GitLab or use another branch name)?$/, (m) => `分支 ${m[1]} 已建立，但 MR 沒有建立 (${errorText(m[2]!) ?? m[2]})：在 GitLab 由這個分支開 MR，或換一個分支名稱再建立`],
   [/^already exists$/, () => "已存在"],
   [/^must not be blank$/, () => "不可空白"],
   [/^too long$/, () => "太長"],
@@ -154,8 +184,9 @@ export const isHostPortError = (message: string): boolean => /^(?:port [0-9]+ is
  * 回傳 null：不認得 (照原文顯示)
  */
 export function errorText(message: string): string | null {
-  const m = /^([A-Za-z0-9_.[\]-]{1,64}): (.+)$/.exec(message);
-  const [prefix, body] = m?.[1] === "conflict" ? ["", m[2]!] : m ? [`${m[1]}：`, m[2]!] : ["", message];
+  // oberon 的錯誤由 core 加上 `oberon: `
+  const m = /^([A-Za-z0-9_.[\]-]{1,64}): (.+)$/.exec(message.replace(/^oberon: /, ""));
+  const [prefix, body] = m?.[1] === "conflict" ? ["", m[2]!] : m ? [`${m[1]}：`, m[2]!] : ["", message.replace(/^oberon: /, "")];
   for (const [re, f] of ERROR) {
     const x = re.exec(body);
     if (x) return prefix + f(x);

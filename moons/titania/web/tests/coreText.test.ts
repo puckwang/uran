@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { errorText, isHostPortError, hostEventLabel, reasonText, runResultText, toolLabel } from "../src/lib/coreText";
+import { errorText, maybeApplied, openTaskOf, isHostPortError, hostEventLabel, reasonText, runResultText, toolLabel } from "../src/lib/coreText";
 import { formatNumber, withDays } from "../src/lib/format";
 import { serviceRole } from "../src/lib/services";
 
@@ -87,5 +87,41 @@ describe("數字與時間", () => {
       [null, "bad"],
       ["2026-12-09", "23:59:59"],
     ]);
+  });
+});
+
+describe("GitLab 操作的訊息", () => {
+  it("oberon 的前綴剝掉後照樣翻譯", () => {
+    expect(errorText("oberon: conflict: changed on GitLab since it was opened; reload")).toMatch(/^GitLab 上已有更新/);
+    expect(errorText("oberon: something else")).toBeNull();
+  });
+
+  it("結果不明的說明可能已生效；確定沒有執行的不算", () => {
+    for (const s of [
+      "oberon: POST /projects/7/merge_requests/3/notes: HTTP 502 (temporary, not retried: may have been applied)",
+      "PUT /projects/7/merge_requests/3: HTTP 504 (after a retry: may have been applied)",
+      "POST /x: connection reset (may have been applied)",
+      "oberon: oberon did not answer in time",
+      "oberon disconnected",
+      "uran core did not answer in time",
+    ]) {
+      expect(maybeApplied(s), s).toBe(true);
+      expect(errorText(s), s).toContain("可能已");
+    }
+    expect(maybeApplied("oberon: POST /x: HTTP 403")).toBe(false);
+    expect(maybeApplied("oberon is not connected")).toBe(false);
+  });
+
+  it("已有進行中的任務：取得編號；其他訊息為 null", () => {
+    expect(openTaskOf("task 12 is already open for this merge request")).toBe(12);
+    expect(openTaskOf("task 7 is already open for the same issue")).toBe(7);
+    expect(openTaskOf("task 7 is done")).toBeNull();
+    expect(errorText("task 12 is already open for this merge request")).toBe("這個 MR 已有進行中的任務 #12，沒有另外建立");
+  });
+
+  it("由 Issue 建立 MR：分支已存在、分支建立後 MR 失敗", () => {
+    expect(errorText("oberon: branch uran/1-x already exists")).toContain("換一個分支名稱");
+    const s = errorText("oberon: branch uran/1-x was created, but the merge request was not: POST /m: HTTP 409; create it on GitLab or use another branch name");
+    expect(s).toContain("分支 uran/1-x 已建立，但 MR 沒有建立 (POST /m: HTTP 409)");
   });
 });

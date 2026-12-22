@@ -54,6 +54,7 @@
 - WebUI 已處理的核准顯示摘要，可展開全文；等你回答的 Thread 排最前並標「等你」；稽核的事件可用中文名稱篩選
 
 ### Fixed
+- WebUI 的 GitLab 操作失敗與 uran tool 的名稱以中文顯示；tool 稽核不再把所有 `review` 顯示為「要求修改」
 - WebUI 的 GitLab：Merge 已完成但回應遺失時不再顯示失敗；範圍外的項目占滿一頁時，清單會往下讀，不再顯示成沒有資料
 - WebUI 執行中的對話、對話清單與 Thread 每 3 秒更新，不再最久慢 10 秒才看到 Agent 的回覆與權限詢問
 - agent 的 GitLab tool (`push`、`create_mr`、`mr_update`、`read_mr`、有 `target` 的 `spawn_thread`) 在 GitLab 很慢時，不再於 uran 仍在執行時先得到逾時而拿不到結果或核准
