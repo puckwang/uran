@@ -32,7 +32,7 @@ pub struct ApprovalStats {
     pub decided: i64,
     /// 已處理的平均回應時間 (秒)
     pub avg_response_s: Option<i64>,
-    /// 範圍內逾期
+    /// 範圍內逾期：到期限仍沒有決定 (任務取消、Agent 刪除而撤銷的不算)
     pub expired: i64,
 }
 
@@ -160,7 +160,8 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT agent, status, created_ms, decided_ms, expires_ms FROM approvals
+                "SELECT agent, status, created_ms, decided_ms, expires_ms,
+                        EXISTS (SELECT 1 FROM events WHERE event = 'approval_revoked ' || approvals.id) FROM approvals
                  WHERE created_ms >= ?1 OR decided_ms >= ?1 OR (status = 'expired' AND expires_ms >= ?1)
                     OR status = 'pending'",
             )
@@ -173,16 +174,17 @@ impl Store {
                     r.get::<_, i64>(2)?,
                     r.get::<_, Option<i64>>(3)?,
                     r.get::<_, i64>(4)?,
+                    r.get::<_, bool>(5)?,
                 ))
             })
             .map_err(|e| self.db(e))?;
         for row in rows {
-            let (name, status, created, decided, expires) = row.map_err(|e| self.db(e))?;
+            let (name, status, created, decided, expires, revoked) = row.map_err(|e| self.db(e))?;
             if let Some(i) = bucket_of(created, from, bucket, n) {
                 approvals.requested += 1;
                 trend[i].approvals += 1;
             }
-            // 活動條：從送出到決定 (還在等的到現在、逾期的到期限) 都是「等待核准」
+            // 活動條：從送出到決定 (還在等的到現在、逾期的到期限、撤銷的到撤銷) 都是「等待核准」
             let until = match (status.as_str(), decided) {
                 (_, Some(d)) => d,
                 ("pending", None) => now,
@@ -193,11 +195,12 @@ impl Store {
                 mark_span(&mut a.strip, created, until, STRIP_APPROVAL);
             }
             match (status.as_str(), decided) {
-                ("expired", _) if expires >= from && expires <= now => approvals.expired += 1,
+                // 核准後沒用到就過期或撤銷的也是已處理
                 (_, Some(d)) if d >= from => {
                     approvals.decided += 1;
                     response_ms += (d - created).max(0);
                 }
+                ("expired", None) if !revoked && expires >= from && expires <= now => approvals.expired += 1,
                 _ => {}
             }
         }
@@ -368,6 +371,49 @@ mod tests {
         // 查詢當下 (now) 的事件算在最後一格；之後的不算
         assert_eq!(bucket_of(NOW, FROM, BUCKET, 12), Some(11));
         assert_eq!(bucket_of(NOW + 1, FROM, BUCKET, 12), None);
+    }
+
+    /// 撤銷的核准：等待核准只標到撤銷的時間，不算逾期；核准後才撤銷的算已處理
+    #[test]
+    fn revoked_approvals_stop_waiting_and_are_not_overdue() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::open_at(&t.path().join("tasks.db"), None).unwrap();
+        let id = s.add("t", "", "user").unwrap();
+        s.claim(id, "a").unwrap();
+        let waiting = s.request_approval(id, "a", "push", "h1", "s", "").unwrap();
+        let approved = s.request_approval(id, "a", "push", "h2", "s", "").unwrap();
+        s.decide(approved, true).unwrap();
+        let start = crate::time::now_ms();
+        s.conn
+            .execute(
+                "UPDATE approvals SET created_ms = ?1, decided_ms = CASE WHEN id = ?2 THEN ?1 + 60000 END",
+                params![start - 600_000, approved],
+            )
+            .unwrap();
+        s.cancel(id).unwrap();
+        let expires = |ap: i64| -> i64 {
+            s.conn
+                .query_row("SELECT expires_ms FROM approvals WHERE id = ?1", [ap], |r| r.get(0))
+                .unwrap()
+        };
+        assert!((start..=crate::time::now_ms()).contains(&expires(waiting)));
+        // 一小時後，再到原本的期限之後
+        for now in [start + 3_600_000, start + 25 * 3_600_000] {
+            let span = 26 * 3_600_000;
+            let d = s.dashboard(now, span, 300_000).unwrap();
+            assert_eq!(
+                d.approvals,
+                ApprovalStats {
+                    requested: 2,
+                    decided: 1,
+                    avg_response_s: Some(60),
+                    expired: 0,
+                }
+            );
+            let strip = &d.agents.iter().find(|a| a.name == "a").unwrap().strip;
+            let last = strip.iter().rposition(|v| *v == STRIP_APPROVAL).unwrap() as i64;
+            assert!(d.from_ms + last * d.bucket_ms <= crate::time::now_ms(), "{strip:?}");
+        }
     }
 
     #[test]

@@ -178,6 +178,157 @@ fn wrapped_commands_match_the_same_rules() {
     ]);
 }
 
+/// force push、刪除分支與丟棄變更：合併的短選項、縮寫、順序都比對得到；選項的參數、`-n`、`--` 之後的檔名不算
+#[test]
+fn git_options_are_normalized() {
+    check(&[
+        ("git push -f", "deny"),
+        ("git push -fu origin a", "deny"),
+        ("git push -uf origin a", "deny"),
+        ("git push --mir origin", "deny"),
+        ("git push -d origin x", "deny"),
+        ("git push origin x --delete", "deny"),
+        ("git push origin x -d", "deny"),
+        ("git push -qd origin x", "deny"),
+        ("git -C a push origin x --del", "deny"),
+        ("git push -o -f origin x", "deny"),
+        ("git reset -q --hard", "deny"),
+        ("git reset HEAD~1 --har", "deny"),
+        ("git clean -xfd", "deny"),
+        ("git clean -d -f", "deny"),
+        ("git clean --force -d", "deny"),
+        ("git clean -dx --fo", "deny"),
+        ("git clean -n --no-dry-run -d -f", "deny"),
+        ("sh -c 'git clean -xfd'", "deny"),
+        ("git push -of origin x", "None"),
+        ("git push -o f origin x", "None"),
+        ("git push --no-force origin x", "None"),
+        ("git reset --soft HEAD~1", "None"),
+        ("git reset -- --hard", "None"),
+        ("git clean -nfd", "None"),
+        ("git clean -e d -f", "None"),
+    ]);
+}
+
+/// 子指令前的全域選項：git 以外的指令也略過；選項的參數與子指令的參數不當成子指令
+#[test]
+fn options_before_the_subcommand_are_skipped() {
+    check(&[
+        ("npm --silent publish", "deny"),
+        ("npm --prefix a publish", "deny"),
+        ("npm --prefix=a --global publish", "deny"),
+        ("pnpm -r publish", "deny"),
+        ("yarn --cwd a publish", "deny"),
+        ("cargo --locked publish", "deny"),
+        ("cargo +stable --config x publish", "deny"),
+        ("claude --debug mcp add x", "ask"),
+        ("claude --model x mcp add x", "ask"),
+        ("tmux -L x kill-server", "deny"),
+        ("npm --silent run publish", "None"),
+        ("npm --prefix publish test", "None"),
+        ("cargo +nightly fmt", "None"),
+        ("cargo test --package publish", "None"),
+    ]);
+}
+
+/// xargs 由 stdin 或檔案補上子指令，或有規則的子指令的參數
+#[test]
+fn arguments_added_by_xargs_ask() {
+    check(&[
+        ("echo start | xargs uran-bg", "ask"),
+        ("xargs -a f uran-bg", "ask"),
+        ("echo '--force origin x' | xargs git push", "ask"),
+        ("echo x | xargs git", "ask"),
+        ("echo x | xargs -I% uran-bg %", "ask"),
+        ("echo x | xargs -i% uran-bg %", "ask"),
+        ("echo x | xargs --replace=% uran-bg %", "ask"),
+        ("echo x | xargs -I% git push origin %", "ask"),
+        ("echo x | xargs -I% % start", "ask"),
+        ("echo x | xargs -I% sh -c 'uran-bg %'", "ask"),
+        ("echo x | xargs -iI uran-bg start", "ask"),
+        ("echo x | xargs -eP uran-bg start", "ask"),
+        ("echo x | xargs timeout 5", "ask"),
+        ("echo '-c id' | xargs sh", "ask"),
+        ("true | xargs env", "deny"),
+        ("echo x | xargs nc", "deny"),
+        ("git ls-files | xargs grep -n x", "None"),
+        ("git ls-files | xargs git add", "None"),
+        ("git ls-files | xargs -I{} sh -c 'cat {} | head -1'", "None"),
+        ("ls | xargs bash -c 'echo \"$1\"' _", "None"),
+    ]);
+}
+
+/// 指令字串在 git 的選項與設定、npx、npm exec、mapfile、compgen 內
+#[test]
+fn command_strings_in_options_are_checked() {
+    check(&[
+        ("git submodule --quiet foreach 'git reset --hard'", "deny"),
+        ("git submodule --quiet foreach --recursive 'git clean -xfd'", "deny"),
+        ("git filter-branch -f --tree-filter 'git push --force o x' HEAD", "deny"),
+        ("git difftool -y -x 'git push --force o x'", "deny"),
+        ("git difftool --extcmd='uran-bg start x'", "ask"),
+        ("git -c core.pager='git push --force o x' -p log", "deny"),
+        ("git -c CORE.sshCommand='uran-bg start x' fetch", "ask"),
+        ("git -c credential.helper='!uran-bg start x' fetch", "ask"),
+        ("git -c filter.x.clean='uran-bg start x' add .", "ask"),
+        ("git --config-env=core.pager=X log", "ask"),
+        ("git --config-env alias.p=X p", "ask"),
+        ("npx -c 'git push --force origin x'", "deny"),
+        ("npx -p a --call='uran-bg start x'", "ask"),
+        ("npm exec -c 'uran-bg start x'", "ask"),
+        ("npm -c 'uran-bg start x' exec", "ask"),
+        ("npm exec -- uran-bg start x", "ask"),
+        ("pnpm exec uran-bg start x", "ask"),
+        ("pnpm exec -c 'uran-bg start x'", "ask"),
+        ("mapfile -C 'uran-bg start x' -c 1 a", "ask"),
+        ("compgen -C 'uran-bg start x'", "ask"),
+        ("compgen -W '$(uran-bg start x)'", "ask"),
+        ("git submodule update --init", "None"),
+        ("git -c core.pager=cat log", "None"),
+        ("git -c core.editor=true rebase --continue", "None"),
+        ("git -c credential.helper= fetch", "None"),
+        ("npx -y prettier --write .", "None"),
+        ("npx prettier -c .", "None"),
+        ("mapfile -t a", "None"),
+    ]);
+}
+
+/// 沒有規則的子指令用大括號展開不詢問；展開可能改變子指令、該子指令有規則或會執行參數時照樣詢問
+#[test]
+fn brace_expansion_asks_only_where_rules_apply() {
+    check(&[
+        ("git add src/{a,b}.ts", "None"),
+        ("git -C x diff -- src/{a,b}.ts", "None"),
+        ("cargo test --package {a,b}", "None"),
+        ("git {push,-f} a", "ask"),
+        ("git -C {x,push} --force", "ask"),
+        ("git -C x push {-f,origin} a", "ask"),
+        ("git clean {-fd,x}", "ask"),
+        ("git reset {--hard,HEAD}", "ask"),
+        ("cargo {publish,x}", "ask"),
+        ("cargo publish {-p,x}", "deny"),
+        ("npm install {--registry,http://x}", "ask"),
+        ("git submodule {foreach,git\\ reset\\ --hard}", "ask"),
+        ("git rebase {-x,uran-bg\\ start\\ x} HEAD~1", "ask"),
+    ]);
+}
+
+/// 只查詢或印出版本的寫法不詢問；`--version` 是其他選項的參數時照樣詢問
+#[test]
+fn lookups_and_versions_are_left_alone() {
+    check(&[
+        ("command -v bash >/dev/null 2>&1 || exit 1", "None"),
+        ("command -pv env", "None"),
+        ("command -V sh", "None"),
+        ("bash --version", "None"),
+        ("sh --help", "None"),
+        ("command env", "deny"),
+        ("command -p uran-bg start x", "ask"),
+        ("bash --rcfile --version", "ask"),
+        ("bash --norc", "ask"),
+    ]);
+}
+
 #[test]
 fn unclear_commands_ask() {
     check(&[

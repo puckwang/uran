@@ -4,10 +4,12 @@
 //! - `state_json` 是 oberon `web_watch` 的一列 (`updated_at`、留言數、HEAD、pipeline、狀態)；新動態由 [`news`] 比較前後兩次
 //! - 每個 WebUI 使用者各自一份；追蹤上限 [`MAX_WATCH`]，開啟紀錄保存 [`SEEN_KEEP_DAYS`] 天、全部合計 [`MAX_SEEN`] 筆
 
+use std::collections::HashMap;
+
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
-use super::Store;
+use super::{ITEM_TASK, Store};
 use crate::error::{Error, Result};
 use crate::time;
 
@@ -19,6 +21,10 @@ pub const SEEN_KEEP_DAYS: i64 = 30;
 pub const MAX_SEEN: usize = 2000;
 /// 同一個項目在這段時間內只記一次開啟
 pub const SEEN_DEDUP_MS: i64 = 10_000;
+
+/// 任務的項目 (`類型:專案:iid`)
+const ITEM_KEY: &str =
+    "json_extract(ext, '$.kind') || ':' || json_extract(ext, '$.project_id') || ':' || json_extract(ext, '$.iid')";
 
 /// MR 或 Issue
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -344,11 +350,11 @@ impl Store {
         Ok(out)
     }
 
-    /// 這個 MR／Issue 的 GitLab 任務，新的在前 (最多 50 個)
+    /// 這個 MR／Issue 的任務，含以它為目標的 Thread，新的在前 (最多 50 個)
     pub fn item_tasks(&self, item: &Item) -> Result<Vec<super::Task>> {
         self.query(
             &format!(
-                "SELECT {} FROM tasks WHERE source = 'gitlab' AND json_extract(ext, '$.kind') = ?1
+                "SELECT {} FROM tasks WHERE ({ITEM_TASK} OR source = 'thread') AND json_extract(ext, '$.kind') = ?1
                  AND json_extract(ext, '$.project_id') = ?2 AND json_extract(ext, '$.iid') = ?3 ORDER BY id DESC LIMIT 50",
                 Self::COLUMNS
             ),
@@ -356,24 +362,32 @@ impl Store {
         )
     }
 
-    /// 各項目最新的 GitLab 任務 (沒有的不在結果中)
-    pub fn latest_item_tasks(&self, items: &[Item]) -> Result<std::collections::HashMap<Item, super::Task>> {
-        let mut out = std::collections::HashMap::new();
-        for it in items {
-            let sql = format!(
-                "SELECT {} FROM tasks WHERE source = 'gitlab' AND json_extract(ext, '$.kind') = ?1
-                 AND json_extract(ext, '$.project_id') = ?2 AND json_extract(ext, '$.iid') = ?3 ORDER BY id DESC LIMIT 1",
-                Self::COLUMNS
-            );
-            if let Some(t) = self
-                .query(&sql, &[&it.kind, &i(it.project_id), &i(it.iid)])?
-                .into_iter()
-                .next()
-            {
-                out.insert(it.clone(), t);
-            }
-        }
-        Ok(out)
+    /// 各項目最新的任務 (沒有的不在結果中)：和 [`Store::open_external`] 相同，Thread 的不算 (它不佔用這個項目)。
+    /// 只掃一次 `tasks`
+    pub fn latest_item_tasks(&self, items: &[Item]) -> Result<HashMap<Item, super::Task>> {
+        let keys: Vec<String> = items
+            .iter()
+            .map(|it| format!("{}:{}:{}", it.kind, it.project_id, it.iid))
+            .collect();
+        let sql = format!(
+            "SELECT {} FROM tasks WHERE id IN (
+                 SELECT MAX(id) FROM tasks
+                 WHERE {ITEM_TASK} AND {ITEM_KEY} IN (SELECT value FROM json_each(?1)) GROUP BY {ITEM_KEY})",
+            Self::COLUMNS
+        );
+        Ok(self
+            .query(&sql, &[&serde_json::Value::from(keys).to_string()])?
+            .into_iter()
+            .filter_map(|t| {
+                let e = t.ext.as_ref()?;
+                let item = Item {
+                    kind: e.kind.clone(),
+                    project_id: e.project_id,
+                    iid: e.iid,
+                };
+                Some((item, t))
+            })
+            .collect())
     }
 
     /// 這些任務等待中的核准
@@ -555,6 +569,68 @@ mod tests {
             )
             .unwrap();
         assert_eq!(kept, 1, "最新的保留");
+    }
+
+    /// GitLab 觸發的、使用者指定而已確認的都算；還沒確認的不算；Thread 只列在項目的任務清單
+    #[test]
+    fn item_tasks_include_tasks_assigned_by_the_user() {
+        let (_d, s) = store();
+        let ext = |iid: u64, author: &str| crate::tasks::External {
+            kind: "mr".into(),
+            project_id: 7,
+            iid,
+            note_id: None,
+            author: author.into(),
+            web_url: format!("https://gitlab.example.com/g/p/-/merge_requests/{iid}"),
+            path: "g/p".into(),
+            creator: String::new(),
+        };
+        let ids = |iid: u64| -> Vec<i64> { s.item_tasks(&mr(iid)).unwrap().iter().map(|t| t.id).collect() };
+        let latest = || {
+            let mut l: Vec<(u64, i64)> = s
+                .latest_item_tasks(&[mr(1), mr(2), mr(3), mr(4)])
+                .unwrap()
+                .iter()
+                .map(|(it, t)| (it.iid, t.id))
+                .collect();
+            l.sort_unstable();
+            l
+        };
+        let gitlab = s
+            .add_external("t", "", "gitlab", "k1", &ext(1, "alice"), false)
+            .unwrap()
+            .0;
+        s.claim(gitlab, "main").unwrap();
+        s.complete(gitlab, "main", crate::tasks::Status::Done, "").unwrap();
+        // 使用者指定：確認前不列，確認後列出且是最新的
+        let user = s.add_item_request("mr", "7", 1, Some("main"), "").unwrap();
+        let other = s.add_item_request("mr", "7", 2, None, "").unwrap();
+        assert_eq!((ids(1), latest()), (vec![gitlab], vec![(1, gitlab)]));
+        s.resolve_item_request(user, &ext(1, ""), "t", false).unwrap();
+        s.resolve_item_request(other, &ext(2, ""), "t", false).unwrap();
+        assert_eq!(ids(1), [user, gitlab]);
+        assert_eq!(latest(), [(1, user), (2, other)]);
+        // 以 MR 為目標的 Thread：只在項目的任務清單
+        s.conn_for_tests()
+            .execute(
+                "INSERT INTO tasks (title, body, source, status, claimed_by, created_ms, updated_ms, ext)
+                 VALUES ('t', '', 'thread', 'claimed', 'main', 1, 1, ?1)",
+                [serde_json::to_string(&ext(3, "main")).unwrap()],
+            )
+            .unwrap();
+        assert_eq!(ids(3).len(), 1);
+        assert_eq!(latest(), [(1, user), (2, other)]);
+        // 類型、專案不同的不算
+        let issue = Item {
+            kind: "issue".into(),
+            ..mr(1)
+        };
+        let elsewhere = Item {
+            project_id: 71,
+            ..mr(1)
+        };
+        assert!(s.latest_item_tasks(&[issue, elsewhere]).unwrap().is_empty());
+        assert!(s.latest_item_tasks(&[]).unwrap().is_empty());
     }
 
     #[test]

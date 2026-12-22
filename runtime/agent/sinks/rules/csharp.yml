@@ -1,16 +1,17 @@
 # C#。id 的第一段是 uran-sinks 的類別。
-# 呼叫以 kind 加上 callee 文字的 regex 比對 (見 tsx.yml)：(^|\??\.)名稱$ 符合 a.F、a?.F、F
+# 呼叫以 kind 加上 callee 文字的 regex 比對 (見 tsx.yml)：(^|\??\.)名稱$ 符合 a.F、a?.F、F。
+# `T x = new()` (implicit_object_creation_expression) 以外層宣告的型別 (欄位、變數、屬性、=> 的回傳型別) 判斷
 id: eval-csharp
 language: CSharp
 rule:
   any:
     - kind: invocation_expression
-      has: { field: function, regex: '(^|[.:])CSharpScript\??\.(EvaluateAsync|RunAsync|Create)$|(^|[.:])Assembly\??\.(Load|LoadFrom|LoadFile|UnsafeLoadFrom)$|(^|[.:])Activator\??\.CreateInstance$' }
+      has: { field: function, regex: '(^|[.:])CSharpScript\??\.(EvaluateAsync|RunAsync|Create)(<.*>)?$|(^|[.:])Assembly\??\.(Load|LoadFrom|LoadFile|UnsafeLoadFrom)$|(^|[.:])Activator\??\.CreateInstance$' }
     # 以變數取得型別 (unsafe reflection)
     - kind: invocation_expression
       all:
         - has: { field: function, regex: '(^|[.:])Type\??\.GetType$' }
-        - has: { field: arguments, has: { kind: argument, nthChild: 1, not: { has: { kind: string_literal } } } }
+        - has: { field: arguments, has: { kind: argument, nthChild: 1, not: { has: { any: [{ kind: string_literal }, { kind: verbatim_string_literal }, { kind: raw_string_literal }] } } } }
 ---
 # 載入原生程式庫：P/Invoke 與 NativeLibrary
 id: eval-csharp-native
@@ -29,14 +30,18 @@ rule:
     - kind: invocation_expression
       has: { field: function, regex: '(^|\??\.)Process\??\.Start$' }
     - kind: object_creation_expression
-      has: { field: type, regex: '(^|[.:])ProcessStartInfo$' }
+      has: { field: type, regex: &new '(^|[.:])ProcessStartInfo\??$' }
+    - kind: implicit_object_creation_expression
+      inside: { stopBy: { any: [{ kind: argument_list }, { kind: initializer_expression }, { kind: block }] }, any: [{ has: { field: type, regex: *new } }, { has: { field: returns, regex: *new } }] }
 ---
 id: http-csharp
 language: CSharp
 rule:
   any:
     - kind: object_creation_expression
-      has: { field: type, regex: '(^|[.:])(HttpClient|WebClient)$' }
+      has: { field: type, regex: &new '(^|[.:])(HttpClient|WebClient)\??$' }
+    - kind: implicit_object_creation_expression
+      inside: { stopBy: { any: [{ kind: argument_list }, { kind: initializer_expression }, { kind: block }] }, any: [{ has: { field: type, regex: *new } }, { has: { field: returns, regex: *new } }] }
     - kind: invocation_expression
       has: { field: function, regex: '(^|[.:])(Http)?WebRequest\??\.Create$|\??\.CreateClient$' }
 ---
@@ -46,7 +51,9 @@ language: CSharp
 rule:
   any:
     - kind: object_creation_expression
-      has: { field: type, regex: '(^|[.:])(TcpClient|UdpClient|Socket|ClientWebSocket|SmtpClient|SslStream)$' }
+      has: { field: type, regex: &new '(^|[.:])(TcpClient|UdpClient|Socket|ClientWebSocket|SmtpClient|SslStream)\??$' }
+    - kind: implicit_object_creation_expression
+      inside: { stopBy: { any: [{ kind: argument_list }, { kind: initializer_expression }, { kind: block }] }, any: [{ has: { field: type, regex: *new } }, { has: { field: returns, regex: *new } }] }
     - kind: invocation_expression
       has: { field: function, regex: '(^|[.:])Dns\??\.(GetHostAddresses|GetHostAddressesAsync|GetHostEntry|GetHostEntryAsync|Resolve|BeginGetHostAddresses)$' }
 ---
@@ -58,14 +65,18 @@ rule:
     - kind: invocation_expression
       has: { field: function, regex: '(^|\.)File\??\.(Read|Open|Write|Append|Create|Delete|Copy|Move|Replace)\w*$|(^|\.)Directory\??\.(Delete|Move)$|(^|\??\.)(ExtractToDirectory|ExtractToFile|PhysicalFile)$' }
     - kind: object_creation_expression
-      has: { field: type, regex: '(^|[.:])(FileStream|StreamReader|StreamWriter|PhysicalFileResult)$' }
+      has: { field: type, regex: &new '(^|[.:])(FileStream|StreamReader|StreamWriter|PhysicalFileResult)\??$' }
+    - kind: implicit_object_creation_expression
+      inside: { stopBy: { any: [{ kind: argument_list }, { kind: initializer_expression }, { kind: block }] }, any: [{ has: { field: type, regex: *new } }, { has: { field: returns, regex: *new } }] }
 ---
 id: deserialize-csharp
 language: CSharp
 rule:
   any:
     - kind: object_creation_expression
-      has: { field: type, regex: '(^|[.:])(BinaryFormatter|SoapFormatter|NetDataContractSerializer|LosFormatter|ObjectStateFormatter|SimpleTypeResolver)$' }
+      has: { field: type, regex: &new '(^|[.:])(BinaryFormatter|SoapFormatter|NetDataContractSerializer|LosFormatter|ObjectStateFormatter|SimpleTypeResolver)\??$' }
+    - kind: implicit_object_creation_expression
+      inside: { stopBy: { any: [{ kind: argument_list }, { kind: initializer_expression }, { kind: block }] }, any: [{ has: { field: type, regex: *new } }, { has: { field: returns, regex: *new } }] }
     - kind: member_access_expression
       regex: '(^|[.:])TypeNameHandling\.(All|Auto|Objects|Arrays)$'
 ---
@@ -75,14 +86,18 @@ language: CSharp
 rule:
   any:
     - kind: invocation_expression
-      has: { field: function, regex: '\??\.(FromSqlRaw|ExecuteSqlRaw|ExecuteSqlRawAsync|SqlQueryRaw)$' }
+      has: { field: function, regex: '\??\.(FromSqlRaw|ExecuteSqlRaw|ExecuteSqlRawAsync|SqlQueryRaw)(<.*>)?$' }
     - kind: invocation_expression
       all:
         - has: { field: function, regex: '\??\.(SqlQuery|Query|QueryAsync|QueryFirst|QueryFirstAsync|QueryFirstOrDefault|QueryFirstOrDefaultAsync|QuerySingle|QuerySingleAsync|QuerySingleOrDefault|QuerySingleOrDefaultAsync|QueryMultiple|QueryMultipleAsync|Execute|ExecuteAsync|ExecuteScalar|ExecuteScalarAsync|ExecuteReader|ExecuteReaderAsync)(<.*>)?$' }
         - has: { field: arguments, has: { kind: argument, nthChild: 1, has: { any: [{ kind: interpolated_string_expression }, { kind: binary_expression }] } } }
     - kind: object_creation_expression
       all:
-        - has: { field: type, regex: '(^|[.:])(Sql|Npgsql|MySql|Sqlite|Oracle|OleDb|Odbc)Command$' }
+        - has: { field: type, regex: &new '(^|[.:])(Sql|Npgsql|MySql|Sqlite|Oracle|OleDb|Odbc)Command\??$' }
+        - has: { kind: argument_list, has: { kind: argument, nthChild: 1, has: { any: [{ kind: interpolated_string_expression }, { kind: binary_expression }] } } }
+    - kind: implicit_object_creation_expression
+      all:
+        - inside: { stopBy: { any: [{ kind: argument_list }, { kind: initializer_expression }, { kind: block }] }, any: [{ has: { field: type, regex: *new } }, { has: { field: returns, regex: *new } }] }
         - has: { kind: argument_list, has: { kind: argument, nthChild: 1, has: { any: [{ kind: interpolated_string_expression }, { kind: binary_expression }] } } }
     - kind: assignment_expression
       all:
@@ -97,7 +112,9 @@ rule:
     - kind: invocation_expression
       has: { field: function, regex: '(^|\.)Html\??\.Raw$|(^|\.)Response\??\.Write$' }
     - kind: object_creation_expression
-      has: { field: type, regex: '(^|[.:])(HtmlString|MarkupString)$' }
+      has: { field: type, regex: &new '(^|[.:])(HtmlString|MarkupString)\??$' }
+    - kind: implicit_object_creation_expression
+      inside: { stopBy: { any: [{ kind: argument_list }, { kind: initializer_expression }, { kind: block }] }, any: [{ has: { field: type, regex: *new } }, { has: { field: returns, regex: *new } }] }
     - kind: cast_expression
       has: { field: type, regex: '(^|[.:])MarkupString$' }
     - kind: invocation_expression
@@ -113,7 +130,9 @@ rule:
     - kind: invocation_expression
       has: { field: function, regex: '(^|\??\.)(Redirect|RedirectPermanent|RedirectPreserveMethod|RedirectPermanentPreserveMethod)$' }
     - kind: object_creation_expression
-      has: { field: type, regex: '(^|[.:])RedirectResult$' }
+      has: { field: type, regex: &new '(^|[.:])RedirectResult\??$' }
+    - kind: implicit_object_creation_expression
+      inside: { stopBy: { any: [{ kind: argument_list }, { kind: initializer_expression }, { kind: block }] }, any: [{ has: { field: type, regex: *new } }, { has: { field: returns, regex: *new } }] }
 ---
 # XXE、XSLT 的 script、XPath 以組出來的字串查詢
 id: xml-csharp
@@ -123,12 +142,18 @@ rule:
     - kind: member_access_expression
       regex: '(^|[.:])DtdProcessing\.Parse$'
     - kind: object_creation_expression
-      has: { field: type, regex: '(^|[.:])XmlUrlResolver$' }
+      has: { field: type, regex: &new1 '(^|[.:])XmlUrlResolver\??$' }
+    - kind: implicit_object_creation_expression
+      inside: { stopBy: { any: [{ kind: argument_list }, { kind: initializer_expression }, { kind: block }] }, any: [{ has: { field: type, regex: *new1 } }, { has: { field: returns, regex: *new1 } }] }
     - kind: member_access_expression
       regex: '(^|[.:])XsltSettings\.TrustedXslt$'
     - kind: object_creation_expression
       all:
-        - has: { field: type, regex: '(^|[.:])XsltSettings$' }
+        - has: { field: type, regex: &new2 '(^|[.:])XsltSettings\??$' }
+        - has: { kind: argument_list, has: { kind: argument, regex: '^true$' } }
+    - kind: implicit_object_creation_expression
+      all:
+        - inside: { stopBy: { any: [{ kind: argument_list }, { kind: initializer_expression }, { kind: block }] }, any: [{ has: { field: type, regex: *new2 } }, { has: { field: returns, regex: *new2 } }] }
         - has: { kind: argument_list, has: { kind: argument, regex: '^true$' } }
     - kind: assignment_expression
       all:
@@ -149,7 +174,9 @@ language: CSharp
 rule:
   any:
     - kind: object_creation_expression
-      has: { field: type, regex: '(^|[.:])DirectorySearcher$' }
+      has: { field: type, regex: &new '(^|[.:])DirectorySearcher\??$' }
+    - kind: implicit_object_creation_expression
+      inside: { stopBy: { any: [{ kind: argument_list }, { kind: initializer_expression }, { kind: block }] }, any: [{ has: { field: type, regex: *new } }, { has: { field: returns, regex: *new } }] }
     - kind: assignment_expression
       all:
         - has: { field: left, regex: '(^|\.)Filter$' }
@@ -162,12 +189,16 @@ rule:
   any:
     - kind: object_creation_expression
       all:
-        - has: { field: type, regex: '(^|[.:])Regex$' }
-        - has: { kind: argument_list, has: { kind: argument, nthChild: 1, not: { has: { kind: string_literal } } } }
+        - has: { field: type, regex: &new '(^|[.:])Regex\??$' }
+        - has: { kind: argument_list, has: { kind: argument, nthChild: 1, not: { has: { any: [{ kind: string_literal }, { kind: verbatim_string_literal }, { kind: raw_string_literal }] } } } }
+    - kind: implicit_object_creation_expression
+      all:
+        - inside: { stopBy: { any: [{ kind: argument_list }, { kind: initializer_expression }, { kind: block }] }, any: [{ has: { field: type, regex: *new } }, { has: { field: returns, regex: *new } }] }
+        - has: { kind: argument_list, has: { kind: argument, nthChild: 1, not: { has: { any: [{ kind: string_literal }, { kind: verbatim_string_literal }, { kind: raw_string_literal }] } } } }
     - kind: invocation_expression
       all:
         - has: { field: function, regex: '(^|[.:])Regex\??\.(IsMatch|Match|Matches|Replace|Split|Count|EnumerateMatches)$' }
-        - has: { field: arguments, has: { kind: argument, nthChild: 2, not: { has: { kind: string_literal } } } }
+        - has: { field: arguments, has: { kind: argument, nthChild: 2, not: { has: { any: [{ kind: string_literal }, { kind: verbatim_string_literal }, { kind: raw_string_literal }] } } } }
 ---
 # 弱的雜湊與加密演算法、不安全的亂數
 id: crypto-csharp
@@ -177,7 +208,9 @@ rule:
     - kind: invocation_expression
       has: { field: function, regex: '(^|[.:])(MD5|SHA1|DES|TripleDES|RC2)\??\.Create$' }
     - kind: object_creation_expression
-      has: { field: type, regex: '(^|[.:])(MD5CryptoServiceProvider|SHA1CryptoServiceProvider|SHA1Managed|HMACMD5|HMACSHA1|DESCryptoServiceProvider|TripleDESCryptoServiceProvider|RC2CryptoServiceProvider|Random)$' }
+      has: { field: type, regex: &new '(^|[.:])(MD5CryptoServiceProvider|SHA1CryptoServiceProvider|SHA1Managed|HMACMD5|HMACSHA1|DESCryptoServiceProvider|TripleDESCryptoServiceProvider|RC2CryptoServiceProvider|Random)\??$' }
+    - kind: implicit_object_creation_expression
+      inside: { stopBy: { any: [{ kind: argument_list }, { kind: initializer_expression }, { kind: block }] }, any: [{ has: { field: type, regex: *new } }, { has: { field: returns, regex: *new } }] }
     - kind: member_access_expression
       regex: '(^|[.:])(CipherMode\.ECB|HashAlgorithmName\.(MD5|SHA1))$'
 ---

@@ -360,6 +360,144 @@ fn bypass_forms_are_matched() {
     );
 }
 
+/// `uran-sinks` 列出的 `[類別] 行號` (單一檔案，不含片段)
+fn hits(name: &str, code: &str) -> Option<Vec<String>> {
+    let t = tempfile::tempdir().unwrap();
+    fs::write(t.path().join(name), code).unwrap();
+    let out = stdout(&sinks(t.path(), &[])?);
+    Some(
+        out.lines()
+            .skip(1)
+            .map(|l| {
+                let (cat, rest) = l.split_once(' ').unwrap();
+                let line = rest.strip_prefix(name).unwrap().split("  ").next().unwrap();
+                format!("{cat}{line}")
+            })
+            .collect(),
+    )
+}
+
+/// C#：泛型呼叫與 `T x = new()` 照常列出；verbatim、raw 字串是常值
+#[test]
+fn csharp_generics_target_typed_new_and_literals() {
+    let code = r#"class A {
+HttpClient f = new();
+HttpClient? P { get; } = new() { Timeout = t };
+HttpClient G() => new();
+void M() {
+await CSharpScript.EvaluateAsync<int>(code);
+db.Database.SqlQueryRaw<Row>(sql);
+ProcessStartInfo p = new("x");
+SqlCommand cmd = new($"SELECT {x}", conn);
+System.Runtime.BinaryFormatter b = new();
+Regex r = new(pattern);
+new Regex(@"^\d+$" + x);
+SqlCommand ok = new("SELECT @id", conn);
+Regex ok2 = new(@"^\d+$");
+new Regex(@"^\d+$");
+new Regex("""a"b""");
+Regex.IsMatch(s, @"\d");
+Type.GetType(@"A.B");
+Foo ok3 = new() { Bar = new() };
+Use(new("x"));
+}
+}
+"#;
+    let Some(got) = hits("a.cs", code) else { return };
+    assert_eq!(
+        got,
+        [
+            "[http]:2",
+            "[http]:3",
+            "[http]:4",
+            "[eval]:6",
+            "[sql]:7",
+            "[process]:8",
+            "[sql]:9",
+            "[deserialize]:10",
+            "[regex]:11",
+            "[regex]:12",
+        ]
+    );
+}
+
+/// Python：import 的別名與敏感名稱、SQLAlchemy 的 text()、config、crypto、xss；安全的寫法不列出
+#[test]
+fn python_imports_text_and_new_categories() {
+    let code = r#"import subprocess as sp, re
+import os as o
+from os import path, system
+from os import *
+from pickle import loads as l
+from yaml import load
+import yaml as y
+from requests import get
+import urllib.request as r
+session.execute(text(f"SELECT {x}"))
+session.execute(sa.text("SELECT " + x), {"a": 1})
+requests_get(u, verify=False)
+s.verify = False
+ssl._create_unverified_context()
+hashlib.md5(p)
+hashlib.new('SHA1')
+from hashlib import sha256, md5
+mark_safe(x)
+import os, yaml, requests
+from os import path
+from yaml import safe_load
+from requests import exceptions
+from hashlib import sha256
+session.execute(text("SELECT :x"), {"x": x})
+f(verify=True)
+hashlib.new("sha256")
+"#;
+    let Some(got) = hits("a.py", code) else { return };
+    assert_eq!(
+        got,
+        [
+            "[process]:1",
+            "[process]:2",
+            "[process]:3",
+            "[process]:4",
+            "[deserialize]:5",
+            "[deserialize]:6",
+            "[deserialize]:7",
+            "[http]:8",
+            "[http]:9",
+            "[sql]:10",
+            "[sql]:11",
+            "[config]:12",
+            "[config]:13",
+            "[config]:14",
+            "[crypto]:15",
+            "[crypto]:16",
+            "[crypto]:17",
+            "[xss]:18",
+        ]
+    );
+}
+
+/// 把檔案塞到超過 ast-grep 的上限 (3 MB 且 20 萬行) 不能讓 sink 無聲消失：沒掃到的檔案列出；--diff 時只列有變更的
+#[test]
+fn files_too_large_to_scan_are_reported() {
+    let t = repo(&[]);
+    fs::write(
+        t.path().join("big.py"),
+        format!("eval(x)\n{}", "# padding padding\n".repeat(210_000)),
+    )
+    .unwrap();
+    fs::write(t.path().join("a.py"), "eval(x)\n").unwrap();
+    let skipped = "uran-sinks: not scanned (skipped by ast-grep, e.g. too large): big.py\n";
+    let expected = format!("uran-sinks: eval 1\n[eval] a.py:1  eval(x)\n{skipped}");
+    let args = ["--category", "eval", "--diff", "HEAD"];
+    let Some(o) = sinks(t.path(), &args[..2]) else { return };
+    assert_eq!(stdout(&o), expected);
+    assert_eq!(stdout(&sinks(t.path(), &args).unwrap()), expected);
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-q", "-m", "x"]);
+    assert_eq!(stdout(&sinks(t.path(), &args).unwrap()), "uran-sinks: eval 0\n");
+}
+
 /// JavaScript 的副檔名也用同一份規則
 #[test]
 fn javascript_extensions_use_the_same_rules() {

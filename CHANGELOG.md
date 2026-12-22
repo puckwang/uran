@@ -8,6 +8,7 @@
 ## [Unreleased]
 
 ### Added
+- `uran-sinks`：Python 的 `config`、`crypto`、`xss` 類別 (例如 `verify=False`、`hashlib.md5`、`mark_safe`)
 - WebUI 的 GitLab 卡片與詳細可用 ☆ 追蹤；Pipelines 分頁可重新整理
 
 ### Changed
@@ -36,8 +37,14 @@
 - WebUI Agent 頁存完 CLAUDE.md 或 Tool 權限後馬上接著編輯，不再誤報檔案被改過，下一次存檔也不再被拒絕
 - Bash 規則的指令解析：`bash << EOF` (`<<` 後有空白)、`git -C <目錄> push --force` 等帶全域選項的 git、`coproc`、`function`、`trap`、`find` 的第二個 `-exec` 不再繞過 deny、ask 規則；註解與單引號內的文字不再造成不必要的詢問
 - Bash 規則的指令解析改依 bash 的語法：heredoc 的結束標記、`$((1<<2))`、`$'a\''`、`script`／`taskset` 等包裝指令、由 stdin 讀指令的 `source` 不再繞過 deny、ask 規則；加引號的 heredoc 內文、commit 訊息的 `1)`、跳脫的反引號與算術不再造成不必要的拒絕或詢問
+- Bash 規則的指令解析：`git push -fu`、`git push origin x --delete`、`git clean -xfd`、`git reset -q --hard`、`npm --silent publish`、`cargo +stable publish`，`xargs` 補上的參數，以及 `git submodule --quiet foreach`、`git difftool -x`、`git -c core.pager=…`、`npx -c` 內的指令不再繞過 deny、ask 規則
+- Bash 規則的指令解析：`command -v bash`、`bash --version` 與 `git add src/{a,b}.ts` 這類沒有規則的子指令不再詢問或拒絕
+- 主機稽核：daemon 與 CLI 同時寫入時，兩筆不再接在同一行而無法解析
+- WebUI 總覽：任務取消或 Agent 刪除而撤銷的核准，不再一直標「等待核准」、也不算逾期；核准後沒用到的仍算已處理
+- WebUI GitLab 頁：由 WebUI 或 `uran task add --mr`、`--issue` 指派的任務也顯示在清單、追蹤與 uran 分頁，進行中時不能重複勾選；任務很多時清單載入較快
 - `uran-sinks`：MR 內的 `.gitattributes`、`.ignore`、`ast-grep-ignore` 註解、不是 UTF-8 的檔案不再讓結果漏列；`--diff` 改和分歧點比，不再列出基準分支上別人的變更；路徑含 `..` 時不再一律回報 0
 - `uran-sinks --diff`：新增的 `++ i;` 不再讓同檔後面的變更漏列；檔名含空白的已追蹤檔案、變更檔案很多時不再失敗
+- `uran-sinks`：C# 的泛型呼叫 (`SqlQueryRaw<T>`) 與 `HttpClient c = new()`、Python 的 import 別名與 `execute(text(f"…"))` 不再漏列；C# 的 `@"…"` 不再當成非固定字串；太大而沒掃描的檔案會列出
 - 多個 Environment 同時啟動，或 agent home 留有殘留的 `.gitconfig.lock` 時，容器不再啟動失敗
 - `uran-bg stop`：啟動的程式先結束、子程序還在時照樣結束整個 process group，不再留下佔用 port 又停不掉的程式
 - `uran claude add`、`uran agent --edit-claude`：skill、command 內文會執行的 `` !`指令` ``，與 `settings.json` 的 `autoMode`、`subagentStatusLine`、`gcpAuthRefresh` 列為會執行程式或放寬權限的變更
