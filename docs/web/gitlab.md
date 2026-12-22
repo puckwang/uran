@@ -216,7 +216,7 @@ sequenceDiagram
 | `project` | 範圍內的專案 id |
 | `iid`、`note_id`、`pipeline_id`、`milestone_id` | 1 到 2^53−1 |
 | `body`、`description` | 1 到 64 KiB (`description` 可為空)，NFC，可換行與 tab，無其他看不見的字元 |
-| `title` | 同[任務標題](validation.md) |
+| `title` | 同[任務標題](validation.md)，但上限為 255 個字元 (同 GitLab) |
 | `sha` | 40 位小寫 hex |
 | `discussion_id` | 1 到 64 個 hex 字元 |
 | `branch` | 同 agent 的分支規則，要以 `gitlab.branch_prefix` 開頭 |

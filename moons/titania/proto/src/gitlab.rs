@@ -3,7 +3,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::agents::Document;
-use crate::text::{Invalid, TaskTitle, check_text};
+use crate::text::{GitLabTitle, Invalid, check_text};
 use crate::wire::Id;
 
 /// 描述、留言的上限 (bytes)
@@ -405,7 +405,7 @@ pub enum Action {
     },
     Edit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        title: Option<TaskTitle>,
+        title: Option<GitLabTitle>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<Body>,
         updated_at: GitLabTime,
@@ -441,7 +441,7 @@ pub enum Action {
     },
     CreateMr {
         branch: BranchName,
-        title: TaskTitle,
+        title: GitLabTitle,
     },
 }
 
@@ -716,6 +716,26 @@ mod tests {
             .is_err()
         );
         assert!(de::<GitLabUpdate>(&serde_json::json!({"kind":"mr","project":7,"iid":3,"action":"comment","body":"x".repeat(MAX_BODY + 1)}).to_string()).is_err());
+    }
+
+    /// 標題的上限同 GitLab：255 個字元 (不是任務標題的 200)；其他規則不變
+    #[test]
+    fn titles_allow_255_characters() {
+        let edit = |t: &str| {
+            let u = r#"{"kind":"mr","project":7,"iid":3,"action":"edit","updated_at":"2026-12-01T00:00:00Z","title":"#;
+            de::<GitLabUpdate>(&format!("{u}{}}}", serde_json::to_string(t).unwrap()))
+        };
+        let create = |t: &str| {
+            let u = r#"{"kind":"issue","project":7,"iid":3,"action":"create_mr","branch":"uran/x","title":"#;
+            de::<GitLabUpdate>(&format!("{u}{}}}", serde_json::to_string(t).unwrap()))
+        };
+        for n in [1, 200, 201, 255] {
+            edit(&"字".repeat(n)).unwrap();
+            create(&"字".repeat(n)).unwrap();
+        }
+        for bad in ["", "  ", &"a".repeat(256), "a\nb", "a\u{202e}b", "a\u{7}b", "e\u{301}"] {
+            assert!(edit(bad).is_err() && create(bad).is_err(), "{bad:?}");
+        }
     }
 
     /// 序列化後再解析得到同樣的值 (titania 轉給 core 的就是這個)
