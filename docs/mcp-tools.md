@@ -131,7 +131,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
 - `fetch_discussion`：觸發者沒有 @bot 的留言、信任的使用者的留言 (含 @bot 的，只當參考) 寫入 `DISCUSSION.md`
     - 可另把不可信的內容逐則標示，寫入 `CONTEXT-untrusted.md`
     - 開關：同上
-- `read_threads`：任務的討論串：是否 bot 開的、是否已解決
+- `read_threads`：任務的討論串：是否 bot 開的、是否已解決；機密 Issue 與 Issue 的 internal note 讀不到
     - 一頁放不下的 thread 只回前面的留言，標示略過的則數
     - 開關：同上
 - `mr_versions`：MR 的版本、兩次 push 之間的差異

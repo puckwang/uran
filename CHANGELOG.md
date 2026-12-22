@@ -52,8 +52,11 @@
 - WebUI 左側對話清單的「⋯」選單被下一列的文字蓋住；下方放不下時改為往上展開
 - WebUI 每次開對話都從頭讀取並顯示載入中：最近開過的 8 段對話留在記憶體，再開時立即顯示，只讀新的事件
 - GitLab：bot 的 To-Do 有 commit 留言的 @bot 或群組層級的項目時，輪詢整個失敗、不再收到任務
+- GitLab：MR、Issue 超過 500 個討論串時保留最新的；觸發的留言一定放進 `CONTEXT.md`，也能回在它的 thread
+- `read_threads` 拒絕任務建立後才改成機密的 Issue，並濾掉 Issue 的 internal note
 - 加入 GitLab 的 skill、plugin 時，讀取檔案遇到限流會重試
 - 測試報告缺少 classname 時 `read_reports` 失敗
+- `@bot.xxx` 這類別人的帳號不再被當成提到 bot
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除

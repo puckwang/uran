@@ -59,6 +59,8 @@ fn retry_after(mode: Retry, resp: &reqwest::Response) -> Option<Option<Duration>
 const PER_PAGE: usize = 100;
 /// 分頁上限：超過時只取前面的頁 (To-Do 會在處理後標為 done，下次輪詢再取)
 const MAX_PAGES: usize = 5;
+/// 找一個討論串 ([`GitLab::find_discussion`]) 最多讀的頁數
+const MAX_FIND_PAGES: usize = 100;
 /// 尚未交給 core 的 API 呼叫紀錄上限 (core 斷線時丟掉最舊的並計數)
 const MAX_PENDING_CALLS: usize = 2000;
 
@@ -390,6 +392,13 @@ pub struct Discussion {
     pub id: String,
     #[serde(default)]
     pub notes: Vec<Note>,
+}
+
+/// 讀到的討論串 (舊到新)；`complete` 為否時可能還有較舊的沒有讀到
+#[derive(Debug, Clone)]
+pub struct Discussions {
+    pub items: Vec<Discussion>,
+    pub complete: bool,
 }
 
 /// 程式碼行上的留言位置
@@ -1146,10 +1155,78 @@ impl GitLab {
         }
     }
 
-    /// 所有討論串 (含程式碼行上的討論)，舊到新。
-    pub async fn discussions(&self, kind: Kind, project: u64, iid: u64) -> Result<Vec<Discussion>, String> {
-        self.get_pages(&format!("/projects/{project}/{}/{iid}/discussions", kind.api()))
+    /// 一頁討論串與總頁數 (`X-Total-Pages`；GitLab 沒有給時為 `None`)
+    async fn discussions_page(
+        &self,
+        kind: Kind,
+        project: u64,
+        iid: u64,
+        page: usize,
+    ) -> Result<(Vec<Discussion>, Option<usize>), String> {
+        let path = format!(
+            "/projects/{project}/{}/{iid}/discussions?per_page={PER_PAGE}&page={page}",
+            kind.api()
+        );
+        let resp = self.request(&Method::GET, &path, None, Retry::Idempotent).await?;
+        let total = resp
+            .headers()
+            .get("x-total-pages")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok());
+        let bytes = resp
+            .bytes()
             .await
+            .map_err(|e| format!("GET {path}: {}", e.without_url()))?;
+        let items = serde_json::from_slice(&bytes).map_err(|e| format!("GET {path}: invalid JSON: {e}"))?;
+        Ok((items, total))
+    }
+
+    /// 討論串 (含程式碼行上的討論)，舊到新。這個 API 只能由舊到新分頁：超過 [`MAX_PAGES`] 頁時依總頁數
+    /// 改讀最後的幾頁 (保留最新的)
+    pub async fn discussions(&self, kind: Kind, project: u64, iid: u64) -> Result<Discussions, String> {
+        let (mut items, total) = self.discussions_page(kind, project, iid, 1).await?;
+        let mut more = more_pages(items.len());
+        let skipped = total.filter(|_| more).map_or(0, |t| t.saturating_sub(MAX_PAGES));
+        if skipped > 0 {
+            items.clear();
+        }
+        let mut page = 1 + skipped.max(1);
+        while more && page <= skipped + MAX_PAGES {
+            let (next, _) = self.discussions_page(kind, project, iid, page).await?;
+            more = more_pages(next.len());
+            items.extend(next);
+            page += 1;
+        }
+        let complete = skipped == 0 && listing_complete(items.len());
+        Ok(Discussions { items, complete })
+    }
+
+    /// 符合條件的討論串：先找第一頁，再由最新的一頁往前 (沒有總頁數時由舊到新)，最多 [`MAX_FIND_PAGES`] 頁
+    pub async fn find_discussion(
+        &self,
+        kind: Kind,
+        project: u64,
+        iid: u64,
+        want: impl Fn(&Discussion) -> bool,
+    ) -> Result<Option<Discussion>, String> {
+        let (items, total) = self.discussions_page(kind, project, iid, 1).await?;
+        let mut more = more_pages(items.len());
+        if let Some(d) = items.into_iter().find(&want) {
+            return Ok(Some(d));
+        }
+        for n in 2..=total.unwrap_or(MAX_FIND_PAGES).min(MAX_FIND_PAGES) {
+            if !more {
+                break;
+            }
+            let page = total.map_or(n, |t| t + 2 - n);
+            let (items, _) = self.discussions_page(kind, project, iid, page).await?;
+            // 由新到舊時最後一頁本來就可能不滿
+            more = total.is_some() || more_pages(items.len());
+            if let Some(d) = items.into_iter().find(&want) {
+                return Ok(Some(d));
+            }
+        }
+        Ok(None)
     }
 
     /// MR 的檔案差異 (`/diffs`，GitLab 15.7 以上)，最多 [`MAX_PAGES`] 頁

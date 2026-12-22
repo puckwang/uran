@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use crate::config::Init;
 use crate::dirfd::Dir;
 use crate::git::{self, Git};
-use crate::gitlab::{Commit, Discussion, GitLab, Kind, MergeRequest, Note, Project};
+use crate::gitlab::{Commit, Discussion, Discussions, GitLab, Kind, MergeRequest, Note, Project};
 use crate::mirror::{Mirrors, plain_dir};
 use crate::{clean, valid_agent};
 
@@ -541,15 +541,16 @@ pub enum Doc<'a> {
     Untrusted,
 }
 
-/// 留言是否 @ 了 bot (`@name` 前後不能接 username 可用的字元)。
+/// 留言是否 @ 了 bot (`@name` 前後不能接 username 可用的字元；句尾的 `.` 可以，`@name.dev` 是別人)。
 pub fn mentions(body: &str, bot: &str) -> bool {
     let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
     let needle = format!("@{}", bot.to_ascii_lowercase());
     let lower = body.to_ascii_lowercase();
     lower.match_indices(&needle).any(|(i, _)| {
         let before = lower[..i].chars().next_back();
-        let after = lower[i + needle.len()..].chars().next();
-        !before.is_some_and(word) && !after.is_some_and(|c| word(c) && c != '.')
+        let after = &lower[i + needle.len()..];
+        let after = after.trim_start_matches('.').chars().next();
+        !before.is_some_and(word) && !after.is_some_and(word)
     })
 }
 
@@ -710,6 +711,11 @@ pub fn context(m: &Material, cfg: &Init, head: &str, diff_stat: &str, doc: Doc<'
         Doc::Untrusted => "留言",
     };
     out.push_str(&format!("## {heading} (由舊到新，{} 則)\n\n", kept.len()));
+    if let Some(id) = trigger.filter(|id| !notes.iter().any(|n| n.id == *id)) {
+        out.push_str(&format!(
+            "> 觸發這次任務的留言 (note {id}) 讀不到 (可能已刪除)：以 `fetch_discussion` 或在 GitLab 確認要求。\n\n"
+        ));
+    }
     for n in kept.into_iter().rev() {
         let at = location(n).map(|l| format!(" @ `{l}`")).unwrap_or_default();
         let mark = if Some(n.id) == trigger {
@@ -815,8 +821,19 @@ async fn material(gl: &GitLab, req: &Request<'_>) -> Result<(Material, Option<Me
         }
         Kind::Mr => None,
     };
-    let discussions = gl.discussions(req.kind, req.project, req.iid).await?;
-    let discussions_complete = crate::gitlab::listing_complete(discussions.len());
+    let Discussions {
+        items: mut discussions,
+        complete: discussions_complete,
+    } = gl.discussions(req.kind, req.project, req.iid).await?;
+    // 觸發的留言在較舊、沒有讀到的討論串時另外找 (沒有列入的只會更舊)
+    if let Some(note) = req.note.filter(|_| !discussions_complete)
+        && !discussions.iter().any(|d| has_note(d, note))
+        && let Some(d) = gl
+            .find_discussion(req.kind, req.project, req.iid, |d| has_note(d, note))
+            .await?
+    {
+        discussions.insert(0, d);
+    }
     Ok(match req.kind {
         Kind::Mr => {
             let mr = gl.merge_request(req.project, req.iid).await?;
@@ -1472,12 +1489,14 @@ pub async fn fetch_discussion(
     Ok(out)
 }
 
+fn has_note(d: &Discussion, note: u64) -> bool {
+    d.notes.iter().any(|n| n.id == note)
+}
+
 /// 觸發的留言所在的 discussion (回覆在同一個 thread)。
 pub async fn discussion_of(gl: &GitLab, kind: Kind, project: u64, iid: u64, note: u64) -> Result<Discussion, String> {
-    gl.discussions(kind, project, iid)
+    gl.find_discussion(kind, project, iid, |d| has_note(d, note))
         .await?
-        .into_iter()
-        .find(|d| d.notes.iter().any(|n| n.id == note))
         .ok_or_else(|| format!("note {note} was not found"))
 }
 
@@ -2219,6 +2238,9 @@ mod tests {
             "(@URAN-BOT)",
             "@uran-bot.",
             "@uran-bot, x",
+            "@uran-bot. 請看",
+            "@uran-bot.請看",
+            "@uran-bot...",
             "x\n@uran-bot",
         ] {
             assert!(mentions(yes, "uran-bot"), "{yes}");
@@ -2232,6 +2254,12 @@ mod tests {
             "@uran-bot_x",
             "@uran-bot-y",
             "a.@uran-bot",
+            "@uran-bot.dev 請看",
+            "@URAN-BOT.Dev",
+            "@uran-bot.2",
+            "@uran-bot._x",
+            "@uran-bot.-x",
+            "@uran-bot..dev",
         ] {
             assert!(!mentions(no, "uran-bot"), "{no}");
         }

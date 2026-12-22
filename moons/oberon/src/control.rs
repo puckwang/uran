@@ -1360,8 +1360,8 @@ impl Link {
                 let truncated = match a.section {
                     MrSection::Overview => {
                         let notes = r.gl.discussions(Kind::Mr, p.id, a.iid).await?;
-                        let mut t = !listing_complete(notes.len());
-                        let note_count = notes.iter().flat_map(|d| &d.notes).filter(|n| !n.system).count();
+                        let mut t = !notes.complete;
+                        let note_count = notes.items.iter().flat_map(|d| &d.notes).filter(|n| !n.system).count();
                         let files = r.gl.mr_diffs(p.id, a.iid).await?;
                         t |= !listing_complete(files.len());
                         let mut budget = READ_MR_PAGE;
@@ -1393,8 +1393,13 @@ impl Link {
                     }
                     MrSection::Discussions => {
                         let d = r.gl.discussions(Kind::Mr, p.id, a.iid).await?;
-                        let complete = listing_complete(d.len());
-                        let notes: Vec<_> = d.into_iter().flat_map(|d| d.notes).filter(|n| !n.system).collect();
+                        let complete = d.complete;
+                        let notes: Vec<_> = d
+                            .items
+                            .into_iter()
+                            .flat_map(|d| d.notes)
+                            .filter(|n| !n.system)
+                            .collect();
                         let (page, cut, more) = mr_notes_page(&notes, a.offset);
                         out["total"] = json!(notes.len());
                         out["discussions"] = json!(page);
@@ -1445,11 +1450,16 @@ impl Link {
                     return Err("invalid iid".into());
                 }
                 checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
-                let discussions = r.gl.discussions(kind, a.project_id, a.iid).await?;
-                let complete = listing_complete(discussions.len());
-                let threads: Vec<(&crate::gitlab::Discussion, Vec<&crate::gitlab::Note>)> = discussions
+                // 同 read_issue：機密 Issue 與 internal note 不交給 agent (留言會公開)；任務建立後才改成機密的也一樣
+                if kind == Kind::Issue && r.gl.issue(a.project_id, a.iid).await?.confidential {
+                    return Err("confidential issues cannot be read".into());
+                }
+                let crate::gitlab::Discussions { items, complete } =
+                    r.gl.discussions(kind, a.project_id, a.iid).await?;
+                let shown = |n: &&crate::gitlab::Note| !n.system && !(kind == Kind::Issue && n.is_internal());
+                let threads: Vec<(&crate::gitlab::Discussion, Vec<&crate::gitlab::Note>)> = items
                     .iter()
-                    .map(|d| (d, d.notes.iter().filter(|n| !n.system).collect::<Vec<_>>()))
+                    .map(|d| (d, d.notes.iter().filter(shown).collect::<Vec<_>>()))
                     .filter(|(_, notes)| !notes.is_empty())
                     .collect();
                 let bot = r.cfg.bot_username.as_str();
@@ -1478,10 +1488,11 @@ impl Link {
                     return Err("invalid iid or discussion id".into());
                 }
                 checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
-                let discussions = r.gl.discussions(Kind::Mr, a.project_id, a.iid).await?;
-                let d = discussions
-                    .iter()
-                    .find(|d| d.id.eq_ignore_ascii_case(&a.discussion_id))
+                let d =
+                    r.gl.find_discussion(Kind::Mr, a.project_id, a.iid, |d| {
+                        d.id.eq_ignore_ascii_case(&a.discussion_id)
+                    })
+                    .await?
                     .ok_or("no such thread on this merge request")?;
                 let first = d
                     .notes

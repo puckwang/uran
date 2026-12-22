@@ -4819,6 +4819,172 @@ async fn unusual_todos_do_not_stop_the_poll() {
     );
 }
 
+/// 超過 500 個討論串：保留最新的 (標示不完整)；較舊的留言仍找得到 thread，觸發的留言一定在 CONTEXT.md
+#[tokio::test]
+async fn long_discussions_keep_the_newest() {
+    let s = MockServer::start().await;
+    project7(&s).await;
+    // 620 個：7 頁，最後一頁 20 個
+    for page in 1..=7u64 {
+        let items: Vec<Value> = ((page - 1) * 100 + 1..=(page * 100).min(620))
+            .map(|n| thread(n, &format!("@uran-bot body {n}.")))
+            .collect();
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/7/issues/3/discussions"))
+            .and(query_param("page", page.to_string()))
+            .respond_with(ok(json!(items)).insert_header("X-Total-Pages", "7"))
+            .mount(&s)
+            .await;
+    }
+    mount(
+        &s,
+        "GET",
+        "/api/v4/projects/7/issues/3",
+        ok(
+            json!({"iid": 3, "title": "t", "state": "opened", "author": {"id": 10, "username": "alice"},
+                  "confidential": false}),
+        ),
+    )
+    .await;
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let d = gl.discussions(Kind::Issue, 7, 3).await.unwrap();
+    assert!(!d.complete, "older threads are missing: untrusted edits may be hidden");
+    let ids: Vec<u64> = d.items.iter().map(|d| d.notes[0].id).collect();
+    assert_eq!((ids.len(), ids[0], ids[419]), (420, 201, 620));
+    for note in [1, 100, 150, 200, 201, 620] {
+        let d = oberon::checkout::discussion_of(&gl, Kind::Issue, 7, 3, note)
+            .await
+            .unwrap();
+        assert_eq!(d.id, format!("{note:x}"));
+    }
+    let e = oberon::checkout::discussion_of(&gl, Kind::Issue, 7, 3, 621)
+        .await
+        .unwrap_err();
+    assert_eq!(e, "note 621 was not found");
+    // CONTEXT.md：最新的、較舊的觸發留言都在；刪除的留言有說明
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("main")).unwrap();
+    let link = link(tmp.path());
+    let (mut cw, mut cr) = connect(&link, &s, cfg(&s.uri())).await;
+    for (note, found) in [(620, true), (150, true), (999, false)] {
+        let line = json!({"id": 2, "op": "checkout", "args": {"agent": "main", "kind": "issue", "project_id": 7,
+                          "iid": 3, "note_id": note}});
+        let v = call(&mut cw, &mut cr, &line.to_string()).await;
+        assert_eq!(v["ok"], true, "{v}");
+        let text = std::fs::read_to_string(tmp.path().join("main/gitlab/g/p/-/issue-3/CONTEXT.md")).unwrap();
+        assert_eq!(text.contains(&format!("### note {note} ⬅")), found, "{note}");
+        assert_eq!(text.contains(&format!("(note {note}) 讀不到")), !found, "{note}");
+        assert!(text.contains("body 620."));
+    }
+}
+
+/// 沒有總頁數的 GitLab：由舊到新讀到短頁為止
+#[tokio::test]
+async fn discussions_without_a_page_count_are_read_in_order() {
+    let s = MockServer::start().await;
+    for (page, range) in [(1, 1..=100), (2, 101..=130)] {
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/7/merge_requests/3/discussions"))
+            .and(query_param("page", page.to_string()))
+            .respond_with(ok(json!(range.map(|n| thread(n, "x")).collect::<Vec<_>>())))
+            .expect(3)
+            .mount(&s)
+            .await;
+    }
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let d = gl.discussions(Kind::Mr, 7, 3).await.unwrap();
+    assert_eq!((d.items.len(), d.complete), (130, true));
+    for (note, found) in [(130, true), (131, false)] {
+        let r = oberon::checkout::discussion_of(&gl, Kind::Mr, 7, 3, note).await;
+        assert_eq!(r.is_ok(), found, "{note}");
+    }
+}
+
+/// read_threads：任務建立後才改成機密的 Issue (或沒有 confidential 欄位) 拒絕，不讀留言；internal note
+/// (新舊欄位、在公開的 thread 裡或整個 thread) 不交給 agent
+#[tokio::test]
+async fn read_threads_hides_confidential_issues_and_internal_notes() {
+    let s = MockServer::start().await;
+    project7(&s).await;
+    let issue = |iid: u64, extra: Value| {
+        let mut v = json!({"iid": iid, "title": "t", "state": "opened", "author": {"id": 10, "username": "alice"}});
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    };
+    for (iid, extra) in [
+        (3, json!({"confidential": false})),
+        (4, json!({"confidential": true})),
+        (5, json!({})),
+    ] {
+        mount(
+            &s,
+            "GET",
+            &format!("/api/v4/projects/7/issues/{iid}"),
+            ok(issue(iid, extra)),
+        )
+        .await;
+    }
+    let note = |id: u64, body: &str, extra: Value| {
+        let mut v = json!({"id": id, "body": body, "author": {"id": 10, "username": "alice"},
+                           "created_at": "2026-11-02T00:00:00Z"});
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    };
+    mount(
+        &s,
+        "GET",
+        "/api/v4/projects/7/issues/3/discussions",
+        ok(json!([
+            {"id": "aa", "notes": [note(1, "hidden-1", json!({"internal": true}))]},
+            {"id": "bb", "notes": [note(2, "public", json!({})), note(3, "hidden-2", json!({"confidential": true})),
+                                    note(4, "hidden-3", json!({"internal": true, "confidential": false}))]},
+        ])),
+    )
+    .await;
+    for iid in [4, 5] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4/projects/7/issues/{iid}/discussions")))
+            .respond_with(ok(json!([{"id": "cc", "notes": [note(9, "hidden-4", json!({}))]}])))
+            .expect(0)
+            .mount(&s)
+            .await;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (mut cw, mut cr) = connect(&link, &s, cfg(&s.uri())).await;
+    let mut read = async |extra: Value| {
+        let mut args = json!({"kind": "issue", "project_id": 7});
+        for (k, x) in extra.as_object().unwrap() {
+            args[k] = x.clone();
+        }
+        let line = json!({"id": 2, "op": "read_threads", "args": args}).to_string();
+        call(&mut cw, &mut cr, &line).await
+    };
+    let v = read(json!({"iid": 3})).await;
+    assert_eq!(v["result"]["total"], 1, "{v}");
+    assert_eq!(v["result"]["threads"][0]["replies"], 0, "{v}");
+    assert!(
+        v.to_string().contains("public") && !v.to_string().contains("hidden"),
+        "{v}"
+    );
+    // 以 offset、note_offset 也讀不到
+    for extra in [
+        json!({"iid": 3, "offset": 1, "note_offset": 0}),
+        json!({"iid": 3, "offset": 0, "note_offset": 1}),
+        json!({"iid": 4}),
+        json!({"iid": 4, "offset": 0, "note_offset": 0}),
+        json!({"iid": 5}),
+    ] {
+        let v = read(extra).await;
+        assert_eq!(v["ok"], false, "{v}");
+        assert!(!v.to_string().contains("hidden"), "{v}");
+    }
+}
+
 /// 讀取檔案資訊與內容遇到限流時重試；內容的上限不變
 #[tokio::test]
 async fn file_reads_are_retried_when_rate_limited() {
