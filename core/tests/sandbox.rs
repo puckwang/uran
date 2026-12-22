@@ -3087,7 +3087,7 @@ fn report_hook_counts_large_inputs_and_models() {
     std::fs::write(
         h.bin.path().join("curl"),
         format!(
-            "#!/bin/sh\nc=$(head -n 1 '{1}' 2>/dev/null); sed -i 1d '{1}' 2>/dev/null\n\
+            "#!/bin/sh\nc=$(head -n 1 '{1}' 2>/dev/null); tail -n +2 '{1}' > '{1}.t' 2>/dev/null && mv '{1}.t' '{1}'\n\
              while [ $# -gt 0 ]; do [ \"$1\" = --data-binary ] && printf '%s\\n' \"$2\" >> '{0}'; shift; done\n\
              echo \"${{c:-200}}\"\n",
             h.sent.display(),

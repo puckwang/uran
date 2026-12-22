@@ -1504,7 +1504,10 @@ fn heredoc_does_not_hide_the_commands_after_it() {
 }
 
 /// 和真的 bash 比對：以假的 `uran-bg` 執行每段 script，有執行到的一定要詢問 (或拒絕)。
-/// 先是手寫的繞過寫法 (每段都確實執行)，再以固定的亂數組出 script
+/// 先是手寫的繞過寫法 (每段都確實執行)，再以固定的亂數組出 script。
+/// 只在 Linux 執行：hook 只在 agent 容器 (Linux、bash 5) 裡跑，Linux 的 CI 每次都會跑這個測試。
+/// 釋出用的 macOS runner 只有 bash 3.2 (沒有 `coproc` 等語法)，跑出來的結果與容器不同，所以 macOS 不跑
+#[cfg(target_os = "linux")]
 #[test]
 fn scripts_that_run_a_command_in_bash_are_never_left_alone() {
     let hiding = [
