@@ -22,10 +22,6 @@ export function checkRange(s: string, min: number, max: number): Check {
   return /^[0-9]{1,5}$/.test(s) && Number(s) >= min && Number(s) <= max ? null : `${min} 到 ${max}`;
 }
 
-const KIND_TEXT: Record<string, string> = { mr: "MR", issue: "Issue", task: "任務" };
-
-export const kindText = (k: string) => (Object.hasOwn(KIND_TEXT, k) ? KIND_TEXT[k]! : clean(k));
-
 /** 執行的秒數 (還沒結束時算到現在) */
 export function runSeconds(startedMs: number, endedMs: number | null, now: number = Date.now()): number {
   return Math.max(0, Math.floor(((endedMs ?? now) - startedMs) / 1000));

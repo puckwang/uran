@@ -309,17 +309,6 @@ a.menu-item {
   background: var(--pri);
 }
 
-.nav-cnt {
-  margin-left: auto;
-  padding: 0 6px;
-  border-radius: var(--radius);
-  font-size: 11px;
-  line-height: 18px;
-  font-weight: 700;
-  background: var(--warn-bg);
-  color: var(--warn);
-}
-
 .nav hr {
   border: 0;
   border-top: 1px solid var(--line);
@@ -678,22 +667,6 @@ a.menu-item {
   background: var(--bar);
   color: #fff;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
-}
-
-.wrap.col .nav-cnt {
-  position: absolute;
-  top: 5px;
-  right: 9px;
-  margin: 0;
-  min-width: 14px;
-  height: 14px;
-  padding: 0 3px;
-  border-radius: var(--radius);
-  font-size: 10px;
-  line-height: 14px;
-  text-align: center;
-  background: var(--warn-dot);
-  color: #1b2130;
 }
 
 /* position: relative：絕對定位的內容 (.sr-only 等) 以這裡為基準，被 overflow 裁切，不撐高整頁 */

@@ -1393,23 +1393,6 @@ div.empty {
   font-size: 12px;
 }
 
-/* 不能操作的原因 (連到對應的設定) */
-.stbar-why {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: var(--radius);
-  background: var(--warn-bg);
-  color: var(--warn);
-  font-size: 13px;
-}
-
-.stbar-why:hover {
-  text-decoration: underline;
-}
-
 /* 失敗、封鎖、拒絕：圖示加文字 */
 .bad-t {
   display: inline-flex;
@@ -1578,20 +1561,6 @@ div.empty {
   border-bottom-color: var(--pri);
   color: var(--fg);
 }
-
-.tabs-n {
-  min-width: 20px;
-  padding: 0 6px;
-  border-radius: var(--radius);
-  background: var(--pill);
-  color: var(--dim);
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 20px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-
 
 /* 提示框 (同 GitHub 的 alert)：左側色條、標題列為種類；note 灰、warning 黃、caution 紅 */
 .callout {
