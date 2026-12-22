@@ -104,7 +104,7 @@ test("核准：core 的動作名稱以中文顯示 (卡片、類型篩選、已�
   const push = page.getByRole("article", { name: "推送" });
   await expect(push.locator(".ap-meta")).toHaveText(/^main · 會觸發 CI/);
   await expect(push.locator(".ap-meta")).not.toContainText("任務 #");
-  await expect(push.locator("h2 span")).toHaveAttribute("title", "改 CI、首次推送、大量變更、force push、別人的 MR");
+  await expect(push.locator("h2 span")).toHaveAttribute("title", "改 CI、首次推送、大量變更、force push、別人的 MR、掃不到秘密的 commit");
   await expect(page.getByRole("article", { name: "接手任務" }).locator(".ap-meta").getByRole("link", { name: "任務 #18" })).toHaveAttribute("href", "#/tasks?id=18");
   // 類型篩選：中文名稱
   await page.getByRole("combobox", { name: "類型" }).click();
