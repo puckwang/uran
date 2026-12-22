@@ -4739,6 +4739,16 @@ button.ov-quota:hover {
   background: var(--surface2);
 }
 /* 回合進行中排入的訊息 (回合結束後送出) */
+/* 已封存：輸入框的位置改放取消封存 */
+.ch-closed {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  max-width: var(--ch-content-w, 820px);
+  margin: 0 auto;
+  color: var(--dim);
+}
 .ch-queue {
   list-style: none;
   margin: 0 0 6px;

@@ -157,8 +157,10 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await main.getByRole("button", { name: "對話操作" }).click();
   await page.getByRole("menuitem", { name: "封存…" }).click();
   await page.getByRole("dialog", { name: "封存對話" }).getByRole("button", { name: "封存" }).click();
-  await expect(box).toBeDisabled();
-  await expect(box).toHaveAttribute("placeholder", "對話已封存，取消封存後可以送出");
+  // 封存後輸入框的位置改為取消封存
+  await expect(box).toHaveCount(0);
+  await expect(main.getByText("對話已封存")).toBeVisible();
+  await expect(main.getByRole("button", { name: "取消封存" })).toBeVisible();
   // 封存的對話在「已封存」群組 (預設收起)：導覽與全部對話頁都一樣
   await expect(nav.locator(".navc-row")).toHaveCount(0);
   const navArch = nav.getByRole("button", { name: /已封存/ });

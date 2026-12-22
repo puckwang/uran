@@ -65,15 +65,16 @@ import { formatMs, query, shortTime } from "../lib/format";
 import { chatLabel } from "../lib/labels";
 import { chatGitlabBase, Markdown } from "../lib/markdown";
 import { projectsBySeq } from "../lib/gitlab";
+import { focusDone, shouldFocus } from "../lib/openFocus";
 import { APPROVAL_QUERY, go, href, SIDE_APPROVALS } from "../lib/router";
 import { Approvals } from "./Approvals";
 import { actionIcon, actionLabel, chatApprovals } from "../lib/approvals";
 import { setRootVar } from "../lib/rootVars";
-import { clean } from "../lib/text";
 import { usePageDetail } from "../lib/pageTitle";
+import { clean } from "../lib/text";
+import { nfc } from "../lib/validate";
 import { useSeen } from "../lib/unread";
 import { modeTags } from "../lib/modes";
-import { nfc } from "../lib/validate";
 import { useAgentModes } from "../lib/useAgentModes";
 import { useAction, useApi } from "../lib/useApi";
 import { useChatEvents } from "../lib/useChat";
@@ -327,8 +328,8 @@ function SpawnedThread({ id, agent, link }: { id: string; agent: string; link: s
 /** 單一對話 (#/chats/<id>[?side=<Thread id>])：主對話開過 Thread 時，右邊為 Thread 面板或點選的 Thread (左右分割) */
 function ChatPage({ id, side }: { id: string; side: string | null }) {
   const [current, setCurrent] = useState<ChatView | null>(null);
-  // 主對話：開啟的是 Thread 時為其 parent；開啟的對話開過 Thread 時為它自己
   usePageDetail(current ? clean(current.title) : "");
+  // 主對話：開啟的是 Thread 時為其 parent；開啟的對話開過 Thread 時為它自己
   const boardMain = current ? (current.parent ?? ((current.threads ?? 0) > 0 ? current.id : null)) : null;
   const [boardPref, setBoardPref] = threadBoardShown.use();
   const board = useApi<ThreadList>(boardMain === null ? null : `/api/chats/threads${query({ id: boardMain })}`, { ...POLL, keep: true, keepKey: boardMain ?? "" });
@@ -342,7 +343,6 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
   }, [narrow, side]);
   const boardShown = !narrow && boardMain === id && side === null && boardVisible(boardPref, threads);
   const split = !narrow && (side !== null || boardShown);
-  const sideOf = boardMain === id ? (t: string) => href({ page: "chats", id, side: t }) : undefined;
   // 右分割開關時，按下的連結跟著面板消失：開啟時焦點移到右分割的標題，關閉時回到對應的 Thread 卡片 (同 Blade)
   const lastSide = useRef(side);
   useEffect(() => {
@@ -362,6 +362,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
       if (to) return to.focus();
     }
   }, [side, narrow, id]);
+  const sideOf = boardMain === id ? (t: string) => href({ page: "chats", id, side: t }) : undefined;
   return (
     <ThreadsOf.Provider value={threads}>
       <div className="page ch-page">
@@ -557,6 +558,10 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
     setDoing("stop");
     void post("/api/chats/stop", { id }, "已停止這個回合");
   };
+  const reopen = () => {
+    setDoing("reopen");
+    void post("/api/chats/reopen", { id }, "已取消封存");
+  };
   const state = chat?.state ?? "";
   // 讀不到這段對話 (不存在、已刪除)：在內容區說明
   const missing = chat === null && ev.error !== null;
@@ -665,8 +670,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
                   className="menu-item"
                   onClick={() => {
                     close(true);
-                    setDoing("reopen");
-                    void post("/api/chats/reopen", { id }, "已取消封存");
+                    reopen();
                   }}
                 >
                   取消封存
@@ -701,6 +705,9 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
         <SendBox
           key={id}
           chat={chat}
+          busy={act.busy}
+          reopening={doing === "reopen"}
+          onReopen={reopen}
           onSend={(text) => {
             setDoing(null);
             setSent((n) => n + 1);
@@ -784,10 +791,12 @@ function ChatApprovalBar({ chat }: { chat: ChatView }) {
 
 /** 下一句：回合結束時送出；回合進行中送出的排入 (回合結束後合併成下一個回合自動送出，送出前可取消)。
  *  Enter 送出、Shift+Enter 換行 */
-function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: string) => Promise<boolean>; onUnqueue: (id: number) => void }) {
+function SendBox({ chat, busy: acting, reopening, onSend, onUnqueue, onReopen }: { chat: ChatView; busy: boolean; reopening: boolean; onSend: (text: string) => Promise<boolean>; onUnqueue: (id: number) => void; onReopen: () => void }) {
   const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [opened] = useState(() => shouldFocus(chat.id));
+  useEffect(() => focusDone(chat.id), [chat.id]);
   const ok = canType(chat.state);
   const queued = chat.queued ?? [];
   const submit = async () => {
@@ -802,8 +811,30 @@ function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: s
     if (!(await onSend(say))) restore();
     setBusy(false);
   };
+  // 剛取消封存：按鈕換成輸入框，焦點跟著移過去
+  const [reopened, setReopened] = useState(false);
+  if (canReopen(chat.state)) {
+    return (
+      <div className="ch-send">
+        <ChatApprovalBar chat={chat} />
+        <div className="ch-closed">
+          <span>對話已封存</span>
+          <Btn
+            busy={acting && reopening}
+            disabled={acting}
+            onClick={() => {
+              setReopened(true);
+              onReopen();
+            }}
+          >
+            取消封存
+          </Btn>
+        </div>
+      </div>
+    );
+  }
   const placeholder =
-    chat.state === "closed" ? "對話已封存，取消封存後可以送出" : canSend(chat.state) ? `回覆 ${clean(chat.agent)}` : ok ? "回合進行中：送出的訊息會在回合結束後送出" : "這個狀態不能送出";
+    canSend(chat.state) ? `回覆 ${clean(chat.agent)}` : ok ? "回合進行中：送出的訊息會在回合結束後送出" : "這個狀態不能送出";
   return (
     <div className="ch-send">
       <ChatApprovalBar chat={chat} />
@@ -831,6 +862,7 @@ function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: s
         disabled={!ok}
         busy={busy}
         error={err}
+        autoFocus={opened || reopened}
         tools={
           <>
             <AgentName name={chat.agent} />

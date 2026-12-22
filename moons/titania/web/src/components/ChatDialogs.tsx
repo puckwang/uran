@@ -8,6 +8,7 @@ import type { AgentView, ChatList, ChatStarted, TaskView } from "../api/types";
 import { announce } from "../lib/announce";
 import { resumable } from "../lib/chat";
 import { query } from "../lib/format";
+import { focusOnOpen } from "../lib/openFocus";
 import { go, href } from "../lib/router";
 import { clean } from "../lib/text";
 import { useApi } from "../lib/useApi";
@@ -37,7 +38,10 @@ export function useMounted(): () => boolean {
 /** 對話已開始：還在原處時開啟它；已離開或取消時不換頁，以通知附連結 */
 export function openStarted(id: string, here: boolean): void {
   const to = { page: "chats", id } as const;
-  if (here) go(to);
+  if (here) {
+    focusOnOpen(id);
+    go(to);
+  }
   else announce({ notice: "已開始對話", link: { href: href(to), label: "開啟對話" } });
 }
 
