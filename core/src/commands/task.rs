@@ -1,4 +1,4 @@
-//! `uran task add|list|cancel|requeue`、`uran approval`、`uran repo list|remove`：使用者管理 Task List
+//! `uran task add|list|show|cancel|requeue`、`uran approval`、`uran repo list|remove`：使用者管理 Task List
 //! (與 daemon 共用 [`Store`]，daemon 不必在執行)。
 
 use std::io::{IsTerminal, Read};
@@ -62,6 +62,46 @@ fn line(t: &Task, clock: &crate::time::Clock, asked: bool) -> String {
         when(clock, &t.updated),
         terminal_safe(&t.title)
     )
+}
+
+/// `uran task show` 最多列出的事件
+const SHOW_EVENTS: usize = 100;
+
+/// `uran task show`：事件以外的部分 (內容可能來自外部：逐行清除控制字元)
+fn details(t: &Task, clock: &crate::time::Clock) -> String {
+    let mut out = format!(
+        "task {}  {}{}\n  title    {}\n  source   {}{}\n",
+        t.id,
+        t.status.as_str(),
+        if t.held { " (held)" } else { "" },
+        terminal_safe(&t.title),
+        terminal_safe(&t.source),
+        if t.untrusted { " (untrusted)" } else { "" },
+    );
+    let mut row = |name: &str, v: &str| out.push_str(&format!("  {name:<8} {}\n", terminal_safe(v)));
+    if let Some(e) = &t.ext {
+        row("gitlab", if e.web_url.len() > 1 { &e.web_url } else { &e.path });
+    }
+    if let Some(a) = &t.assignee {
+        row("assigned", a);
+    }
+    if let Some(a) = &t.claimed_by {
+        row("claimed", a);
+    }
+    if let Some(c) = &t.chat_id {
+        row("chat", c);
+    }
+    out.push_str(&format!(
+        "  created  {}\n  updated  {}\n",
+        when(clock, &t.created),
+        when(clock, &t.updated)
+    ));
+    for (name, text) in [("body", Some(&t.body)), ("result", t.result.as_ref())] {
+        if let Some(text) = text.filter(|s| !s.is_empty()) {
+            out.push_str(&format!("{name}\n  {}\n", indent(text)));
+        }
+    }
+    out
 }
 
 pub fn run(ctx: &Context, cmd: TaskCmd) -> Result<()> {
@@ -128,6 +168,28 @@ pub fn run(ctx: &Context, cmd: TaskCmd) -> Result<()> {
                 store.open_questions()?.into_iter().map(|q| q.task_id).collect();
             for t in store.list(all)? {
                 println!("{}", line(&t, &clock, asked.contains(&t.id)));
+            }
+        }
+        TaskCmd::Show { id } => {
+            let t = store
+                .get(id)?
+                .ok_or_else(|| Error::new(format!("task {id} does not exist")))?;
+            let clock = crate::time::Clock::now();
+            print!("{}", details(&t, &clock));
+            let events = store.task_events(id, SHOW_EVENTS)?;
+            let total = store.task_event_count(id)?;
+            if total > events.len() as u64 {
+                println!("events (last {} of {total})", events.len());
+            } else {
+                println!("events");
+            }
+            for (ms, actor, event) in events {
+                println!(
+                    "  {}  {}  {}",
+                    clock.at(ms),
+                    terminal_safe(&actor),
+                    terminal_safe(&event)
+                );
             }
         }
         TaskCmd::Cancel { id } => {
@@ -281,5 +343,20 @@ mod tests {
         assert_eq!(terminal_safe("a\x1b[2Jb"), "a?[2Jb");
         assert_eq!(terminal_safe("x\u{202E}y\u{200B}z\u{9b}"), "x?y?z?");
         assert_eq!(terminal_safe("l1\nl2\tt\r"), "l1?l2?t?");
+    }
+
+    /// `uran task show`：內文與結果保留換行並縮排，控制字元、bidi 清除；沒有的欄位不列
+    #[test]
+    fn task_details_are_neutralized() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Store::open_at(&tmp.path().join("t.db"), None).unwrap();
+        let id = s.add("fix\x1b[2J", "line 1\nline 2\u{202e}", "user").unwrap();
+        s.claim(id, "main").unwrap();
+        let out = details(&s.get(id).unwrap().unwrap(), &crate::time::Clock::now());
+        assert!(out.starts_with(&format!("task {id}  claimed\n")), "{out}");
+        assert!(out.contains("line 1\n") && out.contains("line 2?"), "{out}");
+        assert!(out.contains("claimed  main"), "{out}");
+        assert!(!out.contains('\x1b') && !out.contains('\u{202e}'), "{out}");
+        assert!(!out.contains("result") && !out.contains("gitlab"), "{out}");
     }
 }

@@ -431,22 +431,39 @@ impl Store {
 
     /// 狀態轉移：目前的狀態不允許時拒絕 (同一個交易內讀取再寫入)。`StartTurn` 時回合數加一
     pub fn chat_transition(&self, id: &str, t: Transition) -> Result<Chat> {
+        self.immediate(|| self.transition_row(id, t))?;
+        self.chat(id)?.ok_or_else(|| Error::new("no such chat"))
+    }
+
+    /// 開始回合 ([`Transition::StartTurn`])。`queued` 為主對話排入的那一句；其他的在有排入時拒絕
+    /// (先開始會讓排入的那句以為已經開始過)。檢查與轉移在同一個 transaction
+    pub fn chat_start_turn(&self, id: &str, queued: bool) -> Result<Chat> {
         self.immediate(|| {
-            let c = self.chat(id)?.ok_or_else(|| Error::new("no such chat"))?;
-            let to = next(c.state, t)
-                .ok_or_else(|| Error::new(format!("the chat is {}; it cannot {}", c.state.as_str(), describe(t))))?;
-            let start = t == Transition::StartTurn;
-            let turn = c.turn + i64::from(start);
-            self.conn
-                .execute(
-                    "UPDATE chats SET state = ?2, turn = ?3, updated_ms = ?4,
-                         review_pending = CASE WHEN ?5 THEN 0 ELSE review_pending END WHERE id = ?1",
-                    params![id, to.as_str(), turn, time::now_ms(), start],
-                )
-                .map_err(|e| self.db(e))?;
-            self.chat_run_mark(&c, t)
+            if !queued && self.thread_is_queued(id)? {
+                return Err(Error::new(
+                    "a message from the coordinator chat is starting; try again after that turn",
+                ));
+            }
+            self.transition_row(id, Transition::StartTurn)
         })?;
         self.chat(id)?.ok_or_else(|| Error::new("no such chat"))
+    }
+
+    /// [`Store::chat_transition`] 的檢查與轉移 (在呼叫端的 transaction 內)
+    fn transition_row(&self, id: &str, t: Transition) -> Result<()> {
+        let c = self.chat(id)?.ok_or_else(|| Error::new("no such chat"))?;
+        let to = next(c.state, t)
+            .ok_or_else(|| Error::new(format!("the chat is {}; it cannot {}", c.state.as_str(), describe(t))))?;
+        let start = t == Transition::StartTurn;
+        let turn = c.turn + i64::from(start);
+        self.conn
+            .execute(
+                "UPDATE chats SET state = ?2, turn = ?3, updated_ms = ?4,
+                     review_pending = CASE WHEN ?5 THEN 0 ELSE review_pending END WHERE id = ?1",
+                params![id, to.as_str(), turn, time::now_ms(), start],
+            )
+            .map_err(|e| self.db(e))?;
+        self.chat_run_mark(&c, t)
     }
 
     /// 回合的執行時間 (`chat_runs`)：`StartTurn` 開一段 (先結束沒有結束的)，回合結束時結束

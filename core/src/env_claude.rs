@@ -323,6 +323,7 @@ pub fn request_off(home: &Home, env: &str) -> Result<()> {
     match s.envs.get(env).map(|e| e.phase) {
         Some(Phase::PendingOn) => {
             s.envs.remove(env);
+            discard(home, env);
         }
         Some(Phase::On) => {
             if let Some(e) = s.envs.get_mut(env) {
@@ -350,6 +351,11 @@ pub fn edit_dir(build: &Path, env: &str) -> PathBuf {
 
 pub fn proposal_dir(home: &Home, env: &str) -> PathBuf {
     home.path(crate::home::STATE).join(PROPOSAL_DIR).join(env)
+}
+
+/// 這一輪結束或沒有開始：刪除提案的目錄 (留著時 Environment 不能刪除或改名)
+fn discard(home: &Home, env: &str) {
+    let _ = crate::assets::remove_tree(&proposal_dir(home, env));
 }
 
 /// 檢視中的提案：(Environment 層的 settings.json, CLAUDE.md, 無法表達的變更)
@@ -439,7 +445,7 @@ pub fn decide(home: &Home, env: &str, apply: bool) -> Result<()> {
         write_settings(home, env, &p.settings)?;
         crate::claude::write_environment_memory(home, env, &p.memory)?;
     }
-    let _ = crate::assets::remove_tree(&proposal_dir(home, env));
+    discard(home, env);
     s.envs.remove(env);
     save(home, &s)
 }
@@ -472,6 +478,7 @@ pub fn advance(
         // 檢視中的提案留著 (不再可寫，使用者可以捨棄)
         let keep = e.phase == Phase::Review || exists(env);
         if !keep {
+            discard(home, env);
             steps.push((env.clone(), Step::Dropped));
         }
         keep
@@ -487,7 +494,10 @@ pub fn advance(
                     e.until_unix = now_unix + e.minutes * 60;
                     steps.push((env.clone(), Step::Started));
                 }
-                Err(x) => failed.push((env.clone(), x)),
+                Err(x) => {
+                    discard(home, env);
+                    failed.push((env.clone(), x));
+                }
             },
             Phase::PendingOff if !busy(env) => match collect(home, env) {
                 Ok(p) => {
@@ -760,5 +770,35 @@ mod tests {
             parse(&read_settings(&home, "web").unwrap()).unwrap(),
             json!({"model": "b"})
         );
+    }
+
+    /// 沒有開始或中途消失的編輯不留下提案的目錄 (留著時 Environment 不能刪除、改名)：Environment 不在了、
+    /// 開始前取消、複本準備失敗
+    #[test]
+    fn dropped_edits_leave_no_proposal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        crate::claude::ensure(&home).unwrap();
+        let dir = proposal_dir(&home, "web");
+        write_settings(&home, "web", "{}").unwrap();
+        request_on(&home, "web", 10, "uran").unwrap();
+        step(&home, 0, false);
+        assert!(dir.exists());
+        advance(&home, 1, &|_| false, &|_| false).unwrap();
+        assert!(!dir.exists(), "dropped");
+        for cancel in [false, true] {
+            request_on(&home, "web", 10, "uran").unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            if cancel {
+                request_off(&home, "web").unwrap();
+            } else {
+                std::fs::write(settings_path(&home, "web"), "{").unwrap();
+                let (_, failed) = advance(&home, 2, &|_| false, &|_| true).unwrap();
+                assert_eq!(failed.len(), 1);
+                write_settings(&home, "web", "{}").unwrap();
+                request_off(&home, "web").unwrap();
+            }
+            assert!(!dir.exists(), "cancel: {cancel}");
+        }
     }
 }

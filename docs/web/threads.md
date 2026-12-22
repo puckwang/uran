@@ -27,7 +27,8 @@ sequenceDiagram
 ```
 
 - core 以 miranda 的 `X-Uran-Session` 對到呼叫的回合，認出主對話；請求要來自那個回合的 Environment 的固定 IP
-- 回合之間沒有程序在執行。spawn、message 送出後，daemon 在 1 秒內開始那個回合
+- 回合之間沒有程序在執行。spawn、message 送出後，daemon 在 1 秒內開始那個回合；各 Environment 分開進行，一個在等容器啟動時不影響其他的
+    - 主對話的那一句還沒開始時，你送出的下一句先排入，等那個回合結束
 
 ## 行為
 
@@ -50,6 +51,7 @@ sequenceDiagram
 - 第 n 層的 Thread 在 n 小於上限時可以再開 Thread，範圍依它自己 Agent 的指揮模式與 `coordinates`
 - 第 n 層的 Thread 的喚醒通知送給它的上一層 (開它的那段對話)，不是最上層
 - 代你核准 (`approves`、`approve_request`) 只有最上層的主對話能用：上一層是 Thread 時不通知、`approve_request` 拒絕
+    - 到期生效前 Thread 請求的回合已結束 (例如你按了停止) 時不核准，留給你
 - 最上層主對話的 Agent 已不在設定時，它下面的 Thread 不能再開 Thread (fail closed)
 
 ### 任務
@@ -60,7 +62,7 @@ sequenceDiagram
     - `target` 為 `group/proj!12` (MR)、`group/proj#3` (Issue)：照「由既有的 MR 或 Issue 建立任務」的規則當場檢查 (範圍、`gitlab.exclude`、類型開關、建立者信任與 `allow_untrusted_creators`、oberon 連線、[觸發者限制](../tasks.md#claude-訂閱的觸發者限制))；同一個 MR、Issue 已有進行中的 GitLab 任務時拒絕；不受信任的建立者的任務與 Thread 標為不受信任
     - 省略 `target`：自訂任務，標題是 Thread 的標題、內文是主對話給的文字
     - 來源 `thread`；記下執行的對話 (Thread) 與父任務 (開它的對話也是 Thread 時，那段 Thread 的任務)
-- **綁在 Thread**：Thread 的提示寫明任務編號；GitLab 的任務 tool (`checkout`、`comment`、`review`、`create_mr` 等) 帶這個任務；Thread 內不帶任務的 `clone`、`push` 用它 (同專案時；自訂任務在第一次 `clone` 成功時綁上那個專案)，不另建 repo 任務
+- **綁在 Thread**：Thread 的提示寫明任務編號；GitLab 的任務 tool (`checkout`、`comment`、`review`、`create_mr` 等) 帶這個任務；Thread 內不帶任務的 `clone`、`link_repo`、`push` 用它 (同專案時；自訂任務在第一次 `clone`、`link_repo` 成功時綁上那個專案)，不另建 repo 任務
 - **權限**：同使用者指定的 MR、Issue (主對話是你開的)：不檢查觸發者，範圍與類型開關照常檢查
 - **跟著 Thread**：不能轉移 (`transfer_task`、WebUI 的轉移) 或 `ask_human`；要問你時 Thread 以 `report` 回報 `blocked` 給主對話
 - **只有那段 Thread 能用**：同一個 Agent 的其他對話 (主對話、別的 Thread、任務回合) 帶它的編號的 tool 一律拒絕；省略任務的 `push` 也不會借用別段 Thread 的任務
@@ -72,7 +74,7 @@ sequenceDiagram
 | 失敗 (逾時、停止、daemon 重啟) | 維持 `claimed`，主對話可以 `message_thread` 重試 |
 | 封存 (你、主對話的 `close_thread`、連帶封存、daemon 封存) | 還沒結束的：封存前為待審查、閒置的為 `done`，失敗的為 `failed`；寫任務事件與稽核 |
 | 任務重新開啟、你在對話頁取消封存 Thread | Thread 已封存時取消封存 (回到閒置)；任務已結束 (`done`、`failed`、`cancelled`) 時回到 `claimed`；主對話已封存、Agent 被刪除或改名、上限、同一個 MR、Issue 已有其他進行中的任務時拒絕，兩者都不變；稽核記 `loosening` |
-| 任務在任務頁被取消 | daemon 在 1 秒內停止 Thread 的回合，Thread 變失敗 |
+| 任務在任務頁被取消 | daemon 在 1 秒內停止 Thread 的回合，Thread 變失敗；重新開啟任務之前，`message_thread` 與你送出的下一句都拒絕並說明 |
 | 刪除 (對話的[清理](chats.md#設定與資料)) | 還沒結束的：同封存 (已封存的依封存前的狀態)，結果為 `the thread was deleted by cleanup` |
 
 - 遷移前已存在的 Thread 沒有任務

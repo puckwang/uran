@@ -10,6 +10,7 @@
 ### Added
 - `uran-sinks`：Python 的 `config`、`crypto`、`xss` 類別 (例如 `verify=False`、`hashlib.md5`、`mark_safe`)
 - WebUI 的 GitLab 卡片與詳細可用 ☆ 追蹤；Pipelines 分頁可重新整理
+- `uran task show <id>`：任務的內文、結果與最近的事件
 
 ### Changed
 - WebUI 對話往上看時右下角顯示「回到最新」，有新內容或等你回答時標出；送出訊息後自動捲到最新；螢幕閱讀器會讀出新的回覆
@@ -19,6 +20,9 @@
 - WebUI 建立任務後顯示任務編號與連結；核准的剩餘時間自動倒數，剩不到 10 分鐘時標色
 - WebUI 的 GitLab 搜尋在停止輸入後才查，不再每個字查一次；操作送出中時停用其他按鈕，並標示是哪一個在執行
 - `uran status` 顯示 portia 的健康狀態 (稽核寫不進去時為 unhealthy)
+- 批次分派：Agent 連續 2 次很快以錯誤結束 (例如配額用完) 時暫停它的佇列並通知，不再把整批任務標為 failed
+- Agent 回報錯誤而失敗的回合附上原因 (例如 usage limit)
+- `uran approval approve`、`deny` 說明核准為何不能決定 (已決定、已用掉、逾期、任務已取消)
 
 ### Fixed
 - WebUI 的 GitLab 操作在 GitLab 回應慢時，不再已送出卻顯示逾時，以致重送造成重複留言
@@ -154,6 +158,18 @@
 - 送出審查 (`review`) 與 `comment_on` 等 GitLab 較久時不再提早逾時
 - `read_reports` 沒有 pipeline 時明確回報 `none`；`mr_versions` 不再說截斷的部分可用 `read_mr` 取得
 - miranda、oberon 接受 core 的連線失敗一次後，不再永久停止接受
+- GitLab 操作在 oberon 未連線、限流等確定沒有送出時，不再用掉核准；重試已送出的留言、`create_mr` 時告訴 agent 上次的結果
+- Thread 有主對話排入的一句時，你送出的訊息不再讓那句消失
+- Thread 的任務已取消時，送訊息給它會說明要先重新開啟任務，不再開始後立即停止
+- 停止 Thread 後，主對話先前排定的代核准不再生效
+- 一個 Environment 等容器啟動時，不再擋住其他 Environment 的 Thread、代核准與任務取消
+- 對話回合剛開始時按「停止」不再無效
+- 核准被拒絕或逾期後，GitLab 不再一直標 `agent::awaiting-approval`；任務無法開始時標 `agent::needs-human`
+- 大 MR、任務鏈的核准在放行中途被中斷時，任務不再一直保留
+- 任務回合結束時資料庫忙碌，任務不再一直停在 claimed
+- Thread 內的 `link_repo` 用 Thread 的任務，不再留下沒有結束的 repo 任務
+- 「讓 Agent 修改 Claude 設定」取消或沒有開始時，不再因殘留的提案而不能刪除、改名 Environment
+- 套件學習模式結束時別的 uran 正在執行，不再誤報 portia 重啟失敗
 
 ## [0.5.0] - 2026-12-22
 

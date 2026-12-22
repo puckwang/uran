@@ -79,6 +79,8 @@
 - `gitlab.state_labels` (預設 `true`)：以 `agent::queued`、`awaiting-approval`、`reviewing`、`working`、`done`、`needs-human`、`cancelled`、`declined`、`expired`、`skipped` 顯示狀態
     - MR 用 `reviewing`，Issue 用 `working`
     - 換狀態時移除其他 `agent::` label
+    - 任務的核准被拒絕或逾期、沒有其他等待中的時，由 `awaiting-approval` 改回處理中
+    - 任務無法開始時標 `needs-human`
 - `gitlab.allow.review_mr`、`process_issue` (預設 `true`)：處理 MR、處理 Issue 的任務
 - **操作的權限**：每個操作為「允許、詢問、拒絕」三態，WebUI 的「設定 → 權限」直接切換；設定檔以兩個鍵表示
     - `gitlab.allow.<操作>` (預設 `true`)：`false` 為拒絕

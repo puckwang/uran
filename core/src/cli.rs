@@ -80,7 +80,7 @@ pub enum Command {
         #[command(subcommand)]
         cmd: TaskCmd,
     },
-    /// 需要你核准的 agent 操作 (改 CI 設定的 push、approve、相關 MR)
+    /// 需要你核准的 agent 操作 (GitLab 的寫入、套件、轉送、接手或轉移任務、提問等；`uran approval list` 列出)
     Approval {
         #[command(subcommand)]
         cmd: ApprovalCmd,
@@ -220,9 +220,11 @@ pub enum TaskCmd {
         #[arg(long)]
         all: bool,
     },
+    /// 任務的內文、結果與最近的事件
+    Show { id: i64 },
     /// 取消任務 (queued 或 claimed)
     Cancel { id: i64 },
-    /// 失敗或取消的任務送回佇列 (同一個任務；舊的結果留在事件)
+    /// 失敗或取消的任務送回佇列 (同一個任務；舊的結果留在事件，見 `uran task show`)
     Requeue { id: i64 },
     /// 列出 agent 的提問 (`ask_human`；--all 含已回答)
     Questions {
@@ -289,7 +291,8 @@ pub enum EnvCmd {
     /// 改名 (容器沒在執行時；default 不可改名)：Agent、轉送與 CLAUDE.md、settings.json 跟著改
     Rename { name: String, new: String },
     /// 設定一個欄位：domains_mode、packages_mode (inherit、append、ignore)、domains、npm、nuget、pypi
-    /// (以空白或 `,` 分隔)、package_requests (approve、deny)、lifecycle (idle、always)、idle_minutes
+    /// (以空白或 `,` 分隔)、package_requests (approve、deny)、lifecycle (idle、always)、idle_minutes、
+    /// forwards (永久轉送的容器 port)
     Set {
         name: String,
         key: String,

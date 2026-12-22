@@ -96,8 +96,8 @@ pub struct Outcome {
 struct Output {
     reader: JoinHandle<()>,
     stderr: JoinHandle<()>,
-    /// claude 送出的 `result`：`Some(是否失敗)`
-    ended: Arc<Mutex<Option<bool>>>,
+    /// claude 送出的 `result`：`Some((是否失敗, 已遮蔽的文字))`
+    ended: Arc<Mutex<Option<(bool, String)>>>,
     stderr_tail: Arc<Mutex<Vec<u8>>>,
 }
 
@@ -225,6 +225,8 @@ impl Clock {
 #[derive(Default)]
 struct Rt {
     live: Vec<Live>,
+    /// 已改為 `running`、程序還沒登記的回合 → 這段期間要求停止的原因
+    starting: BTreeMap<String, Option<String>>,
     /// 結束的回合 (chat, turn) → 結果與結束的時間：Auto 取走
     done: BTreeMap<(String, i64), (Outcome, Instant)>,
 }
@@ -452,11 +454,11 @@ fn read_output(home: &Home, chat: &str, agent: &str, session: &str, turn: i64, c
                     }
                 };
                 if let Some(end) = events.iter().find(|e| e.kind == "turn_end") {
-                    *ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(end.error);
+                    *ended.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some((end.error, end.text.clone().unwrap_or_default()));
                 }
                 match push_sized(&home, &chat, turn, events) {
                     // 到達上限：之後的輸出不記錄，停止回合 (不讓 agent 在看不到的情況下繼續改檔、留言)
-                    // (回合還沒登記時 stop 回 false，下一行再試)
                     Ok(size) if size >= chats::MAX_CHAT_BYTES && !full => {
                         full = stop(&chat, Some(FULL_REASON));
                         if full {
@@ -568,7 +570,9 @@ pub fn begin(ctx: &Context, cfg: &Config, spec: Spec<'_>) -> Result<()> {
     let store = Store::open(&ctx.home)?;
     // 之前的回合留下的停止要求不套用到這個回合
     let _ = stop_requested(&ctx.home, &spec.chat.id);
-    let chat = store.chat_transition(&spec.chat.id, Transition::StartTurn)?;
+    // `from`：主對話排入的那一句
+    let chat = store.chat_start_turn(&spec.chat.id, spec.from.is_some())?;
+    rt().starting.insert(chat.id.clone(), None);
     let _ = store.chat_set_session(&chat.id, &spec.session);
     // 開始之後的錯誤一律把回合記為失敗 (不留下沒有程序的 `running`)
     let mut first = Vec::new();
@@ -585,6 +589,7 @@ pub fn begin(ctx: &Context, cfg: &Config, spec: Spec<'_>) -> Result<()> {
     match started {
         Ok(()) => Ok(()),
         Err(e) => {
+            rt().starting.remove(&chat.id);
             let why = format!("{START_FAILED}{}", e.0);
             let _ = push(&ctx.home, &chat.id, chat.turn, vec![turn_end(&why, true)]);
             if let Ok(c) = store.chat_transition(&chat.id, Transition::TurnFailed) {
@@ -650,7 +655,13 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>) -> Result<()
         }
     };
     let output = read_output(&ctx.home, &chat.id, &chat.agent, &session, chat.turn, &mut child);
-    rt().live.push(Live {
+    let mut rt = rt();
+    // 登記前就按了停止：立即停止
+    let stop = rt.starting.remove(&chat.id).flatten().map(|why| (why, Instant::now()));
+    if stop.is_some() {
+        let _ = child.kill();
+    }
+    rt.live.push(Live {
         chat: chat.id.clone(),
         agent: chat.agent.clone(),
         env: chat.environment.clone(),
@@ -661,7 +672,7 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>) -> Result<()
         record,
         output: Some(output),
         clock: Clock::new(minutes, asks),
-        stop: None,
+        stop,
         pkilled: false,
         ask: None,
         answered: Vec::new(),
@@ -741,11 +752,19 @@ pub(super) fn kill_in_container(ctx: &Context, env: &str, session: Option<&str>)
 /// 停止回合 (`reason` 為 `None` 是使用者停止)。沒有進行中的回合時回傳 `false`
 pub fn stop(chat: &str, reason: Option<&str>) -> bool {
     let mut rt = rt();
+    let why = reason.unwrap_or(STOPPED_BY_USER).to_string();
     let Some(l) = rt.live.iter_mut().find(|l| l.chat == chat) else {
-        return false;
+        // 剛開始、還沒登記：登記時停止
+        return match rt.starting.get_mut(chat) {
+            Some(s) => {
+                s.get_or_insert(why);
+                true
+            }
+            None => false,
+        };
     };
     if l.stop.is_none() {
-        l.stop = Some((reason.unwrap_or(STOPPED_BY_USER).to_string(), Instant::now()));
+        l.stop = Some((why, Instant::now()));
         let _ = l.child.kill();
     }
     true
@@ -814,9 +833,10 @@ pub fn live_turn(agent: &str, session: &str) -> Option<(String, String)> {
         .map(|l| (l.chat.clone(), l.env.clone()))
 }
 
-/// 回合進行中 (程序還在)
+/// 回合進行中 (程序還在，或正在啟動)
 pub fn running(chat: &str) -> bool {
-    rt().live.iter().any(|l| l.chat == chat)
+    let rt = rt();
+    rt.starting.contains_key(chat) || rt.live.iter().any(|l| l.chat == chat)
 }
 
 /// daemon 的 thread：每秒收尾 (上一個 daemon 留下的回合由 [`recover`] 在啟動時處理)
@@ -1004,13 +1024,17 @@ fn finish(ctx: &Context, mut l: Live) {
         Some(o) => {
             let _ = o.reader.join();
             let _ = o.stderr.join();
-            let ended = *o.ended.lock().unwrap_or_else(|e| e.into_inner());
+            let ended = o.ended.lock().unwrap_or_else(|e| e.into_inner()).take();
             let tail = String::from_utf8_lossy(&o.stderr_tail.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
             (ended, tail)
         }
         None => (None, String::new()),
     };
     set_turn_model(&l.session, None);
+    let (ended, said) = match ended {
+        Some((failed, text)) => (Some(failed), text),
+        None => (None, String::new()),
+    };
     let ok_exit = status.is_some_and(|s| s.success());
     let stopped = l.stop.as_ref().map(|(why, _)| why.clone());
     let user_stop = stopped.as_deref() == Some(STOPPED_BY_USER);
@@ -1019,7 +1043,7 @@ fn finish(ctx: &Context, mut l: Live) {
         (Some(_), _) if user_stop => None,
         (Some(why), _) => Some(why.clone()),
         (None, Some(false)) if ok_exit => None,
-        (None, Some(true)) => Some("the agent reported an error".to_string()),
+        (None, Some(true)) => Some(format!("the agent reported an error{}", error_note(&said))),
         (None, _) => Some(match status {
             Some(s) => format!("the agent exited ({s}){}", stderr_note(&tail)),
             None => "lost the agent process".to_string(),
@@ -1071,6 +1095,20 @@ fn remember(chat: String, turn: i64, outcome: Outcome) {
 }
 
 const DONE_KEEP: Duration = Duration::from_secs(3600);
+
+/// claude 回報的錯誤接在原因後面 (配額用完、API 過載等)：第一行、最多 [`ERROR_NOTE`] 字元
+fn error_note(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map_or(String::new(), |l| {
+            format!(
+                ": {}",
+                sanitize::terminal_safe(&l.chars().take(ERROR_NOTE).collect::<String>())
+            )
+        })
+}
+const ERROR_NOTE: usize = 200;
 
 fn stderr_note(tail: &str) -> String {
     let t = tail.trim();
@@ -3603,5 +3641,151 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         assert!(e.0.contains("WebUI"), "{}", e.0);
         stop(&c.id, None);
         settle(&f, &c.id);
+    }
+
+    /// 主對話排入的一句還沒開始時，使用者的回合不能先開始 (不會蓋掉排入的那句)；排入的那句照常開始
+    #[test]
+    fn queued_thread_messages_are_not_overtaken() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = coordinator_fake();
+        let s = Store::open(&f.ctx.home).unwrap();
+        let lead = new_chat(&f);
+        let id = new_uuid().unwrap();
+        s.thread_spawn(
+            &chats::NewThread {
+                id: &id,
+                agent: "dev",
+                environment: "default",
+                parent: &lead.id,
+                title: "x",
+                depth: 1,
+                ..Default::default()
+            },
+            "do it",
+            "main",
+        )
+        .unwrap();
+        let th = s.chat(&id).unwrap().unwrap();
+        let e = turn(&f, &th, "mine").unwrap_err();
+        assert!(e.0.contains("coordinator"), "{}", e.0);
+        let now = s.chat(&id).unwrap().unwrap();
+        assert_eq!((now.turn, now.state), (th.turn, State::Idle));
+        assert_eq!(s.thread_queue().unwrap().len(), 1);
+        assert!(!running(&id));
+        begin(
+            &f.ctx,
+            &f.cfg,
+            Spec {
+                chat: &th,
+                session: agent::new_session_id(),
+                kind: agent::SessionKind::Chat,
+                web: true,
+                user_text: Some("do it"),
+                prompt: "do it".into(),
+                task: None,
+                untrusted: false,
+                from: Some("main"),
+                notice: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(s.chat(&id).unwrap().unwrap().turn, th.turn + 1);
+        stop(&id, None);
+        settle(&f, &id);
+    }
+
+    /// 回合正在啟動、程序還沒登記時按停止：登記後立即停止
+    #[test]
+    fn stopping_while_the_turn_starts() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake("exec sleep 30");
+        let s = Store::open(&f.ctx.home).unwrap();
+        let c = new_chat(&f);
+        assert!(!stop(&c.id, None), "nothing is running");
+        let c = s.chat_start_turn(&c.id, false).unwrap();
+        rt().starting.insert(c.id.clone(), None);
+        assert!(running(&c.id));
+        assert!(stop(&c.id, None));
+        let spec = Spec {
+            chat: &c,
+            session: agent::new_session_id(),
+            kind: agent::SessionKind::Chat,
+            web: true,
+            user_text: Some("go"),
+            prompt: "go".into(),
+            task: None,
+            untrusted: false,
+            from: None,
+            notice: None,
+        };
+        spawn(&f.ctx, &f.cfg, &c, &spec).unwrap();
+        settle(&f, &c.id);
+        assert_eq!(
+            take_outcome(&c.id, c.turn).unwrap().stopped.as_deref(),
+            Some(STOPPED_BY_USER)
+        );
+    }
+
+    /// claude 回報的錯誤 (配額用完等) 寫進失敗的原因：只有第一行、清除控制字元、限制長度
+    #[test]
+    fn reported_errors_say_why() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake(
+            r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"duration_ms":5,"result":"usage limit reached\nmore"}'"#,
+        );
+        let c = new_chat(&f);
+        turn(&f, &c, "go").unwrap();
+        let done = settle(&f, &c.id);
+        assert_eq!(done.state, State::Failed);
+        assert_eq!(
+            take_outcome(&c.id, 1).unwrap().error.as_deref(),
+            Some("the agent reported an error: usage limit reached")
+        );
+        assert_eq!(error_note(" \n"), "");
+        assert_eq!(error_note("\n a\u{1b}[2J"), ": a?[2J");
+        assert_eq!(error_note(&"字".repeat(500)).chars().count(), 2 + ERROR_NOTE);
+    }
+
+    /// 主對話代核准的 30 秒內請求的回合已結束 (你停止了 Thread)：到期不核准，留給你
+    #[test]
+    fn scheduled_approvals_need_the_turn_still_running() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = coordinator_fake();
+        let s = Store::open(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "lead").unwrap();
+        let session = session_of(&main.id);
+        let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+        let o = super::super::threads::Origin {
+            agent: "main",
+            session: &session,
+            source: Some(&ip),
+        };
+        let r = super::super::threads::op(
+            &s,
+            &f.ctx.home,
+            &f.cfg,
+            &o,
+            "spawn_thread",
+            json!({"agent": "dev", "text": "x"}),
+        )
+        .unwrap();
+        let tid = r["thread_id"].as_str().unwrap().to_string();
+        super::super::threads::take_queue(&s);
+        turn(&f, &s.chat(&tid).unwrap().unwrap(), "x").unwrap();
+        let ts = session_of(&tid);
+        let ap = s
+            .request_approval(0, "dev", "gitlab comment", "h", "post a comment", "")
+            .unwrap();
+        s.approval_set_session(ap, "dev", &ts).unwrap();
+        set_turn_model_for_test(&session, "claude-opus-5-5");
+        super::super::threads::approve(&s, &f.cfg, &o, json!({"approval_id": ap, "approve": true})).unwrap();
+        stop(&tid, None);
+        settle(&f, &tid);
+        let late = crate::time::now_ms() + super::super::threads::PARENT_DELAY_MS + 1000;
+        super::super::threads::approve_due(&s, &f.cfg, late);
+        assert_ne!(s.approval(ap).unwrap().unwrap().status, "approved");
+        stop(&main.id, None);
+        settle(&f, &main.id);
     }
 }

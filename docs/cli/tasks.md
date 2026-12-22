@@ -12,6 +12,7 @@ uran task add --mr team/app!12 --agent amend < review.md   # 把 MR 指定給 Ag
 uran task add --issue team/app#7 < /dev/null                # 由 Issue 建立任務，不指定 Agent
 uran task questions                        # agent 的提問 (ask_human)；--all 含已回答
 uran task answer 4 "用 PostgreSQL"          # 回答：任務重新排隊給提問的 agent
+uran task show 3                           # 內文、結果與最近 100 筆事件
 uran task cancel 3
 uran task requeue 3                        # 失敗或取消的任務送回佇列
 ```
@@ -42,11 +43,12 @@ uran task requeue 3                        # 失敗或取消的任務送回佇�
     - 取消或結束的任務不能回答
     - WebUI 任務頁也可回答
 - `requeue`：`failed`、`cancelled` 的任務回到 `queued`，同一個任務
-    - 清除 claim 與結果，舊的結果寫進事件
+    - 清除 claim 與結果，舊的結果寫進事件 (`uran task show` 看得到)
+    - Thread 的任務拒絕：在 WebUI 的任務頁重新開啟，或取消封存那段 Thread
     - `--mr`、`--issue` 任務還沒確認時重新確認範圍與信任
     - 同一個 MR／Issue 已有其他進行中的任務時拒絕
     - `repo` 任務拒絕
-- **輸出**：`uran task list` 把控制字元、bidi、換行換成 `?`
+- **輸出**：`uran task list` 把控制字元、bidi、換行換成 `?`；`show` 的內文與結果保留換行
     - 建立者不受信任的 GitLab 任務在 source 欄加 `!`
     - status 欄 `question`：等待回答
     - `approval`：等待核准或 core daemon 確認
@@ -104,7 +106,7 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
     - 內容不同、別的 agent 都不適用
     - 等待中的請求 24 小時未處理即過期；核准後 24 小時內有效，從核准時起算
     - 任務取消、Agent 刪除或改名時，它的核准失效
-    - 只能用一次
+    - 只能用一次；確定沒有送到或沒有改動 GitLab 時 (oberon 未連線、限流等) 不算用掉，可以再用同一個
     - `ask` 例外：只供 `approval_status` 查詢，核准後不過期
     - `auto untrusted` 例外：核准後不過期 (排隊等並行名額時不必再核准)；任務內容或 MR 的 HEAD 改變時要重新核准
     - 相關 MR 的核准在每個 MR 都成功後才用掉

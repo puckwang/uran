@@ -95,7 +95,7 @@
     - 使用者層級 Claude 設定的位置與掛載檢查：`mounted read-only` 或 `WARNING: …`
     - core daemon 是否執行
     - 啟用時：GitLab 輪詢狀態
-- `uran task add <標題> [--body-file 檔案] [--agent 名稱]`、`add --mr <專案>!<iid>|--issue <專案>#<iid> [--agent 名稱]`、`list [--all]`、`cancel <id>`、`requeue <id>`、`questions [--all]`、`answer <id> <回答>`：Task List
+- `uran task add <標題> [--body-file 檔案] [--agent 名稱]`、`add --mr <專案>!<iid>|--issue <專案>#<iid> [--agent 名稱]`、`list [--all]`、`show <id>`、`cancel <id>`、`requeue <id>`、`questions [--all]`、`answer <id> <回答>`：Task List
     - [說明](tasks.md#uran-task)
 - `uran chat list [--all]`、`show <id>`、`stop <id>`：WebUI 的對話，不能開始或送出
     - [說明](tasks.md#uran-chat)
