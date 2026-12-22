@@ -5510,6 +5510,10 @@ button.ov-quota:hover {
   gap: 8px;
 }
 
+.gl-main[hidden] {
+  display: none;
+}
+
 .gl-side {
   display: flex;
   flex-direction: column;

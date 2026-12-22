@@ -895,6 +895,31 @@ export function SectionNav({ label, items }: { label: string; items: readonly { 
   );
 }
 
+/** 分頁列 (`TabList`) 中一個分頁的 id；內容以 `role="tabpanel"`、`id={panel}`、`aria-labelledby={tabId(panel, 目前的分頁)}` 對應 */
+export const tabId = (panel: string, key: string) => `${panel}-${key}`;
+
+/** 分頁列：←→、Home、End 切換，Tab 只停在目前的分頁 */
+export function TabList<K extends string>({ label, items, current, onPick, panel, className, tabClass }: { label: string; items: readonly { key: K; label: string }[]; current: K; onPick: (k: K) => void; panel: string; className: string; tabClass: (on: boolean) => string }) {
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const i = items.findIndex((t) => t.key === current);
+    const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: items.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    const next = items[(to + items.length) % items.length]!;
+    onPick(next.key);
+    document.getElementById(tabId(panel, next.key))?.focus();
+  };
+  return (
+    <div className={className} role="tablist" aria-label={label} onKeyDown={onKey}>
+      {items.map((t) => (
+        <button key={t.key} id={tabId(panel, t.key)} type="button" role="tab" aria-selected={current === t.key} aria-controls={panel} tabIndex={current === t.key ? 0 : -1} className={tabClass(current === t.key)} onClick={() => onPick(t.key)}>
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** 可排序的欄位標題：按一下排序，再按反向 */
 export function SortTh<K extends string>({ k, label, sort, onSort, className }: { k: K; label: string; sort: { key: K; dir: 1 | -1 } | null; onSort: (k: K) => void; className?: string }) {
   const on = sort !== null && sort.key === k;
