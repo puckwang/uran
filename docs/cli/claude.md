@@ -64,6 +64,7 @@ uran claude marketplace remove acme
     - 稽核 `claude_gitlab_fetch`
 - **檢查**：symlink、擁有者、大小、UTF-8 與數量 (本機資料夾的 `.git`、`.hg`、`.svn` 略過，不複製)
     - 每個檔案 256 KiB 以內，`~/.uran/claude/` 合計 1024 個檔案
+    - `#!` 開頭的檔案寫入後可直接執行 (0700)，其他為 0600；不沿用來源的權限
 - **套用**：列出內容，確認後整個取代，同名的取代
     - 會在 agent 容器內執行程式的內容，要完整輸入來源的 repo
     - `github:` 為 `owner/repo`

@@ -1,6 +1,7 @@
 //! 使用者層級的 Claude Code 設定 (`~/.uran/claude/`)：由使用者在主機上編輯 (`uran config edit claude`)
-//! 或在編輯容器內修改 (`uran agent --edit-claude`，結束後檢查並確認才套用)，唯讀掛載為 agent 的
-//! `~/.claude/settings.json`、`CLAUDE.md` 與 [`SUBDIRS`]。
+//! 或在編輯容器內修改 (`uran agent --edit-claude`，結束後檢查並確認才套用)。容器內唯讀：`CLAUDE.md` 在
+//! `/etc/uran/claude/CLAUDE.md`、[`SUBDIRS`] 在 `~/.claude/` 底下、[`PLUGINS`] 在 [`PLUGINS_MOUNT`]，`settings.json`
+//! 合併進 Environment 的；`~/.claude/CLAUDE.md`、`settings.json` 是 Environment 的 ([`ensure_environment_memory`])。
 //!
 //! agent 改不到：來源在資料目錄 (agent 與 oberon 都沒有掛載)；容器內的 `~/.claude` 本身是獨立的掛載點
 //! (來源 `~/.uran/agent/claude`，不在 agent home 裡)，不能改名或刪除，所以上面的唯讀掛載也搬不走；
@@ -50,8 +51,20 @@ pub fn dir(home: &Home) -> PathBuf {
 }
 
 /// 建立 `~/.uran/claude/` 與缺少的檔案 (內建預設值)；已存在的檔案不覆蓋。回傳目錄並檢查內容 ([`check`])。
+///
+/// 都在時只讀取，不取鎖也不清除 `claude.new/`、`claude.old/` (可能是其他人的 [`replace`] 正在寫)；
+/// 缺少任何一項時持有 [`swap_lock`] 才復原與建立 (否則會在兩次 rename 之間建立預設值，讓設定遺失)。
 pub fn ensure(home: &Home) -> Result<PathBuf> {
     let dir = dir(home);
+    let complete = [SETTINGS, MEMORY]
+        .iter()
+        .chain(&TREES)
+        .all(|n| std::fs::symlink_metadata(dir.join(n)).is_ok());
+    if complete && home::check_private(&dir, true).is_ok() && check(&dir).is_ok() {
+        return Ok(dir);
+    }
+    // 缺少，或讀取途中被取代 (目錄暫時不在)：等進行中的取代完成後再看
+    let _lock = swap_lock(home)?;
     recover(home)?;
     home::ensure_private_dir(&dir)?;
     for (name, default) in [(SETTINGS, DEFAULT_SETTINGS), (MEMORY, DEFAULT_MEMORY)] {
@@ -263,7 +276,16 @@ fn sibling(home: &Home, suffix: &str) -> PathBuf {
     home.path(format!("{DIR}.{suffix}"))
 }
 
-/// [`replace`] 中斷時的復原：`claude/` 不在而 `claude.old/` 在時改回來；殘留的 `claude.new/` 移除。
+/// 取代 `claude/` ([`replace`]) 與復原、建立 ([`ensure`]) 互斥。和全域鎖分開：`ensure` 的呼叫端可能已持有全域鎖
+fn swap_lock(home: &Home) -> Result<crate::lock::Lock> {
+    crate::lock::Lock::wait_at(
+        &home.path("state/claude.lock"),
+        "another uran is saving claude settings",
+        60,
+    )
+}
+
+/// [`replace`] 中斷時的復原：`claude/` 不在而 `claude.old/` 在時改回來；殘留的 `claude.new/` 移除。呼叫端持有 [`swap_lock`]
 fn recover(home: &Home) -> Result<()> {
     let dir = dir(home);
     let old = sibling(home, "old");
@@ -277,6 +299,7 @@ fn recover(home: &Home) -> Result<()> {
 /// 以檢查過的內容 ([`check`] 的回傳值) 整個取代 `~/.uran/claude/`：先寫到 `claude.new/` 並再檢查一次，
 /// 再以兩次 rename 交換 (中斷時由 [`ensure`] 復原)。檔案一律重新寫入，不沿用來源的 inode、權限或連結。
 pub fn replace(home: &Home, files: &[(String, Vec<u8>)]) -> Result<()> {
+    let _lock = swap_lock(home)?;
     recover(home)?;
     let dir = dir(home);
     let new = sibling(home, "new");
@@ -294,6 +317,7 @@ pub fn replace(home: &Home, files: &[(String, Vec<u8>)]) -> Result<()> {
 }
 
 /// 把 (相對路徑, 內容) 寫成新的目錄 (0700，[`TREES`] 一律建立)。相對路徑只接受一般的路徑段。
+/// `#!` 開頭的檔案加上擁有者的執行權限 (hook、skill 直接執行 `scripts/x.sh`)
 pub fn write_tree(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<()> {
     crate::assets::remove_tree(dir)?;
     home::ensure_private_dir(dir)?;
@@ -308,7 +332,14 @@ pub fn write_tree(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<()> {
         if rel.file_name().is_none() {
             return Err(Error::new(format!("invalid file name {}", rel.display())));
         }
-        home::write_atomic(&dir.join(rel), data)?;
+        let path = dir.join(rel);
+        home::write_atomic(&path, data)?;
+        #[cfg(unix)]
+        if data.starts_with(b"#!") {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| Error::io(path.display(), e))?;
+        }
     }
     Ok(())
 }
@@ -662,24 +693,35 @@ pub const PLUGIN_MANIFEST: &str = ".claude-plugin/plugin.json";
 
 /// Markdown frontmatter (`---` 之間) 有沒有頂層的 `hooks`、`mcpServers` (skill、subagent、command 可在此宣告 hook)。
 /// 頂層只接受 `key:`、`"key":`、`'key':` (key 為英數、`_`、`-`)、註解與空行；其他 YAML 寫法 (flow mapping、`?`、
-/// `<<`、anchor、tag、跳脫字元) 與沒有結尾的 `---` 都視為有 (fail closed)。
+/// `<<`、anchor、tag、跳脫字元) 與沒有結尾的 `---` 都視為有 (fail closed)。值為空的 key 之後不縮排的 `- ` 是它的清單，
+/// 不會是頂層的 key。
 pub fn frontmatter_runs_code(data: &[u8]) -> bool {
     let text = String::from_utf8_lossy(data);
     let mut lines = text.trim_start_matches('\u{feff}').lines();
     if lines.next().map(str::trim_end) != Some("---") {
         return false;
     }
+    // 前一個頂層的 key 沒有值：之後可以是不縮排的清單
+    let mut list = false;
     for line in lines {
+        // 單獨的 CR 在 YAML 也是換行，後面可以藏一個頂層的 key
+        if line.contains('\r') {
+            return true;
+        }
         if line.trim_end() == "---" {
             return false;
+        }
+        if list && (line.starts_with("- ") || line.trim_end() == "-") {
+            continue;
         }
         if line.starts_with([' ', '\t']) || line.trim().is_empty() || line.starts_with('#') {
             continue;
         }
         // 頂層的 key (不論大小寫)：`hooks:`、`"mcpServers":`；看不懂的寫法視為有
-        let Some((raw, _)) = line.split_once(':') else {
+        let Some((raw, value)) = line.split_once(':') else {
             return true;
         };
+        list = value.trim().is_empty();
         let raw = raw.trim_end();
         let key = match raw.as_bytes() {
             [q @ (b'"' | b'\''), .., e] if q == e && raw.len() >= 2 => &raw[1..raw.len() - 1],
@@ -1077,6 +1119,80 @@ mod tests {
         ensure(&h).unwrap();
         assert_eq!(check(&d).unwrap(), files);
         assert!(!h.path("claude.new").exists() && !h.path("claude.old").exists());
+    }
+
+    /// 讀取端 ([`ensure`]) 不刪正在寫的 `claude.new/`；取代進行中 (含兩次 rename 之間) 時等它完成，不建立預設值
+    #[test]
+    fn readers_do_not_disturb_a_replace_in_progress() {
+        let (_t, h) = home();
+        let d = ensure(&h).unwrap();
+        let mut files = check(&d).unwrap();
+        files.iter_mut().find(|(n, _)| n == MEMORY).unwrap().1 = b"mine".to_vec();
+        replace(&h, &files).unwrap();
+        let writing = h.path("claude.new");
+        std::fs::create_dir(&writing).unwrap();
+        std::fs::write(writing.join("half"), "x").unwrap();
+        ensure(&h).unwrap();
+        assert!(writing.join("half").exists(), "a reader removed the tree being written");
+        // 兩次 rename 之間：讀取端等鎖，之後看到新的內容
+        let lock = swap_lock(&h).unwrap();
+        std::fs::rename(&d, h.path("claude.old")).unwrap();
+        std::thread::scope(|s| {
+            let reader = s.spawn(|| check(&ensure(&h).unwrap()).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(!d.exists(), "a reader created defaults during the swap");
+            assert!(h.path("claude.old").exists());
+            std::fs::rename(h.path("claude.old"), &d).unwrap();
+            drop(lock);
+            assert_eq!(reader.join().unwrap(), files);
+        });
+        // 同時讀取與取代：都成功，內容不遺失
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| (0..5).for_each(|_| replace(&h, &files).unwrap()));
+            }
+            s.spawn(|| (0..50).for_each(|_| drop(ensure(&h).unwrap())));
+        });
+        assert_eq!(check(&d).unwrap(), files);
+    }
+
+    /// 不縮排的清單是前一個 key 的值，不當成 hooks；清單之後、清單內以 CR 藏的頂層 key 仍看得到
+    #[test]
+    fn unindented_lists_are_not_hooks_but_cannot_hide_them() {
+        let runs = |body: &str| frontmatter_runs_code(format!("---\n{body}\n---\nx").as_bytes());
+        for ok in [
+            "allowed-tools:\n- Bash(git:*)\n- Read\ndescription: x",
+            "allowed-tools:\r\n- Bash(git:*)\r\nname: x\r",
+            "a:\n- x\n  hooks: y\n-\n- hooks: z",
+        ] {
+            assert!(!runs(ok), "{ok:?}");
+        }
+        for bad in [
+            "allowed-tools:\n- Bash\nhooks:\n- x",
+            "allowed-tools:\n- Bash\n\"hooks\":\n- x",
+            "allowed-tools:\n- Bash\rhooks: x",
+            "name: x\rhooks: x",
+            "- a",
+            "name: x\n- a",
+            "a:\n- x\n? hooks\n: x",
+        ] {
+            assert!(runs(bad), "{bad:?}");
+        }
+    }
+
+    /// `#!` 開頭的檔案可直接執行；其他檔案維持 0600，group、other 都沒有權限
+    #[test]
+    fn scripts_stay_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_t, h) = home();
+        let mut files = check(&ensure(&h).unwrap()).unwrap();
+        files.push(("skills/s/scripts/x.sh".into(), b"#!/bin/sh\necho hi\n".to_vec()));
+        files.push(("skills/s/SKILL.md".into(), b"run scripts/x.sh".to_vec()));
+        replace(&h, &files).unwrap();
+        let mode = |n: &str| std::fs::metadata(dir(&h).join(n)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode("skills/s/scripts/x.sh"), 0o700);
+        assert_eq!(mode("skills/s/SKILL.md"), 0o600);
+        check(&dir(&h)).unwrap();
     }
 
     /// 編輯容器的 managed-settings：只移除保護使用者層級設定的規則；ask 模式加入 Edit、Write、Bash 等並固定預設模式

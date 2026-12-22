@@ -32,6 +32,9 @@
 - push 被秘密或 LFS 檢查擋下時，標示位置在 merge commit 並說明下一步 (改用 rebase)
 
 ### Fixed
+- 儲存 Claude 設定時，同時開啟設定頁、預覽或啟動 session 不再使儲存失敗或遺失設定
+- `uran claude add`、`--edit-claude` 帶入的 `#!` 腳本可直接執行，不再 Permission denied
+- SKILL.md 的 frontmatter 用不縮排的清單時，不再被標示為含 hooks 或 MCP server；以單獨的 CR 藏在其中的 `hooks` 視為有
 - 給 agent 的規則：GitLab 的 repo 用 `uran/` 前綴的分支 (以前寫 `agent/`，因此不能 force push、WebUI 也不能開 MR)，並說明 install script 已停用、不要加 `--ignore-scripts`
 - 預設的 `~/.uran/claude/CLAUDE.md` 的位置與生效時機寫錯 (只影響新安裝)
 - Bash 規則的指令解析：`curl -sd`、`curl --json`、`wget --body-file`、`pip install -iURL`、`git remote -v add`、`npm config -g set`、`python -m twine`、`uv run`、`uvx`、`corepack`、`yarn npm` 與加引號的重導向目標 (`> .git/'config'`) 不再繞過 deny、ask 規則
