@@ -2100,10 +2100,11 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 }
             }
             // claim 與消耗核准在同一個交易內 (任務已被他人領取時核准留著；核准已失效時任務也不會被 claim)
-            let claimed = match a.approval_id.filter(|_| needs_approval) {
-                Some(ap) => store.claim_approved(id, agent, positive(ap)?, CLAIM_ACTION, &hash)?,
-                None => store.claim(id, agent)?,
+            let approval = match a.approval_id.filter(|_| needs_approval) {
+                Some(ap) => Some((positive(ap)?, CLAIM_ACTION, hash.as_str())),
+                None => None,
             };
+            let claimed = store.claim_in(id, agent, approval, &req.session)?;
             notify_state(store, env, id, oberon::state_of(&claimed));
             let mut out = json!(claimed);
             // ask_human 的問答 (使用者的回答)：接著做這個任務時參考

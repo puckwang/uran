@@ -58,6 +58,8 @@ pub const APPROVAL_TTL_MS: i64 = 24 * 3600 * 1000;
 pub const APPROVAL_KEEP_DAYS: i64 = 30;
 /// 核准仍可使用的條件：不綁任務 (task 0)，或綁定的任務存在且沒有取消 (`approvals` 表的條件，fail closed)
 const LIVE_APPROVAL_TASK: &str = "(approvals.task_id = 0 OR EXISTS (SELECT 1 FROM tasks WHERE tasks.id = approvals.task_id AND tasks.status != 'cancelled'))";
+/// 任務回合自己再 claim 它的任務 (事件，後接 session)
+const CLAIMED_IN_RUN: &str = "claimed in run ";
 pub const MAX_TITLE: usize = 200;
 /// 核准摘要的上限 (字元數)；超過的部分截掉，重要的內容要放在前面
 pub const MAX_SUMMARY: usize = 2000;
@@ -849,22 +851,45 @@ impl Store {
 
     /// queued → claimed (原子操作：同時兩個 agent claim 只有一個成功)。
     pub fn claim(&self, id: i64, agent: &str) -> Result<Task> {
-        self.claim_row(id, agent)?;
-        self.event(id, agent, "claim")?;
-        self.get(id)?
-            .ok_or_else(|| Error::new(format!("task {id} does not exist")))
+        self.claim_in(id, agent, None, "")
     }
 
-    /// 以核准接手：claim 與消耗核准在同一個交易內，任一個失敗時兩個都不生效
-    /// (不會留下「任務已 claim、agent 卻收到錯誤」的狀態，也不會用掉核准卻沒拿到任務)
+    /// 以核准接手 (核准 id、動作、內容的 hash)
+    #[cfg(test)]
     pub fn claim_approved(&self, id: i64, agent: &str, approval: i64, action: &str, hash: &str) -> Result<Task> {
-        self.expire()?;
+        self.claim_in(id, agent, Some((approval, action, hash)), "")
+    }
+
+    /// claim、消耗核准與事件在同一個交易內，任一個失敗時都不生效
+    /// (不會留下「任務已 claim、agent 卻收到錯誤」的狀態，也不會用掉核准卻沒拿到任務)。
+    /// `session`：提出的 session。它是這個任務執行中的任務回合時記下事件，[`Store::run_superseded`] 才知道是同一個回合接著做
+    pub fn claim_in(&self, id: i64, agent: &str, approval: Option<(i64, &str, &str)>, session: &str) -> Result<Task> {
+        if approval.is_some() {
+            self.expire()?;
+        }
         self.immediate(|| {
             self.claim_row(id, agent)?;
-            self.consume_row(approval, id, agent, action, hash)
+            if let Some((ap, action, hash)) = approval {
+                self.consume_row(ap, id, agent, action, hash)?;
+            }
+            self.event(id, agent, "claim")?;
+            if let Some((ap, ..)) = approval {
+                self.event(id, agent, &format!("approval_used {ap}"))?;
+            }
+            let own: bool = self
+                .conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM auto_runs
+                     WHERE task_id = ?1 AND agent = ?2 AND session = ?3 AND ended_ms IS NULL)",
+                    params![id, agent, session],
+                    |r| r.get(0),
+                )
+                .map_err(|e| self.db(e))?;
+            if own {
+                self.event(id, "uran", &format!("{CLAIMED_IN_RUN}{session}"))?;
+            }
+            Ok(())
         })?;
-        self.event(id, agent, "claim")?;
-        self.event(id, agent, &format!("approval_used {approval}"))?;
         self.get(id)?
             .ok_or_else(|| Error::new(format!("task {id} does not exist")))
     }
@@ -2631,6 +2656,24 @@ impl Store {
         let id = self.conn.last_insert_rowid();
         self.event(task_id, "uran", &format!("auto start {agent}"))?;
         Ok(id)
+    }
+
+    /// 這次執行開始之後，任務又被 claim 過 (取消後重新排入、回答提問後再開始)，而且不是這個回合自己接回去的：
+    /// 任務已屬於另一次執行。以事件的順序判斷 (`auto start` 之後的 `claim`)，daemon 重啟後結果相同
+    pub fn run_superseded(&self, run: i64) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (
+                    SELECT 1 FROM auto_runs r JOIN events c ON c.task_id = r.task_id AND c.event = 'claim'
+                    WHERE r.id = ?1
+                      AND c.id > (SELECT MIN(s.id) FROM events s WHERE s.task_id = r.task_id AND s.actor = 'uran'
+                                    AND s.event LIKE 'auto start %' AND s.ts_ms >= r.started_ms)
+                      AND NOT EXISTS (SELECT 1 FROM events m WHERE m.task_id = r.task_id AND m.id > c.id
+                                        AND m.actor = 'uran' AND m.event = ?2 || r.session))",
+                params![run, CLAIMED_IN_RUN],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))
     }
 
     /// Auto 的一次執行結束：任務的結果 (done、failed 與原因)

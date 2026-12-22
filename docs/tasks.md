@@ -151,6 +151,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
 - **任務回合**：core 不自動開始任務，由你在 WebUI 開始或在對話中請 Agent 接手，見 [cli/agents.md](cli/agents.md#任務回合)
     - 之後 agent 與一般 session 相同：經 miranda、同樣的驗證與核准關卡
     - agent 沒完成就結束、逾時、停止、daemon 重啟時，任務標為 failed
+    - 回合結束前任務又被重新接手 (取消後重新排入、回答提問後再開始)：舊的回合停止，只結束自己的執行紀錄，不改任務；daemon 重啟時也不動已重新接手的任務。同一個回合自己再 claim 的不算
     - daemon 不在時，由容器內的 `timeout` 保證停止
 - <a id="任務佇列"></a>**任務佇列 (接單)**：Agent 的[工作模式](web/modes.md)開了 `tasks` 才從佇列接單
     - 沒開的 Agent：`list_tasks` 不列未指派的任務，`claim_task`、不經核准的 `request_related_mrs` 拒絕未指派的任務；設定外的名稱同樣不能接
