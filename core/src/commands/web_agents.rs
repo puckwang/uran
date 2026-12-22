@@ -868,16 +868,17 @@ pub(super) fn environment_rename(ctx: &Context, actor: &Username, a: &Rename) ->
         json!({"key": "environments", "op": "rename", "value": old, "to": new}),
     )?;
     super::envs::rename_environment(&c, &mut cfg, &store, old, new).map_err(safe)?;
-    if let Err(e) = save_config(ctx, cfg, true) {
-        super::envs::revert_rename(ctx, old, new);
-        return Err(e);
+    let saved = save_config(ctx, cfg, true);
+    if saved.is_err() && super::envs::still_configured(&ctx.home, old) {
+        super::envs::revert_rename(&ctx.home, old, new);
+        return saved.map(|_| json!({}));
     }
     super::envs::rename_chats(&store, old, new);
     // 暫時轉送跟著 Environment (永久轉送在設定內)
     for f in forwards().iter_mut().filter(|f| f.environment == old) {
         f.environment = new.to_string();
     }
-    Ok(json!({}))
+    saved.map(|_| json!({}))
 }
 
 /// 刪除 Environment (`uran env remove` 相同的檢查與步驟)；它的暫時轉送一起停止
@@ -892,9 +893,12 @@ pub(super) fn environment_delete(ctx: &Context, actor: &Username, name: &str) ->
         json!({"key": "environments", "op": "remove", "value": name}),
     )?;
     super::envs::remove_environment(ctx, &mut cfg, name).map_err(safe)?;
-    save_config(ctx, cfg, true)?;
-    stop_forwards_of(name);
-    Ok(json!({}))
+    let saved = save_config(ctx, cfg, true);
+    super::envs::finish_removal(&ctx.home, name);
+    if saved.is_ok() || !super::envs::still_configured(&ctx.home, name) {
+        stop_forwards_of(name);
+    }
+    saved.map(|_| json!({}))
 }
 
 // ---------------------------------------------------------------- Auto

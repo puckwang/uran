@@ -110,6 +110,9 @@
 - WebUI 左側對話清單篩選的 Agent 刪除或改名後，清單一直是空的
 - WebUI Agent 頁在其他區塊儲存時，看不到區塊外的欄位錯誤 (改為切到出錯的區塊)；儲存 CLAUDE.md 後接著打字會誤報檔案被改過而無法儲存
 - WebUI 設定：取消待確認的變更會清掉同頁其他未儲存的修改；新增套件的生態系下拉選了又打開；登入紀錄與 session 讀取失敗顯示成沒有資料；學習模式的剩餘時間與狀態不更新
+- 「讓 Agent 修改 Claude 設定」：一個 Environment 的設定檔壞掉時，其他 Environment 照常到期收回；讀回失敗時重試，不再變成沒有提案的檢視；等待開啟時也不能刪除或改名；開關與 daemon 的推進不再互相覆蓋
+- `uran env claude <名稱> review` 保留換行，不再擠成一行
+- Environment 改名或刪除中途失敗時，它的 CLAUDE.md 與 settings.json 會還原
 - `uran config edit claude|claude-settings` 不再蓋掉編輯期間 WebUI 或 `uran claude add` 存的變更 (編輯內容留在 `.rejected`)
 
 ### Removed
