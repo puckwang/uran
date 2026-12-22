@@ -26,7 +26,7 @@ import type {
 import { Icon } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
 import { TermsCallout } from "../components/Terms";
-import { BadText, Blade, Btn, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, InlineError, LoadBar, LoadFailed, MessageBar, InfoTip, PageTitle, SearchBox, SelectField, Spinner, TabList, tabId, Tip, Txt, useInert, When, type Fact } from "../components/ui";
+import { BadText, Blade, Btn, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, InlineError, LoadBar, LoadFailed, MessageBar, InfoTip, PageTitle, PlainBtn, SearchBox, SelectField, Spinner, TabList, tabId, Tip, Txt, When, type Fact } from "../components/ui";
 import {
   checkBranch,
   canDispatch,
@@ -120,8 +120,7 @@ export function LabelChip({ name }: { name: string }) {
 export function WatchButton({ r, watched, onDone }: { r: ItemRef; watched: boolean; onDone: (msg: string | null, err?: string) => void }) {
   const { busy, run } = useBusy();
   return (
-    <button
-      type="button"
+    <PlainBtn
       className="lnk gl-star"
       aria-pressed={watched}
       aria-label={watched ? "取消追蹤" : "追蹤"}
@@ -139,7 +138,7 @@ export function WatchButton({ r, watched, onDone }: { r: ItemRef; watched: boole
       }
     >
       {watched ? "★" : "☆"}
-    </button>
+    </PlainBtn>
   );
 }
 
@@ -918,11 +917,10 @@ function Attr({ label, onEdit, children }: { label: string; onEdit: () => void; 
 
 /** 行內的文字按鈕；busy 時轉圈並停用 */
 function LinkBtn({ className, busy, disabled, onClick, children }: { className?: string; busy: boolean; disabled: boolean; onClick: () => void; children: ReactNode }) {
-  const { inert, props } = useInert(busy, disabled);
   return (
-    <button {...props} type="button" className={className ? `lnk ${className}` : "lnk"} aria-busy={busy || undefined} onClick={() => !inert && onClick()}>
+    <PlainBtn className={className ? `lnk ${className}` : "lnk"} busy={busy} disabled={disabled} onClick={onClick}>
       {busy && <Spinner size={12} />} {children}
-    </button>
+    </PlainBtn>
   );
 }
 

@@ -166,6 +166,16 @@ export function Btn({ primary = false, success = false, busy = false, paused = f
   );
 }
 
+/** 自訂樣式的按鈕 (沒有 `.btn`)：送出中保留焦點 (同 Btn，不轉圈) */
+export function PlainBtn({ busy = false, disabled, type = "button", onClick, children, ...rest }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onBlur"> & { busy?: boolean }) {
+  const { inert, props } = useInert(busy, disabled);
+  return (
+    <button {...rest} {...props} type={type} onClick={(e) => (inert ? e.preventDefault() : onClick?.(e))} aria-busy={busy || undefined}>
+      {children}
+    </button>
+  );
+}
+
 export function CmdSep() {
   return <span className="cmd-sep" aria-hidden="true" />;
 }

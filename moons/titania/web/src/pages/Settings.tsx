@@ -7,7 +7,7 @@ import { Callout } from "../components/Callout";
 import { LegalLink, TermsCallout } from "../components/Terms";
 import { Select } from "../components/Select";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, InlineError, LoadBar, MessageBar, MinutesDialog, PageTitle, Pager, SearchBox, SelectField, SortTh, StartHint, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
+import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, InlineError, LoadBar, MessageBar, MinutesDialog, PageTitle, Pager, PlainBtn, SearchBox, SelectField, SortTh, StartHint, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
 import { loginEventText, summaryFields } from "../lib/labels";
 import { formatMs, formatTime, query } from "../lib/format";
 import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_APPLY_MAX, LEARN_ECO_OPTIONS, learnKey, overApplyLimit, pickedPackages, toggleVisible, type LearnEco } from "../lib/learn";
@@ -960,9 +960,9 @@ function ConfigForm({ section, head }: { section: FormSection; head?: ReactNode 
                         待確認
                         <Tip tone="info" text={pendingTip(e.proposed)} />
                       </span>
-                      <button type="button" className="linkbtn" disabled={cancel.busy} onClick={() => void onCancel(r)}>
+                      <PlainBtn className="linkbtn" busy={cancel.busy} onClick={() => void onCancel(r)}>
                         取消
-                      </button>
+                      </PlainBtn>
                     </>
                   )}
                 </FormRow>

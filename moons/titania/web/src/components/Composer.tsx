@@ -46,7 +46,10 @@ export function Composer({
   }, [autoFocus, disabled]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!disabled && !busy) onSubmit();
+    if (disabled || busy) return;
+    onSubmit();
+    // 送出後按鈕停用而失去焦點：移回輸入框接著打 (觸控裝置不移，避免彈出鍵盤)
+    if (!matchMedia("(pointer: coarse)").matches) area.current?.focus();
   };
   return (
     <form className={disabled ? "cmp off" : "cmp"} onSubmit={submit} noValidate onClick={(e) => e.target === e.currentTarget && area.current?.focus()}>
