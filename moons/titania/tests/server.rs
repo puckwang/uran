@@ -1066,6 +1066,33 @@ async fn overview_is_aggregated_and_cached() {
     assert_eq!(h.core.ops().len(), 4);
 }
 
+/// 核准或拒絕後總覽重新讀取，不回傳決定前的快取；失敗時也一樣 (可能已經處理)
+#[tokio::test]
+async fn decisions_refresh_the_overview() {
+    for (path, body, ok) in [
+        ("/api/approvals/4/approve", "{}", true),
+        ("/api/approvals/4/deny", "", true),
+        ("/api/approvals/4/approve", "{}", false),
+    ] {
+        let base = default_answer();
+        let h = start_with(Arc::new(move |req: &Value| match req["op"].as_str()? {
+            "approvals.decide" if ok => reply_ok(req, json!({})),
+            "approvals.decide" => reply_ok(req, json!({"unknown": 1})),
+            _ => base(req),
+        }))
+        .await;
+        let l = login(h.addr).await;
+        let lists = || h.core.ops().iter().filter(|o| *o == "approvals.list").count();
+        send(h.addr, "GET", "/api/overview", &l.get(), "").await;
+        assert_eq!(lists(), 1);
+        let r = send(h.addr, "POST", path, &l.post(), body).await;
+        assert_eq!(r.status == 200, ok, "{path}: {}", r.body);
+        let r = send(h.addr, "GET", "/api/overview", &l.get(), "").await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(lists(), 2, "{path} {ok}");
+    }
+}
+
 #[tokio::test]
 async fn core_disconnect_keeps_sessions_but_returns_503() {
     let h = start().await;

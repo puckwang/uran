@@ -783,10 +783,12 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 None
             };
             // 核准時直接套用的變更 (套件、轉移、轉送) 的說明：限制長度、換掉隱藏字元後回給畫面
-            match core
+            let r = core
                 .call::<uran_web_proto::admin::DecideResult>(user, Op::ApprovalsDecide(Decide { id, approve, text }))
-                .await
-            {
+                .await;
+            // 決定後總覽要立即反映；失敗時也清 (可能已經處理)
+            *app.overview.lock().await = None;
+            match r {
                 Ok(mut v) => {
                     v.applied = v.applied.map(|a| core_message(&a));
                     json_response(StatusCode::OK, &v)

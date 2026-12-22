@@ -33,6 +33,7 @@
 
 ### Fixed
 - 磁碟滿時刪除或清空當天的套件稽核檔騰出空間後，portia 自動恢復，不再持續拒絕所有套件請求 (503)
+- WebUI 核准或拒絕後，總覽與待核准數立即更新
 - Bash 規則的指令解析：`uran-bg start <名稱> --` 之後的指令與 npm 的縮寫、別名 (`npm publis`、`npm add-user`、`npm set registry`) 不再繞過 deny、ask 規則
 - GitLab 留言與修改建議：程式碼區塊內 `//`、`/*` 開頭的行不再多一個空白，套用建議後縮排正確
 - 自訂的 `core.excludesFile`、`core.attributesFile` 目錄不存在或寫不進去時，容器不再啟動失敗；檔尾沒有換行時不再接壞最後一條規則
