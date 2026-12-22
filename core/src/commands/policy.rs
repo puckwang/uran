@@ -101,19 +101,32 @@ pub fn network(ctx: &mut Context, cmd: NetworkCmd) -> Result<()> {
         }
         NetworkCmd::Remove { domain } => {
             let domain = domain.trim().to_ascii_lowercase();
-            let before = list.len();
-            list.retain(|d| *d != domain);
-            if list.len() == before {
-                return Err(Error::new(format!("{domain} is not in the allowlist")));
-            }
-            json!({"key": "network", "op": "remove", "value": domain})
+            let mut cfg = ctx.cfg.clone();
+            remove_domain(&mut cfg, &domain).map_err(Error::new)?;
+            let event = json!({"key": "network", "op": "remove", "value": domain});
+            return save_and_apply(ctx, cfg, Service::Egress, event);
         }
     };
     let mut cfg = ctx.cfg.clone();
-    // 移除的網域一併從暫停清單拿掉 (之後再加入時是生效的)
-    cfg.network_paused.retain(|d| list.contains(d));
     cfg.network = Some(list);
     save_and_apply(ctx, cfg, Service::Egress, event)
+}
+
+/// 從白名單移除網域 (CLI 與 WebUI 共用)，暫停狀態一併拿掉 (之後再加入時是生效的)。
+/// 不在清單上、Claude Code 必要的網域 (同 [`set_paused`]) 拒絕
+pub fn remove_domain(cfg: &mut crate::config::Config, domain: &str) -> std::result::Result<(), String> {
+    let mut list = assets::effective_allowlist(cfg);
+    let before = list.len();
+    list.retain(|d| d != domain);
+    if list.len() == before {
+        return Err(format!("{domain} is not in the allowlist"));
+    }
+    if crate::agents::REQUIRED_DOMAINS.contains(&domain) {
+        return Err(format!("{domain} is required by Claude Code and cannot be removed"));
+    }
+    cfg.network_paused.retain(|d| list.contains(d));
+    cfg.network = Some(list);
+    Ok(())
 }
 
 /// 暫停或恢復白名單上的網域 (CLI 與 WebUI 共用)。`domain` 要是清單上的原樣 (小寫，含子網域時以 `.` 開頭)；

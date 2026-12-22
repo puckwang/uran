@@ -328,27 +328,38 @@ const SCAN_DEPTH: usize = 16;
 
 /// workspace 裡仍以 alternates 借用 mirror 的 repo (含 `.git/modules` 的 submodule；登記已移除但資料夾還在的也算)。
 /// 不跟隨 symlink；略過 `node_modules` 與有 `CACHEDIR.TAG` 的快取目錄 (例如 cargo 的 `target`)。
-/// 讀不到 workspace、目錄太多或太深時為 `None` (不刪任何 mirror)
+/// 有讀不到的目錄或檔案 (掃描途中消失的除外)、目錄太多或太深時為 `None` (不刪任何 mirror)
 pub fn alternates_in_use(workspace: &std::path::Path) -> Option<std::collections::BTreeSet<u64>> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let gone = |e: &std::io::Error| matches!(e.kind(), NotFound | NotADirectory);
     let mut used = std::collections::BTreeSet::new();
     let mut stack = vec![(workspace.to_path_buf(), 0usize)];
     let mut seen = 0usize;
     std::fs::read_dir(workspace).ok()?;
     while let Some((dir, depth)) = stack.pop() {
-        if let Ok(text) = std::fs::read_to_string(dir.join("objects/info/alternates")) {
-            used.extend(text.lines().filter_map(alternate_mirror));
+        match std::fs::read(dir.join("objects/info/alternates")) {
+            Ok(b) => used.extend(String::from_utf8_lossy(&b).lines().filter_map(alternate_mirror)),
+            Err(e) if gone(&e) => {}
+            Err(_) => return None,
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(x) => x,
+            Err(e) if gone(&e) => continue,
+            Err(_) => return None,
         };
         for e in entries {
             seen += 1;
             if seen > SCAN_ENTRIES {
                 return None;
             }
-            let Ok(e) = e else { continue };
+            let e = e.ok()?;
             // file_type 不跟隨 symlink
-            if !e.file_type().is_ok_and(|t| t.is_dir()) || e.file_name() == "node_modules" {
+            let is_dir = match e.file_type() {
+                Ok(t) => t.is_dir(),
+                Err(x) if gone(&x) => false,
+                Err(_) => return None,
+            };
+            if !is_dir || e.file_name() == "node_modules" {
                 continue;
             }
             let path = e.path();
@@ -522,6 +533,16 @@ mod tests {
         let got = alternates_in_use(&ws).unwrap();
         assert_eq!(got.into_iter().collect::<Vec<_>>(), vec![1, 2, 3]);
         assert!(alternates_in_use(&dir.path().join("missing")).is_none());
+        // 不是 UTF-8 的 alternates 仍認得其中的 mirror
+        let odd = ws.join("rev/deep/a/b/c/.git/objects/info/alternates");
+        std::fs::write(&odd, b"\xff\n/mirrors/3.git/objects\n").unwrap();
+        assert!(alternates_in_use(&ws).unwrap().contains(&3));
+        // 讀不到的 alternates (以目錄代替：root 執行測試時權限擋不住)：不知道，不刪任何 mirror
+        std::fs::remove_file(&odd).unwrap();
+        std::fs::create_dir(&odd).unwrap();
+        assert!(alternates_in_use(&ws).is_none());
+        std::fs::remove_dir(&odd).unwrap();
+        assert!(alternates_in_use(&ws).is_some());
         // 太深：看不完就不知道
         let mut deep = ws.clone();
         for _ in 0..=SCAN_DEPTH {

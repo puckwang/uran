@@ -49,12 +49,15 @@ pub fn category_of(event: &str) -> Category {
     }
 }
 
-/// 來源：`via=web` 或 `web_*` 事件為 WebUI；actor 不是 `user` 的任務轉換 (agent、auto、GitLab) 為 daemon；其他為 CLI
+/// 來源：`via` 為 `web` 或 `web_*` 事件為 WebUI；`via` 為 `agent`、`mcp` (agent 自己做的)、`daemon`，或 actor 不是 `user` 的任務轉換 (agent、auto、GitLab) 為 daemon；其他為 CLI
 pub fn origin_of(obj: &serde_json::Map<String, Value>) -> Origin {
     let s = |k: &str| obj.get(k).and_then(Value::as_str).unwrap_or_default();
     if s("via") == "web" || s("event").starts_with("web_") {
         Origin::Web
-    } else if (s("event") == "task" && s("actor") != "user") || category_of(s("event")) == Category::Gitlab {
+    } else if matches!(s("via"), "agent" | "mcp" | "daemon")
+        || (s("event") == "task" && s("actor") != "user")
+        || category_of(s("event")) == Category::Gitlab
+    {
         Origin::Daemon
     } else {
         Origin::Cli
@@ -782,6 +785,18 @@ mod tests {
             Origin::Daemon
         );
         assert_eq!(origin_of(&obj(json!({"event":"task","actor":"user"}))), Origin::Cli);
+        // agent 與 daemon 自己做的變更不算使用者在 CLI 做的
+        for (event, via) in [("settings_changed", "mcp"), ("mirror", "daemon"), ("chat", "agent")] {
+            assert_eq!(
+                origin_of(&obj(json!({"event": event, "via": via}))),
+                Origin::Daemon,
+                "{via}"
+            );
+        }
+        assert_eq!(
+            origin_of(&obj(json!({"event":"settings_changed","via":"cli"}))),
+            Origin::Cli
+        );
         assert_eq!(
             origin_of(&obj(json!({"event":"settings_changed","via":"WEB"}))),
             Origin::Cli

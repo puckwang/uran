@@ -568,13 +568,8 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || lsp_runs_repo_code_added(old, new)
         || npm_cooldown_shortened(old, new)
         || telemetry_enabled(old, new)
-        || (old.agent.audit_source != "hook" && new.agent.audit_source == "hook")
-        || (old.agent.decoys && !new.agent.decoys)
-        || old
-            .agent
-            .decoy_location_list()
-            .iter()
-            .any(|l| !new.agent.decoy_location_list().contains(l))
+        || audit_from_hook(old, new)
+        || decoys_reduced(old, new)
         || environments_widened(old, new)
         || web_opened(old, new)
         || web_session_longer(old, new)
@@ -602,6 +597,48 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
             .iter()
             .zip(o.approval.entries())
             .any(|((_, new), (_, old))| *new == "auto" && old != "auto")
+}
+
+/// 誘餌檔關閉或位置變少 (agent 亂翻檔案時較不會被發現)。
+fn decoys_reduced(old: &Config, new: &Config) -> bool {
+    let kept = new.agent.decoy_location_list();
+    (old.agent.decoys && !new.agent.decoys) || old.agent.decoy_location_list().iter().any(|l| !kept.contains(l))
+}
+
+/// tool 稽核改由 agent 容器內的 hook 產生。
+fn audit_from_hook(old: &Config, new: &Config) -> bool {
+    old.agent.audit_source != "hook" && new.agent.audit_source == "hook"
+}
+
+/// [`loosening`] 的說明 (接在設定鍵之後)
+fn loosening_what(old: &Config, new: &Config) -> &'static str {
+    if workspace_moved(old, new) {
+        "moves the directory the agent can write"
+    } else if apt_packages_added(old, new) {
+        "adds packages to the agent image (their install scripts run as root at build time)"
+    } else if lsp_runs_repo_code_added(old, new) {
+        "loads the C# language server, which runs MSBuild and the targets of every C# project it opens (repo code)"
+    } else if npm_cooldown_shortened(old, new) {
+        "shortens the npm cooldown (newly published, possibly malicious versions get installed sooner)"
+    } else if web_opened(old, new) {
+        "opens the WebUI (an admin page for this system) on localhost"
+    } else if telemetry_enabled(old, new) {
+        "sends Claude Code usage data to Anthropic"
+    } else if decoys_reduced(old, new) {
+        "removes decoy files, so an agent that searches for credentials is less likely to be noticed"
+    } else if audit_from_hook(old, new) {
+        "audits tools and prompts from a hook instead of OpenTelemetry (denials are recorded only with the next prompt)"
+    } else if web_session_longer(old, new) {
+        "keeps WebUI logins valid or unattended chat turns running for longer"
+    } else if git_loosened(old, new) {
+        "allows more force pushes or discarding of git changes"
+    } else if new.gitlab.comment_visibility == "public" && old.gitlab.comment_visibility != "public" {
+        "makes the bot's comments visible to everyone who can see the merge request or issue (not only project members)"
+    } else if new.gitlab != old.gitlab {
+        "widens what the GitLab connector may read or post"
+    } else {
+        "allows agents to do more than before"
+    }
 }
 
 /// `new` 有 `old` 沒有的名稱 (只差 ASCII 大小寫視為相同)
@@ -734,7 +771,7 @@ fn editor() -> Vec<String> {
 }
 
 /// `uran config edit claude|claude-settings`：編輯暫存複本，存檔後檢查格式；沒問題才取代原檔，
-/// 有錯時原檔不變，編輯的內容留在 `<檔名>.rejected` 供修正。之後的 `uran start` 依內容重建 agent 容器。
+/// 有錯或編輯期間原檔被別人改過時不取代，編輯的內容留在 `<檔名>.rejected` 供修正。之後的 `uran start` 依內容重建 agent 容器。
 fn edit_claude(ctx: &Context, target: EditTarget) -> Result<()> {
     use crate::claude;
     let dir = claude::ensure(&ctx.home)?;
@@ -764,15 +801,32 @@ fn edit_claude(ctx: &Context, target: EditTarget) -> Result<()> {
             return Ok(false);
         }
         // 暫存檔本身 (一般檔案、權限、大小、UTF-8、settings.json 的格式) 通過才取代原檔
-        if let Err(e) = claude::check_file(&tmp, name) {
+        let keep = |e: Error| {
             let rejected = dir.join(format!("{name}.rejected"));
-            home::write_atomic(&rejected, &after)?;
-            return Err(Error::new(format!(
-                "{name}: {}; the file is unchanged and your edit is saved in {}",
-                e.0,
-                rejected.display()
-            )));
-        }
+            match home::write_atomic(&rejected, &after) {
+                Ok(()) => Error::new(format!(
+                    "{name}: {}; your edit was not applied and is saved in {}",
+                    e.0,
+                    rejected.display()
+                )),
+                Err(w) => w,
+            }
+        };
+        claude::check_file(&tmp, name).map_err(&keep)?;
+        // 編輯期間 (沒有鎖) WebUI、`uran claude add` 可能改了同一個檔案：鎖內重讀，不蓋掉對方的變更
+        let _lock = crate::lock::Lock::wait_at(
+            &ctx.path(crate::lock::START_FILE),
+            "another uran is starting services",
+            30,
+        )
+        .and_then(|l| match std::fs::read(&path) {
+            Ok(now) if now == before => Ok(l),
+            Ok(_) => Err(Error::new(format!(
+                "{name} was changed by something else while you were editing"
+            ))),
+            Err(e) => Err(Error::io(path.display(), e)),
+        })
+        .map_err(&keep)?;
         std::fs::rename(&tmp, &path).map_err(|e| Error::io(path.display(), e))?;
         claude::check(&dir)?;
         Ok(true)
@@ -799,23 +853,7 @@ pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, fields:
         )));
     }
     if loosening(&ctx.cfg, &new) && !yes {
-        let what = if workspace_moved(&ctx.cfg, &new) {
-            "moves the directory the agent can write"
-        } else if apt_packages_added(&ctx.cfg, &new) {
-            "adds packages to the agent image (their install scripts run as root at build time)"
-        } else if lsp_runs_repo_code_added(&ctx.cfg, &new) {
-            "loads the C# language server, which runs MSBuild and the targets of every C# project it opens (repo code)"
-        } else if npm_cooldown_shortened(&ctx.cfg, &new) {
-            "shortens the npm cooldown (newly published, possibly malicious versions get installed sooner)"
-        } else if web_opened(&ctx.cfg, &new) {
-            "opens the WebUI (an admin page for this system) on localhost"
-        } else if telemetry_enabled(&ctx.cfg, &new) {
-            "sends Claude Code usage data to Anthropic"
-        } else if new.gitlab.comment_visibility == "public" && ctx.cfg.gitlab.comment_visibility != "public" {
-            "makes the bot's comments visible to everyone who can see the merge request or issue (not only project members)"
-        } else {
-            "widens what the GitLab connector may read or post"
-        };
+        let what = loosening_what(&ctx.cfg, &new);
         return Err(Error::new(format!("{key} {what}; add --yes to confirm")));
     }
     let moved = new.workspace != ctx.cfg.workspace;
@@ -918,6 +956,25 @@ pub fn connection_url(password: &str, port: u16) -> String {
 mod tests {
     use super::*;
     use crate::config::ProjectRef;
+
+    /// 確認訊息說的是實際放寬的東西：與 GitLab 無關的不說成放寬 GitLab connector
+    #[test]
+    fn loosening_is_described_by_what_changed() {
+        let old = Config::default();
+        for (key, value, want) in [
+            ("agent.decoys", "false", "decoy"),
+            ("agent.audit_source", "hook", "hook"),
+            ("web.max_hours", "72", "logins"),
+            ("agent.git_discard", "allow", "git"),
+            ("gitlab.trigger_users", "alice", "GitLab"),
+        ] {
+            let new = apply_set(&old, key, Some(value)).unwrap();
+            assert!(loosening(&old, &new), "{key}");
+            let what = loosening_what(&old, &new);
+            assert!(what.contains(want), "{key}: {what}");
+            assert_eq!(what.contains("GitLab"), key.starts_with("gitlab."), "{key}: {what}");
+        }
+    }
 
     /// 連線網址：密碼的保留字元以百分比編碼，不會切斷或改寫網址；只連 127.0.0.1
     #[test]

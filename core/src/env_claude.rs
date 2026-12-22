@@ -357,7 +357,7 @@ fn write_proposal(home: &Home, env: &str, p: &Proposal) -> Result<()> {
     home::write_atomic(&dir.join("proposal.json"), text.as_bytes())
 }
 
-/// 讀回可寫的複本 → 提案 (容器已停止使用複本之後呼叫)。複本由 agent 寫入：不跟隨 symlink、限制大小、
+/// 讀回可寫的複本 → 提案 (Environment 沒有 session 之後由 [`advance`] 呼叫)。複本由 agent 寫入：不跟隨 symlink、限制大小、
 /// 必須是 JSON object；讀不到時提案為「沒有變更」並記下原因
 pub fn collect(home: &Home, env: &str) -> Result<Proposal> {
     let dir = edit_dir(&home.build_dir(), env);
@@ -409,40 +409,66 @@ pub fn decide(home: &Home, env: &str, apply: bool) -> Result<()> {
     save(home, &s)
 }
 
-/// 階段的前進 (daemon 每 30 秒)：`busy(env)` 為 Environment 有 session 或 Auto 的任務。回傳需要重建容器的 Environment
-/// (呼叫端重寫 `build/`、重建)。到期的 `On` 改為 `PendingOff`
-pub fn advance(home: &Home, now_unix: u64, busy: &dyn Fn(&str) -> bool) -> Result<Vec<String>> {
+/// [`advance`] 一步的結果
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step {
+    /// 開始：容器要改掛可寫的複本
+    Started,
+    /// 收回：提案已存檔 (`lost` 為無法套用的變更)，容器要回到唯讀
+    Ended { lost: Vec<String> },
+    /// Environment 已不存在：清除它的狀態 (之後同名的不會直接可寫)
+    Dropped,
+}
+
+/// 階段的前進 (daemon 每 30 秒；呼叫端持有全域鎖)：`busy(env)` 為 Environment 有 session 或 Auto 的任務，
+/// `exists(env)` 為它還在設定中。到期的 `On` 改為 `PendingOff`；複本或提案寫好後才進入下一階段。
+/// 一個 Environment 失敗時留在原本的階段 (下一輪重試)，不影響其他的。回傳 (走了的步, 失敗的)
+#[allow(clippy::type_complexity)]
+pub fn advance(
+    home: &Home,
+    now_unix: u64,
+    busy: &dyn Fn(&str) -> bool,
+    exists: &dyn Fn(&str) -> bool,
+) -> Result<(Vec<(String, Step)>, Vec<(String, Error)>)> {
     let mut s = load(home);
-    let mut rebuild = Vec::new();
-    let mut changed = false;
+    let before = s.clone();
+    let (mut steps, mut failed) = (Vec::new(), Vec::new());
+    s.envs.retain(|env, e| {
+        // 檢視中的提案留著 (不再可寫，使用者可以捨棄)
+        let keep = e.phase == Phase::Review || exists(env);
+        if !keep {
+            steps.push((env.clone(), Step::Dropped));
+        }
+        keep
+    });
     for (env, e) in s.envs.iter_mut() {
+        if e.phase == Phase::On && now_unix >= e.until_unix {
+            e.phase = Phase::PendingOff;
+        }
         match e.phase {
-            Phase::PendingOn if !busy(env) => {
-                prepare_copies(home, env)?;
-                e.phase = Phase::On;
-                e.until_unix = now_unix + e.minutes * 60;
-                rebuild.push(env.clone());
-                changed = true;
-            }
-            Phase::On if now_unix >= e.until_unix => {
-                e.phase = Phase::PendingOff;
-                changed = true;
-            }
+            Phase::PendingOn if !busy(env) => match prepare_copies(home, env) {
+                Ok(()) => {
+                    e.phase = Phase::On;
+                    e.until_unix = now_unix + e.minutes * 60;
+                    steps.push((env.clone(), Step::Started));
+                }
+                Err(x) => failed.push((env.clone(), x)),
+            },
+            Phase::PendingOff if !busy(env) => match collect(home, env) {
+                Ok(p) => {
+                    e.phase = Phase::Review;
+                    e.until_unix = 0;
+                    steps.push((env.clone(), Step::Ended { lost: p.lost }));
+                }
+                Err(x) => failed.push((env.clone(), x)),
+            },
             _ => {}
         }
     }
-    for (env, e) in s.envs.iter_mut() {
-        if e.phase == Phase::PendingOff && !busy(env) {
-            e.phase = Phase::Review;
-            e.until_unix = 0;
-            rebuild.push(env.clone());
-            changed = true;
-        }
-    }
-    if changed {
+    if s != before {
         save(home, &s)?;
     }
-    Ok(rebuild)
+    Ok((steps, failed))
 }
 
 /// 開始修改前：把目前的合併結果與 Environment 的 CLAUDE.md 複製到可寫的位置
@@ -526,6 +552,68 @@ mod tests {
         assert!(parse(&format!("{{\"a\":\"{}\"}}", "x".repeat(MAX_SETTINGS_BYTES))).is_err());
     }
 
+    /// 所有 Environment 都存在、都不失敗的 [`advance`]
+    fn step(home: &Home, now: u64, busy: bool) -> Vec<(String, Step)> {
+        let (steps, failed) = advance(home, now, &|_| busy, &|_| true).unwrap();
+        assert!(failed.is_empty(), "{failed:?}");
+        steps
+    }
+
+    /// 一個 Environment 失敗 (settings.json 不是 JSON) 時，其他的照常到期收回；全域設定壞掉時收不回的留在
+    /// PendingOff 重試，不會變成沒有提案的 Review；修好後照常完成
+    #[test]
+    fn one_failure_does_not_keep_others_writable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        crate::claude::ensure(&home).unwrap();
+        for env in ["api", "web"] {
+            write_settings(&home, env, "{}").unwrap();
+        }
+        request_on(&home, "web", 10, "uran").unwrap();
+        step(&home, 0, false);
+        request_on(&home, "api", 10, "uran").unwrap();
+        std::fs::write(settings_path(&home, "api"), "{").unwrap();
+        let (steps, failed) = advance(&home, 601, &|_| false, &|_| true).unwrap();
+        assert_eq!(steps, [("web".into(), Step::Ended { lost: Vec::new() })]);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].0, "api");
+        assert!(!editing(&home, "web"));
+        assert_eq!(load(&home).envs["api"].phase, Phase::PendingOn, "retried");
+
+        write_settings(&home, "api", "{}").unwrap();
+        step(&home, 1000, false);
+        let global = crate::claude::dir(&home).join(crate::claude::SETTINGS);
+        let old = std::fs::read(&global).unwrap();
+        std::fs::write(&global, "{").unwrap();
+        let (steps, failed) = advance(&home, 1601, &|_| false, &|_| true).unwrap();
+        assert!(steps.is_empty());
+        assert_eq!(failed.len(), 1);
+        assert_eq!(
+            load(&home).envs["api"].phase,
+            Phase::PendingOff,
+            "not a review without a proposal"
+        );
+        std::fs::write(&global, old).unwrap();
+        assert_eq!(step(&home, 1602, false).len(), 1);
+        assert!(read_proposal(&home, "api").is_ok());
+    }
+
+    /// 繞過：開啟後刪掉 Environment，再新增同名的：狀態已清除，不會沒有確認就可寫；目錄也不會被重建
+    #[test]
+    fn state_of_a_missing_environment_is_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        crate::claude::ensure(&home).unwrap();
+        request_on(&home, "web", 10, "uran").unwrap();
+        let (steps, failed) = advance(&home, 0, &|_| false, &|_| false).unwrap();
+        assert_eq!(steps, [("web".into(), Step::Dropped)]);
+        assert!(failed.is_empty());
+        assert!(!settings_path(&home, "web").parent().unwrap().exists());
+        assert!(load(&home).envs.is_empty());
+        assert!(step(&home, 1, false).is_empty());
+        assert!(!editing(&home, "web"));
+    }
+
     /// 開關的階段：開啟要等沒有 session；到期或關閉後等沒有 session 再收回；檢視後套用或捨棄
     #[test]
     fn edit_phases_wait_for_sessions() {
@@ -538,9 +626,9 @@ mod tests {
         request_on(&home, "web", 10, "uran").unwrap();
         assert!(request_on(&home, "web", 10, "uran").is_err(), "already on");
         // 有 session：不生效
-        assert!(advance(&home, 1000, &|_| true).unwrap().is_empty());
+        assert!(step(&home, 1000, true).is_empty());
         assert!(!editing(&home, "web"));
-        assert_eq!(advance(&home, 1000, &|_| false).unwrap(), ["web"]);
+        assert_eq!(step(&home, 1000, false), [("web".into(), Step::Started)]);
         assert!(editing(&home, "web"));
         let dir = edit_dir(&home.build_dir(), "web");
         assert!(
@@ -552,12 +640,12 @@ mod tests {
         std::fs::write(dir.join("settings.json"), "{\"model\": \"c\", \"theme\": \"dark\"}").unwrap();
         std::fs::write(dir.join("CLAUDE.md"), "new rules\n").unwrap();
         // 到期，但還有 session：等待
-        assert!(advance(&home, 1000 + 601, &|_| true).unwrap().is_empty());
+        assert!(step(&home, 1000 + 601, true).is_empty());
         assert_eq!(load(&home).envs["web"].phase, Phase::PendingOff);
         assert!(editing(&home, "web"), "still mounted until the sessions end");
-        assert_eq!(advance(&home, 1000 + 602, &|_| false).unwrap(), ["web"]);
+        assert!(matches!(&step(&home, 1000 + 602, false)[..], [(env, Step::Ended { .. })] if env == "web"));
         assert_eq!(load(&home).envs["web"].phase, Phase::Review);
-        let p = collect(&home, "web").unwrap();
+        let p = read_proposal(&home, "web").unwrap();
         assert_eq!(parse(&p.settings).unwrap(), json!({"model": "c", "theme": "dark"}));
         assert_eq!(p.memory, "new rules\n");
         // 套用前正本不變；套用後寫回
@@ -587,7 +675,7 @@ mod tests {
         crate::claude::ensure(&home).unwrap();
         write_settings(&home, "web", "{\"model\": \"b\"}").unwrap();
         request_on(&home, "web", 10, "uran").unwrap();
-        advance(&home, 0, &|_| false).unwrap();
+        step(&home, 0, false);
         let dir = edit_dir(&home.build_dir(), "web");
         let secret = tmp.path().join("secret.json");
         std::fs::write(&secret, "{\"token\": \"x\"}").unwrap();
@@ -595,8 +683,8 @@ mod tests {
         std::os::unix::fs::symlink(&secret, dir.join("settings.json")).unwrap();
         std::fs::write(dir.join("CLAUDE.md"), vec![b'a'; crate::claude::MAX_ENV_MEMORY + 1]).unwrap();
         request_off(&home, "web").unwrap();
-        advance(&home, 1, &|_| false).unwrap();
-        let p = collect(&home, "web").unwrap();
+        step(&home, 1, false);
+        let p = read_proposal(&home, "web").unwrap();
         assert_eq!(parse(&p.settings).unwrap(), json!({"model": "b"}));
         assert!(!p.settings.contains("token"));
         assert_eq!(p.lost.len(), 2, "{:?}", p.lost);

@@ -146,6 +146,25 @@ fn network_and_package_allowlists_are_edited_through_commands() {
         Some(2),
         "removing an entry that is not there fails"
     );
+    // Claude Code 必要的網域不能移除 (不分大小寫)
+    for domain in ["api.anthropic.com", "Platform.Claude.com"] {
+        let out = run(&e, &e.home, &["network", "remove", domain], None);
+        assert_eq!(out.status.code(), Some(2), "{domain}");
+        assert!(stderr(&out).contains("cannot be removed"), "{}", stderr(&out));
+    }
+    // 永久轉送的確認說的是 port，不是網域
+    ok(&["env", "add", "dev"]);
+    let out = run(&e, &e.home, &["env", "set", "dev", "forwards", "3000"], None);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("ports") && !stderr(&out).contains("domains"),
+        "{}",
+        stderr(&out)
+    );
+    ok(&["env", "set", "dev", "domains_mode", "append"]);
+    let out = run(&e, &e.home, &["env", "set", "dev", "domains", "a.example.com"], None);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("domains or packages"), "{}", stderr(&out));
     assert_eq!(
         stdout(&ok(&["network", "list"])),
         "api.anthropic.com\nplatform.claude.com\nexample.com\n"
@@ -1293,6 +1312,18 @@ fn config_edit_claude_validates_before_saving() {
     let out = edit("claude", r#"printf '\377\376' > "$1""#);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(read("CLAUDE.md"), "# Puck 個人層級指示\n");
+    // 編輯期間原檔被別人 (WebUI、uran claude add) 改過：不蓋掉，編輯的內容留在 .rejected
+    let out = edit(
+        "claude",
+        &format!(
+            r#"printf 'mine\n' > "$1"; printf 'theirs\n' > '{}'"#,
+            dir.join("CLAUDE.md").display()
+        ),
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("while you were editing"), "{}", stderr(&out));
+    assert_eq!(read("CLAUDE.md"), "theirs\n");
+    assert_eq!(read("CLAUDE.md.rejected"), "mine\n");
     // 暫存檔不留下
     assert!(!dir.join(".CLAUDE.md.edit").exists() && !dir.join(".settings.json.edit").exists());
     // settings.json 被換成 symlink：開編輯器前就拒絕 (不會讀或寫到連結指向的檔案)

@@ -104,7 +104,7 @@ pub struct EnvIp {
 
 /// 安全事件 (主機稽核最近 7 天)：`kind` 為 `decoy` (誘餌檔被碰到)、`watch_failed` (誘餌監看失敗)、
 /// `login_failed` (WebUI 登入失敗)、`secret` (push 被秘密掃描擋下)。
-/// `action` 為 `stopped`、`stop_failed` (停止失敗)、`unwatched`、`refused`、`blocked`
+/// `action` 為 `stopped`、`stop_failed` (停止失敗)、`unwatched`、`refused`、`suppressed` (登入失敗超過每分鐘上限)、`blocked`
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SecurityEvent {

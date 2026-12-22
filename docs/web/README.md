@@ -361,7 +361,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 來源 | 判斷 |
 |---|---|
 | WebUI | `via: web` 或 `web_*` |
-| daemon | actor 不是 `user` 的任務轉換 |
+| daemon | `via` 為 `agent`、`mcp` (agent 以 MCP tool 做的) 或 `daemon`、actor 不是 `user` 的任務轉換、GitLab 類別的事件 |
 | CLI | 其他 |
 
 ## 設定與資料
