@@ -205,6 +205,12 @@
 - 只套用網路或套件的變更後，其他還沒套用的設定 (例如 `gitlab.url`、升級後的 image) 不再被當成已套用，`uran start` 會補上
 - 同時送出兩段對話時，剛啟動的 Environment 容器不再被重建而中斷先開始的回合
 - 容器引擎沒有回應時，daemon 的停止與重建有時間上限，不再讓 WebUI 存檔與新的對話一直等待
+- 主對話請求的套件、轉送、提問與範圍外 MR 的核准不再綁到別段 Thread 的任務，Thread 結束時不會跟著失效
+- 回合中已回答的提問 (`request_approval`)，回合結束後不再自動多跑一個回合
+- 核准 `package`、`forward`、`transfer`、`reply`、`ask` 後的自動接續不再要 Agent 重新呼叫 tool 而得到參數錯誤
+- 權限模式為 `notify`、`silent` 的套件、轉送、轉移核准後立即套用，套用完才回給 Agent，不再馬上安裝卻被擋下
+- 轉移 GitLab 任務後，狀態 label 回到 `agent::queued`
+- 事前審查的回覆已貼出但紀錄寫不進資料庫時，daemon 重新啟動後不再顯示為被拒絕
 
 ## [0.5.0] - 2026-12-22
 

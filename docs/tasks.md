@@ -76,7 +76,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - `queued`、`claimed` → `cancelled`：使用者；Thread 的任務被取消時 daemon 停止 Thread 的回合
     - `failed`、`cancelled` → `queued`：使用者的 `requeue` (Thread 的任務不行，改用重新開啟)
     - <a id="重新開啟"></a>`done`、`failed`、`cancelled` → 重新開啟 (WebUI 的任務頁與任務面板；在對話頁取消封存 Thread 時也是)：Thread 的任務取消封存那段 Thread、回到 `claimed` (由那段 Thread 的 Agent)，主對話已封存或 Thread 不能取消封存時拒絕並說明；其他任務同 `requeue` 回到 `queued`。寫任務事件與稽核
-    - `claimed` → `queued` 並指定給對方：轉移 (`transfer_task`、WebUI)，由對方的 session、對話或任務回合接手；Thread 的任務不能轉移 (跟著 Thread)
+    - `claimed` → `queued` 並指定給對方：轉移 (`transfer_task`、WebUI)，由對方的 session、對話或任務回合接手；Thread 的任務不能轉移 (跟著 Thread)；GitLab 的 label 回到 `agent::queued`
     - 同時 claim 只有一個成功
 - **claim**：指定給自己時直接 claim；未指派的依 `claim` 權限 ([GitLab 設定](gitlab/configuration.md))：允許時直接 claim (不受信任的除外)，詢問時要核准，拒絕時不能接手
     - `list_tasks` 列出指定給自己與未指派的等待中任務 (要核准的標出)，加上自己 claim 中的全部；等待中的最多 100 筆
@@ -121,6 +121,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 使用者在 WebUI 預覽、可編輯後核准，發出的內容與 SHA-256 與核准在同一個 UPDATE 寫入
     - daemon 取用核准 (同時只有一次)、比對 SHA-256，經清洗與前後綴由 oberon 發出
     - 確定沒送到 oberon (未連線) 時放回，每 30 秒重試
+    - 已貼出但 `reply_sent` 事件寫不進資料庫時，每 30 秒補寫事件，不重複貼出
     - 不能發出、被拒絕或結果不明 (逾時、GitLab 可能已套用) 的改為 `denied`，事件記原因，不重複貼出
 - **核准**：使用者以 `uran approval approve` 核准，動作一覽見 [cli/tasks.md](cli/tasks.md#核准)
     - 權限為「詢問」的 GitLab 操作：`gitlab <操作>`，預設為 `mr_update`、`approve`、`push_ci` ([GitLab 設定](gitlab/configuration.md))

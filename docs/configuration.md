@@ -347,7 +347,7 @@ flowchart LR
 | `silent` | 直接執行，只留稽核 |
 
 - `permissions.<動作>` (預設 `ask`)：`package`、`forward`、`transfer`
-    - `notify`、`silent`：請求立即核准 (核准者 `auto`)，30 秒內套用
+    - `notify`、`silent`：請求立即核准 (核准者 `auto`) 並套用，失敗時每 30 秒重試
 - `permissions.rules."<規則>"`：內嵌 managed-settings 的 deny、ask 規則 (`uran permission list` 列出)，下次 session 生效
     - 預設依風險分類 (寫死在程式，設定不能改分類)
 

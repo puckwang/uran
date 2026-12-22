@@ -10,6 +10,7 @@ use uran_web_proto::chats::{
 };
 
 use super::chat::{self, Spec};
+use super::daemon::ASK_ACTION;
 use super::web::{Masker, OpResult, audit_first, fit, fresh, id_i64, internal, load_cfg, to_value};
 use super::{Context, agent, services, task_run};
 use crate::config::Config;
@@ -149,10 +150,23 @@ pub fn approvals_prompt(decided: &[(i64, String, String)]) -> String {
             format!("#{id} ({action}) {verdict}")
         })
         .collect();
-    format!(
-        "[uran] 核准 {}。請繼續 (approved: call the tool again with only approval_id; denied: do not retry).",
-        items.join("；")
-    )
+    // uran 自己執行的不接受 approval_id，要 agent 重呼叫只會得到參數錯誤
+    let applied = |a: &str| super::envs::APPLIED_ACTIONS.contains(&a) || a == super::daemon::REPLY_ACTION;
+    let approved = |f: &dyn Fn(&str) -> bool| decided.iter().any(|(_, a, s)| s != "denied" && f(a));
+    let mut hints = Vec::new();
+    if approved(&|a| !applied(a) && a != ASK_ACTION) {
+        hints.push("approved: call the tool again with only approval_id");
+    }
+    if approved(&applied) {
+        hints.push(
+            "approved package, forward, transfer, reply: uran carries it out itself, do not call the tool again (package: install it again)",
+        );
+    }
+    if approved(&|a| a == ASK_ACTION) {
+        hints.push("approved ask: the user said yes, there is nothing to call again");
+    }
+    hints.push("denied: do not retry");
+    format!("[uran] 核准 {}。請繼續 ({}).", items.join("；"), hints.join("; "))
 }
 
 /// 回合結束後才決定的核准：依 `approvals.session` 找出請求它的回合 (對話最後一個回合)，
@@ -171,7 +185,9 @@ pub(super) fn continue_after_approvals(ctx: &Context) {
         let Ok(list) = s.approvals_of_session(&c.agent, &session) else {
             continue;
         };
-        let decided = to_continue(list, notified, c.updated_ms);
+        let decided = to_continue(list, notified, c.updated_ms, |id| {
+            super::daemon::answer_was_seen(&session, id)
+        });
         let Some(last) = decided.last().map(|d| d.0) else {
             continue;
         };
@@ -191,18 +207,23 @@ pub(super) fn continue_after_approvals(ctx: &Context) {
 }
 
 /// 要接續的核准：還有 pending 時不接續；只取上次接續之後、沒有過期，且回合結束 (`ended_ms`) 之後才決定的，
-/// 或回合中核准但沒有用掉的 (miranda 的等待已結束，沒有重試)
+/// 或回合中核准但沒有用掉的 (miranda 的等待已結束，沒有重試)。`ask` 核准後一直是 approved：
+/// agent 在回合中已收到同意的 (`seen`) 不接續
 fn to_continue(
     list: Vec<(i64, String, String, Option<i64>)>,
     notified: i64,
     ended_ms: i64,
+    seen: impl Fn(i64) -> bool,
 ) -> Vec<(i64, String, String)> {
     if list.iter().any(|(_, _, status, _)| status == "pending") {
         return Vec::new();
     }
     list.into_iter()
-        .filter(|(id, _, status, at)| {
-            *id > notified && status != "expired" && (status == "approved" || at.is_some_and(|ms| ms >= ended_ms))
+        .filter(|(id, action, status, at)| {
+            *id > notified
+                && status != "expired"
+                && !(action == ASK_ACTION && status == "approved" && seen(*id))
+                && (status == "approved" || at.is_some_and(|ms| ms >= ended_ms))
         })
         .map(|(id, action, status, _)| (id, action, status))
         .collect()
@@ -1166,7 +1187,15 @@ mod tests {
     fn continues_only_after_every_approval_of_the_turn_is_decided() {
         let ap = |id: i64, status: &str, at: Option<i64>| (id, "push ci".to_string(), status.to_string(), at);
         // 還有 pending：不接續
-        assert!(to_continue(vec![ap(1, "approved", Some(200)), ap(2, "pending", None)], 0, 100).is_empty());
+        assert!(
+            to_continue(
+                vec![ap(1, "approved", Some(200)), ap(2, "pending", None)],
+                0,
+                100,
+                |_| false
+            )
+            .is_empty()
+        );
         // 回合中就決定且已用掉的 (miranda 已重試)、回合中拒絕的、過期的、接續過的：不算；
         // 回合中核准但沒有用掉的 (miranda 的等待已結束)：接續
         let got = to_continue(
@@ -1180,9 +1209,10 @@ mod tests {
             ],
             0,
             100,
+            |_| true,
         );
         assert_eq!(got.iter().map(|d| d.0).collect::<Vec<_>>(), [3, 4, 6]);
-        assert!(to_continue(vec![ap(3, "approved", Some(150))], 3, 100).is_empty());
+        assert!(to_continue(vec![ap(3, "approved", Some(150))], 3, 100, |_| false).is_empty());
         assert_eq!(
             approvals_prompt(&[
                 (3, "push ci".into(), "used".into()),
@@ -1190,6 +1220,46 @@ mod tests {
             ]),
             "[uran] 核准 #3 (push ci) 已核准；#4 (claim) 已拒絕。請繼續 (approved: call the tool again with only approval_id; denied: do not retry)."
         );
+    }
+
+    /// 提問的同意在回合中已交給 agent：不再多跑一個回合；沒交到 (miranda 已不等) 或回合結束後才同意的照常接續
+    #[test]
+    fn answers_the_agent_already_has_do_not_start_another_turn() {
+        let ask = |id: i64, status: &str, at: i64| (id, "ask".to_string(), status.to_string(), Some(at));
+        let list = || {
+            vec![
+                ask(1, "approved", 50),
+                ask(2, "approved", 60),
+                ask(3, "approved", 150),
+                ask(4, "denied", 160),
+                ask(5, "denied", 70),
+            ]
+        };
+        let ids = |seen: &dyn Fn(i64) -> bool| -> Vec<i64> {
+            to_continue(list(), 0, 100, seen).into_iter().map(|d| d.0).collect()
+        };
+        assert_eq!(ids(&|id| id == 1), [2, 3, 4]);
+        assert!(to_continue(vec![ask(1, "approved", 50)], 0, 100, |_| true).is_empty());
+    }
+
+    /// 接續的提示依動作說明：uran 自己執行的與提問不接受 approval_id，不可叫 agent 重呼叫
+    #[test]
+    fn the_continuation_prompt_follows_the_action() {
+        let prompt = |items: &[(&str, &str)]| {
+            let list: Vec<_> = items.iter().map(|(a, s)| (1, a.to_string(), s.to_string())).collect();
+            approvals_prompt(&list)
+        };
+        const RETRY: &str = "call the tool again with only approval_id";
+        for action in ["package", "forward", "transfer", "reply"] {
+            let p = prompt(&[(action, "used")]);
+            assert!(!p.contains(RETRY) && p.contains("carries it out itself"), "{p}");
+        }
+        let p = prompt(&[("ask", "approved")]);
+        assert!(!p.contains(RETRY) && p.contains("the user said yes"), "{p}");
+        let p = prompt(&[("push ci", "approved"), ("package", "used")]);
+        assert!(p.contains(RETRY) && p.contains("carries it out itself"), "{p}");
+        let p = prompt(&[("package", "denied")]);
+        assert!(p.contains("(denied: do not retry)"), "{p}");
     }
 
     #[test]
