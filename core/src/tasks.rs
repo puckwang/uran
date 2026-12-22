@@ -1164,7 +1164,7 @@ impl Store {
         Ok(n)
     }
 
-    /// 使用者把失敗或取消的任務送回佇列 (同一個任務)：清掉 claimed_by、結果與保留；舊的結果留在 events。
+    /// 使用者把失敗或取消的任務送回佇列 (同一個任務)：清掉 claimed_by、assignee、結果與保留；舊的結果留在 events。
     /// GitLab 任務：同一個 MR／Issue 已有其他進行中的任務時拒絕 (新的觸發已建立任務)；之後送 `agent::queued`。
     pub fn requeue(&self, id: i64, actor: &str) -> Result<()> {
         // Thread 的任務只跟著它的 Thread 重新開啟：回到佇列會由其他回合 claim，脫離 Thread
@@ -1224,7 +1224,9 @@ impl Store {
             .conn
             .execute(
                 // 尚未解析的 MR、Issue 指定 (取消時 held 已清除)：重新保留，由 daemon 再解析 (範圍與信任的檢查)
-                "UPDATE tasks SET status = 'queued', claimed_by = NULL, result = NULL, held = ?4, updated_ms = ?3
+                // (指定的 Agent 也保留)。其他任務清掉 assignee：可改由別的 Agent 開始
+                "UPDATE tasks SET status = 'queued', claimed_by = NULL, result = NULL, held = ?4, updated_ms = ?3,
+                   assignee = CASE WHEN ?4 THEN assignee END
                  WHERE id = ?1 AND status = ?2",
                 params![id, t.status.as_str(), time::now_ms(), unresolved],
             )
@@ -3462,6 +3464,24 @@ mod tests {
         s.claim(id, "a").unwrap();
     }
 
+    /// 送回佇列時清掉指定的 Agent (可改由別的 Agent 開始)；還沒解析的 MR 指定保留，解析後仍交給它
+    #[test]
+    fn requeue_clears_the_assignee() {
+        let (_t, s) = store();
+        let id = s.add_for("t", "", "user", Some("a")).unwrap();
+        s.claim(id, "a").unwrap();
+        s.complete(id, "a", Status::Failed, "x").unwrap();
+        s.requeue(id, "web").unwrap();
+        assert_eq!(s.get(id).unwrap().unwrap().assignee, None);
+        s.assign(id, Some("b"), "web").unwrap();
+        s.claim(id, "b").unwrap();
+        let mr = s.add_item_request("mr", "g/p", 3, Some("a"), "").unwrap();
+        s.cancel(mr).unwrap();
+        s.requeue(mr, "user").unwrap();
+        let t = s.get(mr).unwrap().unwrap();
+        assert_eq!((t.held, t.assignee.as_deref()), (true, Some("a")));
+    }
+
     #[test]
     fn transitions_cannot_be_forced() {
         let (_t, s) = store();
@@ -4491,9 +4511,14 @@ mod tests {
             .query_row("SELECT agent FROM chat_runs", [], |r| r.get(0))
             .unwrap();
         assert_eq!(run, "new");
-        // 已結束的任務送回佇列：新名稱能接，同名的新 Agent 不能；claimed_by 維持舊名
-        assert_eq!(s.get(ended).unwrap().unwrap().claimed_by.as_deref(), Some("old"));
+        // 已結束的任務的指定跟著改名，claimed_by 維持舊名；送回佇列後指定給新名稱，同名的新 Agent 不能接
+        let t = s.get(ended).unwrap().unwrap();
+        assert_eq!(
+            (t.claimed_by.as_deref(), t.assignee.as_deref()),
+            (Some("old"), Some("new"))
+        );
         s.requeue(ended, "user").unwrap();
+        s.assign(ended, Some("new"), "user").unwrap();
         assert!(s.claim(ended, "old").is_err());
         s.claim(ended, "new").unwrap();
         // 刪除 Agent：已結束的改為未指派，進行中的不動

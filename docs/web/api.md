@@ -47,7 +47,7 @@
 | | `queued` 的任務另帶 `assignee` (指定的 Agent，只有它能開始)；保留中的帶 `waiting`：`checking` (向 GitLab 確認項目)、`answer` (等你回答)、`approval` (等核准) |
 | `POST /api/tasks` | 新增 |
 | `POST /api/tasks/{id}/cancel` | 取消 |
-| `POST /api/tasks/{id}/requeue` | 送回佇列 |
+| `POST /api/tasks/{id}/requeue` | 送回佇列，清掉指定的 Agent |
 | `POST /api/tasks/{id}/reopen` | [重新開啟](../tasks.md#重新開啟) `done`、`failed`、`cancelled` 的任務：Thread 的任務取消封存那段 Thread、回到 `claimed`；其他回到佇列。放寬 (稽核記 `loosening`) |
 | `POST /api/tasks/mr` | 由既有的 MR 或 Issue 建立任務：`{kind, project, iid, agent, body, start}`；`start` (選填) 時排入分派佇列，需要 `agent` |
 | | `kind` 省略為 `mr`，`agent` 省略時不指定 |

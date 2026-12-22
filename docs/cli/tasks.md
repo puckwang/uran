@@ -43,9 +43,9 @@ uran task requeue 3                        # 失敗或取消的任務送回佇�
     - 取消或結束的任務不能回答
     - WebUI 任務頁也可回答
 - `requeue`：`failed`、`cancelled` 的任務回到 `queued`，同一個任務
-    - 清除 claim 與結果，舊的結果寫進事件 (`uran task show` 看得到)
+    - 清除 claim、指定的 Agent 與結果，舊的結果寫進事件 (`uran task show` 看得到)
     - Thread 的任務拒絕：在 WebUI 的任務頁重新開啟，或取消封存那段 Thread
-    - `--mr`、`--issue` 任務還沒確認時重新確認範圍與信任
+    - `--mr`、`--issue` 任務還沒確認時保留指定的 Agent，重新確認範圍與信任
     - 同一個 MR／Issue 已有其他進行中的任務時拒絕
     - `repo` 任務拒絕
 - **輸出**：`uran task list` 把控制字元、bidi、換行換成 `?`；`show` 的內文與結果保留換行
