@@ -515,6 +515,50 @@ fn diff_file_names_cannot_hide_sinks() {
     assert_eq!(o.status.code(), Some(2));
 }
 
+/// --diff 的內容繞過：新增的 `++ i;` (diff 中是 `+++ i;`)、像檔頭與 hunk 的行不會讓後面的變更記到別的檔案；
+/// 已追蹤而檔名含空白的檔案、`diff.noprefix` 的設定照常列出
+#[test]
+fn diff_content_cannot_hide_sinks() {
+    let t = repo(&[]);
+    let base: String = (0..30).map(|i| format!("a({i});\n")).collect();
+    for f in ["x.ts", "x y.ts"] {
+        fs::write(t.path().join(f), &base).unwrap();
+    }
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-q", "-m", "base"]);
+    let text = base
+        .replace("a(5);\n", "++ i;\n++ b/other.ts;\n@@ -1 +1 @@\ndiff --git a/o b/o\n")
+        .replace("a(20);\n", "eval(x);\n");
+    for f in ["x.ts", "x y.ts"] {
+        fs::write(t.path().join(f), &text).unwrap();
+    }
+    for noprefix in ["false", "true"] {
+        git(t.path(), &["config", "diff.noprefix", noprefix]);
+        let Some(o) = sinks(t.path(), &["--diff", "HEAD", "--category", "eval"]) else {
+            return;
+        };
+        assert_eq!(
+            stdout(&o),
+            "uran-sinks: eval 2\n[eval] x y.ts:24  eval(x);\n[eval] x.ts:24  eval(x);\n",
+            "noprefix = {noprefix}"
+        );
+    }
+}
+
+/// --diff 的檔案很多 (超過單一參數 128 KiB 的上限) 時照常列出
+#[test]
+fn diff_handles_many_files() {
+    let t = repo(&[]);
+    for i in 0..3000 {
+        fs::write(t.path().join(format!("a-long-file-name-number-{i:06}.txt")), "x\n").unwrap();
+    }
+    fs::write(t.path().join("a.py"), "eval(x)\n").unwrap();
+    let Some(o) = sinks(t.path(), &["--diff", "HEAD", "--category", "eval"]) else {
+        return;
+    };
+    assert_eq!(stdout(&o), "uran-sinks: eval 1\n[eval] a.py:1  eval(x)\n");
+}
+
 /// ast-grep 失敗 (找不到、非 0 結束) 時 exit code 2，不印出全是 0 的數量
 #[test]
 fn ast_grep_failure_fails_closed() {

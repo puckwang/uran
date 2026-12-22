@@ -61,7 +61,10 @@ done
 
 # --diff：和 <ref> 相比新增或修改的行 ({"檔案": [[起, 迄], ...]})，包括還沒 commit 的修改與新檔案。
 # 不讓 repo 的設定在這裡執行程式：關掉 fsmonitor、外部 diff 與 textconv
-changed='{}'
+# 寫到暫存檔再交給 jq：檔案很多時會超過單一參數的長度上限
+changed=$(mktemp)
+trap 'rm -f -- "$changed"' EXIT
+echo '{}' >"$changed"
 if ((diff)); then
 	[[ $ref != -* && -n $ref ]] || die "ref must not be empty or start with -"
 	# core.quotePath=false：非 ASCII 的檔名不加引號
@@ -76,24 +79,26 @@ if ((diff)); then
 		git ls-files --others --exclude-standard -z -- "$path"
 	} | LC_ALL=C grep -cz '[[:cntrl:]"\\]' || true)
 	((${bad:-0} == 0)) || die "--diff cannot handle file names with control characters, quotes or backslashes; run without --diff"
-	changed=$(
-		{
-			git diff -U0 --no-color --no-ext-diff --no-textconv --relative --end-of-options "$ref" -- "$path" |
-				awk '
-					/^\+\+\+ / { f = substr($0, 5); sub(/^b\//, "", f); next }
-					/^@@ / {
-						split($3, a, ","); s = substr(a[1], 2) + 0; n = (2 in a) ? a[2] + 0 : 1
-						if (n > 0 && f != "/dev/null") printf "%s\t%d\t%d\n", f, s, s + n - 1
-					}'
-			git ls-files --others --exclude-standard -z -- "$path" | tr '\0' '\n' | awk 'NF { printf "%s\t1\t1000000000\n", $0 }'
-		} | jq -Rn 'reduce (inputs | split("\t")) as [$f, $s, $e] ({}; .[$f] += [[($s | tonumber), ($e | tonumber)]])'
-	)
+	# `+++ ` 只在檔頭 (`diff --git` 之後、第一個 `@@` 之前) 是檔名：新增的 `++ i;` 在 diff 中也是 `+++ i;`。
+	# 檔名含空白時 git 在後面加一個 tab；前綴固定為 a/、b/ (不受 diff.noprefix 等設定影響)
+	{
+		git diff -U0 --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --relative --end-of-options "$ref" -- "$path" |
+			awk '
+				/^diff --git / { head = 1; f = "/dev/null"; next }
+				head && /^\+\+\+ / { f = substr($0, 5); sub(/^b\//, "", f); sub(/\t$/, "", f); next }
+				/^@@ / {
+					head = 0
+					split($3, a, ","); s = substr(a[1], 2) + 0; n = (2 in a) ? a[2] + 0 : 1
+					if (n > 0 && f != "/dev/null") printf "%s\t%d\t%d\n", f, s, s + n - 1
+				}'
+		git ls-files --others --exclude-standard -z -- "$path" | tr '\0' '\n' | awk 'NF { printf "%s\t1\t1000000000\n", $0 }'
+	} | jq -Rn 'reduce (inputs | split("\t")) as [$f, $s, $e] ({}; .[$f] += [[($s | tonumber), ($e | tonumber)]])' >"$changed"
 fi
 
 # 先收完 ast-grep 的輸出再彙整：ast-grep 失敗時不印出全是 0 的數量 (fail closed)
 hits=$("$AST_GREP" scan -c "$CONFIG" --json=stream "$path") || die "ast-grep failed"
 jq -rn \
-		--argjson changed "$changed" \
+		--slurpfile changed "$changed" \
 		--argjson diff "$diff" \
 		--argjson max "$MAX_HITS" \
 		--argjson snip "$MAX_SNIPPET" \
@@ -107,7 +112,7 @@ jq -rn \
 			   code: (.lines | split("\n")[0] | sub("^\\s+"; ""))}
 			| select(.cat as $c | $cats | index($c))
 			| select($diff == 0 or (.file as $f | .start as $s | .end as $e
-				| any(($changed[$f] // [])[]; .[0] <= $e and .[1] >= $s)))]
+				| any(($changed[0][$f] // [])[]; .[0] <= $e and .[1] >= $s)))]
 		| unique_by([.file, .start, .cat])
 		| sort_by([.file, .start, (.cat as $c | $cats | index($c))])
 		| . as $hits
