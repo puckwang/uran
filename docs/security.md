@@ -134,7 +134,7 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
 - **權限詢問**
     - 內側：[對話](web/chats.md#權限詢問)中 Agent 的 tool 呼叫
     - 外側：Tool 權限 `ask` 之後的操作
-    - 隔開的方式：只有登入 WebUI 的使用者能回答，只對那一次呼叫生效；任務回合與不受信任的任務不詢問，一律拒絕
+    - 隔開的方式：只有登入 WebUI 的使用者能回答，只對那一次呼叫生效；受信任的任務回合也在 WebUI 詢問，10 分鐘沒回答視為拒絕；不受信任的任務不詢問，一律拒絕
         - `deny` 規則不經過詢問；逾時、停止、daemon 重啟都視為拒絕
         - 詢問只接受來自對話所屬 Environment 的固定 IP 與主機紀錄中的 session
 - **對話紀錄**
@@ -195,7 +195,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 
 - **白名單網域可外洩資料**：只能稽核，無法完全阻擋
 - **移除網域不切斷既有連線**：egress 以重新載入套用白名單，移除前已建立的 CONNECT tunnel 到關閉前仍可使用
-    - 新的連線立即依新白名單判斷；要立刻切斷時 `uran restart` 或重建 egress
+    - 新的連線立即依新白名單判斷；要立刻切斷時 `uran stop` 後 `uran start`
 - **Homebrew 安裝只比對 SHA-256**：`Formula/uran.rb` 由 release workflow commit 到 `master`，能寫入 `master` 的人就能換掉 brew 安裝的 binary
     - 要確認 provenance 時，對 Release 的 tarball 執行 `gh attestation verify`，見 [installation.md](installation.md#手動下載)
 - **Claude 認證、GitHub token 對 agent 可見**：可撤銷重發
@@ -301,11 +301,11 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 預設分支一律拒絕，別人的既有分支預設詢問 (`gitlab.push_foreign`)，force push 依 `gitlab.force_push`
     - 留言照常清洗；不受信任的任務接手前一律核准
 - **容器內的 `git push`**：`git-remote-uran` 把 push 轉成 MCP 的 `push`，agent 不持有 token
+    - 規則與 `push` 相同 (分支、秘密、CI、大小)，只接受登記的 repo 與 `uran://` 的 remote
+    - remote helper 由 agent 容器執行，可被 agent 改寫或繞過；檢查都在 core 與 oberon，繞過只會失去 push 的能力
 - **push 的秘密掃描可當成猜測的工具**：擋下時 agent 看得到哪幾行含已設定的秘密 (不說是哪一個)
     - agent 可在一次 push 放很多候選值，從命中的行得知弱密碼 (只回是或否時也能以多次 push 二分)
     - 每次擋下都有 WebUI 通知與稽核 (`push_secret`，含秘密的名稱)；秘密用長的隨機值
-    - 規則與 `push` 相同 (分支、秘密、CI、大小)，只接受登記的 repo 與 `uran://` 的 remote
-    - remote helper 由 agent 容器執行，可被 agent 改寫或繞過；檢查都在 core 與 oberon，繞過只會失去 push 的能力
 - **背景程式 (`uran-bg`)**：agent 啟動的程式在回合結束後繼續執行，直到 `uran-bg stop` 或容器重啟
     - 經 Bash 執行，不由 core 代為執行；`--` 之後的指令由 Bash 規則的解析 hook 拆開比對同一份規則 (Claude Code 自己的字串比對看不到)，`uran-bg start` 另列一條規則：預設執行並通知，可在「設定 → 權限」改成詢問或拒絕
 - **Bash 規則的指令解析**：Claude Code 以字串比對 `Bash(...)` 規則，managed 的 PreToolUse hook (`hooks/bash-rules.py`) 另把指令拆開再比對同一份 deny、ask 規則
@@ -326,8 +326,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 範圍外的 submodule 不取得，只列出
 - **核准關卡**：`push_ci` 為允許時，agent 改 CI 設定不經人確認就推送並觸發 CI
     - `approve = auto` 時，bot 的 approve 直接計入合併規則
-    - `gitlab.allow.approve` 預設關閉
-    - 開啟且 `approve = ask` 時，每次都要使用者核准，核准後 bot 的 approve 計入合併規則
+    - 預設為詢問 (`gitlab.allow.approve = true`、`gitlab.approval.approve = ask`)：每次都要使用者核准，核准後 bot 的 approve 計入合併規則
 - **push 觸發 CI**：agent push 的程式會在 GitLab CI 執行
     - 改 CI 設定需要核准，但測試或 build script 本身也會執行
     - 敏感的 CI 變數請設為只在受保護分支提供，因為 bot 分支不受保護
@@ -342,10 +341,10 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 預覽與 GitLab 的渲染可能不同，發出前仍經清洗
 - **秘密比對只是輔助檢查**：留言只比對已知秘密的原文、base64、hex 與 key 形狀
     - push 在每個位置比對指紋與 key 形狀
-- **留言清洗可放寬** (`gitlab.comment_filters`)：關閉 `embeds` 後被注入的 agent 可用外部圖片網址夾帶資料，`mentions = any` 可 `@all`；quick action 與秘密比對不能關
-    - `gitlab.push_key_shapes = notify` 時 key 形狀只通知 (照常推送，通知與稽核)：推上去的若是真的憑證 (uran 沒有設定的)，已到 GitLab，要撤銷；已設定的秘密一律擋下，不能關
     - 分散到多行、其他編碼的秘密可繞過
     - 大的 push 核准後一次最多可推 5000 個 commit，影響變大
+- **留言清洗可放寬** (`gitlab.comment_filters`)：關閉 `embeds` 後被注入的 agent 可用外部圖片網址夾帶資料，`mentions = any` 可 `@all`；quick action 與秘密比對不能關
+    - `gitlab.push_key_shapes = notify` 時 key 形狀只通知 (照常推送，通知與稽核)：推上去的若是真的憑證 (uran 沒有設定的)，已到 GitLab，要撤銷；已設定的秘密一律擋下，不能關
 - **push 與任務脫鉤**：agent 可經任何自己 claim 的 GitLab 任務，push 到自己登記的任何 repo 的專案
     - 別人的分支、秘密比對、CI 的核准仍適用
     - `link_repo` 本來就能隨時建立任務，實質範圍不變
