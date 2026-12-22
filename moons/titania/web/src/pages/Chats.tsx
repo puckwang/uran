@@ -72,6 +72,7 @@ import { setRootVar } from "../lib/rootVars";
 import { clean } from "../lib/text";
 import { useSeen } from "../lib/unread";
 import { modeTags } from "../lib/modes";
+import { nfc } from "../lib/validate";
 import { useAgentModes } from "../lib/useAgentModes";
 import { useAction, useApi } from "../lib/useApi";
 import { useChatEvents } from "../lib/useChat";
@@ -440,12 +441,13 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
   const [busy, setBusy] = useState(false);
   const mounted = useMounted();
   const submit = async () => {
-    const local = agent === "" ? "請選擇 Agent" : checkChatText(text);
+    const first = nfc(text);
+    const local = agent === "" ? "請選擇 Agent" : checkChatText(first);
     setErr(local);
     if (local || busy) return;
     setBusy(true);
     try {
-      const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, text } });
+      const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, text: first } });
       setText("");
       openStarted(r.id, mounted());
     } catch (x) {
@@ -669,7 +671,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
       }} onAnswer={(text) => {
         setDoing(null);
         setSent((n) => n + 1);
-        void post("/api/chats/send", { id, text });
+        void post("/api/chats/send", { id, text: nfc(text) });
       }} />
       )}
       {chat && (
@@ -767,13 +769,14 @@ function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: s
   const queued = chat.queued ?? [];
   const submit = async () => {
     if (!ok || busy) return;
-    const local = checkChatText(text);
+    const say = nfc(text);
+    const local = checkChatText(say);
     setErr(local);
     if (local) return;
     setBusy(true);
     // 先清空，等待期間可以接著打下一句；失敗時還原 (換到別的對話後才失敗也還原)
     const restore = takeChatDraft(chat.id);
-    if (!(await onSend(text))) restore();
+    if (!(await onSend(say))) restore();
     setBusy(false);
   };
   const placeholder =

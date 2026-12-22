@@ -20,7 +20,7 @@ import { clean } from "../lib/text";
 import { discardUnsaved, useUnsavedDraft } from "../lib/unsaved";
 import { useAction, useApi } from "../lib/useApi";
 import { EnvClaude } from "./EnvClaude";
-import { checkText } from "../lib/validate";
+import { checkText, nfc } from "../lib/validate";
 
 const REQUESTS = [
   { value: "approve", label: "建立核准" },
@@ -103,7 +103,7 @@ export function buildEnvironment(d: EnvDraft): { env: EnvironmentSave } | { erro
   put("name", checkName(d.name));
   const idleBad = checkRange(d.idle_minutes, 5, 1440) !== null;
   if (d.lifecycle === "idle") put("idle_minutes", idleBad ? "5 到 1440 分鐘" : null);
-  put("memory", checkText(d.memory.replace(/\t/g, " "), true));
+  put("memory", checkText(nfc(d.memory).replace(/\t/g, " "), true));
   if (Object.keys(errors).length > 0) return { errors };
   return {
     env: {
@@ -114,7 +114,7 @@ export function buildEnvironment(d: EnvDraft): { env: EnvironmentSave } | { erro
       package_requests: d.package_requests,
       lifecycle: d.lifecycle,
       idle_minutes: idleBad ? Number(NEW_ENV.idle_minutes) : Number(d.idle_minutes),
-      memory: d.memory,
+      memory: nfc(d.memory),
     },
   };
 }

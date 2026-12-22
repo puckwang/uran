@@ -22,7 +22,7 @@ import { useAction, useApi, useBusy, useReloadOn } from "../lib/useApi";
 import { useSelection } from "../lib/useSelection";
 import { useSort } from "../lib/sort";
 import { canRequeueTask, isRepoTask, nextSteps, sourceCounts, sourceLabel, taskChat, taskKind, taskValue, threadOrder, type NextStep, type TaskSort } from "../lib/taskList";
-import { checkTaskBody, checkTaskTitle, checkText } from "../lib/validate";
+import { checkTaskBody, checkTaskTitle, checkText, nfc } from "../lib/validate";
 
 type Scope = TaskQuery["status"];
 const SCOPES = [
@@ -90,7 +90,8 @@ function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const local = { title: checkTaskTitle(title), body: checkTaskBody(body) };
+    const input = { title: nfc(title), body: nfc(body) };
+    const local = { title: checkTaskTitle(input.title), body: checkTaskBody(input.body) };
     setErrors(local);
     if (local.title || local.body) return;
     // 送出中再按 (Enter 或連點) 不會重複送出
@@ -195,14 +196,14 @@ export function MrDialog({ initial, agents, onClose, onCreated, startable = fals
   }, [gitlabUrl]);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const local = { project: looksLikeUrl(d.project) ? "不是可辨識的 MR 或 Issue 網址" : checkProject(d.project), iid: checkIid(d.iid), body: checkTaskBody(d.body) };
+    const local = { project: looksLikeUrl(d.project) ? "不是可辨識的 MR 或 Issue 網址" : checkProject(d.project), iid: checkIid(d.iid), body: checkTaskBody(nfc(d.body)) };
     setErrors(local);
     if (Object.values(local).some(Boolean)) return;
     await run(async () => {
       try {
         // 立即開始：排入分派佇列，daemon 向 GitLab 確認範圍與信任後開始 (確認前任務保留中，不能直接開始)
         const start = startable && startNow && agent !== BY_RULES;
-        const r = await api<Created>("/api/tasks/mr", { method: "POST", body: { ...mrRequest({ ...d, agent }), ...(start ? { start: true } : {}) } });
+        const r = await api<Created>("/api/tasks/mr", { method: "POST", body: { ...mrRequest({ ...d, body: nfc(d.body), agent }), ...(start ? { start: true } : {}) } });
         onCreated(r.id);
         onClose();
         // 開啟任務：看得到確認與開始的進度 (開始後任務面板有「繼續對話」)
@@ -285,7 +286,8 @@ function AnswerBox({ question, onDone }: { question: QuestionView; onDone: (msg:
   const act = useAction();
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const local = checkAnswer(text);
+    const answer = nfc(text);
+    const local = checkAnswer(answer);
     setError(local);
     if (local) return;
     if (await act.run(() => api("/api/tasks/answer", { method: "POST", body: { question_id: question.id, text } }))) {

@@ -9,6 +9,12 @@ export type Check = string | null;
 const chars = (s: string): string[] => Array.from(s);
 const utf8Bytes = (s: string): number => new TextEncoder().encode(s).length;
 
+/**
+ * 送出前轉成 NFC (macOS 檔名、PDF 等複製來的文字常不是，畫面上看不出來)；伺服器只收 NFC，不替使用者改。
+ * 只用在文字內容，不用在密碼、秘密與名稱
+ */
+export const nfc = (s: string): string => s.normalize("NFC");
+
 /** check_text：控制字元、bidi、零寬字元、換行、NFC */
 export function checkText(s: string, allowNewline: boolean): Check {
   for (const c of chars(s)) {
@@ -54,6 +60,9 @@ export function checkTaskBody(s: string): Check {
   if (utf8Bytes(s) > TASK_BODY_MAX_BYTES) return "不可超過 65536 bytes";
   return checkText(s, true);
 }
+
+/** GitLab 的留言與描述 (proto 的 Body)：同任務內文，另可用 tab */
+export const checkNoteBody = (s: string): Check => checkTaskBody(s.replace(/\t/g, " "));
 
 export function checkAuditQuery(s: string): Check {
   if (chars(s).length > 100) return "不可超過 100 個字元";

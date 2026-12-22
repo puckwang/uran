@@ -24,6 +24,7 @@ import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percen
 import { discardUnsaved, useUnsaved, useUnsavedDraft } from "../lib/unsaved";
 import { useAction, useApi, useBusy } from "../lib/useApi";
 import { clean } from "../lib/text";
+import { nfc } from "../lib/validate";
 import { COORDINATE_HELP, coordinateOptions, MAX_COORDINATES } from "../lib/coordinate";
 import { APPROVABLE, depthHint, EFFORTS, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_LABEL, modeFields, modesDirty, modeState, type CoordScope, type ModeState } from "../lib/modes";
 import { isCustomModel, MODEL_CUSTOM, modelOptions, parseModel, parsePermissionMode, PERMISSION_MODE_HELP, PERMISSION_MODE_OPTIONS, toggle, usedModels } from "../lib/agentModel";
@@ -585,7 +586,7 @@ function AgentFile({ name, file, text, base, loaded, loadedAt, onSaved }: { name
             const local = file === "settings" ? checkSettingsJson(draft) : null;
             setErr(local);
             if (local === null) {
-              const sent = draft;
+              const sent = nfc(draft);
               void act
                 .run(async () => {
                   const saved = await api<AgentFileSaved>("/api/agents/file", { method: "POST", body: { name, file, text: sent, base: from.base } });
@@ -594,7 +595,7 @@ function AgentFile({ name, file, text, base, loaded, loadedAt, onSaved }: { name
                   setFrom({ text: saved.text, base: saved.sha256 });
                   // 存檔完成之前開始的讀取都可能是存檔前的內容：不比對，等存檔後的重新讀取
                   setSavedAt(performance.now());
-                  setDraft((d) => (d === sent ? saved.text : d));
+                  setDraft((d) => (d === draft ? saved.text : d));
                   setStale(false);
                 }, `已儲存 ${t.title}`)
                 .then((ok) => {
