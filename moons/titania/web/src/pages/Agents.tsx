@@ -21,6 +21,7 @@ import { checkName, checkSettingsJson, liveName, NAME_MAX, NAME_RULE, runSeconds
 import { formatMs, formatNumber, query } from "../lib/format";
 import { agentLabel, chatLabel } from "../lib/labels";
 import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
+import { discardUnsaved, useUnsaved, useUnsavedDraft } from "../lib/unsaved";
 import { useAction, useApi, useBusy } from "../lib/useApi";
 import { clean } from "../lib/text";
 import { COORDINATE_HELP, coordinateOptions, MAX_COORDINATES } from "../lib/coordinate";
@@ -360,11 +361,16 @@ function AgentSettings({ detail, envs, agents, chats, section, onSaved }: { deta
     setEffort(str(detail.effort));
     setDisabledTools(detail.disabled_tools ?? []);
   }, [sig]);
-  const dirty = agentDirty(detail, { environment: env, model, permission_mode: mode, modes, icon, compact, compact_tokens: compactTokens, context_1m: context1m, subagent_model: subagentModel, read_gate: readGate, effort, disabled_tools: disabledTools });
+  const edit: AgentDraft = { environment: env, model, permission_mode: mode, modes, icon, compact, compact_tokens: compactTokens, context_1m: context1m, subagent_model: subagentModel, read_gate: readGate, effort, disabled_tools: disabledTools };
+  const dirty = agentDirty(detail, edit);
+  const stored = useUnsavedDraft(dirty ? 1 : 0, edit);
   const envOptions = envs.some((e) => e.name === env) ? envs.map((e) => ({ value: e.name, label: e.name })) : [...envs.map((e) => ({ value: e.name, label: e.name })), { value: env, label: env }];
   const send = async (body: unknown) => {
     const ok = await act.run(() => api("/api/agents/save", { method: "POST", body }), "已儲存 Agent 設定");
-    if (ok) onSaved();
+    if (ok) {
+      stored();
+      onSaved();
+    }
   };
   const save = async (e: FormEvent) => {
     e.preventDefault();
@@ -534,6 +540,7 @@ function AgentFile({ name, file, text, base, onSaved }: { name: string; file: Ag
       setStale(true);
     }
   }
+  useUnsaved(draft === from.text ? 0 : 1);
   const [err, setErr] = useState<string | null>(null);
   const act = useAction();
   const t = FILE_TEXT[file];
@@ -718,6 +725,7 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
       await api("/api/agents/delete", { method: "POST", body: { name } });
       setFlash(`已刪除 ${name}`);
       overview.reload();
+      discardUnsaved();
       go({ page: "agents" });
     });
   return (
@@ -818,6 +826,7 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
         onRenamed={(to) => {
           setFlash(`已把 ${name} 改名為 ${to}`);
           overview.reload();
+          discardUnsaved();
           go({ page: "agent", name: to });
         }}
       />

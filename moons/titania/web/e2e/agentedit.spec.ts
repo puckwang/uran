@@ -55,3 +55,48 @@ test("CLAUDE.md：儲存後馬上接著打字，不誤報檔案被改過，之�
   await save.click();
   await expect(save).toBeDisabled();
 });
+
+test("未儲存的修改：從導覽、上一頁離開都先確認；換 Agent 的區塊不問；放棄後才換頁", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/tasks");
+  await page.goto("/#/agents/main?section=claude");
+  const area = page.getByRole("textbox", { name: "CLAUDE.md" });
+  await area.fill("# 還沒存");
+  const nav = page.getByRole("navigation", { name: "Agent 的區塊" });
+  await nav.getByRole("link", { name: "執行" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await nav.getByRole("link", { name: "CLAUDE.md" }).click();
+  await page.getByRole("navigation", { name: "主要" }).getByRole("link", { name: "全部對話" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("放棄 1 項未儲存的變更？");
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(page).toHaveURL(/agents\/main\?section=claude$/);
+  await expect(area).toHaveValue("# 還沒存");
+  await page.evaluate(() => {
+    location.hash = "/settings/claude/memory";
+  });
+  await dialog.getByRole("button", { name: "放棄變更" }).click();
+  await expect(page).toHaveURL(/settings\/claude\/memory$/);
+  // 上一頁回到離開前的頁面 (不停在空的紀錄)
+  await page.goBack();
+  await expect(page).toHaveURL(/agents\/main\?section=claude$/);
+  await expect(area).not.toHaveValue("# 還沒存");
+
+  // Claude 的整頁編輯：上一頁也先確認
+  await page.goForward();
+  const file = page.getByRole("textbox").last();
+  await file.fill("# 全域的草稿");
+  await page.goBack();
+  await expect(dialog).toContainText("放棄 1 項未儲存的變更？");
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(page).toHaveURL(/settings\/claude\/memory$/);
+  await expect(file).toHaveValue("# 全域的草稿");
+  // 重新整理：瀏覽器提醒
+  let asked = "";
+  page.once("dialog", (d) => {
+    asked = d.type();
+    void d.accept();
+  });
+  await page.reload();
+  expect(asked).toBe("beforeunload");
+});

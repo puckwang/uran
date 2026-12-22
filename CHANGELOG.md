@@ -45,6 +45,7 @@
 - `agents.<名稱>.compact` 只能設 `0` (關閉)，移除百分比 (1M 模型上百分比會把容量放大到 1M)；`compact_tokens` 最小改為 `100000` (Claude Code 的下限)。既有設定自動遷移：百分比刪除改用預設，低於 100000 的容量改為 100000
 - `tune_self` 不再能調 `compact`，`compact_tokens` 範圍改為 `100000..=400000`
 - WebUI 對話往上看時右下角顯示「回到最新」，有新內容或等你回答時標出；送出訊息後自動捲到最新；螢幕閱讀器會讀出新的回覆
+- WebUI 的設定、Agent、Environment 與 Claude 檔案有未儲存的修改時，換頁 (含頂列、左側清單與上一頁) 都先確認，重新整理由瀏覽器提醒；以前只有設定的左側選單會問
 
 ### Fixed
 - `uran claude add <資料夾>`：略過 `.git`、`.hg`、`.svn`，git repo 內的 skill 不再因 `.git/index` 非 UTF-8 而失敗

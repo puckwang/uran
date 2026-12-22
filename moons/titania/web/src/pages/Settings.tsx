@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import { AddDialog, type Errors } from "../components/AddDialog";
 import { ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type LearnCandidate, type NetworkEntry, type PackageEntry, type SecretView, type VersionView } from "../api/types";
@@ -19,6 +19,7 @@ import { matchText, useFilteredPage } from "../lib/paging";
 import { href, type SettingsSection } from "../lib/router";
 import { GITHUB_TOKEN_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
 import { buildChanges, changedRows, checkSecret, draftOf, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
+import { useUnsaved, useUnsavedDraft } from "../lib/unsaved";
 import { useAction, useApi } from "../lib/useApi";
 import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
 import { QueueAgents, WorkModes } from "./WorkModes";
@@ -791,7 +792,7 @@ function entryOf(r: Row, entries: ReadonlyMap<string, ConfigEntry>): ConfigEntry
 /** GitLab 的設定 (GitLab 的三個項目與任務佇列)：儲存前檢查會不會停止處理 GitLab 任務、觸發者旁顯示條款風險 */
 const GITLAB_FORMS: readonly FormSection[] = ["gitlab", "gitlab-mr", "gitlab-push", "queue"];
 
-function ConfigForm({ section, onDirty, head }: { section: FormSection; onDirty: (n: number) => void; head?: ReactNode }) {
+function ConfigForm({ section, head }: { section: FormSection; head?: ReactNode }) {
   const groups = FORMS[section];
   const webui = section === "webui";
   const { data, error, loading, reload } = useApi<ConfigView>("/api/settings/config");
@@ -816,7 +817,7 @@ function ConfigForm({ section, onDirty, head }: { section: FormSection; onDirty:
   const writable = (key: string) => entries.get(key)?.writable === true;
   const changed = changedRows(groups, writable, base, draft);
   const dirty = changed.length > 0;
-  useEffect(() => onDirty(changed.length), [changed.length, onDirty]);
+  const stored = useUnsavedDraft(changed.length, draft);
   // 輸入中就檢查 (修改過的欄位)：格式錯誤不必等到儲存
   const built = buildChanges(changed, draft);
   const live = "errors" in built ? built.errors : {};
@@ -832,6 +833,7 @@ function ConfigForm({ section, onDirty, head }: { section: FormSection; onDirty:
     const commit = async () => {
       const ok = await save.run(() => api<ConfigSaved>("/api/settings/config", { method: "POST", body: { changes: built.changes } }), need.length > 0 ? "已儲存；需要在終端機執行 uran start 才會生效" : "已儲存");
       if (ok) {
+        stored();
         setStartItems(need);
         reload();
         terms.reload();
@@ -1108,7 +1110,7 @@ function GitLabTokenLink({ base }: { base: string | null }) {
 const dateOf = (s: string | null) => formatTime(s, false).slice(0, 10);
 
 /** Secret：只寫；已設定的顯示設定日期，不回填、不顯示輸入的值 */
-function Secrets({ onDirty }: { onDirty: (n: number) => void }) {
+function Secrets() {
   const { data, error, reload } = useApi<SecretView[]>("/api/settings/secrets");
   const config = useApi<ConfigView>("/api/settings/config");
   const gitlabUrl = config.data?.entries.find((e) => e.key === "gitlab.url")?.value;
@@ -1118,7 +1120,7 @@ function Secrets({ onDirty }: { onDirty: (n: number) => void }) {
   const save = useAction();
   const count = SECRET_NAMES.filter((n) => draft[n] !== "").length;
   const dirty = count > 0;
-  useEffect(() => onDirty(count), [count, onDirty]);
+  useUnsaved(count);
   // 儲存過的 Secret：agent 容器與 core daemon 在下次 uran start 才拿到新值
   const [startItems, setStartItems] = useState<string[]>([]);
 
@@ -1251,7 +1253,7 @@ function Version() {
 }
 
 /** 設定的左側內層選單 + 右側內容；管理 Agent、管理環境是自己的頁面，排在私有 registry 之後，進去後仍顯示這個選單 */
-export function SettingsSide({ current, onLeave, children }: { current: SettingsSection | "agents" | "environments"; onLeave?: (href: string) => boolean; children: ReactNode }) {
+export function SettingsSide({ current, children }: { current: SettingsSection | "agents" | "environments"; children: ReactNode }) {
   const items = SECTIONS.flatMap((s) => {
     const item = { key: s.id as SettingsSection | "agents" | "environments", label: s.label, href: href({ page: "settings", section: s.id }), sub: s.sub };
     if (s.id !== "registries") return [item];
@@ -1259,57 +1261,27 @@ export function SettingsSide({ current, onLeave, children }: { current: Settings
   });
   return (
     <div className="side">
-      <SubNav label="設定" current={current} items={items} onLeave={onLeave} />
+      <SubNav label="設定" current={current} items={items} />
       <div className="side-main">{children}</div>
     </div>
   );
 }
 
 export function Settings({ section }: { section: SettingsSection }) {
-  // 未儲存的變更數 (表單與 Secret 回報)：換分頁前確認、關閉分頁前由瀏覽器提醒
-  const [dirty, setDirty] = useState(0);
-  const [leaving, setLeaving] = useState<string | null>(null);
-  useEffect(() => setDirty(0), [section]);
-  useEffect(() => {
-    if (dirty === 0) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
   return (
     <div className="page">
       <PageTitle icon="gear" title="設定" />
-      <SettingsSide
-        current={section}
-        onLeave={(to) => {
-          if (dirty === 0) return true;
-          setLeaving(to);
-          return false;
-        }}
-      >
-        {isForm(section) && <ConfigForm key={section} section={section} onDirty={setDirty} head={section === "queue" ? <QueueAgents /> : undefined} />}
+      <SettingsSide current={section}>
+        {isForm(section) && <ConfigForm key={section} section={section} head={section === "queue" ? <QueueAgents /> : undefined} />}
         {section === "modes" && <WorkModes />}
         {section === "network" && <Network />}
         {section === "packages" && <Packages />}
-        {section === "secrets" && <Secrets onDirty={setDirty} />}
+        {section === "secrets" && <Secrets />}
         {section === "claude" && <ClaudeSettings />}
         {section === "registries" && <Registries />}
         {section === "mirror" && <Mirrors />}
         {section === "version" && <Version />}
       </SettingsSide>
-      <Confirm
-        message={leaving === null ? null : `放棄 ${dirty} 項未儲存的變更？`}
-        title="離開這個分頁"
-        confirmLabel="放棄變更"
-        danger
-        onCancel={() => setLeaving(null)}
-        onConfirm={() => {
-          const to = leaving;
-          setLeaving(null);
-          setDirty(0);
-          if (to) window.location.hash = to.replace(/^#/, "");
-        }}
-      />
     </div>
   );
 }
