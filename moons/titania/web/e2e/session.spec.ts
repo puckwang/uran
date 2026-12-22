@@ -115,7 +115,8 @@ test("另一個分頁以別的帳號登入：停在登入框，草稿不動", as
   await page.goto("/#/environments/web");
   await page.locator("[name=env-memory]").fill("# 草稿");
   await advance(page);
-  await page.getByRole("button", { name: "儲存 CLAUDE.md" }).click();
+  // 由讀取發現到期；背景的串流可能先發現而把頁面藏起來，所以不等按鈕可以點
+  await page.evaluate(() => (document.querySelector(".cmdbar button:last-of-type") as HTMLElement).click());
   const again = page.getByRole("dialog", { name: "重新登入" });
   await expect(again).toBeVisible();
   await page.route("**/api/session", (r) => r.fulfill({ json: { user: "other" } }));
