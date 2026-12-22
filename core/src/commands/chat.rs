@@ -3070,7 +3070,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
                 session: sess,
                 source: Some(ip.as_str()),
             };
-            super::super::threads::spawn(&s, &f.ctx.home, cfg, &from, args, &resolve)
+            super::super::threads::spawn(&s, &f.ctx.home, &|| cfg.clone(), &from, args, &resolve)
         };
         let base = json!({"agent": "dev", "text": "review it"});
         let with = |k: &str, v: Value| {
@@ -3107,6 +3107,23 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let mut off = f.cfg.clone();
         off.agents.get_mut("main").unwrap().modes.clear();
         assert!(spawn(&off, "main", &session, with("target", json!("g/p!3"))).is_err());
+        // 讀 target (等 GitLab) 的途中關掉指揮、或設定讀不到：不建立
+        for tightened in [off.clone(), Config::default()] {
+            let read = std::cell::Cell::new(false);
+            let from = super::super::threads::Origin {
+                agent: "main",
+                session: &session,
+                source: Some(ip.as_str()),
+            };
+            let config = || if read.get() { tightened.clone() } else { f.cfg.clone() };
+            let slow = |t: &Target| {
+                read.set(true);
+                resolve(t)
+            };
+            let a = with("target", json!("g/p!3"));
+            assert!(super::super::threads::spawn(&s, &f.ctx.home, &config, &from, a, &slow).is_err());
+            assert!(read.get());
+        }
         // MR：任務由 dev claim、記下 Thread；model、effort 存在 Thread 上
         let mut a = with("target", json!("g/p!3"));
         a["model"] = json!("opus");

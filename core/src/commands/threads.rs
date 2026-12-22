@@ -268,7 +268,7 @@ pub struct Origin<'a> {
 pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a: Value) -> Result<Value> {
     let c = caller(store, cfg, from.agent, from.session, from.source)?;
     match name {
-        "spawn_thread" => spawn(store, home, cfg, from, a, &no_gitlab),
+        "spawn_thread" => spawn(store, home, &|| cfg.clone(), from, a, &no_gitlab),
         "message_thread" => {
             let a: MessageArgs = args(a)?;
             coordinator(store, cfg, &c)?;
@@ -388,13 +388,25 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
 
 /// `spawn_thread`：檢查 (指揮、層數、範圍、上限、model、effort、`target`) 後，建立 Thread 與它的任務 (同一個
 /// transaction，任務由 Thread 的 Agent claim)，排入第一個回合。任何一步失敗都不留下 Thread
-pub fn spawn(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: Value, resolve: Resolve) -> Result<Value> {
-    let c = caller(store, cfg, from.agent, from.session, from.source)?;
+/// `config`：當下的設定；讀 `target` 要等 GitLab，讀完後以新的設定再檢查一次來源與指揮的權限
+pub fn spawn(
+    store: &Store,
+    home: &Home,
+    config: &dyn Fn() -> Config,
+    from: &Origin,
+    a: Value,
+    resolve: Resolve,
+) -> Result<Value> {
+    let cfg = config();
+    let c = caller(store, &cfg, from.agent, from.session, from.source)?;
     let a: SpawnArgs = args(a)?;
-    coordinator(store, cfg, &c)?;
     let to = agent::parse_name(&a.agent)?;
-    may_direct(cfg, &c.agent, to)?;
-    let environment = cfg.agents[to].environment.clone();
+    let may_spawn = |cfg: &Config, c: &Caller| -> Result<String> {
+        coordinator(store, cfg, c)?;
+        may_direct(cfg, &c.agent, to)?;
+        Ok(cfg.agents[to].environment.clone())
+    };
+    may_spawn(&cfg, &c)?;
     let text = a.text.as_str();
     let title = match a.title.as_deref().map(str::trim) {
         None => chat::masked_title(text),
@@ -420,6 +432,9 @@ pub fn spawn(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: Value, 
     store.thread_limits(&c.chat.id, 0)?;
     store.tree_limit(&c.chat.id)?;
     let resolved = target.as_ref().map(resolve).transpose()?;
+    let cfg = config();
+    let c = caller(store, &cfg, from.agent, from.session, from.source)?;
+    let environment = may_spawn(&cfg, &c)?;
     let id = chat::new_uuid()?;
     let kind = target.as_ref().map_or("custom", |t| t.kind);
     audit_first(

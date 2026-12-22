@@ -147,7 +147,7 @@
 - 送出留言、開 MR、merge 等操作後逾時、中斷或回 5xx 時，說明可能已經生效並重讀，WebUI 與 agent 都不再因此重複送出；merge 已完成時不再顯示失敗
 - agent 的 GitLab tool 在 GitLab 很慢時，不再先得到逾時而拿不到結果或核准
 - 指派 reviewer 或 assignee 而 GitLab 沒有照做時 (例如 GitLab Free 只能有一位) 回報錯誤，不再顯示已更新；approve 被拒 (HTTP 401) 時說明可能是 bot 沒有核准資格
-- `request_related_mrs` 處理途中任務被轉移或取消時停止，不再繼續接手其餘的 MR
+- `request_related_mrs` 處理途中任務被轉移、取消或設定收緊 (`claim` 權限、信任的使用者等) 時停止，不再繼續接手其餘的 MR；`gitlab.allow.claim` 關閉時拒絕。`spawn_thread` 的 `target` 讀取途中收緊的設定同樣立即生效
 - 狀態 label：核准被拒絕或逾期後不再停在 `agent::awaiting-approval`，轉移後回到 `agent::queued`，無法開始時標 `agent::needs-human`，重新開啟後再取消時標示已取消
 - 輪詢不再因 bot 的 To-Do 有 commit 留言或群組層級的項目而整個失敗；`@bot.xxx` 這類別人的帳號不再被當成提到 bot
 - label 觸發：重啟或重建 oberon 後，已處理過的項目不再佔用每小時 20 個的額度，也不再每輪重查；儲存設定不再讓等待穩定的 MR 重新等 10 分鐘
