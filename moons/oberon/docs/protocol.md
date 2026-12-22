@@ -46,7 +46,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `mr`、`issue`：`label`、`allow_untrusted_creators`、`trigger_users`、`trusted_users`、`triggers` (省略時全部開啟)
         - `trigger_users`、`trusted_users` 選用，設定時取代全域的名單 (空清單為這一類沒有人)
     - 名單各最多 100 個 username，可以是空的
-    - `keep_repo_claude`：`claude_md`、`claude_dir`、`mcp`
+    - `keep_repo_claude`：`claude_md`、`claude_rules`、`claude_dir`、`mcp`
     - `poll_secs`：60..3600
     - `poll`：選用，輪詢 To-Do 與觸發 label；省略為 `false` (不輪詢，GitLab 的請求照常)
     - `since`、`internal_notes`、`state_labels`
@@ -68,11 +68,15 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - core 的預設為 `gitlab/<group>/<project>/-/mr-<iid>/repo`
     - `result`：`path`、`context`：agent 容器內的路徑
         - MR 另有容器內路徑 `repo`、`head`、`created`
-        - `created: false`：已存在的同一個專案的 repo，沒有改動
+        - `created: false`：已存在的同一個專案的 repo，工作目錄不動，只補仍是空目錄的 submodule
+        - `submodules` (`rel`、`repo`、`project_id`、`project`、`head`)：已取得的 submodule；`skipped_submodules` (`path`、`reason`)：略過的；沒有時省略
 - `fetch_discussion` (同 `checkout`，不帶 `repo`)：必須已 checkout
     - `include_untrusted`
     - `result`：`discussion`：`DISCUSSION.md`
         - `untrusted`：`CONTEXT-untrusted.md`，`include_untrusted` 時
+- `mirror_remove` (`project_id`)：刪除這個專案的 mirror (持有它的鎖)；有沒有 repo 使用由 core 檢查
+    - `result`：`removed`：`false` 為本來就沒有
+    - 不是 oberon 建立的、10 分鐘內 fetch 過的拒絕
 - `resolve_project` (`project`)：id 或 `group/project`
     - `purpose`：選用，`link` 或 `read_mr`
         - `read_mr`：範圍外但 bot 看得到、未排除的專案也可以 (core 依 `gitlab.read_mr_out_of_scope` 決定是否核准)，回傳正規的 id 與路徑；需要 `allow.review_mr`
@@ -82,8 +86,8 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 - `clone` (`agent`、`project_id`)
     - `repo`：同 `checkout`
         - core 的預設為 `gitlab/<group>/<project>/-/repo`
-    - `result`：`project_id`、`project`、`branch`、`repo`、`head`、`created`
-        - 預設分支交付到 `repo`，處理同 `checkout` 的 MR，沒有 `CONTEXT.md`
+    - `result`：`project_id`、`project`、`branch`、`repo`、`head`、`created`，有 submodule 時另有 `submodules`、`skipped_submodules`
+        - 預設分支交付到 `repo`，處理同 `checkout` 的 MR，沒有 `CONTEXT.md`；`repo` 也可以是空目錄
 - `mr_info` (`project`)：id 或 `group/project`
     - `iid`
     - `result`：`project_id`、`path`、`iid`、`state`
@@ -265,10 +269,13 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `expect_head`：選用
     - `allow_force`：選用，不是 fast-forward 也 push
     - `expect_replaces`：選用，核准時 GitLab 上的分支，不同就拒絕
-    - `allow_foreign`：選用，使用者已核准推到別人開的 MR 的來源分支
+    - `allow_foreign`：選用，使用者已核准 (或設定為允許) 推到別人的分支
+    - `own_head`：選用，uran 建立的分支最後一次由 uran 推上的 commit (core 的紀錄)；格式不對時忽略
+    - `confirm`：選用，每次 push 都要核准 (`gitlab.approval.push = "ask"`)
+    - `notify_shapes`：選用，key 形狀只通知不擋下 (`gitlab.push_key_shapes = "notify"`)；已設定的秘密照樣擋下
     - `result`：見下表
 - `create_mr` (`project_id`、`title`)
-    - `branch`：bot 前綴、已存在
+    - `branch`：已存在於 GitLab，不可是預設分支；名稱不限前綴，規則見 [push 的分支](../../../docs/gitlab/README.md#push-的分支)
         - 有別人開的開啟中 MR 時拒絕
         - bot 已開過同一個目標的 MR 時回傳它 (`existing: true`)，不再建立；目標不同時拒絕
     - `target_branch`：選用，預設為預設分支
