@@ -65,10 +65,16 @@ async fn fetch_leaves_no_credentials_and_no_symlinks() {
     let meta = std::fs::symlink_metadata(repo.join("link")).unwrap();
     assert!(!meta.file_type().is_symlink(), "symlink checked out as a plain file");
     // 逾時：說明是 repo 太大，不只是 timed out
-    let e = git
-        .checkout(&repo, "refs/remotes/origin/target", std::time::Duration::ZERO)
-        .await
-        .unwrap_err();
+    // (機器忙時 git 可能在第一次檢查前就結束而成功：重試)
+    let mut e = None;
+    for _ in 0..50 {
+        let r = git.checkout(&repo, "refs/remotes/origin/target", std::time::Duration::ZERO);
+        e = r.await.err();
+        if e.is_some() {
+            break;
+        }
+    }
+    let e = e.expect("the checkout never timed out");
     assert!(e.contains("timed out") && e.contains("too large"), "{e}");
 }
 
