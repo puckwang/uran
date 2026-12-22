@@ -48,8 +48,9 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 內容：[批次分派](#批次分派)等待開始的任務 (任務、Agent、分派的使用者)
     - 規則：同一個任務只排一次；開始或放棄後刪除
 - **Agent 改名**
-    - 內容：repo 登記、checklist、提問、用量、任務回合紀錄、指定給它的未結束任務跟著改名
+    - 內容：repo 登記、checklist、提問、用量、任務回合紀錄、對話回合的執行時間、指定給它的任務 (含已結束的) 跟著改名
     - 規則：已結束任務的 `claimed_by` 與稽核維持舊名
+- **Agent 刪除**：已結束的任務清掉對它的指定，之後送回佇列時是未指派的
 - `usage`
     - 內容：hook 回報的用量，見[用量回報](#用量回報-hook)
     - 規則：每個 agent 每分鐘 600 筆，超過的丟棄
@@ -216,10 +217,10 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
 - **回報**：tool 的使用，`Skill` tool 另帶 skill 名稱
     - 每回合的 token 與 model；回合中換了 model 時每段各一筆 (`turn` 的數量跟著增加)
     - Claude Code 的 session id (`claude_session`)：WebUI 對話每回合是新的 uran session (`URAN_SESSION`)，用量分析以它合併同一段對話
-    - 不送 tool 參數、prompt 或回應內容
+    - `Bash` 的指令，與 `Read`、`Edit` 等的檔案路徑 (`target`，前 256 字元)；失敗的不送。其他 tool 參數、prompt 與回應內容不送
 - **送出**：背景送到 miranda，3 秒逾時，不影響 Claude Code
 - **檢查**：miranda 與 core 各以嚴格 schema 檢查一次，見 [miranda 協定](../moons/miranda/docs/protocol.md#hook-agent--miranda)
-- **用途**：只用於統計
+- **用途**：統計，以及以 `target` 比對權限模式為「通知」的規則，符合時在 WebUI 顯示通知
     - agent 在同一個容器可偽造或不送，不作為任何決定的依據
 - **金額**：WebUI 顯示的金額 = 每回合的 token × 模型單價 (`core/src/pricing.rs`；cache write 依 TTL，5 分鐘為 input 的 1.25 倍、1 小時為 2 倍)，互動 session 也有；不認得的 model 不計金額
     - hook 另回報 1 小時 TTL 的 cache write (`cache_creation_1h_tokens`)

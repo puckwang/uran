@@ -651,7 +651,10 @@ pub fn remove_agent(
     store.revoke_agent_approvals(name, actor)?;
     next.save(home)?;
     // WebUI 的對話：回合已結束 (有 session 時已拒絕)，全部結束
-    if let Err(e) = store.chats_close_agent(name) {
+    if let Err(e) = store
+        .clear_ended_assignee(name)
+        .and_then(|()| store.chats_close_agent(name))
+    {
         cfg.save(home)?;
         return Err(e);
     }
