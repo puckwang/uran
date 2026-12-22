@@ -31,8 +31,24 @@ describe("gitlabQuery", () => {
     expect(gitlabQuery("item=7!3")).toEqual({ ...GITLAB_QUERY, item: { kind: "mr", project: 7, iid: 3 } });
   });
 
+  it("keeps the tab of the selected item only", () => {
+    const mr = { ...GITLAB_QUERY, item: { kind: "mr" as const, project: 7, iid: 3 } };
+    for (const tab of ["commits", "pipelines", "changes", "uran"] as const) {
+      expect(gitlabSearch({ ...mr, tab })).toBe(`item=7!3&tab=${tab}`);
+      expect(gitlabQuery(`item=7!3&tab=${tab}`)).toEqual({ ...mr, tab });
+    }
+    expect(gitlabSearch({ ...GITLAB_QUERY, tab: "changes" })).toBe("");
+    expect(gitlabQuery("kind=issue&item=7%233&tab=uran").tab).toBe("uran");
+  });
+
   it("ignores the whole query when any part is invalid", () => {
     for (const bad of [
+      "tab=changes",
+      "item=7!3&tab=overview",
+      "item=7!3&tab=labels",
+      "item=7!3&tab=",
+      "item=7!3&tab=uran&tab=uran",
+      "kind=issue&item=7%233&tab=changes",
       "kind=epic",
       "kind=issue&state=merged",
       "project=07",

@@ -1,5 +1,5 @@
 // hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/usage、#/agents[/<名稱>[?section=<區塊>]]、#/chats (全部對話)[/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/approvals、#/environments[/<名稱>|/_new]、
-// #/approvals[?status=&kind=&agent=&q=]、#/gitlab[?kind=&state=&project=&q=&item=]、#/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
+// #/approvals[?status=&kind=&agent=&q=]、#/gitlab[?kind=&state=&project=&q=&item=&tab=]、#/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
 
 import { useEffect, useState } from "react";
 import type { ClaudeUserFile } from "../api/types";
@@ -94,8 +94,12 @@ function approvalSearch(f: ApprovalQuery | undefined): string {
 }
 
 /** 任務頁的篩選 (寫進網址，重新整理或分享連結後還在) */
+export const TASK_SCOPES = ["open", "human", "running", "failed", "all"] as const;
+export type TaskScope = (typeof TASK_SCOPES)[number];
+
 export interface TaskQuery {
-  status: "open" | "all";
+  /** open：未結束；human：要你處理 (提問、需要人接手)；running：處理中；failed：失敗 */
+  status: TaskScope;
   q: string;
 }
 export const TASK_QUERY: TaskQuery = { status: "open", q: "" };
@@ -117,12 +121,12 @@ export function taskQuery(search: string): { id: number | null; filter: TaskQuer
     } catch {
       return none();
     }
-    const ok = m[1] === "id" ? ID_RE.test(m[2]!) : m[1] === "status" ? v === "open" || v === "all" : v !== "" && Array.from(v).length <= MAX_Q;
+    const ok = m[1] === "id" ? ID_RE.test(m[2]!) : m[1] === "status" ? TASK_SCOPES.some((s) => s === v) : v !== "" && Array.from(v).length <= MAX_Q;
     if (!ok) return none();
     seen.set(m[1]!, v);
   }
   const id = seen.has("id") ? Number(seen.get("id")) : null;
-  return { id, filter: { status: seen.get("status") === "all" ? "all" : "open", q: seen.get("q") ?? "" } };
+  return { id, filter: { status: TASK_SCOPES.find((s) => s === seen.get("status")) ?? "open", q: seen.get("q") ?? "" } };
 }
 
 function taskSearch(id: number | null, f: TaskQuery | undefined): string {

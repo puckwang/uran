@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatView } from "../src/api/types";
-import { boardVisible, needsYou, THREAD_GROUPS, threadMeta } from "../src/components/ThreadBoard";
+import { boardVisible, byNeed, needsYou, THREAD_GROUPS, threadMeta } from "../src/components/ThreadBoard";
 import { canClose, canReopen, foldLabel, foldRows, hiddenItem, quietItem, spawnedThread, type Item } from "../src/lib/chat";
 
 const t = (state: string) => ({ state }) as unknown as ChatView;
@@ -14,6 +14,10 @@ describe("Thread 面板", () => {
     }
     expect(THREAD_GROUPS.map((g) => g.title)).toEqual(["處理中", "已封存"]);
     expect(THREAD_GROUPS[1]).toMatchObject({ states: ["closed"], folded: true });
+  });
+  it("等你回答的排最前，其他依更新時間", () => {
+    const c = (id: string, state: string, updated_ms: number) => ({ id, state, updated_ms }) as unknown as ChatView;
+    expect([c("a", "running", 3), c("b", "waiting", 1), c("c", "failed", 5), c("d", "waiting", 2)].sort(byNeed).map((x) => x.id)).toEqual(["d", "b", "c", "a"]);
   });
   it("收起時的點：有等你回答或失敗的 Thread", () => {
     expect(needsYou([t("idle"), t("review")])).toBe(false);

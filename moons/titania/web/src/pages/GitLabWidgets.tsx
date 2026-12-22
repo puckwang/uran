@@ -78,7 +78,7 @@ export function GitLabMineBody({ s, full }: { s: Shared; full: boolean }) {
         </Btn>
       )}
       </div>
-      {assign && <AssignDialog draft={assign} onClose={() => setAssign(null)} onCreated={(id) => (s.action.setNotice(createdText(id)), v.reload())} />}
+      {assign && <AssignDialog draft={assign} onClose={() => setAssign(null)} onCreated={(id) => (s.action.setNotice(createdText(id)), v.reload())} onLate={s.action.setError} />}
     </>
   );
 }

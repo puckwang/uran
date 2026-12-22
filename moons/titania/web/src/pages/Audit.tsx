@@ -2,7 +2,7 @@ import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { AgentView, AuditPage, AuditRecord, AuditSummary, HostCategory, HostOrigin, NetworkEntry, PackageEntry, RecordKind } from "../api/types";
 import { BadText, Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Empty, Filters, LoadBar, MessageBar, PageTitle, Pager, SearchBox, SubNav, Txt } from "../components/ui";
-import { hostEventLabel, toolLabel } from "../lib/coreText";
+import { HOST_EVENTS, hostEventLabel, toolLabel } from "../lib/coreText";
 import { formatNumber, formatTime, query, withDays } from "../lib/format";
 import { gitlabEventText, gitlabFields, gitlabResultLabel, isBadOutcome, isBadStatus, isGitlabEvent, hostFields, kvLabel, loginEventText, originText, outcomeText, summaryFields } from "../lib/labels";
 import { clampPage, pageCount, usePageSize } from "../lib/paging";
@@ -48,7 +48,16 @@ const MAX_PAGE = 1000;
 
 /** 事件名稱篩選：空白或 1 到 64 個 a-z、_ */
 export function checkEventName(s: string): string | null {
-  return /^[a-z_]{0,64}$/.test(s) ? null : "只能用 a-z 與 _";
+  return /^[a-z_]{0,64}$/.test(s) ? null : "沒有這個事件：從清單選，或輸入代碼 (只能用 a-z 與 _)";
+}
+
+/** 事件篩選的選項：畫面上的中文名稱與代碼 */
+const EVENT_OPTIONS = [...HOST_EVENTS, "web_login", "web_login_failed", "web_login_failed_suppressed", "web_logout", "gitlab", "gitlab_api", "gitlab_api_dropped"].map((code) => ({ value: hostEventText(code), note: code }));
+
+/** 輸入的中文名稱 → 事件代碼；不是清單上的名稱照原文 (代碼) */
+export function eventCode(s: string): string {
+  const t = s.trim();
+  return EVENT_OPTIONS.find((o) => o.value === t)?.note ?? t;
 }
 
 /** agent 名稱篩選：空白或 agent 名稱規則 */
@@ -271,18 +280,21 @@ function Host({ initialQ }: { initialQ: string }) {
           value={eventDraft}
           onChange={(v) => {
             setEventDraft(v);
-            if (v !== "") return;
+            // 清空，或從清單選了一個：立即套用
+            if (v !== "" && eventCode(v) === v.trim()) return;
             setEventErr(null);
-            setEvent("");
+            setEvent(eventCode(v));
           }}
           placeholder="事件名稱"
           label="事件"
           submitOnBlur
           onSubmit={() => {
-            const err = checkEventName(eventDraft);
+            const code = eventCode(eventDraft);
+            const err = checkEventName(code);
             setEventErr(err);
-            if (!err) setEvent(eventDraft);
+            if (!err) setEvent(code);
           }}
+          options={EVENT_OPTIONS}
         />
       </Filters>
       <Table head={<><th>時間</th><th>來源</th><th>事件</th><th>內容</th></>} cols={4} state={p} empty={entries.length === 0}>
@@ -393,7 +405,8 @@ function GitlabSummary({ event, summary }: { event: string; summary: string }) {
 
 function TaskEvents({ initialQ }: { initialQ: string }) {
   const kw = useKeyword(initialQ);
-  const [days, setDays] = useState(7);
+  // 由任務連過來 (`task=<id>`) 的可能是舊任務：預設最長的期間
+  const [days, setDays] = useState(initialQ.startsWith("task=") ? 90 : 7);
   const p = useServerPage<AuditPage["entries"][number]>("/api/audit", { source: "tasks", days, q: kw.q }, `${days}|${kw.q}`);
   const entries = p.data?.entries ?? [];
   return (

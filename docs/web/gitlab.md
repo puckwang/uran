@@ -58,7 +58,7 @@ sequenceDiagram
     - 兩種檢視都有 ☆ (追蹤)
 - **選取**：列表的勾選欄或卡片左上角的勾選框，最多 50 個 (換頁、換檢視保留，重新整理瀏覽器清空)；選滿後其他勾選框停用；已有進行中任務的項目不能選。表頭的勾選框選取這頁所有能選的
 
-網址記錄目前的選擇：`#/gitlab?kind=mr|issue&state=&project=&q=&item=<project_id>!<iid>` (Issue 為 `#`)，重新整理後保留。不合格的參數整個忽略。
+網址記錄目前的選擇：`#/gitlab?kind=mr|issue&state=&project=&q=&item=<project_id>!<iid>&tab=commits|pipelines|changes|uran` (Issue 為 `#`，分頁只有 `uran`；概要不寫)，重新整理後保留。不合格的參數整個忽略。
 
 ### 詳細
 
@@ -69,10 +69,10 @@ sequenceDiagram
 | 概要 | 描述、merge 區塊、活動 (留言與討論串) | 描述、活動 |
 | Commits | commit 清單：sha、標題、作者、時間 | — |
 | Pipelines | 最近的 pipeline 與每個 job 的狀態；在 fork 執行的標示「在 fork 執行」，不列 job | — |
-| 變更 | 每個檔案的 diff，大檔案收合 | — |
+| 變更 | 每個檔案的 diff，大檔案收合；收起屬性欄 | — |
 | uran | 相關的任務、待核准 | 相關的任務、待核准 |
 
-- **屬性欄**：Assignee、Reviewers (只限 MR)、Labels、Milestone；Issue 另有到期日。各有「編輯」
+- **屬性欄**：面板寬度 600 px 以下時接在內容下方。Assignee、Reviewers (只限 MR)、Labels、Milestone；Issue 另有到期日。各有「編輯」
     - Milestone 填 GitLab 的全域 id (不是網址最後的 iid)
 - **切換分頁**：打到一半的留言、各討論串的回覆與展開的討論保留
 - **草稿**：打到一半的留言與回覆在換項目、關閉或換頁後仍在，只留在記憶體，登出或重新整理時清除；送出失敗時還原。編輯標題與描述等對話框改過後，關閉前先確認
@@ -111,7 +111,7 @@ sequenceDiagram
 | 重新執行 pipeline | ✓ | — | 在 fork 執行的不行 |
 | 關閉、重新開啟 | ✓ | ✓ | 先確認 |
 | 刪除 bot 的留言 (只在 `gitlab.bot_username` 的留言顯示) | ✓ | ✓ | 先確認 |
-| 到期日、機密 | — | ✓ | 設為機密先確認，之後 uran 不再列出 |
+| 到期日、機密 | — | ✓ | 設為機密先確認，之後 uran 不再列出，面板關閉 |
 | 由 Issue 建立分支與 MR | — | ✓ | |
 | 指派給 Agent | ✓ | ✓ | 見[指派給 Agent](#指派給-agent) |
 
@@ -119,7 +119,9 @@ sequenceDiagram
 - **留言**：照 agent 的規則清洗 (不加 agent 的前綴)：比對秘密 (含有時拒絕)、清掉 quick actions，見 [GitLab](../gitlab/README.md#能力與核准)
     - 預覽為 markdown 的原文；送出的是清洗後的內容
     - 不受 `gitlab.allow.*`、`gitlab.comment_any` 限制：那是 agent 的開關，這裡是你本人操作
-- **衝突**：編輯描述、標題時帶開啟時的 `updated_at`；GitLab 上之後被改過時回 409，請重新整理
+- **衝突**：編輯描述、標題時帶開啟時的 `updated_at`；GitLab 上之後有更新 (含留言) 時回 409，頁面自動重讀並保留草稿
+    - 標題或描述沒被改過：直接再儲存
+    - 你改的欄位也被別人改過：儲存前列出兩邊的值，確認後才蓋掉
 - **內容檢查**：留言、回覆、標題、描述與分支送出前先檢查，不合格時在欄位下方寫原因
 - **送出中**：只有按下的按鈕轉圈，其他操作停用
 - **結果**：成功後重新讀取這個項目；失敗時顯示 GitLab 的錯誤 (遮蔽秘密、截到 500 字元)
@@ -138,8 +140,8 @@ sequenceDiagram
 
 ### 指派給 Agent
 
-- **指派**：沿用[由既有的 MR 或 Issue 建立任務](api.md#前端-api)：選 Agent、填指示 (選填)
-    - 勾「建立後立即開始」時排入[分派佇列](../tasks.md#批次分派)，daemon 向 GitLab 確認範圍與信任後開始 (確認前任務保留中)，規則同批次分派；建立後開啟這個任務
+- **指派**：沿用[由既有的 MR 或 Issue 建立任務](api.md#前端-api)：選 Agent (預設為上次選的，記在瀏覽器)、填指示 (選填)
+    - 勾「建立後立即開始」(預設勾選) 時排入[分派佇列](../tasks.md#批次分派)，daemon 向 GitLab 確認範圍與信任後開始 (確認前任務保留中)，規則同批次分派；建立後開啟這個任務
     - 不受信任的作者：照現有的規則，交給 Agent 前要核准 `auto untrusted`
     - 已有進行中的任務時不另開，顯示那個任務
 

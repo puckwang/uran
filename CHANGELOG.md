@@ -14,6 +14,8 @@
 - `uran audit --section requests --json` 的 `requests_total`：區間內全部 API 請求的金額與 token 合計，不受 `--limit` 限制
 - `uran agent <名稱> --parallel`、`--subagent-model`、`--compact`
 - `uran forward --env <名稱>`：轉送其他 Environment 的容器
+- WebUI 任務頁的狀態篩選加「要我處理」「處理中」「失敗」，流程列各自連到對應的篩選
+- WebUI 的 GitLab 詳細把分頁寫進網址，重新整理與分享連結後保留
 
 ### Changed
 - 設定值不合格時的錯誤說明規則，清單類的設定指出是哪一項
@@ -45,6 +47,11 @@
 - WebUI 的永久轉送還沒開始時顯示原因 (例如主機 port 被其他程式占用)，`daemon.log` 不再每 30 秒重複記錄
 - `uran forward` 的容器 port 沒有程式 listen 時印出提示
 - 批次分派的任務約 30 分鐘仍開始不了而移出佇列時，WebUI 發通知並附上原因
+- WebUI 的「指派給 Agent」預設立即開始並記住上次選的 Agent；新增任務、指派的對話框填過內容時關閉先確認
+- WebUI 儲存 Agent、環境的設定與 GitLab 的標題、描述時，同一欄位已在別處改過就先列出兩邊的值再確認
+- WebUI 有未儲存的修改時登出先確認；改名時說明會捨棄
+- WebUI 的 GitLab「變更」分頁用整個面板的寬度；Issue 設為機密後關閉面板並通知
+- WebUI 已處理的核准顯示摘要，可展開全文；等你回答的 Thread 排最前並標「等你」；稽核的事件可用中文名稱篩選
 
 ### Fixed
 - 套件 proxy (portia)：一個 Environment 開著下載不讀，不再讓其他 Environment 對同一個 registry 的下載停住；大量並行安裝時，排隊的套件資訊請求不再逾時回 502
@@ -312,6 +319,15 @@
 - 總覽的安全事件與 GitLab 操作在讀不到稽核時標示出來，不再顯示為沒有事件
 - 主機停用 IPv6 時，環境頁看得到 listen 的 port
 - `uran forward` 與 WebUI 在檔案描述符用完時不再占滿一個 CPU
+- WebUI 儲存 Agent 設定時不再把別處剛改的其他欄位改回舊值
+- WebUI 登入後恢復其他停在登入畫面的分頁；重新登入後焦點回到原本的欄位，因到期失敗的讀取自動重讀
+- WebUI 的程式例外不再讓整個畫面空白
+- WebUI 的設定、Secret、版本讀取失敗時不再顯示成沒有設定，可重試
+- WebUI 編輯 GitLab 標題與描述時，別人只是留言不再擋住儲存；有更新時自動重讀並保留草稿
+- WebUI 批次移除網域中途失敗時說明已移除幾個、哪個失敗；必要的網域不能勾選
+- WebUI 任務面板換任務後不再顯示上一個任務的錯誤；舊任務的「稽核」連結預設查 90 天
+- WebUI 用量分析換期間後，勾選的 session 不在資料中時合計不再是 0
+- WebUI 的 session 到期時，輸入中的 Secret 與私有 registry 憑證立即從頁面與記憶體清掉
 
 ## [0.5.0] - 2026-12-22
 

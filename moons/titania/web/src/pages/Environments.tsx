@@ -10,7 +10,7 @@ import { POLL } from "../components/OverviewContext";
 import { SettingsSide } from "./Settings";
 import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Empty, Field, type Fact, InfoTip, LoadBar, MessageBar, MinutesDialog, SectionNav, SelectField, Tip, Txt } from "../components/ui";
 import { checkName, checkRange, LIST_MODES, liveName, modeText, NAME_MAX, NAME_RULE } from "../lib/fields";
-import { StaleNote } from "../components/ClaudeFile";
+import { ClashConfirm, StaleNote } from "../components/Conflict";
 import { RenameDialog } from "../components/RenameDialog";
 import { useFlash, setFlash } from "../lib/flash";
 import { defaultHostPort, FORWARD_MAX, forwardable, forwardedFrom, forwardPeriod, forwardUrl, forwardWait, stopBody } from "../lib/forwards";
@@ -509,6 +509,12 @@ const FIELD_LABEL: Record<keyof EnvDraft, string> = {
   memory: "CLAUDE.md",
 };
 
+/** 衝突時列出的值：選單用選項的名稱 */
+function fieldText(k: keyof EnvDraft, v: string): string {
+  const options: Partial<Record<keyof EnvDraft, readonly { value: string; label: string }[]>> = { domains_mode: LIST_MODES, packages_mode: LIST_MODES, package_requests: REQUESTS, lifecycle: LIFECYCLE };
+  return options[k]?.find((o) => o.value === v)?.label ?? v;
+}
+
 /** children：表單下方的其他區塊 (Claude 設定；與表單在同一個捲動區) */
 function EnvironmentForm({ initial, at, isNew, agents, onReload, reloading, children }: { initial: EnvDraft; at: number; isNew: boolean; agents: string[]; onReload: () => void; reloading: boolean; children?: ReactNode }) {
   // 沒改過的欄位跟著伺服器 (即時更新)，改過的保留。CLAUDE.md 在下方的 Claude 設定編輯 (既有的環境不送，initial 為空)
@@ -522,8 +528,16 @@ function EnvironmentForm({ initial, at, isNew, agents, onReload, reloading, chil
   useFlash(save.setNotice);
   const set = (k: keyof EnvDraft) => (v: string) => form.edit({ [k]: v });
   const edited = form.dirty;
-  const submit = async (e: FormEvent) => {
+  /** 儲存會蓋掉別處的修改：先確認 */
+  const [clash, setClash] = useState(false);
+  if (clash && form.conflicts.length === 0) setClash(false);
+  const submit = (e: FormEvent) => {
     e.preventDefault();
+    const built = buildEnvironment(d);
+    if (!("errors" in built) && form.conflicts.length > 0) setClash(true);
+    else void send();
+  };
+  const send = async () => {
     const built = buildEnvironment(d);
     if ("errors" in built) {
       setErrors(built.errors);
@@ -582,7 +596,7 @@ function EnvironmentForm({ initial, at, isNew, agents, onReload, reloading, chil
       <MessageBar error={del.error} onClose={del.error ? () => del.setError(null) : undefined} />
       <div className="detail">
         {!isNew && <SectionNav label="區段" items={ENV_SECTIONS} />}
-        <form aria-label="環境設定" onSubmit={(e) => void submit(e)} noValidate>
+        <form aria-label="環境設定" onSubmit={submit} noValidate>
           {!isNew && agents.length > 0 && (
             <p className="env-note env-top env-agents">
               使用中的 Agent
@@ -650,6 +664,14 @@ function EnvironmentForm({ initial, at, isNew, agents, onReload, reloading, chil
           }}
         />
       )}
+      <ClashConfirm
+        rows={clash ? form.conflicts.map((k) => ({ label: FIELD_LABEL[k], theirs: fieldText(k, initial[k]), mine: fieldText(k, d[k]) })) : []}
+        onCancel={() => setClash(false)}
+        onConfirm={() => {
+          setClash(false);
+          void send();
+        }}
+      />
       <Confirm
         message={asking ? `刪除環境 ${d.name}？` : null}
         facts={[

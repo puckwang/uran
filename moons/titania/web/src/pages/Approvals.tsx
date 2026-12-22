@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { ApprovalView, NoticeView } from "../api/types";
 import { DecideButtons } from "../components/DecideButtons";
@@ -167,10 +167,14 @@ function PendingCard({ a, now, busy, paused, deciding, onDecide }: { a: Approval
   );
 }
 
-/** 已處理：一行 */
+/** 已處理：一行，附摘要的第一行；有更多內容或放不下時可展開全文 */
 function DoneLine({ a }: { a: ApprovalView }) {
   const l = approvalLabel(a.status);
   const r = approvalRisk(a.action, a.summary);
+  const full = clean(a.summary);
+  const { head, more } = firstLines(full, 1);
+  const [open, setOpen] = useState(false);
+  const body = useId();
   return (
     <article className={`ap-line ap-${r.risk}`} aria-label={clean(actionLabel(a.action))}>
       <span className="ap-ic" aria-hidden="true">
@@ -181,8 +185,20 @@ function DoneLine({ a }: { a: ApprovalView }) {
       <span className="dim">
         <AgentTask a={a} link={false} />
       </span>
-      <span className="sp" />
+      {full.trim() === "" ? (
+        <span className="sp" />
+      ) : (
+        <button type="button" className="ap-line-s" aria-expanded={open} aria-controls={open ? body : undefined} onClick={() => setOpen(!open)} title={open ? "收合" : "展開全文"}>
+          <span className="ellipsis">{open ? "摘要" : head}{!open && more ? " …" : ""}</span>
+          <Icon name={open ? "up" : "down"} size={12} />
+        </button>
+      )}
       <When className="dim" ts={a.created} />
+      {open && (
+        <pre className="pre ap-sum" id={body}>
+          {full}
+        </pre>
+      )}
     </article>
   );
 }

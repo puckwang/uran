@@ -75,11 +75,6 @@ export function modesOf(s: ModeState): string[] {
 
 const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && [...a].sort().join(",") === [...b].sort().join(",");
 
-/** 兩個狀態是否不同 (勾選的 Agent 只在範圍為勾選時才算) */
-export function modesDirty(a: ModeState, b: ModeState): boolean {
-  return a.coordinate !== b.coordinate || a.tasks !== b.tasks || !sameSet(coordinatesOf(a), coordinatesOf(b)) || a.depth !== b.depth || a.parallel !== b.parallel || !sameSet(a.approves, b.approves);
-}
-
 /**
  * 存檔 body 的模式欄位：`coordinates`、`parallel` 一律送 (既有的欄位)；`modes`、`thread_depth`、`approves` 只在改過時送
  * (舊版 core 不認得這些欄位)

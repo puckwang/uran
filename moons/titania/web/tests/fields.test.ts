@@ -5,9 +5,11 @@ import { agentLabel, envContainerLabel } from "../src/lib/labels";
 import { parseRoute } from "../src/lib/router";
 import { approvalOrder, byExpiry } from "../src/pages/Approvals";
 import { ApiError } from "../src/api/client";
-import { amendDraft, batchError, checkAnswer, checkIid, checkProject, eachInOrder, mrRequest, needsHuman } from "../src/pages/Tasks";
+import { eachInOrder } from "../src/lib/batch";
+import { amendDraft, batchError, checkAnswer, checkIid, checkProject, inScope, mrRequest, needsHuman } from "../src/pages/Tasks";
 import { buildEnvironment } from "../src/pages/Environments";
-import { agentDirty } from "../src/pages/Agents";
+import { agentBody, agentForm, joinList, mergeAgent, modesForm, type AgentForm } from "../src/lib/agentForm";
+import { parsePermissionMode } from "../src/lib/agentModel";
 import { modeState } from "../src/lib/modes";
 import type { AgentDetail } from "../src/api/types";
 import { forwardable, forwardPeriod, forwardUrl, stopBody } from "../src/lib/forwards";
@@ -141,6 +143,27 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
   } as unknown as AgentDetail;
   const modes = modeState(detail);
   const same = { environment: "web", model: "opus", permission_mode: "plan", modes: { ...modes, picked: ["y", "x"] }, icon: "", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", effort: "", disabled_tools: [] as string[] };
+  /** 表單的值 (同 Agent 頁的欄位) 與伺服器的不同 */
+  const agentDirty = (d: AgentDetail, { modes, disabled_tools, ...x }: typeof same) => {
+    const form: AgentForm = { ...x, model: x.model.trim(), permission_mode: parsePermissionMode(x.permission_mode) ?? "", disabled_tools: joinList(disabled_tools), ...modesForm(modes) };
+    const server = agentForm(d);
+    return (Object.keys(server) as (keyof AgentForm)[]).some((k) => server[k] !== form[k]);
+  };
+  it("Agent 設定：儲存前重讀，沒改過的欄位用別處的新值，兩邊都改過的列為衝突", () => {
+    const base = agentForm(detail);
+    const fresh = { ...detail, model: "sonnet", permission_mode: "auto", coordinates: ["*"], effort: "high" };
+    const mine = mergeAgent({ base, draft: { ...base, icon: "rocket" } }, fresh);
+    expect(mine.clash).toEqual([]);
+    const body = agentBody(fresh, mine.form);
+    expect(body).toMatchObject({ name: "main", model: "sonnet", permission_mode: "auto", coordinates: ["*"], icon: "rocket" });
+    // 沒改過的不送 (舊版 core 不認得)
+    for (const k of ["effort", "modes", "thread_depth", "approves"]) expect(k in body, k).toBe(false);
+    const both = mergeAgent({ base, draft: { ...base, model: "haiku" } }, fresh);
+    expect(both.clash).toEqual(["model"]);
+    expect(agentBody(fresh, both.form)).toMatchObject({ model: "haiku", permission_mode: "auto" });
+    // 改成預設：送 null
+    expect(agentBody(fresh, { ...agentForm(fresh), model: "", effort: "" })).toMatchObject({ model: null, effort: null });
+  });
   it("Agent 設定：與伺服器的值相同時沒有修改", () => {
     expect(agentDirty(detail, same)).toBe(false);
   });
@@ -348,6 +371,22 @@ describe("任務的批次操作", () => {
   it("失敗訊息說明已完成幾個與未送出的數量", () => {
     expect(batchError("取消", 2, 4, 9, new ApiError(409, "task 9 is already done"))).toBe("已取消 2 個任務；任務 #9 失敗：task 9 is already done，其餘 1 個未送出");
     expect(batchError("取消", 0, 1, 5, new Error("x"))).toBe("已取消 0 個任務；任務 #5 失敗：請求失敗");
+  });
+});
+
+describe("任務的狀態篩選", () => {
+  it("要我處理：未結束的提問與需要人接手的；處理中只有 claimed", () => {
+    const q = { id: 1, agent: "main", text: "?", asked: "" };
+    const rows = [
+      { status: "queued" }, { status: "queued", question: q }, { status: "claimed", question: q }, { status: "claimed" },
+      { status: "failed", result: "needs a human: 權限不足" }, { status: "failed", result: "failed: timeout" }, { status: "cancelled", question: q }, { status: "done" },
+    ];
+    const hit = (s: Parameters<typeof inScope>[1]) => rows.flatMap((t, i) => (inScope(t, s) ? [i] : []));
+    expect(hit("all")).toHaveLength(8);
+    expect(hit("open")).toEqual([0, 1, 2, 3]);
+    expect(hit("human")).toEqual([1, 2, 4]);
+    expect(hit("running")).toEqual([2, 3]);
+    expect(hit("failed")).toEqual([4, 5]);
   });
 });
 

@@ -1821,7 +1821,7 @@ test("勾選後表格列不跑版：仍是表格列，儲存格與表頭對齊",
   await login(page);
   for (const route of ["/#/tasks", "/#/settings/packages", "/#/settings/network"]) {
     await page.goto(route);
-    const row = page.locator("tbody tr").first();
+    const row = page.locator("tbody tr").filter({ has: page.locator("input[type=checkbox]:enabled") }).first();
     await row.locator("input[type=checkbox]").check();
     await expect(row).toHaveClass(/picked/);
     expect(await row.evaluate((r) => getComputedStyle(r).display), route).toBe("table-row");

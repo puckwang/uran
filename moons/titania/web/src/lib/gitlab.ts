@@ -6,6 +6,8 @@ import type { Check } from "./validate";
 
 export type ListState = "opened" | "merged" | "closed" | "all";
 export type Section = "overview" | "commits" | "pipelines" | "changes" | "uran" | "labels";
+/** 詳細中概要以外的分頁 */
+export type Tab = "commits" | "pipelines" | "changes" | "uran";
 export type MineTab = "review" | "mine" | "assigned" | "mention";
 
 export interface ItemRef {
@@ -22,9 +24,14 @@ export interface GitLabQuery {
   project: number | null;
   q: string;
   item: ItemRef | null;
+  /** 詳細的分頁 (省略為概要；要有 item) */
+  tab?: Tab;
 }
 
 export const GITLAB_QUERY: GitLabQuery = { kind: "mr", state: "opened", project: null, q: "", item: null };
+
+/** 各類項目在概要之外的分頁 */
+export const TABS: Record<GitLabKind, readonly Tab[]> = { mr: ["commits", "pipelines", "changes", "uran"], issue: ["uran"] };
 
 /** 搜尋字的上限 (字元；同 proto 的 Search) */
 export const MAX_SEARCH = 100;
@@ -47,13 +54,13 @@ function parseItem(v: string, kind: GitLabKind): ItemRef | null {
   return project !== null && iid !== null ? { kind, project, iid } : null;
 }
 
-/** `?kind=&state=&project=&q=&item=`：只認這些鍵、各一次；任何一個不合格就整個忽略 */
+/** `?kind=&state=&project=&q=&item=&tab=`：只認這些鍵、各一次；任何一個不合格就整個忽略 */
 export function gitlabQuery(search: string): GitLabQuery {
   const out: GitLabQuery = { ...GITLAB_QUERY };
   if (search === "") return out;
   const seen = new Map<string, string>();
   for (const part of search.split("&")) {
-    const m = /^(kind|state|project|q|item)=([^&=]*)$/.exec(part);
+    const m = /^(kind|state|project|q|item|tab)=([^&=]*)$/.exec(part);
     if (!m || seen.has(m[1]!)) return { ...GITLAB_QUERY };
     let v: string;
     try {
@@ -88,6 +95,12 @@ export function gitlabQuery(search: string): GitLabQuery {
     if (it === null) return { ...GITLAB_QUERY };
     out.item = it;
   }
+  const tab = seen.get("tab");
+  if (tab !== undefined) {
+    const t = TABS[kind].find((x) => x === tab);
+    if (!t || out.item === null) return { ...GITLAB_QUERY };
+    out.tab = t;
+  }
   return out;
 }
 
@@ -99,6 +112,7 @@ export function gitlabSearch(q: GitLabQuery): string {
   if (q.project !== null) parts.push(`project=${q.project}`);
   if (q.q !== "") parts.push(`q=${encodeURIComponent(q.q)}`);
   if (q.item !== null) parts.push(`item=${q.item.project}${q.item.kind === "mr" ? "!" : "%23"}${q.item.iid}`);
+  if (q.item !== null && q.tab) parts.push(`tab=${q.tab}`);
   return parts.join("&");
 }
 

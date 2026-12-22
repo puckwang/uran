@@ -88,13 +88,16 @@ uran start
 | 等待期間 | 429 |
 | 閒置超過 [`web.idle_minutes`](../configuration.md#web)、登入滿 [`web.max_hours`](../configuration.md#web) | 401，回登入頁 |
 | | 頁面有未儲存的修改時留在該分頁的記憶體，以重新登入的畫面蓋住，期間不顯示頁面內容 |
-| | 同一個帳號登入後接著編輯；換帳號時清除。留言與對話的草稿相同 |
+| | 輸入中的 Secret、私有 registry 憑證立即從頁面與記憶體清掉，重新登入的畫面會說明 |
+| | 同一個帳號登入後接著編輯，焦點回到原本的欄位；換帳號時清除。留言與對話的草稿相同 |
+| | 一個分頁登入後，其他停在登入畫面的分頁一起恢復 (先確認是同一個帳號) |
 | | 不延長 session，草稿不寫入瀏覽器的儲存空間 |
 | | 以 wall clock 計時，主機睡眠的時間也算 |
 | | 時鐘倒退到登入或最後操作之前時失效 |
 | 背景請求 | 帶 `X-Uran-Poll: 1`，不算操作 |
 | | [即時更新](#即時更新)的串流不論有沒有帶，都不算操作 |
-| 登出 | 刪除 session，回 `Clear-Site-Data: "cache", "storage"` |
+| 登出 | 有未儲存的修改時先確認 |
+| | 刪除 session，回 `Clear-Site-Data: "cache", "storage"` |
 | | 清除同一個瀏覽器所有分頁的草稿 (以 BroadcastChannel 通知，不含資料) |
 | titania 重啟、帳號或密碼雜湊改變 | 所有 session 失效 |
 | session 超過 32 個 | 最舊的失效，記 `web_logout`、`reason: evicted` |

@@ -66,6 +66,9 @@ export const navThreadsShown = prefStore<string>("uran.nav.threads", (raw) => (r
 /** 左側導覽的對話清單：只列這個 Agent 的 (空字串為全部) */
 export const navAgentFilter = prefStore<string>("uran.nav.agent", (raw) => (raw && /^[a-z][a-z0-9-]{0,31}$/.test(raw) ? raw : ""));
 
+/** 指派 MR、Issue 與批次分派上次選的 Agent (空字串為沒有) */
+export const lastAssigned = prefStore<string>("uran.gitlab.agent", (raw) => (raw && /^[a-z][a-z0-9-]{0,31}$/.test(raw) ? raw : ""));
+
 /** 對話清單的已封存群組：預設收起 */
 export const archivedOpen = prefStore<string>("uran.chats.archived", (raw) => (raw === "open" ? "open" : "closed"));
 

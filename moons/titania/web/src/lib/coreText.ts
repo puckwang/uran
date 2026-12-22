@@ -23,6 +23,9 @@ const HOST_EVENT: Record<string, string> = {
 /** 主機稽核的事件代碼 → 中文；不認得的為 null (照原文) */
 export const hostEventLabel = (event: string): string | null => lookup(HOST_EVENT, event);
 
+/** 有中文名稱的事件代碼 (篩選的選項) */
+export const HOST_EVENTS: readonly string[] = Object.keys(HOST_EVENT);
+
 // ---------------------------------------------------------------- MCP tool
 
 const MCP_PREFIX = "mcp__uran__";
@@ -126,6 +129,9 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^request body timed out$/, () => "內容傳送逾時，請再試一次"],
   [/^(?:not ready|unavailable)$/, () => "WebUI 還沒準備好，稍後再試"],
   [/^(?:login required|invalid CSRF token)$/, () => "登入已到期，剛才的操作沒有完成"],
+  // oberon 的固定訊息：GitLab 上的內容在讀取之後改過
+  [/^changed on GitLab since it was opened; reload$/, () => "GitLab 上已有更新 (例如新的留言)，沒有儲存；已重新讀取，確認後再儲存"],
+  [/^new commits were pushed; reload(?: \(.*\))?$/, () => "已有新的 commit，沒有送出；已重新讀取，確認後再操作"],
   [/^already exists$/, () => "已存在"],
   [/^must not be blank$/, () => "不可空白"],
   [/^too long$/, () => "太長"],
@@ -149,7 +155,7 @@ export const isHostPortError = (message: string): boolean => /^(?:port [0-9]+ is
  */
 export function errorText(message: string): string | null {
   const m = /^([A-Za-z0-9_.[\]-]{1,64}): (.+)$/.exec(message);
-  const [prefix, body] = m ? [`${m[1]}：`, m[2]!] : ["", message];
+  const [prefix, body] = m?.[1] === "conflict" ? ["", m[2]!] : m ? [`${m[1]}：`, m[2]!] : ["", message];
   for (const [re, f] of ERROR) {
     const x = re.exec(body);
     if (x) return prefix + f(x);

@@ -8,7 +8,7 @@ import { checkSettingsJson } from "../lib/fields";
 import { useServerDraft } from "../lib/serverDraft";
 import { useAction } from "../lib/useApi";
 import { nfc } from "../lib/validate";
-import { Btn, Confirm } from "./ui";
+import { Confirm } from "./ui";
 
 export const FILE_TITLE: Record<ClaudeUserFile, string> = { memory: "CLAUDE.md", settings: "settings.json", statusline: "Status line" };
 
@@ -49,15 +49,6 @@ export function useClaudeFile({ file, text, at, path, extra, onSaved }: { file: 
 }
 
 export type ClaudeFileState = ReturnType<typeof useClaudeFile>;
-
-/** 編輯期間內容在別處改過 (`what`：檔案或欄位)：草稿保留，由使用者決定儲存或讀入最新內容 */
-export function StaleNote({ what, onReset }: { what: string; onReset: () => void }) {
-  return (
-    <span className="field-e" role="status">
-      「{what}」在你編輯時已在別處改過；草稿保留，儲存會蓋掉那邊的修改。 <Btn onClick={onReset}>讀入最新內容</Btn>
-    </span>
-  );
-}
 
 /** 高風險欄位的確認對話框；impact 為套用的範圍 */
 export function RiskyConfirm({ s, impact }: { s: ClaudeFileState; impact: string }) {
