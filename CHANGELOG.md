@@ -18,6 +18,8 @@
 - WebUI 的 GitLab 詳細把分頁寫進網址，重新整理與分享連結後保留
 
 ### Changed
+- `uran network remove` 移除的網域仍被萬用項目允許時列出是哪一筆；暫停中的網域 `uran network allow` 說明已暫停，不再說已經允許
+- `uran permission set` 對動作 (例如 `forward`) 說明下一個請求就生效
 - `uran config set` 依設定說明何時生效 (例如下一個回合、20 秒內、收緊立即)，不再一律說下次 `uran start`
 - 設定值不合格時的錯誤說明規則，清單類的設定指出是哪一項
 - 設定少於 8 個字元的秘密時警告它不會被遮蔽與比對
@@ -55,6 +57,7 @@
 - WebUI 已處理的核准顯示摘要，可展開全文；等你回答的 Thread 排最前並標「等你」；稽核的事件可用中文名稱篩選
 
 ### Fixed
+- `uran package upstream add`、`remove` 中途失敗時不再留下沒有人用的憑證，或漏掉稽核與 portia 的更新
 - 改用另一個容器引擎前，舊引擎上還有 uran 的容器時 `uran config set engine` 拒絕並提示先 `uran down`，不再留下管不到的容器
 - `uran secret unset` 說明移除後的影響，不再說會改用新的值；更換或移除已在使用的資料庫密碼時警告
 - `uran start --rebuild` 後，default 以外的 Environment 也改用新的 agent image，不再沿用舊的 Claude Code

@@ -32,6 +32,8 @@ uran package allow npm @types/* --yes      # 含 * 需 --yes
     - `api.anthropic.com`、`platform.claude.com` 不能暫停，也不能 `remove`
     - 不在清單上、已是那個狀態的拒絕；`remove` 時暫停狀態一併清除
     - 仍被生效中的萬用項目涵蓋時拒絕 (例：有 `.github.com` 時暫停 `github.com`)，要先暫停涵蓋的那筆
+    - 暫停中的網域 `allow` 時拒絕，用 `resume` 恢復
+- **移除**：仍被生效中的萬用項目涵蓋時照樣移除，並列出是哪一筆仍允許它
     - 稽核 `settings_changed` 的 `op` 為 `pause`、`resume`；`resume` 記 `loosening`
 - **舊項目**：白名單有現在的規則不允許的項目時，`uran start` 逐項警告並提示 `uran network remove <網域>`
     - 移除前仍然生效
@@ -118,7 +120,7 @@ uran secret set registry-nexus             # 更換憑證
 
 ```console
 $ uran permission set forward notify --yes
-saved; rules take effect when the agents start next time
+saved; applies to the next request
 $ uran permission list
 package	ask	default ask
 forward	notify	default ask
