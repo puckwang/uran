@@ -23,6 +23,7 @@
 ### Fixed
 - Bash 規則的指令解析：`uran-bg start <名稱> --` 之後的指令與 npm 的縮寫、別名 (`npm publis`、`npm add-user`、`npm set registry`) 不再繞過 deny、ask 規則
 - GitLab 留言與修改建議：程式碼區塊內 `//`、`/*` 開頭的行不再多一個空白，套用建議後縮排正確
+- 自訂的 `core.excludesFile`、`core.attributesFile` 目錄不存在或寫不進去時，容器不再啟動失敗；檔尾沒有換行時不再接壞最後一條規則
 - WebUI 的 GitLab 操作在 GitLab 回應慢時，不再已送出卻顯示逾時，以致重送造成重複留言
 - 刪除 Agent 時設定存檔失敗，不再把它的對話全部封存
 - 核准後自動接續的回合不再重新命名對話
