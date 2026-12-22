@@ -1255,6 +1255,8 @@ export interface ChatStarted {
 /** 支援私有 registry 的生態系 (PyPI 不支援) */
 export type UpstreamEcosystem = "npm" | "nuget";
 export const UPSTREAM_ECOSYSTEMS: readonly UpstreamEcosystem[] = ["npm", "nuget"];
+/** 上游把套件 redirect 到公有 registry 時：拒絕，或視為沒有這個套件而改查下一個上游 */
+export type PublicRedirect = "deny" | "next";
 export type UpstreamAuth = "none" | "basic" | "bearer" | "apikey";
 
 /** GET /api/settings/upstreams：一個上游 (不含憑證與 CA 的內容)；沒有設定時該生態系只有一列 default 的 public */
@@ -1270,6 +1272,7 @@ export interface UpstreamView {
   credential_set: boolean;
   ca: boolean;
   allow_http: boolean;
+  public_redirect: PublicRedirect;
   default: boolean;
 }
 

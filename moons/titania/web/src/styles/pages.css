@@ -4869,6 +4869,12 @@ a.ov-plain:hover {
   margin-left: 6px;
 }
 
+.up-redirect {
+  margin-left: 6px;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
 /* 網址讓出寬度 (完整的在 title)，操作一直看得到 */
 .grid .up-url {
   width: 100%;
@@ -4878,7 +4884,7 @@ a.ov-plain:hover {
   white-space: nowrap;
 }
 
-/* 放不下時一筆兩行：名稱與認證、網址與操作 */
+/* 放不下時一筆兩行：名稱與認證、網址與操作；有選項的私有 registry 多一行 */
 @container tw (max-width: 760px) {
   /* 表頭只留有說明的欄 */
   .up-t thead tr {
@@ -4924,6 +4930,15 @@ a.ov-plain:hover {
     grid-row: 2;
     grid-column: 3 / 5;
     justify-self: end;
+  }
+
+  .up-t .up-opts:has(.up-redirect) {
+    grid-row: 3;
+    grid-column: 1 / 5;
+  }
+
+  .up-t .up-opts > :first-child {
+    margin-left: 0;
   }
 }
 

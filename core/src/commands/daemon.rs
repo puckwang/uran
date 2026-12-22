@@ -14436,6 +14436,7 @@ mod tests {
             auth,
             allow_http: false,
             ca: None,
+            public_redirect: Default::default(),
         };
         let mut cfg = crate::config::Config::default();
         let ups = &mut cfg.package.upstreams;

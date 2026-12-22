@@ -452,6 +452,82 @@ fn package_upstreams_are_managed_through_commands() {
     fails(&["secret", "set", "registry-other"], Some("x\n"));
     fails(&["secret", "set", "registry-../github"], Some("x\n"));
 
+    // redirect 到公有 registry 的處理：預設拒絕；改成 next 需 --yes (說明風險)，改回 deny 不必
+    let redirect = ["package", "upstream", "public-redirect", "npm", "nexus", "next"];
+    let why = fails(&redirect, None);
+    assert!(
+        why.contains("--yes") && why.contains("public package of the same name"),
+        "{why}"
+    );
+    assert!(!read("build/config/portia.toml").contains("public_redirect"));
+    ok(&[&redirect[..], &["--yes"]].concat(), None);
+    assert!(ok(&["package", "upstream", "list"], None).contains("secret=registry-nexus public_redirect=next\n"));
+    assert!(read("build/config/portia.toml").contains("public_redirect = \"next\""));
+    for bad in [
+        &[
+            "package",
+            "upstream",
+            "public-redirect",
+            "npm",
+            "public",
+            "next",
+            "--yes",
+        ][..],
+        &[
+            "package",
+            "upstream",
+            "public-redirect",
+            "npm",
+            "missing",
+            "next",
+            "--yes",
+        ],
+        &[
+            "package",
+            "upstream",
+            "public-redirect",
+            "nuget",
+            "nexus",
+            "next",
+            "--yes",
+        ],
+        &[
+            "package",
+            "upstream",
+            "public-redirect",
+            "pypi",
+            "nexus",
+            "next",
+            "--yes",
+        ],
+        &[
+            "package",
+            "upstream",
+            "public-redirect",
+            "npm",
+            "nexus",
+            "follow",
+            "--yes",
+        ],
+        &[
+            "package",
+            "upstream",
+            "public-redirect",
+            "npm",
+            "nexus",
+            "NEXT",
+            "--yes",
+        ],
+    ] {
+        fails(bad, None);
+    }
+    ok(
+        &["package", "upstream", "public-redirect", "npm", "nexus", "deny"],
+        None,
+    );
+    assert!(!read("build/config/portia.toml").contains("public_redirect"));
+    assert!(!read("settings.toml").contains("public_redirect"));
+
     // 順序：public 排到私有之前需 --yes
     let order = ["package", "upstream", "order", "npm", "public", "nexus"];
     assert!(fails(&order, None).contains("--yes"));

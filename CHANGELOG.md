@@ -44,6 +44,7 @@
 ### Added
 - GitLab 的群組與專案路徑可以有 `.` 開頭的區段 (`group/.github`)；agent 資料夾中的預設路徑在這種區段前加 `-`
 - `uran task show <id>`：任務的內文、結果與最近的事件；`uran task requeue --agent <名稱>`：送回佇列時同時指定 Agent
+- `uran package upstream public-redirect` 與 WebUI 私有 registry 的「轉向公有時查下一個」：私有 registry 把套件 redirect 到公有 registry 時 (例如 GitLab 的 package forwarding)，可改查下一個上游。以 registry 為單位，預設仍拒絕，開啟前說明同名套件頂替的風險
 - `uran agent <名稱> --parallel`、`--subagent-model`、`--compact`；`uran forward --env <名稱>`：轉送其他環境的容器；容器的 port 沒有程式 listen 時印出提示
 - `uran audit --section requests --json` 的 `requests_total`：區間內全部 API 請求的金額與 token 合計，不受 `--limit` 限制
 - `permissions.redefine`、`permissions.package_source`：以 `uran config set` 或 WebUI 的「設定 → 權限」一次設定一組 Bash 規則的模式
@@ -201,8 +202,8 @@
 #### 套件與網路
 - 只改環境的網域、閒置時間等設定時不再重建 portia 而中斷下載；一個慢的 registry 或一個環境的大量、停住的下載，不再卡住其他環境的安裝
 - portia 的稽核寫不進去時仍全部拒絕，磁碟空間恢復後自動恢復服務，不再持續回 503
-- 私有 npm registry 的 tarball 檔名帶 scope (例如 GitLab) 或標成 `Content-Encoding: gzip` 時，下載不再失敗；私有 NuGet registry 連不上時不再排隊各等一次逾時
 - npm 套件名稱可含大寫 (例如 `JSONStream`)，能加入白名單、由 agent 申請與在學習模式審查；大小寫要完全相同，不會放行 `jsonstream`
+- 私有 npm registry 的 tarball 檔名帶 scope (例如 GitLab) 或標成 `Content-Encoding: gzip` 時，下載不再失敗；私有 NuGet registry 連不上時不再排隊各等一次逾時
 - `uran package upstream add`、`remove` 中途失敗時，不再留下沒有人用的憑證，或漏掉稽核與 portia 的更新
 - 套件學習模式不再列出環境自己已允許的套件，避免確認後放寬到所有環境；CLI 等待確認時不再清掉 WebUI 重新開始的學習，WebUI 審查時提示紀錄截斷與略過的名稱
 - 停用誘餌期間的連線，重新啟用後不再鎖住環境

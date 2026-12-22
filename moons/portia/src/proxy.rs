@@ -31,7 +31,7 @@ use crate::config::{Config, EcoConfig};
 use crate::conn::Peer;
 use crate::policy::{Decision, Mode, Policy};
 use crate::slots::{Slot, Slots};
-use crate::upstream::{Fail, Res, Upstream, client};
+use crate::upstream::{Fail, Has, Res, Upstream, client};
 
 /// 上游連線逾時
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -401,6 +401,9 @@ async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
 ///
 /// - 只有「上游對套件的 metadata 回 404」才往下一個；401、403、5xx、redirect、逾時、連線失敗一律以 502 結束，
 ///   否則私有 registry 故障時，同名的公有套件會頂替它 (dependency confusion)。
+/// - 例外：設 `public_redirect = "next"` 的上游，metadata redirect 到公有 registry 的同名套件時同 404
+///   ([`Upstream::defers`])。不跟隨 redirect，下一個上游照設定的順序；60 秒內確認過有這個套件的上游不適用。
+///   略過的上游記在稽核的 `deferred_upstreams`。
 /// - 套件檔與其他 metadata 只向擁有該套件的上游請求：先以 metadata 查出擁有者，再請求。
 /// - 無法辨識套件的請求不分 `mode` 一律拒絕；索引 (npm 的 `-/` API) 只允許 [`ORDERED_INDEX_ALLOW`]，
 ///   只問第一個上游且不附憑證。
@@ -447,9 +450,13 @@ async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, 
             && !route.is_probe
             && candidates.len() > 1
         {
-            match up.has(*res, tail).await {
-                Ok(true) => {}
-                Ok(false) => continue,
+            match up.has(*res, tail, ev.package.as_deref().unwrap_or_default()).await {
+                Ok(Has::Yes) => {}
+                Ok(Has::No) => continue,
+                Ok(Has::Deferred) => {
+                    ev.deferred_upstreams.push(up.name.clone());
+                    continue;
+                }
                 Err(f) => return fail(ev, f),
             }
         }
@@ -482,6 +489,17 @@ async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, 
         let status = resp.status();
         if status == StatusCode::NOT_FOUND && route.is_probe && !last {
             continue;
+        }
+        if route.is_probe
+            && let Some((_, tail)) = &route.probe
+        {
+            // 304：客戶端的快取仍有效，也是這個上游有這個套件
+            if status.is_success() || status == StatusCode::NOT_MODIFIED {
+                up.record_owned(tail);
+            } else if !up.owns(tail) && up.defers(&url, &resp, ev.package.as_deref().unwrap_or_default()) {
+                ev.deferred_upstreams.push(up.name.clone());
+                continue;
+            }
         }
         // 不把上游的驗證失敗 (與它的 body) 轉給客戶端
         if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {

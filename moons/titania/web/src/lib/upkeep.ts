@@ -120,9 +120,11 @@ export interface UpstreamForm {
   credential: string;
   ca: string;
   allowHttp: boolean;
+  /** redirect 到公有 registry 時改查下一個上游 (`public_redirect = next`) */
+  redirectNext: boolean;
 }
 
-export const EMPTY_UPSTREAM: UpstreamForm = { ecosystem: "npm", name: "", url: "", auth: "none", credential: "", ca: "", allowHttp: false };
+export const EMPTY_UPSTREAM: UpstreamForm = { ecosystem: "npm", name: "", url: "", auth: "none", credential: "", ca: "", allowHttp: false, redirectNext: false };
 
 /** 新增表單的檢查：欄位 → 錯誤 (null 為通過) */
 export function checkUpstreamForm(f: UpstreamForm): Record<string, string | null> {
@@ -135,12 +137,13 @@ export function checkUpstreamForm(f: UpstreamForm): Record<string, string | null
   };
 }
 
-/** POST /api/settings/upstreams 的 body：auth 為 none 時不帶憑證；CA 空白、不允許 http 時省略 */
+/** POST /api/settings/upstreams 的 body：auth 為 none 時不帶憑證；CA 空白、不允許 http、redirect 照預設拒絕時省略 */
 export function upstreamBody(f: UpstreamForm): Record<string, string | boolean> {
   const body: Record<string, string | boolean> = { ecosystem: f.ecosystem, name: f.name, url: f.url, auth: f.auth };
   if (f.auth !== "none") body.credential = f.credential;
   if (f.ca !== "") body.ca = f.ca;
   if (f.allowHttp) body.allow_http = true;
+  if (f.redirectNext) body.public_redirect = "next";
   return body;
 }
 

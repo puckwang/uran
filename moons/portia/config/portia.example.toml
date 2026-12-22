@@ -40,6 +40,7 @@ allow = []
 # credential_file = "/etc/portia/registry/nexus"   # 單行；讀不到時拒絕啟動
 # ca_file = "/etc/portia/registry/nexus.ca.pem"    # 私有 CA；設定後這個上游只信任它
 # allow_http = false                               # true 才接受 http:// (明文)
+# public_redirect = "deny"                         # "next"：套件被 redirect 到公有 registry 時視為沒有，改查下一個上游
 #
 # [[npm.upstreams]]
 # name = "public"
