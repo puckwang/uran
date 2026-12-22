@@ -53,6 +53,13 @@
 - 權限模式「通知」：hook 送出的指令與路徑被誤換成空白，通知比對不到規則
 - 稽核的 hook：tool 輸入或回應超過 1 MiB 時不再漏記或誤記成拒絕
 - `uran-bg`：不同 Environment 的同名工作不再互相覆蓋而停不掉；容器重啟後 pid 被重用時不再誤判為執行中、誤停別的程式
+- `uran task add --mr`、`--issue` 建立的任務也算進行中：同一個 MR、Issue 不再有兩個任務，GitLab 上的新觸發併入它
+- 取消後重新排入的任務再提問時，舊的問題作廢，不會同時有兩個未回答的問題
+- Agent 改名後，排隊中的批次分派與 `tune_self` 的每日次數跟著改名
+- Thread 回報 `review_ready` 後又回報 `blocked` 時，不再進入待審查
+- `gitlab.mr.comment_draft` 開啟後立即生效，不必重啟 daemon
+- `tasks.db`：升級前的備份中途被中斷時，下次會重新備份才升級；開啟時不再多取寫入鎖，依任務查詢加上 index
+- 對話的事件檔寫入失敗 (例如磁碟滿) 後，下一筆事件不再一起遺失
 - `uran claude add <資料夾>`：略過 `.git`、`.hg`、`.svn`，git repo 內的 skill 不再因 `.git/index` 非 UTF-8 而失敗
 - `uran claude add gitlab:`：資料夾的檔案與子資料夾合計超過 499 個時錯誤「too many entries (max 499)」；改為最多讀 3000 個項目 (檔案上限仍為 1024)
 - WebUI「指派給 Agent」勾「建立後立即開始」時錯誤「task N is not waiting in the queue」：任務建立後要先向 GitLab 確認，改為排入分派佇列，確認後自動開始；保留中的任務按「立即開始」時說明在等什麼
