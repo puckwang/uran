@@ -533,13 +533,22 @@ pub(super) fn notify_pause(s: &Store, agent: &str) {
     else {
         return;
     };
-    let waiting = s
+    let waiting: Vec<i64> = s
         .dispatch_list()
-        .map_or(0, |q| q.iter().filter(|x| x.1 == agent).count());
-    if waiting > 0 {
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|x| x.1 == agent)
+        .map(|x| x.0)
+        .collect();
+    if !waiting.is_empty() {
+        let until = crate::time::Clock::now().at(until);
+        // 排隊中的任務也看得到在等什麼
+        for id in &waiting {
+            let _ = s.event(*id, "uran", &format!("dispatch: paused until {until}"));
+        }
         let text = format!(
-            "{agent}: its task turns keep failing right away, so {waiting} dispatched task(s) wait until {} (see the last failed task for the reason)",
-            crate::time::Clock::now().at(until)
+            "{agent}: its task turns keep failing right away, so {} dispatched task(s) wait until {until} (see the last failed task for the reason); after fixing it, start one of them yourself: when its turn succeeds, the queue continues",
+            waiting.len()
         );
         let _ = s.notice_replace_unseen(agent, "dispatch", &text);
     }
@@ -556,6 +565,18 @@ static START: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// 暫時的失敗留在佇列，[`DISPATCH_RETRY`] 後再試，連續 [`DISPATCH_TRIES`] 次才移出。
 /// Agent 的回合連續很快失敗時整個佇列暫停 ([`paused_until`])，不把佇列中的任務接連標為 failed
 pub(super) fn dispatch_tick(ctx: &Context, s: &Store, retry: &mut DispatchRetry) {
+    dispatch_tick_with(ctx, s, retry, &|cfg, t, name| {
+        check_agent(ctx, cfg, name).and_then(|()| check_task(ctx, cfg, s, t, name, false))
+    });
+}
+
+/// [`dispatch_tick`]；`ready` 為開始前的檢查 (容器、oberon、條款；測試換掉)
+fn dispatch_tick_with(
+    ctx: &Context,
+    s: &Store,
+    retry: &mut DispatchRetry,
+    ready: &dyn Fn(&Config, &Task, &str) -> Result<(), String>,
+) {
     let Ok(queue) = s.dispatch_list() else { return };
     retry.retain(|id, _| queue.iter().any(|q| q.0 == *id));
     if queue.is_empty() {
@@ -612,9 +633,8 @@ pub(super) fn dispatch_tick(ctx: &Context, s: &Store, retry: &mut DispatchRetry)
             drop_with("this task cannot be started from the WebUI");
             continue;
         }
-        // 暫時的失敗：容器啟動 (之後才能確認 API key)、oberon 未連線、條款
-        let ready = check_agent(ctx, &cfg, &name).and_then(|()| check_task(ctx, &cfg, s, &t, &name, false));
-        if let Err(e) = ready {
+        // 暫時的失敗：容器啟動 (之後才能確認 API key)、oberon 未連線、條款、寫不進稽核
+        let mut later = |e: String| {
             let tries = retry.get(&task_id).map_or(0, |r| r.0) + 1;
             if tries >= DISPATCH_TRIES {
                 retry.remove(&task_id);
@@ -626,25 +646,27 @@ pub(super) fn dispatch_tick(ctx: &Context, s: &Store, retry: &mut DispatchRetry)
                 }
                 retry.insert(task_id, (tries, now + DISPATCH_RETRY));
             }
+        };
+        if let Err(e) = ready(&cfg, &t, &name) {
+            later(e);
             continue;
         }
-        retry.remove(&task_id);
         let _guard = START.lock().unwrap_or_else(|e| e.into_inner());
         if s.runs_open(&name).is_ok_and(|n| n >= usize::from(a.parallel)) {
             continue;
         }
-        let _ = s.dispatch_remove(task_id);
-        if audit_first(
+        // 稽核寫不進去 (例如磁碟滿)：同暫時的失敗，留在佇列再試
+        if let Err(e) = audit_first(
             ctx,
             "chat",
             Some(&user),
             json!({"action": "start", "via": "dispatch", "agent": name, "task_id": task_id, "untrusted": false, "loosening": true}),
-        )
-        .is_err()
-        {
-            drop_with("could not write the audit log");
+        ) {
+            later(e);
             continue;
         }
+        retry.remove(&task_id);
+        let _ = s.dispatch_remove(task_id);
         if let Err(e) = launch(ctx, &cfg, s, &user, &name, &t, None, false) {
             let _ = s.event(task_id, "uran", &format!("dispatch: {e}"));
             runs = s.auto_runs(false, 1000).unwrap_or(runs);
@@ -1865,6 +1887,25 @@ mod tests {
         assert!(!audits(&c).contains("\"chat\""));
     }
 
+    /// 稽核寫不進去：任務留在佇列、隔一段時間再試，不開始回合
+    #[test]
+    fn dispatch_keeps_the_task_when_the_audit_log_cannot_be_written() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let id = s.add("t", "", "user").unwrap();
+        s.assign(id, Some("main"), "test").unwrap();
+        s.dispatch_add(id, "main", "uran").unwrap();
+        let audit = c.home.path(crate::home::STATE).join("audit");
+        let _ = std::fs::remove_dir_all(&audit);
+        std::fs::write(&audit, "not a directory").unwrap();
+        let mut retry = DispatchRetry::new();
+        dispatch_tick_with(&c, &s, &mut retry, &|_, _, _| Ok(()));
+        assert_eq!(s.dispatch_list().unwrap().len(), 1, "still queued");
+        assert_eq!(retry.get(&id).map(|r| r.0), Some(1));
+        assert_eq!(s.get(id).unwrap().unwrap().status, Status::Queued);
+        assert!(s.auto_runs(false, 10).unwrap().is_empty());
+    }
+
     /// `tasks.dispatch`：每項建立一個指定給 Agent 的任務；start 時排進佇列；不合格的專案只該項失敗；
     /// 重複的項目與 Agent 不存在時整批拒絕
     #[test]
@@ -2178,6 +2219,12 @@ mod tests {
         let notes = s.notices(10).unwrap();
         let text = "1 dispatched task(s) wait until";
         assert!(notes[0].kind == "dispatch" && notes[0].text.contains(text), "{notes:?}");
+        assert!(notes[0].text.contains("start one of them yourself"), "{notes:?}");
+        let events = s.task_events(id, 50).unwrap();
+        assert!(
+            events.iter().any(|e| e.2.starts_with("dispatch: paused until ")),
+            "{events:?}"
+        );
         // 佇列空的：不通知
         s.dispatch_remove(id).unwrap();
         notify_pause(&s, "main");
