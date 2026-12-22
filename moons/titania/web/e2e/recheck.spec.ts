@@ -23,7 +23,7 @@ test("任務：流程列各自連到對應的狀態篩選", async ({ page }) => 
   const rows = page.locator("main table.grid tbody tr");
   await expect(rows.first()).toBeVisible();
   const flow = page.getByRole("list", { name: "流程" });
-  await flow.getByRole("link", { name: /要你處理/ }).click();
+  await flow.getByRole("link", { name: /個等你回答/ }).click();
   await expect(rows).toHaveCount(1);
   await expect(rows).toContainText("等待回答");
   await flow.getByRole("link", { name: /^今天失敗/ }).click();

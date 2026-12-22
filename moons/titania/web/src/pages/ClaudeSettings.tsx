@@ -416,15 +416,12 @@ function ClaudeFileEditor({ file, text, at, onSaved }: { file: ClaudeUserFile; t
       </CmdBar>
       <MessageBar error={s.act.error} notice={s.act.notice ? `${s.act.notice}；${file === "statusline" ? "狀態列下次更新時生效" : "新的 session 立即生效"}` : null} onClose={s.act.error ? () => s.act.setError(null) : undefined} />
       <div className="detail cl-full" aria-label={FILE_TITLE[file]} role="region">
-        {file === "statusline" ? (
-          <InfoTip id="cl-statusline-page" text={STATUSLINE_HELP} label="Status line 的說明" />
-        ) : (
-          <>
-            <InfoTip id={`cl-full-help-${file}`} text={`${NOTE[file]} ${LIVE_HELP}`} label={`${FILE_TITLE[file]} 的說明`} />
-            <ClaudeLayers file={file} scope="global" />
-          </>
-        )}
+        {file !== "statusline" && <ClaudeLayers file={file} scope="global" />}
         <div className="field cl-field">
+          <span className="field-l">
+            內容
+            <InfoTip id={`cl-full-help-${file}`} text={file === "statusline" ? STATUSLINE_HELP : `${NOTE[file]} ${LIVE_HELP}`} label={`${FILE_TITLE[file]} 的說明`} />
+          </span>
           <FileEditor kind={editorKind(file)} className="cl-area" name={file} label={FILE_TITLE[file]} value={s.draft} onChange={s.setDraft} />
           {s.stale && <StaleNote what={FILE_TITLE[file]} onReset={s.reset} />}
           {s.err && (

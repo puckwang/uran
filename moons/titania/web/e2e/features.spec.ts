@@ -1188,7 +1188,7 @@ test("任務頁：說明與流程列、類型、來源、對話欄；Thread 的�
   await expect(flow.nth(0).getByRole("link", { name: "auto-1" })).toHaveAttribute("href", "#/settings/queue");
   await expect(flow.nth(1)).toContainText("來源 (24 小時)");
   await expect(flow.nth(2)).toContainText("佇列中");
-  await expect(flow.nth(2).getByRole("link", { name: "1 個要你處理" })).toHaveAttribute("href", "#/tasks?status=human");
+  await expect(flow.nth(2).getByRole("link", { name: "1 個等你回答" })).toHaveAttribute("href", "#/tasks?status=human");
   await expect(flow.nth(3).getByRole("link")).toHaveAttribute("href", "#/tasks?status=running");
   await expect(flow.nth(4).getByRole("link", { name: /^今天失敗/ })).toHaveAttribute("href", "#/tasks?status=failed");
   await expect(flow.nth(4)).toContainText("今天完成／失敗");

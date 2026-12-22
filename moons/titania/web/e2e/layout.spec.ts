@@ -631,3 +631,77 @@ test("桌面開啟任務面板：流程改三欄以下，內容不被切掉；�
   expect(new Set(cells.map((c) => c.x)).size).toBeLessThanOrEqual(3);
   for (const c of cells) expect(c.over).toBeLessThanOrEqual(0);
 });
+
+test("1440 px 開著任務面板：指令列一行，沒有留在行尾的分隔線", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await login(page);
+  await page.goto("/#/tasks?id=12");
+  await expect(page.locator(".blade")).toBeVisible();
+  const bar = page.locator(".has-blade > .page > .cmdbar");
+  const refresh = bar.getByRole("button", { name: "重新整理" });
+  await expect(refresh).toBeVisible();
+  const tops = await bar.locator("button").evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
+  expect(new Set(tops).size).toBe(1);
+  await page.locator(".has-blade > .page").screenshot({ path: "test-results/tasks-blade-1440.png" });
+});
+
+test("主機稽核：「原文」不撐高列；觸控的點擊區仍至少 44 px", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/audit/host");
+  const raw = page.locator(".au-raw-btn").first();
+  await expect(raw).toBeVisible();
+  await page.screenshot({ path: "test-results/audit-host.png" });
+  // 有沒有按鈕，列高都一樣
+  const heights = await page.locator("main table.grid tbody tr", { has: page.locator(".au-raw-btn") }).first().evaluate((tr) => {
+    const before = tr.getBoundingClientRect().height;
+    const b = tr.querySelector<HTMLElement>(".au-raw-btn")!;
+    b.hidden = true;
+    const after = tr.getBoundingClientRect().height;
+    b.hidden = false;
+    return [before, after];
+  });
+  expect(heights[0]).toBe(heights[1]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(async () => (await raw.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+});
+
+test("ⓘ 與旁邊的文字置中，不把表頭往下推", async ({ page }) => {
+  await login(page);
+  for (const hash of ["#/settings/registries", "#/settings/network"]) {
+    await page.goto(`/${hash}`);
+    const th = page.locator("main th", { has: page.locator(".set-info") }).first();
+    await expect(th).toBeVisible();
+    await page.screenshot({ path: `test-results/info-${hash.split("/").pop()}.png` });
+    const m = await page.evaluate(() => {
+      const mid = (r: DOMRect) => (r.top + r.bottom) / 2;
+      const text = (el: Element) => {
+        const n = [...el.childNodes].find((c) => c.nodeType === Node.TEXT_NODE && c.textContent!.trim() !== "") ?? el;
+        const r = document.createRange();
+        r.selectNodeContents(n);
+        return mid(r.getBoundingClientRect());
+      };
+      const th = document.querySelector("main th:has(.set-info)")!;
+      const other = [...th.parentElement!.children].find((c) => !c.querySelector(".set-info, input, button") && c.textContent!.trim() !== "");
+      return { info: mid(th.querySelector(".set-info")!.getBoundingClientRect()) - text(th), other: other ? text(other) - text(th) : 0 };
+    });
+    expect(Math.abs(m.info), hash).toBeLessThanOrEqual(1.5);
+    expect(Math.abs(m.other), hash).toBeLessThanOrEqual(1);
+  }
+});
+
+test("Claude 檔案的整頁編輯：ⓘ 在編輯欄的標籤旁；Agent 的 Tool 標題只出現一次", async ({ page }) => {
+  await login(page);
+  for (const file of ["memory", "settings", "statusline"]) {
+    await page.goto(`/#/settings/claude/${file}`);
+    const label = page.locator(".cl-full .field-l");
+    await expect(label).toContainText("內容");
+    await expect(label.locator(".set-info")).toHaveCount(1);
+    await expect(page.locator(".cl-full > .set-info")).toHaveCount(0);
+  }
+  await page.screenshot({ path: "test-results/claude-full.png" });
+  await page.goto("/#/agents/main?section=tools");
+  const legend = page.getByRole("group", { name: "關掉的內建 tool" }).locator("legend");
+  await expect(legend).toHaveClass("sr-only");
+  await expect(page.getByRole("heading", { name: /^關掉的內建 tool/ })).toBeVisible();
+  await page.screenshot({ path: "test-results/agent-tools.png" });
+});

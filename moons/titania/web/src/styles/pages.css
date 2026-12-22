@@ -1244,6 +1244,7 @@
 .set-info {
   position: relative;
   display: inline-flex;
+  vertical-align: middle;
 }
 
 .set-info-btn {
@@ -1489,12 +1490,6 @@
   padding: 0;
   border: 0;
   min-width: 0;
-}
-
-.ag-checks-l {
-  width: 100%;
-  padding: 0;
-  font-size: 12px;
 }
 
 .ag-actions {
@@ -4861,7 +4856,6 @@ a.ov-plain:hover {
 /* 設定：私有 registry、Repo、設定遷移 */
 .field-l .set-info {
   margin-left: 4px;
-  vertical-align: middle;
 }
 
 .up-acts {
@@ -5212,6 +5206,7 @@ a.ov-plain:hover {
 
 /* 主機稽核：「原文」鈕在內容後面，展開列為 key=value 原文 */
 .au-raw-btn {
+  height: 20px;
   margin-left: 12px;
   font-size: 12px;
   word-spacing: normal;
