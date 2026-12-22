@@ -395,9 +395,51 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   await page.reload();
   await expect(page.locator("main h1")).toHaveText("docs");
   await expect(blade.getByRole("region", { name: "CLAUDE.md" }).getByRole("textbox")).toHaveValue("# agent 改的");
+  // 存檔後、重新讀取 Agent 回來前就接著打字：讀回自己存的內容不算被改過，接著存也不被拒絕
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  await page.route(/\/api\/agents\/detail\?name=docs$/, async (route) => {
+    await gate;
+    await route.continue();
+  });
   await memory.getByRole("textbox").fill("# docs\n\n- 只改文件");
+  const first = page.waitForResponse((r) => r.url().endsWith("/api/agents/file"));
   await memory.getByRole("button", { name: "儲存 CLAUDE.md" }).click();
-  await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 CLAUDE.md" })).toBeVisible();
+  expect((await first).status()).toBe(200);
+  await expect(memory.getByRole("button", { name: "儲存 CLAUDE.md" })).toBeDisabled();
+  await memory.getByRole("textbox").fill("# docs\n\n- 只改文件\n- 接著打");
+  // 重新讀取還沒回來就再存一次：以存檔回傳的 SHA-256 為基準，不被拒絕
+  const again = page.waitForResponse((r) => r.url().endsWith("/api/agents/file"));
+  await memory.getByRole("button", { name: "儲存 CLAUDE.md" }).click();
+  expect((await again).status()).toBe(200);
+  await memory.getByRole("textbox").fill("# docs\n\n- 只改文件\n- 接著打\n- 再打");
+  const reloaded = page.waitForResponse(/\/api\/agents\/detail\?name=docs$/);
+  release();
+  await reloaded;
+  await page.unroute(/\/api\/agents\/detail\?name=docs$/);
+  await expect(memory).not.toContainText("檔案在你編輯時被改過");
+  await expect(memory.getByRole("textbox")).toHaveValue("# docs\n\n- 只改文件\n- 接著打\n- 再打");
+  // 存檔後、重新讀取前 Agent 把檔案改回存檔前的內容：重新讀取時照樣換成檔案的內容 (不會以為還是自己存的版本)
+  let release2!: () => void;
+  const gate2 = new Promise<void>((r) => (release2 = r));
+  await page.route(/\/api\/agents\/detail\?name=docs$/, async (route) => {
+    await gate2;
+    await route.continue();
+  });
+  const third = page.waitForResponse((r) => r.url().endsWith("/api/agents/file"));
+  await memory.getByRole("button", { name: "儲存 CLAUDE.md" }).click();
+  expect((await third).status()).toBe(200);
+  await expect(memory.getByRole("button", { name: "儲存 CLAUDE.md" })).toBeDisabled();
+  await page.request.get(`/__e2e/agent-file?name=docs&file=memory&text=${encodeURIComponent("# docs\n\n- 只改文件\n- 接著打")}`);
+  const reverted = page.waitForResponse(/\/api\/agents\/detail\?name=docs$/);
+  release2();
+  await reverted;
+  await page.unroute(/\/api\/agents\/detail\?name=docs$/);
+  await expect(memory.getByRole("textbox")).toHaveValue("# docs\n\n- 只改文件\n- 接著打");
+  await memory.getByRole("textbox").fill("# docs\n\n- 只改文件");
+  const back = page.waitForResponse((r) => r.url().endsWith("/api/agents/file"));
+  await memory.getByRole("button", { name: "儲存 CLAUDE.md" }).click();
+  expect((await back).status()).toBe(200);
   await menu.getByRole("link", { name: "Tool 權限", exact: true }).click();
   // Tool 權限：前端檢查 JSON；伺服器拒絕 permissions 以外的欄位
   const perm = blade.getByRole("region", { name: "Tool 權限" });

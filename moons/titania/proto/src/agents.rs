@@ -675,6 +675,15 @@ pub struct AgentFile {
     pub base: Sha256Hex,
 }
 
+/// `agents.file` 的結果：存好的內容在頁面上的樣子 (遮蔽秘密與隱藏字元) 與它的 SHA-256，
+/// 頁面以它當作下一次儲存的 `base`，不必等重新讀取
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentFileSaved {
+    pub text: String,
+    pub sha256: Sha256Hex,
+}
+
 /// SHA-256：64 個小寫 hex (位元組完全相等比對，不接受大寫或其他長度)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]

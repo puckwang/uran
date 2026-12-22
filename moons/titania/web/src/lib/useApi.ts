@@ -15,6 +15,8 @@ export interface ApiState<T> {
   initial: boolean;
   /** 使用者觸發的載入進行中 (重新整理、換頁、篩選；背景輪詢不算)：按鈕轉圈、表格上方的進度條 */
   refreshing: boolean;
+  /** 畫面上的資料是何時開始讀取的 (performance.now；推送為收到的時間)：用來分辨比某個寫入早讀的資料 */
+  at: number;
   reload: () => void;
 }
 
@@ -30,6 +32,7 @@ export interface ApiOptions {
 export function useApi<T>(path: string | null, opts: ApiOptions = {}): ApiState<T> {
   const { poll: live = false, keep = false, keepKey = "" } = opts;
   const [data, setData] = useState<T | null>(null);
+  const [dataAt, setDataAt] = useState(-Infinity);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [userLoad, setUserLoad] = useState(false);
@@ -62,6 +65,7 @@ export function useApi<T>(path: string | null, opts: ApiOptions = {}): ApiState<
     api<T>(path, { signal: ctl.signal })
       .then((d) => {
         setData(d);
+        setDataAt(at);
         shownRef.current = path;
         getAtRef.current = at;
         setError(null);
@@ -88,6 +92,7 @@ export function useApi<T>(path: string | null, opts: ApiOptions = {}): ApiState<
       if (olderThan(e, getAtRef.current, performance.now())) return;
       if (e.status >= 200 && e.status < 300) {
         setData(e.body as T);
+        setDataAt(performance.now());
         shownRef.current = path;
         setError(null);
         return;
@@ -98,7 +103,7 @@ export function useApi<T>(path: string | null, opts: ApiOptions = {}): ApiState<
     });
   }, [live, path]);
 
-  return { data, error, loading, initial: data === null && loading && error === null, refreshing: userLoad && loading, reload };
+  return { data, error, loading, initial: data === null && loading && error === null, refreshing: userLoad && loading, at: dataAt, reload };
 }
 
 /** `key` 改變時呼叫 `reload` (第一次 render 不呼叫：useApi 已在讀取)。例如清單即時更新後重讀詳情 */

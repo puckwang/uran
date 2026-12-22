@@ -25,7 +25,7 @@
 | | `modes`：`coordinate`、`tasks` (對話不列)；`coordinates`：Agent 名稱 (不含自己) 或 `["*"]`；`thread_depth`：1..=3；`effort`：`low`、`medium`、`high`、`xhigh`、`max`；`approves`：[可代核准的名稱](../configuration.md#agents名稱)，位元組完全相等、不重複，空為關閉 |
 | | `modes`、`thread_depth`、`effort`、`approves` 省略時保留原值 (新建時為空、`1`、預設、預設；`modes`、`thread_depth`、`approves` 不接受 `null`，`effort` 的 `null` 為預設)；`icon`、`parallel` 省略時為無、`1`；其餘省略或 `null` 為預設，範圍見 [`agents.<名稱>`](../configuration.md#agents名稱) |
 | | 開模式、多了可指揮的 Agent (含改成 `*`)、層數變大、多了代你核准的請求為放寬 (稽核記 `loosening`) |
-| `POST /api/agents/file` | 寫入 `CLAUDE.md` 或 Tool 權限：`{name, file: memory\|settings, text, base}`，`base` 為開頁時 `memory_sha256` 或 `settings_sha256`；檔案之後被改過時 409 |
+| `POST /api/agents/file` | 寫入 `CLAUDE.md` 或 Tool 權限：`{name, file: memory\|settings, text, base}`，`base` 為開頁時 `memory_sha256` 或 `settings_sha256`；檔案之後被改過時 409。回傳 `{text, sha256}`：存好的內容在頁面上的樣子 (遮蔽秘密與隱藏字元) 與它的 SHA-256，作為接著儲存的 `base` |
 | `POST /api/agents/delete` | 刪除 Agent：`{name}` |
 | | 有 session、持有或被指定任務時拒絕 |
 | `POST /api/agents/rename` | Agent 改名：`{name, to}`，條件同 `uran agent --rename` |

@@ -308,7 +308,7 @@ export interface Responses {
   "GET /api/auto": AutoStatusView;
   "GET /api/agents/detail": AgentDetail;
   "POST /api/agents/save": Record<string, never>;
-  "POST /api/agents/file": Record<string, never>;
+  "POST /api/agents/file": AgentFileSaved;
   "POST /api/agents/delete": Record<string, never>;
   "GET /api/environments": EnvironmentView[];
   "POST /api/environments/save": Record<string, never>;
@@ -726,6 +726,12 @@ export interface ClaudeAddPreview {
 
 export interface ClaudeChanged {
   item: string;
+}
+
+/** `POST /api/agents/file` 的結果：存好的內容在頁面上的樣子 (遮蔽秘密與隱藏字元) 與它的 SHA-256 (下一次儲存的 `base`) */
+export interface AgentFileSaved {
+  text: string;
+  sha256: string;
 }
 
 /** POST /api/settings/claude/save：needs_confirm 不為空且 saved 為 false 時，確認後帶 confirmed 再送 */

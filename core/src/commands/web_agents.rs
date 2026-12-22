@@ -14,10 +14,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use uran_web_proto::Username;
 use uran_web_proto::agents::{
-    AgentDetail, AgentFile, AgentFileKind, AgentSave, AutoAgentView, AutoRunView, AutoStatusView, AutoWaiting,
-    ClaudeItem, ClaudeSaved, ClaudeSet, ClaudeUserFile, ClaudeView, DbForwardStart, DispatchResult, Dispatched,
-    EnvironmentSave, EnvironmentView, FinishedView, ForwardStart, ForwardStop, ForwardView, ListeningPort,
-    MAX_FINISHED, MAX_RUN_SLOT, MirrorView, Rename, RunUsage, TaskDispatch, TaskMr, TaskOrigin, TaskTransfer,
+    AgentDetail, AgentFile, AgentFileKind, AgentFileSaved, AgentSave, AutoAgentView, AutoRunView, AutoStatusView,
+    AutoWaiting, ClaudeItem, ClaudeSaved, ClaudeSet, ClaudeUserFile, ClaudeView, DbForwardStart, DispatchResult,
+    Dispatched, EnvironmentSave, EnvironmentView, FinishedView, ForwardStart, ForwardStop, ForwardView, ListeningPort,
+    MAX_FINISHED, MAX_RUN_SLOT, MirrorView, Rename, RunUsage, Sha256Hex, TaskDispatch, TaskMr, TaskOrigin,
+    TaskTransfer,
 };
 use uran_web_proto::wire::AgentView;
 
@@ -396,7 +397,16 @@ pub(super) fn agent_file(ctx: &Context, mask: &Masker, actor: &Username, a: &Age
             write_agent_memory(ctx, &entry.environment, name, a.text.as_str()).map_err(safe)?;
         }
     }
-    Ok(json!({}))
+    file_saved(mask, a.text.as_str())
+}
+
+/// 存好的內容在頁面上的樣子與 SHA-256 (同 `agents.get` 的 `memory`、`memory_sha256`)：頁面接著存時的 `base`
+fn file_saved(mask: &Masker, text: &str) -> OpResult {
+    let text = mask.editable(text);
+    to_value(AgentFileSaved {
+        sha256: Sha256Hex::parse(&crate::assets::sha256_hex(text.as_bytes())).map_err(|e| e.to_string())?,
+        text,
+    })
 }
 
 /// 檔案從開頁 (`agents.get`) 之後沒被改過：比對當時顯示的 (遮蔽後的) 內容的 SHA-256。
@@ -2503,7 +2513,7 @@ mod tests {
             base,
             crate::assets::sha256_hex(loaded["settings"].as_str().unwrap().as_bytes())
         );
-        save(a, &base).unwrap();
+        let saved = save(a, &base).unwrap();
         assert_eq!(audits(), 1);
         // 同一個基準再存一次：檔案已改變 (是自己存的也一樣)
         assert!(
@@ -2511,6 +2521,10 @@ mod tests {
                 .unwrap_err()
                 .contains("changed after the page was loaded")
         );
+        // 存檔回傳的 SHA-256 就是重新開頁會讀到的基準：不必重新讀取就能接著存
+        let reloaded = agent_get(&ctx, &mask, "main").unwrap();
+        assert_eq!(saved["text"], reloaded["settings"]);
+        assert_eq!(saved["sha256"], reloaded["settings_sha256"]);
         // 開頁後 Agent 改了檔案：拒絕，檔案仍是 Agent 的版本
         let base = agent_get(&ctx, &mask, "main").unwrap()["settings_sha256"]
             .as_str()
@@ -2529,9 +2543,17 @@ mod tests {
         assert!(!shown["settings"].as_str().unwrap().contains("topsecretvalue"));
         let base = shown["settings_sha256"].as_str().unwrap();
         assert_ne!(base, raw);
+        // 存含秘密的內容：回傳遮蔽後的內容與它的 SHA-256 (不回傳秘密)，之後以它為基準可以接著存
+        let saved = save(secret, base).unwrap();
+        assert!(!saved["text"].as_str().unwrap().contains("topsecretvalue"));
+        assert_eq!(
+            saved["sha256"],
+            agent_get(&ctx, &mask, "main").unwrap()["settings_sha256"]
+        );
+        let base = saved["sha256"].as_str().unwrap();
         save(b, base).unwrap();
         assert_eq!(crate::claude::read_agent_settings(&ctx.home, "main").unwrap(), b);
-        assert_eq!(audits(), 2);
+        assert_eq!(audits(), 3);
         // 大寫的 hex 在 proto 就拒絕 (位元組完全相等比對)
         let f: Result<AgentFile, _> =
             serde_json::from_value(json!({"name": "main", "file": "settings", "text": a, "base": base.to_uppercase()}));

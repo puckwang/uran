@@ -1284,7 +1284,7 @@ async function handleApi(req, res, url) {
       if (Object.keys(v).some((k) => k !== "permissions")) return send(res, 409, { error: "only permissions.allow, ask and deny are allowed" });
     }
     a[b.file] = b.text;
-    return send(res, 200, {});
+    return send(res, 200, { text: b.text, sha256: sha256(b.text) });
   }
   if (path === "/api/agents/rename" && method === "POST") {
     const b = await readBody(req);

@@ -6,7 +6,7 @@ import { AGENT_ICONS } from "../lib/agentColor";
 import { formatUsd } from "../lib/board";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
-import { type AgentDetail, type ChatList, type AgentFileKind, type AgentUsage, type AgentView, type AutoStatusView, type HookUsage, type EnvironmentView, type SystemView, type UsageView } from "../api/types";
+import { type AgentDetail, type AgentFileSaved, type ChatList, type AgentFileKind, type AgentUsage, type AgentView, type AutoStatusView, type HookUsage, type EnvironmentView, type SystemView, type UsageView } from "../api/types";
 import { BarCell, UsagePie } from "../components/Charts";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { RenameDialog } from "../components/RenameDialog";
@@ -516,27 +516,30 @@ const FILE_TEXT: Record<AgentFileKind, { title: string; note: string; button: st
   settings: { title: "Tool 權限", note: "settings.json：只接受 permissions 的 allow、ask、deny。任務回合 (headless) 執行時「ask」改為在對話中詢問你。", button: "儲存 Tool 權限" },
 };
 
-/** Agent 的 CLAUDE.md 或 Tool 權限 (整個檔案) */
-function AgentFile({ name, file, text, base, onSaved }: { name: string; file: AgentFileKind; text: string; base: string; onSaved: () => void }) {
+/** Agent 的 CLAUDE.md 或 Tool 權限 (整個檔案)；`loaded` 是讀到這份內容的那次讀取 (每次重新讀取都是新的物件)，`loadedAt` 是它開始讀取的時間 */
+function AgentFile({ name, file, text, base, loaded, loadedAt, onSaved }: { name: string; file: AgentFileKind; text: string; base: string; loaded: object; loadedAt: number; onSaved: () => void }) {
   const [draft, setDraft] = useState(text);
   // 草稿的起點 (內容與 SHA-256)：沒有未儲存的修改時跟著重新讀到的檔案；有草稿時保留草稿與原本的基準，
   // 存檔時以原本的基準送出，檔案已被改過 (例如 Agent 自己改了) 時由伺服器拒絕，不蓋掉別人的修改
   const [from, setFrom] = useState({ text, base });
+  // 每次重新讀取都比對一次 (內容相同也算：可能是 Agent 把檔案改回存檔前的樣子)
+  const [seen, setSeen] = useState(loaded);
   const [stale, setStale] = useState(false);
-  // 只在重新讀到的檔案換了時比對：剛存好、還沒重新讀到時不算
-  const [read, setRead] = useState({ text, base });
-  const reread = read.text !== text || read.base !== base;
-  if (reread) setRead({ text, base });
-  if (reread || stale) {
-    if (from.text === text) {
-      // 內容就是起點 (多半是剛存好的)：換成新的基準，存檔之後又打的字留著
-      setFrom({ text, base });
-      setStale(false);
+  // 最近一次存檔完成的時間：比它早開始的讀取可能是存檔前的內容，不比對
+  const [savedAt, setSavedAt] = useState(-Infinity);
+  if (seen !== loaded) {
+    setSeen(loaded);
+    if (loadedAt < savedAt) {
+      // 存檔完成前就開始的讀取 (晚到)：不動草稿與基準
     } else if (draft === from.text) {
       setDraft(text);
       setFrom({ text, base });
       setStale(false);
-    } else if (!stale) {
+    } else if (from.text === text) {
+      // 內容沒變、只有基準換了：基準就是這份內容的 SHA-256，直接接上，草稿照留 (之前較舊的讀取造成的提示也收起)
+      setFrom({ text, base });
+      setStale(false);
+    } else {
       setStale(true);
     }
   }
@@ -581,14 +584,23 @@ function AgentFile({ name, file, text, base, onSaved }: { name: string; file: Ag
           onClick={() => {
             const local = file === "settings" ? checkSettingsJson(draft) : null;
             setErr(local);
-            if (local === null)
-              void act.run(() => api("/api/agents/file", { method: "POST", body: { name, file, text: draft, base: from.base } }), `已儲存 ${t.title}`).then((ok) => {
-                if (!ok) return;
-                // 存好的內容成為新的起點 (之後重新讀到同樣的內容時不算檔案被改過)
-                setFrom({ text: draft, base: from.base });
-                setStale(false);
-                onSaved();
-              });
+            if (local === null) {
+              const sent = draft;
+              void act
+                .run(async () => {
+                  const saved = await api<AgentFileSaved>("/api/agents/file", { method: "POST", body: { name, file, text: sent, base: from.base } });
+                  // 存好的內容 (伺服器遮蔽後的樣子) 與它的 SHA-256 成為新的起點：不等重新讀取就能接著存；
+                  // 存檔時沒再打字才換成遮蔽後的內容
+                  setFrom({ text: saved.text, base: saved.sha256 });
+                  // 存檔完成之前開始的讀取都可能是存檔前的內容：不比對，等存檔後的重新讀取
+                  setSavedAt(performance.now());
+                  setDraft((d) => (d === sent ? saved.text : d));
+                  setStale(false);
+                }, `已儲存 ${t.title}`)
+                .then((ok) => {
+                  if (ok) onSaved();
+                });
+            }
           }}
         >
           {t.button}
@@ -779,12 +791,12 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
             {/* 兩個編輯器一直掛著、只隱藏另一個：切換區塊不丟掉未儲存的草稿 */}
             {d && (
               <div id="ag-sec-permissions" tabIndex={-1} className="ag-files" hidden={section !== "permissions"}>
-                <AgentFile name={name} file="settings" text={d.settings} base={d.settings_sha256} onSaved={detail.reload} />
+                <AgentFile name={name} file="settings" text={d.settings} base={d.settings_sha256} loaded={d} loadedAt={detail.at} onSaved={detail.reload} />
               </div>
             )}
             {d && (
               <div id="ag-sec-claude" tabIndex={-1} className="ag-files" hidden={section !== "claude"}>
-                <AgentFile name={name} file="memory" text={d.memory} base={d.memory_sha256} onSaved={detail.reload} />
+                <AgentFile name={name} file="memory" text={d.memory} base={d.memory_sha256} loaded={d} loadedAt={detail.at} onSaved={detail.reload} />
               </div>
             )}
             {d && section === "usage" && <HookUsageSection usage={d.usage} />}

@@ -926,7 +926,15 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             view!(ag::AgentDetail, Op::AgentsGet(ag::ByName { name }))
         }
         Route::AgentSave => write_op!(Op::AgentsSave(try_parse!(structure(body)))),
-        Route::AgentFile => write_op!(Op::AgentsFile(try_parse!(structure(body)))),
+        Route::AgentFile => {
+            let args: ag::AgentFile = try_parse!(structure(body));
+            let r = core.call::<ag::AgentFileSaved>(user, Op::AgentsFile(args)).await;
+            *app.overview.lock().await = None;
+            match r {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
         Route::Environments => list!(ag::EnvironmentView, Op::EnvironmentsList(Empty {})),
         Route::EnvironmentSave => write_op!(Op::EnvironmentsSave(try_parse!(structure(body)))),
         Route::EnvironmentDelete => write_op!(Op::EnvironmentsDelete(try_parse!(structure(body)))),

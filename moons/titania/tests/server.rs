@@ -2078,6 +2078,7 @@ fn admin_answer() -> Answer {
             "mirrors.list" => json!([{"project_id": 7, "project": "g/p", "bytes": 10, "fetched_ms": 1, "repos": 1}]),
             "claude.get" => json!({"memory": "# m", "settings": "{}"}),
             "claude.set" => json!({"saved": false, "needs_confirm": ["settings.json: hooks"]}),
+            "agents.file" => json!({"text": "# review rules\n- be strict", "sha256": "ab".repeat(32)}),
             "forward.list" => json!([]),
             "forward.ports" => json!([{"environment": "default", "port": 3000, "process": ""}]),
             "tasks.mr" => json!({"id": 9}),
@@ -2123,7 +2124,6 @@ fn admin_answer() -> Answer {
             | "learn.stop"
             | "learn.apply"
             | "agents.save"
-            | "agents.file"
             | "environments.save"
             | "environments.delete"
             | "tasks.transfer"
@@ -2473,6 +2473,31 @@ async fn dashboard_results_are_checked() {
         let r = send(h.addr, "GET", path, &l.get(), "").await;
         assert_eq!(r.status, 502, "{path}: {}", r.body);
         assert!(!r.body.contains("secret"), "{path}");
+    }
+}
+
+/// CLAUDE.md、Tool 權限的儲存結果：core 回了多餘的欄位 (例如未遮蔽的原文) 或 SHA-256 格式不對 (大寫、長度)：502，不轉送
+#[tokio::test]
+async fn agent_file_results_are_checked() {
+    let base = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    for bad in [
+        json!({"text": "[secret]", "sha256": "ab".repeat(32), "raw": "topsecretvalue"}),
+        json!({"text": "x", "sha256": "AB".repeat(32)}),
+        json!({"text": "x", "sha256": "ab".repeat(31)}),
+        json!({"text": "x", "sha256": format!("{}\n", "ab".repeat(32))}),
+        json!({"text": "x"}),
+        json!({}),
+    ] {
+        let h = start_with(Arc::new(move |req: &Value| match req["op"].as_str()? {
+            "agents.file" => reply_ok(req, bad.clone()),
+            _ => default_answer()(req),
+        }))
+        .await;
+        let l = login(h.addr).await;
+        let body = format!(r#"{{"name":"rev","file":"memory","text":"x","base":"{base}"}}"#);
+        let r = send(h.addr, "POST", "/api/agents/file", &l.post(), &body).await;
+        assert_eq!(r.status, 502, "{}", r.body);
+        assert!(!r.body.contains("topsecretvalue"));
     }
 }
 
@@ -2962,6 +2987,14 @@ async fn auto_and_learn_writes_are_strict() {
             (h.core.last()["op"].as_str(), &h.core.last()["args"]),
             (Some(op), &args)
         );
+        // CLAUDE.md、Tool 權限的儲存：把 core 回傳的內容與 SHA-256 (下一次儲存的基準) 原樣交給頁面
+        if path == "/api/agents/file" {
+            let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+            assert_eq!(
+                v,
+                json!({"text": "# review rules\n- be strict", "sha256": "ab".repeat(32)})
+            );
+        }
     }
     // Auto 的開始、停止、順序已移除
     for path in ["/api/auto/start", "/api/auto/stop", "/api/auto/order"] {
