@@ -286,7 +286,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 ### 用量分析
 
 - 從使用者選單進入。資料來自 hook 回報的用量 (金額依[單價](../tasks.md#用量回報-hook)估算)；session 以 Claude Code 的 session id 合併 (WebUI 對話的多個回合算一個)。
-- 篩選：期間 (1、5、24 小時，7、30 天；每格 1 分鐘到 1 天)、Agent、模型、搜尋 session 或標題；勾選 session 後只看勾選的 (上方列出，可逐一取消)。
+- 篩選：期間 (1、5、24 小時，7、30 天；每格 1 分鐘到 1 天)、Agent、模型 (換期間後不在資料中時當成全部)、搜尋 session 或標題；勾選 session 後只看勾選的 (上方列出，可逐一取消)。
 - 總覽：Sessions、Total tokens、Cache hit (cache read ÷ (input + cache read + cache write))、金額、output。
 - 趨勢：每格的 cache read、cache write、output、input 堆疊，加上 Cache hit 折線。
 - Breakdown：四種 token 的比例；cache write 另分 1 小時與 5 分鐘 TTL。

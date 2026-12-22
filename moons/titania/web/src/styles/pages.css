@@ -6338,8 +6338,9 @@ button.co-tc-n:hover {
   margin-left: 8px;
 }
 /* 用量分析 (#/usage) */
-.us-page { display: grid; gap: 14px; }
-.us-filters, .us-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.us-body { display: flex; flex-direction: column; gap: 14px; }
+.us-body > * { flex: none; }
+.us-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .us-seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .us-seg button { border: 0; background: var(--surface); color: var(--fg); padding: 3px 10px; font: inherit; cursor: pointer; }
 .us-seg button + button { border-left: 1px solid var(--line); }
@@ -6351,8 +6352,8 @@ button.co-tc-n:hover {
 .us-l { color: var(--dim); font-size: 12px; }
 .us-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; min-width: 0; }
 .us-card h2 { font-size: 15px; margin: 0 0 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.us-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-@media (max-width: 760px) { .us-grid2 { grid-template-columns: 1fr; } }
+.us-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); gap: 14px; }
+.us-grid2 > * { overflow-x: auto; }
 .us-bar { display: flex; height: 18px; border-radius: 5px; overflow: hidden; background: var(--track); }
 .us-bar span { height: 100%; }
 .us-cr { background: #2f81f7; fill: #2f81f7; }
@@ -6371,10 +6372,11 @@ button.co-tc-n:hover {
 .us-scroll { overflow-x: auto; }
 .us-table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
 .us-table th, .us-table td { padding: 5px 6px; border-top: 1px solid var(--line); text-align: left; white-space: nowrap; }
+.us-seg { flex: none; min-height: 32px; }
 .us-table th { color: var(--dim); font-weight: 500; font-size: 12px; }
 .us-table .num { text-align: right; }
 .us-table tr.picked { background: var(--sel); }
-.us-table .bad, .us-page .bad { color: var(--bad); }
+.us-table .bad, .us-body .bad { color: var(--bad); }
 .us-link { border: 0; background: none; color: var(--pri); padding: 0; font: inherit; cursor: pointer; text-align: left; }
 .us-findings { margin: 0; padding-left: 18px; }
 .us-detail { display: grid; gap: 12px; }
@@ -6393,6 +6395,8 @@ button.co-tc-n:hover {
 /* Agent 頁的模式卡片 (對話、指揮、任務佇列) */
 .ag-sec {
   margin-top: 16px;
+.us-key { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0 0; padding: 0; color: var(--dim); font-size: 12px; }
+.us-dash { display: inline-block; width: 18px; margin-right: 6px; border-top: 2px dashed var(--fg); vertical-align: middle; }
 }
 
 .ag-h3 {
@@ -6406,6 +6410,10 @@ button.co-tc-n:hover {
   display: flex;
   flex-direction: column;
   gap: 12px;
+@media (max-width: 720px) {
+  .us-seg { min-height: 44px; }
+  .us-seg button { flex: 1; padding: 3px 4px; }
+}
   max-width: 760px;
 }
 
