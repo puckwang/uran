@@ -801,6 +801,13 @@ function chatTurn(c, text) {
       chatEnd(c, "請在上面選一個。");
       return;
     }
+    // 很多則回覆：清單比畫面高，之後每秒再一則，共 5 則
+    if (text === "很多內容") {
+      chatPush(c, Array.from({ length: 40 }, (_, i) => ({ kind: "text", text: `第 ${i + 1} 則` })));
+      for (let i = 1; i <= 5; i++) setTimeout(() => chatPush(c, [{ kind: "text", text: `之後 ${i}` }]), i * 1000);
+      setTimeout(() => chatEnd(c, "完成"), 5500);
+      return;
+    }
     // 長的權限詢問 (輸入超過 30 行)
     if (text === "長輸出") {
       const command = Array.from({ length: 60 }, (_, i) => `echo ${i}`).join("\n");

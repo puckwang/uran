@@ -141,3 +141,58 @@ test("草稿：換頁再回來還在；送出期間打的下一句留著，送�
   await page.waitForTimeout(800);
   await expect(box).toHaveValue("再一句");
 });
+
+/** 離底部的距離 */
+const gap = (page: Page) => page.locator(".ch-body").evaluate((e) => Math.round(e.scrollHeight - e.scrollTop - e.clientHeight));
+
+test("貼底捲動：輸入區變高、視窗變矮時仍在底部；往上看時不捲，標出新內容；送出後回到最新", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/chats/new");
+  await page.getByRole("textbox", { name: "第一句" }).fill("很多內容");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("第 40 則", { exact: true })).toBeVisible();
+  const box = page.getByRole("textbox", { name: "下一句" });
+  await box.fill("字\n".repeat(9));
+  await expect.poll(() => gap(page)).toBeLessThanOrEqual(1);
+  await page.setViewportSize({ width: 1280, height: 480 });
+  await expect.poll(() => gap(page)).toBeLessThanOrEqual(1);
+  await box.fill("");
+  const latest = page.locator(".ch-latest .btn");
+  await expect(latest).toHaveCount(0);
+  // 往上看
+  await page.locator(".ch-body").hover();
+  await page.mouse.wheel(0, -600);
+  await expect(latest).toBeVisible();
+  const at = await page.locator(".ch-body").evaluate((e) => e.scrollTop);
+  await expect(latest).toHaveText("有新內容");
+  expect(await page.locator(".ch-body").evaluate((e) => e.scrollTop)).toBe(at);
+  await latest.click();
+  await expect(latest).toHaveCount(0);
+  await expect.poll(() => gap(page)).toBeLessThanOrEqual(1);
+  // 回合結束後往上看，送出下一句：捲到自己的訊息
+  await expect(page.locator(".ch-ended")).toBeVisible({ timeout: 10_000 });
+  await page.mouse.wheel(0, -600);
+  await expect(latest).toHaveText("回到最新");
+  await box.fill("下一句");
+  await box.press("Enter");
+  await expect(page.getByText("已處理：下一句")).toBeInViewport();
+  await expect(latest).toHaveCount(0);
+  // 螢幕閱讀器：新內容在 log 內讀出
+  await expect(page.getByRole("log", { name: "訊息" })).toHaveAttribute("aria-live", "polite");
+});
+
+test("展開內容時停在原處，不捲到底", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await login(page);
+  await page.goto("/#/chats/new");
+  await page.getByRole("textbox", { name: "第一句" }).fill("長輸出");
+  await page.keyboard.press("Enter");
+  const all = page.getByRole("button", { name: "顯示全部" });
+  await expect(all).toBeInViewport();
+  const at = await page.locator(".ch-body").evaluate((e) => e.scrollTop);
+  await all.click();
+  await expect(page.getByRole("button", { name: "收合", exact: true })).toBeAttached();
+  await page.waitForTimeout(200);
+  expect(await page.locator(".ch-body").evaluate((e) => e.scrollTop)).toBe(at);
+  await expect(page.locator(".ch-latest .btn")).toHaveText("等你回答");
+});

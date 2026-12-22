@@ -510,6 +510,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
   const [closing, setClosing] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [sent, setSent] = useState(0);
   /** 送出中的是停止或結束 (只在按下的那顆轉圈) */
   const [doing, setDoing] = useState<"stop" | "close" | "reopen" | null>(null);
   const post = (path: string, body: unknown, done?: string) => act.run(() => api(path, { method: "POST", body }), done).then((ok) => (ev.refresh(), ok));
@@ -636,11 +637,12 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
       </div>
       {chat && <PlanBar plan={chat.plan} id={id} />}
       <MessageBar error={act.error ?? ev.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
-      <Conversation key={id} ev={ev} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={(request_id, allow, grant) => {
+      <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={(request_id, allow, grant) => {
         setDoing(null);
         void post("/api/chats/permit", grant ? { id, request_id, allow, grant } : { id, request_id, allow }, allow ? (grant ? GRANT_DONE[grant] : "已允許") : "已拒絕");
       }} onAnswer={(text) => {
         setDoing(null);
+        setSent((n) => n + 1);
         void post("/api/chats/send", { id, text });
       }} />
       {chat && (
@@ -649,6 +651,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
           chat={chat}
           onSend={(text) => {
             setDoing(null);
+            setSent((n) => n + 1);
             return post("/api/chats/send", { id, text }, canSend(chat.state) ? undefined : "已排入，回合結束後送出");
           }}
           onUnqueue={(queue_id) => void post("/api/chats/unqueue", { id, queue_id }, "已取消排入的訊息")}
@@ -791,7 +794,8 @@ function SendBox({ chat, onSend, onUnqueue }: { chat: ChatView; onSend: (text: s
 /** 接近底部時才自動捲到最新 (往上看舊的內容時不打擾) */
 const STICK_PX = 80;
 
-function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit, onAnswer }: { ev: ReturnType<typeof useChatEvents>; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onAnswer: (text: string) => void }) {
+/** sent：在這裡送出過幾次 (增加時捲到最新) */
+function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onAnswer }: { ev: ReturnType<typeof useChatEvents>; sent: number; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onAnswer: (text: string) => void }) {
   // 完成未讀 (左側清單)：畫面上的對話 (含右分割的 Thread) 記為看過，含之後的更新
   const [, markSeen] = useSeen();
   const seenId = ev.chat?.id;
@@ -812,31 +816,75 @@ function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit, onAnswer }
   const coordinator = (ev.chat?.threads ?? 0) > 0 && ev.chat?.parent === null;
   const ask = activeAsk(items, ev.chat);
   const box = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  // 跟著最新內容捲動；離開底部時 away 為當時的項目數 (顯示「回到最新」，之後多的為新內容)
   const stick = useRef(true);
+  const top = useRef(0);
+  const count = useRef(0);
+  count.current = items.length;
+  const [away, setAway] = useState<number | null>(null);
+  const setStick = (on: boolean) => {
+    stick.current = on;
+    setAway((n) => (on ? null : (n ?? count.current)));
+  };
+  const atBottom = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX;
+  const follow = () => {
+    const el = box.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  };
+  const toLatest = () => {
+    setStick(true);
+    follow();
+  };
   // 長的對話只把最後 shown 項放進 DOM；「顯示較早的」往前加 WINDOW 項，捲動位置維持在原本的內容
   const [shown, setShown] = useState(WINDOW);
   const from = visibleFrom(items.length, shown);
   const fromBottom = useRef<number | null>(null);
+  // 正在加入較早的內容 (不讓螢幕閱讀器整串讀出)
+  const [earlier, setEarlier] = useState(false);
   const sig = `${items.length}:${ev.chat?.state ?? ""}:${ask ?? ""}`;
+  useLayoutEffect(follow, [sig]);
+  // 項目沒變而高度變了 (Thread 卡片、輸入區變高、視窗)：停在底部時維持貼底
   useLayoutEffect(() => {
     const el = box.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [sig]);
+    if (!el || !content.current) return;
+    const ro = new ResizeObserver(() => {
+      if (stick.current) follow();
+      else if (atBottom(el)) setStick(true);
+    });
+    ro.observe(el);
+    ro.observe(content.current);
+    return () => ro.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    if (sent > 0) toLatest();
+  }, [sent]);
   useLayoutEffect(() => {
     const el = box.current;
     if (el && fromBottom.current !== null) el.scrollTop = el.scrollHeight - fromBottom.current;
     fromBottom.current = null;
+    setEarlier(false);
   }, [shown]);
   return (
     <div
       ref={box}
       className="ch-body"
+      tabIndex={-1}
       aria-busy={ev.loading || undefined}
       onScroll={(e) => {
         const el = e.currentTarget;
-        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX;
+        // 只有往上捲才算離開底部 (內容剛變長時的 scroll 事件不算)
+        const up = el.scrollTop < top.current;
+        top.current = el.scrollTop;
+        if (atBottom(el)) setStick(true);
+        else if (up) setStick(false);
+      }}
+      onClickCapture={(e) => {
+        // 展開內容時停在原處，不捲到底
+        if (e.target instanceof Element && e.target.closest("summary, [aria-expanded]")) setStick(false);
       }}
     >
+      <div ref={content}>
       {ev.loading && items.length === 0 && <span className="skel skel-line" aria-hidden="true" />}
       {!ev.loading && items.length === 0 && <div className="empty">沒有內容</div>}
       {from > 0 && (
@@ -846,7 +894,8 @@ function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit, onAnswer }
           onClick={() => {
             const el = box.current;
             if (el) fromBottom.current = el.scrollHeight - el.scrollTop;
-            stick.current = false;
+            setStick(false);
+            setEarlier(true);
             setShown((n) => n + WINDOW);
           }}
         >
@@ -854,6 +903,7 @@ function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit, onAnswer }
         </button>
       )}
       <GitlabUrl.Provider value={gitlabCtx}>
+      <div role="log" aria-label="訊息" aria-live={ev.loading || earlier ? "off" : "polite"} aria-relevant="additions">
       <ol className="ch-items">
         {foldRows(items.slice(from), coordinator, from, hideTools).map((row) => {
           const i = row.index;
@@ -885,12 +935,29 @@ function Conversation({ ev, agent, busy, hideTools, sideOf, onPermit, onAnswer }
           );
         })}
       </ol>
+      </div>
       </GitlabUrl.Provider>
       {ev.chat?.state === "running" && <RunningLine tool={runningTool(items)} />}
       {ev.chat && (ev.chat.state === "idle" || ev.chat.state === "review") && items.length > 0 && items[items.length - 1]!.kind !== "user" && (
         <p className="ch-run ch-ended" role="status">
           <Icon name="check" size={14} /> 回合結束，等你的下一句 · {formatMs(ev.chat.updated_ms)}
         </p>
+      )}
+      </div>
+      {away !== null && (
+        <div className="ch-latest">
+          <Btn
+            className={ask !== null || items.length > away ? "sm new" : "sm"}
+            onClick={() => {
+              toLatest();
+              // 按鈕隨即消失：焦點留在對話區
+              box.current?.focus({ preventScroll: true });
+            }}
+          >
+            <Icon name="down" size={14} />
+            {ask !== null ? "等你回答" : items.length > away ? "有新內容" : "回到最新"}
+          </Btn>
+        </div>
       )}
     </div>
   );

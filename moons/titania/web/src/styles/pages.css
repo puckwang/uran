@@ -4389,6 +4389,27 @@ button.ov-quota:hover {
   padding: 16px 20px;
   background: var(--surface2);
 }
+.ch-body:focus {
+  outline: none;
+}
+/* 離開底部時：右下角的「回到最新」 (不佔高度) */
+.ch-latest {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  height: 0;
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-end;
+}
+.ch-latest .btn {
+  flex: none;
+  box-shadow: var(--menu-shadow);
+}
+.ch-latest .btn.new {
+  border-color: var(--pri);
+  color: var(--pri);
+}
 .ch-items {
   display: flex;
   flex-direction: column;

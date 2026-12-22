@@ -44,6 +44,7 @@
 - 自動壓縮預設在 context 接近 400k 時壓縮 (`agents.<名稱>.compact_tokens` 預設 `400000`，同 Claude Code 對 1M 模型的建議值)，並一律明確帶給 Claude Code，避免 resume 超過 400k 的對話時放大到 1M 才壓縮
 - `agents.<名稱>.compact` 只能設 `0` (關閉)，移除百分比 (1M 模型上百分比會把容量放大到 1M)；`compact_tokens` 最小改為 `100000` (Claude Code 的下限)。既有設定自動遷移：百分比刪除改用預設，低於 100000 的容量改為 100000
 - `tune_self` 不再能調 `compact`，`compact_tokens` 範圍改為 `100000..=400000`
+- WebUI 對話往上看時右下角顯示「回到最新」，有新內容或等你回答時標出；送出訊息後自動捲到最新；螢幕閱讀器會讀出新的回覆
 
 ### Fixed
 - `uran claude add <資料夾>`：略過 `.git`、`.hg`、`.svn`，git repo 內的 skill 不再因 `.git/index` 非 UTF-8 而失敗
@@ -55,6 +56,7 @@
 - WebUI 對話的右分割在較窄的視窗把主對話擠到看不見；改為主對話至少留 480 px
 - WebUI 權限詢問的按鈕在右分割與手機上文字溢出、對話多出橫向捲軸；「顯示全部」折成兩行；手機上 CLAUDE.md 與 Tool 權限的編輯區超出螢幕
 - WebUI 對話輸入框的草稿換頁後不見；送出後接著打的字被清掉；長段落自動折行時輸入框仍只有一行高
+- WebUI 對話停在底部時，輸入框變高或 Thread 卡片展開後最新內容被遮住
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除
