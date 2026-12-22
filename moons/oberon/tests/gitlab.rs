@@ -5618,3 +5618,29 @@ async fn fork_mrs_do_not_block_branches_of_the_same_name() {
         }
     }
 }
+
+/// 在 fork 執行的 pipeline：回報狀態並說明，不讀 test report (不以目標專案查，也不查來源專案)
+#[tokio::test]
+async fn reports_of_fork_pipelines_are_not_read() {
+    let s = MockServer::start().await;
+    project7(&s).await;
+    mount(
+        &s,
+        "GET",
+        "/api/v4/projects/7/merge_requests/3",
+        ok(json!({"iid": 3, "title": "t", "state": "opened",
+            "author": {"id": 1, "username": "alice"}, "sha": null, "source_branch": "f", "target_branch": "main",
+            "head_pipeline": {"id": 50, "project_id": 9, "status": "failed", "sha": "e".repeat(40)}})),
+    )
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (mut w, mut r) = connect(&link, &s, cfg(&s.uri())).await;
+    let req = json!({"id": 2, "op": "read_reports", "args": {"kind": "mr", "project_id": 7, "iid": 3}});
+    let v = call(&mut w, &mut r, &req.to_string()).await;
+    assert_eq!(v["result"]["pipeline"]["status"], "failed", "{v}");
+    assert!(v["result"]["note"].as_str().unwrap().contains("fork"), "{v}");
+    assert_eq!(v["result"].get("failure_count"), None, "no made-up zero: {v}");
+    let all = s.received_requests().await.unwrap();
+    assert!(all.iter().all(|r| !r.url.path().contains("/pipelines/")));
+}

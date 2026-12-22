@@ -68,7 +68,7 @@ sequenceDiagram
 |---|---|---|
 | 概要 | 描述、merge 區塊、活動 (留言與討論串) | 描述、活動 |
 | Commits | commit 清單：sha、標題、作者、時間 | — |
-| Pipelines | 最近的 pipeline 與每個 job 的狀態 | — |
+| Pipelines | 最近的 pipeline 與每個 job 的狀態；在 fork 執行的標示「在 fork 執行」，不列 job | — |
 | 變更 | 每個檔案的 diff，大檔案收合 | — |
 | uran | 相關的任務、待核准 | 相關的任務、待核准 |
 
@@ -107,7 +107,7 @@ sequenceDiagram
 | Draft、Ready | ✓ | — | |
 | approve、unapprove | ✓ | — | 先確認 |
 | merge | ✓ | — | 先確認，見 [Merge](#merge) |
-| 重新執行 pipeline | ✓ | — | |
+| 重新執行 pipeline | ✓ | — | 在 fork 執行的不行 |
 | 關閉、重新開啟 | ✓ | ✓ | 先確認 |
 | 刪除 bot 的留言 (只在 `gitlab.bot_username` 的留言顯示) | ✓ | ✓ | 先確認 |
 | 到期日、機密 | — | ✓ | 設為機密先確認，之後 uran 不再列出 |

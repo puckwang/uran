@@ -289,6 +289,16 @@ pub struct PipelineRef {
     /// 覆蓋率 (字串，例如 `"87.5"`)
     #[serde(default)]
     pub coverage: Option<String>,
+    /// 執行 pipeline 的專案 (fork 的 MR 可能在來源專案執行)；沒有時為 0
+    #[serde(default, deserialize_with = "nullable")]
+    pub project_id: u64,
+}
+
+impl PipelineRef {
+    /// 在 `project` 以外的專案 (fork) 執行：它的 job 與 report 不在 `project`
+    pub fn elsewhere(&self, project: u64) -> bool {
+        self.project_id != 0 && self.project_id != project
+    }
 }
 
 /// MR 的一個版本 (每次 push 一個)

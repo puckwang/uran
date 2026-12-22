@@ -219,6 +219,9 @@ pub struct Pipeline {
     pub sha: Option<String>,
     pub created_at: String,
     pub web_url: String,
+    /// 在 fork (來源專案) 執行：不讀它的 job，也不能重新執行
+    #[serde(default)]
+    pub fork: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

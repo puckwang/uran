@@ -520,6 +520,13 @@ async fn commits(gl: &GitLab, cfg: &Init, project: u64, iid: u64, page: u32) -> 
     Ok(json!({"items": items, "page": page, "next_page": next}))
 }
 
+/// pipeline 在 `project` 以外的專案 (fork) 執行；沒有 `project_id` 時視為在 `project`
+fn elsewhere(p: &Value, project: u64) -> bool {
+    p.get("project_id")
+        .and_then(Value::as_u64)
+        .is_some_and(|id| id != project)
+}
+
 async fn pipelines(gl: &GitLab, cfg: &Init, project: u64, iid: u64) -> Result<Value, String> {
     let raw = gl
         .web_get(&format!(
@@ -537,12 +544,14 @@ async fn pipelines(gl: &GitLab, cfg: &Init, project: u64, iid: u64) -> Result<Va
                 "sha": sha(p.get("sha")),
                 "created_at": s(p, "created_at", 40),
                 "web_url": url(p, "web_url", cfg),
+                "fork": elsewhere(p, project),
             }))
         })
         .collect();
-    // 最近一個 pipeline 的 job，最多 JOBS_PAGE 個
+    // 最近一個 pipeline 的 job，最多 JOBS_PAGE 個；在 fork 執行的屬於來源專案 (不在範圍內)，不讀
     let mut jobs_more = false;
-    let jobs = match items.first().and_then(|p| p["id"].as_u64()) {
+    let latest = items.first().filter(|p| p["fork"] == false);
+    let jobs = match latest.and_then(|p| p["id"].as_u64()) {
         Some(id) => {
             let raw = gl
                 .web_get(&format!("/projects/{project}/pipelines/{id}/jobs?per_page={JOBS_PAGE}"))
@@ -1328,12 +1337,15 @@ async fn run_update(gl: &GitLab, cfg: &Init, a: WebUpdateArgs) -> Result<Value, 
                     "/projects/{project}/merge_requests/{iid}/pipelines?per_page=100"
                 ))
                 .await?;
-            let ours = list.as_array().is_some_and(|a| {
+            let ours = list.as_array().and_then(|a| {
                 a.iter()
-                    .any(|p| p.get("id").and_then(Value::as_u64) == Some(pipeline_id))
+                    .find(|p| p.get("id").and_then(Value::as_u64) == Some(pipeline_id))
             });
-            if !ours {
+            let Some(ours) = ours else {
                 return Err("the pipeline does not belong to this merge request".into());
+            };
+            if elsewhere(ours, project) {
+                return Err("the pipeline runs in the fork; retry it there on GitLab".into());
             }
             gl.web_write(
                 Method::POST,

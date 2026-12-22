@@ -1130,7 +1130,8 @@ function Pipelines({ r, rev, busy, retrying, onRetry }: { r: ItemRef; rev: numbe
               #{p.id}
             </a>{" "}
             <span className="mono dim">{(p.sha ?? "").slice(0, 8)}</span> <When ts={p.created_at} />
-            {i === 0 && (
+            {p.fork && <span className="tag">在 fork 執行</span>}
+            {i === 0 && !p.fork && (
               <LinkBtn className="gl-retry" busy={retrying} disabled={busy} onClick={() => onRetry(p.id)}>
                 重新執行
               </LinkBtn>

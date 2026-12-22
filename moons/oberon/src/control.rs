@@ -1654,6 +1654,17 @@ impl Link {
                 let Some(p) = mr.head_pipeline.filter(|p| p.id > 0) else {
                     return Ok(json!({"pipeline": null}));
                 };
+                let pipeline = json!({
+                    "id": p.id,
+                    "status": clean(&p.status, 32, true),
+                    "sha": Some(&p.sha).filter(|s| git::valid_sha(s)),
+                    "coverage": p.coverage.as_deref().map(|c| clean(c, 16, true)),
+                });
+                // 在 fork 執行的：test report 屬於來源專案 (不在範圍內)，不讀
+                if p.elsewhere(a.project_id) {
+                    return Ok(json!({"pipeline": pipeline,
+                        "note": "the pipeline ran in the fork the merge request comes from; its test report is not available"}));
+                }
                 let report = r.gl.test_report(a.project_id, p.id).await?;
                 let failed: Vec<_> = report
                     .test_suites
@@ -1674,12 +1685,7 @@ impl Link {
                         (v, false)
                     });
                     truncated |= cut || more.is_some() || report.test_suites.len() > 100;
-                    out["pipeline"] = json!({
-                        "id": p.id,
-                        "status": clean(&p.status, 32, true),
-                        "sha": Some(&p.sha).filter(|s| git::valid_sha(s)),
-                        "coverage": p.coverage.as_deref().map(|c| clean(c, 16, true)),
-                    });
+                    out["pipeline"] = pipeline;
                     out["tests"] = json!({"total": report.total_count, "success": report.success_count,
                         "failed": report.failed_count, "skipped": report.skipped_count, "error": report.error_count});
                     out["suites"] = json!(suites);

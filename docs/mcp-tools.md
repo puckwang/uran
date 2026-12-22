@@ -138,9 +138,9 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
 - `read_threads`：任務的討論串：是否 bot 開的、是否已解決；機密 Issue 與 Issue 的 internal note 讀不到
     - 一頁放不下的 thread 只回前面的留言，標示略過的則數
     - 開關：同上
-- `mr_versions`：MR 的版本、兩次 push 之間的差異
+- `mr_versions`：MR 的版本、兩次 push 之間的差異；GitLab 比對逾時時 `truncated` 為 `true` 並附 `note`
     - 開關：`review_mr`
-- `read_reports`：MR 最新 pipeline 的狀態、coverage、失敗的測試
+- `read_reports`：MR 最新 pipeline 的狀態、coverage、失敗的測試；pipeline 在 fork 執行時只有狀態與 coverage
     - 開關：`review_mr`
 - `read_mr`：任一 MR 的描述、檔案清單、討論、diff
     - 開關：`review_mr`
