@@ -404,10 +404,11 @@ export interface OutdatedEnv {
   sessions: number;
 }
 
-/** POST /api/system/apply：立即重建的與等 session 結束的 Environment (伺服器沒給時視為空) */
+/** POST /api/system/apply：立即重建的、等 session 結束的與重建失敗的 Environment (伺服器沒給時視為空) */
 export interface SystemApplied {
   applied?: string[];
   waiting?: string[];
+  failed?: { environment: string; reason: string }[];
 }
 
 export interface ProcView {
@@ -754,6 +755,8 @@ export interface ForwardView {
   active: boolean;
   /** 轉送內建 PostgreSQL (`environment` 為空字串)；舊版 core 沒有這個欄位 */
   db?: boolean;
+  /** 還沒開始時，最近一次失敗的原因 */
+  error?: string | null;
 }
 
 /** POST /api/forwards/start */
@@ -1029,6 +1032,8 @@ export interface DashboardView {
   agent_meta: AgentMeta[];
   /** Environment 的固定 IP (egress 紀錄的來源 IP → Environment) */
   env_ips: { environment: string; ip: string }[];
+  /** 主機稽核讀不到：security、gitlab 為空不代表沒有事件 */
+  audit_error?: boolean;
   /** 安全事件 (最近 7 天，新到舊)：kind 為 decoy、watch_failed、login_failed、secret */
   security: SecurityEvent[];
   /** GitLab 操作 (範圍內，新到舊)：kind 為 issue、mr、push、pull、other；result 為 ok、pending、error */

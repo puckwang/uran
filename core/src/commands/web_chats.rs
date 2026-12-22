@@ -564,6 +564,8 @@ pub(super) fn dispatch_tick(ctx: &Context, s: &Store, retry: &mut DispatchRetry)
     let Ok(cfg) = load_cfg(ctx) else { return };
     let Ok(mut runs) = s.auto_runs(false, 1000) else { return };
     let now = std::time::Instant::now();
+    // 這一輪放棄的任務：(Agent, 原因) → 任務 (同一批多半同時放棄，合併成一則通知)
+    let mut gave_up: std::collections::BTreeMap<(String, String), Vec<i64>> = Default::default();
     for (task_id, name, actor) in queue {
         let drop_with = |why: &str| {
             let _ = s.dispatch_remove(task_id);
@@ -617,6 +619,7 @@ pub(super) fn dispatch_tick(ctx: &Context, s: &Store, retry: &mut DispatchRetry)
             if tries >= DISPATCH_TRIES {
                 retry.remove(&task_id);
                 drop_with(&e);
+                gave_up.entry((name.clone(), e)).or_default().push(task_id);
             } else {
                 if tries == 1 {
                     let _ = s.event(task_id, "uran", &format!("dispatch: waiting: {e}"));
@@ -646,6 +649,16 @@ pub(super) fn dispatch_tick(ctx: &Context, s: &Store, retry: &mut DispatchRetry)
             let _ = s.event(task_id, "uran", &format!("dispatch: {e}"));
             runs = s.auto_runs(false, 1000).unwrap_or(runs);
         }
+    }
+    for ((agent, why), tasks) in gave_up {
+        let ids: Vec<String> = tasks.iter().take(10).map(i64::to_string).collect();
+        let more = if tasks.len() > ids.len() { ", …" } else { "" };
+        let text = format!(
+            "{agent}: gave up starting {} dispatched task(s) ({}{more}) after about 30 minutes: {why}; they stay in the Task List, start them again when it is fixed",
+            tasks.len(),
+            ids.join(", ")
+        );
+        let _ = s.notice_add(&agent, "dispatch", &text, None);
     }
 }
 
@@ -745,7 +758,7 @@ fn begin_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat, text: &str, untr
 }
 
 /// 回合結束後：排入的訊息合併 (空行分隔) 成下一個回合開始。回合還在進行時不動；對話已封存或不存在時丟棄。
-/// 開始前就失敗時丟棄並在對話中記一則通知 (不重試，避免每秒失敗一次)。回傳是否已處理
+/// 開始前就失敗時不重試 (避免每秒失敗一次)，在對話中記一則通知：原因與沒送出的原文 (可以複製再送)。回傳是否已處理
 pub(super) fn send_queued(ctx: &Context, cfg: &Config, s: &Store, chat_id: &str) -> bool {
     let drop_all = |q: &[store_chats::Queued]| q.iter().for_each(|m| drop(s.inbox_remove(chat_id, m.id)));
     // 主對話排入 Thread 的一句還沒開始時也等
@@ -789,15 +802,12 @@ pub(super) fn send_queued(ctx: &Context, cfg: &Config, s: &Store, chat_id: &str)
         && !chat::started(&why)
     {
         let why = crate::sanitize::terminal_safe(&why);
-        let _ = chat::push(
-            &ctx.home,
-            &c.id,
-            c.turn,
-            vec![store_chats::event(
-                "notice",
-                Some(format!("queued messages were not sent: {why}")),
-            )],
-        );
+        // 每則一個事件：合在一起可能超過單一事件的長度上限而截斷
+        let notices = std::iter::once(format!("queued messages were not sent: {why}"))
+            .chain(q.iter().map(|m| format!("not sent: {}", chat::cleaned(&m.text))))
+            .map(|t| store_chats::event("notice", Some(t)))
+            .collect();
+        let _ = chat::push(&ctx.home, &c.id, c.turn, notices);
     }
     true
 }
@@ -938,17 +948,7 @@ pub(super) fn permit(ctx: &Context, actor: &Username, a: &ChatPermit) -> OpResul
         }
     };
     audit_first(ctx, "chat", Some(actor), fields.clone())?;
-    if let Some((g, agent, rule)) = &grant {
-        use uran_web_proto::chats::PermitGrant;
-        let now = crate::time::now_ms();
-        match g {
-            PermitGrant::Hour => chat::grant(agent, rule, None, now + chat::GRANT_HOUR_MS),
-            PermitGrant::Chat => chat::grant(agent, rule, Some(&c.id), now + 24 * chat::GRANT_HOUR_MS),
-            PermitGrant::Always => {
-                super::policy::set_rule_mode(ctx, rule, crate::permits::Mode::Notify).map_err(|e| e.0)?
-            }
-        }
-    }
+    // 先回答再套用暫時或永久允許：已回答 (例如另一個分頁拒絕了)、逾時的詢問不放寬任何東西
     match chat::permit_answer(&ctx.home, &c.id, a.request_id.as_str(), a.allow) {
         Ok(done) => {
             fields["tool"] = json!(done.tool);
@@ -956,6 +956,16 @@ pub(super) fn permit(ctx: &Context, actor: &Username, a: &ChatPermit) -> OpResul
             fields["bind_sha256"] = json!(done.bind_sha256);
             fields["result"] = json!("answered");
             let _ = audit_first(ctx, "chat", Some(actor), fields);
+            if let Some((g, agent, rule)) = &grant {
+                use uran_web_proto::chats::PermitGrant;
+                let now = crate::time::now_ms();
+                match g {
+                    PermitGrant::Hour => chat::grant(agent, rule, None, now + chat::GRANT_HOUR_MS),
+                    PermitGrant::Chat => chat::grant(agent, rule, Some(&c.id), now + 24 * chat::GRANT_HOUR_MS),
+                    PermitGrant::Always => super::policy::set_rule_mode(ctx, rule, crate::permits::Mode::Notify)
+                        .map_err(|e| format!("this call was allowed, but the rule was not changed: {}", e.0))?,
+                }
+            }
             Ok(json!({}))
         }
         Err(e) => {
@@ -1411,12 +1421,16 @@ mod tests {
         assert!(send_queued(&c, &cfg, &s, &ghost));
         assert!(s.inbox(&ghost).unwrap().is_empty());
         let idle = chat_in(&c, "idle");
-        s.inbox_add(&idle, "a").unwrap();
-        s.inbox_add(&idle, "b").unwrap();
+        s.inbox_add(&idle, "first words").unwrap();
+        s.inbox_add(&idle, "second words").unwrap();
         assert!(send_queued(&c, &cfg, &s, &idle));
         assert!(s.inbox(&idle).unwrap().is_empty());
         let page = call(&c, "chats.events", json!({"id": idle, "after": 0}));
         assert!(page.to_string().contains("queued messages were not sent"), "{page}");
+        // 原文留在通知裡，不遺失
+        for text in ["not sent: first words", "not sent: second words"] {
+            assert!(page.to_string().contains(text), "{page}");
+        }
     }
 
     /// 立即開始不能接續 Thread (會蓋掉 Thread 自己的任務)：Thread 的任務與這個任務都不變，不寫稽核
@@ -1829,6 +1843,11 @@ mod tests {
         dispatch_tick(&c, &s, &mut retry);
         assert!(!queued(id));
         assert!(retry.is_empty());
+        // 放棄時通知 (附原因)
+        let notices = s.notices(5).unwrap();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].kind == "dispatch" && notices[0].text.contains(&format!("({id})")));
+        assert!(notices[0].text.contains("no container engine"), "{}", notices[0].text);
         assert!(
             s.task_events(id, 50)
                 .unwrap()

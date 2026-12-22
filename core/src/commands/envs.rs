@@ -100,7 +100,8 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
                 cfg,
                 json!({"key": format!("environments.{name}.{key}"), "op": "set", "value": value, "loosening": loosening}),
             )?;
-            println!("saved");
+            let daemon = super::daemon::running(ctx).is_ok_and(|p| p.is_some());
+            println!("{}", set_effect(&key, daemon));
             Ok(())
         }
         EnvCmd::Claude { name, cmd } => claude_cmd(ctx, &name, cmd),
@@ -136,6 +137,19 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
             }
             Ok(())
         }
+    }
+}
+
+/// `uran env set` 存檔後的說明：何時生效 (`daemon`：core daemon 執行中)
+fn set_effect(key: &str, daemon: bool) -> &'static str {
+    match key {
+        "forwards" | "lifecycle" | "idle_minutes" if !daemon => {
+            "saved; the core daemon is not running, so it applies after `uran start`"
+        }
+        "forwards" => "saved; the core daemon opens or closes the forwards within 30 s",
+        "lifecycle" | "idle_minutes" => "saved; the core daemon applies it within a minute",
+        "package_requests" => "saved; applies to the next request",
+        _ => "saved; running services use it now, others after `uran start`",
     }
 }
 
@@ -259,16 +273,17 @@ pub fn check_environment_changeable(ctx: &Context, store: &Store, env: &str) -> 
         ) && a.detail.starts_with(&prefix)
     }) {
         return Err(Error::new(format!(
-            "{env} has pending {} request {}; decide it first",
-            a.action, a.id
+            "{env} has pending {} request {}; decide it first (uran approval approve {} or uran approval deny {})",
+            a.action, a.id, a.id, a.id
         )));
     }
     // 等待開啟的也算：狀態以名稱記錄，刪除或改名後會套到之後同名的 Environment
-    if crate::env_claude::load(&ctx.home).envs.contains_key(env)
+    if crate::env_claude::load_strict(&ctx.home)?.envs.contains_key(env)
         || crate::env_claude::proposal_dir(&ctx.home, env).exists()
     {
         return Err(Error::new(format!(
-            "agents are allowed to edit the Claude settings of {env}; finish it first"
+            "agents are allowed to edit the Claude settings of {env}; finish it first (uran env claude {env} stop, \
+             then uran env claude {env} review --apply or --discard)"
         )));
     }
     services::check_environment_removable(ctx, env)
@@ -481,7 +496,7 @@ fn claude_cmd(ctx: &mut Context, env: &str, cmd: crate::cli::EnvClaudeCmd) -> Re
             println!(
                 "  global + env  {root}/claude/settings.json + {root}/environments/{env}/settings.json -> ~/.claude/settings.json (environment overrides)"
             );
-            match ec::load(&ctx.home).envs.get(env) {
+            match ec::load_strict(&ctx.home)?.envs.get(env) {
                 None => println!("agents can change them: no"),
                 Some(e) => println!("agents can change them: {:?} ({} min)", e.phase, e.minutes),
             }
@@ -513,13 +528,20 @@ fn claude_cmd(ctx: &mut Context, env: &str, cmd: crate::cli::EnvClaudeCmd) -> Re
             println!("stopping once the sessions of {env} end; then review with `uran env claude {env} review`");
             Ok(())
         }
-        EnvClaudeCmd::Review { apply, discard } => {
+        EnvClaudeCmd::Review { apply, discard, yes } => {
             if apply || discard {
+                ec::check_decide(&ctx.home, env, apply)?;
+                let event = review_audit(&ctx.home, env, apply)?;
+                let risky = proposal_risky(&event);
+                if !risky.is_empty() && !yes {
+                    return Err(Error::new(format!(
+                        "these changes run programs or change permissions in every session of {env}: {}; \
+                         review them with `uran env claude {env} review`, then add --yes to confirm",
+                        terminal_safe(&risky.join(", "))
+                    )));
+                }
                 ec::decide(&ctx.home, env, apply)?;
-                policy::audit(
-                    ctx,
-                    json!({"key": format!("environments.{env}.claude"), "op": if apply { "review_apply" } else { "review_discard" }}),
-                );
+                policy::audit(ctx, event);
                 println!(
                     "{}",
                     if apply {
@@ -532,10 +554,58 @@ fn claude_cmd(ctx: &mut Context, env: &str, cmd: crate::cli::EnvClaudeCmd) -> Re
             }
             let p = ec::read_proposal(&ctx.home, env)?;
             print!("{}", review_text(&p)?);
-            println!("apply with --apply, or --discard");
+            let old = ec::read_settings(&ctx.home, env)?;
+            let files = |settings: &str, memory: &str| {
+                vec![
+                    (crate::claude::MEMORY.to_string(), memory.as_bytes().to_vec()),
+                    (crate::claude::SETTINGS.to_string(), settings.as_bytes().to_vec()),
+                ]
+            };
+            let before = files(&old, &crate::claude::read_environment_memory(&ctx.home, env)?);
+            let root = ctx.path(REVIEW_DIR);
+            crate::home::ensure_private_dir(&root)?;
+            let shown = super::claude_edit::print_changes(
+                &root,
+                &format!("the Claude settings of {env}"),
+                &before,
+                &files(&p.settings, &p.memory),
+            );
+            let _ = crate::assets::remove_tree(&root);
+            shown?;
+            let risky = super::web_agents::env_risky(&old, &p.settings);
+            if risky.is_empty() {
+                println!("apply with --apply, or --discard");
+            } else {
+                println!("WARNING: these changes run programs or change permissions in every session of {env}:");
+                for r in &risky {
+                    println!("  - {}", terminal_safe(r));
+                }
+                println!("apply with --apply --yes, or --discard");
+            }
             Ok(())
         }
     }
+}
+
+/// 檢視時比較差異用的暫存目錄 (呼叫端持有全域鎖)
+const REVIEW_DIR: &str = "state/claude-review";
+
+/// 套用或捨棄提案的稽核 (CLI 與 WebUI 相同)；套用時 `risky` 為有風險的變更
+pub fn review_audit(home: &crate::home::Home, env: &str, apply: bool) -> Result<serde_json::Value> {
+    let key = format!("environments.{env}.claude");
+    if !apply {
+        return Ok(json!({"key": key, "op": "review_discard"}));
+    }
+    let new = crate::env_claude::read_proposal(home, env)?.settings;
+    let old = crate::env_claude::read_settings(home, env)?;
+    Ok(json!({"key": key, "op": "review_apply", "risky": super::web_agents::env_risky(&old, &new)}))
+}
+
+fn proposal_risky(event: &serde_json::Value) -> Vec<&str> {
+    event["risky"]
+        .as_array()
+        .map(|v| v.iter().filter_map(serde_json::Value::as_str).collect())
+        .unwrap_or_default()
 }
 
 /// 提案的顯示：保留換行與 tab，其他控制字元換掉 (內容由 agent 寫)
@@ -1339,6 +1409,59 @@ mod tests {
             text,
             "--- settings.json (environment layer)\n{\n  \"model\": \"b\"\n}\n--- CLAUDE.md\na\n\tb?[2J??\nnot applied: fake\nnot applied: x?y\n"
         );
+    }
+
+    /// CLI 檢視提案：改到 hook 等有風險的變更時，沒有 `--yes` 不套用；稽核記下有哪些
+    #[test]
+    fn risky_proposals_need_confirmation() {
+        use crate::cli::EnvClaudeCmd::Review;
+        use crate::env_claude as ec;
+        let (_t, mut ctx, _store) = env_ctx();
+        ctx.cfg.save(&ctx.home).unwrap();
+        crate::claude::ensure(&ctx.home).unwrap();
+        let propose = |ctx: &mut Context, text: &str| {
+            ec::request_on(&ctx.home, "web", 10, "uran").unwrap();
+            ec::advance(&ctx.home, 0, &|_| false, &|_| true).unwrap();
+            std::fs::write(ec::edit_dir(&ctx.home.build_dir(), "web").join("settings.json"), text).unwrap();
+            ec::request_off(&ctx.home, "web").unwrap();
+            ec::advance(&ctx.home, 0, &|_| false, &|_| true).unwrap();
+            let show = Review {
+                apply: false,
+                discard: false,
+                yes: false,
+            };
+            claude_cmd(ctx, "web", show).unwrap();
+            assert!(!ctx.path(REVIEW_DIR).exists());
+        };
+        let apply = |yes| Review {
+            apply: true,
+            discard: false,
+            yes,
+        };
+        let hooks = r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]}}"#;
+        propose(&mut ctx, hooks);
+        let e = claude_cmd(&mut ctx, "web", apply(false)).unwrap_err().0;
+        assert!(e.contains("hooks") && e.contains("--yes"), "{e}");
+        assert!(!ec::read_settings(&ctx.home, "web").unwrap().contains("Stop"));
+        assert_eq!(ec::load(&ctx.home).envs["web"].phase, ec::Phase::Review);
+        claude_cmd(&mut ctx, "web", apply(true)).unwrap();
+        assert!(ec::read_settings(&ctx.home, "web").unwrap().contains("Stop"));
+        let event = review_audit_text(&ctx);
+        assert!(
+            event.contains("review_apply") && event.contains("settings.json: hooks"),
+            "{event}"
+        );
+    }
+
+    fn review_audit_text(ctx: &Context) -> String {
+        std::fs::read_dir(ctx.home.path(crate::audit::HOST_DIR))
+            .unwrap()
+            .flatten()
+            .map(|e| std::fs::read_to_string(e.path()).unwrap())
+            .collect::<String>()
+            .lines()
+            .filter(|l| l.contains("review_apply"))
+            .collect()
     }
 
     /// 推進時持有全域鎖：其他 uran 持有時不改變狀態，放開後才前進

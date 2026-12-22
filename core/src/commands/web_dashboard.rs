@@ -300,13 +300,16 @@ pub(super) fn dashboard_get(ctx: &Context, store: &Store, mask: &Masker, range: 
         })
         .collect();
     let now = time::now_ms();
-    // 稽核讀不到時不擋整個總覽：這兩個清單為空
-    let lines = super::web::host_lines(ctx, SECURITY_DAYS).unwrap_or_default();
+    // 稽核讀不到時不擋整個總覽：這兩個清單為空，並標示讀不到 (不看起來像沒有事件)
+    let lines = super::web::host_lines(ctx, SECURITY_DAYS);
+    let audit_error = lines.is_err();
+    let lines = lines.unwrap_or_default();
     let ev = audit_events(&lines, mask, now, d.from_ms);
     let system = crate::trend::load(&ctx.home, d.from_ms, d.bucket_ms, d.trend.len());
     to_value(DashboardView {
         agent_meta,
         env_ips,
+        audit_error,
         security: ev.security,
         gitlab: ev.gitlab,
         gitlab_counts: ev.counts,

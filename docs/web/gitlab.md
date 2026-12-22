@@ -149,7 +149,7 @@ sequenceDiagram
 
 - 每個項目以[指派](#指派給-agent)的規則建立任務，結果逐項列出；已有進行中任務的項目失敗 (以專案 id 確認)
 - 部分失敗時，成功的取消選取、清單重新讀取，對話框只留失敗的項目可重試
-- 立即開始時排入[分派佇列](../tasks.md#批次分派)，daemon 依 Agent 的 [`parallel`](../configuration.md#agents名稱) 依序開始，不超過同時執行數；oberon 未連線、容器啟動失敗等暫時的問題每分鐘再試，約 30 分鐘後放棄
+- 立即開始時排入[分派佇列](../tasks.md#批次分派)，daemon 依 Agent 的 [`parallel`](../configuration.md#agents名稱) 依序開始，不超過同時執行數；oberon 未連線、容器啟動失敗等暫時的問題每分鐘再試，約 30 分鐘後放棄，並發通知說明原因 (同一批合併成一則)
 - 不受信任的項目只建立任務，不自動開始 (daemon 開始前檢查，移出佇列並記在任務事件；照現有規則在任務清單開始)
 - 一次最多 50 個；op `tasks.dispatch`，稽核先記一筆 `tasks.dispatch` (立即開始時標 `loosening`)，開始時另記 `start`
 

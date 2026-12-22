@@ -877,25 +877,26 @@ fn env_stamp(ctx: &Context, env: &str) -> Result<(String, String)> {
     Ok((stamp, want))
 }
 
-/// 執行中、但設定已改變需要重建的 Environment 容器 (系統頁的「套用」)
-pub fn outdated_environments(ctx: &Context) -> Vec<uran_web_proto::admin::OutdatedEnv> {
-    let Ok(cfg) = crate::config::Config::load_readonly(&ctx.home) else {
-        return Vec::new();
-    };
+/// 執行中、但設定已改變需要重建的 Environment 容器 (系統頁的「套用」)；查不到 (引擎沒有回應等) 時為錯誤，不當成沒有
+pub fn outdated_environments(ctx: &Context) -> Result<Vec<uran_web_proto::admin::OutdatedEnv>> {
+    let cfg = crate::config::Config::load_readonly(&ctx.home)?;
     let fresh = super::web::fresh(ctx, cfg.clone());
-    let Ok(running) = running_services(&fresh) else {
-        return Vec::new();
-    };
+    let running = running_services(&fresh)?;
     let sessions = agent::live_session_list(&ctx.path(home::STATE));
-    crate::agents::environment_names(&cfg.environments)
-        .into_iter()
-        .filter(|env| running.contains(&crate::agents::service(env)))
-        .filter(|env| env_stamp(&fresh, env).is_ok_and(|(stamp, want)| read_stamp(&fresh, &stamp) != want))
-        .map(|env| uran_web_proto::admin::OutdatedEnv {
-            sessions: sessions.iter().filter(|s| s.environment == env).count() as u32,
-            environment: env,
-        })
-        .collect()
+    let mut out = Vec::new();
+    for env in crate::agents::environment_names(&cfg.environments) {
+        if !running.contains(&crate::agents::service(&env)) {
+            continue;
+        }
+        let (stamp, want) = env_stamp(&fresh, &env)?;
+        if read_stamp(&fresh, &stamp) != want {
+            out.push(uran_web_proto::admin::OutdatedEnv {
+                sessions: sessions.iter().filter(|s| s.environment == env).count() as u32,
+                environment: env,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// `uran agent`、Auto 開始前：這個 Environment 的容器在執行 (閒置停止的會再啟動)
@@ -1211,7 +1212,7 @@ fn in_use(ctx: &Context, env: &str, e: &crate::agents::EnvironmentConfig) -> boo
     !e.forwards.is_empty()
         || agent::live_session_list(&state).iter().any(|s| s.environment == env)
         || super::web_agents::forwarded_environments().iter().any(|f| f == env)
-        || (env == crate::agents::DEFAULT_ENV && super::forward::running(&state))
+        || super::forward::running(&state, env)
 }
 
 /// 是否要 `compose up`，以及是否強制重建 (`Some(force)`)：
@@ -2029,7 +2030,7 @@ mod tests {
         assert!(in_use(&ctx, "idle-a", &e));
         assert!(!in_use(&ctx, "idle-b", &e));
         std::fs::remove_file(session).unwrap();
-        // `uran forward` 的紀錄：只算 default；程序已不在的不算 (並清除)
+        // `uran forward` 的紀錄：內容是 Environment (空的為 default)；程序已不在的不算 (並清除)
         std::fs::create_dir_all(state.join("forwards")).unwrap();
         std::fs::write(state.join("forwards/4194300"), "").unwrap();
         assert!(!in_use(&ctx, "default", &e));
@@ -2037,6 +2038,9 @@ mod tests {
         std::fs::write(state.join("forwards").join(std::process::id().to_string()), "").unwrap();
         assert!(in_use(&ctx, "default", &e));
         assert!(!in_use(&ctx, "idle-a", &e));
+        std::fs::write(state.join("forwards").join(std::process::id().to_string()), "idle-a").unwrap();
+        assert!(in_use(&ctx, "idle-a", &e));
+        assert!(!in_use(&ctx, "default", &e) && !in_use(&ctx, "idle-b", &e));
     }
 
     /// Environment `idle-a`、`idle-b` (lifecycle 預設 idle)

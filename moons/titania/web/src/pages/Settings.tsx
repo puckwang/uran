@@ -1093,6 +1093,7 @@ function DbForward({ enabled }: { enabled: boolean }) {
           <span className="mono">127.0.0.1:{f.port}</span>
           <span className={f.permanent ? "env-period" : "env-period dim"}>{forwardPeriod(f)}</span>
           {f.active ? <Dot tone="ok">轉送中</Dot> : <Dot tone="warn">尚未開始</Dot>}
+          {!f.active && f.error && <Tip text={`${clean(f.error)}；每 30 秒重試`} />}
           <Btn disabled={act.busy} busy={act.busy && doing === f.port} onClick={() => (f.permanent ? setAsk("stop") : stop(f))} aria-label={`停止轉送 ${f.port}`}>
             停止
           </Btn>

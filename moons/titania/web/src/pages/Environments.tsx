@@ -243,8 +243,8 @@ function ForwardsTable({ env, forwards, reading, running, stopping, busy, onStop
                 <Dot tone="ok">轉送中</Dot>
               ) : (
                 <span className="env-wait">
-                  <span className="chip warn">{forwardWait(running).label}</span>
-                  <Tip tone="info" text={forwardWait(running).why} />
+                  <span className="chip warn">{forwardWait(running, f.error).label}</span>
+                  <Tip tone="info" text={forwardWait(running, f.error).why} />
                 </span>
               )}
             </td>

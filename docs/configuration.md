@@ -237,7 +237,7 @@ flowchart LR
 
 ### `[agents.<名稱>]`
 
-以 `uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--modes`／`--coordinate`／`--thread-depth`／`--effort` 或 WebUI 的 Agent 頁 (含模型、permission mode、工作模式、指揮、頭像、同時執行的任務、關掉的內建 tool) 修改。最多 64 個 Agent。
+以 `uran env assign`、`uran agent <名稱> --model`／`--permission-mode`／`--modes`／`--coordinate`／`--thread-depth`／`--effort`／`--parallel`／`--subagent-model`／`--compact` 或 WebUI 的 Agent 頁 (含模型、permission mode、工作模式、指揮、頭像、同時執行的任務、關掉的內建 tool) 修改。最多 64 個 Agent。
 
 - `environment` (預設 `default`)：所屬 Environment，要已存在，下一個 session 生效
 - `model` (預設 無)：claude 的 `--model`，例：`opus`、`sonnet`、`claude-opus-5-5`

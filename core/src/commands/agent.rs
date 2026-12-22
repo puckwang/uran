@@ -670,6 +670,10 @@ pub struct AgentSet<'a> {
     pub modes: Option<&'a str>,
     pub thread_depth: Option<u8>,
     pub effort: Option<&'a str>,
+    pub parallel: Option<u8>,
+    pub subagent_model: Option<&'a str>,
+    /// 自動壓縮開著
+    pub compact: Option<bool>,
 }
 
 /// `--modes`：逗號分隔，`chat` 一律開 (略過)；其餘原樣交給設定的檢查 (大小寫、空白不同都拒絕)
@@ -687,7 +691,7 @@ fn name_list(s: &str) -> Vec<String> {
 }
 
 /// `uran agent <名稱> --model <模型>`、`--permission-mode <mode>`、`--coordinate <Agent,…|*>`、`--modes <模式,…>`、
-/// `--thread-depth <N>`、`--effort <值|default>`：沒有設定的 Agent 以預設值建立；設定經
+/// `--thread-depth <N>`、`--effort <值|default>`、`--parallel <N>`、`--subagent-model <模型|default>`、`--compact <on|off>`：沒有設定的 Agent 以預設值建立；設定經
 /// [`crate::config::Config::check`] (模型名稱、permission mode、模式、指揮的 Agent、層數、effort) 後才存檔，並寫稽核。
 /// 開了新的模式、多了可指揮的 Agent (含 `*`)、層數變大、permission mode 變寬記 `loosening`
 pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
@@ -698,6 +702,9 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
         modes,
         thread_depth,
         effort,
+        parallel,
+        subagent_model,
+        compact,
     } = set;
     let name = parse_name(name)?.to_string();
     // ensure_agent 自己取全域鎖 (不可重入)：先建立，再取鎖重讀
@@ -730,6 +737,15 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
     if let Some(e) = effort {
         entry.effort = (e != "default").then(|| e.to_string());
     }
+    if let Some(n) = parallel {
+        entry.parallel = n;
+    }
+    if let Some(m) = subagent_model {
+        entry.subagent_model = (m != "default").then(|| m.to_string());
+    }
+    if let Some(on) = compact {
+        entry.compact = (!on).then_some(0);
+    }
     let loosening = loosening || before.modes_loosen(entry);
     let after = entry.clone();
     let (m, p, c) = (
@@ -744,20 +760,25 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
         ctx,
         serde_json::json!({"key": "agents", "op": "set", "agent": name, "model": m, "permission_mode": p,
                            "coordinates": c, "modes": after.modes, "thread_depth": after.thread_depth,
-                           "effort": after.effort, "loosening": loosening}),
+                           "effort": after.effort, "parallel": after.parallel,
+                           "subagent_model": after.subagent_model, "compact": after.compact, "loosening": loosening}),
     );
     let list = |v: &[String], none: &str| if v.is_empty() { none.to_string() } else { v.join(", ") };
     let mut shown = vec!["chat".to_string()];
     shown.extend(after.modes.iter().cloned());
     println!(
-        "agent {name}: modes {}, model {}, effort {}, permission mode {}, coordinates {}, thread depth {} \
+        "agent {name}: modes {}, model {}, effort {}, permission mode {}, coordinates {}, thread depth {}, \
+         parallel tasks {}, subagent model {}, auto compact {} \
          (applies to the next session)",
         shown.join(", "),
         m.as_deref().unwrap_or("default"),
         after.effort.as_deref().unwrap_or("default"),
         p.as_deref().unwrap_or("inherit"),
         list(&c, "only itself"),
-        after.thread_depth
+        after.thread_depth,
+        after.parallel,
+        after.subagent_model.as_deref().unwrap_or("default"),
+        if after.compact == Some(0) { "off" } else { "on" }
     );
     Ok(())
 }
@@ -1219,6 +1240,41 @@ pub(super) fn live_records(dir: &Path) -> usize {
 
 #[cfg(test)]
 mod tests {
+    /// `uran agent <名稱> --parallel`、`--subagent-model`、`--compact`：存檔、清除，不合格的拒絕且不改設定
+    #[test]
+    fn cli_sets_parallel_subagent_model_and_compact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let cfg = crate::config::Config {
+            workspace: Some(tmp.path().join("ws").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        cfg.save(&home).unwrap();
+        let mut ctx = crate::commands::Context::for_test(home, cfg);
+        let mut set = |parallel, subagent_model, compact| {
+            let set = super::AgentSet {
+                model: None,
+                permission_mode: None,
+                coordinate: None,
+                modes: None,
+                thread_depth: None,
+                effort: None,
+                parallel,
+                subagent_model,
+                compact,
+            };
+            let r = super::set_cli(&mut ctx, "dev", set);
+            let a = crate::config::Config::load(&ctx.home).unwrap().agents["dev"].clone();
+            (r.is_ok(), a.parallel, a.subagent_model, a.compact)
+        };
+        let sonnet = || Some("sonnet".to_string());
+        assert_eq!(set(Some(3), Some("sonnet"), Some(false)), (true, 3, sonnet(), Some(0)));
+        assert_eq!(set(Some(0), None, None), (false, 3, sonnet(), Some(0)));
+        assert_eq!(set(Some(9), None, None), (false, 3, sonnet(), Some(0)));
+        assert_eq!(set(None, Some("a b"), None), (false, 3, sonnet(), Some(0)));
+        assert_eq!(set(None, Some("default"), Some(true)), (true, 3, None, None));
+    }
+
     /// default Agent：沒有任何 Agent 時才加入 (對話＋指揮自己、Environment default)；等待確認的遷移時不加
     #[test]
     fn default_agent_only_when_there_is_none() {

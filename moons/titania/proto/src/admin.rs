@@ -502,12 +502,21 @@ pub struct DecideResult {
     pub applied: Option<String>,
 }
 
-/// `system.apply` 的結果：立即重建的、等 session 結束後重建的 Environment
+/// `system.apply` 的結果：立即重建的、等 session 結束後重建的、重建失敗的 Environment
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ApplyResult {
     pub applied: Vec<String>,
     pub waiting: Vec<String>,
+    #[serde(default)]
+    pub failed: Vec<ApplyFailure>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyFailure {
+    pub environment: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

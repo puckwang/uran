@@ -506,6 +506,17 @@ pub fn check_item(item: &str) -> Result<String> {
         .ok_or_else(|| Error::new("item must be <kind>/<name> as shown by `uran claude list` (e.g. skills/review)"))
 }
 
+/// 取得的內容與已安裝的完全相同 (檔案與內容)
+fn unchanged(current: &[(String, Vec<u8>)], p: &Prepared) -> bool {
+    let new: BTreeMap<&str, &[u8]> = p.add.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+    let old: BTreeMap<&str, &[u8]> = current
+        .iter()
+        .filter(|(n, _)| *n == p.base || n.starts_with(&format!("{}/", p.base)))
+        .map(|(n, d)| (n.as_str(), d.as_slice()))
+        .collect();
+    !new.is_empty() && new == old
+}
+
 fn count_under(files: &[(String, Vec<u8>)], base: &str) -> usize {
     files
         .iter()
@@ -676,6 +687,12 @@ pub fn run(ctx: &Context, cmd: ClaudeCmd) -> Result<()> {
         }
         ClaudeCmd::Update { item, yes } => {
             let p = prepare_update(ctx, &current, &item, &|spec| super::gitlab_src::request(ctx, spec))?;
+            if unchanged(&current, &p) {
+                // 內容相同但來源可能是較新的 commit 或版本：記下來，之後不再顯示要更新
+                record_source(&ctx.home, &p.base, Some(&p));
+                println!("{} is already up to date", terminal_safe(&p.base));
+                return Ok(());
+            }
             confirm_and_apply(ctx, &dir, p, yes)
         }
         ClaudeCmd::Marketplace { cmd } => marketplace(ctx, cmd),
@@ -744,6 +761,43 @@ mod tests {
                 "skills/ab/SKILL.md"
             ]
         );
+    }
+
+    /// 內容完全相同才算沒有更新：多一個、少一個、內容不同的檔案，或名稱只有開頭相同的項目都不算
+    #[test]
+    fn updates_without_changes_are_recognized() {
+        let f = |n: &str, d: &str| (n.to_string(), d.as_bytes().to_vec());
+        let current = vec![
+            f("skills/a/SKILL.md", "x"),
+            f("skills/a/r.md", "y"),
+            f("skills/ab/SKILL.md", "z"),
+        ];
+        let p = |add: Files| Prepared {
+            base: "skills/a".into(),
+            add,
+            replacing: true,
+            risky: vec![],
+            source: String::new(),
+            track: None,
+            origin: None,
+            confirm: String::new(),
+        };
+        assert!(unchanged(
+            &current,
+            &p(vec![f("skills/a/r.md", "y"), f("skills/a/SKILL.md", "x")])
+        ));
+        for add in [
+            vec![],
+            vec![f("skills/a/SKILL.md", "x")],
+            vec![f("skills/a/SKILL.md", "x"), f("skills/a/r.md", "Y")],
+            vec![
+                f("skills/a/SKILL.md", "x"),
+                f("skills/a/r.md", "y"),
+                f("skills/a/n.md", ""),
+            ],
+        ] {
+            assert!(!unchanged(&current, &p(add)));
+        }
     }
 
     #[test]

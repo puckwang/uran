@@ -586,7 +586,7 @@ fn claude_edit_view(ctx: &Context, mask: &Masker, env: &str) -> Option<uran_web_
 }
 
 /// Environment 的 settings.json 新舊之間的高風險變更 (同使用者層級的規則)
-fn env_risky(old: &str, new: &str) -> Vec<String> {
+pub(super) fn env_risky(old: &str, new: &str) -> Vec<String> {
     let as_files = |t: &str| vec![(crate::claude::SETTINGS.to_string(), t.as_bytes().to_vec())];
     crate::claude::risky_changes(&as_files(old), &as_files(new))
 }
@@ -604,7 +604,11 @@ pub(super) fn env_claude_set(
     if agents::environment(&cfg.environments, env).is_none() {
         return Err(format!("no environment {env}"));
     }
-    if crate::env_claude::load(&ctx.home).envs.contains_key(env) {
+    if crate::env_claude::load_strict(&ctx.home)
+        .map_err(safe)?
+        .envs
+        .contains_key(env)
+    {
         return Err(format!(
             "agents are changing the Claude settings of {env} (or the changes wait for review); finish that first"
         ));
@@ -697,7 +701,7 @@ pub(super) fn env_claude_review(
         ctx,
         "settings_changed",
         Some(actor),
-        json!({"key": format!("environments.{env}.claude"), "op": if a.apply { "review_apply" } else { "review_discard" }}),
+        envs::review_audit(&ctx.home, env, a.apply).map_err(safe)?,
     )?;
     crate::env_claude::decide(&ctx.home, env, a.apply).map_err(safe)?;
     Ok(json!({}))
@@ -708,7 +712,7 @@ static APPLY_PENDING: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std
 
 /// 系統頁的「套用」：設定已改變的 Environment 容器，沒有 session 的立即重建，有 session 的等它們結束
 pub(super) fn system_apply(ctx: &Context, actor: &Username) -> OpResult {
-    let outdated = services::outdated_environments(ctx);
+    let outdated = services::outdated_environments(ctx).map_err(safe)?;
     audit_first(
         ctx,
         "settings_changed",
@@ -717,20 +721,43 @@ pub(super) fn system_apply(ctx: &Context, actor: &Username) -> OpResult {
     )?;
     let cfg = load_cfg(ctx)?;
     let fresh = super::web::fresh(ctx, cfg);
-    let (mut applied, mut waiting) = (Vec::new(), Vec::new());
+    to_value(apply_outdated(outdated, |env| {
+        services::ensure_agent_container(&fresh, env)
+    }))
+}
+
+/// 逐一重建；一個失敗時繼續其他的，最後一起回報
+fn apply_outdated(
+    outdated: Vec<uran_web_proto::admin::OutdatedEnv>,
+    recreate: impl Fn(&str) -> crate::error::Result<()>,
+) -> uran_web_proto::admin::ApplyResult {
+    let mut out = uran_web_proto::admin::ApplyResult {
+        applied: Vec::new(),
+        waiting: Vec::new(),
+        failed: Vec::new(),
+    };
     for o in outdated {
         if o.sessions > 0 {
             APPLY_PENDING
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(o.environment.clone());
-            waiting.push(o.environment);
+            out.waiting.push(o.environment);
             continue;
         }
-        services::ensure_agent_container(&fresh, &o.environment).map_err(safe)?;
-        applied.push(o.environment);
+        match recreate(&o.environment) {
+            Ok(()) => out.applied.push(o.environment),
+            Err(e) => {
+                let reason = safe(e);
+                dlog!("environment {}: not recreated: {reason}", o.environment);
+                out.failed.push(uran_web_proto::admin::ApplyFailure {
+                    environment: o.environment,
+                    reason,
+                });
+            }
+        }
     }
-    Ok(json!({"applied": applied, "waiting": waiting}))
+    out
 }
 
 /// daemon 每 30 秒：「套用」時還有 session 的 Environment，session 結束後重建
@@ -744,7 +771,10 @@ pub fn apply_pending(ctx: &Context) {
     if pending.is_empty() {
         return;
     }
-    let outdated = services::outdated_environments(ctx);
+    // 查不到時保留等待，下一輪再試 (不當成已經重建)
+    let Ok(outdated) = services::outdated_environments(ctx) else {
+        return;
+    };
     let Ok(cfg) = crate::config::Config::load_readonly(&ctx.home) else {
         return;
     };
@@ -754,12 +784,13 @@ pub fn apply_pending(ctx: &Context) {
             None => {
                 APPLY_PENDING.lock().unwrap_or_else(|e| e.into_inner()).remove(&env);
             }
-            Some(o) if o.sessions == 0 => {
-                if services::ensure_agent_container(&fresh, &env).is_ok() {
+            Some(o) if o.sessions == 0 => match services::ensure_agent_container(&fresh, &env) {
+                Ok(()) => {
                     dlog!("environment {env}: recreated after its sessions ended");
                     APPLY_PENDING.lock().unwrap_or_else(|e| e.into_inner()).remove(&env);
                 }
-            }
+                Err(e) => dlog!("environment {env}: not recreated, will retry: {}", safe(e)),
+            },
             Some(_) => {}
         }
     }
@@ -1566,6 +1597,32 @@ fn permanent_inner(env: Option<&str>, host: u16) -> u16 {
     if env.is_some() { host } else { DB_PORT }
 }
 
+/// 永久轉送最近一次開始不了的原因：(Environment；`None` 為 db, 主機 port) → 原因
+static FORWARD_ERRORS: Mutex<std::collections::BTreeMap<(Option<String>, u16), String>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+fn forward_errors() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<(Option<String>, u16), String>> {
+    FORWARD_ERRORS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn forward_error(env: Option<&str>, port: u16) -> Option<String> {
+    forward_errors().get(&(env.map(str::to_string), port)).cloned()
+}
+
+/// 記下永久轉送開始不了的原因；和上次不同時才寫 log (每 30 秒重試一次)。回傳是否寫了 log
+fn note_forward_error(env: Option<&str>, port: u16, why: &str) -> bool {
+    let why = crate::sanitize::terminal_safe(why);
+    let old = forward_errors().insert((env.map(str::to_string), port), why.clone());
+    let new = old.as_deref() != Some(why.as_str());
+    if new {
+        dlog!(
+            "forward: permanent 127.0.0.1:{port} → {} not started: {why}",
+            env.unwrap_or("db")
+        );
+    }
+    new
+}
+
 fn serves(db: bool, environment: &str, port: u16, env: Option<&str>, p: u16) -> bool {
     port == p
         && match env {
@@ -1586,6 +1643,7 @@ pub(super) fn forward_list(ctx: &Context) -> OpResult {
             permanent: f.permanent,
             active: true,
             db: f.db,
+            error: None,
         })
         .collect();
     // 永久轉送以 (Environment、port) 比對：port 被別的轉送占用時仍列出 (等待中)，不藏起來
@@ -1606,6 +1664,7 @@ pub(super) fn forward_list(ctx: &Context) -> OpResult {
                 permanent: true,
                 active: false,
                 db: true,
+                error: forward_error(None, p),
             });
         }
         for (env, e) in &cfg.environments {
@@ -1619,6 +1678,7 @@ pub(super) fn forward_list(ctx: &Context) -> OpResult {
                         permanent: true,
                         active: false,
                         db: false,
+                        error: forward_error(Some(env), *p),
                     });
                 }
             }
@@ -1648,7 +1708,7 @@ pub(super) fn forward_ports(ctx: &Context) -> OpResult {
 fn environment_ports(engine: &crate::engine::Engine, env: &str) -> Vec<ListeningPort> {
     let container = agents::container(env);
     let mut cmd = engine.cli();
-    cmd.args(["exec", &container, "/bin/cat", "/proc/net/tcp", "/proc/net/tcp6"]);
+    cmd.args(["exec", &container, "/bin/sh", "-c", LISTEN_TABLES]);
     let Some(text) = process::output_bytes_within(&mut cmd, Duration::from_secs(6)) else {
         return Vec::new();
     };
@@ -1677,6 +1737,9 @@ fn environment_ports(engine: &crate::engine::Engine, env: &str) -> Vec<Listening
         })
         .collect()
 }
+
+/// 讀 LISTEN 的表 (固定的指令)：主機核心停用 IPv6 時沒有 `tcp6`，仍要讀得到 `tcp`
+const LISTEN_TABLES: &str = "/bin/cat /proc/net/tcp && { /bin/cat /proc/net/tcp6 2>/dev/null || :; }";
 
 /// 容器內列出 socket 的擁有者 (固定的指令，不含任何輸入)：`s /proc/<pid>/fd socket:[<inode>]` 與 `c <pid> <comm>`
 const SOCKET_OWNERS: &str = "find /proc -mindepth 3 -maxdepth 3 -path '/proc/[0-9]*/fd/*' -lname 'socket:*' \
@@ -1936,28 +1999,31 @@ pub fn reconcile_forwards(ctx: &Context) {
             .any(|(db, e, port, inner)| *inner == permanent_inner(env, p) && serves(*db, e, *port, env, p))
     };
     let taken = |p: u16| running.iter().any(|(_, _, port, _)| *port == p);
-    if let Some(port) = db_want
-        && !started(None, port)
-        && !taken(port)
-    {
-        match spawn_forward(ctx, Target::Db, port, i64::MAX, true) {
-            Ok(()) => dlog!("forward: 127.0.0.1:{port} → db (permanent)"),
-            Err(e) => dlog!(
-                "forward: permanent 127.0.0.1:{port} → db not started: {}",
-                crate::sanitize::terminal_safe(&e)
-            ),
-        }
-    }
-    for (env, port) in want {
-        if started(Some(&env), port) || taken(port) {
+    let targets: Vec<(Option<String>, u16)> = db_want
+        .map(|p| (None, p))
+        .into_iter()
+        .chain(want.into_iter().map(|(e, p)| (Some(e), p)))
+        .collect();
+    // 已在轉送、已從設定移除的不留原因
+    forward_errors().retain(|(e, p), _| targets.contains(&(e.clone(), *p)) && !started(e.as_deref(), *p));
+    for (env, port) in &targets {
+        let (env, port) = (env.as_deref(), *port);
+        if started(env, port) {
             continue;
         }
-        match spawn_forward(ctx, Target::Env(&env, port), port, i64::MAX, true) {
-            Ok(()) => dlog!("forward: 127.0.0.1:{port} → {env} (permanent)"),
-            Err(e) => dlog!(
-                "forward: permanent 127.0.0.1:{port} → {env} not started: {}",
-                crate::sanitize::terminal_safe(&e)
-            ),
+        if taken(port) {
+            note_forward_error(env, port, &format!("port {port} is used by another forward"));
+            continue;
+        }
+        let target = env.map_or(Target::Db, |e| Target::Env(e, port));
+        match spawn_forward(ctx, target, port, i64::MAX, true) {
+            Ok(()) => {
+                forward_errors().remove(&(env.map(str::to_string), port));
+                dlog!("forward: 127.0.0.1:{port} → {} (permanent)", env.unwrap_or("db"));
+            }
+            Err(e) => {
+                note_forward_error(env, port, &e);
+            }
         }
     }
 }
@@ -2392,6 +2458,17 @@ mod tests {
         assert!(row("zzwait").is_some_and(|f| !f.active && f.permanent && f.container_port == 31999));
         // 對齊：zzhold 的暫時轉送不受影響，zzwait 等待 (不搶占)
         reconcile_forwards(&ctx);
+        // 清單說明等待的原因；原因沒變時不重複記 log，設定移除後不留
+        let list: Vec<ForwardView> = serde_json::from_value(forward_list(&ctx).unwrap()).unwrap();
+        let waiting = list.iter().find(|f| f.environment == "zzwait").unwrap();
+        let why = waiting.error.clone().unwrap();
+        assert!(why.contains("used by another forward"), "{why}");
+        assert!(!note_forward_error(Some("zzwait"), 31999, &why), "same reason");
+        assert!(note_forward_error(Some("zzwait"), 31999, "another reason"));
+        note_forward_error(Some("zzgone"), 31997, "x");
+        reconcile_forwards(&ctx);
+        assert_eq!(forward_error(Some("zzwait"), 31999), Some(why));
+        assert_eq!(forward_error(Some("zzgone"), 31997), None);
         let held: Vec<(String, bool)> = forwards()
             .iter()
             .filter(|f| f.port == 31999)
@@ -2399,6 +2476,49 @@ mod tests {
             .collect();
         stop.store(true, Ordering::SeqCst);
         assert_eq!(held, [("zzhold".to_string(), false)]);
+    }
+
+    /// 「套用」：一個 Environment 重建失敗時繼續其他的，分別回報；有 session 的等待，引擎查不到時仍等待 (不當成已重建)
+    #[test]
+    fn applying_continues_after_a_failure_and_keeps_waiting() {
+        let env = |e: &str, sessions| uran_web_proto::admin::OutdatedEnv {
+            environment: e.into(),
+            sessions,
+        };
+        let list = vec![env("zza", 0), env("zzb", 0), env("zzbusy", 1), env("zzc", 0)];
+        let r = apply_outdated(list, |e| match e {
+            "zzb" => Err(Error::new("no image\x1b[2J")),
+            _ => Ok(()),
+        });
+        assert_eq!(r.applied, ["zza", "zzc"]);
+        assert_eq!(r.waiting, ["zzbusy"]);
+        assert_eq!(r.failed.len(), 1);
+        assert_eq!(
+            (r.failed[0].environment.as_str(), r.failed[0].reason.as_str()),
+            ("zzb", "no image?[2J")
+        );
+        // 單元測試沒有容器引擎：查詢失敗
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let ctx = Context::for_test(home, Default::default());
+        assert!(services::outdated_environments(&ctx).is_err());
+        apply_pending(&ctx);
+        assert!(APPLY_PENDING.lock().unwrap().remove("zzbusy"), "still waiting");
+    }
+
+    /// 讀 LISTEN 的表：沒有 `tcp6` (主機核心停用 IPv6) 時仍讀得到 `tcp`
+    #[test]
+    fn listen_tables_do_not_need_ipv6() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tcp = tmp.path().join("tcp");
+        std::fs::write(&tcp, "ipv4\n").unwrap();
+        let script = LISTEN_TABLES
+            .replace("/proc/net/tcp6", "/nonexistent/tcp6")
+            .replace("/proc/net/tcp", &tcp.display().to_string());
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", &script]);
+        let out = process::output_bytes_within(&mut cmd, Duration::from_secs(10));
+        assert_eq!(out.as_deref(), Some(b"ipv4\n".as_slice()));
     }
 
     /// 永久轉送：主機的 port 只能同容器的 port；停止時對象要相符 (不能停掉別的 Environment 的轉送)；

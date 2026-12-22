@@ -110,6 +110,12 @@ describe("轉送的等待原因", () => {
     expect(forwardWait(true).label).toBe("port 被占用");
     expect(forwardWait(true).why).toContain("每 30 秒重試");
     expect(forwardWait(false).why).toContain("每 30 秒重試");
+    // core 回報的原因優先
+    const used = forwardWait(false, "127.0.0.1:5173: Address already in use (os error 48)");
+    expect(used.label).toBe("port 被占用");
+    expect(used.why).toContain("5173");
+    expect(forwardWait(true, "bad‮").label).toBe("開始失敗");
+    expect(forwardWait(true, "bad‮").why).toContain("bad�");
   });
 });
 

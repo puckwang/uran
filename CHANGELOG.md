@@ -12,6 +12,8 @@
 - WebUI 的 GitLab 卡片與詳細可用 ☆ 追蹤；Pipelines 分頁可重新整理
 - `uran task show <id>`：任務的內文、結果與最近的事件
 - `uran audit --section requests --json` 的 `requests_total`：區間內全部 API 請求的金額與 token 合計，不受 `--limit` 限制
+- `uran agent <名稱> --parallel`、`--subagent-model`、`--compact`
+- `uran forward --env <名稱>`：轉送其他 Environment 的容器
 
 ### Changed
 - 設定值不合格時的錯誤說明規則，清單類的設定指出是哪一項
@@ -37,6 +39,12 @@
 - push 只從 GitLab 下載 mirror 沒有的物件，不再每次重新下載預設分支的整個歷史；大 repo 不再因 oberon 的暫存區 (2 GB) 不足而失敗
 - push 被秘密或 LFS 檢查擋下時，標示位置在 merge commit 並說明下一步 (改用 rebase)
 - 每個 agent 最多 20 筆等待中的核准，超過時拒絕；WebUI 一定列出所有等待中的核准，放不下時縮短摘要並標示
+- `uran env claude <名稱> review` 顯示與現況的差異和有風險的變更；改到 hook、權限等時 `--apply` 要加 `--yes`
+- `uran env set` 說明何時生效；Environment 不能改名或刪除時列出要執行的指令
+- `uran claude update` 在來源沒有變更時直接結束，不再要求確認
+- WebUI 的永久轉送還沒開始時顯示原因 (例如主機 port 被其他程式占用)，`daemon.log` 不再每 30 秒重複記錄
+- `uran forward` 的容器 port 沒有程式 listen 時印出提示
+- 批次分派的任務約 30 分鐘仍開始不了而移出佇列時，WebUI 發通知並附上原因
 
 ### Fixed
 - 任務與事件累積很多後，每 30 秒的 GitLab 通知檢查、WebUI 的鈴鐺與近期事件、push 不再愈來愈慢；讀核准清單不再等其他寫入 (`database is locked`)
@@ -285,6 +293,16 @@
 - 私有 registry 把 `.tgz` 標成 `Content-Encoding: gzip` 時，套件檔不再被解壓而使 integrity 不符
 - miranda：有等待中的核准時 `uran down` 與重建不再等到強制終止；連線數與記憶體 (1 GB) 有上限，core 停住時 tool 會逾時而不是一直等
 - WebUI：寫入逾時但之後完成時，畫面在完成時立即更新，不再等到下一次定時更新；總覽讀取變慢時，核准與取消任務不再跟著變慢
+- WebUI 的權限詢問已回答或逾時後，再選「允許 1 小時」「這段對話都允許」「永久允許」不再放寬規則
+- 對話的回合因容器引擎斷線等異常結束時，先停止容器內的 claude，下一句不會與它同時改檔；引擎沒有回應時不再卡住其他對話的收尾
+- 對話排入的訊息開始不了時，原文留在對話中，不再遺失
+- `uran agent --edit-claude` 沒有套用成功時保留修改後的複本，不再刪除
+- 「讓 Agent 修改 Claude 設定」的狀態檔讀不到時不再被覆寫而遺失其他 Environment 的提案
+- 系統頁「套用」：等待中的環境不再因一次查詢失敗而被忘記；一個環境重建失敗時繼續其他的，並說明哪個失敗
+- WebUI 不能刪除 workspace 裡仍有 repo 資料夾借用的 mirror (登記已移除也算)，以前刪除後該 repo 損壞
+- 總覽的安全事件與 GitLab 操作在讀不到稽核時標示出來，不再顯示為沒有事件
+- 主機停用 IPv6 時，環境頁看得到 listen 的 port
+- `uran forward` 與 WebUI 在檔案描述符用完時不再占滿一個 CPU
 
 ## [0.5.0] - 2026-12-22
 
