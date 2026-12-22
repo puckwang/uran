@@ -102,8 +102,12 @@ pub fn run(ctx: &Context, cmd: TaskCmd) -> Result<()> {
                     crate::terms::Terms::load(&ctx.home).check_new()?;
                     let id = store.add_item_request(kind, project, iid, agent, &body)?;
                     println!(
-                        "added task {id} for {}; the core daemon checks it with GitLab and then queues it (uran task list)",
-                        agent.unwrap_or("the Auto rules")
+                        "added task {id}{}; the core daemon checks it with GitLab and then queues it (uran task list)",
+                        agent.map_or(
+                            " (not assigned: start it in the WebUI, or an agent with the task queue may take it)"
+                                .into(),
+                            |a| format!(" for {a}")
+                        )
                     );
                 }
                 (Some(_), Some(_)) => return Err(Error::new("give a title or --mr/--issue, not both")),

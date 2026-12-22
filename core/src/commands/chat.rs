@@ -64,7 +64,7 @@ pub struct Spec<'a> {
     /// 這個回合的 `URAN_SESSION` ([`agent::new_session_id`]；每回合一個新的)
     pub session: String,
     /// session 紀錄的種類：新對話為 `chat`，立即開始與 Auto 為 `auto`
-    pub kind: &'static str,
+    pub kind: agent::SessionKind,
     /// 權限詢問由 WebUI 回答 (`web` 來源的回合)
     pub web: bool,
     /// 使用者送出的文字 (記為 `user` 事件)；Auto 與立即開始為 `None`
@@ -1799,7 +1799,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             Spec {
                 chat: &c,
                 session: agent::new_session_id(),
-                kind: "chat",
+                kind: agent::SessionKind::Chat,
                 web: true,
                 user_text: Some(text),
                 prompt: text.into(),
@@ -2506,7 +2506,7 @@ exit 1"#,
             Spec {
                 chat: &c,
                 session: agent::new_session_id(),
-                kind: "auto",
+                kind: agent::SessionKind::Auto,
                 web: false,
                 user_text: None,
                 prompt: "p".into(),
@@ -2547,7 +2547,7 @@ exit 1"#,
             Spec {
                 chat: &c,
                 session: agent::new_session_id(),
-                kind: "auto",
+                kind: agent::SessionKind::Auto,
                 web: true,
                 user_text: None,
                 prompt: "p".into(),

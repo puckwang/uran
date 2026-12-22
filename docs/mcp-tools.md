@@ -36,6 +36,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 
 - `list_tasks`：自己 claim 的任務，與指定給自己或未指派的等待中任務 (要核准的標出)；未指派的只列給開了[任務佇列](tasks.md#任務佇列)的 Agent，`claim_task` 同樣只讓它們接未指派的任務
     - 不列指定給別的 agent 的
+    - 自己 claim 中、你建立的任務附上內文 (`body`)：你在 WebUI 開始的任務已由 core claim，不需再 `claim_task`
     - `new_triggers`：自己上次 `checkout` 或 `fetch_discussion` 之後併入的觸發 (再次 @bot 等) 數
 - `claim_task`：claim 任務
     - 未指派的依 `claim` 權限：允許直接 claim，詢問時核准，拒絕時錯誤；不受信任的一律核准

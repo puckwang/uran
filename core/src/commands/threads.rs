@@ -891,7 +891,7 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn) -> b
             Spec {
                 chat: &t,
                 session: agent::new_session_id(),
-                kind: "chat",
+                kind: super::agent::SessionKind::Chat,
                 web: true,
                 user_text: Some(&j.text),
                 prompt: thread_prompt(&j.from, &j.text, task.as_ref()),
@@ -979,7 +979,7 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store) {
             Spec {
                 chat: &c,
                 session: agent::new_session_id(),
-                kind: "chat",
+                kind: super::agent::SessionKind::Chat,
                 web: true,
                 user_text: None,
                 prompt: wake_prompt(&notes),

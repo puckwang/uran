@@ -482,7 +482,10 @@ pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]
     services::ensure_daemon_or_warn(ctx);
     services::warn_if_image_stale(ctx);
     let sid = new_session_id();
-    let session = Session::start(&ctx.path(home::STATE), &session_label("agent", &name, &sid, &env, None))?;
+    let session = Session::start(
+        &ctx.path(home::STATE),
+        &session_label(SessionKind::Agent, &name, &sid, &env, None),
+    )?;
     drop(lock);
     let interactive = std::io::stdin().is_terminal();
     // 使用者自己開的 session：設定的語言全部載入 (含會執行 repo 程式的 C#)
@@ -997,7 +1000,7 @@ pub(super) struct Session {
 }
 
 impl Session {
-    /// 紀錄內容為 `label`：`uran agent` 為 [`AGENT_LABEL`] 加 agent 名稱 (WebUI 的 Agent 頁用)，編輯容器為空。
+    /// 紀錄內容為 `label`：`uran agent` 為 [`session_label`] (WebUI 的 Agent 頁用)，編輯容器為空。
     pub(super) fn start(state: &Path, label: &str) -> Result<Self> {
         let dir = create_dirs_nofollow(state, Path::new("sessions"))?;
         let file = dir.join(std::process::id().to_string());
@@ -1018,12 +1021,28 @@ impl Session {
     }
 }
 
-/// `uran agent` 的 session 紀錄內容前綴 (後接 agent 名稱)
-pub const AGENT_LABEL: &str = "agent ";
-/// Auto 的 session 紀錄內容前綴 (後接 agent 名稱)
-pub const AUTO_LABEL: &str = "auto ";
-/// WebUI 的對話的 session 紀錄內容前綴 (後接 agent 名稱)：觸發者限制視為互動 session
-pub const CHAT_LABEL: &str = "chat ";
+/// session 紀錄的種類 (紀錄第一行的前綴，後接 agent 名稱)：寫 ([`session_label`]) 與讀 ([`parse_session`]) 共用
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionKind {
+    /// `uran agent` 的互動 session
+    Agent,
+    /// WebUI 的對話：觸發者限制視為互動 session
+    Chat,
+    /// 任務回合
+    Auto,
+}
+
+impl SessionKind {
+    const ALL: [Self; 3] = [Self::Agent, Self::Chat, Self::Auto];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::Chat => "chat",
+            Self::Auto => "auto",
+        }
+    }
+}
 
 /// 執行中的 Session：Agent 的一次執行 (`uran agent` 的互動 session 或 Auto 的一次任務)
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1059,8 +1078,8 @@ pub fn new_session_id() -> String {
 }
 
 /// session 紀錄的內容：`<kind> <agent>`、`session <id>`、`env <environment>`、(Auto) `task <id>`，一行一項
-pub fn session_label(kind: &str, agent: &str, id: &str, env: &str, task: Option<i64>) -> String {
-    let mut s = format!("{kind} {agent}\nsession {id}\nenv {env}\n");
+pub fn session_label(kind: SessionKind, agent: &str, id: &str, env: &str, task: Option<i64>) -> String {
+    let mut s = format!("{} {agent}\nsession {id}\nenv {env}\n", kind.as_str());
     if let Some(t) = task {
         s.push_str(&format!("task {t}\n"));
     }
@@ -1071,14 +1090,8 @@ pub fn session_label(kind: &str, agent: &str, id: &str, env: &str, task: Option<
 pub fn parse_session(pid: u32, content: &str) -> Option<LiveSession> {
     let mut lines = content.lines();
     let first = lines.next()?;
-    let (kind, agent) = if let Some(n) = first.strip_prefix(AGENT_LABEL) {
-        ("agent", n)
-    } else if let Some(n) = first.strip_prefix(CHAT_LABEL) {
-        ("chat", n)
-    } else {
-        let n = first.strip_prefix(AUTO_LABEL)?;
-        ("auto", n)
-    };
+    let (kind, agent) = first.split_once(' ')?;
+    let kind = SessionKind::ALL.into_iter().find(|k| k.as_str() == kind)?;
     let agent = parse_name(agent).ok()?.to_string();
     let (mut id, mut environment, mut task) = (String::new(), crate::agents::DEFAULT_ENV.to_string(), None);
     for l in lines {
@@ -1100,7 +1113,7 @@ pub fn parse_session(pid: u32, content: &str) -> Option<LiveSession> {
         id,
         agent,
         environment,
-        kind,
+        kind: kind.as_str(),
         task,
     })
 }
@@ -1395,12 +1408,16 @@ mod tests {
 
     #[test]
     fn session_records_round_trip_and_are_strict() {
-        let l = session_label("auto", "reviewer", "0123456789abcdef", "web", Some(12));
+        let l = session_label(SessionKind::Auto, "reviewer", "0123456789abcdef", "web", Some(12));
         let s = parse_session(7, &l).unwrap();
         assert_eq!(
             (s.agent.as_str(), s.id.as_str(), s.environment.as_str(), s.kind, s.task),
             ("reviewer", "0123456789abcdef", "web", "auto", Some(12))
         );
+        for kind in SessionKind::ALL {
+            let l = session_label(kind, "main", "0123456789abcdef", "web", None);
+            assert_eq!(parse_session(7, &l).unwrap().kind, kind.as_str());
+        }
         // 舊版的紀錄 (只有第一行)
         let old = parse_session(7, "agent main").unwrap();
         assert_eq!(
@@ -1414,6 +1431,8 @@ mod tests {
             "agent main\nsession ABC",
             "agent main\nsession 0123456789abcdef\nenv ../x",
             "user main",
+            "agentmain",
+            "Agent main",
         ] {
             assert!(parse_session(7, bad).is_none(), "{bad:?}");
         }
@@ -1752,7 +1771,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("sessions");
         std::fs::create_dir(&dir).unwrap();
-        let label = session_label("agent", "main", "0123456789abcdef", "default", None);
+        let label = session_label(SessionKind::Agent, "main", "0123456789abcdef", "default", None);
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 365 * 24 * 3600);
         // 這個測試程序與 pid 1 (非 root 時 kill -0 為 EPERM)：都比紀錄晚啟動
         for pid in [std::process::id(), 1] {

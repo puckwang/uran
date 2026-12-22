@@ -32,10 +32,10 @@ pub(super) fn prompt(agent: &str, id: i64, kind: &str, minutes: u64) -> String {
     };
     let how = if matches!(kind, "mr" | "issue") {
         "Use the uran MCP tools: checkout {\"id\": ID}, read CONTEXT.md and do what the trusted request asks, following \
-         the managed rules. Reply on GitLab with comment."
+         the managed rules. If list_tasks shows a `body` for the task, it is the user's own note: follow it too. Reply on GitLab with comment."
             .replace("ID", &id.to_string())
     } else {
-        "Read the task body (list_tasks shows it as claimed by you) and do what it asks, following the managed rules."
+        "Read the task body (list_tasks shows it in `body`) and do what it asks, following the managed rules."
             .to_string()
     };
     format!(
@@ -275,7 +275,7 @@ pub(super) fn start_turn_in(
         super::chat::Spec {
             chat: &chat,
             session: sid.to_string(),
-            kind: "task",
+            kind: super::agent::SessionKind::Auto,
             web: true,
             user_text: None,
             prompt: prompt(agent, task.id, kind, u64::from(cfg.web.chat_minutes)),

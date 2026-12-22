@@ -705,6 +705,12 @@ fn summary(t: &Task) -> Value {
     json!({"id": t.id, "kind": task_kind(t), "title": t.title, "source": t.source, "untrusted": t.untrusted, "status": t.status, "claimed_by": t.claimed_by, "created": t.created})
 }
 
+/// `list_tasks` 附上內文：這個 agent claim 中、使用者寫的任務 (WebUI「開始」的任務已由 core claim，agent 不會再呼叫
+/// `claim_task` 取得內文)。Thread 的任務不附 (只給那段 Thread，內文已在它的提示)
+fn lists_body(t: &Task, agent: &str) -> bool {
+    t.source == "user" && t.status == Status::Claimed && t.claimed_by.as_deref() == Some(agent) && !t.body.is_empty()
+}
+
 /// 任務類型：GitLab 的 `mr`、`issue`、clone 的 `repo`，其他為 `user`
 fn task_kind(t: &Task) -> &str {
     t.ext.as_ref().map_or("user", |e| e.kind.as_str())
@@ -1720,6 +1726,9 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     continue;
                 }
                 let mut v = summary(&t);
+                if lists_body(&t, agent) {
+                    v["body"] = json!(t.body);
+                }
                 if t.claimed_by.is_none() && !direct(&t) {
                     v["needs_approval"] = json!(true);
                 }
@@ -5578,8 +5587,8 @@ pub fn restart_if_changed(ctx: &Context) -> Result<()> {
     let auto = super::agent::live_auto_sessions(&ctx.path(crate::home::STATE));
     if defer_restart(&current, &recorded, auto) {
         eprintln!(
-            "[uran] warning: {reason}, but {auto} auto session(s) are running; the core daemon keeps the old version \
-             until they finish (`uran auto stop`, then `uran start`)"
+            "[uran] warning: {reason}, but {auto} task turn(s) are running; the core daemon keeps the old version \
+             until they finish (or stop them with `uran chat stop <id>`, then `uran start`)"
         );
         return Ok(());
     }

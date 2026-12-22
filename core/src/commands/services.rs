@@ -79,7 +79,7 @@ fn require_no_sessions(state: &Path, why: &str) -> Result<()> {
             "{n} agent session(s) are open; exit them first{why}"
         ))),
         (n, auto) => Err(Error::new(format!(
-            "{n} agent session(s) are open ({auto} started by auto mode: `uran auto stop`); exit them first{why}"
+            "{n} agent session(s) are open ({auto} running a task: stop them in the WebUI or with `uran chat stop <id>`); exit them first{why}"
         ))),
     }
 }

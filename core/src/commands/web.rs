@@ -4520,7 +4520,13 @@ mod tests {
         let rec = super::super::agent::Session::record(
             &state,
             std::process::id(),
-            &super::super::agent::session_label("chat", "x", "0123456789abcdef", "default", None),
+            &super::super::agent::session_label(
+                super::super::agent::SessionKind::Chat,
+                "x",
+                "0123456789abcdef",
+                "default",
+                None,
+            ),
         )
         .unwrap();
         assert_eq!(call(&c, del)["ok"], false, "a running chat turn blocks the delete");

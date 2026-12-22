@@ -225,7 +225,7 @@ fn send_auto(ctx: &Context, s: &Store, c: &Chat, text: &str) -> Result<(), Strin
         Spec {
             chat: c,
             session: agent::new_session_id(),
-            kind: "chat",
+            kind: agent::SessionKind::Chat,
             web: true,
             user_text: Some(text),
             prompt: chat_prompt(text, true),
@@ -294,7 +294,7 @@ pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStar
                 Spec {
                     chat: &c,
                     session: agent::new_session_id(),
-                    kind: "chat",
+                    kind: agent::SessionKind::Chat,
                     web: true,
                     user_text: Some(text.as_str()),
                     prompt: chat_prompt(text.as_str(), true),
@@ -626,7 +626,7 @@ fn begin_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat, text: &str, untr
         Spec {
             chat: c,
             session: agent::new_session_id(),
-            kind: "chat",
+            kind: agent::SessionKind::Chat,
             web: true,
             user_text: Some(text),
             prompt: format!("{}{updates}", chat_prompt(text, false)),
@@ -1045,7 +1045,7 @@ mod tests {
         agent::Session::record(
             &state,
             std::process::id(),
-            &agent::session_label("chat", "main", "0123456789abcdef", "default", None),
+            &agent::session_label(agent::SessionKind::Chat, "main", "0123456789abcdef", "default", None),
         )
         .unwrap();
         let s = Store::open(&c.home).unwrap();
