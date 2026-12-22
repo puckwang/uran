@@ -255,7 +255,9 @@
 - 申請套件後改了 Environment 的 `packages_mode` 時，核准不再套用到不同的範圍 (例如變成全域)
 - 任務在不同專案開了相同編號的 MR 時，`mr_update` 要求指定 `project`，不再改到先開的那個
 - 主機稽核：`push`、`create_mr`、`mr_update` 記實際操作的專案，不再記成任務的專案
+- WebUI 的 GitLab 頁與由 GitLab 加入 skill：排除專案、縮小範圍、停用 GitLab 存檔後立即生效，不必重啟
 - agent 查詢用量時，其他 agent 的請求不再跟著等待
+- `uran claude add gitlab:`：daemon 正在處理另一個取得時繼續等待，不再誤報沒有回應
 
 ## [0.5.0] - 2026-12-22
 
