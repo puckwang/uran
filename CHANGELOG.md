@@ -10,6 +10,7 @@
 ### Added
 - `uran-sinks`：Python 的 `config`、`crypto`、`xss` 類別 (例如 `verify=False`、`hashlib.md5`、`mark_safe`)
 - WebUI 的 GitLab 卡片與詳細可用 ☆ 追蹤；Pipelines 分頁可重新整理
+- `uran task show <id>`：任務的內文、結果與最近的事件
 
 ### Changed
 - WebUI 對話往上看時右下角顯示「回到最新」，有新內容或等你回答時標出；送出訊息後自動捲到最新；螢幕閱讀器會讀出新的回覆
