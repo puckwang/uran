@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { historyMoves, parseRoute, samePage } from "../src/lib/router";
-import { cancelLeave, confirmLeave, discardUnsaved, holdLeave, setUnsaved, unsavedCount } from "../src/lib/unsaved";
+import { cancelLeave, confirmLeave, discardUnsaved, holdLeave, setUnsaved, takeDiscarded, unsavedCount } from "../src/lib/unsaved";
 
 describe("未儲存的修改", () => {
   beforeEach(discardUnsaved);
@@ -27,9 +27,13 @@ describe("未儲存的修改", () => {
     cancelLeave();
     expect(moved).toBe(0);
     holdLeave("#/tasks", () => moved++);
+    expect(takeDiscarded()).toBe(false);
     confirmLeave();
     expect(moved).toBe(1);
     expect(unsavedCount()).toBe(0);
+    // 接著的換頁重新掛載頁面 (一次)
+    expect(takeDiscarded()).toBe(true);
+    expect(takeDiscarded()).toBe(false);
   });
 
   it("瀏覽紀錄移動的筆數：只有上一頁、下一頁才算；新的紀錄與不支援的瀏覽器為 0", () => {

@@ -2,12 +2,13 @@
 // 「交給其他 Agent」(失敗、取消的任務)：先重新排入，再由選的 Agent 立即開始 (只用既有的 requeue 與 chats/start)。
 // 新對話不是對話框：在對話頁的「新對話」畫面輸入第一句 (pages/Chats.tsx)。
 
-import { useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
 import type { AgentView, ChatList, ChatStarted, TaskView } from "../api/types";
+import { announce } from "../lib/announce";
 import { resumable } from "../lib/chat";
 import { query } from "../lib/format";
-import { go } from "../lib/router";
+import { go, href } from "../lib/router";
 import { clean } from "../lib/text";
 import { useApi } from "../lib/useApi";
 import { POLL } from "./OverviewContext";
@@ -20,6 +21,25 @@ export function useAgentList(): { names: string[] | null; error: string | null; 
 }
 
 export const errText = (e: unknown) => (e instanceof ApiError ? e.message : "請求失敗");
+
+/** 元件是否還在畫面上 (請求完成時判斷使用者是否已離開) */
+export function useMounted(): () => boolean {
+  const ref = useRef(false);
+  useEffect(() => {
+    ref.current = true;
+    return () => {
+      ref.current = false;
+    };
+  }, []);
+  return useCallback(() => ref.current, []);
+}
+
+/** 對話已開始：還在原處時開啟它；已離開或取消時不換頁，以通知附連結 */
+export function openStarted(id: string, here: boolean): void {
+  const to = { page: "chats", id } as const;
+  if (here) go(to);
+  else announce({ notice: "已開始對話", link: { href: href(to), label: "開啟對話" } });
+}
 
 /** 立即開始 (`queued` 的任務)：Agent (任務已指定時固定)、開一段新對話或接續它的一段 idle 對話 */
 export function StartTaskDialog({ task, onClose }: { task: TaskView | null; onClose: () => void }) {
@@ -52,6 +72,7 @@ function StartTaskForm({ task, onClose, exclude = null, requeueId = null, onRequ
   const chatId = choices.some((c) => c.id === resume) ? resume : NEW;
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const mounted = useMounted();
   /** 已重新排入 (開始失敗後再按時不再排入) */
   const queued = useRef(false);
   const submit = async (e: FormEvent) => {
@@ -68,10 +89,13 @@ function StartTaskForm({ task, onClose, exclude = null, requeueId = null, onRequ
       }
       const body = chatId === NEW ? { agent, task_id: task.id } : { agent, task_id: task.id, chat_id: chatId };
       const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body });
-      onClose();
-      go({ page: "chats", id: r.id });
+      const here = mounted();
+      if (here) onClose();
+      openStarted(r.id, here);
     } catch (x) {
-      setErr(requeued ? `已重新排入，但無法開始：${errText(x)}` : errText(x));
+      const msg = requeued ? `已重新排入，但無法開始：${errText(x)}` : errText(x);
+      if (mounted()) setErr(msg);
+      else announce({ error: msg });
       if (requeued) onRequeued?.();
     } finally {
       setBusy(false);
@@ -100,6 +124,7 @@ function StartTaskForm({ task, onClose, exclude = null, requeueId = null, onRequ
             </label>
           ))}
         </fieldset>
+        {chats.data === null && <InlineError error={chats.error} onRetry={chats.reload} />}
         {list.names === null && <InlineError error={list.error} onRetry={list.reload} />}
         {err && (
           <span className="field-e" role="alert">

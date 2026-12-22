@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import type { ClaudeUserFile } from "../api/types";
 import { CHAT_ID_RE } from "./chat";
-import { holdLeave } from "./unsaved";
+import { holdLeave, takeDiscarded } from "./unsaved";
 import { gitlabQuery, gitlabSearch, type GitLabQuery } from "./gitlab";
 
 export type SettingsSection = "general" | "modes" | "queue" | "agent" | "gitlab" | "gitlab-mr" | "gitlab-push" | "permissions" | "db" | "webui" | "network" | "packages" | "registries" | "secrets" | "claude" | "mirror" | "version";
@@ -317,8 +317,9 @@ export function historyMoves(from: number | null, to: number | null, traverse: b
   return traverse && from !== null && to !== null ? to - from : 0;
 }
 
-export function useRoute(): Route {
-  const [route, setRoute] = useState(() => parseRoute(window.location.hash));
+/** 目前的路由；`gen`：放棄未儲存的修改而換頁的次數 (當頁面的 key，放棄的草稿不留下) */
+export function useRoute(): { route: Route; gen: number } {
+  const [state, setState] = useState(() => ({ route: parseRoute(window.location.hash), gen: 0 }));
   useEffect(() => {
     /** 目前這一頁的紀錄位置；returning：留在原頁，正在移回這一筆 */
     let at = entryIndex();
@@ -353,7 +354,8 @@ export function useRoute(): Route {
         return;
       }
       at = index;
-      setRoute(next);
+      const bump = takeDiscarded() ? 1 : 0;
+      setState((s) => ({ route: next, gen: s.gen + bump }));
     };
     nav?.addEventListener("currententrychange", onEntry);
     window.addEventListener("hashchange", onChange);
@@ -362,5 +364,5 @@ export function useRoute(): Route {
       window.removeEventListener("hashchange", onChange);
     };
   }, []);
-  return route;
+  return state;
 }

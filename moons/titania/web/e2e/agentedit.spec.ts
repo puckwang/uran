@@ -180,3 +180,28 @@ test("設定 → WebUI：session 與登入紀錄讀取失敗時顯示錯誤，�
   await card.getByRole("button", { name: "重試" }).click();
   await expect(card).toContainText("這個瀏覽器");
 });
+
+test("放棄變更後，換頁還沒處理就按上一頁：草稿不留下", async ({ page }) => {
+  // 比 App 早登記：放棄後處理換頁的 hashchange 時，網址已經回到原頁 (主執行緒忙時馬上按上一頁)
+  await page.addInitScript(() => {
+    let changes = 0;
+    window.addEventListener("hashchange", (e) => {
+      if (e.newURL.endsWith("/settings/claude/memory") && ++changes === 2) history.replaceState(null, "", "#/agents/main?section=claude");
+    });
+  });
+  await login(page);
+  await page.goto("/#/tasks");
+  await page.goto("/#/agents/main?section=claude");
+  const area = page.getByRole("textbox", { name: "CLAUDE.md" });
+  await area.fill("# 還沒存");
+  await page.evaluate(() => {
+    location.hash = "/settings/claude/memory";
+  });
+  await page.getByRole("dialog").getByRole("button", { name: "放棄變更" }).click();
+  await expect(page).toHaveURL(/agents\/main\?section=claude$/);
+  await expect(area).not.toHaveValue("# 還沒存");
+  // 之後的修改仍受保護
+  await area.fill("# 又改了");
+  await page.getByRole("navigation", { name: "主要" }).getByRole("link", { name: "全部對話" }).click();
+  await expect(page.getByRole("dialog")).toContainText("放棄 1 項未儲存的變更？");
+});

@@ -435,3 +435,28 @@ test("檔案編輯區：格式整理 (Markdown、JSON)、放大成全畫面對�
   await expect(dlg).toBeHidden();
   await done();
 });
+
+test("新增 Claude 項目：取得中取消，之後才回來的預覽不套用到下一次開啟", async ({ page, request }) => {
+  await login(page);
+  await page.goto("/#/settings/claude");
+  await request.get("/__e2e/delay?method=POST&path=/api/settings/claude/add&ms=700");
+  try {
+    const add = page.locator(".ag-actions").getByRole("button", { name: "新增", exact: true });
+    const dialog = page.getByRole("dialog");
+    await add.click();
+    await dialog.getByRole("textbox", { name: "來源" }).fill("https://github.com/acme/kit/tree/main/skills/x");
+    const late = page.waitForRequest("**/api/settings/claude/add");
+    await dialog.getByRole("button", { name: "取得並預覽" }).click();
+    await late;
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await add.click();
+    // 舊的請求不擋下一次取得
+    await expect(dialog.getByRole("button", { name: "取得並預覽" })).toBeEnabled();
+    await page.waitForTimeout(1000);
+    await expect(dialog.getByRole("button", { name: "取得並預覽" })).toBeVisible();
+    await expect(dialog.getByRole("textbox", { name: "來源" })).toHaveValue("");
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+  } finally {
+    await request.get("/__e2e/delay?clear=1");
+  }
+});

@@ -5,7 +5,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef,
 import { api } from "../api/client";
 import type { AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, ThreadList } from "../api/types";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
-import { errText, useAgentList } from "../components/ChatDialogs";
+import { errText, openStarted, useAgentList, useMounted } from "../components/ChatDialogs";
 import { RenameChatDialog } from "../components/ChatMenu";
 import { Composer } from "../components/Composer";
 import { chatRing } from "../components/NavChats";
@@ -13,6 +13,7 @@ import { Icon, type IconName } from "../components/Icon";
 import { NewWindowItem } from "../components/NewWindowItem";
 import { Menu } from "../components/Menu";
 import { PlanBar } from "../components/PlanBar";
+import { announce } from "../lib/announce";
 import { planFraction, planText } from "../lib/plan";
 import { boardVisible, ChatAvatar, ThreadBoard, ThreadBoardToggle, ThreadPlanCard } from "../components/ThreadBoard";
 import { POLL } from "../components/OverviewContext";
@@ -437,6 +438,7 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
   const [text, setText] = useChatDraft(NEW);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const mounted = useMounted();
   const submit = async () => {
     const local = agent === "" ? "請選擇 Agent" : checkChatText(text);
     setErr(local);
@@ -445,9 +447,12 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
     try {
       const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, text } });
       setText("");
-      go({ page: "chats", id: r.id });
+      openStarted(r.id, mounted());
     } catch (x) {
-      setErr(errText(x));
+      if (mounted()) setErr(errText(x));
+      else announce({ error: errText(x) });
+    } finally {
+      // 成功也還原：馬上再開「新增對話」時這個元件可能沒有卸載
       setBusy(false);
     }
   };

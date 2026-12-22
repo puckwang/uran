@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { loadSession, logout, setUnauthorizedHandler } from "./api/client";
 import { clearChatCache } from "./lib/useChat";
+import { Announcer } from "./components/Announcer";
 import { OverviewProvider } from "./components/OverviewContext";
 import { LeaveGuard } from "./components/LeaveGuard";
 import { Shell } from "./components/Shell";
@@ -58,7 +59,7 @@ function PageFor({ route }: { route: Route }) {
 }
 
 export function App() {
-  const route = useRoute();
+  const { route, gen } = useRoute();
   const [auth, setAuth] = useState<Auth>({ state: "loading" });
 
   const check = useCallback(() => {
@@ -104,9 +105,10 @@ export function App() {
       return (
         <OverviewProvider>
           <Shell route={route} user={auth.user} onLogout={onLogout}>
-            <PageFor route={route} />
+            <PageFor key={gen} route={route} />
           </Shell>
           <LeaveGuard />
+          <Announcer />
           <TipLayer />
         </OverviewProvider>
       );
