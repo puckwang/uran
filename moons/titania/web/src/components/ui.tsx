@@ -894,6 +894,8 @@ export const tabId = (panel: string, key: string) => `${panel}-${key}`;
 /** 分頁列：←→、Home、End 切換，Tab 只停在目前的分頁 */
 export function TabList<K extends string>({ label, items, current, onPick, panel, className, tabClass }: { label: string; items: readonly { key: K; label: string }[]; current: K; onPick: (k: K) => void; panel: string; className: string; tabClass: (on: boolean) => string }) {
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    // Alt+←→、Cmd+←→ 是瀏覽器的上一頁、下一頁
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const i = items.findIndex((t) => t.key === current);
     const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: items.length - 1 }[e.key];
     if (to === undefined) return;

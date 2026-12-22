@@ -697,6 +697,12 @@ div.empty {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+/* 有圖示的：flex 不會為文字畫省略號，只有短的文字用 */
+.lnk:has(> svg) {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1662,6 +1668,7 @@ div.empty {
 
 /* 窄螢幕的子選單 (設定、稽核)：頂部的下拉 */
 .subnav.subnav-drop {
+  flex: none;
   display: block;
   padding: 8px 16px;
 }
@@ -1697,7 +1704,9 @@ div.empty {
   .linkbtn,
   .sel-btn,
   .fsearch,
-  .foot-size select {
+  .foot-size select,
+  .inp,
+  .field input:not([type="checkbox"], [type="radio"]) {
     min-height: 44px;
   }
 

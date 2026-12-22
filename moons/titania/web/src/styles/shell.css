@@ -452,6 +452,15 @@ a.menu-item {
   align-items: center;
   gap: 4px;
 }
+.navc-row-t > svg {
+  flex: none;
+}
+/* 省略號設在文字上 (flex 容器不會為子項畫) */
+.navc-row-t > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* 頂列右側的配額用量：5 小時與 7 天各一個圓餅圖 (各自為一顆圖示按鈕，與旁邊的圖示對齊)，中間為百分比 */
 .hdr-quota:hover {

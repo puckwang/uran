@@ -596,3 +596,25 @@ test("再開最近開過的對話：先顯示記住的內容，只讀之後的�
   await page.request.get("/__e2e/reset");
   await done();
 });
+
+for (const w of [1440, 820, 390]) {
+  test(`Environments (寬 ${w})：port 與轉送的按鈕都在卡片內`, async ({ page }) => {
+    await page.setViewportSize({ width: w, height: 900 });
+    await login(page);
+    await page.goto("/#/environments");
+    await expect(page.locator(".env-fwds .env-act .btn").first()).toBeVisible();
+    for (const g of await page.locator(".env-fwd-g > div").all()) expect(await g.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+  });
+}
+
+test("長標題以省略號截斷；任務面板的副標題一行；GitLab 分頁列有左右留白", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await login(page);
+  await page.goto("/#/tasks?id=12&status=all");
+  expect((await page.locator(".blade-sub").boundingBox())!.height).toBeLessThan(40);
+  // 省略號只畫在 block 容器 (flex 只會切斷)
+  expect(await page.locator("td.tk-title .lnk").first().evaluate((e) => getComputedStyle(e).display)).toBe("inline-block");
+  await page.goto("/#/gitlab");
+  const main = (await page.locator("#main").boundingBox())!;
+  expect((await page.locator(".gl-pager .btn").first().boundingBox())!.x - main.x).toBeGreaterThanOrEqual(12);
+});

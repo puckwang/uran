@@ -254,6 +254,8 @@ test("多個視窗：在一個視窗看過的對話，另一個視窗也不再�
   await expect(row(page, "整理 API 文件")).not.toHaveClass(/unread/);
   await row(page, "一般對話").click();
   await expect(row(page, "一般對話")).toHaveClass(/ on/);
+  // 讀到對話才記為看過
+  await expect(page.locator(".ch-title").first()).toContainText("一般對話");
   await page.goto("/#/tasks");
   await page.reload();
   await expect(row(page, "一般對話")).toBeVisible();
