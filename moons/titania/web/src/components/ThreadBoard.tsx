@@ -9,7 +9,7 @@ import { Icon } from "./Icon";
 import { NewWindowItem } from "./NewWindowItem";
 import { chatRing } from "./NavChats";
 import { api } from "../api/client";
-import { canClose } from "../lib/chat";
+import { archiveTaskFacts, canClose } from "../lib/chat";
 import { useAction } from "../lib/useApi";
 import { Menu } from "./Menu";
 import { Confirm, Dot, MessageBar, Txt, When, type Tone } from "./ui";
@@ -17,6 +17,7 @@ import { chatLabel } from "../lib/labels";
 import { cardOpen, moreText, panelStep, planFraction, planProgress, planText } from "../lib/plan";
 import { PlanSteps } from "./PlanBar";
 import { href } from "../lib/router";
+import { TICK_MS, useTick } from "../lib/stamp";
 import { clean } from "../lib/text";
 
 /** 分組：處理中 (未封存) 與已封存 (預設收合)；狀態看頭像外框 */
@@ -128,6 +129,8 @@ function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: ChatView
 
 /** main：主對話的 id (卡片在主對話的右分割開啟 Thread)；null 時開成整頁 */
 export function ThreadBoard({ threads, open, main = null, onHide, onChanged }: { threads: ChatView[]; open: string | null; main?: string | null; onHide: () => void; onChanged?: () => void }) {
+  // 資料沒有變化時相對時間也要前進
+  useTick(TICK_MS);
   const now = Date.now();
   const [showClosed, setShowClosed] = useState(false);
   const [archiving, setArchiving] = useState<ChatView | null>(null);
@@ -172,6 +175,7 @@ export function ThreadBoard({ threads, open, main = null, onHide, onChanged }: {
         confirmLabel="封存"
         facts={[
           ["之後", "只能看；取消封存後可以再送出"],
+          ...archiveTaskFacts(archiving),
           ["保留", "封存後 30 天刪除"],
         ]}
         onCancel={() => setArchiving(null)}

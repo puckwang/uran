@@ -114,3 +114,10 @@ export function groupByTask<T extends { id: number; task_id: number }>(rows: rea
 export function chatApprovals(list: readonly ApprovalView[] | null | undefined, agent: string): ApprovalView[] {
   return (list ?? []).filter((a) => a.agent === agent && a.status === "pending").sort((a, b) => a.id - b.id);
 }
+
+/** 左右並排的主對話與 Thread 是同一個 Agent 時各顯示各的：Thread 的任務的核准在 Thread，其他在主對話 (不重複顯示同一筆) */
+export function paneApprovals(rows: readonly ApprovalView[], agent: string, side: boolean, beside: { agent: string; task_id: number | null } | null, own: number | null): ApprovalView[] {
+  if (beside === null || beside.agent !== agent) return [...rows];
+  const thread = side ? own : beside.task_id;
+  return rows.filter((a) => (approvalTask(a.task_id) !== null && a.task_id === thread) === side);
+}

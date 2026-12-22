@@ -42,21 +42,40 @@ export function chatRing(state: string): AvatarRing {
   }
 }
 
-/** 篩選後分成未封存與已封存：預設不含 Thread (有主對話的)；agent 不為空時只列它的 */
-export function navChats<T extends { parent?: string | null; state: string; agent?: string }>(rows: readonly T[], threads: boolean, agent = ""): { open: T[]; archived: T[] } {
+/** 有 Thread (含下層的) 等你回答的最上層主對話 */
+export function threadsWaiting(rows: readonly { id: string; parent?: string | null; state: string }[]): ReadonlySet<string> {
+  const by = new Map(rows.map((c) => [c.id, c]));
+  const out = new Set<string>();
+  for (const c of rows) {
+    if (c.state !== "waiting") continue;
+    let top = c;
+    // 層數最多 3，另防資料互相指向
+    for (let i = 0; i < 8; i++) {
+      const p = by.get(top.parent ?? "");
+      if (!p) break;
+      top = p;
+    }
+    if (top !== c) out.add(top.id);
+  }
+  return out;
+}
+
+/** 篩選後分成未封存與已封存：預設不含 Thread (有主對話的)；agent 不為空時只列它的。`waiting`：Thread 在等你的主對話 */
+export function navChats<T extends { id?: string; parent?: string | null; state: string; agent?: string }>(rows: readonly T[], threads: boolean, agent = "", waiting: ReadonlySet<string> = new Set()): { open: T[]; archived: T[] } {
+  const first = (c: T) => c.state === "waiting" || (c.id !== undefined && waiting.has(c.id));
   const shown = rows.filter((c) => (threads || (c.parent ?? null) === null) && (agent === "" || c.agent === agent));
   // 等你處理的排在最上面 (其餘維持原本的順序)
   const open = shown.filter((c) => c.state !== "closed");
-  return { open: [...open.filter((c) => c.state === "waiting"), ...open.filter((c) => c.state !== "waiting")], archived: shown.filter((c) => c.state === "closed") };
+  return { open: [...open.filter(first), ...open.filter((c) => !first(c))], archived: shown.filter((c) => c.state === "closed") };
 }
 
 /** 篩選的 Agent：已經沒有它的對話 (刪除、改名) 時當成全部 (同全部對話頁) */
 export const navAgent = (agents: readonly string[], agent: string): string => (agents.includes(agent) ? agent : "");
 
-function Row({ c, current, unread = false, onPick, onRename, onChanged }: { c: ChatView; current: string | null; unread?: boolean; onPick: () => void; onRename: (c: ChatView) => void; onChanged: () => void }) {
+function Row({ c, current, unread = false, threadWaits = false, onPick, onRename, onChanged }: { c: ChatView; current: string | null; unread?: boolean; threadWaits?: boolean; onPick: () => void; onRename: (c: ChatView) => void; onChanged: () => void }) {
   const on = c.id === current;
   const l = chatLabel(c.state);
-  const status = [unread ? `${l.text}，未讀` : l.text, planText(c.plan)].filter(Boolean).join("，");
+  const status = [unread ? `${l.text}，未讀` : l.text, threadWaits ? "有 Thread 等你回答" : "", planText(c.plan)].filter(Boolean).join("，");
   return (
     <li className="navc-li">
       <a href={href({ page: "chats", id: c.id })} className={`navc-row${on ? " on" : ""}${unread ? " unread" : ""}`} aria-current={on ? "page" : undefined} aria-label={[clean(c.title), clean(c.agent), status].join("，")} title={`${clean(c.title)} (${status})`} onClick={onPick}>
@@ -65,7 +84,7 @@ function Row({ c, current, unread = false, onPick, onRename, onChanged }: { c: C
           {(c.parent ?? null) !== null && <Icon name="branch" size={12} />}
           <Txt value={c.title} />
         </span>
-        {c.state === "waiting" && <span className="navc-wait">等你</span>}
+        {(c.state === "waiting" || threadWaits) && <span className="navc-wait">{c.state === "waiting" ? "等你" : "Thread 等你"}</span>}
         {unread && <span className={c.state === "failed" ? "navc-dot bad" : "navc-dot done"} aria-hidden="true" />}
       </a>
       <ChatRowMenu c={c} onRename={() => onRename(c)} onChanged={onChanged} />
@@ -134,7 +153,9 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
   const all = list.data?.chats ?? [];
   const agents = [...new Set(all.map((c) => c.agent))].sort();
   const agent = navAgent(agents, picked);
-  const { open, archived } = navChats(all, threads === "shown", agent);
+  // Thread 顯示時它自己排在前面；隱藏時標在主對話那列
+  const waits = threads === "shown" ? new Set<string>() : threadsWaiting(all);
+  const { open, archived } = navChats(all, threads === "shown", agent, waits);
   const openMore = useMore(open.length);
   const archMore = useMore(arch === "open" ? archived.length : 0);
   const [renaming, setRenaming] = useState<ChatView | null>(null);
@@ -150,7 +171,7 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
       <ul className="navc-rows">
         {list.data && open.length === 0 && <li className="navc-empty">{agent ? "沒有符合的對話" : "沒有對話"}</li>}
         {open.slice(0, openMore.count).map((c) => (
-          <Row key={c.id} c={c} current={current} unread={isUnread(c, seen, current)} onPick={onPick} onRename={setRenaming} onChanged={list.reload} />
+          <Row key={c.id} c={c} current={current} unread={isUnread(c, seen, current)} threadWaits={waits.has(c.id)} onPick={onPick} onRename={setRenaming} onChanged={list.reload} />
         ))}
         {openMore.end}
       </ul>

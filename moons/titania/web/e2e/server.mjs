@@ -247,6 +247,7 @@ const state = {
   cspReports: [],
   /** 核准與拒絕的請求 (回覆的編輯內容) */
   decided: [],
+  notices: [],
   /** bot 在 MR 上的 draft note */
   drafts: initialDrafts(),
   /** 送出的 draft id (每次一組) */
@@ -964,6 +965,11 @@ async function chatsApi(path, method, url, req, res) {
   const c = chatOf(b.id);
   if (!c) return send(res, 409, { error: "no such chat" });
   if (path === "/api/chats/send") {
+    // 等你回答時送出的排入 (這裡只模擬顯示與停止時清除，回合結束後不會自動送出)
+    if (c.view.state === "waiting") {
+      c.view.queued = [...(c.view.queued ?? []), { id: (c.view.queued?.length ?? 0) + 1, text: b.text, created_ms: Date.now() }];
+      return send(res, 200, {});
+    }
     if (c.view.state !== "idle" && c.view.state !== "failed") return send(res, 409, { error: "the chat has a running turn; stop it first" });
     chatTurn(c, b.text);
     return send(res, 200, {});
@@ -971,8 +977,9 @@ async function chatsApi(path, method, url, req, res) {
   if (path === "/api/chats/stop") {
     if (c.view.state !== "running" && c.view.state !== "waiting") return send(res, 409, { error: "the chat has no running turn" });
     if (c.view.permit) chatPush(c, [{ kind: "permit", tool: c.view.permit.tool, allow: false }]);
-    chatEnd(c, "stopped by the user");
-    c.view.state = "idle";
+    // core 記的停止沒有時間；停止前排入的訊息清除
+    chatPush(c, [{ kind: "turn_end", text: "stopped by the user" }]);
+    Object.assign(c.view, { state: "idle", permit: null, queued: [] });
     return send(res, 200, {});
   }
   if (path === "/api/chats/close") {
@@ -1111,8 +1118,8 @@ async function handleApi(req, res, url) {
     t.status = "cancelled";
     return send(res, 200, {});
   }
-  // 核准頁的通知 (權限模式 notify、主對話代核准)：假伺服器沒有通知
-  if (path === "/api/notices" && method === "GET") return send(res, 200, []);
+  // 核准頁的通知 (權限模式 notify、主對話代核准)：/__e2e/notices 加入
+  if (path === "/api/notices" && method === "GET") return send(res, 200, state.notices);
   if (path === "/api/approvals" && method === "GET") {
     const pending = url.searchParams.get("status") !== "all";
     return send(res, 200, state.approvals.filter((a) => !pending || a.status === "pending"));
@@ -1137,6 +1144,8 @@ async function handleApi(req, res, url) {
       return send(res, 200, { applied: "the reply will be posted by the GitLab bot" });
     }
     a.status = m[2] === "approve" ? "approved" : "denied";
+    a.decided_by = "user";
+    for (const n of state.notices) if (n.approval_id === a.id) n.approval_status = a.status;
     if (m[2] === "approve" && a.action === "package") return send(res, 200, { applied: "added npm is-odd to the web environment" });
     return send(res, 200, {});
   }
@@ -1686,6 +1695,7 @@ async function handleApi(req, res, url) {
       ...(waiting > 0 ? [{ kind: "chat_permit", count: waiting, at_ms: Date.now() }] : []),
       ...(state.decoys.length > 0 ? [{ kind: "decoy", count: state.decoys.length, at_ms: Math.max(...state.decoys.map((d) => Date.parse(d.at))) }] : []),
       ...(state.migration ? [{ kind: "migration", count: 1 }] : []),
+      ...(state.notices.some((n) => n.kind !== "parent") ? [{ kind: "notices", count: state.notices.filter((n) => n.kind !== "parent").length, at_ms: Math.max(...state.notices.filter((n) => n.kind !== "parent").map((n) => Date.parse(n.created))) }] : []),
       ...(state.startNeeded ? [{ kind: "start_needed", count: 1 }] : []),
       { kind: "image_stale", count: 9, at_ms: now - 9 * 86_400_000 },
       { kind: "proposals", count: 1, at_ms: now - 25 * 60_000 },
@@ -1986,6 +1996,7 @@ const server = createServer(async (req, res) => {
       state.agents = initialAgents();
       state.mirrorsGone = [];
       state.chats = [];
+      state.notices = [];
       state.startNeeded = false;
       state.terms = { live: false, missing: [] };
       state.upstreams = initialUpstreams();
@@ -2084,6 +2095,29 @@ const server = createServer(async (req, res) => {
       // ?forward=1：agent 以 request_forward 要求的永久轉送
       if (url.searchParams.get("forward") === "1") state.approvals = [...state.approvals.filter((a) => a.id !== 8), { id: 8, action: "forward", agent: "main", task_id: 12, summary: "forward port 5173 of environment default (permanent)", status: "pending", created: isoNow(-1), expires: isoNow(60) }];
       return send(res, 200, {});
+    }
+    // 測試用：通知 (?parent=<核准 id>：主對話剛核准；?kind=&text=)
+    if (url.pathname === "/__e2e/notices") {
+      const parent = Number(url.searchParams.get("parent"));
+      const n = parent > 0
+        ? { kind: "parent", text: `lead approved approval ${parent} (package): npm left-pad 1.3.0 — runs in 30 s unless you cancel`, approval_id: parent, approval_status: "pending" }
+        : { kind: url.searchParams.get("kind"), text: url.searchParams.get("text") };
+      state.notices.unshift({ id: state.notices.length + 1, created: new Date().toISOString(), agent: "main", ...n });
+      return send(res, 200, {});
+    }
+    // 測試用：第 2 層 Thread (reviewer 的 Thread 4 又開了一段，等你回答並請求核准)；主對話同 Agent 的 Thread 2 有任務 #50 的待核准
+    if (url.pathname === "/__e2e/nested") {
+      const [, t1, , t3] = state.chats;
+      const id = "00000000-0000-4000-8000-000000000090";
+      state.chats.push({ view: { ...t3.view, id, title: "查 limit 的用法", agent: "auto-1", state: "waiting", parent: t3.view.id, threads: 0, report: null, task_id: 51, permit: { ...t1.view.permit, request_id: randomUUID() } }, events: [] });
+      t3.view.threads = 1;
+      chatPush(t3, [{ kind: "notice", turn: 2, text: `thread:${id}:waiting\nthread:${id}:approval` }, { kind: "text", turn: 2, text: "等它查完再補留言。" }]);
+      t1.view.task_id = 50;
+      state.approvals = [
+        { id: 50, action: "package", agent: "main", task_id: 50, summary: "npm csv-writer 1.0.0", status: "pending", created: isoNow(-1), expires: isoNow(60) },
+        { id: 51, action: "package", agent: "main", task_id: 0, summary: "npm left-pad 1.3.0", status: "pending", created: isoNow(-1), expires: isoNow(60) },
+      ];
+      return send(res, 200, { middle: t3.view.id, leaf: id, same: t1.view.id });
     }
     if (url.pathname === "/__e2e/decided") return send(res, 200, state.decided);
     // 測試用：bot 的 draft note (?add=N 在 GitLab 上新增 N 則；回傳送出過的 id)

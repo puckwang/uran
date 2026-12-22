@@ -3,7 +3,7 @@
 
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, ThreadList } from "../api/types";
+import type { AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, TaskDetail, ThreadList } from "../api/types";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, openStarted, useAgentList, useMounted } from "../components/ChatDialogs";
 import { RenameChatDialog } from "../components/ChatMenu";
@@ -27,6 +27,10 @@ import {
   runningTool,
   sameItem,
   activeAsk,
+  archiveTaskFacts,
+  confirmStop,
+  stopFacts,
+  stoppedItem,
   canClose,
   canReopen,
   spawnedThread,
@@ -69,7 +73,7 @@ import { projectsBySeq } from "../lib/gitlab";
 import { focusDone, shouldFocus } from "../lib/openFocus";
 import { APPROVAL_QUERY, go, href, SIDE_APPROVALS } from "../lib/router";
 import { Approvals } from "./Approvals";
-import { actionIcon, actionLabel, chatApprovals } from "../lib/approvals";
+import { actionIcon, actionLabel, chatApprovals, paneApprovals } from "../lib/approvals";
 import { setRootVar } from "../lib/rootVars";
 import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
@@ -308,7 +312,7 @@ function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => s
           <a key={i} className="ch-wake" href={sideOf ? sideOf(l.id) : href({ page: "chats", id: l.id })}>
             {t && <AgentAvatar name={t.agent} size="sm" />}
             <span className="ch-wake-t">{t ? <Txt value={t.title} /> : "Thread"}</span>
-            <Dot tone={l.state === "failed" ? "bad" : l.state === "waiting" ? "warn" : l.state === "review" ? "ok" : "off"}>{label}</Dot>
+            <Dot tone={l.state === "failed" ? "bad" : l.state === "waiting" || l.state === "approval" ? "warn" : l.state === "review" ? "ok" : "off"}>{label}</Dot>
           </a>
         );
       })}
@@ -336,8 +340,9 @@ const SPLIT_MIN = 2 * SIDE_WIDTH.min;
 function ChatPage({ id, side }: { id: string; side: string | null }) {
   const [current, setCurrent] = useState<ChatView | null>(null);
   usePageDetail(current ? clean(current.title) : "");
-  // 主對話：開啟的是 Thread 時為其 parent；開啟的對話開過 Thread 時為它自己
-  const boardMain = current ? (current.parent ?? ((current.threads ?? 0) > 0 ? current.id : null)) : null;
+  // 開過 Thread 的對話 (含自己也開了 Thread 的 Thread) 才有面板；沒開過的只有回上一層的連結
+  const boardMain = current && (current.threads ?? 0) > 0 ? current.id : null;
+  const parent = current?.parent ?? null;
   const [boardPref, setBoardPref] = threadBoardShown.use();
   const board = useApi<ThreadList>(boardMain === null ? null : `/api/chats/threads${query({ id: boardMain })}`, { ...POLL, keep: true, keepKey: boardMain ?? "" });
   const threads = board.data?.threads ?? [];
@@ -381,10 +386,11 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
           <ChatPane
             id={id}
             onChat={setCurrent}
+            beside={split && side !== null ? threads.find((t) => t.id === side) : undefined}
             sideOf={sideOf}
             lead={
-              boardMain !== null && boardMain !== id ? (
-                <a className="btn sm co-back" href={href({ page: "chats", id: boardMain })} title="回到主對話">
+              parent !== null ? (
+                <a className="btn sm co-back" href={href({ page: "chats", id: parent })} title="回到主對話">
                   <Icon name="prev" />
                   主對話
                 </a>
@@ -411,6 +417,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
               key={side}
               id={side}
               side
+              beside={current ?? undefined}
               lead={
                 <a className="icon-btn" href={href({ page: "chats", id })} aria-label="關閉右分割" title="關閉">
                   <Icon name="x" />
@@ -551,7 +558,8 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
 // ---------------------------------------------------------------- 一段對話
 
 /** 一段對話。lead：標題列最前面的按鈕；tail：標題列右側 (「⋯」之前) 的按鈕；sideOf：Thread 在右分割開啟的網址 (主對話才有)；side：在右分割 (沒有內容寬度) */
-function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string; lead: ReactNode; tail?: ReactNode; onChat?: (c: ChatView | null) => void; sideOf?: (thread: string) => string; side?: boolean }) {
+/** beside：並排的另一段對話 */
+function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id: string; lead: ReactNode; tail?: ReactNode; onChat?: (c: ChatView | null) => void; sideOf?: (thread: string) => string; beside?: ChatView; side?: boolean }) {
   const ev = useChatEvents(id);
   const chat = ev.chat;
   useEffect(() => onChat?.(chat ?? null), [chat, onChat]);
@@ -587,6 +595,11 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
   // 讀不到這段對話 (不存在、已刪除)：在內容區說明
   const missing = chat === null && ev.error !== null;
   const taskId = chat?.task_id ?? null;
+  // 停止的後果依任務目前的狀態 (確認時才讀)
+  const task = useApi<TaskDetail>(stopping && taskId !== null ? `/api/tasks/${taskId}/events` : null);
+  // 右分割的 Thread 自己開過 Thread：通知與連結用它的清單，不是主對話的
+  const outer = useContext(ThreadsOf);
+  const own = useApi<ThreadList>(side && (chat?.threads ?? 0) > 0 ? `/api/chats/threads${query({ id })}` : null, { ...POLL, keep: true });
   return (
     <section id={side ? "ch-side" : undefined} className={side ? "ch-main ch-side" : `ch-main cw-${width}`} aria-label={side ? "Thread" : "對話"}>
       <div className="ch-head">
@@ -604,7 +617,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
         )}
         <span className="sp" />
         {canStop(state) && (
-          <Btn className="danger sm" busy={act.busy && doing === "stop"} disabled={act.busy} onClick={() => (taskId !== null ? setStopping(true) : stop())}>
+          <Btn className="danger sm" busy={act.busy && doing === "stop"} disabled={act.busy} onClick={() => (chat && confirmStop(chat) ? setStopping(true) : stop())}>
             停止
           </Btn>
         )}
@@ -713,12 +726,16 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
           </div>
         </div>
       ) : (
-      <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onAnswer={answer} />
+      <ThreadsOf.Provider value={own.data?.threads ?? outer}>
+        <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onAnswer={answer} />
+      </ThreadsOf.Provider>
       )}
       {chat && (
         <SendBox
           key={id}
           chat={chat}
+          side={side}
+          beside={beside}
           busy={act.busy}
           reopening={doing === "reopen"}
           onReopen={reopen}
@@ -737,8 +754,9 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
         confirmLabel="封存"
         facts={[
           ["之後", "只能看；取消封存後可以再送出"],
+          ...archiveTaskFacts(chat),
           ...(chat?.threads
-            ? ([["Thread", "回合已結束的 Thread 一併封存"]] as [string, string][])
+            ? ([["Thread", "回合已結束的 Thread 一併封存，它們還沒結束的任務也一併結束"]] as [string, string][])
             : []),
           ["保留", "封存後 30 天刪除"],
         ]}
@@ -754,10 +772,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
         title="停止回合"
         confirmLabel="停止"
         danger
-        facts={[
-          ["任務", taskId !== null ? `#${taskId} 標為失敗` : "—"],
-          ["對話", "回到閒置，可以再送出"],
-        ]}
+        facts={chat ? stopFacts(chat, task.data?.task?.status ?? null) : []}
         onCancel={() => setStopping(false)}
         onConfirm={() => {
           setStopping(false);
@@ -772,10 +787,10 @@ function ChatPane({ id, lead, tail, onChat, sideOf, side = false }: { id: string
 const MAX_CHAT_APPROVALS = 3;
 
 /** 輸入框上方的待核准：這段對話的 Agent 有等你核准的操作時醒目列出，點了開啟核准 (寬螢幕在右分割，不離開對話) */
-function ChatApprovalBar({ chat }: { chat: ChatView }) {
+function ChatApprovalBar({ chat, side, beside }: { chat: ChatView; side: boolean; beside?: ChatView }) {
   const narrow = useNarrow();
   const { data } = useApi<ApprovalView[]>("/api/approvals?status=pending", { ...POLL, keep: true });
-  const list = chatApprovals(data, chat.agent);
+  const list = paneApprovals(chatApprovals(data, chat.agent), chat.agent, side, beside ?? null, chat.task_id);
   if (list.length === 0) return null;
   const to = narrow ? href({ page: "approvals", filter: { ...APPROVAL_QUERY, agent: chat.agent } }) : href({ page: "chats", id: chat.id, side: SIDE_APPROVALS });
   return (
@@ -805,7 +820,7 @@ function ChatApprovalBar({ chat }: { chat: ChatView }) {
 
 /** 下一句：回合結束時送出；回合進行中送出的排入 (回合結束後合併成下一個回合自動送出，送出前可取消)。
  *  Enter 送出、Shift+Enter 換行 */
-function SendBox({ chat, busy: acting, reopening, onSend, onUnqueue, onReopen }: { chat: ChatView; busy: boolean; reopening: boolean; onSend: (text: string) => Promise<boolean>; onUnqueue: (id: number) => void; onReopen: () => void }) {
+function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onUnqueue, onReopen }: { chat: ChatView; side: boolean; beside?: ChatView; busy: boolean; reopening: boolean; onSend: (text: string) => Promise<boolean>; onUnqueue: (id: number) => void; onReopen: () => void }) {
   const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -830,7 +845,7 @@ function SendBox({ chat, busy: acting, reopening, onSend, onUnqueue, onReopen }:
   if (canReopen(chat.state)) {
     return (
       <div className="ch-send">
-        <ChatApprovalBar chat={chat} />
+        <ChatApprovalBar chat={chat} side={side} beside={beside} />
         <div className="ch-closed">
           <span>對話已封存</span>
           <Btn
@@ -851,7 +866,7 @@ function SendBox({ chat, busy: acting, reopening, onSend, onUnqueue, onReopen }:
     canSend(chat.state) ? `回覆 ${clean(chat.agent)}` : ok ? "回合進行中：送出的訊息會在回合結束後送出" : "這個狀態不能送出";
   return (
     <div className="ch-send">
-      <ChatApprovalBar chat={chat} />
+      <ChatApprovalBar chat={chat} side={side} beside={beside} />
       {queued.length > 0 && (
         <ul className="ch-queue" aria-label="排入的訊息">
           {queued.map((q) => (
@@ -920,8 +935,8 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
   }, [gitlabUrl, items]);
   // 等回答的選擇題：回合結束、可以送出時才能點
   const question = ev.chat && canSend(ev.chat.state) ? openQuestion(items) : null;
-  // 主對話：Thread 操作的 tool 與「回合結束」折疊，留下 Thread 的通知與主對話的回覆
-  const coordinator = (ev.chat?.threads ?? 0) > 0 && ev.chat?.parent === null;
+  // 開過 Thread 的對話：Thread 操作的 tool 折疊，留下 Thread 的通知與回覆
+  const coordinator = (ev.chat?.threads ?? 0) > 0;
   const ask = activeAsk(items, ev.chat);
   const box = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -1050,7 +1065,7 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
       {ev.chat?.state === "running" && <RunningLine tool={runningTool(items)} />}
       {ev.chat && (ev.chat.state === "idle" || ev.chat.state === "review") && items.length > 0 && items[items.length - 1]!.kind !== "user" && (
         <p className="ch-run ch-ended" role="status">
-          <Icon name="check" size={14} /> 回合結束，等你的下一句 · {formatMs(ev.chat.updated_ms)}
+          {stoppedItem(items[items.length - 1]) ? "等你的下一句" : <><Icon name="check" size={14} /> 回合結束，等你的下一句</>} · {formatMs(ev.chat.updated_ms)}
         </p>
       )}
       </div>
@@ -1285,6 +1300,13 @@ const ItemView = memo(function ItemView({ it, permit, busy, sideOf, chipOnly = f
     case "permit":
       return <PermitCard it={it} permit={permit} busy={busy} onPermit={onPermit} />;
     case "end":
+      if (stoppedItem(it)) {
+        return (
+          <div className="ch-end">
+            <span>已由你停止</span>
+          </div>
+        );
+      }
       return (
         <div className={it.error ? "ch-end bad" : "ch-end"}>
           <span>
