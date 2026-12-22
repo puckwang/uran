@@ -111,6 +111,7 @@
 - WebUI Agent 頁在其他區塊儲存時，看不到區塊外的欄位錯誤 (改為切到出錯的區塊)；儲存 CLAUDE.md 後接著打字會誤報檔案被改過而無法儲存
 - WebUI 設定：取消待確認的變更會清掉同頁其他未儲存的修改；新增套件的生態系下拉選了又打開；登入紀錄與 session 讀取失敗顯示成沒有資料；學習模式的剩餘時間與狀態不更新
 - WebUI 按 Esc 一次關掉好幾層：收起 ⓘ 提示時不再關閉所在的對話框或側邊面板，關閉抽屜內的選單時抽屜留著；側邊面板內正在輸入時 Esc 不關閉面板
+- WebUI 稽核的 GitLab 操作：沒有值的欄位不再顯示 `null` (例如成功的操作寫「原因：null」)，Issue 改用 `#` 編號；清空關鍵字或事件時立即取消篩選，不必再按 Enter
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除

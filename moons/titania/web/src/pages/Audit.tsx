@@ -114,7 +114,14 @@ function useKeyword(initial: string) {
     setErr(e);
     if (!e) setQ(draft);
   };
-  return { draft, setDraft, q, err, submit };
+  // 清空 (含搜尋框的 ×) 時立即取消篩選，不必再按 Enter
+  const change = (v: string) => {
+    setDraft(v);
+    if (v !== "") return;
+    setErr(null);
+    setQ("");
+  };
+  return { draft, setDraft: change, q, err, submit };
 }
 
 /** 日期標題列 (同一天的列只顯示時間) */
@@ -256,7 +263,12 @@ function Host({ initialQ }: { initialQ: string }) {
         <SearchBox
           className="au-event"
           value={eventDraft}
-          onChange={setEventDraft}
+          onChange={(v) => {
+            setEventDraft(v);
+            if (v !== "") return;
+            setEventErr(null);
+            setEvent("");
+          }}
           placeholder="事件名稱"
           label="事件"
           submitOnBlur
@@ -347,7 +359,7 @@ function GitlabSummary({ event, summary }: { event: string; summary: string }) {
     );
   }
   const r = gitlabResultLabel(v("result"));
-  const mr = v("project") !== "" ? `${v("project")}${v("iid") !== "" ? ` !${v("iid")}` : ""}` : "";
+  const item = v("project") !== "" ? `${v("project")}${v("iid") !== "" ? ` ${v("kind") === "issue" ? "#" : "!"}${v("iid")}` : ""}` : "";
   return (
     <span className="au-gl">
       {r.tone === "bad" ? (
@@ -360,10 +372,10 @@ function GitlabSummary({ event, summary }: { event: string; summary: string }) {
       <span>
         <Txt value={v("agent")} /> · <span className="mono">{clean(v("op"))}</span>
         {v("task_id") !== "" && <> · 任務 #{clean(v("task_id"))}</>}
-        {mr !== "" && (
+        {item !== "" && (
           <>
             {" "}
-            · <span className="mono">{clean(mr)}</span>
+            · <span className="mono">{clean(item)}</span>
           </>
         )}
       </span>

@@ -252,6 +252,11 @@ describe("稽核的 GitLab 操作", () => {
     expect(f.get("iid")).toBe("4");
     expect(f.get("reason")).toBe("branch is protected x=y");
     expect(gitlabFields("count=12").get("count")).toBe("12");
+    // core 實際寫出的欄位 (依名稱排序，沒有值的為 null)
+    const g = gitlabFields("agent=main detail=null iid=3 kind=issue op=comment project=g/p reason=null result=ok session=s1 task_id=null");
+    expect(g.get("iid")).toBe("3");
+    expect(g.get("kind")).toBe("issue");
+    expect(["detail", "reason", "task_id"].some((k) => g.has(k))).toBe(false);
     expect(gitlabFields("").size).toBe(0);
     expect(gitlabEventText("gitlab_api")).toBe("GitLab API");
     expect(gitlabEventText("x‮")).toBe("x�");

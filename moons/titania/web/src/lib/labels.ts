@@ -215,11 +215,11 @@ export const isBadOutcome = (o: string) => o === "failed" || o === "blocked" || 
 
 // ---- 主機稽核的 GitLab 操作 (gitlab、gitlab_api、gitlab_api_dropped) ----
 
-const GITLAB_KEYS = ["agent", "op", "task_id", "project", "iid", "detail", "session", "result", "reason", "at", "method", "path", "status", "ms", "count", "source", "via", "actor"];
+const GITLAB_KEYS = ["agent", "op", "task_id", "project", "iid", "kind", "detail", "session", "result", "reason", "at", "method", "path", "status", "ms", "count", "source", "via", "actor"];
 
 /**
  * summary (`key=value` 以空白分隔) → 欄位；值可含空白 (到下一個已知的 `key=` 為止)。
- * 只認 GITLAB_KEYS 的鍵；同名取第一個。
+ * 只認 GITLAB_KEYS 的鍵；同名取第一個。core 對沒有值的欄位寫 `null`，當成沒有這個欄位。
  */
 export function gitlabFields(summary: string): Map<string, string> {
   const out = new Map<string, string>();
@@ -230,6 +230,7 @@ export function gitlabFields(summary: string): Map<string, string> {
     const end = i + 1 < hits.length ? hits[i + 1]!.index! : summary.length;
     if (!out.has(m[1]!)) out.set(m[1]!, summary.slice(start, end));
   });
+  for (const [k, v] of out) if (v === "null") out.delete(k);
   return out;
 }
 

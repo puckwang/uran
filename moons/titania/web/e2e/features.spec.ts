@@ -632,6 +632,10 @@ test("稽核：GitLab 操作 (agent 的 tool 結果與原因、API 呼叫的狀�
   await expect(ok).toContainText("main · comment · 任務 #12 · group/app !34");
   await expect(ok).toContainText("1 comment");
   await expect(ok.locator(".c-bad")).toHaveCount(0);
+  // 沒有值的欄位 (null) 不顯示；Issue 用 # 編號
+  await expect(ok).not.toContainText("null");
+  await expect(rows.nth(2)).toContainText("main · comment · group/app #9");
+  await expect(rows.nth(2)).not.toContainText("null");
   const err = rows.nth(1);
   await expect(err.locator(".c-bad .bad-t")).toHaveText("錯誤");
   await expect(err.locator(".au-gl-why")).toHaveText("原因：branch is protected <img src=x onerror=alert(1)> ‮gnp.exe​尾".replace(/[\u202e\u200b]/g, "�"));
@@ -645,6 +649,15 @@ test("稽核：GitLab 操作 (agent 的 tool 結果與原因、API 呼叫的狀�
   await expect(rows.nth(3).locator(".c-bad")).toHaveCount(0);
   await expect(rows.nth(4).locator(".c-bad .bad-t")).toHaveText("403");
   await expect(rows.nth(5)).toContainText("超過上限，略過 12 筆 API 紀錄");
+  // 清空關鍵字：不必按 Enter 就回到未篩選
+  const kw = page.getByRole("searchbox", { name: "關鍵字" });
+  const hit = page.waitForRequest((r) => /[?&]q=push&/.test(r.url()));
+  await kw.fill("push");
+  await kw.press("Enter");
+  await hit;
+  const cleared = page.waitForRequest((r) => /\/api\/audit\/host\?.*&q=&/.test(r.url()));
+  await kw.fill("");
+  await cleared;
   // 預設的「變更與登入」不含 GitLab 操作
   await choose(page, "類別", "變更與登入");
   await expect(page.locator("table.grid tbody")).not.toContainText("GitLab 操作");

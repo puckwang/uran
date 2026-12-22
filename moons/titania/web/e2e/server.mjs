@@ -436,9 +436,9 @@ const records = (kind) =>
 const hostAudit = (category) => [
   ...(category === "gitlab" || category === "all"
     ? [
-        { ts: iso(-0.5), event: "gitlab", origin: "daemon", summary: "agent=main op=comment task_id=12 project=group/app iid=34 detail=1 comment session=s1 result=ok" },
+        { ts: iso(-0.5), event: "gitlab", origin: "daemon", summary: "agent=main detail=1 comment iid=34 kind=mr op=comment project=group/app reason=null result=ok session=s1 task_id=12" },
         { ts: iso(-0.6), event: "gitlab", origin: "daemon", summary: `agent=auto-1 op=push task_id=16 project=group/app iid=35 session=s2 result=error reason=branch is protected ${XSS_TITLE}` },
-        { ts: iso(-0.7), event: "gitlab", origin: "daemon", summary: "agent=main op=approve task_id=12 project=group/app iid=34 session=s1 result=pending reason=needs approval" },
+        { ts: iso(-0.7), event: "gitlab", origin: "daemon", summary: "agent=main detail=null iid=9 kind=issue op=comment project=group/app reason=needs approval result=pending session=s1 task_id=null" },
         { ts: iso(-0.8), event: "gitlab_api", origin: "daemon", summary: "at=oberon method=GET path=/api/v4/projects/7/merge_requests/34 status=200 ms=84" },
         { ts: iso(-0.9), event: "gitlab_api", origin: "daemon", summary: "at=oberon method=POST path=/api/v4/projects/7/merge_requests/35/notes status=403 ms=31" },
         { ts: iso(-1), event: "gitlab_api_dropped", origin: "daemon", summary: "count=12" },
