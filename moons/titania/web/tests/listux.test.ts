@@ -61,7 +61,7 @@ describe("核准的類型", () => {
       ["review large MR", "審查大 MR", "mr"],
       ["package", "套件申請", "box"],
       ["forward", "轉送申請", "link"],
-      ["auto untrusted", "不可信任務交給 Auto", "bot"],
+      ["auto untrusted", "不受信任的任務交給 Auto", "bot"],
       ["continue agent chain", "繼續任務鏈", "branch"],
       ["comment", "GitLab 留言", "chat"],
       ["reply", "回覆審查", "edit"],

@@ -95,7 +95,7 @@ export function checkAllowDomain(domain: string): string | null {
 
 /** Claude Code 必要的網域 (不能暫停；同 core 的 REQUIRED_DOMAINS) */
 const REQUIRED_DOMAINS = ["api.anthropic.com", "platform.claude.com"];
-const PAUSE_HELP = "暫停的網域留在清單上，但 agent 不能連線 (全域白名單；Environment 自己的網域不受影響)。恢復後再次允許。";
+const PAUSE_HELP = "暫停的網域留在清單上，但 agent 不能連線 (全域白名單；環境自己的網域不受影響)。恢復後再次允許。";
 
 function Network() {
   const { data, error, loading, refreshing, reload } = useApi<NetworkEntry[]>("/api/settings/network");
@@ -206,7 +206,7 @@ function Network() {
         danger
         facts={[
           ["網域", <Txt className="mono" value={(removing ?? []).join("、")} />],
-          ["之後", "agent 不能再連到 (Environment 自己的網域不受影響)"],
+          ["之後", "agent 不能再連到 (環境自己的網域不受影響)"],
         ]}
         onCancel={() => setRemoving(null)}
         onConfirm={() => {
@@ -331,7 +331,7 @@ function Packages() {
         danger
         facts={[
           ["套件", <Txt className="mono" value={(removing ?? []).map((p) => `${p.ecosystem} ${p.name}`).join("、")} />],
-          ["之後", "agent 不能再安裝 (Environment 自己的套件不受影響)"],
+          ["之後", "agent 不能再安裝 (環境自己的套件不受影響)"],
         ]}
         onCancel={() => setRemoving(null)}
         onConfirm={() => {

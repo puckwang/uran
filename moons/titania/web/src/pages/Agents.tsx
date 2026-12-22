@@ -421,7 +421,7 @@ function AgentSettings({ detail, envs, agents, chats, section, onSaved }: { deta
       <section id="ag-sec-run" tabIndex={-1} className="dsec" aria-label="執行" hidden={show("run")}>
         <h2 className="ag-h">執行</h2>
         <div className="ag-nums3">
-          <SelectField name="environment" label="Environment" value={env} options={envOptions} onChange={setEnv} />
+          <SelectField name="environment" label="環境" value={env} options={envOptions} onChange={setEnv} />
           <SelectField
             name="model_choice"
             label="模型"
@@ -768,7 +768,7 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
                   </>
                 )}
                 <span>
-                  Environment{" "}
+                  環境{" "}
                   <a href={href({ page: "environment", name: d.environment })} className="mono">
                     {clean(d.environment)}
                   </a>

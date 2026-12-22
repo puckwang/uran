@@ -146,8 +146,8 @@ function PendingCard({ a, now, busy, paused, deciding, onDecide }: { a: Approval
       <div className="ap-meta">
         <AgentTask a={a} link /> · {r.reason}
         {r.untrusted && (
-          <span className="tag warn ap-untrusted" title="內容來自不可信的使用者，請逐字檢查">
-            ⚠ 不可信的內容
+          <span className="tag warn ap-untrusted" title="內容來自不受信任的使用者，請逐字檢查">
+            ⚠ 不受信任的內容
           </span>
         )}
       </div>
