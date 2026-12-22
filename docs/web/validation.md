@@ -20,7 +20,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 - **移除的網域**：清單上的原樣，1 到 254 個可見 ASCII 字元
     - 現在被禁止的舊項目也能移除
 - **套件**：生態系：`npm`、`nuget`、`pypi`
-    - 名稱規則同 `uran package allow`
+    - 名稱規則同 [`uran package allow`](../cli/policy.md#uran-networkuran-package)；npm 可含大寫，大小寫不同是不同的套件
 - **ID**：1 到 2^53−1
 - **設定鍵**：[級別表](README.md#設定)內的鍵，位元組完全相等
     - 大小寫、空白、多的 `.`、全形字元都拒絕

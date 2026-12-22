@@ -721,7 +721,7 @@ mod tests {
         assert!(!parse_package(Ecosystem::Nuget, "Newtonsoft.Json").unwrap());
         assert!(parse_package(Ecosystem::Pypi, "*").unwrap());
         for (eco, bad) in [
-            (Ecosystem::Npm, "React"),
+            (Ecosystem::Npm, "Re%61ct"),
             (Ecosystem::Npm, "a\nb"),
             (Ecosystem::Npm, "a\"b"),
             (Ecosystem::Nuget, "a/b"),
@@ -750,6 +750,7 @@ mod tests {
 
     /// 等使用者輸入憑證時不持有全域鎖；輸入期間設定改變 (同名的上游已加入、上游已移除) 時拒絕，不留下憑證
     #[test]
+        assert!(!parse_package(Ecosystem::Npm, "JSONStream").unwrap());
     fn credentials_are_read_without_the_lock() {
         let (_t, mut ctx) = ctx(crate::config::Config::default());
         let root = ctx.home.clone();

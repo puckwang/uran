@@ -138,8 +138,8 @@ describe("網域 (parse_web_domain)", () => {
 
 describe("套件 (parse_package)", () => {
   it("npm", () => {
-    for (const n of ["left-pad", "@types/node", "lodash.get", "@scope/*", "a~b"]) ok(checkPackage("npm", n));
-    for (const n of ["", "Left-Pad", "a b", "a+b", "a".repeat(215)]) bad(checkPackage("npm", n));
+    for (const n of ["left-pad", "@types/node", "lodash.get", "@scope/*", "a~b", "JSONStream", "@Corp/UI"]) ok(checkPackage("npm", n));
+    for (const n of ["", "a b", "a+b", "@corp%2fui", "%4aSONStream", "JSONStre\u0430m", "a".repeat(215)]) bad(checkPackage("npm", n));
   });
 
   it("nuget 與 pypi", () => {

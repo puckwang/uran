@@ -917,6 +917,7 @@ mod tests {
             Some("newtonsoft.json")
         );
         assert_eq!(sim(Ecosystem::Npm, "lodash"), None, "the real one");
+        assert_eq!(sim(Ecosystem::Npm, "Lodash").as_deref(), Some("lodash"), "case");
         assert_eq!(sim(Ecosystem::Npm, "left-pad"), None);
         assert_eq!(sim(Ecosystem::Npm, "vu"), None, "too short for distance 1");
         assert_eq!(edit_distance("abcd", "abdc", 1), 1);
@@ -986,7 +987,8 @@ mod tests {
     #[test]
     fn learned_excludes_allowlisted_and_wildcards() {
         let mut cfg = Config::default();
-        cfg.package.npm = vec!["react".into(), "@types/*".into()];
+        // npm 大小寫完全相同才算已允許：JSONStream 與 jsonstream 各自列出
+        cfg.package.npm = vec!["react".into(), "@types/*".into(), "Buffers".into(), "JSONSTREAM".into()];
         cfg.package.pypi = vec!["Django".into(), "typing_extensions".into()];
         let report = json!({"packages": {"downloaded": [
             {"ecosystem": "npm", "package": "react", "version": "18.0.0", "count": 1},
@@ -995,6 +997,9 @@ mod tests {
             {"ecosystem": "npm", "package": "loose-envify", "version": "1.3.0", "count": 1},
             {"ecosystem": "npm", "package": "evil*", "version": "1", "count": 1},
             {"ecosystem": "npm", "package": "JSONStream", "version": "1", "count": 1},
+            {"ecosystem": "npm", "package": "jsonstream", "version": "1", "count": 1},
+            {"ecosystem": "npm", "package": "JSONStre%61m", "version": "1", "count": 1},
+            {"ecosystem": "npm", "package": "Buffers", "version": "1", "count": 1},
             {"ecosystem": "pypi", "package": "django", "version": "5", "count": 1},
             {"ecosystem": "pypi", "package": "requests", "version": "2", "count": 1},
             {"ecosystem": "pypi", "package": "typing-extensions", "version": "4", "count": 1},
@@ -1009,11 +1014,13 @@ mod tests {
             found,
             vec![
                 (Ecosystem::Npm, "loose-envify".to_string()),
+                (Ecosystem::Npm, "JSONStream".to_string()),
+                (Ecosystem::Npm, "jsonstream".to_string()),
                 (Ecosystem::Pypi, "requests".to_string()),
                 (Ecosystem::Nuget, "newtonsoft.json".to_string()),
             ]
         );
-        assert_eq!(skipped, ["npm \"evil*\"", "npm \"JSONStream\"", "npm \"\""]);
+        assert_eq!(skipped, ["npm \"evil*\"", "npm \"JSONStre%61m\"", "npm \"\""]);
         assert_eq!(learned(&json!({}), &cfg), (vec![], vec![]));
     }
 

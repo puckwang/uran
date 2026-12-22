@@ -190,6 +190,7 @@
 - 只改環境的網域、閒置時間等設定時不再重建 portia 而中斷下載；一個慢的 registry 或一個環境的大量、停住的下載，不再卡住其他環境的安裝
 - portia 的稽核寫不進去時仍全部拒絕，磁碟空間恢復後自動恢復服務，不再持續回 503
 - 私有 npm registry 的 tarball 檔名帶 scope (例如 GitLab) 或標成 `Content-Encoding: gzip` 時，下載不再失敗；私有 NuGet registry 連不上時不再排隊各等一次逾時
+- npm 套件名稱可含大寫 (例如 `JSONStream`)，能加入白名單、由 agent 申請與在學習模式審查；大小寫要完全相同，不會放行 `jsonstream`
 - `uran package upstream add`、`remove` 中途失敗時，不再留下沒有人用的憑證，或漏掉稽核與 portia 的更新
 - 套件學習模式不再列出環境自己已允許的套件，避免確認後放寬到所有環境；CLI 等待確認時不再清掉 WebUI 重新開始的學習，WebUI 審查時提示紀錄截斷與略過的名稱
 - 停用誘餌期間的連線，重新啟用後不再鎖住環境

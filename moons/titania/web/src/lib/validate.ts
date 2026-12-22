@@ -119,9 +119,10 @@ export function isEcosystem(s: string): s is Ecosystem {
 
 export function checkPackage(eco: string, name: string): Check {
   if (!isEcosystem(eco)) return "生態系需為 npm、nuget 或 pypi";
-  const ok = eco === "npm" ? /^[a-z0-9@/._~*-]+$/ : /^[A-Za-z0-9._*-]+$/;
+  // npm 區分大小寫 (JSONStream 與 jsonstream 是不同套件)，原樣送出
+  const ok = eco === "npm" ? /^[A-Za-z0-9@/._~*-]+$/ : /^[A-Za-z0-9._*-]+$/;
   if (name.length < 1 || name.length > 214 || !ok.test(name)) {
-    return eco === "npm" ? "1 到 214 個字元：a-z、0-9、@ / . _ ~ * -" : "1 到 214 個字元：A-Z、a-z、0-9、. _ * -";
+    return eco === "npm" ? "1 到 214 個字元：A-Z、a-z、0-9、@ / . _ ~ * -" : "1 到 214 個字元：A-Z、a-z、0-9、. _ * -";
   }
   return null;
 }

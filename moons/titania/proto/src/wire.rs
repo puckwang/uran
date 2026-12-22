@@ -1351,7 +1351,7 @@ mod tests {
             r#"{"packages":[]}"#.into(),
             r#"{"packages":[{"ecosystem":"npm","name":"react"},{"ecosystem":"npm","name":"react"}]}"#.into(),
             r#"{"packages":[{"ecosystem":"npm","name":"a b"}]}"#.into(),
-            r#"{"packages":[{"ecosystem":"npm","name":"React"}]}"#.into(),
+            r#"{"packages":[{"ecosystem":"npm","name":"Re%61ct"}]}"#.into(),
             r#"{"packages":[{"ecosystem":"cargo","name":"serde"}]}"#.into(),
             r#"{"packages":[{"ecosystem":"npm","name":1}]}"#.into(),
             r#"{"packages":{"ecosystem":"npm","name":"react"}}"#.into(),

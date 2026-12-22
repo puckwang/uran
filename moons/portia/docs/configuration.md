@@ -230,7 +230,8 @@ npm = ["react", "@company/*"]
 |---|---|
 | 比對對象 | 正規化後的套件名稱，不看版本 |
 | 萬用字元 | 只有 `*`，代表任意長度字元 |
-| npm | 區分大小寫：`JSONStream` 與 `jsonstream` 是不同套件 |
+| npm | 大小寫要完全相同：`JSONStream` 與 `jsonstream` 是不同套件，允許其中一個不會放行另一個 |
+| | 網址中的 percent-encoding 解碼後比對：`%4aSONStream` 等同 `JSONStream` |
 | | scoped 套件寫 `@scope/name` 或 `@scope/*` |
 | NuGet | 不分大小寫，例：`Microsoft.*` |
 | PyPI | 依 PEP 503 正規化：`Django` 等同 `django`，`zope.interface` 等同 `zope-interface` |

@@ -11,6 +11,7 @@ uran network allow github.com              # agent 要用 GitHub 時 (另需 ura
 uran network pause github.com              # 暫停：留在清單上，但不允許連線
 uran network resume github.com             # 恢復 (含子網域的需 --yes)
 uran package allow npm @types/* --yes      # 含 * 需 --yes
+uran package allow npm JSONStream          # npm 名稱區分大小寫
 ```
 
 - **預設**：只有 `api.anthropic.com` 與 `platform.claude.com`
@@ -37,6 +38,10 @@ uran package allow npm @types/* --yes      # 含 * 需 --yes
 - **移除**：仍被生效中的萬用項目涵蓋時照樣移除，並列出是哪一筆仍允許它
 - **舊項目**：白名單有現在的規則不允許的項目時，`uran start` 逐項警告並提示 `uran network remove <網域>`
     - 移除前仍然生效
+
+- **套件名稱**：最長 214 字元，`*` 代表任意長度字元，不收編碼過的字元 (`%2f`)
+    - npm：英數字與 `@ / . _ ~ -`；大小寫要完全相同，允許 `JSONStream` 不會放行 `jsonstream`，反之亦然
+    - NuGet 不分大小寫，PyPI 依 PEP 503 正規化
 
 ### 學習模式
 

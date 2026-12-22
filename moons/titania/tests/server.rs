@@ -1795,7 +1795,7 @@ async fn packages_remove_is_one_batch() {
         json!({"packages": []}).to_string(),
         json!({ "packages": many }).to_string(),
         json!({"packages": [{"ecosystem": "npm", "name": "react"}, {"ecosystem": "npm", "name": "react"}]}).to_string(),
-        json!({"packages": [{"ecosystem": "npm", "name": "React"}]}).to_string(),
+        json!({"packages": [{"ecosystem": "npm", "name": "Re%61ct"}]}).to_string(),
         json!({"packages": [{"ecosystem": "npm", "name": 1}]}).to_string(),
         json!({"packages": [{"ecosystem": "npm", "name": "react", "environment": "web"}]}).to_string(),
         json!({"packages": [{"ecosystem": "npm", "name": "react"}], "all": true}).to_string(),

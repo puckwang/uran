@@ -816,7 +816,7 @@ mod tests {
         for bad in [
             r#"{"packages":[{"ecosystem":"npm","name":"*"}]}"#,
             r#"{"packages":[{"ecosystem":"npm","name":"@types/*"}]}"#,
-            r#"{"packages":[{"ecosystem":"npm","name":"React"}]}"#,
+            r#"{"packages":[{"ecosystem":"npm","name":"Re%61ct"}]}"#,
             r#"{"packages":[{"ecosystem":"maven","name":"x"}]}"#,
             r#"{"packages":[{"ecosystem":"npm","name":"a"},{"ecosystem":"npm","name":"a"}]}"#,
             r#"{"packages":[{"ecosystem":"npm","name":"a","version":"1"}]}"#,

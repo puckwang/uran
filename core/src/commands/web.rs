@@ -2742,7 +2742,7 @@ mod tests {
             r#"{"id":1,"op":"network.allow","actor":"uran","args":{"domain":".pypi.org","include_subdomains":true}}"#,
             r#"{"id":1,"op":"network.allow","actor":"uran","args":{"domain":"10.0.0.1","include_subdomains":false}}"#,
             r#"{"id":1,"op":"packages.allow","actor":"uran","args":{"ecosystem":"maven","name":"x"}}"#,
-            r#"{"id":1,"op":"packages.allow","actor":"uran","args":{"ecosystem":"npm","name":"React"}}"#,
+            r#"{"id":1,"op":"packages.allow","actor":"uran","args":{"ecosystem":"npm","name":"Re%61ct"}}"#,
         ] {
             let r = call(&c, bad);
             assert_eq!(r["ok"], false, "{bad}: {r}");
