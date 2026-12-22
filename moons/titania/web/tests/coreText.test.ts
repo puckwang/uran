@@ -1,9 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { errorText, hostEventLabel, reasonText, runResultText, toolLabel } from "../src/lib/coreText";
+import { errorText, isHostPortError, hostEventLabel, reasonText, runResultText, toolLabel } from "../src/lib/coreText";
 import { formatNumber, withDays } from "../src/lib/format";
 import { serviceRole } from "../src/lib/services";
 
 describe("core 的代碼與訊息 → 中文", () => {
+  it("titania 的固定訊息：沒有連線、逾時、太大、登入到期；轉送的主機 port", () => {
+    expect(errorText("uran core is not connected")).toContain("沒有連上 uran core");
+    expect(errorText("uran core did not answer in time")).toContain("重新整理確認後再試");
+    expect(errorText("request body is too large")).toBe("內容太大，沒有送出");
+    expect(errorText("login required")).toBe("登入已到期，剛才的操作沒有完成");
+    expect(errorText("invalid CSRF token")).toBe("登入已到期，剛才的操作沒有完成");
+    const web = "port 1781 is uran's WebUI port and cannot be forwarded";
+    expect(errorText(web)).toBe("主機的 port 1781 由 uran 的 WebUI 使用，不能轉送");
+    expect([web, "port 8080 is already forwarded", "host ports below 1024 cannot be used; give a host_port of 1024 or above"].map(isHostPortError)).toEqual([true, true, true]);
+    expect(isHostPortError("at most 8 forwards at a time")).toBe(false);
+  });
+
   it("主機稽核的事件：認得的轉中文，不認得的為 null", () => {
     expect(hostEventLabel("settings_changed")).toBe("設定變更");
     expect(hostEventLabel("claude_github_fetch")).toBe("從 GitHub 取得 Claude 設定");

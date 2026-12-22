@@ -137,6 +137,23 @@ export function useBusy() {
   return { busy, run };
 }
 
+/**
+ * 對話框在送出中關閉：結果到達時不寫回表單 (可能已清空或重新開啟)。
+ * 送出前 `const gone = mark()`，關閉時呼叫 `leave()`；之後 `gone()` 為 true。
+ */
+export function useLeft() {
+  const n = useRef(0);
+  return {
+    leave: () => {
+      n.current += 1;
+    },
+    mark: () => {
+      const at = n.current;
+      return () => n.current !== at;
+    },
+  };
+}
+
 /** 成功訊息顯示的時間 */
 export const NOTICE_MS = 4000;
 

@@ -111,9 +111,21 @@ export function runResultText(result: string): string {
 const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^at most ([0-9]+) minutes$/, (m) => `最多 ${m[1]} 分鐘`],
   [/^at most ([0-9]+) forwards at a time$/, (m) => `同時最多 ${m[1]} 個轉送`],
+  [/^port ([0-9]+) is uran's WebUI port and cannot be forwarded$/, (m) => `主機的 port ${m[1]} 由 uran 的 WebUI 使用，不能轉送`],
+  [/^port ([0-9]+) is already forwarded$/, (m) => `主機的 port ${m[1]} 已在轉送`],
+  [/^(?:host )?ports below 1024 cannot be (?:forwarded to the host|used; give a host_port of 1024 or above)$/, () => "主機的 port 要 1024 以上"],
   [/^too many requests(?:; try again in a minute)?$/, () => "請求太頻繁，請稍後再試"],
   [/^too many pending changes \(at most ([0-9]+)\); confirm or cancel some first$/, (m) => `待確認的變更太多 (最多 ${m[1]} 個)，請先確認或取消`],
   [/^too many (?:items|packages|forwards|agents)$/, () => "數量超過上限"],
+  // titania 的固定訊息 (moons/titania/src/api.rs)；連線中斷與逾時時操作可能已經送到 core
+  [/^uran core is not connected$/, () => "沒有連上 uran core：稍後重新整理，確認操作是否完成後再試"],
+  [/^uran core did not answer in time$/, () => "uran core 沒有及時回應，操作可能已完成：重新整理確認後再試"],
+  [/^unexpected reply from uran core; if uran was just updated, run uran start$/, () => "uran core 的回應不符預期；剛更新 uran 時請先執行 uran start"],
+  [/^the result is too large$/, () => "結果太大，無法顯示"],
+  [/^request body is too large$/, () => "內容太大，沒有送出"],
+  [/^request body timed out$/, () => "內容傳送逾時，請再試一次"],
+  [/^(?:not ready|unavailable)$/, () => "WebUI 還沒準備好，稍後再試"],
+  [/^(?:login required|invalid CSRF token)$/, () => "登入已到期，剛才的操作沒有完成"],
   [/^already exists$/, () => "已存在"],
   [/^must not be blank$/, () => "不可空白"],
   [/^too long$/, () => "太長"],
@@ -127,6 +139,9 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^no such (agent|chat|question|branch or tag)$/, (m) => `找不到${({ agent: " Agent", chat: "對話 (可能已刪除：封存後保留 30 天)", question: "提問", "branch or tag": "分支或 tag" } as Record<string, string>)[m[1]!]}`],
   [/^unknown (field|setting|parameter|task)$/, (m) => `不認得的${({ field: "欄位", setting: "設定", parameter: "參數", task: "任務" } as Record<string, string>)[m[1]!]}`],
 ];
+
+/** 錯誤是關於轉送的主機 port (core 沒有附欄位) */
+export const isHostPortError = (message: string): boolean => /^(?:port [0-9]+ is |(?:host )?ports below 1024 )/.test(message);
 
 /**
  * 操作失敗的訊息 → 中文。訊息可帶欄位前綴 (`<欄位>: <訊息>`，欄位為 ASCII 的名稱)，前綴保留。
