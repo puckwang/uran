@@ -142,11 +142,14 @@ while IFS= read -r -d '' f; do
 	esac | LC_ALL=C sed 's/ast-grep-ignore/ast_grep-ignore/g' >"$copy" || die "cannot read a file"
 done <"$tmp/again"
 : >"$tmp/more"
+: >"$tmp/skipped"
 if ((n)); then
-	(cd "$tmp/copy" && scan .) >"$tmp/more" 2>"$tmp/log" || {
+	(cd "$tmp/copy" && scan --inspect entity .) >"$tmp/more" 2>"$tmp/log" || {
 		cat "$tmp/log" >&2
 		die "ast-grep failed"
 	}
+	# 複本仍被略過的 (例如超過 ast-grep 的大小上限)：列出編號，不當成沒有結果
+	sed -n 's/^sg: entity|file|\(\.\/\)\{0,1\}\([0-9]*\)\..*: skipped=.*/\2/p' "$tmp/log" >"$tmp/skipped"
 fi
 touch "$tmp/names"
 
@@ -154,6 +157,7 @@ jq -rn \
 		--slurpfile changed "$changed" \
 		--rawfile names "$tmp/names" \
 		--slurpfile more "$tmp/more" \
+		--slurpfile skipped "$tmp/skipped" \
 		--argjson diff "$diff" \
 		--argjson max "$MAX_HITS" \
 		--argjson snip "$MAX_SNIPPET" \
@@ -175,5 +179,7 @@ jq -rn \
 		| . as $hits
 		| "uran-sinks: " + ([$cats[] as $c | "\($c) \([$hits[] | select(.cat == $c)] | length)"] | join(", ")),
 		  ($hits[:$max][] | "[\(.cat)] \(.file | clean):\(.start)  \(.code | clean | .[:$snip])"),
-		  (if ($hits | length) > $max then "uran-sinks: \(($hits | length) - $max) more not shown" else empty end)
+		  (if ($hits | length) > $max then "uran-sinks: \(($hits | length) - $max) more not shown" else empty end),
+		  ([$skipped[] | $names[. - 1] | ltrimstr("./") | select($diff == 0 or $changed[0][.])] | unique
+			| .[:$max][] | "uran-sinks: not scanned (skipped by ast-grep, e.g. too large): \(. | clean)")
 		' "${cats[@]}" <"$tmp/hits"

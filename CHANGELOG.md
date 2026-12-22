@@ -8,6 +8,7 @@
 ## [Unreleased]
 
 ### Added
+- `uran-sinks`：Python 的 `config`、`crypto`、`xss` 類別 (例如 `verify=False`、`hashlib.md5`、`mark_safe`)
 - WebUI 的 GitLab 卡片與詳細可用 ☆ 追蹤；Pipelines 分頁可重新整理
 
 ### Changed
@@ -29,6 +30,7 @@
 - WebUI GitLab 頁：由 WebUI 或 `uran task add --mr`、`--issue` 指派的任務也顯示在清單、追蹤與 uran 分頁，進行中時不能重複勾選；任務很多時清單載入較快
 - `uran-sinks`：MR 內的 `.gitattributes`、`.ignore`、`ast-grep-ignore` 註解、不是 UTF-8 的檔案不再讓結果漏列；`--diff` 改和分歧點比，不再列出基準分支上別人的變更；路徑含 `..` 時不再一律回報 0
 - `uran-sinks --diff`：新增的 `++ i;` 不再讓同檔後面的變更漏列；檔名含空白的已追蹤檔案、變更檔案很多時不再失敗
+- `uran-sinks`：C# 的泛型呼叫 (`SqlQueryRaw<T>`) 與 `HttpClient c = new()`、Python 的 import 別名與 `execute(text(f"…"))` 不再漏列；C# 的 `@"…"` 不再當成非固定字串；太大而沒掃描的檔案會列出
 - 多個 Environment 同時啟動，或 agent home 留有殘留的 `.gitconfig.lock` 時，容器不再啟動失敗
 - `uran-bg stop`：啟動的程式先結束、子程序還在時照樣結束整個 process group，不再留下佔用 port 又停不掉的程式
 - `uran claude add`、`uran agent --edit-claude`：skill、command 內文會執行的 `` !`指令` ``，與 `settings.json` 的 `autoMode`、`subagentStatusLine`、`gcpAuthRefresh` 列為會執行程式或放寬權限的變更
