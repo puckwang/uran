@@ -222,7 +222,8 @@
     - `checkout`、`clone` 時更新，上游刪除的分支跟著刪除
     - 沒有 repo 使用的 mirror 可在 WebUI 的「設定 → 維護」刪除 (取消登記的 repo 資料夾若還在，要一併刪除：它以 alternates 讀 mirror 的物件，mirror 刪了會壞)：有登記的 repo 使用、10 分鐘內 fetch 過或不是 oberon 建立的不刪；刪除時持有 mirror 的鎖並重新檢查
     - 自動刪除：daemon 啟動 10 分鐘後與之後每小時，刪除沒有登記的 repo 使用、最後一次 fetch 超過 `gitlab.mirror_retention_days` 天的 mirror (規則同手動刪除；讀不到 fetch 時間的不刪；workspace 裡仍有資料夾以 alternates 借用的不刪 (登記已移除的也算，含 submodule；不跟隨 symlink，略過 `node_modules` 與有 `CACHEDIR.TAG` 的目錄)，有讀不到的目錄、超過 50 萬個目錄項目或 16 層時整次不刪；稽核 `mirror` 記 `via: daemon`，寫不進去就不刪)
-- **submodule**：`clone` 與 `checkout` 新建 repo 時一併取得 `.gitmodules` 列出的 submodule
+- **submodule**：`clone` 與 `checkout` 時一併取得 `.gitmodules` 列出的 submodule
+    - repo 已存在時只補仍是空目錄的 (上次中斷或失敗)，已有內容的不動
     - 只取同一個 GitLab、在範圍內的專案 (相對路徑、`https://`、`git@`、`ssh://git@` 且 host 相同)，以各自的 mirror 取得，固定在父 repo 記錄的 commit
     - 範圍外、其他 host、`file:`、`ext::`、帶帳號密碼、`-` 開頭、含 `%`、`?`、`#`、`\` 的網址略過，結果的 `skipped_submodules` 列出路徑與原因
     - 路徑要在 repo 內 (不可穿越、不可是 `.git`)；最多 2 層、共 20 個

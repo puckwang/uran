@@ -4688,6 +4688,55 @@ async fn submodules_in_scope_are_delivered_and_others_skipped() {
             .next()
             .is_none()
     );
+
+    // 交付 submodule 途中被停止：上層已存在、submodule 是空目錄，另有複製到一半的暫存目錄。再次 clone 時補上並清掉
+    let clone = async |repo: &str, project| {
+        let t = CloneRequest {
+            agent: "main",
+            project,
+            repo,
+        };
+        clone_project(&gl, &c, &d.env(), &t).await.unwrap()
+    };
+    let interrupt = || {
+        std::fs::remove_dir_all(&sub_dir).unwrap();
+        std::fs::create_dir(&sub_dir).unwrap();
+    };
+    interrupt();
+    // sha256("lib") 的前 32 字
+    let partial =
+        d.ws.join("main/app/libs/.uran-partial-76b5a357391276b282a516f54f48ef3c");
+    std::fs::create_dir(&partial).unwrap();
+    // agent 換成 symlink 的 submodule 位置不跟隨；自己放了檔案的不動；拿掉的不重建
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let libs = d.ws.join("main/app/libs");
+    std::fs::remove_dir(libs.join("evil")).unwrap();
+    std::os::unix::fs::symlink(&outside, libs.join("evil")).unwrap();
+    std::fs::write(libs.join("secret/mine"), "x").unwrap();
+    std::fs::remove_dir(libs.join("opt")).unwrap();
+    let again = clone("app", 7).await;
+    assert!(!again.created);
+    assert_eq!(again.submodules, cl.submodules);
+    assert_eq!(sh(&sub_dir, &["rev-parse", "HEAD"]), lib_sha);
+    assert!(!partial.exists(), "the half-copied directory is removed");
+    assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+    assert_eq!(std::fs::read_dir(libs.join("secret")).unwrap().count(), 1);
+    assert!(!libs.join("opt").exists());
+    // 已交付的不動 (agent 的修改留著)，仍列出 (core 登記用)
+    std::fs::write(sub_dir.join("lib.rs"), "edited").unwrap();
+    assert_eq!(clone("app", 7).await.submodules, cl.submodules);
+    assert_eq!(std::fs::read_to_string(sub_dir.join("lib.rs")).unwrap(), "edited");
+    // 也可以直接 clone 到那個空目錄
+    interrupt();
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/8/repository/branches/main"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"name": "main",
+            "commit": {"id": sh(&lib, &["rev-parse", "HEAD"])}})))
+        .mount(&s)
+        .await;
+    let direct = clone("app/libs/lib", 8).await;
+    assert!(direct.created && sub_dir.join("later.rs").exists());
 }
 
 /// submodule 超過上限：上層的 repo 照常交付，多的只列為略過 (不讓 clone 失敗)

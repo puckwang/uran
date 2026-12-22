@@ -291,7 +291,7 @@ github.com ◀─ egress-github (只放行 github.com) ◀─ oberon-github ─�
 - **分支名稱**：只處理 ASCII 英數與 `-_./` 的名稱 (`valid_branch`)：預設分支、MR 的目標分支、要 push 的分支是其他名稱 (例如含 `+`、`#`、`@` 或中文) 時拒絕，錯誤附上名稱
 - **檔名**：checkout 的檔名必須是 UTF-8，錯誤附上跳脫後的路徑
 - **不分大小寫的主機檔案系統** (macOS 預設)：只差大小寫的分支或檔案不能 checkout、clone，錯誤列出名稱
-- **submodule**：只取分支可達的 commit，只有 tag 可達的略過 (留下空目錄，git 不視為刪除)
+- **submodule**：只取分支可達的 commit，只有 tag 可達的略過 (留下空目錄，git 不視為刪除)；repo 已存在時補的是 GitLab 目前 HEAD 記錄的 commit，工作目錄在別的 commit 時 `git status` 可能顯示 submodule 已變更
 - **checkout 的時間**：fetch 與 checkout 工作目錄合計約 540 秒 (工作目錄至少 60 秒)
 - **merge commit 的掃描**：差異以第一個 parent 為準，把預設分支併入舊的分支時，併入的內容也算這次的變更：其中有 key 形狀或 LFS 原始檔時擋下，改用 rebase
 - **push 時 agent repo 的路徑競態**：fetch 前後都檢查，但 agent 可在 fetch 期間換掉再換回

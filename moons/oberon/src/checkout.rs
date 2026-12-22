@@ -258,7 +258,7 @@ pub struct Checkout {
     /// repo 是這次建立的 (`false`：已存在的同一個專案的 repo，沒有改動)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created: Option<bool>,
-    /// 一併交付的 submodule 與略過的 (新建的 repo 才有)
+    /// 一併交付的 submodule 與略過的
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub submodules: Vec<crate::submodule::Sub>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -364,6 +364,15 @@ pub fn repo_target(root: &Path, agent: &str, rel: &str) -> Result<RepoTarget, St
     })
 }
 
+impl RepoTarget {
+    /// 存在且是空目錄
+    pub fn is_empty(&self) -> Result<bool, String> {
+        let dir = self.parent.sub(&self.name)?.ok_or("path changed meanwhile")?;
+        let mut entries = std::fs::read_dir(dir.path()).map_err(|e| e.to_string())?;
+        Ok(entries.next().is_none())
+    }
+}
+
 /// 複製中的暫存名稱 (與 `name` 同一層；同一個 `name` 固定，下次交付時清掉中斷留下的)
 fn partial_name(name: &str) -> String {
     format!(".uran-partial-{}", &crate::push::sha_hex(name.as_bytes())[..32])
@@ -443,7 +452,7 @@ fn twin<'a>(names: &'a [String], name: &str) -> Option<&'a str> {
     names.iter().find(|n| n.to_lowercase() == fold).map(String::as_str)
 }
 
-fn display(root: &Path, p: &Path) -> String {
+pub(crate) fn display(root: &Path, p: &Path) -> String {
     format!("/workspace/{}", p.strip_prefix(root).unwrap_or(p).display())
 }
 
@@ -987,10 +996,8 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         (None, Some(_)) => return Err("an issue checkout has no repository".into()),
     };
     let mut subs = crate::submodule::Subs::default();
-    if let (Some(d), Some(rel)) = (&delivered, req.repo)
-        && d.created
-    {
-        crate::submodule::deliver_or_skip(gl, cfg, env, &project, req.agent, rel, &d.head, &mut subs).await;
+    if let (Some(d), Some(rel)) = (&delivered, req.repo) {
+        crate::submodule::deliver_or_skip(gl, cfg, env, &project, req.agent, rel, d, &mut subs).await;
     }
     let dest = context_dir(env.root, req.agent, &project.path_with_namespace, req.kind, req.iid)?;
     let (head, stat) = delivered
@@ -1028,7 +1035,7 @@ pub(crate) struct Target {
     pub(crate) expected: String,
     pub(crate) branch: String,
     pub(crate) diff_stat: bool,
-    /// 目的地是 checkout 留下的空目錄 (submodule)：視為不存在，交付完成才取代
+    /// 目的地是空目錄 (例如 checkout 留下的 submodule 位置)：視為不存在，交付完成才取代，失敗時原樣留著
     pub(crate) placeholder: bool,
     /// MR 的 checkout：開啟中的 MR (完整清單時)；mirror 中其他 MR 的 head ref 刪除
     pub(crate) open_mrs: Option<Vec<u64>>,
@@ -1504,20 +1511,20 @@ pub async fn clone_project(gl: &GitLab, cfg: &Init, env: &Env<'_>, t: &CloneRequ
     if !git::valid_sha(&sha) {
         return Err("default branch has no valid sha".into());
     }
+    // 可以 clone 到空目錄 (例如沒有取得的 submodule 的位置)
+    let at = repo_target(env.root, t.agent, t.repo)?;
     let target = Target {
+        placeholder: at.exists && at.is_empty()?,
         refspecs: vec![HEADS.to_string()],
         tip: format!("refs/heads/{branch}"),
         expected: sha,
         branch: branch.clone(),
         diff_stat: false,
-        placeholder: false,
         open_mrs: None,
     };
     let d = deliver(cfg, env, &project, t.agent, t.repo, &target).await?;
     let mut subs = crate::submodule::Subs::default();
-    if d.created {
-        crate::submodule::deliver_or_skip(gl, cfg, env, &project, t.agent, t.repo, &d.head, &mut subs).await;
-    }
+    crate::submodule::deliver_or_skip(gl, cfg, env, &project, t.agent, t.repo, &d, &mut subs).await;
     Ok(Cloned {
         project_id: t.project,
         project: clean(&project.path_with_namespace, 255, true),
