@@ -143,6 +143,30 @@ test("手機：核准的按鈕一列平分且至少 44px 高", async ({ page, re
   await done();
 });
 
+test("手機：小型按鈕與圖示按鈕至少 44px (總覽卡片的核准與拒絕、白名單的暫停、側邊面板的關閉)", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  const tall = async (name: string | RegExp, scope = page.locator("main")) => {
+    const b = scope.getByRole("button", { name }).first();
+    await b.scrollIntoViewIfNeeded();
+    expect((await b.boundingBox())!.height, String(name)).toBeGreaterThanOrEqual(44);
+  };
+  await tall("拒絕");
+  await tall("核准");
+  await page.goto("/#/settings/network");
+  await tall("暫停");
+  // 列高跟著按鈕，相鄰兩列的按鈕不重疊
+  const pause = page.locator("main").getByRole("button", { name: "暫停" });
+  const [a, b] = [(await pause.nth(0).boundingBox())!, (await pause.nth(1).boundingBox())!];
+  expect(b.y).toBeGreaterThanOrEqual(a.y + a.height);
+  await page.goto("/#/tasks?id=12");
+  await expect(page.locator(".blade-h h2")).toContainText("修正登入流程");
+  await settle(page);
+  await tall("關閉", page.getByRole("complementary", { name: "詳細" }));
+  await noHScroll(page, "tasks");
+  await done();
+});
+
 test("手機：全部對話與單一對話分開；對話在導覽的抽屜；權限詢問的按鈕平分一列", async ({ page }) => {
   const done = await guard(page);
   await login(page);

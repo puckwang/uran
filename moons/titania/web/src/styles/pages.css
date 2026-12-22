@@ -3504,10 +3504,12 @@ button.bd-tk-a {
 
 .sev.bad {
   background: var(--bad);
+  color: var(--bad-fg);
 }
 
 .sev.warn {
   background: var(--ask);
+  color: #1b1b1b;
 }
 
 /* 系統：Environment 依序用一個色系，其中各 Agent 用同色系的不同深淺，容器本身用最淺的 (超過 4 個 Environment 時重複使用) */
@@ -4962,7 +4964,7 @@ button.ov-quota:hover {
   border: 0;
   border-radius: 50%;
   background: var(--pri);
-  color: #fff;
+  color: var(--pri-fg);
   cursor: pointer;
 }
 .cmp-send:disabled {
@@ -5697,7 +5699,7 @@ button.ov-quota:hover {
   border: 2px solid var(--surface);
   border-radius: 9px;
   background: var(--pri);
-  color: #fff;
+  color: var(--pri-fg);
   font-size: 11px;
   font-weight: 700;
   line-height: 14px;
@@ -6323,11 +6325,8 @@ button.co-tc-n:hover {
 }
 
 /* 網路白名單的狀態欄：狀態文字與暫停／恢復按鈕 */
-.net-state {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
+.net-state .btn {
+  margin-left: 8px;
 }
 /* 用量分析 (#/usage) */
 .us-page { display: grid; gap: 14px; }
@@ -6724,4 +6723,22 @@ a.mode-chip:hover {
 }
 .ch-appr-more {
   color: var(--dim);
+}
+
+/* 窄螢幕：小型按鈕的點擊區同樣至少 44px (components.md)；放在最後，蓋過各處固定的高度 */
+@media (max-width: 720px) {
+  .btn.sm,
+  .secnav-b {
+    min-height: 44px;
+  }
+
+  .icon-btn:not(.copy-btn),
+  .w-tb {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .nav .navc-li > a.navc-row {
+    padding-right: 54px;
+  }
 }

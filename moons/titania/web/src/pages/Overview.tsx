@@ -497,7 +497,7 @@ export function Overview({ task = null }: { task?: number | null }) {
         {board.counts && board.agentNames.length === 0 && (
           <section className="ov-start" aria-label="開始使用">
             <h2>開始使用</h2>
-            <a className="btn primary" href={href({ page: "agents" })}>
+            <a className="btn pri" href={href({ page: "agents" })}>
               <Icon name="bot" size={14} /> 新增 Agent
             </a>
             <a className="btn" href={href({ page: "settings", section: "gitlab" })}>
