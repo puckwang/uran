@@ -50,7 +50,24 @@ GLOBAL_OPTS = {
     "claude": ("--model", "--settings", "--setting-sources", "--add-dir", "--plugin-dir", "--mcp-config", "--agent")
     + ("--permission-mode", "--system-prompt", "--append-system-prompt", "--output-format", "--input-format"),
     "tmux": ("-c", "-f", "-L", "-S", "-T"),
+    "uv": ("-p", "--python", "--directory", "--project", "--config-file", "--color", "--cache-dir", "--index-url", "-i")
+    + ("--index", "--default-index", "--extra-index-url", "--allow-insecure-host"),
 }
+PYTHON = re.compile(r"python(\d+(\.\d+)*)?")
+PIP = re.compile(r"pip(\d+(\.\d+)*)?")
+SPARSE = re.compile(r"parse-?checkout", re.I)
+# 有規則的選項：(規則的短選項, 其他另吃一個參數的短選項, 規則的長選項)
+UPLOAD = ("dFT", "AbcCDeEhHKmoPQrtuUwxXyYz", ("data", "form", "upload-file", "json"))
+PIP_INDEX = ("i", "rcetfCdwb", ("index-url", "extra-index-url", "pypi-url"))
+UV_INDEX = ("i", "prcefoCPwb", ("index", "index-url", "extra-index-url", "default-index"))
+# `uv run`、`uvx` 的指令之前另吃一個參數的選項
+UV_RUN = ("ipcefoCPwb", UV_INDEX[2] + ("with", "with-editable", "with-requirements", "from", "python", "extra", "no-extra")
+    + ("group", "no-group", "only-group", "package", "env-file", "constraints", "build-constraints", "overrides")
+    + ("directory", "project", "config-file", "color", "cache-dir", "allow-insecure-host", "find-links", "link-mode")
+    + ("index-strategy", "keyring-provider", "resolution", "prerelease", "fork-strategy", "exclude-newer")
+    + ("exclude-newer-package", "config-setting", "config-settings", "config-settings-package", "no-build-package")
+    + ("no-build-isolation-package", "no-binary-package", "no-sources-package", "refresh-package", "reinstall-package")
+    + ("upgrade-package", "python-platform", "torch-backend", "excludes", "max-recursion-depth", "preview-features"))
 # 執行參數內的指令的 git 子指令
 GIT_EXEC = {"submodule", "bisect", "rebase", "filter-branch", "difftool"}
 # 值是指令的 git 設定 (`git -c 名稱=指令`)
@@ -652,6 +669,9 @@ class Parser:
             if target.dynamic or target.procsub or "\n" in target:
                 raise Unclear("a heredoc delimiter is not literal")
             self.pending.append((str(target), target.quoted, op == "<<-"))
+        elif op != "<<<":
+            # 目標去掉引號後也比對規則 (`> .git/'config'`)
+            self.emit([f"{op} {target}"], [])
 
     def reserved(self, w, cur):
         """處理指令開頭的保留字 (之後仍是指令開頭)；不是時回傳 False"""
@@ -793,9 +813,9 @@ class Simple:
         return self.coproc and len(self.words) < 2 and not self.assigns and not self.redirected
 
 
-def options(words, short="", long=(), permute=False, stop=(), attached=""):
+def options(words, short="", long=(), permute=False, stop=(), attached="", abbrev=True):
     """getopt：回傳 ([(選項, 值)], 其餘的字詞)。short、long 的選項另吃一個參數 (可合併 `-qc x`、`-cx`、`--command=x`，
-    長選項可縮寫)；attached：值只能緊接在後的短選項 (`-i{}`)；permute：非選項之後的選項也算；
+    長選項可縮寫，abbrev=False 時不可)；attached：值只能緊接在後的短選項 (`-i{}`)；permute：非選項之後的選項也算；
     stop：遇到這個選項就停，之後都是其餘的字詞"""
     opts, rest, i = [], [], 0
     while i < len(words) and not (opts and opts[-1][0] in stop):
@@ -810,7 +830,8 @@ def options(words, short="", long=(), permute=False, stop=(), attached=""):
             continue
         if w.startswith("--"):
             name, eq, value = w[2:].partition("=")
-            name = next((n for n in long if n == name), None) or next((n for n in long if n.startswith(name)), name)
+            if abbrev and name not in long:
+                name = next((n for n in long if n.startswith(name)), name)
             if not eq and name in long:
                 value = words[i] if i < len(words) else ""
                 i += 1
@@ -842,6 +863,21 @@ def leading(argv):
     while i < len(argv) and argv[i].startswith(("-", "+") if argv[0] == "cargo" else "-"):
         i += 2 if argv[i] in valued else 1
     return i
+
+
+def ruled_options(words, spec, abbrev=True):
+    """有規則的選項的其他寫法換成規則的寫法：合併的短選項 (`-sd`、`-iURL`)、長選項的縮寫 (`--upload-f`)。
+    每個字詞都看，不分它是不是其他選項的值 (分錯會漏掉)"""
+    short, valued, long = spec
+    out = []
+    for w in words:
+        if w.startswith("--"):
+            name = w[2:].partition("=")[0]
+            out += ["--" + n for n in long if n == name or abbrev and len(name) > 1 and n.startswith(name)][:1]
+        elif w.startswith("-"):
+            c = next((c for c in w[1:] if c in short or c in valued), "")
+            out += ["-" + c] if c and c in short else []
+    return out
 
 
 def canonical(sub, args):
@@ -1001,6 +1037,9 @@ class Check:
                 again(rest[i + 1 :])
         elif base in ("npm", "pnpm", "yarn"):
             i = leading([base, *rest]) - 1
+            # `yarn npm publish`、`yarn workspace 名稱 npm publish`
+            if base == "yarn" and rest[i : i + 1] in (["npm"], ["workspace"]):
+                again(["npm", *rest[i + 1 :]] if rest[i] == "npm" else ["yarn", *rest[i + 2 :]])
             if rest[i : i + 1] and (rest[i] in ("exec", "x", "dlx") or base == "npm" and npm_command(rest[i]) == ["exec"]):
                 args = rest[i + 1 :]
                 # npm 的 `-c` 是指令字串，可在任何位置；pnpm 的 `-c` 把後面的字詞交給 shell
@@ -1014,6 +1053,18 @@ class Check:
                 again(args)
         elif base == "npx":
             self.npx(rest, script, again)
+        elif base == "corepack":
+            # `corepack npm@10 publish`
+            r = options(rest)[1]
+            if r and (tool := r[0].partition("@")[0]) in ("npm", "npx", "pnpm", "yarn"):
+                again([tool, *r[1:]])
+        elif base in ("uv", "uvx"):
+            self.uv(base, rest, assigns, again)
+        elif PYTHON.fullmatch(base):
+            opts, r = options(rest, "WXcm", ("check-hash-based-pycs",), stop=("c", "m"))
+            module = opts[-1][1].partition(".")[0] if opts and opts[-1][0] == "m" else ""
+            if module in ("pip", "twine", "uv"):
+                again([module, *r])
         elif base in ("mapfile", "readarray"):
             for o, v in options(rest, "dnOsuCc")[0]:
                 if o == "C":
@@ -1054,8 +1105,33 @@ class Check:
         if not permute:
             again(r)
 
+    def uv(self, base, rest, assigns, again):
+        """`uv run`、`uvx` (`uv tool run`) 執行的指令，與指令之前的來源選項"""
+        i = 0 if base == "uvx" else leading(["uv", *rest])
+        sub = "x" if base == "uvx" else next(iter(rest[i - 1 : i]), "")
+        if sub == "tool":
+            i += leading(["uv", *rest[i:]])
+            sub = "x" if rest[i - 1 : i] == ["run"] else sub
+        cmd = options(rest[i:], *UV_RUN, abbrev=False)[1] if sub in ("run", "x") else []
+        for o in ruled_options(rest[: len(rest) - len(cmd)], UV_INDEX, abbrev=False):
+            self.cand(assigns, ["uv", sub, "--index-url" if o == "-i" else o, *rest])
+        if cmd and sub == "x" and not getattr(cmd[0], "dynamic", False):
+            # `uvx twine@latest`
+            cmd = [cmd[0].partition("@")[0], *cmd[1:]]
+        if cmd:
+            again(cmd)
+
     def found(self, assigns, argv):
         self.cand(assigns, argv)
+        if argv[0] == "curl":
+            for o in ruled_options(argv[1:], UPLOAD):
+                self.cand(assigns, ["curl", o, *argv[1:]])
+        elif PIP.fullmatch(argv[0]):
+            if argv[0] != "pip":
+                argv = ["pip", *argv[1:]]
+                self.cand(assigns, argv)
+            for o in ruled_options(argv[1:], PIP_INDEX):
+                self.cand(assigns, ["pip", *argv[1:2], "--index-url" if o == "--pypi-url" else o, *argv[2:]])
         if argv[0] not in self.subcommands:
             return
         i = leading(argv)
@@ -1071,12 +1147,21 @@ class Check:
         sub, args = argv[i], argv[i + 1 :]
         if i > 1:
             self.cand(assigns, [argv[0], sub, *args])
+            if argv[0] in ("npm", "pnpm"):
+                # 規則的選項 (`--registry`) 在子指令之後
+                self.cand(assigns, [argv[0], sub, *argv[1:i], *args])
         if getattr(sub, "dynamic", False) or any(c in getattr(sub, "bare", "") for c in "*?["):
             raise Unclear(f"the {argv[0]} subcommand is not literal")
         if argv[0] == "git" and sub in ("push", "reset", "clean") and (fixed := canonical(sub, args)):
             self.cand(assigns, ["git", sub, *fixed])
-        if argv[0] == "npm" and (full := npm_command(sub)) != [sub]:
+        full = npm_command(sub) if argv[0] == "npm" else [sub]
+        if full != [sub]:
             self.cand(assigns, ["npm", *full, *args])
+        # 第二層子指令前的選項：`git remote -v add`、`npm config -g set`
+        if (argv[0], full[0]) in (("git", "remote"), ("npm", "config"), ("yarn", "config")):
+            n = leading(["npm" if argv[0] == "npm" else "", *args]) - 1
+            if n:
+                self.cand(assigns, [argv[0], *full, *args[n:]])
         if not self.ruled(argv[0], sub):
             return
         if braces(args):
@@ -1186,6 +1271,8 @@ def decide(cmd, rs):
     """回傳 (deny|ask|None, 理由)"""
     check = Check(rs)
     parsed = check.script(cmd)
+    # git 的設定名稱不分大小寫
+    check.cands += [c.lower() for c in check.cands if SPARSE.search(c)]
     if len(cmd) - parsed.skipped > MAX_COMMAND:
         check.unclear = "the command is too long to check its rules"
     for kind in ("deny", "ask"):

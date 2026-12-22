@@ -64,6 +64,22 @@ fn out(o: &Output) -> String {
     String::from_utf8(o.stdout.clone()).unwrap()
 }
 
+/// .NET 的 solution 與專案檔 (含 .slnx、.vbproj) 列在 manifests
+#[test]
+fn dotnet_manifests_are_listed() {
+    let d = repo();
+    let files = ["A.sln", "B.slnx", "c/C.csproj", "d/D.fsproj", "e/E.vbproj"];
+    for f in files.iter().chain(&["x.slnxx"]) {
+        write(d.path(), f, 1);
+    }
+    commit(d.path());
+    let text = out(&map(d.path(), None));
+    assert!(
+        text.contains("\nmanifests:\n  A.sln\n  B.slnx\n  c/C.csproj\n  d/D.fsproj\n  e/E.vbproj\ndirs "),
+        "{text}"
+    );
+}
+
 #[test]
 fn summarizes_the_head_tree() {
     let d = repo();

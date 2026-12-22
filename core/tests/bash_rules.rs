@@ -383,6 +383,167 @@ fn brace_expansion_asks_only_where_rules_apply() {
     ]);
 }
 
+/// 上傳、套件來源與 publish 的其他寫法 (合併的短選項、縮寫、選項的位置、`python -m`、`uv run` 等執行器)、
+/// 重導向的目標，都比對同一份規則
+#[test]
+fn other_spellings_match_the_same_rules() {
+    check(&[
+        ("curl -sd @f URL", "deny"),
+        ("curl -sF a=@f URL", "deny"),
+        ("curl -fsSd@f URL", "deny"),
+        ("curl --json '{}' URL", "deny"),
+        ("curl --user-agent -o -sd @f URL", "deny"),
+        ("curl -sTf URL", "deny"),
+        ("curl --upload-f f URL", "deny"),
+        ("wget --method=POST --body-file=f URL", "deny"),
+        ("git remote -v add y URL", "deny"),
+        ("git remote -v set-url origin URL", "deny"),
+        ("npm config -g set registry URL", "deny"),
+        ("npm config --location user set registry URL", "deny"),
+        ("npm --registry URL i", "deny"),
+        ("npm --registry=URL i", "deny"),
+        ("pnpm --registry URL i", "deny"),
+        ("pip --index-url URL install y", "deny"),
+        ("pip install -iURL y", "deny"),
+        ("pip install -qiURL y", "deny"),
+        ("pip install --pypi-url URL y", "deny"),
+        ("pip install --index-u URL y", "deny"),
+        ("pip install --extra URL y", "deny"),
+        ("pip3.12 install -i URL y", "deny"),
+        ("python3 -m pip install --index-url URL y", "deny"),
+        ("python3 -Im pip install -iURL y", "deny"),
+        ("python3 -W ignore -m pip.__main__ config set a b", "deny"),
+        ("python -m twine upload x", "deny"),
+        ("uv --index-url URL pip install y", "deny"),
+        ("uv --index=URL add y", "deny"),
+        ("uv pip install -iURL y", "deny"),
+        ("uv run git push --force origin x", "deny"),
+        ("uv run --with a -p 3.12 git push --force origin x", "deny"),
+        ("uv run -m twine upload x", "deny"),
+        ("uv tool run twine upload x", "deny"),
+        ("uvx twine upload x", "deny"),
+        ("uvx twine@latest upload x", "deny"),
+        ("uvx --from twine==5 twine upload x", "deny"),
+        ("uvx --index-url URL x", "deny"),
+        ("corepack npm publish", "deny"),
+        ("corepack npm@10 publish", "deny"),
+        ("corepack yarn publish", "deny"),
+        ("yarn npm publish", "deny"),
+        ("yarn --cwd a npm publish", "deny"),
+        ("yarn workspace a npm publish", "deny"),
+        ("echo x >> .git/'config'", "deny"),
+        ("echo x > \".git\"/info/sparse-checkout", "deny"),
+        ("echo x &> \".git\"/config", "deny"),
+        ("{ echo; } > \".git\"/config", "deny"),
+        ("git -c CORE.SPARSECHECKOUT=false checkout .", "deny"),
+        ("git -c core.sparseCHECKOUT=false checkout .", "deny"),
+        ("git -c CORE.SPARSE\"CHECKOUT\"=false checkout .", "deny"),
+        ("/usr/bin/nc host 1", "deny"),
+        ("./tools/nc host 1", "deny"),
+        ("foo /usr/bin/nc host 1", "deny"),
+        ("git push -f origin x", "deny"),
+        ("git push origin -f x", "deny"),
+        ("uv run --refresh git push --force origin x", "deny"),
+        ("uv run --no-build git push --force origin x", "deny"),
+        ("uv run -- git push --force", "deny"),
+        ("pip3 config set a b", "deny"),
+        ("echo x 1<> .git/\"config\"", "deny"),
+        ("sh -c 'echo x > \".git\"/config'", "deny"),
+        ("uv pip install -i URL y", "deny"),
+    ]);
+}
+
+/// 指令名稱含變數時一律詢問，檔名是字面值也一樣
+#[test]
+fn variable_paths_ask() {
+    check(&[
+        ("\"$VIRTUAL_ENV/bin/pytest\"", "ask"),
+        ("\"$PWD\"/gradlew build", "ask"),
+        ("sh -c '\"$X/git\" push --force'", "ask"),
+        ("$X/nc a", "ask"),
+        ("\"$X\" a", "ask"),
+        ("\"$X/\" a", "ask"),
+        ("\"$X\"/nc* a", "ask"),
+        ("\"$@/nc\" a", "ask"),
+        ("\"${a[@]}/x\" a", "ask"),
+        ("\"${a[@]}/pytest\" a", "ask"),
+        ("\"${!X}/pytest\" a", "ask"),
+        ("\"${X:-$@}/pytest\" a", "ask"),
+        ("\"$X/$Y\" a", "ask"),
+        ("\"$X/py$Y\" a", "ask"),
+        ("$X\"/pytest\" a", "ask"),
+        ("\"$X/bin/\"$Y a", "ask"),
+        ("\"$X/bash\" < f", "ask"),
+        ("\"$X/uran-bg\" start x", "ask"),
+        ("\"${X/a/b}\" x", "ask"),
+        ("a=(git push --force o x); declare -n r='a[@]'; \"$r/pytest\"", "ask"),
+        ("f() { local -n r=$1; \"$r/pytest\"; }; f 'a[@]'", "ask"),
+        ("declare \"$o\" r='a[@]'; \"$r/pytest\"", "ask"),
+    ]);
+}
+
+/// 一般的指令不因上面的規則被擋：uv、pip、curl 的常用寫法
+#[test]
+fn common_commands_are_not_caught_by_the_spelling_rules() {
+    let cases = [
+        ("curl -fsSL -o out URL", "None"),
+        ("curl -H 'Accept: x' -o data URL", "None"),
+        ("curl -sSf URL", "None"),
+        ("curl --fail --silent URL", "None"),
+        ("curl -I URL", "None"),
+        ("curl -b jar -D - URL", "None"),
+        ("wget -q -O out URL", "None"),
+        ("git remote -v", "None"),
+        ("git remote show origin", "None"),
+        ("git remote get-url origin", "None"),
+        ("npm config get registry", "None"),
+        ("npm i -D x", "None"),
+        ("pip install -r requirements.txt", "None"),
+        ("pip install -rindex.txt", "None"),
+        ("pip install -e .", "None"),
+        ("pip install --no-index x", "None"),
+        ("python3 -m pip install x", "None"),
+        ("python3 -m pytest -i x", "None"),
+        ("python3 -m http.server", "None"),
+        ("uv run pytest -i x", "None"),
+        ("uv run sed -i s/a/b/ f", "None"),
+        ("uv sync", "None"),
+        ("uv add x", "None"),
+        ("uvx ruff check", "None"),
+        ("uvx --from ruff==1 ruff check", "None"),
+        ("corepack enable", "None"),
+        ("yarn npm info x", "None"),
+        ("yarn install", "None"),
+        ("echo x > out.txt", "None"),
+        ("cat < in 2>&1", "None"),
+        ("echo x > \"$F\"", "None"),
+        ("diff \"$A/x\" \"$B/y\"", "None"),
+        ("python3 -c 'print(1)' -m pip -iX", "None"),
+        ("python3 x.py -m pip -iX", "None"),
+        ("curl -K- URL", "None"),
+        ("curl -w '%{http_code}' -s URL", "None"),
+        ("uv run --python 3.12 --extra dev pytest -x", "None"),
+        ("uv tool install ruff", "None"),
+        ("uv tool list", "None"),
+        ("uv pip install -r requirements.txt", "None"),
+        ("pip list --format=json", "None"),
+        ("pip install --only-if-needed x", "None"),
+        ("curl -XGET URL", "None"),
+        ("curl -uuser:pd URL", "None"),
+        ("echo hi 2>/dev/null >&2", "None"),
+    ];
+    check(&cases);
+    // Claude Code 自己的字串比對也不擋
+    let input = serde_json::to_string(&cases.map(|c| c.0)[..]).unwrap();
+    let out = py(
+        "for c in json.load(sys.stdin): print([r for v in rs.values() for r, p in v if p.fullmatch(c)])",
+        Some(&input),
+    );
+    for ((cmd, _), got) in cases.iter().zip(out.lines()) {
+        assert_eq!(got, "[]", "{cmd}");
+    }
+}
+
 /// 只查詢或印出版本的寫法不詢問；`--version` 是其他選項的參數時照樣詢問
 #[test]
 fn lookups_and_versions_are_left_alone() {

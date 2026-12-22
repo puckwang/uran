@@ -984,10 +984,31 @@ fn both<T: Clone>(a: &[T], b: &[T], eq: impl Fn(&T, &T) -> bool) -> Vec<T> {
     a.iter().filter(|x| b.iter().any(|y| eq(x, y))).cloned().collect()
 }
 
+/// 兩邊都允許的範圍：兩邊都有的項目，以及一邊有、另一邊的群組涵蓋的較窄項目 (`a` 縮成 `a/b` 或 `a/p` 時立即以較窄的生效)。
+/// 專案 id 看不出在哪個群組，只在兩邊都有時保留 (fail closed)
+fn both_scopes(a: &GitlabConfig, b: &GitlabConfig) -> (Vec<ProjectRef>, Vec<String>) {
+    let under = |path: &str, groups: &[String]| groups.iter().any(|g| under_group(path, g));
+    let project = |p: &ProjectRef, groups: &[String]| matches!(p, ProjectRef::Path(p) if under(p, groups));
+    let mut projects = both(&a.projects, &b.projects, same_project);
+    let mut groups = both(&a.groups, &b.groups, |x, y| x.eq_ignore_ascii_case(y));
+    for (x, y) in [(a, b), (b, a)] {
+        projects.extend(x.projects.iter().filter(|p| project(p, &y.groups)).cloned());
+        groups.extend(x.groups.iter().filter(|g| under(g, &y.groups)).cloned());
+    }
+    (
+        either(&projects, &[], same_project),
+        either(&groups, &[], |x, y| x.eq_ignore_ascii_case(y)),
+    )
+}
+
 /// 兩份清單合併 (去掉重複)
 fn either<T: Clone>(a: &[T], b: &[T], eq: impl Fn(&T, &T) -> bool) -> Vec<T> {
-    let mut out = a.to_vec();
-    out.extend(b.iter().filter(|y| !a.iter().any(|x| eq(x, y))).cloned());
+    let mut out: Vec<T> = Vec::new();
+    for y in a.iter().chain(b) {
+        if !out.iter().any(|x| eq(x, y)) {
+            out.push(y.clone());
+        }
+    }
     out
 }
 
@@ -1029,8 +1050,7 @@ impl GitlabConfig {
         g.trusted_users = both(&self.trusted_users, &now.trusted_users, names);
         g.mr.trusted_users = Some(both(self.trusted_list("mr"), now.trusted_list("mr"), names));
         g.issue.trusted_users = Some(both(self.trusted_list("issue"), now.trusted_list("issue"), names));
-        g.projects = both(&self.projects, &now.projects, same_project);
-        g.groups = both(&self.groups, &now.groups, names);
+        (g.projects, g.groups) = both_scopes(self, now);
         g.exclude.projects = either(&self.exclude.projects, &now.exclude.projects, same_project);
         g.exclude.groups = either(&self.exclude.groups, &now.exclude.groups, names);
         let (a, b) = (&self.allow, &now.allow);
@@ -1664,6 +1684,28 @@ mod tests {
         narrow.groups.clear();
         let g = start.stricter(&narrow);
         assert!(g.contains(7, "x/y") && !g.contains(8, "g/p") && !g.contains(1, "team/a"));
+
+        // 群組縮成子群組或其中的專案：較窄的立即生效，其他的立即不在範圍內；反過來 (放寬) 仍是較窄的
+        let mut narrow = start.clone();
+        narrow.projects = vec![ProjectRef::Path("Team/x/p".into()), ProjectRef::Id(9)];
+        narrow.groups = vec!["TEAM/a".into(), "teams".into(), "te".into()];
+        for g in [start.stricter(&narrow), narrow.stricter(&start)] {
+            assert!(g.contains(1, "team/a/p") && g.contains(2, "team/a/b/p") && g.contains(3, "team/x/p"));
+            for (id, out) in [
+                (4, "team/b"),
+                (4, "team/x/q"),
+                (4, "team/ab/p"),
+                (4, "teams/p"),
+                (4, "g/p"),
+            ] {
+                assert!(!g.contains(id, out), "{out}");
+            }
+            assert!(
+                !g.contains(7, "x/y") && !g.contains(9, "x/z"),
+                "ids are kept only when both have them"
+            );
+            assert_eq!((g.projects.len(), g.groups.len()), (1, 1));
+        }
 
         // 關閉、改 url、未知的政策值 (手動修改)：視為最嚴格
         let off = GitlabConfig {

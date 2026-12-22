@@ -27,8 +27,9 @@
     - Environment 的白名單與 Tool 權限、任務回合與核准
 - `core/tests/sandbox.rs`：compose、Containerfile、白名單、managed-settings、managed MCP 的回歸測試
     - 安裝與檢查腳本的繞過案例
-    - 稽核與 statusLine 的 hook，需要 jq、curl，沒有時略過
+    - 稽核與 statusLine 的 hook，需要 jq、curl，沒有時略過；CI 設定 `URAN_REQUIRE_TOOL_TESTS=1`，缺少時失敗
 - `core/tests/decoy_watch.rs`：誘餌檔 watcher 的繞過案例，需要 python3
+    - symlink、硬連結與不合格請求的案例需要 root，不是 root 時略過；CI 另以 root 執行一次 (`URAN_REQUIRE_ROOT_TESTS=1` 時不略過)
     - `check-lsp.sh`、`install-code-tools.sh` 的繞過案例
 - `core/tests/uran_map.rs`：`uran-map` 的輸出與繞過案例 (symlink、工作目錄、repo 設定的程式、檔名)，需要 git
 - `core/tests/sinks.rs`：`uran-sinks` 的規則與輸出

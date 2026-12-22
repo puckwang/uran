@@ -60,7 +60,7 @@ clean() {
 		d1 = nparts > 1 ? p[1] "/" : "./"
 		dirs[d1]++
 		if (nparts > 2) dirs[p[1] "/" p[2] "/"]++
-		if (name ~ /^(Cargo\.toml|package\.json|pyproject\.toml|setup\.py|requirements\.txt|go\.mod|pom\.xml|build\.gradle(\.kts)?|.*\.(csproj|sln|fsproj)|Makefile|CMakeLists\.txt|Gemfile|composer\.json|Containerfile|Dockerfile|compose\.ya?ml|docker-compose\.ya?ml)$/ && nman < 30)
+		if (name ~ /^(Cargo\.toml|package\.json|pyproject\.toml|setup\.py|requirements\.txt|go\.mod|pom\.xml|build\.gradle(\.kts)?|.*\.(csproj|fsproj|vbproj|slnx?)|Makefile|CMakeLists\.txt|Gemfile|composer\.json|Containerfile|Dockerfile|compose\.ya?ml|docker-compose\.ya?ml)$/ && nman < 30)
 			man[++nman] = $2
 		for (i = 1; i < nparts; i++) if (tolower(p[i]) ~ /^(test|tests|spec|specs|__tests__|e2e)$/) {
 			t = ""; for (j = 1; j <= i; j++) t = t p[j] "/"
