@@ -11,13 +11,14 @@
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{Context, agent};
 use crate::error::{Error, Result};
-use crate::process;
+use crate::{home, process};
 
 /// 同時轉送的連線數上限 (瀏覽器一般開 6 條左右)
 pub const MAX_CONNECTIONS: usize = 64;
@@ -55,6 +56,20 @@ pub fn exec_args_in(container: &str, container_port: u16) -> Vec<String> {
         .collect()
 }
 
+/// 執行中的 `uran forward` 的紀錄 (`state/forwards/<pid>`)：daemon 的閒置停止據此不停 default 的容器。
+/// Ctrl-C 直接結束程序、不會刪除，所以由 [`running`] 清除程序已不在的
+const RECORDS: &str = "forwards";
+
+fn record(state: &Path) -> Result<()> {
+    let dir = home::create_dirs_nofollow(state, Path::new(RECORDS))?;
+    home::write_atomic(&dir.join(std::process::id().to_string()), b"")
+}
+
+/// 有沒有執行中的 `uran forward` (轉送到 default 的容器)
+pub(super) fn running(state: &Path) -> bool {
+    agent::live_records(&state.join(RECORDS)) > 0
+}
+
 pub fn run(ctx: &Context, container_port: u16, host_port: Option<u16>) -> Result<ExitCode> {
     let host_port = host_port.unwrap_or(container_port);
     if host_port < 1024 {
@@ -63,6 +78,7 @@ pub fn run(ctx: &Context, container_port: u16, host_port: Option<u16>) -> Result
         )));
     }
     let engine = ctx.engine()?;
+    record(&ctx.path(home::STATE))?;
     let running = process::output(
         engine
             .cli()

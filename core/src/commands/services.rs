@@ -847,7 +847,21 @@ pub fn ensure_environment(ctx: &Context, env: &str) -> Result<()> {
     if crate::agents::environment(&ctx.cfg.environments, env).is_none() {
         return Err(Error::new(format!("no environment {env}")));
     }
-    ensure_agent_container(ctx, env)
+    // 開始前後都標記：閒置停止正在停這個容器時等它停完 (之後看到沒在執行而啟動)，之後也不會在 session 登記前停掉它
+    mark_used(env);
+    let ready = ensure_agent_container(ctx, env);
+    mark_used(env);
+    ready
+}
+
+/// Environment 最後一次要開始 session 的時間 (daemon 內；`uran agent` 以全域鎖互斥)。
+/// 閒置停止在停止容器期間持有這個鎖
+static STARTING: std::sync::Mutex<std::collections::BTreeMap<String, std::time::Instant>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn mark_used(env: &str) {
+    let mut m = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+    m.insert(env.to_string(), std::time::Instant::now());
 }
 
 /// Environment 的 agent 容器載入了 API key (`ANTHROPIC_API_KEY` 非空)：以容器內的 root 檢查，值不離開容器。
@@ -1038,10 +1052,7 @@ pub fn stop_idle_environments(ctx: &Context, last_used: &mut std::collections::H
         Ok(c) => c,
         Err(_) => return,
     };
-    let sessions = agent::live_session_list(&ctx.path(home::STATE));
     let Ok(running) = running_services(ctx) else { return };
-    // WebUI 的暫時轉送 (daemon 的記憶體)
-    let forwarded = super::web_agents::forwarded_environments();
     let now = std::time::Instant::now();
     for env in crate::agents::environment_names(&cfg.environments) {
         let Some(e) = crate::agents::environment(&cfg.environments, &env) else {
@@ -1053,33 +1064,53 @@ pub fn stop_idle_environments(ctx: &Context, last_used: &mut std::collections::H
             continue;
         }
         let used = last_used.entry(env.clone()).or_insert(now);
-        if in_use(&env, &sessions, e, &forwarded) {
+        if in_use(ctx, &env, e) {
             *used = now;
             continue;
         }
-        if e.lifecycle != "idle"
-            || now.duration_since(*used) < std::time::Duration::from_secs(u64::from(e.idle_minutes) * 60)
-        {
+        let idle = Duration::from_secs(u64::from(e.idle_minutes) * 60);
+        if e.lifecycle != "idle" || now.duration_since(*used) < idle {
             continue;
         }
-        if let Ok(mut cmd) = ctx.compose_all()
-            && process::run(cmd.args(["stop", &svc])).is_ok()
-        {
+        let stopped = stop_if_idle(ctx, &env, idle, || {
+            ctx.compose_all()
+                .and_then(|mut cmd| process::run(cmd.args(["stop", &svc])))
+                .is_ok()
+        });
+        if stopped {
             dlog!("environment {env}: stopped after {} idle minutes", e.idle_minutes);
             last_used.remove(&env);
         }
     }
 }
 
-/// Environment 是否在使用中 (閒置停止不算它)：有 session、永久轉送或執行中的暫時轉送
-/// (停止容器會讓轉送與 agent 起的 dev server 一起失效)
-fn in_use(
-    env: &str,
-    sessions: &[agent::LiveSession],
-    e: &crate::agents::EnvironmentConfig,
-    forwarded: &[String],
-) -> bool {
-    sessions.iter().any(|s| s.environment == env) || !e.forwards.is_empty() || forwarded.iter().any(|f| f == env)
+/// 停止前在鎖內重查 (前面的檢查之後、停其他容器的期間可能有 session 開始)：全域鎖擋 `uran agent`
+/// (在鎖內登記 session；有人持有時這輪不停)，[`STARTING`] 擋 daemon 的回合。回傳是否已停止
+fn stop_if_idle(ctx: &Context, env: &str, idle: Duration, stop: impl FnOnce() -> bool) -> bool {
+    let Ok(_lock) = Lock::acquire_at(&ctx.path(lock::START_FILE), "another uran is starting services") else {
+        return false;
+    };
+    let starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+    if starting.get(env).is_some_and(|t| t.elapsed() < idle) {
+        return false;
+    }
+    let Ok(cfg) = crate::config::Config::load_readonly(&ctx.home) else {
+        return false;
+    };
+    match crate::agents::environment(&cfg.environments, env) {
+        Some(e) if e.lifecycle == "idle" && !in_use(ctx, env, e) => stop(),
+        _ => false,
+    }
+}
+
+/// Environment 是否在使用中 (閒置停止不算它)：有 session、永久轉送、執行中的暫時轉送 (daemon 的記憶體) 或
+/// `uran forward` (停止容器會讓轉送與 agent 起的 dev server 一起失效)
+fn in_use(ctx: &Context, env: &str, e: &crate::agents::EnvironmentConfig) -> bool {
+    let state = ctx.path(home::STATE);
+    !e.forwards.is_empty()
+        || agent::live_session_list(&state).iter().any(|s| s.environment == env)
+        || super::web_agents::forwarded_environments().iter().any(|f| f == env)
+        || (env == crate::agents::DEFAULT_ENV && super::forward::running(&state))
 }
 
 /// 是否要 `compose up`，以及是否強制重建 (`Some(force)`)：
@@ -1471,6 +1502,9 @@ pub fn status(ctx: &Context) -> Result<()> {
             Layout::Agent
         };
         match verify_mounts(ctx, agent::CONTAINER, layout) {
+            Ok(()) if layout == Layout::AgentEditing => {
+                "; agents can change CLAUDE.md and settings.json of default (uran env claude default stop)".into()
+            }
             Ok(()) => "; mounted read-only".into(),
             Err(e) => format!("; WARNING: {} (exit all sessions and run `uran start`)", e.0),
         }
@@ -1879,25 +1913,82 @@ mod tests {
     #[test]
     fn temporary_forwards_keep_an_environment_in_use() {
         let e = crate::agents::EnvironmentConfig::default();
-        let none: Vec<String> = Vec::new();
-        assert!(!in_use("web", &[], &e, &none));
-        assert!(in_use("web", &[], &e, &["web".to_string()]));
-        assert!(!in_use("web", &[], &e, &["webx".to_string(), "default".to_string()]));
+        let (_t, ctx) = idle_ctx();
+        assert!(!in_use(&ctx, "idle-a", &e));
         let permanent = crate::agents::EnvironmentConfig {
             forwards: vec![3000],
             ..Default::default()
         };
-        assert!(in_use("web", &[], &permanent, &none));
-        let s = agent::LiveSession {
-            pid: 1,
-            id: "0123456789abcdef".into(),
-            agent: "a".into(),
-            environment: "web".into(),
-            kind: "agent",
-            task: None,
+        assert!(in_use(&ctx, "idle-a", &permanent));
+        let state = ctx.path(home::STATE);
+        let session = idle_session(&state, "idle-a");
+        assert!(in_use(&ctx, "idle-a", &e));
+        assert!(!in_use(&ctx, "idle-b", &e));
+        std::fs::remove_file(session).unwrap();
+        // `uran forward` 的紀錄：只算 default；程序已不在的不算 (並清除)
+        std::fs::create_dir_all(state.join("forwards")).unwrap();
+        std::fs::write(state.join("forwards/4194300"), "").unwrap();
+        assert!(!in_use(&ctx, "default", &e));
+        assert!(!state.join("forwards/4194300").exists());
+        std::fs::write(state.join("forwards").join(std::process::id().to_string()), "").unwrap();
+        assert!(in_use(&ctx, "default", &e));
+        assert!(!in_use(&ctx, "idle-a", &e));
+    }
+
+    /// Environment `idle-a`、`idle-b` (lifecycle 預設 idle)
+    fn idle_ctx() -> (tempfile::TempDir, Context) {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = Config::default();
+        for (slot, n) in [(1, "idle-a"), (2, "idle-b")] {
+            cfg.environments.insert(
+                n.into(),
+                crate::agents::EnvironmentConfig {
+                    slot,
+                    ..Default::default()
+                },
+            );
+        }
+        cfg.save(&home).unwrap();
+        (tmp, Context::for_test(home, cfg))
+    }
+
+    fn idle_session(state: &Path, env: &str) -> std::path::PathBuf {
+        let label = agent::session_label(agent::SessionKind::Chat, "a", "0123456789abcdef", env, None);
+        agent::Session::record(state, std::process::id(), &label).unwrap()
+    }
+
+    /// 停止前在鎖內重查：檢查之後才開始的 session、正要開始的回合 (容器已確認、session 還沒登記)、
+    /// 有人持有全域鎖 (`uran agent` 正在開始)、改成 always 時都不停
+    #[test]
+    fn idle_stop_rechecks_under_the_lock() {
+        let (_t, ctx) = idle_ctx();
+        let idle = Duration::from_secs(300);
+        let stops = |env: &str| {
+            let mut called = false;
+            let r = stop_if_idle(&ctx, env, idle, || {
+                called = true;
+                true
+            });
+            assert_eq!(r, called, "{env}");
+            r
         };
-        assert!(in_use("web", std::slice::from_ref(&s), &e, &none));
-        assert!(!in_use("other", &[s], &e, &none));
+        assert!(stops("idle-a"));
+        let session = idle_session(&ctx.path(home::STATE), "idle-a");
+        assert!(!stops("idle-a"));
+        std::fs::remove_file(session).unwrap();
+        {
+            let _held = Lock::acquire_at(&ctx.path(lock::START_FILE), "busy").unwrap();
+            assert!(!stops("idle-a"));
+        }
+        // 測試沒有容器引擎：開始失敗也留下標記
+        assert!(ensure_environment(&ctx, "idle-b").is_err());
+        assert!(!stops("idle-b"));
+        let mut cfg = ctx.cfg.clone();
+        cfg.environments.get_mut("idle-a").unwrap().lifecycle = "always".into();
+        cfg.save(&ctx.home).unwrap();
+        assert!(!stops("idle-a"));
+        assert!(!stops("missing"));
     }
 
     /// 誘餌檔鎖住 default：不再要求它的 agent 容器 (其他 Environment 的 session 與 Auto 仍可啟動)，其他服務照常要求；

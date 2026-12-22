@@ -1189,7 +1189,12 @@ pub fn live_auto_sessions(state: &Path) -> usize {
 
 /// 仍在執行的 session 數；程序已不存在、pid 被重用的紀錄一併清除。
 pub fn live_sessions(state: &Path) -> usize {
-    let Ok(entries) = std::fs::read_dir(state.join("sessions")) else {
+    live_records(&state.join("sessions"))
+}
+
+/// `dir` 中以 pid 命名、程序仍在執行的紀錄數；其他的清除
+pub(super) fn live_records(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };
     let mut alive = 0;

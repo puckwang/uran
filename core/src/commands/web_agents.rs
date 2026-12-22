@@ -893,10 +893,7 @@ pub(super) fn environment_rename(ctx: &Context, actor: &Username, a: &Rename) ->
         return saved.map(|_| json!({}));
     }
     super::envs::rename_chats(&store, old, new);
-    // 暫時轉送跟著 Environment (永久轉送在設定內)
-    for f in forwards().iter_mut().filter(|f| f.environment == old) {
-        f.environment = new.to_string();
-    }
+    rename_forwards(old, new);
     saved.map(|_| json!({}))
 }
 
@@ -1807,12 +1804,7 @@ fn spawn_forward(
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let stop = Arc::new(AtomicBool::new(false));
     let (environment, args, db, container_port) = match target {
-        Target::Env(env, inside) => (
-            env.to_string(),
-            super::forward::exec_args_in(&agents::container(env), inside),
-            false,
-            inside,
-        ),
+        Target::Env(env, inside) => (env.to_string(), Vec::new(), false, inside),
         Target::Db => (
             String::new(),
             super::forward::db_exec_args().iter().map(|s| s.to_string()).collect(),
@@ -1839,7 +1831,13 @@ fn spawn_forward(
                         active.fetch_sub(1, Ordering::SeqCst);
                         continue;
                     }
-                    let (engine, args, active, stop) = (engine.clone(), args.clone(), active.clone(), stop.clone());
+                    // Environment 可能已改名 ([`environment_rename`])：每條連線依目前的名稱
+                    let args = if db { Some(args.clone()) } else { env_exec_args(&stop) };
+                    let Some(args) = args else {
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        continue;
+                    };
+                    let (engine, active, stop) = (engine.clone(), active.clone(), stop.clone());
                     std::thread::spawn(move || {
                         // db：compose 的服務名稱 (db 沒有固定的容器名稱)；Environment：容器名稱
                         let mut cmd = if db {
@@ -1862,6 +1860,21 @@ fn spawn_forward(
         dlog!("forward: 127.0.0.1:{port} closed");
     });
     Ok(())
+}
+
+/// 轉送 (以 `stop` 辨識) 每條連線在容器內執行的指令：容器依 [`Forward`] 目前的 Environment；已停止時為 `None`
+fn env_exec_args(stop: &Arc<AtomicBool>) -> Option<Vec<String>> {
+    forwards()
+        .iter()
+        .find(|f| Arc::ptr_eq(&f.stop, stop))
+        .map(|f| super::forward::exec_args_in(&agents::container(&f.environment), f.container_port))
+}
+
+/// 改名後轉送跟著 Environment (永久與暫時)
+fn rename_forwards(old: &str, new: &str) {
+    for f in forwards().iter_mut().filter(|f| f.environment == old) {
+        f.environment = new.to_string();
+    }
 }
 
 /// accept 迴圈檢查停止的間隔 (停止後 listener 最晚在這之後釋放)
@@ -2262,6 +2275,25 @@ mod tests {
             permanent: false,
             stop: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// 改名後的新連線 exec 進新名稱的容器；別的 Environment、db 不變；已停止的沒有指令
+    #[test]
+    fn renamed_forwards_reach_the_new_container() {
+        let (a, b) = (fwd("zzold", false, 31890, 3000), fwd("zzother", false, 31891, 3000));
+        let (sa, sb) = (a.stop.clone(), b.stop.clone());
+        forwards().extend([a, b]);
+        assert!(env_exec_args(&sa).unwrap().contains(&agents::container("zzold")));
+        rename_forwards("zzold", "zznew");
+        let args = env_exec_args(&sa).unwrap();
+        assert_eq!(
+            args,
+            super::super::forward::exec_args_in(&agents::container("zznew"), 3000)
+        );
+        assert!(env_exec_args(&sb).unwrap().contains(&agents::container("zzother")));
+        sa.store(true, Ordering::SeqCst);
+        sb.store(true, Ordering::SeqCst);
+        assert!(env_exec_args(&sa).is_none());
     }
 
     /// 停止轉送以 (對象, 主機 port) 找：兩個 Environment 用同一個容器 port 時停到正確的那一筆；

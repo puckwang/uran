@@ -19,6 +19,10 @@
 - WebUI 的 GitLab 搜尋在停止輸入後才查，不再每個字查一次；操作送出中時停用其他按鈕，並標示是哪一個在執行
 
 ### Fixed
+- 閒置的 Environment 停止前重新確認，不再中斷剛開始的對話、任務回合或 `uran agent`
+- `uran forward` 執行期間，default Environment 不再因閒置被停止
+- WebUI 改名 Environment 後，它的轉送不再連到舊名稱的容器而失敗
+- `uran status`：「讓 Agent 修改 Claude 設定」開啟時不再顯示 mounted read-only
 - `uran claude add`、`update`、`remove`、`uran agent --edit-claude` 與套件學習模式不再蓋掉 WebUI 同時存的設定
 - `uran agent`、`uran start` 等其他 uran 指令結束後以最新的設定啟動，不再用等待前的設定
 - `uran claude add`、`update`、`remove` 寫入主機稽核；`uran env set`、`uran config set`、`uran package learn start` 的放寬在稽核記 `loosening`
