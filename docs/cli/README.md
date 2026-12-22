@@ -16,7 +16,8 @@
 
 - **執行位置**：只在主機
 - **資料目錄**：`~/.uran`，`URAN_HOME` 可改
-- **容器引擎**：自動偵測，Podman 優先
+- **容器引擎**：自動偵測，Podman 優先；啟動過服務後沿用同一個引擎，直到 `uran down` (不因另一個引擎後來啟動而換)
+    - 沿用的引擎不能用時改用另一個；它還有 uran 的容器時拒絕啟動，沒有回應時只警告並附上清除的指令
     - 只選 `<engine> info` 成功、`<engine> compose version` 為 Docker Compose 的
     - 都不能用時說明原因
     - `uran config set engine podman|docker` 指定後不改用另一個

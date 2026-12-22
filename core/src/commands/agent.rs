@@ -1220,10 +1220,13 @@ pub fn live_session_list(state: &Path) -> Vec<LiveSession> {
     out
 }
 
-/// 仍在執行的 Auto session 數
-pub fn live_auto_sessions(state: &Path) -> usize {
+/// core daemon 執行中的回合數 (任務、對話與 Thread)：重啟 daemon 會中斷它們，`uran agent` 的 session 不會
+pub fn live_turns(state: &Path) -> usize {
     live_sessions(state);
-    live_session_list(state).iter().filter(|s| s.kind == "auto").count()
+    live_session_list(state)
+        .iter()
+        .filter(|s| s.kind != SessionKind::Agent.as_str())
+        .count()
 }
 
 /// 仍在執行的 session 數；程序已不存在、pid 被重用的紀錄一併清除。

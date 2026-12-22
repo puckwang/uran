@@ -99,13 +99,13 @@ pub fn start(ctx: &mut Context, rebuild: bool) -> Result<()> {
 
 /// 仍有 agent session 時拒絕 (重建或停止 agent 容器會中斷它們)。
 fn require_no_sessions(state: &Path, why: &str) -> Result<()> {
-    match (agent::live_sessions(state), agent::live_auto_sessions(state)) {
+    match (agent::live_sessions(state), agent::live_turns(state)) {
         (0, _) => Ok(()),
         (n, 0) => Err(Error::new(format!(
             "{n} agent session(s) are open; exit them first{why}"
         ))),
-        (n, auto) => Err(Error::new(format!(
-            "{n} agent session(s) are open ({auto} running a task: stop them in the WebUI or with `uran chat stop <id>`); exit them first{why}"
+        (n, turns) => Err(Error::new(format!(
+            "{n} agent session(s) are open ({turns} running a task or chat turn: stop them in the WebUI or with `uran chat stop <id>`); exit them first{why}"
         ))),
     }
 }
@@ -832,6 +832,7 @@ fn ensure_services(ctx: &Context) -> Result<Vec<String>> {
 fn start_each(envs: Vec<String>, start: impl Fn(&str) -> Result<()>) -> Vec<String> {
     envs.into_iter()
         .filter(|env| match start(env) {
+    check_previous_engine(ctx)?;
             Ok(()) => false,
             Err(e) => {
                 eprintln!(
@@ -1318,7 +1319,7 @@ pub fn check_engine_change(ctx: &Context, new: config::EnginePref) -> Result<()>
     let new = match new {
         config::EnginePref::Podman => Kind::Podman,
         config::EnginePref::Docker => Kind::Docker,
-        config::EnginePref::Auto => crate::engine::detect(new, super::probe_engine).unwrap_or(old.kind),
+        config::EnginePref::Auto => super::detect_engine(&ctx.home, new, super::probe_engine).unwrap_or(old.kind),
     };
     engine_change(old.kind, new, &super::home_id(&ctx.home), || home_labels(old))
 }
@@ -1369,6 +1370,35 @@ fn up(ctx: &Context, services: &[Service], recreate: bool) -> Result<()> {
     let run = |force: bool| -> Result<()> {
         let mut cmd = ctx.compose_all()?;
         cmd.args(up_args(force));
+/// 啟動服務前：這次的引擎與上次的不同 (手動改了設定、WebUI 改了 `engine`、`auto` 時上次的引擎不能用) 而上次的引擎
+/// 還有 uran 的容器時拒絕。上次的引擎沒有回應時只警告 (它的容器也沒在執行)。通過後記下這次的引擎
+fn check_previous_engine(ctx: &Context) -> Result<()> {
+    let now = ctx.engine()?.kind;
+    if let Some(old) = super::last_engine(&ctx.home).filter(|k| *k != now) {
+        let labels = home_labels(&crate::engine::Engine::new(old, &ctx.home.build_dir()));
+        if let Some(warning) = previous_engine(old, now, &super::home_id(&ctx.home), labels)? {
+            eprintln!("[uran] warning: {warning}");
+        }
+    }
+    write_stamp(ctx, super::ENGINE_FILE, now.program())
+}
+
+/// [`check_previous_engine`] 的判斷；回傳警告
+fn previous_engine(old: Kind, new: Kind, ours: &str, labels: Result<Vec<String>>) -> Result<Option<String>> {
+    let (old, new) = (old.program(), new.program());
+    match labels {
+        Ok(l) if l.iter().any(|l| l == ours) => Err(Error::new(format!(
+            "uran was started on {old}, which still has its containers, but {new} is used now; \
+             make {old} usable again (and `engine` auto or {old}) and run `uran down` before switching to {new}"
+        ))),
+        Ok(_) => Ok(None),
+        Err(_) => Ok(Some(format!(
+            "uran was started on {old}, which does not answer; using {new} from now on. \
+             When {old} runs again, remove the old containers there with `{old} compose -p uran down`"
+        ))),
+    }
+}
+
         cmd.args(services.iter().map(|s| s.name()));
         process::run(&mut cmd)
     };
@@ -1721,6 +1751,10 @@ pub fn status(ctx: &Context) -> Result<()> {
         println!("{}", lsp_status(&langs));
     }
     if ctx.cfg.agent.telemetry {
+    // 下次重新偵測引擎；上次啟動在另一個引擎時保留紀錄 (它的容器還在)
+    if super::last_engine(&ctx.home) == Some(ctx.engine()?.kind) {
+        let _ = std::fs::remove_file(ctx.path(super::ENGINE_FILE));
+    }
         println!("claude code telemetry: on (agent.telemetry; usage data is sent to Anthropic)");
     }
     // 使用者層級的 Claude 設定：來源與唯讀掛載是否仍有效 (每個執行中的 Environment)
