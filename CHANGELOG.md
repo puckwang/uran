@@ -202,6 +202,9 @@
 - GitLab mirror 的 fetch 中斷後留下的暫存檔與 lock 在下次使用前刪除，不再一直占用磁碟或讓之後的 fetch 失敗
 - 檔案很多的 repo checkout 工作目錄不再固定 60 秒就逾時
 - checkout、clone、push 失敗時指出原因：不支援的分支名稱、不是 UTF-8 的檔名、只差大小寫的分支或檔案、submodule 的 commit 不在任何分支上
+- 只套用網路或套件的變更後，其他還沒套用的設定 (例如 `gitlab.url`、升級後的 image) 不再被當成已套用，`uran start` 會補上
+- 同時送出兩段對話時，剛啟動的 Environment 容器不再被重建而中斷先開始的回合
+- 容器引擎沒有回應時，daemon 的停止與重建有時間上限，不再讓 WebUI 存檔與新的對話一直等待
 
 ## [0.5.0] - 2026-12-22
 

@@ -283,6 +283,9 @@ pub fn parse_line(s: &str) -> Option<Line> {
         .map(|e| Line::Error(crate::tasks::clean_preview(e, 200)))
 }
 
+/// 停止與 kill 各自的時間上限：compose 沒有回應時也要改用引擎直接 kill
+const TRIP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// 誘餌被碰到：鎖住、停止整個 Environment 的容器 (其中所有 agent 的 session 一起結束)、寫稽核。
 /// compose 停止失敗時改以容器引擎直接 kill；回傳是否已停止
 fn trip(ctx: &Context, env: &str, path: &str, events: &[String]) -> bool {
@@ -293,11 +296,11 @@ fn trip(ctx: &Context, env: &str, path: &str, events: &[String]) -> bool {
     let svc = crate::agents::service(env);
     let stopped = matches!(
         ctx.compose_all()
-            .map(|mut c| crate::process::run(c.args(["stop", "-t", "0", &svc]))),
+            .map(|mut c| crate::process::run_timeout(c.args(["stop", "-t", "0", &svc]), TRIP_TIMEOUT)),
         Ok(Ok(()))
     ) || matches!(
         ctx.engine()
-            .map(|e| crate::process::run(e.cli().args(["kill", &crate::agents::container(env)]))),
+            .map(|e| crate::process::run_timeout(e.cli().args(["kill", &crate::agents::container(env)]), TRIP_TIMEOUT)),
         Ok(Ok(()))
     );
     if let Ok(a) = Audit::open_host(&ctx.home.root) {
