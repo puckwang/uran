@@ -52,10 +52,16 @@ async fn serve() -> Result<(), String> {
             .map_err(|e| format!("{}: {e}", socket.display()))?;
         let relay = relay.clone();
         tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                let (r, w) = stream.into_split();
-                let relay = relay.clone();
-                tokio::spawn(async move { relay.attach(r, w).await });
+            loop {
+                match listener.accept().await {
+                    Ok((stream, _)) => {
+                        let (r, w) = stream.into_split();
+                        let relay = relay.clone();
+                        tokio::spawn(async move { relay.attach(r, w).await });
+                    }
+                    // 例如 fd 用完：稍等再試
+                    Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+                }
             }
         });
     }

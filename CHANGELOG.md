@@ -115,6 +115,9 @@
 - Portia 的稽核檔寫入失敗一次後，套件請求不再永久被拒：補寫成功後自動恢復，之前仍全部拒絕
 - `uran package allow` 等重建 portia 時，還在下載的大檔也留下稽核紀錄 (`stream-interrupted`)
 - 私有 NuGet registry 連不上時，同時的請求共用一次失敗，不再排隊各等一次逾時；有兩個以上的 npm 上游時不再為每個套件檔重查擁有者
+- 等使用者回答權限詢問時，與 core 的連線短暫中斷不再直接判為拒絕
+- 送出審查 (`review`) 與 `comment_on` 等 GitLab 較久時不再提早逾時
+- `read_reports` 沒有 pipeline 時明確回報 `none`；`mr_versions` 不再說截斷的部分可用 `read_mr` 取得
 
 ## [0.5.0] - 2026-12-22
 
