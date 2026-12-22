@@ -58,6 +58,8 @@
 - 加入 GitLab 的 skill、plugin 時，讀取檔案遇到限流會重試
 - `gitlab.approval.push = "ask"` 時，GitLab 已是同一個 commit 的 push 回報已是最新，不再是錯誤
 - 測試報告缺少 classname 時 `read_reports` 失敗
+- WebUI：中文標題的 MR 無法切換 Draft
+- WebUI：diff 或留言很大的 MR 不再中斷與 oberon 的連線；討論截斷時仍可讀下一頁
 - `@bot.xxx` 這類別人的帳號不再被當成提到 bot
 
 ### Removed

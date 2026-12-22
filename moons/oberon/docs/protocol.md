@@ -8,6 +8,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - 已有連線時，新的連線直接關閉
 - **格式**：一行一個 JSON，每行上限 1 MiB
     - 超過、非 UTF-8 或格式錯誤就中斷連線
+    - oberon 的結果超過上限時改回錯誤 `the result is too large`，不中斷
 - **開始**：core 先送 `init`
     - 連線中斷時，oberon 丟棄設定與 token，等下一次 `init`
 - **每個 op**：以 GitLab API 重新確認專案在範圍內：id、路徑或群組，且不在排除的專案與群組

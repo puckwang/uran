@@ -734,9 +734,10 @@ fn budget(op: &str, args: &Value) -> Option<Duration> {
 }
 
 /// 回覆的一行。`retry: true`：確定沒有改動 GitLab，core 可以重試 (只用於只有一次寫入、寫入在最後的 `comment`：
-/// 未初始化，或 GitLab 的錯誤以 [`crate::gitlab::NOT_SENT`] 開頭)
+/// 未初始化，或 GitLab 的錯誤以 [`crate::gitlab::NOT_SENT`] 開頭)。
+/// 結果超過一行的上限時改回錯誤：core 讀到太長的行會中斷整條連線，其他等待中的請求也一起失敗
 fn reply_line(id: u64, op: &str, reply: Result<Value, String>) -> String {
-    match reply {
+    let line = match reply {
         Ok(result) => json!({"id": id, "ok": true, "result": result}),
         Err(e) => {
             let retry = op == "comment" && (e == NOT_INITIALIZED || e.starts_with(crate::gitlab::NOT_SENT));
@@ -747,7 +748,11 @@ fn reply_line(id: u64, op: &str, reply: Result<Value, String>) -> String {
             line
         }
     }
-    .to_string()
+    .to_string();
+    if line.len() > MAX_LINE {
+        return json!({"id": id, "ok": false, "error": "the result is too large"}).to_string();
+    }
+    line
 }
 
 /// `draft_publish` 的 id：1..=[`MAX_DRAFTS_SHOWN`] 個正整數，不重複 (重複的視為格式錯誤，不自動去重)
@@ -2415,6 +2420,31 @@ mod bounds {
         }
         link.handle(set(json!({"enabled": false}))).await.unwrap();
         assert!(!link.polling());
+    }
+
+    /// 回覆一行最多 1 MiB：超過時改回錯誤 (core 讀到太長的行會中斷整條連線)
+    #[test]
+    fn replies_never_exceed_the_line_limit() {
+        let overhead = reply_line(7, "x", Ok(json!(""))).len();
+        let at = reply_line(7, "x", Ok(json!("a".repeat(MAX_LINE - overhead))));
+        assert_eq!(at.len(), MAX_LINE);
+        for text in ["a".repeat(MAX_LINE - overhead + 1), "\n".repeat(MAX_LINE / 2)] {
+            for reply in [Ok(json!(text)), Err(text)] {
+                let v: Value = serde_json::from_str(&reply_line(7, "x", reply)).unwrap();
+                assert_eq!(v, json!({"id": 7, "ok": false, "error": "the result is too large"}));
+            }
+        }
+    }
+
+    /// set_state 的總期限短於 core 的等待：只換 label 30 秒，附通知 60 秒
+    #[test]
+    fn state_changes_share_a_deadline() {
+        let secs = |op: &str, args: Value| budget(op, &args).map(|d| d.as_secs());
+        assert_eq!(secs("set_state", json!({"state": "done"})), Some(20));
+        assert_eq!(secs("set_state", json!({"reply": null})), Some(20));
+        assert_eq!(secs("set_state", json!({"reply": "x"})), Some(45));
+        assert_eq!(secs("comment", json!({})), Some(45));
+        assert_eq!(secs("clone", json!({})), None);
     }
 
     #[test]

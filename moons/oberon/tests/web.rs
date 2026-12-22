@@ -578,3 +578,83 @@ async fn watch_marks_gone_items() {
             .is_err()
     );
 }
+
+async fn item(gl: &GitLab, c: &Init, section: &str, page: u32) -> Value {
+    let args = json!({"kind": "mr", "project_id": 7, "iid": 3, "section": section, "page": page});
+    web::dispatch(gl, c, "web_item", args).await.unwrap()
+}
+
+/// 變更與討論一頁的合計不超過控制通道一行 (1 MiB)：放不下的標示截斷，檔案照樣列出
+#[tokio::test]
+async fn large_pages_fit_in_one_line() {
+    let (s, gl, c) = server().await;
+    // 跳脫後變兩倍的字元、中文；放得下的不截斷
+    let diffs: Vec<Value> = (0..20)
+        .map(|i| {
+            let text = if i % 2 == 0 { "\"\\\t" } else { "中文字" };
+            json!({"old_path": format!("{i}"), "new_path": format!("{i}"), "diff": text.repeat(20_000)})
+        })
+        .collect();
+    get(&s, "/projects/7/merge_requests/3/diffs", json!(diffs)).await;
+    let v = item(&gl, &c, "changes", 1).await;
+    assert!(v.to_string().len() < 700 * 1024, "{}", v.to_string().len());
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 20);
+    assert_eq!(items[0]["diff"], diffs[0]["diff"]);
+    assert_eq!(items[0]["truncated"], false);
+    // 120000 + 180000 + 120000 + 180000 = 600000，剩 14400 給第 5 個 (每個字元 2 bytes)
+    assert_eq!(items[3]["truncated"], false);
+    assert_eq!(items[4]["diff"].as_str().unwrap().chars().count(), 7200);
+    assert_eq!(items[4]["truncated"], true);
+    assert_eq!(
+        (&items[19]["diff"], &items[19]["truncated"]),
+        (&json!(""), &json!(true))
+    );
+
+    get(&s, "/projects/7/merge_requests/3/approvals", json!({"approved_by": []})).await;
+    let threads: Vec<Value> = (1..=100u64)
+        .map(|n| {
+            json!({"id": format!("{n:x}"), "notes": [
+            {"id": n, "body": "中".repeat(16_000), "author": {"username": "eve"}}]})
+        })
+        .collect();
+    get(&s, "/projects/7/merge_requests/3/discussions", json!(threads)).await;
+    let v = item(&gl, &c, "overview", 1).await;
+    assert!(v.to_string().len() < 700 * 1024);
+    let d = v["discussions"].as_array().unwrap();
+    assert_eq!(d.len(), 100);
+    assert_eq!(d[0]["notes"][0]["body_truncated"], false);
+    assert_eq!(d[99]["notes"][0]["body_truncated"], true);
+}
+
+/// 一頁超過 200 則留言：標示截斷，仍可讀下一頁；放不下的討論串保留最新的留言
+#[tokio::test]
+async fn truncated_discussions_keep_the_next_page() {
+    let (s, gl, c) = server().await;
+    get(&s, "/projects/7/merge_requests/3/approvals", json!({"approved_by": []})).await;
+    let thread = |id: u64, notes: std::ops::Range<u64>| json!({"id": format!("{id:x}"), "notes": notes.map(|n| json!({"id": n, "body": "x"})).collect::<Vec<_>>()});
+    let mut first = vec![thread(1, 1..151), thread(2, 1001..1101)];
+    first.extend((3..=100).map(|i| thread(i, i * 10_000..i * 10_000 + 1)));
+    for (page, body) in [("1", json!(first)), ("2", json!([thread(200, 5001..5251)]))] {
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/7/merge_requests/3/discussions"))
+            .and(query_param("page", page))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&s)
+            .await;
+    }
+    let ids = |d: &Value| -> Vec<u64> {
+        let notes = d["notes"].as_array().unwrap();
+        notes.iter().map(|n| n["note_id"].as_u64().unwrap()).collect()
+    };
+    let v = item(&gl, &c, "overview", 1).await;
+    assert_eq!(v["next_page"], 2);
+    let d = v["discussions"].as_array().unwrap();
+    assert_eq!((d.len(), &d[2]), (3, &json!({"truncated": true})));
+    assert_eq!(ids(&d[0]).len(), 150);
+    assert_eq!(ids(&d[1]), (1051..1101).collect::<Vec<_>>());
+    let v = item(&gl, &c, "overview", 2).await;
+    assert_eq!(v["next_page"], Value::Null);
+    assert_eq!(ids(&v["discussions"][0]), (5051..5251).collect::<Vec<_>>());
+    assert_eq!(v["discussions"][1], json!({"truncated": true}));
+}
