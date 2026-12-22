@@ -632,6 +632,13 @@ fn web_session_longer(old: &Config, new: &Config) -> bool {
         || new.web.chat_minutes > old.web.chat_minutes
 }
 
+/// Agent 改成配額重置後自動續跑 (`agents.<名稱>.quota_resume = "auto"`，含省略)
+fn quota_resume_loosened(old: &Config, new: &Config) -> bool {
+    new.agents
+        .iter()
+        .any(|(name, a)| old.agents.get(name).is_some_and(|o| o.quota_resume_loosens(a)))
+}
+
 /// Claude Code 的使用統計開啟 (使用資料送到 Anthropic)。
 fn telemetry_enabled(old: &Config, new: &Config) -> bool {
     new.agent.telemetry && !old.agent.telemetry
@@ -657,6 +664,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
             .agents
             .iter()
             .any(|(name, a)| old.agents.get(name).is_some_and(|o| o.pending_loosens(a)))
+        || quota_resume_loosened(old, new)
         || new.agents.keys().filter(|a| old.agents.contains_key(*a)).any(|a| {
             let before = crate::permits::approves(old, a);
             crate::permits::approves(new, a).iter().any(|n| !before.contains(n))
@@ -712,6 +720,8 @@ fn loosening_what(old: &Config, new: &Config) -> &'static str {
         "audits tools and prompts from a hook instead of OpenTelemetry (denials are recorded only with the next prompt)"
     } else if web_session_longer(old, new) {
         "keeps WebUI logins valid or unattended chat turns running for longer"
+    } else if quota_resume_loosened(old, new) {
+        "lets core start agent turns by itself after a subscription quota resets (quota_resume = auto)"
     } else if git_loosened(old, new) {
         "allows more force pushes or discarding of git changes"
     } else if new.gitlab.comment_visibility == "public" && old.gitlab.comment_visibility != "public" {
@@ -1150,6 +1160,36 @@ mod tests {
             let what = loosening_what(&old, &new);
             assert!(what.contains(want), "{key}: {what}");
             assert_eq!(what.contains("GitLab"), key.starts_with("gitlab."), "{key}: {what}");
+        }
+    }
+
+    /// 繞過：Agent 改成配額重置後自動續跑是放寬 (省略也是 auto)；大小寫不同的值不算 auto (當 notify)
+    #[test]
+    fn quota_resume_to_auto_is_loosening() {
+        let with = |v: Option<&str>| {
+            let mut c = Config::default();
+            c.agents.insert(
+                "main".into(),
+                crate::agents::AgentEntry {
+                    quota_resume: v.map(str::to_string),
+                    ..Default::default()
+                },
+            );
+            c
+        };
+        for (before, after, loosens) in [
+            (Some("off"), Some("auto"), true),
+            (Some("notify"), None, true),
+            (Some("off"), Some("AUTO"), false),
+            (Some("off"), Some("notify"), false),
+            (None, Some("off"), false),
+            (Some("auto"), None, false),
+        ] {
+            let (old, new) = (with(before), with(after));
+            assert_eq!(loosening(&old, &new), loosens, "{before:?} → {after:?}");
+            if loosens {
+                assert!(loosening_what(&old, &new).contains("quota_resume"));
+            }
         }
     }
 

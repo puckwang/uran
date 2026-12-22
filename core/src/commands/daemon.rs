@@ -3263,22 +3263,19 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
             let window = crate::tasks::quota_waits::Window::parse(&a.window)
                 .ok_or_else(|| Error::new("window must be 5h or 7d"))?;
+            let cfg = env.config();
+            // 請求要來自那個回合的 Environment (同 threads::caller)
             let chat = super::chat::live_turn(agent, &req.session)
                 .filter(|_| !env.maybe_remote(agent, &req.session))
+                .filter(|(_, e)| {
+                    let want = crate::agents::ip_of(&cfg.environments, e);
+                    want.is_some() && req.source.as_deref() == want.as_deref()
+                })
                 .map(|(chat, _)| chat)
                 .ok_or_else(|| {
                     Error::new("only a turn uran started (a WebUI chat, thread or task turn) can be resumed; tell the user instead")
                 })?;
-            super::quota_resume::schedule(
-                store,
-                home,
-                &env.config(),
-                agent,
-                &chat,
-                window,
-                a.note,
-                crate::time::now_ms(),
-            )
+            super::quota_resume::schedule(store, home, &cfg, agent, &chat, window, a.note, crate::time::now_ms())
         }
         "draft_issue" => super::self_tune::draft_issue(&env.config(), env.secrets()?, &env.host_paths, args(req.args)?),
         "approve_request" => {
@@ -11194,10 +11191,13 @@ mod tests {
             home: Some(home.clone()),
             ..Default::default()
         };
-        let call = |agent: &str, session: &str, op: &str, args: Value| -> Value {
-            let line = json!({"id": 1, "op": op, "agent": agent, "session": session, "args": args}).to_string();
+        let ip = crate::agents::ip_of(&cfg.environments, crate::agents::DEFAULT_ENV).unwrap();
+        let call_from = |source: Option<&str>, agent: &str, session: &str, op: &str, args: Value| -> Value {
+            let line = json!({"id": 1, "op": op, "agent": agent, "session": session, "source": source, "args": args})
+                .to_string();
             serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
         };
+        let call = |agent: &str, session: &str, op: &str, args: Value| call_from(Some(&ip), agent, session, op, args);
         let now = (crate::time::now_ms() / 1000) as u64;
         let report = |five: f64| crate::quota::Report {
             five_hour: Some(crate::quota::Window {
@@ -11219,6 +11219,12 @@ mod tests {
         let (sd, sq) = ("3333333333333333", "4444444444444444");
         super::super::chat::fake_turn_for_test("dev", sd, chat, "default");
         super::super::chat::fake_turn_for_test("quiet", sq, quiet, "default");
+        // 別的 Environment 的容器 (或沒有來源) 冒用執行中的 session：拒絕
+        for source in [None, Some("10.0.0.99"), Some(" 172.30.0.10")] {
+            let r = call_from(source, "dev", sd, "resume_after_reset", json!({"window": "5h"}));
+            assert!(r["error"].as_str().unwrap().contains("only a turn uran started"), "{r}");
+        }
+        assert!(s.quota_wait(chat).unwrap().is_none());
         // 不在 core 開的回合 (互動 session、別的 Agent 的 session)：拒絕
         for (agent, session) in [("dev", "5555555555555555"), ("dev", ""), ("quiet", sd)] {
             let r = call(agent, session, "resume_after_reset", json!({"window": "5h"}));
@@ -11258,6 +11264,20 @@ mod tests {
             !n.contains("sekrit-quota-777") && n.chars().count() <= super::super::quota_resume::MAX_NOTE,
             "{n}"
         );
+        // 預約寫稽核 (交接只記長度)
+        let audited: String = std::fs::read_dir(home.path(crate::audit::HOST_DIR))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| std::fs::read_to_string(e.path()).unwrap())
+            .collect();
+        assert!(
+            audited.contains("\"action\":\"quota_wait\"")
+                && audited.contains("\"by\":\"agent\"")
+                && !audited.contains("sekrit-quota-777")
+                && !audited.contains("xxxx"),
+            "{audited}"
+        );
         // 同一個對話只能預約一次
         let r = call("dev", sd, "resume_after_reset", json!({"window": "5h"}));
         assert!(r["error"].as_str().unwrap().contains("already scheduled"), "{r}");
@@ -11289,12 +11309,19 @@ mod tests {
         let r = call("dev", sd, "usage_report", json!({}));
         assert_eq!(r["result"]["quota"]["seven_day"]["used_pct"], 30.0, "{r}");
         // tune_self 不能改 quota_resume
-        let ip = crate::agents::ip_of(&cfg.environments, crate::agents::DEFAULT_ENV).unwrap();
         let line = json!({"id": 1, "op": "tune_self", "agent": "dev", "session": sd, "source": ip,
                           "args": {"setting": "quota_resume", "value": "off", "reason": "x"}})
         .to_string();
         let r: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
         assert!(r["error"].is_string(), "{r}");
+        // 稽核寫不進去：不預約
+        s.quota_wait_remove(chat).unwrap();
+        let audit = home.path(crate::audit::HOST_DIR);
+        std::fs::remove_dir_all(&audit).unwrap();
+        std::fs::write(&audit, "not a directory").unwrap();
+        let r = call("dev", sd, "resume_after_reset", json!({"window": "5h"}));
+        assert!(r["error"].as_str().unwrap().contains("audit log"), "{r}");
+        assert!(s.quota_wait(chat).unwrap().is_none());
     }
 
     /// checklist_gen 的 git diff (最多 60 秒) 另開 thread：同一條控制通道上的其他請求先得到回覆，不被阻塞

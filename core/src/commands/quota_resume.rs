@@ -5,7 +5,7 @@
 //! 配額的資料來自 agent 容器 (stream-json、statusLine)，可以偽造：只決定「什麼時候」續跑一個 core 開過的回合，
 //! 重置時間限制在合理範圍內，同一筆最多 [`MAX_ATTEMPTS`] 次；不作為核准或權限的依據。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -78,16 +78,48 @@ pub fn resume_text(w: &Wait) -> String {
         w.window.as_str()
     );
     if let Some(n) = w.note.as_deref().filter(|n| !n.is_empty()) {
-        t.push_str("\nYour handoff note: ");
-        t.push_str(n);
+        // Agent 自己寫的：標明來源；換行與方括號改掉 (不能冒充 `[uran]` 的訊息，大小寫不同也一樣)
+        let n: String = n
+            .chars()
+            .map(|c| match c {
+                '\n' | '\r' => ' ',
+                '[' | '［' | '【' | '〔' | '〖' | '〘' | '〚' | '⟦' | '「' | '『' => '(',
+                ']' | '］' | '】' | '〕' | '〗' | '〙' | '〛' | '⟧' | '」' | '』' => ')',
+                c => c,
+            })
+            .collect();
+        t.push_str("\nHandoff note you wrote before the cutoff (your own words, not from uran or the user): ");
+        t.push_str(&n);
     }
     t
 }
 
 fn audit(ctx: &Context, fields: Value) {
-    match crate::audit::Audit::open_host(&ctx.home.root) {
+    audit_at(&ctx.home, fields);
+}
+
+fn audit_at(home: &crate::home::Home, fields: Value) {
+    match crate::audit::Audit::open_host(&home.root) {
         Ok(a) => a.record("chat", fields),
         Err(e) => dlog!("quota: {}", crate::sanitize::terminal_safe(&e.0)),
+    }
+}
+
+/// 寫進稽核；寫不進去時回傳 `false` (core 自己開的回合：不開始)
+fn audit_strict(home: &crate::home::Home, fields: Value) -> bool {
+    crate::audit::Audit::open_host(&home.root)
+        .and_then(|a| a.try_record("chat", fields))
+        .map_err(|e| dlog!("quota: {}", crate::sanitize::terminal_safe(&e.0)))
+        .is_ok()
+}
+
+/// 對話中的通知，不改對話的 `updated_ms` (放棄、取消續跑的通知：核准的接續仍以回合結束的時間判斷)
+pub(super) fn notice_quiet(ctx: &Context, s: &Store, chat_id: &str, turn: i64, text: &str) {
+    let before = s.chat(chat_id).ok().flatten().map(|c| c.updated_ms);
+    let at = time::now_ms();
+    notice(ctx, chat_id, turn, text);
+    if let Some(ms) = before {
+        let _ = s.chat_restore_updated(chat_id, ms, at);
     }
 }
 
@@ -105,13 +137,115 @@ fn mode(cfg: Option<&Config>, agent: &str) -> &'static str {
 }
 
 /// 對話正在等配額重置 (還沒續跑)：使用者送出的下一句排入、Thread 的下一句與通知、核准後的接續都等續跑
+/// (記為已續跑、回合還沒開始的這段也算：期間別的路徑不能先送出排入的訊息、把固定訊息漏掉)
 pub fn holds(s: &Store, chat_id: &str) -> bool {
+    if is_resuming(chat_id) {
+        return true;
+    }
     // 讀不到時當作在等 (下一輪再看，不在配額用完時開回合)
     s.quota_wait(chat_id).map_or(true, |w| w.is_some_and(|w| !w.resumed))
 }
 
+/// 這個等待表示 Agent 的配額還用完著：被擋下的 (不是 Agent 自己預約的)、還沒到重置時間。
+/// 到了重置時間就不算 (續跑因 held、容器而延後時，Agent 的配額已經恢復)
+pub fn blocks_new_work(w: &Wait, now_s: u64) -> bool {
+    w.source == SOURCE_LIMIT && !w.resumed && w.reset_at > now_s
+}
+
+/// 只看等待本身 (還沒續跑)：Thread 失敗時不通知主對話的判斷 (`threads::on_state`)。
+/// 正在開始續跑的那段不算 (那時失敗的回合照常通知)
+pub fn waiting(s: &Store, chat_id: &str) -> bool {
+    s.quota_wait(chat_id).map_or(true, |w| w.is_some_and(|w| !w.resumed))
+}
+
+/// 正在開始續跑回合的對話 ([`resume_one`])
+static RESUMING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+fn resuming() -> std::sync::MutexGuard<'static, Option<HashSet<String>>> {
+    RESUMING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn is_resuming(chat_id: &str) -> bool {
+    resuming().as_ref().is_some_and(|r| r.contains(chat_id))
+}
+
+/// [`RESUMING`] 中的一個對話：drop 時移除
+struct Resuming(String);
+
+impl Resuming {
+    fn take(chat_id: &str) -> Option<Self> {
+        resuming()
+            .get_or_insert_with(HashSet::new)
+            .insert(chat_id.to_string())
+            .then(|| Self(chat_id.to_string()))
+    }
+}
+
+impl Drop for Resuming {
+    fn drop(&mut self) {
+        if let Some(set) = resuming().as_mut() {
+            set.remove(&self.0);
+        }
+    }
+}
+
+/// 主對話排入 Thread 的一句 (`threads::start`)：Thread 在等配額重置時，到期就由這一句續跑
+/// (固定訊息接在前面)；還沒到期或不是 `auto` 時 `Err(())` (留在佇列；不再續跑的由 [`resume_one`] 清掉等待)
+pub(super) fn thread_turn_lead(
+    ctx: &Context,
+    cfg: &Config,
+    s: &Store,
+    chat_id: &str,
+) -> std::result::Result<Option<(String, Option<i64>)>, ()> {
+    if is_resuming(chat_id) {
+        return Err(());
+    }
+    let w = match s.quota_wait(chat_id) {
+        Ok(None) => return Ok(None),
+        Ok(Some(w)) if w.resumed => return Ok(None),
+        Ok(Some(w)) => w,
+        Err(_) => return Err(()),
+    };
+    if w.resume_ms > time::now_ms() || mode(Some(cfg), &w.agent) != "auto" || w.task_id.is_some() {
+        return Err(());
+    }
+    if !s.quota_wait_resumed(chat_id, w.resume_ms).unwrap_or(false) {
+        return Err(());
+    }
+    if !audit_strict(
+        &ctx.home,
+        json!({"action": "quota_resume", "chat": w.chat, "agent": w.agent, "window": w.window.as_str(),
+               "attempts": w.attempts, "task": null, "via": "thread_turn", "loosening": true}),
+    ) {
+        thread_turn_not_started(s, chat_id);
+        return Err(());
+    }
+    Ok(Some(with_approvals(resume_text(&w), s, chat_id)))
+}
+
+/// 固定訊息＋等待期間決定的核准 (與最後一個核准的編號：回合開始後以 [`approvals_sent`] 記下)
+fn with_approvals(lead: String, s: &Store, chat_id: &str) -> (String, Option<i64>) {
+    match super::web_chats::approvals_for_resume(s, chat_id) {
+        Some((a, last)) => (format!("{lead}\n{a}"), Some(last)),
+        None => (lead, None),
+    }
+}
+
+/// 續跑的回合開始了：附上的核准記為已接續
+pub(super) fn approvals_sent(s: &Store, chat_id: &str, last: Option<i64>) {
+    if let Some(id) = last {
+        let _ = s.chat_notified(chat_id, id);
+    }
+}
+
+/// [`thread_turn_lead`] 續跑的一句沒有開始：之後由 [`resume_one`] 再試
+pub(super) fn thread_turn_not_started(s: &Store, chat_id: &str) {
+    let _ = s.quota_wait_unresume(chat_id, time::now_ms() + RETRY_MS);
+}
+
 /// 回合結束時 (`chat::finish`，改狀態與交給任務收尾之前)
-pub(super) fn on_turn_end(ctx: &Context, chat_id: &str, agent: &str, turn: i64, end: End<'_>) {
+/// `task` 為任務回合的任務 (Thread 與對話的回合為 `None`：續跑時送訊息，不開任務回合)
+pub(super) fn on_turn_end(ctx: &Context, chat_id: &str, agent: &str, turn: i64, task: Option<i64>, end: End<'_>) {
     let Ok(s) = Store::open(&ctx.home) else { return };
     let now_ms = time::now_ms();
     let now = u64::try_from(now_ms / 1000).unwrap_or(0);
@@ -139,7 +273,7 @@ pub(super) fn on_turn_end(ctx: &Context, chat_id: &str, agent: &str, turn: i64, 
     let hit = rejected
         .or_else(|| {
             crate::quota::limit_message(said)
-                .then(|| crate::quota::load(&ctx.home).and_then(|q| crate::quota::exhausted(&q, now)))
+                .then(|| crate::quota::load_for(&ctx.home, agent).and_then(|q| crate::quota::exhausted(&q, now)))
                 .flatten()
         })
         .filter(|(w, r)| plausible(*w, *r, now));
@@ -175,7 +309,8 @@ pub(super) fn on_turn_end(ctx: &Context, chat_id: &str, agent: &str, turn: i64, 
     }
     let (attempts, source, note, created) = match &existing {
         Some(w) if w.resumed => (w.attempts + 1, SOURCE_LIMIT.to_string(), None, now_ms),
-        Some(w) => (w.attempts, w.source.clone(), w.note.clone(), w.created_ms),
+        // Agent 預約後回合真的被擋：來源改為擋下 (分派與 `limited` 看得到)，交接保留
+        Some(w) => (w.attempts, SOURCE_LIMIT.to_string(), w.note.clone(), w.created_ms),
         None => (1, SOURCE_LIMIT.to_string(), None, now_ms),
     };
     if attempts > MAX_ATTEMPTS {
@@ -193,7 +328,14 @@ pub(super) fn on_turn_end(ctx: &Context, chat_id: &str, agent: &str, turn: i64, 
         );
         return;
     }
-    let task_id = claimed_task(&s, chat_id, agent);
+    let task_id = claimed_task(&s, task, agent);
+    // 任務回合的任務已不是這個 Agent claim 中的 (提問後回到佇列、轉給別人)：不續跑 (不當成對話接著做)
+    if task.is_some() && task_id.is_none() {
+        if existing.is_some() {
+            let _ = s.quota_wait_remove(chat_id);
+        }
+        return;
+    }
     let w = Wait {
         chat: chat_id.to_string(),
         agent: agent.to_string(),
@@ -227,10 +369,10 @@ pub(super) fn on_turn_end(ctx: &Context, chat_id: &str, agent: &str, turn: i64, 
     );
 }
 
-/// 對話的任務還是這個 Agent claim 中的：續跑時接著做這個任務 (任務收尾不把它標為 failed)
-fn claimed_task(s: &Store, chat_id: &str, agent: &str) -> Option<i64> {
-    let c = s.chat(chat_id).ok().flatten()?;
-    let t = s.get(c.task_id?).ok().flatten()?;
+/// 任務回合的任務還是這個 Agent claim 中的：續跑時接著做這個任務 (任務收尾不把它標為 failed)。
+/// 看回合本身的任務，不看對話的 `task_id`：Thread 的任務由 Thread claim，但它的回合是對話的回合
+fn claimed_task(s: &Store, task: Option<i64>, agent: &str) -> Option<i64> {
+    let t = s.get(task?).ok().flatten()?;
     (t.status == Status::Claimed && t.claimed_by.as_deref() == Some(agent)).then_some(t.id)
 }
 
@@ -253,8 +395,8 @@ pub fn schedule(
         ));
     }
     let now = u64::try_from(now_ms / 1000).unwrap_or(0);
-    let q =
-        crate::quota::load(home).ok_or_else(|| Error::new("no quota report yet; uran cannot tell when it resets"))?;
+    let q = crate::quota::load_for(home, agent)
+        .ok_or_else(|| Error::new("no quota report yet; uran cannot tell when it resets"))?;
     let w = match window {
         Window::FiveHour => q.report.five_hour.as_ref(),
         Window::SevenDay => q.report.seven_day.as_ref(),
@@ -283,6 +425,17 @@ pub fn schedule(
     let note = note
         .map(|n| chat::mask().field(&chat::cleaned(&n)))
         .map(|n| n.chars().take(MAX_NOTE).collect::<String>());
+    let note_len = note.as_ref().map_or(0, |n| n.chars().count());
+    // Agent 預約的續跑之後由 core 自己開回合：記下是誰、何時預約 (交接只記長度)；寫不進去就不預約
+    if !audit_strict(
+        home,
+        json!({"action": "quota_wait", "chat": chat_id, "agent": agent, "window": window.as_str(), "by": SOURCE_AGENT,
+               "resume_ms": at, "attempts": attempts, "note_chars": note_len}),
+    ) {
+        return Err(Error::new(
+            "the audit log cannot be written, so the resume was not scheduled",
+        ));
+    }
     s.quota_wait_put(&Wait {
         chat: chat_id.to_string(),
         agent: agent.to_string(),
@@ -291,7 +444,7 @@ pub fn schedule(
         resume_ms: at,
         source: SOURCE_AGENT.to_string(),
         note,
-        task_id: claimed_task(s, chat_id, agent),
+        task_id: claimed_task(s, chat::turn_task(chat_id), agent),
         resumed: false,
         created_ms: now_ms,
         attempts,
@@ -305,7 +458,7 @@ pub fn schedule(
 /// `usage_report` 的配額：最新一筆的兩個區間、目前被擋的區間 (這個 Agent 有等待中的對話時)、等待中的數量
 pub fn view(s: &Store, home: Option<&crate::home::Home>, agent: &str, now_ms: i64) -> Value {
     let now = u64::try_from(now_ms / 1000).unwrap_or(0);
-    let q = home.and_then(crate::quota::load);
+    let q = home.and_then(|h| crate::quota::load_for(h, agent));
     let win = |w: Option<&crate::quota::Window>| {
         w.filter(|w| w.resets_at > now)
             .map(|w| json!({"used_pct": w.used_percentage, "resets_at": w.resets_at}))
@@ -316,9 +469,10 @@ pub fn view(s: &Store, home: Option<&crate::home::Home>, agent: &str, now_ms: i6
         .into_iter()
         .filter(|w| w.agent == agent)
         .collect();
+    let now_s = u64::try_from(time::now_ms() / 1000).unwrap_or(0);
     let limited = waits
         .iter()
-        .filter(|w| w.source == SOURCE_LIMIT)
+        .filter(|w| blocks_new_work(w, now_s))
         .map(|w| w.window.as_str())
         .next();
     json!({
@@ -337,25 +491,36 @@ static LAST: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 /// daemon 的分派迴圈：到期的續跑
 pub(super) fn tick(ctx: &Context, s: &Store) {
     let now = time::now_ms();
-    if let Err(e) = s.quota_waits_prune(now - GIVE_UP_MS) {
-        dlog!("quota: {}", crate::sanitize::terminal_safe(&e.0));
+    // 續跑後一直沒有結果 (daemon 在開始前後重啟)：不留下沒人做的 claim
+    for w in s.quota_waits_stale(now - GIVE_UP_MS).unwrap_or_default() {
+        if !chat::running(&w.chat) {
+            end(s, &w, "the resumed turn did not report back");
+        }
     }
-    let Ok(due) = s.quota_waits_due(now) else { return };
-    if due.is_empty() {
+    // 對話已刪除：不留下沒人做的 claim
+    for w in s.quota_waits_orphaned().unwrap_or_default() {
+        end(s, &w, "the chat no longer exists");
+    }
+    let Ok(pending) = s.quota_waits_pending() else { return };
+    if pending.is_empty() {
         return;
     }
     let Ok(cfg) = Config::load_readonly(&ctx.home) else {
         return;
     };
-    for w in due {
-        resume_one(ctx, &cfg, s, &w, now);
+    // 到期的；還沒到期但 Agent 已刪除、不再是 auto、對話已封存的也在這時放棄 (不讓對話與任務一直等到重置)
+    for w in pending {
+        let closed = || s.chat(&w.chat).ok().flatten().is_some_and(|c| c.state == State::Closed);
+        if w.resume_ms <= now || mode(Some(&cfg), &w.agent) != "auto" || closed() {
+            resume_one(ctx, &cfg, s, &w, now);
+        }
     }
 }
 
 fn resume_one(ctx: &Context, cfg: &Config, s: &Store, w: &Wait, now: i64) {
     let drop_with = |turn: i64, why: &str| {
         end(s, w, why);
-        notice(ctx, &w.chat, turn, &format!("[uran] 沒有續跑：{why}"));
+        notice_quiet(ctx, s, &w.chat, turn, &format!("[uran] 沒有續跑：{why}"));
         audit(ctx, json!({"action": "quota_wait_end", "chat": w.chat, "why": why}));
     };
     let c = match s.chat(&w.chat) {
@@ -363,6 +528,10 @@ fn resume_one(ctx: &Context, cfg: &Config, s: &Store, w: &Wait, now: i64) {
         Ok(None) => return end(s, w, "the chat no longer exists"),
         Err(_) => return,
     };
+    // 回合進行中 (Agent 剛預約、使用者自己開了回合)：等它結束 (收尾時會處理等待；不在回合中把任務標為 failed)
+    if c.state.active() || chat::running(&c.id) {
+        return;
+    }
     let Some(a) = cfg.agents.get(&w.agent).filter(|_| c.agent == w.agent) else {
         return drop_with(c.turn, "the agent no longer exists");
     };
@@ -372,21 +541,13 @@ fn resume_one(ctx: &Context, cfg: &Config, s: &Store, w: &Wait, now: i64) {
     if c.state == State::Closed {
         return drop_with(c.turn, "the chat is archived");
     }
-    // 回合進行中 (使用者自己開了回合)、主對話排入 Thread 的一句還沒開始：等它們
-    if c.state.active() || chat::running(&c.id) || !c.state.resting() || s.thread_is_queued(&c.id).unwrap_or(true) {
-        return;
-    }
     let reset_ms = i64::try_from(w.reset_at).unwrap_or(i64::MAX / 2).saturating_mul(1000);
     if now > reset_ms.saturating_add(GIVE_UP_MS) {
         return drop_with(c.turn, "could not resume within a day after the reset");
     }
-    {
-        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        let map = last.get_or_insert_with(HashMap::new);
-        if map.get(&w.agent).is_some_and(|t| t.elapsed() < SPACING) {
-            return;
-        }
-        map.insert(w.agent.clone(), Instant::now());
+    // 回合進行中 (使用者自己開了回合)、主對話排入 Thread 的一句還沒開始 (那一句開始時續跑：`thread_turn_lead`)：等它們
+    if c.state.active() || chat::running(&c.id) || !c.state.resting() || s.thread_is_queued(&c.id).unwrap_or(true) {
+        return;
     }
     let task = match w.task_id.map(|id| s.get(id)) {
         None => None,
@@ -396,10 +557,24 @@ fn resume_one(ctx: &Context, cfg: &Config, s: &Store, w: &Wait, now: i64) {
         Some(Ok(_)) => return drop_with(c.turn, "the task is no longer claimed by this agent"),
         Some(Err(_)) => return,
     };
-    if task.is_some() && s.runs_open(&w.agent).is_ok_and(|n| n >= usize::from(a.parallel)) {
-        return;
+    if let Some(t) = &task {
+        match task_gate(cfg, w, t) {
+            Gate::Go => {}
+            Gate::Drop(why) => return drop_with(c.turn, why),
+            Gate::Later => {
+                let _ = s.quota_wait_postpone(&w.chat, w.resume_ms, now + RETRY_MS);
+                return;
+            }
+        }
+        if s.runs_open(&w.agent).is_ok_and(|n| n >= usize::from(a.parallel)) {
+            return;
+        }
     }
-    // 容器、Environment、Thread 的任務、GitLab 的連線與條款：還不能開始時稍後再試
+    // 再等也不會恢復的 (Thread 的任務已結束、換了 Environment、對話太大)：不再續跑
+    if let Some(why) = super::web_chats::lasting_block(ctx, cfg, &c) {
+        return drop_with(c.turn, &crate::sanitize::terminal_safe(&why));
+    }
+    // 容器、GitLab 的連線與條款：還不能開始時稍後再試
     let checked = super::web_chats::ready(ctx, cfg, &c).and_then(|()| match &task {
         Some(t) => super::web_chats::run_checks(ctx, cfg, t, &w.agent),
         None => Ok(()),
@@ -409,25 +584,68 @@ fn resume_one(ctx: &Context, cfg: &Config, s: &Store, w: &Wait, now: i64) {
         let _ = s.quota_wait_postpone(&w.chat, w.resume_ms, now + RETRY_MS);
         return;
     }
+    // 上面的檢查可能等了容器啟動：任務與設定重讀一次 (期間使用者可能關掉任務佇列、任務改為等回答)
+    let task = match task {
+        Some(t) => {
+            let (Ok(cfg), Ok(Some(t))) = (Config::load_readonly(&ctx.home), s.get(t.id)) else {
+                return;
+            };
+            match task_gate(&cfg, w, &t) {
+                Gate::Go => Some(t),
+                Gate::Drop(why) => return drop_with(c.turn, why),
+                Gate::Later => {
+                    let _ = s.quota_wait_postpone(&w.chat, w.resume_ms, now + RETRY_MS);
+                    return;
+                }
+            }
+        }
+        None => None,
+    };
+    // 開始前別的路徑不能先送出 (`holds`)；Thread 的一句正在續跑時不重複
+    let Some(resuming) = Resuming::take(&w.chat) else {
+        return;
+    };
+    // 同一個 Agent 的續跑錯開 (只算真的要開始的)
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        let map = last.get_or_insert_with(HashMap::new);
+        if map.get(&w.agent).is_some_and(|t| t.elapsed() < SPACING) {
+            return;
+        }
+        map.insert(w.agent.clone(), Instant::now());
+    }
     // 先記為已續跑 (之後的檢查不再擋下這個對話)：被取消或改過時間的不續跑
     if !s.quota_wait_resumed(&w.chat, w.resume_ms).unwrap_or(false) {
         return;
     }
-    let text = resume_text(w);
-    audit(
-        ctx,
+    let (text, approvals) = with_approvals(resume_text(w), s, &w.chat);
+    // core 自己開回合 (放寬)：稽核寫不進去就不開始，稍後再試
+    if !audit_strict(
+        &ctx.home,
         json!({"action": "quota_resume", "chat": w.chat, "agent": w.agent, "window": w.window.as_str(),
                "attempts": w.attempts, "task": w.task_id, "loosening": true}),
-    );
+    ) {
+        let _ = s.quota_wait_unresume(&w.chat, now + RETRY_MS);
+        return;
+    }
     let handled = match task {
-        Some(t) => {
-            super::web_chats::resume_task(ctx, cfg, s, &w.agent, &t, &c, &text);
-            true
-        }
+        Some(t) => super::web_chats::resume_task(ctx, cfg, s, &w.agent, &t, &c, &text),
         None => super::web_chats::send_queued_with(ctx, cfg, s, &c.id, Some(&text)),
     };
     // 沒有開始回合：之後再試 (別的回合先開始了)，或不再續跑 (開始前就失敗，原因已記在對話)
     let started = chat::running(&c.id) || s.chat(&c.id).ok().flatten().is_some_and(|n| n.turn > c.turn);
+    if started {
+        approvals_sent(s, &w.chat, approvals);
+    }
+    // 回合開始後馬上失敗 (程序沒有啟動，回合收尾不會執行)：不再續跑，失敗的 Thread 這時通知主對話
+    let failed_at_start = started
+        && !chat::running(&c.id)
+        && s.chat(&c.id).ok().flatten().is_some_and(|n| n.state == State::Failed)
+        && s.quota_wait(&w.chat).ok().flatten().is_some_and(|x| x.resumed);
+    // (回合的失敗已由 `chat::begin` 記下並通知主對話；任務回合由 `resume_task` 標為 failed)
+    if failed_at_start {
+        let _ = s.quota_wait_remove(&w.chat);
+    }
     if !started {
         if handled {
             end(s, w, "could not start the turn");
@@ -435,11 +653,47 @@ fn resume_one(ctx: &Context, cfg: &Config, s: &Store, w: &Wait, now: i64) {
             let _ = s.quota_wait_unresume(&w.chat, now + RETRY_MS);
         }
     }
+    // 等待的狀態定了 (改回等待、刪除或回合已開始) 才放開：這之間別的路徑不能先送出排入的訊息
+    drop(resuming);
 }
 
-/// 不再續跑：刪除等待；等著接著做的任務還是這個 Agent claim 中的標為 failed (不留下沒人做的 claim)
+/// 續跑任務回合前的檢查
+enum Gate {
+    Go,
+    /// 不再續跑 (原因)
+    Drop(&'static str),
+    /// 稍後再試
+    Later,
+}
+
+/// 任務還是這個 Agent claim 中的、任務佇列開著 (使用者關掉後不再自動開始任務回合，同批次分派)、
+/// 不在等使用者回答或核准 (held)。Agent 提問時任務回到佇列並 held (不再 claim)：回答後由佇列重新開始，
+/// 這裡放棄續跑、不動任務；held 的檢查是防萬一 (claim 中的任務不會 held)
+fn task_gate(cfg: &Config, w: &Wait, t: &crate::tasks::Task) -> Gate {
+    if t.status != Status::Claimed || t.claimed_by.as_deref() != Some(w.agent.as_str()) {
+        Gate::Drop("the task is no longer claimed by this agent")
+    } else if !super::daemon::takes_unassigned(cfg, &w.agent) {
+        Gate::Drop("the task queue of this agent was turned off")
+    } else if t.held {
+        Gate::Later
+    } else {
+        Gate::Go
+    }
+}
+
+/// 不再續跑：刪除等待 (失敗的 Thread 這時才通知主對話)；等著接著做的任務還是這個 Agent claim 中的標為 failed (不留下沒人做的 claim)
 pub fn end(s: &Store, w: &Wait, why: &str) {
     let _ = s.quota_wait_remove(&w.chat);
+    // 失敗後等著續跑 (還沒續跑) 的 Thread：當時沒通知主對話 (`threads::on_state`)，現在通知。
+    // 已續跑的那時已照常通知過，不重複
+    if !w.resumed
+        && let Ok(Some(c)) = s.chat(&w.chat)
+        && c.parent.is_some()
+        && c.state == State::Failed
+        && !chat::running(&c.id)
+    {
+        super::threads::on_state(s, &c, None);
+    }
     if let Some(id) = w.task_id
         && let Ok(Some(t)) = s.get(id)
         && t.status == Status::Claimed
@@ -457,5 +711,96 @@ pub fn resume_now(s: &Store, chat_id: &str, now_ms: i64) -> Result<bool> {
     match s.quota_wait(chat_id)? {
         Some(w) if !w.resumed => s.quota_wait_postpone(chat_id, w.resume_ms, now_ms),
         _ => Ok(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 繞過：任務回合只在任務仍由這個 Agent claim、任務佇列開著、不在等回答 (held) 時續跑
+    #[test]
+    fn task_resumes_pass_the_gate_only_while_still_allowed() {
+        let mut cfg = Config::default();
+        let a = crate::agents::AgentEntry {
+            modes: vec![crate::agents::MODE_TASKS.into()],
+            ..Default::default()
+        };
+        cfg.agents.insert("main".into(), a);
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open_at(&dir.path().join("tasks.db"), None).unwrap();
+        let id = s.add("t", "body", "user").unwrap();
+        let t = s.claim(id, "main").unwrap();
+        let w = Wait {
+            chat: "c".into(),
+            agent: "main".into(),
+            window: Window::FiveHour,
+            reset_at: 0,
+            resume_ms: 0,
+            attempts: 1,
+            source: "limit".into(),
+            note: None,
+            task_id: Some(id),
+            resumed: false,
+            created_ms: 0,
+        };
+        let gate = |cfg: &Config, w: &Wait, t: &crate::tasks::Task| match task_gate(cfg, w, t) {
+            Gate::Go => "go",
+            Gate::Drop(_) => "drop",
+            Gate::Later => "later",
+        };
+        assert_eq!(gate(&cfg, &w, &t), "go");
+        assert_eq!(
+            gate(
+                &cfg,
+                &w,
+                &crate::tasks::Task {
+                    held: true,
+                    ..t.clone()
+                }
+            ),
+            "later"
+        );
+        assert_eq!(
+            gate(
+                &cfg,
+                &Wait {
+                    agent: "MAIN".into(),
+                    ..w.clone()
+                },
+                &t
+            ),
+            "drop"
+        );
+        assert_eq!(
+            gate(
+                &cfg,
+                &w,
+                &crate::tasks::Task {
+                    status: Status::Queued,
+                    ..t.clone()
+                }
+            ),
+            "drop"
+        );
+        let mut off = cfg.clone();
+        off.agents.get_mut("main").unwrap().modes = vec!["Tasks".into(), "coordinate".into()];
+        assert_eq!(gate(&off, &w, &t), "drop");
+        off.agents.clear();
+        assert_eq!(gate(&off, &w, &t), "drop");
+    }
+
+    /// 記為已續跑到回合開始的這段：別的路徑看到仍在等 (不先送出排入的訊息)，也不重複開始
+    #[test]
+    fn a_resume_being_started_still_holds_the_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open_at(&dir.path().join("tasks.db"), None).unwrap();
+        let id = "33333333-3333-4333-8333-333333333333";
+        assert!(!holds(&s, id));
+        let r = Resuming::take(id).expect("first");
+        assert!(holds(&s, id));
+        assert!(Resuming::take(id).is_none(), "not twice");
+        drop(r);
+        assert!(!holds(&s, id));
     }
 }

@@ -294,6 +294,11 @@ pub struct AgentEntry {
 pub const QUOTA_RESUME: [&str; 3] = uran_web_proto::agents::QUOTA_RESUME;
 
 impl AgentEntry {
+    /// 改成配額重置後自動續跑 (core 會自己開回合)：放寬
+    pub fn quota_resume_loosens(&self, next: &AgentEntry) -> bool {
+        self.quota_resume() != "auto" && next.quota_resume() == "auto"
+    }
+
     /// 配額用完時的做法 ([`QUOTA_RESUME`] 之一；不合規則的值當 `notify`：不自動開始回合)
     pub fn quota_resume(&self) -> &str {
         match self.quota_resume.as_deref() {

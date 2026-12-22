@@ -124,12 +124,12 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
-    /// 已續跑、回合開始的：記為 `resumed` (只改還在等待的那一筆，被取消或取代的不動)
+    /// 已續跑、回合開始的：記為 `resumed`，續跑時間改為現在 (之後「一直沒有結果」從這時算)。只改還在等待的那一筆，被取消或取代的不動
     pub fn quota_wait_resumed(&self, chat: &str, resume_ms: i64) -> Result<bool> {
         self.conn
             .execute(
-                "UPDATE quota_waits SET resumed = 1 WHERE chat = ?1 AND resumed = 0 AND resume_ms = ?2",
-                params![chat, resume_ms],
+                "UPDATE quota_waits SET resumed = 1, resume_ms = ?3 WHERE chat = ?1 AND resumed = 0 AND resume_ms = ?2",
+                params![chat, resume_ms, crate::time::now_ms()],
             )
             .map(|n| n > 0)
             .map_err(|e| self.db(e))
@@ -157,28 +157,22 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
-    /// 到期、還沒續跑的 (早到期的在前)
-    pub fn quota_waits_due(&self, now_ms: i64) -> Result<Vec<Wait>> {
-        self.waits(
-            "WHERE resumed = 0 AND resume_ms <= ?1 ORDER BY resume_ms, created_ms",
-            now_ms,
-        )
-    }
-
-    /// 還沒續跑的 (總覽與 `usage_report`)
+    /// 還沒續跑的 (早到期的在前；分派迴圈、總覽與 `usage_report`)
     pub fn quota_waits_pending(&self) -> Result<Vec<Wait>> {
         self.waits("WHERE resumed = 0 AND ?1 = ?1 ORDER BY resume_ms", 0)
     }
 
-    /// 續跑後一直沒有結果的 (對話已刪除、daemon 重啟)：超過 `before_ms` 的刪除
-    pub fn quota_waits_prune(&self, before_ms: i64) -> Result<usize> {
-        self.conn
-            .execute(
-                "DELETE FROM quota_waits WHERE (resumed = 1 AND resume_ms < ?1)
-                   OR NOT EXISTS (SELECT 1 FROM chats c WHERE c.id = quota_waits.chat)",
-                [before_ms],
-            )
-            .map_err(|e| self.db(e))
+    /// 續跑後一直沒有結果的 (daemon 重啟)：續跑時間早於 `before_ms` 的 (由呼叫端收尾)
+    pub fn quota_waits_stale(&self, before_ms: i64) -> Result<Vec<Wait>> {
+        self.waits("WHERE resumed = 1 AND resume_ms < ?1", before_ms)
+    }
+
+    /// 對話已刪除的等待 (由呼叫端收尾：等著接著做的任務標為 failed)
+    pub fn quota_waits_orphaned(&self) -> Result<Vec<Wait>> {
+        self.waits(
+            "WHERE ?1 = ?1 AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.id = quota_waits.chat)",
+            0,
+        )
     }
 
     fn waits(&self, filter: &str, arg: i64) -> Result<Vec<Wait>> {

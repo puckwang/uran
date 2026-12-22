@@ -561,7 +561,7 @@ fn read(store: &Store, home: &Home, t: &Chat) -> Result<Value> {
 pub fn on_state(store: &Store, c: &Chat, tool: Option<&str>) {
     let Some(parent) = &c.parent else { return };
     // 因配額中斷、重置後自己續跑：不叫醒主對話 (同一份配額，主對話的回合也會被擋，也不要重做 Thread 的工作)
-    if c.state == State::Failed && super::quota_resume::holds(store, &c.id) {
+    if c.state == State::Failed && super::quota_resume::waiting(store, &c.id) {
         return;
     }
     let what = match c.state {
@@ -1001,10 +1001,10 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn) -> b
     if t.turn != j.turn {
         return true;
     }
-    // Thread 在等配額重置：留在佇列，續跑的回合結束後才開始
-    if super::quota_resume::holds(store, &t.id) {
+    // Thread 在等配額重置：留在佇列；到了續跑的時間由這一句續跑 (固定訊息在前)
+    let Ok(lead) = super::quota_resume::thread_turn_lead(ctx, cfg, store, &t.id) else {
         return false;
-    }
+    };
     let task = t.task_id.and_then(|id| store.get(id).ok().flatten());
     let ready = super::web_chats::ready(ctx, cfg, &t).and_then(|()| untrusted(store, &t).map_err(|e| e.0));
     let result = ready.and_then(|untrusted| {
@@ -1017,19 +1017,41 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn) -> b
                 kind: super::agent::SessionKind::Chat,
                 web: true,
                 user_text: Some(&j.text),
-                prompt: thread_prompt(&j.from, &j.text, task.as_ref()),
+                prompt: match &lead {
+                    Some((l, _)) => format!("{l}\n\n{}", thread_prompt(&j.from, &j.text, task.as_ref())),
+                    None => thread_prompt(&j.from, &j.text, task.as_ref()),
+                },
                 task: None,
                 untrusted,
                 from: Some(&j.from),
-                notice: None,
+                // 續跑的固定訊息 (含 Agent 的交接) 在 Thread 中顯示為通知
+                notice: lead.as_ref().map(|(l, _)| l.as_str()),
             },
         )
         .map_err(|e| e.0)
     });
+    // 續跑的一句開始了：附上的核准記為已接續
+    if let Some((_, approvals)) = &lead
+        && result.as_ref().map_or_else(|why| chat::started(why), |_| true)
+    {
+        super::quota_resume::approvals_sent(store, &t.id, *approvals);
+    }
+    // 續跑的一句開始後馬上失敗 (已記為失敗並通知主對話)：不再續跑
+    if lead.is_some() && result.as_ref().is_err_and(|why| chat::started(why)) {
+        let _ = store.quota_wait_remove(&t.id);
+    }
     // 回合開始後才失敗的已記為失敗並通知主對話 (`chat::begin`)
     if let Err(why) = result.as_ref().map_err(String::as_str)
         && !chat::started(why)
     {
+        if lead.is_some() {
+            // 還開不了 (容器等)：這一句留在佇列，稍後由它再續跑；不會恢復的原因：不再續跑，照常回報
+            if super::web_chats::lasting_block(ctx, cfg, &t).is_none() {
+                super::quota_resume::thread_turn_not_started(store, &t.id);
+                return false;
+            }
+            let _ = store.quota_wait_remove(&t.id);
+        }
         let why = crate::sanitize::terminal_safe(why);
         let _ = chat::push(
             &ctx.home,

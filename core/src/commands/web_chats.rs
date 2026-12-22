@@ -226,6 +226,23 @@ pub(super) fn continue_after_approvals(ctx: &Context) {
     }
 }
 
+/// 配額重置後的續跑：等待期間決定的核准 (同 [`continue_after_approvals`]，那時因等待而跳過)，接在固定訊息後面。
+/// 回傳文字與最後一個核准的編號：回合開始後由呼叫端記下已接續 (`Store::chat_notified`)；沒開始時下次續跑再附上，
+/// 等待取消時由 [`continue_after_approvals`] 照常接續
+pub(super) fn approvals_for_resume(s: &Store, chat_id: &str) -> Option<(String, i64)> {
+    let (c, session, notified) = s
+        .chats_after_turn()
+        .ok()?
+        .into_iter()
+        .find(|(c, _, _)| c.id == chat_id)?;
+    let list = s.approvals_of_session(&c.agent, &session).ok()?;
+    let decided = to_continue(list, notified, c.updated_ms, |id| {
+        super::daemon::answer_was_seen(&session, id)
+    });
+    let last = decided.last()?.0;
+    Some((approvals_prompt(&decided), last))
+}
+
 /// 要接續的核准：還有 pending 時不接續；只取上次接續之後、沒有過期，且回合結束 (`ended_ms`) 之後才決定的，
 /// 或回合中核准但沒有用掉的 (miranda 的等待已結束，沒有重試)。`ask` 核准後一直是 approved：
 /// agent 在回合中已收到同意的 (`seen`) 不接續
@@ -284,6 +301,18 @@ fn send_auto(ctx: &Context, s: &Store, c: &Chat, text: &str) -> Result<(), Strin
 
 /// 接續的回合能不能開始：Thread 的任務沒有取消、Agent 還在同一個 Environment、Environment 的容器可用
 /// (Thread 與喚醒回合也用)
+/// 再等也不會恢復的原因 (配額續跑時不再重試)：Thread 的任務已結束、Agent 換了 Environment、對話到了大小上限
+pub(super) fn lasting_block(ctx: &Context, cfg: &Config, c: &store_chats::Chat) -> Option<String> {
+    let s = store(ctx).ok()?;
+    if let Err(e) = super::threads::check_task(&s, c) {
+        return Some(e.0);
+    }
+    if let Err(e) = same_environment(cfg, c) {
+        return Some(e);
+    }
+    (c.bytes.max(0) as u64 >= store_chats::MAX_CHAT_BYTES).then(|| "this chat has reached its size limit".to_string())
+}
+
 pub(super) fn ready(ctx: &Context, cfg: &Config, c: &store_chats::Chat) -> Result<(), String> {
     super::threads::check_task(&store(ctx)?, c).map_err(|e| e.0)?;
     same_environment(cfg, c)?;
@@ -398,6 +427,12 @@ fn start_task(
         if c.parent.is_some() {
             return Err(format!("chat {id} is a thread; only a main chat can take a task"));
         }
+        // 等配額重置 (含 Agent 預約的)：先續跑或取消，否則之後的續跑會接著舊的工作
+        if quota_resume::holds(&s, &c.id) {
+            return Err(format!(
+                "chat {id} is waiting for the quota to reset; resume or cancel that first"
+            ));
+        }
         if c.state != State::Idle {
             return Err(format!(
                 "chat {id} is {}; only an idle chat can take a task",
@@ -491,9 +526,15 @@ fn launch(
 
 /// 配額重置後接著做任務 (`quota_resume`)：任務還是這個 Agent claim 中的，在原本的對話以 `--resume` 開一次新的執行。
 /// 開始前就失敗時任務標為 failed (同 [`launch`])
-pub(super) fn resume_task(ctx: &Context, cfg: &Config, s: &Store, name: &str, t: &Task, c: &Chat, lead: &str) {
+/// 回傳是否處理了 (`false`：`parallel` 的名額在等候期間被佔走，稍後再試)
+pub(super) fn resume_task(ctx: &Context, cfg: &Config, s: &Store, name: &str, t: &Task, c: &Chat, lead: &str) -> bool {
     let chat_id = c.id.as_str();
     let _guard = START.lock().unwrap_or_else(|e| e.into_inner());
+    // 同立即開始與批次分派：在鎖內重查名額
+    let parallel = cfg.agents.get(name).map_or(1, |a| usize::from(a.parallel));
+    if s.runs_open(name).is_ok_and(|n| n >= parallel) {
+        return false;
+    }
     let sid = agent::new_session_id();
     let fail = |why: &str| {
         if s.complete(t.id, name, Status::Failed, why).is_ok() && t.ext.is_some() {
@@ -508,7 +549,10 @@ pub(super) fn resume_task(ctx: &Context, cfg: &Config, s: &Store, name: &str, t:
     };
     let run_id = match s.auto_run_start_by(name, t.id, &sid, true) {
         Ok(id) => id,
-        Err(_) => return fail("could not record the start"),
+        Err(_) => {
+            fail("could not record the start");
+            return true;
+        }
     };
     let _ = s.event(t.id, "uran", "quota resume");
     let kind = task_run::task_kind(t).unwrap_or("task").to_string();
@@ -520,6 +564,7 @@ pub(super) fn resume_task(ctx: &Context, cfg: &Config, s: &Store, name: &str, t:
             let _ = s.auto_run_end(run_id, &format!("failed: {why}"));
         }
     }
+    true
 }
 
 /// 批次分派佇列的 thread：每 [`DISPATCH_TICK`] 檢查一次 (配額重置後的續跑也在這裡)
@@ -528,8 +573,9 @@ pub(super) fn dispatch_serve(ctx: &Context) -> ! {
     loop {
         match Store::open(&ctx.home) {
             Ok(s) => {
-                dispatch_tick(ctx, &s, &mut retry);
+                // 續跑先：重置後被中斷的任務先拿到 `parallel` 的名額
                 quota_resume::tick(ctx, &s);
+                dispatch_tick(ctx, &s, &mut retry);
             }
             Err(e) => dlog!("dispatch: {}", crate::sanitize::terminal_safe(&e.0)),
         }
@@ -640,6 +686,8 @@ fn dispatch_tick_with(
     }
     let Ok(cfg) = load_cfg(ctx) else { return };
     let Ok(mut runs) = s.auto_runs(false, 1000) else { return };
+    // 配額用完、等重置的 Agent：不開始新的任務 (開了也會馬上被擋)
+    let Ok(waits) = s.quota_waits_pending() else { return };
     let now = std::time::Instant::now();
     // 這一輪放棄的任務：(Agent, 原因) → 任務 (同一批多半同時放棄，合併成一則通知)
     let mut gave_up: std::collections::BTreeMap<(String, String), Vec<i64>> = Default::default();
@@ -660,6 +708,16 @@ fn dispatch_tick_with(
             continue;
         };
         if paused_until(&runs, &name).is_some_and(|u| u > crate::time::now_ms()) {
+            continue;
+        }
+        let now_s = u64::try_from(crate::time::now_ms() / 1000).unwrap_or(0);
+        // 到期、等著續跑的任務：先讓它拿名額 (還開不了時最多等到重置後 1 天放棄)
+        let due_task =
+            |w: &crate::tasks::quota_waits::Wait| w.task_id.is_some() && w.resume_ms <= crate::time::now_ms();
+        if waits
+            .iter()
+            .any(|w| w.agent == name && (quota_resume::blocks_new_work(w, now_s) || due_task(w)))
+        {
             continue;
         }
         if s.runs_open(&name).is_ok_and(|n| n >= usize::from(a.parallel)) {
@@ -802,7 +860,7 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
         json!({"action": "send", "chat": c.id, "agent": c.agent, "sha256": sha(text), "bytes": text.len(),
                "loosening": true}),
     )?;
-    begin_send(ctx, &cfg, &s, &c, text, untrusted).map_err(|e| mask.field(&e))?;
+    begin_send(ctx, &cfg, &s, &c, text, None, untrusted).map_err(|e| mask.field(&e))?;
     Ok(json!({}))
 }
 
@@ -816,9 +874,30 @@ fn prepare_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat) -> Result<bool
 }
 
 /// 送出下一句 (回合已結束、[`prepare_send`] 檢查過的對話)
-fn begin_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat, text: &str, untrusted: bool) -> Result<(), String> {
+/// `lead`：配額重置後續跑的固定訊息 (含 Agent 寫的交接)：放在提示的最前面、對話中顯示為通知，不算使用者說的話。
+/// `text` 為空時 (續跑時沒有排入的訊息) 沒有使用者的訊息
+pub(super) fn begin_send(
+    ctx: &Context,
+    cfg: &Config,
+    s: &Store,
+    c: &Chat,
+    text: &str,
+    lead: Option<&str>,
+    untrusted: bool,
+) -> Result<(), String> {
     // 主對話：累積的 Thread 通知一併附上 (回合開始後才標為送達)
     let (ids, updates, notice) = super::threads::pending(s, &c.id);
+    let user = (!text.is_empty()).then_some(text);
+    let prompt = [lead.map(str::to_string), user.map(|t| chat_prompt(t, false))]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let notice = [lead, notice.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n\n");
     let started = chat::begin(
         ctx,
         cfg,
@@ -827,12 +906,12 @@ fn begin_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat, text: &str, untr
             session: agent::new_session_id(),
             kind: agent::SessionKind::Chat,
             web: true,
-            user_text: Some(text),
-            prompt: format!("{}{updates}", chat_prompt(text, false)),
+            user_text: user,
+            prompt: format!("{prompt}{updates}"),
             task: None,
             untrusted,
             from: None,
-            notice: notice.as_deref(),
+            notice: (!notice.is_empty()).then_some(notice.as_str()),
         },
     );
     if started.as_ref().is_ok() || started.as_ref().is_err_and(|e| chat::started(&e.0)) {
@@ -855,7 +934,7 @@ pub(super) fn send_queued(ctx: &Context, cfg: &Config, s: &Store, chat_id: &str)
     send_queued_with(ctx, cfg, s, chat_id, None)
 }
 
-/// [`send_queued`]；`lead`：配額重置後的續跑 (`quota_resume`)，固定訊息在前、排入的訊息接在後面，沒有排入的也送
+/// [`send_queued`]；`lead`：配額重置後的續跑 (`quota_resume`)，固定訊息在前 (通知，不算使用者的訊息)、排入的訊息接在後面，沒有排入的也送
 pub(super) fn send_queued_with(ctx: &Context, cfg: &Config, s: &Store, chat_id: &str, lead: Option<&str>) -> bool {
     let drop_all = |q: &[store_chats::Queued]| q.iter().for_each(|m| drop(s.inbox_remove(chat_id, m.id)));
     // 主對話排入 Thread 的一句還沒開始時也等
@@ -875,6 +954,10 @@ pub(super) fn send_queued_with(ctx: &Context, cfg: &Config, s: &Store, chat_id: 
     };
     // 可能要等容器啟動：之後重讀 (期間可能已開始別的回合、又排入或取消了訊息)
     let ready = prepare_send(ctx, cfg, s, &c);
+    // 續跑：還不能開始時留著排入的訊息，由 `quota_resume` 稍後再試 (不會恢復的原因已先檢查過)
+    if lead.is_some() && ready.is_err() {
+        return false;
+    }
     if !s.chat(chat_id).is_ok_and(|c| c.is_some_and(|c| !busy(&c))) {
         return false;
     }
@@ -882,11 +965,7 @@ pub(super) fn send_queued_with(ctx: &Context, cfg: &Config, s: &Store, chat_id: 
     if q.is_empty() && lead.is_none() {
         return true;
     }
-    let text = lead
-        .into_iter()
-        .chain(q.iter().map(|m| m.text.as_str()))
-        .collect::<Vec<_>>()
-        .join("\n\n");
+    let text = q.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n");
     // 開始前先刪除：開始後 daemon 重啟也不會再送一次
     drop_all(&q);
     let result = ready.and_then(|untrusted| {
@@ -897,7 +976,7 @@ pub(super) fn send_queued_with(ctx: &Context, cfg: &Config, s: &Store, chat_id: 
             json!({"action": "send_queued", "chat": c.id, "agent": c.agent, "sha256": sha(&text),
                    "bytes": text.len(), "messages": q.len(), "loosening": true}),
         )?;
-        begin_send(ctx, cfg, s, &c, &text, untrusted)
+        begin_send(ctx, cfg, s, &c, &text, lead, untrusted)
     });
     if let Err(why) = result
         && !chat::started(&why)
@@ -965,7 +1044,7 @@ pub(super) fn resume_now(ctx: &Context, actor: &Username, a: &ChatById) -> OpRes
     Ok(json!({}))
 }
 
-/// `chats.resume_cancel`：取消配額重置後的續跑 (對話的任務標為 failed，排入的訊息照常送出)
+/// `chats.resume_cancel`：取消配額重置後的續跑 (回合已結束時對話的任務標為 failed；排入的訊息照常送出)
 pub(super) fn resume_cancel(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult {
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;
@@ -978,13 +1057,13 @@ pub(super) fn resume_cancel(ctx: &Context, actor: &Username, a: &ChatById) -> Op
         Some(actor),
         json!({"action": "quota_resume_cancel", "chat": c.id}),
     )?;
-    quota_resume::end(&s, &w, "the user cancelled the resume after the quota reset");
-    let _ = chat::push(
-        &ctx.home,
-        &c.id,
-        c.turn,
-        vec![chat::cleaned_event("notice", "[uran] 已取消配額重置後的續跑")],
-    );
+    // 回合還在進行 (Agent 剛以 resume_after_reset 預約)：只取消預約，任務留給這個回合
+    if c.state.active() || chat::running(&c.id) {
+        s.quota_wait_remove(&c.id).map_err(internal)?;
+    } else {
+        quota_resume::end(&s, &w, "the user cancelled the resume after the quota reset");
+    }
+    quota_resume::notice_quiet(ctx, &s, &c.id, c.turn, "[uran] 已取消配額重置後的續跑");
     Ok(json!({}))
 }
 
@@ -1483,6 +1562,45 @@ mod tests {
         assert!(s.chats_after_turn().unwrap().is_empty());
     }
 
+    /// 等配額重置期間決定的核准：當時不接續 (續跑之後才開回合)，續跑時接在固定訊息後面，只附一次
+    #[test]
+    fn approvals_decided_while_waiting_ride_on_the_resume() {
+        let (_t, c) = ctx();
+        let id = chat_in(&c, "failed");
+        let s = Store::open(&c.home).unwrap();
+        s.chat_set_session(&id, "3f9a2c71d04be58e").unwrap();
+        s.quota_wait_put(&crate::tasks::quota_waits::Wait {
+            chat: id.clone(),
+            agent: "main".into(),
+            window: crate::tasks::quota_waits::Window::FiveHour,
+            reset_at: 0,
+            resume_ms: i64::MAX / 2,
+            attempts: 1,
+            source: "limit".into(),
+            note: None,
+            task_id: None,
+            resumed: false,
+            created_ms: 0,
+        })
+        .unwrap();
+        let ap = s.request_approval(0, "main", "push", "h", "push", "d").unwrap();
+        s.approval_set_session(ap, "main", "3f9a2c71d04be58e").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.decide(ap, true).unwrap();
+        continue_after_approvals(&c);
+        assert_eq!(s.chats_after_turn().unwrap()[0].2, 0, "skipped while waiting");
+        let (lead, last) = approvals_for_resume(&s, &id).expect("decided approval");
+        assert!(lead.contains(&format!("#{ap} (push) 已核准")), "{lead}");
+        assert_eq!(last, ap);
+        // 續跑沒開始：下次仍附上
+        assert!(approvals_for_resume(&s, &id).is_some());
+        // 等待取消 (沒續跑)：照常接續 (送不出去時寫失敗的結果並記下)
+        s.quota_wait_remove(&id).unwrap();
+        continue_after_approvals(&c);
+        assert_eq!(s.chats_after_turn().unwrap()[0].2, ap);
+        assert_eq!(approvals_for_resume(&s, &id), None, "only once");
+    }
+
     #[test]
     fn send_close_and_stop_follow_the_state() {
         let (_t, c) = ctx();
@@ -1624,6 +1742,37 @@ mod tests {
         );
         assert!(err(&v).contains("is a thread"), "{v}");
         assert_eq!(s.chat(id).unwrap().unwrap().task_id, own);
+        assert_eq!(s.get(task).unwrap().unwrap().status, Status::Queued);
+        assert!(!audits(&c).contains("\"action\":\"start\""));
+    }
+
+    /// 等配額重置的對話 (含 Agent 預約的) 不能立即開始任務：之後的續跑會接著舊的工作
+    #[test]
+    fn a_task_cannot_continue_a_chat_waiting_for_the_quota() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let id = chat_in(&c, "idle");
+        s.quota_wait_put(&crate::tasks::quota_waits::Wait {
+            chat: id.clone(),
+            agent: "main".into(),
+            window: crate::tasks::quota_waits::Window::FiveHour,
+            reset_at: 0,
+            resume_ms: i64::MAX / 2,
+            attempts: 1,
+            source: "agent".into(),
+            note: None,
+            task_id: None,
+            resumed: false,
+            created_ms: 0,
+        })
+        .unwrap();
+        let task = s.add("t", "", "user").unwrap();
+        let v = call(
+            &c,
+            "chats.start",
+            json!({"agent": "main", "task_id": task, "chat_id": id}),
+        );
+        assert!(err(&v).contains("waiting for the quota"), "{v}");
         assert_eq!(s.get(task).unwrap().unwrap().status, Status::Queued);
         assert!(!audits(&c).contains("\"action\":\"start\""));
     }
@@ -2035,6 +2184,56 @@ mod tests {
         assert_eq!(retry.get(&id).map(|r| r.0), Some(1));
         assert_eq!(s.get(id).unwrap().unwrap().status, Status::Queued);
         assert!(s.auto_runs(false, 10).unwrap().is_empty());
+    }
+
+    /// 配額用完、等重置的 Agent 不開始新的任務 (Agent 自己預約的、已過重置時間的不算)；
+    /// 到期、等著續跑的任務先拿名額
+    #[test]
+    fn dispatch_waits_while_the_agent_waits_for_the_quota() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let id = s.add("t", "", "user").unwrap();
+        s.assign(id, Some("main"), "test").unwrap();
+        s.dispatch_add(id, "main", "uran").unwrap();
+        let later = (crate::time::now_ms() / 1000) as u64 + 3600;
+        let wait = |agent: &str, source: &str, reset_at: u64| crate::tasks::quota_waits::Wait {
+            chat: "11111111-1111-4111-8111-111111111111".into(),
+            agent: agent.into(),
+            window: crate::tasks::quota_waits::Window::FiveHour,
+            reset_at,
+            resume_ms: i64::MAX / 2,
+            attempts: 1,
+            source: source.into(),
+            note: None,
+            task_id: None,
+            resumed: false,
+            created_ms: 0,
+        };
+        s.quota_wait_put(&wait("main", "limit", later)).unwrap();
+        let mut retry = DispatchRetry::new();
+        dispatch_tick_with(&c, &s, &mut retry, &|_, _, _| Err("checked".into()));
+        assert!(retry.is_empty(), "not even checked");
+        assert_eq!(s.dispatch_list().unwrap().len(), 1);
+        // 到期、等著續跑的任務 (已過重置時間)：先讓它拿名額
+        s.quota_wait_put(&crate::tasks::quota_waits::Wait {
+            task_id: Some(id + 100),
+            resume_ms: 0,
+            ..wait("main", "limit", 60)
+        })
+        .unwrap();
+        dispatch_tick_with(&c, &s, &mut retry, &|_, _, _| Err("checked".into()));
+        assert!(retry.is_empty(), "a due task resume goes first");
+        // 別的 Agent、Agent 自己預約的、已經過了重置時間 (續跑延後中) 的不擋
+        for (agent, source, reset_at) in [
+            ("other", "limit", later),
+            ("main", "agent", later),
+            ("main", "limit", 60),
+        ] {
+            s.quota_wait_put(&wait(agent, source, reset_at)).unwrap();
+            dispatch_tick_with(&c, &s, &mut retry, &|_, _, _| Err("checked".into()));
+            assert!(retry.contains_key(&id), "{agent} {source} {reset_at}");
+            retry.clear();
+        }
     }
 
     /// `tasks.dispatch`：每項建立一個指定給 Agent 的任務；start 時排進佇列；不合格的專案只該項失敗；

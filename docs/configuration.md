@@ -273,7 +273,7 @@ flowchart LR
 - `pending_per_action` (省略為 `3`)：其中同一種操作 (留言、回覆、提問、每種 GitLab 操作；push、接任務與套件等只算總數) 的上限，1..=20
     - 兩者都立即生效；調高是放寬：CLI 需 `--yes`，WebUI 先確認，稽核記 `loosening`
     - Agent 不能自己改 (`tune_self` 不接受)；`settings.toml` 讀不到時拒絕新的請求
-- `quota_resume` (省略為 `auto`)：headless 回合因訂閱配額用完而中斷時，`auto` 重置後自動續跑、`notify` 只在對話中通知、`off` 不處理 ([配額用完後續跑](tasks.md#配額用完後續跑))；Agent 不能自己改
+- `quota_resume` (省略為 `auto`)：headless 回合因訂閱配額用完而中斷時，`auto` 重置後自動續跑、`notify` 只在對話中通知、`off` 不處理 ([配額用完後續跑](tasks.md#配額用完後續跑))；Agent 不能自己改。改成 `auto` (含刪掉這一行) 是放寬：`uran config` 需要 `--yes`、WebUI 先確認，稽核記 `loosening`
 - `compact` (省略為開啟)：只能設 `0`，關閉自動壓縮 (`DISABLE_AUTO_COMPACT`，仍可手動 `/compact`)
 - `compact_tokens` (省略為 `400000`)：context 接近這個 token 數時自動壓縮 (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`)，`100000..=1000000`
     - 自動壓縮開啟時一律帶這個值；`compact = 0` 時不帶

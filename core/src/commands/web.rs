@@ -3479,6 +3479,24 @@ mod tests {
             (&json!("off"), &json!(task)),
             "{r}"
         );
+        // 等配額重置的任務：claim 著沒有 session 是正常的，不算卡住
+        s.quota_wait_put(&crate::tasks::quota_waits::Wait {
+            chat: "44444444-4444-4444-8444-444444444444".into(),
+            agent: "main".into(),
+            window: crate::tasks::quota_waits::Window::FiveHour,
+            reset_at: 0,
+            resume_ms: i64::MAX / 2,
+            attempts: 1,
+            source: "limit".into(),
+            note: None,
+            task_id: Some(task),
+            resumed: false,
+            created_ms: 0,
+        })
+        .unwrap();
+        let r = call(&c, r#"{"id":3,"op":"agents.list","actor":"uran","args":{}}"#);
+        assert_eq!(r["result"][1]["stuck_task"], json!(null), "{r}");
+        s.quota_wait_remove("44444444-4444-4444-8444-444444444444").unwrap();
         s.complete(task, "main", crate::tasks::Status::Done, "ok").unwrap();
         let line = format!(r#"{{"id":4,"op":"tasks.cancel","actor":"uran","args":{{"id":{task}}}}}"#);
         let r = call(&c, &line);

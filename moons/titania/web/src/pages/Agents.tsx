@@ -23,7 +23,7 @@ import { checkName, checkSettingsJson, liveName, NAME_MAX, NAME_RULE, runSeconds
 import { formatMs, formatNumber, query } from "../lib/format";
 import { agentLabel, chatLabel } from "../lib/labels";
 import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
-import { agentBody, agentFieldLabel, agentFieldText, agentForm, formModes, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, QUOTA_RESUME_LABEL, splitNames, type AgentForm } from "../lib/agentForm";
+import { agentBody, agentFieldLabel, agentFieldText, agentForm, formModes, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, QUOTA_RESUME_LABEL, quotaResumeLoosens, splitNames, type AgentForm } from "../lib/agentForm";
 import { useServerDraft } from "../lib/serverDraft";
 import { discardUnsaved, useUnsaved } from "../lib/unsaved";
 import { usePageDetail } from "../lib/pageTitle";
@@ -305,7 +305,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
   };
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   /** 儲存前的確認：先是會蓋掉的別處修改，再來是放寬的項目 */
-  const [ask, setAsk] = useState<{ clash: Clash[]; loosen: string[]; wider: string[]; pending: string[]; body: Record<string, unknown>; sent: AgentForm; form: AgentForm } | null>(null);
+  const [ask, setAsk] = useState<{ clash: Clash[]; loosen: string[]; wider: string[]; pending: string[]; quota: boolean; body: Record<string, unknown>; sent: AgentForm; form: AgentForm } | null>(null);
   // 儲存時有錯：切到出錯的區塊並移到那個欄位
   const form = useRef<HTMLFormElement>(null);
   const [wrong, setWrong] = useState<{ section: AgentSection; field: string } | null>(null);
@@ -347,6 +347,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
         clash: merged.clash.map((k) => ({ label: agentFieldLabel(k), theirs: agentFieldText(k, server), mine: agentFieldText(k, f) })),
         loosen: loosening(modeState(fresh), formModes(merged.form)),
         pending: pendingLoosening(server, merged.form),
+        quota: quotaResumeLoosens(server, merged.form),
         // 換到較寬的環境 (同 uran env assign 的 --yes)
         wider: merged.form.environment === fresh.environment ? [] : moveWidens(envs.find((e) => e.name === fresh.environment), envs.find((e) => e.name === merged.form.environment)),
         body: agentBody(fresh, merged.form),
@@ -467,13 +468,14 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
         }}
       />
       <Confirm
-        message={ask && ask.clash.length === 0 ? [ask.loosen.length > 0 && `放寬 ${detail.name} 的工作模式：${ask.loosen.join("、")}`, ask.wider.length > 0 && `把 ${detail.name} 換到較寬的環境 ${ask.form.environment}`, ask.pending.length > 0 && `提高 ${detail.name} 等待中的核准上限`].filter(Boolean).join("；") : null}
+        message={ask && ask.clash.length === 0 ? [ask.loosen.length > 0 && `放寬 ${detail.name} 的工作模式：${ask.loosen.join("、")}`, ask.wider.length > 0 && `把 ${detail.name} 換到較寬的環境 ${ask.form.environment}`, ask.pending.length > 0 && `提高 ${detail.name} 等待中的核准上限`, ask.quota && `讓 ${detail.name} 在配額重置後自動續跑`].filter(Boolean).join("；") : null}
         facts={[
           ...(ask && ask.wider.length > 0 ? [["多了", <Txt className="mono" value={ask.wider.join("；")} />] as const, ] : []),
           ...(ask && ask.pending.length > 0 ? [["上限", ask.pending.join("；")] as const, ["影響", "這個 Agent 可以同時送出更多請求，重要的可能較難看到"] as const] : []),
+          ...(ask && ask.quota ? [["影響", "配額重置後，uran 會自己替這個 Agent 開回合，接著做被中斷的工作"] as const] : []),
           ...(ask && ask.loosen.length > 0 ? LOOSEN_FACTS : [["稽核", "記為放寬 (loosening)"] as const]),
         ]}
-        title={!ask || ask.loosen.length > 0 ? "放寬工作模式" : ask.wider.length > 0 ? "換到較寬的環境" : "提高等待中的核准上限"}
+        title={!ask || ask.loosen.length > 0 ? "放寬工作模式" : ask.wider.length > 0 ? "換到較寬的環境" : ask.pending.length > 0 ? "提高等待中的核准上限" : "配額重置後自動續跑"}
         confirmLabel="儲存"
         onCancel={() => setAsk(null)}
         onConfirm={() => {
@@ -486,7 +488,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
 }
 
 /** 有要先確認的放寬 (工作模式、較寬的環境、等待中的核准上限) */
-const loosens = (x: { loosen: string[]; wider: string[]; pending: string[] }) => x.loosen.length + x.wider.length + x.pending.length > 0;
+const loosens = (x: { loosen: string[]; wider: string[]; pending: string[]; quota: boolean }) => x.loosen.length + x.wider.length + x.pending.length > 0 || x.quota;
 
 /** effort 的選項：空字串為 Claude Code 的預設 */
 const EFFORT_OPTIONS = [{ value: "", label: "預設 (Claude Code)" }, ...EFFORTS.map((e) => ({ value: e, label: e }))];

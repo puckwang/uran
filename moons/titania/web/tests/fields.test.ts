@@ -10,7 +10,7 @@ import { eachInOrder } from "../src/lib/batch";
 import { amendDraft, batchError, checkAnswer, checkIid, checkProject, inScope, mrRequest } from "../src/pages/Tasks";
 import { needsHuman } from "../src/lib/taskList";
 import { buildEnvironment } from "../src/pages/Environments";
-import { agentBody, agentFieldText, agentForm, joinList, mergeAgent, modesForm, pendingLoosening, type AgentForm } from "../src/lib/agentForm";
+import { agentBody, agentFieldText, agentForm, joinList, mergeAgent, modesForm, pendingLoosening, quotaResumeLoosens, type AgentForm } from "../src/lib/agentForm";
 import { parsePermissionMode } from "../src/lib/agentModel";
 import { modeState } from "../src/lib/modes";
 import type { AgentDetail } from "../src/api/types";
@@ -169,6 +169,16 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     const set = { ...detail, quota_resume: "off" };
     expect(agentBody(set, { ...agentForm(set), quota_resume: "" })).toMatchObject({ quota_resume: null });
     expect(agentFieldText("quota_resume", { ...base, quota_resume: "notify" })).toBe("只通知");
+  });
+  it("配額續跑：改成 auto (含清空成預設) 才算放寬；大小寫不同的值不算 auto", () => {
+    const base = agentForm(detail);
+    const loosens = (from: string, to: string) => quotaResumeLoosens({ ...base, quota_resume: from }, { ...base, quota_resume: to });
+    expect(loosens("off", "auto")).toBe(true);
+    expect(loosens("notify", "")).toBe(true);
+    expect(loosens("off", "AUTO")).toBe(false);
+    expect(loosens("off", "notify")).toBe(false);
+    expect(loosens("", "off")).toBe(false);
+    expect(loosens("auto", "")).toBe(false);
   });
   it("等待中的核准上限：改過才送，清空送 null；提高 (含和預設比) 才算放寬", () => {
     const base = agentForm(detail);

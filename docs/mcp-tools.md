@@ -81,7 +81,7 @@ Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說�
     - 請求要來自自己的 Environment；每 24 小時 10 次，值沒有改變時不算也不寫稽核
     - 寫稽核 (`settings_changed`，`via: mcp`)；Agent 在回覆中告訴使用者改了什麼
 - `resume_after_reset`：配額快用完時，預約這段對話在區間 (`5h`、`7d`) 重置後[續跑](tasks.md#配額用完後續跑)，再寫交接、結束回合
-    - 只在 core 開的回合 (WebUI 對話、Thread、任務回合) 內；互動與 `--remote` 的 session 拒絕
+    - 只在 core 開的回合 (WebUI 對話、Thread、任務回合) 內，請求要來自那個回合的 Environment；互動與 `--remote` 的 session 拒絕
     - 該區間用到 80% 以上、`quota_resume` 為 `auto`、這段對話還沒有等待時才接受
     - `note` (交接，最多 500 字元) 遮蔽秘密後附在續跑的訊息；使用者在 WebUI 看得到、可取消
 - `draft_issue`：問題出在 uran 時，起草 uran 的 GitHub Issue

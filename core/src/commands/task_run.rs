@@ -137,8 +137,13 @@ pub(super) fn recover(store: &Store, env: &Env) -> Result<()> {
         let reason = "task: the core daemon restarted";
         let superseded = store.run_superseded(r.run_id)?;
         store.auto_run_end(r.run_id, reason)?;
-        // 任務已屬於之後的另一次 claim (例如在互動 session 中)：不動它
-        if !superseded {
+        // 任務已屬於之後的另一次 claim (例如在互動 session 中)：不動它。
+        // 等配額重置的 (回合被擋、執行還沒收尾就重啟)：留給續跑
+        let waiting = store
+            .quota_waits_pending()?
+            .iter()
+            .any(|w| w.task_id == Some(r.task_id) && w.agent == r.agent);
+        if !superseded && !waiting {
             fail_task(store, env, &r.agent, r.task_id, reason);
         }
     }
@@ -208,6 +213,8 @@ impl Runner {
             };
             // 結果：agent 完成的 (done、failed 與它寫的結果)，否則為上面的原因 (任務標為 failed)
             // 任務已屬於之後的另一次執行：只結束自己的紀錄，不改任務
+            // (MSRV 1.89 沒有 if-let guard：先查好)
+            let waiting = waiting_for_quota(store, &run);
             let result = match store
                 .run_superseded(run.run_id)
                 .and_then(|again| Ok((again, store.get(run.task)?)))
@@ -220,8 +227,9 @@ impl Runner {
                 Ok((_, Some(t)))
                     if t.status == Status::Claimed
                         && t.claimed_by.as_deref() == Some(run.agent.as_str())
-                        && let Some(w) = waiting_for_quota(store, &run) =>
+                        && waiting.is_some() =>
                 {
+                    let w = waiting.as_ref().expect("checked above");
                     let _ = store.event(t.id, "uran", &format!("quota wait {}", w.window.as_str()));
                     format!(
                         "waiting: quota {} resets; resumes at {}",
@@ -790,6 +798,38 @@ mod tests {
             (status(plain), status(again), status(restarted)),
             (Status::Failed, Status::Claimed, Status::Failed)
         );
+        assert!(s.auto_runs(true, 10).unwrap().is_empty());
+    }
+
+    /// daemon 重啟：回合被配額擋下、執行還沒收尾的任務留給續跑 (別的 Agent 的等待不算)
+    #[test]
+    fn a_restart_keeps_tasks_waiting_for_the_quota() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Store::open_at(&tmp.path().join("tasks.db"), None).unwrap();
+        let wait = |chat: &str, agent: &str, task: i64| crate::tasks::quota_waits::Wait {
+            chat: chat.into(),
+            agent: agent.into(),
+            window: crate::tasks::quota_waits::Window::FiveHour,
+            reset_at: 0,
+            resume_ms: 0,
+            attempts: 1,
+            source: "limit".into(),
+            note: None,
+            task_id: Some(task),
+            resumed: false,
+            created_ms: 0,
+        };
+        let mut ids = Vec::new();
+        for (session, agent) in [("a", "main"), ("b", "other")] {
+            let id = s.add("t", "", "user").unwrap();
+            s.claim(id, "main").unwrap();
+            s.auto_run_start_by("main", id, session, true).unwrap();
+            s.quota_wait_put(&wait(session, agent, id)).unwrap();
+            ids.push(id);
+        }
+        recover(&s, &Env::default()).unwrap();
+        let status = |id: i64| s.get(id).unwrap().unwrap().status;
+        assert_eq!((status(ids[0]), status(ids[1])), (Status::Claimed, Status::Failed));
         assert!(s.auto_runs(true, 10).unwrap().is_empty());
     }
 }

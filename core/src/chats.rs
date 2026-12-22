@@ -576,6 +576,18 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
+    /// 把 `updated_ms` 改回 `ms` (之後沒有別的更新時)：配額續跑放棄或取消的通知不算對話的活動，
+    /// 核准的接續仍以回合結束的時間判斷 (`web_chats::continue_after_approvals`)
+    pub fn chat_restore_updated(&self, id: &str, ms: i64, after: i64) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE chats SET updated_ms = ?2 WHERE id = ?1 AND updated_ms >= ?3",
+                params![id, ms, after],
+            )
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
     /// daemon 重啟：上一個 daemon 留下的回合 (`running`、`waiting`) 改為 `failed`，回傳這些對話
     pub fn chats_interrupted(&self) -> Result<Vec<Chat>> {
         let list: Vec<Chat> = self.chats_where("state IN ('running', 'waiting')")?;

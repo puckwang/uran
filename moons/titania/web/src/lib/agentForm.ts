@@ -83,6 +83,12 @@ export function pendingLoosening(before: AgentForm, after: AgentForm): string[] 
   return keys.filter((k) => of(after, k) > of(before, k)).map((k) => `${agentFieldLabel(k)} ${of(before, k)} → ${of(after, k)} 筆`);
 }
 
+/** 改成配額重置後自動續跑 (core 會自己開回合) 是放寬；空字串 (省略) 為 auto，其他不認得的值 core 當 notify */
+export function quotaResumeLoosens(before: AgentForm, after: AgentForm): boolean {
+  const auto = (v: string) => v === "" || v === "auto";
+  return !auto(before.quota_resume) && auto(after.quota_resume);
+}
+
 const num = (v: string) => (v === "" ? null : Number(v));
 
 /** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、effort、等待中的核准上限改過才送 (舊版 core 不認得) */

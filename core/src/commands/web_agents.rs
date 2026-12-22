@@ -63,6 +63,13 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
     let sessions = agent::live_session_list(&ctx.path(crate::home::STATE));
     let open = store.list(false).map_err(internal)?;
     let pending = store.approvals(false).map_err(internal)?;
+    // 等配額重置的任務：claim 著但沒有 session 是正常的，不算卡住
+    let waiting: Vec<i64> = store
+        .quota_waits_pending()
+        .map_err(internal)?
+        .into_iter()
+        .filter_map(|w| w.task_id)
+        .collect();
     let names = agent_names(
         cfg.agents.keys().cloned(),
         sessions.iter().map(|s| s.agent.clone()),
@@ -86,6 +93,7 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                 t.claimed_by.as_deref() == Some(name.as_str())
                     && t.status == Status::Claimed
                     && !t.ext.as_ref().is_some_and(|e| e.kind == "repo")
+                    && !waiting.contains(&t.id)
             });
             let (state, stuck) = if pending.iter().any(|a| a.agent == *name) {
                 ("waiting", None)
@@ -308,7 +316,7 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
             .iter()
             .any(|t| !cfg.agents[&name].disabled_tools.contains(t))
         // 改成配額重置後自動續跑：core 會自己開回合
-        || (modes_before.quota_resume() != "auto" && cfg.agents[&name].quota_resume() == "auto");
+        || modes_before.quota_resume_loosens(&cfg.agents[&name]);
     let after = snapshot(&cfg);
     // permission mode 改成較寬鬆的 (acceptEdits、auto) 是放寬
     let mode_before = before
