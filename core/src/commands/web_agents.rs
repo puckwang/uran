@@ -1631,47 +1631,51 @@ pub(super) fn forward_list(ctx: &Context) -> OpResult {
 pub(super) fn forward_ports(ctx: &Context) -> OpResult {
     let cfg = load_cfg(ctx)?;
     let running = services::running_services(ctx).map_err(internal)?;
-    let mut out: Vec<ListeningPort> = Vec::new();
-    for env in agents::environment_names(&cfg.environments) {
-        if !running.iter().any(|s| *s == agents::service(&env)) {
-            continue;
-        }
-        let mut cmd = ctx.engine().map_err(internal)?.cli();
-        cmd.args([
-            "exec",
-            &agents::container(&env),
-            "/bin/cat",
-            "/proc/net/tcp",
-            "/proc/net/tcp6",
-        ]);
-        let Some(text) = process::output_bytes_within(&mut cmd, Duration::from_secs(6)) else {
-            continue;
-        };
-        let text = String::from_utf8_lossy(&text);
-        let ports = listening(&text);
-        if ports.is_empty() {
-            continue;
-        }
-        // 程序名稱：取不到 (逾時、其他使用者的程序) 時空白
-        let mut cmd = ctx.engine().map_err(internal)?.cli();
-        cmd.args(["exec", &agents::container(&env), "/bin/sh", "-c", SOCKET_OWNERS]);
-        let owners = process::output_bytes_within(&mut cmd, Duration::from_secs(6))
-            .map(|b| socket_owners(&String::from_utf8_lossy(&b)))
-            .unwrap_or_default();
-        let inodes = listen_inodes(&text);
-        out.extend(ports.into_iter().map(|port| {
-            ListeningPort {
-                environment: env.clone(),
-                port,
-                process: inodes
-                    .iter()
-                    .filter(|(p, _)| *p == port)
-                    .find_map(|(_, i)| owners.get(i).cloned())
-                    .unwrap_or_default(),
-            }
-        }));
-    }
+    let engine = ctx.engine().map_err(internal)?;
+    // 每個 Environment 同時查 (各最多 12 秒)：沒有回應的容器不拖累其他的，總時間小於 titania 等待 core 的 15 秒
+    let out: Vec<ListeningPort> = std::thread::scope(|s| {
+        let handles: Vec<_> = agents::environment_names(&cfg.environments)
+            .into_iter()
+            .filter(|env| running.contains(&agents::service(env)))
+            .map(|env| s.spawn(move || environment_ports(engine, &env)))
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).flatten().collect()
+    });
     to_value(out)
+}
+
+/// [`forward_ports`] 的一個 Environment：讀不到 (容器沒有回應) 時為空
+fn environment_ports(engine: &crate::engine::Engine, env: &str) -> Vec<ListeningPort> {
+    let container = agents::container(env);
+    let mut cmd = engine.cli();
+    cmd.args(["exec", &container, "/bin/cat", "/proc/net/tcp", "/proc/net/tcp6"]);
+    let Some(text) = process::output_bytes_within(&mut cmd, Duration::from_secs(6)) else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&text);
+    let ports = listening(&text);
+    if ports.is_empty() {
+        return Vec::new();
+    }
+    // 程序名稱：取不到 (逾時、其他使用者的程序) 時空白
+    let mut cmd = engine.cli();
+    cmd.args(["exec", &container, "/bin/sh", "-c", SOCKET_OWNERS]);
+    let owners = process::output_bytes_within(&mut cmd, Duration::from_secs(6))
+        .map(|b| socket_owners(&String::from_utf8_lossy(&b)))
+        .unwrap_or_default();
+    let inodes = listen_inodes(&text);
+    ports
+        .into_iter()
+        .map(|port| ListeningPort {
+            environment: env.to_string(),
+            port,
+            process: inodes
+                .iter()
+                .filter(|(p, _)| *p == port)
+                .find_map(|(_, i)| owners.get(i).cloned())
+                .unwrap_or_default(),
+        })
+        .collect()
 }
 
 /// 容器內列出 socket 的擁有者 (固定的指令，不含任何輸入)：`s /proc/<pid>/fd socket:[<inode>]` 與 `c <pid> <comm>`

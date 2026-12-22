@@ -73,6 +73,8 @@ pub struct Oberon {
     terms_home: Mutex<Option<crate::home::Home>>,
     /// 寫入 GitLab 的請求的重送保護 (見 [`REPLAYED_OPS`])
     replays: Replays,
+    /// 已貼出、`reply_sent` 事件還沒寫進資料庫的回覆 (任務 id, 核准 id)
+    posted: Mutex<Vec<(i64, i64)>>,
 }
 
 /// 寫入 GitLab 的 op：同樣的請求 (op 與送給 oberon 的參數都相同) 在 [`REPLAY_TTL`] 內不再送一次。
@@ -757,6 +759,22 @@ impl Oberon {
             }))),
             ..Default::default()
         })
+    }
+
+    /// 回覆已貼出，等 [`Oberon::record_posted`] 寫下事件
+    pub fn reply_posted(&self, task: i64, approval: i64) {
+        self.posted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((task, approval));
+    }
+
+    /// 以 `record` 寫下已貼出的回覆的事件；失敗的留到下一次
+    pub fn record_posted(&self, record: impl Fn(i64, i64) -> bool) {
+        self.posted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(task, approval)| !record(*task, *approval));
     }
 
     /// 測試用：請求寫到 `w` (不回覆) 的 oberon

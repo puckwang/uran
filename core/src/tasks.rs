@@ -2155,6 +2155,15 @@ impl Store {
         rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
     }
 
+    /// 核准決定的時間 (epoch 毫秒)；未決定或不存在時為 `None`
+    pub fn approval_decided_ms(&self, id: i64) -> Result<Option<i64>> {
+        self.conn
+            .query_row("SELECT decided_ms FROM approvals WHERE id = ?1", [id], |r| r.get(0))
+            .optional()
+            .map(Option::flatten)
+            .map_err(|e| self.db(e))
+    }
+
     pub fn approval(&self, id: i64) -> Result<Option<Approval>> {
         Ok(self.approval_rows("WHERE id = ?1", &[&id])?.into_iter().next())
     }
@@ -2514,18 +2523,24 @@ impl Store {
             return Err(Error::new("the task is already yours"));
         }
         self.not_thread_task(id, THREAD_TASK_TRANSFER)?;
-        let n = self
-            .conn
-            .execute(
-                "UPDATE tasks SET status = 'queued', claimed_by = NULL, held = 0, assignee = ?3, updated_ms = ?4
-                 WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2 AND source != 'thread'",
-                params![id, from, to, time::now_ms()],
-            )
-            .map_err(|e| self.db(e))?;
-        if n != 1 {
-            return Err(Error::new(format!("task {id} is not claimed by {from}")));
-        }
-        self.event(id, actor, &format!("transfer {from} -> {to}"))
+        self.immediate(|| {
+            let n = self
+                .conn
+                .execute(
+                    "UPDATE tasks SET status = 'queued', claimed_by = NULL, held = 0, assignee = ?3, updated_ms = ?4
+                     WHERE id = ?1 AND status = 'claimed' AND claimed_by = ?2 AND source != 'thread'",
+                    params![id, from, to, time::now_ms()],
+                )
+                .map_err(|e| self.db(e))?;
+            if n != 1 {
+                return Err(Error::new(format!("task {id} is not claimed by {from}")));
+            }
+            self.event(id, actor, &format!("transfer {from} -> {to}"))?;
+            if self.get(id)?.is_some_and(|t| t.source == "gitlab") {
+                self.event(id, "uran", "notice queued")?;
+            }
+            Ok(())
+        })
     }
 
     /// Auto 的一次執行開始
@@ -3623,6 +3638,24 @@ mod tests {
             assert!(s.claim(id, "main").is_err(), "{kind}: held tasks cannot be claimed");
             s.close(id, "uran", "done with the case").unwrap();
         }
+    }
+
+    /// 轉移後 GitLab 的 label 回到等待中；不是 GitLab 的任務沒有 label
+    #[test]
+    fn transferred_gitlab_tasks_are_marked_queued() {
+        let (_t, s) = store();
+        let (mr, _) = s.add_external("MR !3", "", "gitlab", "k", &ext(3), false).unwrap();
+        let own = s.add("own", "", "user").unwrap();
+        for id in [mr, own] {
+            s.claim(id, "a").unwrap();
+            assert!(s.transfer(id, "b", "c", "b").is_err(), "not the holder");
+            s.transfer(id, "a", "b", "a").unwrap();
+        }
+        let notices = |id: i64| {
+            let e = s.task_events(id, 100).unwrap();
+            e.iter().filter(|e| e.2 == "notice queued").count()
+        };
+        assert_eq!((notices(mr), notices(own)), (1, 0));
     }
 
     #[test]

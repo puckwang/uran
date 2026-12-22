@@ -1612,6 +1612,24 @@ pub(super) fn thread_task(store: &Store, agent: &str, session: &str) -> Option<T
     .then_some(t)
 }
 
+/// 核准綁定的任務 (`request_package`、`read_mr` 等不帶任務的請求)：這個回合的對話的任務 (Thread 的、任務回合的)；
+/// 沒有時為這個 agent claim 中的第一個，不含別段 Thread 的 (它被取消、封存時核准會跟著失效)。都沒有時為 `None`
+fn session_task(store: &Store, agent: &str, session: &str) -> Result<Option<i64>> {
+    let claimed = store.claimed_by(agent)?;
+    if let Some((chat, _)) = super::chat::live_turn(agent, session)
+        && let Some(id) = store.chat(&chat)?.and_then(|c| c.task_id)
+        && claimed.contains(&id)
+    {
+        return Ok(Some(id));
+    }
+    for id in claimed {
+        if store.get(id)?.is_some_and(|t| t.source != "thread") {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
 /// `push` 省略任務時：在 Thread 內且 Thread 的任務是同一個專案時用它；否則為這個 agent claim 中、同一個專案且仍符合設定的
 /// 任務 (最新的)；沒有時建立 `repo` 任務。
 fn push_task(store: &Store, env: &Env, agent: &str, session: &str, project_id: u64, path: &str) -> Result<i64> {
@@ -2978,14 +2996,15 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     one_line(&t.title, 200)
                 );
                 let ap = store.request_approval(id, agent, TRANSFER_ACTION, &hash, &summary, to)?;
-                auto_decide(store, env, ap, TRANSFER_ACTION, agent, &summary)?;
-                return Ok(json!({"pending_approval": ap,
-                    "message": format!("needs the user's approval: ask them to run `uran approval approve {ap}`. uran hands the task over once it is approved; do not call transfer_task again (check with approval_status)")}));
+                let message = format!(
+                    "needs the user's approval: ask them to run `uran approval approve {ap}`. uran hands the task over once it is approved; do not call transfer_task again (check with approval_status)"
+                );
+                return auto_decide(store, env, ap, TRANSFER_ACTION, agent, &summary, message);
             }
             store.transfer(id, agent, to, agent)?;
             Ok(json!({"id": id, "status": "queued", "assignee": to}))
         }
-        "read_mr" => read_mr(store, env, agent, args(req.args)?),
+        "read_mr" => read_mr(store, env, agent, &req.session, args(req.args)?),
         "read_threads" => {
             let a: ThreadsArgs = args(req.args)?;
             let off = offset(a.offset)?;
@@ -3158,9 +3177,9 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let saved: Value = serde_json::from_str(&text).map_err(|_| Error::new("saved arguments are not valid"))?;
             Ok(json!({"args": saved}))
         }
-        "request_package" => request_package(store, env, agent, req.source.as_deref(), args(req.args)?),
-        "request_forward" => request_forward(store, env, agent, req.source.as_deref(), args(req.args)?),
-        "request_approval" => request_ask(store, agent, args(req.args)?),
+        "request_package" => request_package(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?),
+        "request_forward" => request_forward(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?),
+        "request_approval" => request_ask(store, agent, &req.session, args(req.args)?),
         "propose_reply" => propose_reply(store, env, agent, args(req.args)?),
         "approval_status" => {
             let a: ApprovalArgs = args(req.args)?;
@@ -3168,10 +3187,53 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 .approval(positive(a.approval_id)?)?
                 .filter(|ap| ap.agent == agent)
                 .ok_or_else(|| Error::new("no such approval for this agent"))?;
-            Ok(json!({"approval_id": ap.id, "status": ap.status, "action": ap.action, "expires": ap.expires}))
+            if ap.action == ASK_ACTION && ap.status == "approved" {
+                answer_seen(&req.session, ap.id);
+            }
+            let mut out =
+                json!({"approval_id": ap.id, "status": ap.status, "action": ap.action, "expires": ap.expires});
+            if applying(store, &ap)? {
+                out["status"] = json!("pending");
+                out["note"] = json!("approved; uran is applying it (a few seconds)");
+            }
+            Ok(out)
         }
         other => Err(Error::new(format!("unknown op {other:?}"))),
     }
+}
+
+/// 由 uran 套用的核准 ([`super::envs::APPLIED_ACTIONS`]) 剛核准、還沒套用：對 agent 仍算等待中 (miranda 繼續等到 `used`)，
+/// 免得它馬上重裝套件而失敗。超過 [`APPLY_GRACE_MS`] 還沒套用時回報實際的 approved
+fn applying(store: &Store, ap: &crate::tasks::Approval) -> Result<bool> {
+    Ok(super::envs::reapplicable(ap)
+        && store
+            .approval_decided_ms(ap.id)?
+            .is_some_and(|ms| crate::time::now_ms().saturating_sub(ms) < APPLY_GRACE_MS))
+}
+
+/// 核准後等套用的上限 (包含重建 portia)
+const APPLY_GRACE_MS: i64 = 60_000;
+
+/// agent 已收到「同意」的提問 ((session, 核准 id)；daemon 的記憶體)：回合結束後不必再告訴它一次
+static ANSWERED: std::sync::Mutex<std::collections::BTreeSet<(String, i64)>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+/// [`ANSWERED`] 的上限 (超過時全部忘記：最多多接續一個回合)
+const MAX_ANSWERED: usize = 10_000;
+
+fn answer_seen(session: &str, approval: i64) {
+    let mut m = ANSWERED.lock().unwrap_or_else(|e| e.into_inner());
+    if m.len() >= MAX_ANSWERED {
+        m.clear();
+    }
+    m.insert((session.to_string(), approval));
+}
+
+/// 這個 session 已經收到提問 `approval` 的同意
+pub(super) fn answer_was_seen(session: &str, approval: i64) -> bool {
+    ANSWERED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&(session.to_string(), approval))
 }
 
 /// `request_human_takeover` 的結果前綴 (WebUI 的任務清單依它標示「需要人接手」，`Tasks.tsx` 的 `needsHuman`)
@@ -3223,7 +3285,7 @@ pub(super) fn may_take(g: &GitlabConfig, agent: &str, t: &Task) -> bool {
 
 /// `read_mr`：範圍內 (扣掉排除的) 的 MR 直接讀；範圍外但 bot 看得到的，每個 MR 每個任務核准一次
 /// (`gitlab.read_mr_out_of_scope = "deny"` 時拒絕)。內容是 GitLab 使用者寫的：標示為不可信
-fn read_mr(store: &Store, env: &Env, agent: &str, a: ReadMrArgs) -> Result<Value> {
+fn read_mr(store: &Store, env: &Env, agent: &str, session: &str, a: ReadMrArgs) -> Result<Value> {
     if !valid_project_ref(&a.project) || a.iid == 0 || a.iid > i64::MAX as u64 {
         return Err(Error::new(
             "give a project (numeric id or group/project) and an iid >= 1",
@@ -3273,10 +3335,8 @@ fn read_mr(store: &Store, env: &Env, agent: &str, a: ReadMrArgs) -> Result<Value
                         one_line(&a.project, 255)
                     )));
                 }
-                let task =
-                    store.claimed_by(agent)?.first().copied().ok_or_else(|| {
-                        Error::new("reading a merge request outside the scope needs a task you claimed")
-                    })?;
+                let task = session_task(store, agent, session)?
+                    .ok_or_else(|| Error::new("reading a merge request outside the scope needs a task you claimed"))?;
                 // 核准綁定專案的 id (同一個專案用 id 或路徑問都是同一個核准)；摘要顯示 GitLab 上的路徑
                 let (project_id, path) = visible_project(env, &a.project)?;
                 let summary = format!(
@@ -3358,21 +3418,41 @@ fn rule_notices(store: &Store, env: &Env, agent: &str, tool: &str, target: &str)
     Ok(())
 }
 
-/// 權限模式 (`permissions.<動作>`) 為 notify、silent 時，剛建立的核准直接核准 (核准者 `auto`)，由 uran 照常套用
-/// (daemon 每 30 秒的重試)；notify 另加 WebUI 通知。已決定的 (同一請求沿用舊核准) 不動
-fn auto_decide(store: &Store, env: &Env, ap: i64, action: &str, agent: &str, summary: &str) -> Result<()> {
+/// 權限模式 (`permissions.<動作>`) 為 notify、silent 時，剛建立的核准直接核准 (核准者 `auto`)，由 uran 在背景
+/// 立即套用 (喚醒重試的 thread，不佔控制通道)；notify 另加 WebUI 通知。已決定的 (同一請求沿用舊核准) 不動。
+/// 回傳給 agent 的回覆：`message` 是要使用者核准時的說明
+fn auto_decide(
+    store: &Store,
+    env: &Env,
+    ap: i64,
+    action: &str,
+    agent: &str,
+    summary: &str,
+    message: String,
+) -> Result<Value> {
     let mode = crate::permits::action_mode(&env.config(), action);
-    if !mode.runs() || store.approval(ap)?.is_none_or(|a| a.status != "pending") {
-        return Ok(());
+    if !mode.runs() {
+        return Ok(json!({"pending_approval": ap, "message": message}));
     }
-    store.decide_as(ap, true, None, "auto")?;
-    if mode == crate::permits::Mode::Notify {
-        store.notice_add(agent, "action", summary, Some(ap))?;
+    if store.approval(ap)?.is_some_and(|a| a.status == "pending") {
+        store.decide_as(ap, true, None, "auto")?;
+        APPLY_WAKE.wake();
+        if mode == crate::permits::Mode::Notify {
+            store.notice_add(agent, "action", summary, Some(ap))?;
+        }
     }
-    Ok(())
+    Ok(json!({"pending_approval": ap,
+        "message": format!("approved automatically (the user's permission settings); uran applies it within seconds: wait until approval_status {ap} is used")}))
 }
 
-fn request_forward(store: &Store, env: &Env, agent: &str, source: Option<&str>, a: ForwardArgs) -> Result<Value> {
+fn request_forward(
+    store: &Store,
+    env: &Env,
+    agent: &str,
+    session: &str,
+    source: Option<&str>,
+    a: ForwardArgs,
+) -> Result<Value> {
     if a.port < crate::agents::MIN_FORWARD_PORT {
         return Err(Error::new("only ports 1024..=65535 can be forwarded"));
     }
@@ -3395,7 +3475,7 @@ fn request_forward(store: &Store, env: &Env, agent: &str, source: Option<&str>, 
             )));
         });
     }
-    let task = store.claimed_by(agent)?.first().copied().unwrap_or(0);
+    let task = session_task(store, agent, session)?.unwrap_or(0);
     let hash = payload_hash(&json!({"op": "request_forward", "agent": agent, "env": env_name, "port": a.port}));
     let summary = format!(
         "{agent} asks to forward port {port} of the {env_name} environment to the host's 127.0.0.1:{port} PERMANENTLY \
@@ -3404,20 +3484,20 @@ fn request_forward(store: &Store, env: &Env, agent: &str, source: Option<&str>, 
     );
     let detail = format!("{env_name} {}", a.port);
     let ap = store.request_approval(task, agent, FORWARD_ACTION, &hash, &summary, &detail)?;
-    auto_decide(store, env, ap, FORWARD_ACTION, agent, &summary)?;
-    Ok(json!({"pending_approval": ap,
-        "message": format!("asked the user to approve (uran approval approve {ap}); once approved, the port is forwarded within 30 s")}))
+    let message = format!(
+        "asked the user to approve (uran approval approve {ap}); once approved, the port is forwarded within 30 s"
+    );
+    auto_decide(store, env, ap, FORWARD_ACTION, agent, &summary, message)
 }
 
 /// `request_approval`：請使用者決定一件事。建立核准 `ask` (綁定指定的或自己 claim 中的第一個任務)；
 /// agent 以 `approval_status` 查結果 (approved = 同意、denied = 不同意、expired = 沒有回覆)
-fn request_ask(store: &Store, agent: &str, a: AskArgs) -> Result<Value> {
+fn request_ask(store: &Store, agent: &str, session: &str, a: AskArgs) -> Result<Value> {
     let question = crate::tasks::clean_text(&a.question, MAX_REASON, "question")?;
-    let claimed = store.claimed_by(agent)?;
     let task = match a.task_id {
-        Some(id) if claimed.contains(&id) => id,
+        Some(id) if store.claimed_by(agent)?.contains(&id) => id,
         Some(id) => return Err(Error::new(format!("task {id} is not claimed by you"))),
-        None => claimed.first().copied().unwrap_or(0),
+        None => session_task(store, agent, session)?.unwrap_or(0),
     };
     let hash = payload_hash(&json!({"op": "request_approval", "agent": agent, "task": task, "question": question}));
     if store.pending_approvals(agent, ASK_ACTION, &hash)? >= MAX_PENDING_ASKS {
@@ -3483,23 +3563,34 @@ fn propose_reply(store: &Store, env: &Env, agent: &str, a: ProposeReplyArgs) -> 
 }
 
 /// 喚醒發出已核准回覆的 thread (WebUI 核准後立即發出，不等下一輪)
-static REPLY_WAKE: (std::sync::Mutex<bool>, std::sync::Condvar) =
-    (std::sync::Mutex::new(false), std::sync::Condvar::new());
+static REPLY_WAKE: Wake = Wake::new();
+/// 喚醒套用核准的 thread ([`super::envs::retry_approvals`]；自動核准後立即套用)
+static APPLY_WAKE: Wake = Wake::new();
 
 pub fn wake_replies() {
-    if let Ok(mut w) = REPLY_WAKE.0.lock() {
-        *w = true;
-        REPLY_WAKE.1.notify_all();
-    }
+    REPLY_WAKE.wake();
 }
 
-/// 等到被喚醒或 `max` 過去
-fn wait_replies(max: Duration) {
-    let Ok(g) = REPLY_WAKE.0.lock() else {
-        std::thread::sleep(max);
-        return;
-    };
-    if let Ok((mut g, _)) = REPLY_WAKE.1.wait_timeout_while(g, max, |w| !*w) {
+/// 定期執行的 thread 的喚醒
+struct Wake(std::sync::Mutex<bool>, std::sync::Condvar);
+
+impl Wake {
+    const fn new() -> Self {
+        Wake(std::sync::Mutex::new(false), std::sync::Condvar::new())
+    }
+
+    fn wake(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.1.notify_all();
+    }
+
+    /// 等到被喚醒或 `max` 過去
+    fn wait(&self, max: Duration) {
+        let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut g, _) = self
+            .1
+            .wait_timeout_while(g, max, |w| !*w)
+            .unwrap_or_else(|e| e.into_inner());
         *g = false;
     }
 }
@@ -3508,6 +3599,7 @@ fn wait_replies(max: Duration) {
 /// (回在觸發的 thread；不是 draft)。比對不符、含秘密、`allow.comment` 關閉、oberon 拒絕或結果不明 (逾時、GitLab 可能已套用)
 /// 的改為 denied，不再重試 (不會重複貼出)；只有確定沒送到 oberon (未連線) 時放回，下一輪重試 (過期後停止)
 pub fn send_replies(store: &Store, env: &Env, link: &Oberon) {
+    record_posted(store, link);
     let Ok(list) = store.approved(REPLY_ACTION) else {
         return;
     };
@@ -3599,13 +3691,8 @@ pub fn send_replies(store: &Store, env: &Env, link: &Oberon) {
         match link.call_checked("comment", call, oberon::COMMENT_TIMEOUT) {
             Ok(_) => {
                 let edited = detail.edited_body.is_some();
-                if let Err(e) = store.event(ap.task_id, "uran", &format!("reply_sent {}", ap.id)) {
-                    dlog!(
-                        "reply {}: sent, but the event was not recorded: {}",
-                        ap.id,
-                        sanitize::terminal_safe(&e.0)
-                    );
-                }
+                link.reply_posted(ap.task_id, ap.id);
+                record_posted(store, link);
                 if let Some(home) = env.home.as_ref()
                     && let Ok(a) = crate::audit::Audit::open_host(&home.root)
                 {
@@ -3641,6 +3728,22 @@ pub fn send_replies(store: &Store, env: &Env, link: &Oberon) {
             ),
         }
     }
+}
+
+/// 記下已貼出的回覆 (`reply_sent`)；寫不進去 (磁碟滿、資料庫忙碌) 的留在記憶體，下一輪再試：
+/// 沒有這個事件時，daemon 重新啟動後 [`recover_replies`] 會把它當成沒發完而標為拒絕
+fn record_posted(store: &Store, link: &Oberon) {
+    link.record_posted(|task, id| {
+        store
+            .event(task, "uran", &format!("reply_sent {id}"))
+            .inspect_err(|e| {
+                dlog!(
+                    "reply {id}: sent, but the event was not recorded (retrying): {}",
+                    sanitize::terminal_safe(&e.0)
+                );
+            })
+            .is_ok()
+    });
 }
 
 /// 回覆發送前記在任務 events 的標記 (`reply_sending <核准 id>`)
@@ -3840,7 +3943,14 @@ fn visible_project(env: &Env, project: &str) -> Result<(u64, String)> {
 
 /// `request_package`：白名單外的套件。Environment 的 `package_requests = "approve"` 時建立核准 (核准後加入白名單，
 /// 由 [`super::envs::after_approval`] 套用)，`deny` 時拒絕。已在白名單的直接回覆
-fn request_package(store: &Store, env: &Env, agent: &str, source: Option<&str>, a: PackageArgs) -> Result<Value> {
+fn request_package(
+    store: &Store,
+    env: &Env,
+    agent: &str,
+    session: &str,
+    source: Option<&str>,
+    a: PackageArgs,
+) -> Result<Value> {
     let eco = match a.ecosystem.as_str() {
         "npm" => uran_web_proto::Ecosystem::Npm,
         "nuget" => uran_web_proto::Ecosystem::Nuget,
@@ -3865,7 +3975,7 @@ fn request_package(store: &Store, env: &Env, agent: &str, source: Option<&str>, 
     if allowed.iter().any(|p| crate::agents::glob(p, &a.name)) {
         return Ok(json!({"status": "allowed", "message": "already on the allowlist: install it again"}));
     }
-    let task = store.claimed_by(agent)?.first().copied().unwrap_or(0);
+    let task = session_task(store, agent, session)?.unwrap_or(0);
     let hash = payload_hash(
         &json!({"op": "request_package", "agent": agent, "env": env_name, "eco": a.ecosystem, "name": a.name}),
     );
@@ -3882,9 +3992,10 @@ fn request_package(store: &Store, env: &Env, agent: &str, source: Option<&str>, 
     );
     let detail = format!("{env_name} {} {}", a.ecosystem, a.name);
     let ap = store.request_approval(task, agent, PACKAGE_ACTION, &hash, &summary, &detail)?;
-    auto_decide(store, env, ap, PACKAGE_ACTION, agent, &summary)?;
-    Ok(json!({"pending_approval": ap,
-        "message": format!("asked the user to approve (uran approval approve {ap}); once approved, the package is allowed: install it again")}))
+    let message = format!(
+        "asked the user to approve (uran approval approve {ap}); once approved, the package is allowed: install it again"
+    );
+    auto_decide(store, env, ap, PACKAGE_ACTION, agent, &summary, message)
 }
 
 /// `list_agents`：Agent (名稱、Environment) 與執行中的 Session (id、類型、任務)
@@ -5364,7 +5475,7 @@ pub fn run(ctx: &Context) -> Result<()> {
                 if let Err(e) = super::envs::claude_edit_tick(ctx) {
                     dlog!("claude settings edit: {}", crate::sanitize::terminal_safe(&e.0));
                 }
-                std::thread::sleep(Duration::from_secs(30));
+                APPLY_WAKE.wait(Duration::from_secs(30));
             }
         });
         if let (Some(link), Some(token)) = (&link, &token) {
@@ -5388,7 +5499,7 @@ pub fn run(ctx: &Context) -> Result<()> {
             // 已核准的回覆 (propose_reply)：WebUI 核准時喚醒，否則每 30 秒 (CLI 的核准、連線恢復後重試)
             scope.spawn(move || {
                 loop {
-                    wait_replies(Duration::from_secs(30));
+                    REPLY_WAKE.wait(Duration::from_secs(30));
                     if !link.connected_now() {
                         continue;
                     }
@@ -9416,6 +9527,39 @@ mod tests {
         assert_eq!(n, 1);
     }
 
+    /// 回覆已貼出但 `reply_sent` 寫不進資料庫：下一輪補寫 (不重複貼出)，daemon 重新啟動後不會被標為拒絕
+    #[test]
+    fn a_posted_reply_is_recorded_later_when_the_database_is_busy() {
+        let (t, s) = store();
+        let mr = mr_task(&s);
+        let sent = Arc::new(Mutex::new(0));
+        let n = sent.clone();
+        let link = Oberon::fake(move |_, _| {
+            *n.lock().unwrap() += 1;
+            Ok(json!({"note_id": 1}))
+        });
+        let env = gitlab_env(link.clone());
+        let line = json!({"id": 1, "op": "propose_reply", "agent": "main", "args": {"id": mr, "body": "hi"}});
+        let v: Value = serde_json::from_str(&handle_line(&s, &env, line.to_string().as_bytes()).unwrap()).unwrap();
+        let ap = v["result"]["pending_approval"].as_i64().unwrap();
+        s.decide(ap, true).unwrap();
+        let db = rusqlite::Connection::open(t.path().join("tasks.db")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON events WHEN NEW.event LIKE 'reply_sent %' BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )
+        .unwrap();
+        send_replies(&s, &env, &link);
+        assert_eq!(s.used_without_event(REPLY_ACTION, "reply_sent").unwrap().len(), 1);
+        db.execute_batch("DROP TRIGGER full").unwrap();
+        send_replies(&s, &env, &link);
+        send_replies(&s, &env, &link);
+        recover_replies(&s);
+        assert_eq!(s.approval(ap).unwrap().unwrap().status, "used");
+        assert_eq!(*sent.lock().unwrap(), 1, "posted once");
+        let events = s.task_events(mr, 100).unwrap();
+        assert_eq!(events.iter().filter(|e| e.2 == format!("reply_sent {ap}")).count(), 1);
+    }
+
     /// 分類只看 oberon 回覆的 `retry` 欄位 (不比對錯誤字串)：有標記的 (未初始化、限流、連不上 GitLab) 放回 approved、
     /// 下一輪重試；沒有標記的一律 denied，即使訊息看起來可以重試 (繞過：字串含 `retryable`、`not initialized`)
     #[test]
@@ -10358,7 +10502,7 @@ mod tests {
     #[test]
     fn permission_modes_auto_approve_forward_requests() {
         for (mode, notices) in [("ask", 0), ("notify", 1), ("silent", 0)] {
-            let (_t, s) = store();
+            let (t, s) = store();
             let mut cfg = crate::config::Config::default();
             cfg.agents.insert("a".into(), agent_cfg());
             cfg.permissions.actions.insert(FORWARD_ACTION.into(), mode.into());
@@ -10379,9 +10523,30 @@ mod tests {
             };
             assert_eq!((a.status.as_str(), a.decided_by.as_deref()), want, "{mode}");
             assert_eq!(s.notices(10).unwrap().len(), notices, "{mode}");
+            let status = || -> Value {
+                let line = json!({"id": 2, "op": "approval_status", "agent": "a", "args": {"approval_id": a.id}});
+                let r = handle_line(&s, &env, line.to_string().as_bytes()).unwrap();
+                serde_json::from_str::<Value>(&r).unwrap()["result"].clone()
+            };
+            // 自動核准：訊息寫明不必等使用者；套用前 agent 看到的仍是等待中
+            let message = r["result"]["message"].as_str().unwrap();
+            assert_eq!(message.contains("asked the user"), mode == "ask", "{message}");
+            assert_eq!(status()["status"], "pending", "{mode}");
+            if mode != "ask" {
+                assert!(status()["note"].is_string());
+            }
             // 同一個請求再送一次：沿用同一個核准，不重複通知
             handle_line(&s, &env, line.to_string().as_bytes()).unwrap();
             assert_eq!(s.notices(10).unwrap().len(), notices, "{mode}");
+            if mode != "ask" {
+                // 一直套用不了 (例如誘餌檔鎖住)：之後回報實際的 approved；套用後為 used
+                let db = rusqlite::Connection::open(t.path().join("tasks.db")).unwrap();
+                db.execute("UPDATE approvals SET decided_ms = decided_ms - 61000", [])
+                    .unwrap();
+                assert_eq!(status()["status"], "approved");
+                s.use_approval(a.id).unwrap();
+                assert_eq!(status()["status"], "used");
+            }
         }
     }
 
@@ -10565,6 +10730,10 @@ mod tests {
                 json!({"id": 1, "op": "approval_status", "agent": agent, "args": {"approval_id": q2}}).to_string();
             serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
         };
+        assert!(!answer_was_seen("seen-session", q2));
+        let line = json!({"id": 1, "op": "approval_status", "agent": "a", "session": "seen-session", "args": {"approval_id": q2}});
+        handle_line(&s, &env, line.to_string().as_bytes()).unwrap();
+        assert!(answer_was_seen("seen-session", q2) && !answer_was_seen("other-session", q2));
         assert_eq!(st("a")["result"]["status"], "approved");
         // 已回答的問題再問一次是新的提問 (不沿用舊的同意)；拒絕的也一樣
         let again = id(call("a", json!({"question": "A or B?\nA: fast", "task_id": mine})));
@@ -10690,6 +10859,42 @@ mod tests {
         super::super::chat::fake_turn_for_test("a", sx, other, "default");
         assert_eq!(thread_task(&s, "a", st).map(|x| x.id), Some(t));
         assert_eq!(thread_task(&s, "a", sx).map(|x| x.id), Some(t2));
+        // 不帶任務的請求：Thread 的回合綁自己的任務；別的 session 不綁 Thread 的任務 (它取消時核准會跟著失效)
+        let bound = |session: &str| -> Vec<i64> {
+            [
+                (
+                    "request_package",
+                    json!({"ecosystem": "npm", "name": format!("p{session}"), "reason": "x"}),
+                ),
+                ("request_forward", json!({"port": 5173, "reason": session})),
+                ("request_approval", json!({"question": format!("q {session}")})),
+            ]
+            .into_iter()
+            .map(|(op, args)| {
+                let r = call(session, op, args);
+                let id = r["result"]["pending_approval"]
+                    .as_i64()
+                    .unwrap_or_else(|| panic!("{r}"));
+                let task = s.approval(id).unwrap().unwrap().task_id;
+                s.decide(id, false).unwrap();
+                task
+            })
+            .collect()
+        };
+        assert_eq!(bound(st), [t; 3]);
+        assert_eq!(bound(sx), [t2; 3]);
+        assert_eq!(bound(so), [0; 3]);
+        assert_eq!(
+            session_task(&s, "a", so).unwrap(),
+            None,
+            "read_mr needs a task of its own"
+        );
+        // 主對話自己 claim 的任務 (比 Thread 的晚)
+        let mine = s.add("mine", "", "user").unwrap();
+        s.claim(mine, "a").unwrap();
+        assert_eq!(bound(so), [mine; 3]);
+        assert_eq!(bound(st), [t; 3]);
+        s.complete(mine, "a", Status::Done, "done").unwrap();
         for session in [so, sx, "", "4444444444444444"] {
             for (op, args) in [
                 ("complete_task", json!({"id": t, "status": "done", "result": "done"})),

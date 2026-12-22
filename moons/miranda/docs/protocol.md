@@ -155,7 +155,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `request_package` | `ecosystem`：`npm`、`nuget`、`pypi` | `status: allowed`：已在白名單 | |
 | | `name`：1..=214 bytes | 或 `pending_approval` | |
 | | `reason`：1..=1000 字元 | Environment 關閉申請時為錯誤 | |
-| `approval_status` | `approval_id` | `status`：`pending`、`approved`、`denied`、`expired`、`used` | |
+| `approval_status` | `approval_id` | `status`：`pending`、`approved`、`denied`、`expired`、`used`；核准後 uran 還在套用時為 `pending` 並附 `note` | |
 | `wait_approval` | `approval_id` | 同 `approval_status`，`pending` 時等到有結果，最多 600 秒 | 最多 10 分鐘 |
 | | | 不是自己的核准時為錯誤 | |
 | `permission_prompt` | `tool_name`：1..=200 bytes | 只給 claude 的 `--permission-prompt-tool` 用 (WebUI 對話的回合)，見下方 | 最多 11 分鐘 |

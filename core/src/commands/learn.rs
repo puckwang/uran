@@ -730,7 +730,7 @@ fn review(ctx: &mut Context, yes: bool) -> Result<()> {
         ctx,
         cfg,
         Service::Portia,
-        json!({"key": "package.learn", "op": "review", "added": added}),
+        json!({"key": "package.learn", "op": "review", "added": added, "loosening": true}),
     )?;
     clear(&ctx.home)
 }

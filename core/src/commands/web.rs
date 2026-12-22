@@ -1191,7 +1191,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 ctx,
                 actor,
                 Service::Egress,
-                json!({"key": "network", "op": "allow", "value": domain}),
+                json!({"key": "network", "op": "allow", "value": domain, "loosening": true}),
                 |cfg| {
                     let mut list = assets::effective_allowlist(cfg);
                     if list.contains(&domain) {
@@ -1233,7 +1233,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 ctx,
                 actor,
                 Service::Portia,
-                json!({"key": "package", "op": "allow", "ecosystem": e.name(), "value": name}),
+                json!({"key": "package", "op": "allow", "ecosystem": e.name(), "value": name, "loosening": true}),
                 |cfg| {
                     let list = super::policy::allowlist_mut(cfg, e);
                     if list.contains(&name) {
