@@ -3609,7 +3609,7 @@ fn rule_notices(store: &Store, env: &Env, agent: &str, tool: &str, target: &str)
     let cfg = env.config();
     for (rule, embedded) in crate::permits::embedded_rules()? {
         if crate::permits::rule_mode(&cfg, &rule, embedded) == crate::permits::Mode::Notify
-            && crate::permits::matches(&rule, tool, target)
+            && crate::permits::noticed(&rule, tool, target)
         {
             // 遮蔽已知的秘密後只留前 300 字元
             let shown: String = super::chat::mask().field(target).chars().take(300).collect();
