@@ -4,7 +4,7 @@ import { AgentRepos } from "./AgentRepos";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { AGENT_ICONS } from "../lib/agentColor";
 import { formatUsd } from "../lib/board";
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
 import { type AgentDetail, type ChatList, type AgentFileKind, type AgentUsage, type AgentView, type AutoStatusView, type HookUsage, type EnvironmentView, type SystemView, type UsageView } from "../api/types";
 import { BarCell, UsagePie } from "../components/Charts";
@@ -335,6 +335,14 @@ function AgentSettings({ detail, envs, agents, chats, section, onSaved }: { deta
   const [disabledTools, setDisabledTools] = useState<string[]>(detail.disabled_tools ?? []);
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   const [confirm, setConfirm] = useState<{ items: string[]; body: unknown } | null>(null);
+  // 儲存時有錯：切到出錯的區塊並移到那個欄位
+  const form = useRef<HTMLFormElement>(null);
+  const [wrong, setWrong] = useState<{ section: AgentSection; field: string } | null>(null);
+  useEffect(() => {
+    if (wrong === null || wrong.section !== section) return;
+    form.current?.querySelector<HTMLElement>(wrong.field)?.focus();
+    setWrong(null);
+  }, [wrong, section]);
   // 儲存後重新讀取：以伺服器的值為準
   const sig = JSON.stringify([detail.environment, detail.model, detail.permission_mode, detail.coordinates, detail.modes, detail.thread_depth, detail.approves, detail.effort, detail.icon, detail.parallel, detail.compact, detail.compact_tokens, detail.context_1m, detail.subagent_model, detail.read_gate, detail.disabled_tools]);
   useEffect(() => {
@@ -366,7 +374,12 @@ function AgentSettings({ detail, envs, agents, chats, section, onSaved }: { deta
       coordinate: modes.scope === "picked" && modes.picked.length > MAX_COORDINATES ? `最多 ${MAX_COORDINATES} 個 Agent` : null,
     };
     setErrors(local);
-    if (Object.values(local).some(Boolean) || "error" in m) return;
+    const bad = local.model ? ({ section: "run", field: "[name=model]" } as const) : local.coordinate ? ({ section: "modes", field: ".mode-chips input" } as const) : null;
+    if (bad) {
+      setWrong(bad);
+      if (bad.section !== section) go({ page: "agent", name: detail.name, section: bad.section });
+    }
+    if (bad || "error" in m) return;
     const before = modeState(detail);
     const body: Record<string, unknown> = {
       name: detail.name,
@@ -390,7 +403,7 @@ function AgentSettings({ detail, envs, agents, chats, section, onSaved }: { deta
   };
   const show = (s: AgentSection) => (section === s ? undefined : true);
   return (
-    <form className="ag-form" aria-label="Agent 設定" onSubmit={(e) => void save(e)} noValidate>
+    <form ref={form} className="ag-form" aria-label="Agent 設定" onSubmit={(e) => void save(e)} noValidate>
       <section id="ag-sec-modes" tabIndex={-1} className="ag-sec" aria-label="模式" hidden={show("modes")}>
         <h2 className="ag-h">
           模式 <InfoTip id="ag-co-help" text={COORDINATE_HELP} label="模式的說明" />
@@ -504,8 +517,16 @@ function AgentFile({ name, file, text, base, onSaved }: { name: string; file: Ag
   // 存檔時以原本的基準送出，檔案已被改過 (例如 Agent 自己改了) 時由伺服器拒絕，不蓋掉別人的修改
   const [from, setFrom] = useState({ text, base });
   const [stale, setStale] = useState(false);
-  if (from.text !== text || from.base !== base) {
-    if (draft === from.text) {
+  // 只在重新讀到的檔案換了時比對：剛存好、還沒重新讀到時不算
+  const [read, setRead] = useState({ text, base });
+  const reread = read.text !== text || read.base !== base;
+  if (reread) setRead({ text, base });
+  if (reread || stale) {
+    if (from.text === text) {
+      // 內容就是起點 (多半是剛存好的)：換成新的基準，存檔之後又打的字留著
+      setFrom({ text, base });
+      setStale(false);
+    } else if (draft === from.text) {
       setDraft(text);
       setFrom({ text, base });
       setStale(false);
