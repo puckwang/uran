@@ -164,8 +164,9 @@
     - 放寬需 `--yes`
 - `gitlab.comment_filters`：代 agent 與你 (WebUI) 發出的留言、描述的清洗規則，預設都開；關閉或放寬需 `--yes`，寫稽核 (loosening)
     - `mentions` (預設 `trusted`)：`trusted` 只有觸發者與信任的使用者、`users` 任何名稱 (`@all`、`@here` 與子群組仍跳脫；頂層群組與使用者無法分辨，會通知群組)、`any` 不限；前兩者最多 3 個
-    - `refs` (預設 `true`)：跳脫跨專案引用 (`proj#1`、`group/proj!2`)
-    - `links` (預設 `true`)：GitLab 網址去連結化 (`gitlab[.]example[.]com`)
+    - `refs` (預設 `true`)：跳脫跨專案引用 (`proj#1`、`group/proj!2`)，`[issue:group/proj/1]` 的 `:` 換成全形
+    - 連結的目的地還原反斜線與 percent-encoding 後含 mention 或跨專案引用時 (`[x](%40all)`、`[x](group/proj#1)`)，或寫在下一行時，不成為連結；`http(s)://` 與 `mailto:` 的連結不受影響
+    - `links` (預設 `true`)：GitLab 網址去連結化 (`gitlab[.]example[.]com`)，含編碼過的 host (`gitlab%2Eexample.com`)
         - 只關閉 `links` 而 `refs` 開著時，Issue、MR 等會成為引用的網址仍去連結化；只保留 `/-/blob|tree|raw|pipelines|jobs|tags|branches/` 的網址
     - `embeds` (預設 `true`)：擋圖片與影音嵌入、HTML、圍欄的 info string (PlantUML、Kroki 等由伺服器渲染，會向外部發出請求)
         - 關閉後 HTML 仍跳脫，直到 `refs`、`links` 也關閉且 `mentions = any`：HTML 區塊會改變 GitLab 的區塊切分，讓其他規則被繞過

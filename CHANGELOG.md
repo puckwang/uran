@@ -36,6 +36,7 @@
 - push 被秘密或 LFS 檢查擋下時，標示位置在 merge commit 並說明下一步 (改用 rebase)
 
 ### Fixed
+- GitLab 留言清洗：連結網址以編碼或反斜線藏的 mention、跨專案引用與 GitLab 網址 (`[x](%40all)`、`[x](group/proj#1)`、`gitlab%2Eexample.com`)，以及 `[issue:group/proj/1]` 不再繞過
 - `uran-map` 的 manifest 清單列出 `.slnx` 與 `.vbproj`
 - Claude 訂閱的配額沒有改變時，同時更新的狀態列不再重複送出
 - 把 GitLab 的群組範圍縮成子群組或其中的專案時，較窄的範圍立即生效，不再停住全部 GitLab 操作直到重啟
