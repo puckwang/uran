@@ -150,9 +150,10 @@ HTTPS：
     - 不轉送上游的 body
 - **redirect**：不跟隨
     - `Location` 在該上游的資源根之下時，改寫回 Portia 轉給客戶端
-    - 否則回 502，reason 為 `redirect-outside-proxy`
+    - 否則回 502，reason 為 `redirect-outside-proxy`；查擁有者時為 `upstream-probe-failed`
+    - 上游把找不到的套件 redirect 到公有 registry 時 (例如 GitLab 的 package forwarding) 要在上游關閉，讓它回 404
 - **套件檔與其他 metadata**：只向擁有該套件的上游請求
-    - 有兩個以上的上游時，每個請求先依序以 metadata 查出擁有者
+    - 有兩個以上的上游時，每個請求先依序以 metadata 查出擁有者 (「有」快取 60 秒)
 - **索引：npm 的根路徑與 `-/` API**：只允許 `-/ping`
     - `-/ping` 逐字元比對原始路徑，編碼與大小寫變形都拒絕
     - `-/ping` 只問第一個上游，不附憑證
@@ -172,7 +173,7 @@ HTTPS：
 - **NuGet 的 service index**：由 Portia 產生
     - 只含 `PackageBaseAddress` 與 `RegistrationsBaseUrl`
     - 兩者分別是 `{public}/nuget/v3/flat/`、`{public}/nuget/v3/registration/`
-    - 各上游的 service index 快取 5 分鐘
+    - 各上游的 service index 快取 5 分鐘，讀取失敗快取 5 秒
 - **上游回 401、403**：回 502，reason 為 `upstream-auth-failed`
     - 不轉送上游的 body
 
