@@ -23,6 +23,7 @@ import type {
   Dispatched,
   TermsView,
 } from "../api/types";
+import { useDirtyClose } from "../components/DirtyClose";
 import { Icon } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
 import { TermsCallout } from "../components/Terms";
@@ -61,13 +62,12 @@ import { taskLabel } from "../lib/labels";
 import { APPROVAL_QUERY, go, href } from "../lib/router";
 import { TICK_MS, useTick } from "../lib/stamp";
 import { clean } from "../lib/text";
-import { useUnsaved } from "../lib/unsaved";
 import { useRowGuard } from "../lib/useRowGuard";
 import { useAction, useApi, useBusy, useReloadOn, type ApiState } from "../lib/useApi";
 import { accPage, accRows, useDebounced, type PageAcc } from "../lib/paging";
 import { createdLink, createdText, MrDialog, type MrDraft } from "./Tasks";
 import { chatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
-import { gitlabView } from "../lib/prefs";
+import { gitlabView, lastAssigned } from "../lib/prefs";
 import { checkGitlabTitle, checkNoteBody, checkTaskBody, nfc } from "../lib/validate";
 import { AgentAvatar } from "../components/AgentAvatar";
 
@@ -528,8 +528,11 @@ function DispatchDialog({ rows, onClose, onDispatched, onDone }: { rows: GitLabR
   const [start, setStart] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const { busy, run } = useBusy();
-  const pick = agents.includes(agent) ? agent : (agents[0] ?? "");
+  const last = lastAssigned.get();
+  const pick = agents.includes(agent) ? agent : agents.includes(last) ? last : (agents[0] ?? "");
   const untrusted = rows.filter((r) => r.untrusted).length;
+  const title = `分派 ${rows.length} 個項目給 Agent`;
+  const { close, ask } = useDirtyClose({ dirty: !busy && body !== "", title, onClose });
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const note = nfc(body);
@@ -545,6 +548,7 @@ function DispatchDialog({ rows, onClose, onDispatched, onDone }: { rows: GitLabR
     await run(async () => {
       try {
         const r = await api<Dispatched>("/api/tasks/dispatch", { method: "POST", body: { agent: pick, items: dispatchItems(rows), body: note, start } });
+        lastAssigned.set(pick);
         const failed = r.results.filter((x) => x.state === "failed");
         const summary = dispatchSummary(r.results);
         onDispatched(dispatchedRows(rows, r.results));
@@ -556,7 +560,8 @@ function DispatchDialog({ rows, onClose, onDispatched, onDone }: { rows: GitLabR
     });
   };
   return (
-    <Dialog open title={`分派 ${rows.length} 個項目給 Agent`} onClose={onClose}>
+    <>
+    <Dialog open title={title} onClose={close}>
       <form onSubmit={(e) => void submit(e)} noValidate>
         <div className="dialog-b">
           <ul className="gl-dispatch">
@@ -588,10 +593,12 @@ function DispatchDialog({ rows, onClose, onDispatched, onDone }: { rows: GitLabR
           <Btn type="submit" primary busy={busy} disabled={agents.length === 0}>
             分派
           </Btn>
-          <Btn onClick={onClose}>取消</Btn>
+          <Btn onClick={close}>取消</Btn>
         </div>
       </form>
     </Dialog>
+    {ask}
+    </>
   );
 }
 
@@ -890,7 +897,7 @@ export function GitLabDetail({ r, onChanged }: { r: ItemRef; onChanged?: () => v
       {dialog === "branch" && typeof prefix === "string" && (
         <BranchDialog busy={action.busy} prefix={prefix} iid={o.iid} title={o.title} onClose={() => setDialog(null)} onSave={(branch, title) => send({ action: "create_mr", branch, title }, "已建立分支與 MR")} />
       )}
-      {dialog === "assign" && <AssignDialog draft={{ kind: r.kind, project: o.path, iid: String(o.iid), agent: "", body: "" }} onClose={() => setDialog(null)} onCreated={(id) => (action.setNotice(createdText(id)), onChanged?.())} />}
+      {dialog === "assign" && <AssignDialog draft={{ kind: r.kind, project: o.path, iid: String(o.iid), agent: "", body: "" }} onClose={() => setDialog(null)} onCreated={(id) => (action.setNotice(createdText(id)), onChanged?.())} onLate={action.setError} />}
     </div>
   );
 }
@@ -1323,9 +1330,7 @@ function EditForm({ title, label = "儲存", wide, busy, disabled, dirty = false
     e.preventDefault();
     if (!busy && !disabled) void onSave().then((ok) => ok && onClose());
   };
-  useUnsaved(dirty ? 1 : 0);
-  const [leaving, setLeaving] = useState(false);
-  const close = () => (dirty ? setLeaving(true) : onClose());
+  const { close, ask } = useDirtyClose({ dirty, title, onClose });
   return (
     <>
     <Dialog open wide={wide} title={title} onClose={close}>
@@ -1339,7 +1344,7 @@ function EditForm({ title, label = "儲存", wide, busy, disabled, dirty = false
         </div>
       </form>
     </Dialog>
-    <Confirm message={leaving ? "放棄這次的修改？" : null} title={title} confirmLabel="放棄修改" danger onCancel={() => setLeaving(false)} onConfirm={onClose} />
+    {ask}
     </>
   );
 }
@@ -1432,12 +1437,11 @@ function BranchDialog({ busy, prefix, iid, title, onClose, onSave }: { busy: boo
   );
 }
 
-/** 指派給 Agent：沿用「由 MR 或 Issue 建立任務」，可勾建立後立即開始 */
-export function AssignDialog({ draft, onClose, onCreated }: { draft: MrDraft; onClose: () => void; onCreated: (id: number) => void }) {
+/** 指派給 Agent：沿用「由 MR 或 Issue 建立任務」；讀取 Agent 清單時也先開啟 */
+export function AssignDialog({ draft, onClose, onCreated, onLate }: { draft: MrDraft; onClose: () => void; onCreated: (id: number) => void; onLate: (msg: string) => void }) {
   const agentList = useApi<AgentView[]>("/api/agents");
-  const agents = (agentList.data ?? []).filter((a) => a.configured).map((a) => a.name);
-  if (agentList.data === null && agentList.error === null) return null;
-  return <MrDialog initial={draft} agents={agents} agentsError={agentList.error} onAgentsRetry={agentList.reload} onClose={onClose} onCreated={onCreated} startable />;
+  const agents = agentList.data?.filter((a) => a.configured).map((a) => a.name) ?? null;
+  return <MrDialog initial={draft} agents={agents} agentsError={agentList.error} onAgentsRetry={agentList.reload} onClose={onClose} onCreated={onCreated} onLate={onLate} assign />;
 }
 
 /** 一列的新動態 (我的 GitLab、追蹤) */

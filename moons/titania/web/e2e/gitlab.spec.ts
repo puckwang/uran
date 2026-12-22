@@ -522,3 +522,36 @@ test("☆：以鍵盤切換後焦點留在按鈕；清單的時間每分鐘前�
   await page.clock.fastForward("01:00:00");
   await expect(line).toContainText("1 小時前");
 });
+
+test("指派給 Agent：讀取清單時就開啟，焦點在 Agent，預設立即開始並記住上次選的 Agent", async ({ page, request }) => {
+  await login(page);
+  await item(page);
+  await open(page);
+  const assign = page.getByRole("button", { name: "指派給 Agent" });
+  await expect(assign).toBeVisible();
+  await request.get("/__e2e/delay?method=GET&path=/api/agents&ms=700");
+  await assign.click();
+  const dlg = page.getByRole("dialog", { name: "指派給 Agent" });
+  const agent = dlg.getByRole("combobox", { name: "Agent" });
+  await expect(agent).toContainText("讀取中", { timeout: 500 });
+  await expect(agent).toBeFocused();
+  await expect(dlg.getByRole("checkbox", { name: "建立後立即開始" })).toBeChecked();
+  await request.get("/__e2e/delay?clear=1");
+  await agent.click();
+  await page.getByRole("option", { name: "reviewer" }).click();
+  await dlg.getByLabel(/^內容/).fill("看一下");
+  await page.keyboard.press("Escape");
+  await page.getByText("放棄這次的修改？").waitFor();
+  await page.getByRole("button", { name: "取消" }).last().click();
+  const sent = page.waitForRequest((r) => r.url().endsWith("/api/tasks/mr"));
+  await dlg.getByRole("button", { name: "指派", exact: true }).click();
+  expect((await sent).postDataJSON()).toMatchObject({ agent: "reviewer", start: true, body: "看一下" });
+  await expect(page).toHaveURL(/#\/tasks\?id=/);
+
+  await open(page);
+  await assign.click();
+  await expect(agent).toContainText("reviewer");
+  // 沒有改內容：直接關閉
+  await page.keyboard.press("Escape");
+  await expect(dlg).toHaveCount(0);
+});

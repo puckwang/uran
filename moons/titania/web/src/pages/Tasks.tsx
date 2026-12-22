@@ -7,6 +7,7 @@ import { useAgentModes } from "../lib/useAgentModes";
 import { HandoffDialog, StartTaskDialog } from "../components/ChatDialogs";
 import { canReopen, chatOfTask } from "../lib/chat";
 import { useChatDraft } from "../lib/chatDrafts";
+import { useDirtyClose } from "../components/DirtyClose";
 import { DraftNotes } from "../components/DraftNotes";
 import { Select } from "../components/Select";
 import { gitlabRef, isMrTask, looksLikeUrl, mrRef } from "../lib/fields";
@@ -14,12 +15,13 @@ import { Icon } from "../components/Icon";
 import { go, href, TASK_QUERY, type TaskQuery } from "../lib/router";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { activeCount, Blade, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, InfoTip, LoadBar, InlineError, MessageBar, PageTitle, Pager, SearchBox, SelectField, SortTh, Tip, Txt, When, type ToastLink } from "../components/ui";
-import { reasonText } from "../lib/coreText";
+import { errorText, reasonText } from "../lib/coreText";
 import { formatTime, query } from "../lib/format";
 import { isOpenTask, taskLabel } from "../lib/labels";
 import { matchText, serverKeyword, useDebounced, useFilteredPage } from "../lib/paging";
 import { clean } from "../lib/text";
-import { useAction, useApi, useBusy, useReloadOn } from "../lib/useApi";
+import { lastAssigned } from "../lib/prefs";
+import { useAction, useApi, useBusy, useLeft, useReloadOn } from "../lib/useApi";
 import { useSelection } from "../lib/useSelection";
 import { useNarrow } from "../lib/viewport";
 import { useSort } from "../lib/sort";
@@ -82,13 +84,18 @@ function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
   const [body, setBody] = useState("");
   const [errors, setErrors] = useState<{ title?: string | null; body?: string | null; form?: string | null }>({});
   const { busy, run } = useBusy();
+  // 送出中關閉對話框後才失敗：顯示在頁面的訊息列，不寫進重新開啟的表單
+  const [late, setLate] = useState<string | null>(null);
+  const { leave, mark } = useLeft();
 
-  const close = () => {
+  const reset = () => {
+    leave();
     setTitle("");
     setBody("");
     setErrors({});
     onClose();
   };
+  const { close, ask } = useDirtyClose({ dirty: open && !busy && (title !== "" || body !== ""), title: "新增任務", onClose: reset });
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -97,13 +104,16 @@ function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
     setErrors(local);
     if (local.title || local.body) return;
     // 送出中再按 (Enter 或連點) 不會重複送出
+    setLate(null);
+    const gone = mark();
     await run(async () => {
       try {
         const r = await api<Created>("/api/tasks", { method: "POST", body: input });
         onCreated(r.id);
-        close();
+        if (!gone()) reset();
       } catch (err) {
         const msg = err instanceof ApiError ? err.message : "請求失敗";
+        if (gone()) return setLate(msg);
         const field = err instanceof ApiError ? err.field : undefined;
         setErrors(field === "title" || field === "body" ? { [field]: msg } : { form: msg });
       }
@@ -111,6 +121,8 @@ function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
   };
 
   return (
+    <>
+    <MessageBar error={late && `新增任務：${errorText(late) ?? late}`} onClose={() => setLate(null)} />
     <Dialog open={open} title="新增任務" onClose={close}>
       <form onSubmit={submit} noValidate>
         <div className="dialog-b">
@@ -130,6 +142,8 @@ function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
         </div>
       </form>
     </Dialog>
+    {ask}
+    </>
   );
 }
 
@@ -165,15 +179,34 @@ export function checkIid(s: string): string | null {
   return /^[1-9][0-9]{0,9}$/.test(s) ? null : "需為正整數";
 }
 
-/** 由既有的 MR 或 Issue 建立任務 (指定 Agent 或不指定；例如依 review 的結論 amend) */
-export function MrDialog({ initial, agents, agentsError = null, onAgentsRetry, onClose, onCreated, startable = false }: { initial: MrDraft | null; agents: string[]; agentsError?: string | null; onAgentsRetry?: () => void; onClose: () => void; onCreated: (id: number) => void; startable?: boolean }) {
+/**
+ * 由既有的 MR 或 Issue 建立任務 (指定 Agent 或不指定；例如依 review 的結論 amend)。
+ * `assign`：在 GitLab 的項目上「指派給 Agent」(docs/web/gitlab.md)：先選 Agent (預設上次的)，建立後立即開始。
+ * `agents` 為 null：還在讀取。`onLate`：送出中關閉後才失敗的訊息
+ */
+export function MrDialog({ initial, agents, agentsError = null, onAgentsRetry, onClose, onCreated, onLate, assign = false }: { initial: MrDraft | null; agents: string[] | null; agentsError?: string | null; onAgentsRetry?: () => void; onClose: () => void; onCreated: (id: number) => void; onLate: (msg: string) => void; assign?: boolean }) {
   const [d, setD] = useState<MrDraft>(initial ?? EMPTY_MR);
   /** 建立後立即開始 (選了 Agent 時；docs/web/gitlab.md「指派給 Agent」) */
-  const [startNow, setStartNow] = useState(false);
+  const [startNow, setStartNow] = useState(assign);
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   const { busy, run } = useBusy();
   const kind = d.kind ?? "mr";
-  const agent = agents.includes(d.agent) ? d.agent : BY_RULES;
+  const names = agents ?? [];
+  /** 選過的 Agent (null：還沒選，用預設) */
+  const [picked, setPicked] = useState<string | null>(d.agent === BY_RULES ? null : d.agent);
+  const [last] = useState(lastAssigned.get);
+  const agent = picked !== null && (picked === BY_RULES || names.includes(picked)) ? picked : !assign ? BY_RULES : names.includes(last) ? last : (names[0] ?? BY_RULES);
+  const { leave, mark } = useLeft();
+  const title = assign ? "指派給 Agent" : "由 MR 或 Issue 建立任務";
+  const from = initial ?? EMPTY_MR;
+  const { close, ask } = useDirtyClose({
+    dirty: !busy && (d.project !== from.project || d.iid !== from.iid || d.body !== from.body),
+    title,
+    onClose: () => {
+      leave();
+      onClose();
+    },
+  });
   const set = (k: keyof MrDraft) => (v: string) => setD((x) => ({ ...x, [k]: v }));
   const config = useApi<ConfigView>("/api/settings/config");
   const gitlabUrl = config.data?.entries.find((x) => x.key === "gitlab.url")?.value;
@@ -201,24 +234,30 @@ export function MrDialog({ initial, agents, agentsError = null, onAgentsRetry, o
     const local = { project: looksLikeUrl(d.project) ? "不是可辨識的 MR 或 Issue 網址" : checkProject(d.project), iid: checkIid(d.iid), body: checkTaskBody(nfc(d.body)) };
     setErrors(local);
     if (Object.values(local).some(Boolean)) return;
+    const gone = mark();
     await run(async () => {
       try {
         // 立即開始：排入分派佇列，daemon 向 GitLab 確認範圍與信任後開始 (確認前任務保留中，不能直接開始)
-        const start = startable && startNow && agent !== BY_RULES;
+        const start = assign && startNow && agent !== BY_RULES;
         const r = await api<Created>("/api/tasks/mr", { method: "POST", body: { ...mrRequest({ ...d, body: nfc(d.body), agent }), ...(start ? { start: true } : {}) } });
+        if (assign && agent !== BY_RULES) lastAssigned.set(agent);
         onCreated(r.id);
+        // 送出中已關閉：只顯示通知，不換頁
+        if (gone()) return;
         onClose();
         // 開啟任務：看得到確認與開始的進度 (開始後任務面板有「繼續對話」)
         if (start) go({ page: "tasks", id: r.id });
       } catch (err) {
         const msg = err instanceof ApiError ? err.message : "請求失敗";
+        if (gone()) return onLate(`${title}：${errorText(msg) ?? msg}`);
         const field = err instanceof ApiError ? err.field : undefined;
         setErrors(field && field in local ? { [field]: msg } : { form: msg });
       }
     });
   };
   return (
-    <Dialog open title="由 MR 或 Issue 建立任務" onClose={onClose}>
+    <>
+    <Dialog open title={title} onClose={close} focus={assign ? "[name=agent]" : undefined}>
       <form onSubmit={(e) => void submit(e)} noValidate>
         <div className="dialog-b">
         <SelectField name="kind" label="類型" value={kind} options={KINDS} onChange={(v) => set("kind")(v === "issue" ? "issue" : "mr")} />
@@ -230,7 +269,7 @@ export function MrDialog({ initial, agents, agentsError = null, onAgentsRetry, o
             <input name="iid" inputMode="numeric" value={d.iid} placeholder="34" onChange={(e) => set("iid")(e.target.value)} />
           </Field>
         </div>
-        <SelectField name="agent" label="Agent" value={agent} options={[{ value: BY_RULES, label: "不指定 (由 Agent 在對話中接手)" }, ...agents.map((a) => ({ value: a, label: a }))]} onChange={set("agent")} />
+        <SelectField name="agent" label="Agent" value={agent} options={agents === null && agentsError === null ? [{ value: BY_RULES, label: "讀取中…" }] : [{ value: BY_RULES, label: "不指定 (由 Agent 在對話中接手)" }, ...names.map((a) => ({ value: a, label: a }))]} onChange={setPicked} />
         <InlineError error={agentsError && `讀不到 Agent 清單：${agentsError}`} onRetry={onAgentsRetry} />
         {errors.agent && (
           <span className="field-e" role="alert">
@@ -240,7 +279,7 @@ export function MrDialog({ initial, agents, agentsError = null, onAgentsRetry, o
         <Field label="內容 (要做什麼，例如 review 的結論)" error={errors.body}>
           <textarea name="body" rows={8} value={d.body} onChange={(e) => set("body")(e.target.value)} />
         </Field>
-        {startable && agent !== BY_RULES && (
+        {assign && agent !== BY_RULES && (
           <label className="check">
             <input type="checkbox" checked={startNow} onChange={(e) => setStartNow(e.target.checked)} />
             建立後立即開始
@@ -249,13 +288,15 @@ export function MrDialog({ initial, agents, agentsError = null, onAgentsRetry, o
         <InlineError error={errors.form ?? null} />
         </div>
         <div className="dialog-f">
-          <Btn type="submit" primary busy={busy}>
-            建立任務
+          <Btn type="submit" primary busy={busy} disabled={assign && agents === null && agentsError === null}>
+            {assign ? "指派" : "建立任務"}
           </Btn>
-          <Btn onClick={onClose}>取消</Btn>
+          <Btn onClick={close}>取消</Btn>
         </div>
       </form>
     </Dialog>
+    {ask}
+    </>
   );
 }
 
@@ -440,7 +481,7 @@ export function amendDraft(task: TaskView, url: string | null | undefined): MrDr
 type PanelAction = "requeue" | "reopen" | "cancel";
 
 /** 右側面板 (#/tasks?id=<id>)：內容、結果、重新排入、轉移、amend、事件 */
-function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClose, onRequeue, onReopen, onCancel, onAmend, onTransferred, onStart, onHandoff, origin }: { task: TaskView; agents: string[]; queueAgents: string[]; chat: ChatView | null; origin: TaskChat | null; busy: boolean; doing: PanelAction | null; error: string | null; onClose: () => void; onRequeue: () => void; onReopen: () => void; onCancel: () => void; onAmend: (d: MrDraft) => void; onTransferred: (msg: string) => void; onStart: () => void; onHandoff: () => void }) {
+function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClearError, onClose, onRequeue, onReopen, onCancel, onAmend, onTransferred, onStart, onHandoff, origin }: { task: TaskView; agents: string[]; queueAgents: string[]; chat: ChatView | null; origin: TaskChat | null; busy: boolean; doing: PanelAction | null; error: string | null; onClearError: () => void; onClose: () => void; onRequeue: () => void; onReopen: () => void; onCancel: () => void; onAmend: (d: MrDraft) => void; onTransferred: (msg: string) => void; onStart: () => void; onHandoff: () => void }) {
   const detail = useApi<TaskDetail>(`/api/tasks/${task.id}/events`);
   // 事件沒有即時更新：任務 (即時更新的清單) 有變動時重新讀取
   useReloadOn(task.updated, detail.reload);
@@ -457,7 +498,7 @@ function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClos
       }
       onClose={onClose}
     >
-      <MessageBar error={error} />
+      <MessageBar error={error} onClose={onClearError} />
       <dl className="kv">
         <dt>來源</dt>
         <dd>
@@ -543,7 +584,11 @@ export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks
   const queueAgents = (agentList.data ?? []).filter((a) => a.configured && (a.modes === undefined || a.modes.includes("tasks"))).map((a) => a.name);
   const action = useAction();
   /** 按下的動作 (只有那顆按鈕轉圈) */
-  const [doing, setDoing] = useState<PanelAction | null>(null);
+  const [doing, setDoing] = useState<{ id: number; what: PanelAction } | null>(null);
+  // 換任務：上一個任務的錯誤不留著；換了之後才失敗的，標出是哪個任務
+  const { setError } = action;
+  useEffect(() => setError(null), [id, setError]);
+  const error = action.error && doing && doing.id !== id ? `任務 #${doing.id}：${errorText(action.error) ?? action.error}` : action.error;
   const [mr, setMr] = useState<MrDraft | null>(null);
   const [cancelling, setCancelling] = useState<TaskView | null>(null);
   const [startingTask, setStartingTask] = useState<TaskView | null>(null);
@@ -556,28 +601,28 @@ export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks
     onChanged(msg);
   };
   const requeue = async (t: TaskView) => {
-    setDoing("requeue");
+    setDoing({ id: t.id, what: "requeue" });
     if (await action.run(() => api(`/api/tasks/${t.id}/requeue`, { method: "POST" }))) changed(`已重新排入任務 #${t.id}`);
   };
   const reopen = async (t: TaskView) => {
-    setDoing("reopen");
+    setDoing({ id: t.id, what: "reopen" });
     if (await action.run(() => api(`/api/tasks/${t.id}/reopen`, { method: "POST" }))) changed(`已重新開啟任務 #${t.id}`);
   };
   const cancel = async (t: TaskView) => {
-    setDoing("cancel");
+    setDoing({ id: t.id, what: "cancel" });
     if (await action.run(() => api(`/api/tasks/${t.id}/cancel`, { method: "POST" }))) changed(`已取消任務 #${t.id}`);
   };
   const loading = !shown && (tasks === null || (all.data === null && all.error === null) || (old && detail.data === null && detail.error === null));
   return (
     <>
       {shown ? (
-        <TaskBlade key={shown.id} task={shown} agents={agents} queueAgents={queueAgents} chat={chatOfTask(chats.data?.chats ?? [], shown.id)} origin={taskChat(shown, chats.data?.chats ?? [])} onStart={() => setStartingTask(shown)} busy={action.busy} doing={doing} error={action.error} onClose={onClose} onRequeue={() => void requeue(shown)} onReopen={() => void reopen(shown)} onCancel={() => setCancelling(shown)} onAmend={setMr} onTransferred={changed} onHandoff={() => setHandoff(shown)} />
+        <TaskBlade key={shown.id} task={shown} agents={agents} queueAgents={queueAgents} chat={chatOfTask(chats.data?.chats ?? [], shown.id)} origin={taskChat(shown, chats.data?.chats ?? [])} onStart={() => setStartingTask(shown)} busy={action.busy} doing={doing?.id === shown.id ? doing.what : null} error={error} onClearError={() => setError(null)} onClose={onClose} onRequeue={() => void requeue(shown)} onReopen={() => void reopen(shown)} onCancel={() => setCancelling(shown)} onAmend={setMr} onTransferred={changed} onHandoff={() => setHandoff(shown)} />
       ) : (
         <Blade title={`任務 ${id}`} onClose={onClose}>
           {loading ? <p className="dim">讀取中…</p> : <InlineError error={all.error ?? (detail.error && !/ does not exist$/.test(detail.error) ? detail.error : `找不到任務 #${id}`)} />}
         </Blade>
       )}
-      {mr && <MrDialog initial={mr} agents={agents} agentsError={agentList.error} onAgentsRetry={agentList.reload} onClose={() => setMr(null)} onCreated={(nid) => changed(createdText(nid))} />}
+      {mr && <MrDialog initial={mr} agents={agents} agentsError={agentList.error} onAgentsRetry={agentList.reload} onClose={() => setMr(null)} onCreated={(nid) => changed(createdText(nid))} onLate={(msg) => (setDoing(null), setError(msg))} />}
       <StartTaskDialog task={startingTask} onClose={() => setStartingTask(null)} />
       <HandoffDialog task={handoff} onClose={() => setHandoff(null)} onFailed={() => changed(handoff ? `已重新排入任務 #${handoff.id}` : "")} />
       <Confirm
@@ -875,6 +920,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
           onAgentsRetry={agentList.reload}
           onClose={() => setMr(null)}
           onCreated={created}
+          onLate={action.setError}
         />
       )}
       <NewTaskDialog open={adding} onClose={() => setAdding(false)} onCreated={created} />

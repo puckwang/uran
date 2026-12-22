@@ -799,8 +799,8 @@ export function Empty({ cols, rows, loading, error = null, onRetry, children }: 
  * 標題與底部按鈕 (`.dialog-f`) 一直看得到；內容放在 `.dialog-b`，比視窗高時只有它捲動
  * (`.dialog-b` 與 `.dialog-f` 可以都在 <form> 裡：form 也是直向的 flex)。
  */
-/** `closeIcon`、`closeLabel`：右上角按鈕 (預設為 × 關閉；全畫面的編輯區為縮小) */
-export function Dialog({ open, title, onClose, children, wide = false, full = false, closeIcon = "x", closeLabel = "關閉" }: { open: boolean; title: string; onClose: () => void; children: ReactNode; wide?: boolean; full?: boolean; closeIcon?: IconName; closeLabel?: string }) {
+/** `focus`：開啟時的焦點 (selector；省略為第一個輸入欄位)。`closeIcon`、`closeLabel`：右上角按鈕 (預設為 × 關閉；全畫面的編輯區為縮小) */
+export function Dialog({ open, title, onClose, children, wide = false, full = false, closeIcon = "x", closeLabel = "關閉", focus }: { open: boolean; title: string; onClose: () => void; children: ReactNode; focus?: string; wide?: boolean; full?: boolean; closeIcon?: IconName; closeLabel?: string }) {
   const ref = useRef<HTMLDialogElement>(null);
   // 開啟它的元素：關閉後焦點回到這裡 (還在畫面上、焦點沒有被移到別處時)
   const opener = useRef<HTMLElement | null>(null);
@@ -820,7 +820,7 @@ export function Dialog({ open, title, onClose, children, wide = false, full = fa
       d.showModal();
       placeToasts();
       // showModal 會把焦點移到第一個可聚焦的元素 (關閉鈕)：改到第一個輸入欄位 (React 的 autoFocus 在 showModal 前就執行了)
-      d.querySelector<HTMLElement>(".dialog-h ~ * :is(input:not([type=hidden]), textarea, select)")?.focus();
+      d.querySelector<HTMLElement>(focus ?? ".dialog-h ~ * :is(input:not([type=hidden]), textarea, select)")?.focus();
     }
     if (!open && d.open) {
       d.close();
