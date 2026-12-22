@@ -277,12 +277,22 @@ mod tests {
         for (kind, prefix) in [
             (
                 Kind::Docker,
-                &["compose", "-f", "compose.yml", "-f", "compose.environments.yml"][..],
+                &[
+                    "compose",
+                    "-p",
+                    "uran",
+                    "-f",
+                    "compose.yml",
+                    "-f",
+                    "compose.environments.yml",
+                ][..],
             ),
             (
                 Kind::Podman,
                 &[
                     "compose",
+                    "-p",
+                    "uran",
                     "-f",
                     "compose.yml",
                     "-f",

@@ -12,6 +12,14 @@ use crate::error::{Error, Result};
 /// compose 專案名稱，與 `compose.yml` 的 `name` 一致 (容器標籤 `com.docker.compose.project`)。
 pub const PROJECT: &str = "uran";
 
+/// 會改變 compose 專案內容的環境變數：執行 compose 時移除
+const IGNORED_ENV: [&str; 4] = [
+    "COMPOSE_PROJECT_NAME",
+    "COMPOSE_PROFILES",
+    "COMPOSE_FILE",
+    "COMPOSE_ENV_FILES",
+];
+
 /// Podman 專用的覆寫檔 (userns keep-id)；Docker 不支援該設定，所以分開。
 pub const PODMAN_OVERRIDE: &str = "compose.podman.yml";
 
@@ -138,11 +146,16 @@ impl Engine {
         cmd
     }
 
-    /// `<engine> compose -f compose.yml [-f compose.podman.yml]`。
+    /// `<engine> compose -p uran -f compose.yml [-f compose.podman.yml]`。專案名稱、profile、compose 檔與 env 檔只由 uran 決定：
+    /// 使用者 shell 的 `COMPOSE_*` 不能讓容器與 volume 建在別的專案 (以 [`PROJECT`] 標籤找不到) 或多啟動服務
     pub fn compose(&self) -> Command {
         let mut cmd = self.cli();
+        for k in IGNORED_ENV {
+            cmd.env_remove(k);
+        }
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
-        cmd.args(["compose", "-f", COMPOSE_FILE, "-f", crate::assets::COMPOSE_ENVIRONMENTS]);
+        cmd.args(["compose", "-p", PROJECT, "-f", COMPOSE_FILE]);
+        cmd.args(["-f", crate::assets::COMPOSE_ENVIRONMENTS]);
         if self.kind == Kind::Podman {
             cmd.args(["-f", PODMAN_OVERRIDE, "-f", crate::assets::COMPOSE_ENVIRONMENTS_PODMAN]);
             // 不顯示「Executing external compose provider」提示 (每個 compose 指令都會印一次)
@@ -258,7 +271,15 @@ mod tests {
         assert_eq!(docker.get_program(), "docker");
         assert_eq!(
             args(&docker),
-            ["compose", "-f", "compose.yml", "-f", "compose.environments.yml"]
+            [
+                "compose",
+                "-p",
+                "uran",
+                "-f",
+                "compose.yml",
+                "-f",
+                "compose.environments.yml"
+            ]
         );
         assert_eq!(docker.get_current_dir(), Some(root));
         let podman = Engine::new(Kind::Podman, root).compose();
@@ -267,6 +288,8 @@ mod tests {
             args(&podman),
             [
                 "compose",
+                "-p",
+                "uran",
                 "-f",
                 "compose.yml",
                 "-f",
@@ -277,6 +300,24 @@ mod tests {
                 "compose.environments.podman.yml"
             ]
         );
+    }
+
+    /// 專案名稱同 compose.yml 的 `name`；使用者 shell 的 COMPOSE_* 不傳給 compose
+    #[test]
+    fn the_shell_cannot_change_the_compose_project() {
+        let yml = include_str!("../../runtime/compose.yml");
+        assert!(yml.lines().any(|l| l == format!("name: {PROJECT}")));
+        for kind in [Kind::Docker, Kind::Podman] {
+            let cmd = Engine::new(kind, Path::new("/r")).compose();
+            for k in [
+                "COMPOSE_PROJECT_NAME",
+                "COMPOSE_PROFILES",
+                "COMPOSE_FILE",
+                "COMPOSE_ENV_FILES",
+            ] {
+                assert!(cmd.get_envs().any(|(n, v)| n == k && v.is_none()), "{k}");
+            }
+        }
     }
 
     #[test]
