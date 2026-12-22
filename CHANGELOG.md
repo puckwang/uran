@@ -409,6 +409,7 @@
 - 從 0.5.0 升級後，升級前撤銷的核准不再讓 daemon 每 30 秒重送一次 GitLab 的 label
 - Bash 規則補上會漏掉的寫法：`git -c remote.*.push`、`mirror`、`url.*.insteadOf` 等改變 push 的設定，`git fetch --upload-pack` 等選項內的指令，`cd /proc/self` 後讀 `environ`；定義 `alias`、`hash -p`、`git -c include.path` 改為詢問
 - 改套件來源的規則加上 `UV_EXTRA_INDEX_URL` 與指向網址的 `--find-links` (含環境變數)
+- agent 開 MR 的標題依 `gitlab.comment_filters` 清洗 mention 與跨專案引用，不能再以標題 `@all` 繞過留言的規則
 
 ## [0.5.0] - 2026-12-22
 

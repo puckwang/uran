@@ -199,7 +199,8 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
         - 別人的既有分支 (含別人開的 MR 的來源分支)：`gitlab.push_foreign = ask` 時每次
         - 核准綁定 commit，只推核准時的 commit
 - `create_mr`：從這個任務 push 過的分支開 MR
-    - 標題最多 255 個字元 (GitLab 的上限)，超過時拒絕
+    - 標題最多 255 個字元 (GitLab 的上限)，清洗後超過時拒絕
+    - 標題中不允許的 mention、跨專案引用的符號與開頭的 `/指令` 換成全形，見 [`gitlab.comment_filters`](gitlab/configuration.md)
     - agent 不能 merge
     - push 的專案要仍在範圍內 (`push`、`mr_update` 也是)，不只任務的專案
     - 核准的摘要列出專案、來源與目標分支、標題、描述；描述放不下時寫明只顯示多少
