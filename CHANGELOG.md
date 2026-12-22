@@ -37,6 +37,9 @@
 - push 只從 GitLab 下載 mirror 沒有的物件，不再每次重新下載預設分支的整個歷史；大 repo 不再因 oberon 的暫存區 (2 GB) 不足而失敗
 - push 被秘密或 LFS 檢查擋下時，標示位置在 merge commit 並說明下一步 (改用 rebase)
 - 每個 agent 最多 20 筆等待中的核准，超過時拒絕；WebUI 一定列出所有等待中的核准，放不下時縮短摘要並標示
+- `uran env claude <名稱> review` 顯示與現況的差異和有風險的變更；改到 hook、權限等時 `--apply` 要加 `--yes`
+- `uran env set` 說明何時生效；Environment 不能改名或刪除時列出要執行的指令
+- `uran claude update` 在來源沒有變更時直接結束，不再要求確認
 
 ### Fixed
 - 任務與事件累積很多後，每 30 秒的 GitLab 通知檢查、WebUI 的鈴鐺與近期事件、push 不再愈來愈慢；讀核准清單不再等其他寫入 (`database is locked`)
@@ -288,6 +291,8 @@
 - WebUI 的權限詢問已回答或逾時後，再選「允許 1 小時」「這段對話都允許」「永久允許」不再放寬規則
 - 對話的回合因容器引擎斷線等異常結束時，先停止容器內的 claude，下一句不會與它同時改檔；引擎沒有回應時不再卡住其他對話的收尾
 - 對話排入的訊息開始不了時，原文留在對話中，不再遺失
+- `uran agent --edit-claude` 沒有套用成功時保留修改後的複本，不再刪除
+- 「讓 Agent 修改 Claude 設定」的狀態檔讀不到時不再被覆寫而遺失其他 Environment 的提案
 
 ## [0.5.0] - 2026-12-22
 

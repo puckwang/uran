@@ -177,10 +177,12 @@ uran env remove frontend
 - `claude <名稱> stop`：結束
     - 還沒生效的直接取消
     - 生效中的等沒有 session 才收回
-- `claude <名稱> review [--apply|--discard]`：顯示 Agent 修改後的 Environment 層與無法套用的變更
+- `claude <名稱> review [--apply [--yes]|--discard]`：顯示 Agent 修改後的 Environment 層、與現況的差異、有風險的變更與無法套用的變更
     - Environment 層會清除控制字元
     - `--apply` 寫回正本、`--discard` 捨棄
+    - 有風險的變更 (`hooks`、`permissions`、`env` 等，判定同 [`--edit-claude`](../claude-settings.md#uran-agent---edit-claude)) 要加 `--yes` 才套用；稽核 `review_apply` 的 `risky` 記下有哪些
 - **套用**：寫入主機稽核 `settings_changed`
+    - `set` 印出何時生效：永久轉送在 30 秒內、`lifecycle` 與 `idle_minutes` 在 1 分鐘內由 core daemon 套用，daemon 沒在執行時為 `uran start` 之後
     - 立即套用到執行中的 egress (重新載入) 與 portia (重建)，見 [architecture.md](../architecture.md#白名單的套用)
 
 `set` 的欄位：

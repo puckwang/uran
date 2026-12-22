@@ -282,6 +282,12 @@ pub fn load(home: &Home) -> State {
     home::read_state::<State>(home, STATE_FILE).unwrap_or_default()
 }
 
+/// 同 [`load`]，但讀不到 (損壞、較新版本寫的) 時為錯誤：決定能不能改變、或之後要寫回時用，
+/// 不能當成空的而蓋掉其他 Environment 的狀態
+pub fn load_strict(home: &Home) -> Result<State> {
+    Ok(home::read_state_for_update::<State>(home, STATE_FILE)?.unwrap_or_default())
+}
+
 pub fn save(home: &Home, s: &State) -> Result<()> {
     home::write_state(home, STATE_FILE, s)
 }
@@ -297,7 +303,7 @@ pub fn editing(home: &Home, env: &str) -> bool {
 /// 開啟：`minutes` 分鐘 (1..=480)。已在修改或檢視中時拒絕
 pub fn request_on(home: &Home, env: &str, minutes: u64, actor: &str) -> Result<()> {
     check_on(home, env, minutes)?;
-    let mut s = load(home);
+    let mut s = load_strict(home)?;
     s.envs.insert(
         env.to_string(),
         EnvEdit {
@@ -315,7 +321,7 @@ pub fn check_on(home: &Home, env: &str, minutes: u64) -> Result<()> {
     if !(1..=MAX_EDIT_MINUTES).contains(&minutes) {
         return Err(Error::new(format!("minutes must be 1..={MAX_EDIT_MINUTES}")));
     }
-    if let Some(e) = load(home).envs.get(env) {
+    if let Some(e) = load_strict(home)?.envs.get(env) {
         return Err(Error::new(match e.phase {
             Phase::Review => format!("review the pending changes of {env} first"),
             _ => format!("agents can already change the Claude settings of {env} (or will once its sessions end)"),
@@ -327,7 +333,7 @@ pub fn check_on(home: &Home, env: &str, minutes: u64) -> Result<()> {
 /// 關閉：還沒生效的直接取消；生效中的改為等待關閉
 pub fn request_off(home: &Home, env: &str) -> Result<()> {
     check_off(home, env)?;
-    let mut s = load(home);
+    let mut s = load_strict(home)?;
     match s.envs.get(env).map(|e| e.phase) {
         Some(Phase::PendingOn) => {
             s.envs.remove(env);
@@ -345,7 +351,7 @@ pub fn request_off(home: &Home, env: &str) -> Result<()> {
 
 /// [`request_off`] 的檢查 (稽核之前)
 pub fn check_off(home: &Home, env: &str) -> Result<()> {
-    match load(home).envs.get(env).map(|e| e.phase) {
+    match load_strict(home)?.envs.get(env).map(|e| e.phase) {
         Some(Phase::Review) => Err(Error::new(format!("{env} is waiting for review"))),
         None => Err(Error::new(format!("agents cannot change the Claude settings of {env}"))),
         _ => Ok(()),
@@ -435,7 +441,7 @@ fn read_base(home: &Home, env: &str) -> Result<Value> {
 
 /// [`decide`] 的檢查 (稽核之前)：有提案等檢視；套用時提案讀得到
 pub fn check_decide(home: &Home, env: &str, apply: bool) -> Result<()> {
-    if load(home).envs.get(env).map(|e| e.phase) != Some(Phase::Review) {
+    if load_strict(home)?.envs.get(env).map(|e| e.phase) != Some(Phase::Review) {
         return Err(Error::new(format!("{env} has no changes to review")));
     }
     if apply {
@@ -447,7 +453,7 @@ pub fn check_decide(home: &Home, env: &str, apply: bool) -> Result<()> {
 /// 檢視的結果：套用 (寫回 Environment 的正本) 或捨棄；兩者都結束這一輪
 pub fn decide(home: &Home, env: &str, apply: bool) -> Result<()> {
     check_decide(home, env, apply)?;
-    let mut s = load(home);
+    let mut s = load_strict(home)?;
     if apply {
         let p = read_proposal(home, env)?;
         write_settings(home, env, &p.settings)?;
@@ -479,7 +485,7 @@ pub fn advance(
     busy: &dyn Fn(&str) -> bool,
     exists: &dyn Fn(&str) -> bool,
 ) -> Result<(Vec<(String, Step)>, Vec<(String, Error)>)> {
-    let mut s = load(home);
+    let mut s = load_strict(home)?;
     let before = s.clone();
     let (mut steps, mut failed) = (Vec::new(), Vec::new());
     s.envs.retain(|env, e| {
@@ -696,6 +702,26 @@ mod tests {
     }
 
     /// 開關的階段：開啟要等沒有 session；到期或關閉後等沒有 session 再收回；檢視後套用或捨棄
+    #[test]
+    fn an_unreadable_state_file_is_never_overwritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        request_on(&home, "web", 10, "uran").unwrap();
+        let path = home.path(home::STATE).join(STATE_FILE);
+        // 較新版本寫的 (多一個欄位) 與損壞的
+        let newer = format!("future = 1\n{}", std::fs::read_to_string(&path).unwrap());
+        for text in [newer.as_str(), "[envs"] {
+            std::fs::write(&path, text).unwrap();
+            let e = request_on(&home, "api", 10, "uran").unwrap_err().0;
+            assert!(e.contains("cannot be read"), "{e}");
+            assert!(request_off(&home, "web").is_err());
+            assert!(decide(&home, "web", false).is_err());
+            assert!(advance(&home, 0, &|_| false, &|_| true).is_err());
+            assert!(!editing(&home, "web"), "read-only");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+
     #[test]
     fn edit_phases_wait_for_sessions() {
         let tmp = tempfile::tempdir().unwrap();

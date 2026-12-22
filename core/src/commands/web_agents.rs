@@ -586,7 +586,7 @@ fn claude_edit_view(ctx: &Context, mask: &Masker, env: &str) -> Option<uran_web_
 }
 
 /// Environment 的 settings.json 新舊之間的高風險變更 (同使用者層級的規則)
-fn env_risky(old: &str, new: &str) -> Vec<String> {
+pub(super) fn env_risky(old: &str, new: &str) -> Vec<String> {
     let as_files = |t: &str| vec![(crate::claude::SETTINGS.to_string(), t.as_bytes().to_vec())];
     crate::claude::risky_changes(&as_files(old), &as_files(new))
 }
@@ -604,7 +604,11 @@ pub(super) fn env_claude_set(
     if agents::environment(&cfg.environments, env).is_none() {
         return Err(format!("no environment {env}"));
     }
-    if crate::env_claude::load(&ctx.home).envs.contains_key(env) {
+    if crate::env_claude::load_strict(&ctx.home)
+        .map_err(safe)?
+        .envs
+        .contains_key(env)
+    {
         return Err(format!(
             "agents are changing the Claude settings of {env} (or the changes wait for review); finish that first"
         ));
@@ -697,7 +701,7 @@ pub(super) fn env_claude_review(
         ctx,
         "settings_changed",
         Some(actor),
-        json!({"key": format!("environments.{env}.claude"), "op": if a.apply { "review_apply" } else { "review_discard" }}),
+        envs::review_audit(&ctx.home, env, a.apply).map_err(safe)?,
     )?;
     crate::env_claude::decide(&ctx.home, env, a.apply).map_err(safe)?;
     Ok(json!({}))

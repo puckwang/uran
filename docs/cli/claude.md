@@ -82,6 +82,7 @@ uran claude marketplace remove acme
 - **來源紀錄**：只有主機可寫，不掛進容器
     - `list` 在項目後顯示 `from <來源>` 與 `(uran claude update follows <追蹤的來源>)`
 - `update <種類>/<名稱>`：以分支、tag 或 marketplace 加入的：重新解析成最新的 commit
+    - 內容沒有改變時印出 `already up to date`，不寫入
     - 列出內容、確認後取代，檢查與 `add` 相同
     - 解析出的項目與原本的不同時拒絕
     - 以固定 commit 加入的：以新的 commit SHA 再 `add` 一次

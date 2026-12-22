@@ -329,12 +329,15 @@ pub enum EnvClaudeCmd {
     },
     /// 結束「讓 Agent 修改」(等沒有 session 才收回，之後檢視)
     Stop,
-    /// 檢視 Agent 的修改：沒有旗標時顯示，`--apply` 套用、`--discard` 捨棄
+    /// 檢視 Agent 的修改：沒有旗標時顯示內容、差異與有風險的變更，`--apply` 套用、`--discard` 捨棄
     Review {
         #[arg(long, conflicts_with = "discard")]
         apply: bool,
         #[arg(long)]
         discard: bool,
+        /// 確認套用有風險的變更 (hook、權限、env 等)
+        #[arg(long, requires = "apply")]
+        yes: bool,
     },
 }
 
@@ -832,6 +835,8 @@ mod tests {
                 service: Some(LogSource::Tasks)
             }
         );
+        assert!(parse(&["env", "claude", "web", "review", "--apply", "--yes"]).is_ok());
+        assert!(parse(&["env", "claude", "web", "review", "--yes"]).is_err());
         assert_eq!(
             parse(&["forward", "3000"]).unwrap(),
             Command::Forward {
