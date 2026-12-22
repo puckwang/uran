@@ -74,12 +74,13 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - 建立時另寫 `fetch.prune=true`，不檢查：fetch 一律明確帶 `--prune`
     - agent 的 repo 以 alternates 借用物件，mirror 不刪除任何物件
 - **刪除**：先改名為 `.gone-<id>` 再刪；中途停止留下的，重試或下次啟動時清掉
-- **更新**：只在 MR 的 `checkout` 與 `clone` 時 fetch
+- **更新**：在 MR 的 `checkout`、`clone` 時與 [push 成功後](#push) fetch
     - 以[隔離的 git 設定](#checkout)、token 帶在環境變數
     - `+refs/heads/*:refs/heads/*`，MR 另加 `refs/merge-requests/<iid>/head`
     - 帶 `--prune`：上游已刪除的分支 ref 先刪除，只刪 ref，物件保留
     - 上游刪除 `feature` 後再推 `feature/x`，不會因 ref 的目錄、檔案衝突而失敗
     - 同一個 mirror 以 mutex 序列化，不同專案可同時
+- **中斷後的清理**：每次使用前 (持有同一個 mutex) 刪除上次中斷的 git 留下的 `objects/pack/tmp_*`、`.tmp-*`、`tmp_obj_*`、`*.lock`、`packed-refs.new`，不跟隨 symlink
 - **整理**：MR 的 fetch 後刪除已不是開啟中的 MR 的 `refs/merge-requests/<iid>/head` (只刪 ref；清單取得失敗或超過上限時不刪)
     - loose object ≥ 5000 或 pack ≥ 30 時，交付後在背景 `repack -a -d --keep-unreachable`，持有同一個 mutex；物件不刪除
 - **驗證**：fetch 後，MR 的 `refs/merge-requests/<iid>/head` 或 clone 的 `refs/heads/<預設分支>` 必須等於 GitLab 回報的 SHA
@@ -187,6 +188,8 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - 對方只執行 `git-upload-pack`，不跑 hook
     - 我們的 `-c` 設定以 command scope 傳下去，蓋過對方的 repo 設定，如 hooksPath、fsmonitor
     - 不帶 token
+    - 新 repo 以 alternates 借用專案的 mirror (要是 oberon 建立的、沒有自己的 alternates)，從 GitLab 只下載 mirror 沒有的物件；基準的 ref 照樣從 GitLab 取得，檢查的範圍不變
+    - 沒有可借用的 mirror 時下載預設分支的整個歷史，要放得進 tmpfs (2 GB)
 - **分支**：合法的 ref、不是預設分支；新分支不限名稱
     - 以 `branch_prefix` 或 `extra_branch_prefixes` 任一個開頭 (前綴之後至少一個字元)，或 GitLab 上仍是 uran 最後推上的 commit 的既有分支，視為 uran 的，直接推
     - 其他既有分支是別人的：core 沒帶 `allow_foreign` 時回報 `needs_approval` 的 `foreign`
@@ -208,7 +211,7 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - 超過 50 個 commit 或 50 MB 新物件時回報 `needs_approval`，上限見[協定](protocol.md#請求)
     - 新增的行與 commit 訊息不可含秘密或 key 形狀：最終差異、每個 commit 的差異 (merge 以第一個 parent 為準)、每個 commit 的訊息與作者、committer 的名稱和 email 都掃描
     - 中間 commit 加入又刪除的秘密也擋下 (會留在推上去的歷史)；`link_repo` 或空專案的第一次 push 掃描整段歷史
-    - 擋下時回報每處的位置與類別 (三段合計最多 20 處，不含內容)，core 據此告訴 agent 與管理者
+    - 擋下時回報每處的位置、類別與是否為 merge commit (三段合計最多 20 處，不含內容)，core 據此告訴 agent 與管理者
     - 以串流逐批掃描 (不整份載入記憶體)：單行超過 64 MiB 或合計超過 4 GiB 時拒絕
     - 推上去的每個 commit 中 Git LFS 管理的變更檔案 (`git check-attr --source=<該 commit> filter` 為 `lfs`，含子目錄的 `.gitattributes` 與巨集) 必須是 LFS pointer (spec v1，≤ 1024 bytes) 或空檔，否則拒絕：oberon 不上傳 LFS 物件 (中間 commit 放進原始內容也會留在歷史)；用到 LFS 的 commit 變更的路徑不是 UTF-8 時拒絕
     - 刪除的檔案不檢查；超過 2000 個時拒絕
@@ -281,6 +284,12 @@ github.com ◀─ egress-github (只放行 github.com) ◀─ oberon-github ─�
 
 ## 已知限制
 
+- **分支名稱**：只處理 ASCII 英數與 `-_./` 的名稱 (`valid_branch`)：預設分支、MR 的目標分支、要 push 的分支是其他名稱 (例如含 `+`、`#`、`@` 或中文) 時拒絕，錯誤附上名稱
+- **檔名**：checkout 的檔名必須是 UTF-8，錯誤附上跳脫後的路徑
+- **不分大小寫的主機檔案系統** (macOS 預設)：只差大小寫的分支或檔案不能 checkout、clone，錯誤列出名稱
+- **submodule**：只取分支可達的 commit，只有 tag 可達的略過
+- **checkout 的時間**：fetch 與 checkout 工作目錄合計約 540 秒 (工作目錄至少 60 秒)
+- **merge commit 的掃描**：差異以第一個 parent 為準，把預設分支併入舊的分支時，併入的內容也算這次的變更：其中有 key 形狀或 LFS 原始檔時擋下，改用 rebase
 - **push 時 agent repo 的路徑競態**：fetch 前後都檢查，但 agent 可在 fetch 期間換掉再換回
     - 最壞讓 oberon 讀到 workspace 內其他 repo 的物件
     - 且只會被推到 bot 自己的分支，仍經秘密與 CI 檢查

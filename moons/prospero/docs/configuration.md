@@ -55,7 +55,7 @@ prospero report [--since today|week|all|YYYY-MM-DD] [--until YYYY-MM-DD] [--tz +
 | | | 目前 uran 不傳入 |
 | `--worker-unreadable` | 關 | 摘要標示「worker (未讀取)」 |
 
-`--json` 的 `packages.downloaded` 列出放行的下載，依次數排序，最多 `--limit` 筆：
+`--json` 的 `packages.downloaded` 列出完整送達的下載 (失敗的在 `packages.failed`，沒有時間與來源)，依次數排序，最多 `--limit` 筆：
 
 | 欄位 | 說明 |
 |---|---|
@@ -68,7 +68,9 @@ prospero report [--since today|week|all|YYYY-MM-DD] [--until YYYY-MM-DD] [--tz +
 | | 依名稱排序、最多 20 個 |
 | | 沒有 `client_name` 的不列 |
 
-uran 的套件學習模式以這些欄位彙整每個學到的套件 ([WebUI](../../../docs/web/screens.md))。
+`--json` 的 `requests` 最多 `--limit` 筆；`requests_total` 為區間內全部 API 請求的合計 (`count`、`cost_usd` 與四種 token)。
+
+uran 的套件學習模式以 `packages.downloaded` 彙整每個學到的套件 ([WebUI](../../../docs/web/screens.md))。
 
 | 環境變數 | 預設 |
 |---|---|

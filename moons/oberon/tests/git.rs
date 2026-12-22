@@ -5,6 +5,8 @@ use std::process::Command;
 
 use oberon::git::{Git, auth_header};
 
+const CHECKOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 fn sh(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
@@ -51,7 +53,9 @@ async fn fetch_leaves_no_credentials_and_no_symlinks() {
     )
     .await
     .unwrap();
-    git.checkout(&repo, "refs/remotes/origin/target").await.unwrap();
+    git.checkout(&repo, "refs/remotes/origin/target", CHECKOUT)
+        .await
+        .unwrap();
     assert_eq!(git.head(&repo).await.unwrap(), head);
     let config = std::fs::read_to_string(repo.join(".git/config")).unwrap();
     assert!(
@@ -60,6 +64,12 @@ async fn fetch_leaves_no_credentials_and_no_symlinks() {
     );
     let meta = std::fs::symlink_metadata(repo.join("link")).unwrap();
     assert!(!meta.file_type().is_symlink(), "symlink checked out as a plain file");
+    // 逾時：說明是 repo 太大，不只是 timed out
+    let e = git
+        .checkout(&repo, "refs/remotes/origin/target", std::time::Duration::ZERO)
+        .await
+        .unwrap_err();
+    assert!(e.contains("timed out") && e.contains("too large"), "{e}");
 }
 
 #[tokio::test]
@@ -234,7 +244,9 @@ async fn sparse_clone(url: String, keep: Vec<String>, dir: std::path::PathBuf) -
     let paths = git.paths(&dir, "refs/remotes/origin/target", 1000).await.unwrap();
     let patterns = oberon::checkout::sparse_patterns(&keep, &paths).unwrap();
     git.enable_sparse(&dir, &patterns).await.unwrap();
-    git.checkout(&dir, "refs/remotes/origin/target").await.unwrap();
+    git.checkout(&dir, "refs/remotes/origin/target", CHECKOUT)
+        .await
+        .unwrap();
     (dir, patterns)
 }
 

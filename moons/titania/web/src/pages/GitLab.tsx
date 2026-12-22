@@ -1313,7 +1313,7 @@ function EditDialog({ busy, o, onClose, onSave }: { busy: boolean; o: GitLabOver
         {o.description_truncated && <InlineError error="描述過長已截斷：在 GitLab 編輯" />}
         {o.description_stripped && !o.description_truncated && <InlineError error="描述含看不見的字元 (例如組合 emoji)，這裡已移除：儲存描述後 GitLab 上也會消失" />}
         <Field label="標題">
-          <input name="title" value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} />
+          <input name="title" value={title} maxLength={255} onChange={(e) => setTitle(e.target.value)} />
         </Field>
         <Field label="描述">
           <textarea name="description" rows={12} value={desc} maxLength={65536} onChange={(e) => setDesc(e.target.value)} />
@@ -1378,7 +1378,7 @@ function DueDialog({ busy, current, onClose, onSave }: { busy: boolean; current:
 
 function BranchDialog({ busy, prefix, iid, title, onClose, onSave }: { busy: boolean; prefix: string; iid: number; title: string; onClose: () => void; onSave: (branch: string, title: string) => Promise<boolean> }) {
   const [branch, setBranch] = useState(defaultBranch(prefix, iid, title));
-  const [mrTitle, setMrTitle] = useState(`Draft: ${title}`.slice(0, 200));
+  const [mrTitle, setMrTitle] = useState(`Draft: ${title}`.slice(0, 255));
   const ok = branchOk(branch, prefix) && mrTitle.trim() !== "";
   return (
     <Dialog open title="由 Issue 建立分支與 MR" onClose={onClose}>
@@ -1387,7 +1387,7 @@ function BranchDialog({ busy, prefix, iid, title, onClose, onSave }: { busy: boo
           <input name="branch" className="mono" value={branch} maxLength={255} onChange={(e) => setBranch(e.target.value)} spellCheck={false} autoCapitalize="none" />
         </Field>
         <Field label="MR 標題">
-          <input name="title" value={mrTitle} maxLength={200} onChange={(e) => setMrTitle(e.target.value)} />
+          <input name="title" value={mrTitle} maxLength={255} onChange={(e) => setMrTitle(e.target.value)} />
         </Field>
       </div>
       <div className="dialog-f">

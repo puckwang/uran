@@ -11,6 +11,7 @@
 - `uran-sinks`：Python 的 `config`、`crypto`、`xss` 類別 (例如 `verify=False`、`hashlib.md5`、`mark_safe`)
 - WebUI 的 GitLab 卡片與詳細可用 ☆ 追蹤；Pipelines 分頁可重新整理
 - `uran task show <id>`：任務的內文、結果與最近的事件
+- `uran audit --section requests --json` 的 `requests_total`：區間內全部 API 請求的金額與 token 合計，不受 `--limit` 限制
 
 ### Changed
 - WebUI 對話往上看時右下角顯示「回到最新」，有新內容或等你回答時標出；送出訊息後自動捲到最新；螢幕閱讀器會讀出新的回覆
@@ -23,6 +24,9 @@
 - 批次分派：Agent 連續 2 次很快以錯誤結束 (例如配額用完) 時暫停它的佇列並通知，不再把整批任務標為 failed
 - Agent 回報錯誤而失敗的回合附上原因 (例如 usage limit)
 - `uran approval approve`、`deny` 說明核准為何不能決定 (已決定、已用掉、逾期、任務已取消)
+- WebUI 的 GitLab 標題 (改標題、由 Issue 開 MR) 上限改為 255 個字元，同 GitLab
+- push 只從 GitLab 下載 mirror 沒有的物件，不再每次重新下載預設分支的整個歷史；大 repo 不再因 oberon 的暫存區 (2 GB) 不足而失敗
+- push 被秘密或 LFS 檢查擋下時，標示位置在 merge commit 並說明下一步 (改用 rebase)
 
 ### Fixed
 - Bash 規則的指令解析：`uran-bg start <名稱> --` 之後的指令與 npm 的縮寫、別名 (`npm publis`、`npm add-user`、`npm set registry`) 不再繞過 deny、ask 規則
@@ -181,6 +185,12 @@
 - Thread 內的 `link_repo` 用 Thread 的任務，不再留下沒有結束的 repo 任務
 - 「讓 Agent 修改 Claude 設定」取消或沒有開始時，不再因殘留的提案而不能刪除、改名 Environment
 - 套件學習模式結束時別的 uran 正在執行，不再誤報 portia 重啟失敗
+- 套件請求的稽核：客戶端不等回應就斷線的請求也留下紀錄 (`client-disconnected`)
+- `uran audit` 與套件學習模式不再把失敗的下載 (404、502、傳送中斷) 算成已下載，改列在「套件下載 (失敗)」
+- `uran audit` 讀取期間稽核檔輪替或過期刪除時，不再漏掉最新的紀錄或整份失敗
+- GitLab mirror 的 fetch 中斷後留下的暫存檔與 lock 在下次使用前刪除，不再一直占用磁碟或讓之後的 fetch 失敗
+- 檔案很多的 repo checkout 工作目錄不再固定 60 秒就逾時
+- checkout、clone、push 失敗時指出原因：不支援的分支名稱、不是 UTF-8 的檔名、只差大小寫的分支或檔案、submodule 的 commit 不在任何分支上
 
 ## [0.5.0] - 2026-12-22
 

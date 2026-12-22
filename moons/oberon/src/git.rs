@@ -41,6 +41,11 @@ const UNSAFE_ENV: &[&str] = &[
 /// 等同一個 mirror 的 lock 的時間不在內：排隊時 core 可能先逾時，oberon 仍會完成交付 (同一路徑重試得到 `created: false`)
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(540);
 const SHORT_TIMEOUT: Duration = Duration::from_secs(60);
+/// checkout 工作目錄的時間：交付 (從 mirror 的 fetch 起算) 在 [`FETCH_TIMEOUT`] 內剩下的，至少 [`SHORT_TIMEOUT`]
+pub fn checkout_timeout(elapsed: Duration) -> Duration {
+    FETCH_TIMEOUT.saturating_sub(elapsed).max(SHORT_TIMEOUT)
+}
+
 /// [`Git::tree_hits`] 的上限：不同的 tree 數、所有 tree 的項目總數、一個 tree 的大小、符合的路徑數
 const MAX_TREES: usize = 1_000_000;
 const MAX_TREE_ENTRIES: usize = 5_000_000;
@@ -543,14 +548,24 @@ impl Git {
         res
     }
 
-    pub async fn checkout(&self, dir: &Path, rev: &str) -> Result<(), String> {
+    /// 工作目錄的大小沒有上限：`timeout` 由呼叫端決定 ([`checkout_timeout`])
+    pub async fn checkout(&self, dir: &Path, rev: &str, timeout: Duration) -> Result<(), String> {
         // checkout --detach 不接受 `--end-of-options` (git 2.43)：看起來像選項的 rev 一律拒絕
         if rev.is_empty() || rev.starts_with('-') {
             return Err("invalid revision".into());
         }
         let mut c = self.command(dir);
         c.args(["checkout", "-q", "--detach", rev]);
-        Self::run(c, SHORT_TIMEOUT, "checkout").await.map(drop)
+        Self::run(c, timeout, "checkout").await.map(drop).map_err(|e| {
+            if e.ends_with("timed out") {
+                format!(
+                    "{e} after {} s: the working tree of this repository is too large or the disk is too slow",
+                    timeout.as_secs()
+                )
+            } else {
+                e
+            }
+        })
     }
 
     /// `refs/remotes/origin/HEAD` 指向 `refs/remotes/origin/<branch>` (symbolic ref)：
@@ -690,6 +705,11 @@ impl Git {
             }
         }
         Ok(files)
+    }
+
+    /// `commit` 有兩個以上的 parent
+    pub async fn is_merge(&self, dir: &Path, commit: &str) -> bool {
+        self.rev_parse(dir, &format!("{commit}^2")).await.is_ok()
     }
 
     /// `range` 新增物件的大小 (bytes)。
@@ -1201,6 +1221,23 @@ pub fn valid_branch(b: &str) -> bool {
         && !b.contains("/-")
 }
 
+/// [`valid_branch`] 不接受的分支：附上名稱與可用的字元
+pub fn unsupported_branch(b: &str) -> String {
+    format!(
+        "unsupported branch name {:?}: uran only handles names made of ASCII letters, digits, `-`, `_`, `.` and `/`",
+        crate::clean(b, 255, true)
+    )
+}
+
+/// 專案的預設分支；沒有、或名稱不是 [`valid_branch`] 時錯誤
+pub fn default_branch(name: Option<&str>) -> Result<&str, String> {
+    match name.filter(|b| !b.is_empty()) {
+        Some(b) if valid_branch(b) => Ok(b),
+        Some(b) => Err(format!("default branch: {}", unsupported_branch(b))),
+        None => Err("project has no default branch".into()),
+    }
+}
+
 /// 暫存目錄名稱用的短 hash (FNV-1a)。
 pub fn short_hash(s: &str) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -1248,6 +1285,33 @@ pub fn parse_gitmodules(out: &str) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod bounds {
+    use super::{Duration, checkout_timeout, default_branch, unsupported_branch};
+
+    /// checkout 用 fetch 剩下的時間，至少 60 秒，合計不超過 core 等待的 600 秒
+    #[test]
+    fn checkout_gets_the_time_left_after_the_fetch() {
+        let s = Duration::from_secs;
+        assert_eq!(checkout_timeout(s(0)), s(540));
+        assert_eq!(checkout_timeout(s(100)), s(440));
+        assert_eq!(checkout_timeout(s(480)), s(60));
+        assert_eq!(checkout_timeout(s(539)), s(60));
+        assert_eq!(checkout_timeout(s(9999)), s(60));
+    }
+
+    #[test]
+    fn unsupported_branches_are_named_with_the_rule() {
+        assert_eq!(default_branch(Some("main")), Ok("main"));
+        let e = default_branch(Some("release/1.0+hotfix")).unwrap_err();
+        assert!(
+            e.contains("\"release/1.0+hotfix\"") && e.contains("ASCII letters"),
+            "{e}"
+        );
+        for none in [None, Some("")] {
+            assert_eq!(default_branch(none), Err("project has no default branch".into()));
+        }
+        assert!(!unsupported_branch("a\u{1b}[31m\nb").contains(['\u{1b}', '\n']));
+    }
+
     #[test]
     fn diff_limit_is_inclusive() {
         assert!(super::check_line_len(0, 10).is_ok());
