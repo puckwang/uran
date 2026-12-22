@@ -1406,7 +1406,7 @@ fn new_repo_task(store: &Store, agent: &str, project_id: u64, path: &str, title:
     Ok(id)
 }
 
-/// Thread 內不帶任務的 `clone` 用的任務：Thread 的任務是同一個專案 (仍符合設定)，或是還沒有專案的自訂任務
+/// Thread 內不帶任務的 `clone`、`link_repo` 用的任務：Thread 的任務是同一個專案 (仍符合設定)，或是還沒有專案的自訂任務
 /// (clone 成功後由 [`bind_thread_task`] 綁上)；其他 (別的專案) 為 None，照舊建立 repo 任務
 fn clone_thread_task(store: &Store, env: &Env, agent: &str, session: &str, project_id: u64) -> Option<i64> {
     let t = thread_task(store, agent, session)?;
@@ -2402,14 +2402,21 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let (project_id, path) = resolve_scoped_project(env, &a.project, Some("link"))?;
             // 已登記到別的專案 (例如 checkout、clone 建立的 repo) 時拒絕：push 一律推到登記的專案
             let reg = store.register_repo(agent, &rel, project_id, &path)?;
-            let task = new_repo_task(
-                store,
-                agent,
-                project_id,
-                &path,
-                &format!("link {} to {path}", reg.path),
-                "link",
-            )?;
+            // Thread 內：同 clone，用 Thread 的任務 (不留下不隨 Thread 結束的 repo 任務)
+            let task = match clone_thread_task(store, env, agent, &req.session, project_id) {
+                Some(id) => {
+                    bind_thread_task(store, agent, id, project_id, &path)?;
+                    id
+                }
+                None => new_repo_task(
+                    store,
+                    agent,
+                    project_id,
+                    &path,
+                    &format!("link {} to {path}", reg.path),
+                    "link",
+                )?,
+            };
             store.event(task, agent, &format!("link_repo {} @{project_id}", reg.path))?;
             Ok(
                 json!({"id": task, "repo": format!("/workspace/{agent}/{}", reg.path), "project_id": project_id,
@@ -12934,5 +12941,51 @@ mod tests {
         assert_eq!(status(), "used");
         let r = call(args.clone());
         assert!(r["error"].as_str().unwrap().contains("already used"), "{r}");
+    }
+
+    /// link_repo 在 Thread 內用 Thread 的任務 (綁上專案)，不另外留下 repo 任務；不在 Thread 內照舊建立
+    #[test]
+    fn link_repo_uses_the_thread_task() {
+        let (_t, s) = store();
+        let env = gitlab_env(Oberon::fake(|_, _| Ok(json!({"project_id": 7, "path": "g/p"}))));
+        let lead = "00000000-0000-4000-8000-000000000051";
+        let th = "00000000-0000-4000-8000-000000000052";
+        s.chat_create(lead, "main", "default", "web", None, "lead").unwrap();
+        let task = s
+            .thread_spawn(
+                &crate::tasks::chats::NewThread {
+                    id: th,
+                    agent: "main",
+                    environment: "default",
+                    parent: lead,
+                    title: "fix",
+                    depth: 1,
+                    task: Some(crate::tasks::chats::ThreadTask {
+                        title: "fix",
+                        body: "fix it",
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                "fix it",
+                "main",
+            )
+            .unwrap()
+            .task_id
+            .unwrap();
+        let st = "2222222222222222";
+        super::super::chat::fake_turn_for_test("main", st, th, "default");
+        let link = |session: &str, repo: &str| -> Value {
+            let line = json!({"id": 1, "op": "link_repo", "agent": "main", "session": session,
+                "args": {"project": "g/p", "path": repo}})
+            .to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let r = link(st, "a");
+        assert_eq!(r["result"]["id"], task, "{r}");
+        assert_eq!(s.get(task).unwrap().unwrap().ext.unwrap().project_id, 7);
+        assert_eq!(s.list(true).unwrap().len(), 1);
+        let r = link("3333333333333333", "b");
+        assert!(r["result"]["id"].as_i64().is_some_and(|i| i != task), "{r}");
     }
 }
