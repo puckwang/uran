@@ -1259,6 +1259,7 @@ export const GITLAB_OP: Record<string, string> = {
   link_repo: "連結 repo",
   search_code: "搜尋程式碼",
   comment_on: "留言",
+  propose_reply: "提出回覆",
   list_mrs: "MR 清單",
   list_issues: "Issue 清單",
   fetch_repo: "更新 mirror",

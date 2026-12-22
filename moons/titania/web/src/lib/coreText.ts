@@ -104,6 +104,7 @@ const REASON: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^stopped$/, () => "Auto 已停止"],
   [/^the task no longer exists$/, () => "任務已不存在"],
   [/^the task was cancelled$/, () => "任務已取消"],
+  [/^the task was started again$/, () => "任務已重新開始"],
   [/^task ([0-9]+) was cancelled$/, (m) => `任務 #${m[1]} 已取消`],
   [new RegExp(`^the task is no longer claimed by ${AGENT}$`), (m) => `任務已不由 ${m[1]} 處理`],
   [/^could not record the start$/, () => "無法記錄開始"],

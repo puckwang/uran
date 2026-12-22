@@ -1,4 +1,5 @@
 import threadsRs from "../../../../core/src/commands/threads.rs?raw";
+import { withoutTests } from "./rust";
 import { describe, expect, it } from "vitest";
 import type { ChatEvent, ChatView } from "../src/api/types";
 import {
@@ -423,8 +424,8 @@ describe("noticeLines", () => {
     expect(noticeLines(`thread:${id}:approval`)).toEqual([{ kind: "thread", id, state: "approval" }]);
     expect(WAKE_TEXT.approval).toBe("請求核准");
     // core 送出的每種狀態都認得
-    const states = [...threadsRs.split("#[cfg(test)]")[0]!.matchAll(/shown\(&[a-z]\.id, "([a-z]+)"\)/g)].map((m) => m[1]!);
-    expect(states).toContain("approval");
+    const states = [...withoutTests(threadsRs).matchAll(/shown\(&[a-z]\.id, "([a-z]+)"\)/g)].map((m) => m[1]!);
+    expect(states).toEqual(expect.arrayContaining(["approval", "failed"]));
     for (const s of states) expect(noticeLines(`thread:${id}:${s}`)[0], s).toMatchObject({ kind: "thread", state: s });
   });
   it.each([`thread:${id}:closed`, `thread:${id.toUpperCase()}:review`, ` thread:${id}:review`, `thread:${id}:review x`, `thread:${id}x:review`, `thread:../x:review`])("格式不符時照原文：%s", (t) => {
