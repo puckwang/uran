@@ -1083,7 +1083,7 @@ function DbForward({ enabled }: { enabled: boolean }) {
       ))}
       {current.length === 0 && (
         <FormRow label="主機 port" labelId="db-fwd-port" error={portErr}>
-          <input name="db_forward_port" className="mono" inputMode="numeric" aria-labelledby="db-fwd-port" value={port} disabled={!enabled} onChange={(e) => setPort(e.target.value)} />
+          <input name="db_forward_port" className="inp mono" inputMode="numeric" aria-labelledby="db-fwd-port" value={port} disabled={!enabled} onChange={(e) => setPort(e.target.value)} />
           <Btn disabled={!enabled || act.busy} onClick={() => pick("temporary")}>
             暫時轉送
           </Btn>

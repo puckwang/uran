@@ -7,6 +7,8 @@ const counts = new Map<symbol, number>();
 let leaving: string | null = null;
 /** 確認放棄後怎麼過去 (由瀏覽紀錄移動，或取代目前的紀錄) */
 let proceed: () => void = () => {};
+/** 確認放棄後還沒換頁：換頁時一定重新掛載頁面 (見 [`takeDiscarded`]) */
+let discarded = false;
 const listeners = new Set<() => void>();
 const notify = () => {
   for (const l of listeners) l();
@@ -50,7 +52,18 @@ export function holdLeave(to: string, move: () => void): boolean {
 export function confirmLeave(): void {
   const move = proceed;
   discardUnsaved();
+  discarded = true;
   move();
+}
+
+/**
+ * 這次換頁是否在放棄修改之後 (讀一次就清除)。馬上又按上一頁時，兩次換頁可能在同一次 render，
+ * 頁面沒有卸載而留著放棄的草稿：換頁時改變頁面的 key
+ */
+export function takeDiscarded(): boolean {
+  const d = discarded;
+  discarded = false;
+  return d;
 }
 
 export function cancelLeave(): void {

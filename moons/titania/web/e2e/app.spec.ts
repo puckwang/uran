@@ -947,8 +947,15 @@ test("即時更新：每個分頁一條串流 (帶 X-Uran-Poll: 1)，不再輪�
   const first = (await requests(page)).filter((r) => r.path === "/api/overview");
   expect(first.every((r) => r.poll === false)).toBe(true);
   // 之後的更新只經一條串流 (POST、帶 X-Uran-Poll)：不再定時 GET
-  await page.clock.runFor(100);
-  await expect.poll(async () => (await requests(page)).filter((r) => r.path === "/api/stream").length).toBe(1);
+  // 總覽讀到後 widget 才加上自己的訂閱而重新連線：等訂閱齊了，同時仍只有一條
+  const streams = async () => (await (await page.request.get("/__e2e/streams")).json()) as { open: number; last: string[] };
+  await expect
+    .poll(async () => {
+      await page.clock.runFor(100);
+      return (await streams()).last.some((t) => t.startsWith("/api/logs?"));
+    })
+    .toBe(true);
+  await expect.poll(async () => (await streams()).open).toBe(1);
   expect((await requests(page)).filter((r) => r.path === "/api/stream").every((r) => r.method === "POST" && r.poll === true)).toBe(true);
   await requests(page, true);
   await page.clock.runFor(30_000);
@@ -1685,7 +1692,7 @@ test("設定：GitLab 的相關 MR 上限 (說明、伺服器拒絕範圍外的�
   const input = page.getByLabel("相關 MR 上限");
   await expect(input).toHaveValue("5");
   await row.getByRole("button", { name: "說明" }).hover();
-  await expect(page.getByRole("tooltip")).toContainText("每次請求都要核准");
+  await expect(page.locator(".tip-layer")).toContainText("每次請求都要核准");
   await expect(page.locator("main")).not.toContainText("--yes");
   const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
   await input.fill("21");
@@ -1719,7 +1726,7 @@ test("設定 → 資料庫：轉送到主機 (預設關閉；db 停用時不能�
   await expect(card).not.toContainText("轉送中");
   // 說明在 ⓘ，不顯示密碼
   await card.getByRole("button", { name: "說明" }).hover();
-  await expect(page.getByRole("tooltip")).toContainText("uran db url");
+  await expect(page.locator(".tip-layer")).toContainText("uran db url");
   await expect(card).not.toContainText("password");
   // 啟用 db
   const save = page.locator(".savebar").getByRole("button", { name: "儲存" });

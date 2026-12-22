@@ -136,11 +136,13 @@ uran start
 
 | API | 查詢參數 |
 |---|---|
-| `/api/overview`、`/api/agents`、`/api/agents/usage`、`/api/system`、`/api/auto`、`/api/environments`、`/api/forwards`、`/api/forwards/ports`、`/api/mirrors`、`/api/pending`、`/api/quota`、`/api/learn` | 無 |
+| `/api/overview`、`/api/agents`、`/api/agents/usage`、`/api/system`、`/api/auto`、`/api/environments`、`/api/forwards`、`/api/forwards/ports`、`/api/mirrors`、`/api/pending`、`/api/quota`、`/api/learn`、`/api/terms`、`/api/notices` | 無 |
 | `/api/tasks` | `status`、`q` |
 | `/api/approvals`、`/api/chats` | `status` |
 | `/api/chats/events` | `id`、`after` |
-| `/api/dashboard` | `range` |
+| `/api/chats/threads` | `id` |
+| `/api/dashboard`、`/api/usage` | `range` |
+| `/api/usage/session` | `agent`、`session` |
 | `/api/gitlab/mine` | `tab` |
 | `/api/gitlab/watch` | 無 |
 | `/api/logs` | `service`、`lines` |

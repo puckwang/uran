@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { actionHint, actionLabel, approvalTask } from "../src/lib/approvals";
+import { actionHint, actionLabel, approvalRisk, approvalTask } from "../src/lib/approvals";
 
 describe("核准的動作名稱", () => {
   it("core 的固定名稱 → 中文", () => {
@@ -16,6 +16,23 @@ describe("核准的動作名稱", () => {
       ["ask", "Agent 的提問"],
     ];
     for (const [a, l] of cases) expect(actionLabel(a), a).toBe(l);
+  });
+
+  it("GitLab 操作 (core 的 `gitlab <op>`、`review <action>`)：中文名稱；對外寫入至少中風險", () => {
+    const cases: [string, string, string][] = [
+      ["gitlab create_mr", "開 MR", "medium"],
+      ["gitlab mr_update", "修改 MR", "medium"],
+      ["gitlab issue_update", "修改 Issue", "medium"],
+      ["gitlab comment", "GitLab 留言", "medium"],
+      ["comment", "GitLab 留言", "medium"],
+      ["gitlab clone", "Clone 專案", "low"],
+      ["review approve", "核准 MR", "high"],
+      ["review unapprove", "撤回核准 MR", "high"],
+    ];
+    for (const [a, l, r] of cases) {
+      expect(actionLabel(a), a).toBe(l);
+      expect(approvalRisk(a).risk, a).toBe(r);
+    }
   });
 
   it("不認得的照原樣 (含大小寫不同、前後空白、原型鏈的名稱)", () => {

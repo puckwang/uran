@@ -75,7 +75,8 @@ describe("核准的類型", () => {
 
   it("不認得的動作：名稱照原文，icon 用風險的 icon (位元組完全相等才算認得)", () => {
     expect(actionIcon("Push CI")).toBe("alert");
-    expect(actionIcon("Comment")).toBe("shield");
+    expect(actionIcon("Comment")).toBe("info");
+    expect(actionIcon("Something")).toBe("shield");
     expect(actionIcon("改 CI 的 push")).toBe("alert");
     expect(actionIcon("x", "FORCE PUSH main")).toBe("alert");
     expect(actionIcon("__proto__")).toBe("shield");

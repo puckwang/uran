@@ -60,7 +60,7 @@ test("系統：每個容器的狀態 (中文)、CPU (占全部 CPU) 與 RAM 長�
   await expect(row("egress").locator("td").nth(4)).toHaveText("—");
   await expect(row("egress").locator("td").nth(7)).toHaveAttribute("title", "3128/tcp");
   // 每個服務的說明：hover 或鍵盤 focus 顯示
-  const tip = row("egress").getByRole("tooltip");
+  const tip = page.locator(".tip-layer");
   await expect(tip).toBeHidden();
   await row("egress").getByRole("button", { name: "egress 的說明" }).hover();
   await expect(tip).toBeVisible();
@@ -68,7 +68,7 @@ test("系統：每個容器的狀態 (中文)、CPU (占全部 CPU) 與 RAM 長�
   await page.mouse.move(0, 0);
   await expect(tip).toBeHidden();
   await row("portia").getByRole("button", { name: "portia 的說明" }).focus();
-  await expect(row("portia").getByRole("tooltip")).toBeVisible();
+  await expect(tip).toContainText("套件 proxy");
   await expect(row("portia").getByRole("button", { name: "portia 的說明" })).toHaveAccessibleDescription("套件 proxy (npm、NuGet、PyPI)，依白名單下載並記錄");
   await expect(row("agent").locator("[role=tooltip]")).toContainText("Claude Code 在這裡執行");
   // 長條以 SVG 屬性設定長度 (沒有 style 屬性)
@@ -714,7 +714,7 @@ test("Agent 與 Environment 改名、已移除的 Agent (不可進入)、轉送�
   await expect(page.getByText("轉送把容器內 listen 的 port").first()).toBeHidden();
   const info = page.getByRole("button", { name: "轉送的說明" }).first();
   await info.focus();
-  await expect(page.getByRole("tooltip").filter({ hasText: "轉送把容器內 listen 的 port" }).first()).toBeVisible();
+  await expect(page.locator(".tip-layer").filter({ hasText: "轉送把容器內 listen 的 port" }).first()).toBeVisible();
   await page.request.get("/__e2e/reset");
   await done();
 });
@@ -856,7 +856,7 @@ test("設定：說明 (hover、focus 顯示)、使用統計在 Claude Code 分�
   await page.goto("/#/settings/agent");
   const card = page.getByRole("region", { name: "Claude Code" });
   await expect(card).toContainText("傳送使用統計");
-  const tip = page.locator("#set-agent-telemetry-help");
+  const tip = page.locator(".tip-layer");
   await expect(tip).toBeHidden();
   await card.locator(".frow", { hasText: "傳送使用統計" }).getByRole("button", { name: "說明" }).hover();
   await expect(tip).toBeVisible();

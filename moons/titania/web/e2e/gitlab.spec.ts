@@ -91,6 +91,12 @@ test("詳細：換分頁再回來，打到一半的留言與回覆還在；分�
   await expect(d.getByText("第一串")).toBeHidden();
   await page.keyboard.press("End");
   await expect(tab("uran")).toBeFocused();
+  // Alt+←、Cmd+← 是瀏覽器的上一頁：不切換分頁，也不攔下
+  for (const k of ["altKey", "metaKey", "ctrlKey"]) {
+    const kept = await tab("uran").evaluate((e, key) => e.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true, [key]: true })), k);
+    expect(kept, k).toBe(true);
+  }
+  await expect(tab("uran")).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("ArrowRight");
   await expect(tab("概要")).toBeFocused();
   // Tab 只停在目前的分頁

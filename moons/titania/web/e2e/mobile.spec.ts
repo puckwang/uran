@@ -233,3 +233,59 @@ test("手機：登入嘗試太多次時倒數，時間到才能再按；複製�
   expect(await page.evaluate(() => (window as unknown as { __copied?: string }).__copied)).toBe("uran start --rebuild");
   await done();
 });
+
+test("手機：稽核的下拉完整顯示；「允許」不折行；任務的狀態、已處理的核准不被切掉", async ({ page, request }) => {
+  await request.get("/__e2e/approvals?reset=1&add=1&more=1");
+  await login(page);
+  for (const t of ["summary", "host", "hosts", "packages", "tools"]) {
+    await page.goto(`/#/audit/${t}`);
+    await settle(page);
+    expect((await page.locator(".subnav-drop").boundingBox())!.height, t).toBeGreaterThanOrEqual(52);
+  }
+  await page.goto("/#/audit/hosts");
+  const allow = page.locator(".au-allow").first();
+  const lines = await allow.evaluate((e) => {
+    const r = document.createRange();
+    r.selectNodeContents(e);
+    return r.getBoundingClientRect().height;
+  });
+  expect(lines).toBeLessThan(24);
+  await page.goto("/#/tasks?status=all");
+  const st = page.locator("td.tk-st .st");
+  await expect(st.first()).toBeVisible();
+  for (const s of await st.all()) expect((await s.boundingBox())!.height).toBeLessThan(26);
+  await page.goto("/#/approvals?status=done");
+  await expect(page.locator(".ap-line").first()).toBeVisible();
+  for (const l of await page.locator(".ap-line").all()) expect(await l.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+});
+
+test("手機：輸入框至少 44px 高", async ({ page }) => {
+  await login(page);
+  for (const [r, name] of [["#/settings/db", "db_forward_port"], ["#/settings/secrets", "github"], ["#/environments/_new", "name"]] as const) {
+    await page.goto(`/${r}`);
+    const box = (await page.locator(`#main input[name="${name}"]`).boundingBox())!;
+    expect(box.height, r).toBeGreaterThanOrEqual(44);
+  }
+});
+
+test("手機：ⓘ 按一下顯示完整的說明，不超出畫面；Esc 收起", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  const tip = page.locator(".tip-layer");
+  for (const r of ["#/settings/modes", "#/settings/network", "#/settings/registries", "#/agents/main?section=repos", "#/environments"]) {
+    await page.goto(`/${r}`);
+    await settle(page);
+    const info = page.locator("#main .set-info-btn").last();
+    await info.click();
+    await expect(tip, r).toBeVisible();
+    await expect(tip).toHaveText((await info.getAttribute("data-tip"))!);
+    const b = (await tip.boundingBox())!;
+    expect(b.x, r).toBeGreaterThanOrEqual(0);
+    expect(b.x + b.width, r).toBeLessThanOrEqual(390);
+    expect(b.y, r).toBeGreaterThanOrEqual(0);
+    expect(b.y + b.height, r).toBeLessThanOrEqual(844);
+    await page.keyboard.press("Escape");
+    await expect(tip).toBeHidden();
+  }
+  await done();
+});

@@ -11,6 +11,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { usageSession, usageView } from "./usage.mjs";
 
 const PORT = Number(process.argv[2] ?? 4781);
 const OTHER_PORT = PORT + 1;
@@ -1696,6 +1697,11 @@ async function handleApi(req, res, url) {
     const t = Math.floor(now / 1000);
     return send(res, 200, { agent: "main", updated: t, five_hour: { used: 42, resets_at: t + 3600 }, seven_day: { used: 87, resets_at: t + 3 * 86400 } });
   }
+  if (path === "/api/usage" && method === "GET") {
+    const v = usageView(url.searchParams.get("range"));
+    return v ? send(res, 200, v) : send(res, 400, { error: "invalid query", field: "range" });
+  }
+  if (path === "/api/usage/session" && method === "GET") return send(res, 200, usageSession(url.searchParams.get("agent"), url.searchParams.get("session")));
   if (path === "/api/dashboard") {
     const range = url.searchParams.get("range");
     if (!["1h", "24h", "7d"].includes(range)) return send(res, 400, { error: "invalid", field: "range" });
@@ -2050,6 +2056,7 @@ const server = createServer(async (req, res) => {
           ...state.approvals.filter((a) => a.id < 10),
           { id: 10, action: "push ci", agent: "main", task_id: 0, summary: "push 3 commits to uran/ci (changes .gitlab-ci.yml)", status: "pending", created: isoNow(-1), expires: isoNow(30) },
           { id: 11, action: "claim", agent: "reviewer", task_id: 18, summary: "claim task 18 (not in the auto rules)", status: "pending", created: isoNow(-1), expires: isoNow(40) },
+          { id: 13, action: "gitlab create_mr", agent: "main", task_id: 0, summary: "open MR uran/ci -> main in group/app", status: "pending", created: isoNow(-1), expires: isoNow(45) },
           { id: 12, action: "related mrs", agent: "main", task_id: 0, summary: "read MR !12, !13", status: "denied", created: isoNow(-30), expires: isoNow(30) },
         ];
       // ?many=N：N 筆待核准 (分頁列的位置)

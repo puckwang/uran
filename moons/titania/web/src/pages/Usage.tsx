@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TokenCounts, TraceView, UsageSessionView, UsageView } from "../api/types";
-import { Btn, InfoTip, PageTitle, Spinner, Tip } from "../components/ui";
+import { activeCount, Btn, Cmd, CmdBar, Dropdown, Filters, InfoTip, InlineError, LoadBar, PageTitle, SearchBox, Spinner, Tip } from "../components/ui";
 import { formatUsd } from "../lib/board";
 import { query, shortTime } from "../lib/format";
 import { clean } from "../lib/text";
@@ -44,8 +44,8 @@ function StackBar({ t }: { t: TokenCounts }) {
   );
 }
 
-/** 每格的堆疊柱與 Cache hit 折線 */
-function Trend({ view }: { view: UsageView }) {
+/** 每格的堆疊柱與 Cache hit 折線；period：期間的名稱 */
+function Trend({ view, period }: { view: UsageView; period: string }) {
   const W = 960;
   const H = 160;
   const n = view.trend.length;
@@ -53,8 +53,11 @@ function Trend({ view }: { view: UsageView }) {
   const max = Math.max(1, ...view.trend.map(totalTokens));
   const hits = view.trend.map((t, i) => ({ i, h: cacheHit(t) })).filter((x): x is { i: number; h: number } => x.h !== null);
   const y = (v: number) => H - 20 - (v / max) * (H - 30);
+  const all = view.trend.reduce(addTokens, ZERO);
+  const ticks = [...new Set([0, Math.floor(n / 2), n - 1])].filter((i) => i >= 0);
   return (
-    <svg className="us-trend" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="每格的 token 與 Cache hit">
+    <>
+    <svg className="us-trend" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`過去 ${period}共 ${shortTokens(totalTokens(all))} token：${PARTS.map((p) => `${p.label} ${shortTokens(all[p.key])}`).join("、")}；Cache hit ${percent(cacheHit(all))}`}>
       {view.trend.map((t, i) => {
         let top = H - 20;
         return PARTS.map((p) => {
@@ -66,12 +69,26 @@ function Trend({ view }: { view: UsageView }) {
       {hits.length > 1 && <polyline className="us-hitline" points={hits.map(({ i, h }) => `${36 + i * bw + bw / 2},${10 + (1 - h) * (H - 30)}`).join(" ")} />}
       <text x={0} y={12}>{shortTokens(max)}</text>
       <text x={0} y={y(0)}>0</text>
-      {[0, Math.floor(n / 2), n - 1].filter((i) => i >= 0).map((i) => (
-        <text key={i} x={36 + i * bw} y={H - 4}>
+      {/* 最後一格靠右對齊：往右畫會超出圖 */}
+      {ticks.map((i) => (
+        <text key={i} x={i > 0 && i === n - 1 ? W : 36 + i * bw} y={H - 4} textAnchor={i > 0 && i === n - 1 ? "end" : "start"}>
           {shortTime(view.from_ms + i * view.bucket_ms)}
         </text>
       ))}
     </svg>
+    <ul className="us-key" aria-hidden="true">
+      {PARTS.map((p) => (
+        <li key={p.key}>
+          <span className={`us-dot ${p.cls}`} />
+          {p.label}
+        </li>
+      ))}
+      <li>
+        <span className="us-dash" />
+        Cache hit (上緣為 100%)
+      </li>
+    </ul>
+    </>
   );
 }
 
@@ -109,15 +126,15 @@ function Timeline({ trace, subs }: { trace: TraceView; subs: readonly TraceView[
       ))}
       <text x={0} y={12}>{shortTokens(maxCtx)}</text>
       <text x={40} y={H - 2}>{shortTime(t0)}</text>
-      <text x={W - 60} y={H - 2}>{shortTime(t1)}</text>
+      <text x={W} y={H - 2} textAnchor="end">{shortTime(t1)}</text>
     </svg>
   );
 }
 
 function SessionDetail({ agent, session }: { agent: string; session: string }) {
-  const { data, loading, error } = useApi<UsageSessionView>(`/api/usage/session${query({ agent, session })}`);
+  const { data, loading, error, reload } = useApi<UsageSessionView>(`/api/usage/session${query({ agent, session })}`);
   if (loading && !data) return <Spinner />;
-  if (error) return <p className="bad">{clean(error)}</p>;
+  if (error) return <InlineError error={error} onRetry={reload} />;
   if (!data?.found || !data.main) return <p className="dim">找不到這個 session 的紀錄檔</p>;
   const main = data.main;
   const findings = diagnose(main, data.subagents);
@@ -203,18 +220,21 @@ function Tile({ label, value }: { label: string; value: string }) {
 
 export function Usage() {
   const [range, setRange] = useState<Range>("5h");
-  const [agent, setAgent] = useState("");
-  const [model, setModel] = useState("");
+  const [pickedAgent, setAgent] = useState("");
+  const [pickedModel, setModel] = useState("");
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<SessionSort>("tokens");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [open, setOpen] = useState<{ agent: string; session: string } | null>(null);
-  const { data, loading, error, reload } = useApi<UsageView>(`/api/usage${query({ range })}`, { poll: true });
+  const { data, loading, refreshing, error, reload } = useApi<UsageView>(`/api/usage${query({ range })}`, { poll: true });
+  const agents = [...new Set(data?.sessions.map((s) => s.agent) ?? [])].sort();
+  const models = [...new Set(data?.sessions.map((s) => s.model ?? "").filter(Boolean) ?? [])].sort();
+  // 換期間後選的不在新資料：當成全部 (同下拉顯示的)
+  const agent = agents.includes(pickedAgent) ? pickedAgent : "";
+  const model = models.includes(pickedModel) ? pickedModel : "";
   const sessions = useMemo(() => (data ? sortSessions(filterSessions(data.sessions, { agent, model, q, selected }), sort) : []), [data, agent, model, q, selected, sort]);
   const sum = useMemo(() => sessions.reduce((t, s) => addTokens(t, s.tokens), ZERO), [sessions]);
   const cost = sessions.reduce((n, s) => n + s.cost_micro_usd, 0);
-  const agents = [...new Set(data?.sessions.map((s) => s.agent) ?? [])].sort();
-  const models = [...new Set(data?.sessions.map((s) => s.model ?? "").filter(Boolean) ?? [])].sort();
   // 伺服器的趨勢與 tool 沒有依 session 分：有篩選時標示是全部的，不匯出
   const filtered = agent !== "" || model !== "" || q.trim() !== "" || selected.size > 0;
   const byModel = filtered ? modelTotals(sessions) : (data?.models ?? []);
@@ -246,33 +266,21 @@ export function Usage() {
     URL.revokeObjectURL(a.href);
   };
   return (
-    <div className="page us-page">
+    <div className="page">
       <PageTitle icon="chart" title="用量分析" />
-      <div className="us-filters">
-        <Seg label="期間" value={range} options={RANGES} onChange={setRange} />
-        <select aria-label="Agent" value={agent} onChange={(e) => setAgent(e.target.value)}>
-          <option value="">全部 Agent</option>
-          {agents.map((a) => (
-            <option key={a} value={a}>
-              {clean(a)}
-            </option>
-          ))}
-        </select>
-        <select aria-label="模型" value={model} onChange={(e) => setModel(e.target.value)}>
-          <option value="">全部模型</option>
-          {models.map((m) => (
-            <option key={m} value={m}>
-              {clean(m)}
-            </option>
-          ))}
-        </select>
-        <input type="search" aria-label="搜尋 session 或標題" placeholder="搜尋 session / 標題" value={q} onChange={(e) => setQ(e.target.value)} />
-        <Btn onClick={reload}>重新整理</Btn>
-        <Btn onClick={exportJson} disabled={!data}>
-          匯出 JSON
-        </Btn>
+      <CmdBar>
+        <Cmd icon="refresh" label="重新整理" onClick={reload} busy={refreshing} />
+        <Cmd icon="download" label="匯出 JSON" onClick={exportJson} disabled={!data} />
         <InfoTip id="us-help" text="token 由 hook 回報、金額由 token × 公開單價估計 (cache write 依 5 分鐘與 1 小時 TTL 計價)；agent 可以偽造，只供分析。匯出只含 metadata；有篩選時不含 tool (無法依 session 分)" label="用量分析的說明" />
-      </div>
+      </CmdBar>
+      <Filters active={activeCount([[range, "5h"], [agent, ""], [model, ""], [q.trim(), ""]])}>
+        <Seg label="期間" value={range} options={RANGES} onChange={setRange} />
+        <Dropdown label="Agent" value={agent} options={[{ value: "", label: "全部" }, ...agents.map((a) => ({ value: a, label: clean(a) }))]} onChange={setAgent} />
+        <Dropdown label="模型" value={model} options={[{ value: "", label: "全部" }, ...models.map((m) => ({ value: m, label: clean(m) }))]} onChange={setModel} />
+        <SearchBox value={q} onChange={setQ} placeholder="搜尋 session / 標題" label="搜尋 session 或標題" />
+      </Filters>
+      <LoadBar on={refreshing && data !== null} />
+      <div className="page-body us-body">
       {selected.size > 0 && (
         <div className="us-chips">
           只看：
@@ -286,7 +294,7 @@ export function Usage() {
           </button>
         </div>
       )}
-      {error && <p className="bad">{clean(error)}</p>}
+      <InlineError error={error} onRetry={reload} />
       {loading && !data ? (
         <Spinner />
       ) : data ? (
@@ -300,7 +308,7 @@ export function Usage() {
           </div>
           <section className="us-card">
             <h2>趨勢 {wide}</h2>
-            <Trend view={data} />
+            <Trend view={data} period={RANGES.find((r) => r.value === range)!.label} />
           </section>
           <div className="us-grid2">
             <section className="us-card">
@@ -429,6 +437,7 @@ export function Usage() {
           )}
         </>
       ) : null}
+      </div>
     </div>
   );
 }

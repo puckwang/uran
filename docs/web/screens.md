@@ -224,7 +224,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 - 從頂列的「待核准」進入，顯示待核准數。
 - 即時更新：CLI、其他分頁處理或到期的核准自動更新。
-- 待核准的卡片：類型 (icon 與中文名稱，例如推送、套件申請；不認得的照原文)、剩餘時間 (自動倒數，剩不到 10 分鐘時標色)、Agent、任務、摘要。篩選的類型也用中文名稱；篩選後沒有符合的項目時可「清除篩選」。
+- 待核准的卡片：類型 (icon 與中文名稱，例如推送、套件申請、開 MR；不認得的照原文)、剩餘時間 (自動倒數，剩不到 10 分鐘時標色)、Agent、任務、摘要。篩選的類型也用中文名稱；篩選後沒有符合的項目時可「清除篩選」。
 - 分頁列跟在卡片後面；只有一頁且筆數不多時不顯示。同一任務有多筆時分組 (組頭為任務連結、Agent、筆數)，先到期的在前，不受信任的內容另加警示。
 - 篩選寫在網址 (`?status=done&kind=&agent=&q=`，預設值不寫)，重新整理或分享連結後保留。四個鍵各一次，有任何不合格的鍵或值時整個忽略，用預設值。
 - 高風險的核准先確認，取消時不送出。
@@ -286,7 +286,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 ### 用量分析
 
 - 從使用者選單進入。資料來自 hook 回報的用量 (金額依[單價](../tasks.md#用量回報-hook)估算)；session 以 Claude Code 的 session id 合併 (WebUI 對話的多個回合算一個)。
-- 篩選：期間 (1、5、24 小時，7、30 天；每格 1 分鐘到 1 天)、Agent、模型、搜尋 session 或標題；勾選 session 後只看勾選的 (上方列出，可逐一取消)。
+- 篩選：期間 (1、5、24 小時，7、30 天；每格 1 分鐘到 1 天)、Agent、模型 (換期間後不在資料中時當成全部)、搜尋 session 或標題；勾選 session 後只看勾選的 (上方列出，可逐一取消)。
 - 總覽：Sessions、Total tokens、Cache hit (cache read ÷ (input + cache read + cache write))、金額、output。
 - 趨勢：每格的 cache read、cache write、output、input 堆疊，加上 Cache hit 折線。
 - Breakdown：四種 token 的比例；cache write 另分 1 小時與 5 分鐘 TTL。

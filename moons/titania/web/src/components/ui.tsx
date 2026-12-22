@@ -348,21 +348,14 @@ export function SearchBox({
   );
 }
 
-/** 說明的提示 (hover 與鍵盤 focus 顯示；CSS 控制，沒有 style 屬性) */
+/** 說明的提示 (hover、鍵盤 focus 或按一下顯示)：由 TipLayer 顯示在 top layer，不被捲動容器裁掉、不超出畫面 */
 export function InfoTip({ id, text, label = "說明" }: { id: string; text: string; label?: string }) {
-  // Esc 收起提示 (WCAG 1.4.13)：提示以 :focus-within 顯示，移開焦點即收起
-  const onKey = (e: KeyboardEvent<HTMLButtonElement>) => {
-    if (e.key !== "Escape") return;
-    // 只收提示：不讓同一個 Esc 關閉所在的對話框、側邊面板 (對話框的關閉由 keydown 的預設行為觸發)
-    e.preventDefault();
-    e.currentTarget.blur();
-  };
   return (
     <span className="set-info">
-      <button type="button" className="set-info-btn" aria-label={label} aria-describedby={id} onKeyDown={onKey}>
+      <button type="button" className="set-info-btn" aria-label={label} aria-describedby={id} data-tip={text}>
         <Icon name="info" size={14} />
       </button>
-      <span role="tooltip" id={id} className="set-info-tip">
+      <span role="tooltip" id={id} className="set-info-tip" hidden>
         {text}
       </span>
     </span>
@@ -901,6 +894,8 @@ export const tabId = (panel: string, key: string) => `${panel}-${key}`;
 /** 分頁列：←→、Home、End 切換，Tab 只停在目前的分頁 */
 export function TabList<K extends string>({ label, items, current, onPick, panel, className, tabClass }: { label: string; items: readonly { key: K; label: string }[]; current: K; onPick: (k: K) => void; panel: string; className: string; tabClass: (on: boolean) => string }) {
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    // Alt+←→、Cmd+←→ 是瀏覽器的上一頁、下一頁
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const i = items.findIndex((t) => t.key === current);
     const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: items.length - 1 }[e.key];
     if (to === undefined) return;

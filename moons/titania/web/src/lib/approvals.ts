@@ -32,7 +32,8 @@ export function approvalRisk(action: string, summary = ""): RiskInfo {
   if (a === "claim") return info("medium", "接手未指派的任務");
   if (a === "transfer") return info("medium", "轉給另一個 Agent");
   if (a.includes("large mr")) return info("medium", "變更檔案很多");
-  if (a === "reply") return info("medium", "以 bot 身分發出");
+  if (a === "reply" || a === "comment" || a === "gitlab comment") return info("medium", "以 bot 身分發出");
+  if (a === "gitlab create_mr" || a === "gitlab mr_update" || a === "gitlab issue_update") return info("medium", "以 bot 身分修改 GitLab");
   if (a === "ask") return info("low", "只是回答，不執行操作");
   return info("low", "一般操作");
 }
@@ -41,6 +42,13 @@ export function approvalRisk(action: string, summary = ""): RiskInfo {
 const ACTIONS: Record<string, { label: string; icon: IconName; hint?: string }> = {
   "push ci": { label: "推送", icon: "push", hint: "改 CI、首次推送、大量變更、force push、別人的 MR" },
   approve: { label: "核准 MR", icon: "check" },
+  "review approve": { label: "核准 MR", icon: "check" },
+  "review unapprove": { label: "撤回核准 MR", icon: "check" },
+  "gitlab clone": { label: "Clone 專案", icon: "branch" },
+  "gitlab create_mr": { label: "開 MR", icon: "mr" },
+  "gitlab mr_update": { label: "修改 MR", icon: "mr" },
+  "gitlab issue_update": { label: "修改 Issue", icon: "edit" },
+  "gitlab comment": { label: "GitLab 留言", icon: "chat" },
   "related mrs": { label: "相關 MR", icon: "mr" },
   claim: { label: "接手任務", icon: "hand" },
   transfer: { label: "轉移任務", icon: "next" },

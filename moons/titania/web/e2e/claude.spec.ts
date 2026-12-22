@@ -98,7 +98,7 @@ test("核准：core 的動作名稱以中文顯示 (卡片、類型篩選、已�
   await login(page);
   await page.goto("/#/approvals");
   const cards = page.locator("article.ap-card");
-  await expect(cards.locator("h2")).toHaveText(["推送", "接手任務", "改 CI 的 push"]);
+  await expect(cards.locator("h2")).toHaveText(["推送", "接手任務", "開 MR", "改 CI 的 push"]);
   const push = page.getByRole("article", { name: "推送" });
   await expect(push.locator(".ap-meta")).toHaveText(/^main · 會觸發 CI/);
   await expect(push.locator(".ap-meta")).not.toContainText("任務 #");
@@ -106,7 +106,7 @@ test("核准：core 的動作名稱以中文顯示 (卡片、類型篩選、已�
   await expect(page.getByRole("article", { name: "接手任務" }).locator(".ap-meta").getByRole("link", { name: "任務 #18" })).toHaveAttribute("href", "#/tasks?id=18");
   // 類型篩選：中文名稱
   await page.getByRole("combobox", { name: "類型" }).click();
-  await expect(page.getByRole("listbox").getByRole("option")).toHaveText(["全部", "接手任務", "推送", "改 CI 的 push"]);
+  await expect(page.getByRole("listbox").getByRole("option")).toHaveText(["全部", "接手任務", "開 MR", "推送", "改 CI 的 push"]);
   await page.getByRole("option", { name: "推送" }).click();
   await expect(cards.locator("h2")).toHaveText(["推送"]);
   // 關鍵字也比對中文名稱
@@ -434,4 +434,29 @@ test("檔案編輯區：格式整理 (Markdown、JSON)、放大成全畫面對�
   await dlg.getByRole("button", { name: "縮小" }).click();
   await expect(dlg).toBeHidden();
   await done();
+});
+
+test("新增 Claude 項目：取得中取消，之後才回來的預覽不套用到下一次開啟", async ({ page, request }) => {
+  await login(page);
+  await page.goto("/#/settings/claude");
+  await request.get("/__e2e/delay?method=POST&path=/api/settings/claude/add&ms=700");
+  try {
+    const add = page.locator(".ag-actions").getByRole("button", { name: "新增", exact: true });
+    const dialog = page.getByRole("dialog");
+    await add.click();
+    await dialog.getByRole("textbox", { name: "來源" }).fill("https://github.com/acme/kit/tree/main/skills/x");
+    const late = page.waitForRequest("**/api/settings/claude/add");
+    await dialog.getByRole("button", { name: "取得並預覽" }).click();
+    await late;
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await add.click();
+    // 舊的請求不擋下一次取得
+    await expect(dialog.getByRole("button", { name: "取得並預覽" })).toBeEnabled();
+    await page.waitForTimeout(1000);
+    await expect(dialog.getByRole("button", { name: "取得並預覽" })).toBeVisible();
+    await expect(dialog.getByRole("textbox", { name: "來源" })).toHaveValue("");
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+  } finally {
+    await request.get("/__e2e/delay?clear=1");
+  }
 });

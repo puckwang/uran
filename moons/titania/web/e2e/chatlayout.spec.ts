@@ -67,13 +67,14 @@ for (const [name, width, path] of [
     }
     const body = page.locator(".ch-body").last();
     expect(await body.evaluate((e) => e.scrollWidth - e.clientWidth)).toBe(0);
-    // ⓘ 的說明完整顯示在對話區內
+    // ⓘ 的說明完整顯示在畫面內
     await ask.locator(".set-info-btn").focus();
-    const tip = (await ask.locator(".set-info-tip").boundingBox())!;
-    const box = (await body.boundingBox())!;
-    expect(tip.x).toBeGreaterThanOrEqual(box.x);
-    expect(tip.x + tip.width).toBeLessThanOrEqual(box.x + box.width);
-    expect(tip.y).toBeGreaterThanOrEqual(box.y);
+    const tip = (await page.locator(".tip-layer").boundingBox())!;
+    const view = page.viewportSize()!;
+    expect(tip.x).toBeGreaterThanOrEqual(0);
+    expect(tip.x + tip.width).toBeLessThanOrEqual(view.width);
+    expect(tip.y).toBeGreaterThanOrEqual(0);
+    expect(tip.y + tip.height).toBeLessThanOrEqual(view.height);
   });
 }
 
@@ -253,6 +254,8 @@ test("多個視窗：在一個視窗看過的對話，另一個視窗也不再�
   await expect(row(page, "整理 API 文件")).not.toHaveClass(/unread/);
   await row(page, "一般對話").click();
   await expect(row(page, "一般對話")).toHaveClass(/ on/);
+  // 讀到對話才記為看過
+  await expect(page.locator(".ch-title").first()).toContainText("一般對話");
   await page.goto("/#/tasks");
   await page.reload();
   await expect(row(page, "一般對話")).toBeVisible();
