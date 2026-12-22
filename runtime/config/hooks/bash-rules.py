@@ -63,6 +63,8 @@ GIT_EXEC_CONFIG = re.compile(
 )
 # 代表 xargs 由 stdin 或檔案補上的參數
 FED = "${URAN_XARGS}"
+# npm 接受子指令不會混淆的縮寫：有規則的 (與 exec) 最短的縮寫。`c`、`set`、`add-user` 是別名
+NPM_ABBREV = {"publish": "pu", "adduser": "addu", "login": "logi", "token": "to", "config": "con", "exec": "exe"}
 FIND_EXEC = ("-exec", "-execdir", "-ok", "-okdir")
 # 包裝指令：(另吃一個參數的短選項, 另吃一個參數的長選項, 指令之前的參數個數)
 WRAPPERS = {
@@ -863,6 +865,17 @@ def canonical(sub, args):
     return [*found, *rest] if found else None
 
 
+def npm_command(sub):
+    """npm 的子指令還原成完整的 (`publis`、`addUser`、`set` → `config set`)；不是縮寫或別名時為 `[sub]`"""
+    # camelCase 換成 `-` 分隔
+    name = re.sub("[A-Z]", lambda m: "-" + m[0].lower(), sub)
+    if len(name) > 3 and "add-user".startswith(name):
+        return ["adduser"]
+    if name in ("c", "set", "x"):
+        return {"c": ["config"], "set": ["config", "set"], "x": ["exec"]}[name]
+    return [next((full for full, short in NPM_ABBREV.items() if full.startswith(name) and name.startswith(short)), sub)]
+
+
 class Check:
     """收集指令中實際會執行的各個指令 (cands)；看不出來的記在 unclear，不中斷其他部分"""
 
@@ -981,9 +994,14 @@ class Check:
             self.session(base, rest, script, again)
         elif base == "git":
             self.git(rest, script, again)
+        elif base == "uran-bg":
+            # `uran-bg start 名稱 [--cwd 目錄] -- 指令` (選項的位置固定，其他寫法 uran-bg 不執行)
+            i = 4 if rest[2:3] == ["--cwd"] else 2
+            if rest[:1] == ["start"] and rest[i : i + 1] == ["--"]:
+                again(rest[i + 1 :])
         elif base in ("npm", "pnpm", "yarn"):
             i = leading([base, *rest]) - 1
-            if rest[i : i + 1] and rest[i] in ("exec", "x", "dlx"):
+            if rest[i : i + 1] and (rest[i] in ("exec", "x", "dlx") or base == "npm" and npm_command(rest[i]) == ["exec"]):
                 args = rest[i + 1 :]
                 # npm 的 `-c` 是指令字串，可在任何位置；pnpm 的 `-c` 把後面的字詞交給 shell
                 if base == "npm":
@@ -1057,6 +1075,8 @@ class Check:
             raise Unclear(f"the {argv[0]} subcommand is not literal")
         if argv[0] == "git" and sub in ("push", "reset", "clean") and (fixed := canonical(sub, args)):
             self.cand(assigns, ["git", sub, *fixed])
+        if argv[0] == "npm" and (full := npm_command(sub)) != [sub]:
+            self.cand(assigns, ["npm", *full, *args])
         if not self.ruled(argv[0], sub):
             return
         if braces(args):

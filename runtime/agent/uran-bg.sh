@@ -1,6 +1,6 @@
 #!/bin/bash
 # uran-bg：在 agent 容器內以背景執行長時間的程式 (例如 dev server)，回合結束 (`claude -p` 結束) 後繼續執行。
-# 經 Bash tool 呼叫。deny 規則比對指令開頭，`uran-bg start x -- <指令>` 的指令比對不到，所以 managed-settings 為
+# 經 Bash tool 呼叫。`--` 之後的指令由 hooks/bash-rules.py 拆開比對 deny、ask 規則；managed-settings 為
 # `uran-bg start` 另列一條規則：預設執行並通知，使用者可改成詢問或拒絕。list、logs、stop 不受這條規則限制。
 #
 #   uran-bg start <名稱> [--cwd 目錄] -- <指令…>   以新的 session (setsid) 執行，輸出寫到 log
