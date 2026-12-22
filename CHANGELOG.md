@@ -54,6 +54,8 @@
 - `uran-sinks --diff`：新增的 `++ i;` 不再讓同檔後面的變更漏列；檔名含空白的已追蹤檔案、變更檔案很多時不再失敗
 - 多個 Environment 同時啟動，或 agent home 留有殘留的 `.gitconfig.lock` 時，容器不再啟動失敗
 - `uran-bg stop`：啟動的程式先結束、子程序還在時照樣結束整個 process group，不再留下佔用 port 又停不掉的程式
+- `uran claude add`、`uran agent --edit-claude`：skill、command 內文會執行的 `` !`指令` ``，與 `settings.json` 的 `autoMode`、`subagentStatusLine`、`gcpAuthRefresh` 列為會執行程式或放寬權限的變更
+- `uran package upstream add`：拒絕其他 Environment 的服務、uran 的容器名稱與 agent 網段
 - 用量回報的 hook：transcript 刪除後，記錄已讀行數的小檔一併清理，不再無限累積
 - 用量回報：一回合用了多個 model 時 token 各記到自己的 model，不再全部算最後一個；同一則訊息跨兩次回報不再重複計；tool 輸入或回應超過 1 MiB 時不再漏計
 - 權限模式「通知」：hook 送出的指令與路徑被誤換成空白，通知比對不到規則

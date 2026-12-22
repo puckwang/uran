@@ -107,9 +107,9 @@ stateDiagram-v2
 - **結束後**：複本經同樣的檢查
     - 列出新增、刪除、修改的檔案與 diff，清除控制字元，輸入 `y` 套用
     - 改到會執行程式或放寬權限的部分另外列出，要輸入 `yes`
-    - 例：`hooks/`，或 `settings.json` 的 `hooks`、`permissions`、`statusLine`、`env`、`apiKeyHelper`
-    - 會執行程式的檔案同 `uran claude add` 的判定：plugin 的 `hooks/hooks.json`、`.mcp.json`、`plugin.json` 的 `hooks`、`mcpServers`，skill、subagent、command frontmatter 的 `hooks`、`mcpServers`
-    - 新舊任一方有這些宣告的資料夾內，任何檔案的變更也要輸入 `yes` (宣告執行的腳本)：plugin、skill 為 `<種類>/<名稱>/`，`commands/`、`agents/`、`rules/`、`output-styles/` 為整個目錄，不分大小寫
+    - 例：`hooks/`，或 `settings.json` 的 `hooks`、`permissions`、`autoMode`、`statusLine`、`env`、`apiKeyHelper`、`gcpAuthRefresh`
+    - 會執行程式的檔案同 `uran claude add` 的判定：plugin 的 `hooks/hooks.json`、`.mcp.json`、`plugin.json` 的 `hooks`、`mcpServers`，skill、subagent、command frontmatter 的 `hooks`、`mcpServers`，skill、command 內文的 `` !`指令` `` (叫用時先執行)
+    - 新舊任一方有 hook、MCP server 宣告的資料夾內，任何檔案的變更也要輸入 `yes` (宣告執行的腳本)：plugin、skill 為 `<種類>/<名稱>/`，`commands/`、`agents/`、`rules/`、`output-styles/` 為整個目錄，不分大小寫
     - `settings.json`、`hooks/` 與上面的內容引用的路徑也要輸入 `yes`：`~/.claude/…`、`${CLAUDE_PLUGIN_ROOT}/…`、`/etc/uran/plugins/…`，含 `..` 與引號變形；`..` 超出掛載點或含變數、萬用字元時取較寬的範圍
     - `.md` 以外的檔案一律要輸入 `yes` (可能被執行)
     - 編輯期間正本被改過時不套用
