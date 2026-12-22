@@ -496,7 +496,10 @@ async fn clone_resolves_only_in_scope_projects() {
         ("0", "invalid project"),
         ("../g/p", "numeric id or a group/project"),
         ("g/../p", "numeric id or a group/project"),
-        ("g/.p", "numeric id or a group/project"),
+        // `.` 開頭可以 (查 GitLab)，`.git` 不行
+        ("g/.p", "GET /projects/g%2F.p: HTTP 404"),
+        ("g/.git", "numeric id or a group/project"),
+        ("g/.GIT", "numeric id or a group/project"),
         ("g%2Fp", "numeric id or a group/project"),
         ("p", "numeric id or a group/project"),
         ("123456789012345678901", "numeric id or a group/project"),

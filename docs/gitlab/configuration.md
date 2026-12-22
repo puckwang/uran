@@ -39,6 +39,7 @@
     - 以 Claude 訂閱 (OAuth) 執行時，三個名單合起來 (不含 bot) 只能有一人，否則停止處理 GitLab 任務：[規則](../tasks.md#claude-訂閱的觸發者限制)
 - `gitlab.projects`、`gitlab.groups` (預設 無)：bot 管的範圍，各最多 100
     - 專案為路徑或 id，群組含子群組
+    - 路徑可以有 `.` 開頭的區段 (`group/.github`)；`.`、`..`、`.git` 不行。agent 資料夾中的預設路徑在這種區段前加 `-` (`gitlab/group/-.github/-/repo`)
     - MR、Issue、clone、push、開 MR 都只限範圍內
     - core 與 oberon 都檢查
     - 新增項目需 `--yes`

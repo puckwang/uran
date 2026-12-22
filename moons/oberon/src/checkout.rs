@@ -306,7 +306,7 @@ fn context_parts(project: &str, kind: Kind, iid: u64) -> Result<Vec<String>, Str
         return Err("invalid checkout target".into());
     }
     Ok(std::iter::once("gitlab")
-        .chain(project.split('/'))
+        .chain(crate::config::local_project_path(project).split('/'))
         .map(str::to_string)
         .chain(["-".to_string(), format!("{}-{iid}", kind.as_str())])
         .collect())

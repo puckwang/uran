@@ -919,13 +919,28 @@ pub fn valid_gitlab_path(s: &str, min_segments: usize) -> bool {
     (1..=255).contains(&s.len())
         && parts.len() >= min_segments
         && parts.iter().all(|p| {
-            !p.is_empty()
-                && *p != "."
-                && *p != ".."
-                && !p.starts_with(['-', '.'])
+            // `.github` 可以；只有 `.` 的 (`.`、`..`) 與 `.git` (GitLab 也不接受 `.git` 結尾的名稱) 不行
+            p.bytes().any(|b| b != b'.')
+                && !p.starts_with('-')
+                && !(p.starts_with('.') && p.to_ascii_lowercase().ends_with(".git"))
                 && p.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
         })
+}
+
+/// 專案路徑對應的本機資料夾 (與 oberon 相同的規則)：`.` 開頭的區段前面加 `-` (`g/.claude` → `g/-.claude`)，
+/// workspace 內不會因此出現 `.git`、`.claude` 等有特殊意義的名稱。GitLab 的名稱不以 `-` 開頭，不會與其他專案撞名
+pub fn local_project_path(path: &str) -> String {
+    path.split('/')
+        .map(|p| {
+            if p.starts_with('.') {
+                format!("-{p}")
+            } else {
+                p.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// 分支前綴 (與 oberon 相同)：`[a-z0-9._-/]`，以 `/` 或 `-` 結尾，1..=64 字元，不含 `..`、`//`、`/.`、`/-`。
@@ -2426,6 +2441,18 @@ allow_untrusted_creators = true
         assert!(valid_gitlab_path(&path(255), 2));
         assert!(!valid_gitlab_path(&path(256), 2));
         assert!(!valid_gitlab_path("only", 2), "project needs 2 segments");
+        for ok in ["g/.github", ".g/.claude", "g/..x", "g/x.git"] {
+            assert!(valid_gitlab_path(ok, 2), "{ok}");
+        }
+        for bad in [
+            "g/.", "g/..", "../g/p", "g/../p", "g/...", "g/.git", "g/.GIT", ".Git/p", "g/.x.git", "g/-p", "g/.p/",
+            "g/%2e%2e", "g\\.p/x",
+        ] {
+            assert!(!valid_gitlab_path(bad, 2), "{bad}");
+        }
+        // 本機的資料夾：與 oberon 的 `local_project_path` 相同
+        assert_eq!(local_project_path("g/sub/app.x"), "g/sub/app.x");
+        assert_eq!(local_project_path(".g/.Claude/..x"), "-.g/-.Claude/-..x");
         assert!(valid_gitlab_path("only", 1), "group needs 1");
         // branch_prefix：1..=64，必須以 / 或 - 結尾
         assert!(!valid_branch_prefix(""));

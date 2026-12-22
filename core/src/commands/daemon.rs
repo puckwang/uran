@@ -1352,12 +1352,15 @@ fn agent_repo_rel(agent: &str, repo: &str) -> Result<String> {
 /// MR 的 `checkout` 的預設 repo 路徑 (與 oberon 寫 `CONTEXT.md` 的資料夾同層)：`gitlab/<path>/-/mr-<iid>/repo`。
 /// GitLab 的群組與專案名稱不能是 `-`，所以與其他專案的預設路徑 (例如專案 `<path>/mr-<iid>` 的 clone) 不會相同。
 fn default_mr_repo(project_path: &str, iid: u64) -> String {
-    format!("gitlab/{project_path}/-/mr-{iid}/repo")
+    format!(
+        "gitlab/{}/-/mr-{iid}/repo",
+        crate::config::local_project_path(project_path)
+    )
 }
 
-/// `clone` 的預設 repo 路徑：`gitlab/<path>/-/repo`。
+/// `clone` 的預設 repo 路徑：`gitlab/<path>/-/repo` (`.` 開頭的區段見 [`crate::config::local_project_path`])。
 fn default_clone_repo(project_path: &str) -> String {
-    format!("gitlab/{project_path}/-/repo")
+    format!("gitlab/{}/-/repo", crate::config::local_project_path(project_path))
 }
 
 /// `checklist_gen` 的 git diff：等待與輸出上限
@@ -14275,6 +14278,9 @@ mod tests {
             "g/mr-3",
             "g/p/-",
             "g/-/mr-3",
+            "g/.p",
+            ".g/p",
+            "g/.claude",
         ];
         let mut all = std::collections::HashSet::new();
         for p in projects.iter().filter(|p| crate::config::valid_gitlab_path(p, 2)) {
@@ -14289,6 +14295,13 @@ mod tests {
         );
         for p in &all {
             assert!(agent_repo_rel("main", p).is_ok(), "{p}");
+            assert!(!p.split('/').any(|s| s.starts_with('.')), "{p}");
+        }
+        assert_eq!(default_clone_repo("g/.github"), "gitlab/g/-.github/-/repo");
+        assert_eq!(default_mr_repo(".Claude/.x", 3), "gitlab/-.Claude/-.x/-/mr-3/repo");
+        // 指定路徑時仍不能有 `.` 開頭的區段
+        for bad in ["gitlab/g/.github/repo", "g/.git", ".claude/x", "g/../x"] {
+            assert!(agent_repo_rel("main", bad).is_err(), "{bad}");
         }
     }
 
