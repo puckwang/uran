@@ -1566,15 +1566,18 @@ fn send_spent_round(
 /// 呼叫失敗：確定沒有改動 GitLab 時還回這次用掉的核准
 fn restore_spent(store: &Store, spent: Spent, e: oberon::CallError) -> Error {
     if let (Spent::Now(id), oberon::CallError::NotSent(_) | oberon::CallError::NotApplied(_)) = (spent, &e) {
-        let restored = store.untake_approval(id).is_ok();
+        let restored = store.untake_approval(id);
         let e = e.into_error();
-        return if restored {
-            Error::new(format!(
+        return match restored {
+            Ok(true) => Error::new(format!(
                 "{} (not sent; approval {id} is still valid: try again with it)",
                 e.0
-            ))
-        } else {
-            e
+            )),
+            Ok(false) => Error::new(format!(
+                "{} (not sent; approval {id} is no longer valid: the task ended or was transferred meanwhile)",
+                e.0
+            )),
+            Err(_) => e,
         };
     }
     e.into_error()

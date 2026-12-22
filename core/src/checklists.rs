@@ -76,7 +76,8 @@ pub fn valid_base(b: &str) -> bool {
 ///    找不到分歧點 (不相關的歷史、shallow clone 缺少 commit) 時直接與基準比較；還沒有任何 commit 時 `HEAD` 換成空的 tree
 /// 2. 還沒 `git add` 的新檔案 (`ls-files --others --exclude-standard`，不含內層 repo 的資料夾)：最多 [`MAX_ITEMS`] + 1 個，
 ///    多的一個讓 [`Store::checklist_add`] 看得出截斷。在暫存的 index (不動 repo 的) 以 `git add -N` 登記後一次 diff；
-///    檔名由 stdin 傳入，不當成選項或 pathspec 的語法
+///    檔名由 stdin 傳入，不當成選項或 pathspec 的語法。列出後才被刪除的略過 (`add` 失敗時重新檢查，最多 3 次)；
+///    讀不到的以空的新檔案列出 (只有標頭、沒有內容)，不讓一個檔案使整份 diff 失敗
 ///
 /// 關閉 repo 設定能觸發的外部程式 (fsmonitor、hooks、external diff、textconv)，固定 `a/`、`b/` 前綴；
 /// 不讀全域的 gitattributes (agent 容器把 lock 檔設為 `-diff`，審查時仍要看到 lock 檔的變更)；
@@ -94,8 +95,23 @@ trap 'rm -rf -- \"$t\"' EXIT
 git $C ls-files -z --others --exclude-standard | grep -zv '/$' | head -z -n 2001 >\"$t/new\"
 [ -s \"$t/new\" ] || exit 0
 export GIT_INDEX_FILE=\"$t/index\"
-git $C --literal-pathspecs -c core.sparseCheckout=false add -N --pathspec-from-file=\"$t/new\" --pathspec-file-nul || exit 1
+E=$(git $C hash-object -w -t blob --stdin </dev/null) || exit 1
+export E
+n=0
+while :; do
+xargs -0 sh -c 'for f; do
+if [ -L \"$f\" ] || { [ -f \"$f\" ] && [ -r \"$f\" ]; }; then printf \"%s\\0\" \"$f\"
+elif [ -f \"$f\" ]; then printf \"100644 %s\\t%s\\0\" \"$E\" \"$f\" >&3; fi
+done' sh <\"$t/new\" >\"$t/add\" 3>\"$t/skip\" || exit 1
+[ -s \"$t/add\" ] || break
+git $C --literal-pathspecs -c core.sparseCheckout=false add -N --pathspec-from-file=\"$t/add\" --pathspec-file-nul && break
+n=$((n+1)); [ $n -lt 3 ] || exit 1
+done
 git $C diff $O || exit 1
+[ -s \"$t/skip\" ] || exit 0
+export GIT_INDEX_FILE=\"$t/skipped\"
+git $C update-index -z --index-info <\"$t/skip\" || exit 1
+git $C diff $O --cached \"$(git $C hash-object -t tree /dev/null)\" -- || exit 1
 ";
 
 /// 在 agent 容器內執行的指令 (repo 在 `/workspace/<agent>/<rel>`)：固定的 [`GIT_SCRIPT`]，repo 與基準為位置參數
@@ -804,6 +820,59 @@ diff --git a/my file.txt b/my file.txt
         let (_h, s) = store();
         let (_, n, cut) = s.checklist_add("main", "big", "work/app", "HEAD", &got).unwrap();
         assert_eq!((n, cut), (MAX_ITEMS, true));
+    }
+
+    /// 未追蹤的檔案在列出後被刪除、讀不到：其他檔案的差異照樣列出，讀不到的列為整個檔案 (沒有行號)
+    #[test]
+    fn git_script_survives_vanished_and_unreadable_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let (repo, bin) = (t.path().join("repo"), t.path().join("bin"));
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let sh = |script: &str| {
+            let o = std::process::Command::new("sh")
+                .args(["-c", script])
+                .current_dir(&repo)
+                .output();
+            o.is_ok_and(|o| o.status.success())
+        };
+        if !sh("git init -q && echo 1 >a && git add a") {
+            return;
+        }
+        for f in ["gone", "new", "se\ncret \"x\""] {
+            std::fs::write(repo.join(f), "x\n").unwrap();
+        }
+        let secret = repo.join("se\ncret \"x\"");
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // `ls-files` 與 `add` 之間刪除：包裝的 git 在 `add` 之前刪檔
+        let git = bin.join("git");
+        let wrapper = "#!/bin/sh\nPATH=${PATH#*:}\ncase \"$*\" in *' add -N '*) rm -f gone ;; esac\nexec git \"$@\"\n";
+        std::fs::write(&git, wrapper).unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut argv = git_args("main", "x", "HEAD");
+        argv[4] = repo.display().to_string();
+        // root 讀得到所有檔案：去掉 capability 再執行 (同 agent 容器)
+        if std::fs::read(&secret).is_ok() {
+            let drop = ["setpriv", "--bounding-set=-all", "--inh-caps=-all"];
+            argv.splice(0..0, drop.map(String::from));
+        }
+        let out = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()))
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+        assert!(err.contains("gone"), "the race was exercised: {err}");
+        assert!(!repo.join("gone").exists());
+        let mut got: Vec<(String, i64)> = parse_diff(&String::from_utf8_lossy(&out.stdout))
+            .into_iter()
+            .map(|h| (h.file, h.start))
+            .collect();
+        got.sort();
+        let w = |f: &str, n| (f.to_string(), n);
+        assert_eq!(got, [w("a", 1), w("new", 1), w("se\ncret \"x\"", 0)]);
     }
 
     /// 全域 gitattributes 把 lock 檔設為 `-diff` (agent 容器的設定) 時，審查的 diff 仍列出 lock 檔的每一行變更

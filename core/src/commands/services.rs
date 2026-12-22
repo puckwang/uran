@@ -834,6 +834,15 @@ fn required(services: Vec<Service>, default_locked: bool) -> Vec<Service> {
         .collect()
 }
 
+/// [`up`]，成功後記下 stamp。重建中斷時容器可能已用新設定：先刪掉 stamp，之後改回原設定也會再重建
+fn up_stamped(ctx: &Context, services: &[Service], force: bool, want: &str) -> Result<()> {
+    if force {
+        let _ = std::fs::remove_file(ctx.path(SERVICES_STAMP));
+    }
+    up(ctx, services, force)?;
+    write_stamp(ctx, SERVICES_STAMP, want)
+}
+
 /// 服務與 agent 分開判斷：agent 內有 session 時，其他服務照樣套用新設定 (白名單、Portia、image)，
 /// 只有 agent 容器沿用 (重建會中斷 session)。
 /// 常駐的 Environment 啟動失敗時繼續其他的，回傳失敗的名稱 (default 失敗時中止)
@@ -844,8 +853,7 @@ fn ensure_services(ctx: &Context) -> Result<Vec<String>> {
     let want = services_hash(ctx)?;
     let running = all_running(ctx, &services)?;
     if let Some(force) = up_plan(running, read_stamp(ctx, SERVICES_STAMP) != want) {
-        up(ctx, &services, force)?;
-        write_stamp(ctx, SERVICES_STAMP, &want)?;
+        up_stamped(ctx, &services, force, &want)?;
     }
     // 誘餌檔鎖住的 default 不啟動 (其他服務與 Environment 照常，require_services 不要求它；
     // default 的 session 與 Auto 在 ensure_environment 拒絕)
@@ -1725,6 +1733,8 @@ pub fn recreate(ctx: &Context, service: Service) -> Result<bool> {
         return Ok(false);
     }
     let hash = service_hash(ctx, service)?;
+    // 重建中斷時服務可能已用新設定：先讓紀錄失效 (寫不進去時不重建)，之後改回原設定 (收回白名單) 也會再重建
+    stamp_service(ctx, service, "pending")?;
     process::run_timeout(
         ctx.compose_all()?
             .args(["up", "-d", "--no-build", "--no-deps", "--force-recreate"])
@@ -3030,6 +3040,43 @@ mod tests {
             assert!(recreate(&ctx, Service::Portia).unwrap());
             assert!(!current(), "{old:?}");
         }
+    }
+
+    /// 繞過：重建失敗或中斷 (portia 可能已用新的白名單) 後改回原設定：仍要重建，不能只看上次成功的紀錄就說已套用
+    #[test]
+    fn an_interrupted_apply_is_not_trusted_after_reverting() {
+        let up = "case \"$*\" in *' up '*) echo x >> $DIR/ups; [ ! -e $DIR/fail ] ;; esac";
+        let (t, ctx) = fake_docker("echo portia", up);
+        let ups = || std::fs::read_to_string(t.path().join("ups")).map_or(0, |s| s.lines().count());
+        let p = ctx.home.build_dir().join(assets::PORTIA);
+        let old = std::fs::read_to_string(&p).unwrap();
+        write_stamp(&ctx, SERVICES_STAMP, &services_hash(&ctx).unwrap()).unwrap();
+        assert!(apply(&ctx, Service::Portia).unwrap());
+        assert_eq!(ups(), 0, "nothing changed");
+        std::fs::write(t.path().join("fail"), "").unwrap();
+        std::fs::write(&p, format!("{old}# allow x\n")).unwrap();
+        assert!(apply(&ctx, Service::Portia).is_err());
+        std::fs::write(&p, &old).unwrap();
+        assert_ne!(
+            read_stamp(&ctx, SERVICES_STAMP),
+            services_hash(&ctx).unwrap(),
+            "`uran start` recreates too"
+        );
+        assert!(apply(&ctx, Service::Portia).is_err());
+        std::fs::remove_file(t.path().join("fail")).unwrap();
+        assert!(apply(&ctx, Service::Portia).unwrap());
+        assert_eq!(ups(), 3);
+        assert_eq!(read_stamp(&ctx, SERVICES_STAMP), services_hash(&ctx).unwrap());
+        assert!(apply(&ctx, Service::Portia).unwrap());
+        assert_eq!(ups(), 3, "up to date");
+        // `uran start` 套用新設定時中斷也一樣
+        std::fs::write(t.path().join("fail"), "").unwrap();
+        let services = [Service::Portia];
+        assert!(up_stamped(&ctx, &services, true, "new").is_err());
+        assert_eq!(read_stamp(&ctx, SERVICES_STAMP), "");
+        std::fs::remove_file(t.path().join("fail")).unwrap();
+        up_stamped(&ctx, &services, true, "new").unwrap();
+        assert_eq!(read_stamp(&ctx, SERVICES_STAMP), "new");
     }
 
     /// 同一個 Environment 的容器同時只有一個呼叫端在建立；不同的 Environment 互不等待

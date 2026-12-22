@@ -119,7 +119,7 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - diff 與 `base` 的分歧點 (`git merge-base <base> HEAD`) 比較，含工作目錄的修改；`base` 開分支後新增的 commit 不列；還沒有任何 commit 時以 `HEAD` 列出全部檔案
     - 沒有分歧點 (不相關的歷史、shallow clone 缺少 commit) 時直接與 `base` 比較
     - 含還沒 `git add` 的新檔案 (不含 `.gitignore` 的)
-    - 沒有 hunk 的檔案 (二進位、只改權限、空檔) 一個檔案一項，行號 0
+    - 沒有 hunk 的檔案 (二進位、只改權限、空檔)，以及讀不到的新檔案，一個檔案一項，行號 0
     - 每份 ≤ 2000 項，每個 agent 保留 50 份、30 天
     - 只接受從 agent 所屬 Environment 的容器呼叫，在那個容器內執行 `git diff`
     - 所屬 Environment：設定的，或 agent 執行中的 session 開始時的 (見下方 `request_package`)
