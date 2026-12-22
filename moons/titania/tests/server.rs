@@ -2120,7 +2120,7 @@ fn admin_answer() -> Answer {
             "environments.list" => json!([{"name": "default", "domains_mode": "inherit", "domains": [],
                 "packages_mode": "inherit", "npm": [], "nuget": [], "pypi": [], "package_requests": "approve",
                 "lifecycle": "idle", "idle_minutes": 30, "memory": "", "effective_domains": 2, "effective_packages": 0,
-                "agents": ["reviewer"], "forwards": [5173], "settings": "{}", "claude_edit": {"phase": "review",
+                "agents": ["reviewer"], "forwards": [5173], "ssh": [], "settings": "{}", "claude_edit": {"phase": "review",
                 "minutes": 30, "until_ms": null, "proposal": {"settings": "{}", "memory": "", "lost": [], "risky": []}},
                 "container": "running"}]),
             "mirrors.list" => json!([{"project_id": 7, "project": "g/p", "bytes": 10, "fetched_ms": 1, "repos": 1}]),

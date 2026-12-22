@@ -249,11 +249,24 @@ pub fn default_rule_mode(rule: &str, embedded: Mode) -> Mode {
     }
 }
 
+/// 設定了 SSH 金鑰 (`uran ssh add --yes`) 後 `ssh` 預設執行並通知：可去的地方由 egress 與簽章容器限制。
+/// `scp`、`sftp`、`rsync` 不變
+const SSH_RULES: [&str; 2] = ["Bash(ssh *)", "Bash(*/ssh *)"];
+
+/// [`default_rule_mode`]，加上隨設定改變的預設
+pub fn default_mode(cfg: &Config, rule: &str, embedded: Mode) -> Mode {
+    if SSH_RULES.contains(&rule) && !cfg.ssh.is_empty() {
+        Mode::Notify
+    } else {
+        default_rule_mode(rule, embedded)
+    }
+}
+
 /// 規則實際的模式：設定值，沒有 (或不認得) 時為預設。不認得的值 fail closed 為內嵌的位置
 pub fn rule_mode(cfg: &Config, rule: &str, embedded: Mode) -> Mode {
     match cfg.permissions.rules.get(rule) {
         Some(v) => Mode::parse(v).unwrap_or(embedded),
-        None => default_rule_mode(rule, embedded),
+        None => default_mode(cfg, rule, embedded),
     }
 }
 
@@ -449,6 +462,8 @@ mod tests {
                 "Bash(kill -- -1)",
                 "Edit(~/.claude/CLAUDE.md)",
                 "Edit(~/.claude/rules/**)",
+                "Bash(uran-connect *)",
+                "Bash(*/uran-connect *)",
                 "Edit(//workspace/**/.gitlab-ci.yml)",
                 "Edit(//workspace/**/.github/workflows/**)",
                 "Edit(//workspace/**/Jenkinsfile)",
@@ -687,5 +702,22 @@ mod tests {
         for (r, t, s) in no {
             assert!(!matches(r, t, s), "{r} {t} {s}");
         }
+    }
+
+    /// 有 SSH 金鑰後只有 `ssh` 的預設改為通知；使用者的設定優先，其他外送指令不變
+    #[test]
+    fn ssh_runs_with_a_notice_once_a_key_is_configured() {
+        let mut cfg = Config::default();
+        let mode = |cfg: &Config, r: &str| rule_mode(cfg, r, Mode::Deny);
+        assert_eq!(mode(&cfg, "Bash(ssh *)"), Mode::Deny);
+        cfg.ssh
+            .insert("prod".into(), crate::ssh::tests::key("default", "a@x.example"));
+        assert_eq!(mode(&cfg, "Bash(ssh *)"), Mode::Notify);
+        assert_eq!(mode(&cfg, "Bash(*/ssh *)"), Mode::Notify);
+        for r in ["Bash(scp *)", "Bash(sftp *)", "Bash(rsync *)", "Bash(*/scp *)"] {
+            assert_eq!(mode(&cfg, r), Mode::Deny, "{r}");
+        }
+        cfg.permissions.rules.insert("Bash(ssh *)".into(), "deny".into());
+        assert_eq!(mode(&cfg, "Bash(ssh *)"), Mode::Deny);
     }
 }

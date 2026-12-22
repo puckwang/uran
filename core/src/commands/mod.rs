@@ -34,6 +34,7 @@ pub(crate) mod schedules;
 mod self_tune;
 mod services;
 mod settings;
+mod ssh;
 mod task;
 pub mod task_run;
 mod threads;
@@ -262,6 +263,15 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
         ("URAN_GITHUB_OUT", "/nonexistent".to_string()),
         ("URAN_UID", uid.to_string()),
         ("URAN_GID", gid.to_string()),
+        // 有 SSH 金鑰時 agent image 才裝 openssh-client；ssh 要求執行的 uid 在 /etc/passwd
+        (
+            "URAN_SSH",
+            if cfg.ssh.is_empty() {
+                String::new()
+            } else {
+                uid.to_string()
+            },
+        ),
         ("URAN_GITHUB_TOKEN", secret("github")?),
         ("ANTHROPIC_API_KEY", secret("anthropic-api-key")?),
         ("CLAUDE_CODE_OAUTH_TOKEN", secret("claude-oauth-token")?),
@@ -497,6 +507,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Logs { follow, service } => services::logs(&ctx, follow, service),
         Command::Network { cmd } => policy::network(&mut ctx, cmd),
         Command::Package { cmd } => policy::package(&mut ctx, cmd),
+        Command::Ssh { cmd } => ssh::run(&mut ctx, cmd),
         Command::Permission { cmd } => policy::permission(&mut ctx, cmd),
         Command::Secret { cmd } => settings::secret(&ctx, cmd),
         Command::Config { cmd } => settings::config(&mut ctx, cmd),

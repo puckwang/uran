@@ -19,5 +19,5 @@ pub mod text;
 pub mod usage;
 pub mod wire;
 
-pub use domain::{Ecosystem, parse_domain, parse_package};
+pub use domain::{Ecosystem, parse_domain, parse_package, split_port};
 pub use text::{GitLabTitle, Invalid, Password, TaskBody, TaskTitle, Username, WebHost};

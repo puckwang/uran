@@ -277,7 +277,7 @@ pub struct NetworkRemove {
 /// `network.remove` 的結果
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct NetworkRemoved {
-    /// 仍允許這個網域的萬用項目 (例：移除 `api.example.com` 後的 `.example.com`)；沒有時省略
+    /// 仍允許這個網域的萬用項目 (例：移除 `api.example.com` 後的 `.example.com`) 或 SSH 金鑰 (`ssh.<名稱>`)；沒有時省略
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covered_by: Option<String>,
 }

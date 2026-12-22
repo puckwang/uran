@@ -38,8 +38,28 @@ services:
     profiles: [smoke]
     networks: [internal, audit]
     depends_on: [audit]
+    extra_hosts: ["loop.test:127.0.0.1"]   # 解析到本機的名稱：應被 dst 擋下
     volumes:
       - ./tests/allowlist.txt:/etc/squid/allowlist.txt:ro
+      - ./tests/ports.conf:/etc/squid/env/ports.conf:ro
+
+  # 沒有 host:port 規則 (egress-oberon、egress-github 的用法)：白名單網域仍只有 80、443
+  egress-noports:
+    <<: *egress
+    profiles: [smoke]
+    networks: [internal, audit-noports]
+    depends_on: [audit-noports]
+    volumes:
+      - ./tests/allowlist.txt:/etc/squid/allowlist.txt:ro
+
+  # 每個 egress 各一個接收端：busybox nc 一次只收一條連線
+  audit-noports:
+    image: docker.io/library/busybox:1.36
+    profiles: [smoke]
+    networks:
+      audit-noports:
+        aliases: [audit.invalid]
+    command: ["sh", "-c", "exec nc -lk -p 5140 > /dev/null"]
 
   # 未掛載 allowlist：使用 image 內建的空白名單，應全部拒絕
   egress-empty:
@@ -67,17 +87,18 @@ services:
   target:
     profiles: [smoke]
     image: docker.io/library/busybox:1.36
-    command: ["sh", "-c", "for p in 22 80 8080; do httpd -p $$p -h /tmp; done; exec httpd -f -p 443 -h /tmp"]
+    command: ["sh", "-c", "for p in 22 80 2222 8080; do httpd -p $$p -h /tmp; done; exec httpd -f -p 443 -h /tmp"]
     networks:
       internal:
-        aliases: [allowed.test, sub.allowed.test, xallowed.test, wild.test, x.wild.test, denied.test]
+        aliases: [allowed.test, sub.allowed.test, xallowed.test, wild.test, x.wild.test, denied.test, ssh.test, sub.ssh.test]
 
   smoke:
     profiles: [smoke]
     image: docker.io/library/busybox:1.36
-    depends_on: [egress-test, egress-empty, egress-noaudit, target]
+    depends_on: [egress-test, egress-noports, egress-empty, egress-noaudit, target]
     environment:
       PROXY_HOST: egress-test
+      NOPORTS_PROXY_HOST: egress-noports
       EMPTY_PROXY_HOST: egress-empty
       NOAUDIT_PROXY_HOST: egress-noaudit
       AUDIT_LOG: /var/log/audit/access.log
@@ -96,6 +117,8 @@ networks:
     internal: true
   # egress → audit 專用；smoke client 不在此網路
   audit:
+    internal: true
+  audit-noports:
     internal: true
   outbound:
 

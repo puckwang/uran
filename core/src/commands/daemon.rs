@@ -6013,7 +6013,8 @@ fn named_secrets(home: &crate::home::Home, cfg: &crate::config::Config) -> Named
     let names = secrets::SPECS
         .iter()
         .map(|s| (s.name.to_string(), false))
-        .chain(registry);
+        .chain(registry)
+        .chain(cfg.ssh.keys().map(|n| (super::ssh::secret(n), false)));
     for (name, basic) in names {
         match secrets::get(home, &name) {
             Ok(Some(v)) => {
@@ -6138,6 +6139,14 @@ pub fn run(ctx: &Context) -> Result<()> {
                     dlog!("trend: {}", sanitize::terminal_safe(&e.0));
                 }
                 std::thread::sleep(Duration::from_secs(60));
+            }
+        });
+        // 簽章容器的 SSH 金鑰：啟動時與每 30 秒補上 (容器重啟後記憶體是空的)
+        scope.spawn(move || {
+            let mut last = super::ssh::Reconciled::default();
+            loop {
+                super::ssh::reconcile(ctx, &mut last);
+                std::thread::sleep(Duration::from_secs(30));
             }
         });
         // 永久轉送 (Environment 的 forwards)：啟動時與每 30 秒對齊設定 (port 被占用時之後再試)

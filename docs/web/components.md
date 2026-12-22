@@ -108,9 +108,8 @@
     - 到期後第一次以 `learn.review` 讀學到的套件時恢復阻擋
     - 恢復前先寫一筆 `settings_changed`：`op: end`、`reason: expired`
 - **一鍵允許：網站**：只有因不在白名單而被封鎖的列
-    - port 80、443，CONNECT 為 443
-    - 其他 port 的封鎖加白名單也無效
-    - 去掉 port 後以網域規則檢查
+    - port 80、443，CONNECT 為 443：去掉 port 後以網域規則檢查
+    - 其他 port 的 CONNECT：以 [`host:port`](../cli/policy.md#hostport) 加入，不合規則的沒有按鈕
 - **一鍵允許：套件**：只有 `deny:not-allowlisted`，以套件規則檢查
 - **一鍵允許：不適用的列**：
     - 只有暫停中的項目涵蓋時標「已暫停」，連到設定恢復

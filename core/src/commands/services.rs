@@ -474,7 +474,7 @@ fn clear_stamp(ctx: &Context, rel: &str) -> Result<()> {
 }
 
 /// image 的輸入：內嵌原始碼 ([`assets::image_inputs_hash`]) 與 agent image 的 build arg (`agent.apt_packages`、
-/// `agent.npm_min_age_days`、`agent.lsp`)。
+/// `agent.npm_min_age_days`、`agent.lsp`、有沒有 SSH 金鑰)。
 /// 清單不合法時失敗 (不建置)。
 fn build_hash(ctx: &Context) -> Result<String> {
     let mut buf = assets::image_inputs_hash().into_bytes();
@@ -487,6 +487,8 @@ fn build_hash(ctx: &Context) -> Result<String> {
     // WebUI 啟用時才建置 titania：啟用後第一次 `uran start` 要重新建置
     buf.push(0);
     buf.push(u8::from(ctx.cfg.web.enabled));
+    // 有第一把 SSH 金鑰時才安裝 openssh-client
+    buf.push(u8::from(!ctx.cfg.ssh.is_empty()));
     Ok(assets::sha256_hex(&buf))
 }
 
@@ -911,6 +913,7 @@ pub fn ensure_agent_container(ctx: &Context, env: &str) -> Result<()> {
         .flatten();
     let broken_any = broken.is_some();
     if agent_running && !changed && !broken_any {
+        ensure_signer(ctx, env, false);
         return Ok(());
     }
     if agent_running {
@@ -929,6 +932,7 @@ pub fn ensure_agent_container(ctx: &Context, env: &str) -> Result<()> {
         eprintln!(
             "[uran] the agent container of {env} needs to be recreated (image, token or settings changed); {sessions} session(s) are open, so it is kept. Exit them and run `uran start` to apply"
         );
+        ensure_signer(ctx, env, false);
         return Ok(());
     }
     if let Some(e) = broken {
@@ -953,10 +957,55 @@ pub fn ensure_agent_container(ctx: &Context, env: &str) -> Result<()> {
             e.0
         )));
     }
+    // 簽章容器隨 agent 容器啟動 (depends_on)
+    ensure_signer(ctx, env, true);
     // 這個容器掛載的 plugin (session 只帶這些 --plugin-dir：之後加入的要等容器重建才會掛進去)
     let plugins = crate::claude::installed_plugins(&ctx.home);
     write_stamp(ctx, &plugins_stamp(env), &plugins.join("\n"))?;
     write_stamp(ctx, &stamp, &want)
+}
+
+/// 有 SSH 金鑰的 Environment：簽章容器沒在執行，或金鑰與上次載入時不同 (移除最後一把後再加入) 時重建並載入金鑰。
+/// 沒在執行而 image 還沒以目前的設定建置時 (加入第一把後還沒 `uran start`，image 沒有 ssh-agent) 不啟動：起不來。
+/// `started`：agent 容器剛建立，簽章容器可能也剛啟動 (記憶體沒有金鑰)，一律載入。
+/// 不動 agent 容器 (socket 在共用的 volume)。失敗時 agent 照常可用，載入由 daemon 再試，啟動由下一次 `uran start`
+fn ensure_signer(ctx: &Context, env: &str, started: bool) {
+    if !crate::ssh::enabled(&ctx.cfg, env) {
+        return;
+    }
+    let service = crate::ssh::service(env);
+    let (stamp, want) = (signer_stamp(env), super::ssh::stamp(ctx, env));
+    let apply = || -> Result<()> {
+        let running = running_services(ctx)?.contains(&service);
+        if !running && read_stamp(ctx, BUILD_STAMP) != build_hash(ctx)? {
+            return Ok(());
+        }
+        if read_stamp(ctx, &stamp) != want || !running {
+            clear_stamp(ctx, &stamp)?;
+            process::run_timeout(ctx.compose_all()?.args(up_args(true)).arg(&service), UP_TIMEOUT)?;
+            write_stamp(ctx, &stamp, &want)?;
+        } else if !started {
+            return Ok(());
+        }
+        super::ssh::load(ctx, env)
+    };
+    if let Err(e) = apply() {
+        eprintln!("[uran] ssh: {}", e.0);
+    }
+}
+
+fn signer_stamp(env: &str) -> String {
+    format!("state/ssh-{env}.stamp")
+}
+
+/// `uran ssh add|remove` 已對執行中的簽章容器載入或收回金鑰：更新紀錄，下一個回合不必重建 (會清掉其他 session 正在用的)。
+/// `before`：變更前的 [`super::ssh::stamp`]。與紀錄不同時 (例如先前收不回來) 不更新：容器內可能是舊的限定，仍要重建
+pub fn signer_changed(ctx: &Context, env: &str, before: &str) -> Result<()> {
+    let stamp = signer_stamp(env);
+    if read_stamp(ctx, &stamp) == before {
+        write_stamp(ctx, &stamp, &super::ssh::stamp(ctx, env))?;
+    }
+    Ok(())
 }
 
 fn plugins_stamp(env: &str) -> String {
@@ -990,7 +1039,13 @@ fn env_stamp(ctx: &Context, env: &str) -> Result<(String, String)> {
         format!("state/agent-{env}.stamp")
     };
     let editing = crate::env_claude::editing(&ctx.home, env);
-    let want = assets::sha256_hex(format!("{}\0{env}\0{editing}", agent_hash(ctx)?).as_bytes());
+    // 有沒有 SSH 金鑰改變 socket 的掛載
+    let ssh = if crate::ssh::enabled(&ctx.cfg, env) {
+        "\0ssh"
+    } else {
+        ""
+    };
+    let want = assets::sha256_hex(format!("{}\0{env}\0{editing}{ssh}", agent_hash(ctx)?).as_bytes());
     Ok((stamp, want))
 }
 
@@ -1246,6 +1301,9 @@ pub fn remove_environment_container(ctx: &Context, env: &str) -> Result<()> {
     if exists {
         process::run_timeout(engine.cli().args(["rm", "-f", &container]), STOP_TIMEOUT)?;
     }
+    if crate::ssh::enabled(&ctx.cfg, env) {
+        super::ssh::remove_container(ctx, env)?;
+    }
     Ok(())
 }
 
@@ -1276,6 +1334,10 @@ fn remove_stale_environments(ctx: &Context) -> Result<()> {
             continue;
         }
         let _ = process::run(ctx.engine()?.cli().args(["rm", "-f", &crate::agents::container(env)]));
+    }
+    // 移除不了時服務照常啟動，daemon 之後再試
+    if let Err(e) = super::ssh::remove_unused(ctx) {
+        eprintln!("[uran] ssh: {}", e.0);
     }
     Ok(())
 }
@@ -1495,7 +1557,7 @@ fn up_args(force: bool) -> &'static [&'static str] {
 }
 
 /// egress 讀取的設定檔 (主機上 `build/` 的路徑, 容器內的路徑)：`access.conf` 與 `config/egress/` 的每個白名單
-/// (Environment 的與全域的 `_global.txt`)。`access.conf` 是單檔 bind mount：以 rename 換掉後容器仍看到舊檔，
+/// (Environment 的、全域的 `_global.txt` 與 `host:port` 的 `ports.conf`)。`access.conf` 是單檔 bind mount：以 rename 換掉後容器仍看到舊檔，
 /// 比對不符時只能重建；`config/egress/` 是目錄掛載，rename 換掉的新檔容器看得到 (可以熱載)
 fn egress_files(ctx: &Context) -> Result<Vec<(std::path::PathBuf, String)>> {
     let build = ctx.home.build_dir();
@@ -1504,7 +1566,7 @@ fn egress_files(ctx: &Context) -> Result<Vec<(std::path::PathBuf, String)>> {
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .map_err(|e| Error::io(dir.display(), e))?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| n.ends_with(".txt"))
+        .filter(|n| n.ends_with(".txt") || n.ends_with(".conf"))
         .collect();
     names.sort();
     for n in names {
@@ -2665,6 +2727,31 @@ mod tests {
         assert!(lsp_status("python csharp").contains("runs MSBuild"));
     }
 
+    /// 第一把 SSH 金鑰讓 image 重建 (安裝 openssh-client)，之後的不會；有金鑰的 Environment 才重建容器
+    #[test]
+    fn build_stamp_changes_with_the_first_ssh_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hash = |keys: &[&str]| {
+            let home = home::Home::open_at(&tmp.path().join("u")).unwrap();
+            let mut cfg = Config::default();
+            for k in keys {
+                cfg.ssh
+                    .insert(k.to_string(), crate::ssh::tests::key("default", "a@x.example"));
+            }
+            let env = super::super::compose_env(&home, &cfg).unwrap();
+            let ctx = Context::for_test(home, cfg);
+            (
+                env.into_iter().find(|(k, _)| k == "URAN_SSH").unwrap().1,
+                build_hash(&ctx).unwrap(),
+            )
+        };
+        let (none, one, two) = (hash(&[]), hash(&["a"]), hash(&["a", "b"]));
+        assert_eq!(none.0, "");
+        assert!(one.0.parse::<u32>().is_ok(), "the uid");
+        assert_ne!(none.1, one.1);
+        assert_eq!(one, two);
+    }
+
     /// agent.npm_min_age_days 改變時 build.stamp 改變 (以新的冷卻期重建 image)，其他服務不重建
     #[test]
     fn build_stamp_changes_with_npm_cooldown() {
@@ -3308,6 +3395,62 @@ mod tests {
         drop(held);
         let _ = recreate_environment(&ctx, crate::agents::DEFAULT_ENV);
         assert!(std::fs::read_to_string(t.path().join("log")).unwrap().contains(" up "));
+    }
+
+    /// 換 SSH 金鑰 (移除最後一把再加入) 後，agent 容器不必重建，簽章容器也要重新啟動；沒有改變時不動。
+    /// `uran ssh add|remove` 已載入的不重建；image 還沒重建時不啟動
+    #[test]
+    fn the_signing_container_follows_the_ssh_keys() {
+        let key = |env: &str| crate::ssh::tests::key(env, "deploy@x.example");
+        for (running, starts) in [("true", true), ("echo ssh-default", false)] {
+            let (t, mut ctx) = fake_docker(running, "echo \"$*\" >> $DIR/log");
+            let ups = || {
+                let log = std::fs::read_to_string(t.path().join("log")).unwrap_or_default();
+                log.lines()
+                    .filter(|l| l.contains(" up ") && l.ends_with(" ssh-default"))
+                    .count()
+            };
+            let env = crate::agents::DEFAULT_ENV;
+            ensure_signer(&ctx, env, false);
+            assert_eq!(ups(), 0, "no key");
+            ctx.cfg.ssh.insert("prod".into(), key(env));
+            crate::secrets::set(&ctx.home, "ssh-prod", &crate::ssh::tests::private_key(1)).unwrap();
+            // 還沒 `uran start`：image 沒有 ssh-agent，每個回合都不去啟動
+            if starts {
+                ensure_signer(&ctx, env, false);
+                assert_eq!(ups(), 0, "the image is not built with this setting yet");
+            }
+            write_stamp(&ctx, BUILD_STAMP, &build_hash(&ctx).unwrap()).unwrap();
+            ensure_signer(&ctx, env, false);
+            assert_eq!(ups(), 1, "first key");
+            // 同一把：在執行就不動，不在執行 (最後一把移除時刪掉了) 就啟動
+            ensure_signer(&ctx, env, false);
+            let base = if starts { 2 } else { 1 };
+            assert_eq!(ups(), base, "same key, {running}");
+            // 換了一把
+            let old = crate::commands::ssh::stamp(&ctx, env);
+            crate::secrets::set(&ctx.home, "ssh-prod", &crate::ssh::tests::private_key(2)).unwrap();
+            assert_ne!(crate::commands::ssh::stamp(&ctx, env), old);
+            ensure_signer(&ctx, env, false);
+            assert_eq!(ups(), base + 1, "another key");
+            // 其他 Environment 的金鑰不算
+            ctx.cfg.ssh.insert("web".into(), key("web"));
+            assert_eq!(
+                read_stamp(&ctx, "state/ssh-default.stamp"),
+                crate::commands::ssh::stamp(&ctx, env)
+            );
+            // `uran ssh add` 已載入第二把：不重建。變更前就和紀錄不同 (先前收不回來) 的照樣重建
+            if !starts {
+                for (name, known) in [("second", true), ("third", false)] {
+                    let before = crate::commands::ssh::stamp(&ctx, env);
+                    ctx.cfg.ssh.insert(name.into(), key(env));
+                    let before = if known { before } else { "x".into() };
+                    signer_changed(&ctx, env, &before).unwrap();
+                    ensure_signer(&ctx, env, false);
+                    assert_eq!(ups(), base + 1 + usize::from(!known), "{name}");
+                }
+            }
+        }
     }
 
     /// GitLab 停用 (或沒有 token) 時移除還在執行的 oberon 與 egress-oberon

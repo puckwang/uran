@@ -59,6 +59,10 @@ pub fn secret(ctx: &Context, cmd: SecretCmd) -> Result<()> {
             if let Some(upstream) = secrets::registry_upstream(&name) {
                 return super::policy::unset_registry_secret(ctx, &name, upstream);
             }
+            // 只刪檔案的話，簽章容器裡的 key 與放行都還在
+            if let Some(key) = secrets::ssh_key(&name) {
+                return Err(Error::new(format!("use `uran ssh remove {key}`")));
+            }
             let before = crate::terms::Terms::load(&ctx.home);
             let had = secrets::is_set(&ctx.home, &name)?;
             secrets::unset(&ctx.home, &name)?;

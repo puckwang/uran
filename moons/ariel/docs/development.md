@@ -38,6 +38,7 @@
 | 名稱變形 | 大小寫、子網域、前綴與後綴、結尾 `.`、百分比編碼、userinfo、IP |
 | header 混淆 | Host header 偽造為白名單網域 |
 | port | CONNECT 非 443、GET 非 80／443 |
+| `host:port` | 只有列出的來源、主機、port 的 CONNECT 放行；GET、其他 port、解析到 loopback、沒有 `ports.conf` 時拒絕 |
 | 隔離 | internal network 沒有 default route |
 | fail closed | 未掛載 allowlist 時全部拒絕 |
 | | 沒有稽核端時 egress 不啟動 |

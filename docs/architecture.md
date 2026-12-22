@@ -37,7 +37,7 @@ flowchart LR
     OBG["oberon-github<br/>一次性"]
   end
   subgraph GATE["把關"]
-    EG["egress<br/>Environment 的網域白名單"]
+    EG["egress<br/>Environment 的網域與 host:port 白名單"]
     PO["portia<br/>Environment 的套件白名單"]
     EGO["egress-oberon<br/>只有 GitLab host"]
     EGG["egress-github<br/>只有 github.com"]
@@ -129,6 +129,8 @@ flowchart LR
 | oberon-github | [`moons/oberon`](../moons/oberon)：`oberon github-fetch` | `uran claude add github:…` 時的一次性容器，不持有 token |
 | agent image、compose、設定 | [`runtime/`](../runtime) | 內嵌在 binary，寫到 `~/.uran/build` |
 | egress | [`moons/ariel`](../moons/ariel) | 網域白名單 (Squid)，access log 送稽核 |
+| `uran-ssh-<Environment>` | agent image 的 `ssh-agent` | 持有 SSH 私鑰，只替指定的帳號與主機簽章，見 [`uran ssh`](cli/ssh.md#運作) |
+| | | 只有設定了 SSH 金鑰的 Environment 才有 |
 | portia | [`moons/portia`](../moons/portia) | npm、NuGet、PyPI 套件白名單與稽核 |
 | telemetry、audit、audit-report | [`moons/prospero`](../moons/prospero) | 稽核接收、保存 90 天、報表 |
 
@@ -353,7 +355,7 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
     - 成員：oberon-github、egress-github，只在 `uran claude add github:…` 時
     - 對外：無，internal
 - **無：`network_mode: none`**
-    - 成員：titania
+    - 成員：titania、`uran-ssh-<Environment>`
     - 對外：無
         - 瀏覽器的連線由 core 經 `exec` 轉送
 
@@ -368,6 +370,7 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
     3. Squid 的 log 出現新的 `Reconfiguring Squid Cache` 與 `Accepting HTTP Socket connections`，再確認一次檔案
     - 任一步失敗或逾時就改為重建 egress；重建也失敗時回報錯誤，不回報成功
     - `access.conf` 在 Environment 增減時改變，因此 Environment 增減一律重建
+    - `host:port` 的規則在 `config/egress/ports.conf`；移除、暫停 `host:port` 或 SSH 金鑰時 `access.conf` 的 `ports-revision` 加一，因此重建，切斷既有的連線
     - 重新載入前已建立的 CONNECT tunnel 到關閉前不受新白名單影響
 - **portia**：沒有重新載入，重建
     - WebUI 一次移除多個套件是一個操作，只重建一次

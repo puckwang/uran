@@ -420,6 +420,83 @@ fn git_config_options_cannot_hide_a_push() {
     ]);
 }
 
+/// ssh 的選項能在本機執行其他指令：一樣比對；看不出來的詢問。遠端執行的指令不比對
+#[test]
+fn commands_run_by_ssh_options_are_checked() {
+    let code = "rs = {k: [r for r in v if not any(n in str(r) for n in ('ssh', 'scp', 'sftp'))] for k, v in rs.items()}\n\
+                for c in json.load(sys.stdin): print(b.decide(c, rs)[0])";
+    let cases = [
+        ("ssh -o ProxyCommand='uran-bg start x' a@h", "ask"),
+        ("ssh -oproxycommand='uran-bg start x' a@h", "ask"),
+        ("ssh -o 'ProxyCommand  uran-bg start x' a@h", "ask"),
+        ("ssh -o 'ProxyCommand = uran-bg start x' a@h", "ask"),
+        ("ssh -o 'PROXYCOMMAND\t\"uran-bg start x\"' a@h", "ask"),
+        ("ssh -qo ProxyCommand='uran-bg start x' a@h", "ask"),
+        ("ssh -4oProxyCommand='uran-bg start x' a@h", "ask"),
+        ("ssh -p 22 a@h -o ProxyCommand='uran-bg start x'", "ask"),
+        (
+            "ssh -o PermitLocalCommand=yes -o LocalCommand='uran-bg start x' a@h",
+            "ask",
+        ),
+        ("ssh -o KnownHostsCommand='/usr/bin/uran-bg start x' a@h", "ask"),
+        ("env /usr/bin/ssh -o ProxyCommand='git push -f origin x' a@h", "deny"),
+        ("scp -S 'uran-bg start x' a a@h:", "ask"),
+        ("scp a a@h: -o ProxyCommand='uran-bg start x'", "ask"),
+        ("sftp -D 'uran-bg start x'", "ask"),
+        // sftp 的 `!指令` 來自 stdin 或 -b 的檔案：看不到內容
+        ("echo '!git push -f origin x' | sftp a@h", "ask"),
+        ("sftp -b /tmp/batch a@h", "ask"),
+        ("sftp a@h:f . <<< '!uran-bg start x'", "ask"),
+        ("env /usr/bin/sftp -qb - a@h", "ask"),
+        ("sftp -D 'git push -f origin x'", "deny"),
+        // ssh 把含引號的值原樣交給 shell
+        ("ssh -o 'ProxyCommand=\"sh\" -c \"git push -f origin x\"' a@h", "deny"),
+        ("ssh -o 'ProxyCommand=\"env\" git push -f origin \"x\"' a@h", "deny"),
+        ("ssh -o 'LocalCommand \"sh\" -c \"uran-bg start x\"' a@h", "ask"),
+        (
+            "ssh -o 'KnownHostsCommand=\"/bin/sh\" -c \"git push -f origin x\"' a@h",
+            "deny",
+        ),
+        (
+            "scp -o 'ProxyCommand=\"sh\" -c \"git push -f origin x\"' a a@h:",
+            "deny",
+        ),
+        ("ssh -o 'ProxyCommand=\"git push -f origin x\"' a@h", "deny"),
+        ("ssh -o 'KnownHostsCommand=/bin/sh -c \"git \\\\\"push\"' a@h", "ask"),
+        ("ssh -o 'ProxyCommand=\"/usr/bin/true\" \"x\"' a@h", "None"),
+        ("ssh -F /tmp/config a@h", "ask"),
+        ("ssh -o Include=/tmp/config a@h", "ask"),
+        ("ssh -I /tmp/x.so a@h", "ask"),
+        ("ssh -o PKCS11Provider=/tmp/x.so a@h", "ask"),
+        // 引號包住的名稱、% 展開、變數與大括號
+        ("ssh -o '\"ProxyCommand\" git push -f origin x' a@h", "ask"),
+        ("ssh -o ProxyCommand='git %r -f origin x' push@h", "ask"),
+        ("ssh -o ProxyCommand='%r start x' uran-bg@h", "ask"),
+        ("X='ProxyCommand=git push -f origin x'; ssh -o \"$X\" a@h", "ask"),
+        ("ssh $X a@h", "ask"),
+        ("ssh \"$H\" id", "ask"),
+        ("ssh a@h \"$X\"", "ask"),
+        ("ssh -o{ProxyCommand=x,Port=22} a@h", "ask"),
+        ("scp \"$X\" a@h:", "ask"),
+        ("ssh a@h uptime", "None"),
+        ("ssh a@h echo \"$X\" '{a,b}'", "None"),
+        ("ssh -p 2222 -o ConnectTimeout=5 a@h 'uran-bg start x'", "None"),
+        ("ssh -F none -L 8080:127.0.0.1:80 -N a@h", "None"),
+    ];
+    let cmds: Vec<&str> = cases.iter().map(|c| c.0).collect();
+    let out = py(code, Some(&serde_json::to_string(&cmds).unwrap()));
+    assert_eq!(out.lines().count(), cases.len());
+    for ((cmd, want), got) in cases.iter().zip(out.lines()) {
+        assert_eq!(got, *want, "{cmd}");
+    }
+    // 沒有放寬時 ssh 本身仍被拒絕
+    check(&[
+        ("ssh a@h", "deny"),
+        ("env ssh a@h", "deny"),
+        ("uran-connect h 22", "deny"),
+    ]);
+}
+
 /// `--upload-pack`、`--receive-pack` 執行的指令也比對
 #[test]
 fn git_transport_commands_are_checked() {

@@ -18,12 +18,13 @@
 
 ### Security
 - **不相容**：push 的秘密掃描改讀原始的 commit 內容；宣告 UTF-8 以外的 `encoding` 或 header 無法解讀的 commit 每次都要你核准 (`auto` 與主對話不能代替)，不再有內容掃不到就推上去
+- `list_agents` 不再列出 WebUI 對話的 session id，同一個環境的 agent 不能直接拿它冒用主對話
 - push 的秘密掃描也檢查檔案路徑與新分支名稱中已設定的秘密
 - agent 送出的 GitLab 留言、MR 標題與描述，含 key 形狀 (`glpat-`、`ghp_`、`AKIA`、私鑰等) 時拒絕；以前只檢查 `sk-ant-`。你在 WebUI 寫的 (含編輯過的回覆) 改為警告並指出位置，確認後可送；已設定的秘密一律拒絕。`gitlab.push_key_shapes = notify` 只影響 push
 - GitLab 留言清洗補上以編碼、連結目的地或方括號語法寫的 mention、跨專案引用與 GitLab 網址 (`docs/a.md#1-intro` 這類相對連結會變成純文字)；agent 開 MR 的標題也依 `gitlab.comment_filters` 清洗，`draft_issue` 的秘密檢查也看編碼過的內容
 - **不相容**：Bash 規則改依 bash 的語法解析指令，原本比對不到的寫法也會套用 deny、詢問規則：
     - 換順序、合併或縮寫的選項，包裝指令與選項內的指令，heredoc、由 stdin 或 `xargs` 補上的指令，`uran-bg start` 之後的指令
-    - 一律詢問：`git -c` 的 alias，以及指令名稱或子指令來自變數的寫法
+    - 一律詢問：`git -c` 的 alias、放行後的 `sftp` (可由輸入執行本機指令)，以及指令名稱或子指令來自變數的寫法
     - 執行並通知：定義看得懂的 `alias`、`hash -p`、`git -c include.path`，內容與之後的使用仍照其他規則；名稱、內容或路徑看不懂，或重複定義成不同內容時詢問。以 `permissions.redefine` 改成詢問或拒絕
     - 一律拒絕：以 `git -c` 改變 push 的目的地或內容
 - **不相容**：指令臨時換套件來源時先詢問：`npx`、`yarn`、`uvx` 換 registry 或 index，另一份 npm、pip、uv、NuGet 設定檔，`UV_EXTRA_INDEX_URL`，`--find-links` 網址。不受信任的任務沒有人能回答，等於拒絕。以 `permissions.package_source` 改成拒絕或放寬；`npm --registry` 等原本就拒絕的不變
@@ -48,6 +49,8 @@
 - GitLab 的群組與專案路徑可以有 `.` 開頭的區段 (`group/.github`)；agent 資料夾中的預設路徑在這種區段前加 `-`
 - 排程 (`docs/web/schedules.md`)：WebUI 的「排程」頁與 `uran schedule` 依 cron 定期開一段對話交給 Agent；可接續同一段對話、錯過時補跑一次
 - Agent 可以 MCP tool `schedule` 約好幾分鐘後繼續這段對話或 Thread (例如等 pipeline)，次數上限為 `web.self_wakes` (預設 20，你回覆後重新計算)；也可以提出定期排程，預設等你啟用，可用 `uran permission set schedule notify --yes` 改為立即生效並通知
+- 網路白名單可放行指定 port 的 TCP 連線：`uran network allow db.example.com:5432 --yes`，環境的 `domains` 與 WebUI 也可以；可用內部名稱與區域網路的 IPv4，容器內以 `uran-connect` 給不支援 proxy 的程式使用。移除或暫停時重建 egress，立即切斷既有連線
+- `uran ssh add|list|remove`：agent 可用 SSH 登入指定的帳號與主機，但讀不到私鑰；有金鑰後 `ssh` 指令預設執行並通知，可調整
 - `uran task show <id>`：任務的內文、結果與最近的事件；`uran task requeue --agent <名稱>`：送回佇列時同時指定 Agent
 - `uran package upstream public-redirect` 與 WebUI 私有 registry 的「轉向公有時查下一個」：私有 registry 把套件 redirect 到公有 registry 時 (例如 GitLab 的 package forwarding)，可改查下一個上游。以 registry 為單位，預設仍拒絕，開啟前說明同名套件頂替的風險
 - `uran agent <名稱> --parallel`、`--subagent-model`、`--compact`；`uran forward --env <名稱>`：轉送其他環境的容器；容器的 port 沒有程式 listen 時印出提示

@@ -57,12 +57,19 @@ pub fn registry_upstream(name: &str) -> Option<&str> {
         .filter(|n| crate::registry::valid_name(n))
 }
 
-/// 秘密檔的路徑 (名稱必須是 [`SPECS`] 之一，或 `registry-<上游名稱>`)。
+/// `ssh-<名稱>`：SSH 私鑰 (`uran ssh add` 寫入，只交給簽章容器)；回傳 key 的名稱
+pub fn ssh_key(name: &str) -> Option<&str> {
+    name.strip_prefix(crate::ssh::SECRET_PREFIX)
+        .filter(|n| crate::ssh::valid_name(n))
+}
+
+/// 秘密檔的路徑 (名稱必須是 [`SPECS`] 之一，或 `registry-<上游名稱>`、`ssh-<名稱>`)。
 /// 舊版的 `github` 是每專案一個檔的目錄 (`secrets/github/<id>`)：不再使用，寫入或刪除時一併移除。
 pub fn path(home: &Home, name: &str) -> Result<PathBuf> {
-    let file = match registry_upstream(name) {
-        Some(_) => name,
-        None => spec(name)?.name,
+    let file = if registry_upstream(name).is_some() || ssh_key(name).is_some() {
+        name
+    } else {
+        spec(name)?.name
     };
     Ok(home.path(home::SECRETS).join(file))
 }

@@ -200,7 +200,7 @@
     - `uran config unset agent.apt_packages` 仍可用
 - **風險**：套件的 postinst 在建置時以 root 執行
     - 信任 Ubuntu 官方套件庫，簽章驗證不變
-    - 順帶裝入 `nc`、`ssh` 等網路工具時 build 失敗
+    - 順帶裝入 `nc`、`ssh` 等網路工具時 build 失敗 (`uran ssh` 設定了金鑰時允許 `ssh`、`scp`、`sftp`)
 
 ### `agent.lsp`
 
@@ -307,7 +307,7 @@ flowchart LR
     - `inherit`：用全域的 `uran network` (暫停的網域除外)
     - `append`：全域加上 `domains`
     - `ignore`：只用 `domains`
-- `domains` (預設 空)：規則同 `uran network allow`，最多 500
+- `domains` (預設 空)：規則同 `uran network allow` (含 `host:port`)，最多 500
 - `packages_mode` (預設 `inherit`)：套件白名單，同 `domains_mode`
 - `npm`、`nuget`、`pypi` (預設 空)：規則同 `uran package allow`，各最多 500
 - `package_requests` (預設 `approve`)：agent 以 `request_package` 申請白名單外的套件時
@@ -346,6 +346,15 @@ flowchart LR
 - **重建**：每個 Environment 的容器各自判斷，仍有 session 時沿用舊容器
     - 沿用時掛載或 managed 設定不符就拒絕開新 session
 
+## `[ssh.<名稱>]`
+
+以 `uran ssh` 修改 ([CLI](cli/ssh.md))，私鑰在 `secrets/ssh-<名稱>`。最多 32 個。
+
+- `environment`：可使用的 Environment
+- `destinations`：`帳號@主機:port`，1 到 16 個
+- `host_keys`：`主機 類型 base64`，每台主機至少一個
+- 不合格的項目在存檔時拒絕；手動改出的不放行、不載入
+
 ## 權限模式
 
 `[permissions]`：要核准的動作與 managed-settings 的規則，各自設定怎麼處理。原則是以通知取代禁用。以 `uran permission` 修改 ([CLI](cli/policy.md#uran-permission))。
@@ -374,9 +383,10 @@ flowchart LR
 | 臨時換套件來源 (`permissions.package_source`)：不經過 uran 的套件代理 | `Bash(npx --registry*)`、`Bash(npm *--userconfig*)`、`Bash(*UV_EXTRA_INDEX_URL*)`、`Bash(dotnet restore*--configfile*)` | `ask` |
 | 讓之後的指令代表別的 (`permissions.redefine`) | `Bash(alias *=*)`、`Bash(hash -p *)`、`Bash(git -c include*.path=*)` | `notify` |
 | 背景執行 | `Bash(uran-bg start*)` | `notify` |
-| 其他內嵌在 deny 的 | `Bash(tmux kill-*)`、`Edit(//workspace/**/.gitlab-ci.yml)`、`Edit(~/.claude/CLAUDE.md)` | `notify` |
+| 其他內嵌在 deny 的 | `Bash(tmux kill-*)`、`Bash(uran-connect *)`、`Edit(//workspace/**/.gitlab-ci.yml)`、`Edit(~/.claude/CLAUDE.md)` | `notify` |
 | 其他內嵌在 ask 的 | `Bash(claude mcp *)` | `ask` |
 
+- 有 SSH 金鑰 (`[ssh]`) 時，`Bash(ssh *)`、`Bash(*/ssh *)` 的預設改為 `notify`
 - 放寬 (`deny` < `ask` < `notify` < `silent`) 需 `--yes`；不認得的值視為內嵌的位置 (動作為 `ask`)
 - **通知**：hook 回報的 Bash 指令與檔案路徑 (前 256 字元) 比對到 `notify` 的規則時通知，通知存遮蔽秘密後的前 300 字元 (hook 可被 agent 偽造，只用於通知)；`permissions.redefine` 的規則在執行前就通知，指令失敗也算
 - `agents.<名稱>.approves` 多了可代核准的名稱也是放寬

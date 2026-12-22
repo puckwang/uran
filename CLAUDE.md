@@ -19,9 +19,10 @@
 - `core/`：uran crate (CLI 與 core daemon，只在主機執行)
     - `src/`
         - `main.rs`：進入點；`lib.rs`：模組 (供整合測試呼叫)；`cli.rs`：clap 定義
-        - `commands/`：子指令 (`services` (start、down、status、logs，自動建置)、`agent` (agent 容器的 session、workspace、agent home 與掛載點)、`auto` (`uran auto`：daemon 自動啟動 headless agent)、`claude_edit` (編輯容器 `uran agent --edit-claude`)、`claude_cmd` (`uran claude add|list|remove`)、`github` (`uran claude add github:` 以 oberon-github 取得)、`policy` (network、package、package upstream)、`learn` (套件學習模式)、`settings` (secret、config、db)、`task` (Task List、approval)、`schedules` (排程的執行、MCP tool、WebUI 與 CLI)、`daemon` (core daemon：與 miranda 的控制通道、GitLab tools、核准關卡)、`oberon` (與 oberon 的控制通道、GitLab 任務的驗證)、`build`、`audit`、`web` (`uran web`；daemon 的 WebUI 轉送、titania 控制通道與 op 分派))
+        - `commands/`：子指令 (`services` (start、down、status、logs，自動建置)、`agent` (agent 容器的 session、workspace、agent home 與掛載點)、`auto` (`uran auto`：daemon 自動啟動 headless agent)、`claude_edit` (編輯容器 `uran agent --edit-claude`)、`claude_cmd` (`uran claude add|list|remove`)、`github` (`uran claude add github:` 以 oberon-github 取得)、`policy` (network、package、package upstream)、`learn` (套件學習模式)、`settings` (secret、config、db)、`ssh` (`uran ssh`：SSH 金鑰與簽章容器)、`task` (Task List、approval)、`schedules` (排程的執行、MCP tool、WebUI 與 CLI)、`daemon` (core daemon：與 miranda 的控制通道、GitLab tools、核准關卡)、`oberon` (與 oberon 的控制通道、GitLab 任務的驗證)、`build`、`audit`、`web` (`uran web`；daemon 的 WebUI 轉送、titania 控制通道與 op 分派))
         - `home.rs`：資料目錄 `~/.uran` 與安全寫入；`config.rs`：`settings.toml`；`secrets.rs`：秘密；`assets.rs`：內嵌資源；`registry.rs`：私有套件 registry (上游清單、網址與名稱的檢查)
         - `claude.rs`：使用者層級的 Claude 設定 (`~/.uran/claude/`：檢查、取代、編輯容器的 managed 設定)
+        - `ssh.rs`：SSH 金鑰的設定與檢查 (目的地、host key、私鑰格式)
         - `tasks.rs`：Task List 與核准 (SQLite)；`schedules.rs`：排程的資料表與規則；`engine.rs`：容器引擎偵測與 compose 指令；`lock.rs`：全域鎖；`audit.rs`：主機端稽核；`time.rs`
         - `sanitize.rs`：代 agent 發出 GitLab 留言前的清洗 (秘密比對、quick actions、圖片與 HTML、mention 白名單)
         - `notices.rs`：bot 在 GitLab 上的固定通知 (只含數字；之後要改語言只改這裡)
@@ -34,7 +35,7 @@
     - `ariel/`：egress (Squid)；`portia/`：套件 proxy；`prospero/`：稽核；`miranda/`：agent 與 core 之間的 MCP relay；`oberon/`：GitLab connector (選用，唯一持有 bot token；同一個 image 另有 oberon-github 的一次性 `github-fetch`，不持有 token)；`titania/`：WebUI (選用；`src/` 伺服器、`web/` 前端、`proto/` 與 core 共用的驗證規則與控制通道訊息) (Rust 衛星各自有 `Cargo.toml`、`Cargo.lock`)
 - `runtime/`：內嵌在 binary、寫到 `~/.uran/build` 的部署內容 (`core/src/assets.rs`)
     - `compose.yml`：所有服務 (含 agent 容器，`db` 為選用 profile；`github` profile 為一次性的 oberon-github 與 egress-github)；`compose.podman.yml` 為 Podman 覆寫
-    - `agent/`：agent image (`Containerfile`、entrypoint、credential helper)
+    - `agent/`：agent image (`Containerfile`、entrypoint、credential helper、`uran-connect` (經 egress 的 TCP 連線))
     - `config/`：掛進容器的設定 (allowlist、portia.toml、managed-settings.json、managed-mcp.json 等)
     - `workspace/CLAUDE.md`：給沙箱內 agent 的規則 (唯讀掛為 managed memory)
     - `claude-defaults/`：使用者層級 Claude 設定 (`~/.uran/claude/` 的 `settings.json`、`CLAUDE.md`) 第一次建立時的預設值 (`core/src/claude.rs`)
@@ -45,7 +46,7 @@
     - `security.md`：信任邊界、憑證、已知風險 (安全設計有變更時同步更新)
     - `installation.md`、`quickstart.md`：安裝與快速開始
     - `roadmap.md`：尚未實作的項目 (只有這份可以寫未來)
-    - `cli/`：CLI (`README.md` 共通行為與命令一覽，`agents.md`、`tasks.md`、`policy.md`、`claude.md` 各類命令)
+    - `cli/`：CLI (`README.md` 共通行為與命令一覽，`agents.md`、`tasks.md`、`policy.md`、`ssh.md`、`claude.md` 各類命令)
     - `configuration.md`、`development.md`
     - `claude-settings.md`：Claude 設定的層級
     - `mcp-tools.md`：agent 可用的 MCP tool 與要核准的操作 (tool 有變更時同步更新)

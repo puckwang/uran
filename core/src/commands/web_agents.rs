@@ -552,6 +552,7 @@ pub(super) fn environments_list(ctx: &Context, mask: &Masker) -> OpResult {
                 .map(|(n, _)| n.clone())
                 .collect(),
             forwards: e.forwards.clone(),
+            ssh: crate::ssh::logins(&cfg, &name),
             settings: mask.editable(&crate::env_claude::read_settings(&ctx.home, &name).unwrap_or_default()),
             claude_edit: claude_edit_view(ctx, mask, &name),
             container: match &running {

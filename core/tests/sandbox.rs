@@ -3274,3 +3274,43 @@ fn audit_hook_sends_otlp_records_like_otel() {
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(read_sent(0).len(), inputs.len(), "nothing more was sent");
 }
+
+/// openssh-client 只在 URAN_SSH 有值時安裝；沒有時網路工具檢查仍擋下 ssh、scp、sftp，其他工具一律擋。
+/// ssh 的設定：連線只經 egress、不讀 ~/.ssh (誘餌檔)、host key 只信任 uran 產生的檔案
+#[test]
+fn ssh_client_is_opt_in() {
+    let containerfile = read("agent/Containerfile");
+    assert!(containerfile.contains("\nARG URAN_SSH=\n"));
+    assert_eq!(
+        containerfile.matches("openssh").count(),
+        3,
+        "comments and the guarded install"
+    );
+    let guard = containerfile
+        .find("if [ -n \"${URAN_SSH}\" ]; then \\\n      echo \"${URAN_SSH}\" | grep -qxE '[0-9]{1,10}'; \\\n")
+        .unwrap();
+    let install = containerfile.find("--no-install-recommends openssh-client;").unwrap();
+    let tools = containerfile
+        .find("RUN if [ -n \"${URAN_SSH}\" ]; then ssh=; else ssh=\"ssh scp sftp\"; fi;")
+        .unwrap();
+    assert!(guard < install && install < tools);
+    assert!(containerfile[tools..].contains("for b in nc ncat netcat socat telnet $ssh rsync"));
+    let compose = read("compose.yml");
+    assert!(has(&services(&compose)["agent"], "URAN_SSH: ${URAN_SSH:-}"));
+    let conf = read("agent/ssh_config");
+    let lines: Vec<&str> = conf.lines().map(str::trim).filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(
+        lines,
+        [
+            "Host *",
+            "ProxyCommand /usr/local/bin/uran-connect %h %p",
+            "IdentityAgent /run/uran-ssh/agent.sock",
+            "IdentityFile none",
+            "GlobalKnownHostsFile /etc/uran/ssh/known_hosts",
+            "UserKnownHostsFile none",
+            "StrictHostKeyChecking yes",
+            "BatchMode yes",
+            "ServerAliveInterval 60",
+        ]
+    );
+}

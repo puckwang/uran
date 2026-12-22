@@ -153,7 +153,7 @@ uran env remove frontend
 - `set <名稱> <欄位> <值> [--yes]`：實際的網域或套件變多、或多了轉送的 port 時要 `--yes`，稽核記 `loosening`
 - `assign <agent> <Environment> [--yes]`：改 Agent 的 `environment`，下一個 session 生效
     - 沒有設定的 Agent 以預設值加入
-    - 新的 Environment 的網域或套件比原本的多時為放寬，要 `--yes`，稽核記 `loosening`
+    - 新的 Environment 的網域、套件或 SSH 目的地比原本的多時為放寬，要 `--yes`，稽核記 `loosening`
 - `remove <名稱>`：`default` 不能刪除
     - 還有 Agent 屬於它、或有執行中的 session 時拒絕
     - 被誘餌鎖住時拒絕，先確認稽核並 `uran decoy ack <名稱>`

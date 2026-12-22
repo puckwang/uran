@@ -163,6 +163,11 @@ pub enum Command {
         #[command(subcommand)]
         cmd: NetworkCmd,
     },
+    /// SSH 金鑰：agent 能登入指定的帳號@主機，但讀不到私鑰
+    Ssh {
+        #[command(subcommand)]
+        cmd: SshCmd,
+    },
     /// 權限模式：核准動作與 managed-settings 規則的 deny、ask、notify、silent
     Permission {
         #[command(subcommand)]
@@ -578,6 +583,32 @@ pub enum LearnCmd {
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum SshCmd {
+    /// 名稱、Environment、目的地、fingerprint
+    List,
+    /// 加入一把 key，並放行它的目的地 (不必另外 `uran network allow`)
+    Add {
+        name: String,
+        /// 可登入的 user@host[:port] (可重複)
+        #[arg(long, required = true)]
+        to: Vec<String>,
+        /// 沒有密語的 OpenSSH 私鑰檔 (複製到 ~/.uran/secrets，不改動原檔)
+        #[arg(long)]
+        key: std::path::PathBuf,
+        /// 含目的地 host key 的 known_hosts 檔
+        #[arg(long)]
+        known_hosts: std::path::PathBuf,
+        /// 哪個 Environment 的 agent 可以使用
+        #[arg(long, default_value = "default")]
+        env: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 移除 key、收回放行並切斷既有連線
+    Remove { name: String },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]

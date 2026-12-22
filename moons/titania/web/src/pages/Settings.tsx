@@ -33,7 +33,7 @@ import { QueueAgents, WorkModes } from "./WorkModes";
 import { Registries } from "./SettingsUpkeep";
 import { useSelection } from "../lib/useSelection";
 import { useSort } from "../lib/sort";
-import { checkDomain, checkPackage, isEcosystem } from "../lib/validate";
+import { checkDomain, checkPackage, isEcosystem, splitPort } from "../lib/validate";
 
 const SECTIONS: { id: SettingsSection; label: string; sub?: boolean }[] = [
   { id: "general", label: "一般" },
@@ -88,11 +88,25 @@ const pkgValue = (p: PackageEntry, k: PkgSort) => (k === "eco" ? p.ecosystem : k
 /** 新增網域時的符合範例 (說明 icon)：含子網域時本身與子網域都符合 */
 export function domainMatchText(domain: string, sub: boolean): string {
   const d = domain.trim() === "" ? "example.com" : domain.trim();
+  const { host, port } = splitPort(d);
+  if (port !== null) return `只符合 ${host} 的 TCP port ${port}，不含 80、443 與子網域`;
   return sub ? `符合 ${d} 本身與所有子網域 (例如 api.${d}、a.b.${d})` : `只符合 ${d}，不含子網域 (api.${d} 不符合)`;
 }
 
+/** 新增前要確認的放寬：所有子網域，或 `host:port` */
+export function allowWarning(domain: string, sub: boolean): string | null {
+  if (sub) return `允許 ${domain} 的所有子網域`;
+  return splitPort(domain).port === null ? null : `允許 agent 對 ${domain} 建立任何 TCP 連線。稽核只記目的地、時間與流量，看不到內容`;
+}
+
+/** 移除、暫停的項目含 `host:port` 時 egress 重建 */
+export const cutsConnections = (domains: readonly string[]): boolean => domains.some((d) => splitPort(d).port !== null);
+
+const CUT_TEXT = "立即切斷既有連線，所有 agent 的對外連線會中斷一次";
+
 /** 網域的檢查：以 `*.` 開頭時說明改用「含子網域」(白名單沒有萬用字元；含子網域也包含網域本身) */
-export function checkAllowDomain(domain: string): string | null {
+export function checkAllowDomain(domain: string, sub = false): string | null {
+  if (sub && splitPort(domain).port !== null) return "寫明 port 時只能是單一主機，不能含子網域";
   const m = /^\*\.(.+)$/.exec(domain);
   if (m) return `不用 *：輸入 ${m[1]} 並勾選「含子網域」(也包含 ${m[1]} 本身)`;
   return checkDomain(domain);
@@ -121,6 +135,8 @@ function Network() {
   const [domain, setDomain] = useState("");
   const [sub, setSub] = useState(false);
   const [errors, setErrors] = useState<Errors>({});
+  /** 確認中的暫停 (只有會切斷連線的) */
+  const [pausing, setPausing] = useState<string | null>(null);
   // 恢復暫停的網域是放寬：先確認
   const [resuming, setResuming] = useState<string | null>(null);
   /** 確認中的移除 (按下時的選取) */
@@ -179,7 +195,8 @@ function Network() {
           <tbody>
             {rows.length === 0 && <Empty cols={4} loading={loading} error={data === null ? error : null} onRetry={reload} />}
             {rows.map((r) => {
-              const scope = r.include_subdomains ? "含子網域" : "精確";
+              const port = splitPort(r.domain).port;
+              const scope = port !== null ? `TCP ${port}` : r.include_subdomains ? "含子網域" : "精確";
               return (
               <tr key={r.domain} className={sel.selected.has(r.domain) ? "picked" : undefined}>
                 <td className="cb">
@@ -198,7 +215,7 @@ function Network() {
                     </Btn>
                   ) : (
                     !REQUIRED_DOMAINS.includes(r.domain) && (
-                      <Btn className="sm" disabled={action.busy} onClick={() => void setPaused(r.domain, true)}>
+                      <Btn className="sm" disabled={action.busy} onClick={() => (cutsConnections([r.domain]) ? setPausing(r.domain) : void setPaused(r.domain, true))}>
                         暫停
                       </Btn>
                     )
@@ -211,6 +228,18 @@ function Network() {
         </table>
       </div>
       <Pager page={view.page} pages={view.pages} total={view.total} onPage={view.setPage} selected={sel.selected.size} />
+      <Confirm
+        message={pausing === null ? null : `暫停 ${pausing}？`}
+        title="暫停網域"
+        confirmLabel="暫停"
+        facts={[["連線", CUT_TEXT]]}
+        onCancel={() => setPausing(null)}
+        onConfirm={() => {
+          const d = pausing;
+          setPausing(null);
+          if (d !== null) void setPaused(d, true);
+        }}
+      />
       <Confirm
         message={resuming === null ? null : `恢復 ${resuming}？`}
         title="恢復網域"
@@ -231,6 +260,7 @@ function Network() {
         facts={[
           ["網域", <Txt className="mono" value={(removing ?? []).join("、")} />],
           ["之後", "agent 不能再連到 (環境自己的網域不受影響)"],
+          ...(cutsConnections(removing ?? []) ? [["連線", CUT_TEXT] as [string, string]] : []),
         ]}
         onCancel={() => setRemoving(null)}
         onConfirm={() => {
@@ -245,8 +275,8 @@ function Network() {
         onClose={close}
         errors={errors}
         setErrors={setErrors}
-        validate={() => ({ domain: checkAllowDomain(domain) })}
-        wide={() => (sub ? `允許 ${domain} 的所有子網域` : null)}
+        validate={() => ({ domain: checkAllowDomain(domain, sub) })}
+        wide={() => allowWarning(domain, sub)}
         send={async () => {
           await api("/api/settings/network", { method: "POST", body: { domain, include_subdomains: sub } });
           action.setNotice(`已新增 ${domain}`);
@@ -254,7 +284,7 @@ function Network() {
         }}
       >
         <Field label="網域" error={errors.domain ?? (domain.startsWith("*.") ? checkAllowDomain(domain) : null)}>
-          <input name="domain" className="mono" value={domain} maxLength={255} onChange={(e) => setDomain(e.target.value)} placeholder="example.com" spellCheck={false} autoCapitalize="none" autoFocus />
+          <input name="domain" className="mono" value={domain} maxLength={255} onChange={(e) => setDomain(e.target.value)} placeholder="example.com 或 example.com:22" spellCheck={false} autoCapitalize="none" autoFocus />
         </Field>
         <span className="check-row">
           <label className="check">

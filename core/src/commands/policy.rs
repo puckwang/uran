@@ -15,6 +15,45 @@ pub fn parse_domain(input: &str) -> Result<(String, bool)> {
     uran_web_proto::parse_domain(input).map_err(|why| Error::new(format!("invalid domain {input:?}: {why}")))
 }
 
+/// 要 `--yes` 的項目：所有子網域，或 `host:port` (非 HTTP 的內容看不到)
+fn confirm_wide(entry: &str) -> Result<()> {
+    if entry.starts_with('.') {
+        return Err(Error::new(format!(
+            "{entry} allows every subdomain; add --yes to confirm"
+        )));
+    }
+    if uran_web_proto::split_port(entry).1.is_some() {
+        return Err(Error::new(format!(
+            "{entry} lets agents open any TCP connection to it; uran logs the destination, time and bytes but not the \
+             content; add --yes to confirm"
+        )));
+    }
+    Ok(())
+}
+
+/// 套用前的提醒：撤銷 `host:port` 會重建 egress
+fn warn_revoke(entry: &str) {
+    if uran_web_proto::split_port(entry).1.is_some() {
+        println!("egress restarts to cut open connections to {entry}; other agents' connections drop once");
+    }
+}
+
+/// 仍放行這個 `host:port` 的 SSH 金鑰 (`uran ssh`，不受白名單的移除與暫停影響)
+pub fn ssh_grants(cfg: &crate::config::Config, entry: &str) -> Vec<String> {
+    cfg.ssh
+        .iter()
+        .filter(|(_, k)| k.parsed().is_ok_and(|l| l.iter().any(|d| d.entry() == entry)))
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+fn note_ssh_grant(cfg: &crate::config::Config, entry: &str) {
+    for name in ssh_grants(cfg, entry) {
+        let env = &cfg.ssh[&name].environment;
+        println!("note: {entry} is still allowed in {env} by the SSH key {name}; `uran ssh remove {name}` to block it");
+    }
+}
+
 /// 白名單中現在的規則不允許的網域 (舊版加入的，例如 `host.docker.internal`)：(網域, 原因)。
 pub fn disallowed_entries(cfg: &crate::config::Config) -> Vec<(String, &'static str)> {
     assets::effective_allowlist(cfg)
@@ -80,20 +119,20 @@ pub fn network(ctx: &mut Context, cmd: NetworkCmd) -> Result<()> {
             };
             let domain = domain.trim().to_ascii_lowercase();
             set_paused(&mut cfg, &domain, !resume).map_err(Error::new)?;
-            if resume && domain.starts_with('.') && !yes {
-                return Err(Error::new(format!(
-                    "{domain} allows every subdomain; add --yes to confirm"
-                )));
+            if resume && !yes {
+                confirm_wide(&domain)?;
+            }
+            if !resume {
+                warn_revoke(&domain);
+                note_ssh_grant(&cfg, &domain);
             }
             let op = if resume { "resume" } else { "pause" };
             json!({"key": "network", "op": op, "value": domain, "loosening": resume})
         }
         NetworkCmd::Allow { domain, yes } => {
-            let (domain, wide) = parse_domain(&domain)?;
-            if wide && !yes {
-                return Err(Error::new(format!(
-                    "{domain} allows every subdomain; add --yes to confirm"
-                )));
+            let (domain, _) = parse_domain(&domain)?;
+            if !yes {
+                confirm_wide(&domain)?;
             }
             if !allow_domain(&mut cfg, &domain).map_err(Error::new)? {
                 println!("{domain} is already allowed");
@@ -107,6 +146,8 @@ pub fn network(ctx: &mut Context, cmd: NetworkCmd) -> Result<()> {
             if let Some(wide) = covered_by(&cfg, &domain) {
                 println!("note: {domain} is still allowed by {wide}; remove {wide} too to block it");
             }
+            warn_revoke(&domain);
+            note_ssh_grant(&cfg, &domain);
             json!({"key": "network", "op": "remove", "value": domain})
         }
     };
@@ -257,7 +298,10 @@ pub fn permission(ctx: &mut Context, cmd: PermissionCmd) -> Result<()> {
             println!("{a}\t{}\tdefault ask", now.as_str());
         }
         for (r, e) in permits::embedded_rules()? {
-            let (now, def) = (permits::rule_mode(&ctx.cfg, &r, e), permits::default_rule_mode(&r, e));
+            let (now, def) = (
+                permits::rule_mode(&ctx.cfg, &r, e),
+                permits::default_mode(&ctx.cfg, &r, e),
+            );
             let kind = permits::risk(&r);
             // 可以 `uran config set permissions.<群組>` 一起設定的規則標出群組
             let note = match permits::GROUPS.iter().find(|(_, k)| *k == kind) {
@@ -650,6 +694,24 @@ fn upstream_with(ctx: &mut Context, cmd: UpstreamCmd, read: impl FnOnce(&str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 只提示放行同一台主機、同一個 port 的 SSH 金鑰
+    #[test]
+    fn ssh_keys_that_still_allow_a_port_are_named() {
+        let mut cfg = crate::config::Config::default();
+        for (name, to) in [
+            ("a", "x@h.example:22"),
+            ("b", "y@h.example:22"),
+            ("c", "x@h.example:2222"),
+        ] {
+            cfg.ssh.insert(name.into(), crate::ssh::tests::key("default", to));
+        }
+        assert_eq!(ssh_grants(&cfg, "h.example:22"), ["a", "b"]);
+        assert_eq!(ssh_grants(&cfg, "h.example:2222"), ["c"]);
+        for other in ["h.example", "example:22", ".h.example", "h.example:2"] {
+            assert!(ssh_grants(&cfg, other).is_empty(), "{other}");
+        }
+    }
 
     /// 暫停：仍被生效中的萬用項目涵蓋時拒絕 (Squid 的 `.github.com` 也放行 `github.com`)；
     /// 名稱只是結尾相同 (`evilgithub.com`)、萬用項目已暫停時可以

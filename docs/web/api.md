@@ -66,7 +66,7 @@
 | | 不是 MR 任務、draft note 不屬於這個 MR 都回錯誤 |
 | `GET /api/audit?source=&days=&q=&page=&size=` | 稽核 |
 | `GET`、`POST /api/settings/network`、`POST …/network/remove` | 網路白名單；清單每筆 `{domain, include_subdomains, paused}` |
-| | 移除的回覆帶 `covered_by` (字串，沒有則省略)：仍允許這個網域的萬用項目，agent 還連得到；加入暫停中的網域回錯誤，說明要恢復 |
+| | 移除的回覆帶 `covered_by` (字串，沒有則省略)：仍允許它的萬用項目，或 SSH 金鑰 (`ssh.<名稱>`)，agent 還連得到；加入暫停中的網域回錯誤，說明要恢復 |
 | `POST /api/settings/network/pause` | 暫停或恢復一筆：`{domain, paused}`，`domain` 為清單上的原樣 (規則同移除) |
 | `GET`、`POST /api/settings/packages`、`POST …/packages/remove` | 套件白名單 |
 | | 移除一次可多個：`{packages: [{ecosystem, name}]}`，1 到 500 個、不重複；有一個不在白名單就整批不移除，只重建 portia 一次 |

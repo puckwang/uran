@@ -1252,11 +1252,16 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 json!({"key": "network", "op": "remove", "value": domain}),
                 |cfg| {
                     super::policy::remove_domain(cfg, &domain)?;
-                    covered_by = super::policy::covered_by(cfg, &domain);
+                    let key = || {
+                        super::policy::ssh_grants(cfg, &domain)
+                            .first()
+                            .map(|n| format!("ssh.{n}"))
+                    };
+                    covered_by = super::policy::covered_by(cfg, &domain).or_else(key);
                     Ok(())
                 },
             )?;
-            // 仍被哪個萬用項目允許 (agent 還連得到)
+            // 仍被哪個萬用項目或 SSH 金鑰允許 (agent 還連得到)
             to_value(uran_web_proto::wire::NetworkRemoved { covered_by })
         }
         // 暫停是收緊；恢復是放寬 (WebUI 先確認，稽核記 loosening)
@@ -4948,6 +4953,13 @@ mod tests {
         assert_eq!(allow("example.com", true)["ok"], true);
         assert_eq!(remove("api.example.com"), json!({"covered_by": ".example.com"}));
         assert_eq!(remove(".example.com"), json!({}));
+        // 仍由 SSH 金鑰放行的 host:port
+        let mut cfg = load_cfg(&c).unwrap();
+        cfg.ssh
+            .insert("prod".into(), crate::ssh::tests::key("default", "a@h.example:22"));
+        cfg.save(&c.home).unwrap();
+        assert_eq!(allow("h.example:22", false)["ok"], true);
+        assert_eq!(remove("h.example:22"), json!({"covered_by": "ssh.prod"}));
     }
 
     /// WebUI 沒有啟動的原因寫進狀態檔，`uran status` 與 `uran start` 看得到；之前的 daemon 寫的不算

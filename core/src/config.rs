@@ -49,6 +49,9 @@ pub struct Config {
     /// Agent (身分、所屬 Environment、Auto 規則)
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub agents: std::collections::BTreeMap<String, crate::agents::AgentEntry>,
+    /// SSH 金鑰 (`uran ssh`；`crate::ssh`)，私鑰在 `secrets/ssh-<名稱>`
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub ssh: std::collections::BTreeMap<String, crate::ssh::Key>,
     /// 權限模式 (`crate::permits`)
     #[serde(default, skip_serializing_if = "Permissions::is_empty")]
     pub permissions: Permissions,
@@ -1589,17 +1592,23 @@ impl Config {
         self.check()?;
         check_apt_packages(&self.agent.apt_packages)?;
         check_lsp(&self.agent.lsp)?;
+        crate::ssh::check(self)?;
         check_decoy_locations(&self.agent.decoy_locations)
     }
 
-    pub fn save(&self, home: &Home) -> Result<()> {
+    /// 存檔會不會被拒絕：先改動秘密、容器的指令在動手前呼叫
+    pub fn check_saving(&self) -> Result<()> {
         if let Some(p) = &self.pending_migration {
             return Err(Error::new(format!(
                 "settings.toml needs a confirmed migration first ({} {}): {}\nrun: uran config migrate --yes",
                 p.id, p.name, p.reason
             )));
         }
-        self.check_savable()?;
+        self.check_savable()
+    }
+
+    pub fn save(&self, home: &Home) -> Result<()> {
+        self.check_saving()?;
         let err = |e: &dyn std::fmt::Display| Error::new(format!("{}: {e}", home::SETTINGS));
         let mut table = toml::Table::try_from(self).map_err(|e| err(&e))?;
         table.insert(

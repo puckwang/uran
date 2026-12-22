@@ -127,6 +127,20 @@ describe("網域 (parse_web_domain)", () => {
     }
   });
 
+  it("host:port：單一主機的一個 TCP port，可用 IP 與內網名稱 (與 domain.rs 的測試相同)", () => {
+    for (const d of ["prod.example.com:22", "192.168.1.10:22", "10.0.0.5:65535", "db.corp:1433", "nas.home.arpa:22", "example.com:443"]) ok(checkDomain(d));
+    for (const d of [
+      ...["a.example:", "a.example:0", "a.example:022", "a.example:65536", "a.example:+22", "a.example:22x", "a.example:22:22", "a.example: 22", ":22"],
+      ...["a.example:3128", "a.example:5140", "audit.invalid:22", "portia:8443", "10.231.0.5:22", "portia.dns.podman:22"],
+      ...["localhost:22", "x.localhost:22", "127.0.0.1:22", "0.0.0.0:22", "169.254.169.254:80", "100.100.100.200:80", "224.0.0.1:22"],
+      ...["host.docker.internal:22", "host.containers.internal:22", "host.lima.internal:22", "host.orb.internal:22", "metadata.google.internal:80"],
+      ...["0x7f.0.0.1:22", "2130706433:22", "127.1:22", "0177.0.0.1:22", "192.168.1.010:22", "[::1]:22", "192.168.1.0/24:22", "192.168.1.300:22"],
+      ...[".example.com:22", "*.example.com:22", "com.tw:22", "10.0.0.1.nip.io:22", "db.internal:5432", "user@a.example:22", "a.example.:22", "A.example:22"],
+    ]) {
+      bad(checkDomain(d));
+    }
+  });
+
   it("總長 253", () => {
     const label = "a".repeat(63);
     const d253 = `${label}.${label}.${label}.${"a".repeat(57)}.com`; // 63*3+57+4 個點與 com = 253

@@ -63,7 +63,15 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
         - 每個 Environment 的固定 IP 對應自己的白名單
         - 動態位址用全域白名單
         - 其他來源沒有放行規則
+        - `host:port` 只限那個 Environment 的來源 IP、那台主機與 port，解析到 loopback、metadata 或 uran 網段時拒絕
         - access log 送稽核
+- **簽章容器** (`uran-ssh-<Environment>`)
+    - 內側：SSH 私鑰
+    - 外側：agent
+    - 隔開的方式：私鑰只在 `ssh-agent` 的記憶體，agent 只有唯讀掛載的 socket
+        - 沒有網路、唯讀、無 capability、非 root
+        - 只替指定的帳號與 host key 簽章；不載入 PKCS#11、FIDO 程式庫
+        - 每個 Environment 各自的容器與 socket
 - **稽核**
     - 內側：稽核資料
     - 外側：agent
@@ -182,6 +190,8 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
     - 自備憑證在 `init` 交給 titania
     - titania 確認 SAN 涵蓋 `web.hostname`、私鑰與憑證配對
 - **oberon-github**：不持有 token，只取公開 repo
+- **SSH**：私鑰 `ssh-<名稱>` 只交給那個 Environment 的簽章容器，見 [`uran ssh`](cli/ssh.md#運作)
+    - 經 `exec` 的 stdin 交付，不在環境變數、image、compose、log
 - **私有套件 registry**：憑證 `registry-<名稱>` 只交給 portia
     - core 寫到 `build/config/registry/`，唯讀掛進 portia 容器
     - 不在環境變數、`portia.toml`、image、稽核、log
@@ -194,7 +204,19 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
 v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 
 - **白名單網域可外洩資料**：只能稽核，無法完全阻擋
+- **`host:port` 看不到內容**：稽核只有目的地、時間與位元組數，連線結束才寫入
+    - 放行資料庫、內部服務等於讓 agent 使用它們的全部功能，用權限最小的帳號
+    - 名稱解析到區域網路的位址時照常放行；egress 每次連線各自解析，DNS 由他人控制的名稱可以改指向區域網路
+- **SSH 主機可成為跳板**：主機允許轉發時，agent 可經它連到白名單以外的地方，且不在稽核內
+    - 在 `authorized_keys` 加 `restrict,pty` 關閉；agent 在主機上能執行的程式仍可對外連線
+    - agent 在那台主機上做的事不受 uran 限制，也沒有稽核
+- **SSH 金鑰由 Environment 共用**：同一個 Environment 的 agent 都能使用
+    - 其他 Environment 的 agent 可經共用的 workspace 或 `agents` 網路請它代為執行，見下方的 Environment
+    - `ssh` 指令的權限規則對所有 Environment 生效，沒有金鑰的 Environment 連不到也簽不了
+    - agent 可以清掉或鎖住 `ssh-agent`，最多 30 秒後恢復
+- **SSH 可繞過 GitLab connector**：放行 GitLab 主機的 SSH 並把公鑰加到 GitLab 時，push 不經 uran 的秘密掃描與核准；`uran ssh add` 會警告
 - **移除網域不切斷既有連線**：egress 以重新載入套用白名單，移除前已建立的 CONNECT tunnel 到關閉前仍可使用
+    - `host:port` 與 SSH 金鑰例外：移除、暫停時重建 egress，立即切斷
     - 新的連線立即依新白名單判斷；要立刻切斷時 `uran stop` 後 `uran start`
 - **Homebrew 安裝只比對 SHA-256**：`Formula/uran.rb` 由 release workflow commit 到 `master`，能寫入 `master` 的人就能換掉 brew 安裝的 binary
     - 要確認 provenance 時，對 Release 的 tarball 執行 `gh attestation verify`，見 [installation.md](installation.md#手動下載)
@@ -314,6 +336,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - `curl -sd`、`--upload-f`、`pip install -iURL` 等合併、縮寫的選項，與 `git remote -v add`、`npm config -g set` 等第二層子指令前的選項也換成規則的寫法；`git -c` 改變 push 的目標或內容 (`remote.*.push`、`mirror`、`pushurl`、`url.*.insteadOf` 等) 時換成 `git push` 參數的寫法 (`insteadOf` 後的 `submodule foreach` 內完整看得懂、只有 `git fetch` 這類不會 push 的指令時不算；看不懂、內外層有會執行其他程式的選項，或指令中另有 `PATH=` 等變數設定、`export`、`sudo` 時拒絕)；`python -m pip`、`python -m twine`、`uv run`、`uvx`、`corepack`、`yarn npm` 視為它們執行的指令
     - 改套件來源的寫法換成規則的寫法：`npx`、`pnpx`、`npm exec` 的 `--registry`，`dotnet` 各子指令的 `--source`、`--add-source`、`--configfile` 與 `-p:RestoreSources=` (`dotnet tool run <工具>` 之後是工具自己的參數，不看)，`--userconfig`、`uv --config-file`，大小寫混合的 `npm_config_*`；`pip`、`uv` 的 `--find-links` 只看網址，本機目錄不算
     - `ssh`、`nc`、`host` 等網路工具依指令名稱比對 (任何路徑、包裝指令之後)，不看參數，所以 `ls src/host`、`git log -- a/nc` 不擋；Claude Code 自己的字串比對只看 `/bin/` 之下的路徑
+        - 放行 `sftp` 後仍一律詢問：它的 `!指令` 在本機執行，由 stdin 或 `-b` 的檔案讀入，看不到內容
+        - `ssh -o` 的 `ProxyCommand` 等在本機執行的指令，連同引號照 shell 的解讀檢查
         - 讀檔類指令與常用的 git 子指令以外的程式，後面接這些工具的路徑與參數 (`strace ./nc h 1`)，或變數設定、會執行程式的選項指向它們 (`GIT_SSH=./ssh git fetch`、`rg --pre ./nc x`) 時詢問；`cp`、`npx eslint` 等的一般參數也會問到
     - 定義 `alias` (含 `BASH_ALIASES`)、`hash -p`、`git -c include.path` 有自己的規則，看得懂時預設執行並通知 (設定 `permissions.redefine`)。內容與之後的使用仍照其他規則：`alias g='git push'; g --force` 照 force push 的規則
         - 一律詢問：名稱、內容或路徑含變數、命令替換或大括號展開，內容無法解析，以 `+=`、`printf -v`、`read`、`declare -n` 寫入，保留字的 alias，同一個名稱定義成不同的內容 (逐一比對，符合 deny 時拒絕)

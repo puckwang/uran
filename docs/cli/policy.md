@@ -8,6 +8,7 @@
 uran network allow example.com
 uran network allow .example.com --yes      # 含所有子網域
 uran network allow github.com              # agent 要用 GitHub 時 (另需 uran secret set github)
+uran network allow db.example.com:5432 --yes   # 指定 port 的 TCP 連線
 uran network pause github.com              # 暫停：留在清單上，但不允許連線
 uran network resume github.com             # 恢復 (含子網域的需 --yes)
 uran package allow npm @types/* --yes      # 含 * 需 --yes
@@ -19,13 +20,13 @@ uran package allow npm JSONStream          # npm 名稱區分大小寫
     - 其他網域都要自行加入，含 GitHub
     - 執行過 `allow` 或 `remove` 後，之後新增的預設網域不自動加入
     - Environment 的 agent 容器另外一律允許上面兩個網域
-- **拒絕的網域**：IP、頂級網域
+- **拒絕的網域**：IP (有 port 時可以)、頂級網域
     - 公共後綴，例如 `com.tw`
     - 萬用 DNS，例如 `nip.io`
     - 指向主機或區域網路的名稱，例如 `host.docker.internal`
     - 這類名稱的頂級網域：`internal`、`localhost`、`local`、`arpa`、`lan`、`home`、`corp`
     - WebUI 用同一套規則
-- **套用**：網域：執行中的 egress 重新載入，不中斷其他連線；套件：重建執行中的 portia
+- **套用**：網域：執行中的 egress 重新載入，不中斷其他連線 (移除、暫停 `host:port` 時[例外](#hostport))；套件：重建執行中的 portia
     - 確認不到新白名單生效就改為重建 egress，重建也失敗時回報錯誤 (白名單已存檔)，見 [architecture.md](../architecture.md#白名單的套用)
 - **暫停**：`pause` 的網域留在 `uran network list` (標 `(paused)`)，但不寫進 egress 的白名單，套用方式同 `allow`
     - 只比對清單上的原樣 (小寫、含子網域時以 `.` 開頭)：`github.com` 與 `.github.com` 是不同的兩筆
@@ -39,9 +40,29 @@ uran package allow npm JSONStream          # npm 名稱區分大小寫
 - **舊項目**：白名單有現在的規則不允許的項目時，`uran start` 逐項警告並提示 `uran network remove <網域>`
     - 移除前仍然生效
 
+
 - **套件名稱**：最長 214 字元，`*` 代表任意長度字元，不收編碼過的字元 (`%2f`)
     - npm：英數字與 `@ / . _ ~ -`；大小寫要完全相同，允許 `JSONStream` 不會放行 `jsonstream`，反之亦然
     - NuGet 不分大小寫，PyPI 依 PEP 503 正規化
+
+### `host:port`
+
+放行一台主機的一個 TCP port，例如資料庫、SSH、內部服務。只有網域的項目只放行 80、443。
+
+- **寫法**：`<主機>:<port>`，一律要 `--yes`；`uran env` 的 `domains` 也可以
+    - 主機：網域，或 IPv4 (可在區域網路)；可用 `.internal`、`.lan` 等內部名稱
+    - 一筆只有一台主機：不接受子網域、CIDR、port 範圍、IPv6
+- **拒絕**：loopback、link-local (含雲端 metadata)、multicast、uran 自己的網段與名稱，port 3128、5140
+    - 名稱解析到這些位址時，egress 在連線時拒絕
+    - 主機自己的區域網路 IP 分辨不出來，加入前確認
+- **移除、暫停**：重建 egress，切斷既有的連線；其他 agent 的連線也會中斷一次
+    - 仍由 [`uran ssh`](ssh.md) 的金鑰放行時會提示是哪一把
+- **agent 端**：沒有直接對外的網路，連線要經 egress 的 CONNECT
+    - 支援 HTTP proxy 的程式照常使用
+    - 其他程式：`uran-connect --listen 5432 db.example.com:5432`，再連 `127.0.0.1:5432`
+    - `uran-connect` 的規則預設 `notify`
+- **稽核**：只有目的地、時間與位元組數，連線結束時才寫入；看不到內容
+- SSH 用 [`uran ssh`](ssh.md)：會一併放行，agent 讀不到私鑰
 
 ### 學習模式
 

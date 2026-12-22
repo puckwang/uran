@@ -17,6 +17,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 - **加入的網域**：規則同 `uran network allow`
     - 已是小寫，前後無空白
     - 不以 `.` 開頭，子網域用勾選指定
+    - 可為 `host:port`，此時不能勾選子網域
 - **移除的網域**：清單上的原樣，1 到 254 個可見 ASCII 字元
     - 現在被禁止的舊項目也能移除
 - **套件**：生態系：`npm`、`nuget`、`pypi`

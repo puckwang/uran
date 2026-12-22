@@ -784,8 +784,8 @@ test("稽核：內層選單、摘要、主機的篩選、Tool 的 agent 篩選�
   await expect(page.getByRole("combobox", { name: "Agent", exact: true })).toHaveCount(0);
   // 允許欄有表頭 (螢幕閱讀器)
   await expect(page.locator("table.grid thead th").last()).toHaveText("操作");
-  // port 造成的封鎖：沒有允許
-  await expect(page.locator("table.grid tbody tr:not(.au-day)").filter({ hasText: "blocked3.example.com:22" }).getByRole("button")).toHaveCount(0);
+  // 其他 port 的 CONNECT：以 host:port 允許
+  await expect(page.locator("table.grid tbody tr:not(.au-day)").filter({ hasText: "blocked3.example.com:22" }).getByRole("button", { name: "允許" })).toHaveCount(1);
   const blocked = page.locator("table.grid tbody tr:not(.au-day)").filter({ hasText: "blocked0.example.com:443" }).first();
   await blocked.getByRole("button", { name: "允許" }).click();
   const confirm = page.getByRole("dialog", { name: "確認允許" });

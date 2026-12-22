@@ -26,6 +26,7 @@ pub mod registry;
 pub mod repo_state;
 pub mod sanitize;
 pub mod secrets;
+pub mod ssh;
 pub mod tasks;
 pub mod terms;
 pub mod time;

@@ -4,7 +4,8 @@ import { domainCovered, moveWidens, unaffectedEnvs, wideAdditions, type EnvLists
 import { allowFor } from "../src/pages/Audit";
 import { removedText } from "../src/pages/Settings";
 
-const lists = (over: Partial<EnvLists> = {}): EnvLists => ({ domains_mode: "inherit", domains: [], packages_mode: "inherit", npm: [], nuget: [], pypi: [], ...over });
+type Lists = EnvLists & Pick<EnvironmentView, "ssh">;
+const lists = (over: Partial<Lists> = {}): Lists => ({ ssh: [], domains_mode: "inherit", domains: [], packages_mode: "inherit", npm: [], nuget: [], pypi: [], ...over });
 const env = (name: string, over: Partial<EnvLists> = {}) => ({ name, ...lists(over) }) as EnvironmentView;
 const net = (domain: string, paused = false) => ({ domain, include_subdomains: domain.startsWith("."), paused });
 
@@ -28,6 +29,7 @@ describe("換環境多出來的範圍", () => {
     expect(moveWidens(lists(), lists({ domains_mode: "ignore", packages_mode: "ignore" }))).toEqual([]);
     expect(moveWidens(lists({ domains_mode: "ignore", packages_mode: "ignore" }), lists())).toEqual(["全域的網域白名單", "全域的套件白名單"]);
     expect(moveWidens(lists(), lists({ domains_mode: "append", domains: ["a.com"], packages_mode: "ignore", npm: ["1", "2", "3", "4", "5", "6"] }))).toEqual(["網域 a.com", "npm 1、2、3、4、5 等 6 個"]);
+    expect(moveWidens(lists({ ssh: ["a@x.example:22"] }), lists({ ssh: ["a@x.example:22", "root@x.example:22"] }))).toEqual(["SSH 登入 root@x.example:22"]);
   });
   it("讀不到其中一個時也要確認", () => {
     expect(moveWidens(undefined, lists())).toHaveLength(1);
