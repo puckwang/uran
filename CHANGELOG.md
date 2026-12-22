@@ -63,6 +63,7 @@
 - `uran agent` 省略名稱時，沒有 `main` 而有 `default` 就用 `default`，不再另外建立 `main`
 - `uran status` 顯示 WebUI 的網址或沒有啟動的原因、待核准的數量，並標示 daemon 需要再執行 `uran start`；沒有啟用 GitLab 時也列出等你回答的提問
 - `uran config set` 對 `db`、`network`、`package` 等鍵說明該用的指令；`uran config get` 對打錯的鍵回 unknown key
+- 任務完成或失敗時，還沒執行的 GitLab 操作、轉移等核准一併失效，不再等你核准了卻不會執行
 
 ### Fixed
 - `engine = auto` 時沿用上次啟動的容器引擎，不再因 Podman 後來啟動而在另一個引擎多啟動一份服務；引擎改變時重啟 daemon
@@ -409,6 +410,7 @@
 - 從 0.5.0 升級後，升級前撤銷的核准不再讓 daemon 每 30 秒重送一次 GitLab 的 label
 - Bash 規則補上會漏掉的寫法：`git -c remote.*.push`、`mirror`、`url.*.insteadOf` 等改變 push 的設定，`git fetch --upload-pack` 等選項內的指令，`cd /proc/self` 後讀 `environ`；定義 `alias`、`hash -p`、`git -c include.path` 改為詢問
 - 改套件來源的規則加上 `UV_EXTRA_INDEX_URL` 與指向網址的 `--find-links` (含環境變數)
+- Agent 提問獲准後，其他核准被拒絕或逾期時，GitLab 的 label 不再停在 `agent::awaiting-approval`
 
 ## [0.5.0] - 2026-12-22
 
