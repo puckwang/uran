@@ -61,7 +61,10 @@ export function TipLayer() {
       if (h && e.target instanceof Element && e.target.matches(":focus-visible")) show(h);
     };
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && host) hide();
+      if (e.key !== "Escape" || !host) return;
+      // 只收提示：不讓同一個 Esc 關閉所在的對話框、側邊面板
+      e.preventDefault();
+      hide();
     };
     document.addEventListener("pointerover", over);
     document.addEventListener("focusin", focusIn);

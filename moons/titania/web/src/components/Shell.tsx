@@ -331,7 +331,8 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   useEffect(() => {
     if (!drawer) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setDrawer(false);
+      // 抽屜內的選單、改名對話框先處理 (同 Blade)
+      if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("dialog[open]")) setDrawer(false);
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
