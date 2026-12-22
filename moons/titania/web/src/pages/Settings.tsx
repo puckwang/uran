@@ -22,7 +22,7 @@ import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwar
 import { matchText, useFilteredPage } from "../lib/paging";
 import { href, type SettingsSection } from "../lib/router";
 import { GITHUB_TOKEN_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
-import { buildChanges, changedRows, checkSecret, configClash, draftOf, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
+import { buildChanges, changedRows, checkSecret, configClash, draftOf, draftText, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { rebase, type ServerDraft } from "../lib/serverDraft";
 import { useTick } from "../lib/stamp";
 import { useTight } from "../lib/viewport";
@@ -469,7 +469,7 @@ function Control({ row, entry, value, onChange }: { row: Row; entry: ConfigEntry
   if (k.t === "bool") return <Switch label={row.label} checked={value === true} disabled={disabled} onChange={onChange} />;
   if (k.t === "choice") {
     // 伺服器的值不在選項中時照原樣顯示 (停用)
-    const opts = k.options.some((o) => o.value === value) ? k.options : [...k.options, { value: String(value), label: String(value) }];
+    const opts = k.options.some((o) => o.value === value) ? k.options : [...k.options, { value: String(value), label: draftText(k, value) }];
     return <Select label={row.label} value={String(value)} options={opts} disabled={disabled} onChange={onChange} />;
   }
   if (k.t === "subset") {

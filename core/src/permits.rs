@@ -6,7 +6,8 @@
 //! - `deny`：拒絕 (只用於規則；動作的拒絕由各自的設定負責)
 //!
 //! 規則的風險分類寫死在這裡 (設定不能改分類)：高風險 (讀秘密、改 credential 或 remote、外送、繞過規則) 預設 `deny`，
-//! 編輯 `CLAUDE.md` 與 `.claude/` 預設 `ask`，背景執行預設 `notify`，其他內嵌的 deny 預設 `notify`、ask 維持 `ask`。
+//! 編輯 `CLAUDE.md` 與 `.claude/`、指令臨時換套件來源預設 `ask`，背景執行與改變指令名稱的意義預設 `notify`，
+//! 其他內嵌的 deny 預設 `notify`、ask 維持 `ask`。
 //! force push 與丟棄變更的規則由 `gitlab.force_push`、`agent.git_discard` 管，不在這裡。
 
 use crate::config::Config;
@@ -96,9 +97,40 @@ pub enum Risk {
     ClaudeFiles,
     /// `uran-bg start`：預設 notify
     Background,
+    /// 指令臨時換套件來源 (設定群組 `permissions.package_source`)：預設 ask
+    Source,
+    /// 讓之後的指令名稱或 git 設定代表別的 (alias、`hash -p`、`git -c include.path`；設定群組 `permissions.redefine`)：
+    /// 預設 notify
+    Redefine,
     /// 其他：內嵌在 deny 的預設 notify，在 ask 的維持 ask
     Other,
 }
+
+/// 一起設定的規則 (`uran config set <鍵>`、WebUI)：各條規則仍存在 `permissions.rules`，也能以 `uran permission` 分開設定
+pub const GROUPS: [(&str, Risk); 2] = [
+    ("permissions.redefine", Risk::Redefine),
+    ("permissions.package_source", Risk::Source),
+];
+
+/// 指令臨時換套件來源的關鍵字。`npm --registry`、`pip --index-url`、`dotnet restore --source` 等不在這裡 (高風險)
+const SOURCE: &[&str] = &[
+    "Bash(npx --registry",
+    "Bash(pnpx --registry",
+    "Bash(yarn * --registry",
+    "Bash(yarn --registry",
+    "Bash(uvx --index-url",
+    "Bash(dotnet build*--source",
+    "UV_EXTRA_INDEX_URL",
+    "find-links",
+    "FIND_LINKS",
+    "configfile",
+    "config-file",
+    "CONFIG_FILE",
+    "userconfig",
+    "USERCONFIG",
+    "globalconfig",
+    "GLOBALCONFIG",
+];
 
 /// 高風險的關鍵字 (規則字串含任一個即為高風險)。寧可多列：多列只是預設較嚴
 const HIGH: &[&str] = &[
@@ -140,21 +172,12 @@ const HIGH: &[&str] = &[
     "INDEX",
     "--index",
     "-index",
-    "find-links",
-    "FIND_LINKS",
     " -i ",
     "--source",
     "-s ",
     "add source",
     "update source",
     "enable source",
-    "configfile",
-    "config-file",
-    "CONFIG_FILE",
-    "userconfig",
-    "USERCONFIG",
-    "globalconfig",
-    "GLOBALCONFIG",
     "NUGET",
     "nuget.config",
     "NuGet.Config",
@@ -196,12 +219,19 @@ const HIGH: &[&str] = &[
 ];
 
 pub fn risk(rule: &str) -> Risk {
-    if rule.starts_with("Read(") || HIGH.iter().any(|k| rule.contains(k)) {
+    if rule.starts_with("Bash(") && SOURCE.iter().any(|k| rule.contains(k)) {
+        Risk::Source
+    } else if rule.starts_with("Read(") || HIGH.iter().any(|k| rule.contains(k)) {
         Risk::High
     } else if rule.starts_with("Edit(//workspace/") && (rule.ends_with("/CLAUDE.md)") || rule.contains("/.claude/")) {
         Risk::ClaudeFiles
     } else if rule.contains("uran-bg start") {
         Risk::Background
+    } else if ["Bash(alias ", "Bash(hash -p", "Bash(git -c include"]
+        .iter()
+        .any(|p| rule.starts_with(p))
+    {
+        Risk::Redefine
     } else {
         Risk::Other
     }
@@ -211,8 +241,8 @@ pub fn risk(rule: &str) -> Risk {
 pub fn default_rule_mode(rule: &str, embedded: Mode) -> Mode {
     match risk(rule) {
         Risk::High => Mode::Deny,
-        Risk::ClaudeFiles => Mode::Ask,
-        Risk::Background => Mode::Notify,
+        Risk::ClaudeFiles | Risk::Source => Mode::Ask,
+        Risk::Background | Risk::Redefine => Mode::Notify,
         Risk::Other if embedded == Mode::Deny => Mode::Notify,
         Risk::Other => embedded,
     }
@@ -224,6 +254,46 @@ pub fn rule_mode(cfg: &Config, rule: &str, embedded: Mode) -> Mode {
         Some(v) => Mode::parse(v).unwrap_or(embedded),
         None => default_rule_mode(rule, embedded),
     }
+}
+
+/// 設定群組 ([`GROUPS`]) 的規則與內嵌的位置；不是群組的鍵為 `None`
+fn group_rules(key: &str) -> Option<Vec<(String, Mode)>> {
+    let (_, kind) = GROUPS.iter().find(|(k, _)| *k == key)?;
+    let rules = embedded_rules().unwrap_or_default();
+    Some(rules.into_iter().filter(|(r, _)| risk(r) == *kind).collect())
+}
+
+/// 群組的規則各自設成不同的模式時 [`group_mode`] 的值 (只用於顯示，不能設定)
+pub const MIXED: &str = "mixed";
+
+/// 設定群組目前的模式；不是群組的鍵為 `None`
+pub fn group_mode(cfg: &Config, key: &str) -> Option<&'static str> {
+    let rules = group_rules(key)?;
+    let mut modes = rules.iter().map(|(r, e)| rule_mode(cfg, r, *e));
+    let first = modes.next()?;
+    Some(if modes.all(|m| m == first) {
+        first.as_str()
+    } else {
+        MIXED
+    })
+}
+
+/// 把群組的每條規則設成 `mode` (`None` 為恢復預設)；與預設相同的不存。不是群組的鍵為 `None`
+pub fn set_group(cfg: &Config, key: &str, mode: Option<&str>) -> Option<Result<Config>> {
+    let rules = group_rules(key)?;
+    let mode = match mode.map(|m| (m, Mode::parse(m))) {
+        Some((_, None)) => return Some(Err(Error::new(format!("{key} must be deny, ask, notify or silent")))),
+        Some((_, m)) => m,
+        None => None,
+    };
+    let mut new = cfg.clone();
+    for (r, e) in rules {
+        match mode.filter(|m| *m != default_rule_mode(&r, e)) {
+            Some(m) => new.permissions.rules.insert(r, m.as_str().into()),
+            None => new.permissions.rules.remove(&r),
+        };
+    }
+    Some(Ok(new))
 }
 
 /// 動作實際的模式 (預設 `ask`；不認得的值為 `ask`)
@@ -385,8 +455,63 @@ mod tests {
                 "Edit(~/.claude/statusline-command.sh)",
                 "Bash(uran-bg start*)",
                 "Bash(*/uran-bg start*)",
+                "Bash(alias *=*)",
+                "Bash(hash -p *)",
+                "Bash(git -c include*.path=*)",
             ]
         );
+        // 預設 ask 的：編輯 CLAUDE.md 等，與 0.5.0 之後新增的換套件來源 (原本就有的 `npm --registry` 等維持 deny)
+        let source: Vec<&str> = rules
+            .iter()
+            .filter(|(r, _)| risk(r) == Risk::Source)
+            .map(|(r, _)| r.as_str())
+            .collect();
+        assert_eq!(
+            source,
+            [
+                "Bash(npm *--userconfig*)",
+                "Bash(npm *--globalconfig*)",
+                "Bash(npx --registry*)",
+                "Bash(pnpm *--userconfig*)",
+                "Bash(pnpm *--globalconfig*)",
+                "Bash(pnpx --registry*)",
+                "Bash(yarn * --registry*)",
+                "Bash(yarn --registry*)",
+                "Bash(pip * --find-links*://*)",
+                "Bash(pip3 * --find-links*://*)",
+                "Bash(uv * --find-links*://*)",
+                "Bash(uv --config-file*)",
+                "Bash(uvx --index-url*)",
+                "Bash(dotnet restore*--configfile*)",
+                "Bash(dotnet build*--source*)",
+                "Bash(*PIP_FIND_LINKS*://*)",
+                "Bash(*UV_EXTRA_INDEX_URL*)",
+                "Bash(*UV_FIND_LINKS*://*)",
+                "Bash(*NPM_CONFIG_USERCONFIG*)",
+                "Bash(*npm_config_userconfig*)",
+                "Bash(*NPM_CONFIG_GLOBALCONFIG*)",
+                "Bash(*npm_config_globalconfig*)",
+                "Bash(*PIP_CONFIG_FILE*)",
+                "Bash(*UV_CONFIG_FILE*)",
+            ]
+        );
+        for r in source {
+            assert_eq!(default_rule_mode(r, Mode::Deny), Mode::Ask, "{r}");
+        }
+        for r in [
+            "Bash(npm *--registry=*)",
+            "Bash(pnpm * --registry*)",
+            "Bash(pip * --extra-index-url*)",
+            "Bash(uv * --index-url*)",
+            "Bash(*UV_INDEX_URL*)",
+            "Bash(*NUGET_*)",
+            "Bash(dotnet restore*--source*)",
+            "Bash(uv publish*)",
+            "Bash(pnpm config set*registry*)",
+        ] {
+            assert!(rules.iter().any(|(x, _)| x == r), "{r}");
+            assert_eq!(default_rule_mode(r, Mode::Deny), Mode::Deny, "{r}");
+        }
         // 高風險的例子
         for r in [
             "Read(~/.claude/.credentials.json)",
@@ -397,8 +522,8 @@ mod tests {
             "Bash(printenv)",
             "Bash(env)",
             "Bash(npm * --registry*)",
-            "Bash(pip * --find-links*://*)",
-            "Bash(*UV_FIND_LINKS*://*)",
+            "Bash(*CORE.SPARSE*)",
+            "Bash(*/bin/ssh *)",
             "Edit(//workspace/**/.npmrc)",
             "Bash(*GITHUB_TOKEN*)",
             "Bash(sh)",
@@ -467,6 +592,51 @@ mod tests {
         c.permissions.actions.insert("forward".into(), "yes".into());
         assert_eq!(rule_mode(&c, "Bash(tmux kill-*)", Mode::Deny), Mode::Deny);
         assert_eq!(action_mode(&c, "forward"), Mode::Ask);
+    }
+
+    /// 群組只是一次設定多條規則：存在 `permissions.rules`，與預設相同的不存；不認得的值拒絕
+    #[test]
+    fn groups_set_every_rule_and_report_mixed_modes() {
+        let base = Config::default();
+        for (key, default, count) in [
+            ("permissions.redefine", "notify", 3),
+            ("permissions.package_source", "ask", 24),
+        ] {
+            assert_eq!(group_rules(key).unwrap().len(), count);
+            assert_eq!(group_mode(&base, key), Some(default));
+            for m in ["deny", "ask", "notify", "silent"] {
+                let new = set_group(&base, key, Some(m)).unwrap().unwrap();
+                check(&new).unwrap();
+                assert_eq!(group_mode(&new, key), Some(m));
+                assert_eq!(new.permissions.rules.len(), if m == default { 0 } else { count });
+                assert_eq!(
+                    loosened(&base, &new),
+                    Mode::parse(m) > Mode::parse(default),
+                    "{key} {m}"
+                );
+                // 恢復預設；deny → 預設也是放寬
+                let back = set_group(&new, key, None).unwrap().unwrap();
+                assert_eq!(back, base);
+                assert_eq!(loosened(&new, &back), Mode::parse(m) < Mode::parse(default));
+            }
+            for bad in ["", "Deny", "allow", "mixed", "ask "] {
+                assert!(set_group(&base, key, Some(bad)).unwrap().is_err(), "{key} {bad:?}");
+            }
+        }
+        // 一條單獨改過：mixed，其他規則與其他群組不變；設定群組時蓋掉
+        let mut one = base.clone();
+        one.permissions
+            .rules
+            .insert("Bash(npx --registry*)".into(), "deny".into());
+        one.permissions.rules.insert("Bash(curl*-d *)".into(), "ask".into());
+        assert_eq!(group_mode(&one, "permissions.package_source"), Some(MIXED));
+        let all = set_group(&one, "permissions.package_source", Some("ask"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(all.permissions.rules.len(), 1);
+        for other in ["permissions.rules", "permissions.Redefine", "permissions", "agent.lsp"] {
+            assert!(group_mode(&base, other).is_none() && set_group(&base, other, Some("ask")).is_none());
+        }
     }
 
     #[test]

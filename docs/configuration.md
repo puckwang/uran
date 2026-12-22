@@ -352,20 +352,25 @@ flowchart LR
 
 - `permissions.<動作>` (預設 `ask`)：`package`、`forward`、`transfer`
     - `notify`、`silent`：請求立即核准 (核准者 `auto`) 並套用，失敗時每 30 秒重試
+- `permissions.redefine` (預設 `notify`)、`permissions.package_source` (預設 `ask`)：一次設定下表同一分類的所有 `Bash(...)` 規則，以 `uran config set` 或 WebUI 的「設定 → 權限」修改
+    - 不另外存，等於逐條設定 `permissions.rules`；各條模式不同時顯示 `mixed`
+    - 設為 `ask` 的指令，在沒有人能回答的地方 (不受信任的任務回合) 等於拒絕
 - `permissions.rules."<規則>"`：內嵌 managed-settings 的 deny、ask 規則 (`uran permission list` 列出)，下次 session 生效
     - 預設依風險分類 (寫死在程式，設定不能改分類)
 
 | 分類 | 例子 | 預設 |
 |---|---|---|
-| 高風險：讀秘密、改 credential、registry 或 remote、外送、繞過規則比對 | `Read(~/.netrc)`、`Bash(npm *--userconfig*)`、`Bash(curl*-d *)`、`Bash(git config *)`、`Bash(ssh *)`、`WebSearch` | `deny` |
+| 高風險：讀秘密、改 credential、registry 或 remote、外送、繞過規則比對 | `Read(~/.netrc)`、`Bash(npm * --registry*)`、`Bash(curl*-d *)`、`Bash(git config *)`、`Bash(ssh *)`、`WebSearch` | `deny` |
 | 高風險：在主機上會執行的 workspace 檔案 (你執行 git、開 VS Code、進入資料夾、用 Claude Code 時) | `.git/hooks`、`.vscode`、`.envrc`、`.husky`、`.pre-commit-config.yaml`、`.mcp.json` | `deny` |
 | 編輯 workspace 的 `CLAUDE.md`、`.claude/` | `Edit(//workspace/**/CLAUDE.md)` | `ask` |
+| 臨時換套件來源 (`permissions.package_source`)：不經過 uran 的套件代理 | `Bash(npx --registry*)`、`Bash(npm *--userconfig*)`、`Bash(*UV_EXTRA_INDEX_URL*)`、`Bash(dotnet restore*--configfile*)` | `ask` |
+| 讓之後的指令代表別的 (`permissions.redefine`) | `Bash(alias *=*)`、`Bash(hash -p *)`、`Bash(git -c include*.path=*)` | `notify` |
 | 背景執行 | `Bash(uran-bg start*)` | `notify` |
 | 其他內嵌在 deny 的 | `Bash(tmux kill-*)`、`Edit(//workspace/**/.gitlab-ci.yml)`、`Edit(~/.claude/CLAUDE.md)` | `notify` |
 | 其他內嵌在 ask 的 | `Bash(claude mcp *)` | `ask` |
 
 - 放寬 (`deny` < `ask` < `notify` < `silent`) 需 `--yes`；不認得的值視為內嵌的位置 (動作為 `ask`)
-- **通知**：hook 回報的 Bash 指令與檔案路徑 (前 256 字元) 比對到 `notify` 的規則時通知，通知存遮蔽秘密後的前 300 字元 (hook 可被 agent 偽造，只用於通知)
+- **通知**：hook 回報的 Bash 指令與檔案路徑 (前 256 字元) 比對到 `notify` 的規則時通知，通知存遮蔽秘密後的前 300 字元 (hook 可被 agent 偽造，只用於通知)；`permissions.redefine` 的規則在執行前就通知，指令失敗也算
 - `agents.<名稱>.approves` 多了可代核准的名稱也是放寬
 - **暫時允許**：WebUI 對話中編輯 `CLAUDE.md`、`.claude/` 的詢問可選「允許 1 小時」、「這段對話都允許」、「永久允許」
     - 1 小時與這段對話記在 core daemon 的記憶體，daemon 重啟後失效
@@ -425,6 +430,9 @@ WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#
 - `2026120801_web_hostname`：`web.hostname = "localhost"` 且沒有自備憑證時改為 `uran.localhost`，自動套用
 - `2026122110_remove_supervises`：移除各 Agent 的 `supervises` (Supervisor 已移除)，自動套用
 - `2026122120_work_modes`：`coordinates` 不是空的 Agent 加上 `modes = ["coordinate"]` (清單保留)，其他 Agent 不加 (只有對話、任務佇列關閉)，自動套用
+- `2026122201_rule_names`：`permissions.rules` 中改寫過的規則換成新的名稱，模式不變，自動套用
+    - `Bash(*/ssh *)` 等 15 條網路工具 → `Bash(*/bin/ssh *)`
+    - `Bash(*PARSE*)` → `Bash(*PARSECHECKOUT*)`、`Bash(*PARSE-CHECKOUT*)`、`Bash(*CORE.SPARSE*)`
 
 `tasks.db` 的遷移自動套用，不需確認。既有的 `tasks.db` 改 schema 前先以 `VACUUM INTO` 備份為同目錄的 `tasks.db.bak-<原本的版本>` (0600，只留最新的 3 個)，備份失敗時不遷移。退回上一版時，`uran stop` 後以備份取代 `tasks.db`，並刪除同目錄的 `tasks.db-wal`、`tasks.db-shm` (留著時 SQLite 會把備份之後的內容寫回來)；之後新增的任務與核准不在備份內。
 

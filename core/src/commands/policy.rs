@@ -258,12 +258,14 @@ pub fn permission(ctx: &mut Context, cmd: PermissionCmd) -> Result<()> {
         }
         for (r, e) in permits::embedded_rules()? {
             let (now, def) = (permits::rule_mode(&ctx.cfg, &r, e), permits::default_rule_mode(&r, e));
-            let risk = if permits::risk(&r) == permits::Risk::High {
-                "\thigh risk"
-            } else {
-                ""
+            let kind = permits::risk(&r);
+            // 可以 `uran config set permissions.<群組>` 一起設定的規則標出群組
+            let note = match permits::GROUPS.iter().find(|(_, k)| *k == kind) {
+                Some((key, _)) => format!("\t{key}"),
+                None if kind == permits::Risk::High => "\thigh risk".into(),
+                None => String::new(),
             };
-            println!("{r}\t{}\tdefault {}{risk}", now.as_str(), def.as_str());
+            println!("{r}\t{}\tdefault {}{note}", now.as_str(), def.as_str());
         }
         return Ok(());
     }

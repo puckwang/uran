@@ -56,6 +56,10 @@ const choice = (...o: [string, string][]): Kind => ({ t: "choice", options: o.ma
 const POLICY = choice(["deny", "禁止"], ["ask", "詢問"], ["allow", "允許"]);
 /** 權限頁的三態 (值同 POLICY，順序與文字同權限的其他列) */
 const PERM3 = choice(["allow", "允許"], ["ask", "詢問"], ["deny", "拒絕"]);
+/** 一組 Bash 規則的模式 (同 `uran permission`)；mixed 是各條規則以 CLI 設成不同的模式，只顯示 */
+const RULE_MODE = choice(["silent", "執行，不通知"], ["notify", "執行並通知"], ["ask", "詢問"], ["deny", "拒絕"]);
+/** 規則各自不同時的顯示 (伺服器的 `mixed`) */
+export const MIXED_LABEL = "各規則不同";
 const perm = (op: string, withSwitch = true): Kind => ({ t: "perm", allow: withSwitch ? `gitlab.allow.${op}` : null, approval: `gitlab.approval.${op}` });
 /** 三態權限的選項 */
 export const PERM_OPTIONS = [
@@ -254,6 +258,13 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
     {
+      title: "Bash 指令",
+      rows: [
+        { key: "permissions.redefine", label: "定義 alias、hash -p、git include.path", kind: RULE_MODE },
+        { key: "permissions.package_source", label: "臨時換套件來源", kind: RULE_MODE },
+      ],
+    },
+    {
       title: "留言清洗",
       rows: [
         { key: "gitlab.comment_filters.mentions", label: "@mention", kind: choice(["trusted", "只有信任名單"], ["users", "任何使用者"], ["any", "不限"]) },
@@ -325,6 +336,10 @@ export const HELP: Record<string, string> = {
   "gitlab.comment_filters.embeds": "擋圖片與影音嵌入、HTML、PlantUML 等由伺服器渲染的區塊 (會向外部發出請求，可夾帶資料)。關閉會放寬。其他規則還開著時 HTML 仍跳脫 (避免繞過)。行首的 quick action (/merge 等) 與秘密一律處理。",
   "gitlab.push_key_shapes": "push 的內容有像 key 的字串 (glpat-、PRIVATE KEY 等) 時：擋下 (預設)，或照常 push 並通知你、寫稽核。uran 設定的秘密一律擋下。改為通知會放寬。",
   "gitlab.push_foreign": "push 到不是 bot 建立、也不在分支前綴內的既有分支 (例如 MR 作者的分支)。只接受 fast-forward。預設詢問；往允許改會放寬。",
+  "permissions.redefine":
+    "Agent 定義 alias (含 BASH_ALIASES)、執行 hash -p 或 git -c include.path，讓之後的指令代表別的。預設執行並通知；看得懂的內容仍照其他規則 (例如 alias 成 git push --force)。往執行改會放寬。重建 agent 容器後生效 (系統 → 套用)。",
+  "permissions.package_source":
+    "指令臨時換套件來源，例如 npx --registry、yarn --registry、UV_EXTRA_INDEX_URL、--find-links 網址、另一份 npm、pip、uv、NuGet 設定檔；換了之後不經過 uran 的套件代理。預設詢問；不受信任的任務等於拒絕。npm --registry、pip --index-url 等仍一律拒絕，不受這裡影響。往執行改會放寬。重建 agent 容器後生效 (系統 → 套用)。",
   "gitlab.mr.triggers": "哪些 GitLab To-Do 會成為任務：把 bot 指定為 reviewer、在 MR 或留言 @bot。預設都開；都關掉時只剩觸發 label 與手動建立。開啟屬於放寬。",
   "gitlab.issue.triggers": "哪些 GitLab To-Do 會成為任務：把 Issue 指派給 bot、在 Issue 或留言 @bot。預設都開；都關掉時只剩觸發 label 與手動建立。開啟屬於放寬。",
   "gitlab.mr.label": "帶這個 label 的 MR 成為任務 (不需 @bot)。預設 ai-review；空白為關閉。",
@@ -512,7 +527,7 @@ export function draftText(kind: Kind, v: string | boolean): string {
   if (kind.t === "bool") return v === true ? "開啟" : "關閉";
   const s = String(v);
   const options: readonly { value: string; label: string }[] = kind.t === "perm" ? PERM_OPTIONS : kind.t === "choice" || kind.t === "subset" ? kind.options : [];
-  const name = (x: string) => options.find((o) => o.value === x)?.label ?? x;
+  const name = (x: string) => options.find((o) => o.value === x)?.label ?? (x === "mixed" ? MIXED_LABEL : x);
   return kind.t === "list" || kind.t === "subset" ? splitList(s).map(name).join("、") : name(s);
 }
 

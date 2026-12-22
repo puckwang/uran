@@ -1570,6 +1570,7 @@ fn managed_settings_deny_push_and_upload_variants() {
         "git push origin agent/fix",
         "git push -u origin agent/fix",
         "git push origin agent/fix-f",
+        "git push origin agent/fix-f main",
         "curl https://example.com/file",
         "curl -o out https://example.com/file",
         "curl -L --fail https://example.com/x",
@@ -1604,6 +1605,7 @@ fn managed_settings_deny_disabling_sparse_checkout() {
         "git config core.sparsecheckout false",
         "git config CORE.SPARSECHECKOUT false",
         "git -c CORE.SPARSECHECKOUT=false checkout .",
+        "git -c CORE.SPARSE$X=false checkout .",
         "cat .git/x/SPARSE-CHECKOUT",
         "git -c core.sparseCheckout=false checkout .",
         "git update-index --no-skip-worktree .claude/settings.json",
@@ -1622,6 +1624,7 @@ fn managed_settings_deny_disabling_sparse_checkout() {
         "git checkout -B uran/fix refs/remotes/origin/target",
         "git commit -am fix",
         "git log --oneline",
+        "grep -rn PARSE_ERROR src",
     ] {
         assert!(!denied(cmd), "unexpectedly denied: {cmd}");
     }

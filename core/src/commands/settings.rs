@@ -255,6 +255,8 @@ const KEYS: &[&str] = &[
     "web.idle_minutes",
     "web.max_hours",
     "web.chat_minutes",
+    "permissions.redefine",
+    "permissions.package_source",
 ];
 
 /// WebUI 能對一個鍵做什麼 (docs/web/README.md「設定」)。表外的鍵一律拒絕 (fail closed)。
@@ -365,6 +367,9 @@ const LEVELS: &[(&str, Level)] = &[
     ("web.max_hours", Level::Direct),
     // 對話每個回合的時限 (延長是放寬，稽核記 loosening)
     ("web.chat_minutes", Level::Direct),
+    // 一次設定一組規則 (crate::permits::GROUPS)；放寬時稽核記 loosening
+    ("permissions.redefine", Level::Direct),
+    ("permissions.package_source", Level::Direct),
 ];
 
 /// 鍵的級別 (位元組完全相等)；表外為 `None`
@@ -398,6 +403,9 @@ pub fn apply_web(cfg: &Config, key: &str, raw: Option<&str>) -> Result<Config> {
 
 /// 鍵的目前值 (TOML)；未設定為 `None`。workspace 未設定時為實際使用的位置 (同 `uran config get`)。
 pub fn current_value(cfg: &Config, key: &str) -> Option<toml::Value> {
+    if let Some(m) = crate::permits::group_mode(cfg, key) {
+        return Some(toml::Value::String(m.into()));
+    }
     let table = to_table(cfg).ok()?;
     match get_path(&table, key) {
         Some(v) => Some(v.clone()),
@@ -762,6 +770,9 @@ pub fn apply_set(cfg: &Config, key: &str, raw: Option<&str>) -> Result<Config> {
     if raw.is_some_and(|r| r.chars().any(char::is_control)) {
         return Err(Error::new("value must not contain control characters"));
     }
+    if let Some(new) = crate::permits::set_group(cfg, key, raw) {
+        return new;
+    }
     let mut table = to_table(cfg)?;
     let parts: Vec<&str> = key.split('.').collect();
     let (field, sections) = parts.split_last().ok_or_else(|| Error::new("empty key"))?;
@@ -805,7 +816,7 @@ pub fn config(ctx: &mut Context, cmd: ConfigCmd) -> Result<()> {
             }
             match key {
                 None => print!("{}", toml::to_string(&table).map_err(|e| Error::new(e.to_string()))?),
-                Some(k) => match get_path(&table, &k) {
+                Some(k) => match current_value(&ctx.cfg, &k) {
                     Some(v) => println!("{v}"),
                     None => return Err(no_value(&k)),
                 },
@@ -945,6 +956,9 @@ fn set_effect(key: &str) -> &'static str {
         "agent.telemetry" => "saved; applies to the next session",
         "agent.image_max_age_days" => "saved; applies to the next check",
         "web.chat_minutes" => "saved; applies to the next turn",
+        k if k.starts_with("permissions.") => {
+            "saved; applies when the agent container is recreated (the next `uran start` with no session open)"
+        }
         k if k.starts_with("gitlab.") => {
             "saved; a stricter value applies now, any other change on the next `uran start`"
         }
@@ -2028,6 +2042,36 @@ mod tests {
         ] {
             assert_eq!(level(bad), None, "{bad:?}");
         }
+    }
+
+    /// 規則群組：CLI 與 WebUI 同一套；放寬 (含從 deny 恢復預設) 要確認，`mixed` 不能設定
+    #[test]
+    fn rule_groups_are_set_like_other_keys() {
+        let cfg = Config::default();
+        let key = "permissions.package_source";
+        assert_eq!(current_value(&cfg, key).unwrap().as_str(), Some("ask"));
+        assert_eq!(
+            current_value(&cfg, "permissions.redefine").unwrap().as_str(),
+            Some("notify")
+        );
+        let deny = apply_web(&cfg, key, Some("deny")).unwrap();
+        assert_eq!(deny, apply_set(&cfg, key, Some("deny")).unwrap());
+        assert_eq!(current_value(&deny, key).unwrap().as_str(), Some("deny"));
+        assert!(!loosening(&cfg, &deny));
+        assert!(loosening(&deny, &apply_set(&deny, key, None).unwrap()));
+        assert!(loosening(&cfg, &apply_set(&cfg, key, Some("notify")).unwrap()));
+        for bad in ["mixed", "allow", "DENY", "", "ask\n"] {
+            assert!(apply_set(&cfg, key, Some(bad)).is_err(), "{bad:?}");
+        }
+        for other in ["permissions.rules", "permissions.package", "permissions.PACKAGE_SOURCE"] {
+            assert!(apply_set(&cfg, other, Some("ask")).is_err(), "{other}");
+            assert!(apply_web(&cfg, other, Some("ask")).is_err(), "{other}");
+        }
+        let mut one = cfg.clone();
+        one.permissions
+            .rules
+            .insert("Bash(uvx --index-url*)".into(), "silent".into());
+        assert_eq!(current_value(&one, key).unwrap().as_str(), Some("mixed"));
     }
 
     #[test]

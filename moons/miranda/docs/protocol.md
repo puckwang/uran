@@ -201,13 +201,13 @@ core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `app
 
 | 欄位 | 規則 |
 |---|---|
-| `kind` | `tool`：PostToolUse；`tool_failure`：PostToolUseFailure |
+| `kind` | `tool`：PostToolUse；`tool_failure`：PostToolUseFailure；`redefine`：Bash 執行前，定義 alias、`hash -p`、`git -c include.path`，只用於通知、不算用量，要有 `target` |
 | | 都要有 `tool`、不可有 `model` |
 | | `turn`：Stop、SubagentStop，不可有 `tool`、`skill` |
 | `tool`、`skill`、`model` | 選用，1..=128 個 `[A-Za-z0-9_.:@/-]` |
 | `input_tokens`、`output_tokens`、`cache_read_tokens`、`cache_creation_tokens`、`cache_creation_1h_tokens` | 選用，0..=10^9 的整數；`cache_creation_1h_tokens` (1 小時 TTL 的 cache write) 不可大於 `cache_creation_tokens` |
 | `claude_session` | 選用，Claude Code 的 session id (hook 輸入的 `session_id`)：8..=64 個小寫 hex 與 `-` |
-| `target` | 選用，只限 `tool`：Bash 的指令或檔案路徑，1..=1024 位元組、不含控制字元 (hook 送前 256 字元，控制字元換成空白)；core 比對[權限模式](../../../docs/configuration.md#權限模式) notify 的規則，符合時通知存遮蔽秘密後的前 300 字元，其他不儲存 |
+| `target` | 選用，只限 `tool` 與 `redefine`：Bash 的指令 (`redefine` 為換成規則寫法的那個定義) 或檔案路徑，1..=1024 位元組、不含控制字元 (hook 送前 256 字元，控制字元換成空白)；core 比對[權限模式](../../../docs/configuration.md#權限模式) notify 的規則，符合時通知存遮蔽秘密後的前 300 字元，其他不儲存 |
 | 其他欄位、重複的 key、型別不符 | 400 |
 
 | 結果 | 回應 |
