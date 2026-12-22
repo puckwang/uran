@@ -37,6 +37,10 @@ pub const ASK_USER_QUESTION: &str = "AskUserQuestion";
 pub const QUESTION_SHOWN: &str = "The question and its options are now shown to the user in the WebUI. End this turn now without further tool calls; the user will answer in the next message.";
 /// 權限詢問等待回答的時間：超過視為拒絕
 pub const PERMIT_MS: i64 = 10 * 60_000;
+/// 逾時的權限詢問給 agent 與對話紀錄的說明
+const PERMIT_EXPIRED: &str = "no answer in 10 minutes";
+/// 每個回合最多留幾個還沒取走的回答 (回合或 tool 被中斷時 miranda 不會再來取；超過時丟掉最舊的)
+const MAX_ANSWERED: usize = 16;
 /// `timeout` 在回合時間之外多給的秒數 (daemon 不在時，容器內的回合也會停止)
 const GRACE_SECS: u64 = 30;
 /// `web` 回合的牆上時間最多是時限的幾倍 (等待權限詢問最多不計入 `倍數 - 1` 個時限，見 [`Clock`])
@@ -64,7 +68,7 @@ pub struct Spec<'a> {
     /// 這個回合的 `URAN_SESSION` ([`agent::new_session_id`]；每回合一個新的)
     pub session: String,
     /// session 紀錄的種類：新對話為 `chat`，立即開始與 Auto 為 `auto`
-    pub kind: &'static str,
+    pub kind: agent::SessionKind,
     /// 權限詢問由 WebUI 回答 (`web` 來源的回合)
     pub web: bool,
     /// 使用者送出的文字 (記為 `user` 事件)；Auto 與立即開始為 `None`
@@ -133,6 +137,8 @@ struct Live {
     /// 停止後已在容器內 `pkill` 過 (只做一次)
     pkilled: bool,
     ask: Option<Ask>,
+    /// 已回答、miranda 還沒取走的詢問 (之後又有新的詢問時移到這裡)
+    answered: Vec<Ask>,
 }
 
 /// 回合的時限：等使用者回答權限詢問的時間不計入
@@ -658,6 +664,7 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>) -> Result<()
         stop: None,
         pkilled: false,
         ask: None,
+        answered: Vec::new(),
     });
     Ok(())
 }
@@ -918,6 +925,7 @@ fn tick(ctx: &Context) {
                 && now >= ask.expires_ms
             {
                 ask.answer = Some(false);
+                ask.note = Some(PERMIT_EXPIRED);
                 l.clock.expired();
                 expired.push((l.chat.clone(), l.turn, ask.tool.clone(), ask.sha256.clone()));
             }
@@ -958,7 +966,7 @@ fn tick(ctx: &Context) {
         let ev = ChatEvent {
             tool: Some(tool),
             allow: Some(false),
-            ..chats::event("permit", Some("no answer in 10 minutes".into()))
+            ..chats::event("permit", Some(PERMIT_EXPIRED.into()))
         };
         let _ = push(&ctx.home, &chat, turn, vec![ev]);
         if let Err(e) = Store::open(&ctx.home).and_then(|s| s.chat_transition(&chat, Transition::Answered)) {
@@ -1002,6 +1010,7 @@ fn finish(ctx: &Context, mut l: Live) {
         }
         None => (None, String::new()),
     };
+    set_turn_model(&l.session, None);
     let ok_exit = status.is_some_and(|s| s.success());
     let stopped = l.stop.as_ref().map(|(why, _)| why.clone());
     let user_stop = stopped.as_deref() == Some(STOPPED_BY_USER);
@@ -1018,10 +1027,17 @@ fn finish(ctx: &Context, mut l: Live) {
     };
     let mut events = Vec::new();
     if user_stop {
-        // 使用者停止的回合：之後才決定的核准不自動接續
-        if let Ok(store) = Store::open(&ctx.home)
-            && let Err(e) = store.chat_clear_session(&l.chat)
-        {
+        // 使用者停止的回合：之後才決定的核准不自動接續，停止前排入的訊息清除 (按下停止之後才送出的照常送)
+        let since = l.stop.as_ref().map_or(Duration::ZERO, |(_, at)| at.elapsed());
+        let stopped_ms = time::now_ms() - i64::try_from(since.as_millis()).unwrap_or(0);
+        let cleared = Store::open(&ctx.home).and_then(|store| {
+            store.chat_clear_session(&l.chat)?;
+            for m in store.inbox(&l.chat)?.iter().filter(|m| m.created_ms <= stopped_ms) {
+                store.inbox_remove(&l.chat, m.id)?;
+            }
+            Ok(())
+        });
+        if let Err(e) = cleared {
             dlog!("chat {}: {}", l.chat, sanitize::terminal_safe(&e.0));
         }
         events.push(turn_end(STOPPED_BY_USER, false));
@@ -1178,6 +1194,13 @@ pub fn permit_ask(
         if l.ask.as_ref().is_some_and(|a| a.answer.is_none()) {
             return Err(Error::new("another permission prompt of this chat is waiting"));
         }
+        // 回答了但 miranda 還沒取走 (每秒輪詢)：留著等它取，不被新的詢問蓋掉
+        if let Some(a) = l.ask.take() {
+            if l.answered.len() >= MAX_ANSWERED {
+                l.answered.remove(0);
+            }
+            l.answered.push(a);
+        }
         // 選擇題：不等使用者，直接拒絕 (WebUI 由 tool 呼叫的紀錄顯示選項)；不改對話狀態、不發權限詢問的事件
         if tool == ASK_USER_QUESTION {
             let request_id = new_uuid()?;
@@ -1301,23 +1324,22 @@ pub fn permit_poll(agent: &str, session: &str, request_id: &str) -> Value {
     };
     if l.stop.is_some() {
         l.ask = None;
+        l.answered.clear();
         return deny("the chat turn was stopped");
     }
-    match &l.ask {
-        Some(a) if a.request_id == request_id => match a.answer {
-            None => json!({"pending": true}),
-            Some(true) => {
-                let v = json!({"behavior": "allow", "updatedInput": a.input});
-                l.ask = None;
-                v
-            }
-            Some(false) => {
-                let why = a.note.unwrap_or("the user denied this tool call");
-                l.ask = None;
-                deny(why)
-            }
-        },
-        _ => deny("no such permission prompt"),
+    let taken = match &l.ask {
+        Some(a) if a.request_id == request_id && a.answer.is_none() => return json!({"pending": true}),
+        Some(a) if a.request_id == request_id => l.ask.take(),
+        _ => l
+            .answered
+            .iter()
+            .position(|a| a.request_id == request_id)
+            .map(|i| l.answered.remove(i)),
+    };
+    match taken {
+        Some(a) if a.answer == Some(true) => json!({"behavior": "allow", "updatedInput": a.input}),
+        Some(a) => deny(a.note.unwrap_or("the user denied this tool call")),
+        None => deny("no such permission prompt"),
     }
 }
 
@@ -1799,7 +1821,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             Spec {
                 chat: &c,
                 session: agent::new_session_id(),
-                kind: "chat",
+                kind: agent::SessionKind::Chat,
                 web: true,
                 user_text: Some(text),
                 prompt: text.into(),
@@ -1955,11 +1977,17 @@ exit 1"#,
         );
         let c = new_chat(&f);
         turn(&f, &c, "go").unwrap();
+        let session = session_of(&c.id);
+        set_turn_model_for_test(&session, "claude-opus-5-5");
         let t = Instant::now();
         assert!(stop(&c.id, None));
         let done = settle(&f, &c.id);
         assert!(t.elapsed() < Duration::from_secs(10));
         assert_eq!(done.state, State::Idle);
+        assert!(
+            !TURN_MODELS.lock().unwrap().contains_key(&session),
+            "forgotten with the turn"
+        );
         let evs = events(&f, &c.id);
         let end = evs.last().unwrap();
         assert_eq!(
@@ -2471,6 +2499,20 @@ exit 1"#,
             permit_poll("main", &session, &rid),
             json!({"behavior": "allow", "updatedInput": input})
         );
+        // 平行的兩個詢問：第一個回答後、還沒被取走時來了第二個：兩個都拿到自己的答案，各只能取一次
+        let first = ask("main", &session, Some(&ip)).unwrap();
+        permit_answer(&f.ctx.home, &c.id, &first, true).unwrap();
+        let second = ask("main", &session, Some(&ip)).unwrap();
+        assert!(
+            permit_answer(&f.ctx.home, &c.id, &first, false).is_err(),
+            "already answered"
+        );
+        assert_eq!(permit_poll("main", &session, &second), json!({"pending": true}));
+        assert_eq!(permit_poll("main", "ffffffffffffffff", &first)["behavior"], "deny");
+        assert_eq!(permit_poll("main", &session, &first)["behavior"], "allow");
+        assert_eq!(permit_poll("main", &session, &first)["behavior"], "deny", "single use");
+        permit_answer(&f.ctx.home, &c.id, &second, false).unwrap();
+        assert_eq!(permit_poll("main", &session, &second)["behavior"], "deny");
         // 第二個詢問：拒絕
         let rid = ask("main", &session, Some(&ip)).unwrap();
         permit_answer(&f.ctx.home, &c.id, &rid, false).unwrap();
@@ -2481,7 +2523,11 @@ exit 1"#,
             l.ask.as_mut().unwrap().expires_ms = 0;
         }
         tick(&f.ctx);
-        assert_eq!(permit_poll("main", &session, &rid)["behavior"], "deny");
+        assert_eq!(
+            permit_poll("main", &session, &rid),
+            json!({"behavior": "deny", "message": PERMIT_EXPIRED}),
+            "not reported as the user's refusal"
+        );
         assert!(permit_answer(&f.ctx.home, &c.id, &rid, true).is_err(), "expired");
         // 停止：等待中的詢問拒絕
         let rid = ask("main", &session, Some(&ip)).unwrap();
@@ -2490,7 +2536,7 @@ exit 1"#,
         settle(&f, &c.id);
         let evs = events(&f, &c.id);
         let k = kinds(&evs);
-        assert_eq!(k.iter().filter(|k| **k == "permit").count(), 7, "{k:?}");
+        assert_eq!(k.iter().filter(|k| **k == "permit").count(), 11, "{k:?}");
     }
 
     /// Auto 的回合 (web = false) 不詢問
@@ -2506,7 +2552,7 @@ exit 1"#,
             Spec {
                 chat: &c,
                 session: agent::new_session_id(),
-                kind: "auto",
+                kind: agent::SessionKind::Auto,
                 web: false,
                 user_text: None,
                 prompt: "p".into(),
@@ -2530,6 +2576,61 @@ exit 1"#,
         assert_eq!(done.state, State::Failed, "stopped by Auto is not the user's stop");
     }
 
+    /// 任務回合 (WebUI 的「開始」) 留下的 session 紀錄讀得回來：不會被當成閒置，daemon 換版時也等它結束
+    #[test]
+    fn task_turns_count_as_live_sessions() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake("exec sleep 30");
+        let s = Store::open(&f.ctx.home).unwrap();
+        let id = s.add("t", "body", "user").unwrap();
+        s.claim(id, "main").unwrap();
+        let t = s.get(id).unwrap().unwrap();
+        let run_id = s.auto_run_start_by("main", id, "0123456789abcdef", true).unwrap();
+        let run = super::super::task_run::start_turn_in(
+            &f.ctx,
+            &f.cfg,
+            &s,
+            "main",
+            &t,
+            "task",
+            "0123456789abcdef",
+            run_id,
+            None,
+        )
+        .unwrap();
+        let state = f.ctx.path(home::STATE);
+        let live = agent::live_session_list(&state);
+        assert_eq!(
+            live.iter()
+                .map(|x| (x.agent.as_str(), x.kind, x.task))
+                .collect::<Vec<_>>(),
+            [("main", "auto", Some(id))]
+        );
+        assert_eq!(agent::live_auto_sessions(&state), 1);
+        stop(&run.chat, None);
+        settle(&f, &run.chat);
+    }
+
+    /// 使用者停止：停止前排入的訊息一併清除 (不會在回合停下後自動送出)，停止之後才送出的留著；其他原因的停止不清
+    #[test]
+    fn a_user_stop_clears_the_queued_messages() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake("exec sleep 30");
+        let s = Store::open(&f.ctx.home).unwrap();
+        for (reason, left) in [(None, vec!["later"]), (Some("timed out"), vec!["queued", "later"])] {
+            let c = new_chat(&f);
+            turn(&f, &c, "go").unwrap();
+            s.inbox_add(&c.id, "queued").unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            assert!(stop(&c.id, reason));
+            std::thread::sleep(Duration::from_millis(20));
+            s.inbox_add(&c.id, "later").unwrap();
+            settle(&f, &c.id);
+            let texts: Vec<String> = s.inbox(&c.id).unwrap().into_iter().map(|m| m.text).collect();
+            assert_eq!(texts, left, "{reason:?}");
+        }
+    }
+
     /// 不受信任的任務 (WebUI 的立即開始、接續它留下的對話) 也不詢問：與 Auto 相同，`ask` 一律拒絕
     #[test]
     fn untrusted_web_turns_never_ask() {
@@ -2547,7 +2648,7 @@ exit 1"#,
             Spec {
                 chat: &c,
                 session: agent::new_session_id(),
-                kind: "auto",
+                kind: agent::SessionKind::Auto,
                 web: true,
                 user_text: None,
                 prompt: "p".into(),
@@ -2936,6 +3037,21 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         assert!(from(&session, Some(&ip), yes(none)).is_err());
         let elsewhere = ask("gitlab comment", "", "e", "0123456789abcdef");
         assert!(from(&session, Some(&ip), yes(elsewhere)).is_err());
+        // 通知寫不進去：不排程 (你看不到也取消不了)，到期也不核准，也不算進每回合的筆數
+        s.conn_for_tests()
+            .execute_batch("CREATE TRIGGER no_notice BEFORE INSERT ON notices BEGIN SELECT RAISE(ABORT, 'full'); END;")
+            .unwrap();
+        for _ in 0..=super::super::threads::PARENT_PER_TURN {
+            let e = from(&session, Some(&ip), yes(ap)).unwrap_err().0;
+            assert!(!e.contains("per turn"), "{e}");
+        }
+        s.conn_for_tests().execute_batch("DROP TRIGGER no_notice;").unwrap();
+        super::super::threads::approve_due(
+            &s,
+            &f.cfg,
+            crate::time::now_ms() + super::super::threads::PARENT_DELAY_MS + 1000,
+        );
+        assert_eq!(s.approval(ap).unwrap().unwrap().status, "pending");
         // 核准：排定，30 秒內仍等待中，通知你；到期才核准
         let r = from(&session, Some(&ip), yes(ap)).unwrap();
         assert_eq!(r["status"], "scheduled");

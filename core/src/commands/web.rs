@@ -4520,7 +4520,13 @@ mod tests {
         let rec = super::super::agent::Session::record(
             &state,
             std::process::id(),
-            &super::super::agent::session_label("chat", "x", "0123456789abcdef", "default", None),
+            &super::super::agent::session_label(
+                super::super::agent::SessionKind::Chat,
+                "x",
+                "0123456789abcdef",
+                "default",
+                None,
+            ),
         )
         .unwrap();
         assert_eq!(call(&c, del)["ok"], false, "a running chat turn blocks the delete");
@@ -4602,6 +4608,29 @@ mod tests {
         for bad in ["../z", "Z", "z/../y", ""] {
             assert_eq!(rename(bad)["ok"], false, "{bad}");
         }
+        let chat = s
+            .chat_create(
+                "0f8fad5b-d9cb-469f-a165-70867728950e",
+                "x",
+                "default",
+                "web",
+                None,
+                "hi",
+            )
+            .unwrap();
+        s.chat_transition(&chat.id, crate::tasks::chats::Transition::StartTurn)
+            .unwrap();
+        s.chat_transition(&chat.id, crate::tasks::chats::Transition::TurnDone)
+            .unwrap();
+        // 刪除過的同名 Agent 留下的資料夾：拒絕，對話沒有被封存，也不寫稽核
+        std::fs::create_dir(ws.join("z")).unwrap();
+        assert!(rename("z").to_string().contains("already exists"));
+        assert_eq!(
+            s.chat(&chat.id).unwrap().unwrap().state,
+            crate::tasks::chats::State::Idle
+        );
+        assert!(!audit_lines(&c).contains(r#""op":"rename""#));
+        std::fs::remove_dir(ws.join("z")).unwrap();
         // 目的地已存在 (agent 先放的 symlink)：拒絕，什麼都不動
         #[cfg(unix)]
         {
@@ -4620,16 +4649,6 @@ mod tests {
         s.checklist_add("x", "c", "work/app", "HEAD", &[hunk]).unwrap();
         let queued = s.add("queued", "", "user").unwrap();
         s.assign(queued, Some("x"), "user").unwrap();
-        let chat = s
-            .chat_create(
-                "0f8fad5b-d9cb-469f-a165-70867728950e",
-                "x",
-                "default",
-                "web",
-                None,
-                "hi",
-            )
-            .unwrap();
         assert_eq!(rename("z")["ok"], true);
         // 對話接續的是舊名的 workspace：結束
         assert_eq!(
@@ -4655,12 +4674,24 @@ mod tests {
         {
             std::fs::rename(ws.join("z"), ws.join("real")).unwrap();
             std::os::unix::fs::symlink(ws.join("real"), ws.join("z")).unwrap();
+            let kept = s
+                .chat_create(
+                    "0f8fad5b-d9cb-469f-a165-70867728950f",
+                    "z",
+                    "default",
+                    "web",
+                    None,
+                    "hi",
+                )
+                .unwrap();
             let r = call(
                 &c,
                 r#"{"id":1,"op":"agents.rename","actor":"uran","args":{"name":"z","to":"w"}}"#,
             );
             assert!(r.to_string().contains("must be a directory"), "{r}");
             assert!(Config::load(&c.home).unwrap().agents.contains_key("z"));
+            // 改名途中失敗：對話沒有被封存
+            assert_eq!(s.chat(&kept.id).unwrap().unwrap().state, kept.state);
         }
     }
 

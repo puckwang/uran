@@ -545,14 +545,18 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
     }
     // 依設定略過 (已有進行中的任務時上面已併入，不改它的狀態)
     if large && cfg.mr.large_mr == "skip" {
+        // oberon 重新初始化後會再送來同一個觸發：以去重鍵記下已略過 (沒有任務，記在 task 0)，留言只發一次
+        let first = store.merge_trigger(0, &key, None)?;
         return Ok(Accepted {
             id: None,
             state: "skipped",
-            reply: Some(crate::notices::large_mr(
-                crate::notices::LargeMr::Skipped,
-                changes.as_deref().unwrap_or_default(),
-                cfg.mr.max_changed_files,
-            )),
+            reply: first.then(|| {
+                crate::notices::large_mr(
+                    crate::notices::LargeMr::Skipped,
+                    changes.as_deref().unwrap_or_default(),
+                    cfg.mr.max_changed_files,
+                )
+            }),
         });
     }
     // bot 自己觸發 (例如 agent 開的 MR 指定 bot 審查)：鏈的深度加 1，超過上限時等使用者確認
@@ -612,6 +616,10 @@ pub fn process_holds(
     notify: &dyn Fn(&External, &str, Option<String>) -> bool,
 ) -> Result<()> {
     for t in store.held_tasks()? {
+        // 等使用者回答 (`ask_human`) 的任務也是保留中：重新排入前留下的拒絕、逾期不是對它的決定
+        if store.questions(t.id)?.iter().any(|q| q.answer.is_none()) {
+            continue;
+        }
         let Some(ap) = store
             .latest_approval(t.id, LARGE_MR_ACTION)?
             .or(store.latest_approval(t.id, CHAIN_ACTION)?)
@@ -1504,6 +1512,36 @@ mod tests {
         assert!(accept_trigger(&s, &two, &now, &bob).unwrap_err().0.contains("bob"));
     }
 
+    /// 拒絕 (逾期) 後重新排入的大 MR 任務：agent 提問時不因舊的核准被關閉，回答後照常繼續
+    #[test]
+    fn requeued_large_mrs_can_ask_questions() {
+        let (_t, s) = store();
+        let c = cfg();
+        let mut t = task(7, "alice", "Big");
+        (t.changes, t.mr_sha) = (Some("350".into()), Some("a".repeat(40)));
+        let id = accept_trigger(&s, &c, &oauth(&c), &t).unwrap().id.unwrap();
+        let ap = s.latest_approval(id, LARGE_MR_ACTION).unwrap().unwrap();
+        s.decide(ap.id, false).unwrap();
+        let notes = std::cell::RefCell::new(Vec::new());
+        let record = |_: &External, st: &str, _: Option<String>| {
+            notes.borrow_mut().push(st.to_string());
+            true
+        };
+        process_holds(&s, &c, &record).unwrap();
+        assert_eq!(*notes.borrow(), ["declined"]);
+        s.requeue(id, "user").unwrap();
+        s.claim(id, "main").unwrap();
+        let q = s.ask(id, "main", "which part?").unwrap();
+        notes.borrow_mut().clear();
+        process_holds(&s, &c, &record).unwrap();
+        let t = s.get(id).unwrap().unwrap();
+        assert!(t.held && t.status == Status::Queued, "still waiting for the answer");
+        assert!(!notes.borrow().iter().any(|n| n == "declined"), "{:?}", notes.borrow());
+        s.answer(q, "all", "user").unwrap();
+        process_holds(&s, &c, &record).unwrap();
+        s.claim(id, "main").unwrap();
+    }
+
     /// 大 MR：上限的邊界、skip (不建任務、附通知)、ask (保留並請求確認；核准放行、拒絕與逾期結束並附通知、
     /// 新的 commit 重新確認、同一個 commit 併入)、review (照常)；agent 看不到也不能 claim 保留中的任務
     #[test]
@@ -1535,6 +1573,21 @@ mod tests {
         let a = accept_trigger(&s, &c, &oauth(&c), &mr(1, "350", &sha('a'))).unwrap();
         assert_eq!((a.id, a.state), (None, "skipped"));
         assert!(a.reply.unwrap().contains("350 個檔案"));
+        assert!(s.list(true).unwrap().is_empty());
+        // oberon 重新初始化後再送來同一個觸發：仍是 skipped，不再留言；另一個觸發照常留言
+        for (todo, notice) in [(1, false), (11, true), (11, false)] {
+            let a = accept_trigger(&s, &c, &oauth(&c), &mr(todo, "350", &sha('a'))).unwrap();
+            assert_eq!((a.id, a.state, a.reply.is_some()), (None, "skipped", notice), "{todo}");
+        }
+        let label = |head: char| {
+            let mut t = mr(0, "350", &sha(head));
+            (t.note_id, t.label_event, t.head_sha) = (None, Some(5), Some(sha(head)));
+            t
+        };
+        for (head, notice) in [('a', true), ('a', false), ('b', true)] {
+            let a = accept_trigger(&s, &c, &oauth(&c), &label(head)).unwrap();
+            assert_eq!((a.state, a.reply.is_some()), ("skipped", notice), "label {head}");
+        }
         assert!(s.list(true).unwrap().is_empty());
         // review：照常
         c.mr.large_mr = "review".into();

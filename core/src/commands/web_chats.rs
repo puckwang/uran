@@ -225,7 +225,7 @@ fn send_auto(ctx: &Context, s: &Store, c: &Chat, text: &str) -> Result<(), Strin
         Spec {
             chat: c,
             session: agent::new_session_id(),
-            kind: "chat",
+            kind: agent::SessionKind::Chat,
             web: true,
             user_text: Some(text),
             prompt: chat_prompt(text, true),
@@ -294,7 +294,7 @@ pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStar
                 Spec {
                     chat: &c,
                     session: agent::new_session_id(),
-                    kind: "chat",
+                    kind: agent::SessionKind::Chat,
                     web: true,
                     user_text: Some(text.as_str()),
                     prompt: chat_prompt(text.as_str(), true),
@@ -346,6 +346,10 @@ fn start_task(
         let c = get(&s, id)?;
         if c.agent != name {
             return Err(format!("chat {id} belongs to agent {}", c.agent));
+        }
+        // Thread 有自己的任務 (docs/web/threads.md)：接續會蓋掉它
+        if c.parent.is_some() {
+            return Err(format!("chat {id} is a thread; only a main chat can take a task"));
         }
         if c.state != State::Idle {
             return Err(format!(
@@ -626,7 +630,7 @@ fn begin_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat, text: &str, untr
         Spec {
             chat: c,
             session: agent::new_session_id(),
-            kind: "chat",
+            kind: agent::SessionKind::Chat,
             web: true,
             user_text: Some(text),
             prompt: format!("{}{updates}", chat_prompt(text, false)),
@@ -1045,7 +1049,7 @@ mod tests {
         agent::Session::record(
             &state,
             std::process::id(),
-            &agent::session_label("chat", "main", "0123456789abcdef", "default", None),
+            &agent::session_label(agent::SessionKind::Chat, "main", "0123456789abcdef", "default", None),
         )
         .unwrap();
         let s = Store::open(&c.home).unwrap();
@@ -1261,6 +1265,40 @@ mod tests {
         assert!(s.inbox(&idle).unwrap().is_empty());
         let page = call(&c, "chats.events", json!({"id": idle, "after": 0}));
         assert!(page.to_string().contains("queued messages were not sent"), "{page}");
+    }
+
+    /// 立即開始不能接續 Thread (會蓋掉 Thread 自己的任務)：Thread 的任務與這個任務都不變，不寫稽核
+    #[test]
+    fn a_task_cannot_continue_a_thread() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let main = chat_in(&c, "idle");
+        let id = "00000000-0000-4000-8000-000000000021";
+        let t = store_chats::NewThread {
+            id,
+            agent: "main",
+            environment: crate::agents::DEFAULT_ENV,
+            parent: &main,
+            title: "t",
+            task: Some(store_chats::ThreadTask {
+                title: "own",
+                body: "b",
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let own = s.thread_spawn(&t, "go", "main").unwrap().task_id;
+        assert!(own.is_some());
+        let task = s.add("t", "", "user").unwrap();
+        let v = call(
+            &c,
+            "chats.start",
+            json!({"agent": "main", "task_id": task, "chat_id": id}),
+        );
+        assert!(err(&v).contains("is a thread"), "{v}");
+        assert_eq!(s.chat(id).unwrap().unwrap().task_id, own);
+        assert_eq!(s.get(task).unwrap().unwrap().status, Status::Queued);
+        assert!(!audits(&c).contains("\"action\":\"start\""));
     }
 
     /// Agent 移到別的 Environment 後，舊的對話不能接續 (檢查的與執行的 Environment 要相同)；拒絕時不寫稽核

@@ -51,6 +51,25 @@
 - WebUI「指派給 Agent」勾「建立後立即開始」時錯誤「task N is not waiting in the queue」：任務建立後要先向 GitLab 確認，改為排入分派佇列，確認後自動開始；保留中的任務按「立即開始」時說明在等什麼
 - WebUI 左側對話清單的「⋯」選單被下一列的文字蓋住；下方放不下時改為往上展開
 - WebUI 每次開對話都從頭讀取並顯示載入中：最近開過的 8 段對話留在記憶體，再開時立即顯示，只讀新的事件
+- WebUI「開始」的任務回合不算執行中的 session，因此容器閒置停止或 daemon 換版時被中斷
+- WebUI「開始」你建立的任務時 Agent 看不到內文；`list_tasks` 對自己 claim 中、你建立的任務附上 `body`
+- 立即開始可以接續在 Thread 上而蓋掉 Thread 自己的任務；現在拒絕，選單也不再列出 Thread
+- 錯誤訊息要你執行已移除的 `uran auto stop`；改為 `uran chat stop <id>` 或 WebUI
+- 對話按「停止」後，先前排入的訊息仍自動送出
+- 同一回合兩個權限詢問接連出現時，已允許的那一個可能被當成拒絕；逾時不再告訴 Agent 是你拒絕的
+- 主對話代核准的通知寫不進去時，核准仍在 30 秒後生效
+- `gitlab.approval.comment = ask` 時核准摘要默默截斷長留言：超過 1500 字元的拒絕，程式碼行的留言列出 `檔案:行`
+- `create_mr` 的核准摘要沒有專案路徑、目標分支與描述
+- `push`、`create_mr`、`mr_update` 帶別的專案的任務時，可用在已移出範圍或排除的專案；已核准的回覆在送出前也重查範圍與觸發者
+- 只帶 `approval_id` 重送 `push` 時，別的對話可以用掉 Thread 的核准
+- 由你指定的 MR 以 `request_related_mrs` 接手相關 MR 後不能留言；相關 MR 已指定給別的 Agent 時說明是誰
+- `transfer_task` 等核准時不再要 Agent 重送；撤回先前的 approve 失敗時告訴 Agent；`comment_on` 存成 draft 時通知你
+- `spawn_thread`、`claim_task`、`transfer_task` 等 GitLab 或容器時，其他 Agent 的 tool 沒有回應
+- Thread 的 clone 失敗後，它的任務仍綁在那個專案；不帶任務的 `push`、`fetch_repo` 的稽核補上專案與任務
+- `draft_issue` 的秘密檢查可用 `%XX` 編碼繞過；`tune_self` 設成相同的值不再用掉每日次數
+- Agent 改名失敗 (例如目的資料夾已存在) 時，它的對話已全部封存
+- `gitlab.mr.large_mr = skip` 時，daemon 重啟或存檔 GitLab 設定後又在 MR 留一則相同的略過通知
+- 大 MR 的確認被拒或逾期後重新排入的任務，Agent 一提問就被關閉
 
 ### Removed
 - **不相容**：移除 Supervisor (`agents.<名稱>.supervises`、`uran agent --supervise`、MCP tool `supervise_status` 與 `guide`、建議的 hook、WebUI 的監督設定與總覽的 Supervisor widget)；`settings.toml` 以遷移 `2026122110_remove_supervises` 自動移除 `supervises`，`tasks.db` 的建議一併刪除

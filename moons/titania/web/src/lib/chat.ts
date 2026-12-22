@@ -514,9 +514,9 @@ export function firstWaiting(chats: readonly ChatView[]): ChatView | null {
   return best;
 }
 
-/** 「立即開始」可以接續的對話：這個 Agent 的 idle 對話 (新的在前) */
+/** 「立即開始」可以接續的對話：這個 Agent 的 idle 主對話 (新的在前)；Thread 有自己的任務，不能接續 */
 export function resumable(chats: readonly ChatView[], agent: string): ChatView[] {
-  return chats.filter((c) => c.agent === agent && c.state === "idle").sort((a, b) => b.updated_ms - a.updated_ms);
+  return chats.filter((c) => c.agent === agent && c.state === "idle" && !c.parent).sort((a, b) => b.updated_ms - a.updated_ms);
 }
 
 /** 任務的對話 (最近有活動的)；沒有時為 null */
