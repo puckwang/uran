@@ -124,7 +124,7 @@ uran start
 - **抓取間隔**：`/api/approvals`、`/api/pending`、`/api/tasks`、`/api/chats`、`/api/chats/events`：3 秒
     - `/api/gitlab/mine`、`/api/gitlab/watch`：60 秒
     - 其他：10 秒
-    - WebUI 的寫入成功後，所有 topic 立即重取
+    - WebUI 的寫入成功或逾時 (504) 後，所有 topic 立即重取；逾時或瀏覽器斷線後 core 才完成的，完成時再重取
     - 同時最多 4 個，core 的 8 個名額至少留一半給使用者
 - **session**：每秒重新檢查 session 與 CSRF token，失效時結束串流
     - 不延長閒置時間，不記 `web_view`

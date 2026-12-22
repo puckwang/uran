@@ -267,6 +267,13 @@
 - marketplace 登錄檔或項目來源的紀錄讀不了 (例如較新版本寫的) 時，加入項目不再清掉既有的紀錄
 - `uran claude add gitlab:`：daemon 正在處理另一個取得時繼續等待，不再誤報沒有回應
 - 建置前的 base image 鎖定檢查：拆成兩行的關鍵字、旗標中的引號與反斜線不能再繞過
+- GitLab：checkout 途中 oberon 被停止時，不再留下看似完整、實際缺檔的 repo；submodule 取得失敗時留下空目錄，`git add -A` 不再把它從 repo 刪除
+- GitLab：刻意構造的長留言或描述、改大量檔案的 LFS commit 與巨大的 API 回應，不再卡住或撐爆 oberon
+- WebUI「提到我」不再被其他類型的 To-Do 擠掉；「待我 Review」「我的 MR」「指派給我」在範圍外的項目很多時不再漏列
+- 套件 proxy (portia)：一個慢的 registry 或一個 Environment 不再能佔滿名額或記憶體而卡住其他 Environment 的安裝；連線數、逾時與容器記憶體 (4 GB) 都有上限
+- 私有 registry 把 `.tgz` 標成 `Content-Encoding: gzip` 時，套件檔不再被解壓而使 integrity 不符
+- miranda：有等待中的核准時 `uran down` 與重建不再等到強制終止；連線數與記憶體 (1 GB) 有上限，core 停住時 tool 會逾時而不是一直等
+- WebUI：寫入逾時但之後完成時，畫面在完成時立即更新，不再等到下一次定時更新；總覽讀取變慢時，核准與取消任務不再跟著變慢
 
 ## [0.5.0] - 2026-12-22
 

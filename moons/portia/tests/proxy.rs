@@ -8,6 +8,7 @@ use portia::adapters::Kind;
 use portia::audit::Audit;
 use portia::config::Config;
 use portia::policy::Decision;
+use std::time::Duration;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -795,4 +796,75 @@ async fn requests_abandoned_before_the_response_are_audited() {
         assert_eq!((ev.reason, ev.status, ev.complete), ("client-disconnected", 0, false));
         assert!(p.events.try_recv().is_err(), "{path}: only one record");
     }
+}
+
+/// 上游把 .tgz 標成 `Content-Encoding: gzip`：內容與 sha256 仍是上游的檔案，不解壓
+#[tokio::test]
+async fn packages_labelled_gzip_are_not_decompressed() {
+    // `printf x | gzip -n`
+    let tgz: Vec<u8> = vec![
+        0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 0xab, 0, 0, 0x83, 0x16, 0xdc, 0x8c, 1, 0, 0, 0,
+    ];
+    let up = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-encoding", "gzip")
+                .set_body_raw(tgz.clone(), "application/octet-stream"),
+        )
+        .mount(&up)
+        .await;
+    let single = format!("[npm]\nupstream = \"{}/\"", up.uri());
+    let several = format!(
+        "[[npm.upstreams]]\nname = \"corp\"\nurl = \"{}/\"\nallow_http = true",
+        up.uri()
+    );
+    for toml in [single, several] {
+        let mut p = Proxy::start(&toml).await;
+        let got = p.get("/npm/left-pad/-/left-pad-1.0.0.tgz").await.bytes().await.unwrap();
+        assert_eq!(got, tgz, "{toml}");
+        let ev = p.event().await;
+        assert_eq!(ev.sha256, Some(sha256_hex(&tgz)));
+        assert!(ev.complete);
+    }
+}
+
+/// 不讀回應的客戶端一直佔著 metadata 的名額 (內容仍在記憶體)，斷線才歸還
+#[tokio::test]
+async fn unread_metadata_keeps_its_slot() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let up = MockServer::start().await;
+    let big = format!("\"{}\"", "x".repeat(8 << 20));
+    for (name, body) in [("/big", big.as_str()), ("/small", "{}")] {
+        Mock::given(path(name))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "application/json"))
+            .mount(&up)
+            .await;
+    }
+    let p = Proxy::start(&format!("[npm]\nupstream = \"{}/\"", up.uri())).await;
+    let addr: std::net::SocketAddr = p.base.strip_prefix("http://").unwrap().parse().unwrap();
+    let mut held = Vec::new();
+    // 同一來源對同一上游的份 (24)
+    for _ in 0..24 {
+        let sock = tokio::net::TcpSocket::new_v4().unwrap();
+        sock.set_recv_buffer_size(4096).unwrap();
+        let mut s = sock.connect(addr).await.unwrap();
+        s.write_all(b"GET /npm/big HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+        // 回應已開始送，之後不再讀
+        s.read_exact(&mut [0u8; 15]).await.unwrap();
+        held.push(s);
+    }
+    let small = p.get("/npm/small");
+    tokio::pin!(small);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(700), &mut small)
+            .await
+            .is_err(),
+        "the slots were released while the bodies are still in memory"
+    );
+    held.clear();
+    let r = tokio::time::timeout(Duration::from_secs(5), small)
+        .await
+        .expect("slots are returned");
+    assert_eq!(r.status(), 200);
 }

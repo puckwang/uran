@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use portia::audit::Audit;
 use portia::config::Config;
-use portia::tls::{TlsListener, TlsPeer, server_config};
+use portia::conn::{Limits, Listener, Peer};
+use portia::tls::{TlsListener, server_config};
 use portia::{AppState, app};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -140,9 +141,9 @@ async fn start(cert: &Path, key: &Path, toml: &str) -> (SocketAddr, tokio::sync:
     let (audit, events) = Audit::channel();
     let state = AppState::new(&cfg, audit).unwrap();
     let tls = server_config(cert, key).unwrap();
-    let listener = TlsListener::new(listener, tls).unwrap();
+    let listener = TlsListener::new(Listener::new(listener, Limits::default()), tls).unwrap();
     tokio::spawn(async move {
-        axum::serve(listener, app(state).into_make_service_with_connect_info::<TlsPeer>())
+        axum::serve(listener, app(state).into_make_service_with_connect_info::<Peer>())
             .await
             .unwrap();
     });

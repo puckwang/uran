@@ -683,6 +683,9 @@ pub struct WebMineArgs {
     pub tab: String,
 }
 
+/// 「我的 GitLab」每種查詢最多讀的頁數
+const MINE_PAGES: usize = 5;
+
 fn by_updated(items: &mut [Value]) {
     items.sort_by(|a, b| b["updated_at"].as_str().cmp(&a["updated_at"].as_str()));
 }
@@ -690,12 +693,19 @@ fn by_updated(items: &mut [Value]) {
 pub async fn mine(gl: &GitLab, cfg: &Init, a: WebMineArgs, now_ms: i64) -> Result<Value, String> {
     let bot = encode(&cfg.bot_username);
     let get = |k: Kind, q: String| async move {
-        let raw = gl.web_get(&format!("/{}?{q}&per_page={PAGE_SIZE}", k.api())).await?;
-        Ok::<Vec<Value>, String>(
-            raw.as_array()
-                .map(|a| a.iter().filter_map(|v| row(k, v, cfg)).collect())
-                .unwrap_or_default(),
-        )
+        // 範圍外的項目濾掉後不足一頁時往下讀
+        let mut rows: Vec<Value> = Vec::new();
+        for page in 1..=MINE_PAGES {
+            let raw = gl
+                .web_get(&format!("/{}?{q}&per_page={PAGE_SIZE}&page={page}", k.api()))
+                .await?;
+            let items = raw.as_array().map(Vec::as_slice).unwrap_or_default();
+            rows.extend(items.iter().filter_map(|v| row(k, v, cfg)));
+            if items.len() < PAGE_SIZE || rows.len() >= PAGE_SIZE {
+                break;
+            }
+        }
+        Ok::<Vec<Value>, String>(rows)
     };
     let mut items = match a.tab.as_str() {
         "review" => {
@@ -731,9 +741,32 @@ pub async fn mine(gl: &GitLab, cfg: &Init, a: WebMineArgs, now_ms: i64) -> Resul
 async fn mentions(gl: &GitLab, cfg: &Init, now_ms: i64) -> Result<Vec<Value>, String> {
     let since = now_ms - MENTION_DAYS * 86_400_000;
     let mut todos = Vec::new();
-    for state in ["pending", "done"] {
-        let raw = gl.web_get(&format!("/todos?state={state}&per_page=100")).await?;
-        todos.extend(raw.as_array().cloned().unwrap_or_default());
+    // 由 GitLab 篩選 action：其他 To-Do (指派、審查請求) 再多也不會擠掉提及；新的在前，讀到 30 天前為止
+    for (state, action) in [
+        ("pending", "mentioned"),
+        ("pending", "directly_addressed"),
+        ("done", "mentioned"),
+        ("done", "directly_addressed"),
+    ] {
+        for page in 1..=MINE_PAGES {
+            let raw = gl
+                .web_get(&format!(
+                    "/todos?state={state}&action={action}&per_page=100&page={page}"
+                ))
+                .await?;
+            let items = raw.as_array().cloned().unwrap_or_default();
+            let more = items.len() >= 100
+                && items
+                    .last()
+                    .and_then(|t| t.get("created_at"))
+                    .and_then(Value::as_str)
+                    .and_then(crate::time::parse_rfc3339)
+                    .is_some_and(|ms| ms >= since);
+            todos.extend(items);
+            if !more {
+                break;
+            }
+        }
     }
     todos.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
     let mut seen = std::collections::HashSet::new();

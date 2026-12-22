@@ -217,20 +217,22 @@ pub fn deliver_all<'a>(
                     continue;
                 }
             };
-            // checkout 留下的空目錄 (gitlink) 換成 submodule 的 repo；有內容時不動
-            match empty_placeholder(env, agent, &sub_rel) {
-                Ok(()) => {}
+            // checkout 留下的空目錄 (gitlink) 換成 submodule 的 repo；有內容時不動。空目錄在交付完成時才取代：
+            // 失敗時留著，否則 git 視為刪除了 submodule
+            let placeholder = match empty_placeholder(env, agent, &sub_rel) {
+                Ok(p) => p,
                 Err(e) => {
                     skip!(e);
                     continue;
                 }
-            }
+            };
             let t = Target {
                 refspecs: vec![HEADS.to_string()],
                 tip: sha.clone(),
                 expected: sha.clone(),
                 branch,
                 diff_stat: false,
+                placeholder,
                 open_mrs: None,
             };
             match deliver(cfg, env, &sub, agent, &sub_rel, &t).await {
@@ -261,11 +263,11 @@ pub fn deliver_all<'a>(
     })
 }
 
-/// submodule 的路徑：不存在，或是 checkout 留下的空目錄 (移除)。其他 (有內容、symlink、檔案) 錯誤
-fn empty_placeholder(env: &Env<'_>, agent: &str, rel: &str) -> Result<(), String> {
+/// submodule 的路徑：不存在 (`false`)，或是 checkout 留下的空目錄 (`true`)。其他 (有內容、symlink、檔案) 錯誤
+fn empty_placeholder(env: &Env<'_>, agent: &str, rel: &str) -> Result<bool, String> {
     let t = repo_target(env.root, agent, rel)?;
     if !t.exists {
-        return Ok(());
+        return Ok(false);
     }
     let dir = t.parent.sub(&t.name)?.ok_or("path changed meanwhile")?;
     let empty = std::fs::read_dir(dir.path())
@@ -275,8 +277,7 @@ fn empty_placeholder(env: &Env<'_>, agent: &str, rel: &str) -> Result<(), String
     if !empty {
         return Err("path already has files".into());
     }
-    t.parent.remove_tree(&t.name);
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

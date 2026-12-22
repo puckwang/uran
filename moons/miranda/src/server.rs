@@ -1,6 +1,5 @@
 //! HTTP：`POST /mcp` (agent)、`POST /hook` (Claude Code 的 hook)、`POST /hook/quota` (statusLine) 與 `GET /healthz` (compose healthcheck)。
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -10,6 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
 
+use crate::conn::{Busy, Peer};
 use crate::relay::Relay;
 use crate::{MAX_BODY, mcp, valid_agent};
 
@@ -37,6 +37,11 @@ async fn not_allowed() -> StatusCode {
 
 fn plain(status: StatusCode, msg: &'static str) -> Response {
     (status, msg).into_response()
+}
+
+/// 請求 (含 body) 已收完：處理期間 (等核准最長 10 分鐘) 連線不算閒置
+fn begin(peer: Option<&Extension<ConnectInfo<Peer>>>) -> Option<Busy> {
+    peer.map(|Extension(ConnectInfo(p))| p.begin())
 }
 
 /// 共通檢查：不接受瀏覽器 (Origin)、Content-Type 為 JSON、X-Uran-Agent 恰好一個且合法、X-Uran-Session 最多一個
@@ -82,7 +87,13 @@ fn identity(headers: &HeaderMap) -> Result<(&str, &str), (StatusCode, &'static s
 
 /// Claude Code 的 hook (`/opt/uran/hooks/report`) 回報的用量：tool、skill、token。格式不對回 400；
 /// core 斷線時丟棄 (不影響 agent)
-async fn hook_post(State(relay): State<Arc<Relay>>, headers: HeaderMap, body: Bytes) -> Response {
+async fn hook_post(
+    State(relay): State<Arc<Relay>>,
+    peer: Option<Extension<ConnectInfo<Peer>>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let _busy = begin(peer.as_ref());
     let (agent, session) = match identity(&headers) {
         Ok(id) => id,
         Err((status, msg)) => return plain(status, msg),
@@ -101,7 +112,13 @@ async fn hook_post(State(relay): State<Arc<Relay>>, headers: HeaderMap, body: By
 }
 
 /// statusLine (`/opt/uran/hooks/statusline`) 回報的訂閱配額。格式不對回 400；core 斷線時 503
-async fn quota_post(State(relay): State<Arc<Relay>>, headers: HeaderMap, body: Bytes) -> Response {
+async fn quota_post(
+    State(relay): State<Arc<Relay>>,
+    peer: Option<Extension<ConnectInfo<Peer>>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let _busy = begin(peer.as_ref());
     let (agent, session) = match identity(&headers) {
         Ok(id) => id,
         Err((status, msg)) => return plain(status, msg),
@@ -121,15 +138,16 @@ async fn quota_post(State(relay): State<Arc<Relay>>, headers: HeaderMap, body: B
 
 async fn mcp_post(
     State(relay): State<Arc<Relay>>,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    peer: Option<Extension<ConnectInfo<Peer>>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let _busy = begin(peer.as_ref());
     let (agent, session) = match identity(&headers) {
         Ok(id) => id,
         Err((status, msg)) => return plain(status, msg),
     };
-    let source = peer.map(|Extension(ConnectInfo(a))| a.ip());
+    let source = peer.map(|Extension(ConnectInfo(p))| p.addr.ip());
     let json = headers
         .get(FORMAT_HEADER)
         .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"json"));

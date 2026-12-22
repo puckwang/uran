@@ -56,6 +56,8 @@
 | `upstream-unreachable` | allow | 502 | 上游連線失敗 |
 | `upstream-body-error` | allow | 502 | 讀取上游 metadata 失敗 |
 | `metadata-too-large` | allow | 502 | 上游 metadata 超過 64 MB |
+| `metadata-timeout` | allow | 502 | 上游 metadata 300 秒內沒讀完 |
+| `metadata-busy` | allow | 503 | 處理中的 metadata 太多，等了 300 秒 |
 | `redirect-outside-proxy` | allow | 502 | 上游 redirect 到 proxy 以外的位置 |
 | `metadata-not-utf8` | allow | 502 | `enforce` 模式下 metadata 不是 UTF-8，無法改寫網址 |
 | `not-allowlisted` | deny | 403 | `enforce` 模式下不在白名單 |

@@ -516,6 +516,86 @@ async fn mentions_are_filtered() {
     assert_eq!(got, [("mr".to_string(), 1), ("issue".to_string(), 6)]);
 }
 
+/// 提到我：查詢帶 action (其他類型的 To-Do 再多也不會擠掉提及)，並往下一頁讀到 30 天前為止
+#[tokio::test]
+async fn mentions_are_not_crowded_out() {
+    let (s, gl, c) = server().await;
+    let now = oberon::time::parse_rfc3339("2026-12-11T00:00:00Z").unwrap();
+    let todo = |action: &str, at: &str, iid: u64| {
+        json!({"action_name": action, "created_at": at, "target_type": "MergeRequest", "state": "done",
+               "author": {"username": "alice"}, "project": {"id": 7, "path_with_namespace": "g/p"},
+               "target": {"iid": iid, "title": "t"}})
+    };
+    // 沒有指定 action 時，GitLab 的第一頁都是指派
+    let assigned: Vec<Value> = (0..100).map(|_| todo("assigned", "2026-12-10T00:00:00Z", 9)).collect();
+    Mock::given(path("/api/v4/todos"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(assigned))
+        .with_priority(10)
+        .mount(&s)
+        .await;
+    let mentions = |action: &'static str, page: u64, items: Vec<Value>, calls: u64| {
+        Mock::given(path("/api/v4/todos"))
+            .and(query_param("state", "done"))
+            .and(query_param("action", action))
+            .and(query_param("page", page.to_string()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(items))
+            .expect(calls)
+    };
+    let full = |at: &str, iid: u64| (0..100).map(|_| todo("mentioned", at, iid)).collect::<Vec<_>>();
+    mentions("mentioned", 1, full("2026-12-09T00:00:00Z", 1), 1)
+        .mount(&s)
+        .await;
+    // 第二頁的最後一筆已超過 30 天：不再讀第三頁
+    mentions("mentioned", 2, full("2026-10-01T00:00:00Z", 2), 1)
+        .mount(&s)
+        .await;
+    mentions("mentioned", 3, vec![], 0).mount(&s).await;
+    mentions(
+        "directly_addressed",
+        1,
+        vec![todo("directly_addressed", "2026-11-20T00:00:00Z", 3)],
+        1,
+    )
+    .mount(&s)
+    .await;
+    let v = web::mine(&gl, &c, serde_json::from_value(json!({"tab": "mention"})).unwrap(), now)
+        .await
+        .unwrap();
+    let got: Vec<u64> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["iid"].as_u64().unwrap())
+        .collect();
+    assert_eq!(got, [1, 3]);
+}
+
+/// 待我審查：範圍外的項目佔滿第一頁時往下一頁讀
+#[tokio::test]
+async fn mine_reads_past_out_of_scope_items() {
+    let (s, gl, c) = server().await;
+    let mr = |pid: u64, path: &str, iid: u64| {
+        json!({"iid": iid, "project_id": pid, "title": "t", "state": "opened", "updated_at": "2026-12-10T00:00:00Z",
+               "references": {"full": format!("{path}!{iid}")},
+               "web_url": format!("{}/{path}/-/merge_requests/{iid}", s.uri())})
+    };
+    for (page, items) in [
+        ("1", (1..=50).map(|i| mr(8, "g/q", i)).collect::<Vec<_>>()),
+        ("2", vec![mr(7, "g/p", 1)]),
+    ] {
+        Mock::given(path("/api/v4/merge_requests"))
+            .and(query_param("page", page))
+            .respond_with(ResponseTemplate::new(200).set_body_json(items))
+            .expect(1)
+            .mount(&s)
+            .await;
+    }
+    let v = web::mine(&gl, &c, serde_json::from_value(json!({"tab": "review"})).unwrap(), 0)
+        .await
+        .unwrap();
+    assert_eq!(v["items"].as_array().unwrap().len(), 1, "{v}");
+}
+
 /// 追蹤：不存在、移出範圍、變成機密的標 gone；GitLab 的其他錯誤整個失敗 (不誤標)
 #[tokio::test]
 async fn watch_marks_gone_items() {

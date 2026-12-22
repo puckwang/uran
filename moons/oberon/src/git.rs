@@ -697,14 +697,7 @@ impl Git {
         if !out.status.success() {
             return Err("git diff-tree failed".into());
         }
-        let mut files = Vec::new();
-        for p in out.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-            let p = std::str::from_utf8(p).map_err(|_| "a changed path is not valid UTF-8".to_string())?;
-            if !files.iter().any(|f| f == p) {
-                files.push(p.to_string());
-            }
-        }
-        Ok(files)
+        unique_paths(&out.stdout)
     }
 
     /// `commit` 有兩個以上的 parent
@@ -1322,9 +1315,32 @@ mod bounds {
     }
 }
 
+/// `-z` 輸出的路徑，依序、不重複 (merge 對每個 parent 各列一次)；不是 UTF-8 時錯誤。檔案數由 agent 決定，不可逐一比對
+fn unique_paths(out: &[u8]) -> Result<Vec<String>, String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut files = Vec::new();
+    for p in out.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        let p = std::str::from_utf8(p).map_err(|_| "a changed path is not valid UTF-8".to_string())?;
+        if seen.insert(p) {
+            files.push(p.to_string());
+        }
+    }
+    Ok(files)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_changed_paths_are_listed_once_in_linear_time() {
+        assert_eq!(unique_paths(b"b\0a\0\0b\0c\0").unwrap(), ["b", "a", "c"]);
+        assert!(unique_paths(b"a\0\xff\0").is_err());
+        let one: String = (0..200_000).map(|i| format!("src/dir/{i:08}.txt\0")).collect();
+        let started = std::time::Instant::now();
+        assert_eq!(unique_paths(one.repeat(2).as_bytes()).unwrap().len(), 200_000);
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    }
 
     #[test]
     fn basic_auth_header() {

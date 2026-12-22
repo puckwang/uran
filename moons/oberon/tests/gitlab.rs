@@ -4678,6 +4678,9 @@ async fn submodules_in_scope_are_delivered_and_others_skipped() {
     assert_eq!(skipped["app/libs/opt"], "invalid url");
     assert_eq!(skipped["app/libs/unlisted"], "not listed in .gitmodules");
     assert!(!std::path::Path::new("/tmp/pwned").exists());
+    // 交付失敗的也留著空目錄：git 不會視為刪除了 submodule (git add -A 不會移除它)
+    assert_eq!(sh(&d.ws.join("main/app"), &["ls-files", "--deleted"]), "");
+    assert!(d.ws.join("main/app/libs/tagged").is_dir());
     // 略過的 gitlink 留著空目錄 (不建立 repo)
     assert!(
         std::fs::read_dir(d.ws.join("main/app/libs/evil"))
