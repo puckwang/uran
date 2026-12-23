@@ -802,6 +802,7 @@ pub const APPLIED_ACTIONS: &[&str] = &[
     super::daemon::FORWARD_ACTION,
     super::daemon::TRANSFER_ACTION,
     super::daemon::SETTING_ACTION,
+    super::daemon::FLOW_ACTION,
 ];
 
 /// 已核准、還沒套用 (套用失敗) 的核准：可以再套用一次
@@ -846,7 +847,7 @@ fn still_pending(id: i64, why: &Error) -> Error {
 }
 
 /// 核准後的設定變更 (核准本身已寫入)：`package` 加入白名單、`forward` 加入轉送、`transfer` 轉移任務、
-/// `setting` 改設定或加網域 ([`super::uran_skill::apply`])。
+/// `setting` 改設定或加網域 ([`super::uran_skill::apply`])、`flow` 開始流程 ([`super::flows::apply_approved`])。
 /// 其他核准由 agent 重試時使用。
 ///
 /// | 失敗 | 結果 |
@@ -997,6 +998,7 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
             )))
         }
         super::daemon::SETTING_ACTION => super::uran_skill::apply(ctx, store, &ap),
+        super::daemon::FLOW_ACTION => super::flows::apply_approved(ctx, store, &ap),
         _ => Ok(None),
     }
 }

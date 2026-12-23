@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::agents::{Document, Name};
+use crate::chats::ChatId;
 use crate::text::{Invalid, check_text};
 use crate::wire::Id;
 
@@ -342,6 +343,9 @@ pub struct FlowById {
 pub struct FlowStart {
     pub id: Id,
     pub text: FlowText,
+    /// 從哪段對話開始：進度顯示在那段對話，結果交給它的 Agent
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<ChatId>,
 }
 
 /// 一次執行的動作
@@ -412,7 +416,7 @@ pub struct FlowSaved {
 }
 
 /// 一次執行的摘要
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RunView {
     pub id: u64,
@@ -423,6 +427,15 @@ pub struct RunView {
     pub status: String,
     pub created_ms: i64,
     pub updated_ms: i64,
+    /// 從哪段對話開始的
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
+    /// 由哪個 Agent 提出；你自己開始的為 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// 在等你回答權限詢問的步驟對話
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<String>,
 }
 
 /// `flows.list`

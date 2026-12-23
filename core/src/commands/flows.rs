@@ -1,18 +1,21 @@
-//! 流程的執行 (`docs/web/flows.md`)：開始步驟的回合、結算、agent 的 tool `flow_result`、WebUI 的 `flows.*`。
+//! 流程的執行 (`docs/web/flows.md`)：開始步驟的回合、結算、agent 的 tool `flow_result` 與 `start_flow`、WebUI 的 `flows.*`。
 //! 規則 (下一步是什麼) 在 [`crate::tasks::flows`]。
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uran_web_proto::Username;
+use uran_web_proto::chats::ChatFlow;
 use uran_web_proto::flows::{
     FlowAct, FlowBrief, FlowById, FlowDef, FlowDo, FlowList, FlowSave, FlowStart, FlowView, Label, MAX_TEXT, RunDetail,
     RunView, SeatView, StepView,
 };
 
 use super::chat::{self, Spec};
+use super::daemon::{Env, FLOW_ACTION, payload_hash};
+use super::envs::{refuse_approved, still_approved};
 use super::schedules::{Slot, shown};
 use super::threads::{self, Origin};
 use super::web::{Masker, OpResult, audit_first, id_i64, internal, load_cfg, to_value};
@@ -36,6 +39,12 @@ const RESULTS_BYTES: usize = 384 * 1024;
 /// 清單上任務文字的長度 (字元)
 const BRIEF_CHARS: usize = 200;
 
+/// Agent 提出流程時，任務與原因的上限 (字元)：核准頁要放得下全部
+const MAX_ASK_TEXT: usize = 1200;
+const MAX_ASK_REASON: usize = 300;
+/// 結束後交給對話的結果 (bytes)
+const TOLD_BYTES: usize = 12 * 1024;
+
 /// 按了停止的步驟，對話顯示的原因
 const STOPPED: &str = "the flow was stopped";
 
@@ -56,6 +65,7 @@ fn record(home: &Home, fields: Value) -> Result<()> {
 fn update<T>(store: &Store, id: i64, f: impl FnOnce(&mut Run) -> Result<T>) -> Result<T> {
     let (out, old, new) = store.flow_run_update(id, f)?;
     announce(store, id, &old, &new);
+    tell_chat(store, id, old.status(), &new);
     if new.status() == Status::Done && old.status() != Status::Done {
         archive(store, id);
     }
@@ -118,6 +128,40 @@ fn announce(store: &Store, id: i64, old: &Run, new: &Run) {
     let agent = new.def.nodes.iter().find_map(|n| n.agents.first());
     let agent = agent.map_or("", |a| a.as_str());
     if let Err(e) = store.notice_add(agent, EVENT, &format!("flow run {id} \"{name}\" {what}"), None) {
+        log(&e);
+    }
+}
+
+/// 結束時把結果交給開始它的對話。Agent 提出的：完成時喚醒那段對話；你自己開始的，或你按了停止：附在你的下一句，不另開回合
+fn tell_chat(store: &Store, id: i64, was: Status, run: &Run) {
+    let now = run.status();
+    if was == now || !matches!(now, Status::Done | Status::Stopped) {
+        return;
+    }
+    let told = store.flow_run(id).and_then(|r| {
+        let Some((row, _)) = r else { return Ok(()) };
+        let Some(chat) = row.chat.as_deref() else { return Ok(()) };
+        if store.chat(chat)?.is_none_or(|c| c.state == State::Closed) {
+            return Ok(());
+        }
+        let done = now == Status::Done;
+        let what = if done {
+            "finished"
+        } else {
+            "was stopped by the user (they may resume it)"
+        };
+        let mut text = format!(
+            "The flow \"{}\" (run {id}) {what}. Its task:\n{}\n",
+            row.name,
+            quoted(&row.text)
+        );
+        if done {
+            text.push_str(&results(run, None, TOLD_BYTES));
+        }
+        let shown = format!("flowrun:{id}:{}:{}", now.as_str(), row.name);
+        store.note_add(chat, &text, Some(&shown), row.agent.is_none() || !done)
+    });
+    if let Err(e) = told {
         log(&e);
     }
 }
@@ -441,22 +485,18 @@ fn prompt(row: &RunRow, run: &Run, at: At, todo: Todo) -> String {
         row.text,
     );
     let room = threads::MAX_PROMPT.saturating_sub(out.len());
-    out.push_str(&results(run, at.0, room));
+    out.push_str(&results(run, Some(at.0), room));
     out
 }
 
-/// 前面的結果：這一步的來源在前，其他步驟各取最近一次。每一行加上 `> `，內容不能假裝成提示的其他部分
-fn results(run: &Run, i: usize, room: usize) -> String {
+/// 步驟 `i` 之前的結果：它的來源在前，其他步驟各取最近一次；None 為整次執行的，最後做完的在前。每一行加上 `> `，內容不能假裝成提示的其他部分
+fn results(run: &Run, i: Option<usize>, room: usize) -> String {
     let done = |s: &Step| s.state == StepState::Done;
-    let mut picked: Vec<usize> = run.steps[i]
-        .from
-        .iter()
-        .copied()
-        .filter(|k| done(&run.steps[*k]))
-        .collect();
+    let from = i.map_or(&[][..], |i| &run.steps[i].from);
+    let mut picked: Vec<usize> = from.iter().copied().filter(|k| done(&run.steps[*k])).collect();
     let direct = picked.len();
     let mut seen: BTreeSet<&str> = picked.iter().map(|k| run.steps[*k].node.as_str()).collect();
-    for (k, s) in run.steps[..i].iter().enumerate().rev() {
+    for (k, s) in run.steps[..i.unwrap_or(run.steps.len())].iter().enumerate().rev() {
         if done(s) && seen.insert(&s.node) {
             picked.push(k);
         }
@@ -559,6 +599,181 @@ pub(super) fn tool(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: V
     Ok(json!({"ok": true, "note": "Recorded. End your turn now; uran starts the next step."}))
 }
 
+/// 可以從這段對話開始流程：沒有封存，不是 Thread，也不是流程的步驟 (流程不能再開流程)
+fn host(store: &Store, c: &Chat) -> Result<()> {
+    let why = if c.state == State::Closed {
+        "this chat is archived"
+    } else if c.parent.is_some() {
+        "a flow cannot be started from a thread; start it from the main chat"
+    } else if c.origin == ORIGIN || store.flow_of_chat(&c.id)?.is_some() {
+        "a step of a flow cannot start a flow"
+    } else {
+        return Ok(());
+    };
+    Err(Error::new(why))
+}
+
+/// 這個 session 可以用 `start_flow`：有存起來的流程，而且是可以開始流程的對話
+pub(super) fn startable(store: &Store, agent: &str, session: &str) -> bool {
+    let Some((id, _)) = chat::live_turn(agent, session) else {
+        return false;
+    };
+    let chat = store.chat(&id).ok().flatten();
+    chat.is_some_and(|c| host(store, &c).is_ok()) && store.flows().is_ok_and(|f| !f.is_empty())
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+enum StartArgs {
+    List {},
+    Start { flow: i64, text: String, reason: String },
+}
+
+/// 核准綁定的內容 (`approvals.detail`)
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ask {
+    flow: i64,
+    rev: i64,
+    chat: String,
+    text: String,
+}
+
+/// 流程裡的 Agent，依出現的順序、不重複
+fn agents_of(def: &FlowDef) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for a in def.nodes.iter().flat_map(|n| &n.agents) {
+        if !out.contains(&a.as_str()) {
+            out.push(a.as_str());
+        }
+    }
+    out
+}
+
+/// `start_flow`：列出流程，或提出開始一個。建立核准 [`FLOW_ACTION`]，使用者核准後由 uran 開始 ([`apply_approved`])。
+/// 一律由使用者決定：不在 `permits::ACTIONS`、`APPROVABLE`
+pub(super) fn propose(store: &Store, env: &Env, from: &Origin, a: Value) -> Result<Value> {
+    let cfg = env.strict_config()?;
+    let c = threads::calling_chat(store, &cfg, from)?;
+    host(store, &c)?;
+    if tainted(store, &c)? {
+        return Err(Error::new(
+            "this chat handled an untrusted task, so it cannot start a flow; the user can start it",
+        ));
+    }
+    let a: StartArgs = serde_json::from_value(a).map_err(|e| Error::new(format!("invalid arguments: {e}")))?;
+    let (id, text, reason) = match a {
+        StartArgs::List {} => {
+            let flows: Vec<Value> = store
+                .flows()?
+                .iter()
+                .map(|f| {
+                    let steps: Vec<Value> = f
+                        .def
+                        .nodes
+                        .iter()
+                        .map(|n| json!({"name": n.name, "agents": n.agents}))
+                        .collect();
+                    json!({"id": f.id, "name": f.name, "steps": steps})
+                })
+                .collect();
+            return Ok(json!({"flows": flows, "note": "A step without agents waits for the user."}));
+        }
+        StartArgs::Start { flow, text, reason } => (flow, text, reason),
+    };
+    let f = store
+        .flow(id)?
+        .ok_or_else(|| Error::new(format!("flow {id} does not exist; use action list")))?;
+    f.def.check().map_err(Error::new)?;
+    check_agents(&cfg, &f.def).map_err(Error::new)?;
+    let reason = crate::tasks::clean_line(&reason, MAX_ASK_REASON, "reason")?;
+    let text = crate::tasks::clean_text(&chat::mask().editable(&text), MAX_ASK_TEXT, "text")?;
+    let agents = agents_of(&f.def);
+    let summary = crate::approval_text::start_flow(from.agent, &f.name, f.def.nodes.len(), &agents, &reason, &text);
+    // 摘要會被截短：放不下時使用者看不到全部，拒絕
+    if summary.chars().count() > crate::tasks::MAX_SUMMARY || crate::permits::hides(&summary) {
+        return Err(Error::new(
+            "the request is too long to review or has invisible characters; shorten text, or ask the user to start the flow",
+        ));
+    }
+    let ask = Ask {
+        flow: f.id,
+        rev: f.rev,
+        chat: c.id.clone(),
+        text,
+    };
+    let detail = serde_json::to_string(&ask).map_err(|e| Error::new(e.to_string()))?;
+    let hash = payload_hash(&json!({"op": "start_flow", "agent": from.agent, "detail": detail}));
+    env.check_per_action(store, from.agent, FLOW_ACTION, &hash, "flows")?;
+    let ap = env.request_approval(store, 0, from.agent, FLOW_ACTION, &hash, &summary, &detail)?;
+    Ok(json!({
+        "pending_approval": ap,
+        "message": format!("asked the user to approve (uran approval approve {ap}); uran starts the flow after approval, do not call this again. End your turn; you get the result in this chat when the flow finishes"),
+    }))
+}
+
+/// 開始使用者核准的流程 (由 [`super::envs::after_approval`] 呼叫)。等待期間流程改過、Agent 不在了、對話封存或
+/// 處理過不受信任的任務時不開始，核准改為 denied
+pub(super) fn apply_approved(ctx: &Context, store: &Store, ap: &crate::tasks::Approval) -> Result<Option<String>> {
+    let Ok(ask) = serde_json::from_str::<Ask>(&ap.detail) else {
+        return refuse_approved(store, ap, "invalid flow approval");
+    };
+    let cfg = Config::load_readonly(&ctx.home)?;
+    let Some(f) = store.flow(ask.flow)?.filter(|f| f.rev == ask.rev) else {
+        return refuse_approved(
+            store,
+            ap,
+            "the flow was changed or removed after the request; ask again",
+        );
+    };
+    if let Err(e) = f.def.check().and_then(|()| check_agents(&cfg, &f.def)) {
+        return refuse_approved(store, ap, &e);
+    }
+    let Some(c) = store.chat(&ask.chat)?.filter(|c| c.agent == ap.agent) else {
+        return refuse_approved(store, ap, "the chat that asked no longer exists");
+    };
+    if let Err(e) = host(store, &c) {
+        return refuse_approved(store, ap, &e.0);
+    }
+    if tainted(store, &c)? {
+        return refuse_approved(store, ap, "the chat that asked handled an untrusted task");
+    }
+    if !still_approved(store, ap.id)? {
+        return Ok(None);
+    }
+    record(
+        &ctx.home,
+        json!({"action": "start", "via": "agent", "approval": ap.id, "agent": ap.agent, "flow": f.id, "rev": f.rev,
+               "chat": c.id, "sha256": sha(&ask.text), "bytes": ask.text.len(), "loosening": true}),
+    )?;
+    // 先取用 (同時只有一個成功)，開始不了 (進行中的執行太多) 時改為 denied
+    if !store.take_approval(ap.id)? {
+        return Ok(None);
+    }
+    match store.flow_run_add(&f, &ask.text, Some(&c.id), Some(&ap.agent)) {
+        Ok(id) => {
+            show_run(ctx, &c, id, &f.name);
+            Ok(Some(format!("started the flow {:?} (run {id})", f.name)))
+        }
+        Err(e) => {
+            let _ = store.event(ap.task_id, "uran", &format!("approval_failed {}: {}", ap.id, e.0));
+            store.refuse_taken(ap.id)?;
+            Err(Error::new(format!(
+                "approval {} cannot be applied: {}; it is now denied",
+                ap.id, e.0
+            )))
+        }
+    }
+}
+
+/// 在對話中放一張進度卡 (WebUI 依執行的 id 讀目前的狀態)
+fn show_run(ctx: &Context, c: &Chat, id: i64, name: &str) {
+    let line = format!("flowrun:{id}:start:{name}");
+    if let Err(e) = chat::push(&ctx.home, &c.id, c.turn, vec![chat::cleaned_event("notice", &line)]) {
+        log(&e);
+    }
+}
+
 fn sha(text: &str) -> String {
     crate::assets::sha256_hex(text.as_bytes())
 }
@@ -569,7 +784,36 @@ fn store(ctx: &Context) -> std::result::Result<Store, String> {
     Store::open(&ctx.home).map_err(internal)
 }
 
-fn run_view(mask: &Masker, r: &RunRow, text: String) -> RunView {
+/// 對話是哪次執行的步驟
+pub(super) fn step_of(st: &Store, chat: &str) -> Result<Option<ChatFlow>> {
+    let Some(run) = st.flow_of_chat(chat)? else {
+        return Ok(None);
+    };
+    let chat = st.flow_run(run)?.and_then(|(r, _)| r.chat);
+    Ok(Some(ChatFlow {
+        run: run.max(0) as u64,
+        chat,
+    }))
+}
+
+/// 對話清單上還沒結束的執行
+pub(super) fn open_runs(st: &Store) -> Result<Vec<RunView>> {
+    let mask = chat::mask();
+    let over = [Status::Done, Status::Stopped].map(Status::as_str);
+    let rows = st.flow_runs()?;
+    Ok(rows
+        .iter()
+        .filter(|r| !over.contains(&r.status.as_str()))
+        .map(|r| run_view(st, mask, r, brief(mask, r)))
+        .collect())
+}
+
+fn brief(mask: &Masker, r: &RunRow) -> String {
+    mask.field(&r.text).chars().take(BRIEF_CHARS).collect()
+}
+
+fn run_view(st: &Store, mask: &Masker, r: &RunRow, text: String) -> RunView {
+    let waits = |c: &String| matches!(st.chat(c), Ok(Some(c)) if c.state == State::Waiting);
     RunView {
         id: r.id.max(0) as u64,
         flow: r.flow.max(0) as u64,
@@ -578,6 +822,9 @@ fn run_view(mask: &Masker, r: &RunRow, text: String) -> RunView {
         status: r.status.clone(),
         created_ms: r.created_ms,
         updated_ms: r.updated_ms,
+        chat: r.chat.clone(),
+        agent: r.agent.clone(),
+        asks: st.flow_chats(r.id).unwrap_or_default().into_iter().find(waits),
     }
 }
 
@@ -596,10 +843,7 @@ pub(super) fn list(ctx: &Context, mask: &Masker) -> OpResult {
                 updated_ms: f.updated_ms,
             })
             .collect(),
-        runs: runs
-            .iter()
-            .map(|r| run_view(mask, r, mask.field(&r.text).chars().take(BRIEF_CHARS).collect()))
-            .collect(),
+        runs: runs.iter().map(|r| run_view(&st, mask, r, brief(mask, r))).collect(),
     })
 }
 
@@ -685,7 +929,7 @@ pub(super) fn run(ctx: &Context, mask: &Masker, a: &FlowById) -> OpResult {
     }
     steps.reverse();
     to_value(RunDetail {
-        run: run_view(mask, &row, mask.editable(&row.text)),
+        run: run_view(&st, mask, &row, mask.editable(&row.text)),
         def: def_view(mask, &run.def)?,
         steps,
         ended: run.ended,
@@ -743,15 +987,28 @@ pub(super) fn begin(ctx: &Context, actor: &Username, a: &FlowStart) -> OpResult 
     let f = find(&st, id_i64(a.id))?;
     f.def.check()?;
     check_agents(&cfg, &f.def)?;
+    let chat = match &a.chat {
+        Some(id) => {
+            let c = st.chat(id.as_str()).map_err(internal)?.ok_or("no such chat")?;
+            host(&st, &c).map_err(|e| e.0)?;
+            Some(c)
+        }
+        None => None,
+    };
+    let host = chat.as_ref().map(|c| c.id.as_str());
     let text = a.text.as_str().trim();
     audit_first(
         ctx,
         EVENT,
         Some(actor),
         json!({"action": "start", "flow": f.id, "rev": f.rev, "sha256": sha(text), "bytes": text.len(),
-               "loosening": true}),
+               "chat": host, "loosening": true}),
     )?;
-    Ok(json!({"id": st.flow_run_add(&f, text).map_err(|e| e.0)?}))
+    let id = st.flow_run_add(&f, text, host, None).map_err(|e| e.0)?;
+    if let Some(c) = &chat {
+        show_run(ctx, c, id, &f.name);
+    }
+    Ok(json!({"id": id}))
 }
 
 pub(super) fn act(ctx: &Context, mask: &Masker, actor: &Username, a: &FlowAct) -> OpResult {
@@ -808,7 +1065,7 @@ fn apply(r: &mut Run, act: &FlowDo) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::chat::tests::{Fake, SERIAL, events, fake, session_of, settle as finish};
+    use super::super::chat::tests::{Fake, SERIAL, events, fake, new_chat, session_of, settle as finish, turn};
     use super::super::services::TEST_READY;
     use super::*;
 
@@ -1228,8 +1485,291 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         };
         done(&mut r, 0, None, "早\n".repeat(2000));
         done(&mut r, 1, Some("back"), "why".into());
-        let out = results(&r, 2, 5000);
+        let out = results(&r, Some(2), 5000);
         assert!(out.len() <= 5000 && out.contains("it is too long"));
         assert!(out.find("> why").unwrap() < out.find("> 早").unwrap());
+    }
+
+    /// 以 miranda 的請求呼叫 `start_flow`
+    fn ask(f: &Fake, session: &str, a: Value) -> Value {
+        let env = Env {
+            home: Some(f.ctx.home.clone()),
+            ..Default::default()
+        };
+        let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+        let line = json!({"id": 1, "op": "start_flow", "agent": "main", "session": session, "source": ip, "args": a});
+        let out = super::super::daemon::handle_line(&open(f), &env, line.to_string().as_bytes()).unwrap();
+        serde_json::from_str(&out).unwrap()
+    }
+
+    /// 一段回合進行中的對話、存起來的流程
+    fn host_chat(f: &Fake, def: Value) -> (Chat, String, i64) {
+        TEST_READY.set(true);
+        f.ctx.cfg.save(&f.ctx.home).unwrap();
+        let flow = save_def(f, None, def).unwrap()["id"].as_i64().unwrap();
+        let c = new_chat(f);
+        turn(f, &c, "go").unwrap();
+        let session = session_of(&c.id);
+        (c, session, flow)
+    }
+
+    fn one_step() -> Value {
+        json!({"start": "a", "max_runs": 1, "nodes": [node("a", &["main"], &[])],
+               "edges": [{"from": "a", "to": "end", "when": null}]})
+    }
+
+    fn propose_one(f: &Fake, session: &str, flow: i64) -> i64 {
+        let r = ask(
+            f,
+            session,
+            json!({"action": "start", "flow": flow, "text": "fix it", "reason": "big"}),
+        );
+        let found = r.to_string();
+        r["result"]["pending_approval"].as_i64().expect(&found)
+    }
+
+    fn approve(f: &Fake, id: i64) -> Result<Option<String>> {
+        open(f).decide(id, true).unwrap();
+        super::super::envs::apply_approval(&f.ctx, &open(f), id)
+    }
+
+    fn runs(f: &Fake) -> Vec<RunRow> {
+        open(f).flow_runs().unwrap()
+    }
+
+    /// 你從對話開始：進度卡放在那段對話，結果附在你的下一句，不另外喚醒。不能從 Thread、步驟、封存或不存在的對話開始
+    #[test]
+    fn the_user_starts_a_flow_from_a_chat() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake(WAIT);
+        let (c, _, flow) = host_chat(&f, one_step());
+        end(&f, &c.id);
+        let from = |chat: &str| {
+            let a = json!({"id": flow, "text": "fix the login", "chat": chat});
+            begin(&f.ctx, &actor(), &serde_json::from_value(a).unwrap())
+        };
+        let id = from(&c.id).unwrap()["id"].as_i64().unwrap();
+        let shown = |line: &str| {
+            events(&f, &c.id)
+                .iter()
+                .any(|e| e.kind == "notice" && e.text.as_deref() == Some(line))
+        };
+        assert!(shown(&format!("flowrun:{id}:start:標準")));
+        let st = open(&f);
+        let row = st.flow_run(id).unwrap().unwrap().0;
+        assert_eq!((row.chat.as_deref(), row.agent), (Some(c.id.as_str()), None));
+
+        let step = next_chat(&f, id);
+        assert_eq!(
+            step_of(&st, &step).unwrap().unwrap().chat.as_deref(),
+            Some(c.id.as_str())
+        );
+        assert_eq!(from(&step).unwrap_err(), "a step of a flow cannot start a flow");
+        assert!(from("00000000-0000-4000-8000-00000000dead").is_err());
+        give(&f, &session_of(&step), json!({"text": "did it\nsecond line"})).unwrap();
+        end(&f, &step);
+        threads::tick(&f.ctx);
+        assert_eq!(state(&f, id).status(), Status::Done);
+        let told = st.wakes_pending_shown(&c.id).unwrap();
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].2.as_deref(), Some(format!("flowrun:{id}:done:標準").as_str()));
+        for part in ["> fix the login", "> did it\n> second line"] {
+            assert!(told[0].1.contains(part), "{}", told[0].1);
+        }
+        assert!(st.wake_chats().unwrap().is_empty(), "it does not wake the chat");
+        assert!(open_runs(&st).unwrap().is_empty());
+
+        st.conn_for_tests()
+            .execute("UPDATE chats SET parent = 'x' WHERE id = ?1", [&c.id])
+            .unwrap();
+        assert!(from(&c.id).unwrap_err().contains("thread"));
+        st.conn_for_tests()
+            .execute("UPDATE chats SET parent = NULL WHERE id = ?1", [&c.id])
+            .unwrap();
+        st.chat_transition(&c.id, Transition::Close).unwrap();
+        assert!(from(&c.id).unwrap_err().contains("archived"));
+        assert_eq!(runs(&f).len(), 1);
+    }
+
+    /// Agent 提出：核准前不開始；核准後只開始一次，完成時喚醒對話。核准頁看得到全部內容
+    #[test]
+    fn an_agent_starts_a_flow_only_after_approval() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake(WAIT);
+        let (c, session, flow) = host_chat(&f, one_step());
+        let st = open(&f);
+        assert!(startable(&st, "main", &session) && !startable(&st, "main", "other"));
+        let list = ask(&f, &session, json!({"action": "list"}));
+        assert_eq!(
+            list["result"]["flows"][0]["steps"][0]["agents"],
+            json!(["main"]),
+            "{list}"
+        );
+        let ap = propose_one(&f, &session, flow);
+        let row = st.approval(ap).unwrap().unwrap();
+        assert_eq!(
+            row.summary,
+            "main asks to start the flow \"標準\" (1 steps by main); reason: big\nfix it"
+        );
+        threads::tick(&f.ctx);
+        assert!(runs(&f).is_empty(), "nothing starts before the approval");
+        end(&f, &c.id);
+        assert!(approve(&f, ap).unwrap().unwrap().contains("started"));
+        assert!(super::super::envs::after_approval(&f.ctx, &st, ap).unwrap().is_none());
+        assert_eq!(runs(&f).len(), 1);
+        assert_eq!(st.approval(ap).unwrap().unwrap().status, "used");
+        let run = &runs(&f)[0];
+        assert_eq!(
+            (run.chat.as_deref(), run.agent.as_deref()),
+            (Some(c.id.as_str()), Some("main"))
+        );
+        // 核准後不為了「已核准」另開回合
+        let turns = || st.chat(&c.id).unwrap().unwrap().turn;
+        let before = turns();
+        web_chats::continue_after_approvals(&f.ctx);
+        assert_eq!(turns(), before);
+        play(&f, run.id, json!({"text": "all good"}));
+        threads::tick(&f.ctx);
+        assert_eq!(state(&f, run.id).status(), Status::Done);
+        threads::tick(&f.ctx);
+        assert_eq!(turns(), before + 1, "the chat wakes with the result");
+        end(&f, &c.id);
+        // 拒絕的不開始，Agent 會知道
+        turn(&f, &c, "again").unwrap();
+        let ap = propose_one(&f, &session_of(&c.id), flow);
+        end(&f, &c.id);
+        st.decide(ap, false).unwrap();
+        assert!(super::super::envs::after_approval(&f.ctx, &st, ap).unwrap().is_none());
+        assert_eq!(runs(&f).len(), 1);
+    }
+
+    /// 不能提出：別的 session 或來源、流程的步驟、Thread、處理過不受信任任務的對話；放不下、有看不見的字元、
+    /// 多出的參數 (指定別的對話或 Agent)、不存在的流程
+    #[test]
+    fn who_and_what_an_agent_can_propose() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake(WAIT);
+        let (c, session, flow) = host_chat(&f, one_step());
+        let st = open(&f);
+        let good = || json!({"action": "start", "flow": flow, "text": "fix it", "reason": "big"});
+        let refused = |session: &str, a: Value| {
+            let r = ask(&f, session, a.clone());
+            assert!(r["result"].is_null(), "{a}: {r}");
+            assert!(st.approvals(false).unwrap().is_empty(), "{a}");
+            r.to_string()
+        };
+        refused("", good());
+        refused("other", good());
+        for (key, v) in [
+            ("flow", json!(flow + 1)),
+            ("flow", json!(-1)),
+            ("text", json!(" ")),
+            ("text", json!("字".repeat(MAX_ASK_TEXT + 1))),
+            ("reason", json!("")),
+            ("reason", json!("x".repeat(MAX_ASK_REASON + 1))),
+            ("action", json!("resume")),
+            ("action", json!("Start")),
+            ("chat", json!("00000000-0000-4000-8000-000000000001")),
+            ("agent", json!("other")),
+            ("approval_id", json!(1)),
+        ] {
+            let mut a = good();
+            a[key] = v;
+            refused(&session, a);
+        }
+        // 換行只留在任務裡：原因不能假裝成任務
+        let mut a = good();
+        a["reason"] = json!("small\nreason: big");
+        let ap = ask(&f, &session, a)["result"]["pending_approval"].as_i64().unwrap();
+        assert!(
+            st.approval(ap)
+                .unwrap()
+                .unwrap()
+                .summary
+                .ends_with("; reason: small reason: big\nfix it")
+        );
+        st.decide(ap, false).unwrap();
+
+        let set = |sql: &str| st.conn_for_tests().execute(sql, [&c.id]).unwrap();
+        set("UPDATE chats SET parent = 'x' WHERE id = ?1");
+        assert!(refused(&session, good()).contains("thread"));
+        assert!(!startable(&st, "main", &session));
+        set("UPDATE chats SET parent = NULL WHERE id = ?1");
+        st.flow_chat_set(&c.id, 9).unwrap();
+        assert!(refused(&session, good()).contains("step of a flow"));
+        assert!(!startable(&st, "main", &session));
+        set("DELETE FROM flow_chats WHERE chat = ?1");
+        // 接手不受信任的任務之後
+        let task = st.add_for("outside", "", "test", Some("main")).unwrap();
+        st.conn_for_tests()
+            .execute("UPDATE tasks SET untrusted = 1 WHERE id = ?1", [task])
+            .unwrap();
+        st.claim_in(task, "main", None, &session, Some(&c.id)).unwrap();
+        assert!(refused(&session, good()).contains("untrusted"));
+        assert!(refused(&session, json!({"action": "list"})).contains("untrusted"));
+        end(&f, &c.id);
+        assert!(runs(&f).is_empty());
+    }
+
+    /// 等待核准期間情況變了，或核准的內容被改寫：不開始，核准改為 denied
+    #[test]
+    fn stale_or_tampered_flow_approvals_do_not_start() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        type Change = fn(&Fake, &Store, &Chat, i64, i64);
+        let cases: [(&str, Change); 6] = [
+            ("changed", |f, _, _, flow, _| {
+                save_def(f, Some((flow, 1)), one_step()).unwrap();
+            }),
+            ("removed", |_, st, _, flow, _| {
+                st.flow_remove(flow).unwrap();
+            }),
+            ("archived", |_, st, c, _, _| {
+                st.chat_transition(&c.id, Transition::Close).unwrap();
+            }),
+            ("untrusted", |_, st, c, _, _| {
+                let sql = "UPDATE chats SET untrusted = 1 WHERE id = ?1";
+                st.conn_for_tests().execute(sql, [&c.id]).unwrap();
+            }),
+            ("invalid", |_, st, _, _, ap| {
+                let sql = "UPDATE approvals SET detail = '{\"flow\":1}' WHERE id = ?1";
+                st.conn_for_tests().execute(sql, [ap]).unwrap();
+            }),
+            ("no longer exists", |_, st, _, _, ap| {
+                let sql = "UPDATE approvals SET agent = 'other' WHERE id = ?1";
+                st.conn_for_tests().execute(sql, [ap]).unwrap();
+            }),
+        ];
+        for (why, change) in cases {
+            let f = fake(WAIT);
+            let (c, session, flow) = host_chat(&f, one_step());
+            let ap = propose_one(&f, &session, flow);
+            end(&f, &c.id);
+            let st = open(&f);
+            change(&f, &st, &c, flow, ap);
+            let e = approve(&f, ap).unwrap_err().0;
+            assert!(e.contains(why) && e.contains("now denied"), "{why}: {e}");
+            assert_eq!(st.approval(ap).unwrap().unwrap().status, "denied", "{why}");
+            assert!(runs(&f).is_empty(), "{why}");
+        }
+    }
+
+    /// 一律由使用者決定：不能設定成通知或直接放行，主對話什麼都能代核准時也不能代核准
+    #[test]
+    fn only_the_user_can_approve_a_flow() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake(WAIT);
+        for mode in ["notify", "silent", "allow", "ask"] {
+            let mut cfg = f.cfg.clone();
+            cfg.permissions.actions.insert(FLOW_ACTION.into(), mode.into());
+            assert!(cfg.check().is_err(), "{mode}");
+        }
+        let (c, session, flow) = host_chat(&f, one_step());
+        let ap = propose_one(&f, &session, flow);
+        let row = open(&f).approval(ap).unwrap().unwrap();
+        assert_eq!((row.status.as_str(), row.decided_by.as_deref()), ("pending", None));
+        let mut all: Vec<String> = crate::permits::APPROVABLE.iter().map(|s| s.to_string()).collect();
+        all.push(FLOW_ACTION.into());
+        assert!(!crate::permits::parent_may_approve(&all, &row));
+        end(&f, &c.id);
     }
 }

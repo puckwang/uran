@@ -70,6 +70,7 @@ pub(super) fn list(ctx: &Context, all: bool) -> OpResult {
     to_value(ChatList {
         truncated: more || chats.len() < list.len(),
         chats,
+        runs: super::flows::open_runs(&s).map_err(internal)?,
     })
 }
 
@@ -110,6 +111,7 @@ pub(super) fn events(ctx: &Context, a: &ChatEvents) -> OpResult {
         .as_ref()
         .map(quota_view);
     view.threads = s.thread_totals().map_err(internal)?.get(&c.id).copied().unwrap_or(0);
+    view.flow = super::flows::step_of(&s, &c.id).map_err(internal)?;
     view.queued = s
         .inbox(&c.id)
         .map_err(internal)?
@@ -179,7 +181,7 @@ pub fn approvals_prompt(decided: &[(i64, String, String)]) -> String {
     }
     if approved(&applied) {
         hints.push(
-            "approved package, component, forward, transfer, reply: uran carries it out itself, do not call the tool again (package: install it again; component: run it again)",
+            "approved package, component, forward, transfer, reply, setting, flow: uran carries it out itself, do not call the tool again (package: install it again; component: run it again; flow: you get its result when it ends)",
         );
     }
     if approved(&|a| a == ASK_ACTION) {
@@ -215,6 +217,14 @@ pub(super) fn continue_after_approvals(ctx: &Context) {
         let Some(last) = decided.last().map(|d| d.0) else {
             continue;
         };
+        // 只有開始了的流程：Agent 現在沒有事可做，結束時會收到結果 (`flows::tell_chat`)，不另開回合
+        if decided
+            .iter()
+            .all(|(_, a, st)| a == super::daemon::FLOW_ACTION && st != "denied")
+        {
+            let _ = s.chat_notified(&c.id, last);
+            continue;
+        }
         let sent = send_auto(ctx, &s, &c, &approvals_prompt(&decided));
         // 容器暫時不能用：不記下已接續，之後再試
         if sent.as_ref().is_err_and(|e| hold::keep(&s, &c.id, &c.agent, e)) {

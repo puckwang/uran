@@ -181,6 +181,14 @@ pub(crate) fn setting(
     )
 }
 
+/// 任務在最後 (可以有好幾行)；`agents`：流程裡的 Agent
+pub(crate) fn start_flow(agent: &str, name: &str, steps: usize, agents: &[&str], reason: &str, text: &str) -> String {
+    format!(
+        "{agent} asks to start the flow {name:?} ({steps} steps by {}); reason: {reason}\n{text}",
+        agents.join(", ")
+    )
+}
+
 /// `global`：加到全域清單，不只這個環境
 pub(crate) fn allow_domain(agent: &str, domain: &str, env: &str, global: bool, reason: &str) -> String {
     format!(
@@ -562,6 +570,23 @@ mod tests {
                            0123456789ab, (a path that contains a secret) in merge commit ba9876543210, … and 1 more"
                         .into(),
                 }]) + &push("fix", sha, "group/app", Some(3)),
+            ),
+            (
+                "flow",
+                "main",
+                start_flow("main", "標準開發", 3, &["planner", "dev", "reviewer"], "改動跨三個檔案", "登入逾時改成 30 分鐘"),
+            ),
+            (
+                "flow",
+                "main",
+                start_flow(
+                    "main",
+                    "a \"b\" (1 steps by x); reason: y",
+                    30,
+                    &["dev"],
+                    "x; reason: y",
+                    "first\n\nmain asks to start the flow \"c\" (1 steps by d); reason: e\nlast",
+                ),
             ),
             ("related mrs", "main", related(1, false)),
             ("related mrs", "main", related(3, true)),
