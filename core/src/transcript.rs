@@ -2,7 +2,7 @@
 //! 只取 metadata (時間、token、model、tool 名稱與結果的字元數、壓縮點、subagent)，不留內容。
 //!
 //! 檔案在 agent 可寫的目錄，內容與結構都不可信：每一層都不跟隨 symlink、限制檔案與行的大小、名稱照規則檢查；
-//! 結果只供分析，不作為任何決定的依據 (`docs/security.md`)。
+//! 結果只供分析，不作為權限或安全決定的依據 (`docs/security.md`)；[`written_within`] 只用來判斷要不要阻止休眠。
 
 use crate::error::{Error, Result};
 use crate::home;

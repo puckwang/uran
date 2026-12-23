@@ -229,7 +229,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 任何 agent 看得到、改得到其他 agent 的資料夾，各自擁有只是約定
     - 也能在別人的資料夾寫入 `CLAUDE.md`，那是那個 agent 的記憶，之後的 session 都會讀到
     - 共用 db 時可互讀
-- **agent 可讓 Mac 不休眠**：回合執行中一律不休眠，agent 可以拖到時限 (`web.chat_minutes`) 或以喚醒接續；`uran agent` 的終端機開著時，agent 更新 session 紀錄的時間或送出 hook 回報就算有動作
+- **agent 可讓 Mac 不休眠**：回合執行中一律不休眠，agent 可以拖到時限 (`web.chat_minutes`，WebUI 的回合含等待最多兩倍) 或以喚醒接續；`uran agent` 的終端機開著時，agent 更新 session 紀錄的時間或送出 hook 回報就算有動作
     - 只影響耗電；停止回合、關閉終端機約 2 分鐘後恢復，關閉 `agent.prevent_sleep` 則 10 秒內恢復
 - **Environment 只隔開網路與套件**：所有 Environment 的容器在同一個 `agents` 網路
     - 白名單較窄的 agent 可以連到別的 Environment 的容器，經對方的白名單送出
