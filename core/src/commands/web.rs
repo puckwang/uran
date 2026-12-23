@@ -1446,6 +1446,9 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::SchedulesList(_) => super::schedules::list(ctx, mask),
         Op::SchedulesSave(a) => super::schedules::save(ctx, mask, actor, a),
         Op::SchedulesAct(a) => super::schedules::act(ctx, mask, actor, a),
+        Op::ConfirmationsList(_) => super::confirmations::list(ctx, mask),
+        Op::ConfirmationsAct(a) => super::confirmations::act(ctx, mask, actor, a),
+        Op::ConfirmationsChange(a) => super::confirmations::change(ctx, mask, actor, a),
         Op::UpstreamsList(_) => super::web_upkeep::upstreams_list(ctx),
         Op::UpstreamsAdd(a) => super::web_upkeep::upstreams_add(ctx, mask, actor, a),
         Op::UpstreamsRemove(a) => super::web_upkeep::upstreams_remove(ctx, actor, a),
@@ -1976,6 +1979,7 @@ pub(super) fn approval_view(a: &Approval, mask: &Masker) -> ApprovalView {
         expires: a.expires.clone(),
         decided_by: a.decided_by.clone(),
         partial: a.partial,
+        chat: a.chat.clone(),
     }
 }
 
@@ -4820,6 +4824,45 @@ mod tests {
         }
         assert_eq!(save(json!({"pending_per_action": 21}))["ok"], false);
         assert_eq!(limits(), (Value::Null, Value::Null));
+    }
+
+    /// 待確認的開關：預設開，省略時保留；兩個方向都不是放寬；布林以外的拒絕且設定不變
+    #[test]
+    fn agents_save_sets_confirm_later() {
+        let (_t, c) = ctx();
+        let save = |extra: Value| {
+            let mut args = json!({"name": "lead", "environment": "default", "model": null, "permission_mode": null,
+                                  "coordinates": []});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            call(
+                &c,
+                &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": args}).to_string(),
+            )["ok"]
+                .clone()
+        };
+        let on = || {
+            call(
+                &c,
+                r#"{"id":2,"op":"agents.get","actor":"uran","args":{"name":"lead"}}"#,
+            )["result"]["confirm_later"]
+                .clone()
+        };
+        for (args, want) in [
+            (json!({}), true),
+            (json!({"confirm_later": false}), false),
+            (json!({"model": "opus"}), false),
+            (json!({"confirm_later": true}), true),
+        ] {
+            assert_eq!(save(args.clone()), true, "{args}");
+            assert_eq!(on(), want, "{args}");
+        }
+        assert!(!audit_lines(&c).contains(r#""loosening":true"#));
+        for bad in [json!("false"), json!(0), json!([])] {
+            assert_eq!(save(json!({"confirm_later": bad})), false, "{bad}");
+        }
+        assert_eq!(on(), true);
     }
 
     /// 代你核准 (approves)：agents.get 回傳實際的清單 (沒設時為預設)；省略保留、有送才改；多了請求記 loosening，

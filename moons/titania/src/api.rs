@@ -1358,6 +1358,22 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::Schedules => list!(uran_web_proto::schedules::ScheduleView, Op::SchedulesList(Empty {})),
         Route::SchedulesSave => write_op!(Op::SchedulesSave(try_parse!(structure(body)))),
         Route::SchedulesAct => write_op!(Op::SchedulesAct(try_parse!(structure(body)))),
+        Route::Confirmations => list!(
+            uran_web_proto::confirmations::ConfirmationView,
+            Op::ConfirmationsList(Empty {})
+        ),
+        Route::ConfirmationsAct => write_op!(Op::ConfirmationsAct(try_parse!(structure(body)))),
+        Route::ConfirmationsChange => {
+            let op = Op::ConfirmationsChange(try_parse!(structure(body)));
+            let r = core
+                .call::<uran_web_proto::confirmations::ConfirmChanged>(user, op)
+                .await;
+            app.invalidate_overview();
+            match r {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
         Route::Upstreams => list!(UpstreamView, Op::UpstreamsList(Empty {})),
         // 憑證只在這個請求的記憶體中：不記錄、不回傳 (錯誤訊息也不含值)
         Route::UpstreamsAdd => write_op!(Op::UpstreamsAdd(try_parse!(structure(body)))),

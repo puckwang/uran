@@ -86,6 +86,25 @@ added schedule 3; next: 2026-12-23 09:00
 - `pause`、`resume`、`run`、`remove <id>`：暫停、啟用、立即執行、刪除；喚醒只能 `run`、`remove`
     - 修改在 WebUI
 
+## `uran confirmations`
+
+Agent 先做、等你追認的[待確認](../web/confirmations.md)。與 `uran confirm` (套用 WebUI 提出的設定) 無關。
+
+```console
+$ uran confirmations list
+#31 [open] 閒置多久要重新登入？ (main, 12-22 19:40)
+    chose:  30 分鐘，和舊系統相同
+    undo:   改 auth/session.ts 與 2 個測試
+    chat:   0f8fad5b-d9cb-469f-a165-70867728950e 修登入逾時
+```
+
+- `list`：未回答、之後再說、送出中的；`--all` 含已處理的
+- `agree <id>…`、`later <id>…`：同意、之後再說；有一筆不能做就整批拒絕
+- `change <id> <內容>`：改成別的作法，由 core daemon 送回原對話並開始新回合
+    - `--reopen`：對話已封存或 Thread 的任務已取消時，同意取消封存並重新開啟任務
+    - `--agent <名稱>`：對話已刪除或不能取消封存時，帶進這個 Agent 的新對話
+- 取消送出、移回、找回在 WebUI
+
 ## agent 之間的協作
 
 agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協作)。

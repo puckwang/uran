@@ -76,6 +76,8 @@ export interface ApprovalView {
   decided_by?: string;
   /** 摘要沒有列出全部：核准前先看全文 (`/api/approvals/<id>/text`) */
   partial?: boolean;
+  /** 請求它的 WebUI 對話；`uran agent` 的 session 沒有 */
+  chat?: string | null;
 }
 
 /** 核准的完整摘要，與核准後要送出的全文 (留言、MR 描述；其他為 null) */
@@ -567,6 +569,8 @@ export interface AgentDetail {
   pending_per_action?: number | null;
   /** false 不能發瀏覽器通知 (`notify_user`) */
   notify?: boolean | null;
+  /** 可以記下待確認；舊版 core 沒有這個欄位 (視為開) */
+  confirm_later?: boolean;
   /** `/workspace/<name>/CLAUDE.md` (沒有時為空字串) */
   memory: string;
   /** Tool 權限 (settings.json) */
@@ -1469,6 +1473,40 @@ export interface PermissionView {
   default: PermissionMode;
 }
 
+/** GET /api/confirmations：Agent 先做的一個決定 (docs/web/confirmations.md) */
+export interface ConfirmationView {
+  id: number;
+  /** `open`、`sending`、`later`、`agreed`、`changed`、`withdrawn` */
+  state: string;
+  agent: string;
+  question: string;
+  chose: string;
+  undo: string;
+  /** 你寫的「改成…」 */
+  answer: string | null;
+  /** 撤回的原因，或沒有送出的原因 */
+  note: string | null;
+  untrusted: boolean;
+  /** 相同的問題提出過幾次 */
+  times: number;
+  created_ms: number;
+  updated_ms: number;
+  chat: string;
+  title: string;
+  /** 對話已刪除時為 null */
+  chat_state: string | null;
+  /** 對話與它上層的主對話 (自己在前) */
+  path: string[];
+  /** 帶進新對話的：原本的對話與它上層的主對話；沒帶過的為空 */
+  from: string[];
+  /** `path` 上各對話目前的任務，加上記下時的任務 */
+  tasks: number[];
+  /** 「改成…」怎麼送：`send`、`reopen` (先取消封存)、`new` (只能帶進新對話)、`none` (不能送) */
+  route: string;
+  /** 取消封存時一併重新開啟的任務 */
+  reopens_task: number | null;
+}
+
 export type UpstreamAuth = "none" | "basic" | "bearer" | "apikey";
 
 /** GET /api/settings/upstreams：一個上游 (不含憑證與 CA 的內容)；沒有設定時該生態系只有一列 default 的 public */
@@ -1682,6 +1720,8 @@ export interface GitLabLabel {
 }
 
 export interface GitLabUranView {
+  /** 開這個 MR，或接手它的任務的對話 */
+  chats: string[];
   tasks: TaskView[];
   approvals: ApprovalView[];
 }

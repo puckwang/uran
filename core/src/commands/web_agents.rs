@@ -185,6 +185,7 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         pending_approvals: a.pending_approvals,
         pending_per_action: a.pending_per_action,
         notify: a.notify,
+        confirm_later: a.confirm_later,
         memory_sha256: crate::assets::sha256_hex(memory.as_bytes()),
         settings_sha256: crate::assets::sha256_hex(settings.as_bytes()),
         memory,
@@ -302,6 +303,9 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         }
         if let Some(n) = a.notify {
             entry.notify = n;
+        }
+        if let Some(on) = a.confirm_later {
+            entry.confirm_later = on;
         }
     }
     // 開指揮或任務佇列、多了可指揮的 Agent (含改成 *)、Thread 層數變大是放寬：它的對話可以讓那個 Agent 執行回合

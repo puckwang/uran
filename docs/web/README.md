@@ -140,7 +140,7 @@ uran start
 - **topic**：下表 `GET` API 的路徑加查詢字串，例如 `/api/logs?service=egress&lines=100`
     - 查詢參數的檢查同該 API
     - 每條 1–32 個，完全相同的重複時 400
-- **抓取間隔**：`/api/approvals`、`/api/notices`、`/api/pending`、`/api/tasks`、`/api/chats`、`/api/chats/events`、`/api/chats/threads`、`/api/schedules`、`/api/system/restart/status`：3 秒
+- **抓取間隔**：`/api/approvals`、`/api/notices`、`/api/pending`、`/api/tasks`、`/api/chats`、`/api/chats/events`、`/api/chats/threads`、`/api/schedules`、`/api/system/restart/status`、`/api/confirmations`：3 秒
     - `/api/gitlab/mine`、`/api/gitlab/watch`：60 秒
     - 其他：10 秒
     - WebUI 的寫入成功或逾時 (504) 後，所有 topic 立即重取；逾時或瀏覽器斷線後 core 才完成的，完成時再重取
@@ -155,7 +155,7 @@ uran start
 
 | API | 查詢參數 |
 |---|---|
-| `/api/overview`、`/api/agents`、`/api/agents/usage`、`/api/system`、`/api/system/restart/status`、`/api/auto`、`/api/environments`、`/api/forwards`、`/api/forwards/ports`、`/api/mirrors`、`/api/pending`、`/api/quota`、`/api/learn`、`/api/terms`、`/api/notices`、`/api/schedules` | 無 |
+| `/api/overview`、`/api/agents`、`/api/agents/usage`、`/api/system`、`/api/system/restart/status`、`/api/auto`、`/api/environments`、`/api/forwards`、`/api/forwards/ports`、`/api/mirrors`、`/api/pending`、`/api/quota`、`/api/learn`、`/api/terms`、`/api/notices`、`/api/schedules`、`/api/confirmations` | 無 |
 | `/api/tasks` | `status`、`q` |
 | `/api/approvals`、`/api/chats` | `status` |
 | `/api/chats/events` | `id`、`after` |
@@ -324,6 +324,7 @@ stateDiagram-v2
 | GitLab 頁與總覽的 GitLab widget | [GitLab 頁](gitlab.md) |
 | 主對話指揮 Thread、喚醒與上限 | [Thread](threads.md) |
 | 定期排程、Agent 自己的稍後喚醒 | [排程](schedules.md) |
+| Agent 先做、之後請你追認的決定 | [待確認](confirmations.md) |
 | 前端 API、core 與 titania 的控制通道 | [API](api.md) |
 
 ## 權限
@@ -356,6 +357,7 @@ stateDiagram-v2
 | 查看對話、事件、Thread 與 repo 的變更 | `chats.list`、`chats.events`、`chats.threads`、`chats.diff`、`chats.image` |
 | 開始對話、送出下一句 (回合中排入)、取消排入、停止、封存、取消封存、改名 | `chats.start`、`chats.send`、`chats.unqueue`、`chats.stop`、`chats.close`、`chats.reopen`、`chats.rename` |
 | 查看排程；新增、修改；啟用、暫停、立即執行、刪除 | `schedules.list`、`schedules.save`、`schedules.act` |
+| 查看待確認；同意、之後再說、移回；改成… | `confirmations.list`、`confirmations.act`、`confirmations.change` |
 | 回答 Agent 的權限詢問 | `chats.permit` |
 | 查看範圍內的 MR、Issue、我的 GitLab、追蹤 | `gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list` |
 | 以 bot 身分更新 MR、Issue 與留言，含 approve 與 merge | `gitlab.update` |
@@ -380,7 +382,7 @@ stateDiagram-v2
 | 學習模式的開始、結束、加入勾選的套件 | `learn.start`、`learn.stop`、`learn.apply` |
 | titania 自動送出：登入失敗、CSP 回報、登入、登出、查看、未送出的事件數 | `login.failed`、`csp.report`、`session.login`、`session.logout`、`web.view`、`web.suppressed` |
 
-- 放寬的操作：重新開啟任務、讓 Agent 修改、加入 SSH 登入、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、新增與修改排程、啟用與立即執行排程、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、調高 Agent 等待中的核准上限、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移、開啟 `auto_restart`。
+- 放寬的操作：重新開啟任務、讓 Agent 修改、加入 SSH 登入、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、新增與修改排程、啟用與立即執行排程、送出待確認的修改、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、調高 Agent 等待中的核准上限、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移、開啟 `auto_restart`。
 - 放寬的 Environment 修改，稽核記 `loosening: true`。
 - 沒有套用提案的 op。
 - 只在 CLI 的操作：匯入既有的 SSH 私鑰、讓一把 key 登入多台主機、停止整套服務、沒有設定要套用時的重啟、套用提案、刪除秘密、WebUI 與 db 的密碼、WebUI 的自備憑證 `uran web cert`、唯讀的鍵、從主機上的路徑加入 skill、rule、plugin 等、終端機…

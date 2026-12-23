@@ -216,6 +216,10 @@ impl<'de, const MAX: u8> Deserialize<'de> for PendingLimit<MAX> {
 pub type PendingApprovals = PendingLimit<{ *PENDING_APPROVALS.end() }>;
 pub type PendingPerAction = PendingLimit<{ *PENDING_PER_ACTION.end() }>;
 
+fn yes() -> bool {
+    true
+}
+
 fn one() -> u8 {
     1
 }
@@ -828,6 +832,9 @@ pub struct AgentSave {
     /// `false` 不能發瀏覽器通知 (`notify_user`)；省略為保留原值，`null` 為可以
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
     pub notify: Option<Option<bool>>,
+    /// 可以記下待確認 (`docs/web/confirmations.md`)；省略為保留原值 (新建時為開)
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub confirm_later: Option<bool>,
 }
 
 /// `agents.file`：Agent 的 CLAUDE.md (`memory`，workspace 內) 或 Tool 權限 (`settings`)
@@ -1301,6 +1308,9 @@ pub struct AgentDetail {
     /// `Some(false)` 不能發瀏覽器通知；`None` 為可以
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<bool>,
+    /// 可以記下待確認
+    #[serde(default = "yes")]
+    pub confirm_later: bool,
     /// `/workspace/<name>/CLAUDE.md` (沒有時為空字串)
     pub memory: String,
     /// `~/.uran/agents/<name>/settings.json`

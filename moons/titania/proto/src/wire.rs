@@ -517,6 +517,10 @@ pub enum Op {
     SchedulesList(Empty),
     SchedulesSave(crate::schedules::ScheduleSave),
     SchedulesAct(crate::schedules::ScheduleAct),
+    /// 待確認 (`docs/web/confirmations.md`)
+    ConfirmationsList(Empty),
+    ConfirmationsAct(crate::confirmations::ConfirmAct),
+    ConfirmationsChange(crate::confirmations::ConfirmChange),
     /// 私有套件 registry：清單、新增 (放寬；憑證存成秘密)、移除、順序 (`public` 排到私有之前是放寬)
     UpstreamsList(Empty),
     UpstreamsAdd(crate::registry::UpstreamAdd),
@@ -661,6 +665,9 @@ impl Op {
             Op::SchedulesList(_) => "schedules.list",
             Op::SchedulesSave(_) => "schedules.save",
             Op::SchedulesAct(_) => "schedules.act",
+            Op::ConfirmationsList(_) => "confirmations.list",
+            Op::ConfirmationsAct(_) => "confirmations.act",
+            Op::ConfirmationsChange(_) => "confirmations.change",
             Op::UpstreamsList(_) => "upstreams.list",
             Op::UpstreamsAdd(_) => "upstreams.add",
             Op::UpstreamsRemove(_) => "upstreams.remove",
@@ -746,6 +753,8 @@ impl Op {
                 | Op::SchedulesAct(_)
                 | Op::SshAdd(_)
                 | Op::SshRemove(_)
+                | Op::ConfirmationsAct(_)
+                | Op::ConfirmationsChange(_)
                 | Op::UpstreamsAdd(_)
                 | Op::UpstreamsRemove(_)
                 | Op::UpstreamsOrder(_)
@@ -762,7 +771,7 @@ impl Op {
 
     /// 開始對話、送出下一句：每一次都啟動 claude (core 另以較低的上限限流)
     pub fn starts_turn(&self) -> bool {
-        matches!(self, Op::ChatsStart(_) | Op::ChatsSend(_))
+        matches!(self, Op::ChatsStart(_) | Op::ChatsSend(_) | Op::ConfirmationsChange(_))
     }
 
     /// WebUI 本身的事件 (登入、登出、查看、未送出的數量)：titania 自動送出，core 寫主機稽核
@@ -828,6 +837,7 @@ impl Op {
             | Op::UpstreamsList(a)
             | Op::PermissionsList(a)
             | Op::SchedulesList(a)
+            | Op::ConfirmationsList(a)
             | Op::MigrationsList(a) => serde_json::to_value(a),
             Op::DashboardGet(a) => serde_json::to_value(a),
             Op::UsageGet(a) => serde_json::to_value(a),
@@ -905,6 +915,8 @@ impl Op {
             Op::ChatsUnqueue(a) => serde_json::to_value(a),
             Op::SchedulesSave(a) => serde_json::to_value(a),
             Op::SchedulesAct(a) => serde_json::to_value(a),
+            Op::ConfirmationsAct(a) => serde_json::to_value(a),
+            Op::ConfirmationsChange(a) => serde_json::to_value(a),
             Op::UpstreamsAdd(a) => serde_json::to_value(a),
             Op::UpstreamsRemove(a) => serde_json::to_value(a),
             Op::UpstreamsOrder(a) => serde_json::to_value(a),
@@ -1098,6 +1110,9 @@ impl Request {
             "schedules.list" => Op::SchedulesList(args(raw.args).map_err(|e| (Some(id), e))?),
             "schedules.save" => Op::SchedulesSave(args(raw.args).map_err(|e| (Some(id), e))?),
             "schedules.act" => Op::SchedulesAct(args(raw.args).map_err(|e| (Some(id), e))?),
+            "confirmations.list" => Op::ConfirmationsList(args(raw.args).map_err(|e| (Some(id), e))?),
+            "confirmations.act" => Op::ConfirmationsAct(args(raw.args).map_err(|e| (Some(id), e))?),
+            "confirmations.change" => Op::ConfirmationsChange(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.list" => Op::UpstreamsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.add" => Op::UpstreamsAdd(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.remove" => Op::UpstreamsRemove(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1255,6 +1270,9 @@ pub struct ApprovalView {
     /// 摘要沒有列出全部：核准前以 `approvals.text` 看全文
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+    /// 請求它的對話 (找得到時)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
 }
 
 /// 通知 (`notices.list`)

@@ -396,6 +396,56 @@ impl Store {
             .collect())
     }
 
+    /// 開 MR 的是 WebUI 對話的回合時記在任務上：merge 前列出那段對話還沒回答的待確認
+    pub fn mr_from_session(&self, task: i64, project: u64, iid: u64, agent: &str, session: &str) -> Result<()> {
+        let chat: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM chats WHERE last_session = ?1 AND agent = ?2 AND ?1 != ''",
+                [session, agent],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| self.db(e))?;
+        match chat {
+            Some(c) => self.event(task, "uran", &format!("mr {project}!{iid} from chat {c}")),
+            None => Ok(()),
+        }
+    }
+
+    /// 開這個 MR 的對話 ([`Store::mr_from_session`])，與以 `claim_task` 接手 `tasks` (它的任務) 的對話
+    pub fn mr_chats(&self, item: &Item, tasks: &[i64]) -> Result<Vec<String>> {
+        // 後面接 UUID (0-9a-f、-)：以範圍查，用得到 events 的索引
+        let prefix = format!("mr {}!{} from chat ", item.project_id, item.iid);
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT substr(event, length(?1) + 1) FROM events WHERE event >= ?1 AND event < ?1 || 'g' AND actor = 'uran'")
+            .map_err(|e| self.db(e))?;
+        let mut chats: Vec<String> = stmt
+            .query_map([prefix], |r| r.get(0))
+            .map_err(|e| self.db(e))?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|e| self.db(e))?;
+        for id in tasks {
+            let chat = match self.claimant(*id)? {
+                Some(super::Claimant::Chat(c)) => Some(c),
+                Some(super::Claimant::Session(s)) => self
+                    .conn
+                    .query_row("SELECT chat_id FROM auto_runs WHERE session = ?1", [s], |r| {
+                        r.get::<_, Option<String>>(0)
+                    })
+                    .optional()
+                    .map_err(|e| self.db(e))?
+                    .flatten(),
+                None => None,
+            };
+            if let Some(c) = chat.filter(|c| !chats.contains(c)) {
+                chats.push(c);
+            }
+        }
+        Ok(chats)
+    }
+
     /// 這些任務等待中的核准
     pub fn pending_approvals_of(&self, task_ids: &[i64]) -> Result<Vec<super::Approval>> {
         if task_ids.is_empty() {

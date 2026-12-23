@@ -125,6 +125,10 @@ pub enum Route {
     Schedules,
     SchedulesSave,
     SchedulesAct,
+    /// 待確認 (`docs/web/confirmations.md`)：清單、同意等動作、改成…
+    Confirmations,
+    ConfirmationsAct,
+    ConfirmationsChange,
     /// 私有套件 registry：清單 (GET)、新增 (同一路徑的 POST)、移除、順序
     Upstreams,
     UpstreamsAdd,
@@ -203,9 +207,8 @@ impl Route {
             | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsPermit | UpstreamsAdd
             | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete
             | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan
-            | SshAdd | SshRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck => {
-                Method::POST
-            }
+            | SshAdd | SshRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck
+            | ConfirmationsAct | ConfirmationsChange => Method::POST,
             _ => Method::GET,
         }
     }
@@ -231,6 +234,8 @@ impl Route {
             Route::ChatsStart | Route::ChatsSend => DOCUMENT_BODY,
             // 排程的文字 8 KiB
             Route::SchedulesSave => DISPATCH_BODY,
+            // 20 筆 × 2000 bytes (跳脫後最多約兩倍)
+            Route::ConfirmationsChange => DOCUMENT_BODY,
             // 私有 registry：CA 64 KiB (換行跳脫後最多約兩倍) 與憑證
             Route::UpstreamsAdd => DOCUMENT_BODY,
             // 回覆的核准：使用者編輯後的內容 (64 KiB，跳脫後最多約兩倍)；拒絕不帶 body
@@ -301,6 +306,7 @@ impl Route {
                 | GitLabWatchList
                 | ChatsThreads
                 | Schedules
+                | Confirmations
         )
     }
 
@@ -353,7 +359,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 115] = [
+pub const FIXED: [(&str, Route); 118] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -453,6 +459,9 @@ pub const FIXED: [(&str, Route); 115] = [
     ("/api/schedules", Route::Schedules),
     ("/api/schedules/save", Route::SchedulesSave),
     ("/api/schedules/act", Route::SchedulesAct),
+    ("/api/confirmations", Route::Confirmations),
+    ("/api/confirmations/act", Route::ConfirmationsAct),
+    ("/api/confirmations/change", Route::ConfirmationsChange),
     ("/api/settings/upstreams", Route::Upstreams),
     ("/api/settings/upstreams/remove", Route::UpstreamsRemove),
     ("/api/settings/upstreams/order", Route::UpstreamsOrder),

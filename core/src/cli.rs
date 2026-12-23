@@ -118,6 +118,11 @@ pub enum Command {
         #[command(subcommand)]
         cmd: ScheduleCmd,
     },
+    /// 待確認：agent 先做的決定，列出、同意、改成別的作法
+    Confirmations {
+        #[command(subcommand)]
+        cmd: ConfirmCmd,
+    },
     /// agent 登記的 repo (push 的依據)：列出與刪除登記
     Repo {
         #[command(subcommand)]
@@ -331,6 +336,37 @@ pub enum ScheduleCmd {
     Run { id: i64 },
     /// 刪除 (稍後喚醒為取消)
     Remove { id: i64 },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum ConfirmCmd {
+    /// 列出還沒回答的
+    List {
+        /// 含最近處理過的
+        #[arg(long)]
+        all: bool,
+    },
+    /// 同意先採用的作法 (不是核准)
+    Agree {
+        #[arg(required = true)]
+        ids: Vec<i64>,
+    },
+    /// 改成別的作法：daemon 送進原對話的下一個回合 (例：uran confirmations change 31 "60 分鐘，管理者維持 30")
+    Change {
+        id: i64,
+        text: String,
+        /// 對話已封存或任務已取消時，取消封存並重新開啟任務
+        #[arg(long)]
+        reopen: bool,
+        /// 不能送回原對話時，帶進這個 agent 的新對話
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// 之後再說 (不計入筆數，仍可回答)
+    Later {
+        #[arg(required = true)]
+        ids: Vec<i64>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]

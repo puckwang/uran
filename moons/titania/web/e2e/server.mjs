@@ -284,6 +284,9 @@ const state = {
   ssh: [],
   /** /api/schedules/save、act 收到的 body */
   scheduleCalls: [],
+  /** 待確認 (`/__e2e/confirmations` 加入) 與收到的 body */
+  confirmations: [],
+  confirmCalls: [],
   /** 已刪除的 mirror (專案 id) */
   mirrorsGone: [],
   dispatched: [],
@@ -1365,7 +1368,7 @@ async function handleApi(req, res, url) {
     const name = url.searchParams.get("name") ?? "";
     const a = state.agents[name];
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
-    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], handoff_to: a.handoff_to ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], effort: a.effort ?? null, icon: a.icon ?? null, parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, ...(a.notify == null ? {} : { notify: a.notify }), disabled_tools: a.disabled_tools ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], handoff_to: a.handoff_to ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], effort: a.effort ?? null, icon: a.icon ?? null, parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, ...(a.notify == null ? {} : { notify: a.notify }), confirm_later: a.confirm_later ?? true, disabled_tools: a.disabled_tools ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
   }
   if (path === "/api/agents/save" && method === "POST") {
     const b = await readBody(req);
@@ -1381,7 +1384,7 @@ async function handleApi(req, res, url) {
     b.read_gate ??= null;
     b.disabled_tools ??= [];
     // 工作模式的欄位 (modes、thread_depth、approves、effort) 可省略：省略時維持原值
-    const OPTIONAL = ["approves", "conduct", "effort", "handoff_to", "modes", "notify", "pending_approvals", "pending_per_action", "thread_depth"];
+    const OPTIONAL = ["approves", "conduct", "effort", "handoff_to", "modes", "notify", "pending_approvals", "pending_per_action", "confirm_later", "thread_depth"];
     const keys = Object.keys(b).filter((k) => !OPTIONAL.includes(k)).sort().join(",");
     if (keys !== "compact,compact_tokens,context_1m,coordinates,disabled_tools,environment,icon,model,name,parallel,permission_mode,read_gate,subagent_model") return send(res, 400, { error: "invalid arguments" });
     if (b.modes !== undefined && !(Array.isArray(b.modes) && new Set(b.modes).size === b.modes.length && b.modes.every((m) => m === "coordinate" || m === "tasks"))) return send(res, 400, { error: "invalid value", field: "modes" });
@@ -2041,6 +2044,39 @@ async function handleApi(req, res, url) {
     const all = auditEntries(source).filter((e) => q === "" || e.event.includes(q) || e.summary.includes(q));
     return send(res, 200, { entries: all.slice((page - 1) * size, page * size), total: all.length });
   }
+  // 待確認 (docs/web/confirmations.md)：對話的狀態改變時 route 跟著變
+  if (path === "/api/confirmations" && method === "GET") {
+    const view = (c) => {
+      const chat = chatOf(c.chat);
+      const route = c.gone ? (c.untrusted ? "none" : "new") : chat?.view.state === "closed" ? "reopen" : "send";
+      const { gone, ...rest } = c;
+      return { ...rest, chat_state: gone ? null : (chat?.view.state ?? null), route, reopens_task: route === "reopen" ? (c.tasks[0] ?? null) : null };
+    };
+    return send(res, 200, state.confirmations.map(view));
+  }
+  if (path === "/api/confirmations/act" && method === "POST") {
+    const b = await readBody(req);
+    state.confirmCalls.push(b);
+    const from = { agree: ["open", "later"], later: ["open"], reopen: ["later", "sending", "withdrawn"] }[b.action];
+    const list = b.ids.map((id) => state.confirmations.find((c) => c.id === id));
+    const bad = list.find((c) => !from.includes(c?.state));
+    if (bad) return send(res, 409, { error: `confirmation ${bad.id} is ${bad.state}` });
+    for (const c of list) Object.assign(c, { state: { agree: "agreed", later: "later", reopen: "open" }[b.action], note: null, updated_ms: Date.now() });
+    return send(res, 200, {});
+  }
+  if (path === "/api/confirmations/change" && method === "POST") {
+    const b = await readBody(req);
+    state.confirmCalls.push(b);
+    if (b.items.some((i) => i.text === "失敗")) return send(res, 409, { error: "the original chat cannot take the change; choose an agent for a new chat" });
+    const list = b.items.map((i) => [state.confirmations.find((c) => c.id === i.id), i.text]);
+    const chat = chatOf(list[0][0].chat);
+    if (chat?.view.state === "closed") {
+      if (b.reopen !== true) return send(res, 409, { error: "the chat is archived or its task has ended; confirm that both may be reopened" });
+      chat.view.state = "idle";
+    }
+    for (const [c, text] of list) Object.assign(c, { state: "sending", answer: text, note: null, updated_ms: Date.now() });
+    return send(res, 200, { chat: b.agent ? "00000000-0000-4000-8000-000000000001" : list[0][0].chat });
+  }
   if (path === "/api/schedules" && method === "GET") return send(res, 200, state.schedules);
   if (path === "/api/schedules/save" && method === "POST") {
     const b = await readBody(req);
@@ -2252,6 +2288,40 @@ const server = createServer(async (req, res) => {
     }
     // 測試用：收到的 Secret 寫入 (只有名稱)
     if (url.pathname === "/__e2e/secret-writes") return send(res, 200, state.secretWrites);
+    if (url.pathname === "/__e2e/confirm-calls") return send(res, 200, state.confirmCalls);
+    // 測試用：指揮的假對話，加上它與 Thread、已刪除對話的待確認
+    if (url.pathname === "/__e2e/confirmations") {
+      state.chats = seedCoordinator();
+      const main = state.chats.find((c) => c.view.threads > 0 && !c.view.parent);
+      const thread = state.chats.find((c) => c.view.parent === main.view.id);
+      const now = Date.now();
+      const base = { state: "open", agent: main.view.agent, answer: null, note: null, untrusted: false, times: 1, created_ms: now - 600_000, updated_ms: now, chat: main.view.id, title: main.view.title, path: [main.view.id], from: [], tasks: [] };
+      const sub = { ...base, agent: thread.view.agent, chat: thread.view.id, title: thread.view.title, path: [thread.view.id, main.view.id], tasks: thread.view.task_id === null ? [] : [thread.view.task_id] };
+      const gone = { ...base, gone: true, chat: "30000000-0000-4000-8000-000000000001", title: "晨間 MR 檢查", path: ["30000000-0000-4000-8000-000000000001"] };
+      state.confirmations = [
+        { ...base, id: 31, question: "閒置多久要重新登入？", chose: "30 分鐘，和舊系統相同", undo: "改 auth/session.ts 與 2 個測試", times: 2 },
+        { ...base, id: 32, question: "舊 API 的錯誤格式要不要保留？ <img src=x>", chose: "保留，新舊兩種都回", undo: "刪除 legacy_error()，呼叫端一起改" },
+        { ...sub, id: 33, question: "測試資料放哪裡？", chose: "tests/fixtures", undo: "搬檔案並改 3 個 import" },
+        { ...gone, id: 34, question: "Draft 的 MR 要不要審？", chose: "略過，只列在摘要", undo: "下次執行時一起審" },
+        { ...gone, id: 35, question: "外部留言要不要回？", chose: "不回", undo: "補回一則", untrusted: true },
+        { ...base, id: 36, state: "later", question: "log 留幾天？", chose: "14 天", undo: "改設定一行" },
+        { ...base, id: 37, state: "agreed", question: "用哪個日期格式？", chose: "ISO 8601", undo: "改 format()" },
+        { ...base, id: 38, state: "withdrawn", question: "要不要分頁？", chose: "不分頁", undo: "加參數", note: "main: 規格已寫明" },
+      ];
+      main.view.turn += 1;
+      const noted = (id, question) => [
+        { kind: "tool_use", tool: "mcp__uran__confirm_later", input: JSON.stringify({ action: "add", question, chose: "x", undo: "y" }, null, 2) },
+        { kind: "tool_result", tool: "mcp__uran__confirm_later", text: `id: ${id}\nopen: []` },
+      ];
+      chatPush(main, [{ kind: "text", text: "已修好，閒置後會自動續期，測試通過。" }, ...noted(31, "閒置多久要重新登入？"), { kind: "text", text: "接著整理舊 API 的錯誤回應。" }, ...noted(32, "舊 API 的錯誤格式要不要保留？")]);
+      state.approvals = [{ id: 90, action: "gitlab create_mr", agent: main.view.agent, task_id: 0, chat: main.view.id, summary: "open merge request uran/fix-session -> main in g/p", status: "pending", created: iso(-1), expires: iso(23 * 60) }, ...state.approvals.filter((a) => a.id !== 90)];
+      // closed=1：主對話已封存，它的任務已結束
+      if (url.searchParams.get("closed") === "1") {
+        main.view.state = "closed";
+        for (const c of state.confirmations) if (c.chat === main.view.id) c.tasks = [12];
+      }
+      return send(res, 200, { main: main.view.id, thread: thread.view.id });
+    }
     // 測試用：排程頁收到的 body；替第一段閒置的對話加兩個稍後喚醒與一個喚醒開始的回合
     if (url.pathname === "/__e2e/schedule-calls") return send(res, 200, state.scheduleCalls);
     if (url.pathname === "/__e2e/wakes") {
@@ -2274,6 +2344,8 @@ const server = createServer(async (req, res) => {
       state.schedules = initialSchedules();
       state.ssh = [];
       state.scheduleCalls = [];
+      state.confirmations = [];
+      state.confirmCalls = [];
       state.publishedDrafts = [];
       state.failDraft = false;
       state.draftsPending = false;

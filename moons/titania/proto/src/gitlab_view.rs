@@ -310,6 +310,8 @@ pub struct MilestonesView {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct UranView {
+    /// 開這個 MR，或接手它的任務的 WebUI 對話
+    pub chats: Vec<String>,
     pub tasks: Vec<TaskView>,
     pub approvals: Vec<ApprovalView>,
 }

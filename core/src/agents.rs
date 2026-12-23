@@ -301,6 +301,9 @@ pub struct AgentEntry {
     /// `false` 時不能以 `notify_user` 發瀏覽器通知 (tool 也不列)；省略為可以
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notify: Option<bool>,
+    /// 可以記下待確認 (MCP tool `confirm_later`，`docs/web/confirmations.md`)；`false` 時不列出這個 tool
+    #[serde(skip_serializing_if = "is_true")]
+    pub confirm_later: bool,
 }
 
 /// 等待中的核准上限的範圍
@@ -355,6 +358,10 @@ pub use uran_web_proto::agents::Conduct;
 
 fn is_default(c: &Conduct) -> bool {
     *c == Conduct::default()
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 fn is_one(n: &u8) -> bool {
@@ -470,6 +477,7 @@ impl Default for AgentEntry {
             pending_approvals: None,
             pending_per_action: None,
             notify: None,
+            confirm_later: true,
         }
     }
 }

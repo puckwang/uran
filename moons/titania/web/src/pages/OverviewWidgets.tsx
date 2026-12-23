@@ -67,6 +67,7 @@ import { errorText } from "../lib/coreText";
 import { formatClock, formatMs, parseIso, shortTime } from "../lib/format";
 import { loadPref, savePref } from "../lib/prefs";
 import { agentLabel, containerLabel } from "../lib/labels";
+import { unansweredFor, useConfirmations, waitingFacts } from "../lib/confirmations";
 import { clean } from "../lib/text";
 import { cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
 import { useApi, type ApiState, type useAction } from "../lib/useApi";
@@ -609,6 +610,7 @@ export function approvalRowLink(taskId: number): Route {
 function ApprovalRow({ a, s, now, paused }: { a: ApprovalView; s: Shared; now: number; paused: boolean }) {
   const waited = waitedMinutes(a.created, now);
   const late = waited !== null && waited >= s.layout.opts.overdueMin;
+  const waiting = waitingFacts(unansweredFor(useConfirmations(), a));
   const summary = clean(approvalLine(a));
   // 期限到了就不能再核准或拒絕 (伺服器也會拒絕)
   const left = secondsUntil(a.expires, now);
@@ -635,6 +637,9 @@ function ApprovalRow({ a, s, now, paused }: { a: ApprovalView; s: Shared; now: n
           <Txt value={summary} />
         </span>
       </span>
+      {waiting.map(([k, v]) => (
+        <Tip key={k} text={`${k} ${v}`} />
+      ))}
       {waited !== null && <span className={late ? "num c-bad nw" : "num dim nw"}>{waited < 1 ? "剛剛" : `等 ${formatDuration(waited * 60)}`}</span>}
       <ApprovalBtn verb="deny" a={a} s={s} paused={paused} disabled={expired} />
       <ApprovalBtn verb="approve" a={a} s={s} paused={paused} disabled={expired} />
