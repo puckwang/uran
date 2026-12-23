@@ -944,7 +944,7 @@ const KILL_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10
 /// 回合已結束、只在等背景工作，而且閒置超過設定的時間：開始閒置的時間。等權限詢問、已停止、已清理過的不算
 fn idle_since(l: &Live) -> Option<Instant> {
     let limit = l.background?;
-    if l.stop.is_some() || l.cleaned.is_some() || l.ask.as_ref().is_some_and(|a| a.answer.is_none()) {
+    if l.stop.is_some() || l.cleaned.is_some() || l.waiting() {
         return None;
     }
     let quiet = l.output.as_ref()?.quiet.lock().unwrap_or_else(|e| e.into_inner());

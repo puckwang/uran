@@ -1026,7 +1026,7 @@ impl Store {
     }
 
     /// 這個 session 或對話是否接手過不受信任的任務 (含已結束、已轉給別人的)
-    pub fn claimed_untrusted(&self, session: &str, chat: Option<&str>) -> Result<bool> {
+    pub fn session_claimed_untrusted(&self, session: &str, chat: Option<&str>) -> Result<bool> {
         let by_chat = chat.map(|c| format!("{CLAIMED_IN_CHAT}{c}"));
         self.conn
             .query_row(

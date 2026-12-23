@@ -106,7 +106,7 @@ fn caller(store: &Store, env: &Env, cfg: &Config, agent: &str, session: &str, so
         None => false,
     };
     // 這段對話或 session 自己接手過的 (含已結束的)
-    let mut task = store.claimed_untrusted(session, turn.as_ref().map(|(id, _)| id.as_str()))?;
+    let mut task = store.session_claimed_untrusted(session, turn.as_ref().map(|(id, _)| id.as_str()))?;
     // 其他 session 沒有對話紀錄可查：再看它的任務與這個 agent 接手中的任務
     if let Some(s) = &live {
         for id in store.claimed_by(agent)?.into_iter().chain(s.task) {
