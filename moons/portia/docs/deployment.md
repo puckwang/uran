@@ -50,6 +50,8 @@ allow = ["react", "@company/*"]
 | 健康檢查 | `GET /healthz` 正常回 200 `ok` |
 | | 稽核無法完整寫入時回 503 `audit-degraded`，[恢復的條件](audit-log.md#輸出) |
 | | image 內執行 `/portia health` (給 compose 的 healthcheck)，不健康時結束碼不是 0 |
+| 查 Claude Code 版本 | image 內執行 `/portia latest <UTC 時間>`，印出該時間之前發佈、可安裝的最新版本 |
+| | 固定連 `registry.npmjs.org`，不看白名單與上游設定，不寫稽核 |
 | 企業內部 CA | 掛載 CA bundle，並設 `SSL_CERT_FILE` 指向它 |
 | 對外 proxy | 支援 `HTTPS_PROXY`、`NO_PROXY` |
 | 停止 | SIGTERM 後最多等進行中的請求 8 秒，之後中斷連線 |

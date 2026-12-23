@@ -165,7 +165,10 @@ fn default_answer() -> Answer {
             "secrets.status" => json!([{"name": "github", "set": true, "updated": null}]),
             "version" => json!({
                 "uran": "0.1.0", "claude_code": "2.1.335", "playwright": null, "chromium": "1234",
-                "agent_image_built_ms": 1764633600000_i64, "agent_image_stale_days": 9
+                "agent_image_built_ms": 1764633600000_i64, "agent_image_stale_days": 9,
+                "claude_code_update": "2.1.353", "claude_code_pending": null, "uran_update": null,
+                "uran_homebrew": false, "updates_checked_ms": 1764633600000_i64,
+                "claude_code_updating": false, "claude_code_update_error": null
             }),
             "config.get" => json!({"entries": [
                 {"key": "engine", "value": "auto", "writable": true, "pending": false},
@@ -1382,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 137 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 137, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 138 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 138, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -1402,6 +1405,7 @@ async fn cookie_alone_is_useless_on_every_api() {
         "POST /api/settings/config/cancel",
         "POST /api/settings/secrets",
         "GET /api/settings/version",
+        "POST /api/system/update-claude",
         "GET /api/quota",
         "GET /api/dashboard",
         "GET /api/usage",

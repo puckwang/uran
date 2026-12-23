@@ -46,6 +46,9 @@ pub struct Config {
     /// WebUI (titania)
     #[serde(default)]
     pub web: WebConfig,
+    /// 新版本的檢查
+    #[serde(default)]
+    pub updates: UpdatesConfig,
     /// Environment (agent 容器、網域與套件白名單)：`default` 沒有設定時為預設值
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub environments: std::collections::BTreeMap<String, crate::agents::EnvironmentConfig>,
@@ -157,6 +160,19 @@ impl Default for AgentConfig {
             decoy_locations: DECOY_LOCATIONS.iter().map(|s| s.to_string()).collect(),
             prevent_sleep: true,
         }
+    }
+}
+
+/// `[updates]`：每天查 Claude Code (npm registry) 與 uran (GitHub Release) 有沒有新版，只通知
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct UpdatesConfig {
+    pub check: bool,
+}
+
+impl Default for UpdatesConfig {
+    fn default() -> Self {
+        Self { check: true }
     }
 }
 

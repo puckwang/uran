@@ -6835,6 +6835,8 @@ pub fn run(ctx: &Context) -> Result<()> {
                 std::thread::sleep(Duration::from_secs(60));
             }
         });
+        // Claude Code 與 uran 的新版本：每天查一次
+        scope.spawn(move || super::update::watch(ctx));
         // 從 WebUI 重啟、自動重啟
         scope.spawn(move || super::restart::serve(ctx));
         // 簽章容器的 SSH 金鑰：啟動時與每 30 秒補上 (容器重啟後記憶體是空的)
@@ -7239,6 +7241,7 @@ pub fn ensure_running(ctx: &Context) -> Result<()> {
     cmd.arg("daemon")
         .env_remove(super::restart::RESULT_ENV)
         .env_remove(super::restart::AFTER_ENV)
+        .env_remove(super::update::RESULT_ENV)
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|e| Error::io(log_path.display(), e))?)
         .stderr(log);

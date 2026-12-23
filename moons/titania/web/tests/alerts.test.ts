@@ -127,6 +127,14 @@ describe("略過的 key 含項目", () => {
     expect(alertKey({ kind: "image_stale", count: 9, at_ms: 5 })).toBe("image_stale");
   });
 
+  it("有新版：略過的是這一版，更新的版本 (第一次看到的時間不同) 再通知", () => {
+    for (const kind of ["claude_code_update", "uran_update"]) {
+      expect(alertKey({ kind, count: 1, at_ms: 100 })).not.toBe(alertKey({ kind, count: 1, at_ms: 200 }));
+      expect(pendingText({ kind, count: 1 }).to).toBe("#/settings/version");
+      expect(pendingText({ kind, count: 1 }).text).toContain("有新版本");
+    }
+  });
+
   it("image 過舊的按鈕是「查看」(WebUI 不能重建)", () => {
     expect(pendingText({ kind: "image_stale", count: 9 }).to).toBe("#/settings/version");
   });

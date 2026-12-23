@@ -428,23 +428,34 @@ fn images_and_tool_versions_are_pinned() {
     let chromium = containerfile.find("playwright install --with-deps chromium").unwrap();
     assert!(pw_check < pw_write && pw_write < chromium);
     assert!(containerfile.contains("> /opt/uran/chromium-build"));
-    // 版本由 check-versions.sh 檢查，在 npm install 之前；裝完後記錄實際版本 (也必須是 x.y.z)
-    let check = containerfile
-        .find(r#"RUN /opt/uran/check-versions.sh "${URAN_CLAUDE_CODE_VERSION}" "${URAN_PLAYWRIGHT_VERSION}""#)
-        .expect("version check");
-    let install = containerfile.find("npm install -g").unwrap();
-    // npm 冷卻期：check-versions.sh 檢查天數並算出時間，在 npm install 之前；compose 由 CLI 設定，預設 3
-    let before = containerfile
-        .find(r#"before="$(/opt/uran/check-versions.sh --before "${URAN_NPM_MIN_AGE_DAYS}")""#)
-        .expect("cooldown");
-    assert!(check < before && before < install);
-    // 建置時不執行任何套件的 lifecycle script (root)；Claude Code 的原生 binary 由 install-claude-native.sh 放到定位
-    assert!(containerfile.contains(r#"npm install -g --ignore-scripts ${before:+"--before=$before"} \"#));
+    // Playwright 與 Claude Code 各一步：版本由 check-versions.sh 檢查、npm 冷卻期 (檢查天數並算出時間) 都在 npm install 之前。
+    // 建置時不執行任何套件的 lifecycle script (root)；compose 由 CLI 設定天數，預設 3
+    let step = |check: &str| {
+        let at = containerfile.find(check).expect("version check");
+        let rest = &containerfile[at..];
+        let before = rest
+            .find(r#"before="$(/opt/uran/check-versions.sh --before "${URAN_NPM_MIN_AGE_DAYS}")""#)
+            .expect("cooldown");
+        let install = rest
+            .find(r#"npm install -g --ignore-scripts ${before:+"--before=$before"} \"#)
+            .expect("npm install");
+        assert!(before < install && install < rest.find("\n\n").unwrap(), "{check}");
+        (at, at + install)
+    };
+    let (pw_step, _) = step(r#"RUN /opt/uran/check-versions.sh latest "${URAN_PLAYWRIGHT_VERSION}""#);
+    let (check, install) = step(r#"RUN /opt/uran/check-versions.sh "${URAN_CLAUDE_CODE_VERSION}" latest"#);
+    // `uran update claude` 只重跑 Claude Code 之後的步驟：ARG 在所有費時的步驟之後、網路工具的檢查與 USER agent 之前
+    let arg = containerfile.find("\nARG URAN_CLAUDE_CODE_VERSION=latest\n").unwrap();
+    assert!(pw_step < arg && arg < check);
+    assert!(containerfile.rfind("apt-get install").unwrap() < arg);
+    assert!(containerfile.rfind("RUN /opt/uran/install-code-tools.sh").unwrap() < arg);
+    assert!(check < containerfile.find("unexpected network tool").unwrap());
+    assert!(check < containerfile.find("\nUSER agent\n").unwrap());
     assert!(containerfile.contains("\nARG URAN_NPM_MIN_AGE_DAYS=3\n"));
     assert!(compose.contains("URAN_NPM_MIN_AGE_DAYS: ${URAN_NPM_MIN_AGE_DAYS:-3}"));
     assert_eq!(
         containerfile.matches("npm install").count(),
-        1,
+        2,
         "every npm install is under the cooldown"
     );
     let record = containerfile

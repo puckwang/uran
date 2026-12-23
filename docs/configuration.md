@@ -144,7 +144,8 @@
     - 下次 `uran start` 重建 agent 容器並重啟 core daemon 後生效
 - `agent.git_user_name`、`agent.git_user_email` (預設 `Claude Agent`、`claude-agent@localhost`)：下次 `uran start` 重建 agent 容器並重啟 core daemon 後生效
 - `agent.image_max_age_days` (預設 `7`)：0..365，`0` 不提醒
-    - image 超過這個天數時提醒 `uran start --rebuild` ([CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本))
+    - image 的 Playwright、Chromium 安裝超過這個天數時提醒 `uran start --rebuild` ([CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本))
+    - `uran update claude` 不重裝它們，天數繼續計算
 - `agent.apt_packages` (預設 空)：agent image 額外安裝的 Ubuntu 套件，見[下方](#agentapt_packages)
 - `agent.telemetry` (預設 `false`)：使用統計關閉
     - 依 feature gate 開放的功能無法使用，例如 Advisor，設為 `true` 也一樣 ([待查](roadmap.md#待查))
@@ -246,6 +247,13 @@
     - 下一個 session 依新設定載入 LSP
 - **手動改出的錯誤值**：`uran start`、`uran agent` 在建置前拒絕
     - `uran config unset agent.lsp` 仍可用
+
+## updates
+
+- `updates.check` (預設 `true`)：每天查一次 Claude Code 與 uran 有沒有新版，只通知，見 [CLI](cli/README.md#uran-update)
+    - Claude Code 由 Portia 查 `registry.npmjs.org`；uran 由主機連 `github.com`
+    - 儲存後立即生效，不用重啟
+    - `false` 時不連線也不通知，`uran update` 仍可手動查
 
 ## GitLab connector (oberon)
 

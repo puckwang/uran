@@ -86,11 +86,11 @@ fn help_lists_subcommands() {
     let text = stdout(&out);
     for sub in [
         "start", "stop", "down", "agent", "status", "audit", "logs", "network", "package", "secret", "config", "db",
-        "claude",
+        "claude", "update",
     ] {
         assert!(text.contains(&format!("  {sub} ")), "{sub}");
     }
-    for gone in ["shell", "update", "project", "worker", "build", "auto"] {
+    for gone in ["shell", "project", "worker", "build", "auto"] {
         assert!(!text.contains(&format!("  {gone} ")), "{gone}");
     }
 }

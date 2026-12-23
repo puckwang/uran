@@ -508,6 +508,7 @@ pub fn run(ctx: &mut Context, name: Option<&str>, program: Program, args: &[OsSt
         services::ensure_daemon_or_warn(ctx);
     }
     services::warn_if_image_stale(ctx);
+    super::update::warn(ctx);
     let sid = new_session_id();
     let kind = if remote {
         SessionKind::Remote

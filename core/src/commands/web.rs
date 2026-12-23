@@ -1333,7 +1333,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             )
         }
         Op::SecretsStatus(_) => to_value(secret_views(ctx)),
-        Op::Version(_) => version(ctx),
+        Op::Version(_) => version(ctx, mask),
         Op::ConfigGet(_) => config_get(ctx, mask),
         Op::ConfigSet(a) => config_set(ctx, actor, a),
         Op::ConfigCheck(a) => config_check(ctx, a),
@@ -1407,6 +1407,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::EnvClaudeReview(a) => super::web_agents::env_claude_review(ctx, actor, a),
         Op::SystemRestart(a) => super::restart::act(ctx, actor, a),
         Op::SystemRestartStatus(_) => super::restart::status(ctx, mask),
+        Op::SystemUpdateClaude(_) => super::update::act(ctx, actor),
         Op::EnvComponentsSet(a) => super::web_agents::env_components_set(ctx, actor, a),
         Op::EnvComponentVersions(a) => super::web_agents::env_component_versions(ctx, a.kind),
         Op::EnvComponentsCheck(a) => super::web_agents::env_components_check(ctx, a.name.as_str()),
@@ -1852,26 +1853,43 @@ fn secret_views(ctx: &Context) -> Vec<SecretView> {
 }
 
 /// 版本頁：容器引擎尚未偵測時只回 uran 自己的版本 (同 [`status`]：只用 daemon 已偵測的引擎)
-fn version(ctx: &Context) -> OpResult {
+fn version(ctx: &Context, mask: &Masker) -> OpResult {
     let v = match ctx.engine.get() {
         Some(_) => services::versions(ctx),
         None => services::Versions {
             image_created_ms: None,
+            image: None,
             claude_code: None,
             playwright: None,
             chromium: None,
         },
     };
-    let max_days = load_cfg(ctx)?.agent.image_max_age_days;
+    let cfg = load_cfg(ctx)?;
+    let max_days = cfg.agent.image_max_age_days;
+    let image = v.image;
+    let new = super::update::status(ctx, &cfg, image.as_ref());
+    let running = v.claude_code;
+    let (updating, update_error) = super::update::progress(ctx, mask);
     to_value(VersionView {
         uran: env!("CARGO_PKG_VERSION").to_string(),
-        agent_image_stale_days: v
-            .image_created_ms
+        agent_image_stale_days: image
+            .as_ref()
+            .map(|i| i.tools_ms)
+            .or(v.image_created_ms)
             .and_then(|c| services::stale_days(c, time::now_ms(), max_days)),
         agent_image_built_ms: v.image_created_ms,
-        claude_code: v.claude_code,
+        claude_code: running.clone(),
         playwright: v.playwright,
         chromium: v.chromium,
+        claude_code_update: new.claude_code.map(|(v, _)| v),
+        claude_code_pending: image
+            .map(|i| i.claude_code)
+            .filter(|i| running.as_deref().is_some_and(|r| r != i)),
+        uran_update: new.uran.map(|(v, _)| v),
+        uran_homebrew: super::update::homebrew(),
+        updates_checked_ms: new.checked_ms,
+        claude_code_updating: updating,
+        claude_code_update_error: update_error,
     })
 }
 
@@ -2964,6 +2982,7 @@ mod tests {
 
     #[test]
     fn approvals_can_be_decided_once_and_only_while_pending() {
+        let _one = super::super::web_agents::one_forward_test();
         let (_t, c) = ctx();
         let s = Store::open(&c.home).unwrap();
         let task = s.add("t", "", "user").unwrap();
@@ -3000,6 +3019,7 @@ mod tests {
     /// 繞過：拒絕、帶編輯內容、已套用的、不是直接套用的動作 (push) 都不接受
     #[test]
     fn approved_but_unapplied_approvals_can_be_retried() {
+        let _one = super::super::web_agents::one_forward_test();
         let (_t, c) = ctx();
         let mut cfg = Config::load(&c.home).unwrap();
         cfg.agents.insert(
@@ -3628,6 +3648,11 @@ mod tests {
             "chromium",
             "agent_image_built_ms",
             "agent_image_stale_days",
+            "claude_code_update",
+            "claude_code_pending",
+            "uran_update",
+            "updates_checked_ms",
+            "claude_code_update_error",
         ] {
             assert!(v[k].is_null(), "{k}");
         }

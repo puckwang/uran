@@ -4,7 +4,7 @@
 
 ## 全貌
 
-先看三層：使用者只在主機上操作。agent 關在沒有對外網路的容器裡。對外連線都經衛星把關並留下稽核。
+先看三層：使用者只在主機上操作。agent 關在沒有對外網路的容器裡。對外連線都經衛星把關並留下稽核，只有 core daemon 每天[查 uran 新版](#agent-容器)的連線例外。
 
 ```mermaid
 flowchart LR
@@ -230,6 +230,11 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - 只換了版本而仍有回合執行中時，服務與 core daemon 都沿用舊版，回合結束後再執行 `uran start` 才換
 - **Claude Code、Playwright 版本**：不鎖定，建置時經 npm registry 安裝 `latest`，見 [CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本)
     - 版本字串只接受完整的 `latest` 或 x.y.z
+    - Claude Code 裝在費時的步驟之後，`uran update claude` 只重跑它與之後的步驟，見 [CLI](cli/README.md#uran-update)
+- **新版的檢查**：core daemon 每天查一次，只通知，`updates.check` 可關閉
+    - Claude Code：在 portia 容器執行 `portia latest`，查 `registry.npmjs.org` 的公開 metadata，不經代理的路由，不寫 Portia 稽核
+    - uran：主機的 `/usr/bin/curl` 對 `github.com/puckwang/uran/releases/latest` 送 `HEAD`，從 redirect 的網址讀出版本，不跟隨
+    - 送出的內容不含版本、帳號或任何識別
 - **建置時的安裝腳本**：`npm install --ignore-scripts`：套件的 lifecycle script 不在建置時以 root 執行
     - Claude Code 的原生 binary 由 uran 的建置腳本複製到定位
     - 只複製對應平台、版本相符、不是 symlink 的 binary

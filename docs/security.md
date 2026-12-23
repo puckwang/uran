@@ -553,6 +553,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 可讀取所有對話的內容，含 Agent 讀到的程式碼與 GitLab 內容
     - 可新增私有套件 registry、套用放寬的設定遷移
     - 可[重啟](web/README.md#重啟) uran，讓存檔的放寬設定立即生效，不必等使用者在終端機執行 `uran start`；也可反覆重啟來中斷回合。固定執行 `uran start`，不接受參數。開啟 `auto_restart` 後，之後的放寬不必有人按重啟就生效
+    - 可[更新 Claude Code](web/README.md#更新-claude-code)：重建 agent image 用掉 CPU 與磁碟，沒有 session 的容器之後換新而停止 `uran-bg` 的程式。固定執行 `uran update claude`，不接受參數，版本受 `agent.npm_min_age_days` 限制，只換 image，不套用等著的設定
     - 可讀取遮蔽後的 log 與 agent 的程序指令列，daemon log 含主機路徑
     - 可覆蓋 Secret，也能攔截之後在網頁輸入的 Secret
     - 可經使用者的瀏覽器送出它讀得到的資料
@@ -591,6 +592,10 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
         - 只限轉向公有 registry 的同一個套件，不跟隨 redirect，白名單照舊
     - 白名單內的名稱才會被查詢
     - 但學習模式期間任何名稱都會依序查詢各上游，名稱也會送到私有 registry
+- **主機每天連到 `github.com`**：core daemon 查 uran 的新版，GitHub 看得到你的 IP 與查詢時間
+    - 主機上的 uran 只有這一個直接對外的連線；網址固定，只用 HTTPS，不跟隨 redirect，不送出版本或識別
+    - 回應只取出完全符合 `x.y.z` 的版本號，只用來顯示，不下載也不執行
+    - `updates.check` 設為 `false` 關閉
 - **私有套件 registry 的連線**：Portia 可連到使用者設定的區域網路主機
     - agent 可經 Portia 對該 registry 的路徑前綴之下發出帶憑證的 GET
     - 只限白名單內、路徑結構合法的套件，不轉送 query

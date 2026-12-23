@@ -155,7 +155,7 @@ uran start
 
 | API | 查詢參數 |
 |---|---|
-| `/api/overview`、`/api/agents`、`/api/agents/usage`、`/api/system`、`/api/system/restart/status`、`/api/auto`、`/api/environments`、`/api/forwards`、`/api/forwards/ports`、`/api/mirrors`、`/api/pending`、`/api/quota`、`/api/learn`、`/api/terms`、`/api/notices`、`/api/schedules`、`/api/confirmations` | 無 |
+| `/api/overview`、`/api/agents`、`/api/agents/usage`、`/api/system`、`/api/system/restart/status`、`/api/settings/version`、`/api/auto`、`/api/environments`、`/api/forwards`、`/api/forwards/ports`、`/api/mirrors`、`/api/pending`、`/api/quota`、`/api/learn`、`/api/terms`、`/api/notices`、`/api/schedules`、`/api/confirmations` | 無 |
 | `/api/tasks` | `status`、`q` |
 | `/api/approvals`、`/api/chats` | `status` |
 | `/api/chats/events` | `id`、`after` |
@@ -237,7 +237,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 
 | 級別 | 鍵 | 儲存時 |
 |---|---|---|
-| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations`、`agent.prevent_sleep` | 直接寫入，放寬的也不另外確認 |
+| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations`、`agent.prevent_sleep`、`updates.check` | 直接寫入，放寬的也不另外確認 |
 | | `gitlab.*`，`gitlab.url` 除外 | |
 | | `db.enabled`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.self_wakes`、`web.watch_wakes_per_day`、`permissions.redefine`、`permissions.package_source`、`auto_restart` | |
 | 待確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](../cli/README.md#uran-confirm) 才套用；`config.get` 回傳提議的值 (遮蔽秘密) |
@@ -314,6 +314,16 @@ stateDiagram-v2
 - 同一份設定已自動重啟失敗，或你取消過
 - 有等待確認的設定遷移
 
+### 更新 Claude Code
+
+版本頁的「更新」在背景以獨立的程序執行 [`uran update claude`](../cli/README.md#uran-update)，輸出在 daemon log。與在終端機執行不同的是，它只換 image，不執行 `uran start`：不套用等著的設定，也不重啟 daemon。
+
+- **沒有參數**：只能更新到 uran 自己查到的版本，不能指定版本或重建整個 image
+- **進行中**：版本頁顯示「更新中」；離開頁面或 daemon 重啟都不影響
+- **拒絕**：已在更新、有設定要重建整個 image 才生效、重啟等待或進行中、有等待確認的設定遷移、uran 的執行檔已換過
+- **失敗**：版本頁顯示原因 24 小時，沿用舊的 image 與容器，可以再按一次
+- agent 沒有更新的 MCP tool
+
 ## 介面
 
 | 內容 | 文件 |
@@ -377,6 +387,7 @@ stateDiagram-v2
 | 寫入 Environment 的 `CLAUDE.md`、`settings.json` | `environments.claude_set` |
 | 讓 Agent 修改、結束、檢視後套用或捨棄 | `environments.claude_edit`、`environments.claude_edit_stop`、`environments.claude_review` |
 | 重建設定已變更的 Environment 容器，即系統頁的「套用」 | `system.apply` |
+| 更新 Claude Code，即版本頁的「更新」 | `system.update_claude` |
 | 套用設定並重啟：等回合結束、立即、取消；查看重啟的狀態 | `system.restart`、`system.restart_status` |
 | 開始暫時或永久的轉送、停止轉送 | `forward.start`、`forward.db`、`forward.stop` |
 | 學習模式的開始、結束、加入勾選的套件 | `learn.start`、`learn.stop`、`learn.apply` |
@@ -394,6 +405,7 @@ stateDiagram-v2
 - `settings_changed`：設定、白名單、Secret、Agent、Environment、Claude 設定、轉送、SSH 登入、學習模式的變更，以及系統的套用
     - 加入 SSH 登入記 `key: ssh.<名稱>`、`environment`、目的地與核對過的 `host_key` 指紋
     - 重啟：`key: core`、`op: restart`、`mode` 為 `wait`、`now`、`cancel` (你按的) 與 `start`、`auto` (真正開始時由 daemon 記，`via: daemon`)，要套用的設定含放寬時 `loosening: true`。先寫入，寫不進去就不重啟
+    - 更新 Claude Code：`key: agent.image`、`op: update_claude`。先寫入，寫不進去就不更新
 - `web`：任務與核准，以及抓取 SSH 主機的指紋 (`op: ssh.scan`，連線前先寫，寫不進去就不連線)
     - 回覆的核准記 `reply`：`original_sha256`、`final_sha256`、`edited`，不記內容
     - 發出的內容與核准在同一個 UPDATE 寫入 (還在等待、內容與讀到的相同才生效)：`final_sha256` 就是存入的內容
