@@ -67,6 +67,23 @@
 - **Environment 的 CLAUDE.md**：最多 64 KiB，第一次使用時建立空檔
 - **symlink**：兩者是 symlink 或非一般檔案時拒絕讀寫
 
+## 內建的 `uran` Skill
+
+每個 agent 容器都有名為 `uran` 的 Skill：回答 uran 的用法、協助調整設定、排除故障、起草回報、降低用量。一般的程式工作不會載入，平常只有名稱與一行說明佔 context。
+
+| 內容 | 位置 (`/etc/claude-code/.claude/skills/uran/`) |
+|---|---|
+| 判斷情況、共同的界線 | `SKILL.md` |
+| 各情況的步驟 | `references/`：`settings.md`、`guide.md`、`troubleshoot.md`、`report.md`、`improve.md` |
+| 與執行中的 uran 同版本的使用文件 | `docs/` |
+
+- **唯讀**：內嵌在 binary，屬於 managed 層，優先於 `~/.claude/skills/` 的同名 Skill；agent 改不了
+- **不附的文件**：安全設計、架構、開發、roadmap 與 WebUI 的 API；誘餌檔的位置也從附上的文件拿掉
+- **現況與改設定**：Skill 使用 MCP 的 [`uran_info`、`propose_setting`](mcp-tools.md#查詢與提出設定)，放寬一律由你核准
+- **更新**：隨 binary 升級，下次 `uran start` 重建 agent 容器
+- **關閉**：在 Agent 的 `disabled_tools` 關掉 `Skill`，會連其他 Skill 一起關掉
+- 編輯容器 (`uran agent --edit-claude`) 不掛載
+
 ## 讓 Agent 修改 Environment 的 Claude 設定
 
 開啟後，這個 Environment 的 agent 可以修改容器內的 `~/.claude/CLAUDE.md`、`settings.json`。在 WebUI 的 Environment 頁或 `uran env claude <名稱> edit --minutes N --yes` 開啟。開啟是放寬，稽核記 `loosening`。

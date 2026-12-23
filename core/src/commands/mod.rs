@@ -22,7 +22,7 @@ mod claude_market;
 mod claude_url;
 mod confirm;
 pub mod daemon;
-mod decoy;
+pub(crate) mod decoy;
 pub mod envs;
 mod forward;
 mod github;

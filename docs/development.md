@@ -13,7 +13,7 @@
 | 授權檢查 | `podman compose run --rm dev sh -c "cargo install --locked cargo-deny --version 0.20.2 && cargo deny check"` |
 | 清除編譯快取 | `podman compose down -v` |
 
-- dev 容器只唯讀掛載 `core/`、`moons/`、`runtime/` 與根目錄的 `deny.toml`、`rustfmt.toml`，看不到 `~/.uran`。
+- dev 容器只唯讀掛載 `core/`、`moons/`、`runtime/`、`docs/` (內嵌給 agent 的使用文件) 與根目錄的 `deny.toml`、`rustfmt.toml`，看不到 `~/.uran`。
 - dev 容器不在內嵌的 `runtime/compose.yml` 中。
 
 ## 測試
@@ -22,6 +22,7 @@
 
 - `core/src/` 單元測試：資料目錄、workspace 路徑、設定鍵與秘密檔的檢查
     - 衛星原始碼內嵌白名單、Containerfile 鎖定、留言清洗、Task List
+    - 內建 `uran` Skill：附上的文件白名單 (`core/src/skill.rs` 的 `DOCS`，改檔名或新增使用文件時同步)、連結、誘餌檔的位置不外流
     - 控制通道的惡意請求
     - 使用者層級 Claude 設定、掛載點與容器內 managed 設定的檢查
     - Environment 的白名單與 Tool 權限、任務回合與核准

@@ -7,6 +7,17 @@
 
 ## [Unreleased]
 
+### 升級注意
+- 升級後第一次 `uran start` 會重建 agent 容器
+
+### Added
+- 內建 `uran` Skill：Agent 可以回答 uran 的用法、協助調整設定、排除故障、起草回報與降低用量；附同版本的使用文件，agent 改不了
+- MCP tool `uran_info`：Agent 查自己 Environment 的白名單、服務狀態與已改過的設定
+- MCP tool `propose_setting`：Agent 提出一項設定變更或允許一個網域，你核准後由 uran 寫入。監督 Agent 的設定、權限、秘密與其他 Agent 不能提出；主對話不能代核准
+
+### Changed
+- `draft_issue` 另外擋下設定中的 GitLab 專案與群組、私有 registry、白名單網域、Agent 與 Environment 名稱，並說明擋到哪一個
+
 ## [0.6.1] - 2026-12-23
 
 ### 升級注意

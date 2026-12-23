@@ -21,6 +21,7 @@
 - 使用者要看你啟動的服務：`request_forward {port, reason}` (1024 以上)。
 - 要使用者決定的事用 `request_approval {question}` (寫成可回答同意或不同意)，再用 `approval_status` 查；不要用它代替其他 tool 的核准。
 - DB：相鄰容器 `db` (PostgreSQL，`PG*`、`DATABASE_URL`)，只在自己的 schema (agent 名稱，`-` 換成 `_`) 建表；不是 superuser。
+- uran 本身的用法、設定、故障與回報：用 `uran` Skill，不要猜指令。
 - 停止自己的程序用 `kill <pid>`，不要用 `pkill`、`killall`、`kill -1`。
 
 ## 讀程式
