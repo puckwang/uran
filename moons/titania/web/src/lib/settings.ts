@@ -264,6 +264,7 @@ export const FORMS: Record<FormSection, Group[]> = {
       rows: [
         { key: "gitlab.push_foreign", label: "Push 到別人的分支", kind: PERM3 },
         { key: "gitlab.push_key_shapes", label: "Push 含 key 形狀", kind: choice(["block", "擋下"], ["notify", "通知"]) },
+        { key: "gitlab.push_secrets", label: "Push 含已設定的秘密", kind: choice(["block", "擋下"], ["ask", "詢問"], ["notify", "執行並通知"]) },
         { key: "gitlab.force_push", label: "Force push", kind: PERM3 },
         { key: "gitlab.comment_any", label: "對沒接手的 MR、Issue 留言", kind: PERM3 },
         { key: "gitlab.read_mr_out_of_scope", label: "讀取範圍外的 MR", kind: choice(["ask", "詢問"], ["deny", "拒絕"]) },
@@ -349,7 +350,8 @@ export const HELP: Record<string, string> = {
   "gitlab.comment_filters.refs": "把 proj#1、group/proj!2 這類跨專案引用加上跳脫，避免在其他專案留下系統紀錄。關閉會放寬。",
   "gitlab.comment_filters.links": "把 GitLab 網址寫成 gitlab[.]example[.]com，避免連結。關閉會放寬；跨專案引用開著時，Issue、MR 網址仍會去連結化。",
   "gitlab.comment_filters.embeds": "擋圖片與影音嵌入、HTML、PlantUML 等由伺服器渲染的區塊 (會向外部發出請求，可夾帶資料)。關閉會放寬。其他規則還開著時 HTML 仍跳脫 (避免繞過)。行首的 quick action (/merge 等) 與秘密一律處理。",
-  "gitlab.push_key_shapes": "push 的內容有像 key 的字串 (glpat-、PRIVATE KEY 等) 時：擋下 (預設)，或照常 push 並通知你、寫稽核。uran 設定的秘密一律擋下。改為通知會放寬。",
+  "gitlab.push_key_shapes": "push 的內容有像 key 的字串 (glpat-、PRIVATE KEY 等) 時：擋下 (預設)，或照常 push 並通知你、寫稽核。改為通知會放寬。",
+  "gitlab.push_secrets": "push 的內容與 uran 設定的秘密 (Secret 頁) 相同時：詢問 (預設，列出檔案與行號，你核准後只放行這一次)、擋下，或照常 push 並通知你、寫稽核。分支名稱含秘密、掃描不完整時一律擋下。往執行改會放寬。",
   "gitlab.push_ci_merge_base": "判斷 push 是否改到 CI 時，改和預設分支的 merge base 比對的專案 (路徑或 id，* 為全部，最多 100)：預設分支上別人之後改的 CI 不算，只看 Agent 的修改。預設空白 (和預設分支最新的 commit 比對)。增加會放寬：從舊 commit 開的分支會不經核准，以當時的舊 CI 設定執行。",
   "gitlab.push_merge_own_only": "push 的秘密與 LFS 掃描略過 merge 進來、已在 GitLab 上的內容的專案 (路徑或 id，* 為全部，最多 100)：merge commit 只查與每個 parent 都不同的部分，Agent 自己的 commit 照樣全掃。預設空白 (全部掃)。增加會放寬。",
   "gitlab.push_foreign": "push 到不是 bot 建立、也不在分支前綴內的既有分支 (例如 MR 作者的分支)。只接受 fast-forward。預設詢問；往允許改會放寬。",

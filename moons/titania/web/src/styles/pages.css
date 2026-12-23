@@ -6652,6 +6652,17 @@ button.co-tc-n:hover {
   font-size: 12px;
 }
 
+/* 內建規則 */
+.perm-mode .sel {
+  width: 152px;
+}
+
+@container tw (max-width: 560px) {
+  .perm-mode .sel {
+    width: 136px;
+  }
+}
+
 /* 網路白名單的狀態欄：狀態文字與暫停／恢復按鈕 */
 .net-state .btn {
   margin-left: 8px;
