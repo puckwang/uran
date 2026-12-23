@@ -52,18 +52,21 @@ test("清單：等你啟用的在前、時間與結果；暫停、啟用、立�
   await page.getByRole("navigation", { name: "主要" }).getByRole("link", { name: "排程", exact: true }).click();
   await expect(page).toHaveURL(/#\/schedules$/);
   const rows = page.locator("table.sc-t tbody tr");
-  await expect(rows).toHaveCount(4);
+  await expect(rows).toHaveCount(5);
   await expect(rows.nth(0)).toContainText("每兩小時看 CI");
   await expect(rows.nth(0)).toContainText("Agent 建立");
   await expect(rows.nth(0)).toContainText("等你啟用");
-  await expect(rows.nth(1)).toContainText("每小時的 15 分");
-  await expect(rows.nth(1)).toContainText("晚了 125 分鐘");
-  await expect(rows.nth(2)).toContainText("週一到週五 09:00");
-  await expect(rows.nth(2).getByRole("link", { name: "完成" })).toHaveAttribute("href", /#\/chats\//);
+  // 盯 MR：對象與所在的對話；不能立即執行
+  await expect(rows.nth(1)).toContainText("等 alice 審查的 MR 有變動時");
+  await expect(rows.nth(1).getByRole("button", { name: "立即執行 審查有變動的 MR" })).toHaveCount(0);
+  await expect(rows.nth(2)).toContainText("每小時的 15 分");
+  await expect(rows.nth(2)).toContainText("晚了 125 分鐘");
+  await expect(rows.nth(3)).toContainText("週一到週五 09:00");
+  await expect(rows.nth(3).getByRole("link", { name: "完成" })).toHaveAttribute("href", /#\/chats\//);
   // Agent 或使用者寫的名稱只當文字
-  await expect(rows.nth(3)).toContainText("檢查相依套件 <img src=x>");
-  await expect(rows.nth(3)).toContainText("回合失敗：打開對話看原因");
-  await expect(rows.nth(3).getByRole("link", { name: "失敗" })).toHaveAttribute("href", /#\/chats\//);
+  await expect(rows.nth(4)).toContainText("檢查相依套件 <img src=x>");
+  await expect(rows.nth(4)).toContainText("回合失敗：打開對話看原因");
+  await expect(rows.nth(4).getByRole("link", { name: "失敗" })).toHaveAttribute("href", /#\/chats\//);
   // 還沒啟用的不能立即執行
   await expect(page.getByRole("button", { name: "立即執行 每兩小時看 CI" })).toHaveCount(0);
 
@@ -84,10 +87,10 @@ test("清單：等你啟用的在前、時間與結果；暫停、啟用、立�
   await page.getByRole("button", { name: "刪除 清理過期分支" }).click();
   const confirm = page.getByRole("dialog", { name: "刪除排程" });
   await confirm.getByRole("button", { name: "取消" }).click();
-  await expect(rows).toHaveCount(4);
+  await expect(rows).toHaveCount(5);
   await page.getByRole("button", { name: "刪除 清理過期分支" }).click();
   await confirm.getByRole("button", { name: "確認刪除" }).click();
-  await expect(rows).toHaveCount(3);
+  await expect(rows).toHaveCount(4);
   expect(await (await request.get("/__e2e/schedule-calls")).json()).toEqual([
     { id: 3, action: "resume" },
     { id: 1, action: "pause" },
@@ -165,7 +168,7 @@ test("對話：排程與喚醒開始的回合有標示；等待中的喚醒可�
   ]);
   // 排程頁不列喚醒
   await page.goto("/#/schedules");
-  await expect(page.locator("table.sc-t tbody tr")).toHaveCount(4);
+  await expect(page.locator("table.sc-t tbody tr")).toHaveCount(5);
   await done();
 });
 
@@ -189,7 +192,7 @@ for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: 800 });
     await login(page);
     await page.goto("/#/schedules");
-    await expect(page.locator("table.sc-t tbody tr")).toHaveCount(4);
+    await expect(page.locator("table.sc-t tbody tr")).toHaveCount(5);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     await page.getByRole("button", { name: "新增排程" }).click();
     const box = (await page.getByRole("dialog", { name: "新增排程" }).boundingBox())!;

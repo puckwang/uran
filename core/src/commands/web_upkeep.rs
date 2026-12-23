@@ -751,9 +751,15 @@ mod tests {
             )
         };
         let all = list(&c);
-        assert_eq!(all.len(), 4 + crate::permits::embedded_rules().unwrap().len());
+        assert_eq!(
+            all.len(),
+            crate::permits::ACTIONS.len() + crate::permits::embedded_rules().unwrap().len()
+        );
         assert!(all.len() <= uran_web_proto::permissions::MAX_PERMISSIONS);
-        assert_eq!(all.iter().filter(|r| r["kind"] == "action").count(), 4);
+        assert_eq!(
+            all.iter().filter(|r| r["kind"] == "action").count(),
+            crate::permits::ACTIONS.len()
+        );
         assert_eq!(mode(&c, "Bash(sh)"), ("ask".into(), "ask".into()));
         let set = |names: Value, mode: Value| call(&c, "permissions.set", json!({"names": names, "mode": mode}));
         // 整批不改

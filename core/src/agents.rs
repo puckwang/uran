@@ -120,6 +120,10 @@ pub struct EnvironmentConfig {
     pub slot: u32,
     /// 永久轉送：容器內的這些 port 一直轉送到主機的 `127.0.0.1:<port>` (core daemon；重啟後恢復)。放寬
     pub forwards: Vec<u16>,
+    /// 環境元件 (`<種類>@<版本>`；`uran env components`、WebUI)：同一種的第一個是預設版本。從官方 image 取出，
+    /// 唯讀掛載 (docs/architecture.md「環境元件」)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<String>,
 }
 
 /// 每個 Environment 的永久轉送上限；只轉送 1024 以上的 port
@@ -140,6 +144,7 @@ impl Default for EnvironmentConfig {
             idle_minutes: 30,
             slot: 0,
             forwards: Vec::new(),
+            components: Vec::new(),
         }
     }
 }
@@ -179,6 +184,9 @@ impl EnvironmentConfig {
                     "forward port {p} must be {MIN_FORWARD_PORT}..=65535 and listed once"
                 ));
             }
+        }
+        if let Err(why) = uran_web_proto::parse_components(&self.components) {
+            return bad(format!("components: {why}"));
         }
         if !IDLE_MINUTES.contains(&self.idle_minutes) {
             return bad(format!(
@@ -308,6 +316,9 @@ pub struct AgentEntry {
     /// `false` 時不能以 `notify_user` 發瀏覽器通知 (tool 也不列)；省略為可以
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notify: Option<bool>,
+    /// 可以記下待確認 (MCP tool `confirm_later`，`docs/web/confirmations.md`)；`false` 時不列出這個 tool
+    #[serde(skip_serializing_if = "is_true")]
+    pub confirm_later: bool,
 }
 
 /// 等待中的核准上限的範圍
@@ -362,6 +373,10 @@ pub use uran_web_proto::agents::Conduct;
 
 fn is_default(c: &Conduct) -> bool {
     *c == Conduct::default()
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 fn is_one(n: &u8) -> bool {
@@ -477,6 +492,7 @@ impl Default for AgentEntry {
             pending_approvals: None,
             pending_per_action: None,
             notify: None,
+            confirm_later: true,
         }
     }
 }

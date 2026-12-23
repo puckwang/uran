@@ -8,16 +8,16 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 - **核准**：要核准時 miranda 先不回給 agent，等你以 `uran approval approve <id>` 或 WebUI 決定，最多 10 分鐘
     - 核准後 miranda 自動帶 `approval_id` 重試，agent 直接拿到最後的結果；拒絕時回錯誤
     - `push`、`request_related_mrs` 的上限較長，重試會超過 tool 的逾時：核准後回傳已核准，由 agent 帶 `approval_id` 再呼叫一次
-    - 不必重試的 (`request_package`、`request_forward`、`propose_setting`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`；它們不接受 `approval_id`
-    - `package`、`forward`、`transfer`、`setting` 剛核准、uran 還在套用時 (最多 60 秒) `approval_status` 仍是 `pending`，附說明；套用後為 `used`
-    - 不帶任務的請求 (`request_package`、`request_forward`、`propose_setting`、`request_approval`、`read_mr`) 綁定目前對話的任務，沒有時綁定 claim 中的任務，不含別段 Thread 的
+    - 不必重試的 (`request_package`、`request_component`、`request_forward`、`propose_setting`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`；它們不接受 `approval_id`
+    - `package`、`forward`、`transfer`、`setting` 剛核准、uran 還在套用時 (最多 60 秒) `approval_status` 仍是 `pending`，附說明；套用後為 `used`。`component` 在裝好 (`used`) 或失敗 (`denied`) 前都是 `pending`
+    - 不帶任務的請求 (`request_package`、`request_component`、`request_forward`、`propose_setting`、`request_approval`、`read_mr`) 綁定目前對話的任務，沒有時綁定 claim 中的任務，不含別段 Thread 的
     - 同一則訊息還有同一個 tool 的呼叫排在後面時不等，先回 `pending_approval`，讓後面的也送出請求，你可以一次處理；最後一個照常等。之後有別的 tool (可能依賴這一個的結果)，或等待中的核准已到[上限](#請求與核准)時照常等
     - 10 分鐘還沒決定時照舊回 `pending_approval: <id>`，agent 可以 `wait_approval` 再等，或之後自己帶 `approval_id` 重試；等待中 daemon 重新啟動時接著等
     - 重試只帶 `approval_id`：core 記下建立核准時的參數 (上限 64 KiB)，miranda 以 `approval_args` 取回後照常檢查與送出；只限同一個 agent 與 tool，核准等待中或已核准未使用
     - 帶完整參數也可以，但要與核准時相同
     - 確定沒有改動 GitLab 的失敗 (oberon 未連線、限流等) 不用掉核准，錯誤會說明可以帶同一個 `approval_id` 重試；結果不明時算用掉
     - 用過的核准不能再用：`comment`、`create_mr` 30 分鐘內以相同的參數重試時，錯誤附上次的結果
-    - [權限模式](configuration.md#權限模式) 為 `notify`、`silent` 的動作 (`package`、`forward`、`transfer`) 立即核准並套用
+    - [權限模式](configuration.md#權限模式) 為 `notify`、`silent` 的動作 (`package`、`component`、`forward`、`transfer`) 立即核准並套用 (`component` 在背景安裝，要幾分鐘)
     - 等待的細節見 [miranda 協定](../moons/miranda/docs/protocol.md#等核准)
     - 綁定請求內容，見[核准](cli/tasks.md#核准)
     - 權限為「詢問」的 GitLab 操作 ([三態權限](gitlab/configuration.md)) 也一樣：`clone`、`comment`、`create_mr`、`issue_update`、`mr_update`、`resolve_thread`、`review` 可帶 `approval_id`
@@ -160,8 +160,19 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 - `schedule`：在之後的時間工作，設計見[排程](web/schedules.md)。只在 WebUI 對話 (含 Thread) 的回合中可用；處理過不受信任任務的對話拒絕
     - `{action: "wake", minutes, text}`：`minutes` (1..=10080) 分鐘後在這段對話開一個回合，附上 `text`；回 `id`、`at`
     - `{action: "recurring", title, text, cron, same_chat?}`：自己的定期排程，間隔至少 15 分鐘；依 [`permissions.schedule`](configuration.md#權限模式) 等你啟用 (預設) 或立即生效；回 `id`、`state`
-    - `{action: "list"}`：這段對話的喚醒與自己的定期排程
+    - `{action: "watch", text, reviewer | mrs}`：[盯 MR](web/schedules.md#盯-mr)，有變動時在這段對話開一個回合，附上 `text`；只限主對話，不可用於 Thread 與任務回合
+        - `reviewer`：GitLab 帳號，等這個人審查的所有 MR；`mrs`：1 到 20 個 `group/project!iid`。恰好給一個
+        - 需要 `gitlab.allow.review_mr`；依 `permissions.schedule` 等你啟用 (預設) 或立即生效；回 `id`、`on`、`state`
+    - `{action: "list"}`：這段對話的喚醒與盯的 MR、自己的定期排程
     - `{action: "cancel", id}`：取消自己建立的；你建立的只能由你刪除
+
+## 待確認
+
+- `confirm_later`：把先做了、之後改得回來的決定記給你追認，不停下來等；門檻與設計見[待確認](web/confirmations.md)。只在 WebUI 對話 (含 Thread) 的回合中可用；[`confirm_later = false`](configuration.md#agents名稱) 的 Agent 不列出
+    - `{action: "add", question, chose, undo}`：問題、先採用的作法、怎麼改回來，各 1–500 字元、一行；回 `id` 與這段對話其他未回答的。你已經回答過相同的問題時直接回你的答案 (修改還沒送到這段對話時附上怎麼改回來)
+    - `{action: "list"}`：這段對話與它的 Thread 還沒回答的
+    - `{action: "withdraw", id, reason}`：撤回自己或自己 Thread 記下的，附原因
+    - 你的同意只接受作法，不能用來通過核准
 
 ## review checklist
 
@@ -387,6 +398,11 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - 來自其他 Environment 的容器時拒絕；來源不是 Environment 的固定 IP 時用設定的
     - 核准：每次，核准就加入白名單
     - 核准後加進當時的範圍 (全域或 Environment 自己的清單)；等待期間改了 `packages_mode` 時不套用，改為 `denied`，要重新申請
+- `request_component`：申請[環境元件](architecture.md#環境元件)，一次一個：`component` 為 `node`、`python`、`rust`、`dotnet`，`version` 為一到三段數字
+    - 已經有的直接回覆 `installed`
+    - `package_requests = deny`、或已有 12 個時拒絕；Environment 的決定同 `request_package`
+    - 核准：每次；核准後在背景安裝，完成後同一個 session 可直接使用
+    - 官方 image 建立未滿 3 天、沒有這個版本或下載失敗時，核准改為 `denied`，Environment 頁顯示原因
 - `request_forward`：把 Environment 容器內的 port 永久轉送到主機 `127.0.0.1:<port>`
     - port 1024..=65535，WebUI 的 `web.port` 拒絕
     - 別的 Environment 已轉送、與 `db.forward` 相同、或 Environment 的永久轉送已滿時拒絕，不建立核准；已滿時列出佔用的 port

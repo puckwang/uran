@@ -245,8 +245,8 @@ const EVENT_ARG: Record<string, Record<string, string>> = {
 };
 const ARG_OF: Record<string, keyof typeof EVENT_ARG> = { notice: "state", notified: "state", "notify failed": "state", "notify gave up": "state", review: "review", "auto-approved review": "review" };
 
-/** 時間軸不列的事件：core 的內部紀錄 (push 後的分支與 commit，另有 `push` 事件) */
-export const isInternalEvent = (event: string): boolean => event.startsWith("branch_head ");
+/** 時間軸不列的事件：core 的內部紀錄 (push 後的分支與 commit、開 MR 的對話，另有 `push`、`created mr` 事件) */
+export const isInternalEvent = (event: string): boolean => event.startsWith("branch_head ") || /^mr \d+!\d+ from chat /.test(event);
 
 /** 事件的文字：動作換成中文，對象照原文；不認得的整句照原文 */
 export function eventText(event: string): string {

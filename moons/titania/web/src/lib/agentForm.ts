@@ -26,6 +26,8 @@ export interface AgentForm extends Conduct {
   pending_per_action: string;
   /** "false" 不能發瀏覽器通知 */
   notify: string;
+  /** 可以記下待確認 */
+  confirm_later: boolean;
   effort: string;
   /** 關掉的內建 tool */
   disabled_tools: string;
@@ -69,6 +71,7 @@ export function agentForm(d: AgentDetail): AgentForm {
     pending_approvals: str(d.pending_approvals),
     pending_per_action: str(d.pending_per_action),
     notify: d.notify === false ? "false" : "",
+    confirm_later: d.confirm_later ?? true,
     effort: str(d.effort),
     disabled_tools: joinList(d.disabled_tools ?? []),
     handoff_to: joinList(d.handoff_to ?? []),
@@ -96,7 +99,7 @@ export function handoffLoosening(before: AgentForm, after: AgentForm): string[] 
 
 const num = (v: string) => (v === "" ? null : Number(v));
 
-/** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、conduct、effort、交接的對象、等待中的核准上限改過才送 (舊版 core 不認得) */
+/** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、conduct、effort、交接的對象、等待中的核准上限、confirm_later 改過才送 (舊版 core 不認得) */
 export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unknown> {
   const off = splitNames(f.disabled_tools);
   return {
@@ -117,6 +120,7 @@ export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unkn
     ...(f.pending_approvals === str(fresh.pending_approvals) ? {} : { pending_approvals: num(f.pending_approvals) }),
     ...(f.pending_per_action === str(fresh.pending_per_action) ? {} : { pending_per_action: num(f.pending_per_action) }),
     ...(f.notify === agentForm(fresh).notify ? {} : { notify: f.notify === "false" ? false : null }),
+    ...(f.confirm_later === (fresh.confirm_later ?? true) ? {} : { confirm_later: f.confirm_later }),
   };
 }
 
@@ -139,6 +143,7 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   pending_approvals: "等待核准上限",
   pending_per_action: "同一種操作上限",
   notify: "瀏覽器通知",
+  confirm_later: "記下待確認",
   effort: "Effort",
   disabled_tools: "關掉的內建 tool",
   handoff_to: "可以交接檔案給",

@@ -3,4 +3,8 @@
 for v in ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN GITHUB_TOKEN; do
   [[ -n "${!v:-}" ]] || unset "$v"
 done
+# 有 .NET 元件時，直接執行的 .NET 程式 (bin/Debug/…/app、global tool) 也找得到它的 runtime
+for d in /opt/env/e/*/dotnet; do
+  [[ ":$PATH:" != *":${d%/dotnet}/bin:"* || ! -d "$d" ]] || export DOTNET_ROOT="$d"
+done
 exec /usr/local/bin/claude "$@"

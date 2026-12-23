@@ -25,6 +25,7 @@ import { discardUnsaved } from "../lib/unsaved";
 import { useAction, useApi, type ApiState } from "../lib/useApi";
 import { EnvClaude } from "./EnvClaude";
 import { EnvSsh } from "./EnvSsh";
+import { EnvComponents, componentsSummary } from "./EnvComponents";
 import { checkText, nfc } from "../lib/validate";
 
 const REQUESTS = [
@@ -270,6 +271,7 @@ function EnvCard({ e, ports, portsReading, forwards, forwardsReading, stopping, 
   const items: [string, ReactNode][] = [
     ["網域", <>{modeText(e.domains_mode)} <span className="dim">· {e.effective_domains} 個</span></>],
     ["套件", <>{modeText(e.packages_mode)} <span className="dim">· {e.effective_packages} 個</span></>],
+    ["環境元件", <Txt value={componentsSummary(e)} />],
     ["套件請求", optionText(REQUESTS, e.package_requests)],
     ...(e.ssh.length > 0 ? [["SSH 登入", <Txt className="mono" value={sshLogins(e).join("、")} />] as [string, ReactNode]] : []),
     ["生命週期", e.lifecycle === "idle" ? `閒置 ${e.idle_minutes} 分鐘停止` : optionText(LIFECYCLE, e.lifecycle)],
@@ -466,6 +468,7 @@ const ENV_SECTIONS = [
   { id: "env-sec-packages", label: "套件" },
   { id: "env-sec-container", label: "容器" },
   { id: "env-sec-ssh", label: "SSH 登入" },
+  { id: "env-sec-components", label: "環境元件" },
   { id: "env-sec-claude", label: "Claude 設定" },
 ] as const;
 
@@ -498,6 +501,7 @@ export function EnvironmentPage({ name }: { name: string | null }) {
         <>
           <EnvironmentForm key={current.name} initial={{ ...draftOf(current), memory: "" }} at={list.at} isNew={false} agents={current.agents} onReload={list.reload} reloading={list.refreshing}>
             <EnvSsh env={current} firstKey={(list.data ?? []).every((e) => e.ssh.length === 0)} onReload={list.reload} />
+            <EnvComponents env={current} onReload={list.reload} />
             <EnvClaude env={current} at={list.at} onReload={list.reload} />
           </EnvironmentForm>
         </>

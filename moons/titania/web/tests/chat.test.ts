@@ -468,9 +468,10 @@ describe("noticeLines", () => {
     expect(noticeLines("not sent: a\n\nb\n")).toEqual([{ kind: "unsent", text: "a\n\nb\n" }]);
   });
   it("排程與稍後喚醒開始的回合：標題照原文 (可含冒號)；沒有標題的照原文", () => {
-    expect(noticeLines(`schedule:晨間: 整理\nwake:看 CI\nthread:${id}:review\nwake:`)).toEqual([
+    expect(noticeLines(`schedule:晨間: 整理\nwake:看 CI\nwatch:審查: MR\nthread:${id}:review\nwake:`)).toEqual([
       { kind: "schedule", title: "晨間: 整理" },
       { kind: "wake", title: "看 CI" },
+      { kind: "watch", title: "審查: MR" },
       { kind: "thread", id, state: "review" },
       { kind: "text", text: "wake:" },
     ]);

@@ -142,6 +142,9 @@ fn default_answer() -> Answer {
             "gitlab.item" if req["args"]["section"] == "labels" => {
                 json!({"items": [], "more": false, "path": "team/api"})
             }
+            "gitlab.item" if req["args"]["section"] == "uran" => {
+                json!({"tasks": [], "approvals": [], "chats": ["0f8fad5b-d9cb-469f-a165-70867728950e"]})
+            }
             "gitlab.item" => json!({"items": [], "page": 1, "next_page": null, "path": "team/api", "html": "<b>x</b>"}),
             "gitlab.milestones" if req["args"]["project"] == 8 => {
                 json!({"items": [{"id": 1, "title": "x", "group": false, "description": "<b>"}], "more": false, "project_id": 8, "path": "team/api"})
@@ -1379,8 +1382,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 129 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 129, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 135 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 135, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -2149,7 +2152,10 @@ fn admin_answer() -> Answer {
                 "agents": ["reviewer"], "forwards": [5173], "ssh": [{"name": "prod", "destinations": ["deploy@prod.example.com:22"],
                 "fingerprint": null, "authorized_key": null}], "settings": "{}", "claude_edit": {"phase": "review",
                 "minutes": 30, "until_ms": null, "proposal": {"settings": "{}", "memory": "", "lost": [], "risky": []}},
-                "container": "running"}]),
+                "container": "running", "components": [{"component": "node@26", "version": "26.3.0", "digest": null, "installed_ms": 1}],
+                "components_job": null, "crates_io": false}]),
+            "environments.component_versions" => json!({"items": ["26.3.0", "26"]}),
+            "environments.components_check" => json!({"items": ["node@26"]}),
             "mirrors.list" => json!([{"project_id": 7, "project": "g/p", "bytes": 10, "fetched_ms": 1, "repos": 1}]),
             "claude.get" => json!({"memory": "# m", "settings": "{}"}),
             "claude.set" => json!({"saved": false, "needs_confirm": ["settings.json: hooks"]}),
@@ -2786,6 +2792,30 @@ async fn auto_and_learn_writes_are_strict() {
             "/api/environments/claude/save",
             r#"{"name":"web","file":"statusline","text":"echo"}"#,
         ),
+        // 環境元件：清單過長、未知欄位、型別混淆、不認得的種類
+        (
+            "/api/environments/components/save",
+            r#"{"name":"web","from":[],"components":["1","2","3","4","5","6","7","8","9","10","11","12","13"]}"#,
+        ),
+        (
+            "/api/environments/components/save",
+            r#"{"name":"web","from":[],"components":["node@26"],"image":"evil/node"}"#,
+        ),
+        (
+            "/api/environments/components/save",
+            r#"{"name":"web","components":["node@26"]}"#,
+        ),
+        (
+            "/api/environments/components/save",
+            r#"{"name":"web","from":[],"components":["node@26\u202e"]}"#,
+        ),
+        (
+            "/api/environments/components/save",
+            r#"{"name":"../web","from":[],"components":[]}"#,
+        ),
+        ("/api/environments/components/versions", r#"{"kind":"ruby"}"#),
+        ("/api/environments/components/versions", r#"{"kind":"Node"}"#),
+        ("/api/environments/components/check", r#"{"name":"web","kind":"node"}"#),
         // 加入 skill、plugin：本機路徑、其他協定、穿越、大小寫、重複的 key、未知欄位、型別混淆
         ("/api/settings/claude/add", r#"{"source":"/etc/passwd"}"#),
         ("/api/settings/claude/add", r#"{"source":"file:///etc/passwd"}"#),
@@ -4191,6 +4221,7 @@ async fn stream_and_topic_limits() {
 #[tokio::test]
 async fn chats_are_strict() {
     const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const CHANGE: &str = r#"{"items":[{"id":7,"text":"60"}],"reopen":false}"#;
     const SCHEDULE: &str =
         r#"{"agent":"main","title":"daily","text":"hi","cron":"0 9 * * *","same_chat":false,"catch_up":true}"#;
     let h = start_with(Arc::new(|req: &Value| {
@@ -4213,6 +4244,7 @@ async fn chats_are_strict() {
             }
             "chats.threads" => json!({"threads": [], "truncated": false, "x": 1}),
             "chats.start" => json!({"id": ID}),
+            "confirmations.change" => json!({"chat": ID}),
             "chats.send" | "chats.stop" | "chats.close" | "chats.reopen" | "chats.rename" | "chats.permit" => json!({}),
             _ => return default_answer()(req),
         };
@@ -4421,6 +4453,43 @@ async fn chats_are_strict() {
             r#"{"id":1,"action":"run","action":"remove"}"#.into(),
         ),
         ("/api/schedules/act", r#"{"id":1,"action":"run","agent":"main"}"#.into()),
+        // 待確認：id 為不重複的正整數，只有定義的動作與欄位；`reopen` 必填
+        ("/api/confirmations/act", r#"{"ids":[],"action":"agree"}"#.into()),
+        ("/api/confirmations/act", r#"{"ids":[1,1],"action":"agree"}"#.into()),
+        ("/api/confirmations/act", r#"{"ids":[0],"action":"agree"}"#.into()),
+        ("/api/confirmations/act", r#"{"ids":["1"],"action":"agree"}"#.into()),
+        ("/api/confirmations/act", r#"{"ids":[1],"action":"AGREE"}"#.into()),
+        ("/api/confirmations/act", r#"{"ids":[1],"action":"withdraw"}"#.into()),
+        (
+            "/api/confirmations/act",
+            r#"{"ids":[1],"action":"later","action":"agree"}"#.into(),
+        ),
+        (
+            "/api/confirmations/act",
+            r#"{"ids":[1],"action":"agree","via":"agent"}"#.into(),
+        ),
+        ("/api/confirmations/change", CHANGE.replace(",\"reopen\":false", "")),
+        ("/api/confirmations/change", CHANGE.replace("false", "\"true\"")),
+        (
+            "/api/confirmations/change",
+            CHANGE.replace("false", "false,\"reopen\":true"),
+        ),
+        (
+            "/api/confirmations/change",
+            CHANGE.replace("false", "false,\"agent\":\"../main\""),
+        ),
+        (
+            "/api/confirmations/change",
+            CHANGE.replace("false", "false,\"untrusted\":false"),
+        ),
+        ("/api/confirmations/change", CHANGE.replace("60", "a\\u202eb")),
+        ("/api/confirmations/change", CHANGE.replace("60", " \\n ")),
+        ("/api/confirmations/change", CHANGE.replace("60", &"a".repeat(2001))),
+        (
+            "/api/confirmations/change",
+            CHANGE.replace("[{", "[{\"state\":\"open\","),
+        ),
+        ("/api/confirmations/change", r#"{"items":[],"reopen":false}"#.into()),
     ] {
         let r = send(h.addr, "POST", path, &l.post(), &body).await;
         assert!(
@@ -4431,7 +4500,13 @@ async fn chats_are_strict() {
         );
     }
     // GET 不行
-    for path in ["/api/chats/start", "/api/schedules/save", "/api/schedules/act"] {
+    for path in [
+        "/api/chats/start",
+        "/api/schedules/save",
+        "/api/schedules/act",
+        "/api/confirmations/act",
+        "/api/confirmations/change",
+    ] {
         let r = send(h.addr, "GET", path, &l.get(), "").await;
         assert_ne!(r.status, 200, "{path}");
     }
@@ -4460,9 +4535,35 @@ async fn chats_are_strict() {
             "schedules.act",
             r#"{"id":7,"action":"run"}"#.into(),
         ),
+        (
+            "/api/confirmations/act",
+            "confirmations.act",
+            r#"{"ids":[7,8],"action":"agree"}"#.into(),
+        ),
+        ("/api/confirmations/change", "confirmations.change", CHANGE.to_string()),
+        (
+            "/api/confirmations/change",
+            "confirmations.change",
+            CHANGE.replace("false", "true,\"agent\":\"main\""),
+        ),
+        // 最多的 20 筆、每筆都是上限而且全部要跳脫，仍在 body 的上限內
+        (
+            "/api/confirmations/change",
+            "confirmations.change",
+            format!(
+                r#"{{"items":[{}],"reopen":false}}"#,
+                (1..=20)
+                    .map(|i| format!(r#"{{"id":{i},"text":"{}"}}"#, "\\\"".repeat(2000)))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        ),
     ] {
         let r = send(h.addr, "POST", path, &l.post(), &body).await;
         assert_eq!(r.status, 200, "{path}: {}", r.body);
+        if op == "confirmations.change" {
+            assert_eq!(r.json(), json!({"chat": ID}), "the page links to it");
+        }
         assert_eq!(h.core.last()["op"], op);
         assert_eq!(
             h.core.last()["args"],
@@ -4893,6 +4994,21 @@ async fn gitlab_routes_check_queries_and_bodies() {
     assert_eq!(
         h.core.last()["args"],
         json!({"kind": "mr", "project": 7, "iid": 3, "section": "labels", "q": "ui"})
+    );
+    // uran 分頁含開這個 MR 的對話 (merge 前的待確認提醒)
+    let r = send(
+        h.addr,
+        "GET",
+        "/api/gitlab/item?kind=mr&project=7&iid=3&section=uran&page=&q=",
+        &l.get(),
+        "",
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.json()["chats"].as_array().map(Vec::len)),
+        (200, Some(1)),
+        "{}",
+        r.body
     );
     let get = l.get();
     let r = send(

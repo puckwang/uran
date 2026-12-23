@@ -515,6 +515,10 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
             <SelectField name="notify" label={agentFieldLabel("notify")} value={f.notify} options={NOTIFY_OPTIONS} onChange={set("notify")} />
             <InfoTip id="ag-notify-help" text="Agent 可以用 notify_user 發瀏覽器通知 (每小時最多 10 則)。要在「設定 → 一般」開啟 Agent 通知才會跳出來；沒開時只列在鈴鐺與核准頁" label="瀏覽器通知的說明" />
           </div>
+          <div className="ag-mode">
+            <Switch label={agentFieldLabel("confirm_later")} checked={f.confirm_later} onChange={set("confirm_later")} />
+            <InfoTip id="ag-cf-help" text="Agent 先做、之後改得回來的決定，記成一筆待確認後繼續工作，你之後在頂列的「待確認」逐筆回答。關閉時 Agent 沒有這個 tool" label="記下待確認的說明" />
+          </div>
         </div>
         <h3 className="ag-h3">頭像</h3>
         <IconPicker name={detail.name} value={icon} onChange={set("icon")} />

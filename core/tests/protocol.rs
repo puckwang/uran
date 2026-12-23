@@ -358,10 +358,12 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         "request_package",
         "uran_info",
         "propose_setting",
+        "request_component",
         "report",
         "set_title",
         "notify_user",
         "schedule",
+        "confirm_later",
     ] {
         assert!(names.contains(&want), "{names:?}");
     }

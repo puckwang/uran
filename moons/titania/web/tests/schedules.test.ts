@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import protoRs from "../../proto/src/schedules.rs?raw";
 import type { ScheduleView } from "../src/api/types";
-import { checkSchedule, cronText, EMPTY_SCHEDULE, formOf, fromCron, lastChat, lastOf, scheduleBody, SCHEDULE_TEXT_MAX, sortSchedules, stateOf, toCron, wakesOf, type ScheduleForm } from "../src/lib/schedules";
+import { checkSchedule, cronText, EMPTY_SCHEDULE, formOf, fromCron, lastChat, lastOf, scheduleBody, SCHEDULE_TEXT_MAX, sortSchedules, stateOf, toCron, watchText, wakesOf, type ScheduleForm } from "../src/lib/schedules";
 
 const form = (x: Partial<ScheduleForm> = {}): ScheduleForm => ({ ...EMPTY_SCHEDULE, agent: "main", title: "晨間", text: "整理", ...x });
-const view = (x: Partial<ScheduleView> = {}): ScheduleView => ({ id: 1, kind: "recurring", agent: "main", chat: null, title: "晨間", text: "整理", cron: "0 9 * * *", state: "active", same_chat: false, catch_up: true, by_agent: false, created_ms: 1, next_ms: 10, last_ms: null, last_result: null, note: null, last_chat: null, last_chat_state: null, ...x });
+const view = (x: Partial<ScheduleView> = {}): ScheduleView => ({ id: 1, kind: "recurring", on: null, agent: "main", chat: null, title: "晨間", text: "整理", cron: "0 9 * * *", state: "active", same_chat: false, catch_up: true, by_agent: false, created_ms: 1, next_ms: 10, last_ms: null, last_result: null, note: null, last_chat: null, last_chat_state: null, ...x });
 
 describe("排程的頻率與 cron", () => {
   it.each([
@@ -67,6 +67,16 @@ describe("排程的清單", () => {
     const list = [view({ id: 1, next_ms: null, state: "paused" }), view({ id: 2, next_ms: 20 }), view({ id: 3, next_ms: 10 }), view({ id: 4, state: "proposed", next_ms: null }), view({ id: 5, kind: "wake", chat: "a", next_ms: 9 }), view({ id: 6, kind: "wake", chat: "b", next_ms: 1 }), view({ id: 7, kind: "wake", chat: "a", next_ms: 3 })];
     expect(sortSchedules(list).map((s) => s.id)).toEqual([4, 3, 2, 1]);
     expect(wakesOf(list, "a").map((s) => s.id)).toEqual([7, 5]);
+  });
+
+  it("盯 MR 列在排程中，寫出對象；對象當成文字顯示", () => {
+    const watch = view({ id: 9, kind: "watch", on: "reviewer alice", chat: "a", cron: null, next_ms: null });
+    expect(sortSchedules([watch, view({ id: 1, next_ms: 5 })]).map((s) => s.id)).toEqual([1, 9]);
+    expect(wakesOf([watch], "a")).toEqual([]);
+    expect(watchText(watch)).toBe("等 alice 審查的 MR 有變動時");
+    expect(watchText({ ...watch, on: "g/p!1, g/p!2" })).toBe("g/p!1, g/p!2 有變動時");
+    expect(watchText({ ...watch, on: "g/p\u202e!1" })).not.toContain("\u202e");
+    expect(watchText(view())).toBeNull();
   });
 
   it("狀態與上一次的結果", () => {

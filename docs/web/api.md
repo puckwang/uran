@@ -30,11 +30,14 @@
 | `POST /api/agents/delete` | 刪除 Agent：`{name}` |
 | | 有 session、持有或被指定任務時拒絕 |
 | `POST /api/agents/rename` | Agent 改名：`{name, to}`，條件同 `uran agent --rename` |
-| `GET /api/environments` | Environment，含 `settings`、`claude_edit`、`ssh` (每把 key 的名稱、目的地、公鑰；私鑰讀不到時 `fingerprint`、`authorized_key` 為 `null`) |
+| `GET /api/environments` | Environment，含 `settings`、`claude_edit`、`ssh` (每把 key 的名稱、目的地、公鑰；私鑰讀不到時 `fingerprint`、`authorized_key` 為 `null`)、`components`、`components_job` |
 | `POST /api/environments/save`、`/api/environments/delete` | 儲存、刪除 |
 | | 儲存時 `memory` (Environment 的 CLAUDE.md) 可省略，省略時不變 |
 | | 新增時帶 `create: true`：同名的已存在時回錯誤 `name: already exists`，什麼都不改；省略或 `false` 時覆寫 |
 | `POST /api/environments/rename` | Environment 改名：`{name, to}`，條件同 `uran env rename`，暫時轉送與[對話](chats.md)跟著改 |
+| `POST /api/environments/components/save` | 變更[環境元件](validation.md)，在背景安裝；進行中與失敗的原因在 `GET /api/environments` 的 `components_job` |
+| `POST /api/environments/components/versions` | 官方 image 有的版本：`{kind}`，由新到舊，core 快取 1 小時 |
+| `POST /api/environments/components/check` | 有更新的元件：`{name}` |
 | `POST /api/environments/claude/save` | Environment 的 CLAUDE.md、settings.json |
 | `POST /api/environments/claude/edit` | 讓 Agent 修改：`{name, minutes}`，放寬 |
 | `POST /api/environments/claude/edit/stop` | 結束 |
@@ -93,6 +96,7 @@
 | `GET /api/tasks/{id}/events` | 任務本身、事件、來源類型，與 MR／Issue、專案的 GitLab 連結 |
 | `/api/chats…` | 對話，見[對話的 API](chats.md#前端-api) |
 | `/api/schedules…` | 排程，見[排程的 API](schedules.md#前端-api) |
+| `/api/confirmations…` | 待確認，見[待確認的 API](confirmations.md#前端-api) |
 | `/api/gitlab/…` | GitLab 頁與總覽的 GitLab widget，見 [GitLab 頁的 API](gitlab.md#前端-api) |
 | `GET`、`POST /api/settings/upstreams` | 私有 registry：清單、新增 `{ecosystem, name, url, auth, credential?, ca?, allow_http?, public_redirect?}` |
 | `POST /api/settings/upstreams/remove`、`…/order` | 移除 `{ecosystem, name}`、順序 `{ecosystem, names}` |
@@ -212,6 +216,7 @@
 - **排程：`schedules.*`**：規則見[排程](schedules.md#前端-api)；core 重新檢查 Agent 存在、cron 算得出下一次
     - 回傳的名稱與內容遮蔽秘密；修改時只能改定期排程，不能改喚醒
 - **內建規則：`permissions.*`**：規則同 `uran permission`；整批一起存，有一個不合格就全部不改
+- **待確認：`confirmations.*`**：規則見[待確認](confirmations.md#前端-api)；狀態、對話、能不能送回與不受信任都由 core 重新判斷，不採用 titania 的說法
 - **私有 registry：`upstreams.*`**：規則與套用同 `uran package upstream`，憑證存成秘密後不回傳
 - **設定遷移：`migrations.apply`**：只套用名稱相符、等待確認的遷移，內容由 core 產生
 - **轉送：`forward.*`**：daemon 在 `127.0.0.1:<port>` 監聽

@@ -1,0 +1,123 @@
+#!/bin/sh
+# 環境元件的版本選擇 (/opt/env/e/<slot>/bin/<指令> 都指向這裡)：從目前目錄往上找版本檔，選 Environment 裡符合的版本，
+# 沒有版本檔時用清單的第一個。版本檔由 repo 提供 (不可信)：只接受數字與 `.`，其他內容 (lts/*、stable、路徑) 視為沒有指定
+set -u
+name="${0##*/}"
+case "$0" in
+  /opt/env/e/*/bin/*) env="${0%/bin/*}" ;;
+  *) echo "uran: run $name through PATH (/opt/env/e/<n>/bin/$name)" >&2; exit 127 ;;
+esac
+# 固定在目前的內容：uran 更新元件時會換掉這個 symlink
+env="$(readlink -f "$env")"
+
+case "$name" in
+  node | npm | npx | corepack) kind=node files=".nvmrc .node-version" ;;
+  python* | pip* | pydoc* | idle*) kind=python files=.python-version ;;
+  cargo* | rust* | clippy-driver) kind=rust files="rust-toolchain.toml rust-toolchain" ;;
+  # dotnet 自己讀 global.json
+  dotnet | dnx)
+    export DOTNET_ROOT="$env/dotnet"
+    exec "$env/dotnet/$name" "$@"
+    ;;
+  *) echo "uran: unknown component $name" >&2; exit 127 ;;
+esac
+
+# 版本檔指定的版本 (放在 want)；看不懂時為空
+version_in() {
+  want=
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$1" in
+      */rust-toolchain*)
+        # 前面的空白
+        line="${line#"${line%%[! 	]*}"}"
+        case "$line" in
+          # `channel = "1.89" # 註解`；channel 之後只能是空白與 =
+          channel*=*)
+            [ -z "$(printf '%s' "${line%%=*}" | tr -d ' \t' | sed 's/^channel$//')" ] || continue
+            line="${line#*=}"
+            line="${line%%#*}"
+            ;;
+          [0-9]*) ;;
+          *) continue ;;
+        esac
+        ;;
+    esac
+    # 去掉空白、引號與開頭的 v
+    want="$(printf '%s' "$line" | head -c 64 | tr -d ' \t\r"'"'")"
+    want="${want#v}"
+    break
+  done <"$1"
+  case "$want" in
+    '' | *[!0-9.]* | .* | *. | *..*) want= ;;
+  esac
+}
+
+want= from=
+# 指令名稱已指定版本 (python3.13、pip3.13)：不看版本檔
+case "$name" in
+  python3.* | pip3.*)
+    from=$name want="${name#python}" want="${want#pip}" want="${want%-config}"
+    case "$want" in *[!0-9.]* | *. | *..*) want= ;; esac
+    ;;
+esac
+d="$PWD"
+while [ -z "$want" ]; do
+  for f in $files; do
+    # 不是一般檔案的 (FIFO 會卡住) 略過
+    if [ -f "$d/$f" ] && [ -r "$d/$f" ]; then
+      version_in "$d/$f"
+      from="$d/$f"
+      break 2
+    fi
+  done
+  [ -n "$d" ] || break
+  d="${d%/*}"
+done
+
+pick= have=
+while read -r k full key; do
+  [ "$k" = "$kind" ] || continue
+  have="$have $full"
+  [ -z "$pick" ] || continue
+  # 26 符合 26.3.0，不符合 260.0.0；沒有指定時取第一個
+  case "$full." in
+    "${want:+$want.}"*) pick="$key" picked="$full" ;;
+  esac
+done <"$env/components"
+
+# 清單沒有、但 image 內建的符合版本檔 (例如 .nvmrc 為 22)：用內建的
+if [ -z "$pick" ] && [ -n "$want" ]; then
+  case "$kind" in
+    node) base=/usr/local/bin full="$(/usr/local/bin/node -v 2>/dev/null)" ;;
+    python) base=/usr/bin full="$(/usr/bin/python3 -I -V 2>/dev/null)" ;;
+    *) base= full= ;;
+  esac
+  full="${full#v}"
+  case "${full#Python }." in
+    "$want."*) [ ! -x "$base/$name" ] || exec "$base/$name" "$@" ;;
+  esac
+fi
+
+if [ -z "$pick" ]; then
+  if [ -z "$want" ]; then
+    echo "uran: $kind is not installed in this environment" >&2
+  else
+    echo "uran: $kind $want (from $from) is not installed in this environment; installed:$have." >&2
+    echo "Ask for it with the MCP tool request_component {\"component\": \"$kind\", \"version\": \"$want\", \"reason\": \"…\"}" >&2
+  fi
+  exit 127
+fi
+bin="/opt/env/t/$pick/bin"
+if [ ! -x "$bin/$name" ]; then
+  echo "uran: $kind $picked has no $name" >&2
+  exit 127
+fi
+# cargo 從 crate 的目錄執行 rustc、rustdoc：固定同一個版本，不再依那裡的版本檔選
+[ "$kind" != rust ] || export PATH="$bin:$PATH"
+case "$name" in
+  # npm、npx、corepack 是 JavaScript：用同一個版本的 node
+  npm | npx | corepack) exec "$bin/node" "$bin/$name" "$@" ;;
+  # pip 等的 shebang 是官方 image 的路徑 (/usr/local/bin/python3.x)，這裡沒有
+  pip* | pydoc* | idle*) exec "$bin/python3" "$bin/$name" "$@" ;;
+  *) exec "$bin/$name" "$@" ;;
+esac

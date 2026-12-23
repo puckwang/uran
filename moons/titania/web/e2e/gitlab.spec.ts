@@ -766,6 +766,32 @@ test("GitLab 還在檢查能不能 merge：自動重讀，結果出來後可以 
   await expect(merge).toBeEnabled({ timeout: 9000 });
 });
 
+test("Merge 前列出開這個 MR 的對話還沒回答的待確認，仍可 Merge", async ({ page, request }) => {
+  const { main } = (await (await request.get("/__e2e/confirmations")).json()) as { main: string };
+  await login(page);
+  const s = await item(page);
+  s.sections.overview = () => overview({ detailed_merge_status: "mergeable" });
+  // 讀不到時說明，不當成沒有
+  s.sections.uran = () => undefined;
+  let d = await open(page);
+  await expect(d.locator(".gl-merge").getByText("還沒讀到待確認")).toBeVisible();
+  s.sections.uran = () => ({ tasks: [], approvals: [], chats: [main] });
+  await page.reload();
+  d = await open(page);
+  await expect(d.locator(".gl-merge").getByText("還有 4 筆待確認")).toBeVisible();
+  // Esc 只關閉待確認，旁邊的 MR 留著
+  await d.getByRole("button", { name: "先看待確認" }).click();
+  await expect(page.locator("#cf-31")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#cf-panel")).toHaveCount(0);
+  await expect(d).toBeVisible();
+  await d.getByRole("button", { name: /^Merge/ }).click();
+  const dlg = page.getByRole("dialog", { name: "Merge" });
+  await expect(dlg.getByText("4 筆還沒回答或修改還沒送到：閒置多久要重新登入？")).toBeVisible();
+  await expect(dlg.getByRole("button", { name: "Merge" })).toBeEnabled();
+  await request.get("/__e2e/reset");
+});
+
 test("由 Issue 建立分支與 MR：完成後附 MR 的連結", async ({ page }) => {
   await login(page);
   const s = await item(page);

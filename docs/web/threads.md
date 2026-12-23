@@ -121,6 +121,7 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 - **daemon 封存主對話** (Agent 被刪除或改名、30 天沒有活動)：同你封存主對話，回合已結束的 Thread 一併封存，排入的回合與通知丟棄
 - **開始前被拒絕的喚醒** (例如狀態剛改變)：1 分鐘後再試
 - **不通知**：Thread 為了[其他 Thread 的訊息](#互傳訊息)開的回合正常結束，期間沒有 `report`，也沒有取消稍後喚醒、沒有核准等你決定
+- **待確認**：Thread 記下、撤回[待確認](confirmations.md)都不通知主對話；主對話以 `confirm_later` 的 `list` 查看
 - **上限**：每段主對話每小時 `wakes_per_hour` 個喚醒回合，超過的通知累積到下一個小時
 - **一次放不下**：提示共 112 KiB，其餘的通知留到下一個回合
 - **不送達**：主對話已封存時丟棄
@@ -196,7 +197,7 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 | 主對話回合進行中 (`running`、`waiting`，含排入還沒開始的) 的 Thread (以直接的上一層計) | `max_active` (1–16，預設 4) | `spawn_thread`、`message_thread` 拒絕 |
 | 整棵樹 (最上層主對話之下所有層) 回合進行中的 Thread (同上) | `max_tree` (1–32，預設 8；不小於 `max_active`) | `spawn_thread`、`message_thread` 拒絕 |
 | 層數 | 最上層主對話 Agent 的 `thread_depth` (1..=3) | `spawn_thread` 與其他指揮的 tool 拒絕 |
-| 喚醒回合 (含[稍後喚醒](schedules.md#稍後喚醒)) | 每段主對話每小時 `wakes_per_hour` 個 (1–120，預設 12) | 通知累積 |
+| 喚醒回合 (含[稍後喚醒](schedules.md#稍後喚醒)與[盯 MR](schedules.md#盯-mr)) | 每段主對話每小時 `wakes_per_hour` 個 (1–120，預設 12) | 通知累積 |
 | 互傳的訊息 | 每段 Thread 每小時送出 30 則、累積 50 則未讀，每則 4000 字元 | `send_peer` 拒絕 |
 | 累積的通知 | 每段主對話 50 則 | 丟棄最舊的 |
 | `report` 的摘要 | 4000 字元 | 拒絕 |

@@ -134,7 +134,7 @@ jobs:
   # titania 前端 (moons/titania/web)：在與 image 建置相同的 node image 內 (digest 鎖定)；不執行套件的 install script
   web:
     runs-on: ubuntu-latest
-    container: docker.io/library/node:24-alpine@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c
+    container: docker.io/library/node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
     defaults:
       run:
         working-directory: moons/titania/web

@@ -8,7 +8,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 |---|---|
 | `initialize` | protocol 版本 `2025-06-18`、`2025-03-26`、`2024-11-05` |
 | `ping` | — |
-| `tools/list` | 下表的 48 個 tool 與 `permission_prompt`；指揮用的 6 個 (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，Thread 互傳訊息的 3 個 (`list_peers`、`send_peer`、`read_peers`) 只在它回報 `peers` 為 `true` 時列出，交接檔案的 2 個 (`share_files`、`list_handoffs`) 只在它回報 `handoff` 為 `true` 時列出，`notify_user` 只在它回報 `notify` 為 `true` 時列出；core 拒絕或格式不對時不列；core 沒連線 (先等最多 15 秒) 或 5 秒內沒回覆時，沿用這個 session 上次的清單，沒有時全部列出 (能不能用由 core 在每次呼叫時檢查) |
+| `tools/list` | 下表的 50 個 tool 與 `permission_prompt`；指揮用的 6 個 (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，Thread 互傳訊息的 3 個 (`list_peers`、`send_peer`、`read_peers`) 只在它回報 `peers` 為 `true` 時列出，交接檔案的 2 個 (`share_files`、`list_handoffs`) 只在它回報 `handoff` 為 `true` 時列出，`notify_user` 只在它回報 `notify` 為 `true` 時列出；core 拒絕或格式不對時不列；core 沒連線 (先等最多 15 秒) 或 5 秒內沒回覆時，沿用這個 session 上次的清單，沒有時全部列出 (能不能用由 core 在每次呼叫時檢查) |
 | `tools/call` | 見下表 |
 | 沒有 `id` 的 notification | 回 202，不處理 |
 
@@ -107,8 +107,10 @@ core 沒連線 (daemon 重啟、更新) 時，`tools/call` 先等它重新連上
 | `set_title` | `title`：1..=60 字元、一行，不含控制、bidi、零寬字元 | `title`、`applied` | |
 | | | 只有 Thread 的回合能用 | |
 | `notify_user` | `message`：1..=200 字元、一行，不含控制、bidi、零寬字元 | `notified` | |
-| `schedule` | `action`：`wake` (`minutes`：1..=10080、`text`)、`recurring` (`title`、`text`、`cron`、`same_chat`)、`list`、`cancel` (`id`)；只收該動作的欄位 | `wake`：`id`、`at`；`recurring`：`id`、`state`；`list`：`schedules`；`cancel`：`id`、`canceled` | |
+| `schedule` | `action`：`wake` (`minutes`：1..=10080、`text`)、`recurring` (`title`、`text`、`cron`、`same_chat`)、`watch` (`text`，以及 `reviewer` 或 `mrs` (1..=20 個 `group/project!iid`) 恰好一個)、`list`、`cancel` (`id`)；只收該動作的欄位 | `wake`：`id`、`at`；`recurring`：`id`、`state`；`watch`：`id`、`on`、`state`；`list`：`schedules`；`cancel`：`id`、`canceled` | |
 | | `text`：1..=8 KiB；`cron`：1..=120 個 ASCII 字元，內容由 core 檢查 | 只有 WebUI 對話的回合能用 | |
+| `confirm_later` | `action`：`add` (`question`、`chose`、`undo`)、`list`、`withdraw` (`id`、`reason`)；只收該動作的欄位 | `add`：`id`、`open`，或使用者已給的 `answer`、`agreed` (修改還沒送到這段對話時另有 `change`：改回來的方式與規則)；`list`：`items`、`untrusted_threads`、`truncated`；`withdraw`：`id`、`withdrawn` | |
+| | 文字各 1..=500 字元，不可只有空白 | 只有 WebUI 對話的回合能用 | |
 | `checklist_gen` | `repo`：agent 資料夾內的 repo，規則同 `checkout` 的 `path` | `checklist_id`、`items`、`files`、`truncated` | 90 秒 |
 | | `base`：1..=255，英數與 `._/~^-`，不以 `-` 開頭、不含 `..` (miranda 只擋開頭的 `-`，其餘由 core 檢查) | 一個 hunk 一項，含未 commit 的修改，不含未追蹤的檔案 | |
 | | `name`：選用，1..=100 字元 | 超過 2000 項只留前 2000 項，`truncated: true` | |
@@ -174,6 +176,9 @@ core 沒連線 (daemon 重啟、更新) 時，`tools/call` 先等它重新連上
 | | `task_id`：選用 | 等待中的 `ask` 超過 3 個、任務不是自己 claim 中的時為錯誤 | |
 | `request_package` | `ecosystem`：`npm`、`nuget`、`pypi` | `status: allowed`：已在白名單 | |
 | | `name`：1..=214 bytes | 或 `pending_approval` | |
+| | `reason`：1..=1000 字元 | Environment 關閉申請時為錯誤 | |
+| `request_component` | `component`：`node`、`python`、`rust`、`dotnet` | `status: installed`：這個 Environment 已有 | |
+| | `version`：一到三段數字，以 `.` 分隔 | 或 `pending_approval` | |
 | | `reason`：1..=1000 字元 | Environment 關閉申請時為錯誤 | |
 | `approval_status` | `approval_id` | `status`：`pending`、`approved`、`denied`、`expired`、`used`；核准後 uran 還在套用時為 `pending` 並附 `note` | |
 | `wait_approval` | `approval_id` | 同 `approval_status`，`pending` 時等到有結果，最多 600 秒 | 最多 10 分鐘 |

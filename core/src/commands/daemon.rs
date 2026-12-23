@@ -137,6 +137,14 @@ struct PackageArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ComponentArgs {
+    component: String,
+    version: String,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ForwardArgs {
     port: u16,
     reason: String,
@@ -1929,8 +1937,13 @@ fn push_task(store: &Store, env: &Env, agent: &str, session: &str, project_id: u
 fn pushed(store: &Store, task: i64, agent: &str, project_id: u64, branch: &str, out: &Value) -> Result<()> {
     let created = out.get("new_branch").and_then(Value::as_bool) == Some(true);
     let own = out.get("foreign").and_then(Value::as_bool) == Some(false);
+    let head = out.get("head").and_then(Value::as_str).filter(|h| valid_sha(h));
+    // 盯 MR：自己推的 commit 不算變動
+    if let Some(head) = head {
+        store.pushed_head(project_id, head)?;
+    }
     if (created || own)
-        && let Some(head) = out.get("head").and_then(Value::as_str).filter(|h| valid_sha(h))
+        && let Some(head) = head
     {
         store.event(task, agent, &format!("branch_head {branch} @{project_id} {head}"))?;
     }
@@ -2083,7 +2096,8 @@ fn secret_digests(secrets: &[String]) -> Vec<Value> {
 /// Thread 的任務 (`source = thread`) 只有那段 Thread 的回合能用：同一個 Agent 的其他 session (主對話、別的 Thread、
 /// 任務回合) 帶它的 `id` 一律拒絕，避免 Thread 讀進的 MR、Issue 內容與權限跨到別的對話 (`docs/security.md`)。
 fn session_gate(store: &Store, env: &Env, req: &Request, agent: &str) -> Result<()> {
-    if matches!(req.op.as_str(), "hook_event" | "list_tasks") {
+    // confirm_later 的 id 是待確認的編號，不是任務
+    if matches!(req.op.as_str(), "hook_event" | "list_tasks" | "confirm_later") {
         return Ok(());
     }
     let Some(id) = req.args.get("id").and_then(Value::as_i64) else {
@@ -3296,6 +3310,10 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             // 任務鏈：之後 bot 觸發這個 MR 的審查時，深度從這個任務接下去
             if let Some(iid) = out.get("iid").and_then(Value::as_u64) {
                 store.event(a.id, "uran", &format!("created mr {project_id}!{iid}"))?;
+                // 只用於 merge 前的提醒：MR 已經開好，記不下來不當作失敗
+                if let Err(e) = store.mr_from_session(a.id, project_id, iid, agent, &req.session) {
+                    dlog!("mr {project_id}!{iid}: {}", crate::sanitize::terminal_safe(&e.0));
+                }
             }
             Ok(out)
         }
@@ -3376,7 +3394,8 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 session: &req.session,
                 source: req.source.as_deref(),
             };
-            super::schedules::tool(store, home, &env.config(), &from, req.args)
+            let resolve = |on: super::watches::On| super::watches::resolve(&env.gitlab(), env.oberon.as_deref(), on);
+            super::schedules::tool(store, home, &env.config(), &from, &resolve, req.args)
         }
         // Agent 發的通知 (commands/notify.rs)
         "notify_user" => {
@@ -3390,6 +3409,16 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             // 移到別的 Environment 後，舊容器裡還在執行的 session 仍可以發
             let environment = env.request_environment(&cfg, agent, req.source.as_deref());
             super::notify::notify_user(store, home, &cfg, &from, environment, req.args)
+        }
+        // 待確認 (docs/web/confirmations.md)：只有 WebUI 對話的回合可以用
+        "confirm_later" => {
+            let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+            let from = super::threads::Origin {
+                agent,
+                session: &req.session,
+                source: req.source.as_deref(),
+            };
+            super::confirmations::tool(store, home, &env.config(), &from, req.args)
         }
         // 用量回顧與自我調整 (commands/self_tune.rs)
         "usage_report" => super::self_tune::usage_report(
@@ -3721,6 +3750,9 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             Ok(json!({"args": saved}))
         }
         "request_package" => request_package(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?),
+        "request_component" => {
+            request_component(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?)
+        }
         "request_forward" => request_forward(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?),
         "request_approval" => request_ask(store, env, agent, &req.session, args(req.args)?),
         "propose_reply" => propose_reply(store, env, agent, args(req.args)?),
@@ -3760,9 +3792,10 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
 /// 免得它馬上重裝套件而失敗。超過 [`APPLY_GRACE_MS`] 還沒套用時回報實際的 approved
 fn applying(store: &Store, ap: &crate::tasks::Approval) -> Result<bool> {
     Ok(super::envs::reapplicable(ap)
-        && store
+        // 元件要下載幾分鐘：裝好 (`used`) 或失敗 (`denied`) 之前都算等待中
+        && (ap.action == COMPONENT_ACTION || store
             .approval_decided_ms(ap.id)?
-            .is_some_and(|ms| crate::time::now_ms().saturating_sub(ms) < APPLY_GRACE_MS))
+            .is_some_and(|ms| crate::time::now_ms().saturating_sub(ms) < APPLY_GRACE_MS)))
 }
 
 /// 核准後等套用的上限 (包含重建 portia)
@@ -3801,6 +3834,8 @@ pub const CLAIM_ACTION: &str = "claim";
 pub const TRANSFER_ACTION: &str = "transfer";
 pub const READ_MR_ACTION: &str = "read mr";
 pub const PACKAGE_ACTION: &str = "package";
+/// `request_component` 的核准 (detail：`<Environment> <種類>@<版本>`)
+pub const COMPONENT_ACTION: &str = "component";
 /// `request_forward` 的核准 (detail：`<Environment> <port>`)
 pub const FORWARD_ACTION: &str = "forward";
 /// `propose_setting` 的核准 (detail：JSON，見 [`super::uran_skill`])；一律由使用者決定
@@ -4147,6 +4182,11 @@ fn propose_reply(store: &Store, env: &Env, agent: &str, a: ProposeReplyArgs) -> 
 static REPLY_WAKE: Wake = Wake::new();
 /// 喚醒套用核准的 thread ([`super::envs::retry_approvals`]；自動核准後立即套用)
 static APPLY_WAKE: Wake = Wake::new();
+
+/// 立即套用已核准的 (不等下一輪)
+pub fn wake_approvals() {
+    APPLY_WAKE.wake();
+}
 
 pub fn wake_replies() {
     REPLY_WAKE.wake();
@@ -4649,6 +4689,51 @@ fn request_package(
         "asked the user to approve (uran approval approve {ap}); once approved, the package is allowed: install it again"
     );
     auto_decide(store, env, ap, PACKAGE_ACTION, agent, &summary, message)
+}
+
+/// `request_component`：環境元件 (Node.js、Python、Rust、.NET 的版本)。與套件相同，由 Environment 的 `package_requests`
+/// 決定能不能申請；核准後由 [`super::env_components`] 在背景安裝。已有的直接回覆
+fn request_component(
+    store: &Store,
+    env: &Env,
+    agent: &str,
+    session: &str,
+    source: Option<&str>,
+    a: ComponentArgs,
+) -> Result<Value> {
+    let component = uran_web_proto::Component::new(&a.component, &a.version)
+        .map_err(|why| Error::new(format!("invalid component: {why}")))?
+        .to_string();
+    let reason = crate::tasks::clean_line(&a.reason, MAX_REASON, "reason")?;
+    let cfg = env.config();
+    let env_name = env.request_environment(&cfg, agent, source)?;
+    let environment = crate::agents::environment(&cfg.environments, &env_name)
+        .cloned()
+        .unwrap_or_default();
+    if environment.components.contains(&component) {
+        return Ok(json!({"status": "installed", "message": "already in this environment: run it again"}));
+    }
+    if environment.package_requests != "approve" {
+        return Err(Error::new(format!(
+            "package and component requests are turned off for the {env_name} environment; ask the user"
+        )));
+    }
+    if environment.components.len() >= uran_web_proto::MAX_COMPONENTS {
+        return Err(Error::new(format!(
+            "the {env_name} environment already has {} components; ask the user to remove one",
+            uran_web_proto::MAX_COMPONENTS
+        )));
+    }
+    let task = session_task(store, agent, session)?.unwrap_or(0);
+    let hash =
+        payload_hash(&json!({"op": "request_component", "agent": agent, "env": env_name, "component": component}));
+    let summary = approval_text::component(agent, &component, &env_name, &reason);
+    let detail = format!("{env_name} {component}");
+    let ap = env.request_approval(store, task, agent, COMPONENT_ACTION, &hash, &summary, &detail)?;
+    let message = format!(
+        "asked the user to approve (uran approval approve {ap}); once approved, uran installs it within minutes and this session can use it"
+    );
+    auto_decide(store, env, ap, COMPONENT_ACTION, agent, &summary, message)
 }
 
 /// `list_agents`：Agent (名稱、Environment) 與執行中的 Session (id、類型、任務)。對話的 session 不給 id：
@@ -6701,6 +6786,23 @@ pub fn run(ctx: &Context) -> Result<()> {
                     last = errors;
                 }
             });
+            // 盯 MR：每 2 分鐘查一次，有變動的由 threads::deliver 喚醒對話 (同樣的錯誤只記一次)
+            scope.spawn(move || {
+                let mut last = Vec::new();
+                loop {
+                    std::thread::sleep(super::web_gitlab::POLL_EVERY);
+                    if !link.connected_now() {
+                        continue;
+                    }
+                    let errors = Store::open(&ctx.home)
+                        .and_then(|s| super::watches::poll(&s, &env_ref.config(), &env_ref.gitlab(), link))
+                        .unwrap_or_else(|e| vec![e.0]);
+                    for e in errors.iter().filter(|e| !last.contains(*e)) {
+                        dlog!("watches: {}", sanitize::terminal_safe(e));
+                    }
+                    last = errors;
+                }
+            });
             // WebUI 的 GitLab 頁：追蹤的項目每 2 分鐘查一次新動態
             scope.spawn(move || {
                 loop {
@@ -7167,11 +7269,12 @@ pub fn config_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) ->
     buf.push(0);
     buf.extend_from_slice(super::agent::workspace_path(cfg)?.as_os_str().as_encoded_bytes());
     buf.push(0);
-    // web.chat_minutes、web.background_minutes、web.chat_images 在每個回合開始時讀取，web.self_wakes 在設定喚醒時讀取，不需要重啟 daemon：不列入
+    // web.chat_minutes、web.background_minutes、web.chat_images 在每個回合開始時讀取，web.self_wakes 在設定喚醒時讀取、web.watch_wakes_per_day 在喚醒前讀取，不需要重啟 daemon：不列入
     let web = crate::config::WebConfig {
         chat_minutes: crate::config::DEFAULT_CHAT_MINUTES,
         background_minutes: crate::config::DEFAULT_BACKGROUND_MINUTES,
         self_wakes: crate::config::DEFAULT_SELF_WAKES,
+        watch_wakes_per_day: crate::config::DEFAULT_WATCH_WAKES,
         chat_images: true,
         ..cfg.web.clone()
     };
@@ -8975,6 +9078,9 @@ mod tests {
         env.terms_override = None;
         let out = run(&env, json!({"repo": repo, "branch": "feat"}));
         assert_eq!(out["result"]["id"], mr, "{out}");
+        // 盯 MR：推上的 commit 不算別人的變動，只限這個專案
+        let own = |p: u64, c: &str| s.is_pushed_head(p, &c.repeat(40)).unwrap();
+        assert!(own(7, "a") && !own(8, "a") && !own(7, "b"));
         // 排除的專案：不帶 id 時拒絕，不建立任務 (大小寫、路徑變形同 contains 的規則)
         s.complete(mr, "main", Status::Done, "").unwrap();
         let before = s.list(true).unwrap().len();
@@ -12800,6 +12906,100 @@ mod tests {
         assert!(r["error"].as_str().unwrap().contains("turned off"), "{r}");
     }
 
+    /// request_component：已有的直接回覆，其他建立核准 (同一個版本只有一筆)；關閉時、超過上限、格式變形時拒絕
+    #[test]
+    fn component_requests_need_approval_and_a_plain_version() {
+        let (_t, s) = store();
+        let mut cfg = crate::config::Config::default();
+        cfg.agents.insert("a".into(), agent_cfg());
+        for (agent, deny, components) in [
+            ("w", false, vec!["node@26".to_string()]),
+            ("o", true, vec!["node@26".to_string()]),
+            (
+                "f",
+                false,
+                (0..uran_web_proto::MAX_COMPONENTS)
+                    .map(|i| format!("node@{i}"))
+                    .collect(),
+            ),
+        ] {
+            let mut c = agent_cfg();
+            c.environment = format!("env-{agent}");
+            cfg.agents.insert(agent.into(), c);
+            cfg.environments.insert(
+                format!("env-{agent}"),
+                crate::agents::EnvironmentConfig {
+                    package_requests: if deny { "deny" } else { "approve" }.into(),
+                    components,
+                    slot: cfg.environments.len() as u32 + 1,
+                    ..Default::default()
+                },
+            );
+        }
+        let env = Env {
+            cfg_override: Some(Arc::new(cfg)),
+            ..Default::default()
+        };
+        let call = |agent: &str, component: &str, version: &str| -> Value {
+            let line = json!({"id": 1, "op": "request_component", "agent": agent,
+                "args": {"component": component, "version": version, "reason": "needed\u{1b}[2J"}})
+            .to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let clean = |agent: &str, component: &str, version: &str| -> Value {
+            let line = json!({"id": 1, "op": "request_component", "agent": agent,
+                "args": {"component": component, "version": version, "reason": "needed"}})
+            .to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        assert_eq!(clean("w", "node", "26")["result"]["status"], "installed");
+        assert_eq!(clean("o", "node", "26")["result"]["status"], "installed");
+        let r = clean("w", "node", "24");
+        let id = r["result"]["pending_approval"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{r}"));
+        assert_eq!(clean("w", "node", "24")["result"]["pending_approval"], id);
+        let ap = s.approval(id).unwrap().unwrap();
+        assert_eq!(
+            (ap.action.as_str(), ap.detail.as_str()),
+            (COMPONENT_ACTION, "env-w node@24")
+        );
+        // 別的 Environment 是另一個核准
+        assert_ne!(clean("a", "node", "24")["result"]["pending_approval"], id);
+        for (agent, why) in [("o", "turned off"), ("f", "already has 12 components")] {
+            let r = clean(agent, "node", "24");
+            assert!(r["error"].as_str().is_some_and(|e| e.contains(why)), "{r}");
+        }
+        // 繞過：大小寫、別的 repository、tag、digest、路徑、選項與空白都不是版本
+        for (component, version) in [
+            ("Node", "24"),
+            ("NODE", "24"),
+            ("evil/node", "24"),
+            ("docker.io/library/node", "24"),
+            ("go", "1.25"),
+            ("", "24"),
+            ("node", ""),
+            ("node", "latest"),
+            ("node", "24-alpine"),
+            ("node", "24@sha256:00"),
+            ("node", "24/../evil"),
+            ("node", "%324"),
+            ("node", "024"),
+            ("node", "24 "),
+            ("node", "24\n"),
+            ("node", "--privileged"),
+            ("node", "\u{ff12}4"),
+        ] {
+            assert_eq!(clean("w", component, version)["ok"], false, "{component:?} {version:?}");
+        }
+        let r = call("w", "node", "22");
+        let ap = r["result"]["pending_approval"].as_i64();
+        assert!(
+            ap.is_none_or(|i| !s.approval(i).unwrap().unwrap().summary.contains('\u{1b}')),
+            "{r}"
+        );
+    }
+
     /// Agent 移到別的 Environment 後，舊容器裡仍在執行的 session：套件、轉送、checklist 以送出請求的容器
     /// (session 的 Environment) 計算；沒有 session 的 Environment、其他 agent 的名稱、IP 的變形都拒絕
     #[test]
@@ -13108,6 +13308,20 @@ mod tests {
                 .as_i64()
                 .unwrap_or_else(|| panic!("{r}"))
         };
+        // 對話的回合請求的：記下對話，之後有新回合也找得到；別的 Agent 的對話不算
+        const CHAT: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        s.chat_create(CHAT, "a", "default", "web", None, "t").unwrap();
+        s.chat_set_session(CHAT, "aaaaaaaaaaaaaaaa").unwrap();
+        s.chat_create("1f8fad5b-d9cb-469f-a165-70867728950e", "b", "default", "web", None, "t")
+            .unwrap();
+        s.chat_set_session("1f8fad5b-d9cb-469f-a165-70867728950e", "bbbbbbbbbbbbbbbb")
+            .unwrap();
+        let (mine, theirs) = (call("aaaaaaaaaaaaaaaa", "chat?"), call("bbbbbbbbbbbbbbbb", "other?"));
+        s.chat_set_session(CHAT, "cccccccccccccccc").unwrap();
+        let chat = |id| s.approval(id).unwrap().unwrap().chat;
+        assert_eq!((chat(mine).as_deref(), chat(theirs)), (Some(CHAT), None));
+        s.decide(mine, false).unwrap();
+        s.decide(theirs, false).unwrap();
         let one = call("3f9a2c71d04be58e", "first?");
         assert_eq!(call("0123456789abcdef", "first?"), one, "same question, same approval");
         let two = call("", "second?");
@@ -13269,6 +13483,20 @@ mod tests {
             (Status::Claimed, Some("a"), false)
         );
         assert!(s.approvals(true).unwrap().is_empty(), "no approval was created");
+        // 同一個 Agent 的其他 session：任務的 id 拒絕；待確認的 id 是另一種編號，剛好相同也不當成任務
+        for (op, args, gated) in [
+            ("complete_task", json!({"id": t, "status": "done", "result": "x"}), true),
+            (
+                "confirm_later",
+                json!({"action": "withdraw", "id": t, "reason": "x"}),
+                false,
+            ),
+        ] {
+            let line = json!({"id": 1, "op": op, "agent": "a", "session": "another-session", "args": args}).to_string();
+            let r: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
+            let e = r["error"].as_str().unwrap_or_else(|| panic!("{r}"));
+            assert_eq!(e.contains("only that thread can use it"), gated, "{op}: {e}");
+        }
     }
 
     /// Thread 的任務只有那段 Thread 的回合能用：同一個 Agent 的其他 session (主對話、沒有回合、別的 Thread) 帶它的 id
@@ -14396,6 +14624,35 @@ mod tests {
         let title = |n: usize| json!({"id": id, "branch": "feat", "title": "題".repeat(n), "description": "d"});
         assert_eq!(call_op(&s, &env, "create_mr", title(255))["ok"], true);
         assert_eq!(sent_ops(&calls, "create_mr")[1]["title"], "題".repeat(255));
+        // 由 WebUI 對話的回合開的：記下那段對話；別的 Agent、不認得或空的 session 不算
+        const CHAT: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        s.chat_create(CHAT, "main", "default", "web", None, "t").unwrap();
+        s.chat_set_session(CHAT, "0123456789abcdef").unwrap();
+        for (iid, agent, session) in [
+            (5, "main", "0123456789abcdef"),
+            (50, "main", "0123456789abcdef"),
+            (6, "dev", "0123456789abcdef"),
+            (6, "main", "ffffffffffffffff"),
+            (6, "main", ""),
+        ] {
+            s.mr_from_session(id, 7, iid, agent, session).unwrap();
+        }
+        let from = |iid: u64| {
+            s.mr_chats(
+                &crate::tasks::gitlab_watch::Item {
+                    kind: "mr".into(),
+                    project_id: 7,
+                    iid,
+                },
+                if iid == 6 { &[] } else { std::slice::from_ref(&id) },
+            )
+            .unwrap()
+        };
+        assert_eq!((from(5), from(6)), (vec![CHAT.to_string()], vec![]));
+        // 以 claim_task 接手它的任務的對話也算；同一段只列一次
+        s.event(id, "main", "claim").unwrap();
+        s.note_claimant(id, "0123456789abcdef", Some(CHAT)).unwrap();
+        assert_eq!((from(5), from(8)), (vec![CHAT.to_string()], vec![CHAT.to_string()]));
         let r = call_op(&s, &env, "create_mr", title(256));
         assert!(r["error"].as_str().unwrap().contains("longer than 255"), "{r}");
         assert_eq!(sent_ops(&calls, "create_mr").len(), 2);
@@ -16375,6 +16632,7 @@ mod tests {
         chat.web.chat_minutes = 600;
         chat.web.background_minutes = 0;
         chat.web.self_wakes = 50;
+        chat.web.watch_wakes_per_day = 50;
         chat.web.chat_images = false;
         assert!(!start_needed(&ctx.home, &chat), "these are read when they are used");
         // agent 容器的 compose 變數 (daemon 的 Auto、WebUI 以啟動時的值重建容器) 與 db 的開關

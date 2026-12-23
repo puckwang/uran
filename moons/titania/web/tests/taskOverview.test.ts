@@ -99,6 +99,7 @@ it("任務事件：GitLab 狀態通知、Review、draft、分派", () => {
   expect(eventText("drafts published 1 of 3 (stopped: x)")).toBe("送出 draft 1 of 3 (stopped: x)");
   expect(eventText("dispatch: waiting: oberon is not connected")).toBe("分派等待中: oberon is not connected");
   expect(isInternalEvent("branch_head uran/x abc")).toBe(true);
+  expect(isInternalEvent("mr 7!5 from chat 0f8fad5b-d9cb-469f-a165-70867728950e")).toBe(true);
   expect(isInternalEvent("push uran/x")).toBe(false);
 });
 

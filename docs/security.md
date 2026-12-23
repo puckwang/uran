@@ -30,6 +30,16 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
         - agent 沒有 `NET_ADMIN`，換不了 IP
         - 固定 IP 不在動態範圍 `10.231.0.128/25` 內
         - 只隔開網路與套件：workspace、agent home、`~/.claude` 與 `/mirrors` 是同一份掛載，見[已知風險](#已知風險)
+- **環境元件** ([運作](architecture.md#環境元件))
+    - 內側：官方 image 的檔案，與 agent 提出的版本
+    - 外側：主機、agent image、其他服務
+    - 隔開的方式：來源固定為四個官方 repository，agent 只能選種類與數字版本
+        - `env-components` volume 只有 env-store 能寫，agent 以唯讀掛載，建立容器後驗證
+        - env-store 沒有網路與 capability、rootfs 唯讀，只有這一個掛載；以容器內的 root 執行，使檔案的擁有者不是 agent
+        - 官方 image 的程式只在 agent 容器內執行；唯一例外是 Rust 補裝元件，在沒有掛載的非 root 容器
+        - 取出時移除 setuid、setgid 與其他人的寫入權限
+        - 官方 image 只加入已知名稱的指令，uran 自己的指令在 PATH 最前面，hook 以絕對路徑執行
+        - 建立未滿 3 天的 image 預設拒絕
 - **workspace**
     - 內側：agent 的寫入
     - 外側：主機上的工具
@@ -226,6 +236,11 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **移除網域不切斷既有連線**：egress 以重新載入套用白名單，移除前已建立的 CONNECT tunnel 到關閉前仍可使用
     - `host:port` 與 SSH 金鑰例外：移除、暫停時重建 egress，立即切斷
     - 新的連線立即依新白名單判斷；要立刻切斷時 `uran stop` 後 `uran start`
+- **官方 image 被入侵時，元件會在 agent 容器內執行惡意程式**：能做的事與 agent 相同，拿得到 agent 看得到的憑證
+    - Docker Hub 的官方 image 沒有可驗證的簽章；uran 只固定第一次取得的 digest，並等 3 天
+    - Rust 補裝元件由 rustup 驗證 SHA-256，信任 `static.rust-lang.org`
+    - 不同 Environment 的元件在同一個 volume，agent 讀得到其他 Environment 裝了哪些版本
+- **開放 crates.io 時不經 Portia**：沒有套件名稱白名單，`build.rs` 會在 agent 容器內執行；`static.crates.io` 也可用來帶出少量資料 (請求的路徑)
 - **Homebrew 安裝只比對 SHA-256**：`Formula/uran.rb` 由 release workflow commit 到 `master`，能寫入 `master` 的人就能換掉 brew 安裝的 binary
     - 要確認 provenance 時，對 Release 的 tarball 執行 `gh attestation verify`，見 [installation.md](installation.md#手動下載)
 - **Claude 認證、GitHub token 對 agent 可見**：可撤銷重發
@@ -506,7 +521,15 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 處理過不受信任任務的對話不能設定排程與喚醒；一般對話讀到的惡意內容 (例如 repo 內的文字) 仍可能誘使 Agent 設定
     - Agent 建立的定期排程預設要你啟用；`permissions.schedule` 改為 `notify`、`silent` 後立即生效。間隔、數量、給誰 (只能自己) 與喚醒次數有上限
     - 同上，同一個容器內的程序可冒用進行中的對話回合呼叫 `schedule`
+    - **[盯 MR](web/schedules.md#盯-mr) 讓別人的動作開始回合**：能在範圍內的 MR 指派審查、push 或留言的人，都能喚醒這段對話，耗用配額到每日上限 (`web.watch_wakes_per_day`)
+        - 喚醒的內容只有 MR 編號、種類、數量與 commit，沒有標題與留言；但 Agent 接著會去讀 MR，內容可能帶有 prompt injection
+        - 主對話不因此標為不受信任，與你要它讀 MR 時相同；審查交給 Thread 可減少影響
     - 你不在時照樣耗用配額；沒有人回答的權限詢問 10 分鐘後拒絕
+- **待確認由 Agent 自己判斷**：[待確認](web/confirmations.md)不擋任何事，Agent 可能把該先問你、改不回來的事記成待確認
+    - 「同意」不是核准：core 的核准與權限判斷不讀這份清單
+    - 文字由 Agent 寫，以純文字顯示、遮蔽已登記的秘密；內容可能與實際做的不同，push 與 MR 仍以 diff 為準
+    - 「改成…」開的回合用 Agent 的 Tool 權限，與你送出下一句相同；不受信任的只送回原對話，不能帶進新對話
+    - 同上，同一個容器內的程序可冒用進行中的對話回合呼叫 `confirm_later`
 - **大 MR 是成本關卡**：GitLab 尚未計算檔案數時不算大
     - 核准後交付的是當下的 HEAD
     - 進行中的任務收到新的觸發直接併入，不重新確認

@@ -17,7 +17,7 @@ uran 只有一個 binary。compose、預設設定與各容器的原始碼都內�
 
 | 網站 | 用途 |
 |---|---|
-| `docker.io` | base image |
+| `docker.io` | base image；選了[環境元件](architecture.md#環境元件)時另有 Node.js、Python、Rust 的官方 image |
 | crates.io | 編譯衛星的 Rust 相依 |
 | Alpine、Ubuntu 套件庫 | 系統套件 |
 | `registry.npmjs.org` | Claude Code、Playwright、程式分析工具；啟用 WebUI 時另有前端的建置工具 |
@@ -136,6 +136,7 @@ rm ~/.local/bin/uran                        # Homebrew 安裝的執行 brew unin
 | 設定、秘密、Task List、主機稽核 | `~/.uran` | `rm -rf ~/.uran` |
 | agent 的工作區 | `~/uran-workspace` | 先確認沒有要留的 repo |
 | 稽核紀錄、db 的資料 | volume `uran_audit-egress`、`uran_audit-claude`、`uran_portia-audit`、`uran_db-data` | `podman volume rm …` |
+| 環境元件 | volume `uran_env-components` | 同上；之後以 `uran env components <名稱> update --yes` 重新安裝 |
 | uran 建置的 image | 標籤 `io.uran.image=uran` | `podman image prune -a --filter label=io.uran.image=uran` |
 | base image | `docker.io` 下載的 image | `podman image rm …` |
 
