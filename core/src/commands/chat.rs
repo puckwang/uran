@@ -344,7 +344,7 @@ pub fn new_uuid() -> Result<String> {
 
 /// 事件檔到達上限時停止回合的原因 (之後的輸出不記錄；回合結束的事件仍寫入)
 pub const FULL_REASON: &str =
-    "the chat reached its 16 MiB limit, so the rest of the output is not recorded; the turn was stopped";
+    "the chat reached its 64 MiB limit, so the rest of the output is not recorded; the turn was stopped";
 
 /// 附加事件 (序號、時間、回合由這裡填)。對話的事件檔超過上限時只留 `turn_end`
 pub fn push(home: &Home, chat: &str, turn: i64, events: Vec<ChatEvent>) -> Result<()> {
@@ -2238,6 +2238,43 @@ exit 1"#,
         let end = evs.last().unwrap();
         assert_eq!((end.text.as_deref(), end.error), (Some(FULL_REASON), true));
         assert_eq!(take_outcome(&c.id, 1).unwrap().error.as_deref(), Some(FULL_REASON));
+    }
+
+    /// 在舊的上限 (16 MiB) 被停止、標為 failed 的對話與 Thread：調高後直接送下一句
+    #[test]
+    fn chats_stopped_at_the_old_limit_continue() {
+        const OLD_LIMIT: u64 = 16 * 1024 * 1024;
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake(OK);
+        let s = Store::open(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        let id = new_uuid().unwrap();
+        let thread = s.thread_create(&id, "main", "default", &main.id, "t", 0).unwrap();
+        for c in [main, thread] {
+            // 上一個版本留下的樣子：事件檔剛好超過上限，最後一筆是停止的原因
+            let path = chats::event_path(&f.ctx.home, &c.id).unwrap();
+            let mut old: Vec<ChatEvent> = (0..260)
+                .map(|_| chats::event("text", Some("x".repeat(chats::MAX_FIELD))))
+                .collect();
+            old.push(turn_end(
+                "the chat reached its 16 MiB limit, so the rest of the output is not recorded; the turn was stopped",
+                true,
+            ));
+            push(&f.ctx.home, &c.id, 0, old).unwrap();
+            s.chat_transition(&c.id, Transition::StartTurn).unwrap();
+            s.chat_transition(&c.id, Transition::TurnFailed).unwrap();
+            let c = s.chat(&c.id).unwrap().unwrap();
+            assert!(c.state == State::Failed && c.bytes as u64 >= OLD_LIMIT);
+            super::super::services::TEST_READY.set(true);
+            assert_eq!(super::super::web_chats::prepare_send(&f.ctx, &f.cfg, &s, &c), Ok(false));
+            super::super::services::TEST_READY.set(false);
+            turn(&f, &c, "go on").unwrap();
+            let done = settle(&f, &c.id);
+            assert_eq!(done.state, State::Idle);
+            let path_events = chats::read_after(&path, 261, 10).unwrap().0;
+            assert_eq!(kinds(&path_events), ["user", "text", "turn_end"]);
+            assert!(!path_events[2].error);
+        }
     }
 
     /// tasks.db 還原成舊的備份 (事件檔的序號比較新)：接在檔案的最後一個序號之後，已讀到最後的人看得到新的事件

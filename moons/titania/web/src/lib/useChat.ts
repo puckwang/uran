@@ -7,12 +7,12 @@ import { clearImages } from "./chatImages";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { ChatEvent, ChatEventsPage, ChatView } from "../api/types";
-import { ChatCache, lastSeq, mergeEvents, streamBase } from "./chat";
+import { CACHED_CHARS, CACHED_CHATS, CACHED_EVENTS, ChatCache, lastSeq, mergeEvents, streamBase, textLength } from "./chat";
 import { query } from "./format";
 import { subscribe } from "./stream";
 
-/** 一次開啟最多接著讀幾頁 (200 筆 × 100 = 20000 筆；對話上限 16 MiB，超過時下一次推送再讀) */
-const MAX_PAGES = 100;
+/** 一次開啟最多接著讀幾頁 (200 筆 × 400 = 80000 筆；對話上限 64 MiB，超過時下一次推送再讀) */
+const MAX_PAGES = 400;
 
 export interface ChatEvents {
   chat: ChatView | null;
@@ -25,7 +25,7 @@ export interface ChatEvents {
 }
 
 /** 最近開過的對話 (登出時清除：clearChatCache) */
-const cache = new ChatCache<ChatView, ChatEvent>();
+const cache = new ChatCache<ChatView, ChatEvent>(CACHED_CHATS, CACHED_EVENTS, (events) => textLength(events) <= CACHED_CHARS);
 
 /** 登出、session 失效時清除記憶體裡的對話 (草稿另見 chatDrafts) */
 export function clearChatCache(): void {

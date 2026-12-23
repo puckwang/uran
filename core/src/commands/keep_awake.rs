@@ -259,10 +259,10 @@ mod tests {
         assert!(!crate::lock::alive(first), "caffeinate was stopped");
         // 關閉設定時立即放開
         let second = held(&mut h, t);
-        // 等假程式寫完參數再放開
+        // 等假程式寫完參數再放開 (macOS 第一次執行新的腳本可能較慢)
         let want = format!("-i -w {}\n", std::process::id());
         let args = || std::fs::read_to_string(tmp.path().join("args")).unwrap_or_default();
-        for _ in 0..500 {
+        for _ in 0..3000 {
             if args().ends_with(&want) {
                 break;
             }

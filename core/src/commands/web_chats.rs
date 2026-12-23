@@ -742,7 +742,7 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
 }
 
 /// 送出下一句之前的檢查 (大小、Environment、Agent)；回傳接續的回合是否不受信任
-fn prepare_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat) -> Result<bool, String> {
+pub(super) fn prepare_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat) -> Result<bool, String> {
     if c.bytes.max(0) as u64 >= store_chats::MAX_CHAT_BYTES {
         return Err("this chat has reached its size limit; start a new chat".into());
     }
