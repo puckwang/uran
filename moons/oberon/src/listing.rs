@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::clean;
 use crate::config::{Init, valid_username};
-use crate::gitlab::{GitLab, Project, encode};
+use crate::gitlab::{GitLab, Kind, Project, encode};
 
 /// 每頁筆數與頁數上限
 pub const PAGE_SIZE: u32 = 50;
@@ -22,6 +22,9 @@ pub struct ListArgs {
     /// 數字 id 或 `group/project` (`list_projects` 不用)
     #[serde(default)]
     pub project: Option<String>,
+    /// 群組路徑 (含子群組)：只限 `list_mrs`，不可與 `project` 同時使用
+    #[serde(default)]
+    pub group: Option<String>,
     #[serde(default)]
     pub page: Option<u32>,
     #[serde(default)]
@@ -139,12 +142,22 @@ fn ref_ok(s: &str) -> bool {
 
 /// 參數檢查並組成 query (不含 `per_page`、`page`)。每個值都以 [`encode`] 編碼
 pub fn query(kind: List, a: &ListArgs) -> Result<String, String> {
-    if (kind == List::Projects) == a.project.is_some() {
-        return Err(if kind == List::Projects {
-            "list_projects takes no project".into()
-        } else {
-            "give a project (numeric id or group/project)".into()
-        });
+    if a.group.is_some() && kind != List::Mrs {
+        return Err("group is only for merge requests".into());
+    }
+    match kind {
+        List::Projects if a.project.is_some() => return Err("list_projects takes no project".into()),
+        List::Mrs if a.project.is_some() && a.group.is_some() => return Err("give project or group, not both".into()),
+        List::Mrs if a.project.is_none() => {
+            if a.group.is_none() && a.reviewer.is_none() && a.author.is_none() {
+                return Err("give at least one of project, group, reviewer, author".into());
+            }
+            // 沒有專案時以建立時間排序：翻頁途中 MR 有更新也不會換頁 (updated_at 會)
+            return Ok(filters(kind, a)?.replacen("order_by=updated_at", "order_by=created_at&sort=desc", 1));
+        }
+        List::Projects | List::Mrs => {}
+        _ if a.project.is_none() => return Err("give a project (numeric id or group/project)".into()),
+        _ => {}
     }
     filters(kind, a)
 }
@@ -363,11 +376,80 @@ fn path(kind: List, project: Option<&Project>, cfg: &Init) -> String {
     }
 }
 
+/// 跨專案的一筆 MR：同 [`item`]，另有專案與 HEAD。範圍外、被排除或讀不到專案的為 `None`
+fn cross_mr(v: &Value, cfg: &Init) -> Option<Value> {
+    let id = v.get("project_id").and_then(Value::as_u64).filter(|i| *i > 0)?;
+    let path = crate::web::ref_path(v)?;
+    if !cfg.scope.contains(id, &path) {
+        return None;
+    }
+    let mut out = item(List::Mrs, v, cfg)?;
+    out["project_id"] = json!(id);
+    out["path"] = json!(path);
+    out["sha"] = json!(crate::web::sha(v.get("sha")));
+    Some(out)
+}
+
+/// 群組的 API 路徑：排除的、與範圍沒有交集的群組不查詢，否則能以名稱試出範圍外的群組與它的 MR 筆數
+async fn group_path(gl: &GitLab, cfg: &Init, group: &str) -> Result<String, String> {
+    // 純數字會被 GitLab 當成群組 id，不是路徑
+    if !crate::config::valid_path(group, 1) || group.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("group must be a group path, not an id".into());
+    }
+    if cfg.scope.excluded_group(group) {
+        return Err(format!("group {group} is excluded (gitlab.exclude)"));
+    }
+    if !cfg.scope.overlaps_group(group) && !has_project_by_id(gl, cfg, group).await {
+        return Err(format!("group {group} is not in the gitlab scope"));
+    }
+    Ok(format!("/groups/{}/merge_requests?", encode(group)))
+}
+
+/// 以 id 設定的專案有沒有在群組 `group` 底下 (查到一個就停；讀不到的專案略過)
+async fn has_project_by_id(gl: &GitLab, cfg: &Init, group: &str) -> bool {
+    for id in &cfg.scope.project_ids {
+        if let Ok(p) = gl.project(*id).await
+            && p.id == *id
+            && cfg.scope.contains(p.id, &p.path_with_namespace)
+            && crate::config::under(&p.path_with_namespace, group)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// 跨專案的 MR (`list_mrs` 沒有 `project`)：查群組或整個範圍，逐筆以範圍過濾。
+/// `filtered_out`：這頁被濾掉的筆數；帶 `search`、`labels` 時為 `null`，否則能試出範圍外 MR 的標題、描述與 label。
+/// `truncated`：已到頁數上限，後面可能還有
+async fn cross_mrs(gl: &GitLab, cfg: &Init, a: &ListArgs, q: &str, page: u32) -> Result<Value, String> {
+    let path = match &a.group {
+        Some(g) => group_path(gl, cfg, g).await?,
+        None => crate::web::list_path(Kind::Mr, None, cfg),
+    };
+    let raw = gl
+        .list_page(&format!("{path}{q}&per_page={PAGE_SIZE}&page={page}"))
+        .await?;
+    let full = raw.len() >= PAGE_SIZE as usize;
+    let items: Vec<Value> = raw.iter().filter_map(|v| cross_mr(v, cfg)).collect();
+    let filtered = (a.search.is_none() && a.labels.is_none()).then_some(raw.len() - items.len());
+    Ok(json!({
+        "items": items,
+        "filtered_out": filtered,
+        "page": page,
+        "next_page": (full && page < MAX_PAGE).then_some(page + 1),
+        "truncated": full && page >= MAX_PAGE,
+    }))
+}
+
 /// 一頁清單：參數檢查 → 範圍內的專案 (list_projects 以外) → GitLab → 固定欄位。
 /// `next_page`：GitLab 這頁是滿的 (可能還有下一頁) 時為下一頁的頁碼
 pub async fn run(gl: &GitLab, cfg: &Init, kind: List, a: &ListArgs) -> Result<Value, String> {
     let q = query(kind, a)?;
     let page = page(a)?;
+    if kind == List::Mrs && a.project.is_none() {
+        return cross_mrs(gl, cfg, a, &q, page).await;
+    }
     let project = match &a.project {
         Some(p) => Some(crate::checkout::resolve_project(gl, cfg, p).await?),
         None => None,
@@ -494,6 +576,87 @@ mod tests {
                 ok,
                 "{p:?}"
             );
+        }
+    }
+
+    /// 跨專案的 MR：四個條件至少一個、project 與 group 擇一、group 只限 MR；排序不受更新影響，帶 project 的不變
+    #[test]
+    fn cross_project_mrs_need_a_condition() {
+        for ok in [
+            json!({"reviewer": "bob"}),
+            json!({"author": "bob", "state": "merged"}),
+            json!({"group": "team"}),
+            json!({"group": "team/sub", "reviewer": "bob", "search": "x", "labels": ["bug"]}),
+        ] {
+            let q = query(List::Mrs, &args(ok.clone())).unwrap();
+            assert!(q.starts_with("order_by=created_at&sort=desc&"), "{ok}: {q}");
+        }
+        assert_eq!(
+            query(List::Mrs, &args(json!({"project": "g/p", "reviewer": "bob"}))).unwrap(),
+            "order_by=updated_at&state=opened&reviewer_username=bob"
+        );
+        for (kind, bad, why) in [
+            (List::Mrs, json!({}), "at least one of project, group, reviewer, author"),
+            (
+                List::Mrs,
+                json!({"state": "opened", "search": "x", "labels": ["a"]}),
+                "at least one of",
+            ),
+            (List::Mrs, json!({"project": "g/p", "group": "g"}), "not both"),
+            (List::Mrs, json!({"reviewer": "bob&scope=all"}), "username"),
+            (List::Mrs, json!({"reviewer": ""}), "username"),
+            (List::Projects, json!({"group": "g"}), "only for merge requests"),
+            (
+                List::Issues,
+                json!({"group": "g", "author": "bob"}),
+                "only for merge requests",
+            ),
+            (List::Issues, json!({"author": "bob"}), "give a project"),
+            (
+                List::Pipelines,
+                json!({"project": "g/p", "group": "g"}),
+                "only for merge requests",
+            ),
+        ] {
+            let e = query(kind, &args(bad.clone())).unwrap_err();
+            assert!(e.contains(why), "{kind:?} {bad}: {e}");
+        }
+    }
+
+    /// 群組：路徑穿越、編碼、id 拒絕；排除的群組 (不分大小寫、含子群組) 與範圍外的群組不查詢
+    #[tokio::test]
+    async fn groups_outside_the_scope_are_not_queried() {
+        let gl = GitLab::new("https://gitlab.example.com", "t").unwrap();
+        let mut c = cfg();
+        c.scope.project_ids.clear();
+        c.scope.project_paths = vec!["solo/app".into()];
+        c.scope.groups = vec!["team".into(), "big/part".into()];
+        c.scope.exclude_groups = vec!["team/private".into()];
+        for (g, want) in [
+            ("team", "/groups/team/merge_requests?"),
+            ("Team/Sub", "/groups/Team%2FSub/merge_requests?"),
+            ("big", "/groups/big/merge_requests?"),
+            ("solo", "/groups/solo/merge_requests?"),
+        ] {
+            assert_eq!(group_path(&gl, &c, g).await.unwrap(), want);
+        }
+        for (g, why) in [
+            ("team/private", "is excluded"),
+            ("TEAM/Private/deep", "is excluded"),
+            ("teamx", "not in the gitlab scope"),
+            ("tea", "not in the gitlab scope"),
+            ("solo/app", "not in the gitlab scope"),
+            ("other", "not in the gitlab scope"),
+            ("12", "not an id"),
+            ("", "group path"),
+            ("team/../other", "group path"),
+            ("team%2Fprivate", "group path"),
+            ("team/", "group path"),
+            ("team?scope=all", "group path"),
+            ("team#", "group path"),
+        ] {
+            let e = group_path(&gl, &c, g).await.unwrap_err();
+            assert!(e.contains(why), "{g}: {e}");
         }
     }
 

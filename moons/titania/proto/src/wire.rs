@@ -513,6 +513,8 @@ pub enum Op {
     UpstreamsRemove(crate::registry::UpstreamRemove),
     UpstreamsOrder(crate::registry::UpstreamOrder),
     UpstreamsRedirect(crate::registry::UpstreamRedirect),
+    PermissionsList(Empty),
+    PermissionsSet(crate::permissions::PermissionsSet),
     /// 刪除 Agent 登記的 repo (不刪檔案)
     ReposRemove(crate::agents::RepoRemove),
     /// 刪除沒有 repo 使用的 mirror
@@ -646,6 +648,8 @@ impl Op {
             Op::UpstreamsRemove(_) => "upstreams.remove",
             Op::UpstreamsOrder(_) => "upstreams.order",
             Op::UpstreamsRedirect(_) => "upstreams.redirect",
+            Op::PermissionsList(_) => "permissions.list",
+            Op::PermissionsSet(_) => "permissions.set",
             Op::ReposRemove(_) => "repos.remove",
             Op::MirrorsDelete(_) => "mirrors.delete",
             Op::MigrationsList(_) => "migrations.list",
@@ -724,6 +728,7 @@ impl Op {
                 | Op::UpstreamsRemove(_)
                 | Op::UpstreamsOrder(_)
                 | Op::UpstreamsRedirect(_)
+                | Op::PermissionsSet(_)
                 | Op::ReposRemove(_)
                 | Op::MirrorsDelete(_)
                 | Op::MigrationsApply(_)
@@ -795,6 +800,7 @@ impl Op {
             | Op::SessionLogin(a)
             | Op::QuotaGet(a)
             | Op::UpstreamsList(a)
+            | Op::PermissionsList(a)
             | Op::SchedulesList(a)
             | Op::MigrationsList(a) => serde_json::to_value(a),
             Op::DashboardGet(a) => serde_json::to_value(a),
@@ -870,6 +876,7 @@ impl Op {
             Op::UpstreamsRemove(a) => serde_json::to_value(a),
             Op::UpstreamsOrder(a) => serde_json::to_value(a),
             Op::UpstreamsRedirect(a) => serde_json::to_value(a),
+            Op::PermissionsSet(a) => serde_json::to_value(a),
             Op::ReposRemove(a) => serde_json::to_value(a),
             Op::MirrorsDelete(a) => serde_json::to_value(a),
             Op::MigrationsApply(a) => serde_json::to_value(a),
@@ -1055,6 +1062,8 @@ impl Request {
             "upstreams.remove" => Op::UpstreamsRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.order" => Op::UpstreamsOrder(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.redirect" => Op::UpstreamsRedirect(args(raw.args).map_err(|e| (Some(id), e))?),
+            "permissions.list" => Op::PermissionsList(args(raw.args).map_err(|e| (Some(id), e))?),
+            "permissions.set" => Op::PermissionsSet(args(raw.args).map_err(|e| (Some(id), e))?),
             "repos.remove" => Op::ReposRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "mirrors.delete" => Op::MirrorsDelete(args(raw.args).map_err(|e| (Some(id), e))?),
             "migrations.list" => Op::MigrationsList(args(raw.args).map_err(|e| (Some(id), e))?),

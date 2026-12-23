@@ -949,6 +949,12 @@ pub fn turn_session(chat: &str) -> Option<String> {
         .map(|l| l.session.clone())
 }
 
+/// 這個 daemon 有回合進行中 (對話、Thread 或任務；程序還在，或正在啟動)
+pub fn any_running() -> bool {
+    let rt = rt();
+    !rt.starting.is_empty() || !rt.live.is_empty()
+}
+
 /// 回合進行中 (程序還在，或正在啟動)
 pub fn running(chat: &str) -> bool {
     let rt = rt();
@@ -2967,6 +2973,7 @@ exit 1"#,
         assert!(ask("main", &session, Some("10.231.0.99")).is_err());
         assert!(ask("main", &session, None).is_err());
         let rid = ask("main", &session, Some(&ip)).unwrap();
+        assert!(any_running(), "a turn that waits for an answer is still running");
         // 一次一個
         assert!(ask("main", &session, Some(&ip)).is_err());
         let s = Store::open(&f.ctx.home).unwrap();

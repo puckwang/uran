@@ -30,6 +30,7 @@ import { useSecret, useUnsavedDraft, useVolatile } from "../lib/unsaved";
 import { useAction, useApi } from "../lib/useApi";
 import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
 import { QueueAgents, WorkModes } from "./WorkModes";
+import { PermissionRules } from "./SettingsPermissions";
 import { Registries } from "./SettingsUpkeep";
 import { useSelection } from "../lib/useSelection";
 import { useSort } from "../lib/sort";
@@ -44,6 +45,7 @@ const SECTIONS: { id: SettingsSection; label: string; sub?: boolean }[] = [
   { id: "gitlab-mr", label: "MR、Issue", sub: true },
   { id: "gitlab-push", label: "Push 與留言", sub: true },
   { id: "permissions", label: "權限" },
+  { id: "rules", label: "內建規則", sub: true },
   { id: "db", label: "資料庫" },
   { id: "webui", label: "WebUI" },
   { id: "network", label: "網路白名單" },
@@ -1458,6 +1460,7 @@ export function Settings({ section }: { section: SettingsSection }) {
         <h2 className="sr-only">{label}</h2>
         {isForm(section) && <ConfigForm key={section} section={section} head={section === "queue" ? <QueueAgents /> : undefined} />}
         {section === "modes" && <WorkModes />}
+        {section === "rules" && <PermissionRules />}
         {section === "network" && <Network />}
         {section === "packages" && <Packages />}
         {section === "secrets" && <Secrets />}

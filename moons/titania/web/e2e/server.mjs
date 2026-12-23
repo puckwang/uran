@@ -126,6 +126,7 @@ const CONFIG_DEFAULTS = {
   "agent.telemetry": false,
   "agent.lsp": [],
   "agent.git_discard": "ask",
+  "agent.prevent_sleep": true,
   "gitlab.enabled": true,
   "gitlab.url": "https://gitlab.example.com",
   "gitlab.trigger_users": ["alice", "bob"],
@@ -176,6 +177,7 @@ const CONFIG_DEFAULTS = {
   "gitlab.comment_any": "ask",
   "gitlab.force_push": "ask",
   "gitlab.force_push_branches": [],
+  "gitlab.push_secrets": "ask",
   "gitlab.push_ci_merge_base": [],
   "gitlab.push_merge_own_only": [],
   "gitlab.repo_claude.keep": ["claude_md", "claude_rules"],
@@ -215,6 +217,26 @@ const initialDrafts = () => [
 ];
 
 /** 私有 registry 的初始值 */
+/** 內建規則的樣本 (分類與預設同 core 的 permits.rs) */
+function initialPermissions() {
+  const row = (name, kind, mode, def = mode) => ({ name, kind, mode, default: def });
+  return [
+    ...["package", "forward", "transfer", "schedule"].map((n) => row(n, "action", "ask")),
+    row("Read(~/.netrc)", "high", "deny"),
+    row("Bash(git config *)", "high", "deny"),
+    row("Bash(git remote *)", "high", "deny"),
+    ...["-d", "--data*", "-F", "--form*", "-T", "--upload-file*"].map((o) => row(`Bash(curl*${o} *)`, "upload", "notify")),
+    row("Bash(npx --registry*)", "source", "ask"),
+    row("Bash(sh)", "shell", "ask"),
+    row("Bash(python3 -)", "stdin", "deny", "notify"),
+    row("Bash(alias *=*)", "redefine", "notify"),
+    row("Edit(//workspace/**/CLAUDE.md)", "claude_files", "ask"),
+    row("Bash(uran-bg start*)", "background", "notify"),
+    row("Bash(/usr/*)", "path", "silent"),
+    row("Bash(claude mcp *)", "other", "ask"),
+  ];
+}
+
 function initialUpstreams() {
   const up = (ecosystem, name, url, extra = {}) => ({ ecosystem, name, url, auth: "none", secret: null, credential_set: false, ca: false, allow_http: false, public_redirect: "deny", default: false, ...extra });
   return {
@@ -298,6 +320,7 @@ const state = {
   ],
   /** 私有 registry (UpstreamView 不含 position)：npm 有一個私有，nuget 為預設 */
   upstreams: initialUpstreams(),
+  permissions: initialPermissions(),
   /** 新增 registry 收到的 body (不含憑證的值，只記有沒有) 與移除 repo 收到的 body */
   upkeep: { added: [], removedRepos: [], applied: [] },
   repos: initialRepos(),
@@ -1941,6 +1964,16 @@ async function handleApi(req, res, url) {
     else if (b.action === "resume") Object.assign(s, { state: "active", next_ms: Date.now() + 3_600_000, note: null });
     return send(res, 200, {});
   }
+  if (path === "/api/settings/permissions" && method === "GET") return send(res, 200, state.permissions);
+  if (path === "/api/settings/permissions" && method === "POST") {
+    const b = await readBody(req);
+    const list = (b.names ?? []).map((n) => state.permissions.find((p) => p.name === n));
+    const modes = ["deny", "ask", "notify", "silent"];
+    if (Object.keys(b).sort().join() !== "mode,names" || list.length === 0 || list.includes(undefined) || (b.mode !== null && !modes.includes(b.mode))) return send(res, 400, { error: "invalid value", field: "names" });
+    if (b.mode === "deny" && list.some((p) => p.kind === "action")) return send(res, 409, { error: "permissions.package must be ask, notify or silent" });
+    for (const p of list) p.mode = b.mode ?? p.default;
+    return send(res, 200, {});
+  }
   if (path === "/api/settings/upstreams" && method === "GET")
     return send(res, 200, ["npm", "nuget"].flatMap((eco) => state.upstreams[eco].map((u, i) => ({ ...u, position: i + 1 }))));
   if (path.startsWith("/api/settings/upstreams") && method === "POST") {
@@ -2154,6 +2187,7 @@ const server = createServer(async (req, res) => {
       state.startNeeded = false;
       state.terms = { live: false, missing: [] };
       state.upstreams = initialUpstreams();
+      state.permissions = initialPermissions();
       state.repos = initialRepos();
       state.migration = null;
       state.upkeep = { added: [], removedRepos: [], applied: [] };
@@ -2209,6 +2243,14 @@ const server = createServer(async (req, res) => {
       state.chats = seedCoordinator();
       // 可延長的權限詢問 (編輯 CLAUDE.md、.claude/)
       if (url.searchParams.get("grantable")) for (const c of state.chats) if (c.view.permit) c.view.permit.grantable = "Edit(//workspace/**/CLAUDE.md)";
+      // ?mention=1：你與 Agent 的文字提到 Thread (標題、id)，以及不該換的
+      if (url.searchParams.get("mention") === "1") {
+        const c = state.chats[0];
+        const add = (e) => c.events.push({ seq: c.events.length + 1, ts_ms: c.view.updated_ms, turn: 5, ...e });
+        add({ kind: "user", text: "修登入 30 分鐘就逾時 現在到哪了？" });
+        add({ kind: "text", text: "進度如下：\n\n- **在報表頁加上匯出 CSV**：等你允許跑測試\n- 修登入 30 分鐘就逾時：重試中，登入流程其他部分不受影響\n- `00000000-0000-4000-8000-000000000004`：待審查，審的是 [MR !42](https://gitlab.example.com/team/web/-/merge_requests/42)\n\n指令：`uran chat 00000000-0000-4000-8000-000000000004`" });
+        add({ kind: "turn_end", text: "ok", duration_ms: 1000 });
+      }
       return send(res, 200, { main: state.chats[0].view.id });
     }
     // 測試用：收到的私有 registry 新增、repo 刪除、遷移套用
