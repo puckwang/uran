@@ -1,10 +1,11 @@
 //! WebUI 的設定維護：私有套件 registry (`upstreams.*`)、repo 登記的刪除 (`repos.remove`)、
-//! 設定遷移 (`migrations.*`)。規則與 CLI 的 `uran package upstream`、`uran repo remove`、
+//! 設定遷移 (`migrations.*`)、權限規則 (`permissions.*`)。規則與 CLI 的 `uran package upstream`、`uran repo remove`、
 //! `uran config migrate` 相同 (`docs/web/README.md`)。
 
-use serde_json::json;
+use serde_json::{Value, json};
 use uran_web_proto::Username;
 use uran_web_proto::agents::{MirrorDelete, RepoRemove};
+use uran_web_proto::permissions::{PermissionMode, PermissionView, PermissionsSet};
 use uran_web_proto::registry::{
     PublicRedirect as WebRedirect, UpstreamAdd, UpstreamAuth, UpstreamEcosystem, UpstreamOrder, UpstreamRedirect,
     UpstreamRemove, UpstreamView,
@@ -17,6 +18,7 @@ use super::web::{
 use super::{Context, policy};
 use crate::cli::{Ecosystem, Service};
 use crate::config::Config;
+use crate::permits::Mode;
 use crate::registry::{self, Auth, PublicRedirect, Upstream};
 use crate::secrets;
 use crate::tasks::Store;
@@ -265,6 +267,63 @@ pub(super) fn upstreams_redirect(ctx: &Context, actor: &Username, a: &UpstreamRe
             Ok(())
         },
     )
+}
+
+/// `permissions.list`：同 `uran permission list`
+pub(super) fn permissions_list(ctx: &Context) -> OpResult {
+    let list = crate::permits::all(&load_cfg(ctx)?).map_err(internal)?;
+    let out: Vec<PermissionView> = list
+        .into_iter()
+        .map(|(name, kind, mode, default)| PermissionView {
+            name,
+            kind: kind.into(),
+            mode: web_mode(mode),
+            default: web_mode(default),
+        })
+        .collect();
+    to_value(out)
+}
+
+fn web_mode(m: Mode) -> PermissionMode {
+    match m {
+        Mode::Deny => PermissionMode::Deny,
+        Mode::Ask => PermissionMode::Ask,
+        Mode::Notify => PermissionMode::Notify,
+        Mode::Silent => PermissionMode::Silent,
+    }
+}
+
+/// `permissions.set`：同 `uran permission set|unset`，整批一起存。放寬記在稽核 (core 自己算，網頁先確認)。
+/// 動作立即生效；規則寫進 managed-settings，agent 容器重建後生效
+pub(super) fn permissions_set(ctx: &Context, actor: &Username, a: &PermissionsSet) -> OpResult {
+    use crate::permits;
+    let (_g, _lock, cfg) = write_lock(ctx)?;
+    let names: Vec<&str> = a.names.iter().map(|n| n.as_str()).collect();
+    let mode = a.mode.and_then(|m| Mode::parse(m.as_str()));
+    let new = permits::set_modes(&cfg, &names, mode).map_err(err)?;
+    if new == cfg {
+        return Ok(json!({}));
+    }
+    let changes: Vec<Value> = permits::all(&cfg)
+        .map_err(internal)?
+        .into_iter()
+        .zip(permits::all(&new).map_err(internal)?)
+        .filter(|((.., old, _), (.., now, _))| old != now)
+        .map(|((name, _, old, _), (.., now, _))| {
+            json!({"key": name, "old": old.as_str(), "new": now.as_str(), "loosening": now > old})
+        })
+        .collect();
+    let loosening = permits::loosened(&cfg, &new);
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": "permissions", "op": "set", "changes": changes, "loosening": loosening}),
+    )?;
+    new.save(&ctx.home).map_err(internal)?;
+    crate::assets::write_build_dir(&ctx.home.build_dir(), &new, super::learn::portia_until(&ctx.home))
+        .map_err(internal)?;
+    Ok(json!({}))
 }
 
 /// `repos.remove`：只刪登記，不碰 workspace 的檔案 (同 `uran repo remove`)。路徑以位元組完全相等比對登記的路徑
@@ -671,6 +730,74 @@ mod tests {
             a["credential"] = json!(c);
         }
         a
+    }
+
+    /// 權限規則：清單含每條規則與動作；整批改、恢復預設、放寬記在稽核並寫進 managed-settings；
+    /// 不認得的名稱 (含 force push 的規則、變形)、動作設成 deny 時整批不改
+    #[test]
+    fn permissions_are_set_one_by_one_or_together() {
+        let (_t, c) = ctx();
+        let list = |c: &Context| {
+            call(c, "permissions.list", json!({}))["result"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        let mode = |c: &Context, name: &str| {
+            let r = list(c).into_iter().find(|r| r["name"] == name).unwrap();
+            (
+                r["mode"].as_str().unwrap().to_string(),
+                r["default"].as_str().unwrap().to_string(),
+            )
+        };
+        let all = list(&c);
+        assert_eq!(all.len(), 4 + crate::permits::embedded_rules().unwrap().len());
+        assert!(all.len() <= uran_web_proto::permissions::MAX_PERMISSIONS);
+        assert_eq!(all.iter().filter(|r| r["kind"] == "action").count(), 4);
+        assert_eq!(mode(&c, "Bash(sh)"), ("ask".into(), "ask".into()));
+        let set = |names: Value, mode: Value| call(&c, "permissions.set", json!({"names": names, "mode": mode}));
+        // 整批不改
+        for (names, mode) in [
+            (
+                json!(["Bash(git config *)", "Bash(git push *--force*)"]),
+                json!("silent"),
+            ),
+            (json!(["Bash(git config *)", "bash(sh)"]), json!("silent")),
+            (json!(["Bash(git config *)", "Bash(*)"]), json!("silent")),
+            (json!(["Bash(git config *)", "package"]), json!("deny")),
+        ] {
+            err(&set(names, mode));
+        }
+        assert!(Config::load(&c.home).unwrap().permissions.rules.is_empty());
+        assert!(!audits(&c).contains("permissions"));
+        // 放寬
+        let r = set(json!(["Bash(git config *)", "package"]), json!("notify"));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(mode(&c, "Bash(git config *)"), ("notify".into(), "deny".into()));
+        assert_eq!(mode(&c, "package"), ("notify".into(), "ask".into()));
+        let last = audits(&c).lines().last().unwrap().to_string();
+        assert!(
+            last.contains(r#""loosening":true"#) && last.contains("Bash(git config *)"),
+            "{last}"
+        );
+        let managed = || std::fs::read_to_string(c.home.build_dir().join(crate::assets::MANAGED_SETTINGS)).unwrap();
+        assert!(!managed().contains("Bash(git config *)"));
+        // 沒有改變：不寫稽核；恢復預設是收緊，設定檔不留下預設值
+        let n = audits(&c).lines().count();
+        set(json!(["package"]), json!("notify"));
+        assert_eq!(audits(&c).lines().count(), n);
+        // 選了與預設相同的模式：存下來，之後預設變寬時不跟著變
+        set(json!(["Bash(git config *)"]), json!("deny"));
+        assert_eq!(
+            Config::load(&c.home).unwrap().permissions.rules["Bash(git config *)"],
+            "deny"
+        );
+        let r = set(json!(["Bash(git config *)", "package"]), json!(null));
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(audits(&c).lines().last().unwrap().contains(r#""loosening":false"#));
+        let cfg = Config::load(&c.home).unwrap();
+        assert!(cfg.permissions.rules.is_empty() && cfg.permissions.actions.is_empty());
+        assert!(managed().contains("Bash(git config *)"));
     }
 
     #[test]

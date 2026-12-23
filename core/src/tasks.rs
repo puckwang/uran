@@ -255,9 +255,10 @@ pub struct Notice {
 
 /// 要管理者注意、列入待處理 (鈴鐺) 的通知：push 的秘密與 key 形狀、批次分派暫停與放棄、
 /// 排程等你啟用與被暫停、開始不了的喚醒
-pub const ALERT_NOTICES: [&str; 7] = [
+pub const ALERT_NOTICES: [&str; 8] = [
     "secret",
     "secret_pushed",
+    "secret_allowed",
     "key_shape",
     "dispatch",
     "dispatch_dropped",
@@ -395,6 +396,9 @@ pub struct UsageEvent {
     /// Bash 的指令或檔案路徑：只用於權限模式 notify 的通知 (不儲存)
     #[serde(default)]
     pub target: Option<String>,
+    /// `notify` 比對到的規則：core 只認內嵌的規則
+    #[serde(default)]
+    pub rule: Option<String>,
     #[serde(default)]
     pub input_tokens: u64,
     #[serde(default)]
@@ -436,17 +440,29 @@ impl UsageEvent {
             .is_none_or(|t| (1..=1024).contains(&t.len()) && !t.chars().any(char::is_control));
         let shape = match self.kind.as_str() {
             "tool" => self.tool.is_some() && self.model.is_none() && target_ok,
-            "redefine" => self.tool.is_some() && self.model.is_none() && self.target.is_some() && target_ok,
+            "redefine" | "notify" => self.tool.is_some() && self.model.is_none() && self.target.is_some() && target_ok,
             "tool_failure" => self.tool.is_some() && self.model.is_none() && self.target.is_none(),
             "turn" => self.tool.is_none() && self.skill.is_none() && self.target.is_none(),
             _ => false,
         };
+        let rule_ok = self.rule.is_some() == (self.kind == "notify")
+            && self
+                .rule
+                .as_deref()
+                .is_none_or(|r| (1..=128).contains(&r.len()) && !r.chars().any(char::is_control));
         let ttl_ok = self.cache_creation_1h_tokens <= self.cache_creation_tokens
             && self
                 .claude_session
                 .as_deref()
                 .is_none_or(crate::transcript::valid_session_id);
-        if name_ok(&self.tool) && name_ok(&self.skill) && name_ok(&self.model) && tokens_ok && ttl_ok && shape {
+        if name_ok(&self.tool)
+            && name_ok(&self.skill)
+            && name_ok(&self.model)
+            && tokens_ok
+            && ttl_ok
+            && rule_ok
+            && shape
+        {
             Ok(())
         } else {
             Err(Error::new("invalid usage event"))
@@ -1101,7 +1117,7 @@ impl Store {
     }
 
     /// 追蹤中的 bot draft note (`gitlab.mr.comment_draft`)：任務事件記下建立的 draft id ([`draft_created`])，
-    /// 之後刪除 (`draft deleted <id>`，WebUI 寫的) 或在 GitLab 上已不存在 (`draft gone <id>`，core 在 WebUI 列出時對齊) 就不再追蹤；
+    /// 之後刪除 (`draft deleted <id>`，WebUI 寫的) 或在 GitLab 上已不存在 (`draft gone <id>`，core 送出時、WebUI 列出時與 daemon 定期對齊時記錄) 就不再追蹤；
     /// 其他寫入者的同名事件不算 (不能藉事件文字隱藏 draft)。
     /// 由舊時間到新時間排列
     pub fn open_drafts(&self) -> Result<Vec<TrackedDraft>> {
@@ -2519,12 +2535,12 @@ impl Store {
         Ok(id)
     }
 
-    /// `agent` 自 `since_ms` 起某一類通知的數量
-    pub fn notices_since(&self, agent: &str, kind: &str, since_ms: i64) -> Result<i64> {
+    /// `agent` 自 `since_ms` 起某一類、以 `prefix` 開頭的通知的數量
+    pub fn notices_starting(&self, agent: &str, kind: &str, prefix: &str, since_ms: i64) -> Result<i64> {
         self.conn
             .query_row(
-                "SELECT COUNT(*) FROM notices WHERE agent = ?1 AND kind = ?2 AND created_ms > ?3",
-                params![agent, kind, since_ms],
+                "SELECT COUNT(*) FROM notices WHERE agent = ?1 AND kind = ?2 AND created_ms > ?3 AND substr(text, 1, length(?4)) = ?4",
+                params![agent, kind, since_ms, prefix],
                 |r| r.get(0),
             )
             .map_err(|e| self.db(e))

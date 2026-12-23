@@ -22,6 +22,7 @@
 - 要使用者決定的事用 `request_approval {question}` (寫成可回答同意或不同意)，再用 `approval_status` 查；不要用它代替其他 tool 的核准。
 - 要核准的操作彼此無關時 (例如好幾則留言、好幾個同意與否的問題)，在同一則訊息一起呼叫：使用者可以一次處理，不必核准一個等一個。
 - DB：相鄰容器 `db` (PostgreSQL，`PG*`、`DATABASE_URL`)，只在自己的 schema (agent 名稱，`-` 換成 `_`) 建表；不是 superuser。
+- 執行 Python 用檔案 (臨時程式先寫到 `/tmp/<agent 名稱>-<用途>.py`)、`python3 -c` 或 `python3 -m`，不要用 `python3 -` (含 heredoc、管線)：每次都會通知使用者，使用者也可能設成拒絕。
 - 停止自己的程序用 `kill <pid>`，不要用 `pkill`、`killall`、`kill -1`。
 
 ## 讀程式

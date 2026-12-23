@@ -164,10 +164,10 @@ Agent 可以在一則訊息裡呼叫好幾個 tool。Claude Code 依 tool 決定
 
 | 事件 | 顯示 |
 |---|---|
-| 你的文字 | 原文；滑過時可複製 |
+| 你的文字 | 原文；[提到的 Thread](threads.md#對話頁) 顯示為標籤；滑過時可複製 |
 | 主對話給 Thread 的一句 | 原文，標出主對話的 Agent |
 | 系統通知 (喚醒回合的 Thread 狀態) | 置中：每段 Thread 一列頭像、標題與狀態 (等你回答、請求核准、待審查、回合結束、失敗)，點了在右分割開啟；不顯示 Thread 的 id 與給 Agent 的原文 |
-| Agent 的文字 | 既有的 markdown 規則，見[資料驗證](validation.md)；另自動連結有 scheme 的 https 網址 (例如 GitLab 的 MR)；設定了 `gitlab.url` 時，完整的 GitLab 參照 `group/project!12`、`group/project#3` 連到 `gitlab.url` 之下的 MR、Issue (只在畫面上，不改原文)；只有 `!12`、`#3` 時看不出是哪個專案，不換；`@user` 不換；滑過時可複製原文 |
+| Agent 的文字 | 既有的 markdown 規則，見[資料驗證](validation.md)；另自動連結有 scheme 的 https 網址 (例如 GitLab 的 MR)；設定了 `gitlab.url` 時，完整的 GitLab 參照 `group/project!12`、`group/project#3` 連到 `gitlab.url` 之下的 MR、Issue (只在畫面上，不改原文)；只有 `!12`、`#3` 時看不出是哪個專案，不換；`@user` 不換；[提到的 Thread](threads.md#對話頁) 顯示為標籤；滑過時可複製原文 |
 | Agent 只回一個表情，或 80 字以內的單行回覆以常用的反應表情結尾 (前面空一格，例如 `已改好 👍`；清單項目與表格列除外) | 表情標在你最後一則訊息上 (像按讚)，其餘文字照常顯示 |
 | 80 字以內，去掉表情後只剩「收到」「好的」「了解」「已完成」這類沒有資訊的短句 (可多行，表情在哪裡都算；❌、⚠️ 等除外) | 只標表情，不另外顯示一則 |
 | tool 呼叫 | 預設隱藏，只顯示執行中的一個；「⋯ → 顯示所有 tool 呼叫」或展開折疊列時顯示名稱與輸入 (收合) |

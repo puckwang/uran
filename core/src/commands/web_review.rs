@@ -19,6 +19,7 @@ use super::Context;
 use super::daemon::{REPLY_ACTION, ReplyDetail};
 use super::oberon::{self, Oberon};
 use super::web::{Masker, OpResult, audit_first, id_i64, internal, to_value};
+use crate::config::GitlabConfig;
 use crate::tasks::{Approval, External, Status, Store};
 
 /// draft note 的顯示上限 (字元；oberon 已截到 10,000)
@@ -50,17 +51,7 @@ fn args(ext: &External, draft_id: Option<u64>) -> Value {
 /// 只看向 oberon 取清單前已記錄的 draft (取清單期間新建的不在清單裡，不是不存在)
 pub(super) fn drafts(store: &Store, link: &Oberon, mask: &Masker, id: Id) -> OpResult {
     let ext = mr_of(store, id)?;
-    let before = store.last_event_id().map_err(internal)?;
-    let v = link
-        .call("drafts", args(&ext, None), oberon::COMMENT_TIMEOUT)
-        .map_err(|e| mask.field(&e.0))?;
-    // oberon 的結果也嚴格解析 (多的欄位、型別不對都是錯誤)
-    let mut list: DraftList =
-        serde_json::from_value(v).map_err(|e| format!("oberon returned an invalid draft list: {e}"))?;
-    let complete = list.total == list.drafts.len() as u64;
-    if complete {
-        forget_gone(store, &ext, &list, before);
-    }
+    let mut list = list_synced(store, link, &ext).map_err(|e| mask.field(&e))?;
     list.drafts.truncate(MAX_DRAFTS_SHOWN);
     for d in &mut list.drafts {
         d.note = mask.text(&d.note, MAX_DRAFT_CHARS);
@@ -68,6 +59,45 @@ pub(super) fn drafts(store: &Store, link: &Oberon, mask: &Masker, id: Id) -> OpR
         (d.task_id, d.task_ended) = owner(store, d.id);
     }
     to_value(list)
+}
+
+/// 向 GitLab 取這個 MR 的 draft 清單，並把已不存在的記為 `draft gone` ([`forget_gone`])
+fn list_synced(store: &Store, link: &Oberon, ext: &External) -> Result<DraftList, String> {
+    let before = store.last_event_id().map_err(internal)?;
+    let v = link
+        .call("drafts", args(ext, None), oberon::COMMENT_TIMEOUT)
+        .map_err(|e| e.0)?;
+    // oberon 的結果也嚴格解析 (多的欄位、型別不對都是錯誤)
+    let list: DraftList =
+        serde_json::from_value(v).map_err(|e| format!("oberon returned an invalid draft list: {e}"))?;
+    if list.total == list.drafts.len() as u64 {
+        forget_gone(store, ext, &list, before);
+    }
+    Ok(list)
+}
+
+/// 追蹤中的 draft 與 GitLab 對齊 (daemon 定期呼叫)：直接在 GitLab 送出或刪除的，不必打開任務面板，鈴鐺也不再提醒。
+/// 每個有追蹤中 draft 的 MR 查一次；讀不到的 MR 維持原樣 (不當作已不存在)，其他 MR 照常，回傳各個錯誤
+pub(super) fn sync_drafts(store: &Store, cfg: &GitlabConfig, link: &Oberon) -> crate::error::Result<Vec<String>> {
+    if !cfg.enabled {
+        return Ok(Vec::new());
+    }
+    let mut mrs = std::collections::BTreeMap::new();
+    for d in store.open_drafts()? {
+        if let Some(ext) = store.get(d.task_id)?.and_then(|t| t.ext)
+            && ext.kind == "mr"
+            && cfg.contains(ext.project_id, &ext.path)
+        {
+            mrs.insert((ext.project_id, ext.iid), ext);
+        }
+    }
+    Ok(mrs
+        .into_iter()
+        .filter_map(|((project, iid), ext)| {
+            let e = list_synced(store, link, &ext).err()?;
+            Some(format!("project {project} !{iid}: {e}"))
+        })
+        .collect())
 }
 
 /// 建立這則 draft 的任務與它是否已結束而沒有完成 (失敗、取消；被新的 commit 取代也是取消)
@@ -130,6 +160,14 @@ pub(super) fn draft_publish(
     let mut p: Published = serde_json::from_value(v).map_err(|e| format!("oberon returned an invalid result: {e}"))?;
     if p.total != ids.len() as u64 || p.published > p.total || (p.published < p.total) != p.failed.is_some() {
         return Err("oberon returned an invalid result".into());
+    }
+    // 送出的不再追蹤 (oberon 依序送出，失敗就停：前 `published` 個)，不必等下一次對齊
+    if let Ok(open) = store.open_drafts() {
+        for d in open {
+            if ids.iter().take(p.published as usize).any(|i| *i == d.draft_id) {
+                let _ = store.event(d.task_id, "uran", &format!("draft gone {}", d.draft_id));
+            }
+        }
     }
     // 中途失敗 (部分送出)：送出的數量與原因記在任務的事件，前端顯示 n／N 並提示重新載入
     p.failed = p.failed.as_deref().map(|f| mask.field(f));
@@ -578,6 +616,86 @@ mod tests {
         drafts(&s, &link, &masker(), id(mr as u64)).unwrap();
         let open: Vec<u64> = s.open_drafts().unwrap().iter().map(|d| d.draft_id).collect();
         assert_eq!(open, [14]);
+    }
+
+    fn open_ids(s: &Store) -> Vec<u64> {
+        s.open_drafts().unwrap().iter().map(|d| d.draft_id).collect()
+    }
+
+    /// 定期對齊：直接在 GitLab 送出或刪除的 draft 不必打開面板就不再追蹤；還在的、讀不到的 MR、
+    /// 範圍外或排除的專案維持原樣；每個 MR 只查一次，沒有追蹤中的 draft 或 GitLab 停用時不查
+    #[test]
+    fn drafts_handled_in_gitlab_are_forgotten_by_the_periodic_sync() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let link = Oberon::fake(move |op, a| {
+            assert_eq!(op, "drafts");
+            let iid = a["iid"].as_u64().unwrap();
+            seen.lock().unwrap().push((a["project_id"].as_u64().unwrap(), iid));
+            match iid {
+                3 => Ok(json!({"total": 1, "drafts": [
+                    {"id": 11, "note": "x", "truncated": false, "path": null, "line": null, "reply": false}]})),
+                4 => Err("GET /projects/7: HTTP 502".into()),
+                // 清單不完整 (超過顯示上限)
+                6 => Ok(json!({"total": 21, "drafts": []})),
+                _ => Ok(json!({"total": 0, "drafts": []})),
+            }
+        });
+        let mut cfg = GitlabConfig {
+            enabled: true,
+            projects: vec![crate::config::ProjectRef::Id(7), crate::config::ProjectRef::Id(8)],
+            ..Default::default()
+        };
+        assert!(sync_drafts(&s, &cfg, &link).unwrap().is_empty());
+        assert!(calls.lock().unwrap().is_empty(), "nothing tracked, nothing asked");
+        for (iid, ids) in [(3, vec![11, 12]), (4, vec![20]), (5, vec![30, 31]), (6, vec![40])] {
+            let t = external(&s, "mr", 7, iid);
+            for id in ids {
+                s.event(t, "main", &crate::tasks::draft_created("comment", id)).unwrap();
+            }
+        }
+        let other = external(&s, "mr", 8, 5);
+        s.event(other, "main", &crate::tasks::draft_created("comment", 50))
+            .unwrap();
+        cfg.exclude.projects = vec![crate::config::ProjectRef::Id(8)];
+
+        cfg.enabled = false;
+        assert!(sync_drafts(&s, &cfg, &link).unwrap().is_empty());
+        assert!(calls.lock().unwrap().is_empty(), "disabled");
+        cfg.enabled = true;
+        let errors = sync_drafts(&s, &cfg, &link).unwrap();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].starts_with("project 7 !4: "), "{errors:?}");
+        assert_eq!(*calls.lock().unwrap(), [(7, 3), (7, 4), (7, 5), (7, 6)]);
+        assert_eq!(open_ids(&s), [11, 20, 40, 50]);
+        // 縮小範圍 (沒有加入排除) 也立即不再查
+        cfg.exclude.projects.clear();
+        cfg.projects.pop();
+        calls.lock().unwrap().clear();
+        sync_drafts(&s, &cfg, &link).unwrap();
+        assert!(!calls.lock().unwrap().contains(&(8, 5)));
+    }
+
+    /// 在 WebUI 送出後立即不再追蹤；中途失敗時只有送出的那幾則
+    #[test]
+    fn published_drafts_are_no_longer_tracked() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let mr = external(&s, "mr", 7, 3);
+        for id in [11, 12, 13] {
+            s.event(mr, "main", &crate::tasks::draft_created("comment", id))
+                .unwrap();
+        }
+        let link = Oberon::fake(|_, a| match a["draft_ids"].as_array().unwrap().len() {
+            1 => Ok(json!({"published": 1, "total": 1})),
+            _ => Ok(json!({"published": 1, "total": 2, "failed": "HTTP 502"})),
+        });
+        draft_publish(&c, &s, &link, &masker(), &actor(), &publish(mr as u64, &[11])).unwrap();
+        assert_eq!(open_ids(&s), [12, 13]);
+        draft_publish(&c, &s, &link, &masker(), &actor(), &publish(mr as u64, &[13, 12])).unwrap();
+        assert_eq!(open_ids(&s), [12]);
     }
 
     /// 繞過：Issue 任務、一般任務、不存在的任務不呼叫 oberon

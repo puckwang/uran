@@ -17,6 +17,7 @@ import { PlanBar } from "../components/PlanBar";
 import { announce } from "../lib/announce";
 import { planFraction, planText } from "../lib/plan";
 import { boardVisible, ChatAvatar, ThreadBoard, ThreadBoardToggle, ThreadPlanCard } from "../components/ThreadBoard";
+import { MentionText } from "../components/ThreadMention";
 import { POLL } from "../components/OverviewContext";
 import { Select } from "../components/Select";
 import { BadText, Btn, Confirm, CopyButton, Dot, Dropdown, InfoTip, InlineError, MessageBar, SearchBox, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
@@ -71,6 +72,7 @@ import { NEW, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { formatMs, query, shortTime } from "../lib/format";
 import { chatLabel } from "../lib/labels";
 import { Markdown } from "../lib/markdown";
+import { mentionsOf, NO_MENTIONS, type Mentions } from "../lib/mentions";
 import { wakesOf } from "../lib/schedules";
 import { APPROVAL_QUERY, go, href, SIDE_APPROVALS } from "../lib/router";
 import { Approvals } from "./Approvals";
@@ -303,6 +305,8 @@ function AllChats() {
 const NoSplit = createContext(false);
 /** 主對話的 Thread (Thread 通知以標題與頭像顯示) */
 const ThreadsOf = createContext<readonly ChatView[]>([]);
+/** 對話文字中提到時標示的 Thread (標題與 id 沒變時為同一個物件，不重新解析文字) */
+const MentionsOf = createContext<Mentions>(NO_MENTIONS);
 /** 設定的 gitlab.url (對話中的 GitLab 參照換成連結；未設定時為 null) */
 const GitlabUrl = createContext<string | null>(null);
 
@@ -664,6 +668,10 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
   // 右分割的 Thread 自己開過 Thread：通知與連結用它的清單，不是主對話的
   const outer = useContext(ThreadsOf);
   const own = useApi<ThreadList>(side && (chat?.threads ?? 0) > 0 ? `/api/chats/threads${query({ id })}` : null, { ...POLL, keep: true });
+  const known = own.data?.threads ?? outer;
+  // 清單定期更新：只在標題或 id 變了才重算
+  const knownKey = JSON.stringify(known.map((t) => [t.id, t.title]));
+  const mentions = useMemo(() => mentionsOf(known, sideOf ? id : null, id), [knownKey, sideOf === undefined, id]);
   return (
     <section id={side ? "ch-side" : undefined} className={side ? "ch-main ch-side" : `ch-main cw-${width}`} aria-label={side ? "Thread" : "對話"}>
       <div className="ch-head">
@@ -794,8 +802,10 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
           </div>
         </div>
       ) : (
-      <ThreadsOf.Provider value={own.data?.threads ?? outer}>
+      <ThreadsOf.Provider value={known}>
+      <MentionsOf.Provider value={mentions}>
         <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onPermitAll={permitAll} onAnswer={answer} />
+      </MentionsOf.Provider>
       </ThreadsOf.Provider>
       )}
       {chat && (
@@ -1329,9 +1339,14 @@ function QuestionCard({ questions, active, busy, onAnswer }: { questions: Questi
   );
 }
 
-/** Agent 的回覆：https 網址與完整的 GitLab 參照 (`group/project!12`) 成為連結 */
+/** Agent 的回覆：https 網址、完整的 GitLab 參照 (`group/project!12`) 與提到的 Thread 成為連結 */
 function ReplyMarkdown({ text }: { text: string }) {
-  return <Markdown source={text} linkify gitlabUrl={useContext(GitlabUrl)} />;
+  return <Markdown source={text} linkify gitlabUrl={useContext(GitlabUrl)} mentions={useContext(MentionsOf)} />;
+}
+
+/** 你或主對話說的：原文，提到的 Thread 成為標籤 */
+function SaidText({ text }: { text: string }) {
+  return <MentionText text={text} mentions={useContext(MentionsOf)} />;
 }
 
 /** 複製訊息 (原文；滑過或聚焦訊息時出現) */
@@ -1358,7 +1373,7 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
     case "user":
       return it.from === null ? (
         <div className="ch-bubble">
-          {it.text}
+          <SaidText text={it.text} />
           {it.reaction !== undefined && <Reacted r={it.reaction} />}
           <MsgCopy text={it.text} />
         </div>
@@ -1368,7 +1383,7 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
             <Icon name="org" />
             主對話 <Txt value={it.from} />
           </span>
-          {it.text}
+          <SaidText text={it.text} />
           {it.reaction !== undefined && <Reacted r={it.reaction} />}
           <MsgCopy text={it.text} />
         </div>
