@@ -35,11 +35,11 @@ test("分頁標題帶頁名；頁首的頁名只在窄螢幕顯示 (詳細頁為
   await expect(name).toHaveAttribute("aria-hidden", "true");
 });
 
-test("核准：分頁列跟在卡片後面；只有一頁時只顯示總數", async ({ page }) => {
+test("核准：分頁列跟在卡片後面；只有一頁時不顯示", async ({ page }) => {
   await login(page);
   await page.goto("/#/approvals");
   await expect(page.locator(".ap-card")).toHaveCount(1);
-  await expect(page.locator(".foot")).toHaveText("共 1 筆");
+  await expect(page.locator(".foot")).toHaveCount(0);
   await page.request.get("/__e2e/approvals?many=60");
   await page.getByRole("button", { name: "重新整理" }).click();
   const foot = page.locator(".page-body > .foot");
@@ -52,13 +52,13 @@ test("核准：分頁列跟在卡片後面；只有一頁時只顯示總數", as
   expect(gap).toBeLessThan(40);
 });
 
-test("核准：類型以中文名稱與類型 icon 顯示，篩選器同步", async ({ page }) => {
+test("核准：類型以中文名稱顯示，篩選器同步", async ({ page }) => {
   await page.request.get("/__e2e/approvals?more=1");
   await login(page);
   await page.goto("/#/approvals");
   const card = page.getByRole("article", { name: "推送" });
   await expect(card).toBeVisible();
-  await expect(card.locator(".ap-ic svg")).toHaveCount(1);
+  await expect(card.locator(".ap-risk")).toHaveText("高風險");
   await expect(page.getByRole("article", { name: "接手任務" })).toBeVisible();
   await page.getByRole("combobox", { name: "類型", exact: true }).click();
   await expect(page.getByRole("option", { name: "推送", exact: true })).toBeVisible();

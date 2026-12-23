@@ -8,7 +8,7 @@ export type Risk = "high" | "medium" | "low";
 
 export interface RiskInfo {
   risk: Risk;
-  /** 風險的原因 (固定的中文，不含伺服器的文字) */
+  /** 風險的原因：核准後會怎樣，一到兩句口語 (固定的中文，不含伺服器的文字) */
   reason: string;
   icon: IconName;
   /** 不可信的內容 (agent 要讀不可信使用者寫的內容) */
@@ -22,32 +22,32 @@ export const RISK_TEXT: Record<Risk, string> = { high: "高風險", medium: "中
 export function approvalRisk(action: string, summary = ""): RiskInfo {
   const a = action.toLowerCase();
   const info = (risk: Risk, reason: string, untrusted = false): RiskInfo => ({ risk, reason, icon: ICON[risk], untrusted });
-  if (a.includes("untrusted")) return info("high", "不受信任使用者的內容", true);
-  if (a.includes("force") || summary.startsWith("FORCE PUSH")) return info("high", "覆寫分支歷史");
-  if (a === "push ci" || (a.includes("ci") && a.includes("push"))) return info("high", "會觸發 CI");
-  if (a.includes("approve") || a.includes("merge")) return info("high", "核准或合併 MR");
-  if (a.includes("forward")) return info("high", "永久轉送，不受白名單限制");
-  if (a === "setting") return /; (?:LOOSENS|WARNING): /.test(summary) ? info("high", "放寬 uran 的限制，或影響 uran 運作") : info("medium", "改變 uran 的設定");
-  if (a === "package") return info("medium", "供應鏈風險");
-  if (a === "component") return info("medium", "從官方 image 安裝");
-  if (a === "related mrs") return info("medium", "讀取其他相關 MR");
-  if (a === "read mr") return info("medium", "範圍外的 MR");
-  if (a === "claim") return info("medium", "接手未指派的任務");
-  if (a === "transfer") return info("medium", "轉給另一個 Agent");
-  if (a.includes("large mr")) return info("medium", "變更檔案很多");
-  if (a === "reply" || a === "comment" || a === "gitlab comment") return info("medium", "以 bot 身分發出");
-  if (a === "gitlab create_mr" || a === "gitlab mr_update" || a === "gitlab issue_update") return info("medium", "以 bot 身分修改 GitLab");
-  if (a === "ask") return info("low", "只是回答，不執行操作");
-  return info("low", "一般操作");
+  if (a.includes("untrusted")) return info("high", "這個任務是不受信任的人寫的，可能藏有惡意指示。", true);
+  if (a.includes("force") || summary.startsWith("FORCE PUSH")) return info("high", "會覆寫遠端分支，原有的 commit 可能會不見。");
+  if (a === "push ci" || (a.includes("ci") && a.includes("push"))) return info("high", "推送後 GitLab 可能會跑 CI，CI 拿得到專案的 CI 變數。");
+  if (a.includes("approve") || a.includes("merge")) return info("high", "Bot 的 approve 也算數，會影響 MR 能不能合併。");
+  if (a.includes("forward")) return info("high", "這個 port 會一直開著，直到你在環境頁移除。");
+  if (a === "setting") return /; (?:LOOSENS|WARNING): /.test(summary) ? info("high", "會放寬 uran 的限制，或影響 uran 運作。") : info("medium", "會改變 uran 的設定。");
+  if (a === "package") return info("medium", "套件會在 Agent 的環境裡執行程式碼。沒看過的套件，先查來源再核准。");
+  if (a === "component") return info("medium", "會從官方 image 下載並安裝。");
+  if (a === "related mrs") return info("medium", "Agent 除了原本的任務，還會接手這些 MR。");
+  if (a === "read mr") return info("medium", "這個 MR 不在你設定的 GitLab 範圍內。");
+  if (a === "claim") return info("medium", "任務沒有指派給這個 Agent，或內容不受信任，所以先問你。");
+  if (a === "transfer") return info("medium", "核准後由另一個 Agent 處理這個任務。");
+  if (a.includes("large mr")) return info("medium", "變更的檔案很多，審查會多花時間與用量。");
+  if (a === "reply" || a === "comment" || a === "gitlab comment") return info("medium", "會以 bot 的身分發到 GitLab，誰看得到依你的留言設定。");
+  if (a === "gitlab create_mr" || a === "gitlab mr_update" || a === "gitlab issue_update") return info("medium", "Bot 會修改 GitLab，看得到這個專案的人都看得到。");
+  if (a === "ask") return info("low", "只是問你的意見，不會執行任何操作。");
+  return info("low", "uran 沒有把這個操作列為中、高風險。");
 }
 
 /** 動作 (core 的固定名稱) → 畫面上的名稱、類型 icon 與較長的說明；不認得的照原樣 (呼叫端經 clean 顯示) */
 const ACTIONS: Record<string, { label: string; icon: IconName; hint?: string }> = {
-  "push ci": { label: "推送", icon: "push", hint: "改 CI、首次推送、大量變更、force push、別人的 MR、掃不到秘密的 commit、含已設定的秘密" },
+  "push ci": { label: "推送", icon: "push", hint: "這些情況會先問你：改到 CI、第一次推送、變更很多、force push、推到別人的分支、有 commit 無法檢查秘密、內容和 uran 設定的秘密相同。" },
   approve: { label: "核准 MR", icon: "check" },
   "review approve": { label: "核准 MR", icon: "check" },
   "review unapprove": { label: "撤回核准 MR", icon: "check" },
-  "gitlab clone": { label: "Clone 專案", icon: "branch" },
+  "gitlab clone": { label: "Clone 專案", icon: "branch", hint: "Agent 會把這個專案抓進工作目錄。" },
   "gitlab create_mr": { label: "開 MR", icon: "mr" },
   "gitlab mr_update": { label: "修改 MR", icon: "mr" },
   "gitlab issue_update": { label: "修改 Issue", icon: "edit" },
@@ -56,16 +56,16 @@ const ACTIONS: Record<string, { label: string; icon: IconName; hint?: string }> 
   claim: { label: "接手任務", icon: "hand" },
   transfer: { label: "轉移任務", icon: "next" },
   "read mr": { label: "讀取範圍外的 MR", icon: "mr" },
-  "review large MR": { label: "審查大 MR", icon: "mr", hint: "檔案很多，確認後才審查" },
+  "review large MR": { label: "審查大 MR", icon: "mr", hint: "核准後才開始審查。" },
   package: { label: "套件申請", icon: "box" },
-  component: { label: "環境元件申請", icon: "box", hint: "Node.js、Python、Rust、.NET 的版本" },
+  component: { label: "環境元件申請", icon: "box", hint: "在背景安裝，不用重建 image。" },
   forward: { label: "轉送申請", icon: "link" },
-  setting: { label: "設定變更", icon: "edit", hint: "核准後由 uran 寫入設定" },
+  setting: { label: "設定變更", icon: "edit", hint: "核准後由 uran 寫入設定。" },
   "auto untrusted": { label: "不受信任的任務交給 Auto", icon: "bot" },
-  "continue agent chain": { label: "繼續任務鏈", icon: "branch", hint: "bot 觸發的任務鏈超過 3 層" },
+  "continue agent chain": { label: "繼續任務鏈", icon: "branch", hint: "Bot 的留言又觸發 bot，層數超過上限，所以先問你。" },
   comment: { label: "GitLab 留言", icon: "chat" },
-  reply: { label: "回覆審查", icon: "edit", hint: "可預覽、編輯，核准後由 bot 發出" },
-  ask: { label: "Agent 的提問", icon: "chat", hint: "核准＝同意，拒絕＝不同意" },
+  reply: { label: "回覆審查", icon: "edit", hint: "核准前可以預覽和修改。" },
+  ask: { label: "Agent 的提問", icon: "chat", hint: "核准代表同意，拒絕代表不同意。" },
 };
 
 /** 動作的名稱 (中文)；不認得的回原字串 */

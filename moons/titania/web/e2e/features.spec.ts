@@ -51,7 +51,7 @@ test("放不進摘要的留言：核准前先看全文 (純文字)，讀不到�
   await login(page);
   await page.goto("/#/approvals");
   const card = page.getByRole("article").filter({ hasText: "在 group/app!34 留言" });
-  await expect(card.getByRole("list", { name: "注意" })).toContainText("留言只顯示前 100 個字元");
+  await expect(card.getByRole("list", { name: "注意" })).toContainText("這裡只有前 100 個字");
   let posts = 0;
   page.on("request", (r) => {
     if (r.method() === "POST" && r.url().includes("/api/approvals/31/")) posts++;
@@ -93,10 +93,11 @@ test("核准：卡片依風險標示、先到期的在前、展開摘要、不�
   const untrusted = page.getByRole("article", { name: "不受信任的任務交給 Auto" });
   await expect(untrusted).toHaveClass(/ap-high/);
   await expect(untrusted.locator(".ap-risk")).toHaveText("高風險");
-  await expect(untrusted.locator(".ap-untrusted")).toHaveText("⚠ 不受信任的內容");
-  await expect(untrusted.locator("pre")).toContainText("⚠ Issue 內容：<img src=x onerror=alert(1)>");
+  await expect(untrusted.getByRole("list", { name: "注意" })).toHaveText("內容是不受信任的人寫的，請逐字看過");
+  await expect(untrusted.locator("pre")).toContainText("Issue 內容：<img src=x onerror=alert(1)>");
   expect(await page.locator("main img").count()).toBe(0);
-  await expect(untrusted.locator(".ap-meta")).toContainText("auto-1 · 任務 #16 · 不受信任使用者的內容");
+  await expect(untrusted.locator(".ap-meta")).toHaveText("auto-1 · 任務 #16");
+  await expect(untrusted.getByRole("button", { name: "說明" })).toHaveAttribute("data-tip", /不受信任的人寫的/);
   await expect(untrusted.locator(".ap-left")).toHaveText(/^剩餘 (19|20) 分鐘$/);
   const pkg = page.getByRole("article", { name: "套件申請" });
   await expect(pkg).toHaveClass(/ap-medium/);
@@ -1269,7 +1270,7 @@ test("任務頁：說明與流程列、類型、來源、對話欄；Thread 的�
   await done();
 });
 
-test("核准：內容分成說明、警告、欄位與 Agent 寫的內容，可看原文；通知可關閉", async ({ page }) => {
+test("核准：內容分成說明、警告、欄位與 Agent 寫的內容；通知可關閉", async ({ page }) => {
   const at = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
   const sha = "0123456789abcdef0123456789abcdef01234567";
   const item = (id: number, action: string, summary: string) => ({ id, action, agent: "main", task_id: 0, summary, status: "pending", created: at(-1), expires: at(60 + id) });
@@ -1289,18 +1290,19 @@ test("核准：內容分成說明、警告、欄位與 Agent 寫的內容，可�
   await login(page);
   await page.goto("/#/approvals");
   const comment = page.getByRole("article", { name: "GitLab 留言" });
-  await expect(comment.locator(".ap-lead")).toHaveText("在 group/app!42 留言");
+  await expect(comment.getByRole("heading")).toHaveText("在 group/app!42 留言");
   await expect(comment.locator(".ap-fields")).toHaveText("程式碼行src/a.rs:12");
   // 純文字，保留換行，不套用 markdown
   await expect(comment.getByLabel("留言", { exact: true })).toHaveText("**結論**：<img src=x>\n\n- 第一點\n- 第二點");
   expect(await page.locator("main img").count()).toBe(0);
-  await expect(comment.getByLabel("原文")).toHaveCount(0);
-  await comment.getByRole("button", { name: "原文" }).click();
-  await expect(comment.getByLabel("原文")).toContainText("main wants to comment on group/app!42");
+  // 署名在標題列；原文只在已處理的展開後
+  await expect(comment.locator(".ap-meta")).toHaveText("main");
+  await expect(comment.getByRole("button", { name: "原文" })).toHaveCount(0);
   const push = page.getByRole("article", { name: "推送" });
-  await expect(push.getByRole("list", { name: "注意" })).toContainText("Force push：覆寫 0123456789ab");
+  await expect(push.getByRole("heading")).toHaveText("Force push 到 group/app，改到 1 個 CI 檔案");
+  await expect(push.getByRole("list", { name: "注意" })).toContainText("會覆寫 0123456789ab");
   await push.getByRole("button", { name: "核准" }).click();
-  await expect(page.getByRole("dialog")).toContainText("Force push：覆寫 0123456789ab");
+  await expect(page.getByRole("dialog")).toContainText("會覆寫 0123456789ab");
   await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
   // 通知：關一則、全部清除；重新整理後還是關的
   const notices = page.getByRole("region", { name: "通知" });

@@ -47,7 +47,7 @@ export function useDecide(action: ReturnType<typeof useAction>, refresh: () => v
 }
 
 /** 高風險核准的確認：訊息與事實 */
-export const highRiskMessage = (a: ApprovalView) => `確定核准「${clean(actionLabel(a.action))}」？這是高風險的操作。`;
+export const highRiskMessage = (a: ApprovalView) => `看過下面的內容，再核准「${clean(actionLabel(a.action))}」。`;
 
 export const highRiskFacts = (a: ApprovalView, confirmations: ConfirmData): Fact[] => [
   ["Agent", <Txt value={a.agent} />],

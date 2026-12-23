@@ -13,7 +13,7 @@ import type { Fact } from "./ui";
 /** 原文 (認不得的格式) 預設顯示的行數 */
 const RAW_LINES = 5;
 
-function Warnings({ list }: { list: readonly string[] }) {
+export function Warnings({ list }: { list: readonly string[] }) {
   if (list.length === 0) return null;
   return (
     <ul className="ap-warns" aria-label="注意">
@@ -27,6 +27,14 @@ function Warnings({ list }: { list: readonly string[] }) {
   );
 }
 
+/** 決定前要先看的事；認不得的格式只有「摘要縮短了」 */
+export function approvalWarnings(a: Pick<ApprovalView, "action" | "agent" | "summary">): string[] {
+  const p = parseApproval(a);
+  if (p !== null) return p.warnings;
+  const note = shortenedNote(a.summary);
+  return note === null ? [] : [note];
+}
+
 /** 純文字的一塊：超過 `lines` 行時可展開 (`full`：一律全部顯示) */
 function TextBlock({ text, lines, full, untrusted, label }: { text: string; lines: number; full: boolean; untrusted: boolean; label?: string }) {
   const [open, setOpen] = useState(false);
@@ -35,7 +43,6 @@ function TextBlock({ text, lines, full, untrusted, label }: { text: string; line
   return (
     <>
       <pre id={id} className={untrusted ? "pre ap-sum ap-sum-u" : "pre ap-sum"} aria-label={label}>
-        {untrusted && <span className="ap-u-mark">⚠ </span>}
         {open || full ? text : head}
       </pre>
       {more && !full && (
@@ -47,47 +54,51 @@ function TextBlock({ text, lines, full, untrusted, label }: { text: string; line
   );
 }
 
-/** `full`：內容不收合 (已處理的展開後) */
-export function ApprovalSummary({ a, full = false }: { a: Pick<ApprovalView, "action" | "agent" | "summary">; full?: boolean }) {
+/** `full`：內容不收合 (已處理的展開後)；`card`：待核准的卡片，只有欄位與 Agent 寫的內容 (標題、警告、署名由卡片顯示) */
+export function ApprovalSummary({ a, full = false, card = false }: { a: Pick<ApprovalView, "action" | "agent" | "summary">; full?: boolean; card?: boolean }) {
   const [raw, setRaw] = useState(false);
   const id = useId();
   const { untrusted } = approvalRisk(a.action, a.summary);
   const p = parseApproval(a);
   const summary = cleanBlock(a.summary);
   if (p === null) {
-    const note = shortenedNote(a.summary);
     return (
       <>
-        <Warnings list={note === null ? [] : [note]} />
+        {!card && <Warnings list={approvalWarnings(a)} />}
         {summary.trim() !== "" && <TextBlock text={summary} lines={RAW_LINES} full={full} untrusted={untrusted} />}
       </>
     );
   }
   return (
     <div className="ap-text">
-      <Warnings list={p.warnings} />
-      <p className="ap-lead">{clean(p.lead)}</p>
+      {!card && <Warnings list={p.warnings} />}
+      {!card && <p className="ap-lead">{clean(p.lead)}</p>}
+      {!card && p.help !== undefined && <span className="dim">{clean(p.help)}</span>}
       {p.fields.length > 0 && (
         <dl className="ap-fields">
           {p.fields.map((f) => (
-            <div key={f.label}>
-              <dt>{f.label}</dt>
-              <dd className={f.code ? "mono" : undefined}>{clean(f.value)}</dd>
+            <div key={f.label} className={f.value.includes("\n") ? "ap-field-l" : undefined}>
+              <dt className={card && f.bare ? "sr-only" : undefined}>{f.label}</dt>
+              <dd className={[f.code && "mono", card && f.written && "ap-field-a"].filter(Boolean).join(" ") || undefined}>{clean(f.value)}</dd>
             </div>
           ))}
         </dl>
       )}
       {p.body && (
         <div className="ap-body">
-          <span className="ap-body-h">
-            {p.body.label} <span className="dim">(Agent 寫的內容)</span>
-          </span>
+          {!card && (
+            <span className="ap-body-h">
+              {p.body.label} <span className="dim">(Agent 寫的內容)</span>
+            </span>
+          )}
           <TextBlock text={cleanBlock(p.body.text)} lines={BODY_LINES} full={full} untrusted={untrusted} label={p.body.label} />
         </div>
       )}
-      <button type="button" className="linkbtn ap-more" aria-expanded={raw} aria-controls={raw ? id : undefined} onClick={() => setRaw((v) => !v)}>
-        {raw ? "隱藏原文" : "原文"}
-      </button>
+      {!card && (
+        <button type="button" className="linkbtn ap-more" aria-expanded={raw} aria-controls={raw ? id : undefined} onClick={() => setRaw((v) => !v)}>
+          {raw ? "隱藏原文" : "原文"}
+        </button>
+      )}
       {raw && (
         <pre className="pre ap-sum" id={id} aria-label="原文">
           {summary}
@@ -104,6 +115,7 @@ export function approvalFacts(a: Pick<ApprovalView, "action" | "agent" | "summar
   return [
     ...(p.warnings.length > 0 ? [["注意", <strong>{clean(p.warnings.join("；"))}</strong>] satisfies Fact] : []),
     ["操作", clean(p.lead)],
+    ...(p.help === undefined ? [] : [["說明", clean(p.help)] satisfies Fact]),
     ...p.fields.map((f): Fact => [f.label, <span className={f.code ? "mono ap-fact" : "ap-fact"}>{clean(f.value)}</span>]),
   ];
 }
