@@ -891,6 +891,12 @@ fn step_line(e: &ChatEvent, events: &[ChatEvent]) -> Option<Value> {
 /// Thread 的狀態改變：給主對話一則通知 (`waiting`、`review`、`idle`、`failed`)。`tool` 是等待回答的 tool
 pub fn on_state(store: &Store, c: &Chat, tool: Option<&str>) {
     let Some(parent) = &c.parent else { return };
+    // 因配額中斷、重置後自己續跑：不叫醒主對話 (同一份配額，主對話的回合也會被擋，也不要重做 Thread 的工作)
+    if c.state == State::Failed && super::quota_resume::waiting(store, &c.id) {
+        // 為了其他 Thread 的訊息開的回合被擋：這筆紀錄不留給續跑的回合 (續跑結束時照常通知)
+        peer_turns().remove(&c.id);
+        return;
+    }
     let quiet = c.state.resting().then(|| peer_turns().remove(&c.id)).flatten();
     let held = if c.state.resting() {
         pending_approvals(store, c)
@@ -2079,26 +2085,40 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn, read
     if t.turn != j.turn {
         return true;
     }
-    // 來源為空：為了其他 Thread 的訊息排入的回合。排入後訊息都不能收了 (例如互傳被關掉) 就不開始
     if hold::waiting(&t.id) {
         return false;
     }
+    // Thread 在等配額重置：留在佇列；到了續跑的時間由這一句續跑 (固定訊息在前)
+    let Ok(lead) = super::quota_resume::thread_turn_lead(ctx, cfg, store, &t.id) else {
+        return false;
+    };
+    // 來源為空：為了其他 Thread 的訊息排入的回合。排入後訊息都不能收了 (例如互傳被關掉) 就不開始
     let peers = Peers::pending(store, cfg, &t, MAX_PROMPT.saturating_sub(j.text.len()));
     let for_peers = j.from.is_empty();
     if for_peers && peers.is_empty() {
+        if lead.is_some() {
+            super::quota_resume::thread_turn_not_started(store, &t.id);
+        }
         return true;
     }
-    let notice = peers.notice();
+    // 續跑的固定訊息 (含 Agent 的交接) 在 Thread 中顯示為通知
+    let notice = super::threads::join_notices(lead.as_ref().map(|(l, _)| l.clone()), peers.notice());
     let task = t.task_id.and_then(|id| store.get(id).ok().flatten());
     let ready = ready(ctx, cfg, &t).and_then(|()| untrusted(store, &t).map_err(|e| e.0));
     // 容器暫時不能用：排入的留著，之後再試
     let queued = || store.thread_queue().map_or(true, |q| q.iter().any(|q| q.id == j.id));
     if queued() && ready.as_ref().is_err_and(|e| hold::keep(store, &t.id, &t.agent, e)) {
+        if lead.is_some() {
+            super::quota_resume::thread_turn_not_started(store, &t.id);
+        }
         return false;
     }
     hold::done(&t.id);
     // 等容器的期間使用者停止或封存了 ([`dequeue_held`])：不再開始
     if !queued() {
+        if lead.is_some() {
+            super::quota_resume::thread_turn_not_started(store, &t.id);
+        }
         return true;
     }
     let result = ready.and_then(|untrusted| {
@@ -2126,10 +2146,16 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn, read
                 kind: super::agent::SessionKind::Chat,
                 web: true,
                 user_text: (!for_peers).then_some(j.text.as_str()),
-                prompt: if for_peers {
-                    format!("{PEER_PROMPT}{}", peers.prompt())
-                } else {
-                    format!("{}{}", thread_prompt(&j.from, &j.text, task.as_ref()), peers.prompt())
+                prompt: {
+                    let body = if for_peers {
+                        format!("{PEER_PROMPT}{}", peers.prompt())
+                    } else {
+                        format!("{}{}", thread_prompt(&j.from, &j.text, task.as_ref()), peers.prompt())
+                    };
+                    match &lead {
+                        Some((l, _)) => format!("{l}\n\n{body}"),
+                        None => body,
+                    }
                 },
                 task: None,
                 untrusted,
@@ -2139,10 +2165,23 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn, read
         )
         .map_err(|e| e.0)
     });
+    // 續跑的一句開始了：附上的核准記為已接續
+    if let Some((_, approvals)) = &lead
+        && result.as_ref().map_or_else(|why| chat::started(why), |_| true)
+    {
+        super::quota_resume::approvals_sent(store, &t.id, *approvals);
+    }
+    // 續跑的一句開始後馬上失敗 (已記為失敗並通知主對話)：不再續跑
+    if lead.is_some() && result.as_ref().is_err_and(|why| chat::started(why)) {
+        let _ = store.quota_wait_remove(&t.id);
+    }
     if result.is_ok() || result.as_ref().is_err_and(|e| chat::started(e)) {
         peers.delivered(store, for_peers);
     } else if for_peers {
-        // 開始前被拒絕：訊息留著，隔一段時間再試，不通知主對話
+        // 開始前被拒絕：訊息留著，隔一段時間再試，不通知主對話 (續跑也稍後再試)
+        if lead.is_some() {
+            super::quota_resume::thread_turn_not_started(store, &t.id);
+        }
         peer_turns().remove(&t.id);
         hold::rest(&t.id);
         retry_later(&t.id);
@@ -2152,6 +2191,14 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn, read
     if let Err(why) = result.as_ref().map_err(String::as_str)
         && !chat::started(why)
     {
+        if lead.is_some() {
+            // 還開不了 (容器等)：這一句留在佇列，稍後由它再續跑；不會恢復的原因：不再續跑，照常回報
+            if super::web_chats::lasting_block(ctx, cfg, &t).is_none() {
+                super::quota_resume::thread_turn_not_started(store, &t.id);
+                return false;
+            }
+            let _ = store.quota_wait_remove(&t.id);
+        }
         let why = crate::sanitize::terminal_safe(why);
         let _ = chat::push(
             &ctx.home,
@@ -2178,6 +2225,7 @@ pub(super) fn due(store: &Store, cfg: &Config, c: &Chat, now: i64) -> bool {
     c.state.resting()
         && !chat::running(&c.id)
         && !store.thread_is_queued(&c.id).unwrap_or(true)
+        && !super::quota_resume::holds(store, &c.id)
         && store.wakes_last_hour(&c.id, now).unwrap_or(usize::MAX) < limit
 }
 
@@ -2414,6 +2462,51 @@ pub(super) fn take_queue(store: &Store) -> Vec<(String, String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 為了其他 Thread 的訊息開的回合被配額擋下：那筆紀錄不留給續跑的回合 (續跑結束時照常通知主對話)
+    #[test]
+    fn a_peer_turn_cut_off_by_the_quota_does_not_silence_the_resume() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&tmp.path().join("tasks.db"), None).unwrap();
+        let parent = "aaaaaaaa-0000-4000-8000-000000000001";
+        store.chat_create(parent, "main", "default", "web", None, "p").unwrap();
+        let t = store
+            .thread_create(
+                "aaaaaaaa-0000-4000-8000-000000000002",
+                "main",
+                "default",
+                parent,
+                "t",
+                0,
+            )
+            .unwrap();
+        store.chat_start_turn(&t.id, false).unwrap();
+        let t = store.chat_transition(&t.id, chats::Transition::TurnFailed).unwrap();
+        store
+            .quota_wait_put(&crate::tasks::quota_waits::Wait {
+                chat: t.id.clone(),
+                agent: "main".into(),
+                window: crate::tasks::quota_waits::Window::FiveHour,
+                reset_at: 0,
+                resume_ms: i64::MAX / 2,
+                attempts: 1,
+                source: "limit".into(),
+                note: None,
+                task_id: None,
+                resumed: false,
+                created_ms: 0,
+            })
+            .unwrap();
+        peer_turns().insert(
+            t.id.clone(),
+            PeerTurn {
+                since_ms: 0,
+                had_wakes: false,
+            },
+        );
+        on_state(&store, &t, None);
+        assert!(!peer_turns().contains_key(&t.id));
+    }
 
     /// Thread 的提示：MR、Issue 的任務叫它帶 id 用 GitLab 任務 tool；自訂任務與 repo 任務改指向 comment_on
     #[test]

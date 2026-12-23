@@ -1443,6 +1443,8 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsStart(a) => super::web_chats::start(ctx, mask, actor, a),
         Op::ChatsSend(a) => super::web_chats::send(ctx, mask, actor, a),
         Op::ChatsStop(a) => super::web_chats::stop(ctx, actor, a),
+        Op::ChatsResumeNow(a) => super::web_chats::resume_now(ctx, actor, a),
+        Op::ChatsResumeCancel(a) => super::web_chats::resume_cancel(ctx, actor, a),
         Op::ChatsClose(a) => super::web_chats::close(ctx, actor, a),
         Op::ChatsReopen(a) => super::web_chats::reopen(ctx, actor, a),
         Op::ChatsRename(a) => super::web_chats::rename(ctx, actor, a),
@@ -3584,6 +3586,24 @@ mod tests {
             (&json!("off"), &json!(task)),
             "{r}"
         );
+        // 等配額重置的任務：claim 著沒有 session 是正常的，不算卡住
+        s.quota_wait_put(&crate::tasks::quota_waits::Wait {
+            chat: "44444444-4444-4444-8444-444444444444".into(),
+            agent: "main".into(),
+            window: crate::tasks::quota_waits::Window::FiveHour,
+            reset_at: 0,
+            resume_ms: i64::MAX / 2,
+            attempts: 1,
+            source: "limit".into(),
+            note: None,
+            task_id: Some(task),
+            resumed: false,
+            created_ms: 0,
+        })
+        .unwrap();
+        let r = call(&c, r#"{"id":3,"op":"agents.list","actor":"uran","args":{}}"#);
+        assert_eq!(r["result"][1]["stuck_task"], json!(null), "{r}");
+        s.quota_wait_remove("44444444-4444-4444-8444-444444444444").unwrap();
         s.complete(task, "main", crate::tasks::Status::Done, "ok").unwrap();
         let line = format!(r#"{{"id":4,"op":"tasks.cancel","actor":"uran","args":{{"id":{task}}}}}"#);
         let r = call(&c, &line);
@@ -5632,6 +5652,24 @@ mod tests {
         let claimed = s.add("x", "", "user").unwrap();
         s.claim(claimed, "dev").unwrap();
         want.push((claimed, "stuck"));
+        // 等配額重置後續跑的任務：等待 (不算卡住)，對話是要續跑的那段
+        let quota = s.add("x", "", "user").unwrap();
+        s.claim(quota, "dev").unwrap();
+        s.quota_wait_put(&crate::tasks::quota_waits::Wait {
+            chat: "ffffffff-0000-4000-8000-000000000000".into(),
+            agent: "dev".into(),
+            window: crate::tasks::quota_waits::Window::FiveHour,
+            reset_at: 0,
+            resume_ms: i64::MAX / 2,
+            attempts: 1,
+            source: "limit".into(),
+            note: None,
+            task_id: Some(quota),
+            resumed: false,
+            created_ms: 0,
+        })
+        .unwrap();
+        want.push((quota, "quota"));
         let run = s.add("x", "", "user").unwrap();
         s.claim(run, "dev").unwrap();
         s.auto_run_start("dev", run, "0123456789abcdef").unwrap();
@@ -5656,7 +5694,7 @@ mod tests {
         };
         let r = status();
         assert_eq!(list(&r), named(&want), "{r}");
-        assert_eq!(r["active_total"], 11);
+        assert_eq!(r["active_total"], 12);
         assert!(!r.to_string().contains("topsecretvalue"), "{r}");
         assert_eq!(stuck(), json!(moved));
         let running: Vec<_> = r["agents"]
@@ -5695,7 +5733,7 @@ mod tests {
         let r = status();
         assert_eq!(
             (r["active"].as_array().unwrap().len(), &r["active_total"]),
-            (100, &json!(111))
+            (100, &json!(112))
         );
         assert!(list(&r).iter().all(|(id, _)| *id > queued));
     }

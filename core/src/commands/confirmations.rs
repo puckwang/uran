@@ -273,8 +273,12 @@ pub(super) fn send_due(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn
     let Ok(list) = store.confirm_sending_chats() else {
         return;
     };
-    // 等核准的也先不送：先開別的回合，核准後就接續不到
-    let free = |c: &Chat| !busy(store, c) && !threads::awaits_approval(store, c).unwrap_or(true);
+    // 等核准的也先不送：先開別的回合，核准後就接續不到。等配額重置的等續跑完
+    let free = |c: &Chat| {
+        !busy(store, c)
+            && !super::quota_resume::holds(store, &c.id)
+            && !threads::awaits_approval(store, c).unwrap_or(true)
+    };
     for id in list.into_iter().filter(|c| here(c)) {
         let fail = |ids: &[i64], why: &str| {
             let why = chat::mask().editable(&one_line(&crate::sanitize::terminal_safe(why), MAX_TEXT));
@@ -334,7 +338,7 @@ fn send(ctx: &Context, cfg: &Config, store: &Store, c: &Chat, untrusted: bool, f
                "bytes": text.len(), "loosening": true}),
     )
     .map_err(|e| e.0)
-    .and_then(|()| web_chats::begin_send(ctx, cfg, store, c, &text, untrusted));
+    .and_then(|()| web_chats::begin_send(ctx, cfg, store, c, &text, None, untrusted));
     if let Err(why) = sent {
         // 檢查之後別的回合先開始不算失敗：等它結束再送。回合開始後才失敗的 agent 也沒看到
         let other = !chat::started(&why) && store.chat(&c.id).is_ok_and(|c| c.is_some_and(|c| busy(store, &c)));

@@ -94,7 +94,9 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說明、`usage_report` 的結果與內建的 [`uran` Skill](claude-settings.md#內建的-uran-skill)。
 
 - `usage_report`：自己在範圍 (`5h`、`24h`、`7d`) 內的 session 用量 (token、cache hit、估算金額、回合、tool)
+    - 訂閱配額 (`quota`)：5 小時與每週的使用率與重置時間、自己被擋的區間、等待續跑的對話數；`range: quota` 只回這段
     - 一個 session 的診斷 (預設目前的)：context 暴增、沒有壓縮、subagent 用大模型、大的 tool 結果、cache 重寫
+    - 從 `uran agent --remote` 呼叫時，沒有指定 `session` 就不診斷 (多段對話共用一個 session id)
     - 目前的設定與可調範圍、今天還能調幾次
     - 只有 metadata；標題是不可信的文字
 - `tune_self`：調整自己的一個設定 (範圍見 [`agents.<名稱>`](configuration.md#agents名稱))，附原因，下一個 session 生效
@@ -102,6 +104,10 @@ Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說�
     - 請求要來自自己的 Environment；每 24 小時 10 次，值沒有改變時不算也不寫稽核
     - 寫稽核 (`settings_changed`，`via: mcp`)；Agent 在回覆中告訴使用者改了什麼
     - 列在鈴鐺與核准頁的「通知」(寫前後值)，開啟「核准通知」時另發[瀏覽器通知](web/components.md#顯示與操作) (只寫哪個設定)
+- `resume_after_reset`：配額快用完時，預約這段對話在區間 (`5h`、`7d`) 重置後[續跑](tasks.md#配額用完後續跑)，再寫交接、結束回合
+    - 只在 core 開的回合 (WebUI 對話、Thread、任務回合) 內，請求要來自那個回合的 Environment；互動與 `--remote` 的 session 拒絕
+    - 該區間用到 80% 以上、`quota_resume` 為 `auto`、這段對話還沒有等待時才接受
+    - `note` (交接，最多 500 字元) 遮蔽秘密後附在續跑的訊息；使用者在 WebUI 看得到、可取消
 - `draft_issue`：問題出在 uran 時，起草 uran 的 GitHub Issue
     - 只回預填的 `github.com` 網址，由使用者檢查後送出；uran 不連 GitHub
     - 含下列內容時拒絕，錯誤指出類別；設定中的名稱另指出是哪一個

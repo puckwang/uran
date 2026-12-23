@@ -506,6 +506,9 @@ pub enum Op {
     ChatsStart(ChatStart),
     ChatsSend(ChatSend),
     ChatsStop(ChatById),
+    /// 等配額重置的對話：現在續跑、取消續跑 (`docs/tasks.md`「配額用完後續跑」)
+    ChatsResumeNow(ChatById),
+    ChatsResumeCancel(ChatById),
     ChatsClose(ChatById),
     /// 取消封存
     ChatsReopen(ChatById),
@@ -659,6 +662,8 @@ impl Op {
             Op::ChatsStart(_) => "chats.start",
             Op::ChatsSend(_) => "chats.send",
             Op::ChatsStop(_) => "chats.stop",
+            Op::ChatsResumeNow(_) => "chats.resume_now",
+            Op::ChatsResumeCancel(_) => "chats.resume_cancel",
             Op::ChatsClose(_) => "chats.close",
             Op::ChatsReopen(_) => "chats.reopen",
             Op::ChatsRename(_) => "chats.rename",
@@ -747,6 +752,8 @@ impl Op {
                 | Op::ChatsStart(_)
                 | Op::ChatsSend(_)
                 | Op::ChatsStop(_)
+                | Op::ChatsResumeNow(_)
+                | Op::ChatsResumeCancel(_)
                 | Op::ChatsClose(_)
                 | Op::ChatsReopen(_)
                 | Op::ChatsRename(_)
@@ -913,7 +920,12 @@ impl Op {
             Op::ChatsImage(a) => serde_json::to_value(a),
             Op::ChatsStart(a) => serde_json::to_value(a),
             Op::ChatsSend(a) => serde_json::to_value(a),
-            Op::ChatsStop(a) | Op::ChatsClose(a) | Op::ChatsReopen(a) | Op::ChatsThreads(a) => serde_json::to_value(a),
+            Op::ChatsStop(a)
+            | Op::ChatsResumeNow(a)
+            | Op::ChatsResumeCancel(a)
+            | Op::ChatsClose(a)
+            | Op::ChatsReopen(a)
+            | Op::ChatsThreads(a) => serde_json::to_value(a),
             Op::ChatsRename(a) => serde_json::to_value(a),
             Op::ChatsPermit(a) => serde_json::to_value(a),
             Op::ChatsUnqueue(a) => serde_json::to_value(a),
@@ -1107,6 +1119,8 @@ impl Request {
             "chats.start" => Op::ChatsStart(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.send" => Op::ChatsSend(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.stop" => Op::ChatsStop(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.resume_now" => Op::ChatsResumeNow(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.resume_cancel" => Op::ChatsResumeCancel(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.close" => Op::ChatsClose(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.reopen" => Op::ChatsReopen(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.rename" => Op::ChatsRename(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1551,6 +1565,8 @@ mod tests {
             r#"{"id":28,"op":"system.update_claude","actor":"uran","args":{}}"#,
             r#"{"id":28,"op":"system.restart","actor":"uran","args":{"action":"wait"}}"#,
             r#"{"id":28,"op":"system.restart_status","actor":"uran","args":{}}"#,
+            r#"{"id":29,"op":"chats.resume_now","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
+            r#"{"id":30,"op":"chats.resume_cancel","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
             r#"{"id":24,"op":"tasks.transfer","actor":"uran","args":{"id":3,"to":"main"}}"#,
             r#"{"id":24,"op":"tasks.answer","actor":"uran","args":{"question_id":3,"text":"use postgres"}}"#,
             r#"{"id":25,"op":"mirrors.list","actor":"uran","args":{}}"#,
@@ -1657,6 +1673,10 @@ mod tests {
             r#"{"id":1,"op":"auto.stop","actor":"uran","args":{}}"#,
             r#"{"id":1,"op":"auto.order","actor":"uran","args":{"agents":["a"]}}"#,
             r#"{"id":1,"op":"agents.get","actor":"uran","args":{"name":"../x"}}"#,
+            // 配額續跑：id 的路徑穿越、大寫、多餘的欄位
+            r#"{"id":1,"op":"chats.resume_now","actor":"uran","args":{"id":"../x"}}"#,
+            r#"{"id":1,"op":"chats.resume_now","actor":"uran","args":{"id":"01234567-89AB-cdef-0123-456789abcdef"}}"#,
+            r#"{"id":1,"op":"chats.resume_cancel","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","when":0}}"#,
             r#"{"id":1,"op":"tasks.transfer","actor":"uran","args":{"id":0,"to":"main"}}"#,
             r#"{"id":1,"op":"tasks.answer","actor":"uran","args":{"question_id":0,"text":"x"}}"#,
             r#"{"id":1,"op":"tasks.answer","actor":"uran","args":{"question_id":3,"text":""}}"#,

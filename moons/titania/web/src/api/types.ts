@@ -582,6 +582,8 @@ export interface AgentDetail {
   notify?: boolean | null;
   /** 可以記下待確認；舊版 core 沒有這個欄位 (視為開) */
   confirm_later?: boolean;
+  /** 配額用完而中斷的回合：`auto` 重置後續跑 (預設)、`notify` 只通知、`off` */
+  quota_resume?: string | null;
   /** `/workspace/<name>/CLAUDE.md` (沒有時為空字串) */
   memory: string;
   /** Tool 權限 (settings.json) */
@@ -784,7 +786,7 @@ export interface AutoActive {
   task_id: number;
   title: string;
   agent: string;
-  state: "queued" | "running" | "waiting" | "idle" | "review" | "failed" | "session" | "stuck";
+  state: "queued" | "running" | "waiting" | "idle" | "review" | "failed" | "session" | "stuck" | "quota";
   chat_id: string | null;
   origin?: TaskOrigin | null;
 }
@@ -1326,6 +1328,22 @@ export interface ChatView {
   model?: string | null;
   /** 開 Thread 時指定的 effort (沒指定為 null) */
   effort?: string | null;
+  /** 等配額重置後續跑；沒有等待時省略 */
+  quota_wait?: QuotaWaitView | null;
+}
+
+/** 對話在等配額重置 (`docs/tasks.md`「配額用完後續跑」) */
+export interface QuotaWaitView {
+  /** `5h`、`7d` */
+  window: string;
+  /** 續跑的時間 (ms) */
+  resume_ms: number;
+  /** 第幾次因配額中斷 */
+  attempts: number;
+  /** `limit` 回合被擋下、`agent` Agent 預約 */
+  source: string;
+  /** Agent 預約時留下的交接 (不可信的文字，只以純文字顯示) */
+  note?: string | null;
 }
 
 /** 對話清單 (`/api/chats`) 與已封存的 Thread (`/api/chats/threads`) 只帶進度，`steps` 為空；事件頁與未封存的 Thread 帶完整的項目 */

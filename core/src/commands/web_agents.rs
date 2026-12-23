@@ -63,6 +63,13 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
     let sessions = agent::live_session_list(&ctx.path(crate::home::STATE));
     let open = store.list(false).map_err(internal)?;
     let pending = store.approvals(false).map_err(internal)?;
+    // 等配額重置的任務：claim 著但沒有 session 是正常的，不算卡住
+    let waiting: Vec<(String, i64)> = store
+        .quota_waits_pending()
+        .map_err(internal)?
+        .into_iter()
+        .filter_map(|w| Some((w.agent, w.task_id?)))
+        .collect();
     let names = agent_names(
         cfg.agents.keys().cloned(),
         sessions.iter().map(|s| s.agent.clone()),
@@ -87,6 +94,7 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                     && t.status == Status::Claimed
                     && !holds_repo_only(t)
                     && claimed_state(store, &sessions, t).is_ok_and(|(s, _)| s == "stuck")
+                    && !waiting.iter().any(|(a, id)| a == name && *id == t.id)
             });
             let (state, stuck) = if pending.iter().any(|a| a.agent == *name) {
                 ("waiting", None)
@@ -186,6 +194,7 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         pending_per_action: a.pending_per_action,
         notify: a.notify,
         confirm_later: a.confirm_later,
+        quota_resume: a.quota_resume.clone(),
         memory_sha256: crate::assets::sha256_hex(memory.as_bytes()),
         settings_sha256: crate::assets::sha256_hex(settings.as_bytes()),
         memory,
@@ -307,6 +316,9 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         if let Some(on) = a.confirm_later {
             entry.confirm_later = on;
         }
+        if let Some(q) = a.quota_resume {
+            entry.quota_resume = q.map(|q| q.as_str().to_string());
+        }
     }
     // 開指揮或任務佇列、多了可指揮的 Agent (含改成 *)、Thread 層數變大是放寬：它的對話可以讓那個 Agent 執行回合
     // (docs/web/threads.md)。重新打開關掉的內建 tool、多了代你核准的請求、提高等待中的核准上限、重新允許發瀏覽器通知也是放寬 (稽核記 loosening)
@@ -321,7 +333,9 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
             .any(|n| !approves_before.contains(n))
         || disabled_before
             .iter()
-            .any(|t| !cfg.agents[&name].disabled_tools.contains(t));
+            .any(|t| !cfg.agents[&name].disabled_tools.contains(t))
+        // 改成配額重置後自動續跑：core 會自己開回合
+        || modes_before.quota_resume_loosens(&cfg.agents[&name]);
     let after = snapshot(&cfg);
     // permission mode 改成較寬鬆的 (acceptEdits、auto) 是放寬
     let mode_before = before
@@ -1244,10 +1258,18 @@ fn active_tasks(
         .filter(|t| t.status == Status::Claimed && !holds_repo_only(t) && !in_run.contains(&t.id))
         .collect();
     let sessions = agent::live_session_list(&ctx.path(crate::home::STATE));
+    // 等配額重置後續跑的任務 (同一個 Agent 的等待)：claim 著沒有 session 是正常的，顯示為 `quota` (不算卡住)
+    let waits = store.quota_waits_pending().map_err(internal)?;
     let mut out = Vec::new();
     // 超過上限時留新的
     for t in all.iter().rev().take(uran_web_proto::agents::MAX_AUTO_ACTIVE) {
-        let (state, chat_id) = claimed_state(store, &sessions, t).map_err(internal)?;
+        let (state, chat_id) = match waits
+            .iter()
+            .find(|w| w.task_id == Some(t.id) && t.claimed_by.as_deref() == Some(w.agent.as_str()))
+        {
+            Some(w) => ("quota", Some(w.chat.clone())),
+            None => claimed_state(store, &sessions, t).map_err(internal)?,
+        };
         out.push(AutoActive {
             task_id: t.id.max(0) as u64,
             title: mask.field(&t.title),

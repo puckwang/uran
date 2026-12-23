@@ -620,6 +620,18 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
+    /// 把 `updated_ms` 改回 `ms` (之後沒有別的更新時)：配額續跑放棄或取消的通知不算對話的活動，
+    /// 核准的接續仍以回合結束的時間判斷 (`web_chats::continue_after_approvals`)
+    pub fn chat_restore_updated(&self, id: &str, ms: i64, after: i64) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE chats SET updated_ms = ?2 WHERE id = ?1 AND updated_ms >= ?3",
+                params![id, ms, after],
+            )
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
     /// 換下來的事件檔少了 (負數) 或多了 `delta` bytes (不算活動，`updated_ms` 不變)。只加減，不改成實際的大小：
     /// 紀錄落後檔案時 (還原過 tasks.db) 仍要看得出不同，下次附加才會接在檔案的最後一個序號之後
     pub fn chat_add_bytes(&self, id: &str, delta: i64) -> Result<()> {

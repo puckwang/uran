@@ -3,7 +3,7 @@
 
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, ScheduleView, TaskDetail, ThreadList } from "../api/types";
+import type { AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, QuotaWaitView, ScheduleView, TaskDetail, ThreadList } from "../api/types";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, openStarted, useAgentList, useMounted } from "../components/ChatDialogs";
 import { ChatImages } from "../components/ChatImages";
@@ -863,6 +863,8 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
             return post("/api/chats/send", { id, text });
           }}
           onUnqueue={(queue_id) => void post("/api/chats/unqueue", { id, queue_id }, "已取消排入的訊息")}
+          onResumeNow={() => void post("/api/chats/resume_now", { id }, "已排定現在續跑")}
+          onResumeCancel={() => void post("/api/chats/resume_cancel", { id }, "已取消續跑")}
         />
       )}
       <RenameChatDialog chat={renaming && chat ? chat : null} onClose={() => setRenaming(false)} onDone={() => ev.refresh()} />
@@ -974,7 +976,32 @@ function Wakes({ chat }: { chat: string }) {
   );
 }
 
-function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onUnqueue, onReopen }: { chat: ChatView; side: boolean; beside?: ChatView; busy: boolean; reopening: boolean; onSend: (text: string) => Promise<boolean>; onUnqueue: (id: number) => void; onReopen: () => void }) {
+/** 等配額重置的對話：什麼時候續跑、Agent 的交接、立即續跑與取消 */
+function QuotaWaitBar({ wait, busy, onNow, onCancel }: { wait: QuotaWaitView; busy: boolean; onNow: () => void; onCancel: () => void }) {
+  const window = wait.window === "7d" ? "每週" : "5 小時";
+  const why = wait.source === "agent" ? `${window}配額快用完，Agent 預約重置後續跑` : `${window}配額用完`;
+  return (
+    <div className="ch-quota" role="status">
+      <Icon name="clock" size={14} />
+      <span className="ch-quota-text">
+        {why}，{formatMs(wait.resume_ms)} 自動續跑 ({wait.attempts}/3)
+        {wait.note ? (
+          <span className="ch-quota-note" title={clean(wait.note)}>
+            交接：<Txt value={wait.note} />
+          </span>
+        ) : null}
+      </span>
+      <Btn disabled={busy} onClick={onNow}>
+        立即續跑
+      </Btn>
+      <Btn disabled={busy} onClick={onCancel}>
+        取消
+      </Btn>
+    </div>
+  );
+}
+
+function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onUnqueue, onReopen, onResumeNow, onResumeCancel }: { chat: ChatView; side: boolean; beside?: ChatView; busy: boolean; reopening: boolean; onSend: (text: string) => Promise<boolean>; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void }) {
   const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
   const [failed, setFailed] = useState(0);
@@ -1018,12 +1045,19 @@ function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onUnqueu
       </div>
     );
   }
-  const placeholder =
-    canSend(chat.state) ? `回覆 ${clean(chat.agent)}` : ok ? "回合進行中：送出的訊息會在回合結束後送出" : "這個狀態不能送出";
+  const wait = chat.quota_wait ?? null;
+  const placeholder = wait
+    ? "等配額重置：送出的訊息會在續跑時一起送出"
+    : canSend(chat.state)
+      ? `回覆 ${clean(chat.agent)}`
+      : ok
+        ? "回合進行中：送出的訊息會在回合結束後送出"
+        : "這個狀態不能送出";
   return (
     <div className="ch-send">
       <ChatApprovalBar chat={chat} side={side} beside={beside} />
       <Wakes chat={chat.id} />
+      {wait && <QuotaWaitBar wait={wait} busy={acting} onNow={onResumeNow} onCancel={onResumeCancel} />}
       {queued.length > 0 && (
         <ul className="ch-queue" aria-label="排入的訊息">
           {queued.map((q) => (

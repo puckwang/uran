@@ -319,6 +319,29 @@ pub struct AgentEntry {
     /// 可以記下待確認 (MCP tool `confirm_later`，`docs/web/confirmations.md`)；`false` 時不列出這個 tool
     #[serde(skip_serializing_if = "is_true")]
     pub confirm_later: bool,
+    /// 配額用完而中斷的回合 (`docs/tasks.md`「配額用完後續跑」)：`auto` 重置後自動續跑、`notify` 只通知、`off`；
+    /// 省略為 `auto`。只有使用者能改 (不在 `tune_self` 的範圍)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_resume: Option<String>,
+}
+
+/// `quota_resume` 的值 (第一個是省略時的值)
+pub const QUOTA_RESUME: [&str; 3] = uran_web_proto::agents::QUOTA_RESUME;
+
+impl AgentEntry {
+    /// 改成配額重置後自動續跑 (core 會自己開回合)：放寬
+    pub fn quota_resume_loosens(&self, next: &AgentEntry) -> bool {
+        self.quota_resume() != "auto" && next.quota_resume() == "auto"
+    }
+
+    /// 配額用完時的做法 ([`QUOTA_RESUME`] 之一；不合規則的值當 `notify`：不自動開始回合)
+    pub fn quota_resume(&self) -> &str {
+        match self.quota_resume.as_deref() {
+            None => QUOTA_RESUME[0],
+            Some(v) if QUOTA_RESUME.contains(&v) => v,
+            Some(_) => "notify",
+        }
+    }
 }
 
 /// 等待中的核准上限的範圍
@@ -493,6 +516,7 @@ impl Default for AgentEntry {
             pending_per_action: None,
             notify: None,
             confirm_later: true,
+            quota_resume: None,
         }
     }
 }
@@ -610,6 +634,12 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
                 "agents.{name}.compact_tokens must be between {} and {}",
                 COMPACT_TOKENS.start(),
                 COMPACT_TOKENS.end()
+            )));
+        }
+        if a.quota_resume.as_deref().is_some_and(|v| !QUOTA_RESUME.contains(&v)) {
+            return Err(Error::new(format!(
+                "agents.{name}.quota_resume must be one of {}",
+                QUOTA_RESUME.join(", ")
             )));
         }
         if a.read_gate.is_some_and(|g| g != 0 && !READ_GATE.contains(&g)) {
