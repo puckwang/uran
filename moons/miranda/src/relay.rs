@@ -16,6 +16,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWri
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::MAX_LINE;
+use crate::mcp::Shown;
 
 type Reply = Result<Value, String>;
 
@@ -63,7 +64,7 @@ pub struct Relay {
     /// core 連上時通知
     up: Notify,
     /// `tools/list` 上次問到的 (agent, session) → 工作模式 ([`crate::mcp`])
-    modes: Mutex<HashMap<(String, String), (bool, bool)>>,
+    modes: Mutex<HashMap<(String, String), Shown>>,
 }
 
 /// 記住的工作模式筆數上限 (名稱與 session 由 agent 帶來)：滿了就清空
@@ -144,12 +145,12 @@ impl Relay {
     }
 
     /// 這個 session 上次問到的工作模式
-    pub fn known_modes(&self, agent: &str, session: &str) -> Option<(bool, bool)> {
+    pub fn known_modes(&self, agent: &str, session: &str) -> Option<Shown> {
         let m = self.modes.lock().unwrap_or_else(PoisonError::into_inner);
         m.get(&(agent.to_string(), session.to_string())).copied()
     }
 
-    pub fn remember_modes(&self, agent: &str, session: &str, modes: (bool, bool)) {
+    pub fn remember_modes(&self, agent: &str, session: &str, modes: Shown) {
         let mut m = self.modes.lock().unwrap_or_else(PoisonError::into_inner);
         if m.len() >= MAX_MODES {
             m.clear();
@@ -412,10 +413,10 @@ mod tests {
     fn remembered_modes_are_bounded() {
         let relay = Relay::new(Duration::ZERO);
         for i in 0..MAX_MODES + 5 {
-            relay.remember_modes(&format!("a{i}"), "s", (true, false));
+            relay.remember_modes(&format!("a{i}"), "s", Shown::ALL);
         }
         assert_eq!(relay.modes.lock().unwrap().len(), 5);
-        assert_eq!(relay.known_modes("a256", "s"), Some((true, false)));
+        assert_eq!(relay.known_modes("a256", "s"), Some(Shown::ALL));
         assert_eq!(relay.known_modes("a256", "S"), None);
     }
 

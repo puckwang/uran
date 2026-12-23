@@ -335,6 +335,11 @@ pub fn tune_self(store: &Store, home: &Home, agent: &str, source: Option<&str>, 
         }));
     }
     store.self_tune_add(agent, &a.setting, &before, &after, &reason, now)?;
+    // 設定已經改了：通知寫不進去不當成失敗。不含原因 (Agent 寫的文字)
+    let text = format!("{agent} changed its own {}: {before} → {after}", a.setting);
+    if let Err(e) = store.notice_add(agent, crate::tasks::TUNED_NOTICE, &text, None) {
+        dlog!("notice: {}", sanitize::terminal_safe(&e.0));
+    }
     Ok(json!({
         "setting": a.setting, "before": before, "after": after,
         "applies": "from your next session",

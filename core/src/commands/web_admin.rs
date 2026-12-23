@@ -275,6 +275,13 @@ pub(super) fn pending(ctx: &Context) -> OpResult {
         proposed.len() as u64,
         proposed.iter().map(|p| p.created_ms).max(),
     );
+    // 「讓 Agent 修改」結束、等使用者檢視的 Environment：套用或捨棄後消失
+    let review = crate::env_claude::reviews(&ctx.home);
+    push(
+        "claude_review",
+        review.len() as u64,
+        review.iter().filter_map(|(_, at)| *at).max(),
+    );
     let (learn_state, learn) = learn::web_state(&ctx.home);
     push(
         "learn_review",
@@ -296,6 +303,13 @@ pub(super) fn pending(ctx: &Context) -> OpResult {
         .map_err(internal)?;
     if let Some((n, at)) = notices {
         push("notices", n, Some(at));
+    }
+    // Agent 以 notify_user 發的通知：頁面沒開著時沒跳出來的，在這裡看得到
+    let agents = Store::open(&ctx.home)
+        .and_then(|s| s.notices_unread(&[crate::tasks::AGENT_NOTICE], now - NOTICE_ALERT_MS))
+        .map_err(internal)?;
+    if let Some((n, at)) = agents {
+        push("agent_notices", n, Some(at));
     }
     // agent 的提問 (`ask_human`)：問題沒有期限，任務保留到有人回答
     let questions = Store::open(&ctx.home)
@@ -724,6 +738,34 @@ mod tests {
         );
         s.notices_seen(i64::MAX).unwrap();
         assert!(item().is_none(), "read");
+    }
+
+    /// 「讓 Agent 修改」：等檢視時才列出，修改中不列
+    #[test]
+    fn pending_lists_claude_edits_waiting_for_review() {
+        use crate::env_claude::{EnvEdit, Phase, State, save};
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
+        let ctx = Context::for_test(home, crate::config::Config::default());
+        for (phase, want) in [
+            (Phase::PendingOn, None),
+            (Phase::On, None),
+            (Phase::PendingOff, None),
+            (Phase::Review, Some(1)),
+        ] {
+            let edit = EnvEdit {
+                phase,
+                minutes: 10,
+                until_unix: 0,
+                actor: "uran".into(),
+            };
+            let envs = [("web".to_string(), edit)].into();
+            save(&ctx.home, &State { envs }).unwrap();
+            let v = pending(&ctx).unwrap();
+            let got = v.as_array().unwrap().iter().find(|p| p["kind"] == "claude_review");
+            assert_eq!(got.and_then(|p| p["count"].as_i64()), want, "{phase:?}");
+            assert!(got.is_none_or(|p| p["at_ms"].is_null()), "no proposal: no time");
+        }
     }
 
     /// 有 bot 的 draft note 待送出：任務取消後也列出 (不自動刪除)；處理後 (刪除、GitLab 上已不存在) 消失

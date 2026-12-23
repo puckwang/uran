@@ -238,6 +238,28 @@ test("放棄變更後，換頁還沒處理就按上一頁：草稿不留下", as
   await expect(page.getByRole("dialog")).toContainText("放棄 1 項未儲存的變更？");
 });
 
+test("交接檔案：勾選對象要先確認放寬，收回不用", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/agents/main?section=tools");
+  const form = page.getByRole("form", { name: "Agent 設定" });
+  const scope = form.getByRole("group", { name: "可以交接檔案給" });
+  await expect(scope.getByRole("button", { name: "不行" })).toHaveAttribute("aria-pressed", "true");
+  await scope.getByRole("button", { name: "勾選的" }).click();
+  await form.getByRole("group", { name: "可以交接檔案給的 Agent" }).getByRole("checkbox", { name: "reviewer" }).check();
+  const save = form.getByRole("button", { name: "儲存 Agent 設定" });
+  await save.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("讓 main 把檔案交給 reviewer");
+  const sent = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
+  await dialog.getByRole("button", { name: "儲存" }).click();
+  expect((await sent).postDataJSON()).toMatchObject({ handoff_to: ["reviewer"] });
+  await expect(form.getByText("有未儲存的變更")).toHaveCount(0);
+  await scope.getByRole("button", { name: "不行" }).click();
+  const back = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
+  await save.click();
+  expect((await back).postDataJSON()).toMatchObject({ handoff_to: [] });
+});
+
 /** 別處 (CLI、Agent 自己) 改了 Agent 的設定 */
 async function saveElsewhere(page: Page, patch: Record<string, unknown>) {
   const status = await page.evaluate(async (p) => {

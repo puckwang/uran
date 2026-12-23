@@ -91,7 +91,7 @@ uran start
 | | 輸入中的 Secret、私有 registry 憑證立即從頁面與記憶體清掉，重新登入的畫面會說明 |
 | | 同一個帳號登入後接著編輯，焦點回到原本的欄位；換帳號時清除。留言與對話的草稿相同 |
 | | 一個分頁登入後，其他停在登入畫面的分頁一起恢復 (先確認是同一個帳號) |
-| | 不延長 session，草稿不寫入瀏覽器的儲存空間 |
+| | 不延長 session，草稿不寫入瀏覽器的儲存空間 (按[重新載入](#前端是舊版時)時暫存除外) |
 | | 以 wall clock 計時，主機睡眠的時間也算 |
 | | 時鐘倒退到登入或最後操作之前時失效 |
 | 背景請求 | 帶 `X-Uran-Poll: 1`，不算操作 |
@@ -102,9 +102,20 @@ uran start
 | titania 重啟、帳號或密碼雜湊改變 | 所有 session 失效 |
 | session 超過 32 個 | 最舊的失效，記 `web_logout`、`reason: evicted` |
 
+### 前端是舊版時
+
+更新 uran 後，還開著的分頁與安裝成 app 的視窗 (PWA) 仍是舊的前端。頁面與每個回應都帶 build id，兩者不同時，頁首與登入畫面顯示「uran 已更新，這個頁面是舊版」與「重新載入」。
+
+- **build id**：`index.html` 與所有前端檔案的 SHA-256 前 16 個 hex。前端沒有改變的更新不提示。
+- **不自動重新載入**：按下才載入，不打斷輸入。按下後先確認 uran 有回應 (最多等 10 秒)，沒有回應時留在原頁並說明。
+- **草稿**：留言、對話與任務回答的草稿保留，新對話連同選的 Agent。離開頁面時暫存在這個分頁的 `sessionStorage`，新的頁面一載入就讀回並刪除；以別的帳號登入時清除。確認有回應之後才停止而載入失敗時，暫存留到這個分頁下次載入或關閉，在別的分頁登出不會清除。
+- **其他未儲存的修改**：不保留 (含選到一半的回答、學習模式與 GitLab 清單的勾選、設定頁填到一半的欄位、開著的對話框、正在送出的內容)，先確認才重新載入。Secret 與憑證不暫存。
+- 寫入還沒收到結果，或草稿放不進 `sessionStorage` 時，也先確認才重新載入。
+- **多個分頁**：一個分頁發現後，同一個瀏覽器的其他分頁一起提示。
+
 ### 即時更新
 
-會自動更新的畫面資料由 titania 以 SSE 推送，分頁不輪詢 (隱藏分頁的核准通知除外)。同一份資料所有連線共用一次抓取。事件格式見 [titania 協定](../../moons/titania/docs/protocol.md)。
+會自動更新的畫面資料由 titania 以 SSE 推送，分頁不輪詢 (隱藏分頁的瀏覽器通知除外)。同一份資料所有連線共用一次抓取。事件格式見 [titania 協定](../../moons/titania/docs/protocol.md)。
 
 ```
 分頁 A (leader) ──POST /api/stream {A、B、C 的 topic 聯集}──► titania：每個 topic 每 3 或 10 秒取一次，內容改變才推送
@@ -121,7 +132,8 @@ uran start
     - leader 關閉時鎖釋放，下一個分頁接手並立即重新連線
     - 瀏覽器沒有 Web Locks 或 BroadcastChannel 時，每個分頁自己連線
     - 隱藏的分頁不訂閱，回到前景時重新加入；leader 隱藏時仍替其他分頁連線
-    - 例外：開啟核准通知 (設定 → 一般) 時，隱藏的分頁每 60 秒以 `GET /api/overview` (帶 `X-Uran-Poll: 1`，不延長閒置時間) 讀待核准數，更新分頁標題，增加時發通知
+    - 例外：開啟核准通知 (設定 → 一般) 時，隱藏的分頁每 60 秒以 `GET /api/overview` (帶 `X-Uran-Poll: 1`，不延長閒置時間) 讀待核准數，更新分頁標題，增加時發通知；開啟核准通知或 Agent 通知時同樣每 60 秒讀 `GET /api/notices`
+    - 登入到期後收不到通知：隱藏的分頁發最後一則「已登出，重新登入前收不到通知」
     - 連不上 (網路錯誤或 5xx) 時頂端顯示斷線與重試的秒數
     - 瀏覽器 15 秒不讀取時結束
 - **第一次載入、重新整理按鈕**：用一般的 `GET`，算使用者操作
@@ -207,6 +219,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | `Referrer-Policy` | `no-referrer` |
 | `Permissions-Policy` | 除 `clipboard-write=(self)` 外全部關閉 |
 | `Cache-Control` | `no-store` |
+| `X-Uran-Build` | 前端內容的識別，16 個小寫 hex，見[前端是舊版時](#前端是舊版時) |
 | `X-DNS-Prefetch-Control` | `off` |
 | `Server`、`Strict-Transport-Security` | 不送 |
 
@@ -310,6 +323,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 新增、修改、改名、刪除 Agent | `agents.save`、`agents.rename`、`agents.delete` |
 | 寫入 Agent 的 `CLAUDE.md` 與 Tool 權限 | `agents.file` |
 | 新增、修改、改名、刪除 Environment | `environments.save`、`environments.rename`、`environments.delete` |
+| 抓取 SSH 主機的指紋；加入、移除 SSH 登入 | `ssh.scan`；`ssh.add`、`ssh.remove` |
 | 寫入使用者層級的 `CLAUDE.md`、`settings.json` | `claude.set` |
 | 從 GitHub、範圍內的 GitLab 或 marketplace 加入、更新 Skill、Rule、Plugin 等，先預覽再確認 | `claude.add`、`claude.update`、`claude.add_confirm` |
 | 移除 Skill、Rule、Plugin 等 | `claude.remove` |
@@ -321,17 +335,18 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 學習模式的開始、結束、加入勾選的套件 | `learn.start`、`learn.stop`、`learn.apply` |
 | titania 自動送出：登入失敗、CSP 回報、登入、登出、查看、未送出的事件數 | `login.failed`、`csp.report`、`session.login`、`session.logout`、`web.view`、`web.suppressed` |
 
-- 放寬的操作：重新開啟任務、讓 Agent 修改、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、新增與修改排程、啟用與立即執行排程、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、調高 Agent 等待中的核准上限、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移。
+- 放寬的操作：重新開啟任務、讓 Agent 修改、加入 SSH 登入、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、新增與修改排程、啟用與立即執行排程、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、調高 Agent 等待中的核准上限、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移。
 - 放寬的 Environment 修改，稽核記 `loosening: true`。
 - 沒有套用提案的 op。
-- 只在 CLI 的操作：啟動停止整套服務、套用提案、刪除秘密、WebUI 與 db 的密碼、WebUI 的自備憑證 `uran web cert`、唯讀的鍵、從主機上的路徑加入 skill、rule、plugin 等、終端機…
+- 只在 CLI 的操作：匯入既有的 SSH 私鑰、讓一把 key 登入多台主機、啟動停止整套服務、套用提案、刪除秘密、WebUI 與 db 的密碼、WebUI 的自備憑證 `uran web cert`、唯讀的鍵、從主機上的路徑加入 skill、rule、plugin 等、終端機…
 
 ### WebUI 的稽核
 
 所有操作都寫主機稽核，帶 `via: web`、`actor`。
 
-- `settings_changed`：設定、白名單、Secret、Agent、Environment、Claude 設定、轉送、學習模式的變更，以及系統的套用
-- `web`：任務與核准
+- `settings_changed`：設定、白名單、Secret、Agent、Environment、Claude 設定、轉送、SSH 登入、學習模式的變更，以及系統的套用
+    - 加入 SSH 登入記 `key: ssh.<名稱>`、`environment`、目的地與核對過的 `host_key` 指紋
+- `web`：任務與核准，以及抓取 SSH 主機的指紋 (`op: ssh.scan`，連線前先寫，寫不進去就不連線)
     - 回覆的核准記 `reply`：`original_sha256`、`final_sha256`、`edited`，不記內容
     - 發出的內容與核准在同一個 UPDATE 寫入 (還在等待、內容與讀到的相同才生效)：`final_sha256` 就是存入的內容
     - 終端機的 `uran approval approve` 發出原提案，拿不到 WebUI 未完成的編輯

@@ -95,6 +95,7 @@ flowchart LR
     DATA[("~/.uran<br/>設定、秘密、agent home")]
     WS[("workspace<br/>每個 agent 一個資料夾")]
     MRR[("~/.uran/mirrors<br/>GitLab 的 bare mirror")]
+    HO[("~/.uran/handoff<br/>Agent 之間交接的檔案")]
   end
   AG["agent 容器"]
   OB["oberon"]
@@ -106,6 +107,7 @@ flowchart LR
   DATA -. "home 可寫；Claude 設定唯讀" .-> AG
   WS -. "/workspace 可寫" .-> AG
   MRR -. "/mirrors 唯讀" .-> AG
+  HO -. "/handoff 唯讀" .-> AG
   OB -. "寫入 repo" .-> WS
   OB -. "fetch" .-> MRR
   VOL -. "唯讀" .-> REP
@@ -163,6 +165,9 @@ flowchart LR
     - 設定、秘密、狀態等信任資料，與 agent 可寫的 `agent/home` 分開
 - `mirrors/`：權限 0700，不可是 symlink
     - 只有 oberon 寫入，agent 唯讀，主機從不在其中執行 git
+- `handoff/`：權限 0700，不可是 symlink
+    - 只有 core daemon 寫入：[`share_files`](mcp-tools.md#交接檔案) 在來源 Agent 的容器內以 agent 的身分讀檔，檢查後寫成 `<id>/<檔名>`
+    - 不在主機上讀 workspace：agent 可以在檢查後把目錄換成 symlink，讓主機讀到 workspace 以外的檔案
 - **`agent/home` 內建目錄**：每一層都不可是 symlink，實際位置要在 `agent/home` 內
     - 遇到競態時拒絕
 - **workspace 檢查**：設定時與每次 `uran start`、`uran agent` 前都檢查，設定方式見 [configuration.md](configuration.md#workspace)
