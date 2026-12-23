@@ -477,6 +477,10 @@ pub async fn handle(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     let nonce = random::nonce();
     let mut res = dispatch(&app, req, &nonce).await;
     security::apply(res.headers_mut(), &nonce);
+    // 前端以此發現自己是舊版 (16 個 hex，一定是合法的 header 值)
+    if let Ok(v) = HeaderValue::from_str(app.site.build_id()) {
+        res.headers_mut().insert("x-uran-build", v);
+    }
     res
 }
 

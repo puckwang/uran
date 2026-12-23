@@ -439,6 +439,25 @@ async fn index_has_a_fresh_nonce_sri_and_all_headers() {
     let n2 = nonce_of(r2.header("content-security-policy").unwrap());
     assert_ne!(n2, nonce);
     assert!(r2.body.contains(&format!("nonce=\"{n2}\"")));
+    // 頁面與每個回應 (含 401、404、靜態檔) 帶相同的 build id；請求自己帶的不影響
+    let build = r.header("x-uran-build").unwrap().to_string();
+    assert!(build.len() == 16 && build.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    assert!(
+        r.body
+            .contains(&format!(r#"<meta name="uran-build" content="{build}" />"#))
+    );
+    nav.push("X-Uran-Build: 0000000000000000".into());
+    for (path, status) in [
+        ("/api/session", 401),
+        ("/assets/missing.js", 404),
+        ("/assets/index-test.js", 200),
+    ] {
+        let r = send(h.addr, "GET", path, &nav, "").await;
+        assert_eq!(r.status, status, "{path}");
+        let sent: Vec<_> = r.headers.iter().filter(|(k, _)| k == "x-uran-build").collect();
+        assert_eq!(sent.len(), 1, "{path}");
+        assert_eq!(sent[0].1, build, "{path}");
+    }
 }
 
 #[tokio::test]
