@@ -180,7 +180,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
 - **daemon**：`uran start` 在背景啟動，`uran stop`、`uran down` 停止
     - log 在 `state/daemon.log`，見 [cli/README.md](cli/README.md#uran-logs)
     - 每分鐘停止閒置的 Environment 容器
-    - GitLab 設定、秘密、workspace 位置、WebUI 設定、agent 容器的 compose 變數 (`agent.memory`、`cpus`、`git_user_*`、`apt_packages`、`lsp`、`npm_min_age_days`)、`db.enabled`、`engine`、uran binary 改變時，`uran start`、`uran agent` 重啟 daemon
+    - GitLab 設定、秘密、workspace 位置、WebUI 設定、agent 容器的 compose 變數 (`agent.memory`、`cpus`、`git_user_*`、`apt_packages`、`lsp`、`npm_min_age_days`)、`db.enabled`、`engine`、uran binary 改變時，`uran start`、`uran agent` 重啟 daemon；也可從 WebUI [套用並重啟](web/README.md#重啟)，或設定自動重啟
     - 重啟前，存檔的 GitLab 收緊已立即生效，見 [GitLab 設定](gitlab/configuration.md)
     - 全域鎖 `state/uran.lock` 與 `state/daemon.pid` 是檔案鎖：持有的程序結束 (含當機、重開機) 時自動釋放
     - session 紀錄 `state/sessions/<pid>`：pid 存在且在紀錄寫入前就已啟動才算執行中 (殘留紀錄的 pid 被重用時不算)

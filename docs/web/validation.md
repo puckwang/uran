@@ -68,11 +68,18 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 - **Agent 的同時執行數**：1 到 8 的整數
 - **批次分派**：`items` 1 到 50 個，同一個 `kind`、`project`、`iid` 不重複；`kind` 為 `mr`、`issue`，`project` 為專案 id 或路徑 (core 以[由既有的 MR 建立任務](api.md#前端-api)的規則檢查)，`iid` 同 ID；`body` 0 到 16 KiB，可換行與 tab，不含其他控制、bidi、零寬字元；`start` 為布林
 - **Environment**：`domains_mode`、`packages_mode`：`inherit`、`append`、`ignore`
+- **SSH 登入**
+    - 帳號：1 到 32 個字元，`A-Z`、`a-z`、`0-9`、`.`、`_`、`-`，不以 `-` 開頭
+    - 主機：小寫的 `host:port`，規則同網域的 `host:port`，port 必填
+    - host key：`<類型> <base64>`，類型為 `ssh-ed25519`、`ecdsa-sha2-nistp256`、`-nistp384`、`-nistp521`、`ssh-rsa`；core 再檢查內容與類型相符
     - `domains`：0 到 500 項，每項 ≤ 254 bytes，網域規則同上
     - `npm`、`nuget`、`pypi`：各 0 到 500 項，每項 ≤ 214 bytes，套件規則同上
     - `package_requests`：`approve`、`deny`
     - `lifecycle`：`idle`、`always`
     - `idle_minutes`：5 到 1440
+- **環境元件**：`{name, from, components, update, crates_io, allow_recent}`
+    - `from`、`components`：0 到 12 項，每項 `<種類>@<版本>`，不重複；種類為 `node`、`python`、`rust`、`dotnet`，版本為一到三段、每段最多 5 位、開頭不補 0 的數字
+    - core 再檢查 `from` 與目前的清單相同、`crates_io` 只在有 `rust` 時可用
 - **Agent、Environment 的 CLAUDE.md 與 Tool 權限**：0 到 64 KiB
     - 可換行與 tab，無其他看不見的字元
     - Tool 權限另依 [Agent 的 Tool 權限](../claude-settings.md) 檢查

@@ -3,6 +3,7 @@
 // 樣本 tests/fixtures/approvals.json 由 core 的測試產生，格式改變時兩邊的測試都會失敗。
 
 import { approvalRisk, firstLines } from "./approvals";
+import { kindLabel } from "./envComponents";
 
 export interface ApprovalField {
   label: string;
@@ -30,6 +31,11 @@ const BRANCH = "([A-Za-z0-9_./-]+)";
 const SHA = "([0-9a-f]{40})";
 /** Rust 字串常值 (`{:?}`)；截短時引號外有 `…` */
 const QUOTED = '"(?:[^"\\\\]|\\\\.)*"…?';
+
+/** 設定的值：JSON 的字串、數字、布林或清單，或沒有設定 */
+const SCALAR = '(?:"(?:[^"\\\\]|\\\\.)*"|[0-9]+|true|false)';
+const VALUE = `(the default|${SCALAR}|\\[(?:${SCALAR}(?:,${SCALAR})*)?\\])`;
+const settingValue = (v: string) => (v === "the default" ? "預設值" : v);
 
 const text = (lead: string, over: Partial<ApprovalText> = {}): ApprovalText => ({ lead, warnings: [], fields: [], body: null, ...over });
 const short = (sha: string) => sha.slice(0, 12);
@@ -69,10 +75,13 @@ const BY_AGENT: readonly Rule[] = [
         { label: "放到", value: rel!, code: true },
       ],
     })),
-  rule(`wants to comment on ${REF}(?: at (${QUOTED}|[^\\s":]+):([0-9]+)( \\(old\\))?)?${PART}: (.*)`, (ref, file, line, old, part, total, t) =>
+  rule(`wants to comment on ${REF}(?: at (${QUOTED}|[^\\s":]+):([0-9]+)( \\(old\\))?)?(?: in thread ([0-9a-f]+))?${PART}: (.*)`, (ref, file, line, old, thread, part, total, t) =>
     text(`在 ${ref} 留言`, {
       warnings: partial("留言", part, total),
-      fields: file === undefined ? [] : [{ label: "程式碼行", value: `${unquote(file)}:${line}${old ? " (修改前)" : ""}`, code: true }],
+      fields: [
+        ...(file === undefined ? [] : [{ label: "程式碼行", value: `${unquote(file)}:${line}${old ? " (修改前)" : ""}`, code: true }]),
+        ...(thread === undefined ? [] : [{ label: "回覆討論", value: thread, code: true }]),
+      ],
       body: body("留言", t!),
     })),
   rule(`wants to request changes on ${REF}${PART}: (.*)`, (ref, part, total, t) => text(`要求修改 ${ref}`, { warnings: partial("留言", part, total), body: body("留言", t!) })),
@@ -115,6 +124,33 @@ const BY_AGENT: readonly Rule[] = [
     text(`允許 ${eco} 套件 ${name}`, {
       warnings: global === undefined ? [] : ["加到全域清單：所有沿用全域清單的環境都能安裝"],
       fields: [{ label: "範圍", value: global === undefined ? `環境 ${env}` : `全域清單 (含環境 ${global})` }],
+      body: body("原因", why!),
+    })),
+  rule(`asks to change the setting ([a-z0-9_.]+) from ${VALUE} to ${VALUE}(?:; LOOSENS: ([^;\\n]*))?(; WARNING: uran stops processing GitLab tasks [^;\\n]*)?; reason: (.*)`, (key, old, next, loosens, warning, why) =>
+    text(`修改設定 ${key}`, {
+      warnings: [
+        ...(loosens === undefined ? [] : ["這是放寬：Agent 能做的事會變多，或保護會變少"]),
+        ...(warning === undefined ? [] : ["核准後 uran 會停止處理 GitLab 任務：使用 Claude 訂閱時，只能有一人可觸發"]),
+      ],
+      fields: [
+        { label: "目前", value: settingValue(old!), code: true },
+        { label: "改成", value: settingValue(next!), code: true },
+        ...(loosens === undefined ? [] : [{ label: "放寬的內容", value: loosens }]),
+      ],
+      body: body("Agent 寫的原因", why!),
+    })),
+  rule(`asks to allow the domain ([a-z0-9.-]+) in (?:the GLOBAL list \\(every environment that inherits it, ${NAME} included\\)|the ${NAME} environment); LOOSENS: agents there can send data to it; reason: (.*)`, (domain, global, env, why) =>
+    text(`允許連線到 ${domain}`, {
+      warnings: ["這是放寬：Agent 可以把資料送到這個網域", ...(global === undefined ? [] : ["加到全域清單：所有沿用全域清單的環境都能連線"])],
+      fields: [{ label: "範圍", value: global === undefined ? `環境 ${env}` : `全域清單 (含環境 ${global})` }],
+      body: body("Agent 寫的原因", why!),
+    })),
+  rule(`asks to install (node|python|rust|dotnet)@([0-9.]+) from the official image in the ${NAME} environment \\(every agent there can use it\\); reason: (.*)`, (kind, version, env, why) =>
+    text(`安裝 ${kindLabel(kind!)} ${version}`, {
+      fields: [
+        { label: "環境", value: env!, code: true },
+        { label: "來源", value: "官方 image，這個環境的所有 Agent 都能使用" },
+      ],
       body: body("原因", why!),
     })),
   rule("asks: (.*)", (q) => text("想確認一件事", { body: body("提問", q!) })),
@@ -333,6 +369,9 @@ export function approveStep(a: Source & { partial?: boolean }, line: boolean): "
   if (approvalRisk(a.action, a.summary).risk === "high") return "confirm";
   return line ? "read" : "send";
 }
+
+/** 可以一次核准的：看得到完整內容、不必另外確認 (回覆、要看全文、高風險的除外)、主對話沒有正在代核准 */
+export const batchable = <T extends Source & { id: number; partial?: boolean }>(rows: readonly T[], scheduled: ReadonlyMap<number, unknown>): T[] => rows.filter((a) => approveStep(a, false) === "send" && !scheduled.has(a.id));
 
 /** 一行的說明 (清單、對話的提示)：警告在前，欄位與內容接在後面；認不得時為原文的第一行 */
 export function approvalLine(a: Source): string {

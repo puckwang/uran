@@ -72,11 +72,20 @@ pub enum Route {
     MarketAdd,
     MarketRemove,
     MarketBrowse,
+    /// SSH 登入：抓取 host key、產生並加入 key、移除
+    SshScan,
+    SshAdd,
+    SshRemove,
     EnvClaudeSave,
     EnvClaudeEdit,
     EnvClaudeEditStop,
     EnvClaudeReview,
+    EnvComponentsSave,
+    EnvComponentVersions,
+    EnvComponentsCheck,
     SystemApply,
+    SystemRestart,
+    SystemRestartStatus,
     Forwards,
     ForwardPorts,
     ForwardStart,
@@ -197,7 +206,8 @@ impl Route {
             | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend
             | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsPermit | UpstreamsAdd
             | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete
-            | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct
+            | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan
+            | SshAdd | SshRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck
             | ConfirmationsAct | ConfirmationsChange => Method::POST,
             _ => Method::GET,
         }
@@ -255,6 +265,9 @@ impl Route {
                     | ClaudeAdd
                     | ClaudeUpdate
                     | MarketBrowse
+                    | SshScan
+                    | EnvComponentVersions
+                    | EnvComponentsCheck
                     | ConfigCheck
             )
     }
@@ -269,6 +282,7 @@ impl Route {
                 | Agents
                 | AgentsUsage
                 | System
+                | SystemRestartStatus
                 | Auto
                 | Environments
                 | Forwards
@@ -311,7 +325,7 @@ impl Route {
             Route::Usage => Some(&["range"]),
             Route::UsageSession => Some(&["agent", "session"]),
             Route::Chats => Some(&["status"]),
-            Route::ChatsEvents => Some(&["id", "after"]),
+            Route::ChatsEvents => Some(&["id", "after", "before"]),
             Route::ChatsDiff => Some(&["id", "repo"]),
             Route::ChatsImage => Some(&["id", "seq", "n", "part"]),
             Route::GitLabList => Some(&[
@@ -345,7 +359,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 110] = [
+pub const FIXED: [(&str, Route); 118] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -378,6 +392,9 @@ pub const FIXED: [(&str, Route); 110] = [
     ("/api/environments/delete", Route::EnvironmentDelete),
     ("/api/agents/delete", Route::AgentDelete),
     ("/api/environments/rename", Route::EnvironmentRename),
+    ("/api/environments/ssh/scan", Route::SshScan),
+    ("/api/environments/ssh/add", Route::SshAdd),
+    ("/api/environments/ssh/remove", Route::SshRemove),
     ("/api/agents/rename", Route::AgentRename),
     ("/api/tasks/mr", Route::TaskMr),
     ("/api/tasks/dispatch", Route::TaskDispatch),
@@ -397,7 +414,12 @@ pub const FIXED: [(&str, Route); 110] = [
     ("/api/environments/claude/edit", Route::EnvClaudeEdit),
     ("/api/environments/claude/edit/stop", Route::EnvClaudeEditStop),
     ("/api/environments/claude/review", Route::EnvClaudeReview),
+    ("/api/environments/components/save", Route::EnvComponentsSave),
+    ("/api/environments/components/versions", Route::EnvComponentVersions),
+    ("/api/environments/components/check", Route::EnvComponentsCheck),
     ("/api/system/apply", Route::SystemApply),
+    ("/api/system/restart", Route::SystemRestart),
+    ("/api/system/restart/status", Route::SystemRestartStatus),
     ("/api/forwards", Route::Forwards),
     ("/api/forwards/ports", Route::ForwardPorts),
     ("/api/forwards/start", Route::ForwardStart),
@@ -696,6 +718,8 @@ mod tests {
             Route::ClaudeAdd,
             Route::ClaudeUpdate,
             Route::MarketBrowse,
+            Route::EnvComponentVersions,
+            Route::EnvComponentsCheck,
             Route::Agents,
             Route::Claude,
         ] {

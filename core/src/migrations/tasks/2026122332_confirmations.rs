@@ -6,7 +6,7 @@
 use super::Migration;
 
 pub const MIGRATION: Migration = Migration {
-    id: 2026122301,
+    id: 2026122332,
     name: "confirmations",
     sql: "
     CREATE TABLE confirmations (

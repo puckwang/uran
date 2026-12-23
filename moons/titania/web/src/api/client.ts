@@ -5,6 +5,7 @@
 // 重新整理或新分頁時讀回再以 GET /api/session 確認；讀不到就視為未登入。
 // token 只放在 header，不放進 URL。
 
+import { noteBuild } from "../lib/build";
 import type { ApiErrorBody, KeyWarning, LoginResponse, SessionInfo } from "./types";
 
 export class ApiError extends Error {
@@ -41,6 +42,8 @@ let onUnauthorized: () => void = () => {};
 
 // 進行中的請求數 (不含背景輪詢)：頂列的細進度條
 let inflight = 0;
+// 其中的寫入 (POST)：這時重新載入可能中斷，或看不到結果
+let writing = 0;
 const activityListeners = new Set<() => void>();
 
 function setInflight(delta: number): void {
@@ -52,6 +55,9 @@ function setInflight(delta: number): void {
 export function activeRequests(): number {
   return inflight;
 }
+
+/** 進行中的寫入 (POST) 數 */
+export const activeWrites = (): number => writing;
 
 export function subscribeActivity(fn: () => void): () => void {
   activityListeners.add(fn);
@@ -185,9 +191,11 @@ export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
   }
   const tracked = opts.poll !== true;
   if (tracked) setInflight(1);
+  if (method === "POST") writing += 1;
   try {
     return await send<T>(path, method, headers, body, opts, token);
   } finally {
+    if (method === "POST") writing -= 1;
     if (tracked) setInflight(-1);
   }
 }
@@ -219,6 +227,7 @@ async function send<T>(
     if (e instanceof DOMException && e.name === "AbortError") throw e;
     throw new ApiError(0, "無法連線");
   }
+  noteBuild(res.headers.get("x-uran-build"));
   const data = await readJson(res);
   // 401 (session 失效) 與 403 (token 不符)：token 已不能用
   if ((res.status === 401 || res.status === 403) && opts.authRedirect !== false) {
@@ -294,6 +303,7 @@ export async function openStream(topics: string[], onEvent: (e: StreamEvent) => 
     if (e instanceof DOMException && e.name === "AbortError") throw e;
     throw new ApiError(0, "無法連線");
   }
+  noteBuild(res.headers.get("x-uran-build"));
   if (res.status === 401 || res.status === 403) {
     dropCsrf(token);
     if (csrf === null) onUnauthorized();
@@ -330,6 +340,19 @@ export async function loadSession(): Promise<SessionInfo | null> {
       return null;
     }
     throw e;
+  }
+}
+
+/** 等 uran 回應的上限 */
+const REACH_MS = 10_000;
+
+/** uran 有沒有回應 (登入與否都算；連不上、逾時、5xx 不算) */
+export async function reachable(): Promise<boolean> {
+  try {
+    await api("/api/session", { authRedirect: false, poll: true, signal: AbortSignal.timeout(REACH_MS) });
+    return true;
+  } catch (e) {
+    return e instanceof ApiError && e.status > 0 && e.status < 500;
   }
 }
 

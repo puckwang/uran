@@ -31,7 +31,7 @@
 - **clone、link_repo**：不帶任務時，core 建立已 claim 的 `repo` 任務，不經 queued
 - **留言**：`comment`、`review`、`issue_update` 由 core 清洗後，oberon 以 bot 身分發出
     - 預設是 internal note，依 `gitlab.comment_visibility`
-    - thread 是公開的而設定為 internal 時，改發新的 internal note
+    - 觸發的 thread 是公開的而設定為 internal 時，改發新的 internal note；agent 以 `discussion_id` 指定的 thread 則拒絕
     - 每項能力受 `gitlab.allow.*` 控制，core 與 oberon 各拒絕一次
 - **reviewed**：以 draft note 送出審查，把 bot 的 reviewer 狀態設為 Reviewed
     - draft note 不能是 internal
@@ -59,7 +59,11 @@
 - **review 用的讀取**：`read_threads`、`mr_versions`、`read_reports` 綁定自己 claim 中的任務
     - `read_issue`、`search_code` 只限範圍內
     - 上限：每則 8 KiB、每個檔案 32 KiB、合計約 512 KiB
+    - `read_reports` 的 `job` 只接受這個 MR 最新 pipeline 中失敗的 job；log 邊讀邊丟，只處理最後 256 KiB，超過 128 MiB 拒絕
     - core 再檢查範圍與排除，標示為不可信
+- **憑證遮蔽** (`moons/oberon/src/redact.rs`)：diff、程式碼、測試輸出、job log 共用
+    - 先清除控制字元再遮蔽，最後才截斷與分頁：憑證不會被切開而漏掉
+    - 位置與類別放在結果的 `redacted`，core 寫入稽核的 `gitlab`
 - **resolve_thread**：oberon 重新讀取討論串，確認第一則留言是 bot
 - **push**：只能推這個 agent 登記的 repo，推到登記的專案
     - `id` 可以是自己 claim 中的任何 GitLab 任務

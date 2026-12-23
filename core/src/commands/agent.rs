@@ -436,6 +436,8 @@ pub fn prepare(ctx: &Context) -> Result<PathBuf> {
     owner(&prepare_agent_home(&ctx.home)?)?;
     // oberon 的 mirror (agent 唯讀掛載)：0700、非 symlink、擁有者為目前使用者
     home::ensure_private_dir(&mirrors_path(&ctx.home))?;
+    // 交接的檔案 (agent 唯讀掛載)
+    home::ensure_private_dir(&super::handoff::dir(&ctx.home))?;
     // 使用者層級的 Claude 設定 (唯讀掛載的來源)：第一次建立預設值；格式錯誤時拒絕啟動
     crate::claude::ensure(&ctx.home)?;
     // Agent 的 Tool 權限與 Environment 的 CLAUDE.md (唯讀掛載的來源)：不存在時建立預設值
@@ -656,6 +658,7 @@ pub fn remove_agent(
     // 指揮它的 Agent 不再指揮它
     for a in next.agents.values_mut() {
         a.coordinates.retain(|n| n != name);
+        a.handoff_to.retain(|n| n != name);
     }
     next.check()?;
     store.revoke_agent_approvals(name, actor)?;
@@ -665,6 +668,7 @@ pub fn remove_agent(
         .clear_ended_assignee(name)
         .and_then(|()| store.chats_close_agent(name))
         .and_then(|_| store.schedules_pause_agent(name, "its agent was deleted"))
+        .and_then(|()| store.handoffs_forget(name))
     {
         cfg.save(home)?;
         return Err(e);
@@ -974,7 +978,7 @@ pub fn rename_agent(
     for n in next
         .agents
         .values_mut()
-        .flat_map(|a| a.coordinates.iter_mut())
+        .flat_map(|a| a.coordinates.iter_mut().chain(a.handoff_to.iter_mut()))
         .filter(|n| *n == old)
     {
         *n = new.to_string();

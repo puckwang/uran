@@ -756,6 +756,8 @@ pub enum OpClass {
     Turn,
     /// 讀取類
     Read,
+    /// 抓取 SSH host key：由主機連到使用者填的主機
+    Scan,
     /// 要啟動報表容器或重建 Portia 的讀取 (`audit.records`、`audit.summary`、`learn.review`)
     HeavyRead,
     /// 登入成功、登出、未送出的事件數：每筆一筆稽核；與查看分開 (查看再多也不會擠掉登入、登出的紀錄)
@@ -782,6 +784,7 @@ impl OpClass {
             Op::LoginFailed(_) => OpClass::Login,
             Op::CspReport(_) => OpClass::Report,
             Op::SecretsSet(_) | Op::UpstreamsAdd(_) => OpClass::Secret,
+            Op::SshScan(_) => OpClass::Scan,
             Op::WebView(_) => OpClass::View,
             Op::GitLabUpdate(_) | Op::GitLabWatch(_) => OpClass::GitLabWrite,
             Op::GitLabList(_)
@@ -807,6 +810,7 @@ impl OpClass {
             OpClass::LoginSelf => 20,
             OpClass::Write => 60,
             OpClass::Secret => 5,
+            OpClass::Scan => 10,
             OpClass::Turn => 20,
             OpClass::Read => 1200,
             OpClass::HeavyRead => 30,
@@ -1127,15 +1131,18 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::GitLabMine(a) => super::web_gitlab::mine(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a),
         Op::GitLabWatchList(_) => super::web_gitlab::watch_list(ctx, &store()?, mask, actor),
         Op::GitLabUpdate(a) => {
+            let _held = super::restart::hold().ok_or(super::restart::RESTARTING)?;
             super::web_gitlab::update(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a)
         }
         Op::GitLabWatch(a) => super::web_gitlab::watch(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a),
         Op::GitLabSeen(a) => super::web_gitlab::seen(&store()?, actor, a),
         Op::TasksDrafts(a) => super::web_review::drafts(&store()?, &*super::web_review::link()?, mask, a.id),
         Op::TasksDraftPublish(a) => {
+            let _held = super::restart::hold().ok_or(super::restart::RESTARTING)?;
             super::web_review::draft_publish(ctx, &store()?, &*super::web_review::link()?, mask, actor, a)
         }
         Op::TasksDraftDelete(a) => {
+            let _held = super::restart::hold().ok_or(super::restart::RESTARTING)?;
             super::web_review::draft_delete(ctx, &store()?, &*super::web_review::link()?, mask, actor, a)
         }
         Op::ApprovalsReply(a) => super::web_review::reply_view(&store()?, mask, a.id),
@@ -1158,6 +1165,9 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 approval_id: n.approval_id.map(|x| x as u64),
                 approval_status: n.approval_status.clone(),
                 due_ms: n.due_ms,
+                chat: n.chat.clone(),
+                chat_title: n.chat_title.as_deref().map(|t| mask.field(t)),
+                untrusted: n.untrusted,
             })))
         }
         Op::ApprovalsDecide(a) => {
@@ -1365,17 +1375,37 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::MirrorsList(_) => super::web_agents::mirrors_list(ctx, &store()?, mask),
         Op::ClaudeGet(_) => super::web_agents::claude_get(ctx, mask),
         Op::ClaudeSet(a) => super::web_agents::claude_set(ctx, mask, actor, a),
-        Op::ClaudeAdd(a) => super::web_claude::claude_add(ctx, mask, actor, a),
+        Op::ClaudeAdd(a) => {
+            let _held = super::restart::hold().ok_or(super::restart::RESTARTING)?;
+            super::web_claude::claude_add(ctx, mask, actor, a)
+        }
         Op::ClaudeAddConfirm(a) => super::web_claude::claude_add_confirm(ctx, actor, a),
         Op::ClaudeRemove(a) => super::web_claude::claude_remove(ctx, actor, a),
-        Op::ClaudeUpdate(a) => super::web_claude::claude_update(ctx, mask, actor, a),
-        Op::MarketAdd(a) => super::web_claude::market_add(ctx, actor, a),
+        Op::ClaudeUpdate(a) => {
+            let _held = super::restart::hold().ok_or(super::restart::RESTARTING)?;
+            super::web_claude::claude_update(ctx, mask, actor, a)
+        }
+        Op::MarketAdd(a) => {
+            let _held = super::restart::hold().ok_or(super::restart::RESTARTING)?;
+            super::web_claude::market_add(ctx, actor, a)
+        }
         Op::MarketRemove(a) => super::web_claude::market_remove(ctx, actor, a),
-        Op::MarketBrowse(a) => super::web_claude::market_browse(ctx, mask, actor, a),
+        Op::MarketBrowse(a) => {
+            let _held = super::restart::hold().ok_or(super::restart::RESTARTING)?;
+            super::web_claude::market_browse(ctx, mask, actor, a)
+        }
+        Op::SshScan(a) => super::web_ssh::scan(ctx, actor, a),
+        Op::SshAdd(a) => super::web_ssh::add(ctx, mask, actor, a),
+        Op::SshRemove(a) => super::web_ssh::remove(ctx, actor, a),
         Op::EnvClaudeSet(a) => super::web_agents::env_claude_set(ctx, mask, actor, a),
         Op::EnvClaudeEdit(a) => super::web_agents::env_claude_edit(ctx, actor, a),
         Op::EnvClaudeEditStop(a) => super::web_agents::env_claude_edit_stop(ctx, actor, a.name.as_str()),
         Op::EnvClaudeReview(a) => super::web_agents::env_claude_review(ctx, actor, a),
+        Op::SystemRestart(a) => super::restart::act(ctx, actor, a),
+        Op::SystemRestartStatus(_) => super::restart::status(ctx, mask),
+        Op::EnvComponentsSet(a) => super::web_agents::env_components_set(ctx, actor, a),
+        Op::EnvComponentVersions(a) => super::web_agents::env_component_versions(ctx, a.kind),
+        Op::EnvComponentsCheck(a) => super::web_agents::env_components_check(ctx, a.name.as_str()),
         Op::SystemApply(_) => super::web_agents::system_apply(ctx, actor),
         Op::ForwardList(_) => super::web_agents::forward_list(ctx),
         Op::ForwardPorts(_) => super::web_agents::forward_ports(ctx),
@@ -4547,11 +4577,29 @@ mod tests {
             true
         );
         assert!(!loosening(), "narrower");
+        // 交接檔案：省略時保留，多了對象是放寬
+        assert_eq!(save("lead", json!({"handoff_to": ["dev"]}))["ok"], true);
+        assert!(loosening(), "may hand files to dev");
+        assert_eq!(save("lead", json!({}))["ok"], true);
+        let r = call(
+            &c,
+            r#"{"id":4,"op":"agents.get","actor":"uran","args":{"name":"lead"}}"#,
+        );
+        assert_eq!(r["result"]["handoff_to"], json!(["dev"]), "kept when omitted");
+        assert_eq!(save("lead", json!({"handoff_to": ["*"]}))["ok"], true);
+        assert!(loosening(), "all agents");
+        assert_eq!(save("lead", json!({"handoff_to": ["dev"]}))["ok"], true);
+        assert!(!loosening(), "narrower");
         let before = std::fs::read_to_string(c.home.path("settings.toml")).unwrap();
         for bad in [
             json!({"coordinates": ["ghost"]}),
             json!({"coordinates": ["lead"]}),
             json!({"coordinates": ["*", "dev"]}),
+            json!({"handoff_to": ["ghost"]}),
+            json!({"handoff_to": ["lead"]}),
+            json!({"handoff_to": ["*", "dev"]}),
+            json!({"handoff_to": ["dev", "dev"]}),
+            json!({"handoff_to": null}),
             json!({"modes": ["Tasks"]}),
             json!({"modes": ["tasks", "tasks"]}),
             json!({"thread_depth": 4}),
@@ -4935,6 +4983,74 @@ mod tests {
         assert_eq!(audited(), before + 1);
         assert!(op("edit", json!({"name": "web", "minutes": 30}))["error"].is_string());
         assert_eq!(audited(), before + 1);
+    }
+
+    /// 環境元件：畫面上的清單過期、格式變形、沒有 Rust 卻開放 crates.io 都在稽核與安裝之前拒絕；
+    /// `environments.save` 不能順便改元件
+    #[test]
+    fn environment_components_are_checked_before_anything_is_installed() {
+        // 背景工作的紀錄是整個程序共用的：名稱不與其他測試相同
+        let (_t, c) = ctx();
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.environments.insert(
+            "tooled".into(),
+            crate::agents::EnvironmentConfig {
+                slot: 1,
+                components: vec!["node@26".into()],
+                ..Default::default()
+            },
+        );
+        cfg.save(&c.home).unwrap();
+        let before = std::fs::read_to_string(c.home.path("settings.toml")).unwrap();
+        let op = |name: &str, args: Value| {
+            call(
+                &c,
+                &json!({"id": 1, "op": name, "actor": "uran", "args": args}).to_string(),
+            )
+        };
+        let set = |env: &str, from: Value, components: Value, crates: bool| {
+            op(
+                "environments.components_set",
+                json!({"name": env, "from": from, "components": components, "update": false, "crates_io": crates, "allow_recent": false}),
+            )
+        };
+        for (env, from, components, crates, why) in [
+            ("tooled", json!([]), json!(["node@24"]), false, "changed"),
+            ("nowhere", json!([]), json!(["node@24"]), false, "no environment"),
+            ("TOOLED", json!(["node@26"]), json!(["node@24"]), false, ""),
+            ("tooled", json!(["node@26"]), json!(["node@24"]), true, "rust version"),
+            ("tooled", json!(["node@26"]), json!(["node@24", "node@24"]), false, ""),
+            ("tooled", json!(["node@26"]), json!(["node@latest"]), false, ""),
+            ("tooled", json!(["node@26"]), json!(["evil/node@24"]), false, ""),
+            ("tooled", json!(["node@26"]), json!(["node@24/../x"]), false, ""),
+            ("tooled", json!(["node@26"]), json!("node@24"), false, ""),
+        ] {
+            let r = set(env, from.clone(), components.clone(), crates);
+            let e = r["error"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{env} {from} {components}: {r}"));
+            assert!(
+                e.contains(why) && !e.contains("unknown op"),
+                "{env} {from} {components}: {e}"
+            );
+            assert!(super::super::env_components::job(env).is_none(), "{components}");
+        }
+        for kind in ["go", "../node", "NODE", ""] {
+            let r = op("environments.component_versions", json!({"kind": kind}));
+            assert!(r["error"].as_str().is_some(), "{r}");
+        }
+        assert_eq!(std::fs::read_to_string(c.home.path("settings.toml")).unwrap(), before);
+        let lines = host_lines(&c, 1).unwrap_or_default();
+        assert!(!lines.iter().any(|l| l.contains("env_components_request")), "{lines:?}");
+
+        let mut save = json!({"name": "tooled", "domains_mode": "inherit", "domains": [], "packages_mode": "inherit",
+            "npm": [], "nuget": [], "pypi": [], "package_requests": "approve", "lifecycle": "idle", "idle_minutes": 30});
+        assert_eq!(op("environments.save", save.clone())["ok"], true);
+        let components = || Config::load(&c.home).unwrap().environments["tooled"].components.clone();
+        assert_eq!(components(), ["node@26"], "saving keeps the components");
+        save["components"] = json!(["node@24"]);
+        assert!(op("environments.save", save)["error"].is_string());
+        assert_eq!(components(), ["node@26"]);
     }
 
     /// 儲存 Environment 時省略 memory：CLAUDE.md 不變；有給時寫入

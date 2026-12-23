@@ -134,13 +134,16 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - 每次回傳約 24 KiB (位元組)；後面還有時 `next` 為下一次呼叫的參數 (`project`、`iid`、`section`、`offset`，`diff` 另有 `line`、`path`)，否則 `null`
         - `overview`：`discussion_notes` (非系統留言數)、`file_count`、`files_offset`、`files` (`old_path`、`new_path`、`new_file`、`deleted_file`、`renamed_file`、`incomplete`、`added`、`removed`、`lines`)
         - `overview` 且 `offset` 為 0：另有 `state`、`author`、`title`、`description` (≤ 12 KiB)、`source_branch`、`target_branch`、`web_url`
-        - `discussions`：`total` 與非系統留言的 `index`、`author`、`created_at`、`file`、`body` (≤ 8 KiB)；至少一則
+        - `discussions`：`total` 與非系統留言的 `index`、`discussion_id`、`author`、`created_at`、`file`、`body` (≤ 8 KiB)；至少一則
         - `diff`：`file_count` 與 `diffs`，每筆為檔案欄位加上 `lines` (總行數)、`from_line`、`to_line`、`diff` (這一頁的行)；至少一行
         - `diff` 每個檔案 ≤ 4 MiB、每行 ≤ 2 KiB
         - `truncated`：內容因上限截斷，或 GitLab 標記 `too_large`、`collapsed` (`incomplete`)，或討論、檔案達 500 筆；分頁不算
         - 區段錯置 (`path`、`line` 不是 `diff`)、未知區段、找不到 `path` 的檔案時拒絕
         - 文字清除控制字元
         - 需要 `allow.review_mr`
+- 憑證遮蔽：`read_mr` 的 `diff`、`mr_versions` 的 `diffs`、`search_code`、`read_reports` 的憑證換成 `[redacted: 類別]` (`src/redact.rs`)
+    - 有遮蔽時 `result` 另有 `redacted` (`at`、`kind`，這一頁顯示的，最多 50 處) 與 `redacted_count`
+    - `at`：`<新路徑>:<行>`、`<舊路徑>:<行> (old version)` (刪除的行)、`job <名稱> log:<行>`、`output of test <名稱>:<行>`、`test name`、`test classname`、`test file`、`suite name`、`job name`、`job stage` (名稱本身含憑證)、`yaml_errors:<行>`
 - `read_threads` (`kind`、`project_id`、`iid`)：任務的 MR 或 Issue
     - `note_offset`：選用，只回 `offset` 那一個討論串、從第 `note_offset` 則留言起 (用於前一頁標示 `next_note_offset` 的討論串)
     - `offset`：選用，討論串的起點 (從 0 起算)。`read_threads`、`read_issue`、`mr_versions`、`read_reports`、`search_code` 都分頁：一頁約 24 KiB (JSON 長度，至少一項)，`next_offset` 為下一頁的起點，最後一頁為 `null`
@@ -173,12 +176,15 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - 需要 `allow.review_mr` 或 `allow.process_issue`
 - `read_reports` (`kind`：`mr`、`project_id`、`iid`)
     - `offset`：選用，失敗測試的起點
+    - `job`：選用，不與 `offset` 併用；必須是最新 pipeline 中失敗的 job
+        - `result`：`job` (同 `failed_jobs` 的一筆)、`log` (最後 300 行、約 20 KiB、每行 ≤ 2 KiB)、`truncated`
     - `result`：MR 沒有 `head_pipeline` 時 `pipeline: null`
-        - `pipeline`：`id`、`status`、`sha`、`coverage`
+        - `pipeline`：`id`、`status`、`sha`、`coverage`、`yaml_errors` (≤ 2 KiB)
+        - `failed_job_count`、`failed_jobs` (`id`、`name`、`stage`、`reason`、`allow_failure`，最多 20 個)、`job_logs` (以 job id 為鍵；前 3 個不允許失敗的，最後 40 行、約 4 KiB、每行 ≤ 512 位元組)、`jobs_note` (讀不到的原因) 只在 `offset` 為 0 時
         - `pipeline`、`tests` (`total`、`success`、`failed`、`skipped`、`error`)、`suites` (最多 100 個、合計約 8 KiB) 只在 `offset` 為 0 時
         - `failure_count`、`failures`：`failed` 或 `error` 的測試，`output` ≤ 2 KiB；`next_offset`
         - 來源為 pipeline 的 `test_report`
-        - pipeline 在 fork 執行 (`project_id` 不同) 時不讀 report：只有 `pipeline` 與說明的 `note`
+        - pipeline 在 fork 執行 (`project_id` 不同) 時不讀 report 與 job：只有 `pipeline` 與說明的 `note`
         - 需要 `allow.review_mr`
 - `search_code` (`project`、`query`)：`query` 2..=200 字元，不可有控制字元
     - `offset`：選用，結果的起點
@@ -209,6 +215,9 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - `sha` 選用 (40 位小寫 hex)：審查時的 MR head。與目前的 head 不同時，以 `/versions` 找出該版本，用它的 base、start、head 與 diff 定位；不是這個 MR 的版本時拒絕
     - `reply_to`：選用，回在這則留言的 thread
         - 不可與 `position` 同時
+    - `discussion`：選用，回在這個 thread (hex id，不分大小寫)；不可與 `position`、`reply_to` 同時
+        - 不在這個 MR、Issue，或只有系統留言時為錯誤
+        - thread 是公開的而留言要 internal (設定、`internal`，或 `context_note` 的 thread) 時拒絕，不改發新的留言；`draft` 不擋
     - `context_note`：選用，觸發任務的留言
     - `internal`：選用，只接受 `true`：一律 internal (core 在啟動後存檔改回 `comment_visibility = internal` 時帶)
     - `draft`：選用，`true` 時建立 bot 的 draft note (`POST …/draft_notes`)，不發出 (`gitlab.mr.comment_draft`)
@@ -216,13 +225,15 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - draft note 沒有 internal，使用者送出後是公開留言
     - `result`：`note_id`；`draft` 時為 `draft_id`、`draft: true`
         - 新的 thread 或行上留言時，`context_note` 所在的 thread 是 internal 或查不到，一律 internal
+- `comment_check`：參數與檢查同 `comment`，不寫入；`result` 為 `checked: true` (core 請求核准之前，不經過 core 的重送保護)
 - `review` (`project_id`、`iid`、`action`)
     - `action: approve`、`unapprove`：需 `allow.approve`
         - core 已取得使用者核准，或設定為自動核准
         - `expect_sha`：approve 必填，核准時的 MR HEAD，不同就拒絕
         - 不可帶 `body`
     - `action: reviewed`：需 `allow.comment`
-        - `body` 必填，core 已清洗，≤ 512 KiB
+        - `body`：core 已清洗，≤ 512 KiB。省略時 (`gitlab.mr.reviewed_note` 關閉) 不建立 draft，清除殘留後只 `bulk_publish`；不可和 `keep_drafts` 同時
+            - 之後 `GET …/reviewers`：bot 的狀態不是 `reviewed` 或讀不到時，`result` 附 `warning`
         - 不可帶 `expect_sha`
         - 先 `GET …/draft_notes` 列出 bot 在這個 MR 殘留的 draft
         - 逐一 `DELETE …/draft_notes/:draft_note_id`，刪除失敗就中止

@@ -84,11 +84,20 @@ export function mergeEvents(have: readonly ChatEvent[], incoming: readonly ChatE
   return out;
 }
 
+/** 讀到的不接著 `last` (中間的紀錄已因大小刪除)：接上去會看不出少了一段 */
+export const missesAfter = (events: readonly { seq: number }[], last: number): boolean => events[0] !== undefined && events[0].seq > last + 1;
+
+/** 加上往前讀到的事件：只取比目前第一筆舊的 (重複的不重複顯示) */
+export function prependEvents(have: readonly ChatEvent[], older: readonly ChatEvent[]): ChatEvent[] {
+  const first = have.length > 0 ? have[0]!.seq : Infinity;
+  return [...mergeEvents([], older.filter((e) => e.seq < first)), ...have];
+}
+
 /** 留在記憶體的對話數 (最近開過的) */
 export const CACHED_CHATS = 8;
 /** 單一對話超過這個事件數時不留 (避免長對話佔用記憶體；再開時從頭讀) */
 export const CACHED_EVENTS = 5000;
-/** 單一對話的文字合計超過這個長度時也不留 (一段對話的紀錄可以到 64 MiB) */
+/** 單一對話的文字合計超過這個長度時也不留 (一段對話的紀錄可以到 256 MiB) */
 export const CACHED_CHARS = 16 * 1024 * 1024;
 
 /** 事件的文字合計長度 (tool 的輸入與輸出佔絕大部分) */
@@ -96,25 +105,48 @@ export function textLength(events: readonly ChatEvent[]): number {
   return events.reduce((n, e) => n + (e.text?.length ?? 0) + (e.input?.length ?? 0), 0);
 }
 
+/** 一直開著的對話最多留幾個事件、多少文字 */
+export const LIVE_EVENTS = 10_000;
+export const LIVE_CHARS = 32 * 1024 * 1024;
+
+/** 超過上限時只留最新的一半 (不會每來一批就放一次)，至少一筆；沒超過時回傳原本的陣列 */
+export function keepNewest(events: ChatEvent[], maxEvents = LIVE_EVENTS, maxChars = LIVE_CHARS): ChatEvent[] {
+  if (events.length <= 1 || (events.length <= maxEvents && textLength(events) <= maxChars)) return events;
+  let from = events.length - 1;
+  let chars = textLength(events.slice(from));
+  while (from > 0 && events.length - from < maxEvents / 2) {
+    chars += textLength(events.slice(from - 1, from));
+    if (chars > maxChars / 2) break;
+    from--;
+  }
+  return events.slice(from);
+}
+
+interface Cached<C, E> {
+  chat: C;
+  events: E[];
+  older: boolean;
+}
+
 /**
- * 最近開過的對話 (對話資訊與事件)：最多 max 段，超過時丟掉最久沒用的；事件太多的不留。
+ * 最近開過的對話 (對話資訊、事件、前面還有沒有較舊的)：最多 max 段，超過時丟掉最久沒用的；事件太多的不留。
  * 事件只會附加 (seq 遞增)，再開時以最後一筆的 seq 讀之後的事件即可。
  */
 export class ChatCache<C, E> {
-  private items = new Map<string, { chat: C; events: E[] }>();
+  private items = new Map<string, Cached<C, E>>();
   constructor(
     private readonly max = CACHED_CHATS,
     private readonly maxEvents = CACHED_EVENTS,
     private readonly fits: (events: E[]) => boolean = () => true,
   ) {}
-  get(id: string): { chat: C; events: E[] } | undefined {
+  get(id: string): Cached<C, E> | undefined {
     const v = this.items.get(id);
     if (v === undefined) return undefined;
     this.items.delete(id);
     this.items.set(id, v);
     return v;
   }
-  put(id: string, v: { chat: C; events: E[] }): void {
+  put(id: string, v: Cached<C, E>): void {
     this.items.delete(id);
     if (v.events.length > this.maxEvents || !this.fits(v.events)) return;
     this.items.set(id, v);
@@ -172,7 +204,7 @@ export type Item =
   /** startedMs：呼叫的時間 (結果單獨出現時為 null) */
   | { kind: "tool"; seq: number; tool: string; input: string; inputTruncated: boolean; summary: string; result: ToolResult | null; startedMs: number | null }
   /** 權限詢問：allow 為 null 時還沒有回答 (或回合已結束)；text 為逾時等原因 */
-  | { kind: "permit"; seq: number; tool: string; input: string; truncated: boolean; allow: boolean | null; answeredMs: number | null; reason: string; /** 沒有詢問、依先前的允許自動允許的規則 */ auto?: string; /** 代你回答的主對話的 Agent */ by?: string }
+  | { kind: "permit"; seq: number; tool: string; input: string; truncated: boolean; allow: boolean | null; answeredMs: number | null; reason: string; /** 詢問的 id (之前記錄的事件沒有) */ rid?: string; /** 沒有詢問、依先前的允許自動允許的規則 */ auto?: string; /** 代你回答的主對話的 Agent */ by?: string }
   | { kind: "end"; seq: number; text: string; error: boolean; truncated: boolean; durationMs: number | null; tokens: { input: number; output: number } | null }
   /** tool 結果裡的圖片：和 tool 呼叫分開，隱藏 tool 呼叫時仍看得到 */
   | { kind: "images"; seq: number; images: { image: ChatImage; n: number }[] }
@@ -268,13 +300,13 @@ function cleaned(e: ChatEvent): Cleaned {
 }
 
 /**
- * 事件 → 顯示項目：tool 結果接到同一回合 id 相同的 tool 呼叫，沒有 id (之前記錄的事件) 時接到最早還沒有結果的；權限的回答接到同一回合最後一個還沒回答的詢問。
+ * 事件 → 顯示項目：tool 結果接到同一回合 id 相同的 tool 呼叫，沒有 id (之前記錄的事件) 時接到最早還沒有結果的；權限的回答接到同一回合 request_id 相同的詢問，沒有 id 時接到最後一個還沒回答的。
  * 找不到對應的呼叫或詢問時單獨顯示。
  */
 export function groupEvents(events: readonly ChatEvent[]): Item[] {
   const out: Item[] = [];
   const openTools: { turn: number; id: string | undefined; item: Extract<Item, { kind: "tool" }> }[] = [];
-  const openAsks: { turn: number; item: Extract<Item, { kind: "permit" }> }[] = [];
+  const openAsks: { turn: number; id: string | undefined; item: Extract<Item, { kind: "permit" }> }[] = [];
   for (const e of events) {
     switch (e.kind) {
       case "user":
@@ -316,14 +348,14 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
       }
       case "permit": {
         if (e.allow === null || e.allow === undefined) {
-          const item = { kind: "permit" as const, seq: e.seq, tool: clean(e.tool ?? "?"), input: cleaned(e).input, truncated: e.truncated === true, allow: null, answeredMs: null, reason: "" };
+          const item = { kind: "permit" as const, seq: e.seq, tool: clean(e.tool ?? "?"), input: cleaned(e).input, truncated: e.truncated === true, allow: null, answeredMs: null, reason: "", ...(e.request_id !== undefined ? { rid: e.request_id } : {}) };
           out.push(item);
-          openAsks.push({ turn: e.turn, item });
+          openAsks.push({ turn: e.turn, id: e.request_id, item });
           break;
         }
         let i = -1;
         for (let k = openAsks.length - 1; k >= 0; k--) {
-          if (openAsks[k]!.turn === e.turn) {
+          if (openAsks[k]!.turn === e.turn && openAsks[k]!.id === e.request_id) {
             i = k;
             break;
           }
@@ -359,7 +391,7 @@ export type PermitState = "ask" | "allowed" | "denied" | "expired" | "void";
 
 /**
  * 權限詢問卡片的狀態：
- * `ask` 可以回答 (對話在 waiting、這是最後一個還沒回答的詢問)；`allowed`、`denied` 已回答；
+ * `ask` 可以回答 (在對話的 permits 內)；`allowed`、`denied` 已回答；
  * `expired` 10 分鐘沒有回答 (視為拒絕)；`void` 沒有回答就結束 (回合被停止、daemon 重啟)
  */
 export function permitState(item: Extract<Item, { kind: "permit" }>, active: boolean, now: number, expiresMs: number | null): PermitState {
@@ -369,15 +401,21 @@ export function permitState(item: Extract<Item, { kind: "permit" }>, active: boo
   return expiresMs !== null && now >= expiresMs ? "expired" : "ask";
 }
 
-/** 可以回答的詢問：對話為 waiting、有 permit，且是最後一個還沒回答的詢問 (seq)；沒有時為 null */
-export function activeAsk(items: readonly Item[], chat: Pick<ChatView, "state" | "permit"> | null): number | null {
-  if (!chat || chat.state !== "waiting" || !chat.permit) return null;
-  for (let i = items.length - 1; i >= 0; i--) {
-    const it = items[i]!;
-    if (it.kind === "permit" && it.allow === null) return it.seq;
-    if (it.kind === "end") return null;
-  }
-  return null;
+/** 還沒回答的詢問集中在對話最後：回傳它們，與去掉它們的項目 (回答後回到原本的位置) */
+export function splitPermits(items: Item[], chat: Pick<ChatView, "state" | "permits"> | null): { items: Item[]; permits: PermitView[] } {
+  const permits = chat && (chat.state === "waiting" || chat.state === "running") ? chat.permits : [];
+  if (permits.length === 0) return { items, permits };
+  const open = new Set(permits.map((p) => p.request_id));
+  return { items: items.filter((it) => it.kind !== "permit" || it.allow !== null || it.rid === undefined || !open.has(it.rid)), permits };
+}
+
+/** 「全部允許」包含的詢問：卡片上看得到完整內容的；截斷、收合了一部分 (要按「顯示全部」) 的要逐個看過 */
+export function allowable(permits: readonly PermitView[]): PermitView[] {
+  return permits.filter((p) => {
+    if (p.truncated) return false;
+    const parts = permitSections(clean(p.tool), p.input);
+    return parts === null ? !preview(permitInput(p)).more : parts.every((x) => !x.code || !preview(x.text).more);
+  });
 }
 
 /** 剩餘時間 `m:ss` (已到期為 0:00) */
@@ -457,6 +495,25 @@ export function foldRows(items: readonly Item[], fold: boolean, start = 0, hideT
     } else rows.push({ kind: "item", item, index });
   });
   return rows;
+}
+
+/**
+ * 每列的 React key：列裡有上次出現過的項目時沿用那一列的，往前加入較舊的項目 (併進最上面的折疊列) 時不重新掛載，展開的不收合。
+ * `known` 為上次的結果 (項目 → key)
+ */
+export function rowKeys(rows: readonly ItemRow[], known: ReadonlyMap<string, string>): { keys: string[]; known: Map<string, string> } {
+  const next = new Map<string, string>();
+  const used = new Set<string>();
+  const keys = rows.map((row) => {
+    // 圖片與它的 tool 結果同一個 seq
+    const ids = (row.kind === "item" ? [row.item] : row.items).map((it) => `${it.kind === "images" ? "i" : ""}${it.seq}`);
+    let key = ids.map((id) => known.get(id)).find((k) => k !== undefined && !used.has(k)) ?? ids[0] ?? String(row.index);
+    while (used.has(key)) key += "'";
+    used.add(key);
+    for (const id of ids) next.set(id, key);
+    return key;
+  });
+  return { keys, known: next };
 }
 
 /** 折疊列的標題：幾個 Thread 操作、幾個 tool 呼叫 (幾個失敗) */
@@ -572,14 +629,28 @@ export function askQuestions(it: Item): Question[] | null {
   return out;
 }
 
-/** 還在等回答的選擇題：最後一個 AskUserQuestion 之後沒有使用者的訊息時，它的 seq；否則 null */
-export function openQuestion(items: readonly Item[]): number | null {
-  for (let i = items.length - 1; i >= 0; i--) {
-    const it = items[i]!;
-    if (it.kind === "user") return null;
-    if (askQuestions(it) !== null) return it.seq;
+/**
+ * 選擇題 (AskUserQuestion) 的卡片：Agent 可能分成好幾次呼叫，兩則使用者訊息之間的合併在最後一張，一起回答
+ * (回答後也維持合併，看得到選了什麼)。`cards`：卡片的 seq 與它的題目；`merged`：併進別張、不另外顯示的；
+ * `open`：還在等回答的 (之後沒有使用者訊息)
+ */
+export function questionCards(items: readonly Item[]): { cards: Map<number, Question[]>; merged: Set<number>; open: number | null } {
+  const cards = new Map<number, Question[]>();
+  const merged = new Set<number>();
+  let open: number | null = null;
+  for (const it of items) {
+    if (it.kind === "user") open = null;
+    const q = askQuestions(it);
+    if (q === null) continue;
+    const before = open === null ? [] : cards.get(open)!;
+    if (open !== null) {
+      cards.delete(open);
+      merged.add(open);
+    }
+    cards.set(it.seq, [...before, ...q]);
+    open = it.seq;
   }
-  return null;
+  return { cards, merged, open };
 }
 
 /** 「其他」回答的字元上限 (同題目文字的上限) */
