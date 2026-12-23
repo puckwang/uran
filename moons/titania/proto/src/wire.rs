@@ -521,6 +521,13 @@ pub enum Op {
     SchedulesList(Empty),
     SchedulesSave(crate::schedules::ScheduleSave),
     SchedulesAct(crate::schedules::ScheduleAct),
+    /// 流程 (`docs/web/flows.md`)
+    FlowsList(Empty),
+    FlowsRun(crate::flows::FlowById),
+    FlowsSave(crate::flows::FlowSave),
+    FlowsRemove(crate::flows::FlowById),
+    FlowsStart(crate::flows::FlowStart),
+    FlowsAct(crate::flows::FlowAct),
     /// 待確認 (`docs/web/confirmations.md`)
     ConfirmationsList(Empty),
     ConfirmationsAct(crate::confirmations::ConfirmAct),
@@ -672,6 +679,12 @@ impl Op {
             Op::SchedulesList(_) => "schedules.list",
             Op::SchedulesSave(_) => "schedules.save",
             Op::SchedulesAct(_) => "schedules.act",
+            Op::FlowsList(_) => "flows.list",
+            Op::FlowsRun(_) => "flows.run",
+            Op::FlowsSave(_) => "flows.save",
+            Op::FlowsRemove(_) => "flows.remove",
+            Op::FlowsStart(_) => "flows.start",
+            Op::FlowsAct(_) => "flows.act",
             Op::ConfirmationsList(_) => "confirmations.list",
             Op::ConfirmationsAct(_) => "confirmations.act",
             Op::ConfirmationsChange(_) => "confirmations.change",
@@ -761,6 +774,10 @@ impl Op {
                 | Op::ChatsUnqueue(_)
                 | Op::SchedulesSave(_)
                 | Op::SchedulesAct(_)
+                | Op::FlowsSave(_)
+                | Op::FlowsRemove(_)
+                | Op::FlowsStart(_)
+                | Op::FlowsAct(_)
                 | Op::SshAdd(_)
                 | Op::SshRemove(_)
                 | Op::ConfirmationsAct(_)
@@ -847,6 +864,7 @@ impl Op {
             | Op::UpstreamsList(a)
             | Op::PermissionsList(a)
             | Op::SchedulesList(a)
+            | Op::FlowsList(a)
             | Op::ConfirmationsList(a)
             | Op::MigrationsList(a) => serde_json::to_value(a),
             Op::DashboardGet(a) => serde_json::to_value(a),
@@ -931,6 +949,11 @@ impl Op {
             Op::ChatsUnqueue(a) => serde_json::to_value(a),
             Op::SchedulesSave(a) => serde_json::to_value(a),
             Op::SchedulesAct(a) => serde_json::to_value(a),
+            Op::FlowsRun(a) => serde_json::to_value(a),
+            Op::FlowsSave(a) => serde_json::to_value(a),
+            Op::FlowsRemove(a) => serde_json::to_value(a),
+            Op::FlowsStart(a) => serde_json::to_value(a),
+            Op::FlowsAct(a) => serde_json::to_value(a),
             Op::ConfirmationsAct(a) => serde_json::to_value(a),
             Op::ConfirmationsChange(a) => serde_json::to_value(a),
             Op::UpstreamsAdd(a) => serde_json::to_value(a),
@@ -1129,6 +1152,12 @@ impl Request {
             "schedules.list" => Op::SchedulesList(args(raw.args).map_err(|e| (Some(id), e))?),
             "schedules.save" => Op::SchedulesSave(args(raw.args).map_err(|e| (Some(id), e))?),
             "schedules.act" => Op::SchedulesAct(args(raw.args).map_err(|e| (Some(id), e))?),
+            "flows.list" => Op::FlowsList(args(raw.args).map_err(|e| (Some(id), e))?),
+            "flows.run" => Op::FlowsRun(args(raw.args).map_err(|e| (Some(id), e))?),
+            "flows.save" => Op::FlowsSave(args(raw.args).map_err(|e| (Some(id), e))?),
+            "flows.remove" => Op::FlowsRemove(args(raw.args).map_err(|e| (Some(id), e))?),
+            "flows.start" => Op::FlowsStart(args(raw.args).map_err(|e| (Some(id), e))?),
+            "flows.act" => Op::FlowsAct(args(raw.args).map_err(|e| (Some(id), e))?),
             "confirmations.list" => Op::ConfirmationsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "confirmations.act" => Op::ConfirmationsAct(args(raw.args).map_err(|e| (Some(id), e))?),
             "confirmations.change" => Op::ConfirmationsChange(args(raw.args).map_err(|e| (Some(id), e))?),
