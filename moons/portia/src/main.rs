@@ -40,6 +40,14 @@ fn run() -> Result<(), Box<dyn Error>> {
         let cfg = load_config(args)?;
         return Ok(runtime()?.block_on(health(&cfg))?);
     }
+    if args.next_if(|a| a == "latest").is_some() {
+        let before = args.next().ok_or("latest needs a UTC time")?;
+        if let Some(extra) = args.next() {
+            return Err(format!("unknown argument: {extra}").into());
+        }
+        println!("{}", runtime()?.block_on(portia::latest::claude_code(&before))?);
+        return Ok(());
+    }
     let cfg = load_config(args)?;
     // 稽核寫入與伺服器各用一個 runtime：關閉伺服器的 runtime 會丟棄仍在傳送的連線，
     // 這些下載在丟棄時送出稽核 (`stream-interrupted`)，再由另一個 runtime 寫完
@@ -162,7 +170,7 @@ fn load_config(mut args: impl Iterator<Item = String>) -> Result<Config, String>
         match arg.as_str() {
             "-c" | "--config" => explicit = Some(PathBuf::from(args.next().ok_or("--config needs a path")?)),
             "-h" | "--help" => {
-                println!("usage: portia [health] [--config <path>]");
+                println!("usage: portia [health] [--config <path>] | portia latest <UTC time>");
                 std::process::exit(0);
             }
             other => return Err(format!("unknown argument: {other}")),

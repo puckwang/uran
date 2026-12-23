@@ -271,6 +271,13 @@ if [ ! -e "$HOME/.uran/agent/home/.claude" ]; then
     check "uran status reports the read-only mount after repair" sh -c "\"$UR\" status | grep -q 'mounted read-only'"
 fi
 
+log "uran update"
+# 剛建置的 image 已是冷卻期內能裝的最新版：portia 查得到版本，更新不重建 image 與容器
+before="$(agent_id)"
+check "uran update reads both versions" sh -c "\"$UR\" update | grep -c -E '^(Claude Code|uran): [0-9]+[.][0-9]+[.][0-9]+' | grep -qx 2"
+check "uran update claude has nothing to do" sh -c "\"$UR\" update claude | grep -q 'is up to date'"
+check "the agent container is kept" test "$(agent_id)" = "$before"
+
 log "package proxy over HTTPS (Portia)"
 # agent 信任 Portia 的 CA：拿到 Portia 的回應 (enforce 模式下未允許的套件回 403)，不是 TLS 錯誤
 portia_status() { in_agent curl -sS -o /dev/null -w '%{http_code}' https://portia:8443/npm/uran-e2e-not-allowed; }

@@ -224,7 +224,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 
 | 級別 | 鍵 | 儲存時 |
 |---|---|---|
-| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations` | 直接寫入，放寬的也不另外確認 |
+| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations`、`updates.check` | 直接寫入，放寬的也不另外確認 |
 | | `gitlab.*`，`gitlab.url` 除外 | |
 | | `db.enabled`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.chat_images`、`web.self_wakes`、`permissions.redefine`、`permissions.package_source` | |
 | 待確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](../cli/README.md#uran-confirm) 才套用；`config.get` 回傳提議的值 (遮蔽秘密) |

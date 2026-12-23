@@ -203,19 +203,25 @@ pub(super) fn audit_summary(ctx: &Context, mask: &Masker, days: u16) -> OpResult
 
 // ---------------------------------------------------------------- 待處理
 
-/// agent image 的建置時間 (image inspect；結果沿用 1 分鐘)
-static IMAGE: Mutex<Option<(Instant, Option<i64>)>> = Mutex::new(None);
+/// agent image 的建置時間與內容；讀不到時為 `None`
+type AgentImage = (Option<i64>, Option<super::update::Image>);
 
-fn image_created(ctx: &Context) -> Option<i64> {
-    ctx.engine.get()?;
+/// 結果沿用 1 分鐘，讀不到也是 (不在每次輪詢都起一個容器)
+static IMAGE: Mutex<Option<(Instant, AgentImage)>> = Mutex::new(None);
+
+fn agent_image(ctx: &Context) -> AgentImage {
+    if ctx.engine.get().is_none() {
+        return (None, None);
+    }
     let mut g = IMAGE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, v)) = *g
+    if let Some((at, v)) = &*g
         && at.elapsed() < Duration::from_secs(60)
     {
-        return v;
+        return v.clone();
     }
-    let v = services::agent_image_created_within(ctx, Duration::from_secs(6));
-    *g = Some((Instant::now(), v));
+    let created = services::agent_image_created_within(ctx, Duration::from_secs(6));
+    let v = (created, super::update::image(ctx, created));
+    *g = Some((Instant::now(), v.clone()));
     v
 }
 
@@ -237,11 +243,19 @@ pub(super) fn pending(ctx: &Context) -> OpResult {
             });
         }
     };
-    let created = image_created(ctx);
-    let stale = created
+    let (created, image) = agent_image(ctx);
+    let tools = image.as_ref().map(|i| i.tools_ms).or(created);
+    let stale = tools
         .and_then(|c| services::stale_days(c, now, cfg.agent.image_max_age_days))
         .unwrap_or(0);
-    push("image_stale", stale.max(0) as u64, created);
+    push("image_stale", stale.max(0) as u64, tools);
+    // `at`：第一次看到這個版本的時間 (略過之後，更新的版本會再通知)
+    let new = super::update::status(ctx, &cfg, image.as_ref());
+    for (kind, found) in [("claude_code_update", new.claude_code), ("uran_update", new.uran)] {
+        if let Some((_, at)) = found {
+            push(kind, 1, Some(at));
+        }
+    }
     push(
         "network_disallowed",
         policy::disallowed_entries(&cfg).len() as u64,

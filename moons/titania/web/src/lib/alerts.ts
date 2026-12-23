@@ -52,7 +52,9 @@ const taskId = (v: unknown): number | null => (typeof v === "number" && Number.i
 
 const PENDING: Record<string, (n: number, task: number | null) => { text: string; label: string | null; to: string }> = {
   // WebUI 沒有重建 image 的操作：到版本頁看建議與指令
-  image_stale: (n) => ({ text: `Agent image 已建置 ${n} 天`, label: "查看", to: "#/settings/version" }),
+  image_stale: (n) => ({ text: `Playwright、Chromium 已安裝 ${n} 天`, label: "查看", to: "#/settings/version" }),
+  claude_code_update: () => ({ text: "Claude Code 有新版本", label: "查看", to: "#/settings/version" }),
+  uran_update: () => ({ text: "uran 有新版本", label: "查看", to: "#/settings/version" }),
   network_disallowed: (n) => ({ text: `網路白名單有 ${n} 個現在不允許的網域`, label: "查看", to: "#/settings/network" }),
   migration: () => ({ text: "設定遷移待確認", label: null, to: "#/settings/general" }),
   start_needed: () => ({ text: "設定已變更：需要在終端機執行 uran start 才會生效", label: null, to: "#/settings/general" }),

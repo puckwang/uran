@@ -1806,12 +1806,16 @@ test("設定：版本唯讀，agent image 過舊時顯示天數", async ({ page 
   const w = await watch(page);
   await login(page);
   await page.goto("/#/settings/version");
-  const row = (label: string) => page.locator(".frow", { hasText: label });
+  const row = (label: string) => page.locator(".frow").filter({ has: page.getByText(label, { exact: true }) });
   await expect(row("Claude Code")).toContainText("2.1.335");
+  await expect(row("Claude Code").locator(".tag")).toHaveText("新版 2.1.353");
+  await expect(row("Claude Code")).toContainText("uran update claude");
+  await expect(row("Claude Code").getByRole("button", { name: /複製.*Claude Code/ })).toBeVisible();
+  await expect(row("檢查新版本")).toContainText("檢查過");
   await expect(row("Playwright")).toContainText("1.65.1");
   await expect(row("Chromium")).toContainText("—");
   await expect(row("Agent image").locator(".tag")).toHaveText("建議重建");
-  await expect(row("Agent image").locator(".tag")).toHaveAttribute("title", "已建置 9 天");
+  await expect(row("Agent image").locator(".tag")).toHaveAttribute("title", "Playwright、Chromium 已安裝 9 天");
   await expect(row("Agent image")).toContainText("uran start --rebuild");
   await expect(page.locator(".savebar")).toHaveCount(0);
   await expect(page.locator(".form input, .form button:not(.copy-btn):not(.set-info-btn)")).toHaveCount(0);

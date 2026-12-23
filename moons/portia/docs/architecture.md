@@ -51,7 +51,8 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 
 | 模組 | 職責 |
 |---|---|
-| `main` | 讀設定、啟動 server、停止 (有期限)、`health` 子指令 |
+| `main` | 讀設定、啟動 server、停止 (有期限)、`health` 與 `latest` 子指令 |
+| `latest` | 查 `registry.npmjs.org` 上 Claude Code 可安裝的最新版本 |
 | `config` | TOML 設定 |
 | `proxy` | 共通轉發流程 |
 | `policy` | 白名單與 `*` 比對 |

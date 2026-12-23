@@ -46,6 +46,8 @@
     - WebUI 啟用且設了密碼時另啟動 titania
     - image 缺少或過期時先建置
     - [`--rebuild`](#uran-start---rebuild-與-claude-code-版本)
+- `uran update [claude]`：查 Claude Code 與 uran 有沒有新版；`uran update claude` 更新 Claude Code
+    - [說明](#uran-update)
 - `uran stop`：停止 core daemon 與所有容器，容器保留
     - 下次 `uran start` 沿用
     - 停止期間設定改變時重建
@@ -166,7 +168,23 @@
     - 建置失敗時沿用舊 image 與容器
 - **舊 image**：成功後清除 uran 自己被取代的 image
     - base image、build cache 與其他 image 不動
-- **過舊提醒**：agent image 建置超過 [`agent.image_max_age_days`](../configuration.md#agent-容器) 天時，`uran start`、`uran agent` 在 stderr 提醒
+- **過舊提醒**：agent image 的 Playwright、Chromium 安裝超過 [`agent.image_max_age_days`](../configuration.md#agent-容器) 天時，`uran start`、`uran agent` 在 stderr 提醒
+
+## `uran update`
+
+容器內的 Claude Code 不自動更新 (`DISABLE_AUTOUPDATER`)，以 `uran update claude` 更新。
+
+- `uran update`：立即查一次，列出 Claude Code 與 uran 目前與可用的版本，不更新
+    - 有一個查不到時 exit code 不是 0
+- `uran update claude`：先執行 `uran start`，有新版時只重裝 image 內的 Claude Code，其他步驟沿用建置快取
+    - 開著的 session 不中斷：該 Environment 的容器在 session 都結束、下次使用時換上新版
+    - 建置失敗時沿用舊 image 與容器
+    - 之後因設定改變而重建 image 時沿用這個版本，直到 `uran start --rebuild` 或 `agent.npm_min_age_days` 改變
+- **可用的版本**：npm 的 `latest`；發佈未滿 [`agent.npm_min_age_days`](../configuration.md#agent-容器) 天時，是夠久的最新一版
+- **每日檢查**：core daemon 執行時每 24 小時查一次，失敗後 6 小時再試，可用 [`updates.check`](../configuration.md#updates) 關閉
+    - 有新版時 `uran start`、`uran agent` 在 stderr 提醒，WebUI 列在鈴鐺與版本頁
+    - 只通知，不自動更新
+- **uran 的新版**：以 Homebrew 安裝時，第一次查到後 24 小時才通知，因為 formula 比 Release 晚更新
 
 ## GitLab (oberon)
 

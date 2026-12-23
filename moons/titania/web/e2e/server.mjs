@@ -2042,6 +2042,11 @@ async function handleApi(req, res, url) {
       chromium: null,
       agent_image_built_ms: Date.now() - 9 * 86400000,
       agent_image_stale_days: 9,
+      claude_code_update: "2.1.353",
+      claude_code_pending: null,
+      uran_update: null,
+      uran_homebrew: true,
+      updates_checked_ms: 1764633600000,
     });
   if (path === "/api/settings/secrets" && method === "POST") {
     const b = await readBody(req);

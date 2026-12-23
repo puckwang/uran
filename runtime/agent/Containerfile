@@ -5,9 +5,8 @@ FROM docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099
 
 FROM docker.io/library/ubuntu:24.04@sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
 
-# Claude Code 與 Playwright：latest (預設，建置時取得最新版) 或固定版本 x.y.z。
+# Playwright 與 (後面的) Claude Code：latest (預設，建置時取得最新版) 或固定版本 x.y.z。
 # 檢查由 check-versions.sh 執行；實際裝到的版本寫入 /opt/uran/ 供追溯
-ARG URAN_CLAUDE_CODE_VERSION=latest
 ARG URAN_PLAYWRIGHT_VERSION=latest
 # npm 冷卻期 (天，`agent.npm_min_age_days`)：只裝發佈超過這麼多天的版本 (含相依)，避開剛發佈、尚未被發現的惡意版本；0 為不冷卻
 ARG URAN_NPM_MIN_AGE_DAYS=3
@@ -48,23 +47,15 @@ RUN apt-get update \
 # Node 由官方 image 複製，避免 Ubuntu 套件版本過舊
 COPY --from=node /usr/local/ /usr/local/
 
-# Claude Code + Playwright (Chromium 與系統相依) 裝在 image 層，執行期不需對外下載。
-# 兩者預設 latest (Chromium 版本隨 Playwright：舊版有已知漏洞)，受 npm 冷卻期限制 (Chromium 隨 Playwright 一併冷卻)；裝完後讀 package.json 記下實際版本 (必須是 x.y.z，否則 build 失敗)，
-# 並記下 Chromium 的版本；`uran status` 與 image 過舊提醒顯示它們。
-# --ignore-scripts：任何套件 (含相依) 的 lifecycle script 都不在建置時以 root 執行；Claude Code 的 postinstall
-# (把原生 binary 複製到定位) 改由 install-claude-native.sh 完成。Chromium 由 `playwright install` 從 Playwright 的 CDN 下載
+# Playwright (Chromium 與系統相依) 裝在 image 層，執行期不需對外下載。預設 latest (Chromium 版本隨 Playwright：舊版有
+# 已知漏洞)，受 npm 冷卻期限制 (Chromium 一併冷卻)；裝完後讀 package.json 記下實際版本 (必須是 x.y.z，否則 build 失敗)，
+# 並記下 Chromium 的版本；`uran status` 顯示它們。Claude Code 在後面的步驟安裝。
+# --ignore-scripts：任何套件 (含相依) 的 lifecycle script 都不在建置時以 root 執行。Chromium 由 `playwright install` 從 Playwright 的 CDN 下載
 COPY --chmod=755 check-versions.sh /opt/uran/check-versions.sh
-COPY --chmod=755 install-claude-native.sh /opt/uran/install-claude-native.sh
-RUN /opt/uran/check-versions.sh "${URAN_CLAUDE_CODE_VERSION}" "${URAN_PLAYWRIGHT_VERSION}" \
+RUN /opt/uran/check-versions.sh latest "${URAN_PLAYWRIGHT_VERSION}" \
  && before="$(/opt/uran/check-versions.sh --before "${URAN_NPM_MIN_AGE_DAYS}")" \
  && npm install -g --ignore-scripts ${before:+"--before=$before"} \
-      "@anthropic-ai/claude-code@${URAN_CLAUDE_CODE_VERSION}" \
       "playwright@${URAN_PLAYWRIGHT_VERSION}" \
- && installed="$(node -p 'require(process.argv[1]).version' "$(npm root -g)/@anthropic-ai/claude-code/package.json")" \
- && /opt/uran/check-versions.sh --installed "$installed" \
- && /opt/uran/install-claude-native.sh "$(npm root -g)" "$(uname -m)" \
- && printf '%s\n' "$installed" > /opt/uran/claude-code-version \
- && chmod 644 /opt/uran/claude-code-version \
  && pw="$(node -p 'require(process.argv[1]).version' "$(npm root -g)/playwright/package.json")" \
  && /opt/uran/check-versions.sh --installed "$pw" \
  && printf '%s\n' "$pw" > /opt/uran/playwright-version \
@@ -113,6 +104,21 @@ RUN set -eu; \
       rm -rf /var/lib/apt/lists/*; \
       cp /opt/uran/ssh_config /etc/ssh/ssh_config; \
     fi
+
+# Claude Code：放在費時的步驟之後，`uran update claude` 只改這個 ARG，前面的步驟沿用快取。latest (預設) 或固定版本 x.y.z，
+# 同樣受 npm 冷卻期限制。postinstall (把原生 binary 複製到定位) 不執行，改由 install-claude-native.sh 完成
+ARG URAN_CLAUDE_CODE_VERSION=latest
+COPY --chmod=755 install-claude-native.sh /opt/uran/install-claude-native.sh
+RUN /opt/uran/check-versions.sh "${URAN_CLAUDE_CODE_VERSION}" latest \
+ && before="$(/opt/uran/check-versions.sh --before "${URAN_NPM_MIN_AGE_DAYS}")" \
+ && npm install -g --ignore-scripts ${before:+"--before=$before"} \
+      "@anthropic-ai/claude-code@${URAN_CLAUDE_CODE_VERSION}" \
+ && installed="$(node -p 'require(process.argv[1]).version' "$(npm root -g)/@anthropic-ai/claude-code/package.json")" \
+ && /opt/uran/check-versions.sh --installed "$installed" \
+ && /opt/uran/install-claude-native.sh "$(npm root -g)" "$(uname -m)" \
+ && printf '%s\n' "$installed" > /opt/uran/claude-code-version \
+ && chmod 644 /opt/uran/claude-code-version \
+ && npm cache clean --force
 
 # 不需要的網路工具一律不安裝；若有套件 (含 agent.apt_packages) 順帶裝入則 build 失敗 (openssh-client 只在 URAN_SSH 有值時)
 RUN if [ -n "${URAN_SSH}" ]; then ssh=; else ssh="ssh scp sftp"; fi; \

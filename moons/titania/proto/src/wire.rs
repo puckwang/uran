@@ -1339,8 +1339,18 @@ pub struct VersionView {
     pub chromium: Option<String>,
     /// agent image 的建置時間 (epoch 毫秒)；image 不存在時為 `None`
     pub agent_image_built_ms: Option<i64>,
-    /// 超過 `agent.image_max_age_days` 時為已建置的天數 (與 `uran start` 的提醒同一規則)
+    /// 超過 `agent.image_max_age_days` 時為Playwright、Chromium 已安裝的天數 (與 `uran start` 的提醒同一規則)
     pub agent_image_stale_days: Option<i64>,
+    /// 有新版時的版本 (`updates.check` 關閉、還沒查到或已是最新時為 `None`)。Claude Code 與 agent image 內的比，
+    /// 並受 `agent.npm_min_age_days` 限制
+    pub claude_code_update: Option<String>,
+    /// agent image 已有的 Claude Code 比執行中的容器新：session 結束後換上
+    pub claude_code_pending: Option<String>,
+    pub uran_update: Option<String>,
+    /// 以 Homebrew 安裝 (更新指令不同)
+    pub uran_homebrew: bool,
+    /// 最後一次查到版本的時間 (epoch 毫秒)
+    pub updates_checked_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

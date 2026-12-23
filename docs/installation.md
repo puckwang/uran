@@ -120,7 +120,12 @@ uran status
 - **設定**：`settings.toml` 自動遷移，原檔先備份
     - 會放寬權限的遷移要 `uran config migrate --yes` 才套用，見 [configuration.md](configuration.md#設定遷移)
 
-Claude Code 與 Playwright 不跟著 binary 升級。要取得最新版時執行 `uran start --rebuild`，見 [CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本)。
+Claude Code 與 Playwright 不跟著 binary 升級：
+
+- **只更新 Claude Code**：`uran update claude`，見 [CLI](cli/README.md#uran-update)
+- **兩者與系統套件**：`uran start --rebuild`，見 [CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本)
+
+uran 每天查一次新版並通知，`uran config set updates.check false` 關閉。
 
 ## 移除
 

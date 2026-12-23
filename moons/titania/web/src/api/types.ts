@@ -166,8 +166,15 @@ export interface VersionView {
   playwright: string | null;
   chromium: string | null;
   agent_image_built_ms: number | null;
-  /** 超過 agent.image_max_age_days 時為已建置的天數 */
+  /** 超過 agent.image_max_age_days 時為 Playwright、Chromium 已安裝的天數 */
   agent_image_stale_days: number | null;
+  /** 有新版時的版本 (updates.check 關閉、還沒查到或已是最新時為 null) */
+  claude_code_update: string | null;
+  /** agent image 已有、執行中的容器還沒換上的版本 */
+  claude_code_pending: string | null;
+  uran_update: string | null;
+  uran_homebrew: boolean;
+  updates_checked_ms: number | null;
 }
 
 export interface SecretView {

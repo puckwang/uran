@@ -58,6 +58,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("agent.audit_source", Kind::Choice(&["otel", "hook"])),
     ("agent.decoys", Kind::Bool),
     ("agent.decoy_locations", Kind::Subset(DECOY_LOCATIONS)),
+    ("updates.check", Kind::Bool),
     ("gitlab.enabled", Kind::Bool),
     ("gitlab.url", Kind::Text),
     ("gitlab.trigger_users", Kind::List),

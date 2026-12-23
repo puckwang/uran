@@ -39,6 +39,7 @@ mod ssh;
 mod task;
 pub mod task_run;
 mod threads;
+mod update;
 pub mod web;
 mod web_admin;
 mod web_agents;
@@ -480,6 +481,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
             env,
         } => return forward::run(&ctx, &env, container_port, host_port),
         Command::Status => services::status(&ctx),
+        Command::Update { what } => update::run(&mut ctx, what),
         Command::Task { cmd } => task::run(&ctx, cmd),
         Command::Approval { cmd } => task::approval(&ctx, cmd),
         Command::Decoy { cmd } => match cmd {

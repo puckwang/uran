@@ -139,10 +139,23 @@ pub fn build_args(agent_no_cache: bool) -> &'static [&'static str] {
     }
 }
 
-/// 驗證 Containerfile 後建置所有 image。
-pub fn run(ctx: &Context) -> Result<()> {
+/// 指定 Claude Code 版本的 `--build-arg` (只接受 x.y.z；Containerfile 再檢查一次)；`None` 為 Containerfile 的 latest
+fn claude_arg(version: Option<&str>) -> Result<Option<String>> {
+    match version {
+        None => Ok(None),
+        Some(v) if super::update::parse(v).is_some() => Ok(Some(format!("--build-arg=URAN_CLAUDE_CODE_VERSION={v}"))),
+        Some(v) => Err(Error::new(format!("invalid Claude Code version {v:?}"))),
+    }
+}
+
+/// 驗證 Containerfile 後建置所有 image。`claude_code`：`uran update claude` 裝過的版本 (沿用它的快取，不退回舊的 latest)
+pub fn run(ctx: &Context, claude_code: Option<&str>) -> Result<()> {
     check_containerfiles(ctx)?;
-    process::run(ctx.compose_build()?.args(build_args(false)))?;
+    process::run(
+        ctx.compose_build()?
+            .args(build_args(false))
+            .args(claude_arg(claude_code)?),
+    )?;
     prune_old_images(ctx);
     Ok(())
 }
@@ -175,9 +188,45 @@ pub fn rebuild_agent(ctx: &Context) -> Result<()> {
     Ok(())
 }
 
+/// 驗證 Containerfile 後以指定的 Claude Code 版本建置 agent image，其他步驟沿用快取 (`uran update claude`)
+pub fn update_claude(ctx: &Context, version: &str) -> Result<()> {
+    check_containerfiles(ctx)?;
+    process::run(
+        ctx.compose_all()?
+            .arg("build")
+            .args(claude_arg(Some(version))?)
+            .arg("agent"),
+    )?;
+    prune_old_images(ctx);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 只接受 x.y.z：選項、其他套件、tag 都不會進到 build arg
+    #[test]
+    fn claude_arg_accepts_only_plain_versions() {
+        assert_eq!(claude_arg(None).unwrap(), None);
+        assert_eq!(
+            claude_arg(Some("2.1.353")).unwrap().unwrap(),
+            "--build-arg=URAN_CLAUDE_CODE_VERSION=2.1.353"
+        );
+        for bad in [
+            "",
+            "latest",
+            "2.1",
+            "2.1.3-beta",
+            "2.1.3\n",
+            " 2.1.3",
+            "2.1.3 --no-cache",
+            "npm:evil@1.0.0",
+            "../x",
+        ] {
+            assert!(claude_arg(Some(bad)).is_err(), "{bad:?}");
+        }
+    }
 
     /// 清除只針對 uran 的標籤、只清 dangling (不帶 -a、--all)，標籤與 compose 的 build.labels 一致
     #[test]

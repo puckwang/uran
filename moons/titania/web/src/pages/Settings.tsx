@@ -1374,6 +1374,8 @@ function Secrets() {
 /** 版本：唯讀；agent image 超過 agent.image_max_age_days 時以警示色顯示天數 */
 /** 重建 agent image 的指令 (docs/cli/README.md) */
 const REBUILD_CMD = "uran start --rebuild";
+const UPDATE_CMD = "uran update claude";
+const BREW_CMD = "brew update && brew upgrade uran";
 
 function Version() {
   const { data, error, loading, reload } = useApi<VersionView>("/api/settings/version");
@@ -1392,9 +1394,32 @@ function Version() {
             <>
             <FormRow label="uran" labelId="ver-uran">
               {text(data?.uran)}
+              {data?.uran_update && (
+                <>
+                  <span className="tag warn">新版 {data.uran_update}</span>
+                  {data.uran_homebrew ? (
+                    <>
+                      <InfoTip id="ver-uran-tip" text="在終端機執行右側的指令，再執行 uran start" />
+                      <span className="mono dim">{BREW_CMD}</span>
+                      <CopyButton text={BREW_CMD} label="更新 uran 的指令" />
+                    </>
+                  ) : (
+                    <span className="mono dim">github.com/puckwang/uran/releases</span>
+                  )}
+                </>
+              )}
             </FormRow>
             <FormRow label="Claude Code" labelId="ver-claude-code">
               {text(data?.claude_code)}
+              {data?.claude_code_pending && <span className="dim">{data.claude_code_pending} 已裝好，session 結束後換上</span>}
+              {data?.claude_code_update && (
+                <>
+                  <span className="tag warn">新版 {data.claude_code_update}</span>
+                  <InfoTip id="ver-claude-tip" text={`在終端機執行 ${UPDATE_CMD}：只重裝 Claude Code，開著的 session 不中斷`} />
+                  <span className="mono dim">{UPDATE_CMD}</span>
+                  <CopyButton text={UPDATE_CMD} label="更新 Claude Code 的指令" />
+                </>
+              )}
             </FormRow>
             <FormRow label="Playwright" labelId="ver-playwright">
               {text(data?.playwright)}
@@ -1406,14 +1431,17 @@ function Version() {
               <span className="frow-t">{built == null ? "—" : formatTime(new Date(built).toISOString(), false)}</span>
               {stale != null && (
                 <>
-                  <span className="tag warn" title={`已建置 ${stale} 天`}>
+                  <span className="tag warn" title={`Playwright、Chromium 已安裝 ${stale} 天`}>
                     建議重建
                   </span>
-                  <InfoTip id="ver-image-tip" text={`agent image 已建置 ${stale} 天，超過 agent.image_max_age_days。在終端機執行 ${REBUILD_CMD} 重建 (一併更新 agent 內的 CLI 與工具)，WebUI 不能重建`} />
+                  <InfoTip id="ver-image-tip" text={`Playwright、Chromium 已安裝 ${stale} 天，超過 agent.image_max_age_days。在終端機執行 ${REBUILD_CMD} 重建 (一併更新 agent 內的 CLI 與工具)，WebUI 不能重建`} />
                   <span className="mono dim">{REBUILD_CMD}</span>
                   <CopyButton text={REBUILD_CMD} label="重建的指令" />
                 </>
               )}
+            </FormRow>
+            <FormRow label="檢查新版本" labelId="ver-checked">
+              <span className="frow-t">{data?.updates_checked_ms == null ? "還沒有檢查結果" : `${formatTime(new Date(data.updates_checked_ms).toISOString(), false)} 檢查過`}</span>
             </FormRow>
             </>
           )}

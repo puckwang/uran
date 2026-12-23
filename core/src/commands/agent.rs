@@ -489,6 +489,7 @@ pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]
     services::ensure_environment(ctx, &env)?;
     services::ensure_daemon_or_warn(ctx);
     services::warn_if_image_stale(ctx);
+    super::update::warn(ctx);
     let sid = new_session_id();
     let session = Session::start(
         &ctx.path(home::STATE),

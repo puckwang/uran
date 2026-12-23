@@ -7,6 +7,13 @@
 
 ## [Unreleased]
 
+### Added
+- `uran update claude`：只更新 agent image 內的 Claude Code，不用整個重建；開著的 session 不中斷，結束後換上
+- 每天檢查 Claude Code 與 uran 的新版，在鈴鐺、版本頁、`uran start`、`uran agent` 通知，不自動更新；`uran update` 立即查詢。主機因此每天連一次 `github.com`，`uran config set updates.check false` 關閉
+
+### Changed
+- 升級後第一次 `uran start` 會重建 agent image (Claude Code 移到最後的步驟)
+
 ## [0.6.1] - 2026-12-23
 
 ### 升級注意

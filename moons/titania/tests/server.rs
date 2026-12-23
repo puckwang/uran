@@ -162,7 +162,9 @@ fn default_answer() -> Answer {
             "secrets.status" => json!([{"name": "github", "set": true, "updated": null}]),
             "version" => json!({
                 "uran": "0.1.0", "claude_code": "2.1.335", "playwright": null, "chromium": "1234",
-                "agent_image_built_ms": 1764633600000_i64, "agent_image_stale_days": 9
+                "agent_image_built_ms": 1764633600000_i64, "agent_image_stale_days": 9,
+                "claude_code_update": "2.1.353", "claude_code_pending": null, "uran_update": null,
+                "uran_homebrew": false, "updates_checked_ms": 1764633600000_i64
             }),
             "config.get" => json!({"entries": [
                 {"key": "engine", "value": "auto", "writable": true, "pending": false},

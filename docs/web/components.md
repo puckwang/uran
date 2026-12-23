@@ -76,7 +76,8 @@
 
 ## 顯示與操作
 
-- **待處理：`pending.list`**：agent image 過舊
+- **待處理：`pending.list`**：agent image 過舊 (Playwright、Chromium 的安裝時間)
+    - Claude Code (`claude_code_update`)、uran (`uran_update`) 有新版：「查看」開版本頁；略過後，更新的版本會再列出
     - 網路白名單有現在不允許的網域
     - 設定遷移待確認：顯示名稱，「套用」開確認對話框 (列出放寬的項目)；不能略過
     - GitLab 啟用但 bot token 未設定

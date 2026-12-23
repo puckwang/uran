@@ -6121,6 +6121,8 @@ pub fn run(ctx: &Context) -> Result<()> {
                 std::thread::sleep(Duration::from_secs(60));
             }
         });
+        // Claude Code 與 uran 的新版本：每天查一次
+        scope.spawn(move || super::update::watch(ctx));
         // 簽章容器的 SSH 金鑰：啟動時與每 30 秒補上 (容器重啟後記憶體是空的)
         scope.spawn(move || {
             let mut last = super::ssh::Reconciled::default();

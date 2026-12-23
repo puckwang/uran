@@ -15,7 +15,7 @@
 ## Project Structure
 
 - `src/`：原始碼資料夾
-    - `main.rs`：讀設定、啟動 server、停止 (有期限)、`health`
+    - `main.rs`：讀設定、啟動 server、停止 (有期限)、`health`；`latest.rs`：`portia latest` (Claude Code 可安裝的最新版本)
     - `config.rs`：TOML 設定
     - `proxy.rs`：共通轉發流程、路由、網址改寫、host 轉發
     - `conn.rs`：連線數上限與逾時 (`moons/miranda` 有同樣的一份，兩份一起改)；`tls.rs`：HTTPS
