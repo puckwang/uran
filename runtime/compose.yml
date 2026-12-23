@@ -384,6 +384,8 @@ services:
       # oberon 的 mirror (~/.uran/mirrors)：agent 的 repo 以 alternates 讀取物件、`git fetch origin` 更新；唯讀
       # (建立容器後以 mountinfo 確認)。編輯容器不掛載
       - ${URAN_MIRRORS:-/nonexistent}:/mirrors:ro
+      # Agent 之間交接的檔案 (~/.uran/handoff；share_files)：只有 core 寫入，唯讀。編輯容器不掛載
+      - ${URAN_HANDOFF:-/nonexistent}:/handoff:ro
       # ~/.claude (對話紀錄、登入狀態；~/.uran/agent/claude，不在 agent home 裡，agent 換不掉掛載來源) 是獨立的
       # 掛載點：容器內不能改名或刪除它，下面的唯讀掛載就搬不走 (否則 agent 可以 `mv ~/.claude` 後重建一份可寫的設定)
       - ${URAN_AGENT_CLAUDE:-/nonexistent}:/home/agent/.claude

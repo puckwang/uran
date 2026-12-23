@@ -35,6 +35,11 @@
     "summary": "main wants to comment on group/app!42 at \"src/a.rs:1: ok\":12: 真的留言\n\t縮排"
   },
   {
+    "action": "gitlab comment",
+    "agent": "main",
+    "summary": "main wants to comment on group/app!42 in thread 6a9c1750b37d: 已修正 in thread ab: 看這裡"
+  },
+  {
     "action": "comment",
     "agent": "main",
     "summary": "main wants to comment on group/sub/app#7: 已修正"

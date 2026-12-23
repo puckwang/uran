@@ -527,3 +527,108 @@ test("多個視窗共用一條即時更新串流，leader 關閉時另一個接�
   await expect.poll(async () => (await streams()).open).toBe(1);
   expect((await streams()).last.some((t) => t.includes("000000000004"))).toBe(true);
 });
+
+test("平行的權限詢問：一起列出、逐個回答、先回答還沒輪到的、全部允許", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  const start = async () => {
+    await page.goto("/#/chats/new");
+    await page.getByRole("textbox", { name: "第一句" }).fill("平行詢問");
+    await page.getByRole("textbox", { name: "第一句" }).press("Enter");
+  };
+  await start();
+  const main = page.getByRole("region", { name: "對話", exact: true }).last();
+  const group = main.getByRole("group", { name: "等你回答的權限詢問" });
+  const cards = group.locator(".ch-permit.ask");
+  await expect(cards).toHaveCount(3);
+  await expect(cards.locator(".ch-permit-sec pre")).toHaveText(["npm run lint", "npm run typecheck", "npm run build"]);
+  // 還沒輪到的：標明可以先回答，沒有倒數
+  await expect(cards.nth(2)).toContainText("接著要執行 Bash，可以先允許");
+  await expect(cards.nth(2).getByRole("button", { name: "拒絕" })).toHaveCount(0);
+  await expect(cards.locator(".ch-left")).toHaveCount(2);
+  await expect(group.locator(".ch-permits-a")).toContainText("3 個等你回答 · 1 個還沒輪到，可以先允許");
+  // 拒絕第二個：移回對話中並取得焦點，其他的仍在等
+  await cards.nth(1).getByRole("button", { name: "拒絕" }).click();
+  await expect(cards).toHaveCount(2);
+  const denied = main.getByRole("region", { name: "權限詢問：已拒絕" });
+  await expect(denied).toContainText("npm run typecheck");
+  await expect(denied).toBeFocused();
+  // 全部允許：逐個送出
+  const sent: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/chats/permit")) sent.push(r.postData() ?? "");
+  });
+  await group.getByRole("button", { name: "全部允許 (2)" }).click();
+  await expect(group).toHaveCount(0);
+  await expect(main.getByRole("region", { name: "權限詢問：已允許" })).toHaveCount(2);
+  expect(sent.map((x) => (JSON.parse(x) as { allow: boolean }).allow)).toEqual([true, true]);
+  await expect(main.locator(".ch-text").last()).toHaveText("測試通過。");
+  await done();
+});
+
+test("平行的權限詢問：連按兩下「允許」不會允許移上來的下一個", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/chats/new");
+  await page.getByRole("textbox", { name: "第一句" }).fill("平行詢問");
+  await page.getByRole("textbox", { name: "第一句" }).press("Enter");
+  const cards = page.getByRole("group", { name: "等你回答的權限詢問" }).locator(".ch-permit.ask");
+  await expect(cards).toHaveCount(3);
+  await cards.first().getByRole("button", { name: "允許" }).click();
+  // 移上來的那一刻 (逐個畫面檢查) 按鈕是停用的，之後才能按
+  const paused = await page.waitForFunction(() => {
+    const c = document.querySelectorAll(".ch-permits .ch-permit.ask");
+    return c.length === 2 ? { off: c[0]!.querySelector<HTMLButtonElement>(".ch-permit-a button")?.disabled } : null;
+  });
+  expect(await paused.jsonValue()).toEqual({ off: true });
+  await expect(cards.first().getByRole("button", { name: "允許" })).toBeEnabled();
+  await done();
+});
+
+test("分成好幾次呼叫的選擇題：合併成一張，一次答完再送出", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/chats/new");
+  await page.getByRole("textbox", { name: "第一句" }).fill("問我 (複選、分開)");
+  await page.getByRole("textbox", { name: "第一句" }).press("Enter");
+  const main = page.getByRole("region", { name: "對話", exact: true }).last();
+  const card = main.getByRole("group", { name: "Agent 的問題" });
+  await expect(card).toHaveCount(1);
+  await expect(card.locator("legend")).toHaveCount(2);
+  const send = card.getByRole("button", { name: "送出回答" });
+  await card.getByRole("radio", { name: "CSV" }).check();
+  await expect(send).toBeDisabled();
+  await card.getByRole("checkbox", { name: "日期" }).check();
+  await send.click();
+  await expect(main.locator(".ch-bubble").last()).toContainText("- 要用哪種格式？：CSV\n- 要哪些欄位？：日期");
+  // 回答後維持合併，看得到選了什麼
+  await expect(card).toHaveCount(1);
+  await expect(card.getByRole("radio", { name: "CSV" })).toBeChecked();
+  await done();
+});
+
+test("核准頁：一次核准這一頁的，高風險的不包含；取消不送出", async ({ page }) => {
+  await page.request.get("/__e2e/approvals?add=1&many=3");
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/approvals");
+  const sent: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST" && r.url().includes("/api/approvals/")) sent.push(new URL(r.url()).pathname);
+  });
+  await expect(page.getByText("高風險、回覆與要看全文的仍要個別核准")).toBeVisible();
+  await page.getByRole("button", { name: /^核准這 \d+ 筆…$/ }).click();
+  const box = page.getByRole("dialog", { name: "一次核准多筆" });
+  await expect(box).toContainText("#102");
+  // 不受信任來源的內容 (5)、改 CI 的 push (3) 是高風險，不在清單
+  await expect(box).not.toContainText(/#[35] /);
+  await page.keyboard.press("Escape");
+  expect(sent).toEqual([]);
+  await page.getByRole("button", { name: /^核准這 \d+ 筆…$/ }).click();
+  await box.getByRole("button", { name: /^核准 \d+ 筆$/ }).click();
+  await expect(page.getByText(/^已核准 \d+ 筆$/).first()).toBeVisible();
+  expect(sent.sort()).toEqual([100, 101, 102].map((n) => `/api/approvals/${n}/approve`));
+  await expect(page.locator(".ap-card")).not.toHaveCount(0);
+  await page.request.get("/__e2e/approvals?reset=1");
+  await done();
+});

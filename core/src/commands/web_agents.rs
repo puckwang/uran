@@ -168,6 +168,7 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         model: a.model.as_deref().map(|m| mask.field(m)),
         permission_mode: a.permission_mode.clone(),
         coordinates: a.coordinates.iter().map(|n| mask.field(n)).collect(),
+        handoff_to: a.handoff_to.iter().map(|n| mask.field(n)).collect(),
         modes: a.modes.clone(),
         thread_depth: a.thread_depth,
         effort: a.effort.clone(),
@@ -183,6 +184,7 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         read_gate: a.read_gate,
         pending_approvals: a.pending_approvals,
         pending_per_action: a.pending_per_action,
+        notify: a.notify,
         memory_sha256: crate::assets::sha256_hex(memory.as_bytes()),
         settings_sha256: crate::assets::sha256_hex(settings.as_bytes()),
         memory,
@@ -265,6 +267,9 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         .unwrap_or_default();
     if let Some(entry) = cfg.agents.get_mut(&name) {
         entry.coordinates = a.coordinates.items().to_vec();
+        if let Some(h) = &a.handoff_to {
+            entry.handoff_to = h.items().to_vec();
+        }
         // 省略的工作模式、層數、effort 保留原值 (WebUI 只在改過時送)
         if let Some(m) = &a.modes {
             entry.modes = m.items().to_vec();
@@ -295,13 +300,18 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         if let Some(n) = a.pending_per_action {
             entry.pending_per_action = n.map(|n| n.get());
         }
+        if let Some(n) = a.notify {
+            entry.notify = n;
+        }
     }
     // 開指揮或任務佇列、多了可指揮的 Agent (含改成 *)、Thread 層數變大是放寬：它的對話可以讓那個 Agent 執行回合
-    // (docs/web/threads.md)。重新打開關掉的內建 tool、多了代你核准的請求、提高等待中的核准上限也是放寬 (稽核記 loosening)
+    // (docs/web/threads.md)。重新打開關掉的內建 tool、多了代你核准的請求、提高等待中的核准上限、重新允許發瀏覽器通知也是放寬 (稽核記 loosening)
     let approves_before = crate::permits::listed_approves(&modes_before);
     let loosening = loosening
         || modes_before.modes_loosen(&cfg.agents[&name])
         || modes_before.pending_loosens(&cfg.agents[&name])
+        || modes_before.handoff_loosens(&cfg.agents[&name])
+        || (!modes_before.notifies() && cfg.agents[&name].notifies())
         || crate::permits::listed_approves(&cfg.agents[&name])
             .iter()
             .any(|n| !approves_before.contains(n))
@@ -556,7 +566,7 @@ pub(super) fn environments_list(ctx: &Context, mask: &Masker) -> OpResult {
                 .map(|(n, _)| n.clone())
                 .collect(),
             forwards: e.forwards.clone(),
-            ssh: crate::ssh::logins(&cfg, &name),
+            ssh: crate::ssh::views(&cfg, &ctx.home, &name),
             settings: mask.editable(&crate::env_claude::read_settings(&ctx.home, &name).unwrap_or_default()),
             claude_edit: claude_edit_view(ctx, mask, &name),
             container: match &running {
@@ -724,6 +734,8 @@ pub(super) fn env_claude_review(
 
 /// 「套用」後還有 session 的 Environment：daemon 在 session 結束後重建 (daemon 的記憶體；重啟即忘記，畫面會再顯示)
 static APPLY_PENDING: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+/// [`apply_after_sessions`] 查不到 (例如容器引擎剛啟動)：下一輪再查
+static RESCAN: AtomicBool = AtomicBool::new(false);
 
 /// 系統頁的「套用」：設定已改變的 Environment 容器，沒有 session 的立即重建，有 session 的等它們結束
 pub(super) fn system_apply(ctx: &Context, actor: &Username) -> OpResult {
@@ -779,8 +791,26 @@ fn apply_outdated(
     out
 }
 
+/// 重啟後：還沒套用設定的 Environment (有 session 而沿用舊容器) 交給 [`apply_pending`]；其他的不必等
+pub fn apply_after_sessions(ctx: &Context) {
+    RESCAN.store(false, Ordering::Relaxed);
+    match services::outdated_environments(ctx) {
+        Ok(list) => APPLY_PENDING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(list.into_iter().map(|o| o.environment)),
+        Err(e) => {
+            RESCAN.store(true, Ordering::Relaxed);
+            dlog!("environments with old settings: {}", safe(e));
+        }
+    }
+}
+
 /// daemon 每 30 秒：「套用」時還有 session 的 Environment，session 結束後重建
 pub fn apply_pending(ctx: &Context) {
+    if RESCAN.load(Ordering::Relaxed) {
+        apply_after_sessions(ctx);
+    }
     let pending: Vec<String> = APPLY_PENDING
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -2607,7 +2637,11 @@ mod tests {
         let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
         let ctx = Context::for_test(home, Default::default());
         assert!(services::outdated_environments(&ctx).is_err());
+        // 重啟後第一次查不到：之後每輪再查
+        apply_after_sessions(&ctx);
+        assert!(RESCAN.load(Ordering::Relaxed));
         apply_pending(&ctx);
+        assert!(RESCAN.swap(false, Ordering::Relaxed), "asked again");
         assert!(APPLY_PENDING.lock().unwrap().remove("zzbusy"), "still waiting");
         assert!(APPLY_PENDING.lock().unwrap().remove("zznew"), "still waiting");
     }

@@ -589,7 +589,7 @@ impl<'de> Deserialize<'de> for Coordinates {
             Ok(Self(v))
         } else {
             Err(serde::de::Error::custom(
-                "coordinates must be [\"*\"] or at most 16 agent names, each once",
+                "must be [\"*\"] or at most 16 agent names, each once",
             ))
         }
     }
@@ -777,6 +777,9 @@ pub struct AgentSave {
     pub permission_mode: Option<PermissionMode>,
     /// 開了 `coordinate` 時可指揮的其他 Agent：空為只有自己，`["*"]` 為全部 (`docs/web/threads.md`)
     pub coordinates: Coordinates,
+    /// 可以把檔案交給哪些 Agent；省略為保留原值 (新建時為不能交接)，`["*"]` 為全部
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub handoff_to: Option<Coordinates>,
     /// 工作模式 ([`MODES`])；省略為保留原值 (新建時為只有對話)
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub modes: Option<Modes>,
@@ -822,6 +825,9 @@ pub struct AgentSave {
     /// 其中同一種操作的上限；省略為保留原值，`null` 為 [`DEFAULT_PENDING_PER_ACTION`]
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
     pub pending_per_action: Option<Option<PendingPerAction>>,
+    /// `false` 不能發瀏覽器通知 (`notify_user`)；省略為保留原值，`null` 為可以
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+    pub notify: Option<Option<bool>>,
 }
 
 /// `agents.file`：Agent 的 CLAUDE.md (`memory`，workspace 內) 或 Tool 權限 (`settings`)
@@ -1210,6 +1216,9 @@ pub struct AgentDetail {
     pub permission_mode: Option<String>,
     /// 開了 `coordinate` 時可指揮的其他 Agent：空為只有自己，`["*"]` 為全部
     pub coordinates: Vec<String>,
+    /// 可以把檔案交給哪些 Agent：空為不能交接，`["*"]` 為全部
+    #[serde(default)]
+    pub handoff_to: Vec<String>,
     /// 工作模式 ([`MODES`])；空為只有對話
     #[serde(default)]
     pub modes: Vec<String>,
@@ -1255,6 +1264,9 @@ pub struct AgentDetail {
     /// 其中同一種操作的上限；`None` 為 [`DEFAULT_PENDING_PER_ACTION`]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_per_action: Option<u8>,
+    /// `Some(false)` 不能發瀏覽器通知；`None` 為可以
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<bool>,
     /// `/workspace/<name>/CLAUDE.md` (沒有時為空字串)
     pub memory: String,
     /// `~/.uran/agents/<name>/settings.json`
@@ -1351,8 +1363,8 @@ pub struct EnvironmentView {
     pub agents: Vec<String>,
     /// 永久轉送的 port
     pub forwards: Vec<u16>,
-    /// SSH 金鑰能登入的 `帳號@主機:port` (`uran ssh`，只能在 CLI 變更)
-    pub ssh: Vec<String>,
+    /// SSH 金鑰 (以 `ssh.add`、`ssh.remove` 或 `uran ssh` 變更)
+    pub ssh: Vec<crate::ssh::SshKeyView>,
     /// Environment 的 settings.json (與全域合併後成為容器內的 `~/.claude/settings.json`)
     pub settings: String,
     /// 「讓 Agent 修改 Claude 設定」：`pending_on`、`on`、`pending_off`、`review`；沒有時為 null
@@ -2153,6 +2165,14 @@ mod tests {
                 "\"coordinates\":[\"c\"]",
                 "\"coordinates\":[\"c\"],\"modes\":[],\"thread_depth\":1,\"effort\":null",
             ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"notify\":false",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"notify\":null",
+            ),
         ] {
             assert!(de::<AgentSave>(&good).is_ok(), "{good}");
         }
@@ -2444,6 +2464,11 @@ mod tests {
                 "\"coordinates\":[\"c\"],\"context_1m\":\"false\"",
             ),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"context_1m\":0"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"notify\":0"),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"notify\":\"false\"",
+            ),
             ok.replace(
                 "\"coordinates\":[\"c\"]",
                 "\"coordinates\":[\"c\"],\"subagent_model\":\"--help\"",

@@ -13,6 +13,7 @@ const HOST_EVENT: Record<string, string> = {
   task_added: "新增任務",
   decoy: "誘餌檔",
   chat: "對話",
+  notify: "Agent 發的通知",
   claude_marketplace_remove: "移除 Marketplace",
   claude_gitlab_fetch: "從 GitLab 取得 Claude 設定",
   claude_github_fetch: "從 GitHub 取得 Claude 設定",
@@ -79,9 +80,12 @@ const TOOL: Record<string, string> = {
   list_peers: "其他 Thread",
   send_peer: "傳訊息給其他 Thread",
   read_peers: "讀取其他 Thread 的訊息",
+  share_files: "交接檔案",
+  list_handoffs: "收到的檔案",
   report: "回報進度",
   approve_request: "代為核准",
   set_title: "改標題",
+  notify_user: "發通知",
   schedule: "排程",
   tune_self: "調整自己的設定",
   usage_report: "用量報告",
@@ -106,6 +110,7 @@ const REASON: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^the agent reported an error(?:: (.+))?$/s, (m) => `agent 回報錯誤${m[1] ? `：${m[1]}` : ""}`],
   [/^the agent exited \((.+?)\)(?:: (.+))?$/s, (m) => `agent 異常結束 (${m[1]})${m[2] ? `：${m[2]}` : ""}`],
   [/^stopped by the user$/, () => "已由你停止"],
+  // 0.6.1 以前的對話留下的紀錄 (之後的版本不再停止回合)
   [/^the chat reached its ([0-9]+) MiB limit, so the rest of the output is not recorded; the turn was stopped$/, (m) => `對話到達 ${m[1]} MiB 上限，之後的輸出不記錄，回合已停止`],
   [/^stopped$/, () => "Auto 已停止"],
   [/^the task no longer exists$/, () => "任務已不存在"],
@@ -145,6 +150,15 @@ const SCHEDULE_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
 const WAKE_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(?:(.+?): )?the wake "(.*)" could not start and was dropped: (.+)$/s, (m) => `${m[1] ? `${m[1]}：` : ""}喚醒「${m[2]}」無法開始，已取消：${errorText(m[3]!) ?? m[3]}`],
 ];
+const HELD_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [new RegExp(`^${AGENT}: a turn is waiting and starts by itself: (.+)$`, "s"), (m) => `${m[1]} 的回合在等容器，可以用時自動開始：${errorText(m[2]!) ?? m[2]}`],
+];
+const BACKGROUND_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [
+    /^(?:([a-z][a-z0-9_-]*): )?background work left by the turn was stopped after ([0-9]+) idle minutes \(web\.background_minutes\); use uran-bg to keep a process running(?:: (.+))?$/s,
+    (m) => `${m[1] ? `${m[1]}：` : ""}回合結束後，背景工作閒置 ${m[2]} 分鐘，已停止${m[3] ? `：${m[3]}` : ""}。要繼續執行的程式請用 uran-bg 啟動`,
+  ],
+];
 const PARENT_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [new RegExp(`^${AGENT} approved approval ([0-9]+) \\((.+?)\\): (.*?)(?: — (?:runs in [0-9]+ s unless you cancel|takes effect now))?$`, "s"), (m) => `主對話 ${m[1]} 核准 #${m[2]} (${actionLabel(m[3]!)})：${m[4]}`],
   [new RegExp(`^${AGENT} denied approval ([0-9]+) \\((.+?)\\)$`), (m) => `主對話 ${m[1]} 拒絕 #${m[2]} (${actionLabel(m[3]!)})`],
@@ -162,16 +176,29 @@ const DISPATCH_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
     (m) => `${m[1]} 的 ${m[2]} 個任務 (${m[3]!.replace(/[0-9]+/g, "#$&")}) 約 30 分鐘開始不了，已移出佇列：${errorText(m[4]!) ?? m[4]}。任務還在清單，修好後再開始`,
   ],
 ];
+const NOTICE_SETTING: Record<string, string> = { model: "模型", subagent_model: "Subagent 模型", parallel: "並行數", compact_tokens: "自動壓縮的大小", context_1m: "1M context", read_gate: "大檔分段讀" };
+/** `tuned` 的通知改的是哪個設定；值由 Agent 選，不含在內 */
+export const tunedSetting = (text: string): string => NOTICE_SETTING[/ changed its own (\w+): /.exec(text)?.[1] ?? ""] ?? "設定";
+/** 設定值 (JSON)：null 為預設，字串不加引號 */
+const settingValue = (v: string) => (v === "null" ? "預設" : v.replace(/^"(.*)"$/s, "$1"));
+const REVIEW_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [[/^the Claude settings of environment (\S+) are ready for review$/, (m) => `環境 ${m[1]} 的 Claude 設定改好了，等你檢視`]];
+const TUNED_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [new RegExp(`^${AGENT} changed its own (\\w+): (.+) → (.+)$`, "s"), (m) => `Agent ${m[1]} 改了自己的${NOTICE_SETTING[m[2]!] ?? ` ${m[2]} `}：${settingValue(m[3]!)} → ${settingValue(m[4]!)}`],
+];
 /** 種類 (core 的 `notices.kind`) → 它的規則：通知含 Agent 寫的標題與內容，不可套用到別種的規則而看起來像另一件事 */
 const NOTICE = new Map([
   ["schedule", SCHEDULE_NOTICE],
   ["wake", WAKE_NOTICE],
+  ["held", HELD_NOTICE],
+  ["background", BACKGROUND_NOTICE],
   ["parent", PARENT_NOTICE],
   ["dispatch", DISPATCH_NOTICE],
   ["dispatch_dropped", DISPATCH_NOTICE],
+  ["claude_review", REVIEW_NOTICE],
+  ["tuned", TUNED_NOTICE],
 ]);
 /** 對話中的通知沒有種類：由 uran 開頭的先比對，可以有標題在前的喚醒最後 */
-const CHAT_NOTICE = [...PARENT_NOTICE, ...DISPATCH_NOTICE, ...SCHEDULE_NOTICE, ...WAKE_NOTICE];
+const CHAT_NOTICE = [...PARENT_NOTICE, ...DISPATCH_NOTICE, ...SCHEDULE_NOTICE, ...BACKGROUND_NOTICE, ...WAKE_NOTICE];
 
 /** core 的通知 → 中文；不認得的照原文。核准頁的通知帶 `kind` */
 export function noticeText(text: string, kind?: string): string {
@@ -217,6 +244,21 @@ export function openTaskOf(message: string): number | null {
 }
 
 const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
+  [
+    /^the environment is waiting to be rebuilt: (?:.*? has unexpected mounts or managed settings \((.+)\); [0-9]+ session\(s\) are open.*|.*)$/s,
+    (m) => `Environment 的容器要重建，正等執行中的 session 結束${m[1] ? `。原因：${m[1]}` : ""}`,
+  ],
+  [/^the environment is not ready: (.+)$/s, (m) => `Environment 的容器起不來：${m[1]}`],
+  // 重啟 (restart.rs)
+  [/^uran is about to restart to apply settings, so no new turn can start; .*$/, () => "正在等待重啟來套用設定，不能開始新的回合：重啟後再試，或在系統頁取消重啟"],
+  [/^uran is restarting to apply settings; try again in a minute$/, () => "正在重啟來套用設定，請稍後再試"],
+  [/^no settings are waiting for a restart$/, () => "沒有設定要重啟才生效 (可能已經套用)"],
+  [/^a restart is already running$/, () => "重啟已在進行中"],
+  [/^the restart has already started and cannot be canceled$/, () => "重啟已開始，不能取消"],
+  [/^no restart is waiting$/, () => "沒有等待中的重啟 (可能已完成或取消)"],
+  [/^`uran start` failed \(.*\); see the daemon log$/, () => "uran start 執行失敗"],
+  [/^the uran executable was moved or removed; run `uran start` in a terminal$/, () => "uran 的執行檔已移走或刪除，請在終端機執行 uran start"],
+  [/^`uran start` ended without a result; see the daemon log$/, () => "uran start 中途結束，沒有回報結果"],
   [/^at most ([0-9]+) minutes$/, (m) => `最多 ${m[1]} 分鐘`],
   [/^at most ([0-9]+) forwards at a time$/, (m) => `同時最多 ${m[1]} 個轉送`],
   [/^port ([0-9]+) is uran's WebUI port and cannot be forwarded$/, (m) => `主機的 port ${m[1]} 由 uran 的 WebUI 使用，不能轉送`],
@@ -259,6 +301,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [new RegExp(`^${AGENT} is already running ([0-9]+) task\\(s\\) \\(agents\\.\\S+\\.parallel = ([0-9]+)\\); wait for one to finish$`), (m) => `${m[1]} 正在執行 ${m[2]} 個任務 (同時最多 ${m[3]} 個)：等其中一個結束再開始`],
   [/^(?:at most|there are already) ([0-9]+) open chats; (?:close|archive) some first$/, (m) => `開啟的對話已達上限 (${m[1]} 段)：先封存一些`],
   [new RegExp(`^chat \\S+ runs in Environment (\\S+), but ${AGENT} now uses (\\S+); start a new chat$`), (m) => `這段對話在 Environment ${m[1]}，但 ${m[2]} 已改用 ${m[3]}：請開一段新對話`],
+  // 0.6.1 以前取消喚醒時留下的原因 (對話與通知的舊紀錄)
   [/^this chat has reached its size limit; start a new chat$/, () => "這段對話已達大小上限：請開一段新對話"],
   [/^the permission prompt was already answered or expired$/, () => "這個權限詢問已回答過或已過期"],
   [/^the message has already been sent or canceled$/, () => "這則訊息已送出或已取消"],
@@ -282,6 +325,13 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(\S+) is required by Claude Code and cannot be (removed|paused)$/, (m) => `${m[1]} 是 Claude Code 必要的網域，不能${m[2] === "removed" ? "移除" : "暫停"}`],
   [/^(\S+) is already paused$/, (m) => `${m[1]} 已經是暫停`],
   [/^(\S+) is not paused$/, (m) => `${m[1]} 沒有暫停`],
+  // SSH 登入 (web_ssh.rs)
+  [/^no SSH host key from this host; check the host and port, or use `uran ssh add`$/, () => "抓不到這台主機的 SSH 指紋：確認主機與 port，或在終端機用 uran ssh add"],
+  [/^ssh-keyscan is not installed on this computer; use `uran ssh add`$/, () => "這台電腦沒有 ssh-keyscan：在終端機用 uran ssh add"],
+  [/^(\S+) already exists; remove it first or choose another name$/, (m) => `已有 ${m[1]}：換一個名稱，或先移除它`],
+  [/^no SSH key (\S+)$/, (m) => `${m[1]} 已經移除`],
+  [/^removed, but the private key file is still there; run `uran ssh remove (\S+)`$/, (m) => `已移除，但私鑰的檔案刪不掉：在終端機執行 uran ssh remove ${m[1]}`],
+  [/^removed, but the key may stay usable for up to 30 seconds$/, () => "已移除，但這把 key 最多 30 秒內可能還能使用"],
   [/^already exists$/, () => "已存在"],
   [/^must not be blank$/, () => "不可空白"],
   [/^too long$/, () => "太長"],

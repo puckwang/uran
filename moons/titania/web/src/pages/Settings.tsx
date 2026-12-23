@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
 import { AddDialog, type Errors } from "../components/AddDialog";
 import { ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigChange, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type EnvironmentView, type LearnReviewView, type NetworkEntry, type NetworkRemoved, type PackageEntry, type SecretView, type VersionView } from "../api/types";
@@ -8,6 +8,7 @@ import { ClashConfirm, type Clash } from "../components/Conflict";
 import { LegalLink, TermsCallout } from "../components/Terms";
 import { Select } from "../components/Select";
 import { POLL, useOverview } from "../components/OverviewContext";
+import { RestartBanner } from "../components/RestartBanner";
 import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, InlineError, LoadBar, LoadFailed, MessageBar, MinutesDialog, PageTitle, Pager, PlainBtn, SearchBox, SelectField, SortTh, StartHint, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
 import { eachInOrder, partialError } from "../lib/batch";
 import { unaffectedEnvs } from "../lib/environments";
@@ -16,7 +17,7 @@ import { formatMs, formatTime, query } from "../lib/format";
 import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_APPLY_MAX, LEARN_ECO_OPTIONS, learnKey, learnNotice, overApplyLimit, pickedPackages, toggleVisible, type LearnEco } from "../lib/learn";
 import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
-import { disableNotify, enableNotify, useNotifyPref, type NotifyResult } from "../lib/notify";
+import { disableNotify, enableNotify, useNotifyPref, useNotifyText, type NotifyKind, type NotifyResult } from "../lib/notify";
 import { formatDuration, secondsLeft } from "../lib/usage";
 import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwards";
 import { matchText, useFilteredPage } from "../lib/paging";
@@ -26,7 +27,7 @@ import { buildChanges, changedRows, checkSecret, configClash, draftOf, draftText
 import { rebase, type ServerDraft } from "../lib/serverDraft";
 import { useTick } from "../lib/stamp";
 import { useTight } from "../lib/viewport";
-import { useSecret, useUnsavedDraft } from "../lib/unsaved";
+import { useSecret, useUnsavedDraft, useVolatile } from "../lib/unsaved";
 import { useAction, useApi } from "../lib/useApi";
 import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
 import { QueueAgents, WorkModes } from "./WorkModes";
@@ -135,6 +136,7 @@ function Network() {
   const action = useAction();
   const [adding, setAdding] = useState(false);
   const [domain, setDomain] = useState("");
+  useVolatile(domain !== "");
   const [sub, setSub] = useState(false);
   const [errors, setErrors] = useState<Errors>({});
   /** 確認中的暫停 (只有會切斷連線的) */
@@ -315,6 +317,7 @@ function Packages() {
   const [adding, setAdding] = useState(false);
   const [eco, setEco] = useState<Ecosystem>("npm");
   const [name, setName] = useState("");
+  useVolatile(name !== "");
   const [errors, setErrors] = useState<Errors>({});
 
   const close = () => {
@@ -428,22 +431,36 @@ const NOTIFY_ERROR: Record<Exclude<NotifyResult, "on">, string> = {
 
 /** 待核准的瀏覽器通知 (存在這個瀏覽器，不寫進 uran 設定)；瀏覽器不支援時不顯示 */
 function BrowserNotify() {
-  const [pref] = useNotifyPref();
-  // 瀏覽器封鎖了這個網站的通知，或你沒有允許：開不起來時說明怎麼辦
-  const [result, setResult] = useState<NotifyResult>("on");
+  const [agent] = useNotifyPref("agent");
+  const [text, setText] = useNotifyText();
   if (typeof Notification === "undefined") return null;
-  const on = pref === "on" && Notification.permission === "granted";
-  const change = async (v: boolean) => {
-    if (!v) disableNotify();
-    setResult(v ? await enableNotify() : "on");
-  };
   return (
     <section className="fcard" aria-label="這個瀏覽器">
       <h3>這個瀏覽器</h3>
-      <FormRow label="核准通知" labelId="set-notify" help="有新的待核准時由瀏覽器通知；只對這個瀏覽器生效。" error={on || result === "on" ? null : NOTIFY_ERROR[result]}>
-        <Switch checked={on} label="核准通知" onChange={(v) => void change(v)} />
-      </FormRow>
+      <NotifySwitch kind="approvals" label="核准通知" help="有新的待核准，或 Agent 改完設定 (等你檢視、改了自己的設定) 時由瀏覽器通知；只對這個瀏覽器生效。" />
+      <NotifySwitch kind="agent" label="Agent 通知" help="Agent 做完長工作、卡住或你要求時，由瀏覽器通知，點了開啟那段對話。這個網頁要開著 (在背景也可以) 且沒有登出；只對這個瀏覽器生效。" />
+      {agent === "on" && Notification.permission === "granted" && (
+        <FormRow label="通知顯示內容" labelId="set-notify-text" help="顯示對話標題與 Agent 寫的文字；鎖定畫面或分享螢幕時別人看得到。關閉時只寫哪個 Agent。處理過不受信任內容的對話一律不顯示。">
+          <Switch checked={text === "on"} label="通知顯示內容" onChange={(v) => setText(v ? "on" : "off")} />
+        </FormRow>
+      )}
     </section>
+  );
+}
+
+function NotifySwitch({ kind, label, help }: { kind: NotifyKind; label: string; help: string }) {
+  const [pref] = useNotifyPref(kind);
+  // 瀏覽器封鎖了這個網站的通知，或你沒有允許：開不起來時說明怎麼辦
+  const [result, setResult] = useState<NotifyResult>("on");
+  const on = pref === "on" && Notification.permission === "granted";
+  const change = async (v: boolean) => {
+    if (!v) disableNotify(kind);
+    setResult(v ? await enableNotify(kind) : "on");
+  };
+  return (
+    <FormRow label={label} labelId={`set-notify-${kind}`} help={help} error={on || result === "on" ? null : NOTIFY_ERROR[result]}>
+      <Switch checked={on} label={label} onChange={(v) => void change(v)} />
+    </FormRow>
   );
 }
 
@@ -696,6 +713,7 @@ function LearnReview({ review, busy, onApply, onDiscard, onCancel }: { review: L
   const [eco, setEco] = useState<LearnEco>("all");
   const [q, setQ] = useState("");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  useVolatile(selected.size > 0);
   const visible = useMemo(() => filterCandidates(list, { eco, q }), [list, eco, q]);
   const head = headerState(visible, selected);
   const picked = pickedPackages(list, selected);
@@ -932,7 +950,7 @@ function FormFailed({ error, onRetry }: { error: string; onRetry: () => void }) 
   );
 }
 
-function ConfigForm({ section, head }: { section: FormSection; head?: ReactNode }) {
+function ConfigForm({ section, head, restarts }: { section: FormSection; head?: ReactNode; restarts: number }) {
   const groups = FORMS[section];
   const webui = section === "webui";
   const { data, error, loading, reload } = useApi<ConfigView>("/api/settings/config");
@@ -942,7 +960,9 @@ function ConfigForm({ section, head }: { section: FormSection; head?: ReactNode 
   const [form, setForm] = useState<ServerDraft<Draft>>({ base, draft: base });
   const draft = form.draft;
   const [errors, setErrors] = useState<Record<string, string>>({});
+  // 重啟後已生效：不再提示
   const [startItems, setStartItems] = useState<string[]>([]);
+  useEffect(() => setStartItems([]), [restarts]);
   const save = useAction();
   const cancel = useAction();
   // 條款風險 (GitLab 分頁)：觸發者下方的警告；儲存前的檢查 (B)
@@ -987,7 +1007,7 @@ function ConfigForm({ section, head }: { section: FormSection; head?: ReactNode 
   const write = async (changes: ConfigChange[]) => {
     const need = startNeeded(changed);
     const commit = async () => {
-      const ok = await save.run(() => api<ConfigSaved>("/api/settings/config", { method: "POST", body: { changes } }), need.length === 0 ? "已儲存" : need.some(gitlabKey) ? "已儲存；收緊的立即生效，其他在終端機執行 uran start 後生效" : "已儲存；需要在終端機執行 uran start 才會生效");
+      const ok = await save.run(() => api<ConfigSaved>("/api/settings/config", { method: "POST", body: { changes } }), need.length === 0 ? "已儲存" : need.some(gitlabKey) ? "已儲存；收緊的立即生效，其他重啟後生效" : "已儲存；重啟後才會生效");
       if (ok) {
         stored();
         setForm((f) => ({ ...f, base: draft }));
@@ -1141,13 +1161,14 @@ const DB_FORWARD_HELP =
   "把內建 PostgreSQL 轉送到主機的 127.0.0.1 (給 TablePlus、DBeaver、psql 等工具)，預設關閉。帳號 agent_db_user、資料庫 agent_db；密碼不在網頁顯示，用終端機的 uran db url 取得。暫時轉送到期後自動停止，永久轉送寫進設定 (db.forward)，重啟後仍會轉送；停用資料庫時一併停止並移除。";
 
 /** 資料庫未啟用時轉送區停用 (標題旁的 `!`) */
-export const DB_OFF_HELP = "資料庫未啟用：在上方開啟「啟用」並儲存，執行 uran start 之後才能轉送。";
+export const DB_OFF_HELP = "資料庫未啟用：在上方開啟「啟用」並儲存，套用並重啟之後才能轉送。";
 
 /** 資料庫分頁：轉送到主機 (暫時或永久；預設關閉) */
 function DbForward({ enabled }: { enabled: boolean }) {
   const fwd = useApi<ForwardView[]>("/api/forwards", POLL);
   const act = useAction();
   const [port, setPort] = useState(String(DB_FORWARD_PORT));
+  useVolatile(port !== String(DB_FORWARD_PORT));
   const [portErr, setPortErr] = useState<string | null>(null);
   const [ask, setAsk] = useState<"temporary" | "permanent" | "stop" | null>(null);
   /** 按下的那顆 (只有它轉圈)：永久轉送或停止某個 port */
@@ -1280,7 +1301,7 @@ function GitLabTokenLink({ base }: { base: string | null }) {
 const dateOf = (s: string | null) => formatTime(s, false).slice(0, 10);
 
 /** Secret：只寫；已設定的顯示設定日期，不回填、不顯示輸入的值 */
-function Secrets() {
+function Secrets({ restarts }: { restarts: number }) {
   const { data, error, reload } = useApi<SecretView[]>("/api/settings/secrets");
   const config = useApi<ConfigView>("/api/settings/config");
   const gitlabUrl = config.data?.entries.find((e) => e.key === "gitlab.url")?.value;
@@ -1294,6 +1315,7 @@ function Secrets() {
   useSecret(count, () => setDraft(empty));
   // 儲存過的 Secret：agent 容器與 core daemon 在下次 uran start 才拿到新值
   const [startItems, setStartItems] = useState<string[]>([]);
+  useEffect(() => setStartItems([]), [restarts]);
 
   const onSave = async () => {
     const local: Record<string, string> = {};
@@ -1320,7 +1342,7 @@ function Secrets() {
         if (saved.length > 0) setStartItems((prev) => [...new Set([...prev, ...saved])]);
         reload();
       }
-    }, "已儲存；需要在終端機執行 uran start 才會生效");
+    }, "已儲存；重啟後才會生效");
   };
 
   return (
@@ -1449,17 +1471,19 @@ export function SettingsSide({ current, children }: { current: SettingsSection |
 export function Settings({ section }: { section: SettingsSection }) {
   const label = SECTIONS.find((s) => s.id === section)?.label ?? "";
   usePageDetail(label);
+  const [restarts, setRestarts] = useState(0);
   return (
     <div className="page">
       <PageTitle icon="gear" title="設定" />
       <SettingsSide current={section}>
         <h2 className="sr-only">{label}</h2>
-        {isForm(section) && <ConfigForm key={section} section={section} head={section === "queue" ? <QueueAgents /> : undefined} />}
+        <RestartBanner onDone={() => setRestarts((n) => n + 1)} />
+        {isForm(section) && <ConfigForm key={section} section={section} restarts={restarts} head={section === "queue" ? <QueueAgents /> : undefined} />}
         {section === "modes" && <WorkModes />}
         {section === "rules" && <PermissionRules />}
         {section === "network" && <Network />}
         {section === "packages" && <Packages />}
-        {section === "secrets" && <Secrets />}
+        {section === "secrets" && <Secrets restarts={restarts} />}
         {section === "claude" && <ClaudeSettings />}
         {section === "registries" && <Registries />}
         {section === "mirror" && <Mirrors />}

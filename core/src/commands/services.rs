@@ -82,6 +82,9 @@ pub fn start(ctx: &mut Context, rebuild: bool) -> Result<()> {
     // core daemon：接上 miranda (與啟用時的 oberon) 的控制通道；失敗時 `uran start` 失敗。
     // daemon 啟動時讀入 GitLab 設定與秘密：改變時重啟 daemon
     let deferred = daemon::restart_if_changed(ctx)?;
+    if !deferred {
+        update_kept_services(ctx)?;
+    }
     retry_webui(ctx)?;
     daemon::ensure_running(ctx)?;
     warn_if_image_stale(ctx);
@@ -438,9 +441,24 @@ pub fn start_locked(ctx: &Context) -> Result<Vec<String>> {
 /// `uran agent` 用：GitLab 設定或秘密改變時重啟 daemon (與 `uran start` 相同)，再確認它在執行；
 /// 失敗時只警告 (Task List 是選用功能，不影響對話)。呼叫端持有全域鎖。
 pub fn ensure_daemon_or_warn(ctx: &Context) {
-    if let Err(e) = daemon::restart_if_changed(ctx).and_then(|_| daemon::ensure_running(ctx)) {
+    let ready = daemon::restart_if_changed(ctx).and_then(|deferred| {
+        if !deferred {
+            update_kept_services(ctx)?;
+        }
+        daemon::ensure_running(ctx)
+    });
+    if let Err(e) = ready {
         eprintln!("[uran] warning: {e}; Task List tools (MCP) are unavailable until `uran start` succeeds");
     }
+}
+
+/// [`ensure_services`] 因為還有回合而沿用舊的服務，但回合在那之後結束、core daemon 會換成新版：服務也換，
+/// 新的 core 不和舊的衛星一起執行
+fn update_kept_services(ctx: &Context) -> Result<()> {
+    if read_stamp(ctx, SERVICES_STAMP) != services_hash(ctx)? {
+        ensure_services(ctx)?;
+    }
+    Ok(())
 }
 
 fn read_stamp(ctx: &Context, rel: &str) -> String {
@@ -521,27 +539,73 @@ fn hash_files(ctx: &Context, buf: &mut Vec<u8>, files: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// agent 以外的服務設定的 hash，每行一個 (`<名稱> <hash>`)：`base` 為 image 的輸入、compose、啟用的服務、oberon 的
-/// 白名單與 workspace 的位置 (oberon 掛載它；agent 的部分在 compose 變數裡)；`egress`、`portia` 為可單獨套用的服務
+/// agent 以外的服務設定的 hash，每行一個 (`<名稱> <hash>`)：`release` 為 image 的輸入與 compose (只隨 uran 的版本改變)；
+/// `base` 為啟用的服務、oberon 的白名單與 workspace 的位置 (oberon 掛載它；agent 的部分在 compose 變數裡)；`egress`、`portia` 為可單獨套用的服務
 /// ([`apply`]、[`recreate`]) 自己的設定檔。分開記錄：只套用其中一個時，其他還沒套用的變更仍由 `uran start` 套用
 fn services_hash(ctx: &Context) -> Result<String> {
     let mut buf = assets::image_inputs_hash().into_bytes();
+    hash_files(ctx, &mut buf, &["compose.yml", "compose.podman.yml"])?;
+    let mut lines = vec![format!("{RELEASE_LINE} {}", assets::sha256_hex(&buf))];
+    let mut buf = Vec::new();
     for s in ctx.services() {
         buf.extend_from_slice(s.name().as_bytes());
         buf.push(0);
     }
     buf.extend_from_slice(agent::workspace_path(&ctx.cfg)?.as_os_str().as_encoded_bytes());
     buf.push(0);
-    hash_files(
-        ctx,
-        &mut buf,
-        &["compose.yml", "compose.podman.yml", assets::ALLOWLIST_OBERON],
-    )?;
-    let mut lines = vec![format!("base {}", assets::sha256_hex(&buf))];
+    hash_files(ctx, &mut buf, &[assets::ALLOWLIST_OBERON])?;
+    lines.push(format!("base {}", assets::sha256_hex(&buf)));
     for s in [Service::Egress, Service::Portia] {
         lines.push(format!("{} {}", s.name(), service_hash(ctx, s)?));
     }
     Ok(lines.join("\n"))
+}
+
+const RELEASE_LINE: &str = "release";
+
+/// 上次套用的紀錄 (`old`) 與現在 (`want`，[`services_hash`]) 不同的行；有任何一行對不上 (舊版的紀錄、沒有紀錄) 時為 `None`
+fn changed_lines<'a>(old: &str, want: &'a str) -> Option<Vec<&'a str>> {
+    let name = |l: &'a str| l.split(' ').next().unwrap_or_default();
+    let value = |n: &str| old.lines().find_map(|l| l.strip_prefix(n)?.strip_prefix(' '));
+    let mut out = Vec::new();
+    for l in want.lines() {
+        let n = name(l);
+        if value(n)? != l.get(n.len() + 1..)? {
+            out.push(n);
+        }
+    }
+    Some(out)
+}
+
+/// 強制重建時要重建哪些服務。只重建設定改變的：miranda 的設定只隨 uran 的版本改變 (沒有掛載、變數)，
+/// 重建它會讓執行中的 agent 暫時沒有 MCP tool (`ENOTFOUND miranda`)
+fn to_recreate(changed: Option<&[&str]>, services: &[Service]) -> Vec<Service> {
+    let Some(changed) = changed.filter(|c| !c.is_empty() && !c.contains(&RELEASE_LINE)) else {
+        return services.to_vec();
+    };
+    let all = changed.contains(&"base");
+    services
+        .iter()
+        .copied()
+        .filter(|s| *s != Service::Miranda && (all || changed.contains(&s.name())))
+        .collect()
+}
+
+/// agent 以外的服務與上次啟動時的設定不同：下次 [`ensure_services`] 會重建它們
+pub(super) fn services_changed(ctx: &Context) -> Result<bool> {
+    Ok(read_stamp(ctx, SERVICES_STAMP) != services_hash(ctx)?)
+}
+
+/// image 的輸入與上次建置時不同：下次 [`ensure_images`] 會重建
+pub(super) fn images_changed(ctx: &Context) -> Result<bool> {
+    Ok(read_stamp(ctx, BUILD_STAMP) != build_hash(ctx)?)
+}
+
+/// 測試用：記成 image 與服務已用現在的設定建置、啟動
+#[cfg(test)]
+pub(super) fn stamp_for_test(ctx: &Context) {
+    write_stamp(ctx, SERVICES_STAMP, &services_hash(ctx).unwrap()).unwrap();
+    write_stamp(ctx, BUILD_STAMP, &build_hash(ctx).unwrap()).unwrap();
 }
 
 /// 可單獨套用的服務 (egress、portia) 自己的設定檔的 hash
@@ -618,6 +682,8 @@ const CLAUDE_HOME: &str = "/home/agent/.claude";
 const MANAGED_DIR: &str = "/etc/claude-code";
 /// oberon 的 mirror (`~/.uran/mirrors`)：agent 唯讀，編輯容器不掛載
 const MIRRORS: &str = "/mirrors";
+/// 交接的檔案 (`~/.uran/handoff`)：agent 唯讀，編輯容器不掛載
+const HANDOFF: &str = super::handoff::MOUNT;
 
 /// 預期的掛載點與讀寫方式 (`runtime/compose.yml` 的 agent、agent-edit)。
 fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
@@ -649,6 +715,7 @@ fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
     }
     if layout != Layout::Edit {
         out.push((MIRRORS.to_string(), Want::Ro));
+        out.push((HANDOFF.to_string(), Want::Ro));
         // Agent 的 Tool 權限、全域的 CLAUDE.md：主機管理、唯讀
         out.push((crate::claude::AGENTS_MOUNT.to_string(), Want::Ro));
         out.push((crate::claude::GLOBAL_MEMORY_MOUNT.to_string(), Want::Ro));
@@ -662,7 +729,7 @@ fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
 
 /// mountinfo (`ID 上層 主:次 root 掛載點 選項 …`) 是否符合預期的掛載配置：
 /// - 每個預期的掛載點恰好一筆、讀寫方式正確，來源檔案沒有被刪除 (`//deleted`)
-/// - `~/.claude` 底下、`/etc/claude-code` 與 `/mirrors` (含本身) 沒有其他掛載點 (編輯容器沒有 `/mirrors`)
+/// - `~/.claude` 底下、`/etc/claude-code`、`/mirrors` 與 `/handoff` (含本身) 沒有其他掛載點 (編輯容器沒有後兩者)
 /// - 預期掛載點的上層 (`/`、預期的掛載點本身以外) 不是掛載點
 ///
 /// 主機上的掛載點被換成 symlink 時，掛載會落在 symlink 指向的位置 (例如蓋住 managed-settings)：
@@ -705,7 +772,7 @@ pub fn check_mounts(mountinfo: &str, layout: Layout) -> std::result::Result<(), 
                 .strip_prefix(base)
                 .is_some_and(|r| r.is_empty() || r.starts_with('/'))
         };
-        if (under(CLAUDE_HOME) || under(MANAGED_DIR) || under(MIRRORS)) && !is_expected(point) {
+        if (under(CLAUDE_HOME) || under(MANAGED_DIR) || under(MIRRORS) || under(HANDOFF)) && !is_expected(point) {
             return Err(format!("{point}: unexpected mount"));
         }
     }
@@ -731,15 +798,27 @@ const CONTAINER_MANAGED_SETTINGS: &str = "/etc/claude-code/managed-settings.json
 const CONTAINER_MANAGED_MCP: &str = "/etc/claude-code/managed-mcp.json";
 const CONTAINER_MANAGED_MEMORY: &str = "/etc/claude-code/CLAUDE.md";
 
-/// 容器內讀到的內容 (`None`：讀不到) 必須與主機上的來源完全相同。
+/// `exec` 讀容器內檔案失敗的說明：檔案本身讀不到 (`cat` 的錯誤，例如掛載的檔案在主機上被換掉或刪除)，
+/// 與檢查沒做成 (引擎的錯誤、逾時) 分開，都附上實際的錯誤
+fn unreadable(why: &str) -> String {
+    if why.starts_with("/bin/cat: ") {
+        format!("cannot be read inside the container; the file was probably replaced or removed on the host ({why})")
+    } else {
+        format!("could not be checked, so it is not known whether it is wrong ({why})")
+    }
+}
+
+/// 容器內讀到的內容 (`Err`：讀不到的原因) 必須與主機上的來源完全相同。
 /// 讀不到時 Claude Code 會在沒有 managed 設定 (hook、deny 與 ask 規則) 的狀態下執行，一律拒絕 (fail closed)
-pub fn check_managed_file(point: &str, host: &[u8], container: Option<&[u8]>) -> std::result::Result<(), String> {
+pub fn check_managed_file(
+    point: &str,
+    host: &[u8],
+    container: std::result::Result<&[u8], &str>,
+) -> std::result::Result<(), String> {
     match container {
-        None => Err(format!(
-            "{point}: cannot be read inside the container (the mounted file was replaced on the host, or the check failed)"
-        )),
-        Some(c) if c != host => Err(format!("{point}: differs from the host copy")),
-        Some(_) => Ok(()),
+        Err(why) => Err(format!("{point}: {}", unreadable(why))),
+        Ok(c) if c != host => Err(format!("{point}: differs from the host copy")),
+        Ok(_) => Ok(()),
     }
 }
 
@@ -756,34 +835,60 @@ pub fn verify_managed_files(ctx: &Context, container: &str, layout: Layout) -> R
             std::io::Read::read_to_end(&mut f, &mut buf).map_err(|e| Error::io(src.display(), e))?;
             Ok(buf)
         })?;
-        let inside = process::output_bytes_within(
+        let inside = process::output_bytes_or_reason(
             engine
                 .cli()
                 .args(["exec", "--user", "0", container, "/bin/cat", "--", point]),
             Duration::from_secs(15),
         );
-        check_managed_file(point, &host, inside.as_deref()).map_err(|e| Error::new(format!("{container}: {e}")))?;
+        check_managed_file(point, &host, inside.as_deref().map_err(String::as_str))
+            .map_err(|e| Error::new(format!("{container}: {e}")))?;
     }
     Ok(())
 }
 
-/// 掛載配置與 managed 設定 ([`verify_mounts`]、[`verify_managed_files`])
+/// 掛載配置與 managed 設定 ([`verify_mounts`]、[`verify_managed_files`])。不符時隔一段時間再檢查，每次都不符才算：
+/// 主機忙碌時 `exec` 逾時、macOS 的 virtiofs 還沒看到新內容、另一個 uran 正在寫檔都只是暫時的，不為此重建或移除容器。
+/// 檢查完之前不讓 session 開始 (fail closed)
 fn verify_container(ctx: &Context, container: &str, layout: Layout) -> Result<()> {
-    verify_mounts(ctx, container, layout)?;
-    verify_managed_files(ctx, container, layout)
+    persistent(&VERIFY_WAITS, || {
+        verify_mounts(ctx, container, layout)?;
+        verify_managed_files(ctx, container, layout)
+    })
+}
+
+/// 檢查不符後再檢查之前的等待
+const VERIFY_WAITS: [Duration; 3] = if cfg!(test) {
+    [Duration::from_millis(1); 3]
+} else {
+    [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)]
+};
+
+/// 成功就回傳；每次等待後都仍失敗時為最後一次的錯誤
+fn persistent(waits: &[Duration], check: impl Fn() -> Result<()>) -> Result<()> {
+    let mut last = check();
+    for w in waits {
+        if last.is_ok() {
+            break;
+        }
+        std::thread::sleep(*w);
+        last = check();
+    }
+    last
 }
 
 /// 執行中的容器的掛載配置 ([`check_mounts`])。以容器內的 root 讀取 mountinfo：agent (非 root、沒有
 /// capability) 無法干擾這個程序的輸出。讀不到時視為不符 (fail closed)。
 pub fn verify_mounts(ctx: &Context, container: &str, layout: Layout) -> Result<()> {
     let engine = ctx.engine()?;
-    let mountinfo = process::output_within(
+    let mountinfo = process::output_bytes_or_reason(
         engine
             .cli()
             .args(["exec", "--user", "0", container, "/bin/cat", "/proc/self/mountinfo"]),
         Duration::from_secs(15),
     )
-    .ok_or_else(|| Error::new(format!("{container}: cannot read the mount table")))?;
+    .and_then(|out| String::from_utf8(out).map_err(|_| "non UTF-8 output".into()))
+    .map_err(|why| Error::new(format!("{container}: the mount table {}", unreadable(&why))))?;
     check_mounts(&mountinfo, layout).map_err(|e| Error::new(format!("{container}: {e}")))
 }
 
@@ -855,8 +960,20 @@ fn ensure_services(ctx: &Context) -> Result<Vec<String>> {
     let services = non_agent(ctx);
     let want = services_hash(ctx)?;
     let running = all_running(ctx, &services)?;
-    if let Some(force) = up_plan(running, read_stamp(ctx, SERVICES_STAMP) != want) {
-        up_stamped(ctx, &services, force, &want)?;
+    let old = read_stamp(ctx, SERVICES_STAMP);
+    let changed = changed_lines(&old, &want);
+    if running && changed.as_deref() == Some(&[RELEASE_LINE]) && daemon::keeps_old_version(ctx)? {
+        // 只換了 uran 的版本而仍有回合：core daemon 沿用舊版 (`daemon::restart_if_changed` 會說明)，服務也沿用，
+        // 不中斷執行中的 agent 的 MCP 與對外連線。紀錄不更新，回合結束後的 `uran start` 再重建
+        eprintln!("[uran] the services keep the old version until the running task or chat turns finish");
+    } else if let Some(force) = up_plan(running, old != want) {
+        // 服務都在執行時才只重建改變的；有停止的就照舊全部處理
+        let targets = if running {
+            to_recreate(changed.as_deref(), &services)
+        } else {
+            services
+        };
+        up_stamped(ctx, &targets, force, &want)?;
     }
     // 誘餌檔鎖住的 default 不啟動 (其他服務與 Environment 照常，require_services 不要求它；
     // default 的 session 與 Auto 在 ensure_environment 拒絕)
@@ -906,13 +1023,47 @@ pub fn ensure_agent_container(ctx: &Context, env: &str) -> Result<()> {
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     // 誘餌檔被碰到後鎖住的 Environment：使用者確認前不啟動
     super::decoy::check_unlocked(&ctx.home, env)?;
+    prepare_agent_container(ctx, env).map_err(|e| match unavailable(&e.0) {
+        Some(_) => e,
+        None => Error::new(format!("{NOT_READY}{}", e.0)),
+    })
+}
+
+/// Environment 的容器要重建，但還有 session 在用：session 結束後就能重建
+const IN_USE: &str = "the environment is waiting to be rebuilt: ";
+/// Environment 的容器現在起不來 (建立、檢查失敗，或容器引擎沒有回應)
+const NOT_READY: &str = "the environment is not ready: ";
+
+/// 容器暫時不能用的原因
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    /// 等執行中的 session 結束
+    InUse,
+    /// 再試可能就好
+    NotReady,
+}
+
+/// [`ensure_environment`] 的錯誤是不是暫時的 (排入的回合留著再試)；鎖住、Environment 不存在等要使用者處理的為 `None`
+pub fn unavailable(err: &str) -> Option<Unavailable> {
+    if err.starts_with(IN_USE) {
+        Some(Unavailable::InUse)
+    } else if err.starts_with(NOT_READY) {
+        Some(Unavailable::NotReady)
+    } else {
+        None
+    }
+}
+
+/// [`ensure_agent_container`] (呼叫端持有這個 Environment 的鎖)
+fn prepare_agent_container(ctx: &Context, env: &str) -> Result<()> {
     let service = crate::agents::service(env);
     let container = crate::agents::container(env);
     // 「讓 Agent 修改 Claude 設定」的開關改變掛載：狀態不同時重建 (等 session 結束由 daemon 進行)
     let editing = crate::env_claude::editing(&ctx.home, env);
     let layout = if editing { Layout::AgentEditing } else { Layout::Agent };
     let (stamp, want) = env_stamp(ctx, env)?;
-    let agent_running = running_services(ctx)?.contains(&service);
+    let running = running_services(ctx)?;
+    let agent_running = running.contains(&service);
     let changed = read_stamp(ctx, &stamp) != want;
     // 掛載配置不符 (主機上直接編輯了掛載點、掛載點被換掉)、容器內讀不到 managed 設定或內容不同時也重建。
     // 設定改變而沿用容器時 (有 session) 也檢查：新的 session 不可進入沒有 managed 設定的容器
@@ -933,7 +1084,7 @@ pub fn ensure_agent_container(ctx: &Context, env: &str) -> Result<()> {
             audit_broken(ctx, env, &e);
             // 不能讓新的 session 進入設定可能被改過的容器 (fail closed)；既有的 session 由使用者決定
             return Err(Error::new(format!(
-                "the agent container of {env} has unexpected mounts or managed settings ({}); {sessions} session(s) are open, so it is kept. Exit them and run `uran start` to recreate it",
+                "{IN_USE}the agent container of {env} has unexpected mounts or managed settings ({}); {sessions} session(s) are open, so it is kept. It is recreated when they end",
                 e.0
             )));
         }
@@ -954,10 +1105,27 @@ pub fn ensure_agent_container(ctx: &Context, env: &str) -> Result<()> {
     // 單檔掛載的來源要先存在 (不存在時引擎會建立目錄)：合併後的 settings.json
     assets::write_claude_layers(&ctx.home.build_dir(), &ctx.cfg)?;
     let force = up_plan(agent_running, changed || broken_any).unwrap_or(true);
-    let mut cmd = ctx.compose_all()?;
-    cmd.args(up_args(force)).arg(&service);
-    process::run_timeout(&mut cmd, UP_TIMEOUT)?;
-    if let Err(e) = verify_container(ctx, &container, layout) {
+    // 依賴的服務都在執行時不帶它們：compose 會重建它認為改變了的依賴 (miranda、egress)，中斷其他 Environment 的 session
+    let deps_running = non_agent(ctx).iter().all(|s| running.iter().any(|r| r == s.name()))
+        && (!crate::ssh::enabled(&ctx.cfg, env) || running.contains(&crate::ssh::service(env)));
+    let up = |force: bool| {
+        let mut cmd = ctx.compose_all()?;
+        cmd.args(up_args(force));
+        if deps_running {
+            cmd.arg("--no-deps");
+        }
+        process::run_timeout(cmd.arg(&service), UP_TIMEOUT)?;
+        Ok(verify_container(ctx, &container, layout).err())
+    };
+    // 建立後檢查不符：再重建一次；仍不符就移除 (不留下設定不明的容器)
+    let mut bad: Option<Error> = up(force)?;
+    if let Some(e) = &bad {
+        audit_broken(ctx, env, e);
+        eprintln!("[uran] recreating the agent container of {env} once more: {}", e.0);
+        // 重建失敗 (逾時、引擎錯誤) 也往下移除：不符的容器不能留著執行
+        bad = up(true).unwrap_or_else(Some);
+    }
+    if let Some(e) = bad {
         audit_broken(ctx, env, &e);
         let _ = process::run_timeout(ctx.compose_all()?.args(["rm", "-s", "-f", &service]), STOP_TIMEOUT);
         return Err(Error::new(format!(
@@ -1098,6 +1266,10 @@ pub fn ensure_environment(ctx: &Context, env: &str) -> Result<()> {
     if TEST_READY.get() {
         return Ok(());
     }
+    #[cfg(test)]
+    if let Some(e) = TEST_FAIL.get() {
+        return Err(Error::new(e));
+    }
     // 開始前後都標記：閒置停止正在停這個容器時等它停完 (之後看到沒在執行而啟動)，之後也不會在 session 登記前停掉它
     mark_used(env);
     let ready = PREPARING.run(env, || ensure_agent_container(ctx, env));
@@ -1208,6 +1380,8 @@ pub fn preparing() -> bool {
 thread_local! {
     /// 這個測試 thread 的 Environment 一律當成已啟動 (不呼叫容器引擎)
     pub static TEST_READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// 這個測試 thread 的 Environment 以這個錯誤開始不了
+    pub static TEST_FAIL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 }
 
 /// 每個 Environment 的 [`ensure_agent_container`] 的鎖 (同一個程序內；CLI 與 daemon 之間以全域鎖互斥)
@@ -2342,13 +2516,22 @@ mod tests {
     fn managed_files_must_match_the_host() {
         let p = "/etc/claude-code/managed-settings.json";
         let host = br#"{"hooks":{}}"#;
-        assert!(check_managed_file(p, host, Some(host)).is_ok());
+        assert!(check_managed_file(p, host, Ok(host)).is_ok());
         // 讀不到 (virtiofs 上 rename 後的舊掛載、檔案被刪除、exec 失敗或逾時)
+        let replaced = "/bin/cat: /etc/claude-code/managed-settings.json: Stale file handle";
+        let e = check_managed_file(p, host, Err(replaced)).unwrap_err();
         assert!(
-            check_managed_file(p, host, None)
-                .unwrap_err()
-                .contains("cannot be read")
+            e.contains("replaced or removed") && e.contains("Stale file handle"),
+            "{e}"
         );
+        // 檢查沒做成：不說檔案被換掉，但一樣拒絕
+        for why in ["timed out after 15s", "Error response from daemon: x: /bin/cat: y"] {
+            let e = check_managed_file(p, host, Err(why)).unwrap_err();
+            assert!(
+                e.contains("could not be checked") && e.contains(why) && !e.contains("replaced"),
+                "{e}"
+            );
+        }
         // 寫一半 (截斷)、空檔、多出內容、大小寫或空白不同
         for bad in [
             &b""[..],
@@ -2359,7 +2542,7 @@ mod tests {
 "#,
         ] {
             assert!(
-                check_managed_file(p, host, Some(bad)).unwrap_err().contains("differs"),
+                check_managed_file(p, host, Ok(bad)).unwrap_err().contains("differs"),
                 "{bad:?}"
             );
         }
@@ -3106,6 +3289,24 @@ mod tests {
     fn mirrors_are_read_only_for_the_agent_and_absent_from_the_edit_container() {
         let agent = mountinfo(Layout::Agent);
         let edit = mountinfo(Layout::Edit);
+        // 交接的檔案：同樣的規則
+        let h = "/handoff";
+        assert!(!ok(&without(&agent, h), Layout::Agent), "missing");
+        assert!(
+            !ok(
+                &with(
+                    &without(&agent, h),
+                    &format!("99 1 0:9 /x {h} rw,relatime - virtiofs a rw")
+                ),
+                Layout::Agent
+            ),
+            "writable"
+        );
+        for extra in ["/handoff rw", "/handoff/7 rw", "/handoff/7 ro"] {
+            let line = format!("99 1 0:9 /x {extra} - virtiofs a rw");
+            assert!(!ok(&with(&agent, &line), Layout::Agent), "{extra}");
+            assert!(!ok(&with(&edit, &line), Layout::Edit), "{extra}");
+        }
         let m = "/mirrors";
         assert!(!ok(&without(&agent, m), Layout::Agent), "missing");
         let rw: Vec<String> = agent
@@ -3426,7 +3627,8 @@ mod tests {
         });
         assert_eq!(
             std::fs::read_to_string(t.path().join("ups")).unwrap().lines().count(),
-            3
+            6,
+            "each caller recreates it once more before giving up"
         );
         assert!(!t.path().join("overlap").exists());
         assert!(std::sync::Arc::ptr_eq(
@@ -3588,6 +3790,106 @@ mod tests {
         let _ = up(&ctx, &non_agent(&ctx), true);
         let log = std::fs::read_to_string(t.path().join("log")).unwrap();
         assert!(log.contains("rm -s -f oberon egress-oberon"), "{log}");
+    }
+
+    /// 檢查暫時失敗 (exec 逾時等)：之後成功就算相符；每次都不符才算不符，錯誤為最後一次的
+    #[test]
+    fn a_passing_failure_is_not_a_mismatch() {
+        let waits = [Duration::ZERO; 3];
+        for (failures, ok) in [(0, true), (1, true), (3, true), (4, false)] {
+            let n = std::cell::Cell::new(0);
+            let r = persistent(&waits, || {
+                n.set(n.get() + 1);
+                if n.get() <= failures {
+                    Err(Error::new(format!("try {}", n.get())))
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(r.is_ok(), ok, "{failures}");
+            assert_eq!(n.get(), (failures + 1).min(4), "{failures}");
+            if let Err(e) = r {
+                assert_eq!(e.0, "try 4");
+            }
+        }
+    }
+
+    /// 建立後一直不符：再重建一次後移除，錯誤標為暫時的；依賴的服務都在執行時不帶它們 (`--no-deps`)，有停止的才帶
+    #[test]
+    fn a_bad_container_is_rebuilt_once_then_removed() {
+        for no_deps in [true, false] {
+            let (t, ctx) = fake_docker("cat $DIR/running", "echo \"$*\" >> $DIR/log");
+            std::fs::create_dir_all(agent::agent_home_path(&ctx.home)).unwrap();
+            std::fs::create_dir_all(agent::agent_claude_path(&ctx.home)).unwrap();
+            let names: Vec<&str> = non_agent(&ctx).iter().map(|s| s.name()).collect();
+            let running = if no_deps { &names[..] } else { &names[1..] };
+            std::fs::write(t.path().join("running"), running.join("\n") + "\n").unwrap();
+            let e = ensure_agent_container(&ctx, crate::agents::DEFAULT_ENV).unwrap_err().0;
+            assert_eq!(unavailable(&e), Some(Unavailable::NotReady), "{e}");
+            let log = std::fs::read_to_string(t.path().join("log")).unwrap();
+            let ups: Vec<&str> = log.lines().filter(|l| l.contains(" up ")).collect();
+            assert_eq!(ups.len(), 2, "{log}");
+            assert!(ups.iter().all(|u| u.contains("--no-deps") == no_deps), "{log}");
+            assert!(ups[1].contains("--force-recreate"), "{log}");
+            assert!(
+                log.trim_end().lines().last().unwrap().contains("rm -s -f agent"),
+                "{log}"
+            );
+        }
+    }
+
+    /// 第一次建立成功但檢查不符，再重建時引擎失敗：不符的容器一樣移除，不留著執行
+    #[test]
+    fn a_bad_container_is_removed_when_the_rebuild_fails() {
+        let up =
+            "echo \"$*\" >> $DIR/log; case \"$*\" in *' up '*) [ ! -e $DIR/once ] || exit 1; touch $DIR/once ;; esac";
+        let (t, ctx) = fake_docker("true", up);
+        std::fs::create_dir_all(agent::agent_home_path(&ctx.home)).unwrap();
+        std::fs::create_dir_all(agent::agent_claude_path(&ctx.home)).unwrap();
+        ensure_agent_container(&ctx, crate::agents::DEFAULT_ENV).unwrap_err();
+        let log = std::fs::read_to_string(t.path().join("log")).unwrap();
+        assert_eq!(log.lines().filter(|l| l.contains(" up ")).count(), 2, "{log}");
+        assert!(
+            log.trim_end().lines().last().unwrap().contains("rm -s -f agent"),
+            "{log}"
+        );
+    }
+
+    /// 暫時的錯誤只認開頭：別處提到同樣的文字、誘餌檔鎖住、Environment 不存在都不算 (不會一直重試)
+    #[test]
+    fn only_container_problems_are_retried() {
+        let (_t, ctx) = fake_docker("true", "true");
+        let e = ensure_environment(&ctx, "ghost").unwrap_err().0;
+        assert_eq!(unavailable(&e), None, "{e}");
+        super::super::decoy::lock(&ctx.home, crate::agents::DEFAULT_ENV, "/opt/x", &["open".into()]).unwrap();
+        let e = ensure_environment(&ctx, crate::agents::DEFAULT_ENV).unwrap_err().0;
+        assert_eq!(unavailable(&e), None, "{e}");
+        assert_eq!(unavailable(&format!("x {NOT_READY}")), None);
+        assert_eq!(unavailable(&IN_USE.to_uppercase()), None);
+        assert_eq!(unavailable(&format!("{IN_USE}x")), Some(Unavailable::InUse));
+    }
+
+    /// 只重建設定改變的服務；miranda 只在換版本時重建。沒有紀錄或舊版的紀錄時全部重建
+    #[test]
+    fn only_changed_services_are_recreated() {
+        use Service::{Egress, Miranda, Portia};
+        let want = "release a\nbase b\negress c\nportia d";
+        let all = [Egress, Portia, Miranda];
+        let plan = |old: &str| to_recreate(changed_lines(old, want).as_deref(), &all);
+        assert_eq!(plan("release a\nbase b\negress x\nportia d"), [Egress]);
+        assert_eq!(plan("release a\nbase b\negress x\nportia y"), [Egress, Portia]);
+        assert_eq!(plan("release a\nbase x\negress c\nportia d"), [Egress, Portia]);
+        assert_eq!(plan("release x\nbase b\negress c\nportia d"), all);
+        for old in [
+            "",
+            "base b\negress c\nportia d",
+            "release a",
+            "releasea\nbase b\negress c\nportia d",
+            "RELEASE a",
+        ] {
+            assert_eq!(plan(old), all, "{old:?}");
+        }
+        assert_eq!(changed_lines(want, want), Some(vec![]));
     }
 
     /// 一個常駐的 Environment 失敗時，後面的照樣啟動

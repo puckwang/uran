@@ -137,7 +137,7 @@ pub fn output_bytes_within(cmd: &mut Command, timeout: Duration) -> Option<Vec<u
 /// 子程序在自己的程序群組：逾時、讀到超過 `max` 位元組、或子程序結束後 stdout 仍未關閉
 /// (孫程序持有 pipe) 時，終止整個程序群組並回傳 `None`，不會無限等待或無限累積輸出。
 pub fn capture(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration, max: usize) -> Option<Vec<u8>> {
-    match capture_inner(cmd, input, timeout, max, false, false)? {
+    match capture_inner(cmd, input, timeout, max, false, Stream::Stdout).ok()? {
         (out, false) => Some(out),
         (_, true) => None,
     }
@@ -146,15 +146,41 @@ pub fn capture(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration, max: 
 /// 同 [`capture`] (stdin 為空)，但輸出超過 `max` 時保留前 `max` 位元組並終止程序群組：回傳 (輸出, 是否截斷)。
 /// 截斷時不看結束碼 (程序是被終止的)；失敗、逾時仍為 `None`
 pub fn capture_head(cmd: &mut Command, timeout: Duration, max: usize) -> Option<(Vec<u8>, bool)> {
-    capture_inner(cmd, None, timeout, max, true, false)
+    capture_inner(cmd, None, timeout, max, true, Stream::Stdout).ok()
 }
 
 /// 同 [`capture`] (stdin 為空)，但擷取 stderr、丟棄 stdout (例如只讀容器 stderr 的 log)
 pub fn capture_stderr(cmd: &mut Command, timeout: Duration, max: usize) -> Option<Vec<u8>> {
-    match capture_inner(cmd, None, timeout, max, false, true)? {
+    match capture_inner(cmd, None, timeout, max, false, Stream::Stderr).ok()? {
         (out, false) => Some(out),
         (_, true) => None,
     }
+}
+
+/// 同 [`output_bytes_within`]，失敗時說明原因：指令的 stderr (最多 [`MAX_REASON`] 字元，一行)、結束碼或逾時
+pub fn output_bytes_or_reason(cmd: &mut Command, timeout: Duration) -> std::result::Result<Vec<u8>, String> {
+    capture_inner(cmd, None, timeout, MAX_OUTPUT, false, Stream::StdoutOrReason).map(|(out, _)| out)
+}
+
+/// [`output_bytes_or_reason`] 的原因的長度上限 (字元)
+const MAX_REASON: usize = 300;
+
+/// [`capture_inner`] 擷取哪個輸出
+#[derive(Clone, Copy, PartialEq)]
+enum Stream {
+    /// stdout (stderr 丟棄)
+    Stdout,
+    /// stdout；失敗時的原因含 stderr
+    StdoutOrReason,
+    /// stderr (stdout 丟棄)
+    Stderr,
+}
+
+/// 失敗的指令的 stderr：去掉控制字元、接成一行、截短；沒有輸出時為 `None`
+fn reason_of(stderr: &[u8]) -> Option<String> {
+    let text = sanitize::terminal_safe(&String::from_utf8_lossy(stderr));
+    let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!line.is_empty()).then(|| line.chars().take(MAX_REASON).collect())
 }
 
 fn capture_inner(
@@ -163,26 +189,47 @@ fn capture_inner(
     timeout: Duration,
     max: usize,
     keep_head: bool,
-    from_stderr: bool,
-) -> Option<(Vec<u8>, bool)> {
+    stream: Stream,
+) -> std::result::Result<(Vec<u8>, bool), String> {
     use std::io::{Read, Write};
     use std::os::unix::process::CommandExt;
     let deadline = Instant::now() + timeout;
     let mut child = cmd
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(if from_stderr { Stdio::null() } else { Stdio::piped() })
-        .stderr(if from_stderr { Stdio::piped() } else { Stdio::null() })
+        .stdout(if stream == Stream::Stderr {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
+        .stderr(if stream == Stream::Stdout {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
         .process_group(0)
         .spawn()
-        .ok()?;
-    let stream: Option<Box<dyn Read + Send>> = if from_stderr {
+        .map_err(|e| format!("could not run: {e}"))?;
+    // 失敗的原因：另一個 thread 讀 stderr (只留開頭，其餘讀掉，子程序不會卡住)
+    let (etx, erx) = std::sync::mpsc::channel();
+    if stream == Stream::StdoutOrReason
+        && let Some(mut e) = child.stderr.take()
+    {
+        std::thread::spawn(move || {
+            let mut head = Vec::new();
+            let _ = e.by_ref().take(4096).read_to_end(&mut head);
+            let _ = etx.send(head);
+            let _ = std::io::copy(&mut e, &mut std::io::sink());
+        });
+    }
+    let timed_out = || format!("timed out after {}s", timeout.as_secs());
+    let stream: Option<Box<dyn Read + Send>> = if stream == Stream::Stderr {
         child.stderr.take().map(|e| Box::new(e) as Box<dyn Read + Send>)
     } else {
         child.stdout.take().map(|o| Box::new(o) as Box<dyn Read + Send>)
     };
     let (Some(stdout), stdin) = (stream, child.stdin.take()) else {
         kill_group(&mut child);
-        return None;
+        return Err("no output".into());
     };
     // 另一個 thread 讀 stdout (輸出超過 pipe 容量時子程序才不會卡住)，最多讀 max + 1 位元組
     let (tx, rx) = std::sync::mpsc::channel();
@@ -201,26 +248,34 @@ fn capture_inner(
     // 先等 stdout 關閉 (或超過上限、逾時)
     let mut out = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         Ok(Some(out)) => out,
-        _ => {
+        Ok(None) => {
             kill_group(&mut child);
-            return None;
+            return Err("could not read the output".into());
+        }
+        Err(_) => {
+            kill_group(&mut child);
+            return Err(timed_out());
         }
     };
     if out.len() > max {
         kill_group(&mut child);
         if !keep_head {
-            return None;
+            return Err(format!("more than {max} bytes of output"));
         }
         out.truncate(max);
-        return Some((out, true));
+        return Ok((out, true));
     }
     loop {
         match child.try_wait() {
-            Ok(Some(st)) => return st.success().then_some((out, false)),
+            Ok(Some(st)) if st.success() => return Ok((out, false)),
+            Ok(Some(st)) => {
+                let said = erx.recv_timeout(Duration::from_secs(1)).ok();
+                return Err(said.and_then(|e| reason_of(&e)).unwrap_or_else(|| st.to_string()));
+            }
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             _ => {
                 kill_group(&mut child);
-                return None;
+                return Err(timed_out());
             }
         }
     }
@@ -342,6 +397,30 @@ mod tests {
             capture_stderr(Command::new("sh").args(["-c", "echo 0123456789 >&2"]), t, 4),
             None
         );
+    }
+
+    /// 失敗的原因：stderr (一行、去掉控制字元、截短)，沒有時為結束碼；逾時、執行不了各有說明
+    #[test]
+    fn failures_say_why() {
+        let sh = |script: &str, ms| {
+            output_bytes_or_reason(Command::new("sh").args(["-c", script]), Duration::from_millis(ms))
+        };
+        assert_eq!(sh("echo out; echo warn >&2", 5000).unwrap(), b"out\n");
+        assert_eq!(
+            sh("printf 'a\\033[31m\\n b' >&2; exit 1", 5000)
+                .unwrap_err()
+                .split(' ')
+                .count(),
+            2
+        );
+        let e = sh("printf 'x\\033y' >&2; exit 1", 5000).unwrap_err();
+        assert!(!e.contains('\u{1b}'), "{e:?}");
+        assert!(sh("exit 3", 5000).unwrap_err().contains("exit status: 3"));
+        assert!(sh("exec sleep 5", 1000).unwrap_err().contains("timed out after 1s"));
+        let long = sh("head -c 300000 /dev/zero | tr '\\0' x >&2; exit 1", 10000).unwrap_err();
+        assert_eq!(long.len(), MAX_REASON);
+        let missing = output_bytes_or_reason(&mut Command::new("/nonexistent-uran-test"), Duration::from_secs(1));
+        assert!(missing.unwrap_err().starts_with("could not run"));
     }
 
     #[test]

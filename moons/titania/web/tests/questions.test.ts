@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerText, askQuestions, foldRows, MAX_OTHER_CHARS, openQuestion, withOther, type Item } from "../src/lib/chat";
+import { answerText, askQuestions, foldRows, MAX_OTHER_CHARS, questionCards, withOther, type Item } from "../src/lib/chat";
 
 const tool = (input: unknown, extra: Partial<Extract<Item, { kind: "tool" }>> = {}): Item => ({
   kind: "tool",
@@ -50,9 +50,18 @@ describe("選擇題 (AskUserQuestion)", () => {
   it("等回答的選擇題：之後沒有使用者訊息才算", () => {
     const user: Item = { kind: "user", seq: 9, text: "A", from: null };
     const text: Item = { kind: "text", seq: 7, text: "請選", truncated: false };
-    expect(openQuestion([tool(one), text])).toBe(5);
-    expect(openQuestion([tool(one), text, user])).toBeNull();
-    expect(openQuestion([text])).toBeNull();
+    expect(questionCards([tool(one), text]).open).toBe(5);
+    expect(questionCards([tool(one), text, user]).open).toBeNull();
+    expect(questionCards([text]).open).toBeNull();
+  });
+  it("分成好幾次呼叫的選擇題依先後合併；上一句之前的、其他 tool 不算", () => {
+    const q = (seq: number, question: string) => tool({ questions: [{ question, options: [{ label: "A" }] }] }, { seq });
+    const user: Item = { kind: "user", seq: 2, text: "A", from: null };
+    const { cards, merged, open } = questionCards([q(1, "舊的"), user, q(3, "一"), tool(one, { seq: 4, tool: "Bash" }), q(5, "二")]);
+    expect(open).toBe(5);
+    expect([...merged]).toEqual([3]);
+    expect([...cards].map(([seq, qs]) => [seq, qs.map((x) => x.question)])).toEqual([[1, ["舊的"]], [5, ["一", "二"]]]);
+    expect(answerText(cards.get(5)!, [["A"], ["A"]])).toBe("- 一：A\n- 二：A");
   });
   it("回答的訊息", () => {
     const qs = askQuestions(tool(one))!;

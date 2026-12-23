@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use sha2::{Digest, Sha384};
+use sha2::{Digest, Sha256, Sha384};
 
 use crate::base64;
 
@@ -19,6 +19,9 @@ const MAX_TOTAL: u64 = 64 * 1024 * 1024;
 
 /// 根目錄提供的固定檔案 (圖示與 PWA 的 manifest；路由同樣以這份清單判斷)
 pub const ROOT_FILES: [&str; 4] = ["uran-logo.svg", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
+
+/// `index.html` 中換成 [`Site::build_id`] 的字樣 (`<meta name="uran-build">`)
+const BUILD_MARK: &str = "__URAN_BUILD__";
 
 pub struct Asset {
     pub body: Vec<u8>,
@@ -30,6 +33,21 @@ pub struct Site {
     index: Vec<String>,
     /// `/assets/<name>`、[`ROOT_FILES`]
     files: HashMap<String, Asset>,
+    /// 前端內容的識別 (見 [`build_id`])
+    build: String,
+}
+
+/// 前端內容的識別：`index.html` 與所有檔案 (路徑、內容) 的 SHA-256 前 16 個小寫 hex。
+/// 內容相同就相同，與 uran 的版本無關；每段先寫長度，檔案的邊界移動也會不同。
+fn build_id(index: &str, files: &[(String, Vec<u8>)]) -> String {
+    let mut sorted: Vec<(&str, &[u8])> = files.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    sorted.sort_unstable();
+    let mut h = Sha256::new();
+    for part in std::iter::once(index.as_bytes()).chain(sorted.iter().flat_map(|(p, b)| [p.as_bytes(), *b])) {
+        h.update((part.len() as u64).to_be_bytes());
+        h.update(part);
+    }
+    h.finalize()[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn content_type(name: &str) -> &'static str {
@@ -111,6 +129,7 @@ impl Site {
     }
 
     pub fn build(index: &str, files: Vec<(String, Vec<u8>)>) -> Result<Site, String> {
+        let build = build_id(index, &files);
         let files: HashMap<String, Asset> = files
             .into_iter()
             .map(|(path, body)| {
@@ -118,8 +137,13 @@ impl Site {
                 (path, Asset { body, content_type })
             })
             .collect();
-        let index = template(index, &files)?;
-        Ok(Site { index, files })
+        let index = template(&index.replace(BUILD_MARK, &build), &files)?;
+        Ok(Site { index, files, build })
+    }
+
+    /// 前端內容的識別：頁面與每個回應的 `X-Uran-Build` 都帶，前端以此發現自己是舊版
+    pub fn build_id(&self) -> &str {
+        &self.build
     }
 
     /// 以這次回應的 nonce 產生 `index.html`
@@ -347,6 +371,33 @@ mod tests {
         // 每次回應的 nonce 不同，其他內容相同
         let other = site.index("T1RIRVI=");
         assert_eq!(other.replace("T1RIRVI=", "Tk9OQ0U="), html);
+    }
+
+    #[test]
+    fn build_id_is_exact_and_changes_with_any_content() {
+        let html = r#"<meta name="uran-build" content="__URAN_BUILD__" />"#;
+        let file = |p: &str, b: &str| (p.to_string(), b.as_bytes().to_vec());
+        let id = |index: &str, f: Vec<(String, Vec<u8>)>| Site::build(index, f).unwrap().build_id().to_string();
+        let base = id(html, vec![file("/a.js", "1"), file("/b.js", "2")]);
+        // 獨立驗算：以 Python hashlib 對 (8 bytes 大端長度 + 內容) 依序計算
+        assert_eq!(base, "b1976d7860f69ae7");
+        // 讀取順序不影響
+        assert_eq!(id(html, vec![file("/b.js", "2"), file("/a.js", "1")]), base);
+        // 內容、檔名、index.html、檔案邊界改變都不同
+        for other in [
+            id(html, vec![file("/a.js", "1"), file("/b.js", "3")]),
+            id(html, vec![file("/a.js", "1"), file("/c.js", "2")]),
+            id(html, vec![file("/a.js", "1")]),
+            id(html, vec![file("/a.js", "1/b.js2")]),
+            id(&format!("{html} "), vec![file("/a.js", "1"), file("/b.js", "2")]),
+        ] {
+            assert_ne!(other, base);
+        }
+        let site = Site::build(html, vec![file("/a.js", "1"), file("/b.js", "2")]).unwrap();
+        assert_eq!(
+            site.index("n"),
+            format!(r#"<meta name="uran-build" content="{base}" />"#)
+        );
     }
 
     #[test]

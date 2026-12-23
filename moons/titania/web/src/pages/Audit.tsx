@@ -399,6 +399,7 @@ function GitlabSummary({ event, summary }: { event: string; summary: string }) {
         )}
       </span>
       {v("detail") !== "" && <Txt className="dim" value={v("detail")} />}
+      {v("redacted") !== "" && <Txt className="dim au-gl-why" value={`已遮蔽憑證：${v("redacted")}`} />}
       {v("reason") !== "" && <Txt className={r.tone === "bad" ? "c-bad au-gl-why" : "dim au-gl-why"} value={`原因：${v("reason")}`} />}
     </span>
   );

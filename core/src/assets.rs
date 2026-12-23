@@ -55,6 +55,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("config/hooks/report"),
     asset!("config/hooks/decoy-watch.py"),
     asset!("config/hooks/bash-rules.py"),
+    asset!("config/hooks/package-denied.py"),
     asset!("config/hooks/read-gate"),
     asset!("config/hooks/statusline"),
     asset!("config/hooks/audit"),
@@ -1036,6 +1037,11 @@ pub fn write_file(build: &Path, rel: &str, data: &[u8], exec: bool) -> Result<()
 fn set_mode(path: &Path, exec: bool) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mode = if exec { 0o755 } else { 0o644 };
+    // 相同時不設：每個 uran 指令都會走到這裡，不為此更動掛載中的檔案 (ctime)
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file() && m.permissions().mode() & 0o7777 == mode)
+    {
+        return Ok(());
+    }
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(|e| Error::io(path.display(), e))
 }
 
@@ -1895,6 +1901,22 @@ mod tests {
         );
     }
 
+    /// WebUI 的進度靠 Task 工具，新的模型要打開才有：任何設定合成後都保留
+    #[test]
+    fn task_tools_are_turned_on() {
+        let mut hook = Config::default();
+        hook.agent.audit_source = "hook".into();
+        for cfg in [Config::default(), hook] {
+            for text in [
+                render_managed_settings(&cfg).unwrap(),
+                render_managed_settings_claude_edit(&cfg).unwrap(),
+            ] {
+                let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(v["env"]["CLAUDE_CODE_ENABLE_TODO_TOOLS"], "1");
+            }
+        }
+    }
+
     /// 掛進 agent 容器的單檔：重寫 build 時 inode 不變 (容器的 bind mount 看得到新內容)。
     /// 內容沒變 (每個 uran 指令都會重寫 build) 與設定改變 (git 規則的政策) 時都一樣
     #[test]
@@ -1907,8 +1929,30 @@ mod tests {
         write_build_dir(build, &cfg, None).unwrap();
         let ino = |rel: &str| std::fs::metadata(build.join(rel)).unwrap().ino();
         let before: Vec<u64> = AGENT_MOUNTED_FILES.iter().map(|r| ino(r)).collect();
-        // 同樣的設定再寫一次 (managed-settings 不可先被內嵌的範本蓋掉)
+        // 同樣的設定再寫一次 (managed-settings 不可先被內嵌的範本蓋掉)：連 ctime 都不動
+        let changed = |rel: &str| {
+            let m = std::fs::metadata(build.join(rel)).unwrap();
+            (m.ctime(), m.ctime_nsec())
+        };
+        let ctimes: Vec<_> = AGENT_MOUNTED_FILES.iter().map(|r| changed(r)).collect();
+        std::thread::sleep(std::time::Duration::from_millis(20));
         write_build_dir(build, &cfg, None).unwrap();
+        assert_eq!(
+            AGENT_MOUNTED_FILES.iter().map(|r| changed(r)).collect::<Vec<_>>(),
+            ctimes
+        );
+        // 權限被改過 (含 setuid)：改回
+        for bad in [0o600, 0o666, 0o4644] {
+            use std::os::unix::fs::PermissionsExt;
+            let p = build.join(MANAGED_SETTINGS);
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(bad)).unwrap();
+            write_build_dir(build, &cfg, None).unwrap();
+            assert_eq!(
+                std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777,
+                0o644,
+                "{bad:o}"
+            );
+        }
         assert_eq!(AGENT_MOUNTED_FILES.iter().map(|r| ino(r)).collect::<Vec<_>>(), before);
         // 政策改變：內容更新、inode 不變
         cfg.gitlab.force_push = "deny".into();

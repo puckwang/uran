@@ -105,7 +105,6 @@ describe("core 的代碼與訊息 → 中文", () => {
       [chatRs, '"the agent exited ({s}){}"', "the agent exited (exit status: 1): no space left", "agent 異常結束 (exit status: 1)：no space left"],
       [chatRs, '"lost the agent process"', "lost the agent process", "agent 的程序不見了"],
       [chatRs, 'START_FAILED: &str = "could not start the agent: "', "could not start the agent: no image", "無法啟動 agent：no image"],
-      [chatRs, '"the chat reached its 64 MiB limit, so the rest of the output is not recorded; the turn was stopped"', "the chat reached its 64 MiB limit, so the rest of the output is not recorded; the turn was stopped", "對話到達 64 MiB 上限，之後的輸出不記錄，回合已停止"],
       [threadsRs, '"task {task} was cancelled"', "task 12 was cancelled", "任務 #12 已取消"],
       [webChatsRs, '"could not start the agent: {}"', "could not start the agent: no image", "無法啟動 agent：no image"],
       [webChatsRs, '"could not record the start"', "could not record the start", "無法記錄開始"],
@@ -125,12 +124,23 @@ describe("core 的代碼與訊息 → 中文", () => {
     const flat = (s: string) => s.replace(/\\\n\s+/g, "");
     for (const s of ['"{who} approved {label}: "', '" — {when}"', '"runs in {secs} s unless you cancel"', '"runs in {secs} s unless you deny it in that thread"', '"takes effect now"', '"approval {id} ({})"', '"the permission prompt for {} of thread \\"{}\\""', '"{} denied {}"', '"{label} was not approved automatically and waits for your decision"', '"the permission prompt for {}"']) expect(threadsRs, s).toContain(s);
     expect(noticeText("lead approved approval 5 (package): npm x 1.0.0\nnew — runs in 30 s unless you cancel")).toBe("主對話 lead 核准 #5 (套件申請)：npm x 1.0.0\nnew");
+    expect(noticeText("the Claude settings of environment web are ready for review", "claude_review")).toBe("環境 web 的 Claude 設定改好了，等你檢視");
+    expect(noticeText('dev changed its own model: null → "opus"', "tuned")).toBe("Agent dev 改了自己的模型：預設 → opus");
+    expect(noticeText("dev changed its own parallel: 1 → 3", "tuned")).toBe("Agent dev 改了自己的並行數：1 → 3");
     expect(noticeText("lead approved approval 5 (package): npm x — takes effect now")).toBe("主對話 lead 核准 #5 (套件申請)：npm x");
     expect(noticeText('lead approved the permission prompt for Bash of thread "Fix": {"command": "ls"} — runs in 45 s unless you deny it in that thread')).toBe('主對話 lead 允許 Thread「Fix」執行 Bash：{"command": "ls"} (45 秒後生效，可在 Thread 拒絕)');
     // 太長而切掉結尾的 (舊資料)
     expect(noticeText("lead approved approval 5 (package): npm x ⏎ y")).toBe("主對話 lead 核准 #5 (套件申請)：npm x ⏎ y");
     expect(noticeText('lead approved the permission prompt for Bash of thread "Fix": ls — runs i')).toBe("主對話 lead 允許 Thread「Fix」執行 Bash：ls — runs i");
     expect(noticeText('lead denied the permission prompt for Bash of thread "Fix"')).toBe("主對話 lead 拒絕 Thread「Fix」執行 Bash");
+    expect(noticeText("main: a turn is waiting and starts by itself: the environment is waiting to be rebuilt: the agent container of default has unexpected mounts", "held")).toBe("main 的回合在等容器，可以用時自動開始：Environment 的容器要重建，正等執行中的 session 結束");
+    expect(noticeText("main: a turn is waiting and starts by itself: the environment is waiting to be rebuilt: the agent container of default has unexpected mounts or managed settings (uran-agent: /x: could not be checked (timed out after 15s)); 5 session(s) are open, so it is kept. It is recreated when they end", "held")).toBe("main 的回合在等容器，可以用時自動開始：Environment 的容器要重建，正等執行中的 session 結束。原因：uran-agent: /x: could not be checked (timed out after 15s)");
+    expect(noticeText("main: a turn is waiting and starts by itself: the environment is not ready: docker failed", "held")).toBe("main 的回合在等容器，可以用時自動開始：Environment 的容器起不來：docker failed");
+    const stopped = "background work left by the turn was stopped after 10 idle minutes (web.background_minutes); use uran-bg to keep a process running";
+    expect(noticeText(stopped)).toBe("回合結束後，背景工作閒置 10 分鐘，已停止。要繼續執行的程式請用 uran-bg 啟動");
+    expect(noticeText(`main: ${stopped}: npm run dev | sleep 9`, "background")).toBe("main：回合結束後，背景工作閒置 10 分鐘，已停止：npm run dev | sleep 9。要繼續執行的程式請用 uran-bg 啟動");
+    // 別種通知含同樣的文字：不套用
+    expect(noticeText(`main: ${stopped}`, "wake")).toBe(`main: ${stopped}`);
     expect(noticeText("approval 5 (package) was not approved automatically and waits for your decision")).toBe("#5 (套件申請) 沒有自動核准，請自行決定");
     expect(noticeText("the permission prompt for Bash was not approved automatically and waits for your decision")).toBe("Bash 的權限詢問沒有自動核准，請自行決定");
     expect(noticeText("lead denied approval 5 (package)")).toBe("主對話 lead 拒絕 #5 (套件申請)");
@@ -195,7 +205,6 @@ describe("core 的代碼與訊息 → 中文", () => {
       [chatsRs, '"there are already {MAX_OPEN} open chats; close some first"', "there are already 200 open chats; close some first", "開啟的對話已達上限 (200 段)：先封存一些"],
       [chatsRs, '"there are already {MAX_OPEN} open chats; archive some first"', "there are already 200 open chats; archive some first", "開啟的對話已達上限 (200 段)：先封存一些"],
       [webChatsRs, '"chat {} runs in Environment {}, but {} now uses {now}; start a new chat"', "chat 1a-2b runs in Environment default, but dev now uses web; start a new chat", "這段對話在 Environment default，但 dev 已改用 web：請開一段新對話"],
-      [webChatsRs, '"this chat has reached its size limit; start a new chat"', "this chat has reached its size limit; start a new chat", "這段對話已達大小上限：請開一段新對話"],
       [chatRs, '"the permission prompt was already answered or expired"', "the permission prompt was already answered or expired", "這個權限詢問已回答過或已過期"],
       [webChatsRs, '"the message has already been sent or canceled"', "the message has already been sent or canceled", "這則訊息已送出或已取消"],
       [webRs, '"the core daemon is busy; try again"', "the core daemon is busy; try again", "core daemon 忙碌中，請再試一次"],

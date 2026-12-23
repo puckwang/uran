@@ -681,6 +681,9 @@ pub fn claude_edit_tick(ctx: &Context) -> Result<()> {
                 }
             };
             policy::audit(ctx, event);
+            if matches!(step, Step::Ended { .. }) {
+                notice_review(ctx, &env);
+            }
             if step != Step::Dropped {
                 rebuild.insert(env);
             }
@@ -726,6 +729,16 @@ pub fn claude_edit_tick(ctx: &Context) -> Result<()> {
         }
     }
     joined(errors)
+}
+
+/// Agent 改完了、等使用者檢視：記一則通知 (寫不進去不影響收回；鈴鐺另由階段列出)
+fn notice_review(ctx: &Context, env: &str) {
+    let text = format!("the Claude settings of environment {env} are ready for review");
+    let noted = crate::tasks::Store::open(&ctx.home)
+        .and_then(|s| s.notice_add("uran", crate::tasks::REVIEW_NOTICE, &text, None));
+    if let Err(e) = noted {
+        dlog!("notice: {}", terminal_safe(&e.0));
+    }
 }
 
 fn joined(errors: Vec<String>) -> Result<()> {
@@ -1543,6 +1556,29 @@ mod tests {
             t.join().unwrap().unwrap();
         });
         assert_eq!(phase(), crate::env_claude::Phase::On);
+    }
+
+    /// Agent 改完：只在進入檢視時通知一次
+    #[test]
+    fn a_finished_claude_edit_is_announced_once() {
+        let (_t, ctx, store) = env_ctx();
+        ctx.cfg.save(&ctx.home).unwrap();
+        crate::claude::ensure(&ctx.home).unwrap();
+        crate::env_claude::request_on(&ctx.home, "web", 10, "uran").unwrap();
+        claude_edit_tick(&ctx).unwrap();
+        assert!(store.notices(10).unwrap().is_empty(), "not finished yet");
+        crate::env_claude::request_off(&ctx.home, "web").unwrap();
+        for _ in 0..3 {
+            claude_edit_tick(&ctx).unwrap();
+        }
+        assert_eq!(
+            crate::env_claude::load(&ctx.home).envs["web"].phase,
+            crate::env_claude::Phase::Review
+        );
+        let n = store.notices(10).unwrap();
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].kind, crate::tasks::REVIEW_NOTICE);
+        assert_eq!(n[0].text, "the Claude settings of environment web are ready for review");
     }
 
     #[test]
