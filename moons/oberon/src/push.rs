@@ -331,24 +331,26 @@ pub(crate) fn sha_hex(b: &[u8]) -> String {
     Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// key 的前綴與其後至少幾個 key 字元；讀取的遮蔽 ([`crate::redact`]) 也用這一份
+pub(crate) const KEY_SHAPES: [(&str, usize); 8] = [
+    ("sk-ant-", 20),
+    ("glpat-", 20),
+    ("ghp_", 30),
+    ("gho_", 30),
+    ("ghu_", 30),
+    ("ghs_", 30),
+    ("github_pat_", 22),
+    ("xoxb-", 20),
+];
+
 /// 常見 token 與私鑰的形狀 (不需知道秘密本身)：命中時回傳形狀的前綴 (給 agent 與管理者看的類別)。
 fn key_shape(t: &str) -> Option<&'static str> {
     let run = |s: &str, ok: fn(u8) -> bool| s.bytes().take_while(|b| ok(*b)).count();
     let key = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
-    const SHAPES: [(&str, usize); 8] = [
-        ("sk-ant-", 20),
-        ("glpat-", 20),
-        ("ghp_", 30),
-        ("gho_", 30),
-        ("ghu_", 30),
-        ("ghs_", 30),
-        ("github_pat_", 22),
-        ("xoxb-", 20),
-    ];
     if t.contains("PRIVATE KEY-----") {
         return Some("PRIVATE KEY");
     }
-    SHAPES
+    KEY_SHAPES
         .iter()
         .find(|(p, n)| t.match_indices(p).any(|(i, _)| run(&t[i + p.len()..], key) >= *n))
         .map(|(p, _)| *p)

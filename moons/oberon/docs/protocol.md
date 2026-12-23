@@ -134,6 +134,9 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - 區段錯置 (`path`、`line` 不是 `diff`)、未知區段、找不到 `path` 的檔案時拒絕
         - 文字清除控制字元
         - 需要 `allow.review_mr`
+- 憑證遮蔽：`read_mr` 的 `diff`、`mr_versions` 的 `diffs`、`search_code`、`read_reports` 的憑證換成 `[redacted: 類別]` (`src/redact.rs`)
+    - 有遮蔽時 `result` 另有 `redacted` (`at`、`kind`，這一頁顯示的，最多 50 處) 與 `redacted_count`
+    - `at`：`<新路徑>:<行>`、`<舊路徑>:<行> (old version)` (刪除的行)、`job <名稱> log:<行>`、`output of test <名稱>:<行>`、`test name`、`test classname`、`test file`、`suite name`、`job name`、`job stage` (名稱本身含憑證)、`yaml_errors:<行>`
 - `read_threads` (`kind`、`project_id`、`iid`)：任務的 MR 或 Issue
     - `note_offset`：選用，只回 `offset` 那一個討論串、從第 `note_offset` 則留言起 (用於前一頁標示 `next_note_offset` 的討論串)
     - `offset`：選用，討論串的起點 (從 0 起算)。`read_threads`、`read_issue`、`mr_versions`、`read_reports`、`search_code` 都分頁：一頁約 24 KiB (JSON 長度，至少一項)，`next_offset` 為下一頁的起點，最後一頁為 `null`
@@ -166,12 +169,15 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - 需要 `allow.review_mr` 或 `allow.process_issue`
 - `read_reports` (`kind`：`mr`、`project_id`、`iid`)
     - `offset`：選用，失敗測試的起點
+    - `job`：選用，不與 `offset` 併用；必須是最新 pipeline 中失敗的 job
+        - `result`：`job` (同 `failed_jobs` 的一筆)、`log` (最後 300 行、約 20 KiB、每行 ≤ 2 KiB)、`truncated`
     - `result`：MR 沒有 `head_pipeline` 時 `pipeline: null`
-        - `pipeline`：`id`、`status`、`sha`、`coverage`
+        - `pipeline`：`id`、`status`、`sha`、`coverage`、`yaml_errors` (≤ 2 KiB)
+        - `failed_job_count`、`failed_jobs` (`id`、`name`、`stage`、`reason`、`allow_failure`，最多 20 個)、`job_logs` (以 job id 為鍵；前 3 個不允許失敗的，最後 40 行、約 4 KiB、每行 ≤ 512 位元組)、`jobs_note` (讀不到的原因) 只在 `offset` 為 0 時
         - `pipeline`、`tests` (`total`、`success`、`failed`、`skipped`、`error`)、`suites` (最多 100 個、合計約 8 KiB) 只在 `offset` 為 0 時
         - `failure_count`、`failures`：`failed` 或 `error` 的測試，`output` ≤ 2 KiB；`next_offset`
         - 來源為 pipeline 的 `test_report`
-        - pipeline 在 fork 執行 (`project_id` 不同) 時不讀 report：只有 `pipeline` 與說明的 `note`
+        - pipeline 在 fork 執行 (`project_id` 不同) 時不讀 report 與 job：只有 `pipeline` 與說明的 `note`
         - 需要 `allow.review_mr`
 - `search_code` (`project`、`query`)：`query` 2..=200 字元，不可有控制字元
     - `offset`：選用，結果的起點

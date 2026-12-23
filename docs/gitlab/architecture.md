@@ -59,7 +59,11 @@
 - **review 用的讀取**：`read_threads`、`mr_versions`、`read_reports` 綁定自己 claim 中的任務
     - `read_issue`、`search_code` 只限範圍內
     - 上限：每則 8 KiB、每個檔案 32 KiB、合計約 512 KiB
+    - `read_reports` 的 `job` 只接受這個 MR 最新 pipeline 中失敗的 job；log 邊讀邊丟，只處理最後 256 KiB，超過 128 MiB 拒絕
     - core 再檢查範圍與排除，標示為不可信
+- **憑證遮蔽** (`moons/oberon/src/redact.rs`)：diff、程式碼、測試輸出、job log 共用
+    - 先清除控制字元再遮蔽，最後才截斷與分頁：憑證不會被切開而漏掉
+    - 位置與類別放在結果的 `redacted`，core 寫入稽核的 `gitlab`
 - **resolve_thread**：oberon 重新讀取討論串，確認第一則留言是 bot
 - **push**：只能推這個 agent 登記的 repo，推到登記的專案
     - `id` 可以是自己 claim 中的任何 GitLab 任務

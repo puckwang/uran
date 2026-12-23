@@ -221,17 +221,18 @@ struct RelatedArgs {
 #[serde(deny_unknown_fields)]
 struct NoArgs {}
 
-/// 只帶任務的 tool (`read_threads`、`read_reports`)
 /// 讀取類 tool 的分頁起點 (上一頁的 `next_offset`) 上限
 const MAX_OFFSET: u32 = 1_000_000;
 
-/// 分頁的任務讀取 (`read_threads`、`read_reports`)
+/// `read_reports`：`job` 只讀這個失敗的 job 較長的 log
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PagedTaskArgs {
+struct ReportsArgs {
     id: i64,
     #[serde(default)]
     offset: u32,
+    #[serde(default)]
+    job: Option<u64>,
 }
 
 /// `read_threads`：`note_offset` 只讀第 `offset` 個 thread、從這則留言起
@@ -3403,14 +3404,19 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             Ok(untrusted("versions", out))
         }
         "read_reports" => {
-            let a: PagedTaskArgs = args(req.args)?;
+            let a: ReportsArgs = args(req.args)?;
             let off = offset(a.offset)?;
+            if a.job == Some(0) || a.job.is_some() && off > 0 {
+                return Err(Error::new(
+                    "job must be an id from failed_jobs, and is not used with offset",
+                ));
+            }
             let ext = own_mr(store, env, positive(a.id)?, agent)?;
-            let out = oberon_link(env)?.call(
-                "read_reports",
-                json!({"kind": "mr", "project_id": ext.project_id, "iid": ext.iid, "offset": off}),
-                oberon::CHECKOUT_TIMEOUT,
-            )?;
+            let mut call = json!({"kind": "mr", "project_id": ext.project_id, "iid": ext.iid, "offset": off});
+            if let Some(j) = a.job {
+                call["job"] = json!(j);
+            }
+            let out = oberon_link(env)?.call("read_reports", call, oberon::CHECKOUT_TIMEOUT)?;
             Ok(untrusted("reports", out))
         }
         "read_issue" => {
@@ -5623,6 +5629,55 @@ fn gitlab_audit_fields(store: &Store, req: &Request) -> Value {
         "detail": detail, "session": (!req.session.is_empty()).then(|| req.session.clone())})
 }
 
+/// 稽核最多列出幾處遮蔽
+const MAX_REDACTIONS: usize = 20;
+/// 與合計的字元數：WebUI 的稽核頁把一筆紀錄截到 2000 字元，之後的欄位 (結果、任務) 要留得下
+const MAX_REDACTIONS_LEN: usize = 800;
+
+/// oberon 遮蔽的憑證 (結果的 `redacted`) → 一行文字：位置與類別，不含內容；沒有時為 `None`。
+/// 位置含 MR 作者決定的路徑與 job 名稱：截斷、含秘密的不顯示，`=` 換掉 (WebUI 以 `key=` 拆欄位，不能偽造其他欄位)
+fn redactions(env: &Env, reply: &Value) -> Option<String> {
+    let inner = reply
+        .as_object()?
+        .values()
+        .find(|v| v.get("redacted").is_some_and(Value::is_array))?;
+    let list = inner["redacted"].as_array()?;
+    let secrets = env.secrets();
+    let mut len = 0;
+    let mut out: Vec<String> = list
+        .iter()
+        .take(MAX_REDACTIONS)
+        .map(|r| {
+            let text = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("?");
+            let at = text("at");
+            let at = match &secrets {
+                // 太長時留結尾 (檔名與行號)
+                Ok(s) if !sanitize::leaks_secret(at, s) => {
+                    let at = one_line(at, usize::MAX).replace('=', "_");
+                    match at.char_indices().rev().nth(119) {
+                        Some((i, _)) if i > 0 => format!("…{}", &at[i..]),
+                        _ => at,
+                    }
+                }
+                _ => "(hidden path)".to_string(),
+            };
+            format!("{at} ({})", one_line(text("kind"), 40).replace('=', "_"))
+        })
+        .take_while(|s| {
+            len += s.chars().count() + 2;
+            len <= MAX_REDACTIONS_LEN
+        })
+        .collect();
+    let total = inner
+        .get("redacted_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(list.len() as u64);
+    if total > out.len() as u64 {
+        out.push(format!("{} more", total - out.len() as u64));
+    }
+    (!out.is_empty()).then(|| out.join("; "))
+}
+
 /// 結果：`ok`、`pending` (建立了核准) 或 `error` (被拒或失敗，附原因；主機路徑等換成固定訊息)
 fn record_gitlab(env: &Env, mut fields: Value, reply: &Result<Value>) {
     let Some(home) = env.home.as_ref() else {
@@ -5639,6 +5694,11 @@ fn record_gitlab(env: &Env, mut fields: Value, reply: &Result<Value>) {
         && let Ok(v) = reply
     {
         fields["task_id"] = v.get("id").and_then(Value::as_i64).into();
+    }
+    if let Ok(v) = reply
+        && let Some(r) = redactions(env, v)
+    {
+        fields["redacted"] = json!(r);
     }
     fields["result"] = json!(result);
     fields["reason"] = json!(reason);
@@ -12936,6 +12996,13 @@ mod tests {
             calls.lock().unwrap()
         );
         assert!(calls.lock().unwrap()[0].1.get("note_offset").is_none());
+        // 一個 job 的 log：編號原樣交給 oberon (由它確認屬於這個 MR 的 pipeline)
+        calls.lock().unwrap().clear();
+        call("read_reports", json!({"id": mr, "job": 61}));
+        assert_eq!(
+            calls.lock().unwrap()[0].1,
+            json!({"kind": "mr", "project_id": 7, "iid": 3, "offset": 0, "job": 61})
+        );
         // 一個 thread 的其餘留言：note_offset 原樣交給 oberon
         calls.lock().unwrap().clear();
         call("read_threads", json!({"id": issue, "offset": 1, "note_offset": 3}));
@@ -12950,6 +13017,10 @@ mod tests {
             ("read_threads", json!({"id": issue, "note_offset": -1})),
             ("read_threads", json!({"id": issue, "note_offset": "3"})),
             ("read_reports", json!({"id": mr, "note_offset": 3})),
+            ("read_reports", json!({"id": mr, "job": 0})),
+            ("read_reports", json!({"id": mr, "job": -1})),
+            ("read_reports", json!({"id": mr, "job": "61/../62"})),
+            ("read_reports", json!({"id": mr, "job": 61, "offset": 1})),
             ("read_reports", json!({"id": mr, "offset": -1})),
             ("mr_versions", json!({"id": mr, "offset": "5"})),
             ("read_issue", json!({"project": "g/p", "iid": 4, "offset": 1.5})),
@@ -13344,6 +13415,48 @@ mod tests {
         let own = (json!("g/p"), json!(3), json!("mr"));
         assert_eq!(fields("create_mr", json!({"id": id, "branch": "own"})), own);
         assert_eq!(fields("comment", json!({"id": id})), own);
+    }
+
+    /// 遮蔽的位置寫進稽核：不含秘密，路徑不能偽造其他欄位
+    #[test]
+    fn redactions_are_audited_by_place_and_kind() {
+        let env = Env::default();
+        let out =
+            |list: Value, count: u64| untrusted("merge_request", json!({"redacted": list, "redacted_count": count}));
+        assert_eq!(redactions(&env, &untrusted("merge_request", json!({}))), None);
+        assert_eq!(redactions(&env, &json!([1])), None);
+        let r = redactions(
+            &env,
+            &out(
+                json!([{"at": "src/a.rs:3", "kind": "glpat-"}, {"at": "x result=error\n:1", "kind": "JWT"},
+                    {"at": format!("glpat-{}:1", "a".repeat(20)), "kind": "AKIA"}]),
+                60,
+            ),
+        )
+        .unwrap();
+        assert!(r.starts_with("src/a.rs:3 (glpat-); x result_error"), "{r}");
+        assert!(
+            r.ends_with("; (hidden path) (AKIA); 57 more") && !r.contains(['=', '\n']),
+            "{r}"
+        );
+        // 長路徑：留檔名與行號，合計有上限
+        let long: Vec<Value> = (0..20)
+            .map(|i| json!({"at": format!("{}/f.rs:{i}", "d".repeat(900)), "kind": "AKIA"}))
+            .collect();
+        let r = redactions(&env, &out(json!(long), 20)).unwrap();
+        assert!(
+            r.starts_with("…ddd") && r.contains("/f.rs:0 (AKIA)") && r.ends_with(" more"),
+            "{r}"
+        );
+        assert!(r.chars().count() <= MAX_REDACTIONS_LEN + 20, "{}", r.chars().count());
+        let many: Vec<Value> = (0..50)
+            .map(|i| json!({"at": format!("a:{i}"), "kind": "AKIA"}))
+            .collect();
+        assert!(
+            redactions(&env, &out(json!(many), 50))
+                .unwrap()
+                .ends_with("a:19 (AKIA); 30 more")
+        );
     }
 
     /// 待核准的總數 (繞過)：每次換套件名稱也不能超過上限；別的 agent 有自己的額度，重送同一筆、決定之後照常

@@ -7,6 +7,12 @@
 
 ## [Unreleased]
 
+### Added
+- `read_reports` 列出 MR 最新 pipeline 失敗的 job 與原因，前 3 個附最後 40 行 log；帶 `job` 讀單一 job 最後 300 行。CI 設定錯誤 (`yaml_errors`) 也會列出
+
+### Security
+- `read_mr`、`mr_versions` 的 diff、`search_code`、`read_reports` 的憑證改為 `[redacted: 類別]`，並以 `redacted` 列出檔案:行與類別，agent 仍能指出哪裡有金鑰；主機稽核也記下位置。涵蓋 token、私鑰、JWT、網址與連線字串中的密碼、名稱像密碼的欄位；屬於輔助措施，見 `docs/security.md`
+
 ## [0.6.1] - 2026-12-23
 
 ### 升級注意

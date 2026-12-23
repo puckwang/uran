@@ -133,8 +133,8 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | | `offset`：選用，差異的檔案起點 | | |
 | `read_issue` | `project`：id 或 `group/project`，1..=255 | `{untrusted: true, note, issue}`：標題、label、描述 (只在第一頁)、公開留言、`note_count`、`next_offset` | 670 秒 |
 | | `iid`；`offset`：選用，留言起點 | 只限範圍內；機密 Issue 拒絕，internal note 不回傳 | |
-| `read_reports` | `id`：MR 任務；`offset`：選用，失敗測試的起點 | `{untrusted: true, note, reports}`：最新 pipeline 的狀態、coverage、各 suite 的數字 (只在第一頁)、`failure_count`、失敗的測試、`next_offset` | 670 秒 |
-| | | 沒有 pipeline 時 `pipeline: null` | |
+| `read_reports` | `id`：MR 任務；`offset`：選用，失敗測試的起點；`job`：選用，>= 1，不與 `offset` 併用 | `{untrusted: true, note, reports}`：最新 pipeline 的狀態、coverage、失敗的 job 與 log、各 suite 的數字 (只在第一頁)、`failure_count`、失敗的測試、`next_offset` | 670 秒 |
+| | | 沒有 pipeline 時 `pipeline: null`；帶 `job` 時只有 `job`、`log`、`truncated` | |
 | `search_code` | `project`：id 或 `group/project`，1..=255 | `{untrusted: true, note, search}`：最多 50 筆 `path`、`line`、`data`，分頁 (`next_offset`) | 670 秒 |
 | | `query`：2..=200 字元，不可有控制字元；`offset`：選用 | 只限範圍內，搜尋預設分支 | |
 | `list_projects` | `search`：選用，1..=100 字元，不可有控制字元；`page`：選用，1..=50 | `{untrusted: true, note, list}`：`items`、`page`、`next_page`；只有範圍內的專案 | 670 秒 |

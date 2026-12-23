@@ -2119,7 +2119,8 @@ async fn review_tools_are_scoped_and_only_resolve_bot_threads() {
         "/api/v4/projects/7/merge_requests/4".into(),
         json!({"iid": 4, "title": "t", "state": "opened",
         "author": {"id": 1, "username": "alice"}, "sha": null, "source_branch": "f", "target_branch": "main",
-        "head_pipeline": {"id": 50, "status": "failed", "sha": "e".repeat(40), "coverage": "87.5"}}),
+        "head_pipeline": {"id": 50, "status": "failed", "sha": "e".repeat(40), "coverage": "87.5",
+            "yaml_errors": "jobs:build token: glpat-abcdefghijklmnopqrst"}}),
     )
     .mount(&s)
     .await;
@@ -2128,7 +2129,46 @@ async fn review_tools_are_scoped_and_only_resolve_bot_threads() {
         "failed_count": 1, "error_count": 1, "test_cases": [
             {"status": "success", "name": "ok", "classname": "a"},
             {"status": "failed", "name": "adds", "classname": "math", "file": "src/a.rs", "system_output": "left 1\nright 2"},
-            {"status": "error", "name": "boom", "classname": "math"}]}]}))
+            {"status": "error", "name": "boom[ghp_abcdefghijklmnopqrstuvwxyzabcdef]", "classname": "math"}]}]}))
+    .mount(&s)
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/pipelines/50/jobs"))
+        .and(query_param("scope[]", "failed"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": 61, "name": "build", "stage": "test", "status": "failed", "failure_reason": "script_failure"},
+            {"id": 62, "name": "lint", "stage": "test", "status": "failed", "allow_failure": true},
+            {"id": 63, "name": "gone", "stage": null, "status": "failed", "failure_reason": null}])))
+        .mount(&s)
+        .await;
+    let long: String = (1..=500).map(|i| format!("step {i}\n")).collect();
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/jobs/61/trace"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+            "{long}\u{1b}[31mlogin glpat-\u{1b}[0mabcdefghijklmnopqrst\nERROR: exit code 1\n"
+        )))
+        .mount(&s)
+        .await;
+    // redirect 不跟隨：log 被導到別的主機時不讀
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/jobs/63/trace"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "https://evil.example/log"))
+        .mount(&s)
+        .await;
+    get(
+        "/api/v4/projects/7/merge_requests/8".into(),
+        json!({"iid": 8, "title": "t", "state": "opened",
+        "author": {"id": 1, "username": "alice"}, "sha": null, "source_branch": "f", "target_branch": "main",
+        "head_pipeline": {"id": 50, "status": "failed", "project_id": 99}}),
+    )
+    .mount(&s)
+    .await;
+    get(
+        "/api/v4/projects/7/merge_requests/3/diffs".into(),
+        json!([
+        {"old_path": "a.rs", "new_path": "b.rs", "renamed_file": true,
+         "diff": "@@ -4,2 +5,2 @@\n ctx\n-api_key: \"0ld0ld0ld0ld\"\n+api_key: \"n3wn3wn3wn3w\"\n"}]),
+    )
     .mount(&s)
     .await;
     Mock::given(method("GET"))
@@ -2136,7 +2176,8 @@ async fn review_tools_are_scoped_and_only_resolve_bot_threads() {
         .and(query_param("scope", "blobs"))
         .and(query_param("search", "fn main"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-            {"path": "src/main.rs", "startline": 3, "data": "fn main() {}\u{1b}[31m"}])))
+            {"path": "src/main.rs", "startline": 3, "data": "fn main() {}\u{1b}[31m"},
+            {"path": "k.env", "startline": 7, "data": "A=1\nDB_PASSWORD=abc123def\n"}])))
         .mount(&s)
         .await;
 
@@ -2275,6 +2316,102 @@ async fn review_tools_are_scoped_and_only_resolve_bot_threads() {
     );
     assert_eq!(r["failures"].as_array().unwrap().len(), 2);
     assert_eq!(r["failures"][0]["output"], "left 1\nright 2");
+    assert_eq!(r["failures"][1]["name"], "boom[[redacted: ghp_]]");
+    // 失敗的 job：原因、最後幾行 log (遮蔽、不含控制碼)；允許失敗的只列出；讀不到的 log 不影響其他報告
+    assert_eq!(r["pipeline"]["yaml_errors"], "jobs:build token: [redacted: glpat-]");
+    assert_eq!(r["failed_job_count"], 3);
+    assert_eq!(
+        r["failed_jobs"][0],
+        json!({"id": 61, "name": "build", "stage": "test", "reason": "script_failure", "allow_failure": false})
+    );
+    let logs = r["job_logs"].as_object().unwrap();
+    assert_eq!(logs.keys().collect::<Vec<_>>(), ["61"]);
+    let log = logs["61"].as_str().unwrap();
+    assert_eq!(log.lines().count(), 40);
+    assert!(
+        log.starts_with("step 463\n") && log.ends_with("login [redacted: glpat-]\nERROR: exit code 1"),
+        "{log}"
+    );
+    assert!(
+        r["jobs_note"].as_str().unwrap().contains("job 63: GET") && !v.to_string().contains("evil.example"),
+        "{v}"
+    );
+    assert_eq!(
+        r["redacted"],
+        json!([{"at": "yaml_errors:1", "kind": "glpat-"}, {"at": "job build log:501", "kind": "glpat-"},
+            {"at": "test name", "kind": "ghp_"}])
+    );
+    assert!(!v.to_string().contains("abcdefghij"), "{v}");
+    let reports = |iid: u64, extra: Value| {
+        let mut a = json!({"kind": "mr", "project_id": 7, "iid": iid});
+        a.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        req("read_reports", a)
+    };
+    let v = call(&mut cw, &mut cr, &reports(4, json!({"job": 61}))).await;
+    let r = &v["result"];
+    assert_eq!(
+        (r["job"]["id"].clone(), r["truncated"].clone()),
+        (json!(61), json!(true)),
+        "{v}"
+    );
+    assert_eq!(r["log"].as_str().unwrap().lines().count(), 300);
+    assert!(
+        r.get("failures").is_none() && !v.to_string().contains("abcdefghij"),
+        "{v}"
+    );
+    // 繞過：其他 pipeline 的 job、沒有 pipeline、在 fork 執行、與 offset 混用、型別混淆
+    for (iid, extra, why) in [
+        (4, json!({"job": 64}), "no such failed job"),
+        (4, json!({"job": 0}), "no such failed job"),
+        (4, json!({"job": 61, "offset": 1}), "do not give it with job"),
+        (4, json!({"job": "61/../64"}), "invalid arguments"),
+        (3, json!({"job": 61}), "no pipeline"),
+        (8, json!({"job": 61}), "ran in the fork"),
+    ] {
+        let v = call(&mut cw, &mut cr, &reports(iid, extra.clone())).await;
+        assert!(
+            v["error"].as_str().unwrap_or_default().contains(why),
+            "{iid} {extra}: {v}"
+        );
+    }
+    let v = call(&mut cw, &mut cr, &reports(8, json!({}))).await;
+    assert!(
+        v["result"].get("failed_jobs").is_none() && v["result"]["note"].is_string(),
+        "{v}"
+    );
+
+    // read_mr 的 diff：遮蔽並列出新舊版本的檔案:行
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &req("read_mr", json!({"project": "7", "iid": 3, "section": "diff"})),
+    )
+    .await;
+    let r = &v["result"];
+    assert_eq!(
+        r["diffs"][0]["diff"],
+        "@@ -4,2 +5,2 @@\n ctx\n-api_key: \"[redacted: credential field]\"\n+api_key: \"[redacted: credential field]\"\n",
+        "{v}"
+    );
+    assert_eq!(
+        (r["redacted"].clone(), r["redacted_count"].clone()),
+        (
+            json!([{"at": "a.rs:5 (old version)", "kind": "credential field"},
+                {"at": "b.rs:6", "kind": "credential field"}]),
+            json!(2)
+        )
+    );
+    // 只列這一頁有顯示的
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &req(
+            "read_mr",
+            json!({"project": "7", "iid": 3, "section": "diff", "line": 3}),
+        ),
+    )
+    .await;
+    assert_eq!(v["result"]["redacted"].as_array().unwrap().len(), 1, "{v}");
     let v = call(
         &mut cw,
         &mut cr,
@@ -2297,6 +2434,14 @@ async fn review_tools_are_scoped_and_only_resolve_bot_threads() {
     )
     .await;
     assert_eq!(v["result"]["results"][0]["data"], "fn main() {}[31m", "{v}");
+    assert_eq!(
+        v["result"]["results"][1]["data"],
+        "A=1\nDB_PASSWORD=[redacted: credential field]\n"
+    );
+    assert_eq!(
+        v["result"]["redacted"],
+        json!([{"at": "k.env:8", "kind": "credential field"}])
+    );
     for (args, why) in [
         (json!({"project": "8", "query": "fn main"}), "not in the gitlab scope"),
         (json!({"project": "7", "query": "x"}), "2 to 200"),
@@ -2350,7 +2495,7 @@ async fn review_tools_are_scoped_and_only_resolve_bot_threads() {
     assert!(r.get("pipeline").is_none() && r.get("suites").is_none(), "{v}");
     assert_eq!(
         (r["failure_count"].clone(), r["failures"][0]["name"].clone()),
-        (json!(2), json!("boom"))
+        (json!(2), json!("boom[[redacted: ghp_]]"))
     );
     // 一個 thread 超過一頁：回報 next_note_offset，以 offset + note_offset 讀其餘的留言 (含最新的回覆)
     let long: Vec<Value> = (0..6)
