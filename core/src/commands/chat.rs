@@ -2510,6 +2510,71 @@ echo '{{"type":"result","subtype":"success","is_error":true,"result":"boom"}}'"#
         }
     }
 
+    /// 繞過 (競態)：檢查之後才取消、轉移或完成的任務，或剛被使用者取消的續跑，不開任務回合；
+    /// 已開始的續跑不能再從 WebUI 取消 (不會一邊開回合、一邊把任務標為 failed)
+    #[test]
+    fn task_resumes_recheck_the_claim_and_the_wait_inside_the_lock() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake(OK);
+        f.cfg.save(&f.ctx.home).unwrap();
+        let s = Store::open(&f.ctx.home).unwrap();
+        let wait = |chat: &str, task: i64, resumed: bool| crate::tasks::quota_waits::Wait {
+            chat: chat.into(),
+            agent: "main".into(),
+            window: crate::tasks::quota_waits::Window::FiveHour,
+            reset_at: (crate::time::now_ms() / 1000) as u64 - 120,
+            resume_ms: 0,
+            attempts: 1,
+            source: "limit".into(),
+            note: None,
+            task_id: Some(task),
+            resumed,
+            created_ms: 0,
+        };
+        let resume = |c: &Chat, id: i64| {
+            let t = s.get(id).unwrap().unwrap();
+            super::super::web_chats::resume_task(&f.ctx, &f.cfg, &s, "main", &t, c, "lead")
+        };
+        // 任務在檢查後被取消、轉給別人
+        for gone in ["cancel", "transfer"] {
+            let id = s.add("t", "body", "user").unwrap();
+            s.claim(id, "main").unwrap();
+            let c = new_chat(&f);
+            s.quota_wait_put(&wait(&c.id, id, true)).unwrap();
+            let t = s.get(id).unwrap().unwrap();
+            if gone == "cancel" {
+                s.complete(id, "main", crate::tasks::Status::Failed, "cancelled")
+                    .unwrap();
+            } else {
+                s.transfer(id, "main", "other", "user").unwrap();
+            }
+            assert!(super::super::web_chats::resume_task(
+                &f.ctx, &f.cfg, &s, "main", &t, &c, "lead"
+            ));
+            assert_eq!(s.runs_open("main").unwrap(), 0, "{gone}");
+            assert_eq!(s.chat(&c.id).unwrap().unwrap().turn, c.turn, "{gone}");
+        }
+        // 續跑被取消 (等待已刪)，或還沒標為續跑
+        for resumed in [None, Some(false)] {
+            let id = s.add("t", "body", "user").unwrap();
+            s.claim(id, "main").unwrap();
+            let c = new_chat(&f);
+            if let Some(r) = resumed {
+                s.quota_wait_put(&wait(&c.id, id, r)).unwrap();
+            }
+            assert!(resume(&c, id));
+            assert_eq!(s.runs_open("main").unwrap(), 0, "{resumed:?}");
+            assert_eq!(s.get(id).unwrap().unwrap().status, crate::tasks::Status::Claimed);
+        }
+        // 已開始的續跑：WebUI 的取消不刪
+        let c = new_chat(&f);
+        s.quota_wait_put(&wait(&c.id, 1, true)).unwrap();
+        assert!(!s.quota_wait_cancel(&c.id).unwrap());
+        assert!(s.quota_wait(&c.id).unwrap().is_some());
+        s.quota_wait_put(&wait(&c.id, 1, false)).unwrap();
+        assert!(s.quota_wait_cancel(&c.id).unwrap());
+    }
+
     /// 主對話排入 Thread 的一句：Thread 等配額重置時留在佇列，到期時由這一句續跑 (不會互等卡住)；
     /// 那一句沒開始時改回等待。超過重置後 1 天時即使有排入的一句也放棄
     #[test]
@@ -2702,6 +2767,114 @@ echo '{{"type":"result","subtype":"success","is_error":true,"result":"boom"}}'"#
                 assert!(t.status == crate::tasks::Status::Queued && t.held, "{t:?}");
             }
         }
+    }
+
+    /// 續跑前的檢查 (等容器啟動) 期間收緊的設定：續跑改用新的設定 (改成 off 就不開回合)
+    #[test]
+    fn settings_tightened_during_the_checks_apply_to_the_resume() {
+        use super::super::quota_resume as qr;
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake(OK);
+        f.cfg.save(&f.ctx.home).unwrap();
+        let s = Store::open(&f.ctx.home).unwrap();
+        let c = new_chat(&f);
+        s.chat_set_session(&c.id, "3f9a2c71d04be58e").unwrap();
+        s.quota_wait_put(&crate::tasks::quota_waits::Wait {
+            chat: c.id.clone(),
+            agent: "main".into(),
+            window: crate::tasks::quota_waits::Window::FiveHour,
+            reset_at: (crate::time::now_ms() / 1000) as u64 - 120,
+            resume_ms: 0,
+            attempts: 1,
+            source: "limit".into(),
+            note: None,
+            task_id: None,
+            resumed: false,
+            created_ms: 0,
+        })
+        .unwrap();
+        let (home, mut off) = (f.ctx.home.clone(), f.cfg.clone());
+        off.agents.get_mut("main").unwrap().quota_resume = Some("off".into());
+        qr::AFTER_CHECKS.with(|h| *h.borrow_mut() = Some(Box::new(move || off.save(&home).unwrap())));
+        super::super::services::TEST_READY.set(true);
+        qr::tick(&f.ctx, &s);
+        super::super::services::TEST_READY.set(false);
+        qr::AFTER_CHECKS.with(|h| *h.borrow_mut() = None);
+        assert_eq!(
+            s.chat(&c.id).unwrap().unwrap().turn,
+            c.turn,
+            "no turn with the old settings"
+        );
+        let w = s.quota_wait(&c.id).unwrap().unwrap_or_else(|| {
+            panic!(
+                "still waiting: {:?}",
+                events(&f, &c.id).iter().map(|e| e.text.clone()).collect::<Vec<_>>()
+            )
+        });
+        assert!(!w.resumed);
+        // 下一次檢查依新的設定放棄
+        qr::tick(&f.ctx, &s);
+        assert!(
+            s.quota_wait(&c.id).unwrap().is_none(),
+            "{:?} {:?}",
+            s.quota_wait(&c.id),
+            crate::config::Config::load_readonly(&f.ctx.home).unwrap().agents["main"].quota_resume
+        );
+        assert_eq!(s.chat(&c.id).unwrap().unwrap().turn, c.turn);
+    }
+
+    /// Agent 預約了續跑，任務卻在重置前完成或回到佇列：預約不留 (對話不等到重置；任務不會在舊對話再做一次)
+    #[test]
+    fn agent_bookings_end_with_the_task() {
+        use super::super::quota_resume as qr;
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake(OK);
+        let mut cfg = f.cfg.clone();
+        let main = cfg.agents.get_mut("main").unwrap();
+        if !main.tasks_on() {
+            main.modes.push(crate::agents::MODE_TASKS.into());
+        }
+        cfg.save(&f.ctx.home).unwrap();
+        let s = Store::open(&f.ctx.home).unwrap();
+        let booking = |chat: &str, task: i64| crate::tasks::quota_waits::Wait {
+            chat: chat.into(),
+            agent: "main".into(),
+            window: crate::tasks::quota_waits::Window::SevenDay,
+            reset_at: (crate::time::now_ms() / 1000) as u64 + 86_400,
+            resume_ms: i64::MAX / 2,
+            attempts: 0,
+            source: "agent".into(),
+            note: None,
+            task_id: Some(task),
+            resumed: false,
+            created_ms: 0,
+        };
+        // 回合正常結束：任務還由它 claim 時留著，完成了就不留
+        for done in [false, true] {
+            let id = s.add("t", "body", "user").unwrap();
+            s.claim(id, "main").unwrap();
+            let c = new_chat(&f);
+            s.quota_wait_put(&booking(&c.id, id)).unwrap();
+            if done {
+                s.complete(id, "main", crate::tasks::Status::Done, "ok").unwrap();
+            }
+            qr::on_turn_end(&f.ctx, &c.id, "main", 1, Some(id), qr::End::Done);
+            assert_eq!(s.quota_wait(&c.id).unwrap().is_some(), !done, "done: {done}");
+            assert_eq!(qr::holds(&s, &c.id), !done, "done: {done}");
+            s.quota_wait_remove(&c.id).unwrap();
+        }
+        // 還沒到期，任務提問後回到佇列：下一次檢查就放棄 (不等到重置)
+        let id = s.add("t", "body", "user").unwrap();
+        s.claim(id, "main").unwrap();
+        let c = new_chat(&f);
+        s.quota_wait_put(&booking(&c.id, id)).unwrap();
+        qr::tick(&f.ctx, &s);
+        assert!(s.quota_wait(&c.id).unwrap().is_some(), "still claimed: kept");
+        s.ask(id, "main", "which branch?").unwrap();
+        qr::tick(&f.ctx, &s);
+        assert!(s.quota_wait(&c.id).unwrap().is_none());
+        let t = s.get(id).unwrap().unwrap();
+        assert!(t.status == crate::tasks::Status::Queued && t.held, "{t:?}");
     }
 
     /// 失敗的 Thread：等著續跑時不通知主對話；放棄 (還沒續跑) 時才通知一次；已續跑的放棄不再通知

@@ -3298,7 +3298,14 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
         "quota_report" => {
             let r: crate::quota::Report = args(req.args)?;
             let home = env.home.as_ref().ok_or_else(|| Error::new("no data directory"))?;
-            crate::quota::record(home, agent, r, (crate::time::now_ms() / 1000) as u64)?;
+            // 設定外的名稱、別的 Environment 的容器不記；互動 session 只改顯示用的一筆
+            // (可能是別的帳號，續跑的時間只依 headless 回合的回報)
+            let cfg = env.config();
+            if !cfg.agents.contains_key(agent) {
+                return Err(Error::new(format!("unknown agent {agent}")));
+            }
+            env.request_environment(&cfg, agent, req.source.as_deref())?;
+            crate::quota::record_display(home, agent, r, (crate::time::now_ms() / 1000) as u64)?;
             Ok(json!({"recorded": true}))
         }
         "checklist_tag" => {
@@ -11091,6 +11098,45 @@ mod tests {
         ] {
             assert!(call(bad.clone())["error"].is_string(), "{bad}");
         }
+        // 設定外的 Agent 名稱：不記 (擠不掉真正 Agent 的紀錄)
+        let line = json!({"id": 1, "op": "quota_report", "agent": "a1",
+                          "args": {"five_hour": {"used_percentage": 1.0, "resets_at": now + 3600}}})
+        .to_string();
+        let r: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
+        assert!(r["error"].as_str().unwrap().contains("unknown agent"), "{r}");
+        assert!(crate::quota::load_for(&home, "a1").is_none());
+        assert_eq!(crate::quota::load(&home).unwrap().agent, "main");
+        // 別的 Environment 的容器替 main 回報：拒絕，紀錄不變
+        let mut cfg = env.config();
+        cfg.environments.insert(
+            "other".into(),
+            crate::agents::EnvironmentConfig {
+                slot: 1,
+                ..Default::default()
+            },
+        );
+        let ip = crate::agents::ip_of(&cfg.environments, "other").unwrap();
+        let env = Env {
+            home: Some(home.clone()),
+            cfg_override: Some(Arc::new(cfg)),
+            ..Default::default()
+        };
+        let line = json!({"id": 1, "op": "quota_report", "agent": "main", "source": ip,
+                          "args": {"five_hour": {"used_percentage": 99.0, "resets_at": now + 3600}}})
+        .to_string();
+        let r: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
+        assert!(r["error"].as_str().unwrap().contains("environment"), "{r}");
+        assert_eq!(
+            crate::quota::load(&home)
+                .unwrap()
+                .report
+                .five_hour
+                .unwrap()
+                .used_percentage,
+            42.0
+        );
+        // 互動 session 的回報不當作續跑的依據 (可能是別的帳號)
+        assert!(crate::quota::load_for(&home, "main").is_none());
     }
 
     /// tune_self：只調自己、來自自己的 Environment、低風險欄位與範圍、每 24 小時 10 次；寫進設定、稽核與紀錄。

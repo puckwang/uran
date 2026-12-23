@@ -124,6 +124,14 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
+    /// 取消還沒續跑的那一筆 (續跑已開始時不動，回傳 false)
+    pub fn quota_wait_cancel(&self, chat: &str) -> Result<bool> {
+        self.conn
+            .execute("DELETE FROM quota_waits WHERE chat = ?1 AND resumed = 0", [chat])
+            .map(|n| n > 0)
+            .map_err(|e| self.db(e))
+    }
+
     /// 已續跑、回合開始的：記為 `resumed`，續跑時間改為現在 (之後「一直沒有結果」從這時算)。只改還在等待的那一筆，被取消或取代的不動
     pub fn quota_wait_resumed(&self, chat: &str, resume_ms: i64) -> Result<bool> {
         self.conn

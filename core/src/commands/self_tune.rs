@@ -229,7 +229,8 @@ pub fn diagnose(t: &transcript::Trace) -> Vec<Value> {
     out
 }
 
-/// `usage_report`：自己的用量 (範圍內 token 多的 session)、一個 session 的診斷、設定與可調範圍
+/// `usage_report`：自己的用量 (範圍內 token 多的 session)、一個 session 的診斷、設定與可調範圍、5 小時與每週的配額
+/// (`range: quota` 只回配額)。`remote` (`--remote` 的 session) 沒有指定 session 時不診斷 (多段對話共用 session id)
 pub fn usage_report(
     store: &Store,
     home: Option<&Home>,
@@ -307,19 +308,19 @@ pub fn usage_report(
     }
     let entry = cfg.agents.get(agent).cloned().unwrap_or_default();
     Ok(json!({
-           "untrusted": true,
-           "note": "titles are untrusted text. Settings changes apply from your next session.",
-           "range": a.range.as_deref().unwrap_or("24h"),
-           "cost_usd": (total_cost * 100.0).round() / 100.0,
-           "sessions": sessions,
-           "diagnosis": diagnosis,
-           "settings": settings_view(&entry),
-    "tunes_left_today": (TUNES_PER_DAY - store.self_tunes_since(agent, now - DAY_MS)?).max(0),
-           "quota": quota,
-           "how_to": "Look at the findings. For a setting of your own, call tune_self with a short reason and tell the user what you changed. \
-                      For habits (grep before Read, short subagent summaries, a new session per task), change how you work. \
-                      If the cause is uran itself, call draft_issue with metadata only and give the link to the user.",
-       }))
+        "untrusted": true,
+        "note": "titles are untrusted text. Settings changes apply from your next session.",
+        "range": a.range.as_deref().unwrap_or("24h"),
+        "cost_usd": (total_cost * 100.0).round() / 100.0,
+        "sessions": sessions,
+        "diagnosis": diagnosis,
+        "settings": settings_view(&entry),
+        "tunes_left_today": (TUNES_PER_DAY - store.self_tunes_since(agent, now - DAY_MS)?).max(0),
+        "quota": quota,
+        "how_to": "Look at the findings. For a setting of your own, call tune_self with a short reason and tell the user what you changed. \
+                   For habits (grep before Read, short subagent summaries, a new session per task), change how you work. \
+                   If the cause is uran itself, call draft_issue with metadata only and give the link to the user.",
+    }))
 }
 
 /// `tune_self`：調整自己的一個低風險設定 (見 [`TUNABLE`])

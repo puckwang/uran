@@ -64,11 +64,11 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
     let open = store.list(false).map_err(internal)?;
     let pending = store.approvals(false).map_err(internal)?;
     // 等配額重置的任務：claim 著但沒有 session 是正常的，不算卡住
-    let waiting: Vec<i64> = store
+    let waiting: Vec<(String, i64)> = store
         .quota_waits_pending()
         .map_err(internal)?
         .into_iter()
-        .filter_map(|w| w.task_id)
+        .filter_map(|w| Some((w.agent, w.task_id?)))
         .collect();
     let names = agent_names(
         cfg.agents.keys().cloned(),
@@ -94,7 +94,7 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                     && t.status == Status::Claimed
                     && !holds_repo_only(t)
                     && claimed_state(store, &sessions, t).is_ok_and(|(s, _)| s == "stuck")
-                    && !waiting.contains(&t.id)
+                    && !waiting.iter().any(|(a, id)| a == name && *id == t.id)
             });
             let (state, stuck) = if pending.iter().any(|a| a.agent == *name) {
                 ("waiting", None)
@@ -1134,10 +1134,18 @@ fn active_tasks(
         .filter(|t| t.status == Status::Claimed && !holds_repo_only(t) && !in_run.contains(&t.id))
         .collect();
     let sessions = agent::live_session_list(&ctx.path(crate::home::STATE));
+    // 等配額重置後續跑的任務 (同一個 Agent 的等待)：claim 著沒有 session 是正常的，顯示為 `quota` (不算卡住)
+    let waits = store.quota_waits_pending().map_err(internal)?;
     let mut out = Vec::new();
     // 超過上限時留新的
     for t in all.iter().rev().take(uran_web_proto::agents::MAX_AUTO_ACTIVE) {
-        let (state, chat_id) = claimed_state(store, &sessions, t).map_err(internal)?;
+        let (state, chat_id) = match waits
+            .iter()
+            .find(|w| w.task_id == Some(t.id) && t.claimed_by.as_deref() == Some(w.agent.as_str()))
+        {
+            Some(w) => ("quota", Some(w.chat.clone())),
+            None => claimed_state(store, &sessions, t).map_err(internal)?,
+        };
         out.push(AutoActive {
             task_id: t.id.max(0) as u64,
             title: mask.field(&t.title),

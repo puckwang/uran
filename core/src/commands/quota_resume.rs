@@ -139,11 +139,7 @@ fn mode(cfg: Option<&Config>, agent: &str) -> &'static str {
 /// 對話正在等配額重置 (還沒續跑)：使用者送出的下一句排入、Thread 的下一句與通知、核准後的接續都等續跑
 /// (記為已續跑、回合還沒開始的這段也算：期間別的路徑不能先送出排入的訊息、把固定訊息漏掉)
 pub fn holds(s: &Store, chat_id: &str) -> bool {
-    if is_resuming(chat_id) {
-        return true;
-    }
-    // 讀不到時當作在等 (下一輪再看，不在配額用完時開回合)
-    s.quota_wait(chat_id).map_or(true, |w| w.is_some_and(|w| !w.resumed))
+    is_resuming(chat_id) || waiting(s, chat_id)
 }
 
 /// 這個等待表示 Agent 的配額還用完著：被擋下的 (不是 Agent 自己預約的)、還沒到重置時間。
@@ -261,9 +257,13 @@ pub(super) fn on_turn_end(ctx: &Context, chat_id: &str, agent: &str, turn: i64, 
             }
             return;
         }
-        // 續跑的回合完成了；agent 在這個回合預約的 (還沒續跑) 留著
+        // 續跑的回合完成了；agent 在這個回合預約的 (還沒續跑) 留著，
+        // 但預約時的任務已完成或交還 (不再由這個 Agent claim) 時不留 (否則對話會一直等到重置)
         End::Done => {
-            if existing.as_ref().is_some_and(|w| w.resumed) {
+            if existing
+                .as_ref()
+                .is_some_and(|w| w.resumed || w.task_id.is_some_and(|_| claimed_task(&s, w.task_id, agent).is_none()))
+            {
                 let _ = s.quota_wait_remove(chat_id);
             }
             return;
@@ -469,10 +469,9 @@ pub fn view(s: &Store, home: Option<&crate::home::Home>, agent: &str, now_ms: i6
         .into_iter()
         .filter(|w| w.agent == agent)
         .collect();
-    let now_s = u64::try_from(time::now_ms() / 1000).unwrap_or(0);
     let limited = waits
         .iter()
-        .filter(|w| blocks_new_work(w, now_s))
+        .filter(|w| blocks_new_work(w, now))
         .map(|w| w.window.as_str())
         .next();
     json!({
@@ -508,13 +507,21 @@ pub(super) fn tick(ctx: &Context, s: &Store) {
     let Ok(cfg) = Config::load_readonly(&ctx.home) else {
         return;
     };
-    // 到期的；還沒到期但 Agent 已刪除、不再是 auto、對話已封存的也在這時放棄 (不讓對話與任務一直等到重置)
+    // 到期的；還沒到期但 Agent 已刪除、不再是 auto、對話已封存、任務已不由這個 Agent claim (完成、交還、提問後回到佇列)
+    // 的也在這時放棄 (不讓對話與任務一直等到重置；任務回到佇列後由別的執行接手，不再在舊對話續跑)
     for w in pending {
         let closed = || s.chat(&w.chat).ok().flatten().is_some_and(|c| c.state == State::Closed);
-        if w.resume_ms <= now || mode(Some(&cfg), &w.agent) != "auto" || closed() {
+        let task_left = || w.task_id.is_some() && claimed_task(s, w.task_id, &w.agent).is_none();
+        if w.resume_ms <= now || mode(Some(&cfg), &w.agent) != "auto" || closed() || task_left() {
             resume_one(ctx, &cfg, s, &w, now);
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 測試用：續跑前的檢查 (可能等容器啟動) 之後執行，模擬期間的設定變更
+    pub(super) static AFTER_CHECKS: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
 }
 
 fn resume_one(ctx: &Context, cfg: &Config, s: &Store, w: &Wait, now: i64) {
@@ -570,8 +577,10 @@ fn resume_one(ctx: &Context, cfg: &Config, s: &Store, w: &Wait, now: i64) {
             return;
         }
     }
-    // 再等也不會恢復的 (Thread 的任務已結束、換了 Environment、對話太大)：不再續跑
-    if let Some(why) = super::web_chats::lasting_block(ctx, cfg, &c) {
+    // 再等也不會恢復的 (Thread 的任務已結束、換了 Environment、對話太大、任務的條款不再允許)：不再續跑
+    if let Some(why) = super::web_chats::lasting_block(ctx, cfg, &c)
+        .or_else(|| task.as_ref().and_then(|t| super::web_chats::terms_refuse(ctx, t)))
+    {
         return drop_with(c.turn, &crate::sanitize::terminal_safe(&why));
     }
     // 容器、GitLab 的連線與條款：還不能開始時稍後再試
@@ -585,13 +594,48 @@ fn resume_one(ctx: &Context, cfg: &Config, s: &Store, w: &Wait, now: i64) {
         return;
     }
     // 上面的檢查可能等了容器啟動：任務與設定重讀一次 (期間使用者可能關掉任務佇列、任務改為等回答)
+    #[cfg(test)]
+    AFTER_CHECKS.with(|f| {
+        if let Some(f) = f.borrow().as_ref() {
+            f()
+        }
+    });
+    // 之後都用這份設定 (等容器期間收緊的設定要生效：改成不自動續跑、換 Environment、調低 parallel)
+    let Ok(fresh) = Config::load_readonly(&ctx.home) else {
+        return;
+    };
+    let cfg = &fresh;
+    let Some(a) = cfg.agents.get(&w.agent) else {
+        return drop_with(c.turn, "the agent no longer exists");
+    };
+    if mode(Some(cfg), &w.agent) != "auto" {
+        // 下一次檢查依新的設定放棄 (`notify`、`off`)
+        return;
+    }
+    if let Some(why) = super::web_chats::lasting_block(ctx, cfg, &c) {
+        return drop_with(c.turn, &crate::sanitize::terminal_safe(&why));
+    }
     let task = match task {
         Some(t) => {
-            let (Ok(cfg), Ok(Some(t))) = (Config::load_readonly(&ctx.home), s.get(t.id)) else {
+            let Ok(Some(t)) = s.get(t.id) else {
                 return;
             };
-            match task_gate(&cfg, w, &t) {
-                Gate::Go => Some(t),
+            if s.runs_open(&w.agent).is_ok_and(|n| n >= usize::from(a.parallel)) {
+                return;
+            }
+            match task_gate(cfg, w, &t) {
+                // 條款也依新的設定 (等容器期間移除觸發者、改成多人)
+                Gate::Go => {
+                    if let Some(why) = super::web_chats::terms_refuse(ctx, &t) {
+                        return drop_with(c.turn, &crate::sanitize::terminal_safe(&why));
+                    }
+                    if let Err(e) = super::web_chats::run_checks(ctx, cfg, &t, &w.agent) {
+                        dlog!("quota: chat {}: {}", c.id, crate::sanitize::terminal_safe(&e));
+                        let _ = s.quota_wait_postpone(&w.chat, w.resume_ms, now + RETRY_MS);
+                        return;
+                    }
+                    Some(t)
+                }
                 Gate::Drop(why) => return drop_with(c.turn, why),
                 Gate::Later => {
                     let _ = s.quota_wait_postpone(&w.chat, w.resume_ms, now + RETRY_MS);

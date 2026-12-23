@@ -1485,8 +1485,8 @@ pub struct AutoActive {
     pub origin: Option<TaskOrigin>,
 }
 
-pub const ACTIVE_STATES: [&str; 8] = [
-    "queued", "running", "waiting", "idle", "review", "failed", "session", "stuck",
+pub const ACTIVE_STATES: [&str; 9] = [
+    "queued", "running", "waiting", "idle", "review", "failed", "session", "stuck", "quota",
 ];
 
 fn active_state<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {

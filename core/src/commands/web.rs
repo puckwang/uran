@@ -5434,6 +5434,24 @@ mod tests {
         let claimed = s.add("x", "", "user").unwrap();
         s.claim(claimed, "dev").unwrap();
         want.push((claimed, "stuck"));
+        // 等配額重置後續跑的任務：等待 (不算卡住)，對話是要續跑的那段
+        let quota = s.add("x", "", "user").unwrap();
+        s.claim(quota, "dev").unwrap();
+        s.quota_wait_put(&crate::tasks::quota_waits::Wait {
+            chat: "ffffffff-0000-4000-8000-000000000000".into(),
+            agent: "dev".into(),
+            window: crate::tasks::quota_waits::Window::FiveHour,
+            reset_at: 0,
+            resume_ms: i64::MAX / 2,
+            attempts: 1,
+            source: "limit".into(),
+            note: None,
+            task_id: Some(quota),
+            resumed: false,
+            created_ms: 0,
+        })
+        .unwrap();
+        want.push((quota, "quota"));
         let run = s.add("x", "", "user").unwrap();
         s.claim(run, "dev").unwrap();
         s.auto_run_start("dev", run, "0123456789abcdef").unwrap();
@@ -5458,7 +5476,7 @@ mod tests {
         };
         let r = status();
         assert_eq!(list(&r), named(&want), "{r}");
-        assert_eq!(r["active_total"], 11);
+        assert_eq!(r["active_total"], 12);
         assert!(!r.to_string().contains("topsecretvalue"), "{r}");
         assert_eq!(stuck(), json!(moved));
         let running: Vec<_> = r["agents"]
@@ -5497,7 +5515,7 @@ mod tests {
         let r = status();
         assert_eq!(
             (r["active"].as_array().unwrap().len(), &r["active_total"]),
-            (100, &json!(111))
+            (100, &json!(112))
         );
         assert!(list(&r).iter().all(|(id, _)| *id > queued));
     }

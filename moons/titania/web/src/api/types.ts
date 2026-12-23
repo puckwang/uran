@@ -688,7 +688,7 @@ export interface AutoActive {
   task_id: number;
   title: string;
   agent: string;
-  state: "queued" | "running" | "waiting" | "idle" | "review" | "failed" | "session" | "stuck";
+  state: "queued" | "running" | "waiting" | "idle" | "review" | "failed" | "session" | "stuck" | "quota";
   chat_id: string | null;
   origin?: TaskOrigin | null;
 }

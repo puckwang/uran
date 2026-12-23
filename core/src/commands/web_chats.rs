@@ -287,8 +287,6 @@ fn send_auto(ctx: &Context, s: &Store, c: &Chat, text: &str) -> Result<(), Strin
     begin_send(ctx, &cfg, s, c, text, None, untrusted).map_err(|e| crate::sanitize::terminal_safe(&e))
 }
 
-/// 接續的回合能不能開始：Thread 的任務沒有取消、Agent 還在同一個 Environment、Environment 的容器可用
-/// (Thread 與喚醒回合也用)
 /// 再等也不會恢復的原因 (配額續跑時不再重試)：Thread 的任務已結束、Agent 換了 Environment、對話到了大小上限
 pub(super) fn lasting_block(ctx: &Context, cfg: &Config, c: &store_chats::Chat) -> Option<String> {
     let s = store(ctx).ok()?;
@@ -301,6 +299,8 @@ pub(super) fn lasting_block(ctx: &Context, cfg: &Config, c: &store_chats::Chat) 
     (c.bytes.max(0) as u64 >= store_chats::MAX_CHAT_BYTES).then(|| "this chat has reached its size limit".to_string())
 }
 
+/// 接續的回合能不能開始：Thread 的任務沒有取消、Agent 還在同一個 Environment、Environment 的容器可用
+/// (Thread 與喚醒回合也用)
 pub(super) fn ready(ctx: &Context, cfg: &Config, c: &store_chats::Chat) -> Result<(), String> {
     super::threads::check_task(&store(ctx)?, c).map_err(|e| e.0)?;
     same_environment(cfg, c)?;
@@ -528,6 +528,15 @@ pub(super) fn resume_task(ctx: &Context, cfg: &Config, s: &Store, name: &str, t:
     if s.runs_open(name).is_ok_and(|n| n >= parallel) {
         return false;
     }
+    // 檢查之後才取消、轉移或完成的任務，或剛被取消的續跑：不開始 (已處理，不再續跑)
+    let still = s
+        .get(t.id)
+        .ok()
+        .flatten()
+        .is_some_and(|n| n.status == Status::Claimed && n.claimed_by.as_deref() == Some(name));
+    if !still || !s.quota_wait(chat_id).ok().flatten().is_some_and(|w| w.resumed) {
+        return true;
+    }
     let sid = agent::new_session_id();
     let fail = |why: &str| {
         if s.complete(t.id, name, Status::Failed, why).is_ok() && t.ext.is_some() {
@@ -704,13 +713,18 @@ fn dispatch_tick_with(
             continue;
         }
         let now_s = u64::try_from(crate::time::now_ms() / 1000).unwrap_or(0);
-        // 到期、等著續跑的任務：先讓它拿名額 (還開不了時最多等到重置後 1 天放棄)
-        let due_task =
-            |w: &crate::tasks::quota_waits::Wait| w.task_id.is_some() && w.resume_ms <= crate::time::now_ms();
+        // 已過重置時間、等著續跑的任務：先讓它拿名額 (重置到續跑之間的 1 分鐘也不派；還開不了時最多等到重置後 1 天放棄)
+        let due_task = |w: &crate::tasks::quota_waits::Wait| {
+            w.task_id.is_some() && (w.reset_at <= now_s || w.resume_ms <= crate::time::now_ms())
+        };
         if waits
             .iter()
             .any(|w| w.agent == name && (quota_resume::blocks_new_work(w, now_s) || due_task(w)))
         {
+            continue;
+        }
+        // 這個任務還有等著續跑的舊對話 (提問後回到佇列等)：先讓續跑的檢查放棄它，免得同一個任務兩邊同時做
+        if waits.iter().any(|w| w.task_id == Some(task_id)) {
             continue;
         }
         if s.runs_open(&name).is_ok_and(|n| n >= usize::from(a.parallel)) {
@@ -811,6 +825,17 @@ fn check_task(ctx: &Context, cfg: &Config, s: &Store, t: &Task, name: &str, untr
         return Err(format!("task {} is untrusted: confirm that you want to start it", t.id));
     }
     run_checks(ctx, cfg, t, name)
+}
+
+/// 觸發者已不在名單 (OAuth)：再等也不會變，配額續跑時直接放棄。多人時的暫停、還沒載入 API key 不算 (之後可能恢復)
+pub(super) fn terms_refuse(ctx: &Context, t: &Task) -> Option<String> {
+    let terms = crate::terms::Terms::load(&ctx.home);
+    terms.author_refused(t).then(|| {
+        terms
+            .check_run(t, true)
+            .err()
+            .map_or_else(|| "the task's trigger author is no longer allowed".to_string(), |e| e.0)
+    })
 }
 
 /// 開始任務回合前的連線與條款檢查 (開始、批次分派、配額重置後的續跑)：GitLab 任務要 oberon 已連線；
@@ -1058,10 +1083,12 @@ pub(super) fn resume_cancel(ctx: &Context, actor: &Username, a: &ChatById) -> Op
         Some(actor),
         json!({"action": "quota_resume_cancel", "chat": c.id}),
     )?;
+    // 只取消還沒開始的 (同時開始續跑的不動，那個回合照常進行)
+    if !s.quota_wait_cancel(&c.id).map_err(internal)? {
+        return Err(format!("chat {}: the resume has already started", c.id));
+    }
     // 回合還在進行 (Agent 剛以 resume_after_reset 預約)：只取消預約，任務留給這個回合
-    if c.state.active() || chat::running(&c.id) {
-        s.quota_wait_remove(&c.id).map_err(internal)?;
-    } else {
+    if !(c.state.active() || chat::running(&c.id)) {
         quota_resume::end(&s, &w, "the user cancelled the resume after the quota reset");
     }
     quota_resume::notice_quiet(ctx, &s, &c.id, c.turn, "[uran] 已取消配額重置後的續跑");
@@ -2368,6 +2395,15 @@ mod tests {
         .unwrap();
         dispatch_tick_with(&c, &s, &mut retry, &|_, _, _| Err("checked".into()));
         assert!(retry.is_empty(), "a due task resume goes first");
+        // 已過重置時間、還沒到續跑時間 (重置後 1 分鐘內)：同樣先留名額
+        s.quota_wait_put(&crate::tasks::quota_waits::Wait {
+            task_id: Some(id + 100),
+            resume_ms: i64::MAX / 2,
+            ..wait("main", "limit", 60)
+        })
+        .unwrap();
+        dispatch_tick_with(&c, &s, &mut retry, &|_, _, _| Err("checked".into()));
+        assert!(retry.is_empty(), "the slot is kept between the reset and the resume");
         // 別的 Agent、Agent 自己預約的、已經過了重置時間 (續跑延後中) 的不擋
         for (agent, source, reset_at) in [
             ("other", "limit", later),
@@ -2379,6 +2415,59 @@ mod tests {
             assert!(retry.contains_key(&id), "{agent} {source} {reset_at}");
             retry.clear();
         }
+        // 這個任務本身還有等著續跑的舊對話 (別的 Agent 預約的也一樣)：先不派
+        s.quota_wait_put(&crate::tasks::quota_waits::Wait {
+            chat: "22222222-2222-4222-8222-222222222222".into(),
+            task_id: Some(id),
+            ..wait("other", "agent", later)
+        })
+        .unwrap();
+        dispatch_tick_with(&c, &s, &mut retry, &|_, _, _| Err("checked".into()));
+        assert!(retry.is_empty(), "the old chat's resume is settled first");
+    }
+
+    /// 配額續跑前的條款：觸發者已不在名單才算永久 (放棄)；多人時的暫停、名單內的人不算
+    #[test]
+    fn only_refused_trigger_authors_end_a_quota_resume() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let id = s.add("t", "", "user").unwrap();
+        let task = |author: &str| Task {
+            source: "gitlab".into(),
+            ext: Some(crate::tasks::External {
+                kind: "issue".into(),
+                project_id: 7,
+                iid: 1,
+                note_id: None,
+                author: author.into(),
+                web_url: String::new(),
+                path: "g/p".into(),
+                creator: author.into(),
+            }),
+            ..s.get(id).unwrap().unwrap()
+        };
+        let set = |users: &[&str]| {
+            let mut cfg = Config::load_readonly(&c.home).unwrap();
+            cfg.gitlab.trigger_users = users.iter().map(|u| u.to_string()).collect();
+            cfg.gitlab.bot_username = "uran-bot".into();
+            cfg.save(&c.home).unwrap();
+        };
+        set(&["alice"]);
+        assert!(terms_refuse(&c, &task("bob")).is_some_and(|w| w.contains("bob")));
+        assert_eq!(terms_refuse(&c, &task("alice")), None);
+        assert_eq!(terms_refuse(&c, &task("ALICE")), None);
+        assert!(
+            terms_refuse(&c, &task("\u{0430}lice")).is_some(),
+            "look-alike is someone else"
+        );
+        assert_eq!(
+            terms_refuse(&c, &s.get(id).unwrap().unwrap()),
+            None,
+            "not a GitLab task"
+        );
+        // 多人：只是暫停 (改回一人後可以做)
+        set(&["alice", "carol"]);
+        assert_eq!(terms_refuse(&c, &task("bob")), None);
     }
 
     /// `tasks.dispatch`：每項建立一個指定給 Agent 的任務；start 時排進佇列；不合格的專案只該項失敗；

@@ -258,6 +258,8 @@ export function ticketState(t: Ticket): { text: string; tone: "bad" | "ask" | "w
       return { text: "已排入", tone: "wait" };
     case "waiting":
       return { text: "等你回答", tone: "ask" };
+    case "quota":
+      return { text: "等配額重置", tone: "wait" };
     case "review":
       return { text: "待審查", tone: "ok" };
     case "idle":

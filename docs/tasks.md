@@ -322,7 +322,8 @@ claude -p (對話、任務回合) ─stream-json 的 rate_limit_event─▶ core
 - **檢查**：百分比 0..=100
     - 重置時間不早於 1 小時前
     - 5 小時配額不晚於 6 小時後，每週配額不晚於 8 天後
-- **紀錄**：`state/quota.json` 留最新一筆 (顯示用，記下回報的 Agent，沒回報的區間沿用前一筆)；`state/quota-agents.json` 另存每個 Agent 自己的最新一筆 (只沿用自己的，區間都過了的去掉，最多 64 個)
+- **紀錄**：`state/quota.json` 留最新一筆 (顯示用，記下回報的 Agent，沒回報的區間沿用前一筆)；`state/quota-agents.json` 另存每個 Agent 自己的最新一筆 (只收 headless 回合的回報：互動 session 可能用 `/login` 的別的帳號，`--remote` 一定是；只沿用自己的，區間都過了的去掉，最多 64 個)
+- statusLine 的回報只收設定中的 Agent、來自它的 Environment
 - **用途**：顯示，與[配額用完後續跑](#配額用完後續跑)的時間 (用 `quota-agents.json` 中這個 Agent 自己的那筆，別的 Agent 可能是別的帳號)；agent 可偽造或不送，不作為核准或權限的依據
 
 ## 配額用完後續跑
@@ -340,13 +341,13 @@ WebUI 對話、Thread 與任務的 headless 回合因訂閱配額用完而中斷
     - 區間依 `rateLimitType`：`five_hour` 開頭為 5 小時，其他為每週；重置時間取 `resetsAt`
     - 之後同一回合、同一種 `rateLimitType` 的 `rate_limit_event` 不再是擋下 (改用 extra usage、已重置) 時不算；別的類型 (含 `seven_day` 與 `seven_day_opus`) 的事件不影響
     - 限定模型的類型 (`seven_day_opus` 等，不是 `five_hour`、`seven_day`)：claude 可能改用別的模型繼續，錯誤文字也要是配額用完才算
-    - 備援：沒有這個事件，但錯誤文字是配額用完 (`usage limit`、`hit your limit`、`-hour limit reached`、`weekly limit reached`、`opus limit reached`；`Context limit reached` 不算) 時，取這個 Agent 自己的配額紀錄中使用率 99% 以上、還沒重置的區間
+    - 備援：沒有這個事件，但錯誤文字是配額用完 (`usage limit`、`hit your limit`、`-hour limit reached`、`weekly limit reached`、`opus limit reached`；`Context limit reached` 與 API key 的花費上限 `API usage limits` 不算) 時，取這個 Agent 自己的配額紀錄中使用率 99% 以上、還沒重置的區間
     - 重置時間套用[訂閱配額](#訂閱配額)的檢查，不合理時不續跑
 - **設定**：[`agents.<名稱>.quota_resume`](configuration.md#agents名稱) 為 `auto` (預設) 續跑、`notify` 只在對話中通知、`off` 不處理；Agent 不能自己改
 - **續跑**：重置後 1 分鐘
     - 同一個 Agent 兩次續跑至少隔 10 秒；任務的續跑受 `parallel` 限制 (開始前在鎖內重查)
     - 對話已在回合中時等它結束；容器、GitLab 的連線還不能用時 1 分鐘後再試 (排入的訊息留著)，重置後 1 天內都沒續跑成就放棄
-    - 再等也不會恢復的 (Thread 的任務已結束、Agent 換了 Environment、對話到了大小上限) 不再續跑，在對話中通知
+    - 再等也不會恢復的 (Thread 的任務已結束、Agent 換了 Environment、對話到了大小上限、GitLab 任務的觸發者已不在名單) 不再續跑，在對話中通知；容器、GitLab 連線、多人時的暫停與還沒載入 API key 稍後再試
     - 主對話排入 Thread 的一句：到了續跑時間由這一句續跑 (固定訊息在前)；還開不了時那一句留在佇列
     - 等待期間決定的核准：當時不自動接續，續跑的回合開始時接在固定訊息後面；等待取消或放棄時照常接續
     - 等待中的 Agent 不從批次分派開始新的任務 (Agent 自己預約的不算)
@@ -354,13 +355,13 @@ WebUI 對話、Thread 與任務的 headless 回合因訂閱配額用完而中斷
     - Agent 已刪除、`quota_resume` 改掉、對話已封存 (這三種還沒到期的也在下一輪)、任務不再是這個 Agent claim 中的、Agent 關掉了任務佇列 (`modes` 沒有 `tasks`；開始前重讀設定)：不續跑，在對話中通知
     - Agent 提問後任務回到佇列等回答 (held)、任務轉給別人：不續跑 (被擋時已是這樣就不記等待)，任務不標為 failed，回答後由佇列重新開始
     - 續跑後 1 天都沒有結果、對話也不在回合中 (daemon 在開始前後重啟)：刪除等待，任務標為 failed
-    - 到了續跑時間的任務先拿 `parallel` 的名額，批次分派等它開始後再開新的任務
+    - 已過重置時間或到了續跑時間、等著接著做任務的等待 (含 Agent 預約的)：先拿 `parallel` 的名額，批次分派等它開始後再開新的任務；看板把這些任務顯示為「等配額重置」
     - 固定訊息要 Agent 先確認做過的步驟 (push、留言、任務) 再接著做；不重送上一句，避免重複動作。固定訊息與交接在對話中顯示為通知，不算使用者的訊息
     - 等待中的對話不能「立即開始」任務，先續跑或取消
 - **次數**：同一段對話續跑後又被擋時次數加 1，第 3 次之後不再續跑；續跑的回合正常結束或因別的原因失敗時刪除等待
 - **稽核**：core 自己開的續跑 (`quota_resume`，記 `loosening`) 與 Agent 的預約 (`quota_wait`) 先寫稽核，寫不進去就不開始 (稍後再試) 或不預約
 - **任務**：只有任務回合接著做任務；Thread 的回合續跑時送訊息 (同對話)，放棄時也不動 Thread 的任務。等待中的任務回合結束這次執行 (結果 `waiting: quota …`)，任務仍由這個 Agent claim，不標為 failed，不算進批次分派的「很快失敗」，Agent 頁與看板不算卡住，daemon 在收尾前重啟也不標為 failed；續跑時在原對話開一次新的執行
-- **Agent 預約**：`resume_after_reset` ([MCP tool](mcp-tools.md#用量與自我調整)) 讓 Agent 在快用完時先寫交接再結束回合，重置後同樣續跑，交接附在固定訊息後面；交接標明是 Agent 自己寫的，換行與方括號改掉 (不能冒充 `[uran]` 的訊息)；預約寫稽核 `quota_wait` (`by: agent`，交接只記字數)
+- **Agent 預約**：`resume_after_reset` ([MCP tool](mcp-tools.md#用量與自我調整)) 讓 Agent 在快用完時先寫交接再結束回合，重置後同樣續跑，交接附在固定訊息後面；交接標明是 Agent 自己寫的，換行與方括號改掉 (不能冒充 `[uran]` 的訊息)；預約寫稽核 `quota_wait` (`by: agent`，交接只記字數)；預約時的任務在重置前完成、交還或提問後回到佇列時，預約就取消 (對話不等到重置，任務的新執行不會和舊對話同時做；這段期間分派先不派這個任務)
 - **WebUI**：對話的輸入框上方顯示區間、續跑時間、次數與交接，可「立即續跑」(配額還沒重置時會再被擋，算一次) 或「取消」(回合已結束時對話的任務標為 failed；回合還在進行時只取消預約)；使用者停止回合時也清除等待
 
 ## 系統用量取樣

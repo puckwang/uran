@@ -101,7 +101,22 @@ fn merged(report: &Report, prev: Option<&Stored>, agent: &str, now: u64) -> Stor
 /// 回報可能同時來自多個回合：[`AGENTS_FILE`] 的讀改寫要排隊
 static RECORD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// 檢查後覆寫最新一筆 (顯示用，沒有回報的區間沿用前一筆)，並更新這個 Agent 自己的一筆 (只沿用自己的)
+/// 互動 session (statusLine) 的回報：只覆寫顯示用的最新一筆。互動 session 可能用 `/login` 的別的帳號
+/// (`--remote` 一定是)，不寫進續跑時間依據的這個 Agent 的一筆
+pub fn record_display(home: &Home, agent: &str, report: Report, now: u64) -> Result<()> {
+    report.check(now)?;
+    let _g = RECORD.lock().unwrap_or_else(|e| e.into_inner());
+    write_latest(home, &report, agent, now)
+}
+
+fn write_latest(home: &Home, report: &Report, agent: &str, now: u64) -> Result<()> {
+    let latest = merged(report, load(home).as_ref(), agent, now);
+    let body = serde_json::to_vec(&latest).map_err(|e| Error::new(format!("quota: {e}")))?;
+    crate::home::write_atomic(&path(home), &body)
+}
+
+/// headless 回合 (core 開的，帳號與續跑時相同) 的回報：檢查後覆寫最新一筆 (顯示用，沒有回報的區間沿用前一筆)，
+/// 並更新這個 Agent 自己的一筆 (只沿用自己的)
 pub fn record(home: &Home, agent: &str, report: Report, now: u64) -> Result<()> {
     report.check(now)?;
     let _g = RECORD.lock().unwrap_or_else(|e| e.into_inner());
@@ -125,9 +140,7 @@ pub fn record(home: &Home, agent: &str, report: Report, now: u64) -> Result<()> 
     if body.len() <= MAX_FILE * MAX_AGENTS {
         crate::home::write_atomic(&agents_path(home), &body)?;
     }
-    let latest = merged(&report, load(home).as_ref(), agent, now);
-    let body = serde_json::to_vec(&latest).map_err(|e| Error::new(format!("quota: {e}")))?;
-    crate::home::write_atomic(&path(home), &body)
+    write_latest(home, &report, agent, now)
 }
 
 fn agents_path(home: &Home) -> std::path::PathBuf {
@@ -207,6 +220,10 @@ pub fn model_specific(kind: &str) -> bool {
 /// `Context limit reached` 這類別的上限不算
 pub fn limit_message(text: &str) -> bool {
     let t = text.to_lowercase();
+    // API key 的花費上限 (`You have reached your specified API usage limits`) 不是訂閱的配額：重置時間無關
+    if t.contains("api usage limit") {
+        return false;
+    }
     t.contains("usage limit")
         || t.contains("hit your limit")
         || ["-hour limit reached", "weekly limit reached", "opus limit reached"]
@@ -290,6 +307,31 @@ mod tests {
         )
         .unwrap();
         assert_eq!(load_for(&home, "a").unwrap().report.five_hour, five_only.five_hour);
+        // 互動 session 的回報只改顯示用的一筆
+        record_display(&home, "a", full_again(now), now).unwrap();
+        assert_eq!(load(&home).unwrap().report.five_hour.unwrap().used_percentage, 100.0);
+        assert_eq!(load_for(&home, "a").unwrap().report.five_hour, five_only.five_hour);
+        assert!(record_display(&home, "a", bad(now), now).is_err());
+    }
+
+    fn full_again(now: u64) -> Report {
+        Report {
+            five_hour: Some(Window {
+                used_percentage: 100.0,
+                resets_at: now + 1800,
+            }),
+            seven_day: None,
+        }
+    }
+
+    fn bad(now: u64) -> Report {
+        Report {
+            five_hour: Some(Window {
+                used_percentage: 142.0,
+                resets_at: now + 1800,
+            }),
+            seven_day: None,
+        }
     }
 
     #[test]
@@ -337,6 +379,10 @@ mod tests {
         assert!(limit_message("Weekly limit reached ∙ resets Mon 9am"));
         assert!(!limit_message("Context limit reached · /compact or /clear to continue"));
         assert!(!limit_message("Rate limit reached for requests"));
+        assert!(!limit_message(
+            "API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01"
+        ));
+        assert!(!limit_message("you have reached your specified api usage limits"));
         let s = |five: f64, week: f64| Stored {
             agent: "a".into(),
             updated: 0,

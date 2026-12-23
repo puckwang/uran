@@ -858,6 +858,8 @@ pub fn on_state(store: &Store, c: &Chat, tool: Option<&str>) {
     let Some(parent) = &c.parent else { return };
     // 因配額中斷、重置後自己續跑：不叫醒主對話 (同一份配額，主對話的回合也會被擋，也不要重做 Thread 的工作)
     if c.state == State::Failed && super::quota_resume::waiting(store, &c.id) {
+        // 為了其他 Thread 的訊息開的回合被擋：這筆紀錄不留給續跑的回合 (續跑結束時照常通知)
+        peer_turns().remove(&c.id);
         return;
     }
     let quiet = c.state.resting().then(|| peer_turns().remove(&c.id)).flatten();
@@ -2314,6 +2316,51 @@ pub(super) fn take_queue(store: &Store) -> Vec<(String, String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 為了其他 Thread 的訊息開的回合被配額擋下：那筆紀錄不留給續跑的回合 (續跑結束時照常通知主對話)
+    #[test]
+    fn a_peer_turn_cut_off_by_the_quota_does_not_silence_the_resume() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&tmp.path().join("tasks.db"), None).unwrap();
+        let parent = "aaaaaaaa-0000-4000-8000-000000000001";
+        store.chat_create(parent, "main", "default", "web", None, "p").unwrap();
+        let t = store
+            .thread_create(
+                "aaaaaaaa-0000-4000-8000-000000000002",
+                "main",
+                "default",
+                parent,
+                "t",
+                0,
+            )
+            .unwrap();
+        store.chat_start_turn(&t.id, false).unwrap();
+        let t = store.chat_transition(&t.id, chats::Transition::TurnFailed).unwrap();
+        store
+            .quota_wait_put(&crate::tasks::quota_waits::Wait {
+                chat: t.id.clone(),
+                agent: "main".into(),
+                window: crate::tasks::quota_waits::Window::FiveHour,
+                reset_at: 0,
+                resume_ms: i64::MAX / 2,
+                attempts: 1,
+                source: "limit".into(),
+                note: None,
+                task_id: None,
+                resumed: false,
+                created_ms: 0,
+            })
+            .unwrap();
+        peer_turns().insert(
+            t.id.clone(),
+            PeerTurn {
+                since_ms: 0,
+                had_wakes: false,
+            },
+        );
+        on_state(&store, &t, None);
+        assert!(!peer_turns().contains_key(&t.id));
+    }
 
     /// Thread 的提示：MR、Issue 的任務叫它帶 id 用 GitLab 任務 tool；自訂任務與 repo 任務改指向 comment_on
     #[test]
