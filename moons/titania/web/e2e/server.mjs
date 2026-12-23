@@ -288,6 +288,7 @@ const state = {
   startNeeded: false,
   /** 重啟：階段、執行中的回合數、會不會重建所有服務、上次的結果、收到的動作 */
   restart: { phase: "idle", turns: 0, services: false, web: false, last: null, acts: [] },
+  claudeUpdate: { running: false, error: null, done: false },
   /** 條款風險：測試打開時才依設定計算 (預設 none，不影響其他測試)；missing 為沒有 API key 的容器 */
   terms: { live: false, missing: [] },
   /** 誘餌檔被碰到而鎖住的 Environment */
@@ -1552,6 +1553,12 @@ async function handleApi(req, res, url) {
     else r.phase = "running";
     return send(res, 200, {});
   }
+  if (path === "/api/system/update-claude" && method === "POST") {
+    const b = await readBody(req);
+    if (Object.keys(b).length > 0) return send(res, 400, { error: "unknown field" });
+    state.claudeUpdate = { running: true, error: null, done: false };
+    return send(res, 200, {});
+  }
   if (path === "/api/system/apply" && method === "POST") {
     const b = await readBody(req);
     if (Object.keys(b).length > 0) return send(res, 400, { error: "unknown field" });
@@ -2141,16 +2148,18 @@ async function handleApi(req, res, url) {
   if (path === "/api/settings/version" && method === "GET")
     return send(res, 200, {
       uran: "0.1.0",
-      claude_code: "2.1.335",
+      claude_code: state.claudeUpdate.done ? "2.1.353" : "2.1.335",
       playwright: "1.65.1",
       chromium: null,
       agent_image_built_ms: Date.now() - 9 * 86400000,
       agent_image_stale_days: 9,
-      claude_code_update: "2.1.353",
+      claude_code_update: state.claudeUpdate.done ? null : "2.1.353",
       claude_code_pending: null,
       uran_update: null,
       uran_homebrew: true,
       updates_checked_ms: 1764633600000,
+      claude_code_updating: state.claudeUpdate.running,
+      claude_code_update_error: state.claudeUpdate.error,
     });
   if (path === "/api/settings/secrets" && method === "POST") {
     const b = await readBody(req);
@@ -2226,6 +2235,13 @@ const server = createServer(async (req, res) => {
       Object.assign(state.restart, r);
       return send(res, 200, state.restart);
     }
+    // 測試用：結束進行中的更新 (error 為失敗的原因)
+    if (url.pathname === "/__e2e/claude-update") {
+      const error = url.searchParams.get("error");
+      const was = state.claudeUpdate.running;
+      state.claudeUpdate = { running: false, error, done: error === null };
+      return send(res, 200, { was });
+    }
     // 測試用：收到的 Secret 寫入 (只有名稱)
     if (url.pathname === "/__e2e/secret-writes") return send(res, 200, state.secretWrites);
     // 測試用：排程頁收到的 body；替第一段閒置的對話加兩個稍後喚醒與一個喚醒開始的回合
@@ -2268,6 +2284,7 @@ const server = createServer(async (req, res) => {
       state.notices = [];
       state.startNeeded = false;
       state.restart = { phase: "idle", turns: 0, services: false, web: false, last: null, acts: [] };
+      state.claudeUpdate = { running: false, error: null, done: false };
       state.terms = { live: false, missing: [] };
       state.upstreams = initialUpstreams();
       state.permissions = initialPermissions();

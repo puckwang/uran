@@ -81,6 +81,7 @@ pub enum Route {
     EnvClaudeEditStop,
     EnvClaudeReview,
     SystemApply,
+    SystemUpdateClaude,
     SystemRestart,
     SystemRestartStatus,
     Forwards,
@@ -200,7 +201,7 @@ impl Route {
             | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsPermit | UpstreamsAdd
             | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete
             | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan
-            | SshAdd | SshRemove | SystemRestart => Method::POST,
+            | SshAdd | SshRemove | SystemRestart | SystemUpdateClaude => Method::POST,
             _ => Method::GET,
         }
     }
@@ -271,6 +272,7 @@ impl Route {
                 | AgentsUsage
                 | System
                 | SystemRestartStatus
+                | Version
                 | Auto
                 | Environments
                 | Forwards
@@ -346,7 +348,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 112] = [
+pub const FIXED: [(&str, Route); 113] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -402,6 +404,7 @@ pub const FIXED: [(&str, Route); 112] = [
     ("/api/environments/claude/edit/stop", Route::EnvClaudeEditStop),
     ("/api/environments/claude/review", Route::EnvClaudeReview),
     ("/api/system/apply", Route::SystemApply),
+    ("/api/system/update-claude", Route::SystemUpdateClaude),
     ("/api/system/restart", Route::SystemRestart),
     ("/api/system/restart/status", Route::SystemRestartStatus),
     ("/api/forwards", Route::Forwards),

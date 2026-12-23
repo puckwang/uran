@@ -2,19 +2,25 @@
 //! - Claude Code：由 portia 容器查 npm registry (`portia latest`)，只算過了 `agent.npm_min_age_days` 冷卻期的版本
 //! - uran：主機的 curl 對 GitHub 的 `releases/latest` 送一個 HEAD，從 redirect 的網址讀出版本 (不跟隨)
 //!
+//! 版本頁的「更新」(`system.update_claude`)：daemon 在背景執行獨立的 `uran update claude`。
+//!
 //! 只通知，不自動更新；查不到時保留上次的結果，不影響其他功能。
 
 use std::process::Command;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
+use uran_web_proto::Username;
 
-use super::{Context, services};
+use super::web::{Masker, OpResult, audit_first, internal, load_cfg};
+use super::{Context, daemon, restart, services};
 use crate::cli::UpdateTarget;
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::home::{self, Home};
-use crate::{process, sanitize, time};
+use crate::{lock, process, sanitize, time};
 
 /// 查到的版本 (`state/`)
 const STATE_FILE: &str = "updates.toml";
@@ -257,7 +263,7 @@ pub(super) struct Image {
 }
 
 /// agent image 的內容；`created`：image 的建置時間，image 不存在時為 `None`
-pub(super) fn image(ctx: &Context, created: Option<i64>) -> Option<Image> {
+pub(super) fn image(ctx: &Context, created: Option<i64>, timeout: Duration) -> Option<Image> {
     let created_ms = created?;
     if let Some(i) = home::read_state::<Image>(&ctx.home, IMAGE_FILE)
         && i.created_ms == created_ms
@@ -265,7 +271,7 @@ pub(super) fn image(ctx: &Context, created: Option<i64>) -> Option<Image> {
     {
         return Some(i);
     }
-    let (claude_code, tools_ms) = services::image_contents(ctx, Duration::from_secs(6))?;
+    let (claude_code, tools_ms) = services::image_contents(ctx, timeout)?;
     let image = Image {
         created_ms,
         claude_code,
@@ -278,7 +284,8 @@ pub(super) fn image(ctx: &Context, created: Option<i64>) -> Option<Image> {
 }
 
 fn installed(ctx: &Context) -> Option<String> {
-    image(ctx, services::agent_image_created_within(ctx, Duration::from_secs(15))).map(|i| i.claude_code)
+    let created = services::agent_image_created_within(ctx, Duration::from_secs(15));
+    image(ctx, created, Duration::from_secs(60)).map(|i| i.claude_code)
 }
 
 /// 有沒有新版 (讀上次查到的結果，不連線)
@@ -357,7 +364,21 @@ pub(super) fn unpin(home: &Home) -> Result<()> {
 pub(super) fn run(ctx: &mut Context, what: Option<UpdateTarget>) -> Result<()> {
     match what {
         None => show(ctx),
-        Some(UpdateTarget::Claude) => claude(ctx),
+        Some(UpdateTarget::Claude) => {
+            let home = ctx.home.clone();
+            let from_web = std::env::var_os(RESULT_ENV).is_some();
+            if from_web {
+                begin(&home);
+            }
+            let result = claude(ctx, from_web);
+            if from_web {
+                settle(&home, result.as_ref().err().map(|e| e.0.as_str()));
+            } else if result.is_ok() {
+                // 版本頁不再顯示先前的失敗
+                let _ = home::remove_state(&home, RUN_FILE);
+            }
+            result
+        }
     }
 }
 
@@ -403,19 +424,24 @@ fn line(name: &str, current: Option<&str>, latest: Option<&Seen>, how: &str) -> 
 }
 
 /// `uran update claude`：先確定服務在執行、image 是目前的設定，再裝冷卻期內能裝的最新版。
-/// 開著的 session 沿用原本的容器，結束後下次使用時換上
-fn claude(ctx: &mut Context) -> Result<()> {
-    services::start(ctx, false)?;
+/// 開著的 session 沿用原本的容器，結束後下次使用時換上。
+/// `from_web`：版本頁開始的，只換 image，不執行 `uran start`：不順便套用等著的設定、不重啟 daemon；容器一樣在下次使用時換上
+fn claude(ctx: &mut Context, from_web: bool) -> Result<()> {
+    if !from_web {
+        super::agent::ensure_default_agent(ctx)?;
+        services::start_quiet(ctx)?;
+    }
     let latest = claude_latest(ctx, time::now_ms())?;
-    let current = installed(ctx).ok_or_else(|| {
-        Error::new("cannot read the Claude Code version of the agent image; run `uran start --rebuild`")
-    })?;
+    let current = installed(ctx)
+        .ok_or_else(|| Error::new("cannot read the Claude Code version of the agent image; try again in a minute"))?;
     if !newer(&latest, &current) {
         println!("{}", up_to_date(&current, ctx.cfg.agent.npm_min_age_days));
         return Ok(());
     }
     services::update_claude(ctx, &latest)?;
-    services::start(ctx, false)?;
+    if !from_web {
+        services::start_quiet(ctx)?;
+    }
     println!("Claude Code {current} -> {latest}; open sessions keep {current} until they end");
     Ok(())
 }
@@ -427,6 +453,134 @@ fn up_to_date(current: &str, days: u32) -> String {
             "Claude Code {current} is up to date (versions younger than {d} days are skipped: agent.npm_min_age_days)"
         ),
     }
+}
+
+// ---------------------------------------------------------------- WebUI
+
+/// 由 daemon 啟動的 `uran update claude` 才有：結束時把結果寫進 [`RUN_FILE`]
+pub const RESULT_ENV: &str = "URAN_UPDATE_RESULT";
+/// 最近一次由版本頁開始的更新 (`state/`)
+const RUN_FILE: &str = "claude-update.toml";
+/// 失敗的原因顯示多久
+const FAILED_MS: i64 = 24 * HOUR_MS;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Run {
+    /// 進行中時為執行它的程序 (剛開始時是 daemon)；結束後為 `None`
+    pid: Option<u32>,
+    /// 寫下 `pid` 或結果的時間
+    at_ms: i64,
+    error: Option<String>,
+}
+
+impl Run {
+    fn started() -> Self {
+        Run {
+            pid: Some(std::process::id()),
+            at_ms: time::now_ms(),
+            error: None,
+        }
+    }
+
+    fn running(&self) -> bool {
+        let since = UNIX_EPOCH + Duration::from_millis(u64::try_from(self.at_ms).unwrap_or(0));
+        self.pid.is_some_and(|p| lock::alive_since(p, since))
+    }
+}
+
+/// `uran update claude` 開始時換成自己的 pid：daemon 中途重啟時，新的 daemon 仍知道它在執行
+fn begin(home: &Home) {
+    let _ = home::write_state(home, RUN_FILE, &Run::started());
+}
+
+/// 記下結果；已經記過時不動
+fn settle(home: &Home, error: Option<&str>) {
+    let Some(mut r) = home::read_state::<Run>(home, RUN_FILE).filter(|r| r.pid.is_some()) else {
+        return;
+    };
+    r.pid = None;
+    r.at_ms = time::now_ms();
+    r.error = error.map(sanitize::terminal_safe);
+    if let Err(e) = home::write_state(home, RUN_FILE, &r) {
+        eprintln!(
+            "[uran] warning: could not record the update: {}",
+            sanitize::terminal_safe(&e.0)
+        );
+    }
+}
+
+/// 版本頁：是否正在更新，與上次失敗的原因
+pub(super) fn progress(ctx: &Context, mask: &Masker) -> (bool, Option<String>) {
+    match home::read_state::<Run>(&ctx.home, RUN_FILE) {
+        Some(r) if r.running() => (true, None),
+        Some(r) if time::now_ms() - r.at_ms < FAILED_MS => {
+            let error = match (r.pid, r.error) {
+                (Some(_), _) => Some("`uran update claude` ended without a result; see the daemon log".into()),
+                (None, e) => e,
+            };
+            (false, error.map(|e| mask.field(&restart::without_paths(&ctx.home, &e))))
+        }
+        _ => (false, None),
+    }
+}
+
+/// `system.update_claude`：沒有參數，執行的一律是同一個執行檔的 `uran update claude`，版本由它自己查。
+/// 不套用等著的設定；設定改變而要重建整個 image，或換過執行檔時拒絕：由使用者先重啟
+pub(super) fn act(ctx: &Context, actor: &Username) -> OpResult {
+    let exe = std::env::current_exe().unwrap_or_default();
+    act_with(ctx, actor, || {
+        restart::detached(ctx, &exe, &["update", "claude"], RESULT_ENV)
+    })
+}
+
+fn act_with(ctx: &Context, actor: &Username, command: impl FnOnce() -> Result<Command>) -> OpResult {
+    // 檢查到記下之間，不讓第二個請求進來
+    static STARTING: Mutex<()> = Mutex::new(());
+    let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+    let cfg = load_cfg(ctx)?;
+    if cfg.pending_migration.is_some() {
+        return Err("settings.toml needs a confirmed migration first; run `uran config migrate --yes`".into());
+    }
+    if home::read_state::<Run>(&ctx.home, RUN_FILE).is_some_and(|r| r.running()) {
+        return Err("Claude Code is already being updated".into());
+    }
+    if restart::planned(&ctx.home) {
+        return Err("a restart is waiting or running; update Claude Code after it".into());
+    }
+    if daemon::binary_replaced() {
+        return Err("uran was updated; run `uran start` in a terminal first".into());
+    }
+    if services::images_changed(&super::web::fresh(ctx, cfg)).unwrap_or(true) {
+        return Err("the settings need a full image rebuild; run `uran start` first".into());
+    }
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": "agent.image", "op": "update_claude", "loosening": false}),
+    )?;
+    home::write_state(&ctx.home, RUN_FILE, &Run::started()).map_err(internal)?;
+    let child = command().and_then(|mut c| c.spawn().map_err(|e| Error::io("start uran", e)));
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            settle(&ctx.home, Some(&e.0));
+            return Err(internal(e));
+        }
+    };
+    let home = ctx.home.clone();
+    std::thread::spawn(move || {
+        let status = child.wait();
+        // 它自己記了結果時不動
+        let error = match status {
+            Ok(s) if s.success() => None,
+            Ok(s) => Some(format!("`uran update claude` failed ({s}); see the daemon log")),
+            Err(e) => Some(format!("wait for uran: {e}")),
+        };
+        settle(&home, error.as_deref());
+        super::web_admin::forget_image();
+    });
+    Ok(json!({}))
 }
 
 #[cfg(test)]
@@ -611,6 +765,153 @@ mod tests {
         home::write_state(&ctx.home, STATE_FILE, &state("latest", "\u{1b}[31m")).unwrap();
         let s = load(&ctx.home);
         assert_eq!((s.claude_code, s.uran), (None, None));
+    }
+
+    /// daemon 以預設值執行中
+    fn daemon_ctx() -> (tempfile::TempDir, Context) {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = Context::for_test(Home::open_at(&t.path().join("u")).unwrap(), Config::default());
+        std::fs::create_dir_all(ctx.path("state")).unwrap();
+        ctx.cfg.save(&ctx.home).unwrap();
+        let stamp = daemon::Stamp::current(&ctx).unwrap().render();
+        home::write_atomic(&ctx.path(daemon::STAMP_FILE), stamp.as_bytes()).unwrap();
+        crate::commands::settings::write_build(&ctx.home, &ctx.cfg).unwrap();
+        services::stamp_for_test(&ctx);
+        (t, ctx)
+    }
+
+    fn start(ctx: &Context, script: &str) -> OpResult {
+        let mut c = Command::new("sh");
+        c.args(["-c", script]);
+        act_with(ctx, &Username::parse("uran").unwrap(), || Ok(c))
+    }
+
+    fn ended(ctx: &Context) -> Option<String> {
+        for _ in 0..200 {
+            if let (false, e) = progress(ctx, &Masker::new(&[])) {
+                return e;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("still running");
+    }
+
+    #[test]
+    fn updates_from_the_web_run_once_and_record_the_result() {
+        let (_t, c) = daemon_ctx();
+        let mask = Masker::new(&[]);
+        assert_eq!(progress(&c, &mask), (false, None));
+        let go = c.path("state/go");
+        start(
+            &c,
+            &format!("while [ ! -e '{}' ]; do sleep 0.02; done; exit 3", go.display()),
+        )
+        .unwrap();
+        assert_eq!(progress(&c, &mask), (true, None));
+        assert_eq!(start(&c, "true").unwrap_err(), "Claude Code is already being updated");
+        std::fs::write(&go, "").unwrap();
+        assert!(ended(&c).unwrap().contains("exit status: 3"));
+        // 再試一次成功：清掉上次的錯誤
+        start(&c, "true").unwrap();
+        assert_eq!(ended(&c), None);
+        let log: String = std::fs::read_dir(c.path("state/audit"))
+            .unwrap()
+            .flatten()
+            .map(|f| std::fs::read_to_string(f.path()).unwrap())
+            .collect();
+        assert_eq!(
+            log.matches("\"update_claude\"").count(),
+            2,
+            "the refused one is not recorded"
+        );
+    }
+
+    /// `uran update claude` 自己記的原因優先，路徑與控制字元不外流；沒有留下結果就結束也看得出來
+    #[test]
+    fn results_are_kept_masked_and_never_stuck() {
+        let (_t, c) = daemon_ctx();
+        let mask = Masker::new(&["sekrit-token-123".into()]);
+        begin(&c.home);
+        assert!(progress(&c, &mask).0);
+        let root = c.home.root.display();
+        settle(&c.home, Some(&format!("{root}/build \u{1b}[31msekrit-token-123")));
+        settle(&c.home, Some("later"));
+        let e = progress(&c, &mask).1.unwrap();
+        assert!(
+            e.starts_with("<uran>/build ") && !e.contains('\u{1b}') && !e.contains("sekrit"),
+            "{e}"
+        );
+        let mut child = Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        let dead = Run {
+            pid: Some(pid),
+            ..Run::started()
+        };
+        home::write_state(&c.home, RUN_FILE, &dead).unwrap();
+        let (running, e) = progress(&c, &mask);
+        assert!(!running && e.unwrap().contains("without a result"));
+    }
+
+    /// 繞過：不能以更新重建整個 image (帶入等著的設定)、略過遷移的確認，或與重啟同時進行
+    #[test]
+    fn updates_are_refused_when_more_than_claude_would_change() {
+        let (_t, c) = daemon_ctx();
+        let refused = |why: &str| {
+            let ran = c.path("state/ran");
+            let e = start(&c, &format!("touch '{}'", ran.display())).unwrap_err();
+            assert!(e.contains(why), "{e}");
+            assert_eq!(progress(&c, &Masker::new(&[])), (false, None));
+            assert!(!ran.exists());
+        };
+        let mut loose = Config::default();
+        loose.agent.npm_min_age_days = 0;
+        loose.save(&c.home).unwrap();
+        refused("need a full image rebuild");
+        c.cfg.save(&c.home).unwrap();
+        restart::wait_for_test(true);
+        refused("a restart is waiting");
+        restart::wait_for_test(false);
+        std::fs::write(c.path("settings.toml"), "engine = [").unwrap();
+        assert!(start(&c, "true").is_err());
+    }
+
+    /// 繞過：沒有任何參數可以帶 (版本、執行檔、旗標)，op 名稱不接受變形；執行的一律是 `<執行檔> update claude`
+    #[test]
+    fn the_web_op_takes_no_arguments() {
+        use crate::commands::web::{Limiter, handle};
+        let (_t, c) = daemon_ctx();
+        let call = |op: &str, args: &str| {
+            let line = format!(r#"{{"id":1,"op":"{op}","actor":"uran","args":{args}}}"#);
+            let out = handle(&c, &Masker::new(&[]), &Limiter::default(), line.as_bytes());
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()
+        };
+        for args in [
+            r#"{"version":"1.0.0"}"#,
+            r#"{"exe":"/bin/sh"}"#,
+            r#"{"args":["--rebuild"]}"#,
+            r#"{"\u0076ersion":"latest"}"#,
+            "[]",
+            "null",
+            r#""claude""#,
+        ] {
+            let r = call("system.update_claude", args);
+            assert!(r["error"].is_string(), "{args}: {r}");
+        }
+        for op in [
+            "system.Update_claude",
+            "system.update_claude ",
+            "system.update",
+            "update",
+        ] {
+            assert!(call(op, "{}")["error"].is_string(), "{op}");
+        }
+        assert_eq!(progress(&c, &Masker::new(&[])), (false, None));
+        let exe = c.path("state/uran");
+        std::fs::write(&exe, "").unwrap();
+        let cmd = restart::detached(&c, &exe, &["update", "claude"], RESULT_ENV).unwrap();
+        assert_eq!(cmd.get_program(), exe.as_os_str());
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["update", "claude"]);
     }
 
     #[test]

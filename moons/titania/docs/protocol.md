@@ -114,11 +114,12 @@
 - `GET /api/terms`：`{auth: "api_key"|"oauth", level, people, environments, message}`
     - `level`：`none`、`single` (訂閱且一人)、`blocked` (訂閱且多人)、`key_missing` (API key 但 `environments` 的容器沒有 key)
 - `POST /api/settings/secrets` `{name, value}`：`{}`，不回傳值
-- `GET /api/settings/version`：`{uran, claude_code, playwright, chromium, agent_image_built_ms, agent_image_stale_days, claude_code_update, claude_code_pending, uran_update, uran_homebrew, updates_checked_ms}`
+- `GET /api/settings/version`：`{uran, claude_code, playwright, chromium, agent_image_built_ms, agent_image_stale_days, claude_code_update, claude_code_pending, uran_update, uran_homebrew, updates_checked_ms, claude_code_updating, claude_code_update_error}`
     - 取不到的為 `null`
     - `agent_image_stale_days` 為 Playwright、Chromium 已安裝的天數，只在超過 `agent.image_max_age_days` 時有值
     - `claude_code_update`、`uran_update`：有新版時的版本；`claude_code_pending`：image 已有、容器還沒換上的版本
     - `updates_checked_ms`：最後一次兩者都查到的時間；`updates.check` 關閉時為 `null`
+    - `claude_code_updating`：由 WebUI 開始的更新進行中；`claude_code_update_error`：它上次失敗的原因
 - `GET /api/system`：`SystemView`：`{containers: ContainerStat[], cpus, mem_total, swap_total, swap_used, disk_total, disk_used, outdated: [{environment, sessions}]}`
     - `disk_total`、`disk_used`：主機上資料目錄所在磁碟的大小與已用 (bytes)，讀不到時為 `null`
     - `ws_disk_total`、`ws_disk_used`：workspace 在另一個磁碟時該磁碟的大小與已用，同一個磁碟或讀不到時為 `null`
@@ -157,6 +158,7 @@
 - `POST /api/learn/start` `{minutes}`、`POST /api/learn/apply` `{packages: [{ecosystem, name}]}`：`{}`
 - `POST /api/settings/packages/remove` `{packages: [{ecosystem, name}]}`：`{}`：1 到 500 個、不重複 (`PackagesRemove`)，op `packages.remove` 一次移除，有一個不在白名單就整批不移除
 - `POST /api/agents/file` `{name, file, text, base}`：`{text, sha256}` (存好的內容，遮蔽後；`sha256` 為接著儲存的 `base`)；`base` 為 64 個小寫 hex，與目前檔案 (遮蔽後) 的 SHA-256 不符時 409 (op `agents.file`)
+- `POST /api/system/update-claude` `{}`：`{}`；在背景執行 `uran update claude` (op `system.update_claude`)
 - `POST /api/system/apply`：`{applied, waiting}`：立即重建的、等 session 結束後重建的 Environment
 - `GET /api/system/restart/status`：`{needed, phase, turns, services, web, last}`；`phase` 為 `idle`、`waiting`、`running`，`last` 為 `{at_ms, auto, error}` 或 `null` (op `system.restart_status`)
 - `POST /api/system/restart` `{action}`：`{}`；`action` 為 `wait`、`now`、`cancel` (op `system.restart`)

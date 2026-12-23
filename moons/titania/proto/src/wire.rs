@@ -438,6 +438,7 @@ pub enum Op {
     EnvClaudeEditStop(ByName),
     EnvClaudeReview(EnvClaudeReview),
     SystemApply(Empty),
+    SystemUpdateClaude(Empty),
     /// 重啟 core daemon 來套用設定，或取消等待中的重啟
     SystemRestart(RestartAct),
     SystemRestartStatus(Empty),
@@ -608,6 +609,7 @@ impl Op {
             Op::EnvClaudeEditStop(_) => "environments.claude_edit_stop",
             Op::EnvClaudeReview(_) => "environments.claude_review",
             Op::SystemApply(_) => "system.apply",
+            Op::SystemUpdateClaude(_) => "system.update_claude",
             Op::SystemRestart(_) => "system.restart",
             Op::SystemRestartStatus(_) => "system.restart_status",
             Op::ForwardList(_) => "forward.list",
@@ -717,6 +719,7 @@ impl Op {
                 | Op::EnvClaudeEditStop(_)
                 | Op::EnvClaudeReview(_)
                 | Op::SystemApply(_)
+                | Op::SystemUpdateClaude(_)
                 | Op::SystemRestart(_)
                 | Op::ForwardStart(_)
                 | Op::ForwardDb(_)
@@ -852,6 +855,7 @@ impl Op {
             Op::EnvClaudeEditStop(a) => serde_json::to_value(a),
             Op::EnvClaudeReview(a) => serde_json::to_value(a),
             Op::SystemApply(a) => serde_json::to_value(a),
+            Op::SystemUpdateClaude(a) => serde_json::to_value(a),
             Op::SystemRestart(a) => serde_json::to_value(a),
             Op::ForwardStart(a) => serde_json::to_value(a),
             Op::ForwardDb(a) => serde_json::to_value(a),
@@ -1036,6 +1040,7 @@ impl Request {
             "environments.claude_edit_stop" => Op::EnvClaudeEditStop(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_review" => Op::EnvClaudeReview(args(raw.args).map_err(|e| (Some(id), e))?),
             "system.apply" => Op::SystemApply(args(raw.args).map_err(|e| (Some(id), e))?),
+            "system.update_claude" => Op::SystemUpdateClaude(args(raw.args).map_err(|e| (Some(id), e))?),
             "system.restart" => Op::SystemRestart(args(raw.args).map_err(|e| (Some(id), e))?),
             "system.restart_status" => Op::SystemRestartStatus(args(raw.args).map_err(|e| (Some(id), e))?),
             "forward.list" => Op::ForwardList(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1394,6 +1399,10 @@ pub struct VersionView {
     pub uran_homebrew: bool,
     /// 最後一次查到版本的時間 (epoch 毫秒)
     pub updates_checked_ms: Option<i64>,
+    /// 正在執行由版本頁開始的更新
+    pub claude_code_updating: bool,
+    /// 上次由版本頁開始的更新失敗的原因
+    pub claude_code_update_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1503,6 +1512,7 @@ mod tests {
             r#"{"id":26,"op":"environments.claude_edit_stop","actor":"uran","args":{"name":"web"}}"#,
             r#"{"id":27,"op":"environments.claude_review","actor":"uran","args":{"name":"web","apply":true}}"#,
             r#"{"id":28,"op":"system.apply","actor":"uran","args":{}}"#,
+            r#"{"id":28,"op":"system.update_claude","actor":"uran","args":{}}"#,
             r#"{"id":28,"op":"system.restart","actor":"uran","args":{"action":"wait"}}"#,
             r#"{"id":28,"op":"system.restart_status","actor":"uran","args":{}}"#,
             r#"{"id":24,"op":"tasks.transfer","actor":"uran","args":{"id":3,"to":"main"}}"#,

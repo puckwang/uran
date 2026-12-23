@@ -57,6 +57,17 @@ fn query(cmd: &mut std::process::Command) -> Result<String> {
 /// 任何步驟失敗都中止 (不沿用舊 image)；同時只有一個程序在做 (全域鎖)。
 /// `rebuild`：agent image 不用快取重建 (取得最新的 Claude Code) 並重建 agent 容器；有 session 時拒絕。
 pub fn start(ctx: &mut Context, rebuild: bool) -> Result<()> {
+    let result = start_inner(ctx, rebuild);
+    super::update::warn(ctx);
+    result
+}
+
+/// [`start`]，不提醒有新版 (正在更新)
+pub(super) fn start_quiet(ctx: &mut Context) -> Result<()> {
+    start_inner(ctx, false)
+}
+
+fn start_inner(ctx: &mut Context, rebuild: bool) -> Result<()> {
     let rebuild_note = " (--rebuild recreates the agent container)";
     if rebuild {
         // 先檢查一次：不必準備路徑或等待鎖就能回報
@@ -88,7 +99,6 @@ pub fn start(ctx: &mut Context, rebuild: bool) -> Result<()> {
     retry_webui(ctx)?;
     daemon::ensure_running(ctx)?;
     warn_if_image_stale(ctx);
-    super::update::warn(ctx);
     warn_terms(ctx);
     warn_webui(ctx, deferred);
     if !failed.is_empty() {
@@ -287,7 +297,7 @@ pub fn versions(ctx: &Context) -> Versions {
     }
     std::thread::scope(|s| {
         let read = |file, valid| installed_file_within(ctx, file, valid, VERSIONS_STEP);
-        let image = s.spawn(move || super::update::image(ctx, image_created_ms));
+        let image = s.spawn(move || super::update::image(ctx, image_created_ms, VERSIONS_STEP));
         let cc = s.spawn(move || read(CLAUDE_CODE_VERSION_FILE, valid_version));
         let pw = s.spawn(move || read(PLAYWRIGHT_VERSION_FILE, valid_version));
         let cr = s.spawn(move || read(CHROMIUM_BUILD_FILE, valid_build));
@@ -436,7 +446,7 @@ pub fn warn_if_image_stale(ctx: &Context) {
     let Some(created) = agent_image_created(ctx) else {
         return;
     };
-    let image = super::update::image(ctx, Some(created));
+    let image = super::update::image(ctx, Some(created), VERSIONS_STEP);
     let tools = image.as_ref().map_or(created, |i| i.tools_ms);
     if let Some(days) = stale_days(tools, time::now_ms(), max) {
         eprintln!(
@@ -455,8 +465,10 @@ pub(super) fn image_contents(ctx: &Context, timeout: Duration) -> Option<(String
     cmd.args(["run", "--rm", "--name", &name]).args(IMAGE_CONTENTS_ARGS);
     let out = process::output_within(&mut cmd, timeout);
     if out.is_none() {
-        // 逾時只終止 client，容器可能留下
-        process::succeeds_within(engine.cli().args(["rm", "-f", &name]), Duration::from_secs(5));
+        // 逾時只終止 client，容器可能留下。不等它：呼叫端 (版本頁、待處理) 有時限
+        let mut rm = engine.cli();
+        rm.args(["rm", "-f", &name]);
+        std::thread::spawn(move || process::succeeds_within(&mut rm, Duration::from_secs(30)));
     }
     parse_image_contents(&out?)
 }
@@ -580,10 +592,19 @@ fn ensure_images(ctx: &Context) -> Result<()> {
     match super::update::pinned(ctx) {
         // 固定的版本可能已從 npm 撤下：改裝 latest，不讓 uran 起不來
         Some(v) if build::run(ctx, Some(&v)).is_ok() => return write_stamp(ctx, BUILD_STAMP, &want),
-        Some(v) => eprintln!("[uran] the build with Claude Code {v} failed; trying the latest version"),
-        None => {}
+        // agent image 裝得了這個版本：失敗的是別的，不能因此換版本
+        Some(v) if build::update_claude(ctx, &v).is_ok() => {
+            build::run(ctx, Some(&v))?;
+            return write_stamp(ctx, BUILD_STAMP, &want);
+        }
+        Some(v) => {
+            eprintln!("[uran] the build with Claude Code {v} failed; trying the latest version");
+            build::run(ctx, None)?;
+            // 快取裡的 latest 可能是更早裝的舊版
+            build::rebuild_agent(ctx)?;
+        }
+        None => build::run(ctx, None)?,
     }
-    build::run(ctx, None)?;
     // 裝了 latest：不合目前冷卻期的紀錄也刪掉，之後改回原本的冷卻期時不會退回舊版
     super::update::unpin(&ctx.home)?;
     write_stamp(ctx, BUILD_STAMP, &want)

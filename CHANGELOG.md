@@ -39,7 +39,7 @@
 - pip 顯示 `No matching distribution found` 而其實是被套件白名單拒絕時，agent 會收到拒絕的原因與申請方式
 - WebUI 的系統頁與設定頁可以「套用並重啟」，改設定後不必再到終端機執行 `uran start`：預設等執行中的回合結束，也可立即重啟或取消。**放寬**：存檔的放寬設定 (例如 `gitlab.*`) 按下後就生效；`workspace`、`gitlab.url` 仍要 `uran confirm`
 - `auto_restart` (預設關閉，開啟要 `--yes`)：改設定 2 分鐘後，沒有執行中的回合與 session 時自動重啟；會重建 image、服務或環境容器的變更不自動進行
-- `uran update claude`：只更新 agent image 內的 Claude Code，不用整個重建；開著的 session 不中斷，結束後換上
+- `uran update claude` 與 WebUI 版本頁的「更新」：只更新 agent image 內的 Claude Code，不用整個重建；開著的 session 不中斷，結束後換上
 - 每天檢查 Claude Code 與 uran 的新版，在鈴鐺、版本頁、`uran start`、`uran agent` 通知，不自動更新；`uran update` 立即查詢。主機因此每天連一次 `github.com`，`uran config set updates.check false` 關閉
 
 ### Fixed

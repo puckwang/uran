@@ -9,7 +9,8 @@ import { LegalLink, TermsCallout } from "../components/Terms";
 import { Select } from "../components/Select";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { RestartBanner } from "../components/RestartBanner";
-import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, InlineError, LoadBar, LoadFailed, MessageBar, MinutesDialog, PageTitle, Pager, PlainBtn, SearchBox, SelectField, SortTh, StartHint, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
+import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, InlineError, LoadBar, LoadFailed, MessageBar, MinutesDialog, PageTitle, Pager, PlainBtn, SearchBox, SelectField, SortTh, Spinner, StartHint, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
+import { errorText } from "../lib/coreText";
 import { eachInOrder, partialError } from "../lib/batch";
 import { unaffectedEnvs } from "../lib/environments";
 import { loginEventText, summaryFields } from "../lib/labels";
@@ -1398,17 +1399,28 @@ function Secrets({ restarts }: { restarts: number }) {
 /** 版本：唯讀；agent image 超過 agent.image_max_age_days 時以警示色顯示天數 */
 /** 重建 agent image 的指令 (docs/cli/README.md) */
 const REBUILD_CMD = "uran start --rebuild";
-const UPDATE_CMD = "uran update claude";
 const BREW_CMD = "brew update && brew upgrade uran";
 
 function Version() {
-  const { data, error, loading, reload } = useApi<VersionView>("/api/settings/version");
+  // 更新要一兩分鐘：進行中時才即時更新這一頁
+  const [live, setLive] = useState(false);
+  const { data, error, loading, reload } = useApi<VersionView>("/api/settings/version", { poll: live });
+  const updating = data?.claude_code_updating ?? false;
+  useEffect(() => setLive(updating), [updating]);
+  const act = useAction();
+  const [asking, setAsking] = useState(false);
+  const update = async () => {
+    setAsking(false);
+    await act.run(() => api("/api/system/update-claude", { method: "POST", body: {} }));
+    reload();
+  };
+  const failed = data?.claude_code_update_error;
   const text = (v: string | null | undefined) => <span className="frow-t mono">{v ?? "—"}</span>;
   const built = data?.agent_image_built_ms;
   const stale = data?.agent_image_stale_days;
   return (
     <>
-      <MessageBar error={data && error} />
+      <MessageBar error={act.error ?? (data && error)} onClose={act.error ? () => act.setError(null) : undefined} />
       <div className="form" aria-busy={loading && !data ? true : undefined}>
         {!data && error !== null && <FormFailed error={error} onRetry={reload} />}
         <section className="fcard" aria-label="版本" hidden={!data && error !== null}>
@@ -1436,14 +1448,21 @@ function Version() {
             <FormRow label="Claude Code" labelId="ver-claude-code">
               {text(data?.claude_code)}
               {data?.claude_code_pending && <span className="dim">{data.claude_code_pending} 已裝好，session 結束後換上</span>}
-              {data?.claude_code_update && (
-                <>
-                  <span className="tag warn">新版 {data.claude_code_update}</span>
-                  <InfoTip id="ver-claude-tip" text={`在終端機執行 ${UPDATE_CMD}：只重裝 Claude Code，開著的 session 不中斷`} />
-                  <span className="mono dim">{UPDATE_CMD}</span>
-                  <CopyButton text={UPDATE_CMD} label="更新 Claude Code 的指令" />
-                </>
+              {updating ? (
+                <span className="dim" role="status">
+                  <Spinner /> 更新中
+                </span>
+              ) : (
+                data?.claude_code_update && (
+                  <>
+                    <span className="tag warn">新版 {data.claude_code_update}</span>
+                    <Btn success busy={act.busy} onClick={() => setAsking(true)}>
+                      更新
+                    </Btn>
+                  </>
+                )
               )}
+              {!updating && failed && <BadText>上次更新失敗：{clean(errorText(failed) ?? failed)}。詳細在系統頁的 daemon log</BadText>}
             </FormRow>
             <FormRow label="Playwright" labelId="ver-playwright">
               {text(data?.playwright)}
@@ -1471,6 +1490,18 @@ function Version() {
           )}
         </section>
       </div>
+      <Confirm
+        message={asking ? "更新 Claude Code？" : null}
+        title="更新 Claude Code"
+        confirmLabel="更新"
+        facts={[
+          ["時間", "約 1 到 2 分鐘，在背景進行"],
+          ["開著的 session", "不中斷，結束後換上新版"],
+          ["背景程式", "容器換上新版時，以 uran-bg 啟動的程式會停止"],
+        ]}
+        onCancel={() => setAsking(false)}
+        onConfirm={() => void update()}
+      />
     </>
   );
 }

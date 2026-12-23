@@ -176,9 +176,10 @@
 
 - `uran update`：立即查一次，列出 Claude Code 與 uran 目前與可用的版本，不更新
     - 有一個查不到時 exit code 不是 0
-- `uran update claude`：先執行 `uran start`，有新版時只重裝 image 內的 Claude Code，其他步驟沿用建置快取
+- `uran update claude`：先執行 `uran start` (在 WebUI 按「更新」時不執行)，有新版時只重裝 image 內的 Claude Code，其他步驟沿用建置快取
     - 開著的 session 不中斷：該 Environment 的容器在 session 都結束、下次使用時換上新版
     - 建置失敗時沿用舊 image 與容器
+    - 也可以在 WebUI 的版本頁按[「更新」](../web/README.md#更新-claude-code)
     - 之後因設定改變而重建 image 時沿用這個版本，直到 `uran start --rebuild` 或 `agent.npm_min_age_days` 改變
 - **可用的版本**：npm 的 `latest`；發佈未滿 [`agent.npm_min_age_days`](../configuration.md#agent-容器) 天時，是夠久的最新一版
 - **每日檢查**：core daemon 執行時每 24 小時查一次，失敗後 6 小時再試，可用 [`updates.check`](../configuration.md#updates) 關閉

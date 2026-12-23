@@ -1329,7 +1329,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             )
         }
         Op::SecretsStatus(_) => to_value(secret_views(ctx)),
-        Op::Version(_) => version(ctx),
+        Op::Version(_) => version(ctx, mask),
         Op::ConfigGet(_) => config_get(ctx, mask),
         Op::ConfigSet(a) => config_set(ctx, actor, a),
         Op::ConfigCheck(a) => config_check(ctx, a),
@@ -1403,6 +1403,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::EnvClaudeReview(a) => super::web_agents::env_claude_review(ctx, actor, a),
         Op::SystemRestart(a) => super::restart::act(ctx, actor, a),
         Op::SystemRestartStatus(_) => super::restart::status(ctx, mask),
+        Op::SystemUpdateClaude(_) => super::update::act(ctx, actor),
         Op::SystemApply(_) => super::web_agents::system_apply(ctx, actor),
         Op::ForwardList(_) => super::web_agents::forward_list(ctx),
         Op::ForwardPorts(_) => super::web_agents::forward_ports(ctx),
@@ -1840,7 +1841,7 @@ fn secret_views(ctx: &Context) -> Vec<SecretView> {
 }
 
 /// 版本頁：容器引擎尚未偵測時只回 uran 自己的版本 (同 [`status`]：只用 daemon 已偵測的引擎)
-fn version(ctx: &Context) -> OpResult {
+fn version(ctx: &Context, mask: &Masker) -> OpResult {
     let v = match ctx.engine.get() {
         Some(_) => services::versions(ctx),
         None => services::Versions {
@@ -1856,6 +1857,7 @@ fn version(ctx: &Context) -> OpResult {
     let image = v.image;
     let new = super::update::status(ctx, &cfg, image.as_ref());
     let running = v.claude_code;
+    let (updating, update_error) = super::update::progress(ctx, mask);
     to_value(VersionView {
         uran: env!("CARGO_PKG_VERSION").to_string(),
         agent_image_stale_days: image
@@ -1874,6 +1876,8 @@ fn version(ctx: &Context) -> OpResult {
         uran_update: new.uran.map(|(v, _)| v),
         uran_homebrew: super::update::homebrew(),
         updates_checked_ms: new.checked_ms,
+        claude_code_updating: updating,
+        claude_code_update_error: update_error,
     })
 }
 
@@ -3589,6 +3593,7 @@ mod tests {
             "claude_code_pending",
             "uran_update",
             "updates_checked_ms",
+            "claude_code_update_error",
         ] {
             assert!(v[k].is_null(), "{k}");
         }

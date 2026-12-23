@@ -209,6 +209,11 @@ type AgentImage = (Option<i64>, Option<super::update::Image>);
 /// 結果沿用 1 分鐘，讀不到也是 (不在每次輪詢都起一個容器)
 static IMAGE: Mutex<Option<(Instant, AgentImage)>> = Mutex::new(None);
 
+/// image 換過了：下次重讀
+pub(super) fn forget_image() {
+    *IMAGE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 fn agent_image(ctx: &Context) -> AgentImage {
     if ctx.engine.get().is_none() {
         return (None, None);
@@ -220,7 +225,7 @@ fn agent_image(ctx: &Context) -> AgentImage {
         return v.clone();
     }
     let created = services::agent_image_created_within(ctx, Duration::from_secs(6));
-    let v = (created, super::update::image(ctx, created));
+    let v = (created, super::update::image(ctx, created, Duration::from_secs(6)));
     *g = Some((Instant::now(), v.clone()));
     v
 }

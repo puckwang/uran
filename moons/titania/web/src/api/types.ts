@@ -180,6 +180,9 @@ export interface VersionView {
   uran_update: string | null;
   uran_homebrew: boolean;
   updates_checked_ms: number | null;
+  /** 由版本頁開始的更新：進行中，與上次失敗的原因 */
+  claude_code_updating: boolean;
+  claude_code_update_error: string | null;
 }
 
 export interface SecretView {
@@ -368,6 +371,7 @@ export interface Responses {
   "POST /api/environments/claude/edit/stop": Record<string, never>;
   "POST /api/environments/claude/review": Record<string, never>;
   "POST /api/system/apply": SystemApplied;
+  "POST /api/system/update-claude": Record<string, never>;
   "POST /api/system/restart": Record<string, never>;
   "GET /api/system/restart/status": RestartView;
   "POST /api/tasks/mr": Created;

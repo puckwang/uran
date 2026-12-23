@@ -6971,6 +6971,7 @@ pub fn ensure_running(ctx: &Context) -> Result<()> {
     cmd.arg("daemon")
         .env_remove(super::restart::RESULT_ENV)
         .env_remove(super::restart::AFTER_ENV)
+        .env_remove(super::update::RESULT_ENV)
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|e| Error::io(log_path.display(), e))?)
         .stderr(log);

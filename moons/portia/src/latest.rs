@@ -62,7 +62,11 @@ fn pick(doc: &Packument, before: &str) -> Option<String> {
             .and_then(utc)
             .is_some_and(|t| t < before)
     };
-    let deprecated = |m: &Meta| !matches!(&m.deprecated, None | Some(serde_json::Value::Bool(false)));
+    // `npm undeprecate` 留下空字串
+    let deprecated = |m: &Meta| match &m.deprecated {
+        None | Some(serde_json::Value::Null | serde_json::Value::Bool(false)) => false,
+        Some(d) => d.as_str() != Some(""),
+    };
     doc.versions
         .iter()
         .filter_map(|(v, m)| version(v).map(|n| (n, v, m)))
@@ -144,6 +148,9 @@ mod tests {
         assert_eq!(pick(&d, "2026-12-20T00:00:00Z").as_deref(), Some("2.1.8"));
         d.versions.get_mut("2.1.8").unwrap().deprecated = why;
         assert_eq!(pick(&d, "2026-12-20T00:00:00Z").as_deref(), Some("2.1.9"));
+        // 撤回 deprecated 之後 npm 留下空字串
+        d.versions.get_mut("2.1.8").unwrap().deprecated = Some(serde_json::json!(""));
+        assert_eq!(pick(&d, "2026-12-20T00:00:00Z").as_deref(), Some("2.1.8"));
     }
 
     #[test]
