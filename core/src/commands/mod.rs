@@ -39,6 +39,7 @@ mod ssh;
 mod task;
 pub mod task_run;
 mod threads;
+mod uran_skill;
 pub mod web;
 mod web_admin;
 mod web_agents;

@@ -298,6 +298,17 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
             r#"{"ecosystem":"npm","name":"left-pad","reason":"tests"}"#,
             json!({"ecosystem": "npm", "name": "left-pad", "reason": "tests"}),
         ),
+        ("uran_info", "{}", json!({})),
+        (
+            "propose_setting",
+            r#"{"key":"gitlab.groups","value":["a","b"],"reason":"x"}"#,
+            json!({"key": "gitlab.groups", "value": ["a", "b"], "reason": "x"}),
+        ),
+        (
+            "propose_setting",
+            r#"{"key":"gitlab.groups","value":null,"reason":"x"}"#,
+            json!({"key": "gitlab.groups", "value": null, "reason": "x"}),
+        ),
         (
             "request_related_mrs",
             r#"{"id":3,"mrs":[{"project":"g/q","iid":4}],"reason":"same feature"}"#,

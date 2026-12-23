@@ -15,6 +15,38 @@ describe("核准摘要 → 欄位", () => {
     expect(rows.length).toBeGreaterThan(30);
   });
 
+  it("設定變更：值裡假的分隔不拆開；放寬與全域清單有警告", () => {
+    expect(parseApproval(find("max_changed_files"))).toEqual({
+      lead: "修改設定 gitlab.mr.max_changed_files",
+      warnings: ["這是放寬：Agent 能做的事會變多，或保護會變少"],
+      fields: [
+        { label: "目前", value: "100", code: true },
+        { label: "改成", value: "200", code: true },
+        { label: "放寬的內容", value: "widens what the GitLab connector may read or post" },
+      ],
+      body: { label: "Agent 寫的原因", text: "有 150 個檔案; reason: 太多" },
+    });
+    const fake = find("comment_prefix");
+    expect(parseApproval(fake)).toMatchObject({
+      warnings: [],
+      fields: [
+        { label: "目前", value: String.raw`"a\" to \"b; LOOSENS: x; reason: y"` },
+        { label: "改成", value: "預設值" },
+      ],
+      body: { text: "不需要前綴" },
+    });
+    // 原因裡寫 LOOSENS 只會讓風險變高
+    expect(approveStep(fake, false)).toBe("confirm");
+    expect(parseApproval(find("gitlab.projects"))!.fields.map((f) => f.value)).toEqual(['[7,"group/app"]', "[]"]);
+    expect(of("main asks to change the setting x.y from 1 to 2 to 3; reason: z", "setting")).toBeNull();
+    const [own, global] = rows.filter((r) => r.summary.includes("allow the domain"));
+    expect(parseApproval(own!)).toMatchObject({ lead: "允許連線到 docs.example.com", fields: [{ value: "環境 web" }] });
+    expect(parseApproval(own!)!.warnings).toHaveLength(1);
+    expect(parseApproval(global!)!.warnings).toHaveLength(2);
+    expect(approveStep(own!, false)).toBe("confirm");
+    expect(approveStep(find("gitlab.projects"), false)).toBe("send");
+  });
+
   it("留言保留換行，內容裡像欄位的文字不拆開", () => {
     expect(parseApproval(find("**結論**"))).toEqual({ lead: "在 group/app!42 留言", warnings: [], fields: [], body: { label: "留言", text: "**結論**：可以合併\n\n- 測試通過\n- 沒有風險" } });
     expect(parseApproval(find("(old)"))).toEqual({

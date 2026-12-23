@@ -330,6 +330,8 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         "read_reports",
         "search_code",
         "request_package",
+        "uran_info",
+        "propose_setting",
         "report",
         "set_title",
         "schedule",
@@ -405,6 +407,18 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         m.mcp.tool("main", "checkout", json!({"id": id})).is_err(),
         "not a GitLab task"
     );
+
+    // 來源不是 Environment 的固定 IP：看不到設定，也不能提出變更 (不建立核准)
+    for (tool, args) in [
+        ("uran_info", json!({})),
+        (
+            "propose_setting",
+            json!({"key": "gitlab.enabled", "value": true, "reason": "x"}),
+        ),
+    ] {
+        let refused = m.mcp.tool("main", tool, args).unwrap_err();
+        assert!(refused.contains("environment"), "{tool}: {refused}");
+    }
 
     // 權限詢問 (`permission_prompt`)：miranda → core 的 `permit_ask` 來回。主機紀錄沒有這個 session 的
     // 執行中回合 (偽造的 session)、沒有 session：core 拒絕，miranda 回 deny (fail closed)，不等待

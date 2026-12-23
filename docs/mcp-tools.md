@@ -8,9 +8,9 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 - **核准**：要核准時 miranda 先不回給 agent，等你以 `uran approval approve <id>` 或 WebUI 決定，最多 10 分鐘
     - 核准後 miranda 自動帶 `approval_id` 重試，agent 直接拿到最後的結果；拒絕時回錯誤
     - `push`、`request_related_mrs` 的上限較長，重試會超過 tool 的逾時：核准後回傳已核准，由 agent 帶 `approval_id` 再呼叫一次
-    - 不必重試的 (`request_package`、`request_forward`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`；它們不接受 `approval_id`
-    - `package`、`forward`、`transfer` 剛核准、uran 還在套用時 (最多 60 秒) `approval_status` 仍是 `pending`，附說明；套用後為 `used`
-    - 不帶任務的請求 (`request_package`、`request_forward`、`request_approval`、`read_mr`) 綁定目前對話的任務，沒有時綁定 claim 中的任務，不含別段 Thread 的
+    - 不必重試的 (`request_package`、`request_forward`、`propose_setting`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`；它們不接受 `approval_id`
+    - `package`、`forward`、`transfer`、`setting` 剛核准、uran 還在套用時 (最多 60 秒) `approval_status` 仍是 `pending`，附說明；套用後為 `used`
+    - 不帶任務的請求 (`request_package`、`request_forward`、`propose_setting`、`request_approval`、`read_mr`) 綁定目前對話的任務，沒有時綁定 claim 中的任務，不含別段 Thread 的
     - 10 分鐘還沒決定時照舊回 `pending_approval: <id>`，agent 可以 `wait_approval` 再等，或之後自己帶 `approval_id` 重試；等待中 daemon 重新啟動時接著等
     - 重試只帶 `approval_id`：core 記下建立核准時的參數 (上限 64 KiB)，miranda 以 `approval_args` 取回後照常檢查與送出；只限同一個 agent 與 tool，核准等待中或已核准未使用
     - 帶完整參數也可以，但要與核准時相同
@@ -68,7 +68,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 
 ## 用量與自我調整
 
-Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說明與 `usage_report` 的結果中 (不另外放 skill，不佔每個 session 的 context)。
+Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說明、`usage_report` 的結果與內建的 [`uran` Skill](claude-settings.md#內建的-uran-skill)。
 
 - `usage_report`：自己在範圍 (`5h`、`24h`、`7d`) 內的 session 用量 (token、cache hit、估算金額、回合、tool)
     - 一個 session 的診斷 (預設目前的)：context 暴增、沒有壓縮、subagent 用大模型、大的 tool 結果、cache 重寫
@@ -80,7 +80,13 @@ Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說�
     - 寫稽核 (`settings_changed`，`via: mcp`)；Agent 在回覆中告訴使用者改了什麼
 - `draft_issue`：問題出在 uran 時，起草 uran 的 GitHub Issue
     - 只回預填的 `github.com` 網址，由使用者檢查後送出；uran 不連 GitHub
-    - 含秘密、主機路徑或 GitLab 主機名稱時拒絕
+    - 含下列內容時拒絕，錯誤指出類別；設定中的名稱另指出是哪一個
+        - 秘密、主機路徑、GitLab 主機名稱
+        - 設定中的 GitLab 專案路徑與群組、私有 registry 的主機
+        - 白名單與 SSH 目的地的網域 (`github.com` 等公開服務除外)
+        - Agent、Environment 的名稱 (`main`、`web` 等普通的字除外)
+    - 設定或秘密讀不到時也拒絕 (不知道要擋哪些名稱)
+    - 其他公司名、人名、產品名程式認不出，送出前由你檢查
 
 ## Thread
 
@@ -289,6 +295,31 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
         - `gitlab.approval` 設為 `auto` 也要
 
 ## 請求與核准
+
+### 查詢與提出設定
+
+- `uran_info`：唯讀的現況，Agent 用來回答 uran 的問題與排除故障
+    - uran 版本、是否要再執行 `uran start`、各服務是否執行中
+    - 自己的模型、permission mode 與工作模式
+    - 自己 Environment 的網域、套件白名單與轉送的 port
+    - 可以用 `propose_setting` 提出、且與預設值不同的設定；含秘密的值與監督 Agent 的設定不列
+    - 處理過不受信任任務的 session：不列設定
+- `propose_setting`：`{key, value, reason}` 提出一項設定變更，你核准後由 uran 寫入
+    - `key`：WebUI [可直接改的設定鍵](web/README.md#設定)，或 `network` (在自己的 Environment 允許一個網域)
+    - `value`：取代整個值，清單也是；`null` 恢復預設
+    - 核准：每次都由你決定，不能設成通知，主對話也不能代核准；摘要有舊值、新值與原因，放寬的標示 `LOOSENS`，變更後會停止處理 GitLab 任務的標示 `WARNING`
+    - 拒絕的設定
+        - 監督 Agent 的：`agent.telemetry`、`agent.audit_source`、`agent.decoys`、`agent.decoy_locations`
+        - `permissions.*`、秘密、其他 Agent 與 Environment
+        - 只能在終端機改的，例如 `workspace`、`gitlab.url`、`web.port`
+    - 拒絕的值：舊值或新值超過 500 字元 (你看不到全部)、含看不見的字元
+    - 拒絕的網域：萬用字元、`<主機>:<port>`、IP、本機與區域網路的名稱、你暫停的網域 (含暫停的萬用項目涵蓋的)；其他規則同 `uran network allow`
+    - 網域加進全域或 Environment 自己的清單，依 `domains_mode`；Environment 等待這個核准時不能刪除或改網域模式
+    - 請求要來自自己的 Environment；處理過不受信任任務的 session 拒絕
+    - 核准後設定已被改過 (舊值、放寬與否或網域模式不同) 時不套用，改為 `denied`；改 `engine` 而舊引擎還有 uran 的容器時也一樣
+    - 稽核 `settings_changed`；要 `uran start` 才生效的設定，結果會說明
+
+### 請求
 
 每個 agent 同時最多 20 筆等待中的核准 (所有 tool 合計，各 agent 分開計算)，超過時拒絕，等你決定或過期後再請求；同一種操作 (留言、回覆、提問、每種 GitLab 操作；不含 push、接任務與套件等) 另外最多 3 筆。兩個上限可由你依 Agent 調整 ([`pending_approvals`、`pending_per_action`](configuration.md#agents名稱))，Agent 不能自己改。相同的請求沿用同一筆，不另外計。
 

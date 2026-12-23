@@ -85,7 +85,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `tune_self` | `setting`：`model`、`subagent_model`、`parallel`、`compact_tokens`、`context_1m`、`read_gate` | `setting`、`before`、`after`、`tunes_left_today` | |
 | | `value`：字串 (1..=64 bytes)、非負整數、布林或 null (範圍由 core 檢查)；`reason`：1..=500 字元，不可只有空白 | 不是來自自己的 Environment、範圍外、24 小時超過 10 次時拒絕 | |
 | `draft_issue` | `title`：1..=200 字元；`body`：1..=6000 字元；都不可只有空白 | `url`：預填的 `https://github.com/puckwang/uran/issues/new?…` | |
-| | | 含秘密、主機路徑、GitLab 主機名稱，或網址超過 8000 bytes 時拒絕 | |
+| | | 含秘密、主機路徑、GitLab 主機名稱、設定中的私有名稱，或網址超過 8000 bytes 時拒絕 | |
 | `spawn_thread` | `agent`：Agent 名稱；`text`：1..=64 KiB (UTF-8 位元組)，不可只有空白；`title` (選填)：1..=60 字元，不可只有空白；`target` (選填)：3..=275 bytes，只有 ASCII 英數、`.`、`_`、`-`、`/` 與恰好一個 `!` 或 `#`；`model` (選填)：1..=64 bytes 可見 ASCII；`effort` (選填)：`low`、`medium`、`high`、`xhigh`、`max` (格式與範圍由 core 再檢查) | `thread_id`、`task_id`、`agent`、`state` | 有 `target` 時 130 秒 |
 | | | 只在 WebUI 對話的回合 (core 以 `X-Uran-Session` 與來源 IP 對到)；沒開 `coordinate`、不是自己也不在 `coordinates` (`["*"]` 為全部)、超過上限時拒絕 | |
 | `message_thread` | `thread_id`：小寫 UUID；`text`：同 `spawn_thread` | `thread_id`、`state` | |
@@ -153,6 +153,10 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `list_agents` | 無 | `[{name, environment, claimed_tasks, sessions: [{session, kind, task}]}]`；WebUI 對話 (`kind` 為 `chat`) 沒有 `session` | |
 | `transfer_task` | `id` | `{id, claimed_by}` | 130 秒 |
 | | `to`：agent 名稱 | 對方沒有執行中的 session 且規則不符時，回傳 `pending_approval` | |
+| `uran_info` | 無 | `uran`、`restart_needed`、`services`、`agent`、`environment`、`gitlab`、`settings`、`note` | 130 秒 |
+| `propose_setting` | `key`：1..=64 字元 | `status: unchanged`、`allowed`：已是這個值、網域已允許 | |
+| | `value`：必填，null、布林、非負整數、字串或字串清單 (JSON 2000 bytes 以內) | 或 `pending_approval` | |
+| | `reason`：1..=500 字元，不可只有空白 | 不能提出的鍵與值由 core 拒絕，見 [MCP tool](../../../docs/mcp-tools.md#查詢與提出設定) | |
 | `request_forward` | `port`：1024..=65535 | `status: forwarded`：這個 Environment 已轉送 | |
 | | `reason`：1..=1000 字元 | 或 `pending_approval` | |
 | | | 別的 Environment 已轉送時為錯誤 | |

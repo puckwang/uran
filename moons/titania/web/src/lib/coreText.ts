@@ -66,6 +66,8 @@ const TOOL: Record<string, string> = {
   approval_status: "查核准結果",
   request_package: "申請套件",
   request_forward: "申請轉送",
+  propose_setting: "提出設定變更",
+  uran_info: "查 uran 的狀態",
   wait_approval: "等待核准",
   fetch_repo: "更新 repo 的 mirror",
   draft_issue: "擬 Issue 草稿",

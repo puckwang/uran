@@ -295,6 +295,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - Agent 名稱沒有認證：同容器的程序可冒用開了任務佇列的 Agent 接單 (同上)
     - `read_thread` 回的 Thread 文字與步驟可能含 Thread 讀到的不可信內容，主對話要當成資料
 - **誘餌檔可被察覺**：agent 看得到 root 的 watcher 程序與誘餌所在的目錄，可以刻意避開
+    - 內建 `uran` Skill 附上的文件拿掉了位置與假主機；公開 repo 的文件仍查得到
     - 只偵測碰到誘餌的行為，例如搜尋整個檔案系統的秘密，不是存取控制
     - agent 讓 watcher 的事件延後或遺失時不保證偵測得到，例如塞滿 inotify 佇列
 - **配額可偽造**：同用量：statusLine 與回合輸出的 `rate_limit_event` 都由 agent 容器產生；只用於顯示
@@ -308,8 +309,15 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 等待中的核准上限 (`pending_approvals`、`pending_per_action`) 不開放：調高後 Agent 可以塞滿核准清單，讓重要的請求難以看到
     - 請求要來自 Agent 的 Environment；同一個 Environment 的其他 Agent 仍可冒用名稱調它的設定 (同 agent 身分可偽造)
     - 換成較大的模型、提高 parallel 會增加用量，Agent 要在回覆中告訴使用者
-- **Issue 草稿**：`draft_issue` 只回預填的 `github.com` 網址，uran 不連線、不持有 token；含秘密、主機路徑、GitLab 主機名稱時拒絕
-    - 秘密以外的公司內容 (程式碼、專案名稱) 無法完全擋下：由使用者送出前檢查
+- **Agent 可提出設定變更**：`propose_setting` 只建立核准，由你決定後才寫入，不能設成通知，主對話也不能代核准
+    - 監督 Agent 的設定、權限、秘密、其他 Agent 與 Environment 不能提出
+    - 核准綁定舊值、新值與放寬與否；等待中設定改過就作廢
+    - 處理過不受信任任務的 session 不能提出。判斷只看任務與對話的標示：受信任的任務讀到的內容仍可能誘導 Agent 提出，原因是 Agent 寫的，核准前看新值而不是只看原因
+    - 看這段對話或 session 接手過的任務 (含已結束的)；以其他 tool 讀到的內容 (例如 `read_mr`) 不算
+    - 同一個 Environment 的其他 Agent 可冒用名稱提出 (agent 身分可偽造)
+- **Agent 看得到部分設定**：`uran_info` 列出與預設不同、可提出變更的全域設定 (例如 GitLab 的專案與群組範圍)，不受信任任務的 session 除外；含秘密的值不列
+- **Issue 草稿**：`draft_issue` 只回預填的 `github.com` 網址，uran 不連線、不持有 token；含秘密、主機路徑、GitLab 主機名稱，或設定中的專案、群組、網域、Agent 與 Environment 名稱時拒絕 ([範圍](mcp-tools.md#用量與自我調整))
+    - 秘密以外的公司內容 (程式碼、公司與產品名稱、不在設定中的專案) 無法完全擋下：由使用者送出前檢查
 - **大檔 Read 的關卡不是安全邊界**：`read-gate` hook 只擋不帶 `limit` 的整份讀取，帶 `limit` 或用其他 tool 仍可讀；只用來省用量
 - **主機端執行**：agent 可改 workspace 內的 `.git/config`，例如 `core.fsmonitor`
     - 也可改 hooks、`Makefile`、scripts

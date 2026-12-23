@@ -547,9 +547,13 @@ pub struct Env {
     pub gitlab_cache: std::sync::Mutex<Option<(SettingsKey, Arc<GitlabConfig>)>>,
     /// 在 Environment 的 agent 容器內執行程式 (容器名稱、argv) 並取得 stdout；失敗或逾時為 `None`
     pub exec: Option<Arc<ContainerExec>>,
+    /// 執行中的 compose 服務 (`uran_info`)；查不到時為 `None`
+    pub services: Option<Arc<RunningServices>>,
 }
 
 pub type ContainerExec = dyn Fn(&str, &[String]) -> Option<Vec<u8>> + Send + Sync;
+
+pub type RunningServices = dyn Fn() -> Option<Vec<String>> + Send + Sync;
 
 pub type SettingsKey = Option<(Option<std::time::SystemTime>, u64, u64)>;
 
@@ -563,6 +567,21 @@ impl Env {
             .as_ref()
             .and_then(|h| crate::config::Config::load_readonly(h).ok())
             .unwrap_or_default()
+    }
+
+    /// 同 [`Env::config`]，但設定讀不到、或等著使用者確認遷移 (讀到的不是實際的設定) 時為錯誤 (fail closed)
+    pub(super) fn strict_config(&self) -> Result<crate::config::Config> {
+        let cfg = match (&self.cfg_override, &self.home) {
+            (None, Some(h)) => crate::config::Config::load_readonly(h)
+                .map_err(|_| Error::new("settings.toml cannot be read; ask the user to fix it"))?,
+            _ => self.config(),
+        };
+        if cfg.pending_migration.is_some() {
+            return Err(Error::new(
+                "settings.toml waits for a migration; ask the user to run `uran config migrate`",
+            ));
+        }
+        Ok(cfg)
     }
 
     /// 這個 agent 等待中的核准上限 (全部, 同一種操作)：每次重讀設定；設定讀不到時不接受新的請求 (fail closed)
@@ -579,7 +598,7 @@ impl Env {
 
     /// agent 請求核准，等待中的不超過它的上限 (`agents.<名稱>.pending_approvals`)
     #[allow(clippy::too_many_arguments)]
-    fn request_approval(
+    pub(super) fn request_approval(
         &self,
         store: &Store,
         task: i64,
@@ -611,7 +630,14 @@ impl Env {
 
     /// 同一種操作等待中的核准已達上限 (`agents.<名稱>.pending_per_action`) 時拒絕；相同的請求 (`hash`) 不計。
     /// `what`：錯誤訊息中的名稱 (`questions` 等)
-    fn check_per_action(&self, store: &Store, agent: &str, action: &str, hash: &str, what: &str) -> Result<()> {
+    pub(super) fn check_per_action(
+        &self,
+        store: &Store,
+        agent: &str,
+        action: &str,
+        hash: &str,
+        what: &str,
+    ) -> Result<()> {
         let (_, max) = self.pending_limits(agent)?;
         if store.pending_approvals(agent, action, hash)? >= max {
             return Err(Error::new(format!(
@@ -704,7 +730,7 @@ impl Env {
     }
 
     /// 執行中的 session
-    fn sessions(&self) -> Vec<agent::LiveSession> {
+    pub(super) fn sessions(&self) -> Vec<agent::LiveSession> {
         if let Some(s) = &self.sessions_override {
             return s.clone();
         }
@@ -715,7 +741,7 @@ impl Env {
     }
 
     /// 留言與 push 用的秘密清單；有秘密讀不到時拒絕。
-    fn secrets(&self) -> Result<&[String]> {
+    pub(super) fn secrets(&self) -> Result<&[String]> {
         match &self.secrets_error {
             Some(e) => Err(Error::new(e.clone())),
             None => Ok(&self.secrets),
@@ -1784,7 +1810,7 @@ pub(super) fn thread_task(store: &Store, agent: &str, session: &str) -> Option<T
 
 /// 核准綁定的任務 (`request_package`、`read_mr` 等不帶任務的請求)：這個回合的對話的任務 (Thread 的、任務回合的)；
 /// 沒有時為這個 agent claim 中的第一個，不含別段 Thread 的 (它被取消、封存時核准會跟著失效)。都沒有時為 `None`
-fn session_task(store: &Store, agent: &str, session: &str) -> Result<Option<i64>> {
+pub(super) fn session_task(store: &Store, agent: &str, session: &str) -> Result<Option<i64>> {
     let claimed = store.claimed_by(agent)?;
     if let Some((chat, _)) = super::chat::live_turn(agent, session)
         && let Some(id) = store.chat(&chat)?.and_then(|c| c.task_id)
@@ -1909,7 +1935,7 @@ pub(super) fn valid_sha(h: &str) -> bool {
 }
 
 /// 請求內容的 hash (核准綁定這個值)。
-fn payload_hash(v: &Value) -> String {
+pub(super) fn payload_hash(v: &Value) -> String {
     crate::assets::sha256_hex(v.to_string().as_bytes())
 }
 
@@ -3201,7 +3227,19 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
             super::self_tune::tune_self(store, home, agent, req.source.as_deref(), args(req.args)?)
         }
-        "draft_issue" => super::self_tune::draft_issue(&env.config(), env.secrets()?, &env.host_paths, args(req.args)?),
+        "draft_issue" => {
+            // 設定讀不到時不知道要擋哪些名稱：拒絕
+            let cfg = env.strict_config()?;
+            super::self_tune::draft_issue(&cfg, env.secrets()?, &env.host_paths, args(req.args)?)
+        }
+        // 內建 uran Skill 用的 tool (commands/uran_skill.rs)
+        "uran_info" => {
+            let NoArgs {} = args(req.args)?;
+            super::uran_skill::info(store, env, agent, &req.session, req.source.as_deref())
+        }
+        "propose_setting" => {
+            super::uran_skill::propose(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?)
+        }
         "approve_request" => {
             let from = super::threads::Origin {
                 agent,
@@ -3586,6 +3624,8 @@ pub const READ_MR_ACTION: &str = "read mr";
 pub const PACKAGE_ACTION: &str = "package";
 /// `request_forward` 的核准 (detail：`<Environment> <port>`)
 pub const FORWARD_ACTION: &str = "forward";
+/// `propose_setting` 的核准 (detail：JSON，見 [`super::uran_skill`])；一律由使用者決定
+pub const SETTING_ACTION: &str = "setting";
 /// `request_approval` 的核准：只代表使用者同意，不執行任何操作 (沒有任何 op 以它為憑據)
 pub const ASK_ACTION: &str = "ask";
 /// 相關 MR、套件請求的原因、提問的字元數上限
@@ -5677,8 +5717,9 @@ fn slow_request(line: &[u8]) -> Option<(bool, String)> {
         || TRANSFER_OPS.contains(&op)
         || matches!(
             op,
-            // 讀整份 transcript
+            // 讀整份 transcript；查容器引擎
             "usage_report"
+            | "uran_info"
             | "fetch_discussion"
             | "comment"
             | "review"
@@ -6090,6 +6131,11 @@ pub fn run(ctx: &Context) -> Result<()> {
                 crate::process::capture(&mut cmd, None, CHECKLIST_TIMEOUT, CHECKLIST_OUTPUT)
             }) as Arc<ContainerExec>
         }),
+        services: ctx
+            .engine()
+            .ok()
+            .cloned()
+            .map(|e| Arc::new(move || super::services::running_in(&e).ok()) as Arc<RunningServices>),
     };
     // 上一個 daemon 留下的對話回合與 Auto 的執行：在任何 thread (WebUI、Auto) 開始新的回合之前處理，
     // 不會停到這個 daemon 剛開始的回合
@@ -11040,6 +11086,13 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .starts_with("https://github.com/puckwang/uran/issues/new?"),
+            "{r}"
+        );
+        // 設定讀不到：不知道要擋哪些名稱，拒絕
+        std::fs::write(home.root.join("settings.toml"), "not toml [").unwrap();
+        let r = call("dev", None, "draft_issue", json!({"title": "t", "body": "b"}));
+        assert!(
+            r["error"].as_str().unwrap().contains("settings.toml cannot be read"),
             "{r}"
         );
     }

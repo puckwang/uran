@@ -790,7 +790,12 @@ fn non_agent(ctx: &Context) -> Vec<Service> {
 }
 
 pub(super) fn running_services(ctx: &Context) -> Result<Vec<String>> {
-    let out = query(ctx.compose_all()?.args(["ps", "--services", "--status", "running"]))?;
+    running_in(ctx.engine()?)
+}
+
+/// 同 [`running_services`]，只需要容器引擎 (daemon 處理 `uran_info` 時沒有 [`Context`])
+pub(super) fn running_in(engine: &crate::engine::Engine) -> Result<Vec<String>> {
+    let out = query(super::compose_all_of(engine).args(["ps", "--services", "--status", "running"]))?;
     Ok(out
         .lines()
         .map(|l| l.trim().to_string())

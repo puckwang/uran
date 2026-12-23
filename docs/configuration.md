@@ -1,6 +1,6 @@
 # 設定
 
-設定存在 `~/.uran/settings.toml`，只經子指令修改 ([CLI](cli/README.md))，不手寫檔案。容器的網路見 [architecture.md](architecture.md#網路)。
+設定存在 `~/.uran/settings.toml`，只經子指令 ([CLI](cli/README.md)) 或 WebUI 修改，不手寫檔案。Agent 可以[提出變更](mcp-tools.md#查詢與提出設定)，由你核准。容器的網路見 [architecture.md](architecture.md#網路)。
 
 ## 資料目錄
 
