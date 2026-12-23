@@ -23,11 +23,15 @@ pub const SPECS: &[Spec] = &[
     },
     Spec {
         name: "github",
-        about: "GitHub fine-grained PAT for the agent (git over https://github.com)",
+        about: "GitHub fine-grained PAT for the agent (git over https://github.com); not used while the GitHub connector is on",
     },
     Spec {
         name: "gitlab-bot-token",
         about: "GitLab bot token for oberon (api scope; read_repository is implied); never given to the agent",
+    },
+    Spec {
+        name: crate::github::KEY_SECRET,
+        about: "private key (.pem) of your GitHub App; stays on the host, which signs 10-minute tokens for oberon-github",
     },
     Spec {
         name: "db-password",
@@ -114,16 +118,25 @@ pub fn validate(value: &str) -> Result<String> {
 }
 
 pub fn read_stdin() -> Result<String> {
+    validate(&read_raw()?)
+}
+
+/// stdin 的原文 (最多 8 KB)
+pub(crate) fn read_raw() -> Result<String> {
     let mut buf = String::new();
     std::io::stdin()
         .take(8192)
         .read_to_string(&mut buf)
         .map_err(|e| Error::io("stdin", e))?;
-    validate(&buf)
+    Ok(buf)
 }
 
 pub fn set(home: &Home, name: &str, value: &str) -> Result<()> {
-    let value = validate(value)?;
+    let value = if name == crate::github::KEY_SECRET {
+        validate(&crate::github::parse_key(value)?)?
+    } else {
+        validate(value)?
+    };
     let p = path(home, name)?;
     remove_legacy_dir(&p)?;
     home::write_atomic(&p, format!("{value}\n").as_bytes())?;

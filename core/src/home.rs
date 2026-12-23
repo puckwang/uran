@@ -16,6 +16,8 @@ pub const BUILD: &str = "build";
 pub const AGENT: &str = "agent";
 /// GitLab 專案的 bare mirror (`<project_id>.git`)：oberon 可寫、agent 唯讀；主機不在其中執行 git
 pub const MIRRORS: &str = "mirrors";
+/// oberon-github 的 mirror
+pub const MIRRORS_GITHUB: &str = "mirrors-github";
 /// Agent 之間交接的檔案 (`<id>/`)：只有 core 寫入，agent 唯讀
 pub const HANDOFF: &str = "handoff";
 

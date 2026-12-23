@@ -422,6 +422,11 @@ pub fn mirrors_path(home: &home::Home) -> PathBuf {
     home.path(home::MIRRORS)
 }
 
+/// oberon-github 的 mirror (`~/.uran/mirrors-github`)：同上，掛在 `/mirrors-github`
+pub fn github_mirrors_path(home: &home::Home) -> PathBuf {
+    home.path(home::MIRRORS_GITHUB)
+}
+
 /// 主機端路徑都準備好 (workspace、agent home)；在第一次使用容器引擎之前呼叫 (compose 變數依此產生)。
 /// 回傳解析後的 workspace 路徑。
 pub fn prepare(ctx: &Context) -> Result<PathBuf> {
@@ -436,6 +441,7 @@ pub fn prepare(ctx: &Context) -> Result<PathBuf> {
     owner(&prepare_agent_home(&ctx.home)?)?;
     // oberon 的 mirror (agent 唯讀掛載)：0700、非 symlink、擁有者為目前使用者
     home::ensure_private_dir(&mirrors_path(&ctx.home))?;
+    home::ensure_private_dir(&github_mirrors_path(&ctx.home))?;
     // 交接的檔案 (agent 唯讀掛載)
     home::ensure_private_dir(&super::handoff::dir(&ctx.home))?;
     // 使用者層級的 Claude 設定 (唯讀掛載的來源)：第一次建立預設值；格式錯誤時拒絕啟動

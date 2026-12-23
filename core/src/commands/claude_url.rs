@@ -7,7 +7,7 @@
 //! | `https://<gitlab.url 的 host>/<專案>[/-/tree/<ref>/<path>]` | `gitlab:<專案>@<SHA>/<path>` 或 `gitlab:<專案>:<ref>/<path>` |
 //! | `github:`、`gitlab:`、`<plugin>@<marketplace>`、本機路徑 | 原樣 |
 //!
-//! `:<ref>` 的形式在取得時由 oberon-github (`git ls-remote`) 或 oberon (GitLab API) 解析成當下的 commit，
+//! `:<ref>` 的形式在取得時由 github-fetch (`git ls-remote`) 或 oberon (GitLab API) 解析成當下的 commit，
 //! 預覽顯示固定後的來源 (`@<SHA>`)，記錄的也是它。
 //!
 //! 只接受 https、沒有帳號密碼、host 完全相同 (GitHub 只有 `github.com`；GitLab 只有設定的 `gitlab.url`)，

@@ -78,8 +78,10 @@ pub const DB_PROFILE: &str = "db";
 pub const GITLAB_PROFILE: &str = "gitlab";
 /// 編輯容器 (`uran agent --edit-claude`)：`compose up` 不指定時不啟動
 pub const EDIT_PROFILE: &str = "edit";
-/// oberon-github 與 egress-github (一次性；`uran claude add github:…`)
+/// GitHub connector (oberon-github 與 egress-github)：github.enabled 且私鑰已設定時
 pub const GITHUB_PROFILE: &str = "github";
+/// github-fetch 與 egress-github-fetch (一次性；`uran claude add github:…`)
+pub const GITHUB_FETCH_PROFILE: &str = "github-fetch";
 /// 環境元件的一次性容器 (env-store、env-tags、env-rust) 與 egress-components (`uran env components`)
 pub const COMPONENTS_PROFILE: &str = "components";
 /// WebUI (titania)：web.enabled 時
@@ -206,6 +208,10 @@ pub fn services_for(home: &Home, cfg: &Config) -> Vec<Service> {
     if cfg.gitlab.enabled && secrets::is_set(home, "gitlab-bot-token").unwrap_or(false) {
         out.extend([Service::EgressOberon, Service::Oberon]);
     }
+    // GitHub connector：啟用且 App 的私鑰已設定時
+    if crate::github::ready(home, cfg) {
+        out.extend([Service::EgressGithub, Service::OberonGithub]);
+    }
     // WebUI：啟用且已設定密碼時 (未設定時 daemon 會記錄原因)
     if cfg.web.enabled && secrets::is_set(home, web::PASSWORD_SECRET).unwrap_or(false) {
         out.push(Service::Titania);
@@ -227,6 +233,8 @@ pub fn compose_all_of(engine: &Engine) -> std::process::Command {
         WEB_PROFILE,
         "--profile",
         GITHUB_PROFILE,
+        "--profile",
+        GITHUB_FETCH_PROFILE,
         "--profile",
         COMPONENTS_PROFILE,
     ]);
@@ -253,6 +261,10 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
         ("URAN_WORKSPACE", agent::workspace_path(cfg)?.display().to_string()),
         ("URAN_AGENT_HOME", agent_home.display().to_string()),
         ("URAN_MIRRORS", agent::mirrors_path(home).display().to_string()),
+        (
+            "URAN_MIRRORS_GITHUB",
+            agent::github_mirrors_path(home).display().to_string(),
+        ),
         ("URAN_HANDOFF", handoff::dir(home).display().to_string()),
         (
             "URAN_AGENT_CLAUDE",
@@ -275,7 +287,7 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
             "URAN_CLAUDE_EDIT_WORKSPACE",
             claude_edit::workspace_path(home).display().to_string(),
         ),
-        // oberon-github 的輸出目錄：`uran claude add github:…` 執行時才指定 (平常不掛載任何東西)
+        // github-fetch 的輸出目錄：`uran claude add github:…` 執行時才指定 (平常不掛載任何東西)
         ("URAN_GITHUB_OUT", "/nonexistent".to_string()),
         // 環境元件的 Rust：安裝時才指定官方 image 的 digest
         ("URAN_ENV_RUST_IMAGE", "localhost/uran-none".to_string()),
@@ -290,7 +302,15 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
                 uid.to_string()
             },
         ),
-        ("URAN_GITHUB_TOKEN", secret("github")?),
+        // GitHub connector 啟用時 agent 不需要、也不再拿到 PAT (以 PAT 直接 push 會略過掃描與核准)
+        (
+            "URAN_GITHUB_TOKEN",
+            if cfg.github.enabled {
+                String::new()
+            } else {
+                secret("github")?
+            },
+        ),
         ("ANTHROPIC_API_KEY", secret("anthropic-api-key")?),
         ("CLAUDE_CODE_OAUTH_TOKEN", secret("claude-oauth-token")?),
         ("POSTGRES_PASSWORD", db_secret("db-password")?),

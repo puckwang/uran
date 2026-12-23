@@ -10,6 +10,9 @@ services:
   oberon-github:
     userns_mode: "keep-id:uid=1000,gid=1000"
     user: "1000:1000"
+  github-fetch:
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    user: "1000:1000"
   agent-edit:
     userns_mode: "keep-id:uid=1000,gid=1000"
     user: "1000:1000"

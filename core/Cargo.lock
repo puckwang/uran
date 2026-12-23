@@ -920,6 +920,7 @@ dependencies = [
  "argon2",
  "clap",
  "rcgen",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

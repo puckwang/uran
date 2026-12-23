@@ -8,7 +8,7 @@ use serde_json::json;
 use super::{Context, agent, daemon};
 use crate::audit::Audit;
 use crate::cli::{ConfigCmd, DbCmd, EditTarget, SecretCmd, Service};
-use crate::config::Config;
+use crate::config::{Config, GitlabConfig};
 use crate::error::{Error, Result};
 use crate::{home, process, secrets};
 
@@ -100,6 +100,12 @@ fn set_notice(name: &str, had: bool) -> Option<String> {
                 .into(),
         );
     }
+    if name == crate::github::KEY_SECRET {
+        return Some(
+            "the core daemon uses the new key after the next `uran start`; delete the old key in the GitHub App's settings, and the downloaded .pem file"
+                .into(),
+        );
+    }
     had.then(|| db_notice(name)).flatten()
 }
 
@@ -114,6 +120,10 @@ fn unset_notice(name: &str, had: bool) -> String {
         }
         "gitlab-bot-token" => {
             "GitLab stops after the next `uran start` (oberon is removed); revoke the token in GitLab too".to_string()
+        }
+        crate::github::KEY_SECRET => {
+            "GitHub stops after the next `uran start` (oberon-github is removed); delete the key in the GitHub App's settings too"
+                .to_string()
         }
         "web-password" => {
             "the WebUI keeps the old password until the next `uran start`, which removes it; set a new one with `uran web passwd`"
@@ -142,6 +152,15 @@ fn db_notice(name: &str) -> Option<String> {
 /// 從 stdin 讀值；終端機時關閉回顯與行模式 (`stty -echo -icanon`：macOS 的行模式一行最多 1024 bytes，貼上更長的 token
 /// 時後面的字與 Enter 都進不來)。值不可放在參數 (會留在 shell history 與 `ps`)。
 pub(super) fn read_value(name: &str) -> Result<String> {
+    // 多行的檔案：貼在終端機只會讀到第一行
+    if name == crate::github::KEY_SECRET {
+        if std::io::stdin().is_terminal() {
+            return Err(Error::new(format!(
+                "give the private key file of the GitHub App: uran secret set {name} < <file>.pem"
+            )));
+        }
+        return crate::github::parse_key(&secrets::read_raw()?);
+    }
     if !std::io::stdin().is_terminal() {
         return secrets::read_stdin();
     }
@@ -258,6 +277,27 @@ const KEYS: &[&str] = &[
     "gitlab.comment_any",
     "gitlab.repo_claude.keep",
     "gitlab.state_labels",
+    "github.enabled",
+    "github.app_id",
+    "github.repos",
+    "github.owners",
+    "github.exclude",
+    "github.public_repos",
+    "github.branch_prefix",
+    "github.extra_branch_prefixes",
+    "github.force_push",
+    "github.force_push_branches",
+    "github.push_foreign",
+    "github.push_key_shapes",
+    "github.push_secrets",
+    "github.allow.clone",
+    "github.allow.push",
+    "github.allow.create_pr",
+    "github.approval.clone",
+    "github.approval.push",
+    "github.approval.push_ci",
+    "github.approval.create_pr",
+    "github.repo_claude.keep",
     "web.enabled",
     "web.port",
     "web.hostname",
@@ -378,6 +418,27 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.comment_any", Level::Direct),
     ("gitlab.repo_claude.keep", Level::Direct),
     ("gitlab.state_labels", Level::Direct),
+    ("github.enabled", Level::Direct),
+    ("github.app_id", Level::Direct),
+    ("github.repos", Level::Direct),
+    ("github.owners", Level::Direct),
+    ("github.exclude", Level::Direct),
+    ("github.public_repos", Level::Direct),
+    ("github.branch_prefix", Level::Direct),
+    ("github.extra_branch_prefixes", Level::Direct),
+    ("github.force_push", Level::Direct),
+    ("github.force_push_branches", Level::Direct),
+    ("github.push_foreign", Level::Direct),
+    ("github.push_key_shapes", Level::Direct),
+    ("github.push_secrets", Level::Direct),
+    ("github.allow.clone", Level::Direct),
+    ("github.allow.push", Level::Direct),
+    ("github.allow.create_pr", Level::Direct),
+    ("github.approval.clone", Level::Direct),
+    ("github.approval.push", Level::Direct),
+    ("github.approval.push_ci", Level::Direct),
+    ("github.approval.create_pr", Level::Direct),
+    ("github.repo_claude.keep", Level::Direct),
     ("db.enabled", Level::Direct),
     // WebUI 不能改自己的存取設定
     ("web.enabled", Level::ReadOnly),
@@ -453,6 +514,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
     let list = || raw.split(',').map(str::trim).filter(|s| !s.is_empty());
     let field = key.rsplit('.').next().unwrap_or(key);
     let boolean = key.starts_with("gitlab.allow.")
+        || key.starts_with("github.allow.")
         || (key.starts_with("gitlab.comment_filters.") && field != "mentions")
         || matches!(
             field,
@@ -494,9 +556,21 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
             }
             toml::Value::Array(names.into_iter().map(|n| toml::Value::String(n.to_string())).collect())
         }
-        "trigger_users" | "trusted_users" | "groups" | "keep" | "force_push_branches" | "extra_branch_prefixes" => {
-            toml::Value::Array(list().map(|a| toml::Value::String(a.to_string())).collect())
-        }
+        "trigger_users"
+        | "trusted_users"
+        | "groups"
+        | "keep"
+        | "force_push_branches"
+        | "extra_branch_prefixes"
+        | "repos"
+        | "owners"
+        | "exclude" => toml::Value::Array(list().map(|a| toml::Value::String(a.to_string())).collect()),
+        "app_id" => toml::Value::Integer(
+            Some(raw)
+                .filter(|r| (1..=12).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|r| r.parse::<i64>().ok())
+                .ok_or_else(|| Error::new(format!("{key} must be the numeric App ID of your GitHub App")))?,
+        ),
         "port" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| !r.is_empty() && r.len() <= 5 && r.bytes().all(|b| b.is_ascii_digit()))
@@ -664,13 +738,15 @@ fn secret_rank(p: &str) -> u8 {
 
 /// git 的放寬：force push 或丟棄變更的政策變寬、可以 force push 的分支變多 (含清空清單回到預設以外的情況)
 fn git_loosened(old: &Config, new: &Config) -> bool {
-    policy_rank(&new.gitlab.force_push) > policy_rank(&old.gitlab.force_push)
+    let force = |o: &GitlabConfig, n: &GitlabConfig| {
+        policy_rank(&n.force_push) > policy_rank(&o.force_push)
+            || n.force_push_patterns()
+                .iter()
+                .any(|p| !o.force_push_patterns().contains(p))
+    };
+    force(&old.gitlab, &new.gitlab)
+        || force(&old.github.view(), &new.github.view())
         || policy_rank(&new.agent.git_discard) > policy_rank(&old.agent.git_discard)
-        || new
-            .gitlab
-            .force_push_patterns()
-            .iter()
-            .any(|p| !old.gitlab.force_push_patterns().contains(p))
 }
 
 /// WebUI 的登入維持更久 (閒置或登入上限延長)，或對話的回合時限延長、自己喚醒的次數提高 (agent 無人看管地跑更久)。
@@ -695,7 +771,6 @@ fn telemetry_enabled(old: &Config, new: &Config) -> bool {
 /// 放寬的變更 (需 `--yes`)：workspace 移到預設以外的位置；agent image 加入套件、載入 C# LSP 或縮短 npm 冷卻期；GitLab 的啟用、改網址、bot 或分支前綴、
 /// 加入觸發者或信任的使用者、擴大範圍、改為公開留言。
 pub fn loosening(old: &Config, new: &Config) -> bool {
-    let (o, n) = (&old.gitlab, &new.gitlab);
     workspace_moved(old, new)
         || apt_packages_added(old, new)
         || lsp_runs_repo_code_added(old, new)
@@ -718,7 +793,13 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
             crate::permits::approves(new, a).iter().any(|n| !before.contains(n))
                 || old.agents[a].conduct.loosens(&new.agents[a].conduct)
         })
-        || (n.enabled && !o.enabled)
+        || connector_loosened(&old.gitlab, &new.gitlab)
+        || connector_loosened(&old.github.view(), &new.github.view())
+}
+
+/// connector (`[gitlab]`、`[github]`) 的放寬
+fn connector_loosened(o: &GitlabConfig, n: &GitlabConfig) -> bool {
+    (n.enabled && !o.enabled)
         || (n.url != o.url && !n.url.is_empty())
         || (n.bot_username != o.bot_username && !n.bot_username.is_empty())
         || n.branch_prefix != o.branch_prefix
@@ -730,6 +811,10 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || added(&n.trigger_users, &o.trigger_users)
         || added(&n.trusted_users, &o.trusted_users)
         || gitlab_widened(o, n)
+        || match (&o.github, &n.github) {
+            (Some(a), Some(b)) => (b.id != a.id && b.id != 0) || (b.public_allow && !a.public_allow),
+            _ => false,
+        }
         || (n.comment_visibility == "public" && o.comment_visibility != "public")
         || n.approval
             .entries()
@@ -777,6 +862,10 @@ pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
         "makes the bot's comments visible to everyone who can see the merge request or issue (not only project members)"
     } else if new.gitlab != old.gitlab {
         "widens what the GitLab connector may read or post"
+    } else if new.github.public_repos == "allow" && old.github.public_repos != "allow" {
+        "lets agents push and open pull requests in public GitHub repositories without asking (everyone can see them at once)"
+    } else if new.github != old.github {
+        "widens what the GitHub connector may read or write"
     } else {
         "allows agents to do more than before"
     }
@@ -1037,7 +1126,7 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         }
         "web.self_wakes" => "saved; applies the next time an agent sets a wake",
         "web.watch_wakes_per_day" => "saved; applies to the next change of a watched merge request",
-        k if k.starts_with("gitlab.") => {
+        k if k.starts_with("gitlab.") || k.starts_with("github.") => {
             "saved; a stricter value applies now, any other change on the next `uran start`"
         }
         k if k.starts_with("web.") => "saved; applies on the next `uran start` (existing WebUI sessions end then)",

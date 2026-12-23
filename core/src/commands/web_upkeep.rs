@@ -386,7 +386,11 @@ pub(super) fn mirrors_delete(ctx: &Context, actor: &Username, a: &MirrorDelete) 
         }
         Some(_) => {}
     }
-    let link = super::web_gitlab::link(ctx)?;
+    let link = if crate::github::is_id(id) {
+        super::oberon::github_web_link().map_err(|e| e.0)?
+    } else {
+        super::web_gitlab::link(ctx)?
+    };
     audit_first(ctx, "mirror", Some(actor), json!({"op": "delete", "project_id": id}))?;
     let out = link
         .call(
@@ -421,9 +425,13 @@ pub fn stale_mirrors(
         .collect()
 }
 
-/// alternates 一行指到的 mirror：`/mirrors/<id>.git/objects` (oberon 寫的格式，可有結尾的 `/`)
+/// alternates 一行指到的 mirror：`/mirrors/<id>.git/objects`、GitHub 的 `/mirrors-github/<id>.git/objects`
+/// (oberon 寫的格式，可有結尾的 `/`)
 fn alternate_mirror(line: &str) -> Option<u64> {
-    let rest = line.trim().strip_prefix("/mirrors/")?;
+    let line = line.trim();
+    let rest = line
+        .strip_prefix("/mirrors/")
+        .or_else(|| line.strip_prefix("/mirrors-github/"))?;
     let rest = rest.strip_suffix('/').unwrap_or(rest);
     let id = rest.strip_suffix(".git/objects")?;
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
@@ -485,12 +493,12 @@ pub fn alternates_in_use(workspace: &std::path::Path) -> Option<std::collections
     Some(used)
 }
 
-/// daemon 的 mirror 清理 (每小時)：[`stale_mirrors`] 逐一經 oberon 刪除 (oberon 持鎖後再檢查一次，最近 10 分鐘有交付的
+/// daemon 的 mirror 清理 (每小時)：[`stale_mirrors`] 逐一經 oberon 刪除 (`link_of`：那個專案所屬的連線) (oberon 持鎖後再檢查一次，最近 10 分鐘有交付的
 /// 拒絕)。workspace 裡仍有 repo 以 alternates 借用的不刪 ([`alternates_in_use`]，看不完時整次不刪)。
 /// 刪除前再讀一次登記的 repo；稽核先寫 (`via: daemon`)，寫不進去就不刪。回傳刪掉的專案 id
-pub fn prune_mirrors(
+pub fn prune_mirrors<'a>(
     ctx: &Context,
-    link: &super::oberon::Oberon,
+    link_of: &dyn Fn(u64) -> Option<&'a super::oberon::Oberon>,
     workspace: &std::path::Path,
     days: u32,
     now_ms: i64,
@@ -515,6 +523,10 @@ pub fn prune_mirrors(
     };
     let mut removed = Vec::new();
     for id in stale.into_iter().filter(|id| !borrowed.contains(id)) {
+        // 沒有連線的這次不刪
+        let Some(link) = link_of(id) else {
+            continue;
+        };
         // 這段期間可能有新的登記 (clone)：再確認一次
         if used(&store).is_none_or(|u| u.contains(&id)) {
             continue;
@@ -591,6 +603,9 @@ mod tests {
             ("/mirrors/42.git/objects", Some(42)),
             ("/mirrors/42.git/objects/", Some(42)),
             ("  /mirrors/7.git/objects\r", Some(7)),
+            ("/mirrors-github/4503599627370538.git/objects", Some(4503599627370538)),
+            ("/mirrors-github/../mirrors/42.git/objects", None),
+            ("/mirrors-github42.git/objects", None),
             ("/mirrors/../42.git/objects", None),
             ("/mirrors/4a.git/objects", None),
             ("/mirrors/.git/objects", None),

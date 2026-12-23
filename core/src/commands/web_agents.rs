@@ -1496,10 +1496,10 @@ pub(super) fn tasks_transfer(ctx: &Context, store: &Store, actor: &Username, a: 
 
 /// `~/.uran/mirrors` 底下的 mirror：`(專案 id, 路徑, 最後一次 fetch 的時間 (ms))`。只取 `<數字>.git` 的目錄 (不跟隨 symlink)
 fn scan_mirrors(home: &crate::home::Home) -> Vec<(u64, std::path::PathBuf, Option<i64>)> {
-    let Ok(entries) = std::fs::read_dir(agent::mirrors_path(home)) else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
+    // GitLab 的與 GitHub 的 (id 不會相同)
+    let dirs = [agent::mirrors_path(home), agent::github_mirrors_path(home)];
+    let entries = dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten();
     for e in entries.flatten() {
         let name = e.file_name();
         let Some(id) = name

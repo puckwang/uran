@@ -1,7 +1,7 @@
 //! `uran claude add|list|remove`：把 skill、rule、command、agent、output style、hook、plugin 加入
 //! 所有 agent 共用的使用者層級設定 (`~/.uran/claude/`，容器內唯讀掛載為 `~/.claude/`；plugin 掛在
 //! `/etc/uran/plugins`，以 `--plugin-dir` 載入)。來源是本機路徑、GitHub 或 GitLab 的網址 ([`super::claude_url`])、
-//! `github:` (經 oberon-github 取得，見 [`super::github`])、`gitlab:` 或 `<plugin>@<marketplace>` ([`super::claude_market`])；
+//! `github:` (經 github-fetch 取得，見 [`super::github`])、`gitlab:` 或 `<plugin>@<marketplace>` ([`super::claude_market`])；
 //! 檢查後列出內容，確認才整個取代 (中斷時復原)，下次 `uran start` 重建 agent 容器。
 //! 含 hook 或 MCP server (會在 agent 容器內執行程式) 時要輸入 `yes` 才寫入。
 

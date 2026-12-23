@@ -128,6 +128,27 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("gitlab.comment_any", Kind::Choice(POLICY)),
     ("gitlab.repo_claude.keep", Kind::List),
     ("gitlab.state_labels", Kind::Bool),
+    ("github.enabled", Kind::Bool),
+    ("github.app_id", Kind::Int),
+    ("github.repos", Kind::List),
+    ("github.owners", Kind::List),
+    ("github.exclude", Kind::List),
+    ("github.public_repos", Kind::Choice(&["ask", "allow"])),
+    ("github.branch_prefix", Kind::Text),
+    ("github.extra_branch_prefixes", Kind::List),
+    ("github.force_push", Kind::Choice(POLICY)),
+    ("github.force_push_branches", Kind::List),
+    ("github.push_foreign", Kind::Choice(POLICY)),
+    ("github.push_key_shapes", Kind::Choice(&["block", "notify"])),
+    ("github.push_secrets", Kind::Choice(&["block", "ask", "notify"])),
+    ("github.allow.clone", Kind::Bool),
+    ("github.allow.push", Kind::Bool),
+    ("github.allow.create_pr", Kind::Bool),
+    ("github.approval.clone", Kind::Choice(ASK_AUTO)),
+    ("github.approval.push", Kind::Choice(ASK_AUTO)),
+    ("github.approval.push_ci", Kind::Choice(ASK_AUTO)),
+    ("github.approval.create_pr", Kind::Choice(ASK_AUTO)),
+    ("github.repo_claude.keep", Kind::List),
     ("db.enabled", Kind::Bool),
     ("web.enabled", Kind::Bool),
     ("web.port", Kind::Int),
@@ -332,14 +353,16 @@ pub enum SecretName {
     ClaudeOauthToken,
     Github,
     GitlabBotToken,
+    GithubAppKey,
 }
 
 impl SecretName {
-    pub const ALL: [SecretName; 4] = [
+    pub const ALL: [SecretName; 5] = [
         SecretName::AnthropicApiKey,
         SecretName::ClaudeOauthToken,
         SecretName::Github,
         SecretName::GitlabBotToken,
+        SecretName::GithubAppKey,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -348,6 +371,7 @@ impl SecretName {
             SecretName::ClaudeOauthToken => "claude-oauth-token",
             SecretName::Github => "github",
             SecretName::GitlabBotToken => "gitlab-bot-token",
+            SecretName::GithubAppKey => "github-app-key",
         }
     }
 }
