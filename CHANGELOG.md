@@ -17,6 +17,8 @@
 - 內建給 Agent 的規則加上 Python 的執行方式：用檔案、`-c` 或 `-m`，不用會被拒絕的 `python3 -`
 
 ### Fixed
+- 修正 uid 不是 1000 的主機 (macOS 通常是 501) 以 `uran ssh add` 加入 SSH key 後，`uran start` 建置 agent image 失敗 (`groupadd` 的 exit status 4)
+- 修正有 SELinux 的主機 (含 macOS 的 Podman machine) 上，agent 連不到簽章容器的 socket，SSH 無法登入
 - agent 容器的設定檢查偶爾因主機忙碌而失敗時，不再當成設定不符而移除容器、中斷任務或拒絕開始：先再檢查幾次，仍不符才重建
 - 設定檢查的錯誤分開說明「檔案讀不到 (可能在主機上被換掉)」與「檢查沒做成」，並附實際的錯誤 (例如 `Stale file handle`、逾時)
 - 執行 uran 指令時，不再重設內容與權限都沒變的設定檔 (包含掛載在執行中容器的)

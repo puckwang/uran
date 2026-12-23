@@ -53,8 +53,8 @@ dump() {
 cleanup() {
     "$UR" down >/dev/null 2>&1 || true
     "$ENGINE" rm -f "$FAKE" >/dev/null 2>&1 || true
-    # 加了測試 CA 的 oberon image 不可留下：刪除後，下次一般的 uran start 會重新建置
-    "$ENGINE" rmi -f localhost/uran-oberon:latest uran-e2e-fake-gitlab >/dev/null 2>&1 || true
+    # 加了測試 CA 的 oberon、縮短等待的 miranda image 不可留下：刪除後，下次一般的 uran start 會重新建置
+    "$ENGINE" rmi -f localhost/uran-oberon:latest localhost/uran-miranda:latest uran-e2e-fake-gitlab >/dev/null 2>&1 || true
     rm -rf "$WORK"   # 含測試 CA 的私鑰
 }
 trap 'status=$?; if [ $status -ne 0 ] || [ $failures -ne 0 ]; then dump; fi; cleanup' EXIT
@@ -108,6 +108,13 @@ printf '%s\n' "$TOKEN" | "$UR" secret set gitlab-bot-token
 # oberon 只在有 Agent 開了任務佇列時輪詢 To-Do；main 接手未指派的 GitLab 任務
 "$UR" agent main --modes tasks </dev/null
 
+# image 依執行的 uid 加入帳號：CI 的 runner 不是 1000 (macOS 也不是)，建置與簽章容器都要能用
+log "SSH key (adds the SSH client and the signing container)"
+ssh-keygen -q -t ed25519 -N '' -C e2e -f "$WORK/ssh-key"
+ssh-keygen -q -t ed25519 -N '' -C host -f "$WORK/ssh-host"
+echo "ssh.test $(cut -d' ' -f1,2 "$WORK/ssh-host.pub")" >"$WORK/ssh-known"
+"$UR" ssh add e2e --to deploy@ssh.test --key "$WORK/ssh-key" --known-hosts "$WORK/ssh-known" --yes
+
 log "uran start (builds every image)"
 "$UR" start
 
@@ -130,6 +137,8 @@ rm -f "$WORK/certs/ca-key.pem" "$WORK/certs/server.csr" "$WORK/certs/server.ext"
 cp "$WORK/certs/ca.pem" "$WORK/oberon-ca/ca.pem"
 # 只在 CI：oberon image 信任測試 CA (正式 image 不變)；重新啟動系統讓 oberon 以這個 image 建立
 "$ENGINE" build -q -t localhost/uran-oberon:latest -f "$ROOT/core/tests/e2e/oberon-ca/Containerfile" "$WORK/oberon-ca"
+# 只在 CI：miranda 等核准的時間縮成 0 (正式 image 不變)，同一次重新啟動套用
+"$ENGINE" build -q -t localhost/uran-miranda:latest -f "$ROOT/core/tests/e2e/miranda-wait/Containerfile" "$ROOT/core/tests/e2e/miranda-wait"
 "$UR" down
 "$UR" start
 "$ENGINE" build -q -t uran-e2e-fake-gitlab -f "$ROOT/core/tests/e2e/fake-gitlab/Containerfile" "$ROOT"
@@ -144,6 +153,16 @@ done
 
 log "agent folder"
 "$UR" agent main --shell -- true </dev/null
+
+log "SSH signing container"
+check "ssh accepts the container's uid" in_agent ssh -G deploy@ssh.test
+ssh_key_listed() {
+    in_agent env SSH_AUTH_SOCK=/run/uran-ssh/agent.sock ssh-add -l |
+        grep -qF "$(ssh-keygen -lf "$WORK/ssh-key.pub" | cut -d' ' -f2)"
+}
+check "the agent reaches the signing container's key" ssh_key_listed
+# 有 SSH key 時 compose 覆寫檔另加 security_opt：是附加，不是取代
+check "the agent keeps no-new-privileges" in_agent grep -qE '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
 
 log "GitLab To-Do → Task List (polling at most every 60 s)"
 mr=""
