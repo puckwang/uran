@@ -126,6 +126,7 @@ const CONFIG_DEFAULTS = {
   "agent.telemetry": false,
   "agent.lsp": [],
   "agent.git_discard": "ask",
+  "agent.prevent_sleep": true,
   "gitlab.enabled": true,
   "gitlab.url": "https://gitlab.example.com",
   "gitlab.trigger_users": ["alice", "bob"],

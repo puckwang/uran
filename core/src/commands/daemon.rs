@@ -2024,7 +2024,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
     let agent = agent::parse_name(&req.agent)?;
     session_gate(store, env, &req, agent)?;
     match req.op.as_str() {
-        // hook 回報的用量 (miranda 的 POST /hook)：只用於統計；每分鐘的上限內記錄
+        // hook 回報的用量 (miranda 的 POST /hook)：用於統計與工作中不休眠的判斷，不作為權限或安全決定的依據；每分鐘的上限內記錄
         "hook_event" => {
             let ev: crate::tasks::UsageEvent = args(req.args)?;
             let session = if req.session.is_empty() || agent::valid_session(&req.session) {
@@ -6103,6 +6103,8 @@ pub fn run(ctx: &Context) -> Result<()> {
     std::thread::scope(|scope| {
         // 誘餌檔：執行中的 agent 容器內建立並監看
         scope.spawn(move || super::decoy::watch_loop(ctx));
+        // Agent 工作時阻止 macOS 閒置休眠
+        scope.spawn(move || super::keep_awake::watch_loop(ctx));
         // 閒置的 Environment 容器：每分鐘檢查一次
         scope.spawn(move || {
             let mut last_used = std::collections::HashMap::new();
@@ -15106,6 +15108,12 @@ mod tests {
         let mut tele = cfg.clone();
         tele.agent.telemetry = !tele.agent.telemetry;
         assert!(!start_needed(&ctx.home, &tele), "agent.telemetry is read per session");
+        let mut sleep = cfg.clone();
+        sleep.agent.prevent_sleep = !sleep.agent.prevent_sleep;
+        assert!(
+            !start_needed(&ctx.home, &sleep),
+            "agent.prevent_sleep is read every 10 s"
+        );
         std::fs::create_dir_all(ctx.path("secrets")).unwrap();
         crate::secrets::set(&ctx.home, "gitlab-bot-token", "glpat-x").unwrap();
         assert!(start_needed(&ctx.home, &cfg), "a secret was set");
