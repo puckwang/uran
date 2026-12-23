@@ -1111,8 +1111,27 @@ struct Preparing(std::sync::Mutex<Starts>);
 struct Starts {
     /// 進行中的啟動，各自從什麼時候起算準備中 (重試晚 [`RETRY_QUIET`])
     running: Vec<Instant>,
-    /// 各 Environment 最後一次失敗的時間 (成功後移除)
-    failed: std::collections::BTreeMap<String, Instant>,
+    /// 各 Environment 連續的失敗 (成功後移除)
+    failed: std::collections::BTreeMap<String, Failing>,
+}
+
+/// 連續的啟動失敗，每次都在前一次的 [`PREPARE_RETRY`] 內重試
+#[derive(Clone, Copy)]
+struct Failing {
+    first: Instant,
+    last: Instant,
+}
+
+impl Failing {
+    /// `now` 開始的啟動是不是這串失敗的重試
+    fn retried_at(self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last) < PREPARE_RETRY
+    }
+
+    /// `now` 開始的重試從什麼時候起算準備中
+    fn counts_from(self, now: Instant) -> Option<Instant> {
+        (now.saturating_duration_since(self.first) < RETRY_LIMIT).then(|| now + RETRY_QUIET)
+    }
 }
 
 static PREPARING: Preparing = Preparing(std::sync::Mutex::new(Starts {
@@ -1126,6 +1145,8 @@ const PREPARE_RETRY: Duration = Duration::from_secs(90);
 /// 重試執行多久後才算準備中：很快又失敗的不算，容器一直起不來時不能因此一直不休眠；
 /// 執行得久的多半正在建立容器。加上失敗後 60 秒的重試間隔，仍在 `keep_awake::LINGER` (120 秒) 內，第一次重試接得上
 const RETRY_QUIET: Duration = Duration::from_secs(30);
+/// 連續失敗多久後，重試一律不算：每次都要很久才失敗 (例如引擎卡住，等到 `compose up` 逾時) 時也要能休眠
+const RETRY_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 impl Preparing {
     fn lock(&self) -> std::sync::MutexGuard<'_, Starts> {
@@ -1148,12 +1169,13 @@ impl Preparing {
                 }
             }
         }
-        let running = {
+        let (failing, running) = {
             let mut s = self.lock();
-            let retry = s.failed.get(env).is_some_and(|t| t.elapsed() < PREPARE_RETRY);
-            let from = Instant::now() + if retry { RETRY_QUIET } else { Duration::ZERO };
-            s.running.push(from);
-            Running(self, from)
+            let now = Instant::now();
+            let failing = s.failed.get(env).copied().filter(|f| f.retried_at(now));
+            let from = failing.map_or(Some(now), |f| f.counts_from(now));
+            s.running.extend(from);
+            (failing, from.map(|from| Running(self, from)))
         };
         let r = start();
         drop(running);
@@ -1161,7 +1183,9 @@ impl Preparing {
         if r.is_ok() {
             s.failed.remove(env);
         } else {
-            s.failed.insert(env.to_string(), Instant::now());
+            let last = Instant::now();
+            let first = failing.map_or(last, |f| f.first);
+            s.failed.insert(env.to_string(), Failing { first, last });
         }
         r
     }
@@ -3592,7 +3616,14 @@ mod tests {
             during
         };
         assert_eq!(run("a", false), (true, true));
+        let first = p.lock().failed["a"].first;
         assert_eq!(run("a", false), (false, true), "a retry");
+        let f = p.lock().failed["a"];
+        assert!(f.first == first && f.last >= first, "the same series of failures");
+        // 連續失敗太久後不再算；隔得夠久的啟動不是重試
+        let at = |secs| first + Duration::from_secs(secs);
+        assert!(f.counts_from(at(1799)).is_some() && f.counts_from(at(1800)).is_none());
+        assert!(f.retried_at(at(89)) && !f.retried_at(f.last + PREPARE_RETRY));
         assert_eq!(run("b", true), (true, true), "another environment");
         assert_eq!(run("a", true), (false, true));
         assert_eq!(run("a", true), (true, true), "it started again");

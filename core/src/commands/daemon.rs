@@ -2024,7 +2024,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
     let agent = agent::parse_name(&req.agent)?;
     session_gate(store, env, &req, agent)?;
     match req.op.as_str() {
-        // hook 回報的用量 (miranda 的 POST /hook)：只用於統計；每分鐘的上限內記錄
+        // hook 回報的用量 (miranda 的 POST /hook)：用於統計與工作中不休眠的判斷，不作為權限或安全決定的依據；每分鐘的上限內記錄
         "hook_event" => {
             let ev: crate::tasks::UsageEvent = args(req.args)?;
             let session = if req.session.is_empty() || agent::valid_session(&req.session) {
