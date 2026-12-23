@@ -1473,8 +1473,9 @@ let answeredHere: string | null = null;
 /** 還沒回答的權限詢問，集中在對話最後；兩個以上時可以全部允許 */
 function PermitGroup({ permits, busy: acting, onPermit, onPermitAll }: { permits: PermitView[]; busy: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onPermitAll: (requestIds: string[]) => void }) {
   const [all, setAll] = useState(false);
-  // 回答後下一個移到同一個位置：按鈕暫停一下，連按兩下不會允許還沒看過的
-  const { paused } = useRowGuard(permits.map((p) => p.request_id));
+  // 有詢問加入或離開 (下一個移上來、「全部允許」多了一個)：按鈕暫停一下，不會允許還沒看過的
+  const rids = permits.map((p) => p.request_id);
+  const { paused } = useRowGuard(rids, [rids.join()]);
   const busy = acting || paused;
   const ids = allowable(permits).map((p) => p.request_id);
   const early = permits.filter((p) => p.queued).length;

@@ -377,8 +377,14 @@ export function splitPermits(items: Item[], chat: Pick<ChatView, "state" | "perm
   return { items: items.filter((it) => it.kind !== "permit" || it.allow !== null || it.rid === undefined || !open.has(it.rid)), permits };
 }
 
-/** 「全部允許」包含的詢問：看得到完整輸入的；截斷的要逐個看過 */
-export const allowable = (permits: readonly PermitView[]): PermitView[] => permits.filter((p) => !p.truncated);
+/** 「全部允許」包含的詢問：卡片上看得到完整內容的；截斷、收合了一部分 (要按「顯示全部」) 的要逐個看過 */
+export function allowable(permits: readonly PermitView[]): PermitView[] {
+  return permits.filter((p) => {
+    if (p.truncated) return false;
+    const parts = permitSections(clean(p.tool), p.input);
+    return parts === null ? !preview(permitInput(p)).more : parts.every((x) => !x.code || !preview(x.text).more);
+  });
+}
 
 /** 剩餘時間 `m:ss` (已到期為 0:00) */
 export function countdown(expiresMs: number, now: number): string {

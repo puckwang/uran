@@ -157,7 +157,7 @@ Agent 可以在一則訊息裡呼叫好幾個 tool。Claude Code 依 tool 決定
 - **先允許**：輪到時，呼叫的 id 與完整輸入都和你看到的相同才套用，不同就重新詢問；只用一次。
     - Agent 不一定會問到它 (規則允許時直接執行)，所以不能先拒絕：要拒絕時等輪到，或停止回合。執行完就不再列出。
     - 不算在等待中的詢問：不列入待處理，主對話也不能代答。
-- **全部允許**：只含按下當時列出、輸入完整顯示的詢問，逐個送出，各自綁定內容、各寫一筆稽核。輸入被截斷的要個別回答。
+- **全部允許**：只含按下當時列出、輸入完整顯示的詢問，逐個送出，各自綁定內容、各寫一筆稽核。輸入被截斷或收合了一部分 (超過 30 行、4000 字) 的要個別回答。有詢問加入或離開時按鈕暫停 0.5 秒。
 - 所有詢問顯示的輸入合計約 96 KiB：超過時等待中的只顯示開頭 (標為截斷)，還沒輪到的不列出。
 
 ### 內容
@@ -274,7 +274,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `chat`，`action: stop`、`close`、`reopen` | 對話 id |
 | `chat`，`action: rename` | 對話 id、標題的 SHA-256 |
 | `chat`，`action: title`，`via: agent` | Agent 以 `set_title` 命名：對話 id、標題的 SHA-256 |
-| `chat`，`action: permit` | 對話 id、`request_id`、tool 名稱、`allow`、`input_sha256` (完整輸入的 SHA-256，畫面顯示的同一個值)、`bind_sha256` (綁定 hash)；Agent 還沒問到就先回答的另記 `early: true` |
+| `chat`，`action: permit` | 對話 id、`request_id`、tool 名稱、`allow`、`input_sha256` (完整輸入的 SHA-256，畫面顯示的同一個值)、`bind_sha256` (綁定 hash)；Agent 還沒問到就先允許的另記 `early: true` |
 | `chat`，`action: permit_expired` | 逾時視為拒絕的詢問：對話 id、tool 名稱、`input_sha256` |
 
 都帶 `via: web`、`actor`，先寫入，寫不進去就不執行。`start`、`send` 與允許的 `permit` 記 `loosening: true`。

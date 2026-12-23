@@ -270,7 +270,7 @@ pub struct PermitView {
     /// 可以暫時或永久允許的規則 (編輯 `CLAUDE.md`、`.claude/`)；其他詢問為 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grantable: Option<String>,
-    /// 同一批之後的呼叫，claude 還沒問到，可以先回答：輪到時內容相同才套用；還沒開始計時 (`expires_ms` 不適用)
+    /// 同一批之後的呼叫，claude 還沒問到，可以先允許：輪到時內容相同才套用；還沒開始計時 (`expires_ms` 不適用)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub queued: bool,
 }

@@ -1189,7 +1189,7 @@ export interface PermitView {
   expires_ms: number;
   /** 可以暫時或永久允許的規則 (編輯 `CLAUDE.md`、`.claude/`) */
   grantable?: string;
-  /** 同一批之後的呼叫，Agent 還沒問到，可以先回答；還沒開始計時 */
+  /** 同一批之後的呼叫，Agent 還沒問到，可以先允許；還沒開始計時 */
   queued?: boolean;
 }
 

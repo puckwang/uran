@@ -1539,7 +1539,7 @@ fn note_calls(chat: &str, turn: i64, line: &str) {
 }
 
 /// 會改東西的 tool 由 claude 依序執行，一個做完才問下一個：有詢問在等時，把同一批之後、同一種
-/// ([`crate::permits::prompt_class`]) 的呼叫先列出來，使用者可以先回答。輪到時不一定要詢問 (依 claude 的規則)
+/// ([`crate::permits::prompt_class`]) 的呼叫先列出來，使用者可以先允許。輪到時不一定要詢問 (依 claude 的規則)
 fn queue_calls(l: &mut Live) {
     let mut add = Vec::new();
     for a in l.asks_open.iter().filter(|a| a.waiting()) {
@@ -1593,7 +1593,7 @@ pub fn more_calls(agent: &str, session: &str, tool_use_id: &str) -> bool {
 }
 
 /// miranda 的 `permission_prompt` (`permit_ask`)：`session` 是執行中的 `web` 回合，請求來自它的 Environment。
-/// 同一段對話可以同時有好幾個 ([`MAX_ASKS`])。使用者已先回答、id 與內容都相同時直接用那個回答。回傳 `request_id`
+/// 同一段對話可以同時有好幾個 ([`MAX_ASKS`])。使用者已先允許、id 與內容都相同時直接允許。回傳 `request_id`
 #[allow(clippy::too_many_arguments)]
 pub fn permit_ask(
     ctx_home: &Home,
@@ -1782,7 +1782,7 @@ pub struct Answered {
     pub input_sha256: String,
     /// 綁定的 hash：`sha256(chat ‖ turn ‖ tool ‖ 正規化的輸入)`
     pub bind_sha256: String,
-    /// claude 還沒問到就先回答
+    /// claude 還沒問到就先允許
     pub early: bool,
 }
 
