@@ -160,7 +160,10 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 - `schedule`：在之後的時間工作，設計見[排程](web/schedules.md)。只在 WebUI 對話 (含 Thread) 的回合中可用；處理過不受信任任務的對話拒絕
     - `{action: "wake", minutes, text}`：`minutes` (1..=10080) 分鐘後在這段對話開一個回合，附上 `text`；回 `id`、`at`
     - `{action: "recurring", title, text, cron, same_chat?}`：自己的定期排程，間隔至少 15 分鐘；依 [`permissions.schedule`](configuration.md#權限模式) 等你啟用 (預設) 或立即生效；回 `id`、`state`
-    - `{action: "list"}`：這段對話的喚醒與自己的定期排程
+    - `{action: "watch", text, reviewer | mrs}`：[盯 MR](web/schedules.md#盯-mr)，有變動時在這段對話開一個回合，附上 `text`；只限主對話，不可用於 Thread 與任務回合
+        - `reviewer`：GitLab 帳號，等這個人審查的所有 MR；`mrs`：1 到 20 個 `group/project!iid`。恰好給一個
+        - 需要 `gitlab.allow.review_mr`；依 `permissions.schedule` 等你啟用 (預設) 或立即生效；回 `id`、`on`、`state`
+    - `{action: "list"}`：這段對話的喚醒與盯的 MR、自己的定期排程
     - `{action: "cancel", id}`：取消自己建立的；你建立的只能由你刪除
 
 ## 待確認

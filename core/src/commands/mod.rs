@@ -47,6 +47,7 @@ mod task;
 pub mod task_run;
 mod threads;
 mod uran_skill;
+mod watches;
 pub mod web;
 mod web_admin;
 mod web_agents;

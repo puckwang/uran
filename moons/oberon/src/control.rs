@@ -114,6 +114,14 @@ struct MrInfoArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct NewNotesArgs {
+    project_id: u64,
+    iid: u64,
+    count: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ReadMrArgs {
     /// 數字 id 或 `group/project`
     project: String,
@@ -1548,6 +1556,21 @@ impl Link {
                     // 變更的檔案數 (與輪詢事件的 `changes` 相同)；core 依 gitlab.mr.max_changed_files、large_mr 判斷
                     "changes": mr.changes_count.map(|c| clean(&c, 16, true)),
                 }))
+            }
+            // 盯 MR (core 的輪詢)：留言數增加時，問其中幾則不是 bot 寫的。只回數量，不回內容
+            "mr_new_notes" => {
+                let a: NewNotesArgs =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
+                r.cfg.require(r.cfg.allow.review_mr, "review_mr")?;
+                if a.iid == 0 || a.count == 0 {
+                    return Err("invalid iid or count".into());
+                }
+                checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
+                let n =
+                    r.gl.new_notes_by_others(a.project_id, a.iid, a.count, &r.cfg.bot_username)
+                        .await?;
+                Ok(json!({"others": n}))
             }
             "read_mr" => {
                 let a: ReadMrArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;

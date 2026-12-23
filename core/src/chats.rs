@@ -715,7 +715,8 @@ impl Store {
     }
 
     /// 清理 (`docs/web/chats.md`「設定與資料」)：
-    /// 1. 沒有活動 [`KEEP_DAYS`] 天的 `idle`、`failed` 改為 `closed` (最後活動改為現在：從結束起再保留 [`KEEP_DAYS`] 天)
+    /// 1. 沒有活動 [`KEEP_DAYS`] 天的 `idle`、`failed` 改為 `closed` (最後活動改為現在：從結束起再保留 [`KEEP_DAYS`] 天)；
+    ///    還在盯 MR 的不算 (一直沒有變動是正常的)
     /// 2. 刪除 `closed` 滿 [`KEEP_DAYS`] 天的
     /// 3. 合計超過 `max_total` 時依最後活動由舊到新刪除 `closed` 的；仍超過時再刪除 `idle`、`failed` 的 (回合進行中的不刪)
     ///
@@ -725,7 +726,8 @@ impl Store {
         self.immediate(|| {
             self.conn
                 .execute(
-                    "UPDATE chats SET state = 'closed', updated_ms = ?2 WHERE state IN ('idle', 'review', 'failed') AND updated_ms < ?1",
+                    "UPDATE chats SET state = 'closed', updated_ms = ?2 WHERE state IN ('idle', 'review', 'failed') AND updated_ms < ?1
+                         AND id NOT IN (SELECT chat FROM schedules WHERE kind = 'watch' AND state = 'active' AND chat IS NOT NULL)",
                     params![cutoff, now_ms],
                 )
                 .map_err(|e| self.db(e))?;

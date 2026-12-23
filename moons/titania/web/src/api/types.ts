@@ -1433,12 +1433,14 @@ export const UPSTREAM_ECOSYSTEMS: readonly UpstreamEcosystem[] = ["npm", "nuget"
 /** 上游把套件 redirect 到公有 registry 時：拒絕，或視為沒有這個套件而改查下一個上游 */
 export type PublicRedirect = "deny" | "next";
 
-/** GET /api/schedules：一個定期排程 (`recurring`) 或對話的稍後喚醒 (`wake`) */
+/** GET /api/schedules：一個定期排程 (`recurring`)、對話的稍後喚醒 (`wake`) 或盯的 MR (`watch`) */
 export interface ScheduleView {
   id: number;
   kind: string;
+  /** 盯 MR 的對象：`reviewer <名稱>` 或以逗號分隔的 `group/project!iid` */
+  on: string | null;
   agent: string;
-  /** 稍後喚醒的對話 */
+  /** 稍後喚醒、盯 MR 的對話 */
   chat: string | null;
   title: string;
   text: string;

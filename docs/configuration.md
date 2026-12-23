@@ -425,7 +425,7 @@ flowchart LR
 | `silent` | 直接執行，只留稽核 |
 
 - `permissions.<動作>` (預設 `ask`)：`package`、`component`、`forward`、`transfer`、`schedule`
-    - `schedule`：Agent 建立[定期排程](web/schedules.md#狀態)。`ask` 時等你啟用，`notify`、`silent` 時立即生效；不經核准頁
+    - `schedule`：Agent 建立[定期排程](web/schedules.md#狀態)與[盯 MR](web/schedules.md#盯-mr)。`ask` 時等你啟用，`notify`、`silent` 時立即生效；不經核准頁
     - 其他的 `notify`、`silent`：請求立即核准 (核准者 `auto`) 並套用，失敗時每 30 秒重試
 - `permissions.redefine` (預設 `notify`)、`permissions.package_source` (預設 `ask`)：一次設定下表同一分類的所有 `Bash(...)` 規則，以 `uran config set` 或 WebUI 的「設定 → 權限」修改
     - 不另外存，等於逐條設定 `permissions.rules`；各條模式不同時顯示 `mixed`
@@ -477,12 +477,13 @@ flowchart LR
     - 等使用者回答權限詢問的時間不計入，最多不計入同樣的長度；逾時沒回答的計入
 - `web.background_minutes` (預設 `10`)：回合已回答完、留下的背景指令閒置多久就[停止](web/chats.md#回合)並通知 (分鐘)：0..=1440，`0` 為不停止
 - `web.self_wakes` (預設 `20`)：你沒有回覆的期間，Agent 在一段對話 (含它的 Thread) 最多可以設幾次[稍後喚醒](web/schedules.md#稍後喚醒)：1..=1000，提高要 `--yes`
+- `web.watch_wakes_per_day` (預設 `40`)：[盯的 MR](web/schedules.md#盯-mr) 有變動時，每段對話 24 小時內最多喚醒幾次：1..=1000，提高要 `--yes`
 - `web.chat_images` (預設 `true`)：保存 Agent 讀到的圖片，在[對話](web/chats.md#圖片)中顯示；圖片不能遮蔽秘密，不想存在主機時關閉。已保存的留到對話刪除
 
 <!-- -->
 
 - `web.enabled = true` 且已執行 `uran web passwd` 時，`uran start` 啟動 WebUI。
-- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.self_wakes` 不用，下一個回合、下一次設定喚醒時生效。
+- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.self_wakes`、`web.watch_wakes_per_day` 不用，下一個回合、下一次設定喚醒、下一次檢查時生效。
 - 手動改出錯誤值時所有 uran 指令都拒絕，`uran config` 也是，要手動修正 `settings.toml`。
 
 WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#設定)。

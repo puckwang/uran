@@ -265,7 +265,7 @@ function initialPending() {
 
 /** 排程 (docs/web/schedules.md)：啟用、暫停、等你啟用 (Agent 提出)；對話的稍後喚醒由 `/__e2e/wakes` 加入 */
 function initialSchedules() {
-  const base = { kind: "recurring", chat: null, same_chat: false, catch_up: true, by_agent: false, created_ms: Date.now(), next_ms: null, last_ms: null, last_result: null, note: null, last_chat: null, last_chat_state: null };
+  const base = { kind: "recurring", on: null, chat: null, same_chat: false, catch_up: true, by_agent: false, created_ms: Date.now(), next_ms: null, last_ms: null, last_result: null, note: null, last_chat: null, last_chat_state: null };
   const h = 3_600_000;
   const now = Date.now();
   return [
@@ -273,6 +273,7 @@ function initialSchedules() {
     { ...base, id: 2, agent: "reviewer", title: "檢查相依套件 <img src=x>", text: "跑 cargo deny", cron: "30 18 * * 5", state: "paused", last_ms: now - 72 * h, last_result: "failed", note: "the turn failed; open the chat to see why", last_chat: "0f8fad5b-d9cb-469f-a165-70867728950e", last_chat_state: "failed" },
     { ...base, id: 3, agent: "main", title: "每兩小時看 CI", text: "看 master 的 pipeline，失敗就回報\n1. 看紀錄\n2. 寫摘要", cron: "0 */2 * * *", state: "proposed", by_agent: true, same_chat: true },
     { ...base, id: 4, agent: "reviewer", title: "清理過期分支", text: "列出 30 天沒動的分支", cron: "15 * * * *", state: "active", catch_up: false, next_ms: now + h / 2, last_ms: now - 2 * h, last_result: "missed", note: "125 minutes late" },
+    { ...base, id: 5, kind: "watch", on: "reviewer alice", agent: "main", chat: "0f8fad5b-d9cb-469f-a165-70867728950e", title: "審查有變動的 MR", text: "每個 MR 開一段 Thread 審查", cron: null, state: "proposed", by_agent: true },
   ];
 }
 

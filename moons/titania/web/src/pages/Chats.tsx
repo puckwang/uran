@@ -330,12 +330,12 @@ function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => s
   return (
     <div className="ch-notice">
       {lines.map((l, i) => {
-        if (l.kind === "schedule" || l.kind === "wake") {
+        if (l.kind === "schedule" || l.kind === "wake" || l.kind === "watch") {
           return (
             <p key={i} className="ch-timed">
               <Icon name={l.kind === "schedule" ? "clock" : "bell"} size={14} />
               <span>
-                {l.kind === "schedule" ? "排程" : "Agent 設定的喚醒"}：<Txt value={l.title} />
+                {l.kind === "schedule" ? "排程" : l.kind === "watch" ? "盯的 MR 有變動" : "Agent 設定的喚醒"}：<Txt value={l.title} />
               </span>
             </p>
           );

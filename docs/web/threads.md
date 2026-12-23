@@ -197,7 +197,7 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 | 主對話回合進行中 (`running`、`waiting`，含排入還沒開始的) 的 Thread (以直接的上一層計) | `max_active` (1–16，預設 4) | `spawn_thread`、`message_thread` 拒絕 |
 | 整棵樹 (最上層主對話之下所有層) 回合進行中的 Thread (同上) | `max_tree` (1–32，預設 8；不小於 `max_active`) | `spawn_thread`、`message_thread` 拒絕 |
 | 層數 | 最上層主對話 Agent 的 `thread_depth` (1..=3) | `spawn_thread` 與其他指揮的 tool 拒絕 |
-| 喚醒回合 (含[稍後喚醒](schedules.md#稍後喚醒)) | 每段主對話每小時 `wakes_per_hour` 個 (1–120，預設 12) | 通知累積 |
+| 喚醒回合 (含[稍後喚醒](schedules.md#稍後喚醒)與[盯 MR](schedules.md#盯-mr)) | 每段主對話每小時 `wakes_per_hour` 個 (1–120，預設 12) | 通知累積 |
 | 互傳的訊息 | 每段 Thread 每小時送出 30 則、累積 50 則未讀，每則 4000 字元 | `send_peer` 拒絕 |
 | 累積的通知 | 每段主對話 50 則 | 丟棄最舊的 |
 | `report` 的摘要 | 4000 字元 | 拒絕 |

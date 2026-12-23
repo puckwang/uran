@@ -589,6 +589,10 @@ struct ScheduleArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     same_chat: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    reviewer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mrs: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<i64>,
 }
 /// `confirm_later` 每欄的字元上限 (core 的 `confirmations` 相同)
@@ -609,6 +613,8 @@ struct ConfirmArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
 }
+/// `schedule` 的 `watch` 一次最多指定幾個 MR (同 core)
+const MAX_WATCH_MRS: usize = 20;
 /// `read_thread` 的 `view`
 const THREAD_VIEWS: [&str; 2] = ["texts", "steps"];
 /// `report` 的摘要、`send_peer` 的訊息 (字元)
@@ -1377,16 +1383,18 @@ pub fn tools() -> Value {
         },
         {
             "name": "schedule",
-            "description": "In a uran WebUI chat: run work later. wake (minutes, text): uran starts a new turn in this chat after that many minutes (1 to 10080) with your text; use it instead of sleeping or polling when you wait for something (CI, a deploy, a reply), then end your turn. recurring (title, text, cron, optional same_chat): a schedule that opens a new chat each time (same_chat: continues the last one); cron has 5 numeric fields in the user's local time, at least 15 minutes apart, and by default it waits until the user enables it. list: this chat's wakes and your schedules. cancel (id): one you created. The text must stand on its own: say what to check and what to do next.",
+            "description": "In a uran WebUI chat: run work later. wake (minutes, text): uran starts a new turn in this chat after that many minutes (1 to 10080) with your text; use it instead of sleeping or polling when you wait for something (CI, a deploy, a reply), then end your turn. recurring (title, text, cron, optional same_chat): a schedule that opens a new chat each time (same_chat: continues the last one); cron has 5 numeric fields in the user's local time, at least 15 minutes apart, and by default it waits until the user enables it. watch (text, and reviewer or mrs): in a coordinator chat, uran checks GitLab every 2 minutes and starts a turn here only when a merge request changed (newly assigned to that reviewer, new commits not pushed by uran, new comments by others); use it instead of polling merge requests; by default the user enables it first. list: this chat's wakes and watches, and your schedules. cancel (id): one you created. The text must stand on its own: say what to check and what to do next.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["wake", "recurring", "list", "cancel"]},
+                    "action": {"type": "string", "enum": ["wake", "recurring", "watch", "list", "cancel"]},
                     "minutes": {"type": "integer", "minimum": 1, "maximum": MAX_WAKE_MINUTES, "description": "wake only"},
-                    "text": {"type": "string", "minLength": 1, "maxLength": MAX_SCHEDULE_TEXT, "description": "wake, recurring"},
+                    "text": {"type": "string", "minLength": 1, "maxLength": MAX_SCHEDULE_TEXT, "description": "wake, recurring, watch"},
                     "title": {"type": "string", "minLength": 1, "maxLength": MAX_THREAD_TITLE, "description": "recurring only"},
                     "cron": {"type": "string", "minLength": 9, "maxLength": MAX_CRON, "description": "recurring only: minute hour day month weekday, e.g. 0 9 * * 1-5"},
                     "same_chat": {"type": "boolean", "description": "recurring only"},
+                    "reviewer": {"type": "string", "minLength": 1, "maxLength": 255, "description": "watch only: a GitLab username; every open merge request in scope waiting for their review"},
+                    "mrs": {"type": "array", "minItems": 1, "maxItems": MAX_WATCH_MRS, "items": {"type": "string", "minLength": 3, "maxLength": MAX_THREAD_TARGET}, "description": "watch only: group/project!iid"},
                     "id": {"type": "integer", "minimum": 1, "description": "cancel only"}
                 },
                 "required": ["action"],
@@ -1945,14 +1953,22 @@ fn schedule_ok(a: &ScheduleArgs) -> Result<(), String> {
         ("title", a.title.is_some()),
         ("cron", a.cron.is_some()),
         ("same_chat", a.same_chat.is_some()),
+        ("reviewer", a.reviewer.is_some()),
+        ("mrs", a.mrs.is_some()),
         ("id", a.id.is_some()),
     ];
     let (need, may): (&[&str], &[&str]) = match a.action.as_str() {
         "wake" => (&["minutes", "text"], &[]),
         "recurring" => (&["title", "text", "cron"], &["same_chat"]),
+        "watch" => (&["text"], &["reviewer", "mrs"]),
         "list" => (&[], &[]),
         "cancel" => (&["id"], &[]),
-        _ => return rules(name, &[(false, "action must be one of wake, recurring, list, cancel")]),
+        _ => {
+            return rules(
+                name,
+                &[(false, "action must be one of wake, recurring, watch, list, cancel")],
+            );
+        }
     };
     fields_ok(name, &a.action, &given, need, may)?;
     let text = a.text.as_deref().unwrap_or("x");
@@ -1977,6 +1993,24 @@ fn schedule_ok(a: &ScheduleArgs) -> Result<(), String> {
                 format!("cron must be at most {MAX_CRON} characters"),
             ),
             (a.id.is_none_or(|i| i > 0), "id must be a positive integer".to_string()),
+            (
+                a.action != "watch" || a.reviewer.is_some() != a.mrs.is_some(),
+                "watch needs reviewer or mrs, not both".to_string(),
+            ),
+            (
+                a.reviewer.as_deref().is_none_or(|r| {
+                    (1..=255).contains(&r.len())
+                        && r.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                }),
+                "reviewer must be a GitLab username".to_string(),
+            ),
+            (
+                a.mrs.as_ref().is_none_or(|m| {
+                    (1..=MAX_WATCH_MRS).contains(&m.len()) && m.iter().all(|t| thread_target_ok(t) && !t.contains('#'))
+                }),
+                format!("mrs must list 1 to {MAX_WATCH_MRS} merge requests as group/project!iid"),
+            ),
         ],
     )
 }
@@ -2422,7 +2456,9 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
         "schedule" => {
             let a: ScheduleArgs = serde_json::from_value(args).map_err(bad)?;
             schedule_ok(&a)?;
-            Ok(("schedule", json!(a), None))
+            // watch 逐一向 GitLab 確認指定的 MR
+            let wait = (a.action == "watch").then_some(COMMENT_TIMEOUT);
+            Ok(("schedule", json!(a), wait))
         }
         "confirm_later" => {
             let a: ConfirmArgs = serde_json::from_value(args).map_err(bad)?;
@@ -4006,10 +4042,13 @@ mod tests {
         for a in [
             json!({"action": "wake", "minutes": 10_080, "text": "x".repeat(8192)}),
             json!({"action": "recurring", "title": "t", "text": "x", "cron": "0 9 * * 1-5", "same_chat": true}),
+            json!({"action": "watch", "reviewer": "alice", "text": "x"}),
+            json!({"action": "watch", "mrs": ["g/p!1", "7!2"], "text": "x"}),
             json!({"action": "list"}),
             json!({"action": "cancel", "id": 3}),
         ] {
-            assert_eq!(v("schedule", a.clone()).unwrap().1, a);
+            let (_, args, wait) = v("schedule", a.clone()).unwrap();
+            assert_eq!((args, wait.is_some()), (a.clone(), a["action"] == "watch"));
         }
         let long = "問".repeat(500);
         for a in [
@@ -4779,6 +4818,15 @@ mod tests {
             r#"{"name":"schedule","arguments":{"action":"recurring","title":"t","text":"x"}}"#,
             r#"{"name":"schedule","arguments":{"action":"recurring","title":"t","text":"x","cron":"0 9 * * *","agent":"dev"}}"#,
             r#"{"name":"schedule","arguments":{"action":"list","id":1}}"#,
+            r#"{"name":"schedule","arguments":{"action":"watch","text":"x"}}"#,
+            r#"{"name":"schedule","arguments":{"action":"watch","reviewer":"alice"}}"#,
+            r#"{"name":"schedule","arguments":{"action":"watch","text":"x","reviewer":"alice","mrs":["g/p!1"]}}"#,
+            r#"{"name":"schedule","arguments":{"action":"watch","text":"x","reviewer":"a&scope=all"}}"#,
+            r#"{"name":"schedule","arguments":{"action":"watch","text":"x","reviewer":"alice","minutes":5}}"#,
+            r#"{"name":"schedule","arguments":{"action":"watch","text":"x","mrs":[]}}"#,
+            r#"{"name":"schedule","arguments":{"action":"watch","text":"x","mrs":["g/p#1"]}}"#,
+            r#"{"name":"schedule","arguments":{"action":"watch","text":"x","mrs":["g/p%2f..!1"]}}"#,
+            r#"{"name":"schedule","arguments":{"action":"wake","minutes":5,"text":"x","reviewer":"alice"}}"#,
             r#"{"name":"schedule","arguments":{"action":"cancel"}}"#,
             r#"{"name":"schedule","arguments":{"action":"cancel","id":0}}"#,
             r#"{"name":"notify_user","arguments":{}}"#,

@@ -148,6 +148,7 @@ export function resultText(result: string): string {
 const SCHEDULE_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^schedule [0-9]+ "(.*)" was paused: (.+)$/s, (m) => `排程「${m[1]}」已暫停：${scheduleNote(m[2]!)}`],
   [/^schedule [0-9]+ "(.*)" was paused after ([0-9]+) failures in a row: (.+)$/s, (m) => `排程「${m[1]}」連續失敗 ${m[2]} 次，已暫停：${scheduleNote(m[3]!)}`],
+  [new RegExp(`^${AGENT} (proposed|added) watch [0-9]+: (.+)$`, "s"), (m) => `${m[1]} ${m[2] === "added" ? "開始盯 MR" : "想盯 MR"} (${m[3]})${m[2] === "added" ? "" : "：到「排程」頁啟用"}`],
   [new RegExp(`^${AGENT} (proposed|added) schedule [0-9]+ "(.*)" \\((.+)\\)$`, "s"), (m) => `${m[1]} ${m[2] === "added" ? "新增了排程" : "想新增排程"}「${m[3]}」(${m[4]})${m[2] === "added" ? "" : "：到「排程」頁啟用"}`],
 ];
 const WAKE_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
@@ -222,6 +223,8 @@ const NOTE: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^its agent does not exist$/, () => "Agent 不存在：換一個 Agent 再啟用"],
   [/^its agent was deleted$/, () => "Agent 已刪除：換一個 Agent 再啟用"],
   [/^its cron expression is not valid$/, () => "cron 不正確：修改後再啟用"],
+  [/^all its merge requests are merged or closed$/, () => "盯的 MR 都合併或關閉了"],
+  [/^reached web\.watch_wakes_per_day; the changes are sent when the limit allows$/, () => "已達每日喚醒上限，有空位時一起送出"],
 ];
 
 /** 排程上一次沒有執行或失敗的原因 → 中文；不認得的照原文 */
@@ -337,6 +340,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^the host time zone cannot be read \(date \+%z\), so schedules cannot be timed$/, () => "讀不到主機的時區，無法排程"],
   [/^there are already ([0-9]+) schedules; remove some first$/, (m) => `排程已達上限 (${m[1]} 個)：先刪除一些`],
   [/^schedule ([0-9]+) does not exist$/, () => "排程已不存在 (可能已執行或刪除)：重新整理"],
+  [/^schedule [0-9]+: a watch only starts when a merge request changes$/, () => "盯 MR 只在 MR 有變動時開始"],
   [/^schedule [0-9]+: enable it first$/, () => "先啟用再執行"],
   [/^schedule [0-9]+: it is (not|already) active$/, (m) => (m[1] === "not" ? "已經是暫停" : "已經是啟用中")],
   [/^schedule [0-9]+: its chat waits for an approval; the wake starts after it is decided$/, () => "這段對話還在等核准：決定後才會喚醒"],

@@ -72,18 +72,18 @@ WebUI 的[對話](../web/chats.md)。開始、送出與回答權限詢問只在 
 
 ## `uran schedule`
 
-[排程](../web/schedules.md)：定期排程與對話中等待的喚醒。不需要 core daemon 執行，但到時間要有 daemon 才會開始。
+[排程](../web/schedules.md)：定期排程、對話中等待的喚醒與盯的 MR。不需要 core daemon 執行，但到時間要有 daemon 才會開始。
 
 ```console
 $ uran schedule add reviewer "晨間 MR 檢查" "0 9 * * 1-5" "看有沒有新的 MR 要審，寫成三行摘要"
 added schedule 3; next: 2026-12-23 09:00
 ```
 
-- `list`：id、種類、狀態、Agent、cron、下一次、上一次的結果、名稱；有原因時列在下一行
+- `list`：id、種類、狀態、Agent、cron、下一次、上一次的結果、名稱；盯 MR 的對象與原因列在下一行
 - `add <agent> <名稱> <cron> <內容>`：規則同[前端 API](../web/schedules.md#前端-api)；新增後立即啟用
     - `--same-chat`：接續上一次的對話
     - `--no-catch-up`：錯過時不補跑
-- `pause`、`resume`、`run`、`remove <id>`：暫停、啟用、立即執行、刪除；喚醒只能 `run`、`remove`
+- `pause`、`resume`、`run`、`remove <id>`：暫停、啟用、立即執行、刪除；喚醒只能 `run`、`remove`，盯 MR 不能 `run`
     - 修改在 WebUI
 
 ## `uran confirmations`
