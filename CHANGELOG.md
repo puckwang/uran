@@ -8,20 +8,33 @@
 ## [Unreleased]
 
 ### 升級注意
+- **放寬**：下列內建規則的預設變寬，自己以 `uran permission` 設過的不變。要維持原本的行為，在「設定 → 內建規則」改回「拒絕」
+    - 以 curl、wget 上傳：拒絕 → 執行並通知 (去處仍由 egress 白名單限制)
+    - `python -`、`python3 -`、`node -`：拒絕 → 執行並通知
+    - `sh`、`bash`、`zsh`、`sh -s`、`bash -s` (由 stdin 執行)：拒絕 → 詢問
+    - 以完整路徑執行 `/usr/`、`/bin/`、`/sbin/`、`/opt/` 下的指令：拒絕 → 執行，不通知 (去掉路徑後仍照其他規則比對)
+- **放寬**：push 含已設定的秘密由一律擋下改為等你核准。要維持擋下，設 `gitlab.push_secrets = "block"`
 - 升級後第一次 `uran start` 會重建 agent 容器
 
 ### Added
+- WebUI「設定 → 內建規則」：逐條或整批調整內建的權限規則與要核准的動作，放寬前確認並說明風險，可恢復預設
+- `gitlab.push_secrets` (`block`、`ask`、`notify`，預設 `ask`)：push 含已設定的秘密時，核准頁列出檔案與行號，誤判時可放行那一次。分支名稱含秘密或掃描不完整時仍一律擋下
+- `gitlab_list` 的 `kind: mrs` 可跨專案：以 `group` 查一個群組 (含子群組)，或只帶 `reviewer`、`author` 查 bot 範圍內的所有專案。每筆附專案路徑與 HEAD sha；範圍外與排除的專案只回傳濾掉的筆數
+- Agent 工作時 Mac 不會閒置休眠，結束約 2 分鐘後恢復 (`uran agent` 的終端機開著時約 30 分鐘沒有動作後)；預設開啟，以 `agent.prevent_sleep` 或 WebUI 的設定關閉。闔上筆電仍會休眠
+- WebUI 對話的文字提到 Thread (標題或 id) 時顯示為有底色與圖示的標籤，點了開啟該 Thread；太短的標題要加引號才算
 - 內建 `uran` Skill：Agent 可以回答 uran 的用法、協助調整設定、排除故障、起草回報與降低用量；附同版本的使用文件，agent 改不了
 - MCP tool `uran_info`：Agent 查自己 Environment 的白名單、服務狀態與已改過的設定
 - MCP tool `propose_setting`：Agent 提出一項設定變更或允許一個網域，你核准後由 uran 寫入。監督 Agent 的設定、權限、秘密與其他 Agent 不能提出；主對話不能代核准
 
-### Changed
-- `draft_issue` 另外擋下設定中的 GitLab 專案與群組、私有 registry、白名單網域、Agent 與 Environment 名稱，並說明擋到哪一個
-- 內建給 Agent 的規則加上 Python 的執行方式：用檔案、`-c` 或 `-m`，不用會被拒絕的 `python3 -`
-
 ### Fixed
+- 直接在 GitLab 上送出或刪除 bot 的 draft note 後，WebUI 的待處理不再一直顯示「MR 上有 N 則 bot 的 draft note 待送出」：每 2 分鐘與 GitLab 對齊，不必打開任務面板
+- 模式為「執行並通知」的 Bash 規則，指令寫在 heredoc、`cd x && …` 之後或包裝指令內時沒有通知；改為執行前拆開比對，指令失敗也通知
 - 修正 uid 不是 1000 的主機 (macOS 通常是 501) 以 `uran ssh add` 加入 SSH key 後，`uran start` 建置 agent image 失敗 (`groupadd` 的 exit status 4)
 - 修正有 SELinux 的主機 (含 macOS 的 Podman machine) 上，agent 連不到簽章容器的 socket，SSH 無法登入
+
+### Changed
+- 內建給 Agent 的規則加上 Python 的執行方式：用檔案、`-c` 或 `-m`，不用每次都會通知你的 `python3 -`
+- `draft_issue` 另外擋下設定中的 GitLab 專案與群組、私有 registry、白名單網域、Agent 與 Environment 名稱，並說明擋到哪一個
 
 ## [0.6.1] - 2026-12-23
 

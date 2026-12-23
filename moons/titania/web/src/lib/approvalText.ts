@@ -183,6 +183,24 @@ function changeFields(json: string): ApprovalField[] | null {
   return out.length > 0 ? out : null;
 }
 
+/** 已設定的秘密的一個位置 (core 的 `describe_hits`)；路徑加引號，裡面的分隔文字不算 */
+const SECRET_PLACE = `((?:${QUOTED}|message or author|\\([a-z ]+\\))(?::[0-9]+)?)(?: \\((final) changes\\)| in (merge )?commit ([0-9a-f]{12}))?`;
+
+/** push 含已設定的秘密：每個位置一項 */
+function secretPlaces(list: string): string {
+  const item = new RegExp(`^${SECRET_PLACE}(?:, )?`);
+  const out: string[] = [];
+  let rest = list;
+  for (let m = item.exec(rest); m && m[0] !== ""; m = item.exec(rest)) {
+    const [all, at, final, merge, sha] = m as unknown as [string, string, string | undefined, string | undefined, string | undefined];
+    const where = at.replace(/^message or author/, "commit 訊息或作者").replace(/^\(a path that contains a (secret|host path)\)/, (_, k: string) => `(路徑含${k === "secret" ? "秘密" : "主機路徑"}，不顯示)`);
+    out.push(final ? `${where} (最後的內容)` : sha ? `${where} (${merge ? "merge commit" : "commit"} ${sha})` : where);
+    rest = rest.slice(all.length);
+  }
+  if (rest !== "") out.push(rest.replace(/^… and ([0-9]+) more$/, "還有 $1 處"));
+  return out.join("、");
+}
+
 /** push 前面的原因 (依序，各以 `; ` 結尾) */
 const PUSH_NOTES: readonly (readonly [RegExp, (...g: string[]) => string])[] = [
   [/^FIRST PUSH to an empty project \(the branch becomes the default branch\); /, () => "第一次推到空的專案：這個分支會成為預設分支"],
@@ -198,6 +216,10 @@ const PUSH_NOTES: readonly (readonly [RegExp, (...g: string[]) => string])[] = [
         .replaceAll("unreadable header", "header 讀不懂")
         .replace(/… and ([0-9]+) more$/, "還有 $1 個")
         .replaceAll(", ", "、")}`,
+  ],
+  [
+    new RegExp(`^CONFIGURED SECRET: ([0-9]+) place\\(s\\) match a secret set in uran: ((?:${SECRET_PLACE}(?:, |(?=; )))+(?:… and [0-9]+ more)?); `),
+    (n, list) => `含 uran 設定的秘密 ${n} 處，核准後會推到 GitLab；確認是誤判再核准：${secretPlaces(list!)}`,
   ],
 ];
 

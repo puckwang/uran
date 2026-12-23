@@ -42,7 +42,7 @@ export function approvalRisk(action: string, summary = ""): RiskInfo {
 
 /** 動作 (core 的固定名稱) → 畫面上的名稱、類型 icon 與較長的說明；不認得的照原樣 (呼叫端經 clean 顯示) */
 const ACTIONS: Record<string, { label: string; icon: IconName; hint?: string }> = {
-  "push ci": { label: "推送", icon: "push", hint: "改 CI、首次推送、大量變更、force push、別人的 MR、掃不到秘密的 commit" },
+  "push ci": { label: "推送", icon: "push", hint: "改 CI、首次推送、大量變更、force push、別人的 MR、掃不到秘密的 commit、含已設定的秘密" },
   approve: { label: "核准 MR", icon: "check" },
   "review approve": { label: "核准 MR", icon: "check" },
   "review unapprove": { label: "撤回核准 MR", icon: "check" },

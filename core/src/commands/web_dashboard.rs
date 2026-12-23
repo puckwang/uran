@@ -118,8 +118,8 @@ pub(super) fn audit_events(lines: &[String], mask: &Masker, now_ms: i64, from_ms
                 String::new(),
                 String::new(),
             ),
-            // gitlab.push_key_shapes = notify：key 形狀照常 push，列為通知
-            "push_key_shape" => push(
+            // key 形狀照常 push (gitlab.push_key_shapes = notify)；已設定的秘密經核准或 gitlab.push_secrets = notify 照推：列為通知
+            "push_key_shape" | "push_secret_allowed" => push(
                 "secret",
                 name(&format!("{} push {}", s("agent"), s("project"))),
                 "notified",

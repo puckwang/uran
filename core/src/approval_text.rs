@@ -234,6 +234,11 @@ pub(crate) enum PushNote<'a> {
         count: u64,
         list: String,
     },
+    /// `list`：含已設定秘密的位置 (不含秘密的名稱)
+    Secrets {
+        count: u64,
+        list: String,
+    },
 }
 
 impl PushNote<'_> {
@@ -255,6 +260,9 @@ impl PushNote<'_> {
             }
             Self::NotScanned { count, list } => {
                 format!("NOT FULLY SCANNED: the text of {count} commit(s) cannot be checked for secrets: {list}")
+            }
+            Self::Secrets { count, list } => {
+                format!("CONFIGURED SECRET: {count} place(s) match a secret set in uran: {list}")
             }
         }
     }
@@ -528,6 +536,16 @@ mod tests {
                         list: "0123456789ab (not UTF-8), ba9876543210 (unreadable header), … and 1 more".into(),
                     },
                 ]) + &push("fix", sha, "group/app", Some(3)),
+            ),
+            (
+                "push ci",
+                "main",
+                push_notes(&[PushNote::Secrets {
+                    count: 5,
+                    list: "\"src/a b.rs\":12 (final changes), \"x\\\"; y\":3 in commit 0123456789ab, message or author in commit \
+                           0123456789ab, (a path that contains a secret) in merge commit ba9876543210, … and 1 more"
+                        .into(),
+                }]) + &push("fix", sha, "group/app", Some(3)),
             ),
             ("related mrs", "main", related(1, false)),
             ("related mrs", "main", related(3, true)),

@@ -11,6 +11,7 @@ Claude Code 以字串比對 managed-settings 的 `Bash(...)` deny、ask 規則�
 看不出要執行什麼時 (指令名稱是變數、shell 由 stdin 讀指令、xargs 補上有規則的指令的參數、包裝過深、語法看不懂)
 回 ask (fail closed)。定義 alias、hash 表或 `git -c include.path` 時，看不懂的詢問，看得懂的另送 core 通知 (`report`)。
 引號沒有結尾時，原文含任一規則的指令名稱就回 ask。程式例外也回 ask。
+模式為「通知」的規則不在 managed-settings，另讀 NOTIFY，用同一份拆開的指令比對後在執行前送 core 通知 (不影響是否執行)。
 擋不住：先寫成腳本檔再執行、其他直譯器 (python -c 等) 內呼叫、子指令以外的參數來自變數。
 """
 
@@ -24,6 +25,7 @@ import signal
 import sys
 
 SETTINGS = "/etc/claude-code/managed-settings.json"
+NOTIFY = "/opt/uran/hooks/notify-rules.json"
 MAX_DEPTH = 8
 MAX_INPUT = 1 << 20
 # heredoc 以外的部分超過這個長度時詢問；檢查超過 BUDGET 秒也詢問 (Claude Code 的 hook 逾時會照原本的判斷放行)
@@ -225,17 +227,42 @@ class Word(str):
     base = ""  # 以引號內的變數開頭、其餘是字面值時，最後一個 `/` 之後的檔名 (`"$VIRTUAL_ENV/bin/pytest"`)
 
 
+def patterns(listed):
+    """`Bash(...)` 規則 → (規則, 正規表示式)；其他 tool 的略過"""
+    pats = []
+    for r in listed or []:
+        m = re.fullmatch(r"Bash\((.*)\)", r, re.S) if isinstance(r, str) else None
+        if m:
+            pats.append((r, re.compile("".join(".*" if c == "*" else re.escape(c) for c in m.group(1)), re.S)))
+    return pats
+
+
 def rules(settings):
     perms = settings.get("permissions") or {}
-    out = {}
-    for kind in ("deny", "ask"):
-        pats = []
-        for r in perms.get(kind) or []:
-            m = re.fullmatch(r"Bash\((.*)\)", r, re.S) if isinstance(r, str) else None
-            if m:
-                pats.append((r, re.compile("".join(".*" if c == "*" else re.escape(c) for c in m.group(1)), re.S)))
-        out[kind] = pats
-    return out
+    return {kind: patterns(perms.get(kind)) for kind in ("deny", "ask")}
+
+
+def notify_rules():
+    """模式為「通知」的規則；讀不到時不通知 (不影響是否執行)"""
+    try:
+        with open(NOTIFY, encoding="utf-8") as f:
+            return patterns(json.load(f))
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def noticed(texts, pats):
+    """符合「通知」規則的 (規則, 指令)。`texts`：Check.texts() 的 (第幾個簡單指令, 比對的寫法)；同一個指令有好幾種寫法
+    (去掉包裝與路徑、換成規則的寫法)，只回報第一個符合的；第 0 個是整個指令換的寫法，其他都沒有符合時才算"""
+    done, seen = set(), set()
+    for owner, text in texts:
+        if owner in done or done and not owner or (owner, text) in seen:
+            continue
+        seen.add((owner, text))
+        rule = next((r for r, pat in pats if pat.fullmatch(text)), None)
+        if rule:
+            done.add(owner)
+            yield rule, text
 
 
 class Parser:
@@ -1117,6 +1144,9 @@ class Check:
     def __init__(self, rs):
         self.rs, self.cands, self.unclear, self.broken = rs, [], None, False
         self.var_path = self.nameref = self.in_xargs = False
+        # cands 屬於第幾個簡單指令：從 marks 的位置起算；包裝指令去掉包裝後仍是同一個，`sh -c` 內的各算一個
+        self.owner, self.owners, self.marks = 0, 0, []
+        self.paths = []  # 有路徑的指令名稱，保留路徑的寫法 (第幾個, 指令)：只給「通知」規則 (`/usr/*`) 比對
         self.calls = []  # 每個簡單指令 (含去掉包裝後的)：(變數設定, 字詞, 深度, posix)
         # alias 與 hash 表：名稱 → 每次定義的 (內容, 代表的各個指令, 之後的字詞也是 alias)
         self.aliases = {}
@@ -1144,11 +1174,32 @@ class Check:
 
     def script(self, text, depth=0, posix=False, assigns=()):
         def emit(a, words):
+            outer, self.owners = self.owner, self.owners + 1
+            self.own(self.owners)
             self.attempt(self.unwrap, [*assigns, *a], words, depth, posix)
+            self.own(outer)
 
         p = Parser(text, emit, posix)
         self.attempt(p.run)
         return p
+
+    def own(self, owner):
+        """之後的 cands 屬於這個簡單指令"""
+        self.owner = owner
+        while self.marks and self.marks[-1][0] > len(self.cands):
+            self.marks.pop()
+        self.marks.append((len(self.cands), owner))
+
+    def texts(self):
+        """「通知」規則要比對的 (第幾個簡單指令, 寫法)：先是 cands，再是保留路徑的寫法"""
+        marks, owner, out = iter([*self.marks, (len(self.cands) + 1, 0)]), 0, []
+        at, after = next(marks)
+        for i, c in enumerate(self.cands):
+            while at <= i:
+                owner = after
+                at, after = next(marks)
+            out.append((owner, c))
+        return out + self.paths
 
     def attempt(self, f, *args):
         try:
@@ -1188,6 +1239,8 @@ class Check:
         if name != "[" and any(c in bare for c in "*?[{"):
             raise Unclear("the command name uses glob or brace expansion")
         base = name.rsplit("/", 1)[-1]
+        if base != name:
+            self.paths.append((self.owner, " ".join(words)))
         self.found(assigns, [base, *rest])
         self.tool_paths(assigns, base, rest)
         for entry in self.aliases.get(base, ()):
@@ -1794,8 +1847,8 @@ def heads(rs):
     return out
 
 
-def decide(cmd, rs, redefined=None):
-    """回傳 (deny|ask|None, 理由)。redefined：收集 alias、hash 表、include 的定義"""
+def decide(cmd, rs, redefined=None, texts=None):
+    """回傳 (deny|ask|None, 理由)。redefined：收集 alias、hash 表、include 的定義；texts：收集「通知」規則要比對的寫法"""
     check = Check(rs)
     parsed = check.script(cmd)
     if redefined is not None:
@@ -1806,12 +1859,18 @@ def decide(cmd, rs, redefined=None):
     if check.var_path and check.nameref:
         # `declare -n r='a[@]'; "$r/x"` 會分成幾個字詞
         check.unclear = check.unclear or "the command name is not literal"
+    check.own(0)
+    count = len(check.cands)
     # git 的設定名稱不分大小寫
     check.cands += [c.lower() for c in check.cands if SPARSE.search(c)]
     check.cands += ["CORE.SPARSE" for c in check.cands if SPARSE_CONFIG.search(c)]
     check.cands += [SOURCE_ENV.sub(source_env, c) for c in check.cands if SOURCE_ENV.search(c)]
     if any(reads_environ(c) for c in check.cands) or reads_environ_after_cd(check.cands):
         check.cands.append("cat /proc/self/environ")
+    if texts is not None:
+        # 後面加上的是前面某個指令換一種寫法：前面的都沒有符合時才算
+        found = check.texts()
+        texts += [t for t in found if t[0]] + [t for t in found if not t[0] and t[1] not in check.cands[:count]]
     if len(cmd) - parsed.skipped > MAX_COMMAND:
         check.unclear = "the command is too long to check its rules"
     for kind in ("deny", "ask"):
@@ -1832,11 +1891,11 @@ def timeout(*_):
     raise TimeoutError
 
 
-def report(session, redefined):
-    """定義 alias、hash 表或 git include 時，在執行前就告訴 core (`POST /hook`，背景送出；失敗不影響)。
-    core 依規則的模式決定要不要通知。每次最多 MAX_REPORTS 筆，其餘只給筆數"""
+def report(session, redefined, notices):
+    """定義 alias、hash 表或 git include (redefined)，或符合「通知」規則 (notices) 時，在執行前就告訴 core (`POST /hook`，
+    背景送出；失敗不影響)。core 依規則的模式決定要不要通知。兩種每次各最多 MAX_REPORTS 筆，其餘只給筆數"""
     agent = os.environ.get("URAN_AGENT")
-    if not (agent and redefined) or os.fork():
+    if not (agent and (redefined or notices)) or os.fork():
         return
     try:
         os.setsid()
@@ -1846,10 +1905,14 @@ def report(session, redefined):
         import http.client
 
         headers = {"Content-Type": "application/json", "X-Uran-Agent": agent, "X-Uran-Session": os.environ.get("URAN_SESSION", "")}
-        more = len(redefined) - MAX_REPORTS
-        for i, text in enumerate(redefined[:MAX_REPORTS]):
-            text = re.sub(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", " ", text)[:240]
-            body = {"kind": "redefine", "tool": "Bash", "target": text + (f" (+{more} more)" if i == 0 and more > 0 else "")}
+        bodies = []
+        for kind, items in (("redefine", [(None, t) for t in redefined]), ("notify", notices)):
+            more = len(items) - MAX_REPORTS
+            for i, (rule, text) in enumerate(items[:MAX_REPORTS]):
+                text = re.sub(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", " ", text)[:240]
+                body = {"kind": kind, "tool": "Bash", "target": text + (f" (+{more} more)" if i == 0 and more > 0 else "")}
+                bodies.append(body | ({"rule": rule} if rule else {}))
+        for body in bodies:
             if re.fullmatch(r"[0-9a-f-]{8,64}", session):
                 body["claude_session"] = session
             conn = http.client.HTTPConnection(MIRANDA, timeout=3)
@@ -1858,6 +1921,21 @@ def report(session, redefined):
             conn.close()
     finally:
         os._exit(0)
+
+
+def notify(session, redefined, texts):
+    """回報通知：出錯或超過剩下的 BUDGET 時送出已經比對到的，不影響指令的判斷 (不重新計時：整個 hook 逾時會變成放行)"""
+    notices = []
+    try:
+        for n in noticed(texts, notify_rules()):
+            notices.append(n)
+    except Exception:  # noqa: BLE001 — 只影響通知
+        pass
+    try:
+        signal.alarm(0)
+        report(session if isinstance(session, str) else "", redefined, notices)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def main():
@@ -1872,11 +1950,10 @@ def main():
             return
         with open(SETTINGS, encoding="utf-8") as f:
             rs = rules(json.load(f))
-        redefined = []
-        kind, why = decide(cmd, rs, redefined)
+        redefined, texts = [], []
+        kind, why = decide(cmd, rs, redefined, texts)
         if kind != "deny":
-            session = event.get("session_id")
-            report(session if isinstance(session, str) else "", redefined)
+            notify(event.get("session_id"), redefined, texts)
     except Exception:  # noqa: BLE001 — 任何錯誤都改為詢問 (fail closed)
         kind, why = "ask", "uran: the Bash rule check failed"
     if kind:

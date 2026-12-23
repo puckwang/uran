@@ -84,6 +84,17 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
+    /// 這個 uran session 在 `since` (epoch 毫秒) 之後有 hook 回報 (tool 或回合結束)
+    pub fn usage_reported_since(&self, session: &str, since: i64) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM usage WHERE ts_ms >= ?2 AND session = ?1)",
+                params![session, since],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))
+    }
+
     /// `agent` 有這個 session (Claude Code 的 session id，沒有時為 uran 的) 的用量紀錄 (`usage.session` 只讀這些 session 的紀錄檔)
     pub fn usage_has_session(&self, agent: &str, session: &str) -> Result<bool> {
         self.conn
@@ -250,6 +261,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reports_are_found_by_session_and_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open_at(&dir.path().join("tasks.db"), None).unwrap();
+        for (ts, session) in [(1000, "0123456789abcdef"), (5000, "fedcba9876543210")] {
+            s.conn
+                .execute(
+                    "INSERT INTO usage (ts_ms, agent, session, kind) VALUES (?1, 'main', ?2, 'tool')",
+                    params![ts, session],
+                )
+                .unwrap();
+        }
+        let since = |id: &str, t| s.usage_reported_since(id, t).unwrap();
+        assert!(since("0123456789abcdef", 1000));
+        assert!(!since("0123456789abcdef", 1001), "another session reported later");
+        assert!(since("fedcba9876543210", 1001));
+        assert!(!since("", 0));
+    }
+
+    #[test]
     fn stats_are_exact() {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open_at(&d.path().join("t.db"), None).unwrap();
@@ -351,6 +381,7 @@ mod tests {
                 tool: None,
                 skill: None,
                 target: None,
+                rule: None,
                 model: Some("claude-opus-5-5".into()),
                 input_tokens: 0,
                 output_tokens: 1_000,
@@ -399,6 +430,7 @@ mod tests {
             tool: None,
             skill: None,
             target: None,
+            rule: None,
             model: None,
             input_tokens: 0,
             output_tokens: 0,
