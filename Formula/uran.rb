@@ -2,9 +2,9 @@
 class Uran < Formula
   desc "Run AI agents in a sandboxed container environment"
   homepage "https://github.com/puckwang/uran"
-  url "https://github.com/puckwang/uran/releases/download/v0.5.0/uran-macos-arm64.tar.gz"
-  version "0.5.0"
-  sha256 "3633de7e9c5a561e376d84f29fc40e1920e19ea3c35c1a210cac1d79891faced"
+  url "https://github.com/puckwang/uran/releases/download/v0.6.1/uran-macos-arm64.tar.gz"
+  version "0.6.1"
+  sha256 "3a9b762a5df1f7193323de17113f7557134ffeea3f0bdb1e08886968de86a5ee"
   license "Apache-2.0"
 
   depends_on arch: :arm64
