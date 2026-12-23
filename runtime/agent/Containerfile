@@ -106,8 +106,6 @@ RUN set -eu; \
     mkdir -m 1777 /run/uran-ssh; \
     if [ -n "${URAN_SSH}" ]; then \
       echo "${URAN_SSH}" | grep -qxE '[0-9]{1,10}'; \
-      getent passwd "${URAN_SSH}" >/dev/null \
-        || echo "uran:x:${URAN_SSH}:1000::/home/agent:/bin/bash" >> /etc/passwd; \
       apt-get update; \
       apt-get install -y --no-install-recommends openssh-client; \
       rm -rf /var/lib/apt/lists/*; \
@@ -120,10 +118,13 @@ RUN if [ -n "${URAN_SSH}" ]; then ssh=; else ssh="ssh scp sftp"; fi; \
       if command -v "$b" >/dev/null 2>&1; then echo "unexpected network tool: $b" >&2; exit 1; fi; \
     done
 
-# ubuntu:24.04 內建 uid 1000 的 ubuntu 使用者，改為 agent
+# ubuntu:24.04 內建 uid 1000 的 ubuntu 使用者，改為 agent。容器的 uid 不是 1000 時 (macOS 通常是 501) 另加 URAN_SSH 的帳號：
+# 要在 userdel 之後，否則它的主要群組 1000 仍有人使用，ubuntu 群組不會刪除，groupadd 失敗
 RUN userdel -r ubuntu \
  && groupadd -g 1000 agent \
  && useradd -m -u 1000 -g 1000 -s /bin/bash agent \
+ && { [ -z "${URAN_SSH}" ] || getent passwd "${URAN_SSH}" >/dev/null \
+      || echo "uran:x:${URAN_SSH}:1000::/home/agent:/bin/bash" >> /etc/passwd; } \
  && mkdir -p /workspace \
  && chown agent:agent /workspace
 

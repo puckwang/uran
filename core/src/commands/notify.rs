@@ -75,7 +75,7 @@ pub fn notify_user(
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let since = time::now_ms() - HOUR_MS;
-    if store.notices_since(from.agent, AGENT_NOTICE, since)? >= PER_HOUR {
+    if store.notices_starting(from.agent, AGENT_NOTICE, "", since)? >= PER_HOUR {
         return Err(Error::new(format!(
             "at most {PER_HOUR} notifications per hour; write it in your reply instead"
         )));

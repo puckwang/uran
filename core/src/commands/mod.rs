@@ -27,6 +27,7 @@ pub mod envs;
 mod forward;
 mod github;
 mod gitlab_src;
+mod keep_awake;
 mod learn;
 mod monitor;
 mod notify;
