@@ -443,7 +443,7 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   await menu.getByRole("link", { name: "Tool 權限", exact: true }).click();
   // Tool 權限：前端檢查 JSON；伺服器拒絕 permissions 以外的欄位
   const perm = blade.getByRole("region", { name: "Tool 權限" });
-  await expect(perm).toContainText("「ask」改為在對話中詢問你");
+  await expect(perm).toContainText("ask 會在對話中詢問你");
   await perm.getByRole("textbox").fill("{ not json");
   await perm.getByRole("button", { name: "儲存 Tool 權限" }).click();
   await expect(perm).toContainText("不是有效的 JSON");
@@ -534,10 +534,9 @@ test("Agent：模式卡片 (對話固定開；指揮的範圍與層數、任務�
   const chat = modes.getByRole("region", { name: "對話" });
   const co = modes.getByRole("region", { name: "指揮" });
   const queue = modes.getByRole("region", { name: "任務佇列" });
-  // 每張卡片一句說明它出現在哪裡
-  await expect(chat.locator(".mode-where")).toHaveText("出現在：新增對話、全部對話、左側的對話清單");
-  await expect(co.locator(".mode-where")).toHaveText("出現在：對話頁右側的 Thread 面板");
-  await expect(queue).toContainText("沒開也能被主對話派任務");
+  // 說明在標題旁的 ⓘ，卡片上沒有說明段落
+  await expect(queue.getByRole("button", { name: "任務佇列的說明" })).toHaveAttribute("data-tip", /關著時，主對話仍能派任務給它/);
+  await expect(modes.locator("section > p")).toHaveCount(0);
   // 對話：固定開、不能關
   await expect(chat.getByRole("switch", { name: "對話" })).toBeDisabled();
   await expect(chat.getByRole("switch", { name: "對話" })).toHaveAttribute("aria-checked", "true");
@@ -754,7 +753,7 @@ test("Agent 與 Environment 改名、已移除的 Agent (不可進入)、轉送�
   let dlg = await open();
   // 開啟時焦點在輸入欄位 (不是關閉鈕)
   await expect(dlg.getByLabel("新名稱", { exact: true })).toBeFocused();
-  await expect(dlg.locator(".risk-facts dt")).toHaveText(["跟著改", "維持舊名", "無法改名"]);
+  await expect(dlg.getByRole("button", { name: "新名稱的說明" })).toHaveAttribute("data-tip", /跟著改：[^]*維持舊名：[^]*無法改名：/);
   await dlg.getByLabel("新名稱", { exact: true }).fill("../x");
   await dlg.getByRole("button", { name: "改名" }).click();
   await expect(dlg.locator(".field-e")).toBeVisible();
@@ -782,10 +781,10 @@ test("Agent 與 Environment 改名、已移除的 Agent (不可進入)、轉送�
   await expect(page.locator(".ag-meta")).toContainText("front");
   // 轉送的說明：頁面上沒有段落，在「轉送」旁的 ⓘ (focus 顯示)
   await page.goto("/#/environments");
-  await expect(page.getByText("轉送把容器內 listen 的 port").first()).toBeHidden();
+  await expect(page.getByText("把容器內的 port 轉到主機的 127.0.0.1").first()).toBeHidden();
   const info = page.getByRole("button", { name: "轉送的說明" }).first();
   await info.focus();
-  await expect(page.locator(".tip-layer").filter({ hasText: "轉送把容器內 listen 的 port" }).first()).toBeVisible();
+  await expect(page.locator(".tip-layer").filter({ hasText: "把容器內的 port 轉到主機的 127.0.0.1" }).first()).toBeVisible();
   await page.request.get("/__e2e/reset");
   await done();
 });
@@ -962,8 +961,7 @@ test("設定：說明 (hover、focus 顯示)、使用統計在 Claude Code 分�
   await expect(table.locator("thead th")).toHaveText(["", "生態系", "套件", "版本", "次數", "第一次 / 最後一次", "來源", "風險"]);
   await expect(table.locator("tbody tr")).toHaveCount(6);
   await expect(review).toContainText("已選 0 / 共 6");
-  await expect(review).toContainText("依賴關係分組尚未提供：Portia 只看得到請求，無法得知套件之間的依賴。");
-  await expect(review).toContainText("「全選」不會勾選疑似 typosquat 的套件");
+  await expect(review).toContainText("「全選」不會勾");
   // 一列：生態系顯示名稱、版本以逗號列出 (截斷，完整內容在 title)、次數、本地時間、來源
   const types = table.locator("tbody tr").filter({ hasText: "@types/react" });
   await expect(types.locator("td").nth(1)).toHaveText("npm");

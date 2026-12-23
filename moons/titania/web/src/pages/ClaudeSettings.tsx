@@ -21,12 +21,12 @@ import { useVolatile } from "../lib/unsaved";
 import { clean } from "../lib/text";
 
 const NOTE: Record<AgentFileKind, string> = {
-  memory: "所有環境共用的使用者層級規則 (~/.uran/claude/CLAUDE.md)。",
-  settings: "所有環境共用的 Claude Code 設定 (~/.uran/claude/settings.json)。hooks、permissions、env、apiKeyHelper 等高風險的欄位需要確認。",
+  memory: "所有環境共用，存在 ~/.uran/claude/CLAUDE.md。",
+  settings: "所有環境共用，存在 ~/.uran/claude/settings.json。\nhooks、permissions、env、apiKeyHelper 等高風險的欄位，儲存前要確認。",
 };
 /** status line 的說明 (InfoTip) */
 export const STATUSLINE_HELP =
-  "所有 Agent 共用的狀態列 shell 腳本 (~/.uran/claude/hooks/statusline.sh)：stdin 是 Claude Code 的 JSON (model、rate_limits 等)，印出的第一行就是狀態列，5 秒內要結束。settings.json 有自己的 statusLine 時以它為準；清空後儲存即恢復預設 (模型與配額)。屬於 hook，儲存前需確認；不用重開 session。";
+  "終端機底部的狀態列，所有 Agent 共用。填 shell 腳本，印出的第一行就是狀態列，5 秒內要結束。\nstdin 是 Claude Code 的 JSON，例如 model、rate_limits。存在 ~/.uran/claude/hooks/statusline.sh，儲存前要確認。\nsettings.json 有 statusLine 時以它為準。清空後儲存，恢復成模型與配額。";
 /** 卡片上的預覽行數 */
 const PREVIEW_LINES = 8;
 const BACK = href({ page: "settings", section: "claude" });
@@ -42,7 +42,7 @@ function ClaudeCard({ file, text }: { file: ClaudeUserFile; text: string }) {
         {file === "statusline" ? (
           <InfoTip id="cl-statusline-card" text={STATUSLINE_HELP} label="Status line 的說明" />
         ) : (
-          <InfoTip id={`cl-help-${file}`} text={`${NOTE[file]} ${LIVE_HELP}`} label={`${FILE_TITLE[file]} 的說明`} />
+          <InfoTip id={`cl-help-${file}`} text={`${NOTE[file]}\n${LIVE_HELP}`} label={`${FILE_TITLE[file]} 的說明`} />
         )}
       </h3>
       <div className="cl-body">
@@ -96,7 +96,7 @@ function ClaudeItems({ items, request, setRequest, onChanged }: { items: ClaudeI
     <section className="fcard cl-card" aria-label="Skill、Rule 與 Plugin">
       <h3>
         Skill、Rule 與 Plugin{" "}
-        <InfoTip id="cl-help-items" text="所有 Agent 共用 (~/.uran/claude/，容器內唯讀)。可貼 GitHub、GitLab 的網址；分支與 tag 先解析成 commit SHA。新增與更新都先列出內容再確認；含 hook 或 MCP server 的要看過內容並輸入來源的 repo 名稱。加入、移除都在下次 uran start 生效 (與上面兩個檔案不同)。" label="Skill、Rule 與 Plugin 的說明" />
+        <InfoTip id="cl-help-items" text={"所有 Agent 共用，在容器內唯讀。可貼 GitHub、GitLab 的網址。\n新增與更新都先列出內容再確認。含 hook 或 MCP server 的，還要輸入來源的 repo 名稱。\n加入與移除，都在下次 uran start 生效。"} label="Skill、Rule 與 Plugin 的說明" />
       </h3>
       <div className="cl-body">
         <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
@@ -152,7 +152,7 @@ function ClaudeItems({ items, request, setRequest, onChanged }: { items: ClaudeI
           </Btn>
         </div>
         <details className="cl-cli">
-          <summary>在終端機加入 (主機上的資料夾只能用 CLI 加入)</summary>
+          <summary>在終端機加入主機上的資料夾</summary>
           <pre className="pre cl-pre" aria-label="加入的指令">{CLI_EXAMPLES.join("\n")}</pre>
           <p className="mute cl-empty">移除：uran claude remove &lt;種類&gt;/&lt;名稱&gt;</p>
         </details>
@@ -253,7 +253,7 @@ function Marketplaces({ markets, items, onRequest, onChanged }: { markets: Marke
     <section className="fcard cl-card" aria-label="Marketplace">
       <h3>
         Marketplace{" "}
-        <InfoTip id="cl-help-market" text="登錄 GitHub 或 GitLab 範圍內含 .claude-plugin/marketplace.json 的 repo，可隨時瀏覽有哪些 plugin、哪些有新版本。加入與更新都先列出內容再確認。" label="Marketplace 的說明" />
+        <InfoTip id="cl-help-market" text={"登錄後，可以瀏覽有哪些 plugin、哪些有新版。加入與更新都先列出內容再確認。\nrepo 要有 .claude-plugin/marketplace.json，在 GitHub 或 GitLab 範圍內。"} label="Marketplace 的說明" />
       </h3>
       <div className="cl-body">
         <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
@@ -341,7 +341,7 @@ function Marketplaces({ markets, items, onRequest, onChanged }: { markets: Marke
           <Field label="登錄 marketplace (repo 網址或 github:<owner>/<repo>:<分支>)" error={err}>
             <input name="market" className="mono" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/<owner>/<repo>" spellCheck={false} autoCapitalize="none" />
           </Field>
-          <Field label="名稱 (選填，預設為 marketplace.json 的 name)">
+          <Field label="名稱 (選填)">
             <input name="market-name" className="mono" value={name} onChange={(e) => setName(e.target.value)} spellCheck={false} autoCapitalize="none" />
           </Field>
           <div className="ag-actions">
@@ -396,7 +396,7 @@ export function ClaudeFilePage({ file }: { file: ClaudeUserFile }) {
   usePageDetail(FILE_TITLE[file]);
   return (
     <div className="page">
-      <DetailTitle icon="gear" parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "Claude", href: BACK }]} title={FILE_TITLE[file]} />
+      <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "Claude", href: BACK }]} title={FILE_TITLE[file]} />
       <MessageBar error={error} />
       {!data && !error && (
         <div className="detail">
@@ -422,7 +422,7 @@ function ClaudeFileEditor({ file, text, at, onSaved }: { file: ClaudeUserFile; t
         <div className="field cl-field">
           <span className="field-l">
             內容
-            <InfoTip id={`cl-full-help-${file}`} text={file === "statusline" ? STATUSLINE_HELP : `${NOTE[file]} ${LIVE_HELP}`} label={`${FILE_TITLE[file]} 的說明`} />
+            <InfoTip id={`cl-full-help-${file}`} text={file === "statusline" ? STATUSLINE_HELP : `${NOTE[file]}\n${LIVE_HELP}`} label={`${FILE_TITLE[file]} 的說明`} />
           </span>
           <FileEditor kind={editorKind(file)} className="cl-area" name={file} label={FILE_TITLE[file]} value={s.draft} onChange={s.setDraft} />
           {s.stale && <StaleNote what={FILE_TITLE[file]} onReset={s.reset} />}
@@ -442,7 +442,7 @@ type MirrorSort = "id" | "project" | "bytes" | "fetched" | "repos";
 const mirrorValue = (m: MirrorView, k: MirrorSort) => (k === "id" ? m.project_id : k === "project" ? (m.project === "" ? null : m.project) : k === "bytes" ? m.bytes : k === "fetched" ? (m.fetched_ms ?? null) : m.repos);
 
 const MIRROR_HELP =
-  "oberon 為每個 GitLab 專案保留一份 mirror，Agent 的 repo 以它讀取物件。沒有 repo 登記使用的 mirror 可以刪除以釋放空間 (下次 clone 會重新下載)；有登記的 repo 時先到 Agent 頁刪除登記，並刪除那個 repo 的資料夾 (它仍以這份 mirror 讀取物件)。最近 10 分鐘內使用過的 mirror 不能刪除。";
+  "uran 為每個 GitLab 專案保留一份 mirror，Agent 的 repo 靠它讀取物件。刪除可以釋放空間，下次 clone 會重新下載。\n還有 repo 使用時，先到 Agent 頁刪除登記，再刪除那個 repo 的資料夾。\n最近 10 分鐘內用過的不能刪除。";
 
 export function Mirrors() {
   const { data, error, initial, refreshing, reload } = useApi<MirrorView[]>("/api/mirrors");

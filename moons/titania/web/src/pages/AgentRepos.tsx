@@ -11,7 +11,7 @@ import { useAction, useApi } from "../lib/useApi";
 import { PathText } from "./GitLab";
 
 const HELP =
-  "Agent 以 checkout、clone、link_repo 取得 repo 後自動登記。push 只能推這些 repo，而且只能推到登記的專案。刪除只收回 push，不刪 workspace 的檔案，Agent 再次登記後才能再 push。每個 Agent 最多 500 筆。";
+  "Agent 只能 push 這裡列出的 repo，而且只能推到登記的專案。checkout、clone 後自動登記，最多 500 筆。\n刪除後不能再 push，檔案會留著；Agent 再次登記後恢復。";
 
 export function AgentRepos({ agent }: { agent: string }) {
   const { data, error, initial, reload } = useApi<DashboardView>("/api/dashboard?range=1h", POLL);

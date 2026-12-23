@@ -672,7 +672,7 @@ function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
         <li>
           <span className="tk-flow-k">
             自動接單
-            <InfoTip id="tk-about-help" text="每個任務是一件交給 Agent 的工作 (MR、Issue 或自訂)，各由一段對話執行：主對話開的 Thread、GitLab 自動接單、或手動新增。你在對話中 clone、push 的 repo 不列在這裡；點任務看它的對話。" label="任務的說明" />
+            <InfoTip id="tk-about-help" text={"交給 Agent 的 MR、Issue 或自訂工作，各由一段對話執行。\n來自主對話開的 Thread、GitLab 自動接單或手動新增。\n對話中 clone、push 的 repo 不算任務。"} label="任務的說明" />
           </span>
           <a className="tk-flow-src" href={href({ page: "settings", section: "queue" })} title="設定 → 任務佇列">
             {modes.agents === null ? "—" : queue.length === 0 ? "關閉 (不輪詢 To-Do)" : queue.map((a) => clean(a.name)).join("、")}
@@ -811,7 +811,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
   return (
     <div className={id !== null ? "has-blade" : "no-blade"}>
       <div className="page">
-        <PageTitle icon="list" title="任務" />
+        <PageTitle title="任務" />
         <TaskOverview chats={chats} />
         <CmdBar>
           <Cmd icon="add" label="新增" onClick={() => setAdding(true)} />

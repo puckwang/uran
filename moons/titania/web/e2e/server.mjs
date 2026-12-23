@@ -199,6 +199,8 @@ const CONFIG_DEFAULTS = {
 };
 const AGENT_ICONS = ["bot", "term", "branch", "shield", "doc", "globe", "wand", "chart", "server", "key", "star", "bolt", "bug", "rocket", "book", "eye"];
 const READ_ONLY = new Set(["web.enabled", "web.port", "web.hostname", "web.user", "agent.apt_packages"]);
+/** 要重啟才生效的鍵 (src/lib/settings.ts 的 START_KEYS) */
+const START_KEYS = new Set(["workspace", "engine", "agent.memory", "agent.cpus", "agent.git_user_name", "agent.git_user_email", "agent.npm_min_age_days", "agent.apt_packages", "agent.lsp", "db.enabled", "web.idle_minutes", "web.max_hours"]);
 const CONFIRM = new Set(["workspace", "gitlab.url"]);
 const WEB_SECRETS = ["anthropic-api-key", "claude-oauth-token", "github", "gitlab-bot-token"];
 
@@ -2260,7 +2262,7 @@ async function handleApi(req, res, url) {
         proposed++;
       } else {
         state.config.set(c.key, c.value === null ? CONFIG_DEFAULTS[c.key] : c.value);
-        if (c.key.startsWith("gitlab.")) state.startNeeded = true;
+        if (c.key.startsWith("gitlab.") || START_KEYS.has(c.key)) state.startNeeded = true;
         // 停用 db：db 的轉送一併停止並從設定移除 (同 core)
         if (c.key === "db.enabled" && state.config.get("db.enabled") !== true) state.forwards = state.forwards.filter((f) => !f.db);
         saved++;

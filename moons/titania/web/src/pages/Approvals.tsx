@@ -426,7 +426,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
 
   return (
     <div className={side ? "ap-side" : "page"}>
-      {!side && <PageTitle icon="shield" title="核准" />}
+      {!side && <PageTitle title="核准" />}
       {!side && (
         <CmdBar>
           <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
@@ -505,7 +505,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
           })}
         </div>
         {/* 分頁列跟在卡片後面 (不貼在視窗底部)；只有一頁時不顯示 */}
-        {(scope === "done" || view.pages > 1 || view.total > PAGE_SIZES[0]) && <Pager page={view.page} pages={view.pages} total={view.total} onPage={view.setPage} hideSingle />}
+        {(scope === "done" || view.pages > 1 || view.total > PAGE_SIZES[0]) && <Pager page={view.page} pages={view.pages} total={view.total} onPage={view.setPage} />}
       </div>
       <FullReview
         a={reading}

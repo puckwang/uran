@@ -2468,13 +2468,8 @@
   font-weight: 600;
 }
 
-.ec-edit-d {
-  flex: 1 1 320px;
-  font-size: 12px;
-}
-
 .ec-edit .sp {
-  display: none;
+  flex: 1;
 }
 
 .ec-files {
@@ -4145,16 +4140,6 @@ a.ov-plain:hover {
 }
 
 /* Agent 設定的 permission mode：選單與說明 icon 同一列 */
-.ag-mode {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.ag-mode > .field {
-  flex: 1;
-}
-
 /* 檔案編輯區 (FileEditor)：上方的格式整理與放大，放大時為全畫面的對話框 */
 .fe {
   display: flex;
@@ -5863,7 +5848,7 @@ a.ov-plain:hover {
 }
 
 .savebar-n {
-  min-width: 72px;
+  order: 1;
   font-size: 13px;
 }
 
@@ -7026,21 +7011,6 @@ button.co-tc-n:hover {
   font-size: 15px;
 }
 
-.mode-ic {
-  display: inline-flex;
-  color: var(--dim);
-}
-
-.mode-card.on .mode-ic {
-  color: var(--pri);
-}
-
-.mode-d {
-  margin: 4px 0 8px;
-  color: var(--dim);
-  font-size: 13px;
-}
-
 .mode-rows {
   border-top: 1px solid var(--line);
 }
@@ -7132,25 +7102,12 @@ button.co-tc-n:hover {
   width: 72px;
 }
 
-.mode-where {
-  margin: 8px 0 0;
-  color: var(--mute);
-  font-size: 12px;
-}
-
 .subnav a.sub {
   padding-left: 24px;
   font-size: 13px;
 }
 
 /* 設定 → 工作模式、任務佇列 */
-.wm-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 12px;
-  flex: none;
-}
-
 .wm-table td {
   vertical-align: middle;
 }
