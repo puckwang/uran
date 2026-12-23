@@ -44,6 +44,7 @@ const DECOY_LOCATIONS: &[&str] = &["system", "home", "root"];
 /// 設定頁顯示的所有鍵 (順序即顯示順序)。core 的級別表必須涵蓋每一個 (core 有測試)。
 pub const SETTINGS: &[(&str, Kind)] = &[
     ("engine", Kind::Choice(ENGINES)),
+    ("auto_restart", Kind::Bool),
     ("workspace", Kind::Text),
     ("agent.memory", Kind::Text),
     ("agent.cpus", Kind::Text),

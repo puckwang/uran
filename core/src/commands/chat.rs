@@ -1161,6 +1161,12 @@ pub fn any_running() -> bool {
     !rt.starting.is_empty() || !rt.live.is_empty()
 }
 
+/// 正在啟動、執行中、收尾中的回合數
+pub fn busy() -> usize {
+    let rt = rt();
+    rt.live.len() + rt.starting.len() + rt.finishing.len()
+}
+
 /// 回合進行中 (程序還在，或正在啟動)
 pub fn running(chat: &str) -> bool {
     let rt = rt();
@@ -1660,6 +1666,15 @@ fn granted(agent: &str, rule: &str, chat: &str, now: i64) -> bool {
     g.retain(|x| x.3 > now);
     g.iter()
         .any(|x| x.0 == agent && x.1 == rule && x.2.as_deref().is_none_or(|c| c == chat))
+}
+
+/// 有還沒到期的暫時允許 (只在記憶體，daemon 重啟後就沒有)
+pub fn has_grants(now: i64) -> bool {
+    GRANTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|x| x.3 > now)
 }
 
 /// 回答詢問時一併暫時允許 (`hour` 1 小時、`chat` 這段對話，對話最多保留回合時限的兩倍)
@@ -3648,7 +3663,9 @@ exit 1"#,
             .insert("Edit(//workspace/**/.claude/**)".into(), "notify".into());
         let rid = edit(&cfg, "/workspace/q/.claude/settings.json").unwrap();
         assert_eq!(permit_poll("main", &session, &rid)["behavior"], "allow");
+        assert!(has_grants(crate::time::now_ms()));
         GRANTS.lock().unwrap().clear();
+        assert!(!has_grants(0));
         stop(&c.id, None);
         settle(&f, &c.id);
     }

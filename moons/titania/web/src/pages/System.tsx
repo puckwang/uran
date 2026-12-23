@@ -4,6 +4,7 @@ import type { ContainerStat, LogEntry, LogSource, LogView, OutdatedEnv, SystemAp
 import { BarCell } from "../components/Charts";
 import { Icon } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
+import { RestartBanner } from "../components/RestartBanner";
 import { Blade, Btn, Cmd, CmdBar, Dot, InfoTip, Dropdown, Empty, GridCount, LoadBar, MessageBar, PageTitle, Spinner, Txt } from "../components/ui";
 import { formatMs, query } from "../lib/format";
 import { containerLabel } from "../lib/labels";
@@ -175,6 +176,7 @@ export function System() {
           <Cmd icon="refresh" label="重新整理" busy={refreshing} onClick={reload} />
         </CmdBar>
         <MessageBar error={act.error ?? error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+        <RestartBanner />
         {outdated.length > 0 && <OutdatedBanner list={outdated} busy={act.busy} onApply={() => void apply()} />}
         <LoadBar on={refreshing && !initial} />
         <div className="tablewrap">

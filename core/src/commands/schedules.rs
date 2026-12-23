@@ -177,6 +177,32 @@ impl Drop for Slot {
     }
 }
 
+/// 到時間的排程晚了幾分鐘 (daemon 看過的以第一次看到時計)；還沒到時間時為 `None`
+fn lateness(s: &Schedule, wall: Option<i64>) -> Option<i64> {
+    let (at, now) = (s.next_wall?, wall?);
+    (s.active() && at <= now).then(|| {
+        seen()
+            .get(&s.id)
+            .filter(|e| e.next_wall == s.next_wall)
+            .map_or(now - at, |e| e.late)
+    })
+}
+
+/// 等待重啟：到時間的定期排程標為要執行，重啟後補上 (不因為等太久算成錯過)
+pub(super) fn hold_due(ctx: &Context, env: &str) {
+    let (Ok(store), Ok(cfg)) = (Store::open(&ctx.home), Config::load_readonly(&ctx.home)) else {
+        return;
+    };
+    let wall = wall_now();
+    for s in store.schedules_due(wall).unwrap_or_default() {
+        // 已經錯過的 (例如睡眠期間到時間) 照常記為錯過，不補上
+        let missed = !s.catch_up && lateness(&s, wall).is_some_and(|late| late > LATE);
+        if !s.run_now && !missed && cfg.agents.get(&s.agent).is_some_and(|a| a.environment == env) {
+            let _ = store.schedule_hold_restart(s.id);
+        }
+    }
+}
+
 /// 執行一個 Environment 到時間的定期排程
 pub(super) fn run_due(ctx: &Context, cfg: &Config, store: &Store, env: &str) {
     let wall = wall_now();
@@ -195,15 +221,7 @@ pub(super) fn run_due(ctx: &Context, cfg: &Config, store: &Store, env: &str) {
 }
 
 fn run(ctx: &Context, cfg: &Config, store: &Store, s: &Schedule, wall: Option<i64>) {
-    let due = match (s.next_wall, wall) {
-        (Some(at), Some(now)) if s.active() && at <= now => Some(
-            seen()
-                .get(&s.id)
-                .filter(|e| e.next_wall == s.next_wall)
-                .map_or(now - at, |e| e.late),
-        ),
-        _ => None,
-    };
+    let due = lateness(s, wall);
     let next = match (due, wall) {
         (Some(_), Some(now)) => match s.cron.as_deref().map(Cron::parse) {
             Some(Ok(c)) => c.next(now),
@@ -942,6 +960,35 @@ mod tests {
         let s = st.schedule(id).unwrap().unwrap();
         assert_eq!(s.last_result.as_deref(), Some("missed"));
         assert!(s.next_wall.unwrap() > now);
+        // 等待重啟時到時間：不開始，標為要執行 (重啟後補上，不算錯過)
+        let held = |at: i64| {
+            st.schedule_update(id, &r, at).unwrap();
+            super::super::restart::wait_for_test(true);
+            threads::tick(&f.ctx);
+            super::super::restart::wait_for_test(false);
+            let s = st.schedule(id).unwrap().unwrap();
+            assert_eq!(s.next_wall, Some(at));
+            s.run_now
+        };
+        assert!(!held(now - LATE - 30), "already missed (the host was asleep)");
+        assert!(held(now - 2));
+        // 等待期間只改標題或內容 (同樣的時間)：仍補上；改了時間：不補上，照新的時間
+        st.schedule_update(id, &r, now + 600).unwrap();
+        assert!(st.schedule(id).unwrap().unwrap().run_now);
+        let other = Cron::parse("0 0 * * *").unwrap();
+        st.schedule_update(id, &Recurring { cron: &other, ..r }, now + 600)
+            .unwrap();
+        assert!(!st.schedule(id).unwrap().unwrap().run_now);
+        // 你按的立即執行不受影響
+        assert!(st.schedule_run_now(id).unwrap());
+        st.schedule_update(id, &r, now + 1200).unwrap();
+        assert!(st.schedule_run_now(id).unwrap() && !st.schedule_hold_restart(id).unwrap());
+        st.schedule_update(id, &r, now - LATE - 3).unwrap();
+        assert!(st.schedule(id).unwrap().unwrap().run_now);
+        threads::tick(&f.ctx);
+        let s = st.schedule(id).unwrap().unwrap();
+        assert_ne!(s.last_result.as_deref(), Some("missed"));
+        assert!(!s.run_now && s.next_wall.unwrap() > now, "only once");
         // 第一次看到時準時、之後等空位而晚了：不算錯過
         let late = now - LATE - 7;
         st.schedule_update(id, &r, late).unwrap();

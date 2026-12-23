@@ -591,6 +591,23 @@ fn to_recreate(changed: Option<&[&str]>, services: &[Service]) -> Vec<Service> {
         .collect()
 }
 
+/// agent 以外的服務與上次啟動時的設定不同：下次 [`ensure_services`] 會重建它們
+pub(super) fn services_changed(ctx: &Context) -> Result<bool> {
+    Ok(read_stamp(ctx, SERVICES_STAMP) != services_hash(ctx)?)
+}
+
+/// image 的輸入與上次建置時不同：下次 [`ensure_images`] 會重建
+pub(super) fn images_changed(ctx: &Context) -> Result<bool> {
+    Ok(read_stamp(ctx, BUILD_STAMP) != build_hash(ctx)?)
+}
+
+/// 測試用：記成 image 與服務已用現在的設定建置、啟動
+#[cfg(test)]
+pub(super) fn stamp_for_test(ctx: &Context) {
+    write_stamp(ctx, SERVICES_STAMP, &services_hash(ctx).unwrap()).unwrap();
+    write_stamp(ctx, BUILD_STAMP, &build_hash(ctx).unwrap()).unwrap();
+}
+
 /// 可單獨套用的服務 (egress、portia) 自己的設定檔的 hash
 fn service_hash(ctx: &Context, service: Service) -> Result<String> {
     let build = ctx.home.build_dir();

@@ -1041,6 +1041,11 @@ static SCHEDULED: Mutex<Vec<Scheduled>> = Mutex::new(Vec::new());
 /// 每個主對話回合 (session) 已代核准的筆數；回合結束後清掉
 static PER_TURN: Mutex<Vec<(String, String, usize)>> = Mutex::new(Vec::new());
 
+/// 有排定、還沒生效的代核准 (只在記憶體，重啟就消失)
+pub(super) fn approvals_scheduled() -> bool {
+    !scheduled().is_empty()
+}
+
 fn scheduled() -> std::sync::MutexGuard<'static, Vec<Scheduled>> {
     SCHEDULED.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -2003,6 +2008,11 @@ fn environment_of(store: &Store, chat: &str) -> Option<String> {
 
 /// 一個 Environment 的對話：開始排入的回合，送達通知
 fn start_turns(ctx: &Context, env: &str) {
+    // 等待重啟：排入的留在資料庫，由重啟後的 daemon 開始
+    let Some(_pass) = super::restart::enter() else {
+        super::schedules::hold_due(ctx, env);
+        return;
+    };
     let Ok(store) = Store::open(&ctx.home) else { return };
     let Ok(cfg) = Config::load_readonly(&ctx.home) else {
         return;

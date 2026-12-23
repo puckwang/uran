@@ -352,11 +352,15 @@ impl Store {
 
     /// 回合已結束 (`idle`、`failed`)、記有最後一個回合 session 的對話：(對話, session, 已接續過的最大核准編號)
     pub fn chats_after_turn(&self) -> Result<Vec<(Chat, String, i64)>> {
+        self.sessions_where("state IN ('idle','review','failed')")
+    }
+
+    fn sessions_where(&self, cond: &str) -> Result<Vec<(Chat, String, i64)>> {
         let mut stmt = self
             .conn
             .prepare(&format!(
                 "SELECT {COLS}, last_session, notified_approval FROM chats
-                 WHERE state IN ('idle','review','failed') AND last_session IS NOT NULL"
+                 WHERE {cond} AND last_session IS NOT NULL"
             ))
             .map_err(|e| self.db(e))?;
         // COLS 之後的兩欄
@@ -365,6 +369,11 @@ impl Store {
             .query_map([], |r| Ok((row(r)?, r.get(n)?, r.get(n + 1)?)))
             .map_err(|e| self.db(e))?;
         rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
+    /// 記有回合 session 的對話，不論狀態 (含執行中、等你回答)：內容同 [`Store::chats_after_turn`]
+    pub fn chats_with_session(&self) -> Result<Vec<(Chat, String, i64)>> {
+        self.sessions_where("TRUE")
     }
 
     /// 最後一個回合的 session 與已接續過的最大核准編號；使用者停止了那個回合 (或還沒有回合) 時為 None

@@ -83,7 +83,7 @@
     - 待確認的設定提案
     - [讓 Agent 修改](../claude-settings.md#讓-agent-修改-environment-的-claude-設定)結束、等你檢視的 Environment 數 (`claude_review`)，「檢視」開環境清單 (等你檢視的有標示)；套用或捨棄後消失
     - 學習模式待勾選
-    - 需要 `uran start` (`start_needed`)：執行中的 core daemon 讀入的設定與現在的不同
+    - 需要重啟 (`start_needed`)：執行中的 core daemon 讀入的設定與現在的不同；「套用」開系統頁的[套用並重啟](README.md#重啟)
     - 自備的 WebUI 憑證 30 天內到期 (`web_cert_expiring`，剩下的天數) 或已過期 (`web_cert_expired`)
     - 誘餌檔被碰到而停止的 Environment 數
     - Agent 等待回答的提問數 (`questions`)，「回答」開最早的提問所屬的任務面板

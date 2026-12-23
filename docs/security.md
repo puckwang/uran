@@ -510,6 +510,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 可以 bot 身分讀寫範圍內的 GitLab MR、Issue 與留言，含 approve、merge、關閉 (留言仍經清洗與秘密比對)
     - 可讀取所有對話的內容，含 Agent 讀到的程式碼與 GitLab 內容
     - 可新增私有套件 registry、套用放寬的設定遷移
+    - 可[重啟](web/README.md#重啟) uran，讓存檔的放寬設定立即生效，不必等使用者在終端機執行 `uran start`；也可反覆重啟來中斷回合。固定執行 `uran start`，不接受參數。開啟 `auto_restart` 後，之後的放寬不必有人按重啟就生效
     - 可讀取遮蔽後的 log 與 agent 的程序指令列，daemon log 含主機路徑
     - 可覆蓋 Secret，也能攔截之後在網頁輸入的 Secret
     - 可經使用者的瀏覽器送出它讀得到的資料

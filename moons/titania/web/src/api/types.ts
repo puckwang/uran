@@ -361,6 +361,8 @@ export interface Responses {
   "POST /api/environments/claude/edit/stop": Record<string, never>;
   "POST /api/environments/claude/review": Record<string, never>;
   "POST /api/system/apply": SystemApplied;
+  "POST /api/system/restart": Record<string, never>;
+  "GET /api/system/restart/status": RestartView;
   "POST /api/tasks/mr": Created;
   "POST /api/tasks/transfer": Record<string, never>;
   "POST /api/tasks/answer": { task: number };
@@ -453,6 +455,21 @@ export interface SystemApplied {
   applied?: string[];
   waiting?: string[];
   failed?: { environment: string; reason: string }[];
+}
+
+/** GET /api/system/restart/status：重啟 core daemon 來套用設定 */
+export interface RestartView {
+  /** 有設定要重啟才生效 */
+  needed: boolean;
+  phase: "idle" | "waiting" | "running";
+  /** 執行中的回合數 (立即重啟會中斷) */
+  turns: number;
+  /** 會重建所有服務 (WebUI 登出、session 的對外連線中斷) */
+  services: boolean;
+  /** WebUI 的登入方式改變 (開關、網址、帳號或密碼)：要重新登入 */
+  web: boolean;
+  /** 最近一次重啟；成功時 error 為 null */
+  last: { at_ms: number; auto: boolean; error: string | null } | null;
 }
 
 export interface ProcView {

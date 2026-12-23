@@ -33,8 +33,8 @@ describe("待處理 (鈴鐺)", () => {
 
   it("需要 uran start：沒有按鈕 (要在終端機執行)", () => {
     const [a] = allAlerts(base({ pending: [{ kind: "start_needed", count: 1 }] }), now);
-    expect(a).toMatchObject({ key: "start_needed:1", tone: "warn", text: "設定已變更：需要在終端機執行 uran start 才會生效", go: null });
-    expect(pendingText({ kind: "start_needed", count: 1 }).to).toBe("#/settings/general");
+    expect(a).toMatchObject({ key: "start_needed:1", tone: "warn", text: "設定已變更：重啟後才會生效", go: { label: "套用", to: "#/system" } });
+    expect(pendingText({ kind: "start_needed", count: 1 }).to).toBe("#/system");
   });
 
   it("agent 的提問：連到最早的提問所屬的任務；沒有或不合法的任務 id 時到任務清單", () => {

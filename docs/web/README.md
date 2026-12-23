@@ -140,7 +140,7 @@ uran start
 - **topic**：下表 `GET` API 的路徑加查詢字串，例如 `/api/logs?service=egress&lines=100`
     - 查詢參數的檢查同該 API
     - 每條 1–32 個，完全相同的重複時 400
-- **抓取間隔**：`/api/approvals`、`/api/notices`、`/api/pending`、`/api/tasks`、`/api/chats`、`/api/chats/events`、`/api/chats/threads`、`/api/schedules`：3 秒
+- **抓取間隔**：`/api/approvals`、`/api/notices`、`/api/pending`、`/api/tasks`、`/api/chats`、`/api/chats/events`、`/api/chats/threads`、`/api/schedules`、`/api/system/restart/status`：3 秒
     - `/api/gitlab/mine`、`/api/gitlab/watch`：60 秒
     - 其他：10 秒
     - WebUI 的寫入成功或逾時 (504) 後，所有 topic 立即重取；逾時或瀏覽器斷線後 core 才完成的，完成時再重取
@@ -155,7 +155,7 @@ uran start
 
 | API | 查詢參數 |
 |---|---|
-| `/api/overview`、`/api/agents`、`/api/agents/usage`、`/api/system`、`/api/auto`、`/api/environments`、`/api/forwards`、`/api/forwards/ports`、`/api/mirrors`、`/api/pending`、`/api/quota`、`/api/learn`、`/api/terms`、`/api/notices`、`/api/schedules` | 無 |
+| `/api/overview`、`/api/agents`、`/api/agents/usage`、`/api/system`、`/api/system/restart/status`、`/api/auto`、`/api/environments`、`/api/forwards`、`/api/forwards/ports`、`/api/mirrors`、`/api/pending`、`/api/quota`、`/api/learn`、`/api/terms`、`/api/notices`、`/api/schedules` | 無 |
 | `/api/tasks` | `status`、`q` |
 | `/api/approvals`、`/api/chats` | `status` |
 | `/api/chats/events` | `id`、`after` |
@@ -233,13 +233,13 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 
 ### 設定
 
-每個鍵的級別由 core 的級別表決定，表外的鍵一律拒絕。用 `null` 恢復預設也走同一張表。設定改變後下次 `uran start` 套用，同 `uran config set`。
+每個鍵的級別由 core 的級別表決定，表外的鍵一律拒絕。用 `null` 恢復預設也走同一張表。要重啟才生效的設定，由[套用並重啟](#重啟)或下次 `uran start` 套用。
 
 | 級別 | 鍵 | 儲存時 |
 |---|---|---|
 | 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations`、`agent.prevent_sleep` | 直接寫入，放寬的也不另外確認 |
 | | `gitlab.*`，`gitlab.url` 除外 | |
-| | `db.enabled`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.self_wakes`、`permissions.redefine`、`permissions.package_source` | |
+| | `db.enabled`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.self_wakes`、`permissions.redefine`、`permissions.package_source`、`auto_restart` | |
 | 待確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](../cli/README.md#uran-confirm) 才套用；`config.get` 回傳提議的值 (遮蔽秘密) |
 | | | 與目前值相同時不建提案，包括未設定時恢復預設 |
 | 唯讀 | `web.enabled`、`web.port`、`web.hostname`、`web.user`、`agent.apt_packages` | 只顯示目前值 |
@@ -269,6 +269,50 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
     - core 寫入後立即把新值加入遮蔽
     - 稽核只記名稱
     - titania 不記錄、不回傳值
+
+### 重啟
+
+執行中的 core daemon 讀入的設定與現在的不同時，系統頁與設定頁顯示「套用並重啟」。按下後 daemon 以獨立的程序執行 `uran start`，由它停止舊的 daemon、啟動新的。
+
+```mermaid
+stateDiagram-v2
+    [*] --> 待套用: 設定改變
+    待套用 --> 等待: 等回合結束後重啟
+    待套用 --> 重啟中: 立即重啟
+    等待 --> 待套用: 取消重啟
+    等待 --> 重啟中: 回合都結束，或立即重啟
+    重啟中 --> [*]: 成功
+    重啟中 --> 待套用: 失敗，舊的 daemon 還在時繼續執行
+```
+
+- **等待**：執行中的對話、Thread 與任務回合照常完成；不開始新的回合
+    - 開始對話、送出下一句時回錯誤；在執行中的回合送出的照常排入
+    - 排入的訊息、任務佇列、排程與喚醒留著，重啟後繼續；等待期間到時間的排程在重啟後執行一次，不算錯過 (原本就算[錯過](schedules.md#錯過)的除外)
+    - 其他 uran 正在建置或啟動服務時，等它完成才開始
+    - 等待期間把設定改回原樣，就不重啟並恢復
+    - 等待不落地：daemon 在等待時停止的話，等待就取消
+- **立即重啟**：中斷執行中的回合，標為失敗，不自動重跑；正在送出的 GitLab 留言與更新也會中斷，結果不明，先到 GitLab 確認
+- **GitLab 的寫入**：等待時先送完進行中的留言與更新 (取得 Skill 等的內容時也是)，包括 agent 以 MCP tool 做的；重啟開始後的請求回錯誤，稍後再試；已核准、還沒送的回覆在重啟後送出
+- **開著 session 的 Environment**：容器在 session 結束後才套用新設定，同系統頁的「套用」
+- **`uran-bg` 的程式**：要重建環境容器時會停止
+- **中斷的範圍**：WebUI 短暫斷線；暫時的轉送停止，主對話排定的代核准取消 (改由你決定)，詢問時選的暫時允許失效；`uran agent` 的 session 不中斷
+    - WebUI 的開關、網址、帳號或密碼有變更時，頁面不會自動恢復，要以新的設定重新登入，確認對話框會寫明
+    - `db.enabled`、`gitlab.enabled` 等會重建所有服務的變更，另外登出 WebUI，session 的對外連線短暫中斷，確認對話框會寫明
+- **拒絕**：沒有設定要套用、有等待確認的設定遷移、重啟已在進行中
+- **不略過確認**：`workspace`、`gitlab.url` 仍要先在終端機執行 `uran confirm`
+- **放寬立即生效**：存檔的放寬在按下後生效，不必再到終端機執行 `uran start`
+- **失敗**：橫幅顯示原因，最多 1 小時，之後重啟成功或設定改回原樣就不再顯示，詳細在 daemon log。舊的 daemon 已停止而新的沒有啟動時 WebUI 連不上，要在終端機執行 `uran start`
+- agent 沒有重啟的 MCP tool
+
+**自動重啟** ([`auto_restart`](../configuration.md#auto_restart)，預設關閉)：最後一次修改 2 分鐘後，沒有執行中的回合時重啟。不擋下新的回合來等待。下列情況不自動重啟，仍可自己按：
+
+- 會重建 image、所有服務或執行中的 agent 容器的變更 (例如 `agent.lsp`、`db.enabled`、`agent.memory`)
+- 改變 WebUI 的開關、網址、帳號或密碼
+- 有開著的 `uran agent` session
+- uran 的執行檔換過
+- 有暫時的轉送 (含 `uran forward`)、主對話排定的代核准、還沒到期的暫時允許，或還沒確認的 Skill 等的預覽
+- 同一份設定已自動重啟失敗，或你取消過
+- 有等待確認的設定遷移
 
 ## 介面
 
@@ -331,14 +375,15 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 寫入 Environment 的 `CLAUDE.md`、`settings.json` | `environments.claude_set` |
 | 讓 Agent 修改、結束、檢視後套用或捨棄 | `environments.claude_edit`、`environments.claude_edit_stop`、`environments.claude_review` |
 | 重建設定已變更的 Environment 容器，即系統頁的「套用」 | `system.apply` |
+| 套用設定並重啟：等回合結束、立即、取消；查看重啟的狀態 | `system.restart`、`system.restart_status` |
 | 開始暫時或永久的轉送、停止轉送 | `forward.start`、`forward.db`、`forward.stop` |
 | 學習模式的開始、結束、加入勾選的套件 | `learn.start`、`learn.stop`、`learn.apply` |
 | titania 自動送出：登入失敗、CSP 回報、登入、登出、查看、未送出的事件數 | `login.failed`、`csp.report`、`session.login`、`session.logout`、`web.view`、`web.suppressed` |
 
-- 放寬的操作：重新開啟任務、讓 Agent 修改、加入 SSH 登入、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、新增與修改排程、啟用與立即執行排程、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、調高 Agent 等待中的核准上限、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移。
+- 放寬的操作：重新開啟任務、讓 Agent 修改、加入 SSH 登入、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、新增與修改排程、啟用與立即執行排程、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、調高 Agent 等待中的核准上限、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移、開啟 `auto_restart`。
 - 放寬的 Environment 修改，稽核記 `loosening: true`。
 - 沒有套用提案的 op。
-- 只在 CLI 的操作：匯入既有的 SSH 私鑰、讓一把 key 登入多台主機、啟動停止整套服務、套用提案、刪除秘密、WebUI 與 db 的密碼、WebUI 的自備憑證 `uran web cert`、唯讀的鍵、從主機上的路徑加入 skill、rule、plugin 等、終端機…
+- 只在 CLI 的操作：匯入既有的 SSH 私鑰、讓一把 key 登入多台主機、停止整套服務、沒有設定要套用時的重啟、套用提案、刪除秘密、WebUI 與 db 的密碼、WebUI 的自備憑證 `uran web cert`、唯讀的鍵、從主機上的路徑加入 skill、rule、plugin 等、終端機…
 
 ### WebUI 的稽核
 
@@ -346,6 +391,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 
 - `settings_changed`：設定、白名單、Secret、Agent、Environment、Claude 設定、轉送、SSH 登入、學習模式的變更，以及系統的套用
     - 加入 SSH 登入記 `key: ssh.<名稱>`、`environment`、目的地與核對過的 `host_key` 指紋
+    - 重啟：`key: core`、`op: restart`、`mode` 為 `wait`、`now`、`cancel` (你按的) 與 `start`、`auto` (真正開始時由 daemon 記，`via: daemon`)，要套用的設定含放寬時 `loosening: true`。先寫入，寫不進去就不重啟
 - `web`：任務與核准，以及抓取 SSH 主機的指紋 (`op: ssh.scan`，連線前先寫，寫不進去就不連線)
     - 回覆的核准記 `reply`：`original_sha256`、`final_sha256`、`edited`，不記內容
     - 發出的內容與核准在同一個 UPDATE 寫入 (還在等待、內容與讀到的相同才生效)：`final_sha256` 就是存入的內容

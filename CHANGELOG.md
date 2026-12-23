@@ -37,6 +37,8 @@
 - `read_reports` 列出 MR 最新 pipeline 失敗的 job 與原因，前 3 個附最後 40 行 log；帶 `job` 讀單一 job 最後 300 行。CI 設定錯誤 (`yaml_errors`) 也會列出
 - 設定 `web.background_minutes` (預設 10 分鐘，0 為不停止)：回合已回答完、但背景指令一直沒結束而卡在進行中時，閒置超過時間就停止這些指令、正常結束回合，並在對話與鈴鐺列出停了什麼。以 `uran-bg` 啟動的程式不受影響
 - pip 顯示 `No matching distribution found` 而其實是被套件白名單拒絕時，agent 會收到拒絕的原因與申請方式
+- WebUI 的系統頁與設定頁可以「套用並重啟」，改設定後不必再到終端機執行 `uran start`：預設等執行中的回合結束，也可立即重啟或取消。**放寬**：存檔的放寬設定 (例如 `gitlab.*`) 按下後就生效；`workspace`、`gitlab.url` 仍要 `uran confirm`
+- `auto_restart` (預設關閉，開啟要 `--yes`)：改設定 2 分鐘後，沒有執行中的回合與 session 時自動重啟；會重建 image、服務或環境容器的變更不自動進行
 
 ### Fixed
 - 直接在 GitLab 上送出或刪除 bot 的 draft note 後，WebUI 的待處理不再一直顯示「MR 上有 N 則 bot 的 draft note 待送出」：每 2 分鐘與 GitLab 對齊，不必打開任務面板

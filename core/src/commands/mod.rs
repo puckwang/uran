@@ -35,6 +35,7 @@ mod monitor;
 mod notify;
 pub mod oberon;
 mod policy;
+mod restart;
 pub(crate) mod schedules;
 mod self_tune;
 mod services;
@@ -412,8 +413,10 @@ pub fn run(command: Command) -> Result<ExitCode> {
     }
     match command {
         Command::Start { rebuild } => {
-            agent::ensure_default_agent(&mut ctx)?;
-            services::start(&mut ctx, rebuild)
+            restart::begin(&ctx.home);
+            let result = agent::ensure_default_agent(&mut ctx).and_then(|()| services::start(&mut ctx, rebuild));
+            restart::finish(&ctx.home, &result);
+            result
         }
         Command::Stop => services::stop(&ctx),
         Command::Down => services::down(&ctx),

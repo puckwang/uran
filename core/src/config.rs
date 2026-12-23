@@ -21,6 +21,9 @@ pub enum EnginePref {
 pub struct Config {
     #[serde(default)]
     pub engine: EnginePref,
+    /// 設定改變後，沒有回合在執行時 core daemon 自動重啟來套用 (`commands::restart`)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_restart: bool,
     /// agent 的 workspace (主機上的絕對路徑)；`None` 為 `~/uran-workspace`。
     /// 讀取時不檢查 (設定錯了也能 `uran config unset workspace`)，使用前由 `agent::workspace_path`、`agent::prepare` 檢查
     #[serde(default, skip_serializing_if = "Option::is_none")]

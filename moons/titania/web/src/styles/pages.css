@@ -924,6 +924,17 @@
   gap: 2px 16px;
 }
 
+.restart-why {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.restart-effects {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 22px;
+}
+
 .sys-logbar {
   display: flex;
   align-items: center;

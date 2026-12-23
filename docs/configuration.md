@@ -37,6 +37,13 @@
     - 改變後執行 `uran start` 生效 (重啟 daemon)
     - 舊引擎上還有 uran 的容器 (含已停止的) 時，`uran config set engine` 拒絕：先 `uran down`，之後的指令管不到它們。WebUI 儲存時不檢查，改由下次 `uran start` 拒絕，同樣先 `uran down`
 
+## auto_restart
+
+- `auto_restart` (預設 `false`)：設定要重啟才生效時，由 core daemon 自動重啟，條件見 [WebUI 的重啟](web/README.md#重啟)
+    - CLI 與 WebUI 的修改都適用；只在 daemon 執行時
+    - 開啟要 `--yes`：之後放寬的設定會自動生效
+    - 立即生效，不需重啟
+
 ## workspace
 
 - `workspace` (預設 `~/uran-workspace`)：主機上的絕對路徑，掛在 agent 與 oberon 的 `/workspace`

@@ -864,7 +864,12 @@ impl StateQueue {
             }
             g.insert(key.clone(), Some(state));
         }
-        std::thread::spawn(move || self.run(&key, retry, &send));
+        // 重啟等標籤送完：只在記憶體，中斷後不會再送
+        let held = super::restart::hold();
+        std::thread::spawn(move || {
+            let _held = held;
+            self.run(&key, retry, &send);
+        });
     }
 
     fn take(&self, key: &StateKey) -> Option<&'static str> {
@@ -3731,7 +3736,7 @@ static ANSWERED: std::sync::Mutex<std::collections::BTreeSet<(String, i64)>> =
 /// [`ANSWERED`] 的上限 (超過時全部忘記：最多多接續一個回合)
 const MAX_ANSWERED: usize = 10_000;
 
-fn answer_seen(session: &str, approval: i64) {
+pub(super) fn answer_seen(session: &str, approval: i64) {
     let mut m = ANSWERED.lock().unwrap_or_else(|e| e.into_inner());
     if m.len() >= MAX_ANSWERED {
         m.clear();
@@ -4133,6 +4138,10 @@ impl Wake {
 /// (回在觸發的 thread；不是 draft)。比對不符、含秘密、`allow.comment` 關閉、oberon 拒絕或結果不明 (逾時、GitLab 可能已套用)
 /// 的改為 denied，不再重試 (不會重複貼出)；只有確定沒送到 oberon (未連線) 時放回，下一輪重試 (過期後停止)
 pub fn send_replies(store: &Store, env: &Env, link: &Oberon) {
+    // 等待重啟時不開始送出 (保持 approved，重啟後送)；送出期間重啟等它完成
+    let Some(_pass) = super::restart::enter() else {
+        return;
+    };
     record_posted(store, link);
     let Ok(list) = store.approved(REPLY_ACTION) else {
         return;
@@ -6212,20 +6221,27 @@ pub fn serve<R: Read, W: Write + Send>(
                     } else {
                         "GitLab or task"
                     };
-                    let Some(slot) = slow.acquire(want) else {
-                        if let Some(id) = serde_json::from_slice::<Value>(&line)
-                            .ok()
-                            .and_then(|v| v.get("id")?.as_u64())
-                        {
-                            let busy = json!({"id": id, "ok": false,
-                                "error": format!("too many {what} requests in progress (yours or in total); wait for one to finish, then retry")});
-                            write_reply(&writer, &busy.to_string())?;
+                    let slot = slow.acquire(want).ok_or_else(|| {
+                        format!("too many {what} requests in progress (yours or in total); wait for one to finish, then retry")
+                    });
+                    // 重啟等這些請求 (含對 GitLab 的寫入) 完成；已開始重啟時不接
+                    let taken = slot.and_then(|s| Ok((s, super::restart::hold().ok_or(super::restart::RESTARTING)?)));
+                    let taken = match taken {
+                        Ok(t) => t,
+                        Err(why) => {
+                            if let Some(id) = serde_json::from_slice::<Value>(&line)
+                                .ok()
+                                .and_then(|v| v.get("id")?.as_u64())
+                            {
+                                let busy = json!({"id": id, "ok": false, "error": why});
+                                write_reply(&writer, &busy.to_string())?;
+                            }
+                            continue;
                         }
-                        continue;
                     };
                     let writer = &writer;
                     scope.spawn(move || {
-                        let _slot = slot;
+                        let _taken = taken;
                         let reply = match open() {
                             Ok(s) => handle_line(&s, env, &line),
                             // Task List 開不了是主機端的問題 (訊息含路徑)：細節只寫進 daemon.log
@@ -6566,6 +6582,8 @@ pub fn run(ctx: &Context) -> Result<()> {
                 std::thread::sleep(Duration::from_secs(60));
             }
         });
+        // 從 WebUI 重啟、自動重啟
+        scope.spawn(move || super::restart::serve(ctx));
         // 簽章容器的 SSH 金鑰：啟動時與每 30 秒補上 (容器重啟後記憶體是空的)
         scope.spawn(move || {
             let mut last = super::ssh::Reconciled::default();
@@ -6673,6 +6691,9 @@ pub fn run(ctx: &Context) -> Result<()> {
                     if !link.connected_now() {
                         continue;
                     }
+                    let Some(_held) = super::restart::hold() else {
+                        continue;
+                    };
                     let res = Store::open(&ctx.home).and_then(|s| {
                         resolve_item_requests(&s, env_ref, link, &mut retry, ITEM_GIVE_UP);
                         holds_once(&s, &env_ref.gitlab(), link)
@@ -6925,6 +6946,11 @@ impl Tail {
     }
 }
 
+/// 由 daemon 啟動的 `uran start` 的輸出接在 daemon.log 之後
+pub(super) fn open_daemon_log(ctx: &Context) -> Result<std::fs::File> {
+    open_log(&ctx.path(LOG_FILE))
+}
+
 /// 沒有在執行就在背景啟動 (自己的 process group，不受終端機的 Ctrl-C 影響)。
 pub fn ensure_running(ctx: &Context) -> Result<()> {
     match running(ctx) {
@@ -6941,9 +6967,14 @@ pub fn ensure_running(ctx: &Context) -> Result<()> {
     let exe = std::env::current_exe().map_err(|e| Error::io("current executable", e))?;
     let mut cmd = Command::new(exe);
     cmd.arg("daemon")
+        .env_remove(super::restart::RESULT_ENV)
+        .env_remove(super::restart::AFTER_ENV)
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|e| Error::io(log_path.display(), e))?)
         .stderr(log);
+    if std::env::var_os(super::restart::RESULT_ENV).is_some() {
+        cmd.env(super::restart::AFTER_ENV, "1");
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -7041,21 +7072,37 @@ impl Stamp {
 pub fn binary_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ID.get_or_init(|| {
-        let exe = std::env::current_exe().and_then(std::fs::metadata).ok().map(|m| {
-            let mtime = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_nanos());
-            (m.len(), mtime)
-        });
+        let exe = std::env::current_exe().ok().and_then(|p| exe_id(&p));
         binary_id_from(&crate::assets::all_assets_hash(), exe)
     })
+}
+
+/// 執行檔的大小與修改時間
+fn exe_id(path: &Path) -> Option<(u64, u128)> {
+    let m = std::fs::metadata(path).ok()?;
+    let mtime = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Some((m.len(), mtime))
+}
+
+/// 執行檔在這個程序啟動後換過 (升級) 或讀不到
+pub fn binary_replaced() -> bool {
+    let now = std::env::current_exe().ok().and_then(|p| exe_id(&p));
+    now.is_none() || binary_id_from(&crate::assets::all_assets_hash(), now) != binary_id()
 }
 
 fn binary_id_from(assets: &str, exe: Option<(u64, u128)>) -> String {
     let exe = exe.map_or_else(|| "unknown".to_string(), |(len, mtime)| format!("{len}:{mtime}"));
     crate::assets::sha256_hex(format!("{}\0{assets}\0{exe}", env!("CARGO_PKG_VERSION")).as_bytes())
+}
+
+/// 執行中的 daemon 寫下 [`STAMP_FILE`] 的時間 (啟動時)
+pub fn stamped_ms(home: &crate::home::Home) -> Option<i64> {
+    let at = std::fs::metadata(home.path(STAMP_FILE)).ok()?.modified().ok()?;
+    i64::try_from(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis()).ok()
 }
 
 /// daemon 讀入的設定 (GitLab 與 WebUI 設定、已設定的秘密、workspace 的位置、agent 容器的 compose 變數、
@@ -7179,7 +7226,12 @@ pub fn stop(ctx: &Context) -> Result<()> {
         .stderr(Stdio::null())
         .status();
     for _ in 0..50 {
-        if !lock::alive(pid) {
+        // 啟動它的程序 (例如開著的 `uran agent`) 沒有回收時是 zombie：pid 還在，但已放開 pid 檔的鎖
+        let gone = match running(ctx) {
+            Ok(p) => p != Some(pid),
+            Err(_) => false,
+        };
+        if gone || !lock::alive(pid) {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -7190,6 +7242,30 @@ pub fn stop(ctx: &Context) -> Result<()> {
 #[cfg(test)]
 mod bounds {
     use super::*;
+
+    /// 啟動 daemon 的程序還在、沒有回收它 (開著的 `uran agent`)：停止後是 zombie，仍算已停止
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unreaped_daemon_counts_as_stopped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("home")).unwrap();
+        let ctx = Context::for_test(home, crate::config::Config::default());
+        let exe = tmp.path().join("uran");
+        std::fs::copy("/bin/sh", &exe).unwrap();
+        std::fs::write(tmp.path().join("daemon"), "read x\n").unwrap();
+        let mut child = Command::new(&exe)
+            .arg("daemon")
+            .current_dir(tmp.path())
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::fs::create_dir_all(ctx.path("state")).unwrap();
+        std::fs::write(ctx.path(PID_FILE), child.id().to_string()).unwrap();
+        assert_eq!(running(&ctx).unwrap(), Some(child.id()));
+        stop(&ctx).unwrap();
+        assert!(lock::alive(child.id()), "still a zombie");
+        child.wait().unwrap();
+    }
 
     #[test]
     fn session_log_neutralizes_satellite_text() {
