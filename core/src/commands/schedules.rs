@@ -267,6 +267,15 @@ fn run(ctx: &Context, cfg: &Config, store: &Store, s: &Schedule, wall: Option<i6
         );
         return;
     }
+    // 要接續的對話在等配額重置後續跑：先開回合會搶在續跑前面 (同一份配額也還不能用)
+    if last_chat(store, s).is_some_and(|c| reusable(cfg, store, s, &c) && super::quota_resume::holds(store, &c.id)) {
+        let _ = store.schedule_not_run(
+            s.id,
+            "skipped",
+            "a run was skipped because the previous one waits for the quota to reset",
+        );
+        return;
+    }
     let started = start(ctx, cfg, store, s);
     // 容器暫時不能用：這一次留著，之後再試 (下一次的時間已經往後推，不影響)；期間暫停、刪除了就不再執行。
     // 暫停中的排程被要求立即執行時不留：沒有地方能取消，直接回報失敗
@@ -1569,6 +1578,47 @@ mod tests {
         act_on(&f, id, "pause").unwrap();
         threads::tick(&f.ctx);
         assert_eq!(st.chat(&c.id).unwrap().unwrap().turn, 4);
+    }
+
+    /// 對話在等配額重置後續跑：稍後喚醒先等，接續同一段對話的排程略過 (不搶在續跑前面)
+    #[test]
+    fn wakes_and_schedules_wait_for_the_quota_resume() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        TEST_READY.set(true);
+        let f = fake(OK);
+        let id = add(&f);
+        let mut a = save_args(Some(id), "0 9 * * *");
+        a.same_chat = true;
+        save(&f.ctx, &Masker::new(&[]), &actor(), &a).unwrap();
+        let chat = run_once(&f, id).last_chat.unwrap();
+        settle(&f, &chat);
+        let st = open(&f);
+        st.quota_wait_put(&crate::tasks::quota_waits::Wait {
+            chat: chat.clone(),
+            agent: "main".into(),
+            window: crate::tasks::quota_waits::Window::FiveHour,
+            reset_at: 0,
+            resume_ms: i64::MAX / 2,
+            attempts: 1,
+            source: "limit".into(),
+            note: None,
+            task_id: None,
+            resumed: false,
+            created_ms: 0,
+        })
+        .unwrap();
+        st.wake_set(&chat, "main", "check CI", 0, 9).unwrap();
+        threads::tick(&f.ctx);
+        assert_eq!(st.wakes_set(&chat).unwrap().len(), 1, "the wake waits");
+        let s = run_once(&f, id);
+        assert_eq!(s.last_result.as_deref(), Some("skipped"));
+        assert!(s.note.unwrap().contains("quota"));
+        assert_eq!(st.chat(&chat).unwrap().unwrap().turn, 1);
+        // 等待結束 (取消或續跑完)：照常
+        st.quota_wait_remove(&chat).unwrap();
+        threads::tick(&f.ctx);
+        settle(&f, &chat);
+        assert_eq!(st.chat(&chat).unwrap().unwrap().turn, 2, "woken");
     }
 
     /// 上一個回合請求的核准還沒決定，或決定了還沒接續：稍後喚醒先等，接續同一段對話的排程略過；

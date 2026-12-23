@@ -50,6 +50,8 @@ pub mod dashboard;
 pub mod gitlab_watch;
 #[path = "handoffs.rs"]
 pub mod handoffs;
+#[path = "quota_waits.rs"]
+pub mod quota_waits;
 #[path = "schedules.rs"]
 pub mod schedules;
 #[path = "usage_stats.rs"]

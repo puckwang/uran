@@ -229,17 +229,24 @@ pub fn diagnose(t: &transcript::Trace) -> Vec<Value> {
     out
 }
 
-/// `usage_report`：自己的用量 (範圍內 token 多的 session)、一個 session 的診斷、設定與可調範圍
+/// `usage_report`：自己的用量 (範圍內 token 多的 session)、一個 session 的診斷、設定與可調範圍、5 小時與每週的配額
+/// (`range: quota` 只回配額)。`remote` (`--remote` 的 session) 沒有指定 session 時不診斷 (多段對話共用 session id)
 pub fn usage_report(
     store: &Store,
     home: Option<&Home>,
     cfg: &Config,
     agent: &str,
     session: &str,
+    remote: bool,
     a: ReportArgs,
 ) -> Result<Value> {
-    let span = range_ms(a.range.as_deref())?;
     let now = time::now_ms();
+    let quota = super::quota_resume::view(store, home, agent, now);
+    // 只要配額 (常用、小)：不讀用量與 transcript
+    if a.range.as_deref() == Some("quota") {
+        return Ok(json!({"quota": quota}));
+    }
+    let span = range_ms(a.range.as_deref())?;
     let stats = store.usage_stats(now - span, span, span, Some(agent))?;
     let own: Vec<&crate::tasks::usage_stats::SessionStat> =
         stats.sessions.iter().filter(|s| s.agent == agent).collect();
@@ -269,6 +276,8 @@ pub fn usage_report(
             }
             Some(s)
         }
+        // 同一個 `--remote` 的多段對話共用 uran 的 session id，分不出是哪一段：不猜
+        None if remote => None,
         None => match (!session.is_empty())
             .then(|| store.usage_claude_session(agent, session))
             .transpose()?
@@ -279,7 +288,11 @@ pub fn usage_report(
             None => own.first().map(|s| s.session.clone()),
         },
     };
-    let mut diagnosis = Value::Null;
+    let mut diagnosis = if pick.is_none() && remote {
+        json!({"note": "several remote conversations share this session; pass session (from the sessions list) to diagnose one"})
+    } else {
+        Value::Null
+    };
     if let (Some(s), Some(home)) = (&pick, home) {
         let state = super::agent::agent_claude_path(home);
         if let Some(path) = transcript::find_session(&state, s)? {
@@ -303,6 +316,7 @@ pub fn usage_report(
         "diagnosis": diagnosis,
         "settings": settings_view(&entry),
         "tunes_left_today": (TUNES_PER_DAY - store.self_tunes_since(agent, now - DAY_MS)?).max(0),
+        "quota": quota,
         "how_to": "Look at the findings. For a setting of your own, call tune_self with a short reason and tell the user what you changed. \
                    For habits (grep before Read, short subagent summaries, a new session per task), change how you work. \
                    If the cause is uran itself, call draft_issue with metadata only and give the link to the user.",

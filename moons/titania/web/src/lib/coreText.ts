@@ -91,6 +91,7 @@ const TOOL: Record<string, string> = {
   schedule: "排程",
   confirm_later: "記下待確認",
   tune_self: "調整自己的設定",
+  resume_after_reset: "預約配額重置後續跑",
   usage_report: "用量報告",
   permission_prompt: "權限詢問",
 };

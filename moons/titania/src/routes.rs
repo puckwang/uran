@@ -116,6 +116,8 @@ pub enum Route {
     ChatsStart,
     ChatsSend,
     ChatsStop,
+    ChatsResumeNow,
+    ChatsResumeCancel,
     ChatsClose,
     ChatsReopen,
     ChatsRename,
@@ -208,7 +210,7 @@ impl Route {
             | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete
             | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan
             | SshAdd | SshRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck
-            | ConfirmationsAct | ConfirmationsChange => Method::POST,
+            | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel => Method::POST,
             _ => Method::GET,
         }
     }
@@ -359,7 +361,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 118] = [
+pub const FIXED: [(&str, Route); 120] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -451,6 +453,8 @@ pub const FIXED: [(&str, Route); 118] = [
     ("/api/chats/start", Route::ChatsStart),
     ("/api/chats/send", Route::ChatsSend),
     ("/api/chats/stop", Route::ChatsStop),
+    ("/api/chats/resume_now", Route::ChatsResumeNow),
+    ("/api/chats/resume_cancel", Route::ChatsResumeCancel),
     ("/api/chats/close", Route::ChatsClose),
     ("/api/chats/reopen", Route::ChatsReopen),
     ("/api/chats/rename", Route::ChatsRename),

@@ -1382,8 +1382,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 135 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 135, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 137 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 137, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -4378,6 +4378,9 @@ async fn chats_are_strict() {
         ("/api/chats/send", format!(r#"{{"id":"{upper}","text":"hi"}}"#)),
         ("/api/chats/send", format!(r#"{{"id":"{ID}"}}"#)),
         ("/api/chats/stop", format!(r#"{{"id":"{ID}","force":true}}"#)),
+        ("/api/chats/resume_now", format!(r#"{{"id":"../{ID}"}}"#)),
+        ("/api/chats/resume_now", format!(r#"{{"id":"{ID}","at":0}}"#)),
+        ("/api/chats/resume_cancel", format!(r#"{{"id":"{upper}"}}"#)),
         ("/api/chats/close", format!(r#"{{"id":["{ID}"]}}"#)),
         ("/api/chats/reopen", format!(r#"{{"id":"{}"}}"#, ID.to_uppercase())),
         ("/api/chats/reopen", format!(r#"{{"id":"{ID}","x":1}}"#)),
@@ -4586,6 +4589,16 @@ async fn chats_are_strict() {
             "chats.send",
         ),
         ("/api/chats/stop", format!(r#"{{"id":"{ID}"}}"#), "chats.stop"),
+        (
+            "/api/chats/resume_now",
+            format!(r#"{{"id":"{ID}"}}"#),
+            "chats.resume_now",
+        ),
+        (
+            "/api/chats/resume_cancel",
+            format!(r#"{{"id":"{ID}"}}"#),
+            "chats.resume_cancel",
+        ),
         ("/api/chats/close", format!(r#"{{"id":"{ID}"}}"#), "chats.close"),
         ("/api/chats/reopen", format!(r#"{{"id":"{ID}"}}"#), "chats.reopen"),
         (

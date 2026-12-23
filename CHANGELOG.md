@@ -19,6 +19,7 @@
 - 升級後第一次 `uran start` 會重建 agent 容器
 - 升級後第一次 `uran start` 會重建 agent image 與容器
 - Agent 內建的 Node.js 由 22 換成 26 (目前的 LTS)：沒有指定版本的專案會改用 26，不再內建 `corepack`。要維持 22 時執行 `uran env components <環境> add node@22 --yes`
+- **放寬**：配額用完而中斷的 headless 回合，預設在重置後由 core 自動續跑 (`agents.<名稱>.quota_resume = "auto"`)。要維持原本只顯示錯誤，設為 `notify` 或 `off`
 
 ### Added
 - WebUI「設定 → 內建規則」：逐條或整批調整內建的權限規則與要核准的動作，放寬前確認並說明風險，可恢復預設
@@ -50,6 +51,9 @@
 - 每個環境可以選環境元件：Node.js、Python、Rust、.NET SDK 的版本，可複選多個版本。檔案取自官方 container image 並固定 digest，不必重建 image，執行中的 session 直接可用；依 repo 的 `.nvmrc`、`.python-version`、`rust-toolchain.toml`、`global.json` 選用版本。在 WebUI 的環境頁或以 `uran env components` 設定
 - Agent 可以用 `request_component` 申請環境元件，核准後自動安裝
 - 待確認 (`docs/web/confirmations.md`)：Agent 可以 MCP tool `confirm_later` 把先做了、之後改得回來的決定記下來，不停下來等你；你在 WebUI 頂列「待確認」的側欄或 `uran confirmations` 逐筆同意、改成別的作法、之後再說。push、開 MR 的核准與 GitLab 的 merge 會列出還沒回答的 (只提醒，不擋)。每個 Agent 可用 `agents.<名稱>.confirm_later = false` 關閉
+- 配額用完後自動續跑：WebUI 對話、Thread 與任務的回合因 5 小時或每週配額用完而中斷時，重置後 1 分鐘以同一個 session 續跑 (同一段對話最多 3 次)，任務不再被標為 failed；對話顯示續跑時間，可立即續跑或取消。以 `agents.<名稱>.quota_resume` (`auto`、`notify`、`off`) 設定，預設 `auto`
+- MCP tool `resume_after_reset`：Agent 在配額用到 80% 以上時預約重置後續跑並留下交接；`usage_report` 帶 5 小時與每週配額 (`range: quota` 只回配額)
+- `uran agent <名稱> --remote`：啟動 Claude Code 的 Remote Control server，用手機的 Claude app 對 Agent 開 session，並套用 Agent 的 Tool 權限、plugin 與模型。對話會存在 Anthropic 的伺服器
 
 ### Fixed
 - 永久轉送已滿時，核准 `request_forward` 不再變成「已拒絕」：Agent 申請時就被告知並列出佔用的 port；核准時才滿的維持待核准，停止一個後再核准

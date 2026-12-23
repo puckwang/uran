@@ -263,7 +263,7 @@ pub fn would_block(before: &Terms, after: &Terms) -> bool {
 }
 
 /// API key 多人時，容器沒有載入 API key 的拒絕訊息
-const KEY_MESSAGE: &str = "有多人可觸發時，GitLab 任務只以 API key 執行：這個 Environment 的容器沒有載入 ANTHROPIC_API_KEY (設定 anthropic-api-key 後重新啟動容器)";
+const KEY_MESSAGE: &str = "有多人可觸發時，GitLab 任務只以 API key 執行：這個 Environment 的容器沒有載入 ANTHROPIC_API_KEY (設定 anthropic-api-key 後重新啟動容器)，或這是以訂閱執行的 `uran agent --remote`";
 
 /// 警告 B 的文字
 pub const WOULD_BLOCK_MESSAGE: &str = "變更後將停止處理 GitLab 任務：使用 Claude 訂閱 (OAuth) 時，只能有一人可觸發。";

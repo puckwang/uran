@@ -188,6 +188,14 @@ describe("處理中但沒有任務回合的任務 (Thread、在對話中接手�
     expect(x.tickets.find((t) => t.taskId === 6)!.active).toEqual({ state: "running", chatId: "c6" });
   });
 
+  it("等配額重置的任務：顯示為等待，不算要你處理、不算 Agent 忙碌", () => {
+    const auto = empty([act(9, "quota")]);
+    const t = buildBoard(auto, [], [], NOW).tickets[0]!;
+    expect([ticketState(t).text, ticketState(t).tone, needsYou(t)]).toEqual(["等配額重置", "wait", false]);
+    expect(t.active).toEqual({ state: "quota", chatId: "c9" });
+    expect(busyAgents(auto)).toEqual([]);
+  });
+
   it("待核准併在同一張 (不另開一張)，有待核准時不算卡住；別的 Agent 的不併", () => {
     const x = buildBoard(empty([act(4, "running"), act(2, "stuck")]), [], [approval(1, "dev", 4, 30), approval(2, "dev", 2, 40), approval(3, "rev", 4, 50)], NOW);
     expect(x.tickets.map((t) => [t.key, t.approvals.map((a) => a.id), t.stuck, ticketState(t).text])).toEqual([
