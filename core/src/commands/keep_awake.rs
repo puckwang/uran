@@ -139,11 +139,13 @@ pub fn watch_loop(ctx: &Context) {
 }
 
 /// 有 Agent 在工作：回合進行中 (等使用者回答權限詢問時也算，沒有回答時 [`chat::PERMIT_MS`] 後自己繼續)、
-/// 回合的容器正在啟動，或 [`session_working`] 的 session
+/// 回合的容器正在啟動，或 [`any_session_working`]
 fn working(ctx: &Context) -> Result<bool> {
-    if chat::any_running() || services::preparing() {
-        return Ok(true);
-    }
+    Ok(chat::any_running() || services::preparing() || any_session_working(ctx)?)
+}
+
+/// 有 [`session_working`] 的 session
+fn any_session_working(ctx: &Context) -> Result<bool> {
     let sessions = agent::live_session_list(&ctx.path(home::STATE));
     if sessions.is_empty() {
         return Ok(false);
@@ -203,6 +205,45 @@ mod tests {
         let mut other = session(SessionKind::Agent);
         other.kind = "remote";
         assert!(session_working(&other, |_| Ok(false)).unwrap());
+    }
+
+    /// 從 session 紀錄、Claude Code 的 session 紀錄與用量表一路接到結果
+    #[test]
+    fn terminals_are_found_from_the_records_on_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let ctx = Context::for_test(home, Config::default());
+        let id = "0123456789abcdef";
+        let label = agent::session_label(SessionKind::Agent, "main", id, "default", None);
+        let working = || any_session_working(&ctx).unwrap();
+        assert!(!working(), "no session");
+        let record = agent::Session::record(&ctx.path(home::STATE), std::process::id(), &label).unwrap();
+        assert!(!working(), "an idle terminal");
+
+        // 同一個 Agent 的 WebUI 對話寫的紀錄不算，終端機自己的才算
+        let store = Store::open(&ctx.home).unwrap();
+        let chat = "11111111-2222-4333-8444-555555555555";
+        store.chat_create(chat, "main", "default", "web", None, "t").unwrap();
+        let dir = agent::agent_claude_path(&ctx.home).join("projects/-workspace-main");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{chat}.jsonl")), "").unwrap();
+        assert!(!working(), "a chat of the same agent");
+        let own = dir.join("99999999-2222-4333-8444-555555555555.jsonl");
+        std::fs::write(&own, "").unwrap();
+        assert!(working(), "the terminal wrote its transcript");
+        std::fs::remove_file(&own).unwrap();
+        assert!(!working());
+
+        // hook 的回報
+        let ev = crate::tasks::UsageEvent {
+            kind: "tool".into(),
+            tool: Some("Bash".into()),
+            ..Default::default()
+        };
+        store.usage_add("main", id, &ev).unwrap();
+        assert!(working(), "a hook reported");
+        std::fs::remove_file(record).unwrap();
+        assert!(!working(), "the terminal was closed");
     }
 
     /// 互動 session 的 tool 執行期間沒有動作：窗口要比 agent 容器中最久的 tool 長
