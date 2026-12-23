@@ -1,17 +1,17 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { ApprovalView, NoticeView, PendingItem } from "../api/types";
+import { ApprovalSummary, approvalWarnings, Warnings } from "../components/ApprovalSummary";
 import { ConfirmReminder } from "../components/ConfirmPanel";
 import { unansweredFor, useConfirmations } from "../lib/confirmations";
-import { ApprovalSummary } from "../components/ApprovalSummary";
 import { DecideButtons } from "../components/DecideButtons";
 import { Icon } from "../components/Icon";
 import { FullReview, FullTextView } from "../components/FullReview";
 import { ReplyReview } from "../components/ReplyReview";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Filters, LoadBar, LoadFailed, MessageBar, PageTitle, Pager, SearchBox, Txt, When, type Fact } from "../components/ui";
+import { Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Filters, InfoTip, LoadBar, LoadFailed, MessageBar, PageTitle, Pager, SearchBox, Txt, When, type Fact } from "../components/ui";
 import { actionHint, actionIcon, actionLabel, approvalRisk, approvalTask, groupByTask, noticeStale, parentDueMs, RISK_TEXT } from "../lib/approvals";
-import { approvalLine, approveStep, batchable, needsReading } from "../lib/approvalText";
+import { approvalLine, approveStep, batchable, needsReading, parseApproval } from "../lib/approvalText";
 import { isDismissed, noticesShown, setDismissed, useDismissed } from "../lib/alerts";
 import { noticeTo } from "../lib/notify";
 import { addSeen, closedNotices, closeNotices, hasNotice, openNotices, seenNotices, topNotices, usePageVisible } from "../lib/notices";
@@ -20,7 +20,7 @@ import { APPROVAL_QUERY, href, type ApprovalQuery } from "../lib/router";
 import { APPROVAL_WARN_S, secondsUntil } from "../lib/board";
 import { formatRemaining, formatTime, parseIso, query } from "../lib/format";
 import { approvalLabel } from "../lib/labels";
-import { matchText, useFilteredPage } from "../lib/paging";
+import { matchText, PAGE_SIZES, useFilteredPage } from "../lib/paging";
 import { useTick } from "../lib/stamp";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
@@ -155,34 +155,37 @@ function AgentTask({ a, link }: { a: ApprovalView; link: boolean }) {
   );
 }
 
-/** 待核准的卡片：風險 (圖示與色調)、剩餘時間、Agent 與任務、內容 (ApprovalSummary)、拒絕與核准 */
+/** 待核准的卡片：標題列 (風險、要做什麼與 ⓘ、Agent 與任務、剩餘時間)、內容與警告、拒絕與核准 */
 /** paused：剛補到這個位置，按鈕先停用 (連按兩下不會處理到它) */
 function PendingCard({ a, now, scheduled, busy, paused, deciding, onDecide }: { a: ApprovalView; now: number; scheduled?: number; busy: boolean; paused: boolean; deciding: Verb | null; onDecide: (v: Verb) => void }) {
   const r = approvalRisk(a.action, a.summary);
   const left = secondsUntil(a.expires, now);
   const waiting = unansweredFor(useConfirmations(), a);
+  const p = parseApproval(a);
+  // 推送：標題與警告已寫出 force push 與這一筆的原因，這裡只說明推送的後果
+  const push = a.action === "push ci" && p !== null;
+  const help = [push ? approvalRisk(a.action).reason : r.reason, push ? undefined : actionHint(a.action), p?.help, `${formatTime(a.expires).slice(5, 16)} 前沒處理就失效。`]
+    .filter((x) => x !== undefined)
+    .map(clean)
+    .join("\n");
+  const warnings = [...(r.untrusted ? ["內容是不受信任的人寫的，請逐字看過"] : []), ...approvalWarnings(a)];
   return (
     <article className={`ap-card ap-${r.risk}`} aria-label={clean(actionLabel(a.action))} data-row={a.id}>
       <div className="ap-h">
-        <span className="ap-ic" aria-hidden="true">
-          <Icon name={actionIcon(a.action, a.summary)} />
-        </span>
-        <h2 tabIndex={-1} data-row-focus="">
-          <ActionName action={a.action} />
-        </h2>
         <span className={`ap-risk ap-risk-${r.risk}`}>{RISK_TEXT[r.risk]}</span>
+        <div className="ap-t">
+          <h2 tabIndex={-1} data-row-focus="">
+            {clean(p?.lead ?? actionLabel(a.action))}
+          </h2>
+          <InfoTip id={`ap-help-${a.id}`} text={help} />
+        </div>
         <span className="sp" />
+        <span className="ap-meta">
+          <AgentTask a={a} link />
+        </span>
         <span className={left !== null && left < APPROVAL_WARN_S ? "ap-left warn" : "ap-left"} title={formatTime(a.expires)}>
           剩餘 {formatRemaining(a.expires, now)}
         </span>
-      </div>
-      <div className="ap-meta">
-        <AgentTask a={a} link /> · {r.reason}
-        {r.untrusted && (
-          <span className="tag warn ap-untrusted" title="內容來自不受信任的使用者，請逐字檢查">
-            ⚠ 不受信任的內容
-          </span>
-        )}
       </div>
       {scheduled !== undefined && (
         <div className="ap-sched">
@@ -193,10 +196,13 @@ function PendingCard({ a, now, scheduled, busy, paused, deciding, onDecide }: { 
           </Btn>
         </div>
       )}
-      <ApprovalSummary a={a} />
-      <ConfirmReminder items={waiting} />
+      <div className="ap-c">
+        <ApprovalSummary a={a} card />
+        <ConfirmReminder items={waiting} />
+        <Warnings list={warnings} />
+      </div>
       <div className="ap-f">
-        <DecideButtons label={a.action === "reply" ? "審查並核准" : needsReading(a) ? "看全文後核准" : "核准"} deciding={deciding} paused={paused} disabled={busy} onDecide={onDecide} />
+        <DecideButtons label={a.action === "reply" ? "審查並核准" : needsReading(a) ? "看全文後核准" : r.risk === "high" ? "核准…" : "核准"} deciding={deciding} paused={paused} disabled={busy} onDecide={onDecide} />
       </div>
     </article>
   );
@@ -457,11 +463,10 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
           )}
           {batch.length > 1 && (
             <div className="ap-batch">
-              <span className="dim">{batch.length < view.rows.length && "高風險、回覆與要看全文的仍要個別核准"}</span>
-              <span className="sp" />
               <Btn disabled={action.busy} onClick={() => setApproving(batch)}>
                 核准這 {batch.length} 筆…
               </Btn>
+              {batch.length < view.rows.length && <InfoTip id="ap-batch-help" text="不含高風險、回覆、要先看全文的，以及主對話正在代你核准的。" />}
             </div>
           )}
           {scope === "done" && view.rows.map((a) => <DoneLine key={a.id} a={a} />)}
@@ -500,7 +505,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
           })}
         </div>
         {/* 分頁列跟在卡片後面 (不貼在視窗底部)；只有一頁時不顯示 */}
-        <Pager page={view.page} pages={view.pages} total={view.total} onPage={view.setPage} hideSingle />
+        {(scope === "done" || view.pages > 1 || view.total > PAGE_SIZES[0]) && <Pager page={view.page} pages={view.pages} total={view.total} onPage={view.setPage} hideSingle />}
       </div>
       <FullReview
         a={reading}
@@ -516,7 +521,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
         onDeny={(a) => void decide(a, "deny").then((ok) => ok && setReviewing(null))}
       />
       <Confirm
-        message={approving ? `確定核准這 ${approving.length} 筆？` : null}
+        message={approving ? `要核准下面 ${approving.length} 筆嗎？` : null}
         title="一次核准多筆"
         confirmLabel={`核准 ${approving?.length ?? 0} 筆`}
         facts={approving?.map((a): Fact => [`#${a.id} ${clean(actionLabel(a.action))}`, <Txt value={approvalLine(a)} />])}

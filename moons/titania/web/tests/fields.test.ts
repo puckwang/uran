@@ -273,7 +273,7 @@ describe("核准的風險", () => {
     expect(approvalRisk("package").icon).toBe("info");
     // Agent 的提問：低風險，原因說明核准不執行任何操作；摘要由 core 加上「<agent> asks:」開頭，假冒 FORCE PUSH 不會開頭
     expect(approvalRisk("ask", "dev asks: FORCE PUSH: replaces abc").risk).toBe("low");
-    expect(approvalRisk("ask").reason).toBe("只是回答，不執行操作");
+    expect(approvalRisk("ask").reason).toBe("只是問你的意見，不會執行任何操作。");
   });
   it("摘要的前幾行", () => {
     expect(firstLines("a\nb\nc", 5)).toEqual({ head: "a\nb\nc", more: false });

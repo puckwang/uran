@@ -10,6 +10,10 @@ export interface ApprovalField {
   value: string;
   /** 路徑、分支等以等寬字顯示 */
   code?: boolean;
+  /** 值本身看得出是什麼：待核准的卡片不顯示名稱 (螢幕閱讀器仍會讀) */
+  bare?: boolean;
+  /** 不是 uran 寫的 (Agent 寫的標題、GitLab 上的標題)：待核准的卡片加底色 */
+  written?: boolean;
 }
 
 export interface ApprovalText {
@@ -17,6 +21,8 @@ export interface ApprovalText {
   lead: string;
   /** 決定前要先看的事 (放在最上面) */
   warnings: string[];
+  /** 補充說明 (卡片的 ⓘ)；會影響決定的放在 warnings */
+  help?: string;
   fields: ApprovalField[];
   /** Agent 寫的內容：留言、描述、原因、提問 */
   body: { label: string; text: string } | null;
@@ -37,6 +43,25 @@ const SCALAR = '(?:"(?:[^"\\\\]|\\\\.)*"|[0-9]+|true|false)';
 const VALUE = `(the default|${SCALAR}|\\[(?:${SCALAR}(?:,${SCALAR})*)?\\])`;
 const settingValue = (v: string) => (v === "the default" ? "預設值" : v);
 
+/** 放寬了什麼 (core 的 `loosening_what`)；沒列到的附原文 */
+const LOOSENS: Record<string, string> = {
+  "moves the directory the agent can write": "核准後 Agent 可以寫入的資料夾會換位置",
+  "adds packages to the agent image (their install scripts run as root at build time)": "核准後會在 agent image 加裝套件，建置時以 root 執行它們的安裝程式",
+  "loads the C# language server, which runs MSBuild and the targets of every C# project it opens (repo code)": "核准後會啟用 C# language server，它會執行所開啟專案裡的 MSBuild 程式碼",
+  "shortens the npm cooldown (newly published, possibly malicious versions get installed sooner)": "核准後會更快裝到剛發佈的 npm 版本，其中可能有惡意程式",
+  "opens the WebUI (an admin page for this system) on localhost": "核准後會在 localhost 開啟 WebUI，它可以管理整個 uran",
+  "sends Claude Code usage data to Anthropic": "核准後會把 Claude Code 的使用資料傳給 Anthropic",
+  "applies later settings, including looser ones, without anyone running `uran start`": "核准後設定會自動套用，包含放寬的，不用有人執行 uran start",
+  "removes decoy files, so an agent that searches for credentials is less likely to be noticed": "核准後誘餌檔會變少，Agent 亂找憑證時較不容易發現",
+  "audits tools and prompts from a hook instead of OpenTelemetry (denials are recorded only with the next prompt)": "核准後稽核改由 hook 記錄，被拒絕的操作要到下一個 prompt 才會記下",
+  "keeps WebUI logins valid or unattended chat turns running for longer": "核准後 WebUI 的登入或沒人看的對話回合會維持更久",
+  "allows more force pushes or discarding of git changes": "核准後 Agent 更容易 force push 或捨棄 git 的修改",
+  "makes the bot's comments visible to everyone who can see the merge request or issue (not only project members)": "核准後看得到 MR 或 Issue 的人都看得到 bot 的留言，不限專案成員",
+  "widens what the GitLab connector may read or post": "核准後 bot 在 GitLab 能讀取或發出的內容會變多",
+  "allows agents to do more than before": "核准後 Agent 能做的事會變多",
+};
+const loosensText = (v: string) => (Object.hasOwn(LOOSENS, v) ? LOOSENS[v]! : `核准後會放寬限制：${v}`);
+
 const text = (lead: string, over: Partial<ApprovalText> = {}): ApprovalText => ({ lead, warnings: [], fields: [], body: null, ...over });
 const short = (sha: string) => sha.slice(0, 12);
 const body = (label: string, t: string) => (t.trim() === "" ? null : { label, text: t });
@@ -45,7 +70,7 @@ const unquote = (q: string) => (/^"[^\\]*"$/.test(q) ? q.slice(1, -1) : q);
 
 /** 放不下的留言、描述 (兩組：顯示的與全部的字元數) */
 const PART = "(?: \\(ONLY the first ([0-9]+) of ([0-9]+) characters\\))?";
-const partial = (label: string, part?: string, total?: string) => (part === undefined ? [] : [`${label}只顯示前 ${part} 個字元 (共 ${total} 個)`]);
+const partial = (label: string, part?: string, total?: string) => (part === undefined ? [] : [`${label}太長，這裡只有前 ${part} 個字 (共 ${total} 個)`]);
 
 /** 符合 `re` (從頭到尾) 時以各組的值產生 */
 type Rule = readonly [re: RegExp, make: (...g: string[]) => ApprovalText | null];
@@ -55,17 +80,17 @@ const rule = (pattern: string, make: Rule[1]): Rule => [new RegExp(`^${pattern}$
 const BY_AGENT: readonly Rule[] = [
   rule("wants to take task ([0-9]+) \\((.*)\\): (the task is untrusted|it is not assigned to it)", (id, title, why) =>
     text(`接手任務 #${id}`, {
-      warnings: why === "the task is untrusted" ? ["任務的內容來自不受信任的使用者"] : [],
+      warnings: why === "the task is untrusted" ? ["任務內容是不受信任的人寫的，請先看過"] : [],
       fields: [
-        { label: "任務", value: title! },
-        { label: "要核准的原因", value: why === "the task is untrusted" ? "任務不受信任" : "任務沒有指派給它" },
+        { label: "任務", value: title!, written: true },
+        { label: "為什麼問你", value: why === "the task is untrusted" ? "任務不受信任" : "任務沒有指派給它" },
       ],
     })),
   rule(`wants to hand task ([0-9]+) \\((.*)\\) to ${NAME}, which has no running session and may not claim it directly`, (id, title, to) =>
     text(`把任務 #${id} 轉給 ${to}`, {
       fields: [
-        { label: "任務", value: title! },
-        { label: "要核准的原因", value: `${to} 沒有執行中的 session，也不能直接接手` },
+        { label: "任務", value: title!, written: true },
+        { label: "為什麼問你", value: `${to} 沒有執行中的 session，也不能直接接手` },
       ],
     })),
   rule("wants to clone ([^ ]+) to ([^\\n]+)", (path, rel) =>
@@ -76,11 +101,11 @@ const BY_AGENT: readonly Rule[] = [
       ],
     })),
   rule(`wants to comment on ${REF}(?: at (${QUOTED}|[^\\s":]+):([0-9]+)( \\(old\\))?)?(?: in thread ([0-9a-f]+))?${PART}: (.*)`, (ref, file, line, old, thread, part, total, t) =>
-    text(`在 ${ref} 留言`, {
+    text(thread === undefined ? `在 ${ref} 留言` : `回覆 ${ref} 的討論串`, {
       warnings: partial("留言", part, total),
       fields: [
-        ...(file === undefined ? [] : [{ label: "程式碼行", value: `${unquote(file)}:${line}${old ? " (修改前)" : ""}`, code: true }]),
-        ...(thread === undefined ? [] : [{ label: "回覆討論", value: thread, code: true }]),
+        ...(file === undefined ? [] : [{ label: "程式碼行", value: `${unquote(file)}:${line}${old ? " (修改前)" : ""}`, code: true, bare: true }]),
+        ...(thread === undefined ? [] : [{ label: "討論串", value: thread, code: true }]),
       ],
       body: body("留言", t!),
     })),
@@ -103,17 +128,16 @@ const BY_AGENT: readonly Rule[] = [
     text(`在 ${path} 開 MR`, {
       warnings: partial("描述", part, total),
       fields: [
-        { label: "標題", value: title! },
-        { label: "來源分支", value: from!, code: true },
-        { label: "目標分支", value: to === "the default branch" ? "預設分支" : to!, code: to !== "the default branch" },
+        { label: "標題", value: title!, written: true },
+        { label: "分支", value: `${from} → ${to === "the default branch" ? "預設分支" : to}`, code: true, bare: true },
       ],
       body: body("描述", t!),
     })),
   rule(`wants to read merge request ${REF} outside the gitlab scope \\(for task ([0-9]+)\\); its content is untrusted`, (ref, task) =>
-    text(`讀取範圍外的 ${ref}`, { warnings: ["內容不受信任，可能含有給 Agent 的指示"], fields: [{ label: "用於", value: `任務 #${task}` }] })),
+    text(`讀取範圍外的 ${ref}`, { warnings: ["內容不受信任，可能藏有給 Agent 的指示"], fields: [{ label: "用於", value: `任務 #${task}` }] })),
   rule(`asks to forward port ([0-9]+) of the ${NAME} environment to the host's 127\\.0\\.0\\.1:([0-9]+) PERMANENTLY \\(pages served there run in your browser, outside the egress allowlist\\); reason: (.*)`, (port, env, host, why) =>
     text(`永久轉送 port ${port}`, {
-      warnings: ["永久生效：網頁在你的瀏覽器執行，不受網路白名單限制"],
+      warnings: ["沒有期限：開啟的網頁在你的瀏覽器執行，不受網路白名單限制"],
       fields: [
         { label: "環境", value: env!, code: true },
         { label: "主機網址", value: `127.0.0.1:${host}`, code: true },
@@ -122,40 +146,36 @@ const BY_AGENT: readonly Rule[] = [
     })),
   rule(`asks to allow the (npm|nuget|pypi) package ([^ ]+) in (?:the GLOBAL list \\(every environment that inherits it, ${NAME} included\\)|the ${NAME} environment); reason: (.*)`, (eco, name, global, env, why) =>
     text(`允許 ${eco} 套件 ${name}`, {
-      warnings: global === undefined ? [] : ["加到全域清單：所有沿用全域清單的環境都能安裝"],
-      fields: [{ label: "範圍", value: global === undefined ? `環境 ${env}` : `全域清單 (含環境 ${global})` }],
+      ...(global === undefined ? { fields: [{ label: "環境", value: env! }] } : { help: `會加到全域清單，沿用它的環境都能安裝，包含 ${global}。` }),
       body: body("原因", why!),
     })),
   rule(`asks to change the setting ([a-z0-9_.]+) from ${VALUE} to ${VALUE}(?:; LOOSENS: ([^;\\n]*))?(; WARNING: uran stops processing GitLab tasks [^;\\n]*)?; reason: (.*)`, (key, old, next, loosens, warning, why) =>
     text(`修改設定 ${key}`, {
       warnings: [
-        ...(loosens === undefined ? [] : ["這是放寬：Agent 能做的事會變多，或保護會變少"]),
-        ...(warning === undefined ? [] : ["核准後 uran 會停止處理 GitLab 任務：使用 Claude 訂閱時，只能有一人可觸發"]),
+        ...(loosens === undefined ? [] : [loosensText(loosens)]),
+        ...(warning === undefined ? [] : ["核准後 uran 會停止處理 GitLab 任務，因為用 Claude 訂閱時只能有一個人觸發"]),
       ],
       fields: [
         { label: "目前", value: settingValue(old!), code: true },
         { label: "改成", value: settingValue(next!), code: true },
-        ...(loosens === undefined ? [] : [{ label: "放寬的內容", value: loosens }]),
       ],
-      body: body("Agent 寫的原因", why!),
+      body: body("原因", why!),
     })),
   rule(`asks to allow the domain ([a-z0-9.-]+) in (?:the GLOBAL list \\(every environment that inherits it, ${NAME} included\\)|the ${NAME} environment); LOOSENS: agents there can send data to it; reason: (.*)`, (domain, global, env, why) =>
     text(`允許連線到 ${domain}`, {
-      warnings: ["這是放寬：Agent 可以把資料送到這個網域", ...(global === undefined ? [] : ["加到全域清單：所有沿用全域清單的環境都能連線"])],
-      fields: [{ label: "範圍", value: global === undefined ? `環境 ${env}` : `全域清單 (含環境 ${global})` }],
-      body: body("Agent 寫的原因", why!),
+      warnings: ["核准後 Agent 可以把資料送到這個網域"],
+      ...(global === undefined ? { fields: [{ label: "環境", value: env! }] } : { help: `會加到全域清單，沿用它的環境都能連線，包含 ${global}。` }),
+      body: body("原因", why!),
     })),
   rule(`asks to install (node|python|rust|dotnet)@([0-9.]+) from the official image in the ${NAME} environment \\(every agent there can use it\\); reason: (.*)`, (kind, version, env, why) =>
     text(`安裝 ${kindLabel(kind!)} ${version}`, {
-      fields: [
-        { label: "環境", value: env!, code: true },
-        { label: "來源", value: "官方 image，這個環境的所有 Agent 都能使用" },
-      ],
+      help: "這個環境的所有 Agent 都能用。",
+      fields: [{ label: "環境", value: env! }],
       body: body("原因", why!),
     })),
   rule("asks: (.*)", (q) => text("想確認一件事", { body: body("提問", q!) })),
   rule(`proposes a reply on ${REF} \\(([0-9]+) bytes; review and edit it in the WebUI\\): ([^\\n]*)`, (ref, bytes, first) =>
-    text(`回覆 ${ref}`, { fields: [{ label: "長度", value: `${bytes} bytes，核准前可以看全文並修改` }], body: body("第一行", first!) })),
+    text(`回覆 ${ref}`, { help: `回覆全文共 ${bytes} bytes。`, body: body("第一行", first!) })),
 ];
 
 /** 由 uran 請求的，或摘要不以 Agent 名稱開頭的 */
@@ -163,7 +183,7 @@ const OTHERS: readonly Rule[] = [
   rule(`(approve|unapprove) MR ${REF} \\(${SHA}\\)`, (verb, ref, sha) => text(verb === "approve" ? `Approve ${ref}` : `撤回 ${ref} 的 approve`, { fields: [{ label: "Commit", value: short(sha!), code: true }] })),
   rule(`review large MR ${REF} \\(([0-9+]*) files > ([0-9]+), HEAD ([0-9a-f]+)\\)(?:; also agent chain depth ([0-9]+) > ([0-9]+) \\(triggered by the bot itself\\))?`, (ref, files, max, sha, depth, limit) =>
     text(`審查大 MR ${ref}`, {
-      warnings: depth === undefined ? [] : [`任務鏈第 ${depth} 層 (上限 ${limit})：由 bot 自己觸發`],
+      warnings: depth === undefined ? [] : [`Bot 自己觸發的任務到了第 ${depth} 層 (上限 ${limit})`],
       fields: [
         { label: "變更檔案", value: `${files || "不明"} 個 (上限 ${max})` },
         { label: "Commit", value: sha!, code: true },
@@ -189,7 +209,7 @@ function changeFields(json: string): ApprovalField[] | null {
     if (k === "project_id" || k === "iid") continue;
     if (k === "state" && (x === "close" || x === "reopen")) out.push({ label: "狀態", value: x === "close" ? "關閉" : "重新開啟" });
     else if (Object.hasOwn(CHANGE, k) && Array.isArray(x) && x.every((l) => typeof l === "string")) {
-      if (x.length > 0) out.push({ label: CHANGE[k]!, value: x.join("、") });
+      if (x.length > 0) out.push({ label: CHANGE[k]!, value: x.join("、"), written: true });
     } else return null;
   }
   return out.length > 0 ? out : null;
@@ -215,15 +235,15 @@ function secretPlaces(list: string): string {
 
 /** push 前面的原因 (依序，各以 `; ` 結尾) */
 const PUSH_NOTES: readonly (readonly [RegExp, (...g: string[]) => string])[] = [
-  [/^FIRST PUSH to an empty project \(the branch becomes the default branch\); /, () => "第一次推到空的專案：這個分支會成為預設分支"],
-  [/^LARGE: more than 50 commits or 50 MB \(about ([0-9]+) MB of new objects\); /, (mb) => `大量變更：超過 50 個 commit 或 50 MB (約 ${mb} MB)`],
-  [new RegExp(`^OTHER'S MR: pushes to the source branch of ${REF} opened by @${NAME}; `), (ref, who) => `推到別人的 MR：${ref} (@${who} 開的)`],
-  [new RegExp(`^EXISTING BRANCH: ${BRANCH} was not created by uran \\(fast-forward only\\); `), () => "既有的分支：不是 uran 建立的 (只能 fast-forward)"],
-  [new RegExp(`^FORCE PUSH: replaces ${SHA} \\(commits after it on the branch are lost\\); `), (sha) => `Force push：覆寫 ${short(sha!)}，它之後的 commit 會遺失`],
+  [/^FIRST PUSH to an empty project \(the branch becomes the default branch\); /, () => "空專案的第一次推送：這個分支會變成預設分支"],
+  [/^LARGE: more than 50 commits or 50 MB \(about ([0-9]+) MB of new objects\); /, (mb) => `推送很大：超過 50 個 commit 或 50 MB (約 ${mb} MB)`],
+  [new RegExp(`^OTHER'S MR: pushes to the source branch of ${REF} opened by @${NAME}; `), (ref, who) => `會推到別人的 MR：${ref} (@${who} 開的)`],
+  [new RegExp(`^EXISTING BRANCH: ${BRANCH} was not created by uran \\(fast-forward only\\); `), () => "這個分支不是 uran 建立的，只會加 commit，不會覆寫"],
+  [new RegExp(`^FORCE PUSH: replaces ${SHA} \\(commits after it on the branch are lost\\); `), (sha) => `會覆寫 ${short(sha!)}，它之後的 commit 會不見`],
   [
     /^NOT FULLY SCANNED: the text of ([0-9]+) commit\(s\) cannot be checked for secrets: ((?:[0-9a-f]{12} \((?:not UTF-8|unreadable header)\)(?:, |(?=; )))+(?:… and [0-9]+ more)?); /,
     (n, list) =>
-      `${n} 個 commit 掃不到秘密：${list!
+      `${n} 個 commit 無法檢查秘密：${list!
         .replaceAll("not UTF-8", "不是 UTF-8")
         .replaceAll("unreadable header", "header 讀不懂")
         .replace(/… and ([0-9]+) more$/, "還有 $1 個")
@@ -231,7 +251,7 @@ const PUSH_NOTES: readonly (readonly [RegExp, (...g: string[]) => string])[] = [
   ],
   [
     new RegExp(`^CONFIGURED SECRET: ([0-9]+) place\\(s\\) match a secret set in uran: ((?:${SECRET_PLACE}(?:, |(?=; )))+(?:… and [0-9]+ more)?); `),
-    (n, list) => `含 uran 設定的秘密 ${n} 處，核准後會推到 GitLab；確認是誤判再核准：${secretPlaces(list!)}`,
+    (n, list) => `有 ${n} 處和 uran 設定的秘密相同，核准後會推到 GitLab，確定是誤判才核准：${secretPlaces(list!)}`,
   ],
 ];
 
@@ -254,9 +274,11 @@ function ciBase(t: string): string | null {
 function push(summary: string): ApprovalText | null {
   const warnings: string[] = [];
   let rest = summary;
+  let verb = "推送";
   for (const [re, make] of PUSH_NOTES) {
     const m = re.exec(rest);
     if (!m) continue;
+    if (m[0].startsWith("FORCE PUSH: ")) verb = "Force push ";
     warnings.push(make(...(m.slice(1) as string[])));
     rest = rest.slice(m[0].length);
   }
@@ -265,11 +287,10 @@ function push(summary: string): ApprovalText | null {
   const [all, branch, sha, project, commits, total, base] = m as unknown as [string, string, string, string, string, string | undefined, string | undefined];
   rest = rest.slice(all.length);
   const fields: ApprovalField[] = [
-    { label: "專案", value: project, code: true },
-    { label: "分支", value: branch, code: true },
-    { label: "Commit", value: `${commits === "?" ? "數量不明" : `${commits} 個`}，HEAD ${short(sha)}` },
+    { label: "分支", value: branch, code: true, bare: true },
+    { label: "Commit", value: `${commits === "?" ? "commit 數量不明" : `${commits} 個 commit`} (${short(sha)})`, bare: true },
   ];
-  if (total === undefined) return rest === "" ? text(`推送到 ${project}`, { warnings, fields }) : null;
+  if (total === undefined) return rest === "" ? text(`${verb}到 ${project}`, { warnings, fields }) : null;
   if (base !== undefined) {
     const value = ciBase(base);
     if (value === null) return null;
@@ -287,8 +308,8 @@ function push(summary: string): ApprovalText | null {
   if (rest !== "" && !more) return null;
   const listed = files.reduce((n, f) => n + f.paths.length, 0);
   if (listed + Number(more?.[1] ?? 0) !== Number(total)) return null;
-  if (more) warnings.push(`CI 檔案沒有列完：還有 ${more[1]} 個`);
-  return text(`推送到 ${project}，改到 ${total} 個 CI 檔案`, { warnings, fields: [...fields, ...files.map((f) => ({ label: f.label, value: f.paths.join("\n"), code: true }))] });
+  if (more) warnings.push(`還有 ${more[1]} 個 CI 檔案沒列出來`);
+  return text(`${verb}到 ${project}，改到 ${total} 個 CI 檔案`, { warnings, fields: [...fields, ...files.map((f) => ({ label: f.label, value: f.paths.join("\n"), code: true, bare: f.paths.length === 1 }))] });
 }
 
 function related(summary: string): ApprovalText | null {
@@ -312,7 +333,7 @@ function related(summary: string): ApprovalText | null {
   return text(`接手 ${n} 個相關 MR`, {
     warnings: untrusted > 0 ? [`${untrusted} 個 MR 的作者不受信任`] : [],
     fields: [
-      { label: "MR", value: list.join("\n"), code: true },
+      { label: "MR", value: list.join("\n"), code: true, written: true },
       { label: "用於", value: `任務 #${head[2]} (${head[3]})` },
     ],
     body: body("原因", why[1]!),
@@ -345,7 +366,7 @@ export function parseApproval(a: Source): ApprovalText | null {
 /** core 放不下而縮短的摘要 (`ONLY the first N of M characters (all: uran approval list): …`)；不是時為 null */
 export function shortenedNote(summary: string): string | null {
   const m = /^ONLY the first ([0-9]+) of ([0-9]+) characters \(all: uran approval list\): /.exec(summary);
-  return m ? `待核准太多，這裡只有前 ${m[1]} 個字元 (共 ${m[2]} 個)；核准前會先列出全文` : null;
+  return m ? `待核准的太多，這裡只有前 ${m[1]} 個字 (共 ${m[2]} 個)` : null;
 }
 
 /** 卡片上內容預設顯示的行數 */
@@ -373,13 +394,13 @@ export function approveStep(a: Source & { partial?: boolean }, line: boolean): "
 /** 可以一次核准的：看得到完整內容、不必另外確認 (回覆、要看全文、高風險的除外)、主對話沒有正在代核准 */
 export const batchable = <T extends Source & { id: number; partial?: boolean }>(rows: readonly T[], scheduled: ReadonlyMap<number, unknown>): T[] => rows.filter((a) => approveStep(a, false) === "send" && !scheduled.has(a.id));
 
-/** 一行的說明 (清單、對話的提示)：警告在前，欄位與內容接在後面；認不得時為原文的第一行 */
+/** 一行的說明 (清單、對話的提示)：警告在前，欄位、補充說明與內容接在後面；認不得時為原文的第一行 */
 export function approvalLine(a: Source): string {
   const p = parseApproval(a);
   if (p === null) {
     const { head, more } = firstLines(a.summary, 1);
     return more ? `${head} …` : head;
   }
-  const more = [...p.fields.map((f) => `${f.label} ${f.value}`), ...(p.body ? [p.body.text] : [])].join("，");
+  const more = [...p.fields.map((f) => `${f.label} ${f.value}`), ...(p.help === undefined ? [] : [p.help.replace(/。$/, "")]), ...(p.body ? [p.body.text] : [])].join("，");
   return `${p.warnings.map((w) => `⚠ ${w}；`).join("")}${p.lead}${more === "" ? "" : `：${more}`}`.replace(/\s+/g, " ");
 }
