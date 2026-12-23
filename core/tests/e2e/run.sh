@@ -108,6 +108,13 @@ printf '%s\n' "$TOKEN" | "$UR" secret set gitlab-bot-token
 # oberon 只在有 Agent 開了任務佇列時輪詢 To-Do；main 接手未指派的 GitLab 任務
 "$UR" agent main --modes tasks </dev/null
 
+# image 依執行的 uid 加入帳號：CI 的 runner 不是 1000 (macOS 也不是)，建置與簽章容器都要能用
+log "SSH key (adds the SSH client and the signing container)"
+ssh-keygen -q -t ed25519 -N '' -C e2e -f "$WORK/ssh-key"
+ssh-keygen -q -t ed25519 -N '' -C host -f "$WORK/ssh-host"
+echo "ssh.test $(cut -d' ' -f1,2 "$WORK/ssh-host.pub")" >"$WORK/ssh-known"
+"$UR" ssh add e2e --to deploy@ssh.test --key "$WORK/ssh-key" --known-hosts "$WORK/ssh-known" --yes
+
 log "uran start (builds every image)"
 "$UR" start
 
@@ -146,6 +153,16 @@ done
 
 log "agent folder"
 "$UR" agent main --shell -- true </dev/null
+
+log "SSH signing container"
+check "ssh accepts the container's uid" in_agent ssh -G deploy@ssh.test
+ssh_key_listed() {
+    in_agent env SSH_AUTH_SOCK=/run/uran-ssh/agent.sock ssh-add -l |
+        grep -qF "$(ssh-keygen -lf "$WORK/ssh-key.pub" | cut -d' ' -f2)"
+}
+check "the agent reaches the signing container's key" ssh_key_listed
+# 有 SSH key 時 compose 覆寫檔另加 security_opt：是附加，不是取代
+check "the agent keeps no-new-privileges" in_agent grep -qE '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
 
 log "GitLab To-Do → Task List (polling at most every 60 s)"
 mr=""
