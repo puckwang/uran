@@ -429,6 +429,10 @@ pub enum Op {
     MarketAdd(MarketAdd),
     MarketRemove(MarketName),
     MarketBrowse(MarketName),
+    /// SSH 登入 (`docs/cli/ssh.md`)：由主機抓取 host key (要連到使用者填的主機)、產生並加入一把 key (放寬)、移除
+    SshScan(crate::ssh::SshScan),
+    SshAdd(crate::ssh::SshAdd),
+    SshRemove(crate::ssh::SshRemove),
     EnvClaudeSet(EnvClaudeSet),
     EnvClaudeEdit(EnvClaudeEdit),
     EnvClaudeEditStop(ByName),
@@ -591,6 +595,9 @@ impl Op {
             Op::MarketAdd(_) => "claude.market_add",
             Op::MarketRemove(_) => "claude.market_remove",
             Op::MarketBrowse(_) => "claude.market_browse",
+            Op::SshScan(_) => "ssh.scan",
+            Op::SshAdd(_) => "ssh.add",
+            Op::SshRemove(_) => "ssh.remove",
             Op::EnvClaudeSet(_) => "environments.claude_set",
             Op::EnvClaudeEdit(_) => "environments.claude_edit",
             Op::EnvClaudeEditStop(_) => "environments.claude_edit_stop",
@@ -720,6 +727,8 @@ impl Op {
                 | Op::ChatsUnqueue(_)
                 | Op::SchedulesSave(_)
                 | Op::SchedulesAct(_)
+                | Op::SshAdd(_)
+                | Op::SshRemove(_)
                 | Op::UpstreamsAdd(_)
                 | Op::UpstreamsRemove(_)
                 | Op::UpstreamsOrder(_)
@@ -754,6 +763,7 @@ impl Op {
                 | Op::AuditRecords(_)
                 | Op::LearnReview(_)
                 | Op::MarketBrowse(_)
+                | Op::SshScan(_)
                 | Op::TasksDrafts(_)
                 | Op::ChatsDiff(_)
                 | Op::GitLabList(_)
@@ -821,6 +831,9 @@ impl Op {
             Op::ClaudeRemove(a) | Op::ClaudeUpdate(a) => serde_json::to_value(a),
             Op::MarketAdd(a) => serde_json::to_value(a),
             Op::MarketRemove(a) | Op::MarketBrowse(a) => serde_json::to_value(a),
+            Op::SshScan(a) => serde_json::to_value(a),
+            Op::SshAdd(a) => serde_json::to_value(a),
+            Op::SshRemove(a) => serde_json::to_value(a),
             Op::EnvClaudeSet(a) => serde_json::to_value(a),
             Op::EnvClaudeEdit(a) => serde_json::to_value(a),
             Op::EnvClaudeEditStop(a) => serde_json::to_value(a),
@@ -1000,6 +1013,9 @@ impl Request {
             "claude.market_add" => Op::MarketAdd(args(raw.args).map_err(|e| (Some(id), e))?),
             "claude.market_remove" => Op::MarketRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "claude.market_browse" => Op::MarketBrowse(args(raw.args).map_err(|e| (Some(id), e))?),
+            "ssh.scan" => Op::SshScan(args(raw.args).map_err(|e| (Some(id), e))?),
+            "ssh.add" => Op::SshAdd(args(raw.args).map_err(|e| (Some(id), e))?),
+            "ssh.remove" => Op::SshRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_set" => Op::EnvClaudeSet(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_edit" => Op::EnvClaudeEdit(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_edit_stop" => Op::EnvClaudeEditStop(args(raw.args).map_err(|e| (Some(id), e))?),

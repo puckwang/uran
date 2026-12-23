@@ -194,6 +194,7 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
 - **oberon-github**：不持有 token，只取公開 repo
 - **SSH**：私鑰 `ssh-<名稱>` 只交給那個 Environment 的簽章容器，見 [`uran ssh`](cli/ssh.md#運作)
     - 經 `exec` 的 stdin 交付，不在環境變數、image、compose、log
+    - 在 WebUI 加入時由 core 產生，不經過瀏覽器與 titania；沒有讀出或匯入私鑰的 op
 - **私有套件 registry**：憑證 `registry-<名稱>` 只交給 portia
     - core 寫到 `build/config/registry/`，唯讀掛進 portia 容器
     - 不在環境變數、`portia.toml`、image、稽核、log
@@ -216,7 +217,11 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 其他 Environment 的 agent 可經共用的 workspace 或 `agents` 網路請它代為執行，見下方的 Environment
     - `ssh` 指令的權限規則對所有 Environment 生效，沒有金鑰的 Environment 連不到也簽不了
     - agent 可以清掉或鎖住 `ssh-agent`，最多 30 秒後恢復
-- **SSH 可繞過 GitLab connector**：放行 GitLab 主機的 SSH 並把公鑰加到 GitLab 時，push 不經 uran 的秘密掃描與核准；`uran ssh add` 會警告
+- **SSH 可繞過 GitLab connector**：放行 GitLab 主機的 SSH 並把公鑰加到 GitLab 時，push 不經 uran 的秘密掃描與核准；`uran ssh add` 與 WebUI 會警告
+- **從 WebUI 加入 SSH 主機**：能登入 WebUI 的人就能放行一台主機，不需要終端機確認
+    - titania 被攻破時，可以在畫面上換掉公鑰，你貼到主機後攻擊者就能登入；也可以顯示假的主機指紋。貼上前以 `uran ssh list` 核對公鑰
+    - 抓取主機指紋由主機直接連線，不經 egress，可用來探測區域網路有哪些 SSH 主機。解析到 loopback、metadata 或 uran 網段時不連線，失敗的原因不分辨，每分鐘最多 10 次，連線前先寫稽核
+    - 移除只收回 uran 的 key，主機 `authorized_keys` 的那一行要自己刪除
 - **移除網域不切斷既有連線**：egress 以重新載入套用白名單，移除前已建立的 CONNECT tunnel 到關閉前仍可使用
     - `host:port` 與 SSH 金鑰例外：移除、暫停時重建 egress，立即切斷
     - 新的連線立即依新白名單判斷；要立刻切斷時 `uran stop` 後 `uran start`

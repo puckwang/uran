@@ -596,12 +596,37 @@ export interface EnvironmentView {
   container: string;
   /** 永久轉送的 port (寫在設定；以 /api/forwards/start、stop 變更) */
   forwards: number[];
-  /** SSH 金鑰能登入的 `帳號@主機:port` (只能以 `uran ssh` 變更) */
-  ssh: string[];
+  /** SSH 登入的 key (以 /api/environments/ssh/add、remove 變更) */
+  ssh: SshKeyView[];
   /** Environment 層的 settings.json (與全域合併後成為容器內的 ~/.claude/settings.json) */
   settings?: string;
   /** 「讓 Agent 修改」的狀態；沒有時為 null */
   claude_edit?: ClaudeEditView | null;
+}
+
+export interface SshKeyView {
+  name: string;
+  /** `帳號@主機:port` */
+  destinations: string[];
+  /** 公鑰的指紋；私鑰讀不到時為 null */
+  fingerprint: string | null;
+  /** 要加進主機 authorized_keys 的一行；私鑰讀不到時為 null */
+  authorized_key: string | null;
+}
+
+/** POST /api/environments/ssh/scan */
+export interface SshScanned {
+  host_key: string;
+  fingerprint: string;
+  /** 設定的 GitLab 主機 */
+  gitlab: boolean;
+}
+
+/** POST /api/environments/ssh/add */
+export interface SshAdded {
+  key: SshKeyView;
+  /** 簽章容器沒有在執行 (例如環境的第一把 key)：要執行 `uran start` 才能使用 */
+  start: boolean;
 }
 
 /** `pending_on` (等 session 結束後開始)、`on` (修改中)、`pending_off` (等 session 結束後收回)、`review` (待檢視) */

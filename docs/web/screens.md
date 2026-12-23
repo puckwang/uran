@@ -18,7 +18,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | GitLab | `#/gitlab[?kind=&state=&project=&q=&item=]` | 讀寫 MR、Issue 與留言，指派給 Agent，見 [GitLab 頁](gitlab.md) |
 | 核准 | `#/approvals[?status=&kind=&agent=&q=]` | 處理 agent 的核准請求 |
 | 環境 | `#/environments` | 環境清單、listen 的 port、轉送 (設定 → 管理環境) |
-| 環境頁 | `#/environments/<名稱>` | 一個環境的網域、套件、容器、Claude 設定 |
+| 環境頁 | `#/environments/<名稱>` | 一個環境的網域、套件、容器、SSH 登入、Claude 設定 |
 | | `#/environments/_new` | 新增環境 |
 | 稽核紀錄 | `#/audit/<分頁>[?q=<關鍵字>]` | 主機稽核、Prospero 紀錄、log |
 | 設定 | `#/settings/<分頁>` | 設定鍵、權限、白名單、Secret、Claude 設定、維護 |
@@ -299,12 +299,18 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 ### Environment 頁
 
-- 頂端的區段導覽：網域、套件、容器、Claude 設定 (新增時沒有)。
+- 頂端的區段導覽：網域、套件、容器、SSH 登入、Claude 設定 (新增時沒有)。
 - 設定：網域、套件、清單外的套件請求、容器的生命週期與閒置分鐘數。名稱只在新增時設定，不能與既有的同名。有未儲存的變更時，儲存列固定在底部。不含 CLAUDE.md，它在 Claude 設定區段另外儲存。
 - 新增含子網域或 `*` 的項目，或由「只用自己的」改成也用全域白名單時，儲存前先確認。
 - 繼承全域時清單停用，不檢查，不合格的清單不送出。生命週期為「一直執行」時閒置分鐘數停用、不檢查。
 - 改名：規則同 [`uran env rename`](../cli/agents.md#uran-env)。`default` 不能改名，暫時轉送與對話跟著改名。
 - 刪除：輸入 Environment 名稱確認，永久與暫時轉送、`~/.uran/environments/<名稱>/` 一併移除。規則同 [`uran env remove`](../cli/agents.md#uran-env)：`default`、有 Agent 使用、被誘餌鎖住的不能刪除。
+- SSH 登入：建立後才有，加入與移除立即生效，不必按「儲存環境設定」。表格列出名稱、能登入的主機、公鑰指紋，可看公鑰、移除。
+  - 加入主機分三步：填帳號、主機、port、名稱；核對 uran 抓到的主機指紋；把顯示的公鑰加到主機的 `authorized_keys`。第二步按「指紋相同，加入」才產生 key，之前取消不留下任何東西。
+  - 主機是設定的 GitLab 時，第二步提醒 push 不經過秘密掃描與核准。
+  - 所有 Environment 都還沒有 key 時，第二步說明 [`ssh` 指令的預設](../cli/ssh.md#行為)對所有 Environment 改為 `notify`。
+  - 簽章容器沒有在執行時 (例如第一把 key)，第三步提醒先在終端機執行 `uran start`。
+  - 移除前確認；所有 Agent 的網路會中斷幾秒，主機 `authorized_keys` 的那一行要自己刪除。
 - Claude 設定：建立後才有。編輯 Environment 層的 `CLAUDE.md`、`settings.json`，高風險欄位要確認。
 - [讓 Agent 修改](components.md#共用元件)期間停用 Claude 設定的編輯。
 

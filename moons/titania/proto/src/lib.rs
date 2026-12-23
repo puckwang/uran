@@ -15,6 +15,7 @@ pub mod registry;
 pub mod review;
 pub mod schedules;
 pub mod settings;
+pub mod ssh;
 pub mod text;
 pub mod usage;
 pub mod wire;

@@ -364,7 +364,7 @@ flowchart LR
 
 ## `[ssh.<名稱>]`
 
-以 `uran ssh` 修改 ([CLI](cli/ssh.md))，私鑰在 `secrets/ssh-<名稱>`。最多 32 個。
+以 `uran ssh` ([CLI](cli/ssh.md)) 或 WebUI 的環境頁修改，私鑰在 `secrets/ssh-<名稱>`。最多 32 個。
 
 - `environment`：可使用的 Environment
 - `destinations`：`帳號@主機:port`，1 到 16 個

@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### Added
+- WebUI 的環境頁可以設定 SSH 登入：填主機、核對指紋、把顯示的公鑰加到主機，不用自己執行 `ssh-keygen`、`ssh-keyscan`。私鑰由 uran 產生，不經過瀏覽器。能登入 WebUI 的人因此可以放行 SSH 主機；抓指紋時 uran 會從你的電腦連到你填的主機
+- `uran ssh list` 多一欄：要加進主機 `authorized_keys` 的公鑰
+
 ## [0.6.1] - 2026-12-23
 
 ### 升級注意
