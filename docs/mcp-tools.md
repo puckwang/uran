@@ -99,7 +99,7 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 - `message_thread`：`{thread_id, text}` 送下一句給回合已結束的 Thread
 - `read_thread`：`{thread_id, view?, before?, step?}` 狀態、`report` 與[執行歷程](web/threads.md#看執行歷程)；可以讀下層的任何一層。自己開的 Thread 正在等可以代答的權限詢問時另有 `prompt` (`request_id` 與輸入；輸入超過 8 KiB 時為 `null`，完整內容在通知裡)
     - `view: texts` (預設)：最後 20 段 Agent 的文字 (每段 ≤ 4000 字元)
-    - `view: steps`：最多 50 步的清單，`before` 往前翻頁
+    - `view: steps`：最多 50 步的清單，`before` 往前翻頁；`earlier_deleted` 表示更早的步驟已刪除
     - `step`：單一步驟的輸入與結果 (各 ≤ 8000 字元)，不和 `view`、`before` 一起用
 - `list_threads`：`{tree?}` 這段主對話的 Thread；`tree: true` 含下層的下層；太多時省略較舊的並標 `truncated`
 - `close_thread`：`{thread_id}` 封存回合已結束的 Thread (它的任務跟著結束，下層的 Thread 一併封存)

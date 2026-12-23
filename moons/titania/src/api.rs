@@ -1162,7 +1162,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             view!(chats::ChatList, Op::ChatsList(ListArgs { all }))
         }
         Route::ChatsEvents => {
-            let args: chats::ChatEvents = try_parse!(query_args(
+            let args: chats::ChatEvents = try_parse!(optional_args(
                 json!({"id": "00000000-0000-4000-8000-000000000000", "after": 0}),
                 // `0` 是合法的起點 (decimal 不收前導 0)
                 &[
@@ -1174,7 +1174,8 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                         } else {
                             num(q, "after")
                         }
-                    )
+                    ),
+                    ("before", num(q, "before")),
                 ]
             ));
             view!(chats::ChatEventsPage, Op::ChatsEvents(args))
