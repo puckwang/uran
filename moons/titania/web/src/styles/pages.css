@@ -924,6 +924,17 @@
   gap: 2px 16px;
 }
 
+.restart-why {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.restart-effects {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 22px;
+}
+
 .sys-logbar {
   display: flex;
   align-items: center;
@@ -4532,6 +4543,28 @@ a.ov-plain:hover {
   line-height: 22px;
   overflow-wrap: anywhere;
 }
+/* 文字中提到的 Thread：和一般連結 (只有顏色) 區分；標題長時跟著文字換行 */
+.ch-mention {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--pri-bg);
+  color: var(--pri);
+  font-weight: 500;
+  text-decoration: none;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.ch-mention:hover {
+  text-decoration: underline;
+}
+.ch-mention .icon {
+  margin-right: 3px;
+  vertical-align: -1px;
+}
+/* 你的訊息底色就是 --pri-bg */
+.ch-bubble .ch-mention {
+  background: var(--surface);
+}
 /* Agent 的選擇題 (AskUserQuestion) */
 .ch-question {
   display: grid;
@@ -4717,6 +4750,19 @@ a.ov-plain:hover {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
+}
+/* 還沒回答的權限詢問集中在對話最後 */
+.ch-permits {
+  display: grid;
+  gap: 8px;
+  max-width: var(--ch-content-w, 820px);
+  margin: 12px auto 0;
+}
+.ch-permits-a {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 .ch-permit.ask {
   border-color: var(--warn-dot);
@@ -5612,6 +5658,11 @@ a.ov-plain:hover {
 }
 
 /* 核准：同一個任務的多個核准 */
+.ap-batch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .ap-group {
   display: flex;
   flex-direction: column;
@@ -6630,6 +6681,17 @@ button.co-tc-n:hover {
   font-size: 12px;
 }
 
+/* 內建規則 */
+.perm-mode .sel {
+  width: 152px;
+}
+
+@container tw (max-width: 560px) {
+  .perm-mode .sel {
+    width: 136px;
+  }
+}
+
 /* 網路白名單的狀態欄：狀態文字與暫停／恢復按鈕 */
 .net-state .btn {
   margin-left: 8px;
@@ -7132,5 +7194,68 @@ a.mode-chip:hover {
   /* 面板自己捲動，不把整頁撐高 */
   .ch-wrap.split > .co-board {
     contain: size;
+  }
+}
+
+/* 環境頁的「SSH 登入」 */
+.env-ssh-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.grid td.ssh-fp {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ssh-act {
+  white-space: nowrap;
+  text-align: right;
+}
+
+.ssh-act .btn + .btn {
+  margin-left: 6px;
+}
+
+.ssh-step {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+.ssh-host {
+  display: grid;
+  grid-template-columns: 1fr 88px;
+  gap: 0 10px;
+}
+
+.ssh-key {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 0 12px;
+}
+
+.ssh-key pre {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ssh-notes {
+  padding-left: 18px;
+}
+
+@container tw (max-width: 720px) {
+  .grid.t-cards td.ssh-act {
+    padding-top: 4px;
+    text-align: left;
   }
 }

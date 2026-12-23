@@ -177,7 +177,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
 - **daemon**：`uran start` 在背景啟動，`uran stop`、`uran down` 停止
     - log 在 `state/daemon.log`，見 [cli/README.md](cli/README.md#uran-logs)
     - 每分鐘停止閒置的 Environment 容器
-    - GitLab 設定、秘密、workspace 位置、WebUI 設定、agent 容器的 compose 變數 (`agent.memory`、`cpus`、`git_user_*`、`apt_packages`、`lsp`、`npm_min_age_days`)、`db.enabled`、`engine`、uran binary 改變時，`uran start`、`uran agent` 重啟 daemon
+    - GitLab 設定、秘密、workspace 位置、WebUI 設定、agent 容器的 compose 變數 (`agent.memory`、`cpus`、`git_user_*`、`apt_packages`、`lsp`、`npm_min_age_days`)、`db.enabled`、`engine`、uran binary 改變時，`uran start`、`uran agent` 重啟 daemon；也可從 WebUI [套用並重啟](web/README.md#重啟)，或設定自動重啟
     - 重啟前，存檔的 GitLab 收緊已立即生效，見 [GitLab 設定](gitlab/configuration.md)
     - 全域鎖 `state/uran.lock` 與 `state/daemon.pid` 是檔案鎖：持有的程序結束 (含當機、重開機) 時自動釋放
     - session 紀錄 `state/sessions/<pid>`：pid 存在且在紀錄寫入前就已啟動才算執行中 (殘留紀錄的 pid 被重用時不算)
@@ -230,11 +230,14 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
     - 同一個 API 回應 (`message.id`) 只算一次：已送出的 id 依 Claude Code session 記在 agent home (主對話與 subagent 共用)，已讀行數遺失、transcript 被重寫或複製 (resume 的 subagent) 時不重送；90 天沒用到的清單會刪除
     - Claude Code 的 session id (`claude_session`)：WebUI 對話每回合是新的 uran session (`URAN_SESSION`)，用量分析以它合併同一段對話
     - `Bash` 的指令，與 `Read`、`Edit` 等的檔案路徑 (`target`，前 256 字元)；失敗的不送。其他 tool 參數、prompt 與回應內容不送
-- **改變指令名稱意義的 Bash 指令** (alias、`hash -p`、`git -c include.path`)：`PreToolUse` 的 `bash-rules.py` 在執行前回報 (`redefine`)，指令失敗也通知；不算用量，每次最多 5 筆，每個 Agent 每分鐘最多 100 筆
+- **執行前的回報**：`PreToolUse` 的 `bash-rules.py` 把指令拆開比對後回報，指令失敗也通知，不算用量
+    - `redefine`：改變指令名稱意義的指令 (alias、`hash -p`、`git -c include.path`)
+    - `notify`：符合模式為「通知」的 Bash 規則，帶規則名稱；core 只接受目前真的是「通知」的規則
+    - 每種每次最多 5 筆，每個 Agent 每分鐘最多各 100 筆
 - **送出**：背景送到 miranda，3 秒逾時，不影響 Claude Code；Stop、SubagentStop 以 `setsid` 脫離 Claude Code 的程序群組 (`claude -p` 回合結束後就退出，不脫離會來不及送出)
 - **檢查**：miranda 與 core 各以嚴格 schema 檢查一次，見 [miranda 協定](../moons/miranda/docs/protocol.md#hook-agent--miranda)
-- **用途**：統計，以及以 `target` 比對權限模式為「通知」的規則，符合時在 WebUI 顯示通知
-    - agent 在同一個容器可偽造或不送，不作為任何決定的依據
+- **用途**：統計，以及以檔案路徑 (`target`) 比對權限模式為「通知」的規則，符合時在 WebUI 顯示通知
+    - agent 在同一個容器可偽造或不送，不作為權限或安全決定的依據；`uran agent` 的終端機是否在工作 ([工作中不休眠](configuration.md#工作中不休眠)) 會看回報的時間，偽造只影響耗電
 - **金額**：WebUI 顯示的金額 = 每回合的 token × 模型單價 (`core/src/pricing.rs`；cache write 依 TTL，5 分鐘為 input 的 1.25 倍、1 小時為 2 倍)，互動 session 也有；不認得的 model 不計金額
     - hook 另回報 1 小時 TTL 的 cache write (`cache_creation_1h_tokens`)
     - `claude -p` 回合結束時 core 讀 `result` 的 `modelUsage` (每個 model 的 `costUSD`)，記一筆 `kind = cost` (token 為 0)，只供對帳、不加總：`--resume` 會還原同一 session 之前的金額，每回合的值是累計值

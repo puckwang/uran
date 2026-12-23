@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useState } from "react";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import type { ApprovalView, NoticeView, PendingItem } from "../api/types";
 import { ApprovalSummary } from "../components/ApprovalSummary";
 import { DecideButtons } from "../components/DecideButtons";
@@ -7,11 +7,12 @@ import { Icon } from "../components/Icon";
 import { FullReview, FullTextView } from "../components/FullReview";
 import { ReplyReview } from "../components/ReplyReview";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Filters, LoadBar, LoadFailed, MessageBar, PageTitle, Pager, SearchBox, Txt, When } from "../components/ui";
+import { Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Filters, LoadBar, LoadFailed, MessageBar, PageTitle, Pager, SearchBox, Txt, When, type Fact } from "../components/ui";
 import { actionHint, actionIcon, actionLabel, approvalRisk, approvalTask, groupByTask, noticeStale, parentDueMs, RISK_TEXT } from "../lib/approvals";
-import { approvalLine, approveStep, needsReading } from "../lib/approvalText";
+import { approvalLine, approveStep, batchable, needsReading } from "../lib/approvalText";
 import { isDismissed, noticesShown, setDismissed, useDismissed } from "../lib/alerts";
-import { closedNotices, closeNotices, openNotices } from "../lib/notices";
+import { noticeTo } from "../lib/notify";
+import { addSeen, closedNotices, closeNotices, hasNotice, openNotices, seenNotices, topNotices, usePageVisible } from "../lib/notices";
 import { noticeText } from "../lib/coreText";
 import { APPROVAL_QUERY, href, type ApprovalQuery } from "../lib/router";
 import { APPROVAL_WARN_S, secondsUntil } from "../lib/board";
@@ -246,28 +247,42 @@ const NOTICE_KIND: Record<string, string> = {
   dispatch_dropped: "批次分派未開始",
   schedule: "排程",
   wake: "喚醒",
+  secret_allowed: "Push 含已設定的秘密",
+  held: "等容器",
+  background: "停止背景工作",
   secret_pushed: "秘密已推送 (要換掉)",
+  agent: "Agent 通知",
+  claude_review: "設定待檢視",
+  tuned: "Agent 改設定",
 };
-/** 顯示的通知數 */
-const NOTICES_SHOWN = 8;
 
 /** 最近的通知：權限模式 notify 的動作與規則、主對話代核准 (等待期間可取消)、暫時允許 */
 function Notices({ data, scheduled, action, onChange }: { data: NoticeView[] | null; scheduled: ReadonlyMap<number, number>; action: ReturnType<typeof useAction>; onChange: () => void }) {
   // 看過了：待處理 (鈴鐺) 的通知項目不再列
   const pending = useApi<PendingItem[]>("/api/pending", { ...POLL, keep: true }).data;
   const [dismissed, saveDismissed] = useDismissed();
-  const shownKey = noticesShown(pending, data);
-  useEffect(() => {
-    if (shownKey !== null && !isDismissed(dismissed, shownKey)) saveDismissed(setDismissed(dismissed, shownKey, Date.now()));
-  }, [shownKey]);
   const [all, setAll] = useState(false);
   const now = useTick(5_000);
   const [closed, setClosed] = closedNotices.use();
   // 還能取消的主對話核准不能關 (倒數結束前要看得到)
   const canClose = (n: NoticeView) => !(n.approval_id !== undefined && scheduled.has(n.approval_id));
   const list = openNotices(data ?? [], closed, canClose);
+  const top = topNotices(list);
+  const rows = all ? list : list.filter((n) => top.has(n));
+  // 顯示過的記下來：收合的與分頁在背景時的還沒看到，不算
+  const visible = usePageVisible();
+  const [seenRaw, setSeen] = seenNotices.use();
+  const seenNow = data && visible ? addSeen(seenRaw, [...rows, ...data.filter((n) => !list.includes(n))]) : seenRaw;
+  useEffect(() => {
+    if (seenNow !== seenRaw) setSeen(seenNow);
+  }, [seenNow, seenRaw]);
+  const seen = hasNotice(seenNow);
+  const shownKeys = [noticesShown(pending, data, seen), noticesShown(pending, data, seen, "agent_notices")].filter((k) => k !== null).join("\n");
+  useEffect(() => {
+    const fresh = shownKeys.split("\n").filter((k) => k !== "" && !isDismissed(dismissed, k));
+    if (fresh.length > 0) saveDismissed(fresh.reduce((d, k) => setDismissed(d, k, Date.now()), dismissed));
+  }, [shownKeys]);
   if (!data || list.length === 0) return null;
-  const rows = all ? list : list.slice(0, NOTICES_SHOWN);
   const close = (rows: readonly NoticeView[]) => setClosed(closeNotices(closed, data, rows));
   const closable = list.filter(canClose);
   const cancel = (id: number) =>
@@ -287,8 +302,12 @@ function Notices({ data, scheduled, action, onChange }: { data: NoticeView[] | n
       {rows.map((n) => (
         <article key={n.id} className="ap-line">
           <span className="tag">{NOTICE_KIND[n.kind] ?? n.kind}</span>
-          <span className="ap-line-a">{clean(noticeText(n.text, n.kind))}</span>
+          <span className="ap-line-a">{clean(n.kind === "agent" ? `${n.agent}：${n.text}` : noticeText(n.text, n.kind))}</span>
+          {n.untrusted && <span className="tag warn">不受信任</span>}
           <span className="sp" />
+          {n.kind === "agent" && n.chat && <a href={noticeTo(n)}>開啟對話</a>}
+          {n.kind === "claude_review" && <a href={noticeTo(n)}>檢視</a>}
+          {n.kind === "tuned" && <a href={noticeTo(n)}>開啟 Agent</a>}
           {!(n.approval_id !== undefined && scheduled.has(n.approval_id)) && noticeStale(n, now) && <span className="dim">沒有自動核准，請自行決定</span>}
           {n.kind === "parent" && n.approval_id !== undefined && scheduled.has(n.approval_id) && (
             <>
@@ -306,7 +325,7 @@ function Notices({ data, scheduled, action, onChange }: { data: NoticeView[] | n
           )}
         </article>
       ))}
-      {list.length > NOTICES_SHOWN && (
+      {list.length > top.size && (
         <button type="button" className="linkbtn" onClick={() => setAll((v) => !v)}>
           {all ? "收合" : `全部 ${list.length} 則`}
         </button>
@@ -370,6 +389,26 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
     overview.reload();
   };
   const { deciding, decide, link } = useDecide(action, refresh);
+  // 一次核准：這一頁列出的，按下當時的那幾筆 (之後才出現的不算)，確認時再列一次
+  const batch = scope === "pending" ? batchable(view.rows, scheduled) : [];
+  const [approving, setApproving] = useState<ApprovalView[] | null>(null);
+  const approveAll = async (list: ApprovalView[]) => {
+    let done = 0;
+    const failed: string[] = [];
+    await action.run(async () => {
+      for (const a of list) {
+        try {
+          await api(`/api/approvals/${a.id}/approve`, { method: "POST", body: {} });
+          done++;
+        } catch (e) {
+          failed.push(`#${a.id} ${e instanceof ApiError ? e.message : "請求失敗"}`);
+        }
+      }
+    });
+    if (failed.length > 0) action.setError(`已核准 ${done} 筆，${failed.length} 筆失敗：${failed.join("；")}`);
+    else action.setNotice(`已核准 ${done} 筆`);
+    refresh();
+  };
   // 待核准：同一個任務的多個核准放在一組
   const groups = scope === "pending" ? groupByTask(view.rows) : [];
   const { paused, box } = useRowGuard(groups.flatMap((g) => g.items.map((a) => String(a.id))));
@@ -409,6 +448,15 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
               ) : (
                 "沒有資料"
               )}
+            </div>
+          )}
+          {batch.length > 1 && (
+            <div className="ap-batch">
+              <span className="dim">{batch.length < view.rows.length && "高風險、回覆與要看全文的仍要個別核准"}</span>
+              <span className="sp" />
+              <Btn disabled={action.busy} onClick={() => setApproving(batch)}>
+                核准這 {batch.length} 筆…
+              </Btn>
             </div>
           )}
           {scope === "done" && view.rows.map((a) => <DoneLine key={a.id} a={a} />)}
@@ -461,6 +509,18 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
         onClose={() => setReviewing(null)}
         onApprove={(a, text) => void decide(a, "approve", text).then((ok) => ok && setReviewing(null))}
         onDeny={(a) => void decide(a, "deny").then((ok) => ok && setReviewing(null))}
+      />
+      <Confirm
+        message={approving ? `確定核准這 ${approving.length} 筆？` : null}
+        title="一次核准多筆"
+        confirmLabel={`核准 ${approving?.length ?? 0} 筆`}
+        facts={approving?.map((a): Fact => [`#${a.id} ${clean(actionLabel(a.action))}`, <Txt value={approvalLine(a)} />])}
+        onCancel={() => setApproving(null)}
+        onConfirm={() => {
+          const list = approving;
+          setApproving(null);
+          if (list) void approveAll(list);
+        }}
       />
       <Confirm
         message={confirming ? highRiskMessage(confirming) : null}

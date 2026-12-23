@@ -104,7 +104,7 @@ test("核准：core 的動作名稱以中文顯示 (卡片、類型篩選、已�
   const push = page.getByRole("article", { name: "推送" });
   await expect(push.locator(".ap-meta")).toHaveText(/^main · 會觸發 CI/);
   await expect(push.locator(".ap-meta")).not.toContainText("任務 #");
-  await expect(push.locator("h2 span")).toHaveAttribute("title", "改 CI、首次推送、大量變更、force push、別人的 MR、掃不到秘密的 commit");
+  await expect(push.locator("h2 span")).toHaveAttribute("title", "改 CI、首次推送、大量變更、force push、別人的 MR、掃不到秘密的 commit、含已設定的秘密");
   await expect(page.getByRole("article", { name: "接手任務" }).locator(".ap-meta").getByRole("link", { name: "任務 #18" })).toHaveAttribute("href", "#/tasks?id=18");
   // 類型篩選：中文名稱
   await page.getByRole("combobox", { name: "類型" }).click();
@@ -336,7 +336,7 @@ test("設定：需要 uran start 的鍵存檔後提示在終端機執行；Envir
   await page.goto("/#/settings/agent");
   await page.getByLabel("記憶體").fill("12g");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
-  await expect(page.getByRole("note")).toHaveText("需要在終端機執行 uran start 才會生效：記憶體。");
+  await expect(page.getByRole("note")).toHaveText("需要重啟才會生效 (「套用並重啟」，或在終端機執行 uran start)：記憶體。");
   // 不需要重啟的鍵：存檔後不提示 (git 作者名稱會重建容器，需要 uran start)
   await page.getByLabel("Image 過舊提醒 (天)").fill("14");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();

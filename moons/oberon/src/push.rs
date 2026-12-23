@@ -94,12 +94,29 @@ pub struct Request<'a> {
     /// key 形狀只通知 (`gitlab.push_key_shapes = "notify"`)：只有已設定的秘密擋下，key 形狀照常 push，
     /// 結果帶 `shape_hits` 讓 core 通知管理者並寫稽核
     pub notify_shapes: bool,
+    /// 內容含已設定的秘密時 (`gitlab.push_secrets`)
+    pub secrets: OnSecret,
+    /// 使用者看過命中位置後核准的清單 ([`secrets_id`]；只在 [`OnSecret::Ask`] 有作用)；現在的命中不同時要重新核准
+    pub allow_secrets: Option<&'a str>,
     /// 掃不到的 commit 也 push：使用者核准時的清單 ([`unscannable_id`])；現在的清單不同時要重新核准
     pub allow_unscannable: Option<&'a str>,
     /// CI 檔以 merge base 比對 (`gitlab.push_ci_merge_base` 有這個專案；見 [`ci_changes`])
     pub ci_merge_base: bool,
     /// merge 進來、已在 GitLab 上的內容不掃 (`gitlab.push_merge_own_only` 有這個專案；見 [`Plan`])
     pub merge_own_only: bool,
+}
+
+/// push 的內容含已設定的秘密時的處理 (`gitlab.push_secrets`)。分支名稱含秘密一律擋下 (改名即可)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnSecret {
+    /// 擋下 (core 沒有給時也是)
+    #[default]
+    Block,
+    /// 不推；使用者看過位置後可以核准這一次 (`allow_secrets`)
+    Ask,
+    /// 照常 push，結果帶 `pushed_secrets` 讓 core 通知管理者並寫稽核
+    Notify,
 }
 
 /// 相對路徑：每段為英數與 `._-`，不可為空、`.`、`..`，不以 `.` 開頭 (避免 `.git` 等)。
@@ -331,24 +348,26 @@ pub(crate) fn sha_hex(b: &[u8]) -> String {
     Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// key 的前綴與其後至少幾個 key 字元；讀取的遮蔽 ([`crate::redact`]) 也用這一份
+pub(crate) const KEY_SHAPES: [(&str, usize); 8] = [
+    ("sk-ant-", 20),
+    ("glpat-", 20),
+    ("ghp_", 30),
+    ("gho_", 30),
+    ("ghu_", 30),
+    ("ghs_", 30),
+    ("github_pat_", 22),
+    ("xoxb-", 20),
+];
+
 /// 常見 token 與私鑰的形狀 (不需知道秘密本身)：命中時回傳形狀的前綴 (給 agent 與管理者看的類別)。
 fn key_shape(t: &str) -> Option<&'static str> {
     let run = |s: &str, ok: fn(u8) -> bool| s.bytes().take_while(|b| ok(*b)).count();
     let key = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
-    const SHAPES: [(&str, usize); 8] = [
-        ("sk-ant-", 20),
-        ("glpat-", 20),
-        ("ghp_", 30),
-        ("gho_", 30),
-        ("ghu_", 30),
-        ("ghs_", 30),
-        ("github_pat_", 22),
-        ("xoxb-", 20),
-    ];
     if t.contains("PRIVATE KEY-----") {
         return Some("PRIVATE KEY");
     }
-    SHAPES
+    KEY_SHAPES
         .iter()
         .find(|(p, n)| t.match_indices(p).any(|(i, _)| run(&t[i + p.len()..], key) >= *n))
         .map(|(p, _)| *p)
@@ -372,11 +391,14 @@ pub fn leaks(diff: &str, digests: &[SecretDigest]) -> bool {
     git::Scan::found(&s)
 }
 
-/// 掃描的結果：(擋下的, 只通知的)
+/// 掃描的結果：(擋下的, 不直接擋下的)
 type Parts = (Vec<Hit>, Vec<Hit>);
 
 /// 一次 push 最多回報的命中數 (每段掃描合計)：夠 agent 修正，也不讓回覆過大
 pub const MAX_HITS: usize = 20;
+
+/// 收集命中的上限：逐個 parent 比對 merge commit 時的一個 parent，與不直接擋下的已設定秘密 (合計，超過即擋下)
+const MAX_RAW_HITS: usize = 10_000;
 
 /// 掃描到的一處秘密或 key 形狀。不含內容本身：agent 只看到位置與類別，
 /// `digest` (core 交付的指紋的索引) 由 core 換成秘密的名稱，只給管理者看 (不回給 agent)。
@@ -412,8 +434,8 @@ const SECRET_PATH: &str = "(a path that contains a secret)";
 /// - `all_added`：每一行都當作新增行 (commit 訊息、作者)；`\0<sha>` 開頭的行標示接下來是哪個 commit (仍會掃描)
 /// - 位置：`commit <sha>` (逐 commit 的差異)、`+++ b/<path>`、hunk 的新版本起始行號
 /// - 收集到 [`MAX_HITS`] 處 (或 [`LeakScanner::with_max`]) 時停止
-/// - [`LeakScanner::notify_shapes`]：key 形狀另外收集 (最多 [`MAX_HITS`] 處，不停止、不算找到)，
-///   只有已設定的秘密算找到與停止
+/// - [`LeakScanner::notify_shapes`]：key 形狀另外收集 (最多 [`MAX_HITS`] 處，不停止、不算找到)
+/// - [`LeakScanner::soft_secrets`]：已設定的秘密另外收集 (最多 [`MAX_RAW_HITS`] 處，不停止、不算找到)，一行有多個時每個都報
 /// - [`LeakScanner::paths`]：改掃 [`git::Git::scan_new_paths`] 的路徑，只比對已設定的秘密 (檔名常是以 `-` 連接的
 ///   長字串，key 形狀會誤擋)
 #[derive(Debug)]
@@ -429,8 +451,12 @@ pub struct LeakScanner {
     next_line: u64,
     max: usize,
     hits: Vec<Hit>,
-    /// `Some`：key 形狀只通知，收集在這裡
-    shapes: Option<Vec<Hit>>,
+    /// key 形狀、已設定的秘密不直接擋下：收集在 `soft`
+    soft_shapes: bool,
+    soft_secrets: bool,
+    soft: Vec<Hit>,
+    /// `soft` 中 key 形狀、已設定的秘密各幾處
+    soft_count: [usize; 2],
 }
 
 impl LeakScanner {
@@ -449,7 +475,10 @@ impl LeakScanner {
             next_line: 0,
             max: MAX_HITS,
             hits: Vec::new(),
-            shapes: None,
+            soft_shapes: false,
+            soft_secrets: false,
+            soft: Vec::new(),
+            soft_count: [0; 2],
         }
     }
 
@@ -461,18 +490,39 @@ impl LeakScanner {
 
     /// key 形狀只通知 (不擋下)：另外收集，不算找到
     pub fn notify_shapes(mut self, on: bool) -> Self {
-        self.shapes = on.then(Vec::new);
+        self.soft_shapes = on;
         self
     }
 
-    /// 只通知的 key 形狀 (沒開啟時為空)
-    pub fn shape_hits(&self) -> &[Hit] {
-        self.shapes.as_deref().unwrap_or_default()
+    /// 已設定的秘密不直接擋下 (由 [`run`] 依 [`OnSecret`] 決定)：另外收集，不算找到
+    pub fn soft_secrets(mut self, on: bool) -> Self {
+        self.soft_secrets = on;
+        self
     }
 
-    /// (擋下的, 只通知的)
+    /// (擋下的, 不直接擋下的：有 `digest` 的是已設定的秘密，其他是 key 形狀)
     pub fn into_parts(self) -> (Vec<Hit>, Vec<Hit>) {
-        (self.hits, self.shapes.unwrap_or_default())
+        (self.hits, self.soft)
+    }
+
+    /// 記下一處：key 形狀與已設定的秘密各有上限，互不排擠
+    fn add(&mut self, hit: Hit) {
+        let secret = hit.digest.is_some();
+        if !(if secret { self.soft_secrets } else { self.soft_shapes }) {
+            self.hits.push(hit);
+            return;
+        }
+        let max = if secret { MAX_RAW_HITS } else { self.max.max(MAX_HITS) };
+        let count = &mut self.soft_count[usize::from(secret)];
+        if *count < max {
+            *count += 1;
+            self.soft.push(hit);
+        }
+    }
+
+    /// 收集到上限，不必再讀 (已設定的秘密多到 [`MAX_RAW_HITS`] 時一律擋下)
+    fn full(&self) -> bool {
+        self.hits.len() >= self.max || self.soft_count[1] >= MAX_RAW_HITS
     }
 
     /// 最多收集 `max` 處 (至少 1)
@@ -494,12 +544,12 @@ impl LeakScanner {
         if self.paths.is_some() {
             return chunk.strip_suffix(b"\0").unwrap_or(chunk).split(|b| *b == 0).any(|p| {
                 self.path(p);
-                self.hits.len() >= self.max
+                self.full()
             });
         }
         for line in String::from_utf8_lossy(chunk).split('\n') {
             self.line(line);
-            if self.hits.len() >= self.max {
+            if self.full() {
                 return true;
             }
         }
@@ -518,8 +568,8 @@ impl LeakScanner {
             }
             _ => {
                 let parent = p.iter().rposition(|b| *b == b'/').unwrap_or(0);
-                if let Some(i) = self.secret_at(p, parent) {
-                    self.hits.push(Hit {
+                for i in self.secrets_in(p, parent) {
+                    self.add(Hit {
                         section: "commit",
                         commit: self.commit.clone(),
                         file: Some(SECRET_PATH.into()),
@@ -571,12 +621,20 @@ impl LeakScanner {
                 None => return,
             }
         };
-        // 已設定的秘密優先 (管理者要知道是哪一個，才能換掉)；同一行有多個時只報第一個
-        let (kind, digest) = match (self.secret_at(added.as_bytes(), 0), key_shape(added)) {
-            (Some(i), _) => ("secret", Some(i)),
-            (None, Some(shape)) => (shape, None),
-            (None, None) => return,
-        };
+        let mut found: Vec<(&'static str, Option<usize>)> = self
+            .secrets_in(added.as_bytes(), 0)
+            .into_iter()
+            .map(|i| ("secret", Some(i)))
+            .collect();
+        // 已設定的秘密優先 (管理者要知道是哪一個，才能換掉)。它不直接擋下時 key 形狀另外算：核准或放行秘密不會連帶放行 key 形狀
+        if (found.is_empty() || self.soft_secrets)
+            && let Some(shape) = key_shape(added)
+        {
+            found.push((shape, None));
+        }
+        if found.is_empty() {
+            return;
+        }
         let section = if self.all_added {
             "message"
         } else if self.commit.is_some() {
@@ -584,28 +642,22 @@ impl LeakScanner {
         } else {
             "diff"
         };
-        let hit = Hit {
-            section,
-            commit: self.commit.clone(),
-            file: if self.all_added { None } else { self.file.clone() },
-            line: line_no,
-            kind,
-            digest,
-            merge: false,
-        };
-        match &mut self.shapes {
-            // 只通知：key 形狀不擋下 (最多 MAX_HITS 處)；同一行有已設定的秘密時照樣擋下
-            Some(shapes) if digest.is_none() => {
-                if shapes.len() < self.max.max(MAX_HITS) {
-                    shapes.push(hit);
-                }
-            }
-            _ => self.hits.push(hit),
+        for (kind, digest) in found {
+            self.add(Hit {
+                section,
+                commit: self.commit.clone(),
+                file: if self.all_added { None } else { self.file.clone() },
+                line: line_no,
+                kind,
+                digest,
+                merge: false,
+            });
         }
     }
 
-    /// 這一行含的秘密指紋的索引 (第一個)；整個在前 `skip` bytes 之內的不算
-    fn secret_at(&self, text: &[u8], skip: usize) -> Option<usize> {
+    /// 這一行含的秘密指紋的索引 (不重複；直接擋下時找到第一個就停)；整個在前 `skip` bytes 之內的不算
+    fn secrets_in(&self, text: &[u8], skip: usize) -> Vec<usize> {
+        let mut found = Vec::new();
         for &len in &self.lengths {
             let b = &text[(skip + 1).saturating_sub(len).min(text.len())..];
             if b.len() < len {
@@ -625,36 +677,80 @@ impl LeakScanner {
                     .digests
                     .iter()
                     .position(|d| d.len == len && d.rk == h && sha_hex(w) == d.sha256)
+                    && !found.contains(&i)
                 {
-                    return Some(i);
+                    found.push(i);
+                    if !self.soft_secrets {
+                        return found;
+                    }
                 }
             }
         }
-        None
+        found
     }
 }
 
-/// 之後一段掃描的結果 (前面已有的同一處不重複：commit 訊息掃原始與轉換後的文字) 加進 `hits` 與 `shapes` (只通知的 key 形狀，合計最多 MAX_HITS 處)。
-/// 已有擋下的命中時，這段失敗 (超過上限、逾時) 不算錯誤：仍以秘密擋下回報 (管理者要知道)；
+/// 之後一段掃描的結果 (前面已有的同一處不重複：commit 訊息掃原始與轉換後的文字) 加進 `hits` 與 `soft` (不直接擋下的：key 形狀合計最多 MAX_HITS 處，已設定的秘密最多 MAX_RAW_HITS 處)。
+/// 已有命中時，這段失敗 (超過上限、逾時) 不算錯誤：仍以秘密擋下回報 (管理者要知道)；沒掃完，所以不直接擋下的秘密也改為擋下。
 /// 只有只通知的 key 形狀時失敗照樣是錯誤 (沒掃完的不 push)
-fn add_hits(r: Result<LeakScanner, String>, hits: &mut Vec<Hit>, shapes: &mut Vec<Hit>) -> Result<(), String> {
-    add_parts(r.map(LeakScanner::into_parts), hits, shapes)
+fn add_hits(r: Result<LeakScanner, String>, hits: &mut Vec<Hit>, soft: &mut Vec<Hit>) -> Result<(), String> {
+    add_parts(r.map(LeakScanner::into_parts), hits, soft)
 }
 
-/// 同 [`add_hits`]：(擋下的, 只通知的)
-fn add_parts(r: Result<Parts, String>, hits: &mut Vec<Hit>, shapes: &mut Vec<Hit>) -> Result<(), String> {
+/// 同 [`add_hits`]：(擋下的, 不直接擋下的)
+fn add_parts(r: Result<Parts, String>, hits: &mut Vec<Hit>, soft: &mut Vec<Hit>) -> Result<(), String> {
     match r {
-        Ok((mut h, mut sh)) => {
+        Ok((mut h, new)) => {
             h.retain(|x| !hits.contains(x));
-            sh.retain(|x| !shapes.contains(x));
             hits.extend(h);
-            let room = MAX_HITS.saturating_sub(shapes.len());
-            shapes.extend(sh.into_iter().take(room));
+            let new: Vec<Hit> = {
+                let old: std::collections::HashSet<&Hit> = soft.iter().collect();
+                new.into_iter().filter(|x| !old.contains(x)).collect()
+            };
+            let secrets = soft.iter().filter(|h| h.digest.is_some()).count();
+            let (mut secret_room, mut shape_room) = (
+                MAX_RAW_HITS.saturating_sub(secrets),
+                MAX_HITS.saturating_sub(soft.len() - secrets),
+            );
+            soft.extend(new.into_iter().filter(|h| {
+                let room = if h.digest.is_some() {
+                    &mut secret_room
+                } else {
+                    &mut shape_room
+                };
+                let fits = *room > 0;
+                *room = room.saturating_sub(1);
+                fits
+            }));
         }
-        Err(e) if hits.is_empty() => return Err(e),
-        Err(_) => {}
+        Err(e) => {
+            hits.extend(soft.extract_if(.., |h| h.digest.is_some()));
+            if hits.is_empty() {
+                return Err(e);
+            }
+        }
     }
     Ok(())
+}
+
+/// 已設定的秘密命中的識別 (核准綁定它)：每處的位置與秘密的指紋。之後多了秘密、位置不同時都不一樣
+fn secrets_id(hits: &[Hit], digests: &[SecretDigest]) -> String {
+    let mut h = Sha256::new();
+    for x in hits {
+        let digest = x.digest.and_then(|i| digests.get(i)).map(|d| d.sha256.as_str());
+        h.update(json!([x.section, x.commit, x.file, x.line, digest]).to_string());
+        h.update("\n");
+    }
+    h.finalize().iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// 回報的命中 (最多 [`MAX_HITS`] 處，依原本的順序)：每個秘密至少一處，管理者才知道有哪些
+fn shown_hits(hits: &[Hit]) -> Vec<&Hit> {
+    let mut seen = std::collections::HashSet::new();
+    let (first, rest): (Vec<usize>, Vec<usize>) = (0..hits.len()).partition(|i| seen.insert(hits[*i].digest));
+    let mut pick: Vec<usize> = first.into_iter().chain(rest).take(MAX_HITS).collect();
+    pick.sort_unstable();
+    pick.into_iter().map(|i| &hits[i]).collect()
 }
 
 /// `+++ ` 之後的新版本路徑：`b/x` 或加引號的 `"b/x"` (保留 git 的跳脫)；`/dev/null` 為 `None`
@@ -885,16 +981,17 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         // 最終的差異，加上逐 commit 的差異、物件 (header 與訊息) 與新增的路徑：中間 commit 加入又刪除的秘密也會留在推上去的歷史
         // 逐批讀取掃描 (不整段放進記憶體)：大的 push 核准後也掃得完；單行或總量超過上限時拒絕 (無法掃完的不 push)
         // 每段都掃 (合計最多 MAX_HITS 處)：agent 一次看到所有要改的位置
-        // key 形狀只通知時 (`notify_shapes`)：只有已設定的秘密擋下，key 形狀收集後照常 push
+        // key 形狀只通知 (`notify_shapes`)、已設定的秘密不直接擋下 (`secrets`)：另外收集在 `soft`，掃完再決定
         let scanner = |all_added, have: usize| {
             LeakScanner::new(req.digests.to_vec(), all_added)
                 .with_max(MAX_HITS.saturating_sub(have))
                 .notify_shapes(req.notify_shapes)
+                .soft_secrets(req.secrets != OnSecret::Block)
         };
-        let (mut hits, mut shapes) = (Vec::new(), Vec::new());
+        let (mut hits, mut soft) = (Vec::new(), Vec::new());
         // GitLab 上還沒有的分支名稱 (只比對已設定的秘密，同路徑)
         if existing.is_none()
-            && let Some(i) = scanner(true, 0).secret_at(req.branch.as_bytes(), 0)
+            && let Some(&i) = scanner(true, 0).secrets_in(req.branch.as_bytes(), 0).first()
         {
             hits.push(Hit {
                 section: "branch",
@@ -909,12 +1006,12 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         // 略過 merge 進來的內容時不掃最終差異 (它含那些內容)：自己的每個 commit 都有掃，最終的每一行都由其中一個帶入
         if !plan.skips {
             let r = git.scan_diff(&work, base, &head, scanner(false, hits.len()), SCAN_LIMITS).await;
-            add_hits(r, &mut hits, &mut shapes)?;
+            add_hits(r, &mut hits, &mut soft)?;
         }
         if hits.len() < MAX_HITS {
             let first_parent = Revs::List(&plan.first_parent);
             let r = git.scan_log_patches(&work, first_parent, scanner(false, hits.len()), SCAN_LIMITS).await;
-            add_hits(r, &mut hits, &mut shapes)?;
+            add_hits(r, &mut hits, &mut soft)?;
         }
         for m in &plan.merges {
             if hits.len() < MAX_HITS {
@@ -923,7 +1020,7 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
                     h.truncate(MAX_HITS - hits.len());
                     (h, sh)
                 });
-                add_parts(r, &mut hits, &mut shapes)?;
+                add_parts(r, &mut hits, &mut soft)?;
             }
         }
         let mut unscannable = Vec::new();
@@ -933,28 +1030,31 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
                 unscannable = bad;
                 s
             });
-            add_hits(r, &mut hits, &mut shapes)?;
+            add_hits(r, &mut hits, &mut soft)?;
         }
         if hits.len() < MAX_HITS {
             let first_parent = Revs::List(&plan.first_parent);
             let r = git.scan_new_paths(&work, first_parent, scanner(false, hits.len()).paths(), SCAN_LIMITS).await;
-            add_hits(r, &mut hits, &mut shapes)?;
+            add_hits(r, &mut hits, &mut soft)?;
         }
         for m in &plan.merges {
             if hits.len() < MAX_HITS {
                 let r = scan_merge_paths(git, &work, m, scanner(false, hits.len()).paths()).await;
-                add_hits(r, &mut hits, &mut shapes)?;
+                add_hits(r, &mut hits, &mut soft)?;
             }
         }
         if hits.len() < MAX_HITS {
             let commits = Revs::List(&plan.commits);
             let r = git.scan_messages(&work, commits, scanner(true, hits.len()), SCAN_LIMITS).await;
-            add_hits(r, &mut hits, &mut shapes)?;
+            add_hits(r, &mut hits, &mut soft)?;
         }
-        mark_merges(git, &work, &mut hits, &plan.merges).await;
-        if !hits.is_empty() {
-            // 不 push。回成需要核准 (reasons 為 secret)：不認得 `secret_hits` 的 core 也不會當成已推送 (fail closed)
-            return Ok(json!({"needs_approval": true, "reasons": ["secret"], "secret_hits": hits, "head": head}));
+        let (secrets, shapes): (Vec<Hit>, Vec<Hit>) = soft.into_iter().partition(|h| h.digest.is_some());
+        if !hits.is_empty() || secrets.len() >= MAX_RAW_HITS {
+            // 不 push。回成需要核准 (reasons 為 secret)：不認得 `secret_hits` 的 core 也不會當成已推送 (fail closed)。
+            // 不直接擋下的秘密也列出 (不給 `secret_id`：不能核准)
+            hits.extend(secrets);
+            let shown = marked_hits(git, &work, &hits, &plan.merges).await;
+            return Ok(json!({"needs_approval": true, "reasons": ["secret"], "secret_hits": shown, "head": head}));
         }
         // 需要使用者核准的原因：改到 CI 設定、空專案的第一次 push、超過一般上限、有掃不到的 commit
         let mut reasons = Vec::new();
@@ -978,6 +1078,13 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         if scan_id.is_some() && req.allow_unscannable != scan_id.as_deref() {
             reasons.push("unscannable");
         }
+        // 全部掃完，只有已設定的秘密：核准綁定這些命中 (與 head)
+        let secrets_id = (!secrets.is_empty()).then(|| secrets_id(&secrets, req.digests));
+        let ask_secrets =
+            secrets_id.is_some() && req.secrets != OnSecret::Notify && req.allow_secrets != secrets_id.as_deref();
+        if ask_secrets {
+            reasons.push("secret");
+        }
         if req.confirm {
             reasons.push("ask");
         }
@@ -996,6 +1103,11 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
                     .collect();
                 out["unscannable"] = json!({"id": id, "count": unscannable.len(), "commits": list});
             }
+            if ask_secrets {
+                out["secret_hits"] = json!(marked_hits(git, &work, &secrets, &plan.merges).await);
+                out["secret_count"] = json!(secrets.len());
+                out["secret_id"] = json!(secrets_id);
+            }
             return Ok(out);
         }
         // force：只覆蓋剛才 fetch 到的那個 commit (--force-with-lease；期間有人 push 時 GitLab 拒絕)
@@ -1012,7 +1124,12 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
             "ci_files": ci_files, "ci_base": ci_base, "forced": forced.is_some(), "foreign": foreign});
         // 只通知的 key 形狀：已 push，core 通知管理者並寫稽核
         if !shapes.is_empty() {
-            out["shape_hits"] = json!(shapes);
+            out["shape_hits"] = json!(marked_hits(git, &work, &shapes, &plan.merges).await);
+        }
+        // 核准過或只通知的已設定秘密：已 push，core 寫稽核 (只通知時另外通知管理者)
+        if !secrets.is_empty() {
+            out["pushed_secrets"] = json!(marked_hits(git, &work, &secrets, &plan.merges).await);
+            out["secret_count"] = json!(secrets.len());
         }
         Ok(out)
     }
@@ -1180,9 +1297,6 @@ impl Plan {
     }
 }
 
-/// 逐個 parent 比對 merge commit 時，一個 parent 最多收集的命中數
-const MAX_RAW_HITS: usize = 10_000;
-
 /// merge commit 中與每個 parent 都不同的行的命中：對每個 parent 各掃一次差異，取都有的行 (新版本的檔案與行號)。
 /// 不用 git 的 combined diff：它略過二進位檔。命中多到收集不完的 parent 不拿來扣除 (寧可多擋)
 async fn scan_merge(
@@ -1295,6 +1409,13 @@ fn too_large(e: String) -> String {
         );
     }
     e
+}
+
+/// 要回報的命中 ([`shown_hits`])，並標出 merge commit。只標這些：每個 commit 要執行一次 git
+async fn marked_hits(git: &git::Git, work: &Path, hits: &[Hit], own: &[Merge]) -> Vec<Hit> {
+    let mut shown: Vec<Hit> = shown_hits(hits).into_iter().cloned().collect();
+    mark_merges(git, work, &mut shown, own).await;
+    shown
 }
 
 /// 標出位於 merge commit 的命中 (差異以第一個 parent 為準，含併入的分支帶來的內容；`own` 已扣除那些內容，不標)
@@ -1775,6 +1896,68 @@ mod tests {
         assert!(add_hits(Err("too large".into()), &mut hits, &mut sh).is_ok());
     }
 
+    /// 已設定的秘密不直接擋下：一行的每個秘密都報、key 形狀照樣擋下 (不因同一行的秘密而略過)；沒掃完、超過上限時改回擋下；
+    /// 核准的識別隨位置、秘密改變
+    #[test]
+    fn soft_secrets_are_listed_and_do_not_allow_key_shapes() {
+        let d = |s: &str| SecretDigest {
+            len: s.len(),
+            rk: rolling(s.as_bytes()),
+            sha256: sha_hex(s.as_bytes()),
+        };
+        let digests = vec![d("weak-pass-1"), d("weak-pass-22")];
+        let scan = |line: &str| {
+            let mut s = LeakScanner::new(digests.clone(), false).soft_secrets(true);
+            s.feed(format!("+++ b/x\n@@ -0,0 +1 @@\n+{line}\n").as_bytes());
+            s.into_parts()
+        };
+        let (h, soft) = scan("a=weak-pass-1 b=weak-pass-22 c=weak-pass-1");
+        assert!(h.is_empty());
+        assert_eq!(soft.iter().map(|h| h.digest).collect::<Vec<_>>(), [Some(0), Some(1)]);
+        let key = format!("glpat-{}", "a".repeat(20));
+        let (h, soft) = scan(&format!("a=weak-pass-1 {key}"));
+        assert_eq!((h.len(), h[0].kind, soft.len()), (1, "glpat-", 1));
+        // 路徑也一樣
+        let mut s = LeakScanner::new(digests.clone(), false).soft_secrets(true).paths();
+        s.feed(b"d/weak-pass-1.txt\0ok\0");
+        let (h, soft) = s.into_parts();
+        assert_eq!((h.len(), soft.len()), (0, 1));
+        // 之後的一段沒掃完：改為擋下
+        let (mut hits, mut kept) = (Vec::new(), Vec::new());
+        add_parts(Ok((Vec::new(), soft.clone())), &mut hits, &mut kept).unwrap();
+        add_parts(Ok((Vec::new(), soft.clone())), &mut hits, &mut kept).unwrap();
+        assert_eq!((hits.len(), kept.len()), (0, 1), "the same place is counted once");
+        add_parts(Err("too large".into()), &mut hits, &mut kept).unwrap();
+        assert_eq!((hits.len(), kept.len()), (1, 0));
+        // 上限：停止讀取
+        let mut s = LeakScanner::new(digests.clone(), true).soft_secrets(true);
+        assert!(!s.feed("weak-pass-1\n".repeat(MAX_RAW_HITS - 1).as_bytes()));
+        assert!(s.feed("weak-pass-1\n".repeat(5).as_bytes()));
+        assert_eq!(s.into_parts().1.len(), MAX_RAW_HITS);
+        // 識別：同樣的命中相同；行號、秘密不同時不同
+        let at = |line, digest| Hit {
+            section: "diff",
+            commit: None,
+            file: Some("x".into()),
+            line: Some(line),
+            kind: "secret",
+            digest: Some(digest),
+            merge: false,
+        };
+        let id = |h: &[Hit]| secrets_id(h, &digests);
+        assert_eq!(id(&[at(1, 0)]), id(&[at(1, 0)]));
+        for other in [vec![at(2, 0)], vec![at(1, 1)], vec![at(1, 0), at(2, 0)]] {
+            assert_ne!(id(&[at(1, 0)]), id(&other));
+        }
+        assert_ne!(id(&[at(1, 0)]), secrets_id(&[at(1, 0)], &[d("replaced-pass")]));
+        // 回報最多 MAX_HITS 處，後面才出現的秘密也列得到
+        let mut many: Vec<Hit> = (1..=50).map(|l| at(l, 0)).collect();
+        many.push(at(51, 1));
+        let shown = shown_hits(&many);
+        assert_eq!(shown.len(), MAX_HITS);
+        assert_eq!((shown[0].line, shown[MAX_HITS - 1].digest), (Some(1), Some(1)));
+    }
+
     #[test]
     fn hits_report_where_without_the_secret() {
         let d = |s: &str| SecretDigest {
@@ -2242,6 +2425,8 @@ mod tests {
             own_head: None,
             confirm: false,
             notify_shapes: false,
+            secrets: OnSecret::Block,
+            allow_secrets: None,
             allow_unscannable: None,
             ci_merge_base: false,
             merge_own_only: false,

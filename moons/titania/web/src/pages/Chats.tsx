@@ -17,6 +17,7 @@ import { PlanBar } from "../components/PlanBar";
 import { announce } from "../lib/announce";
 import { planFraction, planText } from "../lib/plan";
 import { boardVisible, ChatAvatar, ThreadBoard, ThreadBoardToggle, ThreadPlanCard } from "../components/ThreadBoard";
+import { MentionText } from "../components/ThreadMention";
 import { POLL } from "../components/OverviewContext";
 import { Select } from "../components/Select";
 import { BadText, Btn, Confirm, CopyButton, Dot, Dropdown, InfoTip, InlineError, MessageBar, SearchBox, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
@@ -27,7 +28,7 @@ import {
   WAKE_TEXT,
   runningTool,
   sameItem,
-  activeAsk,
+  allowable,
   archiveTaskFacts,
   confirmStop,
   stopFacts,
@@ -37,11 +38,12 @@ import {
   spawnedThread,
   askQuestions,
   answerText,
-  openQuestion,
+  questionCards,
   MAX_OTHER_CHARS,
   withOther,
   type Question,
   foldRows,
+  rowKeys,
   foldLabel,
   canSend,
   canType,
@@ -55,6 +57,7 @@ import {
   permitInput,
   permitSections,
   permitState,
+  splitPermits,
   preview,
   shown,
   stepSideWidth,
@@ -66,12 +69,14 @@ import {
   type Item,
   type PermitState,
 } from "../lib/chat";
-import { NEW, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
+import { chatDraft, markSending, NEW, NEW_AGENT, setChatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
+import { useVolatile } from "../lib/unsaved";
 import { formatMs, query, shortTime } from "../lib/format";
 import { chatLabel } from "../lib/labels";
 import { Markdown } from "../lib/markdown";
+import { mentionsOf, NO_MENTIONS, type Mentions } from "../lib/mentions";
 import { wakesOf } from "../lib/schedules";
-import { APPROVAL_QUERY, go, href, SIDE_APPROVALS } from "../lib/router";
+import { APPROVAL_QUERY, go, href, parseRoute, SIDE_APPROVALS } from "../lib/router";
 import { Approvals } from "./Approvals";
 import { actionIcon, actionLabel, chatApprovals, paneApprovals } from "../lib/approvals";
 import { approvalLine } from "../lib/approvalText";
@@ -80,6 +85,7 @@ import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
 import { nfc } from "../lib/validate";
 import { TICK_MS, useTick } from "../lib/stamp";
+import { useRowGuard } from "../lib/useRowGuard";
 import { useSeen } from "../lib/unread";
 import { modeTags } from "../lib/modes";
 import { useAgentModes } from "../lib/useAgentModes";
@@ -301,6 +307,8 @@ function AllChats() {
 const NoSplit = createContext(false);
 /** 主對話的 Thread (Thread 通知以標題與頭像顯示) */
 const ThreadsOf = createContext<readonly ChatView[]>([]);
+/** 對話文字中提到時標示的 Thread (標題與 id 沒變時為同一個物件，不重新解析文字) */
+const MentionsOf = createContext<Mentions>(NO_MENTIONS);
 /** 設定的 gitlab.url (對話中的 GitLab 參照換成連結；未設定時為 null) */
 const GitlabUrl = createContext<string | null>(null);
 
@@ -509,15 +517,36 @@ function AgentModeMarks({ agent }: { agent: string }) {
 }
 
 /** 新對話：選 Agent、輸入第一句，送出後開始並開啟那段對話 */
-function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
+function NewChatPane({ want: asked, entry }: { want: string | null; entry: string }) {
+  // 以目前的網址為準：改選時只改網址 (pick)，重新登入後掛載時 `asked` 還是改選前的
+  const [want] = useState(() => {
+    const now = parseRoute(window.location.hash);
+    return now.page === "newChat" ? now.agent : asked;
+  });
   const list = useAgentList();
   const loaded = list.names;
   const names = loaded ?? [];
-  const [picked, setPicked] = useState<string | null>(want);
-  // 指定的 Agent 不存在時不改選別的 (避免把第一句送給另一個 Agent)
-  const agent = picked !== null ? (names.includes(picked) ? picked : "") : (names[0] ?? "");
-  const missing = loaded !== null && picked !== null && !names.includes(picked);
   const [text, setText] = useChatDraft(NEW);
+  const [kept] = useChatDraft(NEW_AGENT);
+  const [chosen, setChosen] = useState<string | null>(want ?? (text !== "" && kept !== "" ? kept : null));
+  // 指定的 Agent 不存在時不改選別的 (避免把第一句送給另一個 Agent)
+  const agent = chosen !== null ? (names.includes(chosen) ? chosen : "") : (names[0] ?? "");
+  const missing = loaded !== null && chosen !== null && !names.includes(chosen);
+  // 帶著先前的草稿改由網址指定 Agent：記下來，之後不會回到先前的 Agent
+  useEffect(() => {
+    if (want !== null && chatDraft(NEW) !== "") setChatDraft(NEW_AGENT, want);
+  }, [want]);
+  /** 第一句與要給的 Agent 一起記：換頁、重新載入後不會送給另一個 Agent */
+  const write = (t: string, to = agent) => {
+    setText(t);
+    setChatDraft(NEW_AGENT, t === "" ? "" : to);
+  };
+  const pick = (to: string) => {
+    write(text, to);
+    setChosen(to);
+    // 只改網址，不換頁：重新載入後還是同一個 Agent
+    window.history.replaceState(window.history.state, "", href({ page: "newChat", agent: to }));
+  };
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const mounted = useMounted();
@@ -527,14 +556,16 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
     setErr(local);
     if (local || busy) return;
     setBusy(true);
+    const sent = [markSending(NEW), markSending(NEW_AGENT)];
     try {
       const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, text: first } });
-      setText("");
+      write("");
       openStarted(r.id, mounted());
     } catch (x) {
       if (mounted()) setErr(errText(x));
       else announce({ error: errText(x) });
     } finally {
+      for (const done of sent) done();
       // 成功也還原：馬上再開「新增對話」時這個元件可能沒有卸載
       setBusy(false);
     }
@@ -552,7 +583,7 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
             <span className="skel skel-line" aria-hidden="true" />
           ) : missing ? (
             <BadText>
-              <Txt value={`找不到 Agent ${picked}`} />
+              <Txt value={`找不到 Agent ${chosen}`} />
             </BadText>
           ) : agent === "" ? (
             <>
@@ -571,7 +602,7 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
         </div>
         <Composer
           value={text}
-          onChange={setText}
+          onChange={(t) => write(t)}
           onSubmit={() => void submit()}
           label="第一句"
           placeholder="輸入要做的事"
@@ -582,7 +613,7 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
           tools={
             <>
               {names.length > 0 && (
-                <Select name="agent" label="Agent" className="cmp-agent" value={agent} options={[...(agent === "" ? [{ value: "", label: "選擇 Agent" }] : []), ...names.map((n) => ({ value: n, label: n }))]} onChange={(v) => v !== "" && setPicked(v)} />
+                <Select name="agent" label="Agent" className="cmp-agent" value={agent} options={[...(agent === "" ? [{ value: "", label: "選擇 Agent" }] : []), ...names.map((n) => ({ value: n, label: n }))]} onChange={(v) => v !== "" && !busy && pick(v)} />
               )}
               <AgentModeMarks agent={agent} />
               <ModelTag agent={agent} />
@@ -626,6 +657,28 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
     setDoing(null);
     void post("/api/chats/permit", grant ? { id, request_id, allow, grant } : { id, request_id, allow }, allow ? (grant ? GRANT_DONE[grant] : "已允許") : "已拒絕");
   });
+  // 逐個送出 (各自綁定內容、各記一筆稽核)：其中一個已回答或已結束時，其他的照常送出
+  const permitAll = useStable((ids: string[]) => {
+    setDoing(null);
+    let failed = 0;
+    void act
+      .run(async () => {
+        let first: unknown = null;
+        for (const request_id of ids) {
+          try {
+            await api("/api/chats/permit", { method: "POST", body: { id, request_id, allow: true } });
+          } catch (e) {
+            failed++;
+            first ??= e;
+          }
+        }
+        if (failed === ids.length) throw first;
+      })
+      .then((ok) => {
+        if (ok) act.setNotice(failed === 0 ? `已允許 ${ids.length} 個` : `已允許 ${ids.length - failed} 個，${failed} 個已回答或已結束`);
+        ev.refresh();
+      });
+  });
   const answer = useStable((text: string) => {
     setDoing(null);
     setSent((n) => n + 1);
@@ -640,6 +693,10 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
   // 右分割的 Thread 自己開過 Thread：通知與連結用它的清單，不是主對話的
   const outer = useContext(ThreadsOf);
   const own = useApi<ThreadList>(side && (chat?.threads ?? 0) > 0 ? `/api/chats/threads${query({ id })}` : null, { ...POLL, keep: true });
+  const known = own.data?.threads ?? outer;
+  // 清單定期更新：只在標題或 id 變了才重算
+  const knownKey = JSON.stringify(known.map((t) => [t.id, t.title]));
+  const mentions = useMemo(() => mentionsOf(known, sideOf ? id : null, id), [knownKey, sideOf === undefined, id]);
   return (
     <section id={side ? "ch-side" : undefined} className={side ? "ch-main ch-side" : `ch-main cw-${width}`} aria-label={side ? "Thread" : "對話"}>
       <div className="ch-head">
@@ -770,8 +827,10 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
           </div>
         </div>
       ) : (
-      <ThreadsOf.Provider value={own.data?.threads ?? outer}>
-        <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onAnswer={answer} />
+      <ThreadsOf.Provider value={known}>
+      <MentionsOf.Provider value={mentions}>
+        <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onPermitAll={permitAll} onAnswer={answer} />
+      </MentionsOf.Provider>
       </ThreadsOf.Provider>
       )}
       {chat && (
@@ -1003,7 +1062,7 @@ function useStable<A extends unknown[]>(fn: (...a: A) => void): (...a: A) => voi
 const STICK_PX = 80;
 
 /** sent：在這裡送出過幾次 (增加時捲到最新) */
-const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onAnswer }: { ev: ReturnType<typeof useChatEvents>; sent: number; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onAnswer: (text: string) => void }) {
+const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onPermitAll, onAnswer }: { ev: ReturnType<typeof useChatEvents>; sent: number; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onPermitAll: (requestIds: string[]) => void; onAnswer: (text: string) => void }) {
   // 完成未讀 (左側清單)：畫面上的對話 (含右分割的 Thread) 記為看過，含之後的更新
   const [, markSeen] = useSeen();
   const seenId = ev.chat?.id;
@@ -1013,12 +1072,15 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
   }, [seenId, seenMs]);
   // gitlab.url：回覆中的 `group/project!12` 換成連結 (docs/web/chats.md)
   const gitlabUrl = useApi<ConfigView>("/api/settings/config").data?.entries.find((x) => x.key === "gitlab.url")?.value;
-  const items = useMemo(() => groupEvents(ev.events), [ev.events]);
-  // 等回答的選擇題：回合結束、可以送出時才能點
-  const question = ev.chat && canSend(ev.chat.state) ? openQuestion(items) : null;
+  const grouped = useMemo(() => groupEvents(ev.events), [ev.events]);
+  // 等回答的選擇題：回合結束、可以送出時才能點。分成好幾次呼叫的合併在最後一張一起回答
+  const asked = useMemo(() => questionCards(grouped), [grouped]);
+  const question = ev.chat && canSend(ev.chat.state) ? asked.open : null;
+  // 還沒回答的權限詢問集中在最後
+  const { items, permits } = useMemo(() => splitPermits(asked.merged.size === 0 ? grouped : grouped.filter((it) => !asked.merged.has(it.seq)), ev.chat), [grouped, asked, ev.chat]);
   // 開過 Thread 的對話：Thread 操作的 tool 折疊，留下 Thread 的通知與回覆
   const coordinator = (ev.chat?.threads ?? 0) > 0;
-  const ask = activeAsk(items, ev.chat);
+  const ask = permits.map((p) => p.request_id).join();
   const box = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   // 跟著最新內容捲動；離開底部時 away 記下當時的項目數 (顯示「回到最新」，之後多的為新內容)
@@ -1045,10 +1107,51 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
     follow();
   };
   const fromBottom = useRef<number | null>(null);
+  // 往前加入之後：內容不到一頁高，或加入的都併進折疊列時，高度沒變、人還在底部，繼續跟著最新的 (加入的留在畫面上)
+  const keepFollowing = () =>
+    requestAnimationFrame(() => {
+      if (!box.current || !atBottom(box.current)) return;
+      setShown((n) => Math.max(n, now.current.count - now.current.from));
+      setStick(true);
+    });
+  const [reading, setReading] = useState(false);
+  // 往前讀一段：正在往上看時全部顯示，捲動位置維持在原本的內容；已回到最新時不移動
+  const readOlder = async () => {
+    stick.current = false;
+    setAway((a) => a ?? now.current);
+    setReading(true);
+    setEarlier(true);
+    const added = await ev.loadOlder(() => {
+      const el = box.current;
+      if (el && !stick.current) fromBottom.current = el.scrollHeight - el.scrollTop;
+      before.current = { count: now.current.count, all: now.current.from === 0 };
+    });
+    setReading(false);
+    if (!added) setEarlier(false);
+    keepFollowing();
+  };
+  // 往前讀到的加入之前：項目數，與是否全部都在畫面上
+  const before = useRef<{ count: number; all: boolean } | null>(null);
+  const firstSeq = ev.events[0]?.seq;
   // 正在加入較早的內容 (不讓螢幕閱讀器整串讀出)
   const [earlier, setEarlier] = useState(false);
-  const sig = `${items.length}:${ev.chat?.state ?? ""}:${ask ?? ""}`;
+  const rows = foldRows(items.slice(from), coordinator, from, hideTools);
+  const known = useRef<ReadonlyMap<string, string>>(new Map());
+  const keyed = rowKeys(rows, known.current);
+  useLayoutEffect(() => {
+    known.current = keyed.known;
+  });
+  const sig = `${items.length}:${ev.chat?.state ?? ""}:${ask}`;
   useLayoutEffect(follow, [sig]);
+  // 清單換成另一段：記下的位置已不對，回到最新
+  useLayoutEffect(() => {
+    if (ev.replaced === 0) return;
+    setShown(WINDOW);
+    toLatest();
+  }, [ev.replaced]);
+  useEffect(() => {
+    if (away === null) ev.release();
+  }, [away, ev.events, ev.release]);
   // 項目沒變而高度變了 (Thread 卡片、輸入區變高、視窗)：停在底部時維持貼底
   useLayoutEffect(() => {
     const el = box.current;
@@ -1068,8 +1171,14 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
     const el = box.current;
     if (el && fromBottom.current !== null) el.scrollTop = el.scrollHeight - fromBottom.current;
     fromBottom.current = null;
+    // 往前加入的不算新內容
+    const added = before.current === null ? 0 : items.length - before.current.count;
+    // 讀取中回到底部過 (away 已清掉)：剛讀到的仍要在畫面上，不收進「顯示較早的」
+    if (added > 0 && before.current?.all) setShown((n) => Math.max(n, items.length));
+    before.current = null;
+    if (added > 0) setAway((a) => (a ? { ...a, count: a.count + added } : a));
     setEarlier(false);
-  }, [shown]);
+  }, [shown, firstSeq]);
   return (
     <div
       ref={box}
@@ -1103,19 +1212,26 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
             setAway((a) => ({ count: a?.count ?? items.length, from: visibleFrom(from, WINDOW) }));
             setEarlier(true);
             setShown((n) => n + WINDOW);
+            keepFollowing();
           }}
         >
-          顯示較早的 {Math.min(from, WINDOW)} 項 (還有 {from} 項)
+          顯示較早的 {Math.min(from, WINDOW)} 項 (還有 {from} 項{ev.older ? "以上" : ""})
         </button>
       )}
+      {from === 0 && ev.older && (
+        <button type="button" className="linkbtn ch-earlier" disabled={reading} onClick={() => void readOlder()}>
+          {reading ? "讀取中…" : "讀取更早的內容"}
+        </button>
+      )}
+      {from === 0 && !ev.older && !ev.loading && firstSeq !== undefined && firstSeq > 1 && <p className="ch-earlier dim">更早的內容已刪除 (每段對話保留最近約 256 MiB)</p>}
       <GitlabUrl.Provider value={typeof gitlabUrl === "string" ? gitlabUrl : null}>
       <div role="log" aria-label="訊息" aria-live={ev.loading || earlier ? "off" : "polite"} aria-relevant="additions">
       <ol className="ch-items">
-        {foldRows(items.slice(from), coordinator, from, hideTools).map((row) => {
+        {rows.map((row, n) => {
           const i = row.index;
           const first = row.kind === "item" ? row.item : row.items[0];
           return (
-          <li key={first?.kind === "images" ? `i${first.seq}` : (first?.seq ?? i)} className={row.kind === "item" ? `ch-i ch-i-${row.item.kind}` : "ch-i ch-i-fold"}>
+          <li key={keyed.keys[n]} className={row.kind === "item" ? `ch-i ch-i-${row.item.kind}` : "ch-i ch-i-fold"}>
             {/* 每段回覆的開頭標出是哪個 Agent (同 Claude 網頁版的回覆開頭) */}
             {first?.kind !== "user" && agent !== "" && (i === 0 || items[i - 1]?.kind === "user") && (
               <div className="ch-who">
@@ -1123,7 +1239,7 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
               </div>
             )}
             {row.kind === "item" ? (
-              <ItemView chat={ev.chat?.id ?? ""} it={row.item} permit={row.item.seq === ask ? (ev.chat?.permit ?? null) : null} busy={busy && (row.item.seq === ask || row.item.seq === question)} sideOf={sideOf} chipOnly={hideTools} onPermit={onPermit} answerable={row.item.seq === question} onAnswer={onAnswer} />
+              <ItemView chat={ev.chat?.id ?? ""} it={row.item} busy={busy && row.item.seq === question} sideOf={sideOf} chipOnly={hideTools} questions={asked.cards.get(row.item.seq)} answerable={row.item.seq === question} onAnswer={onAnswer} />
             ) : (
               <details className="ch-quiet">
                 <summary>
@@ -1132,7 +1248,7 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
                 </summary>
                 {row.items.map((it) => (
                   <div key={it.seq} className={`ch-i-${it.kind}`}>
-                    <ItemView chat={ev.chat?.id ?? ""} it={it} permit={null} busy={false} onPermit={onPermit} />
+                    <ItemView chat={ev.chat?.id ?? ""} it={it} busy={false} />
                   </div>
                 ))}
               </details>
@@ -1143,6 +1259,7 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
       </ol>
       </div>
       </GitlabUrl.Provider>
+      {permits.length > 0 && <PermitGroup permits={permits} busy={busy} onPermit={onPermit} onPermitAll={onPermitAll} />}
       {ev.chat?.state === "running" && <RunningLine tool={runningTool(items)} />}
       {ev.chat && (ev.chat.state === "idle" || ev.chat.state === "review") && items.length > 0 && items[items.length - 1]!.kind !== "user" && (
         <p className="ch-run ch-ended" role="status">
@@ -1153,7 +1270,7 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
       {away !== null && (
         <div className="ch-latest">
           <Btn
-            className={ask !== null || items.length > away.count ? "sm new" : "sm"}
+            className={permits.length > 0 || items.length > away.count ? "sm new" : "sm"}
             onClick={() => {
               toLatest();
               // 按鈕隨即消失：焦點留在對話區
@@ -1161,7 +1278,7 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
             }}
           >
             <Icon name="down" size={14} />
-            {ask !== null ? "等你回答" : items.length > away.count ? "有新內容" : "回到最新"}
+            {permits.length > 0 ? "等你回答" : items.length > away.count ? "有新內容" : "回到最新"}
           </Btn>
         </div>
       )}
@@ -1213,6 +1330,8 @@ function QuestionCard({ questions, active, busy, onAnswer }: { questions: Questi
   const single = questions.length === 1 && !questions[0]!.multiSelect;
   const final = questions.map((q, i) => withOther(picks[i]!, q.multiSelect, others[i]!));
   const text = answerText(questions, final);
+  // 選到一半的回答不留草稿：重新載入前先問
+  useVolatile(active && !busy && (picks.some((p) => p.length > 0) || others.some((o) => o !== null && o !== "")));
   const pick = (qi: number, label: string, on: boolean) => {
     const q = questions[qi]!;
     const next = picks.map((p, i) => (i !== qi ? p : q.multiSelect ? (on ? [...p, label] : p.filter((x) => x !== label)) : [label]));
@@ -1301,9 +1420,14 @@ function QuestionCard({ questions, active, busy, onAnswer }: { questions: Questi
   );
 }
 
-/** Agent 的回覆：https 網址與完整的 GitLab 參照 (`group/project!12`) 成為連結 */
+/** Agent 的回覆：https 網址、完整的 GitLab 參照 (`group/project!12`) 與提到的 Thread 成為連結 */
 function ReplyMarkdown({ text }: { text: string }) {
-  return <Markdown source={text} linkify gitlabUrl={useContext(GitlabUrl)} />;
+  return <Markdown source={text} linkify gitlabUrl={useContext(GitlabUrl)} mentions={useContext(MentionsOf)} />;
+}
+
+/** 你或主對話說的：原文，提到的 Thread 成為標籤 */
+function SaidText({ text }: { text: string }) {
+  return <MentionText text={text} mentions={useContext(MentionsOf)} />;
 }
 
 /** 複製訊息 (原文；滑過或聚焦訊息時出現) */
@@ -1324,12 +1448,13 @@ function Reacted({ r }: { r: string }) {
 }
 
 /** chipOnly：隱藏 tool 呼叫時，開了 Thread 的 spawn_thread 只留連結。內容沒變時不重畫 (sameProps) */
-const ItemView = memo(function ItemView({ chat, it, permit, busy, sideOf, chipOnly = false, onPermit, answerable = false, onAnswer }: { chat: string; it: Item; permit: PermitView | null; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; answerable?: boolean; onAnswer?: (text: string) => void }) {
+/** questions：這張選擇題的題目 (含合併進來的)；answerable：可以回答 */
+const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = false, questions: merged, answerable = false, onAnswer }: { chat: string; it: Item; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; questions?: Question[]; answerable?: boolean; onAnswer?: (text: string) => void }) {
   switch (it.kind) {
     case "user":
       return it.from === null ? (
         <div className="ch-bubble">
-          {it.text}
+          <SaidText text={it.text} />
           {it.reaction !== undefined && <Reacted r={it.reaction} />}
           <MsgCopy text={it.text} />
         </div>
@@ -1339,7 +1464,7 @@ const ItemView = memo(function ItemView({ chat, it, permit, busy, sideOf, chipOn
             <Icon name="org" />
             主對話 <Txt value={it.from} />
           </span>
-          {it.text}
+          <SaidText text={it.text} />
           {it.reaction !== undefined && <Reacted r={it.reaction} />}
           <MsgCopy text={it.text} />
         </div>
@@ -1356,7 +1481,8 @@ const ItemView = memo(function ItemView({ chat, it, permit, busy, sideOf, chipOn
       );
     case "tool": {
       const questions = askQuestions(it);
-      if (questions !== null) return <QuestionCard questions={questions} active={answerable && onAnswer !== undefined} busy={busy} onAnswer={(t) => onAnswer?.(t)} />;
+      // key：題數變了 (載入更早的內容) 就重新開始，選擇不會對到別題
+      if (questions !== null) return <QuestionCard key={(merged ?? questions).length} questions={merged ?? questions} active={answerable && onAnswer !== undefined} busy={busy} onAnswer={(t) => onAnswer?.(t)} />;
       const spawned = spawnedThread(it);
       return (
         <>
@@ -1378,7 +1504,7 @@ const ItemView = memo(function ItemView({ chat, it, permit, busy, sideOf, chipOn
       );
     }
     case "permit":
-      return <PermitCard it={it} permit={permit} busy={busy} onPermit={onPermit} />;
+      return <PermitCard it={it} permit={null} busy={false} />;
     case "end":
       if (stoppedItem(it)) {
         return (
@@ -1429,13 +1555,71 @@ const GRANTS: { value: PermitGrant; label: string }[] = [
   { value: "always", label: "永久允許 (改為通知)" },
 ];
 /** 詢問的說明：可延長時列出各選項的範圍 */
-export const permitHelp = (grantable: boolean) =>
-  grantable
+export const permitHelp = (grantable: boolean, queued = false) =>
+  queued
+    ? "Agent 還在執行前一個，還沒問到這個。先允許後，輪到時內容完全相同才套用；不同就重新詢問。要拒絕時等輪到再回答 (不想讓它執行就停止回合)。"
+    : grantable
     ? "允許、拒絕：只對這一次呼叫。允許 1 小時：這個 Agent 的所有對話。這段對話都允許：最多 24 小時。永久允許：所有 Agent，之後改為通知。10 分鐘沒有回答視為拒絕。"
     : "只對這一次呼叫生效；要一律允許時修改 Agent 的 Tool 權限。10 分鐘沒有回答視為拒絕。";
 const GRANT_DONE: Record<PermitGrant, string> = { hour: "已允許 1 小時", chat: "這段對話都允許", always: "已永久允許，之後改為通知" };
 
-function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: "permit" }>; permit: PermitView | null; busy: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void }) {
+/** 剛在這裡回答的詢問：卡片移回對話中的位置時，焦點跟著它 (讀出結果) */
+let answeredHere: string | null = null;
+
+/** 還沒回答的權限詢問，集中在對話最後；兩個以上時可以全部允許 */
+function PermitGroup({ permits, busy: acting, onPermit, onPermitAll }: { permits: PermitView[]; busy: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onPermitAll: (requestIds: string[]) => void }) {
+  const [all, setAll] = useState(false);
+  // 有詢問加入或離開 (下一個移上來、「全部允許」多了一個)：按鈕暫停一下，不會允許還沒看過的
+  const rids = permits.map((p) => p.request_id);
+  const { paused } = useRowGuard(rids, [rids.join()]);
+  const busy = acting || paused;
+  const ids = allowable(permits).map((p) => p.request_id);
+  const early = permits.filter((p) => p.queued).length;
+  const cut = permits.length - ids.length;
+  return (
+    <div className="ch-permits" role="group" aria-label="等你回答的權限詢問">
+      {permits.map((p) => (
+        <PermitCard
+          key={p.request_id}
+          it={{ kind: "permit", seq: 0, rid: p.request_id, tool: clean(p.tool), input: "", truncated: p.truncated, allow: null, answeredMs: null, reason: "" }}
+          permit={p}
+          busy={busy}
+          onPermit={(...a) => {
+            setAll(false);
+            onPermit(...a);
+          }}
+        />
+      ))}
+      {permits.length > 1 && (
+        <div className="ch-permits-a">
+          <span>
+            <strong>{permits.length} 個等你回答</strong>
+            <span className="dim">
+              {early > 0 && ` · ${early} 個還沒輪到，可以先允許`}
+              {cut > 0 && ` · ${cut} 個內容太長沒有完整顯示，要個別回答`}
+            </span>
+          </span>
+          <span className="sp" />
+          {ids.length > 1 && (
+            <Btn
+              primary
+              busy={acting && all}
+              disabled={busy}
+              onClick={() => {
+                setAll(true);
+                onPermitAll(ids);
+              }}
+            >
+              {cut > 0 ? `允許其他 ${ids.length} 個` : `全部允許 (${ids.length})`}
+            </Btn>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: "permit" }>; permit: PermitView | null; busy: boolean; onPermit?: (requestId: string, allow: boolean, grant?: PermitGrant) => void }) {
   const [now, setNow] = useState(() => Date.now());
   const live = permit !== null;
   useEffect(() => {
@@ -1443,19 +1627,22 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
     const t = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(t);
   }, [live]);
-  const st = permitState(it, live, now, permit?.expires_ms ?? null);
+  const st = permitState(it, live, now, permit && !permit.queued ? permit.expires_ms : null);
   // 按下的是哪一顆 (送出中只在那顆轉圈)
   const [answer, setAnswer] = useState<PermitGrant | "allow" | "deny" | null>(null);
   const answerWith = (allow: boolean, grant?: PermitGrant) => {
     if (!permit) return;
     setAnswer(grant ?? (allow ? "allow" : "deny"));
-    onPermit(permit.request_id, allow, grant);
+    answeredHere = permit.request_id;
+    onPermit?.(permit.request_id, allow, grant);
   };
-  // 按鈕隨回答消失：焦點留在這張卡片 (讀出結果)，下一個詢問就在後面
+  // 按鈕隨回答消失：焦點移到對話中的這張卡片 (讀出結果)，其他的詢問就在後面
   const card = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
-    if (answer !== null && st !== "ask" && (document.activeElement === null || document.activeElement === document.body)) card.current?.focus({ preventScroll: true });
-  }, [st]);
+    if (permit !== null || it.rid === undefined || it.rid !== answeredHere) return;
+    answeredHere = null;
+    if ((document.activeElement === null || document.activeElement === document.body)) card.current?.focus({ preventScroll: true });
+  }, []);
   const input = permit ? permitInput(permit) : shown(it.input, it.truncated);
   const truncated = permit ? permit.truncated : it.truncated;
   const tool = permit ? clean(permit.tool) : it.tool;
@@ -1466,7 +1653,7 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
       <div className="ch-permit-h">
         {it.auto === undefined ? (
           <span>
-            要執行 <strong>{permit ? clean(permit.tool) : it.tool}</strong> 嗎？
+            {permit?.queued ? "接著要執行" : "要執行"} <strong>{permit ? clean(permit.tool) : it.tool}</strong>{permit?.queued ? "，可以先允許" : " 嗎？"}
           </span>
         ) : (
           <span>
@@ -1474,7 +1661,7 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
           </span>
         )}
         <span className="sp" />
-        {st === "ask" && permit && (
+        {st === "ask" && permit && !permit.queued && (
           <span className="ch-left num" title={formatMs(permit.expires_ms)}>
             剩 {countdown(permit.expires_ms, now)}
           </span>
@@ -1509,9 +1696,11 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
       )}
       {st === "ask" && permit ? (
         <div className="ch-permit-a">
-          <Btn busy={busy && answer === "deny"} disabled={busy} onClick={() => answerWith(false)}>
-            拒絕
-          </Btn>
+          {!permit.queued && (
+            <Btn busy={busy && answer === "deny"} disabled={busy} onClick={() => answerWith(false)}>
+              拒絕
+            </Btn>
+          )}
           <Btn primary busy={busy && answer === "allow"} disabled={busy} onClick={() => answerWith(true)}>
             允許
           </Btn>
@@ -1522,7 +1711,7 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
               </Btn>
             ))}
           <span className="sp" />
-          <InfoTip id={`permit-${it.seq}`} text={permitHelp(Boolean(permit.grantable))} />
+          <InfoTip id={`permit-${permit.request_id}`} text={permitHelp(Boolean(permit.grantable), permit.queued)} />
         </div>
       ) : (
         st !== "ask" && (

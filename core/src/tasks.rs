@@ -46,6 +46,8 @@ pub mod checklists;
 pub mod dashboard;
 #[path = "gitlab_watch.rs"]
 pub mod gitlab_watch;
+#[path = "handoffs.rs"]
+pub mod handoffs;
 #[path = "schedules.rs"]
 pub mod schedules;
 #[path = "usage_stats.rs"]
@@ -64,6 +66,8 @@ const LIVE_APPROVAL_TASK: &str = "(approvals.task_id = 0 OR EXISTS (SELECT 1 FRO
 const CLAIMED_IN_RUN: &str = "claimed in run ";
 /// 在對話中 claim (事件，後接對話 id)：每個回合是新的 session，對話才認得出之後是誰在處理
 const CLAIMED_IN_CHAT: &str = "claimed in chat ";
+/// 改名的 Agent 近期做過的不受信任任務 (actor 為新名稱)：改名後仍算 ([`Store::has_untrusted_work`])
+const RENAMED_FROM: &str = "claimant renamed from ";
 /// 在 `uran agent` 的 session 中 claim (事件，後接 session)
 const CLAIMED_IN_SESSION: &str = "claimed in session ";
 
@@ -251,18 +255,35 @@ pub struct Notice {
     pub approval_status: Option<String>,
     /// 主對話的核准生效的時間 (epoch ms)；不會自動生效的通知為 None
     pub due_ms: Option<i64>,
+    /// Agent 發的通知 ([`AGENT_NOTICE`]) 所屬的對話與它的標題 (對話已刪除時沒有標題)
+    pub chat: Option<String>,
+    pub chat_title: Option<String>,
+    /// 發的時候處理過不受信任的內容
+    pub untrusted: bool,
 }
 
+/// Agent 以 `notify_user` 發的通知 (`notices.kind`)
+pub const AGENT_NOTICE: &str = "agent";
+
+/// 「讓 Agent 修改」結束、等你檢視 (`notices.kind`)。鈴鐺由階段列出 (檢視前一直在)，不在 [`ALERT_NOTICES`]
+pub const REVIEW_NOTICE: &str = "claude_review";
+/// Agent 以 `tune_self` 改了自己的設定 (`notices.kind`)
+pub const TUNED_NOTICE: &str = "tuned";
+
 /// 要管理者注意、列入待處理 (鈴鐺) 的通知：push 的秘密與 key 形狀、批次分派暫停與放棄、
-/// 排程等你啟用與被暫停、開始不了的喚醒
-pub const ALERT_NOTICES: [&str; 7] = [
+/// 排程等你啟用與被暫停、開始不了的喚醒、Agent 改了自己的設定、等容器的回合、清理的背景工作
+pub const ALERT_NOTICES: [&str; 11] = [
     "secret",
     "secret_pushed",
+    "secret_allowed",
     "key_shape",
     "dispatch",
     "dispatch_dropped",
     "schedule",
     "wake",
+    TUNED_NOTICE,
+    "held",
+    "background",
 ];
 
 /// 保留的通知數
@@ -395,6 +416,9 @@ pub struct UsageEvent {
     /// Bash 的指令或檔案路徑：只用於權限模式 notify 的通知 (不儲存)
     #[serde(default)]
     pub target: Option<String>,
+    /// `notify` 比對到的規則：core 只認內嵌的規則
+    #[serde(default)]
+    pub rule: Option<String>,
     #[serde(default)]
     pub input_tokens: u64,
     #[serde(default)]
@@ -436,17 +460,29 @@ impl UsageEvent {
             .is_none_or(|t| (1..=1024).contains(&t.len()) && !t.chars().any(char::is_control));
         let shape = match self.kind.as_str() {
             "tool" => self.tool.is_some() && self.model.is_none() && target_ok,
-            "redefine" => self.tool.is_some() && self.model.is_none() && self.target.is_some() && target_ok,
+            "redefine" | "notify" => self.tool.is_some() && self.model.is_none() && self.target.is_some() && target_ok,
             "tool_failure" => self.tool.is_some() && self.model.is_none() && self.target.is_none(),
             "turn" => self.tool.is_none() && self.skill.is_none() && self.target.is_none(),
             _ => false,
         };
+        let rule_ok = self.rule.is_some() == (self.kind == "notify")
+            && self
+                .rule
+                .as_deref()
+                .is_none_or(|r| (1..=128).contains(&r.len()) && !r.chars().any(char::is_control));
         let ttl_ok = self.cache_creation_1h_tokens <= self.cache_creation_tokens
             && self
                 .claude_session
                 .as_deref()
                 .is_none_or(crate::transcript::valid_session_id);
-        if name_ok(&self.tool) && name_ok(&self.skill) && name_ok(&self.model) && tokens_ok && ttl_ok && shape {
+        if name_ok(&self.tool)
+            && name_ok(&self.skill)
+            && name_ok(&self.model)
+            && tokens_ok
+            && ttl_ok
+            && rule_ok
+            && shape
+        {
             Ok(())
         } else {
             Err(Error::new("invalid usage event"))
@@ -1101,7 +1137,7 @@ impl Store {
     }
 
     /// 追蹤中的 bot draft note (`gitlab.mr.comment_draft`)：任務事件記下建立的 draft id ([`draft_created`])，
-    /// 之後刪除 (`draft deleted <id>`，WebUI 寫的) 或在 GitLab 上已不存在 (`draft gone <id>`，core 在 WebUI 列出時對齊) 就不再追蹤；
+    /// 之後刪除 (`draft deleted <id>`，WebUI 寫的) 或在 GitLab 上已不存在 (`draft gone <id>`，core 送出時、WebUI 列出時與 daemon 定期對齊時記錄) 就不再追蹤；
     /// 其他寫入者的同名事件不算 (不能藉事件文字隱藏 draft)。
     /// 由舊時間到新時間排列
     pub fn open_drafts(&self) -> Result<Vec<TrackedDraft>> {
@@ -1523,6 +1559,8 @@ impl Store {
             exec("UPDATE self_tunings SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE chat_runs SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE schedules SET agent = ?2 WHERE agent = ?1")?;
+            exec("UPDATE handoffs SET from_agent = ?2 WHERE from_agent = ?1")?;
+            exec("UPDATE handoffs SET to_agent = ?2 WHERE to_agent = ?1")?;
             let ids: Vec<i64> = {
                 let mut q = self
                     .conn
@@ -1538,6 +1576,15 @@ impl Store {
             for id in ids {
                 self.event(id, actor, &format!("assignee renamed: {old} → {new}"))?;
             }
+            self.conn
+                .execute(
+                    "INSERT INTO events (task_id, ts_ms, actor, event)
+                       SELECT t.id, ?3, ?2, ?4 || ?1 FROM tasks t WHERE t.untrusted <> 0 AND t.updated_ms > ?3 - ?5
+                         AND EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.actor = ?1
+                                       AND (e.event = 'claim' OR e.event LIKE ?4 || '%'))",
+                    params![old, new, time::now_ms(), RENAMED_FROM, time::DAY_MS],
+                )
+                .map_err(|e| self.db(e))?;
             self.revoke_rows(&agent_approvals(), &old)
         })?;
         self.revoked_event(actor, revoked)
@@ -2274,6 +2321,18 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
+    /// agent 等待中的核准總數
+    pub fn pending_total(&self, agent: &str) -> Result<i64> {
+        self.expire()?;
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM approvals WHERE agent = ?1 AND status = 'pending'",
+                [agent],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))
+    }
+
     fn approval_rows(&self, filter: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Approval>> {
         self.expire()?;
         let mut stmt = self
@@ -2501,18 +2560,125 @@ impl Store {
             )
             .map_err(|e| self.db(e))?;
         let id = self.conn.last_insert_rowid();
+        // Agent 發的與其他通知各自保留最近的：Agent 發再多也不會擠掉秘密外洩等警告
         self.conn
-            .execute("DELETE FROM notices WHERE id <= ?1", [id - MAX_NOTICES])
+            .execute(
+                "DELETE FROM notices WHERE (kind = ?1) = (?2 = ?1) AND id <= (
+                   SELECT id FROM notices WHERE (kind = ?1) = (?2 = ?1) ORDER BY id DESC LIMIT 1 OFFSET ?3)",
+                params![AGENT_NOTICE, kind, MAX_NOTICES],
+            )
             .map_err(|e| self.db(e))?;
         Ok(id)
     }
 
-    /// `agent` 自 `since_ms` 起某一類通知的數量
-    pub fn notices_since(&self, agent: &str, kind: &str, since_ms: i64) -> Result<i64> {
+    /// Agent 以 `notify_user` 發的通知 ([`AGENT_NOTICE`])：`text` 已遮蔽與清洗
+    pub fn notice_from_agent(&self, agent: &str, text: &str, chat: Option<&str>, untrusted: bool) -> Result<i64> {
+        self.immediate(|| {
+            let id = self.notice_add(agent, AGENT_NOTICE, text, None)?;
+            self.conn
+                .execute(
+                    "UPDATE notices SET chat_id = ?2, untrusted = ?3 WHERE id = ?1",
+                    params![id, chat, untrusted],
+                )
+                .map_err(|e| self.db(e))?;
+            Ok(id)
+        })
+    }
+
+    /// 所有 Agent 自 `since_ms` 起以 `notify_user` 發的通知數
+    pub fn agent_notices_since(&self, since_ms: i64) -> Result<i64> {
         self.conn
             .query_row(
-                "SELECT COUNT(*) FROM notices WHERE agent = ?1 AND kind = ?2 AND created_ms > ?3",
-                params![agent, kind, since_ms],
+                "SELECT COUNT(*) FROM notices WHERE kind = ?1 AND created_ms > ?2",
+                params![AGENT_NOTICE, since_ms],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))
+    }
+
+    /// 在這段對話 (含它先前的任務回合) 或這個 session 接手過不受信任的任務 ([`Store::note_claimant`]；任務完成後仍算)
+    pub fn took_untrusted(&self, session: &str, chat: Option<&str>) -> Result<bool> {
+        self.claimed_untrusted(
+            "SELECT ?1 || ?3 WHERE ?3 <> ''
+             UNION ALL SELECT ?2 || ?4 WHERE ?4 IS NOT NULL
+             UNION ALL SELECT ?1 || session FROM auto_runs WHERE chat_id = ?4",
+            params![CLAIMED_IN_SESSION, CLAIMED_IN_CHAT, session, chat],
+        )
+    }
+
+    /// `agent` 手上有或 24 小時內做過不受信任的任務，或有處理過不受信任內容 (含在對話中自己接手的任務)、還沒封存的對話
+    pub fn has_untrusted_work(&self, agent: &str) -> Result<bool> {
+        let direct: bool = self
+            .conn
+            .query_row(
+                // 提問、轉移與送回佇列會清掉 claimed_by：看 claim 的事件
+                "SELECT EXISTS (SELECT 1 FROM tasks t WHERE t.untrusted <> 0 AND (
+                          (t.status = 'claimed' AND t.claimed_by = ?1)
+                          OR (t.updated_ms > ?2 AND EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id
+                                AND e.actor = ?1 AND (e.event = 'claim' OR e.event LIKE ?3 || '%')))))
+                     OR EXISTS (SELECT 1 FROM chats WHERE agent = ?1 AND untrusted <> 0 AND state <> 'closed')",
+                params![agent, time::now_ms() - time::DAY_MS, RENAMED_FROM],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))?;
+        Ok(direct
+            || self.claimed_untrusted(
+                "SELECT ?2 || id FROM chats WHERE agent = ?3 AND state <> 'closed'
+                 UNION ALL SELECT ?1 || r.session FROM auto_runs r JOIN chats c ON c.id = r.chat_id
+                           WHERE c.agent = ?3 AND c.state <> 'closed'",
+                params![CLAIMED_IN_SESSION, CLAIMED_IN_CHAT, agent],
+            )?)
+    }
+
+    /// `agent` 手上有或 24 小時內做過、其中一次不知道在哪裡接手的不受信任任務 (紀錄寫不進去、沒帶 session，或改過名)。
+    /// 一次接手的地點：它之後、下一次 claim 之前的紀錄或任務回合
+    pub fn has_unplaced_untrusted(&self, agent: &str) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM tasks t JOIN events c ON c.task_id = t.id
+                   WHERE t.untrusted <> 0 AND t.chat_id IS NULL
+                     AND ((t.status = 'claimed' AND t.claimed_by = ?1) OR t.updated_ms > ?2)
+                     AND c.actor = ?1 AND (c.event = 'claim' OR c.event LIKE ?3 || '%')
+                     AND NOT EXISTS (SELECT 1 FROM auto_runs r WHERE r.task_id = t.id AND r.agent = ?1 AND r.started_ms >= c.ts_ms
+                           AND NOT EXISTS (SELECT 1 FROM events n WHERE n.task_id = t.id AND n.event = 'claim'
+                                             AND n.id > c.id AND n.ts_ms <= r.started_ms))
+                     AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.actor = 'uran' AND e.id > c.id
+                           AND (e.event LIKE ?4 || '%' OR e.event LIKE ?5 || '%' OR e.event LIKE ?6 || '%')
+                           AND NOT EXISTS (SELECT 1 FROM events n WHERE n.task_id = t.id AND n.event = 'claim'
+                                             AND n.id > c.id AND n.id < e.id)))",
+                params![
+                    agent,
+                    time::now_ms() - time::DAY_MS,
+                    RENAMED_FROM,
+                    CLAIMED_IN_CHAT,
+                    CLAIMED_IN_SESSION,
+                    CLAIMED_IN_RUN
+                ],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))
+    }
+
+    /// `events` (查出事件文字的 SQL) 中有不受信任任務的接手紀錄
+    fn claimed_untrusted(&self, events: &str, params: &[&dyn rusqlite::ToSql]) -> Result<bool> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM events e JOIN tasks t ON t.id = e.task_id
+                       WHERE e.event IN ({events}) AND e.actor = 'uran' AND t.untrusted <> 0)"
+                ),
+                params,
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))
+    }
+
+    /// `agent` 自 `since_ms` 起某一類、以 `prefix` 開頭的通知的數量
+    pub fn notices_starting(&self, agent: &str, kind: &str, prefix: &str, since_ms: i64) -> Result<i64> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM notices WHERE agent = ?1 AND kind = ?2 AND created_ms > ?3 AND substr(text, 1, length(?4)) = ?4",
+                params![agent, kind, since_ms, prefix],
                 |r| r.get(0),
             )
             .map_err(|e| self.db(e))
@@ -2532,17 +2698,22 @@ impl Store {
         self.notice_add(agent, kind, &text, None)
     }
 
-    /// 最近的通知 (新的在前)
+    /// 最近的通知 (新的在前)：Agent 發的與其他的各最多 `limit` 則
     pub fn notices(&self, limit: i64) -> Result<Vec<Notice>> {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT n.id, n.created_ms, n.agent, n.kind, n.text, n.approval_id, n.seen, a.status, n.due_ms
-                 FROM notices n LEFT JOIN approvals a ON a.id = n.approval_id ORDER BY n.id DESC LIMIT ?1",
+                "SELECT n.id, n.created_ms, n.agent, n.kind, n.text, n.approval_id, n.seen, a.status, n.due_ms,
+                        n.chat_id, c.title, n.untrusted
+                 FROM notices n LEFT JOIN approvals a ON a.id = n.approval_id
+                      LEFT JOIN chats c ON c.id = n.chat_id
+                 WHERE n.id IN (SELECT id FROM notices WHERE kind = ?2 ORDER BY id DESC LIMIT ?1)
+                    OR n.id IN (SELECT id FROM notices WHERE kind <> ?2 ORDER BY id DESC LIMIT ?1)
+                 ORDER BY n.id DESC",
             )
             .map_err(|e| self.db(e))?;
         let rows = stmt
-            .query_map([limit], |r| {
+            .query_map(params![limit, AGENT_NOTICE], |r| {
                 Ok(Notice {
                     id: r.get(0)?,
                     created: time::rfc3339(r.get(1)?),
@@ -2553,6 +2724,9 @@ impl Store {
                     seen: r.get::<_, i64>(6)? != 0,
                     approval_status: r.get(7)?,
                     due_ms: r.get(8)?,
+                    chat: r.get(9)?,
+                    chat_title: r.get(10)?,
+                    untrusted: r.get::<_, i64>(11)? != 0,
                 })
             })
             .map_err(|e| self.db(e))?;
@@ -2576,7 +2750,12 @@ impl Store {
 
     /// `since` 之後還沒讀、要管理者注意的通知 ([`ALERT_NOTICES`])：數量與最新一則的時間 (沒有時為 `None`)
     pub fn notices_alert(&self, since: i64) -> Result<Option<(u64, i64)>> {
-        let kinds = ALERT_NOTICES.map(|k| format!("'{k}'")).join(",");
+        self.notices_unread(&ALERT_NOTICES, since)
+    }
+
+    /// 同 [`Store::notices_alert`]，指定種類 (固定的常數)
+    pub fn notices_unread(&self, kinds: &[&'static str], since: i64) -> Result<Option<(u64, i64)>> {
+        let kinds = kinds.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(",");
         self.conn
             .query_row(
                 &format!("SELECT COUNT(*), MAX(created_ms) FROM notices WHERE seen = 0 AND created_ms > ?1 AND kind IN ({kinds})"),

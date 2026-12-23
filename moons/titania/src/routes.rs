@@ -72,11 +72,17 @@ pub enum Route {
     MarketAdd,
     MarketRemove,
     MarketBrowse,
+    /// SSH 登入：抓取 host key、產生並加入 key、移除
+    SshScan,
+    SshAdd,
+    SshRemove,
     EnvClaudeSave,
     EnvClaudeEdit,
     EnvClaudeEditStop,
     EnvClaudeReview,
     SystemApply,
+    SystemRestart,
+    SystemRestartStatus,
     Forwards,
     ForwardPorts,
     ForwardStart,
@@ -123,6 +129,8 @@ pub enum Route {
     UpstreamsOrder,
     /// redirect 到公有 registry 時的處理
     UpstreamsRedirect,
+    Permissions,
+    PermissionsSet,
     /// 刪除 Agent 登記的 repo
     ReposRemove,
     MirrorsDelete,
@@ -190,8 +198,9 @@ impl Route {
             | ForwardStart | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck
             | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend
             | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsPermit | UpstreamsAdd
-            | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | ReposRemove | MirrorsDelete | MigrationsApply
-            | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct => Method::POST,
+            | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete
+            | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan
+            | SshAdd | SshRemove | SystemRestart => Method::POST,
             _ => Method::GET,
         }
     }
@@ -209,7 +218,7 @@ impl Route {
             Route::SecretsSet => SECRET_BODY,
             Route::ConfigSave | Route::ConfigCheck => CONFIG_BODY,
             // 批次移除套件：同學習模式的勾選，最多 500 筆
-            Route::LearnApply | Route::PackagesRemove => LEARN_BODY,
+            Route::LearnApply | Route::PackagesRemove | Route::PermissionsSet => LEARN_BODY,
             Route::AgentFile | Route::TaskMr | Route::TaskAnswer => DOCUMENT_BODY,
             // 批次分派：50 項 (專案最長 255) 與 16 KiB 的內文
             Route::TaskDispatch => DISPATCH_BODY,
@@ -246,6 +255,7 @@ impl Route {
                     | ClaudeAdd
                     | ClaudeUpdate
                     | MarketBrowse
+                    | SshScan
                     | ConfigCheck
             )
     }
@@ -260,6 +270,7 @@ impl Route {
                 | Agents
                 | AgentsUsage
                 | System
+                | SystemRestartStatus
                 | Auto
                 | Environments
                 | Forwards
@@ -301,7 +312,7 @@ impl Route {
             Route::Usage => Some(&["range"]),
             Route::UsageSession => Some(&["agent", "session"]),
             Route::Chats => Some(&["status"]),
-            Route::ChatsEvents => Some(&["id", "after"]),
+            Route::ChatsEvents => Some(&["id", "after", "before"]),
             Route::ChatsDiff => Some(&["id", "repo"]),
             Route::ChatsImage => Some(&["id", "seq", "n", "part"]),
             Route::GitLabList => Some(&[
@@ -335,7 +346,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 106] = [
+pub const FIXED: [(&str, Route); 112] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -368,6 +379,9 @@ pub const FIXED: [(&str, Route); 106] = [
     ("/api/environments/delete", Route::EnvironmentDelete),
     ("/api/agents/delete", Route::AgentDelete),
     ("/api/environments/rename", Route::EnvironmentRename),
+    ("/api/environments/ssh/scan", Route::SshScan),
+    ("/api/environments/ssh/add", Route::SshAdd),
+    ("/api/environments/ssh/remove", Route::SshRemove),
     ("/api/agents/rename", Route::AgentRename),
     ("/api/tasks/mr", Route::TaskMr),
     ("/api/tasks/dispatch", Route::TaskDispatch),
@@ -388,6 +402,8 @@ pub const FIXED: [(&str, Route); 106] = [
     ("/api/environments/claude/edit/stop", Route::EnvClaudeEditStop),
     ("/api/environments/claude/review", Route::EnvClaudeReview),
     ("/api/system/apply", Route::SystemApply),
+    ("/api/system/restart", Route::SystemRestart),
+    ("/api/system/restart/status", Route::SystemRestartStatus),
     ("/api/forwards", Route::Forwards),
     ("/api/forwards/ports", Route::ForwardPorts),
     ("/api/forwards/start", Route::ForwardStart),
@@ -431,6 +447,7 @@ pub const FIXED: [(&str, Route); 106] = [
     ("/api/settings/upstreams/remove", Route::UpstreamsRemove),
     ("/api/settings/upstreams/order", Route::UpstreamsOrder),
     ("/api/settings/upstreams/redirect", Route::UpstreamsRedirect),
+    ("/api/settings/permissions", Route::Permissions),
     ("/api/repos/remove", Route::ReposRemove),
     ("/api/mirrors/delete", Route::MirrorsDelete),
     ("/api/settings/migrations", Route::Migrations),
@@ -492,7 +509,7 @@ pub fn route(path: &str) -> Option<Route> {
     }
 }
 
-/// 同一路徑的 GET 與 POST (`/api/tasks`、`/api/settings/network`、`/api/settings/packages`、`/api/settings/config`、`/api/settings/secrets`、`/api/settings/upstreams`)
+/// 同一路徑的 GET 與 POST (`/api/tasks`、`/api/settings/network`、`/api/settings/packages`、`/api/settings/config`、`/api/settings/secrets`、`/api/settings/upstreams`、`/api/settings/permissions`)
 pub fn for_method(route: Route, method: &Method) -> Route {
     match (route, *method == Method::POST) {
         (Route::Tasks, true) => Route::AddTask,
@@ -501,6 +518,7 @@ pub fn for_method(route: Route, method: &Method) -> Route {
         (Route::Config, true) => Route::ConfigSave,
         (Route::Secrets, true) => Route::SecretsSet,
         (Route::Upstreams, true) => Route::UpstreamsAdd,
+        (Route::Permissions, true) => Route::PermissionsSet,
         (Route::GitLabWatchList, true) => Route::GitLabWatch,
         (r, _) => r,
     }

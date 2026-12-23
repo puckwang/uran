@@ -231,7 +231,7 @@ fn new_home() -> (tempfile::TempDir, PathBuf) {
     (tmp, home)
 }
 
-/// tools/list 依 Agent 的工作模式：開了 coordinate 的列出指揮的 tool，其他不列；core 斷線後問不到時也不列
+/// tools/list 依 Agent 的工作模式：開了 coordinate 的列出指揮的 tool，其他不列 (core 斷線時由 miranda 的單元測試涵蓋)
 #[test]
 fn miranda_lists_coordinate_tools_by_mode() {
     let Some(bin) = binary("URAN_TEST_MIRANDA_BIN") else {
@@ -247,6 +247,13 @@ fn miranda_lists_coordinate_tools_by_mode() {
         },
     );
     cfg.agents.insert("dev".into(), Default::default());
+    cfg.agents.insert(
+        "quiet".into(),
+        uran::agents::AgentEntry {
+            notify: Some(false),
+            ..Default::default()
+        },
+    );
     let env = Env {
         cfg_override: Some(std::sync::Arc::new(cfg)),
         ..Default::default()
@@ -274,6 +281,15 @@ fn miranda_lists_coordinate_tools_by_mode() {
             "{agent}"
         );
     }
+    // 關掉瀏覽器通知的 Agent 不列 notify_user，直接呼叫也拒絕；開著的從 Environment 以外呼叫也拒絕
+    assert!(lead.iter().any(|n| n == "notify_user"));
+    assert!(!names(&mut m, "quiet").iter().any(|n| n == "notify_user"));
+    for agent in ["quiet", "dev"] {
+        assert!(
+            m.mcp.tool(agent, "notify_user", json!({"message": "x"})).is_err(),
+            "{agent}"
+        );
+    }
     // 不列的 tool 直接呼叫：core 也拒絕 (不在 WebUI 對話的回合、沒開指揮)
     assert!(
         m.mcp
@@ -290,12 +306,22 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         return;
     };
     let (tmp, home) = new_home();
+    let mut cfg = uran::config::Config::default();
+    cfg.agents.insert("main".into(), Default::default());
     let h = Home::open_at(&home).unwrap();
     let store = Store::open(&h).unwrap();
     let id = store.add("Fix the parser", "steps", "user").unwrap();
     // 指定給 main 的任務可直接 claim (未指定且不符 Auto 規則的要核准)
     store.assign(id, Some("main"), "user").unwrap();
-    let mut m = start_miranda(&bin, tmp.path(), &home, Env::default());
+    let mut m = start_miranda(
+        &bin,
+        tmp.path(),
+        &home,
+        Env {
+            cfg_override: Some(std::sync::Arc::new(cfg)),
+            ..Default::default()
+        },
+    );
 
     // MCP 握手與 tool 清單
     let init = m.mcp.rpc(
@@ -332,6 +358,7 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         "request_package",
         "report",
         "set_title",
+        "notify_user",
         "schedule",
     ] {
         assert!(names.contains(&want), "{names:?}");
@@ -545,7 +572,8 @@ fn fake_state(dir: &Path) -> PathBuf {
         "token": TOKEN, "bot": "uran-bot",
         "users": [{"id": 10, "username": "alice"}, {"id": 12, "username": "mallory"}, {"id": 99, "username": "uran-bot"}],
         "members": [{"project": 7, "user": 10, "access_level": 30}, {"project": 7, "user": 12, "access_level": 30}],
-        "projects": [{"id": 7, "path": "g/p", "default_branch": "main"}, {"id": 8, "path": "g/q", "default_branch": "main"}],
+        "projects": [{"id": 7, "path": "g/p", "default_branch": "main"}, {"id": 8, "path": "g/q", "default_branch": "main"},
+                     {"id": 9, "path": "x/outside", "default_branch": "main"}],
         "todos": [
             todo(1, (10, "alice"), "MergeRequest", "review_requested", 3),
             todo(2, (12, "mallory"), "MergeRequest", "mentioned", 3),
@@ -553,7 +581,9 @@ fn fake_state(dir: &Path) -> PathBuf {
             todo(4, (10, "alice"), "Issue", "mentioned", 5),
         ],
         "mrs": [{"project": 7, "iid": 3, "title": "Fix the parser", "description": "Please review", "author": "alice",
-                 "source_branch": "fix", "target_branch": "main"},
+                 "reviewer": "uran-bot", "source_branch": "fix", "target_branch": "main"},
+                {"project": 9, "iid": 1, "title": "Outside title", "description": "", "author": "alice",
+                 "reviewer": "uran-bot", "source_branch": "fix", "target_branch": "main"},
                 {"project": 7, "iid": 6, "title": "Release", "description": "", "author": "alice",
                  "source_branch": "release", "target_branch": "main"}],
         "protected_branches": [{"project": 7, "name": "release"}, {"project": 7, "name": "uran/locked"}],
@@ -810,6 +840,38 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
     };
     let mut m = start_miranda(&miranda, &dir, &home, env);
     let mcp = &mut m.mcp;
+
+    // 跨專案的 MR 清單：範圍外的只有筆數；group 對到以 id 設定的專案；條件不足與並用拒絕
+    let list = mcp
+        .tool(
+            "main",
+            "gitlab_list",
+            json!({"kind": "mrs", "reviewer": "uran-bot", "state": "opened"}),
+        )
+        .unwrap();
+    assert_eq!(list["untrusted"], true, "{list}");
+    let l = &list["list"];
+    assert_eq!(l["items"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(
+        (&l["items"][0]["path"], &l["items"][0]["iid"]),
+        (&json!("g/p"), &json!(3))
+    );
+    assert_eq!(l["items"][0]["sha"].as_str().unwrap().len(), 40);
+    assert_eq!(l["filtered_out"], 1);
+    assert!(!list.to_string().to_lowercase().contains("outside t"), "{list}");
+    let list = mcp
+        .tool("main", "gitlab_list", json!({"kind": "mrs", "group": "g"}))
+        .unwrap();
+    assert_eq!(list["list"]["items"].as_array().unwrap().len(), 2, "{list}");
+    for (bad, why) in [
+        (json!({"kind": "mrs"}), "at least one of"),
+        (json!({"kind": "mrs", "project": "g/p", "group": "g"}), "not both"),
+        (json!({"kind": "mrs", "group": "g/../x"}), "group path"),
+        (json!({"kind": "mrs", "group": "x"}), "not in the gitlab scope"),
+    ] {
+        let e = mcp.tool("main", "gitlab_list", bad.clone()).unwrap_err();
+        assert!(e.contains(why), "{bad}: {e}");
+    }
 
     // claim → checkout：repo 與只含 trusted 文字的 CONTEXT.md 在 agent 的資料夾
     assert!(

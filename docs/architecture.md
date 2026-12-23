@@ -95,6 +95,7 @@ flowchart LR
     DATA[("~/.uran<br/>設定、秘密、agent home")]
     WS[("workspace<br/>每個 agent 一個資料夾")]
     MRR[("~/.uran/mirrors<br/>GitLab 的 bare mirror")]
+    HO[("~/.uran/handoff<br/>Agent 之間交接的檔案")]
   end
   AG["agent 容器"]
   OB["oberon"]
@@ -106,6 +107,7 @@ flowchart LR
   DATA -. "home 可寫；Claude 設定唯讀" .-> AG
   WS -. "/workspace 可寫" .-> AG
   MRR -. "/mirrors 唯讀" .-> AG
+  HO -. "/handoff 唯讀" .-> AG
   OB -. "寫入 repo" .-> WS
   OB -. "fetch" .-> MRR
   VOL -. "唯讀" .-> REP
@@ -121,6 +123,7 @@ flowchart LR
 | | | 只在主機執行，不放進任何 image |
 | core daemon | [`core/`](../core)：`uran daemon` | 管控 Task List、驗證 agent 的請求、稽核 |
 | | | 執行對話與任務回合的 headless agent，停止閒置的 Environment 容器 |
+| | | Agent 工作時阻止 macOS 閒置休眠，見[工作中不休眠](configuration.md#工作中不休眠) |
 | miranda | [`moons/miranda`](../moons/miranda) | 以 MCP over HTTP 提供 Task List 給 agent |
 | | | 接收 hook 的用量回報，轉給 core |
 | titania | [`moons/titania`](../moons/titania) | 選用的 WebUI，資料與操作都經 core，見 [WebUI](web/README.md) |
@@ -162,6 +165,9 @@ flowchart LR
     - 設定、秘密、狀態等信任資料，與 agent 可寫的 `agent/home` 分開
 - `mirrors/`：權限 0700，不可是 symlink
     - 只有 oberon 寫入，agent 唯讀，主機從不在其中執行 git
+- `handoff/`：權限 0700，不可是 symlink
+    - 只有 core daemon 寫入：[`share_files`](mcp-tools.md#交接檔案) 在來源 Agent 的容器內以 agent 的身分讀檔，檢查後寫成 `<id>/<檔名>`
+    - 不在主機上讀 workspace：agent 可以在檢查後把目錄換成 symlink，讓主機讀到 workspace 以外的檔案
 - **`agent/home` 內建目錄**：每一層都不可是 symlink，實際位置要在 `agent/home` 內
     - 遇到競態時拒絕
 - **workspace 檢查**：設定時與每次 `uran start`、`uran agent` 前都檢查，設定方式見 [configuration.md](configuration.md#workspace)
@@ -175,7 +181,7 @@ flowchart LR
     - 使用者層級與 plugin 來自 `~/.uran/claude/`，唯讀掛給 agent，見[層級](claude-settings.md)
 - `~/.claude`：獨立的掛載點，來源是 `~/.uran/agent/claude`，agent 換不掉來源
     - 建立容器後以 root 讀 mountinfo 驗證掛載
-    - 不符時移除容器，fail closed
+    - 不符時再檢查 3 次 (隔 1、2、4 秒)，仍不符就重建一次；再不符則移除容器，fail closed
 - **實例**：一個容器引擎只服務一個資料目錄，以 `io.uran.home` 標籤區分
 
 ## agent 容器
@@ -206,6 +212,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - plugin 名稱只接受英數與 `._-`
 - **規則**：`runtime/workspace/CLAUDE.md` 唯讀掛為 managed memory，managed-settings 也唯讀
     - managed-settings 的 env 限制輸出：Bash 15000 字元 (`BASH_MAX_OUTPUT_LENGTH`)、MCP tool 12000 token (`MAX_MCP_OUTPUT_TOKENS`)，超過的由 Claude Code 截斷或存成檔案
+    - 並打開 Task 工具 (`CLAUDE_CODE_ENABLE_TODO_TOOLS`)：Claude Code 對新的模型預設不提供，WebUI 的[計畫](web/chats.md#計畫)需要它
     - 各層的規則見[層級](claude-settings.md)
     - 主機上改了 managed 設定，執行中的容器立即看得到
     - 「讓 Agent 修改」生效中的 Environment，改用允許編輯 `~/.claude/CLAUDE.md` 的版本
@@ -214,7 +221,10 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - 掛載配置不符，或容器內的 managed 設定與主機不同時也重建
     - 每個 Environment 的容器各自判斷
     - 仍有該 Environment 的 session 時只警告
-    - 但掛載配置或 managed 設定不符時，拒絕開新 session，並寫主機稽核 `agent_container_mismatch`
+    - 但掛載配置或 managed 設定不符 (隔 1、2、4 秒再檢查都不符，排除主機忙碌等暫時的失敗) 時，拒絕開新 session，並寫主機稽核 `agent_container_mismatch`。排入的回合留著，session 結束後重建並[自動開始](web/chats.md#回合)
+    - 依賴的服務都在執行時，只建立這個 Environment 的容器，不重建其他服務
+- **其他服務的重建** (`uran start`、`uran agent`)：只重建設定改變的服務；miranda 只在 uran 的版本改變時重建
+    - 只換了版本而仍有回合執行中時，服務與 core daemon 都沿用舊版，回合結束後再執行 `uran start` 才換
 - **Claude Code、Playwright 版本**：不鎖定，建置時經 npm registry 安裝 `latest`，見 [CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本)
     - 版本字串只接受完整的 `latest` 或 x.y.z
     - Claude Code 裝在費時的步驟之後，`uran update claude` 只重跑它與之後的步驟，見 [CLI](cli/README.md#uran-update)

@@ -177,6 +177,7 @@ fn read_typed_line(input: impl std::io::BufRead) -> std::io::Result<Vec<u8>> {
 /// 可設定的鍵；網路、套件、db、秘密各有自己的指令。
 const KEYS: &[&str] = &[
     "engine",
+    "auto_restart",
     "workspace",
     "agent.memory",
     "agent.cpus",
@@ -192,6 +193,7 @@ const KEYS: &[&str] = &[
     "agent.decoys",
     "agent.decoy_locations",
     "updates.check",
+    "agent.prevent_sleep",
     "gitlab.enabled",
     "gitlab.url",
     "gitlab.trigger_users",
@@ -223,6 +225,7 @@ const KEYS: &[&str] = &[
     "gitlab.mr.large_mr",
     "gitlab.mr.max_related",
     "gitlab.mr.comment_draft",
+    "gitlab.mr.reviewed_note",
     "gitlab.mr.trigger_users",
     "gitlab.mr.trusted_users",
     "gitlab.issue.label",
@@ -241,6 +244,7 @@ const KEYS: &[&str] = &[
     "gitlab.approval.claim",
     "gitlab.push_foreign",
     "gitlab.push_key_shapes",
+    "gitlab.push_secrets",
     "gitlab.push_ci_merge_base",
     "gitlab.push_merge_own_only",
     "gitlab.comment_filters.refs",
@@ -262,6 +266,7 @@ const KEYS: &[&str] = &[
     "web.idle_minutes",
     "web.max_hours",
     "web.chat_minutes",
+    "web.background_minutes",
     "permissions.redefine",
     "permissions.package_source",
     "web.self_wakes",
@@ -282,6 +287,8 @@ pub enum Level {
 /// WebUI 的級別表：[`KEYS`] 與 `db.enabled` 的每一個鍵都在這裡 (測試確認)。
 const LEVELS: &[(&str, Level)] = &[
     ("engine", Level::Direct),
+    // 開啟是放寬 (之後的放寬不必再手動重啟就生效)
+    ("auto_restart", Level::Direct),
     ("workspace", Level::Confirm),
     ("agent.memory", Level::Direct),
     ("agent.cpus", Level::Direct),
@@ -303,6 +310,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("agent.decoy_locations", Level::Direct),
     // 只讀公開的版本資訊，端點固定
     ("updates.check", Level::Direct),
+    ("agent.prevent_sleep", Level::Direct),
     ("gitlab.enabled", Level::Direct),
     // 改網址時 bot token 會送到新的主機：終端機確認，套用時刪除 token
     ("gitlab.url", Level::Confirm),
@@ -337,6 +345,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.mr.large_mr", Level::Direct),
     ("gitlab.mr.max_related", Level::Direct),
     ("gitlab.mr.comment_draft", Level::Direct),
+    ("gitlab.mr.reviewed_note", Level::Direct),
     ("gitlab.mr.trigger_users", Level::Direct),
     ("gitlab.mr.trusted_users", Level::Direct),
     ("gitlab.issue.label", Level::Direct),
@@ -355,6 +364,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.approval.claim", Level::Direct),
     ("gitlab.push_foreign", Level::Direct),
     ("gitlab.push_key_shapes", Level::Direct),
+    ("gitlab.push_secrets", Level::Direct),
     // 增加專案是放寬 (--yes，WebUI 稽核記 loosening)
     ("gitlab.push_ci_merge_base", Level::Direct),
     ("gitlab.push_merge_own_only", Level::Direct),
@@ -381,6 +391,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("web.max_hours", Level::Direct),
     // 對話每個回合的時限 (延長是放寬，稽核記 loosening)
     ("web.chat_minutes", Level::Direct),
+    ("web.background_minutes", Level::Direct),
     // 一次設定一組規則 (crate::permits::GROUPS)；放寬時稽核記 loosening
     ("permissions.redefine", Level::Direct),
     ("permissions.package_source", Level::Direct),
@@ -448,6 +459,9 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "decoys"
                 | "comment_draft"
                 | "check"
+                | "reviewed_note"
+                | "prevent_sleep"
+                | "auto_restart"
         );
     Ok(match field {
         _ if boolean => match raw {
@@ -494,11 +508,11 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .ok_or_else(|| Error::new(format!("{key} must be a number of days (0 disables)")))?
                 .into(),
         ),
-        "idle_minutes" | "max_hours" | "chat_minutes" | "self_wakes" => toml::Value::Integer(
+        "idle_minutes" | "max_hours" | "chat_minutes" | "background_minutes" | "self_wakes" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| !r.is_empty() && r.len() <= 4 && r.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|r| r.parse::<i64>().ok())
-                .ok_or_else(|| Error::new(format!("{key} must be a positive number")))?,
+                .ok_or_else(|| Error::new(format!("{key} must be a number")))?,
         ),
         "max_related" => toml::Value::Integer(
             raw.parse::<u32>()
@@ -563,6 +577,8 @@ fn gitlab_widened(o: &crate::config::GitlabConfig, n: &crate::config::GitlabConf
         || policy_rank(&n.push_foreign) > policy_rank(&o.push_foreign)
         // push 的 key 形狀從擋下改為只通知
         || (n.push_key_shapes == "notify" && o.push_key_shapes != "notify")
+        // push 含已設定的秘密：block → ask → notify
+        || secret_rank(&n.push_secrets) > secret_rank(&o.push_secrets)
         // push 的 CI 比對、merge 掃描放寬的專案變多
         || crate::config::projects_added(&o.push_ci_merge_base, &n.push_ci_merge_base)
         || crate::config::projects_added(&o.push_merge_own_only, &n.push_merge_own_only)
@@ -632,6 +648,15 @@ fn policy_rank(p: &str) -> u8 {
     }
 }
 
+/// `gitlab.push_secrets` 由嚴到寬
+fn secret_rank(p: &str) -> u8 {
+    match p {
+        "notify" => 2,
+        "ask" => 1,
+        _ => 0,
+    }
+}
+
 /// git 的放寬：force push 或丟棄變更的政策變寬、可以 force push 的分支變多 (含清空清單回到預設以外的情況)
 fn git_loosened(old: &Config, new: &Config) -> bool {
     policy_rank(&new.gitlab.force_push) > policy_rank(&old.gitlab.force_push)
@@ -651,6 +676,11 @@ fn web_session_longer(old: &Config, new: &Config) -> bool {
         || new.web.self_wakes > old.web.self_wakes
 }
 
+/// 自動重啟開啟：之後放寬的設定不必有人重啟就生效
+fn auto_restart_enabled(old: &Config, new: &Config) -> bool {
+    new.auto_restart && !old.auto_restart
+}
+
 /// Claude Code 的使用統計開啟 (使用資料送到 Anthropic)。
 fn telemetry_enabled(old: &Config, new: &Config) -> bool {
     new.agent.telemetry && !old.agent.telemetry
@@ -665,6 +695,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || lsp_runs_repo_code_added(old, new)
         || npm_cooldown_shortened(old, new)
         || telemetry_enabled(old, new)
+        || auto_restart_enabled(old, new)
         || audit_from_hook(old, new)
         || decoys_reduced(old, new)
         || environments_widened(old, new)
@@ -726,6 +757,8 @@ fn loosening_what(old: &Config, new: &Config) -> &'static str {
         "opens the WebUI (an admin page for this system) on localhost"
     } else if telemetry_enabled(old, new) {
         "sends Claude Code usage data to Anthropic"
+    } else if auto_restart_enabled(old, new) {
+        "applies later settings, including looser ones, without anyone running `uran start`"
     } else if decoys_reduced(old, new) {
         "removes decoy files, so an agent that searches for credentials is less likely to be noticed"
     } else if audit_from_hook(old, new) {
@@ -988,9 +1021,11 @@ fn set_effect(key: &str) -> &'static str {
         "agent.decoys" | "agent.decoy_locations" => {
             "saved; the core daemon applies it within 20 s (or when `uran start` starts it)"
         }
+        "agent.prevent_sleep" => "saved; the core daemon applies it within 10 s (macOS only)",
         "agent.telemetry" => "saved; applies to the next session",
+        "auto_restart" => "saved; the core daemon checks it every 10 s",
         "agent.image_max_age_days" | "updates.check" => "saved; applies to the next check",
-        "web.chat_minutes" | "web.chat_images" => "saved; applies to the next turn",
+        "web.chat_minutes" | "web.background_minutes" | "web.chat_images" => "saved; applies to the next turn",
         k if k.starts_with("permissions.") => {
             "saved; applies when the agent container is recreated (the next `uran start` with no session open)"
         }
@@ -1005,6 +1040,11 @@ fn set_effect(key: &str) -> &'static str {
 
 /// 確認、存檔、稽核。workspace 改變時：有 session 時拒絕 (容器仍掛著舊的位置)、新位置先完整檢查、
 /// 停止 core daemon (下次啟動讀入新位置)，舊位置的資料不搬移。
+/// 以存檔的設定重寫 `build/`
+pub(super) fn write_build(home: &crate::home::Home, cfg: &Config) -> Result<()> {
+    crate::assets::write_build_dir(&home.build_dir(), cfg, super::learn::portia_until(home))
+}
+
 pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, mut fields: serde_json::Value) -> Result<()> {
     // 等待確認的遷移：這次讀到的是 fail closed 的設定，存檔會蓋掉原本的設定
     if let Some(p) = &ctx.cfg.pending_migration {
@@ -1040,6 +1080,10 @@ pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, mut fie
     new.save(&ctx.home)?;
     ctx.cfg = new;
     audit(ctx, fields);
+    // daemon 依 `build/` 判斷重啟會重建什麼 (同 WebUI 的儲存)；寫不出來時由下次的指令再寫
+    if let Err(e) = write_build(&ctx.home, &ctx.cfg) {
+        eprintln!("[uran] warning: {e}");
+    }
     warn_would_block(&before, &after);
     println!("{}", set_effect(key));
     if moved {
@@ -1233,6 +1277,15 @@ mod tests {
         assert!(loosening(&cfg, &notify) && !loosening(&notify, &cfg));
         for bad in ["Notify", "off", "allow", "", " block"] {
             assert!(apply_set(&cfg, "gitlab.push_key_shapes", Some(bad)).is_err(), "{bad:?}");
+        }
+        // push 含已設定的秘密：block → ask (預設) → notify 越來越寬
+        let set = |v: &str| apply_set(&cfg, "gitlab.push_secrets", Some(v)).unwrap();
+        let (block, ask, notify) = (set("block"), set("ask"), set("notify"));
+        assert_eq!(cfg.gitlab.push_secrets, "ask");
+        assert!(loosening(&block, &ask) && loosening(&ask, &notify) && loosening(&block, &notify));
+        assert!(!loosening(&notify, &ask) && !loosening(&ask, &block) && !loosening(&cfg, &ask));
+        for bad in ["Ask", "allow", "silent", "", "ask "] {
+            assert!(apply_set(&cfg, "gitlab.push_secrets", Some(bad)).is_err(), "{bad:?}");
         }
         // push 檢查放寬的專案：增加 (含 `*`) 要確認，減少或只差大小寫不用
         for key in ["gitlab.push_ci_merge_base", "gitlab.push_merge_own_only"] {
@@ -1695,6 +1748,20 @@ mod tests {
         }
     }
 
+    /// gitlab.mr.reviewed_note：預設 true；開關都不是放寬，WebUI 可以直接改；執行中的 daemon 立即套用
+    #[test]
+    fn reviewed_note_key() {
+        let cfg = Config::default();
+        assert!(cfg.gitlab.mr.reviewed_note);
+        let off = apply_set(&cfg, "gitlab.mr.reviewed_note", Some("false")).unwrap();
+        assert!(!off.gitlab.mr.reviewed_note);
+        assert!(!loosening(&cfg, &off) && !loosening(&off, &cfg));
+        assert!(!cfg.gitlab.stricter(&off.gitlab).mr.reviewed_note);
+        assert!(off.gitlab.stricter(&cfg.gitlab).mr.reviewed_note);
+        assert!(apply_set(&cfg, "gitlab.mr.reviewed_note", Some("no")).is_err());
+        assert_eq!(level("gitlab.mr.reviewed_note"), Some(Level::Direct));
+    }
+
     /// gitlab.mr.comment_draft：預設 false；開啟不是放寬，關閉 (留言改為直接發出) 是；只接受 true、false
     #[test]
     fn comment_draft_key() {
@@ -1786,6 +1853,23 @@ mod tests {
         for bad in ["home,HOME", "Home", "etc", "../root"] {
             assert!(apply_set(&cfg, "agent.decoy_locations", Some(bad)).is_err(), "{bad}");
         }
+    }
+
+    /// agent.prevent_sleep：預設開啟；開關都不是放寬；只接受 true、false
+    #[test]
+    fn prevent_sleep_is_a_plain_switch() {
+        let cfg = Config::default();
+        assert!(cfg.agent.prevent_sleep, "on by default");
+        let off = apply_set(&cfg, "agent.prevent_sleep", Some("false")).unwrap();
+        assert!(!off.agent.prevent_sleep);
+        assert!(!loosening(&cfg, &off) && !loosening(&off, &cfg));
+        assert!(
+            apply_set(&off, "agent.prevent_sleep", None)
+                .unwrap()
+                .agent
+                .prevent_sleep
+        );
+        assert!(apply_set(&cfg, "agent.prevent_sleep", Some("no")).is_err());
     }
 
     /// agent.decoys：預設開啟；關閉需 --yes (放寬)，開啟不需
@@ -2203,6 +2287,7 @@ mod tests {
     fn config_set_says_when_it_applies() {
         assert!(set_effect("web.chat_minutes").contains("next turn"));
         assert!(set_effect("agent.decoys").contains("20 s"));
+        assert!(set_effect("agent.prevent_sleep").contains("10 s"));
         assert!(set_effect("agent.telemetry").contains("next session"));
         assert!(set_effect("gitlab.enabled").contains("applies now"));
         assert!(set_effect("agent.memory").contains("uran start"));

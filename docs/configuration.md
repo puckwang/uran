@@ -15,6 +15,7 @@
 ├── agents/<名稱>/           Agent 的 Tool 權限 (agent 唯讀)
 ├── environments/<名稱>/     Environment 的 CLAUDE.md 與 settings.json
 ├── claude/                  全域的 Claude 設定 (agent 唯讀)
+├── handoff/                 Agent 之間交接的檔案 (`<id>/`，只有 core 寫入，agent 唯讀，7 天後刪除)
 ├── mirrors/                 GitLab 專案的 bare mirror (oberon 可寫、agent 唯讀)
 └── build/                   由 binary 寫出的 compose、設定與衛星原始碼
 
@@ -35,6 +36,13 @@
 - `engine` (預設 `auto`)：`auto`、`podman`、`docker`，偵測規則見 [CLI](cli/README.md#共通行為)
     - 改變後執行 `uran start` 生效 (重啟 daemon)
     - 舊引擎上還有 uran 的容器 (含已停止的) 時，`uran config set engine` 拒絕：先 `uran down`，之後的指令管不到它們。WebUI 儲存時不檢查，改由下次 `uran start` 拒絕，同樣先 `uran down`
+
+## auto_restart
+
+- `auto_restart` (預設 `false`)：設定要重啟才生效時，由 core daemon 自動重啟，條件見 [WebUI 的重啟](web/README.md#重啟)
+    - CLI 與 WebUI 的修改都適用；只在 daemon 執行時
+    - 開啟要 `--yes`：之後放寬的設定會自動生效
+    - 立即生效，不需重啟
 
 ## workspace
 
@@ -79,6 +87,7 @@
 | `claude/` 的使用者設定 | 唯讀 | 複本，可寫 | — | — |
 | `agents/`、自己 Environment 的 CLAUDE.md 與 settings.json | 唯讀 | — | — | — |
 | `mirrors/` → `/mirrors` | 唯讀 | — | 可寫 | — |
+| `handoff/` → `/handoff` | 唯讀 | — | — | — |
 | `github/` 的暫存目錄 → `/out` | — | — | — | 可寫，只在執行的那一次 |
 
 | `build/` 產生的設定 | 掛給 |
@@ -91,7 +100,7 @@
 | workspace 根目錄的 `CLAUDE.md`、`CLAUDE.local.md`、`.claude` | agent，以唯讀空檔佔住 |
 
 - 「讓 Agent 修改」生效中的掛載見[Claude 設定的層級](claude-settings.md#讓-agent-修改-environment-的-claude-設定)。
-- agent 與編輯容器的掛載建立後以 mountinfo 驗證。`/mirrors` 要恰好一筆且唯讀，編輯容器不可有 `/mirrors`。
+- agent 與編輯容器的掛載建立後以 mountinfo 驗證。`/mirrors`、`/handoff` 要恰好各一筆且唯讀，編輯容器不可有這兩個。
 
 | volume | 掛給 |
 |---|---|
@@ -157,6 +166,7 @@
     - `root`：`/root`，提權後才讀得到
     - 移除位置是放寬，要 `--yes`，daemon 20 秒內套用
     - 手動改成不合法的值時用全部
+- `agent.prevent_sleep` (預設 `true`)：Agent 工作時阻止 Mac 閒置休眠，結束約 2 分鐘後恢復 (`uran agent` 的終端機開著時約 30 分鐘沒有動作後)，見[工作中不休眠](#工作中不休眠)
 - `agent.lsp` (預設 空)：開 session 時載入的 LSP 語言，見[下方](#agentlsp)與 [code-analysis.md](code-analysis.md#lsp)
 - `agent.npm_min_age_days` (預設 `3`)：0..365
     - 建置 image 時 Claude Code、Playwright 與其相依、Chromium 只用發佈超過這個天數的版本
@@ -185,6 +195,26 @@
     - managed 設定改變時重建 agent 容器
 - **用量回報**：managed 設定的 hook 回報，agent 改不掉 ([用量回報](tasks.md#用量回報-hook))
 - **稽核**：OTel 設定在 managed 設定，agent 無法關閉
+
+### 工作中不休眠
+
+`agent.prevent_sleep` 開啟時，core daemon 在 Agent 工作期間執行 macOS 內建的 `caffeinate -i`。Linux 上沒有作用。
+
+| 情況 | 不休眠 |
+|---|---|
+| 對話、Thread、任務的回合執行中，含等你回答權限詢問或核准 (每次最多 10 分鐘)、啟動容器 | 是 |
+| `uran agent` 的終端機 | 最近 30 分鐘內有動作 (送出 prompt、執行 tool、回覆) 才算 |
+| `uran agent --edit-claude`，以及 `--shell` 中 Claude 以外的指令 | 否 |
+| 沒有回合在執行，只在等排程、稍後喚醒或核准 | 否 |
+
+- 背景執行的指令 (例如建置、`uran-bg`) 不算：回合結束後照常計時；終端機中超過 30 分鐘沒有動作的長指令也會讓電腦休眠。需要時另外執行 `caffeinate -i`。
+- 容器啟動失敗後 90 秒內的重試，執行超過 30 秒才算；連續失敗 30 分鐘後都不算：容器一直起不來時照常休眠。
+- 終端機中接續 WebUI 的對話 (`--resume`)，或在 Agent 資料夾以外的目錄 (含子資料夾) 開的 Claude，要等第一個 tool 結束才算有動作。
+- 只阻止閒置休眠：螢幕照常關閉；闔上筆電、自己選「休眠」時照常休眠。
+- 用電池時同樣有作用。
+- 改變後 10 秒內生效，不用 `uran start`。
+- core daemon 結束時一併結束。
+- 開始與結束記在 `uran logs daemon`；`pmset -g assertions` 可看到執行中的 `caffeinate`。
 
 ### `agent.apt_packages`
 
@@ -267,6 +297,10 @@ flowchart LR
     - 最多 16 個，要已存在，不能是自己或重複；`*` 只能單獨一項
     - 沒開 `coordinate` 時沒有作用
     - 新增或改成 `*` 屬於放寬；Agent 刪除時自動移除，改名時跟著改
+- `handoff_to` (預設 空)：可以用 [`share_files`](mcp-tools.md#交接檔案) 把檔案交給哪些 Agent
+    - 空為不能交接；`["*"]` 為全部；名稱的規則同 `coordinates`
+    - 只限這個方向，對方要交回來時另外設定
+    - 新增或改成 `*` 屬於放寬；在 WebUI 的 Agent 頁改，Agent 不能自己改。tool 清單下一個 session 生效
 - `thread_depth` (預設 `1`)：Thread 最多幾層，1..=3；`1` 為 Thread 不再開 Thread。以整棵樹最上層主對話的 Agent 為準 (見 [Thread 的層數](web/threads.md#層數))。變大屬於放寬
 - `effort` (省略為 Claude Code 的預設)：`low`、`medium`、`high`、`xhigh`、`max` 之一，以 `CLAUDE_CODE_EFFORT_LEVEL` 寫進 session.json 的 `env`，session 與回合都帶；可用的值依 Claude Code 的版本
 - `approves` (省略為預設：下列全部，扣掉 `push_force`、`package`、`claude_files`)：它的主對話可以代你核准 Thread 的哪些請求 ([`approve_request`](mcp-tools.md#thread))，空清單為關閉。WebUI 的 Agent 頁可改；多了名稱屬於放寬
@@ -297,6 +331,7 @@ flowchart LR
 - `pending_per_action` (省略為 `3`)：其中同一種操作 (留言、回覆、提問、每種 GitLab 操作；push、接任務與套件等只算總數) 的上限，1..=20
     - 兩者都立即生效；調高是放寬：CLI 需 `--yes`，WebUI 先確認，稽核記 `loosening`
     - Agent 不能自己改 (`tune_self` 不接受)；`settings.toml` 讀不到時拒絕新的請求
+- `notify` (省略為 `true`)：`false` 時這個 Agent 不能以 [`notify_user`](mcp-tools.md#thread) 發瀏覽器通知，tool 也不列出；`settings.toml` 讀不到時一律不能發。重新允許時稽核記 `loosening`
 - `compact` (省略為開啟)：只能設 `0`，關閉自動壓縮 (`DISABLE_AUTO_COMPACT`，仍可手動 `/compact`)
 - `compact_tokens` (省略為 `400000`)：context 接近這個 token 數時自動壓縮 (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`)，`100000..=1000000`
     - 自動壓縮開啟時一律帶這個值；`compact = 0` 時不帶
@@ -368,11 +403,11 @@ flowchart LR
     - 移除它的容器，固定 IP 之後可能分給新的 Environment
     - `uran start` 移除已刪除的 Environment 留下的容器，有 session 時保留並警告
 - **重建**：每個 Environment 的容器各自判斷，仍有 session 時沿用舊容器
-    - 沿用時掛載或 managed 設定不符就拒絕開新 session
+    - 沿用時掛載或 managed 設定不符就拒絕開新 session；排入的回合等重建後[自動開始](web/chats.md#回合)
 
 ## `[ssh.<名稱>]`
 
-以 `uran ssh` 修改 ([CLI](cli/ssh.md))，私鑰在 `secrets/ssh-<名稱>`。最多 32 個。
+以 `uran ssh` ([CLI](cli/ssh.md)) 或 WebUI 的環境頁修改，私鑰在 `secrets/ssh-<名稱>`。最多 32 個。
 
 - `environment`：可使用的 Environment
 - `destinations`：`帳號@主機:port`，1 到 16 個
@@ -381,7 +416,7 @@ flowchart LR
 
 ## 權限模式
 
-`[permissions]`：要核准的動作與 managed-settings 的規則，各自設定怎麼處理。原則是以通知取代禁用。以 `uran permission` 修改 ([CLI](cli/policy.md#uran-permission))。
+`[permissions]`：要核准的動作與 managed-settings 的規則，各自設定怎麼處理。原則是以通知取代禁用。以 `uran permission` ([CLI](cli/policy.md#uran-permission)) 或 WebUI 的「設定 → 內建規則」逐條修改。
 
 | 模式 | 行為 |
 |---|---|
@@ -401,10 +436,14 @@ flowchart LR
 
 | 分類 | 例子 | 預設 |
 |---|---|---|
-| 高風險：讀秘密、改 credential、registry 或 remote、外送、繞過規則比對 | `Read(~/.netrc)`、`Bash(npm * --registry*)`、`Bash(curl*-d *)`、`Bash(git config *)`、`Bash(ssh *)`、`WebSearch` | `deny` |
+| 高風險：讀秘密、改 credential、registry 或 remote、連到遠端或發佈、繞過規則比對 | `Read(~/.netrc)`、`Bash(npm * --registry*)`、`Bash(git config *)`、`Bash(ssh *)`、`WebSearch` | `deny` |
 | 高風險：在主機上會執行的 workspace 檔案 (你執行 git、開 VS Code、進入資料夾、用 Claude Code 時) | `.git/hooks`、`.vscode`、`.envrc`、`.husky`、`.pre-commit-config.yaml`、`.mcp.json` | `deny` |
 | 編輯 workspace 的 `CLAUDE.md`、`.claude/` | `Edit(//workspace/**/CLAUDE.md)` | `ask` |
 | 臨時換套件來源 (`permissions.package_source`)：不經過 uran 的套件代理 | `Bash(npx --registry*)`、`Bash(npm *--userconfig*)`、`Bash(*UV_EXTRA_INDEX_URL*)`、`Bash(dotnet restore*--configfile*)` | `ask` |
+| 由 stdin 執行 shell | `Bash(sh)`、`Bash(bash)`、`Bash(zsh)`、`Bash(sh -s*)`、`Bash(bash -s*)` | `ask` |
+| 由 stdin 執行程式 | `Bash(python -)`、`Bash(python3 -)`、`Bash(node -)` | `notify` |
+| 以 curl、wget 上傳 | `Bash(curl*-d *)`、`Bash(curl*--upload-file*)`、`Bash(wget*--post-*)` | `notify` |
+| 以完整路徑執行 | `Bash(/usr/*)`、`Bash(/bin/*)`、`Bash(/sbin/*)`、`Bash(/opt/*)` | `silent` |
 | 讓之後的指令代表別的 (`permissions.redefine`) | `Bash(alias *=*)`、`Bash(hash -p *)`、`Bash(git -c include*.path=*)` | `notify` |
 | 背景執行 | `Bash(uran-bg start*)` | `notify` |
 | 其他內嵌在 deny 的 | `Bash(tmux kill-*)`、`Bash(uran-connect *)`、`Edit(//workspace/**/.gitlab-ci.yml)`、`Edit(~/.claude/CLAUDE.md)` | `notify` |
@@ -412,7 +451,9 @@ flowchart LR
 
 - 有 SSH 金鑰 (`[ssh]`) 時，`Bash(ssh *)`、`Bash(*/bin/ssh *)` 的預設改為 `notify`
 - 放寬 (`deny` < `ask` < `notify` < `silent`) 需 `--yes`；不認得的值視為內嵌的位置 (動作為 `ask`)
-- **通知**：hook 回報的 Bash 指令與檔案路徑 (前 256 字元) 比對到 `notify` 的規則時通知，通知存遮蔽秘密後的前 300 字元 (hook 可被 agent 偽造，只用於通知)；`permissions.redefine` 的規則在執行前就通知，指令失敗也算
+- **通知**：符合 `notify` 規則時通知，存遮蔽秘密後的前 300 字元 (hook 可被 agent 偽造，只用於通知)
+    - Bash 指令在執行前由 hook 拆開後比對 (heredoc、`cd x && …`、包裝指令內的也算)，指令失敗也通知；被拒絕的不通知
+    - 檔案路徑 (前 256 字元) 在執行後比對
 - `agents.<名稱>.approves` 多了可代核准的名稱、[`conduct`](#agents名稱) 放寬也是放寬
 - **暫時允許**：WebUI 對話中編輯 `CLAUDE.md`、`.claude/` 的詢問可選「允許 1 小時」、「這段對話都允許」、「永久允許」
     - 1 小時與這段對話記在 core daemon 的記憶體，daemon 重啟後失效
@@ -435,13 +476,14 @@ flowchart LR
 - `web.max_hours` (預設 `12`)：登入後的有效時間，一直有操作也要重新登入：1..=72，延長要 `--yes`
 - `web.chat_minutes` (預設 `300`)：[對話](web/chats.md#回合)每個回合的時限 (分鐘)：1..=1440，延長要 `--yes`
     - 等使用者回答權限詢問的時間不計入，最多不計入同樣的長度；逾時沒回答的計入
+- `web.background_minutes` (預設 `10`)：回合已回答完、留下的背景指令閒置多久就[停止](web/chats.md#回合)並通知 (分鐘)：0..=1440，`0` 為不停止
 - `web.self_wakes` (預設 `20`)：你沒有回覆的期間，Agent 在一段對話 (含它的 Thread) 最多可以設幾次[稍後喚醒](web/schedules.md#稍後喚醒)：1..=1000，提高要 `--yes`
 - `web.chat_images` (預設 `true`)：保存 Agent 讀到的圖片，在[對話](web/chats.md#圖片)中顯示；圖片不能遮蔽秘密，不想存在主機時關閉。已保存的留到對話刪除
 
 <!-- -->
 
 - `web.enabled = true` 且已執行 `uran web passwd` 時，`uran start` 啟動 WebUI。
-- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.chat_minutes`、`web.chat_images`、`web.self_wakes` 不用，下一個回合、下一次設定喚醒時生效。
+- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.self_wakes` 不用，下一個回合、下一次設定喚醒時生效。
 - 手動改出錯誤值時所有 uran 指令都拒絕，`uran config` 也是，要手動修正 `settings.toml`。
 
 WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#設定)。
@@ -494,10 +536,11 @@ WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#
 <!-- -->
 
 - `gitlab`：agent 的每個 GitLab tool 呼叫一筆
-    - `agent`、`op`、`task_id`、`project`、`iid`、`detail`、`session`、`result`、`reason`
+    - `agent`、`op`、`task_id`、`project`、`iid`、`detail`、`session`、`redacted`、`result`、`reason`
     - `detail`：`review` 的 `action`、`push` 的分支或 `resolve_thread` 的 `discussion_id`
     - `result`：`ok`、`pending`、`error`，`pending` 是建立了核准
     - `reason`：錯誤原因，主機路徑換成通用訊息
+    - `redacted`：結果中遮蔽了憑證時的位置與類別，最多 20 處，不含憑證本身
     - 不含留言與描述的內容
 - `gitlab_api`：oberon 的每個 GitLab API 呼叫：`at`、`method`、`path`、`status`、`ms`
     - `path` 不含 query，連線失敗時 `status` 為 0

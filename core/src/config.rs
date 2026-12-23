@@ -21,6 +21,9 @@ pub enum EnginePref {
 pub struct Config {
     #[serde(default)]
     pub engine: EnginePref,
+    /// 設定改變後，沒有回合在執行時 core daemon 自動重啟來套用 (`commands::restart`)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_restart: bool,
     /// agent 的 workspace (主機上的絕對路徑)；`None` 為 `~/uran-workspace`。
     /// 讀取時不檢查 (設定錯了也能 `uran config unset workspace`)，使用前由 `agent::workspace_path`、`agent::prepare` 檢查
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -126,6 +129,8 @@ pub struct AgentConfig {
     pub decoys: bool,
     /// 誘餌的位置 ([`DECOY_LOCATIONS`] 的子集合)。讀取時不檢查；不合法時用全部 (偵測多放，fail closed)
     pub decoy_locations: Vec<String>,
+    /// Agent 工作時阻止 macOS 閒置休眠 (`commands/keep_awake.rs`)；其他系統沒有作用
+    pub prevent_sleep: bool,
 }
 
 /// `agent.audit_source` 的值 (第一個為預設)
@@ -153,6 +158,7 @@ impl Default for AgentConfig {
             audit_source: AUDIT_SOURCES[0].into(),
             decoys: true,
             decoy_locations: DECOY_LOCATIONS.iter().map(|s| s.to_string()).collect(),
+            prevent_sleep: true,
         }
     }
 }
@@ -190,6 +196,8 @@ pub struct WebConfig {
     pub max_hours: u32,
     /// WebUI 對話每個回合的時限 (分鐘)；等使用者回答權限詢問的時間不計入 (最多不計入同樣的長度)
     pub chat_minutes: u32,
+    /// 回合結束後，還沒結束的背景工作閒置多久就停止 (分鐘；0 不停止)
+    pub background_minutes: u32,
     /// Agent 在使用者下次開口前，最多可以連續設定幾次稍後喚醒 (整棵 Thread 樹合計)
     pub self_wakes: u32,
     /// 保存 agent 讀到的圖片 (截圖)，在 WebUI 對話中顯示
@@ -199,6 +207,9 @@ pub struct WebConfig {
 /// `web.chat_minutes` 的預設與範圍 (分鐘)
 pub const DEFAULT_CHAT_MINUTES: u32 = 300;
 pub const CHAT_MINUTES: std::ops::RangeInclusive<u32> = 1..=1440;
+/// `web.background_minutes` 的預設與範圍 (分鐘)
+pub const DEFAULT_BACKGROUND_MINUTES: u32 = 10;
+pub const BACKGROUND_MINUTES: std::ops::RangeInclusive<u32> = 0..=1440;
 /// `web.self_wakes` 的預設與範圍 (次)
 pub const DEFAULT_SELF_WAKES: u32 = 20;
 pub const SELF_WAKES: std::ops::RangeInclusive<u32> = 1..=1000;
@@ -216,6 +227,7 @@ impl Default for WebConfig {
             idle_minutes: 30,
             max_hours: 12,
             chat_minutes: DEFAULT_CHAT_MINUTES,
+            background_minutes: DEFAULT_BACKGROUND_MINUTES,
             self_wakes: DEFAULT_SELF_WAKES,
             chat_images: true,
         }
@@ -234,6 +246,7 @@ impl WebConfig {
             ("idle_minutes", self.idle_minutes, WEB_IDLE_MINUTES),
             ("max_hours", self.max_hours, WEB_MAX_HOURS),
             ("chat_minutes", self.chat_minutes, CHAT_MINUTES),
+            ("background_minutes", self.background_minutes, BACKGROUND_MINUTES),
             ("self_wakes", self.self_wakes, SELF_WAKES),
         ] {
             if !range.contains(&v) {
@@ -443,8 +456,11 @@ pub struct GitlabConfig {
     /// 代 agent 發出的留言的清洗規則 (關閉是放寬)；quick action 與秘密一律處理
     pub comment_filters: CommentFiltersConfig,
     /// push 的秘密掃描找到 key 形狀 (`glpat-`、`PRIVATE KEY` 等)：`block` (預設，擋下) 或 `notify` (照常 push，
-    /// 通知管理者並寫稽核)。已設定的秘密一律擋下，不受這個設定影響
+    /// 通知管理者並寫稽核)。已設定的秘密由 `push_secrets` 決定
     pub push_key_shapes: String,
+    /// push 的內容含 uran 已設定的秘密：`block` (擋下)、`ask` (預設；不推，你看過位置後可以核准這一次)、
+    /// `notify` (照常 push，通知管理者並寫稽核)
+    pub push_secrets: String,
     /// push 是否改到 CI 以 merge base 比對的專案 (id、`group/project`，或 `*` 全部)：只看 agent 自己的修改。
     /// 其他專案與預設分支最新的 commit 比對
     pub push_ci_merge_base: Vec<ProjectRef>,
@@ -607,6 +623,8 @@ pub struct MrConfig {
     /// agent 對 MR 的留言 (`comment`、`comment_on`、`review` 的 `request_changes`) 改為 bot 的 draft note
     /// (未發佈，使用者在 WebUI 送出或刪除)
     pub comment_draft: bool,
+    /// `review` 的 `reviewed` 沒有可送的說明時，留下固定的「審查完成」；關閉時只設定 reviewer 狀態
+    pub reviewed_note: bool,
 }
 
 /// MR 的 To-Do 觸發：`reviewer` (指定 bot 為 reviewer)、`mention` (@bot)
@@ -643,6 +661,7 @@ impl Default for MrConfig {
             trusted_users: None,
             triggers: strings(&MR_TRIGGERS),
             comment_draft: false,
+            reviewed_note: true,
         }
     }
 }
@@ -810,6 +829,7 @@ impl Default for GitlabConfig {
             comment_any: "ask".into(),
             push_foreign: "ask".into(),
             push_key_shapes: "block".into(),
+            push_secrets: "ask".into(),
             push_ci_merge_base: Vec::new(),
             push_merge_own_only: Vec::new(),
             comment_filters: CommentFiltersConfig::default(),
@@ -1154,6 +1174,8 @@ impl GitlabConfig {
         g.mr.large_mr = stricter_of(&self.mr.large_mr, &now.mr.large_mr, &["skip", "ask", "review"]);
         g.mr.max_changed_files = self.mr.max_changed_files.min(now.mr.max_changed_files);
         g.mr.comment_draft = self.mr.comment_draft || now.mr.comment_draft;
+        // 不涉及權限：存檔後立即生效
+        g.mr.reviewed_note = now.mr.reviewed_note;
         g.repo_claude.keep = both(&self.repo_claude.keep, &now.repo_claude.keep, same);
         g.comment_visibility = stricter_of(
             &self.comment_visibility,
@@ -1166,6 +1188,7 @@ impl GitlabConfig {
         }
         g.push_foreign = stricter_of(&self.push_foreign, &now.push_foreign, &["deny", "ask", "allow"]);
         g.push_key_shapes = stricter_of(&self.push_key_shapes, &now.push_key_shapes, &["block", "notify"]);
+        g.push_secrets = stricter_of(&self.push_secrets, &now.push_secrets, &["block", "ask", "notify"]);
         g.push_ci_merge_base = both_lists(&self.push_ci_merge_base, &now.push_ci_merge_base);
         g.push_merge_own_only = both_lists(&self.push_merge_own_only, &now.push_merge_own_only);
         let (a, b) = (&self.comment_filters, &now.comment_filters);
@@ -1388,6 +1411,9 @@ impl GitlabConfig {
         }
         if !matches!(self.push_key_shapes.as_str(), "block" | "notify") {
             return bad("push_key_shapes must be block or notify");
+        }
+        if !matches!(self.push_secrets.as_str(), "block" | "ask" | "notify") {
+            return bad("push_secrets must be block, ask or notify");
         }
         if !matches!(self.read_mr_out_of_scope.as_str(), "ask" | "deny") {
             return bad("read_mr_out_of_scope must be ask or deny");
@@ -2133,6 +2159,8 @@ mod tests {
             "[web]\nchat_minutes = -300",
             "[web]\nchat_minutes = 300.5",
             "[web]\nchat_minutes = \"300\"",
+            "[web]\nbackground_minutes = 1441",
+            "[web]\nbackground_minutes = -1",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }
@@ -2141,6 +2169,12 @@ mod tests {
         assert_eq!((w.idle_minutes, w.max_hours), (480, 72));
         let w = Config::parse("[web]\nidle_minutes = 5\nmax_hours = 1").unwrap().web;
         assert_eq!((w.idle_minutes, w.max_hours), (5, 1));
+        // 背景工作：預設 10 分鐘，0 為不停止
+        assert_eq!(cfg.web.background_minutes, 10);
+        for v in [0, 1440] {
+            let w = Config::parse(&format!("[web]\nbackground_minutes = {v}")).unwrap().web;
+            assert_eq!(w.background_minutes, v);
+        }
         // 對話的時限：預設 300 分鐘，1..=1440
         assert_eq!(cfg.web.chat_minutes, 300);
         for v in [1, 1440] {

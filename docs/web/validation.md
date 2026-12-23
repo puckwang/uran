@@ -67,6 +67,10 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 - **Agent 的同時執行數**：1 到 8 的整數
 - **批次分派**：`items` 1 到 50 個，同一個 `kind`、`project`、`iid` 不重複；`kind` 為 `mr`、`issue`，`project` 為專案 id 或路徑 (core 以[由既有的 MR 建立任務](api.md#前端-api)的規則檢查)，`iid` 同 ID；`body` 0 到 16 KiB，可換行與 tab，不含其他控制、bidi、零寬字元；`start` 為布林
 - **Environment**：`domains_mode`、`packages_mode`：`inherit`、`append`、`ignore`
+- **SSH 登入**
+    - 帳號：1 到 32 個字元，`A-Z`、`a-z`、`0-9`、`.`、`_`、`-`，不以 `-` 開頭
+    - 主機：小寫的 `host:port`，規則同網域的 `host:port`，port 必填
+    - host key：`<類型> <base64>`，類型為 `ssh-ed25519`、`ecdsa-sha2-nistp256`、`-nistp384`、`-nistp521`、`ssh-rsa`；core 再檢查內容與類型相符
     - `domains`：0 到 500 項，每項 ≤ 254 bytes，網域規則同上
     - `npm`、`nuget`、`pypi`：各 0 到 500 項，每項 ≤ 214 bytes，套件規則同上
     - `package_requests`：`approve`、`deny`
@@ -91,6 +95,8 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 - **套件的移除**：1 到 500 個不重複的套件，名稱規則同加入
 - **draft note 的送出**：`draft_ids`：清單上看過的 id，1 到 20 個 (清單的顯示上限)，各為 ID，不可重複
     - oberon 重新列出這個 MR 的 draft，有一個不在就整批拒絕；只逐則送出這些 id
+- **權限規則**：1 到 400 個不重複的名稱，各 1 到 128 個可見 ASCII 字元與空白；`mode` 必填 (可為 `null`)
+    - 名稱要是內建的規則或動作；force push、丟棄變更的規則不接受，動作不能 `deny`
 - **私有 registry**：生態系：`npm`、`nuget`
     - 名稱、網址、`auth`、`allow_http`、`public_redirect` (`deny`、`next`) 的規則同 [`uran package upstream add`](../cli/policy.md#私有套件-registry)
     - 憑證：1 到 4095 個可見 ASCII 字元，`basic` 可含一個 `:`
@@ -123,5 +129,6 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | 網址 | 回覆預覽與 GitLab 內容不自動連結；對話的回覆自動連結有 scheme 的網址 (不猜網域)，同樣只有 `https:` 才是連結 |
 | 連結 | 只有絕對的 `https:`，帶帳密的不算；其他只顯示文字 |
 | | 另開分頁，`rel="noopener noreferrer"` |
+| Thread | 只有對話的回覆：[提到的 Thread](threads.md#對話頁) 換成連到 uran 自己的對話頁 (`#/chats/…`) 的標籤，網址由已知的 Thread id 組成，不取自文字 |
 | 其他 token | 只認得段落、標題、清單、引用、強調、刪除線、表格、程式碼、分隔線；其他的顯示內容 |
 | 程式碼區塊 | 右上角有「複製」按鈕 (複製區塊的原文；滑過或聚焦時出現，觸控裝置一直顯示) |

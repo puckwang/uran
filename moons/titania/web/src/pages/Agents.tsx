@@ -24,7 +24,7 @@ import { checkName, checkSettingsJson, liveName, NAME_MAX, NAME_RULE, runSeconds
 import { formatMs, formatNumber, query } from "../lib/format";
 import { agentLabel, chatLabel } from "../lib/labels";
 import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
-import { agentBody, agentFieldLabel, agentFieldText, agentForm, formModes, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, splitNames, type AgentForm } from "../lib/agentForm";
+import { agentBody, agentFieldLabel, agentFieldText, agentForm, formModes, handoffLoosening, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, splitNames, type AgentForm } from "../lib/agentForm";
 import { useServerDraft } from "../lib/serverDraft";
 import { discardUnsaved, useUnsaved } from "../lib/unsaved";
 import { usePageDetail } from "../lib/pageTitle";
@@ -33,7 +33,7 @@ import { nfc } from "../lib/validate";
 import { moveWidens } from "../lib/environments";
 import { clean } from "../lib/text";
 import { COORDINATE_HELP, coordinateOptions, MAX_COORDINATES } from "../lib/coordinate";
-import { APPROVABLE, APPROVE_GROUPS, APPROVE_MODEL_LABEL, approveRisks, CONDUCT_RANGE, conductError, depthHint, EFFORTS, instantApproval, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_LABEL, modeState, toggleGroup, TREE_MEMORY_HINT, type CoordScope, type ModeState } from "../lib/modes";
+import { ALL_AGENTS, APPROVABLE, APPROVE_GROUPS, APPROVE_MODEL_LABEL, approveRisks, CONDUCT_RANGE, conductError, depthHint, EFFORTS, instantApproval, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_LABEL, modeState, toggleGroup, TREE_MEMORY_HINT, type CoordScope, type ModeState } from "../lib/modes";
 import { isCustomModel, MODEL_CUSTOM, modelOptions, parseModel, PERMISSION_MODE_HELP, PERMISSION_MODE_OPTIONS, toggle, usedModels } from "../lib/agentModel";
 
 const CHIP: Record<string, string> = { run: "chip run", warn: "chip warn", ok: "chip ok" };
@@ -126,6 +126,11 @@ const CONTEXT_1M_OPTIONS = [
 const pendingOptions = (def: number, values: readonly number[]) => [{ value: "", label: `預設 (${def} 筆)` }, ...values.map((n) => ({ value: String(n), label: `${n} 筆` }))];
 const PENDING_APPROVALS_OPTIONS = pendingOptions(PENDING_DEFAULTS.pending_approvals, [5, 10, 30, 50, 100]);
 const PENDING_PER_ACTION_OPTIONS = pendingOptions(PENDING_DEFAULTS.pending_per_action, [1, 5, 10, 20]);
+/** 能不能以 notify_user 發瀏覽器通知：空字串為預設 (可以) */
+const NOTIFY_OPTIONS = [
+  { value: "", label: "預設 (可以)" },
+  { value: "false", label: "關閉" },
+];
 const READ_GATE_OPTIONS = [
   { value: "", label: "預設 (40k)" },
   { value: "0", label: "關閉" },
@@ -356,6 +361,7 @@ function GroupCheck({ label, on, of, disabled, onChange }: { label: string; on: 
 const APPROVES_HELP = "主對話可以代你決定 Thread 的哪些請求，沒勾的由你決定。一個 push 有好幾個原因時，每個原因都要勾。內容被截斷或遮蔽、Thread 處理過不受信任的任務時一律由你決定。權限詢問每次只允許那一次；Bash 也能改到 Claude 設定。預設不含 Force push、套件、改 Claude 設定。Thread 常停下來問時，把「每小時喚醒」調高，主對話才來得及代答。";
 const CONDITION_HELP = "生效前你可以在核准頁取消；0 秒立即生效，不能取消。「Thread 也能代核准」：中間層的 Thread 可以決定它自己開的 Thread，範圍取每一層都有勾的，條件取最嚴的。以最上層主對話的 Agent 的設定為準。";
 const LIMITS_HELP = "未封存、同時進行、每小時喚醒：每段對話各自計算；整棵樹：主對話之下所有層合計。以最上層主對話的 Agent 的設定為準。調低不影響進行中的 Thread，只擋新的。";
+const HANDOFF_HELP = "這個 Agent 可以把自己資料夾內的檔案複製給勾選的 Agent，對方唯讀，7 天後刪除，每次不再問你。含秘密或 Claude 設定的檔案不能交接，處理過不受信任任務的對話也不能。檔案內容可能帶提示注入，只勾需要的對象。下一個 session 生效。";
 const PEERS_HELP = "同一棵樹的 Thread 可以直接傳訊息給彼此，不必經過主對話；閒置的會被叫醒。訊息會出現在收到的 Thread 的對話中。處理過不受信任任務的 Thread 不能傳也不能收。";
 
 /** Agent 的設定：模式、執行、Context、Tool 四個區塊共用一張表單，由底部的「儲存 Agent 設定」送出 (換區塊不會丟掉修改)。
@@ -379,9 +385,17 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
     setPicks({ open: m.scope === "picked", names: m.picked });
     draft.edit(modesForm(m));
   };
+  // 選了「勾選的」而還沒勾
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const handoffPicked = splitNames(f.handoff_to).filter((n) => n !== ALL_AGENTS);
+  const handoffScope: CoordScope = f.handoff_to === ALL_AGENTS ? "all" : handoffPicked.length > 0 || handoffOpen ? "picked" : "none";
+  const setHandoffScope = (v: CoordScope) => {
+    setHandoffOpen(v === "picked");
+    set("handoff_to")(v === "all" ? ALL_AGENTS : v === "none" ? "" : joinList(handoffPicked));
+  };
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   /** 儲存前的確認：先是會蓋掉的別處修改，再來是放寬的項目 */
-  const [ask, setAsk] = useState<{ clash: Clash[]; loosen: string[]; risks: [string, string][]; instant: boolean; wider: string[]; pending: string[]; body: Record<string, unknown>; sent: AgentForm; form: AgentForm } | null>(null);
+  const [ask, setAsk] = useState<{ clash: Clash[]; loosen: string[]; risks: [string, string][]; instant: boolean; wider: string[]; pending: string[]; handoff: string[]; body: Record<string, unknown>; sent: AgentForm; form: AgentForm } | null>(null);
   // 儲存時有錯：切到出錯的區塊並移到那個欄位
   const form = useRef<HTMLFormElement>(null);
   const [wrong, setWrong] = useState<{ section: AgentSection; field: string } | null>(null);
@@ -419,9 +433,10 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
       model: "error" in m ? m.error : null,
       coordinate: modes.scope === "picked" && modes.picked.length > MAX_COORDINATES ? `最多 ${MAX_COORDINATES} 個 Agent` : null,
       conduct: conductError(modes.conduct),
+      handoff: handoffPicked.length > MAX_COORDINATES ? `最多 ${MAX_COORDINATES} 個 Agent` : null,
     };
     setErrors(local);
-    const bad = local.model ? ({ section: "run", field: "[name=model]" } as const) : local.coordinate ? ({ section: "modes", field: ".mode-chips input" } as const) : local.conduct ? ({ section: "modes", field: "[data-field=max_active] input" } as const) : null;
+    const bad = local.model ? ({ section: "run", field: "[name=model]" } as const) : local.coordinate ? ({ section: "modes", field: ".mode-chips input" } as const) : local.conduct ? ({ section: "modes", field: "[data-field=max_active] input" } as const) : local.handoff ? ({ section: "tools", field: "[data-field=handoff_to] input" } as const) : null;
     if (bad) return jump(bad.section, bad.field);
     // 存檔會寫入每個欄位：先重讀，開頁之後在別處 (CLI、Agent 自己) 改過的不用開頁時的值蓋回去
     await act.run(async () => {
@@ -432,6 +447,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
         clash: merged.clash.map((k) => ({ label: agentFieldLabel(k), theirs: agentFieldText(k, server), mine: agentFieldText(k, f) })),
         loosen: loosening(modeState(fresh), formModes(merged.form)),
         pending: pendingLoosening(server, merged.form),
+        handoff: handoffLoosening(server, merged.form),
         risks: approveRisks(modeState(fresh), formModes(merged.form)),
         instant: instantApproval(modeState(fresh), formModes(merged.form)),
         // 換到較寬的環境 (同 uran env assign 的 --yes)
@@ -495,6 +511,10 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
             <SelectField name="pending_per_action" label={agentFieldLabel("pending_per_action")} value={f.pending_per_action} options={withCurrent(PENDING_PER_ACTION_OPTIONS, f.pending_per_action)} onChange={set("pending_per_action")} />
             <InfoTip id="ag-pact-help" text="上面的總數中，同一種操作 (留言、回覆、提問、每種 GitLab 操作) 最多幾筆。push、接任務與套件等只算總數。調高算放寬" label="同一種操作上限的說明" />
           </div>
+          <div className="ag-mode">
+            <SelectField name="notify" label={agentFieldLabel("notify")} value={f.notify} options={NOTIFY_OPTIONS} onChange={set("notify")} />
+            <InfoTip id="ag-notify-help" text="Agent 可以用 notify_user 發瀏覽器通知 (每小時最多 10 則)。要在「設定 → 一般」開啟 Agent 通知才會跳出來；沒開時只列在鈴鐺與核准頁" label="瀏覽器通知的說明" />
+          </div>
         </div>
         <h3 className="ag-h3">頭像</h3>
         <IconPicker name={detail.name} value={icon} onChange={set("icon")} />
@@ -525,6 +545,20 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
           關掉的內建 tool <InfoTip id="ag-tools-help" text={DISABLED_TOOLS_HELP} label="關掉的內建 tool 的說明" />
         </h2>
         <AgentChecks label="關掉的內建 tool" options={BUILTIN_TOOLS} picked={disabledTools} onChange={(v) => set("disabled_tools")(joinList(v))} empty="" />
+        <h2 className="ag-h">
+          交接檔案 <InfoTip id="ag-handoff-help" text={HANDOFF_HELP} label="交接檔案的說明" />
+        </h2>
+        <Seg label="可以交接檔案給" value={handoffScope} options={SCOPE_OPTIONS} onChange={setHandoffScope} />
+        {handoffScope === "picked" && (
+          <div data-field="handoff_to">
+            <AgentChecks label="可以交接檔案給的 Agent" options={coordinateOptions(agents, detail.name)} picked={handoffPicked} onChange={(v) => (setHandoffOpen(true), set("handoff_to")(joinList(v)))} empty="沒有其他 Agent" />
+          </div>
+        )}
+        {errors.handoff && (
+          <span className="field-e" role="alert">
+            <Txt value={errors.handoff} />
+          </span>
+        )}
       </section>
       {draft.conflicts.length > 0 && <StaleNote what={draft.conflicts.map(agentFieldLabel).join("、")} onReset={() => (setOtherModel(false), draft.reset())} />}
       {/* 有未儲存的變更時固定在畫面底部 (模式、執行、Context、Tool 都由這裡儲存) */}
@@ -550,19 +584,20 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
         }}
       />
       <Confirm
-        message={ask && ask.clash.length === 0 && loosens(ask) ? [ask.loosen.length > 0 && `放寬 ${detail.name} 的工作模式：${ask.loosen.join("、")}`, ask.wider.length > 0 && `把 ${detail.name} 換到較寬的環境 ${ask.form.environment}`, ask.pending.length > 0 && `提高 ${detail.name} 等待中的核准上限`].filter(Boolean).join("；") : null}
+        message={ask && ask.clash.length === 0 && loosens(ask) ? [ask.loosen.length > 0 && `放寬 ${detail.name} 的工作模式：${ask.loosen.join("、")}`, ask.wider.length > 0 && `把 ${detail.name} 換到較寬的環境 ${ask.form.environment}`, ask.pending.length > 0 && `提高 ${detail.name} 等待中的核准上限`, ask.handoff.length > 0 && `讓 ${detail.name} 把檔案交給 ${ask.handoff.join("、")}`].filter(Boolean).join("；") : null}
         facts={[
           ...(ask && ask.wider.length > 0 ? [["多了", <Txt className="mono" value={ask.wider.join("；")} />] as const] : []),
           ...(ask && ask.pending.length > 0 ? [["上限", ask.pending.join("；")] as const, ["影響", "這個 Agent 可以同時送出更多請求，重要的可能較難看到"] as const] : []),
+          ...(ask && ask.handoff.length > 0 ? [["交接檔案", "對方可能讀到帶提示注入的內容；對方的環境白名單較寬時，資料可能從那邊送出"] as const] : []),
           ...(ask ? ask.risks : []),
           ...(ask && ask.loosen.length > 0 ? LOOSEN_FACTS : [["稽核", "記為放寬 (loosening)"] as const]),
         ]}
-        title={!ask || ask.loosen.length > 0 ? "放寬工作模式" : ask.wider.length > 0 ? "換到較寬的環境" : "提高等待中的核准上限"}
+        title={!ask || ask.loosen.length > 0 ? "放寬工作模式" : ask.wider.length > 0 ? "換到較寬的環境" : ask.pending.length > 0 ? "提高等待中的核准上限" : "允許交接檔案"}
         confirmLabel="儲存"
         onCancel={() => setAsk(null)}
         onConfirm={() => {
           // 立即生效不能取消：再確認一次
-          if (ask?.instant) return setAsk({ ...ask, loosen: [], wider: [], pending: [] });
+          if (ask?.instant) return setAsk({ ...ask, loosen: [], wider: [], pending: [], handoff: [] });
           setAsk(null);
           if (ask) void act.run(() => send(ask));
         }}
@@ -586,8 +621,8 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
   );
 }
 
-/** 有要先確認的放寬 (工作模式、較寬的環境、等待中的核准上限) */
-const loosens = (x: { loosen: string[]; wider: string[]; pending: string[] }) => x.loosen.length + x.wider.length + x.pending.length > 0;
+/** 有要先確認的放寬 (工作模式、較寬的環境、等待中的核准上限、交接檔案) */
+const loosens = (x: { loosen: string[]; wider: string[]; pending: string[]; handoff: string[] }) => x.loosen.length + x.wider.length + x.pending.length + x.handoff.length > 0;
 
 /** effort 的選項：空字串為 Claude Code 的預設 */
 const EFFORT_OPTIONS = [{ value: "", label: "預設 (Claude Code)" }, ...EFFORTS.map((e) => ({ value: e, label: e }))];

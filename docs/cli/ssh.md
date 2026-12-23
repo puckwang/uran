@@ -1,17 +1,17 @@
 # SSH 的命令
 
-`uran ssh`：讓 agent 登入你指定的主機，但讀不到私鑰。共通行為見 [CLI](README.md)。
+`uran ssh`：讓 agent 登入你指定的主機，但讀不到私鑰。也可以在 WebUI 的[環境頁](../web/screens.md#environment-頁)加入，不用自己產生 key。共通行為見 [CLI](README.md)。
 
 ```
 ssh-keygen -t ed25519 -N '' -f ./uran-prod                       # 專用的 key，不要用你自己的
 ssh-keyscan -p 22 prod.example.com > ./known                     # 以 ssh-keygen -lf ./known 與主機核對
 uran ssh add prod --to deploy@prod.example.com --key ./uran-prod --known-hosts ./known --yes
 uran start                                                       # 第一把 key：安裝 SSH client、建立簽章容器
-uran ssh list                                                    # 名稱、Environment、目的地、fingerprint
+uran ssh list                                                    # 名稱、Environment、目的地、fingerprint、要加進主機的公鑰
 uran ssh remove prod
 ```
 
-主機上把公鑰加進 `~/.ssh/authorized_keys`，行首加 `restrict,pty`：
+主機上把公鑰加進 `~/.ssh/authorized_keys`，行首加 `restrict,pty` (`uran ssh list` 的最後一欄就是這一行)：
 
 ```
 restrict,pty ssh-ed25519 AAAA… uran-prod
@@ -63,6 +63,7 @@ sequenceDiagram
 - **私鑰**：只在主機的 `~/.uran/secrets` 與簽章容器的記憶體
     - 簽章容器：`network_mode: none`、唯讀、無 capability、非 root，每個 Environment 各一個
     - 停用 PKCS#11 與 FIDO 程式庫的載入
+    - SELinux 主機 (含 Podman machine)：與同一個 Environment 的 agent 使用同一組固定的 MCS 類別，agent 才連得到 socket；其他 Environment 仍被擋下
 - **限定**：以 `ssh-add -h` 綁定 host key 與帳號，連到別的主機、別的帳號，或拿去簽其他資料時拒絕
     - port 不在簽章的限定內，由 egress 限制
 - **重新載入**：agent 能經 socket 清掉或鎖住 `ssh-agent`；core daemon 每 30 秒檢查，缺少時重新載入，鎖住或多了別的 key 時重啟簽章容器

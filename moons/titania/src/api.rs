@@ -41,6 +41,7 @@ use uran_web_proto::agents as ag;
 use uran_web_proto::chats;
 use uran_web_proto::gitlab as gl;
 use uran_web_proto::gitlab_view as gv;
+use uran_web_proto::ssh;
 
 use crate::checks;
 use crate::control::{CallError, Config, Core};
@@ -477,6 +478,10 @@ pub async fn handle(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     let nonce = random::nonce();
     let mut res = dispatch(&app, req, &nonce).await;
     security::apply(res.headers_mut(), &nonce);
+    // 前端以此發現自己是舊版 (16 個 hex，一定是合法的 header 值)
+    if let Ok(v) = HeaderValue::from_str(app.site.build_id()) {
+        res.headers_mut().insert("x-uran-build", v);
+    }
     res
 }
 
@@ -513,9 +518,13 @@ async fn dispatch(app: &Arc<App>, req: Request<Body>, nonce: &str) -> Response<B
     if parts.method != route.method() {
         let mut res = error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
         let allow = match base {
-            Route::Tasks | Route::Network | Route::Packages | Route::Config | Route::Secrets | Route::Upstreams => {
-                "GET, POST"
-            }
+            Route::Tasks
+            | Route::Network
+            | Route::Packages
+            | Route::Config
+            | Route::Secrets
+            | Route::Upstreams
+            | Route::Permissions => "GET, POST",
             r if r.method() == Method::POST => "POST",
             _ => "GET",
         };
@@ -960,6 +969,10 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             write_op!(Op::ConfigCancel(ConfigCancel { key }))
         }
         Route::System => view!(SystemView, Op::SystemStats(Empty {})),
+        Route::SystemRestart => write_op!(Op::SystemRestart(try_parse!(structure(body)))),
+        Route::SystemRestartStatus => {
+            view!(uran_web_proto::admin::RestartView, Op::SystemRestartStatus(Empty {}))
+        }
         Route::AgentsUsage => view!(UsageView, Op::AgentsUsage(Empty {})),
         Route::TaskEvents(id) => view!(TaskDetail, Op::TasksDetail(ById { id })),
         Route::TaskDrafts(id) => view!(DraftList, Op::TasksDrafts(ById { id })),
@@ -1089,6 +1102,21 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 Err(e) => core_error(e),
             }
         }
+        Route::SshScan => {
+            let args: ssh::SshScan = try_parse!(structure(body));
+            match core.call::<ssh::SshScanned>(user, Op::SshScan(args)).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::SshAdd => {
+            let args: ssh::SshAdd = try_parse!(structure(body));
+            match core.call::<ssh::SshAdded>(user, Op::SshAdd(args)).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::SshRemove => write_op!(Op::SshRemove(try_parse!(structure(body)))),
         Route::EnvClaudeSave => {
             let args: ag::EnvClaudeSet = try_parse!(structure(body));
             match core.call::<ag::ClaudeSaved>(user, Op::EnvClaudeSet(args)).await {
@@ -1162,7 +1190,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             view!(chats::ChatList, Op::ChatsList(ListArgs { all }))
         }
         Route::ChatsEvents => {
-            let args: chats::ChatEvents = try_parse!(query_args(
+            let args: chats::ChatEvents = try_parse!(optional_args(
                 json!({"id": "00000000-0000-4000-8000-000000000000", "after": 0}),
                 // `0` 是合法的起點 (decimal 不收前導 0)
                 &[
@@ -1174,7 +1202,8 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                         } else {
                             num(q, "after")
                         }
-                    )
+                    ),
+                    ("before", num(q, "before")),
                 ]
             ));
             view!(chats::ChatEventsPage, Op::ChatsEvents(args))
@@ -1317,6 +1346,11 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::UpstreamsRemove => write_op!(Op::UpstreamsRemove(try_parse!(structure(body)))),
         Route::UpstreamsOrder => write_op!(Op::UpstreamsOrder(try_parse!(structure(body)))),
         Route::UpstreamsRedirect => write_op!(Op::UpstreamsRedirect(try_parse!(structure(body)))),
+        Route::Permissions => list!(
+            uran_web_proto::permissions::PermissionView,
+            Op::PermissionsList(Empty {})
+        ),
+        Route::PermissionsSet => write_op!(Op::PermissionsSet(try_parse!(structure(body)))),
         Route::ReposRemove => write_op!(Op::ReposRemove(try_parse!(structure(body)))),
         Route::MirrorsDelete => write_op!(Op::MirrorsDelete(try_parse!(structure(body)))),
         Route::Migrations => list!(MigrationView, Op::MigrationsList(Empty {})),

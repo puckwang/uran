@@ -224,7 +224,7 @@ export const isBadOutcome = (o: string) => o === "failed" || o.startsWith("faile
 
 // ---- 主機稽核的 GitLab 操作 (gitlab、gitlab_api、gitlab_api_dropped) ----
 
-const GITLAB_KEYS = ["agent", "op", "task_id", "project", "iid", "kind", "detail", "session", "result", "reason", "at", "method", "path", "status", "ms", "count", "source", "via", "actor"];
+const GITLAB_KEYS = ["agent", "op", "task_id", "project", "iid", "kind", "detail", "session", "redacted", "result", "reason", "at", "method", "path", "status", "ms", "count", "source", "via", "actor"];
 
 /**
  * summary (`key=value` 以空白分隔) → 欄位；值可含空白 (到下一個已知的 `key=` 為止)。

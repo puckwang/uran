@@ -27,6 +27,7 @@ use crate::gitlab::{DiffRefs, DraftAt, DraftGone, GitLab, Kind, LineRef, listing
 use crate::mirror::Mirrors;
 use crate::poll::NewTask;
 use crate::push::{self, SecretDigest};
+use crate::redact;
 use crate::{MAX_COMMENT, MAX_LINE, clean, valid_agent};
 
 const ACK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -144,18 +145,6 @@ enum MrSection {
     Diff,
 }
 
-/// 任務的 MR 或 Issue (core 已確認任務是 agent claim 中的)
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ItemArgs {
-    kind: String,
-    project_id: u64,
-    iid: u64,
-    /// 分頁的起點 (從 0 起算；上一頁的 `next_offset`)
-    #[serde(default)]
-    offset: usize,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ThreadsArgs {
@@ -237,6 +226,21 @@ struct VersionsArgs {
     offset: usize,
 }
 
+/// `read_reports`
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReportsArgs {
+    kind: String,
+    project_id: u64,
+    iid: u64,
+    /// 失敗測試的分頁起點 (從 0 起算)
+    #[serde(default)]
+    offset: usize,
+    /// 只讀這個失敗的 job 較長的 log (id 來自第一頁的 `failed_jobs`)
+    #[serde(default)]
+    job: Option<u64>,
+}
+
 /// `read_issue`：留言分頁
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -286,18 +290,63 @@ fn page_of<T>(
     (out, truncated, None)
 }
 
+/// 一個檔案的 diff：清除控制字元並遮蔽憑證 ([`redact::diff`]；行數不變)。先遮蔽才截斷或分頁，憑證不會被切開而漏掉
+struct CleanDiff {
+    text: String,
+    marks: Vec<redact::Mark>,
+    rows: Vec<Option<(u64, bool)>>,
+}
+
+impl CleanDiff {
+    fn new(f: &crate::gitlab::FileDiff) -> Self {
+        let all = clean(&f.diff, usize::MAX, false);
+        let (text, marks) = redact::diff(&all);
+        let rows = if marks.is_empty() {
+            Vec::new()
+        } else {
+            redact::diff_rows(&all)
+        };
+        Self { text, marks, rows }
+    }
+
+    /// 把第 `rows` 行 (diff 的行) 之間的遮蔽加進 `report`：新版本的 `檔案:行`，刪除的行為舊版本
+    fn report(&self, f: &crate::gitlab::FileDiff, rows: std::ops::Range<usize>, report: &mut redact::Report) {
+        for m in self.marks.iter().filter(|m| rows.contains(&m.row)) {
+            let at = match self.rows.get(m.row).copied().flatten() {
+                Some((n, false)) => format!("{}:{n}", clean(&f.new_path, 1024, true)),
+                Some((n, true)) => format!("{}:{n} (old version)", clean(&f.old_path, 1024, true)),
+                None => clean(&f.new_path, 1024, true),
+            };
+            report.add(at, m.kind);
+        }
+    }
+}
+
 /// 檔案差異的一頁：每個檔案 [`READ_DIFF`] 位元組 (完整的差異用 `read_mr` 的 `diff`)
-fn diffs_page(files: &[crate::gitlab::FileDiff], offset: usize) -> (Vec<Value>, bool, Option<usize>) {
-    page_of(files, offset, READ_MR_PAGE, |_, f| {
-        let (diff, cut) = clean_bytes(&f.diff, READ_DIFF);
+fn diffs_page(
+    files: &[crate::gitlab::FileDiff],
+    offset: usize,
+    report: &mut redact::Report,
+) -> (Vec<Value>, bool, Option<usize>) {
+    let mut seen = Vec::new();
+    let page = page_of(files, offset, READ_MR_PAGE, |i, f| {
+        let d = CleanDiff::new(f);
+        let (diff, cut) = clip_bytes(&d.text, READ_DIFF);
+        let rows = 0..diff.split('\n').count();
         let v = json!({
             "old_path": clean(&f.old_path, 1024, true),
             "new_path": clean(&f.new_path, 1024, true),
             "new_file": f.new_file, "deleted_file": f.deleted_file, "renamed_file": f.renamed_file,
             "diff": diff,
         });
+        seen.push((i, d, rows));
         (v, cut || f.too_large || f.collapsed)
-    })
+    });
+    // 最後一個可能放不下這一頁：只回報有回傳的
+    for (i, d, rows) in seen.into_iter().take(page.0.len()) {
+        d.report(&files[i], rows, report);
+    }
+    page
 }
 
 /// 同 [`clean`]，再截到 `max` 位元組以內 (字元邊界)；第二個值為是否截斷
@@ -307,13 +356,22 @@ fn clean_bytes(s: &str, max: usize) -> (String, bool) {
     (t.to_string(), cut)
 }
 
+/// 同 [`clean_bytes`]，先遮蔽憑證 ([`redact::text`])：(文字, 顯示範圍內的遮蔽, 是否截斷)
+fn redacted_bytes(s: &str, max: usize) -> (String, Vec<redact::Mark>, bool) {
+    let (all, mut marks) = redact::text(&clean(s, usize::MAX, false));
+    let (t, cut) = clip_bytes(&all, max);
+    let rows = t.split('\n').count();
+    marks.retain(|m| m.row < rows);
+    (t.to_string(), marks, cut)
+}
+
 /// 留言與描述：先去掉標記 ([`crate::markup::compact`])，再同 [`clean_bytes`]
 fn clean_text(s: &str, max: usize) -> (String, bool) {
     clean_bytes(&crate::markup::compact(s), max)
 }
 
 /// 截到 `max` 位元組以內 (字元邊界)；第二個值為是否截斷
-fn clip_bytes(s: &str, max: usize) -> (&str, bool) {
+pub(crate) fn clip_bytes(s: &str, max: usize) -> (&str, bool) {
     if s.len() <= max {
         return (s, false);
     }
@@ -362,11 +420,12 @@ fn mr_file_list(files: &[crate::gitlab::FileDiff], offset: usize, budget: usize)
 
 /// `read_mr` 的留言：從第 `offset` 則起加到 [`READ_MR_PAGE`] 為止 (至少一則)，每則 [`READ_MR_NOTE`] 位元組。
 /// 回傳 (留言, 是否有內容被截斷, 下一頁的 offset)
-fn mr_notes_page(notes: &[crate::gitlab::Note], offset: usize) -> (Vec<Value>, bool, Option<usize>) {
-    page_of(notes, offset, READ_MR_PAGE, |i, n| {
+fn mr_notes_page(notes: &[(Option<String>, crate::gitlab::Note)], offset: usize) -> (Vec<Value>, bool, Option<usize>) {
+    page_of(notes, offset, READ_MR_PAGE, |i, (thread, n)| {
         let (body, cut) = clean_text(&n.body, READ_MR_NOTE);
         let v = json!({
             "index": i,
+            "discussion_id": thread,
             "author": clean(&n.author.username, 255, true),
             "created_at": clean(&n.created_at, 40, true),
             "file": n.position.as_ref().and_then(|p| p.new_path.as_deref().or(p.old_path.as_deref())).map(|f| clean(f, 1024, true)),
@@ -391,7 +450,7 @@ fn note_json(n: &crate::gitlab::Note) -> (Value, bool) {
 const DIFF_FIELDS: usize = 96;
 
 /// 字串放進 JSON 後的長度 (不含引號)
-fn json_len(s: &str) -> usize {
+pub(crate) fn json_len(s: &str) -> usize {
     serde_json::to_string(s).map_or(s.len(), |j| j.len() - 2)
 }
 
@@ -402,13 +461,14 @@ fn mr_diff_page(
     files: &[crate::gitlab::FileDiff],
     offset: usize,
     mut line: usize,
+    report: &mut redact::Report,
 ) -> (Vec<Value>, bool, Option<(usize, usize)>) {
     let mut out = Vec::new();
     let mut size = 0;
     let mut truncated = false;
     for (i, f) in files.iter().enumerate().skip(offset) {
-        let all = clean(&f.diff, usize::MAX, false);
-        let (all, cut) = clip_bytes(&all, READ_MR_DIFF_FILE);
+        let clean_diff = CleanDiff::new(f);
+        let (all, cut) = clip_bytes(&clean_diff.text, READ_MR_DIFF_FILE);
         truncated |= cut || f.too_large || f.collapsed;
         let lines: Vec<&str> = all.lines().collect();
         let start = line.min(lines.len());
@@ -432,6 +492,7 @@ fn mr_diff_page(
             end += 1;
         }
         size += meta + chunk_len;
+        clean_diff.report(f, start..end, report);
         let mut m = diff_meta(f);
         m.insert("lines".into(), json!(lines.len()));
         m.insert("from_line".into(), json!(start));
@@ -446,6 +507,67 @@ fn mr_diff_page(
         }
     }
     (out, truncated, None)
+}
+
+/// 測試、job 等的名稱 (由 repo 決定，可能含參數化的值)：單行並遮蔽憑證，遮蔽時以 `what` 記入 `found`
+fn label(s: &str, max: usize, what: &str, found: &mut redact::Report) -> String {
+    let (t, marks) = redact::text(&clean(s, usize::MAX, true));
+    for m in marks {
+        found.add(what.to_string(), m.kind);
+    }
+    clean(&t, max, true)
+}
+
+fn job_json(j: &crate::gitlab::Job, found: &mut redact::Report) -> Value {
+    json!({"id": j.id, "name": label(&j.name, 255, "job name", found), "stage": label(&j.stage, 255, "job stage", found),
+        "reason": clean(&j.failure_reason, 64, true), "allow_failure": j.allow_failure})
+}
+
+/// 一個 job 的 log 最後一段：(文字, 是否還有沒顯示的)；遮蔽的位置為 `job <名稱> log:<行>`
+async fn shown_log(
+    gl: &GitLab,
+    project: u64,
+    j: &crate::gitlab::Job,
+    (lines, bytes, line): (usize, usize, usize),
+    found: &mut redact::Report,
+) -> Result<(String, bool), String> {
+    let s = gl.job_log(project, j.id).await?.last(lines, bytes, line);
+    let name = label(&j.name, 255, "", &mut Default::default());
+    for (n, kind) in s.marks {
+        found.add(format!("job {name} log:{n}"), kind);
+    }
+    Ok((s.text, s.truncated))
+}
+
+/// `read_reports` 第一頁：`failed_jobs` 與前 [`REPORT_LOGS`] 個 (不含允許失敗的) 的 `job_logs` (以 id 為鍵)。
+/// bot 讀不到 job 或 log (權限、已刪除) 時寫在 `jobs_note`，其他報告照常回傳
+async fn failed_jobs(gl: &GitLab, project: u64, pipeline: u64, out: &mut Value, found: &mut redact::Report) {
+    let jobs = match gl.failed_jobs(project, pipeline).await {
+        Ok(j) => j,
+        Err(e) => {
+            out["jobs_note"] = json!(format!("could not list the failed jobs: {e}"));
+            return;
+        }
+    };
+    if jobs.is_empty() {
+        return;
+    }
+    out["failed_job_count"] = json!(jobs.len());
+    out["failed_jobs"] = jobs.iter().take(REPORT_JOBS).map(|j| job_json(j, found)).collect();
+    let mut logs = serde_json::Map::new();
+    let mut notes = Vec::new();
+    for j in jobs.iter().filter(|j| !j.allow_failure).take(REPORT_LOGS) {
+        match shown_log(gl, project, j, LOG_BRIEF, found).await {
+            Ok((log, _)) => {
+                logs.insert(j.id.to_string(), json!(log));
+            }
+            Err(e) => notes.push(format!("could not read the log of job {}: {e}", j.id)),
+        }
+    }
+    out["job_logs"] = Value::Object(logs);
+    if !notes.is_empty() {
+        out["jobs_note"] = json!(notes.join("; "));
+    }
 }
 
 /// `resolve_ref`：範圍內專案的分支或 tag (`<ref>[/<path>]`，見 [`crate::github::ref_query`]) 解析成 commit
@@ -513,6 +635,14 @@ const SEARCH_QUERY: std::ops::RangeInclusive<usize> = 2..=200;
 const REPORT_OUTPUT: usize = 2 * 1024;
 /// `read_reports` 第一頁的 suite 清單上限 (位元組；其餘空間給失敗的測試)
 const REPORT_SUITES: usize = 8 * 1024;
+/// `read_reports` 第一頁：失敗的 job 列出幾個、前幾個附 log
+const REPORT_JOBS: usize = 20;
+const REPORT_LOGS: usize = 3;
+/// log 的 (行數, 合計位元組, 每行位元組)：第一頁每個 job 與指定 `job` 時
+const LOG_BRIEF: (usize, usize, usize) = (40, 4 * 1024, 512);
+const LOG_FULL: (usize, usize, usize) = (300, 20 * 1024, READ_MR_LINE);
+/// CI 設定錯誤的位元組數
+const YAML_ERRORS: usize = 2 * 1024;
 
 /// 每則留言、`mr_versions` 與一個 thread 中每個檔案差異的位元組數 (都小於一頁)
 const READ_MR_NOTE: usize = 8 * 1024;
@@ -541,6 +671,9 @@ struct CommentArgs {
     /// 回覆在這則留言所在的 thread
     #[serde(default)]
     reply_to: Option<u64>,
+    /// 回覆在 agent 指定的 thread (discussion id)。會公開而設定為 internal 時拒絕，不改發新的留言
+    #[serde(default)]
+    discussion: Option<String>,
     /// 觸發任務的留言：新的 thread (或行上留言) 時，它所在的 thread 是 internal 就一律 internal
     #[serde(default)]
     context_note: Option<u64>,
@@ -667,6 +800,12 @@ struct PushArgs {
     /// key 形狀只通知不擋下 (`gitlab.push_key_shapes = "notify"`)；已設定的秘密照樣擋下
     #[serde(default)]
     notify_shapes: bool,
+    /// 內容含已設定的秘密時 (`gitlab.push_secrets`；沒有這個欄位時擋下)
+    #[serde(default)]
+    secrets: push::OnSecret,
+    /// 使用者核准的命中清單 (`secret_id`)
+    #[serde(default)]
+    allow_secrets: Option<String>,
     /// 使用者核准的掃不到的 commit 清單 (`unscannable.id`)
     #[serde(default)]
     allow_unscannable: Option<String>,
@@ -728,9 +867,10 @@ const MAX_DRAFT_TEXT: usize = 10_000;
 const NOT_INITIALIZED: &str = "not initialized";
 
 /// 寫入 GitLab 的 op：其中所有 API 呼叫共用一個總期限 [`crate::gitlab::SEND_BUDGET`] (core 以 `COMMENT_TIMEOUT` 等待，較長)
-const SHARED_DEADLINE_OPS: [&str; 10] = [
+const SHARED_DEADLINE_OPS: [&str; 11] = [
     "web_update",
     "comment",
+    "comment_check",
     "review",
     "resolve_thread",
     "drafts",
@@ -968,6 +1108,31 @@ async fn post(
             r.gl.post_note(kind, project, iid, body, internal).await
         }
     }
+}
+
+/// agent 指定的 thread：要在這個 MR、Issue 中，且有人寫的留言 (不只系統留言)。GitLab 的回覆沿用 thread 的可見度：
+/// thread 是公開的而這則留言要 internal (設定，或觸發的留言在 internal 的 thread) 時拒絕。
+/// draft 由使用者送出，本來就會公開，不在這裡擋
+async fn named_thread(r: &Ready, kind: Kind, a: &CommentArgs, id: &str) -> Result<String, String> {
+    if !crate::gitlab::valid_discussion_id(id) {
+        return Err("invalid discussion id".into());
+    }
+    let d =
+        r.gl.find_discussion(kind, a.project_id, a.iid, |d| {
+            d.id.eq_ignore_ascii_case(id) && d.notes.iter().any(|n| !n.system)
+        })
+        .await?
+        .ok_or_else(|| format!("thread {id} was not found"))?;
+    let public = d.notes.first().is_none_or(|n| !n.is_internal());
+    if !a.draft && public && new_note_internal(r, kind, a.project_id, a.iid, a.visibility()).await {
+        return Err(
+            "the thread is public but this comment must be internal (gitlab.comment_visibility, or the task was \
+             triggered in an internal thread), and a reply is as visible as its thread: nothing was posted. Comment \
+             without discussion_id for a separate internal note, or tell the user"
+                .into(),
+        );
+    }
+    Ok(d.id)
 }
 
 /// 重送的判斷範圍：最新的留言是 bot 在這段時間內發出的同樣內容
@@ -1463,8 +1628,11 @@ impl Link {
                         let notes: Vec<_> = d
                             .items
                             .into_iter()
-                            .flat_map(|d| d.notes)
-                            .filter(|n| !n.system)
+                            .flat_map(|d| {
+                                let id = crate::gitlab::valid_discussion_id(&d.id).then_some(d.id);
+                                d.notes.into_iter().map(move |n| (id.clone(), n))
+                            })
+                            .filter(|(_, n)| !n.system)
                             .collect();
                         let (page, cut, more) = mr_notes_page(&notes, a.offset);
                         out["total"] = json!(notes.len());
@@ -1490,7 +1658,9 @@ impl Link {
                             }
                             None => files,
                         };
-                        let (page, cut, more) = mr_diff_page(&files, a.offset, a.line);
+                        let mut found = redact::Report::default();
+                        let (page, cut, more) = mr_diff_page(&files, a.offset, a.line, &mut found);
+                        found.put(&mut out);
                         out["file_count"] = json!(files.len());
                         out["diffs"] = json!(page);
                         out["next"] = more.map_or(Value::Null, |(o, l)| next("diff", o, Some(l), a.path.as_deref()));
@@ -1610,9 +1780,11 @@ impl Link {
                 };
                 let (from_sha, to_sha) = (head(from)?, head(to)?);
                 let cmp = r.gl.compare(a.project_id, &from_sha, &to_sha).await?;
-                let (diffs, truncated, next) = diffs_page(&cmp.diffs, a.offset);
+                let mut found = redact::Report::default();
+                let (diffs, truncated, next) = diffs_page(&cmp.diffs, a.offset, &mut found);
                 let mut out = json!({"from": from_sha, "to": to_sha, "file_count": cmp.diffs.len(), "diffs": diffs,
                     "next_offset": next, "truncated": truncated || cmp.compare_timeout});
+                found.put(&mut out);
                 if cmp.compare_timeout {
                     out["note"] = json!(
                         "GitLab timed out comparing these versions: files are missing; compare the two commits in the checked out repo"
@@ -1673,7 +1845,10 @@ impl Link {
                 }))
             }
             "read_reports" => {
-                let a: ItemArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let a: ReportsArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                if a.job.is_some() && a.offset != 0 {
+                    return Err("offset pages the failed tests: do not give it with job".into());
+                }
                 if a.kind != "mr" {
                     return Err("reports are only for merge requests".into());
                 }
@@ -1685,18 +1860,48 @@ impl Link {
                 checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
                 let mr = r.gl.merge_request(a.project_id, a.iid).await?;
                 let Some(p) = mr.head_pipeline.filter(|p| p.id > 0) else {
-                    return Ok(json!({"pipeline": null}));
+                    return match a.job {
+                        Some(_) => Err("this merge request has no pipeline".into()),
+                        None => Ok(json!({"pipeline": null})),
+                    };
                 };
+                let mut found = redact::Report::default();
+                let (yaml_errors, marks, yaml_cut) =
+                    redacted_bytes(p.yaml_errors.as_deref().unwrap_or_default(), YAML_ERRORS);
                 let pipeline = json!({
                     "id": p.id,
                     "status": clean(&p.status, 32, true),
                     "sha": Some(&p.sha).filter(|s| git::valid_sha(s)),
                     "coverage": p.coverage.as_deref().map(|c| clean(c, 16, true)),
+                    "yaml_errors": (!yaml_errors.is_empty()).then_some(yaml_errors),
                 });
                 // 在 fork 執行的：test report 屬於來源專案 (不在範圍內)，不讀
                 if p.elsewhere(a.project_id) {
-                    return Ok(json!({"pipeline": pipeline,
-                        "note": "the pipeline ran in the fork the merge request comes from; its test report is not available"}));
+                    if a.job.is_some() {
+                        return Err(
+                            "the pipeline ran in the fork the merge request comes from; its job logs are not available"
+                                .into(),
+                        );
+                    }
+                    let mut out = json!({"pipeline": pipeline,
+                        "note": "the pipeline ran in the fork the merge request comes from; its test report and job logs are not available"});
+                    for m in marks {
+                        found.add(format!("yaml_errors:{}", m.row + 1), m.kind);
+                    }
+                    found.put(&mut out);
+                    return Ok(out);
+                }
+                if let Some(id) = a.job {
+                    // 只讀這個 pipeline 的失敗 job：編號不能用來讀同專案的其他 job
+                    let jobs = r.gl.failed_jobs(a.project_id, p.id).await?;
+                    let j = jobs
+                        .iter()
+                        .find(|j| j.id == id && id > 0)
+                        .ok_or("no such failed job in the latest pipeline (see failed_jobs)")?;
+                    let shown = shown_log(&r.gl, a.project_id, j, LOG_FULL, &mut found).await?;
+                    let mut out = json!({"job": job_json(j, &mut found), "log": shown.0, "truncated": shown.1});
+                    found.put(&mut out);
+                    return Ok(out);
                 }
                 let report = r.gl.test_report(a.project_id, p.id).await?;
                 let failed: Vec<_> = report
@@ -1710,10 +1915,15 @@ impl Link {
                 let mut truncated = false;
                 let mut budget = READ_MR_PAGE;
                 if a.offset == 0 {
+                    truncated |= yaml_cut;
+                    for m in marks {
+                        found.add(format!("yaml_errors:{}", m.row + 1), m.kind);
+                    }
+                    failed_jobs(&r.gl, a.project_id, p.id, &mut out, &mut found).await;
                     // suite 最多 100 個、合計約 [`REPORT_SUITES`] 位元組，其餘空間給失敗的測試
                     let first = &report.test_suites[..report.test_suites.len().min(100)];
                     let (suites, cut, more) = page_of(first, 0, REPORT_SUITES, |_, s| {
-                        let v = json!({"name": clean(&s.name, 255, true), "total": s.total_count,
+                        let v = json!({"name": label(&s.name, 255, "suite name", &mut found), "total": s.total_count,
                             "failed": s.failed_count, "error": s.error_count});
                         (v, false)
                     });
@@ -1724,17 +1934,32 @@ impl Link {
                     out["suites"] = json!(suites);
                     budget = budget.saturating_sub(out.to_string().len());
                 }
+                let mut seen = Vec::new();
                 let (failures, cut, next) = page_of(&failed, a.offset, budget, |_, c| {
-                    let (output, cut) = clean_bytes(c.system_output.as_deref().unwrap_or_default(), REPORT_OUTPUT);
+                    let (output, marks, cut) =
+                        redacted_bytes(c.system_output.as_deref().unwrap_or_default(), REPORT_OUTPUT);
+                    let mut own = redact::Report::default();
+                    let name = label(&c.name, 512, "test name", &mut own);
+                    for m in marks {
+                        own.add(
+                            format!("output of test {}:{}", clean(&name, 255, true), m.row + 1),
+                            m.kind,
+                        );
+                    }
                     let v = json!({
                         "status": clean(&c.status, 16, true),
-                        "name": clean(&c.name, 512, true),
-                        "classname": clean(&c.classname, 512, true),
-                        "file": c.file.as_deref().map(|f| clean(f, 1024, true)),
+                        "name": name,
+                        "classname": label(&c.classname, 512, "test classname", &mut own),
+                        "file": c.file.as_deref().map(|f| label(f, 1024, "test file", &mut own)),
                         "output": output,
                     });
+                    seen.push(own);
                     (v, cut)
                 });
+                for own in seen.into_iter().take(failures.len()) {
+                    found.merge(own);
+                }
+                found.put(&mut out);
                 out["failures"] = json!(failures);
                 out["next_offset"] = json!(next);
                 out["truncated"] = json!(truncated || cut);
@@ -1898,24 +2123,33 @@ impl Link {
                 let p = checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?;
                 let blobs = r.gl.search_blobs(p.id, &a.query).await?;
                 let blobs = &blobs[..blobs.len().min(crate::gitlab::SEARCH_RESULTS)];
+                let mut seen = Vec::new();
                 let (results, cut, next) = page_of(blobs, a.offset, READ_MR_PAGE, |_, b| {
-                    let (data, cut) = clean_bytes(&b.data, REPORT_OUTPUT);
-                    (
-                        json!({"path": clean(&b.path, 1024, true), "line": b.startline, "data": data}),
-                        cut,
-                    )
+                    let path = clean(&b.path, 1024, true);
+                    let (data, marks, cut) = redacted_bytes(&b.data, REPORT_OUTPUT);
+                    let v = json!({"path": path, "line": b.startline, "data": data});
+                    let at = |m: redact::Mark| (format!("{path}:{}", b.startline + m.row as u64), m.kind);
+                    seen.push(marks.into_iter().map(at).collect::<Vec<_>>());
+                    (v, cut)
                 });
+                let mut found = redact::Report::default();
+                for (at, kind) in seen.into_iter().take(results.len()).flatten() {
+                    found.add(at, kind);
+                }
                 // GitLab 只給前 SEARCH_RESULTS 筆
                 let truncated = cut || blobs.len() >= crate::gitlab::SEARCH_RESULTS;
-                Ok(json!({
+                let mut out = json!({
                     "project_id": p.id,
                     "path": clean(&p.path_with_namespace, 255, true),
                     "results": results,
                     "next_offset": next,
                     "truncated": truncated,
-                }))
+                });
+                found.put(&mut out);
+                Ok(out)
             }
-            "comment" => {
+            // `comment_check` 同樣的參數與檢查，不寫入 (core 請求核准之前)。另一個 op：core 對 `comment` 有重送保護
+            "comment" | "comment_check" => {
                 let a: CommentArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
                 if a.internal == Some(false) {
                     return Err("internal can only be true (it only makes a note internal)".into());
@@ -1931,12 +2165,23 @@ impl Link {
                 if a.position.is_some() && a.reply_to.is_some() {
                     return Err("position and reply_to cannot be combined".into());
                 }
+                let thread = match &a.discussion {
+                    Some(_) if a.position.is_some() || a.reply_to.is_some() => {
+                        return Err("discussion cannot be combined with position or reply_to".into());
+                    }
+                    Some(id) => Some(named_thread(&r, kind, &a, id).await?),
+                    None => None,
+                };
+                if req.op == "comment_check" {
+                    return Ok(json!({"checked": true}));
+                }
                 if a.draft {
                     // gitlab.mr.comment_draft：bot 的 draft note (使用者在 WebUI 送出或刪除)
                     if kind != Kind::Mr {
                         return Err("draft notes are only for merge requests".into());
                     }
                     let discussion = match a.reply_to {
+                        None if thread.is_some() => thread,
                         Some(note) => Some(
                             checkout::discussion_of(&r.gl, kind, a.project_id, a.iid, note)
                                 .await?
@@ -1957,6 +2202,10 @@ impl Link {
                     return Ok(json!({"draft_id": id, "draft": true}));
                 }
                 let vis = a.visibility();
+                if let Some(d) = thread {
+                    let id = r.gl.reply_note(kind, a.project_id, a.iid, &d, &a.body).await?;
+                    return Ok(json!({"note_id": id}));
+                }
                 let id = match a.position {
                     None => post(&r, kind, a.project_id, a.iid, &a.body, a.reply_to, vis).await?,
                     Some(p) => {
@@ -1988,8 +2237,13 @@ impl Link {
                         if a.iid == 0 || a.expect_sha.is_some() {
                             return Err("invalid arguments".into());
                         }
-                        let body = a.body.as_deref().ok_or("reviewed needs a body")?;
-                        check_comment(body)?;
+                        // 沒有 body (`gitlab.mr.reviewed_note` 關閉)：不留言，只以 bulk_publish 設定狀態
+                        if a.body.is_none() && a.keep_drafts {
+                            return Err("reviewed without a body cannot keep drafts".into());
+                        }
+                        if let Some(body) = a.body.as_deref() {
+                            check_comment(body)?;
+                        }
                         checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
                         let mr = r.gl.merge_request(a.project_id, a.iid).await?;
                         let leftover = r.gl.draft_notes(a.project_id, a.iid).await?;
@@ -2004,6 +2258,19 @@ impl Link {
                                 .await
                                 .map_err(|e| format!("removing a leftover draft note failed: {e}"))?;
                         }
+                        let done = json!({"action": a.action, "sha": mr.sha.filter(|s| git::valid_sha(s))});
+                        let Some(body) = a.body.as_deref() else {
+                            r.gl.bulk_publish(a.project_id, a.iid).await?;
+                            // 沒有留言可看：確認狀態真的改了 (bot 不是 reviewer，或 GitLab 不支援時會被忽略)
+                            let state = r.gl.reviewer_state(a.project_id, a.iid, &r.cfg.bot_username).await;
+                            let mut done = done;
+                            if !matches!(&state, Ok(Some(s)) if s == "reviewed") {
+                                done["warning"] = json!(
+                                    "nothing was posted (gitlab.mr.reviewed_note is off) and the bot's reviewer state could not be confirmed as reviewed: it may not be a reviewer of this merge request, or this GitLab version ignores the request. Tell the user"
+                                );
+                            }
+                            return Ok(done);
+                        };
                         // 只建立了 draft (還沒公開)：不標示可能已處理，可以重試
                         let draft = r.gl.draft_note(a.project_id, a.iid, body).await.map_err(|e| {
                             format!(
@@ -2041,7 +2308,7 @@ impl Link {
                                 }
                             }
                         }
-                        return Ok(json!({"action": a.action, "sha": mr.sha.filter(|s| git::valid_sha(s))}));
+                        return Ok(done);
                     }
                     _ => return Err("action must be approve, unapprove or reviewed".into()),
                 };
@@ -2266,6 +2533,8 @@ impl Link {
                         own_head: a.own_head.as_deref().filter(|h| crate::git::valid_sha(h)),
                         confirm: a.confirm,
                         notify_shapes: a.notify_shapes,
+                        secrets: a.secrets,
+                        allow_secrets: a.allow_secrets.as_deref(),
                         allow_unscannable: a.allow_unscannable.as_deref(),
                         ci_merge_base: a.ci_merge_base,
                         merge_own_only: a.merge_own_only,
@@ -2592,7 +2861,7 @@ mod tests {
         assert!(cut && v["body"].as_str().unwrap().len() <= READ_MR_NOTE);
         let f: crate::gitlab::FileDiff =
             serde_json::from_value(json!({"old_path": "a", "new_path": "a", "diff": "+字\n".repeat(20_000)})).unwrap();
-        let (out, cut, next) = diffs_page(&[f], 0);
+        let (out, cut, next) = diffs_page(&[f], 0, &mut Default::default());
         assert!(cut && next.is_none());
         assert!(out[0]["diff"].as_str().unwrap().len() <= READ_DIFF);
         const { assert!(READ_DIFF < READ_MR_PAGE && READ_MR_NOTE < READ_MR_PAGE) };
@@ -2603,13 +2872,14 @@ mod tests {
     fn read_mr_pages_count_whole_entries() {
         let page = |v: &[Value]| Value::Array(v.to_vec()).to_string().len();
         // 空白內容、作者與檔案路徑很長的留言
-        let notes: Vec<crate::gitlab::Note> = (0..2000)
+        let notes: Vec<(Option<String>, crate::gitlab::Note)> = (0..2000)
             .map(|i| {
-                serde_json::from_value(json!({
+                let note = serde_json::from_value(json!({
                     "id": i, "body": "", "author": {"id": 1, "username": "u".repeat(255)}, "created_at": "2026-12-08T00:00:00Z",
                     "position": {"new_path": format!("{}/{i}", "d".repeat(1000))}
                 }))
-                .unwrap()
+                .unwrap();
+                (Some("a".repeat(40)), note)
             })
             .collect();
         let (out, _, next) = mr_notes_page(&notes, 0);
@@ -2622,21 +2892,21 @@ mod tests {
                 serde_json::from_value(json!({"old_path": p, "new_path": p, "diff": "", "renamed_file": true})).unwrap()
             })
             .collect();
-        let (out, _, next) = mr_diff_page(&files, 0, 0);
+        let (out, _, next) = mr_diff_page(&files, 0, 0, &mut Default::default());
         assert_eq!(next.map(|(_, l)| l), Some(0));
         assert!(page(&out) <= READ_MR_PAGE + 4096, "{}", page(&out));
         // 每行都要跳脫 (引號與反斜線讓 JSON 長度變成約兩倍)
         let diff = "+\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\n".repeat(5000);
         let files: Vec<crate::gitlab::FileDiff> =
             vec![serde_json::from_value(json!({"old_path": "a", "new_path": "a", "diff": diff})).unwrap()];
-        let (out, _, next) = mr_diff_page(&files, 0, 0);
+        let (out, _, next) = mr_diff_page(&files, 0, 0, &mut Default::default());
         assert!(next.is_some());
         assert!(page(&out) <= READ_MR_PAGE + 512, "{}", page(&out));
         // 接續的頁面從下一行開始，行數加總等於全部
         let mut seen = 0;
         let mut at = Some((0, 0));
         while let Some((o, l)) = at {
-            let (out, _, next) = mr_diff_page(&files, o, l);
+            let (out, _, next) = mr_diff_page(&files, o, l, &mut Default::default());
             assert_eq!(out[0]["from_line"], json!(seen));
             seen = out[0]["to_line"].as_u64().unwrap() as usize;
             at = next;

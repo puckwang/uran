@@ -113,6 +113,13 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `result`：`project_id`、`path`、`items`、`page`、`next_page`
         - `list_issues` 以 `confidential=false` 查詢，回傳中仍為機密的項目丟棄
         - 需要 `allow.review_mr`、`allow.process_issue`
+    - `list_mrs` 沒有 `project` 時跨專案，`group`、`reviewer`、`author` 至少一個；`group` 不可與 `project` 同時使用
+        - `group`：群組路徑 (不收數字 id)；被排除或與範圍沒有交集時拒絕，不查詢 GitLab。以 id 設定的專案先查路徑再判斷
+        - 有 `group`：`GET /groups/:id/merge_requests` (含子群組)；沒有：範圍只有一個專案或群組時查它，否則 `GET /merge_requests?scope=all`
+        - 以建立時間由新到舊排序，翻頁途中 MR 有更新也不會換頁；合併、關閉或新增仍會讓後面的移位
+        - `result`：`items` (另有 `project_id`、`path`、`sha`)、`filtered_out`、`page`、`next_page`、`truncated`；沒有頂層的 `project_id`、`path`
+        - 逐筆以範圍與排除過濾，讀不到專案路徑的也濾掉；`filtered_out` 為這頁濾掉的筆數，帶 `search`、`labels` 時為 `null` (否則能試出範圍外 MR 的內容)
+        - `truncated`：已到第 50 頁且該頁是滿的
 - `list_branches` (`project`、`search`、`page`)：每筆 `name`、`commit`、`committed_date`、`protected` (讀不到時為 `true`)、`default`、`merged`
 - `list_pipelines` (`project`、`ref`、`status`、`page`)：每筆 `id`、`ref`、`sha`、`status`、`source`、`created_at`、`updated_at`、`web_url`
     - `list_branches`、`list_pipelines` 需要 `allow.review_mr` 或 `allow.process_issue`
@@ -127,13 +134,16 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - 每次回傳約 24 KiB (位元組)；後面還有時 `next` 為下一次呼叫的參數 (`project`、`iid`、`section`、`offset`，`diff` 另有 `line`、`path`)，否則 `null`
         - `overview`：`discussion_notes` (非系統留言數)、`file_count`、`files_offset`、`files` (`old_path`、`new_path`、`new_file`、`deleted_file`、`renamed_file`、`incomplete`、`added`、`removed`、`lines`)
         - `overview` 且 `offset` 為 0：另有 `state`、`author`、`title`、`description` (≤ 12 KiB)、`source_branch`、`target_branch`、`web_url`
-        - `discussions`：`total` 與非系統留言的 `index`、`author`、`created_at`、`file`、`body` (≤ 8 KiB)；至少一則
+        - `discussions`：`total` 與非系統留言的 `index`、`discussion_id`、`author`、`created_at`、`file`、`body` (≤ 8 KiB)；至少一則
         - `diff`：`file_count` 與 `diffs`，每筆為檔案欄位加上 `lines` (總行數)、`from_line`、`to_line`、`diff` (這一頁的行)；至少一行
         - `diff` 每個檔案 ≤ 4 MiB、每行 ≤ 2 KiB
         - `truncated`：內容因上限截斷，或 GitLab 標記 `too_large`、`collapsed` (`incomplete`)，或討論、檔案達 500 筆；分頁不算
         - 區段錯置 (`path`、`line` 不是 `diff`)、未知區段、找不到 `path` 的檔案時拒絕
         - 文字清除控制字元
         - 需要 `allow.review_mr`
+- 憑證遮蔽：`read_mr` 的 `diff`、`mr_versions` 的 `diffs`、`search_code`、`read_reports` 的憑證換成 `[redacted: 類別]` (`src/redact.rs`)
+    - 有遮蔽時 `result` 另有 `redacted` (`at`、`kind`，這一頁顯示的，最多 50 處) 與 `redacted_count`
+    - `at`：`<新路徑>:<行>`、`<舊路徑>:<行> (old version)` (刪除的行)、`job <名稱> log:<行>`、`output of test <名稱>:<行>`、`test name`、`test classname`、`test file`、`suite name`、`job name`、`job stage` (名稱本身含憑證)、`yaml_errors:<行>`
 - `read_threads` (`kind`、`project_id`、`iid`)：任務的 MR 或 Issue
     - `note_offset`：選用，只回 `offset` 那一個討論串、從第 `note_offset` 則留言起 (用於前一頁標示 `next_note_offset` 的討論串)
     - `offset`：選用，討論串的起點 (從 0 起算)。`read_threads`、`read_issue`、`mr_versions`、`read_reports`、`search_code` 都分頁：一頁約 24 KiB (JSON 長度，至少一項)，`next_offset` 為下一頁的起點，最後一頁為 `null`
@@ -166,12 +176,15 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - 需要 `allow.review_mr` 或 `allow.process_issue`
 - `read_reports` (`kind`：`mr`、`project_id`、`iid`)
     - `offset`：選用，失敗測試的起點
+    - `job`：選用，不與 `offset` 併用；必須是最新 pipeline 中失敗的 job
+        - `result`：`job` (同 `failed_jobs` 的一筆)、`log` (最後 300 行、約 20 KiB、每行 ≤ 2 KiB)、`truncated`
     - `result`：MR 沒有 `head_pipeline` 時 `pipeline: null`
-        - `pipeline`：`id`、`status`、`sha`、`coverage`
+        - `pipeline`：`id`、`status`、`sha`、`coverage`、`yaml_errors` (≤ 2 KiB)
+        - `failed_job_count`、`failed_jobs` (`id`、`name`、`stage`、`reason`、`allow_failure`，最多 20 個)、`job_logs` (以 job id 為鍵；前 3 個不允許失敗的，最後 40 行、約 4 KiB、每行 ≤ 512 位元組)、`jobs_note` (讀不到的原因) 只在 `offset` 為 0 時
         - `pipeline`、`tests` (`total`、`success`、`failed`、`skipped`、`error`)、`suites` (最多 100 個、合計約 8 KiB) 只在 `offset` 為 0 時
         - `failure_count`、`failures`：`failed` 或 `error` 的測試，`output` ≤ 2 KiB；`next_offset`
         - 來源為 pipeline 的 `test_report`
-        - pipeline 在 fork 執行 (`project_id` 不同) 時不讀 report：只有 `pipeline` 與說明的 `note`
+        - pipeline 在 fork 執行 (`project_id` 不同) 時不讀 report 與 job：只有 `pipeline` 與說明的 `note`
         - 需要 `allow.review_mr`
 - `search_code` (`project`、`query`)：`query` 2..=200 字元，不可有控制字元
     - `offset`：選用，結果的起點
@@ -202,6 +215,9 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - `sha` 選用 (40 位小寫 hex)：審查時的 MR head。與目前的 head 不同時，以 `/versions` 找出該版本，用它的 base、start、head 與 diff 定位；不是這個 MR 的版本時拒絕
     - `reply_to`：選用，回在這則留言的 thread
         - 不可與 `position` 同時
+    - `discussion`：選用，回在這個 thread (hex id，不分大小寫)；不可與 `position`、`reply_to` 同時
+        - 不在這個 MR、Issue，或只有系統留言時為錯誤
+        - thread 是公開的而留言要 internal (設定、`internal`，或 `context_note` 的 thread) 時拒絕，不改發新的留言；`draft` 不擋
     - `context_note`：選用，觸發任務的留言
     - `internal`：選用，只接受 `true`：一律 internal (core 在啟動後存檔改回 `comment_visibility = internal` 時帶)
     - `draft`：選用，`true` 時建立 bot 的 draft note (`POST …/draft_notes`)，不發出 (`gitlab.mr.comment_draft`)
@@ -209,13 +225,15 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - draft note 沒有 internal，使用者送出後是公開留言
     - `result`：`note_id`；`draft` 時為 `draft_id`、`draft: true`
         - 新的 thread 或行上留言時，`context_note` 所在的 thread 是 internal 或查不到，一律 internal
+- `comment_check`：參數與檢查同 `comment`，不寫入；`result` 為 `checked: true` (core 請求核准之前，不經過 core 的重送保護)
 - `review` (`project_id`、`iid`、`action`)
     - `action: approve`、`unapprove`：需 `allow.approve`
         - core 已取得使用者核准，或設定為自動核准
         - `expect_sha`：approve 必填，核准時的 MR HEAD，不同就拒絕
         - 不可帶 `body`
     - `action: reviewed`：需 `allow.comment`
-        - `body` 必填，core 已清洗，≤ 512 KiB
+        - `body`：core 已清洗，≤ 512 KiB。省略時 (`gitlab.mr.reviewed_note` 關閉) 不建立 draft，清除殘留後只 `bulk_publish`；不可和 `keep_drafts` 同時
+            - 之後 `GET …/reviewers`：bot 的狀態不是 `reviewed` 或讀不到時，`result` 附 `warning`
         - 不可帶 `expect_sha`
         - 先 `GET …/draft_notes` 列出 bot 在這個 MR 殘留的 draft
         - 逐一 `DELETE …/draft_notes/:draft_note_id`，刪除失敗就中止
@@ -276,7 +294,9 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `allow_foreign`：選用，使用者已核准 (或設定為允許) 推到別人的分支
     - `own_head`：選用，uran 建立的分支最後一次由 uran 推上的 commit (core 的紀錄)；格式不對時忽略
     - `confirm`：選用，每次 push 都要核准 (`gitlab.approval.push = "ask"`)
-    - `notify_shapes`：選用，key 形狀只通知不擋下 (`gitlab.push_key_shapes = "notify"`)；已設定的秘密照樣擋下
+    - `notify_shapes`：選用，key 形狀只通知不擋下 (`gitlab.push_key_shapes = "notify"`)；已設定的秘密依 `secrets`
+    - `secrets`：選用，內容含已設定的秘密時 `block` (預設)、`ask`、`notify` (`gitlab.push_secrets`)
+    - `allow_secrets`：選用，使用者核准的 `secret_id`；現在的命中不同時不推，重新回報
     - `allow_unscannable`：選用，使用者核准的 `unscannable.id`；現在的清單不同時不推，重新回報
     - `ci_merge_base`：選用，CI 檔和 merge base 比對 (`gitlab.push_ci_merge_base`)；沒有時照嚴格的規則
     - `merge_own_only`：選用，不掃 merge 進來、已在 GitLab 上的內容 (`gitlab.push_merge_own_only`)；沒有時全部掃
@@ -295,11 +315,13 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | 情況 | result |
 |---|---|
 | 已 push | `branch`、`head`、`commits`、`new_branch`、`ci_files`、`ci_base`、`forced` |
+| | `shape_hits`：`notify_shapes` 時的 key 形狀；`pushed_secrets`、`secret_count`：核准過或 `notify` 時的已設定的秘密 (格式同 `secret_hits`) |
 | 遠端分支已是同一個 commit (前一次 push 已完成) | 同上，`commits: 0`、`up_to_date: true`，不推送 (每次 push 都要核准時也不需核准；別人的分支沒有核准時為錯誤) |
-| 含秘密或 key 形狀，不 push | `needs_approval`、`reasons: ["secret"]`、`head`、`secret_hits` (最多 20 處，見下) |
+| 含不能核准的秘密或 key 形狀，不 push | `needs_approval`、`reasons: ["secret"]`、`head`、`secret_hits` (最多 20 處，見下) |
 | 需要核准，不 push | `needs_approval`、`reasons`、`head`、`commits`、`bytes`、`ci_files`、`ci_primary`、`ci_base` |
 | | `replaces`：force 時被覆蓋的 commit，否則 `null` |
 | | `unscannable`：有這個原因時的 `id`、`count`、`commits` (最多 50 筆 `{commit, why}`，`why` 為 `encoding` 或 `header`) |
+| | `secret_id`、`secret_hits`、`secret_count`：含已設定的秘密且 `secrets` 為 `ask` 時的識別 (所有命中的 sha256)、位置與總數 |
 | | `foreign_mr`、`foreign_author`：別人開的 MR 的 iid 與作者，否則 `null` |
 
 `secret_hits` 的每一處 (不含秘密或該行的內容)：
@@ -318,6 +340,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 - `force`：既有分支不是祖先、分支符合 `force_push_branches`，且 `allow_force = false`
     - 不符合 pattern 時直接拒絕
 - `unscannable`：有宣告 UTF-8 以外的 `encoding` 或 header 讀不懂的 commit，且 `allow_unscannable` 不是現在的 `unscannable.id` (所有這類 commit 與原因的 sha256)
+- `secret`：含已設定的秘密、`secrets` 為 `ask`，且 `allow_secrets` 不是現在的 `secret_id`。沒有 `secret_id` 時不能核准 (`block`、key 形狀、分支名稱、掃描不完整、命中 10,000 處以上)
 - `foreign`：別人的分支，且 `allow_foreign = false`：有不是 bot 開的開啟中 MR，或已存在、不在 `branch_prefix` 與 `extra_branch_prefixes` 內、也不是 uran 最後推上的 commit
     - 限同一個專案的來源分支
     - 來源專案明確不同 (fork) 的 MR 不算；判斷不出來源專案、作者名稱不合法時直接拒絕

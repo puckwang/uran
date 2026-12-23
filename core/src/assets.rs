@@ -55,6 +55,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("config/hooks/report"),
     asset!("config/hooks/decoy-watch.py"),
     asset!("config/hooks/bash-rules.py"),
+    asset!("config/hooks/package-denied.py"),
     asset!("config/hooks/read-gate"),
     asset!("config/hooks/statusline"),
     asset!("config/hooks/audit"),
@@ -513,8 +514,11 @@ pub fn render_compose_environments_with(
                 volumes.push_str(&format!(
                     "      - {svc}:{dir}:ro\n      - ./{config}/{name}:/etc/uran/ssh:ro\n"
                 ));
-                depends = format!("    depends_on:\n      {svc}:\n        condition: service_started\n");
-                signers.push_str(&render_signer(name));
+                let label = selinux_label(cfg, name);
+                depends = format!(
+                    "    security_opt: [\"{label}\"]\n    depends_on:\n      {svc}:\n        condition: service_started\n"
+                );
+                signers.push_str(&render_signer(name, &label));
                 signer_volumes.push_str(&format!("  {svc}: {{}}\n"));
             }
             if name == crate::agents::DEFAULT_ENV {
@@ -544,13 +548,20 @@ pub fn render_compose_environments_with(
     out
 }
 
+/// SELinux 主機 (Podman machine 是 Fedora) 給每個容器隨機的 MCS 類別，agent 因此連不到簽章容器的 socket。
+/// 兩個容器用同一組固定的類別，每個 Environment 不同 (依 slot)，其他 Environment 仍連不到。沒有 SELinux 時不起作用
+fn selinux_label(cfg: &Config, env: &str) -> String {
+    let slot = crate::agents::environment(&cfg.environments, env).map_or(0, |e| e.slot);
+    format!("label=level:s0:c{slot},c1023")
+}
+
 /// 簽章容器：agent image 的 `ssh-agent`，沒有網路，私鑰只在它的記憶體。`-P` 不允許任何 PKCS#11、FIDO 程式庫
 /// (agent 可經 socket 要求載入)。重啟時 volume 裡留有舊的 socket，先刪除
-fn render_signer(env: &str) -> String {
+fn render_signer(env: &str, label: &str) -> String {
     format!(
         "  {svc}:\n    image: localhost/uran-agent:latest\n    pull_policy: never\n    container_name: {container}\n    \
          restart: unless-stopped\n    network_mode: none\n    user: \"${{URAN_UID:-1000}}:${{URAN_GID:-1000}}\"\n    \
-         read_only: true\n    cap_drop: [ALL]\n    security_opt: [no-new-privileges:true]\n    pids_limit: 64\n    \
+         read_only: true\n    cap_drop: [ALL]\n    security_opt: [no-new-privileges:true, \"{label}\"]\n    pids_limit: 64\n    \
          mem_limit: 128m\n    labels:\n      io.uran.home: ${{URAN_HOME_ID:-_}}\n    environment:\n      \
          SSH_AUTH_SOCK: {dir}/agent.sock\n    entrypoint: [\"tini\", \"--\"]\n    \
          command: [\"/bin/sh\", \"-c\", \"rm -f {dir}/agent.sock && exec ssh-agent -D -P '' -a {dir}/agent.sock\"]\n    \
@@ -561,6 +572,9 @@ fn render_signer(env: &str) -> String {
         config = crate::ssh::CONFIG_DIR,
     )
 }
+
+/// 模式為 `notify` 的 Bash 規則 (JSON 陣列)：與 `bash-rules.py` 同一個唯讀掛載的目錄
+pub const NOTIFY_RULES: &str = "config/hooks/notify-rules.json";
 
 /// 「讓 Agent 修改 Claude 設定」生效中的 Environment 用的 managed-settings：拿掉禁止編輯 `~/.claude/CLAUDE.md` 的規則
 /// (settings.json 平常是唯讀掛載，沒有對應的規則)
@@ -826,6 +840,15 @@ pub fn write_build_dir(build: &Path, cfg: &Config, learn_until: Option<u64>) -> 
         render_managed_settings_claude_edit(cfg)?.as_bytes(),
         false,
     )?;
+    // 與 managed-settings 一起寫：改規則的模式後兩份一致
+    write_file(
+        build,
+        NOTIFY_RULES,
+        serde_json::json!(crate::permits::notify_bash_rules(cfg)?)
+            .to_string()
+            .as_bytes(),
+        false,
+    )?;
     write_claude_layers(build, cfg)?;
     write_file(build, ALLOWLIST, render_allowlist(cfg).as_bytes(), false)?;
     write_egress_access(build, cfg)?;
@@ -979,6 +1002,11 @@ pub fn write_file(build: &Path, rel: &str, data: &[u8], exec: bool) -> Result<()
 fn set_mode(path: &Path, exec: bool) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mode = if exec { 0o755 } else { 0o644 };
+    // 相同時不設：每個 uran 指令都會走到這裡，不為此更動掛載中的檔案 (ctime)
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file() && m.permissions().mode() & 0o7777 == mode)
+    {
+        return Ok(());
+    }
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(|e| Error::io(path.display(), e))
 }
 
@@ -1327,7 +1355,7 @@ mod tests {
             "network_mode: none\n",
             "read_only: true\n",
             "cap_drop: [ALL]\n",
-            "security_opt: [no-new-privileges:true]\n",
+            "security_opt: [no-new-privileges:true, \"label=level:s0:c1,c1023\"]\n",
             "ssh-agent -D -P '' -a /run/uran-ssh/agent.sock",
             "- ssh-web:/run/uran-ssh\n",
             "- ./config/ssh/web:/etc/uran/ssh:ro",
@@ -1340,6 +1368,15 @@ mod tests {
         );
         let web = block("agent-env-web");
         assert!(web.contains("- ssh-web:/run/uran-ssh:ro\n") && web.contains("- ./config/ssh/web:/etc/uran/ssh:ro"));
+        // SELinux 類別：只有同一個 Environment 的 agent 與簽章容器相同
+        assert!(web.contains("security_opt: [\"label=level:s0:c1,c1023\"]\n"), "{web}");
+        assert_eq!(y.matches("label=level:").count(), 2, "{y}");
+        let mut both = cfg.clone();
+        both.ssh
+            .insert("own".into(), crate::ssh::tests::key("default", "deploy@x.example"));
+        let b = render_compose_environments(&both, false);
+        assert_eq!(b.matches("label=level:s0:c0,c1023").count(), 2, "{b}");
+        assert_eq!(b.matches("label=level:s0:c1,c1023").count(), 2, "{b}");
         // 其他 Environment 拿不到 socket
         assert_eq!(y.matches("ssh-web:/run/uran-ssh").count(), 2, "{y}");
         assert!(!block("agent-env-api").contains("ssh"), "{y}");
@@ -1366,7 +1403,12 @@ mod tests {
         // default：覆寫 agent 服務
         cfg.ssh.get_mut("prod").unwrap().environment = "default".into();
         let y = render_compose_environments(&cfg, false);
-        assert!(y.contains("  agent:\n    depends_on:\n      ssh-default:\n"), "{y}");
+        assert!(
+            y.contains(
+                "  agent:\n    security_opt: [\"label=level:s0:c0,c1023\"]\n    depends_on:\n      ssh-default:\n"
+            ),
+            "{y}"
+        );
     }
 
     /// Environment 的 ~/.claude：CLAUDE.md 與合併後的 settings.json 唯讀；「讓 Agent 修改」期間改掛可寫的複本，
@@ -1775,6 +1817,22 @@ mod tests {
         );
     }
 
+    /// WebUI 的進度靠 Task 工具，新的模型要打開才有：任何設定合成後都保留
+    #[test]
+    fn task_tools_are_turned_on() {
+        let mut hook = Config::default();
+        hook.agent.audit_source = "hook".into();
+        for cfg in [Config::default(), hook] {
+            for text in [
+                render_managed_settings(&cfg).unwrap(),
+                render_managed_settings_claude_edit(&cfg).unwrap(),
+            ] {
+                let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(v["env"]["CLAUDE_CODE_ENABLE_TODO_TOOLS"], "1");
+            }
+        }
+    }
+
     /// 掛進 agent 容器的單檔：重寫 build 時 inode 不變 (容器的 bind mount 看得到新內容)。
     /// 內容沒變 (每個 uran 指令都會重寫 build) 與設定改變 (git 規則的政策) 時都一樣
     #[test]
@@ -1787,8 +1845,30 @@ mod tests {
         write_build_dir(build, &cfg, None).unwrap();
         let ino = |rel: &str| std::fs::metadata(build.join(rel)).unwrap().ino();
         let before: Vec<u64> = AGENT_MOUNTED_FILES.iter().map(|r| ino(r)).collect();
-        // 同樣的設定再寫一次 (managed-settings 不可先被內嵌的範本蓋掉)
+        // 同樣的設定再寫一次 (managed-settings 不可先被內嵌的範本蓋掉)：連 ctime 都不動
+        let changed = |rel: &str| {
+            let m = std::fs::metadata(build.join(rel)).unwrap();
+            (m.ctime(), m.ctime_nsec())
+        };
+        let ctimes: Vec<_> = AGENT_MOUNTED_FILES.iter().map(|r| changed(r)).collect();
+        std::thread::sleep(std::time::Duration::from_millis(20));
         write_build_dir(build, &cfg, None).unwrap();
+        assert_eq!(
+            AGENT_MOUNTED_FILES.iter().map(|r| changed(r)).collect::<Vec<_>>(),
+            ctimes
+        );
+        // 權限被改過 (含 setuid)：改回
+        for bad in [0o600, 0o666, 0o4644] {
+            use std::os::unix::fs::PermissionsExt;
+            let p = build.join(MANAGED_SETTINGS);
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(bad)).unwrap();
+            write_build_dir(build, &cfg, None).unwrap();
+            assert_eq!(
+                std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777,
+                0o644,
+                "{bad:o}"
+            );
+        }
         assert_eq!(AGENT_MOUNTED_FILES.iter().map(|r| ino(r)).collect::<Vec<_>>(), before);
         // 政策改變：內容更新、inode 不變
         cfg.gitlab.force_push = "deny".into();
@@ -1994,13 +2074,7 @@ mod tests {
         };
         let mut cfg = Config::default();
         let (deny, ask) = (list(&cfg, "deny"), list(&cfg, "ask"));
-        for high in [
-            "Bash(curl*-d *)",
-            "Bash(git config *)",
-            "Read(~/.claude/.credentials.json)",
-            "Bash(sh)",
-            "WebSearch",
-        ] {
+        for high in ["Bash(git config *)", "Read(~/.claude/.credentials.json)", "WebSearch"] {
             assert!(deny.iter().any(|d| d == high), "{high}");
         }
         for gone in [
@@ -2008,12 +2082,18 @@ mod tests {
             "Edit(//workspace/**/.gitlab-ci.yml)",
             "Bash(uran-bg start*)",
             "Edit(~/.claude/CLAUDE.md)",
+            "Bash(curl*-d *)",
+            "Bash(python3 -)",
+            "Bash(/usr/*)",
         ] {
             assert!(!deny.iter().chain(&ask).any(|d| d == gone), "{gone}");
         }
         assert!(ask.iter().any(|a| a == "Edit(//workspace/**/CLAUDE.md)"));
         assert!(ask.iter().any(|a| a == "Bash(claude mcp *)"));
-        cfg.permissions.rules.insert("Bash(curl*-d *)".into(), "notify".into());
+        assert!(ask.iter().any(|a| a == "Bash(sh)"));
+        cfg.permissions
+            .rules
+            .insert("Bash(git config *)".into(), "notify".into());
         cfg.permissions.rules.insert("Bash(tmux kill-*)".into(), "ask".into());
         cfg.permissions
             .rules
@@ -2023,12 +2103,36 @@ mod tests {
             !deny
                 .iter()
                 .chain(&ask)
-                .any(|d| d == "Bash(curl*-d *)" || d == "Edit(//workspace/**/CLAUDE.md)")
+                .any(|d| d == "Bash(git config *)" || d == "Edit(//workspace/**/CLAUDE.md)")
         );
         assert!(ask.iter().any(|a| a == "Bash(tmux kill-*)"));
         cfg.permissions
             .rules
             .insert("Bash(tmux kill-*)".into(), "Silent".into());
         assert!(list(&cfg, "deny").iter().any(|a| a == "Bash(tmux kill-*)"));
+        // 給 hook 的通知規則：每條 notify 的 Bash 規則都不在 deny、ask，deny、ask、silent 與其他 tool 的不列
+        let dir = tempfile::tempdir().unwrap();
+        write_build_dir(dir.path(), &cfg, None).unwrap();
+        let notify: Vec<String> =
+            serde_json::from_slice(&std::fs::read(dir.path().join(NOTIFY_RULES)).unwrap()).unwrap();
+        let (deny, ask) = (list(&cfg, "deny"), list(&cfg, "ask"));
+        assert!(notify.iter().all(|r| !deny.contains(r) && !ask.contains(r)));
+        for r in [
+            "Bash(git config *)",
+            "Bash(python3 -)",
+            "Bash(curl*-d *)",
+            "Bash(uran-bg start*)",
+        ] {
+            assert!(notify.iter().any(|n| n == r), "{r}");
+        }
+        for r in [
+            "Bash(sh)",
+            "Bash(/usr/*)",
+            "Bash(tmux kill-*)",
+            "Edit(~/.claude/CLAUDE.md)",
+            "Bash(alias *=*)",
+        ] {
+            assert!(!notify.iter().any(|n| n == r), "{r}");
+        }
     }
 }
