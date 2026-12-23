@@ -15,7 +15,7 @@ import {
   SIDE_WIDTH,
   parseSideWidth,
   stepSideWidth,
-  activeAsk,
+  allowable,
   canClose,
   canSend,
   canStop,
@@ -32,6 +32,7 @@ import {
   visibleFrom,
   WINDOW,
   permitState,
+  splitPermits,
   permitSections,
   preview,
   reactionOf,
@@ -56,7 +57,7 @@ const chat = (extra: Partial<ChatView> = {}): ChatView => ({
   turn: 1,
   created_ms: 0,
   updated_ms: 0,
-  permit: null,
+  permits: [],
   ...extra,
 });
 const ch = (n: number) => String.fromCodePoint(n);
@@ -284,14 +285,35 @@ describe("權限詢問", () => {
     expect(permitState(late, false, 0, null)).toBe("expired");
   });
 
-  it("可以回答的只有 waiting 對話最後一個還沒回答的詢問", () => {
-    const items = groupEvents([ask, ev(2, "permit", { allow: false }), ev(3, "permit", { tool: "Edit", allow: null })]);
-    expect(activeAsk(items, chat({ state: "waiting", permit }))).toBe(3);
-    expect(activeAsk(items, chat({ state: "running", permit: null }))).toBeNull();
-    expect(activeAsk(items, chat({ state: "waiting", permit: null }))).toBeNull();
-    expect(activeAsk(items, null)).toBeNull();
-    // 回合結束後的舊詢問不能回答
-    expect(activeAsk(groupEvents([ask, ev(2, "turn_end", { text: "" })]), chat({ state: "waiting", permit }))).toBeNull();
+  it("平行的詢問：回答依 request_id 接到各自的詢問，先後不同也不錯接；之前記錄的事件照舊接到最後一個", () => {
+    const asked = (seq: number, rid: string) => ev(seq, "permit", { tool: "Bash", input: rid, allow: null, request_id: rid });
+    const items = groupEvents([asked(1, "a"), asked(2, "b"), asked(3, "c"), ev(4, "permit", { allow: true, request_id: "a" }), ev(5, "permit", { allow: false, request_id: "c" })]);
+    expect(items.map((x) => x.kind === "permit" && [x.rid, x.allow])).toEqual([["a", true], ["b", null], ["c", false]]);
+    // id 不同的回答不接到別的詢問 (單獨顯示)
+    expect(groupEvents([asked(1, "a"), ev(2, "permit", { allow: true, request_id: "x" })]).map((x) => x.kind === "permit" && x.allow)).toEqual([null, true]);
+  });
+
+  it("splitPermits：還沒回答的集中到最後，其他項目的順序不變；回合結束後不再是等待中", () => {
+    const items = groupEvents([ev(1, "permit", { tool: "Bash", allow: null, request_id: "a" }), ev(2, "text", { text: "hi" }), ev(3, "permit", { tool: "Bash", allow: null, request_id: "b" }), ev(4, "permit", { allow: true, request_id: "b" })]);
+    const a = { ...permit, request_id: "a" };
+    const queued = { ...permit, request_id: "q", queued: true };
+    for (const state of ["waiting", "running"]) {
+      const r = splitPermits(items, chat({ state, permits: [a, queued] }));
+      expect(r.items.map((x) => x.seq)).toEqual([2, 3]);
+      expect(r.permits).toEqual([a, queued]);
+    }
+    expect(splitPermits(items, chat({ state: "idle", permits: [a] }))).toEqual({ items, permits: [] });
+    expect(splitPermits(items, null)).toEqual({ items, permits: [] });
+  });
+
+  it("allowable：「全部允許」不含內容沒有完整顯示的", () => {
+    expect(allowable([permit, { ...permit, request_id: "cut", truncated: true }]).map((p) => p.request_id)).toEqual([permit.request_id]);
+    // 收合了一部分：第 31 行以後、4000 字以後要按「顯示全部」才看得到
+    const bash = (command: string) => ({ ...permit, tool: "Bash", input: JSON.stringify({ command }) });
+    const lines = (n: number) => Array.from({ length: n }, (_, i) => `echo ${i}`).join("\n");
+    expect(allowable([bash(lines(30))])).toHaveLength(1);
+    expect(allowable([bash(`${lines(30)}\nrm -rf /`), bash(`echo ${"x".repeat(4000)}; rm -rf /`)])).toEqual([]);
+    expect(allowable([{ ...permit, tool: "mcp__x__y", input: JSON.stringify({ a: lines(3), b: "x".repeat(5000) }) }])).toEqual([]);
   });
 
   it("剩餘時間 m:ss (無條件進位到秒；到期為 0:00)", () => {

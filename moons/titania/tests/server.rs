@@ -4194,7 +4194,7 @@ async fn chats_are_strict() {
         r#"{"agent":"main","title":"daily","text":"hi","cron":"0 9 * * *","same_chat":false,"catch_up":true}"#;
     let h = start_with(Arc::new(|req: &Value| {
         let view = json!({"id": ID, "agent": "main", "environment": "default", "origin": "web", "state": "idle",
-            "task_id": null, "title": "t", "turn": 1, "created_ms": 1, "updated_ms": 2, "permit": null});
+            "task_id": null, "title": "t", "turn": 1, "created_ms": 1, "updated_ms": 2, "permits": []});
         let r = match req["op"].as_str()? {
             "chats.list" if req["args"]["all"] == true => json!([view]),
             "chats.list" => json!({"chats": [view], "truncated": true}),

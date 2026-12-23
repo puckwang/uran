@@ -421,7 +421,8 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
             )?;
             let mut v = read(store, home, &t, trusted, view)?;
             // 回合中的主對話不必等下一次喚醒就能代答
-            if let Some((_, auth, p)) = answerable(store, cfg, &t).filter(|(by, ..)| trusted && *by == c.chat.id) {
+            if let Some((_, auth, p)) = answerable(store, cfg, &t, None).filter(|(by, ..)| trusted && *by == c.chat.id)
+            {
                 // tool 結果太長會被 Claude Code 截斷：太長的輸入只在通知裡完整列出
                 let whole = p.shown.len() <= READ_PROMPT_BYTES;
                 let more = if whole {
@@ -1117,19 +1118,19 @@ pub fn on_approval(store: &Store, cfg: &Config, agent: &str, session: &str, ap: 
     }
 }
 
-/// Thread 正在等的權限詢問，上一層可以代答時：(上一層, 它的權限, 詢問)
-fn answerable(store: &Store, cfg: &Config, c: &Chat) -> Option<(String, Authority, chat::Prompt)> {
+/// Thread 正在等的權限詢問 (`rid` 的那一個，省略時為最早的)，上一層可以代答時：(上一層, 它的權限, 詢問)
+fn answerable(store: &Store, cfg: &Config, c: &Chat, rid: Option<&str>) -> Option<(String, Authority, chat::Prompt)> {
     let parent = c.parent.clone()?;
     let auth = authority(store, cfg, &store.chat(&parent).ok()??)?;
-    let p = chat::waiting_prompt(&|chat, _| chat == c.id)?;
+    let p = chat::waiting_prompt(&|chat, r| chat == c.id && rid.is_none_or(|x| x == r))?;
     let ok = p.exact && auth.has(p.class) && !untrusted(store, c).unwrap_or(true);
     ok.then_some((parent, auth, p))
 }
 
 /// Thread 遇到權限詢問：上一層可以代答時附上 `request_id` 與完整輸入，否則只通知它在等你
-pub fn on_waiting(store: &Store, cfg: &Config, c: &Chat, tool: &str) {
+pub fn on_waiting(store: &Store, cfg: &Config, c: &Chat, tool: &str, rid: &str) {
     let ask = || -> Option<(String, String)> {
-        let (parent, auth, p) = answerable(store, cfg, c)?;
+        let (parent, auth, p) = answerable(store, cfg, c, Some(rid))?;
         let text = format!(
             "Thread {} ({}) is waiting for permission to use {}. You may answer it with approve_request \
              {{request_id: \"{}\", approve}} ({}), or leave it to the user. Its title and the tool input (written by the \
@@ -1150,7 +1151,9 @@ pub fn on_waiting(store: &Store, cfg: &Config, c: &Chat, tool: &str) {
                 dlog!("thread {}: {}", c.id, crate::sanitize::terminal_safe(&e.0));
             }
         }
-        None => on_state(store, c, Some(tool)),
+        // 平行的詢問只通知一次
+        None if chat::tell_parent(&c.id) => on_state(store, c, Some(tool)),
+        None => {}
     }
 }
 

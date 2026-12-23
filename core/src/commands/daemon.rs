@@ -43,7 +43,6 @@ struct PermitAskArgs {
     tool_name: String,
     input: Value,
     #[serde(default)]
-    #[allow(dead_code)]
     tool_use_id: Option<String>,
 }
 
@@ -480,10 +479,13 @@ struct AskArgs {
     task_id: Option<i64>,
 }
 
+/// `approval_status`；`tool_use_id` 由 miranda 在等核准時附上 (哪一個 tool 呼叫在等)
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ApprovalArgs {
+struct ApprovalStatusArgs {
     approval_id: i64,
+    #[serde(default)]
+    tool_use_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -628,6 +630,12 @@ impl Env {
             )));
         }
         Ok(())
+    }
+
+    /// 還能再請求同一種操作的核准 (總數與同一種操作都沒到上限)
+    fn may_ask_more(&self, store: &Store, agent: &str, action: &str) -> Result<bool> {
+        let (all, per_action) = self.pending_limits(agent)?;
+        Ok(store.pending_total(agent)? < all && store.pending_approvals(agent, action, "")? < per_action)
     }
 
     /// 條款風險的判斷：每次重讀設定與 Secret ([`crate::terms`])；沒有資料目錄時以 OAuth、連線的設定判斷
@@ -3265,6 +3273,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 req.source.as_deref(),
                 &a.tool_name,
                 a.input,
+                a.tool_use_id.as_deref(),
             )?;
             Ok(json!({"request_id": id}))
         }
@@ -3617,7 +3626,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
         "request_approval" => request_ask(store, env, agent, &req.session, args(req.args)?),
         "propose_reply" => propose_reply(store, env, agent, args(req.args)?),
         "approval_status" => {
-            let a: ApprovalArgs = args(req.args)?;
+            let a: ApprovalStatusArgs = args(req.args)?;
             let ap = store
                 .approval(positive(a.approval_id)?)?
                 .filter(|ap| ap.agent == agent)
@@ -3634,6 +3643,13 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             if applying(store, &ap)? {
                 out["status"] = json!("pending");
                 out["note"] = json!("approved; uran is applying it (a few seconds)");
+            } else if ap.status == "pending"
+                && let Some(id) = &a.tool_use_id
+                && super::chat::more_calls(agent, &req.session, id)
+                && env.may_ask_more(store, agent, &ap.action)?
+            {
+                // miranda 不再等這一個：同一批之後的呼叫也先送出請求，使用者一次處理
+                out["more"] = json!(true);
             }
             Ok(out)
         }
@@ -14838,6 +14854,72 @@ mod tests {
         // oberon 回傳格式錯誤的 sha：拒絕 (fail closed)
         *head.lock().unwrap() = "../x".into();
         assert_eq!(call(review(json!({})))["ok"], false);
+    }
+
+    /// 等待核准時，同一批後面還有同一個 tool 的呼叫就回 `more` (先送出請求，一次核准)；總數或同一種操作到上限、
+    /// 已決定、別的 agent 或 session、不認得的呼叫都照舊等待
+    #[test]
+    fn approval_status_lets_the_rest_of_the_batch_ask() {
+        use crate::commands::chat::tests as chats;
+        let _g = chats::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = chats::fake("exec sleep 30");
+        let c = chats::new_chat(&f);
+        chats::turn(&f, &c, "go").unwrap();
+        let session = chats::session_of(&c.id);
+        let review = "mcp__uran__review";
+        chats::start_calls(&c.id, &[("a", review), ("b", review), ("c", review)]);
+        let (_t, s) = store();
+        let ask = |n: u8| {
+            s.request_approval(0, "main", "gitlab_approve", &format!("h{n}"), "s", "")
+                .unwrap()
+        };
+        let mut cfg = crate::config::Config::default();
+        cfg.agents.insert("main".into(), agent_cfg());
+        let env_of = |all: u8, per: u8| {
+            let mut cfg = cfg.clone();
+            let a = cfg.agents.get_mut("main").unwrap();
+            a.pending_approvals = Some(all);
+            a.pending_per_action = Some(per);
+            Env {
+                cfg_override: Some(Arc::new(cfg)),
+                ..Default::default()
+            }
+        };
+        let status = |env: &Env, agent: &str, session: &str, id: i64, call: Value| -> Value {
+            let line = json!({"id": 1, "op": "approval_status", "agent": agent, "session": session,
+                "args": {"approval_id": id, "tool_use_id": call}});
+            serde_json::from_str(&handle_line(&s, env, line.to_string().as_bytes()).unwrap()).unwrap()
+        };
+        let more = |env: &Env, session: &str, id: i64, call: Value| {
+            status(env, "main", session, id, call)["result"]["more"].clone()
+        };
+        let one = ask(1);
+        let env = env_of(20, 3);
+        assert_eq!(more(&env, &session, one, json!("a")), true);
+        for (session, call) in [
+            (session.as_str(), json!("c")),
+            (session.as_str(), json!("zzz")),
+            (session.as_str(), json!(null)),
+            ("ffffffffffffffff", json!("a")),
+            ("", json!("a")),
+        ] {
+            assert_eq!(more(&env, session, one, call.clone()), Value::Null, "{session} {call}");
+        }
+        assert_eq!(status(&env, "other", &session, one, json!("a"))["ok"], false);
+        // 上限：再送也會被拒絕，所以等這一個
+        ask(2);
+        assert_eq!(more(&env, &session, one, json!("a")), true);
+        assert_eq!(more(&env_of(20, 2), &session, one, json!("a")), Value::Null);
+        assert_eq!(more(&env_of(2, 2), &session, one, json!("a")), Value::Null);
+        ask(3);
+        assert_eq!(more(&env, &session, one, json!("a")), Value::Null);
+        // 已決定的不是等待中
+        s.decide(one, true).unwrap();
+        let r = status(&env, "main", &session, one, json!("a"));
+        assert_eq!(r["result"]["status"], "approved");
+        assert_eq!(r["result"]["more"], Value::Null);
+        crate::commands::chat::stop(&c.id, None);
+        chats::settle(&f, &c.id);
     }
 
     #[test]
