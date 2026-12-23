@@ -1,0 +1,5 @@
+# 只給 CI 的端到端測試：在 uran 建好的 miranda image 把等核准的時間縮成 0 (要核准的呼叫立即回 pending_approval)，
+# 同 A 層 (core/tests/protocol.rs)；否則 run.sh 的核准步驟要等滿 10 分鐘。這個變數只能縮短等待。
+# 正式的 miranda image 不變；run.sh 以同一個 tag 取代後重新 `uran start`。
+FROM localhost/uran-miranda:latest
+ENV MIRANDA_APPROVAL_WAIT_SECS=0
