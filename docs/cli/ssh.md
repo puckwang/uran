@@ -63,6 +63,7 @@ sequenceDiagram
 - **私鑰**：只在主機的 `~/.uran/secrets` 與簽章容器的記憶體
     - 簽章容器：`network_mode: none`、唯讀、無 capability、非 root，每個 Environment 各一個
     - 停用 PKCS#11 與 FIDO 程式庫的載入
+    - SELinux 主機 (含 Podman machine)：與同一個 Environment 的 agent 使用同一組固定的 MCS 類別，agent 才連得到 socket；其他 Environment 仍被擋下
 - **限定**：以 `ssh-add -h` 綁定 host key 與帳號，連到別的主機、別的帳號，或拿去簽其他資料時拒絕
     - port 不在簽章的限定內，由 egress 限制
 - **重新載入**：agent 能經 socket 清掉或鎖住 `ssh-agent`；core daemon 每 30 秒檢查，缺少時重新載入，鎖住或多了別的 key 時重啟簽章容器

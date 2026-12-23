@@ -95,6 +95,8 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 - **套件的移除**：1 到 500 個不重複的套件，名稱規則同加入
 - **draft note 的送出**：`draft_ids`：清單上看過的 id，1 到 20 個 (清單的顯示上限)，各為 ID，不可重複
     - oberon 重新列出這個 MR 的 draft，有一個不在就整批拒絕；只逐則送出這些 id
+- **權限規則**：1 到 400 個不重複的名稱，各 1 到 128 個可見 ASCII 字元與空白；`mode` 必填 (可為 `null`)
+    - 名稱要是內建的規則或動作；force push、丟棄變更的規則不接受，動作不能 `deny`
 - **私有 registry**：生態系：`npm`、`nuget`
     - 名稱、網址、`auth`、`allow_http`、`public_redirect` (`deny`、`next`) 的規則同 [`uran package upstream add`](../cli/policy.md#私有套件-registry)
     - 憑證：1 到 4095 個可見 ASCII 字元，`basic` 可含一個 `:`
@@ -127,5 +129,6 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 | 網址 | 回覆預覽與 GitLab 內容不自動連結；對話的回覆自動連結有 scheme 的網址 (不猜網域)，同樣只有 `https:` 才是連結 |
 | 連結 | 只有絕對的 `https:`，帶帳密的不算；其他只顯示文字 |
 | | 另開分頁，`rel="noopener noreferrer"` |
+| Thread | 只有對話的回覆：[提到的 Thread](threads.md#對話頁) 換成連到 uran 自己的對話頁 (`#/chats/…`) 的標籤，網址由已知的 Thread id 組成，不取自文字 |
 | 其他 token | 只認得段落、標題、清單、引用、強調、刪除線、表格、程式碼、分隔線；其他的顯示內容 |
 | 程式碼區塊 | 右上角有「複製」按鈕 (複製區塊的原文；滑過或聚焦時出現，觸控裝置一直顯示) |
