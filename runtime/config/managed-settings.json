@@ -311,6 +311,16 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I /opt/uran/hooks/package-denied.py",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PostToolUseFailure": [
@@ -320,6 +330,16 @@
           {
             "type": "command",
             "command": "sh /opt/uran/hooks/report",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I /opt/uran/hooks/package-denied.py",
             "timeout": 5
           }
         ]

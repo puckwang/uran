@@ -303,6 +303,7 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - 只能等自己的核准
     - 不會自動重試，`approved` 後自己帶 `approval_id` 重試 (uran 自己套用的除外)
 - `request_package`：申請 Environment 白名單外的套件，一次一個，不可含 `*`
+    - pip 對被拒的套件只顯示 `No matching distribution found`，uran 在輸出後附上 Portia 的原因與這個 tool 的用法
     - Environment 的 `package_requests = deny` 時拒絕
     - Environment 依送出請求的容器 (來源 IP) 決定：設定的，或 agent 執行中的 session 開始時的
     - Agent 移到別的 Environment 後，舊容器裡的 session 仍申請原本的 Environment
