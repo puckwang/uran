@@ -156,6 +156,7 @@
     - `root`：`/root`，提權後才讀得到
     - 移除位置是放寬，要 `--yes`，daemon 20 秒內套用
     - 手動改成不合法的值時用全部
+- `agent.prevent_sleep` (預設 `true`)：Agent 工作時阻止 Mac 閒置休眠，結束約 2 分鐘後恢復 (`uran agent` 的終端機開著時約 30 分鐘沒有動作後)，見[工作中不休眠](#工作中不休眠)
 - `agent.lsp` (預設 空)：開 session 時載入的 LSP 語言，見[下方](#agentlsp)與 [code-analysis.md](code-analysis.md#lsp)
 - `agent.npm_min_age_days` (預設 `3`)：0..365
     - 建置 image 時 Claude Code、Playwright 與其相依、Chromium 只用發佈超過這個天數的版本
@@ -184,6 +185,26 @@
     - managed 設定改變時重建 agent 容器
 - **用量回報**：managed 設定的 hook 回報，agent 改不掉 ([用量回報](tasks.md#用量回報-hook))
 - **稽核**：OTel 設定在 managed 設定，agent 無法關閉
+
+### 工作中不休眠
+
+`agent.prevent_sleep` 開啟時，core daemon 在 Agent 工作期間執行 macOS 內建的 `caffeinate -i`。Linux 上沒有作用。
+
+| 情況 | 不休眠 |
+|---|---|
+| 對話、Thread、任務的回合執行中，含等你回答權限詢問或核准 (每次最多 10 分鐘)、啟動容器 | 是 |
+| `uran agent` 的終端機 | 最近 30 分鐘內有動作 (送出 prompt、執行 tool、回覆) 才算 |
+| `uran agent --edit-claude`，以及 `--shell` 中 Claude 以外的指令 | 否 |
+| 沒有回合在執行，只在等排程、稍後喚醒或核准 | 否 |
+
+- 背景執行的指令 (例如建置、`uran-bg`) 不算：回合結束後照常計時；終端機中超過 30 分鐘沒有動作的長指令也會讓電腦休眠。需要時另外執行 `caffeinate -i`。
+- 容器啟動失敗後 90 秒內的重試，執行超過 30 秒才算；連續失敗 30 分鐘後都不算：容器一直起不來時照常休眠。
+- 終端機中接續 WebUI 的對話 (`--resume`)，或在 Agent 資料夾以外的目錄 (含子資料夾) 開的 Claude，要等第一個 tool 結束才算有動作。
+- 只阻止閒置休眠：螢幕照常關閉；闔上筆電、自己選「休眠」時照常休眠。
+- 用電池時同樣有作用。
+- 改變後 10 秒內生效，不用 `uran start`。
+- core daemon 結束時一併結束。
+- 開始與結束記在 `uran logs daemon`；`pmset -g assertions` 可看到執行中的 `caffeinate`。
 
 ### `agent.apt_packages`
 

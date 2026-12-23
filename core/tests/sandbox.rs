@@ -3301,6 +3301,11 @@ fn ssh_client_is_opt_in() {
         .unwrap();
     assert!(guard < install && install < tools);
     assert!(containerfile[tools..].contains("for b in nc ncat netcat socat telnet $ssh rsync"));
+    // uid 不是 1000 時加入的帳號以 1000 為主要群組：要在 ubuntu 換成 agent 之後，否則 groupadd 失敗 (macOS 的 uid 是 501)
+    let agent = containerfile.find(" && useradd -m -u 1000 -g 1000 ").unwrap();
+    let account = containerfile.find("/etc/passwd; }").unwrap();
+    assert!(tools < agent && agent < account);
+    assert_eq!(containerfile.matches("/etc/passwd; ").count(), 1);
     let compose = read("compose.yml");
     assert!(has(&services(&compose)["agent"], "URAN_SSH: ${URAN_SSH:-}"));
     let conf = read("agent/ssh_config");
