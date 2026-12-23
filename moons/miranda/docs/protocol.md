@@ -8,7 +8,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 |---|---|
 | `initialize` | protocol 版本 `2025-06-18`、`2025-03-26`、`2024-11-05` |
 | `ping` | — |
-| `tools/list` | 下表的 46 個 tool 與 `permission_prompt`；指揮用的 6 個 (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，Thread 互傳訊息的 3 個 (`list_peers`、`send_peer`、`read_peers`) 只在它回報 `peers` 為 `true` 時列出，交接檔案的 2 個 (`share_files`、`list_handoffs`) 只在它回報 `handoff` 為 `true` 時列出，`notify_user` 只在它回報 `notify` 為 `true` 時列出；core 拒絕或格式不對時不列；core 沒連線 (先等最多 15 秒) 或 5 秒內沒回覆時，沿用這個 session 上次的清單，沒有時全部列出 (能不能用由 core 在每次呼叫時檢查) |
+| `tools/list` | 下表的 48 個 tool 與 `permission_prompt`；指揮用的 6 個 (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，Thread 互傳訊息的 3 個 (`list_peers`、`send_peer`、`read_peers`) 只在它回報 `peers` 為 `true` 時列出，交接檔案的 2 個 (`share_files`、`list_handoffs`) 只在它回報 `handoff` 為 `true` 時列出，`notify_user` 只在它回報 `notify` 為 `true` 時列出；core 拒絕或格式不對時不列；core 沒連線 (先等最多 15 秒) 或 5 秒內沒回覆時，沿用這個 session 上次的清單，沒有時全部列出 (能不能用由 core 在每次呼叫時檢查) |
 | `tools/call` | 見下表 |
 | 沒有 `id` 的 notification | 回 202，不處理 |
 
