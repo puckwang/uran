@@ -16,6 +16,7 @@
 - **放寬**：push 含已設定的秘密由一律擋下改為等你核准。要維持擋下，設 `gitlab.push_secrets = "block"`
 - **放寬**：處理不受信任 MR、Issue 的 Thread，`report` 現在會交給主對話，標明是資料、不是指示。文字、步驟與代核准照舊排除
 - agent 容器多了唯讀掛載 `/handoff`，升級後第一次使用時會重建；`tasks.db` 有遷移，自動套用
+- 升級後第一次 `uran start` 會重建 agent 容器
 
 ### Added
 - WebUI「設定 → 內建規則」：逐條或整批調整內建的權限規則與要核准的動作，放寬前確認並說明風險，可恢復預設
@@ -39,6 +40,9 @@
 - pip 顯示 `No matching distribution found` 而其實是被套件白名單拒絕時，agent 會收到拒絕的原因與申請方式
 - WebUI 的系統頁與設定頁可以「套用並重啟」，改設定後不必再到終端機執行 `uran start`：預設等執行中的回合結束，也可立即重啟或取消。**放寬**：存檔的放寬設定 (例如 `gitlab.*`) 按下後就生效；`workspace`、`gitlab.url` 仍要 `uran confirm`
 - `auto_restart` (預設關閉，開啟要 `--yes`)：改設定 2 分鐘後，沒有執行中的回合與 session 時自動重啟；會重建 image、服務或環境容器的變更不自動進行
+- 內建 `uran` Skill：Agent 可以回答 uran 的用法、協助調整設定、排除故障、起草回報與降低用量；附同版本的使用文件，agent 改不了
+- MCP tool `uran_info`：Agent 查自己 Environment 的白名單、服務狀態與已改過的設定
+- MCP tool `propose_setting`：Agent 提出一項設定變更或允許一個網域，你核准後由 uran 寫入。監督 Agent 的設定、權限、秘密與其他 Agent 不能提出；主對話不能代核准
 
 ### Fixed
 - 直接在 GitLab 上送出或刪除 bot 的 draft note 後，WebUI 的待處理不再一直顯示「MR 上有 N 則 bot 的 draft note 待送出」：每 2 分鐘與 GitLab 對齊，不必打開任務面板
@@ -63,6 +67,7 @@
 - Agent 的選擇題分成好幾次呼叫時合併成一張，一次答完再送出；給 Agent 的規則也要求一次問完
 - Environment 的容器要等 session 結束才能重建，或暫時起不來時，送出的訊息、Thread、喚醒與排程不再失敗或丟棄：留著並通知一次，可以用時自動開始
 - `uran start` 只重建設定改變的服務。只換了 uran 的版本而仍有回合執行中時，服務沿用舊版，回合結束後再執行 `uran start` 才換，不中斷執行中 agent 的連線
+- `draft_issue` 另外擋下設定中的 GitLab 專案與群組、私有 registry、白名單網域、Agent 與 Environment 名稱，並說明擋到哪一個
 
 ### Security
 - `read_mr`、`mr_versions` 的 diff、`search_code`、`read_reports` 的憑證改為 `[redacted: 類別]`，並以 `redacted` 列出檔案:行與類別，agent 仍能指出哪裡有金鑰；主機稽核也記下位置。涵蓋 token、私鑰、JWT、網址與連線字串中的密碼、名稱像密碼的欄位；屬於輔助措施，見 `docs/security.md`

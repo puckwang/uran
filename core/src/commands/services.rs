@@ -658,6 +658,7 @@ fn agent_hash(ctx: &Context) -> Result<String> {
     // 掛進容器的 managed 設定：原地覆寫 (容器看得到新內容)，仍納入 hash，內容改變時一併重建
     hash_files(ctx, &mut buf, &["compose.yml", "compose.podman.yml"])?;
     hash_files(ctx, &mut buf, &assets::AGENT_MOUNTED_FILES)?;
+    buf.extend_from_slice(assets::skill_hash().as_bytes());
     Ok(assets::sha256_hex(&buf))
 }
 
@@ -720,6 +721,8 @@ fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
         out.push((crate::claude::GLOBAL_MEMORY_MOUNT.to_string(), Want::Ro));
         // 使用者加入的 plugin (--plugin-dir)：唯讀
         out.push((crate::claude::PLUGINS_MOUNT.to_string(), Want::Ro));
+        // 內建的 uran Skill
+        out.push((crate::skill::MOUNT.to_string(), Want::Ro));
     }
     out
 }
@@ -895,7 +898,12 @@ fn non_agent(ctx: &Context) -> Vec<Service> {
 }
 
 pub(super) fn running_services(ctx: &Context) -> Result<Vec<String>> {
-    let out = query(ctx.compose_all()?.args(["ps", "--services", "--status", "running"]))?;
+    running_in(ctx.engine()?)
+}
+
+/// 同 [`running_services`]，只需要容器引擎 (daemon 處理 `uran_info` 時沒有 [`Context`])
+pub(super) fn running_in(engine: &crate::engine::Engine) -> Result<Vec<String>> {
+    let out = query(super::compose_all_of(engine).args(["ps", "--services", "--status", "running"]))?;
     Ok(out
         .lines()
         .map(|l| l.trim().to_string())
@@ -3248,6 +3256,32 @@ mod tests {
             .map(|l| l.replace(&format!("/src{s} {s}"), &format!("/src{s}//deleted {s}")))
             .collect();
         assert!(!ok(&deleted, Layout::Agent));
+    }
+
+    /// 內建的 uran Skill：agent 必須唯讀、恰好一筆，旁邊不可多出其他 managed Skill；編輯容器不可掛載
+    #[test]
+    fn the_uran_skill_is_read_only_and_the_only_managed_skill() {
+        let agent = mountinfo(Layout::Agent);
+        let s = crate::skill::MOUNT;
+        assert!(!ok(&without(&agent, s), Layout::Agent), "missing");
+        let rw: Vec<String> = agent
+            .iter()
+            .map(|l| l.replace(&format!(" {s} ro,"), &format!(" {s} rw,")))
+            .collect();
+        assert!(!ok(&rw, Layout::Agent), "writable");
+        for extra in [
+            s.to_string(),
+            format!("{s}/docs"),
+            format!("{s}-x"),
+            "/etc/claude-code/.claude/skills/other".into(),
+            "/etc/claude-code/.claude/skills".into(),
+            "/etc/claude-code/.claude".into(),
+        ] {
+            let line = format!("99 1 0:9 /x {extra} ro - virtiofs a rw");
+            assert!(!ok(&with(&agent, &line), Layout::Agent), "{extra}");
+        }
+        let line = format!("99 1 0:9 /x {s} ro - virtiofs a rw");
+        assert!(!ok(&with(&mountinfo(Layout::Edit), &line), Layout::Edit));
     }
 
     /// mirror：agent 必須唯讀、恰好一筆，底下不可有其他掛載 (例如可寫的單一 mirror)；編輯容器不可掛載

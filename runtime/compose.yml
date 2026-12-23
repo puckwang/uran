@@ -410,6 +410,7 @@ services:
       - ./config/managed-mcp.json:/etc/claude-code/managed-mcp.json:ro
       - ./config/tls/ca:/etc/uran/ca:ro                                 # Portia 的 CA (只有公開憑證)
       - ./workspace/CLAUDE.md:/etc/claude-code/CLAUDE.md:ro             # 共用規則 (managed memory)，agent 不能改
+      - ./skills/uran:/etc/claude-code/.claude/skills/uran:ro           # 內建的 uran Skill (managed，含同版本的使用文件)
       # /workspace 是所有 agent 共同的上層目錄：Claude Code 會載入上層的 CLAUDE.md，以唯讀的空檔佔住，
       # 避免一個 agent 寫入後影響所有 session (主機端的掛載點由 uran 預先建立)
       - ./config/empty.md:/workspace/CLAUDE.md:ro

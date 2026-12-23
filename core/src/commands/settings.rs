@@ -397,6 +397,11 @@ const LEVELS: &[(&str, Level)] = &[
     ("web.chat_images", Level::Direct),
 ];
 
+/// 級別表的所有鍵
+pub fn keys() -> impl Iterator<Item = &'static str> {
+    LEVELS.iter().map(|(k, _)| *k)
+}
+
 /// 鍵的級別 (位元組完全相等)；表外為 `None`
 pub fn level(key: &str) -> Option<Level> {
     LEVELS.iter().find(|(k, _)| *k == key).map(|(_, l)| *l)
@@ -740,7 +745,7 @@ fn audit_from_hook(old: &Config, new: &Config) -> bool {
 }
 
 /// [`loosening`] 的說明 (接在設定鍵之後)
-fn loosening_what(old: &Config, new: &Config) -> &'static str {
+pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
     if workspace_moved(old, new) {
         "moves the directory the agent can write"
     } else if apt_packages_added(old, new) {
@@ -1012,7 +1017,7 @@ fn edit_claude(ctx: &Context, target: EditTarget) -> Result<()> {
 }
 
 /// `uran config set|unset` 存檔後的說明：何時生效 (docs/configuration.md、docs/gitlab/configuration.md)
-fn set_effect(key: &str) -> &'static str {
+pub(super) fn set_effect(key: &str) -> &'static str {
     match key {
         "agent.decoys" | "agent.decoy_locations" => {
             "saved; the core daemon applies it within 20 s (or when `uran start` starts it)"

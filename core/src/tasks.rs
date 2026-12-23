@@ -1021,6 +1021,23 @@ impl Store {
         }))
     }
 
+    /// 這個 session 或對話是否接手過不受信任的任務 (含已結束、已轉給別人的)
+    pub fn session_claimed_untrusted(&self, session: &str, chat: Option<&str>) -> Result<bool> {
+        let by_chat = chat.map(|c| format!("{CLAIMED_IN_CHAT}{c}"));
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM events e JOIN tasks t ON t.id = e.task_id
+                 WHERE e.actor = 'uran' AND e.event IN (?1, ?2, ?3) AND t.untrusted != 0)",
+                params![
+                    format!("{CLAIMED_IN_SESSION}{session}"),
+                    format!("{CLAIMED_IN_RUN}{session}"),
+                    by_chat
+                ],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))
+    }
+
     fn claim_row(&self, id: i64, agent: &str) -> Result<()> {
         let n = self
             .conn
@@ -4717,7 +4734,8 @@ mod tests {
     #[test]
     fn ending_a_task_revokes_the_approvals_that_need_it() {
         use crate::commands::daemon::{
-            ASK_ACTION, FORWARD_ACTION, PACKAGE_ACTION, READ_MR_ACTION, RELATED_ACTION, REPLY_ACTION, TRANSFER_ACTION,
+            ASK_ACTION, FORWARD_ACTION, PACKAGE_ACTION, READ_MR_ACTION, RELATED_ACTION, REPLY_ACTION, SETTING_ACTION,
+            TRANSFER_ACTION,
         };
         let (_t, s) = store();
         for end in [Status::Done, Status::Failed] {
@@ -4732,7 +4750,7 @@ mod tests {
                 TRANSFER_ACTION,
             ]
             .map(|a| ask(id, a));
-            let kept = [REPLY_ACTION, PACKAGE_ACTION, FORWARD_ACTION, ASK_ACTION].map(|a| ask(id, a));
+            let kept = [REPLY_ACTION, PACKAGE_ACTION, FORWARD_ACTION, SETTING_ACTION, ASK_ACTION].map(|a| ask(id, a));
             let others = [ask(other, "gitlab comment"), ask(0, "gitlab clone")];
             s.decide(gone[1], true).unwrap();
             // 不是持有的 agent：什麼都不改

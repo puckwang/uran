@@ -938,6 +938,8 @@ fn agent_mounts_are_read_only_except_workspace_and_home() {
     for ro in [
         "./config/managed-settings.json:/etc/claude-code/managed-settings.json:ro",
         "./config/managed-mcp.json:/etc/claude-code/managed-mcp.json:ro",
+        // 內建的 uran Skill：managed 層，agent 改不了，使用者層級的同名 Skill 也蓋不掉
+        "./skills/uran:/etc/claude-code/.claude/skills/uran:ro",
     ] {
         assert!(mounts.contains(&ro), "{ro}");
     }
@@ -1753,7 +1755,14 @@ fn dev_container_cannot_see_secrets_or_data() {
     let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/compose.yml")).unwrap();
     let svc = services(&text);
     let mounts = volumes(&svc["dev"]);
-    let allowed = ["./", "../moons", "../runtime", "../deny.toml", "../rustfmt.toml"];
+    let allowed = [
+        "./",
+        "../moons",
+        "../runtime",
+        "../docs",
+        "../deny.toml",
+        "../rustfmt.toml",
+    ];
     let mut binds = 0;
     for m in &mounts {
         let host = m.split(':').next().unwrap();
