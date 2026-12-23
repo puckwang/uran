@@ -784,6 +784,8 @@ diff --git a/my file.txt b/my file.txt
 
     /// 還沒有任何 commit 的 repo：已 `git add` 與還沒 add 的檔案都列出；其他不存在的基準仍失敗。
     /// 未追蹤的檔案超過上限時截斷並標示
+    // GIT_SCRIPT 在 agent 容器 (Linux、GNU coreutils) 執行；macOS 的 head 沒有 -z，在 macOS 上無從驗證
+    #[cfg(target_os = "linux")]
     #[test]
     fn git_script_handles_unborn_head_and_many_untracked_files() {
         let run = |c: &str, args: &[&str], dir: &std::path::Path| {
@@ -823,6 +825,8 @@ diff --git a/my file.txt b/my file.txt
     }
 
     /// 未追蹤的檔案在列出後被刪除、讀不到：其他檔案的差異照樣列出，讀不到的列為整個檔案 (沒有行號)
+    // GIT_SCRIPT 在 agent 容器 (Linux、GNU coreutils) 執行；macOS 的 head 沒有 -z，在 macOS 上無從驗證
+    #[cfg(target_os = "linux")]
     #[test]
     fn git_script_survives_vanished_and_unreadable_files() {
         use std::os::unix::fs::PermissionsExt;

@@ -96,7 +96,7 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
 | 模式 | job | 時間 |
 |---|---|---|
 | 預設 | `check`、`sinks`、`licenses`、`third-party-licenses`、`web`、`protocol` | 每個 job 1 分鐘內 |
-| 手動勾選 `full`，或 PR 加上 `ci:full` label | 另跑 image 建置、冒煙測試與 e2e | 數分鐘到十幾分鐘 |
+| 手動勾選 `full`，或 PR 加上 `ci:full` label | 另跑 image 建置、冒煙測試、e2e 與 macOS 測試 | 數分鐘到十幾分鐘 |
 
 只在必要時跑 `full`，例如合併前、改了 compose 或 Containerfile。
 
@@ -115,6 +115,7 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
 | `prospero` | image 實際啟動的冒煙測試 |
 | `protocol` | 整合測試 A 層 |
 | `e2e` | 整合測試 B 層 |
+| `macos` | core 在 macOS arm64 (`macos-15`，與釋出相同) 的 `cargo test --no-fail-fast`；檔案系統不分大小寫、BSD 工具等 macOS 專有的問題在合併前發現 |
 
 ## 試跑
 
