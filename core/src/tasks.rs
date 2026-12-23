@@ -1101,7 +1101,7 @@ impl Store {
     }
 
     /// 追蹤中的 bot draft note (`gitlab.mr.comment_draft`)：任務事件記下建立的 draft id ([`draft_created`])，
-    /// 之後刪除 (`draft deleted <id>`，WebUI 寫的) 或在 GitLab 上已不存在 (`draft gone <id>`，core 在 WebUI 列出時對齊) 就不再追蹤；
+    /// 之後刪除 (`draft deleted <id>`，WebUI 寫的) 或在 GitLab 上已不存在 (`draft gone <id>`，core 送出時、WebUI 列出時與 daemon 定期對齊時記錄) 就不再追蹤；
     /// 其他寫入者的同名事件不算 (不能藉事件文字隱藏 draft)。
     /// 由舊時間到新時間排列
     pub fn open_drafts(&self) -> Result<Vec<TrackedDraft>> {
@@ -3419,7 +3419,8 @@ mod tests {
         let (t, s) = store();
         let id = s.request_approval(0, "main", "comment", "c", "x", "").unwrap();
         let path: String = s.conn.path().unwrap().into();
-        assert!(Path::new(&path).starts_with(t.path()));
+        // macOS 的暫存目錄 /var 是 /private/var 的 symlink，SQLite 回報的是實際路徑
+        assert!(Path::new(&path).starts_with(t.path().canonicalize().unwrap()));
         let other = Connection::open(&path).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         s.conn.busy_timeout(std::time::Duration::ZERO).unwrap();

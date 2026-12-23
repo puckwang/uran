@@ -6175,6 +6175,23 @@ pub fn run(ctx: &Context) -> Result<()> {
                     }
                 }
             });
+            // 追蹤中的 draft note：每 2 分鐘與 GitLab 對齊 (同樣的錯誤只記一次)
+            scope.spawn(move || {
+                let mut last = Vec::new();
+                loop {
+                    std::thread::sleep(super::web_gitlab::POLL_EVERY);
+                    if !link.connected_now() {
+                        continue;
+                    }
+                    let errors = Store::open(&ctx.home)
+                        .and_then(|s| super::web_review::sync_drafts(&s, &env_ref.gitlab(), link))
+                        .unwrap_or_else(|e| vec![e.0]);
+                    for e in errors.iter().filter(|e| !last.contains(*e)) {
+                        dlog!("draft notes: {}", sanitize::terminal_safe(e));
+                    }
+                    last = errors;
+                }
+            });
             // WebUI 的 GitLab 頁：追蹤的項目每 2 分鐘查一次新動態
             scope.spawn(move || {
                 loop {

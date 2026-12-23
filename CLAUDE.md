@@ -127,6 +127,8 @@ podman compose run --rm dev sh -c "rustup component add rustfmt clippy && cargo 
 podman compose run --rm dev sh -c "cargo install --locked cargo-deny --version 0.20.2 && cargo deny check"
 ```
 
+macOS 測試 (CI 的 `macos` job，只在 `full` 或 `ci:full`；需要 macOS，在 `core/`)：`cargo test --locked --no-fail-fast`
+
 macOS binary：手動執行 `.github/workflows/release.yml` (選 `master`、輸入版本) 時在 macOS arm64 runner 建置，並建立 tag 與 GitHub Release (附 SHA-256 與 build provenance)；也可在 macOS VM 原生建置 (在 `core/`)：`cargo build --release --locked`。
 
 ## Rules

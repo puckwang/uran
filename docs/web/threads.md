@@ -230,6 +230,11 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 - 主對話的通知只有狀態；失敗的原因與 `report` 在 Thread 的卡片與頁面
 - Thread 面板預設收起，有 Thread 等你處理 (等你回答、失敗) 時自動打開；你打開或收起後依你的選擇 (記在瀏覽器)。收起時標題列右側 (「⋯」之前) 有「Thread」按鈕，有 Thread 等你處理時按鈕上有一個點
 - 主對話中每個 `spawn_thread` 的結果下方為 Thread 的卡片：頭像、標題 (點了在右分割開啟)、「任務 #N · Agent · model · effort」(沒有的項目不顯示)、狀態，與計畫的勾選清單。執行中的 Thread 預設展開，其他收起只顯示「n/m」，按「n/m」展開或收起。Thread 不在主對話的 Thread 清單時 (清單截斷) 為「開了 Thread」連結；成功的 `read_thread`、`message_thread`、`list_threads`、`close_thread` 連同 `list_peers`、`send_peer`、`read_peers`，連續的合成一列折疊；正常的回合結束不顯示
+- 文字中提到的 Thread：你的訊息、主對話給 Thread 的一句與 Agent 的回覆提到這段對話開的 Thread 時，顯示為有底色與圖示的標籤，點了在右分割開啟 (Thread 的對話、窄螢幕為整頁)。只在畫面上，複製的仍是原文
+    - 認得標題與 id (完整或開頭 8 碼；顯示標題)。右分割的 Thread 沒開過 Thread 時，認得主對話的其他 Thread
+    - 短的標題 (不到 5 個全形字或 10 個半形字) 與單一個英文字，加了引號 (`「」`、`『』`、`“”`、`""`) 才算，避免把一般文字認成 Thread
+    - 標題相同的看不出是哪一段，只認 id
+    - 程式碼區塊、連結內不換；行內程式碼整段是標題或 id 時才換
 - Thread 的對話：其他 Thread 傳來的訊息以通知顯示，附頭像、標題與連結；主對話代答的權限詢問標出是誰決定；主對話給的一句標「主對話 Agent」，標題列有回到主對話的連結
 - Thread 的提示寫明它的任務，要它動手前以 TaskCreate 列 3–8 項、做完一項就 TaskUpdate (不用 TodoWrite)；主對話的提示與 `spawn_thread` 的說明要它盡量把工作交給 Thread
 

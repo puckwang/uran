@@ -7,8 +7,10 @@
 
 import MarkdownIt, { type Token } from "markdown-it";
 import { createElement, Fragment, memo, type ReactNode } from "react";
+import { ThreadMention } from "../components/ThreadMention";
 import { CopyButton } from "../components/ui";
 import { gitlabHref, isUpload, linkRefs } from "./gitlab";
+import { splitMentions, type Mentions } from "./mentions";
 
 const md = new MarkdownIt({ html: false, linkify: false, typographer: false, breaks: false });
 md.disable(["image", "linkify", "html_block", "html_inline"], true);
@@ -114,11 +116,15 @@ const TASK_RE = /^\[([ xX])\] /;
 /** 目前在清單項目的段落中 (li > p) */
 const inListItem = (stack: Frame[]) => stack.length >= 2 && stack[stack.length - 1]!.token.tag === "p" && stack[stack.length - 2]!.token.tag === "li";
 
-function build(tokens: Token[], gl: GitLabContext | null = null): ReactNode[] {
+function build(tokens: Token[], gl: GitLabContext | null = null, mentions: Mentions | null = null): ReactNode[] {
   const root: ReactNode[] = [];
   const stack: Frame[] = [];
   let key = 0;
   const out = () => (stack.length > 0 ? stack[stack.length - 1]!.children : root);
+  const refs = (text: string) => {
+    if (gl === null) out().push(text);
+    else for (const seg of linkRefs(text, gl.base, gl.path, gl.chat !== true)) out().push(typeof seg === "string" ? seg : link(key++, seg.href, [seg.text]));
+  };
   for (const t of tokens) {
     switch (t.type) {
       case "inline": {
@@ -130,13 +136,15 @@ function build(tokens: Token[], gl: GitLabContext | null = null): ReactNode[] {
           children = [first, ...children.slice(1)];
           out().push(createElement("input", { key: key++, type: "checkbox", disabled: true, readOnly: true, checked: task[1] !== " ", className: "md-task" }));
         }
-        out().push(createElement(Fragment, { key: key++ }, ...build(children, gl)));
+        out().push(createElement(Fragment, { key: key++ }, ...build(children, gl, mentions)));
         break;
       }
       case "text":
-        // 連結內不再換參照 (不產生巢狀的連結)
-        if (gl === null || stack.some((f) => f.token.tag === "a")) out().push(t.content);
-        else for (const seg of linkRefs(t.content, gl.base, gl.path, gl.chat !== true)) out().push(typeof seg === "string" ? seg : link(key++, seg.href, [seg.text]));
+        // 連結內不再換參照與 Thread (不產生巢狀的連結)
+        if (stack.some((f) => f.token.tag === "a")) out().push(t.content);
+        // Thread 先換：標題裡可以有 GitLab 參照
+        else if (mentions === null) refs(t.content);
+        else for (const p of splitMentions(t.content, mentions)) typeof p === "string" ? refs(p) : out().push(createElement(ThreadMention, { key: key++, ...p }));
         break;
       case "softbreak":
         out().push("\n");
@@ -144,9 +152,12 @@ function build(tokens: Token[], gl: GitLabContext | null = null): ReactNode[] {
       case "hardbreak":
         out().push(createElement("br", { key: key++ }));
         break;
-      case "code_inline":
-        out().push(createElement("code", { key: key++ }, t.content));
+      case "code_inline": {
+        // 整段就是一個 Thread 的標題或 id 時才換；指令的一部分照原文
+        const p = mentions === null || stack.some((f) => f.token.tag === "a") ? [] : splitMentions(t.content, mentions);
+        out().push(p.length === 1 && typeof p[0] === "object" ? createElement(ThreadMention, { key: key++, ...p[0] }) : createElement("code", { key: key++ }, t.content));
         break;
+      }
       case "code_block":
       case "fence":
         out().push(
@@ -181,9 +192,9 @@ function build(tokens: Token[], gl: GitLabContext | null = null): ReactNode[] {
   return root;
 }
 
-/** markdown 原文 → React 元素 (`gl`：GitLab 的內容) */
-export function renderMarkdown(source: string, gl: GitLabContext | null = null, linkify = false): ReactNode {
-  return createElement(Fragment, null, ...build((linkify ? chatMd : md).parse(source, {}), gl));
+/** markdown 原文 → React 元素 (`gl`：GitLab 的內容；`mentions`：提到時標示的 Thread) */
+export function renderMarkdown(source: string, gl: GitLabContext | null = null, linkify = false, mentions: Mentions | null = null): ReactNode {
+  return createElement(Fragment, null, ...build((linkify ? chatMd : md).parse(source, {}), gl, mentions));
 }
 
 /** GitLab 的描述與留言 */
@@ -194,11 +205,12 @@ export function GitLabMarkdown({ source, gl }: { source: string; gl: GitLabConte
 /**
  * linkify：自動連結文字中的 https 網址 (對話的回覆，例如 GitLab 的 MR 網址)；
  * gitlabUrl：另把 `group/project!12`、`group/project#3` 換成 gitlab.url 之下的連結 (只有 `!12`、`#3` 時不換：看不出是哪個專案)。
+ * mentions：把提到的 Thread 換成標籤 (同一組 Thread 要傳同一個物件)。
  * 內容沒變時不重新解析 (長對話每次更新都會重畫)
  */
-export const Markdown = memo(function Markdown({ source, className, linkify = false, gitlabUrl = null }: { source: string; className?: string; linkify?: boolean; gitlabUrl?: string | null }) {
+export const Markdown = memo(function Markdown({ source, className, linkify = false, gitlabUrl = null, mentions = null }: { source: string; className?: string; linkify?: boolean; gitlabUrl?: string | null; mentions?: Mentions | null }) {
   const base = chatGitlabBase(gitlabUrl);
-  return <div className={className ? `md ${className}` : "md"}>{renderMarkdown(source, base === null ? null : { base, path: null, chat: true }, linkify)}</div>;
+  return <div className={className ? `md ${className}` : "md"}>{renderMarkdown(source, base === null ? null : { base, path: null, chat: true }, linkify, mentions)}</div>;
 });
 
 /** 設定的 gitlab.url → 參照連結的開頭 (去掉結尾的 `/`)；不是 http(s)、帶帳密、query 或 fragment 時為 null */
