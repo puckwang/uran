@@ -189,6 +189,9 @@ impl<'de> Deserialize<'de> for ReadGate {
 pub const DEFAULT_PENDING_APPROVALS: u8 = 20;
 pub const PENDING_APPROVALS: std::ops::RangeInclusive<u8> = 1..=100;
 pub const DEFAULT_PENDING_PER_ACTION: u8 = 3;
+
+/// 配額用完而中斷的回合怎麼處理 (第一個是省略時的值)：重置後自動續跑、只通知、不處理
+pub const QUOTA_RESUME: [&str; 3] = ["auto", "notify", "off"];
 pub const PENDING_PER_ACTION: std::ops::RangeInclusive<u8> = 1..=20;
 
 /// 等待中的核准上限：`1..=MAX`
@@ -835,6 +838,28 @@ pub struct AgentSave {
     /// 可以記下待確認 (`docs/web/confirmations.md`)；省略為保留原值 (新建時為開)
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub confirm_later: Option<bool>,
+    /// 配額用完而中斷的回合；省略為保留原值，`null` 為 `auto` ([`QUOTA_RESUME`])
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+    pub quota_resume: Option<Option<QuotaResume>>,
+}
+
+/// [`QUOTA_RESUME`] 之一 (只收小寫的這三個字)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QuotaResume {
+    Auto,
+    Notify,
+    Off,
+}
+
+impl QuotaResume {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            QuotaResume::Auto => QUOTA_RESUME[0],
+            QuotaResume::Notify => QUOTA_RESUME[1],
+            QuotaResume::Off => QUOTA_RESUME[2],
+        }
+    }
 }
 
 /// `agents.file`：Agent 的 CLAUDE.md (`memory`，workspace 內) 或 Tool 權限 (`settings`)
@@ -1311,6 +1336,9 @@ pub struct AgentDetail {
     /// 可以記下待確認
     #[serde(default = "yes")]
     pub confirm_later: bool,
+    /// 配額用完而中斷的回合 ([`QUOTA_RESUME`])；`None` 為 `auto`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_resume: Option<String>,
     /// `/workspace/<name>/CLAUDE.md` (沒有時為空字串)
     pub memory: String,
     /// `~/.uran/agents/<name>/settings.json`
@@ -1538,8 +1566,8 @@ pub struct AutoActive {
     pub origin: Option<TaskOrigin>,
 }
 
-pub const ACTIVE_STATES: [&str; 8] = [
-    "queued", "running", "waiting", "idle", "review", "failed", "session", "stuck",
+pub const ACTIVE_STATES: [&str; 9] = [
+    "queued", "running", "waiting", "idle", "review", "failed", "session", "stuck", "quota",
 ];
 
 fn active_state<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -1998,6 +2026,19 @@ pub struct ListeningPort {
 mod tests {
     use super::*;
 
+    #[test]
+    fn quota_resume_is_one_of_three_lowercase_words() {
+        for (v, want) in [
+            ("auto", QuotaResume::Auto),
+            ("notify", QuotaResume::Notify),
+            ("off", QuotaResume::Off),
+        ] {
+            let q: QuotaResume = serde_json::from_str(&format!("\"{v}\"")).unwrap();
+            assert_eq!((q, q.as_str()), (want, v));
+        }
+        assert_eq!(QUOTA_RESUME[0], "auto", "the default comes first");
+    }
+
     fn de<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, serde_json::Error> {
         serde_json::from_str(s)
     }
@@ -2453,6 +2494,24 @@ mod tests {
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":\"2\""),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":null"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":256"),
+            // quota_resume：大小寫、空白、不認得的值、非字串
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"quota_resume\":\"Auto\"",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"quota_resume\":\" off\"",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"quota_resume\":\"always\"",
+            ),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"quota_resume\":1"),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"quota_resume\":true",
+            ),
             // compact：百分比已移除，只接受 0 (關閉)
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":1"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":70"),

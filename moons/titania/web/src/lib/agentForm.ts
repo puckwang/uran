@@ -28,6 +28,8 @@ export interface AgentForm extends Conduct {
   notify: string;
   /** 可以記下待確認 */
   confirm_later: boolean;
+  /** 配額用完後：空字串為預設 (auto) */
+  quota_resume: string;
   effort: string;
   /** 關掉的內建 tool */
   disabled_tools: string;
@@ -72,6 +74,7 @@ export function agentForm(d: AgentDetail): AgentForm {
     pending_per_action: str(d.pending_per_action),
     notify: d.notify === false ? "false" : "",
     confirm_later: d.confirm_later ?? true,
+    quota_resume: str(d.quota_resume),
     effort: str(d.effort),
     disabled_tools: joinList(d.disabled_tools ?? []),
     handoff_to: joinList(d.handoff_to ?? []),
@@ -95,6 +98,12 @@ export function handoffLoosening(before: AgentForm, after: AgentForm): string[] 
   if (after.handoff_to === ALL_AGENTS) return ["全部 Agent"];
   const had = splitNames(before.handoff_to);
   return splitNames(after.handoff_to).filter((n) => !had.includes(n));
+}
+
+/** 改成配額重置後自動續跑 (core 會自己開回合) 是放寬；空字串 (省略) 為 auto，其他不認得的值 core 當 notify */
+export function quotaResumeLoosens(before: AgentForm, after: AgentForm): boolean {
+  const auto = (v: string) => v === "" || v === "auto";
+  return !auto(before.quota_resume) && auto(after.quota_resume);
 }
 
 const num = (v: string) => (v === "" ? null : Number(v));
@@ -121,6 +130,7 @@ export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unkn
     ...(f.pending_per_action === str(fresh.pending_per_action) ? {} : { pending_per_action: num(f.pending_per_action) }),
     ...(f.notify === agentForm(fresh).notify ? {} : { notify: f.notify === "false" ? false : null }),
     ...(f.confirm_later === (fresh.confirm_later ?? true) ? {} : { confirm_later: f.confirm_later }),
+    ...(f.quota_resume === str(fresh.quota_resume) ? {} : { quota_resume: f.quota_resume || null }),
   };
 }
 
@@ -144,6 +154,7 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   pending_per_action: "同一種操作上限",
   notify: "瀏覽器通知",
   confirm_later: "記下待確認",
+  quota_resume: "配額用完後",
   effort: "Effort",
   disabled_tools: "關掉的內建 tool",
   handoff_to: "可以交接檔案給",
@@ -165,6 +176,9 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
 };
 export const agentFieldLabel = (k: keyof AgentForm): string => FIELD_LABEL[k];
 
+/** 配額用完後的選項 (空字串為預設 auto) */
+export const QUOTA_RESUME_LABEL: Record<string, string> = { "": "預設 (重置後自動續跑)", auto: "重置後自動續跑", notify: "只通知", off: "不處理" };
+
 /** 衝突時列出的值 */
 export function agentFieldText(k: keyof AgentForm, f: AgentForm): string {
   const v = f[k];
@@ -176,5 +190,6 @@ export function agentFieldText(k: keyof AgentForm, f: AgentForm): string {
   if (k === "disabled_tools") return v === "" ? "沒有" : splitNames(String(v)).join("、");
   if (k === "compact") return v === "0" ? "關閉" : v === "" ? "開啟" : String(v);
   if ((k === "context_1m" || k === "notify") && v === "false") return "關閉";
+  if (k === "quota_resume") return QUOTA_RESUME_LABEL[String(v)] ?? String(v);
   return v === "" ? "預設" : String(v);
 }

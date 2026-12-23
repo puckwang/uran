@@ -7,7 +7,7 @@ use std::io::{BufRead, IsTerminal, Write};
 
 use serde_json::json;
 
-use super::{Context, agent, daemon, settings};
+use super::{Context, agent, settings};
 use crate::audit::Audit;
 use crate::cli::Service;
 use crate::config::{Config, gitlab_host};
@@ -199,7 +199,7 @@ pub fn apply(ctx: &mut Context, id: &str, stop_oberon: &dyn Fn(&Context) -> Resu
         secrets::unset(&ctx.home, "gitlab-bot-token")?;
         stop_oberon(ctx)?;
         settings::save(ctx, &p.key, new, true, fields)?;
-        daemon::stop(ctx)?;
+        super::agent::stop_daemon_until_start(ctx)?;
         println!("gitlab-bot-token was deleted; set it with `uran secret set gitlab-bot-token`, then run `uran start`");
     } else {
         // workspace：有 session 時拒絕、重跑 workspace 檢查 (不跟隨 symlink)、停止 core daemon

@@ -127,7 +127,7 @@ pub struct EnvironmentConfig {
 }
 
 /// 每個 Environment 的永久轉送上限；只轉送 1024 以上的 port
-pub const MAX_ENV_FORWARDS: usize = 8;
+pub const MAX_ENV_FORWARDS: usize = 16;
 pub const MIN_FORWARD_PORT: u16 = 1024;
 
 impl Default for EnvironmentConfig {
@@ -196,6 +196,21 @@ impl EnvironmentConfig {
             ));
         }
         Ok(())
+    }
+
+    /// 還能不能再加一個永久轉送：已滿時的錯誤列出佔用的 port 與處理方式 (WebUI 的 `coreText.ts` 依此翻譯，titania 只留 300 字元)
+    pub fn forward_room(&self, name: &str) -> Result<()> {
+        if self.forwards.len() < MAX_ENV_FORWARDS {
+            return Ok(());
+        }
+        let mut ports = self.forwards.clone();
+        ports.sort_unstable();
+        let ports: Vec<String> = ports.iter().map(u16::to_string).collect();
+        Err(Error::new(format!(
+            "environment {name} already has {} permanent forwards, the maximum ({}); the user has to stop one first",
+            self.forwards.len(),
+            ports.join(", ")
+        )))
     }
 
     pub fn packages(&self) -> [(uran_web_proto::Ecosystem, &Vec<String>); 3] {
@@ -304,6 +319,29 @@ pub struct AgentEntry {
     /// 可以記下待確認 (MCP tool `confirm_later`，`docs/web/confirmations.md`)；`false` 時不列出這個 tool
     #[serde(skip_serializing_if = "is_true")]
     pub confirm_later: bool,
+    /// 配額用完而中斷的回合 (`docs/tasks.md`「配額用完後續跑」)：`auto` 重置後自動續跑、`notify` 只通知、`off`；
+    /// 省略為 `auto`。只有使用者能改 (不在 `tune_self` 的範圍)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_resume: Option<String>,
+}
+
+/// `quota_resume` 的值 (第一個是省略時的值)
+pub const QUOTA_RESUME: [&str; 3] = uran_web_proto::agents::QUOTA_RESUME;
+
+impl AgentEntry {
+    /// 改成配額重置後自動續跑 (core 會自己開回合)：放寬
+    pub fn quota_resume_loosens(&self, next: &AgentEntry) -> bool {
+        self.quota_resume() != "auto" && next.quota_resume() == "auto"
+    }
+
+    /// 配額用完時的做法 ([`QUOTA_RESUME`] 之一；不合規則的值當 `notify`：不自動開始回合)
+    pub fn quota_resume(&self) -> &str {
+        match self.quota_resume.as_deref() {
+            None => QUOTA_RESUME[0],
+            Some(v) if QUOTA_RESUME.contains(&v) => v,
+            Some(_) => "notify",
+        }
+    }
 }
 
 /// 等待中的核准上限的範圍
@@ -478,6 +516,7 @@ impl Default for AgentEntry {
             pending_per_action: None,
             notify: None,
             confirm_later: true,
+            quota_resume: None,
         }
     }
 }
@@ -595,6 +634,12 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
                 "agents.{name}.compact_tokens must be between {} and {}",
                 COMPACT_TOKENS.start(),
                 COMPACT_TOKENS.end()
+            )));
+        }
+        if a.quota_resume.as_deref().is_some_and(|v| !QUOTA_RESUME.contains(&v)) {
+            return Err(Error::new(format!(
+                "agents.{name}.quota_resume must be one of {}",
+                QUOTA_RESUME.join(", ")
             )));
         }
         if a.read_gate.is_some_and(|g| g != 0 && !READ_GATE.contains(&g)) {
@@ -1337,7 +1382,7 @@ mod tests {
             },
         );
         assert!(check(&more, &agents).is_err(), "default must stay on slot 0");
-        // 永久轉送：1024 以上、同一個 Environment 不重複、不同 Environment 不共用同一個 port、最多 8 個
+        // 永久轉送：1024 以上、同一個 Environment 不重複、不同 Environment 不共用同一個 port、最多 16 個
         let mut fw = envs.clone();
         fw.get_mut("dev").unwrap().forwards = vec![5173, 3000];
         assert!(check(&fw, &agents).is_ok());
@@ -1345,11 +1390,20 @@ mod tests {
             vec![80],
             vec![1023],
             vec![5173, 5173],
-            (2000..2009).collect::<Vec<u16>>(),
+            (2000..2017).collect::<Vec<u16>>(),
         ] {
             fw.get_mut("dev").unwrap().forwards = bad.clone();
             assert!(check(&fw, &agents).is_err(), "{bad:?}");
         }
+        fw.get_mut("dev").unwrap().forwards = (2000..2016).collect();
+        assert!(check(&fw, &agents).is_ok());
+        let full = fw["dev"].forward_room("dev").unwrap_err().0;
+        assert!(
+            full.contains("dev already has 16") && full.contains("(2000, 2001, ") && full.contains(", 2015)"),
+            "{full}"
+        );
+        fw.get_mut("dev").unwrap().forwards.pop();
+        assert!(fw["dev"].forward_room("dev").is_ok());
         fw.get_mut("dev").unwrap().forwards = vec![5173];
         fw.insert(
             DEFAULT_ENV.into(),

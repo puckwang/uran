@@ -134,6 +134,17 @@ struct DraftIssueArgs {
     body: String,
 }
 
+/// `resume_after_reset` 的交接上限 (字元，同 core 的 `quota_resume::MAX_NOTE`)
+const MAX_RESUME_NOTE: usize = 500;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ResumeAfterResetArgs {
+    window: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+}
+
 /// Thread 的 tool (`docs/web/threads.md`)：主對話開 Thread
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1172,11 +1183,11 @@ pub fn tools() -> Value {
         },
         {
             "name": "usage_report",
-            "description": "Your own token usage: your sessions in the range (tokens, cache hit, estimated cost, turns, tools), a diagnosis of one session (default: the current one; context jumps, missing compaction, subagents on large models, large tool results, cache rewrites), your current settings with the allowed values, and how many tune_self calls you have left today. Metadata only; titles are untrusted text. Use it when a turn used a lot of tokens or the user asks you to save usage.",
+            "description": "Your own token usage: your sessions in the range (tokens, cache hit, estimated cost, turns, tools), a diagnosis of one session (default: the current one; context jumps, missing compaction, subagents on large models, large tool results, cache rewrites), your current settings with the allowed values, how many tune_self calls you have left today, and the subscription quota (5-hour and weekly used % and reset time). range quota returns only the quota (small). Metadata only; titles are untrusted text. Use it when a turn used a lot of tokens, before long work, or the user asks you to save usage.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "range": {"type": "string", "enum": ["5h", "24h", "7d"], "description": "default 24h"},
+                    "range": {"type": "string", "enum": ["5h", "24h", "7d", "quota"], "description": "default 24h; quota: only the quota"},
                     "session": {"type": "string", "minLength": 8, "maxLength": 64, "description": "one of your session ids from this report"}
                 },
                 "additionalProperties": false
@@ -1212,6 +1223,19 @@ pub fn tools() -> Value {
                     "reason": {"type": "string", "minLength": 1, "maxLength": MAX_TUNE_REASON}
                 },
                 "required": ["key", "value", "reason"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "resume_after_reset",
+            "description": "When the subscription quota is nearly used up (usage_report range quota shows the window at 80% or more): schedule this chat to continue automatically after that window resets, then write a short handoff and end the turn. uran resumes this session with a fixed message and your note; the user sees it and can cancel. Once per chat until it resumes. (If a turn is cut off by the limit, uran schedules the resume by itself.)",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": {"type": "string", "enum": ["5h", "7d"]},
+                    "note": {"type": "string", "maxLength": MAX_RESUME_NOTE, "description": "what is done and what to do next, for yourself after the reset"}
+                },
+                "required": ["window"],
                 "additionalProperties": false
             }
         },
@@ -2199,12 +2223,15 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
         }
         "usage_report" => {
             let a: UsageReportArgs = serde_json::from_value(args).map_err(bad)?;
-            let range_ok = a.range.as_deref().is_none_or(|r| matches!(r, "5h" | "24h" | "7d"));
+            let range_ok = a
+                .range
+                .as_deref()
+                .is_none_or(|r| matches!(r, "5h" | "24h" | "7d" | "quota"));
             let session_ok = a.session.as_deref().is_none_or(crate::hook::valid_claude_session);
             rules(
                 name,
                 &[
-                    (range_ok, "range must be one of 5h, 24h, 7d"),
+                    (range_ok, "range must be one of 5h, 24h, 7d, quota"),
                     (
                         session_ok,
                         "session must be 8 to 64 characters 0-9, a-f, '-' (one of your session ids from this report)",
@@ -2262,6 +2289,23 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
                 ],
             )?;
             Ok(("propose_setting", json!(a), None))
+        }
+        "resume_after_reset" => {
+            let a: ResumeAfterResetArgs = serde_json::from_value(args).map_err(bad)?;
+            rules(
+                name,
+                &[
+                    (
+                        matches!(a.window.as_str(), "5h" | "7d"),
+                        "window must be 5h or 7d".to_string(),
+                    ),
+                    (
+                        a.note.as_deref().is_none_or(|n| n.chars().count() <= MAX_RESUME_NOTE),
+                        format!("note must be at most {MAX_RESUME_NOTE} characters"),
+                    ),
+                ],
+            )?;
+            Ok(("resume_after_reset", json!(a), None))
         }
         "draft_issue" => {
             let a: DraftIssueArgs = serde_json::from_value(args).map_err(bad)?;
@@ -3547,6 +3591,7 @@ mod tests {
                 "tune_self",
                 "uran_info",
                 "propose_setting",
+                "resume_after_reset",
                 "draft_issue",
                 "spawn_thread",
                 "message_thread",
@@ -3859,6 +3904,12 @@ mod tests {
                 "usage_report",
                 json!({"range": "1y"}),
                 "range must be one of 5h, 24h, 7d",
+            ),
+            ("resume_after_reset", json!({"window": "5H"}), "window must be 5h or 7d"),
+            (
+                "resume_after_reset",
+                json!({"window": "5h", "note": "長".repeat(501)}),
+                "note must be at most 500 characters",
             ),
             (
                 "tune_self",

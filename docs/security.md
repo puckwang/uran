@@ -317,6 +317,13 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **Tool 權限不是安全邊界**：Agent 的 Tool 權限以 `claude --settings` 帶入 session
     - agent 可在容器內不帶它另開 claude
     - 安全規則在唯讀的 managed-settings 與 core 的檢查
+- **Remote Control**：[`uran agent --remote`](cli/agents.md#remote-control) 或 session 內的 `/remote-control` 讓 claude.ai 帳號從別的裝置操作 Agent
+    - 帳號被盜的人可以對 Agent 下指令、回答 Tool 權限的詢問；沙箱、白名單、managed 的 deny 規則與 uran 的核准不變
+    - 對話、Agent 的回覆與 tool 結果存在 Anthropic 的伺服器，不經過 uran 的秘密遮蔽
+    - 連線由容器往 `api.anthropic.com`，不開 port，白名單不變
+    - `--remote` 不是開關：session 內隨時可用 `/remote-control`，managed 設定沒有關閉它
+    - 開啟 Anthropic 的 Trusted Devices 可限制裝置；它需要 `agent.telemetry = true`
+    - `--remote` 的 session 依 OAuth 的條款 (多人可觸發時不做 GitLab 任務)，但判斷靠 `X-Uran-Session`：同一個容器的程序可以從別的回合 (`list_agents`、`/proc/<pid>/environ`) 取得同一個 Agent 其他執行中 session 的 id 冒用，在 `--remote` 的期間以訂閱處理多人的 GitLab 任務。同「agent 身分可偽造」，只防誤操作
 - **agent 身分可偽造**：`X-Uran-Agent`、`X-Uran-Session` 沒有認證，v0 沒有 ACL
     - agent 可在 Bash 以其他名稱呼叫 miranda，claim、完成或轉移任務
     - `list_agents` 列出 `uran agent` 與任務回合的 session id，可冒用來回報用量；WebUI 對話的不列，但同一個容器的程序仍可能從別處取得
@@ -339,7 +346,11 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 內建 `uran` Skill 附上的文件拿掉了位置與假主機；公開 repo 的文件仍查得到
     - 只偵測碰到誘餌的行為，例如搜尋整個檔案系統的秘密，不是存取控制
     - agent 讓 watcher 的事件延後或遺失時不保證偵測得到，例如塞滿 inotify 佇列
-- **配額可偽造**：同用量：statusLine 與回合輸出的 `rate_limit_event` 都由 agent 容器產生；只用於顯示
+- **配額可偽造**：同用量：statusLine 與回合輸出的 `rate_limit_event` 都由 agent 容器產生；用於顯示與[配額用完後續跑](tasks.md#配額用完後續跑)的時間，不作為核准或權限的依據
+    - 偽造的 `rejected` 最多讓 core 晚一點再開一個 Agent 本來就能繼續的回合：只對 core 開的回合生效 (要 claude 自己以錯誤結束)，重置時間限制在 6 小時 (5 小時區間) 或 8 天內，同一段對話最多 3 次，續跑的訊息固定；tool 結果中的文字不算 (只看 stream-json 頂層的事件)
+    - 每個 Agent 只用自己名下、headless 回合回報的配額 (別的帳號的不混用；互動 session 的 statusLine 只用於顯示)；回報要來自那個 Agent 的 Environment、名稱要在設定中。agent 名稱同樣可偽造，同一個 Environment 的 agent 仍能寫別人名下的紀錄，最多影響續跑的時間
+    - `resume_after_reset` 要請求來自那個回合的 Environment、該區間用到 80% 以上 (同樣可偽造)、每段對話一次，WebUI 顯示並可取消；交接遮蔽秘密、限 500 字元，是 agent 寫的不可信文字
+    - 續跑前重查 Agent、設定、對話與任務；等待期間不開其他回合 (使用者的下一句排入)
 - **用量可偽造**：hook 的回報由 agent 容器送出，可偽造、灌資料或不送，只用於統計，以及判斷終端機是否在工作 (不休眠，只影響耗電)
     - 同一個 transcript 的回報以鎖序列化，正常情況下每段 token 只送一次
     - 灌資料的上限是每個 agent 每分鐘 600 筆

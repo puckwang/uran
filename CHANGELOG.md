@@ -19,6 +19,7 @@
 - 升級後第一次 `uran start` 會重建 agent 容器
 - 升級後第一次 `uran start` 會重建 agent image 與容器
 - Agent 內建的 Node.js 由 22 換成 26 (目前的 LTS)：沒有指定版本的專案會改用 26，不再內建 `corepack`。要維持 22 時執行 `uran env components <環境> add node@22 --yes`
+- **放寬**：配額用完而中斷的 headless 回合，預設在重置後由 core 自動續跑 (`agents.<名稱>.quota_resume = "auto"`)。要維持原本只顯示錯誤，設為 `notify` 或 `off`
 
 ### Added
 - WebUI「設定 → 內建規則」：逐條或整批調整內建的權限規則與要核准的動作，放寬前確認並說明風險，可恢復預設
@@ -50,8 +51,12 @@
 - 每個環境可以選環境元件：Node.js、Python、Rust、.NET SDK 的版本，可複選多個版本。檔案取自官方 container image 並固定 digest，不必重建 image，執行中的 session 直接可用；依 repo 的 `.nvmrc`、`.python-version`、`rust-toolchain.toml`、`global.json` 選用版本。在 WebUI 的環境頁或以 `uran env components` 設定
 - Agent 可以用 `request_component` 申請環境元件，核准後自動安裝
 - 待確認 (`docs/web/confirmations.md`)：Agent 可以 MCP tool `confirm_later` 把先做了、之後改得回來的決定記下來，不停下來等你；你在 WebUI 頂列「待確認」的側欄或 `uran confirmations` 逐筆同意、改成別的作法、之後再說。push、開 MR 的核准與 GitLab 的 merge 會列出還沒回答的 (只提醒，不擋)。每個 Agent 可用 `agents.<名稱>.confirm_later = false` 關閉
+- 配額用完後自動續跑：WebUI 對話、Thread 與任務的回合因 5 小時或每週配額用完而中斷時，重置後 1 分鐘以同一個 session 續跑 (同一段對話最多 3 次)，任務不再被標為 failed；對話顯示續跑時間，可立即續跑或取消。以 `agents.<名稱>.quota_resume` (`auto`、`notify`、`off`) 設定，預設 `auto`
+- MCP tool `resume_after_reset`：Agent 在配額用到 80% 以上時預約重置後續跑並留下交接；`usage_report` 帶 5 小時與每週配額 (`range: quota` 只回配額)
+- `uran agent <名稱> --remote`：啟動 Claude Code 的 Remote Control server，用手機的 Claude app 對 Agent 開 session，並套用 Agent 的 Tool 權限、plugin 與模型。對話會存在 Anthropic 的伺服器
 
 ### Fixed
+- 永久轉送已滿時，核准 `request_forward` 不再變成「已拒絕」：Agent 申請時就被告知並列出佔用的 port；核准時才滿的維持待核准，停止一個後再核准
 - 直接在 GitLab 上送出或刪除 bot 的 draft note 後，WebUI 的待處理不再一直顯示「MR 上有 N 則 bot 的 draft note 待送出」：每 2 分鐘與 GitLab 對齊，不必打開任務面板
 - 模式為「執行並通知」的 Bash 規則，指令寫在 heredoc、`cd x && …` 之後或包裝指令內時沒有通知；改為執行前拆開比對，指令失敗也通知
 - 修正 uid 不是 1000 的主機 (macOS 通常是 501) 以 `uran ssh add` 加入 SSH key 後，`uran start` 建置 agent image 失敗 (`groupadd` 的 exit status 4)
@@ -76,6 +81,7 @@
 - Environment 的容器要等 session 結束才能重建，或暫時起不來時，送出的訊息、Thread、喚醒與排程不再失敗或丟棄：留著並通知一次，可以用時自動開始
 - `uran start` 只重建設定改變的服務。只換了 uran 的版本而仍有回合執行中時，服務沿用舊版，回合結束後再執行 `uran start` 才換，不中斷執行中 agent 的連線
 - `draft_issue` 另外擋下設定中的 GitLab 專案與群組、私有 registry、白名單網域、Agent 與 Environment 名稱，並說明擋到哪一個
+- 每個 Environment 的永久轉送上限由 8 個調高為 16 個。超過 8 個後不能降回舊版 (舊版讀不了設定)
 - Agent 內建的 Node.js 由 22 升級為 26 (目前的 LTS)
 - agent image 內建 `gcc`、`libc6-dev`、`libatomic1`
 
