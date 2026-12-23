@@ -5324,6 +5324,8 @@ async fn up_to_date_branches_need_no_approval() {
             own_head: None,
             confirm,
             notify_shapes: false,
+            secrets: oberon::push::OnSecret::Block,
+            allow_secrets: None,
             allow_unscannable: None,
             ci_merge_base: false,
             merge_own_only: false,
@@ -5400,6 +5402,8 @@ async fn pushes_reuse_the_mirror_without_skipping_checks() {
             own_head: None,
             confirm: true,
             notify_shapes: false,
+            secrets: oberon::push::OnSecret::Block,
+            allow_secrets: None,
             allow_unscannable: None,
             ci_merge_base: false,
             merge_own_only: false,
@@ -5479,6 +5483,8 @@ async fn secrets_from_a_merged_branch_are_refused_and_marked() {
         own_head: None,
         confirm: false,
         notify_shapes: false,
+        secrets: oberon::push::OnSecret::Block,
+        allow_secrets: None,
         allow_unscannable: None,
         ci_merge_base: false,
         merge_own_only: false,
@@ -5538,6 +5544,8 @@ async fn secrets_outside_the_diff_are_refused() {
             own_head: None,
             confirm: true,
             notify_shapes: true,
+            secrets: oberon::push::OnSecret::Block,
+            allow_secrets: None,
             allow_unscannable: None,
             ci_merge_base: false,
             merge_own_only: false,
@@ -5603,6 +5611,128 @@ async fn secrets_outside_the_diff_are_refused() {
             _ => assert_eq!(out.unwrap()["reasons"], json!(["ask"])),
         }
     }
+}
+
+/// `gitlab.push_secrets`：ask 時不推、給出命中與識別，核准同一份清單才推；清單不同 (多了秘密)、設定改回 block、
+/// 分支名稱含秘密、另有 key 形狀時，拿著核准也推不上去；notify 時照推
+#[cfg(unix)]
+#[tokio::test]
+async fn configured_secrets_are_pushed_only_with_an_approval_of_the_same_places() {
+    use oberon::push::{OnSecret, SecretDigest, rolling};
+    use sha2::{Digest, Sha256};
+    let s = MockServer::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    std::fs::create_dir_all(&up).unwrap();
+    sh(&up, &["init", "-q", "-b", "main"]);
+    commit_files(&up, &["README.md"], "init");
+    serve_upstream(&s, &up, &tmp.path().join("bare.git"), vec![]).await;
+    mount(&s, "GET", "/api/v4/projects/7/merge_requests", ok(json!([]))).await;
+    let d = Delivery::new(tmp.path());
+    let repo = d.ws.join("main/a");
+    sh(
+        tmp.path(),
+        &["clone", "-q", up.to_str().unwrap(), repo.to_str().unwrap()],
+    );
+    let digest = |v: &str| SecretDigest {
+        len: v.len(),
+        rk: rolling(v.as_bytes()),
+        sha256: Sha256::digest(v.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    };
+    let (weak, other) = ("localhost-db", "another-word");
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let c = cfg(&s.uri());
+    let push = async |branch: &str, digests: &[SecretDigest], secrets: OnSecret, allow: Option<&str>| {
+        let req = oberon::push::Request {
+            agent: "main",
+            project: 7,
+            repo: "a",
+            branch,
+            digests,
+            allow_ci: false,
+            allow_large: false,
+            expect_head: None,
+            allow_force: false,
+            expect_replaces: None,
+            allow_foreign: false,
+            own_head: None,
+            confirm: false,
+            notify_shapes: false,
+            secrets,
+            allow_secrets: allow,
+            allow_unscannable: None,
+            ci_merge_base: false,
+            merge_own_only: false,
+        };
+        oberon::push::run(&gl, &c, &d.env(), &req).await
+    };
+    let one = [digest(weak)];
+    let two = [digest(weak), digest(other)];
+    let write = |branch: &str, text: &str| {
+        sh(&repo, &["checkout", "-q", "-B", branch, "origin/main"]);
+        std::fs::write(repo.join("c.txt"), text).unwrap();
+        sh(&repo, &["add", "c.txt"]);
+        sh(&repo, &["commit", "-q", "-m", "work"]);
+    };
+    write("uran/a", &format!("host={weak} {other}\n"));
+    // block (core 沒有給時的預設)：擋下，沒有識別，帶核准也沒用
+    for allow in [None, Some("x")] {
+        let out = push("uran/a", &one, OnSecret::Block, allow).await.unwrap();
+        assert!(out["secret_id"].is_null() && out["secret_hits"].is_array(), "{out}");
+    }
+    let out = push("uran/a", &one, OnSecret::Ask, None).await.unwrap();
+    assert_eq!(
+        (&out["reasons"], &out["secret_count"]),
+        (&json!(["secret"]), &json!(2)),
+        "{out}"
+    );
+    assert_eq!(
+        out["secret_hits"][0],
+        json!({"section": "diff", "file": "c.txt", "line": 1, "kind": "secret", "digest": 0})
+    );
+    let id = out["secret_id"].as_str().unwrap().to_string();
+    // 核准後又設定了一個秘密，也在這次的內容裡：要重新核准；設定改回 block：擋下
+    let out = push("uran/a", &two, OnSecret::Ask, Some(&id)).await.unwrap();
+    assert_eq!(out["reasons"], json!(["secret"]), "{out}");
+    assert_ne!(out["secret_id"], json!(id));
+    assert!(push("uran/a", &one, OnSecret::Block, Some(&id)).await.unwrap()["secret_id"].is_null());
+    // 同一份清單：通過檢查，開始推 (假的 GitLab 不收 push；推送後的結果由 core 的協定測試確認)
+    let pushing = |r: Result<serde_json::Value, String>| {
+        let e = r.expect_err("the mock server takes no push");
+        assert!(e.contains("git push failed"), "{e}");
+    };
+    pushing(push("uran/a", &one, OnSecret::Ask, Some(&id)).await);
+    // 另有 key 形狀：擋下 (秘密也列出)，不給識別
+    write("uran/b", &format!("host={weak} t=glpat-{}\n", "a".repeat(20)));
+    for mode in [OnSecret::Ask, OnSecret::Notify] {
+        let out = push("uran/b", &one, mode, None).await.unwrap();
+        assert_eq!(out["reasons"], json!(["secret"]), "{out}");
+        assert!(out["secret_id"].is_null(), "{out}");
+        let kinds: Vec<_> = out["secret_hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| &h["kind"])
+            .collect();
+        assert!(
+            kinds.contains(&&json!("glpat-")) && kinds.contains(&&json!("secret")),
+            "{out}"
+        );
+    }
+    // 分支名稱：改名即可，一律擋下
+    let named = format!("uran/{weak}");
+    write(&named, "ok\n");
+    for mode in [OnSecret::Ask, OnSecret::Notify] {
+        let out = push(&named, &one, mode, None).await.unwrap();
+        assert!(out["secret_id"].is_null(), "{out}");
+        assert_eq!(out["secret_hits"][0]["section"], "branch");
+    }
+    // notify：照推
+    write("uran/c", &format!("host={weak} {other}\n"));
+    pushing(push("uran/c", &two, OnSecret::Notify, None).await);
 }
 
 /// core 之前就有的任務 (oberon 重建後重送的) 不佔每小時的額度；新的照算
@@ -5756,6 +5886,8 @@ async fn fork_mrs_do_not_block_branches_of_the_same_name() {
                 own_head: None,
                 confirm: false,
                 notify_shapes: false,
+                secrets: oberon::push::OnSecret::Block,
+                allow_secrets: None,
                 allow_unscannable: None,
                 ci_merge_base: false,
                 merge_own_only: false,
@@ -6045,6 +6177,8 @@ impl Lab {
             own_head: None,
             confirm: true,
             notify_shapes: false,
+            secrets: oberon::push::OnSecret::Block,
+            allow_secrets: None,
             allow_unscannable: r.unscannable,
             ci_merge_base: r.ci,
             merge_own_only: r.merge,

@@ -113,6 +113,13 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `result`：`project_id`、`path`、`items`、`page`、`next_page`
         - `list_issues` 以 `confidential=false` 查詢，回傳中仍為機密的項目丟棄
         - 需要 `allow.review_mr`、`allow.process_issue`
+    - `list_mrs` 沒有 `project` 時跨專案，`group`、`reviewer`、`author` 至少一個；`group` 不可與 `project` 同時使用
+        - `group`：群組路徑 (不收數字 id)；被排除或與範圍沒有交集時拒絕，不查詢 GitLab。以 id 設定的專案先查路徑再判斷
+        - 有 `group`：`GET /groups/:id/merge_requests` (含子群組)；沒有：範圍只有一個專案或群組時查它，否則 `GET /merge_requests?scope=all`
+        - 以建立時間由新到舊排序，翻頁途中 MR 有更新也不會換頁；合併、關閉或新增仍會讓後面的移位
+        - `result`：`items` (另有 `project_id`、`path`、`sha`)、`filtered_out`、`page`、`next_page`、`truncated`；沒有頂層的 `project_id`、`path`
+        - 逐筆以範圍與排除過濾，讀不到專案路徑的也濾掉；`filtered_out` 為這頁濾掉的筆數，帶 `search`、`labels` 時為 `null` (否則能試出範圍外 MR 的內容)
+        - `truncated`：已到第 50 頁且該頁是滿的
 - `list_branches` (`project`、`search`、`page`)：每筆 `name`、`commit`、`committed_date`、`protected` (讀不到時為 `true`)、`default`、`merged`
 - `list_pipelines` (`project`、`ref`、`status`、`page`)：每筆 `id`、`ref`、`sha`、`status`、`source`、`created_at`、`updated_at`、`web_url`
     - `list_branches`、`list_pipelines` 需要 `allow.review_mr` 或 `allow.process_issue`
@@ -282,7 +289,9 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `allow_foreign`：選用，使用者已核准 (或設定為允許) 推到別人的分支
     - `own_head`：選用，uran 建立的分支最後一次由 uran 推上的 commit (core 的紀錄)；格式不對時忽略
     - `confirm`：選用，每次 push 都要核准 (`gitlab.approval.push = "ask"`)
-    - `notify_shapes`：選用，key 形狀只通知不擋下 (`gitlab.push_key_shapes = "notify"`)；已設定的秘密照樣擋下
+    - `notify_shapes`：選用，key 形狀只通知不擋下 (`gitlab.push_key_shapes = "notify"`)；已設定的秘密依 `secrets`
+    - `secrets`：選用，內容含已設定的秘密時 `block` (預設)、`ask`、`notify` (`gitlab.push_secrets`)
+    - `allow_secrets`：選用，使用者核准的 `secret_id`；現在的命中不同時不推，重新回報
     - `allow_unscannable`：選用，使用者核准的 `unscannable.id`；現在的清單不同時不推，重新回報
     - `ci_merge_base`：選用，CI 檔和 merge base 比對 (`gitlab.push_ci_merge_base`)；沒有時照嚴格的規則
     - `merge_own_only`：選用，不掃 merge 進來、已在 GitLab 上的內容 (`gitlab.push_merge_own_only`)；沒有時全部掃
@@ -301,11 +310,13 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 | 情況 | result |
 |---|---|
 | 已 push | `branch`、`head`、`commits`、`new_branch`、`ci_files`、`ci_base`、`forced` |
+| | `shape_hits`：`notify_shapes` 時的 key 形狀；`pushed_secrets`、`secret_count`：核准過或 `notify` 時的已設定的秘密 (格式同 `secret_hits`) |
 | 遠端分支已是同一個 commit (前一次 push 已完成) | 同上，`commits: 0`、`up_to_date: true`，不推送 (每次 push 都要核准時也不需核准；別人的分支沒有核准時為錯誤) |
-| 含秘密或 key 形狀，不 push | `needs_approval`、`reasons: ["secret"]`、`head`、`secret_hits` (最多 20 處，見下) |
+| 含不能核准的秘密或 key 形狀，不 push | `needs_approval`、`reasons: ["secret"]`、`head`、`secret_hits` (最多 20 處，見下) |
 | 需要核准，不 push | `needs_approval`、`reasons`、`head`、`commits`、`bytes`、`ci_files`、`ci_primary`、`ci_base` |
 | | `replaces`：force 時被覆蓋的 commit，否則 `null` |
 | | `unscannable`：有這個原因時的 `id`、`count`、`commits` (最多 50 筆 `{commit, why}`，`why` 為 `encoding` 或 `header`) |
+| | `secret_id`、`secret_hits`、`secret_count`：含已設定的秘密且 `secrets` 為 `ask` 時的識別 (所有命中的 sha256)、位置與總數 |
 | | `foreign_mr`、`foreign_author`：別人開的 MR 的 iid 與作者，否則 `null` |
 
 `secret_hits` 的每一處 (不含秘密或該行的內容)：
@@ -324,6 +335,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
 - `force`：既有分支不是祖先、分支符合 `force_push_branches`，且 `allow_force = false`
     - 不符合 pattern 時直接拒絕
 - `unscannable`：有宣告 UTF-8 以外的 `encoding` 或 header 讀不懂的 commit，且 `allow_unscannable` 不是現在的 `unscannable.id` (所有這類 commit 與原因的 sha256)
+- `secret`：含已設定的秘密、`secrets` 為 `ask`，且 `allow_secrets` 不是現在的 `secret_id`。沒有 `secret_id` 時不能核准 (`block`、key 形狀、分支名稱、掃描不完整、命中 10,000 處以上)
 - `foreign`：別人的分支，且 `allow_foreign = false`：有不是 bot 開的開啟中 MR，或已存在、不在 `branch_prefix` 與 `extra_branch_prefixes` 內、也不是 uran 最後推上的 commit
     - 限同一個專案的來源分支
     - 來源專案明確不同 (fork) 的 MR 不算；判斷不出來源專案、作者名稱不合法時直接拒絕

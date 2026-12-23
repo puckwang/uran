@@ -796,6 +796,12 @@ struct PushArgs {
     /// key 形狀只通知不擋下 (`gitlab.push_key_shapes = "notify"`)；已設定的秘密照樣擋下
     #[serde(default)]
     notify_shapes: bool,
+    /// 內容含已設定的秘密時 (`gitlab.push_secrets`；沒有這個欄位時擋下)
+    #[serde(default)]
+    secrets: push::OnSecret,
+    /// 使用者核准的命中清單 (`secret_id`)
+    #[serde(default)]
+    allow_secrets: Option<String>,
     /// 使用者核准的掃不到的 commit 清單 (`unscannable.id`)
     #[serde(default)]
     allow_unscannable: Option<String>,
@@ -2460,6 +2466,8 @@ impl Link {
                         own_head: a.own_head.as_deref().filter(|h| crate::git::valid_sha(h)),
                         confirm: a.confirm,
                         notify_shapes: a.notify_shapes,
+                        secrets: a.secrets,
+                        allow_secrets: a.allow_secrets.as_deref(),
                         allow_unscannable: a.allow_unscannable.as_deref(),
                         ci_merge_base: a.ci_merge_base,
                         merge_own_only: a.merge_own_only,
