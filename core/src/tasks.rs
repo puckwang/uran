@@ -3419,7 +3419,8 @@ mod tests {
         let (t, s) = store();
         let id = s.request_approval(0, "main", "comment", "c", "x", "").unwrap();
         let path: String = s.conn.path().unwrap().into();
-        assert!(Path::new(&path).starts_with(t.path()));
+        // macOS 的暫存目錄 /var 是 /private/var 的 symlink，SQLite 回報的是實際路徑
+        assert!(Path::new(&path).starts_with(t.path().canonicalize().unwrap()));
         let other = Connection::open(&path).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         s.conn.busy_timeout(std::time::Duration::ZERO).unwrap();

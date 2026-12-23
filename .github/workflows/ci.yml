@@ -1,7 +1,7 @@
 name: CI
 
 # PR 與 push 到 master 時自動跑快速檢查 (每個 job 1 分鐘內)；也可在 Actions 頁面手動執行 (Run workflow，選分支)。
-# image 建置、冒煙測試與 e2e (數分鐘到十幾分鐘) 只在手動勾選 full，或 PR 加上 ci:full label 時跑。
+# image 建置、冒煙測試、e2e 與 macOS 測試 (數分鐘到十幾分鐘) 只在手動勾選 full，或 PR 加上 ci:full label 時跑。
 # 只用 pull_request (不用 pull_request_target)：fork 的 PR 拿不到 secrets，token 為唯讀。
 on:
   pull_request:
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       full:
-        description: "也跑 image 建置、冒煙測試與 e2e (耗時)"
+        description: "也跑 image 建置、冒煙測試、e2e 與 macOS 測試 (耗時)"
         type: boolean
         default: false
 
@@ -280,6 +280,27 @@ jobs:
           URAN_TEST_OBERON_BIN: ${{ github.workspace }}/moons/oberon/target/debug/oberon
           URAN_TEST_FAKE_GITLAB_BIN: ${{ github.workspace }}/moons/oberon/target/debug/examples/fake_gitlab
           URAN_TEST_TITANIA_BIN: ${{ github.workspace }}/moons/titania/target/debug/titania
+
+  # core 在 macOS arm64 (與 release.yml 的 build 相同的 runner) 的測試：檔案系統、BSD 工具等 macOS 專有的問題在合併前發現。
+  # --no-fail-fast：一次列出所有失敗。macOS runner 常排很久，只在手動勾選 full 或 PR 有 ci:full label 時跑
+  macos:
+    if: inputs.full || contains(github.event.pull_request.labels.*.name, 'ci:full')
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable 分支 2026-10-15 (沒有版本 tag；toolchain 由 with 指定)
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: core
+      - run: cargo test --locked --no-fail-fast
 
   # 端到端 (core/tests/e2e/run.sh)：uran start + 所有容器 + 假 GitLab (TLS)，模擬 agent 的 MCP 呼叫並驗證網路隔離
   # 約 15 分鐘：只在手動勾選 full 或 PR 有 ci:full label 時跑 (合併前驗證)
