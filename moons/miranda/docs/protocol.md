@@ -141,6 +141,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `list_mrs`、`list_issues` | `project`：id 或 `group/project`，1..=255 | 同上；`list_issues` 不含機密 Issue | 670 秒 |
 | | `state`、`author`、`reviewer` (只限 MR)、`assignee` (只限 Issue)：選用，1..=255 | 需要對應的 `allow.review_mr` 或 `allow.process_issue` | |
 | | `labels`：選用，1..=10 個；`search`、`page` 同上 | | |
+| | `group` (只限 MR)：選用，1..=255，不可與 `project` 同時使用；`list_mrs` 的 `project` 可省略，但 `project`、`group`、`reviewer`、`author` 至少一個 | 跨專案時每筆另有 `path`、`sha`，並有 `filtered_out`、`truncated` | |
 | `list_branches` | `project`；`search`、`page` 同上 | 同上；每筆含 `protected` (讀不到時視為 `true`) | 670 秒 |
 | `list_pipelines` | `project`；`ref`、`status`：選用，1..=255；`page` 同上 | 同上 | 670 秒 |
 | `comment_on` | `project`：id 或 `group/project`；`kind`：`mr`、`issue`；`iid` | 對範圍內任一 MR、Issue 留言 (不需 claim)，清洗同 `comment` | 130 秒 |
@@ -207,13 +208,14 @@ core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `app
 
 | 欄位 | 規則 |
 |---|---|
-| `kind` | `tool`：PostToolUse；`tool_failure`：PostToolUseFailure；`redefine`：Bash 執行前，定義 alias、`hash -p`、`git -c include.path`，只用於通知、不算用量，要有 `target` |
+| `kind` | `tool`：PostToolUse；`tool_failure`：PostToolUseFailure；`redefine`：Bash 執行前，定義 alias、`hash -p`、`git -c include.path`，只用於通知、不算用量，要有 `target`；`notify`：Bash 執行前，指令拆開後符合權限模式 notify 的規則，同上，另要有 `rule` |
 | | 都要有 `tool`、不可有 `model` |
 | | `turn`：Stop、SubagentStop，不可有 `tool`、`skill` |
 | `tool`、`skill`、`model` | 選用，1..=128 個 `[A-Za-z0-9_.:@/-]` |
 | `input_tokens`、`output_tokens`、`cache_read_tokens`、`cache_creation_tokens`、`cache_creation_1h_tokens` | 選用，0..=10^9 的整數；`cache_creation_1h_tokens` (1 小時 TTL 的 cache write) 不可大於 `cache_creation_tokens` |
 | `claude_session` | 選用，Claude Code 的 session id (hook 輸入的 `session_id`)：8..=64 個小寫 hex 與 `-` |
-| `target` | 選用，只限 `tool` 與 `redefine`：Bash 的指令 (`redefine` 為換成規則寫法的那個定義) 或檔案路徑，1..=1024 位元組、不含控制字元 (hook 送前 256 字元，控制字元換成空白)；core 比對[權限模式](../../../docs/configuration.md#權限模式) notify 的規則，符合時通知存遮蔽秘密後的前 300 字元，其他不儲存 |
+| `target` | 選用，只限 `tool`、`redefine` 與 `notify`：Bash 的指令 (`redefine` 為換成規則寫法的那個定義，`notify` 為拆開後的那個指令) 或檔案路徑，1..=1024 位元組、不含控制字元 (hook 送前 256 字元，控制字元換成空白)；core 比對[權限模式](../../../docs/configuration.md#權限模式) notify 的規則 (`tool` 的 Bash 不比對，由 `notify` 回報)，符合時通知存遮蔽秘密後的前 300 字元，其他不儲存 |
+| `rule` | 只限 `notify`，必填：比對到的規則，1..=128 位元組、不含控制字元；core 只認內嵌且目前模式為 notify 的規則 |
 | 其他欄位、重複的 key、型別不符 | 400 |
 
 | 結果 | 回應 |

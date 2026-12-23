@@ -296,10 +296,27 @@ impl Scope {
             || self.project_paths.iter().any(|p| p.eq_ignore_ascii_case(path))
             || self.groups.iter().any(|g| under(path, g))
     }
+
+    /// 群組 `g` (含子群組) 整個被排除
+    pub fn excluded_group(&self, g: &str) -> bool {
+        self.exclude_groups
+            .iter()
+            .any(|x| x.eq_ignore_ascii_case(g) || under(g, x))
+    }
+
+    /// 群組 `g` (含子群組) 與範圍有交集：在設定的群組內，或包含設定的群組或專案路徑。
+    /// 以 id 設定的專案這裡不知道路徑，由 [`crate::listing`] 另外查
+    pub fn overlaps_group(&self, g: &str) -> bool {
+        self.project_paths.iter().any(|p| under(p, g))
+            || self
+                .groups
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(g) || under(g, s) || under(s, g))
+    }
 }
 
 /// `path` 在群組 `g` (含子群組) 底下 (不分大小寫)
-fn under(path: &str, g: &str) -> bool {
+pub fn under(path: &str, g: &str) -> bool {
     path.len() > g.len()
         && path.is_char_boundary(g.len())
         && path[..g.len()].eq_ignore_ascii_case(g)

@@ -7,7 +7,29 @@
 
 ## [Unreleased]
 
+### 升級注意
+- **放寬**：下列內建規則的預設變寬，自己以 `uran permission` 設過的不變。要維持原本的行為，在「設定 → 內建規則」改回「拒絕」
+    - 以 curl、wget 上傳：拒絕 → 執行並通知 (去處仍由 egress 白名單限制)
+    - `python -`、`python3 -`、`node -`：拒絕 → 執行並通知
+    - `sh`、`bash`、`zsh`、`sh -s`、`bash -s` (由 stdin 執行)：拒絕 → 詢問
+    - 以完整路徑執行 `/usr/`、`/bin/`、`/sbin/`、`/opt/` 下的指令：拒絕 → 執行，不通知 (去掉路徑後仍照其他規則比對)
+- **放寬**：push 含已設定的秘密由一律擋下改為等你核准。要維持擋下，設 `gitlab.push_secrets = "block"`
+
+### Added
+- WebUI「設定 → 內建規則」：逐條或整批調整內建的權限規則與要核准的動作，放寬前確認並說明風險，可恢復預設
+- `gitlab.push_secrets` (`block`、`ask`、`notify`，預設 `ask`)：push 含已設定的秘密時，核准頁列出檔案與行號，誤判時可放行那一次。分支名稱含秘密或掃描不完整時仍一律擋下
+- `gitlab_list` 的 `kind: mrs` 可跨專案：以 `group` 查一個群組 (含子群組)，或只帶 `reviewer`、`author` 查 bot 範圍內的所有專案。每筆附專案路徑與 HEAD sha；範圍外與排除的專案只回傳濾掉的筆數
+- Agent 工作時 Mac 不會閒置休眠，結束約 2 分鐘後恢復 (`uran agent` 的終端機開著時約 30 分鐘沒有動作後)；預設開啟，以 `agent.prevent_sleep` 或 WebUI 的設定關閉。闔上筆電仍會休眠
+- WebUI 對話的文字提到 Thread (標題或 id) 時顯示為有底色與圖示的標籤，點了開啟該 Thread；太短的標題要加引號才算
+
+### Fixed
+- 直接在 GitLab 上送出或刪除 bot 的 draft note 後，WebUI 的待處理不再一直顯示「MR 上有 N 則 bot 的 draft note 待送出」：每 2 分鐘與 GitLab 對齊，不必打開任務面板
+- 模式為「執行並通知」的 Bash 規則，指令寫在 heredoc、`cd x && …` 之後或包裝指令內時沒有通知；改為執行前拆開比對，指令失敗也通知
+- 修正 uid 不是 1000 的主機 (macOS 通常是 501) 以 `uran ssh add` 加入 SSH key 後，`uran start` 建置 agent image 失敗 (`groupadd` 的 exit status 4)
+- 修正有 SELinux 的主機 (含 macOS 的 Podman machine) 上，agent 連不到簽章容器的 socket，SSH 無法登入
+
 ### Changed
+- 內建給 Agent 的規則加上 Python 的執行方式：用檔案、`-c` 或 `-m`，不用每次都會通知你的 `python3 -`
 - 對話與 Thread 不再因紀錄大小中斷：紀錄滿 16 MiB 時自動換新的檔案，同一段對話一直接著用；先前達到上限的對話升級後也能接著用。每段保留最近約 256 MiB，更舊的紀錄刪除，畫面開頭會說明
 - 對話的圖片滿 64 MiB 後不再停止保存：保留最近約 32 到 64 MiB，更早的顯示「圖片已清除」
 - 開啟長對話先讀最新的內容 (最多 2000 個事件)，更早的按「讀取更早的內容」再讀，開啟時間不再隨對話變長
@@ -15,7 +37,11 @@
 ## [0.6.1] - 2026-12-23
 
 ### 升級注意
-- 從 0.5.0 直接升級時，先看 0.6.0 的升級注意
+- 0.6.0 沒有發 Release：從 0.5.0 升級時，[0.6.0 的升級注意](https://github.com/puckwang/uran/blob/v0.6.1/CHANGELOG.md#060---2026-12-23)全部適用，重點如下
+- **放寬**：沒有自己設定過「代你核准」的 Agent，開著指揮時主對話可以代你核准的範圍變大 (force push、套件、改 Claude 設定以外全部，含 Bash、Edit 等權限詢問；仍只限 Opus、30 秒後才生效並通知你)。要維持原本的範圍，在 Agent 頁只留「留言」「改 CI 檔」「開 MR」
+- `settings.toml` 與 `tasks.db` 都有遷移，不支援降回 0.5.0；升級時自動備份，退回的步驟見 0.6.0 的升級注意
+- 升級後第一次 `uran start` 會重建服務的 image 與容器；還在等你決定的 `create_mr` 與 `comment` 核准會失效
+- 有些指令與 Bash 規則的行為不相容，腳本或 CI 有用到時要調整，見 0.6.0 標示「不相容」的條目
 
 ### Changed
 - 每段對話 (含 Thread) 的紀錄上限由 16 MiB 調高為 64 MiB：先前出現「這段對話已達大小上限」或因此標為失敗的對話，升級後可以直接送出下一句。所有對話合計仍為 2 GiB，超過時由最舊的開始刪除

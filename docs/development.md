@@ -67,7 +67,7 @@ B 層以 `uran start` 啟動所有容器，假 GitLab 以 TLS 放在 outbound �
 - `/mirrors` 與使用者層級的 Claude 設定唯讀，mirror 的 config 不含 token，`~/.claude` 搬不走。
 - 主機上修改設定後，`uran start` 重建容器並套用；掛載點被換成 symlink 時換回。
 
-A 層的 oberon 以 feature `insecure-test-transport` 編譯，見 [oberon 開發](../moons/oberon/docs/development.md#跨程序與端到端測試)。B 層維持 https，只在 CI 把 `core/tests/e2e/oberon-ca/` 的測試 CA 加進 oberon image。
+A 層的 oberon 以 feature `insecure-test-transport` 編譯，見 [oberon 開發](../moons/oberon/docs/development.md#跨程序與端到端測試)。B 層維持 https，只在 CI 把 `core/tests/e2e/oberon-ca/` 的測試 CA 加進 oberon image，並以 `core/tests/e2e/miranda-wait/` 讓 miranda 等核准的時間為 0 (同 A 層，否則核准步驟要等滿 10 分鐘)。
 
 本機執行 A 層。沒有設定環境變數時 `cargo test` 略過 A 層並印出原因；CI 設定 `URAN_REQUIRE_PROTOCOL_TESTS=1`，缺少 binary 時失敗。
 
@@ -96,7 +96,7 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
 | 模式 | job | 時間 |
 |---|---|---|
 | 預設 | `check`、`sinks`、`licenses`、`third-party-licenses`、`web`、`protocol` | 每個 job 1 分鐘內 |
-| 手動勾選 `full`，或 PR 加上 `ci:full` label | 另跑 image 建置、冒煙測試與 e2e | 數分鐘到十幾分鐘 |
+| 手動勾選 `full`，或 PR 加上 `ci:full` label | 另跑 image 建置、冒煙測試、e2e 與 macOS 測試 | 數分鐘到十幾分鐘 |
 
 只在必要時跑 `full`，例如合併前、改了 compose 或 Containerfile。
 
@@ -115,6 +115,7 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
 | `prospero` | image 實際啟動的冒煙測試 |
 | `protocol` | 整合測試 A 層 |
 | `e2e` | 整合測試 B 層 |
+| `macos` | core 在 macOS arm64 (`macos-15`，與釋出相同) 的 `cargo test --no-fail-fast`；檔案系統不分大小寫、BSD 工具等 macOS 專有的問題在合併前發現 |
 
 ## 試跑
 

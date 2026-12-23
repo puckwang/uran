@@ -1675,18 +1675,22 @@ fn the_hook_answers_in_the_pretooluse_format_and_fails_closed() {
     }
 }
 
-/// 定義 alias、hash 表、include 時在執行前就回報 (寫法不影響)；拒絕的、只用到的不回報
-#[test]
-fn redefinitions_are_reported_before_the_command_runs() {
-    let rules = serde_json::json!({"permissions": {"deny": ["Bash(git push *--force*)"], "ask": []}});
+/// 執行 hook 的 `main`，回傳每個指令送出的 `POST /hook` 的 body (`cases`：指令與預期的筆數；`notify`：通知規則的檔案內容)
+fn reports(cases: &[(&str, usize)], notify: Option<&str>) -> Vec<Vec<serde_json::Value>> {
+    let rules = serde_json::json!({"permissions": {"deny": ["Bash(git push *--force*)"], "ask": ["Bash(sh)"]}});
     let dir = tempfile::tempdir().unwrap();
     let settings = dir.path().join("s.json");
     std::fs::write(&settings, rules.to_string()).unwrap();
+    let list = dir.path().join("n.json");
+    if let Some(n) = notify {
+        std::fs::write(&list, n).unwrap();
+    }
     // 收下每個 POST /hook，印出 [路徑, agent, body]；沒有回報時逾時
     let code = format!(
         "import contextlib, io, os, socket\n\
          os.environ.update(URAN_AGENT='main', URAN_SESSION='0123456789abcdef')\n\
          b.SETTINGS = {:?}\n\
+         b.NOTIFY = {:?}\n\
          cases = json.load(sys.stdin)\n\
          srv = socket.create_server(('127.0.0.1', 0))\n\
          b.MIRANDA = '127.0.0.1:%d' % srv.getsockname()[1]\n\
@@ -1706,11 +1710,21 @@ fn redefinitions_are_reported_before_the_command_runs() {
          \x20       c.sendall(b'HTTP/1.1 204 x\\r\\nContent-Length: 0\\r\\n\\r\\n')\n\
          \x20       c.close()\n\
          \x20       assert line[:2] == ['POST', '/hook'] and h['x-uran-agent'] == 'main' and h['x-uran-session'] == '0123456789abcdef', h\n\
-         \x20       assert (body.pop('kind'), body.pop('tool'), body.pop('claude_session')) == ('redefine', 'Bash', '01234567-ab')\n\
-         \x20       got.append(body['target'])\n\
+         \x20       assert (body.pop('tool'), body.pop('claude_session')) == ('Bash', '01234567-ab')\n\
+         \x20       got.append(body)\n\
          \x20   print(json.dumps(got))",
-        settings.to_str().unwrap()
+        settings.to_str().unwrap(),
+        list.to_str().unwrap()
     );
+    py(&code, Some(&serde_json::to_string(cases).unwrap()))
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// 定義 alias、hash 表、include 時在執行前就回報 (寫法不影響)；拒絕的、只用到的不回報
+#[test]
+fn redefinitions_are_reported_before_the_command_runs() {
     let many = (0..7).map(|i| format!("alias a{i}=ls")).collect::<Vec<_>>().join("; ");
     let long = format!("true {}; alias g='git push'", "x".repeat(400));
     let cases: Vec<(&str, Vec<&str>)> = vec![
@@ -1736,10 +1750,102 @@ fn redefinitions_are_reported_before_the_command_runs() {
         ("alias g='git push --force'", vec![]),
         ("alias; hash -r; echo alias g=x; git -c a.b=c log", vec![]),
     ];
-    let input = serde_json::to_string(&cases.iter().map(|(c, w)| (c, w.len())).collect::<Vec<_>>()).unwrap();
-    let out = py(&code, Some(&input));
-    for ((cmd, want), got) in cases.iter().zip(out.lines()) {
-        assert_eq!(&serde_json::from_str::<Vec<String>>(got).unwrap(), want, "{cmd}");
+    let counts: Vec<_> = cases.iter().map(|(c, w)| (*c, w.len())).collect();
+    for ((cmd, want), got) in cases.iter().zip(reports(&counts, None)) {
+        assert!(got.iter().all(|b| b["kind"] == "redefine"), "{cmd}: {got:?}");
+        assert_eq!(
+            &got.iter().map(|b| b["target"].as_str().unwrap()).collect::<Vec<_>>(),
+            want,
+            "{cmd}"
+        );
+    }
+}
+
+/// 模式為「通知」的規則：以拆開的指令比對，heredoc、`cd x &&`、包裝指令、引號、換行都躲不過通知；拒絕的不回報
+#[test]
+fn notify_rules_are_reported_for_wrapped_commands() {
+    let notify = serde_json::json!([
+        "Bash(python3 -)",
+        "Bash(git config *)",
+        "Bash(curl*-d *)",
+        "Bash(*/curl*-d *)",
+        "Bash(*/curl* -T*)",
+        "Bash(cat /proc/*/environ)",
+        "Bash(tmux kill-*)",
+        "Bash(/usr/*)",
+        "Edit(//workspace/**)"
+    ])
+    .to_string();
+    let py3 = ("Bash(python3 -)", "python3 -");
+    let config = ("Bash(git config *)", "git config user.name x");
+    let long = format!("true {}; git config user.name x", "x".repeat(600));
+    let heredoc = format!("cat > d.md <<'EOF'\n{}EOF", "see /curl -d docs\n".repeat(20_000));
+    let cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
+        ("python3 - <<'EOF'\nprint(1)\nEOF", vec![py3]),
+        ("cat x.py | /usr/bin/python3 -", vec![py3]),
+        ("cd /tmp && git config user.name x", vec![config]),
+        ("env A=1 git -C /x c\"onf\"ig user.name x", vec![config]),
+        ("sh -c 'git config user.name x'", vec![config]),
+        ("A=1 git config user.name x", vec![config]),
+        ("echo \"$(git config user.name x)\"", vec![config]),
+        (long.as_str(), vec![config]),
+        ("curl -sd@f http://h", vec![("Bash(curl*-d *)", "curl -d ")]),
+        (
+            "tmux kill-server; tmux kill-session",
+            vec![
+                ("Bash(tmux kill-*)", "tmux kill-server"),
+                ("Bash(tmux kill-*)", "tmux kill-session"),
+            ],
+        ),
+        // 一個指令只通知一次：包裝、路徑、換成規則的寫法都算同一個
+        (
+            "/usr/bin/curl -d @f http://h",
+            vec![("Bash(curl*-d *)", "curl -d @f http://h")],
+        ),
+        (
+            "xargs curl -d @f http://h",
+            vec![("Bash(curl*-d *)", "curl -d @f http://h")],
+        ),
+        (
+            "cat /proc/1/environ",
+            vec![("Bash(cat /proc/*/environ)", "cat /proc/1/environ")],
+        ),
+        // 絕對路徑的規則：每個指令以保留路徑的寫法比對
+        ("cd /w && /usr/bin/ls", vec![("Bash(/usr/*)", "/usr/bin/ls")]),
+        (
+            "/usr/bin/ls; tmux kill-server",
+            vec![
+                ("Bash(tmux kill-*)", "tmux kill-server"),
+                ("Bash(/usr/*)", "/usr/bin/ls"),
+            ],
+        ),
+        // heredoc 的內文不比對 (很長時也不會逾時而變成詢問)
+        (heredoc.as_str(), vec![]),
+        ("/usr/bin/ls -l", vec![("Bash(/usr/*)", "/usr/bin/ls -l")]),
+        // 拒絕的、不相符的、只是文字的：不回報
+        ("git config user.name x; git push --force o m", vec![]),
+        ("git status; echo 'git config user.name x'", vec![]),
+        ("python3 <<EOF\nprint(1)\nEOF", vec![]),
+    ];
+    let counts: Vec<_> = cases.iter().map(|(c, w)| (*c, w.len())).collect();
+    for ((cmd, want), got) in cases.iter().zip(reports(&counts, Some(&notify))) {
+        assert_eq!(got.len(), want.len(), "{cmd}: {got:?}");
+        for ((rule, target), b) in want.iter().zip(&got) {
+            assert_eq!(
+                (b["kind"].as_str(), b["rule"].as_str()),
+                (Some("notify"), Some(*rule)),
+                "{cmd}"
+            );
+            assert!(b["target"].as_str().unwrap().starts_with(target), "{cmd}: {b}");
+        }
+    }
+    // 檔案缺少或壞掉：不通知，不影響指令的判斷 (不輸出詢問)
+    for bad in [None, Some("{"), Some("7"), Some("[1, \"Bash(\"]")] {
+        assert_eq!(
+            reports(&[("git config user.name x", 0)], bad),
+            vec![Vec::<serde_json::Value>::new()],
+            "{bad:?}"
+        );
     }
 }
 

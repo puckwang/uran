@@ -191,6 +191,7 @@ const KEYS: &[&str] = &[
     "agent.audit_source",
     "agent.decoys",
     "agent.decoy_locations",
+    "agent.prevent_sleep",
     "gitlab.enabled",
     "gitlab.url",
     "gitlab.trigger_users",
@@ -240,6 +241,7 @@ const KEYS: &[&str] = &[
     "gitlab.approval.claim",
     "gitlab.push_foreign",
     "gitlab.push_key_shapes",
+    "gitlab.push_secrets",
     "gitlab.push_ci_merge_base",
     "gitlab.push_merge_own_only",
     "gitlab.comment_filters.refs",
@@ -300,6 +302,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("agent.decoys", Level::Direct),
     // 移除位置是放寬 (--yes，WebUI 稽核記 loosening)
     ("agent.decoy_locations", Level::Direct),
+    ("agent.prevent_sleep", Level::Direct),
     ("gitlab.enabled", Level::Direct),
     // 改網址時 bot token 會送到新的主機：終端機確認，套用時刪除 token
     ("gitlab.url", Level::Confirm),
@@ -352,6 +355,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.approval.claim", Level::Direct),
     ("gitlab.push_foreign", Level::Direct),
     ("gitlab.push_key_shapes", Level::Direct),
+    ("gitlab.push_secrets", Level::Direct),
     // 增加專案是放寬 (--yes，WebUI 稽核記 loosening)
     ("gitlab.push_ci_merge_base", Level::Direct),
     ("gitlab.push_merge_own_only", Level::Direct),
@@ -438,7 +442,13 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
         || (key.starts_with("gitlab.comment_filters.") && field != "mentions")
         || matches!(
             field,
-            "enabled" | "allow_untrusted_creators" | "telemetry" | "state_labels" | "decoys" | "comment_draft"
+            "enabled"
+                | "allow_untrusted_creators"
+                | "telemetry"
+                | "state_labels"
+                | "decoys"
+                | "comment_draft"
+                | "prevent_sleep"
         );
     Ok(match field {
         _ if boolean => match raw {
@@ -554,6 +564,8 @@ fn gitlab_widened(o: &crate::config::GitlabConfig, n: &crate::config::GitlabConf
         || policy_rank(&n.push_foreign) > policy_rank(&o.push_foreign)
         // push 的 key 形狀從擋下改為只通知
         || (n.push_key_shapes == "notify" && o.push_key_shapes != "notify")
+        // push 含已設定的秘密：block → ask → notify
+        || secret_rank(&n.push_secrets) > secret_rank(&o.push_secrets)
         // push 的 CI 比對、merge 掃描放寬的專案變多
         || crate::config::projects_added(&o.push_ci_merge_base, &n.push_ci_merge_base)
         || crate::config::projects_added(&o.push_merge_own_only, &n.push_merge_own_only)
@@ -618,6 +630,15 @@ fn web_opened(old: &Config, new: &Config) -> bool {
 fn policy_rank(p: &str) -> u8 {
     match p {
         "allow" => 2,
+        "ask" => 1,
+        _ => 0,
+    }
+}
+
+/// `gitlab.push_secrets` 由嚴到寬
+fn secret_rank(p: &str) -> u8 {
+    match p {
+        "notify" => 2,
         "ask" => 1,
         _ => 0,
     }
@@ -979,6 +1000,7 @@ fn set_effect(key: &str) -> &'static str {
         "agent.decoys" | "agent.decoy_locations" => {
             "saved; the core daemon applies it within 20 s (or when `uran start` starts it)"
         }
+        "agent.prevent_sleep" => "saved; the core daemon applies it within 10 s (macOS only)",
         "agent.telemetry" => "saved; applies to the next session",
         "agent.image_max_age_days" => "saved; applies to the next check",
         "web.chat_minutes" | "web.chat_images" => "saved; applies to the next turn",
@@ -1224,6 +1246,15 @@ mod tests {
         assert!(loosening(&cfg, &notify) && !loosening(&notify, &cfg));
         for bad in ["Notify", "off", "allow", "", " block"] {
             assert!(apply_set(&cfg, "gitlab.push_key_shapes", Some(bad)).is_err(), "{bad:?}");
+        }
+        // push 含已設定的秘密：block → ask (預設) → notify 越來越寬
+        let set = |v: &str| apply_set(&cfg, "gitlab.push_secrets", Some(v)).unwrap();
+        let (block, ask, notify) = (set("block"), set("ask"), set("notify"));
+        assert_eq!(cfg.gitlab.push_secrets, "ask");
+        assert!(loosening(&block, &ask) && loosening(&ask, &notify) && loosening(&block, &notify));
+        assert!(!loosening(&notify, &ask) && !loosening(&ask, &block) && !loosening(&cfg, &ask));
+        for bad in ["Ask", "allow", "silent", "", "ask "] {
+            assert!(apply_set(&cfg, "gitlab.push_secrets", Some(bad)).is_err(), "{bad:?}");
         }
         // push 檢查放寬的專案：增加 (含 `*`) 要確認，減少或只差大小寫不用
         for key in ["gitlab.push_ci_merge_base", "gitlab.push_merge_own_only"] {
@@ -1779,6 +1810,23 @@ mod tests {
         }
     }
 
+    /// agent.prevent_sleep：預設開啟；開關都不是放寬；只接受 true、false
+    #[test]
+    fn prevent_sleep_is_a_plain_switch() {
+        let cfg = Config::default();
+        assert!(cfg.agent.prevent_sleep, "on by default");
+        let off = apply_set(&cfg, "agent.prevent_sleep", Some("false")).unwrap();
+        assert!(!off.agent.prevent_sleep);
+        assert!(!loosening(&cfg, &off) && !loosening(&off, &cfg));
+        assert!(
+            apply_set(&off, "agent.prevent_sleep", None)
+                .unwrap()
+                .agent
+                .prevent_sleep
+        );
+        assert!(apply_set(&cfg, "agent.prevent_sleep", Some("no")).is_err());
+    }
+
     /// agent.decoys：預設開啟；關閉需 --yes (放寬)，開啟不需
     #[test]
     fn decoys_key() {
@@ -2194,6 +2242,7 @@ mod tests {
     fn config_set_says_when_it_applies() {
         assert!(set_effect("web.chat_minutes").contains("next turn"));
         assert!(set_effect("agent.decoys").contains("20 s"));
+        assert!(set_effect("agent.prevent_sleep").contains("10 s"));
         assert!(set_effect("agent.telemetry").contains("next session"));
         assert!(set_effect("gitlab.enabled").contains("applies now"));
         assert!(set_effect("agent.memory").contains("uran start"));
