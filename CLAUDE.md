@@ -103,10 +103,11 @@ podman compose run --rm dev sh -c "cargo install --locked cargo-about --version 
 ```sh
 (cd moons/miranda && cargo build --locked) && (cd moons/titania && cargo build --locked)
 (cd moons/oberon && cargo clippy --locked --all-targets --features insecure-test-transport -- -D warnings \
-  && cargo build --locked --features insecure-test-transport --bin oberon --example fake_gitlab)
+  && cargo build --locked --features insecure-test-transport --bin oberon --example fake_gitlab --example fake_github)
 (cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 URAN_TEST_MIRANDA_BIN=$PWD/../moons/miranda/target/debug/miranda \
   URAN_TEST_OBERON_BIN=$PWD/../moons/oberon/target/debug/oberon URAN_TEST_TITANIA_BIN=$PWD/../moons/titania/target/debug/titania \
-  URAN_TEST_FAKE_GITLAB_BIN=$PWD/../moons/oberon/target/debug/examples/fake_gitlab cargo test --locked --test protocol)
+  URAN_TEST_FAKE_GITLAB_BIN=$PWD/../moons/oberon/target/debug/examples/fake_gitlab \
+  URAN_TEST_FAKE_GITHUB_BIN=$PWD/../moons/oberon/target/debug/examples/fake_github cargo test --locked --test protocol)
 (cd core && cargo build --release --locked) && URAN_E2E_LOCAL=1 bash core/tests/e2e/run.sh   # 需要 docker；會取代本機 uran 的 image 與容器，先 uran down (CI 以 CI=true 執行)
 ```
 

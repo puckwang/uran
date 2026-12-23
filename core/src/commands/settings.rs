@@ -2121,6 +2121,58 @@ mod tests {
     }
 
     #[test]
+    fn github_keys_and_loosening() {
+        let mut cfg = Config::default();
+        for (k, v) in [
+            ("github.owners", "acme"),
+            ("github.repos", "other/app"),
+            ("github.extra_branch_prefixes", "fix/"),
+            ("github.public_repos", "allow"),
+            ("github.approval.push_ci", "auto"),
+        ] {
+            let new = apply_set(&cfg, k, Some(v)).unwrap();
+            assert!(loosening(&cfg, &new), "{k}");
+            // 反方向是收緊
+            assert!(!loosening(&new, &cfg), "{k}");
+            cfg = new;
+        }
+        // 缺少 App ID 時不能啟用
+        assert!(apply_set(&cfg, "github.enabled", Some("true")).is_err());
+        cfg = apply_set(&cfg, "github.app_id", Some("12345")).unwrap();
+        let on = apply_set(&cfg, "github.enabled", Some("true")).unwrap();
+        assert!(loosening(&cfg, &on));
+        for (k, v) in [
+            ("github.exclude", "acme/secret"),
+            ("github.owners", ""),
+            ("github.public_repos", "ask"),
+            ("github.allow.create_pr", "false"),
+            ("github.approval.create_pr", "ask"),
+            ("github.enabled", "false"),
+        ] {
+            let new = apply_set(&on, k, Some(v)).unwrap();
+            assert!(!loosening(&on, &new), "{k}={v}");
+            if k != "github.approval.create_pr" {
+                assert!(loosening(&new, &on), "{k}: undoing it");
+            }
+        }
+        for (k, v) in [
+            ("github.app_id", "-1"),
+            ("github.app_id", "x"),
+            ("github.repos", "acme"),
+            ("github.repos", "acme/app/extra"),
+            ("github.repos", "../app"),
+            ("github.repos", "https://github.com/acme/app"),
+            ("github.owners", "acme/app"),
+            ("github.owners", "a--b/.."),
+            ("github.public_repos", "ALLOW"),
+            ("github.approval.push", "never"),
+            ("github.url", "https://ghe.example"),
+        ] {
+            assert!(apply_set(&on, k, Some(v)).is_err(), "{k}={v}");
+        }
+    }
+
+    #[test]
     fn gitlab_keys_and_loosening() {
         let mut cfg = Config::default();
         for (k, v) in [

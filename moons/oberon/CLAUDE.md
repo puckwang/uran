@@ -45,7 +45,7 @@ cargo test --locked
 cargo deny check
 # 跨程序測試用的 build (root 的 protocol job)
 cargo clippy --locked --all-targets --features insecure-test-transport -- -D warnings
-cargo build --locked --features insecure-test-transport --bin oberon --example fake_gitlab
+cargo build --locked --features insecure-test-transport --bin oberon --example fake_gitlab --example fake_github
 ```
 
 主機沒有 Rust 工具鏈時，改用容器 (`podman compose` 與 `docker compose` 可互換)：

@@ -652,4 +652,42 @@ mod tests {
         assert!(src.contains("pub const GITHUB_ID_BASE: u64 = 1 << 52;"));
         assert_eq!(ID_BASE, 1 << 52);
     }
+
+    /// 啟用後 agent 拿不到 PAT (以 PAT 直接 push 會略過掃描與核准)；容器只在啟用、App ID 與私鑰都有時啟動
+    #[test]
+    fn enabling_withholds_the_token_and_starts_the_services() {
+        use crate::cli::Service;
+        use crate::commands::{compose_env, services_for};
+        use crate::config::Config;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        crate::secrets::set(&home, "github", "ghp_personal_token").unwrap();
+        let mut cfg = Config::with_workspace(Some("/Volumes/Work/agents"));
+        let env = |cfg: &Config| compose_env(&home, cfg).unwrap();
+        let token = |cfg: &Config| env(cfg).into_iter().find(|(k, _)| k == "URAN_GITHUB_TOKEN").unwrap().1;
+        let started = |cfg: &Config| services_for(&home, cfg).contains(&Service::OberonGithub);
+        assert_eq!(token(&cfg), "ghp_personal_token");
+        cfg.github = GithubConfig {
+            enabled: true,
+            app_id: 12345,
+            owners: vec!["acme".into()],
+            ..Default::default()
+        };
+        // 還沒有私鑰：不啟動，但也不退回 PAT
+        assert_eq!(token(&cfg), "");
+        assert!(!started(&cfg));
+        for bad in ["", "not a key", &pem("PRIVATE KEY", EC)] {
+            assert!(crate::secrets::set(&home, KEY_SECRET, bad).is_err(), "{bad:?}");
+        }
+        crate::secrets::set(&home, KEY_SECRET, &pem("RSA PRIVATE KEY", PKCS1)).unwrap();
+        assert!(started(&cfg) && services_for(&home, &cfg).contains(&Service::EgressGithub));
+        // 私鑰不進任何容器的環境變數
+        let key = crate::secrets::get(&home, KEY_SECRET).unwrap().unwrap();
+        assert!(!key.contains('\n'), "stored in one line");
+        let part = key_fragment(&key).unwrap();
+        assert!(env(&cfg).iter().all(|(_, v)| !v.contains(&part)));
+        cfg.github.enabled = false;
+        assert!(!started(&cfg));
+        assert_eq!(token(&cfg), "ghp_personal_token");
+    }
 }

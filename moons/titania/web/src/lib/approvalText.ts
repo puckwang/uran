@@ -58,6 +58,8 @@ const LOOSENS: Record<string, string> = {
   "allows more force pushes or discarding of git changes": "核准後 Agent 更容易 force push 或捨棄 git 的修改",
   "makes the bot's comments visible to everyone who can see the merge request or issue (not only project members)": "核准後看得到 MR 或 Issue 的人都看得到 bot 的留言，不限專案成員",
   "widens what the GitLab connector may read or post": "核准後 bot 在 GitLab 能讀取或發出的內容會變多",
+  "lets agents push and open pull requests in public GitHub repositories without asking (everyone can see them at once)": "核准後 Agent 推送或開 PR 到公開的 repo 都不會再問你，所有人馬上看得到",
+  "widens what the GitHub connector may read or write": "核准後 Agent 在 GitHub 能讀取或寫入的內容會變多",
   "allows agents to do more than before": "核准後 Agent 能做的事會變多",
 };
 const loosensText = (v: string) => (Object.hasOwn(LOOSENS, v) ? LOOSENS[v]! : `核准後會放寬限制：${v}`);

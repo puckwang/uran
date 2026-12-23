@@ -147,7 +147,7 @@ fn check_key(key: &str) -> Result<()> {
             "{key} can only be changed by the user in a terminal: give them `uran config set {key} <value>`"
         ))),
         None => Err(Error::new(format!(
-            "unknown setting {shown:?}; see docs/configuration.md and docs/gitlab/configuration.md in the uran skill"
+            "unknown setting {shown:?}; see docs/configuration.md, docs/gitlab/configuration.md and docs/github/configuration.md in the uran skill"
         ))),
     }
 }
@@ -489,6 +489,7 @@ pub fn info(store: &Store, env: &Env, agent: &str, session: &str, source: Option
             "forwards": e.forwards,
         },
         "gitlab": cfg.gitlab.enabled,
+        "github": cfg.github.enabled,
     });
     if from.untrusted {
         out["note"] =
