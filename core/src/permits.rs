@@ -414,6 +414,24 @@ pub enum Risk {
     Other,
 }
 
+impl Risk {
+    /// 分類的名稱 (WebUI 依它分組)
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Risk::High => "high",
+            Risk::ClaudeFiles => "claude_files",
+            Risk::Background => "background",
+            Risk::Source => "source",
+            Risk::Redefine => "redefine",
+            Risk::Upload => "upload",
+            Risk::Stdin => "stdin",
+            Risk::Shell => "shell",
+            Risk::Path => "path",
+            Risk::Other => "other",
+        }
+    }
+}
+
 /// 一起設定的規則 (`uran config set <鍵>`、WebUI)：各條規則仍存在 `permissions.rules`，也能以 `uran permission` 分開設定
 pub const GROUPS: [(&str, Risk); 2] = [
     ("permissions.redefine", Risk::Redefine),
@@ -684,6 +702,42 @@ pub fn embedded_rules() -> Result<Vec<(String, Mode)>> {
         }
     }
     Ok(out)
+}
+
+/// 每個動作與規則：(名稱, 分類, 目前的模式, 預設的模式)
+pub fn all(cfg: &Config) -> Result<Vec<(String, &'static str, Mode, Mode)>> {
+    let actions = ACTIONS
+        .iter()
+        .map(|a| (a.to_string(), "action", action_mode(cfg, a), Mode::Ask));
+    let rules = embedded_rules()?.into_iter().map(|(r, e)| {
+        let (kind, now, default) = (risk(&r).as_str(), rule_mode(cfg, &r, e), default_mode(cfg, &r, e));
+        (r, kind, now, default)
+    });
+    Ok(actions.chain(rules).collect())
+}
+
+/// 把幾個動作或規則改成 `mode` (`None` 為恢復預設)。選了與預設相同的模式也存：之後預設變寬時不跟著變。
+/// 有不認得的名稱、動作設成 deny 時整批不改
+pub fn set_modes(cfg: &Config, names: &[&str], mode: Option<Mode>) -> Result<Config> {
+    let known = all(cfg)?;
+    let mut new = cfg.clone();
+    for name in names {
+        let (_, kind, ..) = known
+            .iter()
+            .find(|(n, ..)| n == name)
+            .ok_or_else(|| Error::new(format!("{name} is not a configurable permission")))?;
+        let map = if *kind == "action" {
+            &mut new.permissions.actions
+        } else {
+            &mut new.permissions.rules
+        };
+        match mode {
+            Some(m) => map.insert(name.to_string(), m.as_str().into()),
+            None => map.remove(*name),
+        };
+    }
+    check(&new)?;
+    Ok(new)
 }
 
 /// 模式為 `notify` 的 Bash 規則：managed-settings 沒有它們，另寫給 `bash-rules.py` 在執行前比對與回報 (`assets::NOTIFY_RULES`)。

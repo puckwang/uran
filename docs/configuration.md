@@ -373,7 +373,7 @@ flowchart LR
 
 ## 權限模式
 
-`[permissions]`：要核准的動作與 managed-settings 的規則，各自設定怎麼處理。原則是以通知取代禁用。以 `uran permission` 修改 ([CLI](cli/policy.md#uran-permission))。
+`[permissions]`：要核准的動作與 managed-settings 的規則，各自設定怎麼處理。原則是以通知取代禁用。以 `uran permission` ([CLI](cli/policy.md#uran-permission)) 或 WebUI 的「設定 → 內建規則」逐條修改。
 
 | 模式 | 行為 |
 |---|---|

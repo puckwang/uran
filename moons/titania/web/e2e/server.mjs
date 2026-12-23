@@ -216,6 +216,26 @@ const initialDrafts = () => [
 ];
 
 /** 私有 registry 的初始值 */
+/** 內建規則的樣本 (分類與預設同 core 的 permits.rs) */
+function initialPermissions() {
+  const row = (name, kind, mode, def = mode) => ({ name, kind, mode, default: def });
+  return [
+    ...["package", "forward", "transfer", "schedule"].map((n) => row(n, "action", "ask")),
+    row("Read(~/.netrc)", "high", "deny"),
+    row("Bash(git config *)", "high", "deny"),
+    row("Bash(git remote *)", "high", "deny"),
+    ...["-d", "--data*", "-F", "--form*", "-T", "--upload-file*"].map((o) => row(`Bash(curl*${o} *)`, "upload", "notify")),
+    row("Bash(npx --registry*)", "source", "ask"),
+    row("Bash(sh)", "shell", "ask"),
+    row("Bash(python3 -)", "stdin", "deny", "notify"),
+    row("Bash(alias *=*)", "redefine", "notify"),
+    row("Edit(//workspace/**/CLAUDE.md)", "claude_files", "ask"),
+    row("Bash(uran-bg start*)", "background", "notify"),
+    row("Bash(/usr/*)", "path", "silent"),
+    row("Bash(claude mcp *)", "other", "ask"),
+  ];
+}
+
 function initialUpstreams() {
   const up = (ecosystem, name, url, extra = {}) => ({ ecosystem, name, url, auth: "none", secret: null, credential_set: false, ca: false, allow_http: false, public_redirect: "deny", default: false, ...extra });
   return {
@@ -297,6 +317,7 @@ const state = {
   ],
   /** 私有 registry (UpstreamView 不含 position)：npm 有一個私有，nuget 為預設 */
   upstreams: initialUpstreams(),
+  permissions: initialPermissions(),
   /** 新增 registry 收到的 body (不含憑證的值，只記有沒有) 與移除 repo 收到的 body */
   upkeep: { added: [], removedRepos: [], applied: [] },
   repos: initialRepos(),
@@ -1940,6 +1961,16 @@ async function handleApi(req, res, url) {
     else if (b.action === "resume") Object.assign(s, { state: "active", next_ms: Date.now() + 3_600_000, note: null });
     return send(res, 200, {});
   }
+  if (path === "/api/settings/permissions" && method === "GET") return send(res, 200, state.permissions);
+  if (path === "/api/settings/permissions" && method === "POST") {
+    const b = await readBody(req);
+    const list = (b.names ?? []).map((n) => state.permissions.find((p) => p.name === n));
+    const modes = ["deny", "ask", "notify", "silent"];
+    if (Object.keys(b).sort().join() !== "mode,names" || list.length === 0 || list.includes(undefined) || (b.mode !== null && !modes.includes(b.mode))) return send(res, 400, { error: "invalid value", field: "names" });
+    if (b.mode === "deny" && list.some((p) => p.kind === "action")) return send(res, 409, { error: "permissions.package must be ask, notify or silent" });
+    for (const p of list) p.mode = b.mode ?? p.default;
+    return send(res, 200, {});
+  }
   if (path === "/api/settings/upstreams" && method === "GET")
     return send(res, 200, ["npm", "nuget"].flatMap((eco) => state.upstreams[eco].map((u, i) => ({ ...u, position: i + 1 }))));
   if (path.startsWith("/api/settings/upstreams") && method === "POST") {
@@ -2148,6 +2179,7 @@ const server = createServer(async (req, res) => {
       state.startNeeded = false;
       state.terms = { live: false, missing: [] };
       state.upstreams = initialUpstreams();
+      state.permissions = initialPermissions();
       state.repos = initialRepos();
       state.migration = null;
       state.upkeep = { added: [], removedRepos: [], applied: [] };

@@ -1367,6 +1367,20 @@ export interface ScheduleView {
   last_chat_state: string | null;
 }
 
+/** 內建規則與動作的模式，由嚴到寬 */
+export const PERMISSION_MODES = ["deny", "ask", "notify", "silent"] as const;
+export type PermissionMode = (typeof PERMISSION_MODES)[number];
+
+/** GET /api/settings/permissions：一條內建規則或一個要核准的動作 */
+export interface PermissionView {
+  /** 規則 (`Bash(git config *)`) 或動作 (`package`) */
+  name: string;
+  /** 分類：`action`，或規則的風險分類 */
+  kind: string;
+  mode: PermissionMode;
+  default: PermissionMode;
+}
+
 export type UpstreamAuth = "none" | "basic" | "bearer" | "apikey";
 
 /** GET /api/settings/upstreams：一個上游 (不含憑證與 CA 的內容)；沒有設定時該生態系只有一列 default 的 public */
