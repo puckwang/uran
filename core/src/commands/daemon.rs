@@ -6680,6 +6680,16 @@ pub fn restart_if_changed(ctx: &Context) -> Result<bool> {
     Ok(false)
 }
 
+/// [`restart_if_changed`] 會不會因為還有回合而讓執行中的 daemon 沿用舊版
+pub fn keeps_old_version(ctx: &Context) -> Result<bool> {
+    if running(ctx).ok().flatten().is_none() {
+        return Ok(false);
+    }
+    let recorded = std::fs::read_to_string(ctx.path(STAMP_FILE)).unwrap_or_default();
+    let turns = super::agent::live_turns(&ctx.path(crate::home::STATE));
+    Ok(defer_restart(&Stamp::current(ctx)?, &recorded, turns))
+}
+
 /// 只有 binary 換了而仍有回合 (任務、對話、Thread) 在執行時，延後重啟：重啟會中斷它們。
 /// 設定改變 (GitLab、秘密、workspace、WebUI)、引擎改變時照常重啟，daemon 必須讀入新的設定
 /// (例如新的秘密：沒讀入前留言與 push 的檢查比對不到它)。

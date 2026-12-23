@@ -13,7 +13,7 @@ use uran_web_proto::text::TaskTitle;
 use super::chat::{self, Spec};
 use super::threads::{self, Origin};
 use super::web::{Masker, OpResult, audit_first, fit, id_i64, internal, load_cfg, to_value};
-use super::{Context, agent, web_chats};
+use super::{Context, agent, hold, web_chats};
 use crate::cli::ScheduleCmd;
 use crate::config::Config;
 use crate::error::{Error, Result};
@@ -184,6 +184,10 @@ pub(super) fn run_due(ctx: &Context, cfg: &Config, store: &Store, env: &str) {
         if cfg.agents.get(&s.agent).is_none_or(|a| a.environment != env) {
             continue;
         }
+        // 等容器可以用；使用者剛按「立即執行」(WebUI 或 CLI) 的不等
+        if hold::waiting(&hold_key(&s)) && (s.held || !s.run_now) {
+            continue;
+        }
         // 名額滿了：留在表裡，下一秒再看
         let Some(_slot) = Slot::take(store) else { return };
         run(ctx, cfg, store, &s, wall);
@@ -244,9 +248,28 @@ fn run(ctx: &Context, cfg: &Config, store: &Store, s: &Schedule, wall: Option<i6
         );
         return;
     }
-    if let Err(why) = start(ctx, cfg, store, s) {
+    let started = start(ctx, cfg, store, s);
+    // 容器暫時不能用：這一次留著，之後再試 (下一次的時間已經往後推，不影響)；期間暫停、刪除了就不再執行。
+    // 暫停中的排程被要求立即執行時不留：沒有地方能取消，直接回報失敗
+    if s.active()
+        && started
+            .as_ref()
+            .is_err_and(|why| hold::keep(store, &hold_key(s), &s.agent, why))
+    {
+        if !store.schedule_hold(s).unwrap_or(false) {
+            hold::done(&hold_key(s));
+        }
+        return;
+    }
+    hold::done(&hold_key(s));
+    if let Err(why) = started {
         failed(store, s, &crate::sanitize::terminal_safe(&why));
     }
+}
+
+/// 編號可能重複使用，加上建立的時間
+fn hold_key(s: &Schedule) -> String {
+    format!("schedule:{}:{}", s.id, s.created_ms)
 }
 
 fn last_chat(store: &Store, s: &Schedule) -> Option<Chat> {
@@ -795,7 +818,7 @@ pub fn cli(ctx: &Context, cmd: ScheduleCmd) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::super::chat::tests::{Fake, OK, SERIAL, events, fake, new_chat, session_of, settle, turn};
-    use super::super::services::TEST_READY;
+    use super::super::services::{TEST_FAIL, TEST_READY};
     use super::*;
     use crate::tasks::chats::State;
 
@@ -870,6 +893,7 @@ mod tests {
         settle(&f, &second);
         // 開始不了：畫面不連到更早那次的對話，下一次仍接續它
         TEST_READY.set(false);
+        TEST_FAIL.set(Some("locked"));
         act_on(&f, id, "run").unwrap();
         threads::tick(&f.ctx);
         let v = list(&f.ctx, &Masker::new(&[])).unwrap();
@@ -955,6 +979,7 @@ mod tests {
         let f = fake(OK);
         let id = add(&f);
         TEST_READY.set(false);
+        TEST_FAIL.set(Some("locked"));
         for n in 1..=3 {
             act_on(&f, id, "run").unwrap();
             threads::tick(&f.ctx);
@@ -990,6 +1015,57 @@ mod tests {
         assert_eq!(st.schedule(id).unwrap().unwrap().state, "paused");
         assert!(st.notices(10).unwrap()[0].text.contains("its agent does not exist"));
         assert!(act_on(&f, id, "resume").unwrap_err().contains("does not exist"));
+    }
+
+    /// 容器暫時不能用：這一次留著、不算失敗，通知一次；可以用時執行，下一次的時間不變
+    #[test]
+    fn runs_wait_for_the_container() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake(OK);
+        let id = add(&f);
+        let st = open(&f);
+        let next = st.schedule(id).unwrap().unwrap().next_wall;
+        TEST_FAIL.set(Some("the environment is waiting to be rebuilt: x"));
+        act_on(&f, id, "run").unwrap();
+        for _ in 0..3 {
+            threads::tick(&f.ctx);
+            let s = st.schedule(id).unwrap().unwrap();
+            assert_eq!((s.run_now, s.fails, s.last_result), (true, 0, None));
+        }
+        assert_eq!(
+            st.notices(10)
+                .unwrap()
+                .iter()
+                .filter(|n| n.kind == hold::NOTICE)
+                .count(),
+            1
+        );
+        // 還沒到再試的時間；使用者按「立即執行」就不等
+        TEST_READY.set(true);
+        threads::tick(&f.ctx);
+        assert!(st.chats(true, 10).unwrap().is_empty());
+        let s = run_once(&f, id);
+        assert_eq!((s.last_result.as_deref(), s.next_wall), (Some("started"), next));
+        settle(&f, &s.last_chat.unwrap());
+        // 等待中暫停：不再執行
+        TEST_READY.set(false);
+        act_on(&f, id, "run").unwrap();
+        threads::tick(&f.ctx);
+        assert!(st.schedule(id).unwrap().unwrap().held);
+        act_on(&f, id, "pause").unwrap();
+        assert!(!st.schedule(id).unwrap().unwrap().run_now);
+        // 等容器啟動的期間暫停：不會又被留下來執行
+        let paused = st.schedule(id).unwrap().unwrap();
+        let active = Schedule {
+            state: "active".into(),
+            ..paused
+        };
+        assert!(!st.schedule_hold(&active).unwrap());
+        // 暫停中的排程立即執行：不留，直接回報失敗 (沒有地方能取消)
+        act_on(&f, id, "run").unwrap();
+        threads::tick(&f.ctx);
+        let s = st.schedule(id).unwrap().unwrap();
+        assert_eq!((s.run_now, s.last_shown().0), (false, Some("failed")));
     }
 
     /// 等容器啟動的期間刪除、暫停、換了 Agent：不執行也不算失敗；改了內容用新的
