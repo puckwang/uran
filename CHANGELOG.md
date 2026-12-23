@@ -13,6 +13,10 @@
     - `python -`、`python3 -`、`node -`：拒絕 → 執行並通知
     - `sh`、`bash`、`zsh`、`sh -s`、`bash -s` (由 stdin 執行)：拒絕 → 詢問
     - 以完整路徑執行 `/usr/`、`/bin/`、`/sbin/`、`/opt/` 下的指令：拒絕 → 執行，不通知 (去掉路徑後仍照其他規則比對)
+- **放寬**：push 含已設定的秘密由一律擋下改為等你核准。要維持擋下，設 `gitlab.push_secrets = "block"`
+
+### Added
+- `gitlab.push_secrets` (`block`、`ask`、`notify`，預設 `ask`)：push 含已設定的秘密時，核准頁列出檔案與行號，誤判時可放行那一次。分支名稱含秘密或掃描不完整時仍一律擋下
 
 ### Fixed
 - 模式為「執行並通知」的 Bash 規則，指令寫在 heredoc、`cd x && …` 之後或包裝指令內時沒有通知；改為執行前拆開比對，指令失敗也通知

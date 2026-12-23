@@ -6,7 +6,7 @@
 
 | 變更 | 生效 |
 |---|---|
-| 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除觸發者、信任的使用者、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`read_mr_out_of_scope`、`large_mr`、`push_foreign`、`push_key_shapes`、`comment_filters` 變嚴；移除 `push_ci_merge_base`、`push_merge_own_only` 的專案；`max_changed_files` 變小；開啟 `mr.comment_draft`；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push) 都依新的設定檢查，不再符合的任務留在佇列 |
+| 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除觸發者、信任的使用者、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`read_mr_out_of_scope`、`large_mr`、`push_foreign`、`push_key_shapes`、`push_secrets`、`comment_filters` 變嚴；移除 `push_ci_merge_base`、`push_merge_own_only` 的專案；`max_changed_files` 變小；開啟 `mr.comment_draft`；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push) 都依新的設定檢查，不再符合的任務留在佇列 |
 | 改變 `url` | 立即停止處理 GitLab，下次 `uran start` 以新的值啟動 |
 | 放寬與其他欄位 (含 `repo_claude.keep` 移除項目) | 下次 `uran start` 生效 |
 | 設定讀不到 | 停止處理 GitLab |
@@ -177,9 +177,16 @@
 - `gitlab.push_key_shapes` (預設 `block`)：push 的內容有 key 形狀 (`glpat-`、`PRIVATE KEY` 等) 時
     - `block`：擋下，錯誤列出位置
     - `notify`：照常推送；WebUI 核准頁的通知、稽核 (`push_key_shape`) 與總覽的安全事件列出位置，agent 的結果也列出
-    - 已設定的秘密 (`uran secret`) 一律擋下，不受這個設定影響
+    - 已設定的秘密 (`uran secret`) 依 `gitlab.push_secrets`，不受這個設定影響
     - 只管 push：agent 的留言、MR 的標題與描述有 key 形狀時一律拒絕；你在 WebUI 寫的[確認後可送](../web/gitlab.md#內容像金鑰)
     - 改為 `notify` 是放寬，需 `--yes`
+- `gitlab.push_secrets` (預設 `ask`)：push 的內容和已設定的秘密相同時。短的或常見的秘密可能誤判
+    - `ask`：先不推，核准頁列出檔案與行號；核准後只放行這次列出的位置，內容再變就重新核准。`gitlab.approval.push = "auto"` 也要，主對話不能代核准
+    - `block`：擋下，錯誤列出位置
+    - `notify`：照常推送；WebUI 核准頁的通知、稽核 (`push_secret_allowed`) 列出位置，agent 的結果也列出
+    - 一律擋下：分支名稱含秘密、內容掃描不完整、命中 10,000 處以上，以及 `push_key_shapes = "block"` 時另有 key 形狀
+    - 只管 push：留言、MR 的標題與描述含已設定的秘密時一律拒絕
+    - 往 `notify` 改是放寬，需 `--yes`
 - `gitlab.push_ci_merge_base` (預設 空)：判斷 push 是否改到 CI 時以 merge base 比對的專案
     - 專案為路徑 (不分大小寫) 或 id，`*` 為全部，最多 100；不含群組
     - 不在清單的專案：新分支與 force push 和預設分支最新的 commit 比對，既有分支和 GitLab 上的它自己比對。預設分支上別人之後改了 CI 時也要核准

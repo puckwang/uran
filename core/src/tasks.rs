@@ -255,9 +255,10 @@ pub struct Notice {
 
 /// 要管理者注意、列入待處理 (鈴鐺) 的通知：push 的秘密與 key 形狀、批次分派暫停與放棄、
 /// 排程等你啟用與被暫停、開始不了的喚醒
-pub const ALERT_NOTICES: [&str; 7] = [
+pub const ALERT_NOTICES: [&str; 8] = [
     "secret",
     "secret_pushed",
+    "secret_allowed",
     "key_shape",
     "dispatch",
     "dispatch_dropped",

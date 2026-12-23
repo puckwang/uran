@@ -176,6 +176,7 @@ const CONFIG_DEFAULTS = {
   "gitlab.comment_any": "ask",
   "gitlab.force_push": "ask",
   "gitlab.force_push_branches": [],
+  "gitlab.push_secrets": "ask",
   "gitlab.push_ci_merge_base": [],
   "gitlab.push_merge_own_only": [],
   "gitlab.repo_claude.keep": ["claude_md", "claude_rules"],

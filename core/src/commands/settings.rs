@@ -240,6 +240,7 @@ const KEYS: &[&str] = &[
     "gitlab.approval.claim",
     "gitlab.push_foreign",
     "gitlab.push_key_shapes",
+    "gitlab.push_secrets",
     "gitlab.push_ci_merge_base",
     "gitlab.push_merge_own_only",
     "gitlab.comment_filters.refs",
@@ -352,6 +353,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.approval.claim", Level::Direct),
     ("gitlab.push_foreign", Level::Direct),
     ("gitlab.push_key_shapes", Level::Direct),
+    ("gitlab.push_secrets", Level::Direct),
     // 增加專案是放寬 (--yes，WebUI 稽核記 loosening)
     ("gitlab.push_ci_merge_base", Level::Direct),
     ("gitlab.push_merge_own_only", Level::Direct),
@@ -554,6 +556,8 @@ fn gitlab_widened(o: &crate::config::GitlabConfig, n: &crate::config::GitlabConf
         || policy_rank(&n.push_foreign) > policy_rank(&o.push_foreign)
         // push 的 key 形狀從擋下改為只通知
         || (n.push_key_shapes == "notify" && o.push_key_shapes != "notify")
+        // push 含已設定的秘密：block → ask → notify
+        || secret_rank(&n.push_secrets) > secret_rank(&o.push_secrets)
         // push 的 CI 比對、merge 掃描放寬的專案變多
         || crate::config::projects_added(&o.push_ci_merge_base, &n.push_ci_merge_base)
         || crate::config::projects_added(&o.push_merge_own_only, &n.push_merge_own_only)
@@ -618,6 +622,15 @@ fn web_opened(old: &Config, new: &Config) -> bool {
 fn policy_rank(p: &str) -> u8 {
     match p {
         "allow" => 2,
+        "ask" => 1,
+        _ => 0,
+    }
+}
+
+/// `gitlab.push_secrets` 由嚴到寬
+fn secret_rank(p: &str) -> u8 {
+    match p {
+        "notify" => 2,
         "ask" => 1,
         _ => 0,
     }
@@ -1224,6 +1237,15 @@ mod tests {
         assert!(loosening(&cfg, &notify) && !loosening(&notify, &cfg));
         for bad in ["Notify", "off", "allow", "", " block"] {
             assert!(apply_set(&cfg, "gitlab.push_key_shapes", Some(bad)).is_err(), "{bad:?}");
+        }
+        // push 含已設定的秘密：block → ask (預設) → notify 越來越寬
+        let set = |v: &str| apply_set(&cfg, "gitlab.push_secrets", Some(v)).unwrap();
+        let (block, ask, notify) = (set("block"), set("ask"), set("notify"));
+        assert_eq!(cfg.gitlab.push_secrets, "ask");
+        assert!(loosening(&block, &ask) && loosening(&ask, &notify) && loosening(&block, &notify));
+        assert!(!loosening(&notify, &ask) && !loosening(&ask, &block) && !loosening(&cfg, &ask));
+        for bad in ["Ask", "allow", "silent", "", "ask "] {
+            assert!(apply_set(&cfg, "gitlab.push_secrets", Some(bad)).is_err(), "{bad:?}");
         }
         // push 檢查放寬的專案：增加 (含 `*`) 要確認，減少或只差大小寫不用
         for key in ["gitlab.push_ci_merge_base", "gitlab.push_merge_own_only"] {
