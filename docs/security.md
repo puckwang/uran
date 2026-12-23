@@ -244,6 +244,9 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - `forward` 設為 notify 時，port 在你看到通知前就轉送到主機的 127.0.0.1
     - 允許編輯 `CLAUDE.md`、`.claude/` 後，寫入的指示會留給之後的 session，push 後也會給 GitLab 上的同事
     - `.claude/settings.json` 的 hooks 在你於主機上對該 repo 執行 Claude Code 時會在主機執行
+- **對話紀錄可被大量輸出擠掉**：每段對話只留最近約 256 MiB，被注入的 agent 可用大量輸出讓較早的步驟從對話中消失
+    - 所有對話合計超過 2 GiB 時由紀錄最多的對話刪起；同時灌滿 8 段以上時，也會少掉其他長對話較早的紀錄
+    - 畫面開頭會說明更早的內容已刪除；tool 呼叫另記在稽核 (保存 90 天)，但它也有總量上限，同樣可能被大量事件擠掉 (見 [prospero 的限制](../moons/prospero/docs/architecture.md))
 - **主對話代核准**：主對話是 LLM，Thread 寫的請求內容 (例如留言) 可能帶提示注入，騙它核准
     - 可以代核准的種類由 `approves` 決定，預設除了 force push、套件、改 Claude 設定以外都開，含 Bash、Edit 等權限詢問，以及推別人的分支、任意留言、以 bot 回覆、MR 的 approve。要逐筆自己看的項目，在 Agent 頁取消勾選
     - `push` 核准後 CI 在 GitLab runner 執行 (可用 CI 變數)，不想交給主對話就從 `approves` 移除 `push`

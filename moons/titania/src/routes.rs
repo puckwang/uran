@@ -303,7 +303,7 @@ impl Route {
             Route::Usage => Some(&["range"]),
             Route::UsageSession => Some(&["agent", "session"]),
             Route::Chats => Some(&["status"]),
-            Route::ChatsEvents => Some(&["id", "after"]),
+            Route::ChatsEvents => Some(&["id", "after", "before"]),
             Route::ChatsDiff => Some(&["id", "repo"]),
             Route::ChatsImage => Some(&["id", "seq", "n", "part"]),
             Route::GitLabList => Some(&[

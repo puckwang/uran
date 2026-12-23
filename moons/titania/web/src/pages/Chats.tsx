@@ -43,6 +43,7 @@ import {
   withOther,
   type Question,
   foldRows,
+  rowKeys,
   foldLabel,
   canSend,
   canType,
@@ -1079,10 +1080,51 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
     follow();
   };
   const fromBottom = useRef<number | null>(null);
+  // 往前加入之後：內容不到一頁高，或加入的都併進折疊列時，高度沒變、人還在底部，繼續跟著最新的 (加入的留在畫面上)
+  const keepFollowing = () =>
+    requestAnimationFrame(() => {
+      if (!box.current || !atBottom(box.current)) return;
+      setShown((n) => Math.max(n, now.current.count - now.current.from));
+      setStick(true);
+    });
+  const [reading, setReading] = useState(false);
+  // 往前讀一段：正在往上看時全部顯示，捲動位置維持在原本的內容；已回到最新時不移動
+  const readOlder = async () => {
+    stick.current = false;
+    setAway((a) => a ?? now.current);
+    setReading(true);
+    setEarlier(true);
+    const added = await ev.loadOlder(() => {
+      const el = box.current;
+      if (el && !stick.current) fromBottom.current = el.scrollHeight - el.scrollTop;
+      before.current = { count: now.current.count, all: now.current.from === 0 };
+    });
+    setReading(false);
+    if (!added) setEarlier(false);
+    keepFollowing();
+  };
+  // 往前讀到的加入之前：項目數，與是否全部都在畫面上
+  const before = useRef<{ count: number; all: boolean } | null>(null);
+  const firstSeq = ev.events[0]?.seq;
   // 正在加入較早的內容 (不讓螢幕閱讀器整串讀出)
   const [earlier, setEarlier] = useState(false);
+  const rows = foldRows(items.slice(from), coordinator, from, hideTools);
+  const known = useRef<ReadonlyMap<string, string>>(new Map());
+  const keyed = rowKeys(rows, known.current);
+  useLayoutEffect(() => {
+    known.current = keyed.known;
+  });
   const sig = `${items.length}:${ev.chat?.state ?? ""}:${ask ?? ""}`;
   useLayoutEffect(follow, [sig]);
+  // 清單換成另一段：記下的位置已不對，回到最新
+  useLayoutEffect(() => {
+    if (ev.replaced === 0) return;
+    setShown(WINDOW);
+    toLatest();
+  }, [ev.replaced]);
+  useEffect(() => {
+    if (away === null) ev.release();
+  }, [away, ev.events, ev.release]);
   // 項目沒變而高度變了 (Thread 卡片、輸入區變高、視窗)：停在底部時維持貼底
   useLayoutEffect(() => {
     const el = box.current;
@@ -1102,8 +1144,14 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
     const el = box.current;
     if (el && fromBottom.current !== null) el.scrollTop = el.scrollHeight - fromBottom.current;
     fromBottom.current = null;
+    // 往前加入的不算新內容
+    const added = before.current === null ? 0 : items.length - before.current.count;
+    // 讀取中回到底部過 (away 已清掉)：剛讀到的仍要在畫面上，不收進「顯示較早的」
+    if (added > 0 && before.current?.all) setShown((n) => Math.max(n, items.length));
+    before.current = null;
+    if (added > 0) setAway((a) => (a ? { ...a, count: a.count + added } : a));
     setEarlier(false);
-  }, [shown]);
+  }, [shown, firstSeq]);
   return (
     <div
       ref={box}
@@ -1137,19 +1185,26 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
             setAway((a) => ({ count: a?.count ?? items.length, from: visibleFrom(from, WINDOW) }));
             setEarlier(true);
             setShown((n) => n + WINDOW);
+            keepFollowing();
           }}
         >
-          顯示較早的 {Math.min(from, WINDOW)} 項 (還有 {from} 項)
+          顯示較早的 {Math.min(from, WINDOW)} 項 (還有 {from} 項{ev.older ? "以上" : ""})
         </button>
       )}
+      {from === 0 && ev.older && (
+        <button type="button" className="linkbtn ch-earlier" disabled={reading} onClick={() => void readOlder()}>
+          {reading ? "讀取中…" : "讀取更早的內容"}
+        </button>
+      )}
+      {from === 0 && !ev.older && !ev.loading && firstSeq !== undefined && firstSeq > 1 && <p className="ch-earlier dim">更早的內容已刪除 (每段對話保留最近約 256 MiB)</p>}
       <GitlabUrl.Provider value={typeof gitlabUrl === "string" ? gitlabUrl : null}>
       <div role="log" aria-label="訊息" aria-live={ev.loading || earlier ? "off" : "polite"} aria-relevant="additions">
       <ol className="ch-items">
-        {foldRows(items.slice(from), coordinator, from, hideTools).map((row) => {
+        {rows.map((row, n) => {
           const i = row.index;
           const first = row.kind === "item" ? row.item : row.items[0];
           return (
-          <li key={first?.kind === "images" ? `i${first.seq}` : (first?.seq ?? i)} className={row.kind === "item" ? `ch-i ch-i-${row.item.kind}` : "ch-i ch-i-fold"}>
+          <li key={keyed.keys[n]} className={row.kind === "item" ? `ch-i ch-i-${row.item.kind}` : "ch-i ch-i-fold"}>
             {/* 每段回覆的開頭標出是哪個 Agent (同 Claude 網頁版的回覆開頭) */}
             {first?.kind !== "user" && agent !== "" && (i === 0 || items[i - 1]?.kind === "user") && (
               <div className="ch-who">

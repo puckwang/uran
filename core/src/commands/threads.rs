@@ -397,9 +397,6 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
                 )));
             }
             check_task(store, &t)?;
-            if t.bytes.max(0) as u64 >= chats::MAX_CHAT_BYTES {
-                return Err(Error::new("this thread has reached its size limit; spawn a new thread"));
-            }
             store.turn_limits(&cfg.agents, &c.chat.id)?;
             let text = a.text.as_str();
             audit_first(
@@ -778,7 +775,9 @@ fn read(store: &Store, home: &Home, t: &Chat, trusted: bool, view: View) -> Resu
         View::Steps { before } => {
             // 結果在呼叫之後：讀到 before 之後一段，才對得到 before 之前最後幾步的結果
             let end = before.map_or(last, |b| b.saturating_sub(1).min(last));
-            let start = end.saturating_sub(READ_BACK);
+            // 最舊的紀錄可能已刪除：不往更前面翻
+            let floor = chats::first_seq(&path)?.unwrap_or(1).saturating_sub(1);
+            let start = end.saturating_sub(READ_BACK).max(floor);
             let events = events_between(&path, start, end.saturating_add(READ_BACK))?;
             let mut steps: Vec<Value> = events
                 .iter()
@@ -791,13 +790,22 @@ fn read(store: &Store, home: &Home, t: &Chat, trusted: bool, view: View) -> Resu
             // 往前翻頁的起點：這一段都沒有步驟時從段首接著找
             let next = first.unwrap_or(start + 1);
             v["steps"] = Value::Array(steps);
-            v["before"] = if skip > 0 || start > 0 {
+            v["before"] = if skip > 0 || start > floor {
                 json!(next)
             } else {
+                // 翻到底了：不讓指揮以為看完了全部的步驟
+                if floor > 0 {
+                    v["earlier_deleted"] = json!(true);
+                }
                 Value::Null
             };
         }
         View::Step(seq) => {
+            if chats::first_seq(&path)?.is_some_and(|first| seq < first) {
+                return Err(Error::new(format!(
+                    "step {seq} was deleted: only the newest records of a long thread are kept"
+                )));
+            }
             let events = events_between(&path, seq.saturating_sub(1), seq.saturating_add(READ_BACK))?;
             let e = events
                 .iter()
@@ -1694,7 +1702,6 @@ fn queue_peer_turns(store: &Store, cfg: &Config, now: i64) {
             || store.inbox(&c.id).map_or(true, |q| !q.is_empty())
             || holds_peers(store, &c).unwrap_or(true)
             || store.turn_limits(&cfg.agents, parent).is_err()
-            || (c.bytes.max(0) as u64) >= chats::MAX_CHAT_BYTES
             || check_task(store, &c).is_err()
             || store.peer_wakes_last_hour(&c.id, now).unwrap_or(usize::MAX) >= limit
             || wake_retry().iter().any(|(id, at)| *id == c.id && *at > now)
@@ -2081,7 +2088,7 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn, read
     true
 }
 
-/// 主對話現在可以開喚醒回合：回合已結束、這個小時的喚醒未達上限、對話未達大小上限
+/// 主對話現在可以開喚醒回合：回合已結束、這個小時的喚醒未達上限
 pub(super) fn due(store: &Store, cfg: &Config, c: &Chat, now: i64) -> bool {
     let limit = store
         .conduct(&cfg.agents, &c.id)
@@ -2090,7 +2097,6 @@ pub(super) fn due(store: &Store, cfg: &Config, c: &Chat, now: i64) -> bool {
         && !chat::running(&c.id)
         && !store.thread_is_queued(&c.id).unwrap_or(true)
         && store.wakes_last_hour(&c.id, now).unwrap_or(usize::MAX) < limit
-        && (c.bytes.max(0) as u64) < chats::MAX_CHAT_BYTES
 }
 
 /// 稍後喚醒開始不了時，隔多久再試
@@ -2147,19 +2153,6 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn(&str) -> bo
             Err(_) => continue,
         };
         if wake_retry().iter().any(|(id, at)| *id == c.id && *at > now) {
-            continue;
-        }
-        // 對話滿了就不會再有回合：放棄喚醒，不一直等
-        if (c.bytes.max(0) as u64) >= chats::MAX_CHAT_BYTES && c.state.resting() {
-            let mut own = store.wakes_set(&c.id).unwrap_or_default();
-            own.retain(|w| store.schedule_remove(w.id).unwrap_or(false));
-            wakes_dropped(
-                ctx,
-                store,
-                &c,
-                &own,
-                "this chat has reached its size limit; start a new chat",
-            );
             continue;
         }
         if !due(store, cfg, &c, now) {
