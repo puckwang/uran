@@ -4,6 +4,7 @@ pub mod adapters;
 pub mod audit;
 pub mod config;
 pub mod conn;
+pub mod latest;
 pub mod policy;
 pub mod proxy;
 pub mod resolve;

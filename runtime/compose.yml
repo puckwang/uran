@@ -411,7 +411,7 @@ services:
       context: ./agent
       dockerfile: Containerfile
       labels: { io.uran.image: "uran" }   # 重建後舊版 (沒有 tag) 由 uran 依此清除
-      args:                            # Claude Code、Playwright 為 latest (`uran start --rebuild` 更新)
+      args:                            # Claude Code、Playwright 為 latest (`uran start --rebuild` 更新；`uran update claude` 以 --build-arg 指定 Claude Code 的版本)
         URAN_CLAUDE_CODE_VERSION: "latest"
         URAN_PLAYWRIGHT_VERSION: "latest"
         # 程式分析工具 (docs/code-analysis.md)：版本與 SHA-256 一起改

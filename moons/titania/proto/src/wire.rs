@@ -441,6 +441,7 @@ pub enum Op {
     EnvComponentVersions(ComponentVersions),
     EnvComponentsCheck(ByName),
     SystemApply(Empty),
+    SystemUpdateClaude(Empty),
     /// 重啟 core daemon 來套用設定，或取消等待中的重啟
     SystemRestart(RestartAct),
     SystemRestartStatus(Empty),
@@ -621,6 +622,7 @@ impl Op {
             Op::EnvComponentVersions(_) => "environments.component_versions",
             Op::EnvComponentsCheck(_) => "environments.components_check",
             Op::SystemApply(_) => "system.apply",
+            Op::SystemUpdateClaude(_) => "system.update_claude",
             Op::SystemRestart(_) => "system.restart",
             Op::SystemRestartStatus(_) => "system.restart_status",
             Op::ForwardList(_) => "forward.list",
@@ -736,6 +738,7 @@ impl Op {
                 | Op::EnvClaudeReview(_)
                 | Op::EnvComponentsSet(_)
                 | Op::SystemApply(_)
+                | Op::SystemUpdateClaude(_)
                 | Op::SystemRestart(_)
                 | Op::ForwardStart(_)
                 | Op::ForwardDb(_)
@@ -881,6 +884,7 @@ impl Op {
             Op::EnvComponentVersions(a) => serde_json::to_value(a),
             Op::EnvComponentsCheck(a) => serde_json::to_value(a),
             Op::SystemApply(a) => serde_json::to_value(a),
+            Op::SystemUpdateClaude(a) => serde_json::to_value(a),
             Op::SystemRestart(a) => serde_json::to_value(a),
             Op::ForwardStart(a) => serde_json::to_value(a),
             Op::ForwardDb(a) => serde_json::to_value(a),
@@ -1075,6 +1079,7 @@ impl Request {
             "environments.component_versions" => Op::EnvComponentVersions(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.components_check" => Op::EnvComponentsCheck(args(raw.args).map_err(|e| (Some(id), e))?),
             "system.apply" => Op::SystemApply(args(raw.args).map_err(|e| (Some(id), e))?),
+            "system.update_claude" => Op::SystemUpdateClaude(args(raw.args).map_err(|e| (Some(id), e))?),
             "system.restart" => Op::SystemRestart(args(raw.args).map_err(|e| (Some(id), e))?),
             "system.restart_status" => Op::SystemRestartStatus(args(raw.args).map_err(|e| (Some(id), e))?),
             "forward.list" => Op::ForwardList(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1429,8 +1434,22 @@ pub struct VersionView {
     pub chromium: Option<String>,
     /// agent image 的建置時間 (epoch 毫秒)；image 不存在時為 `None`
     pub agent_image_built_ms: Option<i64>,
-    /// 超過 `agent.image_max_age_days` 時為已建置的天數 (與 `uran start` 的提醒同一規則)
+    /// 超過 `agent.image_max_age_days` 時為Playwright、Chromium 已安裝的天數 (與 `uran start` 的提醒同一規則)
     pub agent_image_stale_days: Option<i64>,
+    /// 有新版時的版本 (`updates.check` 關閉、還沒查到或已是最新時為 `None`)。Claude Code 與 agent image 內的比，
+    /// 並受 `agent.npm_min_age_days` 限制
+    pub claude_code_update: Option<String>,
+    /// agent image 已有的 Claude Code 比執行中的容器新：session 結束後換上
+    pub claude_code_pending: Option<String>,
+    pub uran_update: Option<String>,
+    /// 以 Homebrew 安裝 (更新指令不同)
+    pub uran_homebrew: bool,
+    /// 最後一次查到版本的時間 (epoch 毫秒)
+    pub updates_checked_ms: Option<i64>,
+    /// 正在執行由版本頁開始的更新
+    pub claude_code_updating: bool,
+    /// 上次由版本頁開始的更新失敗的原因
+    pub claude_code_update_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1543,6 +1562,7 @@ mod tests {
             r#"{"id":28,"op":"environments.component_versions","actor":"uran","args":{"kind":"node"}}"#,
             r#"{"id":28,"op":"environments.components_check","actor":"uran","args":{"name":"web"}}"#,
             r#"{"id":28,"op":"system.apply","actor":"uran","args":{}}"#,
+            r#"{"id":28,"op":"system.update_claude","actor":"uran","args":{}}"#,
             r#"{"id":28,"op":"system.restart","actor":"uran","args":{"action":"wait"}}"#,
             r#"{"id":28,"op":"system.restart_status","actor":"uran","args":{}}"#,
             r#"{"id":29,"op":"chats.resume_now","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,

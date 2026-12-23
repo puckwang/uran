@@ -143,6 +143,9 @@ impl Engine {
     pub fn cli(&self) -> Command {
         let mut cmd = Command::new(self.kind.program());
         cmd.current_dir(&self.root);
+        // 測試的假引擎以 PATH 指定：引擎本身的指令也用它，不會動到真的引擎
+        #[cfg(test)]
+        cmd.envs(self.env.iter().filter(|(k, _)| k == "PATH").map(|(k, v)| (k, v)));
         cmd
     }
 

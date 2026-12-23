@@ -19,6 +19,12 @@ pub struct Cli {
     pub command: Command,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum UpdateTarget {
+    /// 只重裝 Claude Code，其他部分沿用；開著的 session 不中斷，結束後才換上
+    Claude,
+}
+
 #[derive(Debug, PartialEq, Eq, Subcommand)]
 pub enum Command {
     /// 啟動整個系統 (image 缺少或過期時先建置)：egress、portia、稽核、agent 容器，db 依設定
@@ -26,6 +32,12 @@ pub enum Command {
         /// agent image 不用快取重建 (取得最新的 Claude Code) 並重建 agent 容器；有 session 時拒絕
         #[arg(long)]
         rebuild: bool,
+    },
+    /// 查有沒有新版的 Claude Code 與 uran；`uran update claude` 更新 agent image 內的 Claude Code
+    Update {
+        /// 更新的對象；省略時只查詢，不更新
+        #[arg(value_enum)]
+        what: Option<UpdateTarget>,
     },
     /// 停止 core daemon 與所有容器；容器保留，下次 `uran start` 沿用 (設定改變時重建)
     Stop,
@@ -1536,6 +1548,17 @@ mod tests {
     }
 
     #[test]
+    fn update_checks_by_default() {
+        assert_eq!(parse(&["update"]).unwrap(), Command::Update { what: None });
+        assert_eq!(
+            parse(&["update", "claude"]).unwrap(),
+            Command::Update {
+                what: Some(UpdateTarget::Claude)
+            }
+        );
+    }
+
+    #[test]
     fn invalid_commands_are_rejected() {
         for args in [
             &["logs", "egress-job"][..],
@@ -1543,7 +1566,9 @@ mod tests {
             &["claude"],
             &["shell"],
             &["stop", "agent"],
-            &["update"],
+            &["update", "uran"],
+            &["update", "claude", "2.1.353"],
+            &["update", "--rebuild"],
             &["build"],
             &["up"],
             &["project", "list"],

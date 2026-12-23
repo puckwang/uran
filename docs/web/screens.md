@@ -394,7 +394,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 權限：每個 GitLab、GitHub 操作一列 (接手未指派的任務在任務佇列)，選允許、詢問、拒絕，見 [GitLab 設定](../gitlab/configuration.md) 與 [GitHub 設定](../github/configuration.md#操作的權限)；「Bash 指令」有兩列規則的[權限模式](../configuration.md#權限模式) (定義 alias 等、臨時換套件來源)，逐條設成不同時顯示「各規則不同」。放寬時確認，稽核記 `loosening`。
 - 內建規則：要核准的動作與每條內建規則的模式，可依關鍵字、分類、模式 (含「改過的」) 篩選；逐條改、勾選後整批改、恢復預設。放寬先確認，列出變化與風險，收緊直接存。動作立即生效，規則在重建 agent 容器後生效。
 - 維護：每個 mirror 的專案、大小、最後 fetch 時間、使用的 repo 數。沒有 repo 使用的可刪除 (先確認)，登記已移除但資料夾還在的 repo 也算使用；10 分鐘內 fetch 過的不能刪。大小一次最多走訪 200,000 個項目、2 秒，超過時是下限；最後 fetch 時間沒變時沿用 10 分鐘內算過的值。
-- 版本：唯讀，uran 與 agent 容器內的 Claude Code、Playwright、Chromium。agent image 超過 `agent.image_max_age_days` 時標「建議重建」，旁邊是重建指令 `uran start --rebuild` 與複製鈕。
+- 版本：唯讀，uran 與 agent 容器內的 Claude Code、Playwright、Chromium。Playwright、Chromium 安裝超過 `agent.image_max_age_days` 天時標「建議重建」，旁邊是重建指令 `uran start --rebuild` 與複製鈕。Claude Code 或 uran 有新版時標「新版 x.y.z」：Claude Code 旁是「更新」(確認後在背景更新，進行中顯示「更新中」，失敗時顯示原因)，uran 旁是更新指令與複製鈕；image 已更新、容器還沒換上時說明 session 結束後換上。最下方是最後一次檢查新版的時間。
 
 Claude 分頁：使用者層級 `CLAUDE.md`、`settings.json`、status line 腳本的預覽與編輯，以及 Skill、Rule、Plugin 與 Marketplace。下次 `uran start` 生效。
 

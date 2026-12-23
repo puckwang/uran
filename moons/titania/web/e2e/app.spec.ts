@@ -1808,15 +1808,52 @@ test("設定：版本唯讀，agent image 過舊時顯示天數", async ({ page 
   const w = await watch(page);
   await login(page);
   await page.goto("/#/settings/version");
-  const row = (label: string) => page.locator(".frow", { hasText: label });
+  const row = (label: string) => page.locator(".frow").filter({ has: page.getByText(label, { exact: true }) });
   await expect(row("Claude Code")).toContainText("2.1.335");
+  await expect(row("Claude Code").locator(".tag")).toHaveText("新版 2.1.353");
+  await expect(row("Claude Code").getByRole("button", { name: "更新" })).toBeVisible();
+  await expect(row("檢查新版本")).toContainText("檢查過");
   await expect(row("Playwright")).toContainText("1.65.1");
   await expect(row("Chromium")).toContainText("—");
   await expect(row("Agent image").locator(".tag")).toHaveText("建議重建");
-  await expect(row("Agent image").locator(".tag")).toHaveAttribute("title", "已建置 9 天");
+  await expect(row("Agent image").locator(".tag")).toHaveAttribute("title", "Playwright、Chromium 已安裝 9 天");
   await expect(row("Agent image")).toContainText("uran start --rebuild");
   await expect(page.locator(".savebar")).toHaveCount(0);
-  await expect(page.locator(".form input, .form button:not(.copy-btn):not(.set-info-btn)")).toHaveCount(0);
+  await expect(page.locator(".form input, .form button:not(.copy-btn):not(.set-info-btn):not(:has-text('更新'))")).toHaveCount(0);
+  await expectClean(page, w);
+});
+
+test("設定：版本頁更新 Claude Code：確認後在背景進行，失敗可以再試，完成後自動換成新版", async ({ page, request }) => {
+  await request.get("/__e2e/reset");
+  const w = await watch(page);
+  await login(page);
+  await page.goto("/#/settings/version");
+  const row = page.locator(".frow").filter({ has: page.getByText("Claude Code", { exact: true }) });
+  const start = row.getByRole("button", { name: "更新" });
+  const dialog = page.getByRole("dialog", { name: "更新 Claude Code" });
+  const end = async (q = "") => ((await (await request.get(`/__e2e/claude-update${q}`)).json()) as { was: boolean }).was;
+  await start.click();
+  await expect(dialog).toContainText("不中斷，結束後換上新版");
+  await expect(dialog).toContainText("uran-bg");
+  await dialog.getByRole("button", { name: "取消" }).click();
+  expect(await end("?error=x")).toBe(false);
+
+  await start.click();
+  await dialog.getByRole("button", { name: "更新" }).click();
+  await expect(row.getByRole("status")).toContainText("更新中");
+  await expect(start).toHaveCount(0);
+  expect(await end(`?error=${encodeURIComponent("`uran update claude` failed (exit status: 1); see the daemon log")}`)).toBe(true);
+  await expect(row).toContainText("上次更新失敗：uran update claude 執行失敗", { timeout: 15_000 });
+
+  await start.click();
+  await dialog.getByRole("button", { name: "更新" }).click();
+  await expect(row.getByRole("status")).toContainText("更新中");
+  await expect(row).not.toContainText("上次更新失敗");
+  await end();
+  await expect(row).toContainText("2.1.353", { timeout: 15_000 });
+  await expect(start).toHaveCount(0);
+  await expect(row.locator(".tag")).toHaveCount(0);
+  await request.get("/__e2e/reset");
   await expectClean(page, w);
 });
 

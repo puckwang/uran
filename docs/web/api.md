@@ -52,6 +52,7 @@
 | `GET /api/system/restart/status` | [重啟](README.md#重啟)的狀態：`{needed, phase, turns, services, web, last}` |
 | | `phase` 為 `idle`、`waiting`、`running`；`turns` 為執行中的回合數；`services` 為會重建所有服務；`web` 為 WebUI 的開關、網址、帳號或密碼有變更，要重新登入；`last` 為 `{at_ms, auto, error}` 或 `null` |
 | `POST /api/system/restart` | 套用設定並重啟：`{action}`，`wait` (等回合結束)、`now` (立即)、`cancel` (取消等待) |
+| `POST /api/system/update-claude` | [更新 Claude Code](README.md#更新-claude-code)：`{}`，開始後就回應，進度見 `GET /api/settings/version` |
 | `GET /api/tasks?status=open\|all&q=` | 任務：最新的 200 筆，新的在前；`q` 篩選標題 (必填，可為空) |
 | | [Thread 的任務](threads.md#任務) 另帶 `chat_id` (執行的 Thread)、`chat_title` (開它的對話的標題，已遮蔽)、`parent` (父任務)；`source` 為 `thread` (自訂) 或 `mr`、`issue` |
 | | `queued` 的任務另帶 `assignee` (指定的 Agent，只有它能開始)；保留中的帶 `waiting`：`checking` (向 GitLab 確認項目)、`answer` (等你回答)、`approval` (等核准) |
@@ -88,7 +89,7 @@
 | | Agent 發的 (`kind` 為 `agent`) 帶 `chat`、`chat_title` (終端機的 session 沒有) 與 `untrusted` (處理過不受信任的內容) |
 | `GET /api/terms` | 條款風險：驗證方式、可觸發的人數與名單、警告 |
 | `GET`、`POST /api/settings/secrets` | Secret：是否已設定與更新時間、寫入 |
-| `GET /api/settings/version` | 版本 |
+| `GET /api/settings/version` | 版本，以及 Claude Code 是否正在更新、上次更新失敗的原因 |
 | `POST /api/csp-report` | CSP 違規寫進 `daemon.log` 與主機稽核 |
 | | titania 每分鐘最多轉給 core 10 筆，超過回 429 |
 | `GET /api/system` | 系統：每個容器的資源用量、主機上資料目錄所在磁碟的用量 |

@@ -173,8 +173,18 @@ export interface VersionView {
   playwright: string | null;
   chromium: string | null;
   agent_image_built_ms: number | null;
-  /** 超過 agent.image_max_age_days 時為已建置的天數 */
+  /** 超過 agent.image_max_age_days 時為 Playwright、Chromium 已安裝的天數 */
   agent_image_stale_days: number | null;
+  /** 有新版時的版本 (updates.check 關閉、還沒查到或已是最新時為 null) */
+  claude_code_update: string | null;
+  /** agent image 已有、執行中的容器還沒換上的版本 */
+  claude_code_pending: string | null;
+  uran_update: string | null;
+  uran_homebrew: boolean;
+  updates_checked_ms: number | null;
+  /** 由版本頁開始的更新：進行中，與上次失敗的原因 */
+  claude_code_updating: boolean;
+  claude_code_update_error: string | null;
 }
 
 export interface SecretView {
@@ -366,6 +376,7 @@ export interface Responses {
   "POST /api/environments/components/versions": ComponentList;
   "POST /api/environments/components/check": ComponentList;
   "POST /api/system/apply": SystemApplied;
+  "POST /api/system/update-claude": Record<string, never>;
   "POST /api/system/restart": Record<string, never>;
   "GET /api/system/restart/status": RestartView;
   "POST /api/tasks/mr": Created;

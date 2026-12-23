@@ -310,12 +310,19 @@ fn images_changed(ctx: &Context, cfg: &Config) -> bool {
     services::images_changed(&fresh(ctx, cfg.clone())).unwrap_or(true)
 }
 
-/// 獨立的 `uran start`：自己的 process group，舊的 daemon 停止後繼續。輸出接在 daemon.log
-fn command(exe: &Path, log: std::fs::File) -> Result<Command> {
+/// 獨立的 uran 程序 (`uran start`、`uran update claude`)：自己的 process group，舊的 daemon 停止後繼續。
+/// 輸出接在 daemon.log；`result_env` 讓它結束時記下結果
+pub(super) fn detached(ctx: &Context, exe: &Path, args: &[&str], result_env: &str) -> Result<Command> {
+    if !exe.is_file() {
+        return Err(Error::new(
+            "the uran executable was moved or removed; run `uran start` in a terminal",
+        ));
+    }
+    let log = daemon::open_daemon_log(ctx)?;
     let err = log.try_clone().map_err(|e| Error::io("daemon log", e))?;
     let mut cmd = Command::new(exe);
-    cmd.arg("start")
-        .env(RESULT_ENV, "1")
+    cmd.args(args)
+        .env(result_env, "1")
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(err);
@@ -375,12 +382,7 @@ fn launch(ctx: &Context, auto: bool, cmd: Result<Command>) {
 
 /// `exe` 為 daemon 啟動時的路徑：執行檔換過之後，Linux 的 `current_exe` 會多出 ` (deleted)`
 fn start_command(ctx: &Context, exe: &Path) -> Result<Command> {
-    if !exe.is_file() {
-        return Err(Error::new(
-            "the uran executable was moved or removed; run `uran start` in a terminal",
-        ));
-    }
-    command(exe, daemon::open_daemon_log(ctx)?)
+    detached(ctx, exe, &["start"], RESULT_ENV)
 }
 
 /// 重啟開始時的稽核：等待期間設定可能又改了，`loosening` 以這時的為準。寫不進去就不重啟
@@ -551,7 +553,7 @@ fn loosens(ctx: &Context) -> bool {
 // ---------------------------------------------------------------- WebUI
 
 /// 回給 titania 的錯誤不含主機路徑 (同其他 op)；完整的在 daemon.log
-fn without_paths(home: &Home, error: &str) -> String {
+pub(super) fn without_paths(home: &Home, error: &str) -> String {
     let error = error.replace(&*home.root.to_string_lossy(), "<uran>");
     match std::env::var("HOME") {
         Ok(h) if h.len() > 1 => error.replace(&h, "~"),
@@ -578,6 +580,11 @@ fn outlived(ctx: &Context, r: &Record, needed: bool) -> bool {
 /// 紀錄的 `uran start` 還在執行
 fn running(r: &Record) -> bool {
     r.state == Outcome::Running && r.pid.is_some_and(|p| lock::alive_since(p, since(r)))
+}
+
+/// 重啟等待或進行中 (不能同時更新 Claude Code)
+pub(super) fn planned(home: &Home) -> bool {
+    gate().plan().is_some() || in_progress(home)
 }
 
 /// WebUI 或 `auto_restart` 啟動的 `uran start` 正在進行 (其他程序也看得到)
@@ -918,9 +925,10 @@ mod tests {
         call(&c, "system.restart", r#"{"action":"now"}"#);
         assert_eq!(Config::load_readonly(&c.home).unwrap().gitlab.url, "");
         // 啟動的一律是 `<執行檔> start`
-        let log = std::fs::File::create(c.path("state/x.log")).unwrap();
-        let cmd = command(Path::new("/opt/uran"), log).unwrap();
-        assert_eq!(cmd.get_program(), "/opt/uran");
+        let exe = c.path("state/uran");
+        std::fs::write(&exe, "").unwrap();
+        let cmd = start_command(&c, &exe).unwrap();
+        assert_eq!(cmd.get_program(), exe.as_os_str());
         assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["start"]);
     }
 

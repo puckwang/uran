@@ -57,6 +57,17 @@ fn query(cmd: &mut std::process::Command) -> Result<String> {
 /// 任何步驟失敗都中止 (不沿用舊 image)；同時只有一個程序在做 (全域鎖)。
 /// `rebuild`：agent image 不用快取重建 (取得最新的 Claude Code) 並重建 agent 容器；有 session 時拒絕。
 pub fn start(ctx: &mut Context, rebuild: bool) -> Result<()> {
+    let result = start_inner(ctx, rebuild);
+    super::update::warn(ctx);
+    result
+}
+
+/// [`start`]，不提醒有新版 (正在更新)
+pub(super) fn start_quiet(ctx: &mut Context) -> Result<()> {
+    start_inner(ctx, false)
+}
+
+fn start_inner(ctx: &mut Context, rebuild: bool) -> Result<()> {
     let rebuild_note = " (--rebuild recreates the agent container)";
     if rebuild {
         // 先檢查一次：不必準備路徑或等待鎖就能回報
@@ -153,31 +164,32 @@ fn require_no_sessions(state: &Path, why: &str) -> Result<()> {
     }
 }
 
-/// agent image 不用快取重建，之後由 [`ensure_services`] 重建 agent 容器 (刪掉所有 Environment 的 stamp：
-/// 執行中的下次使用或「套用」時重建，停止的啟動時重建)。
+/// agent image 不用快取重建，之後由 [`ensure_services`] 重建 agent 容器 (image 的 id 不同：執行中的下次使用或
+/// 「套用」時重建，停止的啟動時重建)。
 /// 其他 image 照常 (由 [`ensure_images`] 依輸入判斷)；它們之後的建置會沿用這次新建的 agent 層。
 /// 建置失敗時舊的 image 與容器不動。
 fn rebuild_agent(ctx: &Context) -> Result<()> {
     eprintln!("[uran] rebuilding the agent image without cache (latest Claude Code; this can take several minutes)");
     build::rebuild_agent(ctx)?;
-    clear_agent_stamps(&ctx.path(home::STATE))
+    super::update::unpin(&ctx.home)
 }
 
-/// 刪掉每個 Environment 的 agent 容器的 stamp (`agent.stamp`、`agent-<名稱>.stamp`)：image 換了，但 stamp 只含
-/// 內嵌輸入的 hash，不刪就會當成沒有改變
-fn clear_agent_stamps(state: &Path) -> Result<()> {
-    let io = |e| Error::io(state.display(), e);
-    for entry in std::fs::read_dir(state).map_err(io)? {
-        let entry = entry.map_err(io)?;
-        let name = entry.file_name();
-        if name
-            .to_str()
-            .is_some_and(|n| n == "agent.stamp" || n.starts_with("agent-") && n.ends_with(".stamp"))
-        {
-            std::fs::remove_file(entry.path()).map_err(|e| Error::io(entry.path().display(), e))?;
-        }
+/// 以指定的 Claude Code 版本重建 agent image (其他步驟沿用快取)，之後每個 Environment 的容器在沒有 session 時換上。
+/// image 的輸入已改變時拒絕：要先由 [`start`] 建置。建置失敗時舊的 image 與容器不動
+pub(super) fn update_claude(ctx: &mut Context, version: &str) -> Result<()> {
+    let _lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 900)?;
+    if ctx.reload()? {
+        agent::prepare(ctx)?;
     }
-    Ok(())
+    if read_stamp(ctx, BUILD_STAMP) != build_hash(ctx)? {
+        return Err(Error::new(
+            "the settings changed meanwhile; run `uran update claude` again",
+        ));
+    }
+    eprintln!("[uran] updating the agent image to Claude Code {version}");
+    // 先記下版本：建置完成後才被中斷時，之後的建置也不會退回舊的 latest (裝不了時改裝 latest)
+    super::update::pin(ctx, version)?;
+    build::update_claude(ctx, version)
 }
 
 /// `image inspect --format '{{json .Created}}'` 的輸出 → epoch 毫秒。Docker 與 Podman 都是帶引號的 RFC 3339；
@@ -221,7 +233,9 @@ fn valid_version(v: &str) -> bool {
 
 pub fn stale_message(days: i64, claude_code: Option<&str>) -> String {
     let version = claude_code.map_or_else(|| "版本不明".to_string(), str::to_string);
-    format!("agent image 已建置 {days} 天 (Claude Code {version})；執行 `uran start --rebuild` 取得最新版")
+    format!(
+        "agent image 的 Playwright、Chromium 已安裝 {days} 天 (Claude Code {version})；執行 `uran start --rebuild` 取得最新版"
+    )
 }
 
 /// agent image 的建置時間；image 不存在或查不到時為 `None`。
@@ -261,6 +275,8 @@ fn installed_claude_code(ctx: &Context) -> Option<String> {
 /// 三個版本檔同時讀取；image 不存在時不讀。總時間不超過 [`VERSIONS_STEP`] 的兩倍 (小於 titania 等待 core 的 15 秒)。
 pub struct Versions {
     pub image_created_ms: Option<i64>,
+    /// agent image 的內容 (執行中的容器可能還是舊的 image)
+    pub(super) image: Option<super::update::Image>,
     pub claude_code: Option<String>,
     pub playwright: Option<String>,
     pub chromium: Option<String>,
@@ -273,6 +289,7 @@ pub fn versions(ctx: &Context) -> Versions {
     if image_created_ms.is_none() {
         return Versions {
             image_created_ms,
+            image: None,
             claude_code: None,
             playwright: None,
             chromium: None,
@@ -280,11 +297,13 @@ pub fn versions(ctx: &Context) -> Versions {
     }
     std::thread::scope(|s| {
         let read = |file, valid| installed_file_within(ctx, file, valid, VERSIONS_STEP);
+        let image = s.spawn(move || super::update::image(ctx, image_created_ms, VERSIONS_STEP));
         let cc = s.spawn(move || read(CLAUDE_CODE_VERSION_FILE, valid_version));
         let pw = s.spawn(move || read(PLAYWRIGHT_VERSION_FILE, valid_version));
         let cr = s.spawn(move || read(CHROMIUM_BUILD_FILE, valid_build));
         Versions {
             image_created_ms,
+            image: image.join().ok().flatten(),
             claude_code: cc.join().ok().flatten(),
             playwright: pw.join().ok().flatten(),
             chromium: cr.join().ok().flatten(),
@@ -417,7 +436,7 @@ pub fn image_status(created: Option<i64>, clock: &time::Clock, claude_code: Opti
     format!("agent image: built {}; Claude Code {version}", clock.at(created))
 }
 
-/// `uran start`、`uran agent`：agent image 超過 `agent.image_max_age_days` 天時提醒 (stderr，不影響結果)。
+/// `uran start`、`uran agent`：agent image 的 Playwright、Chromium 安裝超過 `agent.image_max_age_days` 天時提醒 (stderr，不影響結果)。
 /// 查不到建置時間時不提醒。
 pub fn warn_if_image_stale(ctx: &Context) {
     let max = ctx.cfg.agent.image_max_age_days;
@@ -427,10 +446,55 @@ pub fn warn_if_image_stale(ctx: &Context) {
     let Some(created) = agent_image_created(ctx) else {
         return;
     };
-    if let Some(days) = stale_days(created, time::now_ms(), max) {
-        eprintln!("[uran] {}", stale_message(days, installed_claude_code(ctx).as_deref()));
+    let image = super::update::image(ctx, Some(created), VERSIONS_STEP);
+    let tools = image.as_ref().map_or(created, |i| i.tools_ms);
+    if let Some(days) = stale_days(tools, time::now_ms(), max) {
+        eprintln!(
+            "[uran] {}",
+            stale_message(days, image.map(|i| i.claude_code).as_deref())
+        );
     }
 }
+
+/// agent image 內的 Claude Code 版本 (執行中的容器可能還是舊的 image) 與 Playwright、Chromium 的安裝時間 (epoch 毫秒)：
+/// 以沒有網路的一次性容器讀取，image 不存在時為 `None`
+pub(super) fn image_contents(ctx: &Context, timeout: Duration) -> Option<(String, i64)> {
+    let engine = ctx.engine().ok()?;
+    let name = super::audit::report_name();
+    let mut cmd = engine.cli();
+    cmd.args(["run", "--rm", "--name", &name]).args(IMAGE_CONTENTS_ARGS);
+    let out = process::output_within(&mut cmd, timeout);
+    if out.is_none() {
+        // 逾時只終止 client，容器可能留下。不等它：呼叫端 (版本頁、待處理) 有時限
+        let mut rm = engine.cli();
+        rm.args(["rm", "-f", &name]);
+        std::thread::spawn(move || process::succeeds_within(&mut rm, Duration::from_secs(30)));
+    }
+    parse_image_contents(&out?)
+}
+
+/// 第一行版本、第二行秒數
+fn parse_image_contents(out: &str) -> Option<(String, i64)> {
+    let (version, secs) = out.trim_end().split_once('\n')?;
+    if !valid_version(version) || secs.is_empty() || !secs.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((version.to_string(), secs.parse::<i64>().ok()?.checked_mul(1000)?))
+}
+
+/// playwright-version 在安裝 Playwright 的步驟寫入：沿用快取的建置 (`uran update claude`) 不改變它的時間
+const IMAGE_CONTENTS_ARGS: [&str; 10] = [
+    "--pull=never",
+    "--network=none",
+    "--read-only",
+    "--cap-drop=ALL",
+    "--security-opt=no-new-privileges",
+    "--user=1000:1000",
+    "--entrypoint=/bin/sh",
+    AGENT_IMAGE,
+    "-c",
+    "cat /opt/uran/claude-code-version && stat -c %Y /opt/uran/playwright-version",
+];
 
 /// 呼叫端已持有全域鎖，並已呼叫 [`agent::prepare`]。回傳沒有啟動的常駐 Environment (已印出原因)
 pub fn start_locked(ctx: &Context) -> Result<Vec<String>> {
@@ -525,7 +589,24 @@ fn ensure_images(ctx: &Context) -> Result<()> {
     eprintln!("[uran] building images (first run or after an update; this can take several minutes)");
     // 建置中斷時下次一定重建
     clear_stamp(ctx, BUILD_STAMP)?;
-    build::run(ctx)?;
+    match super::update::pinned(ctx) {
+        // 固定的版本可能已從 npm 撤下：改裝 latest，不讓 uran 起不來
+        Some(v) if build::run(ctx, Some(&v)).is_ok() => return write_stamp(ctx, BUILD_STAMP, &want),
+        // agent image 裝得了這個版本：失敗的是別的，不能因此換版本
+        Some(v) if build::update_claude(ctx, &v).is_ok() => {
+            build::run(ctx, Some(&v))?;
+            return write_stamp(ctx, BUILD_STAMP, &want);
+        }
+        Some(v) => {
+            eprintln!("[uran] the build with Claude Code {v} failed; trying the latest version");
+            build::run(ctx, None)?;
+            // 快取裡的 latest 可能是更早裝的舊版
+            build::rebuild_agent(ctx)?;
+        }
+        None => build::run(ctx, None)?,
+    }
+    // 裝了 latest：不合目前冷卻期的紀錄也刪掉，之後改回原本的冷卻期時不會退回舊版
+    super::update::unpin(&ctx.home)?;
     write_stamp(ctx, BUILD_STAMP, &want)
 }
 
@@ -1226,6 +1307,16 @@ fn audit_broken(ctx: &Context, env: &str, e: &Error) {
     }
 }
 
+/// agent image 的 id：重建後不同 (hash 只含建置的輸入，看不出 `--rebuild` 與 `uran update claude`)
+fn agent_image_id(ctx: &Context) -> Result<String> {
+    let mut cmd = ctx.engine()?.cli();
+    cmd.args(["image", "inspect", "--format", "{{.Id}}", AGENT_IMAGE]);
+    process::output_within(&mut cmd, Duration::from_secs(15))
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| Error::new("cannot read the agent image; run `uran start`"))
+}
+
 /// stamp 的位置與期望值 (設定、image、掛載的開關改變時不同)
 fn env_stamp(ctx: &Context, env: &str) -> Result<(String, String)> {
     let stamp = if env == crate::agents::DEFAULT_ENV {
@@ -1233,6 +1324,10 @@ fn env_stamp(ctx: &Context, env: &str) -> Result<(String, String)> {
     } else {
         format!("state/agent-{env}.stamp")
     };
+    Ok((stamp, env_hash(ctx, env, &agent_image_id(ctx)?)?))
+}
+
+fn env_hash(ctx: &Context, env: &str, image: &str) -> Result<String> {
     let editing = crate::env_claude::editing(&ctx.home, env);
     // 有沒有 SSH 金鑰改變 socket 的掛載
     let ssh = if crate::ssh::enabled(&ctx.cfg, env) {
@@ -1240,8 +1335,10 @@ fn env_stamp(ctx: &Context, env: &str) -> Result<(String, String)> {
     } else {
         ""
     };
-    let want = assets::sha256_hex(format!("{}\0{env}\0{editing}{ssh}", agent_hash(ctx)?).as_bytes());
-    Ok((stamp, want))
+    let hash = agent_hash(ctx)?;
+    Ok(assets::sha256_hex(
+        format!("{hash}\0{env}\0{editing}{ssh}\0{image}").as_bytes(),
+    ))
 }
 
 /// 執行中、但設定已改變需要重建的 Environment 容器 (系統頁的「套用」)；查不到 (引擎沒有回應等) 時為錯誤，不當成沒有
@@ -2837,10 +2934,29 @@ mod tests {
     }
 
     #[test]
+    fn image_contents_are_validated() {
+        assert_eq!(
+            parse_image_contents("2.1.353\n1764633600\n"),
+            Some(("2.1.353".into(), 1_764_633_600_000))
+        );
+        for bad in [
+            "",
+            "2.1.353",
+            "2.1.353\n",
+            "latest\n1",
+            "2.1.353\n-1",
+            "2.1.353\n1\n2",
+            "2.1.353\n99999999999999999999",
+        ] {
+            assert_eq!(parse_image_contents(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
     fn stale_message_and_status_line() {
         assert_eq!(
             stale_message(8, Some("2.1.318")),
-            "agent image 已建置 8 天 (Claude Code 2.1.318)；執行 `uran start --rebuild` 取得最新版"
+            "agent image 的 Playwright、Chromium 已安裝 8 天 (Claude Code 2.1.318)；執行 `uran start --rebuild` 取得最新版"
         );
         assert!(stale_message(8, None).contains("(Claude Code 版本不明)"));
         // 主機時區 +0800：08:22 UTC 是 16:22
@@ -3470,7 +3586,7 @@ mod tests {
         std::fs::create_dir(&bin).unwrap();
         let docker = bin.join("docker");
         let body = format!(
-            "#!/bin/sh\nPATH=/usr/bin:/bin\nDIR={}\ncase \"$*\" in\n*' ps '*) {running} ;;\n*) {script} ;;\nesac\n",
+            "#!/bin/sh\nPATH=/usr/bin:/bin\nDIR={}\ncase \"$*\" in\n'image inspect --format {{{{.Id}}}} '*) echo sha256:fake ;;\n*' ps '*) {running} ;;\n*) {script} ;;\nesac\n",
             t.path().display()
         );
         std::fs::write(&docker, body).unwrap();
@@ -3732,18 +3848,15 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(30));
     }
 
-    /// `--rebuild` 後每個 Environment 的容器都要重建，不只 default；其他 stamp 不動
+    /// image 換了 (`--rebuild`、`uran update claude`) 而設定沒變：每個 Environment 的容器都要重建，不只 default
     #[test]
-    fn rebuilding_clears_the_stamp_of_every_environment() {
-        let (_t, ctx) = idle_ctx();
-        for f in [AGENT_STAMP, "state/agent-web.stamp", SERVICES_STAMP, BUILD_STAMP] {
-            write_stamp(&ctx, f, "x").unwrap();
+    fn a_new_agent_image_changes_every_environment_stamp() {
+        let (_t, ctx) = fake_docker("true", "true");
+        for env in ["default", "web"] {
+            let hash = |image| env_hash(&ctx, env, image).unwrap();
+            assert_eq!(hash("sha256:aa"), hash("sha256:aa"));
+            assert_ne!(hash("sha256:aa"), hash("sha256:bb"), "{env}");
         }
-        clear_agent_stamps(&ctx.path(home::STATE)).unwrap();
-        assert_eq!(read_stamp(&ctx, AGENT_STAMP), "");
-        assert_eq!(read_stamp(&ctx, "state/agent-web.stamp"), "");
-        assert_eq!(read_stamp(&ctx, SERVICES_STAMP), "x");
-        assert_eq!(read_stamp(&ctx, BUILD_STAMP), "x");
     }
 
     /// 只改網域、閒置時間等時不重建 portia (會中斷所有 Environment 的下載)；套件改變、沒有紀錄時照樣重建

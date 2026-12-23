@@ -211,6 +211,7 @@ const KEYS: &[&str] = &[
     "agent.audit_source",
     "agent.decoys",
     "agent.decoy_locations",
+    "updates.check",
     "agent.prevent_sleep",
     "gitlab.enabled",
     "gitlab.url",
@@ -348,6 +349,8 @@ const LEVELS: &[(&str, Level)] = &[
     ("agent.decoys", Level::Direct),
     // 移除位置是放寬 (--yes，WebUI 稽核記 loosening)
     ("agent.decoy_locations", Level::Direct),
+    // 只讀公開的版本資訊，端點固定
+    ("updates.check", Level::Direct),
     ("agent.prevent_sleep", Level::Direct),
     ("gitlab.enabled", Level::Direct),
     // 改網址時 bot token 會送到新的主機：終端機確認，套用時刪除 token
@@ -524,6 +527,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "state_labels"
                 | "decoys"
                 | "comment_draft"
+                | "check"
                 | "reviewed_note"
                 | "prevent_sleep"
                 | "auto_restart"
@@ -1129,7 +1133,7 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         "agent.prevent_sleep" => "saved; the core daemon applies it within 10 s (macOS only)",
         "agent.telemetry" => "saved; applies to the next session",
         "auto_restart" => "saved; the core daemon checks it every 10 s",
-        "agent.image_max_age_days" => "saved; applies to the next check",
+        "agent.image_max_age_days" | "updates.check" => "saved; applies to the next check",
         "web.chat_minutes" | "web.background_minutes" | "web.chat_images" => "saved; applies to the next turn",
         k if k.starts_with("permissions.") => {
             "saved; applies when the agent container is recreated (the next `uran start` with no session open)"

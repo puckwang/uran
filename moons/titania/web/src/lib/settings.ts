@@ -93,6 +93,7 @@ export const FORMS: Record<FormSection, Group[]> = {
       rows: [
         { key: "engine", label: "容器引擎", kind: choice(["auto", "auto"], ["podman", "podman"], ["docker", "docker"]) },
         { key: "workspace", label: "Workspace", kind: MONO },
+        { key: "updates.check", label: "每天檢查新版本", kind: BOOL },
       ],
     },
     {
@@ -364,7 +365,8 @@ export const HELP: Record<string, string> = {
   "agent.cpus": "agent 容器的 CPU 上限。預設 4；超過容器引擎可用的數量時自動調降。",
   "agent.git_user_name": "agent commit 的作者名稱。預設 Claude Agent。uran start 重建容器後生效。",
   "agent.git_user_email": "agent commit 的作者 email。預設 claude-agent@localhost。uran start 重建容器後生效。",
-  "agent.image_max_age_days": "agent image 建置超過這麼多天時提醒重建。預設 7，0 為不提醒。",
+  "agent.image_max_age_days": "agent image 內的 Playwright、Chromium 安裝超過這麼多天時提醒重建。預設 7，0 為不提醒。",
+  "updates.check": "每天查一次有沒有新版：Claude Code 經 Portia 查 npm registry，主機另連 github.com 查這個程式本身。只通知，不自動更新。",
   "agent.npm_min_age_days": "建置 agent image 時，Claude Code、Playwright 與其相依只用發佈超過這麼多天的版本。預設 3；縮短或 0 會放寬。改變後下次啟動重建 image。",
   "agent.apt_packages": "agent image 額外安裝的 Ubuntu 套件。預設空。安裝時以 root 執行套件的腳本；網頁上唯讀。",
   "agent.lsp": "開 session 時載入的 language server，讓 agent 查定義、引用與型別。預設不載入。C# 會執行 repo 的程式，屬於放寬。uran start 重建 image 後生效。",
