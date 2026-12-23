@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PendingItem } from "../src/api/types";
+import { topNotices } from "../src/lib/notices";
 import { alertKey, allAlerts, canSkip, DISMISS_MS, isDismissed, parseDismissed, pendingText, setDismissed, type AlertSource, noticesShown } from "../src/lib/alerts";
 
 const base = (over: Partial<AlertSource> = {}): AlertSource => ({ pending: [], outdated: 0, quota: null, ...over });
@@ -135,7 +136,7 @@ describe("要注意的通知", () => {
   const p = (count: number, at_ms: number): PendingItem => ({ kind: "notices", count, at_ms });
   it("列在鈴鐺並連到核准頁；舊的過期、數量變少時不算新的一項", () => {
     const [a] = allAlerts({ pending: [p(2, 1000)], outdated: 0, quota: null });
-    expect(a).toMatchObject({ key: "notices:1000", tone: "warn", text: "2 則通知要注意 (push 含秘密、批次分派暫停等)", go: { label: "查看", to: "#/approvals" } });
+    expect(a).toMatchObject({ key: "notices:1000", tone: "warn", text: "2 則通知要注意 (push 含秘密、Agent 改了自己的設定等)", go: { label: "查看", to: "#/approvals" } });
     expect(alertKey(p(1, 1000))).toBe(alertKey(p(2, 1000)));
     expect(alertKey(p(2, 2000))).not.toBe(alertKey(p(2, 1000)));
   });
@@ -160,5 +161,14 @@ describe("要注意的通知", () => {
     expect(noticesShown([own], rows, (x) => x !== rows[0], "agent_notices")).toBeNull();
     expect(noticesShown([], rows, all)).toBeNull();
     expect(noticesShown(null, rows, all)).toBeNull();
+  });
+
+  it("收合的通知：Agent 能觸發的 (notify_user、tune_self) 再多也不會擠掉警告", () => {
+    const secret = { kind: "secret_pushed" };
+    const spam = Array.from({ length: 20 }, (_, i) => ({ kind: i % 2 ? "tuned" : "agent" }));
+    const top = topNotices([...spam, secret]);
+    expect(top.has(secret)).toBe(true);
+    expect(top.size).toBe(4);
+    expect(topNotices(Array.from({ length: 9 }, () => ({ kind: "action" }))).size).toBe(8);
   });
 });

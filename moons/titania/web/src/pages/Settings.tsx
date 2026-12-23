@@ -432,7 +432,7 @@ function BrowserNotify() {
   return (
     <section className="fcard" aria-label="這個瀏覽器">
       <h3>這個瀏覽器</h3>
-      <NotifySwitch kind="approvals" label="核准通知" help="有新的待核准時由瀏覽器通知；只對這個瀏覽器生效。" />
+      <NotifySwitch kind="approvals" label="核准通知" help="有新的待核准，或 Agent 改完設定 (等你檢視、改了自己的設定) 時由瀏覽器通知；只對這個瀏覽器生效。" />
       <NotifySwitch kind="agent" label="Agent 通知" help="Agent 做完長工作、卡住或你要求時，由瀏覽器通知，點了開啟那段對話。這個網頁要開著 (在背景也可以) 且沒有登出；只對這個瀏覽器生效。" />
       {agent === "on" && Notification.permission === "granted" && (
         <FormRow label="通知顯示內容" labelId="set-notify-text" help="顯示對話標題與 Agent 寫的文字；鎖定畫面或分享螢幕時別人看得到。關閉時只寫哪個 Agent。處理過不受信任內容的對話一律不顯示。">

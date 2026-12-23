@@ -162,6 +162,15 @@ const DISPATCH_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
     (m) => `${m[1]} 的 ${m[2]} 個任務 (${m[3]!.replace(/[0-9]+/g, "#$&")}) 約 30 分鐘開始不了，已移出佇列：${errorText(m[4]!) ?? m[4]}。任務還在清單，修好後再開始`,
   ],
 ];
+const NOTICE_SETTING: Record<string, string> = { model: "模型", subagent_model: "Subagent 模型", parallel: "並行數", compact_tokens: "自動壓縮的大小", context_1m: "1M context", read_gate: "大檔分段讀" };
+/** `tuned` 的通知改的是哪個設定；值由 Agent 選，不含在內 */
+export const tunedSetting = (text: string): string => NOTICE_SETTING[/ changed its own (\w+): /.exec(text)?.[1] ?? ""] ?? "設定";
+/** 設定值 (JSON)：null 為預設，字串不加引號 */
+const settingValue = (v: string) => (v === "null" ? "預設" : v.replace(/^"(.*)"$/s, "$1"));
+const REVIEW_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [[/^the Claude settings of environment (\S+) are ready for review$/, (m) => `環境 ${m[1]} 的 Claude 設定改好了，等你檢視`]];
+const TUNED_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [new RegExp(`^${AGENT} changed its own (\\w+): (.+) → (.+)$`, "s"), (m) => `Agent ${m[1]} 改了自己的${NOTICE_SETTING[m[2]!] ?? ` ${m[2]} `}：${settingValue(m[3]!)} → ${settingValue(m[4]!)}`],
+];
 /** 種類 (core 的 `notices.kind`) → 它的規則：通知含 Agent 寫的標題與內容，不可套用到別種的規則而看起來像另一件事 */
 const NOTICE = new Map([
   ["schedule", SCHEDULE_NOTICE],
@@ -169,6 +178,8 @@ const NOTICE = new Map([
   ["parent", PARENT_NOTICE],
   ["dispatch", DISPATCH_NOTICE],
   ["dispatch_dropped", DISPATCH_NOTICE],
+  ["claude_review", REVIEW_NOTICE],
+  ["tuned", TUNED_NOTICE],
 ]);
 /** 對話中的通知沒有種類：由 uran 開頭的先比對，可以有標題在前的喚醒最後 */
 const CHAT_NOTICE = [...PARENT_NOTICE, ...DISPATCH_NOTICE, ...SCHEDULE_NOTICE, ...WAKE_NOTICE];

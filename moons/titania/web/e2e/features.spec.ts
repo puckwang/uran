@@ -1333,6 +1333,34 @@ async function fakeNotifications(page: Page) {
   });
 }
 
+test("Agent 改完設定：只開「核准通知」也發，點了開啟要檢視的環境；鈴鐺列到檢視完", async ({ page, request }) => {
+  await fakeNotifications(page);
+  type Made = { title: string; o: { body: string }; onclick: () => void };
+  const made = () => page.evaluate(() => (window as unknown as { __made: Made[] }).__made.map((n) => [n.title, n.o.body]));
+  const add = (kind: string, text: string) => request.get(`/__e2e/notices?${new URLSearchParams({ kind, text })}`);
+  await login(page);
+  await page.goto("/#/settings/general");
+  const first = page.waitForResponse((r) => r.url().endsWith("/api/notices"));
+  await page.getByRole("region", { name: "這個瀏覽器" }).getByRole("switch", { name: "核准通知" }).click();
+  await first;
+  await expect.poll(async () => (await made()).length).toBe(1);
+
+  await add("agent", "沒開 Agent 通知");
+  await request.get("/__e2e/claude-edit?env=web&phase=review");
+  await add("claude_review", "the Claude settings of environment web are ready for review");
+  await expect.poll(async () => (await made()).slice(1), { timeout: 15_000 }).toEqual([["uran", "環境 web 的 Claude 設定改好了，等你檢視"]]);
+  await add("tuned", 'main changed its own model: null → "opus"');
+  await expect.poll(async () => (await made()).slice(2), { timeout: 15_000 }).toEqual([["uran", "Agent main 改了自己的模型"]]);
+
+  await page.goto("/#/environments");
+  await expect(page.getByRole("region", { name: "環境 web" }).getByRole("link", { name: "Claude 設定待檢視" })).toBeVisible();
+  await page.evaluate(() => (window as unknown as { __made: Made[] }).__made[1]!.onclick());
+  await expect(page).toHaveURL(/#\/environments\/web$/);
+
+  await page.getByRole("button", { name: /^待處理/ }).click();
+  await expect(page.getByText("1 個環境的 Claude 設定改好了，等你檢視")).toBeVisible();
+});
+
 test("Agent 通知：開啟後新的才發，點了開啟對話；可以不顯示內容；不受信任的不顯示；登出時說一聲", async ({ page, request }) => {
   await fakeNotifications(page);
   await page.clock.install();

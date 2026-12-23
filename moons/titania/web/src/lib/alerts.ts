@@ -61,10 +61,12 @@ const PENDING: Record<string, (n: number, task: number | null) => { text: string
   web_cert_expiring: (n) => ({ text: `WebUI 的自備憑證 ${n} 天內到期：在終端機以 uran web cert 更換`, label: null, to: "#/settings/general" }),
   web_cert_expired: () => ({ text: "WebUI 的自備憑證已過期：在終端機以 uran web cert 更換", label: null, to: "#/settings/general" }),
   proposals: (n) => ({ text: `${n} 個設定變更待確認`, label: "確認", to: "#/settings/general" }),
+  // core 只回報數量，不知道是哪一個 Environment：清單上會標出來
+  claude_review: (n) => ({ text: `${n} 個環境的 Claude 設定改好了，等你檢視`, label: "檢視", to: "#/environments" }),
   learn_review: () => ({ text: "套件學習已結束，待勾選加入", label: "勾選", to: "#/settings/packages" }),
   // 全部對話把等你回答的排在最前 (core 只回報數量，不知道是哪一段)
   chat_permit: (n) => ({ text: `${n} 個權限詢問等待回答`, label: "回答", to: "#/chats" }),
-  notices: (n) => ({ text: `${n} 則通知要注意 (push 含秘密、批次分派暫停等)`, label: "查看", to: "#/approvals" }),
+  notices: (n) => ({ text: `${n} 則通知要注意 (push 含秘密、Agent 改了自己的設定等)`, label: "查看", to: "#/approvals" }),
   agent_notices: (n) => ({ text: `${n} 則 Agent 的通知`, label: "查看", to: "#/approvals" }),
   // 連到最早的提問所屬的任務 (面板可回答)；沒有任務 id 時到任務清單
   questions: (n, task) => ({ text: `Agent 有 ${n} 個提問等待回答`, label: "回答", to: task !== null ? `#/tasks?id=${task}` : "#/tasks" }),
@@ -212,7 +214,7 @@ export function setDismissed(d: Dismissed, key: string, at: number | null): Dism
 }
 
 /** 列入「要注意的通知」的種類 (與 core 的 `ALERT_NOTICES` 相同) */
-const ALERT_KINDS: ReadonlySet<string> = new Set(["secret", "secret_pushed", "key_shape", "dispatch", "dispatch_dropped", "schedule", "wake"]);
+const ALERT_KINDS: ReadonlySet<string> = new Set(["secret", "secret_pushed", "key_shape", "dispatch", "dispatch_dropped", "schedule", "wake", "tuned"]);
 
 /**
  * 這一種還沒讀的通知 (最近的 `count` 則) 都看過了：待處理的項目不再列。`notices` 新的在前；

@@ -1801,11 +1801,12 @@ async function handleApi(req, res, url) {
       ...(waiting > 0 ? [{ kind: "chat_permit", count: waiting, at_ms: Date.now() }] : []),
       ...(state.decoys.length > 0 ? [{ kind: "decoy", count: state.decoys.length, at_ms: Math.max(...state.decoys.map((d) => Date.parse(d.at))) }] : []),
       ...(state.migration ? [{ kind: "migration", count: 1 }] : []),
-      ...[["notices", (n) => n.kind !== "parent" && n.kind !== "agent"], ["agent_notices", (n) => n.kind === "agent"]].flatMap(([kind, is]) => {
+      ...[["notices", (n) => n.kind !== "parent" && n.kind !== "agent" && n.kind !== "claude_review"], ["agent_notices", (n) => n.kind === "agent"]].flatMap(([kind, is]) => {
         const list = state.notices.filter(is);
         return list.length > 0 ? [{ kind, count: list.length, at_ms: Math.max(...list.map((n) => Date.parse(n.created))) }] : [];
       }),
       ...(state.startNeeded ? [{ kind: "start_needed", count: 1 }] : []),
+      ...[state.environments.filter((e) => e.claude_edit?.phase === "review").length].filter((n) => n > 0).map((count) => ({ kind: "claude_review", count })),
       { kind: "image_stale", count: 9, at_ms: now - 9 * 86_400_000 },
       { kind: "proposals", count: 1, at_ms: now - 25 * 60_000 },
       ...(state.learn.state === "review" ? [{ kind: "learn_review", count: 1, at_ms: now - 80 * 60_000 }] : []),

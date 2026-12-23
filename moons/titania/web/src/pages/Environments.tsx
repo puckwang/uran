@@ -295,6 +295,11 @@ function EnvCard({ e, ports, portsReading, forwards, forwardsReading, stopping, 
             {clean(e.name)}
           </a>
         </h2>
+        {e.claude_edit?.phase === "review" && (
+          <a className="chip warn" href={href({ page: "environment", name: e.name })}>
+            Claude 設定待檢視
+          </a>
+        )}
         <Dot tone={c.tone}>{c.text}</Dot>
       </div>
       <dl className="env-sum">

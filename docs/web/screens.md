@@ -306,7 +306,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 改名：規則同 [`uran env rename`](../cli/agents.md#uran-env)。`default` 不能改名，暫時轉送與對話跟著改名。
 - 刪除：輸入 Environment 名稱確認，永久與暫時轉送、`~/.uran/environments/<名稱>/` 一併移除。規則同 [`uran env remove`](../cli/agents.md#uran-env)：`default`、有 Agent 使用、被誘餌鎖住的不能刪除。
 - Claude 設定：建立後才有。編輯 Environment 層的 `CLAUDE.md`、`settings.json`，高風險欄位要確認。
-- [讓 Agent 修改](components.md#共用元件)期間停用 Claude 設定的編輯。
+- [讓 Agent 修改](components.md#共用元件)期間停用 Claude 設定的編輯。結束後在環境清單標示「Claude 設定待檢視」。
 
 ### 稽核紀錄
 

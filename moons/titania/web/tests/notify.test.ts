@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NoticeView } from "../src/api/types";
-import { agentNotifyText, agentNotifyTo, claimNotice, freshNotices, viewingChat } from "../src/lib/notify";
+import { agentNotifyText,  claimNotice, freshNotices, noticeSwitch, noticeTo, settingsNotifyText, viewingChat, watching } from "../src/lib/notify";
 import { parseRoute } from "../src/lib/router";
 
 const CHAT = "0f8fad5b-d9cb-469f-a165-70867728950e";
@@ -27,8 +27,8 @@ describe("Agent 的瀏覽器通知", () => {
   });
 
   it("點了只開啟 uran 的頁面", () => {
-    expect(agentNotifyTo(n(1, { chat: CHAT }))).toBe(`#/chats/${CHAT}`);
-    expect(agentNotifyTo(n(1))).toBe("#/approvals");
+    expect(noticeTo(n(1, { chat: CHAT }))).toBe(`#/chats/${CHAT}`);
+    expect(noticeTo(n(1))).toBe("#/approvals");
   });
 
   it("正在看的對話，含右分割的 Thread", () => {
@@ -37,6 +37,24 @@ describe("Agent 的瀏覽器通知", () => {
     expect(viewingChat(parseRoute(`#/chats/${other}?side=${CHAT}`), CHAT)).toBe(true);
     expect(viewingChat(parseRoute(`#/chats/${other}`), CHAT)).toBe(false);
     expect(viewingChat(parseRoute("#/chats"), undefined)).toBe(false);
+  });
+
+  it("Agent 改完設定：跟著「核准通知」，點了到要處理的頁面；其他種類不發", () => {
+    const review = n(1, { kind: "claude_review", agent: "uran", text: "the Claude settings of environment web are ready for review" });
+    const tuned = n(2, { kind: "tuned", text: 'dev changed its own model: null → "opus"' });
+    expect([review, tuned, n(3), n(4, { kind: "secret" })].map((x) => noticeSwitch(x.kind))).toEqual(["approvals", "approvals", "agent", null]);
+    expect(freshNotices(new Set(), [tuned, review]).map((x) => x.id)).toEqual([1, 2]);
+    expect(noticeTo(review)).toBe("#/environments/web");
+    expect(noticeTo(tuned)).toBe("#/agents/dev");
+    expect(settingsNotifyText(review)).toBe("環境 web 的 Claude 設定改好了，等你檢視");
+    // 值由 Agent 選：不寫進標題為 uran 的通知
+    expect(settingsNotifyText(tuned)).toBe("Agent dev 改了自己的模型");
+    expect(settingsNotifyText({ ...tuned, text: "x" })).toBe("Agent dev 改了自己的設定");
+    expect(noticeTo({ ...review, text: "the Claude settings of environment ../x are ready" })).toBe("#/approvals");
+    expect(watching(parseRoute("#/environments/web"), review)).toBe(true);
+    expect(watching(parseRoute("#/environments/db"), review)).toBe(false);
+    // Agent 自己寫的文字不會被當成等你檢視
+    expect(noticeTo(n(1, { text: review.text }))).toBe("#/approvals");
   });
 
   describe("多個分頁只發一次", () => {

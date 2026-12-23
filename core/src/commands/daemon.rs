@@ -11040,6 +11040,14 @@ mod tests {
         let r = tune("dev", Some(&ip), "compact_tokens", json!(150_000));
         assert_eq!(r["result"]["unchanged"], true, "{r}");
         assert_eq!(s.self_tunes_since("dev", 0).unwrap(), 1);
+        // 只有改成的那次通知，不含 Agent 寫的原因
+        let n = s.notices(10).unwrap();
+        assert_eq!(n.len(), 1);
+        assert_eq!(
+            (n[0].kind.as_str(), n[0].agent.as_str()),
+            (crate::tasks::TUNED_NOTICE, "dev")
+        );
+        assert_eq!(n[0].text, "dev changed its own compact_tokens: null → 150000");
         // 每 24 小時 10 次 (第一次已算)
         for n in 0..9 {
             assert!(

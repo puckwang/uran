@@ -11,7 +11,8 @@ import { Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Filters, LoadBar
 import { actionHint, actionIcon, actionLabel, approvalRisk, approvalTask, groupByTask, noticeStale, parentDueMs, RISK_TEXT } from "../lib/approvals";
 import { approvalLine, approveStep, needsReading } from "../lib/approvalText";
 import { isDismissed, noticesShown, setDismissed, useDismissed } from "../lib/alerts";
-import { addSeen, closedNotices, closeNotices, hasNotice, openNotices, seenNotices, usePageVisible } from "../lib/notices";
+import { noticeTo } from "../lib/notify";
+import { addSeen, closedNotices, closeNotices, hasNotice, openNotices, seenNotices, topNotices, usePageVisible } from "../lib/notices";
 import { noticeText } from "../lib/coreText";
 import { APPROVAL_QUERY, href, type ApprovalQuery } from "../lib/router";
 import { APPROVAL_WARN_S, secondsUntil } from "../lib/board";
@@ -248,10 +249,9 @@ const NOTICE_KIND: Record<string, string> = {
   wake: "喚醒",
   secret_pushed: "秘密已推送 (要換掉)",
   agent: "Agent 通知",
+  claude_review: "設定待檢視",
+  tuned: "Agent 改設定",
 };
-/** 收合時顯示的通知數：Agent 發的另計，不會把警告擠到「全部」裡 */
-const NOTICES_SHOWN = 8;
-const AGENT_NOTICES_SHOWN = 3;
 
 /** 最近的通知：權限模式 notify 的動作與規則、主對話代核准 (等待期間可取消)、暫時允許 */
 function Notices({ data, scheduled, action, onChange }: { data: NoticeView[] | null; scheduled: ReadonlyMap<number, number>; action: ReturnType<typeof useAction>; onChange: () => void }) {
@@ -264,7 +264,7 @@ function Notices({ data, scheduled, action, onChange }: { data: NoticeView[] | n
   // 還能取消的主對話核准不能關 (倒數結束前要看得到)
   const canClose = (n: NoticeView) => !(n.approval_id !== undefined && scheduled.has(n.approval_id));
   const list = openNotices(data ?? [], closed, canClose);
-  const top = new Set([...list.filter((n) => n.kind !== "agent").slice(0, NOTICES_SHOWN), ...list.filter((n) => n.kind === "agent").slice(0, AGENT_NOTICES_SHOWN)]);
+  const top = topNotices(list);
   const rows = all ? list : list.filter((n) => top.has(n));
   // 顯示過的記下來：收合的與分頁在背景時的還沒看到，不算
   const visible = usePageVisible();
@@ -302,7 +302,9 @@ function Notices({ data, scheduled, action, onChange }: { data: NoticeView[] | n
           <span className="ap-line-a">{clean(n.kind === "agent" ? `${n.agent}：${n.text}` : noticeText(n.text, n.kind))}</span>
           {n.untrusted && <span className="tag warn">不受信任</span>}
           <span className="sp" />
-          {n.kind === "agent" && n.chat && <a href={href({ page: "chats", id: n.chat })}>開啟對話</a>}
+          {n.kind === "agent" && n.chat && <a href={noticeTo(n)}>開啟對話</a>}
+          {n.kind === "claude_review" && <a href={noticeTo(n)}>檢視</a>}
+          {n.kind === "tuned" && <a href={noticeTo(n)}>開啟 Agent</a>}
           {!(n.approval_id !== undefined && scheduled.has(n.approval_id)) && noticeStale(n, now) && <span className="dim">沒有自動核准，請自行決定</span>}
           {n.kind === "parent" && n.approval_id !== undefined && scheduled.has(n.approval_id) && (
             <>

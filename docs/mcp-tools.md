@@ -78,6 +78,7 @@ Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說�
     - 只有低風險的欄位；權限、網路、秘密、Environment、指揮關係不能調
     - 請求要來自自己的 Environment；每 24 小時 10 次，值沒有改變時不算也不寫稽核
     - 寫稽核 (`settings_changed`，`via: mcp`)；Agent 在回覆中告訴使用者改了什麼
+    - 列在鈴鐺與核准頁的「通知」(寫前後值)，開啟「核准通知」時另發[瀏覽器通知](web/components.md#顯示與操作) (只寫哪個設定)
 - `draft_issue`：問題出在 uran 時，起草 uran 的 GitHub Issue
     - 只回預填的 `github.com` 網址，由使用者檢查後送出；uran 不連 GitHub
     - 含秘密、主機路徑或 GitLab 主機名稱時拒絕

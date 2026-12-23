@@ -263,9 +263,14 @@ pub struct Notice {
 /// Agent 以 `notify_user` 發的通知 (`notices.kind`)
 pub const AGENT_NOTICE: &str = "agent";
 
+/// 「讓 Agent 修改」結束、等你檢視 (`notices.kind`)。鈴鐺由階段列出 (檢視前一直在)，不在 [`ALERT_NOTICES`]
+pub const REVIEW_NOTICE: &str = "claude_review";
+/// Agent 以 `tune_self` 改了自己的設定 (`notices.kind`)
+pub const TUNED_NOTICE: &str = "tuned";
+
 /// 要管理者注意、列入待處理 (鈴鐺) 的通知：push 的秘密與 key 形狀、批次分派暫停與放棄、
-/// 排程等你啟用與被暫停、開始不了的喚醒
-pub const ALERT_NOTICES: [&str; 7] = [
+/// 排程等你啟用與被暫停、開始不了的喚醒、Agent 改了自己的設定
+pub const ALERT_NOTICES: [&str; 8] = [
     "secret",
     "secret_pushed",
     "key_shape",
@@ -273,6 +278,7 @@ pub const ALERT_NOTICES: [&str; 7] = [
     "dispatch_dropped",
     "schedule",
     "wake",
+    TUNED_NOTICE,
 ];
 
 /// 保留的通知數
