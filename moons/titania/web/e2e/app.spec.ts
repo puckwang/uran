@@ -347,7 +347,7 @@ test("核准：卡片 (核准後移到已處理、導覽的待核准數)", async
   // 拆不出欄位的核准先看全文；關閉不送出
   await card.getByRole("button", { name: "看全文後核准" }).click();
   const dlg = page.getByRole("dialog", { name: "看全文後核准" });
-  await expect(dlg).toContainText("GitLab 可能會跑 CI");
+  await expect(dlg).toContainText("推送後可能會跑 CI");
   await expect(dlg).toContainText("allow_failure: true");
   await page.keyboard.press("Escape");
   await expect(card).toBeVisible();
@@ -1343,7 +1343,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   // 預設為一般
   await expect(page).toHaveURL(/#\/settings\/general$/);
   const sub = page.getByRole("navigation", { name: "設定" });
-  await expect(sub.getByRole("link")).toHaveText(["一般", "工作模式", "任務佇列", "Agent", "GitLab", "MR、Issue", "Push 與留言", "權限", "內建規則", "資料庫", "WebUI", "網路白名單", "套件白名單", "私有 registry", "管理 Agent", "管理環境", "Secret", "Claude", "維護", "版本"]);
+  await expect(sub.getByRole("link")).toHaveText(["一般", "工作模式", "任務佇列", "Agent", "GitLab", "MR、Issue", "Push 與留言", "GitHub", "權限", "內建規則", "資料庫", "WebUI", "網路白名單", "套件白名單", "私有 registry", "管理 Agent", "管理環境", "Secret", "Claude", "維護", "版本"]);
   await expect(sub.getByRole("link", { name: "一般" })).toHaveAttribute("aria-current", "page");
   // 不提 CLI 指令、設定鍵與級別
   await expect(page.locator("main")).not.toContainText(/uran (?=[a-z])/);
@@ -1586,13 +1586,13 @@ test("高度與垂直置中：輸入框、下拉、按鈕、開關 32px；同一
   await expectClean(page, w);
 });
 
-test("Secret：只寫、不回填、不顯示輸入的值；只有 4 個名稱", async ({ page }) => {
+test("Secret：只寫、不回填、不顯示輸入的值；只有 5 個名稱", async ({ page }) => {
   const w = await watch(page);
   await login(page);
   await page.goto("/#/settings/secrets");
   await expect(page.locator("main h1")).toHaveText("設定");
   const rows = page.locator(".frow");
-  await expect(rows.locator(".frow-k")).toHaveText([/^anthropic-api-key/, /^claude-oauth-token/, /^github/, /^gitlab-bot-token/]);
+  await expect(rows.locator(".frow-k")).toHaveText([/^anthropic-api-key/, /^claude-oauth-token/, /^github/, /^gitlab-bot-token/, /^github-app-key/]);
   await expect(page.locator("main")).not.toContainText("web-password");
   await expect(page.locator("main")).not.toContainText("db-password");
   const gh = page.getByLabel("github", { exact: true });
@@ -1600,7 +1600,7 @@ test("Secret：只寫、不回填、不顯示輸入的值；只有 4 個名稱",
   await expect(gh).toHaveAttribute("placeholder", "輸入新值");
   await expect(gh).toHaveValue("");
   await expect(page.getByLabel("claude-oauth-token")).toHaveAttribute("placeholder", "輸入新值以更換");
-  await expect(rows.locator(".sec-at")).toHaveText(["未設定", /^設定於 \d{4}-\d{2}-\d{2}$/, "未設定建立 token", /^設定於 \d{4}-\d{2}-\d{2}建立 token$/]);
+  await expect(rows.locator(".sec-at")).toHaveText(["未設定", /^設定於 \d{4}-\d{2}-\d{2}$/, "未設定建立 token", /^設定於 \d{4}-\d{2}-\d{2}建立 token$/, "未設定"]);
   const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
   await expect(save).toBeDisabled();
   // 前端檢查
