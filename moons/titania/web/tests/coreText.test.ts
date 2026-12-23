@@ -131,6 +131,13 @@ describe("core 的代碼與訊息 → 中文", () => {
     expect(noticeText("lead approved approval 5 (package): npm x ⏎ y")).toBe("主對話 lead 核准 #5 (套件申請)：npm x ⏎ y");
     expect(noticeText('lead approved the permission prompt for Bash of thread "Fix": ls — runs i')).toBe("主對話 lead 允許 Thread「Fix」執行 Bash：ls — runs i");
     expect(noticeText('lead denied the permission prompt for Bash of thread "Fix"')).toBe("主對話 lead 拒絕 Thread「Fix」執行 Bash");
+    expect(noticeText("main: a turn is waiting and starts by itself: the environment is waiting to be rebuilt: the agent container of default has unexpected mounts", "held")).toBe("main 的回合在等容器，可以用時自動開始：Environment 的容器要重建，正等執行中的 session 結束");
+    expect(noticeText("main: a turn is waiting and starts by itself: the environment is not ready: docker failed", "held")).toBe("main 的回合在等容器，可以用時自動開始：Environment 的容器起不來：docker failed");
+    const stopped = "background work left by the turn was stopped after 10 idle minutes (web.background_minutes); use uran-bg to keep a process running";
+    expect(noticeText(stopped)).toBe("回合結束後，背景工作閒置 10 分鐘，已停止。要繼續執行的程式請用 uran-bg 啟動");
+    expect(noticeText(`main: ${stopped}: npm run dev | sleep 9`, "background")).toBe("main：回合結束後，背景工作閒置 10 分鐘，已停止：npm run dev | sleep 9。要繼續執行的程式請用 uran-bg 啟動");
+    // 別種通知含同樣的文字：不套用
+    expect(noticeText(`main: ${stopped}`, "wake")).toBe(`main: ${stopped}`);
     expect(noticeText("approval 5 (package) was not approved automatically and waits for your decision")).toBe("#5 (套件申請) 沒有自動核准，請自行決定");
     expect(noticeText("the permission prompt for Bash was not approved automatically and waits for your decision")).toBe("Bash 的權限詢問沒有自動核准，請自行決定");
     expect(noticeText("lead denied approval 5 (package)")).toBe("主對話 lead 拒絕 #5 (套件申請)");

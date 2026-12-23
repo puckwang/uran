@@ -293,6 +293,7 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "web.idle_minutes", label: "閒置登出 (分鐘)", kind: INT },
         { key: "web.max_hours", label: "登入有效 (小時)", kind: INT },
         { key: "web.chat_minutes", label: "對話每回合時限 (分鐘)", kind: INT },
+        { key: "web.background_minutes", label: "背景工作閒置時限 (分鐘)", kind: INT },
         { key: "web.self_wakes", label: "Agent 連續自己喚醒的次數", kind: INT },
         { key: "web.chat_images", label: "保存對話中的圖片", kind: BOOL },
       ],
@@ -385,6 +386,7 @@ export const HELP: Record<string, string> = {
   "web.max_hours": "登入後最多多久要重新登入 (1 到 72 小時)。預設 12。延長屬於放寬。重啟 core daemon (uran start) 後生效。",
   "web.self_wakes": "你沒有回覆的期間，Agent 在一段對話 (含它的 Thread) 最多可以設幾次稍後喚醒 (1 到 1000)，你送出訊息後重新計算。預設 20。提高屬於放寬。下一次設定喚醒時生效。",
   "web.chat_minutes": "對話每個回合最多跑多久 (1 到 1440 分鐘)，到了停止，下一句接續。預設 300。等你回答權限詢問的時間不計入 (最多不計入同樣的長度)；沒回答而逾時的不扣除。延長屬於放寬。下一個回合生效。",
+  "web.background_minutes": "回合已回答完，但留下的背景指令還沒結束時，再等多久 (0 到 1440 分鐘) 就停止並通知。0 為不停止。預設 10。以 uran-bg 啟動的程式不受影響。下一個回合生效。",
   "web.chat_images": "保存 Agent 讀到的圖片 (例如截圖)，在對話中顯示。預設開啟。圖片不能遮蔽秘密，會存在 ~/.uran/state/chats；關閉後新的圖片不保存，已保存的留到對話刪除。下一個回合生效。",
 };
 

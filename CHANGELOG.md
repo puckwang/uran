@@ -7,6 +7,20 @@
 
 ## [Unreleased]
 
+### Added
+- 設定 `web.background_minutes` (預設 10 分鐘，0 為不停止)：回合已回答完、但背景指令一直沒結束而卡在進行中時，閒置超過時間就停止這些指令、正常結束回合，並在對話與鈴鐺列出停了什麼。以 `uran-bg` 啟動的程式不受影響
+- pip 顯示 `No matching distribution found` 而其實是被套件白名單拒絕時，agent 會收到拒絕的原因與申請方式
+
+### Changed
+- Environment 的容器要等 session 結束才能重建，或暫時起不來時，送出的訊息、Thread、喚醒與排程不再失敗或丟棄：留著並通知一次，可以用時自動開始
+- `uran start` 只重建設定改變的服務。只換了 uran 的版本而仍有回合執行中時，服務沿用舊版，回合結束後再執行 `uran start` 才換，不中斷執行中 agent 的連線
+
+### Fixed
+- agent 容器的設定檢查偶爾因主機忙碌而失敗時，不再當成設定不符而移除容器、中斷任務：先再檢查幾次，仍不符才重建
+- 啟動一個 Environment 的容器時，不再連帶重建其他服務 (執行中的 agent 因此出現 `ENOTFOUND miranda`、`ECONNREFUSED`)
+- core daemon 重啟時，agent 的 MCP 呼叫先等它恢復 (最多 45 秒) 再送出；仍連不上或中途斷線時說明原因與接下來怎麼做
+- core daemon 暫時沒連線時，`spawn_thread` 等 tool 不再從清單消失
+
 ## [0.6.1] - 2026-12-23
 
 ### 升級注意

@@ -261,6 +261,7 @@ const KEYS: &[&str] = &[
     "web.idle_minutes",
     "web.max_hours",
     "web.chat_minutes",
+    "web.background_minutes",
     "permissions.redefine",
     "permissions.package_source",
     "web.self_wakes",
@@ -378,6 +379,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("web.max_hours", Level::Direct),
     // 對話每個回合的時限 (延長是放寬，稽核記 loosening)
     ("web.chat_minutes", Level::Direct),
+    ("web.background_minutes", Level::Direct),
     // 一次設定一組規則 (crate::permits::GROUPS)；放寬時稽核記 loosening
     ("permissions.redefine", Level::Direct),
     ("permissions.package_source", Level::Direct),
@@ -485,11 +487,11 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .ok_or_else(|| Error::new(format!("{key} must be a number of days (0 disables)")))?
                 .into(),
         ),
-        "idle_minutes" | "max_hours" | "chat_minutes" | "self_wakes" => toml::Value::Integer(
+        "idle_minutes" | "max_hours" | "chat_minutes" | "background_minutes" | "self_wakes" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| !r.is_empty() && r.len() <= 4 && r.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|r| r.parse::<i64>().ok())
-                .ok_or_else(|| Error::new(format!("{key} must be a positive number")))?,
+                .ok_or_else(|| Error::new(format!("{key} must be a number")))?,
         ),
         "max_related" => toml::Value::Integer(
             raw.parse::<u32>()
@@ -981,7 +983,7 @@ fn set_effect(key: &str) -> &'static str {
         }
         "agent.telemetry" => "saved; applies to the next session",
         "agent.image_max_age_days" => "saved; applies to the next check",
-        "web.chat_minutes" | "web.chat_images" => "saved; applies to the next turn",
+        "web.chat_minutes" | "web.background_minutes" | "web.chat_images" => "saved; applies to the next turn",
         k if k.starts_with("permissions.") => {
             "saved; applies when the agent container is recreated (the next `uran start` with no session open)"
         }
