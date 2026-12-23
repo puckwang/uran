@@ -5,6 +5,7 @@ import type { ApprovalView, ApproveResult } from "../api/types";
 import { Txt, type Fact, type ToastLink } from "../components/ui";
 import { approvalFacts } from "../components/ApprovalSummary";
 import { actionLabel, approvalRisk } from "./approvals";
+import { unansweredFor, waitingFacts, type ConfirmData } from "./confirmations";
 import { sendText } from "./keyWarning";
 import { href } from "./router";
 import { clean } from "./text";
@@ -48,8 +49,9 @@ export function useDecide(action: ReturnType<typeof useAction>, refresh: () => v
 /** 高風險核准的確認：訊息與事實 */
 export const highRiskMessage = (a: ApprovalView) => `確定核准「${clean(actionLabel(a.action))}」？這是高風險的操作。`;
 
-export const highRiskFacts = (a: ApprovalView): Fact[] => [
+export const highRiskFacts = (a: ApprovalView, confirmations: ConfirmData): Fact[] => [
   ["Agent", <Txt value={a.agent} />],
   ["風險", approvalRisk(a.action, a.summary).reason],
   ...approvalFacts(a),
+  ...waitingFacts(unansweredFor(confirmations, a)),
 ];

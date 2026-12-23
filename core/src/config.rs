@@ -21,6 +21,9 @@ pub enum EnginePref {
 pub struct Config {
     #[serde(default)]
     pub engine: EnginePref,
+    /// 設定改變後，沒有回合在執行時 core daemon 自動重啟來套用 (`commands::restart`)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_restart: bool,
     /// agent 的 workspace (主機上的絕對路徑)；`None` 為 `~/uran-workspace`。
     /// 讀取時不檢查 (設定錯了也能 `uran config unset workspace`)，使用前由 `agent::workspace_path`、`agent::prepare` 檢查
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -177,8 +180,12 @@ pub struct WebConfig {
     pub max_hours: u32,
     /// WebUI 對話每個回合的時限 (分鐘)；等使用者回答權限詢問的時間不計入 (最多不計入同樣的長度)
     pub chat_minutes: u32,
+    /// 回合結束後，還沒結束的背景工作閒置多久就停止 (分鐘；0 不停止)
+    pub background_minutes: u32,
     /// Agent 在使用者下次開口前，最多可以連續設定幾次稍後喚醒 (整棵 Thread 樹合計)
     pub self_wakes: u32,
+    /// 每段對話 24 小時內最多因為盯的 MR 有變動而喚醒幾次
+    pub watch_wakes_per_day: u32,
     /// 保存 agent 讀到的圖片 (截圖)，在 WebUI 對話中顯示
     pub chat_images: bool,
 }
@@ -186,9 +193,15 @@ pub struct WebConfig {
 /// `web.chat_minutes` 的預設與範圍 (分鐘)
 pub const DEFAULT_CHAT_MINUTES: u32 = 300;
 pub const CHAT_MINUTES: std::ops::RangeInclusive<u32> = 1..=1440;
+/// `web.background_minutes` 的預設與範圍 (分鐘)
+pub const DEFAULT_BACKGROUND_MINUTES: u32 = 10;
+pub const BACKGROUND_MINUTES: std::ops::RangeInclusive<u32> = 0..=1440;
 /// `web.self_wakes` 的預設與範圍 (次)
 pub const DEFAULT_SELF_WAKES: u32 = 20;
 pub const SELF_WAKES: std::ops::RangeInclusive<u32> = 1..=1000;
+/// `web.watch_wakes_per_day` 的預設與範圍 (次)
+pub const DEFAULT_WATCH_WAKES: u32 = 40;
+pub const WATCH_WAKES: std::ops::RangeInclusive<u32> = 1..=1000;
 
 /// `web.idle_minutes`、`web.max_hours` 的範圍 (與 titania 共用)
 use uran_web_proto::wire::{IDLE_MINUTES as WEB_IDLE_MINUTES, MAX_HOURS as WEB_MAX_HOURS};
@@ -203,7 +216,9 @@ impl Default for WebConfig {
             idle_minutes: 30,
             max_hours: 12,
             chat_minutes: DEFAULT_CHAT_MINUTES,
+            background_minutes: DEFAULT_BACKGROUND_MINUTES,
             self_wakes: DEFAULT_SELF_WAKES,
+            watch_wakes_per_day: DEFAULT_WATCH_WAKES,
             chat_images: true,
         }
     }
@@ -221,7 +236,9 @@ impl WebConfig {
             ("idle_minutes", self.idle_minutes, WEB_IDLE_MINUTES),
             ("max_hours", self.max_hours, WEB_MAX_HOURS),
             ("chat_minutes", self.chat_minutes, CHAT_MINUTES),
+            ("background_minutes", self.background_minutes, BACKGROUND_MINUTES),
             ("self_wakes", self.self_wakes, SELF_WAKES),
+            ("watch_wakes_per_day", self.watch_wakes_per_day, WATCH_WAKES),
         ] {
             if !range.contains(&v) {
                 return Err(Error::new(format!(
@@ -2133,6 +2150,8 @@ mod tests {
             "[web]\nchat_minutes = -300",
             "[web]\nchat_minutes = 300.5",
             "[web]\nchat_minutes = \"300\"",
+            "[web]\nbackground_minutes = 1441",
+            "[web]\nbackground_minutes = -1",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }
@@ -2141,6 +2160,12 @@ mod tests {
         assert_eq!((w.idle_minutes, w.max_hours), (480, 72));
         let w = Config::parse("[web]\nidle_minutes = 5\nmax_hours = 1").unwrap().web;
         assert_eq!((w.idle_minutes, w.max_hours), (5, 1));
+        // 背景工作：預設 10 分鐘，0 為不停止
+        assert_eq!(cfg.web.background_minutes, 10);
+        for v in [0, 1440] {
+            let w = Config::parse(&format!("[web]\nbackground_minutes = {v}")).unwrap().web;
+            assert_eq!(w.background_minutes, v);
+        }
         // 對話的時限：預設 300 分鐘，1..=1440
         assert_eq!(cfg.web.chat_minutes, 300);
         for v in [1, 1440] {

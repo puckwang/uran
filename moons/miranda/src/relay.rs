@@ -13,9 +13,10 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::MAX_LINE;
+use crate::mcp::Shown;
 
 type Reply = Result<Value, String>;
 
@@ -31,6 +32,21 @@ pub fn link_error(e: &str) -> bool {
     [NOT_CONNECTED, DISCONNECTED, TIMED_OUT].contains(&e)
 }
 
+/// 給 agent 的說明：core 沒連線與斷線時加上原因與接下來怎麼做，其他錯誤原樣回傳
+pub fn explain(e: String) -> String {
+    match e.as_str() {
+        NOT_CONNECTED => format!(
+            "{NOT_CONNECTED}: uran is restarting or updating, or its core daemon stopped. Nothing was sent; \
+wait a minute and call the same tool again. If it keeps failing, tell the user to check `uran status`"
+        ),
+        DISCONNECTED => format!(
+            "{DISCONNECTED} while it worked on this request (uran is probably restarting), so it may or may not have \
+been carried out: check the current state before you call it again"
+        ),
+        _ => e,
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     /// (連線編號, 寫入端)
@@ -43,7 +59,16 @@ pub struct Relay {
     inner: Mutex<Inner>,
     next_id: AtomicU64,
     timeout: Duration,
+    /// core 沒連線時等它重新連上的上限
+    reconnect: Duration,
+    /// core 連上時通知
+    up: Notify,
+    /// `tools/list` 上次問到的 (agent, session) → 工作模式 ([`crate::mcp`])
+    modes: Mutex<HashMap<(String, String), Shown>>,
 }
+
+/// 記住的工作模式筆數上限 (名稱與 session 由 agent 帶來)：滿了就清空
+pub const MAX_MODES: usize = 256;
 
 /// 等待回覆的請求：回覆、逾時或呼叫端斷線 (future 被丟棄) 時都移除
 struct Waiting<'a> {
@@ -89,11 +114,20 @@ pub async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R, limit: usize) ->
 }
 
 impl Relay {
+    /// core 沒連線時不等
     pub fn new(timeout: Duration) -> Arc<Self> {
+        Self::with_reconnect(timeout, Duration::ZERO)
+    }
+
+    /// core 沒連線時，[`Relay::call_ready`] 最多等 `reconnect` 讓它重新連上
+    pub fn with_reconnect(timeout: Duration, reconnect: Duration) -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(Inner::default()),
             next_id: AtomicU64::new(1),
             timeout,
+            reconnect,
+            up: Notify::new(),
+            modes: Mutex::default(),
         })
     }
 
@@ -108,6 +142,72 @@ impl Relay {
 
     pub async fn connected(&self) -> bool {
         self.lock().tx.is_some()
+    }
+
+    /// 這個 session 上次問到的工作模式
+    pub fn known_modes(&self, agent: &str, session: &str) -> Option<Shown> {
+        let m = self.modes.lock().unwrap_or_else(PoisonError::into_inner);
+        m.get(&(agent.to_string(), session.to_string())).copied()
+    }
+
+    pub fn remember_modes(&self, agent: &str, session: &str, modes: Shown) {
+        let mut m = self.modes.lock().unwrap_or_else(PoisonError::into_inner);
+        if m.len() >= MAX_MODES {
+            m.clear();
+        }
+        m.insert((agent.to_string(), session.to_string()), modes);
+    }
+
+    /// 等 core 連上 (上限為 `reconnect` 與 `limit` 的較短者)
+    pub async fn ready(&self, limit: Duration) -> bool {
+        let up = async {
+            loop {
+                // 先登記再看：看完到等待之間連上也收得到
+                let up = self.up.notified();
+                tokio::pin!(up);
+                up.as_mut().enable();
+                if self.lock().tx.is_some() {
+                    return;
+                }
+                up.await;
+            }
+        };
+        tokio::time::timeout(self.reconnect.min(limit), up).await.is_ok()
+    }
+
+    /// 同 [`Relay::call_from`]，core 沒連線時先等它連上 (daemon 重啟、更新)，等待算在 `timeout` 內。
+    /// 沒連線表示請求還沒交給 core，再送不會重複；`read_only` 的請求在處理中斷線時也再送一次
+    #[allow(clippy::too_many_arguments)]
+    pub async fn call_ready(
+        &self,
+        op: &str,
+        agent: &str,
+        session: &str,
+        args: Value,
+        timeout: Duration,
+        source: Option<std::net::IpAddr>,
+        read_only: bool,
+    ) -> Reply {
+        let started = tokio::time::Instant::now();
+        // 這次斷線從何時開始等
+        let mut down = started;
+        let mut again = read_only;
+        loop {
+            // 等待佔掉的時間從上限扣掉，但短的請求 (預設 15 秒) 仍有完整的時間
+            let left = timeout.saturating_sub(started.elapsed()).max(self.timeout.min(timeout));
+            if !self.ready(self.reconnect.saturating_sub(down.elapsed())).await {
+                return Err(NOT_CONNECTED.into());
+            }
+            let r = self.call_from(op, agent, session, args.clone(), left, source).await;
+            match r.as_ref().err().map(String::as_str) {
+                Some(NOT_CONNECTED) if down.elapsed() < self.reconnect => {}
+                Some(DISCONNECTED) if again => {
+                    again = false;
+                    down = tokio::time::Instant::now();
+                }
+                _ => return r,
+            }
+        }
     }
 
     /// 把請求交給 core 並等回覆 (逾時、未連線或連線中斷都是錯誤)。
@@ -177,6 +277,7 @@ impl Relay {
             g.tx = Some((gen_now, tx));
             gen_now
         };
+        self.up.notify_waiters();
         let write = tokio::spawn(async move {
             while let Some(line) = rx.recv().await {
                 if writer.write_all(line.as_bytes()).await.is_err()
@@ -280,6 +381,70 @@ mod tests {
             relay.call("list_tasks", "main", "", json!({})).await.unwrap_err(),
             "uran core is not connected"
         );
+    }
+
+    fn ready_call<'a>(relay: &'a Relay, op: &'a str, read_only: bool) -> impl Future<Output = Reply> + 'a {
+        relay.call_ready(op, "main", "", json!({}), Duration::from_secs(5), None, read_only)
+    }
+
+    /// core 重啟中：等它連上再送；一直沒連上時說明沒有送出
+    #[tokio::test]
+    async fn calls_wait_for_core_to_reconnect() {
+        let relay = Relay::with_reconnect(Duration::from_secs(2), Duration::from_secs(5));
+        let (got, ()) = tokio::join!(ready_call(&relay, "push", false), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            fake_core(&relay, |r| {
+                Some(json!({"id": r["id"], "ok": true, "result": r["op"]}).to_string())
+            })
+            .await;
+        });
+        assert_eq!(got.unwrap(), "push");
+
+        let relay = Relay::with_reconnect(Duration::from_secs(2), Duration::from_millis(50));
+        let e = explain(ready_call(&relay, "push", false).await.unwrap_err());
+        assert!(
+            e.starts_with("uran core is not connected") && e.contains("Nothing was sent"),
+            "{e}"
+        );
+        assert_eq!(explain("no such task".into()), "no such task");
+    }
+
+    #[test]
+    fn remembered_modes_are_bounded() {
+        let relay = Relay::new(Duration::ZERO);
+        for i in 0..MAX_MODES + 5 {
+            relay.remember_modes(&format!("a{i}"), "s", Shown::ALL);
+        }
+        assert_eq!(relay.modes.lock().unwrap().len(), 5);
+        assert_eq!(relay.known_modes("a256", "s"), Some(Shown::ALL));
+        assert_eq!(relay.known_modes("a256", "S"), None);
+    }
+
+    /// 處理中斷線：查詢再送一次；會改變狀態的只送一次，回覆說明可能已經執行
+    #[tokio::test]
+    async fn only_reads_are_sent_again_after_a_disconnect() {
+        for (read_only, sent) in [(true, 2), (false, 1)] {
+            let relay = Relay::with_reconnect(Duration::from_secs(2), Duration::from_millis(300));
+            let seen = Arc::new(AtomicU64::new(0));
+            let core = async {
+                for _ in 0..sent {
+                    let (ours, theirs) = tokio::io::duplex(MAX_LINE);
+                    let (r, w) = tokio::io::split(theirs);
+                    let to = relay.clone();
+                    let link = tokio::spawn(async move { to.attach(r, w).await });
+                    let mut ours = BufReader::new(ours);
+                    // 收到請求後不回覆就斷線
+                    assert!(read_line(&mut ours, MAX_LINE).await.unwrap().is_some());
+                    seen.fetch_add(1, Ordering::Relaxed);
+                    drop(ours);
+                    link.await.unwrap();
+                }
+            };
+            let (got, ()) = tokio::join!(ready_call(&relay, "x", read_only), core);
+            assert_eq!(got.as_ref().unwrap_err(), DISCONNECTED);
+            assert_eq!(seen.load(Ordering::Relaxed), sent, "read_only {read_only}");
+            assert!(explain(got.unwrap_err()).contains("may or may not have been carried out"));
+        }
     }
 
     /// 假的 core：讀請求、以 `answer` 產生回覆。

@@ -106,6 +106,10 @@ function initialEnvironments() {
     memory: "",
     settings: "{}\n",
     claude_edit: null,
+    components: [],
+    components_job: null,
+    crates_io: false,
+    ssh: [],
     container: "running",
     forwards: [],
     ...extra,
@@ -115,6 +119,7 @@ function initialEnvironments() {
 
 const CONFIG_DEFAULTS = {
   engine: "auto",
+  auto_restart: false,
   workspace: "/home/uran/uran-workspace",
   "agent.memory": "8g",
   "agent.cpus": "4",
@@ -221,7 +226,7 @@ const initialDrafts = () => [
 function initialPermissions() {
   const row = (name, kind, mode, def = mode) => ({ name, kind, mode, default: def });
   return [
-    ...["package", "forward", "transfer", "schedule"].map((n) => row(n, "action", "ask")),
+    ...["package", "component", "forward", "transfer", "schedule"].map((n) => row(n, "action", "ask")),
     row("Read(~/.netrc)", "high", "deny"),
     row("Bash(git config *)", "high", "deny"),
     row("Bash(git remote *)", "high", "deny"),
@@ -260,7 +265,7 @@ function initialPending() {
 
 /** 排程 (docs/web/schedules.md)：啟用、暫停、等你啟用 (Agent 提出)；對話的稍後喚醒由 `/__e2e/wakes` 加入 */
 function initialSchedules() {
-  const base = { kind: "recurring", chat: null, same_chat: false, catch_up: true, by_agent: false, created_ms: Date.now(), next_ms: null, last_ms: null, last_result: null, note: null, last_chat: null, last_chat_state: null };
+  const base = { kind: "recurring", on: null, chat: null, same_chat: false, catch_up: true, by_agent: false, created_ms: Date.now(), next_ms: null, last_ms: null, last_result: null, note: null, last_chat: null, last_chat_state: null };
   const h = 3_600_000;
   const now = Date.now();
   return [
@@ -268,6 +273,7 @@ function initialSchedules() {
     { ...base, id: 2, agent: "reviewer", title: "檢查相依套件 <img src=x>", text: "跑 cargo deny", cron: "30 18 * * 5", state: "paused", last_ms: now - 72 * h, last_result: "failed", note: "the turn failed; open the chat to see why", last_chat: "0f8fad5b-d9cb-469f-a165-70867728950e", last_chat_state: "failed" },
     { ...base, id: 3, agent: "main", title: "每兩小時看 CI", text: "看 master 的 pipeline，失敗就回報\n1. 看紀錄\n2. 寫摘要", cron: "0 */2 * * *", state: "proposed", by_agent: true, same_chat: true },
     { ...base, id: 4, agent: "reviewer", title: "清理過期分支", text: "列出 30 天沒動的分支", cron: "15 * * * *", state: "active", catch_up: false, next_ms: now + h / 2, last_ms: now - 2 * h, last_result: "missed", note: "125 minutes late" },
+    { ...base, id: 5, kind: "watch", on: "reviewer alice", agent: "main", chat: "0f8fad5b-d9cb-469f-a165-70867728950e", title: "審查有變動的 MR", text: "每個 MR 開一段 Thread 審查", cron: null, state: "proposed", by_agent: true },
   ];
 }
 
@@ -275,14 +281,21 @@ const state = {
   /** 前端的 build id (`/__e2e/build` 換掉，模擬更新 uran) */
   build: "0123456789abcdef",
   schedules: initialSchedules(),
+  /** SSH 登入的 key (environment 是它的環境) */
+  ssh: [],
   /** /api/schedules/save、act 收到的 body */
   scheduleCalls: [],
+  /** 待確認 (`/__e2e/confirmations` 加入) 與收到的 body */
+  confirmations: [],
+  confirmCalls: [],
   /** 已刪除的 mirror (專案 id) */
   mirrorsGone: [],
   dispatched: [],
   started: [],
   // GitLab 設定或秘密改了、daemon 還沒重啟 (`uran start`)
   startNeeded: false,
+  /** 重啟：階段、執行中的回合數、會不會重建所有服務、上次的結果、收到的動作 */
+  restart: { phase: "idle", turns: 0, services: false, web: false, last: null, acts: [] },
   /** 條款風險：測試打開時才依設定計算 (預設 none，不影響其他測試)；missing 為沒有 API key 的容器 */
   terms: { live: false, missing: [] },
   /** 誘餌檔被碰到而鎖住的 Environment */
@@ -1356,7 +1369,7 @@ async function handleApi(req, res, url) {
     const name = url.searchParams.get("name") ?? "";
     const a = state.agents[name];
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
-    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], effort: a.effort ?? null, icon: a.icon ?? null, parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, disabled_tools: a.disabled_tools ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], handoff_to: a.handoff_to ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], effort: a.effort ?? null, icon: a.icon ?? null, parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, ...(a.notify == null ? {} : { notify: a.notify }), confirm_later: a.confirm_later ?? true, disabled_tools: a.disabled_tools ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
   }
   if (path === "/api/agents/save" && method === "POST") {
     const b = await readBody(req);
@@ -1372,7 +1385,7 @@ async function handleApi(req, res, url) {
     b.read_gate ??= null;
     b.disabled_tools ??= [];
     // 工作模式的欄位 (modes、thread_depth、approves、effort) 可省略：省略時維持原值
-    const OPTIONAL = ["approves", "conduct", "effort", "modes", "pending_approvals", "pending_per_action", "thread_depth"];
+    const OPTIONAL = ["approves", "conduct", "effort", "handoff_to", "modes", "notify", "pending_approvals", "pending_per_action", "confirm_later", "thread_depth"];
     const keys = Object.keys(b).filter((k) => !OPTIONAL.includes(k)).sort().join(",");
     if (keys !== "compact,compact_tokens,context_1m,coordinates,disabled_tools,environment,icon,model,name,parallel,permission_mode,read_gate,subagent_model") return send(res, 400, { error: "invalid arguments" });
     if (b.modes !== undefined && !(Array.isArray(b.modes) && new Set(b.modes).size === b.modes.length && b.modes.every((m) => m === "coordinate" || m === "tasks"))) return send(res, 400, { error: "invalid value", field: "modes" });
@@ -1382,6 +1395,7 @@ async function handleApi(req, res, url) {
     if (b.approves !== undefined && !(Array.isArray(b.approves) && new Set(b.approves).size === b.approves.length && b.approves.every((m) => APPROVABLE.includes(m)))) return send(res, 400, { error: "invalid value", field: "approves" });
     if (b.effort !== undefined && b.effort !== null && !["low", "medium", "high", "xhigh", "max"].includes(b.effort)) return send(res, 400, { error: "invalid value", field: "effort" });
     for (const [k, max] of [["pending_approvals", 100], ["pending_per_action", 20]]) if (b[k] !== undefined && b[k] !== null && !(Number.isInteger(b[k]) && b[k] >= 1 && b[k] <= max)) return send(res, 400, { error: "invalid value", field: k });
+    if (b.notify !== undefined && b.notify !== null && typeof b.notify !== "boolean") return send(res, 400, { error: "invalid value", field: "notify" });
     if (b.compact_tokens !== null && !(Number.isInteger(b.compact_tokens) && b.compact_tokens >= 100000 && b.compact_tokens <= 1000000)) return send(res, 400, { error: "invalid value", field: "compact_tokens" });
     if (b.context_1m !== null && typeof b.context_1m !== "boolean") return send(res, 400, { error: "invalid value", field: "context_1m" });
     if (b.subagent_model !== null && !(typeof b.subagent_model === "string" && /^[a-z0-9][a-z0-9._[\]-]{0,63}$/.test(b.subagent_model))) return send(res, 400, { error: "invalid value", field: "subagent_model" });
@@ -1460,7 +1474,7 @@ async function handleApi(req, res, url) {
       state.environments.map((e) => ({
         ...e,
         effective_domains: (e.domains_mode === "ignore" ? 0 : state.network.length) + (e.domains_mode === "inherit" ? 0 : e.domains.length),
-        ssh: [],
+        ssh: state.ssh.filter((k) => k.environment === e.name).map(({ environment: _, ...k }) => k),
         effective_packages: (e.packages_mode === "ignore" ? 0 : state.packages.length) + (e.packages_mode === "inherit" ? 0 : e.npm.length + e.nuget.length + e.pypi.length),
         agents: Object.entries(state.agents)
           .filter(([, a]) => a.environment === e.name)
@@ -1483,7 +1497,7 @@ async function handleApi(req, res, url) {
     if (b.create && prev) return send(res, 409, { error: "name: already exists" });
     const memory = b.memory ?? prev?.memory ?? "";
     if ("forwards" in b) return send(res, 400, { error: "unknown field forwards" });
-    const next = { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, settings: prev?.settings ?? "{}\n", claude_edit: prev?.claude_edit ?? null, container: prev?.container ?? "stopped", forwards: prev?.forwards ?? [] };
+    const next = { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, settings: prev?.settings ?? "{}\n", claude_edit: prev?.claude_edit ?? null, container: prev?.container ?? "stopped", forwards: prev?.forwards ?? [], components: prev?.components ?? [], components_job: prev?.components_job ?? null, crates_io: prev?.crates_io ?? false, ssh: prev?.ssh ?? [] };
     if (prev) Object.assign(prev, next);
     else state.environments.push(next);
     return send(res, 200, {});
@@ -1502,6 +1516,31 @@ async function handleApi(req, res, url) {
     }
     e[b.file] = b.text;
     return send(res, 200, { saved: true, needs_confirm: [] });
+  }
+  if (path === "/api/environments/components/versions" && method === "POST") {
+    const b = await readBody(req);
+    const all = { node: ["26.3.0", "26", "25.9.0", "25", "24", "23", "22"], python: ["3.14.2", "3.14", "3.13"], rust: ["1.100.1", "1.100", "1.99"], dotnet: ["10.0.405", "10.0", "9.0", "8.0"] };
+    if (!(b.kind in all)) return send(res, 400, { error: "invalid value", field: "kind" });
+    return send(res, 200, { items: all[b.kind] });
+  }
+  if (path === "/api/environments/components/check" && method === "POST") {
+    const b = await readBody(req);
+    const e = state.environments.find((x) => x.name === b.name);
+    return send(res, 200, { items: e.components.slice(0, 1).map((t) => t.component) });
+  }
+  if (path === "/api/environments/components/save" && method === "POST") {
+    const b = await readBody(req);
+    const e = state.environments.find((x) => x.name === b.name);
+    if (JSON.stringify(b.from) !== JSON.stringify(e.components.map((t) => t.component))) return send(res, 409, { error: "the components of this environment changed; reload and try again" });
+    // 99：安裝失敗的例子
+    if (b.components.includes("node@99")) e.components_job = { components: b.components, error: "node@99: cannot pull docker.io/library/node:99-bookworm-slim (no such version, or the registry cannot be reached): failed" };
+    else {
+      e.components = b.components.map((component) => ({ component, version: `${component.split("@")[1]}.0`, digest: `sha256:${"a".repeat(64)}`, installed_ms: Date.now() }));
+      e.components_job = null;
+      e.crates_io = e.crates_io || b.crates_io;
+    }
+    state.componentsSaved = b;
+    return send(res, 200, {});
   }
   if (path === "/api/environments/claude/edit" && method === "POST") {
     const b = await readBody(req);
@@ -1532,6 +1571,20 @@ async function handleApi(req, res, url) {
     e.claude_edit = null;
     return send(res, 200, {});
   }
+  if (path === "/api/system/restart/status") {
+    const { acts: _, ...r } = state.restart;
+    return send(res, 200, { needed: state.startNeeded, ...r });
+  }
+  if (path === "/api/system/restart" && method === "POST") {
+    const b = await readBody(req);
+    if (Object.keys(b).length !== 1 || !["wait", "now", "cancel"].includes(b.action)) return send(res, 400, { error: "invalid value" });
+    const r = state.restart;
+    r.acts.push(b.action);
+    if (b.action === "cancel") r.phase = "idle";
+    else if (b.action === "wait" && r.turns > 0) r.phase = "waiting";
+    else r.phase = "running";
+    return send(res, 200, {});
+  }
   if (path === "/api/system/apply" && method === "POST") {
     const b = await readBody(req);
     if (Object.keys(b).length > 0) return send(res, 400, { error: "unknown field" });
@@ -1539,6 +1592,27 @@ async function handleApi(req, res, url) {
     const waiting = state.outdated.filter((o) => o.sessions > 0).map((o) => o.environment);
     state.outdated = state.outdated.filter((o) => o.sessions > 0);
     return send(res, 200, { applied, waiting });
+  }
+  if (path === "/api/environments/ssh/scan" && method === "POST") {
+    const b = await readBody(req);
+    if (Object.keys(b).join() !== "host" || !/^[a-z0-9.-]+:[1-9][0-9]*$/.test(b.host)) return send(res, 400, { error: "invalid value", field: "host" });
+    if (b.host.startsWith("down.")) return send(res, 409, { error: "no SSH host key from this host; check the host and port, or use `uran ssh add`" });
+    return send(res, 200, { host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILZ4FXtKVw/c4NjSRemdcUTpaIT+xe0ITOYSmHpG9lg5", fingerprint: "SHA256:q7Yw0m3R2vN8xKcT5bLhZ1dPfUeJ9sGaXoVi4tMn6Ek", gitlab: b.host.startsWith("gitlab.") });
+  }
+  if (path === "/api/environments/ssh/add" && method === "POST") {
+    const b = await readBody(req);
+    if (Object.keys(b).sort().join() !== "environment,host,host_key,name,user") return send(res, 400, { error: "unknown field" });
+    if (state.ssh.some((k) => k.name === b.name)) return send(res, 409, { error: `${b.name} already exists; remove it first or choose another name` });
+    const start = !state.ssh.some((k) => k.environment === b.environment); // 簽章容器沒在執行
+    const key = { name: b.name, destinations: [`${b.user}@${b.host}`], fingerprint: "SHA256:AMdYok+HjPxf5b29H1WXX0If4lgFDe8WkY1HD6M4sbk", authorized_key: `restrict,pty ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH3pzfECIx2KiY95x5+gLBkwCvwG8c/8ppMOdQQ6SSnk uran-${b.name}` };
+    state.ssh.push({ environment: b.environment, ...key });
+    return send(res, 200, { key, start });
+  }
+  if (path === "/api/environments/ssh/remove" && method === "POST") {
+    const b = await readBody(req);
+    if (!state.ssh.some((k) => k.name === b.name)) return send(res, 409, { error: `no SSH key ${b.name}` });
+    state.ssh = state.ssh.filter((k) => k.name !== b.name);
+    return send(res, 200, {});
   }
   if (path === "/api/environments/rename" && method === "POST") {
     const b = await readBody(req);
@@ -1849,8 +1923,12 @@ async function handleApi(req, res, url) {
       ...(waiting > 0 ? [{ kind: "chat_permit", count: waiting, at_ms: Date.now() }] : []),
       ...(state.decoys.length > 0 ? [{ kind: "decoy", count: state.decoys.length, at_ms: Math.max(...state.decoys.map((d) => Date.parse(d.at))) }] : []),
       ...(state.migration ? [{ kind: "migration", count: 1 }] : []),
-      ...(state.notices.some((n) => n.kind !== "parent") ? [{ kind: "notices", count: state.notices.filter((n) => n.kind !== "parent").length, at_ms: Math.max(...state.notices.filter((n) => n.kind !== "parent").map((n) => Date.parse(n.created))) }] : []),
+      ...[["notices", (n) => n.kind !== "parent" && n.kind !== "agent" && n.kind !== "claude_review"], ["agent_notices", (n) => n.kind === "agent"]].flatMap(([kind, is]) => {
+        const list = state.notices.filter(is);
+        return list.length > 0 ? [{ kind, count: list.length, at_ms: Math.max(...list.map((n) => Date.parse(n.created))) }] : [];
+      }),
       ...(state.startNeeded ? [{ kind: "start_needed", count: 1 }] : []),
+      ...[state.environments.filter((e) => e.claude_edit?.phase === "review").length].filter((n) => n > 0).map((count) => ({ kind: "claude_review", count })),
       { kind: "image_stale", count: 9, at_ms: now - 9 * 86_400_000 },
       { kind: "proposals", count: 1, at_ms: now - 25 * 60_000 },
       ...(state.learn.state === "review" ? [{ kind: "learn_review", count: 1, at_ms: now - 80 * 60_000 }] : []),
@@ -1966,6 +2044,39 @@ async function handleApi(req, res, url) {
     const q = url.searchParams.get("q") ?? "";
     const all = auditEntries(source).filter((e) => q === "" || e.event.includes(q) || e.summary.includes(q));
     return send(res, 200, { entries: all.slice((page - 1) * size, page * size), total: all.length });
+  }
+  // 待確認 (docs/web/confirmations.md)：對話的狀態改變時 route 跟著變
+  if (path === "/api/confirmations" && method === "GET") {
+    const view = (c) => {
+      const chat = chatOf(c.chat);
+      const route = c.gone ? (c.untrusted ? "none" : "new") : chat?.view.state === "closed" ? "reopen" : "send";
+      const { gone, ...rest } = c;
+      return { ...rest, chat_state: gone ? null : (chat?.view.state ?? null), route, reopens_task: route === "reopen" ? (c.tasks[0] ?? null) : null };
+    };
+    return send(res, 200, state.confirmations.map(view));
+  }
+  if (path === "/api/confirmations/act" && method === "POST") {
+    const b = await readBody(req);
+    state.confirmCalls.push(b);
+    const from = { agree: ["open", "later"], later: ["open"], reopen: ["later", "sending", "withdrawn"] }[b.action];
+    const list = b.ids.map((id) => state.confirmations.find((c) => c.id === id));
+    const bad = list.find((c) => !from.includes(c?.state));
+    if (bad) return send(res, 409, { error: `confirmation ${bad.id} is ${bad.state}` });
+    for (const c of list) Object.assign(c, { state: { agree: "agreed", later: "later", reopen: "open" }[b.action], note: null, updated_ms: Date.now() });
+    return send(res, 200, {});
+  }
+  if (path === "/api/confirmations/change" && method === "POST") {
+    const b = await readBody(req);
+    state.confirmCalls.push(b);
+    if (b.items.some((i) => i.text === "失敗")) return send(res, 409, { error: "the original chat cannot take the change; choose an agent for a new chat" });
+    const list = b.items.map((i) => [state.confirmations.find((c) => c.id === i.id), i.text]);
+    const chat = chatOf(list[0][0].chat);
+    if (chat?.view.state === "closed") {
+      if (b.reopen !== true) return send(res, 409, { error: "the chat is archived or its task has ended; confirm that both may be reopened" });
+      chat.view.state = "idle";
+    }
+    for (const [c, text] of list) Object.assign(c, { state: "sending", answer: text, note: null, updated_ms: Date.now() });
+    return send(res, 200, { chat: b.agent ? "00000000-0000-4000-8000-000000000001" : list[0][0].chat });
   }
   if (path === "/api/schedules" && method === "GET") return send(res, 200, state.schedules);
   if (path === "/api/schedules/save" && method === "POST") {
@@ -2169,8 +2280,49 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/healthz") return send(res, 200, {});
     // 測試用：查看收到的 CSP 回報
     if (url.pathname === "/__e2e/csp-reports") return send(res, 200, state.cspReports);
+    // 測試用：重啟的狀態 (JSON 併入，needed 為有設定待套用)；回傳收到的動作
+    if (url.pathname === "/__e2e/restart") {
+      const { needed, ...r } = JSON.parse(url.searchParams.get("set") ?? "{}");
+      if (needed !== undefined) state.startNeeded = needed;
+      Object.assign(state.restart, r);
+      return send(res, 200, state.restart);
+    }
     // 測試用：收到的 Secret 寫入 (只有名稱)
     if (url.pathname === "/__e2e/secret-writes") return send(res, 200, state.secretWrites);
+    if (url.pathname === "/__e2e/confirm-calls") return send(res, 200, state.confirmCalls);
+    // 測試用：指揮的假對話，加上它與 Thread、已刪除對話的待確認
+    if (url.pathname === "/__e2e/confirmations") {
+      state.chats = seedCoordinator();
+      const main = state.chats.find((c) => c.view.threads > 0 && !c.view.parent);
+      const thread = state.chats.find((c) => c.view.parent === main.view.id);
+      const now = Date.now();
+      const base = { state: "open", agent: main.view.agent, answer: null, note: null, untrusted: false, times: 1, created_ms: now - 600_000, updated_ms: now, chat: main.view.id, title: main.view.title, path: [main.view.id], from: [], tasks: [] };
+      const sub = { ...base, agent: thread.view.agent, chat: thread.view.id, title: thread.view.title, path: [thread.view.id, main.view.id], tasks: thread.view.task_id === null ? [] : [thread.view.task_id] };
+      const gone = { ...base, gone: true, chat: "30000000-0000-4000-8000-000000000001", title: "晨間 MR 檢查", path: ["30000000-0000-4000-8000-000000000001"] };
+      state.confirmations = [
+        { ...base, id: 31, question: "閒置多久要重新登入？", chose: "30 分鐘，和舊系統相同", undo: "改 auth/session.ts 與 2 個測試", times: 2 },
+        { ...base, id: 32, question: "舊 API 的錯誤格式要不要保留？ <img src=x>", chose: "保留，新舊兩種都回", undo: "刪除 legacy_error()，呼叫端一起改" },
+        { ...sub, id: 33, question: "測試資料放哪裡？", chose: "tests/fixtures", undo: "搬檔案並改 3 個 import" },
+        { ...gone, id: 34, question: "Draft 的 MR 要不要審？", chose: "略過，只列在摘要", undo: "下次執行時一起審" },
+        { ...gone, id: 35, question: "外部留言要不要回？", chose: "不回", undo: "補回一則", untrusted: true },
+        { ...base, id: 36, state: "later", question: "log 留幾天？", chose: "14 天", undo: "改設定一行" },
+        { ...base, id: 37, state: "agreed", question: "用哪個日期格式？", chose: "ISO 8601", undo: "改 format()" },
+        { ...base, id: 38, state: "withdrawn", question: "要不要分頁？", chose: "不分頁", undo: "加參數", note: "main: 規格已寫明" },
+      ];
+      main.view.turn += 1;
+      const noted = (id, question) => [
+        { kind: "tool_use", tool: "mcp__uran__confirm_later", input: JSON.stringify({ action: "add", question, chose: "x", undo: "y" }, null, 2) },
+        { kind: "tool_result", tool: "mcp__uran__confirm_later", text: `id: ${id}\nopen: []` },
+      ];
+      chatPush(main, [{ kind: "text", text: "已修好，閒置後會自動續期，測試通過。" }, ...noted(31, "閒置多久要重新登入？"), { kind: "text", text: "接著整理舊 API 的錯誤回應。" }, ...noted(32, "舊 API 的錯誤格式要不要保留？")]);
+      state.approvals = [{ id: 90, action: "gitlab create_mr", agent: main.view.agent, task_id: 0, chat: main.view.id, summary: "open merge request uran/fix-session -> main in g/p", status: "pending", created: iso(-1), expires: iso(23 * 60) }, ...state.approvals.filter((a) => a.id !== 90)];
+      // closed=1：主對話已封存，它的任務已結束
+      if (url.searchParams.get("closed") === "1") {
+        main.view.state = "closed";
+        for (const c of state.confirmations) if (c.chat === main.view.id) c.tasks = [12];
+      }
+      return send(res, 200, { main: main.view.id, thread: thread.view.id });
+    }
     // 測試用：排程頁收到的 body；替第一段閒置的對話加兩個稍後喚醒與一個喚醒開始的回合
     if (url.pathname === "/__e2e/schedule-calls") return send(res, 200, state.scheduleCalls);
     if (url.pathname === "/__e2e/wakes") {
@@ -2191,7 +2343,10 @@ const server = createServer(async (req, res) => {
       state.build = "0123456789abcdef";
       state.drafts = initialDrafts();
       state.schedules = initialSchedules();
+      state.ssh = [];
       state.scheduleCalls = [];
+      state.confirmations = [];
+      state.confirmCalls = [];
       state.publishedDrafts = [];
       state.failDraft = false;
       state.draftsPending = false;
@@ -2209,6 +2364,7 @@ const server = createServer(async (req, res) => {
       state.chats = [];
       state.notices = [];
       state.startNeeded = false;
+      state.restart = { phase: "idle", turns: 0, services: false, web: false, last: null, acts: [] };
       state.terms = { live: false, missing: [] };
       state.upstreams = initialUpstreams();
       state.permissions = initialPermissions();
@@ -2358,7 +2514,7 @@ const server = createServer(async (req, res) => {
       const parent = Number(url.searchParams.get("parent"));
       const n = parent > 0
         ? { kind: "parent", text: `lead approved approval ${parent} (package): npm left-pad 1.3.0 — runs in 30 s unless you cancel`, approval_id: parent, approval_status: "pending" }
-        : { kind: url.searchParams.get("kind"), text: url.searchParams.get("text") };
+        : { kind: url.searchParams.get("kind"), text: url.searchParams.get("text"), ...(url.searchParams.get("chat") ? { chat: url.searchParams.get("chat"), chat_title: "修登入" } : {}), ...(url.searchParams.get("untrusted") ? { untrusted: true } : {}) };
       state.notices.unshift({ id: state.notices.length + 1, created: new Date().toISOString(), agent: "main", ...n });
       return send(res, 200, {});
     }

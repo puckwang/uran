@@ -48,9 +48,10 @@ impl Mode {
     }
 }
 
-/// 可設定模式的核准動作 (`permissions.<動作>`，預設 `ask`)：`package`、`forward`、`transfer`、`schedule` (Agent 建立定期排程)
-pub const ACTIONS: [&str; 4] = [
+/// 可設定模式的核准動作 (`permissions.<動作>`，預設 `ask`)：`package`、`component`、`forward`、`transfer`、`schedule` (Agent 建立定期排程)
+pub const ACTIONS: [&str; 5] = [
     crate::commands::daemon::PACKAGE_ACTION,
+    crate::commands::daemon::COMPONENT_ACTION,
     crate::commands::daemon::FORWARD_ACTION,
     crate::commands::daemon::TRANSFER_ACTION,
     crate::commands::schedules::ACTION,

@@ -120,10 +120,14 @@ pub struct EnvironmentConfig {
     pub slot: u32,
     /// 永久轉送：容器內的這些 port 一直轉送到主機的 `127.0.0.1:<port>` (core daemon；重啟後恢復)。放寬
     pub forwards: Vec<u16>,
+    /// 環境元件 (`<種類>@<版本>`；`uran env components`、WebUI)：同一種的第一個是預設版本。從官方 image 取出，
+    /// 唯讀掛載 (docs/architecture.md「環境元件」)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<String>,
 }
 
 /// 每個 Environment 的永久轉送上限；只轉送 1024 以上的 port
-pub const MAX_ENV_FORWARDS: usize = 8;
+pub const MAX_ENV_FORWARDS: usize = 16;
 pub const MIN_FORWARD_PORT: u16 = 1024;
 
 impl Default for EnvironmentConfig {
@@ -140,6 +144,7 @@ impl Default for EnvironmentConfig {
             idle_minutes: 30,
             slot: 0,
             forwards: Vec::new(),
+            components: Vec::new(),
         }
     }
 }
@@ -180,6 +185,9 @@ impl EnvironmentConfig {
                 ));
             }
         }
+        if let Err(why) = uran_web_proto::parse_components(&self.components) {
+            return bad(format!("components: {why}"));
+        }
         if !IDLE_MINUTES.contains(&self.idle_minutes) {
             return bad(format!(
                 "idle_minutes must be {}..={}",
@@ -188,6 +196,21 @@ impl EnvironmentConfig {
             ));
         }
         Ok(())
+    }
+
+    /// 還能不能再加一個永久轉送：已滿時的錯誤列出佔用的 port 與處理方式 (WebUI 的 `coreText.ts` 依此翻譯，titania 只留 300 字元)
+    pub fn forward_room(&self, name: &str) -> Result<()> {
+        if self.forwards.len() < MAX_ENV_FORWARDS {
+            return Ok(());
+        }
+        let mut ports = self.forwards.clone();
+        ports.sort_unstable();
+        let ports: Vec<String> = ports.iter().map(u16::to_string).collect();
+        Err(Error::new(format!(
+            "environment {name} already has {} permanent forwards, the maximum ({}); the user has to stop one first",
+            self.forwards.len(),
+            ports.join(", ")
+        )))
     }
 
     pub fn packages(&self) -> [(uran_web_proto::Ecosystem, &Vec<String>); 3] {
@@ -238,6 +261,9 @@ pub struct AgentEntry {
     /// 開了 `coordinate` 時可指揮的其他 Agent：空為只有自己，`["*"]` 為全部 Agent。自己一律可以，不列 (docs/web/threads.md)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub coordinates: Vec<String>,
+    /// 可以把檔案交給哪些 Agent (`share_files`)：空為不能交接，`["*"]` 為全部。同 `coordinates` 的規則
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub handoff_to: Vec<String>,
     /// Thread 最多幾層 (1 到 [`MAX_THREAD_DEPTH`]；預設 1：Thread 不再開 Thread)
     #[serde(skip_serializing_if = "is_one")]
     pub thread_depth: u8,
@@ -287,6 +313,12 @@ pub struct AgentEntry {
     /// 其中同一種操作的上限 ([`PENDING_PER_ACTION`])；省略時為 [`uran_web_proto::agents::DEFAULT_PENDING_PER_ACTION`]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_per_action: Option<u8>,
+    /// `false` 時不能以 `notify_user` 發瀏覽器通知 (tool 也不列)；省略為可以
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notify: Option<bool>,
+    /// 可以記下待確認 (MCP tool `confirm_later`，`docs/web/confirmations.md`)；`false` 時不列出這個 tool
+    #[serde(skip_serializing_if = "is_true")]
+    pub confirm_later: bool,
     /// 配額用完而中斷的回合 (`docs/tasks.md`「配額用完後續跑」)：`auto` 重置後自動續跑、`notify` 只通知、`off`；
     /// 省略為 `auto`。只有使用者能改 (不在 `tune_self` 的範圍)
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -366,6 +398,10 @@ fn is_default(c: &Conduct) -> bool {
     *c == Conduct::default()
 }
 
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
 fn is_one(n: &u8) -> bool {
     *n == 1
 }
@@ -404,6 +440,21 @@ impl AgentEntry {
             && (to == me
                 || self.coordinates.iter().any(|c| c == to)
                 || (self.coordinates.len() == 1 && self.coordinates[0] == COORDINATE_ALL))
+    }
+
+    /// 名為 `me` 的這個 Agent 可以把檔案交給 `to` (`to` 是否存在由呼叫端確認)
+    pub fn may_hand_to(&self, me: &str, to: &str) -> bool {
+        to != me && (names_all(&self.handoff_to) || self.handoff_to.iter().any(|n| n == to))
+    }
+
+    /// 改成 `next` 是否多了可以交接的對象 (放寬)
+    pub fn handoff_loosens(&self, next: &AgentEntry) -> bool {
+        !names_all(&self.handoff_to) && next.handoff_to.iter().any(|n| !self.handoff_to.contains(n))
+    }
+
+    /// 可以發瀏覽器通知 (`notify_user`)
+    pub fn notifies(&self) -> bool {
+        self.notify != Some(false)
     }
 
     /// 等待中的核准上限 (全部, 同一種操作)
@@ -448,6 +499,7 @@ impl Default for AgentEntry {
             permission_mode: None,
             modes: Vec::new(),
             coordinates: Vec::new(),
+            handoff_to: Vec::new(),
             thread_depth: 1,
             effort: None,
             approves: None,
@@ -462,6 +514,8 @@ impl Default for AgentEntry {
             read_gate: None,
             pending_approvals: None,
             pending_per_action: None,
+            notify: None,
+            confirm_later: true,
             quota_resume: None,
         }
     }
@@ -634,27 +688,8 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
                 EFFORTS.join(", ")
             )));
         }
-        if a.coordinates.len() > MAX_COORDINATES {
-            return Err(Error::new(format!(
-                "agents.{name}.coordinates: at most {MAX_COORDINATES} agents"
-            )));
-        }
-        let all = a.coordinates.len() == 1 && a.coordinates[0] == COORDINATE_ALL;
-        for (i, c) in a.coordinates.iter().enumerate().filter(|_| !all) {
-            if c == COORDINATE_ALL {
-                return Err(Error::new(format!(
-                    "agents.{name}.coordinates: \"*\" must be the only entry"
-                )));
-            }
-            if !agents.contains_key(c) {
-                return Err(Error::new(format!("agents.{name}.coordinates: no agent {c:?}")));
-            }
-            if c == name || a.coordinates[..i].contains(c) {
-                return Err(Error::new(format!(
-                    "agents.{name}.coordinates: {c} is itself (always allowed) or listed twice"
-                )));
-            }
-        }
+        check_names(agents, name, "coordinates", &a.coordinates)?;
+        check_names(agents, name, "handoff_to", &a.handoff_to)?;
         if let Err(why) = a.conduct.check() {
             return Err(Error::new(format!("agents.{name}.conduct: {why}")));
         }
@@ -667,6 +702,31 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
                     crate::permits::APPROVABLE.join(", ")
                 )));
             }
+        }
+    }
+    Ok(())
+}
+
+/// 名稱清單是「全部 Agent」
+fn names_all(v: &[String]) -> bool {
+    matches!(v, [n] if n == COORDINATE_ALL)
+}
+
+/// `coordinates`、`handoff_to`：`["*"]`，或最多 [`MAX_COORDINATES`] 個設定內的其他 Agent，不重複
+fn check_names(agents: &BTreeMap<String, AgentEntry>, name: &str, field: &str, list: &[String]) -> Result<()> {
+    let bad = |why: String| Err(Error::new(format!("agents.{name}.{field}: {why}")));
+    if list.len() > MAX_COORDINATES {
+        return bad(format!("at most {MAX_COORDINATES} agents"));
+    }
+    for (i, n) in list.iter().enumerate().filter(|_| !names_all(list)) {
+        if n == COORDINATE_ALL {
+            return bad("\"*\" must be the only entry".into());
+        }
+        if !agents.contains_key(n) {
+            return bad(format!("no agent {n:?}"));
+        }
+        if n == name || list[..i].contains(n) {
+            return bad(format!("{n} is itself or listed twice"));
         }
     }
     Ok(())
@@ -1322,7 +1382,7 @@ mod tests {
             },
         );
         assert!(check(&more, &agents).is_err(), "default must stay on slot 0");
-        // 永久轉送：1024 以上、同一個 Environment 不重複、不同 Environment 不共用同一個 port、最多 8 個
+        // 永久轉送：1024 以上、同一個 Environment 不重複、不同 Environment 不共用同一個 port、最多 16 個
         let mut fw = envs.clone();
         fw.get_mut("dev").unwrap().forwards = vec![5173, 3000];
         assert!(check(&fw, &agents).is_ok());
@@ -1330,11 +1390,20 @@ mod tests {
             vec![80],
             vec![1023],
             vec![5173, 5173],
-            (2000..2009).collect::<Vec<u16>>(),
+            (2000..2017).collect::<Vec<u16>>(),
         ] {
             fw.get_mut("dev").unwrap().forwards = bad.clone();
             assert!(check(&fw, &agents).is_err(), "{bad:?}");
         }
+        fw.get_mut("dev").unwrap().forwards = (2000..2016).collect();
+        assert!(check(&fw, &agents).is_ok());
+        let full = fw["dev"].forward_room("dev").unwrap_err().0;
+        assert!(
+            full.contains("dev already has 16") && full.contains("(2000, 2001, ") && full.contains(", 2015)"),
+            "{full}"
+        );
+        fw.get_mut("dev").unwrap().forwards.pop();
+        assert!(fw["dev"].forward_room("dev").is_ok());
         fw.get_mut("dev").unwrap().forwards = vec![5173];
         fw.insert(
             DEFAULT_ENV.into(),

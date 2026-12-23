@@ -22,8 +22,11 @@ export function savePref(key: string, value: string): void {
   }
 }
 
-/** 一個偏好：讀入時以 parse 驗證 (不認得的值用預設值)，寫入時存回 localStorage 並通知訂閱者 */
-export function prefStore<T extends string | number>(key: string, parse: (raw: string | null) => T) {
+/**
+ * 一個偏好：讀入時以 parse 驗證 (不認得的值用預設值)，寫入時存回 localStorage 並通知訂閱者。
+ * `shared`：別的分頁改了也立即跟著改
+ */
+export function prefStore<T extends string | number>(key: string, parse: (raw: string | null) => T, shared = false) {
   let value: T | null = null;
   const listeners = new Set<() => void>();
   const get = (): T => {
@@ -35,6 +38,14 @@ export function prefStore<T extends string | number>(key: string, parse: (raw: s
     savePref(key, String(v));
     for (const l of listeners) l();
   };
+  if (shared && typeof window !== "undefined") {
+    window.addEventListener("storage", (e) => {
+      // key 為 null：全部清除
+      if (e.key !== key && e.key !== null) return;
+      value = parse(e.newValue);
+      for (const l of listeners) l();
+    });
+  }
   const subscribe = (l: () => void) => {
     listeners.add(l);
     return () => {

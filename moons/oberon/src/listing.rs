@@ -376,7 +376,7 @@ fn path(kind: List, project: Option<&Project>, cfg: &Init) -> String {
     }
 }
 
-/// 跨專案的一筆 MR：同 [`item`]，另有專案與 HEAD。範圍外、被排除或讀不到專案的為 `None`
+/// 跨專案的一筆 MR：同 [`item`]，另有專案、HEAD 與非系統留言數。範圍外、被排除或讀不到專案的為 `None`
 fn cross_mr(v: &Value, cfg: &Init) -> Option<Value> {
     let id = v.get("project_id").and_then(Value::as_u64).filter(|i| *i > 0)?;
     let path = crate::web::ref_path(v)?;
@@ -387,6 +387,7 @@ fn cross_mr(v: &Value, cfg: &Init) -> Option<Value> {
     out["project_id"] = json!(id);
     out["path"] = json!(path);
     out["sha"] = json!(crate::web::sha(v.get("sha")));
+    out["user_notes_count"] = json!(v.get("user_notes_count").and_then(Value::as_u64).unwrap_or(0));
     Some(out)
 }
 

@@ -12,7 +12,7 @@ use uran_web_proto::chats::{
 use super::chat::{self, Spec};
 use super::daemon::ASK_ACTION;
 use super::web::{LIST_BYTES, Masker, OpResult, audit_first, fit, fresh, id_i64, internal, load_cfg, to_value};
-use super::{Context, agent, chat_images, quota_resume, services, task_run};
+use super::{Context, agent, chat_images, hold, quota_resume, restart, services, task_run};
 
 use crate::config::Config;
 use crate::tasks::chats::{self as store_chats, Chat, State};
@@ -142,17 +142,11 @@ pub(super) fn check_agent(ctx: &Context, cfg: &Config, name: &str) -> Result<(),
 /// 不受信任的任務留下的對話：接續的回合也不開啟權限詢問、不載入會執行 repo 程式的 LSP (任務找不到時視為不受信任)。
 /// 看「曾經」不受信任的旗標，不只目前的任務：之後換成受信任的任務，上下文仍有外部人寫的內容
 pub(super) fn continues_untrusted(s: &Store, c: &store_chats::Chat) -> crate::error::Result<bool> {
-    if c.untrusted {
-        return Ok(true);
-    }
-    match c.task_id {
-        Some(id) => Ok(s.get(id)?.is_none_or(|t| t.untrusted)),
-        None => Ok(false),
-    }
+    s.chat_untrusted(c)
 }
 
 /// 接續的回合在對話建立時的 Environment 執行：Agent 已改到別的 Environment 時拒絕 (檢查的與執行的要是同一個)
-fn same_environment(cfg: &Config, c: &store_chats::Chat) -> Result<(), String> {
+pub(super) fn same_environment(cfg: &Config, c: &store_chats::Chat) -> Result<(), String> {
     let now = cfg
         .agents
         .get(&c.agent)
@@ -185,7 +179,7 @@ pub fn approvals_prompt(decided: &[(i64, String, String)]) -> String {
     }
     if approved(&applied) {
         hints.push(
-            "approved package, forward, transfer, reply: uran carries it out itself, do not call the tool again (package: install it again)",
+            "approved package, component, forward, transfer, reply: uran carries it out itself, do not call the tool again (package: install it again; component: run it again)",
         );
     }
     if approved(&|a| a == ASK_ACTION) {
@@ -203,12 +197,13 @@ pub fn approvals_prompt(decided: &[(i64, String, String)]) -> String {
 /// 送出成功後才記下已接續；送不出去時在對話寫一則失敗的結果並記下 (不重試，使用者可自己送出下一句)。
 /// 由 chat 的收尾 thread 另開 thread 呼叫 (可能要啟動容器)，同時只有一個
 pub(super) fn continue_after_approvals(ctx: &Context) {
+    let Some(_pass) = restart::enter() else { return };
     let Ok(s) = Store::open(&ctx.home) else { return };
     let Ok(chats) = s.chats_after_turn() else { return };
     for (c, session, notified) in chats {
         // 主對話排入的下一句還沒開始：先讓它開始 (同使用者送出了下一句，不再接續)
         // 等配額重置：續跑之後再接續 (現在開回合只會再被擋)
-        if s.thread_is_queued(&c.id).unwrap_or(true) || quota_resume::holds(&s, &c.id) {
+        if s.thread_is_queued(&c.id).unwrap_or(true) || hold::waiting(&c.id) || quota_resume::holds(&s, &c.id) {
             continue;
         }
         let Ok(list) = s.approvals_of_session(&c.agent, &session) else {
@@ -220,7 +215,13 @@ pub(super) fn continue_after_approvals(ctx: &Context) {
         let Some(last) = decided.last().map(|d| d.0) else {
             continue;
         };
-        if let Err(e) = send_auto(ctx, &s, &c, &approvals_prompt(&decided)) {
+        let sent = send_auto(ctx, &s, &c, &approvals_prompt(&decided));
+        // 容器暫時不能用：不記下已接續，之後再試
+        if sent.as_ref().is_err_and(|e| hold::keep(&s, &c.id, &c.agent, e)) {
+            continue;
+        }
+        hold::done(&c.id);
+        if let Err(e) = sent {
             dlog!("chat {}: could not continue after the approval: {e}", c.id);
             // 已開始新的回合 (開始後的失敗已由 begin 記在那個回合，或使用者先送出了下一句)：不再另寫
             let started = s.chat(&c.id).ok().flatten().is_some_and(|now| now.turn > c.turn);
@@ -231,6 +232,31 @@ pub(super) fn continue_after_approvals(ctx: &Context) {
         }
         if let Err(e) = s.chat_notified(&c.id, last) {
             dlog!("chat {}: {}", c.id, crate::sanitize::terminal_safe(&e.0));
+        }
+    }
+}
+
+/// 重啟前：回合中已收到的同意只記在 daemon 的記憶體，記進資料庫，重啟後不會再接續一次。
+/// 含執行中的回合 (立即重啟會中斷它們)
+pub(super) fn record_seen_answers(ctx: &Context) {
+    let Ok(s) = Store::open(&ctx.home) else { return };
+    for (c, session, notified) in s.chats_with_session().unwrap_or_default() {
+        let Ok(mut list) = s.approvals_of_session(&c.agent, &session) else {
+            continue;
+        };
+        let seen = |id| super::daemon::answer_was_seen(&session, id);
+        let Some(last) = list
+            .iter()
+            .filter(|a| a.0 > notified && a.1 == ASK_ACTION && a.2 == "approved" && seen(a.0))
+            .map(|a| a.0)
+            .max()
+        else {
+            continue;
+        };
+        // 它之前還有別的要等或要接續：照原本的接續 (不略過那些)
+        list.retain(|a| a.0 <= last);
+        if !list.iter().any(|a| a.2 == "pending") && to_continue(list, notified, c.updated_ms, seen).is_empty() {
+            let _ = s.chat_notified(&c.id, last);
         }
     }
 }
@@ -329,6 +355,7 @@ pub(super) fn threads(ctx: &Context, a: &ChatById) -> OpResult {
 }
 
 pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStart) -> OpResult {
+    let _pass = restart::enter().ok_or(restart::BLOCKED)?;
     let cfg = load_cfg(ctx)?;
     let name = a.agent.as_str();
     match (&a.text, a.task_id) {
@@ -684,6 +711,8 @@ fn dispatch_tick_with(
     retry: &mut DispatchRetry,
     ready: &dyn Fn(&Config, &Task, &str) -> Result<(), String>,
 ) {
+    // 等待重啟：留在佇列，由重啟後的 daemon 開始
+    let Some(_pass) = restart::enter() else { return };
     let Ok(queue) = s.dispatch_list() else { return };
     retry.retain(|id, _| queue.iter().any(|q| q.0 == *id));
     if queue.is_empty() {
@@ -863,8 +892,7 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
     if let Err(e) = s.user_spoke(&c.id) {
         dlog!("chat {}: {}", c.id, crate::sanitize::terminal_safe(&e.0));
     }
-    // Thread 有主對話排入、還沒開始的一句：同樣排入，等那個回合結束。等配額重置時排入，續跑時接在固定訊息後面
-    if c.state.active() || s.thread_is_queued(&c.id).map_err(internal)? || quota_resume::holds(&s, &c.id) {
+    let queue = || {
         audit_first(
             ctx,
             "chat",
@@ -872,12 +900,25 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
             json!({"action": "queue", "chat": c.id, "agent": c.agent, "sha256": sha(text), "bytes": text.len()}),
         )?;
         let id = s.inbox_add(&c.id, text).map_err(|e| e.0)?;
-        return Ok(json!({"queued": id}));
+        Ok(json!({"queued": id}))
+    };
+    // Thread 有主對話排入、還沒開始的一句：同樣排入，等那個回合結束。還有排入的 (等容器) 也排在它後面。
+    // 等配額重置時排入，續跑時接在固定訊息後面
+    let behind = !s.inbox(&c.id).map_err(internal)?.is_empty();
+    if c.state.active() || s.thread_is_queued(&c.id).map_err(internal)? || behind || quota_resume::holds(&s, &c.id) {
+        return queue();
     }
     if !c.state.resting() {
         return Err(format!("chat {} is {}", c.id, c.state.as_str()));
     }
-    let untrusted = prepare_send(ctx, &cfg, &s, &c)?;
+    let _pass = restart::enter().ok_or(restart::BLOCKED)?;
+    let untrusted = match prepare_send(ctx, &cfg, &s, &c) {
+        Ok(u) => u,
+        // 容器暫時不能用：排入，可以用時自動開始
+        Err(e) if hold::keep(&s, &c.id, &c.agent, &e) => return queue(),
+        Err(e) => return Err(e),
+    };
+    hold::done(&c.id);
     audit_first(
         ctx,
         "chat",
@@ -951,7 +992,7 @@ const QUEUE_NOT_SENT: &str = "queued messages were not sent: ";
 const NOT_SENT: &str = "not sent: ";
 
 /// 回合結束後：排入的訊息合併 (空行分隔) 成下一個回合開始。回合還在進行時不動；對話已封存或不存在時丟棄。
-/// 開始前就失敗時不重試 (避免每秒失敗一次)，在對話中記一則通知：原因與沒送出的原文 (可以複製再送)。回傳是否已處理
+/// 容器暫時不能用時留著，之後再試 ([`hold`])；其他原因在開始前就失敗時不重試 (避免每秒失敗一次)，在對話中記一則通知：原因與沒送出的原文 (可以複製再送)。回傳是否已處理
 pub(super) fn send_queued(ctx: &Context, cfg: &Config, s: &Store, chat_id: &str) -> bool {
     // 等配額重置：留著，續跑時一起送 ([`send_queued_with`])
     if quota_resume::holds(s, chat_id) {
@@ -978,8 +1019,15 @@ pub(super) fn send_queued_with(ctx: &Context, cfg: &Config, s: &Store, chat_id: 
         }
         Err(_) => return false,
     };
+    if hold::waiting(chat_id) {
+        return false;
+    }
     // 可能要等容器啟動：之後重讀 (期間可能已開始別的回合、又排入或取消了訊息)
     let ready = prepare_send(ctx, cfg, s, &c);
+    if ready.as_ref().is_err_and(|e| hold::keep(s, chat_id, &c.agent, e)) {
+        return false;
+    }
+    hold::done(chat_id);
     // 續跑：還不能開始時留著排入的訊息，由 `quota_resume` 稍後再試 (不會恢復的原因已先檢查過)
     if lead.is_some() && ready.is_err() {
         return false;
@@ -1044,6 +1092,17 @@ pub(super) fn stop(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult {
     let c = get(&s, a.id.as_str())?;
     // 正在啟動、還沒登記程序的回合也算
     if !chat::running(&c.id) {
+        // 主對話排入的一句在等容器：取消它
+        if hold::held(&c.id) && s.thread_is_queued(&c.id).map_err(internal)? {
+            audit_first(
+                ctx,
+                "chat",
+                Some(actor),
+                json!({"action": "stop", "chat": c.id, "held": true}),
+            )?;
+            super::threads::cancel_held(&s, &c).map_err(internal)?;
+            return Ok(json!({}));
+        }
         return Err(format!("chat {} has no running turn", c.id));
     }
     audit_first(ctx, "chat", Some(actor), json!({"action": "stop", "chat": c.id}))?;
@@ -1101,14 +1160,18 @@ pub(super) fn close(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult {
     if !c.state.resting() {
         return Err(format!("chat {} is {}; stop it first", c.id, c.state.as_str()));
     }
-    // 主對話排入的一句還沒開始 (容器啟動中)：同 close_thread，封存後那一句不會執行
-    if s.thread_is_queued(&c.id).map_err(internal)? {
+    // 主對話排入的一句還沒開始 (容器啟動中)：同 close_thread，封存後那一句不會執行。等容器可以用的可能等很久：取消它
+    let held = hold::held(&c.id);
+    if !held && s.thread_is_queued(&c.id).map_err(internal)? {
         return Err(format!(
             "chat {} is starting; wait for its turn to end, or stop it once it runs",
             c.id
         ));
     }
     audit_first(ctx, "chat", Some(actor), json!({"action": "close", "chat": c.id}))?;
+    if held {
+        super::threads::cancel_held(&s, &c).map_err(internal)?;
+    }
     s.chat_transition(&c.id, store_chats::Transition::Close)
         .map_err(|e| e.0)?;
     // 主對話：回合已結束的 Thread 一併結束
@@ -1137,20 +1200,26 @@ pub(super) fn reopen(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult 
         fields["loosening"] = json!(true);
     }
     audit_first(ctx, "chat", Some(actor), fields)?;
-    match ended {
-        Some(t) => {
-            s.reopen(&cfg.agents, t, &format!("web:{}", actor.as_str()))
-                .map_err(|e| e.0)?;
-        }
-        None => {
-            s.chat_reopen(&cfg.agents, &c.id).map_err(|e| e.0)?;
-        }
-    }
+    unarchive(&s, &cfg, &c, ended, &format!("web:{}", actor.as_str())).map_err(|e| e.0)?;
     Ok(json!({"task": ended}))
 }
 
+/// 取消封存；`ended` ([`ended_thread_task`]) 有值時一併重新開啟任務
+pub(super) fn unarchive(
+    s: &Store,
+    cfg: &Config,
+    c: &Chat,
+    ended: Option<i64>,
+    actor: &str,
+) -> crate::error::Result<()> {
+    match ended {
+        Some(t) => s.reopen(&cfg.agents, t, actor).map(drop),
+        None => s.chat_reopen(&cfg.agents, &c.id).map(drop),
+    }
+}
+
 /// Thread 的任務 (來源 `thread`、屬於這段 Thread) 已結束時回傳它的 id
-fn ended_thread_task(s: &Store, c: &Chat) -> Result<Option<i64>, String> {
+pub(super) fn ended_thread_task(s: &Store, c: &Chat) -> Result<Option<i64>, String> {
     let Some(id) = c.task_id.filter(|_| c.parent.is_some()) else {
         return Ok(None);
     };
@@ -1561,7 +1630,7 @@ mod tests {
             approvals_prompt(&list)
         };
         const RETRY: &str = "call the tool again with only approval_id";
-        for action in ["package", "forward", "transfer", "reply"] {
+        for action in ["package", "component", "forward", "transfer", "reply"] {
             let p = prompt(&[(action, "used")]);
             assert!(!p.contains(RETRY) && p.contains("carries it out itself"), "{p}");
         }
@@ -1632,6 +1701,25 @@ mod tests {
         // 使用者停止：不再列為可接續
         s.chat_clear_session(&id).unwrap();
         assert!(s.chats_after_turn().unwrap().is_empty());
+    }
+
+    /// 回合中已收到的同意記進資料庫：daemon 重啟 (記憶體清空) 後不會多接續一個回合
+    #[test]
+    fn answers_seen_in_the_turn_survive_a_restart() {
+        let (_t, c) = ctx();
+        // 立即重啟時回合還在執行
+        let id = chat_in(&c, "running");
+        let s = Store::open(&c.home).unwrap();
+        s.chat_set_session(&id, "5b1c2c71d04be58e").unwrap();
+        let ap = s.request_approval(0, "main", ASK_ACTION, "h", "q", "d").unwrap();
+        s.approval_set_session(ap, "main", "5b1c2c71d04be58e").unwrap();
+        s.decide(ap, true).unwrap();
+        super::super::daemon::answer_seen("5b1c2c71d04be58e", ap);
+        record_seen_answers(&c);
+        let (_, session, notified) = s.chats_with_session().unwrap().remove(0);
+        assert_eq!(notified, ap);
+        let list = s.approvals_of_session("main", &session).unwrap();
+        assert!(to_continue(list, notified, 0, |_| false).is_empty(), "after a restart");
     }
 
     /// diff 太大時只留放得進一行回覆的前面幾行 (以 JSON 跳脫後的大小計算)
@@ -1733,7 +1821,9 @@ mod tests {
         assert!(approvals_for_resume(&s, &id).is_some());
         // 等待取消 (沒續跑)：照常接續 (送不出去時寫失敗的結果並記下)
         s.quota_wait_remove(&id).unwrap();
+        services::TEST_FAIL.set(Some("locked"));
         continue_after_approvals(&c);
+        services::TEST_FAIL.set(None);
         assert_eq!(s.chats_after_turn().unwrap()[0].2, ap);
         assert_eq!(approvals_for_resume(&s, &id), None, "only once");
     }
@@ -1834,7 +1924,8 @@ mod tests {
             json!({"id": running, "request_id": chat::new_uuid().unwrap(), "allow": true}),
         );
         assert!(err(&v).contains("no permission prompt"));
-        // 回合結束後：封存的對話丟棄排入的；開始前就失敗 (這裡沒有容器) 時丟棄並記一則通知
+        // 回合結束後：封存的對話丟棄排入的；開始前就失敗 (不是容器暫時不能用) 時丟棄並記一則通知
+        services::TEST_FAIL.set(Some("locked"));
         let cfg = load_cfg(&c).unwrap();
         s.inbox_add(&ghost, "x").unwrap();
         assert!(send_queued(&c, &cfg, &s, &ghost));
@@ -1854,6 +1945,117 @@ mod tests {
         // 超過單一事件的長度：標示截斷
         let last = page["result"]["events"].as_array().unwrap().last().unwrap();
         assert_eq!(last["truncated"], true, "{last}");
+    }
+
+    /// 容器暫時不能用：送出的一句排入並通知一次，之後的也排在它後面；等待中不再嘗試，也不丟棄。放棄後才記原因
+    #[test]
+    fn messages_wait_for_the_container() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let cfg = load_cfg(&c).unwrap();
+        let id = chat_in(&c, "idle");
+        let send = |text: &str| call(&c, "chats.send", json!({"id": id, "text": text}));
+        services::TEST_FAIL.set(Some("the environment is waiting to be rebuilt: x"));
+        assert!(send("first")["result"]["queued"].is_number());
+        assert!(hold::waiting(&id));
+        services::TEST_FAIL.set(Some("locked"));
+        assert!(send("second")["result"]["queued"].is_number(), "keeps the order");
+        assert!(!send_queued(&c, &cfg, &s, &id));
+        assert_eq!(s.inbox(&id).unwrap().len(), 2);
+        let held = |s: &Store| s.notices(10).unwrap().iter().filter(|n| n.kind == hold::NOTICE).count();
+        assert_eq!(held(&s), 1);
+        // 時間到了仍不能用：繼續留著，不重複通知
+        services::TEST_FAIL.set(Some("the environment is not ready: x"));
+        hold::expire_for_test(&id);
+        assert!(!send_queued(&c, &cfg, &s, &id));
+        assert_eq!((s.inbox(&id).unwrap().len(), held(&s)), (2, 1));
+        // 變成不是暫時的：照原本的失敗處理，原文留在對話
+        services::TEST_FAIL.set(Some("locked"));
+        hold::expire_for_test(&id);
+        assert!(send_queued(&c, &cfg, &s, &id));
+        assert!(s.inbox(&id).unwrap().is_empty() && !hold::waiting(&id));
+        let page = call(&c, "chats.events", json!({"id": id, "after": 0})).to_string();
+        assert!(
+            page.contains("not sent: first") && page.contains("not sent: second"),
+            "{page}"
+        );
+        // 主對話排入 Thread 的一句也留著
+        let (t, _) = thread_in(&s, &id, false);
+        services::TEST_FAIL.set(Some("the environment is waiting to be rebuilt: x"));
+        super::super::threads::tick(&c);
+        super::super::threads::tick(&c);
+        assert_eq!(s.thread_queue().unwrap().len(), 1);
+        assert_eq!(held(&s), 2);
+        assert_eq!(s.chat(&t).unwrap().unwrap().turn, 0);
+        // 放棄：照原本的失敗處理
+        services::TEST_FAIL.set(Some("locked"));
+        hold::expire_for_test(&t);
+        super::super::threads::tick(&c);
+        assert!(s.thread_queue().unwrap().is_empty());
+        assert!(err(&call(&c, "chats.stop", json!({"id": t}))).contains("no running turn"));
+        // 等待中的 Thread 可以停止 (主對話收到通知) 或封存，那一句不再執行
+        for op in ["chats.stop", "chats.close"] {
+            let (t, _) = thread_in(&s, &id, false);
+            let e = call(&c, "chats.close", json!({"id": t}));
+            assert!(err(&e).contains("is starting"), "not held yet: {e}");
+            services::TEST_FAIL.set(Some("the environment is waiting to be rebuilt: x"));
+            super::super::threads::tick(&c);
+            assert_eq!(s.thread_queue().unwrap().len(), 1);
+            assert_eq!(call(&c, op, json!({"id": t}))["ok"], true, "{op}");
+            assert!(s.thread_queue().unwrap().is_empty() && !hold::held(&t), "{op}");
+            assert_eq!(s.chat(&t).unwrap().unwrap().turn, 0);
+        }
+        let notes = s.wakes_pending(&id).unwrap();
+        assert!(
+            notes.iter().any(|n| n.1.contains("stopped before it started")),
+            "{notes:?}"
+        );
+    }
+
+    /// 配額重置後由排入的一句續跑時容器還不能用：等待不記為已續跑 (續跑的固定訊息不遺失)；
+    /// 等待重啟時不續跑，留給重啟後的 daemon
+    #[test]
+    fn a_quota_resume_waits_for_the_container_and_the_restart() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let main = chat_in(&c, "idle");
+        let (t, _) = thread_in(&s, &main, false);
+        let due = |chat: &str| {
+            s.quota_wait_put(&crate::tasks::quota_waits::Wait {
+                chat: chat.into(),
+                agent: "main".into(),
+                window: crate::tasks::quota_waits::Window::FiveHour,
+                reset_at: (crate::time::now_ms() / 1000) as u64 - 120,
+                resume_ms: 0,
+                attempts: 1,
+                source: "limit".into(),
+                note: None,
+                task_id: None,
+                resumed: false,
+                created_ms: 0,
+            })
+            .unwrap();
+        };
+        let waits = |chat: &str| s.quota_wait(chat).unwrap().is_some_and(|w| !w.resumed);
+        due(&t);
+        services::TEST_FAIL.set(Some("the environment is waiting to be rebuilt: x"));
+        super::super::threads::tick(&c);
+        assert!(hold::held(&t), "tried once");
+        assert!(waits(&t), "still waiting for the resume");
+        // 到了續跑的時間、但還沒到再試容器的時間：不先記為已續跑
+        due(&t);
+        super::super::threads::tick(&c);
+        assert!(waits(&t));
+        assert_eq!(s.thread_queue().unwrap().len(), 1);
+        // 等待重啟：不檢查也不延後
+        due(&main);
+        restart::wait_for_test(true);
+        quota_resume::tick(&c, &s);
+        assert_eq!(s.quota_wait(&main).unwrap().unwrap().resume_ms, 0);
+        restart::wait_for_test(false);
+        quota_resume::tick(&c, &s);
+        assert!(s.quota_wait(&main).unwrap().unwrap().resume_ms > 0, "postponed");
+        services::TEST_FAIL.set(None);
     }
 
     /// 立即開始不能接續 Thread (會蓋掉 Thread 自己的任務)：Thread 的任務與這個任務都不變，不寫稽核
@@ -2729,8 +2931,9 @@ mod tests {
         let e = send(&id);
         assert!(e.contains(&format!("task {task} of this thread was cancelled")), "{e}");
         assert_eq!(s.chat(&id).unwrap().unwrap().turn, 0);
-        assert!(!send(&free).contains("cancelled"));
-        assert!(!send(&lead).contains("cancelled"));
+        services::TEST_FAIL.set(Some("locked"));
+        assert_eq!(send(&free), "locked");
+        assert_eq!(send(&lead), "locked");
         // 主對話排入的一句也不開始，Thread 與主對話收到原因
         s.thread_enqueue(&Default::default(), &id, "more", "main").unwrap();
         super::super::threads::tick(&c);

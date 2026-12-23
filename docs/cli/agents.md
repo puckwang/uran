@@ -168,6 +168,7 @@ uran env set frontend npm "react,vite" --yes
 uran env set frontend lifecycle always
 uran env set frontend forwards 5173 --yes             # 永久轉送到主機的 127.0.0.1:5173
 uran env assign web frontend --yes                     # Agent web 移到 frontend (下一個 session 生效)
+uran env components frontend add node@26 rust@1.100 --yes   # 環境元件
 uran env list
 uran env rename frontend web-ui                       # 改名 (容器沒在執行時)
 uran env remove frontend
@@ -188,7 +189,7 @@ uran env remove frontend
     - 還有 Agent 屬於它、或有執行中的 session 時拒絕
     - 被誘餌鎖住時拒絕，先確認稽核並 `uran decoy ack <名稱>`
     - 正在「讓 Agent 修改」或有未檢視的修改時拒絕
-    - 有待核准的套件或轉送請求時拒絕
+    - 有待核准的套件、元件或轉送請求時拒絕
     - 移除它的容器，確認不了容器是否存在時拒絕
     - 刪除 `~/.uran/environments/<名稱>/`，之後同名的 Environment 不繼承
     - 暫時轉送：WebUI 刪除時立即停止，CLI 刪除時由 daemon 在 30 秒內停止
@@ -196,7 +197,7 @@ uran env remove frontend
     - 容器在執行或有 session 時拒絕：`lifecycle = always` 的不會閒置停止，先 `uran stop` 或改成 `idle`
     - 被誘餌鎖住、或新名稱留有之前的誘餌鎖時拒絕，先 `uran decoy ack`
     - 正在「讓 Agent 修改」或有未檢視的修改時拒絕
-    - 有待核准的套件或轉送請求時拒絕
+    - 有待核准的套件、元件或轉送請求時拒絕
     - 確認不了容器狀態時拒絕
     - 容器下次使用時重建，`/tmp` 與背景程序不保留
     - 搬移 `~/.uran/environments/<名稱>/`
@@ -214,6 +215,15 @@ uran env remove frontend
     - Environment 層會清除控制字元
     - `--apply` 寫回正本、`--discard` 捨棄
     - 有風險的變更 (`hooks`、`permissions`、`env` 等，判定同 [`--edit-claude`](../claude-settings.md#uran-agent---edit-claude)) 要加 `--yes` 才套用；稽核 `review_apply` 的 `risky` 記下有哪些
+- `components <名稱> list [--check]`：[環境元件](../architecture.md#環境元件)：完整版本、digest、安裝時間；`--check` 另查有沒有更新
+- `components <名稱> add <種類>@<版本>… [--first] [--crates-io] [--allow-recent] --yes`：安裝並加入；要先 `uran start`
+    - 種類為 `node`、`python`、`rust`、`dotnet`
+    - `--first`：排到最前面，成為同種的預設版本
+    - `--crates-io`：有 Rust 時一併開放 `index.crates.io`、`static.crates.io`
+    - `--allow-recent`：放行建立未滿 3 天的官方 image
+    - 任一個失敗時設定不變
+- `components <名稱> remove <種類>@<版本>…`：移除；檔案在沒有 session 與程式使用時清除
+- `components <名稱> update [--allow-recent] --yes`：換成官方 image 目前的 digest，其他 Environment 相同的版本一起更新
 - **套用**：寫入主機稽核 `settings_changed`
     - `set` 印出何時生效：永久轉送在 30 秒內、`lifecycle` 與 `idle_minutes` 在 1 分鐘內由 core daemon 套用，daemon 沒在執行時為 `uran start` 之後
     - `lifecycle` 改為 `always` 只是不再閒置停止：已停止的容器由 `uran start` 或下一個 session 啟動

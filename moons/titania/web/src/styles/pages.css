@@ -924,6 +924,17 @@
   gap: 2px 16px;
 }
 
+.restart-why {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.restart-effects {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 22px;
+}
+
 .sys-logbar {
   display: flex;
   align-items: center;
@@ -1993,6 +2004,64 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 0 12px;
+}
+
+/* 環境 → 環境元件 */
+.et-kind {
+  margin: 0 0 12px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.et-kind legend {
+  padding: 0 0 4px;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.et-opts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.et-opt,
+.et-opt label,
+.et-other,
+.et-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.et .et-opt input,
+.et .et-check input {
+  flex: none;
+  width: auto;
+}
+
+.et .et-other input {
+  width: 96px;
+  padding: 5px 8px;
+  border: 1px solid var(--input-line);
+  border-radius: 4px;
+  background: var(--input);
+}
+
+.et-other input:hover {
+  border-color: var(--input-hover);
+}
+
+.et-other .btn {
+  white-space: nowrap;
+}
+
+.et-check {
+  display: flex;
+  align-items: flex-start;
+  margin: 0 0 8px;
 }
 
 /* 設定 → Claude */
@@ -5837,7 +5906,8 @@ a.ov-plain:hover {
   border-bottom: 1px solid var(--line);
 }
 
-.gl-tabs .tab {
+.gl-tabs .tab,
+.cf-tabs .tab {
   flex: none;
   white-space: nowrap;
   border: 0;
@@ -5848,7 +5918,8 @@ a.ov-plain:hover {
   cursor: pointer;
 }
 
-.gl-tabs .tab.on {
+.gl-tabs .tab.on,
+.cf-tabs .tab.on {
   color: var(--pri);
   border-bottom-color: var(--pri);
   font-weight: 600;
@@ -7207,5 +7278,347 @@ a.mode-chip:hover {
   /* 面板自己捲動，不把整頁撐高 */
   .ch-wrap.split > .co-board {
     contain: size;
+  }
+}
+
+/* 環境頁的「SSH 登入」 */
+.env-ssh-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.grid td.ssh-fp {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ssh-act {
+  white-space: nowrap;
+  text-align: right;
+}
+
+.ssh-act .btn + .btn {
+  margin-left: 6px;
+}
+
+.ssh-step {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+.ssh-host {
+  display: grid;
+  grid-template-columns: 1fr 88px;
+  gap: 0 10px;
+}
+
+.ssh-key {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 0 12px;
+}
+
+.ssh-key pre {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ssh-notes {
+  padding-left: 18px;
+}
+
+@container tw (max-width: 720px) {
+  .grid.t-cards td.ssh-act {
+    padding-top: 4px;
+    text-align: left;
+  }
+}
+
+/* 待確認的側欄 (components/ConfirmPanel)：在內容右邊；寬度不到 960px (lib/viewport 的 COVER_PX) 時蓋滿 */
+.wrap.cf-over {
+  position: relative;
+}
+
+.wrap.cf-on {
+  grid-template-columns: 248px minmax(0, 1fr) clamp(320px, 30vw, 420px);
+}
+
+.wrap.col.cf-on {
+  grid-template-columns: 52px minmax(0, 1fr) clamp(320px, 30vw, 420px);
+}
+
+/* 總覽浮著的側邊欄 (fixed) 讓開，不蓋住待確認 */
+.wrap.cf-on > .main,
+.wrap.cf-over > .main {
+  isolation: isolate;
+}
+
+.wrap.cf-on .ov-split > .blade {
+  right: clamp(320px, 30vw, 420px);
+  max-width: calc(100vw - 52px - clamp(320px, 30vw, 420px));
+}
+
+.cf {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.cf.cover {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  border-left: 0;
+}
+
+.cf-h {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 12px 4px 16px;
+}
+
+.cf-h h2 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+}
+
+.cf-h h2:focus {
+  outline: none;
+}
+
+.cf-tabs {
+  flex: none;
+  gap: 4px;
+  margin: 0;
+  padding: 0 16px;
+}
+
+.cf-b {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 16px 24px;
+}
+
+.cf-sec {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 26px;
+  margin: 12px 0 8px;
+}
+
+.cf-sec h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dim);
+}
+
+.cf-group {
+  margin-top: 12px;
+}
+
+.cf-sec + .cf-group {
+  margin-top: 0;
+}
+
+.cf-from {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+
+.cf-from-t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cf-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cf-card {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.cf-card.on {
+  border-color: var(--pri);
+}
+
+.cf-card h4 {
+  margin: 0 0 4px;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.cf-card dl {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.cf-card dl > div {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.cf-card dt {
+  color: var(--dim);
+}
+
+.cf-card dd {
+  margin: 0;
+}
+
+.cf-ans {
+  white-space: pre-wrap;
+}
+
+.cf-meta,
+.cf-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.cf-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.cf-acts:empty {
+  display: none;
+}
+
+.cf-acts .btn.on {
+  border-color: var(--pri);
+  background: var(--pri-bg);
+  color: var(--pri);
+}
+
+.cf-input {
+  width: 100%;
+  min-height: 56px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--input-line);
+  border-radius: var(--radius);
+  background: var(--input);
+  color: var(--fg);
+  resize: vertical;
+}
+
+.cf-send {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+/* 對話中的一行：記下待確認 */
+.cf-noted {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.cf-noted svg {
+  flex: none;
+  align-self: center;
+}
+
+.cf-noted:hover {
+  color: var(--pri);
+}
+
+/* 核准、merge 前的提醒 */
+.cf-remind {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--hover);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.cf-remind ul {
+  margin: 4px 0 8px;
+  padding-left: 18px;
+}
+
+/* 對話清單：未回答的待確認筆數 */
+.navc-cf {
+  flex: none;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--active);
+  color: var(--dim);
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+
+@media (max-width: 720px) {
+  .cf .btn.sm,
+  .cf .icon-btn,
+  .cf .tab,
+  .cf-remind .btn.sm {
+    min-height: 44px;
+    height: auto;
+    min-width: 44px;
+  }
+
+  .cf-noted {
+    min-height: 44px;
+    align-items: center;
   }
 }

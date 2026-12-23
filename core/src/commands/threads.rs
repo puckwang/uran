@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use uran_web_proto::chats::{ChatEvent, ChatId, ChatText};
 
 use super::chat::{self, Spec};
-use super::{Context, agent};
+use super::{Context, agent, hold};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::home::Home;
@@ -78,6 +78,19 @@ fn caller(store: &Store, cfg: &Config, agent: &str, session: &str, source: Optio
 /// 呼叫 tool 的回合所屬的對話 ([`caller`])
 pub(super) fn calling_chat(store: &Store, cfg: &Config, from: &Origin) -> Result<Chat> {
     caller(store, cfg, from.agent, from.session, from.source).map(|c| c.chat)
+}
+
+/// 呼叫的回合之下的 Thread 與能不能看它的內容 (不受信任的不能)；不是指揮的主對話時為空
+pub(super) fn directed(store: &Store, cfg: &Config, from: &Origin) -> Result<Vec<(Chat, bool)>> {
+    let c = caller(store, cfg, from.agent, from.session, from.source)?;
+    if coordinator(store, cfg, &c).is_err() {
+        return Ok(Vec::new());
+    }
+    store
+        .tree(&c.chat.id)?
+        .into_iter()
+        .map(|t| trusted_path(store, &c.chat, &t).map(|ok| (t, ok)))
+        .collect()
 }
 
 /// 曾經處理過不受信任的任務 (任務找不到時視為不受信任)
@@ -523,7 +536,8 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
             coordinator(store, cfg, &c)?;
             let t = thread_of(store, &c.chat, &a.thread_id)?;
             may_direct(cfg, &c.agent, &t.agent)?;
-            if !t.state.resting() || store.thread_is_queued(&t.id)? {
+            let held = hold::held(&t.id);
+            if !t.state.resting() || (!held && store.thread_is_queued(&t.id)?) {
                 return Err(Error::new(format!(
                     "thread {} is {}; it cannot be closed now",
                     t.id,
@@ -535,6 +549,9 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
                 &c.agent,
                 json!({"action": "close", "chat": t.id, "parent": c.chat.id}),
             )?;
+            if held {
+                dequeue_held(store, &t.id)?;
+            }
             store.chat_transition(&t.id, Transition::Close)?;
             on_close(store, &t.id)?;
             Ok(json!({"thread_id": t.id, "state": "closed", "task_id": t.task_id}))
@@ -1043,6 +1060,11 @@ static SCHEDULED: Mutex<Vec<Scheduled>> = Mutex::new(Vec::new());
 /// 每個主對話回合 (session) 已代核准的筆數；回合結束後清掉
 static PER_TURN: Mutex<Vec<(String, String, usize)>> = Mutex::new(Vec::new());
 
+/// 有排定、還沒生效的代核准 (只在記憶體，重啟就消失)
+pub(super) fn approvals_scheduled() -> bool {
+    !scheduled().is_empty()
+}
+
 fn scheduled() -> std::sync::MutexGuard<'static, Vec<Scheduled>> {
     SCHEDULED.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -1260,7 +1282,12 @@ fn request(store: &Store, c: &Caller, session: &str, auth: &Authority, a: &Decid
 /// 寫入決定 (`by` 為主對話的 Agent)
 fn decide(store: &Store, home: &Home, what: &What, approve: bool, by: &str) -> Result<()> {
     match what {
-        What::Approval(id) => store.decide_as(*id, approve, None, &format!("agent:{by}")),
+        What::Approval(id) => {
+            if approve && let Some(ap) = store.approval(*id)? {
+                super::envs::check_applicable(&Config::load_readonly(home)?, &ap)?;
+            }
+            store.decide_as(*id, approve, None, &format!("agent:{by}"))
+        }
         What::Prompt { chat, request_id, bind } => chat::permit_answer_by(home, chat, request_id, approve, by, bind)
             .map(drop)
             .map_err(Error::new),
@@ -1646,6 +1673,31 @@ pub fn join_notices(a: Option<String>, b: Option<String>) -> Option<String> {
     }
 }
 
+/// 取消等容器的回合 (主對話排入 Thread 的一句)：使用者停止或封存，不再開始。回傳有沒有取消
+fn dequeue_held(store: &Store, thread: &str) -> Result<bool> {
+    let mut any = false;
+    for q in store.thread_queue()?.iter().filter(|q| q.thread == thread) {
+        store.thread_dequeue(q.id)?;
+        any = true;
+    }
+    hold::done(thread);
+    Ok(any)
+}
+
+/// 使用者取消了等容器的回合 ([`dequeue_held`])，並通知主對話
+pub(super) fn cancel_held(store: &Store, t: &Chat) -> Result<()> {
+    if dequeue_held(store, &t.id)?
+        && let Some(p) = &t.parent
+    {
+        store.wake_add_shown(
+            p,
+            &format!("Thread {} ({}) was stopped before it started", t.id, t.agent),
+            Some(&shown(&t.id, "failed")),
+        )?;
+    }
+    Ok(())
+}
+
 /// 開始前被拒絕：[`WAKE_RETRY_MS`] 之後再試
 fn retry_later(chat: &str) {
     let now = time::now_ms();
@@ -1963,6 +2015,12 @@ fn due_environments(ctx: &Context) -> BTreeSet<String> {
     if let Ok(list) = store.wake_chats() {
         envs.extend(list.iter().filter_map(|c| env_of(c)));
     }
+    if let Ok(list) = store.confirm_sending_chats() {
+        envs.extend(list.iter().filter_map(|c| env_of(c)));
+    }
+    if let Ok(list) = store.watch_chats() {
+        envs.extend(list.iter().filter_map(|c| env_of(c)));
+    }
     envs.extend(super::schedules::due_environments(&store, &cfg));
     if let Ok(list) = store.wakes_due_chats(time::now_ms()) {
         envs.extend(list.iter().filter_map(|c| env_of(c)));
@@ -1980,6 +2038,11 @@ fn environment_of(store: &Store, chat: &str) -> Option<String> {
 
 /// 一個 Environment 的對話：開始排入的回合，送達通知
 fn start_turns(ctx: &Context, env: &str) {
+    // 等待重啟：排入的留在資料庫，由重啟後的 daemon 開始
+    let Some(_pass) = super::restart::enter() else {
+        super::schedules::hold_due(ctx, env);
+        return;
+    };
     let Ok(store) = Store::open(&ctx.home) else { return };
     let Ok(cfg) = Config::load_readonly(&ctx.home) else {
         return;
@@ -2001,6 +2064,8 @@ fn start_turns(ctx: &Context, env: &str) {
             super::web_chats::send_queued(ctx, &cfg, &store, &c);
         }
     }
+    // 待確認的「改成…」：在喚醒之前 (使用者的話優先)
+    super::confirmations::send_due(ctx, &cfg, &store, &here);
     deliver(ctx, &cfg, &store, &here);
     super::schedules::run_due(ctx, &cfg, &store, env);
 }
@@ -2008,7 +2073,7 @@ fn start_turns(ctx: &Context, env: &str) {
 /// 回合能不能開始 ([`super::web_chats::ready`])
 type Ready<'a> = &'a dyn Fn(&Context, &Config, &Chat) -> std::result::Result<(), String>;
 
-/// 開始 Thread 的回合；開始前就失敗時記一則通知給 Thread 與主對話。回傳是否已處理 (`false`：資料庫讀不到，下一秒再試)
+/// 開始 Thread 的回合；開始前就失敗時記一則通知給 Thread 與主對話。回傳是否已處理 (`false`：資料庫讀不到或容器暫時不能用，之後再試)
 fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn, ready: Ready) -> bool {
     let t = match store.chat(&j.thread) {
         Ok(Some(t)) => t,
@@ -2019,6 +2084,9 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn, read
     // 排入期間其他回合不能開始 (`Store::chat_start_turn`)，所以不會是別的回合
     if t.turn != j.turn {
         return true;
+    }
+    if hold::waiting(&t.id) {
+        return false;
     }
     // Thread 在等配額重置：留在佇列；到了續跑的時間由這一句續跑 (固定訊息在前)
     let Ok(lead) = super::quota_resume::thread_turn_lead(ctx, cfg, store, &t.id) else {
@@ -2037,6 +2105,22 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn, read
     let notice = super::threads::join_notices(lead.as_ref().map(|(l, _)| l.clone()), peers.notice());
     let task = t.task_id.and_then(|id| store.get(id).ok().flatten());
     let ready = ready(ctx, cfg, &t).and_then(|()| untrusted(store, &t).map_err(|e| e.0));
+    // 容器暫時不能用：排入的留著，之後再試
+    let queued = || store.thread_queue().map_or(true, |q| q.iter().any(|q| q.id == j.id));
+    if queued() && ready.as_ref().is_err_and(|e| hold::keep(store, &t.id, &t.agent, e)) {
+        if lead.is_some() {
+            super::quota_resume::thread_turn_not_started(store, &t.id);
+        }
+        return false;
+    }
+    hold::done(&t.id);
+    // 等容器的期間使用者停止或封存了 ([`dequeue_held`])：不再開始
+    if !queued() {
+        if lead.is_some() {
+            super::quota_resume::thread_turn_not_started(store, &t.id);
+        }
+        return true;
+    }
     let result = ready.and_then(|untrusted| {
         if for_peers {
             crate::audit::Audit::open_host(&ctx.home.root)
@@ -2099,6 +2183,7 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn, read
             super::quota_resume::thread_turn_not_started(store, &t.id);
         }
         peer_turns().remove(&t.id);
+        hold::rest(&t.id);
         retry_later(&t.id);
         return true;
     }
@@ -2162,6 +2247,33 @@ fn due_wakes(store: &Store, cfg: &Config, c: &Chat, now: i64) -> Vec<Schedule> {
     list
 }
 
+/// 這段對話盯的 MR 有變動、可以送達的。到達 `web.watch_wakes_per_day` 或還在等核准時先等著，變動留著合併
+fn due_watches(store: &Store, cfg: &Config, c: &Chat, now: i64) -> Vec<Schedule> {
+    let list = store.watches_due(&c.id).unwrap_or_default();
+    if list.is_empty() || awaits_approval(store, c).unwrap_or(true) {
+        return Vec::new();
+    }
+    let limit = cfg.web.watch_wakes_per_day;
+    if store.watch_wakes_last_day(&c.id, now).unwrap_or(usize::MAX) >= limit as usize {
+        for w in &list {
+            let _ = store.watch_note(w.id, Some(WATCH_LIMIT));
+        }
+        return Vec::new();
+    }
+    list
+}
+
+/// 盯 MR 到達每日上限時的說明 (排程頁)
+const WATCH_LIMIT: &str = "reached web.watch_wakes_per_day; the changes are sent when the limit allows";
+
+/// 盯 MR 不能再繼續：暫停並告訴使用者
+pub(super) fn stop_watch(store: &Store, w: &Schedule, why: &str) {
+    if store.schedule_pause(w.id, Some(why)).unwrap_or(false) {
+        let text = format!("schedule {} \"{}\" was paused: {why}", w.id, w.title);
+        let _ = store.notice_add(&w.agent, "schedule", &text, None);
+    }
+}
+
 /// 稍後喚醒開始不了：過一會再試，幾次都不行就放棄並告訴使用者
 fn wakes_failed(ctx: &Context, store: &Store, c: &Chat, due: &[Schedule], why: &str) {
     let why = crate::sanitize::terminal_safe(why);
@@ -2186,6 +2298,7 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn(&str) -> bo
     let Ok(mut list) = store.wake_chats() else { return };
     let now = time::now_ms();
     list.extend(store.wakes_due_chats(now).unwrap_or_default());
+    list.extend(store.watch_chats().unwrap_or_default());
     list.sort();
     list.dedup();
     for id in list.into_iter().filter(|id| here(id)) {
@@ -2197,14 +2310,17 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn(&str) -> bo
             }
             Err(_) => continue,
         };
-        if wake_retry().iter().any(|(id, at)| *id == c.id && *at > now) {
+        if wake_retry().iter().any(|(id, at)| *id == c.id && *at > now) || hold::waiting(&c.id) {
             continue;
         }
         if !due(store, cfg, &c, now) {
             continue;
         }
         // 只有喚醒而 Thread 的名額滿了：不必看容器
-        if due_wakes(store, cfg, &c, now).is_empty() && store.wakes_pending(&c.id).is_ok_and(|n| n.is_empty()) {
+        if due_wakes(store, cfg, &c, now).is_empty()
+            && due_watches(store, cfg, &c, now).is_empty()
+            && store.wakes_pending(&c.id).is_ok_and(|n| n.is_empty())
+        {
             continue;
         }
         // 可能要等容器啟動：之後再讀一次 (期間可能取消了喚醒)
@@ -2215,32 +2331,51 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn(&str) -> bo
             _ => continue,
         };
         let own = due_wakes(store, cfg, &c, now);
-        if let Err(why) = ready {
-            wakes_failed(ctx, store, &c, &own, &why);
+        if ready.as_ref().is_err_and(|e| hold::keep(store, &c.id, &c.agent, e)) {
             continue;
         }
+        let mut watches = due_watches(store, cfg, &c, now);
+        if let Err(why) = ready {
+            // Thread 的通知還留著、之後會再試：間隔拉長，也不再重複通知使用者
+            hold::rest(&c.id);
+            wakes_failed(ctx, store, &c, &own, &why);
+            // 變動留著，過一會再試
+            if !watches.is_empty() {
+                retry_later(&c.id);
+            }
+            continue;
+        }
+        hold::done(&c.id);
         let Ok(pending) = live_notes(store, &c.id) else {
             continue;
         };
-        // 自己的喚醒佔掉的長度先扣掉
-        let room = if own.is_empty() {
-            0
-        } else {
-            self_prompt(&own, now).len() + 2
-        };
-        let pending = fitting(pending, MAX_PROMPT.saturating_sub(room));
-        if pending.is_empty() && own.is_empty() {
+        // 自己的喚醒與盯的 MR：佔掉的長度先扣掉。放不下的盯 MR 留到下一個回合
+        let mut heads = Vec::new();
+        if !own.is_empty() {
+            heads.push(self_prompt(&own, now));
+        }
+        let used = heads.iter().map(|h: &String| h.len() + 2).sum::<usize>();
+        super::watches::fit(&mut watches, MAX_PROMPT.saturating_sub(used));
+        if !watches.is_empty() {
+            heads.push(super::watches::prompt(&watches));
+        }
+        let head = heads.join("\n\n");
+        let pending = fitting(pending, MAX_PROMPT.saturating_sub(head.len() + 2));
+        if pending.is_empty() && head.is_empty() {
             continue;
         }
         let ids: Vec<i64> = pending.iter().map(|(i, _, _)| *i).collect();
-        let shown: Vec<String> = own.iter().map(|w| super::schedules::shown("wake", &w.title)).collect();
+        let titles = |kind: &'static str, list: &[Schedule]| -> Vec<String> {
+            list.iter().map(|w| super::schedules::shown(kind, &w.title)).collect()
+        };
+        let shown = [titles("wake", &own), titles("watch", &watches)].concat();
         let shown = (!shown.is_empty()).then(|| shown.join("\n"));
         let shown = join_notices(shown, (!pending.is_empty()).then(|| notice_of(&pending)));
         let notes: Vec<String> = pending.into_iter().map(|(_, t, _)| t).collect();
-        let prompt = match (own.is_empty(), notes.is_empty()) {
+        let prompt = match (head.is_empty(), notes.is_empty()) {
             (true, _) => wake_prompt(&notes),
-            (false, true) => self_prompt(&own, now),
-            (false, false) => format!("{}\n\n{}", self_prompt(&own, now), updates(&notes)),
+            (false, true) => head,
+            (false, false) => format!("{head}\n\n{}", updates(&notes)),
         };
         // 其他 Thread 累積的訊息一併附上
         let peers = Peers::pending(store, cfg, &c, MAX_PROMPT.saturating_sub(prompt.len()));
@@ -2250,7 +2385,7 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn(&str) -> bo
             .and_then(|a| {
                 a.try_record(
                     "chat",
-                    json!({"action": "wake", "chat": c.id, "notes": notes.len(), "self": own.len(),
+                    json!({"action": "wake", "chat": c.id, "notes": notes.len(), "self": own.len(), "watches": watches.len(),
                            "peers": peers.list.len(), "via": "daemon"}),
                 )
             })
@@ -2283,6 +2418,9 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn(&str) -> bo
             let own: Vec<i64> = own.iter().map(|w| w.id).collect();
             if !own.is_empty() {
                 let _ = store.wakes_done(&c.id, &own, ids.is_empty());
+            }
+            if !watches.is_empty() {
+                let _ = store.watches_sent(&c.id, &watches, !(ids.is_empty() && own.is_empty()));
             }
         } else {
             // 別的回合先開始不算失敗
@@ -2465,5 +2603,44 @@ mod tests {
         // 開始不了 (沒有這個 Environment) 也算處理過
         start_turns(&ctx, "web");
         assert_eq!(left(), ["api"]);
+    }
+
+    /// 等容器的期間使用者停止了 Thread：那一句不再開始、不記失敗，也不再留著重試
+    #[test]
+    fn a_turn_stopped_while_the_container_starts_does_not_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = Config::default();
+        cfg.agents.insert("main".into(), Default::default());
+        cfg.save(&home).unwrap();
+        let ctx = Context::for_test(home, cfg);
+        let s = Store::open(&ctx.home).unwrap();
+        let lead = chat::new_uuid().unwrap();
+        s.chat_create(&lead, "main", "default", "web", None, "lead").unwrap();
+        for outcome in [Ok(()), Err("the environment is not ready: x".to_string())] {
+            let id = chat::new_uuid().unwrap();
+            let new = chats::NewThread {
+                id: &id,
+                agent: "main",
+                environment: "default",
+                parent: &lead,
+                title: "x",
+                depth: 1,
+                ..Default::default()
+            };
+            s.thread_spawn(&Default::default(), &new, "go", "main").unwrap();
+            let j = s.thread_queue().unwrap().remove(0);
+            let before = s.wakes_pending(&lead).unwrap().len();
+            let stop_meanwhile = |_: &Context, _: &Config, t: &Chat| {
+                cancel_held(&s, t).unwrap();
+                outcome.clone()
+            };
+            assert!(start(&ctx, &ctx.cfg, &s, &j, &stop_meanwhile), "{outcome:?}");
+            assert!(!hold::held(&id), "{outcome:?}");
+            assert_eq!(s.chat(&id).unwrap().unwrap().turn, 0);
+            let notes = s.wakes_pending(&lead).unwrap();
+            assert_eq!(notes.len(), before + 1, "{notes:?}");
+            assert!(notes[before].1.contains("stopped before it started"), "{notes:?}");
+        }
     }
 }

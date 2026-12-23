@@ -12,8 +12,9 @@ use uran_web_proto::text::TaskTitle;
 
 use super::chat::{self, Spec};
 use super::threads::{self, Origin};
+use super::watches;
 use super::web::{Masker, OpResult, audit_first, fit, id_i64, internal, load_cfg, to_value};
-use super::{Context, agent, web_chats};
+use super::{Context, agent, hold, web_chats};
 use crate::cli::ScheduleCmd;
 use crate::config::Config;
 use crate::error::{Error, Result};
@@ -21,7 +22,7 @@ use crate::home::Home;
 use crate::permits::{self, Mode};
 use crate::tasks::Store;
 use crate::tasks::chats::{self, Chat, Transition};
-use crate::tasks::schedules::{self as store_schedules, MAX_WAKE_MINUTES, MIN_AGENT_GAP, Recurring, Schedule};
+use crate::tasks::schedules::{self as store_schedules, Kind, MAX_WAKE_MINUTES, MIN_AGENT_GAP, Recurring, Schedule};
 use crate::time;
 
 /// Agent 建立定期排程的權限模式 (`permissions.schedule`)：`ask` 時等你啟用
@@ -53,10 +54,10 @@ fn wall_ms(wall: i64) -> Option<i64> {
 
 /// 下一次的時刻；沒有啟用時為 None
 fn next_ms(s: &Schedule) -> Option<i64> {
-    if s.wake {
-        s.due_ms
-    } else {
-        s.next_wall.filter(|_| s.active()).and_then(wall_ms)
+    match s.kind {
+        Kind::Wake => s.due_ms,
+        Kind::Recurring => s.next_wall.filter(|_| s.active()).and_then(wall_ms),
+        Kind::Watch => None,
     }
 }
 
@@ -177,11 +178,41 @@ impl Drop for Slot {
     }
 }
 
+/// 到時間的排程晚了幾分鐘 (daemon 看過的以第一次看到時計)；還沒到時間時為 `None`
+fn lateness(s: &Schedule, wall: Option<i64>) -> Option<i64> {
+    let (at, now) = (s.next_wall?, wall?);
+    (s.active() && at <= now).then(|| {
+        seen()
+            .get(&s.id)
+            .filter(|e| e.next_wall == s.next_wall)
+            .map_or(now - at, |e| e.late)
+    })
+}
+
+/// 等待重啟：到時間的定期排程標為要執行，重啟後補上 (不因為等太久算成錯過)
+pub(super) fn hold_due(ctx: &Context, env: &str) {
+    let (Ok(store), Ok(cfg)) = (Store::open(&ctx.home), Config::load_readonly(&ctx.home)) else {
+        return;
+    };
+    let wall = wall_now();
+    for s in store.schedules_due(wall).unwrap_or_default() {
+        // 已經錯過的 (例如睡眠期間到時間) 照常記為錯過，不補上
+        let missed = !s.catch_up && lateness(&s, wall).is_some_and(|late| late > LATE);
+        if !s.run_now && !missed && cfg.agents.get(&s.agent).is_some_and(|a| a.environment == env) {
+            let _ = store.schedule_hold_restart(s.id);
+        }
+    }
+}
+
 /// 執行一個 Environment 到時間的定期排程
 pub(super) fn run_due(ctx: &Context, cfg: &Config, store: &Store, env: &str) {
     let wall = wall_now();
     for s in store.schedules_due(wall).unwrap_or_default() {
         if cfg.agents.get(&s.agent).is_none_or(|a| a.environment != env) {
+            continue;
+        }
+        // 等容器可以用；使用者剛按「立即執行」(WebUI 或 CLI) 的不等
+        if hold::waiting(&hold_key(&s)) && (s.held || !s.run_now) {
             continue;
         }
         // 名額滿了：留在表裡，下一秒再看
@@ -191,15 +222,7 @@ pub(super) fn run_due(ctx: &Context, cfg: &Config, store: &Store, env: &str) {
 }
 
 fn run(ctx: &Context, cfg: &Config, store: &Store, s: &Schedule, wall: Option<i64>) {
-    let due = match (s.next_wall, wall) {
-        (Some(at), Some(now)) if s.active() && at <= now => Some(
-            seen()
-                .get(&s.id)
-                .filter(|e| e.next_wall == s.next_wall)
-                .map_or(now - at, |e| e.late),
-        ),
-        _ => None,
-    };
+    let due = lateness(s, wall);
     let next = match (due, wall) {
         (Some(_), Some(now)) => match s.cron.as_deref().map(Cron::parse) {
             Some(Ok(c)) => c.next(now),
@@ -253,9 +276,28 @@ fn run(ctx: &Context, cfg: &Config, store: &Store, s: &Schedule, wall: Option<i6
         );
         return;
     }
-    if let Err(why) = start(ctx, cfg, store, s) {
+    let started = start(ctx, cfg, store, s);
+    // 容器暫時不能用：這一次留著，之後再試 (下一次的時間已經往後推，不影響)；期間暫停、刪除了就不再執行。
+    // 暫停中的排程被要求立即執行時不留：沒有地方能取消，直接回報失敗
+    if s.active()
+        && started
+            .as_ref()
+            .is_err_and(|why| hold::keep(store, &hold_key(s), &s.agent, why))
+    {
+        if !store.schedule_hold(s).unwrap_or(false) {
+            hold::done(&hold_key(s));
+        }
+        return;
+    }
+    hold::done(&hold_key(s));
+    if let Err(why) = started {
         failed(store, s, &crate::sanitize::terminal_safe(&why));
     }
+}
+
+/// 編號可能重複使用，加上建立的時間
+fn hold_key(s: &Schedule) -> String {
+    format!("schedule:{}:{}", s.id, s.created_ms)
 }
 
 fn last_chat(store: &Store, s: &Schedule) -> Option<Chat> {
@@ -365,7 +407,7 @@ fn run_prompt(s: &Schedule) -> String {
     )
 }
 
-/// 對話內顯示的通知：`schedule:<標題>`、`wake:<標題>` (WebUI 顯示為圖示與標題)
+/// 對話內顯示的通知：`schedule:<標題>`、`wake:<標題>`、`watch:<標題>` (WebUI 顯示為圖示與標題)
 pub(super) fn shown(kind: &str, title: &str) -> String {
     format!("{kind}:{title}")
 }
@@ -392,15 +434,30 @@ enum ToolArgs {
         #[serde(default)]
         same_chat: bool,
     },
+    /// `reviewer`、`mrs` 恰好一個
+    Watch {
+        #[serde(default)]
+        reviewer: Option<String>,
+        #[serde(default)]
+        mrs: Option<Vec<String>>,
+        text: ScheduleText,
+    },
     List {},
     Cancel {
         id: i64,
     },
 }
 
-/// `schedule`：稍後喚醒這段對話、建立定期排程、列出與取消。只給 WebUI 對話的回合；處理過不受信任任務的對話不能用
+/// `schedule`：稍後喚醒這段對話、建立定期排程、盯 MR、列出與取消。只給 WebUI 對話的回合；處理過不受信任任務的對話不能用
 /// (外部人寫的內容不能藉排程在之後的回合執行)
-pub(super) fn tool(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: Value) -> Result<Value> {
+pub(super) fn tool(
+    store: &Store,
+    home: &Home,
+    cfg: &Config,
+    from: &Origin,
+    resolve: watches::Resolve,
+    a: Value,
+) -> Result<Value> {
     let c = threads::calling_chat(store, cfg, from)?;
     if c.origin != "web" {
         return Err(Error::new("schedule only works in a chat started in the WebUI"));
@@ -449,11 +506,7 @@ pub(super) fn tool(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: V
                      frequent one"
                 )));
             }
-            // 排程開的對話 (含它的 Thread) 再建立排程會自己繁殖：一律等使用者啟用
-            let root = store.chat_root(&c.id)?;
-            let nested = store.chat_schedule(&root.id)?.is_some();
-            let mode = permits::action_mode(cfg, ACTION);
-            let state = if mode.runs() && !nested { "active" } else { "proposed" };
+            let (state, mode) = initial_state(store, cfg, &c)?;
             let title = chats::title_of(&chat::masked_title(title.as_str()));
             let text = chat::mask().editable(text.as_str());
             audit(
@@ -489,13 +542,56 @@ pub(super) fn tool(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: V
                 json!({"id": id, "state": state, "next": local(wall_ms(next))})
             })
         }
+        ToolArgs::Watch { reviewer, mrs, text } => {
+            // Thread 等變動時不算做完，會卡住主對話的收尾
+            if c.parent.is_some() {
+                return Err(Error::new(
+                    "watch only works in the coordinator chat, not in a thread; report what to watch instead",
+                ));
+            }
+            let on = match (reviewer, mrs) {
+                (Some(r), None) => watches::On::Reviewer(r),
+                (None, Some(m)) if m.len() <= store_schedules::MAX_WATCH_MRS => {
+                    watches::On::Mrs(m.iter().map(|t| threads::parse_target(t)).collect::<Result<_>>()?)
+                }
+                (None, Some(_)) => {
+                    return Err(Error::new(format!(
+                        "mrs must list 1 to {} merge requests",
+                        store_schedules::MAX_WATCH_MRS
+                    )));
+                }
+                _ => return Err(Error::new("give reviewer or mrs, not both")),
+            };
+            let on = resolve(on)?;
+            let (state, mode) = initial_state(store, cfg, &c)?;
+            let text = chat::mask().editable(text.as_str());
+            let what = watches::describe(&on);
+            audit(
+                json!({"action": "watch", "on": what, "state": state, "sha256": sha(&text), "bytes": text.len(),
+                         "loosening": true}),
+            )?;
+            let id = store.watch_new(&c.id, agent, &on, &text, state)?;
+            if state == "proposed" || mode == Mode::Notify {
+                let verb = if state == "proposed" { "proposed" } else { "added" };
+                let title: String = what.chars().take(120).collect();
+                store.notice_add(agent, NOTICE, &format!("{agent} {verb} watch {id}: {title}"), None)?;
+            }
+            let note = if state == "proposed" {
+                "It does nothing until the user enables it on the WebUI's Schedules page. Tell the user. After that, \
+                 uran checks every 2 minutes and starts a turn in this chat only when something changed."
+            } else {
+                "uran checks every 2 minutes and starts a turn in this chat only when something changed. What is open \
+                 now is the baseline: handle it yourself in this turn if needed. Do not poll or set wakes for it."
+            };
+            Ok(json!({"id": id, "state": state, "on": what, "note": note}))
+        }
         ToolArgs::List {} => {
             let list: Vec<Value> = store
                 .schedules()?
                 .iter()
                 .filter(|s| visible(s, agent, &c.id))
                 .map(|s| {
-                    json!({"id": s.id, "kind": if s.wake { "wake" } else { "recurring" }, "title": s.title, "text": chat::mask().editable(&s.text),
+                    json!({"id": s.id, "kind": s.kind.as_str(), "on": s.watch.as_ref().map(watches::describe), "title": s.title, "text": chat::mask().editable(&s.text),
                         "cron": s.cron, "state": s.state, "next": local(next_ms(s)), "last_result": s.last_shown().0,
                         "note": s.note, "can_cancel": s.by_agent})
                 })
@@ -520,12 +616,19 @@ pub(super) fn tool(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: V
     }
 }
 
-/// agent 看得到的：這段對話的稍後喚醒、自己的定期排程
+/// Agent 建立的定期排程、盯 MR 的狀態，與權限模式。排程開的對話 (含它的 Thread) 再建立會自己繁殖：一律等使用者啟用
+fn initial_state(store: &Store, cfg: &Config, c: &Chat) -> Result<(&'static str, Mode)> {
+    let root = store.chat_root(&c.id)?;
+    let nested = store.chat_schedule(&root.id)?.is_some();
+    let mode = permits::action_mode(cfg, ACTION);
+    Ok((if mode.runs() && !nested { "active" } else { "proposed" }, mode))
+}
+
+/// agent 看得到的：這段對話的稍後喚醒與盯的 MR、自己的定期排程
 fn visible(s: &Schedule, agent: &str, chat: &str) -> bool {
-    if s.wake {
-        s.chat.as_deref() == Some(chat)
-    } else {
-        s.agent == agent
+    match s.kind {
+        Kind::Wake | Kind::Watch => s.chat.as_deref() == Some(chat),
+        Kind::Recurring => s.agent == agent,
     }
 }
 
@@ -552,7 +655,8 @@ pub(super) fn list(ctx: &Context, mask: &Masker) -> OpResult {
         };
         out.push(ScheduleView {
             id: s.id.max(0) as u64,
-            kind: if s.wake { "wake" } else { "recurring" }.into(),
+            kind: s.kind.as_str().into(),
+            on: s.watch.as_ref().map(|w| mask.field(&watches::describe(w))),
             next_ms: next_ms(&s),
             title: mask.field(&s.title),
             text: mask.editable(&s.text),
@@ -582,8 +686,8 @@ pub(super) fn save(ctx: &Context, mask: &Masker, actor: &Username, a: &ScheduleS
         Some(id) => Some(find(&st, id_i64(id))?),
         None => None,
     };
-    if old.as_ref().is_some_and(|s| s.wake) {
-        return Err("a wake cannot be edited".into());
+    if let Some(s) = old.as_ref().filter(|s| s.kind != Kind::Recurring) {
+        return Err(format!("a {} cannot be edited", s.kind.as_str()));
     }
     let text = a.text.as_str();
     if let Some(o) = &old {
@@ -650,7 +754,7 @@ fn check(ctx: &Context, st: &Store, s: &Schedule, act: ScheduleDo) -> Result<()>
         ScheduleDo::Remove => Ok(()),
         // 核准還沒決定時喚醒開始不了 (`threads::due_wakes`)：說明原因，時間不變。決定了而還沒接續的照常接受，
         // 接續之後就喚醒 (有沒有接續只有 daemon 知道，CLI 也會執行這裡)
-        ScheduleDo::Run if s.wake => {
+        ScheduleDo::Run if s.kind == Kind::Wake => {
             let c = s.chat.as_deref().map(|c| st.chat(c)).transpose()?.flatten();
             match c {
                 Some(c) if threads::awaits_decision(st, &c)? => {
@@ -659,7 +763,8 @@ fn check(ctx: &Context, st: &Store, s: &Schedule, act: ScheduleDo) -> Result<()>
                 _ => Ok(()),
             }
         }
-        _ if s.wake => refused("a wake can only be started now or canceled"),
+        _ if s.kind == Kind::Wake => refused("a wake can only be started now or canceled"),
+        ScheduleDo::Run if s.kind == Kind::Watch => refused("a watch only starts when a merge request changes"),
         ScheduleDo::Pause if !s.active() => refused("it is not active"),
         ScheduleDo::Resume if s.active() => refused("it is already active"),
         ScheduleDo::Run if s.state == "proposed" => refused("enable it first"),
@@ -677,15 +782,16 @@ fn check(ctx: &Context, st: &Store, s: &Schedule, act: ScheduleDo) -> Result<()>
 fn apply(st: &Store, s: &Schedule, act: ScheduleDo) -> Result<()> {
     let done = match act {
         ScheduleDo::Pause => st.schedule_pause(s.id, None)?,
+        ScheduleDo::Resume if s.kind == Kind::Watch => st.watch_resume(s.id)?,
         ScheduleDo::Resume => {
             let cron = Cron::parse(s.cron.as_deref().unwrap_or("")).map_err(|e| Error::new(e.reason))?;
             st.schedule_resume(s.id, next_wall(&cron)?)?
         }
-        ScheduleDo::Run if s.wake => st.wake_now(s.id)?,
+        ScheduleDo::Run if s.kind == Kind::Wake => st.wake_now(s.id)?,
         ScheduleDo::Run => st.schedule_run_now(s.id)?,
         ScheduleDo::Remove => {
             let gone = st.schedule_remove(s.id)?;
-            if let Some(c) = &s.chat {
+            if let Some(c) = s.chat.as_ref().filter(|_| s.kind == Kind::Wake) {
                 threads::wake_gone(st, c);
             }
             gone
@@ -714,7 +820,7 @@ pub fn cli(ctx: &Context, cmd: ScheduleCmd) -> Result<()> {
                 println!(
                     "{:<5}  {:<9}  {:<8}  {:<12}  {:<17}  {:<16}  {:<8}  {}",
                     s.id,
-                    if s.wake { "wake" } else { "recurring" },
+                    s.kind.as_str(),
                     s.state,
                     safe(&s.agent),
                     s.cron.as_deref().unwrap_or("-"),
@@ -722,12 +828,17 @@ pub fn cli(ctx: &Context, cmd: ScheduleCmd) -> Result<()> {
                     s.last_shown().0.unwrap_or("-"),
                     safe(&s.title)
                 );
+                if let Some(w) = &s.watch {
+                    println!("       watches {}", safe(&watches::describe(w)));
+                }
                 if let Some(n) = &s.note {
                     println!("       {}", safe(n));
                 }
                 // 等使用者啟用的：看得到會執行什麼
                 if s.state == "proposed" {
-                    let how = if s.same_chat {
+                    let how = if s.kind == Kind::Watch {
+                        "in the chat that proposed it"
+                    } else if s.same_chat {
                         "continues the last chat"
                     } else {
                         "new chat"
@@ -803,7 +914,7 @@ pub fn cli(ctx: &Context, cmd: ScheduleCmd) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::super::chat::tests::{Fake, OK, SERIAL, events, fake, new_chat, session_of, settle, turn};
-    use super::super::services::TEST_READY;
+    use super::super::services::{TEST_FAIL, TEST_READY};
     use super::*;
     use crate::tasks::chats::State;
 
@@ -878,6 +989,7 @@ mod tests {
         settle(&f, &second);
         // 開始不了：畫面不連到更早那次的對話，下一次仍接續它
         TEST_READY.set(false);
+        TEST_FAIL.set(Some("locked"));
         act_on(&f, id, "run").unwrap();
         threads::tick(&f.ctx);
         let v = list(&f.ctx, &Masker::new(&[])).unwrap();
@@ -927,6 +1039,35 @@ mod tests {
         let s = st.schedule(id).unwrap().unwrap();
         assert_eq!(s.last_result.as_deref(), Some("missed"));
         assert!(s.next_wall.unwrap() > now);
+        // 等待重啟時到時間：不開始，標為要執行 (重啟後補上，不算錯過)
+        let held = |at: i64| {
+            st.schedule_update(id, &r, at).unwrap();
+            super::super::restart::wait_for_test(true);
+            threads::tick(&f.ctx);
+            super::super::restart::wait_for_test(false);
+            let s = st.schedule(id).unwrap().unwrap();
+            assert_eq!(s.next_wall, Some(at));
+            s.run_now
+        };
+        assert!(!held(now - LATE - 30), "already missed (the host was asleep)");
+        assert!(held(now - 2));
+        // 等待期間只改標題或內容 (同樣的時間)：仍補上；改了時間：不補上，照新的時間
+        st.schedule_update(id, &r, now + 600).unwrap();
+        assert!(st.schedule(id).unwrap().unwrap().run_now);
+        let other = Cron::parse("0 0 * * *").unwrap();
+        st.schedule_update(id, &Recurring { cron: &other, ..r }, now + 600)
+            .unwrap();
+        assert!(!st.schedule(id).unwrap().unwrap().run_now);
+        // 你按的立即執行不受影響
+        assert!(st.schedule_run_now(id).unwrap());
+        st.schedule_update(id, &r, now + 1200).unwrap();
+        assert!(st.schedule_run_now(id).unwrap() && !st.schedule_hold_restart(id).unwrap());
+        st.schedule_update(id, &r, now - LATE - 3).unwrap();
+        assert!(st.schedule(id).unwrap().unwrap().run_now);
+        threads::tick(&f.ctx);
+        let s = st.schedule(id).unwrap().unwrap();
+        assert_ne!(s.last_result.as_deref(), Some("missed"));
+        assert!(!s.run_now && s.next_wall.unwrap() > now, "only once");
         // 第一次看到時準時、之後等空位而晚了：不算錯過
         let late = now - LATE - 7;
         st.schedule_update(id, &r, late).unwrap();
@@ -963,6 +1104,7 @@ mod tests {
         let f = fake(OK);
         let id = add(&f);
         TEST_READY.set(false);
+        TEST_FAIL.set(Some("locked"));
         for n in 1..=3 {
             act_on(&f, id, "run").unwrap();
             threads::tick(&f.ctx);
@@ -998,6 +1140,57 @@ mod tests {
         assert_eq!(st.schedule(id).unwrap().unwrap().state, "paused");
         assert!(st.notices(10).unwrap()[0].text.contains("its agent does not exist"));
         assert!(act_on(&f, id, "resume").unwrap_err().contains("does not exist"));
+    }
+
+    /// 容器暫時不能用：這一次留著、不算失敗，通知一次；可以用時執行，下一次的時間不變
+    #[test]
+    fn runs_wait_for_the_container() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake(OK);
+        let id = add(&f);
+        let st = open(&f);
+        let next = st.schedule(id).unwrap().unwrap().next_wall;
+        TEST_FAIL.set(Some("the environment is waiting to be rebuilt: x"));
+        act_on(&f, id, "run").unwrap();
+        for _ in 0..3 {
+            threads::tick(&f.ctx);
+            let s = st.schedule(id).unwrap().unwrap();
+            assert_eq!((s.run_now, s.fails, s.last_result), (true, 0, None));
+        }
+        assert_eq!(
+            st.notices(10)
+                .unwrap()
+                .iter()
+                .filter(|n| n.kind == hold::NOTICE)
+                .count(),
+            1
+        );
+        // 還沒到再試的時間；使用者按「立即執行」就不等
+        TEST_READY.set(true);
+        threads::tick(&f.ctx);
+        assert!(st.chats(true, 10).unwrap().is_empty());
+        let s = run_once(&f, id);
+        assert_eq!((s.last_result.as_deref(), s.next_wall), (Some("started"), next));
+        settle(&f, &s.last_chat.unwrap());
+        // 等待中暫停：不再執行
+        TEST_READY.set(false);
+        act_on(&f, id, "run").unwrap();
+        threads::tick(&f.ctx);
+        assert!(st.schedule(id).unwrap().unwrap().held);
+        act_on(&f, id, "pause").unwrap();
+        assert!(!st.schedule(id).unwrap().unwrap().run_now);
+        // 等容器啟動的期間暫停：不會又被留下來執行
+        let paused = st.schedule(id).unwrap().unwrap();
+        let active = Schedule {
+            state: "active".into(),
+            ..paused
+        };
+        assert!(!st.schedule_hold(&active).unwrap());
+        // 暫停中的排程立即執行：不留，直接回報失敗 (沒有地方能取消)
+        act_on(&f, id, "run").unwrap();
+        threads::tick(&f.ctx);
+        let s = st.schedule(id).unwrap().unwrap();
+        assert_eq!((s.run_now, s.last_shown().0), (false, Some("failed")));
     }
 
     /// 等容器啟動的期間刪除、暫停、換了 Agent：不執行也不算失敗；改了內容用新的
@@ -1052,6 +1245,8 @@ mod tests {
         chat: Chat,
         session: String,
         ip: String,
+        gitlab: crate::config::GitlabConfig,
+        link: Option<std::sync::Arc<super::super::oberon::Oberon>>,
     }
 
     impl Turn {
@@ -1062,12 +1257,20 @@ mod tests {
             turn(&f, &chat, "go").unwrap();
             let session = session_of(&chat.id);
             let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
-            Turn { f, chat, session, ip }
+            Turn {
+                f,
+                chat,
+                session,
+                ip,
+                gitlab: Default::default(),
+                link: None,
+            }
         }
 
         fn call_as(&self, agent: &str, session: &str, source: Option<&str>, a: Value) -> Result<Value> {
             let from = Origin { agent, session, source };
-            tool(&open(&self.f), &self.f.ctx.home, &self.f.cfg, &from, a)
+            let resolve = |on: watches::On| watches::resolve(&self.gitlab, self.link.as_deref(), on);
+            tool(&open(&self.f), &self.f.ctx.home, &self.f.cfg, &from, &resolve, a)
         }
 
         fn call(&self, a: Value) -> Result<Value> {
@@ -1240,6 +1443,141 @@ mod tests {
         settle(&f, &c.id);
         assert_eq!(st.chat(&c.id).unwrap().unwrap().turn, 2);
         assert_eq!(st.wakes_last_hour(&c.id, time::now_ms()).unwrap(), 2);
+    }
+
+    /// 盯 MR：預設等使用者啟用。繞過：Thread、不受信任的對話、任務回合、兩個對象都給、別的 Agent、立即執行、改成定期排程
+    #[test]
+    fn a_watch_waits_for_the_user_and_belongs_to_its_chat() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut t = Turn::new();
+        t.link = Some(super::super::oberon::Oberon::fake(|_, _| Err("not needed".into())));
+        let watch = json!({"action": "watch", "reviewer": "alice", "text": "review them"});
+        assert!(t.call(watch.clone()).unwrap_err().0.contains("not enabled"));
+        t.gitlab.enabled = true;
+        t.gitlab.allow.review_mr = true;
+        let v = t.call(watch.clone()).unwrap();
+        assert_eq!((&v["state"], &v["on"]), (&json!("proposed"), &json!("reviewer alice")));
+        let id = v["id"].as_i64().unwrap();
+        let st = open(&t.f);
+        assert!(st.watches_active().unwrap().is_empty());
+        assert!(st.notices(5).unwrap()[0].text.contains("proposed watch"));
+        for bad in [
+            json!({"action": "watch", "text": "x"}),
+            json!({"action": "watch", "reviewer": "alice", "mrs": ["g/p!1"], "text": "x"}),
+            json!({"action": "watch", "reviewer": "a&b", "text": "x"}),
+            json!({"action": "watch", "mrs": [], "text": "x"}),
+            json!({"action": "watch", "mrs": ["g/../p!1"], "text": "x"}),
+            json!({"action": "watch", "reviewer": "alice", "text": " "}),
+            json!({"action": "watch", "reviewer": "alice", "text": "x", "state": "active"}),
+            json!({"action": "watch", "reviewer": "alice", "text": "x", "chat": "other"}),
+        ] {
+            assert!(t.call(bad.clone()).is_err(), "{bad}");
+        }
+        assert!(
+            t.call_as("dev", &t.session, Some(&t.ip), watch.clone()).is_err(),
+            "another agent"
+        );
+        assert!(act_on(&t.f, id, "run").unwrap_err().contains("only starts when"));
+        let mut a = save_args(Some(id), "* * * * *");
+        a.same_chat = true;
+        assert!(save(&t.f.ctx, &Masker::new(&[]), &actor(), &a).is_err());
+        act_on(&t.f, id, "resume").unwrap();
+        assert_eq!(st.watches_active().unwrap().len(), 1);
+        let list = t.call(json!({"action": "list"})).unwrap();
+        assert_eq!(
+            (&list["schedules"][0]["kind"], &list["schedules"][0]["on"]),
+            (&json!("watch"), &json!("reviewer alice"))
+        );
+        // 直接啟用的模式；排程開的對話仍要等
+        t.f.cfg.permissions.actions.insert(ACTION.into(), "silent".into());
+        assert_eq!(t.call(watch.clone()).unwrap()["state"], "active");
+        st.chat_set_schedule(&t.chat.id, 7).unwrap();
+        assert_eq!(t.call(watch.clone()).unwrap()["state"], "proposed");
+        t.call(json!({"action": "cancel", "id": id})).unwrap();
+        // Thread
+        let lead = new_chat(&t.f);
+        let db = rusqlite::Connection::open(t.f.ctx.home.root.join("state/tasks.db")).unwrap();
+        let sql = "UPDATE chats SET parent = ?2 WHERE id = ?1";
+        db.execute(sql, [Some(&t.chat.id), Some(&lead.id)]).unwrap();
+        assert!(t.call(watch.clone()).unwrap_err().0.contains("not in a thread"));
+        db.execute(sql, [Some(&t.chat.id), None]).unwrap();
+        // 任務回合、不受信任的對話
+        let task = st.add("t", "b", "cli").unwrap();
+        st.chat_set_task(&t.chat.id, task).unwrap();
+        let run = st.auto_run_start_by("main", task, &t.session, true).unwrap();
+        assert!(t.call(watch.clone()).unwrap_err().0.contains("task turn"));
+        st.auto_run_end(run, "done").unwrap();
+        st.chat_set_task(&t.chat.id, 9999).unwrap();
+        assert!(t.call(watch).unwrap_err().0.contains("untrusted"));
+        t.end();
+    }
+
+    /// 盯的 MR 有變動：開一個喚醒回合，內容不含 GitLab 的文字；同一回合合併其他喚醒、只計一次；
+    /// 到達每日上限時留著，提高後一起送
+    #[test]
+    fn a_changed_mr_wakes_the_chat_up_to_the_daily_limit() {
+        use crate::tasks::schedules::{MrNews, News, Seen, WatchOn};
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        TEST_READY.set(true);
+        let mut f = fake(OK);
+        f.ctx.cfg.web.watch_wakes_per_day = 2;
+        f.ctx.cfg.save(&f.ctx.home).unwrap();
+        let c = new_chat(&f);
+        let st = open(&f);
+        let on = WatchOn::Reviewer("alice".into());
+        let id = st.watch_new(&c.id, "main", &on, "review them", "active").unwrap();
+        let change = |iid: u64| {
+            let s = st.schedule(id).unwrap().unwrap();
+            let n = MrNews {
+                mr: format!("g/p!{iid}"),
+                assigned: true,
+                ..Default::default()
+            };
+            st.watch_polled(&s, &Seen::new(), &News::from([(format!("7:{iid}"), n)]))
+                .unwrap();
+        };
+        let turns = || {
+            threads::tick(&f.ctx);
+            settle(&f, &c.id).turn
+        };
+        assert_eq!(st.chat(&c.id).unwrap().unwrap().turn, 0);
+        change(1);
+        st.wake_set(&c.id, "main", "check CI", 0, 9).unwrap();
+        st.wake_add(&c.id, "Thread x finished its turn.").unwrap();
+        assert_eq!(turns(), 1);
+        assert_eq!(
+            events(&f, &c.id)[0].text.as_deref(),
+            Some("wake:check CI\nwatch:review them\nThread x finished its turn.")
+        );
+        let args = std::fs::read_to_string(&f.args).unwrap();
+        assert!(args.contains("g/p!1: newly assigned") && args.contains("check CI") && args.contains("Thread updates"));
+        assert_eq!(st.wakes_last_hour(&c.id, time::now_ms()).unwrap(), 1, "one turn");
+        // 沒有變動：不開回合
+        threads::tick(&f.ctx);
+        assert_eq!(st.chat(&c.id).unwrap().unwrap().turn, 1);
+        change(2);
+        assert_eq!(turns(), 2);
+        change(3);
+        change(4);
+        threads::tick(&f.ctx);
+        assert_eq!(st.chat(&c.id).unwrap().unwrap().turn, 2, "daily limit");
+        let s = st.schedule(id).unwrap().unwrap();
+        assert!(s.note.unwrap().contains("web.watch_wakes_per_day") && s.news.len() == 2);
+        // 上限只管盯 MR，其他喚醒照常，也不夾帶
+        st.wake_set(&c.id, "main", "other", 0, 9).unwrap();
+        assert_eq!(turns(), 3);
+        assert_eq!(st.schedule(id).unwrap().unwrap().news.len(), 2);
+        f.ctx.cfg.web.watch_wakes_per_day = 3;
+        f.ctx.cfg.save(&f.ctx.home).unwrap();
+        threads::tick(&f.ctx);
+        assert_eq!(settle(&f, &c.id).turn, 4);
+        let s = st.schedule(id).unwrap().unwrap();
+        assert!(s.news.is_empty() && s.note.is_none());
+        // 暫停後不送
+        change(5);
+        act_on(&f, id, "pause").unwrap();
+        threads::tick(&f.ctx);
+        assert_eq!(st.chat(&c.id).unwrap().unwrap().turn, 4);
     }
 
     /// 對話在等配額重置後續跑：稍後喚醒先等，接續同一段對話的排程略過 (不搶在續跑前面)

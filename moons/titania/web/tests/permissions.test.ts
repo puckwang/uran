@@ -38,6 +38,7 @@ describe("內建規則", () => {
     expect(f("", "high")).toEqual([git.name]);
     expect(f("", "all", "changed")).toEqual([py.name, sh.name]);
     expect(f("", "all", "deny")).toEqual([git.name, py.name]);
+    expect(actionLabel(p("component", "action", "ask"))).toBe("安裝環境元件");
     expect(actionLabel(p("package", "other", "ask"))).toBeNull();
     expect(actionLabel(p("constructor", "action", "ask"))).toBeNull();
     expect(kindOptions([sh, git, pkg, p("x", "newer", "ask")]).map((o) => o.value)).toEqual(["all", "action", "high", "shell", "newer"]);

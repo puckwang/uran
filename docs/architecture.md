@@ -95,6 +95,7 @@ flowchart LR
     DATA[("~/.uran<br/>設定、秘密、agent home")]
     WS[("workspace<br/>每個 agent 一個資料夾")]
     MRR[("~/.uran/mirrors<br/>GitLab 的 bare mirror")]
+    HO[("~/.uran/handoff<br/>Agent 之間交接的檔案")]
   end
   AG["agent 容器"]
   OB["oberon"]
@@ -106,6 +107,7 @@ flowchart LR
   DATA -. "home 可寫；Claude 設定唯讀" .-> AG
   WS -. "/workspace 可寫" .-> AG
   MRR -. "/mirrors 唯讀" .-> AG
+  HO -. "/handoff 唯讀" .-> AG
   OB -. "寫入 repo" .-> WS
   OB -. "fetch" .-> MRR
   VOL -. "唯讀" .-> REP
@@ -132,6 +134,7 @@ flowchart LR
 | egress | [`moons/ariel`](../moons/ariel) | 網域白名單 (Squid)，access log 送稽核 |
 | `uran-ssh-<Environment>` | agent image 的 `ssh-agent` | 持有 SSH 私鑰，只替指定的帳號與主機簽章，見 [`uran ssh`](cli/ssh.md#運作) |
 | | | 只有設定了 SSH 金鑰的 Environment 才有 |
+| env-store、env-tags | agent image 的 `/opt/uran/env` | 一次性容器：寫入[環境元件](#環境元件)、查詢官方 image 的版本 |
 | portia | [`moons/portia`](../moons/portia) | npm、NuGet、PyPI 套件白名單與稽核 |
 | telemetry、audit、audit-report | [`moons/prospero`](../moons/prospero) | 稽核接收、保存 90 天、報表 |
 
@@ -163,6 +166,9 @@ flowchart LR
     - 設定、秘密、狀態等信任資料，與 agent 可寫的 `agent/home` 分開
 - `mirrors/`：權限 0700，不可是 symlink
     - 只有 oberon 寫入，agent 唯讀，主機從不在其中執行 git
+- `handoff/`：權限 0700，不可是 symlink
+    - 只有 core daemon 寫入：[`share_files`](mcp-tools.md#交接檔案) 在來源 Agent 的容器內以 agent 的身分讀檔，檢查後寫成 `<id>/<檔名>`
+    - 不在主機上讀 workspace：agent 可以在檢查後把目錄換成 symlink，讓主機讀到 workspace 以外的檔案
 - **`agent/home` 內建目錄**：每一層都不可是 symlink，實際位置要在 `agent/home` 內
     - 遇到競態時拒絕
 - **workspace 檢查**：設定時與每次 `uran start`、`uran agent` 前都檢查，設定方式見 [configuration.md](configuration.md#workspace)
@@ -176,7 +182,7 @@ flowchart LR
     - 使用者層級與 plugin 來自 `~/.uran/claude/`，唯讀掛給 agent，見[層級](claude-settings.md)
 - `~/.claude`：獨立的掛載點，來源是 `~/.uran/agent/claude`，agent 換不掉來源
     - 建立容器後以 root 讀 mountinfo 驗證掛載
-    - 不符時移除容器，fail closed
+    - 不符時再檢查 3 次 (隔 1、2、4 秒)，仍不符就重建一次；再不符則移除容器，fail closed
 - **實例**：一個容器引擎只服務一個資料目錄，以 `io.uran.home` 標籤區分
 
 ## agent 容器
@@ -199,14 +205,17 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
 - **session**：`uran agent <名稱>` 在 Agent 所屬 Environment 的容器開 claude
     - WebUI [對話](web/chats.md)的每一回合也是一個 session，由 core daemon 啟動
     - 主對話開的 [Thread](web/threads.md) 也是對話，在 Thread Agent 的 Environment 執行；Agent 之間只經 core 交換文字
-    - [排程](web/schedules.md)：core daemon 到時間開始新對話 (定期排程) 或在原本的對話開喚醒回合 (稍後喚醒)；等待期間沒有程序在執行
+    - [排程](web/schedules.md)：core daemon 到時間開始新對話 (定期排程) 或在原本的對話開喚醒回合 (稍後喚醒、盯的 MR 有變動)；等待期間沒有程序在執行
+    - [待確認](web/confirmations.md)：回合中以 `confirm_later` 記到 `tasks.db`；你的「改成…」由 core daemon 送回原對話開新回合
     - 每段 Thread 都有一個任務 (MR、Issue 或自訂)：core 在開始 Thread 前建立 (MR、Issue 經 oberon 讀取並檢查範圍與信任)，由 Thread claim；Thread 封存時結束。Thread 在層數上限內可以再開 Thread
     - 每個 Agent 的[工作模式](web/modes.md) (對話、指揮、任務佇列) 決定它能不能開 Thread、從佇列接單；miranda 的 tool 清單向 core 問模式
     - 工作目錄是 `/workspace/<名稱>`
     - 帶入 Agent 的 Tool 權限、LSP 與使用者加入的 plugin，對話與任務回合也一樣
     - plugin 名稱只接受英數與 `._-`
 - **規則**：`runtime/workspace/CLAUDE.md` 唯讀掛為 managed memory，managed-settings 也唯讀
+    - 內建的 [`uran` Skill](claude-settings.md#內建的-uran-skill) (`runtime/skills/uran/` 加上白名單內的 `docs/`) 唯讀掛為 managed Skill；內容改變時重建 agent 容器
     - managed-settings 的 env 限制輸出：Bash 15000 字元 (`BASH_MAX_OUTPUT_LENGTH`)、MCP tool 12000 token (`MAX_MCP_OUTPUT_TOKENS`)，超過的由 Claude Code 截斷或存成檔案
+    - 並打開 Task 工具 (`CLAUDE_CODE_ENABLE_TODO_TOOLS`)：Claude Code 對新的模型預設不提供，WebUI 的[計畫](web/chats.md#計畫)需要它
     - 各層的規則見[層級](claude-settings.md)
     - 主機上改了 managed 設定，執行中的容器立即看得到
     - 「讓 Agent 修改」生效中的 Environment，改用允許編輯 `~/.claude/CLAUDE.md` 的版本
@@ -215,7 +224,10 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - 掛載配置不符，或容器內的 managed 設定與主機不同時也重建
     - 每個 Environment 的容器各自判斷
     - 仍有該 Environment 的 session 時只警告
-    - 但掛載配置或 managed 設定不符時，拒絕開新 session，並寫主機稽核 `agent_container_mismatch`
+    - 但掛載配置或 managed 設定不符 (隔 1、2、4 秒再檢查都不符，排除主機忙碌等暫時的失敗) 時，拒絕開新 session，並寫主機稽核 `agent_container_mismatch`。排入的回合留著，session 結束後重建並[自動開始](web/chats.md#回合)
+    - 依賴的服務都在執行時，只建立這個 Environment 的容器，不重建其他服務
+- **其他服務的重建** (`uran start`、`uran agent`)：只重建設定改變的服務；miranda 只在 uran 的版本改變時重建
+    - 只換了版本而仍有回合執行中時，服務與 core daemon 都沿用舊版，回合結束後再執行 `uran start` 才換
 - **Claude Code、Playwright 版本**：不鎖定，建置時經 npm registry 安裝 `latest`，見 [CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本)
     - 版本字串只接受完整的 `latest` 或 x.y.z
 - **建置時的安裝腳本**：`npm install --ignore-scripts`：套件的 lifecycle script 不在建置時以 root 執行
@@ -244,6 +256,49 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - 安全修補也延後同樣天數
     - 縮短要加 `--yes`
     - Portia 不做冷卻期：agent 執行期安裝的套件只受名稱白名單限制
+
+### 環境元件
+
+每個 Environment 可以選 Node.js、Python、Rust、.NET SDK 的版本 (可多個)。檔案取自各語言的官方 container image，不重建 agent image，執行中的 session 立即可用。
+
+```mermaid
+flowchart LR
+  subgraph HOST["主機"]
+    CORE["uran"]
+    ENG["容器引擎"]
+  end
+  OFF["官方 image<br/>node、python、rust、dotnet/sdk"]
+  ST["env-store<br/>一次性、無網路"]
+  VOL[("env-components volume")]
+  AG["agent 容器"]
+
+  CORE --> ENG
+  ENG -- "1. pull，解析 digest" --> OFF
+  ENG -- "2. 不啟動，只取出檔案" --> ST
+  ST -- "3. 寫入" --> VOL
+  VOL -. "4. /opt/env 唯讀" .-> AG
+```
+
+- **來源**：`docker.io/library/node`、`python`、`rust` 的 `bookworm-slim` 版，與 `mcr.microsoft.com/dotnet/sdk`
+    - pull 後只用解析到的 digest；digest、完整版本與時間記在 `state/env-components.toml` 與主機稽核 `env_component_install`
+    - image 建立未滿 3 天時拒絕，`--allow-recent` 或 WebUI 勾選後放行
+    - 只有更新時才換成新的 digest，uran 不自動更新
+    - pull 前主機沒有的 image，用完即移除
+- **Rust**：官方 image 沒有 clippy、rustfmt，所以在它的容器內執行 `rustup component add` 補裝
+    - 這是唯一會執行官方 image 內程式的步驟：非 root、沒有掛載與 capability，只經 `egress-components` 連 `static.rust-lang.org`
+- **共用**：相同的 `<種類>@<版本>` 只存一份，更新時所有使用它的 Environment 一起變
+    - 沒有 Environment 使用的版本，在沒有 session 與程式使用時清除
+    - volume 被刪除時，下次建立 agent 容器會警告，以 `uran env components <名稱> update --yes` 重新安裝
+- **選用版本**：`/opt/env/e/<slot>/bin` 在 PATH 中排在 uran 的指令與 agent 自己安裝的之後、image 內建的之前
+    - 從目前目錄往上找 `.nvmrc`、`.node-version`、`.python-version`、`rust-toolchain.toml`、`rust-toolchain`，選清單中符合的版本 (`26` 符合 `26.3.0`)
+    - 版本檔只接受數字與 `.`；其他寫法 (`lts/*`、`stable`) 視為沒有指定，用清單中同種的第一個
+    - .NET 的各版本合併在同一個目錄，由 `dotnet` 依 `global.json` 選，沒有時用最新的
+    - 名稱帶版本的指令 (`python3.13`) 用那個版本；cargo 呼叫的 rustc 與它同版本
+    - 清單中沒有、但 image 內建的符合時 (Node.js、Python)，用內建的
+    - 都沒有時，指令以 127 結束，並提示用 [`request_component`](mcp-tools.md) 申請
+- **限制**
+    - Python 更新後，用舊版本建立的 venv 可能要重建；`tkinter` 不能用
+    - Portia 不支援 Cargo：下載 crate 要另外開放 `index.crates.io`、`static.crates.io`
 
 ## Task List
 
@@ -343,11 +398,11 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
         - 固定 IP 以外從 `10.231.0.128/25` 動態分配
     - 對外：無，internal
 - `outbound`
-    - 成員：egress、portia、egress-oberon、egress-github
+    - 成員：egress、portia、egress-oberon、egress-github、egress-components
     - 對外：有
         - portia 另連到使用者以 `uran package upstream add` 設定的私有 registry，可在區域網路
 - `audit`
-    - 成員：egress、egress-oberon、egress-github、audit
+    - 成員：egress、egress-oberon、egress-github、egress-components、audit
     - 對外：無，internal
 - `oberon-net`
     - 成員：oberon、egress-oberon
@@ -355,8 +410,11 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
 - `github-net`
     - 成員：oberon-github、egress-github，只在 `uran claude add github:…` 時
     - 對外：無，internal
+- `components-net`
+    - 成員：env-tags (查版本)、env-rust (補裝 Rust 元件)、egress-components，都是一次性的
+    - 對外：無，internal；egress-components 的白名單固定為 `registry-1.docker.io`、`auth.docker.io`、`mcr.microsoft.com`、`static.rust-lang.org`
 - **無：`network_mode: none`**
-    - 成員：titania、`uran-ssh-<Environment>`
+    - 成員：titania、`uran-ssh-<Environment>`、env-store
     - 對外：無
         - 瀏覽器的連線由 core 經 `exec` 轉送
 

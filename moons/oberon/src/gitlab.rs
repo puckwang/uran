@@ -109,6 +109,8 @@ fn retry_after(mode: Retry, resp: &reqwest::Response) -> Option<Option<Duration>
             .map(|s| Duration::from_secs(s.min(24 * 3600))),
     )
 }
+/// job log 最多讀幾個位元組 (GitLab 的 `ci_jobs_trace_size_limit` 預設 100 MB)；只有最後一段留在記憶體
+const MAX_LOG_BYTES: usize = 128 * 1024 * 1024;
 const PER_PAGE: usize = 100;
 /// 分頁上限：超過時只取前面的頁 (To-Do 會在處理後標為 done，下次輪詢再取)
 const MAX_PAGES: usize = 5;
@@ -319,6 +321,9 @@ pub struct PipelineRef {
     /// 覆蓋率 (字串，例如 `"87.5"`)
     #[serde(default)]
     pub coverage: Option<String>,
+    /// CI 設定的錯誤 (沒有任何 job 就失敗時的原因)
+    #[serde(default)]
+    pub yaml_errors: Option<String>,
     /// 執行 pipeline 的專案 (fork 的 MR 可能在來源專案執行)；沒有時為 0
     #[serde(default, deserialize_with = "nullable")]
     pub project_id: u64,
@@ -363,6 +368,23 @@ pub struct Compare {
     /// GitLab 比對逾時：`diffs` 不完整或是空的
     #[serde(default, deserialize_with = "nullable")]
     pub compare_timeout: bool,
+}
+
+/// pipeline 的一個 job
+#[derive(Debug, Clone, Deserialize)]
+pub struct Job {
+    pub id: u64,
+    #[serde(default, deserialize_with = "nullable")]
+    pub name: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub stage: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub status: String,
+    /// GitLab 記錄的原因 (`script_failure`、`runner_system_failure` 等)
+    #[serde(default, deserialize_with = "nullable")]
+    pub failure_reason: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub allow_failure: bool,
 }
 
 /// pipeline 的 test report
@@ -1510,6 +1532,27 @@ impl GitLab {
         Ok(self.draft_list(project, iid).await?.into_iter().map(|d| d.id).collect())
     }
 
+    /// MR 最新的 `count` 則非系統留言 (新的在前) 中，不是 `username` 寫的有幾則。只看最新一頁，更多時照樣算到一頁為止
+    pub async fn new_notes_by_others(
+        &self,
+        project: u64,
+        iid: u64,
+        count: usize,
+        username: &str,
+    ) -> Result<usize, String> {
+        let notes: Vec<Note> = self
+            .get(&format!(
+                "/projects/{project}/merge_requests/{iid}/notes?sort=desc&order_by=created_at&per_page={PER_PAGE}"
+            ))
+            .await?;
+        Ok(notes
+            .iter()
+            .filter(|n| !n.system)
+            .take(count)
+            .filter(|n| !n.author.username.eq_ignore_ascii_case(username))
+            .count())
+    }
+
     /// bot 在這個 MR 的 draft note (id、內容、程式碼行)。超過分頁上限時錯誤 (列不完不顯示一部分)。
     pub async fn draft_list(&self, project: u64, iid: u64) -> Result<Vec<DraftNote>, String> {
         let path = format!("/projects/{project}/merge_requests/{iid}/draft_notes");
@@ -1718,6 +1761,34 @@ impl GitLab {
     pub async fn test_report(&self, project: u64, pipeline: u64) -> Result<TestReport, String> {
         self.get(&format!("/projects/{project}/pipelines/{pipeline}/test_report"))
             .await
+    }
+
+    /// pipeline 失敗的 job (重跑過的只有最新一次)，最多一頁
+    pub async fn failed_jobs(&self, project: u64, pipeline: u64) -> Result<Vec<Job>, String> {
+        self.get(&format!(
+            "/projects/{project}/pipelines/{pipeline}/jobs?scope[]=failed&per_page={PER_PAGE}"
+        ))
+        .await
+    }
+
+    /// job 的 log：邊讀邊丟，只留最後一段；超過 [`MAX_LOG_BYTES`] 時錯誤
+    pub async fn job_log(&self, project: u64, job: u64) -> Result<crate::joblog::Log, String> {
+        let path = format!("/projects/{project}/jobs/{job}/trace");
+        let mut resp = self.request(&Method::GET, &path, None, Retry::Idempotent).await?;
+        let mut tail = crate::joblog::Tail::default();
+        let mut total = 0usize;
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("GET {path}: {}", e.without_url()))?
+        {
+            total += chunk.len();
+            if total > MAX_LOG_BYTES {
+                return Err(format!("GET {path}: {}", BodyError::TooLarge(MAX_LOG_BYTES)));
+            }
+            tail.push(&chunk);
+        }
+        Ok(tail.finish())
     }
 
     /// 專案內搜尋程式碼 (預設分支)，只取第一頁 [`SEARCH_RESULTS`] 筆

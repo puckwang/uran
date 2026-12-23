@@ -24,11 +24,17 @@ export interface AgentForm extends Conduct {
   /** 等待中的核准上限 (全部、同一種操作) */
   pending_approvals: string;
   pending_per_action: string;
+  /** "false" 不能發瀏覽器通知 */
+  notify: string;
+  /** 可以記下待確認 */
+  confirm_later: boolean;
   /** 配額用完後：空字串為預設 (auto) */
   quota_resume: string;
   effort: string;
   /** 關掉的內建 tool */
   disabled_tools: string;
+  /** 可以把檔案交給的 Agent：`*` 為全部，空字串為不行 */
+  handoff_to: string;
   coordinate: boolean;
   tasks: boolean;
   /** 可指揮的 Agent：`*` 為全部，空字串為不行 */
@@ -66,9 +72,12 @@ export function agentForm(d: AgentDetail): AgentForm {
     read_gate: str(d.read_gate),
     pending_approvals: str(d.pending_approvals),
     pending_per_action: str(d.pending_per_action),
+    notify: d.notify === false ? "false" : "",
+    confirm_later: d.confirm_later ?? true,
     quota_resume: str(d.quota_resume),
     effort: str(d.effort),
     disabled_tools: joinList(d.disabled_tools ?? []),
+    handoff_to: joinList(d.handoff_to ?? []),
     ...modesForm(modeState(d)),
   };
 }
@@ -83,6 +92,14 @@ export function pendingLoosening(before: AgentForm, after: AgentForm): string[] 
   return keys.filter((k) => of(after, k) > of(before, k)).map((k) => `${agentFieldLabel(k)} ${of(before, k)} → ${of(after, k)} 筆`);
 }
 
+/** 多了可以交接檔案的對象 (放寬，存檔前確認) */
+export function handoffLoosening(before: AgentForm, after: AgentForm): string[] {
+  if (before.handoff_to === ALL_AGENTS) return [];
+  if (after.handoff_to === ALL_AGENTS) return ["全部 Agent"];
+  const had = splitNames(before.handoff_to);
+  return splitNames(after.handoff_to).filter((n) => !had.includes(n));
+}
+
 /** 改成配額重置後自動續跑 (core 會自己開回合) 是放寬；空字串 (省略) 為 auto，其他不認得的值 core 當 notify */
 export function quotaResumeLoosens(before: AgentForm, after: AgentForm): boolean {
   const auto = (v: string) => v === "" || v === "auto";
@@ -91,7 +108,7 @@ export function quotaResumeLoosens(before: AgentForm, after: AgentForm): boolean
 
 const num = (v: string) => (v === "" ? null : Number(v));
 
-/** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、conduct、effort、等待中的核准上限改過才送 (舊版 core 不認得) */
+/** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、conduct、effort、交接的對象、等待中的核准上限、confirm_later 改過才送 (舊版 core 不認得) */
 export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unknown> {
   const off = splitNames(f.disabled_tools);
   return {
@@ -107,9 +124,12 @@ export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unkn
     read_gate: num(f.read_gate),
     disabled_tools: BUILTIN_TOOLS.filter((t) => off.includes(t)),
     ...modeFields(modeState(fresh), formModes(f)),
+    ...(f.handoff_to === joinList(fresh.handoff_to ?? []) ? {} : { handoff_to: splitNames(f.handoff_to) }),
     ...(f.effort === str(fresh.effort) ? {} : { effort: f.effort || null }),
     ...(f.pending_approvals === str(fresh.pending_approvals) ? {} : { pending_approvals: num(f.pending_approvals) }),
     ...(f.pending_per_action === str(fresh.pending_per_action) ? {} : { pending_per_action: num(f.pending_per_action) }),
+    ...(f.notify === agentForm(fresh).notify ? {} : { notify: f.notify === "false" ? false : null }),
+    ...(f.confirm_later === (fresh.confirm_later ?? true) ? {} : { confirm_later: f.confirm_later }),
     ...(f.quota_resume === str(fresh.quota_resume) ? {} : { quota_resume: f.quota_resume || null }),
   };
 }
@@ -132,9 +152,12 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   read_gate: "大檔分段讀",
   pending_approvals: "等待核准上限",
   pending_per_action: "同一種操作上限",
+  notify: "瀏覽器通知",
+  confirm_later: "記下待確認",
   quota_resume: "配額用完後",
   effort: "Effort",
   disabled_tools: "關掉的內建 tool",
+  handoff_to: "可以交接檔案給",
   coordinate: "指揮",
   tasks: "任務佇列",
   coordinates: "可指揮的 Agent",
@@ -160,13 +183,13 @@ export const QUOTA_RESUME_LABEL: Record<string, string> = { "": "預設 (重置�
 export function agentFieldText(k: keyof AgentForm, f: AgentForm): string {
   const v = f[k];
   if (typeof v === "boolean") return v ? "開" : "關";
-  if (k === "coordinates") return v === ALL_AGENTS ? "全部" : v === "" ? "不行" : splitNames(String(v)).join("、");
+  if (k === "coordinates" || k === "handoff_to") return v === ALL_AGENTS ? "全部" : v === "" ? "不行" : splitNames(String(v)).join("、");
   if (k === "approves") return v === "" ? "沒有" : splitNames(String(v)).map(approveLabel).join("、");
   if (k === "approve_model") return APPROVE_MODEL_LABEL[String(v)] ?? String(v);
   if (k === "approve_delay") return `${v} 秒`;
   if (k === "disabled_tools") return v === "" ? "沒有" : splitNames(String(v)).join("、");
   if (k === "compact") return v === "0" ? "關閉" : v === "" ? "開啟" : String(v);
-  if (k === "context_1m" && v === "false") return "關閉";
+  if ((k === "context_1m" || k === "notify") && v === "false") return "關閉";
   if (k === "quota_resume") return QUOTA_RESUME_LABEL[String(v)] ?? String(v);
   return v === "" ? "預設" : String(v);
 }

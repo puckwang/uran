@@ -114,6 +114,8 @@ struct Output {
     stderr: JoinHandle<()>,
     /// claude 送出的 `result`：`Some((是否失敗, 已遮蔽的文字))`
     ended: Arc<Mutex<Option<(bool, String)>>>,
+    /// claude 已送出 `result`、只在等背景工作：最後一次輸出的時間；又開始工作時為 `None`
+    quiet: Arc<Mutex<Option<Instant>>>,
     stderr_tail: Arc<Mutex<Vec<u8>>>,
     /// 回合中最後一個被配額擋下的 `rate_limit_event` ([`crate::quota::rejected`])
     rejected: Arc<Mutex<Option<Rejected>>>,
@@ -218,6 +220,10 @@ struct Live {
     stop: Option<(String, Instant)>,
     /// 停止後已在容器內 `pkill` 過 (只做一次)
     pkilled: bool,
+    /// 回合已結束、背景工作閒置多久就清理 (`web.background_minutes`；`None` 不清理)
+    background: Option<Duration>,
+    /// 清理了哪些背景工作與時間 ([`clean_background`])
+    cleaned: Option<(Vec<String>, Instant)>,
     /// 權限詢問 (claude 可以同時問好幾個)：等待回答的、先列出的 ([`Ask::queued`])，與已回答、miranda 還沒取走的
     asks_open: Vec<Ask>,
     /// 還沒有結果的 tool 呼叫，依輸出的順序
@@ -524,15 +530,17 @@ fn read_output(
     child: &mut Child,
 ) -> Output {
     let ended = Arc::new(Mutex::new(None));
+    let quiet = Arc::new(Mutex::new(None));
     let stderr_tail = Arc::new(Mutex::new(Vec::new()));
     let rejected = Arc::new(Mutex::new(None));
     let reader = {
-        let (home, chat, agent, session, ended, rejected) = (
+        let (home, chat, agent, session, ended, quiet, rejected) = (
             home.clone(),
             chat.to_string(),
             agent.to_string(),
             session.to_string(),
             ended.clone(),
+            quiet.clone(),
             rejected.clone(),
         );
         let out = child.stdout.take();
@@ -553,6 +561,10 @@ fn read_output(
                 let text = String::from_utf8_lossy(&line);
                 if !cut {
                     note_calls(&chat, turn, &text);
+                }
+                {
+                    let mut q = quiet.lock().unwrap_or_else(|e| e.into_inner());
+                    *q = after_line(*q, &text, cut);
                 }
                 if !cut && plan.feed(&text, &mask_fn) {
                     let json = serde_json::to_string(&plan).unwrap_or_default();
@@ -650,8 +662,26 @@ fn read_output(
         reader,
         stderr,
         ended,
+        quiet,
         stderr_tail,
         rejected,
+    }
+}
+
+/// 讀到一行輸出之後的 [`Output::quiet`]：`result` 之後開始計算；背景工作結束後 claude 可能接著工作 (assistant、user)，
+/// 直到下一個 `result` 都不算閒置
+fn after_line(quiet: Option<Instant>, line: &str, cut: bool) -> Option<Instant> {
+    #[derive(serde::Deserialize)]
+    struct Line {
+        r#type: String,
+    }
+    let kind = serde_json::from_str::<Line>(line).map(|l| l.r#type).unwrap_or_default();
+    match kind.as_str() {
+        // init：背景工作結束，claude 開始新的一輪 (第一個 assistant 可能要等很久)
+        _ if cut || chats::is_init(line) => None,
+        "result" => Some(Instant::now()),
+        "assistant" | "user" | "stream_event" => None,
+        _ => quiet.map(|_| Instant::now()),
     }
 }
 
@@ -668,6 +698,7 @@ pub fn turn_args(
     lsp: &[&str],
     plugins: &[String],
     model: Option<&str>,
+    confirm_later: bool,
 ) -> Vec<OsString> {
     let task = chat.task_id.map(|t| format!(" task {t}")).unwrap_or_default();
     let mut args: Vec<String> = vec![
@@ -698,6 +729,10 @@ pub fn turn_args(
     let mut off = CRON_TOOLS.to_vec();
     if !asks || chat.parent.is_some() {
         off.push(ASK_USER_QUESTION);
+    }
+    // agents.<名稱>.confirm_later 關閉：tool 不列出，不佔 context
+    if !confirm_later {
+        off.push(super::confirmations::TOOL);
     }
     args.extend(["--disallowedTools".into(), off.join(",")]);
     // claude 的 session 還沒建立 (之前的回合在 claude 輸出前就失敗) 時建立，之後接續
@@ -746,7 +781,13 @@ pub fn begin(ctx: &Context, cfg: &Config, spec: Spec<'_>) -> Result<()> {
             ..cleaned_event("user", t)
         });
     }
-    let started = push(&ctx.home, &chat.id, chat.turn, first).and_then(|()| spawn(ctx, cfg, &chat, &spec));
+    // 使用者上次之後同意的待確認：不另外喚醒，附在這個回合
+    let (told, agreed) = super::confirmations::agreed(&store, &chat.id);
+    // 先記：回合失敗時 (可能很快) 才會退回
+    if let Err(e) = store.confirm_told(&told) {
+        dlog!("chat {}: {}", chat.id, crate::sanitize::terminal_safe(&e.0));
+    }
+    let started = push(&ctx.home, &chat.id, chat.turn, first).and_then(|()| spawn(ctx, cfg, &chat, &spec, &agreed));
     match started {
         Ok(()) => Ok(()),
         Err(e) => {
@@ -775,7 +816,8 @@ fn asks_permits(web: bool, untrusted: bool) -> bool {
     web && !untrusted
 }
 
-fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>) -> Result<()> {
+/// `tail`：接在提示後面的文字
+fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) -> Result<()> {
     let a = cfg
         .agents
         .get(&chat.agent)
@@ -798,11 +840,12 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>) -> Result<()
         &session,
         minutes,
         asks,
-        &spec.prompt,
+        &format!("{}{tail}", spec.prompt),
         &cfg.agent.lsp_languages(!spec.untrusted),
         &plugins,
         // Thread 指定的 model 優先 (每個回合都沿用)
         chat.turn_model.as_deref().or(a.model.as_deref()),
+        a.confirm_later,
     );
     let mut cmd = command(ctx, cfg, chat, &session, &args)?;
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -849,6 +892,10 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>) -> Result<()
         clock: Clock::new(minutes, asks),
         stop,
         pkilled: false,
+        background: Some(cfg.web.background_minutes)
+            .filter(|m| *m > 0)
+            .map(|m| Duration::from_secs(u64::from(m) * 60)),
+        cleaned: None,
         asks_open: Vec::new(),
         calls: Vec::new(),
         asked: Vec::new(),
@@ -921,6 +968,127 @@ pub(super) fn kill_in_container(ctx: &Context, env: &str, session: Option<&str>)
 }
 
 const KILL_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+
+/// 回合已結束、只在等背景工作，而且閒置超過設定的時間：開始閒置的時間。等權限詢問、已停止、已清理過的不算
+fn idle_since(l: &Live) -> Option<Instant> {
+    let limit = l.background?;
+    if l.stop.is_some() || l.cleaned.is_some() || l.waiting() {
+        return None;
+    }
+    let quiet = l.output.as_ref()?.quiet.lock().unwrap_or_else(|e| e.into_inner());
+    quiet.filter(|t| t.elapsed() >= limit)
+}
+
+/// 清理閒置的背景工作：停止容器內這個回合的 claude (它結束時會終止自己啟動的程序)，並記下清了什麼。
+/// `uran-bg` 啟動的程序不在 claude 之下，不受影響
+fn clean_background(ctx: &Context) {
+    let idle: Vec<(String, String, Instant)> = rt()
+        .live
+        .iter()
+        .filter_map(|l| Some((l.env.clone(), l.session.clone(), idle_since(l)?)))
+        .collect();
+    for (env, session, since) in idle {
+        // 列出程序要等容器引擎：在鎖外執行，之後再確認仍閒置
+        let jobs = background_jobs(ctx, &env, &session);
+        let still = {
+            let mut rt = rt();
+            match rt.live.iter_mut().find(|l| l.session == session) {
+                Some(l) if idle_since(l) == Some(since) => {
+                    l.cleaned = Some((jobs, Instant::now()));
+                    true
+                }
+                _ => false,
+            }
+        };
+        if still {
+            kill_in_container(ctx, &env, Some(&session));
+        }
+    }
+}
+
+/// 回合的背景指令 (給使用者看，已遮蔽、截短)；列不出來時為空
+fn background_jobs(ctx: &Context, env: &str, session: &str) -> Vec<String> {
+    let Some(mut cmd) = kill_program(ctx) else {
+        return Vec::new();
+    };
+    cmd.args([
+        "exec",
+        &crate::agents::container(env),
+        "ps",
+        "-ww",
+        "-eo",
+        "pid=,ppid=,args=",
+    ]);
+    crate::process::output_timeout(&mut cmd, KILL_TIMEOUT)
+        .map(|out| jobs_of(&out, session))
+        .unwrap_or_default()
+}
+
+/// 列出的背景指令數與長度 (字元)
+const MAX_JOBS: usize = 5;
+const MAX_JOB_CHARS: usize = 120;
+
+/// `ps` 的輸出 (每行 `pid ppid 指令`) 中，`session` 的 claude 以 shell 啟動的最末端程序。claude 直接啟動的
+/// MCP、LSP server 不是背景工作，不列。指令是 agent 寫的，只用於顯示
+fn jobs_of(ps: &str, session: &str) -> Vec<String> {
+    let mark = format!(" -p [{MARKER} {session} ");
+    let rows: Vec<(u32, u32, &str)> = ps
+        .lines()
+        .filter_map(|l| {
+            let (pid, rest) = l.trim_start().split_once(' ')?;
+            let (ppid, args) = rest.trim_start().split_once(' ')?;
+            Some((pid.parse().ok()?, ppid.parse().ok()?, args.trim()))
+        })
+        .collect();
+    let turn: BTreeSet<u32> = rows.iter().filter(|r| r.2.contains(&mark)).map(|r| r.0).collect();
+    let shell = |args: &str| {
+        let program = args.split(' ').next().unwrap_or_default();
+        ["sh", "bash", "zsh"].contains(&program.rsplit('/').next().unwrap_or_default())
+    };
+    let mut under: BTreeSet<u32> = rows
+        .iter()
+        .filter(|r| turn.contains(&r.1) && !turn.contains(&r.0) && shell(r.2))
+        .map(|r| r.0)
+        .collect();
+    // ps 不保證上層在前：加到沒有新的為止
+    loop {
+        let more: Vec<u32> = rows
+            .iter()
+            .filter(|r| under.contains(&r.1) && !under.contains(&r.0))
+            .map(|r| r.0)
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        under.extend(more);
+    }
+    rows.iter()
+        .filter(|r| under.contains(&r.0) && !rows.iter().any(|c| c.1 == r.0))
+        .take(MAX_JOBS)
+        .map(|r| {
+            let line: String = cleaned(r.2).split_whitespace().collect::<Vec<_>>().join(" ");
+            match line.char_indices().nth(MAX_JOB_CHARS) {
+                Some((i, _)) => format!("{}…", &line[..i]),
+                None => line,
+            }
+        })
+        .collect()
+}
+
+/// 清理背景工作的說明 (對話與通知)
+fn cleaned_text(jobs: &[String], minutes: u64) -> String {
+    let what = if jobs.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", jobs.join(" | "))
+    };
+    format!(
+        "background work left by the turn was stopped after {minutes} idle minutes (web.background_minutes); use uran-bg to keep a process running{what}"
+    )
+}
+
+/// 清理後 claude 這麼久還沒結束：終止本機的 exec
+const CLEAN_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 45 });
 
 /// 容器引擎的指令 (測試時為 [`TEST_KILL`])
 fn kill_program(ctx: &Context) -> Option<std::process::Command> {
@@ -1042,6 +1210,12 @@ pub fn any_running() -> bool {
     !rt.starting.is_empty() || !rt.live.is_empty()
 }
 
+/// 正在啟動、執行中、收尾中的回合數
+pub fn busy() -> usize {
+    let rt = rt();
+    rt.live.len() + rt.starting.len() + rt.finishing.len()
+}
+
 /// 回合進行中 (程序還在，或正在啟動)
 pub fn running(chat: &str) -> bool {
     let rt = rt();
@@ -1075,8 +1249,10 @@ fn finish_loop(ctx: &Context) -> ! {
     loop {
         tick(ctx);
         if pruned.is_none_or(|t| t.elapsed() >= PRUNE_EVERY) {
-            if let Err(e) = prune(&ctx.home) {
-                dlog!("chat: {}", sanitize::terminal_safe(&e.0));
+            for (what, r) in [("chat", prune(&ctx.home)), ("handoff", prune_handoffs(&ctx.home))] {
+                if let Err(e) = r {
+                    dlog!("{what}: {}", sanitize::terminal_safe(&e.0));
+                }
             }
             pruned = Some(Instant::now());
         }
@@ -1112,10 +1288,16 @@ fn prune(home: &Home) -> Result<()> {
     let store = Store::open(home)?;
     prune_chats(home, &store, chats::MAX_TOTAL_BYTES)?;
     prune_orphans(home, &store, std::time::SystemTime::now())?;
-    match chat_images::path(home, "0")?.parent() {
-        Some(dir) => chat_images::prune(dir, chat_images::MAX_TOTAL),
-        None => Ok(()),
+    if let Some(dir) = chat_images::path(home, "0")?.parent() {
+        chat_images::prune(dir, chat_images::MAX_TOTAL)?;
     }
+    Ok(())
+}
+
+/// 到期的交接檔案；與對話的清理分開，那邊失敗時照樣刪除。設定讀不到時只刪到期的
+fn prune_handoffs(home: &Home) -> Result<()> {
+    let cfg = Config::load_readonly(home).unwrap_or_default();
+    super::handoff::prune(home, &Store::open(home)?, &cfg, time::now_ms())
 }
 
 /// 先刪過期的對話，仍超過 `max` 才刪換下來的檔案，再超過才整段刪除
@@ -1305,6 +1487,8 @@ fn tick(ctx: &Context) {
                 {
                     l.pkilled = true;
                     kills.push((l.env.clone(), l.session.clone()));
+                } else if l.cleaned.as_ref().is_some_and(|(_, at)| at.elapsed() > CLEAN_WAIT) {
+                    let _ = l.child.kill();
                 }
                 keep.push(l);
                 continue;
@@ -1317,6 +1501,7 @@ fn tick(ctx: &Context) {
     for (env, session) in kills {
         kill_in_container(ctx, &env, Some(&session));
     }
+    clean_background(ctx);
     for (chat, turn, tool, sha, rid) in expired {
         let _ = crate::audit::Audit::open_host(&ctx.home.root).map(|a| {
             a.record(
@@ -1392,7 +1577,8 @@ fn finish(ctx: &Context, mut l: Live) {
     let error = match (&stopped, ended) {
         (Some(_), _) if user_stop => None,
         (Some(why), _) => Some(why.clone()),
-        (None, Some(false)) if ok_exit => None,
+        // 清理背景工作而結束的：回合本身早已正常結束
+        (None, Some(false)) if ok_exit || l.cleaned.is_some() => None,
         (None, Some(true)) => Some(format!("the agent reported an error{}", error_note(&said))),
         (None, _) => Some(match status {
             Some(s) => format!("the agent exited ({s}){}", stderr_note(&tail)),
@@ -1409,7 +1595,7 @@ fn finish(ctx: &Context, mut l: Live) {
             for m in store.inbox(&l.chat)?.iter().filter(|m| m.created_ms <= stopped_ms) {
                 store.inbox_remove(&l.chat, m.id)?;
             }
-            Ok(())
+            store.confirm_stopped(&l.chat, l.turn, stopped_ms)
         });
         if let Err(e) = cleared {
             dlog!("chat {}: {}", l.chat, sanitize::terminal_safe(&e.0));
@@ -1419,6 +1605,19 @@ fn finish(ctx: &Context, mut l: Live) {
         && ended.is_none_or(|failed| !failed || stopped.is_some())
     {
         events.push(turn_end(e, true));
+    }
+    if let Some((jobs, _)) = &l.cleaned {
+        let text = cleaned_text(jobs, l.background.map_or(0, |d| d.as_secs() / 60));
+        events.push(chats::event("notice", Some(text.clone())));
+        if let Ok(store) = Store::open(&ctx.home) {
+            let _ = store.notice_add(&l.agent, "background", &format!("{}: {text}", l.agent), None);
+        }
+        let _ = crate::audit::Audit::open_host(&ctx.home.root).map(|a| {
+            a.record(
+                "chat",
+                json!({"action": "background_stopped", "chat": l.chat, "agent": l.agent, "jobs": jobs}),
+            )
+        });
     }
     let _ = push(&ctx.home, &l.chat, l.turn, events);
     // 配額用完後續跑 (在改狀態與交給任務收尾之前：收尾看得到等待)
@@ -1535,6 +1734,15 @@ fn granted(agent: &str, rule: &str, chat: &str, now: i64) -> bool {
     g.retain(|x| x.3 > now);
     g.iter()
         .any(|x| x.0 == agent && x.1 == rule && x.2.as_deref().is_none_or(|c| c == chat))
+}
+
+/// 有還沒到期的暫時允許 (只在記憶體，daemon 重啟後就沒有)
+pub fn has_grants(now: i64) -> bool {
+    GRANTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|x| x.3 > now)
 }
 
 /// 回答詢問時一併暫時允許 (`hour` 1 小時、`chat` 這段對話，對話最多保留回合時限的兩倍)
@@ -2263,6 +2471,7 @@ pub(in crate::commands) mod tests {
             &[],
             &[],
             None,
+            true,
         ));
         // web：時限 300 分鐘，等待最多再不計入 300 分鐘 → 2 × 18000 + 30 秒
         assert_eq!(&first[..5], ["/usr/bin/timeout", "-k", "30s", "36030s", "claude"]);
@@ -2298,6 +2507,7 @@ pub(in crate::commands) mod tests {
             &[],
             &[],
             Some("opus"),
+            true,
         ));
         // 非 web (Auto)：15 × 60 + 30 秒
         assert_eq!(&later[..5], ["/usr/bin/timeout", "-k", "30s", "930s", "claude"]);
@@ -2328,6 +2538,7 @@ pub(in crate::commands) mod tests {
             &[],
             &[],
             None,
+            true,
         ));
         assert!(retry.iter().any(|a| a == "--session-id") && !retry.iter().any(|a| a == "--resume"));
         // Thread：WebUI 可回答也關掉選擇題 (主對話只讀得到回覆的文字)
@@ -2343,6 +2554,7 @@ pub(in crate::commands) mod tests {
             &[],
             &[],
             None,
+            true,
         ));
         assert!(thread.windows(2).any(|w| w
             == [
@@ -3940,6 +4152,88 @@ exit 1"#,
         assert_eq!(kills().lines().count(), 2, "{}", kills());
     }
 
+    /// 回合結束後背景工作一直閒置：停止容器內的 claude，回合算正常結束，並說明清了什麼；0 為不清理
+    #[test]
+    fn idle_background_work_is_stopped_after_the_turn() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake(
+            "echo '{\"type\":\"result\",\"is_error\":false,\"result\":\"ok\"}'\necho $$ > \"$ARGS.pid\"\nexec sleep 30",
+        );
+        let c = new_chat(&f);
+        turn(&f, &c, "go").unwrap();
+        let session = session_of(&c.id);
+        // ps 列出程序；pkill 終止假的 claude
+        let log = fake_kill(
+            &f,
+            &format!(
+                "case \"$3\" in ps) echo '7 1 timeout claude -p [{MARKER} {session} main]'; echo '8 7 /bin/bash -c x'; echo '9 8 npm run sekrit-value-123' ;; pkill) kill \"$(cat '{}.pid')\" ;; esac",
+                f.args.display()
+            ),
+        );
+        let wait = Instant::now();
+        while rt().live[0].output.as_ref().unwrap().quiet.lock().unwrap().is_none() {
+            assert!(wait.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        tick(&f.ctx);
+        assert!(running(&c.id) && !log.exists(), "within web.background_minutes");
+        rt().live[0].background = None;
+        tick(&f.ctx);
+        assert!(running(&c.id) && !log.exists(), "0 turns it off");
+        rt().live[0].background = Some(Duration::ZERO);
+        assert_eq!(settle(&f, &c.id).state, State::Idle);
+        *TEST_KILL.lock().unwrap() = None;
+        let evs = events(&f, &c.id);
+        let text = evs.iter().find(|e| e.kind == "notice").unwrap().text.clone().unwrap();
+        assert!(text.contains("npm run") && text.contains("uran-bg"), "{text}");
+        assert!(!evs.iter().any(|e| e.kind == "turn_end" && e.error));
+        let notices = Store::open(&f.ctx.home).unwrap().notices(10).unwrap();
+        assert!(
+            notices
+                .iter()
+                .any(|n| n.kind == "background" && n.text.contains("npm run"))
+        );
+    }
+
+    /// 只列這個回合以 shell 啟動的最末端程序：別的回合、`uran-bg` (上層是 PID 1)、MCP server 不列
+    #[test]
+    fn background_jobs_are_only_those_of_the_turn() {
+        let s = "0123456789abcdef";
+        let ps = format!(
+            "    1     0 tini\n   10     1 timeout 300m claude -p [{MARKER} {s} main]\n   11    10 claude -p [{MARKER} {s} main]\n   \
+14    13 node  build.js {long}\n   12    11 node /opt/mcp.js\n   13    11 /bin/bash -c eval 'x'\n   15    11 bash -c sleep 9\n   \
+20     1 claude -p [{MARKER} fedcba9876543210 main]\n   21    20 bash -c other\n   30     1 npm run dev\nbad line\n",
+            long = "x".repeat(300)
+        );
+        let got = jobs_of(&ps, s);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got[0].starts_with("node build.js xxx") && got[0].ends_with('…'));
+        assert_eq!(got[0].chars().count(), MAX_JOB_CHARS + 1);
+        assert_eq!(got[1], "bash -c sleep 9");
+        assert!(jobs_of(&ps, "").is_empty() && jobs_of("", s).is_empty());
+        // agent 印出的假標記：只影響顯示，沒有上層關係就不列
+        assert!(jobs_of(&format!("5 1 echo -p [{MARKER} {s} x"), s).is_empty());
+    }
+
+    /// 只有 `result` 之後算閒置；claude 又開始工作時重新計算
+    #[test]
+    fn a_turn_is_idle_only_after_its_result() {
+        let at = Some(Instant::now());
+        for (line, cut, idle) in [
+            (r#"{"type":"result"}"#, false, true),
+            (r#"{"type":"system","subtype":"x"}"#, false, true),
+            (r#"{"type":"system","subtype":"init"}"#, false, false),
+            (r#"{"type":"assistant"}"#, false, false),
+            (r#"{"type":"user"}"#, false, false),
+            (r#"{"type":"res"#, true, false),
+        ] {
+            assert_eq!(after_line(at, line, cut).is_some(), idle, "{line}");
+        }
+        for line in [r#"{"type":"system"}"#, r#"{"type":"assistant"}"#, "x"] {
+            assert!(after_line(None, line, false).is_none(), "{line}");
+        }
+    }
+
     /// 容器引擎沒有回應：停止回合有期限，不卡住其他對話的收尾
     #[test]
     fn an_unresponsive_engine_does_not_block_the_cleanup() {
@@ -4209,6 +4503,7 @@ exit 1"#,
             &[],
             &[],
             None,
+            true,
         ));
         let turn = args.join(" ");
         let claude = args[args.iter().position(|a| a == "claude").unwrap()..].join(" ");
@@ -4445,7 +4740,9 @@ exit 1"#,
             .insert("Edit(//workspace/**/.claude/**)".into(), "notify".into());
         let rid = edit(&cfg, "/workspace/q/.claude/settings.json").unwrap();
         assert_eq!(permit_poll("main", &session, &rid)["behavior"], "allow");
+        assert!(has_grants(crate::time::now_ms()));
         GRANTS.lock().unwrap().clear();
+        assert!(!has_grants(0));
         stop(&c.id, None);
         settle(&f, &c.id);
     }
@@ -6102,7 +6399,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             from: None,
             notice: None,
         };
-        spawn(&f.ctx, &f.cfg, &c, &spec).unwrap();
+        spawn(&f.ctx, &f.cfg, &c, &spec, "").unwrap();
         settle(&f, &c.id);
         assert_eq!(
             take_outcome(&c.id, c.turn).unwrap().stopped.as_deref(),
@@ -6696,6 +6993,43 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         assert_eq!(s.approval(ap).unwrap().unwrap().status, "pending");
         assert!(decide(&f, "dev", &mids, ap, true).is_err());
         end_all(&f, &[&sub, &mid, &main.id]);
+    }
+
+    /// 交接檔案看這段對話有沒有處理過不受信任的任務，不看 Agent 目前的任務
+    #[test]
+    fn a_chat_that_handled_an_untrusted_task_cannot_hand_over_files() {
+        use crate::commands::handoff;
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = coordinator_fake();
+        f.cfg.agents.get_mut("main").unwrap().handoff_to = vec!["dev".into()];
+        let s = Store::open(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "go").unwrap();
+        let ms = session_of(&main.id);
+        let exec = |_: &str, _: &[String]| Some(b"hi".to_vec());
+        let share = |session: &str| {
+            let from = handoff::From {
+                agent: "main",
+                session,
+                container: "uran-agent",
+            };
+            let args = json!({"to": "dev", "files": ["x.md"]});
+            handoff::share(&s, &f.ctx.home, &|| f.cfg.clone(), &from, &exec, &[], args)
+        };
+        share(&ms).unwrap();
+        handoff::list(&s, &f.cfg, "main", &ms).unwrap();
+        s.chat_set_task(&main.id, 999_999).unwrap();
+        assert!(share(&ms).unwrap_err().0.contains("untrusted"));
+        // 不帶、亂填 session 不能繞過；封存之後才可以
+        for other in ["", "nope"] {
+            assert!(share(other).unwrap_err().0.contains("untrusted"), "{other:?}");
+        }
+        let err = handoff::list(&s, &f.cfg, "main", &ms).unwrap_err().0;
+        assert!(err.contains("untrusted"), "{err}");
+        end_all(&f, &[&main.id]);
+        assert!(share("").is_err(), "the turn ended, the chat is still open");
+        s.chat_transition(&main.id, Transition::Close).unwrap();
+        share("").unwrap();
     }
 
     /// Thread 互傳訊息：預設關、只在同一棵樹、只有 Thread；訊息標明是資料，正文不能偽造通知的格式；

@@ -104,8 +104,16 @@ mod m2026122205;
 mod m2026122210;
 #[path = "2026122211_notice_due.rs"]
 mod m2026122211;
-#[path = "2026122220_quota_waits.rs"]
-mod m2026122220;
+#[path = "2026122330_handoffs.rs"]
+mod m2026122330;
+#[path = "2026122331_notice_chat.rs"]
+mod m2026122331;
+#[path = "2026122332_confirmations.rs"]
+mod m2026122332;
+#[path = "2026122333_watches.rs"]
+mod m2026122333;
+#[path = "2026122334_quota_waits.rs"]
+mod m2026122334;
 
 pub struct Migration {
     pub id: i64,
@@ -160,7 +168,11 @@ pub const ALL: &[Migration] = &[
     m2026122205::MIGRATION,
     m2026122210::MIGRATION,
     m2026122211::MIGRATION,
-    m2026122220::MIGRATION,
+    m2026122330::MIGRATION,
+    m2026122331::MIGRATION,
+    m2026122332::MIGRATION,
+    m2026122333::MIGRATION,
+    m2026122334::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。
@@ -655,6 +667,65 @@ mod tests {
         // 之後的表也建立了
         c.execute_batch("SELECT id FROM checklists; SELECT id FROM auto_runs;")
             .unwrap();
+    }
+
+    /// 重建 schedules：資料與 id 的序號都留著 (刪除過的 id 不重用)
+    #[test]
+    fn schedules_are_kept_when_watches_are_added() {
+        let c = Connection::open_in_memory().unwrap();
+        let before = ALL.iter().position(|m| m.name == "watches").unwrap();
+        run_list(&c, &ALL[..before]).unwrap();
+        c.execute_batch(
+            "INSERT INTO schedules (kind, agent, title, text, cron, next_wall, state, by_agent, created_ms, fails, note)
+                 VALUES ('recurring', 'main', 't', 'x', '0 9 * * *', 5, 'paused', 1, 7, 2, 'why');
+             INSERT INTO schedules (kind, agent, chat, title, text, due_ms, state, created_ms)
+                 VALUES ('wake', 'main', 'c', 't', 'x', 9, 'active', 8), ('wake', 'main', 'c', 't', 'x', 9, 'active', 8);
+             DELETE FROM schedules WHERE id = 3;",
+        )
+        .unwrap();
+        run(&c).unwrap();
+        type Row = (i64, String, Option<i64>, Option<i64>, String, i64, Option<String>);
+        let rows: Vec<Row> = c
+            .prepare("SELECT id, kind, next_wall, due_ms, state, fails, note FROM schedules ORDER BY id")
+            .unwrap()
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                (
+                    1,
+                    "recurring".into(),
+                    Some(5),
+                    None,
+                    "paused".into(),
+                    2,
+                    Some("why".into())
+                ),
+                (2, "wake".into(), None, Some(9), "active".into(), 0, None),
+            ]
+        );
+        let add = |kind: &str, watch: &str| {
+            c.execute_batch(&format!(
+                "INSERT INTO schedules (kind, agent, chat, title, text, watch, state, created_ms)
+                     VALUES ('{kind}', 'main', 'c', 't', 'x', {watch}, 'active', 1)"
+            ))
+        };
+        add("watch", "'{}'").unwrap();
+        assert_eq!(c.last_insert_rowid(), 4);
+        assert!(add("watch", "NULL").is_err() && add("other", "'{}'").is_err());
     }
 
     #[test]

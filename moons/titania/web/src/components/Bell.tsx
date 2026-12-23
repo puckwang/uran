@@ -200,7 +200,7 @@ export function Bell() {
         onConfirm={() => {
           const target = applying!;
           setApplying(null);
-          void action.run(() => api("/api/settings/migrations/apply", { method: "POST", body: { name: target.name } }), "已套用；需要在終端機執行 uran start 才會生效").then(() => {
+          void action.run(() => api("/api/settings/migrations/apply", { method: "POST", body: { name: target.name } }), "已套用；重啟後才會生效").then(() => {
             migrations.reload();
             pending.reload();
           });

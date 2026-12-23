@@ -1,6 +1,6 @@
 # 設定
 
-設定存在 `~/.uran/settings.toml`，只經子指令修改 ([CLI](cli/README.md))，不手寫檔案。容器的網路見 [architecture.md](architecture.md#網路)。
+設定存在 `~/.uran/settings.toml`，只經子指令 ([CLI](cli/README.md)) 或 WebUI 修改，不手寫檔案。Agent 可以[提出變更](mcp-tools.md#查詢與提出設定)，由你核准。容器的網路見 [architecture.md](architecture.md#網路)。
 
 ## 資料目錄
 
@@ -15,6 +15,7 @@
 ├── agents/<名稱>/           Agent 的 Tool 權限 (agent 唯讀)
 ├── environments/<名稱>/     Environment 的 CLAUDE.md 與 settings.json
 ├── claude/                  全域的 Claude 設定 (agent 唯讀)
+├── handoff/                 Agent 之間交接的檔案 (`<id>/`，只有 core 寫入，agent 唯讀，7 天後刪除)
 ├── mirrors/                 GitLab 專案的 bare mirror (oberon 可寫、agent 唯讀)
 └── build/                   由 binary 寫出的 compose、設定與衛星原始碼
 
@@ -35,6 +36,13 @@
 - `engine` (預設 `auto`)：`auto`、`podman`、`docker`，偵測規則見 [CLI](cli/README.md#共通行為)
     - 改變後執行 `uran start` 生效 (重啟 daemon)
     - 舊引擎上還有 uran 的容器 (含已停止的) 時，`uran config set engine` 拒絕：先 `uran down`，之後的指令管不到它們。WebUI 儲存時不檢查，改由下次 `uran start` 拒絕，同樣先 `uran down`
+
+## auto_restart
+
+- `auto_restart` (預設 `false`)：設定要重啟才生效時，由 core daemon 自動重啟，條件見 [WebUI 的重啟](web/README.md#重啟)
+    - CLI 與 WebUI 的修改都適用；只在 daemon 執行時
+    - 開啟要 `--yes`：之後放寬的設定會自動生效
+    - 立即生效，不需重啟
 
 ## workspace
 
@@ -79,6 +87,7 @@
 | `claude/` 的使用者設定 | 唯讀 | 複本，可寫 | — | — |
 | `agents/`、自己 Environment 的 CLAUDE.md 與 settings.json | 唯讀 | — | — | — |
 | `mirrors/` → `/mirrors` | 唯讀 | — | 可寫 | — |
+| `handoff/` → `/handoff` | 唯讀 | — | — | — |
 | `github/` 的暫存目錄 → `/out` | — | — | — | 可寫，只在執行的那一次 |
 
 | `build/` 產生的設定 | 掛給 |
@@ -86,17 +95,19 @@
 | 網域白名單：預設只有 `api.anthropic.com`、`platform.claude.com` | egress |
 | GitLab 白名單：由 `gitlab.url` 產生 | egress-oberon |
 | GitHub 白名單：固定只有 `github.com` | egress-github |
+| 官方 image 的 registry 與 Rust 元件的白名單：固定 | egress-components |
 | 套件白名單、私有 registry 的憑證與 CA | 只有 portia，唯讀 |
 | managed 設定、規則、hook、Portia 的 CA 公開憑證 | agent，唯讀 |
 | workspace 根目錄的 `CLAUDE.md`、`CLAUDE.local.md`、`.claude` | agent，以唯讀空檔佔住 |
 
 - 「讓 Agent 修改」生效中的掛載見[Claude 設定的層級](claude-settings.md#讓-agent-修改-environment-的-claude-設定)。
-- agent 與編輯容器的掛載建立後以 mountinfo 驗證。`/mirrors` 要恰好一筆且唯讀，編輯容器不可有 `/mirrors`。
+- agent 與編輯容器的掛載建立後以 mountinfo 驗證。`/mirrors`、`/handoff` 要恰好各一筆且唯讀，編輯容器不可有這兩個。
 
 | volume | 掛給 |
 |---|---|
 | `uran_db-data` | db |
 | `uran_portia-audit` | portia、audit-report (唯讀) |
+| `uran_env-components`：[環境元件](architecture.md#環境元件) | env-store、agent 的 `/opt/env` (唯讀) |
 | `uran_audit-egress` | audit、audit-report (唯讀) |
 | `uran_audit-claude` | telemetry、audit-report (唯讀) |
 
@@ -280,6 +291,10 @@ flowchart LR
     - 最多 16 個，要已存在，不能是自己或重複；`*` 只能單獨一項
     - 沒開 `coordinate` 時沒有作用
     - 新增或改成 `*` 屬於放寬；Agent 刪除時自動移除，改名時跟著改
+- `handoff_to` (預設 空)：可以用 [`share_files`](mcp-tools.md#交接檔案) 把檔案交給哪些 Agent
+    - 空為不能交接；`["*"]` 為全部；名稱的規則同 `coordinates`
+    - 只限這個方向，對方要交回來時另外設定
+    - 新增或改成 `*` 屬於放寬；在 WebUI 的 Agent 頁改，Agent 不能自己改。tool 清單下一個 session 生效
 - `thread_depth` (預設 `1`)：Thread 最多幾層，1..=3；`1` 為 Thread 不再開 Thread。以整棵樹最上層主對話的 Agent 為準 (見 [Thread 的層數](web/threads.md#層數))。變大屬於放寬
 - `effort` (省略為 Claude Code 的預設)：`low`、`medium`、`high`、`xhigh`、`max` 之一，以 `CLAUDE_CODE_EFFORT_LEVEL` 寫進 session.json 的 `env`，session 與回合都帶；可用的值依 Claude Code 的版本
 - `approves` (省略為預設：下列全部，扣掉 `push_force`、`package`、`claude_files`)：它的主對話可以代你核准 Thread 的哪些請求 ([`approve_request`](mcp-tools.md#thread))，空清單為關閉。WebUI 的 Agent 頁可改；多了名稱屬於放寬
@@ -302,6 +317,7 @@ flowchart LR
     | `approve_nested` | 布林 | `false` | Thread 也能代核准它開的 Thread |
     | `peers` | 布林 | `false` | 同一棵樹的 Thread 可以[互傳訊息](web/threads.md#互傳訊息) |
 
+- `confirm_later` (省略為 `true`)：可以把先做的決定記成[待確認](web/confirmations.md)；`false` 時 tool 不列出，已記下的仍可處理。在 WebUI 的 Agent 頁改，下一個回合生效，兩個方向都不算放寬
 - `icon` (預設 無)：WebUI 頭像的圖示，`bot`、`term`、`branch`、`shield`、`doc`、`globe`、`wand`、`chart`、`server`、`key`、`star`、`bolt`、`bug`、`rocket`、`book`、`eye` 之一；無為名稱的第一個字
 - `parallel` (預設 `1`)：同時執行的任務回合上限，1..=8
     - 計入這個 Agent 所有還沒結束的任務回合 (WebUI 開始的、批次分派的)；互動的對話不算
@@ -310,6 +326,7 @@ flowchart LR
 - `pending_per_action` (省略為 `3`)：其中同一種操作 (留言、回覆、提問、每種 GitLab 操作；push、接任務與套件等只算總數) 的上限，1..=20
     - 兩者都立即生效；調高是放寬：CLI 需 `--yes`，WebUI 先確認，稽核記 `loosening`
     - Agent 不能自己改 (`tune_self` 不接受)；`settings.toml` 讀不到時拒絕新的請求
+- `notify` (省略為 `true`)：`false` 時這個 Agent 不能以 [`notify_user`](mcp-tools.md#thread) 發瀏覽器通知，tool 也不列出；`settings.toml` 讀不到時一律不能發。重新允許時稽核記 `loosening`
 - `quota_resume` (省略為 `auto`)：headless 回合因訂閱配額用完而中斷時，`auto` 重置後自動續跑、`notify` 只在對話中通知、`off` 不處理 ([配額用完後續跑](tasks.md#配額用完後續跑))；Agent 不能自己改。改成 `auto` (含刪掉這一行) 是放寬：`uran config` 需要 `--yes`、WebUI 先確認，稽核記 `loosening`
 - `compact` (省略為開啟)：只能設 `0`，關閉自動壓縮 (`DISABLE_AUTO_COMPACT`，仍可手動 `/compact`)
 - `compact_tokens` (省略為 `400000`)：context 接近這個 token 數時自動壓縮 (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`)，`100000..=1000000`
@@ -352,10 +369,14 @@ flowchart LR
     - `approve`：建立核准 `package`，核准後加入白名單
     - `inherit` 的 Environment 加到全域，其他加到自己的清單
     - `deny`：拒絕
+- `components` (預設 `[]`)：[環境元件](architecture.md#環境元件)，例如 `["node@26", "node@24", "rust@1.100"]`，最多 12 個
+    - 種類為 `node`、`python`、`rust`、`dotnet`，版本為一到三段數字；同種的第一個是預設版本
+    - 以 `uran env components` 或 WebUI 修改：安裝成功才寫入設定，不要手動改
+    - agent 以 `request_component` 申請時依 `package_requests`：`approve` 建立核准 `component`，核准後安裝並加入
 - `lifecycle` (預設 `idle`)：`idle`：沒有 session、轉送 (永久或 WebUI 的暫時轉送) 超過 `idle_minutes` 時停止容器，下次使用時再啟動
     - `always`：`uran start` 一併啟動，不停止
 - `idle_minutes` (預設 `30`)：5..=1440
-- `forwards` (預設 `[]`)：永久轉送的 port，1024..=65535，最多 8 個
+- `forwards` (預設 `[]`)：永久轉送的 port，1024..=65535，最多 16 個
     - 不同 Environment 不可重複，也不可是 `web.port`
     - 主機的 `127.0.0.1:<port>` 轉送到容器內的同一個 port
     - port 被占用或容器沒在執行時，之後再試
@@ -382,11 +403,11 @@ flowchart LR
     - 移除它的容器，固定 IP 之後可能分給新的 Environment
     - `uran start` 移除已刪除的 Environment 留下的容器，有 session 時保留並警告
 - **重建**：每個 Environment 的容器各自判斷，仍有 session 時沿用舊容器
-    - 沿用時掛載或 managed 設定不符就拒絕開新 session
+    - 沿用時掛載或 managed 設定不符就拒絕開新 session；排入的回合等重建後[自動開始](web/chats.md#回合)
 
 ## `[ssh.<名稱>]`
 
-以 `uran ssh` 修改 ([CLI](cli/ssh.md))，私鑰在 `secrets/ssh-<名稱>`。最多 32 個。
+以 `uran ssh` ([CLI](cli/ssh.md)) 或 WebUI 的環境頁修改，私鑰在 `secrets/ssh-<名稱>`。最多 32 個。
 
 - `environment`：可使用的 Environment
 - `destinations`：`帳號@主機:port`，1 到 16 個
@@ -404,8 +425,8 @@ flowchart LR
 | `notify` | 直接執行，WebUI 核准頁顯示通知 |
 | `silent` | 直接執行，只留稽核 |
 
-- `permissions.<動作>` (預設 `ask`)：`package`、`forward`、`transfer`、`schedule`
-    - `schedule`：Agent 建立[定期排程](web/schedules.md#狀態)。`ask` 時等你啟用，`notify`、`silent` 時立即生效；不經核准頁
+- `permissions.<動作>` (預設 `ask`)：`package`、`component`、`forward`、`transfer`、`schedule`
+    - `schedule`：Agent 建立[定期排程](web/schedules.md#狀態)與[盯 MR](web/schedules.md#盯-mr)。`ask` 時等你啟用，`notify`、`silent` 時立即生效；不經核准頁
     - 其他的 `notify`、`silent`：請求立即核准 (核准者 `auto`) 並套用，失敗時每 30 秒重試
 - `permissions.redefine` (預設 `notify`)、`permissions.package_source` (預設 `ask`)：一次設定下表同一分類的所有 `Bash(...)` 規則，以 `uran config set` 或 WebUI 的「設定 → 權限」修改
     - 不另外存，等於逐條設定 `permissions.rules`；各條模式不同時顯示 `mixed`
@@ -455,13 +476,15 @@ flowchart LR
 - `web.max_hours` (預設 `12`)：登入後的有效時間，一直有操作也要重新登入：1..=72，延長要 `--yes`
 - `web.chat_minutes` (預設 `300`)：[對話](web/chats.md#回合)每個回合的時限 (分鐘)：1..=1440，延長要 `--yes`
     - 等使用者回答權限詢問的時間不計入，最多不計入同樣的長度；逾時沒回答的計入
+- `web.background_minutes` (預設 `10`)：回合已回答完、留下的背景指令閒置多久就[停止](web/chats.md#回合)並通知 (分鐘)：0..=1440，`0` 為不停止
 - `web.self_wakes` (預設 `20`)：你沒有回覆的期間，Agent 在一段對話 (含它的 Thread) 最多可以設幾次[稍後喚醒](web/schedules.md#稍後喚醒)：1..=1000，提高要 `--yes`
+- `web.watch_wakes_per_day` (預設 `40`)：[盯的 MR](web/schedules.md#盯-mr) 有變動時，每段對話 24 小時內最多喚醒幾次：1..=1000，提高要 `--yes`
 - `web.chat_images` (預設 `true`)：保存 Agent 讀到的圖片，在[對話](web/chats.md#圖片)中顯示；圖片不能遮蔽秘密，不想存在主機時關閉。已保存的留到對話刪除
 
 <!-- -->
 
 - `web.enabled = true` 且已執行 `uran web passwd` 時，`uran start` 啟動 WebUI。
-- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.chat_minutes`、`web.chat_images`、`web.self_wakes` 不用，下一個回合、下一次設定喚醒時生效。
+- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.self_wakes`、`web.watch_wakes_per_day` 不用，下一個回合、下一次設定喚醒、下一次檢查時生效。
 - 手動改出錯誤值時所有 uran 指令都拒絕，`uran config` 也是，要手動修正 `settings.toml`。
 
 WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#設定)。
@@ -514,10 +537,11 @@ WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#
 <!-- -->
 
 - `gitlab`：agent 的每個 GitLab tool 呼叫一筆
-    - `agent`、`op`、`task_id`、`project`、`iid`、`detail`、`session`、`result`、`reason`
+    - `agent`、`op`、`task_id`、`project`、`iid`、`detail`、`session`、`redacted`、`result`、`reason`
     - `detail`：`review` 的 `action`、`push` 的分支或 `resolve_thread` 的 `discussion_id`
     - `result`：`ok`、`pending`、`error`，`pending` 是建立了核准
     - `reason`：錯誤原因，主機路徑換成通用訊息
+    - `redacted`：結果中遮蔽了憑證時的位置與類別，最多 20 處，不含憑證本身
     - 不含留言與描述的內容
 - `gitlab_api`：oberon 的每個 GitLab API 呼叫：`at`、`method`、`path`、`status`、`ms`
     - `path` 不含 query，連線失敗時 `status` 為 0

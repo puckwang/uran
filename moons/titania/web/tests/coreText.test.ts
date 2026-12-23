@@ -12,6 +12,7 @@ import oberonRs from "../../../../core/src/commands/oberon.rs?raw";
 import webRs from "../../../../core/src/commands/web.rs?raw";
 import webReviewRs from "../../../../core/src/commands/web_review.rs?raw";
 import schedulesCmdRs from "../../../../core/src/commands/schedules.rs?raw";
+import watchesRs from "../../../../core/src/commands/watches.rs?raw";
 import schedulesRs from "../../../../core/src/schedules.rs?raw";
 import webAgentsRs from "../../../../core/src/commands/web_agents.rs?raw";
 import { notLoaded } from "../src/pages/Agents";
@@ -52,6 +53,10 @@ describe("core 的代碼與訊息 → 中文", () => {
     expect(errorText(web)).toBe("主機的 port 1781 由 uran 的 WebUI 使用，不能轉送");
     expect([web, "port 8080 is already forwarded", "host ports below 1024 cannot be used; give a host_port of 1024 or above"].map(isHostPortError)).toEqual([true, true, true]);
     expect(isHostPortError("at most 8 forwards at a time")).toBe(false);
+    const full = "environment default already has 16 permanent forwards, the maximum (3000, 5173); the user has to stop one first";
+    expect(errorText(full)).toBe("Environment default 的永久轉送已滿 16 個 (3000, 5173)：先到「設定 → 管理環境」停止一個");
+    expect(errorText(`${full} (not approved: approval 34 is still pending)`)).toBe(`${errorText(full)}，再核准一次`);
+    expect(errorText("port 5173 is used by the permanent forward of the database (db.forward) (not approved: approval 34 is still pending)")).toBe("主機的 port 5173 由資料庫的永久轉送使用：先到「設定 → 資料庫」停止，再核准一次");
   });
 
   it("主機稽核的事件：認得的轉中文，不認得的為 null", () => {
@@ -124,12 +129,23 @@ describe("core 的代碼與訊息 → 中文", () => {
     const flat = (s: string) => s.replace(/\\\n\s+/g, "");
     for (const s of ['"{who} approved {label}: "', '" — {when}"', '"runs in {secs} s unless you cancel"', '"runs in {secs} s unless you deny it in that thread"', '"takes effect now"', '"approval {id} ({})"', '"the permission prompt for {} of thread \\"{}\\""', '"{} denied {}"', '"{label} was not approved automatically and waits for your decision"', '"the permission prompt for {}"']) expect(threadsRs, s).toContain(s);
     expect(noticeText("lead approved approval 5 (package): npm x 1.0.0\nnew — runs in 30 s unless you cancel")).toBe("主對話 lead 核准 #5 (套件申請)：npm x 1.0.0\nnew");
+    expect(noticeText("the Claude settings of environment web are ready for review", "claude_review")).toBe("環境 web 的 Claude 設定改好了，等你檢視");
+    expect(noticeText('dev changed its own model: null → "opus"', "tuned")).toBe("Agent dev 改了自己的模型：預設 → opus");
+    expect(noticeText("dev changed its own parallel: 1 → 3", "tuned")).toBe("Agent dev 改了自己的並行數：1 → 3");
     expect(noticeText("lead approved approval 5 (package): npm x — takes effect now")).toBe("主對話 lead 核准 #5 (套件申請)：npm x");
     expect(noticeText('lead approved the permission prompt for Bash of thread "Fix": {"command": "ls"} — runs in 45 s unless you deny it in that thread')).toBe('主對話 lead 允許 Thread「Fix」執行 Bash：{"command": "ls"} (45 秒後生效，可在 Thread 拒絕)');
     // 太長而切掉結尾的 (舊資料)
     expect(noticeText("lead approved approval 5 (package): npm x ⏎ y")).toBe("主對話 lead 核准 #5 (套件申請)：npm x ⏎ y");
     expect(noticeText('lead approved the permission prompt for Bash of thread "Fix": ls — runs i')).toBe("主對話 lead 允許 Thread「Fix」執行 Bash：ls — runs i");
     expect(noticeText('lead denied the permission prompt for Bash of thread "Fix"')).toBe("主對話 lead 拒絕 Thread「Fix」執行 Bash");
+    expect(noticeText("main: a turn is waiting and starts by itself: the environment is waiting to be rebuilt: the agent container of default has unexpected mounts", "held")).toBe("main 的回合在等容器，可以用時自動開始：Environment 的容器要重建，正等執行中的 session 結束");
+    expect(noticeText("main: a turn is waiting and starts by itself: the environment is waiting to be rebuilt: the agent container of default has unexpected mounts or managed settings (uran-agent: /x: could not be checked (timed out after 15s)); 5 session(s) are open, so it is kept. It is recreated when they end", "held")).toBe("main 的回合在等容器，可以用時自動開始：Environment 的容器要重建，正等執行中的 session 結束。原因：uran-agent: /x: could not be checked (timed out after 15s)");
+    expect(noticeText("main: a turn is waiting and starts by itself: the environment is not ready: docker failed", "held")).toBe("main 的回合在等容器，可以用時自動開始：Environment 的容器起不來：docker failed");
+    const stopped = "background work left by the turn was stopped after 10 idle minutes (web.background_minutes); use uran-bg to keep a process running";
+    expect(noticeText(stopped)).toBe("回合結束後，背景工作閒置 10 分鐘，已停止。要繼續執行的程式請用 uran-bg 啟動");
+    expect(noticeText(`main: ${stopped}: npm run dev | sleep 9`, "background")).toBe("main：回合結束後，背景工作閒置 10 分鐘，已停止：npm run dev | sleep 9。要繼續執行的程式請用 uran-bg 啟動");
+    // 別種通知含同樣的文字：不套用
+    expect(noticeText(`main: ${stopped}`, "wake")).toBe(`main: ${stopped}`);
     expect(noticeText("approval 5 (package) was not approved automatically and waits for your decision")).toBe("#5 (套件申請) 沒有自動核准，請自行決定");
     expect(noticeText("the permission prompt for Bash was not approved automatically and waits for your decision")).toBe("Bash 的權限詢問沒有自動核准，請自行決定");
     expect(noticeText("lead denied approval 5 (package)")).toBe("主對話 lead 拒絕 #5 (套件申請)");
@@ -211,6 +227,13 @@ describe("core 的代碼與訊息 → 中文", () => {
       expect(withoutTests(schedulesCmdRs), s).toContain(s);
     }
     expect(withoutTests(schedulesRs)).toContain("there are already {MAX_RECURRING} schedules; remove some first");
+    expect(scheduleNote("reached web.watch_wakes_per_day; the changes are sent when the limit allows")).toBe("已達每日喚醒上限，有空位時一起送出");
+    expect(scheduleNote("all its merge requests are merged or closed")).toBe("盯的 MR 都合併或關閉了");
+    expect(noticeText("main proposed watch 3: reviewer alice", "schedule")).toBe("main 想盯 MR (reviewer alice)：到「排程」頁啟用");
+    expect(noticeText("main added watch 3: g/p!1", "schedule")).toBe("main 開始盯 MR (g/p!1)");
+    expect(withoutTests(watchesRs)).toContain("all its merge requests are merged or closed");
+    expect(withoutTests(schedulesCmdRs)).toContain("a watch only starts when a merge request changes");
+    for (const s of ["reached web.watch_wakes_per_day; the changes are sent when the limit allows"]) expect(withoutTests(threadsRs), s).toContain(s);
     expect(scheduleNote("75 minutes late")).toBe("晚了 75 分鐘");
     expect(scheduleNote("no engine")).toBe("no engine");
     expect(noticeText('schedule 3 "晨間 "整理"" was paused after 3 failures in a row: its agent does not exist')).toBe("排程「晨間 \"整理\"」連續失敗 3 次，已暫停：Agent 不存在：換一個 Agent 再啟用");

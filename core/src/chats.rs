@@ -352,11 +352,15 @@ impl Store {
 
     /// 回合已結束 (`idle`、`failed`)、記有最後一個回合 session 的對話：(對話, session, 已接續過的最大核准編號)
     pub fn chats_after_turn(&self) -> Result<Vec<(Chat, String, i64)>> {
+        self.sessions_where("state IN ('idle','review','failed')")
+    }
+
+    fn sessions_where(&self, cond: &str) -> Result<Vec<(Chat, String, i64)>> {
         let mut stmt = self
             .conn
             .prepare(&format!(
                 "SELECT {COLS}, last_session, notified_approval FROM chats
-                 WHERE state IN ('idle','review','failed') AND last_session IS NOT NULL"
+                 WHERE {cond} AND last_session IS NOT NULL"
             ))
             .map_err(|e| self.db(e))?;
         // COLS 之後的兩欄
@@ -365,6 +369,11 @@ impl Store {
             .query_map([], |r| Ok((row(r)?, r.get(n)?, r.get(n + 1)?)))
             .map_err(|e| self.db(e))?;
         rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
+    /// 記有回合 session 的對話，不論狀態 (含執行中、等你回答)：內容同 [`Store::chats_after_turn`]
+    pub fn chats_with_session(&self) -> Result<Vec<(Chat, String, i64)>> {
+        self.sessions_where("TRUE")
     }
 
     /// 最後一個回合的 session 與已接續過的最大核准編號；使用者停止了那個回合 (或還沒有回合) 時為 None
@@ -486,6 +495,9 @@ impl Store {
                 params![id, to.as_str(), turn, time::now_ms(), start],
             )
             .map_err(|e| self.db(e))?;
+        if t == Transition::TurnFailed {
+            self.confirm_turn_failed(id, turn)?;
+        }
         self.chat_run_mark(&c, t)
     }
 
@@ -529,8 +541,8 @@ impl Store {
         self.chat(id)?.ok_or_else(|| Error::new("no such chat"))
     }
 
-    /// [`Store::chat_reopen`] 的檢查與轉移 (在呼叫端的 transaction 內)
-    fn chat_reopen_row(&self, agents: &Agents, id: &str) -> Result<()> {
+    /// 能不能取消封存；不能時回原因
+    pub fn chat_reopen_check(&self, agents: &Agents, id: &str) -> Result<()> {
         let c = self.chat(id)?.ok_or_else(|| Error::new("no such chat"))?;
         if c.state != State::Closed {
             return Err(Error::new(format!(
@@ -554,8 +566,6 @@ impl Store {
                 "there are already {MAX_OPEN} open chats; archive some first"
             )));
         }
-        // 使用者要留著的：排程不再自動封存它
-        self.user_spoke(id)?;
         if let Some(p) = &c.parent
             && self.chat(p)?.is_none_or(|p| p.state == State::Closed)
         {
@@ -569,6 +579,14 @@ impl Store {
                 )));
             }
         }
+        Ok(())
+    }
+
+    /// [`Store::chat_reopen`] 的檢查與轉移 (在呼叫端的 transaction 內)
+    fn chat_reopen_row(&self, agents: &Agents, id: &str) -> Result<()> {
+        self.chat_reopen_check(agents, id)?;
+        // 使用者要留著的：排程不再自動封存它
+        self.user_spoke(id)?;
         self.conn
             .execute(
                 "UPDATE chats SET state = 'idle', closed_from = NULL, updated_ms = ?2 WHERE id = ?1 AND state = 'closed'",
@@ -639,6 +657,7 @@ impl Store {
         for c in &list {
             self.chat_transition(&c.id, Transition::TurnFailed)?;
         }
+        self.confirm_interrupted()?;
         Ok(list)
     }
 
@@ -708,7 +727,8 @@ impl Store {
     }
 
     /// 清理 (`docs/web/chats.md`「設定與資料」)：
-    /// 1. 沒有活動 [`KEEP_DAYS`] 天的 `idle`、`failed` 改為 `closed` (最後活動改為現在：從結束起再保留 [`KEEP_DAYS`] 天)
+    /// 1. 沒有活動 [`KEEP_DAYS`] 天的 `idle`、`failed` 改為 `closed` (最後活動改為現在：從結束起再保留 [`KEEP_DAYS`] 天)；
+    ///    還在盯 MR 的不算 (一直沒有變動是正常的)
     /// 2. 刪除 `closed` 滿 [`KEEP_DAYS`] 天的
     /// 3. 合計超過 `max_total` 時依最後活動由舊到新刪除 `closed` 的；仍超過時再刪除 `idle`、`failed` 的 (回合進行中的不刪)
     ///
@@ -718,7 +738,8 @@ impl Store {
         self.immediate(|| {
             self.conn
                 .execute(
-                    "UPDATE chats SET state = 'closed', updated_ms = ?2 WHERE state IN ('idle', 'review', 'failed') AND updated_ms < ?1",
+                    "UPDATE chats SET state = 'closed', updated_ms = ?2 WHERE state IN ('idle', 'review', 'failed') AND updated_ms < ?1
+                         AND id NOT IN (SELECT chat FROM schedules WHERE kind = 'watch' AND state = 'active' AND chat IS NOT NULL)",
                     params![cutoff, now_ms],
                 )
                 .map_err(|e| self.db(e))?;
@@ -747,6 +768,7 @@ impl Store {
             }
             for id in &gone {
                 self.thread_task_end_deleted(id)?;
+                self.confirm_keep_title(id)?;
                 self.conn
                     .execute("DELETE FROM chats WHERE id = ?1", [id])
                     .map_err(|e| self.db(e))?;
@@ -766,6 +788,7 @@ impl Store {
                     .execute("DELETE FROM chat_inbox WHERE chat = ?1", [id])
                     .map_err(|e| self.db(e))?;
             }
+            self.confirm_prune(now_ms)?;
             // 送達過的通知只用來算每小時的喚醒數：保留一天
             self.conn
                 .execute(
@@ -1133,6 +1156,19 @@ impl Store {
         Ok(rows)
     }
 
+    /// 同一個 MR、Issue 已有其他未結束的任務，這個任務不能重新開啟
+    pub fn reopen_conflict(&self, t: &super::Task) -> Result<Option<String>> {
+        let Some(e) = t.ext.as_ref().filter(|e| e.kind == "mr" || e.kind == "issue") else {
+            return Ok(None);
+        };
+        Ok(self.open_external(&e.kind, e.project_id, e.iid)?.map(|other| {
+            format!(
+                "task {other} is already open for the same {}",
+                if e.kind == "mr" { "merge request" } else { "issue" }
+            )
+        }))
+    }
+
     /// Thread 的任務重新開啟：Thread 已封存時取消封存 (回到 `idle`，同 [`Store::chat_reopen`] 的檢查：主對話已封存、
     /// Agent 被刪除或改名、上限時拒絕)，任務回到 `claimed` (由那段 Thread 的 Agent)。同一個 transaction。回傳 Thread
     pub fn thread_task_reopen(&self, agents: &Agents, t: &super::Task, actor: &str) -> Result<String> {
@@ -1159,13 +1195,8 @@ impl Store {
                 self.chat_reopen_row(agents, &chat)
                     .map_err(|e| Error::new(format!("the thread of task {id} cannot be unarchived: {}", e.0)))?;
             }
-            if let Some(e) = task.ext.as_ref().filter(|e| e.kind == "mr" || e.kind == "issue")
-                && let Some(other) = self.open_external(&e.kind, e.project_id, e.iid)?
-            {
-                return Err(Error::new(format!(
-                    "task {other} is already open for the same {}",
-                    if e.kind == "mr" { "merge request" } else { "issue" }
-                )));
+            if let Some(why) = self.reopen_conflict(&task)? {
+                return Err(Error::new(why));
             }
             let n = self
                 .conn
@@ -1182,6 +1213,45 @@ impl Store {
         })?;
         self.event(id, actor, &format!("reopen (was {}) thread {chat}", was.as_str()))?;
         Ok(chat)
+    }
+
+    /// 這段對話以 `claim_task` 接過不受信任的任務：`chats.untrusted` 不會因此設定，但它讀過外部人寫的內容
+    pub fn chat_claimed_untrusted(&self, chat: &str) -> Result<bool> {
+        self.conn
+            .query_row(
+                // 任務回合中另外接的記的是 session ([`Store::note_claimant`])
+                "SELECT EXISTS (SELECT 1 FROM events e JOIN tasks t ON t.id = e.task_id
+                 WHERE e.actor = 'uran' AND t.untrusted AND (e.event = ?1 || ?3
+                     OR e.event IN (SELECT ?2 || session FROM auto_runs WHERE chat_id = ?3)))",
+                [super::CLAIMED_IN_CHAT, super::CLAIMED_IN_SESSION, chat],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))
+    }
+
+    /// 對話曾經不受信任，或目前的任務不受信任 (找不到時視為不受信任)
+    pub fn chat_untrusted(&self, c: &Chat) -> Result<bool> {
+        if c.untrusted {
+            return Ok(true);
+        }
+        match c.task_id {
+            Some(id) => Ok(self.get(id)?.is_none_or(|t| t.untrusted)),
+            None => Ok(false),
+        }
+    }
+
+    /// 這段對話或它上面的主對話 (交代的內容由它寫) 的上下文有不受信任的內容；主對話已刪除時視為有
+    pub fn chat_tainted(&self, chat: &str) -> Result<bool> {
+        let mut at = Some(chat.to_string());
+        for _ in 0..MAX_TREE_WALK {
+            let Some(id) = at else { return Ok(false) };
+            let Some(c) = self.chat(&id)? else { return Ok(true) };
+            if self.chat_untrusted(&c)? || self.chat_claimed_untrusted(&id)? {
+                return Ok(true);
+            }
+            at = c.parent;
+        }
+        Ok(true)
     }
 
     /// 最上層的主對話 (沿 `parent` 往上；找不到或超過 [`MAX_TREE_WALK`] 層時拒絕)

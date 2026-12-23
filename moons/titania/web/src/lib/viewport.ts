@@ -5,24 +5,35 @@ import { useLayoutEffect, useState, useSyncExternalStore, type RefObject } from 
 import { setRootVar } from "./rootVars";
 
 export const NARROW_PX = 720;
-const QUERY = `(max-width: ${NARROW_PX}px)`;
+/** 導覽與待確認的側欄之外，內容不到約 390px 時：待確認改為蓋滿 */
+export const COVER_PX = 960;
 
-function media(): MediaQueryList | null {
-  return typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia(QUERY) : null;
+function media(px: number): MediaQueryList | null {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia(`(max-width: ${px}px)`) : null;
 }
 
-function subscribe(fn: () => void): () => void {
-  const m = media();
-  if (!m) return () => {};
-  m.addEventListener("change", fn);
-  return () => m.removeEventListener("change", fn);
-}
+const watch = (px: number) => ({
+  subscribe: (fn: () => void): (() => void) => {
+    const m = media(px);
+    if (!m) return () => {};
+    m.addEventListener("change", fn);
+    return () => m.removeEventListener("change", fn);
+  },
+  matches: () => media(px)?.matches ?? false,
+});
+const narrowWidth = watch(NARROW_PX);
+const coverWidth = watch(COVER_PX);
 
-const isNarrow = () => media()?.matches ?? false;
+export const isNarrow = narrowWidth.matches;
 
 /** 窄螢幕 (寬度 ≤ 720px) */
 export function useNarrow(): boolean {
-  return useSyncExternalStore(subscribe, isNarrow, () => false);
+  return useSyncExternalStore(narrowWidth.subscribe, narrowWidth.matches, () => false);
+}
+
+/** 待確認的側欄放在旁邊會擠到內容 (寬度 ≤ 960px)：蓋滿 */
+export function useCover(): boolean {
+  return useSyncExternalStore(coverWidth.subscribe, coverWidth.matches, () => false);
 }
 
 /** 元素的寬度小於 `min` (側欄佔去寬度時比視窗窄很多)；第一次畫面就是量過的 */

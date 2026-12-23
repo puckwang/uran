@@ -15,12 +15,13 @@
     - 以完整路徑執行 `/usr/`、`/bin/`、`/sbin/`、`/opt/` 下的指令：拒絕 → 執行，不通知 (去掉路徑後仍照其他規則比對)
 - **放寬**：push 含已設定的秘密由一律擋下改為等你核准。要維持擋下，設 `gitlab.push_secrets = "block"`
 - **放寬**：處理不受信任 MR、Issue 的 Thread，`report` 現在會交給主對話，標明是資料、不是指示。文字、步驟與代核准照舊排除
+- agent 容器多了唯讀掛載 `/handoff`，升級後第一次使用時會重建；`tasks.db` 有遷移，自動套用
+- 升級後第一次 `uran start` 會重建 agent 容器
+- 升級後第一次 `uran start` 會重建 agent image 與容器
+- Agent 內建的 Node.js 由 22 換成 26 (目前的 LTS)：沒有指定版本的專案會改用 26，不再內建 `corepack`。要維持 22 時執行 `uran env components <環境> add node@22 --yes`
 - **放寬**：配額用完而中斷的 headless 回合，預設在重置後由 core 自動續跑 (`agents.<名稱>.quota_resume = "auto"`)。要維持原本只顯示錯誤，設為 `notify` 或 `off`
 
 ### Added
-- 配額用完後自動續跑：WebUI 對話、Thread 與任務的回合因 5 小時或每週配額用完而中斷時，重置後 1 分鐘以同一個 session 續跑 (同一段對話最多 3 次)，任務不再被標為 failed；對話顯示續跑時間，可立即續跑或取消。以 `agents.<名稱>.quota_resume` (`auto`、`notify`、`off`) 設定，預設 `auto`
-- MCP tool `resume_after_reset`：Agent 在配額用到 80% 以上時預約重置後續跑並留下交接；`usage_report` 帶 5 小時與每週配額 (`range: quota` 只回配額)
-- `uran agent <名稱> --remote`：啟動 Claude Code 的 Remote Control server，用手機的 Claude app 對 Agent 開 session，並套用 Agent 的 Tool 權限、plugin 與模型。對話會存在 Anthropic 的伺服器
 - WebUI「設定 → 內建規則」：逐條或整批調整內建的權限規則與要核准的動作，放寬前確認並說明風險，可恢復預設
 - `gitlab.push_secrets` (`block`、`ask`、`notify`，預設 `ask`)：push 含已設定的秘密時，核准頁列出檔案與行號，誤判時可放行那一次。分支名稱含秘密或掃描不完整時仍一律擋下
 - `gitlab_list` 的 `kind: mrs` 可跨專案：以 `group` 查一個群組 (含子群組)，或只帶 `reviewer`、`author` 查 bot 範圍內的所有專案。每筆附專案路徑與 HEAD sha；範圍外與排除的專案只回傳濾掉的筆數
@@ -28,16 +29,46 @@
 - WebUI 對話的文字提到 Thread (標題或 id) 時顯示為有底色與圖示的標籤，點了開啟該 Thread；太短的標題要加引號才算
 - `comment`、`comment_on` 可以用 `discussion_id` 回在指定的討論串；`read_mr` 的留言附上 `discussion_id`。討論串是公開的而留言設為 internal 時拒絕並說明
 - 設定 `gitlab.mr.reviewed_note` (預設開啟)：關閉後，標為已審查時不再留下「審查完成，詳見其他留言」
+- 主對話可以盯 MR：以 `schedule` 的 `watch` 指定審查者或 MR，有新的審查指派、commit 或留言時自動喚醒這段對話，沒有變動時不耗用配額。預設等你在「排程」頁啟用
+    - 設定 `web.watch_wakes_per_day` (預設 40)：每段對話 24 小時內最多因此喚醒幾次
 - WebUI 在更新 uran 後，還開著的舊頁面 (含安裝成 app 的視窗) 會提示「重新載入」；留言與對話的草稿保留，其他未儲存的修改先確認
 - 對話：一次回答多個權限詢問。同時的詢問全部列出，可以逐個回答或「全部允許」；依序執行的 (改檔、一般指令) 把同一批之後的呼叫先列出來，可以先允許，輪到時內容相同才套用
 - 核准頁：「核准這 N 筆」一次核准這一頁列出的，先列出內容再確認；高風險、回覆與要看全文的仍要個別核准
+- Agent 之間交接檔案 (預設關)：在 Agent 頁的 Tool 區塊勾選可以交給誰之後，Agent 可用 `share_files` 把自己資料夾內的檔案複製給對方，對方以 `list_handoffs` 查看並從唯讀的 `/handoff` 讀取，7 天後刪除。含秘密、Claude 設定或憑證的檔案整次拒絕並說明位置；處理過不受信任任務的對話不能交接
+- WebUI 的環境頁可以設定 SSH 登入：填主機、核對指紋、把顯示的公鑰加到主機，不用自己執行 `ssh-keygen`、`ssh-keyscan`。私鑰由 uran 產生，不經過瀏覽器。能登入 WebUI 的人因此可以放行 SSH 主機；抓指紋時 uran 會從你的電腦連到你填的主機
+- `uran ssh list` 多一欄：要加進主機 `authorized_keys` 的公鑰
+- Agent 可以用 `notify_user` 發瀏覽器通知：你要求時、長工作做完或卡住時跳出，點了開啟那段對話。在「設定 → 一般」開啟「Agent 通知」後生效 (預設關)，可改成不顯示內容；頁面關閉或登出後收不到，改列在鈴鐺。每個 Agent 每小時最多 10 則，可在 Agent 頁關閉
+- 開著瀏覽器通知的分頁在背景登入到期時，發最後一則「已登出，重新登入前收不到通知」
+- Agent 改完設定時通知你：「讓 Agent 修改」結束、等你檢視時，以及 Agent 以 `tune_self` 改了自己的設定時，列在鈴鐺，開著「核准通知」時另由瀏覽器通知
+- `read_reports` 列出 MR 最新 pipeline 失敗的 job 與原因，前 3 個附最後 40 行 log；帶 `job` 讀單一 job 最後 300 行。CI 設定錯誤 (`yaml_errors`) 也會列出
+- 設定 `web.background_minutes` (預設 10 分鐘，0 為不停止)：回合已回答完、但背景指令一直沒結束而卡在進行中時，閒置超過時間就停止這些指令、正常結束回合，並在對話與鈴鐺列出停了什麼。以 `uran-bg` 啟動的程式不受影響
+- pip 顯示 `No matching distribution found` 而其實是被套件白名單拒絕時，agent 會收到拒絕的原因與申請方式
+- WebUI 的系統頁與設定頁可以「套用並重啟」，改設定後不必再到終端機執行 `uran start`：預設等執行中的回合結束，也可立即重啟或取消。**放寬**：存檔的放寬設定 (例如 `gitlab.*`) 按下後就生效；`workspace`、`gitlab.url` 仍要 `uran confirm`
+- `auto_restart` (預設關閉，開啟要 `--yes`)：改設定 2 分鐘後，沒有執行中的回合與 session 時自動重啟；會重建 image、服務或環境容器的變更不自動進行
+- 內建 `uran` Skill：Agent 可以回答 uran 的用法、協助調整設定、排除故障、起草回報與降低用量；附同版本的使用文件，agent 改不了
+- MCP tool `uran_info`：Agent 查自己 Environment 的白名單、服務狀態與已改過的設定
+- MCP tool `propose_setting`：Agent 提出一項設定變更或允許一個網域，你核准後由 uran 寫入。監督 Agent 的設定、權限、秘密與其他 Agent 不能提出；主對話不能代核准
+- 每個環境可以選環境元件：Node.js、Python、Rust、.NET SDK 的版本，可複選多個版本。檔案取自官方 container image 並固定 digest，不必重建 image，執行中的 session 直接可用；依 repo 的 `.nvmrc`、`.python-version`、`rust-toolchain.toml`、`global.json` 選用版本。在 WebUI 的環境頁或以 `uran env components` 設定
+- Agent 可以用 `request_component` 申請環境元件，核准後自動安裝
+- 待確認 (`docs/web/confirmations.md`)：Agent 可以 MCP tool `confirm_later` 把先做了、之後改得回來的決定記下來，不停下來等你；你在 WebUI 頂列「待確認」的側欄或 `uran confirmations` 逐筆同意、改成別的作法、之後再說。push、開 MR 的核准與 GitLab 的 merge 會列出還沒回答的 (只提醒，不擋)。每個 Agent 可用 `agents.<名稱>.confirm_later = false` 關閉
+- 配額用完後自動續跑：WebUI 對話、Thread 與任務的回合因 5 小時或每週配額用完而中斷時，重置後 1 分鐘以同一個 session 續跑 (同一段對話最多 3 次)，任務不再被標為 failed；對話顯示續跑時間，可立即續跑或取消。以 `agents.<名稱>.quota_resume` (`auto`、`notify`、`off`) 設定，預設 `auto`
+- MCP tool `resume_after_reset`：Agent 在配額用到 80% 以上時預約重置後續跑並留下交接；`usage_report` 帶 5 小時與每週配額 (`range: quota` 只回配額)
+- `uran agent <名稱> --remote`：啟動 Claude Code 的 Remote Control server，用手機的 Claude app 對 Agent 開 session，並套用 Agent 的 Tool 權限、plugin 與模型。對話會存在 Anthropic 的伺服器
 
 ### Fixed
+- 永久轉送已滿時，核准 `request_forward` 不再變成「已拒絕」：Agent 申請時就被告知並列出佔用的 port；核准時才滿的維持待核准，停止一個後再核准
 - 直接在 GitLab 上送出或刪除 bot 的 draft note 後，WebUI 的待處理不再一直顯示「MR 上有 N 則 bot 的 draft note 待送出」：每 2 分鐘與 GitLab 對齊，不必打開任務面板
 - 模式為「執行並通知」的 Bash 規則，指令寫在 heredoc、`cd x && …` 之後或包裝指令內時沒有通知；改為執行前拆開比對，指令失敗也通知
 - 修正 uid 不是 1000 的主機 (macOS 通常是 501) 以 `uran ssh add` 加入 SSH key 後，`uran start` 建置 agent image 失敗 (`groupadd` 的 exit status 4)
 - 修正有 SELinux 的主機 (含 macOS 的 Podman machine) 上，agent 連不到簽章容器的 socket，SSH 無法登入
 - 對話：Agent 平行執行 tool 時，第二個以後的權限詢問沒有顯示就被拒絕
+- agent 容器的設定檢查偶爾因主機忙碌而失敗時，不再當成設定不符而移除容器、中斷任務或拒絕開始：先再檢查幾次，仍不符才重建
+- 設定檢查的錯誤分開說明「檔案讀不到 (可能在主機上被換掉)」與「檢查沒做成」，並附實際的錯誤 (例如 `Stale file handle`、逾時)
+- 執行 uran 指令時，不再重設內容與權限都沒變的設定檔 (包含掛載在執行中容器的)
+- 啟動一個 Environment 的容器時，不再連帶重建其他服務 (執行中的 agent 因此出現 `ENOTFOUND miranda`、`ECONNREFUSED`)
+- core daemon 重啟時，agent 的 MCP 呼叫先等它恢復 (最多 45 秒) 再送出；仍連不上或中途斷線時說明原因與接下來怎麼做
+- 對話、Thread 又有步驟進度：Claude Code 2.1.233 起對新的模型預設不提供 `TaskCreate`、`TaskUpdate`，uran 改為打開。不要時在 Agent 的 `disabled_tools` 關掉
+- core daemon 暫時沒連線時，`spawn_thread` 等 tool 不再從清單消失
 
 ### Changed
 - 內建給 Agent 的規則加上 Python 的執行方式：用檔案、`-c` 或 `-m`，不用每次都會通知你的 `python3 -`
@@ -46,6 +77,15 @@
 - 開啟長對話先讀最新的內容 (最多 2000 個事件)，更早的按「讀取更早的內容」再讀，開啟時間不再隨對話變長
 - Agent 一則訊息裡有好幾個同一種、要核准的操作 (例如好幾則留言) 時，先全部送出請求再等你，不再核准一個才出現下一個
 - Agent 的選擇題分成好幾次呼叫時合併成一張，一次答完再送出；給 Agent 的規則也要求一次問完
+- Environment 的容器要等 session 結束才能重建，或暫時起不來時，送出的訊息、Thread、喚醒與排程不再失敗或丟棄：留著並通知一次，可以用時自動開始
+- `uran start` 只重建設定改變的服務。只換了 uran 的版本而仍有回合執行中時，服務沿用舊版，回合結束後再執行 `uran start` 才換，不中斷執行中 agent 的連線
+- `draft_issue` 另外擋下設定中的 GitLab 專案與群組、私有 registry、白名單網域、Agent 與 Environment 名稱，並說明擋到哪一個
+- 每個 Environment 的永久轉送上限由 8 個調高為 16 個。超過 8 個後不能降回舊版 (舊版讀不了設定)
+- Agent 內建的 Node.js 由 22 升級為 26 (目前的 LTS)
+- agent image 內建 `gcc`、`libc6-dev`、`libatomic1`
+
+### Security
+- `read_mr`、`mr_versions` 的 diff、`search_code`、`read_reports` 的憑證改為 `[redacted: 類別]`，並以 `redacted` 列出檔案:行與類別，agent 仍能指出哪裡有金鑰；主機稽核也記下位置。涵蓋 token、私鑰、JWT、網址與連線字串中的密碼、名稱像密碼的欄位；屬於輔助措施，見 `docs/security.md`
 
 ## [0.6.1] - 2026-12-23
 

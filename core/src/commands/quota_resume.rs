@@ -504,6 +504,8 @@ pub(super) fn tick(ctx: &Context, s: &Store) {
     if pending.is_empty() {
         return;
     }
+    // 等待重啟：由重啟後的 daemon 續跑
+    let Some(_pass) = super::restart::enter() else { return };
     let Ok(cfg) = Config::load_readonly(&ctx.home) else {
         return;
     };

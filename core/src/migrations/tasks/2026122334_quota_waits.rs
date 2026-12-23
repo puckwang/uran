@@ -3,7 +3,7 @@
 use super::Migration;
 
 pub const MIGRATION: Migration = Migration {
-    id: 2026122220,
+    id: 2026122334,
     name: "quota_waits",
     sql: "
     CREATE TABLE quota_waits (

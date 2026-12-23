@@ -4,7 +4,7 @@
 //! - `tune_self`：只能調自己、只有低風險的欄位與範圍 ([`TUNABLE`])，每 24 小時 [`TUNES_PER_DAY`] 次；
 //!   請求要來自這個 Agent 的 Environment。寫稽核 (`via: mcp`) 與 `self_tunings`，下一個 session 生效
 //! - `draft_issue`：起草 uran 的 GitHub Issue，只回預填的網址 (uran 不連 GitHub、不持有 token，由使用者送出)；
-//!   含秘密、主機路徑或 GitLab 主機名稱時拒絕
+//!   含秘密、主機路徑、GitLab 主機與專案、私有 registry、自己加的網域、Agent 與 Environment 名稱時拒絕
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -349,6 +349,11 @@ pub fn tune_self(store: &Store, home: &Home, agent: &str, source: Option<&str>, 
         }));
     }
     store.self_tune_add(agent, &a.setting, &before, &after, &reason, now)?;
+    // 設定已經改了：通知寫不進去不當成失敗。不含原因 (Agent 寫的文字)
+    let text = format!("{agent} changed its own {}: {before} → {after}", a.setting);
+    if let Err(e) = store.notice_add(agent, crate::tasks::TUNED_NOTICE, &text, None) {
+        dlog!("notice: {}", sanitize::terminal_safe(&e.0));
+    }
     Ok(json!({
         "setting": a.setting, "before": before, "after": after,
         "applies": "from your next session",
@@ -398,7 +403,80 @@ fn host_of(url: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
-/// `draft_issue`：清洗後組成預填的 GitHub 網址。含秘密、主機路徑、GitLab 主機名稱時拒絕 (fail closed)
+/// 公開服務的主機：出現在草稿不會透露使用者的資訊
+const PUBLIC_HOSTS: [&str; 6] = [
+    "github.com",
+    "api.anthropic.com",
+    "platform.claude.com",
+    "registry.npmjs.org",
+    "api.nuget.org",
+    "pypi.org",
+];
+/// 太普通的 Agent、Environment、群組名稱：不透露資訊，也常出現在一般的句子
+const COMMON_NAMES: [&str; 12] = [
+    "default", "main", "agent", "web", "api", "dev", "test", "review", "reviewer", "bot", "uran", "claude",
+];
+
+/// 設定中只有這個使用者才有的名稱：(類別, 小寫的文字, 要整個字相符)
+fn private_names(cfg: &Config) -> Vec<(&'static str, String, bool)> {
+    let mut out: Vec<(&'static str, String, bool)> = Vec::new();
+    let g = &cfg.gitlab;
+    for p in [
+        &g.projects,
+        &g.exclude.projects,
+        &g.push_ci_merge_base,
+        &g.push_merge_own_only,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let crate::config::ProjectRef::Path(p) = p {
+            out.push(("a GitLab project path", p.to_lowercase(), true));
+        }
+    }
+    for p in g.groups.iter().chain(&g.exclude.groups) {
+        out.push(("a GitLab group", p.to_lowercase(), true));
+    }
+    for u in cfg.package.upstreams.private() {
+        if let Some(h) = u.url.as_deref().and_then(host_of) {
+            out.push(("a private registry host", h, false));
+        }
+    }
+    let ssh = cfg
+        .ssh
+        .values()
+        .filter_map(|k| k.parsed().ok())
+        .flatten()
+        .map(|d| d.entry());
+    let domains = crate::assets::effective_allowlist(cfg)
+        .into_iter()
+        .chain(cfg.environments.values().flat_map(|e| e.domains.clone()))
+        .chain(ssh);
+    for d in domains {
+        let host = uran_web_proto::split_port(&d).0.trim_start_matches('.').to_lowercase();
+        out.push(("a domain from the user's allowlist", host, false));
+    }
+    out.extend(cfg.agents.keys().map(|n| ("an agent name", n.to_lowercase(), true)));
+    out.extend(
+        cfg.environments
+            .keys()
+            .map(|n| ("an environment name", n.to_lowercase(), true)),
+    );
+    out.retain(|(_, n, _)| {
+        !n.is_empty() && n != "*" && !PUBLIC_HOSTS.contains(&n.as_str()) && !COMMON_NAMES.contains(&n.as_str())
+    });
+    out
+}
+
+/// `text` 含整個字 `word`：前後不是 ASCII 文數字或 `-`。中文緊接著名稱、Markdown 的 `_名稱_` 都算整個字
+fn has_word(text: &str, word: &str) -> bool {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    text.match_indices(word).any(|(i, w)| {
+        !text[..i].chars().next_back().is_some_and(part) && !text[i + w.len()..].chars().next().is_some_and(part)
+    })
+}
+
+/// `draft_issue`：清洗後組成預填的 GitHub 網址。含秘密、主機路徑、GitLab 主機名稱或 [`private_names`] 時拒絕 (fail closed)
 pub fn draft_issue(cfg: &Config, secrets: &[String], host_paths: &[String], a: IssueArgs) -> Result<Value> {
     let clean = |s: &str| -> String { s.chars().filter(|&c| !sanitize::is_unsafe(c) || c == '\n').collect() };
     let title = clean(a.title.trim()).replace('\n', " ");
@@ -413,7 +491,7 @@ pub fn draft_issue(cfg: &Config, secrets: &[String], host_paths: &[String], a: I
     let lower = all.to_lowercase();
     let refused = |why: &str| {
         Err(Error::new(format!(
-            "refused: the draft contains {why}. Issues are public: keep only metadata (versions, settings, token counts, tool names, sizes), no code, paths or company names"
+            "refused: the draft contains {why}. Issues are public: keep only metadata (versions, settings, token counts, tool names, sizes, error messages), no code, paths, project, host, agent or company names"
         )))
     };
     // 秘密：也比對 %XX 解碼後的文字 (解到不再改變，多重編碼也擋)
@@ -441,6 +519,13 @@ pub fn draft_issue(cfg: &Config, secrets: &[String], host_paths: &[String], a: I
         && (lower.contains(&h) || decoded.contains(&h))
     {
         return refused("the GitLab host name");
+    }
+    for (kind, name, word) in private_names(cfg) {
+        let found = |t: &str| if word { has_word(t, &name) } else { t.contains(&name) };
+        if found(&lower) || found(&decoded) {
+            // agent 自己寫的文字：指出是哪一個，改寫才有依據
+            return refused(&format!("{kind} ({name})"));
+        }
     }
     let body = format!("{body}\n\n---\n_Drafted by a uran agent; reviewed and submitted by the user._");
     let url = format!(
@@ -656,5 +741,69 @@ mod tests {
         assert!(ok("x", &"字".repeat(MAX_ISSUE_BODY)).is_err(), "url too long");
         let v = ok("a\u{202e}b\u{200b}", "c").unwrap();
         assert!(v["url"].as_str().unwrap().contains("title=ab&"));
+    }
+
+    /// 只有這個使用者才有的名稱：大小寫、%XX、標題都擋，並指出是哪一個；普通的字與公開服務不擋
+    #[test]
+    fn draft_issue_refuses_names_from_the_settings() {
+        use crate::config::ProjectRef;
+        let mut cfg = Config::default();
+        cfg.gitlab.projects = vec![ProjectRef::Id(7), ProjectRef::Path("Acme/Pay".into())];
+        cfg.gitlab.groups = vec!["acmecorp".into(), "web".into()];
+        cfg.network = Some(vec![
+            "api.anthropic.com".into(),
+            "github.com".into(),
+            ".wiki.acme.tw".into(),
+            "db.acme.tw:5432".into(),
+        ]);
+        cfg.agents.insert("main".into(), AgentEntry::default());
+        cfg.agents.insert("payer".into(), AgentEntry::default());
+        cfg.environments.insert(
+            "pay-env".into(),
+            agents::EnvironmentConfig {
+                domains: vec!["own.example.net".into()],
+                ..Default::default()
+            },
+        );
+        cfg.package.upstreams.npm.push(crate::registry::Upstream {
+            name: "corp".into(),
+            url: Some("https://npm.acme.io:8443/repo".into()),
+            ..crate::registry::Upstream::public()
+        });
+        let draft = |t: &str, b: &str| {
+            let a = IssueArgs {
+                title: t.into(),
+                body: b.into(),
+            };
+            draft_issue(&cfg, &[], &[], a)
+        };
+        for (t, b, kind) in [
+            ("x", "clone acme/pay failed", "GitLab project"),
+            ("x", "ACME%2FPAY!3", "GitLab project"),
+            ("x", "acme%252Fpay", "GitLab project"),
+            ("AcmeCorp push", "x", "GitLab group"),
+            ("x", "GET https://npm.acme.io/x", "private registry"),
+            ("x", "host foo.wiki.acme.tw", "allowlist"),
+            ("x", "connect db.acme.tw", "allowlist"),
+            ("x", "OWN.example.net", "allowlist"),
+            ("x", "agent `payer` stopped", "agent name"),
+            ("x", "uran-agent in pay-env.", "environment name"),
+            // 中文緊接著名稱、Markdown 標記、接著其他路徑
+            ("x", "在acme/pay執行 push 失敗", "GitLab project"),
+            ("x", "_acme/pay_", "GitLab project"),
+            ("x", "acme/pay/sub_group", "GitLab project"),
+            ("x", "因此payer停止了", "agent name"),
+            ("x", "__payer__", "agent name"),
+        ] {
+            let e = draft(t, b).unwrap_err().0;
+            assert!(e.contains(kind), "{t} / {b}: {e}");
+        }
+        for b in [
+            "main agent in the default environment cannot reach github.com",
+            "the payers list and prepayer are other words",
+            "web page is blank",
+        ] {
+            assert!(draft("x", b).is_ok(), "{b}");
+        }
     }
 }

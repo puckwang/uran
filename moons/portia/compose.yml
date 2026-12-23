@@ -34,7 +34,7 @@ services:
   # 冒煙測試：經 portia 實際安裝套件
   npm:
     profiles: [smoke]
-    image: docker.io/library/node:22-alpine
+    image: docker.io/library/node:26-alpine
     working_dir: /tmp/smoke
     command:
       - sh
