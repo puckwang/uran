@@ -9,8 +9,9 @@ use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::time::Duration;
 
-use super::{Context, services};
+use super::{Context, daemon, services};
 use crate::config::Config;
 use crate::engine::Engine;
 use crate::error::{Error, Result};
@@ -476,8 +477,13 @@ fn default_name(cfg: &crate::config::Config) -> &'static str {
     }
 }
 
-/// `uran agent [name] [--shell] [-- args]`。沒有設定的名稱自動建立 Agent (Default Environment、預設的 Tool 權限)。
-pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]) -> Result<ExitCode> {
+/// `uran agent [name] [--shell | --remote] [-- args]`。沒有設定的名稱自動建立 Agent (Default Environment、預設的 Tool 權限)。
+pub fn run(ctx: &mut Context, name: Option<&str>, program: Program, args: &[OsString]) -> Result<ExitCode> {
+    // 輸出導到檔案或 pipe 時不配置 TTY：pty 會把 stderr 混進 stdout，並把換行改成 CRLF
+    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if program == Program::Remote {
+        check_remote(interactive, args)?;
+    }
     let name = parse_name(name.unwrap_or(default_name(&ctx.cfg)))?.to_string();
     // 手動修改的 agent.apt_packages：在存檔、建立資料夾、偵測容器引擎之前拒絕
     ctx.cfg.agent.apt_packages_arg()?;
@@ -495,16 +501,36 @@ pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]
     crate::claude::write_session_settings(&ctx.home, &ctx.cfg, &name)?;
     services::start_locked(ctx)?;
     services::ensure_environment(ctx, &env)?;
-    services::ensure_daemon_or_warn(ctx);
+    let remote = program == Program::Remote;
+    if remote {
+        // 舊版的 daemon 不認得遠端 session (條款風險的檢查、停止留下的 server、閒置的判斷)
+        if daemon::restart_if_changed(ctx)? {
+            return Err(Error::new(
+                "--remote needs the current core daemon; run it again when the running turns finish",
+            ));
+        }
+        daemon::ensure_running(ctx)?;
+    } else {
+        services::ensure_daemon_or_warn(ctx);
+    }
     services::warn_if_image_stale(ctx);
     let sid = new_session_id();
-    let session = Session::start(
-        &ctx.path(home::STATE),
-        &session_label(SessionKind::Agent, &name, &sid, &env, None),
-    )?;
+    let kind = if remote {
+        SessionKind::Remote
+    } else {
+        SessionKind::Agent
+    };
+    let session = Session::start(&ctx.path(home::STATE), &session_label(kind, &name, &sid, &env, None))?;
     drop(lock);
-    // 輸出導到檔案或 pipe 時不配置 TTY：pty 會把 stderr 混進 stdout，並把換行改成 CRLF
-    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let mut server = None;
+    if remote {
+        // daemon 沒有執行時，上次留下的 server 由這裡停止
+        for w in sweep_remote_servers(ctx) {
+            eprintln!("[uran] warning: {w}");
+        }
+        server = Some(record_remote_server(&ctx.path(home::STATE), &sid, &env, &name)?);
+        remote_notice(ctx);
+    }
     // 使用者自己開的 session：設定的語言全部載入 (含會執行 repo 程式的 C#)
     let lsp = ctx.cfg.agent.lsp_languages(true);
     let plugins = services::container_plugins(ctx, &env);
@@ -516,7 +542,7 @@ pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]
             agent: &name,
             session: &sid,
             interactive,
-            shell,
+            program,
             telemetry: ctx.cfg.agent.telemetry,
             lsp: &lsp,
             plugins: &plugins,
@@ -524,6 +550,14 @@ pub fn run(ctx: &mut Context, name: Option<&str>, shell: bool, args: &[OsString]
         },
         args,
     ));
+    // 容器引擎的 client 先結束時，server 會留在容器內；停不了的留著紀錄，由 daemon 再試
+    if let Some(record) = server {
+        if stop_remote_server(ctx, &env, &sid) {
+            let _ = std::fs::remove_file(&record.path);
+        } else {
+            eprintln!("[uran] warning: {}", still_running(&name, &env));
+        }
+    }
     session.finish();
     let status = status?;
     Ok(match status.code() {
@@ -622,13 +656,7 @@ pub fn check_removable(
     if !cfg.agents.contains_key(name) {
         return Err(Error::new(format!("no agent {name}")));
     }
-    let sessions = live_session_list(&home.path(crate::home::STATE))
-        .iter()
-        .filter(|s| s.agent == name)
-        .count();
-    if sessions > 0 {
-        return Err(Error::new(format!("{name} has {sessions} session(s); exit them first")));
-    }
+    check_idle(home, name)?;
     if let Some(id) = store.claimed_by(name)?.first() {
         return Err(Error::new(format!(
             "{name} holds task {id}; finish or transfer it first"
@@ -875,13 +903,7 @@ pub fn check_renamable(
     if cfg.agents.contains_key(new) {
         return Err(Error::new(format!("agent {new} already exists")));
     }
-    let sessions = live_session_list(&home.path(crate::home::STATE))
-        .iter()
-        .filter(|s| s.agent == old)
-        .count();
-    if sessions > 0 {
-        return Err(Error::new(format!("{old} has {sessions} session(s); exit them first")));
-    }
+    check_idle(home, old)?;
     if let Some(id) = store.claimed_by(old)?.first() {
         return Err(Error::new(format!(
             "{old} holds task {id}; finish or transfer it first"
@@ -1026,13 +1048,318 @@ pub fn rename_cli(ctx: &mut Context, old: &str, new: &str) -> Result<()> {
     Ok(())
 }
 
+/// 在容器內執行的程式
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Program {
+    /// claude 的 session
+    Claude,
+    /// bash 或使用者的指令
+    Shell,
+    /// `claude remote-control`：從 Claude app、claude.ai/code 開 session 的 server
+    Remote,
+}
+
+/// 使用者參數有沒有 `flag` (`--flag x` 或 `--flag=x`)
+fn has_flag(args: &[OsString], flag: &str) -> bool {
+    // 以 bytes 比對：值不是 UTF-8 的 `--flag=<路徑>` 也算
+    args.iter().any(|a| {
+        a.as_encoded_bytes()
+            .strip_prefix(flag.as_bytes())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"="))
+    })
+}
+
+/// 同時的遠端 session 上限 (Claude Code 預設 32)：同一個 Agent 的 session 共用資料夾，會互相改到檔案
+const REMOTE_CAPACITY: &str = "4";
+
+/// `--remote` 的前置檢查 (啟動任何容器之前)：第一次的確認要終端機；`--settings` 只能是 Agent 的 Tool 權限
+fn check_remote(interactive: bool, args: &[OsString]) -> Result<()> {
+    if has_flag(args, "--settings") {
+        return Err(Error::new(
+            "--remote always uses the agent's tool permissions; --settings is not allowed here",
+        ));
+    }
+    if !interactive {
+        return Err(Error::new(
+            "--remote needs a terminal (Claude Code asks to trust the folder and to enable Remote Control the first time)",
+        ));
+    }
+    Ok(())
+}
+
+/// 改用 claude.ai 帳號 (有設定 API key 或 OAuth token 時) 與對話存放位置的提示
+fn remote_notice(ctx: &Context) {
+    let set = |name| matches!(crate::secrets::get(&ctx.home, name), Ok(Some(v)) if !v.trim().is_empty());
+    if set("anthropic-api-key") || set("claude-oauth-token") {
+        eprintln!(
+            "[uran] Remote Control uses the claude.ai account from /login, not the anthropic-api-key or claude-oauth-token secret"
+        );
+    }
+    eprintln!("[uran] conversations opened from the Claude app are stored on Anthropic's servers");
+}
+
+/// `claude remote-control` 的參數：Agent 的 Tool 權限，其他沒有指定時用 uran 的預設
+fn remote_args(agent: &str, user: &[OsString]) -> Vec<OsString> {
+    let mut a: Vec<OsString> = vec!["remote-control".into(), "--settings".into(), settings_arg(agent).into()];
+    let has = |f| has_flag(user, f);
+    // 接回既有的 session 時，Claude Code 不接受 --spawn、--capacity
+    let resume = has("--continue") || has("-c") || has("--session-id");
+    if !resume && !has("--spawn") {
+        a.extend(["--spawn".into(), "same-dir".into()]);
+    }
+    let single =
+        user.iter().any(|x| x == "--spawn=session") || user.windows(2).any(|w| w[0] == "--spawn" && w[1] == "session");
+    if !resume && !single && !has("--capacity") {
+        a.extend(["--capacity".into(), REMOTE_CAPACITY.into()]);
+    }
+    if !has("--name") && !has("--remote-control-session-name-prefix") {
+        a.extend(["--remote-control-session-name-prefix".into(), agent.into()]);
+    }
+    a.extend(user.iter().cloned());
+    a
+}
+
+/// server 不收 `--plugin-dir`、`--model`：以環境變數交給它開的 session
+fn remote_env(x: &Exec<'_>) -> Vec<String> {
+    let dirs: Vec<String> = lsp_args(x.lsp)
+        .into_iter()
+        .chain(crate::claude::plugin_args(x.plugins))
+        .filter(|a| a != "--plugin-dir")
+        .collect();
+    // 中斷的回合 (容器停止、斷線) 接回後不自動重跑：碰到誘餌檔而停止的回合，解鎖後會再讀一次又被鎖住。
+    // 中斷的 tool 呼叫留在紀錄中，否則接回後的 agent 以為自己沒有執行過
+    let mut env = vec![
+        "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=0".to_string(),
+        "CLAUDE_CODE_RESUME_SHOWS_CUT_OFF_CALLS=1".to_string(),
+    ];
+    if !dirs.is_empty() {
+        env.push(format!("CLAUDE_CODE_PLUGIN_DIRS={}", dirs.join(":")));
+    }
+    if let [_, model] = model_args(x.model, &[]).as_slice() {
+        env.push(format!("ANTHROPIC_MODEL={model}"));
+    }
+    env
+}
+
+/// 執行中的 `uran agent --remote`：`state/remote/<session id>`，內容為 `<Environment> <Agent>`，uran 執行期間
+/// 持有它的檔案鎖 (結束時由 kernel 釋放；不看 pid 與時間，時鐘調整、pid 重用時不會停到使用中的 server)。
+/// 關掉終端機或 `kill` uran 時，容器內的 server 不會跟著結束，仍可從 Claude app 操作；session 紀錄 (`state/sessions`)
+/// 會被任何人清除，所以另外記，由 [`sweep_remote_servers`] 停止
+const REMOTE_DIR: &str = "remote";
+/// 等容器引擎停止 server 的上限 ([`STOP_SCRIPT`] 最多等 5 秒才強制結束)
+const STOP_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 20 });
+
+/// uran 結束後，紀錄至少留這麼久才刪除：容器引擎的 client 可能比 uran 晚結束，之後才啟動 server
+const REMOTE_GRACE: Duration = Duration::from_secs(60);
+
+/// 停止環境變數 `URAN_SESSION` 為 `$1` 的程序 (server 與它開的 session)：TERM，5 秒後 KILL；還有剩時失敗。
+/// `uran-bg` 的背景程式 (`URAN_BG`) 留著，與其他 session 結束時相同。讀不到環境變數的 remote-control 可能就是它，也算失敗
+const STOP_SCRIPT: &str = r#"
+find_all() {
+  for p in /proc/[0-9]*; do
+    grep -qzx "URAN_SESSION=$1" "$p/environ" 2>/dev/null || continue
+    grep -qz '^URAN_BG=.' "$p/environ" 2>/dev/null || echo "${p#/proc/}"
+  done
+}
+for i in 0 1 2 3 4 5 6; do
+  pids=$(find_all "$1")
+  if [ -z "$pids" ]; then
+    for p in /proc/[0-9]*; do
+      grep -qzx 'remote-control' "$p/cmdline" 2>/dev/null || continue
+      grep -qz '' "$p/environ" 2>/dev/null
+      [ $? -lt 2 ] || exit 1
+    done
+    exit 0
+  fi
+  case $i in 0) kill -TERM $pids ;; 5) kill -KILL $pids ;; esac 2>/dev/null
+  sleep 1
+done
+exit 1
+"#;
+
+/// 改名、刪除之前：沒有執行中的 session，也沒有還沒停止的 Remote Control server (終端機已關、仍可從 Claude app 操作)
+fn check_idle(home: &crate::home::Home, name: &str) -> Result<()> {
+    let state = home.path(crate::home::STATE);
+    let sessions = live_session_list(&state).iter().filter(|s| s.agent == name).count();
+    if sessions > 0 {
+        return Err(Error::new(format!("{name} has {sessions} session(s); exit them first")));
+    }
+    if remote_servers(&state)?.iter().any(|s| s.agent == name) {
+        return Err(Error::new(format!(
+            "the Remote Control server of {name} is still stopping; try again in a minute (uran start if the core daemon is not running)"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn record_remote_server(state: &Path, sid: &str, env: &str, agent: &str) -> Result<ServerRecord> {
+    let path = create_dirs_nofollow(state, Path::new(REMOTE_DIR))?.join(sid);
+    home::write_atomic(&path, format!("{env} {agent}\n").as_bytes())?;
+    let io = |e| Error::io(path.display(), e);
+    let lock = std::fs::File::open(&path).map_err(io)?;
+    lock.lock().map_err(io)?;
+    Ok(ServerRecord { path, _lock: lock })
+}
+
+/// 這個程序啟動的 server 的紀錄；drop 時只釋放鎖，檔案留給 [`sweep_remote_servers`]
+pub(super) struct ServerRecord {
+    path: PathBuf,
+    _lock: std::fs::File,
+}
+
+/// `state/remote` 的一筆紀錄
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct RemoteServer {
+    file: PathBuf,
+    pub id: String,
+    environment: String,
+    pub agent: String,
+}
+
+impl RemoteServer {
+    /// 啟動它的 uran 還在執行；查不到時當作還在 (不停止使用中的 server)
+    fn owned(&self) -> bool {
+        match std::fs::File::open(&self.file).map(|f| f.try_lock_shared()) {
+            Ok(Ok(())) => false,
+            Ok(Err(_)) => true,
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        }
+    }
+
+    /// 紀錄寫入後的時間；不明 (含時鐘往回調) 時為 `None`
+    fn age(&self) -> Option<Duration> {
+        std::fs::metadata(&self.file).ok()?.modified().ok()?.elapsed().ok()
+    }
+
+    /// 剛寫入、可能還沒取得鎖 ([`record_remote_server`])：不當成沒有人用
+    fn starting(&self) -> bool {
+        self.age().is_some_and(|age| age < Duration::from_secs(5))
+    }
+
+    /// 紀錄已超過 [`REMOTE_GRACE`]；時間不明時為 `false`
+    fn settled(&self) -> bool {
+        self.age().is_some_and(|age| age > REMOTE_GRACE)
+    }
+}
+
+/// 還沒確認停止的 server (含 uran 已結束、還留在容器內的)；格式不符的紀錄刪除，讀不到時為錯誤
+pub(super) fn remote_servers(state: &Path) -> Result<Vec<RemoteServer>> {
+    let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let dir = state.join(REMOTE_DIR);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(x) => x,
+        Err(e) if missing(&e) => return Ok(Vec::new()),
+        Err(e) => return Err(Error::io(dir.display(), e)),
+    };
+    let mut out = Vec::new();
+    for e in entries {
+        let e = e.map_err(|e| Error::io(dir.display(), e))?;
+        let (file, name) = (e.path(), e.file_name());
+        // write_atomic 寫到一半的暫存檔不是紀錄
+        let Some(sid) = name.to_str().filter(|n| valid_session(n)) else {
+            continue;
+        };
+        let text = match std::fs::read(&file) {
+            Ok(x) => String::from_utf8_lossy(&x).into_owned(),
+            // 剛停止而刪除
+            Err(e) if missing(&e) => continue,
+            Err(e) => return Err(Error::io(file.display(), e)),
+        };
+        let fields: Vec<&str> = text.trim_end().split(' ').collect();
+        match fields[..] {
+            [env, agent] if crate::agents::valid_name(env) && parse_name(agent).is_ok() => {
+                out.push(RemoteServer {
+                    id: sid.to_string(),
+                    environment: env.to_string(),
+                    agent: agent.to_string(),
+                    file,
+                });
+            }
+            _ => {
+                let _ = std::fs::remove_file(&file);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 停止 uran 已結束、仍留在容器內的 Remote Control server (daemon 定期執行；`--remote` 開始前也執行)。回傳停不了的說明
+pub(super) fn sweep_remote_servers(ctx: &Context) -> Vec<String> {
+    let servers = match remote_servers(&ctx.path(home::STATE)) {
+        Ok(s) => s,
+        Err(e) => return vec![format!("cannot read the Remote Control records: {e}")],
+    };
+    let mut failed = Vec::new();
+    for s in servers {
+        if s.owned() || s.starting() {
+            continue;
+        }
+        if stop_remote_server(ctx, &s.environment, &s.id) {
+            if s.settled() {
+                let _ = std::fs::remove_file(s.file);
+            }
+        } else {
+            failed.push(still_running(&s.agent, &s.environment));
+        }
+    }
+    failed
+}
+
+/// 停止 daemon 而不停容器的指令 (設定改變，下次 `uran start` 才套用)：先停止留下的 server；還有 server 時提醒，
+/// daemon 沒有執行時，關掉終端機後沒有人停止它
+pub(super) fn stop_daemon_until_start(ctx: &Context) -> Result<()> {
+    daemon::stop(ctx)?;
+    let mut warnings = sweep_remote_servers(ctx);
+    if remote_servers(&ctx.path(home::STATE)).is_ok_and(|all| all.iter().any(RemoteServer::owned)) {
+        warnings.push(
+            "a Remote Control server (uran agent --remote) is running; run `uran start` before closing its terminal, or it stays reachable from the Claude app"
+                .into(),
+        );
+    }
+    for w in warnings {
+        eprintln!("[uran] warning: {w}");
+    }
+    Ok(())
+}
+
+fn still_running(agent: &str, env: &str) -> String {
+    format!(
+        "could not stop the Remote Control server of agent {agent} in environment {env}; it may still accept sessions from the Claude app (uran stop ends it)"
+    )
+}
+
+/// 在容器內停止 `sid` 的 server；已停止 (含容器沒有在執行) 時為 `true`
+fn stop_remote_server(ctx: &Context, env: &str, sid: &str) -> bool {
+    let Ok(engine) = ctx.engine() else { return false };
+    let container = crate::agents::container(env);
+    let mut stop = engine.cli();
+    stop.args(["exec", "-e", super::monitor::SAFE_PATH, &container])
+        .args(["/bin/sh", "-c", STOP_SCRIPT, "sh", sid]);
+    if crate::process::run_timeout(stop.stderr(std::process::Stdio::null()), STOP_TIMEOUT).is_ok() {
+        return true;
+    }
+    // exec 失敗：容器確定沒有在執行時，程序也不在了；查不到時保留紀錄，之後再試
+    let mut ps = engine.cli();
+    ps.args(["ps", "--format", "{{.Names}}"]);
+    crate::process::output_timeout(&mut ps, STOP_TIMEOUT).is_ok_and(|names| !names.lines().any(|n| n == container))
+}
+
+/// session 以 `--settings` 帶入的檔案在容器內的路徑
+fn settings_arg(agent: &str) -> String {
+    format!(
+        "{}/{agent}/{}",
+        crate::claude::AGENTS_MOUNT,
+        crate::claude::SESSION_SETTINGS
+    )
+}
+
 /// 一個 session 的執行參數
 pub(super) struct Exec<'a> {
     pub env: &'a str,
     pub agent: &'a str,
     pub session: &'a str,
     pub interactive: bool,
-    pub shell: bool,
+    pub program: Program,
     pub telemetry: bool,
     /// claude 載入的 LSP plugin ([`lsp_args`])；shell 時不使用
     pub lsp: &'a [&'static str],
@@ -1080,35 +1407,47 @@ pub(super) fn exec_command(engine: &Engine, x: &Exec<'_>, args: &[OsString]) -> 
     cmd.arg("-e").arg(format!("URAN_AGENT={}", x.agent));
     cmd.arg("-e").arg(format!("URAN_SESSION={}", x.session));
     cmd.arg("-e").arg(format!("URAN_ENVIRONMENT={}", x.env));
+    if x.program == Program::Remote {
+        for v in remote_env(x) {
+            cmd.arg("-e").arg(v);
+        }
+    }
     cmd.arg(crate::agents::container(x.env));
     if x.telemetry {
         cmd.args(TELEMETRY_ON);
     }
-    match (x.shell, args) {
-        (false, _) => {
+    match (x.program, args) {
+        (Program::Remote, _) => {
+            cmd.args(LOGIN_ONLY).arg("claude").args(remote_args(x.agent, args));
+        }
+        (Program::Claude, _) => {
             cmd.arg("claude")
                 .arg("--settings")
-                .arg(format!(
-                    "{}/{}/{}",
-                    crate::claude::AGENTS_MOUNT,
-                    x.agent,
-                    crate::claude::SESSION_SETTINGS
-                ))
+                .arg(settings_arg(x.agent))
                 .args(lsp_args(x.lsp))
                 .args(crate::claude::plugin_args(x.plugins))
                 .args(model_args(x.model, args))
                 .args(args);
         }
         // 不讀 agent 可寫的 ~/.profile、~/.bashrc (避免 agent 竄改使用者 shell 的 PATH、alias)
-        (true, []) => {
+        (Program::Shell, []) => {
             cmd.args(["bash", "--noprofile", "--norc"]);
         }
-        (true, _) => {
+        (Program::Shell, _) => {
             cmd.args(args);
         }
     }
     cmd
 }
+
+/// Remote Control 只接受 claude.ai 帳號的 `/login`：移除容器的 API key 與 OAuth token (Claude Code 優先採用它們)
+const LOGIN_ONLY: [&str; 5] = [
+    "/usr/bin/env",
+    "-u",
+    "ANTHROPIC_API_KEY",
+    "-u",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+];
 
 /// `agent.telemetry = true`：session 的程式前加上這段，移除容器的 `DISABLE_TELEMETRY` (exec 的 `-e` 只能設值，
 /// 不能移除；Claude Code 只要有這個變數就關閉)。`env` 以絕對路徑執行 (root 擁有，agent 改不了)
@@ -1150,16 +1489,19 @@ pub enum SessionKind {
     Chat,
     /// 任務回合
     Auto,
+    /// `uran agent --remote`：以 `/login` 的訂閱執行，同一個 id 之下可能有多段對話
+    Remote,
 }
 
 impl SessionKind {
-    const ALL: [Self; 3] = [Self::Agent, Self::Chat, Self::Auto];
+    const ALL: [Self; 4] = [Self::Agent, Self::Chat, Self::Auto, Self::Remote];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Agent => "agent",
             Self::Chat => "chat",
             Self::Auto => "auto",
+            Self::Remote => "remote",
         }
     }
 }
@@ -1172,7 +1514,7 @@ pub struct LiveSession {
     pub id: String,
     pub agent: String,
     pub environment: String,
-    /// `agent` (互動)、`chat` (WebUI 的對話) 或 `auto` (任務回合)
+    /// `agent` (互動)、`chat` (WebUI 的對話)、`auto` (任務回合) 或 `remote` (Remote Control)
     pub kind: &'static str,
     /// 任務回合處理的任務
     pub task: Option<i64>,
@@ -1270,12 +1612,12 @@ pub fn live_session_list(state: &Path) -> Vec<LiveSession> {
     out
 }
 
-/// core daemon 執行中的回合數 (任務、對話與 Thread)：重啟 daemon 會中斷它們，`uran agent` 的 session 不會
+/// core daemon 執行中的回合數 (任務、對話與 Thread)：重啟 daemon 會中斷它們，`uran agent` (含 `--remote`) 的 session 不會
 pub fn live_turns(state: &Path) -> usize {
     live_sessions(state);
     live_session_list(state)
         .iter()
-        .filter(|s| s.kind != SessionKind::Agent.as_str())
+        .filter(|s| ![SessionKind::Agent.as_str(), SessionKind::Remote.as_str()].contains(&s.kind))
         .count()
 }
 
@@ -1554,7 +1896,7 @@ mod tests {
             agent,
             session: "0123456789abcdef",
             interactive,
-            shell,
+            program: if shell { Program::Shell } else { Program::Claude },
             telemetry,
             lsp: &[],
             plugins: &[],
@@ -1623,6 +1965,284 @@ mod tests {
         let shell = args(&exec_command(&engine, &sh, &[]));
         assert!(!shell.iter().any(|a| a.contains("lsp") || a.contains("plugin")));
         assert!(lsp_args(&[]).is_empty());
+    }
+
+    fn remote(user: &[&str], x: Exec<'_>) -> Vec<String> {
+        let user: Vec<OsString> = user.iter().map(OsString::from).collect();
+        let e = Exec {
+            program: Program::Remote,
+            ..x
+        };
+        args(&exec_command(&Engine::new(Kind::Docker, Path::new("/r")), &e, &user))
+    }
+
+    /// Remote Control：不帶容器的 API key、OAuth token；Tool 權限在 `remote-control` 之後
+    /// (放在前面時 Claude Code 拒絕啟動)；plugin、LSP、模型以環境變數帶入
+    #[test]
+    fn remote_control_keeps_the_agent_settings() {
+        let langs = ["typescript"];
+        let plugins = [
+            "review".to_string(),
+            "../x".to_string(),
+            "a:/workspace/evil".to_string(),
+        ];
+        let a = remote(
+            &["--verbose"],
+            Exec {
+                lsp: &langs,
+                plugins: &plugins,
+                model: Some("opus"),
+                ..x("web", "dev", true, false, true)
+            },
+        );
+        assert_eq!(
+            a,
+            [
+                "exec",
+                "-it",
+                "-w",
+                "/workspace/dev",
+                "-e",
+                "OTEL_RESOURCE_ATTRIBUTES=uran.project=dev",
+                "-e",
+                "URAN_AGENT=dev",
+                "-e",
+                "URAN_SESSION=0123456789abcdef",
+                "-e",
+                "URAN_ENVIRONMENT=web",
+                "-e",
+                "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=0",
+                "-e",
+                "CLAUDE_CODE_RESUME_SHOWS_CUT_OFF_CALLS=1",
+                "-e",
+                "CLAUDE_CODE_PLUGIN_DIRS=/opt/uran/lsp/typescript:/etc/uran/plugins/review",
+                "-e",
+                "ANTHROPIC_MODEL=opus",
+                &crate::agents::container("web"),
+                "/usr/bin/env",
+                "-u",
+                "DISABLE_TELEMETRY",
+                "/usr/bin/env",
+                "-u",
+                "ANTHROPIC_API_KEY",
+                "-u",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "claude",
+                "remote-control",
+                "--settings",
+                "/etc/uran/agents/dev/session.json",
+                "--spawn",
+                "same-dir",
+                "--capacity",
+                "4",
+                "--remote-control-session-name-prefix",
+                "dev",
+                "--verbose",
+            ]
+        );
+        // 沒有 plugin、模型不合法時不設定變數
+        let b = remote(
+            &[],
+            Exec {
+                model: Some("--help"),
+                ..x("default", "main", true, false, false)
+            },
+        );
+        assert!(
+            !b.iter()
+                .any(|v| v.contains("PLUGIN_DIRS") || v.contains("ANTHROPIC_MODEL")),
+            "{b:?}"
+        );
+    }
+
+    /// 使用者的參數優先；接回既有 session 時不帶 Claude Code 不接受的 --spawn、--capacity
+    #[test]
+    fn remote_control_defaults_give_way_to_user_args() {
+        let run = |user: &[&str]| remote(user, x("default", "main", true, false, false));
+        let count = |a: &[String], f: &str| a.iter().filter(|v| v.split('=').next() == Some(f)).count();
+        for (user, spawn, capacity) in [
+            (&["--capacity", "8"][..], 1, 1),
+            (&["--capacity=8"], 1, 1),
+            (&["--spawn", "worktree"], 1, 1),
+            (&["--spawn", "session"], 1, 0),
+            (&["--spawn=session"], 1, 0),
+            (&["--continue"], 0, 0),
+            (&["-c"], 0, 0),
+            (&["--session-id", "abc"], 0, 0),
+            (&["--session-id=abc"], 0, 0),
+        ] {
+            let a = run(user);
+            assert_eq!(
+                (count(&a, "--spawn"), count(&a, "--capacity"), count(&a, "--settings")),
+                (spawn, capacity, 1),
+                "{user:?}"
+            );
+            assert!(a.ends_with(&user.iter().map(|s| s.to_string()).collect::<Vec<_>>()));
+        }
+        assert_eq!(count(&run(&["--name", "x"]), "--remote-control-session-name-prefix"), 0);
+    }
+
+    /// 不能以 `--settings` 換掉 Agent 的 Tool 權限；沒有終端機時在啟動容器前拒絕
+    #[test]
+    fn remote_control_refuses_other_settings_and_pipes() {
+        let os = |a: &[&str]| a.iter().map(OsString::from).collect::<Vec<_>>();
+        for bad in [
+            &["--settings", "/workspace/main/x.json"][..],
+            &["--settings=/workspace/main/x.json"],
+            &["--verbose", "--settings", "x"],
+        ] {
+            assert!(
+                check_remote(true, &os(bad)).unwrap_err().0.contains("tool permissions"),
+                "{bad:?}"
+            );
+        }
+        // 繞過：路徑不是 UTF-8
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let raw = OsString::from_vec(b"--settings=/workspace/main/\xff.json".to_vec());
+            assert!(check_remote(true, &[raw]).unwrap_err().0.contains("tool permissions"));
+        }
+        assert!(check_remote(false, &[]).unwrap_err().0.contains("terminal"));
+        assert!(check_remote(true, &os(&["--permission-mode", "plan"])).is_ok());
+    }
+
+    /// uran 結束後留下的 server 仍列出 (條款風險的檢查用)；寫到一半的暫存檔不動，格式不符的刪除
+    #[test]
+    fn leftover_remote_servers_are_found() {
+        let t = tempfile::tempdir().unwrap();
+        let live = record_remote_server(t.path(), "0123456789abcdef", "web", "main").unwrap();
+        let dir = t.path().join(REMOTE_DIR);
+        let dead = dir.join("fedcba9876543210");
+        std::fs::write(&dead, "default dev\n").unwrap();
+        let bad = [
+            "x default main",
+            "default",
+            "../evil main",
+            "--all main",
+            "default ../x",
+        ]
+        .map(|text| {
+            let f = dir.join(new_session_id());
+            std::fs::write(&f, text).unwrap();
+            f
+        });
+        let tmp = dir.join(".tmp-1");
+        std::fs::write(&tmp, "1").unwrap();
+        let mut all = remote_servers(t.path()).unwrap();
+        all.sort_by(|a, b| a.id.cmp(&b.id));
+        let seen: Vec<_> = all
+            .iter()
+            .map(|s| (s.id.as_str(), s.environment.as_str(), s.agent.as_str(), s.owned()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("0123456789abcdef", "web", "main", true),
+                ("fedcba9876543210", "default", "dev", false)
+            ]
+        );
+        assert!(dead.exists());
+        // uran 結束 (鎖釋放) 後才算沒有人用；剛寫入的紀錄先留著，超過時間才可刪除
+        let path = live.path.clone();
+        drop(live);
+        let left = remote_servers(t.path()).unwrap();
+        let s = left.iter().find(|s| s.file == path).unwrap();
+        assert!(!s.owned() && s.starting() && !s.settled());
+        let old = std::time::SystemTime::now() - REMOTE_GRACE - Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(s.settled() && !s.starting());
+        // 讀不到時為錯誤 (呼叫端 fail closed)，不當成沒有 server；資料夾不存在才是沒有
+        std::fs::create_dir(dir.join("aaaaaaaaaaaaaaaa")).unwrap();
+        assert!(remote_servers(t.path()).is_err());
+        let empty = tempfile::tempdir().unwrap();
+        assert!(remote_servers(empty.path()).unwrap().is_empty());
+        std::fs::write(empty.path().join(REMOTE_DIR), "x").unwrap();
+        assert!(remote_servers(empty.path()).is_err());
+        assert!(path.exists() && tmp.exists() && bad.iter().all(|f| !f.exists()));
+    }
+
+    /// 改名、刪除：session 紀錄已不在、server 還沒停止時也拒絕；別的 Agent 的不影響，讀不到紀錄時拒絕
+    #[test]
+    fn leftover_remote_servers_block_renaming() {
+        let t = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&t.path().join("u")).unwrap();
+        let state = home.path(home::STATE);
+        assert!(check_idle(&home, "main").is_ok());
+        let file = record_remote_server(&state, "0123456789abcdef", "default", "main")
+            .unwrap()
+            .path;
+        assert!(check_idle(&home, "main").unwrap_err().0.contains("Remote Control"));
+        assert!(check_idle(&home, "dev").is_ok());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(check_idle(&home, "main").is_err());
+    }
+
+    /// 停止的 script 只停止這個 session 的程序 (含不理會 TERM 的)，`uran-bg` 的背景程式、其他 session 與只是提到 id 的程序不受影響
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_stop_script_only_ends_its_session() {
+        let spawn = |sid: &str, script: &str, arg: &str| {
+            std::process::Command::new("sh")
+                .args(["-c", script, "sh", arg])
+                .env("URAN_SESSION", sid)
+                .spawn()
+                .unwrap()
+        };
+        let (mine, other) = (new_session_id(), new_session_id());
+        let mut gone = [
+            spawn(&mine, "exec sleep 60", ""),
+            // 繞過：其他變數的值含 `\c`、換行與看起來像 URAN_BG 的內容
+            std::process::Command::new("sleep")
+                .arg("60")
+                .env_clear()
+                .env("A", "x\\c")
+                .env("B", "x\\nURAN_BG=x")
+                .env("C", "x\nURAN_BG=x")
+                .env("PATH", std::env::var_os("PATH").unwrap())
+                .env("URAN_SESSION", &mine)
+                .spawn()
+                .unwrap(),
+            spawn(&mine, "trap '' TERM; while :; do sleep 1; done", ""),
+        ];
+        let mut background = std::process::Command::new("sleep");
+        background.arg("60").env("URAN_SESSION", &mine).env("URAN_BG", "web");
+        let mut kept = [
+            background.spawn().unwrap(),
+            spawn(&other, "exec sleep 60", ""),
+            std::process::Command::new("sleep")
+                .arg("60")
+                .env("URAN_SESSION", &other)
+                .env("C", format!("x\nURAN_SESSION={mine}"))
+                .spawn()
+                .unwrap(),
+            spawn(&other, "while :; do sleep 1; done", &format!("URAN_SESSION={mine}")),
+        ];
+        // 等 exec 完成，環境變數才在 /proc 看得到
+        std::thread::sleep(Duration::from_millis(300));
+        let waiting = std::thread::spawn(move || {
+            gone.iter_mut().for_each(|c| {
+                c.wait().unwrap();
+            })
+        });
+        let ok = std::process::Command::new("sh")
+            .args(["-c", STOP_SCRIPT, "sh", &mine])
+            .env_remove("URAN_SESSION")
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        waiting.join().unwrap();
+        for c in &mut kept {
+            assert!(c.try_wait().unwrap().is_none(), "another session was stopped");
+            c.kill().unwrap();
+            c.wait().unwrap();
+        }
     }
 
     #[test]
@@ -2077,7 +2697,12 @@ mod tests {
         let dir = tmp.path().join("sessions");
         std::fs::create_dir(&dir).unwrap();
         let record = dir.join(std::process::id().to_string());
-        for (kind, turns) in [(SessionKind::Agent, 0), (SessionKind::Chat, 1), (SessionKind::Auto, 1)] {
+        for (kind, turns) in [
+            (SessionKind::Agent, 0),
+            (SessionKind::Remote, 0),
+            (SessionKind::Chat, 1),
+            (SessionKind::Auto, 1),
+        ] {
             let label = session_label(kind, "main", "0123456789abcdef", "default", None);
             std::fs::write(&record, label).unwrap();
             assert_eq!(super::live_turns(tmp.path()), turns, "{kind:?}");

@@ -317,6 +317,26 @@ pub struct ChatView {
     /// Thread 的 effort (`spawn_thread` 指定的；省略時為 None，用 Agent 的設定)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// 等配額重置後續跑 (`docs/tasks.md`「配額用完後續跑」)；沒有等待時為 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_wait: Option<QuotaWaitView>,
+}
+
+/// 對話在等配額重置
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct QuotaWaitView {
+    /// `5h`、`7d`
+    pub window: String,
+    /// 續跑的時間 (ms)
+    pub resume_ms: i64,
+    /// 第幾次因配額中斷
+    pub attempts: u32,
+    /// `limit` (回合被擋下)、`agent` (agent 預約)
+    pub source: String,
+    /// agent 預約時留下的交接 (core 已遮蔽；不可信的文字，只以純文字顯示)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// 計畫最多顯示的項目數 (多的不記錄)

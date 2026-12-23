@@ -9,7 +9,7 @@ import { eachInOrder } from "../src/lib/batch";
 import { amendDraft, batchError, checkAnswer, checkIid, checkProject, inScope, mrRequest } from "../src/pages/Tasks";
 import { needsHuman } from "../src/lib/taskList";
 import { buildEnvironment } from "../src/pages/Environments";
-import { agentBody, agentForm, joinList, mergeAgent, modesForm, handoffLoosening, pendingLoosening, type AgentForm } from "../src/lib/agentForm";
+import { agentBody, agentFieldText, agentForm, joinList, mergeAgent, modesForm, handoffLoosening, pendingLoosening, quotaResumeLoosens, type AgentForm } from "../src/lib/agentForm";
 import { parsePermissionMode } from "../src/lib/agentModel";
 import { modeState } from "../src/lib/modes";
 import type { AgentDetail } from "../src/api/types";
@@ -140,7 +140,7 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     coordinates: ["x", "y"],
   } as unknown as AgentDetail;
   const modes = modeState(detail);
-  const same = { environment: "web", model: "opus", permission_mode: "plan", modes: { ...modes, picked: ["y", "x"] }, icon: "", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", pending_approvals: "", pending_per_action: "", notify: "", confirm_later: true, effort: "", handoff_to: "", disabled_tools: [] as string[] };
+  const same = { environment: "web", model: "opus", permission_mode: "plan", modes: { ...modes, picked: ["y", "x"] }, icon: "", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", pending_approvals: "", pending_per_action: "", notify: "", confirm_later: true, quota_resume: "", effort: "", handoff_to: "", disabled_tools: [] as string[] };
   /** 表單的值 (同 Agent 頁的欄位) 與伺服器的不同 */
   const agentDirty = (d: AgentDetail, { modes, disabled_tools, ...x }: typeof same) => {
     const form: AgentForm = { ...x, model: x.model.trim(), permission_mode: parsePermissionMode(x.permission_mode) ?? "", disabled_tools: joinList(disabled_tools), ...modesForm(modes) };
@@ -155,7 +155,7 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     const body = agentBody(fresh, mine.form);
     expect(body).toMatchObject({ name: "main", model: "sonnet", permission_mode: "auto", coordinates: ["*"], icon: "rocket" });
     // 沒改過的不送 (舊版 core 不認得)
-    for (const k of ["effort", "modes", "thread_depth", "approves", "pending_approvals", "pending_per_action", "notify", "confirm_later"]) expect(k in body, k).toBe(false);
+    for (const k of ["effort", "modes", "thread_depth", "approves", "pending_approvals", "pending_per_action", "notify", "confirm_later", "quota_resume"]) expect(k in body, k).toBe(false);
     const both = mergeAgent({ base, draft: { ...base, model: "haiku" } }, fresh);
     expect(both.clash).toEqual(["model"]);
     expect(agentBody(fresh, both.form)).toMatchObject({ model: "haiku", permission_mode: "auto" });
@@ -170,6 +170,23 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     expect(agentBody(off, { ...agentForm(off), notify: "" })).toMatchObject({ notify: null });
     // 明確設為 true 同預設
     expect(agentForm({ ...detail, notify: true }).notify).toBe("");
+  });
+  it("配額用完後：改過才送，清空送 null", () => {
+    const base = agentForm(detail);
+    expect(agentBody(detail, { ...base, quota_resume: "notify" })).toMatchObject({ quota_resume: "notify" });
+    const set = { ...detail, quota_resume: "off" };
+    expect(agentBody(set, { ...agentForm(set), quota_resume: "" })).toMatchObject({ quota_resume: null });
+    expect(agentFieldText("quota_resume", { ...base, quota_resume: "notify" })).toBe("只通知");
+  });
+  it("配額續跑：改成 auto (含清空成預設) 才算放寬；大小寫不同的值不算 auto", () => {
+    const base = agentForm(detail);
+    const loosens = (from: string, to: string) => quotaResumeLoosens({ ...base, quota_resume: from }, { ...base, quota_resume: to });
+    expect(loosens("off", "auto")).toBe(true);
+    expect(loosens("notify", "")).toBe(true);
+    expect(loosens("off", "AUTO")).toBe(false);
+    expect(loosens("off", "notify")).toBe(false);
+    expect(loosens("", "off")).toBe(false);
+    expect(loosens("auto", "")).toBe(false);
   });
   it("等待中的核准上限：改過才送，清空送 null；提高 (含和預設比) 才算放寬", () => {
     const base = agentForm(detail);
@@ -256,7 +273,7 @@ describe("核准的風險", () => {
     expect(approvalRisk("package").icon).toBe("info");
     // Agent 的提問：低風險，原因說明核准不執行任何操作；摘要由 core 加上「<agent> asks:」開頭，假冒 FORCE PUSH 不會開頭
     expect(approvalRisk("ask", "dev asks: FORCE PUSH: replaces abc").risk).toBe("low");
-    expect(approvalRisk("ask").reason).toBe("只是回答，不執行操作");
+    expect(approvalRisk("ask").reason).toBe("只是問你的意見，不會執行任何操作。");
   });
   it("摘要的前幾行", () => {
     expect(firstLines("a\nb\nc", 5)).toEqual({ head: "a\nb\nc", more: false });

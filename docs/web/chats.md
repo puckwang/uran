@@ -248,7 +248,9 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `GET /api/chats/events?id=&after=&before=` | `before` 空白：`after` 之後的事件，一次最多 200 筆、合計約 768 KiB (至少一筆)；還有更多時 `more`，以最後一筆的 `seq` 接著讀 |
 | | 有 `before`：`after` 之後、`before` 之前最新的事件，上限相同；前面還有時 `more`，以第一筆的 `seq` 當 `before` 往前讀 |
 | `POST /api/chats/start` | 開始：`{agent, text}`，或 `{agent, task_id, chat_id?}`；回 `{id}` |
-| `POST /api/chats/send` | 下一句：`{id, text}`；回合進行中時排入 (最多 5 則)，回合結束後合併成下一個回合 |
+| `POST /api/chats/send` | 下一句：`{id, text}`；回合進行中或等配額重置時排入 (最多 5 則)，回合結束後合併成下一個回合 (等配額時接在續跑的固定訊息後面) |
+| `POST /api/chats/resume_now` | 等配額重置的對話立即續跑：`{id}` (見[配額用完後續跑](../tasks.md#配額用完後續跑)) |
+| `POST /api/chats/resume_cancel` | 取消配額重置後的續跑：`{id}` |
 | `POST /api/chats/unqueue` | 取消排入：`{id, queue_id}` |
 | `POST /api/chats/stop` | 停止回合：`{id}` |
 | `POST /api/chats/close` | 封存：`{id}` |

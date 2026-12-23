@@ -1175,7 +1175,11 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             // 先確認還在等待 (含已過期)：不存在或已處理的不寫稽核 (稽核只記真正送出的決定)
             s.expire().map_err(internal)?;
             match s.approval(id_i64(a.id)).map_err(internal)? {
-                Some(ap) if ap.status == "pending" => {}
+                Some(ap) if ap.status == "pending" => {
+                    if a.approve {
+                        super::envs::check_applicable(&load_cfg(ctx)?, &ap).map_err(|e| mask.field(&e.0))?;
+                    }
+                }
                 // 已核准但套用失敗 (套件、轉送、轉移)：再核准一次即重試套用 (編輯內容與拒絕不接受)
                 Some(ap) if a.approve && a.text.is_none() && a.confirm.is_none() && super::envs::reapplicable(&ap) => {
                     audit_first(
@@ -1438,6 +1442,8 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsStart(a) => super::web_chats::start(ctx, mask, actor, a),
         Op::ChatsSend(a) => super::web_chats::send(ctx, mask, actor, a),
         Op::ChatsStop(a) => super::web_chats::stop(ctx, actor, a),
+        Op::ChatsResumeNow(a) => super::web_chats::resume_now(ctx, actor, a),
+        Op::ChatsResumeCancel(a) => super::web_chats::resume_cancel(ctx, actor, a),
         Op::ChatsClose(a) => super::web_chats::close(ctx, actor, a),
         Op::ChatsReopen(a) => super::web_chats::reopen(ctx, actor, a),
         Op::ChatsRename(a) => super::web_chats::rename(ctx, actor, a),
@@ -3041,6 +3047,34 @@ mod tests {
         assert_eq!(decide(true, "")["ok"], false, "already applied");
     }
 
+    /// 永久轉送已滿時核准：回錯誤、維持 pending、不寫稽核 (沒有送出決定)；仍可拒絕
+    #[test]
+    fn approving_a_forward_that_does_not_fit_keeps_it_pending() {
+        let (_t, c) = ctx();
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.environments.entry("default".into()).or_default().forwards =
+            (20000..).take(crate::agents::MAX_ENV_FORWARDS).collect();
+        cfg.save(&c.home).unwrap();
+        let s = Store::open(&c.home).unwrap();
+        let id = s
+            .request_approval(0, "main", daemon::FORWARD_ACTION, "h", "s", "default 5173")
+            .unwrap();
+        let decide = |approve: bool| {
+            call(
+                &c,
+                &format!(
+                    r#"{{"id":2,"op":"approvals.decide","actor":"uran","args":{{"id":{id},"approve":{approve}}}}}"#
+                ),
+            )
+        };
+        let r = decide(true);
+        assert!(r["error"].as_str().unwrap().contains("still pending"), "{r}");
+        assert_eq!(s.approval(id).unwrap().unwrap().status, "pending");
+        assert!(!audit_lines(&c).contains("approvals.decide"));
+        assert_eq!(decide(false)["ok"], true);
+        assert_eq!(s.approval(id).unwrap().unwrap().status, "denied");
+    }
+
     /// 稽核寫入後核准才失敗 (compare-and-swap：例如任務在這之間被取消)：補寫 `result: conflict` 的稽核
     #[test]
     fn decide_conflicts_are_audited() {
@@ -3532,6 +3566,24 @@ mod tests {
             (&json!("off"), &json!(task)),
             "{r}"
         );
+        // 等配額重置的任務：claim 著沒有 session 是正常的，不算卡住
+        s.quota_wait_put(&crate::tasks::quota_waits::Wait {
+            chat: "44444444-4444-4444-8444-444444444444".into(),
+            agent: "main".into(),
+            window: crate::tasks::quota_waits::Window::FiveHour,
+            reset_at: 0,
+            resume_ms: i64::MAX / 2,
+            attempts: 1,
+            source: "limit".into(),
+            note: None,
+            task_id: Some(task),
+            resumed: false,
+            created_ms: 0,
+        })
+        .unwrap();
+        let r = call(&c, r#"{"id":3,"op":"agents.list","actor":"uran","args":{}}"#);
+        assert_eq!(r["result"][1]["stuck_task"], json!(null), "{r}");
+        s.quota_wait_remove("44444444-4444-4444-8444-444444444444").unwrap();
         s.complete(task, "main", crate::tasks::Status::Done, "ok").unwrap();
         let line = format!(r#"{{"id":4,"op":"tasks.cancel","actor":"uran","args":{{"id":{task}}}}}"#);
         let r = call(&c, &line);
@@ -5575,6 +5627,24 @@ mod tests {
         let claimed = s.add("x", "", "user").unwrap();
         s.claim(claimed, "dev").unwrap();
         want.push((claimed, "stuck"));
+        // 等配額重置後續跑的任務：等待 (不算卡住)，對話是要續跑的那段
+        let quota = s.add("x", "", "user").unwrap();
+        s.claim(quota, "dev").unwrap();
+        s.quota_wait_put(&crate::tasks::quota_waits::Wait {
+            chat: "ffffffff-0000-4000-8000-000000000000".into(),
+            agent: "dev".into(),
+            window: crate::tasks::quota_waits::Window::FiveHour,
+            reset_at: 0,
+            resume_ms: i64::MAX / 2,
+            attempts: 1,
+            source: "limit".into(),
+            note: None,
+            task_id: Some(quota),
+            resumed: false,
+            created_ms: 0,
+        })
+        .unwrap();
+        want.push((quota, "quota"));
         let run = s.add("x", "", "user").unwrap();
         s.claim(run, "dev").unwrap();
         s.auto_run_start("dev", run, "0123456789abcdef").unwrap();
@@ -5599,7 +5669,7 @@ mod tests {
         };
         let r = status();
         assert_eq!(list(&r), named(&want), "{r}");
-        assert_eq!(r["active_total"], 11);
+        assert_eq!(r["active_total"], 12);
         assert!(!r.to_string().contains("topsecretvalue"), "{r}");
         assert_eq!(stuck(), json!(moved));
         let running: Vec<_> = r["agents"]
@@ -5638,7 +5708,7 @@ mod tests {
         let r = status();
         assert_eq!(
             (r["active"].as_array().unwrap().len(), &r["active_total"]),
-            (100, &json!(111))
+            (100, &json!(112))
         );
         assert!(list(&r).iter().all(|(id, _)| *id > queued));
     }

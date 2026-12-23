@@ -200,6 +200,7 @@ const EVENT_TEXT: readonly (readonly [string, string])[] = [
   ["approval_revoked", "核准已撤銷"],
   ["approval_used", "核准已使用"],
   ["approval_failed", "核准後執行失敗"],
+  ["approval_reopened", "核准放回等待中"],
   ["clone", "clone"],
   ["push", "push"],
   ["created mr", "開 MR"],

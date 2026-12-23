@@ -75,8 +75,9 @@ start)
 	printf '%q ' "$@" >"$dir/$name.cmd"
 	printf '%s\n' "$cwd" >"$dir/$name.cwd"
 	printf '\n=== %s start: %s\n' "$(date -u +%FT%TZ)" "$(cat "$dir/$name.cmd")" >>"$dir/$name.log"
-	# setsid：新的 session 與 process group (回合結束時不會一起被結束)；stdin 關閉
-	(cd "$cwd" && exec setsid "$@" </dev/null >>"$dir/$name.log" 2>&1) &
+	# setsid：新的 session 與 process group (回合結束時不會一起被結束)；stdin 關閉。
+	# URAN_BG：uran 停止 Remote Control 的 server 時略過背景程式 (core/src/commands/agent.rs 的 STOP_SCRIPT)
+	(cd "$cwd" && export URAN_BG="$name" && exec setsid "$@" </dev/null >>"$dir/$name.log" 2>&1) &
 	pid=$!
 	echo "$pid $(started "$pid") $(started 1)" >"$dir/$name.pid"
 	sleep 1

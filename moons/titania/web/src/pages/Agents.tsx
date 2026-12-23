@@ -24,7 +24,7 @@ import { checkName, checkSettingsJson, liveName, NAME_MAX, NAME_RULE, runSeconds
 import { formatMs, formatNumber, query } from "../lib/format";
 import { agentLabel, chatLabel } from "../lib/labels";
 import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
-import { agentBody, agentFieldLabel, agentFieldText, agentForm, formModes, handoffLoosening, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, splitNames, type AgentForm } from "../lib/agentForm";
+import { agentBody, agentFieldLabel, agentFieldText, agentForm, formModes, handoffLoosening, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, QUOTA_RESUME_LABEL, quotaResumeLoosens, splitNames, type AgentForm } from "../lib/agentForm";
 import { useServerDraft } from "../lib/serverDraft";
 import { discardUnsaved, useUnsaved } from "../lib/unsaved";
 import { usePageDetail } from "../lib/pageTitle";
@@ -395,7 +395,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
   };
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   /** 儲存前的確認：先是會蓋掉的別處修改，再來是放寬的項目 */
-  const [ask, setAsk] = useState<{ clash: Clash[]; loosen: string[]; risks: [string, string][]; instant: boolean; wider: string[]; pending: string[]; handoff: string[]; body: Record<string, unknown>; sent: AgentForm; form: AgentForm } | null>(null);
+  const [ask, setAsk] = useState<{ clash: Clash[]; loosen: string[]; risks: [string, string][]; instant: boolean; wider: string[]; pending: string[]; handoff: string[]; quota: boolean; body: Record<string, unknown>; sent: AgentForm; form: AgentForm } | null>(null);
   // 儲存時有錯：切到出錯的區塊並移到那個欄位
   const form = useRef<HTMLFormElement>(null);
   const [wrong, setWrong] = useState<{ section: AgentSection; field: string } | null>(null);
@@ -450,6 +450,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
         handoff: handoffLoosening(server, merged.form),
         risks: approveRisks(modeState(fresh), formModes(merged.form)),
         instant: instantApproval(modeState(fresh), formModes(merged.form)),
+        quota: quotaResumeLoosens(server, merged.form),
         // 換到較寬的環境 (同 uran env assign 的 --yes)
         wider: merged.form.environment === fresh.environment ? [] : moveWidens(envs.find((e) => e.name === fresh.environment), envs.find((e) => e.name === merged.form.environment)),
         body: agentBody(fresh, merged.form),
@@ -518,6 +519,10 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
           <div className="ag-mode">
             <Switch label={agentFieldLabel("confirm_later")} checked={f.confirm_later} onChange={set("confirm_later")} />
             <InfoTip id="ag-cf-help" text="Agent 先做、之後改得回來的決定，記成一筆待確認後繼續工作，你之後在頂列的「待確認」逐筆回答。關閉時 Agent 沒有這個 tool" label="記下待確認的說明" />
+          </div>
+          <div className="ag-mode">
+            <SelectField name="quota_resume" label={agentFieldLabel("quota_resume")} value={f.quota_resume} options={withCurrent(Object.entries(QUOTA_RESUME_LABEL).map(([value, label]) => ({ value, label })), f.quota_resume)} onChange={set("quota_resume")} />
+            <InfoTip id="ag-quota-help" text="WebUI 對話、Thread 與任務的回合因訂閱配額用完而中斷時：在重置後 1 分鐘以同一個 session 續跑 (同一段對話最多 3 次)，或只在對話中通知。Agent 也可以在快用完時自己預約。互動 session 不受影響。Agent 不能自己改" label="配額用完後的說明" />
           </div>
         </div>
         <h3 className="ag-h3">頭像</h3>
@@ -588,20 +593,21 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
         }}
       />
       <Confirm
-        message={ask && ask.clash.length === 0 && loosens(ask) ? [ask.loosen.length > 0 && `放寬 ${detail.name} 的工作模式：${ask.loosen.join("、")}`, ask.wider.length > 0 && `把 ${detail.name} 換到較寬的環境 ${ask.form.environment}`, ask.pending.length > 0 && `提高 ${detail.name} 等待中的核准上限`, ask.handoff.length > 0 && `讓 ${detail.name} 把檔案交給 ${ask.handoff.join("、")}`].filter(Boolean).join("；") : null}
+        message={ask && ask.clash.length === 0 && loosens(ask) ? [ask.loosen.length > 0 && `放寬 ${detail.name} 的工作模式：${ask.loosen.join("、")}`, ask.wider.length > 0 && `把 ${detail.name} 換到較寬的環境 ${ask.form.environment}`, ask.pending.length > 0 && `提高 ${detail.name} 等待中的核准上限`, ask.handoff.length > 0 && `讓 ${detail.name} 把檔案交給 ${ask.handoff.join("、")}`, ask.quota && `讓 ${detail.name} 在配額重置後自動續跑`].filter(Boolean).join("；") : null}
         facts={[
           ...(ask && ask.wider.length > 0 ? [["多了", <Txt className="mono" value={ask.wider.join("；")} />] as const] : []),
           ...(ask && ask.pending.length > 0 ? [["上限", ask.pending.join("；")] as const, ["影響", "這個 Agent 可以同時送出更多請求，重要的可能較難看到"] as const] : []),
           ...(ask && ask.handoff.length > 0 ? [["交接檔案", "對方可能讀到帶提示注入的內容；對方的環境白名單較寬時，資料可能從那邊送出"] as const] : []),
           ...(ask ? ask.risks : []),
+          ...(ask && ask.quota ? [["影響", "配額重置後，uran 會自己替這個 Agent 開回合，接著做被中斷的工作"] as const] : []),
           ...(ask && ask.loosen.length > 0 ? LOOSEN_FACTS : [["稽核", "記為放寬 (loosening)"] as const]),
         ]}
-        title={!ask || ask.loosen.length > 0 ? "放寬工作模式" : ask.wider.length > 0 ? "換到較寬的環境" : ask.pending.length > 0 ? "提高等待中的核准上限" : "允許交接檔案"}
+        title={!ask || ask.loosen.length > 0 ? "放寬工作模式" : ask.wider.length > 0 ? "換到較寬的環境" : ask.pending.length > 0 ? "提高等待中的核准上限" : ask.handoff.length > 0 ? "允許交接檔案" : "配額重置後自動續跑"}
         confirmLabel="儲存"
         onCancel={() => setAsk(null)}
         onConfirm={() => {
           // 立即生效不能取消：再確認一次
-          if (ask?.instant) return setAsk({ ...ask, loosen: [], wider: [], pending: [], handoff: [] });
+          if (ask?.instant) return setAsk({ ...ask, loosen: [], wider: [], pending: [], handoff: [], quota: false });
           setAsk(null);
           if (ask) void act.run(() => send(ask));
         }}
@@ -626,7 +632,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
 }
 
 /** 有要先確認的放寬 (工作模式、較寬的環境、等待中的核准上限、交接檔案) */
-const loosens = (x: { loosen: string[]; wider: string[]; pending: string[]; handoff: string[] }) => x.loosen.length + x.wider.length + x.pending.length + x.handoff.length > 0;
+const loosens = (x: { loosen: string[]; wider: string[]; pending: string[]; handoff: string[]; quota: boolean }) => x.loosen.length + x.wider.length + x.pending.length + x.handoff.length > 0 || x.quota;
 
 /** effort 的選項：空字串為 Claude Code 的預設 */
 const EFFORT_OPTIONS = [{ value: "", label: "預設 (Claude Code)" }, ...EFFORTS.map((e) => ({ value: e, label: e }))];

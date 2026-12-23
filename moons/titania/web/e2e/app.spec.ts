@@ -347,7 +347,7 @@ test("核准：卡片 (核准後移到已處理、導覽的待核准數)", async
   // 拆不出欄位的核准先看全文；關閉不送出
   await card.getByRole("button", { name: "看全文後核准" }).click();
   const dlg = page.getByRole("dialog", { name: "看全文後核准" });
-  await expect(dlg).toContainText("會觸發 CI");
+  await expect(dlg).toContainText("GitLab 可能會跑 CI");
   await expect(dlg).toContainText("allow_failure: true");
   await page.keyboard.press("Escape");
   await expect(card).toBeVisible();

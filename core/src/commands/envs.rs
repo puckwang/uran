@@ -809,6 +809,42 @@ pub fn reapplicable(ap: &crate::tasks::Approval) -> bool {
     ap.status == "approved" && APPLIED_ACTIONS.contains(&ap.action.as_str())
 }
 
+/// 加入永久轉送並檢查整份設定；已在轉送的不變
+pub fn add_forward(cfg: &mut Config, env: &str, port: u16) -> Result<()> {
+    let e = cfg.environments.entry(env.to_string()).or_default();
+    if !e.forwards.contains(&port) {
+        e.forward_room(env)?;
+        e.forwards.push(port);
+    }
+    if cfg.db.forward == Some(port) {
+        return Err(Error::new(format!(
+            "port {port} is used by the permanent forward of the database (db.forward)"
+        )));
+    }
+    cfg.check()
+}
+
+/// 核准前確認現在能不能套用：永久轉送已滿或 port 有衝突時不核准，核准維持 pending，
+/// 使用者處理後可再核准，或拒絕。內容不合、Environment 已刪除的照常核准，由 [`after_approval`] 改為 denied
+pub fn check_applicable(cfg: &Config, ap: &crate::tasks::Approval) -> Result<()> {
+    let target = ap
+        .detail
+        .split_once(' ')
+        .and_then(|(e, p)| Some((e, p.parse::<u16>().ok()?)));
+    match target {
+        Some((env, port))
+            if ap.action == super::daemon::FORWARD_ACTION && agents::environment(&cfg.environments, env).is_some() =>
+        {
+            add_forward(&mut cfg.clone(), env, port).map_err(|e| still_pending(ap.id, &e))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn still_pending(id: i64, why: &Error) -> Error {
+    Error::new(format!("{} (not approved: approval {id} is still pending)", why.0))
+}
+
 /// 核准後的設定變更 (核准本身已寫入)：`package` 加入白名單、`forward` 加入轉送、`transfer` 轉移任務、
 /// `setting` 改設定或加網域 ([`super::uran_skill::apply`])。
 /// 其他核准由 agent 重試時使用。
@@ -816,6 +852,7 @@ pub fn reapplicable(ap: &crate::tasks::Approval) -> bool {
 /// | 失敗 | 結果 |
 /// |---|---|
 /// | 暫時的 (等鎖逾時、讀不到設定、稽核或存檔失敗) | 保持 approved：daemon 每 30 秒重試 ([`retry_approvals`])，使用者也可再核准一次，過期後停止 |
+/// | 永久轉送已滿或 port 有衝突 | 放回 pending 並記 `approval_reopened`：使用者處理後再核准，或拒絕 |
 /// | 不能套用 (內容不合、Environment 已刪除、任務已不是 agent 的) | 改為 denied 並記 `approval_failed`：agent 以 `approval_status` 得知，可重新申請 |
 ///
 /// 狀態在鎖內重查：同時套用 (daemon 重試與使用者核准) 時只有一個生效
@@ -917,12 +954,12 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
             if agents::environment(&cfg.environments, &env).is_none() {
                 return refuse_approved(store, &ap, &format!("no environment {env}"));
             }
-            let e = cfg.environments.entry(env.clone()).or_default();
-            if !e.forwards.contains(&port) {
-                e.forwards.push(port);
-            }
-            if let Err(e) = cfg.check() {
-                return refuse_approved(store, &ap, &e.0);
+            // 核准前確認過 ([`check_applicable`])，之後才滿或有衝突：放回等待中，由使用者決定
+            if let Err(e) = add_forward(&mut cfg, &env, port) {
+                if store.reopen_approval(id)? {
+                    let _ = store.event(ap.task_id, "uran", &format!("approval_reopened {id}: {}", e.0));
+                }
+                return Err(still_pending(id, &e));
             }
             audit_required(
                 ctx,
@@ -1237,6 +1274,97 @@ mod tests {
         let store = Store::open(&home).unwrap();
         let ctx = Context::for_test(home, cfg);
         (tmp, ctx, store)
+    }
+
+    /// 永久轉送已滿或 port 有衝突：不核准、維持 pending (CLI 與主對話代核准相同)；處理後可以核准
+    #[test]
+    fn forwards_that_do_not_fit_stay_pending() {
+        use super::super::daemon::FORWARD_ACTION;
+        use crate::cli::ApprovalCmd;
+        let (_t, ctx, store) = env_ctx();
+        let set = |forwards: Vec<u16>, db: Option<u16>| {
+            let mut cfg = ctx.cfg.clone();
+            cfg.environments.entry("web".into()).or_default().forwards = forwards;
+            cfg.db.forward = db;
+            cfg.save(&ctx.home).unwrap();
+        };
+        let ask = |detail: &str| {
+            store
+                .request_approval(0, "a", FORWARD_ACTION, detail, "s", detail)
+                .unwrap()
+        };
+        let now = || super::super::web::fresh(&ctx, Config::load(&ctx.home).unwrap());
+        let approve = |id| super::super::task::approval(&now(), ApprovalCmd::Approve { id });
+        let status = |id| store.approval(id).unwrap().unwrap().status;
+        let full: Vec<u16> = (20000..).take(agents::MAX_ENV_FORWARDS).collect();
+        let id = ask("web 5173");
+        set(full.clone(), None);
+        let e = approve(id).unwrap_err().0;
+        assert!(e.contains("(20000, 20001, ") && e.contains("still pending"), "{e}");
+        assert!(e.chars().count() <= 300, "titania cuts longer errors: {}", e.len());
+        assert_eq!(status(id), "pending");
+        // db.forward 用了同一個 port
+        set(vec![], Some(5173));
+        let e = approve(id).unwrap_err().0;
+        assert!(
+            e.contains("used by the permanent forward of the database") && e.contains("still pending"),
+            "{e}"
+        );
+        assert_eq!(status(id), "pending");
+        // 核准之後才滿 (同時核准兩筆、權限模式自動核准)：放回 pending，不改成 denied，也不會之後自己套用
+        set(full.clone(), None);
+        store.decide(id, true).unwrap();
+        retry_approvals(&ctx);
+        assert_eq!(status(id), "pending");
+        assert_eq!(store.approval(id).unwrap().unwrap().decided_by, None);
+        set(full[1..].to_vec(), None);
+        retry_approvals(&ctx);
+        assert_eq!(status(id), "pending");
+        // 繞過：等待中、已拒絕、已使用、已過期的不能經「放回等待中」復活
+        assert!(!store.reopen_approval(id).unwrap(), "pending");
+        for end in ["denied", "used", "expired"] {
+            let x = ask(&format!("web 60{}", end.len()));
+            let db = rusqlite::Connection::open(ctx.home.path(crate::tasks::FILE)).unwrap();
+            db.execute(
+                "UPDATE approvals SET status = ?2 WHERE id = ?1",
+                rusqlite::params![x, end],
+            )
+            .unwrap();
+            assert!(!store.reopen_approval(x).unwrap(), "{end}");
+            assert_eq!(status(x), end);
+            assert!(approve(x).is_err(), "{end}");
+            assert_eq!(status(x), end);
+        }
+        // 繞過：Environment 名稱的變形、超出範圍的 port 不會寫進設定
+        for bad in [
+            "WEB 5175",
+            "web 80",
+            "web 0x1437",
+            "web 70000",
+            "web  5175",
+            "../web 5175",
+        ] {
+            let x = ask(bad);
+            assert!(approve(x).is_err(), "{bad}");
+            assert_ne!(status(x), "used", "{bad}");
+        }
+        assert_eq!(Config::load(&ctx.home).unwrap().environments["web"].forwards, full[1..]);
+        // 停掉一個後可以核准；已在轉送的 port 不受上限影響
+        set(full[1..].to_vec(), None);
+        approve(id).unwrap();
+        assert_eq!(status(id), "used");
+        let mut want = full[1..].to_vec();
+        want.push(5173);
+        assert_eq!(Config::load(&ctx.home).unwrap().environments["web"].forwards, want);
+        let same = ask("web 20001");
+        approve(same).unwrap();
+        assert_eq!(status(same), "used");
+        assert_eq!(Config::load(&ctx.home).unwrap().environments["web"].forwards, want);
+        // 已滿時仍可拒絕
+        let no = ask("web 5174");
+        assert!(approve(no).is_err());
+        super::super::task::approval(&ctx, ApprovalCmd::Deny { id: no }).unwrap();
+        assert_eq!(status(no), "denied");
     }
 
     /// 核准的元件在背景安裝：核准本身不改設定；Environment 已刪除時改為 denied，
