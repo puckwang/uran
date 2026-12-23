@@ -99,7 +99,7 @@ jobs:
 
   build:
     needs: [preflight, licenses]
-    runs-on: macos-latest
+    runs-on: macos-15  # 固定 arm64 的版本；macos-latest 會跟著 GitHub 換版
     defaults:
       run:
         working-directory: core
