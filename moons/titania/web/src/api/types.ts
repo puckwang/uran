@@ -509,6 +509,8 @@ export interface AgentDetail {
   permission_mode: string | null;
   /** 這個 Agent 的對話能開 Thread 指揮的其他 Agent；`["*"]` 為全部 */
   coordinates: string[];
+  /** 可以把檔案交給哪些 Agent；`["*"]` 為全部；舊版 core 省略 */
+  handoff_to?: string[];
   /** 開著的工作模式 (`coordinate`、`tasks`；對話一律開著)；省略時由前端依 coordinates 推定 (lib/modes) */
   modes?: string[];
   /** Thread 最多幾層 (1 到 3)；省略為 1 */
@@ -1214,6 +1216,8 @@ export interface PermitView {
   expires_ms: number;
   /** 可以暫時或永久允許的規則 (編輯 `CLAUDE.md`、`.claude/`) */
   grantable?: string;
+  /** 同一批之後的呼叫，Agent 還沒問到，可以先允許；還沒開始計時 */
+  queued?: boolean;
 }
 
 /** 允許並延長：1 小時、這段對話、永久 (改為通知) */
@@ -1235,7 +1239,8 @@ export interface ChatView {
   created_ms: number;
   updated_ms: number;
   /** 等待回答的權限詢問 (`waiting` 時) */
-  permit: PermitView | null;
+  /** 還沒回答的權限詢問 (可以同時好幾個，`queued` 的在後)；清單為空，只在事件頁帶上 */
+  permits: PermitView[];
   /** Thread 所屬的主對話；主對話與一般對話為 null */
   parent?: string | null;
   /** Thread 最後一次 `report` */
@@ -1300,6 +1305,8 @@ export interface ChatEvent {
   input?: string;
   /** tool 呼叫的 id：結果依它接到呼叫 (之前記錄的事件沒有) */
   tool_use_id?: string;
+  /** `permit`：詢問的 id，回答依它接到詢問 (之前記錄的事件沒有) */
+  request_id?: string;
   /** tool 的結果是錯誤、回合失敗、權限詢問被拒絕 */
   error?: boolean;
   allow?: boolean | null;

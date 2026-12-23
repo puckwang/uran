@@ -223,6 +223,7 @@ const KEYS: &[&str] = &[
     "gitlab.mr.large_mr",
     "gitlab.mr.max_related",
     "gitlab.mr.comment_draft",
+    "gitlab.mr.reviewed_note",
     "gitlab.mr.trigger_users",
     "gitlab.mr.trusted_users",
     "gitlab.issue.label",
@@ -337,6 +338,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.mr.large_mr", Level::Direct),
     ("gitlab.mr.max_related", Level::Direct),
     ("gitlab.mr.comment_draft", Level::Direct),
+    ("gitlab.mr.reviewed_note", Level::Direct),
     ("gitlab.mr.trigger_users", Level::Direct),
     ("gitlab.mr.trusted_users", Level::Direct),
     ("gitlab.issue.label", Level::Direct),
@@ -448,6 +450,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "state_labels"
                 | "decoys"
                 | "comment_draft"
+                | "reviewed_note"
                 | "prevent_sleep"
         );
     Ok(match field {
@@ -1715,6 +1718,20 @@ mod tests {
             assert_eq!(level(key), None, "{key}");
             assert!(apply_web(&cfg, key, Some("20")).is_err(), "{key}");
         }
+    }
+
+    /// gitlab.mr.reviewed_note：預設 true；開關都不是放寬，WebUI 可以直接改；執行中的 daemon 立即套用
+    #[test]
+    fn reviewed_note_key() {
+        let cfg = Config::default();
+        assert!(cfg.gitlab.mr.reviewed_note);
+        let off = apply_set(&cfg, "gitlab.mr.reviewed_note", Some("false")).unwrap();
+        assert!(!off.gitlab.mr.reviewed_note);
+        assert!(!loosening(&cfg, &off) && !loosening(&off, &cfg));
+        assert!(!cfg.gitlab.stricter(&off.gitlab).mr.reviewed_note);
+        assert!(off.gitlab.stricter(&cfg.gitlab).mr.reviewed_note);
+        assert!(apply_set(&cfg, "gitlab.mr.reviewed_note", Some("no")).is_err());
+        assert_eq!(level("gitlab.mr.reviewed_note"), Some(Level::Direct));
     }
 
     /// gitlab.mr.comment_draft：預設 false；開啟不是放寬，關閉 (留言改為直接發出) 是；只接受 true、false

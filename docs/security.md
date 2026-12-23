@@ -51,7 +51,7 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
     - 隔開的方式：秘密、設定、狀態不掛給 agent
         - 可寫掛給 agent 的只有 `agent/home`、`agent/claude`
         - 「讓 Agent 修改」生效中另加 `build/claude/<Environment>/edit/` 的複本
-        - 唯讀掛給 agent 的只有 `claude/`、`agents/`、`environments/<自己的 Environment>/CLAUDE.md`、`mirrors/`
+        - 唯讀掛給 agent 的只有 `claude/`、`agents/`、`environments/<自己的 Environment>/CLAUDE.md`、`mirrors/`、`handoff/`
         - 以及 `build/` 內 uran 產生的設定
         - `agents/` 含所有 Agent 的 Tool 權限
         - 建立後以 mountinfo 驗證，見[掛載](configuration.md#掛載)
@@ -145,6 +145,7 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
     - 隔開的方式：只有登入 WebUI 的使用者能回答，只對那一次呼叫生效；受信任的任務回合也在 WebUI 詢問，10 分鐘沒回答視為拒絕；不受信任的任務不詢問，一律拒絕
         - `deny` 規則不經過詢問；逾時、停止、daemon 重啟都視為拒絕
         - 詢問只接受來自對話所屬 Environment 的固定 IP 與主機紀錄中的 session
+        - [先允許](web/chats.md#一次回答多個)還沒問到的呼叫：只能允許 (不一定會問到，先拒絕不保證有效)；綁定呼叫的 id 與完整輸入的 hash，輪到時不同就重新詢問，只用一次；主對話不能先允許
 - **對話紀錄**
     - 內側：Agent 的輸出、tool 的輸入與結果
     - 外側：瀏覽器
@@ -249,6 +250,9 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - `forward` 設為 notify 時，port 在你看到通知前就轉送到主機的 127.0.0.1
     - 允許編輯 `CLAUDE.md`、`.claude/` 後，寫入的指示會留給之後的 session，push 後也會給 GitLab 上的同事
     - `.claude/settings.json` 的 hooks 在你於主機上對該 repo 執行 Claude Code 時會在主機執行
+- **對話紀錄可被大量輸出擠掉**：每段對話只留最近約 256 MiB，被注入的 agent 可用大量輸出讓較早的步驟從對話中消失
+    - 所有對話合計超過 2 GiB 時由紀錄最多的對話刪起；同時灌滿 8 段以上時，也會少掉其他長對話較早的紀錄
+    - 畫面開頭會說明更早的內容已刪除；tool 呼叫另記在稽核 (保存 90 天)，但它也有總量上限，同樣可能被大量事件擠掉 (見 [prospero 的限制](../moons/prospero/docs/architecture.md))
 - **主對話代核准**：主對話是 LLM，Thread 寫的請求內容 (例如留言) 可能帶提示注入，騙它核准
     - 可以代核准的種類由 `approves` 決定，預設除了 force push、套件、改 Claude 設定以外都開，含 Bash、Edit 等權限詢問，以及推別人的分支、任意留言、以 bot 回覆、MR 的 approve。要逐筆自己看的項目，在 Agent 頁取消勾選
     - `push` 核准後 CI 在 GitLab runner 執行 (可用 CI 變數)，不想交給主對話就從 `approves` 移除 `push`
@@ -266,12 +270,21 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 預設只有最上層的主對話能代核准；`approve_nested` 開啟時中間層的範圍取整條上層的交集、條件取最嚴的，不會比上層大
     - Opus 以 claude 的 init 回報判斷；同一個容器內的程式無法改 core 讀到的 init，但能偽造 hook
 - **「不受信任」只看任務**：Thread 處理過不受信任的任務時，代核准、執行歷程與互傳訊息都排除它
+    - 它的 `report` (≤ 4000 字元) 仍交給主對話，標明是資料、每一行標 `> `：可能帶提示注入，影響主對話之後的動作。主對話不因此標為不受信任
     - 讀過惡意網頁、repo 內容或範圍外 MR 的 Thread 不會因此標為不受信任，它的請求、步驟與訊息仍可能帶提示注入
 - **Thread 的執行歷程**：主對話可以讀下層 Thread 每一步的輸入與結果，跨 Environment 也可以
     - 只遮蔽登記過的秘密；沒登記的秘密會隨結果進到主對話
 - **Thread 互傳訊息** (`peers`，預設關)：訊息是另一段 Thread 寫的，可能帶提示注入
     - 權限較小的 Thread 可以說服權限較大的 Thread 代做，經過它的 Tool 權限與網路白名單
     - 只在同一棵樹內；訊息標為資料，寫進收到的 Thread 的對話與稽核
+- **交接檔案** (`handoff_to`，預設關)：檔案是另一個 Agent 寫的，可能帶提示注入
+    - 權限較小的 Agent 可以用檔案內容說服權限較大的 Agent 代做；只能交給你指定的對象
+    - 指定的對象只限制 tool 與清單：`/handoff` 整個唯讀掛給所有 agent 容器，其他 Agent 刻意去讀仍讀得到 (原檔在 workspace，本來就讀得到)
+    - 來源名稱可以由同一個 Environment 的程序偽造 (agent 名稱沒有認證，同下)
+    - 對方的 Environment 白名單較寬時，資料可以從那邊送出
+    - 秘密只比對登記過的與 key 形狀，壓縮或其他編碼的看不出來
+    - 不在 WebUI 對話的 session，只看 Agent 正在處理的任務與還沒封存的對話：之前在終端機處理過不受信任任務的不會擋
+    - 同一個 Agent 另有受信任的對話正在執行時，處理過不受信任任務的對話可以拿它的 session 冒用 (同一個容器，無法區分)
 - **核准記下的參數**：tasks.db 多存建立核准時的 tool 參數 (留言、MR 描述原文，上限 64 KiB)，以及清洗後實際要送出的全文，核准刪除時一併刪除
     - 同一個 Environment 的 agent 冒用別人的名稱時，可以取回對方的參數 (agent 名稱沒有認證，同上)
 - **組織的 server-managed settings**：優先順序最高，Claude Code 只採用它而略過 uran 的 managed 設定檔
@@ -459,7 +472,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 不分 agent：兩個 agent 在同一處送出完全相同的內容時，後者拿到前者的結果
     - 結果不明 (逾時、GitLab 可能已套用) 的不再送出，要看 GitLab 確認
 - **reviewed 的 reviewer 狀態**：`gitlab.mr.comment_draft` 關閉時以 `bulk_publish` 送出審查並設定 Reviewed 狀態，需要 GitLab 支援
-    - 不支援的版本只會發出留言
+    - 不支援的版本只會發出留言；`gitlab.mr.reviewed_note` 關閉時什麼都不會出現，uran 讀回 reviewer 狀態，確認不了時在結果附警告
     - 送出前清除 bot 在該 MR 的殘留 draft
     - bot 與使用者是同一個帳號時，使用者在該 MR 未送出的 draft 也會被刪除，清除後到送出之間新增的會一起送出
     - `comment_draft` 開啟時只以單則 publish 送出自己建立的那一則，不設 Reviewed 狀態；agent 並行建立的 draft 留給你

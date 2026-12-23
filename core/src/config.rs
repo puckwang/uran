@@ -597,6 +597,8 @@ pub struct MrConfig {
     /// agent 對 MR 的留言 (`comment`、`comment_on`、`review` 的 `request_changes`) 改為 bot 的 draft note
     /// (未發佈，使用者在 WebUI 送出或刪除)
     pub comment_draft: bool,
+    /// `review` 的 `reviewed` 沒有可送的說明時，留下固定的「審查完成」；關閉時只設定 reviewer 狀態
+    pub reviewed_note: bool,
 }
 
 /// MR 的 To-Do 觸發：`reviewer` (指定 bot 為 reviewer)、`mention` (@bot)
@@ -633,6 +635,7 @@ impl Default for MrConfig {
             trusted_users: None,
             triggers: strings(&MR_TRIGGERS),
             comment_draft: false,
+            reviewed_note: true,
         }
     }
 }
@@ -1145,6 +1148,8 @@ impl GitlabConfig {
         g.mr.large_mr = stricter_of(&self.mr.large_mr, &now.mr.large_mr, &["skip", "ask", "review"]);
         g.mr.max_changed_files = self.mr.max_changed_files.min(now.mr.max_changed_files);
         g.mr.comment_draft = self.mr.comment_draft || now.mr.comment_draft;
+        // 不涉及權限：存檔後立即生效
+        g.mr.reviewed_note = now.mr.reviewed_note;
         g.repo_claude.keep = both(&self.repo_claude.keep, &now.repo_claude.keep, same);
         g.comment_visibility = stricter_of(
             &self.comment_visibility,

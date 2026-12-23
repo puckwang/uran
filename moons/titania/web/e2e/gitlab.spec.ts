@@ -871,6 +871,65 @@ test("排隊中的任務已指派：開始時固定為那個 Agent", async ({ pa
   await expect(dlg.getByRole("combobox", { name: "Agent" })).toHaveCount(0);
 });
 
+test("更新 uran 後重新載入：只勾選的 internal note 還在；批次的勾選先問", async ({ page }) => {
+  await login(page);
+  await item(page);
+  await page.route("**/api/gitlab/list?*", (r) => json(r, { items: [row(1)], page: 1, next_page: null }));
+  const d = await open(page);
+  const internal = d.getByRole("checkbox", { name: "internal note" });
+  const stale = page.locator(".stale-bar:visible");
+  await internal.check();
+  await page.request.get("/__e2e/build?id=fedcba9876543210");
+  try {
+    // GitLab 的回應是攔截的，沒有 build id：由別頁的請求發現
+    await page.goto("/#/system");
+    await expect(stale).toBeVisible();
+    await page.goto("/#/gitlab?kind=mr");
+    await page.getByRole("checkbox", { name: "選取 group/app!1" }).check();
+    await stale.getByRole("button", { name: "重新載入" }).click();
+    const ask = page.getByRole("dialog", { name: "重新載入" });
+    await expect(ask).toContainText("放棄 1 項未儲存的變更");
+    await ask.getByRole("button", { name: "仍要重新載入" }).click();
+    await expect(stale).toHaveCount(0);
+    await open(page);
+    await expect(internal).toBeChecked();
+  } finally {
+    await page.request.get("/__e2e/reset");
+  }
+});
+
+test("更新 uran 後重新載入：留言停在「內容像金鑰」時先問", async ({ page }) => {
+  await login(page);
+  await item(page);
+  await page.route("**/api/gitlab/update", (r) => json(r, { error: "the text looks like it contains a key; confirm to send it anyway", key_warning: { confirm: "2".repeat(64), hits: [{ field: "body", line: 1, kind: "glpat-" }], total: 1 } }, 409));
+  await page.request.get("/__e2e/build?id=fedcba9876543210");
+  try {
+    await page.goto("/#/system");
+    const stale = page.locator(".stale-bar:visible");
+    await expect(stale).toBeVisible();
+    const d = await open(page);
+    // uran 回應得慢：等待時送出留言
+    const g = gate();
+    await page.route("**/api/session", async (r) => {
+      await g.p;
+      await r.continue();
+    });
+    await stale.getByRole("button", { name: "重新載入" }).click();
+    await d.locator("textarea").last().fill("像金鑰的內容");
+    await d.getByRole("button", { name: "留言", exact: true }).click();
+    const warning = page.getByRole("dialog", { name: "內容像金鑰" });
+    await expect(warning).toBeVisible();
+    g.done();
+    const ask = page.getByRole("dialog", { name: "重新載入" });
+    await expect(ask).toContainText("放棄 1 項未儲存的變更");
+    await ask.getByRole("button", { name: "取消" }).click();
+    await warning.getByRole("button", { name: "取消" }).click();
+    await expect(d.locator("textarea").last()).toHaveValue("像金鑰的內容");
+  } finally {
+    await page.request.get("/__e2e/reset");
+  }
+});
+
 test("留言：internal note 的勾選與草稿一起保留；送出失敗也還原，成功後清除", async ({ page }) => {
   await login(page);
   const s = await item(page);

@@ -4550,11 +4550,29 @@ mod tests {
             true
         );
         assert!(!loosening(), "narrower");
+        // 交接檔案：省略時保留，多了對象是放寬
+        assert_eq!(save("lead", json!({"handoff_to": ["dev"]}))["ok"], true);
+        assert!(loosening(), "may hand files to dev");
+        assert_eq!(save("lead", json!({}))["ok"], true);
+        let r = call(
+            &c,
+            r#"{"id":4,"op":"agents.get","actor":"uran","args":{"name":"lead"}}"#,
+        );
+        assert_eq!(r["result"]["handoff_to"], json!(["dev"]), "kept when omitted");
+        assert_eq!(save("lead", json!({"handoff_to": ["*"]}))["ok"], true);
+        assert!(loosening(), "all agents");
+        assert_eq!(save("lead", json!({"handoff_to": ["dev"]}))["ok"], true);
+        assert!(!loosening(), "narrower");
         let before = std::fs::read_to_string(c.home.path("settings.toml")).unwrap();
         for bad in [
             json!({"coordinates": ["ghost"]}),
             json!({"coordinates": ["lead"]}),
             json!({"coordinates": ["*", "dev"]}),
+            json!({"handoff_to": ["ghost"]}),
+            json!({"handoff_to": ["lead"]}),
+            json!({"handoff_to": ["*", "dev"]}),
+            json!({"handoff_to": ["dev", "dev"]}),
+            json!({"handoff_to": null}),
             json!({"modes": ["Tasks"]}),
             json!({"modes": ["tasks", "tasks"]}),
             json!({"thread_depth": 4}),
