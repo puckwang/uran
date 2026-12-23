@@ -106,6 +106,7 @@ const REASON: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^the agent reported an error(?:: (.+))?$/s, (m) => `agent 回報錯誤${m[1] ? `：${m[1]}` : ""}`],
   [/^the agent exited \((.+?)\)(?:: (.+))?$/s, (m) => `agent 異常結束 (${m[1]})${m[2] ? `：${m[2]}` : ""}`],
   [/^stopped by the user$/, () => "已由你停止"],
+  // 0.6.1 以前的對話留下的紀錄 (之後的版本不再停止回合)
   [/^the chat reached its ([0-9]+) MiB limit, so the rest of the output is not recorded; the turn was stopped$/, (m) => `對話到達 ${m[1]} MiB 上限，之後的輸出不記錄，回合已停止`],
   [/^stopped$/, () => "Auto 已停止"],
   [/^the task no longer exists$/, () => "任務已不存在"],
@@ -259,6 +260,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [new RegExp(`^${AGENT} is already running ([0-9]+) task\\(s\\) \\(agents\\.\\S+\\.parallel = ([0-9]+)\\); wait for one to finish$`), (m) => `${m[1]} 正在執行 ${m[2]} 個任務 (同時最多 ${m[3]} 個)：等其中一個結束再開始`],
   [/^(?:at most|there are already) ([0-9]+) open chats; (?:close|archive) some first$/, (m) => `開啟的對話已達上限 (${m[1]} 段)：先封存一些`],
   [new RegExp(`^chat \\S+ runs in Environment (\\S+), but ${AGENT} now uses (\\S+); start a new chat$`), (m) => `這段對話在 Environment ${m[1]}，但 ${m[2]} 已改用 ${m[3]}：請開一段新對話`],
+  // 0.6.1 以前取消喚醒時留下的原因 (對話與通知的舊紀錄)
   [/^this chat has reached its size limit; start a new chat$/, () => "這段對話已達大小上限：請開一段新對話"],
   [/^the permission prompt was already answered or expired$/, () => "這個權限詢問已回答過或已過期"],
   [/^the message has already been sent or canceled$/, () => "這則訊息已送出或已取消"],

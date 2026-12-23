@@ -2294,6 +2294,18 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
+    /// agent 等待中的核准總數
+    pub fn pending_total(&self, agent: &str) -> Result<i64> {
+        self.expire()?;
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM approvals WHERE agent = ?1 AND status = 'pending'",
+                [agent],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))
+    }
+
     fn approval_rows(&self, filter: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Approval>> {
         self.expire()?;
         let mut stmt = self

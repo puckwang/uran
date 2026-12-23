@@ -834,14 +834,16 @@ async fn comments_reply_in_the_thread_without_widening_visibility() {
         .and(path("/api/v4/projects/7/merge_requests/3/discussions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
             {"id": "aaa111", "notes": [n(5, true)]},
-            {"id": "bbb222", "notes": [n(6, false), n(7, true)]}
+            {"id": "bbb222", "notes": [n(6, false), n(7, true)]},
+            {"id": "ddd444", "notes": [{"id": 8, "body": "added 1 commit", "author": {"id": 10, "username": "alice"},
+                "created_at": "2026-11-02T00:00:00Z", "system": true}]}
         ])))
         .mount(&s)
         .await;
     Mock::given(method("POST"))
         .and(path("/api/v4/projects/7/merge_requests/3/discussions/aaa111/notes"))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 50})))
-        .expect(1)
+        .expect(2)
         .mount(&s)
         .await;
     Mock::given(method("POST"))
@@ -872,7 +874,9 @@ async fn comments_reply_in_the_thread_without_widening_visibility() {
         for (k, v) in extra.as_object().unwrap() {
             args[k] = v.clone();
         }
-        json!({"id": id, "op": "comment", "args": args}).to_string()
+        // `op`：測試 comment_check
+        let op = args.as_object_mut().unwrap().remove("op").unwrap_or(json!("comment"));
+        json!({"id": id, "op": op, "args": args}).to_string()
     };
     // internal 的 thread：回覆在 thread
     let v = call(&mut cw, &mut cr, &comment(2, json!({"reply_to": 5}))).await;
@@ -888,9 +892,125 @@ async fn comments_reply_in_the_thread_without_widening_visibility() {
             "cannot be combined",
         ),
         (6, json!({"reply_to": "5"}), "invalid arguments"),
+        // 指定的 thread：公開的拒絕 (不改發新的留言)、只有系統留言或不存在的找不到
+        (7, json!({"discussion": "bbb222"}), "nothing was posted"),
+        (
+            8,
+            json!({"discussion": "bbb222", "op": "comment_check"}),
+            "nothing was posted",
+        ),
+        (9, json!({"discussion": "ccc333"}), "was not found"),
+        (10, json!({"discussion": "ddd444"}), "was not found"),
+        (11, json!({"discussion": "../aaa111"}), "invalid discussion id"),
+        (12, json!({"discussion": "aaa111", "reply_to": 5}), "cannot be combined"),
     ] {
         let v = call(&mut cw, &mut cr, &comment(id, bad)).await;
         assert!(v["error"].as_str().unwrap().contains(why), "{v}");
+    }
+    // check 只檢查，不送出 (aaa111 的 POST 只有兩次：reply_to 與下面這則)
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &comment(13, json!({"discussion": "aaa111", "op": "comment_check"})),
+    )
+    .await;
+    assert_eq!(v["result"], json!({"checked": true}), "{v}");
+    let v = call(&mut cw, &mut cr, &comment(14, json!({"discussion": "AAA111"}))).await;
+    assert_eq!(v["result"]["note_id"], 50, "{v}");
+}
+
+/// 留言設為公開時可以回在公開的 thread；觸發的留言在 internal 的 thread、或 core 要求 internal 時仍拒絕
+#[tokio::test]
+async fn named_threads_never_publish_internal_context() {
+    let s = server().await;
+    let project = json!({"id": 7, "http_url_to_repo": format!("{}/g/p.git", s.uri()), "default_branch": "main",
+        "path_with_namespace": "g/p"});
+    let n = |id: u64, internal: bool| {
+        json!({"id": id, "body": "hi", "author": {"id": 10, "username": "alice"},
+            "created_at": "2026-11-02T00:00:00Z", "system": false, "internal": internal})
+    };
+    let base = "/api/v4/projects/7/merge_requests/3/discussions";
+    let list = json!([{"id": "aaa111", "notes": [n(5, true)]}, {"id": "bbb222", "notes": [n(6, false)]}]);
+    let ok = |v: Value| ResponseTemplate::new(200).set_body_json(v);
+    mount(&s, "GET", "/api/v4/projects/7", ok(project)).await;
+    mount(&s, "GET", base, ok(list)).await;
+    Mock::given(method("POST"))
+        .and(path(format!("{base}/bbb222/notes")))
+        .and(body_json(json!({"body": "x"})))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 51})))
+        .expect(2)
+        .mount(&s)
+        .await;
+    let mut c = cfg(&s.uri());
+    c.internal_notes = false;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (mut cw, mut cr) = connect(&link, &s, c).await;
+    for (id, extra, ok) in [
+        (2, json!({}), true),
+        (3, json!({"context_note": 6}), true),
+        (4, json!({"context_note": 5}), false),
+        (5, json!({"context_note": 99}), false),
+        (6, json!({"internal": true}), false),
+    ] {
+        let mut args = json!({"kind": "mr", "project_id": 7, "iid": 3, "body": "x", "discussion": "bbb222"});
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let line = json!({"id": id, "op": "comment", "args": args}).to_string();
+        let v = call(&mut cw, &mut cr, &line).await;
+        assert_eq!(v["ok"], ok, "{extra}: {v}");
+    }
+}
+
+/// reviewed 沒有 body：不建立 draft，清掉殘留的之後只以 bulk_publish 設定狀態；不能和 keep_drafts 一起用
+#[tokio::test]
+async fn reviewed_without_a_body_only_sets_the_state() {
+    let s = server().await;
+    let project = json!({"id": 7, "http_url_to_repo": format!("{}/g/p.git", s.uri()), "default_branch": "main",
+        "path_with_namespace": "g/p"});
+    let base = "/api/v4/projects/7/merge_requests/3/draft_notes";
+    let ok = |v: Value| ResponseTemplate::new(200).set_body_json(v);
+    mount(&s, "GET", "/api/v4/projects/7", ok(project)).await;
+    mount(&s, "GET", base, ok(json!([{"id": 70, "note": "old"}]))).await;
+    for (m, p, times) in [
+        ("DELETE", format!("{base}/70"), 4),
+        ("POST", base.to_string(), 0),
+        ("POST", format!("{base}/bulk_publish"), 4),
+    ] {
+        Mock::given(method(m))
+            .and(path(p))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(times)
+            .mount(&s)
+            .await;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (mut cw, mut cr) = connect(&link, &s, cfg(&s.uri())).await;
+    let keep = r#"{"id":2,"op":"review","args":{"project_id":7,"iid":3,"action":"reviewed","keep_drafts":true}}"#;
+    let v = call(&mut cw, &mut cr, keep).await;
+    assert!(v["error"].as_str().unwrap().contains("cannot keep drafts"), "{v}");
+    // 讀回 reviewer 狀態：確認是 reviewed 才不附警告 (狀態沒變、bot 不是 reviewer、讀不到都附)
+    let state = |user: &str, state: &str| json!([{"user": {"id": 99, "username": user}, "state": state}]);
+    for (reply, confirmed) in [
+        (ok(state("Uran-Bot", "reviewed")), true),
+        (ok(state("uran-bot", "unreviewed")), false),
+        (ok(state("alice", "reviewed")), false),
+        (ResponseTemplate::new(403), false),
+    ] {
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/7/merge_requests/3/reviewers"))
+            .respond_with(reply)
+            .up_to_n_times(1)
+            .mount(&s)
+            .await;
+        let line = r#"{"id":3,"op":"review","args":{"project_id":7,"iid":3,"action":"reviewed"}}"#;
+        let v = call(&mut cw, &mut cr, line).await;
+        assert_eq!(
+            (&v["ok"], &v["result"]["action"]),
+            (&json!(true), &json!("reviewed")),
+            "{v}"
+        );
+        assert_eq!(v["result"].get("warning").is_none(), confirmed, "{v}");
     }
 }
 
