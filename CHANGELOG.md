@@ -27,6 +27,7 @@
 - WebUI 在更新 uran 後，還開著的舊頁面 (含安裝成 app 的視窗) 會提示「重新載入」；留言與對話的草稿保留，其他未儲存的修改先確認
 
 ### Fixed
+- 永久轉送已滿時，核准 `request_forward` 不再變成「已拒絕」：Agent 申請時就被告知並列出佔用的 port；核准時才滿的維持待核准，停止一個後再核准
 - 直接在 GitLab 上送出或刪除 bot 的 draft note 後，WebUI 的待處理不再一直顯示「MR 上有 N 則 bot 的 draft note 待送出」：每 2 分鐘與 GitLab 對齊，不必打開任務面板
 - 模式為「執行並通知」的 Bash 規則，指令寫在 heredoc、`cd x && …` 之後或包裝指令內時沒有通知；改為執行前拆開比對，指令失敗也通知
 - 修正 uid 不是 1000 的主機 (macOS 通常是 501) 以 `uran ssh add` 加入 SSH key 後，`uran start` 建置 agent image 失敗 (`groupadd` 的 exit status 4)
@@ -34,6 +35,7 @@
 
 ### Changed
 - 內建給 Agent 的規則加上 Python 的執行方式：用檔案、`-c` 或 `-m`，不用每次都會通知你的 `python3 -`
+- 每個 Environment 的永久轉送上限由 8 個調高為 16 個。超過 8 個後不能降回舊版 (舊版讀不了設定)
 
 ## [0.6.1] - 2026-12-23
 

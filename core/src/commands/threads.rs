@@ -1243,7 +1243,12 @@ fn request(store: &Store, c: &Caller, session: &str, auth: &Authority, a: &Decid
 /// 寫入決定 (`by` 為主對話的 Agent)
 fn decide(store: &Store, home: &Home, what: &What, approve: bool, by: &str) -> Result<()> {
     match what {
-        What::Approval(id) => store.decide_as(*id, approve, None, &format!("agent:{by}")),
+        What::Approval(id) => {
+            if approve && let Some(ap) = store.approval(*id)? {
+                super::envs::check_applicable(&Config::load_readonly(home)?, &ap)?;
+            }
+            store.decide_as(*id, approve, None, &format!("agent:{by}"))
+        }
         What::Prompt { chat, request_id, bind } => chat::permit_answer_by(home, chat, request_id, approve, by, bind)
             .map(drop)
             .map_err(Error::new),

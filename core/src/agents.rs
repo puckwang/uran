@@ -123,7 +123,7 @@ pub struct EnvironmentConfig {
 }
 
 /// 每個 Environment 的永久轉送上限；只轉送 1024 以上的 port
-pub const MAX_ENV_FORWARDS: usize = 8;
+pub const MAX_ENV_FORWARDS: usize = 16;
 pub const MIN_FORWARD_PORT: u16 = 1024;
 
 impl Default for EnvironmentConfig {
@@ -188,6 +188,21 @@ impl EnvironmentConfig {
             ));
         }
         Ok(())
+    }
+
+    /// 還能不能再加一個永久轉送：已滿時的錯誤列出佔用的 port 與處理方式 (WebUI 的 `coreText.ts` 依此翻譯，titania 只留 300 字元)
+    pub fn forward_room(&self, name: &str) -> Result<()> {
+        if self.forwards.len() < MAX_ENV_FORWARDS {
+            return Ok(());
+        }
+        let mut ports = self.forwards.clone();
+        ports.sort_unstable();
+        let ports: Vec<String> = ports.iter().map(u16::to_string).collect();
+        Err(Error::new(format!(
+            "environment {name} already has {} permanent forwards, the maximum ({}); the user has to stop one first",
+            self.forwards.len(),
+            ports.join(", ")
+        )))
     }
 
     pub fn packages(&self) -> [(uran_web_proto::Ecosystem, &Vec<String>); 3] {
@@ -1292,7 +1307,7 @@ mod tests {
             },
         );
         assert!(check(&more, &agents).is_err(), "default must stay on slot 0");
-        // 永久轉送：1024 以上、同一個 Environment 不重複、不同 Environment 不共用同一個 port、最多 8 個
+        // 永久轉送：1024 以上、同一個 Environment 不重複、不同 Environment 不共用同一個 port、最多 16 個
         let mut fw = envs.clone();
         fw.get_mut("dev").unwrap().forwards = vec![5173, 3000];
         assert!(check(&fw, &agents).is_ok());
@@ -1300,11 +1315,20 @@ mod tests {
             vec![80],
             vec![1023],
             vec![5173, 5173],
-            (2000..2009).collect::<Vec<u16>>(),
+            (2000..2017).collect::<Vec<u16>>(),
         ] {
             fw.get_mut("dev").unwrap().forwards = bad.clone();
             assert!(check(&fw, &agents).is_err(), "{bad:?}");
         }
+        fw.get_mut("dev").unwrap().forwards = (2000..2016).collect();
+        assert!(check(&fw, &agents).is_ok());
+        let full = fw["dev"].forward_room("dev").unwrap_err().0;
+        assert!(
+            full.contains("dev already has 16") && full.contains("(2000, 2001, ") && full.contains(", 2015)"),
+            "{full}"
+        );
+        fw.get_mut("dev").unwrap().forwards.pop();
+        assert!(fw["dev"].forward_room("dev").is_ok());
         fw.get_mut("dev").unwrap().forwards = vec![5173];
         fw.insert(
             DEFAULT_ENV.into(),

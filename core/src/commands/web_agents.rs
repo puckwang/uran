@@ -2143,8 +2143,7 @@ pub(super) fn forward_start(ctx: &Context, actor: &Username, a: &ForwardStart) -
         if e.forwards.contains(&a.port) {
             return Err(format!("port {} is already forwarded", a.port));
         }
-        e.forwards.push(a.port);
-        cfg.check().map_err(safe)?;
+        super::envs::add_forward(&mut cfg, &env, a.port).map_err(safe)?;
         audit_first(
             ctx,
             "settings_changed",

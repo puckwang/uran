@@ -130,6 +130,7 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
     - 相關 MR 的核准在每個 MR 都成功後才用掉
 - **直接套用**：`package`、`forward`、`transfer` 核准後由 uran 套用
     - 暫時失敗 (等鎖逾時、讀不到設定、稽核或存檔失敗) 時保持核准：daemon 每 30 秒重試 (有 Environment 被誘餌檔鎖住時不重試)，或再 `approve` 一次
+    - 永久轉送已滿或 port 有衝突時維持等待中並說明原因 (核准之後才發生時放回等待中，任務事件記 `approval_reopened`)，處理後再核准或拒絕
     - 不能套用 (Environment 已刪除、任務已不是 agent 的) 時改為拒絕，任務事件記 `approval_failed`
 - `list`：附到期時間
     - CI push 的摘要先列 CI 設定本身

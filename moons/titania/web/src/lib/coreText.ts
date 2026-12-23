@@ -217,6 +217,14 @@ export function openTaskOf(message: string): number | null {
 const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^at most ([0-9]+) minutes$/, (m) => `最多 ${m[1]} 分鐘`],
   [/^at most ([0-9]+) forwards at a time$/, (m) => `同時最多 ${m[1]} 個轉送`],
+  [
+    /^environment (\S+) already has ([0-9]+) permanent forwards, the maximum \(([0-9, ]+)\); the user has to stop one first( \(not approved: approval [0-9]+ is still pending\))?$/,
+    (m) => `Environment ${m[1]} 的永久轉送已滿 ${m[2]} 個 (${m[3]})：先到「設定 → 管理環境」停止一個${m[4] ? "，再核准一次" : ""}`,
+  ],
+  [
+    /^port ([0-9]+) is used by the permanent forward of the database \(db\.forward\)( \(not approved: approval [0-9]+ is still pending\))?$/,
+    (m) => `主機的 port ${m[1]} 由資料庫的永久轉送使用${m[2] ? "：先到「設定 → 資料庫」停止，再核准一次" : ""}`,
+  ],
   [/^port ([0-9]+) is uran's WebUI port and cannot be forwarded$/, (m) => `主機的 port ${m[1]} 由 uran 的 WebUI 使用，不能轉送`],
   [/^port ([0-9]+) is already forwarded$/, (m) => `主機的 port ${m[1]} 已在轉送`],
   [/^(?:host )?ports below 1024 cannot be (?:forwarded to the host|used; give a host_port of 1024 or above)$/, () => "主機的 port 要 1024 以上"],
