@@ -3,8 +3,12 @@
 //! - `recurring`：定期排程。`next_wall` 是下一次的當地時間 (1970-01-01 00:00 起的分鐘)，不存絕對時刻：
 //!   夏令時間或時區改變時不必重算，時鐘倒退也不重複執行
 //! - `wake`：一段對話的稍後喚醒，`due_ms` 是絕對時刻；送達後刪除
+//! - `watch`：主對話盯的 MR，有變動時喚醒它 (執行見 `commands/watches.rs`)
+
+use std::collections::BTreeMap;
 
 use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use uran_web_proto::schedules::Cron;
 
 use super::Store;
@@ -22,6 +26,14 @@ pub const MIN_AGENT_GAP: i64 = 15;
 pub const MAX_WAKES: usize = 5;
 /// 稍後喚醒最久多久之後 (分鐘；7 天)
 pub const MAX_WAKE_MINUTES: i64 = 7 * 24 * 60;
+/// 每段對話的盯 MR 上限 (含暫停、等你啟用的)
+pub const MAX_WATCHES: usize = 5;
+/// 盯 MR 的總數上限
+pub const MAX_ALL_WATCHES: usize = 30;
+/// 一個盯 MR 最多指定幾個 MR
+pub const MAX_WATCH_MRS: usize = 20;
+/// uran 推上的 commit 記多久
+const PUSHED_KEEP_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// 連續失敗幾次就暫停 (定期排程) 或放棄 (稍後喚醒)
 pub const MAX_FAILS: i64 = 3;
 /// 比現在的下一次多這麼久就重算 (分鐘)：主機時鐘曾經調快再調回來。夏令時間結束只差 60 分鐘，不重算
@@ -29,13 +41,93 @@ const CLOCK_SLACK: i64 = 120;
 /// `last_result`：這一次開始不了 (顯示為 `failed`，見 [`Schedule::last_shown`])
 const START_FAILED: &str = "start_failed";
 
+/// 指定的 MR
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct MrRef {
+    pub project_id: u64,
+    pub path: String,
+    pub iid: u64,
+}
+
+impl std::fmt::Display for MrRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}!{}", self.path, self.iid)
+    }
+}
+
+/// 盯 MR 的對象
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WatchOn {
+    /// 指派給這個人審查、開啟中的 MR (bot 的範圍內)
+    Reviewer(String),
+    Mrs(Vec<MrRef>),
+}
+
+/// 上次查到的一個 MR
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MrSeen {
+    pub sha: String,
+    pub notes: u64,
+    /// 上次查詢沒有出現：翻頁途中可能漏一筆，連續兩次才算離開清單
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missed: bool,
+    /// 記下時清單超過讀取上限 (只有最新的)：之後從末端遞補進來的不是新的指派
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+}
+
+/// `專案 id:iid` → 狀態
+pub type Seen = BTreeMap<String, MrSeen>;
+
+/// 一個 MR 還沒送達的變動。只有編號、數量與 sha，沒有外部人寫的文字
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MrNews {
+    /// `group/project!iid`
+    pub mr: String,
+    pub assigned: bool,
+    /// 新的 HEAD
+    pub sha: Option<String>,
+    /// 別人的新留言數
+    pub notes: u64,
+}
+
+pub type News = BTreeMap<String, MrNews>;
+
+/// 把後來的變動併進還沒送達的
+fn merge(old: &mut News, new: &News) {
+    for (k, n) in new {
+        let o = old.entry(k.clone()).or_default();
+        o.mr.clone_from(&n.mr);
+        o.assigned |= n.assigned;
+        o.sha = n.sha.clone().or(o.sha.take());
+        o.notes += n.notes;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Recurring,
+    Wake,
+    Watch,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Recurring => "recurring",
+            Kind::Wake => "wake",
+            Kind::Watch => "watch",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Schedule {
     pub id: i64,
-    /// `wake` 時為 true，否則為定期排程
-    pub wake: bool,
+    pub kind: Kind,
     pub agent: String,
-    /// 稍後喚醒的對話
+    /// 稍後喚醒、盯 MR 的對話
     pub chat: Option<String>,
     pub title: String,
     pub text: String,
@@ -55,6 +147,10 @@ pub struct Schedule {
     pub last_chat: Option<String>,
     pub fails: i64,
     pub note: Option<String>,
+    /// 盯 MR 的對象、上次查到的狀態、還沒送達的變動
+    pub watch: Option<WatchOn>,
+    pub seen: Option<Seen>,
+    pub news: News,
 }
 
 impl Schedule {
@@ -85,12 +181,24 @@ pub struct Recurring<'a> {
 }
 
 const COLS: &str = "id, kind, agent, chat, title, text, cron, next_wall, due_ms, state, same_chat, catch_up, run_now, \
-                    by_agent, created_ms, last_ms, last_result, last_chat, fails, note";
+                    by_agent, created_ms, last_ms, last_result, last_chat, fails, note, watch, seen, news";
+
+fn parse<T: serde::de::DeserializeOwned>(s: Option<String>) -> Option<T> {
+    s.and_then(|s| serde_json::from_str(&s).ok())
+}
+
+fn text<T: Serialize>(v: &T) -> Result<String> {
+    serde_json::to_string(v).map_err(|e| Error::new(e.to_string()))
+}
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Schedule> {
     Ok(Schedule {
         id: r.get(0)?,
-        wake: r.get::<_, String>(1)? == "wake",
+        kind: match r.get::<_, String>(1)?.as_str() {
+            "wake" => Kind::Wake,
+            "watch" => Kind::Watch,
+            _ => Kind::Recurring,
+        },
         agent: r.get(2)?,
         chat: r.get(3)?,
         title: r.get(4)?,
@@ -109,6 +217,9 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Schedule> {
         last_chat: r.get(17)?,
         fails: r.get(18)?,
         note: r.get(19)?,
+        watch: parse(r.get(20)?),
+        seen: parse(r.get(21)?),
+        news: parse(r.get(22)?).unwrap_or_default(),
     })
 }
 
@@ -128,7 +239,7 @@ impl Store {
 
     /// 全部：定期排程在前，各自先建立的在前
     pub fn schedules(&self) -> Result<Vec<Schedule>> {
-        self.schedules_where("1 ORDER BY kind = 'wake', id", &[])
+        self.schedules_where("1 ORDER BY kind != 'recurring', id", &[])
     }
 
     pub fn schedule(&self, id: i64) -> Result<Option<Schedule>> {
@@ -193,10 +304,11 @@ impl Store {
         )? > 0)
     }
 
-    /// 暫停；`why` 顯示給使用者 (使用者自己暫停時沒有)。等你啟用的不變
+    /// 暫停 (定期排程、盯 MR)；`why` 顯示給使用者 (使用者自己暫停時沒有)。等你啟用的不變
     pub fn schedule_pause(&self, id: i64, why: Option<&str>) -> Result<bool> {
         Ok(self.schedules_exec(
-            "UPDATE schedules SET state = 'paused', run_now = 0, note = ?2 WHERE id = ?1 AND kind = 'recurring' AND state = 'active'",
+            "UPDATE schedules SET state = 'paused', run_now = 0, note = ?2, news = NULL
+             WHERE id = ?1 AND kind IN ('recurring', 'watch') AND state = 'active'",
             params![id, why],
         )? > 0)
     }
@@ -354,7 +466,7 @@ impl Store {
     }
 
     /// 這個排程開過、可以自動封存的對話：最新的 `keep` 段以外、回合已結束、使用者沒有接著說過話、
-    /// 沒有還在執行、排入或等你審查的 Thread、沒有等待中的喚醒、通知、訊息與核准
+    /// 沒有還在執行、排入或等你審查的 Thread、沒有等待中的喚醒、盯的 MR、通知、訊息與核准
     pub fn schedule_old_chats(&self, schedule: i64, keep: usize) -> Result<Vec<String>> {
         let mut stmt = self
             .conn
@@ -372,7 +484,7 @@ impl Store {
                          OR EXISTS (SELECT 1 FROM chat_queue q WHERE q.thread = c.id)
                          OR EXISTS (SELECT 1 FROM chat_wakes w WHERE w.chat = c.id AND w.delivered_ms IS NULL)
                          OR EXISTS (SELECT 1 FROM chat_inbox i WHERE i.chat = c.id)
-                         OR EXISTS (SELECT 1 FROM schedules s WHERE s.kind = 'wake' AND s.chat = c.id)
+                         OR EXISTS (SELECT 1 FROM schedules s WHERE s.kind IN ('wake', 'watch') AND s.chat = c.id)
                          OR EXISTS (SELECT 1 FROM approvals a WHERE a.session = c.last_session AND a.status = 'pending')))",
             )
             .map_err(|e| self.db(e))?;
@@ -465,14 +577,170 @@ impl Store {
         Ok(gone)
     }
 
-    /// 對話已封存或刪除：丟棄它的稍後喚醒 (先讀再寫：平常每秒只讀，不佔寫入鎖)
+    /// 對話已封存或刪除：丟棄它的稍後喚醒與盯的 MR (先讀再寫：平常每秒只讀，不佔寫入鎖)
     pub fn wakes_sweep(&self) -> Result<()> {
-        let gone =
-            "kind = 'wake' AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.id = schedules.chat AND c.state != 'closed')";
+        let gone = "kind IN ('wake', 'watch') AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.id = schedules.chat AND c.state != 'closed')";
         for s in self.schedules_where(gone, &[])? {
             self.schedule_remove(s.id)?;
         }
         Ok(())
+    }
+
+    // ------------------------------------------------------------ 盯 MR
+
+    /// 盯 MR：每段對話最多 [`MAX_WATCHES`] 個，全部最多 [`MAX_ALL_WATCHES`] 個
+    pub fn watch_new(&self, chat: &str, agent: &str, on: &WatchOn, note: &str, state: &str) -> Result<i64> {
+        let on = text(on)?;
+        self.immediate(|| {
+            let all = self.schedules_where("kind = 'watch'", &[])?;
+            if all.iter().filter(|s| s.chat.as_deref() == Some(chat)).count() >= MAX_WATCHES {
+                return Err(Error::new(format!(
+                    "this chat already has {MAX_WATCHES} watches; cancel one first"
+                )));
+            }
+            if all.len() >= MAX_ALL_WATCHES {
+                return Err(Error::new(format!(
+                    "there are already {MAX_ALL_WATCHES} watches; remove some first"
+                )));
+            }
+            self.schedules_exec(
+                "INSERT INTO schedules (kind, agent, chat, title, text, watch, state, by_agent, created_ms)
+                 VALUES ('watch', ?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
+                params![
+                    agent,
+                    chat,
+                    super::chats::title_of(note),
+                    note,
+                    on,
+                    state,
+                    time::now_ms()
+                ],
+            )?;
+            Ok(self.conn.last_insert_rowid())
+        })
+    }
+
+    /// 啟用盯 MR：從現在的狀態重新算起 (暫停期間的變動不喚醒)
+    pub fn watch_resume(&self, id: i64) -> Result<bool> {
+        Ok(self.schedules_exec(
+            "UPDATE schedules SET state = 'active', seen = NULL, news = NULL, note = NULL
+             WHERE id = ?1 AND kind = 'watch' AND state != 'active'",
+            &[&id],
+        )? > 0)
+    }
+
+    /// 啟用中的盯 MR
+    pub fn watches_active(&self) -> Result<Vec<Schedule>> {
+        self.schedules_where("kind = 'watch' AND state = 'active' ORDER BY id", &[])
+    }
+
+    /// 這段對話有變動還沒送達的盯 MR
+    pub fn watches_due(&self, chat: &str) -> Result<Vec<Schedule>> {
+        self.schedules_where(
+            "kind = 'watch' AND state = 'active' AND news IS NOT NULL AND chat = ?1 ORDER BY id",
+            &[&chat],
+        )
+    }
+
+    /// 有變動還沒送達的對話
+    pub fn watch_chats(&self) -> Result<Vec<String>> {
+        let list = self.schedules_where("kind = 'watch' AND state = 'active' AND news IS NOT NULL", &[])?;
+        Ok(list.into_iter().filter_map(|s| s.chat).collect())
+    }
+
+    /// 查詢的結果：`seen` 換成新的狀態，`news` 併進還沒送達的。查詢期間暫停、刪除或重新啟用的不改
+    pub fn watch_polled(&self, s: &Schedule, seen: &Seen, news: &News) -> Result<()> {
+        self.immediate(|| {
+            let Some(now) = self.schedule(s.id)?.filter(|n| n.active() && n.seen == s.seen) else {
+                return Ok(());
+            };
+            let mut all = now.news;
+            merge(&mut all, news);
+            let all = if all.is_empty() { None } else { Some(text(&all)?) };
+            self.schedules_exec(
+                "UPDATE schedules SET seen = ?2, news = ?3 WHERE id = ?1",
+                params![s.id, text(seen)?, all],
+            )
+            .map(drop)
+        })
+    }
+
+    /// 顯示給使用者的說明 (例如到達每日上限)；沒變時不寫
+    pub fn watch_note(&self, id: i64, note: Option<&str>) -> Result<()> {
+        self.schedules_exec(
+            "UPDATE schedules SET note = ?2 WHERE id = ?1 AND kind = 'watch' AND note IS NOT ?2",
+            params![id, note],
+        )
+        .map(drop)
+    }
+
+    /// 變動已在喚醒回合送達：清除送出的 (之後又有新的變動時保留，下次一起送)。
+    /// `counted`：同一個回合已經計入每小時的上限，用同一個時間，不重複計算
+    pub fn watches_sent(&self, chat: &str, sent: &[Schedule], counted: bool) -> Result<()> {
+        self.immediate(|| {
+            let now = time::now_ms();
+            for s in sent {
+                self.schedules_exec(
+                    "UPDATE schedules SET news = CASE WHEN news = ?2 THEN NULL ELSE news END, last_ms = ?3, note = NULL WHERE id = ?1",
+                    params![s.id, text(&s.news)?, now],
+                )?;
+            }
+            self.schedules_exec(
+                "INSERT INTO chat_wakes (chat, text, created_ms, delivered_ms) VALUES (?1, 'watch', ?2,
+                     CASE WHEN ?3 THEN COALESCE((SELECT MAX(delivered_ms) FROM chat_wakes WHERE chat = ?1), ?2) ELSE ?2 END)",
+                params![chat, now, counted],
+            )
+            .map(drop)
+        })
+    }
+
+    /// 最近 24 小時因為 MR 變動而開的回合數
+    pub fn watch_wakes_last_day(&self, chat: &str, now_ms: i64) -> Result<usize> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM chat_wakes WHERE chat = ?1 AND text = 'watch' AND created_ms > ?2 AND delivered_ms IS NOT NULL",
+                params![chat, now_ms - time::DAY_MS],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n.max(0) as usize)
+            .map_err(|e| self.db(e))
+    }
+
+    /// 記下 uran 自己推上的 commit
+    pub fn pushed_head(&self, project_id: u64, sha: &str) -> Result<()> {
+        let now = time::now_ms();
+        self.schedules_exec("DELETE FROM pushed_heads WHERE ms < ?1", &[&(now - PUSHED_KEEP_MS)])?;
+        self.schedules_exec(
+            "INSERT OR REPLACE INTO pushed_heads (project_id, sha, ms) VALUES (?1, ?2, ?3)",
+            params![project_id as i64, sha, now],
+        )?;
+        // push 還沒回覆前輪詢已看到這個 commit：從還沒送達的變動拿掉
+        self.immediate(|| {
+            for s in self.schedules_where("kind = 'watch' AND news IS NOT NULL", &[])? {
+                let mut news = s.news.clone();
+                for (k, n) in &mut news {
+                    if k.starts_with(&format!("{project_id}:")) && n.sha.as_deref() == Some(sha) {
+                        n.sha = None;
+                    }
+                }
+                news.retain(|_, n| n.assigned || n.sha.is_some() || n.notes > 0);
+                if news != s.news {
+                    let left = if news.is_empty() { None } else { Some(text(&news)?) };
+                    self.schedules_exec("UPDATE schedules SET news = ?2 WHERE id = ?1", params![s.id, left])?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub fn is_pushed_head(&self, project_id: u64, sha: &str) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM pushed_heads WHERE project_id = ?1 AND sha = ?2)",
+                params![project_id as i64, sha],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))
     }
 
     /// 使用者在這棵 Thread 樹說話了：連續自己喚醒的次數歸零，排程開的對話之後不自動封存

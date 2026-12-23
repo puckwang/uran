@@ -40,6 +40,7 @@ mod ssh;
 mod task;
 pub mod task_run;
 mod threads;
+mod watches;
 pub mod web;
 mod web_admin;
 mod web_agents;

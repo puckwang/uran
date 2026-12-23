@@ -24,6 +24,8 @@
 - WebUI 對話的文字提到 Thread (標題或 id) 時顯示為有底色與圖示的標籤，點了開啟該 Thread；太短的標題要加引號才算
 - `comment`、`comment_on` 可以用 `discussion_id` 回在指定的討論串；`read_mr` 的留言附上 `discussion_id`。討論串是公開的而留言設為 internal 時拒絕並說明
 - 設定 `gitlab.mr.reviewed_note` (預設開啟)：關閉後，標為已審查時不再留下「審查完成，詳見其他留言」
+- 主對話可以盯 MR：以 `schedule` 的 `watch` 指定審查者或 MR，有新的審查指派、commit 或留言時自動喚醒這段對話，沒有變動時不耗用配額。預設等你在「排程」頁啟用
+    - 設定 `web.watch_wakes_per_day` (預設 40)：每段對話 24 小時內最多因此喚醒幾次
 
 ### Fixed
 - 直接在 GitLab 上送出或刪除 bot 的 draft note 後，WebUI 的待處理不再一直顯示「MR 上有 N 則 bot 的 draft note 待送出」：每 2 分鐘與 GitLab 對齊，不必打開任務面板

@@ -370,7 +370,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 設定的表單第一次載入時顯示骨架列，不顯示空白的值。
 - 私有 registry：依生態系分組的清單 (放不下時一筆兩行)、新增、移除、調整順序，規則同 [`uran package upstream`](../cli/policy.md#私有套件-registry)。新增與 CLI 要 `--yes` 的移除、順序先確認。私有 registry 的選項「轉向公有時查下一個」(`public_redirect`) 預設關閉，ⓘ 說明 dependency confusion，開啟先確認。憑證只能寫入，更換時移除後重新新增；憑證的 ⓘ 依生態系與認證方式說明格式與取得方式 (以 Nexus 為例：Basic 為 `帳號:密碼`，npm 的 Bearer 以 `npm login` 取得 token)。
 - 等待確認的設定遷移在待處理 (鈴鐺) 套用。確認對話框列出放寬的項目。
-- WebUI：登出其他 session (完成後顯示登出幾個)，看最近 30 天的最新 20 筆登入紀錄。除了 `web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.chat_images`、`web.self_wakes` 都唯讀，密碼只顯示最後變更時間。
+- WebUI：登出其他 session (完成後顯示登出幾個)，看最近 30 天的最新 20 筆登入紀錄。除了 `web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.chat_images`、`web.self_wakes`、`web.watch_wakes_per_day` 都唯讀，密碼只顯示最後變更時間。
 - 權限：每個 GitLab 操作一列 (接手未指派的任務在任務佇列)，選允許、詢問、拒絕，見 [GitLab 設定](../gitlab/configuration.md)；「Bash 指令」有兩列規則的[權限模式](../configuration.md#權限模式) (定義 alias 等、臨時換套件來源)，逐條設成不同時顯示「各規則不同」。放寬時確認，稽核記 `loosening`。
 - 內建規則：要核准的動作與每條內建規則的模式，可依關鍵字、分類、模式 (含「改過的」) 篩選；逐條改、勾選後整批改、恢復預設。放寬先確認，列出變化與風險，收緊直接存。動作立即生效，規則在重建 agent 容器後生效。
 - 維護：每個 mirror 的專案、大小、最後 fetch 時間、使用的 repo 數。沒有 repo 使用的可刪除 (先確認)，登記已移除但資料夾還在的 repo 也算使用；10 分鐘內 fetch 過的不能刪。大小一次最多走訪 200,000 個項目、2 秒，超過時是下限；最後 fetch 時間沒變時沿用 10 分鐘內算過的值。

@@ -1,4 +1,4 @@
-// 排程頁 (#/schedules，docs/web/schedules.md)：定期排程的清單、新增、修改、暫停、立即執行；Agent 提出的在這裡啟用。
+// 排程頁 (#/schedules，docs/web/schedules.md)：定期排程與盯 MR 的清單、新增、修改、暫停、立即執行；Agent 提出的在這裡啟用。
 
 import { useState } from "react";
 import { api } from "../api/client";
@@ -13,7 +13,7 @@ import { Btn, Confirm, Dot, Empty, Field, GridCount, LoadBar, MessageBar, Select
 import { scheduleNote } from "../lib/coreText";
 import { shortTime } from "../lib/format";
 import { href } from "../lib/router";
-import { checkSchedule, cronText, EMPTY_SCHEDULE, formOf, FREQS, lastChat, lastOf, scheduleBody, sortSchedules, stateOf, WEEKDAYS, type ScheduleForm } from "../lib/schedules";
+import { checkSchedule, cronText, EMPTY_SCHEDULE, formOf, FREQS, lastChat, lastOf, scheduleBody, sortSchedules, stateOf, watchText, WEEKDAYS, type ScheduleForm } from "../lib/schedules";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 
@@ -71,25 +71,32 @@ export function Schedules() {
               const state = stateOf(s);
               const last = lastOf(s);
               const chat = lastChat(s);
+              const watch = watchText(s);
               return (
                 <tr key={s.id}>
                   <td className="sc-name">
-                    <button type="button" className="linkbtn" onClick={() => setEdit({ id: s.id, from: formOf(s) })}>
-                      {name}
-                    </button>
+                    {watch === null ? (
+                      <button type="button" className="linkbtn" onClick={() => setEdit({ id: s.id, from: formOf(s) })}>
+                        {name}
+                      </button>
+                    ) : (
+                      <a href={href({ page: "chats", id: s.chat ?? "" })} title={clean(s.text)}>
+                        {name}
+                      </a>
+                    )}
                     {s.by_agent && <span className="tag up-tag">Agent 建立</span>}
                   </td>
                   <td>
                     <AgentName name={s.agent} />
                   </td>
-                  <td>{cronText(s.cron ?? "")}</td>
+                  <td>{watch ?? cronText(s.cron ?? "")}</td>
                   <td>
                     <Dot tone={state.tone}>{state.label}</Dot>
                   </td>
                   <td className="nowrap">{s.next_ms === null ? <span className="dim">-</span> : shortTime(s.next_ms, now)}</td>
                   <td className="sc-last">
                     {last === null ? (
-                      <span className="dim">-</span>
+                      <span className="dim">{watch !== null && s.last_ms !== null ? `${shortTime(s.last_ms, now)} 喚醒` : "-"}</span>
                     ) : (
                       <>
                         <Dot tone={last.tone}>{chat !== null ? <a href={href({ page: "chats", id: chat })}>{last.label}</a> : last.label}</Dot>
@@ -113,7 +120,7 @@ export function Schedules() {
                           啟用
                         </Btn>
                       )}
-                      {s.state !== "proposed" && (
+                      {s.state !== "proposed" && watch === null && (
                         <Btn className="sm" aria-label={`立即執行 ${name}`} title="立即執行" paused={act.busy} onClick={() => send(s, "run", `幾秒內開始 ${name}`)}>
                           <Icon name="play" size={14} />
                         </Btn>
@@ -134,7 +141,7 @@ export function Schedules() {
         message={removing ? `刪除排程「${clean(removing.title)}」？` : null}
         title="刪除排程"
         confirmLabel="確認刪除"
-        facts={[["之後", "不再執行；已經開的對話留著"]]}
+        facts={[["之後", removing?.kind === "watch" ? "MR 有變動時不再喚醒對話" : "不再執行；已經開的對話留著"]]}
         onCancel={() => setRemoving(null)}
         onConfirm={() => {
           if (removing) send(removing, "remove", `已刪除 ${clean(removing.title)}`);
@@ -148,8 +155,8 @@ export function Schedules() {
         facts={
           enabling
             ? [
-                ["時間", cronText(enabling.cron ?? "")],
-                ["對話", enabling.same_chat ? "接續上一次的對話" : "每次開新對話"],
+                ["時間", watchText(enabling) ?? cronText(enabling.cron ?? "")],
+                ["對話", enabling.kind === "watch" ? "喚醒提出的那段對話，每天最多次數依設定" : enabling.same_chat ? "接續上一次的對話" : "每次開新對話"],
                 ["內容", <pre className="pre ap-full" aria-label="內容" tabIndex={0}>{clean(enabling.text)}</pre>],
               ]
             : []

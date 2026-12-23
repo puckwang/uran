@@ -697,6 +697,7 @@ export type NoticeLine =
   | { kind: "peer"; id: string; text: string }
   | { kind: "schedule"; title: string }
   | { kind: "wake"; title: string }
+  | { kind: "watch"; title: string }
   | { kind: "text"; text: string };
 
 const WAKE_LINE = /^thread:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(waiting|review|idle|failed|approval)$/;
@@ -704,8 +705,8 @@ const WAKE_LINE = /^thread:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 /** 其他 Thread 送來的訊息：這一行之後以 `> ` 開頭的各行是訊息 (core 加上的，訊息不能偽造其他通知) */
 const PEER_LINE = /^peer:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 
-/** 排程開始的回合、Agent 設的稍後喚醒到期 (core/src/commands/schedules.rs 的 shown) */
-const TIMED_LINE = /^(schedule|wake):(.+)$/;
+/** 排程開始的回合、Agent 設的稍後喚醒到期、盯的 MR 有變動 (core/src/commands/schedules.rs 的 shown) */
+const TIMED_LINE = /^(schedule|wake|watch):(.+)$/;
 
 /** core 記下排入的訊息沒送出時的開頭 (`core/src/commands/web_chats.rs` 要一致)：原因、每則原文 */
 const QUEUE_NOT_SENT = "queued messages were not sent: ";
@@ -729,7 +730,7 @@ export function noticeLines(text: string): NoticeLine[] {
     const m = WAKE_LINE.exec(line);
     const timed = TIMED_LINE.exec(line);
     if (m) out.push({ kind: "thread", id: m[1]!, state: m[2] as WakeState });
-    else if (timed) out.push({ kind: timed[1] as "schedule" | "wake", title: timed[2]! });
+    else if (timed) out.push({ kind: timed[1] as "schedule" | "wake" | "watch", title: timed[2]! });
     else if (line.trim() !== "") {
       const last = out[out.length - 1];
       if (last?.kind === "text") last.text += `\n${line}`;

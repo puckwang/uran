@@ -1879,8 +1879,13 @@ fn push_task(store: &Store, env: &Env, agent: &str, session: &str, project_id: u
 fn pushed(store: &Store, task: i64, agent: &str, project_id: u64, branch: &str, out: &Value) -> Result<()> {
     let created = out.get("new_branch").and_then(Value::as_bool) == Some(true);
     let own = out.get("foreign").and_then(Value::as_bool) == Some(false);
+    let head = out.get("head").and_then(Value::as_str).filter(|h| valid_sha(h));
+    // 盯 MR：自己推的 commit 不算變動
+    if let Some(head) = head {
+        store.pushed_head(project_id, head)?;
+    }
     if (created || own)
-        && let Some(head) = out.get("head").and_then(Value::as_str).filter(|h| valid_sha(h))
+        && let Some(head) = head
     {
         store.event(task, agent, &format!("branch_head {branch} @{project_id} {head}"))?;
     }
@@ -3303,7 +3308,8 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 session: &req.session,
                 source: req.source.as_deref(),
             };
-            super::schedules::tool(store, home, &env.config(), &from, req.args)
+            let resolve = |on: super::watches::On| super::watches::resolve(&env.gitlab(), env.oberon.as_deref(), on);
+            super::schedules::tool(store, home, &env.config(), &from, &resolve, req.args)
         }
         // 用量回顧與自我調整 (commands/self_tune.rs)
         "usage_report" => super::self_tune::usage_report(
@@ -6507,6 +6513,23 @@ pub fn run(ctx: &Context) -> Result<()> {
                     last = errors;
                 }
             });
+            // 盯 MR：每 2 分鐘查一次，有變動的由 threads::deliver 喚醒對話 (同樣的錯誤只記一次)
+            scope.spawn(move || {
+                let mut last = Vec::new();
+                loop {
+                    std::thread::sleep(super::web_gitlab::POLL_EVERY);
+                    if !link.connected_now() {
+                        continue;
+                    }
+                    let errors = Store::open(&ctx.home)
+                        .and_then(|s| super::watches::poll(&s, &env_ref.config(), &env_ref.gitlab(), link))
+                        .unwrap_or_else(|e| vec![e.0]);
+                    for e in errors.iter().filter(|e| !last.contains(*e)) {
+                        dlog!("watches: {}", sanitize::terminal_safe(e));
+                    }
+                    last = errors;
+                }
+            });
             // WebUI 的 GitLab 頁：追蹤的項目每 2 分鐘查一次新動態
             scope.spawn(move || {
                 loop {
@@ -6944,10 +6967,11 @@ pub fn config_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) ->
     buf.push(0);
     buf.extend_from_slice(super::agent::workspace_path(cfg)?.as_os_str().as_encoded_bytes());
     buf.push(0);
-    // web.chat_minutes、web.chat_images 在每個回合開始時讀取，web.self_wakes 在設定喚醒時讀取，不需要重啟 daemon：不列入
+    // web.chat_minutes、web.chat_images 在每個回合開始時讀取，web.self_wakes 在設定喚醒時讀取、web.watch_wakes_per_day 在喚醒前讀取，不需要重啟 daemon：不列入
     let web = crate::config::WebConfig {
         chat_minutes: crate::config::DEFAULT_CHAT_MINUTES,
         self_wakes: crate::config::DEFAULT_SELF_WAKES,
+        watch_wakes_per_day: crate::config::DEFAULT_WATCH_WAKES,
         chat_images: true,
         ..cfg.web.clone()
     };
@@ -8712,6 +8736,9 @@ mod tests {
         env.terms_override = None;
         let out = run(&env, json!({"repo": repo, "branch": "feat"}));
         assert_eq!(out["result"]["id"], mr, "{out}");
+        // 盯 MR：推上的 commit 不算別人的變動，只限這個專案
+        let own = |p: u64, c: &str| s.is_pushed_head(p, &c.repeat(40)).unwrap();
+        assert!(own(7, "a") && !own(8, "a") && !own(7, "b"));
         // 排除的專案：不帶 id 時拒絕，不建立任務 (大小寫、路徑變形同 contains 的規則)
         s.complete(mr, "main", Status::Done, "").unwrap();
         let before = s.list(true).unwrap().len();
@@ -15830,6 +15857,7 @@ mod tests {
         let mut chat = cfg.clone();
         chat.web.chat_minutes = 600;
         chat.web.self_wakes = 50;
+        chat.web.watch_wakes_per_day = 50;
         chat.web.chat_images = false;
         assert!(!start_needed(&ctx.home, &chat), "these are read when they are used");
         // agent 容器的 compose 變數 (daemon 的 Auto、WebUI 以啟動時的值重建容器) 與 db 的開關

@@ -12,6 +12,7 @@ import oberonRs from "../../../../core/src/commands/oberon.rs?raw";
 import webRs from "../../../../core/src/commands/web.rs?raw";
 import webReviewRs from "../../../../core/src/commands/web_review.rs?raw";
 import schedulesCmdRs from "../../../../core/src/commands/schedules.rs?raw";
+import watchesRs from "../../../../core/src/commands/watches.rs?raw";
 import schedulesRs from "../../../../core/src/schedules.rs?raw";
 import webAgentsRs from "../../../../core/src/commands/web_agents.rs?raw";
 import { notLoaded } from "../src/pages/Agents";
@@ -213,6 +214,13 @@ describe("core 的代碼與訊息 → 中文", () => {
       expect(withoutTests(schedulesCmdRs), s).toContain(s);
     }
     expect(withoutTests(schedulesRs)).toContain("there are already {MAX_RECURRING} schedules; remove some first");
+    expect(scheduleNote("reached web.watch_wakes_per_day; the changes are sent when the limit allows")).toBe("已達每日喚醒上限，有空位時一起送出");
+    expect(scheduleNote("all its merge requests are merged or closed")).toBe("盯的 MR 都合併或關閉了");
+    expect(noticeText("main proposed watch 3: reviewer alice", "schedule")).toBe("main 想盯 MR (reviewer alice)：到「排程」頁啟用");
+    expect(noticeText("main added watch 3: g/p!1", "schedule")).toBe("main 開始盯 MR (g/p!1)");
+    expect(withoutTests(watchesRs)).toContain("all its merge requests are merged or closed");
+    expect(withoutTests(schedulesCmdRs)).toContain("a watch only starts when a merge request changes");
+    for (const s of ["reached web.watch_wakes_per_day; the changes are sent when the limit allows", "its chat has reached its size limit"]) expect(withoutTests(threadsRs), s).toContain(s);
     expect(scheduleNote("75 minutes late")).toBe("晚了 75 分鐘");
     expect(scheduleNote("no engine")).toBe("no engine");
     expect(noticeText('schedule 3 "晨間 "整理"" was paused after 3 failures in a row: its agent does not exist')).toBe("排程「晨間 \"整理\"」連續失敗 3 次，已暫停：Agent 不存在：換一個 Agent 再啟用");

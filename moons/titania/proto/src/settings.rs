@@ -138,6 +138,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("permissions.redefine", Kind::Choice(RULE_MODES)),
     ("permissions.package_source", Kind::Choice(RULE_MODES)),
     ("web.self_wakes", Kind::Int),
+    ("web.watch_wakes_per_day", Kind::Int),
     ("web.chat_images", Kind::Bool),
 ];
 

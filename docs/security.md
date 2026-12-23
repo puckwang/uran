@@ -469,6 +469,9 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 處理過不受信任任務的對話不能設定排程與喚醒；一般對話讀到的惡意內容 (例如 repo 內的文字) 仍可能誘使 Agent 設定
     - Agent 建立的定期排程預設要你啟用；`permissions.schedule` 改為 `notify`、`silent` 後立即生效。間隔、數量、給誰 (只能自己) 與喚醒次數有上限
     - 同上，同一個容器內的程序可冒用進行中的對話回合呼叫 `schedule`
+    - **[盯 MR](web/schedules.md#盯-mr) 讓別人的動作開始回合**：能在範圍內的 MR 指派審查、push 或留言的人，都能喚醒這段對話，耗用配額到每日上限 (`web.watch_wakes_per_day`)
+        - 喚醒的內容只有 MR 編號、種類、數量與 commit，沒有標題與留言；但 Agent 接著會去讀 MR，內容可能帶有 prompt injection
+        - 主對話不因此標為不受信任，與你要它讀 MR 時相同；審查交給 Thread 可減少影響
     - 你不在時照樣耗用配額；沒有人回答的權限詢問 10 分鐘後拒絕
 - **大 MR 是成本關卡**：GitLab 尚未計算檔案數時不算大
     - 核准後交付的是當下的 HEAD

@@ -1510,6 +1510,27 @@ impl GitLab {
         Ok(self.draft_list(project, iid).await?.into_iter().map(|d| d.id).collect())
     }
 
+    /// MR 最新的 `count` 則非系統留言 (新的在前) 中，不是 `username` 寫的有幾則。只看最新一頁，更多時照樣算到一頁為止
+    pub async fn new_notes_by_others(
+        &self,
+        project: u64,
+        iid: u64,
+        count: usize,
+        username: &str,
+    ) -> Result<usize, String> {
+        let notes: Vec<Note> = self
+            .get(&format!(
+                "/projects/{project}/merge_requests/{iid}/notes?sort=desc&order_by=created_at&per_page={PER_PAGE}"
+            ))
+            .await?;
+        Ok(notes
+            .iter()
+            .filter(|n| !n.system)
+            .take(count)
+            .filter(|n| !n.author.username.eq_ignore_ascii_case(username))
+            .count())
+    }
+
     /// bot 在這個 MR 的 draft note (id、內容、程式碼行)。超過分頁上限時錯誤 (列不完不顯示一部分)。
     pub async fn draft_list(&self, project: u64, iid: u64) -> Result<Vec<DraftNote>, String> {
         let path = format!("/projects/{project}/merge_requests/{iid}/draft_notes");

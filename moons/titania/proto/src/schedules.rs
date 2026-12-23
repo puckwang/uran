@@ -232,10 +232,12 @@ pub struct ScheduleAct {
 #[serde(deny_unknown_fields)]
 pub struct ScheduleView {
     pub id: u64,
-    /// `recurring` (定期排程)、`wake` (稍後喚醒)
+    /// `recurring` (定期排程)、`wake` (稍後喚醒)、`watch` (盯 MR)
     pub kind: String,
+    /// 盯 MR 的對象：`reviewer <名稱>`，或以逗號分隔的 `group/project!iid`
+    pub on: Option<String>,
     pub agent: String,
-    /// 稍後喚醒的對話
+    /// 稍後喚醒、盯 MR 的對話
     pub chat: Option<String>,
     pub title: String,
     pub text: String,

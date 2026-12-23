@@ -102,6 +102,9 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - core 依 `gitlab.mr.max_changed_files`、`large_mr` 判斷
         - 範圍與 repo 網址檢查同 `resolve_project`
         - 需要 `allow.review_mr`
+- `mr_new_notes` (`project_id`、`iid`、`count`)：MR 最新的 `count` 則非系統留言中，不是 bot 寫的有幾則；core 盯 MR 時用
+    - `result`：`others`，只有數量，不含內容與作者；只看最新 100 則 (含系統留言)
+    - 範圍檢查同 `resolve_project`；需要 `allow.review_mr`
 - `issue_info` (`project`、`iid`)：同 `mr_info`
     - `result`：`project_id`、`path`、`iid`、`state`、`author`、`title`、`web_url`
         - 機密 Issue 拒絕；範圍檢查同 `resolve_project`；需要 `allow.process_issue`
@@ -117,7 +120,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - `group`：群組路徑 (不收數字 id)；被排除或與範圍沒有交集時拒絕，不查詢 GitLab。以 id 設定的專案先查路徑再判斷
         - 有 `group`：`GET /groups/:id/merge_requests` (含子群組)；沒有：範圍只有一個專案或群組時查它，否則 `GET /merge_requests?scope=all`
         - 以建立時間由新到舊排序，翻頁途中 MR 有更新也不會換頁；合併、關閉或新增仍會讓後面的移位
-        - `result`：`items` (另有 `project_id`、`path`、`sha`)、`filtered_out`、`page`、`next_page`、`truncated`；沒有頂層的 `project_id`、`path`
+        - `result`：`items` (另有 `project_id`、`path`、`sha`、`user_notes_count`)、`filtered_out`、`page`、`next_page`、`truncated`；沒有頂層的 `project_id`、`path`
         - 逐筆以範圍與排除過濾，讀不到專案路徑的也濾掉；`filtered_out` 為這頁濾掉的筆數，帶 `search`、`labels` 時為 `null` (否則能試出範圍外 MR 的內容)
         - `truncated`：已到第 50 頁且該頁是滿的
 - `list_branches` (`project`、`search`、`page`)：每筆 `name`、`commit`、`committed_date`、`protected` (讀不到時為 `true`)、`default`、`merged`
