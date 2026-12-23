@@ -1175,7 +1175,11 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             // 先確認還在等待 (含已過期)：不存在或已處理的不寫稽核 (稽核只記真正送出的決定)
             s.expire().map_err(internal)?;
             match s.approval(id_i64(a.id)).map_err(internal)? {
-                Some(ap) if ap.status == "pending" => {}
+                Some(ap) if ap.status == "pending" => {
+                    if a.approve {
+                        super::envs::check_applicable(&load_cfg(ctx)?, &ap).map_err(|e| mask.field(&e.0))?;
+                    }
+                }
                 // 已核准但套用失敗 (套件、轉送、轉移)：再核准一次即重試套用 (編輯內容與拒絕不接受)
                 Some(ap) if a.approve && a.text.is_none() && a.confirm.is_none() && super::envs::reapplicable(&ap) => {
                     audit_first(
@@ -3039,6 +3043,34 @@ mod tests {
         assert_eq!(s.approval(id).unwrap().unwrap().status, "used");
         assert!(audit_lines(&c).contains(r#""retry":true"#));
         assert_eq!(decide(true, "")["ok"], false, "already applied");
+    }
+
+    /// 永久轉送已滿時核准：回錯誤、維持 pending、不寫稽核 (沒有送出決定)；仍可拒絕
+    #[test]
+    fn approving_a_forward_that_does_not_fit_keeps_it_pending() {
+        let (_t, c) = ctx();
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.environments.entry("default".into()).or_default().forwards =
+            (20000..).take(crate::agents::MAX_ENV_FORWARDS).collect();
+        cfg.save(&c.home).unwrap();
+        let s = Store::open(&c.home).unwrap();
+        let id = s
+            .request_approval(0, "main", daemon::FORWARD_ACTION, "h", "s", "default 5173")
+            .unwrap();
+        let decide = |approve: bool| {
+            call(
+                &c,
+                &format!(
+                    r#"{{"id":2,"op":"approvals.decide","actor":"uran","args":{{"id":{id},"approve":{approve}}}}}"#
+                ),
+            )
+        };
+        let r = decide(true);
+        assert!(r["error"].as_str().unwrap().contains("still pending"), "{r}");
+        assert_eq!(s.approval(id).unwrap().unwrap().status, "pending");
+        assert!(!audit_lines(&c).contains("approvals.decide"));
+        assert_eq!(decide(false)["ok"], true);
+        assert_eq!(s.approval(id).unwrap().unwrap().status, "denied");
     }
 
     /// 稽核寫入後核准才失敗 (compare-and-swap：例如任務在這之間被取消)：補寫 `result: conflict` 的稽核
