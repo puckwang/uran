@@ -9,7 +9,7 @@ import { LegalLink, TermsCallout } from "../components/Terms";
 import { Select } from "../components/Select";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { RestartBanner } from "../components/RestartBanner";
-import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, InlineError, LoadBar, LoadFailed, MessageBar, MinutesDialog, PageTitle, Pager, PlainBtn, SearchBox, SelectField, SortTh, Spinner, StartHint, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
+import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, InlineError, LoadBar, LoadFailed, MessageBar, MinutesDialog, PageTitle, Pager, PlainBtn, SearchBox, SelectField, SortTh, Spinner, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
 import { errorText } from "../lib/coreText";
 import { eachInOrder, partialError } from "../lib/batch";
 import { unaffectedEnvs } from "../lib/environments";
@@ -124,7 +124,7 @@ export function removedText(list: readonly string[], still: readonly (readonly [
 
 /** Claude Code 必要的網域 (不能暫停、不能移除；同 core 的 REQUIRED_DOMAINS) */
 const REQUIRED_DOMAINS = ["api.anthropic.com", "platform.claude.com"];
-const PAUSE_HELP = "暫停的網域留在清單上，但 agent 不能連線 (全域白名單；環境自己的網域不受影響)。恢復後再次允許。";
+const PAUSE_HELP = "暫停的網域留在清單上，但 Agent 不能連線。環境自己的網域不受影響。";
 
 function Network() {
   const { data, error, loading, refreshing, reload } = useApi<NetworkEntry[]>("/api/settings/network");
@@ -438,10 +438,10 @@ function BrowserNotify() {
   return (
     <section className="fcard" aria-label="這個瀏覽器">
       <h3>這個瀏覽器</h3>
-      <NotifySwitch kind="approvals" label="核准通知" help="有新的待核准，或 Agent 改完設定 (等你檢視、改了自己的設定) 時由瀏覽器通知；只對這個瀏覽器生效。" />
-      <NotifySwitch kind="agent" label="Agent 通知" help="Agent 做完長工作、卡住或你要求時，由瀏覽器通知，點了開啟那段對話。這個網頁要開著 (在背景也可以) 且沒有登出；只對這個瀏覽器生效。" />
+      <NotifySwitch kind="approvals" label="核准通知" help="有新的待核准，或 Agent 改完設定時，由這個瀏覽器通知。" />
+      <NotifySwitch kind="agent" label="Agent 通知" help={"Agent 做完長工作、卡住或你要求時，由這個瀏覽器通知。\n這個網頁要開著且沒有登出，在背景也可以。"} />
       {agent === "on" && Notification.permission === "granted" && (
-        <FormRow label="通知顯示內容" labelId="set-notify-text" help="顯示對話標題與 Agent 寫的文字；鎖定畫面或分享螢幕時別人看得到。關閉時只寫哪個 Agent。處理過不受信任內容的對話一律不顯示。">
+        <FormRow label="通知顯示內容" labelId="set-notify-text" help={"通知寫出對話標題與 Agent 的文字，鎖定畫面或分享螢幕時別人看得到。關閉時只寫哪個 Agent。\n處理過不受信任內容的對話一律不顯示。"}>
           <Switch checked={text === "on"} label="通知顯示內容" onChange={(v) => setText(v ? "on" : "off")} />
         </FormRow>
       )}
@@ -484,12 +484,12 @@ function FormRow({ label, labelId, children, error, help }: { label: string; lab
   );
 }
 
-/** 底部固定列：有修改才可按；送出中轉圈。`count`：修改的項目數 (沒有修改時顯示「沒有變更」) */
+/** 底部固定列：有修改才可按；送出中轉圈。`count`：修改的項目數 */
 function SaveBar({ dirty, count, busy, onSave, onReset }: { dirty: boolean; count: number; busy: boolean; onSave: () => void; onReset: () => void }) {
   return (
     <div className={dirty ? "savebar dirty" : "savebar"}>
-      <span className={dirty ? "savebar-n c-warn" : "savebar-n dim"} aria-live="polite">
-        {dirty ? `${count} 項變更` : "沒有變更"}
+      <span className="savebar-n c-warn" aria-live="polite">
+        {dirty ? `${count} 項變更` : ""}
       </span>
       <Btn primary busy={busy} disabled={!dirty} onClick={onSave}>
         儲存
@@ -823,7 +823,7 @@ function LearnReview({ review, busy, onApply, onDiscard, onCancel }: { review: L
         <Btn primary busy={busy} disabled={picked.length === 0 || over} onClick={() => onApply(picked)}>
           加入白名單 ({picked.length})
         </Btn>
-        <InfoTip id="pk-learn-help" text={`${risky ? "「全選」不會勾選疑似 typosquat 的套件；確認名稱無誤後請逐一勾選。" : ""}沒勾的套件會捨棄。依賴關係分組尚未提供：Portia 只看得到請求，無法得知套件之間的依賴。`} />
+        <InfoTip id="pk-learn-help" text={`沒勾的套件會捨棄。${risky ? "\n名稱很像常見套件、疑似仿冒的，「全選」不會勾；確認名稱後再逐一勾選。" : ""}`} />
         <Btn disabled={busy} onClick={onDiscard}>
           全部捨棄
         </Btn>
@@ -951,7 +951,7 @@ function FormFailed({ error, onRetry }: { error: string; onRetry: () => void }) 
   );
 }
 
-function ConfigForm({ section, head, restarts }: { section: FormSection; head?: ReactNode; restarts: number }) {
+function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: ReactNode; onSaved: () => void }) {
   const groups = FORMS[section];
   const webui = section === "webui";
   const { data, error, loading, reload } = useApi<ConfigView>("/api/settings/config");
@@ -961,9 +961,6 @@ function ConfigForm({ section, head, restarts }: { section: FormSection; head?: 
   const [form, setForm] = useState<ServerDraft<Draft>>({ base, draft: base });
   const draft = form.draft;
   const [errors, setErrors] = useState<Record<string, string>>({});
-  // 重啟後已生效：不再提示
-  const [startItems, setStartItems] = useState<string[]>([]);
-  useEffect(() => setStartItems([]), [restarts]);
   const save = useAction();
   const cancel = useAction();
   // 條款風險 (GitLab 分頁)：觸發者下方的警告；儲存前的檢查 (B)
@@ -1012,7 +1009,7 @@ function ConfigForm({ section, head, restarts }: { section: FormSection; head?: 
       if (ok) {
         stored();
         setForm((f) => ({ ...f, base: draft }));
-        setStartItems(need);
+        onSaved();
         reload();
         terms.reload();
       }
@@ -1058,7 +1055,6 @@ function ConfigForm({ section, head, restarts }: { section: FormSection; head?: 
       />
       <div className="form" aria-busy={loading && !data ? true : undefined}>
         {head}
-        {startItems.length > 0 && <StartHint items={startItems} partly={startItems.some(gitlabKey)} />}
         {failed !== null && <FormFailed error={failed} onRetry={reload} />}
         {failed === null && groups.map((g, i) => (
           <section key={i} id={groupId(section, i)} tabIndex={-1} className="fcard" aria-label={g.title}>
@@ -1159,10 +1155,10 @@ const TRIGGER_KEYS = ["gitlab.trigger_users", "gitlab.mr.trigger_users", "gitlab
 export const DB_FORWARD_PORT = 15432;
 
 const DB_FORWARD_HELP =
-  "把內建 PostgreSQL 轉送到主機的 127.0.0.1 (給 TablePlus、DBeaver、psql 等工具)，預設關閉。帳號 agent_db_user、資料庫 agent_db；密碼不在網頁顯示，用終端機的 uran db url 取得。暫時轉送到期後自動停止，永久轉送寫進設定 (db.forward)，重啟後仍會轉送；停用資料庫時一併停止並移除。";
+  "把內建的 PostgreSQL 轉到主機的 127.0.0.1，用 TablePlus、DBeaver 或 psql 開啟。\n帳號 agent_db_user，資料庫 agent_db；密碼用終端機的 uran db url 取得。\n暫時轉送到期後停止；永久轉送在重啟後仍會轉送。停用資料庫時一併移除。";
 
 /** 資料庫未啟用時轉送區停用 (標題旁的 `!`) */
-export const DB_OFF_HELP = "資料庫未啟用：在上方開啟「啟用」並儲存，套用並重啟之後才能轉送。";
+export const DB_OFF_HELP = "先啟用資料庫並重啟，才能轉送。";
 
 /** 資料庫分頁：轉送到主機 (暫時或永久；預設關閉) */
 function DbForward({ enabled }: { enabled: boolean }) {
@@ -1273,10 +1269,10 @@ function DbForward({ enabled }: { enabled: boolean }) {
 
 /** 每個 Secret 的用途 (說明 icon) */
 const SECRET_HELP: Record<string, string> = {
-  "anthropic-api-key": "agent 的認證：有值時以 API key 執行，否則為 Claude 訂閱。刪除用終端機的 uran secret unset。",
-  "claude-oauth-token": "agent 的認證 (Claude 訂閱的 OAuth)，也可在容器內 /login。刪除用終端機的 uran secret unset。",
-  github: "agent 的 GitHub fine-grained PAT，只對 https://github.com 提供。刪除用終端機的 uran secret unset。",
-  "gitlab-bot-token": "GitLab bot 的 token：只交給 oberon，agent 拿不到。刪除用終端機的 uran secret unset。",
+  "anthropic-api-key": "設定後，Agent 改用 API key，不用 Claude 訂閱。\n只能更換；刪除用終端機的 uran secret unset。",
+  "claude-oauth-token": "Claude 訂閱的 OAuth token，也可以在容器內 /login。\n只能更換；刪除用終端機的 uran secret unset。",
+  github: "Agent 用的 GitHub fine-grained PAT，只給 https://github.com。\n只能更換；刪除用終端機的 uran secret unset。",
+  "gitlab-bot-token": "GitLab bot 的 token，Agent 拿不到。\n只能更換；刪除用終端機的 uran secret unset。",
 };
 
 /** 建立 token 的外部連結 (新分頁) */
@@ -1295,14 +1291,14 @@ function TokenLink({ href, tip }: { href: string; tip: string }) {
 function GitLabTokenLink({ base }: { base: string | null }) {
   const href = gitlabTokenUrl(base);
   if (!href) return <span className="tok-link dim">設定 GitLab 網址後可建立 token</span>;
-  return <TokenLink href={href} tip={`以 bot 帳號登入 GitLab 後開啟 (已帶入名稱)：Generate token 選 Fine-grained token，權限勾 ${GITLAB_FINE_GRAINED}。GitLab 太舊沒有 fine-grained 時改用 legacy token 的 api scope。`} />;
+  return <TokenLink href={href} tip={`先用 bot 帳號登入 GitLab 再開啟，名稱已帶入。\nGenerate token 選 Fine-grained token，權限勾 ${GITLAB_FINE_GRAINED}。\n沒有 Fine-grained token 時，用 legacy token 的 api scope。`} />;
 }
 
 /** 日期 (`YYYY-MM-DD`) */
 const dateOf = (s: string | null) => formatTime(s, false).slice(0, 10);
 
 /** Secret：只寫；已設定的顯示設定日期，不回填、不顯示輸入的值 */
-function Secrets({ restarts }: { restarts: number }) {
+function Secrets({ onSaved }: { onSaved: () => void }) {
   const { data, error, reload } = useApi<SecretView[]>("/api/settings/secrets");
   const config = useApi<ConfigView>("/api/settings/config");
   const gitlabUrl = config.data?.entries.find((e) => e.key === "gitlab.url")?.value;
@@ -1314,9 +1310,6 @@ function Secrets({ restarts }: { restarts: number }) {
   const dirty = count > 0;
   // session 到期時立即清掉輸入的值 (不留在隱藏的頁面)
   useSecret(count, () => setDraft(empty));
-  // 儲存過的 Secret：agent 容器與 core daemon 在下次 uran start 才拿到新值
-  const [startItems, setStartItems] = useState<string[]>([]);
-  useEffect(() => setStartItems([]), [restarts]);
 
   const onSave = async () => {
     const local: Record<string, string> = {};
@@ -1327,21 +1320,18 @@ function Secrets({ restarts }: { restarts: number }) {
     }
     setErrors(local);
     if (Object.keys(local).length > 0) return;
-    const saved: string[] = [];
     await save.run(async () => {
       try {
         for (const n of SECRET_NAMES) {
           const value = draft[n]!;
           if (value === "") continue;
           await api("/api/settings/secrets", { method: "POST", body: { name: n, value } });
-          saved.push(n);
           // 寫入成功的立即清掉 (記憶體中也不留)
           setDraft((d) => ({ ...d, [n]: "" }));
         }
       } finally {
-        // 部分失敗時，已寫入的也要提醒
-        if (saved.length > 0) setStartItems((prev) => [...new Set([...prev, ...saved])]);
         reload();
+        onSaved();
       }
     }, "已儲存；重啟後才會生效");
   };
@@ -1350,7 +1340,6 @@ function Secrets({ restarts }: { restarts: number }) {
     <>
       <MessageBar error={save.error ?? (data && error)} notice={save.notice} onClose={save.error ? () => save.setError(null) : undefined} />
       <div className="form">
-        {startItems.length > 0 && <StartHint items={startItems} />}
         {!data && error !== null && <FormFailed error={error} onRetry={reload} />}
         <section className="fcard" aria-label="Secret" hidden={!data && error !== null}>
           <h3>Secret</h3>
@@ -1396,11 +1385,11 @@ function Secrets({ restarts }: { restarts: number }) {
   );
 }
 
-/** 版本：唯讀；agent image 超過 agent.image_max_age_days 時以警示色顯示天數 */
 /** 重建 agent image 的指令 (docs/cli/README.md) */
 const REBUILD_CMD = "uran start --rebuild";
 const BREW_CMD = "brew update && brew upgrade uran";
 
+/** 版本：agent image 超過 agent.image_max_age_days 時建議重建；Claude Code 有新版時可在這裡更新 */
 function Version() {
   // 更新要一兩分鐘：進行中時才即時更新這一頁
   const [live, setLive] = useState(false);
@@ -1435,7 +1424,7 @@ function Version() {
                   <span className="tag warn">新版 {data.uran_update}</span>
                   {data.uran_homebrew ? (
                     <>
-                      <InfoTip id="ver-uran-tip" text="在終端機執行右側的指令，再執行 uran start" />
+                      <InfoTip id="ver-uran-tip" text="在終端機執行右側的指令，再執行 uran start。" />
                       <span className="mono dim">{BREW_CMD}</span>
                       <CopyButton text={BREW_CMD} label="更新 uran 的指令" />
                     </>
@@ -1474,17 +1463,15 @@ function Version() {
               <span className="frow-t">{built == null ? "—" : formatTime(new Date(built).toISOString(), false)}</span>
               {stale != null && (
                 <>
-                  <span className="tag warn" title={`Playwright、Chromium 已安裝 ${stale} 天`}>
-                    建議重建
-                  </span>
-                  <InfoTip id="ver-image-tip" text={`Playwright、Chromium 已安裝 ${stale} 天，超過 agent.image_max_age_days。在終端機執行 ${REBUILD_CMD} 重建 (一併更新 agent 內的 CLI 與工具)，WebUI 不能重建`} />
+                  <span className="tag warn">建議重建</span>
+                  <InfoTip id="ver-image-tip" text={`Playwright、Chromium 已安裝 ${stale} 天。在終端機執行 ${REBUILD_CMD}，會一併更新 image 內的其他工具。`} />
                   <span className="mono dim">{REBUILD_CMD}</span>
                   <CopyButton text={REBUILD_CMD} label="重建的指令" />
                 </>
               )}
             </FormRow>
-            <FormRow label="檢查新版本" labelId="ver-checked">
-              <span className="frow-t">{data?.updates_checked_ms == null ? "還沒有檢查結果" : `${formatTime(new Date(data.updates_checked_ms).toISOString(), false)} 檢查過`}</span>
+            <FormRow label="上次檢查新版" labelId="ver-checked">
+              <span className="frow-t">{data?.updates_checked_ms == null ? "還沒檢查" : formatTime(new Date(data.updates_checked_ms).toISOString(), false)}</span>
             </FormRow>
             </>
           )}
@@ -1530,19 +1517,20 @@ export function SettingsSide({ current, children }: { current: SettingsSection |
 export function Settings({ section }: { section: SettingsSection }) {
   const label = SECTIONS.find((s) => s.id === section)?.label ?? "";
   usePageDetail(label);
-  const [restarts, setRestarts] = useState(0);
+  const [saves, setSaves] = useState(0);
+  const saved = () => setSaves((n) => n + 1);
   return (
     <div className="page">
-      <PageTitle icon="gear" title="設定" />
+      <PageTitle title="設定" />
       <SettingsSide current={section}>
         <h2 className="sr-only">{label}</h2>
-        <RestartBanner onDone={() => setRestarts((n) => n + 1)} />
-        {isForm(section) && <ConfigForm key={section} section={section} restarts={restarts} head={section === "queue" ? <QueueAgents /> : undefined} />}
+        <RestartBanner saves={saves} />
+        {isForm(section) && <ConfigForm key={section} section={section} onSaved={saved} head={section === "queue" ? <QueueAgents /> : undefined} />}
         {section === "modes" && <WorkModes />}
         {section === "rules" && <PermissionRules />}
         {section === "network" && <Network />}
         {section === "packages" && <Packages />}
-        {section === "secrets" && <Secrets restarts={restarts} />}
+        {section === "secrets" && <Secrets onSaved={saved} />}
         {section === "claude" && <ClaudeSettings />}
         {section === "registries" && <Registries />}
         {section === "mirror" && <Mirrors />}

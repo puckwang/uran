@@ -83,19 +83,19 @@ export function credentialHint(eco: UpstreamEcosystem, auth: UpstreamAuth): { he
   switch (auth) {
     case "basic":
       return {
-        help: `填 帳號:密碼，建議用只有讀取權限的帳號。Nexus Pro 可改填 User Token 的 name code:pass code (不必存密碼)。`,
+        help: "填 帳號:密碼，建議用只有讀取權限的帳號。\nNexus Pro 可改填 User Token 的 name code:pass code，不必存密碼。",
         placeholder: "帳號:密碼",
       };
     case "bearer":
       return eco === "npm"
         ? {
-            help: "npm token。Nexus：管理員在 Security → Realms 啟用 npm Bearer Token Realm；在能直接連到 Nexus 的電腦執行 npm login --registry=<網址> --auth-type=legacy，再複製 ~/.npmrc 裡 _authToken= 後面的整串值 (NpmToken.…)。撤銷：npm logout --registry=<網址>。",
+            help: "npm token。Nexus 的取得方式：\n1. 管理員在 Security → Realms 啟用 npm Bearer Token Realm。\n2. 在連得到 Nexus 的電腦執行 npm login --registry=<網址> --auth-type=legacy。\n3. 複製 ~/.npmrc 裡 _authToken= 後面的整串值 (NpmToken.…)。\n撤銷：npm logout --registry=<網址>。",
             placeholder: "NpmToken.…",
           }
         : { help: "registry 發給的 token，以 Authorization: Bearer 送出。", placeholder: "token" };
     case "apikey":
       return {
-        help: "以 X-NuGet-ApiKey 標頭送出。Nexus：使用者選單 → NuGet API Key。這個 key 原本給上傳用，Nexus 不一定接受以它讀取；讀不到時改用 Basic。",
+        help: "以 X-NuGet-ApiKey 標頭送出。Nexus：使用者選單 → NuGet API Key。\n這個 key 給上傳用，Nexus 不一定接受以它讀取；讀不到時改用 Basic。",
         placeholder: "API key",
       };
     case "none":

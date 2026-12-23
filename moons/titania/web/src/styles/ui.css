@@ -89,17 +89,6 @@
   position: static;
 }
 
-.title-ic {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius);
-  background: var(--pri-bg);
-  color: var(--pri);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
 /* 操作列：無框文字按鈕，以細線與下方分隔 */
 .cmdbar {
   flex: none;
@@ -167,6 +156,11 @@
 }
 
 /* 開著右側面板時清單變窄：不留分隔線，指令維持一行 */
+/* 中間的按鈕收起時不留兩條線 */
+.cmd-sep + .cmd-sep {
+  display: none;
+}
+
 .has-blade > .page > .cmdbar .cmd-sep {
   display: none;
 }

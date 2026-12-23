@@ -733,7 +733,7 @@ export function Audit({ tab, q }: { tab: AuditTab; q: string }) {
   }
   return (
     <div className="page">
-      <PageTitle icon="doc" title="稽核紀錄" />
+      <PageTitle title="稽核紀錄" />
       <div className="side-tabs">
         <SubNav tabs label="稽核" current={tab} items={AUDIT_TABS.map((t) => ({ key: t, label: TAB_LABEL[t], href: href({ page: "audit", tab: t, q: "" }) }))} />
         <div className="side-main" key={`${tab}|${q}`}>

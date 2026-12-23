@@ -11,7 +11,7 @@ import { clean } from "../lib/text";
 import { useAction } from "../lib/useApi";
 
 const HELP =
-  "檔案取自各語言的官方 container image，固定 digest，agent 不能修改；不必重建 image，執行中的 session 直接可用。同一種有多個版本時，依 repo 的 .nvmrc、.python-version、rust-toolchain.toml、global.json 選用，沒有時用預設版本 (.NET 用最新的)。Agent 也可以用 MCP tool request_component 申請。";
+  "為 Agent 裝指定的語言版本，取自官方的 container image。不必重建 image，執行中的 session 直接可用。\n有多個版本時，依 repo 的 .nvmrc、.python-version、rust-toolchain.toml、global.json 選，沒有時用預設版本；.NET 用最新的。\nAgent 也能用 request_component 申請。";
 
 const list = (components: readonly string[]) => (components.length === 0 ? "—" : components.map(componentLabel).join("、"));
 

@@ -128,13 +128,13 @@ export function buildEnvironment(d: EnvDraft): { env: EnvironmentSave } | { erro
 /** 環境改名的說明 */
 const ENV_RENAME_FACTS = [
   ["跟著改", "使用它的 Agent、轉送、CLAUDE.md 與 settings.json"],
-  ["容器", "停止的容器先移除，下次使用時以新名稱建立 (/tmp 與背景程序不保留)"],
+  ["容器", "停止的容器會移除，下次使用時重新建立；/tmp 與背景程序不保留"],
   ["無法改名", "容器在執行、讓 Agent 修改 Claude 設定中，或有待核准的套件請求時"],
 ] as const;
 
 /** 轉送的說明 (「轉送」標題旁的 ⓘ) */
 const FORWARD_HELP =
-  "轉送把容器內 listen 的 port 轉到主機的 127.0.0.1。暫時轉送可以指定主機的 port (1024 以上；兩個環境用同一個 port 時改用不同的主機 port)，到期後自動停止；永久轉送的主機 port 與容器相同 (1024 以上)，寫進設定，重啟後仍會轉送。Agent 也可以用 MCP tool request_forward 要求永久轉送，會出現在「核准」頁。";
+  "把容器內的 port 轉到主機的 127.0.0.1，讓你從瀏覽器開啟。\n暫時轉送：可以指定主機的 port，1024 以上，到期後停止。兩個環境用同一個 port 時，選不同的主機 port。\n永久轉送：主機的 port 與容器相同，1024 以上，重啟後仍會轉送。\nAgent 也能用 request_forward 要求永久轉送，由你在「核准」頁決定。";
 
 /** 轉送的事實 (暫時與永久共用)；主機的 port 未定時 (暫時轉送的對話框) 只寫容器的 port */
 const forwardFacts = (p: ListeningPort, period: string, hostPort: number | null = p.port): Fact[] => [
@@ -359,7 +359,7 @@ export function Environments() {
   const rows = envs.data ?? [];
   return (
     <div className="page">
-      <DetailTitle icon="box" parent="設定" parentHref={href({ page: "settings", section: "general" })} title="環境" />
+      <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} title="環境" />
       <SettingsSide current="environments">
       <CmdBar>
         <Cmd icon="add" label="新增環境" onClick={() => go({ page: "environment", name: null })} />
@@ -482,7 +482,7 @@ export function EnvironmentPage({ name }: { name: string | null }) {
   usePageDetail(title);
   return (
     <div className="page">
-      <DetailTitle icon="box" parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "環境", href: LIST }]} title={title} />
+      <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "環境", href: LIST }]} title={title} />
       {name !== null && list.initial && (
         <div className="detail">
           <span className="skel skel-line" aria-hidden="true" />
@@ -649,11 +649,11 @@ function EnvironmentForm({ initial, at, isNew, names = [], agents, onReload, rel
               </Field>
             </Group>
           )}
-          <Group id="env-sec-domains" title="網域" help="api.anthropic.com 與 platform.claude.com 一律允許。繼承全域時不使用這裡的清單。">
+          <Group id="env-sec-domains" title="網域" help={"繼承全域時，不使用這裡的清單。\napi.anthropic.com 與 platform.claude.com 一律允許。"}>
             <SelectField name="domains_mode" label="網域與全域白名單" value={d.domains_mode} options={LIST_MODES} onChange={set("domains_mode")} />
             <ListField label="網域" name="domains" value={d.domains} error={errors.domains} onChange={set("domains")} rows={4} disabled={d.domains_mode === "inherit"} />
           </Group>
-          <Group id="env-sec-packages" title="套件" help="繼承全域時不使用這裡的清單。">
+          <Group id="env-sec-packages" title="套件" help="繼承全域時，不使用這裡的清單。">
             <SelectField name="packages_mode" label="套件與全域白名單" value={d.packages_mode} options={LIST_MODES} onChange={set("packages_mode")} />
             <div className="env-cols">
               <ListField label="npm" name="npm" value={d.npm} error={errors.npm} onChange={set("npm")} rows={4} disabled={d.packages_mode === "inherit"} />
@@ -673,7 +673,7 @@ function EnvironmentForm({ initial, at, isNew, names = [], agents, onReload, rel
           {form.conflicts.length > 0 && <StaleNote what={form.conflicts.map((k) => FIELD_LABEL[k]).join("、")} onReset={form.reset} />}
           <div className={dirty && !isNew ? "ag-actions ag-save dirty" : "ag-actions"}>
             {dirty && !isNew && <span className="c-warn ag-dirty">有未儲存的變更</span>}
-            {isNew && <InfoTip id="env-new-help" text="建立後可以在這一頁編輯這個環境的 CLAUDE.md 與 settings.json。" label="建立後的說明" />}
+            {isNew && <InfoTip id="env-new-help" text="建立後，可以在這一頁編輯 CLAUDE.md 與 settings.json。" label="建立後的說明" />}
             <span className="sp" />
             <Btn type="submit" primary busy={save.busy} disabled={!dirty}>
               {isNew ? "建立環境" : "儲存環境設定"}
@@ -710,7 +710,6 @@ function EnvironmentForm({ initial, at, isNew, names = [], agents, onReload, rel
         message={wider === null ? null : `放寬${isNew ? "新環境" : `環境 ${d.name}`} 可以連線或下載的範圍？`}
         facts={[
           ["多了", <Txt className="mono" value={(wider ?? []).join("、")} />],
-          ["稽核", "記為放寬 (loosening)"],
         ]}
         title="確認放寬環境"
         confirmLabel={isNew ? "建立環境" : "儲存"}

@@ -55,7 +55,7 @@ test("設定 → 工作模式：勾選直接儲存該 Agent；放寬先確認 (�
   await expect(table.getByRole("checkbox", { name: "main 的指揮" })).toBeChecked();
   await expect(table.getByRole("checkbox", { name: "main 的任務佇列" })).not.toBeChecked();
   await expect(table.getByRole("checkbox", { name: "auto-1 的任務佇列" })).toBeChecked();
-  await expect(table.locator("tr", { hasText: "auto-1" }).locator(".wm-cell").nth(1)).toHaveText("2");
+  await expect(table.locator("tr", { hasText: "auto-1" }).locator(".wm-cell").nth(1)).toHaveText("同時 2 個");
   await expect(table.getByRole("checkbox", { name: "reviewer 的指揮" })).not.toBeChecked();
 
   // 放寬 (reviewer 開指揮)：先確認；取消時不送出、勾選回到原狀

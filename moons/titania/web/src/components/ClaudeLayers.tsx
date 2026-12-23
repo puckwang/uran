@@ -3,7 +3,6 @@
 import { useId, useState } from "react";
 import { claudeLayers, layerSummary, type ClaudeFileKind, type ClaudeScope } from "../lib/claudeLayers";
 import { clean } from "../lib/text";
-import { Icon } from "./Icon";
 
 export function ClaudeLayers({ file, scope, env, agent }: { file: ClaudeFileKind; scope: ClaudeScope; env?: string; agent?: string }) {
   const [open, setOpen] = useState(false);
@@ -13,9 +12,8 @@ export function ClaudeLayers({ file, scope, env, agent }: { file: ClaudeFileKind
   return (
     <div className={open ? "layers open" : "layers"} role="group" aria-label={`${title} 設定的層級`}>
       <div className="layers-h">
-        <Icon name="list" size={14} />
         <span className="layers-s">
-          設定的層級 · {layerSummary(l, scope)}
+          {layerSummary(l, scope)}
         </span>
         <button type="button" className="linkbtn" aria-expanded={open} aria-controls={id} onClick={() => setOpen((v) => !v)}>
           {open ? "收合" : "層級說明"}

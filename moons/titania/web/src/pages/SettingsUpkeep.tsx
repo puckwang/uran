@@ -14,18 +14,18 @@ import { useSecret } from "../lib/unsaved";
 
 // ---- 私有 registry ----
 
-const REGISTRY_HELP = "Portia 依序查詢，以第一個有該套件的 registry 為準。public 是公有 registry；新增的私有 registry 排在最前面。每分鐘最多新增 5 次。";
-const AUTH_HELP = "憑證只能寫入，不會顯示。要更換憑證時，移除這個 registry 後重新新增。";
+const REGISTRY_HELP = "安裝套件時依序查詢，以第一個有該套件的為準。public 是公有 registry。\n新增的排在最前面，每分鐘最多 5 次。";
+const AUTH_HELP = "憑證儲存後不會顯示。要更換時，移除這個 registry 再重新新增。";
 
 const HELP = {
   ecosystem: "只支援 npm 與 NuGet。",
-  name: "小寫英數字開頭，只能用 a-z、0-9、-，最長 32 字元；public 保留給公有 registry。憑證存成 Secret registry-<名稱>。",
-  url: "只接受 https (勾選「允許 http」才接受 http)，不可含帳密、query。npm 為 registry 的網址 (結尾自動補 /)；NuGet 為 service index (…/index.json)。",
+  name: "小寫英數字開頭，只能用 a-z、0-9、-，最長 32 字元。不能用 public。\n憑證存成 Secret registry-<名稱>。",
+  url: "只接受 https，不能含帳密與 query。要用 http 時勾「允許 http」。\nnpm：registry 的網址。NuGet：…/index.json。",
   auth: "無：不認證。Basic：帳號:密碼。Bearer：token。API key：X-NuGet-ApiKey 標頭，只限 NuGet。",
-  ca: "選填。私有 CA 的 PEM 憑證 (可多張)，這個 registry 只信任它；不可含私鑰，最多 64 KiB。",
+  ca: "選填。私有 CA 的 PEM 憑證，可以多張；設定後只信任它。不能含私鑰，最多 64 KiB。",
   redirect:
-    "預設關閉：套件被這個 registry 轉向 (redirect) 到公有 registry 時安裝失敗。開啟後視為這個 registry 沒有這個套件，改查下一個；只限轉向公有 registry 的同一個套件，Portia 不跟隨轉向，白名單照舊。GitLab 的 package forwarding 會這樣轉向。風險 (dependency confusion)：私有套件被刪除或憑證失效而轉向時，別人在公有 registry 註冊的同名套件會頂替它。",
-  http: "預設關閉。開啟後接受 http:// 網址，憑證與套件以明文傳送，可被竊聽或竄改。",
+    "這個 registry 把套件轉到公有 registry 時，改查順序中的下一個。預設關閉，安裝會失敗。GitLab 的 package forwarding 會這樣轉。\n風險：私有套件被刪除或憑證失效時，會裝到別人在公有 registry 註冊的同名套件。\n只限同一個套件；白名單照舊。",
+  http: "憑證與套件以明文傳送，可能被竊聽或竄改。預設關閉。",
 };
 
 const REDIRECT_LABEL = "轉向公有時查下一個";
@@ -303,7 +303,7 @@ export function Registries() {
           <Select<UpstreamAuth> name="auth" label="認證" value={form.auth} options={authOptions(form.ecosystem).map((a) => ({ value: a, label: AUTH_LABEL[a] }))} onChange={(a) => setForm((f) => ({ ...f, auth: a, credential: "" }))} />
         </Field>
         {form.auth !== "none" && (
-          <Field label="憑證" error={errors.credential} help={`${hint.help}${AUTH_HELP}`} htmlFor="up-credential">
+          <Field label="憑證" error={errors.credential} help={`${hint.help}\n${AUTH_HELP}`} htmlFor="up-credential">
             <input id="up-credential" name="credential" type="password" className="mono" value={form.credential} placeholder={hint.placeholder} onChange={(e) => set("credential", e.target.value)} autoComplete="new-password" spellCheck={false} autoCapitalize="none" />
           </Field>
         )}

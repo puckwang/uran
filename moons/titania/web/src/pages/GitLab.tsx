@@ -349,7 +349,7 @@ export function GitLab({ query }: { query: GitLabQuery }) {
   return (
     <div className={query.item !== null ? "has-blade" : "no-blade"}>
       <div className="page">
-        <PageTitle icon="gitlab" title="GitLab" />
+        <PageTitle title="GitLab" />
         <TermsCallout view={terms.data} />
         <CmdBar>
           <Cmd icon="refresh" label="重新整理" onClick={reload} busy={list.refreshing} />
@@ -484,20 +484,24 @@ export function GitLab({ query }: { query: GitLabQuery }) {
           </div>
         ) : (
         <div className="gl-pager">
-          <Btn className="sm" disabled={prevs.length === 0} onClick={() => {
-            setPage(prevs.at(-1) ?? 1);
-            setPrevs(prevs.slice(0, -1));
-          }}>
-            <Icon name="prev" size={12} /> 上一頁
-          </Btn>
-          <span className="dim">第 {prevs.length + 1} 頁</span>
-          <Btn className="sm" disabled={nextPage === null || list.loading} onClick={() => {
-            if (nextPage === null) return;
-            setPrevs([...prevs, page]);
-            setPage(nextPage);
-          }}>
-            下一頁 <Icon name="next" size={12} />
-          </Btn>
+          {(prevs.length > 0 || nextPage !== null) && (
+            <>
+              <Btn className="sm" disabled={prevs.length === 0} onClick={() => {
+                setPage(prevs.at(-1) ?? 1);
+                setPrevs(prevs.slice(0, -1));
+              }}>
+                <Icon name="prev" size={12} /> 上一頁
+              </Btn>
+              <span className="dim">第 {prevs.length + 1} 頁</span>
+              <Btn className="sm" disabled={nextPage === null || list.loading} onClick={() => {
+                if (nextPage === null) return;
+                setPrevs([...prevs, page]);
+                setPage(nextPage);
+              }}>
+                下一頁 <Icon name="next" size={12} />
+              </Btn>
+            </>
+          )}
           <span className="dim">{rows.length} 筆</span>
         </div>
         )}

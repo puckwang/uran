@@ -15,8 +15,8 @@ import { clean } from "../lib/text";
 import { useAction } from "../lib/useApi";
 
 const NOTE: Record<AgentFileKind, string> = {
-  memory: "這個環境的所有 Agent 共用；在容器內是 ~/.claude/CLAUDE.md。",
-  settings: "與全域的 settings.json 合併成容器內的 ~/.claude/settings.json (這裡的值覆蓋全域，permissions 清單合併)。hooks、permissions、env、apiKeyHelper 等高風險的欄位需要確認。",
+  memory: "這個環境的所有 Agent 共用，在容器內是 ~/.claude/CLAUDE.md。",
+  settings: "與全域的 settings.json 合併成容器內的 ~/.claude/settings.json。\n同一個值以這裡的為準；permissions 的清單合併。\nhooks、permissions、env、apiKeyHelper 等高風險的欄位，儲存前要確認。",
 };
 
 /** 一個檔案的編輯 (Agent 修改期間停用) */
@@ -26,7 +26,7 @@ function EnvClaudeFile({ env, file, text, at, locked, onSaved }: { env: string; 
   return (
     <section className="ec-file" aria-label={`環境的 ${title}`}>
       <h3 className="ec-h">
-        {title} <InfoTip id={`ec-help-${env}-${file}`} text={`${NOTE[file]} ${LIVE_HELP}`} label={`${title} 的說明`} />
+        {title} <InfoTip id={`ec-help-${env}-${file}`} text={`${NOTE[file]}\n${LIVE_HELP}`} label={`${title} 的說明`} />
       </h3>
       <ClaudeLayers file={file} scope="environment" env={env} />
       <div className="field">
@@ -121,7 +121,7 @@ function ReviewPanel({ env, p, busy, onDecide }: { env: EnvironmentView; p: Clau
       {p.lost.length > 0 && (
         <div className="ec-lost">
           <h4 className="ec-dh">
-            無法套用的變更 <InfoTip id="ec-lost-help" text="環境層無法表達這些變更 (例如改到全域的值或其他檔案)，套用時會略過。" label="略過的變更的說明" />
+            無法套用的變更 <InfoTip id="ec-lost-help" text="改到全域的值或其他檔案，環境的設定存不下來，套用時會略過。" label="略過的變更的說明" />
           </h4>
           <ul>
             {p.lost.map((l, i) => (
@@ -167,13 +167,14 @@ function EditControl({ env, edit, act, onStart, onStop }: { env: string; edit: C
   const text = edit ? (editPhaseText(edit, Date.now()) ?? clean(edit.phase)) : "關閉";
   return (
     <div className="ec-edit" role="status" aria-label="讓 Agent 修改">
-      <span className="ec-edit-k">讓 Agent 修改</span>
+      <span className="ec-edit-k">
+        讓 Agent 修改 <InfoTip id="ec-edit-help" text={`期間內，${clean(env)} 的 Agent 可以改自己的 ~/.claude/CLAUDE.md 與 settings.json。\n結束後由你看過差異，再決定要不要套用。`} label="讓 Agent 修改的說明" />
+      </span>
       <span className={edit ? `chip ${edit.phase === "review" ? "warn" : "run"}` : "chip"}>{text}</span>
-      <span className="ec-edit-d dim">期間內 {clean(env)} 的 agent 可以修改自己的 ~/.claude/CLAUDE.md 與 settings.json，結束後由你檢視差異再決定套用。</span>
       <span className="sp" />
       {edit === null && (
         <Btn onClick={onStart} disabled={act.busy}>
-          讓 Agent 修改
+          開始
         </Btn>
       )}
       {canStopEdit(edit) && (
@@ -210,7 +211,7 @@ export function EnvClaude({ env, at, onReload }: { env: EnvironmentView; at: num
       {locked && (
         <p className="hint warn">
           <Icon name="info" size={14} />
-          <span>{edit?.phase === "review" ? "檢視 Agent 的修改 (套用或捨棄) 後才能編輯。" : "Agent 修改期間無法在這裡編輯；結束並檢視後才能編輯。"}</span>
+          <span>{edit?.phase === "review" ? "先套用或捨棄 Agent 的修改，才能編輯。" : "Agent 修改中。結束並檢視後才能編輯。"}</span>
         </p>
       )}
       <div className="ec-files">

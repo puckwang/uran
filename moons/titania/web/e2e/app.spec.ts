@@ -530,7 +530,7 @@ test("設定：網路與套件白名單", async ({ page }) => {
   await expect(page.locator("table.grid tbody tr")).toHaveCount(1);
   await expect(page.locator("table.grid tbody tr")).toContainText(".static.crates.io");
   await page.getByLabel("篩選名稱").fill("");
-  await expect(page.locator(".foot-range")).toHaveText("1 - 3 / 3");
+  await expect(page.locator(".foot-range")).toHaveText("共 3 筆");
   const legacy = page.locator("table.grid tbody tr").filter({ hasText: "host.docker.internal" });
   await legacy.getByRole("checkbox").check();
   await page.getByRole("button", { name: "移除" }).click();
@@ -556,7 +556,7 @@ test("設定：網路與套件白名單", async ({ page }) => {
   await pager.getByRole("button", { name: "第 2 頁" }).click();
   await expect(rows).toHaveCount(6);
   await choose(page, "生態系", "pypi");
-  await expect(page.locator(".foot-range")).toHaveText("1 - 9 / 9");
+  await expect(page.locator(".foot-range")).toHaveText("共 9 筆");
   await expect(rows).toHaveCount(9);
   await expect(rows.filter({ hasNotText: "pypi" })).toHaveCount(0);
   await choose(page, "生態系", "nuget");
@@ -571,7 +571,7 @@ test("設定：網路與套件白名單", async ({ page }) => {
   await expect(rows).toContainText("pylib3");
   await nameFilter.fill("no-such-package");
   await expect(rows).toHaveText(["沒有資料"]);
-  await expect(page.locator(".foot-range")).toHaveText("0 - 0 / 0");
+  await expect(page.locator(".foot-range")).toHaveText("共 0 筆");
   await nameFilter.fill("");
   await choose(page, "生態系", "全部");
   await expect(page.locator(".foot-range")).toHaveText("1 - 50 / 71");
@@ -612,7 +612,7 @@ test("設定：網路與套件白名單", async ({ page }) => {
   expect(await posts("/api/settings/packages")).toBe(pkgBefore + 2);
   await nameFilter.fill("@types");
   await expect(page.locator("table.grid tbody tr").filter({ hasText: "@types/*" })).toContainText("萬用字元");
-  await expect(page.locator(".foot-range")).toHaveText("1 - 1 / 1");
+  await expect(page.locator(".foot-range")).toHaveText("共 1 筆");
   // 批次移除：勾選的套件一個請求送出 (portia 只重建一次)
   await nameFilter.fill("pylib");
   await expect(rows).toHaveCount(8);
@@ -689,7 +689,7 @@ test("版型：沒有麵包屑；標題 → 操作列 → 篩選列 → 表格 (
   await expect(page.locator("table.grid tbody tr").first()).toBeVisible();
   const t = [await y("main h1"), await y(".cmdbar"), await y(".filters"), await y(".tablewrap"), await y(".foot")];
   expect([...t].sort((a, b) => a - b)).toEqual(t);
-  await expect(page.locator(".foot-range")).toHaveText(/^\d+ - \d+ \/ \d+$/);
+  await expect(page.locator(".foot-range")).toHaveText(/^共 \d+ 筆$/);
   await expectClean(page, w);
 });
 
@@ -1345,7 +1345,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   await expect(sub.getByRole("link")).toHaveText(["一般", "工作模式", "任務佇列", "Agent", "GitLab", "MR、Issue", "Push 與留言", "權限", "內建規則", "資料庫", "WebUI", "網路白名單", "套件白名單", "私有 registry", "管理 Agent", "管理環境", "Secret", "Claude", "維護", "版本"]);
   await expect(sub.getByRole("link", { name: "一般" })).toHaveAttribute("aria-current", "page");
   // 不提 CLI 指令、設定鍵與級別
-  await expect(page.locator("main")).not.toContainText("uran ");
+  await expect(page.locator("main")).not.toContainText(/uran (?=[a-z])/);
   await expect(page.locator("main")).not.toContainText("agent.memory");
 
   await sub.getByRole("link", { name: "Agent", exact: true }).click();
@@ -1358,8 +1358,8 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   // 唯讀的鍵：純文字 (不是停用的輸入框)
   await expect(page.getByLabel("額外 Ubuntu 套件")).toHaveCount(0);
   await expect(page.locator(".frow").filter({ hasText: "額外 Ubuntu 套件" }).locator(".frow-t")).toBeVisible();
-  // 沒有修改時顯示「沒有變更」
-  await expect(page.locator(".savebar-n")).toHaveText("沒有變更");
+  // 沒有修改時不顯示變更數
+  await expect(page.locator(".savebar-n")).toHaveText("");
   // 改回原值：不算修改
   await memory.fill("16g");
   await expect(save).toBeEnabled();
@@ -1426,7 +1426,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
   // 儲存成功：GitLab 的設定由 core daemon 啟動時讀入，提示重啟 (收緊的立即生效)
   await expect(page.getByRole("status")).toHaveText("已儲存；收緊的立即生效，其他重啟後生效");
-  await expect(page.getByRole("note")).toHaveText("收緊的變更立即生效；其他需要重啟才會生效 (「套用並重啟」，或在終端機執行 uran start)：GitLab 觸發者。");
+  await expect(page.getByRole("region", { name: "套用並重啟" })).toContainText("有設定要重啟才會生效");
   await expect(trusted).toHaveValue("alice\nbob\ncarol");
   // 鈴鐺的待處理也列出 (core 比對執行中的 daemon 讀入的設定)；「套用」到系統頁
   await page.getByRole("banner").getByRole("button", { name: /^待處理/ }).click();
@@ -1448,7 +1448,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
   // 重啟 core daemon 才生效：提示重啟
   await expect(page.getByRole("status")).toHaveText("已儲存；重啟後才會生效");
-  await expect(page.getByRole("note")).toHaveText("需要重啟才會生效 (「套用並重啟」，或在終端機執行 uran start)：閒置登出 (分鐘)。");
+  await expect(page.getByRole("region", { name: "套用並重啟" })).toContainText("有設定要重啟才會生效");
   await expect(idle).toHaveValue("60");
   await expectClean(page, w);
 });
@@ -1615,9 +1615,9 @@ test("Secret：只寫、不回填、不顯示輸入的值；只有 4 個名稱",
   await expect(gh).toHaveAttribute("placeholder", "輸入新值以更換");
   await expect(page.locator(".frow", { has: gh }).locator(".sec-at")).toHaveText(/^設定於 \d{4}-\d{2}-\d{2}建立 token$/);
   await expect(save).toBeDisabled();
-  // agent 容器與 core daemon 在 uran start 後才拿到新值：提示並列出名稱
+  // agent 容器與 core daemon 在重啟後才拿到新值：橫幅提示
   await expect(page.getByRole("status")).toHaveText("已儲存；重啟後才會生效");
-  await expect(page.getByRole("note")).toHaveText("需要重啟才會生效 (「套用並重啟」，或在終端機執行 uran start)：claude-oauth-token、github。");
+  await expect(page.getByRole("region", { name: "套用並重啟" })).toContainText("有設定要重啟才會生效");
   expect(await page.content()).not.toContain(secret);
   expect(await (await page.request.get("/__e2e/secret-writes")).json()).toEqual(expect.arrayContaining(["github", "claude-oauth-token"]));
   // 任何 API 回應都不含值
@@ -1649,7 +1649,7 @@ test("Agent：面板的用量 (token、tool 與失敗、skill)；沒有回報的
   await page.getByRole("navigation", { name: "位置" }).getByRole("link", { name: "Agent" }).click();
   await card("main").getByRole("link", { name: "main 的詳細" }).click();
   await page.getByRole("navigation", { name: "Agent 的區塊" }).getByRole("link", { name: "用量" }).click();
-  await expect(blade.getByRole("region", { name: "用量" }).getByRole("alert")).toContainText("hook 可能沒有作用");
+  await expect(blade.getByRole("region", { name: "用量" }).getByRole("alert")).toContainText("hook 可能被公司的設定停用");
   await expectClean(page, w);
 });
 
@@ -1694,7 +1694,7 @@ test("設定：GitLab 的相關 MR 上限 (說明、伺服器拒絕範圍外的�
   const input = page.getByLabel("相關 MR 上限");
   await expect(input).toHaveValue("5");
   await row.getByRole("button", { name: "說明" }).hover();
-  await expect(page.locator(".tip-layer")).toContainText("每次請求都要核准");
+  await expect(page.locator(".tip-layer")).toContainText("每次都要你核准");
   await expect(page.locator("main")).not.toContainText("--yes");
   const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
   await input.fill("21");
@@ -1705,7 +1705,7 @@ test("設定：GitLab 的相關 MR 上限 (說明、伺服器拒絕範圍外的�
   const post = page.waitForRequest((r) => r.url().endsWith("/api/settings/config") && r.method() === "POST");
   await save.click();
   expect((await post).postDataJSON()).toEqual({ changes: [{ key: "gitlab.mr.max_related", value: 10 }] });
-  await expect(page.locator(".savebar-n")).toHaveText("沒有變更");
+  await expect(page.locator(".savebar-n")).toHaveText("");
   await page.reload();
   await expect(page.getByLabel("相關 MR 上限")).toHaveValue("10");
   // 恢復 (其他測試沿用預設值)
@@ -1765,7 +1765,7 @@ test("設定 → 資料庫：轉送到主機 (預設關閉；db 停用時不能�
   await page.goto("/#/settings/db");
   await page.getByRole("switch", { name: "啟用" }).click();
   await save.click();
-  await expect(page.locator(".savebar-n")).toHaveText("沒有變更");
+  await expect(page.locator(".savebar-n")).toHaveText("");
   await page.reload();
   await expect(page.getByRole("region", { name: "轉送到主機" }).getByLabel("主機 port")).toBeDisabled();
   await expect(page.getByRole("region", { name: "轉送到主機" }).locator(".env-period")).toHaveCount(0);
@@ -1788,7 +1788,7 @@ test("設定：LSP 語言 (三個勾選框、C# 顯示警告、依選項順序�
   const post = page.waitForRequest((r) => r.url().endsWith("/api/settings/config") && r.method() === "POST");
   await save.click();
   expect((await post).postDataJSON()).toEqual({ changes: [{ key: "agent.lsp", value: ["typescript", "csharp"] }] });
-  await expect(page.locator(".savebar-n")).toHaveText("沒有變更");
+  await expect(page.locator(".savebar-n")).toHaveText("");
   await page.reload();
   await expect(page.getByRole("group", { name: "LSP 語言" }).getByRole("checkbox", { name: "C#" })).toBeChecked();
   // 取消再勾回：不算修改
@@ -1811,11 +1811,11 @@ test("設定：版本唯讀，agent image 過舊時顯示天數", async ({ page 
   await expect(row("Claude Code")).toContainText("2.1.335");
   await expect(row("Claude Code").locator(".tag")).toHaveText("新版 2.1.353");
   await expect(row("Claude Code").getByRole("button", { name: "更新" })).toBeVisible();
-  await expect(row("檢查新版本")).toContainText("檢查過");
+  await expect(row("上次檢查新版")).toContainText(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
   await expect(row("Playwright")).toContainText("1.65.1");
   await expect(row("Chromium")).toContainText("—");
   await expect(row("Agent image").locator(".tag")).toHaveText("建議重建");
-  await expect(row("Agent image").locator(".tag")).toHaveAttribute("title", "Playwright、Chromium 已安裝 9 天");
+  await expect(row("Agent image").locator("[data-tip]")).toHaveAttribute("data-tip", /已安裝 9 天/);
   await expect(row("Agent image")).toContainText("uran start --rebuild");
   await expect(page.locator(".savebar")).toHaveCount(0);
   await expect(page.locator(".form input, .form button:not(.copy-btn):not(.set-info-btn):not(:has-text('更新'))")).toHaveCount(0);

@@ -253,9 +253,6 @@ function AllChats() {
   return (
     <div className="page ch-all">
       <div className="title">
-        <span className="title-ic">
-          <Icon name="chat" />
-        </span>
         <h1>全部對話</h1>
         <span className="sp" />
         <Btn primary onClick={() => go({ page: "newChat", agent: null })}>
@@ -1614,10 +1611,10 @@ const GRANTS: { value: PermitGrant; label: string }[] = [
 /** 詢問的說明：可延長時列出各選項的範圍 */
 export const permitHelp = (grantable: boolean, queued = false) =>
   queued
-    ? "Agent 還在執行前一個，還沒問到這個。先允許後，輪到時內容完全相同才套用；不同就重新詢問。要拒絕時等輪到再回答 (不想讓它執行就停止回合)。"
+    ? "Agent 還在做前一個。先允許後，輪到時內容完全相同才套用，不同就重新問你。\n要拒絕時，等輪到再回答，或停止回合。"
     : grantable
-    ? "允許、拒絕：只對這一次呼叫。允許 1 小時：這個 Agent 的所有對話。這段對話都允許：最多 24 小時。永久允許：所有 Agent，之後改為通知。10 分鐘沒有回答視為拒絕。"
-    : "只對這一次呼叫生效；要一律允許時修改 Agent 的 Tool 權限。10 分鐘沒有回答視為拒絕。";
+    ? "允許、拒絕：只有這一次。\n允許 1 小時：這個 Agent 的所有對話。\n這段對話都允許：最多 24 小時。\n永久允許：所有 Agent，之後改為通知。\n10 分鐘沒有回答視為拒絕。"
+    : "只有這一次。要一律允許時，改 Agent 的「Tool 權限」。\n10 分鐘沒有回答視為拒絕。";
 const GRANT_DONE: Record<PermitGrant, string> = { hour: "已允許 1 小時", chat: "這段對話都允許", always: "已永久允許，之後改為通知" };
 
 /** 剛在這裡回答的詢問：卡片移回對話中的位置時，焦點跟著它 (讀出結果) */

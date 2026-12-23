@@ -9,7 +9,7 @@ import { checkSshForm, EMPTY_SSH, splitSshHost, type SshForm } from "../lib/ssh"
 import { clean } from "../lib/text";
 import { useAction, useBusy, useLeft } from "../lib/useApi";
 
-const HELP = "uran 為每台主機產生一把 key，私鑰由簽章容器保管，Agent 讀不到，只能登入這裡列出的主機。要匯入自己的 key，或讓一把 key 登入多台主機，請在終端機用 uran ssh add。";
+const HELP = "uran 為每台主機產生一把 key，Agent 用它登入，但讀不到私鑰。\n要匯入自己的 key，或讓一把 key 登入多台主機，用終端機的 uran ssh add。";
 
 /** 要加進主機 authorized_keys 的一行 */
 function PublicKey({ line }: { line: string }) {
@@ -120,19 +120,17 @@ function AddDialog({ env, firstKey, onClose, onAdded }: { env: EnvironmentView; 
             <Field label="名稱" error={errors.name} help={`key 的名稱，也會寫在公鑰的註解。${NAME_RULE}`} htmlFor="ssh-name">
               {input("name", NAME_MAX, { placeholder: "prod" })}
             </Field>
-            <p className="env-note">按下一步後，uran 會從你的電腦連到這台主機，抓取它的指紋。這時還不會登入。</p>
           </form>
         )}
         {step.at === "check" && (
           <>
             <RiskNote
-              headline="指紋和主機上的相同才加入。不同時可能連到了別台主機。"
+              headline="指紋和主機上的相同才加入。不同時，可能連到了別台主機。"
               facts={[
                 ["主機", <Txt className="mono" value={host} />],
                 ["指紋", <Txt className="mono" value={step.scan.fingerprint} />],
                 ["登入為", <Txt className="mono" value={login} />],
                 ["誰能登入", `環境 ${clean(env.name)} 的所有 Agent`],
-                ["稽核", "記為放寬 (loosening)"],
               ]}
               notes={[
                 firstKey && "這是第一把 key：之後所有環境的 Agent 都可以執行 ssh 指令並通知你 (原本不允許)；已自己設定過這個權限時不變。能登入哪裡仍只看各環境的清單。",
@@ -223,7 +221,7 @@ export function EnvSsh({ env, firstKey, onReload }: { env: EnvironmentView; firs
         </Btn>
       </div>
       {env.ssh.length === 0 ? (
-        <p className="env-note">這個環境的 Agent 還不能用 SSH 登入任何主機。</p>
+        <p className="env-note">沒有主機</p>
       ) : (
         <div className="tablewrap">
           <table className="grid t-cards" aria-label="SSH 登入">
