@@ -226,7 +226,7 @@ const initialDrafts = () => [
 function initialPermissions() {
   const row = (name, kind, mode, def = mode) => ({ name, kind, mode, default: def });
   return [
-    ...["package", "forward", "transfer", "schedule"].map((n) => row(n, "action", "ask")),
+    ...["package", "component", "forward", "transfer", "schedule"].map((n) => row(n, "action", "ask")),
     row("Read(~/.netrc)", "high", "deny"),
     row("Bash(git config *)", "high", "deny"),
     row("Bash(git remote *)", "high", "deny"),

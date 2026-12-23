@@ -9,7 +9,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 核准後 miranda 自動帶 `approval_id` 重試，agent 直接拿到最後的結果；拒絕時回錯誤
     - `push`、`request_related_mrs` 的上限較長，重試會超過 tool 的逾時：核准後回傳已核准，由 agent 帶 `approval_id` 再呼叫一次
     - 不必重試的 (`request_package`、`request_component`、`request_forward`、`propose_setting`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`；它們不接受 `approval_id`
-    - `package`、`forward`、`transfer`、`setting` 剛核准、uran 還在套用時 (最多 60 秒) `approval_status` 仍是 `pending`，附說明；套用後為 `used`
+    - `package`、`forward`、`transfer`、`setting` 剛核准、uran 還在套用時 (最多 60 秒) `approval_status` 仍是 `pending`，附說明；套用後為 `used`。`component` 在裝好 (`used`) 或失敗 (`denied`) 前都是 `pending`
     - 不帶任務的請求 (`request_package`、`request_component`、`request_forward`、`propose_setting`、`request_approval`、`read_mr`) 綁定目前對話的任務，沒有時綁定 claim 中的任務，不含別段 Thread 的
     - 同一則訊息還有同一個 tool 的呼叫排在後面時不等，先回 `pending_approval`，讓後面的也送出請求，你可以一次處理；最後一個照常等。之後有別的 tool (可能依賴這一個的結果)，或等待中的核准已到[上限](#請求與核准)時照常等
     - 10 分鐘還沒決定時照舊回 `pending_approval: <id>`，agent 可以 `wait_approval` 再等，或之後自己帶 `approval_id` 重試；等待中 daemon 重新啟動時接著等
@@ -17,7 +17,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 帶完整參數也可以，但要與核准時相同
     - 確定沒有改動 GitLab 的失敗 (oberon 未連線、限流等) 不用掉核准，錯誤會說明可以帶同一個 `approval_id` 重試；結果不明時算用掉
     - 用過的核准不能再用：`comment`、`create_mr` 30 分鐘內以相同的參數重試時，錯誤附上次的結果
-    - [權限模式](configuration.md#權限模式) 為 `notify`、`silent` 的動作 (`package`、`forward`、`transfer`) 立即核准並套用
+    - [權限模式](configuration.md#權限模式) 為 `notify`、`silent` 的動作 (`package`、`component`、`forward`、`transfer`) 立即核准並套用 (`component` 在背景安裝，要幾分鐘)
     - 等待的細節見 [miranda 協定](../moons/miranda/docs/protocol.md#等核准)
     - 綁定請求內容，見[核准](cli/tasks.md#核准)
     - 權限為「詢問」的 GitLab 操作 ([三態權限](gitlab/configuration.md)) 也一樣：`clone`、`comment`、`create_mr`、`issue_update`、`mr_update`、`resolve_thread`、`review` 可帶 `approval_id`
