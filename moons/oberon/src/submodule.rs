@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::checkout::{Delivered, Env, HEADS, Target, deliver, existing_repo, repo_target, resolve_project};
 use crate::config::Init;
 use crate::gitlab::Project;
-use crate::host::RepoHost;
+use crate::host::{Ci, RepoHost};
 
 /// 巢狀的層數上限 (1：只有第一層)
 pub const MAX_DEPTH: usize = 2;
@@ -215,10 +215,15 @@ pub(crate) fn deliver_all<'a, H: RepoHost>(
             let target = match project_path(url, &cfg.url, &project.path_with_namespace) {
                 Ok(p) => p,
                 Err(e) => {
-                    skip!(e.into());
+                    skip!(e.replace("GitLab", H::NAME));
                     continue;
                 }
             };
+            // 先看路徑：範圍外的 repo 不查詢，訊息不透露 App 裝在哪些 repo (GitLab 可以用 id 設定範圍，要查了才知道)
+            if H::CI == Ci::GitHub && !cfg.scope.contains(0, &target) {
+                skip!(format!("{target} is outside the {} scope", H::NAME));
+                continue;
+            }
             let sub = match resolve_project(gl, cfg, &target).await {
                 Ok(p) => p,
                 Err(e) => {

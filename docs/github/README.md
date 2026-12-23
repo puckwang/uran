@@ -66,7 +66,7 @@ push 的規則與 [GitLab](../gitlab/README.md#push-的分支) 相同，設定�
 - **改到 CI 時要核准** (`github.approval.push_ci`)，包含：
     - `.github/workflows/`、`.github/actions/` 底下的檔案
     - workflow 以 `uses: ./<路徑>` 引用的本機 action
-    - 不含 workflow 執行的一般腳本
+    - 不含 workflow 執行的一般腳本。repo 根目錄的 action (`uses: ./`) 只算 `action.yml`，不算它執行的檔案
 - **比對的基準**：新分支與 force push 和預設分支比對，既有分支和 GitHub 上的它自己比對
 - **submodule**：只取 `github.com` 上、範圍內的 repo
 - **Git LFS**：不上傳物件。把 LFS 檔案改成一般內容的 push 會被拒絕

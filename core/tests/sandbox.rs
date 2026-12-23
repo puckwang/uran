@@ -1914,6 +1914,8 @@ fn managed_settings_deny_disabling_sparse_checkout() {
     for rule in [
         "Edit(//workspace/*/gitlab/**/.git/info/**)",
         "Edit(//workspace/*/gitlab/**/.git/config)",
+        "Edit(//workspace/*/github/**/.git/info/**)",
+        "Edit(//workspace/*/github/**/.git/config)",
     ] {
         assert!(rules.iter().any(|r| r == rule), "missing deny rule {rule}");
     }

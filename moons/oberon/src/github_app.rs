@@ -203,6 +203,8 @@ impl GitHub {
             .send_with(Method::POST, &to, Some(body), crate::rest::Retry::Idempotent)
             .await
             .map_err(|e| {
+                // 只是換 token：後面的寫入還沒送出，core 可以重試
+                let e = crate::rest::unmarked(&e);
                 if e.contains(": HTTP 422") {
                     format!(
                         "the GitHub App lacks a permission this needs ({}): {e}",
@@ -357,9 +359,15 @@ impl RepoHost for GitHub {
         };
         let mut protected = b.protected.unwrap_or(true);
         if !protected {
-            let rules: Vec<Rule> = api
+            let rules: Vec<Rule> = match api
                 .get_pages(&format!("/repos/{path}/rules/branches/{}", encode(branch)))
-                .await?;
+                .await
+            {
+                Ok(r) => r,
+                // 免費方案的私有 repo 沒有 ruleset 這個功能；其他的 403 仍視為錯誤
+                Err(e) if e.contains(": HTTP 403 (Upgrade to GitHub ") => Vec::new(),
+                Err(e) => return Err(e),
+            };
             protected = rules.iter().any(|r| !CONTENT_RULES.contains(&r.kind.as_str()));
         }
         Ok(Some((b.commit.sha, protected)))

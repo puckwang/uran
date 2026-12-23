@@ -78,6 +78,9 @@ fn api(st: &mut State, req: &Req) -> Resp {
             Some(r) if r["installed"] != false => json_resp(200, json!({"id": 5000 + r["id"].as_u64().unwrap()})),
             _ => not_found(),
         },
+        ("POST", ["app", "installations", _, "access_tokens"]) if st.scenario["token_status"].is_u64() => {
+            error(st.scenario["token_status"].as_u64().unwrap() as u16, "try later")
+        }
         ("POST", ["app", "installations", i, "access_tokens"]) if jwt_ok => {
             let id = i.parse::<u64>().unwrap_or(0).saturating_sub(5000);
             let Some(r) = st.scenario["repos"].as_array().unwrap().iter().find(|r| r["id"] == id) else {
@@ -128,6 +131,10 @@ fn api(st: &mut State, req: &Req) -> Resp {
                     Some(sha) => json_resp(200, json!({"ref": format!("refs/heads/{b}"), "object": {"sha": sha}})),
                     None => not_found(),
                 },
+                // 免費方案的私有 repo：`rules_denied` 為 403 的訊息
+                ("GET", ["rules", "branches", _]) if r["rules_denied"].is_string() => {
+                    error(403, r["rules_denied"].as_str().unwrap())
+                }
                 ("GET", ["rules", "branches", b]) if has("metadata", false) => {
                     let rules = r["rules"][*b].as_array().cloned().unwrap_or_default();
                     json_resp(200, rules.iter().map(|t| json!({"type": t})).collect())
@@ -180,6 +187,10 @@ fn git_http(st: &mut State, req: &Req) -> Resp {
         r.headers
             .push(("WWW-Authenticate".into(), "Basic realm=\"fake\"".into()));
         return r;
+    }
+    // JWT 在 git 開始讀取時到期
+    if !push && st.scenario["jwt_expires_on_fetch"] == true {
+        st.scenario["jwt"] = json!("expired");
     }
     if req.path.ends_with("/git-receive-pack") {
         let perms = st.tokens[&token].1.clone();

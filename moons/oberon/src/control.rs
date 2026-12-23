@@ -931,12 +931,6 @@ fn reply_line(id: u64, op: &str, reply: Result<Value, String>) -> String {
     line
 }
 
-/// 確認沒有公開之後，拿掉錯誤中的 [`crate::gitlab::MAY_HAVE`]
-fn unmarked(e: &str) -> String {
-    e.replace(&format!(" ({})", crate::gitlab::MAY_HAVE), "")
-        .replace(&format!(": {})", crate::gitlab::MAY_HAVE), ")")
-}
-
 /// `draft_publish` 的 id：1..=[`MAX_DRAFTS_SHOWN`] 個正整數，不重複 (重複的視為格式錯誤，不自動去重)
 pub fn check_draft_ids(ids: &[u64]) -> Result<&[u64], String> {
     let mut seen = std::collections::BTreeSet::new();
@@ -2389,7 +2383,7 @@ impl Link {
                         let draft = r.gl.draft_note(a.project_id, a.iid, body).await.map_err(|e| {
                             format!(
                                 "creating the draft note failed, nothing was published: {}",
-                                unmarked(&e)
+                                crate::rest::unmarked(&e)
                             )
                         })?;
                         let sent = if a.keep_drafts {
@@ -2409,7 +2403,10 @@ impl Link {
                                     ));
                                 }
                                 Ok(_) => {
-                                    return Err(format!("{} (the draft note was removed; retry)", unmarked(&e)));
+                                    return Err(format!(
+                                        "{} (the draft note was removed; retry)",
+                                        crate::rest::unmarked(&e)
+                                    ));
                                 }
                                 Err(d) if sent => {
                                     return Err(format!(
@@ -2418,7 +2415,10 @@ impl Link {
                                     ));
                                 }
                                 Err(d) => {
-                                    return Err(format!("{e}; removing the draft note also failed: {}", unmarked(&d)));
+                                    return Err(format!(
+                                        "{e}; removing the draft note also failed: {}",
+                                        crate::rest::unmarked(&d)
+                                    ));
                                 }
                             }
                         }

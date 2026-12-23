@@ -885,6 +885,11 @@ pub async fn run<H: RepoHost>(gl: &H, cfg: &Init, env: &Env<'_>, req: &Request<'
     std::fs::create_dir_all(&work).map_err(|e| format!("stage: {e}"))?;
     let res = async {
         let header = gl.git_header(req.project, Access::Fetch).await?;
+        // GitHub 的 JWT 只有 9 分鐘，掃描可能更久：先換好寫入的 token (保留到請求結束)，檢查都通過後才使用。
+        // 已知要等核准時不換
+        if !req.confirm && (req.allow_public || !project.public) {
+            gl.git_header(req.project, Access::Push).await?;
+        }
         git.init(&work).await?;
         borrow_mirror(&work, env.mirrors, req.project)?;
         let mut refs = Vec::new();
@@ -1007,6 +1012,15 @@ pub async fn run<H: RepoHost>(gl: &H, cfg: &Init, env: &Env<'_>, req: &Request<'
                 (files, primary)
             }
         };
+        let access = if H::CI == Ci::GitHub && ci_files.iter().any(|f| github_ci::is_workflow(f)) {
+            Access::PushWorkflows
+        } else {
+            Access::Push
+        };
+        // 同上：核准過才換改 workflow 的 token
+        if access == Access::PushWorkflows && req.allow_ci {
+            gl.git_header(req.project, access).await?;
+        }
         // 最終的差異，加上逐 commit 的差異、物件 (header 與訊息) 與新增的路徑：中間 commit 加入又刪除的秘密也會留在推上去的歷史
         // 逐批讀取掃描 (不整段放進記憶體)：大的 push 核准後也掃得完；單行或總量超過上限時拒絕 (無法掃完的不 push)
         // 每段都掃 (合計最多 MAX_HITS 處)：agent 一次看到所有要改的位置
@@ -1142,12 +1156,6 @@ pub async fn run<H: RepoHost>(gl: &H, cfg: &Init, env: &Env<'_>, req: &Request<'
             }
             return Ok(out);
         }
-        // 檢查都通過後才換取能寫入的憑證 (GitHub)
-        let access = if H::CI == Ci::GitHub && ci_files.iter().any(|f| github_ci::is_workflow(f)) {
-            Access::PushWorkflows
-        } else {
-            Access::Push
-        };
         let write = gl.git_header(req.project, access).await?;
         // force：只覆蓋剛才 fetch 到的那個 commit (--force-with-lease；期間有人 push 時遠端拒絕)
         git.push(

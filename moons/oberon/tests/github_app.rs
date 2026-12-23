@@ -366,6 +366,9 @@ async fn ci_changes_need_approval_and_a_wider_token() {
     assert_eq!(out["ci_files"], json!([".github/workflows/ci.yml", "tools/act/run.sh"]));
     assert_eq!(out["ci_primary"], json!([".github/workflows/ci.yml"]));
     assert_eq!(w.remote("acme/app", "uran/wf"), None);
+    // 核准前不換改 workflow 的 token
+    let wide = |w: &World| w.log().iter().any(|e| e["body"]["permissions"]["workflows"] == "write");
+    assert!(!wide(&w));
     w.push(PRIVATE, "acme/app", "uran/wf", json!({"allow_ci": true}))
         .await
         .unwrap();
@@ -409,6 +412,16 @@ async fn protected_branches_are_refused() {
             .unwrap_err();
         assert!(e.contains("is protected"), "{b}: {e}");
     }
+    w.push(PRIVATE, "acme/app", "uran/ok", json!({})).await.unwrap();
+    // 免費方案的私有 repo 沒有 ruleset：可以推；branch protection 照樣擋，其他的 403 是錯誤
+    commit(&repo, &[("c.txt", "c")], "work");
+    w.set(0, "rules_denied", json!("Resource not accessible by integration"));
+    let e = w.push(PRIVATE, "acme/app", "uran/ok", json!({})).await.unwrap_err();
+    assert!(e.contains("HTTP 403"), "{e}");
+    let upgrade = "Upgrade to GitHub Pro or make this repository public to enable this feature.";
+    w.set(0, "rules_denied", json!(upgrade));
+    let e = w.push(PRIVATE, "acme/app", "uran/p", json!({})).await.unwrap_err();
+    assert!(e.contains("is protected"), "{e}");
     w.push(PRIVATE, "acme/app", "uran/ok", json!({})).await.unwrap();
     commit(&repo, &[("b.txt", "b")], "work");
     let e = w
@@ -472,6 +485,71 @@ async fn repositories_outside_the_scope_or_replaced_are_refused() {
             .any(|e| e["path"].as_str().unwrap().starts_with("/repositories/"))
     );
     assert!(!w.repo().exists());
+}
+
+/// 換 token 失敗時寫入還沒送出：錯誤不帶「可能已處理」，否則 core 會拒絕重試
+#[tokio::test]
+async fn token_errors_can_be_retried() {
+    let mut w = World::ready().await;
+    w.fake.lock().unwrap().scenario["token_status"] = json!(500);
+    let args = json!({"jwt": JWT, "path": "acme/app", "project_id": PRIVATE, "branch": "uran/x", "title": "t", "description": ""});
+    let e = w.call("create_mr", args).await.unwrap_err();
+    assert!(e.contains("HTTP 500") && !e.contains("may have been applied"), "{e}");
+}
+
+/// 掃描比 JWT 的期限久：寫入的 token 在 fetch 之前就換好，之後 JWT 失效也推得出去
+#[tokio::test]
+async fn the_write_token_outlives_the_jwt() {
+    let mut w = World::ready().await;
+    w.clone(PRIVATE, "acme/app", "r").await.unwrap();
+    sh(&w.repo(), &["checkout", "-q", "-b", "uran/x", "origin/main"]);
+    let head = commit(&w.repo(), &[("a.txt", "a")], "work");
+    w.fake.lock().unwrap().scenario["jwt_expires_on_fetch"] = json!(true);
+    w.push(PRIVATE, "acme/app", "uran/x", json!({})).await.unwrap();
+    assert_eq!(w.fake.lock().unwrap().scenario["jwt"], "expired");
+    assert_eq!(w.remote("acme/app", "uran/x"), Some(head));
+}
+
+/// submodule：範圍內的交付；範圍外的不查詢，有沒有安裝 App 的訊息都相同
+#[tokio::test]
+async fn submodules_outside_the_scope_are_not_looked_up() {
+    let mut w = World::ready().await;
+    let seed = w.tmp.path().join("sub");
+    let bare = w.tmp.path().join("state/repos/acme/app.git");
+    sh(w.tmp.path(), &["clone", "-q", bare.to_str().unwrap(), "sub"]);
+    let sha = sh(&seed, &["rev-parse", "HEAD"]);
+    let mut modules = String::new();
+    for (name, url) in [
+        ("in", "../open.git"),
+        ("installed", "../../other/app.git"),
+        ("absent", "../../other/none.git"),
+        ("dots", "../../acme/../other/app.git"),
+        ("elsewhere", "https://evil.example.com/acme/open.git"),
+    ] {
+        modules += &format!("[submodule \"{name}\"]\n\tpath = {name}\n\turl = {url}\n");
+        sh(
+            &seed,
+            &["update-index", "--add", "--cacheinfo", &format!("160000,{sha},{name}")],
+        );
+    }
+    std::fs::write(seed.join(".gitmodules"), modules).unwrap();
+    sh(&seed, &["add", ".gitmodules"]);
+    sh(&seed, &["commit", "-q", "-m", "subs"]);
+    sh(&seed, &["push", "-q", "origin", "main"]);
+    let out = w.clone(PRIVATE, "acme/app", "r").await.unwrap();
+    assert_eq!(out["submodules"][0]["project"], "github:acme/open", "{out}");
+    let skipped = |p: &str| {
+        let list = out["skipped_submodules"].as_array().unwrap();
+        list.iter().find(|s| s["path"] == format!("r/{p}")).unwrap()["reason"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(skipped("installed"), "other/app is outside the GitHub scope");
+    assert_eq!(skipped("absent"), "other/none is outside the GitHub scope");
+    assert_eq!(skipped("dots"), "other/app is outside the GitHub scope");
+    assert_eq!(skipped("elsewhere"), "not on the configured GitHub");
+    assert!(!w.log().iter().any(|e| e["path"].as_str().unwrap().contains("other")));
 }
 
 /// 別人開的 PR 的分支、權限不足、能力關閉

@@ -30,6 +30,12 @@ pub const NOT_SENT: &str = "not sent: ";
 /// 錯誤訊息的固定標記：寫入的結果不明。core 以此決定不再送出同樣的請求 (`Replays`)
 pub const MAY_HAVE: &str = "may have been applied";
 
+/// 確認沒有公開之後，拿掉錯誤中的 [`MAY_HAVE`]
+pub(crate) fn unmarked(e: &str) -> String {
+    e.replace(&format!(" ({MAY_HAVE})"), "")
+        .replace(&format!(": {MAY_HAVE})"), ")")
+}
+
 /// 錯誤可能發生在 GitLab 已處理寫入之後 (5xx、逾時、回應讀不到)：不可直接再寫一次。
 /// 確定沒處理的是 [`NOT_SENT`]、寫入前的讀取失敗、找不到留言，與 GitLab 拒絕的 4xx
 pub fn maybe_applied(e: &str) -> bool {

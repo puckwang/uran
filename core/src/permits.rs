@@ -1399,6 +1399,7 @@ mod tests {
             "WebSearch",
             "Edit(~/.claude/plugins/**)",
             "Edit(//workspace/*/gitlab/**/.git/config)",
+            "Edit(//workspace/*/github/**/.git/config)",
             "Edit(//workspace/**/.git/hooks/**)",
             "Edit(//workspace/**/.vscode/**)",
             "Edit(//workspace/**/.envrc)",
