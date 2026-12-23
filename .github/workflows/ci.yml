@@ -1,7 +1,7 @@
 name: CI
 
 # PR 與 push 到 master 時自動跑快速檢查 (每個 job 1 分鐘內)；也可在 Actions 頁面手動執行 (Run workflow，選分支)。
-# image 建置、冒煙測試與 e2e (數分鐘到十幾分鐘) 只在手動勾選 full，或 PR 加上 ci:full label 時跑。
+# image 建置、冒煙測試、e2e 與 macOS 測試 (數分鐘到十幾分鐘) 只在手動勾選 full，或 PR 加上 ci:full label 時跑。
 # 只用 pull_request (不用 pull_request_target)：fork 的 PR 拿不到 secrets，token 為唯讀。
 on:
   pull_request:
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       full:
-        description: "也跑 image 建置、冒煙測試與 e2e (耗時)"
+        description: "也跑 image 建置、冒煙測試、e2e 與 macOS 測試 (耗時)"
         type: boolean
         default: false
 

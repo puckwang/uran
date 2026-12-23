@@ -691,6 +691,8 @@ diff --git a/my file.txt b/my file.txt
 
     /// 實際的 git (主機有 git、GNU head 時)：已追蹤的修改、還沒 `git add` 的新檔案、二進位、
     /// 只改權限、新增的空檔都列出；.gitignore 的檔案不列；`-` 開頭、含空白或引號的檔名不被當成選項
+    // GIT_SCRIPT 在 agent 容器 (Linux、GNU coreutils) 執行；macOS 的 head 沒有 -z，在 macOS 上無從驗證
+    #[cfg(target_os = "linux")]
     #[test]
     fn git_script_lists_untracked_binary_and_mode_changes() {
         let has = |c: &str| {
@@ -880,6 +882,8 @@ diff --git a/my file.txt b/my file.txt
     }
 
     /// 全域 gitattributes 把 lock 檔設為 `-diff` (agent 容器的設定) 時，審查的 diff 仍列出 lock 檔的每一行變更
+    // GIT_SCRIPT 在 agent 容器 (Linux、GNU coreutils) 執行；macOS 的 head 沒有 -z，在 macOS 上無從驗證
+    #[cfg(target_os = "linux")]
     #[test]
     fn git_script_ignores_global_attributes() {
         let has = |c: &str| {
@@ -944,6 +948,8 @@ diff --git a/my file.txt b/my file.txt
 
     /// 基準在開分支後前進：只列這個分支 (含工作目錄) 的變更，基準上別人的變更不會變成反向的項目 (merge-base)；
     /// 基準是 HEAD 的祖先時與原本相同；沒有共同祖先時直接與基準比較；`..` 範圍仍不接受
+    // GIT_SCRIPT 在 agent 容器 (Linux、GNU coreutils) 執行；macOS 的 head 沒有 -z，在 macOS 上無從驗證
+    #[cfg(target_os = "linux")]
     #[test]
     fn git_script_diffs_from_the_merge_base() {
         let has = |c: &str| {
