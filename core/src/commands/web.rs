@@ -756,6 +756,8 @@ pub enum OpClass {
     Turn,
     /// 讀取類
     Read,
+    /// 抓取 SSH host key：由主機連到使用者填的主機
+    Scan,
     /// 要啟動報表容器或重建 Portia 的讀取 (`audit.records`、`audit.summary`、`learn.review`)
     HeavyRead,
     /// 登入成功、登出、未送出的事件數：每筆一筆稽核；與查看分開 (查看再多也不會擠掉登入、登出的紀錄)
@@ -782,6 +784,7 @@ impl OpClass {
             Op::LoginFailed(_) => OpClass::Login,
             Op::CspReport(_) => OpClass::Report,
             Op::SecretsSet(_) | Op::UpstreamsAdd(_) => OpClass::Secret,
+            Op::SshScan(_) => OpClass::Scan,
             Op::WebView(_) => OpClass::View,
             Op::GitLabUpdate(_) | Op::GitLabWatch(_) => OpClass::GitLabWrite,
             Op::GitLabList(_)
@@ -807,6 +810,7 @@ impl OpClass {
             OpClass::LoginSelf => 20,
             OpClass::Write => 60,
             OpClass::Secret => 5,
+            OpClass::Scan => 10,
             OpClass::Turn => 20,
             OpClass::Read => 1200,
             OpClass::HeavyRead => 30,
@@ -1161,6 +1165,9 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 approval_id: n.approval_id.map(|x| x as u64),
                 approval_status: n.approval_status.clone(),
                 due_ms: n.due_ms,
+                chat: n.chat.clone(),
+                chat_title: n.chat_title.as_deref().map(|t| mask.field(t)),
+                untrusted: n.untrusted,
             })))
         }
         Op::ApprovalsDecide(a) => {
@@ -1387,6 +1394,9 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             let _held = super::restart::hold().ok_or(super::restart::RESTARTING)?;
             super::web_claude::market_browse(ctx, mask, actor, a)
         }
+        Op::SshScan(a) => super::web_ssh::scan(ctx, actor, a),
+        Op::SshAdd(a) => super::web_ssh::add(ctx, mask, actor, a),
+        Op::SshRemove(a) => super::web_ssh::remove(ctx, actor, a),
         Op::EnvClaudeSet(a) => super::web_agents::env_claude_set(ctx, mask, actor, a),
         Op::EnvClaudeEdit(a) => super::web_agents::env_claude_edit(ctx, actor, a),
         Op::EnvClaudeEditStop(a) => super::web_agents::env_claude_edit_stop(ctx, actor, a.name.as_str()),
@@ -4560,11 +4570,29 @@ mod tests {
             true
         );
         assert!(!loosening(), "narrower");
+        // 交接檔案：省略時保留，多了對象是放寬
+        assert_eq!(save("lead", json!({"handoff_to": ["dev"]}))["ok"], true);
+        assert!(loosening(), "may hand files to dev");
+        assert_eq!(save("lead", json!({}))["ok"], true);
+        let r = call(
+            &c,
+            r#"{"id":4,"op":"agents.get","actor":"uran","args":{"name":"lead"}}"#,
+        );
+        assert_eq!(r["result"]["handoff_to"], json!(["dev"]), "kept when omitted");
+        assert_eq!(save("lead", json!({"handoff_to": ["*"]}))["ok"], true);
+        assert!(loosening(), "all agents");
+        assert_eq!(save("lead", json!({"handoff_to": ["dev"]}))["ok"], true);
+        assert!(!loosening(), "narrower");
         let before = std::fs::read_to_string(c.home.path("settings.toml")).unwrap();
         for bad in [
             json!({"coordinates": ["ghost"]}),
             json!({"coordinates": ["lead"]}),
             json!({"coordinates": ["*", "dev"]}),
+            json!({"handoff_to": ["ghost"]}),
+            json!({"handoff_to": ["lead"]}),
+            json!({"handoff_to": ["*", "dev"]}),
+            json!({"handoff_to": ["dev", "dev"]}),
+            json!({"handoff_to": null}),
             json!({"modes": ["Tasks"]}),
             json!({"modes": ["tasks", "tasks"]}),
             json!({"thread_depth": 4}),

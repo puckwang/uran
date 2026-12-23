@@ -893,6 +893,27 @@ body:has(.app-held) #toasts {
   border-bottom: 1px solid var(--line);
 }
 
+/* 這個頁面是舊版 (更新 uran 後)；登入畫面固定在最上緣 */
+.stale-bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 8px;
+  padding: 4px 12px;
+  font-size: 13px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  border-bottom: 1px solid var(--line);
+}
+.login .stale-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+}
+
 /* 窄螢幕：導覽為蓋在內容上的抽屜 (預設隱藏)；後面的半透明背景點了關閉 */
 .wrap.drawer {
   position: relative;

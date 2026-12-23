@@ -224,6 +224,7 @@ const KEYS: &[&str] = &[
     "gitlab.mr.large_mr",
     "gitlab.mr.max_related",
     "gitlab.mr.comment_draft",
+    "gitlab.mr.reviewed_note",
     "gitlab.mr.trigger_users",
     "gitlab.mr.trusted_users",
     "gitlab.issue.label",
@@ -264,6 +265,7 @@ const KEYS: &[&str] = &[
     "web.idle_minutes",
     "web.max_hours",
     "web.chat_minutes",
+    "web.background_minutes",
     "permissions.redefine",
     "permissions.package_source",
     "web.self_wakes",
@@ -340,6 +342,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.mr.large_mr", Level::Direct),
     ("gitlab.mr.max_related", Level::Direct),
     ("gitlab.mr.comment_draft", Level::Direct),
+    ("gitlab.mr.reviewed_note", Level::Direct),
     ("gitlab.mr.trigger_users", Level::Direct),
     ("gitlab.mr.trusted_users", Level::Direct),
     ("gitlab.issue.label", Level::Direct),
@@ -385,6 +388,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("web.max_hours", Level::Direct),
     // 對話每個回合的時限 (延長是放寬，稽核記 loosening)
     ("web.chat_minutes", Level::Direct),
+    ("web.background_minutes", Level::Direct),
     // 一次設定一組規則 (crate::permits::GROUPS)；放寬時稽核記 loosening
     ("permissions.redefine", Level::Direct),
     ("permissions.package_source", Level::Direct),
@@ -451,6 +455,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "state_labels"
                 | "decoys"
                 | "comment_draft"
+                | "reviewed_note"
                 | "prevent_sleep"
                 | "auto_restart"
         );
@@ -499,11 +504,11 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .ok_or_else(|| Error::new(format!("{key} must be a number of days (0 disables)")))?
                 .into(),
         ),
-        "idle_minutes" | "max_hours" | "chat_minutes" | "self_wakes" => toml::Value::Integer(
+        "idle_minutes" | "max_hours" | "chat_minutes" | "background_minutes" | "self_wakes" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| !r.is_empty() && r.len() <= 4 && r.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|r| r.parse::<i64>().ok())
-                .ok_or_else(|| Error::new(format!("{key} must be a positive number")))?,
+                .ok_or_else(|| Error::new(format!("{key} must be a number")))?,
         ),
         "max_related" => toml::Value::Integer(
             raw.parse::<u32>()
@@ -1016,7 +1021,7 @@ fn set_effect(key: &str) -> &'static str {
         "agent.telemetry" => "saved; applies to the next session",
         "auto_restart" => "saved; the core daemon checks it every 10 s",
         "agent.image_max_age_days" => "saved; applies to the next check",
-        "web.chat_minutes" | "web.chat_images" => "saved; applies to the next turn",
+        "web.chat_minutes" | "web.background_minutes" | "web.chat_images" => "saved; applies to the next turn",
         k if k.starts_with("permissions.") => {
             "saved; applies when the agent container is recreated (the next `uran start` with no session open)"
         }
@@ -1737,6 +1742,20 @@ mod tests {
             assert_eq!(level(key), None, "{key}");
             assert!(apply_web(&cfg, key, Some("20")).is_err(), "{key}");
         }
+    }
+
+    /// gitlab.mr.reviewed_note：預設 true；開關都不是放寬，WebUI 可以直接改；執行中的 daemon 立即套用
+    #[test]
+    fn reviewed_note_key() {
+        let cfg = Config::default();
+        assert!(cfg.gitlab.mr.reviewed_note);
+        let off = apply_set(&cfg, "gitlab.mr.reviewed_note", Some("false")).unwrap();
+        assert!(!off.gitlab.mr.reviewed_note);
+        assert!(!loosening(&cfg, &off) && !loosening(&off, &cfg));
+        assert!(!cfg.gitlab.stricter(&off.gitlab).mr.reviewed_note);
+        assert!(off.gitlab.stricter(&cfg.gitlab).mr.reviewed_note);
+        assert!(apply_set(&cfg, "gitlab.mr.reviewed_note", Some("no")).is_err());
+        assert_eq!(level("gitlab.mr.reviewed_note"), Some(Level::Direct));
     }
 
     /// gitlab.mr.comment_draft：預設 false；開啟不是放寬，關閉 (留言改為直接發出) 是；只接受 true、false

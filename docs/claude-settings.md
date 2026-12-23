@@ -86,6 +86,7 @@ stateDiagram-v2
     - managed 設定拿掉禁止編輯 `~/.claude/CLAUDE.md` 的規則
     - 修改立即生效，但停用 bypassPermissions，不能略過 ask 規則
 - `review`：重建回唯讀
+    - 通知你檢視：列在鈴鐺直到套用或捨棄，開啟「核准通知」時另發[瀏覽器通知](web/components.md#顯示與操作)
     - 讀回複本：不跟隨 symlink、有大小上限、要是 JSON object
     - 讀不到時保留原本的內容並列出原因
     - 算出 Environment 層的新內容成為提案，與開始時的全域設定相同的部分不寫入

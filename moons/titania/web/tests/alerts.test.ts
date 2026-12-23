@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PendingItem } from "../src/api/types";
+import { topNotices } from "../src/lib/notices";
 import { alertKey, allAlerts, canSkip, DISMISS_MS, isDismissed, parseDismissed, pendingText, setDismissed, type AlertSource, noticesShown } from "../src/lib/alerts";
 
 const base = (over: Partial<AlertSource> = {}): AlertSource => ({ pending: [], outdated: 0, quota: null, ...over });
@@ -135,16 +136,39 @@ describe("要注意的通知", () => {
   const p = (count: number, at_ms: number): PendingItem => ({ kind: "notices", count, at_ms });
   it("列在鈴鐺並連到核准頁；舊的過期、數量變少時不算新的一項", () => {
     const [a] = allAlerts({ pending: [p(2, 1000)], outdated: 0, quota: null });
-    expect(a).toMatchObject({ key: "notices:1000", tone: "warn", text: "2 則通知要注意 (push 含秘密、批次分派暫停等)", go: { label: "查看", to: "#/approvals" } });
+    expect(a).toMatchObject({ key: "notices:1000", tone: "warn", text: "2 則通知要注意 (push 含秘密、Agent 改了自己的設定等)", go: { label: "查看", to: "#/approvals" } });
     expect(alertKey(p(1, 1000))).toBe(alertKey(p(2, 1000)));
     expect(alertKey(p(2, 2000))).not.toBe(alertKey(p(2, 1000)));
   });
-  it("清單已經顯示到最新的一則才算看過", () => {
-    const n = (ms: number) => ({ created: new Date(ms).toISOString() });
-    expect(noticesShown([p(1, 1000)], [n(1000)])).toBe("notices:1000");
-    expect(noticesShown([p(1, 1000)], [n(999)])).toBeNull();
-    expect(noticesShown([p(1, 1000)], null)).toBeNull();
-    expect(noticesShown([], [n(1000)])).toBeNull();
-    expect(noticesShown(null, [n(1000)])).toBeNull();
+  it("這一種還沒讀的都看過才算；其他種類與收合的不算", () => {
+    const n = (ms: number, kind = "secret_pushed") => ({ created: new Date(ms).toISOString(), kind });
+    const all = () => true;
+    expect(noticesShown([p(1, 1000)], [n(1000)], all)).toBe("notices:1000");
+    expect(noticesShown([p(1, 1000)], [n(999)], all)).toBeNull();
+    // 同一時間的其他種類不算
+    expect(noticesShown([p(1, 1000)], [n(1000, "action")], all)).toBeNull();
+    expect(noticesShown([p(1, 1000)], null, all)).toBeNull();
+    // 兩則沒讀，較舊的收合：還沒看完；再舊的 (已讀) 收合無妨
+    const rows = [n(3000, "agent"), n(1000), n(900), n(800)];
+    expect(noticesShown([p(2, 1000)], rows, (x) => x !== rows[2])).toBeNull();
+    expect(noticesShown([p(2, 1000)], rows, (x) => x !== rows[3])).toBe("notices:1000");
+    // 編號與時間的順序不同
+    expect(noticesShown([p(2, 1000)], [n(999), n(1000)], all)).toBe("notices:1000");
+    // Agent 的通知另計：兩種各看各的
+    const own: PendingItem = { kind: "agent_notices", count: 1, at_ms: 3000 };
+    expect(noticesShown([own], rows, all)).toBeNull();
+    expect(noticesShown([p(1, 9000), own], rows, all, "agent_notices")).toBe("agent_notices:3000");
+    expect(noticesShown([own], rows, (x) => x !== rows[0], "agent_notices")).toBeNull();
+    expect(noticesShown([], rows, all)).toBeNull();
+    expect(noticesShown(null, rows, all)).toBeNull();
+  });
+
+  it("收合的通知：Agent 能觸發的 (notify_user、tune_self) 再多也不會擠掉警告", () => {
+    const secret = { kind: "secret_pushed" };
+    const spam = Array.from({ length: 20 }, (_, i) => ({ kind: i % 2 ? "tuned" : "agent" }));
+    const top = topNotices([...spam, secret]);
+    expect(top.has(secret)).toBe(true);
+    expect(top.size).toBe(4);
+    expect(topNotices(Array.from({ length: 9 }, () => ({ kind: "action" }))).size).toBe(8);
   });
 });

@@ -72,6 +72,10 @@ pub enum Route {
     MarketAdd,
     MarketRemove,
     MarketBrowse,
+    /// SSH 登入：抓取 host key、產生並加入 key、移除
+    SshScan,
+    SshAdd,
+    SshRemove,
     EnvClaudeSave,
     EnvClaudeEdit,
     EnvClaudeEditStop,
@@ -195,8 +199,8 @@ impl Route {
             | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend
             | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsPermit | UpstreamsAdd
             | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete
-            | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct
-            | SystemRestart => Method::POST,
+            | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan
+            | SshAdd | SshRemove | SystemRestart => Method::POST,
             _ => Method::GET,
         }
     }
@@ -251,6 +255,7 @@ impl Route {
                     | ClaudeAdd
                     | ClaudeUpdate
                     | MarketBrowse
+                    | SshScan
                     | ConfigCheck
             )
     }
@@ -307,7 +312,7 @@ impl Route {
             Route::Usage => Some(&["range"]),
             Route::UsageSession => Some(&["agent", "session"]),
             Route::Chats => Some(&["status"]),
-            Route::ChatsEvents => Some(&["id", "after"]),
+            Route::ChatsEvents => Some(&["id", "after", "before"]),
             Route::ChatsDiff => Some(&["id", "repo"]),
             Route::ChatsImage => Some(&["id", "seq", "n", "part"]),
             Route::GitLabList => Some(&[
@@ -341,7 +346,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 109] = [
+pub const FIXED: [(&str, Route); 112] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -374,6 +379,9 @@ pub const FIXED: [(&str, Route); 109] = [
     ("/api/environments/delete", Route::EnvironmentDelete),
     ("/api/agents/delete", Route::AgentDelete),
     ("/api/environments/rename", Route::EnvironmentRename),
+    ("/api/environments/ssh/scan", Route::SshScan),
+    ("/api/environments/ssh/add", Route::SshAdd),
+    ("/api/environments/ssh/remove", Route::SshRemove),
     ("/api/agents/rename", Route::AgentRename),
     ("/api/tasks/mr", Route::TaskMr),
     ("/api/tasks/dispatch", Route::TaskDispatch),

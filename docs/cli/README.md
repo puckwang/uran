@@ -124,7 +124,7 @@
 - `uran network list|allow <網域>|remove <網域>|pause <網域>|resume <網域>`：網站白名單
     - [說明](policy.md#uran-networkuran-package)
     - `<網域>` 可為 `<主機>:<port>`：[說明](policy.md#hostport)
-- `uran ssh list|add <名稱> --to <帳號@主機[:port]> --key <檔> --known-hosts <檔> [--env 名稱] --yes|remove <名稱>`：讓 agent 以 SSH 登入指定的主機
+- `uran ssh list|add <名稱> --to <帳號@主機[:port]> --key <檔> --known-hosts <檔> [--env 名稱] --yes|remove <名稱>`：讓 agent 以 SSH 登入指定的主機；`list` 也列出公鑰
     - [說明](ssh.md)
 - `uran package list|allow <npm|nuget|pypi> <名稱>|remove …`：套件白名單
 - `uran package learn start|stop|review`：學習模式：暫時允許所有套件，結束後確認加入白名單

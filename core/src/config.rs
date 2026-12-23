@@ -180,6 +180,8 @@ pub struct WebConfig {
     pub max_hours: u32,
     /// WebUI 對話每個回合的時限 (分鐘)；等使用者回答權限詢問的時間不計入 (最多不計入同樣的長度)
     pub chat_minutes: u32,
+    /// 回合結束後，還沒結束的背景工作閒置多久就停止 (分鐘；0 不停止)
+    pub background_minutes: u32,
     /// Agent 在使用者下次開口前，最多可以連續設定幾次稍後喚醒 (整棵 Thread 樹合計)
     pub self_wakes: u32,
     /// 保存 agent 讀到的圖片 (截圖)，在 WebUI 對話中顯示
@@ -189,6 +191,9 @@ pub struct WebConfig {
 /// `web.chat_minutes` 的預設與範圍 (分鐘)
 pub const DEFAULT_CHAT_MINUTES: u32 = 300;
 pub const CHAT_MINUTES: std::ops::RangeInclusive<u32> = 1..=1440;
+/// `web.background_minutes` 的預設與範圍 (分鐘)
+pub const DEFAULT_BACKGROUND_MINUTES: u32 = 10;
+pub const BACKGROUND_MINUTES: std::ops::RangeInclusive<u32> = 0..=1440;
 /// `web.self_wakes` 的預設與範圍 (次)
 pub const DEFAULT_SELF_WAKES: u32 = 20;
 pub const SELF_WAKES: std::ops::RangeInclusive<u32> = 1..=1000;
@@ -206,6 +211,7 @@ impl Default for WebConfig {
             idle_minutes: 30,
             max_hours: 12,
             chat_minutes: DEFAULT_CHAT_MINUTES,
+            background_minutes: DEFAULT_BACKGROUND_MINUTES,
             self_wakes: DEFAULT_SELF_WAKES,
             chat_images: true,
         }
@@ -224,6 +230,7 @@ impl WebConfig {
             ("idle_minutes", self.idle_minutes, WEB_IDLE_MINUTES),
             ("max_hours", self.max_hours, WEB_MAX_HOURS),
             ("chat_minutes", self.chat_minutes, CHAT_MINUTES),
+            ("background_minutes", self.background_minutes, BACKGROUND_MINUTES),
             ("self_wakes", self.self_wakes, SELF_WAKES),
         ] {
             if !range.contains(&v) {
@@ -600,6 +607,8 @@ pub struct MrConfig {
     /// agent 對 MR 的留言 (`comment`、`comment_on`、`review` 的 `request_changes`) 改為 bot 的 draft note
     /// (未發佈，使用者在 WebUI 送出或刪除)
     pub comment_draft: bool,
+    /// `review` 的 `reviewed` 沒有可送的說明時，留下固定的「審查完成」；關閉時只設定 reviewer 狀態
+    pub reviewed_note: bool,
 }
 
 /// MR 的 To-Do 觸發：`reviewer` (指定 bot 為 reviewer)、`mention` (@bot)
@@ -636,6 +645,7 @@ impl Default for MrConfig {
             trusted_users: None,
             triggers: strings(&MR_TRIGGERS),
             comment_draft: false,
+            reviewed_note: true,
         }
     }
 }
@@ -1148,6 +1158,8 @@ impl GitlabConfig {
         g.mr.large_mr = stricter_of(&self.mr.large_mr, &now.mr.large_mr, &["skip", "ask", "review"]);
         g.mr.max_changed_files = self.mr.max_changed_files.min(now.mr.max_changed_files);
         g.mr.comment_draft = self.mr.comment_draft || now.mr.comment_draft;
+        // 不涉及權限：存檔後立即生效
+        g.mr.reviewed_note = now.mr.reviewed_note;
         g.repo_claude.keep = both(&self.repo_claude.keep, &now.repo_claude.keep, same);
         g.comment_visibility = stricter_of(
             &self.comment_visibility,
@@ -2131,6 +2143,8 @@ mod tests {
             "[web]\nchat_minutes = -300",
             "[web]\nchat_minutes = 300.5",
             "[web]\nchat_minutes = \"300\"",
+            "[web]\nbackground_minutes = 1441",
+            "[web]\nbackground_minutes = -1",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }
@@ -2139,6 +2153,12 @@ mod tests {
         assert_eq!((w.idle_minutes, w.max_hours), (480, 72));
         let w = Config::parse("[web]\nidle_minutes = 5\nmax_hours = 1").unwrap().web;
         assert_eq!((w.idle_minutes, w.max_hours), (5, 1));
+        // 背景工作：預設 10 分鐘，0 為不停止
+        assert_eq!(cfg.web.background_minutes, 10);
+        for v in [0, 1440] {
+            let w = Config::parse(&format!("[web]\nbackground_minutes = {v}")).unwrap().web;
+            assert_eq!(w.background_minutes, v);
+        }
         // 對話的時限：預設 300 分鐘，1..=1440
         assert_eq!(cfg.web.chat_minutes, 300);
         for v in [1, 1440] {

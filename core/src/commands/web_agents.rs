@@ -168,6 +168,7 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         model: a.model.as_deref().map(|m| mask.field(m)),
         permission_mode: a.permission_mode.clone(),
         coordinates: a.coordinates.iter().map(|n| mask.field(n)).collect(),
+        handoff_to: a.handoff_to.iter().map(|n| mask.field(n)).collect(),
         modes: a.modes.clone(),
         thread_depth: a.thread_depth,
         effort: a.effort.clone(),
@@ -183,6 +184,7 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         read_gate: a.read_gate,
         pending_approvals: a.pending_approvals,
         pending_per_action: a.pending_per_action,
+        notify: a.notify,
         memory_sha256: crate::assets::sha256_hex(memory.as_bytes()),
         settings_sha256: crate::assets::sha256_hex(settings.as_bytes()),
         memory,
@@ -265,6 +267,9 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         .unwrap_or_default();
     if let Some(entry) = cfg.agents.get_mut(&name) {
         entry.coordinates = a.coordinates.items().to_vec();
+        if let Some(h) = &a.handoff_to {
+            entry.handoff_to = h.items().to_vec();
+        }
         // 省略的工作模式、層數、effort 保留原值 (WebUI 只在改過時送)
         if let Some(m) = &a.modes {
             entry.modes = m.items().to_vec();
@@ -295,13 +300,18 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         if let Some(n) = a.pending_per_action {
             entry.pending_per_action = n.map(|n| n.get());
         }
+        if let Some(n) = a.notify {
+            entry.notify = n;
+        }
     }
     // 開指揮或任務佇列、多了可指揮的 Agent (含改成 *)、Thread 層數變大是放寬：它的對話可以讓那個 Agent 執行回合
-    // (docs/web/threads.md)。重新打開關掉的內建 tool、多了代你核准的請求、提高等待中的核准上限也是放寬 (稽核記 loosening)
+    // (docs/web/threads.md)。重新打開關掉的內建 tool、多了代你核准的請求、提高等待中的核准上限、重新允許發瀏覽器通知也是放寬 (稽核記 loosening)
     let approves_before = crate::permits::listed_approves(&modes_before);
     let loosening = loosening
         || modes_before.modes_loosen(&cfg.agents[&name])
         || modes_before.pending_loosens(&cfg.agents[&name])
+        || modes_before.handoff_loosens(&cfg.agents[&name])
+        || (!modes_before.notifies() && cfg.agents[&name].notifies())
         || crate::permits::listed_approves(&cfg.agents[&name])
             .iter()
             .any(|n| !approves_before.contains(n))
@@ -556,7 +566,7 @@ pub(super) fn environments_list(ctx: &Context, mask: &Masker) -> OpResult {
                 .map(|(n, _)| n.clone())
                 .collect(),
             forwards: e.forwards.clone(),
-            ssh: crate::ssh::logins(&cfg, &name),
+            ssh: crate::ssh::views(&cfg, &ctx.home, &name),
             settings: mask.editable(&crate::env_claude::read_settings(&ctx.home, &name).unwrap_or_default()),
             claude_edit: claude_edit_view(ctx, mask, &name),
             container: match &running {
