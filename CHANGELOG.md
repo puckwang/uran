@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### Fixed
+- 修正 uid 不是 1000 的主機 (macOS 通常是 501) 以 `uran ssh add` 加入 SSH key 後，`uran start` 建置 agent image 失敗 (`groupadd` 的 exit status 4)
+- 修正有 SELinux 的主機 (含 macOS 的 Podman machine) 上，agent 連不到簽章容器的 socket，SSH 無法登入
+
 ## [0.6.1] - 2026-12-23
 
 ### 升級注意
