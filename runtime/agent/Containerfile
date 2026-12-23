@@ -1,7 +1,7 @@
 # agent 容器 image：Ubuntu 24.04 + Node + Python + .NET 10 + Playwright/Chromium + Claude Code
 # 由 yado 遷移；主程序為閒置的 sleep，claude 一律由 uran CLI 以 exec 啟動
 # base image 以 digest 鎖定 (tag 可被移動)；升級時同時更新 tag 與 digest
-FROM docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS node
+FROM docker.io/library/node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS node
 
 FROM docker.io/library/ubuntu:24.04@sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
 
@@ -34,7 +34,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # 來源與簽章驗證不變
 RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-uran-retries
 
-# gcc、libc6-dev：Rust 連結時需要；libatomic1：Node 25 以上需要 (環境元件，docs/architecture.md)
+# gcc、libc6-dev：Rust 連結時需要；libatomic1：Node 25 以上需要 (內建的與環境元件)
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git ripgrep jq less procps tini \
