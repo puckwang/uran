@@ -53,6 +53,10 @@ describe("core 的代碼與訊息 → 中文", () => {
     expect(errorText(web)).toBe("主機的 port 1781 由 uran 的 WebUI 使用，不能轉送");
     expect([web, "port 8080 is already forwarded", "host ports below 1024 cannot be used; give a host_port of 1024 or above"].map(isHostPortError)).toEqual([true, true, true]);
     expect(isHostPortError("at most 8 forwards at a time")).toBe(false);
+    const full = "environment default already has 16 permanent forwards, the maximum (3000, 5173); the user has to stop one first";
+    expect(errorText(full)).toBe("Environment default 的永久轉送已滿 16 個 (3000, 5173)：先到「設定 → 管理環境」停止一個");
+    expect(errorText(`${full} (not approved: approval 34 is still pending)`)).toBe(`${errorText(full)}，再核准一次`);
+    expect(errorText("port 5173 is used by the permanent forward of the database (db.forward) (not approved: approval 34 is still pending)")).toBe("主機的 port 5173 由資料庫的永久轉送使用：先到「設定 → 資料庫」停止，再核准一次");
   });
 
   it("主機稽核的事件：認得的轉中文，不認得的為 null", () => {

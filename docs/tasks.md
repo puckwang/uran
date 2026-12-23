@@ -142,6 +142,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 任務外的留言 `comment`、事前審查的回覆 `reply`
     - core 自己建立的：大 MR `review large MR`、超過 3 層的任務鏈 `continue agent chain`
     - `package`、`forward`、`transfer` 在核准時直接套用
+    - 核准 `forward` 時永久轉送已滿或 port 有衝突：不核准、維持等待中並說明原因，處理後可再核准或拒絕
     - `read mr`：`gitlab.exclude` 的專案不建立核准
     - 核准綁定請求內容的 hash、agent 與任務，push 綁定 commit SHA
     - 核准只能用一次

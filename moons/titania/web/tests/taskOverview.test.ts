@@ -83,6 +83,7 @@ it("任務事件：動作換成中文，對象照原文，不認得的不變", (
   expect(eventText("assign main")).toBe("指派給 main");
   expect(eventText("requeue (was failed: x)")).toBe("重新排入 (was failed: x)");
   expect(eventText("approval_failed 3: why")).toBe("核准後執行失敗 3: why");
+  expect(eventText("approval_reopened 3: why")).toBe("核准放回等待中 3: why");
   expect(eventText("closed")).toBe("closed");
   expect(eventText("branch_head x")).toBe("branch_head x");
 });

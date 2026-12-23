@@ -4102,6 +4102,8 @@ fn request_forward(
             )));
         });
     }
+    // 套用時會被拒絕的 (已滿、與 db.forward 相同)：現在就說明，不讓使用者白核准
+    super::envs::add_forward(&mut cfg.clone(), &env_name, a.port)?;
     let task = session_task(store, agent, session)?.unwrap_or(0);
     let hash = payload_hash(&json!({"op": "request_forward", "agent": agent, "env": env_name, "port": a.port}));
     let summary = approval_text::forward(agent, a.port, &env_name, &reason);
@@ -13213,7 +13215,30 @@ mod tests {
         };
         assert_eq!(call(80)["ok"], false);
         assert!(call(3000)["error"].as_str().unwrap().contains("another environment"));
+        // 已滿、與 db.forward 相同：申請時就拒絕並說明，不建立核准
+        let refused = |change: &dyn Fn(&mut crate::config::Config)| -> String {
+            let mut cfg = cfg.clone();
+            change(&mut cfg);
+            let env = Env {
+                cfg_override: Some(Arc::new(cfg)),
+                ..Default::default()
+            };
+            let line = json!({"id": 1, "op": "request_forward", "agent": "a", "args": {"port": 5173, "reason": "x"}});
+            let r: Value = serde_json::from_str(&handle_line(&s, &env, line.to_string().as_bytes()).unwrap()).unwrap();
+            r["error"].as_str().unwrap().to_string()
+        };
+        let full = refused(&|c| {
+            c.environments.entry("default".into()).or_default().forwards =
+                (20000..).take(crate::agents::MAX_ENV_FORWARDS).collect();
+        });
+        assert!(
+            full.contains("(20000, 20001, ") && full.contains("stop one first"),
+            "{full}"
+        );
+        assert!(refused(&|c| c.db.forward = Some(5173)).contains("db.forward"));
+        assert!(s.approved(FORWARD_ACTION).unwrap().is_empty());
         let ap = call(5173)["result"]["pending_approval"].as_i64().unwrap();
+        assert_eq!(ap, 1, "the refused requests left no approval");
         let a = s.approval(ap).unwrap().unwrap();
         assert_eq!((a.action.as_str(), a.detail.as_str()), (FORWARD_ACTION, "default 5173"));
         assert!(

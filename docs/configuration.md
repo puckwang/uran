@@ -383,7 +383,7 @@ flowchart LR
 - `lifecycle` (預設 `idle`)：`idle`：沒有 session、轉送 (永久或 WebUI 的暫時轉送) 超過 `idle_minutes` 時停止容器，下次使用時再啟動
     - `always`：`uran start` 一併啟動，不停止
 - `idle_minutes` (預設 `30`)：5..=1440
-- `forwards` (預設 `[]`)：永久轉送的 port，1024..=65535，最多 8 個
+- `forwards` (預設 `[]`)：永久轉送的 port，1024..=65535，最多 16 個
     - 不同 Environment 不可重複，也不可是 `web.port`
     - 主機的 `127.0.0.1:<port>` 轉送到容器內的同一個 port
     - port 被占用或容器沒在執行時，之後再試

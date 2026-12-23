@@ -268,7 +268,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 關鍵字 `#<編號>` 只找那一筆。
 - 處理後的訊息寫編號、動作、Agent，例如 `已核准 #12 推送 (main)`，附「在稽核查看」(任務事件的 `approval_approved <id>`、`approval_denied <id>`)。
 - 排序：待核准為先到期 (預設)、建立時間、Agent；已處理為建立時間 (預設，新的在前)、狀態、Agent。同一任務的核准仍分在一組，標題列出其中的 Agent。排序不寫在網址。
-- 核准 `package`、`transfer`、`forward`、`setting` 時直接套用；`component` 在背景安裝。
+- 核准 `package`、`transfer`、`forward`、`setting` 時直接套用；`component` 在背景安裝。永久轉送已滿時顯示佔用的 port，核准維持待核准，停止一個後再核准。
 - 設定變更 (`setting`)：顯示設定鍵、目前的值、新的值與 Agent 寫的原因；放寬的列為高風險，並說明放寬了什麼。
 - Agent 的回覆 (`reply`)：按「審查並核准」開審查對話框，核准前一定先看過內容。總覽的待核准卡片也一樣。
 

@@ -300,7 +300,11 @@ pub fn approval(ctx: &Context, cmd: ApprovalCmd) -> Result<()> {
         ApprovalCmd::Approve { id } => {
             // 已核准但套用失敗 (套件、轉送、轉移)：再核准一次即重試套用
             store.expire()?;
-            if !store.approval(id)?.is_some_and(|a| super::envs::reapplicable(&a)) {
+            let ap = store.approval(id)?;
+            if !ap.as_ref().is_some_and(super::envs::reapplicable) {
+                if let Some(ap) = ap.filter(|a| a.status == "pending") {
+                    super::envs::check_applicable(&ctx.cfg, &ap)?;
+                }
                 store.decide(id, true)?;
             }
             match super::envs::apply_approval(ctx, &store, id)? {

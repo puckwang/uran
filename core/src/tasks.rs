@@ -1789,6 +1789,18 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
+    /// 已核准、現在不能套用的放回等待中 (由使用者再決定)，回傳是否放回；有效期不變
+    pub fn reopen_approval(&self, id: i64) -> Result<bool> {
+        self.conn
+            .execute(
+                "UPDATE approvals SET status = 'pending', decided_ms = NULL, decided_by = NULL
+                 WHERE id = ?1 AND status = 'approved'",
+                [id],
+            )
+            .map(|n| n == 1)
+            .map_err(|e| self.db(e))
+    }
+
     /// 核准已用掉 (例如放行了保留的任務)。
     pub fn use_approval(&self, id: i64) -> Result<()> {
         self.conn
