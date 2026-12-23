@@ -1781,6 +1781,22 @@ mod tests {
         );
     }
 
+    /// WebUI 的進度靠 Task 工具，新的模型要打開才有：任何設定合成後都保留
+    #[test]
+    fn task_tools_are_turned_on() {
+        let mut hook = Config::default();
+        hook.agent.audit_source = "hook".into();
+        for cfg in [Config::default(), hook] {
+            for text in [
+                render_managed_settings(&cfg).unwrap(),
+                render_managed_settings_claude_edit(&cfg).unwrap(),
+            ] {
+                let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(v["env"]["CLAUDE_CODE_ENABLE_TODO_TOOLS"], "1");
+            }
+        }
+    }
+
     /// 掛進 agent 容器的單檔：重寫 build 時 inode 不變 (容器的 bind mount 看得到新內容)。
     /// 內容沒變 (每個 uran 指令都會重寫 build) 與設定改變 (git 規則的政策) 時都一樣
     #[test]

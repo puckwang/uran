@@ -21,6 +21,7 @@
 - 執行 uran 指令時，不再重設內容與權限都沒變的設定檔 (包含掛載在執行中容器的)
 - 啟動一個 Environment 的容器時，不再連帶重建其他服務 (執行中的 agent 因此出現 `ENOTFOUND miranda`、`ECONNREFUSED`)
 - core daemon 重啟時，agent 的 MCP 呼叫先等它恢復 (最多 45 秒) 再送出；仍連不上或中途斷線時說明原因與接下來怎麼做
+- 對話、Thread 又有步驟進度：Claude Code 2.1.233 起對新的模型預設不提供 `TaskCreate`、`TaskUpdate`，uran 改為打開。不要時在 Agent 的 `disabled_tools` 關掉
 - core daemon 暫時沒連線時，`spawn_thread` 等 tool 不再從清單消失
 
 ## [0.6.1] - 2026-12-23

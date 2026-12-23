@@ -202,7 +202,7 @@ Agent 以 Read 或 MCP tool 讀到的圖片 (例如 Playwright 的截圖) 隨 to
 
 ### 計畫
 
-Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為進度。Thread 的提示詞要求動手前先列計畫、做完一項就更新 (提示詞層級的要求，不擋其他 tool)。
+Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為進度。Thread 的提示詞要求動手前先列計畫、做完一項就更新 (提示詞層級的要求，不擋其他 tool)。Task 工具由 managed-settings 打開；Agent 的 [`disabled_tools`](../configuration.md) 關掉它們時沒有進度。
 
 - **來源**：core 讀 claude 的輸出時追蹤 Agent 的 tool 呼叫，存在 `chats.plan`
     - `TodoWrite`：整份清單取代
