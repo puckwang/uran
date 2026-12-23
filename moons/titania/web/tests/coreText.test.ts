@@ -105,7 +105,7 @@ describe("core 的代碼與訊息 → 中文", () => {
       [chatRs, '"the agent exited ({s}){}"', "the agent exited (exit status: 1): no space left", "agent 異常結束 (exit status: 1)：no space left"],
       [chatRs, '"lost the agent process"', "lost the agent process", "agent 的程序不見了"],
       [chatRs, 'START_FAILED: &str = "could not start the agent: "', "could not start the agent: no image", "無法啟動 agent：no image"],
-      [chatRs, '"the chat reached its 16 MiB limit, so the rest of the output is not recorded; the turn was stopped"', "the chat reached its 16 MiB limit, so the rest of the output is not recorded; the turn was stopped", "對話到達 16 MiB 上限，之後的輸出不記錄，回合已停止"],
+      [chatRs, '"the chat reached its 64 MiB limit, so the rest of the output is not recorded; the turn was stopped"', "the chat reached its 64 MiB limit, so the rest of the output is not recorded; the turn was stopped", "對話到達 64 MiB 上限，之後的輸出不記錄，回合已停止"],
       [threadsRs, '"task {task} was cancelled"', "task 12 was cancelled", "任務 #12 已取消"],
       [webChatsRs, '"could not start the agent: {}"', "could not start the agent: no image", "無法啟動 agent：no image"],
       [webChatsRs, '"could not record the start"', "could not record the start", "無法記錄開始"],

@@ -27,6 +27,7 @@ import {
   mergeEvents,
   REBASE,
   streamBase,
+  textLength,
   visibleFrom,
   WINDOW,
   permitState,
@@ -533,6 +534,12 @@ describe("ChatCache", () => {
     expect([c.size, c.get("a")]).toEqual([1, undefined]);
     c.clear();
     expect(c.size).toBe(0);
+    // 文字太長的也不留
+    const big = new ChatCache<string, ChatEvent>(2, 100, (events) => textLength(events) <= 10);
+    big.put("a", { chat: "A", events: [ev(1, "text", { text: "12345" }), ev(2, "tool_use", { input: "12345" })] });
+    expect(big.get("a")?.chat).toBe("A");
+    big.put("a", { chat: "A", events: [ev(1, "text", { text: "12345" }), ev(2, "tool_use", { input: "123456" })] });
+    expect(big.get("a")).toBeUndefined();
   });
 });
 

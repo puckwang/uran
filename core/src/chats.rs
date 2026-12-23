@@ -19,7 +19,7 @@ use crate::time;
 /// 事件檔的資料夾 (`~/.uran/state/chats/`)
 pub const DIR: &str = "chats";
 /// 每段對話的事件檔上限：超過時不能再送出下一句
-pub const MAX_CHAT_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_CHAT_BYTES: u64 = 64 * 1024 * 1024;
 /// 所有事件檔合計的上限：超過時刪除最舊的已結束對話
 pub const MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// 已結束的對話保留天數，也是沒有活動多久後結束
@@ -1497,7 +1497,7 @@ fn seek_after<R: BufRead + Seek>(r: &mut R, len: u64, after: u64) -> std::io::Re
 }
 
 /// `after` 之後的事件，最多 `limit` 個；第二個值是還有更多。檔案不存在時為空。
-/// 先以二分搜尋找到 `after` 之後的位置 (不從檔頭掃描；串流每有新事件就重讀，檔案最大 16 MiB)
+/// 先以二分搜尋找到 `after` 之後的位置 (不從檔頭掃描；串流每有新事件就重讀，檔案最大 [`MAX_CHAT_BYTES`])
 pub fn read_after(path: &Path, after: u64, limit: usize) -> Result<(Vec<ChatEvent>, bool)> {
     read_page(path, after, limit, usize::MAX)
 }
