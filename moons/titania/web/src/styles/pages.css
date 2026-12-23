@@ -4740,6 +4740,19 @@ a.ov-plain:hover {
   border-radius: var(--radius);
   background: var(--surface);
 }
+/* 還沒回答的權限詢問集中在對話最後 */
+.ch-permits {
+  display: grid;
+  gap: 8px;
+  max-width: var(--ch-content-w, 820px);
+  margin: 12px auto 0;
+}
+.ch-permits-a {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
 .ch-permit.ask {
   border-color: var(--warn-dot);
   background: var(--warn-bg);
@@ -5634,6 +5647,11 @@ a.ov-plain:hover {
 }
 
 /* 核准：同一個任務的多個核准 */
+.ap-batch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .ap-group {
   display: flex;
   flex-direction: column;
@@ -7165,5 +7183,68 @@ a.mode-chip:hover {
   /* 面板自己捲動，不把整頁撐高 */
   .ch-wrap.split > .co-board {
     contain: size;
+  }
+}
+
+/* 環境頁的「SSH 登入」 */
+.env-ssh-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.grid td.ssh-fp {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ssh-act {
+  white-space: nowrap;
+  text-align: right;
+}
+
+.ssh-act .btn + .btn {
+  margin-left: 6px;
+}
+
+.ssh-step {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+.ssh-host {
+  display: grid;
+  grid-template-columns: 1fr 88px;
+  gap: 0 10px;
+}
+
+.ssh-key {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 0 12px;
+}
+
+.ssh-key pre {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ssh-notes {
+  padding-left: 18px;
+}
+
+@container tw (max-width: 720px) {
+  .grid.t-cards td.ssh-act {
+    padding-top: 4px;
+    text-align: left;
   }
 }

@@ -1,5 +1,5 @@
 //! 對話中的圖片 (`docs/web/chats.md`「圖片」)：tool 的結果帶的圖片 (Agent 以 Read、MCP tool 讀到的)，
-//! 存在事件檔旁的 `state/chats/<id>.images` (只附加的原始內容，0600)，事件只記位置與 SHA-256。
+//! 存在事件檔旁的 `state/chats/<id>.images` (只附加的原始內容，0600；滿了換下為 `<id>.old.images`，只留一個)，事件只記位置與 SHA-256。
 //!
 //! 內容是 agent 給的：類型只看檔頭 (PNG、JPEG、WebP、GIF；SVG 等一律不收)，大小、邊長、像素、張數都有上限，
 //! 不收的記下原因。uran 不解碼圖片，也不依 agent 給的路徑讀檔。
@@ -21,8 +21,8 @@ pub const MAX_IMAGE: usize = 4 * 1024 * 1024;
 pub const MAX_PER_RESULT: usize = 20;
 /// 一個 tool 結果最多列出的張數 (含不保存的)
 const MAX_LISTED: usize = 50;
-/// 一段對話的上限
-pub const MAX_CHAT: u64 = 64 * 1024 * 1024;
+/// 單一檔案的上限：放不下時換新的檔案，每段對話保留目前的與上一個
+pub const MAX_FILE: u64 = 32 * 1024 * 1024;
 /// 全部對話的上限：超過時由最久沒有新圖片的對話開始清除
 pub const MAX_TOTAL: u64 = 1024 * 1024 * 1024;
 /// 邊長與像素的上限 (瀏覽器解碼要的記憶體)
@@ -33,6 +33,17 @@ pub const PART: usize = 512 * 1024;
 
 pub fn path(home: &Home, id: &str) -> Result<PathBuf> {
     Ok(crate::tasks::chats::event_path(home, id)?.with_extension(EXT))
+}
+
+/// 換下來的檔案。`path` 為目前的檔案 ([`path`])
+pub fn old_path(path: &Path) -> PathBuf {
+    path.with_extension(format!("old.{EXT}"))
+}
+
+/// 圖片檔 (含換下來的) 屬於哪段對話；不是圖片檔時為 `None`
+pub fn file_chat(name: &str) -> Option<&str> {
+    let id = name.strip_suffix(EXT)?.strip_suffix('.')?;
+    Some(id.strip_suffix(".old").unwrap_or(id))
 }
 
 fn skipped(reason: &str) -> ChatImage {
@@ -160,11 +171,10 @@ pub fn attach(path: &Path, line: &str, events: &mut [ChatEvent], keep: bool) {
                 match decode(block) {
                     Err(why) => why,
                     Ok((image, bytes)) => match append(path, &bytes) {
-                        Ok(Some(offset)) => {
+                        Ok(offset) => {
                             stored += 1;
                             ChatImage { offset, ..image }
                         }
-                        Ok(None) => skipped("full"),
                         Err(e) => {
                             dlog!("chat image: {}", crate::sanitize::terminal_safe(&e.0));
                             skipped("error")
@@ -177,31 +187,41 @@ pub fn attach(path: &Path, line: &str, events: &mut [ChatEvent], keep: bool) {
     }
 }
 
-/// 附加一張，回傳開始的位置；放不下 ([`MAX_CHAT`]) 時為 `None`。寫到一半失敗時截回原本的長度
-fn append(path: &Path, bytes: &[u8]) -> Result<Option<u64>> {
-    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _g = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+/// 換檔不和讀寫、清理交錯
+static FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 附加一張，回傳開始的位置；放不下 ([`MAX_FILE`]) 時先換新的檔案，取代上次換下來的。寫到一半失敗時截回原本的長度
+fn append(path: &Path, bytes: &[u8]) -> Result<u64> {
+    let _g = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let io = |e| Error::io(path.display(), e);
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() + bytes.len() as u64 > MAX_FILE) {
+        std::fs::rename(path, old_path(path)).map_err(io)?;
+    }
     if std::fs::symlink_metadata(path).is_err() {
         home::write_new_private(path, b"")?;
     }
-    let io = |e| Error::io(path.display(), e);
     let mut f = home::open_append_nofollow(path)?;
     let len = f.metadata().map_err(io)?.len();
-    if len + bytes.len() as u64 > MAX_CHAT {
-        return Ok(None);
-    }
     if let Err(e) = f.write_all(bytes) {
         let _ = f.set_len(len);
         return Err(io(e));
     }
-    Ok(Some(len))
+    Ok(len)
 }
 
-/// 讀一張；檔案已清除，或內容和事件記的不同時為 `None`
+/// 讀一張 (目前的檔案沒有時看換下來的)；檔案已清除，或內容和事件記的不同時為 `None`
 pub fn read(path: &Path, image: &ChatImage) -> Result<Option<Vec<u8>>> {
     if image.skipped.is_some() || image.bytes == 0 || image.bytes > MAX_IMAGE as u64 {
         return Ok(None);
     }
+    let _g = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    match read_from(path, image)? {
+        None => read_from(&old_path(path), image),
+        found => Ok(found),
+    }
+}
+
+fn read_from(path: &Path, image: &ChatImage) -> Result<Option<Vec<u8>>> {
     if std::fs::symlink_metadata(path).is_err() {
         return Ok(None);
     }
@@ -215,6 +235,8 @@ pub fn read(path: &Path, image: &ChatImage) -> Result<Option<Vec<u8>>> {
 
 /// 合計超過 `max` 時，由最久沒有寫入的檔案開始刪除 (對話的文字保留，圖片顯示為已清除)
 pub fn prune(dir: &Path, max: u64) -> Result<()> {
+    // 列出之後換檔的話，同一個路徑已是最新的圖片
+    let _g = FILES.lock().unwrap_or_else(|e| e.into_inner());
     let io = |e| Error::io(dir.display(), e);
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(io)? {
@@ -396,15 +418,30 @@ mod tests {
     }
 
     #[test]
-    fn a_full_chat_and_symlinks_are_refused() {
+    fn a_full_file_is_replaced_and_symlinks_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("x.images");
         home::write_new_private(&p, b"").unwrap();
-        let one = png(1, 1, 0);
+        let (one, two, three) = (png(1, 1, 0), png(2, 1, 0), png(3, 1, 0));
         let f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
-        f.set_len(MAX_CHAT - one.len() as u64).unwrap();
-        let out = run(&p, &[vec![block(&one), block(&one)]], true);
-        assert_eq!(out[0].iter().map(why).collect::<Vec<_>>(), ["stored", "full"]);
+        let edge = MAX_FILE - one.len() as u64;
+        f.set_len(edge).unwrap();
+        // 剛好放得下；下一張換新的檔案，兩張都讀得到
+        let out = run(&p, &[vec![block(&one), block(&two)]], true);
+        assert_eq!(out[0].iter().map(|i| i.offset).collect::<Vec<_>>(), [edge, 0]);
+        assert_eq!(read(&p, &out[0][0]).unwrap().unwrap(), one);
+        assert_eq!(read(&p, &out[0][1]).unwrap().unwrap(), two);
+        assert_eq!(std::fs::metadata(old_path(&p)).unwrap().len(), MAX_FILE);
+        // 再滿一次：只留上一個，更早的顯示為已清除，不會讀到別張
+        let f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+        f.set_len(MAX_FILE).unwrap();
+        let next = run(&p, &[vec![block(&three)]], true);
+        assert_eq!(read(&p, &out[0][0]).unwrap(), None);
+        assert_eq!(read(&p, &out[0][1]).unwrap().unwrap(), two);
+        assert_eq!(read(&p, &next[0][0]).unwrap().unwrap(), three);
+        assert_eq!(file_chat("ab-1.images"), Some("ab-1"));
+        assert_eq!(file_chat("ab-1.old.images"), Some("ab-1"));
+        assert_eq!(file_chat("ab-1.jsonl"), None);
         let target = dir.path().join("target");
         std::fs::write(&target, b"keep").unwrap();
         let link = dir.path().join("l.images");

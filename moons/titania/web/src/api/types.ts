@@ -98,6 +98,11 @@ export interface NoticeView {
   approval_status?: string;
   /** 主對話的核准生效的時間 (epoch ms)；不會自動生效時為 null。舊資料沒有這個欄位 */
   due_ms?: number | null;
+  /** Agent 以 `notify_user` 發的 (`kind` 為 `agent`)：所屬的對話 (終端機的 session 沒有) 與標題 */
+  chat?: string;
+  chat_title?: string;
+  /** 發的時候處理過不受信任的內容 */
+  untrusted?: boolean;
 }
 
 /**
@@ -509,6 +514,8 @@ export interface AgentDetail {
   permission_mode: string | null;
   /** 這個 Agent 的對話能開 Thread 指揮的其他 Agent；`["*"]` 為全部 */
   coordinates: string[];
+  /** 可以把檔案交給哪些 Agent；`["*"]` 為全部；舊版 core 省略 */
+  handoff_to?: string[];
   /** 開著的工作模式 (`coordinate`、`tasks`；對話一律開著)；省略時由前端依 coordinates 推定 (lib/modes) */
   modes?: string[];
   /** Thread 最多幾層 (1 到 3)；省略為 1 */
@@ -538,6 +545,8 @@ export interface AgentDetail {
   /** 等待中的核准上限；沒有時為預設 (全部 20、同一種操作 3) */
   pending_approvals?: number | null;
   pending_per_action?: number | null;
+  /** false 不能發瀏覽器通知 (`notify_user`) */
+  notify?: boolean | null;
   /** `/workspace/<name>/CLAUDE.md` (沒有時為空字串) */
   memory: string;
   /** Tool 權限 (settings.json) */
@@ -596,12 +605,37 @@ export interface EnvironmentView {
   container: string;
   /** 永久轉送的 port (寫在設定；以 /api/forwards/start、stop 變更) */
   forwards: number[];
-  /** SSH 金鑰能登入的 `帳號@主機:port` (只能以 `uran ssh` 變更) */
-  ssh: string[];
+  /** SSH 登入的 key (以 /api/environments/ssh/add、remove 變更) */
+  ssh: SshKeyView[];
   /** Environment 層的 settings.json (與全域合併後成為容器內的 ~/.claude/settings.json) */
   settings?: string;
   /** 「讓 Agent 修改」的狀態；沒有時為 null */
   claude_edit?: ClaudeEditView | null;
+}
+
+export interface SshKeyView {
+  name: string;
+  /** `帳號@主機:port` */
+  destinations: string[];
+  /** 公鑰的指紋；私鑰讀不到時為 null */
+  fingerprint: string | null;
+  /** 要加進主機 authorized_keys 的一行；私鑰讀不到時為 null */
+  authorized_key: string | null;
+}
+
+/** POST /api/environments/ssh/scan */
+export interface SshScanned {
+  host_key: string;
+  fingerprint: string;
+  /** 設定的 GitLab 主機 */
+  gitlab: boolean;
+}
+
+/** POST /api/environments/ssh/add */
+export interface SshAdded {
+  key: SshKeyView;
+  /** 簽章容器沒有在執行 (例如環境的第一把 key)：要執行 `uran start` 才能使用 */
+  start: boolean;
 }
 
 /** `pending_on` (等 session 結束後開始)、`on` (修改中)、`pending_off` (等 session 結束後收回)、`review` (待檢視) */
@@ -1189,6 +1223,8 @@ export interface PermitView {
   expires_ms: number;
   /** 可以暫時或永久允許的規則 (編輯 `CLAUDE.md`、`.claude/`) */
   grantable?: string;
+  /** 同一批之後的呼叫，Agent 還沒問到，可以先允許；還沒開始計時 */
+  queued?: boolean;
 }
 
 /** 允許並延長：1 小時、這段對話、永久 (改為通知) */
@@ -1210,7 +1246,8 @@ export interface ChatView {
   created_ms: number;
   updated_ms: number;
   /** 等待回答的權限詢問 (`waiting` 時) */
-  permit: PermitView | null;
+  /** 還沒回答的權限詢問 (可以同時好幾個，`queued` 的在後)；清單為空，只在事件頁帶上 */
+  permits: PermitView[];
   /** Thread 所屬的主對話；主對話與一般對話為 null */
   parent?: string | null;
   /** Thread 最後一次 `report` */
@@ -1275,6 +1312,8 @@ export interface ChatEvent {
   input?: string;
   /** tool 呼叫的 id：結果依它接到呼叫 (之前記錄的事件沒有) */
   tool_use_id?: string;
+  /** `permit`：詢問的 id，回答依它接到詢問 (之前記錄的事件沒有) */
+  request_id?: string;
   /** tool 的結果是錯誤、回合失敗、權限詢問被拒絕 */
   error?: boolean;
   allow?: boolean | null;

@@ -8,7 +8,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 |---|---|
 | `initialize` | protocol 版本 `2025-06-18`、`2025-03-26`、`2024-11-05` |
 | `ping` | — |
-| `tools/list` | 下表的 43 個 tool 與 `permission_prompt`；指揮用的 6 個 (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，Thread 互傳訊息的 3 個 (`list_peers`、`send_peer`、`read_peers`) 只在它回報 `peers` 為 `true` 時列出；core 沒連線、5 秒內沒回覆、拒絕或格式不對時不列 |
+| `tools/list` | 下表的 46 個 tool 與 `permission_prompt`；指揮用的 6 個 (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，Thread 互傳訊息的 3 個 (`list_peers`、`send_peer`、`read_peers`) 只在它回報 `peers` 為 `true` 時列出，交接檔案的 2 個 (`share_files`、`list_handoffs`) 只在它回報 `handoff` 為 `true` 時列出，`notify_user` 只在它回報 `notify` 為 `true` 時列出；core 沒連線、5 秒內沒回覆、拒絕或格式不對時不列 |
 | `tools/call` | 見下表 |
 | 沒有 `id` 的 notification | 回 202，不處理 |
 
@@ -48,6 +48,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `comment` | `id` | GitLab 任務：清洗後以 bot 身分發出 | 130 秒 |
 | | `body`：1..=64 KiB，不可只有空白 | 回傳 `note_id` | |
 | | `new_thread`：選用 | | |
+| | `discussion_id`：選用，1..=64 個 hex，回在這個 thread | 不可與 `new_thread`、`file`、`line` 同時 | |
 | | `file`、`line`、`side`：選用，行內留言 | | |
 | | `side`：`new`、`old` | | |
 | | `sha`：選用，40 位小寫 hex，審查時的 MR head，只限行內留言 | MR 之後有新 push 時，行內留言放在該版本的 diff | |
@@ -97,9 +98,13 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `list_peers` | 無 | `peers`：同一棵樹可以互傳的 Thread | |
 | `send_peer` | `thread_id`：小寫 UUID；`text`：1..=4000 字元，不可只有空白 | `thread_id`、`state` | |
 | `read_peers` | 無 | `messages`：還沒讀過的；`more`：還有沒回傳的 | |
+| `share_files` | `to`：Agent 名稱；`files`：1..=20 個路徑，各 1..=1024 bytes；`note` (選填)：≤ 500 字元 | `id`、`to`、`path`、`files`、`expires_at` | 130 秒 |
+| | | `to` 不在 `handoff_to`、路徑或內容不合規定、處理過不受信任的任務、不是來自自己的 Environment 時拒絕 | |
+| `list_handoffs` | 無 | `handoffs`：`id`、`from`、`note`、`path`、`files`、`created_at`、`expires_at` | |
 | `report` | `status`：`review_ready`、`blocked`、`note`；`summary`：1..=4000 字元 | `{}` | |
 | `set_title` | `title`：1..=60 字元、一行，不含控制、bidi、零寬字元 | `title`、`applied` | |
 | | | 只有 Thread 的回合能用 | |
+| `notify_user` | `message`：1..=200 字元、一行，不含控制、bidi、零寬字元 | `notified` | |
 | `schedule` | `action`：`wake` (`minutes`：1..=10080、`text`)、`recurring` (`title`、`text`、`cron`、`same_chat`)、`list`、`cancel` (`id`)；只收該動作的欄位 | `wake`：`id`、`at`；`recurring`：`id`、`state`；`list`：`schedules`；`cancel`：`id`、`canceled` | |
 | | `text`：1..=8 KiB；`cron`：1..=120 個 ASCII 字元，內容由 core 檢查 | 只有 WebUI 對話的回合能用 | |
 | `checklist_gen` | `repo`：agent 資料夾內的 repo，規則同 `checkout` 的 `path` | `checklist_id`、`items`、`files`、`truncated` | 90 秒 |
@@ -146,7 +151,8 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `list_pipelines` | `project`；`ref`、`status`：選用，1..=255；`page` 同上 | 同上 | 670 秒 |
 | `comment_on` | `project`：id 或 `group/project`；`kind`：`mr`、`issue`；`iid` | 對範圍內任一 MR、Issue 留言 (不需 claim)，清洗同 `comment` | 130 秒 |
 | | `body`：1..=64 KiB | `gitlab.comment_any`：`deny` 時為錯誤、`ask` 時回傳 `pending_approval` (使用者核准前看得到整則)、`allow` 直接發出 | |
-| | `approval_id`：選用 | 核准綁定 agent、專案、iid 與清洗後的內容 | |
+| | `discussion_id`：選用，同 `comment` | | |
+| | `approval_id`：選用 | 核准綁定 agent、專案、iid、位置或 thread 與清洗後的內容 | |
 | `ask_human` | `id`：自己 claim 中的任務 | `{question_id, task, status: waiting_for_answer}`：任務回到佇列並暫停 | |
 | | `question`：1..=4000 字元 | 使用者回答後重新排隊給同一個 agent，`claim_task` 的 `questions` 帶回答 | |
 | `request_human_takeover` | `id`：自己 claim 中的任務 | 任務標為 `failed`，結果為 `needs a human: <reason>`| |
@@ -185,6 +191,8 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 
 ## 等核准
 
+miranda 查詢時把 claude 附在 `_meta` 的 `claudecode/toolUseId` 以 `tool_use_id` 一併送給 core (1–200 個英數字、`_`、`-`；格式不同時不送)，core 依它判斷是否回 `more`。agent 呼叫的 `approval_status`、`wait_approval` 不接受這個欄位。
+
 core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `approval_status` 查一次，最多 600 秒。一次 tool 呼叫的總時間 (第一次呼叫、等待、重試) 不超過 1290 秒 (Claude Code 的 `MCP_TOOL_TIMEOUT` 1300 秒減 10 秒)：等待只到剩下的時間。
 
 | 結果 | 回給 agent |
@@ -193,6 +201,7 @@ core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `app
 | `approved`，上限放不進剩下的時間 (`push`、`clone`、`request_related_mrs` 一律如此) | `{"approval_id", "approval_status": "approved", "note"}`：提示只帶 `approval_id` 再呼叫一次 |
 | `approved`、`used`，其他 tool | `{"approval_id", "approval_status"}` |
 | `denied`、`expired` | `isError: true`，訊息含核准編號與狀態 |
+| `pending` 且 core 附 `more: true` (同一則訊息還有同一個 tool 的呼叫排在後面) | 不等，回傳 `pending_approval` 與提示：後面的呼叫都送出後再 `wait_approval` |
 | 600 秒 (或剩下的時間) 仍是 `pending` | 照舊回傳 `pending_approval`，另附提示：可以 `wait_approval` |
 | core 斷線、沒有回覆 | 時間內繼續查，恢復後照上面處理；一直沒有恢復時回傳 `pending_approval`，另附提示：可以 `wait_approval` |
 | agent 斷線 | 停止等待，不重試 |
@@ -245,11 +254,11 @@ core → miranda  {"id":1,"ok":true,"result":{…}}
                 {"id":1,"ok":false,"error":"task 3 is not queued"}
 ```
 
-`tools/list` 對 core 是 op `agent_modes` (args 為 `{}`，不帶 `source`)，回 `{"modes": [...], "peers": bool}`：`X-Uran-Agent` 那個 Agent 的工作模式 (設定外的名稱為空)，與這個 session 是不是可以互傳訊息的 Thread。不是 tool，agent 直接呼叫時拒絕。
+`tools/list` 對 core 是 op `agent_modes` (args 為 `{}`，不帶 `source`)，回 `{"modes": [...], "peers": bool, "handoff": bool, "notify": bool}`：`X-Uran-Agent` 那個 Agent 的工作模式 (設定外的名稱為空)，這個 session 是不是可以互傳訊息的 Thread，這個 Agent 能不能交接檔案，與使用者有沒有讓它發瀏覽器通知。不是 tool，agent 直接呼叫時拒絕。
 
-`permission_prompt` 對 core 是兩個 op：先 `permit_ask` (args 為 tool 的參數)，回 `{"request_id": …}`；之後每秒 `permit_poll` (args 為 `{"request_id": …}`)，回 `{"pending": true}` 或答案。core 只對執行中的 WebUI 對話回合 (`session`)、來自它的 Environment 的 IP (`source`) 建立詢問，一段對話一次一個；10 分鐘沒有回答時答案為 deny。miranda 只轉送 `behavior` 與 `updatedInput` (allow 時必須是 object) 或 `message`。
+`permission_prompt` 對 core 是兩個 op：先 `permit_ask` (args 為 tool 的參數)，回 `{"request_id": …}`；之後每秒 `permit_poll` (args 為 `{"request_id": …}`)，回 `{"pending": true}` 或答案。core 只對執行中的 WebUI 對話回合 (`session`)、來自它的 Environment 的 IP (`source`) 建立詢問，一段對話同時最多 16 個；args 的 `tool_use_id` 與輸入和使用者先允許的呼叫相同時，直接允許；10 分鐘沒有回答時答案為 deny。miranda 只轉送 `behavior` 與 `updatedInput` (allow 時必須是 object) 或 `message`。
 
-`session` 是 `X-Uran-Session` 的值。`source` 是 MCP 連線的來源 IP (由連線取得，header 與參數都不能指定)，只有 tool 呼叫帶；core 以它確認 `checklist_gen`、`permit_ask`、`tune_self` 來自 agent 所屬 Environment 的容器 (固定 IP)，不符或沒有時拒絕。`POST /hook` 以 op `hook_event` 轉送，args 是上表的欄位；`POST /hook/quota` 以 op `quota_report` 轉送，args 是上表的欄位。
+`session` 是 `X-Uran-Session` 的值。`source` 是 MCP 連線的來源 IP (由連線取得，header 與參數都不能指定)，只有 tool 呼叫帶；core 以它確認 `checklist_gen`、`permit_ask`、`tune_self`、`notify_user` 來自 agent 所屬 Environment 的容器 (固定 IP)，不符或沒有時拒絕。`POST /hook` 以 op `hook_event` 轉送，args 是上表的欄位；`POST /hook/quota` 以 op `quota_report` 轉送，args 是上表的欄位。
 
 ## 結果格式
 

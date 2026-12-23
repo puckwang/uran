@@ -1,7 +1,8 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { clearSignedOutNote, notifySignedOut } from "./lib/notify";
 import { loadSession, logout, setUnauthorizedHandler } from "./api/client";
 import { onOtherAuth, tellAuth } from "./lib/authChannel";
-import { clearChatDrafts } from "./lib/chatDrafts";
+import { clearChatDrafts, draftOwner, dropStash, setDraftOwner } from "./lib/chatDrafts";
 import { resumeStream } from "./lib/stream";
 import { signedBackIn } from "./lib/session";
 import { discardUnsaved, dropSecrets, unsavedCount } from "./lib/unsaved";
@@ -78,13 +79,15 @@ export function App() {
 
   const check = useCallback(() => {
     loadSession()
-      .then((s) => setAuth(s ? { state: "in", user: s.user } : { state: "out" }))
+      .then((s) => {
+        // 重新載入時讀回的草稿屬於別的帳號：不留
+        if (s && s.user !== draftOwner()) clearChatDrafts();
+        setAuth(s ? { state: "in", user: s.user } : { state: "out" });
+      })
       .catch(() => setAuth({ state: "error" }));
   }, []);
 
-  // 目前記憶體裡的草稿屬於哪個帳號 (登出後為 null)
-  const owner = useRef<string | null>(null);
-  if (auth.state === "in") owner.current = auth.user;
+  if (auth.state === "in") setDraftOwner(auth.user);
   const now = useRef(auth.state);
   now.current = auth.state;
   /** session 到期時焦點所在的元素：重新登入後還原 */
@@ -92,7 +95,8 @@ export function App() {
 
   /** 登出：不留下任何草稿 */
   const signedOut = useCallback(() => {
-    owner.current = null;
+    setDraftOwner(null);
+    dropStash();
     clearChatCache();
     clearChatDrafts();
     discardUnsaved();
@@ -102,19 +106,21 @@ export function App() {
   /** 登入後 (這個分頁，或另一個分頁) 進入或恢復頁面 */
   const enter = useCallback((user: string) => {
     // 換了帳號：前一個帳號的草稿不留 (頁面以帳號為 key，跟著重新掛載)
-    if (user !== owner.current) {
+    if (user !== draftOwner()) {
       clearChatDrafts();
       discardUnsaved();
     }
     setAuth({ state: "in", user });
     resumeStream();
     signedBackIn();
+    clearSignedOutNote();
   }, []);
 
   useEffect(() => {
     // session 到期：秘密類的輸入立即清掉，只留草稿；有未儲存的修改時頁面也留著，但不顯示
     setUnauthorizedHandler(() => {
       clearChatCache();
+      if (now.current === "in") notifySignedOut();
       if (now.current === "in") focused.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const dropped = dropSecrets();
       const keep = unsavedCount() > 0;
@@ -130,7 +136,7 @@ export function App() {
       if (now.current !== "out" && now.current !== "held") return;
       loadSession()
         .then((s) => {
-          if (s && (now.current === "out" || now.current === "held") && (owner.current === null || owner.current === s.user)) enter(s.user);
+          if (s && (now.current === "out" || now.current === "held") && (draftOwner() === null || draftOwner() === s.user)) enter(s.user);
         })
         .catch(() => undefined);
     });

@@ -31,7 +31,7 @@
 - **clone、link_repo**：不帶任務時，core 建立已 claim 的 `repo` 任務，不經 queued
 - **留言**：`comment`、`review`、`issue_update` 由 core 清洗後，oberon 以 bot 身分發出
     - 預設是 internal note，依 `gitlab.comment_visibility`
-    - thread 是公開的而設定為 internal 時，改發新的 internal note
+    - 觸發的 thread 是公開的而設定為 internal 時，改發新的 internal note；agent 以 `discussion_id` 指定的 thread 則拒絕
     - 每項能力受 `gitlab.allow.*` 控制，core 與 oberon 各拒絕一次
 - **reviewed**：以 draft note 送出審查，把 bot 的 reviewer 狀態設為 Reviewed
     - draft note 不能是 internal

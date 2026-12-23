@@ -617,6 +617,8 @@ const CLAUDE_HOME: &str = "/home/agent/.claude";
 const MANAGED_DIR: &str = "/etc/claude-code";
 /// oberon 的 mirror (`~/.uran/mirrors`)：agent 唯讀，編輯容器不掛載
 const MIRRORS: &str = "/mirrors";
+/// 交接的檔案 (`~/.uran/handoff`)：agent 唯讀，編輯容器不掛載
+const HANDOFF: &str = super::handoff::MOUNT;
 
 /// 預期的掛載點與讀寫方式 (`runtime/compose.yml` 的 agent、agent-edit)。
 fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
@@ -648,6 +650,7 @@ fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
     }
     if layout != Layout::Edit {
         out.push((MIRRORS.to_string(), Want::Ro));
+        out.push((HANDOFF.to_string(), Want::Ro));
         // Agent 的 Tool 權限、全域的 CLAUDE.md：主機管理、唯讀
         out.push((crate::claude::AGENTS_MOUNT.to_string(), Want::Ro));
         out.push((crate::claude::GLOBAL_MEMORY_MOUNT.to_string(), Want::Ro));
@@ -659,7 +662,7 @@ fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
 
 /// mountinfo (`ID 上層 主:次 root 掛載點 選項 …`) 是否符合預期的掛載配置：
 /// - 每個預期的掛載點恰好一筆、讀寫方式正確，來源檔案沒有被刪除 (`//deleted`)
-/// - `~/.claude` 底下、`/etc/claude-code` 與 `/mirrors` (含本身) 沒有其他掛載點 (編輯容器沒有 `/mirrors`)
+/// - `~/.claude` 底下、`/etc/claude-code`、`/mirrors` 與 `/handoff` (含本身) 沒有其他掛載點 (編輯容器沒有後兩者)
 /// - 預期掛載點的上層 (`/`、預期的掛載點本身以外) 不是掛載點
 ///
 /// 主機上的掛載點被換成 symlink 時，掛載會落在 symlink 指向的位置 (例如蓋住 managed-settings)：
@@ -702,7 +705,7 @@ pub fn check_mounts(mountinfo: &str, layout: Layout) -> std::result::Result<(), 
                 .strip_prefix(base)
                 .is_some_and(|r| r.is_empty() || r.starts_with('/'))
         };
-        if (under(CLAUDE_HOME) || under(MANAGED_DIR) || under(MIRRORS)) && !is_expected(point) {
+        if (under(CLAUDE_HOME) || under(MANAGED_DIR) || under(MIRRORS) || under(HANDOFF)) && !is_expected(point) {
             return Err(format!("{point}: unexpected mount"));
         }
     }
@@ -3072,6 +3075,24 @@ mod tests {
     fn mirrors_are_read_only_for_the_agent_and_absent_from_the_edit_container() {
         let agent = mountinfo(Layout::Agent);
         let edit = mountinfo(Layout::Edit);
+        // 交接的檔案：同樣的規則
+        let h = "/handoff";
+        assert!(!ok(&without(&agent, h), Layout::Agent), "missing");
+        assert!(
+            !ok(
+                &with(
+                    &without(&agent, h),
+                    &format!("99 1 0:9 /x {h} rw,relatime - virtiofs a rw")
+                ),
+                Layout::Agent
+            ),
+            "writable"
+        );
+        for extra in ["/handoff rw", "/handoff/7 rw", "/handoff/7 ro"] {
+            let line = format!("99 1 0:9 /x {extra} - virtiofs a rw");
+            assert!(!ok(&with(&agent, &line), Layout::Agent), "{extra}");
+            assert!(!ok(&with(&edit, &line), Layout::Edit), "{extra}");
+        }
         let m = "/mirrors";
         assert!(!ok(&without(&agent, m), Layout::Agent), "missing");
         let rw: Vec<String> = agent

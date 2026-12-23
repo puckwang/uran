@@ -105,7 +105,6 @@ describe("core 的代碼與訊息 → 中文", () => {
       [chatRs, '"the agent exited ({s}){}"', "the agent exited (exit status: 1): no space left", "agent 異常結束 (exit status: 1)：no space left"],
       [chatRs, '"lost the agent process"', "lost the agent process", "agent 的程序不見了"],
       [chatRs, 'START_FAILED: &str = "could not start the agent: "', "could not start the agent: no image", "無法啟動 agent：no image"],
-      [chatRs, '"the chat reached its 64 MiB limit, so the rest of the output is not recorded; the turn was stopped"', "the chat reached its 64 MiB limit, so the rest of the output is not recorded; the turn was stopped", "對話到達 64 MiB 上限，之後的輸出不記錄，回合已停止"],
       [threadsRs, '"task {task} was cancelled"', "task 12 was cancelled", "任務 #12 已取消"],
       [webChatsRs, '"could not start the agent: {}"', "could not start the agent: no image", "無法啟動 agent：no image"],
       [webChatsRs, '"could not record the start"', "could not record the start", "無法記錄開始"],
@@ -125,6 +124,9 @@ describe("core 的代碼與訊息 → 中文", () => {
     const flat = (s: string) => s.replace(/\\\n\s+/g, "");
     for (const s of ['"{who} approved {label}: "', '" — {when}"', '"runs in {secs} s unless you cancel"', '"runs in {secs} s unless you deny it in that thread"', '"takes effect now"', '"approval {id} ({})"', '"the permission prompt for {} of thread \\"{}\\""', '"{} denied {}"', '"{label} was not approved automatically and waits for your decision"', '"the permission prompt for {}"']) expect(threadsRs, s).toContain(s);
     expect(noticeText("lead approved approval 5 (package): npm x 1.0.0\nnew — runs in 30 s unless you cancel")).toBe("主對話 lead 核准 #5 (套件申請)：npm x 1.0.0\nnew");
+    expect(noticeText("the Claude settings of environment web are ready for review", "claude_review")).toBe("環境 web 的 Claude 設定改好了，等你檢視");
+    expect(noticeText('dev changed its own model: null → "opus"', "tuned")).toBe("Agent dev 改了自己的模型：預設 → opus");
+    expect(noticeText("dev changed its own parallel: 1 → 3", "tuned")).toBe("Agent dev 改了自己的並行數：1 → 3");
     expect(noticeText("lead approved approval 5 (package): npm x — takes effect now")).toBe("主對話 lead 核准 #5 (套件申請)：npm x");
     expect(noticeText('lead approved the permission prompt for Bash of thread "Fix": {"command": "ls"} — runs in 45 s unless you deny it in that thread')).toBe('主對話 lead 允許 Thread「Fix」執行 Bash：{"command": "ls"} (45 秒後生效，可在 Thread 拒絕)');
     // 太長而切掉結尾的 (舊資料)
@@ -195,7 +197,6 @@ describe("core 的代碼與訊息 → 中文", () => {
       [chatsRs, '"there are already {MAX_OPEN} open chats; close some first"', "there are already 200 open chats; close some first", "開啟的對話已達上限 (200 段)：先封存一些"],
       [chatsRs, '"there are already {MAX_OPEN} open chats; archive some first"', "there are already 200 open chats; archive some first", "開啟的對話已達上限 (200 段)：先封存一些"],
       [webChatsRs, '"chat {} runs in Environment {}, but {} now uses {now}; start a new chat"', "chat 1a-2b runs in Environment default, but dev now uses web; start a new chat", "這段對話在 Environment default，但 dev 已改用 web：請開一段新對話"],
-      [webChatsRs, '"this chat has reached its size limit; start a new chat"', "this chat has reached its size limit; start a new chat", "這段對話已達大小上限：請開一段新對話"],
       [chatRs, '"the permission prompt was already answered or expired"', "the permission prompt was already answered or expired", "這個權限詢問已回答過或已過期"],
       [webChatsRs, '"the message has already been sent or canceled"', "the message has already been sent or canceled", "這則訊息已送出或已取消"],
       [webRs, '"the core daemon is busy; try again"', "the core daemon is busy; try again", "core daemon 忙碌中，請再試一次"],
