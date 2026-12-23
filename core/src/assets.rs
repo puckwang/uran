@@ -37,6 +37,8 @@ pub const ASSETS: &[Asset] = &[
     asset!("agent/git-remote-uran.sh", exec),
     asset!("agent/uran-bg.sh", exec),
     asset!("agent/uran-map.sh", exec),
+    asset!("agent/uran-connect.py", exec),
+    asset!("agent/ssh_config"),
     asset!("agent/nuget.config"),
     asset!("agent/check-lsp.sh", exec),
     asset!("agent/install-code-tools.sh", exec),
@@ -238,11 +240,16 @@ pub fn active_allowlist(cfg: &Config) -> Vec<String> {
 
 pub fn render_allowlist(cfg: &Config) -> String {
     let mut out = String::from("# 由 uran 依 settings.toml 產生 (uran network)；請勿手動修改\n");
-    for d in active_allowlist(cfg) {
-        out.push_str(&d);
+    push_domains(&mut out, active_allowlist(cfg));
+    out
+}
+
+/// 白名單中沒寫 port 的網域 (80、443)；`host:port` 在 [`EGRESS_PORTS`]
+fn push_domains(out: &mut String, list: Vec<String>) {
+    for d in list.iter().filter(|d| uran_web_proto::split_port(d).1.is_none()) {
+        out.push_str(d);
         out.push('\n');
     }
-    out
 }
 
 pub fn render_allowlist_oberon(cfg: &Config) -> String {
@@ -261,6 +268,90 @@ pub fn render_allowlist_oberon(cfg: &Config) -> String {
 /// (`config/egress/_global.txt`)。白名單只在 `config/egress/` (目錄掛載)：網域改變時 egress 熱載即可
 pub const EGRESS_ACCESS: &str = "config/access.conf";
 pub const EGRESS_ENV_DIR: &str = "config/egress";
+/// `host:port` 的放行規則 (掛到 `/etc/squid/env/ports.conf`，`squid.conf` 在 80、443 的限制之前引入)
+pub const EGRESS_PORTS: &str = "config/egress/ports.conf";
+/// 目的地解析到這些位址時拒絕 (只用於 `host:port`)：本機、link-local 與雲端 metadata、multicast 以上、agents 網段
+const BLOCKED_DESTINATIONS: &str = "0.0.0.0/8 127.0.0.0/8 169.254.0.0/16 100.100.100.200/32 224.0.0.0/3 10.231.0.0/24 \
+     ::/127 fe80::/10 ff00::/8 fd00:ec2::254/128";
+/// `access.conf` 中撤銷 `host:port` 的次數：改變時 egress 重建，切斷既有的連線 (熱載不會切斷)
+const REVISION: &str = "# ports-revision ";
+
+/// (來源, 項目)：每個 Environment 的固定 IP 與動態位址可連的 `host:port`
+fn port_grants(cfg: &Config) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut add = |src: &str, list: Vec<String>| {
+        for d in list {
+            // 只放行現在的規則允許的寫法 (手動改出的項目不會變成 Squid 的設定)
+            let ok = uran_web_proto::split_port(&d).1.is_some()
+                && uran_web_proto::parse_domain(&d).is_ok_and(|(canon, _)| canon == d);
+            if ok && !out.iter().any(|(s, x)| s == src && *x == d) {
+                out.push((src.to_string(), d));
+            }
+        }
+    };
+    for name in crate::agents::environment_names(&cfg.environments) {
+        let env = crate::agents::environment(&cfg.environments, &name)
+            .cloned()
+            .unwrap_or_default();
+        let ip = crate::agents::ip_of(&cfg.environments, &name).unwrap_or_default();
+        let src = format!("{ip}/32");
+        add(&src, environment_domains(cfg, &env));
+        // SSH 金鑰的目的地一併放行
+        add(&src, crate::ssh::grants(cfg, &name));
+    }
+    add(crate::agents::AGENT_DYNAMIC, active_allowlist(cfg));
+    out
+}
+
+/// `host:port` 的放行規則：來源、port、主機都符合才放行，只限 CONNECT。三者都符合後才查目的地的位址 (`dst` 會觸發 DNS：
+/// 放在前面的話，任意名稱都能經 DNS 帶出資料)
+pub fn render_egress_ports(cfg: &Config) -> String {
+    let grants = port_grants(cfg);
+    let mut out = String::from("# 由 uran 依 settings.toml 的白名單產生 (host:port)；請勿手動修改\n");
+    if grants.is_empty() {
+        return out;
+    }
+    out.push_str(&format!("acl uran_blocked_dst dst {BLOCKED_DESTINATIONS}\n"));
+    for (i, (src, entry)) in grants.iter().enumerate() {
+        let (host, Some(port)) = uran_web_proto::split_port(entry) else {
+            continue;
+        };
+        out.push_str(&format!(
+            "# grant {src} {entry}\nacl uran_port_{i}_src src {src}\nacl uran_port_{i}_port port {port}\n\
+             acl uran_port_{i}_host dstdomain -n {host}\n\
+             http_access deny CONNECT uran_port_{i}_src uran_port_{i}_port uran_port_{i}_host uran_blocked_dst\n\
+             http_access allow CONNECT uran_port_{i}_src uran_port_{i}_port uran_port_{i}_host\n"
+        ));
+    }
+    // 每把 SSH 金鑰各一行：移除其中一把時，目的地仍由別的項目放行也要重建 egress，切斷它登入的連線
+    for env in crate::agents::environment_names(&cfg.environments) {
+        let ip = crate::agents::ip_of(&cfg.environments, &env).unwrap_or_default();
+        for (name, k) in crate::ssh::keys_of(cfg, &env) {
+            out.push_str(&format!("# grant {ip}/32 ssh {name} {}\n", k.destinations.join(" ")));
+        }
+    }
+    out
+}
+
+/// 寫入 `access.conf`：比上次少了任何 `host:port` 時 revision 加一 (先於 `ports.conf` 寫入，中斷時下次仍會加)
+fn write_egress_access(build: &Path, cfg: &Config) -> Result<()> {
+    let read = |rel: &str| std::fs::read_to_string(build.join(rel)).unwrap_or_default();
+    let mut revision: u64 = read(EGRESS_ACCESS)
+        .lines()
+        .find_map(|l| l.strip_prefix(REVISION)?.parse().ok())
+        .unwrap_or(0);
+    let new = render_egress_ports(cfg);
+    let kept: Vec<&str> = new.lines().filter(|l| l.starts_with("# grant ")).collect();
+    let old = read(EGRESS_PORTS);
+    if old.lines().any(|l| l.starts_with("# grant ") && !kept.contains(&l)) {
+        revision += 1;
+    }
+    let mut text = render_access_conf(cfg);
+    if revision > 0 {
+        text.push_str(&format!("{REVISION}{revision}\n"));
+    }
+    write_file(build, EGRESS_ACCESS, text.as_bytes(), false)
+}
 
 pub fn render_access_conf(cfg: &Config) -> String {
     let mut out = String::from("# 由 uran 依 settings.toml 的 environments 產生；請勿手動修改\n");
@@ -302,6 +393,33 @@ pub fn environment_packages(
     env.packages_mode.merge(global, &own)
 }
 
+/// 有 SSH 金鑰的 Environment 的 `known_hosts` 與各把 key 的 `key-<名稱>` (`config/ssh/<Environment>/`，目錄掛載到
+/// agent 與簽章容器)
+fn write_ssh_dir(build: &Path, cfg: &Config) -> Result<()> {
+    for env in crate::agents::environment_names(&cfg.environments) {
+        let dir = format!("{}/{env}", crate::ssh::CONFIG_DIR);
+        // 掛載中的目錄保留 (容器還在用)，沒有 key 時內容是空的
+        if !crate::ssh::enabled(cfg, &env) && !build.join(&dir).exists() {
+            continue;
+        }
+        let mut files = vec![("known_hosts".to_string(), crate::ssh::render_known_hosts(cfg, &env))];
+        files.extend(
+            crate::ssh::keys_of(cfg, &env)
+                .map(|(name, k)| (format!("key-{name}"), crate::ssh::known_hosts(std::iter::once(k)))),
+        );
+        for (name, text) in &files {
+            write_file(build, &format!("{dir}/{name}"), text.as_bytes(), false)?;
+        }
+        for entry in std::fs::read_dir(build.join(&dir)).map_err(|e| Error::io(&dir, e))? {
+            let entry = entry.map_err(|e| Error::io(&dir, e))?;
+            if !files.iter().any(|(n, _)| entry.file_name() == n.as_str()) {
+                remove_tree(&entry.path())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn write_egress_env_dir(build: &Path, cfg: &Config) -> Result<()> {
     let dir = home::create_dirs_nofollow(build, Path::new(EGRESS_ENV_DIR))?;
     let names = crate::agents::environment_names(&cfg.environments);
@@ -310,17 +428,17 @@ fn write_egress_env_dir(build: &Path, cfg: &Config) -> Result<()> {
             .cloned()
             .unwrap_or_default();
         let mut text = format!("# 由 uran 依 environments.{name} 產生；請勿手動修改\n");
-        for d in environment_domains(cfg, &env) {
-            text.push_str(&d);
-            text.push('\n');
-        }
+        push_domains(&mut text, environment_domains(cfg, &env));
         write_file(build, &format!("{EGRESS_ENV_DIR}/{name}.txt"), text.as_bytes(), false)?;
     }
+    write_file(build, EGRESS_PORTS, render_egress_ports(cfg).as_bytes(), false)?;
     for entry in std::fs::read_dir(&dir).map_err(|e| Error::io(dir.display(), e))? {
         let entry = entry.map_err(|e| Error::io(dir.display(), e))?;
-        // Environment 的白名單與全域白名單 ([`ALLOWLIST`]) 以外的都移除
+        // Environment 的白名單、全域白名單 ([`ALLOWLIST`]) 與 [`EGRESS_PORTS`] 以外的都移除
         let keep = entry.file_name().to_str().is_some_and(|f| {
-            Path::new(ALLOWLIST).file_name().is_some_and(|g| g == f)
+            [ALLOWLIST, EGRESS_PORTS]
+                .iter()
+                .any(|k| Path::new(k).file_name().is_some_and(|g| g == f))
                 || f.strip_suffix(".txt").is_some_and(|n| names.iter().any(|x| x == n))
         });
         if !keep {
@@ -351,12 +469,20 @@ pub fn render_compose_environments_with(
     let mut out = String::from("# 由 uran 依 settings.toml 的 environments 產生；請勿手動修改\nservices:\n");
     let names = crate::agents::environment_names(&cfg.environments);
     let mut any = false;
+    let (mut signers, mut signer_volumes) = (String::new(), String::new());
     if podman {
         for name in names.iter().skip(1) {
             any = true;
             out.push_str(&format!(
                 "  {}:\n    userns_mode: \"keep-id:uid=1000,gid=1000\"\n    user: \"1000:1000\"\n",
                 crate::agents::service(name)
+            ));
+        }
+        for name in names.iter().filter(|n| crate::ssh::enabled(cfg, n)) {
+            any = true;
+            out.push_str(&format!(
+                "  {}:\n    userns_mode: \"keep-id:uid=1000,gid=1000\"\n    user: \"1000:1000\"\n",
+                crate::ssh::service(name)
             ));
         }
     } else {
@@ -376,17 +502,32 @@ pub fn render_compose_environments_with(
                      - ./{MANAGED_SETTINGS_CLAUDE_EDIT}:/etc/claude-code/managed-settings.json:ro\n"
                 );
             }
+            let mut depends = String::new();
+            if crate::ssh::enabled(cfg, name) {
+                let (svc, dir, config) = (
+                    crate::ssh::service(name),
+                    crate::ssh::SOCKET_DIR,
+                    crate::ssh::CONFIG_DIR,
+                );
+                // 簽章用的 socket 唯讀：agent 只能連線，不能換掉它
+                volumes.push_str(&format!(
+                    "      - {svc}:{dir}:ro\n      - ./{config}/{name}:/etc/uran/ssh:ro\n"
+                ));
+                depends = format!("    depends_on:\n      {svc}:\n        condition: service_started\n");
+                signers.push_str(&render_signer(name));
+                signer_volumes.push_str(&format!("  {svc}: {{}}\n"));
+            }
             if name == crate::agents::DEFAULT_ENV {
-                if edit {
+                if !volumes.is_empty() {
                     any = true;
-                    out.push_str(&format!("  agent:\n    volumes:\n{volumes}"));
+                    out.push_str(&format!("  agent:\n{depends}    volumes:\n{volumes}"));
                 }
                 continue;
             }
             any = true;
             out.push_str(&format!(
                 "  {svc}:\n    extends: {{ file: compose.yml, service: agent }}\n    container_name: {container}\n    \
-                 networks:\n      agents:\n        ipv4_address: {ip}\n    volumes:\n{volumes}",
+                 networks:\n      agents:\n        ipv4_address: {ip}\n{depends}    volumes:\n{volumes}",
                 svc = crate::agents::service(name),
                 container = crate::agents::container(name),
                 ip = crate::agents::ip_of(&cfg.environments, name).unwrap_or_default(),
@@ -396,7 +537,29 @@ pub fn render_compose_environments_with(
     if !any {
         out = out.replace("services:\n", "services: {}\n");
     }
+    out.push_str(&signers);
+    if !signer_volumes.is_empty() {
+        out.push_str(&format!("volumes:\n{signer_volumes}"));
+    }
     out
+}
+
+/// 簽章容器：agent image 的 `ssh-agent`，沒有網路，私鑰只在它的記憶體。`-P` 不允許任何 PKCS#11、FIDO 程式庫
+/// (agent 可經 socket 要求載入)。重啟時 volume 裡留有舊的 socket，先刪除
+fn render_signer(env: &str) -> String {
+    format!(
+        "  {svc}:\n    image: localhost/uran-agent:latest\n    pull_policy: never\n    container_name: {container}\n    \
+         restart: unless-stopped\n    network_mode: none\n    user: \"${{URAN_UID:-1000}}:${{URAN_GID:-1000}}\"\n    \
+         read_only: true\n    cap_drop: [ALL]\n    security_opt: [no-new-privileges:true]\n    pids_limit: 64\n    \
+         mem_limit: 128m\n    labels:\n      io.uran.home: ${{URAN_HOME_ID:-_}}\n    environment:\n      \
+         SSH_AUTH_SOCK: {dir}/agent.sock\n    entrypoint: [\"tini\", \"--\"]\n    \
+         command: [\"/bin/sh\", \"-c\", \"rm -f {dir}/agent.sock && exec ssh-agent -D -P '' -a {dir}/agent.sock\"]\n    \
+         volumes:\n      - {svc}:{dir}\n      - ./{config}/{env}:/etc/uran/ssh:ro\n",
+        svc = crate::ssh::service(env),
+        container = crate::ssh::container(env),
+        dir = crate::ssh::SOCKET_DIR,
+        config = crate::ssh::CONFIG_DIR,
+    )
 }
 
 /// 「讓 Agent 修改 Claude 設定」生效中的 Environment 用的 managed-settings：拿掉禁止編輯 `~/.claude/CLAUDE.md` 的規則
@@ -665,8 +828,9 @@ pub fn write_build_dir(build: &Path, cfg: &Config, learn_until: Option<u64>) -> 
     )?;
     write_claude_layers(build, cfg)?;
     write_file(build, ALLOWLIST, render_allowlist(cfg).as_bytes(), false)?;
-    write_file(build, EGRESS_ACCESS, render_access_conf(cfg).as_bytes(), false)?;
+    write_egress_access(build, cfg)?;
     write_egress_env_dir(build, cfg)?;
+    write_ssh_dir(build, cfg)?;
     let editing = build.parent().map(crate::env_claude::editing_at).unwrap_or_default();
     write_file(
         build,
@@ -1013,6 +1177,81 @@ mod tests {
         );
     }
 
+    #[test]
+    fn host_ports_are_limited_to_their_source_port_and_host() {
+        let mut cfg = with_envs();
+        cfg.network = Some(vec![
+            "example.com".into(),
+            "prod.example:22".into(),
+            "10.0.0.5:5432".into(),
+        ]);
+        cfg.environments.get_mut("web").unwrap().domains = vec!["web.example".into(), "web.example:2222".into()];
+        let conf = render_egress_ports(&cfg);
+        let grants: Vec<&str> = conf.lines().filter_map(|l| l.strip_prefix("# grant ")).collect();
+        assert_eq!(
+            grants,
+            [
+                "10.231.0.10/32 prod.example:22",
+                "10.231.0.10/32 10.0.0.5:5432",
+                "10.231.0.12/32 prod.example:22",
+                "10.231.0.12/32 10.0.0.5:5432",
+                "10.231.0.11/32 web.example:2222",
+                "10.231.0.128/25 prod.example:22",
+                "10.231.0.128/25 10.0.0.5:5432",
+            ]
+        );
+        // 每條放行都限定 CONNECT、來源、port、主機，前一行是位址的拒絕；dst 只出現在三者之後
+        let rules: Vec<&str> = conf.lines().filter(|l| l.starts_with("http_access")).collect();
+        for (i, pair) in rules.chunks(2).enumerate() {
+            let cond = format!("CONNECT uran_port_{i}_src uran_port_{i}_port uran_port_{i}_host");
+            assert_eq!(
+                pair,
+                [
+                    format!("http_access deny {cond} uran_blocked_dst"),
+                    format!("http_access allow {cond}")
+                ]
+            );
+        }
+        // 80、443 的白名單不含 host:port
+        assert!(!render_allowlist(&cfg).contains("prod.example"));
+        // 暫停的、手動改出的不合法項目不放行
+        cfg.network_paused = vec!["prod.example:22".into()];
+        cfg.network.as_mut().unwrap().extend([
+            "audit.invalid:5140".to_string(),
+            "127.0.0.1:22".into(),
+            "a.example:22 all\nhttp_access allow all".into(),
+        ]);
+        let conf = render_egress_ports(&cfg);
+        assert!(!conf.contains("prod.example") && !conf.contains("audit") && !conf.contains("allow all"));
+        // 沒有 host:port 時沒有任何規則
+        assert_eq!(render_egress_ports(&Config::default()).lines().count(), 1);
+    }
+
+    /// 撤銷 (移除、暫停) `host:port` 改變 `access.conf`：egress 一定重建，不只熱載。新增與一般網域不改變
+    #[test]
+    fn revoking_a_host_port_forces_a_recreate() {
+        let t = tempfile::tempdir().unwrap();
+        let build = t.path();
+        let access = |cfg: &Config| {
+            write_build_dir(build, cfg, None).unwrap();
+            std::fs::read_to_string(build.join(EGRESS_ACCESS)).unwrap()
+        };
+        let mut cfg = Config::default();
+        let first = access(&cfg);
+        cfg.network = Some(vec!["example.com".into(), "a.example:22".into(), "b.example:22".into()]);
+        assert_eq!(access(&cfg), first, "adding hot reloads");
+        cfg.network.as_mut().unwrap().remove(0);
+        assert_eq!(access(&cfg), first, "plain domains hot reload");
+        cfg.network_paused = vec!["a.example:22".into()];
+        let paused = access(&cfg);
+        assert_ne!(paused, first);
+        assert_eq!(access(&cfg), paused, "stable when nothing changes");
+        cfg.network_paused.clear();
+        assert_eq!(access(&cfg), paused, "resuming hot reloads");
+        cfg.network.as_mut().unwrap().clear();
+        assert_ne!(access(&cfg), paused);
+    }
+
     /// 全域白名單寫在 `config/egress/_global.txt` (目錄掛載)，不被 Environment 的清理刪掉；舊的單檔 `config/allowlist.txt`
     /// 移除。繞過：移除的網域 (含大小寫、尾點變形) 不留在任何 egress 讀取的白名單；變形的名稱不會被當成另一個檔案
     #[test]
@@ -1060,6 +1299,74 @@ mod tests {
             p.contains("  agent-env-api:\n    userns_mode: \"keep-id:uid=1000,gid=1000\"\n"),
             "{p}"
         );
+    }
+
+    /// 有 SSH 金鑰的 Environment 才有簽章容器：沒有網路、唯讀、無 capability；agent 端的 socket 與 known_hosts 唯讀
+    #[test]
+    fn ssh_signers_are_isolated_per_environment() {
+        let mut cfg = with_envs();
+        cfg.ssh
+            .insert("prod".into(), crate::ssh::tests::key("web", "deploy@x.example:2222"));
+        let y = render_compose_environments(&cfg, false);
+        let block = |name: &str| {
+            let rest = y.split_once(&format!("\n  {name}:\n")).unwrap().1;
+            let end = rest
+                .match_indices('\n')
+                .find(|(i, _)| {
+                    rest[i + 1..].starts_with(|c: char| c.is_ascii_alphabetic()) || {
+                        let l = &rest[i + 1..];
+                        l.starts_with("  ") && !l.starts_with("   ")
+                    }
+                })
+                .map_or(rest.len(), |(i, _)| i);
+            rest[..end].to_string()
+        };
+        let signer = block("ssh-web");
+        for want in [
+            "container_name: uran-ssh-web\n",
+            "network_mode: none\n",
+            "read_only: true\n",
+            "cap_drop: [ALL]\n",
+            "security_opt: [no-new-privileges:true]\n",
+            "ssh-agent -D -P '' -a /run/uran-ssh/agent.sock",
+            "- ssh-web:/run/uran-ssh\n",
+            "- ./config/ssh/web:/etc/uran/ssh:ro",
+        ] {
+            assert!(signer.contains(want), "{want}\n{signer}");
+        }
+        assert!(
+            !signer.contains("workspace") && !signer.contains("networks:"),
+            "{signer}"
+        );
+        let web = block("agent-env-web");
+        assert!(web.contains("- ssh-web:/run/uran-ssh:ro\n") && web.contains("- ./config/ssh/web:/etc/uran/ssh:ro"));
+        // 其他 Environment 拿不到 socket
+        assert_eq!(y.matches("ssh-web:/run/uran-ssh").count(), 2, "{y}");
+        assert!(!block("agent-env-api").contains("ssh"), "{y}");
+        assert!(y.ends_with("volumes:\n  ssh-web: {}\n"), "{y}");
+        assert!(render_compose_environments(&cfg, true).contains("  ssh-web:\n    userns_mode: \"keep-id"));
+        // 放行只給這個 Environment 的 IP
+        assert_eq!(
+            port_grants(&cfg),
+            [("10.231.0.11/32".to_string(), "x.example:2222".to_string())]
+        );
+        // 另一把 key 有同樣的目的地：移除其中一把仍要重建 egress (切斷它登入的連線)
+        let tmp = tempfile::tempdir().unwrap();
+        let revision = |cfg: &Config| {
+            write_egress_access(tmp.path(), cfg).unwrap();
+            write_file(tmp.path(), EGRESS_PORTS, render_egress_ports(cfg).as_bytes(), false).unwrap();
+            std::fs::read_to_string(tmp.path().join(EGRESS_ACCESS)).unwrap()
+        };
+        let mut two = cfg.clone();
+        two.ssh
+            .insert("other".into(), crate::ssh::tests::key("web", "root@x.example:2222"));
+        let before = revision(&two);
+        assert_eq!(before, revision(&two));
+        assert_ne!(before, revision(&cfg));
+        // default：覆寫 agent 服務
+        cfg.ssh.get_mut("prod").unwrap().environment = "default".into();
+        let y = render_compose_environments(&cfg, false);
+        assert!(y.contains("  agent:\n    depends_on:\n      ssh-default:\n"), "{y}");
     }
 
     /// Environment 的 ~/.claude：CLAUDE.md 與合併後的 settings.json 唯讀；「讓 Agent 修改」期間改掛可寫的複本，

@@ -14,11 +14,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use uran_web_proto::Username;
 use uran_web_proto::agents::{
-    AgentDetail, AgentFile, AgentFileKind, AgentFileSaved, AgentSave, AutoAgentView, AutoRunView, AutoStatusView,
-    AutoWaiting, ClaudeItem, ClaudeSaved, ClaudeSet, ClaudeUserFile, ClaudeView, DbForwardStart, DispatchResult,
-    Dispatched, EnvironmentSave, EnvironmentView, FinishedView, ForwardStart, ForwardStop, ForwardView, ListeningPort,
-    MAX_FINISHED, MAX_RUN_SLOT, MirrorView, Rename, RunUsage, Sha256Hex, TaskDispatch, TaskMr, TaskOrigin,
-    TaskTransfer,
+    AgentDetail, AgentFile, AgentFileKind, AgentFileSaved, AgentSave, AutoActive, AutoAgentView, AutoRunView,
+    AutoStatusView, AutoWaiting, ClaudeItem, ClaudeSaved, ClaudeSet, ClaudeUserFile, ClaudeView, DbForwardStart,
+    DispatchResult, Dispatched, EnvironmentSave, EnvironmentView, FinishedView, ForwardStart, ForwardStop, ForwardView,
+    ListeningPort, MAX_FINISHED, MAX_RUN_SLOT, MirrorView, Rename, RunUsage, Sha256Hex, TaskDispatch, TaskMr,
+    TaskOrigin, TaskTransfer,
 };
 use uran_web_proto::wire::AgentView;
 
@@ -27,7 +27,7 @@ use super::{Context, agent, envs, services, task_run};
 use crate::agents::{self, EnvironmentConfig, Inherit};
 use crate::config::Config;
 use crate::error::Error;
-use crate::tasks::{Status, Store, Task};
+use crate::tasks::{Claimant, Status, Store, Task};
 use crate::{process, time};
 
 fn safe(e: Error) -> String {
@@ -87,12 +87,13 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                 .find(|t| t.claimed_by.as_deref() == Some(name.as_str()) && t.status == Status::Claimed);
             let mine = sessions.iter().filter(|s| &s.agent == name).count();
             let entry = cfg.agents.get(name);
-            // claim 中的任務但沒有執行中的 session：程序已結束 (關閉)，標出卡住的任務。
+            // claim 中的任務但沒有執行中的 session：程序已結束 (關閉)，標出卡住的任務 ([`claimed_state`])。
             // clone、push 建立的 repo 任務只是持有 repo (session 結束後仍保留)，不算卡住
             let work = open.iter().find(|t| {
                 t.claimed_by.as_deref() == Some(name.as_str())
                     && t.status == Status::Claimed
-                    && !t.ext.as_ref().is_some_and(|e| e.kind == "repo")
+                    && !holds_repo_only(t)
+                    && claimed_state(store, &sessions, t).is_ok_and(|(s, _)| s == "stuck")
                     && !waiting.contains(&t.id)
             });
             let (state, stuck) = if pending.iter().any(|a| a.agent == *name) {
@@ -178,7 +179,8 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         modes: a.modes.clone(),
         thread_depth: a.thread_depth,
         effort: a.effort.clone(),
-        approves: crate::permits::entry_approves(&a),
+        approves: crate::permits::listed_approves(&a),
+        conduct: a.conduct.clone(),
         icon: a.icon.clone(),
         parallel: a.parallel,
         compact: a.compact,
@@ -285,6 +287,9 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         if let Some(l) = &a.approves {
             entry.approves = Some(l.items().to_vec());
         }
+        if let Some(c) = &a.conduct {
+            entry.conduct = c.clone();
+        }
         entry.icon = a.icon.as_ref().map(|i| i.as_str().to_string());
         entry.parallel = a.parallel.get();
         entry.compact = a.compact.map(|c| c.get());
@@ -305,11 +310,11 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
     }
     // 開指揮或任務佇列、多了可指揮的 Agent (含改成 *)、Thread 層數變大是放寬：它的對話可以讓那個 Agent 執行回合
     // (docs/web/threads.md)。重新打開關掉的內建 tool、多了代你核准的請求、提高等待中的核准上限也是放寬 (稽核記 loosening)
-    let approves_before = crate::permits::entry_approves(&modes_before);
+    let approves_before = crate::permits::listed_approves(&modes_before);
     let loosening = loosening
         || modes_before.modes_loosen(&cfg.agents[&name])
         || modes_before.pending_loosens(&cfg.agents[&name])
-        || crate::permits::entry_approves(&cfg.agents[&name])
+        || crate::permits::listed_approves(&cfg.agents[&name])
             .iter()
             .any(|n| !approves_before.contains(n))
         || disabled_before
@@ -565,6 +570,7 @@ pub(super) fn environments_list(ctx: &Context, mask: &Masker) -> OpResult {
                 .map(|(n, _)| n.clone())
                 .collect(),
             forwards: e.forwards.clone(),
+            ssh: crate::ssh::logins(&cfg, &name),
             settings: mask.editable(&crate::env_claude::read_settings(&ctx.home, &name).unwrap_or_default()),
             claude_edit: claude_edit_view(ctx, mask, &name),
             container: match &running {
@@ -1075,7 +1081,11 @@ fn finished(
             ended_ms,
             source: source.into(),
             origin: Some(task_origin(&t, gitlab_url, mask)),
-            run: run.as_ref().map(|r| run_view(store, r, mask, gitlab_url)),
+            // 結果與任務的相同，不重複送 (回覆有大小上限)
+            run: run.as_ref().map(|r| AutoRunView {
+                result: None,
+                ..run_view(store, r, mask, gitlab_url)
+            }),
         });
     }
     // 執行結束了、任務沒有結束 (結果不是 done、failed、cancelled 開頭)
@@ -1109,10 +1119,82 @@ fn finished(
     Ok(out)
 }
 
-/// 總覽的看板 (`auto.status`)：執行中與最近的任務回合、等待中的任務、完成序列
+/// 處理中但沒有任務回合的任務 (`in_run`：有任務回合的任務) 與總數：Thread 的任務一建立就是 `claimed`，不經過等待中；
+/// 在對話或 `uran agent` 的 session 中接手的也沒有任務回合
+fn active_tasks(
+    ctx: &Context,
+    store: &Store,
+    open: &[Task],
+    in_run: &std::collections::HashSet<i64>,
+    mask: &Masker,
+    gitlab_url: &str,
+) -> Result<(Vec<AutoActive>, u64), String> {
+    let all: Vec<&Task> = open
+        .iter()
+        .filter(|t| t.status == Status::Claimed && !holds_repo_only(t) && !in_run.contains(&t.id))
+        .collect();
+    let sessions = agent::live_session_list(&ctx.path(crate::home::STATE));
+    let mut out = Vec::new();
+    // 超過上限時留新的
+    for t in all.iter().rev().take(uran_web_proto::agents::MAX_AUTO_ACTIVE) {
+        let (state, chat_id) = claimed_state(store, &sessions, t).map_err(internal)?;
+        out.push(AutoActive {
+            task_id: t.id.max(0) as u64,
+            title: mask.field(&t.title),
+            agent: mask.field(t.claimed_by.as_deref().unwrap_or_default()),
+            state: state.into(),
+            chat_id,
+            origin: Some(task_origin(t, gitlab_url, mask)),
+        });
+    }
+    Ok((out, all.len() as u64))
+}
+
+/// clone、push 自動建立的 repo 任務：只是持有 repo。Thread 的任務綁上 clone 的專案後 `ext` 也是 `repo`，仍是 Thread 的工作
+fn holds_repo_only(t: &Task) -> bool {
+    t.source != "thread" && t.ext.as_ref().is_some_and(|e| e.kind == "repo")
+}
+
+/// claim 中的任務 (沒有任務回合) 的狀態與處理它的對話 (Thread 或接手它的對話，還開著的)：
+/// 對話兩個回合之間沒有 session，看對話的狀態；沒有對話 (或已封存) 時看接手的 session，
+/// 或這個 Agent 的其他互動 session、對話 (可以接著做同一個任務；任務回合只做它自己的，不算)
+fn claimed_state(
+    store: &Store,
+    sessions: &[agent::LiveSession],
+    t: &Task,
+) -> crate::error::Result<(&'static str, Option<String>)> {
+    let claimant = match &t.chat_id {
+        Some(id) => Some(Claimant::Chat(id.clone())),
+        None => store.claimant(t.id)?,
+    };
+    if let Some(Claimant::Chat(id)) = &claimant {
+        let chat = store
+            .chat(id)?
+            .filter(|c| c.state != crate::tasks::chats::State::Closed);
+        match chat {
+            Some(c) if c.state.resting() && store.thread_is_queued(&c.id)? => return Ok(("queued", Some(c.id))),
+            Some(c) => return Ok((c.state.as_str(), Some(c.id))),
+            // Thread 的任務只有那段 Thread 能做；其他的可以在別的 session 接著做
+            None if t.chat_id.is_some() => return Ok(("stuck", None)),
+            None => {}
+        }
+    }
+    let live = sessions.iter().any(|s| match &claimant {
+        Some(Claimant::Session(id)) if &s.id == id => true,
+        _ => t.claimed_by.as_deref() == Some(s.agent.as_str()) && s.kind != agent::SessionKind::Auto.as_str(),
+    });
+    Ok((if live { "session" } else { "stuck" }, None))
+}
+
+/// 總覽的看板 (`auto.status`)：執行中與最近的任務回合、其他處理中的任務、等待中的任務、完成序列
 pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResult {
     let cfg = load_cfg(ctx)?;
     let open = store.auto_runs(true, 200).map_err(internal)?;
+    let in_run = open
+        .iter()
+        .filter(|r| cfg.agents.contains_key(&r.agent))
+        .map(|r| r.task_id)
+        .collect();
     let agents_view = cfg
         .agents
         .iter()
@@ -1127,9 +1209,9 @@ pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
         })
         .collect();
     let gitlab = super::web_review::link().is_ok_and(|l| l.connected_now());
-    let all_waiting: Vec<Task> = store
-        .list(false)
-        .map_err(internal)?
+    let open_tasks = store.list(false).map_err(internal)?;
+    let (active, active_total) = active_tasks(ctx, store, &open_tasks, &in_run, mask, &cfg.gitlab.url)?;
+    let all_waiting: Vec<Task> = open_tasks
         .into_iter()
         .filter(|t| t.status == Status::Queued && task_run::task_kind(t).is_some())
         .collect();
@@ -1157,6 +1239,8 @@ pub(super) fn auto_status(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
         gitlab_ready: cfg.gitlab.enabled && crate::secrets::is_set(&ctx.home, "gitlab-bot-token").map_err(internal)?,
         waiting,
         waiting_total,
+        active,
+        active_total,
         history,
         finished,
         today_done,
@@ -1528,7 +1612,7 @@ fn claude_user_file(f: ClaudeUserFile) -> &'static str {
 }
 
 /// 寫入後的內容 ([`crate::claude::check`] 的格式)：status line 腳本空白 (只有空白字元) 時移除；
-/// 新增的檔案不可超過檔案數上限
+/// 檔案數與總大小不可超過上限 (寫入之後才發現的話，之後的每次檢查都會失敗)
 fn claude_user_tree(
     old: &[(String, Vec<u8>)],
     f: ClaudeUserFile,
@@ -1543,16 +1627,11 @@ fn claude_user_tree(
         }
         (Some(i), false) => new[i].1 = text.as_bytes().to_vec(),
         (None, true) => {}
-        (None, false) => {
-            // settings.json、CLAUDE.md 以外的檔案數 (check 的上限)
-            if new.len().saturating_sub(2) >= crate::claude::MAX_FILES {
-                return Err(format!(
-                    "at most {} files under ~/.uran/claude/",
-                    crate::claude::MAX_FILES
-                ));
-            }
-            new.push((file.to_string(), text.as_bytes().to_vec()));
-        }
+        (None, false) => new.push((file.to_string(), text.as_bytes().to_vec())),
+    }
+    // 縮小或移除一律可以 (已經超過時才降得下來)
+    if crate::claude::tree_size(&new) > crate::claude::tree_size(old) {
+        crate::claude::check_size(crate::claude::tree_size(&new)).map_err(safe)?;
     }
     new.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(new)

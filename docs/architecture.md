@@ -37,7 +37,7 @@ flowchart LR
     OBG["oberon-github<br/>一次性"]
   end
   subgraph GATE["把關"]
-    EG["egress<br/>Environment 的網域白名單"]
+    EG["egress<br/>Environment 的網域與 host:port 白名單"]
     PO["portia<br/>Environment 的套件白名單"]
     EGO["egress-oberon<br/>只有 GitLab host"]
     EGG["egress-github<br/>只有 github.com"]
@@ -129,6 +129,8 @@ flowchart LR
 | oberon-github | [`moons/oberon`](../moons/oberon)：`oberon github-fetch` | `uran claude add github:…` 時的一次性容器，不持有 token |
 | agent image、compose、設定 | [`runtime/`](../runtime) | 內嵌在 binary，寫到 `~/.uran/build` |
 | egress | [`moons/ariel`](../moons/ariel) | 網域白名單 (Squid)，access log 送稽核 |
+| `uran-ssh-<Environment>` | agent image 的 `ssh-agent` | 持有 SSH 私鑰，只替指定的帳號與主機簽章，見 [`uran ssh`](cli/ssh.md#運作) |
+| | | 只有設定了 SSH 金鑰的 Environment 才有 |
 | portia | [`moons/portia`](../moons/portia) | npm、NuGet、PyPI 套件白名單與稽核 |
 | telemetry、audit、audit-report | [`moons/prospero`](../moons/prospero) | 稽核接收、保存 90 天、報表 |
 
@@ -196,6 +198,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
 - **session**：`uran agent <名稱>` 在 Agent 所屬 Environment 的容器開 claude
     - WebUI [對話](web/chats.md)的每一回合也是一個 session，由 core daemon 啟動
     - 主對話開的 [Thread](web/threads.md) 也是對話，在 Thread Agent 的 Environment 執行；Agent 之間只經 core 交換文字
+    - [排程](web/schedules.md)：core daemon 到時間開始新對話 (定期排程) 或在原本的對話開喚醒回合 (稍後喚醒)；等待期間沒有程序在執行
     - 每段 Thread 都有一個任務 (MR、Issue 或自訂)：core 在開始 Thread 前建立 (MR、Issue 經 oberon 讀取並檢查範圍與信任)，由 Thread claim；Thread 封存時結束。Thread 在層數上限內可以再開 Thread
     - 每個 Agent 的[工作模式](web/modes.md) (對話、指揮、任務佇列) 決定它能不能開 Thread、從佇列接單；miranda 的 tool 清單向 core 問模式
     - 工作目錄是 `/workspace/<名稱>`
@@ -274,7 +277,7 @@ core ◀─ 讀取、列出內容、使用者確認 ── ~/.uran/github/<隨�
     - 同名時分支優先於 tag
 - **取得**：只取指定 commit，先檢查全部項目再寫出
     - 有 symlink、submodule、非 UTF-8 或不安全的路徑、大小寫衝突時整個拒絕
-    - 超過 4096 個檔案、單檔 8 MiB、總計 64 MiB、16 層時也整個拒絕
+    - 超過 4096 個檔案、單檔 8 MiB、總計 64 MiB、32 層時也整個拒絕
 - **寫入 Claude 設定**：之後同本機路徑：core 檢查、列出內容，使用者確認才寫入 `~/.uran/claude/`
     - 含 hook 或 MCP server 時要完整輸入來源的 `owner/repo`
 - **稽核**：主機稽核 `claude_github_fetch`：`source`、`ok`
@@ -292,10 +295,13 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
 - **條件**：`gitlab.enabled`、`gitlab.allow.clone`
     - oberon 與 core 各檢查一次範圍，扣除排除的專案與群組
 - **分支與 tag**：先解析成 commit SHA，規則同 GitHub
-- **取得**：oberon 以 bot token 依 commit SHA 讀取
+- **取得**：oberon 以 bot token 用 git 讀取指定的 commit，不逐檔呼叫 API
+    - 先取檔案清單並檢查，再一次下載路徑底下的內容；不抓歷史，也不下載其他資料夾
+    - 不經 mirror：mirror 含全部歷史，而且 agent 讀得到
+    - Git LFS 的檔案只有 pointer，預覽會提示
     - 只接受一般檔案，拒絕 symlink、submodule
-    - 上限單檔 256 KiB、1024 個檔案
-    - core 再檢查路徑與大小
+    - 上限單檔 8 MiB、4096 個檔案、總計 64 MiB；內容分段傳給 core，每段 256 KiB
+    - core 再檢查路徑、每個檔案的大小與總大小
 - **寫入 Claude 設定**：同 `github:`：core 檢查、列出內容，確認才寫入
     - 含 hook 或 MCP server 時要完整輸入 oberon 回報的專案路徑，不是數字 ID
 - **WebUI**：來源只接受網址、`github:`、`gitlab:` 與 marketplace 的 plugin，不能讀主機上的路徑
@@ -349,7 +355,7 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
     - 成員：oberon-github、egress-github，只在 `uran claude add github:…` 時
     - 對外：無，internal
 - **無：`network_mode: none`**
-    - 成員：titania
+    - 成員：titania、`uran-ssh-<Environment>`
     - 對外：無
         - 瀏覽器的連線由 core 經 `exec` 轉送
 
@@ -364,6 +370,7 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
     3. Squid 的 log 出現新的 `Reconfiguring Squid Cache` 與 `Accepting HTTP Socket connections`，再確認一次檔案
     - 任一步失敗或逾時就改為重建 egress；重建也失敗時回報錯誤，不回報成功
     - `access.conf` 在 Environment 增減時改變，因此 Environment 增減一律重建
+    - `host:port` 的規則在 `config/egress/ports.conf`；移除、暫停 `host:port` 或 SSH 金鑰時 `access.conf` 的 `ports-revision` 加一，因此重建，切斷既有的連線
     - 重新載入前已建立的 CONNECT tunnel 到關閉前不受新白名單影響
 - **portia**：沒有重新載入，重建
     - WebUI 一次移除多個套件是一個操作，只重建一次

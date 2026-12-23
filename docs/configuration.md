@@ -200,7 +200,7 @@
     - `uran config unset agent.apt_packages` 仍可用
 - **風險**：套件的 postinst 在建置時以 root 執行
     - 信任 Ubuntu 官方套件庫，簽章驗證不變
-    - 順帶裝入 `nc`、`ssh` 等網路工具時 build 失敗
+    - 順帶裝入 `nc`、`ssh` 等網路工具時 build 失敗 (`uran ssh` 設定了金鑰時允許 `ssh`、`scp`、`sftp`)
 
 ### `agent.lsp`
 
@@ -261,10 +261,26 @@ flowchart LR
     - 新增或改成 `*` 屬於放寬；Agent 刪除時自動移除，改名時跟著改
 - `thread_depth` (預設 `1`)：Thread 最多幾層，1..=3；`1` 為 Thread 不再開 Thread。以整棵樹最上層主對話的 Agent 為準 (見 [Thread 的層數](web/threads.md#層數))。變大屬於放寬
 - `effort` (省略為 Claude Code 的預設)：`low`、`medium`、`high`、`xhigh`、`max` 之一，以 `CLAUDE_CODE_EFFORT_LEVEL` 寫進 session.json 的 `env`，session 與回合都帶；可用的值依 Claude Code 的版本
-- `approves` (預設 `["comment", "push", "create_mr"]`)：它的主對話可以代你核准 Thread 的哪些請求 ([`approve_request`](mcp-tools.md#thread))，空清單為關閉。WebUI 的 Agent 頁可改；多了名稱屬於放寬
-    - 可列：`comment`、`push`、`create_mr`、`issue_update`、`mr_update`、`clone`、`claim`、`transfer`、`forward`
-    - `push` 只限因 CI 檔要核准的 push；force push、推別人的分支、套件、範圍外的 MR、任意留言、MR 的 approve 與 review、以 bot 回覆一律由你核准
+- `approves` (省略為預設：下列全部，扣掉 `push_force`、`package`、`claude_files`)：它的主對話可以代你核准 Thread 的哪些請求 ([`approve_request`](mcp-tools.md#thread))，空清單為關閉。WebUI 的 Agent 頁可改；多了名稱屬於放寬
+    - GitLab：`comment`、`create_mr`、`issue_update`、`mr_update`、`clone`、`mr_approve` (MR 的 approve)、`comment_any` (任意 MR、Issue 的留言)、`read_mr` (讀範圍外的 MR)、`related_mrs`、`reply` (以 bot 回覆)
+    - push 依要核准的原因：`push` (改 CI 檔)、`push_ask` (權限設為詢問)、`push_initial` (空專案的第一次)、`push_large` (大量變更)、`push_foreign` (別人的分支)、`push_force` (force push，含以 Bash 執行的，以及刪除或覆寫遠端分支的)；有多個原因時每個都要列
+    - 其他：`claim`、`transfer`、`forward`、`package` (含 Bash 指令臨時換套件來源)、`ask` (`request_approval`)
+    - 權限詢問：`bash`、`edit` (Edit、Write、NotebookEdit)、`web` (WebFetch、WebSearch)、`mcp` (MCP tool)、`tool` (其他 tool)、`claude_files` (碰到 `CLAUDE.md`、`.claude/`，或檔案路徑是相對路徑的)；只允許那一次。同時符合幾類時每一類都要列，例如 Bash 的 force push 要 `bash` 與 `push_force`。push、套件工具的指令含變數、命令替換、大括號、萬用字元或 `xargs` 時看不出選項，也分別要 `push_force`、`package`
     - 不能重複；新增屬於放寬
+- `conduct` (省略為預設)：指揮的細項，`[agents.<名稱>.conduct]`。以整棵樹最上層主對話的 Agent 為準，只能在 WebUI 的 Agent 頁改。調大、改成 `any`、縮短等待、開 `approve_nested` 或 `peers` 屬於放寬
+
+    | 欄位 | 範圍 | 預設 | 作用 |
+    |---|---|---|---|
+    | `max_threads` | 1..=100 | `20` | 一段對話未封存的 Thread |
+    | `max_active` | 1..=16 | `4` | 一段對話同時進行的 Thread，不能超過 `max_tree` |
+    | `max_tree` | 1..=32 | `8` | 整棵樹同時進行的 Thread |
+    | `wakes_per_hour` | 1..=120 | `12` | 一段對話每小時的喚醒 |
+    | `approve_model` | `opus`、`any` | `opus` | 可以代核准的模型 |
+    | `approve_delay` | 0..=300 | `30` | 代核准後等幾秒生效；`0` 立即生效，不能取消 |
+    | `approve_per_turn` | 1..=50 | `5` | 一個回合最多代核准幾筆 |
+    | `approve_nested` | 布林 | `false` | Thread 也能代核准它開的 Thread |
+    | `peers` | 布林 | `false` | 同一棵樹的 Thread 可以[互傳訊息](web/threads.md#互傳訊息) |
+
 - `icon` (預設 無)：WebUI 頭像的圖示，`bot`、`term`、`branch`、`shield`、`doc`、`globe`、`wand`、`chart`、`server`、`key`、`star`、`bolt`、`bug`、`rocket`、`book`、`eye` 之一；無為名稱的第一個字
 - `parallel` (預設 `1`)：同時執行的任務回合上限，1..=8
     - 計入這個 Agent 所有還沒結束的任務回合 (WebUI 開始的、批次分派的)；互動的對話不算
@@ -308,7 +324,7 @@ flowchart LR
     - `inherit`：用全域的 `uran network` (暫停的網域除外)
     - `append`：全域加上 `domains`
     - `ignore`：只用 `domains`
-- `domains` (預設 空)：規則同 `uran network allow`，最多 500
+- `domains` (預設 空)：規則同 `uran network allow` (含 `host:port`)，最多 500
 - `packages_mode` (預設 `inherit`)：套件白名單，同 `domains_mode`
 - `npm`、`nuget`、`pypi` (預設 空)：規則同 `uran package allow`，各最多 500
 - `package_requests` (預設 `approve`)：agent 以 `request_package` 申請白名單外的套件時
@@ -347,6 +363,15 @@ flowchart LR
 - **重建**：每個 Environment 的容器各自判斷，仍有 session 時沿用舊容器
     - 沿用時掛載或 managed 設定不符就拒絕開新 session
 
+## `[ssh.<名稱>]`
+
+以 `uran ssh` 修改 ([CLI](cli/ssh.md))，私鑰在 `secrets/ssh-<名稱>`。最多 32 個。
+
+- `environment`：可使用的 Environment
+- `destinations`：`帳號@主機:port`，1 到 16 個
+- `host_keys`：`主機 類型 base64`，每台主機至少一個
+- 不合格的項目在存檔時拒絕；手動改出的不放行、不載入
+
 ## 權限模式
 
 `[permissions]`：要核准的動作與 managed-settings 的規則，各自設定怎麼處理。原則是以通知取代禁用。以 `uran permission` 修改 ([CLI](cli/policy.md#uran-permission))。
@@ -358,8 +383,9 @@ flowchart LR
 | `notify` | 直接執行，WebUI 核准頁顯示通知 |
 | `silent` | 直接執行，只留稽核 |
 
-- `permissions.<動作>` (預設 `ask`)：`package`、`forward`、`transfer`
-    - `notify`、`silent`：請求立即核准 (核准者 `auto`) 並套用，失敗時每 30 秒重試
+- `permissions.<動作>` (預設 `ask`)：`package`、`forward`、`transfer`、`schedule`
+    - `schedule`：Agent 建立[定期排程](web/schedules.md#狀態)。`ask` 時等你啟用，`notify`、`silent` 時立即生效；不經核准頁
+    - 其他的 `notify`、`silent`：請求立即核准 (核准者 `auto`) 並套用，失敗時每 30 秒重試
 - `permissions.redefine` (預設 `notify`)、`permissions.package_source` (預設 `ask`)：一次設定下表同一分類的所有 `Bash(...)` 規則，以 `uran config set` 或 WebUI 的「設定 → 權限」修改
     - 不另外存，等於逐條設定 `permissions.rules`；各條模式不同時顯示 `mixed`
     - 設為 `ask` 的指令，在沒有人能回答的地方 (不受信任的任務回合) 等於拒絕
@@ -374,12 +400,13 @@ flowchart LR
 | 臨時換套件來源 (`permissions.package_source`)：不經過 uran 的套件代理 | `Bash(npx --registry*)`、`Bash(npm *--userconfig*)`、`Bash(*UV_EXTRA_INDEX_URL*)`、`Bash(dotnet restore*--configfile*)` | `ask` |
 | 讓之後的指令代表別的 (`permissions.redefine`) | `Bash(alias *=*)`、`Bash(hash -p *)`、`Bash(git -c include*.path=*)` | `notify` |
 | 背景執行 | `Bash(uran-bg start*)` | `notify` |
-| 其他內嵌在 deny 的 | `Bash(tmux kill-*)`、`Edit(//workspace/**/.gitlab-ci.yml)`、`Edit(~/.claude/CLAUDE.md)` | `notify` |
+| 其他內嵌在 deny 的 | `Bash(tmux kill-*)`、`Bash(uran-connect *)`、`Edit(//workspace/**/.gitlab-ci.yml)`、`Edit(~/.claude/CLAUDE.md)` | `notify` |
 | 其他內嵌在 ask 的 | `Bash(claude mcp *)` | `ask` |
 
+- 有 SSH 金鑰 (`[ssh]`) 時，`Bash(ssh *)`、`Bash(*/bin/ssh *)` 的預設改為 `notify`
 - 放寬 (`deny` < `ask` < `notify` < `silent`) 需 `--yes`；不認得的值視為內嵌的位置 (動作為 `ask`)
 - **通知**：hook 回報的 Bash 指令與檔案路徑 (前 256 字元) 比對到 `notify` 的規則時通知，通知存遮蔽秘密後的前 300 字元 (hook 可被 agent 偽造，只用於通知)；`permissions.redefine` 的規則在執行前就通知，指令失敗也算
-- `agents.<名稱>.approves` 多了可代核准的名稱也是放寬
+- `agents.<名稱>.approves` 多了可代核准的名稱、[`conduct`](#agents名稱) 放寬也是放寬
 - **暫時允許**：WebUI 對話中編輯 `CLAUDE.md`、`.claude/` 的詢問可選「允許 1 小時」、「這段對話都允許」、「永久允許」
     - 1 小時與這段對話記在 core daemon 的記憶體，daemon 重啟後失效
     - 永久允許把那條規則改為 `notify` (放寬，寫稽核)
@@ -401,11 +428,13 @@ flowchart LR
 - `web.max_hours` (預設 `12`)：登入後的有效時間，一直有操作也要重新登入：1..=72，延長要 `--yes`
 - `web.chat_minutes` (預設 `300`)：[對話](web/chats.md#回合)每個回合的時限 (分鐘)：1..=1440，延長要 `--yes`
     - 等使用者回答權限詢問的時間不計入，最多不計入同樣的長度；逾時沒回答的計入
+- `web.self_wakes` (預設 `20`)：你沒有回覆的期間，Agent 在一段對話 (含它的 Thread) 最多可以設幾次[稍後喚醒](web/schedules.md#稍後喚醒)：1..=1000，提高要 `--yes`
+- `web.chat_images` (預設 `true`)：保存 Agent 讀到的圖片，在[對話](web/chats.md#圖片)中顯示；圖片不能遮蔽秘密，不想存在主機時關閉。已保存的留到對話刪除
 
 <!-- -->
 
 - `web.enabled = true` 且已執行 `uran web passwd` 時，`uran start` 啟動 WebUI。
-- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.chat_minutes` 不用，下一個回合生效。
+- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.chat_minutes`、`web.chat_images`、`web.self_wakes` 不用，下一個回合、下一次設定喚醒時生效。
 - 手動改出錯誤值時所有 uran 指令都拒絕，`uran config` 也是，要手動修正 `settings.toml`。
 
 WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#設定)。

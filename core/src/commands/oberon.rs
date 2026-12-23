@@ -447,6 +447,18 @@ fn clean_line(s: &str, max: usize) -> String {
         .to_string()
 }
 
+/// 任務標題中的 MR、Issue：`GitLab MR group/project!12`、`GitLab Issue group/project#3`。
+/// 路徑太長時只寫編號：標題有長度上限，截斷的路徑會指到別的專案。
+pub(crate) fn item_name(kind: &str, path: &str, iid: u64) -> String {
+    const MAX_PATH: usize = 100;
+    let path = clean_line(path, MAX_PATH + 1);
+    let path = if path.chars().count() > MAX_PATH { "" } else { &path };
+    match kind {
+        "issue" => format!("GitLab Issue {path}#{iid}"),
+        _ => format!("GitLab MR {path}!{iid}"),
+    }
+}
+
 /// [`accept_trigger`] 的任務 id (略過時為 0)。
 pub fn accept(store: &Store, cfg: &GitlabConfig, t: &NewTask) -> Result<i64> {
     accept_trigger(store, cfg, &crate::terms::Terms::new(crate::terms::Auth::Oauth, cfg), t).map(|a| a.id.unwrap_or(0))
@@ -510,8 +522,8 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
             String::new()
         };
     let what = match kind {
-        "mr" => format!("GitLab MR !{} review", t.iid),
-        _ => format!("GitLab Issue #{}", t.iid),
+        "mr" => format!("{} review", item_name(kind, &t.path, t.iid)),
+        _ => item_name(kind, &t.path, t.iid),
     };
     let summary = clean_line(&t.title, 150);
     let title: String = format!("{what}: {summary}").chars().take(MAX_TITLE).collect();
@@ -626,12 +638,7 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
     let (id, _) = store.add_external(&title, &body, "gitlab", &key, &ext, !creator_trusted)?;
     store.set_chain(id, chain)?;
     if chain > MAX_CHAIN && !hold {
-        let summary = format!(
-            "continue the agent chain on {} {}{} (depth {chain} > {MAX_CHAIN}: triggered by the bot itself)",
-            clean_line(&ext.path, 255),
-            if kind == "mr" { "!" } else { "#" },
-            t.iid
-        );
+        let summary = crate::approval_text::chain(&crate::approval_text::item_ref(&ext), chain, MAX_CHAIN);
         hold_for_approval(store, id, CHAIN_ACTION, &format!("{chain}"), &summary)?;
     }
     if let (true, Some(sha)) = (hold, sha) {
@@ -639,9 +646,7 @@ pub fn accept_trigger(store: &Store, cfg: &GitlabConfig, terms: &crate::terms::T
         let mut summary = crate::notices::large_mr_approval(&ext.path, t.iid, files, cfg.mr.max_changed_files, sha);
         // 同時超過任務鏈上限：一併讓使用者知道 (核准即一併放行)
         if chain > MAX_CHAIN {
-            summary.push_str(&format!(
-                "; also agent chain depth {chain} > {MAX_CHAIN} (triggered by the bot itself)"
-            ));
+            summary.push_str(&crate::approval_text::also_chain(chain, MAX_CHAIN));
         }
         // 核准綁定這個任務、commit 與檔案數
         hold_for_approval(store, id, LARGE_MR_ACTION, &format!("{sha} {files}"), &summary)?;
@@ -1833,10 +1838,7 @@ mod tests {
                 .contains("waiting for the user's approval")
         );
         let ap = s.latest_approval(id, LARGE_MR_ACTION).unwrap().unwrap();
-        assert_eq!(
-            ap.summary,
-            "review large MR !3 in g/p (350 files > 200, HEAD aaaaaaaaaaaa)"
-        );
+        assert_eq!(ap.summary, "review large MR g/p!3 (350 files > 200, HEAD aaaaaaaaaaaa)");
         // 保留中的任務不會因為新的觸發變小 (或沒有檔案數) 而自動放行：只由使用者的確認放行
         for small in [Some("3"), None] {
             let mut t = mr(40, "3", &sha('a'));
@@ -2056,13 +2058,26 @@ mod tests {
     }
 
     #[test]
+    fn item_names_use_the_full_reference() {
+        assert_eq!(item_name("mr", "group/sub/web", 12), "GitLab MR group/sub/web!12");
+        assert_eq!(item_name("issue", "g/p", 3), "GitLab Issue g/p#3");
+        assert_eq!(item_name("mr", "g/p\u{202e}\n", 3), "GitLab MR g/p!3");
+        // 截斷的路徑會指到別的專案：太長時只寫編號
+        assert_eq!(
+            item_name("mr", &format!("g/{}", "a".repeat(98)), 3),
+            format!("GitLab MR g/{}!3", "a".repeat(98))
+        );
+        assert_eq!(item_name("mr", &format!("g/{}", "a".repeat(99)), 3), "GitLab MR !3");
+    }
+
+    #[test]
     fn events_are_checked_again_and_deduplicated() {
         let (_t, s) = store();
         let c = cfg();
         let id = accept(&s, &c, &task(7, "Alice", "Fix\u{1b}[2J \u{202E}bug\nnow")).unwrap();
         let t = s.get(id).unwrap().unwrap();
         assert!(!t.untrusted, "trusted creator");
-        assert_eq!(t.title, "GitLab MR !3 review: Fix[2J bug now");
+        assert_eq!(t.title, "GitLab MR g/p!3 review: Fix[2J bug now");
         assert_eq!(t.ext.as_ref().unwrap().project_id, 7);
         assert_eq!(accept(&s, &c, &task(7, "alice", "other")).unwrap(), id, "same To-Do");
         for bad in [task(8, "alice", "x"), task(7, "mallory", "x"), task(7, "../x", "x")] {

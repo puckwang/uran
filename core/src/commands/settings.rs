@@ -59,6 +59,10 @@ pub fn secret(ctx: &Context, cmd: SecretCmd) -> Result<()> {
             if let Some(upstream) = secrets::registry_upstream(&name) {
                 return super::policy::unset_registry_secret(ctx, &name, upstream);
             }
+            // 只刪檔案的話，簽章容器裡的 key 與放行都還在
+            if let Some(key) = secrets::ssh_key(&name) {
+                return Err(Error::new(format!("use `uran ssh remove {key}`")));
+            }
             let before = crate::terms::Terms::load(&ctx.home);
             let had = secrets::is_set(&ctx.home, &name)?;
             secrets::unset(&ctx.home, &name)?;
@@ -259,6 +263,8 @@ const KEYS: &[&str] = &[
     "web.chat_minutes",
     "permissions.redefine",
     "permissions.package_source",
+    "web.self_wakes",
+    "web.chat_images",
 ];
 
 /// WebUI 能對一個鍵做什麼 (docs/web/README.md「設定」)。表外的鍵一律拒絕 (fail closed)。
@@ -375,6 +381,9 @@ const LEVELS: &[(&str, Level)] = &[
     // 一次設定一組規則 (crate::permits::GROUPS)；放寬時稽核記 loosening
     ("permissions.redefine", Level::Direct),
     ("permissions.package_source", Level::Direct),
+    // Agent 連續自己喚醒的次數 (提高是放寬，稽核記 loosening)
+    ("web.self_wakes", Level::Direct),
+    ("web.chat_images", Level::Direct),
 ];
 
 /// 鍵的級別 (位元組完全相等)；表外為 `None`
@@ -476,7 +485,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .ok_or_else(|| Error::new(format!("{key} must be a number of days (0 disables)")))?
                 .into(),
         ),
-        "idle_minutes" | "max_hours" | "chat_minutes" => toml::Value::Integer(
+        "idle_minutes" | "max_hours" | "chat_minutes" | "self_wakes" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| !r.is_empty() && r.len() <= 4 && r.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|r| r.parse::<i64>().ok())
@@ -625,11 +634,12 @@ fn git_loosened(old: &Config, new: &Config) -> bool {
             .any(|p| !old.gitlab.force_push_patterns().contains(p))
 }
 
-/// WebUI 的登入維持更久 (閒置或登入上限延長)，或對話的回合時限延長 (agent 無人看管地跑更久)。
+/// WebUI 的登入維持更久 (閒置或登入上限延長)，或對話的回合時限延長、自己喚醒的次數提高 (agent 無人看管地跑更久)。
 fn web_session_longer(old: &Config, new: &Config) -> bool {
     new.web.idle_minutes > old.web.idle_minutes
         || new.web.max_hours > old.web.max_hours
         || new.web.chat_minutes > old.web.chat_minutes
+        || new.web.self_wakes > old.web.self_wakes
 }
 
 /// Agent 改成配額重置後自動續跑 (`agents.<名稱>.quota_resume = "auto"`，含省略)
@@ -668,6 +678,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || new.agents.keys().filter(|a| old.agents.contains_key(*a)).any(|a| {
             let before = crate::permits::approves(old, a);
             crate::permits::approves(new, a).iter().any(|n| !before.contains(n))
+                || old.agents[a].conduct.loosens(&new.agents[a].conduct)
         })
         || (n.enabled && !o.enabled)
         || (n.url != o.url && !n.url.is_empty())
@@ -954,6 +965,9 @@ fn edit_claude(ctx: &Context, target: EditTarget) -> Result<()> {
             Err(e) => Err(Error::io(path.display(), e)),
         })
         .map_err(&keep)?;
+        // 取代後整個目錄仍在總大小內 (取代後才檢查的話，超過時之後都不能啟動)
+        let (files, bytes) = claude::tree_size(&claude::check(&dir).map_err(&keep)?);
+        claude::check_size((files, bytes - before.len() as u64 + after.len() as u64)).map_err(&keep)?;
         std::fs::rename(&tmp, &path).map_err(|e| Error::io(path.display(), e))?;
         claude::check(&dir)?;
         Ok(true)
@@ -977,10 +991,11 @@ fn set_effect(key: &str) -> &'static str {
         }
         "agent.telemetry" => "saved; applies to the next session",
         "agent.image_max_age_days" => "saved; applies to the next check",
-        "web.chat_minutes" => "saved; applies to the next turn",
+        "web.chat_minutes" | "web.chat_images" => "saved; applies to the next turn",
         k if k.starts_with("permissions.") => {
             "saved; applies when the agent container is recreated (the next `uran start` with no session open)"
         }
+        "web.self_wakes" => "saved; applies the next time an agent sets a wake",
         k if k.starts_with("gitlab.") => {
             "saved; a stricter value applies now, any other change on the next `uran start`"
         }
@@ -1295,6 +1310,7 @@ mod tests {
             ("web.idle_minutes", "60", "10", "480"),
             ("web.max_hours", "24", "2", "72"),
             ("web.chat_minutes", "600", "60", "1440"),
+            ("web.self_wakes", "50", "5", "1000"),
         ] {
             let n = apply_web(&cfg, key, Some(longer)).unwrap();
             assert!(loosening(&cfg, &n), "{key} longer");
@@ -1350,7 +1366,7 @@ mod tests {
         let mut new = old.clone();
         assert!(!loosening(&old, &new));
         // 預設以外的名稱、從空清單加回預設
-        new.agents.get_mut("main").unwrap().approves = Some(vec!["comment".into(), "forward".into()]);
+        new.agents.get_mut("main").unwrap().approves = Some(vec!["comment".into(), "package".into()]);
         assert!(loosening(&old, &new));
         old.agents.get_mut("main").unwrap().approves = Some(vec![]);
         new.agents.get_mut("main").unwrap().approves = None;

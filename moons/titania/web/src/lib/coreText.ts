@@ -74,9 +74,13 @@ const TOOL: Record<string, string> = {
   read_thread: "讀取 Thread",
   list_threads: "Thread 清單",
   close_thread: "封存 Thread",
+  list_peers: "其他 Thread",
+  send_peer: "傳訊息給其他 Thread",
+  read_peers: "讀取其他 Thread 的訊息",
   report: "回報進度",
   approve_request: "代為核准",
   set_title: "改標題",
+  schedule: "排程",
   tune_self: "調整自己的設定",
   resume_after_reset: "預約配額重置後續跑",
   usage_report: "用量報告",
@@ -132,9 +136,22 @@ export function resultText(result: string): string {
 
 // ---------------------------------------------------------------- 通知 (核准頁)
 
-const NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
-  [new RegExp(`^${AGENT} approved approval ([0-9]+) \\((.+?)\\): (.*) — runs in 30 s unless you cancel$`, "s"), (m) => `主對話 ${m[1]} 核准 #${m[2]} (${actionLabel(m[3]!)})：${m[4]}`],
+const SCHEDULE_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [/^schedule [0-9]+ "(.*)" was paused: (.+)$/s, (m) => `排程「${m[1]}」已暫停：${scheduleNote(m[2]!)}`],
+  [/^schedule [0-9]+ "(.*)" was paused after ([0-9]+) failures in a row: (.+)$/s, (m) => `排程「${m[1]}」連續失敗 ${m[2]} 次，已暫停：${scheduleNote(m[3]!)}`],
+  [new RegExp(`^${AGENT} (proposed|added) schedule [0-9]+ "(.*)" \\((.+)\\)$`, "s"), (m) => `${m[1]} ${m[2] === "added" ? "新增了排程" : "想新增排程"}「${m[3]}」(${m[4]})${m[2] === "added" ? "" : "：到「排程」頁啟用"}`],
+];
+const WAKE_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [/^(?:(.+?): )?the wake "(.*)" could not start and was dropped: (.+)$/s, (m) => `${m[1] ? `${m[1]}：` : ""}喚醒「${m[2]}」無法開始，已取消：${errorText(m[3]!) ?? m[3]}`],
+];
+const PARENT_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [new RegExp(`^${AGENT} approved approval ([0-9]+) \\((.+?)\\): (.*?)(?: — (?:runs in [0-9]+ s unless you cancel|takes effect now))?$`, "s"), (m) => `主對話 ${m[1]} 核准 #${m[2]} (${actionLabel(m[3]!)})：${m[4]}`],
   [new RegExp(`^${AGENT} denied approval ([0-9]+) \\((.+?)\\)$`), (m) => `主對話 ${m[1]} 拒絕 #${m[2]} (${actionLabel(m[3]!)})`],
+  [new RegExp(`^${AGENT} (approved|denied) the permission prompt for (\\S+) of thread "(.*?)"(?:: (.*?)(?: — (?:runs in ([0-9]+) s unless you deny it in that thread|takes effect now))?)?$`, "s"), (m) => `主對話 ${m[1]} ${m[2] === "denied" ? "拒絕" : "允許"} Thread「${m[4]}」執行 ${m[3]}${m[5] ? `：${m[5]}` : ""}${m[6] ? ` (${m[6]} 秒後生效，可在 Thread 拒絕)` : ""}`],
+  [/^approval ([0-9]+) \((.+?)\) was not approved automatically and waits for your decision$/, (m) => `#${m[1]} (${actionLabel(m[2]!)}) 沒有自動核准，請自行決定`],
+  [/^the permission prompt for (\S+) was not approved automatically and waits for your decision$/, (m) => `${m[1]} 的權限詢問沒有自動核准，請自行決定`],
+];
+const DISPATCH_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [
     new RegExp(`^${AGENT}: its task turns keep failing right away, so ([0-9]+) dispatched task\\(s\\) wait until (.+) \\(see the last failed task for the reason\\); after fixing it, start one of them yourself: when its turn succeeds, the queue continues$`),
     (m) => `${m[1]} 的任務一開始就失敗，佇列中的 ${m[2]} 個任務等到 ${m[3]} 再開始 (原因見最近失敗的任務)；修好後自己開始其中一個，成功後佇列就繼續`,
@@ -144,14 +161,45 @@ const NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
     (m) => `${m[1]} 的 ${m[2]} 個任務 (${m[3]!.replace(/[0-9]+/g, "#$&")}) 約 30 分鐘開始不了，已移出佇列：${errorText(m[4]!) ?? m[4]}。任務還在清單，修好後再開始`,
   ],
 ];
+/** 種類 (core 的 `notices.kind`) → 它的規則：通知含 Agent 寫的標題與內容，不可套用到別種的規則而看起來像另一件事 */
+const NOTICE = new Map([
+  ["schedule", SCHEDULE_NOTICE],
+  ["wake", WAKE_NOTICE],
+  ["parent", PARENT_NOTICE],
+  ["dispatch", DISPATCH_NOTICE],
+  ["dispatch_dropped", DISPATCH_NOTICE],
+]);
+/** 對話中的通知沒有種類：由 uran 開頭的先比對，可以有標題在前的喚醒最後 */
+const CHAT_NOTICE = [...PARENT_NOTICE, ...DISPATCH_NOTICE, ...SCHEDULE_NOTICE, ...WAKE_NOTICE];
 
-/** core 的通知 → 中文；不認得的照原文 */
-export function noticeText(text: string): string {
-  for (const [re, f] of NOTICE) {
+/** core 的通知 → 中文；不認得的照原文。核准頁的通知帶 `kind` */
+export function noticeText(text: string, kind?: string): string {
+  for (const [re, f] of kind === undefined ? CHAT_NOTICE : (NOTICE.get(kind) ?? [])) {
     const m = re.exec(text);
     if (m) return f(m);
   }
   return text;
+}
+
+// ---------------------------------------------------------------- 排程
+
+const NOTE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [/^([0-9]+) minutes late$/, (m) => `晚了 ${m[1]} 分鐘`],
+  [/^a run was skipped because the previous one was still going$/, () => "上一次還在執行，略過了一次"],
+  [/^a run was skipped because the previous one still waits for an approval$/, () => "上一次還在等核准，略過了一次"],
+  [/^the turn failed; open the chat to see why$/, () => "回合失敗：打開對話看原因"],
+  [/^its agent does not exist$/, () => "Agent 不存在：換一個 Agent 再啟用"],
+  [/^its agent was deleted$/, () => "Agent 已刪除：換一個 Agent 再啟用"],
+  [/^its cron expression is not valid$/, () => "cron 不正確：修改後再啟用"],
+];
+
+/** 排程上一次沒有執行或失敗的原因 → 中文；不認得的照原文 */
+export function scheduleNote(text: string): string {
+  for (const [re, f] of NOTE) {
+    const m = re.exec(text);
+    if (m) return f(m);
+  }
+  return errorText(text) ?? text;
 }
 
 // ---------------------------------------------------------------- 操作失敗的訊息
@@ -214,6 +262,18 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^the permission prompt was already answered or expired$/, () => "這個權限詢問已回答過或已過期"],
   [/^the message has already been sent or canceled$/, () => "這則訊息已送出或已取消"],
   [/^the core daemon is busy; try again$/, () => "core daemon 忙碌中，請再試一次"],
+  // 排程 (schedules.rs、proto 的 schedules.rs)
+  [/^must be 5 fields: minute hour day month weekday \(.*\)$/, () => "格式或範圍不對：分 0–59、時 0–23、日 1–31、月 1–12、星期 0–7"],
+  [/^(?:schedule [0-9]+: )?(?:cron )?never matches a date$/, () => "這個 cron 永遠不會執行 (例如 2 月 30 日)"],
+  [/^the host time zone cannot be read \(date \+%z\), so schedules cannot be timed$/, () => "讀不到主機的時區，無法排程"],
+  [/^there are already ([0-9]+) schedules; remove some first$/, (m) => `排程已達上限 (${m[1]} 個)：先刪除一些`],
+  [/^schedule ([0-9]+) does not exist$/, () => "排程已不存在 (可能已執行或刪除)：重新整理"],
+  [/^schedule [0-9]+: enable it first$/, () => "先啟用再執行"],
+  [/^schedule [0-9]+: it is (not|already) active$/, (m) => (m[1] === "not" ? "已經是暫停" : "已經是啟用中")],
+  [/^schedule [0-9]+: its chat waits for an approval; the wake starts after it is decided$/, () => "這段對話還在等核准：決定後才會喚醒"],
+  [new RegExp(`^schedule [0-9]+: agent ${AGENT} does not exist; edit it first$`), (m) => `Agent ${m[1]} 不存在：先修改排程，換一個 Agent`],
+  [new RegExp(`^agent ${AGENT} does not exist$`), (m) => `Agent ${m[1]} 不存在`],
+  [/^schedule [0-9]+ changed meanwhile; try again$/, () => "排程剛才有變動，請再試一次"],
   // 網路白名單 (policy.rs)
   [/^(\S+) is paused; resume it to allow it again \(`uran network resume \S+`\)$/, (m) => `${m[1]} 已暫停：在清單按「恢復」`],
   [/^(\S+) is still allowed by (\S+); pause \S+ first$/, (m) => `${m[1]} 仍被 ${m[2]} 允許：先暫停 ${m[2]}`],
@@ -229,6 +289,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^must be ([0-9]+)-([0-9]+) characters$/, (m) => `需為 ${m[1]}–${m[2]} 個字元`],
   [/^must be a positive integer$/, () => "需為正整數"],
   [/^must be a JSON object$/, () => "需為 JSON 物件"],
+  [/^the (event has no such image|image has no such part)$/, () => "找不到這張圖片"],
   [/^not found$/, () => "找不到 (可能已刪除)"],
   [/^is not running$/, () => "沒有在執行"],
   [/^the file was changed after the page was loaded \(for example by the agent\); reload the page and apply your edits again$/, () => "檔案在開頁之後被改過 (例如 Agent 自己修改)，沒有儲存：重新載入頁面後再修改"],

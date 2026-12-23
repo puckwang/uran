@@ -1,6 +1,7 @@
 // 總覽的各 widget 內容。`full` 為側邊欄的完整版 (不限列數)。
 // 一般資料用淺灰藍，只有異常用紅、黃；說明放在標題的 ⓘ，不放內文。畫面只用 SVG 屬性與 class (CSP 不允許 style 屬性)。
 
+import { IntField } from "../components/IntField";
 import { useMemo, useState, type ReactNode } from "react";
 import type {
   AgentMeta,
@@ -31,7 +32,8 @@ import type {
 import { Icon, type IconName } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
 import { BadText, Btn, Confirm, Dot, Dropdown, Ii, LoadBar, LoadFailed, SearchBox, SkeletonRows, Tip, Txt, useInert, type Tone } from "../components/ui";
-import { actionLabel, approvalTask, firstLines } from "../lib/approvals";
+import { actionLabel, approvalTask } from "../lib/approvals";
+import { approvalLine } from "../lib/approvalText";
 import {
   compact,
   failureRate,
@@ -59,7 +61,7 @@ import {
   type AgentSort,
   type LogLevel,
 } from "../lib/dashboard";
-import { ago, formatUsd, secondsUntil, usageTip } from "../lib/board";
+import { ago, formatUsd, secondsUntil, ticketState, usageTip } from "../lib/board";
 import { APPROVAL_QUERY, go, href, type Route } from "../lib/router";
 import { errorText } from "../lib/coreText";
 import { formatClock, formatMs, parseIso, shortTime } from "../lib/format";
@@ -494,47 +496,6 @@ export function SystemBody({ s }: { s: Shared }) {
   );
 }
 
-/** 整數設定欄位 (齒輪)：只在合格時套用 */
-/** 整數設定：輸入中保留文字，離開或 Enter 時才檢查；不合格時還原並以 ! 說明範圍 */
-function IntField({ label, value, min, max, onChange, hint }: { label: string; value: number; min: number; max: number; onChange: (v: number) => void; hint?: string }) {
-  const [text, setText] = useState<string | null>(null);
-  const [bad, setBad] = useState(false);
-  const commit = () => {
-    if (text === null) return;
-    const v = Number(text);
-    if (text.trim() !== "" && Number.isInteger(v) && v >= min && v <= max) {
-      setBad(false);
-      if (v !== value) onChange(v);
-    } else {
-      setBad(true);
-    }
-    setText(null);
-  };
-  return (
-    <label className="ov-opt">
-      <span>{label}</span>
-      <input
-        type="number"
-        min={min}
-        max={max}
-        step={1}
-        value={text ?? String(value)}
-        aria-invalid={bad || undefined}
-        onChange={(e) => {
-          setBad(false);
-          setText(e.currentTarget.value);
-        }}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") commit();
-        }}
-      />
-      {bad && <Tip text={`請輸入 ${min}–${max} 的整數`} />}
-      {hint && <span className="dim ov-hint">{hint}</span>}
-    </label>
-  );
-}
-
 export function SystemSettings({ s }: { s: Shared }) {
   const o = s.layout.opts;
   return (
@@ -648,7 +609,7 @@ export function approvalRowLink(taskId: number): Route {
 function ApprovalRow({ a, s, now, paused }: { a: ApprovalView; s: Shared; now: number; paused: boolean }) {
   const waited = waitedMinutes(a.created, now);
   const late = waited !== null && waited >= s.layout.opts.overdueMin;
-  const summary = firstLines(clean(a.summary), 1).head;
+  const summary = clean(approvalLine(a));
   // 期限到了就不能再核准或拒絕 (伺服器也會拒絕)
   const left = secondsUntil(a.expires, now);
   const expired = left !== null && left <= 0;
@@ -1910,7 +1871,6 @@ export function AgentBlade({ s, name }: { s: Shared; name: string }) {
   const use = s.usage?.agents.find((x) => x.name === name);
   if (!a) return <p className="dim">沒有這個 Agent 的資料</p>;
   const tasks = s.board.tickets.filter((t) => t.agent === name);
-  const ticketState = (t: (typeof tasks)[number]) => (t.stuck ? "卡住" : t.approvals.length > 0 ? "待核准" : t.wait ? "等待中" : "處理中");
   return (
     <>
       {(
@@ -1963,7 +1923,7 @@ export function AgentBlade({ s, name }: { s: Shared; name: string }) {
             <ul className="ov-tasks">
               {tasks.map((t) => (
                 <li key={t.key}>
-                  <span className={t.stuck ? "c-bad" : t.approvals.length > 0 ? "c-warn" : "dim"}>{ticketState(t)}</span>{" "}
+                  <span className={{ bad: "c-bad", ask: "c-warn", wait: "dim", run: "dim", ok: "dim" }[ticketState(t).tone]}>{ticketState(t).text}</span>{" "}
                   {t.taskId === null ? (
                     <Txt value={t.title ?? ""} />
                   ) : (

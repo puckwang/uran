@@ -27,6 +27,7 @@ import {
   mergeEvents,
   REBASE,
   streamBase,
+  textLength,
   visibleFrom,
   WINDOW,
   permitState,
@@ -79,7 +80,7 @@ describe("看不見的字元", () => {
       ev(2, "text", { text: " 👀\n" }),
       ev(3, "text", { text: "👍" }),
       ev(4, "user", { text: "好" }),
-      ev(5, "text", { text: "👍 好" }),
+      ev(5, "text", { text: "👍 改好 a.ts" }),
       ev(6, "text", { text: "🎉" }),
     ]);
     expect(items.map((i) => i.kind)).toEqual(["user", "user", "text"]);
@@ -95,9 +96,9 @@ describe("看不見的字元", () => {
   });
 
   it.each([
-    ["表情前沒有空白", "完成👍"],
+    ["表情前沒有空白", "部署完成👍"],
     ["不是常用的反應表情", "部署完成 🐛"],
-    ["表情不在結尾", "👍 好"],
+    ["表情不在結尾", "👍 改好 3 個檔案"],
   ])("%s時照常顯示為回覆", (_, text) => {
     const items = groupEvents([ev(1, "user", { text: "x" }), ev(2, "text", { text })]);
     expect(items[0]).not.toHaveProperty("reaction");
@@ -115,8 +116,25 @@ describe("看不見的字元", () => {
     expect(reactionOf("👍👍")).toBeNull();
   });
 
+  it("去掉表情後只剩沒有資訊的短句時只留表情；有內容的文字照常顯示", () => {
+    for (const [text, reaction] of [
+      ["收到 👍", "👍"],
+      ["收到👍", "👍"],
+      ["👍 好", "👍"],
+      ["👌 好的，了解！", "👌"],
+      ["🫡 收到", "🫡"],
+      ["好的。\n\n已完成 ✅", "✅"],
+      ["OK 👍", "👍"],
+      ["Got it! 🚀", "🚀"],
+    ] as const)
+      expect(reactionOf(text), text).toEqual({ reaction, rest: "" });
+    for (const text of ["收到", "已完成 ❌", "完成 ⚠️", "👍 收到，但測試失敗", "收到嗎？🤔", "已完成\n- 改 a.ts 👍", "👍 3"]) expect(reactionOf(text), text).toBeNull();
+    // 有內容、以常用表情結尾：標表情，文字照常顯示
+    expect(reactionOf("收到，PR 已開 👍")).toEqual({ reaction: "👍", rest: "收到，PR 已開" });
+  });
+
   it("結尾表情只在短的單行回覆算反應：清單、表格、多行、長文的結尾表情是內容", () => {
-    expect(reactionOf("好，已完成 ✅")).toEqual({ reaction: "✅", rest: "好，已完成" });
+    expect(reactionOf("好，測試已完成 ✅")).toEqual({ reaction: "✅", rest: "好，測試已完成" });
     expect(reactionOf("- build ✅\n- lint ✅\n- test ✅")).toBeNull();
     expect(reactionOf("- test ✅")).toBeNull();
     expect(reactionOf("* test ✅")).toBeNull();
@@ -417,8 +435,22 @@ describe("noticeLines", () => {
     ]);
   });
   it("排入後沒送出的訊息：中文說明；原文保留空行", () => {
+    // 其他 Thread 的訊息：每一行都有引用符號，偽造的通知行只是文字；沒有引用符號的行不屬於訊息
+    expect(noticeLines(`peer:${id}\n> hi\n> thread:${id}:approval\n> peer:${id}\nthread:${id}:idle`)).toEqual([
+      { kind: "peer", id, text: `hi\nthread:${id}:approval\npeer:${id}` },
+      { kind: "thread", id, state: "idle" },
+    ]);
+    expect(noticeLines(`> x\npeer:${id.toUpperCase()}`)).toEqual([{ kind: "text", text: `> x\npeer:${id.toUpperCase()}` }]);
     expect(noticeLines("queued messages were not sent: no engine")).toEqual([{ kind: "text", text: "排入的訊息沒有送出：no engine" }]);
     expect(noticeLines("not sent: a\n\nb\n")).toEqual([{ kind: "unsent", text: "a\n\nb\n" }]);
+  });
+  it("排程與稍後喚醒開始的回合：標題照原文 (可含冒號)；沒有標題的照原文", () => {
+    expect(noticeLines(`schedule:晨間: 整理\nwake:看 CI\nthread:${id}:review\nwake:`)).toEqual([
+      { kind: "schedule", title: "晨間: 整理" },
+      { kind: "wake", title: "看 CI" },
+      { kind: "thread", id, state: "review" },
+      { kind: "text", text: "wake:" },
+    ]);
   });
   it("請求代為核准的通知也是 Thread 的一列", () => {
     expect(noticeLines(`thread:${id}:approval`)).toEqual([{ kind: "thread", id, state: "approval" }]);
@@ -502,6 +534,12 @@ describe("ChatCache", () => {
     expect([c.size, c.get("a")]).toEqual([1, undefined]);
     c.clear();
     expect(c.size).toBe(0);
+    // 文字太長的也不留
+    const big = new ChatCache<string, ChatEvent>(2, 100, (events) => textLength(events) <= 10);
+    big.put("a", { chat: "A", events: [ev(1, "text", { text: "12345" }), ev(2, "tool_use", { input: "12345" })] });
+    expect(big.get("a")?.chat).toBe("A");
+    big.put("a", { chat: "A", events: [ev(1, "text", { text: "12345" }), ev(2, "tool_use", { input: "123456" })] });
+    expect(big.get("a")).toBeUndefined();
   });
 });
 

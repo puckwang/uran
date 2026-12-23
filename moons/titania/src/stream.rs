@@ -40,7 +40,8 @@ pub fn interval(route: Route) -> Duration {
         | Route::Tasks
         | Route::Chats
         | Route::ChatsEvents
-        | Route::ChatsThreads => FAST_INTERVAL,
+        | Route::ChatsThreads
+        | Route::Schedules => FAST_INTERVAL,
         Route::GitLabMine | Route::GitLabWatchList => GITLAB_INTERVAL,
         _ => INTERVAL,
     }
@@ -465,7 +466,9 @@ mod tests {
             assert!(r.streamable());
             assert_eq!(interval(r), Duration::from_secs(60), "{r:?}");
         }
-        assert!(!Route::GitLabList.streamable() && !Route::GitLabItem.streamable());
+        assert!(
+            !Route::GitLabList.streamable() && !Route::GitLabItem.streamable() && !Route::GitLabMilestones.streamable()
+        );
         assert!(parse(br#"{"topics":["/api/gitlab/mine?tab=review"]}"#).is_ok());
         assert!(parse(br#"{"topics":["/api/gitlab/mine?tab=review&x=1"]}"#).is_err());
     }
@@ -480,6 +483,7 @@ mod tests {
             Route::Chats,
             Route::ChatsEvents,
             Route::ChatsThreads,
+            Route::Schedules,
         ];
         for r in fast {
             assert!(r.streamable());

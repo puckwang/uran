@@ -96,6 +96,14 @@ mod m2026122201;
 mod m2026122202;
 #[path = "2026122203_revoked_approval_expiry.rs"]
 mod m2026122203;
+#[path = "2026122204_schedules.rs"]
+mod m2026122204;
+#[path = "2026122205_chat_peers.rs"]
+mod m2026122205;
+#[path = "2026122210_approval_body.rs"]
+mod m2026122210;
+#[path = "2026122211_notice_due.rs"]
+mod m2026122211;
 #[path = "2026122220_quota_waits.rs"]
 mod m2026122220;
 
@@ -148,6 +156,10 @@ pub const ALL: &[Migration] = &[
     m2026122201::MIGRATION,
     m2026122202::MIGRATION,
     m2026122203::MIGRATION,
+    m2026122204::MIGRATION,
+    m2026122205::MIGRATION,
+    m2026122210::MIGRATION,
+    m2026122211::MIGRATION,
     m2026122220::MIGRATION,
 ];
 

@@ -1,0 +1,109 @@
+// 一筆核准的內容：警告、要做什麼、欄位、Agent 寫的內容 (lib/approvalText)；認不得的格式顯示原文。
+// 內容是 Agent 寫的，一律純文字 (不套用 markdown)，框起來並標明；原文隨時可展開。
+
+import { useId, useState } from "react";
+import type { ApprovalView } from "../api/types";
+import { approvalRisk, firstLines } from "../lib/approvals";
+import { BODY_LINES, parseApproval, shortenedNote } from "../lib/approvalText";
+import { cleanBlock } from "../lib/chat";
+import { clean } from "../lib/text";
+import { Icon } from "./Icon";
+import type { Fact } from "./ui";
+
+/** 原文 (認不得的格式) 預設顯示的行數 */
+const RAW_LINES = 5;
+
+function Warnings({ list }: { list: readonly string[] }) {
+  if (list.length === 0) return null;
+  return (
+    <ul className="ap-warns" aria-label="注意">
+      {list.map((w) => (
+        <li key={w}>
+          <Icon name="alert" size={14} />
+          {clean(w)}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** 純文字的一塊：超過 `lines` 行時可展開 (`full`：一律全部顯示) */
+function TextBlock({ text, lines, full, untrusted, label }: { text: string; lines: number; full: boolean; untrusted: boolean; label?: string }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const { head, more } = firstLines(text, lines);
+  return (
+    <>
+      <pre id={id} className={untrusted ? "pre ap-sum ap-sum-u" : "pre ap-sum"} aria-label={label}>
+        {untrusted && <span className="ap-u-mark">⚠ </span>}
+        {open || full ? text : head}
+      </pre>
+      {more && !full && (
+        <button type="button" className="linkbtn ap-more" aria-expanded={open} aria-controls={id} onClick={() => setOpen((v) => !v)}>
+          {open ? "收合" : "展開"}
+        </button>
+      )}
+    </>
+  );
+}
+
+/** `full`：內容不收合 (已處理的展開後) */
+export function ApprovalSummary({ a, full = false }: { a: Pick<ApprovalView, "action" | "agent" | "summary">; full?: boolean }) {
+  const [raw, setRaw] = useState(false);
+  const id = useId();
+  const { untrusted } = approvalRisk(a.action, a.summary);
+  const p = parseApproval(a);
+  const summary = cleanBlock(a.summary);
+  if (p === null) {
+    const note = shortenedNote(a.summary);
+    return (
+      <>
+        <Warnings list={note === null ? [] : [note]} />
+        {summary.trim() !== "" && <TextBlock text={summary} lines={RAW_LINES} full={full} untrusted={untrusted} />}
+      </>
+    );
+  }
+  return (
+    <div className="ap-text">
+      <Warnings list={p.warnings} />
+      <p className="ap-lead">{clean(p.lead)}</p>
+      {p.fields.length > 0 && (
+        <dl className="ap-fields">
+          {p.fields.map((f) => (
+            <div key={f.label}>
+              <dt>{f.label}</dt>
+              <dd className={f.code ? "mono" : undefined}>{clean(f.value)}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {p.body && (
+        <div className="ap-body">
+          <span className="ap-body-h">
+            {p.body.label} <span className="dim">(Agent 寫的內容)</span>
+          </span>
+          <TextBlock text={cleanBlock(p.body.text)} lines={BODY_LINES} full={full} untrusted={untrusted} label={p.body.label} />
+        </div>
+      )}
+      <button type="button" className="linkbtn ap-more" aria-expanded={raw} aria-controls={raw ? id : undefined} onClick={() => setRaw((v) => !v)}>
+        {raw ? "隱藏原文" : "原文"}
+      </button>
+      {raw && (
+        <pre className="pre ap-sum" id={id} aria-label="原文">
+          {summary}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+/** 確認對話框的事實：警告在最前面；認不得的格式沒有 (核准前一律看全文) */
+export function approvalFacts(a: Pick<ApprovalView, "action" | "agent" | "summary">): Fact[] {
+  const p = parseApproval(a);
+  if (p === null) return [];
+  return [
+    ...(p.warnings.length > 0 ? [["注意", <strong>{clean(p.warnings.join("；"))}</strong>] satisfies Fact] : []),
+    ["操作", clean(p.lead)],
+    ...p.fields.map((f): Fact => [f.label, <span className={f.code ? "mono ap-fact" : "ap-fact"}>{clean(f.value)}</span>]),
+  ];
+}

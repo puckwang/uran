@@ -118,7 +118,7 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
             let loosening = moving_loosens(&cfg, &from, &env);
             if loosening && !yes {
                 return Err(Error::new(format!(
-                    "{env} lets {agent} reach more domains or packages than {from}; add --yes to confirm"
+                    "{env} lets {agent} reach more domains, packages or SSH hosts than {from}; add --yes to confirm"
                 )));
             }
             cfg.agents.entry(agent.clone()).or_default().environment = env.clone();
@@ -316,6 +316,11 @@ pub fn check_removable(ctx: &Context, cfg: &Config, store: &Store, name: &str) -
             "agent {a} uses {name}; move it first (uran env assign {a} default)"
         )));
     }
+    if let Some((k, _)) = cfg.ssh.iter().find(|(_, k)| k.environment == name) {
+        return Err(Error::new(format!(
+            "SSH key {k} belongs to {name}; remove it first (uran ssh remove {k})"
+        )));
+    }
     if !cfg.environments.contains_key(name) {
         return Err(Error::new(format!("no environment {name}")));
     }
@@ -419,6 +424,9 @@ fn rename_checked(ctx: &Context, cfg: &mut Config, store: &Store, old: &str, new
     cfg.environments.insert(new.to_string(), entry);
     for a in cfg.agents.values_mut().filter(|a| a.environment == old) {
         a.environment = new.to_string();
+    }
+    for k in cfg.ssh.values_mut().filter(|k| k.environment == old) {
+        k.environment = new.to_string();
     }
     Ok(())
 }
@@ -727,13 +735,16 @@ fn joined(errors: Vec<String>) -> Result<()> {
     }
 }
 
-/// Agent 從 `from` 移到 `to`：`to` 的網域或套件比 `from` 多 (放寬)
+/// Agent 從 `from` 移到 `to`：`to` 的網域、套件或 SSH 目的地比 `from` 多 (放寬)
 pub fn moving_loosens(cfg: &Config, from: &str, to: &str) -> bool {
     match (
         agents::environment(&cfg.environments, from),
         agents::environment(&cfg.environments, to),
     ) {
-        (Some(a), Some(b)) => loosened(cfg, a, b),
+        (Some(a), Some(b)) => {
+            let have = crate::ssh::logins(cfg, from);
+            loosened(cfg, a, b) || crate::ssh::logins(cfg, to).iter().any(|d| !have.contains(d))
+        }
         _ => true,
     }
 }
@@ -1071,6 +1082,18 @@ mod tests {
         assert!(!moving_loosens(&cfg, "pkgs", "narrow"));
         assert!(!moving_loosens(&cfg, "wide", "wide"));
         assert!(moving_loosens(&cfg, "default", "missing"));
+        // SSH 金鑰：目的地已在白名單也算 (多了登入的能力)
+        cfg.environments
+            .get_mut("wide")
+            .unwrap()
+            .domains
+            .push("x.example:22".into());
+        cfg.environments.get_mut("narrow").unwrap().domains = cfg.environments["wide"].domains.clone();
+        assert!(!moving_loosens(&cfg, "wide", "narrow"));
+        cfg.ssh
+            .insert("prod".into(), crate::ssh::tests::key("narrow", "deploy@x.example"));
+        assert!(moving_loosens(&cfg, "wide", "narrow"));
+        assert!(!moving_loosens(&cfg, "narrow", "narrow"));
     }
 
     #[test]

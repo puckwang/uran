@@ -64,6 +64,14 @@ describe("主對話代核准的通知", () => {
     expect(both(n, 5)).toEqual([true, false]);
     expect(both(n, 90)).toEqual([false, true]);
   });
+  it("core 給了生效時間時以它為準，不看文字；null 為不會自動生效", () => {
+    const due = (due_ms: number | null, text = "lead approved approval 3 (package): x — runs in 10 s unless you cancel") => ({ ...n, text, due_ms });
+    // 摘要太長，文字的結尾被切掉
+    expect(both(due(at(300), "lead approved approval 3 (gitlab comment): 長"), 200)).toEqual([true, false]);
+    expect(both(due(at(300)), 329)).toEqual([true, false]);
+    expect(both(due(at(300)), 331)).toEqual([false, true]);
+    expect(both(due(null), 1)).toEqual([false, true]);
+  });
   it("已決定的、沒有核准的、其他類別兩者都不顯示", () => {
     const { approval_id: _, ...none } = n;
     for (const x of [{ ...n, approval_status: "approved" }, none, { ...n, kind: "grant" }]) for (const s of [5, 90]) expect(both(x, s)).toEqual([false, false]);

@@ -149,6 +149,10 @@ DOTNET_SHORT = {"restore", "add", "package", "list", "workload"}
 MSBUILD_SOURCE = re.compile(r"(^|[^a-z])restore(additionalproject)?(sources|configfile)=", re.I)
 # npm 的環境變數 (與 pip 的 `PIP_` 之後) 不分大小寫 (npm 的 `_` 同 `-`，另有只改一個 scope 的 `npm_config_@scope:registry`)
 SOURCE_ENV = re.compile(r"(?i:npm_config_)([^\s=]*)|PIP_[A-Za-z_]+")
+# ssh 的選項：另吃一個參數的短選項、值是本機指令的 -o、會讀取其他設定或載入程式的 -o
+SSH_OPTS = {"ssh": "BbcDEeFIiJLlmOoPpQRSWw", "scp": "cDFiJloPSX", "sftp": "BbcDFiJloPRSsX"}
+SSH_EXEC = {"proxycommand", "localcommand", "knownhostscommand"}
+SSH_LOAD = {"include", "match", "pkcs11provider", "securitykeyprovider", "smartcarddevice", "xauthlocation"}
 FIND_EXEC = ("-exec", "-execdir", "-ok", "-okdir")
 # 包裝指令：(另吃一個參數的短選項, 另吃一個參數的長選項, 指令之前的參數個數)
 WRAPPERS = {
@@ -1341,6 +1345,8 @@ class Check:
                 # `-W` 的字詞清單會再展開一次
                 if o in "CW":
                     script(v if o == "C" else ": " + v)
+        elif base in SSH_OPTS:
+            self.ssh(base, rest, script)
         elif base == "find":
             for i, w in enumerate(rest):
                 if w in FIND_EXEC:
@@ -1452,6 +1458,48 @@ class Check:
             argv = ["alias", f"{w}="] if alias else ["hash", "-p", w]
             self.cand([], argv)
             self.redefined.append(" ".join(argv))
+
+    @staticmethod
+    def ssh(base, rest, script):
+        """ssh、scp、sftp 在本機執行的指令：-o 的 ProxyCommand 等、scp 與 sftp 的 -S、-D。遠端執行的指令不檢查。
+        sftp 的輸入看不到，一律詢問"""
+        opts, r = options(rest, SSH_OPTS[base], permute=base != "ssh")
+        local = rest
+        if base == "ssh":
+            # 主機之後還可以有選項 (`ssh host -o …`)，第一個不是選項的字詞起才是遠端的指令
+            more, remote = options(r[1:], SSH_OPTS[base])
+            opts += more
+            local = rest[: len(rest) - max(len(remote) - 1, 0)]
+        for w in local:
+            bare = getattr(w, "bare", "")
+            if getattr(w, "dynamic", False) or "{" in bare or bare[:1] in ("*", "?", "["):
+                raise Unclear(f"an option of {base} may come from a variable or expansion")
+        for o, v in opts:
+            if o == "o":
+                key, *value = re.split(r"[\s=]+", v.strip(), maxsplit=1)
+                key = key.lower()
+                # ssh 會去掉引號、略過其他字元：只接受單純的名稱
+                if not re.fullmatch(r"[a-z0-9]+", key) or key in SSH_LOAD:
+                    raise Unclear(f"ssh -o {key} can run other programs")
+                if key in SSH_EXEC:
+                    value = "".join(value)
+                    # %h、%r 等由目的地展開，看不出實際的指令
+                    if "%" in value:
+                        raise Unclear(f"ssh -o {key} uses % tokens")
+                    # ssh 把整個值 (含引號) 交給 shell。去掉頭尾引號後的也看 (整個值加引號)
+                    script(value)
+                    if value.strip('"') != value:
+                        script(value.strip('"'))
+                    # 不經 shell，由 ssh 自己拆引號：反斜線的解讀不同
+                    if key == "knownhostscommand" and "\\" in value:
+                        raise Unclear(f"ssh -o {key} uses backslashes")
+            elif o in ("S", "D") and base != "ssh":
+                script(v)
+            elif o == "I" and base == "ssh" or o == "F" and v != "none":
+                raise Unclear(f"ssh -{o} can run other programs")
+        if base == "sftp":
+            # sftp 的 `!指令` 在本機執行，由 stdin 或 `-b` 的檔案讀入
+            raise Unclear("sftp can run local commands (!command) from its input; use scp to copy files")
 
     @staticmethod
     def fed(opts, words):

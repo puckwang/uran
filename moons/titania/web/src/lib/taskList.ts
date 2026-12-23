@@ -175,6 +175,8 @@ const EVENT_TEXT: readonly (readonly [string, string])[] = [
   ["add", "建立"],
   ["added", "建立"],
   ["claimed in run", "同一回合再接手"],
+  ["claimed in chat", "在對話中接手"],
+  ["claimed in session", "在 session 中接手"],
   ["claim", "接手"],
   ["claimed", "接手"],
   ["assignee renamed", "Agent 改名"],

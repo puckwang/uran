@@ -8,7 +8,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 |---|---|
 | `initialize` | protocol 版本 `2025-06-18`、`2025-03-26`、`2024-11-05` |
 | `ping` | — |
-| `tools/list` | 下表的 39 個 tool 與 `permission_prompt`；指揮用的 6 個 (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，core 沒連線、5 秒內沒回覆、拒絕或格式不對時不列 |
+| `tools/list` | 下表的 43 個 tool 與 `permission_prompt`；指揮用的 6 個 (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，Thread 互傳訊息的 3 個 (`list_peers`、`send_peer`、`read_peers`) 只在它回報 `peers` 為 `true` 時列出；core 沒連線、5 秒內沒回覆、拒絕或格式不對時不列 |
 | `tools/call` | 見下表 |
 | 沒有 `id` 的 notification | 回 202，不處理 |
 
@@ -90,13 +90,19 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `spawn_thread` | `agent`：Agent 名稱；`text`：1..=64 KiB (UTF-8 位元組)，不可只有空白；`title` (選填)：1..=60 字元，不可只有空白；`target` (選填)：3..=275 bytes，只有 ASCII 英數、`.`、`_`、`-`、`/` 與恰好一個 `!` 或 `#`；`model` (選填)：1..=64 bytes 可見 ASCII；`effort` (選填)：`low`、`medium`、`high`、`xhigh`、`max` (格式與範圍由 core 再檢查) | `thread_id`、`task_id`、`agent`、`state` | 有 `target` 時 130 秒 |
 | | | 只在 WebUI 對話的回合 (core 以 `X-Uran-Session` 與來源 IP 對到)；沒開 `coordinate`、不是自己也不在 `coordinates` (`["*"]` 為全部)、超過上限時拒絕 | |
 | `message_thread` | `thread_id`：小寫 UUID；`text`：同 `spawn_thread` | `thread_id`、`state` | |
-| `read_thread`、`close_thread` | `thread_id`：小寫 UUID | `read_thread`：狀態、`report`、最後 20 段文字；`close_thread`：`{}` | |
-| `list_threads` | 無 | `threads` | |
-| `approve_request` | `approval_id`：正整數；`approve`：布林 | `approval_id`、`status` (`denied`、`scheduled`) | |
-| | | 只有主對話的回合；核准要 Opus、在 `approves` 內，30 秒後生效 (core 決定) | |
+| `read_thread` | `thread_id`：小寫 UUID；`view` (選填)：`texts` (預設)、`steps`；`before` (選填，只能配 `steps`)：正整數；`step` (選填，不能配其他兩個)：正整數 | 狀態、`report`，以及 `texts` (最後 20 段文字)、`steps` (最多 50 步與往前翻頁的 `before`) 或 `step` (單一步驟的輸入與結果) | |
+| `close_thread` | `thread_id`：小寫 UUID | `{}` | |
+| `list_threads` | `tree` (選填)：布林，含下層的下層 | `threads`、`truncated` | |
+| `approve_request` | `approval_id`：正整數，或 `request_id`：小寫 UUID (恰好一個)；`approve`：布林 | `approval_id`、`request_id`、`status` (`denied`、`scheduled`)、`runs_in_seconds`、`request` | |
+| | | 種類、模型、筆數與等待時間由 core 依設定決定 | |
+| `list_peers` | 無 | `peers`：同一棵樹可以互傳的 Thread | |
+| `send_peer` | `thread_id`：小寫 UUID；`text`：1..=4000 字元，不可只有空白 | `thread_id`、`state` | |
+| `read_peers` | 無 | `messages`：還沒讀過的；`more`：還有沒回傳的 | |
 | `report` | `status`：`review_ready`、`blocked`、`note`；`summary`：1..=4000 字元 | `{}` | |
 | `set_title` | `title`：1..=60 字元、一行，不含控制、bidi、零寬字元 | `title`、`applied` | |
 | | | 只有 Thread 的回合能用 | |
+| `schedule` | `action`：`wake` (`minutes`：1..=10080、`text`)、`recurring` (`title`、`text`、`cron`、`same_chat`)、`list`、`cancel` (`id`)；只收該動作的欄位 | `wake`：`id`、`at`；`recurring`：`id`、`state`；`list`：`schedules`；`cancel`：`id`、`canceled` | |
+| | `text`：1..=8 KiB；`cron`：1..=120 個 ASCII 字元，內容由 core 檢查 | 只有 WebUI 對話的回合能用 | |
 | `checklist_gen` | `repo`：agent 資料夾內的 repo，規則同 `checkout` 的 `path` | `checklist_id`、`items`、`files`、`truncated` | 90 秒 |
 | | `base`：1..=255，英數與 `._/~^-`，不以 `-` 開頭、不含 `..` (miranda 只擋開頭的 `-`，其餘由 core 檢查) | 一個 hunk 一項，含未 commit 的修改，不含未追蹤的檔案 | |
 | | `name`：選用，1..=100 字元 | 超過 2000 項只留前 2000 項，`truncated: true` | |
@@ -139,13 +145,13 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `list_branches` | `project`；`search`、`page` 同上 | 同上；每筆含 `protected` (讀不到時視為 `true`) | 670 秒 |
 | `list_pipelines` | `project`；`ref`、`status`：選用，1..=255；`page` 同上 | 同上 | 670 秒 |
 | `comment_on` | `project`：id 或 `group/project`；`kind`：`mr`、`issue`；`iid` | 對範圍內任一 MR、Issue 留言 (不需 claim)，清洗同 `comment` | 130 秒 |
-| | `body`：1..=64 KiB | `gitlab.comment_any`：`deny` 時為錯誤、`ask` 時回傳 `pending_approval` (清洗後超過 1500 字元為錯誤，使用者核准時看得到整則)、`allow` 直接發出 | |
+| | `body`：1..=64 KiB | `gitlab.comment_any`：`deny` 時為錯誤、`ask` 時回傳 `pending_approval` (使用者核准前看得到整則)、`allow` 直接發出 | |
 | | `approval_id`：選用 | 核准綁定 agent、專案、iid 與清洗後的內容 | |
 | `ask_human` | `id`：自己 claim 中的任務 | `{question_id, task, status: waiting_for_answer}`：任務回到佇列並暫停 | |
 | | `question`：1..=4000 字元 | 使用者回答後重新排隊給同一個 agent，`claim_task` 的 `questions` 帶回答 | |
 | `request_human_takeover` | `id`：自己 claim 中的任務 | 任務標為 `failed`，結果為 `needs a human: <reason>`| |
 | | `reason`：1..=1000 字元 | | |
-| `list_agents` | 無 | `[{name, environment, claimed_tasks, sessions: [{session, kind, task}]}]` | |
+| `list_agents` | 無 | `[{name, environment, claimed_tasks, sessions: [{session, kind, task}]}]`；WebUI 對話 (`kind` 為 `chat`) 沒有 `session` | |
 | `transfer_task` | `id` | `{id, claimed_by}` | 130 秒 |
 | | `to`：agent 名稱 | 對方沒有執行中的 session 且規則不符時，回傳 `pending_approval` | |
 | `request_forward` | `port`：1024..=65535 | `status: forwarded`：這個 Environment 已轉送 | |
@@ -238,7 +244,7 @@ core → miranda  {"id":1,"ok":true,"result":{…}}
                 {"id":1,"ok":false,"error":"task 3 is not queued"}
 ```
 
-`tools/list` 對 core 是 op `agent_modes` (args 為 `{}`，不帶 `source`)，回 `{"modes": [...]}`：`X-Uran-Agent` 那個 Agent 的工作模式 (設定外的名稱為空)。不是 tool，agent 直接呼叫時拒絕。
+`tools/list` 對 core 是 op `agent_modes` (args 為 `{}`，不帶 `source`)，回 `{"modes": [...], "peers": bool}`：`X-Uran-Agent` 那個 Agent 的工作模式 (設定外的名稱為空)，與這個 session 是不是可以互傳訊息的 Thread。不是 tool，agent 直接呼叫時拒絕。
 
 `permission_prompt` 對 core 是兩個 op：先 `permit_ask` (args 為 tool 的參數)，回 `{"request_id": …}`；之後每秒 `permit_poll` (args 為 `{"request_id": …}`)，回 `{"pending": true}` 或答案。core 只對執行中的 WebUI 對話回合 (`session`)、來自它的 Environment 的 IP (`source`) 建立詢問，一段對話一次一個；10 分鐘沒有回答時答案為 deny。miranda 只轉送 `behavior` 與 `updatedInput` (allow 時必須是 object) 或 `message`。
 

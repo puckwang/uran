@@ -56,6 +56,16 @@ jobs:
           mkdir -p notes
           awk -v h="## [$VERSION] - " 'index($0, h) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md > notes/notes.md
           grep -q '^- ' notes/notes.md || { echo "CHANGELOG.md has no entries for $VERSION" >&2; exit 1; }
+          # 裸的 @名稱 會 mention 該帳號並列進 Release 的 Contributors：必須放在反引號 (行內程式碼或程式碼區塊) 內
+          perl -ne 'BEGIN { $h = "## [$ENV{VERSION}] - " }
+            if (index($_, $h) == 0) { $on = 1; next }
+            last if $on && /^## \[/;
+            next unless $on;
+            if (/^\s*(```|~~~)/) { $fence = !$fence; next }
+            next if $fence;
+            (my $l = $_) =~ s/(`+).*?\1//g;
+            if ($l =~ /(?<![\w`\/.@])@[A-Za-z0-9]/) { print STDERR "CHANGELOG.md:$.: bare \@mention: $_"; $bad = 1 }
+            END { exit($bad ? 1 : 0) }' CHANGELOG.md
           printf '\n驗證方式見 docs/installation.md 的「安裝 binary」。\n' >> notes/notes.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -89,7 +99,7 @@ jobs:
 
   build:
     needs: [preflight, licenses]
-    runs-on: macos-latest
+    runs-on: macos-15  # 固定 arm64 的版本；macos-latest 會跟著 GitHub 換版
     defaults:
       run:
         working-directory: core
@@ -102,7 +112,8 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
       # 不用 rust-cache：正式 binary 不沿用可能被汙染的快取產物
       - run: test "$(uname -m)" = arm64
-      - run: cargo test --locked
+      # --no-fail-fast：一次列出所有失敗，不必修一個重跑一次
+      - run: cargo test --locked --no-fail-fast
       - run: cargo build --release --locked
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

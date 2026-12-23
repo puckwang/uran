@@ -1,7 +1,7 @@
 //! `gitlab:<project>@<commit SHA>[/<path>]` 或 `gitlab:<project>:<branch 或 tag>[/<path>]` (由 oberon 解析成當下的 commit)：從設定的 GitLab (範圍內、未排除的專案) 取得 skill、plugin 等，
 //! 之後與本機路徑相同 (`claude_cmd`：檢查、列出內容、確認才寫入)。
 //!
-//! - 由 oberon 以 bot token 依 commit SHA 讀取 (`repo_tree`、`repo_blob`)：token 不離開 oberon
+//! - 由 oberon 以 bot token 依 commit SHA 讀取 (`repo_files`、`repo_data`)：token 不離開 oberon
 //! - oberon 與 core 各檢查一次範圍與排除；symlink、submodule 拒絕；檔案數與大小上限同 `~/.uran/claude/`
 //! - WebUI 直接經 daemon 的 oberon 連線；CLI 把請求放進 `~/.uran/gitlab-fetch/`，由 daemon 取得後交回
 //! - 輸出目錄 (0700) 讀完即刪除
@@ -104,10 +104,10 @@ pub fn parse_spec(spec: &str) -> Result<Spec> {
     })
 }
 
-/// repo 內的相對路徑：每段非空、不是 `.`、`..`，不以 `-` 開頭，只含英數與 `._-`；深度上限同 `~/.uran/claude/`
+/// repo 內的相對路徑：每段非空、不是 `.`、`..`，不以 `-` 開頭，只含英數與 `._-`；深度上限同本機的來源
 fn valid_rel(p: &str) -> bool {
     (1..=1024).contains(&p.len())
-        && p.split('/').count() <= crate::claude::MAX_DEPTH
+        && p.split('/').count() <= crate::claude::MAX_SOURCE_DEPTH
         && p.split('/').all(|s| {
             !s.is_empty()
                 && s != "."
@@ -116,6 +116,33 @@ fn valid_rel(p: &str) -> bool {
                 && s.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
         })
+}
+
+/// oberon 列出的檔案的相對路徑 (同 oberon-github 的規則)：可以有中文與空白；每段非空、不是 `.`、`..`，
+/// 不含 `\`、控制字元與看不見的字元 (bidi、零寬等)
+fn check_file_path(p: &str) -> Result<()> {
+    let bad = |why: &str| {
+        Err(Error::new(format!(
+            "unsupported file path {:?}: {why}",
+            crate::sanitize::terminal_safe(p)
+        )))
+    };
+    if p.len() > 1024 {
+        return bad("longer than 1024 bytes");
+    }
+    if p.split('/').any(|s| s.is_empty() || s == "." || s == "..") {
+        return bad("empty, . or .. segments");
+    }
+    if p.chars().any(|c| c == '\\' || uran_web_proto::text::is_hidden(c)) {
+        return bad("a backslash or an invisible character");
+    }
+    if p.split('/').count() > crate::claude::MAX_SOURCE_DEPTH {
+        return bad(&format!(
+            "nested deeper than {} levels",
+            crate::claude::MAX_SOURCE_DEPTH
+        ));
+    }
+    Ok(())
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
@@ -182,7 +209,7 @@ pub fn fetch_into(gitlab: &GitlabConfig, link: &Oberon, spec: &str, dir: &Path) 
         s = parse_spec(&pinned).map_err(|_| Error::new("invalid result from oberon (resolve_ref)"))?;
     }
     let tree = link.call(
-        "repo_tree",
+        "repo_files",
         json!({"project": s.project, "sha": s.sha, "path": s.path}),
         oberon::CHECKOUT_TIMEOUT,
     )?;
@@ -199,36 +226,24 @@ pub fn fetch_into(gitlab: &GitlabConfig, link: &Oberon, spec: &str, dir: &Path) 
     if files.is_empty() || files.len() > crate::claude::MAX_FILES || (single && files.len() != 1) {
         return Err(Error::new("unexpected file list from oberon"));
     }
-    let mut out_file = None;
+    let mut wanted = Vec::with_capacity(files.len());
     for f in &files {
-        let rel = f.get("path").and_then(Value::as_str).unwrap_or("-");
-        let blob = f.get("blob").and_then(Value::as_str).unwrap_or_default();
-        let target = if single && rel.is_empty() {
-            dir.join(&s.name)
-        } else if !single && valid_rel(rel) {
-            dir.join(rel)
-        } else {
-            return Err(Error::new(format!(
-                "unsupported file name {:?} (letters, digits, . _ - only)",
-                crate::sanitize::terminal_safe(rel)
-            )));
-        };
-        let got = link.call(
-            "repo_blob",
-            json!({"project_id": project_id, "blob": blob}),
-            oberon::CHECKOUT_TIMEOUT,
-        )?;
-        let data = got
-            .get("hex")
-            .and_then(Value::as_str)
-            .and_then(unhex)
-            .filter(|d| d.len() as u64 <= crate::claude::MAX_FILE_BYTES)
-            .ok_or_else(|| Error::new("unexpected file content from oberon"))?;
-        write_new(&target, &data)?;
-        if single {
-            out_file = Some(target);
-        }
+        let rel = f.get("path").and_then(Value::as_str).unwrap_or_default();
+        let size = f
+            .get("size")
+            .and_then(Value::as_u64)
+            .filter(|n| *n <= crate::claude::MAX_ASSET_BYTES)
+            .ok_or_else(|| Error::new("unexpected file list from oberon"))?;
+        check_file_path(rel)?;
+        // 單一檔案：名稱以請求的為準
+        let target = dir.join(if single { s.name.as_str() } else { rel });
+        wanted.push((target, size as usize));
     }
+    // 寫到磁碟之前：macOS 會把只差大小寫的資料夾混在一起，寫了就看不出來
+    super::claude_cmd::check_collisions(files.iter().filter_map(|f| f.get("path").and_then(Value::as_str)))?;
+    let id = tree.get("id").and_then(Value::as_str).unwrap_or_default();
+    fetch_files(link, id, &wanted)?;
+    let out_file = single.then(|| wanted[0].0.clone());
     let pinned = format!(
         "{PREFIX}{path}@{}{}",
         s.sha,
@@ -239,6 +254,37 @@ pub fn fetch_into(gitlab: &GitlabConfig, link: &Oberon, spec: &str, dir: &Path) 
         }
     );
     Ok((s.name, out_file, path.to_string(), pinned))
+}
+
+/// 分段讀完 oberon 取得的內容 (所有檔案依清單的順序接在一起)，再寫出每個 (目的地, 大小)。
+/// 總大小超過上限、沒有進展或比清單多時拒絕，什麼都不寫
+fn fetch_files(link: &Oberon, id: &str, wanted: &[(PathBuf, usize)]) -> Result<()> {
+    let total: usize = wanted.iter().map(|(_, n)| n).sum();
+    if total as u64 > crate::claude::MAX_TOTAL_BYTES {
+        return Err(Error::new(format!(
+            "larger than {} MiB in total",
+            crate::claude::MAX_TOTAL_BYTES / 1024 / 1024
+        )));
+    }
+    let mut data = Vec::with_capacity(total);
+    while data.len() < total {
+        let args = json!({"id": id, "offset": data.len()});
+        let got = link.call("repo_data", args, oberon::CHECKOUT_TIMEOUT)?;
+        let part = got
+            .get("hex")
+            .and_then(Value::as_str)
+            .and_then(unhex)
+            .filter(|p| !p.is_empty() && data.len() + p.len() <= total)
+            .ok_or_else(|| Error::new("unexpected file content from oberon"))?;
+        data.extend_from_slice(&part);
+    }
+    let mut rest = data.as_slice();
+    for (target, size) in wanted {
+        let (one, after) = rest.split_at(*size);
+        write_new(target, one)?;
+        rest = after;
+    }
+    Ok(())
 }
 
 fn audit(home: &Home, spec: &str, ok: bool) {
@@ -476,7 +522,7 @@ mod tests {
             format!("g/p:main@{sha}"),
             "g/p:main/a b".into(),
             format!("g/p{sha}"),
-            format!("g/p@{sha}/{}", "a/".repeat(9)),
+            format!("g/p@{sha}/{}", "a/".repeat(33)),
             String::new(),
         ] {
             assert!(parse_spec(&bad).is_err(), "{bad}");
@@ -525,7 +571,7 @@ mod tests {
         }
     }
 
-    /// 分支或 tag：oberon 的 resolve_ref 結果固定成 commit 後才取得；結果的 SHA、路徑格式不合就拒絕 (不呼叫 repo_tree)
+    /// 分支或 tag：oberon 的 resolve_ref 結果固定成 commit 後才取得；結果的 SHA、路徑格式不合就拒絕 (不呼叫 repo_files)
     #[test]
     fn refs_are_pinned_before_fetching() {
         let sha = "c".repeat(40);
@@ -542,8 +588,8 @@ mod tests {
                 c2.lock().unwrap().push((op.to_string(), args.clone()));
                 Ok(match op {
                     "resolve_ref" => resolved.clone(),
-                    "repo_tree" => json!({"project_id": 7, "path": "g/p", "single_file": false,
-                                          "files": [{"path": "SKILL.md", "blob": "1"}]}),
+                    "repo_files" => json!({"project_id": 7, "path": "g/p", "single_file": false, "id": "f1",
+                                           "files": [{"path": "SKILL.md", "size": 2}]}),
                     _ => json!({"hex": "6869"}),
                 })
             });
@@ -573,6 +619,88 @@ mod tests {
         }
     }
 
+    /// 檔案路徑：repo 根目錄下很深的 skill、中文與空白可以；穿越、隱藏字元、`\` 拒絕，太深時說明是層數 (不說成檔名不合)
+    #[test]
+    fn file_paths_allow_names_but_not_tricks() {
+        for ok in [
+            "dist/codex/skills/cai-diag/references/offline/cmm/basic/cai-deployment-architecture.md",
+            "references/部署 架構 (v2).md",
+            ".claude-plugin/plugin.json",
+            "-notes.md",
+            "a%2F..%2Fb",
+            "...",
+        ] {
+            assert!(check_file_path(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            "/a",
+            "a/",
+            "a//b",
+            ".",
+            "..",
+            "a/../b",
+            "a/./b",
+            "a\\b",
+            "a\nb",
+            "a\u{0}b",
+            "a\u{1b}[31m",
+            "a\u{202e}b",
+            "a\u{200b}b",
+            "a\u{e0041}b",
+            &"a".repeat(1025),
+        ] {
+            assert!(check_file_path(bad).is_err(), "{bad:?}");
+        }
+        let deep = |n: usize| vec!["d"; n].join("/");
+        assert!(check_file_path(&deep(32)).is_ok());
+        let e = check_file_path(&deep(33)).unwrap_err().0;
+        assert!(e.contains("nested deeper than 32 levels"), "{e}");
+    }
+
+    /// 內容分段取得：依已收到的長度要下一段，切回每個檔案；沒有進展、多出來的內容、總大小超過時拒絕，什麼都不寫
+    #[test]
+    fn contents_are_fetched_in_parts_and_split() {
+        let content: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
+        let hex = |d: &[u8]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let tmp = tempfile::tempdir().unwrap();
+        let c = content.clone();
+        let link = Oberon::fake(move |op, args| {
+            assert_eq!((op, &args["id"]), ("repo_data", &json!("f1")));
+            let at = args["offset"].as_u64().unwrap() as usize;
+            Ok(json!({"hex": hex(&c[at..c.len().min(at + 300)])}))
+        });
+        let wanted: Vec<_> = [("a", 0), ("d/b", 301), ("c", 698), ("e", 1), ("z", 0)]
+            .map(|(n, size)| (tmp.path().join(n), size))
+            .into();
+        fetch_files(&link, "f1", &wanted).unwrap();
+        let mut at = 0;
+        for (path, size) in &wanted {
+            assert_eq!(std::fs::read(path).unwrap(), content[at..at + size], "{path:?}");
+            at += size;
+        }
+        assert_eq!(at, 1000);
+        // 全是空檔案：沒有內容要讀
+        let link = Oberon::fake(|_, _| Err("no".into()));
+        fetch_files(&link, "f1", &[(tmp.path().join("empty"), 0)]).unwrap();
+        for (reply, size) in [
+            (json!({"hex": ""}), 5),
+            (json!({"hex": "616161"}), 2),
+            (json!({"hex": "6g"}), 1),
+            (json!({}), 1),
+        ] {
+            let link = Oberon::fake(move |_, _| Ok(reply.clone()));
+            let bad = tmp.path().join("bad");
+            assert!(fetch_files(&link, "f1", &[(bad.clone(), size)]).is_err());
+            assert!(!bad.exists());
+        }
+        let link = Oberon::fake(|_, _| unreachable!("too large to read"));
+        let e = fetch_files(&link, "f1", &vec![(tmp.path().join("m"), 8 << 20); 9])
+            .unwrap_err()
+            .0;
+        assert!(e.contains("64 MiB in total"), "{e}");
+    }
+
     /// oberon 的結果：範圍外、排除、不合法的名稱、筆數不符、過大的內容一律拒絕；正常時以 0600 寫出
     #[test]
     fn fetched_files_are_checked_again_and_written_privately() {
@@ -587,7 +715,7 @@ mod tests {
         gitlab.exclude.projects = vec![crate::config::ProjectRef::Path("g/ex".into())];
         let run = |gitlab: &GitlabConfig, tree: Value, blob: Value, spec: &str| {
             let (t, b) = (tree.clone(), blob.clone());
-            let link = Oberon::fake(move |op, _| Ok(if op == "repo_tree" { t.clone() } else { b.clone() }));
+            let link = Oberon::fake(move |op, _| Ok(if op == "repo_files" { t.clone() } else { b.clone() }));
             let tmp = tempfile::tempdir().unwrap();
             let r = fetch_into(gitlab, &link, spec, tmp.path()).map(|(n, f, repo, _)| (n, f.is_some(), repo));
             (tmp, r)
@@ -597,7 +725,7 @@ mod tests {
         let (tmp, r) = run(
             &gitlab,
             json!({"project_id": 7, "path": "g/p", "single_file": false,
-                "files": [{"path": "SKILL.md", "blob": "1"}, {"path": "docs/a.md", "blob": "2"}]}),
+                "files": [{"path": "SKILL.md", "size": 0}, {"path": "docs/a.md", "size": 2}]}),
             ok_blob.clone(),
             &spec,
         );
@@ -611,7 +739,7 @@ mod tests {
         );
         let (tmp, r) = run(
             &gitlab,
-            json!({"project_id": 7, "path": "g/p", "single_file": true, "files": [{"path": "", "blob": "1"}]}),
+            json!({"project_id": 7, "path": "g/p", "single_file": true, "files": [{"path": "style.md", "size": 2}]}),
             ok_blob.clone(),
             &format!("g/p@{sha}/rules/style.md"),
         );
@@ -619,33 +747,33 @@ mod tests {
         assert!(tmp.path().join("style.md").is_file());
         for (tree, blob, why) in [
             (
-                json!({"project_id": 99, "path": "other/x", "files": [{"path": "a", "blob": "1"}]}),
+                json!({"project_id": 99, "path": "other/x", "files": [{"path": "a", "size": 2}]}),
                 ok_blob.clone(),
                 "scope",
             ),
             (
-                json!({"project_id": 7, "path": "g/ex", "files": [{"path": "a", "blob": "1"}]}),
+                json!({"project_id": 7, "path": "g/ex", "files": [{"path": "a", "size": 2}]}),
                 ok_blob.clone(),
                 "scope",
             ),
             (
-                json!({"project_id": 7, "path": "g/p", "files": [{"path": "../a", "blob": "1"}]}),
+                json!({"project_id": 7, "path": "g/p", "files": [{"path": "../a", "size": 2}]}),
                 ok_blob.clone(),
-                "file name",
+                "file path",
             ),
             (
-                json!({"project_id": 7, "path": "g/p", "files": [{"path": "/etc/a", "blob": "1"}]}),
+                json!({"project_id": 7, "path": "g/p", "files": [{"path": "/etc/a", "size": 2}]}),
                 ok_blob.clone(),
-                "file name",
+                "file path",
             ),
             (
-                json!({"project_id": 7, "path": "g/p", "files": [{"path": "", "blob": "1"}]}),
+                json!({"project_id": 7, "path": "g/p", "files": [{"path": "", "size": 2}]}),
                 ok_blob.clone(),
-                "file name",
+                "file path",
             ),
             (
                 json!({"project_id": 7, "path": "g/p", "single_file": true,
-                "files": [{"path": "", "blob": "1"}, {"path": "", "blob": "2"}]}),
+                "files": [{"path": "", "size": 2}, {"path": "", "size": 2}]}),
                 ok_blob.clone(),
                 "file list",
             ),
@@ -655,19 +783,41 @@ mod tests {
                 "file list",
             ),
             (
-                json!({"project_id": 7, "path": "g/p", "files": [{"path": "a", "blob": "1"}]}),
+                json!({"project_id": 7, "path": "g/p", "files": [{"path": "a", "size": 2}]}),
                 json!({"hex": "zz"}),
                 "content",
             ),
             (
-                json!({"project_id": 7, "path": "g/p", "files": [{"path": "a", "blob": "1"}]}),
-                json!({"hex": "61".repeat(256 * 1024 + 1)}),
+                json!({"project_id": 7, "path": "g/p", "files": [{"path": "a", "size": 8 * 1024 * 1024 + 1}]}),
+                ok_blob.clone(),
+                "file list",
+            ),
+            // 清單的大小與內容不符：多給、沒有進展、沒有大小
+            (
+                json!({"project_id": 7, "path": "g/p", "files": [{"path": "a", "size": 2}]}),
+                json!({"hex": "616161"}),
                 "content",
             ),
             (
-                json!({"project_id": 7, "path": "g/p", "files": [{"path": "a", "blob": "1"}, {"path": "a", "blob": "2"}]}),
+                json!({"project_id": 7, "path": "g/p", "files": [{"path": "a", "size": 2}]}),
+                json!({"hex": ""}),
+                "content",
+            ),
+            (
+                json!({"project_id": 7, "path": "g/p", "files": [{"path": "a"}]}),
+                ok_blob.clone(),
+                "file list",
+            ),
+            (
+                json!({"project_id": 7, "path": "g/p", "files": [{"path": "a", "size": 2}, {"path": "a", "size": 2}]}),
                 ok_blob.clone(),
                 "exists",
+            ),
+            // macOS 上會混成同一個資料夾或檔案：寫出之前就拒絕
+            (
+                json!({"project_id": 7, "path": "g/p", "files": [{"path": "pdf/a", "size": 2}, {"path": "PDF/b", "size": 2}]}),
+                ok_blob.clone(),
+                "same path on macOS",
             ),
         ] {
             let (_tmp, r) = run(&gitlab, tree.clone(), blob, &spec);

@@ -1,6 +1,7 @@
 // 環境的清單 (網域、套件) 與全域白名單的關係：放寬的比較、加入全域白名單對哪些環境沒有作用；純函式 (可單元測試)
 
 import { ECOSYSTEMS, type Ecosystem, type EnvironmentView, type LearnCandidate, type NetworkEntry } from "../api/types";
+import { splitPort } from "./validate";
 
 export type EnvLists = Pick<EnvironmentView, "domains_mode" | "domains" | "packages_mode" | Ecosystem>;
 
@@ -19,8 +20,8 @@ function addedGlobal(before: EnvLists, after: EnvLists): string[] {
 
 /** 儲存環境前要確認的放寬 (同全域白名單與 CLI 的 `--yes`)：改成也用全域白名單、新增含子網域或 `*` 的項目 */
 export function wideAdditions(before: EnvLists, after: EnvLists): string[] {
-  const wide = (k: (typeof KINDS)[number], x: string) => (k === "domains" ? x.startsWith(".") : x.includes("*"));
-  return [...addedGlobal(before, after), ...KINDS.flatMap((k) => own(after, k).filter((x) => wide(k, x) && !own(before, k).includes(x)).map((x) => (k === "domains" ? `${x} (含子網域)` : `${LABEL[k]} ${x}`)))];
+  const wide = (k: (typeof KINDS)[number], x: string) => (k === "domains" ? x.startsWith(".") || splitPort(x).port !== null : x.includes("*"));
+  return [...addedGlobal(before, after), ...KINDS.flatMap((k) => own(after, k).filter((x) => wide(k, x) && !own(before, k).includes(x)).map((x) => (k === "domains" ? (x.startsWith(".") ? `${x} (含子網域)` : `${x} (任何 TCP 連線)`) : `${LABEL[k]} ${x}`)))];
 }
 
 /** 列出的項目最多幾個 */
@@ -30,7 +31,7 @@ const MAX_LISTED = 5;
  * Agent 從 `from` 換到 `to` 多出來的範圍 (儲存前確認)。前端沒有讀全域白名單，`to` 自己的項目可能已在其中，
  * 寧可多問；讀不到其中一個環境時也要確認
  */
-export function moveWidens(from: EnvLists | undefined, to: EnvLists | undefined): string[] {
+export function moveWidens(from: (EnvLists & Pick<EnvironmentView, "ssh">) | undefined, to: (EnvLists & Pick<EnvironmentView, "ssh">) | undefined): string[] {
   if (!from || !to) return ["可能多出的網域與套件 (讀不到環境的設定)"];
   return [
     ...addedGlobal(from, to),
@@ -38,6 +39,7 @@ export function moveWidens(from: EnvLists | undefined, to: EnvLists | undefined)
       const more = own(to, k).filter((x) => !own(from, k).includes(x));
       return more.length === 0 ? [] : [`${LABEL[k]} ${more.slice(0, MAX_LISTED).join("、")}${more.length > MAX_LISTED ? ` 等 ${more.length} 個` : ""}`];
     }),
+    ...to.ssh.filter((x) => !from.ssh.includes(x)).map((x) => `SSH 登入 ${x}`),
   ];
 }
 

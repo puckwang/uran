@@ -76,6 +76,8 @@
       "Bash(*/bin/socat *)",
       "Bash(telnet *)",
       "Bash(*/bin/telnet *)",
+      "Bash(uran-connect *)",
+      "Bash(*/bin/uran-connect *)",
       "Bash(ssh *)",
       "Bash(*/bin/ssh *)",
       "Bash(scp *)",

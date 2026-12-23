@@ -5,14 +5,15 @@ use std::time::Duration;
 use serde_json::json;
 use uran_web_proto::Username;
 use uran_web_proto::chats::{
-    ChatById, ChatDiff, ChatEvents, ChatEventsPage, ChatList, ChatPermit, ChatRename, ChatSend, ChatStart, ChatStarted,
-    ChatUnqueue, ChatView, DiffView, QueuedView, ThreadList,
+    ChatById, ChatDiff, ChatEvents, ChatEventsPage, ChatImageRead, ChatList, ChatPermit, ChatRename, ChatSend,
+    ChatStart, ChatStarted, ChatUnqueue, ChatView, DiffView, ImagePart, QueuedView, ThreadList,
 };
 
 use super::chat::{self, Spec};
 use super::daemon::ASK_ACTION;
-use super::web::{Masker, OpResult, audit_first, fit, fresh, id_i64, internal, load_cfg, to_value};
-use super::{Context, agent, quota_resume, services, task_run};
+use super::web::{LIST_BYTES, Masker, OpResult, audit_first, fit, fresh, id_i64, internal, load_cfg, to_value};
+use super::{Context, agent, chat_images, quota_resume, services, task_run};
+
 use crate::config::Config;
 use crate::tasks::chats::{self as store_chats, Chat, State};
 use crate::tasks::{Status, Store, Task};
@@ -93,8 +94,9 @@ pub(super) fn events(ctx: &Context, a: &ChatEvents) -> OpResult {
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;
     let path = store_chats::event_path(&ctx.home, &c.id).map_err(internal)?;
+    // 整個回覆須在一行 1 MiB 以內：放不下的事件由前端依 `more` 接著讀
     let (events, more) =
-        store_chats::read_after(&path, a.after, uran_web_proto::chats::MAX_EVENTS).map_err(internal)?;
+        store_chats::read_page(&path, a.after, uran_web_proto::chats::MAX_EVENTS, LIST_BYTES).map_err(internal)?;
     let mut view = chat::view(&c);
     view.quota_wait = s
         .quota_wait(&c.id)
@@ -122,7 +124,7 @@ pub(super) fn events(ctx: &Context, a: &ChatEvents) -> OpResult {
 
 /// 開始回合前的共同檢查：Agent 存在、Environment 的容器可用 (誘餌鎖、設定不符時拒絕)。
 /// 使用者開的回合不受 `auto.concurrency` 限制 (同 `uran agent`)
-fn check_agent(ctx: &Context, cfg: &Config, name: &str) -> Result<(), String> {
+pub(super) fn check_agent(ctx: &Context, cfg: &Config, name: &str) -> Result<(), String> {
     let a = cfg
         .agents
         .get(name)
@@ -182,7 +184,9 @@ pub fn approvals_prompt(decided: &[(i64, String, String)]) -> String {
         );
     }
     if approved(&|a| a == ASK_ACTION) {
-        hints.push("approved ask: the user said yes, there is nothing to call again");
+        hints.push(
+            "approved ask: the request was approved (approval_status shows by whom), there is nothing to call again",
+        );
     }
     hints.push("denied: do not retry");
     format!("[uran] 核准 {}。請繼續 ({}).", items.join("；"), hints.join("; "))
@@ -246,7 +250,7 @@ pub(super) fn approvals_for_resume(s: &Store, chat_id: &str) -> Option<(String, 
 /// 要接續的核准：還有 pending 時不接續；只取上次接續之後、沒有過期，且回合結束 (`ended_ms`) 之後才決定的，
 /// 或回合中核准但沒有用掉的 (miranda 的等待已結束，沒有重試)。`ask` 核准後一直是 approved：
 /// agent 在回合中已收到同意的 (`seen`) 不接續
-fn to_continue(
+pub(super) fn to_continue(
     list: Vec<(i64, String, String, Option<i64>)>,
     notified: i64,
     ended_ms: i64,
@@ -280,23 +284,7 @@ fn send_auto(ctx: &Context, s: &Store, c: &Chat, text: &str) -> Result<(), Strin
         None,
         json!({"action": "auto_continue", "chat": c.id, "agent": c.agent, "sha256": sha(text), "bytes": text.len()}),
     )?;
-    chat::begin(
-        ctx,
-        &cfg,
-        Spec {
-            chat: c,
-            session: agent::new_session_id(),
-            kind: agent::SessionKind::Chat,
-            web: true,
-            user_text: Some(text),
-            prompt: chat_prompt(text, false),
-            task: None,
-            untrusted,
-            from: None,
-            notice: None,
-        },
-    )
-    .map_err(|e| crate::sanitize::terminal_safe(&e.0))
+    begin_send(ctx, &cfg, s, c, text, None, untrusted).map_err(|e| crate::sanitize::terminal_safe(&e))
 }
 
 /// 接續的回合能不能開始：Thread 的任務沒有取消、Agent 還在同一個 Environment、Environment 的容器可用
@@ -448,6 +436,11 @@ fn start_task(
     check_parallel(cfg, &s, name)?;
     // 等容器啟動的期間，那段對話可能已開始別的回合
     check_chat()?;
+    if let Some(id) = chat_id
+        && let Err(e) = s.user_spoke(id)
+    {
+        dlog!("chat {id}: {}", crate::sanitize::terminal_safe(&e.0));
+    }
     audit_first(
         ctx,
         "chat",
@@ -838,6 +831,10 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;
     let text = a.text.as_str();
+    // 使用者說話了：agent 連續自己喚醒的次數重新計算
+    if let Err(e) = s.user_spoke(&c.id) {
+        dlog!("chat {}: {}", c.id, crate::sanitize::terminal_safe(&e.0));
+    }
     // Thread 有主對話排入、還沒開始的一句：同樣排入，等那個回合結束。等配額重置時排入，續跑時接在固定訊息後面
     if c.state.active() || s.thread_is_queued(&c.id).map_err(internal)? || quota_resume::holds(&s, &c.id) {
         audit_first(
@@ -865,7 +862,7 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
 }
 
 /// 送出下一句之前的檢查 (大小、Environment、Agent)；回傳接續的回合是否不受信任
-fn prepare_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat) -> Result<bool, String> {
+pub(super) fn prepare_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat) -> Result<bool, String> {
     if c.bytes.max(0) as u64 >= store_chats::MAX_CHAT_BYTES {
         return Err("this chat has reached its size limit; start a new chat".into());
     }
@@ -886,7 +883,10 @@ pub(super) fn begin_send(
     untrusted: bool,
 ) -> Result<(), String> {
     // 主對話：累積的 Thread 通知一併附上 (回合開始後才標為送達)
-    let (ids, updates, notice) = super::threads::pending(s, &c.id);
+    let room = super::threads::MAX_PROMPT.saturating_sub(text.len() + lead.map_or(0, str::len));
+    let (ids, updates, notice) = super::threads::pending(s, &c.id, room);
+    let peers = super::threads::Peers::pending(s, cfg, c, room.saturating_sub(updates.len()));
+    let notice = super::threads::join_notices(notice, peers.notice());
     let user = (!text.is_empty()).then_some(text);
     let prompt = [lead.map(str::to_string), user.map(|t| chat_prompt(t, false))]
         .into_iter()
@@ -907,7 +907,7 @@ pub(super) fn begin_send(
             kind: agent::SessionKind::Chat,
             web: true,
             user_text: user,
-            prompt: format!("{prompt}{updates}"),
+            prompt: format!("{prompt}{updates}{}", peers.prompt()),
             task: None,
             untrusted,
             from: None,
@@ -916,6 +916,7 @@ pub(super) fn begin_send(
     );
     if started.as_ref().is_ok() || started.as_ref().is_err_and(|e| chat::started(&e.0)) {
         super::threads::attached(s, &c.id, &ids);
+        peers.delivered(s, false);
     }
     started.map_err(|e| e.0)
 }
@@ -1111,10 +1112,11 @@ pub(super) fn reopen(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult 
     audit_first(ctx, "chat", Some(actor), fields)?;
     match ended {
         Some(t) => {
-            s.reopen(t, &format!("web:{}", actor.as_str())).map_err(|e| e.0)?;
+            s.reopen(&cfg.agents, t, &format!("web:{}", actor.as_str()))
+                .map_err(|e| e.0)?;
         }
         None => {
-            s.chat_reopen(&c.id).map_err(|e| e.0)?;
+            s.chat_reopen(&cfg.agents, &c.id).map_err(|e| e.0)?;
         }
     }
     Ok(json!({"task": ended}))
@@ -1205,6 +1207,37 @@ pub(super) fn permit(ctx: &Context, actor: &Username, a: &ChatPermit) -> OpResul
     }
 }
 
+/// 圖片的一段。只讀這段對話的 `tool_result` 事件記下的位置，內容與記下的 SHA-256 不同時當成已清除
+pub(super) fn image(ctx: &Context, a: &ChatImageRead) -> OpResult {
+    let c = get(&store(ctx)?, a.id.as_str())?;
+    let events = store_chats::event_path(&ctx.home, &c.id).map_err(internal)?;
+    let seq = a.seq.get();
+    let (found, _) = store_chats::read_after(&events, seq - 1, 1).map_err(internal)?;
+    let image = found
+        .first()
+        .filter(|e| e.seq == seq && e.kind == "tool_result")
+        .and_then(|e| e.images.get(a.n as usize))
+        .filter(|i| i.skipped.is_none())
+        .ok_or("the event has no such image")?;
+    let file = chat_images::path(&ctx.home, &c.id).map_err(internal)?;
+    let Some(bytes) = chat_images::read(&file, image).map_err(internal)? else {
+        return to_value(ImagePart {
+            mime: String::new(),
+            data: String::new(),
+            parts: 0,
+        });
+    };
+    let part = bytes
+        .chunks(chat_images::PART)
+        .nth(a.part as usize)
+        .ok_or("the image has no such part")?;
+    to_value(ImagePart {
+        mime: image.mime.clone(),
+        data: crate::sanitize::base64(part),
+        parts: bytes.len().div_ceil(chat_images::PART) as u32,
+    })
+}
+
 /// 變更：在 Environment 的容器內 (以 agent 的身分) 對登記的 repo 執行 `git diff HEAD` 與未追蹤的檔案
 pub(super) fn diff(ctx: &Context, mask: &Masker, a: &ChatDiff) -> OpResult {
     let s = store(ctx)?;
@@ -1240,12 +1273,20 @@ pub(super) fn diff(ctx: &Context, mask: &Masker, a: &ChatDiff) -> OpResult {
     .args(crate::tasks::checklists::view_args(&c.agent, rel));
     let (out, truncated) = crate::process::capture_head(&mut cmd, DIFF_TIMEOUT, DIFF_MAX)
         .ok_or_else(|| "git diff failed or took longer than 15 seconds".to_string())?;
+    let (diff, cut) = fit_lines(&mask.editable(&String::from_utf8_lossy(&whole_lines(out, truncated))));
     to_value(DiffView {
         repos: repos.clone(),
-        diff: mask.editable(&String::from_utf8_lossy(&whole_lines(out, truncated))),
-        truncated,
+        diff,
+        truncated: truncated || cut,
         running: true,
     })
+}
+
+/// 放得進一行回覆 ([`LIST_BYTES`]) 的前面幾行；第二個值是有沒有截斷
+fn fit_lines(text: &str) -> (String, bool) {
+    let out = fit(text.split_inclusive('\n')).concat();
+    let cut = out.len() < text.len();
+    (out, cut)
 }
 
 /// 截斷的輸出只留完整的行 (遮蔽秘密前：秘密不會被切成兩半而漏掉遮蔽)
@@ -1494,7 +1535,7 @@ mod tests {
             assert!(!p.contains(RETRY) && p.contains("carries it out itself"), "{p}");
         }
         let p = prompt(&[("ask", "approved")]);
-        assert!(!p.contains(RETRY) && p.contains("the user said yes"), "{p}");
+        assert!(!p.contains(RETRY) && p.contains("the request was approved"), "{p}");
         let p = prompt(&[("push ci", "approved"), ("package", "used")]);
         assert!(p.contains(RETRY) && p.contains("carries it out itself"), "{p}");
         let p = prompt(&[("package", "denied")]);
@@ -1560,6 +1601,55 @@ mod tests {
         // 使用者停止：不再列為可接續
         s.chat_clear_session(&id).unwrap();
         assert!(s.chats_after_turn().unwrap().is_empty());
+    }
+
+    /// diff 太大時只留放得進一行回覆的前面幾行 (以 JSON 跳脫後的大小計算)
+    #[test]
+    fn large_diffs_keep_the_leading_lines_that_fit_one_line() {
+        assert_eq!(fit_lines("+a\n-b"), ("+a\n-b".into(), false));
+        assert_eq!(fit_lines(""), (String::new(), false));
+        let line = format!("+{}\n", "\"".repeat(1000));
+        let (out, cut) = fit_lines(&line.repeat(1500));
+        assert!(cut);
+        // 一行序列化後 2005 bytes (含引號與分隔)：786432 / 2006 = 392
+        assert_eq!(out, line.repeat(392));
+        assert!(serde_json::to_string(&out).unwrap().len() < uran_web_proto::wire::MAX_LINE);
+    }
+
+    /// 內容很多的對話：每一頁的回覆 (含排入的訊息與計畫) 都在一行以內，接著讀能讀到全部的事件
+    #[test]
+    fn long_chats_are_read_in_pages_that_fit_one_line() {
+        let (_t, c) = ctx();
+        let id = chat_in(&c, "running");
+        let s = Store::open(&c.home).unwrap();
+        for _ in 0..store_chats::MAX_INBOX {
+            s.inbox_add(&id, &"\"".repeat(uran_web_proto::chats::MAX_TEXT)).unwrap();
+        }
+        // JSON 跳脫後大小加倍的內容，每個都是單一欄位的上限
+        let evs: Vec<_> = (1..=40)
+            .map(|seq| uran_web_proto::chats::ChatEvent {
+                seq,
+                ..store_chats::event("tool_result", Some("\"".repeat(store_chats::MAX_FIELD)))
+            })
+            .collect();
+        let path = store_chats::event_path(&c.home, &id).unwrap();
+        store_chats::append(&path, &evs, |_| Ok(())).unwrap();
+        let (mut seen, mut pages) = (Vec::new(), 0);
+        loop {
+            let after = seen.last().copied().unwrap_or(0);
+            let page = call(&c, "chats.events", json!({"id": id, "after": after}));
+            assert_eq!(page["ok"], true, "after {after}: {}", page["error"]);
+            let got = page["result"]["events"].as_array().unwrap();
+            seen.extend(got.iter().map(|e| e["seq"].as_u64().unwrap()));
+            pages += 1;
+            if page["result"]["more"] != true {
+                break;
+            }
+            assert!(!got.is_empty(), "no progress after {after}");
+        }
+        assert_eq!(seen, (1..=40).collect::<Vec<u64>>());
+        // 一筆約 128 KiB：768 KiB 放得下 5 筆
+        assert_eq!(pages, 8);
     }
 
     /// 等配額重置期間決定的核准：當時不接續 (續跑之後才開回合)，續跑時接在固定訊息後面，只附一次
@@ -1645,7 +1735,7 @@ mod tests {
         let (main, thread) = (chat_in(&c, "idle"), chat_in(&c, "idle"));
         let sql = |q: &str| s.conn_for_tests().execute(q, [&main, &thread]).unwrap();
         sql("UPDATE chats SET parent = ?1 WHERE id = ?2");
-        s.thread_enqueue(&thread, "next", "main").unwrap();
+        s.thread_enqueue(&Default::default(), &thread, "next", "main").unwrap();
         assert!(err(&call(&c, "chats.close", json!({"id": thread}))).contains("is starting"));
         assert_eq!(s.chat(&thread).unwrap().unwrap().state, State::Idle);
         // 取消封存：回到 idle；不是封存的、Agent 已不在設定中的拒絕
@@ -1732,7 +1822,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let own = s.thread_spawn(&t, "go", "main").unwrap().task_id;
+        let own = s.thread_spawn(&Default::default(), &t, "go", "main").unwrap().task_id;
         assert!(own.is_some());
         let task = s.add("t", "", "user").unwrap();
         let v = call(
@@ -1932,7 +2022,7 @@ mod tests {
                 title: "t",
                 ..Default::default()
             };
-            s.thread_spawn(&t, "go", "main").unwrap();
+            s.thread_spawn(&Default::default(), &t, "go", "main").unwrap();
             s.chat_set_plan(&id, plan).unwrap();
             ids.push(id);
         }
@@ -1983,6 +2073,61 @@ mod tests {
         let m = Masker::new(&["sekrit-token-123".to_string()]);
         let cut = whole_lines(b"+x\n+sekrit-tok".to_vec(), true);
         assert!(!m.editable(&String::from_utf8_lossy(&cut)).contains("sekrit"));
+    }
+
+    /// 圖片：分段讀回原本的內容；別的對話、別的事件、沒有保存、超出範圍的都拒絕，清除後 `parts` 為 0
+    #[test]
+    fn images_are_read_in_parts_from_their_own_chat() {
+        let (_t, c) = ctx();
+        let (id, other) = (chat_in(&c, "idle"), chat_in(&c, "idle"));
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03".to_vec();
+        png.extend((0..chat_images::PART).map(|i| i as u8));
+        let line = json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": [
+            {"type": "image", "source": {"type": "base64", "data": crate::sanitize::base64(&png)}},
+            {"type": "image", "source": {"type": "url", "url": "https://example.com/x.png"}},
+        ]}]}})
+        .to_string();
+        let mut ev = store_chats::parse_line(&line, &|s| s.to_string()).unwrap();
+        let file = chat_images::path(&c.home, &id).unwrap();
+        chat_images::attach(&file, &line, &mut ev, true);
+        ev.insert(0, store_chats::event("text", Some("a".into())));
+        chat::push(&c.home, &id, 1, ev).unwrap();
+        let read = |id: &str, seq: u64, n: u64, part: u64| {
+            call(&c, "chats.image", json!({"id": id, "seq": seq, "n": n, "part": part}))
+        };
+        let mut got = Vec::new();
+        for part in 0..2 {
+            let v = read(&id, 2, 0, part);
+            assert_eq!(
+                (v["ok"].clone(), v["result"]["parts"].clone()),
+                (json!(true), json!(2)),
+                "{v}"
+            );
+            assert_eq!(v["result"]["mime"], "image/png");
+            // 控制通道一行的上限內
+            assert!(v.to_string().len() < uran_web_proto::wire::MAX_LINE);
+            got.extend(crate::tls::base64_decode(v["result"]["data"].as_str().unwrap()).unwrap());
+        }
+        assert!(got == png);
+        assert!(err(&read(&id, 2, 0, 2)).contains("no such part"));
+        for (id, seq, n) in [(&id, 1, 0), (&id, 3, 0), (&id, 2, 1), (&id, 2, 2), (&other, 2, 0)] {
+            assert!(err(&read(id, seq, n, 0)).contains("no such image"), "{seq} {n}");
+        }
+        for bad in [
+            json!({"id": id, "seq": 0, "n": 0, "part": 0}),
+            json!({"id": id, "seq": 2, "n": 100, "part": 0}),
+            json!({"id": id, "seq": 2, "n": -1, "part": 0}),
+            json!({"id": format!("../{id}"), "seq": 2, "n": 0, "part": 0}),
+            json!({"id": id, "seq": 2, "n": 0}),
+            json!({"id": id, "seq": 2, "n": 0, "part": 0, "path": "/etc/passwd"}),
+        ] {
+            assert_eq!(call(&c, "chats.image", bad.clone())["ok"], false, "{bad}");
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(
+            read(&id, 2, 0, 0)["result"],
+            json!({"mime": "", "data": "", "parts": 0})
+        );
     }
 
     /// 變更：只接受登記的 repo，位元組完全相等 (大小寫、`..`、前後空白都不是)
@@ -2347,7 +2492,7 @@ mod tests {
                     ..Default::default()
                 }),
             };
-            let th = s.thread_spawn(&t, "do it", "main").unwrap();
+            let th = s.thread_spawn(&Default::default(), &t, "do it", "main").unwrap();
             for q in s.thread_queue().unwrap() {
                 s.thread_dequeue(q.id).unwrap();
             }
@@ -2428,7 +2573,10 @@ mod tests {
             }),
             ..Default::default()
         };
-        let task = s.thread_spawn(&t, "do it", "main").unwrap().task_id;
+        let task = s
+            .thread_spawn(&Default::default(), &t, "do it", "main")
+            .unwrap()
+            .task_id;
         (id, task)
     }
 
@@ -2468,7 +2616,7 @@ mod tests {
         assert!(!send(&free).contains("cancelled"));
         assert!(!send(&lead).contains("cancelled"));
         // 主對話排入的一句也不開始，Thread 與主對話收到原因
-        s.thread_enqueue(&id, "more", "main").unwrap();
+        s.thread_enqueue(&Default::default(), &id, "more", "main").unwrap();
         super::super::threads::tick(&c);
         assert!(s.thread_queue().unwrap().is_empty());
         assert_eq!(s.chat(&id).unwrap().unwrap().turn, 0);

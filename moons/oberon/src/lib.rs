@@ -12,6 +12,7 @@ pub mod checkout;
 pub mod config;
 pub mod control;
 pub mod dirfd;
+pub mod files;
 pub mod git;
 pub mod github;
 pub mod gitlab;

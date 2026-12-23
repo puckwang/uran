@@ -5,6 +5,7 @@ set -eu
 
 PROXY_HOST="${PROXY_HOST:-egress}"
 PROXY_PORT="${PROXY_PORT:-3128}"
+NOPORTS_PROXY_HOST="${NOPORTS_PROXY_HOST:-}"
 EMPTY_PROXY_HOST="${EMPTY_PROXY_HOST:-}"
 NOAUDIT_PROXY_HOST="${NOAUDIT_PROXY_HOST:-}"
 AUDIT_LOG="${AUDIT_LOG:-}"
@@ -91,6 +92,22 @@ check deny "CONNECT 非 443 port" "$(connect allowed.test:80)"
 check deny "CONNECT 非 443 port (22)" "$(connect allowed.test:22)"
 check deny "GET 非 80/443 port" "$(get http://allowed.test:8080/ allowed.test:8080)"
 
+# host:port 規則 (ports.conf)：只開列出的來源、主機與 port，只限 CONNECT
+check allow "host:port：列出的主機與 port" "$(connect ssh.test:22)"
+check allow "host:port：大小寫不同，同一主機" "$(connect SSH.test:22)"
+check deny "host:port：同一主機的其他 port" "$(connect ssh.test:2222)"
+check deny "host:port：不連帶開 443" "$(connect ssh.test:443)"
+check deny "host:port：不連帶開 80" "$(get http://ssh.test/ ssh.test)"
+check deny "host:port：GET 不放行" "$(get http://ssh.test:22/ ssh.test:22)"
+check deny "host:port：不含子網域" "$(connect sub.ssh.test:22)"
+check deny "host:port：改用同一主機的 IP" "$(connect "$target_ip":22)"
+check deny "host:port：其他白名單網域的 22" "$(connect wild.test:22)"
+check deny "host:port：其他來源的規則" "$(connect denied.test:22)"
+check deny "host:port：解析到本機的名稱" "$(connect loop.test:22)"
+check reject "host:port：port 溢位 (65558 = 22 + 65536)" "$(connect ssh.test:65558)"
+check reject "host:port：userinfo 混淆" "$(connect ssh.test@denied.test:22)"
+check deny "host:port：Host 偽造" "$(printf 'CONNECT denied.test:22 HTTP/1.1\r\nHost: ssh.test:22')"
+
 # 本次執行的唯一標記：稽核 log 檢查只認這次的紀錄 (volume 若殘留舊紀錄也不會誤判)
 run_id="run$$x$(date +%s)"
 check deny "最後一筆請求 (含本次標記)" "$(get "http://allowed.test:8080/$run_id" allowed.test:8080)"
@@ -101,6 +118,17 @@ if ip route 2>/dev/null | grep -q '^default'; then
     failures=$((failures + 1))
 else
     echo "PASS  沒有 default route，無法直連外部"
+fi
+
+# 沒有 host:port 規則的 egress (egress-oberon、egress-github)：白名單網域仍只有 80、443
+if [ -n "$NOPORTS_PROXY_HOST" ]; then
+    wait_ready "$NOPORTS_PROXY_HOST"
+    MAIN_PROXY_HOST="$PROXY_HOST"
+    PROXY_HOST="$NOPORTS_PROXY_HOST"
+    check allow "沒有 ports.conf：白名單網域的 443" "$(connect allowed.test:443)"
+    check deny "沒有 ports.conf：白名單網域的 22" "$(connect allowed.test:22)"
+    check deny "沒有 ports.conf：其他 egress 的 host:port" "$(connect ssh.test:22)"
+    PROXY_HOST="$MAIN_PROXY_HOST"
 fi
 
 # 未掛載 allowlist 時 fail closed

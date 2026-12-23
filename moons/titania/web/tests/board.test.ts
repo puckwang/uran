@@ -1,7 +1,7 @@
 import taskRunRs from "../../../../core/src/commands/task_run.rs?raw";
 import { describe, expect, it } from "vitest";
-import type { AgentView, ApprovalView, AutoRunView, AutoStatusView, FinishedView } from "../src/api/types";
-import { ago, buildBoard, DONE_LIMIT, earliest, keepOrder, secondsUntil, needsYou, resultText, workerName, waitReason, WAIT_LIMIT, type Ticket, compactCount, formatUsd, usageTip, originText, originLabel } from "../src/lib/board";
+import type { AgentView, ApprovalView, AutoActive, AutoRunView, AutoStatusView, FinishedView } from "../src/api/types";
+import { ago, buildBoard, busyAgents, ticketState, DONE_LIMIT, earliest, keepOrder, secondsUntil, needsYou, resultText, workerName, waitReason, WAIT_LIMIT, type Ticket, compactCount, formatUsd, usageTip, originText, originLabel } from "../src/lib/board";
 
 // 本地時間 2026-12-06 15:00:00 (與時區無關)
 const NOW = new Date(2026, 11, 6, 15, 0, 0).getTime();
@@ -164,7 +164,51 @@ describe("buildBoard", () => {
   });
 
   it("沒有資料", () => {
-    expect(buildBoard({ agents: [], turn_minutes: 300, gitlab_ready: false, waiting: [], waiting_total: 0, history: [], finished: [], today_done: 0, today_failed: 0 }, [], [], NOW)).toEqual({ counts: { waiting: 0, running: 0, approvals: 0, done: 0, failed: 0 }, tickets: [], waitingMore: 0, done: [] });
+    expect(buildBoard({ agents: [], turn_minutes: 300, gitlab_ready: false, waiting: [], waiting_total: 0, history: [], finished: [], today_done: 0, today_failed: 0 }, [], [], NOW)).toEqual({ counts: { waiting: 0, running: 0, approvals: 0, done: 0, failed: 0 }, tickets: [], waitingMore: 0, activeMore: 0, done: [] });
+  });
+});
+
+describe("處理中但沒有任務回合的任務 (Thread、在對話中接手的)", () => {
+  const act = (task_id: number, state: AutoActive["state"], agent = "dev"): AutoActive => ({ task_id, title: `A${task_id}`, agent, state, chat_id: state === "session" || state === "stuck" ? null : `c${task_id}` });
+  const empty = (active: AutoActive[], patch: Partial<AutoStatusView> = {}): AutoStatusView => ({ ...status(), agents: [], waiting: [], waiting_total: 0, history: [], finished: [], active, active_total: active.length, ...patch });
+
+  it("各一張卡：要你處理的在前，回合已結束的 (待審查、閒置) 在後；狀態與數量", () => {
+    const x = buildBoard(empty([act(8, "idle"), act(7, "review"), act(6, "running"), act(5, "queued"), act(4, "waiting"), act(3, "failed"), act(2, "stuck"), act(1, "session")]), [], [], NOW);
+    expect(x.tickets.map((t) => [t.taskId, ticketState(t).text, ticketState(t).tone, needsYou(t)])).toEqual([
+      [2, "卡住", "bad", true],
+      [3, "失敗", "bad", true],
+      [4, "等你回答", "ask", true],
+      [1, "處理中", "run", false],
+      [5, "已排入", "wait", false],
+      [6, "處理中", "run", false],
+      [7, "待審查", "ok", false],
+      [8, "閒置", "wait", false],
+    ]);
+    expect(x.counts).toMatchObject({ running: 8, waiting: 0 });
+    expect(x.tickets.find((t) => t.taskId === 6)!.active).toEqual({ state: "running", chatId: "c6" });
+  });
+
+  it("待核准併在同一張 (不另開一張)，有待核准時不算卡住；別的 Agent 的不併", () => {
+    const x = buildBoard(empty([act(4, "running"), act(2, "stuck")]), [], [approval(1, "dev", 4, 30), approval(2, "dev", 2, 40), approval(3, "rev", 4, 50)], NOW);
+    expect(x.tickets.map((t) => [t.key, t.approvals.map((a) => a.id), t.stuck, ticketState(t).text])).toEqual([
+      ["t4", [1], false, "待核准"],
+      ["t2", [2], false, "待核准"],
+      ["a3", [3], false, "待核准"],
+    ]);
+  });
+
+  it("agents.list 的卡住任務不重複列；總數以 core 的為準；舊版 core 沒有 active", () => {
+    const x = buildBoard(empty([act(2, "stuck")], { active_total: 130 }), [agentView("dev", 2, 2)], [], NOW);
+    expect(x.tickets.map((t) => t.key)).toEqual(["t2"]);
+    expect(x.counts.running).toBe(130);
+    expect(x.activeMore).toBe(129);
+    expect(buildBoard(empty([], { active: undefined, active_total: undefined }), [], [], NOW).counts.running).toBe(0);
+  });
+
+  it("執行中的 Agent：任務回合與進行中的合計，排入、待審查、閒置、失敗、卡住不算", () => {
+    const s = empty([act(1, "running"), act(2, "waiting", "rev"), act(3, "session"), act(4, "idle", "x"), act(5, "queued", "x"), act(6, "stuck", "x"), act(7, "review", "x"), act(8, "failed", "x")]);
+    s.agents = [{ name: "dev", environment: "default", running: [run(1, "dev", 9, 1, null)] }, { name: "z", environment: "default", running: [] }];
+    expect(busyAgents(s)).toEqual([{ name: "dev", count: 3 }, { name: "rev", count: 1 }]);
   });
 });
 
@@ -257,7 +301,7 @@ describe("完成序列以任務結束為準", () => {
 });
 
 describe("keepOrder", () => {
-  const tk = (key: string): Ticket => ({ key, agent: "a", session: null, slot: null, taskId: null, title: null, timer: null, approvals: [], stuck: false, wait: null, origin: null, usage: null, startedMs: null });
+  const tk = (key: string): Ticket => ({ key, agent: "a", session: null, slot: null, taskId: null, title: null, timer: null, approvals: [], stuck: false, active: null, wait: null, origin: null, usage: null, startedMs: null });
   const keys = (ts: Ticket[]) => ts.map((t) => t.key);
 
   it("照上次的順序，新的接在後面 (維持自身順序)，消失的移除", () => {

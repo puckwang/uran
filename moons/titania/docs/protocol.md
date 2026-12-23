@@ -53,12 +53,14 @@
     - `source`：`github:`、`gitlab:` 加入時固定的來源 (秘密遮蔽)，前端「換 commit」的預設值；本機路徑加入的沒有
     - `track`：以分支、tag 或 marketplace 加入時追蹤的來源，有它的項目可 `/update`
     - `marketplaces`：登錄的 marketplace，`source` 為登錄時的來源
-- `POST /api/settings/claude/add` `{source, kind?, name?}`：`{token, item, source, replacing, files: [{path, bytes, text?}], runs_code, note, expires_in, confirm?}`
+- `POST /api/settings/claude/add` `{source, kind?, name?}`：`{token, items: [{item, replacing}], source, files: [{path, bytes, binary?, text?}], files_total, bytes_total, binaries, ignored, runs_code, note, expires_in, confirm?}`
+    - `items`：要加入的項目；來源是放了多個 skill 的資料夾時有多個，確認時一起寫入。`ignored` 為不屬於任何 skill、沒有加入的檔案數
+    - `files`：會執行程式的在前，再來是 `binary` (不是 UTF-8 或含 NUL) 的；不含 `text` 合計 128 KiB 內，超過時只有一部分，總數見 `files_total`、`bytes_total`；`runs_code` 最多 100 項
     - `text` 只在會執行程式的檔案：內容 (秘密遮蔽後，每個 16 KiB、合計 128 KiB 內；超過時截斷並在結尾標示 `… (truncated; read the rest in the source)`)
     - 請求的 `source`：`https://` 網址 (可見的 ASCII，最多 2040 bytes；host 與路徑由 core 檢查)、`github:`、`gitlab:` (`@<SHA>` 或 `:<分支或 tag>`，恰好一個) 或 `<plugin>@<marketplace>`；回覆的 `source` 為解析後固定到 commit SHA 的來源；`kind` 為 `skill`、`rule`、`command`、`agent`、`output-style`、`hook`、`plugin`
     - 不寫入；`token` 一次性，`expires_in` 秒內有效
-- `POST /api/settings/claude/add/confirm` `{token, typed}`：`{item}`
-    - `runs_code` 不為空時 `typed` 要與預覽的 `confirm` (來源的 repo) 完全相同；`typed` 最多 256 bytes
+- `POST /api/settings/claude/add/confirm` `{token, typed}`：`{item}` (多個項目以 `, ` 分隔)
+    - 有 `confirm` 時 (`runs_code` 不為空，或有二進位檔) `typed` 要與預覽的 `confirm` (來源的 repo) 完全相同；`typed` 最多 256 bytes
 - `POST /api/settings/claude/remove` `{item}`：`{item}`；`item` 為 `<種類>/<名稱>`
 - `POST /api/settings/claude/update` `{item}`：與 `/add` 相同的預覽；以 `/add/confirm` 寫入
 - `POST /api/settings/claude/marketplaces/add` `{source, name?}`：`{item}` (登錄的名稱)；`source` 規則同 `/add`
@@ -85,6 +87,10 @@
     - `applied` 為直接套用的變更說明，沒有時為 `null`
     - 回覆的核准可帶 `{text, confirm?}` (`ReplyText`，1..=64 KiB；`confirm` 為 64 位小寫 hex)，送 `approvals.decide` 的 `text`、`confirm`；拒絕只能空 body 或 `{}`
 - `GET /api/approvals/{id}/reply`：`ReplyView`：`{id, task_id, agent, kind, project, iid, body, sha256, status, edited}` (op `approvals.reply`)
+- `GET /api/approvals/{id}/text`：`ApprovalFull`：`{id, status, summary, text}` (op `approvals.text`)
+    - `summary` 不縮短；`text` 為核准後要送出的留言或 MR 描述全文，其他核准為 `null`
+    - `ApprovalView` 的 `partial` 為 `true` (`false` 時省略) 表示清單的摘要沒有列出全部，前端核准前先讀這個
+    - JSON 編碼後超過 900 KiB 時錯誤，改用 `uran approval show`
 - `GET /api/tasks/{id}/drafts`：`DraftList`：`{total, drafts: [{id, note, truncated, path, line, reply, task_id, task_ended}]}`，最多 20 則 (op `tasks.drafts`，讀 GitLab)；`task_id` 為建立的任務 (不知道時 `null`)，`task_ended` 為該任務已取消或失敗
 - `POST /api/tasks/{id}/drafts/publish`：body `{draft_ids}` (看過的 id，1 到 20 個，不重複)；`{published, total, failed?}` (中途失敗時 `failed` 為原因；op `tasks.draft_publish`，args `{id, draft_ids}`)
 - `POST /api/tasks/{id}/drafts/delete` `{draft_id}`：`{}` (op `tasks.draft_delete`，args `{id, draft_id}`)
@@ -155,8 +161,10 @@
     - `queued` 為回合進行中排入的訊息 `[{id, text, created_ms}]`，只有事件頁帶上；`model` 為最近一個回合實際使用的模型 (還沒有回合時為 `null`，Thread 為指定的)；`effort` 為 Thread 指定的 effort (沒有指定時省略)
     - `permit` 為等待中的權限詢問 `{request_id, tool, input, truncated, sha256, expires_ms, grantable?}` (`input` 遮蔽秘密、截到 16 KiB；`grantable` 為可以暫時或永久允許的規則)，沒有時為 `null`
 - `GET /api/chats/events?id=&after=`：`{chat: ChatView, events: ChatEvent[], more}`，`after` 之後最多 200 個事件
-    - `ChatEvent` 為 `{seq, ts_ms, turn, kind, from?, text?, tool?, input?, error, allow?, duration_ms?, input_tokens?, output_tokens?, truncated}` (省略的欄位為沒有值)
+    - `ChatEvent` 為 `{seq, ts_ms, turn, kind, from?, text?, tool?, input?, error, allow?, duration_ms?, input_tokens?, output_tokens?, truncated, images?}` (省略的欄位為沒有值)
     - `kind`：`user`、`notice`、`text`、`tool_use`、`tool_result`、`permit`、`turn_end`；`user` 的 `from` 為主對話的 Agent (主對話給 Thread 的一句)；`permit` 的 `allow` 為 `null` (詢問中)、`true`、`false`
+    - `images` 只在 `tool_result`：`[{mime, width, height, bytes, offset, sha256, skipped?}]`；`skipped` 為沒有保存的原因 (`off`、`type`、`size`、`pixels`、`count`、`full`、`error`)
+- `GET /api/chats/image?id=&seq=&n=&part=`：`{mime, data, parts}`：圖片的一段 (512 KiB，各自以標準 base64 編碼)；`mime` 為 `image/png`、`image/jpeg`、`image/webp`、`image/gif`，已清除時 `parts` 為 0
 - `GET /api/chats/threads?id=`：`{threads: ChatView[], truncated}`：主對話的所有 Thread (含已封存的)，最近有活動的在前
 - `GET /api/chats/diff?id=&repo=：`{repos, diff, truncated, running}`：Agent 登記的 repo、`git diff` (遮蔽秘密，最多 2 MiB；超過時只留前面的完整行，`truncated` 為 `true`)、Environment 的容器是否在執行 (沒在執行時 `diff` 為空字串，不讀取)
 - **`POST /api/chats/start` `{agent, text}` 或 `{agent, task_id, chat_id?}`**：`{id}`
@@ -169,8 +177,8 @@
 - `GET /api/settings/migrations`：`[{id, name, reason}]`，等待確認的遷移 (最多一個)
 - `POST /api/settings/migrations/apply` `{name}`：`{}`；下次 `uran start` 生效
 - GitLab 頁 (行為見 [docs/web/gitlab.md](../../../docs/web/gitlab.md))：查詢參數全部都要有，選填的可以空著 (空著的不送給 core)
-    - `GET /api/gitlab/list?kind=&state=&project=&q=&labels=&author=&page=`：`labels` 以逗號分隔
-    - `GET /api/gitlab/item?kind=&project=&iid=&section=&page=&q=`；`GET /api/gitlab/mine?tab=`；`GET /api/gitlab/watch`
+    - `GET /api/gitlab/list?kind=&state=&project=&q=&labels=&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=`：`labels` 以逗號分隔
+    - `GET /api/gitlab/item?kind=&project=&iid=&section=&page=&q=`；`GET /api/gitlab/milestones?project=&q=`；`GET /api/gitlab/mine?tab=`；`GET /api/gitlab/watch`
     - 回應為 core 的結果 (已遮蔽秘密、標示不可信)，以 `proto` 的 `gitlab_view` 嚴格解析後再序列化 (多的欄位、型別不符為 502)
     - `POST /api/gitlab/update`：core 的結果 (`confirm` 選用，`comment`、`edit`、`create_mr` 用)；`POST /api/gitlab/watch`、`/seen`：`{}`
     - 可訂閱的 `/api/gitlab/mine`、`/api/gitlab/watch` 每 60 秒抓取一次

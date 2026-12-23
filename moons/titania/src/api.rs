@@ -23,7 +23,7 @@ use uran_web_proto::admin::{
 use uran_web_proto::dashboard::{DashboardView, QuotaView};
 use uran_web_proto::registry::UpstreamView;
 use uran_web_proto::review::{
-    DraftDelete, DraftIds, DraftList, DraftPublish, KeyWarning, Published, ReplyText, ReplyView,
+    ApprovalFull, DraftDelete, DraftIds, DraftList, DraftPublish, KeyWarning, Published, ReplyText, ReplyView,
 };
 use uran_web_proto::settings::{
     Change, ConfigCancel, ConfigCheck, ConfigSaved, ConfigSet, ConfigView, MigrationView, SecretName, SecretSet,
@@ -989,6 +989,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             }))
         }
         Route::ApprovalReply(id) => view!(ReplyView, Op::ApprovalsReply(ById { id })),
+        Route::ApprovalText(id) => view!(ApprovalFull, Op::ApprovalsText(ById { id })),
         Route::Auto => view!(ag::AutoStatusView, Op::AutoStatus(Empty {})),
         Route::AgentDetail => {
             let name = try_parse!(ag::Name::parse(param(q, "name")));
@@ -1193,6 +1194,13 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                     ("q", json!(param(q, "q"))),
                     ("labels", if labels.is_empty() { json!("") } else { json!(labels) }),
                     ("author", json!(param(q, "author"))),
+                    ("assignee", json!(param(q, "assignee"))),
+                    ("reviewer", json!(param(q, "reviewer"))),
+                    ("milestone", json!(param(q, "milestone"))),
+                    ("draft", yes_no(param(q, "draft"))),
+                    ("target", json!(param(q, "target"))),
+                    ("updated", json!(param(q, "updated"))),
+                    ("sort", json!(param(q, "sort"))),
                     ("page", num(q, "page")),
                 ]
             ));
@@ -1220,6 +1228,13 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 gl::Section::Uran => view!(gv::UranView, Op::GitLabItem(args)),
                 gl::Section::Labels => view!(gv::LabelsView, Op::GitLabItem(args)),
             }
+        }
+        Route::GitLabMilestones => {
+            let args: gl::GitLabMilestones = try_parse!(optional_args(
+                json!({"project": 1}),
+                &[("project", num(q, "project")), ("q", json!(param(q, "q")))]
+            ));
+            view!(gv::MilestonesView, Op::GitLabMilestones(args))
         }
         Route::GitLabMine => {
             let args: gl::GitLabMine =
@@ -1254,6 +1269,22 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             ));
             view!(chats::DiffView, Op::ChatsDiff(args))
         }
+        Route::ChatsImage => {
+            // `0` 是合法的編號與段 (decimal 不收前導 0)
+            let index = |k: &str| {
+                if param(q, k) == "0" { json!(0) } else { num(q, k) }
+            };
+            let args: chats::ChatImageRead = try_parse!(query_args(
+                json!({"id": "00000000-0000-4000-8000-000000000000", "seq": 1, "n": 0, "part": 0}),
+                &[
+                    ("id", json!(param(q, "id"))),
+                    ("seq", num(q, "seq")),
+                    ("n", index("n")),
+                    ("part", index("part"))
+                ]
+            ));
+            view!(chats::ImagePart, Op::ChatsImage(args))
+        }
         Route::ChatsThreads => {
             let args: chats::ChatById = try_parse!(query_args(
                 json!({"id": "00000000-0000-4000-8000-000000000000"}),
@@ -1279,6 +1310,9 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::ChatsRename => write_op!(Op::ChatsRename(try_parse!(structure(body)))),
         Route::ChatsUnqueue => write_op!(Op::ChatsUnqueue(try_parse!(structure(body)))),
         Route::ChatsPermit => write_op!(Op::ChatsPermit(try_parse!(structure(body)))),
+        Route::Schedules => list!(uran_web_proto::schedules::ScheduleView, Op::SchedulesList(Empty {})),
+        Route::SchedulesSave => write_op!(Op::SchedulesSave(try_parse!(structure(body)))),
+        Route::SchedulesAct => write_op!(Op::SchedulesAct(try_parse!(structure(body)))),
         Route::Upstreams => list!(UpstreamView, Op::UpstreamsList(Empty {})),
         // 憑證只在這個請求的記憶體中：不記錄、不回傳 (錯誤訊息也不含值)
         Route::UpstreamsAdd => write_op!(Op::UpstreamsAdd(try_parse!(structure(body)))),
@@ -1422,6 +1456,15 @@ fn optional_args<T: serde::de::DeserializeOwned>(
         });
     }
     query_args(good, &given)
+}
+
+/// `true`、`false` → JSON 的布林值；其他原樣留著，由 proto 拒絕
+fn yes_no(v: &str) -> serde_json::Value {
+    match v {
+        "true" => json!(true),
+        "false" => json!(false),
+        v => json!(v),
+    }
 }
 
 /// `status=<open|pending>` 或 `all`

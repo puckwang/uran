@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
 import type { AgentView, AutoStatusView, ChatList, ChatView, ConfigView, Created, QuestionView, TaskDetail, TaskView } from "../api/types";
 import { AgentAvatar } from "../components/AgentAvatar";
-import { autoCounts } from "../lib/board";
+import { autoCounts, busyAgents } from "../lib/board";
 import { useAgentModes } from "../lib/useAgentModes";
 import { HandoffDialog, NoQueueAgent, StartTaskDialog } from "../components/ChatDialogs";
 import { queueNames } from "../lib/modes";
@@ -647,7 +647,7 @@ function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
   const counts = auto.data ? autoCounts(auto.data, overview.data?.status.approvals_pending ?? 0) : null;
   const src = all.data ? sourceCounts(all.data, chats, Date.now()) : null;
   const queue = (modes.agents ?? []).filter((a) => a.configured && modes.modesOf(a.name)?.tasks);
-  const running = (auto.data?.agents ?? []).filter((a) => a.running.length > 0);
+  const running = auto.data ? busyAgents(auto.data) : [];
   const human = humanCounts(all.data ?? [], Date.now());
   const n = (v: number | undefined) => (v === undefined ? "—" : String(v));
   // 窄螢幕：收成一行摘要，清單才有位置
@@ -719,7 +719,7 @@ function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
             {running.map((a) => (
               <a key={a.name} className="mode-chip on" href={href({ page: "agent", name: a.name })}>
                 <AgentAvatar name={a.name} size="sm" icon={modes.agents?.find((x) => x.name === a.name)?.icon ?? null} />
-                <Txt value={a.name} /> {a.running.length}
+                <Txt value={a.name} /> {a.count}
               </a>
             ))}
           </span>

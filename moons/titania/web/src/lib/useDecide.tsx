@@ -3,7 +3,8 @@
 import { useState } from "react";
 import type { ApprovalView, ApproveResult } from "../api/types";
 import { Txt, type Fact, type ToastLink } from "../components/ui";
-import { actionLabel, approvalRisk, firstLines } from "./approvals";
+import { approvalFacts } from "../components/ApprovalSummary";
+import { actionLabel, approvalRisk } from "./approvals";
 import { sendText } from "./keyWarning";
 import { href } from "./router";
 import { clean } from "./text";
@@ -50,5 +51,5 @@ export const highRiskMessage = (a: ApprovalView) => `確定核准「${clean(acti
 export const highRiskFacts = (a: ApprovalView): Fact[] => [
   ["Agent", <Txt value={a.agent} />],
   ["風險", approvalRisk(a.action, a.summary).reason],
-  ["摘要", <Txt value={firstLines(a.summary, 3).head} />],
+  ...approvalFacts(a),
 ];

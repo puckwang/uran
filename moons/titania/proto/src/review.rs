@@ -168,6 +168,16 @@ pub struct ReplyView {
     pub edited: bool,
 }
 
+/// `approvals.text` 的結果：完整的摘要，與核准後要送出的全文 (留言、MR 描述；其他核准為 `None`)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalFull {
+    pub id: u64,
+    pub status: String,
+    pub summary: String,
+    pub text: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

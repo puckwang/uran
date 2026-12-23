@@ -148,7 +148,7 @@ log "agent folder"
 log "GitLab To-Do → Task List (polling at most every 60 s)"
 mr=""
 for _ in $(seq 1 60); do
-    mr=$(mcp main list_tasks '{}' 2>/dev/null | jq -r '.[] | select(.title | contains("MR !3")) | .id' | head -1 || true)
+    mr=$(mcp main list_tasks '{}' 2>/dev/null | jq -r '.[] | select(.title | contains("MR g/p!3")) | .id' | head -1 || true)
     [ -n "$mr" ] && break
     sleep 5
 done

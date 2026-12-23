@@ -48,6 +48,8 @@ pub mod dashboard;
 pub mod gitlab_watch;
 #[path = "quota_waits.rs"]
 pub mod quota_waits;
+#[path = "schedules.rs"]
+pub mod schedules;
 #[path = "usage_stats.rs"]
 pub mod usage_stats;
 
@@ -62,6 +64,18 @@ pub const APPROVAL_KEEP_DAYS: i64 = 30;
 const LIVE_APPROVAL_TASK: &str = "(approvals.task_id = 0 OR EXISTS (SELECT 1 FROM tasks WHERE tasks.id = approvals.task_id AND tasks.status != 'cancelled'))";
 /// 任務回合自己再 claim 它的任務 (事件，後接 session)
 const CLAIMED_IN_RUN: &str = "claimed in run ";
+/// 在對話中 claim (事件，後接對話 id)：每個回合是新的 session，對話才認得出之後是誰在處理
+const CLAIMED_IN_CHAT: &str = "claimed in chat ";
+/// 在 `uran agent` 的 session 中 claim (事件，後接 session)
+const CLAIMED_IN_SESSION: &str = "claimed in session ";
+
+/// 目前這次 claim 是誰做的 ([`Store::claimant`])
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Claimant {
+    Chat(String),
+    Session(String),
+}
+
 /// agent 要持有任務才能用的核准 (`approvals` 表的條件)。其他的在任務結束後仍有效：回覆 (`reply`)、套件與轉送由 uran 執行，
 /// 提問 (`ask`) 只供查詢
 const NEEDS_CLAIM: &str = "(action LIKE 'gitlab %' OR action IN ('related mrs', 'read mr', 'transfer'))";
@@ -220,6 +234,8 @@ pub struct Approval {
     pub decided_by: Option<String>,
     /// push 要核准的原因 (以空白分隔)；其他核准為 None
     pub reasons: Option<String>,
+    /// 摘要沒有列出要送出的全文 (以 [`Store::approval_body`] 看)
+    pub partial: bool,
 }
 
 /// WebUI 的通知 ([`Store::notice_add`])
@@ -235,10 +251,21 @@ pub struct Notice {
     pub seen: bool,
     /// 相關核准目前的狀態 (主對話的核准在 30 秒內可取消)
     pub approval_status: Option<String>,
+    /// 主對話的核准生效的時間 (epoch ms)；不會自動生效的通知為 None
+    pub due_ms: Option<i64>,
 }
 
-/// 要管理者注意、列入待處理 (鈴鐺) 的通知：push 的秘密與 key 形狀、批次分派暫停與放棄
-pub const ALERT_NOTICES: [&str; 5] = ["secret", "secret_pushed", "key_shape", "dispatch", "dispatch_dropped"];
+/// 要管理者注意、列入待處理 (鈴鐺) 的通知：push 的秘密與 key 形狀、批次分派暫停與放棄、
+/// 排程等你啟用與被暫停、開始不了的喚醒
+pub const ALERT_NOTICES: [&str; 7] = [
+    "secret",
+    "secret_pushed",
+    "key_shape",
+    "dispatch",
+    "dispatch_dropped",
+    "schedule",
+    "wake",
+];
 
 /// 保留的通知數
 pub const MAX_NOTICES: i64 = 500;
@@ -861,19 +888,27 @@ impl Store {
 
     /// queued → claimed (原子操作：同時兩個 agent claim 只有一個成功)。
     pub fn claim(&self, id: i64, agent: &str) -> Result<Task> {
-        self.claim_in(id, agent, None, "")
+        self.claim_in(id, agent, None, "", None)
     }
 
     /// 以核准接手 (核准 id、動作、內容的 hash)
     #[cfg(test)]
     pub fn claim_approved(&self, id: i64, agent: &str, approval: i64, action: &str, hash: &str) -> Result<Task> {
-        self.claim_in(id, agent, Some((approval, action, hash)), "")
+        self.claim_in(id, agent, Some((approval, action, hash)), "", None)
     }
 
     /// claim、消耗核准與事件在同一個交易內，任一個失敗時都不生效
     /// (不會留下「任務已 claim、agent 卻收到錯誤」的狀態，也不會用掉核准卻沒拿到任務)。
     /// `session`：提出的 session。它是這個任務執行中的任務回合時記下事件，[`Store::run_superseded`] 才知道是同一個回合接著做
-    pub fn claim_in(&self, id: i64, agent: &str, approval: Option<(i64, &str, &str)>, session: &str) -> Result<Task> {
+    /// `chat`：那個 session 是哪段對話的回合；都記下事件，總覽才知道任務由誰處理 ([`Store::claimant`])
+    pub fn claim_in(
+        &self,
+        id: i64,
+        agent: &str,
+        approval: Option<(i64, &str, &str)>,
+        session: &str,
+        chat: Option<&str>,
+    ) -> Result<Task> {
         if approval.is_some() {
             self.expire()?;
         }
@@ -897,11 +932,59 @@ impl Store {
                 .map_err(|e| self.db(e))?;
             if own {
                 self.event(id, "uran", &format!("{CLAIMED_IN_RUN}{session}"))?;
+            } else {
+                self.note_claimant(id, session, chat)?;
             }
             Ok(())
         })?;
         self.get(id)?
             .ok_or_else(|| Error::new(format!("task {id} does not exist")))
+    }
+
+    /// 記下接手任務的對話或 session ([`Store::claimant`]；已記下同一個時不重複)。任務回合只處理它自己的任務，
+    /// 回合中另外接手的不會有下一個回合：記 session，不記對話
+    pub fn note_claimant(&self, id: i64, session: &str, chat: Option<&str>) -> Result<()> {
+        let run: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM auto_runs WHERE session = ?1 AND ended_ms IS NULL)",
+                [session],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))?;
+        let (by, event) = match chat.filter(|_| !run) {
+            Some(c) => (Claimant::Chat(c.into()), format!("{CLAIMED_IN_CHAT}{c}")),
+            None if session.is_empty() => return Ok(()),
+            None => (
+                Claimant::Session(session.into()),
+                format!("{CLAIMED_IN_SESSION}{session}"),
+            ),
+        };
+        if self.claimant(id)?.as_ref() != Some(&by) {
+            self.event(id, "uran", &event)?;
+        }
+        Ok(())
+    }
+
+    /// 最近一次 claim 的對話或 session (沒有記下的為 `None`：升級前的紀錄)
+    pub fn claimant(&self, id: i64) -> Result<Option<Claimant>> {
+        let event: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT event FROM events WHERE task_id = ?1 AND actor = 'uran'
+                   AND (event LIKE ?2 || '%' OR event LIKE ?3 || '%')
+                   AND id > (SELECT MAX(id) FROM events WHERE task_id = ?1 AND event = 'claim')
+                 ORDER BY id DESC LIMIT 1",
+                params![id, CLAIMED_IN_CHAT, CLAIMED_IN_SESSION],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| self.db(e))?;
+        Ok(event.and_then(|e| {
+            e.strip_prefix(CLAIMED_IN_CHAT)
+                .map(|c| Claimant::Chat(c.into()))
+                .or_else(|| e.strip_prefix(CLAIMED_IN_SESSION).map(|s| Claimant::Session(s.into())))
+        }))
     }
 
     fn claim_row(&self, id: i64, agent: &str) -> Result<()> {
@@ -1234,12 +1317,12 @@ impl Store {
 
     /// 重新開啟 (`docs/tasks.md`「重新開啟」)：Thread 的任務 ([`Store::thread_task_reopen`]) 取消封存那段 Thread、
     /// 回到由它 claim；其他任務同 [`Store::requeue`]，另外允許 `done`。回傳取消封存的 Thread
-    pub fn reopen(&self, id: i64, actor: &str) -> Result<Option<String>> {
+    pub fn reopen(&self, agents: &chats::Agents, id: i64, actor: &str) -> Result<Option<String>> {
         let t = self
             .get(id)?
             .ok_or_else(|| Error::new(format!("task {id} does not exist")))?;
         if t.source == "thread" {
-            return self.thread_task_reopen(&t, actor).map(Some);
+            return self.thread_task_reopen(agents, &t, actor).map(Some);
         }
         self.requeue_from(id, actor, true, None).map(|()| None)
     }
@@ -1441,6 +1524,7 @@ impl Store {
             exec("UPDATE task_dispatch SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE self_tunings SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE chat_runs SET agent = ?2 WHERE agent = ?1")?;
+            exec("UPDATE schedules SET agent = ?2 WHERE agent = ?1")?;
             let ids: Vec<i64> = {
                 let mut q = self
                     .conn
@@ -2086,7 +2170,7 @@ impl Store {
 
     /// agent 請求核准；同樣的請求 (任務、agent、操作、內容 hash) 已在等待或已核准時回傳既有的 id。
     /// 每個 agent 最多 [`MAX_PENDING_PER_AGENT`] 筆等待中的 (各自計算；uran 自己的不限)，超過時拒絕；
-    /// agent 的請求一律經 [`Store::request_approval_within`] (依 Agent 的設定)。
+    /// agent 的請求一律經 [`Store::request_approval_of`] (依 Agent 的設定)。
     /// 提問 (`ask`) 只沿用等待中的：已回答的再問一次是新的提問 (已核准的提問不過期，不可永遠沿用舊的同意)。
     pub fn request_approval(
         &self,
@@ -2097,12 +2181,13 @@ impl Store {
         summary: &str,
         detail: &str,
     ) -> Result<i64> {
-        self.request_approval_within(task_id, agent, action, hash, summary, detail, MAX_PENDING_PER_AGENT)
+        self.request_approval_of(task_id, agent, action, hash, summary, detail, "", MAX_PENDING_PER_AGENT)
     }
 
-    /// 同 [`Store::request_approval`]，等待中的上限為 `max` (`agents.<名稱>.pending_approvals`)
+    /// 同 [`Store::request_approval`]，另記下核准後要送出的全文 `body` (和摘要在同一個 statement 寫入)；
+    /// 等待中的上限為 `max` (`agents.<名稱>.pending_approvals`)
     #[allow(clippy::too_many_arguments)]
-    pub fn request_approval_within(
+    pub fn request_approval_of(
         &self,
         task_id: i64,
         agent: &str,
@@ -2110,6 +2195,7 @@ impl Store {
         hash: &str,
         summary: &str,
         detail: &str,
+        body: &str,
         max: i64,
     ) -> Result<i64> {
         self.expire()?;
@@ -2127,17 +2213,20 @@ impl Store {
             return Ok(id);
         }
         let now = time::now_ms();
+        // 移除了看不見的字元時標示：摘要不是完整的請求 (主對話不能代核准)
+        let hidden = summary.chars().any(crate::sanitize::is_unsafe);
         let summary: String = summary
             .chars()
             .filter(|c| !crate::sanitize::is_unsafe(*c))
+            .chain(if hidden { crate::permits::CUT } else { "" }.chars())
             .take(MAX_SUMMARY)
             .collect();
         // 數量與寫入在同一個 statement：平行的請求不會一起超過
         let added = self
             .conn
             .execute(
-                "INSERT INTO approvals (task_id, agent, action, payload_hash, summary, detail, status, created_ms, expires_ms)
-                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8
+                "INSERT INTO approvals (task_id, agent, action, payload_hash, summary, detail, status, created_ms, expires_ms, body)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8, ?10
                  WHERE ?2 = 'uran' OR (SELECT COUNT(*) FROM approvals WHERE agent = ?2 AND status = 'pending') < ?9",
                 params![
                     task_id,
@@ -2148,7 +2237,8 @@ impl Store {
                     detail,
                     now,
                     now + APPROVAL_TTL_MS,
-                    max
+                    max,
+                    body
                 ],
             )
             .map_err(|e| self.db(e))?;
@@ -2161,6 +2251,17 @@ impl Store {
         let id = self.conn.last_insert_rowid();
         self.event(task_id, agent, &format!("approval_requested {id} {action}"))?;
         Ok(id)
+    }
+
+    /// 核准後要送出的全文；沒有記下 (不是留言或開 MR、舊的核准) 時為 `None`
+    pub fn approval_body(&self, id: i64) -> Result<Option<String>> {
+        self.conn
+            .query_row("SELECT body FROM approvals WHERE id = ?1", [id], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()
+            .map(|b| b.filter(|b| !b.is_empty()))
+            .map_err(|e| self.db(e))
     }
 
     /// agent 等待中的某個動作的核准數，不含內容 hash 相同的 (同樣的請求會沿用既有的 id)
@@ -2180,7 +2281,8 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "SELECT id, task_id, agent, action, summary, detail, status, created_ms, expires_ms, decided_by, reasons FROM approvals {filter} ORDER BY id"
+                "SELECT id, task_id, agent, action, summary, detail, status, created_ms, expires_ms, decided_by, reasons, \
+                 body != '' AND substr(summary, -length(body)) != body FROM approvals {filter} ORDER BY id"
             ))
             .map_err(|e| self.db(e))?;
         let rows = stmt
@@ -2197,6 +2299,7 @@ impl Store {
                     expires: time::rfc3339(r.get(8)?),
                     decided_by: r.get(9)?,
                     reasons: r.get(10)?,
+                    partial: r.get(11)?,
                 })
             })
             .map_err(|e| self.db(e))?;
@@ -2380,11 +2483,23 @@ impl Store {
 
     /// WebUI 的通知 (權限模式 notify、主對話的核准)：文字清除控制字元、截斷；保留最近 [`MAX_NOTICES`] 則
     pub fn notice_add(&self, agent: &str, kind: &str, text: &str, approval: Option<i64>) -> Result<i64> {
+        self.notice_add_due(agent, kind, text, approval, None)
+    }
+
+    /// 同 [`Store::notice_add`]，另記自動生效的時間 (epoch ms)
+    pub fn notice_add_due(
+        &self,
+        agent: &str,
+        kind: &str,
+        text: &str,
+        approval: Option<i64>,
+        due_ms: Option<i64>,
+    ) -> Result<i64> {
         let text: String = crate::sanitize::terminal_safe(text).chars().take(MAX_SUMMARY).collect();
         self.conn
             .execute(
-                "INSERT INTO notices (created_ms, agent, kind, text, approval_id) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![time::now_ms(), agent, kind, text, approval],
+                "INSERT INTO notices (created_ms, agent, kind, text, approval_id, due_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![time::now_ms(), agent, kind, text, approval, due_ms],
             )
             .map_err(|e| self.db(e))?;
         let id = self.conn.last_insert_rowid();
@@ -2424,7 +2539,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT n.id, n.created_ms, n.agent, n.kind, n.text, n.approval_id, n.seen, a.status
+                "SELECT n.id, n.created_ms, n.agent, n.kind, n.text, n.approval_id, n.seen, a.status, n.due_ms
                  FROM notices n LEFT JOIN approvals a ON a.id = n.approval_id ORDER BY n.id DESC LIMIT ?1",
             )
             .map_err(|e| self.db(e))?;
@@ -2439,6 +2554,7 @@ impl Store {
                     approval_id: r.get(5)?,
                     seen: r.get::<_, i64>(6)? != 0,
                     approval_status: r.get(7)?,
+                    due_ms: r.get(8)?,
                 })
             })
             .map_err(|e| self.db(e))?;
@@ -3156,6 +3272,30 @@ pub const THREAD_TASK_ASK: &str = "belongs to a thread and stays with it, so ask
 #[cfg(test)]
 mod tests {
 
+    /// 接手的對話或 session：只看最近一次 claim；任務回合中另外接手的記 session；同一個不重複記
+    #[test]
+    fn claimant_follows_the_latest_claim() {
+        let (_d, s) = store();
+        let id = s.add("t", "", "user").unwrap();
+        assert_eq!(s.claimant(id).unwrap(), None);
+        s.claim_in(id, "dev", None, "s1", Some("c1")).unwrap();
+        assert_eq!(s.claimant(id).unwrap(), Some(Claimant::Chat("c1".into())));
+        let n = s.last_event_id().unwrap();
+        s.note_claimant(id, "s2", Some("c1")).unwrap();
+        assert_eq!(s.last_event_id().unwrap(), n);
+        s.cancel(id).unwrap();
+        s.requeue(id, "web").unwrap();
+        // 沒帶 session 的 claim：不沿用上一次的
+        s.claim(id, "dev").unwrap();
+        assert_eq!(s.claimant(id).unwrap(), None);
+        let main = s.add("t", "", "user").unwrap();
+        s.claim(main, "dev").unwrap();
+        s.auto_run_start("dev", main, "s3").unwrap();
+        let extra = s.add("t", "", "user").unwrap();
+        s.claim_in(extra, "dev", None, "s3", Some("c3")).unwrap();
+        assert_eq!(s.claimant(extra).unwrap(), Some(Claimant::Session("s3".into())));
+    }
+
     #[test]
     fn concurrent_first_open_does_not_fail() {
         // daemon 與 `uran task` 同時第一次開啟：建檔的競態不可讓其中一方失敗
@@ -3281,7 +3421,8 @@ mod tests {
         let (t, s) = store();
         let id = s.request_approval(0, "main", "comment", "c", "x", "").unwrap();
         let path: String = s.conn.path().unwrap().into();
-        assert!(Path::new(&path).starts_with(t.path()));
+        // macOS 的暫存目錄 /var 是 /private/var 的 symlink，SQLite 回報的是實際路徑
+        assert!(Path::new(&path).starts_with(t.path().canonicalize().unwrap()));
         let other = Connection::open(&path).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         s.conn.busy_timeout(std::time::Duration::ZERO).unwrap();
@@ -3984,7 +4125,7 @@ mod tests {
         let waiting = || s.cancelled_unnotified().unwrap().iter().any(|t| t.id == a);
         s.event(a, "uran", "notified cancelled").unwrap();
         assert!(!waiting());
-        s.reopen(a, "web:u").unwrap();
+        s.reopen(&Default::default(), a, "web:u").unwrap();
         s.cancel(a).unwrap();
         assert!(waiting());
         // repo 任務不能送回
@@ -4431,7 +4572,7 @@ mod tests {
             }
             let events = s.task_events(id, 100).unwrap();
             assert!(events.iter().any(|e| e.2 == format!("approval_revoked {}", gone[0])));
-            s.reopen(id, "user").unwrap();
+            s.reopen(&Default::default(), id, "user").unwrap();
             s.claim(id, "main").unwrap();
             assert!(s.consume(gone[1], id, "main", "gitlab push", "h").is_err());
             s.cancel(id).unwrap();

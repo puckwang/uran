@@ -10,10 +10,11 @@
 - `/etc/squid/env/` (必要：否)：`access.conf` 引用的白名單檔，格式同 allowlist
     - uran 為每個 Environment 寫一個 `<名稱>.txt`，全域白名單為 `_global.txt`
     - uran 不掛載 `/etc/squid/allowlist.txt`，白名單都在這個目錄
+    - `ports.conf`：`host:port` 的放行規則，在 port 檢查之前以 `include` 載入；image 內建空檔
 
 `config/squid.conf` 已建入 image，不開放覆寫。
 
-`access.conf` 只能用 `src` 與 `dstdomain -n` 的 ACL，這兩種不觸發 DNS。uran 產生的規則見 [uran 設定](../../../docs/configuration.md#environments名稱)，內容如下：
+`access.conf` 只能用 `src` 與 `dstdomain -n` 的 ACL，這兩種不觸發 DNS。`ports.conf` 另用 `port`，以及放在最後的 `dst`。uran 產生的規則見 [uran 設定](../../../docs/configuration.md#environments名稱)，內容如下：
 
 ```
 acl uran_env_0 src 10.231.0.10/32

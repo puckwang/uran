@@ -305,8 +305,11 @@ export function Usage() {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = `uran-usage-${range}.json`;
+    // Safari 與 Firefox：連結要在 DOM 中，且下載開始前不可撤銷 blob URL，否則按了沒反應
+    document.body.append(a);
     a.click();
-    URL.revokeObjectURL(a.href);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
   };
   return (
     <div className="page">

@@ -77,6 +77,8 @@ it("任務事件：動作換成中文，對象照原文，不認得的不變", (
   expect(eventText("add thread 12")).toBe("開 Thread 任務 12");
   expect(eventText("add mr request for main")).toBe("建立 mr request for main");
   expect(eventText("claim")).toBe("接手");
+  expect(eventText("claimed in chat cccccccc")).toBe("在對話中接手 cccccccc");
+  expect(eventText("claimed in session 0123")).toBe("在 session 中接手 0123");
   expect(eventText("assign -")).toBe("取消指派");
   expect(eventText("assign main")).toBe("指派給 main");
   expect(eventText("requeue (was failed: x)")).toBe("重新排入 (was failed: x)");

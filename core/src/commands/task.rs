@@ -253,7 +253,7 @@ pub fn run(ctx: &Context, cmd: TaskCmd) -> Result<()> {
     Ok(())
 }
 
-/// `uran approval list|approve|deny`：agent 請求的操作只有在這裡核准後才會執行 (每次核准只能用一次)。
+/// `uran approval list|show|approve|deny`：agent 請求的操作只有在這裡核准後才會執行 (每次核准只能用一次)。
 pub fn approval(ctx: &Context, cmd: ApprovalCmd) -> Result<()> {
     let store = Store::open(&ctx.home)?;
     match cmd {
@@ -272,7 +272,28 @@ pub fn approval(ctx: &Context, cmd: ApprovalCmd) -> Result<()> {
                     terminal_safe(&a.agent),
                     terminal_safe(&a.action),
                     when(&clock, &a.expires),
-                    terminal_safe(&a.summary)
+                    // 一筆一行：留言與描述的換行改成空白 (內容不能假裝成另一筆)
+                    terminal_safe(&a.summary.replace(['\n', '\t'], " "))
+                );
+            }
+        }
+        ApprovalCmd::Show { id } => {
+            let a = store
+                .approval(id)?
+                .ok_or_else(|| Error::new(format!("no approval {id}")))?;
+            println!(
+                "approval {id} ({}, {}, task {}, {})\n  {}",
+                terminal_safe(&a.status),
+                terminal_safe(&a.agent),
+                a.task_id,
+                terminal_safe(&a.action),
+                indent(&a.summary)
+            );
+            if let Some(text) = store.approval_body(id)? {
+                println!(
+                    "\ntext to send ({} characters):\n  {}",
+                    text.chars().count(),
+                    indent(&text)
                 );
             }
         }

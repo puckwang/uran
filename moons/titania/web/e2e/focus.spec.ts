@@ -44,7 +44,7 @@ test("核准：鍵盤處理後焦點在下一筆的標題，最後一筆處理�
   await page.request.get("/__e2e/approvals?many=3");
   await login(page);
   await page.goto("/#/approvals?kind=package");
-  const card = (n: number) => page.locator(".ap-card").filter({ hasText: `pkg-${n} ` });
+  const card = (n: number) => page.locator(".ap-card").filter({ hasText: `npm 套件 pkg-${n}` });
   await card(0).getByRole("button", { name: "核准", exact: true }).focus();
   await page.keyboard.press("Enter");
   await expect(card(0)).toHaveCount(0);
@@ -90,14 +90,14 @@ test("送出中的按鈕保留焦點，再按不重複送出", async ({ page }) 
   await page.request.get("/__e2e/delay?clear=1");
 });
 
-test("對話：開始後焦點在輸入框；允許後焦點在詢問的卡片", async ({ page }) => {
+test("對話：開始後不自動進入輸入框；允許後焦點在詢問的卡片", async ({ page }) => {
   await login(page);
   await page.goto("/#/chats/new");
   await page.getByRole("textbox", { name: "第一句" }).fill("改 README");
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/#\/chats\/[0-9a-f-]{36}$/);
-  await expect(page.getByRole("textbox", { name: "下一句" })).toBeFocused();
-  await page.keyboard.type("接著打");
+  await expect(page.getByRole("textbox", { name: "下一句" })).not.toBeFocused();
+  await page.getByRole("textbox", { name: "下一句" }).fill("接著打");
   await expect(page.getByRole("textbox", { name: "下一句" })).toHaveValue("接著打");
   const allow = page.getByRole("button", { name: "允許", exact: true });
   await expect(allow).toBeVisible({ timeout: 15_000 });

@@ -767,7 +767,7 @@ mod tests {
             let run = s.auto_run_start_by("main", id, "b-run", true).unwrap();
             let q = s.ask(id, "main", "which?").unwrap();
             s.answer(q, "this", "user").unwrap();
-            s.claim_in(id, "main", None, session).unwrap();
+            s.claim_in(id, "main", None, session, None).unwrap();
             assert_eq!(s.run_superseded(run).unwrap(), superseded, "{session:?}");
             Runner::with(vec![ended(id, run)]).reap(&s, &env);
             assert_eq!(claimed(id), superseded, "{session:?}");

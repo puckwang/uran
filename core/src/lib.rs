@@ -4,6 +4,7 @@
 //! binary (`main.rs`) 只負責解析參數與輸出錯誤，邏輯都在這裡，整合測試也可直接呼叫。
 
 pub mod agents;
+mod approval_text;
 pub mod assets;
 pub mod audit;
 pub mod claude;
@@ -26,6 +27,7 @@ pub mod registry;
 pub mod repo_state;
 pub mod sanitize;
 pub mod secrets;
+pub mod ssh;
 pub mod tasks;
 pub mod terms;
 pub mod time;

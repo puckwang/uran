@@ -21,11 +21,11 @@
 | | 沒有鎖時拒絕 |
 | `GET /api/agents` | Agent：狀態，與[工作模式](modes.md)的 `modes`、`coordinates`、`thread_depth`、`effort` (設定外的名稱為空、`1`、`null`) |
 | | 工作模式總覽 (Agent × 模式) 與「有沒有 Agent 開任務佇列」(`configured` 且 `modes` 含 `tasks`) 都由這份清單算 |
-| `GET /api/agents/detail?name=` | Agent 的設定 (含 `modes`、`coordinates`、`thread_depth`、`effort`、`approves`；`approves` 沒設時為預設的清單)、用量 |
-| `POST /api/agents/save` | 儲存設定：Environment、模型、permission mode、工作模式 (`modes`)、可指揮的其他 Agent (`coordinates`)、Thread 層數 (`thread_depth`)、`effort`、代你核准的請求 (`approves`)、頭像的圖示 (`icon`)、同時執行的任務 (`parallel`)、`compact`、`compact_tokens`、`context_1m`、`subagent_model`、`read_gate`、等待中的核准上限 (`pending_approvals`、`pending_per_action`；省略時保留原值，`null` 為預設，調高時稽核記 `loosening`)、配額用完後 (`quota_resume`：`auto`、`notify`、`off`；省略時保留原值，`null` 為 `auto`) |
-| | `modes`：`coordinate`、`tasks` (對話不列)；`coordinates`：Agent 名稱 (不含自己) 或 `["*"]`；`thread_depth`：1..=3；`effort`：`low`、`medium`、`high`、`xhigh`、`max`；`approves`：[可代核准的名稱](../configuration.md#agents名稱)，位元組完全相等、不重複，空為關閉 |
-| | `modes`、`thread_depth`、`effort`、`approves` 省略時保留原值 (新建時為空、`1`、預設、預設；`modes`、`thread_depth`、`approves` 不接受 `null`，`effort` 的 `null` 為預設)；`icon`、`parallel` 省略時為無、`1`；其餘省略或 `null` 為預設，範圍見 [`agents.<名稱>`](../configuration.md#agents名稱) |
-| | 開模式、多了可指揮的 Agent (含改成 `*`)、層數變大、多了代你核准的請求為放寬 (稽核記 `loosening`) |
+| `GET /api/agents/detail?name=` | Agent 的設定 (含 `modes`、`coordinates`、`thread_depth`、`effort`、`approves`、`conduct`；`approves`、`conduct` 沒設時為預設)、用量 |
+| `POST /api/agents/save` | 儲存設定：Environment、模型、permission mode、工作模式 (`modes`)、可指揮的其他 Agent (`coordinates`)、Thread 層數 (`thread_depth`)、`effort`、代你核准的請求 (`approves`)、指揮的細項 (`conduct`)、頭像的圖示 (`icon`)、同時執行的任務 (`parallel`)、`compact`、`compact_tokens`、`context_1m`、`subagent_model`、`read_gate`、等待中的核准上限 (`pending_approvals`、`pending_per_action`；省略時保留原值，`null` 為預設，調高時稽核記 `loosening`)、配額用完後 (`quota_resume`：`auto`、`notify`、`off`；省略時保留原值，`null` 為 `auto`) |
+| | `modes`：`coordinate`、`tasks` (對話不列)；`coordinates`：Agent 名稱 (不含自己) 或 `["*"]`；`thread_depth`：1..=3；`effort`：`low`、`medium`、`high`、`xhigh`、`max`；`approves`：[可代核准的名稱](../configuration.md#agents名稱)，位元組完全相等、不重複，空為關閉；`conduct`：[9 個欄位](../configuration.md#agents名稱)的物件，省略的欄位為預設，不認得的欄位、超出範圍、`max_active` 大於 `max_tree` 時拒絕 |
+| | `modes`、`thread_depth`、`effort`、`approves`、`conduct` 省略時保留原值 (新建時為空、`1`、預設、預設、預設；`modes`、`thread_depth`、`approves`、`conduct` 不接受 `null`，`effort` 的 `null` 為預設)；`icon`、`parallel` 省略時為無、`1`；其餘省略或 `null` 為預設，範圍見 [`agents.<名稱>`](../configuration.md#agents名稱) |
+| | 開模式、多了可指揮的 Agent (含改成 `*`)、層數變大、多了代你核准的請求、`conduct` 放寬為放寬 (稽核記 `loosening`) |
 | `POST /api/agents/file` | 寫入 `CLAUDE.md` 或 Tool 權限：`{name, file: memory\|settings, text, base}`，`base` 為開頁時 `memory_sha256` 或 `settings_sha256`；檔案之後被改過時 409。回傳 `{text, sha256}`：存好的內容在頁面上的樣子 (遮蔽秘密與隱藏字元) 與它的 SHA-256，作為接著儲存的 `base` |
 | `POST /api/agents/delete` | 刪除 Agent：`{name}` |
 | | 有 session、持有或被指定任務時拒絕 |
@@ -59,6 +59,7 @@
 | | 回覆 (`reply`) 的核准可帶 `{text, confirm}`：編輯後的內容，body 上限 192 KiB；`confirm` 選用，見[內容像金鑰](gitlab.md#內容像金鑰)；其他核准與拒絕的 body 只能是 `{}` |
 | `GET /api/approvals/{id}/reply` | Agent 提出的回覆：`{id, task_id, agent, kind, project, iid, body, sha256, status, edited}` |
 | | `body` 是 markdown 原文，遮蔽秘密；不是回覆的核准回錯誤 |
+| `GET /api/approvals/{id}/text` | 核准的完整摘要與要送出的全文：`{id, status, summary, text}`，遮蔽秘密；沒有全文時 `text` 為 `null` |
 | `GET /api/tasks/{id}/drafts` | MR 任務上 bot 的 draft note：`{total, drafts: [{id, note, truncated, path, line, reply, task_id, task_ended}]}`，最多 20 則 |
 | | `task_id`：建立這則 draft 的任務 (core 的任務事件)，不知道時 `null`；`task_ended`：那個任務已取消或失敗 |
 | `POST /api/tasks/{id}/drafts/publish` | 送出 bot 在這個 MR 上、清單上看過的 draft note：body `{draft_ids}` (1 到 20 個，不重複)，結果 `{published, total, failed?}`：中途失敗時 `failed` 為原因，`published` 為已送出的數量 |
@@ -66,13 +67,14 @@
 | | 不是 MR 任務、draft note 不屬於這個 MR 都回錯誤 |
 | `GET /api/audit?source=&days=&q=&page=&size=` | 稽核 |
 | `GET`、`POST /api/settings/network`、`POST …/network/remove` | 網路白名單；清單每筆 `{domain, include_subdomains, paused}` |
-| | 移除的回覆帶 `covered_by` (字串，沒有則省略)：仍允許這個網域的萬用項目，agent 還連得到；加入暫停中的網域回錯誤，說明要恢復 |
+| | 移除的回覆帶 `covered_by` (字串，沒有則省略)：仍允許它的萬用項目，或 SSH 金鑰 (`ssh.<名稱>`)，agent 還連得到；加入暫停中的網域回錯誤，說明要恢復 |
 | `POST /api/settings/network/pause` | 暫停或恢復一筆：`{domain, paused}`，`domain` 為清單上的原樣 (規則同移除) |
 | `GET`、`POST /api/settings/packages`、`POST …/packages/remove` | 套件白名單 |
 | | 移除一次可多個：`{packages: [{ecosystem, name}]}`，1 到 500 個、不重複；有一個不在白名單就整批不移除，只重建 portia 一次 |
 | `GET`、`POST /api/settings/config`、`POST …/config/cancel` | 設定：目前值、儲存、取消提案 |
 | `POST /api/settings/config/check` | 儲存前檢查：這些變更是否使 GitLab 任務停止處理 (不寫入) |
 | `GET /api/notices` | 給管理者的通知 (例如 push 被秘密掃描擋下)，新的在前 |
+| | 主對話的核准帶 `due_ms`：生效的時間 (epoch ms)，不會自動生效時為 `null` |
 | `GET /api/terms` | 條款風險：驗證方式、可觸發的人數與名單、警告 |
 | `GET`、`POST /api/settings/secrets` | Secret：是否已設定與更新時間、寫入 |
 | `GET /api/settings/version` | 版本 |
@@ -82,13 +84,14 @@
 | `GET /api/agents/usage` | 每個 agent 的 CPU、RAM、Swap、Background 與程序，含所有 Environment 容器 |
 | `GET /api/tasks/{id}/events` | 任務本身、事件、來源類型，與 MR／Issue、專案的 GitLab 連結 |
 | `/api/chats…` | 對話，見[對話的 API](chats.md#前端-api) |
+| `/api/schedules…` | 排程，見[排程的 API](schedules.md#前端-api) |
 | `/api/gitlab/…` | GitLab 頁與總覽的 GitLab widget，見 [GitLab 頁的 API](gitlab.md#前端-api) |
 | `GET`、`POST /api/settings/upstreams` | 私有 registry：清單、新增 `{ecosystem, name, url, auth, credential?, ca?, allow_http?, public_redirect?}` |
 | `POST /api/settings/upstreams/remove`、`…/order` | 移除 `{ecosystem, name}`、順序 `{ecosystem, names}` |
 | `POST /api/settings/upstreams/redirect` | redirect 到公有 registry 時的處理：`{ecosystem, name, public_redirect: deny\|next}`，改成 `next` 為放寬 (稽核記 `loosening`) |
 | `POST /api/repos/remove` | 刪除登記：`{agent, path}` |
 | `GET /api/settings/migrations`、`POST …/migrations/apply` | 等待確認的設定遷移、套用 `{name}` |
-| `GET /api/auto` | 任務回合的狀態：執行中、等待中、執行紀錄、完成序列 |
+| `GET /api/auto` | 總覽的看板：執行中的任務回合、其他處理中的任務 (`active`：Thread 的任務、在對話或 session 中接手的)、等待中、執行紀錄、完成序列 |
 | `GET /api/mirrors` | mirror 清單 |
 | `POST /api/mirrors/delete` | 刪除沒有使用的 mirror：`{project_id}` |
 | | 有 repo 登記、workspace 的資料夾仍借用它，或 workspace 掃描不完時拒絕 |
@@ -197,6 +200,8 @@
     - `chats.threads` 只回這段對話的 Thread
 - **權限詢問：`chats.permit`**：`request_id` 要是這段對話等待中的那一個，輸入的 SHA-256 相符
     - 詢問只接受來自對話所屬 Environment 固定 IP、session id 是主機紀錄中執行中的回合
+- **排程：`schedules.*`**：規則見[排程](schedules.md#前端-api)；core 重新檢查 Agent 存在、cron 算得出下一次
+    - 回傳的名稱與內容遮蔽秘密；修改時只能改定期排程，不能改喚醒
 - **私有 registry：`upstreams.*`**：規則與套用同 `uran package upstream`，憑證存成秘密後不回傳
 - **設定遷移：`migrations.apply`**：只套用名稱相符、等待確認的遷移，內容由 core 產生
 - **轉送：`forward.*`**：daemon 在 `127.0.0.1:<port>` 監聽
@@ -223,7 +228,7 @@
 | 寫入 | 60 | |
 | Secret 寫入，含私有 registry 的新增 | 5 | |
 | 開始對話、送出下一句 | 20 | |
-| GitLab 頁的讀取：`gitlab.list`、`gitlab.item`、`gitlab.mine`、`gitlab.watch_list` | 120 | |
+| GitLab 頁的讀取：`gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list` | 120 | |
 | GitLab 頁的寫入：`gitlab.update`、`gitlab.watch` | 30 | |
 | 其他帳號登入失敗 | 30 | |
 | `web.user` 登入失敗 | 20 | `web_login_failed_suppressed` |

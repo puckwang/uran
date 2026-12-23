@@ -1,4 +1,4 @@
-//! WebUI 的 GitLab 頁 (`web_list`、`web_item`、`web_mine`、`web_watch`、`web_update`)：使用者本人在 WebUI 的操作，
+//! WebUI 的 GitLab 頁 (`web_list`、`web_item`、`web_milestones`、`web_mine`、`web_watch`、`web_update`)：使用者本人在 WebUI 的操作，
 //! 經 core 驗證後交來。範圍同 agent (扣掉排除)，機密 Issue 一律拒絕，不檢查 `gitlab.allow.*`。
 //! 參數在組成 GitLab 網址前逐項檢查，值一律以 [`encode`] 編碼或為數字；回傳只挑固定欄位並清除控制字元。
 
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::checkout::scoped_project;
 use crate::config::{Init, valid_username};
 use crate::gitlab::{GitLab, Kind, encode, valid_discussion_id};
-use crate::listing::{List, ListArgs};
+use crate::listing::{List, ListArgs, WebFilters};
 use crate::{clean, clean_clipped};
 
 /// 清單每頁筆數 (同 agent 的清單)
@@ -28,6 +28,8 @@ const PIPELINES_PAGE: usize = 20;
 const JOBS_PAGE: usize = 100;
 /// 專案 label 的上限 (選單用)
 pub const MAX_LABELS_SHOWN: usize = 200;
+/// 專案 milestone 的上限 (選單用；GitLab 一頁的上限)
+pub const MAX_MILESTONES: usize = 100;
 /// 追蹤一次查詢的項目數上限
 pub const MAX_WATCH: usize = 200;
 /// 「提到我」：最近幾天的 To-Do
@@ -182,6 +184,21 @@ pub struct WebListArgs {
     #[serde(default)]
     pub author: Option<String>,
     #[serde(default)]
+    pub assignee: Option<String>,
+    #[serde(default)]
+    pub reviewer: Option<String>,
+    #[serde(default)]
+    pub milestone: Option<String>,
+    #[serde(default)]
+    pub draft: Option<bool>,
+    #[serde(default)]
+    pub target: Option<String>,
+    /// 最近多久內更新的：`1d`、`7d`、`30d`、`90d`
+    #[serde(default)]
+    pub updated: Option<String>,
+    #[serde(default)]
+    pub sort: Option<String>,
+    #[serde(default)]
     pub page: Option<u32>,
 }
 
@@ -203,11 +220,28 @@ fn list_path(k: Kind, project: Option<u64>, cfg: &Init) -> String {
 pub async fn list(gl: &GitLab, cfg: &Init, a: WebListArgs) -> Result<Value, String> {
     let k = kind(&a.kind)?;
     let page = page(a.page)?;
+    let days = match a.updated.as_deref() {
+        None => None,
+        Some("1d") => Some(1),
+        Some("7d") => Some(7),
+        Some("30d") => Some(30),
+        Some("90d") => Some(90),
+        Some(_) => return Err("updated must be 1d, 7d, 30d or 90d".into()),
+    };
     let la = ListArgs {
         search: a.search,
         state: a.state,
         labels: a.labels,
         author: a.author,
+        reviewer: a.reviewer,
+        web: WebFilters {
+            assignee: a.assignee,
+            milestone: a.milestone,
+            draft: a.draft,
+            target: a.target,
+            updated_after: days.map(|d| crate::time::now_ms() - d * 86_400_000),
+            sort: a.sort,
+        },
         ..Default::default()
     };
     let q = crate::listing::filters(if k == Kind::Mr { List::Mrs } else { List::Issues }, &la)?;
@@ -614,13 +648,18 @@ async fn changes(gl: &GitLab, project: u64, iid: u64, page: u32) -> Result<Value
     Ok(json!({"items": items, "page": page, "next_page": next}))
 }
 
+/// 選單的搜尋字 → GitLab 的參數 (`&search=…`，沒有時為空)
+fn search_query(search: Option<&str>) -> Result<String, String> {
+    match search {
+        Some(t) if crate::listing::text_ok(t, 100) => Ok(format!("&search={}", encode(t))),
+        Some(_) => Err("search must be 1 to 100 characters on one line".into()),
+        None => Ok(String::new()),
+    }
+}
+
 /// 專案 (含上層群組) 的 label，最多 [`MAX_LABELS_SHOWN`] 個；`search` 時只取符合的 (超過上限時前端以搜尋縮小)
 async fn project_labels(gl: &GitLab, project: u64, search: Option<&str>) -> Result<Value, String> {
-    let q = match search {
-        Some(t) if crate::listing::text_ok(t, 100) => format!("&search={}", encode(t)),
-        Some(_) => return Err("search must be 1 to 100 characters on one line".into()),
-        None => String::new(),
-    };
+    let q = search_query(search)?;
     let mut raw = Vec::new();
     for page in 1..=2 {
         let v = gl
@@ -678,6 +717,50 @@ pub async fn item(gl: &GitLab, cfg: &Init, a: WebItemArgs) -> Result<Value, Stri
     }?;
     out["path"] = json!(path);
     Ok(out)
+}
+
+// ---------------------------------------------------------------- web_milestones
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebMilestonesArgs {
+    pub project_id: u64,
+    /// 搜尋字 (1..=100 字元，GitLab 比對標題與說明)
+    #[serde(default)]
+    pub search: Option<String>,
+}
+
+/// 專案可用的 milestone (含上層群組的，只列進行中的)，最多 [`MAX_MILESTONES`] 個；超過時以 `search` 縮小
+async fn milestones(gl: &GitLab, cfg: &Init, a: WebMilestonesArgs) -> Result<Value, String> {
+    if !id_ok(a.project_id) {
+        return Err("invalid project".into());
+    }
+    let q = search_query(a.search.as_deref())?;
+    let p = scoped_project(gl, cfg, a.project_id).await?;
+    let raw = gl
+        .web_get(&format!(
+            "/projects/{}/milestones?state=active&include_ancestors=true{q}&per_page={MAX_MILESTONES}",
+            a.project_id
+        ))
+        .await?;
+    let raw = raw.as_array().map(Vec::as_slice).unwrap_or_default();
+    let items: Vec<Value> = raw
+        .iter()
+        .take(MAX_MILESTONES)
+        .filter_map(|m| {
+            let id = m.get("id").and_then(Value::as_u64).filter(|i| id_ok(*i))?;
+            let title = s(m, "title", 255);
+            (!title.is_empty())
+                .then(|| json!({"id": id, "title": title, "group": m.get("group_id").is_some_and(Value::is_u64)}))
+        })
+        .collect();
+    Ok(json!({
+        "items": items,
+        "more": raw.len() >= MAX_MILESTONES,
+        "project_id": a.project_id,
+        // core 再以自己的範圍確認一次
+        "path": clean(&p.path_with_namespace, 255, true),
+    }))
 }
 
 // ---------------------------------------------------------------- web_mine
@@ -1512,6 +1595,7 @@ pub async fn dispatch(gl: &GitLab, cfg: &Init, op: &str, args: Value) -> Result<
     match op {
         "web_list" => list(gl, cfg, serde_json::from_value(args).map_err(parse)?).await,
         "web_item" => item(gl, cfg, serde_json::from_value(args).map_err(parse)?).await,
+        "web_milestones" => milestones(gl, cfg, serde_json::from_value(args).map_err(parse)?).await,
         "web_mine" => {
             mine(
                 gl,

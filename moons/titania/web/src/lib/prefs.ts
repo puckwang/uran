@@ -80,5 +80,8 @@ export const CHAT_WIDTHS = ["narrow", "normal", "wide", "full"] as const;
 export type ChatWidth = (typeof CHAT_WIDTHS)[number];
 export const chatWidth = prefStore<ChatWidth>("uran.chats.contentWidth", (raw) => (CHAT_WIDTHS as readonly string[]).includes(raw ?? "") ? (raw as ChatWidth) : "normal");
 
+/** 對話中的圖片自動顯示 (預設按了才讀取) */
+export const chatImagesAuto = prefStore<string>("uran.chats.images", (raw) => (raw === "auto" ? "auto" : "click"));
+
 /** 對話中顯示所有 tool 呼叫 (預設只顯示正在執行的) */
 export const chatToolsShown = prefStore<string>("uran.chats.tools", (raw) => (raw === "shown" ? "shown" : "hidden"));

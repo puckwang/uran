@@ -1,7 +1,9 @@
 // 對話頁的顯示邏輯 (docs/web/chats.md)：事件合併、分組 (tool 呼叫與結果、權限詢問與回答)、長內容收合、
 // 截斷標示、看不見的字元換成 �、權限詢問的狀態與剩餘時間、送出的文字檢查。全部是純函式。
 
-import type { ChatEvent, ChatView, PermitView } from "../api/types";
+import type { ChatEvent, ChatImage, ChatView, PermitView } from "../api/types";
+import { visibleImages } from "./chatImages";
+import { noticeText } from "./coreText";
 import { clean } from "./text";
 import { checkText, RUST_BLANK, type Check } from "./validate";
 
@@ -86,6 +88,13 @@ export function mergeEvents(have: readonly ChatEvent[], incoming: readonly ChatE
 export const CACHED_CHATS = 8;
 /** 單一對話超過這個事件數時不留 (避免長對話佔用記憶體；再開時從頭讀) */
 export const CACHED_EVENTS = 5000;
+/** 單一對話的文字合計超過這個長度時也不留 (一段對話的紀錄可以到 64 MiB) */
+export const CACHED_CHARS = 16 * 1024 * 1024;
+
+/** 事件的文字合計長度 (tool 的輸入與輸出佔絕大部分) */
+export function textLength(events: readonly ChatEvent[]): number {
+  return events.reduce((n, e) => n + (e.text?.length ?? 0) + (e.input?.length ?? 0), 0);
+}
 
 /**
  * 最近開過的對話 (對話資訊與事件)：最多 max 段，超過時丟掉最久沒用的；事件太多的不留。
@@ -96,6 +105,7 @@ export class ChatCache<C, E> {
   constructor(
     private readonly max = CACHED_CHATS,
     private readonly maxEvents = CACHED_EVENTS,
+    private readonly fits: (events: E[]) => boolean = () => true,
   ) {}
   get(id: string): { chat: C; events: E[] } | undefined {
     const v = this.items.get(id);
@@ -106,7 +116,7 @@ export class ChatCache<C, E> {
   }
   put(id: string, v: { chat: C; events: E[] }): void {
     this.items.delete(id);
-    if (v.events.length > this.maxEvents) return;
+    if (v.events.length > this.maxEvents || !this.fits(v.events)) return;
     this.items.set(id, v);
     while (this.items.size > this.max) {
       const oldest = this.items.keys().next().value;
@@ -131,7 +141,7 @@ export const REBASE = 50;
  * 即時更新訂閱的起點 (`after`)：起點不變時，推送的是起點之後的事件 (最多 200 筆，mergeEvents 去重)，
  * 不必每來一批就以新的 `after` 重新訂閱 (訂閱改變時整條串流要重新連線)。
  * 最後一筆比起點多 REBASE 個序號以上、還沒有起點、或起點比最後一筆新 (換了對話) 時才換成最後一筆。
- * REBASE 小於一次的上限 (200)：推送一定在填滿之前換起點
+ * REBASE 小於一次的筆數上限 (200)：推送不會因筆數而填滿；因大小 (約 768 KiB) 填滿時帶 `more`，由 useChat 接著讀
  */
 export function streamBase(base: number | null, last: number): number {
   if (base === null || last < base || last - base >= REBASE) return last;
@@ -162,8 +172,10 @@ export type Item =
   /** startedMs：呼叫的時間 (結果單獨出現時為 null) */
   | { kind: "tool"; seq: number; tool: string; input: string; inputTruncated: boolean; summary: string; result: ToolResult | null; startedMs: number | null }
   /** 權限詢問：allow 為 null 時還沒有回答 (或回合已結束)；text 為逾時等原因 */
-  | { kind: "permit"; seq: number; tool: string; input: string; truncated: boolean; allow: boolean | null; answeredMs: number | null; reason: string; /** 沒有詢問、依先前的允許自動允許的規則 */ auto?: string }
+  | { kind: "permit"; seq: number; tool: string; input: string; truncated: boolean; allow: boolean | null; answeredMs: number | null; reason: string; /** 沒有詢問、依先前的允許自動允許的規則 */ auto?: string; /** 代你回答的主對話的 Agent */ by?: string }
   | { kind: "end"; seq: number; text: string; error: boolean; truncated: boolean; durationMs: number | null; tokens: { input: number; output: number } | null }
+  /** tool 結果裡的圖片：和 tool 呼叫分開，隱藏 tool 呼叫時仍看得到 */
+  | { kind: "images"; seq: number; images: { image: ChatImage; n: number }[] }
   | { kind: "other"; seq: number; name: string };
 
 /** 內容相同的項目 (欄位都是純值，或只有一層的 result、tokens) */
@@ -192,19 +204,67 @@ const TAIL_MAX = 80;
 /** 清單項目或表格列：結尾的表情是內容 (例如每項的狀態)，不是反應 */
 const LIST_LINE = /^\s*(?:[-*+]|\d+[.)]|\|)\s/;
 
+/** 沒有新資訊的短句 (整句比對，不分大小寫)：和表情一起出現時只留表情 */
+const ACKS = new Set([
+  ...["好", "好的", "好喔", "好啊", "好了", "嗯", "收到", "收到了", "已收到", "了解", "瞭解", "知道了", "明白", "明白了", "沒問題"],
+  ...["完成", "完成了", "已完成", "做好了", "已處理", "處理好了", "處理中", "謝謝", "感謝", "不客氣"],
+  ...["ok", "okay", "done", "got it", "on it", "thanks", "thank you"],
+]);
+/** 不是表示收到的表情：和「已完成」並列時要看得到文字 */
+const NOT_ACK = /[❌✖⚠🚫⛔🛑❓❔❗❕👎]/u;
+
+/** 去掉表情後只剩沒有資訊的短句 (可多行，表情在哪裡都算) 時為第一個表情；不是時為 null */
+function ackOnly(t: string): Reaction | null {
+  if ([...t].length > TAIL_MAX || NOT_ACK.test(t)) return null;
+  const emoji = new RegExp(EMOJI, "u").exec(t);
+  if (!emoji) return null;
+  const parts = t
+    .replace(new RegExp(EMOJI, "gu"), "\n")
+    .split(/[\n，,、。.!！~～]+/)
+    .map((x) => x.trim().toLowerCase())
+    .filter((x) => x !== "");
+  return parts.length > 0 && parts.every((x) => ACKS.has(x)) ? emoji[0] : null;
+}
+
 /**
- * 回覆的表情反應：整則只有一個表情，或短的單行回覆結尾是常用的反應表情 (前面有空白；清單項目與表格列除外)。
+ * 回覆的表情反應：整則只有一個表情或表情加沒有資訊的短句 (`收到 👍`)，或短的單行回覆結尾是常用的反應表情 (前面有空白；清單項目與表格列除外)。
  * 回傳表情與去掉表情後的文字 (空字串時不顯示為回覆)；不是時為 null
  */
 export function reactionOf(text: string): { reaction: Reaction; rest: string } | null {
   const t = text.trim();
   const only = ONLY.exec(t);
   if (only) return { reaction: only[1]!, rest: "" };
+  const ack = ackOnly(t);
+  if (ack !== null) return { reaction: ack, rest: "" };
   if ([...t].length > TAIL_MAX || t.includes("\n") || LIST_LINE.test(t)) return null;
   const tail = TAIL.exec(t);
   const base = (x: string) => x.replace(/\u{FE0F}/gu, "");
   if (!tail || !REACTIONS.some((e) => base(e) === base(tail[2]!))) return null;
   return { reaction: tail[2]!, rest: t.slice(0, tail.index).trimEnd() };
+}
+
+/** 清理過的文字 (每個事件只算一次)：長的對話每次更新都要重組項目，不重新掃描全部的文字 */
+interface Cleaned {
+  text: string;
+  input: string;
+  summary: string;
+  reaction: ReturnType<typeof reactionOf>;
+}
+const cleanedEvents = new WeakMap<ChatEvent, Cleaned>();
+function cleaned(e: ChatEvent): Cleaned {
+  let c = cleanedEvents.get(e);
+  if (c === undefined) {
+    const text = cleanBlock(e.text);
+    c = {
+      text,
+      input: cleanBlock(e.input),
+      summary: e.kind === "tool_use" ? toolSummary(e.input) : "",
+      // 截斷的文字結尾不是真正的結尾
+      reaction: e.kind === "text" && e.truncated !== true ? reactionOf(text) : null,
+    };
+    cleanedEvents.set(e, c);
+  }
+  return c;
 }
 
 /**
@@ -224,9 +284,7 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
         out.push({ kind: "notice", seq: e.seq, text: shown(e.text, e.truncated === true) });
         break;
       case "text": {
-        const text = cleanBlock(e.text);
-        // 截斷的文字結尾不是真正的結尾
-        const r = e.truncated === true ? null : reactionOf(text);
+        const { text, reaction: r } = cleaned(e);
         let user: Extract<Item, { kind: "user" }> | undefined;
         for (let k = out.length - 1; k >= 0 && r !== null; k--) {
           const it = out[k]!;
@@ -242,21 +300,23 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
         break;
       }
       case "tool_use": {
-        const item = { kind: "tool" as const, seq: e.seq, tool: clean(e.tool ?? "?"), input: cleanBlock(e.input), inputTruncated: e.truncated === true, summary: toolSummary(e.input), result: null, startedMs: e.ts_ms };
+        const item = { kind: "tool" as const, seq: e.seq, tool: clean(e.tool ?? "?"), input: cleaned(e).input, inputTruncated: e.truncated === true, summary: cleaned(e).summary, result: null, startedMs: e.ts_ms };
         out.push(item);
         openTools.push({ turn: e.turn, id: e.tool_use_id, item });
         break;
       }
       case "tool_result": {
-        const result = { text: cleanBlock(e.text), error: e.error === true, truncated: e.truncated === true };
+        const result = { text: cleaned(e).text, error: e.error === true, truncated: e.truncated === true };
         const i = openTools.findIndex((t) => t.turn === e.turn && t.id === e.tool_use_id);
         if (i >= 0) openTools.splice(i, 1)[0]!.item.result = result;
         else out.push({ kind: "tool", seq: e.seq, tool: "", input: "", inputTruncated: false, summary: "", result, startedMs: null });
+        const images = visibleImages(e.images);
+        if (images.length > 0) out.push({ kind: "images", seq: e.seq, images });
         break;
       }
       case "permit": {
         if (e.allow === null || e.allow === undefined) {
-          const item = { kind: "permit" as const, seq: e.seq, tool: clean(e.tool ?? "?"), input: cleanBlock(e.input), truncated: e.truncated === true, allow: null, answeredMs: null, reason: "" };
+          const item = { kind: "permit" as const, seq: e.seq, tool: clean(e.tool ?? "?"), input: cleaned(e).input, truncated: e.truncated === true, allow: null, answeredMs: null, reason: "" };
           out.push(item);
           openAsks.push({ turn: e.turn, item });
           break;
@@ -268,13 +328,13 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
             break;
           }
         }
-        const answer = { allow: e.allow, answeredMs: e.ts_ms, reason: clean(e.text ?? "") };
+        const answer = { allow: e.allow, answeredMs: e.ts_ms, reason: clean(e.text ?? ""), ...(typeof e.from === "string" && e.from !== "" ? { by: clean(e.from) } : {}) };
         if (i >= 0) Object.assign(openAsks.splice(i, 1)[0]!.item, answer);
-        else out.push({ kind: "permit", seq: e.seq, tool: clean(e.tool ?? "?"), input: cleanBlock(e.input), truncated: e.truncated === true, ...answer, ...(e.allow && answer.reason !== "" ? { auto: answer.reason } : {}) });
+        else out.push({ kind: "permit", seq: e.seq, tool: clean(e.tool ?? "?"), input: cleaned(e).input, truncated: e.truncated === true, ...answer, ...(e.allow && answer.reason !== "" ? { auto: answer.reason } : {}) });
         break;
       }
       case "turn_end":
-        out.push({ kind: "end", seq: e.seq, text: cleanBlock(e.text), error: e.error === true, truncated: e.truncated === true, durationMs: typeof e.duration_ms === "number" ? e.duration_ms : null, tokens: typeof e.input_tokens === "number" && typeof e.output_tokens === "number" ? { input: e.input_tokens, output: e.output_tokens } : null });
+        out.push({ kind: "end", seq: e.seq, text: cleaned(e).text, error: e.error === true, truncated: e.truncated === true, durationMs: typeof e.duration_ms === "number" ? e.duration_ms : null, tokens: typeof e.input_tokens === "number" && typeof e.output_tokens === "number" ? { input: e.input_tokens, output: e.output_tokens } : null });
         // 回合結束：沒有結果的呼叫、沒有回答的詢問不再等
         openTools.length = 0;
         openAsks.length = 0;
@@ -288,7 +348,7 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
 
 /** 執行中的 tool：最後一項是還沒有結果的呼叫時，回名稱與開始時間 (回合進行中才有意義) */
 export function runningTool(items: readonly Item[]): { tool: string; startedMs: number } | null {
-  const last = items.at(-1);
+  const last = items.filter((x) => x.kind !== "images").at(-1);
   if (!last || last.kind !== "tool" || last.result !== null || last.startedMs === null || last.tool === "") return null;
   return { tool: last.tool, startedMs: last.startedMs };
 }
@@ -345,7 +405,7 @@ export const canClose = (state: string) => state === "idle" || state === "review
 export const canReopen = (state: string) => state === "closed";
 
 /** 主對話查看、指揮 Thread 的 tool (`spawn_thread` 不算：它的結果下方有 Thread 的連結) */
-const THREAD_OPS = new Set(["mcp__uran__read_thread", "mcp__uran__message_thread", "mcp__uran__list_threads", "mcp__uran__close_thread"]);
+const THREAD_OPS = new Set(["mcp__uran__read_thread", "mcp__uran__message_thread", "mcp__uran__list_threads", "mcp__uran__close_thread", "mcp__uran__list_peers", "mcp__uran__send_peer", "mcp__uran__read_peers"]);
 
 /** 主對話中預設折疊的項目：成功的 Thread 操作 tool */
 export const quietItem = (it: Item): boolean => it.kind === "tool" && THREAD_OPS.has(it.tool) && !it.result?.error;
@@ -631,9 +691,21 @@ export type WakeState = "waiting" | "review" | "idle" | "failed" | "approval";
 
 /** 主對話的 Thread 通知 (`notice` 的每一行)：`thread:<id>:<狀態>` 顯示為 Thread 與狀態，其他 (舊版的原文、系統訊息) 照原文；
  * 排入後沒送出的一則為 `unsent` (整段原文，保留空行) */
-export type NoticeLine = { kind: "unsent"; text: string } | { kind: "thread"; id: string; state: WakeState } | { kind: "text"; text: string };
+export type NoticeLine =
+  | { kind: "unsent"; text: string }
+  | { kind: "thread"; id: string; state: WakeState }
+  | { kind: "peer"; id: string; text: string }
+  | { kind: "schedule"; title: string }
+  | { kind: "wake"; title: string }
+  | { kind: "text"; text: string };
 
 const WAKE_LINE = /^thread:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(waiting|review|idle|failed|approval)$/;
+
+/** 其他 Thread 送來的訊息：這一行之後以 `> ` 開頭的各行是訊息 (core 加上的，訊息不能偽造其他通知) */
+const PEER_LINE = /^peer:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+
+/** 排程開始的回合、Agent 設的稍後喚醒到期 (core/src/commands/schedules.rs 的 shown) */
+const TIMED_LINE = /^(schedule|wake):(.+)$/;
 
 /** core 記下排入的訊息沒送出時的開頭 (`core/src/commands/web_chats.rs` 要一致)：原因、每則原文 */
 const QUEUE_NOT_SENT = "queued messages were not sent: ";
@@ -644,12 +716,24 @@ export function noticeLines(text: string): NoticeLine[] {
   if (text.startsWith(NOT_SENT)) return [{ kind: "unsent", text: text.slice(NOT_SENT.length) }];
   const out: NoticeLine[] = [];
   for (const line of text.split("\n")) {
+    const peer = PEER_LINE.exec(line);
+    const open = out[out.length - 1];
+    if (peer) {
+      out.push({ kind: "peer", id: peer[1]!, text: "" });
+      continue;
+    }
+    if (open?.kind === "peer" && line.startsWith("> ")) {
+      open.text += `${open.text === "" ? "" : "\n"}${line.slice(2)}`;
+      continue;
+    }
     const m = WAKE_LINE.exec(line);
+    const timed = TIMED_LINE.exec(line);
     if (m) out.push({ kind: "thread", id: m[1]!, state: m[2] as WakeState });
+    else if (timed) out.push({ kind: timed[1] as "schedule" | "wake", title: timed[2]! });
     else if (line.trim() !== "") {
       const last = out[out.length - 1];
       if (last?.kind === "text") last.text += `\n${line}`;
-      else out.push({ kind: "text", text: line });
+      else out.push({ kind: "text", text: noticeText(line) });
     }
   }
   return out;

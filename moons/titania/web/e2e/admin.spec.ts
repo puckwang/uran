@@ -596,6 +596,76 @@ test("Agent：模式卡片 (對話固定開；指揮的範圍與層數、任務�
   await done();
 });
 
+test("Agent：指揮的細項 (數量的範圍與互相限制、互傳訊息、代核准立即生效要另外確認)", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/agents/main?section=modes");
+  const co = page.getByRole("region", { name: "模式" }).getByRole("region", { name: "指揮" });
+  const active = co.getByLabel("同時進行", { exact: true });
+  // 超出範圍：離開欄位時還原並說明
+  await active.fill("99");
+  await active.press("Tab");
+  await expect(active).toHaveValue("4");
+  await expect(active).toHaveAttribute("aria-invalid", "true");
+  // 別的欄位改了、這一欄打錯就按儲存：不送出，焦點回到還原的欄位
+  await co.getByLabel("每小時喚醒").fill("13");
+  await active.fill("99");
+  await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
+  await expect(active).toBeFocused();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByText("沒有儲存：「同時進行」要 1–16 的整數，已還原為 4")).toBeVisible();
+  // 換到別的區塊才儲存：切回模式、移到那個欄位並說明
+  await active.fill("99");
+  await page.locator('a[href="#/agents/main?section=run"]').click();
+  await expect(page.getByRole("region", { name: "執行" })).toBeVisible();
+  await expect(active).toBeHidden();
+  await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
+  await expect(active).toBeFocused();
+  await expect(page.getByText("沒有儲存：「同時進行」要 1–16 的整數，已還原為 4")).toBeVisible();
+  // 關掉指揮後欄位停用：不再擋住儲存
+  await co.getByLabel("每小時喚醒").fill("12");
+  await active.fill("99");
+  await active.press("Tab");
+  await co.getByRole("switch", { name: "指揮", exact: true }).click();
+  await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
+  await expect(page.getByText("已儲存 Agent 設定")).toBeVisible();
+  await page.request.get("/__e2e/reset");
+  await page.reload();
+  await co.getByLabel("每小時喚醒").fill("12");
+  // 超過整棵樹：不送出
+  await active.fill("12");
+  await active.press("Enter");
+  await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
+  await expect(co.getByRole("alert")).toContainText("不能超過「整棵樹」(8)");
+  await expect(active).toBeFocused();
+  await co.getByLabel("整棵樹同時進行").fill("12");
+  await co.getByLabel("等幾秒生效").fill("0");
+  // 逐項勾選，也能整組全選、清除
+  const all = co.getByLabel("權限詢問：全選");
+  await all.click();
+  for (const l of ["Bash", "Edit 與 Write", "網頁", "MCP tool", "其他 tool", "改 Claude 設定"]) await expect(co.getByLabel(l, { exact: true })).toBeChecked();
+  await co.getByLabel("改 Claude 設定").uncheck();
+  expect(await all.evaluate((el: HTMLInputElement) => [el.checked, el.indeterminate])).toEqual([false, true]);
+  await all.click();
+  await all.click();
+  await expect(co.getByLabel("Bash", { exact: true })).not.toBeChecked();
+  await co.getByLabel("Bash", { exact: true }).check();
+  await expect(co).toContainText("先確認環境的 RAM 上限");
+  await co.getByRole("switch", { name: "Thread 互傳訊息" }).click();
+  await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
+  const loosen = page.getByRole("dialog", { name: "放寬工作模式" });
+  await expect(loosen).toContainText("代你核准 Bash、同時進行 12 個、整棵樹同時進行 12 個、代核准立即生效、Thread 互傳訊息");
+  await expect(loosen).toContainText("Thread 的指令不再等你看過");
+  await loosen.getByRole("button", { name: "儲存" }).click();
+  const instant = page.getByRole("dialog", { name: "代核准立即生效" });
+  await expect(instant).toContainText("你沒有時間取消");
+  const save = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
+  await instant.getByRole("button", { name: "儲存" }).click();
+  expect((await save).postDataJSON()).toMatchObject({ approves: ["comment", "push", "create_mr", "bash"], conduct: { max_threads: 20, max_active: 12, max_tree: 12, wakes_per_hour: 12, approve_model: "opus", approve_delay: 0, approve_per_turn: 5, approve_nested: false, peers: true } });
+  await page.request.get("/__e2e/reset");
+  await done();
+});
+
 test("Agent：刪除 (確認說明保留 workspace；有 session、被指定任務時伺服器拒絕；成功後回到清單)", async ({ page }) => {
   const done = await guard(page);
   await login(page);
@@ -784,8 +854,8 @@ test("稽核：內層選單、摘要、主機的篩選、Tool 的 agent 篩選�
   await expect(page.getByRole("combobox", { name: "Agent", exact: true })).toHaveCount(0);
   // 允許欄有表頭 (螢幕閱讀器)
   await expect(page.locator("table.grid thead th").last()).toHaveText("操作");
-  // port 造成的封鎖：沒有允許
-  await expect(page.locator("table.grid tbody tr:not(.au-day)").filter({ hasText: "blocked3.example.com:22" }).getByRole("button")).toHaveCount(0);
+  // 其他 port 的 CONNECT：以 host:port 允許
+  await expect(page.locator("table.grid tbody tr:not(.au-day)").filter({ hasText: "blocked3.example.com:22" }).getByRole("button", { name: "允許" })).toHaveCount(1);
   const blocked = page.locator("table.grid tbody tr:not(.au-day)").filter({ hasText: "blocked0.example.com:443" }).first();
   await blocked.getByRole("button", { name: "允許" }).click();
   const confirm = page.getByRole("dialog", { name: "確認允許" });

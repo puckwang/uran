@@ -15,6 +15,7 @@ mod agent;
 mod audit;
 mod build;
 mod chat;
+mod chat_images;
 pub(crate) mod claude_cmd;
 mod claude_edit;
 mod claude_market;
@@ -31,9 +32,11 @@ mod monitor;
 pub mod oberon;
 mod policy;
 mod quota_resume;
+pub(crate) mod schedules;
 mod self_tune;
 mod services;
 mod settings;
+mod ssh;
 mod task;
 pub mod task_run;
 mod threads;
@@ -47,6 +50,9 @@ mod web_gitlab;
 mod web_review;
 mod web_upkeep;
 mod web_usage;
+
+/// 處理 `uran claude add gitlab:` 的佇列 (公開供整合測試以真的 oberon 執行)
+pub use gitlab_src::serve_queue as serve_gitlab_adds;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -259,6 +265,15 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
         ("URAN_GITHUB_OUT", "/nonexistent".to_string()),
         ("URAN_UID", uid.to_string()),
         ("URAN_GID", gid.to_string()),
+        // 有 SSH 金鑰時 agent image 才裝 openssh-client；ssh 要求執行的 uid 在 /etc/passwd
+        (
+            "URAN_SSH",
+            if cfg.ssh.is_empty() {
+                String::new()
+            } else {
+                uid.to_string()
+            },
+        ),
         ("URAN_GITHUB_TOKEN", secret("github")?),
         ("ANTHROPIC_API_KEY", secret("anthropic-api-key")?),
         ("CLAUDE_CODE_OAUTH_TOKEN", secret("claude-oauth-token")?),
@@ -492,6 +507,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         },
         Command::Env { cmd } => envs::run(&mut ctx, cmd),
         Command::Chat { cmd } => chat::cli(&ctx, cmd),
+        Command::Schedule { cmd } => schedules::cli(&ctx, cmd),
         Command::Repo { cmd } => task::repo(&ctx, cmd),
         Command::Daemon => daemon::run(&ctx),
         Command::Audit { args } => return audit::run(&ctx, &args),
@@ -506,6 +522,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Logs { follow, service } => services::logs(&ctx, follow, service),
         Command::Network { cmd } => policy::network(&mut ctx, cmd),
         Command::Package { cmd } => policy::package(&mut ctx, cmd),
+        Command::Ssh { cmd } => ssh::run(&mut ctx, cmd),
         Command::Permission { cmd } => policy::permission(&mut ctx, cmd),
         Command::Secret { cmd } => settings::secret(&ctx, cmd),
         Command::Config { cmd } => settings::config(&mut ctx, cmd),

@@ -74,6 +74,16 @@ export interface ApprovalView {
   expires: string;
   /** 核准者：`user`、`auto` (權限模式)、`agent:<名稱>` (主對話) */
   decided_by?: string;
+  /** 摘要沒有列出全部：核准前先看全文 (`/api/approvals/<id>/text`) */
+  partial?: boolean;
+}
+
+/** 核准的完整摘要，與核准後要送出的全文 (留言、MR 描述；其他為 null) */
+export interface ApprovalFull {
+  id: number;
+  status: string;
+  summary: string;
+  text: string | null;
 }
 
 /** 通知：權限模式 notify 的動作 (`action`) 與規則 (`rule`)、主對話的核准 (`parent`)、暫時允許 (`grant`) */
@@ -81,11 +91,13 @@ export interface NoticeView {
   id: number;
   created: string;
   agent: string;
-  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_pushed" | "key_shape" | "draft" | "dispatch" | "dispatch_dropped" | string;
+  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_pushed" | "key_shape" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "wake" | string;
   text: string;
   approval_id?: number;
   /** 相關核准的狀態 (主對話的核准在 `pending` 時可取消) */
   approval_status?: string;
+  /** 主對話的核准生效的時間 (epoch ms)；不會自動生效時為 null。舊資料沒有這個欄位 */
+  due_ms?: number | null;
 }
 
 /**
@@ -381,6 +393,7 @@ export interface Responses {
   "POST /api/tasks/dispatch": Dispatched;
   "GET /api/chats/events": ChatEventsPage;
   "GET /api/chats/diff": DiffView;
+  "GET /api/chats/image": ImagePart;
   "POST /api/chats/start": ChatStarted;
   "POST /api/chats/send": Record<string, never>;
   "POST /api/chats/stop": Record<string, never>;
@@ -464,6 +477,28 @@ export interface UsageView {
 /** 任務類型 */
 export type TaskKind = "mr" | "issue" | "task";
 
+/** 指揮的細項 (`agents.<名稱>.conduct`；預設值在 lib/modes 的 `DEFAULT_CONDUCT`) */
+export interface Conduct {
+  /** 一段對話未封存的 Thread (1 到 100) */
+  max_threads: number;
+  /** 一段對話同時進行的 Thread (1 到 16，不超過 max_tree) */
+  max_active: number;
+  /** 整棵樹同時進行的 Thread (1 到 32) */
+  max_tree: number;
+  /** 一段對話每小時的喚醒 (1 到 120) */
+  wakes_per_hour: number;
+  /** 可以代核准的模型：`opus`、`any` */
+  approve_model: string;
+  /** 代核准後等幾秒生效 (0 到 300) */
+  approve_delay: number;
+  /** 一個回合最多代核准幾筆 (1 到 50) */
+  approve_per_turn: number;
+  /** Thread 也能代核准它開的 Thread */
+  approve_nested: boolean;
+  /** 同一棵樹的 Thread 可以互傳訊息 */
+  peers: boolean;
+}
+
 /** GET /api/agents/detail?name= */
 export interface AgentDetail {
   name: string;
@@ -478,8 +513,10 @@ export interface AgentDetail {
   modes?: string[];
   /** Thread 最多幾層 (1 到 3)；省略為 1 */
   thread_depth?: number;
-  /** 主對話可以代你核准的 Thread 請求 (core 依設定回傳，沒設時為 comment、push、create_mr)；舊版 core 省略 */
+  /** 主對話可以代你核准的 Thread 請求 (core 依設定回傳，沒設時為 lib/modes 的 DEFAULT_APPROVES)；舊版 core 省略 */
   approves?: string[];
+  /** 指揮的細項：Thread 數量、代核准的條件、互傳訊息；舊版 core 省略 */
+  conduct?: Conduct;
   /** Claude Code 的 effort (low、medium、high、xhigh、max)；null 或省略為 Claude Code 的預設 */
   effort?: string | null;
   /** 頭像的圖示；null 為名稱的第一個字 */
@@ -561,6 +598,8 @@ export interface EnvironmentView {
   container: string;
   /** 永久轉送的 port (寫在設定；以 /api/forwards/start、stop 變更) */
   forwards: number[];
+  /** SSH 金鑰能登入的 `帳號@主機:port` (只能以 `uran ssh` 變更) */
+  ssh: string[];
   /** Environment 層的 settings.json (與全域合併後成為容器內的 ~/.claude/settings.json) */
   settings?: string;
   /** 「讓 Agent 修改」的狀態；沒有時為 null */
@@ -587,7 +626,7 @@ export interface ClaudeProposal {
 }
 
 /** POST /api/environments/save (不含永久轉送：由轉送的 API 變更) */
-export type EnvironmentSave = Omit<EnvironmentView, "effective_domains" | "effective_packages" | "agents" | "container" | "forwards" | "settings" | "claude_edit">;
+export type EnvironmentSave = Omit<EnvironmentView, "effective_domains" | "effective_packages" | "agents" | "container" | "forwards" | "ssh" | "settings" | "claude_edit">;
 
 export interface AutoRunView {
   run_id: number;
@@ -644,6 +683,16 @@ export interface AutoWaiting {
   origin?: TaskOrigin | null;
 }
 
+/** 處理中但沒有任務回合的任務；`state`：對話 (含 Thread) 的狀態或 `queued` (回合已排入)，其他為 `session` (接手的 session 還在執行)、`stuck` */
+export interface AutoActive {
+  task_id: number;
+  title: string;
+  agent: string;
+  state: "queued" | "running" | "waiting" | "idle" | "review" | "failed" | "session" | "stuck";
+  chat_id: string | null;
+  origin?: TaskOrigin | null;
+}
+
 /** GET /api/auto */
 export interface AutoStatusView {
   agents: AutoAgentView[];
@@ -654,6 +703,9 @@ export interface AutoStatusView {
   waiting: AutoWaiting[];
   /** 等待中的總數 (大於 waiting 的筆數時為截斷) */
   waiting_total: number;
+  /** 處理中但沒有任務回合的任務 (最多 100 筆，新的在前)：Thread 的任務、在對話或 session 中接手的；舊版 core 沒有 */
+  active?: AutoActive[];
+  active_total?: number;
   /** 新的在前 */
   history: AutoRunView[];
   /** 最近結束的任務 (完成序列，新的在前，最多 100 筆)：不論由 Auto、對話或 session 完成 */
@@ -741,18 +793,22 @@ export type ClaudeAddKind = "skill" | "rule" | "command" | "agent" | "output-sty
 /** POST /api/settings/claude/add：取得來源並預覽 (不寫入)；token 10 分鐘內以 /add/confirm 寫入 */
 export interface ClaudeAddPreview {
   token: string;
-  /** `<種類>/<名稱>` */
-  item: string;
+  /** 要加入的項目 (`item` 為 `<種類>/<名稱>`)；來源是放了多個 skill 的資料夾時有多個，確認時一起寫入 */
+  items: { item: string; replacing: boolean }[];
   /** 解析後的來源 (分支與 tag 已換成 commit SHA；記錄的就是它) */
   source?: string;
-  replacing: boolean;
-  /** `text`：會執行程式的檔案的內容 (最多 16 KiB，秘密遮蔽) */
-  files: { path: string; bytes: number; text?: string | null }[];
-  /** 會執行程式的原因 (非空時確認要輸入 yes) */
+  /** `text`：會執行程式的檔案的內容 (最多 16 KiB，秘密遮蔽)；`binary`：無法顯示內容。太長時只有一部分，總數見 files_total */
+  files: { path: string; bytes: number; binary?: boolean; text?: string | null }[];
+  files_total: number;
+  bytes_total: number;
+  binaries: number;
+  /** 來源中不屬於任何 skill、沒有加入的檔案數 */
+  ignored: number;
+  /** 會執行程式的原因 */
   runs_code: string[];
   note?: string | null;
   expires_in: number;
-  /** runs_code 非空時要輸入的字 (來源的 repo，例 `acme/kit`) */
+  /** 會執行程式或有二進位檔時要輸入的字 (來源的 repo，例 `acme/kit`)；沒有時不必輸入 */
   confirm?: string | null;
 }
 
@@ -1229,7 +1285,7 @@ export interface ChatEvent {
   ts_ms: number;
   turn: number;
   kind: string;
-  /** `user` 的文字來自主對話 (主對話的 Agent 名稱) */
+  /** `user` 的文字來自主對話，或 `permit` 由主對話代答 (主對話的 Agent 名稱) */
   from?: string;
   text?: string;
   tool?: string;
@@ -1246,6 +1302,27 @@ export interface ChatEvent {
   output_tokens?: number | null;
   /** 內容超過上限被截斷 */
   truncated?: boolean;
+  /** `tool_result`：結果裡的圖片 */
+  images?: ChatImage[];
+}
+
+/** tool 結果裡的一張圖片 (Agent 提供的，類型與寬高由 core 依檔頭判斷) */
+export interface ChatImage {
+  mime: string;
+  width: number;
+  height: number;
+  bytes: number;
+  offset: number;
+  sha256: string;
+  /** 沒有保存的原因：off、type、size、pixels、count、full、error */
+  skipped?: string;
+}
+
+/** `GET /api/chats/image`：一段內容 (各自編碼的 base64)；`parts` 為 0 時圖片已清除 */
+export interface ImagePart {
+  mime: string;
+  data: string;
+  parts: number;
 }
 
 export interface ChatEventsPage {
@@ -1259,7 +1336,7 @@ export interface DiffView {
   /** Agent 登記的 repo */
   repos: string[];
   diff: string;
-  /** 超過 2 MiB，diff 只有前面的完整行 */
+  /** 超過約 768 KiB，diff 只有前面的完整行 */
   truncated: boolean;
   /** Environment 的容器在執行；沒在執行時不讀取，diff 為空字串 */
   running: boolean;
@@ -1281,6 +1358,33 @@ export type UpstreamEcosystem = "npm" | "nuget";
 export const UPSTREAM_ECOSYSTEMS: readonly UpstreamEcosystem[] = ["npm", "nuget"];
 /** 上游把套件 redirect 到公有 registry 時：拒絕，或視為沒有這個套件而改查下一個上游 */
 export type PublicRedirect = "deny" | "next";
+
+/** GET /api/schedules：一個定期排程 (`recurring`) 或對話的稍後喚醒 (`wake`) */
+export interface ScheduleView {
+  id: number;
+  kind: string;
+  agent: string;
+  /** 稍後喚醒的對話 */
+  chat: string | null;
+  title: string;
+  text: string;
+  cron: string | null;
+  /** `active`、`proposed` (Agent 提出，等你啟用)、`paused` */
+  state: string;
+  same_chat: boolean;
+  catch_up: boolean;
+  by_agent: boolean;
+  created_ms: number;
+  next_ms: number | null;
+  last_ms: number | null;
+  /** `started`、`done`、`failed`、`missed`、`skipped` */
+  last_result: string | null;
+  note: string | null;
+  /** 上一次的對話；這一次開始不了時為 null */
+  last_chat: string | null;
+  last_chat_state: string | null;
+}
+
 export type UpstreamAuth = "none" | "basic" | "bearer" | "apikey";
 
 /** GET /api/settings/upstreams：一個上游 (不含憑證與 CA 的內容)；沒有設定時該生態系只有一列 default 的 public */
@@ -1397,6 +1501,15 @@ export interface GitLabDiscussion {
 export interface GitLabMilestone {
   id: number | null;
   title: string;
+}
+
+/** `GET /api/gitlab/milestones`：專案可用的 milestone；`group`：上層群組的 */
+export interface GitLabMilestonesView {
+  items: { id: number; title: string; group: boolean }[];
+  /** 超過上限 (以搜尋縮小) */
+  more: boolean;
+  project_id: number;
+  path: string;
 }
 
 /** 詳細的概要 */

@@ -10,7 +10,6 @@ import { resumable } from "../lib/chat";
 import { errorText } from "../lib/coreText";
 import { query } from "../lib/format";
 import { queueNames } from "../lib/modes";
-import { focusOnOpen } from "../lib/openFocus";
 import { go, href } from "../lib/router";
 import { originLinks, sourceLabel } from "../lib/taskList";
 import { clean } from "../lib/text";
@@ -85,10 +84,7 @@ export function useMounted(): () => boolean {
 /** 對話已開始：還在原處時開啟它；已離開或取消時不換頁，以通知附連結 */
 export function openStarted(id: string, here: boolean): void {
   const to = { page: "chats", id } as const;
-  if (here) {
-    focusOnOpen(id);
-    go(to);
-  }
+  if (here) go(to);
   else announce({ notice: "已開始對話", link: { href: href(to), label: "開啟對話" } });
 }
 

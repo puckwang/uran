@@ -2485,137 +2485,22 @@ async fn review_tools_are_scoped_and_only_resolve_bot_threads() {
     }
 }
 
-/// repo_tree、repo_blob (加入 skill、plugin)：範圍內、完整 SHA、路徑穿越、tree 外的路徑、symlink 與 submodule、
-/// 檔案大小上限 (超過時不讀完)、hex 內容；allow.clone 關閉時拒絕
+/// repo_files、repo_data (加入 skill、plugin)：向 GitLab 取得之前就拒絕範圍外、不完整的 SHA、路徑穿越與 allow.clone 關閉；
+/// 沒有取得過的 id 拒絕。取得的內容見 tests/files.rs 與 core 的 tests/protocol.rs
 #[tokio::test]
-async fn repo_files_are_fetched_by_sha_in_scope_only() {
+async fn repo_files_are_refused_out_of_scope() {
     let s = server().await;
-    let get = |p: &str, body: Value| {
+    for (id, name) in [(7, "g/p"), (8, "g/other")] {
         Mock::given(method("GET"))
-            .and(path(p.to_string()))
-            .respond_with(ResponseTemplate::new(200).set_body_json(body))
-    };
-    get(
-        "/api/v4/projects/7",
-        json!({"id": 7, "path_with_namespace": "g/p",
-        "http_url_to_repo": format!("{}/g/p.git", s.uri())}),
-    )
-    .mount(&s)
-    .await;
-    get(
-        "/api/v4/projects/8",
-        json!({"id": 8, "path_with_namespace": "g/other",
-        "http_url_to_repo": format!("{}/g/other.git", s.uri())}),
-    )
-    .mount(&s)
-    .await;
+            .and(path(format!("/api/v4/projects/{id}")))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"id": id, "path_with_namespace": name,
+                "http_url_to_repo": format!("{}/{name}.git", s.uri())})),
+            )
+            .mount(&s)
+            .await;
+    }
     let sha = "c".repeat(40);
-    let (b1, b2, big) = ("1".repeat(40), "2".repeat(40), "3".repeat(40));
-    let tree = |p: &str, entries: Value| {
-        Mock::given(method("GET"))
-            .and(path("/api/v4/projects/7/repository/tree"))
-            .and(query_param("path", p.to_string()))
-            .respond_with(ResponseTemplate::new(200).set_body_json(entries))
-    };
-    tree(
-        "skills/review",
-        json!([
-        {"id": "0".repeat(40), "type": "tree", "path": "skills/review/docs", "mode": "040000"},
-        {"id": b1, "type": "blob", "path": "skills/review/SKILL.md", "mode": "100644"},
-        {"id": b2, "type": "blob", "path": "skills/review/docs/x.sh", "mode": "100755"}]),
-    )
-    .mount(&s)
-    .await;
-    tree(
-        "skills/link",
-        json!([{"id": b1, "type": "blob", "path": "skills/link/a", "mode": "120000"}]),
-    )
-    .mount(&s)
-    .await;
-    tree(
-        "skills/sub",
-        json!([{"id": b1, "type": "commit", "path": "skills/sub/m", "mode": "160000"}]),
-    )
-    .mount(&s)
-    .await;
-    tree(
-        "skills/escape",
-        json!([{"id": b1, "type": "blob", "path": "skills/other/a", "mode": "100644"}]),
-    )
-    .mount(&s)
-    .await;
-    tree(
-        "skills/dots",
-        json!([{"id": b1, "type": "blob", "path": "skills/dots/../x", "mode": "100644"}]),
-    )
-    .mount(&s)
-    .await;
-    tree("empty", json!([])).mount(&s).await;
-    // 分頁：650 個項目 (超過一般清單的 500 筆) 照常取得；每頁都滿 (3000 筆) 時可能不完整，拒絕
-    let page_of = |dir: &str, page: usize, n: usize| -> Value {
-        (0..n)
-            .map(|i| json!({"id": b1, "type": "blob", "path": format!("skills/{dir}/p{page}/f{i}.md"), "mode": "100644"}))
-            .collect()
-    };
-    for page in 1..=7 {
-        Mock::given(method("GET"))
-            .and(path("/api/v4/projects/7/repository/tree"))
-            .and(query_param("path", "skills/many"))
-            .and(query_param("page", page.to_string()))
-            .respond_with(ResponseTemplate::new(200).set_body_json(page_of(
-                "many",
-                page,
-                if page == 7 { 50 } else { 100 },
-            )))
-            .mount(&s)
-            .await;
-    }
-    tree("skills/huge", page_of("huge", 1, 100)).mount(&s).await;
-    for (p, status) in [
-        ("skills%2Fmany", 404),
-        ("skills%2Fhuge", 404),
-        ("skills%2Freview", 404),
-        ("skills%2Flink", 404),
-        ("skills%2Fsub", 404),
-        ("skills%2Fescape", 404),
-        ("skills%2Fdots", 404),
-        ("empty", 404),
-    ] {
-        Mock::given(method("HEAD"))
-            .and(path(format!("/api/v4/projects/7/repository/files/{p}")))
-            .respond_with(ResponseTemplate::new(status))
-            .mount(&s)
-            .await;
-    }
-    Mock::given(method("HEAD"))
-        .and(path("/api/v4/projects/7/repository/files/rules%2Fstyle.md"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("X-Gitlab-Blob-Id", b1.as_str())
-                .insert_header("X-Gitlab-Size", "5"),
-        )
-        .mount(&s)
-        .await;
-    Mock::given(method("HEAD"))
-        .and(path("/api/v4/projects/7/repository/files/rules%2Fbig.md"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("X-Gitlab-Blob-Id", big.as_str())
-                .insert_header("X-Gitlab-Size", "262145"),
-        )
-        .mount(&s)
-        .await;
-    Mock::given(method("GET"))
-        .and(path(format!("/api/v4/projects/7/repository/blobs/{b1}/raw")))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"hi\n\x00".to_vec()))
-        .mount(&s)
-        .await;
-    Mock::given(method("GET"))
-        .and(path(format!("/api/v4/projects/7/repository/blobs/{big}/raw")))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'a'; 262_145]))
-        .mount(&s)
-        .await;
-
     let tmp = tempfile::tempdir().unwrap();
     let link = link(tmp.path());
     let (ours, theirs) = tokio::io::duplex(1 << 21);
@@ -2627,71 +2512,38 @@ async fn repo_files_are_fetched_by_sha_in_scope_only() {
     let init = json!({"id": 1, "op": "init", "args": cfg(&s.uri()).token_json()});
     assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
     let req = |op: &str, args: Value| json!({"id": 2, "op": op, "args": args}).to_string();
-    let tree_req =
-        |project: &str, sha: &str, p: &str| req("repo_tree", json!({"project": project, "sha": sha, "path": p}));
-
-    let v = call(&mut cw, &mut cr, &tree_req("7", &sha, "skills/review/")).await;
-    assert_eq!(v["result"]["single_file"], false, "{v}");
+    let files =
+        |project: &str, sha: &str, p: &str| req("repo_files", json!({"project": project, "sha": sha, "path": p}));
+    let data = |id: &str, offset: i64| req("repo_data", json!({"id": id, "offset": offset}));
+    let upper = "C".repeat(40);
+    for (line, why) in [
+        (files("7", &sha, "../8"), "invalid path"),
+        (files("7", &sha, "skills/./review"), "invalid path"),
+        (files("7", &sha, "/etc"), "invalid path"),
+        (files("7", "main", "skills/review"), "full 40-character"),
+        (files("7", &upper, "skills/review"), "full 40-character"),
+        (files("8", &sha, "skills/review"), "not in the gitlab scope"),
+        (files("g/missing", &sha, ""), "HTTP 404"),
+        // 測試的 Link 只允許 https：到 git 才拒絕，錯誤不含 token
+        (files("7", &sha, "skills/review"), "git fetch failed"),
+        (data("0123456789abcdef", 0), "gone"),
+        (data("", 0), "gone"),
+        (data("x", -1), "invalid arguments"),
+    ] {
+        let v = call(&mut cw, &mut cr, &line).await;
+        let e = v["error"].as_str().unwrap_or_default();
+        assert!(e.contains(why) && !e.contains(TOKEN), "{line}: {v}");
+    }
     assert_eq!(
-        v["result"]["files"],
-        json!([{"path": "SKILL.md", "blob": b1}, {"path": "docs/x.sh", "blob": b2}])
+        std::fs::read_dir(tmp.path().join(".stage")).unwrap().count(),
+        0,
+        "the stage is cleaned up"
     );
-    assert_eq!(v["result"]["path"], "g/p");
-    let v = call(&mut cw, &mut cr, &tree_req("7", &sha, "skills/many")).await;
-    assert_eq!(v["result"]["files"].as_array().map(Vec::len), Some(650), "{v}");
-    assert_eq!(v["result"]["files"][649]["path"], "p7/f49.md");
-    let v = call(&mut cw, &mut cr, &tree_req("7", &sha, "rules/style.md")).await;
-    assert_eq!(v["result"]["files"], json!([{"path": "", "blob": b1}]), "{v}");
-    for (project, sha2, p, why) in [
-        ("7", sha.as_str(), "rules/big.md", "larger than 256 KiB"),
-        ("7", sha.as_str(), "skills/link", "not a regular file"),
-        ("7", sha.as_str(), "skills/sub", "not a regular file"),
-        ("7", sha.as_str(), "skills/escape", "unexpected path"),
-        ("7", sha.as_str(), "skills/dots", "unexpected path"),
-        ("7", sha.as_str(), "empty", "no files"),
-        (
-            "7",
-            sha.as_str(),
-            "skills/huge",
-            "too many files and folders (max 2999)",
-        ),
-        ("7", sha.as_str(), "../8", "invalid path"),
-        ("7", sha.as_str(), "skills/./review", "invalid path"),
-        ("7", sha.as_str(), "/etc", "invalid path"),
-        ("7", "main", "skills/review", "full 40-character"),
-        ("7", &"C".repeat(40), "skills/review", "full 40-character"),
-        ("8", sha.as_str(), "skills/review", "not in the gitlab scope"),
-        ("g/missing", sha.as_str(), "", "HTTP 404"),
-    ] {
-        let v = call(&mut cw, &mut cr, &tree_req(project, sha2, p)).await;
-        assert!(
-            v["error"].as_str().unwrap_or_default().contains(why),
-            "{project} {p}: {v}"
-        );
-    }
-    let v = call(
-        &mut cw,
-        &mut cr,
-        &req("repo_blob", json!({"project_id": 7, "blob": b1})),
-    )
-    .await;
-    assert_eq!(v["result"]["hex"], "68690a00", "{v}");
-    for (args, why) in [
-        (json!({"project_id": 7, "blob": big}), "larger than 256 KiB"),
-        (json!({"project_id": 8, "blob": b1}), "not in the gitlab scope"),
-        (json!({"project_id": 7, "blob": "../../x"}), "invalid blob"),
-    ] {
-        let v = call(&mut cw, &mut cr, &req("repo_blob", args.clone())).await;
-        assert!(v["error"].as_str().unwrap_or_default().contains(why), "{args}: {v}");
-    }
     let mut c = cfg(&s.uri());
     c.allow.clone = false;
     let init = json!({"id": 1, "op": "init", "args": c.token_json()});
     assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
-    for line in [
-        tree_req("7", &sha, "skills/review"),
-        req("repo_blob", json!({"project_id": 7, "blob": b1})),
-    ] {
+    for line in [files("7", &sha, "skills/review"), data("x", 0)] {
         let v = call(&mut cw, &mut cr, &line).await;
         assert!(
             v["error"].as_str().unwrap_or_default().contains("allow.clone is off"),
@@ -4463,7 +4315,10 @@ async fn create_mr_returns_the_bots_existing_mr_and_labels_are_searched() {
     assert_eq!(v["result"]["web_url"], format!("{}/g/p/-/merge_requests/12", s.uri()));
     // 既有的 MR 目標不同：說明是哪個 MR
     let v = call(&mut cw, &mut cr, &create(3, "uran/other")).await;
-    assert_eq!(v["error"], "branch uran/other already has MR !12 into release", "{v}");
+    assert_eq!(
+        v["error"], "branch uran/other already has MR g/p!12 into release",
+        "{v}"
+    );
     let v = call(&mut cw, &mut cr, &create(4, "uran/new")).await;
     assert_eq!(v["result"]["iid"], 13, "{v}");
     // issue_update：搜尋結果只有相似的名稱 → 不存在；搜尋結果達到上限 → 無法確定，拒絕
@@ -5183,39 +5038,6 @@ async fn notices_fall_back_only_when_not_applied() {
     }
 }
 
-/// 讀取檔案資訊與內容遇到限流時重試；內容的上限不變
-#[tokio::test]
-async fn file_reads_are_retried_when_rate_limited() {
-    let s = MockServer::start().await;
-    let (sha, blob) = ("a".repeat(40), "b".repeat(40));
-    let file = "/api/v4/projects/7/repository/files/x.md";
-    let raw = format!("/api/v4/projects/7/repository/blobs/{blob}/raw");
-    for (m, p) in [("HEAD", file), ("GET", raw.as_str())] {
-        Mock::given(method(m))
-            .and(path(p))
-            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
-            .up_to_n_times(1)
-            .mount(&s)
-            .await;
-    }
-    let info = ResponseTemplate::new(200)
-        .insert_header("X-Gitlab-Blob-Id", blob.as_str())
-        .insert_header("X-Gitlab-Size", "3");
-    mount(&s, "HEAD", file, info).await;
-    mount(
-        &s,
-        "GET",
-        &raw,
-        ResponseTemplate::new(200).set_body_bytes(b"abc".to_vec()),
-    )
-    .await;
-    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
-    let info = gl.file_info(7, &sha, "x.md").await.unwrap().unwrap();
-    assert_eq!((info.blob_id.as_str(), info.size), (blob.as_str(), 3));
-    assert_eq!(gl.blob(7, &blob, 3).await.unwrap(), b"abc");
-    assert!(gl.blob(7, &blob, 2).await.unwrap_err().contains("larger than"));
-}
-
 /// 送出審查的結果不明 (502) 時依 draft 是否還在判斷：不在就是已送出 (回成功，重試才不會重複留言)；
 /// 明確拒絕 (403) 或 draft 仍在時照樣是錯誤。刪除 draft 重試後的 404 算已刪除
 #[tokio::test]
@@ -5737,23 +5559,23 @@ async fn fork_mrs_do_not_block_branches_of_the_same_name() {
         (
             json!([fork(), open_mr(6, "mallory", Value::Null)]),
             Some("which project MR !6"),
-            Some("belongs to MR !6"),
+            Some("belongs to MR g/p!6"),
         ),
         (
             json!([fork(), missing]),
             Some("which project MR !6"),
-            Some("belongs to MR !6"),
+            Some("belongs to MR g/p!6"),
         ),
         (
             json!([open_mr(6, "mallory", json!(0)), fork()]),
             Some("which project MR !6"),
-            Some("belongs to MR !6"),
+            Some("belongs to MR g/p!6"),
         ),
         // 同專案：是別人的分支，沒有核准不推
         (
             json!([fork(), open_mr(7, "alice", json!(7))]),
             Some("nothing to push"),
-            Some("belongs to MR !7"),
+            Some("belongs to MR g/p!7"),
         ),
     ];
     for (i, (mrs, push_err, create_err)) in cases.into_iter().enumerate() {

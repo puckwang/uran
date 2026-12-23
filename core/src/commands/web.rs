@@ -52,7 +52,7 @@ const MAX_INFLIGHT: usize = wire::MAX_INFLIGHT;
 /// 清單類 op 最多回傳的筆數 (新到舊)
 pub(super) const LIST_MAX: usize = 200;
 /// 清單回覆的累計大小上限 (序列化後)：整行須在 [`wire::MAX_LINE`] 以內 (agent 寫的長摘要不能讓整個清單失敗)
-const LIST_BYTES: usize = 768 * 1024;
+pub(super) const LIST_BYTES: usize = 768 * 1024;
 /// 回給 titania 的單一文字欄位上限 (字元)
 const MAX_FIELD_CHARS: usize = 2000;
 /// 清單中任務內文的上限 (字元)：整個回覆須在一行 1 MiB 以內
@@ -784,7 +784,11 @@ impl OpClass {
             Op::SecretsSet(_) | Op::UpstreamsAdd(_) => OpClass::Secret,
             Op::WebView(_) => OpClass::View,
             Op::GitLabUpdate(_) | Op::GitLabWatch(_) => OpClass::GitLabWrite,
-            Op::GitLabList(_) | Op::GitLabItem(_) | Op::GitLabMine(_) | Op::GitLabWatchList(_) => OpClass::GitLabRead,
+            Op::GitLabList(_)
+            | Op::GitLabItem(_)
+            | Op::GitLabMilestones(_)
+            | Op::GitLabMine(_)
+            | Op::GitLabWatchList(_) => OpClass::GitLabRead,
             // 開啟紀錄：不計入 GitLab 的上限 (同一個項目 10 秒內只記一次)
             Op::GitLabSeen(_) => OpClass::Read,
             _ if op.starts_turn() => OpClass::Turn,
@@ -1113,12 +1117,13 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 json!({"op": "tasks.reopen", "task_id": a.id.get(), "loosening": true}),
             )?;
             let thread = s
-                .reopen(id_i64(a.id), &format!("web:{}", actor.as_str()))
+                .reopen(&load_cfg(ctx)?.agents, id_i64(a.id), &format!("web:{}", actor.as_str()))
                 .map_err(|e| mask.field(&e.0))?;
             Ok(json!({"thread": thread}))
         }
         Op::GitLabList(a) => super::web_gitlab::list(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a),
         Op::GitLabItem(a) => super::web_gitlab::item(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, a),
+        Op::GitLabMilestones(a) => super::web_gitlab::milestones(ctx, &*super::web_gitlab::link(ctx)?, mask, a),
         Op::GitLabMine(a) => super::web_gitlab::mine(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a),
         Op::GitLabWatchList(_) => super::web_gitlab::watch_list(ctx, &store()?, mask, actor),
         Op::GitLabUpdate(a) => {
@@ -1134,6 +1139,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             super::web_review::draft_delete(ctx, &store()?, &*super::web_review::link()?, mask, actor, a)
         }
         Op::ApprovalsReply(a) => super::web_review::reply_view(&store()?, mask, a.id),
+        Op::ApprovalsText(a) => super::web_review::full_text(&store()?, mask, a.id),
         Op::ApprovalsList(a) => {
             let s = store()?;
             s.expire().map_err(internal)?;
@@ -1151,6 +1157,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 text: mask.field(&n.text),
                 approval_id: n.approval_id.map(|x| x as u64),
                 approval_status: n.approval_status.clone(),
+                due_ms: n.due_ms,
             })))
         }
         Op::ApprovalsDecide(a) => {
@@ -1252,11 +1259,16 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 json!({"key": "network", "op": "remove", "value": domain}),
                 |cfg| {
                     super::policy::remove_domain(cfg, &domain)?;
-                    covered_by = super::policy::covered_by(cfg, &domain);
+                    let key = || {
+                        super::policy::ssh_grants(cfg, &domain)
+                            .first()
+                            .map(|n| format!("ssh.{n}"))
+                    };
+                    covered_by = super::policy::covered_by(cfg, &domain).or_else(key);
                     Ok(())
                 },
             )?;
-            // 仍被哪個萬用項目允許 (agent 還連得到)
+            // 仍被哪個萬用項目或 SSH 金鑰允許 (agent 還連得到)
             to_value(uran_web_proto::wire::NetworkRemoved { covered_by })
         }
         // 暫停是收緊；恢復是放寬 (WebUI 先確認，稽核記 loosening)
@@ -1391,6 +1403,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsList(a) => super::web_chats::list(ctx, a.all),
         Op::ChatsEvents(a) => super::web_chats::events(ctx, a),
         Op::ChatsDiff(a) => super::web_chats::diff(ctx, mask, a),
+        Op::ChatsImage(a) => super::web_chats::image(ctx, a),
         Op::ChatsThreads(a) => super::web_chats::threads(ctx, a),
         Op::ChatsStart(a) => super::web_chats::start(ctx, mask, actor, a),
         Op::ChatsSend(a) => super::web_chats::send(ctx, mask, actor, a),
@@ -1402,6 +1415,9 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsRename(a) => super::web_chats::rename(ctx, actor, a),
         Op::ChatsUnqueue(a) => super::web_chats::unqueue(ctx, actor, a),
         Op::ChatsPermit(a) => super::web_chats::permit(ctx, actor, a),
+        Op::SchedulesList(_) => super::schedules::list(ctx, mask),
+        Op::SchedulesSave(a) => super::schedules::save(ctx, mask, actor, a),
+        Op::SchedulesAct(a) => super::schedules::act(ctx, mask, actor, a),
         Op::UpstreamsList(_) => super::web_upkeep::upstreams_list(ctx),
         Op::UpstreamsAdd(a) => super::web_upkeep::upstreams_add(ctx, mask, actor, a),
         Op::UpstreamsRemove(a) => super::web_upkeep::upstreams_remove(ctx, actor, a),
@@ -1923,11 +1939,13 @@ pub(super) fn approval_view(a: &Approval, mask: &Masker) -> ApprovalView {
         action: mask.field(&a.action),
         agent: mask.field(&a.agent),
         task_id: a.task_id as u64,
-        summary: mask.field(&a.summary),
+        // 保留 tab (留言裡的程式碼縮排)；長度以 MAX_SUMMARY 為限
+        summary: mask.editable(&a.summary),
         status: mask.field(&a.status),
         created: a.created.clone(),
         expires: a.expires.clone(),
         decided_by: a.decided_by.clone(),
+        partial: a.partial,
     }
 }
 
@@ -1949,6 +1967,7 @@ fn approval_list(list: &[Approval], mask: &Masker, limit: usize) -> Vec<Approval
         let total = full.summary.chars().count();
         if total > SHORT_SUMMARY {
             let head: String = full.summary.chars().take(SHORT_SUMMARY).collect();
+            short.partial = true;
             short.summary =
                 format!("ONLY the first {SHORT_SUMMARY} of {total} characters (all: uran approval list): {head}");
         }
@@ -4577,6 +4596,7 @@ mod tests {
         s.chat_create(lead, "web", "default", "web", None, "lead").unwrap();
         let th = s
             .thread_spawn(
+                &Default::default(),
                 &crate::tasks::chats::NewThread {
                     id: "00000000-0000-4000-8000-000000000002",
                     agent: "dev",
@@ -4804,7 +4824,7 @@ mod tests {
                 .clone()
         };
         assert_eq!(save(json!({}))["ok"], true);
-        assert_eq!(get(), json!(["comment", "push", "create_mr"]), "default");
+        assert_eq!(get(), json!(crate::permits::default_approves()), "default");
         // 收窄：不是放寬，稽核記前後
         assert_eq!(save(json!({"approves": ["comment"]}))["ok"], true);
         let a = last_audit();
@@ -4829,7 +4849,7 @@ mod tests {
             &c,
             &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": {
                 "name": "fresh", "environment": "default", "model": null, "permission_mode": null, "coordinates": [],
-                "approves": ["comment", "forward"]}})
+                "approves": ["comment", "package"]}})
             .to_string(),
         );
         assert_eq!(new["ok"], true);
@@ -4841,7 +4861,7 @@ mod tests {
             json!(["clone "]),
             json!([" clone"]),
             json!(["clone\u{200b}"]),
-            json!(["package"]),
+            json!(["packages"]),
             json!(["approve"]),
             json!(["force_push"]),
             json!(["gitlab comment"]),
@@ -4965,6 +4985,13 @@ mod tests {
         assert_eq!(allow("example.com", true)["ok"], true);
         assert_eq!(remove("api.example.com"), json!({"covered_by": ".example.com"}));
         assert_eq!(remove(".example.com"), json!({}));
+        // 仍由 SSH 金鑰放行的 host:port
+        let mut cfg = load_cfg(&c).unwrap();
+        cfg.ssh
+            .insert("prod".into(), crate::ssh::tests::key("default", "a@h.example:22"));
+        cfg.save(&c.home).unwrap();
+        assert_eq!(allow("h.example:22", false)["ok"], true);
+        assert_eq!(remove("h.example:22"), json!({"covered_by": "ssh.prod"}));
     }
 
     /// WebUI 沒有啟動的原因寫進狀態檔，`uran status` 與 `uran start` 看得到；之前的 daemon 寫的不算
@@ -5302,6 +5329,177 @@ mod tests {
         let r = call(&c, r#"{"id":2,"op":"auto.status","actor":"uran","args":{}}"#);
         assert_eq!(r["result"]["waiting"].as_array().unwrap().len(), 100, "{r}");
         assert_eq!(r["result"]["waiting_total"], 101);
+    }
+
+    /// 每個未結束的任務都剛好出現一次：等待中、任務回合，或其他處理中的 (Thread、在 session 中接手的)；repo 任務不列
+    #[test]
+    fn every_open_task_is_on_the_board_once() {
+        use crate::tasks::chats::{NewThread, ThreadTask, Transition};
+        let (_t, c) = ctx();
+        let mut cfg = Config::default();
+        for n in ["dev", "lead"] {
+            cfg.agents.insert(n.into(), Default::default());
+        }
+        cfg.save(&c.home).unwrap();
+        let s = Store::open(&c.home).unwrap();
+        let main = "aaaaaaaa-0000-4000-8000-000000000000";
+        s.chat_create(main, "lead", "default", "web", None, "lead").unwrap();
+        let thread = |n: usize, steps: &[Transition]| {
+            let id = format!("bbbbbbbb-0000-4000-8000-00000000000{n}");
+            let t = NewThread {
+                id: &id,
+                agent: "dev",
+                environment: "default",
+                parent: main,
+                title: "t",
+                model: None,
+                effort: None,
+                depth: 1,
+                task: Some(ThreadTask {
+                    title: "see topsecretvalue",
+                    body: "b",
+                    ..Default::default()
+                }),
+            };
+            let task = s
+                .thread_spawn(&Default::default(), &t, "go", "lead")
+                .unwrap()
+                .task_id
+                .unwrap();
+            if !steps.is_empty() {
+                s.thread_dequeue(s.thread_queue().unwrap().last().unwrap().id).unwrap();
+            }
+            for x in steps {
+                s.chat_transition(&id, *x).unwrap();
+            }
+            s.thread_tasks_end().unwrap();
+            task
+        };
+        let status = || call(&c, r#"{"id":1,"op":"auto.status","actor":"uran","args":{}}"#)["result"].clone();
+        let stuck = || {
+            let r = call(&c, r#"{"id":2,"op":"agents.list","actor":"uran","args":{}}"#);
+            r["result"][0]["stuck_task"].clone()
+        };
+        use Transition::*;
+        // 回合之間的 Thread 沒有 session：不算卡住
+        let review = thread(1, &[StartTurn, TurnReview]);
+        assert_eq!(stuck(), json!(null));
+        let mut want = vec![(review, "review")];
+        want.push((thread(2, &[StartTurn, TurnDone]), "idle"));
+        want.push((thread(3, &[StartTurn, TurnFailed]), "failed"));
+        // 回合進行中的 Thread 有上限：先封存前面的一段，它的任務結束後不再列出
+        let closed = thread(4, &[StartTurn, TurnDone, Close]);
+        want.push((thread(5, &[StartTurn]), "running"));
+        want.push((thread(6, &[StartTurn, Ask]), "waiting"));
+        want.push((thread(7, &[]), "queued"));
+        // Thread 的任務綁上 clone 的專案後照樣列出
+        let mut ext = crate::tasks::External {
+            kind: "repo".into(),
+            project_id: 7,
+            iid: 0,
+            note_id: None,
+            author: "dev".into(),
+            web_url: String::new(),
+            path: "g/app".into(),
+            creator: "dev".into(),
+        };
+        assert!(s.bind_project(review, "dev", &ext).unwrap());
+        // 在一般對話中接手：看對話的狀態，回合之間不算卡住；對話封存後沒有人處理，才算卡住
+        let chat = "cccccccc-0000-4000-8000-000000000000";
+        s.chat_create(chat, "dev", "default", "web", None, "c").unwrap();
+        let in_chat = s.add("x", "", "user").unwrap();
+        s.claim_in(in_chat, "dev", None, "1111111111111111", Some(chat))
+            .unwrap();
+        assert_eq!(stuck(), json!(null));
+        want.push((in_chat, "idle"));
+        let archived = "dddddddd-0000-4000-8000-000000000000";
+        s.chat_create(archived, "lead", "default", "web", None, "c").unwrap();
+        let orphan = s.add("x", "", "user").unwrap();
+        s.claim_in(orphan, "lead", None, "2222222222222222", Some(archived))
+            .unwrap();
+        s.chat_transition(archived, Close).unwrap();
+        want.push((orphan, "stuck"));
+        // 接手的對話已封存：同一個 Agent 的互動 session 可以接著做
+        let old = "eeeeeeee-0000-4000-8000-000000000000";
+        s.chat_create(old, "dev", "default", "web", None, "c").unwrap();
+        let moved = s.add("x", "", "user").unwrap();
+        s.claim_in(moved, "dev", None, "4444444444444444", Some(old)).unwrap();
+        s.chat_transition(old, Close).unwrap();
+        want.push((moved, "stuck"));
+        // 接手的 session 已結束：同一個 Agent 之後有別的 session 也仍是卡住
+        let crashed = s.add("x", "", "user").unwrap();
+        s.claim_in(crashed, "dev", None, "3333333333333333", None).unwrap();
+        want.push((crashed, "stuck"));
+        // 沒有 session 的 Agent claim 中的任務 (沒記下是誰接手的)：卡住；有任務回合的只列在執行中
+        let claimed = s.add("x", "", "user").unwrap();
+        s.claim(claimed, "dev").unwrap();
+        want.push((claimed, "stuck"));
+        let run = s.add("x", "", "user").unwrap();
+        s.claim(run, "dev").unwrap();
+        s.auto_run_start("dev", run, "0123456789abcdef").unwrap();
+        let queued = s.add("x", "", "user").unwrap();
+        ext.path = "g/other".into();
+        s.add_claimed_external("clone g/app", "clone:dev:7", &ext, "dev")
+            .unwrap();
+        let list = |v: &Value| -> Vec<(i64, String)> {
+            let mut out: Vec<_> = v["active"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| (t["task_id"].as_i64().unwrap(), t["state"].as_str().unwrap().to_string()))
+                .collect();
+            out.sort();
+            out
+        };
+        let named = |w: &[(i64, &str)]| {
+            let mut out: Vec<_> = w.iter().map(|(i, s)| (*i, s.to_string())).collect();
+            out.sort();
+            out
+        };
+        let r = status();
+        assert_eq!(list(&r), named(&want), "{r}");
+        assert_eq!(r["active_total"], 11);
+        assert!(!r.to_string().contains("topsecretvalue"), "{r}");
+        assert_eq!(stuck(), json!(moved));
+        let running: Vec<_> = r["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|a| a["running"].as_array().unwrap())
+            .map(|x| x["task_id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(running, [run]);
+        assert_eq!(
+            (r["waiting"][0]["task_id"].as_i64(), &r["waiting_total"]),
+            (Some(queued), &json!(1))
+        );
+        assert!(r["finished"].as_array().unwrap().iter().any(|f| f["task_id"] == closed));
+        // 這個 Agent 的任務回合只做它自己的任務：其他的仍是卡住；互動 session 可以接著做
+        let dir = c.home.path(crate::home::STATE).join("sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        use super::super::agent::{SessionKind, session_label};
+        let live = |kind| {
+            let label = session_label(kind, "dev", "0123456789abcdef", "default", None);
+            std::fs::write(dir.join(std::process::id().to_string()), label).unwrap();
+        };
+        live(SessionKind::Auto);
+        assert_eq!(list(&status()), named(&want));
+        live(SessionKind::Agent);
+        for w in want.iter_mut().filter(|w| [claimed, crashed, moved].contains(&w.0)) {
+            w.1 = "session";
+        }
+        assert_eq!(list(&status()), named(&want));
+        // 超過上限：列新的 100 筆，總數另給
+        for _ in 0..100 {
+            let id = s.add("y", "", "user").unwrap();
+            s.claim(id, "dev").unwrap();
+        }
+        let r = status();
+        assert_eq!(
+            (r["active"].as_array().unwrap().len(), &r["active_total"]),
+            (100, &json!(111))
+        );
+        assert!(list(&r).iter().all(|(id, _)| *id > queued));
     }
 
     #[test]

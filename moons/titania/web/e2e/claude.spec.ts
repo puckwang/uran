@@ -119,7 +119,7 @@ test("核准：core 的動作名稱以中文顯示 (卡片、類型篩選、已�
   await page.getByRole("searchbox", { name: "關鍵字" }).fill("");
   // 核准：綠色，緊接在拒絕右邊
   await push.getByRole("button", { name: "核准" }).click();
-  await page.getByRole("dialog", { name: "核准高風險的操作" }).getByRole("button", { name: "確認核准" }).click();
+  await page.getByRole("dialog", { name: "看全文後核准" }).getByRole("button", { name: "核准", exact: true }).click();
   await expect(page.getByRole("status").locator(".toast-t")).toHaveText(/^已核准 #\d+ 推送 \(main\)$/);
   // 已處理：一行，沒有任務 #0
   await page.getByRole("combobox", { name: "狀態" }).click();

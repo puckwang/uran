@@ -208,6 +208,28 @@ describe("GitLab 的內容", () => {
   });
 });
 
+describe("中日韓文字旁的粗體", () => {
+  const out = (source: string) => renderToStaticMarkup(createElement(Markdown, { source, linkify: true }));
+  it("以全形標點結尾、後面緊接文字也變粗體", () => {
+    for (const [src, want] of [
+      ["**Major：**修正", "<strong>Major：</strong>修正"],
+      ["結果**「完成」**了", "結果<strong>「完成」</strong>了"],
+      ["共**3 項 (含測試)**通過", "共<strong>3 項 (含測試)</strong>通過"],
+      ["- **Major：** 修正", "<strong>Major：</strong> 修正"],
+      ["請~~（刪除）~~這行", "請<s>（刪除）</s>這行"],
+      ["**A：**甲**B：**乙", "<strong>A：</strong>甲<strong>B：</strong>乙"],
+    ] as const) expect(out(src), src).toContain(want);
+  });
+  it("其他照 CommonMark：內側是空白、沒有成對、算式、底線、code", () => {
+    for (const src of ["甲 ** 乙 ** 丙", "**未結束：", "3 * 4 * 5", "變數_名稱_一", "`**甲：**乙`", "a**\"b\"**c"]) expect(out(src), src).not.toMatch(/<(strong|em)>/);
+  });
+  it("HTML 仍跳脫", () => {
+    const h = out("**<img src=x onerror=alert(1)>：**甲");
+    expect(h).toContain("<strong>&lt;img");
+    assertInert(h);
+  });
+});
+
 describe("對話中的 GitLab 參照與程式碼區塊", () => {
   const chat = (source: string, gitlabUrl: string | null) => renderToStaticMarkup(createElement(Markdown, { source, linkify: true, gitlabUrl }));
   it("有專案路徑的參照換成 gitlab.url 之下的連結", () => {
@@ -219,12 +241,6 @@ describe("對話中的 GitLab 參照與程式碼區塊", () => {
   it("沒有專案路徑的 #3、!12 與 @user 不換 (不知道是哪個專案)；沒設定 gitlab.url 時都不換", () => {
     expect(chat("見 !12、#3 與 @alice", "https://gitlab.example.com")).not.toContain("<a ");
     expect(chat("team/web!4", null)).not.toContain("<a ");
-  });
-  it("知道專案時 !12、#3 也換 (@user 仍不換)", () => {
-    const out = renderToStaticMarkup(createElement(Markdown, { source: "見 !12、#3 與 @alice", linkify: true, gitlabUrl: "https://gitlab.example.com", gitlabProject: "team/web" }));
-    expect(out).toContain('<a href="https://gitlab.example.com/team/web/-/merge_requests/12" rel="noopener noreferrer" target="_blank">!12</a>');
-    expect(out).toContain('<a href="https://gitlab.example.com/team/web/-/issues/3" rel="noopener noreferrer" target="_blank">#3</a>');
-    expect(out).not.toContain("alice</a>");
   });
   it("程式碼與連結內不換", () => {
     expect(chat("`team/web!4`", "https://gitlab.example.com")).not.toContain("<a ");

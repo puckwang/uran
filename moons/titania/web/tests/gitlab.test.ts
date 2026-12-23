@@ -15,10 +15,14 @@ import {
   isUpload,
   isBot,
   linkRefs,
-  lastProject,
-  projectsBySeq,
+  forKind,
+  LIST_FILTERS,
   listPath,
+  parseFilters,
   mergeBlock,
+  milestoneProjects,
+  milestonesPath,
+  milestoneTitles,
   mergePending,
   pipelineText,
   newsText,
@@ -72,9 +76,58 @@ describe("gitlabQuery", () => {
 
 describe("api paths", () => {
   it("sends every key, optional ones empty", () => {
-    expect(listPath({ ...GITLAB_QUERY, q: "a b" }, 1, ["x::y", "z"])).toBe("/api/gitlab/list?kind=mr&state=opened&project=&q=a%20b&labels=x%3A%3Ay%2Cz&author=&page=");
+    expect(listPath({ ...GITLAB_QUERY, q: "a b" }, 1, { ...LIST_FILTERS, labels: ["x::y", "z"] })).toBe(
+      "/api/gitlab/list?kind=mr&state=opened&project=&q=a%20b&labels=x%3A%3Ay%2Cz&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=updated_desc&page=",
+    );
+    expect(listPath(GITLAB_QUERY, 2, { ...LIST_FILTERS, assignee: "bob", reviewer: "carol", milestone: "v1 & v2", draft: "false", target: "release/1", updated: "7d", sort: "created_asc" })).toBe(
+      "/api/gitlab/list?kind=mr&state=opened&project=&q=&labels=&author=&assignee=bob&reviewer=carol&milestone=v1%20%26%20v2&draft=false&target=release%2F1&updated=7d&sort=created_asc&page=2",
+    );
     expect(itemPath({ kind: "mr", project: 1, iid: 2 }, "labels", 1, "ui")).toBe("/api/gitlab/item?kind=mr&project=1&iid=2&section=labels&page=&q=ui");
     expect(itemPath({ kind: "issue", project: 1, iid: 2 }, "overview", 3)).toBe("/api/gitlab/item?kind=issue&project=1&iid=2&section=overview&page=3&q=");
+  });
+});
+
+describe("更多篩選", () => {
+  it("milestone 的清單：各專案合併、同名一次、太長的不列", () => {
+    expect(milestonesPath(7, "v1 & x")).toBe("/api/gitlab/milestones?project=7&q=v1%20%26%20x");
+    const view = (path: string, items: [string, boolean][]) => ({ items: items.map(([title, group], i) => ({ id: i + 1, title, group })), more: false, project_id: 7, path });
+    expect(milestoneTitles([view("g/a", [["v1", false], ["Q1", true]]), view("g/b", [["v1", false], ["Q1", true], ["v2", false], ["x".repeat(101), false]])])).toEqual([
+      { title: "v1", note: "g/a" },
+      { title: "Q1", note: "群組" },
+      { title: "v2", note: "g/b" },
+    ]);
+  });
+  const none = { labels: "", author: "", assignee: "", reviewer: "", milestone: "", target: "" };
+  it("去掉空白與 @，label 以逗號分開並去除重複", () => {
+    const r = parseFilters({ ...none, author: " @alice ", labels: "bug, workflow::in review，bug,,", milestone: " v1.0 ", target: "release/1" });
+    expect(r.errors).toEqual({});
+    expect(r.value).toEqual({ labels: ["bug", "workflow::in review"], author: "alice", assignee: "", reviewer: "", milestone: "v1.0", target: "release/1" });
+  });
+  it("套用中的 label 名稱含全形逗號時不拆開，其他的照樣以全形逗號分開", () => {
+    const labels = (s: string) => parseFilters({ ...none, labels: s }, ["前端，後端"]).value.labels;
+    expect(labels("前端，後端")).toEqual(["前端，後端"]);
+    expect(labels("bug, 前端，後端 ,ui，ux")).toEqual(["bug", "前端，後端", "ui", "ux"]);
+    expect(parseFilters({ ...none, labels: "前端，後端" }).value.labels).toEqual(["前端", "後端"]);
+  });
+  it("milestone 清單的專案：取目前列表上最先出現的 5 個，不是最早看過的；列表是空的時才用看過的", () => {
+    const rows = (...ids: number[]) => ids.map((project_id) => ({ project_id }));
+    expect(milestoneProjects(rows(9, 9, 2), [1, 2, 3, 4, 5, 9])).toEqual([9, 2]);
+    expect(milestoneProjects(rows(7, 6, 5, 4, 3, 2), [])).toEqual([7, 6, 5, 4, 3]);
+    expect(milestoneProjects([], new Map([[1, "a"], [2, "b"]]).keys())).toEqual([1, 2]);
+  });
+  it("不合格的值標在欄位上", () => {
+    for (const [k, v] of [
+      ["author", "a b"],
+      ["assignee", "a&state=all"],
+      ["reviewer", "王小明"],
+      ["target", "../x"],
+      ["target", "a b"],
+      ["milestone", "x".repeat(101)],
+      ["labels", Array.from({ length: 11 }, (_, i) => `l${i}`).join(",")],
+    ] as const) expect(Object.keys(parseFilters({ ...none, [k]: v }).errors), v).toEqual([k]);
+  });
+  it("換類型時清掉 label 與只有 MR 有的", () => {
+    expect(forKind({ ...LIST_FILTERS, labels: ["a"], author: "x", reviewer: "y", draft: "true", target: "main", sort: "created_asc" })).toEqual({ ...LIST_FILTERS, author: "x", sort: "created_asc" });
   });
 });
 
@@ -221,35 +274,6 @@ describe("批次分派", () => {
     ];
     expect(dispatchedRows(rows, results)).toEqual([rows[0], rows[2]]);
     expect(dispatchedRows(rows, [])).toEqual([]);
-  });
-});
-
-describe("對話中最近提到的專案", () => {
-  const base = "https://gitlab.example.com";
-  it("網址或有專案路徑的參照，取最後一個", () => {
-    expect(lastProject("看 https://gitlab.example.com/team/web/-/merge_requests/4 與 team/api#3", base)).toBe("team/api");
-    expect(lastProject("team/api#3 後來 https://gitlab.example.com/g/sub/p/-/issues/9", base)).toBe("g/sub/p");
-    expect(lastProject("只有 !12 與 #3", base)).toBeNull();
-    expect(lastProject("https://other.example/team/web/-/issues/1", base)).toBeNull();
-    expect(lastProject("https://gitlab.example.com.evil/team/web/-/issues/1", base)).toBeNull();
-    expect(lastProject("team/api#3", null)).toBeNull();
-  });
-  it("每一則沿用之前最後提到的專案", () => {
-    const m = projectsBySeq(
-      [
-        { seq: 1, text: "修 team/web!4" },
-        { seq: 2 },
-        { seq: 3, text: "!4 已修" },
-        { seq: 4, text: "https://gitlab.example.com/team/api/-/issues/2" },
-      ],
-      base,
-    );
-    expect([...m.entries()]).toEqual([
-      [1, "team/web"],
-      [2, "team/web"],
-      [3, "team/web"],
-      [4, "team/api"],
-    ]);
   });
 });
 

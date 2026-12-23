@@ -1,7 +1,7 @@
 // 看板 (#/board) 的純函式：由 Auto 狀態、Agent、待核准組出上方的狀態列、任務卡、最近完成
 
 import { reasonText } from "./coreText";
-import type { AgentView, ApprovalView, AutoRunView, AutoStatusView, FinishedView, RunUsage, TaskOrigin } from "../api/types";
+import type { AgentView, ApprovalView, AutoActive, AutoRunView, AutoStatusView, FinishedView, RunUsage, TaskOrigin } from "../api/types";
 import { approvalTask } from "./approvals";
 import { runSeconds } from "./fields";
 import { parseIso } from "./format";
@@ -22,7 +22,7 @@ export const DONE_LIMIT = 12;
 export interface Counts {
   /** Auto 等待中的任務 */
   waiting: number;
-  /** 執行中的 Auto 執行 */
+  /** 處理中 (claimed) 的任務：任務回合，加上 Thread 的任務與在對話、session 中接手的 */
   running: number;
   /** 待核准 */
   approvals: number;
@@ -49,7 +49,7 @@ export interface WaitReason {
   attention: boolean;
 }
 
-/** 一張任務卡：Auto 的一個執行；沒有對應執行的待核准；卡住的任務；等待中的任務 */
+/** 一張任務卡：Auto 的一個執行；其他處理中的任務 (Thread、對話或 session 中接手的)；沒有對應任務的待核准；卡住的任務；等待中的任務 */
 export interface Ticket {
   key: string;
   /** 等待中且沒有目標 Agent 時為 null (未分派) */
@@ -66,6 +66,8 @@ export interface Ticket {
   approvals: ApprovalView[];
   /** claim 中卻沒有 session */
   stuck: boolean;
+  /** 處理中但沒有任務回合的任務：狀態與處理它的對話 (Thread，或接手它的對話) */
+  active: { state: AutoActive["state"]; chatId: string | null } | null;
   /** 只有等待中的任務有 */
   wait: WaitReason | null;
   /** 任務的來源 (core 有回報時) */
@@ -140,6 +142,8 @@ export interface Board {
   tickets: Ticket[];
   /** 超過 WAIT_LIMIT 沒有顯示的等待中任務數 */
   waitingMore: number;
+  /** core 沒有列出的處理中任務數 (超過 100 筆時) */
+  activeMore: number;
   done: DoneItem[];
 }
 
@@ -239,7 +243,34 @@ export function earliest(list: readonly ApprovalView[]): ApprovalView | null {
 /** 卡片上的名稱：`dev-2` (沒有編號時只有 Agent) */
 export const workerName = (agent: string, slot: number | null) => (slot === null ? agent : `${agent}-${slot}`);
 
-export const needsYou = (t: Ticket) => t.stuck || t.approvals.length > 0;
+/** 對話等你回答或失敗 (同 Thread 面板) */
+const chatNeedsYou = (t: Ticket) => t.active?.state === "waiting" || t.active?.state === "failed";
+
+export const needsYou = (t: Ticket) => t.stuck || t.approvals.length > 0 || chatNeedsYou(t);
+
+/** 卡片的狀態：文字與圓點的顏色 (`.bd-dot.<tone>`)；卡住、待核准優先 */
+export function ticketState(t: Ticket): { text: string; tone: "bad" | "ask" | "wait" | "run" | "ok" } {
+  if (t.stuck) return { text: "卡住", tone: "bad" };
+  if (t.approvals.length > 0) return { text: "待核准", tone: "ask" };
+  if (t.wait) return { text: "等待中", tone: "wait" };
+  switch (t.active?.state) {
+    case "queued":
+      return { text: "已排入", tone: "wait" };
+    case "waiting":
+      return { text: "等你回答", tone: "ask" };
+    case "review":
+      return { text: "待審查", tone: "ok" };
+    case "idle":
+      return { text: "閒置", tone: "wait" };
+    case "failed":
+      return { text: "失敗", tone: "bad" };
+    default:
+      return { text: "處理中", tone: "run" };
+  }
+}
+
+/** 不需要你的卡片：進行中的在前，回合已結束的 (待審查、閒置) 在後 */
+const restRank = (t: Ticket) => (t.active?.state === "review" ? 1 : t.active?.state === "idle" ? 2 : 0);
 
 /** 需要處理的在前 (其中先到期的在前)；其餘跑最久的在前 */
 function byUrgency(x: Ticket, y: Ticket): number {
@@ -249,18 +280,25 @@ function byUrgency(x: Ticket, y: Ticket): number {
   const ex = Math.min(...x.approvals.map(expiry), Number.MAX_SAFE_INTEGER);
   const ey = Math.min(...y.approvals.map(expiry), Number.MAX_SAFE_INTEGER);
   if (ex !== ey) return ex - ey;
-  return (y.timer?.elapsed ?? -1) - (x.timer?.elapsed ?? -1) || x.key.localeCompare(y.key);
+  return restRank(x) - restRank(y) || (y.timer?.elapsed ?? -1) - (x.timer?.elapsed ?? -1) || x.key.localeCompare(y.key);
 }
 
 /** 狀態的計數 (頂列與總覽共用)：等待中、處理中、今天完成與失敗由 Auto 狀態，待核准數另外給 */
 export function autoCounts(auto: AutoStatusView, approvals: number): Counts {
   return {
     waiting: Math.max(auto.waiting.length, auto.waiting_total),
-    running: auto.agents.reduce((n, a) => n + a.running.length, 0),
+    running: auto.agents.reduce((n, a) => n + a.running.length, 0) + Math.max(auto.active?.length ?? 0, auto.active_total ?? 0),
     approvals,
     done: auto.today_done,
     failed: auto.today_failed,
   };
+}
+
+/** 執行中的 Agent 與它執行中的任務數：任務回合、進行中的 Thread (含等你回答)、在對話或 session 中接手的 */
+export function busyAgents(auto: AutoStatusView): { name: string; count: number }[] {
+  const n = new Map(auto.agents.map((a) => [a.name, a.running.length]));
+  for (const t of auto.active ?? []) if (["running", "waiting", "session"].includes(t.state)) n.set(t.agent, (n.get(t.agent) ?? 0) + 1);
+  return [...n].filter(([, count]) => count > 0).map(([name, count]) => ({ name, count }));
 }
 
 export function buildBoard(auto: AutoStatusView, agents: readonly AgentView[], approvals: readonly ApprovalView[], now: number = Date.now()): Board {
@@ -290,6 +328,7 @@ export function buildBoard(auto: AutoStatusView, agents: readonly AgentView[], a
         timer: { elapsed, ratio: limit > 0 ? Math.min(1, elapsed / limit) : 1, left, warn: overtime || left < TASK_LEFT_WARN_S, overtime },
         approvals: mine,
         stuck: false,
+        active: null,
         wait: null,
         origin: run.origin ?? null,
         usage: run.usage ?? null,
@@ -297,25 +336,46 @@ export function buildBoard(auto: AutoStatusView, agents: readonly AgentView[], a
       };
     }),
   );
-  // 沒有對應執行的待核准 (互動 session、沒有任務)：各自一張
+  // 處理中但沒有任務回合的任務 (Thread、在對話或 session 中接手的)：各一張，它的待核准在同一張
+  for (const w of auto.active ?? []) {
+    const mine = pending.filter((p) => !used.has(p.id) && p.agent === w.agent && approvalTask(p.task_id) === w.task_id);
+    for (const p of mine) used.add(p.id);
+    tickets.push({
+      key: `t${w.task_id}`,
+      agent: w.agent,
+      session: null,
+      slot: null,
+      taskId: w.task_id,
+      title: w.title,
+      timer: null,
+      approvals: mine,
+      stuck: w.state === "stuck" && mine.length === 0,
+      active: { state: w.state, chatId: w.chat_id },
+      wait: null,
+      origin: w.origin ?? null,
+      usage: null,
+      startedMs: null,
+    });
+  }
+  // 沒有對應任務卡的待核准 (沒有任務)：各自一張
   for (const p of pending) {
     if (used.has(p.id)) continue;
     const taskId = approvalTask(p.task_id);
     // 標題：Agent 目前的任務就是這個時由 Agent 清單取得 (核准本身沒有任務標題)
     const owner = taskId === null ? undefined : agents.find((a) => a.name === p.agent && a.task_id === taskId);
-    tickets.push({ key: `a${p.id}`, agent: p.agent, session: null, slot: null, taskId, title: owner?.task_title ?? null, timer: null, approvals: [p], stuck: false, wait: null, origin: null, usage: null, startedMs: null });
+    tickets.push({ key: `a${p.id}`, agent: p.agent, session: null, slot: null, taskId, title: owner?.task_title ?? null, timer: null, approvals: [p], stuck: false, active: null, wait: null, origin: null, usage: null, startedMs: null });
   }
-  // 卡住的任務 (兩個 API 分開輪詢：已有執行的任務不算卡住)
+  // 卡住的任務 (兩個 API 分開輪詢：已有執行或卡片的任務不重複)
   for (const a of agents) {
-    if (a.stuck_task === null || tickets.some((t) => t.timer !== null && t.agent === a.name && t.taskId === a.stuck_task)) continue;
-    tickets.push({ key: `s${a.name}`, agent: a.name, session: null, slot: null, taskId: a.stuck_task, title: a.task_id === a.stuck_task ? a.task_title : null, timer: null, approvals: [], stuck: true, wait: null, origin: null, usage: null, startedMs: null });
+    if (a.stuck_task === null || tickets.some((t) => (t.timer !== null || t.active !== null) && t.agent === a.name && t.taskId === a.stuck_task)) continue;
+    tickets.push({ key: `s${a.name}`, agent: a.name, session: null, slot: null, taskId: a.stuck_task, title: a.task_id === a.stuck_task ? a.task_title : null, timer: null, approvals: [], stuck: true, active: null, wait: null, origin: null, usage: null, startedMs: null });
   }
   tickets.sort(byUrgency);
   // 等待中的任務接在最後，依分派順序 (core 給的順序)；已有卡片的任務 (例如等你核准) 不重複
   const shown = new Set(tickets.map((t) => t.taskId));
   const queue = auto.waiting.filter((w) => !shown.has(w.task_id));
   const waits = queue.slice(0, WAIT_LIMIT).map(
-    (w): Ticket => ({ key: `w${w.task_id}`, agent: w.agent, session: null, slot: null, taskId: w.task_id, title: w.title, timer: null, approvals: [], stuck: false, wait: waitReason(w.reason), origin: w.origin ?? null, usage: null, startedMs: null }),
+    (w): Ticket => ({ key: `w${w.task_id}`, agent: w.agent, session: null, slot: null, taskId: w.task_id, title: w.title, timer: null, approvals: [], stuck: false, active: null, wait: waitReason(w.reason), origin: w.origin ?? null, usage: null, startedMs: null }),
   );
   tickets.push(...waits);
 
@@ -327,7 +387,7 @@ export function buildBoard(auto: AutoStatusView, agents: readonly AgentView[], a
 
   // core 只列前 100 筆：其餘也算在「另有 n 筆」
   const unlisted = Math.max(0, auto.waiting_total - auto.waiting.length);
-  return { counts, tickets, waitingMore: Math.max(0, queue.length - WAIT_LIMIT) + unlisted, done };
+  return { counts, tickets, waitingMore: Math.max(0, queue.length - WAIT_LIMIT) + unlisted, activeMore: Math.max(0, (auto.active_total ?? 0) - (auto.active?.length ?? 0)), done };
 }
 
 /**

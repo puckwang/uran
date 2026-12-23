@@ -1,6 +1,6 @@
 #!/bin/sh
 # uran：把 Claude Code 的 hook 事件交給 miranda (POST /hook)：tool 與 skill 的使用 (PostToolUse、
-# PostToolUseFailure；Bash 的指令與檔案路徑的前 256 字元 (≤ 1024 位元組) 作為 target，供權限模式 notify 的通知)、每回合的 token (Stop、SubagentStop 時加總 transcript 新增的部分，換了模型時每段各一筆)。
+# PostToolUseFailure；Bash 的指令與檔案路徑的前 256 字元 (≤ 1024 位元組) 作為 target，供權限模式 notify 的通知)、每回合的 token (Stop、SubagentStop 時加總 transcript 新增、還沒送過的 API 回應，換了模型時每段各一筆)。
 # 只用於統計與通知 (不影響是否執行)。失敗不影響 Claude Code：一律 exit 0，不輸出任何東西 (stdout 會被當成 hook 的回覆)。
 set -u
 [ -n "${URAN_AGENT:-}" ] || exit 0
@@ -42,41 +42,50 @@ unstale() {
 	return $rc
 }
 
-# 一天一次：刪除 transcript 已不在的已讀行數。transcript 還在的要留 (繼續舊對話時才不會重複計)
+# 一天一次：刪除 transcript 已不在的已讀行數，與 90 天沒用到的 id 清單 (預設的 cleanupPeriodDays：transcript 也已刪除)。
+# transcript 還在的已讀行數要留 (繼續舊對話時才不會重複計)
 clean() {
 	[ -z "$(find "$1/.cleaned" -mtime -1 2>/dev/null)" ] || return 0
 	: >"$1/.cleaned"
-	find "$1" -maxdepth 1 -type f -mtime +1 ! -name 'quota-*' ! -name .cleaned 2>/dev/null | while read -r f; do
+	find "$1" -maxdepth 1 -type f -mtime +1 ! -name 'quota-*' ! -name 'ids-*' ! -name .cleaned 2>/dev/null | while read -r f; do
 		path=$(sed -n 2p "$f")
 		[ -z "$path" ] || [ -e "$path" ] || rm -f -- "$f"
 	done
+	find "$1" -maxdepth 1 -type f -name 'ids-*' -mtime +90 -exec rm -f -- {} + 2>/dev/null
 }
 
 # 一個回合的 token：transcript (`$1`) 中已讀行數 (存在 `$2` 的第一行；第二行是 transcript 的路徑) 之後的部分。每個 transcript 以 mkdir 鎖序列化：
 # 重疊的觸發不會重送同一段，慢的也不會以較小的行數蓋掉。已讀行數在送達後才更新 (鎖內讀、鎖內寫，只會變大)；
-# 送不出去時下一回合連同這回合一起送。拿不到鎖時最多等 10 秒；持有者異常結束留下的鎖 (超過 1 分鐘) 由 unstale 接手
-turn() {
-	tp=$1 mark=$2 lock="$2.lock" i=0
-	until mkdir "$lock" 2>/dev/null; do
-		unstale "$lock" && continue
+# 送不出去時下一回合連同這回合一起送。拿不到鎖時最多等 10 秒；持有者異常結束留下的鎖 (超過 1 分鐘) 由 unstale 接手。
+# 同一個 API 回應 (message.id) 只算一次：已送出的 id 記在 `$3` (每個 claude session 一份，主對話與 subagent 共用，
+# 另以 `$3.lock` 序列化)，已讀行數遺失、transcript 被重寫或複製 (resume 的 subagent) 時也不重送
+lockdir() {
+	i=0
+	until mkdir "$1" 2>/dev/null; do
+		unstale "$1" && continue
 		i=$((i + 1))
-		[ "$i" -le 100 ] || return 0
+		[ "$i" -le 100 ] || return 1
 		sleep 0.1
 	done
+}
+turn() {
+	tp=$1 mark=$2 ids=$3 lock="$2.lock"
+	lockdir "$lock" || return 0
 	trap 'rmdir "$lock" 2>/dev/null' EXIT
 	seen=$(head -n 1 "$mark" 2>/dev/null || echo 0)
 	case "$seen" in '' | *[!0-9]*) seen=0 ;; esac
 	total=$(wc -l <"$tp" 2>/dev/null) || return 0
 	[ "$total" -gt "$seen" ] || return 0
-	# 上次最後送出的 message id：同一個 API 回應拆成多行而跨兩次觸發時不重複計
-	prev=$(head -n "$seen" "$tp" | tail -n 500 | jq -Rrn '[inputs | fromjson? | objects | select(.type == "assistant")
-		| .message | objects | select(.usage != null) | .id // empty] | last // empty' 2>/dev/null) || prev=
-	# 同一個 API 回應會拆成多行 (同一個 message.id、相同的 usage)：依 id 去重。連續用同一個模型的一段為一筆：
-	# 每行一段「段的最後一行<tab>body」。模型名稱認不得的 (`<synthetic>`) 併入前後的段
-	runs=$(sed -n "$((seen + 1)),${total}p" "$tp" | jq -Rrn --arg re "$name" --arg sid "$sid" --arg prev "$prev" \
+	lockdir "$ids.lock" || return 0
+	trap 'rmdir "$ids.lock" "$lock" 2>/dev/null' EXIT
+	[ -f "$ids" ] || : >"$ids" 2>/dev/null || return 0
+	# 同一個 API 回應會拆成多行 (同一個 message.id、相同的 usage)：依 id 去重，並略過已送出的 id。連續用同一個模型的
+	# 一段為一筆：每行一段「段的最後一行<tab>id (空白分隔)<tab>body」。模型名稱認不得的 (`<synthetic>`) 併入前後的段
+	runs=$(sed -n "$((seen + 1)),${total}p" "$tp" | jq -Rrn --arg re "$name" --arg sid "$sid" --rawfile sent "$ids" \
 		--argjson base "$seen" '
 		[inputs | (fromjson? // null)] as $lines
-		| reduce range($lines | length) as $i ({seen: (if $prev != "" then {($prev): true} else {} end), runs: []};
+		| reduce range($lines | length) as $i
+			({seen: ($sent | split("\n") | map(select(length > 0) | {(.): true}) | add // {}), runs: []};
 			($lines[$i] | if type == "object" and .type == "assistant" then .message else null end) as $m
 			| if ($m | type) != "object" or $m.usage == null then .
 			  else ($m.id // $i | tostring) as $id
@@ -84,12 +93,13 @@ turn() {
 				| if .seen[$id] then (if .runs == [] then . else .runs[-1].upto = $i end)
 				  else .seen[$id] = true
 					| if .runs == [] or ($model != null and .runs[-1].model != null and .runs[-1].model != $model)
-					  then .runs += [{usage: []}] else . end
-					| .runs[-1] |= {upto: $i, model: (.model // $model), usage: (.usage + [$m.usage])}
+					  then .runs += [{usage: [], ids: []}] else . end
+					| .runs[-1] |= {upto: $i, model: (.model // $model), usage: (.usage + [$m.usage]),
+						ids: (.ids + [$m.id | strings | select(test("^[^\\s]+$"))])}
 				  end
 			  end)
 		| .runs[]
-		| "\(.upto + $base + 1)\t" + ({kind: "turn",
+		| "\(.upto + $base + 1)\t\(.ids | if . == [] then "-" else join(" ") end)\t" + ({kind: "turn",
 			input_tokens: (.usage | map(.input_tokens // 0) | add),
 			output_tokens: (.usage | map(.output_tokens // 0) | add),
 			cache_read_tokens: (.usage | map(.cache_read_input_tokens // 0) | add),
@@ -98,17 +108,31 @@ turn() {
 			+ (if .model != null then {model} else {} end)
 			+ (if $sid != "" then {claude_session: $sid} else {} end) | tojson)
 		' 2>/dev/null) || return 0
-	# 每段送達後才記到那一段的最後一行；送不出去時下次從那裡開始
-	while IFS="$(printf '\t')" read -r upto body; do
+	# 每段送達後才記 id 與已讀到那一段的最後一行；送不出去時下次從那裡開始
+	while IFS="$(printf '\t')" read -r upto new body; do
 		[ -n "$body" ] || continue
 		post "$body" || return 0
+		[ "$new" = - ] || printf '%s\n' "$new" | tr ' ' '\n' >>"$ids"
 		printf '%s\n' "$upto" "$tp" >"$mark"
 	done <<EOT
 $runs
 EOT
 	# 沒有 token 的行直接記為已讀
 	printf '%s\n' "$total" "$tp" >"$mark"
+	# id 清單只留最近的 10000 到 20000 筆
+	if [ "$(wc -l <"$ids")" -gt 20000 ]; then
+		tail -n 10000 "$ids" >"$ids.tmp" && mv "$ids.tmp" "$ids"
+	fi
 }
+
+# 背景計算與送出 (由下面的 Stop、SubagentStop 以 setsid 啟動，脫離 Claude Code：`claude -p` 在回合結束後就退出，
+# 留在它的程序群組裡會來不及送出)
+if [ "${1:-}" = --turn ] && [ $# -eq 5 ]; then
+	sid=$5
+	clean "${3%/*}"
+	turn "$2" "$3" "$4"
+	exit 0
+fi
 
 case "$event" in
 PostToolUse | PostToolUseFailure)
@@ -137,8 +161,13 @@ Stop | SubagentStop)
 	state="${HOME:-/tmp}/.cache/uran-hook"
 	mkdir -p "$state" 2>/dev/null || exit 0
 	key=$(printf '%s' "$tp" | sha256sum | cut -c1-32)
-	# 背景計算與送出，不拖慢 Claude Code
-	(clean "$state"; turn "$tp" "$state/$key") </dev/null >/dev/null 2>&1 &
+	idkey=$(printf '%s' "${sid:-$tp}" | sha256sum | cut -c1-32)
+	# 背景計算與送出，不拖慢 Claude Code；有 setsid 時脫離 Claude Code 的程序群組
+	if command -v setsid >/dev/null 2>&1; then
+		setsid -f sh "$0" --turn "$tp" "$state/$key" "$state/ids-$idkey" "$sid" </dev/null >/dev/null 2>&1
+	else
+		(clean "$state"; turn "$tp" "$state/$key" "$state/ids-$idkey") </dev/null >/dev/null 2>&1 &
+	fi
 	;;
 esac
 exit 0

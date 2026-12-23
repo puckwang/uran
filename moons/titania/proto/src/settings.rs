@@ -134,6 +134,8 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("web.chat_minutes", Kind::Int),
     ("permissions.redefine", Kind::Choice(RULE_MODES)),
     ("permissions.package_source", Kind::Choice(RULE_MODES)),
+    ("web.self_wakes", Kind::Int),
+    ("web.chat_images", Kind::Bool),
 ];
 
 fn bad(field: &'static str, reason: &'static str) -> Invalid {

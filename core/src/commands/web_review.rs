@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use uran_web_proto::Username;
 use uran_web_proto::agents::Sha256Hex;
 use uran_web_proto::review::{
-    DraftDelete, DraftList, DraftPublish, KeyHit, KeyWarning, MAX_DRAFTS_SHOWN, MAX_KEY_HITS, Published, ReplyView,
+    ApprovalFull, DraftDelete, DraftList, DraftPublish, KeyHit, KeyWarning, MAX_DRAFTS_SHOWN, MAX_KEY_HITS, Published,
+    ReplyView,
 };
 use uran_web_proto::wire::{Decide, Id};
 
@@ -265,6 +266,32 @@ pub(super) fn check_keys(
         hits,
         total,
     }))
+}
+
+/// 全文 (JSON 編碼後) 的上限：放得進控制通道的一行
+const FULL_MAX: usize = 900 * 1024;
+
+/// `approvals.text`：完整的摘要與要送出的全文 (純文字，前端不渲染)
+pub(super) fn full_text(store: &Store, mask: &Masker, id: Id) -> OpResult {
+    store.expire().map_err(internal)?;
+    let ap = store
+        .approval(id_i64(id))
+        .map_err(internal)?
+        .ok_or_else(|| format!("approval {} does not exist", id.get()))?;
+    let text = store.approval_body(ap.id).map_err(internal)?;
+    let v = to_value(ApprovalFull {
+        id: ap.id as u64,
+        status: mask.field(&ap.status),
+        summary: mask.editable(&ap.summary),
+        text: text.map(|t| mask.editable(&t)),
+    })?;
+    if v.to_string().len() > FULL_MAX {
+        return Err(format!(
+            "the text is too long to show here; run uran approval show {}",
+            ap.id
+        ));
+    }
+    Ok(v)
 }
 
 /// 回覆的核准 (`approvals.decide`) 的準備 (不寫入)

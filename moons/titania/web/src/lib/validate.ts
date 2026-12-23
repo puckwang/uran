@@ -7,7 +7,7 @@ import { isBidi, isControl, isInvisible, isZeroWidth } from "./text";
 export type Check = string | null;
 
 const chars = (s: string): string[] => Array.from(s);
-const utf8Bytes = (s: string): number => new TextEncoder().encode(s).length;
+export const utf8Bytes = (s: string): number => new TextEncoder().encode(s).length;
 
 /**
  * 送出前轉成 NFC (macOS 檔名、PDF 等複製來的文字常不是，畫面上看不出來)；伺服器只收 NFC，不替使用者改。
@@ -91,24 +91,65 @@ const WILDCARD_DNS = [
 const SECOND_LEVEL = ["com", "co", "net", "org", "gov", "edu", "ac", "ne", "or", "go", "idv", "gr", "ed"];
 const PRIVATE_TLDS = ["internal", "localhost", "local", "arpa", "lan", "home", "corp"];
 
+const LOCAL_SUFFIXES = ["localhost", "invalid", "docker.internal", "containers.internal", "lima.internal", "orb.internal", "orb.local", "rancher-desktop.internal", "minikube.internal", "dns.podman", "metadata.google.internal"];
+const HONEY_HOSTS = ["db.internal", "git.internal", "registry.internal", "api.internal", "llm.internal", "pypi.internal"];
+const INTERNAL_PORTS = [3128, 5140];
+
+/** 白名單項目拆成網域與 port；沒有寫 port 時為 null (80 與 443) */
+export function splitPort(entry: string): { host: string; port: number | null } {
+  const m = /^(.*):([0-9]{1,5})$/.exec(entry);
+  return m ? { host: m[1] ?? "", port: Number(m[2]) } : { host: entry, port: null };
+}
+
+/** 一個主機的一個 TCP port (domain.rs 的 parse_host_port) */
+function checkAllowPort(host: string, port: string): Check {
+  if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) return "port 要是 1 到 65535";
+  if (INTERNAL_PORTS.includes(Number(port))) return "3128 與 5140 是 uran 內部服務的 port";
+  if (/^[0-9]{1,3}(\.[0-9]{1,3}){3}$/.test(host)) {
+    const o = host.split(".").map(Number);
+    if (host.split(".").some((x) => String(Number(x)) !== x || Number(x) > 255)) return "IP 位址不正確";
+    const [a = 0, b = 0, c = 0] = o;
+    if (a === 0 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 10 && b === 231 && c === 0) || host === "100.100.100.200") return "不可使用本機、雲端 metadata 或 uran 內部的位址";
+    return null;
+  }
+  if (host.includes(":") || host.startsWith("[")) return "不支援 IPv6 位址，請用名稱";
+  const labels = host.split(".");
+  const bad = checkLabels(host, labels);
+  if (bad) return bad;
+  if (!/[a-z]/.test(labels[labels.length - 1] ?? "")) return "IP 位址不正確";
+  if (LOCAL_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`))) return "不可使用本機、容器引擎或 uran 內部的名稱";
+  if (HONEY_HOSTS.includes(host)) return "這個名稱是誘餌檔使用的假主機";
+  return checkPublic(host, labels) ?? (`${host}:${port}`.length > 254 ? "網域過長或以 . 結尾" : null);
+}
+
+function checkLabels(body: string, labels: string[]): Check {
+  if (body === "" || body.length > 253 || body.endsWith(".")) return "網域過長或以 . 結尾";
+  const labelOk = (l: string) => /^[a-z0-9-]{1,63}$/.test(l) && !l.startsWith("-") && !l.endsWith("-");
+  if (!labels.every(labelOk)) return "只能用 a-z、0-9、- (國際化網域請轉成 xn--)";
+  return labels.length < 2 ? "不可只有頂級網域" : null;
+}
+
+function checkPublic(body: string, labels: string[]): Check {
+  if (labels.length === 2 && SECOND_LEVEL.includes(labels[0] ?? "") && labels[1]?.length === 2) return "不可使用公共後綴";
+  if (WILDCARD_DNS.some((w) => body === w || body.endsWith(`.${w}`))) return "不可使用萬用 DNS 網域";
+  return null;
+}
+
+/** 網域 (80、443)，或 `host:port` (單一主機的一個 TCP port，可用 IP 與內網名稱) */
 export function checkDomain(input: string): Check {
   if (input === "" || input.startsWith(".") || input !== input.trim() || input !== input.toLowerCase()) {
     return "輸入小寫網域，不含空白、不以 . 開頭";
   }
-  const body = input;
-  if (body.length > 253 || body.endsWith(".")) return "網域過長或以 . 結尾";
-  const labels = body.split(".");
-  const labelOk = (l: string) => /^[a-z0-9-]{1,63}$/.test(l) && !l.startsWith("-") && !l.endsWith("-");
-  if (!labels.every(labelOk)) return "只能用 a-z、0-9、- (國際化網域請轉成 xn--)";
-  if (labels.length < 2) return "不可只有頂級網域";
+  const colon = input.lastIndexOf(":");
+  if (colon >= 0) return checkAllowPort(input.slice(0, colon), input.slice(colon + 1));
+  const labels = input.split(".");
+  const bad = checkLabels(input, labels);
+  if (bad) return bad;
   const tld = labels[labels.length - 1] ?? "";
-  if (!/[a-z]/.test(tld)) return "不可使用 IP 位址";
-  if (PRIVATE_TLDS.includes(tld)) return "不可使用本機或私有網域";
-  if (labels.length === 2 && SECOND_LEVEL.includes(labels[0] ?? "") && tld.length === 2) {
-    return "不可使用公共後綴";
-  }
-  if (WILDCARD_DNS.some((w) => body === w || body.endsWith(`.${w}`))) return "不可使用萬用 DNS 網域";
-  return null;
+  if (!/[a-z]/.test(tld)) return "要用 IP 位址時請寫明 port，例如 192.168.1.10:22";
+  if (LOCAL_SUFFIXES.some((x) => input === x || input.endsWith(`.${x}`))) return "不可使用本機或私有網域";
+  if (PRIVATE_TLDS.includes(tld)) return "要用內網名稱時請寫明 port，例如 nas.lan:22";
+  return checkPublic(input, labels);
 }
 
 // ---- 套件 (domain.rs 的 parse_package) ----

@@ -304,6 +304,7 @@ services:
         ROSLYN_LS_VERSION: "5.13.0-1.26514.10"
         ROSLYN_LS_SHA256_X86_64: "f8f880a763af02082ea07bd70923eace61bc2c5d03ed762fa5b2db95877ccf14"
         ROSLYN_LS_SHA256_AARCH64: "7358caa7b7bf678e9b6f952afeaa95d4f5e899926b99edf82852f57b382d3a1a"
+        URAN_SSH: ${URAN_SSH:-}   # 有 SSH 金鑰時為容器的 uid (uran ssh)：安裝 openssh-client
         URAN_LSP: ${URAN_LSP:-}   # agent.lsp (由 CLI 檢查後設定，以空白分隔)
         URAN_APT_PACKAGES: ${URAN_APT_PACKAGES:-}   # agent.apt_packages (由 CLI 檢查後設定，以空白分隔)
         URAN_NPM_MIN_AGE_DAYS: ${URAN_NPM_MIN_AGE_DAYS:-3}   # agent.npm_min_age_days (npm 冷卻期，CLI 設定)

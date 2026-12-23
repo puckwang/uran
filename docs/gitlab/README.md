@@ -49,7 +49,7 @@ uran start
     - `review`：照常
     - [預設值](configuration.md)
 - **任務**：寫入 Task List
-    - 標題為 `GitLab MR !<iid> review: …` 或 `GitLab Issue #<iid>: …`
+    - 標題為 `GitLab MR group/project!<iid> review: …` 或 `GitLab Issue group/project#<iid>: …` (路徑超過 100 個字元時只寫編號)
 - `--yes`：放寬時需要，見[各鍵](configuration.md)
     - 放寬：啟用、改網址、bot 或分支前綴、觸發者或信任的使用者多了人
     - 擴大範圍或能力、改為公開留言、核准關卡改為 `auto`

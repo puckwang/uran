@@ -716,7 +716,7 @@ mod tests {
             s.notice_add("dev", kind, "x", None).unwrap();
         }
         let got = item().unwrap();
-        assert_eq!(got["count"], 5);
+        assert_eq!(got["count"], crate::tasks::ALERT_NOTICES.len());
         assert!(got["at_ms"].as_i64().unwrap() >= before);
         assert!(
             s.notices_alert(time::now_ms()).unwrap().is_none(),

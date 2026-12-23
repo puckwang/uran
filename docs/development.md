@@ -96,7 +96,7 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
 | 模式 | job | 時間 |
 |---|---|---|
 | 預設 | `check`、`sinks`、`licenses`、`third-party-licenses`、`web`、`protocol` | 每個 job 1 分鐘內 |
-| 手動勾選 `full`，或 PR 加上 `ci:full` label | 另跑 image 建置、冒煙測試與 e2e | 數分鐘到十幾分鐘 |
+| 手動勾選 `full`，或 PR 加上 `ci:full` label | 另跑 image 建置、冒煙測試、e2e 與 macOS 測試 | 數分鐘到十幾分鐘 |
 
 只在必要時跑 `full`，例如合併前、改了 compose 或 Containerfile。
 
@@ -115,6 +115,7 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
 | `prospero` | image 實際啟動的冒煙測試 |
 | `protocol` | 整合測試 A 層 |
 | `e2e` | 整合測試 B 層 |
+| `macos` | core 在 macOS arm64 (`macos-15`，與釋出相同) 的 `cargo test --no-fail-fast`；檔案系統不分大小寫、BSD 工具等 macOS 專有的問題在合併前發現 |
 
 ## 試跑
 
@@ -171,6 +172,7 @@ release notes 取 `CHANGELOG.md` 中該版本的段落。
 | 輸入的版本不是 `x.y.z`，或與 `core/Cargo.toml` 不同 | Release 失敗 |
 | tag `vx.y.z` 已存在且指向別的 commit | Release 失敗 |
 | `CHANGELOG.md` 沒有這個版本的條目 | Release 失敗 |
+| 這個版本的條目有裸的 `@名稱` (不在反引號內) | Release 失敗，列出 `CHANGELOG.md` 的行號；`@名稱` 會 mention 該帳號並列進 Release 的 Contributors |
 | 測試失敗 | Release 失敗，不建立 tag、不上傳任何檔案 |
 | 建立 tag 或 Release 時中途失敗 | 一週內在該次執行按 Re-run failed jobs |
 | | tag 已指向同一個 commit 就沿用，已有的 Release 會覆寫檔案與 notes |

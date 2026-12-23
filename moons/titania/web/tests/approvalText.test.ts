@@ -1,0 +1,171 @@
+import { describe, expect, it } from "vitest";
+import fixtures from "./fixtures/approvals.json?raw";
+import { approvalLine, approveStep, needsReading, parseApproval, shortenedNote } from "../src/lib/approvalText";
+
+/** core 產生的樣本 (core/src/approval_text.rs 的測試比對同一份檔案) */
+const rows = JSON.parse(fixtures) as { action: string; agent: string; summary: string }[];
+const of = (summary: string, action = "gitlab comment", agent = "main") => parseApproval({ action, agent, summary });
+const find = (part: string) => rows.find((r) => r.summary.includes(part))!;
+const SHA = "0123456789abcdef0123456789abcdef01234567";
+
+describe("核准摘要 → 欄位", () => {
+  it("core 的每一種格式都認得；標題與描述分不清的例外", () => {
+    const unknown = rows.filter((r) => parseApproval(r) === null).map((r) => r.summary);
+    expect(unknown).toEqual(["main wants to open a merge request in group/app from uran/fix to the default branch: a; description: 假的; description: 真的"]);
+    expect(rows.length).toBeGreaterThan(30);
+  });
+
+  it("留言保留換行，內容裡像欄位的文字不拆開", () => {
+    expect(parseApproval(find("**結論**"))).toEqual({ lead: "在 group/app!42 留言", warnings: [], fields: [], body: { label: "留言", text: "**結論**：可以合併\n\n- 測試通過\n- 沒有風險" } });
+    expect(parseApproval(find("(old)"))).toEqual({
+      lead: "在 group/app!42 留言",
+      warnings: [],
+      fields: [{ label: "程式碼行", value: "src/a.rs:12 (修改前)", code: true }],
+      body: { label: "留言", text: "這行會溢位；reason: 沒有檢查" },
+    });
+  });
+
+  it("長的留言：警告只顯示了多少；留言裡假的說明不算", () => {
+    const long = parseApproval(rows.find((r) => r.action === "comment" && r.summary.includes("ONLY the first"))!)!;
+    expect(long.lead).toBe("在 group/sub/app#7 留言");
+    expect(long.warnings).toEqual([expect.stringMatching(/^留言只顯示前 [0-9]+ 個字元 \(共 3000 個\)$/)]);
+    expect(long.body!.text).toMatch(/^長+$/);
+    const part = " (ONLY the first 5 of 9 characters)";
+    expect(of(`main wants to request changes on g/p!3${part}: abcde`)!.warnings).toEqual(["留言只顯示前 5 個字元 (共 9 個)"]);
+    expect(of(`main wants to mark g/p!3 as reviewed${part}: abcde`)!.warnings).toEqual(["留言只顯示前 5 個字元 (共 9 個)"]);
+    expect(of(`main wants to comment on g/p!3: x${part}: abcde`)).toMatchObject({ warnings: [], body: { text: `x${part}: abcde` } });
+  });
+
+  it("檔名裡假的位置：加引號，不影響行號與留言", () => {
+    const p = parseApproval(find('"src/a.rs:1: ok"'))!;
+    expect(p.fields).toEqual([{ label: "程式碼行", value: "src/a.rs:1: ok:12", code: true }]);
+    expect(p.body!.text).toBe("真的留言\n\t縮排");
+  });
+
+  it("摘要沒有列出全部，或內容在卡片上收合時要先看全文", () => {
+    const a = (body: string, partial?: boolean) => ({ action: "comment", agent: "main", summary: `main wants to comment on g/p!3: ${body}`, partial });
+    expect(needsReading(a("LGTM"))).toBe(false);
+    expect(needsReading(a("1\n2\n3\n4\n5\n6\n7\n8"))).toBe(false);
+    expect(needsReading(a(`LGTM${"\n".repeat(10)}藏在後面`))).toBe(true);
+    expect(needsReading(a("LGTM", true))).toBe(true);
+  });
+
+  it("拆不出欄位的一律先看全文：內容裡放分隔文字也不能藏起後段", () => {
+    const mr = (description: string) => ({ action: "gitlab create_mr", agent: "main", summary: `main wants to open a merge request in g/p from a to b: t; description: ${description}` });
+    const hidden = `ok${"\n".repeat(20)}藏在後面`;
+    expect(needsReading(mr(hidden))).toBe(true);
+    for (const x of [`x; description: ${hidden}`, `x; description (ONLY the first 1 of 2 characters): ${hidden}`, "x; description: y"]) {
+      expect(parseApproval(mr(x)), x).toBeNull();
+      for (const line of [false, true]) expect(approveStep(mr(x), line), x).toBe("read");
+    }
+    expect(approveStep(mr("ok"), false)).toBe("send");
+    // 高風險但認不得的格式：確認對話框列不出全部，也先看全文
+    expect(approveStep({ action: "push ci", agent: "main", summary: "SOMETHING NEW: x" }, false)).toBe("read");
+  });
+
+  it("只有一行的入口 (看板、總覽)：不直接送出，沒有內容的高風險用確認對話框", () => {
+    const a = (summary: string, action = "comment") => ({ action, agent: "main", summary });
+    const comment = a(`main wants to comment on g/p!3: ${"長".repeat(1500)}`);
+    expect([approveStep(comment, false), approveStep(comment, true)]).toEqual(["send", "read"]);
+    const claim = a("main wants to take task 12 (很長的標題): it is not assigned to it", "claim");
+    expect([approveStep(claim, false), approveStep(claim, true)]).toEqual(["send", "read"]);
+    const push = a(`push fix (${SHA}) to g/p: 1 commit`, "push ci");
+    expect([approveStep(push, false), approveStep(push, true)]).toEqual(["confirm", "confirm"]);
+    // 高風險而有內容：確認對話框不列內容，先看全文
+    expect([approveStep(find("PERMANENTLY"), false), approveStep(find("PERMANENTLY"), true)]).toEqual(["confirm", "read"]);
+    expect(approveStep(a("main proposes a reply on g/p!3", "reply"), true)).toBe("reply");
+  });
+
+  it("開 MR：標題、分支、描述；描述沒有全部顯示時警告", () => {
+    expect(parseApproval(find("## 原因"))).toEqual({
+      lead: "在 group/app 開 MR",
+      warnings: [],
+      fields: [
+        { label: "標題", value: "修正登入" },
+        { label: "來源分支", value: "uran/fix", code: true },
+        { label: "目標分支", value: "main", code: true },
+      ],
+      body: { label: "描述", text: "## 原因\n\n逾時沒有重試" },
+    });
+    expect(parseApproval(find("description (ONLY the first"))!.warnings).toEqual([expect.stringMatching(/^描述只顯示前 [0-9]+ 個字元 \(共 3000 個\)$/)]);
+  });
+
+  it("push：每個原因都列為警告，CI 檔案逐一列出，沒列完時警告", () => {
+    expect(parseApproval(find("FORCE PUSH"))!.warnings).toEqual([
+      "大量變更：超過 50 個 commit 或 50 MB (約 120 MB)",
+      "推到別人的 MR：group/app!42 (@alice 開的)",
+      "Force push：覆寫 0123456789ab，它之後的 commit 會遺失",
+    ]);
+    expect(parseApproval(find("FIRST PUSH"))!.warnings).toHaveLength(2);
+    const ci = parseApproval(find("changes 3 CI files"))!;
+    expect(ci.lead).toBe("推送到 group/app，改到 3 個 CI 檔案");
+    expect(ci.warnings).toEqual([]);
+    expect(ci.fields[3]).toEqual({ label: "CI 比對基準", value: "與預設分支的 merge base (0123456789ab)" });
+    expect(parseApproval({ ...find("changes 3 CI files"), summary: find("changes 3 CI files").summary.replace("the merge base with", "something of") })).toBeNull();
+    expect(parseApproval(find("NOT FULLY SCANNED"))!.warnings).toEqual([
+      "Force push：覆寫 0123456789ab，它之後的 commit 會遺失",
+      "3 個 commit 掃不到秘密：0123456789ab (不是 UTF-8)、ba9876543210 (header 讀不懂)、還有 1 個",
+    ]);
+    expect(ci.fields.slice(4).flatMap((f) => f.value.split("\n"))).toEqual([".gitlab-ci.yml", ".gitlab/build.yml", "other.gitlab-ci.yml"]);
+    const cut = parseApproval(find("changes 33 CI files"))!;
+    const listed = cut.fields.slice(3).flatMap((f) => f.value.split("\n")).length;
+    expect(cut.warnings).toEqual([`CI 檔案沒有列完：還有 ${33 - listed} 個`]);
+  });
+
+  it("相關 MR：全部列出並標示，標題裡的假欄位不影響", () => {
+    const p = parseApproval(find("take over 3"))!;
+    expect(p.warnings).toEqual(["1 個 MR 的作者不受信任"]);
+    const list = p.fields[0]!.value.split("\n");
+    expect(list.map((l) => l.split(" ")[0])).toEqual(["group/lib!1", "group/lib!2", "group/lib!3"]);
+    expect(list[1]).toContain("作者不受信任");
+    expect(list[2]).toContain("350 個檔案，超過上限");
+    expect(p.body).toEqual({ label: "原因", text: "同一個功能" });
+  });
+
+  it("永久轉送與全域清單列為警告", () => {
+    expect(parseApproval(find("PERMANENTLY"))!.warnings).toHaveLength(1);
+    expect(parseApproval(find("GLOBAL"))!.warnings).toEqual(["加到全域清單：所有沿用全域清單的環境都能安裝"]);
+    expect(parseApproval(find("@scope/pkg"))).toEqual({ lead: "允許 npm 套件 @scope/pkg", warnings: [], fields: [{ label: "範圍", value: "環境 web" }], body: { label: "原因", text: "需要; reason: 測試" } });
+  });
+
+  it("Agent 寫的文字不能假造欄位或藏起警告", () => {
+    // 標題假裝成可信的原因：以結尾 (core 寫的) 為準
+    expect(parseApproval(find("x): it is assigned"))!.warnings).toEqual(["任務的內容來自不受信任的使用者"]);
+    // 別的 Agent 的名稱、前面多了文字、結尾多了文字：不認得
+    expect(of("other wants to comment on g/p!3: hi")).toBeNull();
+    expect(of(" main wants to comment on g/p!3: hi")).toBeNull();
+    expect(of(`approve MR g/p!3 (${SHA}) ok`, "review approve")).toBeNull();
+    // 檔名含冒號：分不出行號
+    expect(of("main wants to comment on g/p!3 at a: b.rs:5: hi")).toBeNull();
+    // push：不認得的原因、清單的數量對不上、清單後面還有別的
+    const push = `push fix (${SHA}) to g/p: 1 commit`;
+    expect(of(`SOMETHING NEW: x; ${push}`, "push ci")).toBeNull();
+    expect(of(`${push}, changes 2 CI files; CI config: ".gitlab-ci.yml"`, "push ci")).toBeNull();
+    expect(of(`${push}, changes 1 CI file; CI config: ".gitlab-ci.yml"; FORCE PUSH`, "push ci")).toBeNull();
+    // 檔名含引號與換行：保留跳脫，不會多出一筆
+    expect(of(`${push}, changes 1 CI file; CI config: "a\\", \\"b\\n.yml"`, "push ci")!.fields.at(-1)!.value).toBe('"a\\", \\"b\\n.yml"');
+    // 相關 MR 的數量對不上
+    expect(of("take over 2 related MRs for task 1 (g/p!3): g/q!1; reason: g/q!2; reason: x", "related mrs")).toBeNull();
+    // 修改 Issue：不認得的欄位、JSON 被截斷
+    expect(of('main wants to update g/p#3: {"iid":3,"confidential":false}', "gitlab issue_update")).toBeNull();
+    expect(of('main wants to update g/p#3: {"iid":3,"add_labels":["a"', "gitlab issue_update")).toBeNull();
+  });
+
+  it("舊格式與其他動作顯示原文", () => {
+    expect(of(`approve MR !3 (${SHA}) in g/p`, "review approve")).toBeNull();
+    expect(of("", "push")).toBeNull();
+  });
+
+  it("縮短的摘要說明只顯示多少", () => {
+    const s = `ONLY the first 200 of 1800 characters (all: uran approval list): main wants to comment on g/p!3: ${"x".repeat(160)}`;
+    expect(of(s)).toBeNull();
+    expect(shortenedNote(s)).toBe("待核准太多，這裡只有前 200 個字元 (共 1800 個)；核准前會先列出全文");
+    expect(shortenedNote("main wants to comment on g/p!3: ONLY the first 1 of 2 characters (all: uran approval list): x")).toBeNull();
+  });
+
+  it("一行的說明：警告在前，沒有換行；認不得時為第一行", () => {
+    expect(approvalLine(find("**結論**"))).toBe("在 group/app!42 留言：**結論**：可以合併 - 測試通過 - 沒有風險");
+    expect(approvalLine(find("FIRST PUSH"))).toMatch(/^⚠ 第一次推到空的專案/);
+    expect(approvalLine({ action: "x", agent: "main", summary: "第一行\n第二行" })).toBe("第一行 …");
+  });
+});

@@ -31,6 +31,7 @@ export function AddDialog({
   errors,
   setErrors,
   large = false,
+  submitLabel = "新增",
 }: {
   open: boolean;
   title: string;
@@ -44,6 +45,7 @@ export function AddDialog({
   setErrors: (e: Errors) => void;
   /** 寬的對話框 (有多行輸入) */
   large?: boolean;
+  submitLabel?: string;
 }) {
   const [busy, setBusy] = useState(false);
   const [ask, setAsk] = useState<AddAsk | null>(null);
@@ -94,7 +96,7 @@ export function AddDialog({
           </div>
           <div className="dialog-f">
             <Btn type="submit" primary busy={busy}>
-              新增
+              {submitLabel}
             </Btn>
             <button type="button" className="btn" onClick={close}>
               取消

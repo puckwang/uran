@@ -70,6 +70,22 @@ WebUI 的[對話](../web/chats.md)。開始、送出與回答權限詢問只在 
     - 由 core daemon 停止，15 秒內沒有停止時錯誤 (例如服務未執行)
     - 沒有執行中的回合時錯誤
 
+## `uran schedule`
+
+[排程](../web/schedules.md)：定期排程與對話中等待的喚醒。不需要 core daemon 執行，但到時間要有 daemon 才會開始。
+
+```console
+$ uran schedule add reviewer "晨間 MR 檢查" "0 9 * * 1-5" "看有沒有新的 MR 要審，寫成三行摘要"
+added schedule 3; next: 2026-12-23 09:00
+```
+
+- `list`：id、種類、狀態、Agent、cron、下一次、上一次的結果、名稱；有原因時列在下一行
+- `add <agent> <名稱> <cron> <內容>`：規則同[前端 API](../web/schedules.md#前端-api)；新增後立即啟用
+    - `--same-chat`：接續上一次的對話
+    - `--no-catch-up`：錯過時不補跑
+- `pause`、`resume`、`run`、`remove <id>`：暫停、啟用、立即執行、刪除；喚醒只能 `run`、`remove`
+    - 修改在 WebUI
+
 ## agent 之間的協作
 
 agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協作)。
@@ -94,7 +110,7 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
 | `ask` | `request_approval`：核准只代表同意，不執行任何操作 |
 | `comment` | `comment_on`，`gitlab.comment_any = ask` 時 |
 | | 綁定 agent、專案、iid 與清洗後的內容 |
-| | 摘要是整則留言，清洗後超過 1500 字元時拒絕 |
+| | 摘要是整則留言 (保留換行，`uran approval list` 仍是一筆一行)；放不下時寫明只顯示多少，全文用 `uran approval show <id>` |
 | `gitlab <操作>` | 權限為「詢問」的 GitLab 操作 (`push`、`comment`、`create_mr`、`issue_update`、`mr_update` 等)，綁定 agent、任務與參數；agent 帶 `approval_id` 重試 |
 | `auto untrusted` | 舊版 Auto 留下的不受信任任務核准 (已核准的仍可用來開始) |
 | `reply` | `propose_reply`：核准後 daemon 以 bot 身分發出，agent 不重試 |

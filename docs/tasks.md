@@ -44,6 +44,11 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
         - 對話被清理刪除時清除它的對話
         - 在開始任何新的執行之前處理；容器內留下的回合以 `pkill -f` 比對回合的提示開頭 (`-p [uran chat <16 hex 的 session>`) 停止，agent 自己的指令不受影響
         - 任務被取消、轉移或交給別人時，daemon 在下一輪停止它的 session
+- `schedules`
+    - 內容：[排程](web/schedules.md)：定期排程與對話的稍後喚醒 (`kind`)
+        - Agent、文字、cron 或到期時間、狀態、上一次的結果與對話、連續失敗次數
+    - 規則：定期排程的下一次以主機當地時間 (分鐘) 儲存，算出再下一次並寫入後才開始執行，中途當機不會重複執行
+        - 喚醒開始後刪除；對話封存或刪除時一併刪除
 - `task_dispatch`
     - 內容：[批次分派](#批次分派)等待開始的任務 (任務、Agent、分派的使用者)
     - 規則：同一個任務只排一次；開始或放棄後刪除
@@ -225,10 +230,11 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
     - 腳本唯讀掛載，timeout 5 秒
 - **回報**：tool 的使用，`Skill` tool 另帶 skill 名稱
     - 每回合的 token 與 model；回合中換了 model 時每段各一筆 (`turn` 的數量跟著增加)
+    - 同一個 API 回應 (`message.id`) 只算一次：已送出的 id 依 Claude Code session 記在 agent home (主對話與 subagent 共用)，已讀行數遺失、transcript 被重寫或複製 (resume 的 subagent) 時不重送；90 天沒用到的清單會刪除
     - Claude Code 的 session id (`claude_session`)：WebUI 對話每回合是新的 uran session (`URAN_SESSION`)，用量分析以它合併同一段對話
     - `Bash` 的指令，與 `Read`、`Edit` 等的檔案路徑 (`target`，前 256 字元)；失敗的不送。其他 tool 參數、prompt 與回應內容不送
 - **改變指令名稱意義的 Bash 指令** (alias、`hash -p`、`git -c include.path`)：`PreToolUse` 的 `bash-rules.py` 在執行前回報 (`redefine`)，指令失敗也通知；不算用量，每次最多 5 筆，每個 Agent 每分鐘最多 100 筆
-- **送出**：背景送到 miranda，3 秒逾時，不影響 Claude Code
+- **送出**：背景送到 miranda，3 秒逾時，不影響 Claude Code；Stop、SubagentStop 以 `setsid` 脫離 Claude Code 的程序群組 (`claude -p` 回合結束後就退出，不脫離會來不及送出)
 - **檢查**：miranda 與 core 各以嚴格 schema 檢查一次，見 [miranda 協定](../moons/miranda/docs/protocol.md#hook-agent--miranda)
 - **用途**：統計，以及以 `target` 比對權限模式為「通知」的規則，符合時在 WebUI 顯示通知
     - agent 在同一個容器可偽造或不送，不作為任何決定的依據

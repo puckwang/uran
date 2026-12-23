@@ -106,7 +106,8 @@ async function expire(page: Page) {
   await page.goto("/#/environments/web");
   await page.getByRole("textbox", { name: "環境的 CLAUDE.md" }).fill("# 打了三十分鐘的草稿");
   await page.request.get(`/__e2e/advance?ms=${31 * 60_000}`);
-  await page.getByRole("button", { name: "儲存 CLAUDE.md" }).click();
+  // 背景的讀取可能先發現到期而藏起頁面，這時按不到
+  await page.getByRole("button", { name: "儲存 CLAUDE.md" }).click({ timeout: 2_000 }).catch(() => undefined);
   await expect(page.getByRole("dialog", { name: "重新登入" })).toBeVisible();
 }
 

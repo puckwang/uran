@@ -45,6 +45,42 @@ test.afterEach(async ({ request }) => {
   await request.get("/__e2e/reset");
 });
 
+test("放不進摘要的留言：核准前先看全文 (純文字)，讀不到全文時不能核准，已處理的展開後也有全文", async ({ page }) => {
+  const done = await guard(page);
+  await page.request.get("/__e2e/approvals?reset=1&long=1");
+  await login(page);
+  await page.goto("/#/approvals");
+  const card = page.getByRole("article").filter({ hasText: "在 group/app!34 留言" });
+  await expect(card.getByRole("list", { name: "注意" })).toContainText("留言只顯示前 100 個字元");
+  let posts = 0;
+  page.on("request", (r) => {
+    if (r.method() === "POST" && r.url().includes("/api/approvals/31/")) posts++;
+  });
+  // 讀不到全文：不能核准
+  await page.route("**/api/approvals/31/text", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: 30, status: "pending", summary: "x", text: "別筆的內容" }) }));
+  await card.getByRole("button", { name: "看全文後核准" }).click();
+  const dlg = page.getByRole("dialog", { name: "看全文後核准" });
+  await expect(dlg.getByText("Agent")).toBeVisible();
+  await expect(dlg.getByRole("button", { name: "核准", exact: true })).toBeDisabled();
+  await expect(dlg).not.toContainText("別筆的內容");
+  await page.keyboard.press("Escape");
+  await expect(dlg).toBeHidden();
+  await page.unroute("**/api/approvals/31/text");
+  await card.getByRole("button", { name: "看全文後核准" }).click();
+  await expect(dlg.getByLabel("全文")).toContainText("最後一行 <img src=x onerror=alert(1)>");
+  expect(await dlg.locator("img").count()).toBe(0);
+  expect(posts).toBe(0);
+  await dlg.getByRole("button", { name: "核准", exact: true }).click();
+  await expect(dlg).toBeHidden();
+  expect(posts).toBe(1);
+  await choose(page, "狀態", "已處理");
+  const line = page.locator("article.ap-line").filter({ hasText: "group/app!34" });
+  await line.getByRole("button").click();
+  await expect(line.getByLabel("全文")).toContainText("最後一行");
+  await page.request.get("/__e2e/approvals?reset=1");
+  await done();
+});
+
 test("核准：卡片依風險標示、先到期的在前、展開摘要、不可信的內容、篩選、拒絕與核准 (套用結果)、已處理為一行", async ({ page }) => {
   const done = await guard(page);
   await page.request.get("/__e2e/approvals?reset=1&add=1");
@@ -98,6 +134,7 @@ test("核准：卡片依風險標示、先到期的在前、展開摘要、不�
   await expect(cards).toHaveCount(3);
   // 套件請求：核准後顯示套用的結果
   await pkg.getByRole("button", { name: "核准" }).click();
+  await page.getByRole("dialog", { name: "看全文後核准" }).getByRole("button", { name: "核准", exact: true }).click();
   await expect(page.getByRole("status").locator(".toast-t")).toHaveText(/^已核准 #\d+ .+：added npm is-odd to the web environment$/);
   await expect(cards).toHaveCount(2);
   await expect(page.getByRole("banner").getByRole("link", { name: /^待核准/ })).toHaveAccessibleName("待核准 2");
@@ -803,10 +840,10 @@ test("總覽的處理序列與完成序列：狀態列、需要處理的在前 (
   const rootVar = (n: string) => page.evaluate((v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim(), n);
   expect(await rootVar("--bd-card-min")).toBe("500px");
   expect(await rootVar("--bd-done-min")).toBe("260px");
-  // 高風險的核准先確認，取消不送出
+  // 摘要只有一行：核准前先看全文，關閉不送出
   await cards.nth(0).getByRole("button", { name: "核准" }).click();
-  await expect(page.getByRole("dialog", { name: "核准高風險的操作" })).toBeVisible();
-  await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
+  await expect(page.getByRole("dialog", { name: "看全文後核准" })).toContainText("allow_failure: true");
+  await page.keyboard.press("Escape");
   await expect(cards.nth(0).getByRole("button", { name: "核准" })).toBeVisible();
   // 卡住的任務：取消先確認
   await cards.nth(1).getByRole("button", { name: "取消任務" }).click();
@@ -845,6 +882,25 @@ test("Claude 設定：Skill 與 Plugin 從 GitHub 或 GitLab 新增 (先預覽�
   await dialog.getByRole("button", { name: "加入", exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByRole("status").filter({ hasText: "已加入 skills/review" })).toBeVisible();
+  await expect(rows).toHaveCount(3);
+
+  // 放了多個 Skill 的資料夾：一次全部加入；有二進位檔時要輸入來源的 repo
+  await card.getByRole("button", { name: "新增" }).click();
+  await dialog.getByLabel("來源").fill("github:acme/kit:main/skills");
+  await dialog.getByRole("button", { name: "取得並預覽" }).click();
+  await expect(dialog).toContainText("有 1 個二進位檔，uran 無法顯示內容");
+  await expect(dialog).toContainText("新增 2 個");
+  await expect(dialog).toContainText("1 個不屬於任何 Skill 的檔案");
+  await expect(dialog.getByLabel("檔案")).toContainText("skills/diag/assets/圖 1.png");
+  await expect(dialog.getByRole("button", { name: "加入", exact: true })).toBeDisabled();
+  await dialog.getByLabel("輸入 acme/kit 確認").fill("acme/kit");
+  await dialog.getByRole("button", { name: "加入", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "已加入 skills/pdf-kit 等 2 個項目" })).toBeVisible();
+  await expect(rows).toHaveCount(5);
+  for (const n of ["diag", "pdf-kit"]) {
+    await rows.filter({ hasText: n }).getByRole("button", { name: /移除/ }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "移除", exact: true }).click();
+  }
   await expect(rows).toHaveCount(3);
 
   // 帶 hook 的 plugin：輸入來源的 repo 才能加入 (yes、大小寫不同都不行)
@@ -1211,4 +1267,47 @@ test("任務頁：說明與流程列、類型、來源、對話欄；Thread 的�
   await page.getByRole("button", { name: "ID" }).click();
   await expect(child.locator(".tk-branch")).toHaveCount(0);
   await done();
+});
+
+test("核准：內容分成說明、警告、欄位與 Agent 寫的內容，可看原文；通知可關閉", async ({ page }) => {
+  const at = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const item = (id: number, action: string, summary: string) => ({ id, action, agent: "main", task_id: 0, summary, status: "pending", created: at(-1), expires: at(60 + id) });
+  // 推播會帶假伺服器自己的資料
+  await page.route("**/api/stream", (r) => r.abort());
+  await page.route(/\/api\/approvals(\?|$)/, (r) =>
+    r.fulfill({
+      json: [
+        item(1, "gitlab comment", "main wants to comment on group/app!42 at src/a.rs:12: **結論**：<img src=x>\n\n- 第一點\n- 第二點"),
+        item(2, "push ci", `FORCE PUSH: replaces ${sha} (commits after it on the branch are lost); push fix (${sha}) to group/app: 3 commits, changes 1 CI file; CI config: ".gitlab-ci.yml"`),
+      ],
+    }),
+  );
+  const notice = (id: number, text: string) => ({ id, created: at(-id), agent: "main", kind: "action", text });
+  const list = [notice(1, "第一則"), notice(2, "第二則"), notice(3, "第三則")];
+  await page.route("**/api/notices", (r) => r.fulfill({ json: list }));
+  await login(page);
+  await page.goto("/#/approvals");
+  const comment = page.getByRole("article", { name: "GitLab 留言" });
+  await expect(comment.locator(".ap-lead")).toHaveText("在 group/app!42 留言");
+  await expect(comment.locator(".ap-fields")).toHaveText("程式碼行src/a.rs:12");
+  // 純文字，保留換行，不套用 markdown
+  await expect(comment.getByLabel("留言", { exact: true })).toHaveText("**結論**：<img src=x>\n\n- 第一點\n- 第二點");
+  expect(await page.locator("main img").count()).toBe(0);
+  await expect(comment.getByLabel("原文")).toHaveCount(0);
+  await comment.getByRole("button", { name: "原文" }).click();
+  await expect(comment.getByLabel("原文")).toContainText("main wants to comment on group/app!42");
+  const push = page.getByRole("article", { name: "推送" });
+  await expect(push.getByRole("list", { name: "注意" })).toContainText("Force push：覆寫 0123456789ab");
+  await push.getByRole("button", { name: "核准" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Force push：覆寫 0123456789ab");
+  await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
+  // 通知：關一則、全部清除；重新整理後還是關的
+  const notices = page.getByRole("region", { name: "通知" });
+  await notices.getByRole("article").filter({ hasText: "第二則" }).getByRole("button", { name: "關閉這則通知" }).click();
+  await expect(notices.getByRole("article")).toHaveCount(2);
+  await page.reload();
+  await expect(notices.getByRole("article")).toHaveCount(2);
+  await notices.getByRole("button", { name: "全部清除" }).click();
+  await expect(notices).toHaveCount(0);
 });

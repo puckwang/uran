@@ -60,7 +60,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 
 ## 協作
 
-- `list_agents`：所有 Agent、claim 中的任務、執行中的 session
+- `list_agents`：所有 Agent、claim 中的任務、執行中的 session (WebUI 對話不列 session id)
 - `transfer_task`：把自己 claim 的任務轉給另一個 Agent
     - 任務回到等待中並指定給對方，由對方 claim
     - Thread 的任務拒絕 (跟著 Thread，Thread 封存時結束)；對方沒開[任務佇列](web/modes.md)時拒絕
@@ -103,21 +103,35 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - `model`：規則同 Agent 的 [`model`](configuration.md#agents名稱)；`effort`：`low`、`medium`、`high`、`xhigh`、`max`。省略時用 Thread Agent 的設定；存在 Thread 上，之後的每個回合都沿用
     - 說明要主對話盡量把彼此獨立的工作交給 Thread，自己只做小的步驟；Thread 的提示寫明它的任務編號，要它動手前以 TaskCreate 列 3–8 項、做完一項就 TaskUpdate (WebUI 顯示[計畫](web/chats.md#計畫))
 - `message_thread`：`{thread_id, text}` 送下一句給回合已結束的 Thread
-- `read_thread`：`{thread_id}` 狀態、`report` 與最後 20 段 Agent 的文字 (每段 ≤ 4000 字元)，不含 tool 結果
-- `list_threads`：這段主對話的 Thread
+- `read_thread`：`{thread_id, view?, before?, step?}` 狀態、`report` 與[執行歷程](web/threads.md#看執行歷程)；可以讀下層的任何一層。自己開的 Thread 正在等可以代答的權限詢問時另有 `prompt` (`request_id` 與輸入；輸入超過 8 KiB 時為 `null`，完整內容在通知裡)
+    - `view: texts` (預設)：最後 20 段 Agent 的文字 (每段 ≤ 4000 字元)
+    - `view: steps`：最多 50 步的清單，`before` 往前翻頁
+    - `step`：單一步驟的輸入與結果 (各 ≤ 8000 字元)，不和 `view`、`before` 一起用
+- `list_threads`：`{tree?}` 這段主對話的 Thread；`tree: true` 含下層的下層；太多時省略較舊的並標 `truncated`
 - `close_thread`：`{thread_id}` 封存回合已結束的 Thread (它的任務跟著結束，下層的 Thread 一併封存)
 - `report`：`{status, summary}` Thread 回報給主對話；`status` 為 `review_ready`、`blocked`、`note`，`summary` ≤ 4000 字元
     - 只有 Thread 能用；`review_ready` 在回合正常結束時讓 Thread 進入待審查
-- `approve_request`：`{approval_id, approve}` 最上層的主對話代你決定自己開的 Thread 的核准 (Thread 開的 Thread 不能用)
-    - Thread 請求的核准在 [`approves`](configuration.md#agents名稱) 內時，主對話被喚醒並收到核准的 id 與內容 (標為 Thread 寫的資料)
+- `approve_request`：`{approval_id 或 request_id, approve}` 主對話[代你決定](web/threads.md#代你核准)自己開的 Thread 的核准 (`approval_id`) 或權限詢問 (`request_id`)；Thread 要開了 `approve_nested` 才能用
+    - Thread 請求的核准在 [`approves`](configuration.md#agents名稱) 內時，主對話被喚醒並收到 id 與完整的內容 (標為 Thread 寫的資料)
     - 拒絕立即生效
-    - 核准的條件：請求的 Thread 回合執行中、沒有處理過不受信任的任務；主對話這一回合實際的模型是 Opus (claude 回報的，不看設定)；每回合最多 5 筆
-    - 核准後 WebUI 核准頁通知你，30 秒後才生效，期間可以取消 (拒絕)；daemon 重啟時排定的代核准消失，留給你決定
-    - 到期時不再符合條件 (例如 Thread 的回合已結束、設定改了) 就不核准，並通知你自己決定
+    - 模型、筆數與等待的時間依 [`conduct`](configuration.md#agents名稱)，預設為 Opus (claude 回報的，不看設定)、每回合 5 筆、30 秒
+    - 回傳 `status` (`denied`、`scheduled`) 、`runs_in_seconds` 與 `request` (決定的是哪一個請求)
     - 核准者記為 `agent:<名稱>`
-- 主對話只能操作自己開的 Thread；Thread 在[層數](web/threads.md#層數)未到上限時可以再開 Thread
+- `list_peers`、`send_peer`、`read_peers`：Thread [互傳訊息](web/threads.md#互傳訊息)，只列給開了 `peers` 的樹裡的 Thread
+    - `list_peers`：可以傳的 Thread
+    - `send_peer`：`{thread_id, text}`，`text` ≤ 4000 字元
+    - `read_peers`：回合中讀取還沒送達的訊息；一次最多 64 KiB，還有時 `more` 為 `true`
+- 主對話只能操作自己開的 Thread (`read_thread` 可以讀更下層的)；Thread 在[層數](web/threads.md#層數)未到上限時可以再開 Thread
 - `set_title`：`{title}` 命名目前的 WebUI 對話 (1–60 字元、一行；主對話與 Thread 都能用)；你改過名後不覆蓋，回 `applied: false`
     - 新對話的提示要 Agent 命名一次，見[對話的標題](web/chats.md#標題)
+
+## 排程
+
+- `schedule`：在之後的時間工作，設計見[排程](web/schedules.md)。只在 WebUI 對話 (含 Thread) 的回合中可用；處理過不受信任任務的對話拒絕
+    - `{action: "wake", minutes, text}`：`minutes` (1..=10080) 分鐘後在這段對話開一個回合，附上 `text`；回 `id`、`at`
+    - `{action: "recurring", title, text, cron, same_chat?}`：自己的定期排程，間隔至少 15 分鐘；依 [`permissions.schedule`](configuration.md#權限模式) 等你啟用 (預設) 或立即生效；回 `id`、`state`
+    - `{action: "list"}`：這段對話的喚醒與自己的定期排程
+    - `{action: "cancel", id}`：取消自己建立的；你建立的只能由你刪除
 
 ## review checklist
 
@@ -211,7 +225,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 標題中不允許的 mention、跨專案引用的符號與開頭的 `/指令` 換成全形，見 [`gitlab.comment_filters`](gitlab/configuration.md)
     - agent 不能 merge
     - push 的專案要仍在範圍內 (`push`、`mr_update` 也是)，不只任務的專案
-    - 核准的摘要列出專案、來源與目標分支、標題、描述；描述放不下時寫明只顯示多少
+    - 核准的摘要列出專案、來源與目標分支、標題、描述；描述放不下時寫明只顯示多少，核准前可看全文
     - 核准綁定專案：核准後把同名的分支推到別的專案時要重新核准
     - 權限：`create_mr`、`push`
 
@@ -226,7 +240,7 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - 含秘密的拒絕
     - `gitlab.mr.comment_draft` 開啟時，MR 上的留言存成 bot 的 draft note，由你在 WebUI 送出或刪除
     - 開關：`comment`
-    - 核准：`comment` 為詢問時每則；摘要列出 `檔案:行` 與整則內容，含前後綴超過 1500 字元的拒絕 (`request_changes`、公開的 `reviewed` 也是)
+    - 核准：`comment` 為詢問時每則；摘要列出 `檔案:行` 與整則內容；放不下時寫明只顯示多少，你核准前可看全文，內容和送出的完全相同 (`request_changes`、公開的 `reviewed` 也是)
 - `propose_reply`：提出回覆 (markdown，≤ 64 KiB)，你審查後才發出，agent 不能自己發出
     - 你可以先編輯；核准後 daemon 以核准的內容清洗、加前後綴，回在觸發的 thread
     - 一律直接發出，`gitlab.mr.comment_draft` 開啟也不是 draft
@@ -243,7 +257,7 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - 核准綁定行的位置，摘要列出 `檔案:行`
     - 開關：`comment` 與對應的 `review_mr`、`process_issue`
     - 核准：依 `gitlab.comment_any`，預設每則核准
-        - 含前後綴超過 1500 字元的拒絕
+        - 摘要放不下的留言同 `comment`，核准前可看全文
     - 存成 draft note 時通知你 (沒有任務會列出它)
 - `review`
     - `request_changes`：留言要求修改，並撤回 bot 先前的 approve (撤回失敗時結果附 `warning`)

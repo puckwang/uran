@@ -1,10 +1,9 @@
-import threadsRs from "../../../../core/src/commands/threads.rs?raw";
 import { describe, expect, it } from "vitest";
-import { approvalRisk, firstLines } from "../src/lib/approvals";
+import { approvalRisk, firstLines, noticeStale } from "../src/lib/approvals";
 import { checkName, gitlabRef, looksLikeUrl, checkRange, checkSettingsJson, isMrTask, modeText, moveItem, mrRef, runSeconds } from "../src/lib/fields";
 import { agentLabel, envContainerLabel } from "../src/lib/labels";
 import { parseRoute } from "../src/lib/router";
-import { approvalSorter, byExpiry, decidedText, PARENT_DELAY_MS, scheduledApprovals, sortFor } from "../src/pages/Approvals";
+import { approvalSorter, byExpiry, decidedText, scheduledApprovals, sortFor } from "../src/pages/Approvals";
 import { ApiError } from "../src/api/client";
 import { eachInOrder } from "../src/lib/batch";
 import { amendDraft, batchError, checkAnswer, checkIid, checkProject, inScope, mrRequest } from "../src/pages/Tasks";
@@ -260,7 +259,6 @@ describe("核准的風險", () => {
     expect([decidedText("user"), decidedText("auto"), decidedText("agent:lead"), decidedText(undefined), decidedText(null), decidedText("other")]).toEqual(["由你決定", "自動 (權限模式)", "主對話 lead", null, null, null]);
   });
   it("主對話的核准：30 秒倒數，過了生效時間還沒處理的不再顯示；其他通知與已處理的不算", () => {
-    expect(Number(/PARENT_DELAY_MS: i64 = ([0-9_]+);/.exec(threadsRs)![1]!.replace(/_/g, ""))).toBe(PARENT_DELAY_MS);
     const at = Date.parse("2026-12-05T10:00:00.250Z");
     const n = (approval_id: number, patch: object = {}) => ({ id: approval_id, created: "2026-12-05T10:00:00.250Z", agent: "dev", kind: "parent", text: "", approval_id, approval_status: "pending", ...patch });
     const left = (now: number) => scheduledApprovals([n(1), n(2, { approval_status: "approved" }), n(3, { kind: "action" })], now);
@@ -270,6 +268,19 @@ describe("核准的風險", () => {
     expect([...left(at - 60_000)]).toEqual([[1, 30]]);
     expect([...left(at + 30_000)]).toEqual([[1, 0]]);
     expect(left(at + 35_000).size).toBe(0);
+    // 等待的時間可設定：依通知的結尾 (摘要裡寫的不算)
+    const slow = n(4, { text: "lead approved approval 4 (package): x — runs in 5 s unless you cancel\n — runs in 120 s unless you cancel" });
+    expect([...scheduledApprovals([slow], at + 60_000)]).toEqual([[4, 60]]);
+    expect(noticeStale(slow, at + 140_000)).toBe(false);
+    expect(noticeStale(slow, at + 151_000)).toBe(true);
+    // 生效的時間由 core 給 (`due_ms`)：不看文字；null 為不會自動核准
+    const cut = n(5, { text: "lead approved approval 5 (gitlab comment): 結尾被切掉", due_ms: at + 300_000 });
+    expect([...scheduledApprovals([cut], at + 100_000)]).toEqual([[5, 200]]);
+    expect([...scheduledApprovals([cut], at - 60_000)]).toEqual([[5, 300]]);
+    expect(scheduledApprovals([cut], at + 305_000).size).toBe(0);
+    // 同一筆依最新的一則
+    expect([...scheduledApprovals([{ ...cut, id: 9, due_ms: at + 600_000 }, cut], at + 100_000)]).toEqual([[5, 500]]);
+    expect(scheduledApprovals([{ ...cut, id: 9, due_ms: null }, cut], at).size).toBe(0);
   });
   it("已處理：新的在前 (不依到期時間)", () => {
     const a = (id: number, expires: string) => ({ id, action: "", agent: "", task_id: 0, summary: "", status: "approved", created: "", expires });

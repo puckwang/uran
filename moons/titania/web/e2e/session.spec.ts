@@ -1,6 +1,6 @@
 // session 到期、重新登入、登出與 render 例外 (docs/web/README.md「登入」、docs/web/components.md「未儲存的修改」)
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 const TOKEN = "glpat-e2e-very-secret-value";
 
@@ -17,6 +17,9 @@ async function login(page: Page) {
 }
 
 const advance = (page: Page) => page.request.get(`/__e2e/advance?ms=${31 * 60_000}`);
+
+/** 到期後操作：背景的讀取可能先發現到期而已經換成登入畫面，這時按鈕不在，由之後的檢查確認 */
+const clickExpired = (target: Locator) => target.click({ timeout: 2_000 }).catch(() => undefined);
 
 /** DOM 內 (屬性、輸入框的值) 與瀏覽器儲存空間有沒有這段文字 */
 const leaks = (page: Page, text: string) =>
@@ -62,7 +65,7 @@ test("Secret：session 到期時立即從 DOM 與 state 清掉，不留在隱藏
   await page.locator("[name=gitlab-bot-token]").fill(TOKEN);
   expect(await inState(page, TOKEN)).toBe(true);
   await advance(page);
-  await page.getByRole("button", { name: "儲存", exact: true }).click();
+  await clickExpired(page.getByRole("button", { name: "儲存", exact: true }));
   await expect(page.getByLabel("密碼")).toBeVisible();
   expect(await leaks(page, TOKEN)).toBe(false);
   expect(await inState(page, TOKEN)).toBe(false);

@@ -41,7 +41,7 @@ pub fn large_mr_approval(path: &str, iid: u64, files: &str, max: u32, sha: &str)
         .take(8)
         .collect();
     format!(
-        "review large MR !{iid} in {path} ({files} files > {max}, HEAD {})",
+        "review large MR {path}!{iid} ({files} files > {max}, HEAD {})",
         &sha[..sha.len().min(12)]
     )
 }
@@ -66,7 +66,7 @@ mod tests {
         );
         assert_eq!(
             large_mr_approval("g/p", 34, "350", 200, &"a".repeat(40)),
-            "review large MR !34 in g/p (350 files > 200, HEAD aaaaaaaaaaaa)"
+            "review large MR g/p!34 (350 files > 200, HEAD aaaaaaaaaaaa)"
         );
     }
 }

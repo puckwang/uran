@@ -7,8 +7,9 @@
 | 文件 | 命令 |
 |---|---|
 | [agents.md](agents.md) | `uran agent`、`uran repo`、`uran forward`、`uran env`、任務回合 |
-| [tasks.md](tasks.md) | `uran task`、`uran chat`、agent 之間的協作、核准 |
+| [tasks.md](tasks.md) | `uran task`、`uran chat`、`uran schedule`、agent 之間的協作、核准 |
 | [policy.md](policy.md) | `uran network`、`uran package` (含學習模式、私有套件 registry)、`uran permission` |
+| [ssh.md](ssh.md) | `uran ssh` |
 | [claude.md](claude.md) | `uran claude` |
 | 本文件 | 其餘命令 |
 
@@ -82,7 +83,7 @@
 - `uran agent <名稱> --pending-approvals <N>`、`--pending-per-action <N>`：設定等待中的核准上限 ([`pending_approvals`](../configuration.md#agents名稱) 1..=100，預設 20；同一種操作 `pending_per_action` 1..=20，預設 3)
     - 調高時需 `--yes`；稽核 `agents` `set`，調高時記 `loosening`
 - `--model`、`--permission-mode`、`--modes`、`--coordinate`、`--thread-depth`、`--effort`、`--parallel`、`--subagent-model`、`--compact`、`--pending-approvals`、`--pending-per-action` 可一起用，沒有設定的名稱自動建立 Agent
-    - `compact_tokens`、`context_1m`、`read_gate`、`approves`、`disabled_tools`、`icon` 只能在 WebUI 的 Agent 頁修改 (部分欄位 Agent 可用 [`tune_self`](../mcp-tools.md#用量與自我調整) 調整)
+    - `compact_tokens`、`context_1m`、`read_gate`、`approves`、`conduct`、`disabled_tools`、`icon` 只能在 WebUI 的 Agent 頁修改 (部分欄位 Agent 可用 [`tune_self`](../mcp-tools.md#用量與自我調整) 調整)
 - `uran agent <名稱> --permission-mode <mode>`：設定 Agent 的 [`permission_mode`](../configuration.md#agents名稱)：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`；`inherit` 清除
     - 不接受 `bypassPermissions`；下一個 session 生效
     - 稽核 `agents` `set`，改成較寬鬆的 mode 時記 `loosening`
@@ -122,11 +123,15 @@
     - [說明](#uran-logs)
 - `uran network list|allow <網域>|remove <網域>|pause <網域>|resume <網域>`：網站白名單
     - [說明](policy.md#uran-networkuran-package)
+    - `<網域>` 可為 `<主機>:<port>`：[說明](policy.md#hostport)
+- `uran ssh list|add <名稱> --to <帳號@主機[:port]> --key <檔> --known-hosts <檔> [--env 名稱] --yes|remove <名稱>`：讓 agent 以 SSH 登入指定的主機
+    - [說明](ssh.md)
 - `uran package list|allow <npm|nuget|pypi> <名稱>|remove …`：套件白名單
 - `uran package learn start|stop|review`：學習模式：暫時允許所有套件，結束後確認加入白名單
     - [說明](policy.md#學習模式)
 - `uran package upstream list|add <npm|nuget> <名稱> <網址> …|remove <npm|nuget> <名稱>|public-redirect <npm|nuget> <名稱> <deny|next>|order <npm|nuget> <名稱>…`：私有套件 registry 與查詢順序
     - [說明](policy.md#私有套件-registry)
+- `uran schedule list|add <agent> <名稱> <cron> <內容>|pause|resume|run|remove <id>`：[定期排程](../web/schedules.md)
 - `uran permission list|set <名稱> <模式> [--yes]|unset <名稱>`：權限模式 (詢問、通知、不通知、禁用)
     - [說明](policy.md#uran-permission)
 - `uran secret list|set <名稱>|unset <名稱>`：秘密
@@ -141,7 +146,7 @@
     - [說明](../claude-settings.md)
 - `uran claude add <路徑>|<網址>|github:…|gitlab:…|<plugin>@<marketplace> [--as 種類] [--name 名稱] [--yes]`、`update <種類>/<名稱>`、`list`、`remove <種類>/<名稱>`、`marketplace list|add|remove|browse`：把 skill、plugin 等 Claude 設定加入 `~/.uran/claude/`
     - [說明](claude.md#uran-claude)
-- `uran approval list [--all]|approve <id>|deny <id>`：核准 agent 的高風險操作
+- `uran approval list [--all]|show <id>|approve <id>|deny <id>`：核准 agent 的高風險操作
     - [說明](tasks.md#核准)
 - `uran db enable|disable`、`forward [主機 port]`、`url [主機 port]`：內建 PostgreSQL
     - [說明](#uran-db)

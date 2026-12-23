@@ -241,12 +241,18 @@ print(json.dumps(res))
 /// 不合格的請求在建立任何檔案前拒絕；非 root 執行時拒絕
 #[test]
 fn bad_requests_and_non_root_are_refused() {
+    // 腳本先複製到人人可讀的目錄：repo 可能在其他使用者進不去的家目錄 (GitHub 的 runner)
     let run = |stdin: &str, as_nobody: bool| -> String {
         let code = format!(
             "import subprocess\n\
              pre = (lambda: (os.setgid(65534), os.setuid(65534))) if {as_nobody} and os.geteuid() == 0 else None\n\
-             p = subprocess.run([sys.executable, '-I', '-S', sys.argv[1]], input={stdin:?}, capture_output=True, text=True, preexec_fn=pre, timeout=20)\n\
-             print(p.stdout.strip())",
+             d = tempfile.TemporaryDirectory()\n\
+             os.chmod(d.name, 0o755)\n\
+             f = os.path.join(d.name, 'w.py')\n\
+             open(f, 'w').write(open(sys.argv[1]).read())\n\
+             os.chmod(f, 0o644)\n\
+             p = subprocess.run([sys.executable, '-I', '-S', f], input={stdin:?}, capture_output=True, text=True, preexec_fn=pre, timeout=20)\n\
+             print(p.stdout.strip() or p.stderr)",
             as_nobody = if as_nobody { "True" } else { "False" },
         );
         py(&code)

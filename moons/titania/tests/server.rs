@@ -143,6 +143,12 @@ fn default_answer() -> Answer {
                 json!({"items": [], "more": false, "path": "team/api"})
             }
             "gitlab.item" => json!({"items": [], "page": 1, "next_page": null, "path": "team/api", "html": "<b>x</b>"}),
+            "gitlab.milestones" if req["args"]["project"] == 8 => {
+                json!({"items": [{"id": 1, "title": "x", "group": false, "description": "<b>"}], "more": false, "project_id": 8, "path": "team/api"})
+            }
+            "gitlab.milestones" => {
+                json!({"items": [{"id": 501, "title": "v1.0", "group": true}], "more": false, "project_id": 7, "path": "team/api"})
+            }
             "gitlab.mine" | "gitlab.watch_list" => json!({"items": []}),
             "gitlab.update" => json!({"ok": true}),
             "network.allow" | "network.remove" | "packages.allow" | "packages.remove" => json!({"applied": true}),
@@ -1330,8 +1336,9 @@ async fn cookie_alone_is_useless_on_every_api() {
                 "/api/dashboard" => "/api/dashboard?range=1h".to_string(),
                 "/api/usage" => "/api/usage?range=5h".to_string(),
                 "/api/usage/session" => "/api/usage/session?agent=main&session=2926dd8c-1234".to_string(),
-                "/api/gitlab/list" => "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&page=".to_string(),
+                "/api/gitlab/list" => "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=".to_string(),
                 "/api/gitlab/item" => "/api/gitlab/item?kind=mr&project=1&iid=2&section=overview&page=&q=".to_string(),
+                "/api/gitlab/milestones" => "/api/gitlab/milestones?project=1&q=".to_string(),
                 "/api/gitlab/mine" => "/api/gitlab/mine?tab=review".to_string(),
                 p => p.to_string(),
             };
@@ -1353,8 +1360,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 118 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 118, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 124 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 124, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -2120,7 +2127,7 @@ fn admin_answer() -> Answer {
             "environments.list" => json!([{"name": "default", "domains_mode": "inherit", "domains": [],
                 "packages_mode": "inherit", "npm": [], "nuget": [], "pypi": [], "package_requests": "approve",
                 "lifecycle": "idle", "idle_minutes": 30, "memory": "", "effective_domains": 2, "effective_packages": 0,
-                "agents": ["reviewer"], "forwards": [5173], "settings": "{}", "claude_edit": {"phase": "review",
+                "agents": ["reviewer"], "forwards": [5173], "ssh": [], "settings": "{}", "claude_edit": {"phase": "review",
                 "minutes": 30, "until_ms": null, "proposal": {"settings": "{}", "memory": "", "lost": [], "risky": []}},
                 "container": "running"}]),
             "mirrors.list" => json!([{"project_id": 7, "project": "g/p", "bytes": 10, "fetched_ms": 1, "repos": 1}]),
@@ -3303,6 +3310,8 @@ async fn drafts_and_reply_review_are_strict() {
             "tasks.draft_publish" => json!({"published": 2, "total": 2}),
             "approvals.reply" => json!({"id": 4, "task_id": 3, "agent": "main", "kind": "issue", "project": "g/p",
                 "iid": 5, "body": "# hi", "sha256": "a".repeat(64), "status": "pending", "edited": false}),
+            "approvals.text" if req["args"]["id"] == 9 => json!({"id": 9, "status": "pending", "summary": "s", "text": null, "x": 1}),
+            "approvals.text" => json!({"id": 4, "status": "pending", "summary": "s", "text": "a\n\nb"}),
             "approvals.decide" => json!({}),
             _ => json!({}),
         };
@@ -3332,6 +3341,16 @@ async fn drafts_and_reply_review_are_strict() {
     let r = send(h.addr, "GET", "/api/approvals/4/reply", &l.get(), "").await;
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(h.core.last()["op"], "approvals.reply");
+    let r = send(h.addr, "GET", "/api/approvals/4/text", &l.get(), "").await;
+    assert_eq!(
+        (r.status, r.json()["text"].clone()),
+        (200, json!("a\n\nb")),
+        "{}",
+        r.body
+    );
+    assert_eq!(h.core.last()["op"], "approvals.text");
+    let r = send(h.addr, "GET", "/api/approvals/9/text", &l.get(), "").await;
+    assert_eq!(r.status, 502, "unknown fields from core: {}", r.body);
     for (path, body, op, args) in [
         (
             "/api/tasks/3/drafts/publish",
@@ -4152,6 +4171,8 @@ async fn stream_and_topic_limits() {
 #[tokio::test]
 async fn chats_are_strict() {
     const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const SCHEDULE: &str =
+        r#"{"agent":"main","title":"daily","text":"hi","cron":"0 9 * * *","same_chat":false,"catch_up":true}"#;
     let h = start_with(Arc::new(|req: &Value| {
         let view = json!({"id": ID, "agent": "main", "environment": "default", "origin": "web", "state": "idle",
             "task_id": null, "title": "t", "turn": 1, "created_ms": 1, "updated_ms": 2, "permit": null});
@@ -4162,6 +4183,8 @@ async fn chats_are_strict() {
             "chats.events" => json!({"chat": view, "events": [{"seq": 1, "ts_ms": 1, "turn": 1, "kind": "text",
                 "text": "hi", "error": false, "truncated": false}], "more": false}),
             "chats.diff" => json!({"repos": ["work/app"], "diff": "a\n", "truncated": true, "running": true}),
+            "chats.image" if req["args"]["n"] == 1 => json!({"mime": "", "data": "", "parts": 0, "x": 1}),
+            "chats.image" => json!({"mime": "image/png", "data": "QQ==", "parts": 1}),
             "chats.threads" if req["args"]["id"] == ID => {
                 let mut t = view.clone();
                 t["parent"] = json!(ID);
@@ -4228,6 +4251,12 @@ async fn chats_are_strict() {
         (r.json()["truncated"].clone(), r.json()["diff"].clone()),
         (json!(true), json!("a\n"))
     );
+    let image = |q: &str| format!("/api/chats/image?id={ID}&{q}");
+    let r = send(h.addr, "GET", &image("seq=3&n=0&part=0"), &l.get(), "").await;
+    assert_eq!((r.status, r.json()["data"].clone()), (200, json!("QQ==")), "{}", r.body);
+    assert_eq!(h.core.last()["args"], json!({"id": ID, "seq": 3, "n": 0, "part": 0}));
+    let r = send(h.addr, "GET", &image("seq=3&n=1&part=0"), &l.get(), "").await;
+    assert_eq!(r.status, 502, "extra field from core: {}", r.body);
     let n = h.core.ops().len();
     let upper = ID.to_uppercase();
     for path in [
@@ -4246,6 +4275,16 @@ async fn chats_are_strict() {
         format!("/api/chats/threads?id=..%2F{ID}"),
         format!("/api/chats/threads?id={ID}&id={ID}"),
         format!("/api/chats/threads?id={ID}&x=1"),
+        image("seq=0&n=0&part=0"),
+        image("seq=03&n=0&part=0"),
+        image("seq=3&n=00&part=0"),
+        image("seq=3&n=100&part=0"),
+        image("seq=3&n=0&part=-1"),
+        image("seq=3&n=0&part=+1"),
+        image("seq=3&n=0"),
+        image("seq=3&n=0&part=0&path=%2Fetc%2Fpasswd"),
+        image("seq=3&n=0&n=1&part=0"),
+        format!("/api/chats/image?id={upper}&seq=3&n=0&part=0"),
         format!("/api/chats/diff?id={ID}&repo="),
         format!("/api/chats/diff?id={ID}&repo=a%0Ab"),
         format!("/api/chats/diff?id={ID}&repo=a%E2%80%8Bb"),
@@ -4314,6 +4353,44 @@ async fn chats_are_strict() {
             format!(r#"{{"id":"{ID}","request_id":"{ID}","allow":true,"allow":false}}"#),
         ),
         ("/api/chats/permit", format!(r#"{{"id":"{ID}","allow":true}}"#)),
+        // 排程：欄位齊全、只有定義的欄位、cron 與內容的規則、id 為正整數
+        ("/api/schedules/save", SCHEDULE.replace("0 9 * * *", "0 9 * *")),
+        ("/api/schedules/save", SCHEDULE.replace("0 9 * * *", "60 9 * * *")),
+        ("/api/schedules/save", SCHEDULE.replace("0 9 * * *", "0 9 30 2 *")),
+        (
+            "/api/schedules/save",
+            SCHEDULE.replace("0 9 * * *", "0 9 * * *\\n* * * * *"),
+        ),
+        ("/api/schedules/save", SCHEDULE.replace("hi", "  ")),
+        ("/api/schedules/save", SCHEDULE.replace("hi", "a\\u202eb")),
+        ("/api/schedules/save", SCHEDULE.replace("hi", &"a".repeat(8193))),
+        ("/api/schedules/save", SCHEDULE.replace("daily", "a\\nb")),
+        ("/api/schedules/save", SCHEDULE.replace("main", "../main")),
+        ("/api/schedules/save", SCHEDULE.replace("true", "\"true\"")),
+        (
+            "/api/schedules/save",
+            SCHEDULE.replace("true}", "true,\"catch_up\":false}"),
+        ),
+        (
+            "/api/schedules/save",
+            SCHEDULE.replace("true}", "true,\"by_agent\":true}"),
+        ),
+        (
+            "/api/schedules/save",
+            SCHEDULE.replace("true}", "true,\"state\":\"active\"}"),
+        ),
+        ("/api/schedules/save", SCHEDULE.replace("true}", "true,\"id\":0}")),
+        ("/api/schedules/save", SCHEDULE.replace("true}", "true,\"id\":\"1\"}")),
+        ("/api/schedules/save", r#"{"agent":"main"}"#.into()),
+        ("/api/schedules/act", r#"{"id":1}"#.into()),
+        ("/api/schedules/act", r#"{"id":-1,"action":"run"}"#.into()),
+        ("/api/schedules/act", r#"{"id":1,"action":"Run"}"#.into()),
+        ("/api/schedules/act", r#"{"id":1,"action":"approve"}"#.into()),
+        (
+            "/api/schedules/act",
+            r#"{"id":1,"action":"run","action":"remove"}"#.into(),
+        ),
+        ("/api/schedules/act", r#"{"id":1,"action":"run","agent":"main"}"#.into()),
     ] {
         let r = send(h.addr, "POST", path, &l.post(), &body).await;
         assert!(
@@ -4324,7 +4401,11 @@ async fn chats_are_strict() {
         );
     }
     // GET 不行
-    let r = send(h.addr, "GET", "/api/chats/start", &l.get(), "").await;
+    for path in ["/api/chats/start", "/api/schedules/save", "/api/schedules/act"] {
+        let r = send(h.addr, "GET", path, &l.get(), "").await;
+        assert_ne!(r.status, 200, "{path}");
+    }
+    let r = send(h.addr, "POST", "/api/schedules", &l.post(), "{}").await;
     assert_ne!(r.status, 200);
     assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
     let r = send(
@@ -4337,6 +4418,27 @@ async fn chats_are_strict() {
     .await;
     assert_eq!((r.status, r.json()["id"].as_str()), (200, Some(ID)), "{}", r.body);
     assert_eq!(h.core.last()["op"], "chats.start");
+    for (path, op, body) in [
+        ("/api/schedules/save", "schedules.save", SCHEDULE.to_string()),
+        (
+            "/api/schedules/save",
+            "schedules.save",
+            SCHEDULE.replace("true}", "true,\"id\":7}"),
+        ),
+        (
+            "/api/schedules/act",
+            "schedules.act",
+            r#"{"id":7,"action":"run"}"#.into(),
+        ),
+    ] {
+        let r = send(h.addr, "POST", path, &l.post(), &body).await;
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+        assert_eq!(h.core.last()["op"], op);
+        assert_eq!(
+            h.core.last()["args"],
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()
+        );
+    }
     let r = send(
         h.addr,
         "POST",
@@ -4603,7 +4705,7 @@ async fn gitlab_routes_check_queries_and_bodies() {
     let r = send(
         h.addr,
         "GET",
-        "/api/gitlab/list?kind=issue&state=closed&project=&q=fix%20login&labels=bug,workflow%3A%3Areview&author=&page=2",
+        "/api/gitlab/list?kind=issue&state=closed&project=&q=fix%20login&labels=bug,workflow%3A%3Areview&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=2",
         &l.get(),
         "",
     )
@@ -4620,6 +4722,20 @@ async fn gitlab_routes_check_queries_and_bodies() {
     let r = send(
         h.addr,
         "GET",
+        "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&assignee=bob&reviewer=carol&milestone=v1%20%26%20v2&draft=false&target=release%2F1&updated=7d&sort=created_asc&page=",
+        &l.get(),
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        h.core.last()["args"],
+        json!({"kind": "mr", "assignee": "bob", "reviewer": "carol", "milestone": "v1 & v2", "draft": false,
+            "target": "release/1", "updated": "7d", "sort": "created_asc"})
+    );
+    let r = send(
+        h.addr,
+        "GET",
         "/api/gitlab/item?kind=mr&project=7&iid=3&section=labels&page=&q=ui",
         &l.get(),
         "",
@@ -4630,6 +4746,24 @@ async fn gitlab_routes_check_queries_and_bodies() {
         h.core.last()["args"],
         json!({"kind": "mr", "project": 7, "iid": 3, "section": "labels", "q": "ui"})
     );
+    let get = l.get();
+    let r = send(
+        h.addr,
+        "GET",
+        "/api/gitlab/milestones?project=7&q=v1%20%26%20x",
+        &get,
+        "",
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.json()["items"][0]["id"].clone()),
+        (200, json!(501)),
+        "{}",
+        r.body
+    );
+    assert_eq!(h.core.last()["args"], json!({"project": 7, "q": "v1 & x"}));
+    let r = send(h.addr, "GET", "/api/gitlab/milestones?project=8&q=", &get, "").await;
+    assert_eq!(r.status, 502, "{}", r.body);
     // core 的結果有多的欄位：502 (不原樣轉送)
     let r = send(
         h.addr,
@@ -4644,18 +4778,29 @@ async fn gitlab_routes_check_queries_and_bodies() {
     let n = h.core.ops().len();
     for bad in [
         // Issue 沒有 merged、commits；搜尋字只給 labels
-        "/api/gitlab/list?kind=issue&state=merged&project=&q=&labels=&author=&page=",
-        "/api/gitlab/list?kind=MR&state=&project=&q=&labels=&author=&page=",
-        "/api/gitlab/list?kind=mr&state=&project=01&q=&labels=&author=&page=",
-        "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&page=51",
-        "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=a%20b&page=",
-        "/api/gitlab/list?kind=mr&state=&project=&q=%E2%80%AEx&labels=&author=&page=",
+        "/api/gitlab/list?kind=issue&state=merged&project=&q=&labels=&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=",
+        "/api/gitlab/list?kind=MR&state=&project=&q=&labels=&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=",
+        "/api/gitlab/list?kind=mr&state=&project=01&q=&labels=&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=",
+        "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=51",
+        "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=a%20b&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=",
+        "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&assignee=&reviewer=&milestone=&draft=yes&target=&updated=&sort=&page=",
+        "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&assignee=&reviewer=&milestone=&draft=&target=..%2Fx&updated=&sort=&page=",
+        "/api/gitlab/list?kind=issue&state=&project=&q=&labels=&author=&assignee=&reviewer=bob&milestone=&draft=&target=&updated=&sort=&page=",
+        "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&page=",
+        "/api/gitlab/list?kind=mr&state=&project=&q=%E2%80%AEx&labels=&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=",
         "/api/gitlab/list?kind=mr",
         "/api/gitlab/item?kind=issue&project=7&iid=3&section=commits&page=&q=",
         "/api/gitlab/item?kind=mr&project=7&iid=3&section=overview&page=&q=x",
         "/api/gitlab/item?kind=mr&project=7&iid=&section=overview&page=&q=",
         "/api/gitlab/item?kind=mr&project=9007199254740992&iid=3&section=overview&page=&q=",
         "/api/gitlab/item?kind=mr&project=7&iid=3&section=../overview&page=&q=",
+        "/api/gitlab/milestones?project=&q=",
+        "/api/gitlab/milestones?project=0&q=",
+        "/api/gitlab/milestones?project=7%2F..%2F8&q=",
+        "/api/gitlab/milestones?project=7&q=%E2%80%AEx",
+        "/api/gitlab/milestones?project=7",
+        "/api/gitlab/milestones?project=7&q=&state=closed",
+        "/api/gitlab/milestones?project=7&project=8&q=",
         "/api/gitlab/mine?tab=all",
         "/api/gitlab/watch?x=1",
     ] {

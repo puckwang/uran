@@ -47,7 +47,9 @@ test("用量分析：篩選後依模型一起變，不能篩選的區塊標示�
   await expect(page.locator(".us-all")).toHaveCount(2);
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "匯出 JSON" }).click();
-  const stream = await (await download).createReadStream();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/^uran-usage-.+\.json$/);
+  const stream = await file.createReadStream();
   let text = "";
   for await (const c of stream as AsyncIterable<Uint8Array>) text += new TextDecoder().decode(c);
   const out = JSON.parse(text) as { sessions: unknown[]; models: { model: string }[]; tools?: unknown };

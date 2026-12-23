@@ -1,7 +1,7 @@
 // GitLab 頁 (docs/web/gitlab.md) 的純函式：網址的參數、API 路徑、新動態與狀態的文字、scoped label、
 // GitLab 內容中的連結與參照 (`!123`、`#45`、`group/project!12`、`@user`)。
 
-import type { GitLabKind, GitLabNews, GitLabOverview } from "../api/types";
+import type { GitLabKind, GitLabMilestonesView, GitLabRow, GitLabNews, GitLabOverview } from "../api/types";
 import type { Check } from "./validate";
 
 export type ListState = "opened" | "merged" | "closed" | "all";
@@ -116,15 +116,71 @@ export function gitlabSearch(q: GitLabQuery): string {
   return parts.join("&");
 }
 
+/** 清單的排序與「最近更新」(同 proto 的 ListSort、UpdatedWithin) */
+export type ListSort = "updated_desc" | "updated_asc" | "created_desc" | "created_asc";
+export type UpdatedWithin = "" | "1d" | "7d" | "30d" | "90d";
+
+/** 清單其他的篩選 (不寫進網址；空字串為不篩選) */
+export interface ListFilters {
+  labels: readonly string[];
+  author: string;
+  assignee: string;
+  milestone: string;
+  updated: UpdatedWithin;
+  sort: ListSort;
+  /** 以下只有 MR 有 */
+  reviewer: string;
+  draft: "" | "true" | "false";
+  target: string;
+}
+
+export const LIST_FILTERS: ListFilters = { labels: [], author: "", assignee: "", milestone: "", updated: "", sort: "updated_desc", reviewer: "", draft: "", target: "" };
+
+/** 換類型：清掉 label 與只有 MR 有的 */
+export const forKind = (f: ListFilters): ListFilters => ({ ...f, labels: [], reviewer: "", draft: "", target: "" });
+
+/** 列表篩選的 label 上限 (同 proto 的 1..=10) */
+export const MAX_FILTER_LABELS = 10;
+
+/** 以文字輸入的篩選 (「更多篩選」)：整理 (去掉前後空白與帳號的 `@`)、檢查；規則同 proto。
+ * `current` 為套用中的 label：名稱含全形逗號的不拆開 */
+export type FilterText = Pick<ListFilters, "author" | "assignee" | "reviewer" | "milestone" | "target"> & { labels: string };
+export function parseFilters(t: FilterText, current: readonly string[] = []): { value: Omit<ListFilters, "updated" | "sort" | "draft">; errors: Partial<Record<keyof FilterText, string>> } {
+  const errors: Partial<Record<keyof FilterText, string>> = {};
+  const user = (k: "author" | "assignee" | "reviewer") => {
+    const v = t[k].trim().replace(/^@/, "");
+    if (v !== "" && !/^[A-Za-z0-9_.-]{1,255}$/.test(v)) errors[k] = "請輸入 GitLab 的帳號名稱 (英數與 . _ -)";
+    return v;
+  };
+  const milestone = t.milestone.trim();
+  if (Array.from(milestone).length > MAX_SEARCH) errors.milestone = `最多 ${MAX_SEARCH} 個字元`;
+  const target = t.target.trim();
+  if (target !== "") {
+    const bad = branchError(target);
+    if (bad) errors.target = bad;
+  }
+  const labels = [...new Set(t.labels.split(",").flatMap((l) => (current.includes(l.trim()) ? [l] : l.split("，"))).map((l) => l.trim()).filter((l) => l !== ""))];
+  if (labels.length > MAX_FILTER_LABELS) errors.labels = `最多 ${MAX_FILTER_LABELS} 個`;
+  else if (labels.some((l) => Array.from(l).length > 255)) errors.labels = "每個最多 255 個字元";
+  return { value: { labels, author: user("author"), assignee: user("assignee"), reviewer: user("reviewer"), milestone, target }, errors };
+}
+
 /** `GET /api/gitlab/list` (查詢參數全部都要有，選填的空著) */
-export function listPath(q: GitLabQuery, page: number, labels: readonly string[] = [], author = ""): string {
+export function listPath(q: GitLabQuery, page: number, f: ListFilters = LIST_FILTERS): string {
   const p = new URLSearchParams();
   p.set("kind", q.kind);
   p.set("state", q.state);
   p.set("project", q.project === null ? "" : String(q.project));
   p.set("q", q.q);
-  p.set("labels", labels.join(","));
-  p.set("author", author);
+  p.set("labels", f.labels.join(","));
+  p.set("author", f.author);
+  p.set("assignee", f.assignee);
+  p.set("reviewer", f.reviewer);
+  p.set("milestone", f.milestone);
+  p.set("draft", f.draft);
+  p.set("target", f.target);
+  p.set("updated", f.updated);
+  p.set("sort", f.sort);
   p.set("page", page > 1 ? String(page) : "");
   return `/api/gitlab/list?${p.toString().replace(/\+/g, "%20")}`;
 }
@@ -138,6 +194,21 @@ export function itemPath(r: ItemRef, section: Section, page = 1, q = ""): string
   p.set("page", page > 1 ? String(page) : "");
   p.set("q", q);
   return `/api/gitlab/item?${p.toString().replace(/\+/g, "%20")}`;
+}
+
+export const milestonesPath = (project: number, q = "") => `/api/gitlab/milestones?project=${project}&q=${encodeURIComponent(q)}`;
+
+/** 沒有篩選專案時，最多讀幾個專案的 milestone (每個專案一次請求) */
+const MAX_MILESTONE_PROJECTS = 5;
+/** 讀哪些專案的 milestone：目前列表上最先出現的；列表是空的時用之前看過的 */
+export const milestoneProjects = (rows: readonly Pick<GitLabRow, "project_id">[], seen: Iterable<number>): number[] => [...new Set(rows.length > 0 ? rows.map((r) => r.project_id) : seen)].slice(0, MAX_MILESTONE_PROJECTS);
+
+/** 篩選可選的 milestone 標題：各專案的合併，同名的只列一次 (篩選依標題)；太長而不能篩選的不列 */
+export function milestoneTitles(views: readonly GitLabMilestonesView[]): { title: string; note: string }[] {
+  const out = new Map<string, string>();
+  for (const v of views)
+    for (const m of v.items) if (!out.has(m.title) && Array.from(m.title).length <= MAX_SEARCH) out.set(m.title, m.group ? "群組" : v.path);
+  return [...out].map(([title, note]) => ({ title, note }));
 }
 
 export const minePath = (tab: MineTab) => `/api/gitlab/mine?tab=${tab}`;
@@ -235,33 +306,6 @@ export type Segment = string | { text: string; href: string };
 /** GitLab 的參照：`group/project!12`、`group/project#3`、`!12`、`#3`、`@user` (前面是開頭、空白、括號或標點，含全形) */
 const REF_RE = /(^|[\s(（:：、，,。;；「『【])(?:((?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+)?([!#])([1-9][0-9]{0,9})|@([A-Za-z0-9_][A-Za-z0-9_.-]{0,254}))(?=$|[\s.,;:!?)）、，。])/g;
 
-/**
- * 文字中最後提到的 GitLab 專案：`base` 之下的 MR、Issue 網址，或有專案路徑的參照 (`group/project!12`)。
- * 對話以它補上 `!12`、`#3` 的專案；沒有時為 null
- */
-export function lastProject(text: string, base: string | null): string | null {
-  if (base === null) return null;
-  const esc = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const url = new RegExp(`${esc}/((?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+)/-/(?:merge_requests|issues)/[1-9]`, "g");
-  let best: { at: number; path: string } | null = null;
-  for (const m of text.matchAll(url)) if (!best || m.index >= best.at) best = { at: m.index, path: m[1]! };
-  for (const m of text.matchAll(REF_RE)) {
-    if (m[2] !== undefined && (!best || m.index >= best.at)) best = { at: m.index, path: m[2] };
-  }
-  return best?.path ?? null;
-}
-
-/** 對話每一則 (seq) 的 `!12`、`#3` 用哪個專案：到這一則為止最後提到的 (含你的訊息) */
-export function projectsBySeq(items: readonly { seq: number; text?: string }[], base: string | null): Map<number, string | null> {
-  const out = new Map<number, string | null>();
-  let cur: string | null = null;
-  for (const it of items) {
-    if (typeof it.text === "string") cur = lastProject(it.text, base) ?? cur;
-    out.set(it.seq, cur);
-  }
-  return out;
-}
-
 /** 文字中的參照換成連結 (沒有 gitlab.url 時不換；`mentions` 為 false 時不換 `@user`) */
 export function linkRefs(text: string, base: string | null, projectPath: string | null, mentions = true): Segment[] {
   if (base === null) return [text];
@@ -327,9 +371,14 @@ export function unresolved(o: GitLabOverview): number {
   return o.discussions.filter((d) => d.resolvable === true && d.resolved === false).length;
 }
 
-/** 分支名稱 (同 proto 的 check_branch)：以前綴開頭、之後至少一個字元；只能用英數與 - _ . / */
+/** 要建立的分支名稱：以前綴開頭、之後至少一個字元 */
 export function checkBranch(branch: string, prefix: string): Check {
   if (prefix === "" || !branch.startsWith(prefix) || branch.length <= prefix.length) return `需以 ${prefix} 開頭，後面至少一個字元`;
+  return branchError(branch);
+}
+
+/** 分支名稱的格式 (同 proto 的 check_branch) */
+function branchError(branch: string): Check {
   if (branch.length > 255) return "最多 255 個字元";
   if (!/^[A-Za-z0-9_./-]+$/.test(branch)) return "只能用英數與 - _ . /";
   if (/^[-/.]|[/.]$|\.lock$|\.\.|\/[/.-]/.test(branch)) return "不可有 .. 或 //，每一段不可以 - 或 . 開頭，結尾不可為 / . 或 .lock";

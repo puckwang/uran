@@ -229,6 +229,8 @@ impl Git {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_LFS_SKIP_SMUDGE", "1")
+            // partial clone 缺的物件只由 fetch_blobs 取得，其他指令不自己連線 (git 2.44 起)
+            .env("GIT_NO_LAZY_FETCH", "1")
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);
         for kv in [
@@ -319,6 +321,17 @@ impl Git {
         self.fetch_with(dir, url, Some(auth_header), refspecs, true).await
     }
 
+    /// [`Git::command`]，token 的 header 放在環境變數 (不進參數與設定檔)
+    fn authed(&self, dir: &Path, auth_header: Option<&str>) -> Command {
+        let mut c = self.command(dir);
+        if let Some(h) = auth_header {
+            c.env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", "http.extraHeader")
+                .env("GIT_CONFIG_VALUE_0", h);
+        }
+        c
+    }
+
     async fn fetch_with(
         &self,
         dir: &Path,
@@ -327,12 +340,7 @@ impl Git {
         refspecs: &[String],
         prune: bool,
     ) -> Result<(), String> {
-        let mut c = self.command(dir);
-        if let Some(h) = auth_header {
-            c.env("GIT_CONFIG_COUNT", "1")
-                .env("GIT_CONFIG_KEY_0", "http.extraHeader")
-                .env("GIT_CONFIG_VALUE_0", h);
-        }
+        let mut c = self.authed(dir, auth_header);
         c.args(["fetch", "-q", "--no-tags"]);
         if prune {
             c.arg("--prune");
@@ -1352,11 +1360,104 @@ impl Git {
         Self::run(c, FETCH_TIMEOUT, "fetch").await.map(drop)
     }
 
+    /// 從 `url` 取得部分物件的 bare repo ([`Git::fetch_tree`]、[`Git::fetch_blobs`])：promisor remote，
+    /// 缺少內容時 git 不視為損壞
+    pub async fn init_partial(&self, dir: &Path, url: &str) -> Result<(), String> {
+        self.init_bare(dir).await?;
+        for (key, value) in [
+            ("core.repositoryformatversion", "1"),
+            ("extensions.partialClone", "origin"),
+            ("remote.origin.url", url),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.partialclonefilter", "blob:none"),
+        ] {
+            self.config(dir, key, value, false).await?;
+        }
+        Ok(())
+    }
+
+    /// 只取一個 commit 與它的 tree，不含檔案內容 (`dir` 由 [`Git::init_partial`] 建立)
+    pub async fn fetch_tree(&self, dir: &Path, auth_header: Option<&str>, sha: &str) -> Result<(), String> {
+        if !valid_sha(sha) {
+            return Err("invalid commit".into());
+        }
+        let mut c = self.authed(dir, auth_header);
+        c.args([
+            "fetch",
+            "-q",
+            "--no-tags",
+            "--depth",
+            "1",
+            "--filter=blob:none",
+            "origin",
+            sha,
+        ]);
+        Self::run(c, FETCH_TIMEOUT, "fetch").await.map(drop)
+    }
+
+    /// 一次取得多個 blob 的內容 (同 git 自己補缺少的物件的方式)；已經有的不重抓
+    pub async fn fetch_blobs(&self, dir: &Path, auth_header: Option<&str>, ids: &[String]) -> Result<(), String> {
+        let mut ids = ids.to_vec();
+        ids.sort();
+        ids.dedup();
+        let list = id_list(dir, &ids)?;
+        let mut c = self.authed(dir, auth_header);
+        c.args([
+            "-c",
+            "fetch.negotiationAlgorithm=noop",
+            "fetch",
+            "-q",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--filter=blob:none",
+            "--stdin",
+            "origin",
+        ])
+        .stdin(list);
+        Self::run(c, FETCH_TIMEOUT, "fetch").await.map(drop)
+    }
+
+    /// 一次讀出多個 blob (依 `ids` 的順序)；`max`：合計的 bytes 上限 (超過時不讀完)
+    pub async fn blobs(&self, dir: &Path, ids: &[String], max: u64) -> Result<Vec<Vec<u8>>, String> {
+        use tokio::io::AsyncReadExt;
+        let list = id_list(dir, ids)?;
+        let mut c = self.command(dir);
+        c.args(["cat-file", "--batch"])
+            .stdin(list)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut child = c.spawn().map_err(|e| format!("git cat-file: {e}"))?;
+        let stdout = child.stdout.take().ok_or("git cat-file: no output")?;
+        // 每個物件另有一行標頭 (id、種類、大小) 與結尾的換行，不到 100 bytes
+        let limit = max + 100 * ids.len() as u64;
+        let mut buf = Vec::new();
+        tokio::time::timeout(SHORT_TIMEOUT, stdout.take(limit + 1).read_to_end(&mut buf))
+            .await
+            .map_err(|_| "git cat-file: timed out".to_string())?
+            .map_err(|e| format!("git cat-file: {e}"))?;
+        if buf.len() as u64 > limit {
+            return Err(format!("larger than {max} bytes in total"));
+        }
+        parse_batch(&buf, ids).ok_or_else(|| "git cat-file: a file is missing".into())
+    }
+
     /// `rev` 底下 `path` 的所有項目 (遞迴)：(mode, 物件 id, 大小, 路徑)。超過 `max` 個為錯誤。
     /// 路徑為空時是整個 tree。非 UTF-8 的路徑為錯誤 (不以替代字元寫出另一個名稱)。
-    pub async fn ls_tree(&self, dir: &Path, rev: &str, path: &str, max: usize) -> Result<Vec<TreeItem>, String> {
+    /// `sizes`：讀大小 (內容要在本機)；否則大小為 `None`
+    pub async fn ls_tree(
+        &self,
+        dir: &Path,
+        rev: &str,
+        path: &str,
+        max: usize,
+        sizes: bool,
+    ) -> Result<Vec<TreeItem>, String> {
         let mut c = self.command(dir);
-        c.args(["ls-tree", "-r", "-l", "-z", "--full-tree", "--end-of-options", rev]);
+        c.args(["ls-tree", "-r", "-z", "--full-tree"]);
+        if sizes {
+            c.arg("-l");
+        }
+        c.args(["--end-of-options", rev]);
         if !path.is_empty() {
             c.args(["--", path]);
         }
@@ -1376,8 +1477,10 @@ impl Git {
             let head = std::str::from_utf8(&rec[..tab]).map_err(|_| "git ls-tree: malformed")?;
             let path = String::from_utf8(rec[tab + 1..].to_vec()).map_err(|_| "a path is not UTF-8".to_string())?;
             let f: Vec<&str> = head.split_whitespace().collect();
-            let [mode, _kind, id, size] = f[..] else {
-                return Err("git ls-tree: malformed".into());
+            let (mode, id, size) = match f[..] {
+                [mode, _kind, id, size] if sizes => (mode, id, size),
+                [mode, _kind, id] if !sizes => (mode, id, "-"),
+                _ => return Err("git ls-tree: malformed".into()),
             };
             items.push(TreeItem {
                 mode: mode.to_string(),
@@ -1415,6 +1518,41 @@ impl Git {
         c.args(["rev-parse", "--verify", "HEAD^{commit}"]);
         Self::run(c, SHORT_TIMEOUT, "rev-parse").await
     }
+}
+
+/// 物件 id 的清單 (一行一個) 寫成 `dir` 裡的暫存檔，當成 git 的 stdin：不必一邊寫 pipe 一邊讀輸出
+fn id_list(dir: &Path, ids: &[String]) -> Result<std::fs::File, String> {
+    use std::io::{Seek, Write};
+    if ids.is_empty() || !ids.iter().all(|i| valid_sha(i)) {
+        return Err("invalid object".into());
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(dir.join("uran-ids"))
+        .map_err(|e| format!("stage: {e}"))?;
+    f.write_all(format!("{}\n", ids.join("\n")).as_bytes())
+        .and_then(|()| f.rewind())
+        .map_err(|e| format!("stage: {e}"))?;
+    Ok(f)
+}
+
+/// `git cat-file --batch` 的輸出：每個物件為 `<id> blob <大小>\n<內容>\n`，依要求的順序；有缺少、不是 blob 或多餘的
+/// 內容時為 `None`
+fn parse_batch(mut out: &[u8], ids: &[String]) -> Option<Vec<Vec<u8>>> {
+    let mut blobs = Vec::with_capacity(ids.len());
+    for id in ids {
+        let end = out.iter().position(|b| *b == b'\n')?;
+        let head = std::str::from_utf8(&out[..end]).ok()?;
+        let size: usize = head.strip_prefix(id.as_str())?.strip_prefix(" blob ")?.parse().ok()?;
+        out = &out[end + 1..];
+        let (data, rest) = out.split_at_checked(size)?;
+        blobs.push(data.to_vec());
+        out = rest.strip_prefix(b"\n")?;
+    }
+    out.is_empty().then_some(blobs)
 }
 
 /// `Authorization: Basic base64("oauth2:<token>")` (GitLab 的 git over HTTPS)。
@@ -1577,6 +1715,24 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(unique_paths(one.repeat(2).as_bytes()).unwrap().len(), 200_000);
         assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn batch_output_must_match_the_request() {
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let ids = [a.clone(), b.clone()];
+        let ok = format!("{a} blob 3\nx\ny\n{b} blob 0\n\n");
+        assert_eq!(parse_batch(ok.as_bytes(), &ids).unwrap(), [b"x\ny".to_vec(), vec![]]);
+        for bad in [
+            format!("{a} blob 3\nx\ny\n{b} missing\n"),
+            format!("{b} blob 0\n\n{a} blob 0\n\n"),
+            format!("{a} tree 0\n\n{b} blob 0\n\n"),
+            format!("{a} blob 99\nx\n"),
+            format!("{ok}extra"),
+            String::new(),
+        ] {
+            assert!(parse_batch(bad.as_bytes(), &ids).is_none(), "{bad}");
+        }
     }
 
     #[test]

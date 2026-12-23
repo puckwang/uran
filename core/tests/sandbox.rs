@@ -2326,7 +2326,7 @@ fn hook_scripts_mark_sent_only_after_delivery() {
     let marks: Vec<String> = std::fs::read_dir(&state)
         .unwrap()
         .flatten()
-        .filter(|e| !e.file_name().to_string_lossy().starts_with(['q', '.']))
+        .filter(|e| !e.file_name().to_string_lossy().starts_with(['q', '.', 'i']))
         .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
         .collect();
     assert_eq!(marks, [format!("4\n{}\n", tp.display())], "{marks:?}");
@@ -2343,6 +2343,15 @@ fn hook_scripts_mark_sent_only_after_delivery() {
     old("gone", "3\n/nonexistent/t.jsonl\n");
     old("kept", &format!("3\n{}\n", tp.display()));
     old("legacy", "3\n");
+    // id 清單：第二行不是路徑，不依它刪除；90 天沒用到才刪
+    old("ids-kept", "x\n/nonexistent/id\n");
+    old("ids-old", "x\n");
+    let touched = Command::new("touch")
+        .args(["-d", "100 days ago"])
+        .arg(state.join("ids-old"))
+        .status()
+        .unwrap();
+    assert!(touched.success());
     run("report", &stop);
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert!(state.join("gone").exists(), "cleaned within a day");
@@ -2356,7 +2365,65 @@ fn hook_scripts_mark_sent_only_after_delivery() {
     }
     assert!(!state.join("gone").exists());
     assert!(state.join("kept").exists() && state.join("legacy").exists());
-    assert!(state.join("quota-main").exists());
+    assert!(state.join("quota-main").exists() && state.join("ids-kept").exists());
+    for _ in 0..100 {
+        if !state.join("ids-old").exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(!state.join("ids-old").exists());
+    for n in ["kept", "legacy", "ids-kept"] {
+        std::fs::remove_file(state.join(n)).unwrap();
+    }
+    // 已讀行數遺失 (或 transcript 被重寫、複製) 時：已送過的 API 回應 (message.id) 不重送
+    let mark = std::fs::read_dir(&state)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            let n = p.file_name().unwrap().to_string_lossy().into_owned();
+            !n.starts_with(['q', '.', 'i'])
+        })
+        .unwrap();
+    std::fs::remove_file(&mark).unwrap();
+    std::fs::remove_file(&sent).unwrap();
+    std::fs::write(&delay, "0").unwrap();
+    // 同一個 id 拆成多行、兩個模型、沒有 token 的 <synthetic>
+    let msg = |id: &str, model: &str, n: u64| {
+        serde_json::json!({"type": "assistant", "message": {"id": id, "model": model, "usage": {"input_tokens": n, "output_tokens": 0}}})
+            .to_string()
+            + "\n"
+    };
+    for l in [
+        msg("e", "claude-opus-5-5", 4),
+        msg("e", "claude-opus-5-5", 4),
+        msg("f", "claude-sonnet-5-5", 2),
+        msg("g", "<synthetic>", 0),
+    ] {
+        f.write_all(l.as_bytes()).unwrap();
+    }
+    run("report", &stop);
+    wait_sent(2);
+    // 換了模型分兩筆：4 (e 只算一次)、2 (<synthetic> 併入前一段)
+    let all = std::fs::read_to_string(&sent).unwrap();
+    let got: Vec<(u64, String)> = all
+        .lines()
+        .map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            (v["input_tokens"].as_u64().unwrap(), v["model"].as_str().unwrap().into())
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [(4, "claude-opus-5-5".into()), (2, "claude-sonnet-5-5".into())],
+        "{all}"
+    );
+    // 再觸發：全部已送過
+    std::fs::remove_file(&mark).unwrap();
+    run("report", &stop);
+    wait_sent(2);
+    std::fs::write(&delay, "1").unwrap();
     // statusLine：送出中再觸發 (不同的內容) 不同時送；送完後再送新的內容
     std::fs::remove_file(&sent).unwrap();
     let quota2 = r#"{"rate_limits":{"five_hour":{"used_percentage":60,"resets_at":1796700000}}}"#;
@@ -2482,8 +2549,20 @@ fn stale_hook_locks_are_taken_over_atomically() {
         .unwrap()
         .flatten()
         .map(|e| e.path())
-        .find(|p| !["quota", ".cleaned"].iter().any(|x| p.to_string_lossy().contains(x)))
+        .find(|p| {
+            let n = p.file_name().unwrap().to_string_lossy().into_owned();
+            !["quota", ".cleaned"].iter().any(|x| n.contains(x)) && !n.starts_with("ids-")
+        })
         .unwrap();
+    // 已送出的 id 清單也清掉，才會再送同一段
+    let forget = || {
+        for e in std::fs::read_dir(&state).unwrap().flatten() {
+            if e.file_name().to_string_lossy().starts_with("ids-") {
+                std::fs::remove_file(e.path()).unwrap();
+            }
+        }
+    };
+    forget();
     std::fs::write(&mark, "0\n").unwrap();
     let lock = std::path::PathBuf::from(format!("{}.lock", mark.display()));
     std::fs::create_dir(&lock).unwrap();
@@ -2496,6 +2575,7 @@ fn stale_hook_locks_are_taken_over_atomically() {
     assert_eq!(lines(), 2, "sent once after the takeover");
     assert!(leftovers().is_empty(), "{:?}", leftovers());
     // 持有中 (新的) 鎖：不被接手，持有者放開後才送
+    forget();
     std::fs::write(&mark, "0\n").unwrap();
     std::fs::create_dir(&lock).unwrap();
     spawn("report", &stop).wait().unwrap();
@@ -3007,7 +3087,7 @@ fn report_hook_counts_large_inputs_and_models() {
     std::fs::write(
         h.bin.path().join("curl"),
         format!(
-            "#!/bin/sh\nc=$(head -n 1 '{1}' 2>/dev/null); sed -i 1d '{1}' 2>/dev/null\n\
+            "#!/bin/sh\nc=$(head -n 1 '{1}' 2>/dev/null); tail -n +2 '{1}' > '{1}.t' 2>/dev/null && mv '{1}.t' '{1}'\n\
              while [ $# -gt 0 ]; do [ \"$1\" = --data-binary ] && printf '%s\\n' \"$2\" >> '{0}'; shift; done\n\
              echo \"${{c:-200}}\"\n",
             h.sent.display(),
@@ -3193,4 +3273,44 @@ fn audit_hook_sends_otlp_records_like_otel() {
     }
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(read_sent(0).len(), inputs.len(), "nothing more was sent");
+}
+
+/// openssh-client 只在 URAN_SSH 有值時安裝；沒有時網路工具檢查仍擋下 ssh、scp、sftp，其他工具一律擋。
+/// ssh 的設定：連線只經 egress、不讀 ~/.ssh (誘餌檔)、host key 只信任 uran 產生的檔案
+#[test]
+fn ssh_client_is_opt_in() {
+    let containerfile = read("agent/Containerfile");
+    assert!(containerfile.contains("\nARG URAN_SSH=\n"));
+    assert_eq!(
+        containerfile.matches("openssh").count(),
+        3,
+        "comments and the guarded install"
+    );
+    let guard = containerfile
+        .find("if [ -n \"${URAN_SSH}\" ]; then \\\n      echo \"${URAN_SSH}\" | grep -qxE '[0-9]{1,10}'; \\\n")
+        .unwrap();
+    let install = containerfile.find("--no-install-recommends openssh-client;").unwrap();
+    let tools = containerfile
+        .find("RUN if [ -n \"${URAN_SSH}\" ]; then ssh=; else ssh=\"ssh scp sftp\"; fi;")
+        .unwrap();
+    assert!(guard < install && install < tools);
+    assert!(containerfile[tools..].contains("for b in nc ncat netcat socat telnet $ssh rsync"));
+    let compose = read("compose.yml");
+    assert!(has(&services(&compose)["agent"], "URAN_SSH: ${URAN_SSH:-}"));
+    let conf = read("agent/ssh_config");
+    let lines: Vec<&str> = conf.lines().map(str::trim).filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(
+        lines,
+        [
+            "Host *",
+            "ProxyCommand /usr/local/bin/uran-connect %h %p",
+            "IdentityAgent /run/uran-ssh/agent.sock",
+            "IdentityFile none",
+            "GlobalKnownHostsFile /etc/uran/ssh/known_hosts",
+            "UserKnownHostsFile none",
+            "StrictHostKeyChecking yes",
+            "BatchMode yes",
+            "ServerAliveInterval 60",
+        ]
+    );
 }

@@ -6,7 +6,7 @@ import { AGENT_ICONS } from "../lib/agentColor";
 import { formatUsd } from "../lib/board";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
-import { type AgentDetail, type AgentFileSaved, type ChatList, type AgentFileKind, type AgentUsage, type AgentView, type AutoStatusView, type HookUsage, type EnvironmentView, type SystemView, type UsageView } from "../api/types";
+import { type AgentDetail, type Conduct, type AgentFileSaved, type ChatList, type AgentFileKind, type AgentUsage, type AgentView, type AutoStatusView, type HookUsage, type EnvironmentView, type SystemView, type UsageView } from "../api/types";
 import { BarCell, UsagePie } from "../components/Charts";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { ClashConfirm, StaleNote, type Clash } from "../components/Conflict";
@@ -15,6 +15,7 @@ import { POLL, useOverview } from "../components/OverviewContext";
 import { SettingsSide } from "./Settings";
 import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dialog, Dot, Field, InfoTip, InlineError, MessageBar, SelectField, SubNav, Switch, Tip, Txt, When } from "../components/ui";
 import { Icon, type IconName } from "../components/Icon";
+import { IntField } from "../components/IntField";
 import { Select } from "../components/Select";
 import { errorText } from "../lib/coreText";
 import { setFlash, useFlash } from "../lib/flash";
@@ -32,7 +33,7 @@ import { nfc } from "../lib/validate";
 import { moveWidens } from "../lib/environments";
 import { clean } from "../lib/text";
 import { COORDINATE_HELP, coordinateOptions, MAX_COORDINATES } from "../lib/coordinate";
-import { APPROVABLE, depthHint, EFFORTS, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_LABEL, modeState, type CoordScope, type ModeState } from "../lib/modes";
+import { APPROVABLE, APPROVE_GROUPS, APPROVE_MODEL_LABEL, approveRisks, CONDUCT_RANGE, conductError, depthHint, EFFORTS, instantApproval, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_LABEL, modeState, toggleGroup, TREE_MEMORY_HINT, type CoordScope, type ModeState } from "../lib/modes";
 import { isCustomModel, MODEL_CUSTOM, modelOptions, parseModel, PERMISSION_MODE_HELP, PERMISSION_MODE_OPTIONS, toggle, usedModels } from "../lib/agentModel";
 
 const CHIP: Record<string, string> = { run: "chip run", warn: "chip warn", ok: "chip ok" };
@@ -208,6 +209,12 @@ function ModeCard({ icon, title, on, onToggle, fixed, desc, where, children }: {
 /** 「模式」區塊：對話 (固定開)、指揮、任務佇列 */
 function ModeCards({ name, modes, onChange, agents, chats, errors }: { name: string; modes: ModeState; onChange: (m: ModeState) => void; agents: readonly AgentView[]; chats: number | null; errors: Record<string, string | null> }) {
   const set = (patch: Partial<ModeState>) => onChange({ ...modes, ...patch });
+  const conduct = (patch: Partial<Conduct>) => set({ conduct: { ...modes.conduct, ...patch } });
+  const int = (k: keyof typeof CONDUCT_RANGE, label: string) => (
+    <span className="mode-int" data-field={k}>
+      <IntField label={label} value={modes.conduct[k]} min={CONDUCT_RANGE[k][0]} max={CONDUCT_RANGE[k][1]} onChange={(v) => conduct({ [k]: v })} disabled={!modes.coordinate} live />
+    </span>
+  );
   const options = coordinateOptions(agents, name);
   const all = [...options, ...modes.picked.filter((n) => !options.includes(n))];
   return (
@@ -253,13 +260,63 @@ function ModeCards({ name, modes, onChange, agents, chats, errors }: { name: str
           }
         >
           <div className="mode-chips" role="group" aria-label="代你核准">
-            {APPROVABLE.map((a) => (
-              <label key={a.value} className={modes.approves.includes(a.value) ? "mode-chip on" : "mode-chip"}>
-                <input type="checkbox" checked={modes.approves.includes(a.value)} disabled={!modes.coordinate} onChange={(e) => set({ approves: toggle(APPROVABLE.map((x) => x.value), modes.approves, a.value, e.target.checked) })} />
-                {a.label}
-              </label>
+            {APPROVE_GROUPS.map((g) => (
+              <div key={g.value} className="mode-group" role="group" aria-label={g.label}>
+                <label className="mode-g">
+                  <GroupCheck label={`${g.label}：全選`} on={APPROVABLE.filter((a) => a.group === g.value && modes.approves.includes(a.value)).length} of={APPROVABLE.filter((a) => a.group === g.value).length} disabled={!modes.coordinate} onChange={(on) => set({ approves: toggleGroup(modes.approves, g.value, on) })} />
+                  {g.label}
+                </label>
+                {APPROVABLE.filter((a) => a.group === g.value).map((a) => (
+                  <label key={a.value} className={modes.approves.includes(a.value) ? "mode-chip on" : "mode-chip"}>
+                    <input type="checkbox" checked={modes.approves.includes(a.value)} disabled={!modes.coordinate} onChange={(e) => set({ approves: toggle(APPROVABLE.map((x) => x.value), modes.approves, a.value, e.target.checked) })} />
+                    {a.label}
+                  </label>
+                ))}
+              </div>
             ))}
           </div>
+        </ModeRow>
+        <ModeRow
+          label={
+            <>
+              代核准的條件 <InfoTip id="ag-conduct-help" text={CONDITION_HELP} label="代核准條件的說明" />
+            </>
+          }
+        >
+          <Select name="approve_model" label="可代核准的模型" value={modes.conduct.approve_model} options={Object.entries(APPROVE_MODEL_LABEL).map(([value, label]) => ({ value, label }))} onChange={(v) => conduct({ approve_model: v })} disabled={!modes.coordinate} />
+          {int("approve_delay", "等幾秒生效")}
+          {int("approve_per_turn", "每回合幾筆")}
+          <label className={modes.conduct.approve_nested ? "mode-chip on" : "mode-chip"}>
+            <input type="checkbox" checked={modes.conduct.approve_nested} disabled={!modes.coordinate} onChange={(e) => conduct({ approve_nested: e.target.checked })} />
+            Thread 也能代核准
+          </label>
+        </ModeRow>
+        <ModeRow
+          label={
+            <>
+              Thread 數量 <InfoTip id="ag-limits-help" text={LIMITS_HELP} label="Thread 數量的說明" />
+            </>
+          }
+        >
+          {int("max_threads", "未封存")}
+          {int("max_active", "同時進行")}
+          {int("max_tree", "整棵樹同時進行")}
+          {int("wakes_per_hour", "每小時喚醒")}
+          {modes.conduct.max_tree > TREE_MEMORY_HINT && <span className="c-warn">同時進行的越多越吃記憶體，先確認環境的 RAM 上限</span>}
+          {errors.conduct && (
+            <span className="field-e" role="alert">
+              <Txt value={errors.conduct} />
+            </span>
+          )}
+        </ModeRow>
+        <ModeRow
+          label={
+            <>
+              Thread 互傳訊息 <InfoTip id="ag-peers-help" text={PEERS_HELP} label="Thread 互傳訊息的說明" />
+            </>
+          }
+        >
+          <Switch label="Thread 互傳訊息" checked={modes.conduct.peers} disabled={!modes.coordinate} onChange={(v) => conduct({ peers: v })} />
         </ModeRow>
       </ModeCard>
       <ModeCard icon="list" title={MODE_LABEL.tasks} on={modes.tasks} onToggle={(v) => set({ tasks: v })} desc="自動接單：GitLab 上 @bot、label、指定 reviewer 時自動建立任務，等你開始或由 Agent 接手；沒開也能被主對話派任務。" where="出現在：任務頁；開著才會輪詢 GitLab To-Do">
@@ -280,7 +337,26 @@ function ModeCards({ name, modes, onChange, agents, chats, errors }: { name: str
   );
 }
 
-const APPROVES_HELP = "主對話可以代你核准 Thread 的哪些請求 (approves)。高風險的 (套件、force push、推別人的分支、任意留言、MR 的 approve) 固定由你核准；push 只限因改 CI 檔而要核准的 push。";
+/** 整組的核取方塊：部分勾選時為 indeterminate */
+function GroupCheck({ label, on, of, disabled, onChange }: { label: string; on: number; of: number; disabled: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <input
+      type="checkbox"
+      aria-label={label}
+      checked={on === of}
+      disabled={disabled}
+      ref={(el) => {
+        if (el) el.indeterminate = on > 0 && on < of;
+      }}
+      onChange={() => onChange(on < of)}
+    />
+  );
+}
+
+const APPROVES_HELP = "主對話可以代你決定 Thread 的哪些請求，沒勾的由你決定。一個 push 有好幾個原因時，每個原因都要勾。內容被截斷或遮蔽、Thread 處理過不受信任的任務時一律由你決定。權限詢問每次只允許那一次；Bash 也能改到 Claude 設定。預設不含 Force push、套件、改 Claude 設定。Thread 常停下來問時，把「每小時喚醒」調高，主對話才來得及代答。";
+const CONDITION_HELP = "生效前你可以在核准頁取消；0 秒立即生效，不能取消。「Thread 也能代核准」：中間層的 Thread 可以決定它自己開的 Thread，範圍取每一層都有勾的，條件取最嚴的。以最上層主對話的 Agent 的設定為準。";
+const LIMITS_HELP = "未封存、同時進行、每小時喚醒：每段對話各自計算；整棵樹：主對話之下所有層合計。以最上層主對話的 Agent 的設定為準。調低不影響進行中的 Thread，只擋新的。";
+const PEERS_HELP = "同一棵樹的 Thread 可以直接傳訊息給彼此，不必經過主對話；閒置的會被叫醒。訊息會出現在收到的 Thread 的對話中。處理過不受信任任務的 Thread 不能傳也不能收。";
 
 /** Agent 的設定：模式、執行、Context、Tool 四個區塊共用一張表單，由底部的「儲存 Agent 設定」送出 (換區塊不會丟掉修改)。
  * 開指揮、開任務佇列、擴大指揮範圍等放寬先確認 */
@@ -305,7 +381,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
   };
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   /** 儲存前的確認：先是會蓋掉的別處修改，再來是放寬的項目 */
-  const [ask, setAsk] = useState<{ clash: Clash[]; loosen: string[]; wider: string[]; pending: string[]; quota: boolean; body: Record<string, unknown>; sent: AgentForm; form: AgentForm } | null>(null);
+  const [ask, setAsk] = useState<{ clash: Clash[]; loosen: string[]; risks: [string, string][]; instant: boolean; wider: string[]; pending: string[]; quota: boolean; body: Record<string, unknown>; sent: AgentForm; form: AgentForm } | null>(null);
   // 儲存時有錯：切到出錯的區塊並移到那個欄位
   const form = useRef<HTMLFormElement>(null);
   const [wrong, setWrong] = useState<{ section: AgentSection; field: string } | null>(null);
@@ -324,20 +400,29 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
     act.setNotice("已儲存 Agent 設定");
     onSaved();
   };
+  /** 切到出錯的區塊並移到那個欄位 */
+  const jump = (to: AgentSection, field: string) => {
+    setWrong({ section: to, field });
+    if (to !== section) go({ page: "agent", name: detail.name, section: to });
+  };
   const save = async (e: FormEvent) => {
     e.preventDefault();
+    // 數字超出範圍而還原了：先讓使用者看到，不默默存成原本的值
+    const reverted = form.current?.querySelector<HTMLInputElement>(".mode-int [aria-invalid=true]:not(:disabled)");
+    if (reverted) {
+      act.setError(`沒有儲存：「${reverted.getAttribute("aria-label")}」要 ${reverted.min}–${reverted.max} 的整數，已還原為 ${reverted.value}`);
+      return jump("modes", `[data-field=${reverted.closest<HTMLElement>("[data-field]")?.dataset.field}] input`);
+    }
+    act.setError(null);
     const m = parseModel(model);
     const local = {
       model: "error" in m ? m.error : null,
       coordinate: modes.scope === "picked" && modes.picked.length > MAX_COORDINATES ? `最多 ${MAX_COORDINATES} 個 Agent` : null,
+      conduct: conductError(modes.conduct),
     };
     setErrors(local);
-    const bad = local.model ? ({ section: "run", field: "[name=model]" } as const) : local.coordinate ? ({ section: "modes", field: ".mode-chips input" } as const) : null;
-    if (bad) {
-      setWrong(bad);
-      if (bad.section !== section) go({ page: "agent", name: detail.name, section: bad.section });
-      return;
-    }
+    const bad = local.model ? ({ section: "run", field: "[name=model]" } as const) : local.coordinate ? ({ section: "modes", field: ".mode-chips input" } as const) : local.conduct ? ({ section: "modes", field: "[data-field=max_active] input" } as const) : null;
+    if (bad) return jump(bad.section, bad.field);
     // 存檔會寫入每個欄位：先重讀，開頁之後在別處 (CLI、Agent 自己) 改過的不用開頁時的值蓋回去
     await act.run(async () => {
       const fresh = await api<AgentDetail>(`/api/agents/detail${query({ name: detail.name })}`);
@@ -347,6 +432,8 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
         clash: merged.clash.map((k) => ({ label: agentFieldLabel(k), theirs: agentFieldText(k, server), mine: agentFieldText(k, f) })),
         loosen: loosening(modeState(fresh), formModes(merged.form)),
         pending: pendingLoosening(server, merged.form),
+        risks: approveRisks(modeState(fresh), formModes(merged.form)),
+        instant: instantApproval(modeState(fresh), formModes(merged.form)),
         quota: quotaResumeLoosens(server, merged.form),
         // 換到較寬的環境 (同 uran env assign 的 --yes)
         wider: merged.form.environment === fresh.environment ? [] : moveWidens(envs.find((e) => e.name === fresh.environment), envs.find((e) => e.name === merged.form.environment)),
@@ -468,15 +555,33 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
         }}
       />
       <Confirm
-        message={ask && ask.clash.length === 0 ? [ask.loosen.length > 0 && `放寬 ${detail.name} 的工作模式：${ask.loosen.join("、")}`, ask.wider.length > 0 && `把 ${detail.name} 換到較寬的環境 ${ask.form.environment}`, ask.pending.length > 0 && `提高 ${detail.name} 等待中的核准上限`, ask.quota && `讓 ${detail.name} 在配額重置後自動續跑`].filter(Boolean).join("；") : null}
+        message={ask && ask.clash.length === 0 && loosens(ask) ? [ask.loosen.length > 0 && `放寬 ${detail.name} 的工作模式：${ask.loosen.join("、")}`, ask.wider.length > 0 && `把 ${detail.name} 換到較寬的環境 ${ask.form.environment}`, ask.pending.length > 0 && `提高 ${detail.name} 等待中的核准上限`, ask.quota && `讓 ${detail.name} 在配額重置後自動續跑`].filter(Boolean).join("；") : null}
         facts={[
-          ...(ask && ask.wider.length > 0 ? [["多了", <Txt className="mono" value={ask.wider.join("；")} />] as const, ] : []),
+          ...(ask && ask.wider.length > 0 ? [["多了", <Txt className="mono" value={ask.wider.join("；")} />] as const] : []),
           ...(ask && ask.pending.length > 0 ? [["上限", ask.pending.join("；")] as const, ["影響", "這個 Agent 可以同時送出更多請求，重要的可能較難看到"] as const] : []),
+          ...(ask ? ask.risks : []),
           ...(ask && ask.quota ? [["影響", "配額重置後，uran 會自己替這個 Agent 開回合，接著做被中斷的工作"] as const] : []),
           ...(ask && ask.loosen.length > 0 ? LOOSEN_FACTS : [["稽核", "記為放寬 (loosening)"] as const]),
         ]}
         title={!ask || ask.loosen.length > 0 ? "放寬工作模式" : ask.wider.length > 0 ? "換到較寬的環境" : ask.pending.length > 0 ? "提高等待中的核准上限" : "配額重置後自動續跑"}
         confirmLabel="儲存"
+        onCancel={() => setAsk(null)}
+        onConfirm={() => {
+          // 立即生效不能取消：再確認一次
+          if (ask?.instant) return setAsk({ ...ask, loosen: [], wider: [], pending: [] });
+          setAsk(null);
+          if (ask) void act.run(() => send(ask));
+        }}
+      />
+      <Confirm
+        message={ask?.instant && ask.clash.length === 0 && !loosens(ask) ? `${detail.name} 代核准後立即生效，你沒有時間取消` : null}
+        facts={[
+          ["通知", "每一筆仍會通知你並寫入稽核"],
+          ["範圍", "只有勾選的「代你核准」項目"],
+        ]}
+        title="代核准立即生效"
+        confirmLabel="儲存"
+        danger
         onCancel={() => setAsk(null)}
         onConfirm={() => {
           setAsk(null);

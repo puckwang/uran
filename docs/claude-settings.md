@@ -43,8 +43,9 @@
 - **檢查**：目錄與檔案不可是 symlink 或硬連結
     - 擁有者為目前使用者，group、other 不可寫
     - UTF-8，每檔最多 256 KiB
-    - `settings.json`、`CLAUDE.md` 以外合計最多 1024 個檔案
-    - 目錄最多 8 層，`rules/`、`plugins/` 等本身算第 1 層
+    - `skills/`、`plugins/` 的檔案最多 8 MiB，可以是圖片、PDF 等二進位檔；`.md`、`.json` 與 `#!` 開頭的檔案仍要是 UTF-8、不含 NUL
+    - `settings.json`、`CLAUDE.md` 以外合計最多 4096 個檔案，全部合計最多 64 MiB
+    - 目錄最多 16 層，`rules/`、`plugins/` 等本身算第 1 層
     - `settings.json` 要是 JSON object
     - 不符合時拒絕啟動，不改用預設值
 - **優先**：managed 設定一律優先，deny 規則、hook、telemetry 改不掉
