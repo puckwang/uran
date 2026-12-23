@@ -70,6 +70,8 @@ titania serve：uran-titania 容器，network_mode: none
 
 所有回應都覆寫安全 header，錯誤回應也一樣。每次回應產生新的 CSP nonce。
 
+啟動時由前端檔案算出 build id，寫進 `index.html` 並在每個回應帶 `X-Uran-Build`，見 [docs/web/README.md](../../../docs/web/README.md#前端是舊版時)。
+
 ## 信任邊界
 
 - **控制 socket**：只在容器內的 tmpfs
