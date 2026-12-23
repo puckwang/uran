@@ -35,6 +35,8 @@
 - 開著瀏覽器通知的分頁在背景登入到期時，發最後一則「已登出，重新登入前收不到通知」
 - Agent 改完設定時通知你：「讓 Agent 修改」結束、等你檢視時，以及 Agent 以 `tune_self` 改了自己的設定時，列在鈴鐺，開著「核准通知」時另由瀏覽器通知
 - `read_reports` 列出 MR 最新 pipeline 失敗的 job 與原因，前 3 個附最後 40 行 log；帶 `job` 讀單一 job 最後 300 行。CI 設定錯誤 (`yaml_errors`) 也會列出
+- 設定 `web.background_minutes` (預設 10 分鐘，0 為不停止)：回合已回答完、但背景指令一直沒結束而卡在進行中時，閒置超過時間就停止這些指令、正常結束回合，並在對話與鈴鐺列出停了什麼。以 `uran-bg` 啟動的程式不受影響
+- pip 顯示 `No matching distribution found` 而其實是被套件白名單拒絕時，agent 會收到拒絕的原因與申請方式
 
 ### Fixed
 - 直接在 GitLab 上送出或刪除 bot 的 draft note 後，WebUI 的待處理不再一直顯示「MR 上有 N 則 bot 的 draft note 待送出」：每 2 分鐘與 GitLab 對齊，不必打開任務面板
@@ -42,6 +44,13 @@
 - 修正 uid 不是 1000 的主機 (macOS 通常是 501) 以 `uran ssh add` 加入 SSH key 後，`uran start` 建置 agent image 失敗 (`groupadd` 的 exit status 4)
 - 修正有 SELinux 的主機 (含 macOS 的 Podman machine) 上，agent 連不到簽章容器的 socket，SSH 無法登入
 - 對話：Agent 平行執行 tool 時，第二個以後的權限詢問沒有顯示就被拒絕
+- agent 容器的設定檢查偶爾因主機忙碌而失敗時，不再當成設定不符而移除容器、中斷任務或拒絕開始：先再檢查幾次，仍不符才重建
+- 設定檢查的錯誤分開說明「檔案讀不到 (可能在主機上被換掉)」與「檢查沒做成」，並附實際的錯誤 (例如 `Stale file handle`、逾時)
+- 執行 uran 指令時，不再重設內容與權限都沒變的設定檔 (包含掛載在執行中容器的)
+- 啟動一個 Environment 的容器時，不再連帶重建其他服務 (執行中的 agent 因此出現 `ENOTFOUND miranda`、`ECONNREFUSED`)
+- core daemon 重啟時，agent 的 MCP 呼叫先等它恢復 (最多 45 秒) 再送出；仍連不上或中途斷線時說明原因與接下來怎麼做
+- 對話、Thread 又有步驟進度：Claude Code 2.1.233 起對新的模型預設不提供 `TaskCreate`、`TaskUpdate`，uran 改為打開。不要時在 Agent 的 `disabled_tools` 關掉
+- core daemon 暫時沒連線時，`spawn_thread` 等 tool 不再從清單消失
 
 ### Changed
 - 內建給 Agent 的規則加上 Python 的執行方式：用檔案、`-c` 或 `-m`，不用每次都會通知你的 `python3 -`
@@ -50,6 +59,8 @@
 - 開啟長對話先讀最新的內容 (最多 2000 個事件)，更早的按「讀取更早的內容」再讀，開啟時間不再隨對話變長
 - Agent 一則訊息裡有好幾個同一種、要核准的操作 (例如好幾則留言) 時，先全部送出請求再等你，不再核准一個才出現下一個
 - Agent 的選擇題分成好幾次呼叫時合併成一張，一次答完再送出；給 Agent 的規則也要求一次問完
+- Environment 的容器要等 session 結束才能重建，或暫時起不來時，送出的訊息、Thread、喚醒與排程不再失敗或丟棄：留著並通知一次，可以用時自動開始
+- `uran start` 只重建設定改變的服務。只換了 uran 的版本而仍有回合執行中時，服務沿用舊版，回合結束後再執行 `uran start` 才換，不中斷執行中 agent 的連線
 
 ### Security
 - `read_mr`、`mr_versions` 的 diff、`search_code`、`read_reports` 的憑證改為 `[redacted: 類別]`，並以 `redacted` 列出檔案:行與類別，agent 仍能指出哪裡有金鑰；主機稽核也記下位置。涵蓋 token、私鑰、JWT、網址與連線字串中的密碼、名稱像密碼的欄位；屬於輔助措施，見 `docs/security.md`

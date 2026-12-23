@@ -271,8 +271,8 @@ pub const REVIEW_NOTICE: &str = "claude_review";
 pub const TUNED_NOTICE: &str = "tuned";
 
 /// 要管理者注意、列入待處理 (鈴鐺) 的通知：push 的秘密與 key 形狀、批次分派暫停與放棄、
-/// 排程等你啟用與被暫停、開始不了的喚醒、Agent 改了自己的設定
-pub const ALERT_NOTICES: [&str; 9] = [
+/// 排程等你啟用與被暫停、開始不了的喚醒、Agent 改了自己的設定、等容器的回合、清理的背景工作
+pub const ALERT_NOTICES: [&str; 11] = [
     "secret",
     "secret_pushed",
     "secret_allowed",
@@ -282,6 +282,8 @@ pub const ALERT_NOTICES: [&str; 9] = [
     "schedule",
     "wake",
     TUNED_NOTICE,
+    "held",
+    "background",
 ];
 
 /// 保留的通知數

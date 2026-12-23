@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use uran_web_proto::chats::{ChatEvent, ChatId, ChatText};
 
 use super::chat::{self, Spec};
-use super::{Context, agent};
+use super::{Context, agent, hold};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::home::Home;
@@ -523,7 +523,8 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
             coordinator(store, cfg, &c)?;
             let t = thread_of(store, &c.chat, &a.thread_id)?;
             may_direct(cfg, &c.agent, &t.agent)?;
-            if !t.state.resting() || store.thread_is_queued(&t.id)? {
+            let held = hold::held(&t.id);
+            if !t.state.resting() || (!held && store.thread_is_queued(&t.id)?) {
                 return Err(Error::new(format!(
                     "thread {} is {}; it cannot be closed now",
                     t.id,
@@ -535,6 +536,9 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
                 &c.agent,
                 json!({"action": "close", "chat": t.id, "parent": c.chat.id}),
             )?;
+            if held {
+                dequeue_held(store, &t.id)?;
+            }
             store.chat_transition(&t.id, Transition::Close)?;
             on_close(store, &t.id)?;
             Ok(json!({"thread_id": t.id, "state": "closed", "task_id": t.task_id}))
@@ -1640,6 +1644,31 @@ pub fn join_notices(a: Option<String>, b: Option<String>) -> Option<String> {
     }
 }
 
+/// 取消等容器的回合 (主對話排入 Thread 的一句)：使用者停止或封存，不再開始。回傳有沒有取消
+fn dequeue_held(store: &Store, thread: &str) -> Result<bool> {
+    let mut any = false;
+    for q in store.thread_queue()?.iter().filter(|q| q.thread == thread) {
+        store.thread_dequeue(q.id)?;
+        any = true;
+    }
+    hold::done(thread);
+    Ok(any)
+}
+
+/// 使用者取消了等容器的回合 ([`dequeue_held`])，並通知主對話
+pub(super) fn cancel_held(store: &Store, t: &Chat) -> Result<()> {
+    if dequeue_held(store, &t.id)?
+        && let Some(p) = &t.parent
+    {
+        store.wake_add_shown(
+            p,
+            &format!("Thread {} ({}) was stopped before it started", t.id, t.agent),
+            Some(&shown(&t.id, "failed")),
+        )?;
+    }
+    Ok(())
+}
+
 /// 開始前被拒絕：[`WAKE_RETRY_MS`] 之後再試
 fn retry_later(chat: &str) {
     let now = time::now_ms();
@@ -2002,7 +2031,7 @@ fn start_turns(ctx: &Context, env: &str) {
 /// 回合能不能開始 ([`super::web_chats::ready`])
 type Ready<'a> = &'a dyn Fn(&Context, &Config, &Chat) -> std::result::Result<(), String>;
 
-/// 開始 Thread 的回合；開始前就失敗時記一則通知給 Thread 與主對話。回傳是否已處理 (`false`：資料庫讀不到，下一秒再試)
+/// 開始 Thread 的回合；開始前就失敗時記一則通知給 Thread 與主對話。回傳是否已處理 (`false`：資料庫讀不到或容器暫時不能用，之後再試)
 fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn, ready: Ready) -> bool {
     let t = match store.chat(&j.thread) {
         Ok(Some(t)) => t,
@@ -2015,6 +2044,9 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn, read
         return true;
     }
     // 來源為空：為了其他 Thread 的訊息排入的回合。排入後訊息都不能收了 (例如互傳被關掉) 就不開始
+    if hold::waiting(&t.id) {
+        return false;
+    }
     let peers = Peers::pending(store, cfg, &t, MAX_PROMPT.saturating_sub(j.text.len()));
     let for_peers = j.from.is_empty();
     if for_peers && peers.is_empty() {
@@ -2023,6 +2055,16 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn, read
     let notice = peers.notice();
     let task = t.task_id.and_then(|id| store.get(id).ok().flatten());
     let ready = ready(ctx, cfg, &t).and_then(|()| untrusted(store, &t).map_err(|e| e.0));
+    // 容器暫時不能用：排入的留著，之後再試
+    let queued = || store.thread_queue().map_or(true, |q| q.iter().any(|q| q.id == j.id));
+    if queued() && ready.as_ref().is_err_and(|e| hold::keep(store, &t.id, &t.agent, e)) {
+        return false;
+    }
+    hold::done(&t.id);
+    // 等容器的期間使用者停止或封存了 ([`dequeue_held`])：不再開始
+    if !queued() {
+        return true;
+    }
     let result = ready.and_then(|untrusted| {
         if for_peers {
             crate::audit::Audit::open_host(&ctx.home.root)
@@ -2066,6 +2108,7 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn, read
     } else if for_peers {
         // 開始前被拒絕：訊息留著，隔一段時間再試，不通知主對話
         peer_turns().remove(&t.id);
+        hold::rest(&t.id);
         retry_later(&t.id);
         return true;
     }
@@ -2155,7 +2198,7 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn(&str) -> bo
             }
             Err(_) => continue,
         };
-        if wake_retry().iter().any(|(id, at)| *id == c.id && *at > now) {
+        if wake_retry().iter().any(|(id, at)| *id == c.id && *at > now) || hold::waiting(&c.id) {
             continue;
         }
         if !due(store, cfg, &c, now) {
@@ -2173,10 +2216,16 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn(&str) -> bo
             _ => continue,
         };
         let own = due_wakes(store, cfg, &c, now);
+        if ready.as_ref().is_err_and(|e| hold::keep(store, &c.id, &c.agent, e)) {
+            continue;
+        }
         if let Err(why) = ready {
+            // Thread 的通知還留著、之後會再試：間隔拉長，也不再重複通知使用者
+            hold::rest(&c.id);
             wakes_failed(ctx, store, &c, &own, &why);
             continue;
         }
+        hold::done(&c.id);
         let Ok(pending) = live_notes(store, &c.id) else {
             continue;
         };
@@ -2378,5 +2427,44 @@ mod tests {
         // 開始不了 (沒有這個 Environment) 也算處理過
         start_turns(&ctx, "web");
         assert_eq!(left(), ["api"]);
+    }
+
+    /// 等容器的期間使用者停止了 Thread：那一句不再開始、不記失敗，也不再留著重試
+    #[test]
+    fn a_turn_stopped_while_the_container_starts_does_not_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = Config::default();
+        cfg.agents.insert("main".into(), Default::default());
+        cfg.save(&home).unwrap();
+        let ctx = Context::for_test(home, cfg);
+        let s = Store::open(&ctx.home).unwrap();
+        let lead = chat::new_uuid().unwrap();
+        s.chat_create(&lead, "main", "default", "web", None, "lead").unwrap();
+        for outcome in [Ok(()), Err("the environment is not ready: x".to_string())] {
+            let id = chat::new_uuid().unwrap();
+            let new = chats::NewThread {
+                id: &id,
+                agent: "main",
+                environment: "default",
+                parent: &lead,
+                title: "x",
+                depth: 1,
+                ..Default::default()
+            };
+            s.thread_spawn(&Default::default(), &new, "go", "main").unwrap();
+            let j = s.thread_queue().unwrap().remove(0);
+            let before = s.wakes_pending(&lead).unwrap().len();
+            let stop_meanwhile = |_: &Context, _: &Config, t: &Chat| {
+                cancel_held(&s, t).unwrap();
+                outcome.clone()
+            };
+            assert!(start(&ctx, &ctx.cfg, &s, &j, &stop_meanwhile), "{outcome:?}");
+            assert!(!hold::held(&id), "{outcome:?}");
+            assert_eq!(s.chat(&id).unwrap().unwrap().turn, 0);
+            let notes = s.wakes_pending(&lead).unwrap();
+            assert_eq!(notes.len(), before + 1, "{notes:?}");
+            assert!(notes[before].1.contains("stopped before it started"), "{notes:?}");
+        }
     }
 }

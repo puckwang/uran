@@ -135,6 +135,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("web.idle_minutes", Kind::Int),
     ("web.max_hours", Kind::Int),
     ("web.chat_minutes", Kind::Int),
+    ("web.background_minutes", Kind::Int),
     ("permissions.redefine", Kind::Choice(RULE_MODES)),
     ("permissions.package_source", Kind::Choice(RULE_MODES)),
     ("web.self_wakes", Kind::Int),

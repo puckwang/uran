@@ -47,6 +47,8 @@ pub struct Schedule {
     pub same_chat: bool,
     pub catch_up: bool,
     pub run_now: bool,
+    /// `run_now` 是等容器而留著的 ([`Store::schedule_hold`])，不是使用者剛要求的
+    pub held: bool,
     pub by_agent: bool,
     pub created_ms: i64,
     pub last_ms: Option<i64>,
@@ -84,6 +86,9 @@ pub struct Recurring<'a> {
     pub catch_up: bool,
 }
 
+/// `run_now` 的值：等容器而留著 (使用者要求的為 1)
+const HELD: i64 = 2;
+
 const COLS: &str = "id, kind, agent, chat, title, text, cron, next_wall, due_ms, state, same_chat, catch_up, run_now, \
                     by_agent, created_ms, last_ms, last_result, last_chat, fails, note";
 
@@ -101,7 +106,8 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Schedule> {
         state: r.get(9)?,
         same_chat: r.get(10)?,
         catch_up: r.get(11)?,
-        run_now: r.get(12)?,
+        run_now: r.get::<_, i64>(12)? != 0,
+        held: r.get::<_, i64>(12)? == HELD,
         by_agent: r.get(13)?,
         created_ms: r.get(14)?,
         last_ms: r.get(15)?,
@@ -209,6 +215,15 @@ impl Store {
         )? > 0)
     }
 
+    /// 這一次等容器可以用再執行。期間被暫停、刪除或換了 Agent 時回傳 false (不再執行)
+    pub fn schedule_hold(&self, s: &Schedule) -> Result<bool> {
+        Ok(self.schedules_exec(
+            "UPDATE schedules SET run_now = CASE run_now WHEN 0 THEN ?3 ELSE run_now END
+             WHERE id = ?1 AND agent = ?2 AND kind = 'recurring' AND state = 'active'",
+            params![s.id, s.agent, HELD],
+        )? > 0)
+    }
+
     /// 不能再執行 (它的 Agent 不見了)：暫停，也不再立即執行；已經停著、沒有要執行的回傳 false
     pub fn schedule_stop(&self, id: i64, why: &str) -> Result<bool> {
         Ok(self.schedules_exec(
@@ -259,7 +274,7 @@ impl Store {
     pub fn schedule_claim(&self, s: &Schedule, next_wall: Option<i64>) -> Result<bool> {
         Ok(self.schedules_exec(
             "UPDATE schedules SET next_wall = ?2, run_now = 0
-             WHERE id = ?1 AND next_wall IS ?3 AND run_now = ?4 AND state = ?5",
+             WHERE id = ?1 AND next_wall IS ?3 AND (run_now != 0) = ?4 AND state = ?5",
             params![s.id, next_wall, s.next_wall, s.run_now, s.state],
         )? > 0)
     }

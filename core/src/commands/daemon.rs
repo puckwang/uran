@@ -7072,9 +7072,10 @@ pub fn config_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) ->
     buf.push(0);
     buf.extend_from_slice(super::agent::workspace_path(cfg)?.as_os_str().as_encoded_bytes());
     buf.push(0);
-    // web.chat_minutes、web.chat_images 在每個回合開始時讀取，web.self_wakes 在設定喚醒時讀取，不需要重啟 daemon：不列入
+    // web.chat_minutes、web.background_minutes、web.chat_images 在每個回合開始時讀取，web.self_wakes 在設定喚醒時讀取，不需要重啟 daemon：不列入
     let web = crate::config::WebConfig {
         chat_minutes: crate::config::DEFAULT_CHAT_MINUTES,
+        background_minutes: crate::config::DEFAULT_BACKGROUND_MINUTES,
         self_wakes: crate::config::DEFAULT_SELF_WAKES,
         chat_images: true,
         ..cfg.web.clone()
@@ -7140,6 +7141,16 @@ pub fn restart_if_changed(ctx: &Context) -> Result<bool> {
     eprintln!("[uran] restarting the core daemon ({reason})");
     stop(ctx)?;
     Ok(false)
+}
+
+/// [`restart_if_changed`] 會不會因為還有回合而讓執行中的 daemon 沿用舊版
+pub fn keeps_old_version(ctx: &Context) -> Result<bool> {
+    if running(ctx).ok().flatten().is_none() {
+        return Ok(false);
+    }
+    let recorded = std::fs::read_to_string(ctx.path(STAMP_FILE)).unwrap_or_default();
+    let turns = super::agent::live_turns(&ctx.path(crate::home::STATE));
+    Ok(defer_restart(&Stamp::current(ctx)?, &recorded, turns))
 }
 
 /// 只有 binary 換了而仍有回合 (任務、對話、Thread) 在執行時，延後重啟：重啟會中斷它們。
@@ -16208,6 +16219,7 @@ mod tests {
         assert!(start_needed(&ctx.home, &web), "web setting changed");
         let mut chat = cfg.clone();
         chat.web.chat_minutes = 600;
+        chat.web.background_minutes = 0;
         chat.web.self_wakes = 50;
         chat.web.chat_images = false;
         assert!(!start_needed(&ctx.home, &chat), "these are read when they are used");

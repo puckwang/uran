@@ -231,7 +231,7 @@ fn new_home() -> (tempfile::TempDir, PathBuf) {
     (tmp, home)
 }
 
-/// tools/list 依 Agent 的工作模式：開了 coordinate 的列出指揮的 tool，其他不列；core 斷線後問不到時也不列
+/// tools/list 依 Agent 的工作模式：開了 coordinate 的列出指揮的 tool，其他不列 (core 斷線時由 miranda 的單元測試涵蓋)
 #[test]
 fn miranda_lists_coordinate_tools_by_mode() {
     let Some(bin) = binary("URAN_TEST_MIRANDA_BIN") else {

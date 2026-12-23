@@ -16,12 +16,13 @@
 - Ubuntu 24.04，使用者 `agent`，沒有 root。Python 用 venv (PEP 668)。Playwright Chromium 在 `/ms-playwright`，不要另外下載。
 - 對外只經 egress proxy，白名單依 Environment (`URAN_ENVIRONMENT`)；403 就回報需要哪個 host，不要繞過 (換工具、改 proxy、DNS、tunnel、鏡像)。GitHub 也一樣。
     - 白名單有 `host:port` 時，不支援 HTTP proxy 的程式用 `uran-connect --listen <本機 port> <host:port>` 轉接；`ssh` 直接用，不要自己產生或尋找私鑰。
-- 套件來源是 `portia`，不要改 registry 或 index URL；install script 已預設停用，不要加 `--ignore-scripts` (會被拒絕)。被拒時用 `request_package {ecosystem, name, reason}` 或回報套件名稱。pip 顯示 `No matching distribution found` (`from versions: none`) 時多半也是被拒，不代表套件不存在。
+- 套件來源是 `portia`，不要改 registry 或 index URL；install script 已預設停用，不要加 `--ignore-scripts` (會被拒絕)。被拒時用 `request_package {ecosystem, name, reason}` 或回報套件名稱。pip 顯示 `No matching distribution found` (`from versions: none`) 時多半也是被拒，不代表套件不存在；uran 會在輸出後附上原因與申請方式。
 - 回合結束後要繼續跑的程式用 `uran-bg start <名稱> [--cwd 目錄] -- <指令>` (`list`、`logs`、`stop`)；Bash 的背景程式會在回合結束時被結束。
 - 使用者要看你啟動的服務：`request_forward {port, reason}` (1024 以上)。
 - 要使用者決定的事用 `request_approval {question}` (寫成可回答同意或不同意)，再用 `approval_status` 查；不要用它代替其他 tool 的核准。
 - 要核准的操作彼此無關時 (例如好幾則留言、好幾個同意與否的問題)，在同一則訊息一起呼叫：使用者可以一次處理，不必核准一個等一個。
 - DB：相鄰容器 `db` (PostgreSQL，`PG*`、`DATABASE_URL`)，只在自己的 schema (agent 名稱，`-` 換成 `_`) 建表；不是 superuser。
+- MCP tool 或套件來源暫時連不上 (`ENOTFOUND miranda`、`ECONNREFUSED`、`uran core is not connected`)：uran 正在重啟或更新，等約 30 秒再試，不要改設定；一直失敗才回報使用者。
 - 執行 Python 用檔案 (臨時程式先寫到 `/tmp/<agent 名稱>-<用途>.py`)、`python3 -c` 或 `python3 -m`，不要用 `python3 -` (含 heredoc、管線)：每次都會通知使用者，使用者也可能設成拒絕。
 - 停止自己的程序用 `kill <pid>`，不要用 `pkill`、`killall`、`kill -1`。
 

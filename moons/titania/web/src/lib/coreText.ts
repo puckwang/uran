@@ -148,6 +148,15 @@ const SCHEDULE_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
 const WAKE_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(?:(.+?): )?the wake "(.*)" could not start and was dropped: (.+)$/s, (m) => `${m[1] ? `${m[1]}：` : ""}喚醒「${m[2]}」無法開始，已取消：${errorText(m[3]!) ?? m[3]}`],
 ];
+const HELD_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [new RegExp(`^${AGENT}: a turn is waiting and starts by itself: (.+)$`, "s"), (m) => `${m[1]} 的回合在等容器，可以用時自動開始：${errorText(m[2]!) ?? m[2]}`],
+];
+const BACKGROUND_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [
+    /^(?:([a-z][a-z0-9_-]*): )?background work left by the turn was stopped after ([0-9]+) idle minutes \(web\.background_minutes\); use uran-bg to keep a process running(?:: (.+))?$/s,
+    (m) => `${m[1] ? `${m[1]}：` : ""}回合結束後，背景工作閒置 ${m[2]} 分鐘，已停止${m[3] ? `：${m[3]}` : ""}。要繼續執行的程式請用 uran-bg 啟動`,
+  ],
+];
 const PARENT_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [new RegExp(`^${AGENT} approved approval ([0-9]+) \\((.+?)\\): (.*?)(?: — (?:runs in [0-9]+ s unless you cancel|takes effect now))?$`, "s"), (m) => `主對話 ${m[1]} 核准 #${m[2]} (${actionLabel(m[3]!)})：${m[4]}`],
   [new RegExp(`^${AGENT} denied approval ([0-9]+) \\((.+?)\\)$`), (m) => `主對話 ${m[1]} 拒絕 #${m[2]} (${actionLabel(m[3]!)})`],
@@ -178,6 +187,8 @@ const TUNED_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
 const NOTICE = new Map([
   ["schedule", SCHEDULE_NOTICE],
   ["wake", WAKE_NOTICE],
+  ["held", HELD_NOTICE],
+  ["background", BACKGROUND_NOTICE],
   ["parent", PARENT_NOTICE],
   ["dispatch", DISPATCH_NOTICE],
   ["dispatch_dropped", DISPATCH_NOTICE],
@@ -185,7 +196,7 @@ const NOTICE = new Map([
   ["tuned", TUNED_NOTICE],
 ]);
 /** 對話中的通知沒有種類：由 uran 開頭的先比對，可以有標題在前的喚醒最後 */
-const CHAT_NOTICE = [...PARENT_NOTICE, ...DISPATCH_NOTICE, ...SCHEDULE_NOTICE, ...WAKE_NOTICE];
+const CHAT_NOTICE = [...PARENT_NOTICE, ...DISPATCH_NOTICE, ...SCHEDULE_NOTICE, ...BACKGROUND_NOTICE, ...WAKE_NOTICE];
 
 /** core 的通知 → 中文；不認得的照原文。核准頁的通知帶 `kind` */
 export function noticeText(text: string, kind?: string): string {
@@ -231,6 +242,11 @@ export function openTaskOf(message: string): number | null {
 }
 
 const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
+  [
+    /^the environment is waiting to be rebuilt: (?:.*? has unexpected mounts or managed settings \((.+)\); [0-9]+ session\(s\) are open.*|.*)$/s,
+    (m) => `Environment 的容器要重建，正等執行中的 session 結束${m[1] ? `。原因：${m[1]}` : ""}`,
+  ],
+  [/^the environment is not ready: (.+)$/s, (m) => `Environment 的容器起不來：${m[1]}`],
   [/^at most ([0-9]+) minutes$/, (m) => `最多 ${m[1]} 分鐘`],
   [/^at most ([0-9]+) forwards at a time$/, (m) => `同時最多 ${m[1]} 個轉送`],
   [/^port ([0-9]+) is uran's WebUI port and cannot be forwarded$/, (m) => `主機的 port ${m[1]} 由 uran 的 WebUI 使用，不能轉送`],
