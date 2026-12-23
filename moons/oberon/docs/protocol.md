@@ -113,6 +113,13 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `result`：`project_id`、`path`、`items`、`page`、`next_page`
         - `list_issues` 以 `confidential=false` 查詢，回傳中仍為機密的項目丟棄
         - 需要 `allow.review_mr`、`allow.process_issue`
+    - `list_mrs` 沒有 `project` 時跨專案，`group`、`reviewer`、`author` 至少一個；`group` 不可與 `project` 同時使用
+        - `group`：群組路徑 (不收數字 id)；被排除或與範圍沒有交集時拒絕，不查詢 GitLab。以 id 設定的專案先查路徑再判斷
+        - 有 `group`：`GET /groups/:id/merge_requests` (含子群組)；沒有：範圍只有一個專案或群組時查它，否則 `GET /merge_requests?scope=all`
+        - 以建立時間由新到舊排序，翻頁途中 MR 有更新也不會換頁；合併、關閉或新增仍會讓後面的移位
+        - `result`：`items` (另有 `project_id`、`path`、`sha`)、`filtered_out`、`page`、`next_page`、`truncated`；沒有頂層的 `project_id`、`path`
+        - 逐筆以範圍與排除過濾，讀不到專案路徑的也濾掉；`filtered_out` 為這頁濾掉的筆數，帶 `search`、`labels` 時為 `null` (否則能試出範圍外 MR 的內容)
+        - `truncated`：已到第 50 頁且該頁是滿的
 - `list_branches` (`project`、`search`、`page`)：每筆 `name`、`commit`、`committed_date`、`protected` (讀不到時為 `true`)、`default`、`merged`
 - `list_pipelines` (`project`、`ref`、`status`、`page`)：每筆 `id`、`ref`、`sha`、`status`、`source`、`created_at`、`updated_at`、`web_url`
     - `list_branches`、`list_pipelines` 需要 `allow.review_mr` 或 `allow.process_issue`

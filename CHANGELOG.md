@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+### Added
+- `gitlab_list` 的 `kind: mrs` 可跨專案：以 `group` 查一個群組 (含子群組)，或只帶 `reviewer`、`author` 查 bot 範圍內的所有專案。每筆附專案路徑與 HEAD sha；範圍外與排除的專案只回傳濾掉的筆數
+
 ## [0.6.1] - 2026-12-23
 
 ### 升級注意
