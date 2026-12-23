@@ -1271,6 +1271,7 @@ pub(super) fn recover(ctx: &Context) -> Result<()> {
             c.turn,
             vec![turn_end("the core daemon restarted during this turn", true)],
         );
+        super::flows::interrupted(&store, &c.id);
         // Thread：主對話收到失敗的通知
         if let Ok(Some(c)) = store.chat(&c.id) {
             super::threads::on_state(&store, &c, None);

@@ -124,6 +124,14 @@ pub enum Route {
     ChatsRename,
     ChatsUnqueue,
     ChatsPermit,
+    /// 流程 (`docs/web/flows.md`)：清單、一個流程、一次執行、儲存、刪除、開始、執行的動作
+    Flows,
+    FlowsGet,
+    FlowsRun,
+    FlowsSave,
+    FlowsRemove,
+    FlowsStart,
+    FlowsAct,
     /// 排程 (`docs/web/schedules.md`)：清單、新增與修改、暫停等動作
     Schedules,
     SchedulesSave,
@@ -188,6 +196,8 @@ pub const LEARN_BODY: usize = 160 * 1024;
 pub const DOCUMENT_BODY: usize = 192 * 1024;
 /// 批次分派：50 項 (專案最長 255 bytes) 與內文 16 KiB (跳脫後最多約兩倍)
 pub const DISPATCH_BODY: usize = 64 * 1024;
+/// 流程：30 個步驟，每個 4 KiB 的文字 (跳脫後最多約兩倍) 加上名稱、Agent、結果與連線
+pub const FLOW_BODY: usize = 320 * 1024;
 /// Environment：4 個清單各最多 500 項 (每項 ≤ 254 bytes) 與 CLAUDE.md
 pub const ENVIRONMENT_BODY: usize = 1024 * 1024;
 /// 使用者層級的 CLAUDE.md、settings.json (256 KB)
@@ -210,10 +220,9 @@ impl Route {
             | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsPermit | UpstreamsAdd
             | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete
             | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan
-            | SshAdd | SshRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck
-            | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude => {
-                Method::POST
-            }
+            | FlowsSave | FlowsRemove | FlowsStart | FlowsAct | SshAdd | SshRemove | SystemRestart
+            | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck | ConfirmationsAct
+            | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude => Method::POST,
             _ => Method::GET,
         }
     }
@@ -239,6 +248,8 @@ impl Route {
             Route::ChatsStart | Route::ChatsSend => DOCUMENT_BODY,
             // 排程的文字 8 KiB
             Route::SchedulesSave => DISPATCH_BODY,
+            Route::FlowsSave | Route::FlowsAct => FLOW_BODY,
+            Route::FlowsStart => DISPATCH_BODY,
             // 20 筆 × 2000 bytes (跳脫後最多約兩倍)
             Route::ConfirmationsChange => DOCUMENT_BODY,
             // 私有 registry：CA 64 KiB (換行跳脫後最多約兩倍) 與憑證
@@ -312,6 +323,8 @@ impl Route {
                 | GitLabWatchList
                 | ChatsThreads
                 | Schedules
+                | Flows
+                | FlowsRun
                 | Confirmations
         )
     }
@@ -326,6 +339,7 @@ impl Route {
             Route::AuditRecords => Some(&["kind", "days", "q", "agent", "page", "size"]),
             Route::AuditHost => Some(&["days", "q", "category", "origin", "event", "page", "size"]),
             Route::Logs => Some(&["service", "lines"]),
+            Route::FlowsGet | Route::FlowsRun => Some(&["id"]),
             Route::AgentDetail => Some(&["name"]),
             Route::Dashboard => Some(&["range"]),
             Route::Usage => Some(&["range"]),
@@ -365,7 +379,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 121] = [
+pub const FIXED: [(&str, Route); 128] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -465,6 +479,13 @@ pub const FIXED: [(&str, Route); 121] = [
     ("/api/chats/rename", Route::ChatsRename),
     ("/api/chats/unqueue", Route::ChatsUnqueue),
     ("/api/chats/permit", Route::ChatsPermit),
+    ("/api/flows", Route::Flows),
+    ("/api/flows/flow", Route::FlowsGet),
+    ("/api/flows/run", Route::FlowsRun),
+    ("/api/flows/save", Route::FlowsSave),
+    ("/api/flows/remove", Route::FlowsRemove),
+    ("/api/flows/start", Route::FlowsStart),
+    ("/api/flows/act", Route::FlowsAct),
     ("/api/schedules", Route::Schedules),
     ("/api/schedules/save", Route::SchedulesSave),
     ("/api/schedules/act", Route::SchedulesAct),

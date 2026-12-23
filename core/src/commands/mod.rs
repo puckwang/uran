@@ -26,6 +26,7 @@ pub mod daemon;
 pub(crate) mod decoy;
 pub mod env_components;
 pub mod envs;
+pub(crate) mod flows;
 mod forward;
 mod github;
 mod gitlab_src;

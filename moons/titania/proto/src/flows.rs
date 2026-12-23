@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::agents::{Document, Name};
 use crate::text::{Invalid, check_text};
@@ -379,15 +380,35 @@ pub struct FlowAct {
     pub act: FlowDo,
 }
 
-/// 存起來的流程
+/// 存起來的流程 (清單；內容另外讀，一次全部帶會太大)
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FlowBrief {
+    pub id: u64,
+    pub rev: u64,
+    pub name: String,
+    pub steps: u32,
+    pub updated_ms: i64,
+}
+
+/// `flows.get`
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct FlowView {
     pub id: u64,
     pub rev: u64,
     pub name: String,
-    pub def: FlowDef,
+    /// [`FlowDef`]；遮蔽秘密後可能超過它的長度，所以不再檢查
+    pub def: Value,
     pub updated_ms: i64,
+}
+
+/// `flows.save` 的結果
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FlowSaved {
+    pub id: u64,
+    pub rev: u64,
 }
 
 /// 一次執行的摘要
@@ -408,7 +429,7 @@ pub struct RunView {
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct FlowList {
-    pub flows: Vec<FlowView>,
+    pub flows: Vec<FlowBrief>,
     pub runs: Vec<RunView>,
 }
 
@@ -423,6 +444,8 @@ pub struct SeatView {
     pub done: bool,
     pub outcome: Option<String>,
     pub text: String,
+    /// 較舊的結果太多時不帶內容 (在對話裡看)
+    pub cut: bool,
     pub error: Option<String>,
 }
 
@@ -451,7 +474,8 @@ pub struct StepView {
 #[serde(deny_unknown_fields)]
 pub struct RunDetail {
     pub run: RunView,
-    pub def: FlowDef,
+    /// 這一次的流程 ([`FlowView::def`])
+    pub def: Value,
     pub steps: Vec<StepView>,
     /// 走到結束的步驟
     pub ended: Vec<String>,
@@ -460,7 +484,7 @@ pub struct RunDetail {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     fn node(id: &str, agents: &[&str], outcomes: &[&str]) -> Value {
         json!({"id": id, "name": id, "agents": agents, "text": "x", "outcomes": outcomes,
