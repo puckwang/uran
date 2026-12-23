@@ -775,15 +775,27 @@ const CONTAINER_MANAGED_SETTINGS: &str = "/etc/claude-code/managed-settings.json
 const CONTAINER_MANAGED_MCP: &str = "/etc/claude-code/managed-mcp.json";
 const CONTAINER_MANAGED_MEMORY: &str = "/etc/claude-code/CLAUDE.md";
 
-/// 容器內讀到的內容 (`None`：讀不到) 必須與主機上的來源完全相同。
+/// `exec` 讀容器內檔案失敗的說明：檔案本身讀不到 (`cat` 的錯誤，例如掛載的檔案在主機上被換掉或刪除)，
+/// 與檢查沒做成 (引擎的錯誤、逾時) 分開，都附上實際的錯誤
+fn unreadable(why: &str) -> String {
+    if why.starts_with("/bin/cat: ") {
+        format!("cannot be read inside the container; the file was probably replaced or removed on the host ({why})")
+    } else {
+        format!("could not be checked, so it is not known whether it is wrong ({why})")
+    }
+}
+
+/// 容器內讀到的內容 (`Err`：讀不到的原因) 必須與主機上的來源完全相同。
 /// 讀不到時 Claude Code 會在沒有 managed 設定 (hook、deny 與 ask 規則) 的狀態下執行，一律拒絕 (fail closed)
-pub fn check_managed_file(point: &str, host: &[u8], container: Option<&[u8]>) -> std::result::Result<(), String> {
+pub fn check_managed_file(
+    point: &str,
+    host: &[u8],
+    container: std::result::Result<&[u8], &str>,
+) -> std::result::Result<(), String> {
     match container {
-        None => Err(format!(
-            "{point}: cannot be read inside the container (the mounted file was replaced on the host, or the check failed)"
-        )),
-        Some(c) if c != host => Err(format!("{point}: differs from the host copy")),
-        Some(_) => Ok(()),
+        Err(why) => Err(format!("{point}: {}", unreadable(why))),
+        Ok(c) if c != host => Err(format!("{point}: differs from the host copy")),
+        Ok(_) => Ok(()),
     }
 }
 
@@ -800,13 +812,14 @@ pub fn verify_managed_files(ctx: &Context, container: &str, layout: Layout) -> R
             std::io::Read::read_to_end(&mut f, &mut buf).map_err(|e| Error::io(src.display(), e))?;
             Ok(buf)
         })?;
-        let inside = process::output_bytes_within(
+        let inside = process::output_bytes_or_reason(
             engine
                 .cli()
                 .args(["exec", "--user", "0", container, "/bin/cat", "--", point]),
             Duration::from_secs(15),
         );
-        check_managed_file(point, &host, inside.as_deref()).map_err(|e| Error::new(format!("{container}: {e}")))?;
+        check_managed_file(point, &host, inside.as_deref().map_err(String::as_str))
+            .map_err(|e| Error::new(format!("{container}: {e}")))?;
     }
     Ok(())
 }
@@ -845,13 +858,14 @@ fn persistent(waits: &[Duration], check: impl Fn() -> Result<()>) -> Result<()> 
 /// capability) 無法干擾這個程序的輸出。讀不到時視為不符 (fail closed)。
 pub fn verify_mounts(ctx: &Context, container: &str, layout: Layout) -> Result<()> {
     let engine = ctx.engine()?;
-    let mountinfo = process::output_within(
+    let mountinfo = process::output_bytes_or_reason(
         engine
             .cli()
             .args(["exec", "--user", "0", container, "/bin/cat", "/proc/self/mountinfo"]),
         Duration::from_secs(15),
     )
-    .ok_or_else(|| Error::new(format!("{container}: cannot read the mount table")))?;
+    .and_then(|out| String::from_utf8(out).map_err(|_| "non UTF-8 output".into()))
+    .map_err(|why| Error::new(format!("{container}: the mount table {}", unreadable(&why))))?;
     check_mounts(&mountinfo, layout).map_err(|e| Error::new(format!("{container}: {e}")))
 }
 
@@ -2381,13 +2395,22 @@ mod tests {
     fn managed_files_must_match_the_host() {
         let p = "/etc/claude-code/managed-settings.json";
         let host = br#"{"hooks":{}}"#;
-        assert!(check_managed_file(p, host, Some(host)).is_ok());
+        assert!(check_managed_file(p, host, Ok(host)).is_ok());
         // 讀不到 (virtiofs 上 rename 後的舊掛載、檔案被刪除、exec 失敗或逾時)
+        let replaced = "/bin/cat: /etc/claude-code/managed-settings.json: Stale file handle";
+        let e = check_managed_file(p, host, Err(replaced)).unwrap_err();
         assert!(
-            check_managed_file(p, host, None)
-                .unwrap_err()
-                .contains("cannot be read")
+            e.contains("replaced or removed") && e.contains("Stale file handle"),
+            "{e}"
         );
+        // 檢查沒做成：不說檔案被換掉，但一樣拒絕
+        for why in ["timed out after 15s", "Error response from daemon: x: /bin/cat: y"] {
+            let e = check_managed_file(p, host, Err(why)).unwrap_err();
+            assert!(
+                e.contains("could not be checked") && e.contains(why) && !e.contains("replaced"),
+                "{e}"
+            );
+        }
         // 寫一半 (截斷)、空檔、多出內容、大小寫或空白不同
         for bad in [
             &b""[..],
@@ -2398,7 +2421,7 @@ mod tests {
 "#,
         ] {
             assert!(
-                check_managed_file(p, host, Some(bad)).unwrap_err().contains("differs"),
+                check_managed_file(p, host, Ok(bad)).unwrap_err().contains("differs"),
                 "{bad:?}"
             );
         }

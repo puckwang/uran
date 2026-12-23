@@ -226,7 +226,10 @@ export function openTaskOf(message: string): number | null {
 }
 
 const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
-  [/^the environment is waiting to be rebuilt: .*$/s, () => "Environment 的容器要重建，正等執行中的 session 結束"],
+  [
+    /^the environment is waiting to be rebuilt: (?:.*? has unexpected mounts or managed settings \((.+)\); [0-9]+ session\(s\) are open.*|.*)$/s,
+    (m) => `Environment 的容器要重建，正等執行中的 session 結束${m[1] ? `。原因：${m[1]}` : ""}`,
+  ],
   [/^the environment is not ready: (.+)$/s, (m) => `Environment 的容器起不來：${m[1]}`],
   [/^at most ([0-9]+) minutes$/, (m) => `最多 ${m[1]} 分鐘`],
   [/^at most ([0-9]+) forwards at a time$/, (m) => `同時最多 ${m[1]} 個轉送`],

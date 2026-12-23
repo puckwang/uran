@@ -980,6 +980,11 @@ pub fn write_file(build: &Path, rel: &str, data: &[u8], exec: bool) -> Result<()
 fn set_mode(path: &Path, exec: bool) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mode = if exec { 0o755 } else { 0o644 };
+    // 相同時不設：每個 uran 指令都會走到這裡，不為此更動掛載中的檔案 (ctime)
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file() && m.permissions().mode() & 0o7777 == mode)
+    {
+        return Ok(());
+    }
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(|e| Error::io(path.display(), e))
 }
 
@@ -1788,8 +1793,30 @@ mod tests {
         write_build_dir(build, &cfg, None).unwrap();
         let ino = |rel: &str| std::fs::metadata(build.join(rel)).unwrap().ino();
         let before: Vec<u64> = AGENT_MOUNTED_FILES.iter().map(|r| ino(r)).collect();
-        // 同樣的設定再寫一次 (managed-settings 不可先被內嵌的範本蓋掉)
+        // 同樣的設定再寫一次 (managed-settings 不可先被內嵌的範本蓋掉)：連 ctime 都不動
+        let changed = |rel: &str| {
+            let m = std::fs::metadata(build.join(rel)).unwrap();
+            (m.ctime(), m.ctime_nsec())
+        };
+        let ctimes: Vec<_> = AGENT_MOUNTED_FILES.iter().map(|r| changed(r)).collect();
+        std::thread::sleep(std::time::Duration::from_millis(20));
         write_build_dir(build, &cfg, None).unwrap();
+        assert_eq!(
+            AGENT_MOUNTED_FILES.iter().map(|r| changed(r)).collect::<Vec<_>>(),
+            ctimes
+        );
+        // 權限被改過 (含 setuid)：改回
+        for bad in [0o600, 0o666, 0o4644] {
+            use std::os::unix::fs::PermissionsExt;
+            let p = build.join(MANAGED_SETTINGS);
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(bad)).unwrap();
+            write_build_dir(build, &cfg, None).unwrap();
+            assert_eq!(
+                std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777,
+                0o644,
+                "{bad:o}"
+            );
+        }
         assert_eq!(AGENT_MOUNTED_FILES.iter().map(|r| ino(r)).collect::<Vec<_>>(), before);
         // 政策改變：內容更新、inode 不變
         cfg.gitlab.force_push = "deny".into();
