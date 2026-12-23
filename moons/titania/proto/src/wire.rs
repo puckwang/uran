@@ -15,8 +15,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
 use crate::admin::{
-    DashboardArgs, Days, HostQuery, LearnApply, LearnStart, LogQuery, RecordQuery, SessionLogout, WebSuppressed,
-    WebView,
+    DashboardArgs, Days, HostQuery, LearnApply, LearnStart, LogQuery, RecordQuery, RestartAct, SessionLogout,
+    WebSuppressed, WebView,
 };
 use crate::agents::{
     AgentFile, AgentSave, ByName, ClaudeAdd, ClaudeAddConfirm, ClaudeRemove, ClaudeSet, ComponentVersions,
@@ -429,6 +429,10 @@ pub enum Op {
     MarketAdd(MarketAdd),
     MarketRemove(MarketName),
     MarketBrowse(MarketName),
+    /// SSH 登入 (`docs/cli/ssh.md`)：由主機抓取 host key (要連到使用者填的主機)、產生並加入一把 key (放寬)、移除
+    SshScan(crate::ssh::SshScan),
+    SshAdd(crate::ssh::SshAdd),
+    SshRemove(crate::ssh::SshRemove),
     EnvClaudeSet(EnvClaudeSet),
     EnvClaudeEdit(EnvClaudeEdit),
     EnvClaudeEditStop(ByName),
@@ -437,6 +441,9 @@ pub enum Op {
     EnvComponentVersions(ComponentVersions),
     EnvComponentsCheck(ByName),
     SystemApply(Empty),
+    /// 重啟 core daemon 來套用設定，或取消等待中的重啟
+    SystemRestart(RestartAct),
+    SystemRestartStatus(Empty),
     /// 轉送 Environment 容器內的 port 到主機 (放寬)
     ForwardList(Empty),
     ForwardPorts(Empty),
@@ -596,6 +603,9 @@ impl Op {
             Op::MarketAdd(_) => "claude.market_add",
             Op::MarketRemove(_) => "claude.market_remove",
             Op::MarketBrowse(_) => "claude.market_browse",
+            Op::SshScan(_) => "ssh.scan",
+            Op::SshAdd(_) => "ssh.add",
+            Op::SshRemove(_) => "ssh.remove",
             Op::EnvClaudeSet(_) => "environments.claude_set",
             Op::EnvClaudeEdit(_) => "environments.claude_edit",
             Op::EnvClaudeEditStop(_) => "environments.claude_edit_stop",
@@ -604,6 +614,8 @@ impl Op {
             Op::EnvComponentVersions(_) => "environments.component_versions",
             Op::EnvComponentsCheck(_) => "environments.components_check",
             Op::SystemApply(_) => "system.apply",
+            Op::SystemRestart(_) => "system.restart",
+            Op::SystemRestartStatus(_) => "system.restart_status",
             Op::ForwardList(_) => "forward.list",
             Op::ForwardPorts(_) => "forward.ports",
             Op::ForwardStart(_) => "forward.start",
@@ -712,6 +724,7 @@ impl Op {
                 | Op::EnvClaudeReview(_)
                 | Op::EnvComponentsSet(_)
                 | Op::SystemApply(_)
+                | Op::SystemRestart(_)
                 | Op::ForwardStart(_)
                 | Op::ForwardDb(_)
                 | Op::ForwardStop(_)
@@ -731,6 +744,8 @@ impl Op {
                 | Op::ChatsUnqueue(_)
                 | Op::SchedulesSave(_)
                 | Op::SchedulesAct(_)
+                | Op::SshAdd(_)
+                | Op::SshRemove(_)
                 | Op::UpstreamsAdd(_)
                 | Op::UpstreamsRemove(_)
                 | Op::UpstreamsOrder(_)
@@ -766,6 +781,7 @@ impl Op {
                 | Op::AuditRecords(_)
                 | Op::LearnReview(_)
                 | Op::MarketBrowse(_)
+                | Op::SshScan(_)
                 | Op::EnvComponentVersions(_)
                 | Op::EnvComponentsCheck(_)
                 | Op::TasksDrafts(_)
@@ -794,6 +810,7 @@ impl Op {
             | Op::Version(a)
             | Op::ConfigGet(a)
             | Op::SystemStats(a)
+            | Op::SystemRestartStatus(a)
             | Op::AgentsUsage(a)
             | Op::AutoStatus(a)
             | Op::EnvironmentsList(a)
@@ -836,6 +853,9 @@ impl Op {
             Op::ClaudeRemove(a) | Op::ClaudeUpdate(a) => serde_json::to_value(a),
             Op::MarketAdd(a) => serde_json::to_value(a),
             Op::MarketRemove(a) | Op::MarketBrowse(a) => serde_json::to_value(a),
+            Op::SshScan(a) => serde_json::to_value(a),
+            Op::SshAdd(a) => serde_json::to_value(a),
+            Op::SshRemove(a) => serde_json::to_value(a),
             Op::EnvClaudeSet(a) => serde_json::to_value(a),
             Op::EnvClaudeEdit(a) => serde_json::to_value(a),
             Op::EnvClaudeEditStop(a) => serde_json::to_value(a),
@@ -844,6 +864,7 @@ impl Op {
             Op::EnvComponentVersions(a) => serde_json::to_value(a),
             Op::EnvComponentsCheck(a) => serde_json::to_value(a),
             Op::SystemApply(a) => serde_json::to_value(a),
+            Op::SystemRestart(a) => serde_json::to_value(a),
             Op::ForwardStart(a) => serde_json::to_value(a),
             Op::ForwardDb(a) => serde_json::to_value(a),
             Op::ForwardStop(a) => serde_json::to_value(a),
@@ -1019,6 +1040,9 @@ impl Request {
             "claude.market_add" => Op::MarketAdd(args(raw.args).map_err(|e| (Some(id), e))?),
             "claude.market_remove" => Op::MarketRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "claude.market_browse" => Op::MarketBrowse(args(raw.args).map_err(|e| (Some(id), e))?),
+            "ssh.scan" => Op::SshScan(args(raw.args).map_err(|e| (Some(id), e))?),
+            "ssh.add" => Op::SshAdd(args(raw.args).map_err(|e| (Some(id), e))?),
+            "ssh.remove" => Op::SshRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_set" => Op::EnvClaudeSet(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_edit" => Op::EnvClaudeEdit(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_edit_stop" => Op::EnvClaudeEditStop(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1027,6 +1051,8 @@ impl Request {
             "environments.component_versions" => Op::EnvComponentVersions(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.components_check" => Op::EnvComponentsCheck(args(raw.args).map_err(|e| (Some(id), e))?),
             "system.apply" => Op::SystemApply(args(raw.args).map_err(|e| (Some(id), e))?),
+            "system.restart" => Op::SystemRestart(args(raw.args).map_err(|e| (Some(id), e))?),
+            "system.restart_status" => Op::SystemRestartStatus(args(raw.args).map_err(|e| (Some(id), e))?),
             "forward.list" => Op::ForwardList(args(raw.args).map_err(|e| (Some(id), e))?),
             "forward.ports" => Op::ForwardPorts(args(raw.args).map_err(|e| (Some(id), e))?),
             "forward.start" => Op::ForwardStart(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1238,7 +1264,7 @@ pub struct NoticeView {
     pub id: u64,
     pub created: String,
     pub agent: String,
-    /// `action`、`rule`、`parent`、`grant`
+    /// `action`、`rule`、`parent`、`grant`、`agent` (Agent 以 `notify_user` 發的) 等
     pub kind: String,
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1249,6 +1275,14 @@ pub struct NoticeView {
     /// 主對話的核准生效的時間 (epoch ms)；不會自動生效的通知為 `null`
     #[serde(default)]
     pub due_ms: Option<i64>,
+    /// Agent 發的通知所屬的對話 (終端機的 session 沒有) 與標題
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_title: Option<String>,
+    /// 發的時候處理過不受信任的內容：瀏覽器通知不顯示內容
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1477,6 +1511,8 @@ mod tests {
             r#"{"id":28,"op":"environments.component_versions","actor":"uran","args":{"kind":"node"}}"#,
             r#"{"id":28,"op":"environments.components_check","actor":"uran","args":{"name":"web"}}"#,
             r#"{"id":28,"op":"system.apply","actor":"uran","args":{}}"#,
+            r#"{"id":28,"op":"system.restart","actor":"uran","args":{"action":"wait"}}"#,
+            r#"{"id":28,"op":"system.restart_status","actor":"uran","args":{}}"#,
             r#"{"id":24,"op":"tasks.transfer","actor":"uran","args":{"id":3,"to":"main"}}"#,
             r#"{"id":24,"op":"tasks.answer","actor":"uran","args":{"question_id":3,"text":"use postgres"}}"#,
             r#"{"id":25,"op":"mirrors.list","actor":"uran","args":{}}"#,

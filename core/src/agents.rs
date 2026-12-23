@@ -246,6 +246,9 @@ pub struct AgentEntry {
     /// 開了 `coordinate` 時可指揮的其他 Agent：空為只有自己，`["*"]` 為全部 Agent。自己一律可以，不列 (docs/web/threads.md)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub coordinates: Vec<String>,
+    /// 可以把檔案交給哪些 Agent (`share_files`)：空為不能交接，`["*"]` 為全部。同 `coordinates` 的規則
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub handoff_to: Vec<String>,
     /// Thread 最多幾層 (1 到 [`MAX_THREAD_DEPTH`]；預設 1：Thread 不再開 Thread)
     #[serde(skip_serializing_if = "is_one")]
     pub thread_depth: u8,
@@ -295,6 +298,9 @@ pub struct AgentEntry {
     /// 其中同一種操作的上限 ([`PENDING_PER_ACTION`])；省略時為 [`uran_web_proto::agents::DEFAULT_PENDING_PER_ACTION`]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_per_action: Option<u8>,
+    /// `false` 時不能以 `notify_user` 發瀏覽器通知 (tool 也不列)；省略為可以
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notify: Option<bool>,
 }
 
 /// 等待中的核准上限的範圍
@@ -391,6 +397,21 @@ impl AgentEntry {
                 || (self.coordinates.len() == 1 && self.coordinates[0] == COORDINATE_ALL))
     }
 
+    /// 名為 `me` 的這個 Agent 可以把檔案交給 `to` (`to` 是否存在由呼叫端確認)
+    pub fn may_hand_to(&self, me: &str, to: &str) -> bool {
+        to != me && (names_all(&self.handoff_to) || self.handoff_to.iter().any(|n| n == to))
+    }
+
+    /// 改成 `next` 是否多了可以交接的對象 (放寬)
+    pub fn handoff_loosens(&self, next: &AgentEntry) -> bool {
+        !names_all(&self.handoff_to) && next.handoff_to.iter().any(|n| !self.handoff_to.contains(n))
+    }
+
+    /// 可以發瀏覽器通知 (`notify_user`)
+    pub fn notifies(&self) -> bool {
+        self.notify != Some(false)
+    }
+
     /// 等待中的核准上限 (全部, 同一種操作)
     pub fn pending_limits(&self) -> (u8, u8) {
         use uran_web_proto::agents::{DEFAULT_PENDING_APPROVALS, DEFAULT_PENDING_PER_ACTION};
@@ -433,6 +454,7 @@ impl Default for AgentEntry {
             permission_mode: None,
             modes: Vec::new(),
             coordinates: Vec::new(),
+            handoff_to: Vec::new(),
             thread_depth: 1,
             effort: None,
             approves: None,
@@ -447,6 +469,7 @@ impl Default for AgentEntry {
             read_gate: None,
             pending_approvals: None,
             pending_per_action: None,
+            notify: None,
         }
     }
 }
@@ -612,27 +635,8 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
                 EFFORTS.join(", ")
             )));
         }
-        if a.coordinates.len() > MAX_COORDINATES {
-            return Err(Error::new(format!(
-                "agents.{name}.coordinates: at most {MAX_COORDINATES} agents"
-            )));
-        }
-        let all = a.coordinates.len() == 1 && a.coordinates[0] == COORDINATE_ALL;
-        for (i, c) in a.coordinates.iter().enumerate().filter(|_| !all) {
-            if c == COORDINATE_ALL {
-                return Err(Error::new(format!(
-                    "agents.{name}.coordinates: \"*\" must be the only entry"
-                )));
-            }
-            if !agents.contains_key(c) {
-                return Err(Error::new(format!("agents.{name}.coordinates: no agent {c:?}")));
-            }
-            if c == name || a.coordinates[..i].contains(c) {
-                return Err(Error::new(format!(
-                    "agents.{name}.coordinates: {c} is itself (always allowed) or listed twice"
-                )));
-            }
-        }
+        check_names(agents, name, "coordinates", &a.coordinates)?;
+        check_names(agents, name, "handoff_to", &a.handoff_to)?;
         if let Err(why) = a.conduct.check() {
             return Err(Error::new(format!("agents.{name}.conduct: {why}")));
         }
@@ -645,6 +649,31 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
                     crate::permits::APPROVABLE.join(", ")
                 )));
             }
+        }
+    }
+    Ok(())
+}
+
+/// 名稱清單是「全部 Agent」
+fn names_all(v: &[String]) -> bool {
+    matches!(v, [n] if n == COORDINATE_ALL)
+}
+
+/// `coordinates`、`handoff_to`：`["*"]`，或最多 [`MAX_COORDINATES`] 個設定內的其他 Agent，不重複
+fn check_names(agents: &BTreeMap<String, AgentEntry>, name: &str, field: &str, list: &[String]) -> Result<()> {
+    let bad = |why: String| Err(Error::new(format!("agents.{name}.{field}: {why}")));
+    if list.len() > MAX_COORDINATES {
+        return bad(format!("at most {MAX_COORDINATES} agents"));
+    }
+    for (i, n) in list.iter().enumerate().filter(|_| !names_all(list)) {
+        if n == COORDINATE_ALL {
+            return bad("\"*\" must be the only entry".into());
+        }
+        if !agents.contains_key(n) {
+            return bad(format!("no agent {n:?}"));
+        }
+        if n == name || list[..i].contains(n) {
+            return bad(format!("{n} is itself or listed twice"));
         }
     }
     Ok(())

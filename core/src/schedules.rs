@@ -47,6 +47,8 @@ pub struct Schedule {
     pub same_chat: bool,
     pub catch_up: bool,
     pub run_now: bool,
+    /// `run_now` 是等容器而留著的 ([`Store::schedule_hold`])，不是使用者剛要求的
+    pub held: bool,
     pub by_agent: bool,
     pub created_ms: i64,
     pub last_ms: Option<i64>,
@@ -84,6 +86,9 @@ pub struct Recurring<'a> {
     pub catch_up: bool,
 }
 
+/// `run_now` 的值：等容器而留著 (使用者要求的為 1)
+const HELD: i64 = 2;
+
 const COLS: &str = "id, kind, agent, chat, title, text, cron, next_wall, due_ms, state, same_chat, catch_up, run_now, \
                     by_agent, created_ms, last_ms, last_result, last_chat, fails, note";
 
@@ -101,7 +106,8 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Schedule> {
         state: r.get(9)?,
         same_chat: r.get(10)?,
         catch_up: r.get(11)?,
-        run_now: r.get(12)?,
+        run_now: r.get::<_, i64>(12)? != 0,
+        held: r.get::<_, i64>(12)? == HELD,
         by_agent: r.get(13)?,
         created_ms: r.get(14)?,
         last_ms: r.get(15)?,
@@ -167,10 +173,12 @@ impl Store {
     }
 
     /// 使用者修改：內容由使用者確認過，之後算使用者建立的
+    // 時間改了：等著補上的執行 (`commands::schedules::hold_due`) 不再執行
     pub fn schedule_update(&self, id: i64, r: &Recurring, next_wall: i64) -> Result<bool> {
         Ok(self.schedules_exec(
             "UPDATE schedules SET agent = ?2, title = ?3, text = ?4, cron = ?5, next_wall = ?6, same_chat = ?7,
-                 catch_up = ?8, by_agent = 0, fails = 0 WHERE id = ?1 AND kind = 'recurring'",
+                 catch_up = ?8, by_agent = 0, fails = 0,
+                 run_now = CASE WHEN run_now = 2 AND cron IS NOT ?5 THEN 0 ELSE run_now END WHERE id = ?1 AND kind = 'recurring'",
             params![
                 id,
                 r.agent,
@@ -201,11 +209,28 @@ impl Store {
         )? > 0)
     }
 
+    /// 到時間但正在等待重啟：重啟後執行。和你按的立即執行 (1) 分開記為 2：改了時間就不補上
+    pub fn schedule_hold(&self, id: i64) -> Result<bool> {
+        Ok(self.schedules_exec(
+            "UPDATE schedules SET run_now = 2 WHERE id = ?1 AND kind = 'recurring' AND state = 'active' AND run_now = 0",
+            &[&id],
+        )? > 0)
+    }
+
     /// 立即執行一次 (暫停中的也可以)；等你啟用的要先啟用
     pub fn schedule_run_now(&self, id: i64) -> Result<bool> {
         Ok(self.schedules_exec(
             "UPDATE schedules SET run_now = 1 WHERE id = ?1 AND kind = 'recurring' AND state != 'proposed'",
             &[&id],
+        )? > 0)
+    }
+
+    /// 這一次等容器可以用再執行。期間被暫停、刪除或換了 Agent 時回傳 false (不再執行)
+    pub fn schedule_hold(&self, s: &Schedule) -> Result<bool> {
+        Ok(self.schedules_exec(
+            "UPDATE schedules SET run_now = CASE run_now WHEN 0 THEN ?3 ELSE run_now END
+             WHERE id = ?1 AND agent = ?2 AND kind = 'recurring' AND state = 'active'",
+            params![s.id, s.agent, HELD],
         )? > 0)
     }
 
@@ -259,7 +284,7 @@ impl Store {
     pub fn schedule_claim(&self, s: &Schedule, next_wall: Option<i64>) -> Result<bool> {
         Ok(self.schedules_exec(
             "UPDATE schedules SET next_wall = ?2, run_now = 0
-             WHERE id = ?1 AND next_wall IS ?3 AND run_now = ?4 AND state = ?5",
+             WHERE id = ?1 AND next_wall IS ?3 AND (run_now != 0) = ?4 AND state = ?5",
             params![s.id, next_wall, s.next_wall, s.run_now, s.state],
         )? > 0)
     }

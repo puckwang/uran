@@ -44,6 +44,7 @@ const DECOY_LOCATIONS: &[&str] = &["system", "home", "root"];
 /// 設定頁顯示的所有鍵 (順序即顯示順序)。core 的級別表必須涵蓋每一個 (core 有測試)。
 pub const SETTINGS: &[(&str, Kind)] = &[
     ("engine", Kind::Choice(ENGINES)),
+    ("auto_restart", Kind::Bool),
     ("workspace", Kind::Text),
     ("agent.memory", Kind::Text),
     ("agent.cpus", Kind::Text),
@@ -90,6 +91,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("gitlab.mr.large_mr", Kind::Choice(&["skip", "ask", "review"])),
     ("gitlab.mr.max_related", Kind::Int),
     ("gitlab.mr.comment_draft", Kind::Bool),
+    ("gitlab.mr.reviewed_note", Kind::Bool),
     ("gitlab.mr.trigger_users", Kind::List),
     ("gitlab.mr.trusted_users", Kind::List),
     ("gitlab.issue.label", Kind::Text),
@@ -134,6 +136,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("web.idle_minutes", Kind::Int),
     ("web.max_hours", Kind::Int),
     ("web.chat_minutes", Kind::Int),
+    ("web.background_minutes", Kind::Int),
     ("permissions.redefine", Kind::Choice(RULE_MODES)),
     ("permissions.package_source", Kind::Choice(RULE_MODES)),
     ("web.self_wakes", Kind::Int),

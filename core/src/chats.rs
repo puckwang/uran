@@ -1,4 +1,4 @@
-//! WebUI 的對話 (`docs/web/chats.md`)：`chats` 表與事件檔 `state/chats/<id>.jsonl`。
+//! WebUI 的對話 (`docs/web/chats.md`)：`chats` 表與事件檔 `state/chats/<id>.jsonl` (滿了換下為 `<id>.<最後的序號>.jsonl`)。
 //!
 //! - 是 [`Store`] 的子模組 (共用連線與交易)
 //! - 事件檔每行一個 [`ChatEvent`]，存入前已遮蔽秘密、換掉看不見的字元、截斷；只由 daemon 附加
@@ -18,8 +18,10 @@ use crate::time;
 
 /// 事件檔的資料夾 (`~/.uran/state/chats/`)
 pub const DIR: &str = "chats";
-/// 每段對話的事件檔上限：超過時不能再送出下一句
-pub const MAX_CHAT_BYTES: u64 = 64 * 1024 * 1024;
+/// 單一事件檔的上限：到達後的下一次寫入換新的檔案 ([`make_room`])
+pub const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+/// 每段對話的事件檔合計上限：換檔時超過就刪除最舊的檔案 (對話可以一直接著用)
+pub const MAX_CHAT_BYTES: u64 = 256 * 1024 * 1024;
 /// 所有事件檔合計的上限：超過時刪除最舊的已結束對話
 pub const MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// 已結束的對話保留天數，也是沒有活動多久後結束
@@ -350,11 +352,15 @@ impl Store {
 
     /// 回合已結束 (`idle`、`failed`)、記有最後一個回合 session 的對話：(對話, session, 已接續過的最大核准編號)
     pub fn chats_after_turn(&self) -> Result<Vec<(Chat, String, i64)>> {
+        self.sessions_where("state IN ('idle','review','failed')")
+    }
+
+    fn sessions_where(&self, cond: &str) -> Result<Vec<(Chat, String, i64)>> {
         let mut stmt = self
             .conn
             .prepare(&format!(
                 "SELECT {COLS}, last_session, notified_approval FROM chats
-                 WHERE state IN ('idle','review','failed') AND last_session IS NOT NULL"
+                 WHERE {cond} AND last_session IS NOT NULL"
             ))
             .map_err(|e| self.db(e))?;
         // COLS 之後的兩欄
@@ -363,6 +369,11 @@ impl Store {
             .query_map([], |r| Ok((row(r)?, r.get(n)?, r.get(n + 1)?)))
             .map_err(|e| self.db(e))?;
         rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
+    /// 記有回合 session 的對話，不論狀態 (含執行中、等你回答)：內容同 [`Store::chats_after_turn`]
+    pub fn chats_with_session(&self) -> Result<Vec<(Chat, String, i64)>> {
+        self.sessions_where("TRUE")
     }
 
     /// 最後一個回合的 session 與已接續過的最大核准編號；使用者停止了那個回合 (或還沒有回合) 時為 None
@@ -589,7 +600,7 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
-    /// 事件檔附加後的序號與大小
+    /// 事件檔附加後的序號與大小 (含換下來的)
     pub fn chat_appended(&self, id: &str, seq: i64, bytes: i64) -> Result<()> {
         self.conn
             .execute(
@@ -598,6 +609,25 @@ impl Store {
             )
             .map(drop)
             .map_err(|e| self.db(e))
+    }
+
+    /// 換下來的事件檔少了 (負數) 或多了 `delta` bytes (不算活動，`updated_ms` 不變)。只加減，不改成實際的大小：
+    /// 紀錄落後檔案時 (還原過 tasks.db) 仍要看得出不同，下次附加才會接在檔案的最後一個序號之後
+    pub fn chat_add_bytes(&self, id: &str, delta: i64) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE chats SET bytes = MAX(bytes + ?2, 0) WHERE id = ?1",
+                params![id, delta],
+            )
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
+    /// 所有對話的 id，與它們的事件檔合計大小
+    pub fn chats_size(&self) -> Result<(Vec<String>, u64)> {
+        let list = self.chats_where("1 = 1")?;
+        let bytes = list.iter().map(|c| c.bytes.max(0) as u64).sum();
+        Ok((list.into_iter().map(|c| c.id).collect(), bytes))
     }
 
     /// daemon 重啟：上一個 daemon 留下的回合 (`running`、`waiting`) 改為 `failed`，回傳這些對話
@@ -1496,8 +1526,180 @@ fn seek_after<R: BufRead + Seek>(r: &mut R, len: u64, after: u64) -> std::io::Re
     })
 }
 
+/// 換下來的事件檔 (`<id>.<最後的序號>.jsonl`) 的最後一個序號；其他檔名為 `None`
+fn rotated_seq(name: &str, id: &str) -> Option<u64> {
+    let n = name
+        .strip_prefix(id)?
+        .strip_prefix('.')?
+        .strip_suffix(".jsonl")
+        .filter(|n| !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()))?;
+    n.parse().ok()
+}
+
+/// 事件檔 (含換下來的) 屬於哪段對話；不是事件檔時為 `None`
+pub fn file_chat(name: &str) -> Option<&str> {
+    let id = name.strip_suffix(".jsonl")?;
+    let owner = id.split_once('.').map_or(id, |(owner, _)| owner);
+    (id == owner || rotated_seq(name, owner).is_some()).then_some(owner)
+}
+
+/// 換下來的事件檔，由舊到新：(最後一個序號, 路徑)。`path` 為目前的事件檔 ([`event_path`])
+pub fn rotated(path: &Path) -> Result<Vec<(u64, PathBuf)>> {
+    let (Some(dir), Some(id)) = (path.parent(), path.file_stem().and_then(|s| s.to_str())) else {
+        return Ok(Vec::new());
+    };
+    let io = |e| Error::io(dir.display(), e);
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(io)? {
+        let entry = entry.map_err(io)?;
+        if let Some(seq) = entry.file_name().to_str().and_then(|n| rotated_seq(n, id)) {
+            out.push((seq, entry.path()));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// 檔案大小 (不跟隨 symlink)；不存在時為 0
+fn len_of(path: &Path) -> u64 {
+    std::fs::symlink_metadata(path).map_or(0, |m| m.len())
+}
+
+/// 這段對話所有事件檔的大小：(換下來的合計, 目前的)
+pub fn sizes(path: &Path) -> Result<(u64, u64)> {
+    Ok((rotated(path)?.iter().map(|(_, p)| len_of(p)).sum(), len_of(path)))
+}
+
+/// 附加之前：目前的檔案到達 `max_file` 時換下來 (`seq` 是它的最後一個序號)，換下來的合計加上一個新檔案超過 `max_chat`
+/// 時由最舊的開始刪除。回傳換下來的合計大小
+pub fn make_room(path: &Path, seq: u64, max_file: u64, max_chat: u64) -> Result<u64> {
+    let (mut old, now) = sizes(path)?;
+    if now < max_file || seq == 0 {
+        return Ok(old);
+    }
+    let to = path.with_extension(format!("{seq}.jsonl"));
+    if std::fs::symlink_metadata(&to).is_ok() {
+        return Err(Error::new(format!("{}: already exists", to.display())));
+    }
+    std::fs::rename(path, &to).map_err(|e| Error::io(path.display(), e))?;
+    old += now;
+    for (_, p) in rotated(path)? {
+        if old + max_file <= max_chat {
+            break;
+        }
+        let len = len_of(&p);
+        std::fs::remove_file(&p).map_err(|e| Error::io(p.display(), e))?;
+        old -= len.min(old);
+    }
+    Ok(old)
+}
+
+/// 開啟事件檔；不存在 (還沒有事件、剛換下來或剛刪除) 時為 `None`
+fn open_existing(path: &Path) -> Result<Option<std::fs::File>> {
+    let mut tries = 0;
+    loop {
+        match home::open_nofollow(path) {
+            Ok(f) => return Ok(Some(f)),
+            Err(_) if std::fs::symlink_metadata(path).is_err() => return Ok(None),
+            // 檢查與開啟之間剛好換檔：同一個路徑已是新的檔案，再開一次
+            Err(_) if tries < 3 && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) => tries += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// 有 `after` 之後事件的檔案，由舊到新。先開目前的檔案再列出換下來的：中間剛好換檔時，開著的就是換下來的那一個，
+/// 只會重複 (讀取時依序號略過)，不會少一段
+fn files_after(path: &Path, after: u64) -> Result<Vec<std::fs::File>> {
+    let mut current = open_existing(path)?;
+    if let Some(f) = &mut current {
+        // 常見的情況 (串流讀最新的事件)：目前的檔案就接得上，不必列目錄
+        let first = line_at(&mut std::io::BufReader::new(&mut *f), 0).map_err(|e| Error::io(path.display(), e))?;
+        if matches!(first, Some((_, Some(seq))) if seq <= after.saturating_add(1)) {
+            return Ok(current.into_iter().collect());
+        }
+    }
+    let mut out = Vec::new();
+    for (last, p) in rotated(path)? {
+        if last > after {
+            out.extend(open_existing(&p)?);
+        }
+    }
+    out.extend(current);
+    Ok(out)
+}
+
+/// 保留著的第一個事件的序號 (較舊的檔案可能已刪除)
+pub fn first_seq(path: &Path) -> Result<Option<u64>> {
+    let Some(f) = files_after(path, 0)?.into_iter().next() else {
+        return Ok(None);
+    };
+    let first = line_at(&mut std::io::BufReader::new(f), 0).map_err(|e| Error::io(path.display(), e))?;
+    Ok(first.and_then(|(_, seq)| seq))
+}
+
+/// 檔案中最後一個事件的序號。不看資料庫記的：還原過較舊的 tasks.db 時落後檔案
+fn last_seq(path: &Path) -> Result<Option<u64>> {
+    if let Some(f) = open_existing(path)? {
+        let io = |e| Error::io(path.display(), e);
+        let mut end = f.metadata().map_err(io)?.len();
+        let mut r = std::io::BufReader::new(f);
+        // 二分搜尋最後一個行首；讀不到序號時再往前一行
+        while end > 0 {
+            let (mut lo, mut hi) = (0, end);
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                match line_at(&mut r, mid).map_err(io)? {
+                    Some((start, _)) if start < end => lo = mid,
+                    _ => hi = mid,
+                }
+            }
+            match line_at(&mut r, lo).map_err(io)? {
+                Some((_, Some(seq))) => return Ok(Some(seq)),
+                Some((start, None)) => end = start,
+                None => break,
+            }
+        }
+    }
+    Ok(rotated(path)?.last().map(|(seq, _)| *seq))
+}
+
+/// `after` 之後、`before` 之前最新的事件 (往前翻頁；`before` 可以超過最後一個)，由舊到新；上限同 [`read_page`]，第二個值是前面還有更多
+pub fn read_before(
+    path: &Path,
+    after: u64,
+    before: u64,
+    limit: usize,
+    max_bytes: usize,
+) -> Result<(Vec<ChatEvent>, bool)> {
+    let floor = after.max(first_seq(path)?.unwrap_or(1).saturating_sub(1));
+    let mut end = before.min(last_seq(path)?.unwrap_or(0).saturating_add(1));
+    loop {
+        // 序號連續：往前 `limit` 個序號就是一頁；整段都沒有事件時再往前找
+        let from = floor.max(end.saturating_sub(limit as u64 + 1));
+        let (mut events, _) = read_page(path, from, limit, usize::MAX)?;
+        events.retain(|e| e.seq < end);
+        if events.is_empty() && from > floor {
+            end = from + 1;
+            continue;
+        }
+        let mut used = 0usize;
+        let mut keep = 0;
+        for e in events.iter().rev() {
+            used += serde_json::to_vec(e).map_err(|e| Error::new(e.to_string()))?.len() + 1;
+            if used > max_bytes && keep > 0 {
+                break;
+            }
+            keep += 1;
+        }
+        let cut = events.len() - keep;
+        events.drain(..cut);
+        return Ok((events, cut > 0 || from > floor));
+    }
+}
+
 /// `after` 之後的事件，最多 `limit` 個；第二個值是還有更多。檔案不存在時為空。
-/// 先以二分搜尋找到 `after` 之後的位置 (不從檔頭掃描；串流每有新事件就重讀，檔案最大 [`MAX_CHAT_BYTES`])
+/// 先以二分搜尋找到 `after` 之後的位置 (不從檔頭掃描；串流每有新事件就重讀)
 pub fn read_after(path: &Path, after: u64, limit: usize) -> Result<(Vec<ChatEvent>, bool)> {
     read_page(path, after, limit, usize::MAX)
 }
@@ -1505,36 +1707,35 @@ pub fn read_after(path: &Path, after: u64, limit: usize) -> Result<(Vec<ChatEven
 /// 同 [`read_after`]，另限制合計大小：一行就是事件序列化後的 JSON，合計不超過 `max_bytes`。
 /// 至少給一個事件 (單一事件超過時也給，否則永遠讀不到後面的)
 pub fn read_page(path: &Path, after: u64, limit: usize, max_bytes: usize) -> Result<(Vec<ChatEvent>, bool)> {
-    let f = match home::open_nofollow(path) {
-        Ok(f) => f,
-        Err(_) if std::fs::symlink_metadata(path).is_err() => return Ok((Vec::new(), false)),
-        Err(e) => return Err(e),
-    };
     let io = |e| Error::io(path.display(), e);
-    let len = f.metadata().map_err(io)?.len();
-    let mut r = std::io::BufReader::new(f);
-    let start = seek_after(&mut r, len, after).map_err(io)?;
-    r.seek(SeekFrom::Start(start)).map_err(io)?;
-    let mut out = Vec::new();
+    let mut out: Vec<ChatEvent> = Vec::new();
     let mut used = 0usize;
-    for line in r.lines() {
-        let line = line.map_err(io)?;
-        // 已讀過的行只看開頭的序號，不解析整行
-        if line_seq(&line).is_some_and(|seq| seq <= after) {
-            continue;
+    for f in files_after(path, after)? {
+        // 前面的檔案讀到哪裡，這個檔案就從哪裡接著
+        let after = out.last().map_or(after, |e| e.seq);
+        let len = f.metadata().map_err(io)?.len();
+        let mut r = std::io::BufReader::new(f);
+        let start = seek_after(&mut r, len, after).map_err(io)?;
+        r.seek(SeekFrom::Start(start)).map_err(io)?;
+        for line in r.lines() {
+            let line = line.map_err(io)?;
+            // 已讀過的行只看開頭的序號，不解析整行
+            if line_seq(&line).is_some_and(|seq| seq <= after) {
+                continue;
+            }
+            // 格式不符的行略過 (只有 daemon 寫入，不應發生)
+            let Ok(ev) = serde_json::from_str::<ChatEvent>(&line) else {
+                continue;
+            };
+            if ev.seq <= after {
+                continue;
+            }
+            used = used.saturating_add(line.len() + 1);
+            if out.len() == limit || (used > max_bytes && !out.is_empty()) {
+                return Ok((out, true));
+            }
+            out.push(ev);
         }
-        // 格式不符的行略過 (只有 daemon 寫入，不應發生)
-        let Ok(ev) = serde_json::from_str::<ChatEvent>(&line) else {
-            continue;
-        };
-        if ev.seq <= after {
-            continue;
-        }
-        used = used.saturating_add(line.len() + 1);
-        if out.len() == limit || (used > max_bytes && !out.is_empty()) {
-            return Ok((out, true));
-        }
-        out.push(ev);
     }
     Ok((out, false))
 }
@@ -1602,6 +1803,42 @@ pub fn result_costs(line: &str) -> Vec<(Option<String>, f64)> {
         .unwrap_or_default()
 }
 
+/// tool 呼叫的 id：只當成比對用的代號，格式不同的不記
+fn tool_id(id: Option<&Value>) -> Option<String> {
+    id.and_then(Value::as_str)
+        .filter(|s| {
+            (1..=200).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
+        .map(str::to_string)
+}
+
+/// 一個 tool 呼叫：id、開它的 subagent 的呼叫、名稱、原始的輸入
+pub type ToolCall = (String, Option<String>, String, Value);
+
+/// 一行 stream-json 中開始的 tool 呼叫與已有結果的呼叫 id。只給 core 自己比對用 (輸入沒有遮蔽)
+pub fn tool_calls(line: &str) -> (Vec<ToolCall>, Vec<String>) {
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return Default::default();
+    };
+    let kind = v.get("type").and_then(Value::as_str);
+    let parent = v.get("parent_tool_use_id").and_then(Value::as_str).map(str::to_string);
+    let (mut started, mut ended) = (Vec::new(), Vec::new());
+    let content = v.pointer("/message/content").and_then(Value::as_array);
+    for c in content.into_iter().flatten() {
+        match (kind, c.get("type").and_then(Value::as_str)) {
+            (Some("assistant"), Some("tool_use")) => {
+                if let (Some(id), Some(name)) = (tool_id(c.get("id")), c.get("name").and_then(Value::as_str)) {
+                    let input = c.get("input").cloned().unwrap_or(Value::Null);
+                    started.push((id, parent.clone(), name.to_string(), input));
+                }
+            }
+            (Some("user"), Some("tool_result")) => ended.extend(tool_id(c.get("tool_use_id"))),
+            _ => {}
+        }
+    }
+    (started, ended)
+}
+
 /// 一行 stream-json → 0 個以上的事件 (`seq`、`ts_ms`、`turn` 由呼叫端填)。
 /// 只取 `assistant` 的文字與 tool 呼叫、`user` 的 tool 結果與 `result`；思考內容與其他型別丟棄。格式不符時為 `None`。
 /// subagent 的訊息 (帶 `parent_tool_use_id`) 只取 tool 呼叫與結果：它的文字不是 Agent 對使用者的回覆
@@ -1609,14 +1846,6 @@ pub fn parse_line(line: &str, mask: &dyn Fn(&str) -> String) -> Option<Vec<ChatE
     let v: Value = serde_json::from_str(line).ok()?;
     let ev = |kind: &str| event(kind, None);
     let subagent = v.get("parent_tool_use_id").is_some_and(|p| !p.is_null());
-    // 只當成比對用的代號：格式不同的不記 (前端改用先後)
-    let tool_id = |id: Option<&Value>| {
-        id.and_then(Value::as_str)
-            .filter(|s| {
-                (1..=200).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-            })
-            .map(str::to_string)
-    };
     let content = || {
         v.get("message")
             .and_then(|m| m.get("content"))
@@ -1943,6 +2172,7 @@ pub fn event(kind: &str, text: Option<String>) -> ChatEvent {
         tool: None,
         input: None,
         tool_use_id: None,
+        request_id: None,
         error: false,
         allow: None,
         duration_ms: None,
@@ -3029,6 +3259,128 @@ mod tests {
         assert_eq!(chat_id, None);
         // 在上限內：不再刪
         assert!(s.chats_prune(now, 1000).unwrap().is_empty());
+    }
+
+    fn numbered(seqs: std::ops::RangeInclusive<u64>) -> Vec<ChatEvent> {
+        seqs.map(|seq| ChatEvent {
+            seq,
+            ..event("text", Some("x".repeat(100)))
+        })
+        .collect()
+    }
+
+    /// 分成幾個檔案的對話：每個起點、每種頁大小都接得起來，不重複也不少
+    #[test]
+    fn events_read_across_rotated_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ab-1.jsonl");
+        for r in [1..=9, 10..=10, 11..=25] {
+            let last = *r.end();
+            append(&path, &numbered(r), ok).unwrap();
+            make_room(&path, last, 1, u64::MAX).unwrap();
+        }
+        assert!(!path.exists());
+        // 剛換檔、還沒有新的檔案
+        assert_eq!(read_after(&path, 0, 99).unwrap().0.len(), 25);
+        append(&path, &numbered(26..=30), ok).unwrap();
+        // 別段對話與格式不符的檔名不算
+        for other in [
+            "ab-12.3.jsonl",
+            "ab-1.x.jsonl",
+            "ab-1.07.jsonl",
+            "ab-1.+7.jsonl",
+            "ab-1..jsonl",
+            "ab-1.5.jsonl.bak",
+        ] {
+            append(&dir.path().join(other), &numbered(900..=901), ok).unwrap();
+        }
+        assert_eq!(
+            rotated(&path).unwrap().iter().map(|r| r.0).collect::<Vec<_>>(),
+            [9, 10, 25]
+        );
+        let seqs = |e: &[ChatEvent]| e.iter().map(|e| e.seq).collect::<Vec<_>>();
+        for limit in [1, 2, 7, 30, 99] {
+            for at in 0..=31u64 {
+                let (got, more) = read_after(&path, at, limit).unwrap();
+                let end = (at + limit as u64).min(30);
+                assert_eq!(
+                    (seqs(&got), more),
+                    ((at + 1..=end).collect(), end < 30),
+                    "after {at} limit {limit}"
+                );
+                let (got, more) = read_before(&path, 0, at + 1, limit, usize::MAX).unwrap();
+                let last = at.min(30);
+                let from = (last + 1).saturating_sub(limit as u64).max(1);
+                if from <= last {
+                    assert_eq!(
+                        (seqs(&got), more),
+                        ((from..=last).collect(), from > 1),
+                        "before {} limit {limit}",
+                        at + 1
+                    );
+                }
+            }
+        }
+        // `after` 以前的不給，也不算「還有更多」
+        let (got, more) = read_before(&path, 8, 12, 99, usize::MAX).unwrap();
+        assert_eq!((seqs(&got), more), (vec![9, 10, 11], false));
+        // 大小上限：留最新的，至少一筆
+        let one = serde_json::to_vec(&numbered(30..=30)[0]).unwrap().len() + 1;
+        let (got, more) = read_before(&path, 0, 31, 99, one * 2).unwrap();
+        assert_eq!((seqs(&got), more), (vec![29, 30], true));
+        let (got, more) = read_before(&path, 0, 31, 99, 1).unwrap();
+        assert_eq!((seqs(&got), more), (vec![30], true));
+    }
+
+    #[test]
+    fn the_last_seq_comes_from_the_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ab.jsonl");
+        assert_eq!(last_seq(&path).unwrap(), None);
+        assert_eq!(read_before(&path, 0, u64::MAX, 9, usize::MAX).unwrap(), (vec![], false));
+        for n in 1..=40 {
+            append(&path, &numbered(n..=n), ok).unwrap();
+            assert_eq!(last_seq(&path).unwrap(), Some(n));
+        }
+        // 讀不到序號的行：看前一行
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut f, b"not json\n{\"seq\":").unwrap();
+        assert_eq!(last_seq(&path).unwrap(), Some(40));
+        // 剛換檔：看換下來的檔名
+        make_room(&path, 40, 1, u64::MAX).unwrap();
+        assert_eq!(last_seq(&path).unwrap(), Some(40));
+        let (got, more) = read_before(&path, 0, u64::MAX, 2, usize::MAX).unwrap();
+        assert_eq!(
+            (got.iter().map(|e| e.seq).collect::<Vec<_>>(), more),
+            (vec![39, 40], true)
+        );
+    }
+
+    /// 換下來的檔案是 symlink 時拒絕，不讀到別處；已有同名檔案時不覆蓋
+    #[test]
+    fn rotated_files_are_not_followed_or_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ab.jsonl");
+        append(&path, &numbered(6..=9), ok).unwrap();
+        let secret = dir.path().join("secret");
+        append(&secret, &numbered(1..=5), ok).unwrap();
+        std::os::unix::fs::symlink(&secret, dir.path().join("ab.5.jsonl")).unwrap();
+        assert!(read_after(&path, 0, 99).is_err());
+        assert_eq!(read_after(&path, 5, 99).unwrap().0.len(), 4);
+        let taken = dir.path().join("ab.9.jsonl");
+        std::fs::write(&taken, b"keep").unwrap();
+        assert!(make_room(&path, 9, 1, u64::MAX).is_err());
+        assert_eq!(std::fs::read(&taken).unwrap(), b"keep");
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn event_files_belong_to_their_chat() {
+        assert_eq!(file_chat("ab-1.jsonl"), Some("ab-1"));
+        assert_eq!(file_chat("ab-1.25.jsonl"), Some("ab-1"));
+        for other in ["ab-1.x.jsonl", "ab-1.images", "ab-1.1.2.jsonl", "ab-1.stop", "x"] {
+            assert_eq!(file_chat(other), None, "{other}");
+        }
     }
 
     /// 清單的上限：超過時標示還有更多；上限本身最多 MAX_LIST

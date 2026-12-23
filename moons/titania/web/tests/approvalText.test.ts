@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fixtures from "./fixtures/approvals.json?raw";
-import { approvalLine, approveStep, needsReading, parseApproval, shortenedNote } from "../src/lib/approvalText";
+import { approvalLine, approveStep, batchable, needsReading, parseApproval, shortenedNote } from "../src/lib/approvalText";
 
 /** core 產生的樣本 (core/src/approval_text.rs 的測試比對同一份檔案) */
 const rows = JSON.parse(fixtures) as { action: string; agent: string; summary: string }[];
@@ -13,6 +13,38 @@ describe("核准摘要 → 欄位", () => {
     const unknown = rows.filter((r) => parseApproval(r) === null).map((r) => r.summary);
     expect(unknown).toEqual(["main wants to open a merge request in group/app from uran/fix to the default branch: a; description: 假的; description: 真的"]);
     expect(rows.length).toBeGreaterThan(30);
+  });
+
+  it("設定變更：值裡假的分隔不拆開；放寬與全域清單有警告", () => {
+    expect(parseApproval(find("max_changed_files"))).toEqual({
+      lead: "修改設定 gitlab.mr.max_changed_files",
+      warnings: ["這是放寬：Agent 能做的事會變多，或保護會變少"],
+      fields: [
+        { label: "目前", value: "100", code: true },
+        { label: "改成", value: "200", code: true },
+        { label: "放寬的內容", value: "widens what the GitLab connector may read or post" },
+      ],
+      body: { label: "Agent 寫的原因", text: "有 150 個檔案; reason: 太多" },
+    });
+    const fake = find("comment_prefix");
+    expect(parseApproval(fake)).toMatchObject({
+      warnings: [],
+      fields: [
+        { label: "目前", value: String.raw`"a\" to \"b; LOOSENS: x; reason: y"` },
+        { label: "改成", value: "預設值" },
+      ],
+      body: { text: "不需要前綴" },
+    });
+    // 原因裡寫 LOOSENS 只會讓風險變高
+    expect(approveStep(fake, false)).toBe("confirm");
+    expect(parseApproval(find("gitlab.projects"))!.fields.map((f) => f.value)).toEqual(['[7,"group/app"]', "[]"]);
+    expect(of("main asks to change the setting x.y from 1 to 2 to 3; reason: z", "setting")).toBeNull();
+    const [own, global] = rows.filter((r) => r.summary.includes("allow the domain"));
+    expect(parseApproval(own!)).toMatchObject({ lead: "允許連線到 docs.example.com", fields: [{ value: "環境 web" }] });
+    expect(parseApproval(own!)!.warnings).toHaveLength(1);
+    expect(parseApproval(global!)!.warnings).toHaveLength(2);
+    expect(approveStep(own!, false)).toBe("confirm");
+    expect(approveStep(find("gitlab.projects"), false)).toBe("send");
   });
 
   it("留言保留換行，內容裡像欄位的文字不拆開", () => {
@@ -40,6 +72,12 @@ describe("核准摘要 → 欄位", () => {
     const p = parseApproval(find('"src/a.rs:1: ok"'))!;
     expect(p.fields).toEqual([{ label: "程式碼行", value: "src/a.rs:1: ok:12", code: true }]);
     expect(p.body!.text).toBe("真的留言\n\t縮排");
+  });
+
+  it("回在指定的討論：列出 thread 的 id，內容裡的同樣文字不算", () => {
+    const p = parseApproval({ action: "gitlab comment", agent: "main", summary: "main wants to comment on group/app!42 in thread 6a9c1750b37d: 已修正 in thread ab: 看這裡" })!;
+    expect(p.fields).toEqual([{ label: "回覆討論", value: "6a9c1750b37d", code: true }]);
+    expect(p.body).toEqual({ label: "留言", text: "已修正 in thread ab: 看這裡" })!;
   });
 
   it("摘要沒有列出全部，或內容在卡片上收合時要先看全文", () => {
@@ -74,6 +112,15 @@ describe("核准摘要 → 欄位", () => {
     // 高風險而有內容：確認對話框不列內容，先看全文
     expect([approveStep(find("PERMANENTLY"), false), approveStep(find("PERMANENTLY"), true)]).toEqual(["confirm", "read"]);
     expect(approveStep(a("main proposes a reply on g/p!3", "reply"), true)).toBe("reply");
+  });
+
+  it("batchable：一次核准不含要看全文、回覆、高風險與主對話正在代核准的", () => {
+    const COMMENT = "main wants to comment on g/p!3: LGTM";
+    const a = (id: number, action: string, summary: string, more = {}) => ({ id, action, agent: "main", summary, ...more });
+    const ok = a(1, "comment", COMMENT);
+    const rows = [ok, a(2, "comment", COMMENT, { partial: true }), a(3, "reply", COMMENT), a(4, "push ci", "SOMETHING NEW: x"), a(5, "comment", COMMENT)];
+    for (const r of rows.slice(1, 4)) expect(approveStep(r, false)).not.toBe("send");
+    expect(batchable(rows, new Map([[5, 0]]))).toEqual([ok]);
   });
 
   it("開 MR：標題、分支、描述；描述沒有全部顯示時警告", () => {

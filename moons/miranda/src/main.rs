@@ -14,6 +14,8 @@ const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
 const DEFAULT_SOCKET: &str = "/tmp/miranda/control.sock";
 /// 等待 core 回覆的上限
 const CORE_TIMEOUT: Duration = Duration::from_secs(15);
+/// core 沒連線時 tool 呼叫等它重新連上的上限：daemon 重啟約幾秒，重連的間隔最長 30 秒
+const RECONNECT: Duration = Duration::from_secs(45);
 /// 收到停止訊號後，等進行中的請求多久：等核准的請求最長 10 分鐘，引擎預設 10 秒後強制結束
 const GRACE: Duration = Duration::from_secs(5);
 /// 連線上限：每個 Environment (IP) 512 條 (一個等待中的 tool 或 hook 一條)，全部 2048 條
@@ -50,7 +52,7 @@ async fn main() -> ExitCode {
 async fn serve() -> Result<(), String> {
     let listen = env("MIRANDA_LISTEN", DEFAULT_LISTEN);
     let socket = std::path::PathBuf::from(env("MIRANDA_SOCKET", DEFAULT_SOCKET));
-    let relay = Relay::new(CORE_TIMEOUT);
+    let relay = Relay::with_reconnect(CORE_TIMEOUT, RECONNECT);
 
     #[cfg(unix)]
     {

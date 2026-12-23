@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError, login } from "../api/client";
+import { StaleBar } from "../components/StaleBar";
 import { Btn, Txt } from "../components/ui";
 import { useBusy } from "../lib/useApi";
 import { clean } from "../lib/text";
@@ -77,6 +78,7 @@ export function Login({ onLogin, initialUser = "", note }: { onLogin: (user: str
 
   return (
     <div className="login">
+      <StaleBar />
       <form className="login-card" onSubmit={submit} noValidate>
         <img src="/uran-logo.svg" width={64} height={64} alt="" />
         <h1>uran</h1>

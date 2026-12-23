@@ -17,6 +17,7 @@ import { go, href } from "../lib/router";
 import { formatBytes } from "../lib/usage";
 import { useAction, useApi } from "../lib/useApi";
 import { usePageDetail } from "../lib/pageTitle";
+import { useVolatile } from "../lib/unsaved";
 import { clean } from "../lib/text";
 
 const NOTE: Record<AgentFileKind, string> = {
@@ -205,6 +206,7 @@ function ClaudeItems({ items, request, setRequest, onChanged }: { items: ClaudeI
 function Marketplaces({ markets, items, onRequest, onChanged }: { markets: MarketItem[]; items: ClaudeItem[] | undefined; onRequest: (r: Request) => void; onChanged: () => void }) {
   const [url, setUrl] = useState("");
   const [name, setName] = useState("");
+  useVolatile(url !== "" || name !== "");
   const [err, setErr] = useState<string | null>(null);
   const [view, setView] = useState<MarketView | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
