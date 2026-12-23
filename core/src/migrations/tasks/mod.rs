@@ -104,10 +104,10 @@ mod m2026122205;
 mod m2026122210;
 #[path = "2026122211_notice_due.rs"]
 mod m2026122211;
-#[path = "2026122301_notice_chat.rs"]
-mod m2026122301;
 #[path = "2026122330_handoffs.rs"]
 mod m2026122330;
+#[path = "2026122331_notice_chat.rs"]
+mod m2026122331;
 
 pub struct Migration {
     pub id: i64,
@@ -163,7 +163,7 @@ pub const ALL: &[Migration] = &[
     m2026122210::MIGRATION,
     m2026122211::MIGRATION,
     m2026122330::MIGRATION,
-    m2026122301::MIGRATION,
+    m2026122331::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。
