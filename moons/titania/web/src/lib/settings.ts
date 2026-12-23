@@ -95,6 +95,10 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "workspace", label: "Workspace", kind: MONO },
       ],
     },
+    {
+      title: "重啟",
+      rows: [{ key: "auto_restart", label: "改設定後自動重啟", kind: BOOL }],
+    },
   ],
   agent: [
     {
@@ -299,6 +303,7 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "web.idle_minutes", label: "閒置登出 (分鐘)", kind: INT },
         { key: "web.max_hours", label: "登入有效 (小時)", kind: INT },
         { key: "web.chat_minutes", label: "對話每回合時限 (分鐘)", kind: INT },
+        { key: "web.background_minutes", label: "背景工作閒置時限 (分鐘)", kind: INT },
         { key: "web.self_wakes", label: "Agent 連續自己喚醒的次數", kind: INT },
         { key: "web.chat_images", label: "保存對話中的圖片", kind: BOOL },
       ],
@@ -309,6 +314,7 @@ export const FORMS: Record<FormSection, Group[]> = {
 /** 每個設定的說明 (做什麼、預設、副作用；依 docs/configuration.md)。所有表單的鍵都要有 */
 export const HELP: Record<string, string> = {
   engine: "容器引擎。auto 時自動偵測 Podman 或 Docker。預設 auto。",
+  auto_restart: "設定要重啟才生效時自動重啟。預設關閉。最後一次修改 2 分鐘後，沒有執行中的回合、開著的 session、暫時的轉送與排定的代核准時才進行；會重建 image、服務或環境容器的變更 (例如 language server、記憶體、Secret、啟用資料庫) 仍要自己按「套用並重啟」。開啟屬於放寬：之後放寬的設定會自動生效。",
   workspace: "agent 的工作區 (主機上的絕對路徑)，掛在容器的 /workspace。預設在家目錄下。儲存後為待確認；舊資料不搬移，下次啟動時重建 agent 與 oberon 容器。",
   "agent.memory": "agent 容器的記憶體上限，需單位 (k、m、g)，至少 512m。預設 8g。下次啟動時重建 agent 容器。",
   "agent.cpus": "agent 容器的 CPU 上限。預設 4；超過容器引擎可用的數量時自動調降。",
@@ -394,6 +400,7 @@ export const HELP: Record<string, string> = {
   "web.max_hours": "登入後最多多久要重新登入 (1 到 72 小時)。預設 12。延長屬於放寬。重啟 core daemon (uran start) 後生效。",
   "web.self_wakes": "你沒有回覆的期間，Agent 在一段對話 (含它的 Thread) 最多可以設幾次稍後喚醒 (1 到 1000)，你送出訊息後重新計算。預設 20。提高屬於放寬。下一次設定喚醒時生效。",
   "web.chat_minutes": "對話每個回合最多跑多久 (1 到 1440 分鐘)，到了停止，下一句接續。預設 300。等你回答權限詢問的時間不計入 (最多不計入同樣的長度)；沒回答而逾時的不扣除。延長屬於放寬。下一個回合生效。",
+  "web.background_minutes": "回合已回答完，但留下的背景指令還沒結束時，再等多久 (0 到 1440 分鐘) 就停止並通知。0 為不停止。預設 10。以 uran-bg 啟動的程式不受影響。下一個回合生效。",
   "web.chat_images": "保存 Agent 讀到的圖片 (例如截圖)，在對話中顯示。預設開啟。圖片不能遮蔽秘密，會存在 ~/.uran/state/chats；關閉後新的圖片不保存，已保存的留到對話刪除。下一個回合生效。",
 };
 

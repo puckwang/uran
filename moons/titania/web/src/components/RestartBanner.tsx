@@ -1,0 +1,91 @@
+import { useEffect, useRef, useState } from "react";
+import { api } from "../api/client";
+import type { RestartView } from "../api/types";
+import { errorText } from "../lib/coreText";
+import { restartBar, restarted, restartEffects } from "../lib/restart";
+import { clean } from "../lib/text";
+import { useAction, useApi } from "../lib/useApi";
+import { Icon } from "./Icon";
+import { POLL } from "./OverviewContext";
+import { Btn, Dialog, MessageBar, Spinner } from "./ui";
+
+/** 設定要重啟才生效時的橫幅：套用並重啟、等待中的取消、進行中與失敗的原因 (系統頁、設定頁) */
+export function RestartBanner({ onDone }: { onDone?: () => void }) {
+  const { data, reload } = useApi<RestartView>("/api/system/restart/status", POLL);
+  const act = useAction();
+  const [open, setOpen] = useState(false);
+  const before = useRef<RestartView | null>(null);
+  const { setNotice } = act;
+  useEffect(() => {
+    if (!data) return;
+    if (restarted(before.current, data)) {
+      setNotice("已重啟。設定已生效；開著 session 的環境在 session 結束後套用");
+      onDone?.();
+    }
+    // 重啟開始或已不需要：不再問
+    if (data.phase === "running" || !data.needed) setOpen(false);
+    before.current = data;
+    // onDone 每次 render 都是新的：只在狀態改變時檢查
+  }, [data, setNotice]);
+  const send = async (action: "wait" | "now" | "cancel") => {
+    setOpen(false);
+    await act.run(() => api("/api/system/restart", { method: "POST", body: { action } }));
+    reload();
+  };
+  const bar = restartBar(data);
+  const reason = (e: string) => clean(errorText(e) ?? e);
+  return (
+    <>
+      <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+      {bar && (
+        <div className="sys-outdated" role="region" aria-label="套用並重啟">
+          {bar.kind === "running" ? <Spinner /> : <Icon name="alert" />}
+          <div className="sys-outdated-b">
+            <p className="sys-outdated-h">{bar.kind === "failed" ? "上次重啟沒有完成" : bar.text}</p>
+            {(bar.kind === "needed" || bar.kind === "failed") && bar.error !== null && (
+              <p className="restart-why">
+                {bar.kind === "needed" && "上次重啟失敗："}
+                {reason(bar.error)}。詳細在系統頁的 daemon log
+              </p>
+            )}
+          </div>
+          {bar.kind === "needed" && (
+            <Btn success busy={act.busy} onClick={() => setOpen(true)}>
+              套用並重啟
+            </Btn>
+          )}
+          {bar.kind === "waiting" && (
+            <>
+              <Btn busy={act.busy} onClick={() => setOpen(true)}>
+                立即重啟
+              </Btn>
+              <Btn busy={act.busy} onClick={() => void send("cancel")}>
+                取消重啟
+              </Btn>
+            </>
+          )}
+        </div>
+      )}
+      <Dialog open={open && data !== null && data.phase !== "running"} title="套用並重啟" onClose={() => setOpen(false)}>
+        <div className="dialog-b">
+          <ul className="restart-effects">{data && restartEffects(data).map((t) => <li key={t}>{t}</li>)}</ul>
+        </div>
+        <div className="dialog-f">
+          {data?.phase === "idle" && (
+            <Btn primary onClick={() => void send("wait")}>
+              {data.turns > 0 ? "等回合結束後重啟" : "重啟"}
+            </Btn>
+          )}
+          {data !== null && (data.turns > 0 || data.phase === "waiting") && (
+            <Btn className="danger" onClick={() => void send("now")}>
+              {data.turns > 0 ? `立即重啟，中斷 ${data.turns} 個回合` : "立即重啟"}
+            </Btn>
+          )}
+          <button type="button" className="btn" onClick={() => setOpen(false)} autoFocus>
+            取消
+          </button>
+        </div>
+      </Dialog>
+    </>
+  );
+}

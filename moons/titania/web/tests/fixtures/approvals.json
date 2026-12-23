@@ -125,6 +125,36 @@
     "summary": "main asks to allow the pypi package requests in the GLOBAL list (every environment that inherits it, web included); reason: 呼叫 API"
   },
   {
+    "action": "setting",
+    "agent": "main",
+    "summary": "main asks to change the setting gitlab.mr.max_changed_files from 100 to 200; LOOSENS: widens what the GitLab connector may read or post; reason: 有 150 個檔案; reason: 太多"
+  },
+  {
+    "action": "setting",
+    "agent": "main",
+    "summary": "main asks to change the setting gitlab.comment_prefix from \"a\\\" to \\\"b; LOOSENS: x; reason: y\" to the default; reason: 不需要前綴"
+  },
+  {
+    "action": "setting",
+    "agent": "main",
+    "summary": "main asks to change the setting gitlab.projects from [7,\"group/app\"] to []; reason: 整理"
+  },
+  {
+    "action": "setting",
+    "agent": "main",
+    "summary": "main asks to change the setting gitlab.trigger_users from [\"alice\"] to [\"alice\",\"bob\"]; LOOSENS: widens what the GitLab connector may read or post; WARNING: uran stops processing GitLab tasks after this change (with a Claude subscription only one person may trigger them); reason: bob 也要用"
+  },
+  {
+    "action": "setting",
+    "agent": "main",
+    "summary": "main asks to allow the domain docs.example.com in the web environment; LOOSENS: agents there can send data to it; reason: 查文件"
+  },
+  {
+    "action": "setting",
+    "agent": "main",
+    "summary": "main asks to allow the domain docs.example.com in the GLOBAL list (every environment that inherits it, web included); LOOSENS: agents there can send data to it; reason: 查文件"
+  },
+  {
     "action": "ask",
     "agent": "main",
     "summary": "main asks: 要刪掉舊的 API 嗎？\n1. 刪掉\n2. 保留"

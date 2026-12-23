@@ -22,16 +22,20 @@ mod claude_market;
 mod claude_url;
 mod confirm;
 pub mod daemon;
-mod decoy;
+pub(crate) mod decoy;
 pub mod envs;
 mod forward;
 mod github;
 mod gitlab_src;
+mod handoff;
+mod hold;
 mod keep_awake;
 mod learn;
 mod monitor;
+mod notify;
 pub mod oberon;
 mod policy;
+mod restart;
 pub(crate) mod schedules;
 mod self_tune;
 mod services;
@@ -40,6 +44,7 @@ mod ssh;
 mod task;
 pub mod task_run;
 mod threads;
+mod uran_skill;
 pub mod web;
 mod web_admin;
 mod web_agents;
@@ -48,6 +53,7 @@ mod web_claude;
 mod web_dashboard;
 mod web_gitlab;
 mod web_review;
+mod web_ssh;
 mod web_upkeep;
 mod web_usage;
 
@@ -240,6 +246,7 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
         ("URAN_WORKSPACE", agent::workspace_path(cfg)?.display().to_string()),
         ("URAN_AGENT_HOME", agent_home.display().to_string()),
         ("URAN_MIRRORS", agent::mirrors_path(home).display().to_string()),
+        ("URAN_HANDOFF", handoff::dir(home).display().to_string()),
         (
             "URAN_AGENT_CLAUDE",
             agent::agent_claude_path(home).display().to_string(),
@@ -407,8 +414,10 @@ pub fn run(command: Command) -> Result<ExitCode> {
     }
     match command {
         Command::Start { rebuild } => {
-            agent::ensure_default_agent(&mut ctx)?;
-            services::start(&mut ctx, rebuild)
+            restart::begin(&ctx.home);
+            let result = agent::ensure_default_agent(&mut ctx).and_then(|()| services::start(&mut ctx, rebuild));
+            restart::finish(&ctx.home, &result);
+            result
         }
         Command::Stop => services::stop(&ctx),
         Command::Down => services::down(&ctx),

@@ -253,7 +253,7 @@ pub fn check_rename_names(cfg: &Config, old: &str, new: &str) -> Result<()> {
 
 /// 改名與刪除共同的前提 (不改變任何東西、不碰容器)：
 /// - 沒有被誘餌鎖住 (改名或刪除會略過「確認並寫稽核」才解鎖的流程：先 `uran decoy ack`)；鎖檔讀不到時拒絕
-/// - 沒有它的 package 與轉送待核准 (detail：`<Environment> …`；核准後會作用在舊名稱或之後同名的另一個 Environment)
+/// - 沒有它的 package、轉送與加網域待核准 (核准後會作用在舊名稱或之後同名的另一個 Environment)
 /// - Agent 沒有在修改它的 Claude 設定 (含檢視中的提案)
 /// - 沒有 session
 pub fn check_environment_changeable(ctx: &Context, store: &Store, env: &str) -> Result<()> {
@@ -271,10 +271,11 @@ pub fn check_environment_changeable(ctx: &Context, store: &Store, env: &str) -> 
     }
     let prefix = format!("{env} ");
     if let Some(a) = store.approvals(false)?.iter().find(|a| {
-        matches!(
+        (matches!(
             a.action.as_str(),
             super::daemon::PACKAGE_ACTION | super::daemon::FORWARD_ACTION
-        ) && a.detail.starts_with(&prefix)
+        ) && a.detail.starts_with(&prefix))
+            || super::uran_skill::environment_of(a).as_deref() == Some(env)
     }) {
         return Err(Error::new(format!(
             "{env} has pending {} request {}; decide it first (uran approval approve {} or uran approval deny {})",
@@ -680,6 +681,9 @@ pub fn claude_edit_tick(ctx: &Context) -> Result<()> {
                 }
             };
             policy::audit(ctx, event);
+            if matches!(step, Step::Ended { .. }) {
+                notice_review(ctx, &env);
+            }
             if step != Step::Dropped {
                 rebuild.insert(env);
             }
@@ -725,6 +729,16 @@ pub fn claude_edit_tick(ctx: &Context) -> Result<()> {
         }
     }
     joined(errors)
+}
+
+/// Agent 改完了、等使用者檢視：記一則通知 (寫不進去不影響收回；鈴鐺另由階段列出)
+fn notice_review(ctx: &Context, env: &str) {
+    let text = format!("the Claude settings of environment {env} are ready for review");
+    let noted = crate::tasks::Store::open(&ctx.home)
+        .and_then(|s| s.notice_add("uran", crate::tasks::REVIEW_NOTICE, &text, None));
+    if let Err(e) = noted {
+        dlog!("notice: {}", terminal_safe(&e.0));
+    }
 }
 
 fn joined(errors: Vec<String>) -> Result<()> {
@@ -775,6 +789,7 @@ pub const APPLIED_ACTIONS: &[&str] = &[
     super::daemon::PACKAGE_ACTION,
     super::daemon::FORWARD_ACTION,
     super::daemon::TRANSFER_ACTION,
+    super::daemon::SETTING_ACTION,
 ];
 
 /// 已核准、還沒套用 (套用失敗) 的核准：可以再套用一次
@@ -818,7 +833,8 @@ fn still_pending(id: i64, why: &Error) -> Error {
     Error::new(format!("{} (not approved: approval {id} is still pending)", why.0))
 }
 
-/// 核准後的設定變更 (核准本身已寫入)：`package` 加入白名單、`forward` 加入轉送、`transfer` 轉移任務。
+/// 核准後的設定變更 (核准本身已寫入)：`package` 加入白名單、`forward` 加入轉送、`transfer` 轉移任務、
+/// `setting` 改設定或加網域 ([`super::uran_skill::apply`])。
 /// 其他核准由 agent 重試時使用。
 ///
 /// | 失敗 | 結果 |
@@ -833,7 +849,6 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
     if ap.status != "approved" {
         return Ok(None);
     }
-    let still_approved = || -> Result<bool> { Ok(store.approval(id)?.is_some_and(|a| a.status == "approved")) };
     match ap.action.as_str() {
         super::daemon::PACKAGE_ACTION => {
             // `<Environment> <ecosystem> <套件> <global|own>`；升級前建立的沒有最後一項
@@ -854,7 +869,7 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
                 "another uran is starting services",
                 30,
             )?;
-            if !still_approved()? {
+            if !still_approved(store, id)? {
                 return Ok(None);
             }
             let mut cfg = Config::load(&ctx.home)?;
@@ -910,7 +925,7 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
                 "another uran is starting services",
                 30,
             )?;
-            if !still_approved()? {
+            if !still_approved(store, id)? {
                 return Ok(None);
             }
             let mut cfg = Config::load(&ctx.home)?;
@@ -959,12 +974,18 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
                 terminal_safe(&ap.detail)
             )))
         }
+        super::daemon::SETTING_ACTION => super::uran_skill::apply(ctx, store, &ap),
         _ => Ok(None),
     }
 }
 
+/// 核准仍是 approved (鎖內重查：同時套用時只有一個生效)
+pub(super) fn still_approved(store: &Store, id: i64) -> Result<bool> {
+    Ok(store.approval(id)?.is_some_and(|a| a.status == "approved"))
+}
+
 /// 已核准但不能套用：改為 denied、記 `approval_failed` (不再重試)，回傳錯誤
-fn refuse_approved(store: &Store, ap: &crate::tasks::Approval, why: &str) -> Result<Option<String>> {
+pub(super) fn refuse_approved(store: &Store, ap: &crate::tasks::Approval, why: &str) -> Result<Option<String>> {
     if store.take_approval(ap.id)? {
         let _ = store.event(ap.task_id, "uran", &format!("approval_failed {}: {why}", ap.id));
         store.refuse_taken(ap.id)?;
@@ -994,7 +1015,7 @@ pub fn apply_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
     })
 }
 
-/// daemon 每 30 秒：已核准、套用失敗 (保持 approved) 的套件、轉送、轉移再套用一次
+/// daemon 每 30 秒：已核准、套用失敗 (保持 approved) 的 ([`APPLIED_ACTIONS`]) 再套用一次
 pub fn retry_approvals(ctx: &Context) {
     // 有 Environment 被誘餌檔鎖住 (或讀不到) 時不自動套用：可能已被入侵，等使用者處理 (fail closed)
     if !super::decoy::locks(&ctx.home).is_ok_and(|l| l.is_empty()) {
@@ -1013,7 +1034,7 @@ pub fn retry_approvals(ctx: &Context) {
 }
 
 /// 變更前的稽核 (`settings_changed`)：寫不進去就拒絕
-fn audit_required(ctx: &Context, fields: serde_json::Value) -> Result<()> {
+pub(super) fn audit_required(ctx: &Context, fields: serde_json::Value) -> Result<()> {
     crate::audit::Audit::open_host(&ctx.home.root)
         .and_then(|a| a.try_record("settings_changed", fields))
         .map_err(|_| Error::new("the audit log cannot be written, so the change was refused"))
@@ -1022,9 +1043,16 @@ fn audit_required(ctx: &Context, fields: serde_json::Value) -> Result<()> {
 /// 全域的套件白名單 ([`package_list`])
 pub const GLOBAL_LIST: &str = "global";
 
+/// Environment 自己的白名單
+pub const OWN_LIST: &str = "own";
+
 /// 套件核准加進哪一份白名單：繼承全域的 Environment 為 [`GLOBAL_LIST`]，其他為自己的
 pub fn package_list(mode: Inherit) -> &'static str {
-    if mode == Inherit::Inherit { GLOBAL_LIST } else { "own" }
+    if mode == Inherit::Inherit {
+        GLOBAL_LIST
+    } else {
+        OWN_LIST
+    }
 }
 
 /// 套件加入 Environment 的白名單 (繼承全域的 Environment 加到全域清單)
@@ -1656,6 +1684,29 @@ mod tests {
             t.join().unwrap().unwrap();
         });
         assert_eq!(phase(), crate::env_claude::Phase::On);
+    }
+
+    /// Agent 改完：只在進入檢視時通知一次
+    #[test]
+    fn a_finished_claude_edit_is_announced_once() {
+        let (_t, ctx, store) = env_ctx();
+        ctx.cfg.save(&ctx.home).unwrap();
+        crate::claude::ensure(&ctx.home).unwrap();
+        crate::env_claude::request_on(&ctx.home, "web", 10, "uran").unwrap();
+        claude_edit_tick(&ctx).unwrap();
+        assert!(store.notices(10).unwrap().is_empty(), "not finished yet");
+        crate::env_claude::request_off(&ctx.home, "web").unwrap();
+        for _ in 0..3 {
+            claude_edit_tick(&ctx).unwrap();
+        }
+        assert_eq!(
+            crate::env_claude::load(&ctx.home).envs["web"].phase,
+            crate::env_claude::Phase::Review
+        );
+        let n = store.notices(10).unwrap();
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].kind, crate::tasks::REVIEW_NOTICE);
+        assert_eq!(n[0].text, "the Claude settings of environment web are ready for review");
     }
 
     #[test]

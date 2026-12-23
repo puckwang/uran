@@ -12,7 +12,7 @@ import { shortTime } from "../lib/format";
 import { GITLAB_QUERY } from "../lib/gitlab";
 import { href, navPage, type Page, type Route } from "../lib/router";
 import { compactLabel, sideApprovalsOpen, stateLabel, stateLink, TOP_STATES, type TopState } from "../lib/topbar";
-import { usePendingAlerts } from "../lib/notify";
+import { useAgentNotices, usePendingAlerts } from "../lib/notify";
 import { pageTitle, useDetail } from "../lib/pageTitle";
 import { loadNavCollapsed, saveNavCollapsed } from "../lib/prefs";
 import { clean } from "../lib/text";
@@ -351,6 +351,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   const pageName = PAGE_NAMES[route.page] ?? "";
   const detail = useDetail();
   usePendingAlerts(data ? pending : null, pageTitle(detail, pageName), waiting);
+  useAgentNotices(route);
   const name = clean(user);
   // 換頁、變寬時關閉抽屜
   useEffect(() => setDrawer(false), [route, narrow]);

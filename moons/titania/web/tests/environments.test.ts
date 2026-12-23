@@ -29,7 +29,8 @@ describe("換環境多出來的範圍", () => {
     expect(moveWidens(lists(), lists({ domains_mode: "ignore", packages_mode: "ignore" }))).toEqual([]);
     expect(moveWidens(lists({ domains_mode: "ignore", packages_mode: "ignore" }), lists())).toEqual(["全域的網域白名單", "全域的套件白名單"]);
     expect(moveWidens(lists(), lists({ domains_mode: "append", domains: ["a.com"], packages_mode: "ignore", npm: ["1", "2", "3", "4", "5", "6"] }))).toEqual(["網域 a.com", "npm 1、2、3、4、5 等 6 個"]);
-    expect(moveWidens(lists({ ssh: ["a@x.example:22"] }), lists({ ssh: ["a@x.example:22", "root@x.example:22"] }))).toEqual(["SSH 登入 root@x.example:22"]);
+    const key = (...destinations: string[]) => ({ name: "k", destinations, fingerprint: null, authorized_key: null });
+    expect(moveWidens(lists({ ssh: [key("a@x.example:22")] }), lists({ ssh: [key("a@x.example:22"), key("a@x.example:22", "root@x.example:22")] }))).toEqual(["SSH 登入 root@x.example:22"]);
   });
   it("讀不到其中一個時也要確認", () => {
     expect(moveWidens(undefined, lists())).toHaveLength(1);

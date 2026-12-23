@@ -292,6 +292,26 @@ pub fn save(home: &Home, s: &State) -> Result<()> {
     home::write_state(home, STATE_FILE, s)
 }
 
+/// 等使用者檢視的 Environment 與提案寫好的時間 (epoch ms；讀不到時為 `None`)
+pub fn reviews(home: &Home) -> Vec<(String, Option<i64>)> {
+    let ready_at = |env: &str| {
+        let t = std::fs::symlink_metadata(proposal_dir(home, env))
+            .ok()?
+            .modified()
+            .ok()?;
+        i64::try_from(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis()).ok()
+    };
+    load(home)
+        .envs
+        .into_iter()
+        .filter(|(_, e)| e.phase == Phase::Review)
+        .map(|(env, _)| {
+            let at = ready_at(&env);
+            (env, at)
+        })
+        .collect()
+}
+
 /// 容器要不要掛可寫的複本 (`On` 與等待關閉中)
 pub fn editing(home: &Home, env: &str) -> bool {
     load(home)

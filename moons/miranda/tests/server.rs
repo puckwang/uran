@@ -283,6 +283,7 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
             json!({"project": "g/q", "iid": 4}),
         ),
         ("read_reports", r#"{"id":3}"#, json!({"id": 3})),
+        ("read_reports", r#"{"id":3,"job":61}"#, json!({"id": 3, "job": 61})),
         (
             "search_code",
             r#"{"project":"7","query":"fn main"}"#,
@@ -297,6 +298,17 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
             "request_package",
             r#"{"ecosystem":"npm","name":"left-pad","reason":"tests"}"#,
             json!({"ecosystem": "npm", "name": "left-pad", "reason": "tests"}),
+        ),
+        ("uran_info", "{}", json!({})),
+        (
+            "propose_setting",
+            r#"{"key":"gitlab.groups","value":["a","b"],"reason":"x"}"#,
+            json!({"key": "gitlab.groups", "value": ["a", "b"], "reason": "x"}),
+        ),
+        (
+            "propose_setting",
+            r#"{"key":"gitlab.groups","value":null,"reason":"x"}"#,
+            json!({"key": "gitlab.groups", "value": null, "reason": "x"}),
         ),
         (
             "request_related_mrs",

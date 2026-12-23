@@ -12,6 +12,7 @@ services:
       - ./:/src/core:ro
       - ../moons:/src/moons:ro          # build.rs 內嵌衛星原始碼
       - ../runtime:/src/runtime:ro      # 內嵌的 compose、agent、config
+      - ../docs:/src/docs:ro            # 內嵌給 agent 的使用文件 (src/skill.rs)
       - ../deny.toml:/src/deny.toml:ro
       - ../rustfmt.toml:/src/rustfmt.toml:ro
       - cargo-registry:/usr/local/cargo/registry

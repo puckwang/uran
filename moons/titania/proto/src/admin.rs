@@ -530,6 +530,59 @@ pub struct OutdatedEnv {
     pub sessions: u32,
 }
 
+/// `system.restart` 的動作
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RestartDo {
+    /// 等執行中的回合結束
+    Wait,
+    /// 立即，中斷執行中的回合
+    Now,
+    /// 取消等待中的重啟
+    Cancel,
+}
+
+/// `system.restart`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RestartAct {
+    pub action: RestartDo,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RestartPhase {
+    Idle,
+    /// 等執行中的回合結束，不開始新的回合
+    Waiting,
+    Running,
+}
+
+/// 最近一次重啟；成功時 `error` 為 `None`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RestartLast {
+    pub at_ms: u64,
+    pub auto: bool,
+    pub error: Option<String>,
+}
+
+/// `system.restart_status` 的結果
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RestartView {
+    /// 有設定要重啟才生效
+    pub needed: bool,
+    pub phase: RestartPhase,
+    /// 執行中的回合數 (立即重啟會中斷)
+    pub turns: u32,
+    /// 會重建所有服務 (WebUI 登出、session 的對外連線中斷)
+    pub services: bool,
+    /// WebUI 的登入方式改變 (開關、網址、帳號或密碼)：要重新登入
+    pub web: bool,
+    pub last: Option<RestartLast>,
+}
+
 /// agent 的一個程序 (指令已遮蔽秘密、清除控制字元、截斷)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

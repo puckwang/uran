@@ -3,7 +3,7 @@ import type { ChatView, TaskView } from "../src/api/types";
 import { eventText, isInternalEvent, isRepoTask, sourceCounts, sourceGroup, sourceLabel, taskChat, taskKind, threadOrder, waitingText } from "../src/lib/taskList";
 
 const task = (id: number, patch: Partial<TaskView> = {}): TaskView => ({ id, title: `t${id}`, body: "", status: "queued", source: "user", agent: null, untrusted: false, created: "2026-12-21T10:00:00Z", updated: "2026-12-21T10:00:00Z", ...patch });
-const chat = (id: string, patch: Partial<ChatView> = {}): ChatView => ({ id, agent: "main", environment: "default", origin: "web", state: "idle", task_id: null, title: `c-${id}`, turn: 1, created_ms: 0, updated_ms: 0, permit: null, ...patch });
+const chat = (id: string, patch: Partial<ChatView> = {}): ChatView => ({ id, agent: "main", environment: "default", origin: "web", state: "idle", task_id: null, title: `c-${id}`, turn: 1, created_ms: 0, updated_ms: 0, permits: [], ...patch });
 
 describe("任務頁：repo 任務不列", () => {
   it("clone、push 自動建的 repo 任務 (source 為 repo) 篩掉；其他來源保留 (大小寫不同不算)", () => {

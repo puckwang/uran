@@ -15,10 +15,10 @@ const entries: ConfigEntry[] = [
 const writable = (k: string) => entries.find((e) => e.key === k)?.writable === true;
 
 describe("設定表單", () => {
-  it("每個分頁的鍵不重複，且與 proto 的 93 個鍵相同 (三態權限一列兩個鍵)", () => {
+  it("每個分頁的鍵不重複，且與 proto 的 95 個鍵相同 (三態權限一列兩個鍵)", () => {
     const keys = Object.values(FORMS).flatMap((g: Group[]) => rowsOf(g).flatMap(rowKeys));
     expect(new Set(keys).size).toBe(keys.length);
-    expect(keys.length).toBe(93);
+    expect(keys.length).toBe(95);
   });
 
   it("三態權限：兩個鍵 ↔ 允許、詢問、拒絕", () => {
