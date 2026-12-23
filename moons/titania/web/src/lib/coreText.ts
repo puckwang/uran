@@ -366,6 +366,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(flow|run) [0-9]+ does not exist$/, (m) => (m[1] === "flow" ? "流程已不存在" : "這次執行的紀錄已不存在")],
   [new RegExp(`^step "(.*)": agent ${AGENT} does not exist$`, "s"), (m) => `步驟「${m[1]}」的 Agent ${m[2]} 不存在：換一個`],
   [/^step "(.*)" is still going, so it cannot be removed or change hands between you and an agent$/s, (m) => `步驟「${m[1]}」還沒做完：不能刪除，也不能改由你或 Agent 來做`],
+  [/^step "(.*)" already has a result, so its outcomes cannot change until it is over$/s, (m) => `步驟「${m[1]}」已經交出結果：做完之後才能改它的結果選項`],
   [/^this step is not waiting for you$/, () => "這一步已經不在等你確認"],
   [/^this step did not fail or reach its limit$/, () => "這一步已經沒有失敗，也沒有到次數上限"],
   [/^the step to go to is still going$/, () => "要跳到的步驟還在進行"],

@@ -1,6 +1,6 @@
 // 流程頁 (#/flows，docs/web/flows.md)：左側是流程與最近的執行，右側是畫布 (修改流程，或看一次執行)。
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { AgentView, FlowDef, FlowList, FlowRunDetail, FlowView } from "../api/types";
 import { AddDialog, type Errors } from "../components/AddDialog";
@@ -9,7 +9,7 @@ import { EdgeEditor, FlowSettings, Jump, NodeEditor, StepHistory, type RunAct } 
 import { Icon } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
 import { Btn, Confirm, Dot, Field, FormSkeleton, LoadFailed, MessageBar, Txt } from "../components/ui";
-import { addNode, checkBody, checkFlow, checkLabel, connect, defBody, lastStep, MAX_NODES, MAX_TEXT, needsYou, runState, template, TEMPLATES, type Template } from "../lib/flows";
+import { addNode, checkBody, checkFlow, checkLabel, connect, defBody, lastStep, MAX_NODES, MAX_TEXT, needsYou, runState, template, TEMPLATES, waiting, type Template } from "../lib/flows";
 import { shortTime } from "../lib/format";
 import { go, href, type FlowOpen } from "../lib/router";
 import { clean } from "../lib/text";
@@ -122,19 +122,22 @@ function Editor({ from, agents, onSaved }: { from: Source; agents: string[]; onS
   useUnsaved(dirty ? 1 : 0);
   const problem = checkFlow(def);
   const nameError = checkLabel(name);
+  const latest = useRef({ name, def });
+  latest.current = { name, def };
   const save = async () => {
     const next = { name: nfc(name).trim(), def: defBody(def) };
     await act.run(async () => {
       const saved = await api<{ id: number; rev: number }>("/api/flows/save", { method: "POST", body: { ...(first.id === null ? {} : { id: first.id, rev: first.rev }), ...next } });
       onSaved();
-      if (first.id === null) {
+      if (first.id === null && latest.current.def === def && latest.current.name === name) {
         discardUnsaved();
         go({ page: "flows", open: { kind: "flow", id: saved.id } }, true);
         return;
       }
       setFirst({ ...saved, ...next });
-      setName(next.name);
-      setDef(next.def);
+      // 儲存中又改過的不蓋掉
+      setName((s) => (s === name ? next.name : s));
+      setDef((d) => (d === def ? next.def : d));
     }, "已儲存");
   };
   return (
@@ -277,11 +280,12 @@ function Run({ id, agents }: { id: number; agents: string[] }) {
   const act = useAction();
   const [picked, setPicked] = useState<Picked>(null);
   const [editing, setEditing] = useState(false);
-  // 需要你的步驟自動開啟：等到的那一刻才換，不蓋掉你正在看的
+  // 需要你的步驟自動開啟：等到的那一刻才換；正在處理的還在等時不換，寫到一半的說明不會不見
   const you = data && needsYou(data);
+  const all = data ? waiting(data).join(" ") : "";
   useEffect(() => {
-    if (you) setPicked({ node: you });
-  }, [you]);
+    if (you) setPicked((p) => (p !== null && "node" in p && all.split(" ").includes(p.node) ? p : { node: you }));
+  }, [you, all]);
   if (data === null) return <div className="fl-main">{error === null ? <FormSkeleton rows={4} /> : <LoadFailed error={error} onRetry={reload} />}</div>;
   const send = (a: RunAct, done?: string) =>
     act.run(() => api("/api/flows/act", { method: "POST", body: { id, do: a } }), done).then((ok) => {

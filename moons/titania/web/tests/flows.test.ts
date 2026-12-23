@@ -3,7 +3,7 @@ import flowsCmdRs from "../../../../core/src/commands/flows.rs?raw";
 import flowsRs from "../../../../core/src/flows.rs?raw";
 import protoRs from "../../proto/src/flows.rs?raw";
 import type { FlowDef, FlowRunDetail } from "../src/api/types";
-import { addNode, bounds, checkBody, checkFlow, checkLabel, connect, cut, defBody, END, endAt, hit, lines, MAX_DO, MAX_EDGES, MAX_LABEL, MAX_NODES, MAX_OUTCOMES, MAX_POS, MAX_RUNS, MAX_SEATS, MAX_TEXT, needsYou, NODE_H, NODE_W, patchNode, removeNode, snap, template, TEMPLATES, walked } from "../src/lib/flows";
+import { addNode, bounds, checkBody, checkFlow, checkLabel, connect, cut, defBody, END, endAt, hit, lines, MAX_DO, MAX_EDGES, MAX_LABEL, MAX_NODES, MAX_OUTCOMES, MAX_POS, MAX_RUNS, MAX_SEATS, MAX_TEXT, needsYou, NODE_H, NODE_W, patchNode, removeNode, snap, template, TEMPLATES, waiting, walked } from "../src/lib/flows";
 import { errorText, noticeText } from "../src/lib/coreText";
 
 const AGENTS = ["main", "dev", "qa", "ops"];
@@ -78,14 +78,19 @@ describe("修改流程", () => {
     expect(connect(std(), "nope", "dev")).toEqual(std());
   });
 
-  it("結果改名時連線跟著改；拿掉結果、換成由你做時連線留著", () => {
+  it("結果改名時連線跟著改；拿掉結果、換人做時不會兩條都走", () => {
     const whens = (d: FlowDef, id: string) => d.edges.filter((e) => e.from === id).map((e) => e.when);
     expect(whens(patchNode(std(), "review", { outcomes: ["好", "退回"] }), "review")).toEqual(["好", "退回"]);
     const none = patchNode(std(), "review", { outcomes: [] });
-    expect(whens(none, "review")).toEqual([null, null]);
+    expect(none.edges.filter((e) => e.from === "review")).toEqual([{ from: "review", to: "me", when: null }]);
     const mine = patchNode(std(), "review", { agents: [] });
     expect(mine.nodes[2]).toMatchObject({ outcomes: [], need: null });
-    expect(whens(mine, "review")).toEqual([null, null]);
+    expect(whens(mine, "review")).toEqual(["yes", "no"]);
+    const back = patchNode(mine, "review", { agents: ["main"] });
+    expect([back.nodes[2]!.outcomes, whens(back, "review")]).toEqual([["通過", "退回"], ["通過", "退回"]]);
+    const more = connect(patchNode(std(), "review", { outcomes: ["通過", "退回", "重想"] }), "review", "plan");
+    const less = patchNode(more, "review", { outcomes: ["通過", "重想"] });
+    expect(less.edges.filter((e) => e.from === "review").map((e) => [e.when, e.to])).toEqual([["通過", "me"], ["重想", "plan"]]);
     // 人數：投票時才有，不超過 Agent 數
     const three = patchNode(std(), "review", { agents: ["main", "dev", "qa"] });
     expect(three.nodes[2]!.need).toBe(2);
@@ -132,6 +137,9 @@ describe("執行", () => {
 
   it("走過的連線、需要你的步驟", () => {
     expect([...walked(run("waiting"))]).toEqual(["plan>dev", "plan>me", "me>end"]);
+    const two = run("waiting");
+    two.steps = [step("review", "wait", []), step("me", "wait", [])];
+    expect([waiting(two), waiting(run("running"))]).toEqual([["review", "me"], []]);
     expect(["waiting", "failed", "running", "stopped"].map((s) => needsYou(run(s)))).toEqual(["me", "dev", null, null]);
   });
 
@@ -151,6 +159,7 @@ describe("執行", () => {
       expect(core, e).toContain(e);
       expect(errorText(e), e).toMatch(/[一-龥]/);
     }
-    for (const e of ["there are already 100 flows; remove some first", "there are already 50 runs going; stop some first", "flow 3 does not exist", "run 3 does not exist", 'step "a": agent dev does not exist', 'step "a" is still going, so it cannot be removed or change hands between you and an agent']) expect(errorText(e), e).toMatch(/[一-龥]/);
+    expect(core).toContain("already has a result, so its outcomes cannot change until it is over");
+    for (const e of ["there are already 100 flows; remove some first", "there are already 50 runs going; stop some first", "flow 3 does not exist", "run 3 does not exist", 'step "a": agent dev does not exist', 'step "a" is still going, so it cannot be removed or change hands between you and an agent', 'step "a" already has a result, so its outcomes cannot change until it is over']) expect(errorText(e), e).toMatch(/[一-龥]/);
   });
 });

@@ -466,13 +466,29 @@ impl Run {
             self.begin(i, now);
             return Ok(());
         }
+        // 依目前的流程：換過的 Agent 從頭開始，拿掉的不再做
+        let agents: Vec<String> = self
+            .def
+            .node(node)
+            .map(|n| n.agents.iter().map(|a| a.as_str().to_string()).collect())
+            .unwrap_or_default();
         let s = &mut self.steps[i];
         s.state = StepState::Run;
         s.ended_ms = None;
-        for x in s.seats.iter_mut().filter(|x| !x.done) {
-            x.retried = false;
-            x.again();
+        let mut old = std::mem::take(&mut s.seats);
+        for a in &agents {
+            let mut x = match old.iter().position(|x| x.agent == *a) {
+                Some(k) => old.swap_remove(k),
+                None => Seat::new(a),
+            };
+            if !x.done {
+                x.retried = false;
+                x.again();
+            }
+            s.seats.push(x);
         }
+        // 失敗的都拿掉了：剩下的已經做完
+        self.settle(i, now);
         Ok(())
     }
 
@@ -525,11 +541,13 @@ impl Run {
         Ok(chats)
     }
 
-    pub fn resume(&mut self) -> Result<()> {
+    pub fn resume(&mut self, now: i64) -> Result<()> {
         if !self.stopped {
             return Err(Error::new("this run is not stopped"));
         }
         self.stopped = false;
+        // 停止時改過流程：等著的步驟可能已經可以開始
+        self.advance(now);
         Ok(())
     }
 
@@ -547,6 +565,13 @@ impl Run {
             if !kept {
                 return Err(Error::new(format!(
                     "step \"{name}\" is still going, so it cannot be removed or change hands between you and an agent"
+                )));
+            }
+            // 交出的結果照原本的選項算
+            let same = old.map(|o| &o.outcomes) == def.node(&s.node).map(|n| &n.outcomes);
+            if !same && s.seats.iter().any(|x| x.given && x.error.is_none()) {
+                return Err(Error::new(format!(
+                    "step \"{name}\" already has a result, so its outcomes cannot change until it is over"
                 )));
             }
         }
@@ -1054,7 +1079,7 @@ pub mod tests {
         assert_eq!(r.stop().unwrap(), ["cy"]);
         assert!(r.todo().next().is_none() && r.stop().is_err());
         assert!(r.give("cy", None, "x").is_err() && r.retry("a", 1).is_err());
-        r.resume().unwrap();
+        r.resume(1).unwrap();
         assert_eq!(r.todo().count(), 1);
         begin(&mut r, (0, 1), "cy");
         r.interrupted((0, 1), 1);
@@ -1110,6 +1135,69 @@ pub mod tests {
     }
 
     /// 整次的步數上限：迴圈以外的也算
+    /// 失敗後換 Agent、拿掉失敗的 Agent 再試；停止時改的流程在繼續後生效；已有結果的步驟不能改選項
+    #[test]
+    fn edits_take_effect_on_retry_and_resume() {
+        let one = |agents: &[&str], outs: &[&str]| {
+            let edges: Vec<(&str, &str, Option<&str>)> = match outs {
+                [] => vec![("dev", "end", None)],
+                all => all.iter().map(|o| ("dev", "end", Some(*o))).collect(),
+            };
+            let need = (agents.len() > 1 && !outs.is_empty()).then_some(1);
+            def(2, vec![node("dev", agents, outs, need, false)], &edges)
+        };
+        let agents = |r: &Run| -> Vec<String> { r.steps[0].seats.iter().map(|s| s.agent.clone()).collect() };
+        let mut r = Run::new(one(&["dev"], &[]), 0);
+        r.fail((0, 0), "agent dev does not exist", 1);
+        r.edit(one(&["dev2"], &[]), 1).unwrap();
+        r.retry("dev", 1).unwrap();
+        assert_eq!(agents(&r), ["dev2"]);
+        assert_eq!(r.steps[0].seats[0].todo, Some(Todo::First));
+
+        let mut r = Run::new(one(&["a", "b"], &["ok", "back"]), 0);
+        let s = r.seat_mut((0, 0)).unwrap();
+        (s.chat, s.todo) = (Some("c".into()), None);
+        r.give("c", Some("ok"), "x").unwrap();
+        let e = r.edit(one(&["a", "b"], &["good", "back"]), 1).unwrap_err();
+        assert!(e.0.contains("already has a result"), "{}", e.0);
+        r.turn_ended((0, 0), 1);
+        r.fail((0, 1), "gone", 1);
+        assert!(r.edit(one(&["a", "b"], &["back", "ok"]), 1).is_err());
+        r.edit(one(&["a"], &["ok", "back"]), 1).unwrap();
+        r.retry("dev", 1).unwrap();
+        assert_eq!((agents(&r), r.status()), (vec!["a".to_string()], Status::Done));
+
+        // plan → a、b → join (等全部)；b 沒走到，停止時改成不用等全部
+        let join = |all: bool| {
+            def(
+                2,
+                vec![
+                    node("plan", &["main"], &["x", "y"], None, false),
+                    node("a", &["main"], &[], None, false),
+                    node("b", &["main"], &[], None, false),
+                    node("join", &["main"], &[], None, all),
+                ],
+                &[
+                    ("plan", "a", Some("x")),
+                    ("plan", "b", Some("y")),
+                    ("a", "join", None),
+                    ("b", "join", None),
+                    ("join", "end", None),
+                ],
+            )
+        };
+        let mut r = Run::new(join(true), 0);
+        play(&mut r, "plan", &[Some("x")]);
+        play(&mut r, "a", &[None]);
+        assert_eq!(r.status(), Status::Stuck);
+        r.stop().unwrap();
+        r.edit(join(false), 1).unwrap();
+        assert!(r.open_step("join").is_none());
+        r.resume(1).unwrap();
+        assert_eq!(r.status(), Status::Running);
+        assert!(r.open_step("join").is_some());
+    }
+
     #[test]
     fn a_run_has_a_total_limit() {
         let ring: Vec<String> = (0..30).map(|i| format!("n{i}")).collect();

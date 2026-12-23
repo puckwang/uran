@@ -110,20 +110,27 @@ export function connect(d: FlowDef, from: string, to: string): FlowDef {
   return out.some((e) => e.to === to && (e.when === null || sameEdge(e, edge))) ? d : { ...d, edges: [...d.edges, edge] };
 }
 
-/** 改步驟；結果改名時連線跟著改，拿掉的結果與改由別人做時連線改成每次都走 */
+/** 改步驟；連線跟著結果走。拿掉的結果連線一起拿掉：改成每次都走的話，通過與退回會同時走 */
 export function patchNode(d: FlowDef, id: string, p: Partial<FlowNode>): FlowDef {
   const old = d.nodes.find((n) => n.id === id);
   if (!old) return d;
   const next = { ...old, ...p };
-  if (human(next)) Object.assign(next, { outcomes: [], need: null });
+  const handed = human(old) !== human(next);
+  if (human(next)) next.outcomes = [];
+  // 由你改成 Agent：同意、退回變成它的結果
+  else if (handed && next.outcomes.length === 0 && d.edges.some((e) => e.from === id && e.when !== null)) next.outcomes = ["通過", "退回"];
   const votes = next.agents.length > 1 && next.outcomes.length > 0;
   next.need = votes ? Math.min(next.need ?? Math.floor(next.agents.length / 2) + 1, next.agents.length) : null;
   const [was, now] = [results(old), results(next)];
-  const renamed = was.length === now.length && human(old) === human(next);
-  const edges = d.edges.map((e) => {
-    if (e.from !== id || e.when === null) return e;
-    const when = renamed ? (now[was.indexOf(e.when)] ?? null) : now.includes(e.when) ? e.when : null;
-    return { ...e, when };
+  const byPlace = handed || was.length === now.length;
+  const always = d.edges.some((e) => e.from === id && e.when === null);
+  // 沒有結果了：只留第一條
+  const kept = always ? undefined : d.edges.find((e) => e.from === id);
+  const edges = d.edges.flatMap((e): FlowEdge[] => {
+    if (e.from !== id || e.when === null) return [e];
+    if (now.length === 0) return e === kept ? [{ ...e, when: null }] : [];
+    const when = byPlace ? now[was.indexOf(e.when)] : now.find((r) => r === e.when);
+    return when === undefined ? [] : [{ ...e, when }];
   });
   return { ...d, nodes: d.nodes.map((n) => (n.id === id ? next : n)), edges: edges.filter((e, i) => edges.findIndex((x) => sameEdge(x, e)) === i) };
 }
@@ -354,6 +361,12 @@ export const lastStep = (r: FlowRunDetail, node: string): FlowStep | undefined =
 export function needsYou(r: FlowRunDetail): string | null {
   const want = { waiting: "wait", limit: "limit", failed: "failed" }[r.run.status];
   return want === undefined ? null : (r.steps.filter((s) => s.state === want).at(-1)?.node ?? null);
+}
+
+/** 每個還在等使用者的步驟 (分頭進行時可能不只一個) */
+export function waiting(r: FlowRunDetail): string[] {
+  const one = needsYou(r);
+  return one === null ? [] : r.def.nodes.map((n) => n.id).filter((id) => id === one || (r.run.status !== "stopped" && lastStep(r, id)?.state === "wait"));
 }
 
 /** 走過的連線 (`from>to`) */
