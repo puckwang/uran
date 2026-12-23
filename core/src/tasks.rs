@@ -46,6 +46,8 @@ pub mod checklists;
 pub mod dashboard;
 #[path = "gitlab_watch.rs"]
 pub mod gitlab_watch;
+#[path = "handoffs.rs"]
+pub mod handoffs;
 #[path = "schedules.rs"]
 pub mod schedules;
 #[path = "usage_stats.rs"]
@@ -1523,6 +1525,8 @@ impl Store {
             exec("UPDATE self_tunings SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE chat_runs SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE schedules SET agent = ?2 WHERE agent = ?1")?;
+            exec("UPDATE handoffs SET from_agent = ?2 WHERE from_agent = ?1")?;
+            exec("UPDATE handoffs SET to_agent = ?2 WHERE to_agent = ?1")?;
             let ids: Vec<i64> = {
                 let mut q = self
                     .conn

@@ -1085,27 +1085,31 @@ pub struct KeySpot {
     pub kind: &'static str,
 }
 
-/// 只留 `keep` 的字元，並記下每個 byte 在 `body` 的第幾行
-fn kept(body: &str, keep: impl Fn(char) -> bool) -> (String, Vec<u64>) {
-    let (mut out, mut lines, mut line) = (String::new(), Vec::new(), 1);
+/// `body` 只留 `keep` 的字元之後，`at` (byte 位置，遞增) 各在原文的第幾行。
+/// 不為每個 byte 記行號：交接的檔案可以有 20 MiB
+fn lines_at(body: &str, keep: impl Fn(char) -> bool, at: &[usize]) -> Vec<u64> {
+    let (mut out, mut line, mut len) = (Vec::with_capacity(at.len()), 1, 0);
     for c in body.chars() {
+        if out.len() == at.len() {
+            break;
+        }
         if keep(c) {
-            out.push(c);
-            lines.resize(out.len(), line);
+            len += c.len_utf8();
+            while at.get(out.len()).is_some_and(|&i| i < len) {
+                out.push(line);
+            }
         }
         if c == '\n' {
             line += 1;
         }
     }
-    (out, lines)
+    out
 }
 
 /// key 形狀的位置 (依行排序，同一行同一類只列一次)：push 會擋的一律算 (`text`)，前綴不分大小寫；
 /// `compact` (去掉空白) 找出以空白、換行切開的 key。
 /// 去掉空白後一般的句子也會連成一長串 (「glpat- prefix and other tokens」)：除了 `sk-ant-`，要含數字才算
 pub fn key_spots(body: &str) -> Vec<KeySpot> {
-    let (text, text_lines) = kept(body, |c| !is_unsafe(c));
-    let (compact, compact_lines) = kept(body, |c| !c.is_whitespace() && !is_unsafe(c));
     let key = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
     let runs = |s: &str, prefix: &str, min: usize, digit: bool| {
         s.match_indices(prefix)
@@ -1116,7 +1120,6 @@ pub fn key_spots(body: &str) -> Vec<KeySpot> {
             .map(|(i, _)| i)
             .collect::<Vec<usize>>()
     };
-    let (lower, lower_compact) = (text.to_ascii_lowercase(), compact.to_ascii_lowercase());
     let aws = |s: &str, digit: bool| {
         s.match_indices(AWS_KEY.0)
             .filter(|(i, m)| {
@@ -1132,19 +1135,37 @@ pub fn key_spots(body: &str) -> Vec<KeySpot> {
     };
     let at = |s: &str, mark: &str| s.match_indices(mark).map(|(i, _)| i).collect::<Vec<usize>>();
     let mut out = Vec::new();
-    let mut add = |kind: &'static str, found: Vec<usize>, lines: &[u64]| {
-        out.extend(found.into_iter().map(|i| KeySpot { line: lines[i], kind }));
+    let mut add = |mut found: Vec<(usize, &'static str)>, keep: fn(char) -> bool| {
+        found.sort_unstable();
+        let at: Vec<usize> = found.iter().map(|(i, _)| *i).collect();
+        let lines = lines_at(body, keep, &at);
+        out.extend(found.iter().zip(lines).map(|(&(_, kind), line)| KeySpot { line, kind }));
     };
-    for (p, n) in KEY_SHAPES {
-        add(p, runs(&lower, p, n, false), &text_lines);
-        add(p, runs(&lower_compact, p, n, p != "sk-ant-"), &compact_lines);
-    }
-    add("PRIVATE KEY", at(&text, KEY_MARK), &text_lines);
+    let named = |kind: &'static str, found: Vec<usize>| found.into_iter().map(move |i| (i, kind));
+    let shapes = |lower: &str, digit: bool| -> Vec<(usize, &'static str)> {
+        KEY_SHAPES
+            .iter()
+            .flat_map(|&(p, n)| named(p, runs(lower, p, n, digit && p != "sk-ant-")))
+            .collect()
+    };
+    // 一次只留一份複本
+    let visible: fn(char) -> bool = |c| !is_unsafe(c);
+    let mut text: String = body.chars().filter(|&c| visible(c)).collect();
+    let mut found: Vec<_> = named("PRIVATE KEY", at(&text, KEY_MARK)).collect();
+    found.extend(named(AWS_KEY.0, aws(&text, false)));
+    text.make_ascii_lowercase();
+    found.extend(shapes(&text, false));
+    drop(text);
+    add(found, visible);
+    let solid: fn(char) -> bool = |c| !c.is_whitespace() && !is_unsafe(c);
+    let mut compact: String = body.chars().filter(|&c| solid(c)).collect();
+    let mut found: Vec<_> = named(AWS_KEY.0, aws(&compact, true)).collect();
     if compact.contains("-----BEGIN") {
-        add("PRIVATE KEY", at(&compact, "PRIVATEKEY-----"), &compact_lines);
+        found.extend(named("PRIVATE KEY", at(&compact, "PRIVATEKEY-----")));
     }
-    add(AWS_KEY.0, aws(&text, false), &text_lines);
-    add(AWS_KEY.0, aws(&compact, true), &compact_lines);
+    compact.make_ascii_lowercase();
+    found.extend(shapes(&compact, true));
+    add(found, solid);
     out.sort();
     out.dedup();
     out
@@ -1889,6 +1910,13 @@ mod tests {
         assert_eq!(
             spots("x\n-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"),
             [(2, "PRIVATE KEY"), (4, "PRIVATE KEY")]
+        );
+        // 空白、看不見的字元與多 byte 字元不影響行號
+        assert_eq!(
+            spots(&format!(
+                "字\u{200B} \n\n\u{200B}字 glpat- {run}\nAKIAABCDEFGHIJKLMN01\n"
+            )),
+            [(3, "glpat-"), (4, "AKIA")]
         );
         // key 形狀不算已設定的秘密；已設定的以原文、換行切開、base64、hex 都認得
         let secret = format!("glpat-{run}");

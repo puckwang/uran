@@ -77,6 +77,8 @@ const TOOL: Record<string, string> = {
   list_peers: "其他 Thread",
   send_peer: "傳訊息給其他 Thread",
   read_peers: "讀取其他 Thread 的訊息",
+  share_files: "交接檔案",
+  list_handoffs: "收到的檔案",
   report: "回報進度",
   approve_request: "代為核准",
   set_title: "改標題",

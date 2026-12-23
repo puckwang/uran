@@ -27,6 +27,7 @@ pub mod envs;
 mod forward;
 mod github;
 mod gitlab_src;
+mod handoff;
 mod learn;
 mod monitor;
 pub mod oberon;
@@ -239,6 +240,7 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
         ("URAN_WORKSPACE", agent::workspace_path(cfg)?.display().to_string()),
         ("URAN_AGENT_HOME", agent_home.display().to_string()),
         ("URAN_MIRRORS", agent::mirrors_path(home).display().to_string()),
+        ("URAN_HANDOFF", handoff::dir(home).display().to_string()),
         (
             "URAN_AGENT_CLAUDE",
             agent::agent_claude_path(home).display().to_string(),

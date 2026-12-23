@@ -509,6 +509,8 @@ export interface AgentDetail {
   permission_mode: string | null;
   /** 這個 Agent 的對話能開 Thread 指揮的其他 Agent；`["*"]` 為全部 */
   coordinates: string[];
+  /** 可以把檔案交給哪些 Agent；`["*"]` 為全部；舊版 core 省略 */
+  handoff_to?: string[];
   /** 開著的工作模式 (`coordinate`、`tasks`；對話一律開著)；省略時由前端依 coordinates 推定 (lib/modes) */
   modes?: string[];
   /** Thread 最多幾層 (1 到 3)；省略為 1 */

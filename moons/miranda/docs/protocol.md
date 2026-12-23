@@ -8,7 +8,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 |---|---|
 | `initialize` | protocol 版本 `2025-06-18`、`2025-03-26`、`2024-11-05` |
 | `ping` | — |
-| `tools/list` | 下表的 43 個 tool 與 `permission_prompt`；指揮用的 6 個 (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，Thread 互傳訊息的 3 個 (`list_peers`、`send_peer`、`read_peers`) 只在它回報 `peers` 為 `true` 時列出；core 沒連線、5 秒內沒回覆、拒絕或格式不對時不列 |
+| `tools/list` | 下表的 45 個 tool 與 `permission_prompt`；指揮用的 6 個 (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，Thread 互傳訊息的 3 個 (`list_peers`、`send_peer`、`read_peers`) 只在它回報 `peers` 為 `true` 時列出，交接檔案的 2 個 (`share_files`、`list_handoffs`) 只在它回報 `handoff` 為 `true` 時列出；core 沒連線、5 秒內沒回覆、拒絕或格式不對時不列 |
 | `tools/call` | 見下表 |
 | 沒有 `id` 的 notification | 回 202，不處理 |
 
@@ -97,6 +97,9 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `list_peers` | 無 | `peers`：同一棵樹可以互傳的 Thread | |
 | `send_peer` | `thread_id`：小寫 UUID；`text`：1..=4000 字元，不可只有空白 | `thread_id`、`state` | |
 | `read_peers` | 無 | `messages`：還沒讀過的；`more`：還有沒回傳的 | |
+| `share_files` | `to`：Agent 名稱；`files`：1..=20 個路徑，各 1..=1024 bytes；`note` (選填)：≤ 500 字元 | `id`、`to`、`path`、`files`、`expires_at` | 130 秒 |
+| | | `to` 不在 `handoff_to`、路徑或內容不合規定、處理過不受信任的任務、不是來自自己的 Environment 時拒絕 | |
+| `list_handoffs` | 無 | `handoffs`：`id`、`from`、`note`、`path`、`files`、`created_at`、`expires_at` | |
 | `report` | `status`：`review_ready`、`blocked`、`note`；`summary`：1..=4000 字元 | `{}` | |
 | `set_title` | `title`：1..=60 字元、一行，不含控制、bidi、零寬字元 | `title`、`applied` | |
 | | | 只有 Thread 的回合能用 | |
@@ -243,7 +246,7 @@ core → miranda  {"id":1,"ok":true,"result":{…}}
                 {"id":1,"ok":false,"error":"task 3 is not queued"}
 ```
 
-`tools/list` 對 core 是 op `agent_modes` (args 為 `{}`，不帶 `source`)，回 `{"modes": [...], "peers": bool}`：`X-Uran-Agent` 那個 Agent 的工作模式 (設定外的名稱為空)，與這個 session 是不是可以互傳訊息的 Thread。不是 tool，agent 直接呼叫時拒絕。
+`tools/list` 對 core 是 op `agent_modes` (args 為 `{}`，不帶 `source`)，回 `{"modes": [...], "peers": bool, "handoff": bool}`：`X-Uran-Agent` 那個 Agent 的工作模式 (設定外的名稱為空)，這個 session 是不是可以互傳訊息的 Thread，與這個 Agent 能不能交接檔案。不是 tool，agent 直接呼叫時拒絕。
 
 `permission_prompt` 對 core 是兩個 op：先 `permit_ask` (args 為 tool 的參數)，回 `{"request_id": …}`；之後每秒 `permit_poll` (args 為 `{"request_id": …}`)，回 `{"pending": true}` 或答案。core 只對執行中的 WebUI 對話回合 (`session`)、來自它的 Environment 的 IP (`source`) 建立詢問，一段對話一次一個；10 分鐘沒有回答時答案為 deny。miranda 只轉送 `behavior` 與 `updatedInput` (allow 時必須是 object) 或 `message`。
 

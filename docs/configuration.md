@@ -15,6 +15,7 @@
 ├── agents/<名稱>/           Agent 的 Tool 權限 (agent 唯讀)
 ├── environments/<名稱>/     Environment 的 CLAUDE.md 與 settings.json
 ├── claude/                  全域的 Claude 設定 (agent 唯讀)
+├── handoff/                 Agent 之間交接的檔案 (`<id>/`，只有 core 寫入，agent 唯讀，7 天後刪除)
 ├── mirrors/                 GitLab 專案的 bare mirror (oberon 可寫、agent 唯讀)
 └── build/                   由 binary 寫出的 compose、設定與衛星原始碼
 
@@ -79,6 +80,7 @@
 | `claude/` 的使用者設定 | 唯讀 | 複本，可寫 | — | — |
 | `agents/`、自己 Environment 的 CLAUDE.md 與 settings.json | 唯讀 | — | — | — |
 | `mirrors/` → `/mirrors` | 唯讀 | — | 可寫 | — |
+| `handoff/` → `/handoff` | 唯讀 | — | — | — |
 | `github/` 的暫存目錄 → `/out` | — | — | — | 可寫，只在執行的那一次 |
 
 | `build/` 產生的設定 | 掛給 |
@@ -91,7 +93,7 @@
 | workspace 根目錄的 `CLAUDE.md`、`CLAUDE.local.md`、`.claude` | agent，以唯讀空檔佔住 |
 
 - 「讓 Agent 修改」生效中的掛載見[Claude 設定的層級](claude-settings.md#讓-agent-修改-environment-的-claude-設定)。
-- agent 與編輯容器的掛載建立後以 mountinfo 驗證。`/mirrors` 要恰好一筆且唯讀，編輯容器不可有 `/mirrors`。
+- agent 與編輯容器的掛載建立後以 mountinfo 驗證。`/mirrors`、`/handoff` 要恰好各一筆且唯讀，編輯容器不可有這兩個。
 
 | volume | 掛給 |
 |---|---|
@@ -259,6 +261,10 @@ flowchart LR
     - 最多 16 個，要已存在，不能是自己或重複；`*` 只能單獨一項
     - 沒開 `coordinate` 時沒有作用
     - 新增或改成 `*` 屬於放寬；Agent 刪除時自動移除，改名時跟著改
+- `handoff_to` (預設 空)：可以用 [`share_files`](mcp-tools.md#交接檔案) 把檔案交給哪些 Agent
+    - 空為不能交接；`["*"]` 為全部；名稱的規則同 `coordinates`
+    - 只限這個方向，對方要交回來時另外設定
+    - 新增或改成 `*` 屬於放寬；在 WebUI 的 Agent 頁改，Agent 不能自己改。tool 清單下一個 session 生效
 - `thread_depth` (預設 `1`)：Thread 最多幾層，1..=3；`1` 為 Thread 不再開 Thread。以整棵樹最上層主對話的 Agent 為準 (見 [Thread 的層數](web/threads.md#層數))。變大屬於放寬
 - `effort` (省略為 Claude Code 的預設)：`low`、`medium`、`high`、`xhigh`、`max` 之一，以 `CLAUDE_CODE_EFFORT_LEVEL` 寫進 session.json 的 `env`，session 與回合都帶；可用的值依 Claude Code 的版本
 - `approves` (省略為預設：下列全部，扣掉 `push_force`、`package`、`claude_files`)：它的主對話可以代你核准 Thread 的哪些請求 ([`approve_request`](mcp-tools.md#thread))，空清單為關閉。WebUI 的 Agent 頁可改；多了名稱屬於放寬
