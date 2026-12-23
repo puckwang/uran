@@ -117,6 +117,7 @@ function ChatRow({ c, on, now, threads, fold, nested = false }: { c: ChatView; o
           {planText(c.plan) !== "" && <span className="sr-only">{planText(c.plan)}</span>}
           <span>· {clean(c.agent)}</span>
           {c.origin === "auto" && <span>· Auto</span>}
+          {c.origin === "flow" && <span>· 流程</span>}
           {threads > 0 && <span>· {threads} 段 Thread</span>}
           {(c.parent ?? null) !== null && !nested && <span>· Thread</span>}
           {c.task_id !== null && <span>· #{c.task_id}</span>}
@@ -330,12 +331,12 @@ function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => s
   return (
     <div className="ch-notice">
       {lines.map((l, i) => {
-        if (l.kind === "schedule" || l.kind === "wake" || l.kind === "watch") {
+        if (l.kind === "schedule" || l.kind === "flow" || l.kind === "wake" || l.kind === "watch") {
           return (
             <p key={i} className="ch-timed">
-              <Icon name={l.kind === "schedule" ? "clock" : "bell"} size={14} />
+              <Icon name={l.kind === "schedule" ? "clock" : l.kind === "flow" ? "flow" : "bell"} size={14} />
               <span>
-                {l.kind === "schedule" ? "排程" : l.kind === "watch" ? "盯的 MR 有變動" : "Agent 設定的喚醒"}：<Txt value={l.title} />
+                {l.kind === "schedule" ? "排程" : l.kind === "flow" ? "流程的步驟" : l.kind === "watch" ? "盯的 MR 有變動" : "Agent 設定的喚醒"}：<Txt value={l.title} />
               </span>
             </p>
           );

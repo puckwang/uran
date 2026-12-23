@@ -1,0 +1,368 @@
+// 流程頁 (#/flows，docs/web/flows.md)：左側是流程與最近的執行，右側是畫布 (修改流程，或看一次執行)。
+
+import { useEffect, useState } from "react";
+import { api } from "../api/client";
+import type { AgentView, FlowDef, FlowList, FlowRunDetail, FlowView } from "../api/types";
+import { AddDialog, type Errors } from "../components/AddDialog";
+import { FlowCanvas, type Picked } from "../components/FlowCanvas";
+import { EdgeEditor, FlowSettings, Jump, NodeEditor, StepHistory, type RunAct } from "../components/FlowPanel";
+import { Icon } from "../components/Icon";
+import { POLL } from "../components/OverviewContext";
+import { Btn, Confirm, Dot, Field, FormSkeleton, LoadFailed, MessageBar, Txt } from "../components/ui";
+import { addNode, checkBody, checkFlow, checkLabel, connect, defBody, lastStep, MAX_NODES, MAX_TEXT, needsYou, runState, template, TEMPLATES, type Template } from "../lib/flows";
+import { shortTime } from "../lib/format";
+import { go, href, type FlowOpen } from "../lib/router";
+import { clean } from "../lib/text";
+import { discardUnsaved, useUnsaved } from "../lib/unsaved";
+import { useAction, useApi } from "../lib/useApi";
+import { nfc } from "../lib/validate";
+import { useNarrow } from "../lib/viewport";
+
+export function Flows({ open }: { open: FlowOpen | null }) {
+  const list = useApi<FlowList>("/api/flows", { ...POLL, keep: true });
+  const names = (useApi<AgentView[]>("/api/agents", POLL).data ?? []).map((a) => a.name);
+  const narrow = useNarrow();
+  const same = (o: FlowOpen) => open !== null && open.kind === o.kind && ("id" in open ? open.id : 0) === ("id" in o ? o.id : 0);
+  const now = Date.now();
+  const flows = list.data?.flows ?? [];
+  const runs = list.data?.runs ?? [];
+  return (
+    <div className="page fl-page">
+      <div className="title">
+        {narrow && open !== null && (
+          <a className="btn sm" href={href({ page: "flows", open: null })} aria-label="回到清單">
+            <Icon name="left" />
+          </a>
+        )}
+        <h1>流程</h1>
+        <span className="sp" />
+        {!(narrow && open !== null) && (
+          <Btn primary={open === null} onClick={() => go({ page: "flows", open: { kind: "new" } })}>
+            <Icon name="add" />
+            新增流程
+          </Btn>
+        )}
+      </div>
+      <div className="fl-cols">
+        {!(narrow && open !== null) && (
+          <nav className="fl-list" aria-label="流程與執行">
+            {list.data === null && list.error !== null && <LoadFailed error={list.error} onRetry={list.reload} />}
+            {flows.map((f) => (
+              <a key={f.id} href={href({ page: "flows", open: { kind: "flow", id: f.id } })} aria-current={same({ kind: "flow", id: f.id }) ? "page" : undefined}>
+                <Txt value={f.name} />
+                <span className="dim">{f.steps} 步</span>
+              </a>
+            ))}
+            {list.data !== null && flows.length === 0 && <p className="dim">還沒有流程</p>}
+            {runs.length > 0 && <h2>執行</h2>}
+            {runs.map((r) => (
+              <a key={`run-${r.id}`} href={href({ page: "flows", open: { kind: "run", id: r.id } })} aria-current={same({ kind: "run", id: r.id }) ? "page" : undefined}>
+                <Txt value={r.text} />
+                <span className="fl-sub">
+                  <Dot tone={runState(r.status).tone}>{runState(r.status).label}</Dot>
+                  <span className="dim">
+                    {clean(r.name)} · {shortTime(r.updated_ms, now)}
+                  </span>
+                </span>
+              </a>
+            ))}
+          </nav>
+        )}
+        {open?.kind === "new" && <NewFlow agents={names} onSaved={list.reload} />}
+        {open?.kind === "flow" && <Saved key={open.id} id={open.id} agents={names} onChanged={list.reload} />}
+        {open?.kind === "run" && <Run key={open.id} id={open.id} agents={names} />}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- 新增與修改
+
+function NewFlow({ agents, onSaved }: { agents: string[]; onSaved: () => void }) {
+  const [from, setFrom] = useState<Template | null>(null);
+  if (from === null) {
+    return (
+      <div className="fl-tpls">
+        {TEMPLATES.map((t) => (
+          <button key={t.key} type="button" className="fl-tpl" disabled={agents.length === 0} onClick={() => setFrom(t.key)}>
+            <strong>{t.name}</strong>
+            <span className="dim">{t.about}</span>
+          </button>
+        ))}
+        {agents.length === 0 && <p className="dim">先到設定新增 Agent</p>}
+      </div>
+    );
+  }
+  const def = template(from, agents);
+  return <Editor from={{ id: null, rev: null, name: from === "blank" ? "" : TEMPLATES.find((t) => t.key === from)!.name, def }} agents={agents} onSaved={onSaved} />;
+}
+
+function Saved({ id, agents, onChanged }: { id: number; agents: string[]; onChanged: () => void }) {
+  const { data, error, reload } = useApi<FlowView>(`/api/flows/flow?id=${id}`);
+  if (data === null) return <div className="fl-main">{error === null ? <FormSkeleton rows={4} /> : <LoadFailed error={error} onRetry={reload} />}</div>;
+  return <Editor from={data} agents={agents} onSaved={onChanged} />;
+}
+
+interface Source {
+  id: number | null;
+  rev: number | null;
+  name: string;
+  def: FlowDef;
+}
+
+function Editor({ from, agents, onSaved }: { from: Source; agents: string[]; onSaved: () => void }) {
+  const act = useAction();
+  // 存起來的內容 (每次儲存後更新)
+  const [first, setFirst] = useState(from);
+  const [def, setDef] = useState(first.def);
+  const [name, setName] = useState(first.name);
+  const [starting, setStarting] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const dirty = first.id === null || name !== first.name || JSON.stringify(def) !== JSON.stringify(first.def);
+  useUnsaved(dirty ? 1 : 0);
+  const problem = checkFlow(def);
+  const nameError = checkLabel(name);
+  const save = async () => {
+    const next = { name: nfc(name).trim(), def: defBody(def) };
+    await act.run(async () => {
+      const saved = await api<{ id: number; rev: number }>("/api/flows/save", { method: "POST", body: { ...(first.id === null ? {} : { id: first.id, rev: first.rev }), ...next } });
+      onSaved();
+      if (first.id === null) {
+        discardUnsaved();
+        go({ page: "flows", open: { kind: "flow", id: saved.id } }, true);
+        return;
+      }
+      setFirst({ ...saved, ...next });
+      setName(next.name);
+      setDef(next.def);
+    }, "已儲存");
+  };
+  return (
+    <Workbench
+      def={def}
+      onChange={setDef}
+      agents={agents}
+      settings={<FlowSettings def={def} onChange={setDef} name={name} onName={setName} nameError={name === "" ? null : nameError} />}
+      problem={problem}
+      error={act.error}
+      onCloseError={() => act.setError(null)}
+      notice={act.notice}
+      title={<h2>{name.trim() === "" ? "未命名" : clean(name)}</h2>}
+      buttons={
+        <>
+          <Btn primary={dirty} paused={act.busy} disabled={!dirty || problem !== null || nameError !== null} onClick={() => void save()}>
+            儲存
+          </Btn>
+          {first.id !== null && (
+            <>
+              <Btn primary={!dirty} disabled={dirty} title={dirty ? "先儲存" : undefined} onClick={() => setStarting(true)}>
+                <Icon name="play" size={14} />
+                執行
+              </Btn>
+              <Btn paused={act.busy} onClick={() => setRemoving(true)}>
+                刪除
+              </Btn>
+            </>
+          )}
+        </>
+      }
+    >
+      {starting && first.id !== null && <StartDialog id={first.id} name={first.name} onClose={() => setStarting(false)} />}
+      <Confirm
+        message={removing ? `刪除流程「${clean(first.name)}」？` : null}
+        title="刪除流程"
+        confirmLabel="確認刪除"
+        facts={[["之後", "進行中的執行照常做完"]]}
+        onCancel={() => setRemoving(false)}
+        onConfirm={() => {
+          setRemoving(false);
+          void act.run(() => api("/api/flows/remove", { method: "POST", body: { id: first.id } })).then((ok) => {
+            if (!ok) return;
+            discardUnsaved();
+            onSaved();
+            go({ page: "flows", open: null }, true);
+          });
+        }}
+      />
+    </Workbench>
+  );
+}
+
+/** 畫布與右側的面板：修改存起來的流程，或一次執行的流程 */
+function Workbench({ def, onChange, agents, settings, locked, problem, title, buttons, error, onCloseError, notice, children }: { def: FlowDef; onChange: (d: FlowDef) => void; agents: string[]; settings: React.ReactNode; locked?: (node: string) => boolean; problem: ReturnType<typeof checkFlow>; title: React.ReactNode; buttons: React.ReactNode; error: string | null; onCloseError: () => void; notice?: string | null; children?: React.ReactNode }) {
+  const [picked, setPicked] = useState<Picked>(null);
+  const node = picked !== null && "node" in picked ? def.nodes.find((n) => n.id === picked.node) : undefined;
+  const bad = problem && def.nodes.find((n) => n.id === problem.node);
+  return (
+    <div className="fl-main">
+      <div className="fl-bar">
+        {title}
+        <span className="sp" />
+        <Btn
+          disabled={def.nodes.length >= MAX_NODES}
+          onClick={() => {
+            const next = addNode(def, agents.slice(0, 1), node?.id ?? null);
+            onChange(next.def);
+            setPicked({ node: next.id });
+          }}
+        >
+          <Icon name="add" />
+          新增步驟
+        </Btn>
+        {buttons}
+      </div>
+      <MessageBar error={error} notice={notice} onClose={error ? onCloseError : undefined} />
+      {problem && (
+        <p className="fl-problem" role="status">
+          <Icon name="alert" size={14} />
+          {bad ? (
+            <>
+              <button type="button" className="linkbtn" onClick={() => setPicked({ node: bad.id })}>
+                {clean(bad.name) || "未命名的步驟"}
+              </button>
+              ：{problem.text}
+            </>
+          ) : (
+            problem.text
+          )}
+        </p>
+      )}
+      <div className="fl-work">
+        <FlowCanvas
+          def={def}
+          picked={picked}
+          onPick={setPicked}
+          onMove={(id, at) => onChange({ ...def, nodes: def.nodes.map((n) => (n.id === id ? { ...n, ...at } : n)) })}
+          onLink={(from, to) => onChange(connect(def, from, to))}
+        />
+        <aside className="fl-panel" aria-label={node ? "步驟" : picked ? "連線" : "流程的設定"}>
+          {node ? <NodeEditor key={node.id} def={def} node={node} agents={agents} locked={locked?.(node.id) ?? false} onChange={onChange} onPick={setPicked} /> : picked !== null && "edge" in picked ? <EdgeEditor def={def} edge={picked.edge} onChange={onChange} onPick={setPicked} /> : settings}
+        </aside>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function StartDialog({ id, name, onClose }: { id: number; name: string; onClose: () => void }) {
+  const [text, setText] = useState("");
+  const [errors, setErrors] = useState<Errors>({});
+  return (
+    <AddDialog
+      open
+      large
+      title={`執行「${clean(name)}」`}
+      submitLabel="開始"
+      onClose={onClose}
+      errors={errors}
+      setErrors={setErrors}
+      validate={() => ({ text: checkBody(text, MAX_TEXT) })}
+      send={async () => {
+        const run = await api<{ id: number }>("/api/flows/start", { method: "POST", body: { id, text: nfc(text) } });
+        onClose();
+        go({ page: "flows", open: { kind: "run", id: run.id } });
+      }}
+    >
+      <Field label="任務" htmlFor="fl-task" error={errors.text}>
+        <textarea id="fl-task" name="text" rows={7} aria-invalid={errors.text ? true : undefined} value={text} onChange={(e) => setText(e.target.value)} />
+      </Field>
+    </AddDialog>
+  );
+}
+
+// ---------------------------------------------------------------- 執行
+
+function Run({ id, agents }: { id: number; agents: string[] }) {
+  const { data, error, reload } = useApi<FlowRunDetail>(`/api/flows/run?id=${id}`, POLL);
+  const act = useAction();
+  const [picked, setPicked] = useState<Picked>(null);
+  const [editing, setEditing] = useState(false);
+  // 需要你的步驟自動開啟：等到的那一刻才換，不蓋掉你正在看的
+  const you = data && needsYou(data);
+  useEffect(() => {
+    if (you) setPicked({ node: you });
+  }, [you]);
+  if (data === null) return <div className="fl-main">{error === null ? <FormSkeleton rows={4} /> : <LoadFailed error={error} onRetry={reload} />}</div>;
+  const send = (a: RunAct, done?: string) =>
+    act.run(() => api("/api/flows/act", { method: "POST", body: { id, do: a } }), done).then((ok) => {
+      reload();
+      return ok;
+    });
+  if (editing) return <RunEditor run={data} agents={agents} error={act.error} busy={act.busy} onCloseError={() => act.setError(null)} onCancel={() => setEditing(false)} onSave={(def) => void send({ action: "edit", def }, "已套用到這次執行").then((ok) => ok && setEditing(false))} />;
+  const state = runState(data.run.status);
+  const over = data.run.status === "done";
+  const node = picked !== null && "node" in picked ? data.def.nodes.find((n) => n.id === picked.node) : undefined;
+  return (
+    <div className="fl-main">
+      <div className="fl-bar">
+        <h2>{clean(data.run.name)}</h2>
+        <Dot tone={state.tone}>{state.label}</Dot>
+        <span className="sp" />
+        {!over && <Btn onClick={() => setEditing(true)}>修改這次的流程</Btn>}
+        {data.run.status === "stopped" ? (
+          <Btn primary paused={act.busy} onClick={() => void send({ action: "resume" })}>
+            繼續
+          </Btn>
+        ) : (
+          !over && (
+            <Btn paused={act.busy} onClick={() => void send({ action: "stop" })}>
+              停止
+            </Btn>
+          )
+        )}
+      </div>
+      <MessageBar error={act.error ?? error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+      <div className="fl-work">
+        <FlowCanvas def={data.def} run={data} picked={picked} onPick={setPicked} />
+        <aside className="fl-panel" aria-label={node ? "步驟" : "任務"}>
+          {node ? (
+            <>
+              <h3 className="fl-h">{clean(node.name)}</h3>
+              <StepHistory run={data} node={node.id} busy={act.busy} act={(a) => void send(a)} />
+            </>
+          ) : (
+            <>
+              <h3 className="fl-h">任務</h3>
+              <Txt className="fl-text" value={data.run.text} />
+              {data.run.status === "stuck" && (
+                <>
+                  <p>沒有步驟能開始：可能在等不會走到的步驟。</p>
+                  <Jump run={data} from={null} busy={act.busy} act={(a) => void send(a)} />
+                </>
+              )}
+            </>
+          )}
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+function RunEditor({ run, agents, error, busy, onCloseError, onCancel, onSave }: { run: FlowRunDetail; agents: string[]; error: string | null; busy: boolean; onCloseError: () => void; onCancel: () => void; onSave: (d: FlowDef) => void }) {
+  const [first] = useState(run.def);
+  const [def, setDef] = useState(first);
+  const dirty = JSON.stringify(def) !== JSON.stringify(first);
+  useUnsaved(dirty ? 1 : 0);
+  const problem = checkFlow(def);
+  return (
+    <Workbench
+      def={def}
+      onChange={setDef}
+      agents={agents}
+      settings={<FlowSettings def={def} onChange={setDef} />}
+      locked={(id) => ["run", "wait", "limit", "failed"].includes(lastStep(run, id)?.state ?? "")}
+      problem={problem}
+      error={error}
+      onCloseError={onCloseError}
+      title={<h2>修改這次的流程</h2>}
+      buttons={
+        <>
+          <Btn primary paused={busy} disabled={!dirty || problem !== null} onClick={() => onSave(defBody(def))}>
+            套用
+          </Btn>
+          <Btn onClick={onCancel}>取消</Btn>
+        </>
+      }
+    />
+  );
+}
