@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { chatDraft, clearChatDrafts, NEW, setChatDraft, takeChatDraft } from "../src/lib/chatDrafts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { chatDraft, clearChatDrafts, draftOwner, INTERNAL, markSending, NEW, restoreDrafts, setChatDraft, setDraftOwner, STASH_KEY, stashDrafts, stashOnReload, takeChatDraft } from "../src/lib/chatDrafts";
 import { clearChatCache } from "../src/lib/useChat";
 
 describe("對話的草稿", () => {
@@ -42,5 +42,144 @@ describe("對話的草稿", () => {
     clearChatCache();
     restore();
     expect(chatDraft("a")).toBe("x");
+  });
+});
+
+describe("重新載入前暫存草稿", () => {
+  const items = new Map<string, string>();
+  beforeEach(() => {
+    items.clear();
+    clearChatDrafts();
+    setDraftOwner("uran");
+    vi.stubGlobal("sessionStorage", {
+      getItem: (k: string) => items.get(k) ?? null,
+      setItem: (k: string, v: string) => void items.set(k, v),
+      removeItem: (k: string) => void items.delete(k),
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    clearChatDrafts();
+    setDraftOwner(null);
+  });
+
+  /** 新的頁面：記憶體是空的 */
+  const fresh = () => {
+    clearChatDrafts();
+    setDraftOwner(null);
+  };
+
+  it("讀回草稿與帳號，讀完立即刪除", () => {
+    setChatDraft("a", "第一段\n<b>");
+    setChatDraft(NEW, "新的");
+    expect(stashDrafts()).toBe(true);
+    fresh();
+    restoreDrafts();
+    expect([chatDraft("a"), chatDraft(NEW), draftOwner()]).toEqual(["第一段\n<b>", "新的", "uran"]);
+    expect(items.size).toBe(0);
+  });
+
+  it("沒有草稿時不寫", () => {
+    expect(stashDrafts()).toBe(true);
+    expect(items.size).toBe(0);
+  });
+
+  it("正在送出的不暫存，送完 (失敗) 後照常暫存", () => {
+    setChatDraft(NEW, "送出中");
+    setChatDraft("a", "x");
+    const done = markSending(NEW);
+    expect(stashDrafts()).toBe(true);
+    expect(JSON.parse(items.get(STASH_KEY)!)).toEqual({ owner: "uran", drafts: [["a", "x"]] });
+    done();
+    stashDrafts();
+    expect(JSON.parse(items.get(STASH_KEY)!).drafts).toHaveLength(2);
+  });
+
+  /** 現在會暫存的內容 */
+  const stashed = (): Record<string, string> => {
+    items.clear();
+    stashDrafts();
+    const raw = items.get(STASH_KEY);
+    return raw === undefined ? {} : Object.fromEntries(JSON.parse(raw).drafts);
+  };
+
+  it("按下重新載入之後：打的字留著，被中斷而還原的不留；再改過的算新的", () => {
+    let leave = () => {};
+    const add = vi.fn((_: string, f: () => void) => (leave = f));
+    vi.stubGlobal("window", { addEventListener: add });
+    setChatDraft("a", "abc");
+    setChatDraft("c", "送出中");
+    const restore = takeChatDraft("c");
+    setChatDraft("d", "送出中");
+    const restoreD = takeChatDraft("d");
+    setChatDraft("d", "等待時打的");
+    setChatDraft("e", "回答");
+    const done = markSending("e");
+    stashOnReload();
+    setChatDraft("a", "abc def");
+    setChatDraft("b", "新打的");
+    restore();
+    restoreD();
+    done();
+    leave();
+    expect(Object.fromEntries(JSON.parse(items.get(STASH_KEY)!).drafts)).toEqual({ a: "abc def", b: "新打的", d: "等待時打的" });
+    setChatDraft("c", "改過");
+    expect(stashed().c).toBe("改過");
+    // 沒有離開而再按一次：這時送出失敗的都看得到，照常保留；登記的是同一個函式
+    stashOnReload();
+    expect(stashed()).toEqual({ a: "abc def", b: "新打的", c: "改過", d: "送出中\n等待時打的", e: "回答" });
+    expect(add.mock.calls[0]).toEqual(add.mock.calls[1]);
+    expect(add.mock.calls[0]![0]).toBe("pagehide");
+  });
+
+  it("internal note 的勾選：沒有送出的留著，正在送出與被中斷的只跟著新打的文字", () => {
+    vi.stubGlobal("window", { addEventListener: () => undefined });
+    const flag = `g${INTERNAL}`;
+    // 先勾選、還沒打字：重新載入後不會變成公開留言
+    setChatDraft(flag, "1");
+    expect(stashed()).toEqual({ [flag]: "1" });
+    setChatDraft("g", "內部");
+    const restore = takeChatDraft("g");
+    const done = markSending(flag);
+    expect(stashed()).toEqual({});
+    setChatDraft("g", "下一則內部");
+    const next = { g: "下一則內部", [flag]: "1" };
+    expect(stashed()).toEqual(next);
+    stashOnReload();
+    // 同 GitLab 的 Composer：還原、勾回來，最後取消標記
+    restore();
+    setChatDraft(flag, "1");
+    done();
+    expect(stashed()).toEqual(next);
+    // 沒有新打的文字：不留下單獨的勾選
+    setChatDraft("g", "");
+    setChatDraft("g", "再一則");
+    const again = takeChatDraft("g");
+    const end = markSending(flag);
+    again();
+    setChatDraft(flag, "1");
+    end();
+    expect(stashed()).toEqual({});
+  });
+
+  it("上一次的暫存沒有讀走 (重新載入沒有完成)：再暫存時不留下舊的", () => {
+    setChatDraft("a", "已送出");
+    stashDrafts();
+    setChatDraft("a", "");
+    expect(stashDrafts()).toBe(true);
+    expect(items.size).toBe(0);
+  });
+
+  it("放不下時回 false", () => {
+    vi.stubGlobal("sessionStorage", { removeItem: () => undefined, setItem: () => { throw new Error("quota"); } });
+    setChatDraft("a", "x");
+    expect(stashDrafts()).toBe(false);
+  });
+
+  it.each(["{", "null", "[]", '{"drafts":[["a","x"]]}', '{"owner":1,"drafts":[["a","x"]]}', '{"owner":"uran","drafts":[["a","x"],["b",1]]}', '{"owner":"uran","drafts":{"a":"x"}}'])("格式不符整份丟掉並刪除：%s", (raw) => {
+    fresh();
+    items.set(STASH_KEY, raw);
+    restoreDrafts();
+    expect([chatDraft("a"), draftOwner(), items.size]).toEqual(["", null, 0]);
   });
 });

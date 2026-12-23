@@ -27,6 +27,7 @@ import { Icon, type IconName } from "./Icon";
 import { Menu } from "./Menu";
 import { NavChats } from "./NavChats";
 import { POLL, useOverview } from "./OverviewContext";
+import { StaleBar } from "./StaleBar";
 import { Confirm, Spinner } from "./ui";
 
 type NavItem = { page: Page; to: Route; icon: IconName; label: string };
@@ -432,6 +433,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
         </span>
       </header>
       <Offline />
+      <StaleBar />
       <div className={["wrap", folded ? "col" : "", narrow ? "drawer" : "", drawer ? "open" : ""].filter(Boolean).join(" ")}>
         <nav id="nav" className="nav" aria-label="主要" hidden={narrow && !drawer}>
           {NAV.map(link)}

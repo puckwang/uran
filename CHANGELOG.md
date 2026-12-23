@@ -24,6 +24,7 @@
 - WebUI 對話的文字提到 Thread (標題或 id) 時顯示為有底色與圖示的標籤，點了開啟該 Thread；太短的標題要加引號才算
 - `comment`、`comment_on` 可以用 `discussion_id` 回在指定的討論串；`read_mr` 的留言附上 `discussion_id`。討論串是公開的而留言設為 internal 時拒絕並說明
 - 設定 `gitlab.mr.reviewed_note` (預設開啟)：關閉後，標為已審查時不再留下「審查完成，詳見其他留言」
+- WebUI 在更新 uran 後，還開著的舊頁面 (含安裝成 app 的視窗) 會提示「重新載入」；留言與對話的草稿保留，其他未儲存的修改先確認
 
 ### Fixed
 - 直接在 GitLab 上送出或刪除 bot 的 draft note 後，WebUI 的待處理不再一直顯示「MR 上有 N 則 bot 的 draft note 待送出」：每 2 分鐘與 GitLab 對齊，不必打開任務面板
