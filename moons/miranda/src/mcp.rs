@@ -1403,7 +1403,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "ask_human",
-            "description": "Ask the user a question you need answered to continue your claimed task (free text, unlike request_approval). The task goes back to the queue, held for you, and waits for the answer; end your session after asking. Once answered it is queued for you again and claim_task returns the question and answer in `questions`. When no one is watching (a task run) use this instead of guessing. Not for a thread's own task: report blocked to the coordinator chat instead.",
+            "description": "Ask the user a question you need answered to continue your claimed task (free text, unlike request_approval). Put every question you have into this one call, numbered: the task goes back to the queue, held for you, and waits for the answer; end your session after asking. Once answered it is queued for you again and claim_task returns the question and answer in `questions`. When no one is watching (a task run) use this instead of guessing. Not for a thread's own task: report blocked to the coordinator chat instead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1456,7 +1456,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "request_approval",
-            "description": "Ask the user to decide something you should not decide alone (for example deleting data, or choosing between two approaches). Write the question so it can be answered yes or no. Creates an approval that does nothing by itself; check the answer with approval_status: approved = yes, denied = no, expired = no answer within 24 hours. Do not use it in place of another tool's approval: for a package use request_package, for a port request_forward.",
+            "description": "Ask the user to decide something you should not decide alone (for example deleting data, or choosing between two approaches). Write the question so it can be answered yes or no; one question per call, and when you have several independent ones, make the calls together in one message so the user answers them in one go. Creates an approval that does nothing by itself; check the answer with approval_status: approved = yes, denied = no, expired = no answer within 24 hours. Do not use it in place of another tool's approval: for a package use request_package, for a port request_forward.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2445,6 +2445,7 @@ pub async fn handle(
             ))
         }
         "tools/call" => {
+            let use_id = tool_use_id(req.params.as_ref());
             let params = match recall(req.params, agent, session, relay, source).await {
                 Ok(p) => p,
                 Err(e) => return Some(error(id, INVALID_PARAMS, &e)),
@@ -2457,7 +2458,7 @@ pub async fn handle(
             let started = tokio::time::Instant::now();
             let reply = if op == "wait_approval" {
                 let ap = args.get("approval_id").and_then(Value::as_u64).unwrap_or(0);
-                wait_decision(ap, approval_wait(), agent, session, relay, source)
+                wait_decision(ap, approval_wait(), None, agent, session, relay, source)
                     .await
                     .map(status_view)
             } else {
@@ -2471,6 +2472,7 @@ pub async fn handle(
                             timeout,
                             started,
                             TOOL_BUDGET,
+                            use_id.as_deref(),
                             agent,
                             session,
                             relay,
@@ -2492,6 +2494,17 @@ pub async fn handle(
         }
         _ => Some(error(id, METHOD_NOT_FOUND, "method not found")),
     }
+}
+
+/// claude 附在 `_meta` 的呼叫 id：只當成代號轉給 core (格式不同的不送)
+fn tool_use_id(params: Option<&Value>) -> Option<String> {
+    params?
+        .pointer("/_meta/claudecode~1toolUseId")?
+        .as_str()
+        .filter(|s| {
+            (1..=200).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
+        .map(str::to_string)
 }
 
 /// 核准後只帶 `approval_id` 的重試 (參數只有 `approval_id`，tool 在 [`RETRY_OPS`])：向 core 取回建立核准時的參數
@@ -2631,21 +2644,27 @@ fn status_view(v: Value) -> Value {
 
 /// 每 [`APPROVAL_POLL`] 以 `approval_status` 查一次，直到不是 `pending` 或再等會超過 `limit`：
 /// 回傳最後一次的回覆 (逾時時 status 仍是 `pending`)。名額滿時立即回傳目前的狀態。
-/// core 暫時斷線 (重新啟動) 時在 `limit` 內繼續查
+/// core 暫時斷線 (重新啟動) 時在 `limit` 內繼續查。有 `use_id` (在等的呼叫) 而 core 回 `more` 時不再等：
+/// 同一批還有同一個 tool 的呼叫排在後面，讓它們也先送出請求
 async fn wait_decision(
     approval_id: u64,
     limit: Duration,
+    use_id: Option<&str>,
     agent: &str,
     session: &str,
     relay: &Relay,
     source: Option<std::net::IpAddr>,
 ) -> Result<Value, String> {
+    let mut query = json!({"approval_id": approval_id});
+    if let Some(id) = use_id {
+        query["tool_use_id"] = json!(id);
+    }
     let ask = || {
         relay.call_from(
             "approval_status",
             agent,
             session,
-            json!({"approval_id": approval_id}),
+            query.clone(),
             relay.timeout(),
             source,
         )
@@ -2657,7 +2676,7 @@ async fn wait_decision(
     loop {
         let v = ask().await;
         let again = match &v {
-            Ok(v) => v.get("status").and_then(Value::as_str) == Some("pending"),
+            Ok(v) => v.get("status").and_then(Value::as_str) == Some("pending") && !more(v),
             Err(e) => crate::relay::link_error(e),
         };
         if !again || started.elapsed() + APPROVAL_POLL > limit {
@@ -2665,6 +2684,11 @@ async fn wait_decision(
         }
         tokio::time::sleep(APPROVAL_POLL).await;
     }
+}
+
+/// core：同一批還有同一個 tool 的呼叫在等 ([`wait_decision`])
+fn more(v: &Value) -> bool {
+    v.get("more") == Some(&json!(true))
 }
 
 /// tool 的呼叫要核准：等使用者決定 ([`wait_decision`])。核准後 [`RETRY_OPS`] 帶 `approval_id` 重試一次
@@ -2678,6 +2702,7 @@ async fn after_approval(
     timeout: Duration,
     started: tokio::time::Instant,
     budget: Duration,
+    use_id: Option<&str>,
     agent: &str,
     session: &str,
     relay: &Relay,
@@ -2701,7 +2726,8 @@ async fn after_approval(
         }
         first
     };
-    let status = match wait_decision(ap, wait_limit(started.elapsed(), budget), agent, session, relay, source).await {
+    let limit = wait_limit(started.elapsed(), budget);
+    let status = match wait_decision(ap, limit, use_id, agent, session, relay, source).await {
         Err(e) if crate::relay::link_error(&e) => {
             return Ok(still_pending(
                 first,
@@ -2724,6 +2750,10 @@ async fn after_approval(
         })),
         Some("approved" | "used") => Ok(json!({"approval_id": ap, "approval_status": status["status"]})),
         Some(s @ ("denied" | "expired")) => Err(format!("approval {ap} was {s}: the request was not carried out")),
+        Some("pending") if more(&status) => Ok(still_pending(
+            first,
+            "not waiting here, so that your next calls of this tool can ask as well and the user decides them together; after the last one call wait_approval for each approval, then call again with only approval_id if the tool takes one",
+        )),
         Some("pending") => Ok(still_pending(
             first,
             "nobody decided in time; call wait_approval to keep waiting, or call again later with only approval_id",
@@ -4388,6 +4418,62 @@ mod tests {
         assert!(!can_retry(Duration::ZERO, RELATED_TIMEOUT, TOOL_BUDGET));
         assert!(can_retry(s(1160), COMMENT_TIMEOUT, TOOL_BUDGET));
         assert!(!can_retry(s(1161), COMMENT_TIMEOUT, TOOL_BUDGET));
+    }
+
+    /// 同一批還有同一個 tool 的呼叫在後面 (core 回 `more`)：不等，回 pending_approval 讓下一個先送出請求。
+    /// 只轉送格式正確的呼叫 id；`wait_approval` 一律照常等
+    #[tokio::test]
+    async fn calls_with_more_behind_them_do_not_wait() {
+        let relay = Relay::new(Duration::from_secs(2));
+        fake_core(&relay, |req| {
+            let result = match req["op"].as_str()? {
+                "claim_task" => json!({"pending_approval": 5}),
+                "approval_status" => {
+                    let more = req["args"].get("tool_use_id") == Some(&json!("toolu_01"));
+                    // 格式不對的 id 不轉送
+                    assert!(more || req["args"].get("tool_use_id").is_none(), "{req}");
+                    json!({"approval_id": 5, "status": "pending", "more": more})
+                }
+                _ => return None,
+            };
+            Some(json!({"id": req["id"], "ok": true, "result": result}).to_string())
+        })
+        .await;
+        let run = |name: &'static str, args: Value, id: Value| {
+            let relay = relay.clone();
+            async move {
+                let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": name, "arguments": args, "_meta": {"claudecode/toolUseId": id}}});
+                let started = std::time::Instant::now();
+                let out = handle(body.to_string().as_bytes(), "main", "", &relay, None).await;
+                (tool_result(&out), started.elapsed())
+            }
+        };
+        let ((err, text), took) = run("claim_task", json!({"id": 1}), json!("toolu_01")).await;
+        assert!(
+            !err && text.contains("\"pending_approval\":5") && text.contains("decides them together"),
+            "{text}"
+        );
+        assert!(took < APPROVAL_WAIT, "{took:?}");
+        for bad in [
+            json!("toolu 01"),
+            json!("a\nb"),
+            json!(""),
+            json!("x".repeat(201)),
+            json!(1),
+            Value::Null,
+        ] {
+            let ((_, text), took) = run("claim_task", json!({"id": 1}), bad.clone()).await;
+            assert!(
+                text.contains("nobody decided in time") && took + APPROVAL_POLL >= APPROVAL_WAIT,
+                "{bad}: {text}"
+            );
+        }
+        let ((_, text), took) = run("wait_approval", json!({"approval_id": 5}), json!("toolu_01")).await;
+        assert!(
+            text.contains("pending") && took + APPROVAL_POLL >= APPROVAL_WAIT,
+            "{text}"
+        );
     }
 
     /// 拒絕、過期為錯誤；不必重試的 tool 回傳核准的結果；沒人決定時回傳 pending_approval 與提示

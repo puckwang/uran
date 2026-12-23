@@ -37,7 +37,7 @@ pub const ASK_USER_QUESTION: &str = "AskUserQuestion";
 /// claude 內建的排程 tool (`docs/web/schedules.md`「claude 內建的排程」)
 pub const CRON_TOOLS: [&str; 4] = ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup"];
 /// [`ASK_USER_QUESTION`] 的拒絕訊息
-pub const QUESTION_SHOWN: &str = "The question and its options are now shown to the user in the WebUI. End this turn now without further tool calls; the user will answer in the next message.";
+pub const QUESTION_SHOWN: &str = "The question and its options are now shown to the user in the WebUI. If you have more questions that do not depend on the answers, ask them now with one more call; then end this turn without other tool calls; the user will answer in the next message.";
 /// 權限詢問等待回答的時間：超過視為拒絕
 pub const PERMIT_MS: i64 = 10 * 60_000;
 /// 逾時的權限詢問給 agent 與對話紀錄的說明
@@ -66,6 +66,14 @@ const MAX_STDERR: usize = 4096;
 const MAX_PERMIT_INPUT: usize = 16 * 1024;
 /// 主對話代答時看得到的完整輸入的上限 (bytes)：比畫面上的長，整段要放得進一個回合的提示
 const MAX_EXACT_INPUT: usize = 64 * 1024;
+/// 一段對話同時等待回答的權限詢問上限 (含先列出、還沒輪到的)：Claude Code 平行執行的上限為 10
+const MAX_ASKS: usize = 16;
+/// 記住的 tool 呼叫 (還沒有結果的) 上限
+const MAX_CALLS: usize = 64;
+/// 畫面上所有權限詢問合計的大小 (JSON bytes)：和事件一起放在 1 MiB 的一行內
+const MAX_PERMITS_SHOWN: usize = 96 * 1024;
+/// 合計超過 [`MAX_PERMITS_SHOWN`] 時，其餘詢問各顯示多少 (bytes；標為截斷)
+const PERMIT_BRIEF: usize = 1024;
 
 /// 一個回合怎麼開始
 pub struct Spec<'a> {
@@ -126,6 +134,26 @@ struct Ask {
     grantable: Option<String>,
     /// 主對話看得到完整的輸入 ([`MAX_EXACT_INPUT`] 以內，沒有遮蔽或看不見的字元)，只能代答這種
     exact: bool,
+    /// claude 給的呼叫 id (之後的呼叫依它找 [`queue_calls`])
+    tool_use_id: Option<String>,
+    /// claude 還沒問到的呼叫，先列出來讓使用者回答：輪到時 id 與內容都相同才套用 ([`permit_ask`])
+    queued: bool,
+}
+
+impl Ask {
+    /// 等使用者回答 (claude 正在等的，不含先列出的)
+    fn waiting(&self) -> bool {
+        !self.queued && self.answer.is_none()
+    }
+}
+
+/// 回合中還沒有結果的 tool 呼叫 (claude 的 stream-json；執行前就會輸出整批)
+struct Call {
+    id: String,
+    /// subagent 的呼叫：開它的呼叫的 id
+    parent: Option<String>,
+    tool: String,
+    input: Value,
 }
 
 /// 等待回答的權限詢問，給主對話代答 (`threads::approve`)
@@ -142,25 +170,29 @@ pub struct Prompt {
     pub expires_ms: i64,
 }
 
-/// 還沒回答的權限詢問中符合 `f` 的 (對話 id、request_id)
+/// 還沒回答的權限詢問中符合 `f` 的 (對話 id、request_id)；先列出、claude 還沒問到的不算
 pub fn waiting_prompt(f: &dyn Fn(&str, &str) -> bool) -> Option<Prompt> {
     let now = time::now_ms();
-    rt().live.iter().filter(|l| l.stop.is_none()).find_map(|l| {
-        let a = l.ask.as_ref()?;
-        (a.answer.is_none() && a.expires_ms > now && f(&l.chat, &a.request_id)).then(|| Prompt {
-            chat: l.chat.clone(),
-            request_id: a.request_id.clone(),
-            tool: a.tool.clone(),
-            shown: if a.exact {
-                serde_json::to_string_pretty(&a.input).unwrap_or_default()
-            } else {
-                a.shown.clone()
-            },
-            class: crate::permits::prompt_class(&a.tool, &a.input),
-            exact: a.exact,
-            bind: a.bind.clone(),
-            expires_ms: a.expires_ms,
-        })
+    let rt = rt();
+    let mut all = rt
+        .live
+        .iter()
+        .filter(|l| l.stop.is_none())
+        .flat_map(|l| l.asks_open.iter().map(move |a| (l, a)));
+    let (l, a) = all.find(|(l, a)| a.waiting() && a.expires_ms > now && f(&l.chat, &a.request_id))?;
+    Some(Prompt {
+        chat: l.chat.clone(),
+        request_id: a.request_id.clone(),
+        tool: a.tool.clone(),
+        shown: if a.exact {
+            serde_json::to_string_pretty(&a.input).unwrap_or_default()
+        } else {
+            a.shown.clone()
+        },
+        class: crate::permits::prompt_class(&a.tool, &a.input),
+        exact: a.exact,
+        bind: a.bind.clone(),
+        expires_ms: a.expires_ms,
     })
 }
 
@@ -179,9 +211,28 @@ struct Live {
     stop: Option<(String, Instant)>,
     /// 停止後已在容器內 `pkill` 過 (只做一次)
     pkilled: bool,
-    ask: Option<Ask>,
-    /// 已回答、miranda 還沒取走的詢問 (之後又有新的詢問時移到這裡)
-    answered: Vec<Ask>,
+    /// 權限詢問 (claude 可以同時問好幾個)：等待回答的、先列出的 ([`Ask::queued`])，與已回答、miranda 還沒取走的
+    asks_open: Vec<Ask>,
+    /// 還沒有結果的 tool 呼叫，依輸出的順序
+    calls: Vec<Call>,
+}
+
+impl Live {
+    /// 有 claude 正在等的詢問
+    fn waiting(&self) -> bool {
+        self.asks_open.iter().any(Ask::waiting)
+    }
+
+    /// 加入一個已回答的詢問時，太舊、沒有人取走的先丟
+    fn trim_answered(&mut self) {
+        let done = |a: &Ask| !a.queued && a.answer.is_some();
+        while self.asks_open.iter().filter(|a| done(a)).count() >= MAX_ANSWERED {
+            let Some(i) = self.asks_open.iter().position(done) else {
+                break;
+            };
+            self.asks_open.remove(i);
+        }
+    }
 }
 
 /// 回合的時限：等使用者回答權限詢問的時間不計入
@@ -233,9 +284,9 @@ impl Clock {
         self.used() > self.limit
     }
 
-    /// 權限詢問開始等待
+    /// 權限詢問開始等待 (同時有好幾個時從第一個算起)
     fn ask(&mut self) {
-        self.waiting = Some(Instant::now());
+        self.waiting.get_or_insert_with(Instant::now);
     }
 
     /// 權限詢問逾時沒回答：這段等待計入
@@ -483,6 +534,9 @@ fn read_output(
                 .unwrap_or_default();
             while let Some((line, cut)) = next_line(&mut r) {
                 let text = String::from_utf8_lossy(&line);
+                if !cut {
+                    note_calls(&chat, turn, &text);
+                }
                 if !cut && plan.feed(&text, &mask_fn) {
                     let json = serde_json::to_string(&plan).unwrap_or_default();
                     if let Err(e) = Store::open(&home).and_then(|s| s.chat_set_plan(&chat, &json)) {
@@ -772,8 +826,8 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>) -> Result<()
         clock: Clock::new(minutes, asks),
         stop,
         pkilled: false,
-        ask: None,
-        answered: Vec::new(),
+        asks_open: Vec::new(),
+        calls: Vec::new(),
     });
     Ok(())
 }
@@ -1102,14 +1156,20 @@ fn tick(ctx: &Context) {
             if let Some(p) = pending.get(&l.session) {
                 l.clock.approval_pending(*p);
             }
-            if let Some(ask) = &mut l.ask
-                && ask.answer.is_none()
-                && now >= ask.expires_ms
-            {
+            let mut late = false;
+            for ask in l.asks_open.iter_mut().filter(|a| a.waiting() && now >= a.expires_ms) {
                 ask.answer = Some(false);
                 ask.note = Some(PERMIT_EXPIRED);
+                late = true;
+                let (tool, sha, rid) = (ask.tool.clone(), ask.sha256.clone(), ask.request_id.clone());
+                expired.push((l.chat.clone(), l.turn, tool, sha, rid));
+            }
+            if late {
+                // 逾時的等待計入時限；還有別的詢問在等時重新起算
                 l.clock.expired();
-                expired.push((l.chat.clone(), l.turn, ask.tool.clone(), ask.sha256.clone()));
+                if l.waiting() {
+                    l.clock.ask();
+                }
             }
             if l.stop.is_none() && stop_requested(&ctx.home, &l.chat) {
                 l.stop = Some((STOPPED_BY_USER.to_string(), Instant::now()));
@@ -1139,7 +1199,7 @@ fn tick(ctx: &Context) {
     for (env, session) in kills {
         kill_in_container(ctx, &env, Some(&session));
     }
-    for (chat, turn, tool, sha) in expired {
+    for (chat, turn, tool, sha, rid) in expired {
         let _ = crate::audit::Audit::open_host(&ctx.home.root).map(|a| {
             a.record(
                 "chat",
@@ -1149,10 +1209,11 @@ fn tick(ctx: &Context) {
         let ev = ChatEvent {
             tool: Some(tool),
             allow: Some(false),
+            request_id: Some(rid),
             ..chats::event("permit", Some(PERMIT_EXPIRED.into()))
         };
         let _ = push(&ctx.home, &chat, turn, vec![ev]);
-        if let Err(e) = Store::open(&ctx.home).and_then(|s| s.chat_transition(&chat, Transition::Answered)) {
+        if let Err(e) = Store::open(&ctx.home).and_then(|s| sync_waiting(&s, &chat)) {
             dlog!("chat {chat}: {e}");
         }
     }
@@ -1355,9 +1416,9 @@ pub fn pending_grantable(chat: &str, request_id: &str) -> Option<(String, String
         .iter()
         .find(|l| l.chat == chat)
         .and_then(|l| {
-            l.ask
-                .as_ref()
-                .filter(|a| a.request_id == request_id)
+            l.asks_open
+                .iter()
+                .find(|a| a.request_id == request_id)
                 .map(|a| (l.agent.clone(), a))
         })
         .and_then(|(agent, a)| a.grantable.clone().map(|r| (agent, r)))
@@ -1370,8 +1431,150 @@ pub fn bind_hash(chat: &str, turn: i64, tool: &str, input: &Value) -> String {
     crate::assets::sha256_hex(format!("{chat}\0{turn}\0{tool}\0{norm}").as_bytes())
 }
 
-/// miranda 的 `permission_prompt` (`permit_ask`)：`session` 是執行中的 `web` 回合，請求來自它的 Environment，
-/// 而且這段對話沒有等待中的詢問。回傳 `request_id`
+/// 對話的狀態與等待中的詢問一致：有 claude 正在等的為 `waiting`，沒有時回到 `running`。同時有好幾個詢問與回答時，
+/// 狀態由當下的詢問決定，不由各自的先後決定。回合已結束的不動
+fn sync_waiting(store: &Store, chat: &str) -> Result<Option<Chat>> {
+    static ORDER: Mutex<()> = Mutex::new(());
+    let _one = ORDER.lock().unwrap_or_else(|e| e.into_inner());
+    let waiting = rt().live.iter().any(|l| l.chat == chat && l.waiting());
+    let state = store.chat(chat)?.map(|c| c.state);
+    match (waiting, state) {
+        (true, Some(chats::State::Waiting)) => store.chat(chat),
+        (true, _) => store.chat_transition(chat, Transition::Ask).map(Some),
+        (false, Some(chats::State::Waiting)) => store.chat_transition(chat, Transition::Answered).map(Some),
+        (false, _) => Ok(None),
+    }
+}
+
+/// 一次 tool 呼叫的詢問 (還沒有回答)
+fn new_ask(
+    chat: &str,
+    turn: i64,
+    request_id: String,
+    tool_use_id: Option<String>,
+    name: &str,
+    input: Value,
+    queued: bool,
+) -> Ask {
+    let raw = serde_json::to_string_pretty(&input).unwrap_or_default();
+    let (shown, cut) = chats::clean(&raw, &mask_fn);
+    let (shown, truncated) = match cut_at(&shown, MAX_PERMIT_INPUT) {
+        Some(s) => (s, true),
+        None => (shown, cut),
+    };
+    let tool = sanitize::terminal_safe(name).chars().take(200).collect::<String>();
+    let exact = raw.len() <= MAX_EXACT_INPUT && mask_fn(&raw) == raw && tool == name && !crate::permits::hides(&raw);
+    Ask {
+        request_id,
+        bind: bind_hash(chat, turn, &tool, &input),
+        sha256: crate::assets::sha256_hex(raw.as_bytes()),
+        // 編輯 CLAUDE.md、.claude/：可以暫時或永久允許
+        grantable: claude_files_rule(&tool, &input),
+        tool,
+        input,
+        shown,
+        truncated,
+        expires_ms: time::now_ms() + PERMIT_MS,
+        answer: None,
+        note: None,
+        exact,
+        tool_use_id,
+        queued,
+    }
+}
+
+/// 超過 `max` bytes 時的前段 (不切開字元)
+fn cut_at(s: &str, max: usize) -> Option<String> {
+    (s.len() > max).then(|| {
+        let end = (0..=max).rev().find(|&i| s.is_char_boundary(i)).unwrap_or(0);
+        s[..end].to_string()
+    })
+}
+
+/// 讀到一行 stream-json：記下還沒有結果的 tool 呼叫，有結果的 (含先列出的詢問) 移除
+fn note_calls(chat: &str, turn: i64, line: &str) {
+    if !line.contains("\"tool_use\"") && !line.contains("\"tool_result\"") {
+        return;
+    }
+    let (started, ended) = chats::tool_calls(line);
+    let mut rt = rt();
+    let Some(l) = rt.live.iter_mut().find(|l| l.chat == chat && l.turn == turn) else {
+        return;
+    };
+    for (id, parent, tool, input) in started {
+        if l.calls.len() >= MAX_CALLS {
+            l.calls.remove(0);
+        }
+        l.calls.push(Call {
+            id,
+            parent,
+            tool,
+            input,
+        });
+    }
+    l.calls.retain(|c| !ended.contains(&c.id));
+    l.asks_open
+        .retain(|a| !a.queued || a.tool_use_id.as_ref().is_none_or(|id| !ended.contains(id)));
+    queue_calls(l);
+}
+
+/// 會改東西的 tool 由 claude 依序執行，一個做完才問下一個：有詢問在等時，把同一批之後、同一種
+/// ([`crate::permits::prompt_class`]) 的呼叫先列出來，使用者可以先回答。輪到時不一定要詢問 (依 claude 的規則)
+fn queue_calls(l: &mut Live) {
+    let mut add = Vec::new();
+    for a in l.asks_open.iter().filter(|a| a.waiting()) {
+        let Some(at) = l
+            .calls
+            .iter()
+            .position(|c| a.tool_use_id.as_deref() == Some(c.id.as_str()))
+        else {
+            continue;
+        };
+        let (parent, class) = (&l.calls[at].parent, crate::permits::prompt_class(&a.tool, &a.input));
+        for c in &l.calls[at + 1..] {
+            let known = l
+                .asks_open
+                .iter()
+                .chain(&add)
+                .any(|x| x.tool_use_id.as_deref() == Some(c.id.as_str()));
+            if !known
+                && c.parent == *parent
+                && c.tool == a.tool
+                && c.input.is_object()
+                && crate::permits::prompt_class(&c.tool, &c.input) == class
+                && l.asks_open.iter().filter(|x| x.queued || x.waiting()).count() + add.len() < MAX_ASKS
+                && let Ok(rid) = new_uuid()
+            {
+                let (id, input) = (Some(c.id.clone()), c.input.clone());
+                add.push(new_ask(&l.chat, l.turn, rid, id, &c.tool, input, true));
+            }
+        }
+    }
+    l.asks_open.extend(add);
+}
+
+/// `tool_use_id` 之後同一批還有呼叫在等，而且都是同一個 tool：等核准時不必停在這一個，讓之後的也先送出請求。
+/// 之後有別的 tool 時不算 (可能依賴這一個的結果)
+pub fn more_calls(agent: &str, session: &str, tool_use_id: &str) -> bool {
+    let rt = rt();
+    let Some(l) = rt
+        .live
+        .iter()
+        .find(|l| !session.is_empty() && l.session == session && l.agent == agent && l.stop.is_none())
+    else {
+        return false;
+    };
+    let Some(at) = l.calls.iter().position(|c| c.id == tool_use_id) else {
+        return false;
+    };
+    let this = &l.calls[at];
+    let mut rest = l.calls[at + 1..].iter().filter(|c| c.parent == this.parent).peekable();
+    rest.peek().is_some() && rest.all(|c| c.tool == this.tool)
+}
+
+/// miranda 的 `permission_prompt` (`permit_ask`)：`session` 是執行中的 `web` 回合，請求來自它的 Environment。
+/// 同一段對話可以同時有好幾個 ([`MAX_ASKS`])。使用者已先回答、id 與內容都相同時直接用那個回答。回傳 `request_id`
+#[allow(clippy::too_many_arguments)]
 pub fn permit_ask(
     ctx_home: &Home,
     cfg: &Config,
@@ -1380,13 +1583,14 @@ pub fn permit_ask(
     source: Option<&str>,
     tool: &str,
     input: Value,
+    tool_use_id: Option<&str>,
 ) -> Result<String> {
     let refused = || Error::new("permission prompts are only answered for WebUI chat turns of trusted tasks");
     // miranda 也檢查；core 這一側再擋一次 (claude 的 tool 輸入一定是 object)
     if !input.is_object() {
         return Err(Error::new("the tool input must be a JSON object"));
     }
-    let (chat, turn) = {
+    let (chat, turn, rid, ev) = {
         let mut rt = rt();
         let l = rt
             .live
@@ -1400,20 +1604,12 @@ pub fn permit_ask(
         if want.is_none() || source != want.as_deref() {
             return Err(refused());
         }
-        if l.ask.as_ref().is_some_and(|a| a.answer.is_none()) {
-            return Err(Error::new("another permission prompt of this chat is waiting"));
-        }
-        // 回答了但 miranda 還沒取走 (每秒輪詢)：留著等它取，不被新的詢問蓋掉
-        if let Some(a) = l.ask.take() {
-            if l.answered.len() >= MAX_ANSWERED {
-                l.answered.remove(0);
-            }
-            l.answered.push(a);
-        }
+        l.trim_answered();
+        let id = tool_use_id.map(str::to_string);
         // 選擇題：不等使用者，直接拒絕 (WebUI 由 tool 呼叫的紀錄顯示選項)；不改對話狀態、不發權限詢問的事件
         if tool == ASK_USER_QUESTION {
             let request_id = new_uuid()?;
-            l.ask = Some(Ask {
+            l.asks_open.push(Ask {
                 request_id: request_id.clone(),
                 tool: tool.to_string(),
                 input: Value::Null,
@@ -1426,56 +1622,47 @@ pub fn permit_ask(
                 note: Some(QUESTION_SHOWN),
                 grantable: None,
                 exact: false,
+                tool_use_id: id,
+                queued: false,
             });
             return Ok(request_id);
         }
-        let raw = serde_json::to_string_pretty(&input).unwrap_or_default();
-        let (shown, cut) = chats::clean(&raw, &mask_fn);
-        let (shown, cut) = if shown.len() > MAX_PERMIT_INPUT {
-            let mut n = MAX_PERMIT_INPUT;
-            while !shown.is_char_boundary(n) {
-                n -= 1;
-            }
-            (shown[..n].to_string(), true)
-        } else {
-            (shown, cut)
-        };
-        let name = tool;
-        let tool = sanitize::terminal_safe(tool).chars().take(200).collect::<String>();
-        let exact =
-            raw.len() <= MAX_EXACT_INPUT && mask_fn(&raw) == raw && tool == name && !crate::permits::hides(&raw);
+        let mut ask = new_ask(&l.chat, l.turn, new_uuid()?, id, tool, input, false);
+        // 先列出的那一個：id 與內容都相同時沿用 (含已有的回答)；內容不同就丟掉，照新的詢問
+        let listed = l
+            .asks_open
+            .iter()
+            .position(|a| a.queued && a.tool_use_id.is_some() && a.tool_use_id == ask.tool_use_id);
+        if let Some(q) = listed.map(|i| l.asks_open.remove(i))
+            && q.bind == ask.bind
+        {
+            ask.request_id = q.request_id;
+            (ask.answer, ask.note) = (q.answer, q.note);
+        }
+        let rid = ask.request_id.clone();
+        if ask.answer.is_some() {
+            // 回答時已寫稽核與事件
+            l.asks_open.push(ask);
+            return Ok(rid);
+        }
         // 編輯 CLAUDE.md、.claude/：已永久允許 (規則改為 notify、silent) 或暫時允許時直接允許並通知
-        let grantable = claude_files_rule(&tool, &input);
-        let granted = grantable.as_deref().is_some_and(|r| {
+        let granted = ask.grantable.as_deref().is_some_and(|r| {
             crate::permits::rule_mode(cfg, r, crate::permits::Mode::Ask).runs()
                 || granted(agent, r, &l.chat, time::now_ms())
         });
-        l.ask = Some(Ask {
-            request_id: new_uuid()?,
-            bind: bind_hash(&l.chat, l.turn, &tool, &input),
-            sha256: crate::assets::sha256_hex(raw.as_bytes()),
-            tool,
-            input,
-            shown,
-            truncated: cut,
-            expires_ms: time::now_ms() + PERMIT_MS,
-            answer: granted.then_some(true),
-            grantable,
-            note: None,
-            exact,
-        });
         if granted {
-            let a = l.ask.as_ref().ok_or_else(refused)?;
-            let (rid, rule) = (a.request_id.clone(), a.grantable.clone().unwrap_or_default());
-            let target = target_of(&a.input).unwrap_or_default();
+            ask.answer = Some(true);
+            let rule = ask.grantable.clone().unwrap_or_default();
+            let target = target_of(&ask.input).unwrap_or_default();
             // 沒有詢問過：帶目標路徑 (`input`) 與規則 (`text`)，畫面上看得出改了什麼、為何允許
             let ev = ChatEvent {
-                tool: Some(a.tool.clone()),
+                tool: Some(ask.tool.clone()),
                 allow: Some(true),
                 input: Some(cleaned(&target)),
                 text: Some(rule.clone()),
                 ..chats::event("permit", None)
             };
+            l.asks_open.push(ask);
             let (chat, turn) = (l.chat.clone(), l.turn);
             drop(rt);
             let _ = push(ctx_home, &chat, turn, vec![ev]);
@@ -1489,42 +1676,47 @@ pub fn permit_ask(
             });
             return Ok(rid);
         }
+        if l.asks_open.iter().filter(|a| a.waiting()).count() >= MAX_ASKS {
+            return Err(Error::new(format!(
+                "{MAX_ASKS} permission prompts of this chat are already waiting; ask again after the user answers them"
+            )));
+        }
+        let ev = asked_event(&ask);
+        l.asks_open.push(ask);
+        queue_calls(l);
         l.clock.ask();
-        (l.chat.clone(), l.turn)
+        (l.chat.clone(), l.turn, rid, ev)
     };
     // 狀態寫不進去時拒絕，並收回這個詢問 (不留下沒人等的詢問；等待計入時限)
     let asked = Store::open(ctx_home).and_then(|s| {
-        let c = s.chat_transition(&chat, Transition::Ask)?;
-        super::threads::on_waiting(&s, cfg, &c, tool);
+        // None：狀態還沒寫入就已經有人回答
+        if let Some(c) = sync_waiting(&s, &chat)?.filter(|c| c.state == chats::State::Waiting) {
+            super::threads::on_waiting(&s, cfg, &c, tool, &rid);
+        }
         Ok(())
     });
     if let Err(e) = asked {
         if let Some(l) = rt().live.iter_mut().find(|l| l.chat == chat && l.turn == turn) {
-            l.ask = None;
-            l.clock.expired();
+            l.asks_open.retain(|a| a.request_id != rid && !a.queued);
+            if !l.waiting() {
+                l.clock.expired();
+            }
         }
         return Err(e);
     }
-    let (rid, ev) = {
-        let rt = rt();
-        let a = rt
-            .live
-            .iter()
-            .find(|l| l.chat == chat)
-            .and_then(|l| l.ask.as_ref())
-            .ok_or_else(refused)?;
-        (
-            a.request_id.clone(),
-            ChatEvent {
-                tool: Some(a.tool.clone()),
-                input: Some(a.shown.clone()),
-                truncated: a.truncated,
-                ..chats::event("permit", None)
-            },
-        )
-    };
     push(ctx_home, &chat, turn, vec![ev])?;
     Ok(rid)
+}
+
+/// 詢問的事件 (還沒有回答)
+fn asked_event(a: &Ask) -> ChatEvent {
+    ChatEvent {
+        tool: Some(a.tool.clone()),
+        input: Some(a.shown.clone()),
+        truncated: a.truncated,
+        request_id: Some(a.request_id.clone()),
+        ..chats::event("permit", None)
+    }
 }
 
 /// `permit_poll`：有答案時回 claude 要的格式並結束這個詢問；還沒有時 `{"pending": true}`。
@@ -1540,23 +1732,20 @@ pub fn permit_poll(agent: &str, session: &str, request_id: &str) -> Value {
         return deny("the chat turn has ended");
     };
     if l.stop.is_some() {
-        l.ask = None;
-        l.answered.clear();
+        l.asks_open.clear();
         return deny("the chat turn was stopped");
     }
-    let taken = match &l.ask {
-        Some(a) if a.request_id == request_id && a.answer.is_none() => return json!({"pending": true}),
-        Some(a) if a.request_id == request_id => l.ask.take(),
-        _ => l
-            .answered
-            .iter()
-            .position(|a| a.request_id == request_id)
-            .map(|i| l.answered.remove(i)),
+    // 先列出、claude 還沒問到的：不給答案
+    let Some(i) = l.asks_open.iter().position(|a| a.request_id == request_id && !a.queued) else {
+        return deny("no such permission prompt");
     };
-    match taken {
-        Some(a) if a.answer == Some(true) => json!({"behavior": "allow", "updatedInput": a.input}),
-        Some(a) => deny(a.note.unwrap_or("the user denied this tool call")),
-        None => deny("no such permission prompt"),
+    if l.asks_open[i].waiting() {
+        return json!({"pending": true});
+    }
+    let a = l.asks_open.remove(i);
+    match a.answer {
+        Some(true) => json!({"behavior": "allow", "updatedInput": a.input}),
+        _ => deny(a.note.unwrap_or("the user denied this tool call")),
     }
 }
 
@@ -1567,6 +1756,8 @@ pub struct Answered {
     pub input_sha256: String,
     /// 綁定的 hash：`sha256(chat ‖ turn ‖ tool ‖ 正規化的輸入)`
     pub bind_sha256: String,
+    /// claude 還沒問到就先回答
+    pub early: bool,
 }
 
 /// 主對話代你拒絕時給 claude 的訊息
@@ -1599,7 +1790,7 @@ fn answer(
     allow: bool,
     by: Option<&str>,
 ) -> std::result::Result<Answered, String> {
-    let (turn, done) = {
+    let (turn, done, evs) = {
         let mut rt = rt();
         let l = rt
             .live
@@ -1608,11 +1799,12 @@ fn answer(
             .ok_or("the chat has no running turn")?;
         let turn = l.turn;
         let a = l
-            .ask
-            .as_mut()
-            .filter(|a| a.request_id == request_id)
+            .asks_open
+            .iter_mut()
+            .find(|a| a.request_id == request_id)
             .ok_or("no such permission prompt")?;
-        if a.answer.is_some() || time::now_ms() >= a.expires_ms {
+        // 先列出的還沒開始計時
+        if a.answer.is_some() || (!a.queued && time::now_ms() >= a.expires_ms) {
             return Err("the permission prompt was already answered or expired".into());
         }
         a.answer = Some(allow);
@@ -1623,19 +1815,24 @@ fn answer(
             tool: a.tool.clone(),
             input_sha256: a.sha256.clone(),
             bind_sha256: a.bind.clone(),
+            early: a.queued,
         };
-        l.clock.answered();
-        (turn, done)
+        // 先列出的還沒有詢問的事件：一起寫，對話中看得到回答的是什麼
+        let mut evs = if a.queued { vec![asked_event(a)] } else { Vec::new() };
+        evs.push(ChatEvent {
+            tool: Some(a.tool.clone()),
+            allow: Some(allow),
+            from: by.map(str::to_string),
+            request_id: Some(a.request_id.clone()),
+            ..chats::event("permit", None)
+        });
+        if !l.waiting() {
+            l.clock.answered();
+        }
+        (turn, done, evs)
     };
-    let tool = done.tool.clone();
-    let ev = ChatEvent {
-        tool: Some(tool.clone()),
-        allow: Some(allow),
-        from: by.map(str::to_string),
-        ..chats::event("permit", None)
-    };
-    let _ = push(home, chat, turn, vec![ev]);
-    if let Err(e) = Store::open(home).and_then(|s| s.chat_transition(chat, Transition::Answered)) {
+    let _ = push(home, chat, turn, evs);
+    if let Err(e) = Store::open(home).and_then(|s| sync_waiting(&s, chat)) {
         dlog!("chat {chat}: {e}");
     }
     Ok(done)
@@ -1645,29 +1842,47 @@ fn answer(
 pub fn pending_permits() -> usize {
     rt().live
         .iter()
-        .filter(|l| l.ask.as_ref().is_some_and(|a| a.answer.is_none()))
+        .flat_map(|l| &l.asks_open)
+        .filter(|a| a.waiting())
         .count()
+}
+
+/// 還沒回答的詢問 (先列出的在後)。合計超過 [`MAX_PERMITS_SHOWN`] 時，等待中的縮短 (標為截斷)、先列出的省略
+fn permit_views(asks: &[Ask]) -> Vec<PermitView> {
+    let mut room = MAX_PERMITS_SHOWN;
+    let open = |queued: bool| asks.iter().filter(move |a| a.answer.is_none() && a.queued == queued);
+    let mut out = Vec::new();
+    for a in open(false).chain(open(true)) {
+        let size = serde_json::to_string(&a.shown).map_or(usize::MAX, |s| s.len());
+        let brief = (size > room).then(|| cut_at(&a.shown, PERMIT_BRIEF)).flatten();
+        if size > room && a.queued {
+            continue;
+        }
+        room = room.saturating_sub(size);
+        out.push(PermitView {
+            request_id: a.request_id.clone(),
+            tool: a.tool.clone(),
+            truncated: a.truncated || brief.is_some(),
+            input: brief.unwrap_or_else(|| a.shown.clone()),
+            sha256: a.sha256.clone(),
+            expires_ms: a.expires_ms,
+            grantable: a.grantable.clone(),
+            queued: a.queued,
+        });
+    }
+    out
 }
 
 // ---------------------------------------------------------------- 顯示
 
 /// WebUI 的對話 (等待中的權限詢問一併帶上)
 pub fn view(c: &Chat) -> ChatView {
-    let permit = rt()
+    let permits = rt()
         .live
         .iter()
-        .find(|l| l.chat == c.id)
-        .and_then(|l| l.ask.as_ref())
-        .filter(|a| a.answer.is_none())
-        .map(|a| PermitView {
-            request_id: a.request_id.clone(),
-            tool: a.tool.clone(),
-            input: a.shown.clone(),
-            truncated: a.truncated,
-            sha256: a.sha256.clone(),
-            expires_ms: a.expires_ms,
-            grantable: a.grantable.clone(),
-        });
+        .find(|l| l.chat == c.id && l.stop.is_none())
+        .map(|l| permit_views(&l.asks_open))
+        .unwrap_or_default();
     ChatView {
         id: c.id.clone(),
         agent: c.agent.clone(),
@@ -1679,7 +1894,7 @@ pub fn view(c: &Chat) -> ChatView {
         turn: c.turn.max(0) as u64,
         created_ms: c.created_ms,
         updated_ms: c.updated_ms,
-        permit,
+        permits,
         parent: c.parent.clone(),
         threads: 0,
         queued: Vec::new(),
@@ -2763,7 +2978,7 @@ exit 1"#,
         let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
         let q = json!({"questions": [{"question": "Which?", "header": "Pick", "options": [{"label": "A"}, {"label": "B"}], "multiSelect": false}]});
         let ask = |session: &str, source: Option<&str>, tool: &str| {
-            permit_ask(&f.ctx.home, &f.cfg, "main", session, source, tool, q.clone())
+            permit_ask(&f.ctx.home, &f.cfg, "main", session, source, tool, q.clone(), None)
         };
         assert!(ask("ffffffffffffffff", Some(&ip), ASK_USER_QUESTION).is_err());
         assert!(ask(&session, Some("10.231.0.99"), ASK_USER_QUESTION).is_err());
@@ -2808,6 +3023,7 @@ exit 1"#,
                 Some(&ip),
                 "Edit",
                 json!({"file_path": path, "old_string": "a", "new_string": "b"}),
+                None,
             )
         };
         let rule = "Edit(//workspace/**/CLAUDE.md)";
@@ -2835,11 +3051,7 @@ exit 1"#,
         let rid = edit(&f.cfg, "/workspace/p/CLAUDE.md").unwrap();
         let s = Store::open(&f.ctx.home).unwrap();
         assert_eq!(
-            view(&s.chat(&c.id).unwrap().unwrap())
-                .permit
-                .unwrap()
-                .grantable
-                .as_deref(),
+            view(&s.chat(&c.id).unwrap().unwrap()).permits[0].grantable.as_deref(),
             Some(rule)
         );
         assert_eq!(pending_grantable(&c.id, &rid), Some(("main".into(), rule.into())));
@@ -2901,7 +3113,7 @@ exit 1"#,
         let session = session_of(&c.id);
         let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
         let input = json!({"file_path": "/workspace/p/CLAUDE.md", "old_string": "a", "new_string": "b"});
-        let rid = permit_ask(&f.ctx.home, &f.cfg, "main", &session, Some(&ip), "Edit", input).unwrap();
+        let rid = permit_ask(&f.ctx.home, &f.cfg, "main", &session, Some(&ip), "Edit", input, None).unwrap();
         let rule = "Edit(//workspace/**/CLAUDE.md)";
         let actor = uran_web_proto::Username::parse("uran").unwrap();
         let permit = |grant: &str| {
@@ -2924,8 +3136,8 @@ exit 1"#,
                 .iter_mut()
                 .find(|l| l.chat == c.id)
                 .unwrap()
-                .ask
-                .as_mut()
+                .asks_open
+                .last_mut()
                 .unwrap());
         };
         let expires = time::now_ms() + PERMIT_MS;
@@ -2945,6 +3157,248 @@ exit 1"#,
         settle(&f, &c.id);
     }
 
+    /// 一行 assistant 訊息：開始的 tool 呼叫 (id, 名稱, 輸入)
+    fn called(parent: Option<&str>, calls: &[(&str, &str, Value)]) -> String {
+        let content: Vec<Value> = calls
+            .iter()
+            .map(|(id, name, input)| json!({"type": "tool_use", "id": id, "name": name, "input": input}))
+            .collect();
+        json!({"type": "assistant", "parent_tool_use_id": parent, "message": {"content": content}}).to_string()
+    }
+
+    /// 執行中的回合開始了同一則訊息的這些呼叫 (id, 名稱)
+    pub(in crate::commands) fn start_calls(chat: &str, calls: &[(&str, &str)]) {
+        let calls: Vec<_> = calls.iter().map(|(id, name)| (*id, *name, json!({}))).collect();
+        note_calls(chat, 1, &called(None, &calls));
+    }
+
+    fn resulted(id: &str) -> String {
+        json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": "ok"}]}})
+            .to_string()
+    }
+
+    /// 平行的詢問：同時等待，各自回答、各拿各的答案；狀態在全部回答後才回到 running；數量有上限；
+    /// 一個逾時不影響其他的
+    #[test]
+    fn parallel_prompts_wait_together() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake("exec sleep 30");
+        let c = new_chat(&f);
+        turn(&f, &c, "go").unwrap();
+        let session = session_of(&c.id);
+        let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+        let s = Store::open(&f.ctx.home).unwrap();
+        let state = || s.chat(&c.id).unwrap().unwrap().state;
+        let (home, cfg) = (&f.ctx.home, &f.cfg);
+        let ask = |n: usize| {
+            let input = json!({"command": format!("cat {n}")});
+            permit_ask(home, cfg, "main", &session, Some(&ip), "Bash", input, None)
+        };
+        // 真的同時送出
+        let ids: Vec<String> = std::thread::scope(|sc| {
+            let ask = &ask;
+            let all: Vec<_> = (0..4).map(|n| sc.spawn(move || ask(n).unwrap())).collect();
+            all.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!((state(), pending_permits()), (State::Waiting, 4));
+        assert_eq!(view(&s.chat(&c.id).unwrap().unwrap()).permits.len(), 4);
+        permit_answer(home, &c.id, &ids[2], false).unwrap();
+        permit_answer(home, &c.id, &ids[0], true).unwrap();
+        assert_eq!(state(), State::Waiting, "two are still open");
+        assert_eq!(
+            permit_poll("main", &session, &ids[0])["updatedInput"]["command"],
+            "cat 0"
+        );
+        assert_eq!(permit_poll("main", &session, &ids[2])["behavior"], "deny");
+        assert_eq!(permit_poll("main", &session, &ids[1]), json!({"pending": true}));
+        // 逾時的只有那一個
+        for l in rt().live.iter_mut().filter(|l| l.chat == c.id) {
+            let a = l.asks_open.iter_mut().find(|a| a.request_id == ids[1]);
+            a.unwrap().expires_ms = 0;
+        }
+        tick(&f.ctx);
+        assert_eq!(permit_poll("main", &session, &ids[1])["message"], PERMIT_EXPIRED);
+        assert_eq!((state(), pending_permits()), (State::Waiting, 1));
+        let paused = || rt().live.iter().any(|l| l.chat == c.id && l.clock.waiting.is_some());
+        assert!(paused());
+        permit_answer(home, &c.id, &ids[3], true).unwrap();
+        assert_eq!(state(), State::Running);
+        assert!(!paused());
+        // 事件的回答帶詢問的 id
+        let evs = events(&f, &c.id);
+        for (id, want) in ids.iter().zip([true, false, false, true]) {
+            let of: Vec<Option<bool>> = evs
+                .iter()
+                .filter(|e| e.request_id.as_ref() == Some(id))
+                .map(|e| e.allow)
+                .collect();
+            assert_eq!(of, [None, Some(want)]);
+        }
+        // 上限
+        for n in 0..MAX_ASKS {
+            ask(n).unwrap();
+        }
+        assert!(ask(99).unwrap_err().0.contains("already waiting"));
+        // 停止：全部拒絕
+        stop(&c.id, None);
+        assert!(view(&s.chat(&c.id).unwrap().unwrap()).permits.is_empty());
+        settle(&f, &c.id);
+        assert_eq!(pending_permits(), 0);
+    }
+
+    /// 依序執行的同一批：第一個詢問時先列出之後同一種的呼叫，可以先回答；輪到時 id 與內容都相同才套用。
+    /// 繞過：換內容、換 tool、換 id、沒有 id、別的 subagent 的呼叫、主對話代答、輪到之前取答案
+    #[test]
+    fn calls_of_the_same_batch_can_be_answered_early() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake("exec sleep 30");
+        let c = new_chat(&f);
+        turn(&f, &c, "go").unwrap();
+        let session = session_of(&c.id);
+        let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+        let s = Store::open(&f.ctx.home).unwrap();
+        let bash = |cmd: &str| json!({"command": cmd});
+        let ask = |id: Option<&str>, tool: &str, input: Value| {
+            permit_ask(&f.ctx.home, &f.cfg, "main", &session, Some(&ip), tool, input, id).unwrap()
+        };
+        let views = || view(&s.chat(&c.id).unwrap().unwrap()).permits;
+        let queued = |cmd: &str| {
+            let v = views().into_iter().find(|p| p.queued && p.input.contains(cmd));
+            v.unwrap().request_id
+        };
+        let answer = |rid: &str, allow: bool| permit_answer(&f.ctx.home, &c.id, rid, allow);
+        let poll = |rid: &str| permit_poll("main", &session, rid);
+        let two_first = [("t0", "Bash", bash("zero")), ("t1", "Bash", bash("one"))];
+        note_calls(&c.id, 1, &called(None, &two_first));
+        note_calls(&c.id, 1, &called(Some("sub"), &[("s1", "Bash", bash("other agent"))]));
+        assert!(views().is_empty(), "nothing is listed before claude asks");
+        note_calls(&c.id, 1, &resulted("t0"));
+        let first = ask(Some("t1"), "Bash", bash("one"));
+        // 詢問之後才讀到的呼叫也列出
+        let rest = [
+            ("t2", "Bash", bash("two")),
+            ("t3", "Edit", json!({"file_path": "/w/a"})),
+            ("t4", "Bash", bash("claude mcp list")),
+            ("t5", "Bash", bash("five")),
+            ("t6", "Bash", bash("six")),
+            ("t7", "Bash", bash("seven")),
+        ];
+        note_calls(&c.id, 1, &called(None, &rest));
+        let listed: Vec<(bool, String)> = views().into_iter().map(|p| (p.queued, p.input)).collect();
+        assert_eq!(listed.len(), 5, "{listed:?}");
+        assert!(!listed[0].0 && listed[1..].iter().all(|x| x.0));
+        assert!(
+            listed
+                .iter()
+                .all(|x| !["other agent", "mcp", "/w/a"].iter().any(|bad| x.1.contains(bad)))
+        );
+        // 先列出的不算等待中 (待處理、主對話代答)，也拿不到答案
+        assert_eq!(pending_permits(), 1);
+        let two = queued("two");
+        assert!(waiting_prompt(&|_, r| r == two).is_none());
+        assert_eq!(poll(&two)["message"], "no such permission prompt");
+        let done = answer(&two, true).unwrap();
+        assert!(done.early);
+        assert_eq!(done.bind_sha256, bind_hash(&c.id, 1, "Bash", &bash("two")));
+        assert!(answer(&two, false).is_err(), "only once");
+        assert_eq!(poll(&two)["behavior"], "deny", "answered, but claude has not asked yet");
+        let state = s.chat(&c.id).unwrap().unwrap().state;
+        assert_eq!(state, State::Waiting, "the first is still open");
+        for cmd in ["five", "six", "seven"] {
+            answer(&queued(cmd), cmd != "seven").unwrap();
+        }
+        answer(&first, true).unwrap();
+        assert_eq!(poll(&first)["behavior"], "allow");
+        note_calls(&c.id, 1, &resulted("t1"));
+        // 相同：直接用先前的回答，不再詢問；只用一次
+        let rid = ask(Some("t2"), "Bash", bash("two"));
+        assert_eq!(rid, two);
+        assert_eq!(
+            poll(&rid),
+            json!({"behavior": "allow", "updatedInput": {"command": "two"}})
+        );
+        assert_eq!(poll(&ask(Some("t2"), "Bash", bash("two"))), json!({"pending": true}));
+        // 內容、tool、id 不同：重新詢問
+        for (id, tool, input) in [
+            (Some("t5"), "Bash", bash("five; rm -rf /")),
+            (Some("t5"), "Bash", bash("five")),
+            (None, "Bash", bash("six")),
+            (Some("T6"), "Bash", bash("six")),
+            (Some("t6"), "bash", bash("six")),
+        ] {
+            assert_eq!(poll(&ask(id, tool, input)), json!({"pending": true}), "{id:?} {tool}");
+        }
+        // 先拒絕的也套用
+        assert_eq!(poll(&ask(Some("t7"), "Bash", bash("seven")))["behavior"], "deny");
+        stop(&c.id, None);
+        settle(&f, &c.id);
+        // 先回答的在對話中有詢問與回答
+        let evs = events(&f, &c.id);
+        let of: Vec<_> = evs.iter().filter(|e| e.request_id.as_ref() == Some(&two)).collect();
+        assert_eq!((of.len(), of[0].allow, of[1].allow), (2, None, Some(true)));
+        assert!(of[0].input.as_deref().unwrap().contains("two"));
+    }
+
+    /// 不必詢問就執行完的呼叫不再列出；詢問多而長時合計有上限，等待中的一定列出 (標為截斷)
+    #[test]
+    fn listed_calls_go_away_and_the_view_is_bounded() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake("exec sleep 30");
+        let c = new_chat(&f);
+        turn(&f, &c, "go").unwrap();
+        let session = session_of(&c.id);
+        let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+        let s = Store::open(&f.ctx.home).unwrap();
+        let views = || view(&s.chat(&c.id).unwrap().unwrap()).permits;
+        let input = |n: usize| json!({"command": format!("n{n} {}", "x".repeat(15_000))});
+        let ids: Vec<String> = (0..12).map(|n| format!("t{n}")).collect();
+        let calls: Vec<(&str, &str, Value)> = (0..12).map(|n| (ids[n].as_str(), "Bash", input(n))).collect();
+        let ask = |n: usize| {
+            let id = Some(ids[n].as_str());
+            permit_ask(&f.ctx.home, &f.cfg, "main", &session, Some(&ip), "Bash", input(n), id).unwrap()
+        };
+        note_calls(&c.id, 1, &called(None, &calls));
+        ask(0);
+        let n = views().len();
+        assert!((2..12).contains(&n), "{n}");
+        assert!(views().iter().any(|p| p.input.contains("n1 ")));
+        note_calls(&c.id, 1, &resulted("t1"));
+        assert!(views().iter().all(|p| !p.input.contains("n1 ")));
+        (1..12).for_each(|n| drop(ask(n)));
+        let v = views();
+        assert_eq!(v.len(), 12);
+        let last = v.last().unwrap();
+        assert!(last.truncated && last.input.len() <= PERMIT_BRIEF && last.sha256.len() == 64);
+        assert!(serde_json::to_string(&v).unwrap().len() < 128 * 1024);
+        stop(&c.id, None);
+        settle(&f, &c.id);
+    }
+
+    /// 同一批之後都是同一個 tool 時才先送出下一個請求：之後有別的 tool (可能依賴這一個)、最後一個、別的 session 不算
+    #[test]
+    fn more_calls_only_for_the_same_tool() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake("exec sleep 30");
+        let c = new_chat(&f);
+        turn(&f, &c, "go").unwrap();
+        let session = session_of(&c.id);
+        let more = |id: &str| more_calls("main", &session, id);
+        let comments = ["a", "b"].map(|id| (id, "mcp__uran__comment", json!({})));
+        note_calls(&c.id, 1, &called(None, &comments));
+        note_calls(&c.id, 1, &called(Some("sub"), &[("s", "mcp__uran__push", json!({}))]));
+        assert!(more("a") && !more("b") && !more("s") && !more("zzz") && !more(""));
+        assert!(!more_calls("other", &session, "a") && !more_calls("main", "", "a"));
+        let other = [("c", "mcp__uran__complete_task", json!({}))];
+        note_calls(&c.id, 1, &called(None, &other));
+        assert!(!more("a") && !more("b"), "a different tool may depend on it");
+        note_calls(&c.id, 1, &resulted("c"));
+        assert!(more("a"));
+        note_calls(&c.id, 1, &resulted("b"));
+        assert!(!more("a"));
+        stop(&c.id, None);
+        settle(&f, &c.id);
+    }
+
     #[test]
     fn permission_prompts_are_bound_to_the_turn() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -2955,11 +3409,11 @@ exit 1"#,
         let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
         let input = json!({"command": "rm -rf build"});
         let ask = |agent: &str, session: &str, source: Option<&str>| {
-            permit_ask(&f.ctx.home, &f.cfg, agent, session, source, "Bash", input.clone())
+            permit_ask(&f.ctx.home, &f.cfg, agent, session, source, "Bash", input.clone(), None)
         };
         // 繞過：偽造的 session、別的 agent、別的 Environment 的 IP、沒有來源
         for bad in [json!("ls"), json!(["ls"]), json!(null), json!(1)] {
-            assert!(permit_ask(&f.ctx.home, &f.cfg, "main", &session, Some(&ip), "Bash", bad).is_err());
+            assert!(permit_ask(&f.ctx.home, &f.cfg, "main", &session, Some(&ip), "Bash", bad, None).is_err());
         }
         assert!(ask("main", "ffffffffffffffff", Some(&ip)).is_err());
         assert!(ask("main", "", Some(&ip)).is_err());
@@ -2967,14 +3421,12 @@ exit 1"#,
         assert!(ask("main", &session, Some("10.231.0.99")).is_err());
         assert!(ask("main", &session, None).is_err());
         let rid = ask("main", &session, Some(&ip)).unwrap();
-        // 一次一個
-        assert!(ask("main", &session, Some(&ip)).is_err());
         let s = Store::open(&f.ctx.home).unwrap();
         assert_eq!(s.chat(&c.id).unwrap().unwrap().state, State::Waiting);
         // 總覽的待處理：等待回答的權限詢問數
         assert_eq!(pending_permits(), 1);
         assert_eq!(pending_permits(), 1);
-        assert!(view(&s.chat(&c.id).unwrap().unwrap()).permit.is_some());
+        assert!(view(&s.chat(&c.id).unwrap().unwrap()).permits.len() == 1);
         assert_eq!(permit_poll("main", &session, &rid), json!({"pending": true}));
         // 別段對話、錯的 request_id
         assert!(permit_answer(&f.ctx.home, &c.id, &new_uuid().unwrap(), true).is_err());
@@ -3018,7 +3470,7 @@ exit 1"#,
         // 逾時：視為拒絕
         let rid = ask("main", &session, Some(&ip)).unwrap();
         for l in rt().live.iter_mut().filter(|l| l.chat == c.id) {
-            l.ask.as_mut().unwrap().expires_ms = 0;
+            l.asks_open.last_mut().unwrap().expires_ms = 0;
         }
         tick(&f.ctx);
         assert_eq!(
@@ -3063,7 +3515,19 @@ exit 1"#,
         .unwrap();
         let session = rt().live.iter().find(|l| l.chat == c.id).unwrap().session.clone();
         let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
-        assert!(permit_ask(&f.ctx.home, &f.cfg, "main", &session, Some(&ip), "Bash", json!({})).is_err());
+        assert!(
+            permit_ask(
+                &f.ctx.home,
+                &f.cfg,
+                "main",
+                &session,
+                Some(&ip),
+                "Bash",
+                json!({}),
+                None
+            )
+            .is_err()
+        );
         let rec = agent::live_session_list(&f.ctx.path(home::STATE));
         assert_eq!(
             rec.iter().map(|s| (s.kind, s.task)).collect::<Vec<_>>(),
@@ -3193,7 +3657,17 @@ exit 1"#,
         .unwrap();
         let session = rt().live.iter().find(|l| l.chat == c.id).unwrap().session.clone();
         let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
-        let e = permit_ask(&f.ctx.home, &f.cfg, "main", &session, Some(&ip), "Bash", json!({})).unwrap_err();
+        let e = permit_ask(
+            &f.ctx.home,
+            &f.cfg,
+            "main",
+            &session,
+            Some(&ip),
+            "Bash",
+            json!({}),
+            None,
+        )
+        .unwrap_err();
         assert!(e.0.contains("trusted"), "{e:?}");
         // 時限仍是對話的時限，但等待不扣除
         {
@@ -4373,7 +4847,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
 
     fn prompt(f: &Fake, agent: &str, session: &str, tool: &str, input: Value) -> String {
         let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
-        permit_ask(&f.ctx.home, &f.cfg, agent, session, Some(&ip), tool, input).unwrap()
+        permit_ask(&f.ctx.home, &f.cfg, agent, session, Some(&ip), tool, input, None).unwrap()
     }
 
     /// 主對話代答 Thread 的權限詢問：預設關；只給那個詢問、只允許這一次。
@@ -4507,12 +4981,12 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         // 生效前就會到期
         let rid = prompt(&f, "dev", &ts, "Bash", bash);
         for l in rt().live.iter_mut().filter(|l| l.chat == tid) {
-            l.ask.as_mut().unwrap().expires_ms = time::now_ms() + 20_000;
+            l.asks_open.last_mut().unwrap().expires_ms = time::now_ms() + 20_000;
         }
         assert!(answer(&f, &rid, true).unwrap_err().0.contains("expires"));
         // 等待期間取消勾選：留給你，並說明
         for l in rt().live.iter_mut().filter(|l| l.chat == tid) {
-            l.ask.as_mut().unwrap().expires_ms = time::now_ms() + PERMIT_MS;
+            l.asks_open.last_mut().unwrap().expires_ms = time::now_ms() + PERMIT_MS;
         }
         answer(&f, &rid, true).unwrap();
         approves(&mut f, "main", &["comment"]);

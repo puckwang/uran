@@ -4718,6 +4718,19 @@ a.ov-plain:hover {
   border-radius: var(--radius);
   background: var(--surface);
 }
+/* 還沒回答的權限詢問集中在對話最後 */
+.ch-permits {
+  display: grid;
+  gap: 8px;
+  max-width: var(--ch-content-w, 820px);
+  margin: 12px auto 0;
+}
+.ch-permits-a {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
 .ch-permit.ask {
   border-color: var(--warn-dot);
   background: var(--warn-bg);
@@ -5611,8 +5624,7 @@ a.ov-plain:hover {
   width: 60%;
 }
 
-/* 核准：同一個任務的多個核准 */
-.ap-group {
+/* 核准：同一個任務的多個核准 */.ap-group {
   display: flex;
   flex-direction: column;
   gap: 8px;

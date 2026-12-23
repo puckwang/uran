@@ -270,6 +270,9 @@ pub struct PermitView {
     /// 可以暫時或永久允許的規則 (編輯 `CLAUDE.md`、`.claude/`)；其他詢問為 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grantable: Option<String>,
+    /// 同一批之後的呼叫，claude 還沒問到，可以先回答：輪到時內容相同才套用；還沒開始計時 (`expires_ms` 不適用)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queued: bool,
 }
 
 /// 一段對話
@@ -288,8 +291,9 @@ pub struct ChatView {
     pub turn: u64,
     pub created_ms: i64,
     pub updated_ms: i64,
-    /// 等待回答的權限詢問 (`waiting` 時)
-    pub permit: Option<PermitView>,
+    /// 還沒回答的權限詢問 (可以同時好幾個；`queued` 的在後)。清單 (`chats.list`、`chats.threads`) 為空，只在事件頁帶上
+    #[serde(default)]
+    pub permits: Vec<PermitView>,
     /// Thread 的主對話 (`docs/web/threads.md`)
     #[serde(default)]
     pub parent: Option<String>,
@@ -405,6 +409,9 @@ pub struct ChatEvent {
     /// `tool_use`、`tool_result`：呼叫的 id，結果依它接到呼叫 (之前記錄的事件沒有)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_use_id: Option<String>,
+    /// `permit`：詢問的 id，回答依它接到詢問 (之前記錄的事件、沒有詢問就允許的沒有)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
     /// tool 的結果是錯誤、回合失敗、權限詢問被拒絕
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub error: bool,

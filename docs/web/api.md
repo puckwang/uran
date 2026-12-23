@@ -198,7 +198,7 @@
     - 事件存檔前遮蔽秘密、清除控制字元、截斷
     - `chats.diff` 的 repo 要在這個 Agent 登記的清單內，位元組完全相等
     - `chats.threads` 只回這段對話的 Thread
-- **權限詢問：`chats.permit`**：`request_id` 要是這段對話等待中的那一個，輸入的 SHA-256 相符
+- **權限詢問：`chats.permit`**：`request_id` 要是這段對話還沒回答的詢問 (含先列出的)，輸入的 SHA-256 相符
     - 詢問只接受來自對話所屬 Environment 固定 IP、session id 是主機紀錄中執行中的回合
 - **排程：`schedules.*`**：規則見[排程](schedules.md#前端-api)；core 重新檢查 Agent 存在、cron 算得出下一次
     - 回傳的名稱與內容遮蔽秘密；修改時只能改定期排程，不能改喚醒

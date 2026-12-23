@@ -62,6 +62,7 @@ pub(super) fn list(ctx: &Context, all: bool) -> OpResult {
         let mut v = chat::view(c);
         v.threads = totals.get(&c.id).copied().unwrap_or(0);
         brief_plan(&mut v);
+        v.permits.clear();
         v
     }));
     to_value(ChatList {
@@ -268,6 +269,7 @@ pub(super) fn threads(ctx: &Context, a: &ChatById) -> OpResult {
         if v.state == "closed" {
             brief_plan(&mut v);
         }
+        v.permits.clear();
         v
     }));
     to_value(ThreadList {
@@ -962,7 +964,8 @@ pub(super) fn rename(ctx: &Context, actor: &Username, a: &ChatRename) -> OpResul
 pub(super) fn permit(ctx: &Context, actor: &Username, a: &ChatPermit) -> OpResult {
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;
-    if c.state != State::Waiting {
+    // `running`：先列出的詢問 (claude 還在執行前一個呼叫) 也能回答；是不是這個詢問由 permit_answer 檢查
+    if c.state != State::Waiting && (c.state != State::Running || chat::view(&c).permits.is_empty()) {
         return Err(format!("chat {} has no permission prompt waiting", c.id));
     }
     // 稽核先寫 (寫不進去就不回答)；回答失敗 (已回答、逾時) 時補一筆 conflict
@@ -990,6 +993,9 @@ pub(super) fn permit(ctx: &Context, actor: &Username, a: &ChatPermit) -> OpResul
             fields["input_sha256"] = json!(done.input_sha256);
             fields["bind_sha256"] = json!(done.bind_sha256);
             fields["result"] = json!("answered");
+            if done.early {
+                fields["early"] = json!(true);
+            }
             let _ = audit_first(ctx, "chat", Some(actor), fields);
             if let Some((g, agent, rule)) = &grant {
                 use uran_web_proto::chats::PermitGrant;

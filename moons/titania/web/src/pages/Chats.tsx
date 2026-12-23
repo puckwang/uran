@@ -27,7 +27,7 @@ import {
   WAKE_TEXT,
   runningTool,
   sameItem,
-  activeAsk,
+  allowable,
   archiveTaskFacts,
   confirmStop,
   stopFacts,
@@ -37,7 +37,7 @@ import {
   spawnedThread,
   askQuestions,
   answerText,
-  openQuestion,
+  questionCards,
   MAX_OTHER_CHARS,
   withOther,
   type Question,
@@ -55,6 +55,7 @@ import {
   permitInput,
   permitSections,
   permitState,
+  splitPermits,
   preview,
   shown,
   stepSideWidth,
@@ -626,6 +627,28 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
     setDoing(null);
     void post("/api/chats/permit", grant ? { id, request_id, allow, grant } : { id, request_id, allow }, allow ? (grant ? GRANT_DONE[grant] : "已允許") : "已拒絕");
   });
+  // 逐個送出 (各自綁定內容、各記一筆稽核)：其中一個已回答或已結束時，其他的照常送出
+  const permitAll = useStable((ids: string[]) => {
+    setDoing(null);
+    let failed = 0;
+    void act
+      .run(async () => {
+        let first: unknown = null;
+        for (const request_id of ids) {
+          try {
+            await api("/api/chats/permit", { method: "POST", body: { id, request_id, allow: true } });
+          } catch (e) {
+            failed++;
+            first ??= e;
+          }
+        }
+        if (failed === ids.length) throw first;
+      })
+      .then((ok) => {
+        if (ok) act.setNotice(failed === 0 ? `已允許 ${ids.length} 個` : `已允許 ${ids.length - failed} 個，${failed} 個已回答或已結束`);
+        ev.refresh();
+      });
+  });
   const answer = useStable((text: string) => {
     setDoing(null);
     setSent((n) => n + 1);
@@ -771,7 +794,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
         </div>
       ) : (
       <ThreadsOf.Provider value={own.data?.threads ?? outer}>
-        <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onAnswer={answer} />
+        <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onPermitAll={permitAll} onAnswer={answer} />
       </ThreadsOf.Provider>
       )}
       {chat && (
@@ -1003,7 +1026,7 @@ function useStable<A extends unknown[]>(fn: (...a: A) => void): (...a: A) => voi
 const STICK_PX = 80;
 
 /** sent：在這裡送出過幾次 (增加時捲到最新) */
-const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onAnswer }: { ev: ReturnType<typeof useChatEvents>; sent: number; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onAnswer: (text: string) => void }) {
+const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onPermitAll, onAnswer }: { ev: ReturnType<typeof useChatEvents>; sent: number; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onPermitAll: (requestIds: string[]) => void; onAnswer: (text: string) => void }) {
   // 完成未讀 (左側清單)：畫面上的對話 (含右分割的 Thread) 記為看過，含之後的更新
   const [, markSeen] = useSeen();
   const seenId = ev.chat?.id;
@@ -1013,12 +1036,15 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
   }, [seenId, seenMs]);
   // gitlab.url：回覆中的 `group/project!12` 換成連結 (docs/web/chats.md)
   const gitlabUrl = useApi<ConfigView>("/api/settings/config").data?.entries.find((x) => x.key === "gitlab.url")?.value;
-  const items = useMemo(() => groupEvents(ev.events), [ev.events]);
-  // 等回答的選擇題：回合結束、可以送出時才能點
-  const question = ev.chat && canSend(ev.chat.state) ? openQuestion(items) : null;
+  const grouped = useMemo(() => groupEvents(ev.events), [ev.events]);
+  // 等回答的選擇題：回合結束、可以送出時才能點。分成好幾次呼叫的合併在最後一張一起回答
+  const asked = useMemo(() => questionCards(grouped), [grouped]);
+  const question = ev.chat && canSend(ev.chat.state) ? asked.open : null;
+  // 還沒回答的權限詢問集中在最後
+  const { items, permits } = useMemo(() => splitPermits(asked.merged.size === 0 ? grouped : grouped.filter((it) => !asked.merged.has(it.seq)), ev.chat), [grouped, asked, ev.chat]);
   // 開過 Thread 的對話：Thread 操作的 tool 折疊，留下 Thread 的通知與回覆
   const coordinator = (ev.chat?.threads ?? 0) > 0;
-  const ask = activeAsk(items, ev.chat);
+  const ask = permits.map((p) => p.request_id).join();
   const box = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   // 跟著最新內容捲動；離開底部時 away 記下當時的項目數 (顯示「回到最新」，之後多的為新內容)
@@ -1047,7 +1073,7 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
   const fromBottom = useRef<number | null>(null);
   // 正在加入較早的內容 (不讓螢幕閱讀器整串讀出)
   const [earlier, setEarlier] = useState(false);
-  const sig = `${items.length}:${ev.chat?.state ?? ""}:${ask ?? ""}`;
+  const sig = `${items.length}:${ev.chat?.state ?? ""}:${ask}`;
   useLayoutEffect(follow, [sig]);
   // 項目沒變而高度變了 (Thread 卡片、輸入區變高、視窗)：停在底部時維持貼底
   useLayoutEffect(() => {
@@ -1123,7 +1149,7 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
               </div>
             )}
             {row.kind === "item" ? (
-              <ItemView chat={ev.chat?.id ?? ""} it={row.item} permit={row.item.seq === ask ? (ev.chat?.permit ?? null) : null} busy={busy && (row.item.seq === ask || row.item.seq === question)} sideOf={sideOf} chipOnly={hideTools} onPermit={onPermit} answerable={row.item.seq === question} onAnswer={onAnswer} />
+              <ItemView chat={ev.chat?.id ?? ""} it={row.item} busy={busy && row.item.seq === question} sideOf={sideOf} chipOnly={hideTools} questions={asked.cards.get(row.item.seq)} answerable={row.item.seq === question} onAnswer={onAnswer} />
             ) : (
               <details className="ch-quiet">
                 <summary>
@@ -1132,7 +1158,7 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
                 </summary>
                 {row.items.map((it) => (
                   <div key={it.seq} className={`ch-i-${it.kind}`}>
-                    <ItemView chat={ev.chat?.id ?? ""} it={it} permit={null} busy={false} onPermit={onPermit} />
+                    <ItemView chat={ev.chat?.id ?? ""} it={it} busy={false} />
                   </div>
                 ))}
               </details>
@@ -1143,6 +1169,7 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
       </ol>
       </div>
       </GitlabUrl.Provider>
+      {permits.length > 0 && <PermitGroup permits={permits} busy={busy} onPermit={onPermit} onPermitAll={onPermitAll} />}
       {ev.chat?.state === "running" && <RunningLine tool={runningTool(items)} />}
       {ev.chat && (ev.chat.state === "idle" || ev.chat.state === "review") && items.length > 0 && items[items.length - 1]!.kind !== "user" && (
         <p className="ch-run ch-ended" role="status">
@@ -1153,7 +1180,7 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
       {away !== null && (
         <div className="ch-latest">
           <Btn
-            className={ask !== null || items.length > away.count ? "sm new" : "sm"}
+            className={permits.length > 0 || items.length > away.count ? "sm new" : "sm"}
             onClick={() => {
               toLatest();
               // 按鈕隨即消失：焦點留在對話區
@@ -1161,7 +1188,7 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
             }}
           >
             <Icon name="down" size={14} />
-            {ask !== null ? "等你回答" : items.length > away.count ? "有新內容" : "回到最新"}
+            {permits.length > 0 ? "等你回答" : items.length > away.count ? "有新內容" : "回到最新"}
           </Btn>
         </div>
       )}
@@ -1324,7 +1351,8 @@ function Reacted({ r }: { r: string }) {
 }
 
 /** chipOnly：隱藏 tool 呼叫時，開了 Thread 的 spawn_thread 只留連結。內容沒變時不重畫 (sameProps) */
-const ItemView = memo(function ItemView({ chat, it, permit, busy, sideOf, chipOnly = false, onPermit, answerable = false, onAnswer }: { chat: string; it: Item; permit: PermitView | null; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; answerable?: boolean; onAnswer?: (text: string) => void }) {
+/** questions：這張選擇題的題目 (含合併進來的)；answerable：可以回答 */
+const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = false, questions: merged, answerable = false, onAnswer }: { chat: string; it: Item; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; questions?: Question[]; answerable?: boolean; onAnswer?: (text: string) => void }) {
   switch (it.kind) {
     case "user":
       return it.from === null ? (
@@ -1356,7 +1384,8 @@ const ItemView = memo(function ItemView({ chat, it, permit, busy, sideOf, chipOn
       );
     case "tool": {
       const questions = askQuestions(it);
-      if (questions !== null) return <QuestionCard questions={questions} active={answerable && onAnswer !== undefined} busy={busy} onAnswer={(t) => onAnswer?.(t)} />;
+      // key：題數變了 (載入更早的內容) 就重新開始，選擇不會對到別題
+      if (questions !== null) return <QuestionCard key={(merged ?? questions).length} questions={merged ?? questions} active={answerable && onAnswer !== undefined} busy={busy} onAnswer={(t) => onAnswer?.(t)} />;
       const spawned = spawnedThread(it);
       return (
         <>
@@ -1378,7 +1407,7 @@ const ItemView = memo(function ItemView({ chat, it, permit, busy, sideOf, chipOn
       );
     }
     case "permit":
-      return <PermitCard it={it} permit={permit} busy={busy} onPermit={onPermit} />;
+      return <PermitCard it={it} permit={null} busy={false} />;
     case "end":
       if (stoppedItem(it)) {
         return (
@@ -1429,13 +1458,67 @@ const GRANTS: { value: PermitGrant; label: string }[] = [
   { value: "always", label: "永久允許 (改為通知)" },
 ];
 /** 詢問的說明：可延長時列出各選項的範圍 */
-export const permitHelp = (grantable: boolean) =>
-  grantable
+export const permitHelp = (grantable: boolean, queued = false) =>
+  queued
+    ? "Agent 還在執行前一個，還沒問到這個。先回答後，輪到時內容完全相同才套用；不同就重新詢問。不回答也可以，輪到時再問你。"
+    : grantable
     ? "允許、拒絕：只對這一次呼叫。允許 1 小時：這個 Agent 的所有對話。這段對話都允許：最多 24 小時。永久允許：所有 Agent，之後改為通知。10 分鐘沒有回答視為拒絕。"
     : "只對這一次呼叫生效；要一律允許時修改 Agent 的 Tool 權限。10 分鐘沒有回答視為拒絕。";
 const GRANT_DONE: Record<PermitGrant, string> = { hour: "已允許 1 小時", chat: "這段對話都允許", always: "已永久允許，之後改為通知" };
 
-function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: "permit" }>; permit: PermitView | null; busy: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void }) {
+/** 剛在這裡回答的詢問：卡片移回對話中的位置時，焦點跟著它 (讀出結果) */
+let answeredHere: string | null = null;
+
+/** 還沒回答的權限詢問，集中在對話最後；兩個以上時可以全部允許 */
+function PermitGroup({ permits, busy, onPermit, onPermitAll }: { permits: PermitView[]; busy: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onPermitAll: (requestIds: string[]) => void }) {
+  const [all, setAll] = useState(false);
+  const ids = allowable(permits).map((p) => p.request_id);
+  const early = permits.filter((p) => p.queued).length;
+  const cut = permits.length - ids.length;
+  return (
+    <div className="ch-permits" role="group" aria-label="等你回答的權限詢問">
+      {permits.map((p) => (
+        <PermitCard
+          key={p.request_id}
+          it={{ kind: "permit", seq: 0, rid: p.request_id, tool: clean(p.tool), input: "", truncated: p.truncated, allow: null, answeredMs: null, reason: "" }}
+          permit={p}
+          busy={busy}
+          onPermit={(...a) => {
+            setAll(false);
+            onPermit(...a);
+          }}
+        />
+      ))}
+      {permits.length > 1 && (
+        <div className="ch-permits-a">
+          <span>
+            <strong>{permits.length} 個等你回答</strong>
+            <span className="dim">
+              {early > 0 && ` · ${early} 個還沒輪到，可以先回答`}
+              {cut > 0 && ` · ${cut} 個內容太長沒有完整顯示，要個別回答`}
+            </span>
+          </span>
+          <span className="sp" />
+          {ids.length > 1 && (
+            <Btn
+              primary
+              busy={busy && all}
+              disabled={busy}
+              onClick={() => {
+                setAll(true);
+                onPermitAll(ids);
+              }}
+            >
+              {cut > 0 ? `允許其他 ${ids.length} 個` : `全部允許 (${ids.length})`}
+            </Btn>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: "permit" }>; permit: PermitView | null; busy: boolean; onPermit?: (requestId: string, allow: boolean, grant?: PermitGrant) => void }) {
   const [now, setNow] = useState(() => Date.now());
   const live = permit !== null;
   useEffect(() => {
@@ -1443,19 +1526,22 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
     const t = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(t);
   }, [live]);
-  const st = permitState(it, live, now, permit?.expires_ms ?? null);
+  const st = permitState(it, live, now, permit && !permit.queued ? permit.expires_ms : null);
   // 按下的是哪一顆 (送出中只在那顆轉圈)
   const [answer, setAnswer] = useState<PermitGrant | "allow" | "deny" | null>(null);
   const answerWith = (allow: boolean, grant?: PermitGrant) => {
     if (!permit) return;
     setAnswer(grant ?? (allow ? "allow" : "deny"));
-    onPermit(permit.request_id, allow, grant);
+    answeredHere = permit.request_id;
+    onPermit?.(permit.request_id, allow, grant);
   };
-  // 按鈕隨回答消失：焦點留在這張卡片 (讀出結果)，下一個詢問就在後面
+  // 按鈕隨回答消失：焦點移到對話中的這張卡片 (讀出結果)，其他的詢問就在後面
   const card = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
-    if (answer !== null && st !== "ask" && (document.activeElement === null || document.activeElement === document.body)) card.current?.focus({ preventScroll: true });
-  }, [st]);
+    if (permit !== null || it.rid === undefined || it.rid !== answeredHere) return;
+    answeredHere = null;
+    if ((document.activeElement === null || document.activeElement === document.body)) card.current?.focus({ preventScroll: true });
+  }, []);
   const input = permit ? permitInput(permit) : shown(it.input, it.truncated);
   const truncated = permit ? permit.truncated : it.truncated;
   const tool = permit ? clean(permit.tool) : it.tool;
@@ -1466,7 +1552,7 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
       <div className="ch-permit-h">
         {it.auto === undefined ? (
           <span>
-            要執行 <strong>{permit ? clean(permit.tool) : it.tool}</strong> 嗎？
+            {permit?.queued ? "接著要執行" : "要執行"} <strong>{permit ? clean(permit.tool) : it.tool}</strong>{permit?.queued ? "，可以先回答" : " 嗎？"}
           </span>
         ) : (
           <span>
@@ -1474,7 +1560,7 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
           </span>
         )}
         <span className="sp" />
-        {st === "ask" && permit && (
+        {st === "ask" && permit && !permit.queued && (
           <span className="ch-left num" title={formatMs(permit.expires_ms)}>
             剩 {countdown(permit.expires_ms, now)}
           </span>
@@ -1522,7 +1608,7 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
               </Btn>
             ))}
           <span className="sp" />
-          <InfoTip id={`permit-${it.seq}`} text={permitHelp(Boolean(permit.grantable))} />
+          <InfoTip id={`permit-${permit.request_id}`} text={permitHelp(Boolean(permit.grantable), permit.queued)} />
         </div>
       ) : (
         st !== "ask" && (

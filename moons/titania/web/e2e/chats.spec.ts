@@ -527,3 +527,62 @@ test("多個視窗共用一條即時更新串流，leader 關閉時另一個接�
   await expect.poll(async () => (await streams()).open).toBe(1);
   expect((await streams()).last.some((t) => t.includes("000000000004"))).toBe(true);
 });
+
+test("平行的權限詢問：一起列出、逐個回答、先回答還沒輪到的、全部允許", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  const start = async () => {
+    await page.goto("/#/chats/new");
+    await page.getByRole("textbox", { name: "第一句" }).fill("平行詢問");
+    await page.getByRole("textbox", { name: "第一句" }).press("Enter");
+  };
+  await start();
+  const main = page.getByRole("region", { name: "對話", exact: true }).last();
+  const group = main.getByRole("group", { name: "等你回答的權限詢問" });
+  const cards = group.locator(".ch-permit.ask");
+  await expect(cards).toHaveCount(3);
+  await expect(cards.locator(".ch-permit-sec pre")).toHaveText(["npm run lint", "npm run typecheck", "npm run build"]);
+  // 還沒輪到的：標明可以先回答，沒有倒數
+  await expect(cards.nth(2)).toContainText("接著要執行 Bash，可以先回答");
+  await expect(cards.locator(".ch-left")).toHaveCount(2);
+  await expect(group.locator(".ch-permits-a")).toContainText("3 個等你回答 · 1 個還沒輪到，可以先回答");
+  // 拒絕第二個：移回對話中並取得焦點，其他的仍在等
+  await cards.nth(1).getByRole("button", { name: "拒絕" }).click();
+  await expect(cards).toHaveCount(2);
+  const denied = main.getByRole("region", { name: "權限詢問：已拒絕" });
+  await expect(denied).toContainText("npm run typecheck");
+  await expect(denied).toBeFocused();
+  // 全部允許：逐個送出
+  const sent: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/chats/permit")) sent.push(r.postData() ?? "");
+  });
+  await group.getByRole("button", { name: "全部允許 (2)" }).click();
+  await expect(group).toHaveCount(0);
+  await expect(main.getByRole("region", { name: "權限詢問：已允許" })).toHaveCount(2);
+  expect(sent.map((x) => (JSON.parse(x) as { allow: boolean }).allow)).toEqual([true, true]);
+  await expect(main.locator(".ch-text").last()).toHaveText("測試通過。");
+  await done();
+});
+
+test("分成好幾次呼叫的選擇題：合併成一張，一次答完再送出", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/chats/new");
+  await page.getByRole("textbox", { name: "第一句" }).fill("問我 (複選、分開)");
+  await page.getByRole("textbox", { name: "第一句" }).press("Enter");
+  const main = page.getByRole("region", { name: "對話", exact: true }).last();
+  const card = main.getByRole("group", { name: "Agent 的問題" });
+  await expect(card).toHaveCount(1);
+  await expect(card.locator("legend")).toHaveCount(2);
+  const send = card.getByRole("button", { name: "送出回答" });
+  await card.getByRole("radio", { name: "CSV" }).check();
+  await expect(send).toBeDisabled();
+  await card.getByRole("checkbox", { name: "日期" }).check();
+  await send.click();
+  await expect(main.locator(".ch-bubble").last()).toContainText("- 要用哪種格式？：CSV\n- 要哪些欄位？：日期");
+  // 回答後維持合併，看得到選了什麼
+  await expect(card).toHaveCount(1);
+  await expect(card.getByRole("radio", { name: "CSV" })).toBeChecked();
+  await done();
+});
