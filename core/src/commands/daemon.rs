@@ -6026,9 +6026,9 @@ const SECRET_PUSHED: (Option<&str>, &str, &str) = (
     "push_secret_pushed",
     "pushed WITH A CONFIGURED SECRET (rotate it)",
 );
-/// 秘密掃描擋下時的錯誤 (總覽的安全事件依它辨認)
 /// 核准的 `detail` 中的標示：寫到公開的 GitHub repo (主對話不可代核准)
 pub(crate) const PUBLIC_DETAIL: &str = "public";
+/// 秘密掃描擋下時的錯誤 (總覽的安全事件依它辨認)
 pub(crate) const SECRET_REFUSAL: &str = "refused: it looks like it contains a secret";
 /// push 被 oberon 的秘密掃描擋下時錯誤的開頭 (之後是命中的位置；總覽的安全事件依它辨認)
 pub(crate) const PUSH_SECRET_REFUSAL: &str = "push refused: the changes look like they contain a secret or a key";
