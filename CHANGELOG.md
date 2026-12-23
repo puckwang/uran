@@ -18,6 +18,8 @@
 ### Added
 - WebUI「設定 → 內建規則」：逐條或整批調整內建的權限規則與要核准的動作，放寬前確認並說明風險，可恢復預設
 - `gitlab.push_secrets` (`block`、`ask`、`notify`，預設 `ask`)：push 含已設定的秘密時，核准頁列出檔案與行號，誤判時可放行那一次。分支名稱含秘密或掃描不完整時仍一律擋下
+- `gitlab_list` 的 `kind: mrs` 可跨專案：以 `group` 查一個群組 (含子群組)，或只帶 `reviewer`、`author` 查 bot 範圍內的所有專案。每筆附專案路徑與 HEAD sha；範圍外與排除的專案只回傳濾掉的筆數
+- Agent 工作時 Mac 不會閒置休眠，結束約 2 分鐘後恢復 (`uran agent` 的終端機開著時約 30 分鐘沒有動作後)；預設開啟，以 `agent.prevent_sleep` 或 WebUI 的設定關閉。闔上筆電仍會休眠
 - WebUI 對話的文字提到 Thread (標題或 id) 時顯示為有底色與圖示的標籤，點了開啟該 Thread；太短的標題要加引號才算
 
 ### Changed

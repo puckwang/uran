@@ -175,6 +175,12 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
         - 開關：`review_mr` 或 `process_issue`
     - `kind: mrs`、`issues`：MR、Issue 清單，不列機密 Issue
         - 開關：對應的 `review_mr`、`process_issue`
+        - `mrs` 可跨專案：以 `group` (群組路徑，含子群組) 取代 `project`，或只帶 `reviewer`、`author` 查整個範圍
+            - `project`、`group`、`reviewer`、`author` 至少一個；`project` 與 `group` 不可同時使用
+            - 每筆另有專案路徑 `path` 與 HEAD 的 `sha`；由新到舊 (建立時間)
+            - `filtered_out`：這頁因範圍或 `gitlab.exclude` 濾掉的筆數，不含名稱與標題；帶 `search`、`labels` 時為 `null`
+            - `truncated`：已到第 50 頁，後面可能還有，請縮小條件
+            - 翻頁途中有 MR 合併、關閉或新增時，後面的會移位；要完整清單就從第 1 頁重讀
     - `kind: branches`：分支與是否受保護
         - 開關：`review_mr` 或 `process_issue`
     - `kind: pipelines`：pipeline 清單

@@ -107,7 +107,7 @@ fn labels(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn sha(v: Option<&Value>) -> Option<String> {
+pub fn sha(v: Option<&Value>) -> Option<String> {
     v.and_then(Value::as_str)
         .filter(|s| crate::git::valid_sha(s))
         .map(str::to_string)
@@ -129,7 +129,7 @@ fn url(v: &Value, key: &str, cfg: &Init) -> String {
 }
 
 /// `references.full` (`group/project!12`、`group/project#3`) 的專案路徑
-fn ref_path(v: &Value) -> Option<String> {
+pub fn ref_path(v: &Value) -> Option<String> {
     let full = v.get("references")?.get("full")?.as_str()?;
     let cut = full.rfind(['!', '#'])?;
     let path = &full[..cut];
@@ -204,7 +204,7 @@ pub struct WebListArgs {
 
 /// 清單的 API 路徑 (含 `?`)：指定專案時那個專案；範圍只有一個專案或一個群組時那個專案或群組；
 /// 否則 bot 看得到的全部 (再以範圍過濾，一頁可能少於 [`PAGE_SIZE`] 筆)
-fn list_path(k: Kind, project: Option<u64>, cfg: &Init) -> String {
+pub fn list_path(k: Kind, project: Option<u64>, cfg: &Init) -> String {
     let what = k.api();
     let sc = &cfg.scope;
     let (ids, paths, groups) = (sc.project_ids.len(), sc.project_paths.len(), sc.groups.len());

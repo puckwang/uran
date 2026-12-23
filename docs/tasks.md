@@ -237,7 +237,7 @@ claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─�
 - **送出**：背景送到 miranda，3 秒逾時，不影響 Claude Code；Stop、SubagentStop 以 `setsid` 脫離 Claude Code 的程序群組 (`claude -p` 回合結束後就退出，不脫離會來不及送出)
 - **檢查**：miranda 與 core 各以嚴格 schema 檢查一次，見 [miranda 協定](../moons/miranda/docs/protocol.md#hook-agent--miranda)
 - **用途**：統計，以及以檔案路徑 (`target`) 比對權限模式為「通知」的規則，符合時在 WebUI 顯示通知
-    - agent 在同一個容器可偽造或不送，不作為任何決定的依據
+    - agent 在同一個容器可偽造或不送，不作為權限或安全決定的依據；`uran agent` 的終端機是否在工作 ([工作中不休眠](configuration.md#工作中不休眠)) 會看回報的時間，偽造只影響耗電
 - **金額**：WebUI 顯示的金額 = 每回合的 token × 模型單價 (`core/src/pricing.rs`；cache write 依 TTL，5 分鐘為 input 的 1.25 倍、1 小時為 2 倍)，互動 session 也有；不認得的 model 不計金額
     - hook 另回報 1 小時 TTL 的 cache write (`cache_creation_1h_tokens`)
     - `claude -p` 回合結束時 core 讀 `result` 的 `modelUsage` (每個 model 的 `costUSD`)，記一筆 `kind = cost` (token 為 0)，只供對帳、不加總：`--resume` 會還原同一 session 之前的金額，每回合的值是累計值

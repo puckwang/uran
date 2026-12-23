@@ -138,6 +138,10 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "agent.decoy_locations", label: "誘餌位置", kind: DECOY_LOCATIONS },
       ],
     },
+    {
+      title: "電源",
+      rows: [{ key: "agent.prevent_sleep", label: "工作中不休眠 (macOS)", kind: BOOL }],
+    },
   ],
   // 任務佇列：從 GitLab 建任務 (觸發、觸發者、不受信任的建立者、輪詢) 與誰能接任務；鍵名同 gitlab.*
   queue: [
@@ -315,6 +319,7 @@ export const HELP: Record<string, string> = {
   "agent.lsp": "開 session 時載入的 language server，讓 agent 查定義、引用與型別。預設不載入。C# 會執行 repo 的程式，屬於放寬。uran start 重建 image 後生效。",
   "agent.decoys": "在每個執行中的環境放誘餌檔 (repo 之外的固定路徑)；有程式開啟、讀取、修改時立即停止整個環境、寫稽核並在總覽提醒，解除後才會再啟動。關閉時不放也不監看。",
   "agent.decoy_locations": "誘餌放在哪裡。預設全部。系統目錄：/opt/backup、/srv/deploy、/var/backups；agent home：~/.ssh 的私鑰與 ~/.kube/config (所有環境共用，碰到時每個執行中的環境都會停止)；/root：只有提權後才讀得到。移除位置屬於放寬。",
+  "agent.prevent_sleep": "Agent 執行時阻止 Mac 閒置休眠，結束約 2 分鐘後恢復 (uran agent 的終端機開著時約 30 分鐘沒有動作後)。預設開啟。螢幕照常關閉；闔上筆電仍會休眠；用電池時也有作用。10 秒內生效。",
   "agent.telemetry": "傳送 Claude Code 的使用統計到 Anthropic。預設關閉；關閉時依 feature gate 開放的功能 (例如 Advisor) 無法使用。下一個 session 生效。",
   "gitlab.enabled": "啟用 GitLab connector (oberon)。預設關閉；還需要設定 bot token。",
   "gitlab.url": "GitLab 的網址 (https://host[:port])。預設無。儲存後為待確認。",

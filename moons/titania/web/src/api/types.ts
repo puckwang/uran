@@ -549,7 +549,7 @@ export interface AgentDetail {
   usage: HookUsage;
 }
 
-/** hook 回報的用量 (agent 可以偽造，只用於統計) */
+/** hook 回報的用量 (agent 可以偽造，只用於統計與工作中不休眠的判斷) */
 export interface HookUsage {
   tools: { name: string; count: number; failures: number }[];
   skills: { name: string; count: number }[];

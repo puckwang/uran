@@ -229,6 +229,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 任何 agent 看得到、改得到其他 agent 的資料夾，各自擁有只是約定
     - 也能在別人的資料夾寫入 `CLAUDE.md`，那是那個 agent 的記憶，之後的 session 都會讀到
     - 共用 db 時可互讀
+- **agent 可讓 Mac 不休眠**：回合執行中一律不休眠，agent 可以拖到時限 (`web.chat_minutes`，WebUI 的回合含等待最多兩倍) 或以喚醒接續；`uran agent` 的終端機開著時，agent 更新 session 紀錄的時間或送出 hook 回報就算有動作
+    - 只影響耗電；停止回合、關閉終端機約 2 分鐘後恢復，關閉 `agent.prevent_sleep` 則 10 秒內恢復
 - **Environment 只隔開網路與套件**：所有 Environment 的容器在同一個 `agents` 網路
     - 白名單較窄的 agent 可以連到別的 Environment 的容器，經對方的白名單送出
     - 例如請那邊的 session 開一個轉送的程式
@@ -298,7 +300,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 只偵測碰到誘餌的行為，例如搜尋整個檔案系統的秘密，不是存取控制
     - agent 讓 watcher 的事件延後或遺失時不保證偵測得到，例如塞滿 inotify 佇列
 - **配額可偽造**：同用量：statusLine 與回合輸出的 `rate_limit_event` 都由 agent 容器產生；只用於顯示
-- **用量可偽造**：hook 的回報由 agent 容器送出，可偽造、灌資料或不送，只用於統計
+- **用量可偽造**：hook 的回報由 agent 容器送出，可偽造、灌資料或不送，只用於統計，以及判斷終端機是否在工作 (不休眠，只影響耗電)
     - 同一個 transcript 的回報以鎖序列化，正常情況下每段 token 只送一次
     - 灌資料的上限是每個 agent 每分鐘 600 筆
     - WebUI 在任務回合執行超過 2 分鐘卻沒有任何回報時警示
@@ -422,6 +424,9 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **範圍外的 MR**：`read_mr` 核准後，agent 讀得到範圍外、bot 看得到的 MR 內容
     - 同一個任務內可重複讀
     - 內容不可信
+- **跨專案 MR 清單的筆數**：`gitlab_list` 沒有 `project` 時，`filtered_out` 讓 agent 知道有幾筆範圍外或被排除、bot 看得到的 MR 符合條件
+    - 不含專案名稱與標題；帶 `search`、`labels` 時不回傳筆數，避免試出內容與 label
+    - 滿 50 筆才有的 `next_page` 仍會反映濾掉前的筆數
 - **範圍以 oberon 回報的路徑為準**：core 沒有 GitLab token，群組範圍依 oberon 回報的專案路徑判斷
     - oberon 被攻破時可以偽造
 - **oberon 可寫 workspace 與 mirror**：交付 repo 需要寫入權
