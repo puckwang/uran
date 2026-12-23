@@ -1099,6 +1099,24 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::EnvClaudeEdit => write_op!(Op::EnvClaudeEdit(try_parse!(structure(body)))),
         Route::EnvClaudeEditStop => write_op!(Op::EnvClaudeEditStop(try_parse!(structure(body)))),
         Route::EnvClaudeReview => write_op!(Op::EnvClaudeReview(try_parse!(structure(body)))),
+        Route::EnvComponentsSave => write_op!(Op::EnvComponentsSet(try_parse!(structure(body)))),
+        Route::EnvComponentVersions => {
+            let args: ag::ComponentVersions = try_parse!(structure(body));
+            match core
+                .call::<ag::ComponentList>(user, Op::EnvComponentVersions(args))
+                .await
+            {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::EnvComponentsCheck => {
+            let args: ag::ByName = try_parse!(structure(body));
+            match core.call::<ag::ComponentList>(user, Op::EnvComponentsCheck(args)).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
         Route::SystemApply => {
             let args: Empty = try_parse!(structure(body));
             match core

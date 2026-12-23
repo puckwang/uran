@@ -117,14 +117,21 @@ fn agent_has_no_outbound_route_and_no_escalation() {
         on_agent_net,
         ["agent", "agent-edit", "db", "egress", "miranda", "portia", "telemetry"]
     );
-    // 只有 egress、portia 與 oberon、oberon-github 專用的 egress 有對外網路
+    // 只有 egress、portia 與 oberon、oberon-github、環境元件專用的 egress 有對外網路
     for (name, block) in &svc {
         if block
             .iter()
             .any(|l| l.starts_with("networks:") && l.contains("outbound"))
         {
             assert!(
-                ["egress", "portia", "egress-oberon", "egress-github"].contains(&name.as_str()),
+                [
+                    "egress",
+                    "portia",
+                    "egress-oberon",
+                    "egress-github",
+                    "egress-components"
+                ]
+                .contains(&name.as_str()),
                 "{name} has outbound"
             );
         }
@@ -193,6 +200,126 @@ fn oberon_is_isolated_from_agents() {
         .collect();
     on.sort();
     assert_eq!(on, ["egress-oberon", "oberon"]);
+}
+
+/// 環境元件的一次性容器：寫入的沒有網路，連網的沒有掛載；volume 只有 env-store 可寫，agent 唯讀，
+/// 其他服務都不掛載。components-net 上只有連網的兩個與專用的 egress (白名單固定)
+#[test]
+fn env_components_containers_are_isolated() {
+    let compose = read("compose.yml");
+    let svc = services(&compose);
+    let store = &svc["env-store"];
+    for want in [
+        "<<: *hardened",
+        "profiles: [components]",
+        "restart: \"no\"",
+        "network_mode: none",
+        "read_only: true",
+        "pull_policy: never",
+        "image: localhost/uran-agent:latest",
+        "entrypoint: [\"/opt/uran/env/env-store\"]",
+    ] {
+        assert!(has(store, want), "{want}");
+    }
+    assert_eq!(volumes(store), ["env-components:/opt/env"]);
+    for name in ["env-tags", "env-rust"] {
+        let b = &svc[name];
+        for want in [
+            "<<: *hardened",
+            "profiles: [components]",
+            "restart: \"no\"",
+            "networks: [components-net]",
+            "user: \"1000:1000\"",
+            "pull_policy: never",
+        ] {
+            assert!(has(b, want), "{name}: {want}");
+        }
+        assert!(!b.iter().any(|l| l.starts_with("volumes:")), "{name}");
+    }
+    for name in ["env-store", "env-tags", "env-rust"] {
+        for word in FORBIDDEN.iter().chain(&[
+            "ports:",
+            "TOKEN",
+            "token",
+            "API_KEY",
+            "secrets:",
+            "agents",
+            "URAN_WORKSPACE",
+            "URAN_AGENT_HOME",
+            "URAN_CLAUDE_DIR",
+            "container_name",
+        ]) {
+            // env-store 沒有網路 (上面已確認整行就是 `network_mode: none`)
+            let bad = |l: &String| l.contains(word) && !(name == "env-store" && l == "network_mode: none");
+            assert!(!svc[name].iter().any(bad), "{name} must not use {word}");
+        }
+    }
+    // 只有 env-store 可寫，另外只有 agent 掛載 (唯讀)
+    let mounts: Vec<(&str, String)> = svc
+        .iter()
+        .flat_map(|(n, b)| volumes(b).into_iter().map(move |v| (n.as_str(), v.to_string())))
+        .filter(|(_, v)| v.contains("env-components") || v.contains("/opt/env"))
+        .collect();
+    let mut mounts = mounts;
+    mounts.sort();
+    assert_eq!(
+        mounts,
+        [
+            ("agent", "env-components:/opt/env:ro".to_string()),
+            ("env-store", "env-components:/opt/env".to_string())
+        ]
+    );
+    let egress = &svc["egress-components"];
+    assert!(has(egress, "networks: [outbound, audit, components-net]"));
+    assert!(has(egress, "profiles: [components]"));
+    assert!(has(
+        egress,
+        "- ./config/allowlist-components.txt:/etc/squid/allowlist.txt:ro"
+    ));
+    assert!(compose.contains("  components-net:\n    internal: true\n"));
+    let mut on: Vec<&str> = svc
+        .iter()
+        .filter(|(_, b)| {
+            b.iter()
+                .any(|l| l.starts_with("networks:") && l.contains("components-net"))
+        })
+        .map(|(n, _)| n.as_str())
+        .collect();
+    on.sort();
+    assert_eq!(on, ["egress-components", "env-rust", "env-tags"]);
+    let entries: Vec<String> = read("config/allowlist-components.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(String::from)
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            "registry-1.docker.io",
+            "auth.docker.io",
+            "mcr.microsoft.com",
+            "static.rust-lang.org"
+        ]
+    );
+}
+
+/// agent 的 PATH：uran 的指令最前面 (不會被元件或 agent 裝的蓋掉)，元件在系統的之前；compose.yml 的 default
+/// 與產生其他 Environment 的 `agent_path` 相同
+#[test]
+fn the_agent_path_keeps_uran_first() {
+    let path = uran::assets::agent_path(0);
+    assert!(read("compose.yml").contains(&format!("      PATH: {path}\n")));
+    let parts: Vec<&str> = path.split(':').collect();
+    let at = |p: &str| parts.iter().position(|x| *x == p).unwrap();
+    assert_eq!(at("/opt/uran/bin"), 0);
+    assert!(at("/opt/env/e/0/bin") < at("/usr/local/bin") && at("/opt/env/e/0/bin") < at("/usr/bin"));
+    assert!(uran::assets::agent_path(7).contains(":/opt/env/e/7/bin:"));
+    // image 的 PATH 與 compose 的一致 (只多了元件)
+    assert!(
+        read("agent/Containerfile")
+            .contains("PATH=/opt/uran/bin:/home/agent/.npm-global/bin:/home/agent/.local/bin:${PATH}")
+    );
 }
 
 /// oberon-github (一次性的 GitHub 取得)：不放任何 token、不掛 workspace、mirror 與 Claude 設定，只掛輸出目錄；
@@ -372,7 +499,7 @@ fn images_and_tool_versions_are_pinned() {
         json["hooks"]["PreToolUse"],
         serde_json::json!([
             {"matcher": "Read", "hooks": [{"type": "command", "command": "sh /opt/uran/hooks/read-gate", "timeout": 5}]},
-            {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 -I /opt/uran/hooks/bash-rules.py", "timeout": 5}]}
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "/usr/bin/python3 -I /opt/uran/hooks/bash-rules.py", "timeout": 5}]}
         ]),
         "the template's PreToolUse hooks are read-gate and bash-rules"
     );
@@ -1344,8 +1471,13 @@ fn telemetry_is_forced_by_managed_settings() {
 fn podman_override_only_sets_userns() {
     let text = read("compose.podman.yml");
     let svc = services(&text);
+    // env-store：同 agent 的 uid 對應，以容器內的 root 寫入 (擁有者不是 agent)
+    assert_eq!(
+        svc["env-store"],
+        ["userns_mode: \"keep-id:uid=1000,gid=1000\"", "user: \"0:0\""]
+    );
     // agent、編輯容器、oberon (寫入 workspace) 與 oberon-github (寫入輸出目錄)：容器內 uid 對應主機使用者
-    assert_eq!(svc.len(), 4);
+    assert_eq!(svc.len(), 5);
     for name in ["agent", "agent-edit", "oberon", "oberon-github"] {
         assert_eq!(
             svc[name],
@@ -2077,7 +2209,7 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
         commands("PreToolUse"),
         [
             "sh /opt/uran/hooks/read-gate",
-            "python3 -I /opt/uran/hooks/bash-rules.py"
+            "/usr/bin/python3 -I /opt/uran/hooks/bash-rules.py"
         ]
     );
     assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Read");

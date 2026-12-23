@@ -7,6 +7,16 @@
 
 ## [Unreleased]
 
+### 升級注意
+- 升級後第一次 `uran start` 會重建 agent image 與容器
+
+### Added
+- 每個環境可以選環境元件：Node.js、Python、Rust、.NET SDK 的版本，可複選多個版本。檔案取自官方 container image 並固定 digest，不必重建 image，執行中的 session 直接可用；依 repo 的 `.nvmrc`、`.python-version`、`rust-toolchain.toml`、`global.json` 選用版本。在 WebUI 的環境頁或以 `uran env components` 設定
+- Agent 可以用 `request_component` 申請環境元件，核准後自動安裝
+
+### Changed
+- agent image 內建 `gcc`、`libc6-dev`、`libatomic1`
+
 ## [0.6.1] - 2026-12-23
 
 ### 升級注意

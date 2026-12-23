@@ -1,0 +1,5 @@
+# egress-components 的白名單 (固定)：環境元件的版本清單與 Rust 的 clippy、rustfmt
+registry-1.docker.io
+auth.docker.io
+mcr.microsoft.com
+static.rust-lang.org

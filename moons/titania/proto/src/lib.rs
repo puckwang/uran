@@ -6,6 +6,7 @@
 pub mod admin;
 pub mod agents;
 pub mod chats;
+pub mod components;
 pub mod dashboard;
 pub mod domain;
 pub mod gitlab;
@@ -19,5 +20,6 @@ pub mod text;
 pub mod usage;
 pub mod wire;
 
+pub use components::{Component, ComponentKind, MAX_COMPONENTS, parse_components, valid_component_version};
 pub use domain::{Ecosystem, parse_domain, parse_package, split_port};
 pub use text::{GitLabTitle, Invalid, Password, TaskBody, TaskTitle, Username, WebHost};

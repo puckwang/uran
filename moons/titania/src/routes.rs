@@ -76,6 +76,9 @@ pub enum Route {
     EnvClaudeEdit,
     EnvClaudeEditStop,
     EnvClaudeReview,
+    EnvComponentsSave,
+    EnvComponentVersions,
+    EnvComponentsCheck,
     SystemApply,
     Forwards,
     ForwardPorts,
@@ -186,12 +189,13 @@ impl Route {
             | ConfigCheck | ConfigCancel | AgentSave | AgentFile | EnvironmentSave | EnvironmentDelete
             | AgentDelete | EnvironmentRename | AgentRename | TaskMr | TaskDispatch | TaskTransfer | TaskAnswer
             | ClaudeSave | ClaudeAdd | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove
-            | MarketBrowse | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply
-            | ForwardStart | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck
-            | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend
-            | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsPermit | UpstreamsAdd
-            | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | ReposRemove | MirrorsDelete | MigrationsApply
-            | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct => Method::POST,
+            | MarketBrowse | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview
+            | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck | SystemApply | ForwardStart
+            | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream
+            | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsStop | ChatsClose
+            | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsPermit | UpstreamsAdd | UpstreamsRemove
+            | UpstreamsOrder | UpstreamsRedirect | ReposRemove | MirrorsDelete | MigrationsApply | GitLabWatch
+            | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct => Method::POST,
             _ => Method::GET,
         }
     }
@@ -246,6 +250,8 @@ impl Route {
                     | ClaudeAdd
                     | ClaudeUpdate
                     | MarketBrowse
+                    | EnvComponentVersions
+                    | EnvComponentsCheck
                     | ConfigCheck
             )
     }
@@ -335,7 +341,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 106] = [
+pub const FIXED: [(&str, Route); 109] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -387,6 +393,9 @@ pub const FIXED: [(&str, Route); 106] = [
     ("/api/environments/claude/edit", Route::EnvClaudeEdit),
     ("/api/environments/claude/edit/stop", Route::EnvClaudeEditStop),
     ("/api/environments/claude/review", Route::EnvClaudeReview),
+    ("/api/environments/components/save", Route::EnvComponentsSave),
+    ("/api/environments/components/versions", Route::EnvComponentVersions),
+    ("/api/environments/components/check", Route::EnvComponentsCheck),
     ("/api/system/apply", Route::SystemApply),
     ("/api/forwards", Route::Forwards),
     ("/api/forwards/ports", Route::ForwardPorts),
@@ -681,6 +690,8 @@ mod tests {
             Route::ClaudeAdd,
             Route::ClaudeUpdate,
             Route::MarketBrowse,
+            Route::EnvComponentVersions,
+            Route::EnvComponentsCheck,
             Route::Agents,
             Route::Claude,
         ] {

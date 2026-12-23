@@ -120,6 +120,11 @@
     "summary": "main asks to allow the pypi package requests in the GLOBAL list (every environment that inherits it, web included); reason: 呼叫 API"
   },
   {
+    "action": "component",
+    "agent": "main",
+    "summary": "main asks to install node@26 from the official image in the web environment (every agent there can use it); reason: 專案需要 Node 26"
+  },
+  {
     "action": "ask",
     "agent": "main",
     "summary": "main asks: 要刪掉舊的 API 嗎？\n1. 刪掉\n2. 保留"

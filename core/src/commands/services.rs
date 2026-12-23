@@ -617,6 +617,7 @@ const CLAUDE_HOME: &str = "/home/agent/.claude";
 const MANAGED_DIR: &str = "/etc/claude-code";
 /// oberon 的 mirror (`~/.uran/mirrors`)：agent 唯讀，編輯容器不掛載
 const MIRRORS: &str = "/mirrors";
+const ENV_COMPONENTS: &str = "/opt/env";
 
 /// 預期的掛載點與讀寫方式 (`runtime/compose.yml` 的 agent、agent-edit)。
 fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
@@ -648,6 +649,8 @@ fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
     }
     if layout != Layout::Edit {
         out.push((MIRRORS.to_string(), Want::Ro));
+        // 環境元件：只有 env-store 寫入
+        out.push((ENV_COMPONENTS.to_string(), Want::Ro));
         // Agent 的 Tool 權限、全域的 CLAUDE.md：主機管理、唯讀
         out.push((crate::claude::AGENTS_MOUNT.to_string(), Want::Ro));
         out.push((crate::claude::GLOBAL_MEMORY_MOUNT.to_string(), Want::Ro));
@@ -659,7 +662,7 @@ fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
 
 /// mountinfo (`ID 上層 主:次 root 掛載點 選項 …`) 是否符合預期的掛載配置：
 /// - 每個預期的掛載點恰好一筆、讀寫方式正確，來源檔案沒有被刪除 (`//deleted`)
-/// - `~/.claude` 底下、`/etc/claude-code` 與 `/mirrors` (含本身) 沒有其他掛載點 (編輯容器沒有 `/mirrors`)
+/// - `~/.claude` 底下、`/etc/claude-code`、`/mirrors` 與 `/opt/env` (含本身) 沒有其他掛載點 (編輯容器沒有後兩個)
 /// - 預期掛載點的上層 (`/`、預期的掛載點本身以外) 不是掛載點
 ///
 /// 主機上的掛載點被換成 symlink 時，掛載會落在 symlink 指向的位置 (例如蓋住 managed-settings)：
@@ -702,7 +705,11 @@ pub fn check_mounts(mountinfo: &str, layout: Layout) -> std::result::Result<(), 
                 .strip_prefix(base)
                 .is_some_and(|r| r.is_empty() || r.starts_with('/'))
         };
-        if (under(CLAUDE_HOME) || under(MANAGED_DIR) || under(MIRRORS)) && !is_expected(point) {
+        if [CLAUDE_HOME, MANAGED_DIR, MIRRORS, ENV_COMPONENTS]
+            .iter()
+            .any(|b| under(b))
+            && !is_expected(point)
+        {
             return Err(format!("{point}: unexpected mount"));
         }
     }
@@ -940,6 +947,8 @@ pub fn ensure_agent_container(ctx: &Context, env: &str) -> Result<()> {
         eprintln!("[uran] recreating the agent container of {env}: {}", e.0);
     }
     clear_stamp(ctx, &stamp)?;
+    // 環境元件：Environment 新增、刪除後 volume 的內容跟著設定
+    super::env_components::sync(ctx);
     // 掛載點在 agent 可寫的位置：建立容器前再確認一次，建立後以 mountinfo 驗證
     agent::prepare_claude_mountpoints(&ctx.home)?;
     crate::claude::ensure_environment_memory(&ctx.home, env)?;

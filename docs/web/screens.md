@@ -18,7 +18,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | GitLab | `#/gitlab[?kind=&state=&project=&q=&item=]` | 讀寫 MR、Issue 與留言，指派給 Agent，見 [GitLab 頁](gitlab.md) |
 | 核准 | `#/approvals[?status=&kind=&agent=&q=]` | 處理 agent 的核准請求 |
 | 環境 | `#/environments` | 環境清單、listen 的 port、轉送 (設定 → 管理環境) |
-| 環境頁 | `#/environments/<名稱>` | 一個環境的網域、套件、容器、Claude 設定 |
+| 環境頁 | `#/environments/<名稱>` | 一個環境的網域、套件、容器、環境元件、Claude 設定 |
 | | `#/environments/_new` | 新增環境 |
 | 稽核紀錄 | `#/audit/<分頁>[?q=<關鍵字>]` | 主機稽核、Prospero 紀錄、log |
 | 設定 | `#/settings/<分頁>` | 設定鍵、權限、白名單、Secret、Claude 設定、維護 |
@@ -263,7 +263,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 關鍵字 `#<編號>` 只找那一筆。
 - 處理後的訊息寫編號、動作、Agent，例如 `已核准 #12 推送 (main)`，附「在稽核查看」(任務事件的 `approval_approved <id>`、`approval_denied <id>`)。
 - 排序：待核准為先到期 (預設)、建立時間、Agent；已處理為建立時間 (預設，新的在前)、狀態、Agent。同一任務的核准仍分在一組，標題列出其中的 Agent。排序不寫在網址。
-- 核准 `package`、`transfer`、`forward` 時直接套用。
+- 核准 `package`、`transfer`、`forward` 時直接套用；`component` 在背景安裝。
 - Agent 的回覆 (`reply`)：按「審查並核准」開審查對話框，核准前一定先看過內容。總覽的待核准卡片也一樣。
 
 | 回覆的審查 | 行為 |
@@ -286,7 +286,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 ### Environment
 
-- 卡片：網域與套件的模式與數量、套件請求、生命週期、所屬 Agent、容器狀態。
+- 卡片：網域與套件的模式與數量、環境元件、套件請求、生命週期、所屬 Agent、容器狀態。
 - Listen 的 port：容器內正在 listen 的 TCP port 與程序名稱 (agent 容器自報，僅供參考；取不到時空白)。
 - 卡片的 Agent 以 chip 顯示，點了到 Agent 頁。
 - 轉送：只轉到主機的 `127.0.0.1`，主機 port 要 1024 以上。Agent 可以 `request_forward` 要求。每個 port 一個「轉送」選單，選暫時或永久；容器 port 在 1024 以下時永久停用 (只能暫時轉到其他主機 port)。還沒開始的轉送以標籤顯示：容器沒在執行時為「等待容器」，執行中時為「port 被占用」，ⓘ 說明每 30 秒重試。轉送的表格列出主機 port 與容器 port，連結用主機 port。
@@ -299,12 +299,17 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 ### Environment 頁
 
-- 頂端的區段導覽：網域、套件、容器、Claude 設定 (新增時沒有)。
+- 頂端的區段導覽：網域、套件、容器、環境元件、Claude 設定 (新增時沒有)。
 - 設定：網域、套件、清單外的套件請求、容器的生命週期與閒置分鐘數。名稱只在新增時設定，不能與既有的同名。有未儲存的變更時，儲存列固定在底部。不含 CLAUDE.md，它在 Claude 設定區段另外儲存。
 - 新增含子網域或 `*` 的項目，或由「只用自己的」改成也用全域白名單時，儲存前先確認。
 - 繼承全域時清單停用，不檢查，不合格的清單不送出。生命週期為「一直執行」時閒置分鐘數停用、不檢查。
 - 改名：規則同 [`uran env rename`](../cli/agents.md#uran-env)。`default` 不能改名，暫時轉送與對話跟著改名。
 - 刪除：輸入 Environment 名稱確認，永久與暫時轉送、`~/.uran/environments/<名稱>/` 一併移除。規則同 [`uran env remove`](../cli/agents.md#uran-env)：`default`、有 Agent 使用、被誘餌鎖住的不能刪除。
+- 環境元件：建立後才有，另外儲存。勾選 Node.js、Python、Rust、.NET SDK 的版本 (按「列出版本」由 registry 取得，或直接輸入)，規則見[環境元件](../architecture.md#環境元件)。
+  - 套用前確認要安裝、移除的版本。在背景安裝，畫面顯示進行中或失敗的原因；失敗時設定不變。
+  - 同種有多個版本時可以改預設版本 (.NET 除外)。
+  - 有 Rust 而且還連不到 crates.io 時，可以勾選一併開放。
+  - 「檢查更新」只查詢，按「更新」並確認後才安裝。
 - Claude 設定：建立後才有。編輯 Environment 層的 `CLAUDE.md`、`settings.json`，高風險欄位要確認。
 - [讓 Agent 修改](components.md#共用元件)期間停用 Claude 設定的編輯。
 

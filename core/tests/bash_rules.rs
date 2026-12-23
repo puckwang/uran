@@ -1749,8 +1749,7 @@ fn the_hook_is_registered_for_bash_with_isolated_python() {
         serde_json::from_str(&std::fs::read_to_string(root().join("managed-settings.json")).unwrap()).unwrap();
     let groups = v["hooks"]["PreToolUse"].as_array().unwrap();
     assert!(
-        groups
-            .iter()
-            .any(|g| g["matcher"] == "Bash" && g["hooks"][0]["command"] == "python3 -I /opt/uran/hooks/bash-rules.py")
+        groups.iter().any(|g| g["matcher"] == "Bash"
+            && g["hooks"][0]["command"] == "/usr/bin/python3 -I /opt/uran/hooks/bash-rules.py")
     );
 }

@@ -525,6 +525,7 @@ fn write_agent_memory(ctx: &Context, env: &str, name: &str, text: &str) -> crate
 pub(super) fn environments_list(ctx: &Context, mask: &Masker) -> OpResult {
     let cfg = load_cfg(ctx)?;
     let running = ctx.engine.get().and_then(|_| services::running_services(ctx).ok());
+    let installed = super::env_components::installed(&ctx.home);
     let mut out = Vec::new();
     for name in agents::environment_names(&cfg.environments) {
         let e = agents::environment(&cfg.environments, &name)
@@ -565,6 +566,24 @@ pub(super) fn environments_list(ctx: &Context, mask: &Masker) -> OpResult {
                 None => "unknown",
             }
             .into(),
+            components: e
+                .components
+                .iter()
+                .map(|t| {
+                    let i = installed.get(t);
+                    uran_web_proto::agents::ComponentView {
+                        component: t.clone(),
+                        version: i.map(|i| i.version.clone()),
+                        digest: i.map(|i| i.digest.clone()),
+                        installed_ms: i.map(|i| i.installed_ms),
+                    }
+                })
+                .collect(),
+            components_job: super::env_components::job(&name).map(|j| uran_web_proto::agents::ComponentsJobView {
+                components: j.components,
+                error: j.error.map(|e| mask.field(&e)),
+            }),
+            crates_io: super::env_components::crates_allowed(&cfg, &e),
         });
     }
     to_value(out)
@@ -722,6 +741,75 @@ pub(super) fn env_claude_review(
     Ok(json!({}))
 }
 
+/// 環境元件改成 `a.components`：檢查後在背景安裝，全部成功才寫進設定
+pub(super) fn env_components_set(
+    ctx: &Context,
+    actor: &Username,
+    a: &uran_web_proto::agents::EnvComponentsSet,
+) -> OpResult {
+    let env = a.name.as_str();
+    let cfg = load_cfg(ctx)?;
+    if cfg.pending_migration.is_some() {
+        return Err("settings.toml needs a confirmed migration first; run `uran config migrate --yes`".into());
+    }
+    let Some(e) = agents::environment(&cfg.environments, env) else {
+        return Err(format!("no environment {env}"));
+    };
+    const CHANGED: &str = "the components of this environment changed; reload and try again";
+    if e.components != a.from.items() {
+        return Err(CHANGED.into());
+    }
+    let wanted = uran_web_proto::parse_components(a.components.items())?;
+    if a.crates_io && !wanted.iter().any(|t| t.kind == uran_web_proto::ComponentKind::Rust) {
+        return Err("crates_io goes with a rust version".into());
+    }
+    audit_first(
+        ctx,
+        "env_components_request",
+        Some(actor),
+        json!({"environment": env, "value": a.components.items(), "update": a.update, "crates_io": a.crates_io,
+               "allow_recent": a.allow_recent}),
+    )?;
+    let opts = super::env_components::Options {
+        update: a.update,
+        allow_recent: a.allow_recent,
+        crates_io: a.crates_io,
+    };
+    let (from, components) = (a.from.items().to_vec(), a.components.items().to_vec());
+    let (target, extra) = (env.to_string(), json!({"via": "web", "actor": actor.as_str()}));
+    let started = super::env_components::spawn(ctx, env, components.clone(), move |ctx| {
+        let change = |now: &[String]| {
+            if now == from {
+                Ok(components)
+            } else {
+                Err(crate::error::Error::new(CHANGED))
+            }
+        };
+        super::env_components::set_components(ctx, &target, change, opts, extra, || Ok(true))
+            .map(|_| ())
+            .map_err(Into::into)
+    });
+    if started {
+        Ok(json!({}))
+    } else {
+        Err("another installation is running for this environment; wait for it to finish".into())
+    }
+}
+
+pub(super) fn env_component_versions(ctx: &Context, kind: uran_web_proto::ComponentKind) -> OpResult {
+    let items = super::env_components::versions(ctx, kind).map_err(safe)?;
+    to_value(uran_web_proto::agents::ComponentList { items })
+}
+
+pub(super) fn env_components_check(ctx: &Context, env: &str) -> OpResult {
+    let cfg = load_cfg(ctx)?;
+    let Some(e) = agents::environment(&cfg.environments, env) else {
+        return Err(format!("no environment {env}"));
+    };
+    let items = super::env_components::outdated(ctx, &e.components).map_err(safe)?;
+    to_value(uran_web_proto::agents::ComponentList { items })
+}
+
 /// 「套用」後還有 session 的 Environment：daemon 在 session 結束後重建 (daemon 的記憶體；重啟即忘記，畫面會再顯示)
 static APPLY_PENDING: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
 
@@ -857,10 +945,12 @@ pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a
         idle_minutes: u32::from(a.idle_minutes),
         slot: 0,
         forwards: Vec::new(),
+        components: Vec::new(),
     };
     let mut new = new;
-    // 永久轉送不在這個表單 (由轉送的操作管理)：沿用
+    // 永久轉送與環境元件不在這個表單 (各有自己的操作)：沿用
     new.forwards = old.as_ref().map(|o| o.forwards.clone()).unwrap_or_default();
+    new.components = old.as_ref().map(|o| o.components.clone()).unwrap_or_default();
     if name != agents::DEFAULT_ENV {
         new.slot = match &old {
             Some(o) => o.slot,

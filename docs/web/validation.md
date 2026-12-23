@@ -72,6 +72,9 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
     - `package_requests`：`approve`、`deny`
     - `lifecycle`：`idle`、`always`
     - `idle_minutes`：5 到 1440
+- **環境元件**：`{name, from, components, update, crates_io, allow_recent}`
+    - `from`、`components`：0 到 12 項，每項 `<種類>@<版本>`，不重複；種類為 `node`、`python`、`rust`、`dotnet`，版本為一到三段、每段最多 5 位、開頭不補 0 的數字
+    - core 再檢查 `from` 與目前的清單相同、`crates_io` 只在有 `rust` 時可用
 - **Agent、Environment 的 CLAUDE.md 與 Tool 權限**：0 到 64 KiB
     - 可換行與 tab，無其他看不見的字元
     - Tool 權限另依 [Agent 的 Tool 權限](../claude-settings.md) 檢查

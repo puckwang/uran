@@ -355,6 +355,9 @@ export interface Responses {
   "POST /api/environments/claude/edit": Record<string, never>;
   "POST /api/environments/claude/edit/stop": Record<string, never>;
   "POST /api/environments/claude/review": Record<string, never>;
+  "POST /api/environments/components/save": Record<string, never>;
+  "POST /api/environments/components/versions": ComponentList;
+  "POST /api/environments/components/check": ComponentList;
   "POST /api/system/apply": SystemApplied;
   "POST /api/tasks/mr": Created;
   "POST /api/tasks/transfer": Record<string, never>;
@@ -602,6 +605,35 @@ export interface EnvironmentView {
   settings?: string;
   /** 「讓 Agent 修改」的狀態；沒有時為 null */
   claude_edit?: ClaudeEditView | null;
+  /** 環境元件 (依設定的順序；以 /api/environments/components/save 變更) */
+  components: ComponentView[];
+  /** 進行中或失敗的安裝；沒有時為 null */
+  components_job: { components: string[]; error: string | null } | null;
+  /** 已可連 crates.io */
+  crates_io: boolean;
+}
+
+export interface ComponentView {
+  /** `<種類>@<版本>` */
+  component: string;
+  /** 完整的版本與 image 的 digest；還沒安裝時為 null */
+  version: string | null;
+  digest: string | null;
+  installed_ms: number | null;
+}
+
+export interface ComponentList {
+  items: string[];
+}
+
+export interface EnvComponentsSet {
+  name: string;
+  /** 畫面上的原清單 (與伺服器不同時拒絕) */
+  from: string[];
+  components: string[];
+  update: boolean;
+  crates_io: boolean;
+  allow_recent: boolean;
 }
 
 /** `pending_on` (等 session 結束後開始)、`on` (修改中)、`pending_off` (等 session 結束後收回)、`review` (待檢視) */
@@ -624,7 +656,7 @@ export interface ClaudeProposal {
 }
 
 /** POST /api/environments/save (不含永久轉送：由轉送的 API 變更) */
-export type EnvironmentSave = Omit<EnvironmentView, "effective_domains" | "effective_packages" | "agents" | "container" | "forwards" | "ssh" | "settings" | "claude_edit">;
+export type EnvironmentSave = Omit<EnvironmentView, "components" | "components_job" | "crates_io" | "effective_domains" | "effective_packages" | "agents" | "container" | "forwards" | "ssh" | "settings" | "claude_edit">;
 
 export interface AutoRunView {
   run_id: number;

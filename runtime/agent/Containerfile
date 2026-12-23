@@ -34,10 +34,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # 來源與簽章驗證不變
 RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-uran-retries
 
+# gcc、libc6-dev：Rust 連結時需要；libatomic1：Node 25 以上需要 (環境元件，docs/architecture.md)
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git ripgrep jq less procps tini \
       python3 python3-pip python3-venv postgresql-client \
+      gcc libc6-dev libatomic1 \
  && rm -rf /var/lib/apt/lists/*
 
 # .NET SDK 用 Ubuntu 官方套件 (.NET 8 於 2026-11-10 EOL，不安裝)
@@ -134,6 +136,11 @@ COPY --chmod=755 uran-bg.sh /usr/local/bin/uran-bg
 COPY --chmod=755 uran-map.sh /usr/local/bin/uran-map
 COPY --chmod=755 uran-connect.py /usr/local/bin/uran-connect
 COPY --chmod=755 bin/claude /opt/uran/bin/claude
+# 環境元件 (`uran env components`)：版本選擇腳本，與一次性容器用的寫入、查詢腳本；/opt/env 是元件 volume 的掛載點
+COPY --chmod=755 env/shim /opt/uran/env/shim
+COPY --chmod=755 env/env-store.sh /opt/uran/env/env-store
+COPY --chmod=755 env/env-tags.sh /opt/uran/env/env-tags
+RUN mkdir -m 755 /opt/env
 COPY --chmod=644 nuget.config /opt/uran/nuget.config
 # LSP plugin 的 manifest (core 以 --plugin-dir 帶入) 與 uran-sinks 的規則：root 擁有、agent 唯讀。
 # 資料夾要可進入，所以不用 COPY --chmod (會套到資料夾)，複製後再設權限

@@ -161,7 +161,7 @@ pub fn approvals_prompt(decided: &[(i64, String, String)]) -> String {
     }
     if approved(&applied) {
         hints.push(
-            "approved package, forward, transfer, reply: uran carries it out itself, do not call the tool again (package: install it again)",
+            "approved package, component, forward, transfer, reply: uran carries it out itself, do not call the tool again (package: install it again; component: run it again)",
         );
     }
     if approved(&|a| a == ASK_ACTION) {
@@ -1334,7 +1334,7 @@ mod tests {
             approvals_prompt(&list)
         };
         const RETRY: &str = "call the tool again with only approval_id";
-        for action in ["package", "forward", "transfer", "reply"] {
+        for action in ["package", "component", "forward", "transfer", "reply"] {
             let p = prompt(&[(action, "used")]);
             assert!(!p.contains(RETRY) && p.contains("carries it out itself"), "{p}");
         }

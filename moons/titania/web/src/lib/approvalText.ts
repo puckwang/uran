@@ -3,6 +3,7 @@
 // 樣本 tests/fixtures/approvals.json 由 core 的測試產生，格式改變時兩邊的測試都會失敗。
 
 import { approvalRisk, firstLines } from "./approvals";
+import { kindLabel } from "./envComponents";
 
 export interface ApprovalField {
   label: string;
@@ -115,6 +116,14 @@ const BY_AGENT: readonly Rule[] = [
     text(`允許 ${eco} 套件 ${name}`, {
       warnings: global === undefined ? [] : ["加到全域清單：所有沿用全域清單的環境都能安裝"],
       fields: [{ label: "範圍", value: global === undefined ? `環境 ${env}` : `全域清單 (含環境 ${global})` }],
+      body: body("原因", why!),
+    })),
+  rule(`asks to install (node|python|rust|dotnet)@([0-9.]+) from the official image in the ${NAME} environment \\(every agent there can use it\\); reason: (.*)`, (kind, version, env, why) =>
+    text(`安裝 ${kindLabel(kind!)} ${version}`, {
+      fields: [
+        { label: "環境", value: env!, code: true },
+        { label: "來源", value: "官方 image，這個環境的所有 Agent 都能使用" },
+      ],
       body: body("原因", why!),
     })),
   rule("asks: (.*)", (q) => text("想確認一件事", { body: body("提問", q!) })),

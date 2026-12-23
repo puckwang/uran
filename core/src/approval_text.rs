@@ -154,6 +154,12 @@ pub(crate) fn package(agent: &str, ecosystem: &str, name: &str, env: &str, globa
     )
 }
 
+pub(crate) fn component(agent: &str, component: &str, env: &str, reason: &str) -> String {
+    format!(
+        "{agent} asks to install {component} from the official image in the {env} environment (every agent there can use it); reason: {reason}"
+    )
+}
+
 pub(crate) fn ask(agent: &str, question: &str) -> String {
     format!("{agent} asks: {question}")
 }
@@ -362,6 +368,11 @@ mod tests {
                 "package",
                 "main",
                 package("main", "pypi", "requests", "web", true, "呼叫 API"),
+            ),
+            (
+                "component",
+                "main",
+                component("main", "node@26", "web", "專案需要 Node 26"),
             ),
             ("ask", "main", ask("main", "要刪掉舊的 API 嗎？\n1. 刪掉\n2. 保留")),
             ("reply", "main", reply("main", mr, "\n第一行\n第二行")),

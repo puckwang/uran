@@ -295,7 +295,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I /opt/uran/hooks/bash-rules.py",
+            "command": "/usr/bin/python3 -I /opt/uran/hooks/bash-rules.py",
             "timeout": 5
           }
         ]

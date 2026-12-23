@@ -51,7 +51,11 @@ pub const ASSETS: &[Asset] = &[
     asset!("agent/sinks/rules/csharp.yml"),
     asset!("agent/sinks/rules/rust.yml"),
     asset!("agent/sinks/uran-sinks", exec),
+    asset!("agent/env/shim", exec),
+    asset!("agent/env/env-store.sh", exec),
+    asset!("agent/env/env-tags.sh", exec),
     asset!("config/allowlist-github.txt"),
+    asset!("config/allowlist-components.txt"),
     asset!("config/hooks/report"),
     asset!("config/hooks/decoy-watch.py"),
     asset!("config/hooks/bash-rules.py"),
@@ -136,7 +140,7 @@ pub const AUDIT_HOOK: &str = "sh /opt/uran/hooks/audit";
 /// 大檔 Read 的關卡 (`runtime/config/hooks/read-gate`；PreToolUse、matcher `Read`，只會拒絕)
 pub const READ_GATE_HOOK: &str = "sh /opt/uran/hooks/read-gate";
 /// Bash 規則的指令解析 (`runtime/config/hooks/bash-rules.py`)：拆開包裝指令後再比對 deny、ask 規則，只回 deny 或 ask
-pub const BASH_RULES_HOOK: &str = "python3 -I /opt/uran/hooks/bash-rules.py";
+pub const BASH_RULES_HOOK: &str = "/usr/bin/python3 -I /opt/uran/hooks/bash-rules.py";
 const AUDIT_HOOK_EVENTS: [(&str, Option<&str>); 7] = [
     ("PreToolUse", Some("*")),
     ("PostToolUse", Some("*")),
@@ -448,6 +452,15 @@ fn write_egress_env_dir(build: &Path, cfg: &Config) -> Result<()> {
     Ok(())
 }
 
+/// agent 容器的 PATH：image 的 PATH (`runtime/agent/Containerfile`)，加上這個 Environment 的環境元件。
+/// 元件排在 uran 的指令與 agent 自己安裝的之後、系統的之前；沒有元件時目錄不存在
+pub fn agent_path(slot: u32) -> String {
+    format!(
+        "/opt/uran/bin:/home/agent/.npm-global/bin:/home/agent/.local/bin:/opt/env/e/{slot}/bin:\
+         /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    )
+}
+
 /// Environment 的 agent 容器 (`default` 以外)：`compose.environments.yml`，每個 Environment 一個以 `extends` 沿用
 /// `agent` 的服務，換掉容器名稱、固定 IP 與 Environment 的 CLAUDE.md。一律寫出 (沒有其他 Environment 時沒有服務)
 pub const COMPOSE_ENVIRONMENTS: &str = "compose.environments.yml";
@@ -527,7 +540,9 @@ pub fn render_compose_environments_with(
             any = true;
             out.push_str(&format!(
                 "  {svc}:\n    extends: {{ file: compose.yml, service: agent }}\n    container_name: {container}\n    \
-                 networks:\n      agents:\n        ipv4_address: {ip}\n{depends}    volumes:\n{volumes}",
+                 networks:\n      agents:\n        ipv4_address: {ip}\n    environment:\n      PATH: {path}\n{depends}    \
+                 volumes:\n{volumes}",
+                path = agent_path(crate::agents::environment(&cfg.environments, name).map_or(0, |e| e.slot)),
                 svc = crate::agents::service(name),
                 container = crate::agents::container(name),
                 ip = crate::agents::ip_of(&cfg.environments, name).unwrap_or_default(),

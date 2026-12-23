@@ -330,6 +330,7 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         "read_reports",
         "search_code",
         "request_package",
+        "request_component",
         "report",
         "set_title",
         "schedule",
