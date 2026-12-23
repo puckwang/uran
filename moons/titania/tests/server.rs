@@ -1360,8 +1360,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 125 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 125, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 127 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 127, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -4709,6 +4709,56 @@ async fn settings_upkeep_is_strict() {
         assert!(!r.body.contains(CRED));
         assert_eq!(h.core.last()["op"], op);
     }
+}
+
+/// 權限規則：沒有登入、跨站、未知欄位、重複、控制字元、不認得的模式、漏填模式都不到 core；清單以固定結構轉送
+#[tokio::test]
+async fn permission_rules_are_strict() {
+    let h = start_with(Arc::new(move |req: &Value| match req["op"].as_str()? {
+        "permissions.list" => reply_ok(
+            req,
+            json!([{"name": "Bash(sh)", "kind": "shell", "mode": "ask", "default": "ask"}]),
+        ),
+        "permissions.set" => reply_ok(req, json!({})),
+        _ => default_answer()(req),
+    }))
+    .await;
+    const PATH: &str = "/api/settings/permissions";
+    let good = r#"{"names":["Bash(sh)","package"],"mode":"notify"}"#;
+    let l = login(h.addr).await;
+    let r = send(h.addr, "GET", PATH, &l.get(), "").await;
+    assert_eq!((r.status, &r.json()[0]["kind"]), (200, &json!("shell")), "{}", r.body);
+    let n = h.core.ops().len();
+    for method in ["GET", "POST"] {
+        let r = send(
+            h.addr,
+            method,
+            PATH,
+            &write_headers(),
+            if method == "GET" { "" } else { good },
+        )
+        .await;
+        assert!(matches!(r.status, 401 | 403), "{method}: {}", r.status);
+    }
+    // 只有讀取用的 header (沒有 Origin)：不能寫
+    let r = send(h.addr, "POST", PATH, &l.get(), good).await;
+    assert!(r.status >= 400, "{}", r.status);
+    for bad in [
+        r#"{"names":["Bash(sh)"]}"#,
+        r#"{"names":[],"mode":"ask"}"#,
+        r#"{"names":["a","a"],"mode":"ask"}"#,
+        r#"{"names":["a\u0000"],"mode":"ask"}"#,
+        r#"{"names":["a"],"mode":"allow"}"#,
+        r#"{"names":["a"],"mode":"ask","mode":"silent"}"#,
+        r#"{"names":["a"],"mode":"ask","loosening":false}"#,
+    ] {
+        let r = send(h.addr, "POST", PATH, &l.post(), bad).await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+    }
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+    let r = send(h.addr, "POST", PATH, &l.post(), good).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(h.core.last()["op"], "permissions.set");
 }
 
 /// GitLab 頁：選填的查詢參數空著時不送、不合格的在 titania 拒絕 (不送到 core)；更新的 body 以 proto 嚴格解析

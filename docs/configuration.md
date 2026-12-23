@@ -158,6 +158,7 @@
     - `root`：`/root`，提權後才讀得到
     - 移除位置是放寬，要 `--yes`，daemon 20 秒內套用
     - 手動改成不合法的值時用全部
+- `agent.prevent_sleep` (預設 `true`)：Agent 工作時阻止 Mac 閒置休眠，結束約 2 分鐘後恢復 (`uran agent` 的終端機開著時約 30 分鐘沒有動作後)，見[工作中不休眠](#工作中不休眠)
 - `agent.lsp` (預設 空)：開 session 時載入的 LSP 語言，見[下方](#agentlsp)與 [code-analysis.md](code-analysis.md#lsp)
 - `agent.npm_min_age_days` (預設 `3`)：0..365
     - 建置 image 時 Claude Code、Playwright 與其相依、Chromium 只用發佈超過這個天數的版本
@@ -186,6 +187,26 @@
     - managed 設定改變時重建 agent 容器
 - **用量回報**：managed 設定的 hook 回報，agent 改不掉 ([用量回報](tasks.md#用量回報-hook))
 - **稽核**：OTel 設定在 managed 設定，agent 無法關閉
+
+### 工作中不休眠
+
+`agent.prevent_sleep` 開啟時，core daemon 在 Agent 工作期間執行 macOS 內建的 `caffeinate -i`。Linux 上沒有作用。
+
+| 情況 | 不休眠 |
+|---|---|
+| 對話、Thread、任務的回合執行中，含等你回答權限詢問或核准 (每次最多 10 分鐘)、啟動容器 | 是 |
+| `uran agent` 的終端機 | 最近 30 分鐘內有動作 (送出 prompt、執行 tool、回覆) 才算 |
+| `uran agent --edit-claude`，以及 `--shell` 中 Claude 以外的指令 | 否 |
+| 沒有回合在執行，只在等排程、稍後喚醒或核准 | 否 |
+
+- 背景執行的指令 (例如建置、`uran-bg`) 不算：回合結束後照常計時；終端機中超過 30 分鐘沒有動作的長指令也會讓電腦休眠。需要時另外執行 `caffeinate -i`。
+- 容器啟動失敗後 90 秒內的重試，執行超過 30 秒才算；連續失敗 30 分鐘後都不算：容器一直起不來時照常休眠。
+- 終端機中接續 WebUI 的對話 (`--resume`)，或在 Agent 資料夾以外的目錄 (含子資料夾) 開的 Claude，要等第一個 tool 結束才算有動作。
+- 只阻止閒置休眠：螢幕照常關閉；闔上筆電、自己選「休眠」時照常休眠。
+- 用電池時同樣有作用。
+- 改變後 10 秒內生效，不用 `uran start`。
+- core daemon 結束時一併結束。
+- 開始與結束記在 `uran logs daemon`；`pmset -g assertions` 可看到執行中的 `caffeinate`。
 
 ### `agent.apt_packages`
 
@@ -379,7 +400,7 @@ flowchart LR
 
 ## 權限模式
 
-`[permissions]`：要核准的動作與 managed-settings 的規則，各自設定怎麼處理。原則是以通知取代禁用。以 `uran permission` 修改 ([CLI](cli/policy.md#uran-permission))。
+`[permissions]`：要核准的動作與 managed-settings 的規則，各自設定怎麼處理。原則是以通知取代禁用。以 `uran permission` ([CLI](cli/policy.md#uran-permission)) 或 WebUI 的「設定 → 內建規則」逐條修改。
 
 | 模式 | 行為 |
 |---|---|
@@ -399,10 +420,14 @@ flowchart LR
 
 | 分類 | 例子 | 預設 |
 |---|---|---|
-| 高風險：讀秘密、改 credential、registry 或 remote、外送、繞過規則比對 | `Read(~/.netrc)`、`Bash(npm * --registry*)`、`Bash(curl*-d *)`、`Bash(git config *)`、`Bash(ssh *)`、`WebSearch` | `deny` |
+| 高風險：讀秘密、改 credential、registry 或 remote、連到遠端或發佈、繞過規則比對 | `Read(~/.netrc)`、`Bash(npm * --registry*)`、`Bash(git config *)`、`Bash(ssh *)`、`WebSearch` | `deny` |
 | 高風險：在主機上會執行的 workspace 檔案 (你執行 git、開 VS Code、進入資料夾、用 Claude Code 時) | `.git/hooks`、`.vscode`、`.envrc`、`.husky`、`.pre-commit-config.yaml`、`.mcp.json` | `deny` |
 | 編輯 workspace 的 `CLAUDE.md`、`.claude/` | `Edit(//workspace/**/CLAUDE.md)` | `ask` |
 | 臨時換套件來源 (`permissions.package_source`)：不經過 uran 的套件代理 | `Bash(npx --registry*)`、`Bash(npm *--userconfig*)`、`Bash(*UV_EXTRA_INDEX_URL*)`、`Bash(dotnet restore*--configfile*)` | `ask` |
+| 由 stdin 執行 shell | `Bash(sh)`、`Bash(bash)`、`Bash(zsh)`、`Bash(sh -s*)`、`Bash(bash -s*)` | `ask` |
+| 由 stdin 執行程式 | `Bash(python -)`、`Bash(python3 -)`、`Bash(node -)` | `notify` |
+| 以 curl、wget 上傳 | `Bash(curl*-d *)`、`Bash(curl*--upload-file*)`、`Bash(wget*--post-*)` | `notify` |
+| 以完整路徑執行 | `Bash(/usr/*)`、`Bash(/bin/*)`、`Bash(/sbin/*)`、`Bash(/opt/*)` | `silent` |
 | 讓之後的指令代表別的 (`permissions.redefine`) | `Bash(alias *=*)`、`Bash(hash -p *)`、`Bash(git -c include*.path=*)` | `notify` |
 | 背景執行 | `Bash(uran-bg start*)` | `notify` |
 | 其他內嵌在 deny 的 | `Bash(tmux kill-*)`、`Bash(uran-connect *)`、`Edit(//workspace/**/.gitlab-ci.yml)`、`Edit(~/.claude/CLAUDE.md)` | `notify` |
@@ -410,7 +435,9 @@ flowchart LR
 
 - 有 SSH 金鑰 (`[ssh]`) 時，`Bash(ssh *)`、`Bash(*/bin/ssh *)` 的預設改為 `notify`
 - 放寬 (`deny` < `ask` < `notify` < `silent`) 需 `--yes`；不認得的值視為內嵌的位置 (動作為 `ask`)
-- **通知**：hook 回報的 Bash 指令與檔案路徑 (前 256 字元) 比對到 `notify` 的規則時通知，通知存遮蔽秘密後的前 300 字元 (hook 可被 agent 偽造，只用於通知)；`permissions.redefine` 的規則在執行前就通知，指令失敗也算
+- **通知**：符合 `notify` 規則時通知，存遮蔽秘密後的前 300 字元 (hook 可被 agent 偽造，只用於通知)
+    - Bash 指令在執行前由 hook 拆開後比對 (heredoc、`cd x && …`、包裝指令內的也算)，指令失敗也通知；被拒絕的不通知
+    - 檔案路徑 (前 256 字元) 在執行後比對
 - `agents.<名稱>.approves` 多了可代核准的名稱、[`conduct`](#agents名稱) 放寬也是放寬
 - **暫時允許**：WebUI 對話中編輯 `CLAUDE.md`、`.claude/` 的詢問可選「允許 1 小時」、「這段對話都允許」、「永久允許」
     - 1 小時與這段對話記在 core daemon 的記憶體，daemon 重啟後失效

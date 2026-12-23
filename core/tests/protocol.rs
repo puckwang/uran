@@ -546,7 +546,8 @@ fn fake_state(dir: &Path) -> PathBuf {
         "token": TOKEN, "bot": "uran-bot",
         "users": [{"id": 10, "username": "alice"}, {"id": 12, "username": "mallory"}, {"id": 99, "username": "uran-bot"}],
         "members": [{"project": 7, "user": 10, "access_level": 30}, {"project": 7, "user": 12, "access_level": 30}],
-        "projects": [{"id": 7, "path": "g/p", "default_branch": "main"}, {"id": 8, "path": "g/q", "default_branch": "main"}],
+        "projects": [{"id": 7, "path": "g/p", "default_branch": "main"}, {"id": 8, "path": "g/q", "default_branch": "main"},
+                     {"id": 9, "path": "x/outside", "default_branch": "main"}],
         "todos": [
             todo(1, (10, "alice"), "MergeRequest", "review_requested", 3),
             todo(2, (12, "mallory"), "MergeRequest", "mentioned", 3),
@@ -554,7 +555,9 @@ fn fake_state(dir: &Path) -> PathBuf {
             todo(4, (10, "alice"), "Issue", "mentioned", 5),
         ],
         "mrs": [{"project": 7, "iid": 3, "title": "Fix the parser", "description": "Please review", "author": "alice",
-                 "source_branch": "fix", "target_branch": "main"},
+                 "reviewer": "uran-bot", "source_branch": "fix", "target_branch": "main"},
+                {"project": 9, "iid": 1, "title": "Outside title", "description": "", "author": "alice",
+                 "reviewer": "uran-bot", "source_branch": "fix", "target_branch": "main"},
                 {"project": 7, "iid": 6, "title": "Release", "description": "", "author": "alice",
                  "source_branch": "release", "target_branch": "main"}],
         "protected_branches": [{"project": 7, "name": "release"}, {"project": 7, "name": "uran/locked"}],
@@ -811,6 +814,38 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
     };
     let mut m = start_miranda(&miranda, &dir, &home, env);
     let mcp = &mut m.mcp;
+
+    // 跨專案的 MR 清單：範圍外的只有筆數；group 對到以 id 設定的專案；條件不足與並用拒絕
+    let list = mcp
+        .tool(
+            "main",
+            "gitlab_list",
+            json!({"kind": "mrs", "reviewer": "uran-bot", "state": "opened"}),
+        )
+        .unwrap();
+    assert_eq!(list["untrusted"], true, "{list}");
+    let l = &list["list"];
+    assert_eq!(l["items"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(
+        (&l["items"][0]["path"], &l["items"][0]["iid"]),
+        (&json!("g/p"), &json!(3))
+    );
+    assert_eq!(l["items"][0]["sha"].as_str().unwrap().len(), 40);
+    assert_eq!(l["filtered_out"], 1);
+    assert!(!list.to_string().to_lowercase().contains("outside t"), "{list}");
+    let list = mcp
+        .tool("main", "gitlab_list", json!({"kind": "mrs", "group": "g"}))
+        .unwrap();
+    assert_eq!(list["list"]["items"].as_array().unwrap().len(), 2, "{list}");
+    for (bad, why) in [
+        (json!({"kind": "mrs"}), "at least one of"),
+        (json!({"kind": "mrs", "project": "g/p", "group": "g"}), "not both"),
+        (json!({"kind": "mrs", "group": "g/../x"}), "group path"),
+        (json!({"kind": "mrs", "group": "x"}), "not in the gitlab scope"),
+    ] {
+        let e = mcp.tool("main", "gitlab_list", bad.clone()).unwrap_err();
+        assert!(e.contains(why), "{bad}: {e}");
+    }
 
     // claim → checkout：repo 與只含 trusted 文字的 CONTEXT.md 在 agent 的資料夾
     assert!(
