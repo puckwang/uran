@@ -412,6 +412,9 @@ struct CreateMrArgs {
 struct GitlabListArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     project: Option<String>,
+    /// 只限 `list_mrs`，不可與 `project` 同時使用
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     page: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1288,6 +1291,44 @@ fn in_scope(env: &Env, out: &Value) -> Result<()> {
             "{} is not in the gitlab scope",
             one_line(path, 255)
         )));
+    }
+    Ok(())
+}
+
+/// `list_mrs` 的對象：project、group 擇一，或以 reviewer、author 查整個範圍；其他清單沒有 group
+fn check_list_target(op: &str, a: &GitlabListArgs) -> Result<()> {
+    if let Some(g) = &a.group {
+        if op != "list_mrs" {
+            return Err(Error::new("group is only for merge requests"));
+        }
+        if a.project.is_some() {
+            return Err(Error::new("give project or group, not both"));
+        }
+        if !crate::config::valid_gitlab_path(g, 1) {
+            return Err(Error::new("group must be a group path"));
+        }
+    }
+    if op == "list_mrs" && a.project.is_none() && a.group.is_none() && a.reviewer.is_none() && a.author.is_none() {
+        return Err(Error::new("give at least one of project, group, reviewer, author"));
+    }
+    Ok(())
+}
+
+/// 跨專案清單的 `items`：oberon 已只留範圍內的，core 再逐筆篩一次；有 `filtered_out` 時加上這裡濾掉的筆數
+fn keep_in_scope(cfg: &GitlabConfig, out: &mut Value) -> Result<()> {
+    let items = out
+        .get_mut("items")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| Error::new("oberon: invalid list result"))?;
+    let before = items.len();
+    items.retain(|p| {
+        let id = p.get("project_id").and_then(Value::as_u64).unwrap_or(0);
+        let path = p.get("path").and_then(Value::as_str).unwrap_or_default();
+        cfg.contains(id, path)
+    });
+    let dropped = (before - items.len()) as u64;
+    if let Some(n) = out.get("filtered_out").and_then(Value::as_u64) {
+        out["filtered_out"] = json!(n + dropped);
     }
     Ok(())
 }
@@ -3456,6 +3497,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             if a.page.is_some_and(|p| !(1..=50).contains(&p)) {
                 return Err(Error::new("page must be 1 to 50"));
             }
+            check_list_target(&req.op, &a)?;
             match req.op.as_str() {
                 "list_mrs" => env.gitlab().require(env.gitlab().allow.review_mr, "review_mr")?,
                 "list_issues" => env
@@ -3465,21 +3507,8 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             }
             let call = serde_json::to_value(&a).map_err(|e| Error::new(e.to_string()))?;
             let mut out = oberon_link(env)?.call(&req.op, call, oberon::CHECKOUT_TIMEOUT)?;
-            if req.op == "list_projects" {
-                // oberon 已只留範圍內的；core 再篩一次
-                let items = out
-                    .get("items")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| Error::new("oberon: invalid list result"))?
-                    .iter()
-                    .filter(|p| {
-                        let id = p.get("project_id").and_then(Value::as_u64).unwrap_or(0);
-                        let path = p.get("path").and_then(Value::as_str).unwrap_or_default();
-                        env.gitlab().contains(id, path)
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>();
-                out["items"] = json!(items);
+            if req.op == "list_projects" || (req.op == "list_mrs" && a.project.is_none()) {
+                keep_in_scope(&env.gitlab(), &mut out)?;
             } else {
                 in_scope(env, &out)?;
             }
@@ -5573,7 +5602,7 @@ fn acted_project(store: &Store, req: &Request, task: Option<i64>) -> Option<(u64
 }
 
 /// 稽核欄位：agent、op、任務、專案 (實際操作的，見 [`acted_project`]；其他為任務的專案，沒有任務時為參數的 project)、
-/// 動作 (review 的 action、push 的分支)。`kind`、`iid` 是任務的 MR、Issue：操作的是別的專案時不記 (`mr_update` 記它改的 MR)。
+/// 動作 (review 的 action、push 的分支、跨專案清單的群組)。`kind`、`iid` 是任務的 MR、Issue：操作的是別的專案時不記 (`mr_update` 記它改的 MR)。
 /// 參數只取這幾個欄位 (留言內容等不寫入稽核)
 fn gitlab_audit_fields(store: &Store, req: &Request) -> Value {
     let a = &req.args;
@@ -5613,7 +5642,13 @@ fn gitlab_audit_fields(store: &Store, req: &Request) -> Value {
         .or_else(|| a.get("branch"))
         .or_else(|| a.get("discussion_id"))
         .and_then(Value::as_str)
-        .map(|d| one_line(d, 255));
+        .map(|d| one_line(d, 255))
+        .or_else(|| {
+            (req.op == "list_mrs" && project.is_null()).then(|| match a.get("group").and_then(Value::as_str) {
+                Some(g) => one_line(&format!("group {g}"), 255),
+                None => "all projects in scope".into(),
+            })
+        });
     json!({"agent": req.agent.chars().take(64).collect::<String>(), "op": req.op, "task_id": task,
         "kind": ext.as_ref().map(|e| e.kind.clone())
             .or_else(|| a.get("kind").and_then(Value::as_str).map(|k| one_line(k, 16)))
@@ -6910,6 +6945,62 @@ mod bounds {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `list_mrs` 的對象：至少一個條件、project 與 group 擇一、group 的格式；其他清單不收 group
+    #[test]
+    fn list_targets_are_checked() {
+        let check = |op: &str, v: Value| check_list_target(op, &args::<GitlabListArgs>(v).unwrap());
+        for ok in [
+            json!({"project": "g/p"}),
+            json!({"group": "g/sub"}),
+            json!({"reviewer": "bob"}),
+            json!({"author": "bob", "group": "g"}),
+        ] {
+            assert!(check("list_mrs", ok.clone()).is_ok(), "{ok}");
+        }
+        for (op, bad, why) in [
+            ("list_mrs", json!({}), "at least one of"),
+            ("list_mrs", json!({"state": "all", "search": "x"}), "at least one of"),
+            ("list_mrs", json!({"project": "g/p", "group": "g"}), "not both"),
+            ("list_mrs", json!({"group": "g/../x"}), "group path"),
+            ("list_mrs", json!({"group": "g%2Fx"}), "group path"),
+            ("list_mrs", json!({"group": ""}), "group path"),
+            ("list_issues", json!({"group": "g"}), "only for merge requests"),
+            ("list_projects", json!({"group": "g"}), "only for merge requests"),
+        ] {
+            let e = check(op, bad.clone()).unwrap_err().to_string();
+            assert!(e.contains(why), "{op} {bad}: {e}");
+        }
+    }
+
+    /// core 再篩一次：oberon 多給的範圍外、排除與缺欄位的項目不交給 agent，只加進筆數；筆數為 null 時不變
+    #[test]
+    fn cross_project_items_are_filtered_again() {
+        let mut cfg = GitlabConfig {
+            groups: vec!["team".into()],
+            ..Default::default()
+        };
+        cfg.exclude.groups = vec!["team/private".into()];
+        let items = json!([
+            {"project_id": 1, "path": "team/app", "iid": 1},
+            {"project_id": 2, "path": "teamx/app", "iid": 1},
+            {"project_id": 3, "path": "Team/Private/app", "iid": 1},
+            {"project_id": 4, "iid": 1},
+        ]);
+        for (given, want) in [(json!(2), json!(5)), (Value::Null, Value::Null)] {
+            let mut out = json!({"items": items, "filtered_out": given});
+            keep_in_scope(&cfg, &mut out).unwrap();
+            assert_eq!(
+                out,
+                json!({"items": [{"project_id": 1, "path": "team/app", "iid": 1}], "filtered_out": want})
+            );
+        }
+        // list_projects 沒有筆數欄位：不多加
+        let mut out = json!({"items": items});
+        keep_in_scope(&cfg, &mut out).unwrap();
+        assert!(out.get("filtered_out").is_none());
+        assert!(keep_in_scope(&cfg, &mut json!({"items": "x"})).is_err());
+    }
     use std::sync::Mutex;
 
     fn store() -> (tempfile::TempDir, Store) {
@@ -13363,6 +13454,18 @@ mod tests {
         let own = (json!("g/p"), json!(3), json!("mr"));
         assert_eq!(fields("create_mr", json!({"id": id, "branch": "own"})), own);
         assert_eq!(fields("comment", json!({"id": id})), own);
+        // 跨專案的 MR 清單：記下查的群組或整個範圍
+        let detail = |args: Value| {
+            let req =
+                serde_json::from_value(json!({"id": 1, "op": "list_mrs", "agent": "main", "args": args})).unwrap();
+            gitlab_audit_fields(&s, &req)["detail"].clone()
+        };
+        assert_eq!(
+            detail(json!({"group": "team/sub\nx"})),
+            one_line("group team/sub\nx", 255)
+        );
+        assert_eq!(detail(json!({"reviewer": "bob"})), "all projects in scope");
+        assert_eq!(detail(json!({"project": "g/p"})), Value::Null);
     }
 
     /// 待核准的總數 (繞過)：每次換套件名稱也不能超過上限；別的 agent 有自己的額度，重送同一筆、決定之後照常
