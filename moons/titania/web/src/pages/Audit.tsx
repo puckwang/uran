@@ -53,7 +53,7 @@ export function checkEventName(s: string): string | null {
 }
 
 /** 事件篩選的選項：畫面上的中文名稱與代碼 */
-const EVENT_OPTIONS = [...HOST_EVENTS, "web_login", "web_login_failed", "web_login_failed_suppressed", "web_logout", "gitlab", "gitlab_api", "gitlab_api_dropped"].map((code) => ({ value: hostEventText(code), note: code }));
+const EVENT_OPTIONS = [...HOST_EVENTS, "web_login", "web_login_failed", "web_login_failed_suppressed", "web_logout", "gitlab", "gitlab_api", "gitlab_api_dropped", "github_api", "github_api_dropped"].map((code) => ({ value: hostEventText(code), note: code }));
 
 /** 輸入的中文名稱 → 事件代碼；不是清單上的名稱照原文 (代碼) */
 export function eventCode(s: string): string {
@@ -356,8 +356,8 @@ function KvSummary({ summary }: { summary: string }) {
 function GitlabSummary({ event, summary }: { event: string; summary: string }) {
   const f = gitlabFields(summary);
   const v = (k: string) => f.get(k) ?? "";
-  if (event === "gitlab_api_dropped") return <span className="dim">超過上限，略過 {clean(v("count")) || "?"} 筆 API 紀錄</span>;
-  if (event === "gitlab_api") {
+  if (event === "gitlab_api_dropped" || event === "github_api_dropped") return <span className="dim">超過上限，略過 {clean(v("count")) || "?"} 筆 API 紀錄</span>;
+  if (event === "gitlab_api" || event === "github_api") {
     const bad = isBadStatus(f.get("status"));
     const line = `${v("method")} ${v("path")}`;
     return (

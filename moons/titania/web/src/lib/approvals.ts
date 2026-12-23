@@ -36,6 +36,7 @@ export function approvalRisk(action: string, summary = ""): RiskInfo {
   if (a === "transfer") return info("medium", "轉給另一個 Agent");
   if (a.includes("large mr")) return info("medium", "變更檔案很多");
   if (a === "reply" || a === "comment" || a === "gitlab comment") return info("medium", "以 bot 身分發出");
+  if (a === "github create_mr") return summary.includes(" wants to open a PUBLIC ") ? info("high", "公開的 repo，所有人都看得到") : info("medium", "以 App 身分開 PR");
   if (a === "gitlab create_mr" || a === "gitlab mr_update" || a === "gitlab issue_update") return info("medium", "以 bot 身分修改 GitLab");
   if (a === "ask") return info("low", "只是回答，不執行操作");
   return info("low", "一般操作");
@@ -43,12 +44,14 @@ export function approvalRisk(action: string, summary = ""): RiskInfo {
 
 /** 動作 (core 的固定名稱) → 畫面上的名稱、類型 icon 與較長的說明；不認得的照原樣 (呼叫端經 clean 顯示) */
 const ACTIONS: Record<string, { label: string; icon: IconName; hint?: string }> = {
-  "push ci": { label: "推送", icon: "push", hint: "改 CI、首次推送、大量變更、force push、別人的 MR、掃不到秘密的 commit、含已設定的秘密" },
+  "push ci": { label: "推送", icon: "push", hint: "改 CI、首次推送、大量變更、force push、別人的 MR、掃不到秘密的 commit、含已設定的秘密、公開的 repo" },
   approve: { label: "核准 MR", icon: "check" },
   "review approve": { label: "核准 MR", icon: "check" },
   "review unapprove": { label: "撤回核准 MR", icon: "check" },
   "gitlab clone": { label: "Clone 專案", icon: "branch" },
   "gitlab create_mr": { label: "開 MR", icon: "mr" },
+  "github clone": { label: "Clone 專案", icon: "branch" },
+  "github create_mr": { label: "開 PR", icon: "mr" },
   "gitlab mr_update": { label: "修改 MR", icon: "mr" },
   "gitlab issue_update": { label: "修改 Issue", icon: "edit" },
   "gitlab comment": { label: "GitLab 留言", icon: "chat" },

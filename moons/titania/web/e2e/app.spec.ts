@@ -31,6 +31,7 @@ const ROUTES = [
   "#/settings/gitlab",
   "#/settings/gitlab-mr",
   "#/settings/gitlab-push",
+  "#/settings/github",
   "#/settings/permissions",
   "#/settings/rules",
   "#/settings/db",

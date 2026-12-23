@@ -6,7 +6,7 @@ import type { Clash } from "../components/Conflict";
 import { conflicts, type ServerDraft } from "./serverDraft";
 import { checkText, type Check } from "./validate";
 
-export type FormSection = "general" | "agent" | "queue" | "gitlab" | "gitlab-mr" | "gitlab-push" | "permissions" | "db" | "webui";
+export type FormSection = "general" | "agent" | "queue" | "gitlab" | "gitlab-mr" | "gitlab-push" | "github" | "permissions" | "db" | "webui";
 
 export type Kind = { t: "bool" } | { t: "int" } | { t: "text"; mono?: boolean; check?: (s: string) => Check } | { t: "choice"; options: readonly { value: string; label: string }[] } | { t: "list"; inherit?: boolean }
   /** 選項的子集合 (勾選框)；warn 的選項勾選時顯示警告 */
@@ -60,7 +60,7 @@ const PERM3 = choice(["allow", "允許"], ["ask", "詢問"], ["deny", "拒絕"])
 const RULE_MODE = choice(["silent", "執行，不通知"], ["notify", "執行並通知"], ["ask", "詢問"], ["deny", "拒絕"]);
 /** 規則各自不同時的顯示 (伺服器的 `mixed`) */
 export const MIXED_LABEL = "各規則不同";
-const perm = (op: string, withSwitch = true): Kind => ({ t: "perm", allow: withSwitch ? `gitlab.allow.${op}` : null, approval: `gitlab.approval.${op}` });
+const perm = (op: string, withSwitch = true, forge = "gitlab"): Kind => ({ t: "perm", allow: withSwitch ? `${forge}.allow.${op}` : null, approval: `${forge}.approval.${op}` });
 /** 三態權限的選項 */
 export const PERM_OPTIONS = [
   { value: "allow", label: "允許" },
@@ -249,6 +249,35 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
   ],
+  github: [
+    {
+      title: "連線",
+      rows: [
+        { key: "github.enabled", label: "啟用", kind: BOOL },
+        { key: "github.app_id", label: "App ID", kind: INT },
+      ],
+    },
+    {
+      title: "範圍",
+      rows: [
+        { key: "github.repos", label: "Repo", kind: LIST },
+        { key: "github.owners", label: "擁有者", kind: LIST },
+        { key: "github.exclude", label: "排除的 repo", kind: LIST },
+      ],
+    },
+    {
+      title: "Push 的分支",
+      rows: [
+        { key: "github.branch_prefix", label: "分支前綴", kind: MONO },
+        { key: "github.extra_branch_prefixes", label: "其他分支前綴", kind: LIST },
+        { key: "github.force_push_branches", label: "可 force push 的分支", kind: LIST },
+      ],
+    },
+    {
+      title: "Clone",
+      rows: [{ key: "github.repo_claude.keep", label: "保留的 Claude 設定", kind: LIST }],
+    },
+  ],
   permissions: [
     {
       title: "GitLab 的操作",
@@ -264,7 +293,21 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
     {
-      title: "例外",
+      title: "GitHub 的操作",
+      rows: [
+        { key: "github.perm.clone", label: "Clone、Pull", kind: perm("clone", true, "github") },
+        { key: "github.perm.push", label: "Push", kind: perm("push", true, "github") },
+        { key: "github.perm.push_ci", label: "Push 改到 GitHub Actions", kind: perm("push_ci", false, "github") },
+        { key: "github.perm.create_pr", label: "開 PR", kind: perm("create_pr", true, "github") },
+        { key: "github.public_repos", label: "寫到公開的 repo", kind: choice(["allow", "同私有 repo"], ["ask", "詢問"]) },
+        { key: "github.push_foreign", label: "Push 到別人的分支", kind: PERM3 },
+        { key: "github.force_push", label: "Force push", kind: PERM3 },
+        { key: "github.push_key_shapes", label: "Push 含 key 形狀", kind: choice(["block", "擋下"], ["notify", "通知"]) },
+        { key: "github.push_secrets", label: "Push 含已設定的秘密", kind: choice(["block", "擋下"], ["ask", "詢問"], ["notify", "執行並通知"]) },
+      ],
+    },
+    {
+      title: "GitLab 的例外",
       rows: [
         { key: "gitlab.push_foreign", label: "Push 到別人的分支", kind: PERM3 },
         { key: "gitlab.push_key_shapes", label: "Push 含 key 形狀", kind: choice(["block", "擋下"], ["notify", "通知"]) },
@@ -392,6 +435,24 @@ export const HELP: Record<string, string> = {
   "gitlab.comment_suffix": "加在上述內容之後，規則同留言前綴。空白時 MR 描述仍以「由 uran agent 產生」結尾。下次啟動生效。",
   "gitlab.repo_claude.keep": "clone 的 repo 保留哪些 Claude 設定：claude_md、claude_rules (.claude/rules/)、claude_dir (整個 .claude/)、mcp。預設 claude_md、claude_rules；保留更多會放寬。",
   "gitlab.state_labels": "以 agent:: label 顯示任務狀態。預設開啟。",
+  "github.enabled": "以 GitHub App 的身分 clone、push、開 PR。需要 App ID、範圍，以及 Secret 頁的 github-app-key。啟用後 Agent 拿不到 github 這個 token，之前自己 clone 的私有 repo 要重新 clone。",
+  "github.app_id": "GitHub App 設定頁上方的 App ID (數字)。",
+  "github.repos": "可以使用的 repo，寫成 owner/repo，一行一個 (最多 100)。App 也要安裝到這些 repo。增加會放寬。",
+  "github.owners": "可以使用的使用者或組織 (最多 100)：App 安裝到的所有 repo 都在範圍內。增加會放寬。",
+  "github.exclude": "排除的 repo，優先於上面兩項。移除會放寬。",
+  "github.branch_prefix": "這個前綴 (或「其他分支前綴」) 的既有分支視為 uran 的，可直接 push。預設 uran/。",
+  "github.extra_branch_prefixes": "也視為 uran 的分支前綴 (例：fix/、feat-)，一行一個，最多 10 個。增加會放寬。",
+  "github.force_push_branches": "可以 force push 的分支 pattern (* 為萬用字元)。空白為只有上面前綴的分支。",
+  "github.repo_claude.keep": "clone 的 repo 保留哪些 Claude 設定：claude_md、claude_rules、claude_dir (整個 .claude/)、mcp。預設 claude_md、claude_rules；保留更多會放寬。",
+  "github.perm.clone": "clone 與 fetch 範圍內的 repo。預設允許。",
+  "github.perm.push": "push 到 uran 的分支或新分支 (容器內的 git push 也一樣)。推到預設分支一律拒絕。預設允許。",
+  "github.perm.push_ci": "push 改到 .github/workflows/ 等 GitHub Actions 的檔案時。預設詢問；仍需 Push 不是拒絕。",
+  "github.perm.create_pr": "開 PR (需要 Push 不是拒絕)。預設允許。",
+  "github.public_repos": "push 到公開的 repo 或在那裡開 PR：每次詢問 (預設)，或依私有 repo 的規則。送出後所有人都看得到，刪除後仍可能留有副本。",
+  "github.push_foreign": "push 到不是 uran 建立、也不在分支前綴內的既有分支。只接受 fast-forward。預設詢問；往允許改會放寬。",
+  "github.force_push": "不是 fast-forward 的 push：允許、詢問 (綁定新舊 commit) 或拒絕。預設詢問；往允許改會放寬。",
+  "github.push_key_shapes": "push 的內容有像 key 的字串 (ghp_、PRIVATE KEY 等) 時：擋下 (預設)，或照常 push 並通知你、寫稽核。改為通知會放寬。",
+  "github.push_secrets": "push 的內容與 uran 設定的秘密 (Secret 頁) 相同時：詢問 (預設，核准後只放行這一次)、擋下，或照常 push 並通知你、寫稽核。往執行改會放寬。",
   "db.enabled": "啟動 PostgreSQL (agent 可用)。預設關閉。下次啟動生效。",
   "web.enabled": "啟用 WebUI。網頁上唯讀。",
   "web.port": "WebUI 的 port。預設 1781。網頁上唯讀。",
@@ -425,14 +486,14 @@ export const START_KEYS: ReadonlySet<string> = new Set([
   "web.max_hours",
 ]);
 
-/** 需要 uran start 的鍵：[`START_KEYS`] 與所有 `gitlab.*` (core daemon 與 oberon 啟動時讀入，uran start 時依設定的 hash 重啟) */
+/** 需要 uran start 的鍵：[`START_KEYS`] 與所有 `gitlab.*`、`github.*` (core daemon 與 oberon 啟動時讀入，uran start 時依設定的 hash 重啟) */
 export function needsStart(key: string): boolean {
-  return START_KEYS.has(key) || key.startsWith("gitlab.");
+  return START_KEYS.has(key) || key.startsWith("gitlab.") || key.startsWith("github.");
 }
 
-/** 這次變更中需要 uran start 的列的名稱 (GitLab 的加上「GitLab」以免與其他分頁的同名欄位混淆) */
+/** 這次變更中需要 uran start 的列的名稱 (GitLab、GitHub 的加上名稱以免與其他分頁的同名欄位混淆) */
 export function startNeeded(rows: readonly Row[]): string[] {
-  return rows.filter((r) => needsStart(r.key)).map((r) => (r.key.startsWith("gitlab.") ? `GitLab ${r.label}` : r.label));
+  return rows.filter((r) => needsStart(r.key)).map((r) => (r.key.startsWith("gitlab.") ? `GitLab ${r.label}` : r.key.startsWith("github.") ? `GitHub ${r.label}` : r.label));
 }
 
 /** 表單的草稿：開關為布林，其他為輸入框的文字 */
@@ -589,8 +650,15 @@ export function buildChanges(rows: Row[], draft: Draft): { changes: ConfigChange
 }
 
 /** 網頁可寫入的 Secret (與 proto 的 SecretName 相同) */
-export const SECRET_NAMES = ["anthropic-api-key", "claude-oauth-token", "github", "gitlab-bot-token"] as const;
+export const SECRET_NAMES = ["anthropic-api-key", "claude-oauth-token", "github", "gitlab-bot-token", "github-app-key"] as const;
 export type SecretName = (typeof SECRET_NAMES)[number];
+
+/** 送出的值：GitHub App 的私鑰檔 (PEM) 去掉頭尾兩行與換行，其他照原樣。core 收到後再檢查是不是 RSA 私鑰 */
+export function secretValue(name: string, v: string): string {
+  if (name !== "github-app-key") return v;
+  const m = /^-----BEGIN (RSA PRIVATE KEY|PRIVATE KEY)-----([\s\S]*)-----END \1-----$/.exec(v.trim());
+  return (m ? m[2]! : v).replace(/\s+/g, "");
+}
 
 /** Secret 的值：1..=4095 個可見 ASCII (不含空白) */
 export function checkSecret(s: string): Check {

@@ -22,8 +22,8 @@ import { formatDuration, secondsLeft } from "../lib/usage";
 import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwards";
 import { matchText, useFilteredPage } from "../lib/paging";
 import { href, type SettingsSection } from "../lib/router";
-import { GITHUB_TOKEN_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
-import { buildChanges, changedRows, checkSecret, configClash, draftOf, draftText, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
+import { GITHUB_APP_URL, GITHUB_TOKEN_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
+import { buildChanges, secretValue, changedRows, checkSecret, configClash, draftOf, draftText, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { rebase, type ServerDraft } from "../lib/serverDraft";
 import { useTick } from "../lib/stamp";
 import { useTight } from "../lib/viewport";
@@ -45,6 +45,7 @@ const SECTIONS: { id: SettingsSection; label: string; sub?: boolean }[] = [
   { id: "gitlab", label: "GitLab" },
   { id: "gitlab-mr", label: "MR、Issue", sub: true },
   { id: "gitlab-push", label: "Push 與留言", sub: true },
+  { id: "github", label: "GitHub" },
   { id: "permissions", label: "權限" },
   { id: "rules", label: "內建規則", sub: true },
   { id: "db", label: "資料庫" },
@@ -938,8 +939,8 @@ function entryOf(r: Row, entries: ReadonlyMap<string, ConfigEntry>): ConfigEntry
 /** GitLab 的設定 (GitLab 的三個項目與任務佇列)：儲存前檢查會不會停止處理 GitLab 任務、觸發者旁顯示條款風險 */
 const GITLAB_FORMS: readonly FormSection[] = ["gitlab", "gitlab-mr", "gitlab-push", "queue"];
 
-/** GitLab 的列名 (startNeeded 加的前綴)：收緊由執行中的 daemon 立即採用，其他在 uran start 後生效 */
-const gitlabKey = (item: string) => item.startsWith("GitLab ");
+/** GitLab、GitHub 的列名 (startNeeded 加的前綴)：收緊由執行中的 daemon 立即採用，其他在 uran start 後生效 */
+const gitlabKey = (item: string) => item.startsWith("GitLab ") || item.startsWith("GitHub ");
 
 /** 設定讀取失敗：原因與重試，取代整個表單 */
 function FormFailed({ error, onRetry }: { error: string; onRetry: () => void }) {
@@ -1072,6 +1073,11 @@ function ConfigForm({ section, head, restarts }: { section: FormSection; head?: 
                   {r.key === "gitlab.bot_username" && (
                     <span className="frow-t">
                       <GitLabTokenLink base={typeof draft["gitlab.url"] === "string" ? draft["gitlab.url"] : null} />
+                    </span>
+                  )}
+                  {r.key === "github.app_id" && (
+                    <span className="frow-t">
+                      <TokenLink href={GITHUB_APP_URL} label="建立 App" tip={APP_TIP} />
                     </span>
                   )}
                   {e?.pending && (
@@ -1276,14 +1282,17 @@ const SECRET_HELP: Record<string, string> = {
   "claude-oauth-token": "agent 的認證 (Claude 訂閱的 OAuth)，也可在容器內 /login。刪除用終端機的 uran secret unset。",
   github: "agent 的 GitHub fine-grained PAT，只對 https://github.com 提供。刪除用終端機的 uran secret unset。",
   "gitlab-bot-token": "GitLab bot 的 token：只交給 oberon，agent 拿不到。刪除用終端機的 uran secret unset。",
+  "github-app-key": "GitHub App 的私鑰：貼上下載的 .pem 檔全文。只留在主機，容器拿不到。刪除用終端機的 uran secret unset。",
 };
 
+const APP_TIP = "在 GitHub 建立 App，已帶入需要的權限 (Contents、Pull requests、Workflows 讀寫)，名稱要改成沒人用過的。建立後：1. 填入 App ID；2. 產生 private key，貼到 Secret 頁的 github-app-key；3. 把 App 安裝到要用的 repo。";
+
 /** 建立 token 的外部連結 (新分頁) */
-function TokenLink({ href, tip }: { href: string; tip: string }) {
+function TokenLink({ href, tip, label = "建立 token" }: { href: string; tip: string; label?: string }) {
   return (
     <span className="tok-link">
       <a href={href} target="_blank" rel="noopener noreferrer">
-        建立 token
+        {label}
       </a>
       <Tip tone="info" text={tip} />
     </span>
@@ -1320,7 +1329,7 @@ function Secrets({ restarts }: { restarts: number }) {
   const onSave = async () => {
     const local: Record<string, string> = {};
     for (const n of SECRET_NAMES) {
-      const v = draft[n]!;
+      const v = secretValue(n, draft[n]!);
       const e = v === "" ? null : checkSecret(v);
       if (e) local[n] = e;
     }
@@ -1330,7 +1339,7 @@ function Secrets({ restarts }: { restarts: number }) {
     await save.run(async () => {
       try {
         for (const n of SECRET_NAMES) {
-          const value = draft[n]!;
+          const value = secretValue(n, draft[n]!);
           if (value === "") continue;
           await api("/api/settings/secrets", { method: "POST", body: { name: n, value } });
           saved.push(n);
@@ -1364,7 +1373,7 @@ function Secrets({ restarts }: { restarts: number }) {
                   aria-labelledby={rowId(n)}
                   name={n}
                   value={draft[n]}
-                  maxLength={4095}
+                  maxLength={n === "github-app-key" ? 8192 : 4095}
                   placeholder={st?.set ? "輸入新值以更換" : "輸入新值"}
                   autoComplete="new-password"
                   spellCheck={false}
