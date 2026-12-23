@@ -20,8 +20,10 @@
 - 升級後第一次 `uran start` 會重建 agent image 與容器
 - Agent 內建的 Node.js 由 22 換成 26 (目前的 LTS)：沒有指定版本的專案會改用 26，不再內建 `corepack`。要維持 22 時執行 `uran env components <環境> add node@22 --yes`
 - **放寬**：配額用完而中斷的 headless 回合，預設在重置後由 core 自動續跑 (`agents.<名稱>.quota_resume = "auto"`)。要維持原本只顯示錯誤，設為 `notify` 或 `off`
+- 啟用新的 GitHub connector (`github.enabled`，預設關閉) 後，agent 不再拿到 `github` 這個 PAT：之前自己 clone 的私有 repo 要重新 `clone`，或以 `link_repo` 登記
 
 ### Added
+- GitHub connector：agent 以 `github:<owner>/<repo>` clone、push、開 PR，由 uran 以你的 GitHub App 執行，agent 拿不到 token。分支規則、秘密掃描與 CI 的核准同 GitLab；公開的 repo 預設每次 push、開 PR 都要核准 (`github.public_repos`)。設定見 [docs/github](docs/github/README.md)
 - WebUI「設定 → 內建規則」：逐條或整批調整內建的權限規則與要核准的動作，放寬前確認並說明風險，可恢復預設
 - `gitlab.push_secrets` (`block`、`ask`、`notify`，預設 `ask`)：push 含已設定的秘密時，核准頁列出檔案與行號，誤判時可放行那一次。分支名稱含秘密或掃描不完整時仍一律擋下
 - `gitlab_list` 的 `kind: mrs` 可跨專案：以 `group` 查一個群組 (含子群組)，或只帶 `reviewer`、`author` 查 bot 範圍內的所有專案。每筆附專案路徑與 HEAD sha；範圍外與排除的專案只回傳濾掉的筆數

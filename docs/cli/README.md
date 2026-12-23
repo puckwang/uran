@@ -172,7 +172,7 @@
 
 ## GitLab (oberon)
 
-設定與觸發見 [gitlab/README.md](../gitlab/README.md)，agent 可用的 tool 見 [mcp-tools.md](../mcp-tools.md)。
+設定與觸發見 [gitlab/README.md](../gitlab/README.md)，GitHub 見 [github/README.md](../github/README.md)，agent 可用的 tool 見 [mcp-tools.md](../mcp-tools.md)。
 
 ## `uran web`
 
@@ -218,6 +218,9 @@ uran secret list
     - `unset anthropic-api-key` 後會停止處理 GitLab 任務時印出警告 (仍會移除)
 - `github`：agent 的 GitHub fine-grained PAT，只對 `https://github.com` 提供
     - `github.com` 需另加入白名單
+    - 啟用 [GitHub connector](../github/README.md) 後不再提供給 agent
+- `github-app-key`：GitHub App 的私鑰：只留在主機，任何容器都拿不到
+    - 從檔案讀入：`uran secret set github-app-key < <檔案>.pem`，不能在終端機貼上
 - `gitlab-bot-token`：GitLab bot 的 token：只交給 oberon，agent 拿不到
 - `db-password`、`db-agent-password`：自動產生，不需要自己設定
     - 只在第一次建立資料庫的 volume 時寫進資料庫；之後 `set`、`unset` 會警告：資料庫內仍是舊密碼，要另外以 `ALTER ROLE` 改

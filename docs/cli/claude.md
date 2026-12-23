@@ -55,8 +55,8 @@ uran claude marketplace remove acme
     - `@` 後只接受完整的 40 位小寫 commit SHA，分支或 tag 用 `:<ref>`
     - SHA 只固定內容、不保證出處，加入前會提示
     - 要先 `uran start` 過
-    - 以一次性容器 [oberon-github](../architecture.md#github-connector-oberon-github) 取得
-    - 不放 token，只經 egress-github 連 `github.com`
+    - 以一次性容器 [github-fetch](../architecture.md#claude-設定的-github-來源-github-fetch) 取得
+    - 不放 token，只經 egress-github-fetch 連 `github.com`
     - 有 symlink、submodule、不安全的路徑、大小寫衝突時整個拒絕
     - 超過 4096 個檔案、單檔 8 MiB、總計 64 MiB、32 層時也是
     - 稽核 `claude_github_fetch`

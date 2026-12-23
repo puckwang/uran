@@ -685,7 +685,7 @@ mod tests {
         let key = crate::secrets::get(&home, KEY_SECRET).unwrap().unwrap();
         assert!(!key.contains('\n'), "stored in one line");
         let part = key_fragment(&key).unwrap();
-        assert!(env(&cfg).iter().all(|(_, v)| !v.contains(&part)));
+        assert!(env(&cfg).iter().all(|(_, v)| !v.contains(part)));
         cfg.github.enabled = false;
         assert!(!started(&cfg));
         assert_eq!(token(&cfg), "ghp_personal_token");
