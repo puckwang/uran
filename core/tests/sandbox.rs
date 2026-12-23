@@ -2503,6 +2503,12 @@ fn stale_hook_locks_are_taken_over_atomically() {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(bin.path().join("curl"), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+    // 鎖靠 mkdir 只有一個成功。agent image (Ubuntu 24.04) 是 GNU 的；Ubuntu 26.04 (CI) 預設的 uutils mkdir
+    // 在同時建立時兩個都可能回報成功，改用同一套系統附的 GNU 版。agent image 升級到 26.04 前要先換掉這個鎖
+    let gnu = std::path::Path::new("/usr/bin/gnumkdir");
+    if gnu.exists() {
+        std::os::unix::fs::symlink(gnu, bin.path().join("mkdir")).unwrap();
+    }
     let spawn = |script: &str, stdin: &str| {
         let mut c = Command::new("sh")
             .arg(format!("{hooks}/{script}"))
@@ -2622,7 +2628,7 @@ fn stale_hook_locks_are_taken_over_atomically() {
     }
     settle(1);
     // 拿到鎖後再比對一次已送的內容：同樣的內容只送一次；過期的鎖已接手並清掉
-    assert_eq!(lines(), 1);
+    assert_eq!(lines(), 1, "{:?}", std::fs::read_to_string(&sent));
     assert!(leftovers().is_empty(), "{:?}", leftovers());
     // 持有中的鎖：不送
     std::fs::remove_file(&sent).unwrap();
@@ -3320,6 +3326,11 @@ fn ssh_client_is_opt_in() {
         .unwrap();
     assert!(guard < install && install < tools);
     assert!(containerfile[tools..].contains("for b in nc ncat netcat socat telnet $ssh rsync"));
+    // uid 不是 1000 時加入的帳號以 1000 為主要群組：要在 ubuntu 換成 agent 之後，否則 groupadd 失敗 (macOS 的 uid 是 501)
+    let agent = containerfile.find(" && useradd -m -u 1000 -g 1000 ").unwrap();
+    let account = containerfile.find("/etc/passwd; }").unwrap();
+    assert!(tools < agent && agent < account);
+    assert_eq!(containerfile.matches("/etc/passwd; ").count(), 1);
     let compose = read("compose.yml");
     assert!(has(&services(&compose)["agent"], "URAN_SSH: ${URAN_SSH:-}"));
     let conf = read("agent/ssh_config");

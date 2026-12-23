@@ -123,6 +123,7 @@ flowchart LR
 | | | 只在主機執行，不放進任何 image |
 | core daemon | [`core/`](../core)：`uran daemon` | 管控 Task List、驗證 agent 的請求、稽核 |
 | | | 執行對話與任務回合的 headless agent，停止閒置的 Environment 容器 |
+| | | Agent 工作時阻止 macOS 閒置休眠，見[工作中不休眠](configuration.md#工作中不休眠) |
 | miranda | [`moons/miranda`](../moons/miranda) | 以 MCP over HTTP 提供 Task List 給 agent |
 | | | 接收 hook 的用量回報，轉給 core |
 | titania | [`moons/titania`](../moons/titania) | 選用的 WebUI，資料與操作都經 core，見 [WebUI](web/README.md) |
