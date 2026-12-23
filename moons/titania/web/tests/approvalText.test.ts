@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fixtures from "./fixtures/approvals.json?raw";
-import { approvalLine, approveStep, needsReading, parseApproval, shortenedNote } from "../src/lib/approvalText";
+import { approvalLine, approveStep, batchable, needsReading, parseApproval, shortenedNote } from "../src/lib/approvalText";
 
 /** core 產生的樣本 (core/src/approval_text.rs 的測試比對同一份檔案) */
 const rows = JSON.parse(fixtures) as { action: string; agent: string; summary: string }[];
@@ -74,6 +74,15 @@ describe("核准摘要 → 欄位", () => {
     // 高風險而有內容：確認對話框不列內容，先看全文
     expect([approveStep(find("PERMANENTLY"), false), approveStep(find("PERMANENTLY"), true)]).toEqual(["confirm", "read"]);
     expect(approveStep(a("main proposes a reply on g/p!3", "reply"), true)).toBe("reply");
+  });
+
+  it("batchable：一次核准不含要看全文、回覆、高風險與主對話正在代核准的", () => {
+    const COMMENT = "main wants to comment on g/p!3: LGTM";
+    const a = (id: number, action: string, summary: string, more = {}) => ({ id, action, agent: "main", summary, ...more });
+    const ok = a(1, "comment", COMMENT);
+    const rows = [ok, a(2, "comment", COMMENT, { partial: true }), a(3, "reply", COMMENT), a(4, "push ci", "SOMETHING NEW: x"), a(5, "comment", COMMENT)];
+    for (const r of rows.slice(1, 4)) expect(approveStep(r, false)).not.toBe("send");
+    expect(batchable(rows, new Map([[5, 0]]))).toEqual([ok]);
   });
 
   it("開 MR：標題、分支、描述；描述沒有全部顯示時警告", () => {

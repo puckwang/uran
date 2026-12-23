@@ -312,6 +312,9 @@ export function approveStep(a: Source & { partial?: boolean }, line: boolean): "
   return line ? "read" : "send";
 }
 
+/** 可以一次核准的：看得到完整內容、不必另外確認 (回覆、要看全文、高風險的除外)、主對話沒有正在代核准 */
+export const batchable = <T extends Source & { id: number; partial?: boolean }>(rows: readonly T[], scheduled: ReadonlyMap<number, unknown>): T[] => rows.filter((a) => approveStep(a, false) === "send" && !scheduled.has(a.id));
+
 /** 一行的說明 (清單、對話的提示)：警告在前，欄位與內容接在後面；認不得時為原文的第一行 */
 export function approvalLine(a: Source): string {
   const p = parseApproval(a);

@@ -5624,7 +5624,13 @@ a.ov-plain:hover {
   width: 60%;
 }
 
-/* 核准：同一個任務的多個核准 */.ap-group {
+/* 核准：同一個任務的多個核准 */
+.ap-batch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ap-group {
   display: flex;
   flex-direction: column;
   gap: 8px;

@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useState } from "react";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import type { ApprovalView, NoticeView, PendingItem } from "../api/types";
 import { ApprovalSummary } from "../components/ApprovalSummary";
 import { DecideButtons } from "../components/DecideButtons";
@@ -7,9 +7,9 @@ import { Icon } from "../components/Icon";
 import { FullReview, FullTextView } from "../components/FullReview";
 import { ReplyReview } from "../components/ReplyReview";
 import { POLL, useOverview } from "../components/OverviewContext";
-import { Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Filters, LoadBar, LoadFailed, MessageBar, PageTitle, Pager, SearchBox, Txt, When } from "../components/ui";
+import { Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Filters, LoadBar, LoadFailed, MessageBar, PageTitle, Pager, SearchBox, Txt, When, type Fact } from "../components/ui";
 import { actionHint, actionIcon, actionLabel, approvalRisk, approvalTask, groupByTask, noticeStale, parentDueMs, RISK_TEXT } from "../lib/approvals";
-import { approvalLine, approveStep, needsReading } from "../lib/approvalText";
+import { approvalLine, approveStep, batchable, needsReading } from "../lib/approvalText";
 import { isDismissed, noticesShown, setDismissed, useDismissed } from "../lib/alerts";
 import { closedNotices, closeNotices, openNotices } from "../lib/notices";
 import { noticeText } from "../lib/coreText";
@@ -370,6 +370,26 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
     overview.reload();
   };
   const { deciding, decide, link } = useDecide(action, refresh);
+  // 一次核准：這一頁列出的，按下當時的那幾筆 (之後才出現的不算)，確認時再列一次
+  const batch = scope === "pending" ? batchable(view.rows, scheduled) : [];
+  const [approving, setApproving] = useState<ApprovalView[] | null>(null);
+  const approveAll = async (list: ApprovalView[]) => {
+    let done = 0;
+    const failed: string[] = [];
+    await action.run(async () => {
+      for (const a of list) {
+        try {
+          await api(`/api/approvals/${a.id}/approve`, { method: "POST", body: {} });
+          done++;
+        } catch (e) {
+          failed.push(`#${a.id} ${e instanceof ApiError ? e.message : "請求失敗"}`);
+        }
+      }
+    });
+    if (failed.length > 0) action.setError(`已核准 ${done} 筆，${failed.length} 筆失敗：${failed.join("；")}`);
+    else action.setNotice(`已核准 ${done} 筆`);
+    refresh();
+  };
   // 待核准：同一個任務的多個核准放在一組
   const groups = scope === "pending" ? groupByTask(view.rows) : [];
   const { paused, box } = useRowGuard(groups.flatMap((g) => g.items.map((a) => String(a.id))));
@@ -409,6 +429,15 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
               ) : (
                 "沒有資料"
               )}
+            </div>
+          )}
+          {batch.length > 1 && (
+            <div className="ap-batch">
+              <span className="dim">{batch.length < view.rows.length && "高風險、回覆與要看全文的仍要個別核准"}</span>
+              <span className="sp" />
+              <Btn disabled={action.busy} onClick={() => setApproving(batch)}>
+                核准這 {batch.length} 筆…
+              </Btn>
             </div>
           )}
           {scope === "done" && view.rows.map((a) => <DoneLine key={a.id} a={a} />)}
@@ -461,6 +490,18 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
         onClose={() => setReviewing(null)}
         onApprove={(a, text) => void decide(a, "approve", text).then((ok) => ok && setReviewing(null))}
         onDeny={(a) => void decide(a, "deny").then((ok) => ok && setReviewing(null))}
+      />
+      <Confirm
+        message={approving ? `確定核准這 ${approving.length} 筆？` : null}
+        title="一次核准多筆"
+        confirmLabel={`核准 ${approving?.length ?? 0} 筆`}
+        facts={approving?.map((a): Fact => [`#${a.id} ${clean(actionLabel(a.action))}`, <Txt value={approvalLine(a)} />])}
+        onCancel={() => setApproving(null)}
+        onConfirm={() => {
+          const list = approving;
+          setApproving(null);
+          if (list) void approveAll(list);
+        }}
       />
       <Confirm
         message={confirming ? highRiskMessage(confirming) : null}

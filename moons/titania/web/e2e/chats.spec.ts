@@ -586,3 +586,29 @@ test("分成好幾次呼叫的選擇題：合併成一張，一次答完再送�
   await expect(card.getByRole("radio", { name: "CSV" })).toBeChecked();
   await done();
 });
+
+test("核准頁：一次核准這一頁的，高風險的不包含；取消不送出", async ({ page }) => {
+  await page.request.get("/__e2e/approvals?add=1&many=3");
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/approvals");
+  const sent: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST" && r.url().includes("/api/approvals/")) sent.push(new URL(r.url()).pathname);
+  });
+  await expect(page.getByText("高風險、回覆與要看全文的仍要個別核准")).toBeVisible();
+  await page.getByRole("button", { name: /^核准這 \d+ 筆…$/ }).click();
+  const box = page.getByRole("dialog", { name: "一次核准多筆" });
+  await expect(box).toContainText("#102");
+  // 不受信任來源的內容 (5)、改 CI 的 push (3) 是高風險，不在清單
+  await expect(box).not.toContainText(/#[35] /);
+  await page.keyboard.press("Escape");
+  expect(sent).toEqual([]);
+  await page.getByRole("button", { name: /^核准這 \d+ 筆…$/ }).click();
+  await box.getByRole("button", { name: /^核准 \d+ 筆$/ }).click();
+  await expect(page.getByText(/^已核准 \d+ 筆$/).first()).toBeVisible();
+  expect(sent.sort()).toEqual([100, 101, 102].map((n) => `/api/approvals/${n}/approve`));
+  await expect(page.locator(".ap-card")).not.toHaveCount(0);
+  await page.request.get("/__e2e/approvals?reset=1");
+  await done();
+});
