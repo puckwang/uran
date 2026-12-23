@@ -84,11 +84,20 @@ export function mergeEvents(have: readonly ChatEvent[], incoming: readonly ChatE
   return out;
 }
 
+/** 讀到的不接著 `last` (中間的紀錄已因大小刪除)：接上去會看不出少了一段 */
+export const missesAfter = (events: readonly { seq: number }[], last: number): boolean => events[0] !== undefined && events[0].seq > last + 1;
+
+/** 加上往前讀到的事件：只取比目前第一筆舊的 (重複的不重複顯示) */
+export function prependEvents(have: readonly ChatEvent[], older: readonly ChatEvent[]): ChatEvent[] {
+  const first = have.length > 0 ? have[0]!.seq : Infinity;
+  return [...mergeEvents([], older.filter((e) => e.seq < first)), ...have];
+}
+
 /** 留在記憶體的對話數 (最近開過的) */
 export const CACHED_CHATS = 8;
 /** 單一對話超過這個事件數時不留 (避免長對話佔用記憶體；再開時從頭讀) */
 export const CACHED_EVENTS = 5000;
-/** 單一對話的文字合計超過這個長度時也不留 (一段對話的紀錄可以到 64 MiB) */
+/** 單一對話的文字合計超過這個長度時也不留 (一段對話的紀錄可以到 256 MiB) */
 export const CACHED_CHARS = 16 * 1024 * 1024;
 
 /** 事件的文字合計長度 (tool 的輸入與輸出佔絕大部分) */
@@ -96,25 +105,48 @@ export function textLength(events: readonly ChatEvent[]): number {
   return events.reduce((n, e) => n + (e.text?.length ?? 0) + (e.input?.length ?? 0), 0);
 }
 
+/** 一直開著的對話最多留幾個事件、多少文字 */
+export const LIVE_EVENTS = 10_000;
+export const LIVE_CHARS = 32 * 1024 * 1024;
+
+/** 超過上限時只留最新的一半 (不會每來一批就放一次)，至少一筆；沒超過時回傳原本的陣列 */
+export function keepNewest(events: ChatEvent[], maxEvents = LIVE_EVENTS, maxChars = LIVE_CHARS): ChatEvent[] {
+  if (events.length <= 1 || (events.length <= maxEvents && textLength(events) <= maxChars)) return events;
+  let from = events.length - 1;
+  let chars = textLength(events.slice(from));
+  while (from > 0 && events.length - from < maxEvents / 2) {
+    chars += textLength(events.slice(from - 1, from));
+    if (chars > maxChars / 2) break;
+    from--;
+  }
+  return events.slice(from);
+}
+
+interface Cached<C, E> {
+  chat: C;
+  events: E[];
+  older: boolean;
+}
+
 /**
- * 最近開過的對話 (對話資訊與事件)：最多 max 段，超過時丟掉最久沒用的；事件太多的不留。
+ * 最近開過的對話 (對話資訊、事件、前面還有沒有較舊的)：最多 max 段，超過時丟掉最久沒用的；事件太多的不留。
  * 事件只會附加 (seq 遞增)，再開時以最後一筆的 seq 讀之後的事件即可。
  */
 export class ChatCache<C, E> {
-  private items = new Map<string, { chat: C; events: E[] }>();
+  private items = new Map<string, Cached<C, E>>();
   constructor(
     private readonly max = CACHED_CHATS,
     private readonly maxEvents = CACHED_EVENTS,
     private readonly fits: (events: E[]) => boolean = () => true,
   ) {}
-  get(id: string): { chat: C; events: E[] } | undefined {
+  get(id: string): Cached<C, E> | undefined {
     const v = this.items.get(id);
     if (v === undefined) return undefined;
     this.items.delete(id);
     this.items.set(id, v);
     return v;
   }
-  put(id: string, v: { chat: C; events: E[] }): void {
+  put(id: string, v: Cached<C, E>): void {
     this.items.delete(id);
     if (v.events.length > this.maxEvents || !this.fits(v.events)) return;
     this.items.set(id, v);
@@ -463,6 +495,25 @@ export function foldRows(items: readonly Item[], fold: boolean, start = 0, hideT
     } else rows.push({ kind: "item", item, index });
   });
   return rows;
+}
+
+/**
+ * 每列的 React key：列裡有上次出現過的項目時沿用那一列的，往前加入較舊的項目 (併進最上面的折疊列) 時不重新掛載，展開的不收合。
+ * `known` 為上次的結果 (項目 → key)
+ */
+export function rowKeys(rows: readonly ItemRow[], known: ReadonlyMap<string, string>): { keys: string[]; known: Map<string, string> } {
+  const next = new Map<string, string>();
+  const used = new Set<string>();
+  const keys = rows.map((row) => {
+    // 圖片與它的 tool 結果同一個 seq
+    const ids = (row.kind === "item" ? [row.item] : row.items).map((it) => `${it.kind === "images" ? "i" : ""}${it.seq}`);
+    let key = ids.map((id) => known.get(id)).find((k) => k !== undefined && !used.has(k)) ?? ids[0] ?? String(row.index);
+    while (used.has(key)) key += "'";
+    used.add(key);
+    for (const id of ids) next.set(id, key);
+    return key;
+  });
+  return { keys, known: next };
 }
 
 /** 折疊列的標題：幾個 Thread 操作、幾個 tool 呼叫 (幾個失敗) */

@@ -90,6 +90,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("gitlab.mr.large_mr", Kind::Choice(&["skip", "ask", "review"])),
     ("gitlab.mr.max_related", Kind::Int),
     ("gitlab.mr.comment_draft", Kind::Bool),
+    ("gitlab.mr.reviewed_note", Kind::Bool),
     ("gitlab.mr.trigger_users", Kind::List),
     ("gitlab.mr.trusted_users", Kind::List),
     ("gitlab.issue.label", Kind::Text),

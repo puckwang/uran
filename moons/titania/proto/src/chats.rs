@@ -98,13 +98,15 @@ impl<'de> Deserialize<'de> for RepoPath {
 
 // ---------------------------------------------------------------- 參數
 
-/// `chats.events`：`after` 之後的事件 (0..=2^53−1)
+/// `chats.events`：`after` 之後的事件 (0..=2^53−1)；有 `before` 時是兩者之間最新的一頁 (往前翻)
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ChatEvents {
     pub id: ChatId,
     #[serde(deserialize_with = "after")]
     pub after: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Id>,
 }
 
 fn after<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
@@ -567,6 +569,13 @@ mod tests {
         assert!(!ev(format!(r#"{{"id":"{ID}","after":{}}}"#, MAX_ID + 1)));
         assert!(!ev(format!(r#"{{"id":"{ID}","after":-1}}"#)));
         assert!(!ev(format!(r#"{{"id":"{ID}"}}"#)));
+        let before = |b: String| ev(format!(r#"{{"id":"{ID}","after":0,"before":{b}}}"#));
+        assert!(before("1".into()));
+        assert!(before(MAX_ID.to_string()));
+        for bad in ["0", "-1", "1.5", "\"1\""] {
+            assert!(!before(bad.into()), "{bad}");
+        }
+        assert!(!before((MAX_ID + 1).to_string()));
         let diff = |r: &str| serde_json::from_value::<ChatDiff>(serde_json::json!({"id": ID, "repo": r})).is_ok();
         assert!(diff("gitlab/team/app/repo"));
         assert!(!diff(""));

@@ -272,6 +272,8 @@ function initialSchedules() {
 }
 
 const state = {
+  /** 前端的 build id (`/__e2e/build` 換掉，模擬更新 uran) */
+  build: "0123456789abcdef",
   schedules: initialSchedules(),
   /** /api/schedules/save、act 收到的 body */
   scheduleCalls: [],
@@ -696,7 +698,7 @@ function overview() {
 
 function send(res, status, body, extra = {}) {
   const data = body === undefined ? "" : JSON.stringify(body);
-  res.writeHead(status, { ...securityHeaders(randomBytes(16).toString("base64")), "Content-Type": "application/json", ...extra });
+  res.writeHead(status, { ...securityHeaders(randomBytes(16).toString("base64")), "X-Uran-Build": state.build, "Content-Type": "application/json", ...extra });
   res.end(data);
 }
 
@@ -748,7 +750,7 @@ const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex")
 
 async function serveIndex(res) {
   const nonce = randomBytes(16).toString("base64");
-  let html = await readFile(join(DIST, "index.html"), "utf8");
+  let html = (await readFile(join(DIST, "index.html"), "utf8")).replace("__URAN_BUILD__", state.build);
   const sri = async (path) => {
     const buf = await readFile(join(DIST, normalize(path)));
     return `sha384-${createHash("sha384").update(buf).digest("base64")}`;
@@ -1015,6 +1017,12 @@ async function chatsApi(path, method, url, req, res) {
     const c = chatOf(url.searchParams.get("id"));
     if (!c) return send(res, 409, { error: "no such chat" });
     const after = Number(url.searchParams.get("after"));
+    const before = url.searchParams.get("before");
+    if (before === null) return send(res, 400, { error: "missing parameter", field: "query" });
+    if (before !== "") {
+      const older = c.events.filter((e) => e.seq > after && e.seq < Number(before));
+      return send(res, 200, { chat: c.view, events: older.slice(-(c.page ?? 200)), more: older.length > (c.page ?? 200) });
+    }
     const rest = c.events.filter((e) => e.seq > after);
     return send(res, 200, { chat: c.view, events: rest.slice(0, 200), more: rest.length > 200 });
   }
@@ -2175,7 +2183,12 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { id: c.view.id });
     }
     // 測試用：白名單、學習模式與 auto 回到初始值 (會改變它們的測試結束後呼叫)
+    if (url.pathname === "/__e2e/build") {
+      state.build = url.searchParams.get("id") ?? "0123456789abcdef";
+      return send(res, 200, {});
+    }
     if (url.pathname === "/__e2e/reset") {
+      state.build = "0123456789abcdef";
       state.drafts = initialDrafts();
       state.schedules = initialSchedules();
       state.scheduleCalls = [];
@@ -2225,13 +2238,20 @@ const server = createServer(async (req, res) => {
     // 一段 n 筆事件的長對話 (?n=)；?push= 再加幾則回覆
     if (url.pathname === "/__e2e/long") {
       const n = Number(url.searchParams.get("n"));
+      // ?tools=1：最後一則以外都是 tool 呼叫
+      // ?also=1：留著原本的，另加一段 (切換對話用)
+      const also = url.searchParams.get("also") === "1";
       if (n > 0) {
-        const view = { id: "20000000-0000-4000-8000-000000000001", agent: "main", environment: "default", origin: "web", state: "running", task_id: null, title: "長對話", turn: 1, created_ms: Date.now(), updated_ms: Date.now(), permits: [], parent: null, threads: 0 };
-        state.chats = [{ view, events: [] }];
-        chatPush(state.chats[0], Array.from({ length: n }, (_, i) => ({ kind: "text", text: `第 ${i + 1} 則：**重點**與 \`code\`\n\n- 項目一\n- 項目二 https://example.com/${i + 1}` })));
+        const view = { id: also ? "20000000-0000-4000-8000-000000000011" : "20000000-0000-4000-8000-000000000001", agent: "main", environment: "default", origin: "web", state: "running", task_id: null, title: "長對話", turn: 1, created_ms: Date.now(), updated_ms: Date.now(), permits: [], parent: null, threads: 0 };
+        // ?page=：往前讀的一頁只有幾筆 (tool 輸出多時)
+        const size = Number(url.searchParams.get("page")) || undefined;
+        state.chats = [{ view, events: [], page: size }, ...(also ? state.chats : [])];
+        chatPush(state.chats[0], Array.from({ length: n }, (_, i) => url.searchParams.get("tools") && i < n - 1 ? { kind: "tool_use", tool: "Bash", input: `{"command":"echo ${i + 1}"}`, tool_use_id: `t${i + 1}` } : ({ kind: "text", text: `第 ${i + 1} 則：**重點**與 \`code\`\n\n- 項目一\n- 項目二 https://example.com/${i + 1}` })));
       }
       const more = Number(url.searchParams.get("push"));
       const c = state.chats[0];
+      // ?drop=：最舊的幾筆已刪除
+      c.events.splice(0, Number(url.searchParams.get("drop")));
       if (more > 0) chatPush(c, Array.from({ length: more }, (_, i) => ({ kind: "text", text: `新的 ${c.events.length + i + 1}` })));
       return send(res, 200, { id: c.view.id });
     }

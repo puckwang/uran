@@ -477,6 +477,10 @@ pub async fn handle(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     let nonce = random::nonce();
     let mut res = dispatch(&app, req, &nonce).await;
     security::apply(res.headers_mut(), &nonce);
+    // 前端以此發現自己是舊版 (16 個 hex，一定是合法的 header 值)
+    if let Ok(v) = HeaderValue::from_str(app.site.build_id()) {
+        res.headers_mut().insert("x-uran-build", v);
+    }
     res
 }
 
@@ -1166,7 +1170,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             view!(chats::ChatList, Op::ChatsList(ListArgs { all }))
         }
         Route::ChatsEvents => {
-            let args: chats::ChatEvents = try_parse!(query_args(
+            let args: chats::ChatEvents = try_parse!(optional_args(
                 json!({"id": "00000000-0000-4000-8000-000000000000", "after": 0}),
                 // `0` 是合法的起點 (decimal 不收前導 0)
                 &[
@@ -1178,7 +1182,8 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                         } else {
                             num(q, "after")
                         }
-                    )
+                    ),
+                    ("before", num(q, "before")),
                 ]
             ));
             view!(chats::ChatEventsPage, Op::ChatsEvents(args))

@@ -439,6 +439,25 @@ async fn index_has_a_fresh_nonce_sri_and_all_headers() {
     let n2 = nonce_of(r2.header("content-security-policy").unwrap());
     assert_ne!(n2, nonce);
     assert!(r2.body.contains(&format!("nonce=\"{n2}\"")));
+    // 頁面與每個回應 (含 401、404、靜態檔) 帶相同的 build id；請求自己帶的不影響
+    let build = r.header("x-uran-build").unwrap().to_string();
+    assert!(build.len() == 16 && build.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    assert!(
+        r.body
+            .contains(&format!(r#"<meta name="uran-build" content="{build}" />"#))
+    );
+    nav.push("X-Uran-Build: 0000000000000000".into());
+    for (path, status) in [
+        ("/api/session", 401),
+        ("/assets/missing.js", 404),
+        ("/assets/index-test.js", 200),
+    ] {
+        let r = send(h.addr, "GET", path, &nav, "").await;
+        assert_eq!(r.status, status, "{path}");
+        let sent: Vec<_> = r.headers.iter().filter(|(k, _)| k == "x-uran-build").collect();
+        assert_eq!(sent.len(), 1, "{path}");
+        assert_eq!(sent[0].1, build, "{path}");
+    }
 }
 
 #[tokio::test]
@@ -4211,17 +4230,25 @@ async fn chats_are_strict() {
     let r = send(
         h.addr,
         "GET",
-        &format!("/api/chats/events?id={ID}&after=0"),
+        &format!("/api/chats/events?id={ID}&after=0&before="),
         &l.get(),
         "",
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.json()["events"][0]["text"], "hi");
+    assert_eq!(h.core.last()["args"], json!({"id": ID, "after": 0}));
+    let path = format!("/api/chats/events?id={ID}&after=0&before=9007199254740991");
+    let r = send(h.addr, "GET", &path, &l.get(), "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        h.core.last()["args"],
+        json!({"id": ID, "after": 0, "before": 9007199254740991u64})
+    );
     let r = send(
         h.addr,
         "GET",
-        &format!("/api/chats/events?id={ID}&after=9"),
+        &format!("/api/chats/events?id={ID}&after=9&before="),
         &l.get(),
         "",
     )
@@ -4263,13 +4290,18 @@ async fn chats_are_strict() {
         "/api/chats".to_string(),
         "/api/chats?status=closed".into(),
         "/api/chats?status=all&status=open".into(),
-        format!("/api/chats/events?id={upper}&after=0"),
-        format!("/api/chats/events?id={{{ID}}}&after=0"),
-        format!("/api/chats/events?id={ID}&after=-1"),
-        format!("/api/chats/events?id={ID}&after=00"),
-        format!("/api/chats/events?id={ID}&after=9007199254740992"),
+        format!("/api/chats/events?id={upper}&after=0&before="),
+        format!("/api/chats/events?id={{{ID}}}&after=0&before="),
+        format!("/api/chats/events?id={ID}&after=-1&before="),
+        format!("/api/chats/events?id={ID}&after=00&before="),
+        format!("/api/chats/events?id={ID}&after=9007199254740992&before="),
         format!("/api/chats/events?id={ID}"),
-        format!("/api/chats/events?id={ID}&after=0&x=1"),
+        format!("/api/chats/events?id={ID}&after=0"),
+        format!("/api/chats/events?id={ID}&after=&before=1"),
+        format!("/api/chats/events?id={ID}&after=0&before=&x=1"),
+        format!("/api/chats/events?id={ID}&after=0&before=0"),
+        format!("/api/chats/events?id={ID}&after=0&before=-1"),
+        format!("/api/chats/events?id={ID}&after=0&before=9007199254740992"),
         "/api/chats/threads".to_string(),
         format!("/api/chats/threads?id={upper}"),
         format!("/api/chats/threads?id=..%2F{ID}"),

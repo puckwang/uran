@@ -83,8 +83,12 @@ pub(super) fn events(ctx: &Context, a: &ChatEvents) -> OpResult {
     let c = get(&s, a.id.as_str())?;
     let path = store_chats::event_path(&ctx.home, &c.id).map_err(internal)?;
     // 整個回覆須在一行 1 MiB 以內：放不下的事件由前端依 `more` 接著讀
-    let (events, more) =
-        store_chats::read_page(&path, a.after, uran_web_proto::chats::MAX_EVENTS, LIST_BYTES).map_err(internal)?;
+    let max = uran_web_proto::chats::MAX_EVENTS;
+    let (events, more) = match &a.before {
+        Some(b) => store_chats::read_before(&path, a.after, b.get(), max, LIST_BYTES),
+        None => store_chats::read_page(&path, a.after, max, LIST_BYTES),
+    }
+    .map_err(internal)?;
     let mut view = chat::view(&c);
     view.threads = s.thread_totals().map_err(internal)?.get(&c.id).copied().unwrap_or(0);
     view.queued = s
@@ -237,9 +241,6 @@ pub(super) fn to_continue(
 /// 核准後的自動接續：同使用者送出下一句的檢查與稽核 (actor 為 daemon)
 fn send_auto(ctx: &Context, s: &Store, c: &Chat, text: &str) -> Result<(), String> {
     let cfg = load_cfg(ctx)?;
-    if c.bytes.max(0) as u64 >= store_chats::MAX_CHAT_BYTES {
-        return Err("this chat has reached its size limit".into());
-    }
     ready(ctx, &cfg, c)?;
     let untrusted = continues_untrusted(s, c).map_err(internal)?;
     audit_first(
@@ -743,11 +744,8 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
     Ok(json!({}))
 }
 
-/// 送出下一句之前的檢查 (大小、Environment、Agent)；回傳接續的回合是否不受信任
+/// 送出下一句之前的檢查 (Environment、Agent)；回傳接續的回合是否不受信任
 pub(super) fn prepare_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat) -> Result<bool, String> {
-    if c.bytes.max(0) as u64 >= store_chats::MAX_CHAT_BYTES {
-        return Err("this chat has reached its size limit; start a new chat".into());
-    }
     ready(ctx, cfg, c)?;
     continues_untrusted(s, c).map_err(internal)
 }
@@ -1460,6 +1458,22 @@ mod tests {
         assert_eq!(seen, (1..=40).collect::<Vec<u64>>());
         // 一筆約 128 KiB：768 KiB 放得下 5 筆
         assert_eq!(pages, 8);
+        // 從最新的往前翻：每頁同樣放得下，接得起來
+        let s = Store::open(&c.home).unwrap();
+        s.chat_appended(&id, 40, 1).unwrap();
+        let (mut seen, mut before) = (Vec::new(), uran_web_proto::wire::MAX_ID);
+        loop {
+            let page = call(&c, "chats.events", json!({"id": id, "after": 0, "before": before}));
+            assert_eq!(page["ok"], true, "before {before}: {}", page["error"]);
+            let got = page["result"]["events"].as_array().unwrap();
+            assert_eq!(got.len(), 5);
+            seen.splice(0..0, got.iter().map(|e| e["seq"].as_u64().unwrap()));
+            before = seen[0];
+            if page["result"]["more"] != true {
+                break;
+            }
+        }
+        assert_eq!(seen, (1..=40).collect::<Vec<u64>>());
     }
 
     #[test]
@@ -1496,7 +1510,14 @@ mod tests {
         assert!(err(&call(&c, "chats.stop", json!({"id": running}))).contains("no running turn"));
         let big = chat_in(&c, "idle");
         s.chat_appended(&big, 1, store_chats::MAX_CHAT_BYTES as i64).unwrap();
-        assert!(err(&call(&c, "chats.send", json!({"id": big, "text": "x"}))).contains("size limit"));
+        services::TEST_READY.set(true);
+        let row = s.chat(&big).unwrap().unwrap();
+        assert_eq!(
+            prepare_send(&c, &load_cfg(&c).unwrap(), &s, &row),
+            Ok(false),
+            "size does not block"
+        );
+        services::TEST_READY.set(false);
         let failed = chat_in(&c, "failed");
         assert_eq!(call(&c, "chats.close", json!({"id": failed}))["ok"], true);
         assert_eq!(s.chat(&failed).unwrap().unwrap().state, State::Closed);

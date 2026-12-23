@@ -1563,6 +1563,20 @@ impl GitLab {
         .map(drop)
     }
 
+    /// `username` 在這個 MR 的 reviewer 狀態 (例如 `reviewed`)；不是 reviewer 時為 `None`
+    pub async fn reviewer_state(&self, project: u64, iid: u64, username: &str) -> Result<Option<String>, String> {
+        let v: Vec<Value> = self
+            .get(&format!("/projects/{project}/merge_requests/{iid}/reviewers"))
+            .await?;
+        Ok(v.iter()
+            .find(|r| {
+                r["user"]["username"]
+                    .as_str()
+                    .is_some_and(|u| u.eq_ignore_ascii_case(username))
+            })
+            .and_then(|r| r["state"].as_str().map(str::to_string)))
+    }
+
     /// 只送出一則 draft note (`PUT .../draft_notes/:id/publish`)：不改 reviewer 狀態，不碰同一個 MR 的其他 draft。
     /// 送出會改變狀態 (draft 送出後就不存在)：5xx 可能已經送出，不自動重試 (同 POST)；重試 (429 之後) 得到 404 時也標示可能已送出
     pub async fn publish_draft(&self, project: u64, iid: u64, draft: u64) -> Result<(), String> {

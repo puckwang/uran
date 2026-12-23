@@ -316,6 +316,9 @@ struct CommentArgs {
     /// 行上留言：審查的 commit (repo 的 HEAD)；行號依 MR 的那個版本對應
     #[serde(default)]
     sha: Option<String>,
+    /// 回在指定的 thread (`read_threads`、`read_mr` 的 `discussion_id`)
+    #[serde(default)]
+    discussion_id: Option<String>,
     /// 權限為「詢問」時，核准後重送帶上核准的 id
     #[serde(default)]
     approval_id: Option<i64>,
@@ -450,6 +453,8 @@ struct CommentOnArgs {
     side: Option<String>,
     #[serde(default)]
     sha: Option<String>,
+    #[serde(default)]
+    discussion_id: Option<String>,
     approval_id: Option<i64>,
 }
 
@@ -2402,7 +2407,11 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             env.gitlab().require(env.gitlab().allow.comment, "comment")?;
             let body = decorated(env, agent, &clean_comment(env, &ext.kind, &a.body)?, "")?;
             let position = line_position(&ext.kind, a.file, a.line, a.side, a.sha)?;
-            let at = at_line(&position);
+            let thread = reply_thread(a.discussion_id, a.new_thread || !position.is_null())?;
+            let at = match &thread {
+                Some(d) => in_thread(d),
+                None => at_line(&position),
+            };
             // 核准綁定要送出的內容：核准後改了前後綴或清洗規則時，不能沿用
             raw["sent"] = json!(body);
             let mut call = json!({"kind": ext.kind, "project_id": ext.project_id, "iid": ext.iid, "body": body});
@@ -2410,13 +2419,18 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 // 新的 thread 或行上留言：觸發的 thread 是 internal 時 oberon 一律發 internal
                 call["context_note"] = json!(n);
             }
-            if !position.is_null() {
+            if let Some(d) = &thread {
+                call["discussion"] = json!(d);
+            } else if !position.is_null() {
                 call["position"] = position;
             } else if !a.new_thread
                 && let Some(n) = ext.note_id
             {
                 // 預設回在觸發的 thread (對話)
                 call["reply_to"] = json!(n);
+            }
+            if thread.is_some() && a.approval_id.is_none() && env.gitlab().permission("comment") == Permission::Ask {
+                check_reply(env, &ext.kind, &call)?;
             }
             let summary = approval_text::comment(agent, &item_ref(&ext), &at, &body);
             let spent = match ask_gate(
@@ -2567,10 +2581,19 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                                 "approval_id is only for approve, unapprove and reviews with a body",
                             ));
                         }
-                        _ => crate::notices::REVIEW_DONE.to_string(),
+                        _ if env.gitlab().mr.reviewed_note => crate::notices::REVIEW_DONE.to_string(),
+                        // 等使用者送出的 draft 可能存在：不能用會一併送出它們的 bulk_publish 設定狀態，所以什麼都不做
+                        _ if drafts => {
+                            store.event(a.id, agent, "review reviewed")?;
+                            return Ok(json!({"action": "reviewed",
+                                "note": "nothing was posted and the reviewer state is unchanged (gitlab.mr.reviewed_note is off, gitlab.mr.comment_draft is on)"}));
+                        }
+                        _ => String::new(),
                     };
-                    let mut call =
-                        json!({"project_id": ext.project_id, "iid": ext.iid, "action": "reviewed", "body": body});
+                    let mut call = json!({"project_id": ext.project_id, "iid": ext.iid, "action": "reviewed"});
+                    if !body.is_empty() {
+                        call["body"] = json!(body);
+                    }
                     if drafts {
                         call["keep_drafts"] = json!(true);
                     }
@@ -3462,10 +3485,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let id = positive(a.id)?;
             let ext = own_mr(store, env, id, agent)?;
             env.gitlab().require(env.gitlab().allow.comment, "comment")?;
-            if a.discussion_id.is_empty()
-                || a.discussion_id.len() > 64
-                || !a.discussion_id.bytes().all(|b| b.is_ascii_hexdigit())
-            {
+            if !valid_discussion(&a.discussion_id) {
                 return Err(Error::new("discussion_id must be the thread id from read_threads"));
             }
             let summary = approval_text::resolve_thread(agent, a.resolved, &a.discussion_id, &item_ref(&ext));
@@ -4262,6 +4282,42 @@ fn line_position(
     }
 }
 
+/// GitLab 的 discussion id：1 到 64 個 hex 字元 (`read_threads`、`read_mr` 給的)
+fn valid_discussion(d: &str) -> bool {
+    (1..=64).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// `comment`、`comment_on` 指定的 thread (小寫)；不能同時指定別的位置 (`elsewhere`：行上留言、`new_thread`)
+fn reply_thread(discussion: Option<String>, elsewhere: bool) -> Result<Option<String>> {
+    let Some(d) = discussion else { return Ok(None) };
+    if !valid_discussion(&d) {
+        return Err(Error::new(
+            "discussion_id must be the thread id from read_threads or read_mr",
+        ));
+    }
+    if elsewhere {
+        return Err(Error::new(
+            "discussion_id cannot be combined with new_thread, file or line",
+        ));
+    }
+    Ok(Some(d.to_ascii_lowercase()))
+}
+
+/// 核准摘要中的 thread，例：` in thread 6a9c1750b37d`
+fn in_thread(discussion: &str) -> String {
+    format!(" in thread {discussion}")
+}
+
+/// 請求核准之前先問 oberon 能不能回在這個 thread (不存在、公開的 thread 而留言要 internal)：
+/// 不讓使用者核准一定送不出去的留言。送出時 oberon 會再檢查一次
+fn check_reply(env: &Env, kind: &str, call: &Value) -> Result<()> {
+    let mut call = call.clone();
+    as_draft(env, kind, &mut call);
+    oberon_link(env)?
+        .call("comment_check", call, oberon::COMMENT_TIMEOUT)
+        .map(drop)
+}
+
 /// `comment_on`：對範圍內任一 MR、Issue 留言 (不需要 claim 任務)。依 `gitlab.comment_any`：`deny` 拒絕、`ask` 每則經
 /// 核准 (綁定 agent、專案 id、類型、iid 與清洗後的內容)、`allow` 直接送出。清洗、秘密比對與 `allow.comment` 照常
 fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result<Value> {
@@ -4275,6 +4331,7 @@ fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result
     }
     // 程式碼行 (MR)：核准綁定行的位置
     let position = line_position(&a.kind, a.file, a.line, a.side, a.sha)?;
+    let thread = reply_thread(a.discussion_id, !position.is_null())?;
     let gitlab = env.gitlab();
     let policy = gitlab.comment_any.as_str();
     if policy != "ask" && policy != "allow" {
@@ -4300,18 +4357,34 @@ fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result
         .ok_or_else(|| Error::new("oberon: invalid info result"))?;
     let path = info.get("path").and_then(Value::as_str).unwrap_or_default();
     let sep = if a.kind == "mr" { "!" } else { "#" };
-    let item = format!("{}{sep}{}{}", one_line(path, 255), a.iid, at_line(&position));
-    let hash = if position.is_null() {
+    let at = match &thread {
+        Some(d) => in_thread(d),
+        None => at_line(&position),
+    };
+    let item = format!("{}{sep}{}{at}", one_line(path, 255), a.iid);
+    let hash = if let Some(d) = &thread {
+        payload_hash(&json!({"op": "comment_on", "agent": agent, "project_id": project_id,
+            "kind": a.kind, "iid": a.iid, "body": body, "discussion": d}))
+    } else if position.is_null() {
         payload_hash(&json!({"op": "comment_on", "agent": agent, "project_id": project_id,
             "kind": a.kind, "iid": a.iid, "body": body}))
     } else {
         payload_hash(&json!({"op": "comment_on", "agent": agent, "project_id": project_id,
             "kind": a.kind, "iid": a.iid, "body": body, "position": position}))
     };
+    let mut call = json!({"kind": a.kind, "project_id": project_id, "iid": a.iid, "body": body});
+    if let Some(d) = &thread {
+        call["discussion"] = json!(d);
+    } else if !position.is_null() {
+        call["position"] = position;
+    }
     let mut spent = Spent::None;
     if policy == "ask" {
         match a.approval_id {
             None => {
+                if thread.is_some() {
+                    check_reply(env, &a.kind, &call)?;
+                }
                 env.check_per_action(store, agent, COMMENT_ACTION, &hash, "comments")?;
                 let summary = approval_text::comment(agent, &item, "", &body);
                 // 不綁任務 (task 0)：同一則留言重送時沿用同一個核准
@@ -4323,10 +4396,6 @@ fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result
                 spent = spend(store, positive(ap)?, 0, agent, COMMENT_ACTION, &hash)?;
             }
         }
-    }
-    let mut call = json!({"kind": a.kind, "project_id": project_id, "iid": a.iid, "body": body});
-    if !position.is_null() {
-        call["position"] = position;
     }
     let draft = as_draft(env, &a.kind, &mut call);
     let out = send_spent(store, env, spent, "comment", call, oberon::COMMENT_TIMEOUT)?;
@@ -10867,6 +10936,175 @@ mod tests {
             use_comment_on(Error::new("GitLab is not enabled")).0,
             "GitLab is not enabled"
         );
+    }
+
+    /// comment、comment_on 回在指定的 thread：格式不對、同時指定別的位置都不送到 oberon；詢問時先檢查能不能回，
+    /// 不能的不建立核准；核准綁定 thread
+    #[test]
+    fn comments_reply_in_a_named_thread() {
+        let (_t, s) = store();
+        let mr = mr_task(&s);
+        let calls = Arc::new(Mutex::new(vec![]));
+        let c2 = calls.clone();
+        let mut env = gitlab_env(Oberon::fake(move |op, args| {
+            c2.lock().unwrap().push((op.to_string(), args.clone()));
+            Ok(match op {
+                "mr_info" | "issue_info" => json!({"project_id": 7, "path": "g/p"}),
+                _ if args["discussion"] == "bad0" => return Err("the thread is public".into()),
+                "comment_check" => json!({"checked": true}),
+                _ => json!({"note_id": 1}),
+            })
+        }));
+        let call = |env: &Env, op: &str, args: Value| -> Value {
+            let line = json!({"id": 1, "op": op, "agent": "main", "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let sent = || -> Vec<Value> {
+            let c = calls.lock().unwrap();
+            c.iter()
+                .filter(|(o, _)| o == "comment")
+                .map(|(_, a)| a.clone())
+                .collect()
+        };
+        let on = |extra: Value| {
+            let mut a = json!({"project": "g/p", "kind": "mr", "iid": 3, "body": "x"});
+            a.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            a
+        };
+        let own = |extra: Value| {
+            let mut a = json!({"id": mr, "body": "own"});
+            a.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            a
+        };
+        env.gitlab.comment_any = "allow".into();
+        for (op, args) in [
+            ("comment", own(json!({"discussion_id": "ABcd12"}))),
+            ("comment_on", on(json!({"discussion_id": "ABcd12"}))),
+        ] {
+            let r = call(&env, op, args);
+            assert_eq!(r["ok"], true, "{op}: {r}");
+            let last = sent().pop().unwrap();
+            assert_eq!(last["discussion"], "abcd12", "{op}");
+            for k in ["reply_to", "position"] {
+                assert!(last.get(k).is_none(), "{op}: {last}");
+            }
+        }
+        let checks = || {
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(o, _)| o == "comment_check")
+                .count()
+        };
+        let n = sent().len();
+        assert_eq!((n, checks()), (2, 0), "no separate check when nothing needs approval");
+        for d in ["", "../8", "ab%2F", "ab/notes", "g1", "ab\n", &"a".repeat(65)] {
+            assert_eq!(
+                call(&env, "comment", own(json!({"discussion_id": d})))["ok"],
+                false,
+                "{d:?}"
+            );
+            assert_eq!(
+                call(&env, "comment_on", on(json!({"discussion_id": d})))["ok"],
+                false,
+                "{d:?}"
+            );
+        }
+        let line = json!({"discussion_id": "ab", "file": "a.rs", "line": 1});
+        let new = json!({"discussion_id": "ab", "new_thread": true});
+        for (op, args) in [
+            ("comment", own(line.clone())),
+            ("comment", own(new)),
+            ("comment_on", on(line)),
+        ] {
+            let r = call(&env, op, args);
+            assert!(r["error"].as_str().unwrap().contains("cannot be combined"), "{r}");
+        }
+        assert_eq!(sent().len(), n, "rejected before calling oberon");
+        // 詢問
+        env.gitlab.comment_any = "ask".into();
+        env.gitlab.approval.comment = "ask".into();
+        for (op, args) in [("comment", own(json!({}))), ("comment_on", on(json!({})))] {
+            let with = |d: &str| {
+                let mut a = args.clone();
+                a["discussion_id"] = json!(d);
+                a["body"] = json!(format!("reply by {op}"));
+                a
+            };
+            let r = call(&env, op, with("bad0"));
+            assert!(r["error"].as_str().unwrap().contains("public"), "no approval: {r}");
+            let before = checks();
+            let r = call(&env, op, with("ab12"));
+            let ap = r["result"]["pending_approval"].as_i64().expect("needs approval");
+            assert_eq!(checks(), before + 1);
+            // 檢查不經過重送保護：同樣的留言每次請求核准都重新檢查
+            call(&env, op, with("ab12"));
+            assert_eq!(checks(), before + 2);
+            let summary = s.approval(ap).unwrap().unwrap().summary;
+            assert!(
+                summary.starts_with("main wants to comment on g/p!3 in thread ab12: "),
+                "{summary}"
+            );
+            s.decide(ap, true).unwrap();
+            let posted = || sent().len();
+            let before = posted();
+            for other in [Some("ab13"), None] {
+                let mut a = with("ab12");
+                match other {
+                    Some(d) => a["discussion_id"] = json!(d),
+                    None => drop(a.as_object_mut().unwrap().remove("discussion_id")),
+                }
+                a["approval_id"] = json!(ap);
+                assert_eq!(call(&env, op, a)["ok"], false, "{op}: bound to the thread");
+            }
+            assert_eq!(posted(), before);
+            let mut a = with("ab12");
+            a["approval_id"] = json!(ap);
+            assert_eq!(call(&env, op, a)["ok"], true, "{op}");
+            assert_eq!(posted(), before + 1);
+        }
+    }
+
+    /// gitlab.mr.reviewed_note 關閉：沒有說明時不帶 body (只設定狀態)，有說明時照送；
+    /// 留言存成 draft 時不呼叫 oberon (使用者的 draft 不能一起送出)
+    #[test]
+    fn reviewed_note_can_be_turned_off() {
+        let (_t, s) = store();
+        let mr = mr_task(&s);
+        let calls = Arc::new(Mutex::new(vec![]));
+        let c2 = calls.clone();
+        let mut env = gitlab_env(Oberon::fake(move |op, args| {
+            c2.lock().unwrap().push((op.to_string(), args.clone()));
+            Ok(json!({"action": "reviewed"}))
+        }));
+        env.gitlab.mr.reviewed_note = false;
+        let call = |env: &Env, args: Value| -> Value {
+            let line = json!({"id": 1, "op": "review", "agent": "main", "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let plain = json!({"project_id": 7, "iid": 3, "action": "reviewed"});
+        call(&env, json!({"id": mr, "action": "reviewed"}));
+        assert_eq!(calls.lock().unwrap().pop().unwrap().1, plain);
+        // internal：agent 的說明照舊不送，並說明
+        let r = call(&env, json!({"id": mr, "action": "reviewed", "body": "secret notes"}));
+        assert_eq!(calls.lock().unwrap().pop().unwrap().1, plain);
+        assert!(r["result"]["note"].as_str().unwrap().contains("not sent"), "{r}");
+        env.gitlab.comment_visibility = "public".into();
+        call(&env, json!({"id": mr, "action": "reviewed", "body": "summary"}));
+        assert!(
+            calls.lock().unwrap().pop().unwrap().1["body"]
+                .as_str()
+                .unwrap()
+                .contains("summary")
+        );
+        env.gitlab.mr.comment_draft = true;
+        let r = call(&env, json!({"id": mr, "action": "reviewed", "body": "summary"}));
+        assert!(
+            r["result"]["note"].as_str().unwrap().contains("nothing was posted"),
+            "{r}"
+        );
+        assert!(calls.lock().unwrap().is_empty());
     }
 
     #[test]
