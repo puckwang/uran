@@ -15,9 +15,14 @@
 - 每個環境可以選環境元件：Node.js、Python、Rust、.NET SDK 的版本，可複選多個版本。檔案取自官方 container image 並固定 digest，不必重建 image，執行中的 session 直接可用；依 repo 的 `.nvmrc`、`.python-version`、`rust-toolchain.toml`、`global.json` 選用版本。在 WebUI 的環境頁或以 `uran env components` 設定
 - Agent 可以用 `request_component` 申請環境元件，核准後自動安裝
 
+### Fixed
+- 修正 uid 不是 1000 的主機 (macOS 通常是 501) 以 `uran ssh add` 加入 SSH key 後，`uran start` 建置 agent image 失敗 (`groupadd` 的 exit status 4)
+- 修正有 SELinux 的主機 (含 macOS 的 Podman machine) 上，agent 連不到簽章容器的 socket，SSH 無法登入
+
 ### Changed
 - Agent 內建的 Node.js 由 22 升級為 26 (目前的 LTS)
 - agent image 內建 `gcc`、`libc6-dev`、`libatomic1`
+- 內建給 Agent 的規則加上 Python 的執行方式：用檔案、`-c` 或 `-m`，不用會被拒絕的 `python3 -`
 
 ## [0.6.1] - 2026-12-23
 
