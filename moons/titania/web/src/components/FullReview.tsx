@@ -5,6 +5,7 @@ import type { ApprovalFull, ApprovalView } from "../api/types";
 import { actionLabel, approvalRisk } from "../lib/approvals";
 import { parseApproval } from "../lib/approvalText";
 import { cleanBlock } from "../lib/chat";
+import { unansweredFor, useConfirmations, waitingFacts } from "../lib/confirmations";
 import { clean } from "../lib/text";
 import { useApi } from "../lib/useApi";
 import { ApprovalSummary, approvalFacts } from "./ApprovalSummary";
@@ -39,6 +40,7 @@ export function FullTextView({ a }: { a: ApprovalView }) {
 
 export function FullReview({ a, busy, onClose, onDecide }: { a: ApprovalView | null; busy: boolean; onClose: () => void; onDecide: (a: ApprovalView, verb: "approve" | "deny") => void }) {
   const { data, error, initial, reload } = useApi<ApprovalFull>(a ? `/api/approvals/${a.id}/text` : null);
+  const confirmations = useConfirmations();
   /** 按下的是拒絕 (轉圈只在按下的那顆) */
   const [denying, setDenying] = useState(false);
   // 換成另一筆時，前一筆的內容不算讀過
@@ -59,6 +61,7 @@ export function FullReview({ a, busy, onClose, onDecide }: { a: ApprovalView | n
               ["風險", approvalRisk(a.action, a.summary).reason],
               // 全文就在下面：不重複「只顯示前 N 個字元」與縮短的摘要
               ...(full ? approvalFacts({ ...a, summary: full.summary }).filter(([k]) => k !== "注意" || full.text === null) : []),
+              ...waitingFacts(unansweredFor(confirmations, a)),
             ]}
           />
         )}

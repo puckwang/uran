@@ -13,6 +13,7 @@ const HOST_EVENT: Record<string, string> = {
   task_added: "新增任務",
   decoy: "誘餌檔",
   chat: "對話",
+  confirmation: "待確認",
   claude_marketplace_remove: "移除 Marketplace",
   claude_gitlab_fetch: "從 GitLab 取得 Claude 設定",
   claude_github_fetch: "從 GitHub 取得 Claude 設定",
@@ -81,6 +82,7 @@ const TOOL: Record<string, string> = {
   approve_request: "代為核准",
   set_title: "改標題",
   schedule: "排程",
+  confirm_later: "記下待確認",
   tune_self: "調整自己的設定",
   usage_report: "用量報告",
   permission_prompt: "權限詢問",
@@ -214,6 +216,8 @@ export function openTaskOf(message: string): number | null {
   return id === undefined ? null : Number(id);
 }
 
+const CONFIRM_STATE: Record<string, string> = { open: "未回答", sending: "送出中", later: "之後再說", agreed: "已同意", changed: "已改", withdrawn: "已撤回" };
+
 const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^at most ([0-9]+) minutes$/, (m) => `最多 ${m[1]} 分鐘`],
   [/^at most ([0-9]+) forwards at a time$/, (m) => `同時最多 ${m[1]} 個轉送`],
@@ -261,6 +265,21 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^the permission prompt was already answered or expired$/, () => "這個權限詢問已回答過或已過期"],
   [/^the message has already been sent or canceled$/, () => "這則訊息已送出或已取消"],
   [/^the core daemon is busy; try again$/, () => "core daemon 忙碌中，請再試一次"],
+  // 待確認 (confirmations.rs)
+  [/^confirmation ([0-9]+) does not exist$/, (m) => `待確認 #${m[1]} 已不存在：重新整理`],
+  [/^confirmation ([0-9]+) is (open|sending|later|agreed|changed|withdrawn)$/, (m) => `待確認 #${m[1]} 剛才已變成「${CONFIRM_STATE[m[2]!]}」，沒有套用`],
+  [/^confirmation ([0-9]+) changed meanwhile; try again$/, (m) => `待確認 #${m[1]} 剛才有變動，請再試一次`],
+  [/^the original chat can still take the change; send it there \(without an agent\)$/, () => "原對話又可以送了，請直接送出"],
+  [/^the chat is archived or its task has ended; confirm that both may be reopened$/, () => "這段對話剛才被封存，或任務已結束：再按一次送出，確認重新開啟"],
+  [/^the original chat cannot take the change; choose an agent for a new chat$/, () => "原對話不能再送：再按一次送出，選 Agent 開新對話"],
+  [/^the original chat cannot take the change, and an untrusted item cannot move to a new chat$/, () => "原對話不能再送，不受信任的也不能帶進新對話"],
+  [/^the chat was (archived|deleted|stopped) before this was sent$/, (m) => `送出前對話已${m[1] === "archived" ? "封存" : m[1] === "deleted" ? "刪除" : "由你停止"}`],
+  [/^you stopped the turn that carried this; the agent may not have applied it$/, () => "你停止了帶著這個修改的回合，Agent 可能還沒做"],
+  [/^the core daemon restarted before this was sent$/, () => "送出前 core daemon 重新啟動"],
+  [/^the turn that carried this failed; the agent may not have applied it$/, () => "帶著這個修改的回合失敗，Agent 可能還沒做"],
+  [/^the previous answer of confirmation ([0-9]+) has a uran secret, shown as \[secret\]; replace that mark and send it again$/, (m) => `待確認 #${m[1]} 上次寫的內容含 uran 的秘密，顯示為 [secret]：換掉這個記號再送`],
+  [/^you answered the same question in another item$/, () => "你在另一筆回答過相同的問題，Agent 照那個答案做"],
+  [/^the approach changed; see the other item for this question$/, () => "Agent 換了作法，看同一個問題的另一筆"],
   // 排程 (schedules.rs、proto 的 schedules.rs)
   [/^must be 5 fields: minute hour day month weekday \(.*\)$/, () => "格式或範圍不對：分 0–59、時 0–23、日 1–31、月 1–12、星期 0–7"],
   [/^(?:schedule [0-9]+: )?(?:cron )?never matches a date$/, () => "這個 cron 永遠不會執行 (例如 2 月 30 日)"],

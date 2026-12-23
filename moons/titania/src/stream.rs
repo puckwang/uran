@@ -41,7 +41,8 @@ pub fn interval(route: Route) -> Duration {
         | Route::Chats
         | Route::ChatsEvents
         | Route::ChatsThreads
-        | Route::Schedules => FAST_INTERVAL,
+        | Route::Schedules
+        | Route::Confirmations => FAST_INTERVAL,
         Route::GitLabMine | Route::GitLabWatchList => GITLAB_INTERVAL,
         _ => INTERVAL,
     }
@@ -484,6 +485,7 @@ mod tests {
             Route::ChatsEvents,
             Route::ChatsThreads,
             Route::Schedules,
+            Route::Confirmations,
         ];
         for r in fast {
             assert!(r.streamable());

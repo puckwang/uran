@@ -981,15 +981,41 @@ body:has(.app-held) #toasts {
     min-width: 32px;
   }
 
+  /* 圖示與筆數上下排，省下寬度 */
+  .hdr .hdr-cf {
+    flex: none;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0;
+    width: 32px;
+    min-width: 0;
+    padding: 0;
+    font-size: 11px;
+    line-height: 1.2;
+  }
+
   .hdr-user > .icon {
     display: none;
   }
 }
 
-@media (max-width: 340px) {
+@media (max-width: 370px) {
   .hdr {
     gap: 0;
+  }
+}
+
+@media (max-width: 340px) {
+  .hdr {
     padding: 0 2px;
+  }
+
+  .hdr-quota {
+    min-width: 28px;
+  }
+
+  .hdr .hdr-cf {
+    width: 28px;
   }
 
   .navtog,

@@ -87,6 +87,8 @@ import { useRowGuard } from "../lib/useRowGuard";
 import { useServerDraft } from "../lib/serverDraft";
 import { useAction, useApi, useBusy, useReloadOn, type ApiState } from "../lib/useApi";
 import { accPage, accRows, useDebounced, type PageAcc } from "../lib/paging";
+import { ConfirmReminder } from "../components/ConfirmPanel";
+import { unansweredCount, unansweredOf, useConfirmations, waitingFacts } from "../lib/confirmations";
 import { createdLink, createdText, MrDialog, type MrDraft } from "./Tasks";
 import { chatDraft, setChatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { gitlabView, lastAssigned } from "../lib/prefs";
@@ -910,6 +912,13 @@ export function GitLabDetail({ r, tab, onTab, onChanged, onGone }: { r: ItemRef;
     return ok;
   };
 
+  // merge 前的提醒：開這個 MR 或接手它任務的對話、這個 MR 的任務與待核准所屬對話還沒回答的待確認 (都沒有待確認時不讀)
+  const confirms = useConfirmations().list;
+  const uran = useApi<GitLabUranView>(r.kind === "mr" && o?.state === "opened" && unansweredCount(confirms) > 0 ? itemPath(r, "uran") : null);
+  useReloadOn(rev, uran.reload);
+  // 還沒讀到或讀取失敗 (null)：在按鈕旁與對話框說明
+  const waiting = confirms !== null && unansweredCount(confirms) === 0 ? [] : confirms === null || uran.data === null ? null : unansweredOf(confirms, uran.data.tasks.map((t) => t.id), [...uran.data.chats, ...uran.data.approvals.flatMap((a) => (a.chat ? [a.chat] : []))]);
+
   if (o === null) {
     return ov.error ? <InlineError error={ov.error} onRetry={ov.reload} /> : <p className="dim">讀取中…</p>;
   }
@@ -975,6 +984,8 @@ export function GitLabDetail({ r, tab, onTab, onChanged, onGone }: { r: ItemRef;
                     {(o.approved_by ?? []).length > 0 && <span className="dim"> ({(o.approved_by ?? []).map((u) => `@${clean(u)}`).join("、")})</span>}
                   </p>
                   <p className={mb.ok ? "c-ok" : "dim"}>{mb.reason}</p>
+                  {open && <ConfirmReminder items={waiting} />}
+                  {open && waiting === null && <InlineError error={uran.error} onRetry={uran.reload} />}
                   {open && head !== null && (
                     <div className="tk-actions">
                       <Btn
@@ -1009,6 +1020,7 @@ export function GitLabDetail({ r, tab, onTab, onChanged, onGone }: { r: ItemRef;
                               ["衝突", o.has_conflicts ? "有" : "沒有"],
                               ["核准", `${o.approved_by?.length ?? 0} (還需要 ${o.approvals_left ?? 0})`],
                               ["刪除來源分支", o.force_remove_source_branch ? "是 (MR 的設定)" : "否 (MR 的設定)"],
+                              ...waitingFacts(waiting),
                             ],
                             body: { action: "merge", sha: head, squash },
                             done: "已 merge",

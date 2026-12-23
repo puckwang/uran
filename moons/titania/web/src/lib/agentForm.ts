@@ -24,6 +24,8 @@ export interface AgentForm extends Conduct {
   /** 等待中的核准上限 (全部、同一種操作) */
   pending_approvals: string;
   pending_per_action: string;
+  /** 可以記下待確認 */
+  confirm_later: boolean;
   effort: string;
   /** 關掉的內建 tool */
   disabled_tools: string;
@@ -64,6 +66,7 @@ export function agentForm(d: AgentDetail): AgentForm {
     read_gate: str(d.read_gate),
     pending_approvals: str(d.pending_approvals),
     pending_per_action: str(d.pending_per_action),
+    confirm_later: d.confirm_later ?? true,
     effort: str(d.effort),
     disabled_tools: joinList(d.disabled_tools ?? []),
     ...modesForm(modeState(d)),
@@ -82,7 +85,7 @@ export function pendingLoosening(before: AgentForm, after: AgentForm): string[] 
 
 const num = (v: string) => (v === "" ? null : Number(v));
 
-/** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、conduct、effort、等待中的核准上限改過才送 (舊版 core 不認得) */
+/** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、conduct、effort、等待中的核准上限、confirm_later 改過才送 (舊版 core 不認得) */
 export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unknown> {
   const off = splitNames(f.disabled_tools);
   return {
@@ -101,6 +104,7 @@ export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unkn
     ...(f.effort === str(fresh.effort) ? {} : { effort: f.effort || null }),
     ...(f.pending_approvals === str(fresh.pending_approvals) ? {} : { pending_approvals: num(f.pending_approvals) }),
     ...(f.pending_per_action === str(fresh.pending_per_action) ? {} : { pending_per_action: num(f.pending_per_action) }),
+    ...(f.confirm_later === (fresh.confirm_later ?? true) ? {} : { confirm_later: f.confirm_later }),
   };
 }
 
@@ -122,6 +126,7 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   read_gate: "大檔分段讀",
   pending_approvals: "等待核准上限",
   pending_per_action: "同一種操作上限",
+  confirm_later: "記下待確認",
   effort: "Effort",
   disabled_tools: "關掉的內建 tool",
   coordinate: "指揮",

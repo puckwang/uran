@@ -2,8 +2,9 @@
 // 只分未封存與已封存 (預設收起) 兩群；狀態以 Agent 頭像的外框顏色表示 (文字在 title 與 aria-label)。
 // 篩選 (Thread、Agent) 收在漏斗按鈕的選單。
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChatList, ChatView } from "../api/types";
+import { openByChat, useConfirmations } from "../lib/confirmations";
 import { chatLabel } from "../lib/labels";
 import { planFraction, planText } from "../lib/plan";
 import { archivedOpen, navAgentFilter, navThreadsShown } from "../lib/prefs";
@@ -73,10 +74,10 @@ export function navChats<T extends { id?: string; parent?: string | null; state:
 /** 篩選的 Agent：已經沒有它的對話 (刪除、改名) 時當成全部 (同全部對話頁) */
 export const navAgent = (agents: readonly string[], agent: string): string => (agents.includes(agent) ? agent : "");
 
-function Row({ c, current, unread = false, threadWaits = false, onPick, onRename, onChanged }: { c: ChatView; current: string | null; unread?: boolean; threadWaits?: boolean; onPick: () => void; onRename: (c: ChatView) => void; onChanged: () => void }) {
+function Row({ c, current, unread = false, threadWaits = false, confirms = 0, onPick, onRename, onChanged }: { c: ChatView; current: string | null; unread?: boolean; threadWaits?: boolean; confirms?: number; onPick: () => void; onRename: (c: ChatView) => void; onChanged: () => void }) {
   const on = c.id === current;
   const l = chatLabel(c.state);
-  const status = [unread ? `${l.text}，未讀` : l.text, threadWaits ? "有 Thread 等你回答" : "", planText(c.plan)].filter(Boolean).join("，");
+  const status = [unread ? `${l.text}，未讀` : l.text, threadWaits ? "有 Thread 等你回答" : "", confirms > 0 ? `${confirms} 筆待確認` : "", planText(c.plan)].filter(Boolean).join("，");
   return (
     <li className="navc-li">
       <a href={href({ page: "chats", id: c.id })} className={`navc-row${on ? " on" : ""}${unread ? " unread" : ""}`} aria-current={on ? "page" : undefined} aria-label={[clean(c.title), clean(c.agent), status].join("，")} title={`${clean(c.title)} (${status})`} onClick={onPick}>
@@ -86,6 +87,7 @@ function Row({ c, current, unread = false, threadWaits = false, onPick, onRename
           <Txt value={c.title} />
         </span>
         {(c.state === "waiting" || threadWaits) && <span className="navc-wait">{c.state === "waiting" ? "等你" : "Thread 等你"}</span>}
+        {confirms > 0 && <span className="navc-cf num">{confirms}</span>}
         {unread && <span className={c.state === "failed" ? "navc-dot bad" : "navc-dot done"} aria-hidden="true" />}
       </a>
       <ChatRowMenu c={c} onRename={() => onRename(c)} onChanged={onChanged} />
@@ -157,6 +159,8 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
   // Thread 顯示時它自己排在前面；隱藏時標在主對話那列
   const waits = threads === "shown" ? new Set<string>() : threadsWaiting(all);
   const { open, archived } = navChats(all, threads === "shown", agent, waits);
+  const cf = useConfirmations().list;
+  const confirms = useMemo(() => openByChat(cf, threads === "shown"), [cf, threads]);
   const openMore = useMore(open.length);
   const archMore = useMore(arch === "open" ? archived.length : 0);
   const [renaming, setRenaming] = useState<ChatView | null>(null);
@@ -172,7 +176,7 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
       <ul className="navc-rows">
         {list.data && open.length === 0 && <li className="navc-empty">{agent ? "沒有符合的對話" : "沒有對話"}</li>}
         {open.slice(0, openMore.count).map((c) => (
-          <Row key={c.id} c={c} current={current} unread={isUnread(c, seen, current)} threadWaits={waits.has(c.id)} onPick={onPick} onRename={setRenaming} onChanged={list.reload} />
+          <Row key={c.id} c={c} current={current} unread={isUnread(c, seen, current)} threadWaits={waits.has(c.id)} confirms={confirms.get(c.id)} onPick={onPick} onRename={setRenaming} onChanged={list.reload} />
         ))}
         {openMore.end}
       </ul>
@@ -185,7 +189,7 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
           {arch === "open" && (
             <ul className="navc-rows">
               {archived.slice(0, archMore.count).map((c) => (
-                <Row key={c.id} c={c} current={current} onPick={onPick} onRename={setRenaming} onChanged={list.reload} />
+                <Row key={c.id} c={c} current={current} confirms={confirms.get(c.id)} onPick={onPick} onRename={setRenaming} onChanged={list.reload} />
               ))}
               {archMore.end}
             </ul>

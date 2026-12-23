@@ -443,7 +443,7 @@ export type ItemRow = { kind: "item"; item: Item; index: number } | { kind: "fol
 /**
  * 依序分成列 (不顯示 [`hiddenItem`])：連續的可折疊項合成一個折疊列；`index` 為列的第一項在 `items` 的位置 (從 `start` 起算)。
  * 可折疊：`fold` 為 true (主對話) 時的 [`quietItem`]；`hideTools` 為 true (預設隱藏 tool 呼叫) 時的所有 tool 呼叫
- * (開了 Thread 的 `spawn_thread` 除外：留著連結)。選擇題 ([`askQuestions`]) 一律顯示。執行中的 tool 另由對話底部的執行列顯示
+ * (開了 Thread 的 `spawn_thread`、記下待確認的 `confirm_later` 除外：留著連結)。選擇題 ([`askQuestions`]) 一律顯示。執行中的 tool 另由對話底部的執行列顯示
  */
 export function foldRows(items: readonly Item[], fold: boolean, start = 0, hideTools = false): ItemRow[] {
   const rows: ItemRow[] = [];
@@ -451,7 +451,7 @@ export function foldRows(items: readonly Item[], fold: boolean, start = 0, hideT
     const index = start + j;
     if (hiddenItem(item)) return;
     const last = rows[rows.length - 1];
-    if (askQuestions(item) === null && ((fold && quietItem(item)) || (hideTools && item.kind === "tool" && spawnedThread(item) === null))) {
+    if (askQuestions(item) === null && ((fold && quietItem(item)) || (hideTools && item.kind === "tool" && spawnedThread(item) === null && notedConfirmation(item) === null))) {
       if (last?.kind === "fold") last.items.push(item);
       else rows.push({ kind: "fold", items: [item], index });
     } else rows.push({ kind: "item", item, index });
@@ -498,6 +498,20 @@ export function spawnedThread(it: Item): { id: string; agent: string } | null {
     const { thread_id: id, agent } = v as { thread_id?: unknown; agent?: unknown };
     if (typeof id !== "string" || !CHAT_ID_RE.test(id)) return null;
     return { id, agent: typeof agent === "string" ? clean(agent) : "" };
+  } catch {
+    return null;
+  }
+}
+
+/** Agent 以 `confirm_later` 記下的一筆；`answered`：你回答過相同的問題，沒有另外記。不是或格式不合時為 null */
+export function notedConfirmation(it: Item): { id: number; question: string; answered: boolean } | null {
+  if (it.kind !== "tool" || it.tool !== "mcp__uran__confirm_later" || it.result === null || it.result.error || it.inputTruncated) return null;
+  try {
+    const a = JSON.parse(it.input) as { action?: unknown; question?: unknown } | null;
+    const v = resultFields(it.result.text);
+    const id = Number(v?.["id"]);
+    if (a?.action !== "add" || typeof a.question !== "string" || !Number.isSafeInteger(id) || id <= 0) return null;
+    return { id, question: clean(a.question), answered: v !== null && ("answer" in v || "agreed" in v) };
   } catch {
     return null;
   }

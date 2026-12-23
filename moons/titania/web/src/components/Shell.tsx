@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { activeRequests, subscribeActivity } from "../api/client";
-import type { AgentView, AutoStatusView, PendingItem, QuotaView } from "../api/types";
+import type { AgentView, AutoStatusView, PendingItem, QuotaView, ConfirmationView } from "../api/types";
 import { autoCounts, type Counts } from "../lib/board";
 import { DEFAULT_OPTIONS, liveQuota, loadLayout, quotaLabel, toneAt, type Options } from "../lib/dashboard";
 import { shortTime } from "../lib/format";
@@ -20,9 +20,11 @@ import { THEMES, useTheme, type Theme } from "../lib/theme";
 import { useConnection } from "../lib/stream";
 import { unsavedCount } from "../lib/unsaved";
 import { useApi } from "../lib/useApi";
-import { trackVisualViewport, useNarrow } from "../lib/viewport";
+import { trackVisualViewport, useCover, useNarrow } from "../lib/viewport";
 import { AgentIcons } from "./AgentAvatar";
 import { Bell } from "./Bell";
+import { ConfirmPanel } from "./ConfirmPanel";
+import { closeConfirmations, Confirmations, countOpen, openConfirmations, useConfirmPanel } from "../lib/confirmations";
 import { Icon, type IconName } from "./Icon";
 import { Menu } from "./Menu";
 import { NavChats } from "./NavChats";
@@ -333,6 +335,7 @@ export function liveCounts(pending: number, waiting: number): string {
 export function Shell({ route, user, onLogout, children }: { route: Route; user: string; onLogout: () => Promise<void>; children: ReactNode }) {
   const [collapsed, setCollapsed] = useState(loadNavCollapsed);
   const narrow = useNarrow();
+  const cover = useCover();
   const [drawer, setDrawer] = useState(false);
   const { data } = useOverview();
   const pending = data?.status.approvals_pending ?? 0;
@@ -383,9 +386,20 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
     </a>
   );
   const chatId = route.page === "chats" ? route.id : null;
+  // 待確認的側欄：各處 (對話清單、對話、核准) 共用這一份資料
+  const cf = useApi<ConfirmationView[]>("/api/confirmations", { ...POLL, keep: true });
+  const confirms = useMemo(() => ({ list: cf.data, error: cf.error, reload: cf.reload }), [cf.data, cf.error, cf.reload]);
+  const cfOpen = useConfirmPanel().open;
+  const cfCount = countOpen(cf.data);
+  // 蓋滿畫面時：換頁就關閉 (同一段對話只收起右分割的不算：打開側欄時會收起它)
+  const at = chatId === null ? href(route) : chatId;
+  useEffect(() => {
+    if (cover) closeConfirmations();
+  }, [at, cover]);
 
   return (
     <AgentIcons.Provider value={icons}>
+    <Confirmations.Provider value={confirms}>
     <div className="app">
       <a
         className="skip"
@@ -421,6 +435,23 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
         )}
         <span className="hdr-sp" />
         <States counts={counts} pending={pending} route={route} narrow={narrow} approvalsOn={current === "approvals" || sideApprovals} />
+        <button
+          type="button"
+          className={["hdr-st hdr-cf", cfCount === 0 ? "zero" : "", cfOpen ? "on" : ""].filter(Boolean).join(" ")}
+          aria-expanded={cfOpen}
+          aria-controls={cfOpen ? "cf-panel" : undefined}
+          aria-label={`待確認 ${cfCount} 筆`}
+          title="待確認"
+          onClick={() => {
+            setDrawer(false);
+            if (cfOpen) closeConfirmations();
+            else openConfirmations();
+          }}
+        >
+          <Icon name="diamond" size={14} />
+          <span className="hdr-st-l">待確認</span>
+          <span className="num">{num(cfCount)}</span>
+        </button>
         <span className="hdr-vsep" aria-hidden="true" />
         <Quota />
         <Bell />
@@ -432,17 +463,19 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
         </span>
       </header>
       <Offline />
-      <div className={["wrap", folded ? "col" : "", narrow ? "drawer" : "", drawer ? "open" : ""].filter(Boolean).join(" ")}>
-        <nav id="nav" className="nav" aria-label="主要" hidden={narrow && !drawer}>
+      <div className={["wrap", folded ? "col" : "", narrow ? "drawer" : "", drawer ? "open" : "", cfOpen ? (cover ? "cf-over" : "cf-on") : ""].filter(Boolean).join(" ")}>
+        <nav id="nav" className="nav" aria-label="主要" hidden={narrow && !drawer} inert={cover && !narrow && cfOpen}>
           {NAV.map(link)}
           {!folded && <NavChats current={chatId} onPick={() => setDrawer(false)} />}
         </nav>
         {narrow && drawer && <button type="button" className="nav-back" aria-label="關閉導覽" tabIndex={-1} onClick={() => setDrawer(false)} />}
-        <main id="main" className="main" tabIndex={-1} aria-label={pageName || "主要內容"}>
+        <main id="main" className="main" tabIndex={-1} inert={cover && cfOpen} aria-label={pageName || "主要內容"}>
           {children}
         </main>
+        {cfOpen && <ConfirmPanel current={chatId} cover={cover} />}
       </div>
     </div>
+    </Confirmations.Provider>
     </AgentIcons.Provider>
   );
 }

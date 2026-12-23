@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+### Added
+- 待確認 (`docs/web/confirmations.md`)：Agent 可以 MCP tool `confirm_later` 把先做了、之後改得回來的決定記下來，不停下來等你；你在 WebUI 頂列「待確認」的側欄或 `uran confirmations` 逐筆同意、改成別的作法、之後再說。push、開 MR 的核准與 GitLab 的 merge 會列出還沒回答的 (只提醒，不擋)。每個 Agent 可用 `agents.<名稱>.confirm_later = false` 關閉
+
 ## [0.6.1] - 2026-12-23
 
 ### 升級注意

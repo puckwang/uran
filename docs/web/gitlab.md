@@ -140,7 +140,7 @@ sequenceDiagram
 | 情況 | 結果 |
 |---|---|
 | GitLab 的 `detailed_merge_status` 不是 `mergeable` | Merge 停用，顯示原因 (pipeline 失敗、有未解決的討論、衝突、需要核准等) |
-| 按 Merge… | 確認對話框列出：來源與目標分支、HEAD sha、pipeline 結果、未解決的討論數、衝突、核准數 |
+| 按 Merge… | 確認對話框列出：來源與目標分支、HEAD sha、pipeline 結果、未解決的討論數、衝突、核准數，以及開這個 MR 或接手它任務的對話還沒回答的[待確認](confirmations.md) (只提醒) |
 | | 可選 squash；merge 後是否刪除來源分支照 MR 原本的設定，不能在 uran 改 |
 | 確認 | 綁定對話框顯示的 HEAD：之後有新的 push 時 GitLab 拒絕，顯示「有新的 commit，請重新整理」 |
 | approve | 同樣綁定畫面上的 HEAD |

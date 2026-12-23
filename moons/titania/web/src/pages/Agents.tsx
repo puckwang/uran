@@ -495,6 +495,10 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
             <SelectField name="pending_per_action" label={agentFieldLabel("pending_per_action")} value={f.pending_per_action} options={withCurrent(PENDING_PER_ACTION_OPTIONS, f.pending_per_action)} onChange={set("pending_per_action")} />
             <InfoTip id="ag-pact-help" text="上面的總數中，同一種操作 (留言、回覆、提問、每種 GitLab 操作) 最多幾筆。push、接任務與套件等只算總數。調高算放寬" label="同一種操作上限的說明" />
           </div>
+          <div className="ag-mode">
+            <Switch label={agentFieldLabel("confirm_later")} checked={f.confirm_later} onChange={set("confirm_later")} />
+            <InfoTip id="ag-cf-help" text="Agent 先做、之後改得回來的決定，記成一筆待確認後繼續工作，你之後在頂列的「待確認」逐筆回答。關閉時 Agent 沒有這個 tool" label="記下待確認的說明" />
+          </div>
         </div>
         <h3 className="ag-h3">頭像</h3>
         <IconPicker name={detail.name} value={icon} onChange={set("icon")} />

@@ -21,6 +21,7 @@ mod claude_edit;
 mod claude_market;
 mod claude_url;
 mod confirm;
+mod confirmations;
 pub mod daemon;
 mod decoy;
 pub mod envs;
@@ -494,6 +495,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Env { cmd } => envs::run(&mut ctx, cmd),
         Command::Chat { cmd } => chat::cli(&ctx, cmd),
         Command::Schedule { cmd } => schedules::cli(&ctx, cmd),
+        Command::Confirmations { cmd } => confirmations::cli(&ctx, cmd),
         Command::Repo { cmd } => task::repo(&ctx, cmd),
         Command::Daemon => daemon::run(&ctx),
         Command::Audit { args } => return audit::run(&ctx, &args),

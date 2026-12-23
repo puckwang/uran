@@ -333,6 +333,7 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         "report",
         "set_title",
         "schedule",
+        "confirm_later",
     ] {
         assert!(names.contains(&want), "{names:?}");
     }

@@ -1987,7 +1987,8 @@ fn secret_digests(secrets: &[String]) -> Vec<Value> {
 /// Thread 的任務 (`source = thread`) 只有那段 Thread 的回合能用：同一個 Agent 的其他 session (主對話、別的 Thread、
 /// 任務回合) 帶它的 `id` 一律拒絕，避免 Thread 讀進的 MR、Issue 內容與權限跨到別的對話 (`docs/security.md`)。
 fn session_gate(store: &Store, env: &Env, req: &Request, agent: &str) -> Result<()> {
-    if matches!(req.op.as_str(), "hook_event" | "list_tasks") {
+    // confirm_later 的 id 是待確認的編號，不是任務
+    if matches!(req.op.as_str(), "hook_event" | "list_tasks" | "confirm_later") {
         return Ok(());
     }
     let Some(id) = req.args.get("id").and_then(Value::as_i64) else {
@@ -3129,6 +3130,10 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             // 任務鏈：之後 bot 觸發這個 MR 的審查時，深度從這個任務接下去
             if let Some(iid) = out.get("iid").and_then(Value::as_u64) {
                 store.event(a.id, "uran", &format!("created mr {project_id}!{iid}"))?;
+                // 只用於 merge 前的提醒：MR 已經開好，記不下來不當作失敗
+                if let Err(e) = store.mr_from_session(a.id, project_id, iid, agent, &req.session) {
+                    dlog!("mr {project_id}!{iid}: {}", crate::sanitize::terminal_safe(&e.0));
+                }
             }
             Ok(out)
         }
@@ -3187,6 +3192,16 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 source: req.source.as_deref(),
             };
             super::schedules::tool(store, home, &env.config(), &from, req.args)
+        }
+        // 待確認 (docs/web/confirmations.md)：只有 WebUI 對話的回合可以用
+        "confirm_later" => {
+            let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+            let from = super::threads::Origin {
+                agent,
+                session: &req.session,
+                source: req.source.as_deref(),
+            };
+            super::confirmations::tool(store, home, &env.config(), &from, req.args)
         }
         // 用量回顧與自我調整 (commands/self_tune.rs)
         "usage_report" => super::self_tune::usage_report(
@@ -11931,6 +11946,20 @@ mod tests {
                 .as_i64()
                 .unwrap_or_else(|| panic!("{r}"))
         };
+        // 對話的回合請求的：記下對話，之後有新回合也找得到；別的 Agent 的對話不算
+        const CHAT: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        s.chat_create(CHAT, "a", "default", "web", None, "t").unwrap();
+        s.chat_set_session(CHAT, "aaaaaaaaaaaaaaaa").unwrap();
+        s.chat_create("1f8fad5b-d9cb-469f-a165-70867728950e", "b", "default", "web", None, "t")
+            .unwrap();
+        s.chat_set_session("1f8fad5b-d9cb-469f-a165-70867728950e", "bbbbbbbbbbbbbbbb")
+            .unwrap();
+        let (mine, theirs) = (call("aaaaaaaaaaaaaaaa", "chat?"), call("bbbbbbbbbbbbbbbb", "other?"));
+        s.chat_set_session(CHAT, "cccccccccccccccc").unwrap();
+        let chat = |id| s.approval(id).unwrap().unwrap().chat;
+        assert_eq!((chat(mine).as_deref(), chat(theirs)), (Some(CHAT), None));
+        s.decide(mine, false).unwrap();
+        s.decide(theirs, false).unwrap();
         let one = call("3f9a2c71d04be58e", "first?");
         assert_eq!(call("0123456789abcdef", "first?"), one, "same question, same approval");
         let two = call("", "second?");
@@ -12092,6 +12121,20 @@ mod tests {
             (Status::Claimed, Some("a"), false)
         );
         assert!(s.approvals(true).unwrap().is_empty(), "no approval was created");
+        // 同一個 Agent 的其他 session：任務的 id 拒絕；待確認的 id 是另一種編號，剛好相同也不當成任務
+        for (op, args, gated) in [
+            ("complete_task", json!({"id": t, "status": "done", "result": "x"}), true),
+            (
+                "confirm_later",
+                json!({"action": "withdraw", "id": t, "reason": "x"}),
+                false,
+            ),
+        ] {
+            let line = json!({"id": 1, "op": op, "agent": "a", "session": "another-session", "args": args}).to_string();
+            let r: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
+            let e = r["error"].as_str().unwrap_or_else(|| panic!("{r}"));
+            assert_eq!(e.contains("only that thread can use it"), gated, "{op}: {e}");
+        }
     }
 
     /// Thread 的任務只有那段 Thread 的回合能用：同一個 Agent 的其他 session (主對話、沒有回合、別的 Thread) 帶它的 id
@@ -13208,6 +13251,35 @@ mod tests {
         let title = |n: usize| json!({"id": id, "branch": "feat", "title": "題".repeat(n), "description": "d"});
         assert_eq!(call_op(&s, &env, "create_mr", title(255))["ok"], true);
         assert_eq!(sent_ops(&calls, "create_mr")[1]["title"], "題".repeat(255));
+        // 由 WebUI 對話的回合開的：記下那段對話；別的 Agent、不認得或空的 session 不算
+        const CHAT: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        s.chat_create(CHAT, "main", "default", "web", None, "t").unwrap();
+        s.chat_set_session(CHAT, "0123456789abcdef").unwrap();
+        for (iid, agent, session) in [
+            (5, "main", "0123456789abcdef"),
+            (50, "main", "0123456789abcdef"),
+            (6, "dev", "0123456789abcdef"),
+            (6, "main", "ffffffffffffffff"),
+            (6, "main", ""),
+        ] {
+            s.mr_from_session(id, 7, iid, agent, session).unwrap();
+        }
+        let from = |iid: u64| {
+            s.mr_chats(
+                &crate::tasks::gitlab_watch::Item {
+                    kind: "mr".into(),
+                    project_id: 7,
+                    iid,
+                },
+                if iid == 6 { &[] } else { std::slice::from_ref(&id) },
+            )
+            .unwrap()
+        };
+        assert_eq!((from(5), from(6)), (vec![CHAT.to_string()], vec![]));
+        // 以 claim_task 接手它的任務的對話也算；同一段只列一次
+        s.event(id, "main", "claim").unwrap();
+        s.note_claimant(id, "0123456789abcdef", Some(CHAT)).unwrap();
+        assert_eq!((from(5), from(8)), (vec![CHAT.to_string()], vec![CHAT.to_string()]));
         let r = call_op(&s, &env, "create_mr", title(256));
         assert!(r["error"].as_str().unwrap().contains("longer than 255"), "{r}");
         assert_eq!(sent_ops(&calls, "create_mr").len(), 2);

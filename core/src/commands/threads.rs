@@ -80,6 +80,19 @@ pub(super) fn calling_chat(store: &Store, cfg: &Config, from: &Origin) -> Result
     caller(store, cfg, from.agent, from.session, from.source).map(|c| c.chat)
 }
 
+/// 呼叫的回合之下的 Thread 與能不能看它的內容 (不受信任的不能)；不是指揮的主對話時為空
+pub(super) fn directed(store: &Store, cfg: &Config, from: &Origin) -> Result<Vec<(Chat, bool)>> {
+    let c = caller(store, cfg, from.agent, from.session, from.source)?;
+    if coordinator(store, cfg, &c).is_err() {
+        return Ok(Vec::new());
+    }
+    store
+        .tree(&c.chat.id)?
+        .into_iter()
+        .map(|t| trusted_path(store, &c.chat, &t).map(|ok| (t, ok)))
+        .collect()
+}
+
 /// 曾經處理過不受信任的任務 (任務找不到時視為不受信任)
 fn untrusted(store: &Store, c: &Chat) -> Result<bool> {
     super::web_chats::continues_untrusted(store, c)
@@ -1935,6 +1948,9 @@ fn due_environments(ctx: &Context) -> BTreeSet<String> {
     if let Ok(list) = store.wake_chats() {
         envs.extend(list.iter().filter_map(|c| env_of(c)));
     }
+    if let Ok(list) = store.confirm_sending_chats() {
+        envs.extend(list.iter().filter_map(|c| env_of(c)));
+    }
     envs.extend(super::schedules::due_environments(&store, &cfg));
     if let Ok(list) = store.wakes_due_chats(time::now_ms()) {
         envs.extend(list.iter().filter_map(|c| env_of(c)));
@@ -1973,6 +1989,8 @@ fn start_turns(ctx: &Context, env: &str) {
             super::web_chats::send_queued(ctx, &cfg, &store, &c);
         }
     }
+    // 待確認的「改成…」：在喚醒之前 (使用者的話優先)
+    super::confirmations::send_due(ctx, &cfg, &store, &here);
     deliver(ctx, &cfg, &store, &here);
     super::schedules::run_due(ctx, &cfg, &store, env);
 }

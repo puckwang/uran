@@ -6,6 +6,7 @@
 pub mod admin;
 pub mod agents;
 pub mod chats;
+pub mod confirmations;
 pub mod dashboard;
 pub mod domain;
 pub mod gitlab;

@@ -9,6 +9,8 @@ import { setRootVar } from "../lib/rootVars";
 import { api } from "../api/client";
 import type { AgentView, ApprovalView, AutoStatusView, RunUsage, TaskOrigin } from "../api/types";
 import { POLL, useOverview } from "../components/OverviewContext";
+import { ConfirmReminder } from "../components/ConfirmPanel";
+import { unansweredFor, useConfirmations } from "../lib/confirmations";
 import { DecideButtons } from "../components/DecideButtons";
 import { Icon } from "../components/Icon";
 import { FullReview } from "../components/FullReview";
@@ -291,6 +293,7 @@ function ApprovalFooter({ a, more, showSummary, act, now }: { a: ApprovalView; m
   const high = approvalRisk(a.action, a.summary).risk === "high";
   const deciding = act.deciding?.id === a.id ? act.deciding.verb : null;
   const left = secondsUntil(a.expires, now);
+  const waiting = unansweredFor(useConfirmations(), a);
   return (
     <footer>
       <div className="bd-tk-ap">
@@ -306,6 +309,7 @@ function ApprovalFooter({ a, more, showSummary, act, now }: { a: ApprovalView; m
       </div>
       {/* 高風險時摘要已在 ! 的 tooltip */}
       {showSummary && !high && <Txt className="bd-tk-sum" value={clean(approvalLine(a))} />}
+      <ConfirmReminder items={waiting} />
       <div className="bd-tk-btns">
         {more > 0 && (
           <a className="bd-tk-more" href="#/approvals">
@@ -459,6 +463,7 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
     overview.reload();
   };
 
+  const confirmations = useConfirmations();
   const { deciding, decide } = useDecide(action, refresh);
   const cancel = async (id: number) => {
     await action.run(() => api(`/api/tasks/${id}/cancel`, { method: "POST" }), `已取消任務 #${id}`);
@@ -621,7 +626,7 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
       danger
       facts={
         confirming?.kind === "approve"
-          ? highRiskFacts(confirming.a)
+          ? highRiskFacts(confirming.a, confirmations)
           : confirming?.kind === "cancel" && confirming.title
             ? [["任務", <Txt value={confirming.title} />]]
             : undefined

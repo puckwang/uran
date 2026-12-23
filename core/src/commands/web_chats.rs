@@ -118,17 +118,11 @@ pub(super) fn check_agent(ctx: &Context, cfg: &Config, name: &str) -> Result<(),
 /// 不受信任的任務留下的對話：接續的回合也不開啟權限詢問、不載入會執行 repo 程式的 LSP (任務找不到時視為不受信任)。
 /// 看「曾經」不受信任的旗標，不只目前的任務：之後換成受信任的任務，上下文仍有外部人寫的內容
 pub(super) fn continues_untrusted(s: &Store, c: &store_chats::Chat) -> crate::error::Result<bool> {
-    if c.untrusted {
-        return Ok(true);
-    }
-    match c.task_id {
-        Some(id) => Ok(s.get(id)?.is_none_or(|t| t.untrusted)),
-        None => Ok(false),
-    }
+    s.chat_untrusted(c)
 }
 
 /// 接續的回合在對話建立時的 Environment 執行：Agent 已改到別的 Environment 時拒絕 (檢查的與執行的要是同一個)
-fn same_environment(cfg: &Config, c: &store_chats::Chat) -> Result<(), String> {
+pub(super) fn same_environment(cfg: &Config, c: &store_chats::Chat) -> Result<(), String> {
     let now = cfg
         .agents
         .get(&c.agent)
@@ -751,7 +745,14 @@ pub(super) fn prepare_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat) -> 
 }
 
 /// 送出下一句或核准後的接續 (回合已結束、檢查過的對話)
-fn begin_send(ctx: &Context, cfg: &Config, s: &Store, c: &Chat, text: &str, untrusted: bool) -> Result<(), String> {
+pub(super) fn begin_send(
+    ctx: &Context,
+    cfg: &Config,
+    s: &Store,
+    c: &Chat,
+    text: &str,
+    untrusted: bool,
+) -> Result<(), String> {
     // 主對話：累積的 Thread 通知一併附上 (回合開始後才標為送達)
     let room = super::threads::MAX_PROMPT.saturating_sub(text.len());
     let (ids, updates, notice) = super::threads::pending(s, &c.id, room);
@@ -914,20 +915,26 @@ pub(super) fn reopen(ctx: &Context, actor: &Username, a: &ChatById) -> OpResult 
         fields["loosening"] = json!(true);
     }
     audit_first(ctx, "chat", Some(actor), fields)?;
-    match ended {
-        Some(t) => {
-            s.reopen(&cfg.agents, t, &format!("web:{}", actor.as_str()))
-                .map_err(|e| e.0)?;
-        }
-        None => {
-            s.chat_reopen(&cfg.agents, &c.id).map_err(|e| e.0)?;
-        }
-    }
+    unarchive(&s, &cfg, &c, ended, &format!("web:{}", actor.as_str())).map_err(|e| e.0)?;
     Ok(json!({"task": ended}))
 }
 
+/// 取消封存；`ended` ([`ended_thread_task`]) 有值時一併重新開啟任務
+pub(super) fn unarchive(
+    s: &Store,
+    cfg: &Config,
+    c: &Chat,
+    ended: Option<i64>,
+    actor: &str,
+) -> crate::error::Result<()> {
+    match ended {
+        Some(t) => s.reopen(&cfg.agents, t, actor).map(drop),
+        None => s.chat_reopen(&cfg.agents, &c.id).map(drop),
+    }
+}
+
 /// Thread 的任務 (來源 `thread`、屬於這段 Thread) 已結束時回傳它的 id
-fn ended_thread_task(s: &Store, c: &Chat) -> Result<Option<i64>, String> {
+pub(super) fn ended_thread_task(s: &Store, c: &Chat) -> Result<Option<i64>, String> {
     let Some(id) = c.task_id.filter(|_| c.parent.is_some()) else {
         return Ok(None);
     };

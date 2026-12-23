@@ -1,6 +1,8 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { ApprovalView, NoticeView, PendingItem } from "../api/types";
+import { ConfirmReminder } from "../components/ConfirmPanel";
+import { unansweredFor, useConfirmations } from "../lib/confirmations";
 import { ApprovalSummary } from "../components/ApprovalSummary";
 import { DecideButtons } from "../components/DecideButtons";
 import { Icon } from "../components/Icon";
@@ -157,6 +159,7 @@ function AgentTask({ a, link }: { a: ApprovalView; link: boolean }) {
 function PendingCard({ a, now, scheduled, busy, paused, deciding, onDecide }: { a: ApprovalView; now: number; scheduled?: number; busy: boolean; paused: boolean; deciding: Verb | null; onDecide: (v: Verb) => void }) {
   const r = approvalRisk(a.action, a.summary);
   const left = secondsUntil(a.expires, now);
+  const waiting = unansweredFor(useConfirmations(), a);
   return (
     <article className={`ap-card ap-${r.risk}`} aria-label={clean(actionLabel(a.action))} data-row={a.id}>
       <div className="ap-h">
@@ -190,6 +193,7 @@ function PendingCard({ a, now, scheduled, busy, paused, deciding, onDecide }: { 
         </div>
       )}
       <ApprovalSummary a={a} />
+      <ConfirmReminder items={waiting} />
       <div className="ap-f">
         <DecideButtons label={a.action === "reply" ? "審查並核准" : needsReading(a) ? "看全文後核准" : "核准"} deciding={deciding} paused={paused} disabled={busy} onDecide={onDecide} />
       </div>
@@ -369,6 +373,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
     reload();
     overview.reload();
   };
+  const confirmations = useConfirmations();
   const { deciding, decide, link } = useDecide(action, refresh);
   // 待核准：同一個任務的多個核准放在一組
   const groups = scope === "pending" ? groupByTask(view.rows) : [];
@@ -467,7 +472,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
         title="核准高風險的操作"
         confirmLabel="確認核准"
         danger
-        facts={confirming ? highRiskFacts(confirming) : undefined}
+        facts={confirming ? highRiskFacts(confirming, confirmations) : undefined}
         onCancel={() => setConfirming(null)}
         onConfirm={() => {
           const a = confirming;

@@ -287,6 +287,9 @@ pub struct AgentEntry {
     /// 其中同一種操作的上限 ([`PENDING_PER_ACTION`])；省略時為 [`uran_web_proto::agents::DEFAULT_PENDING_PER_ACTION`]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_per_action: Option<u8>,
+    /// 可以記下待確認 (MCP tool `confirm_later`，`docs/web/confirmations.md`)；`false` 時不列出這個 tool
+    #[serde(skip_serializing_if = "is_true")]
+    pub confirm_later: bool,
 }
 
 /// 等待中的核准上限的範圍
@@ -341,6 +344,10 @@ pub use uran_web_proto::agents::Conduct;
 
 fn is_default(c: &Conduct) -> bool {
     *c == Conduct::default()
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 fn is_one(n: &u8) -> bool {
@@ -439,6 +446,7 @@ impl Default for AgentEntry {
             read_gate: None,
             pending_approvals: None,
             pending_per_action: None,
+            confirm_later: true,
         }
     }
 }

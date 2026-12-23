@@ -127,6 +127,14 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - `{action: "list"}`：這段對話的喚醒與自己的定期排程
     - `{action: "cancel", id}`：取消自己建立的；你建立的只能由你刪除
 
+## 待確認
+
+- `confirm_later`：把先做了、之後改得回來的決定記給你追認，不停下來等；門檻與設計見[待確認](web/confirmations.md)。只在 WebUI 對話 (含 Thread) 的回合中可用；[`confirm_later = false`](configuration.md#agents名稱) 的 Agent 不列出
+    - `{action: "add", question, chose, undo}`：問題、先採用的作法、怎麼改回來，各 1–500 字元、一行；回 `id` 與這段對話其他未回答的。你已經回答過相同的問題時直接回你的答案 (修改還沒送到這段對話時附上怎麼改回來)
+    - `{action: "list"}`：這段對話與它的 Thread 還沒回答的
+    - `{action: "withdraw", id, reason}`：撤回自己或自己 Thread 記下的，附原因
+    - 你的同意只接受作法，不能用來通過核准
+
 ## review checklist
 
 - `checklist`：`action: gen`：由 repo 的 diff 產生 checklist，一個 hunk 一項

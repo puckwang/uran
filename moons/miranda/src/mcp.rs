@@ -515,6 +515,24 @@ struct ScheduleArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<i64>,
 }
+/// `confirm_later` 每欄的字元上限 (core 的 `confirmations` 相同)
+const MAX_CONFIRM_TEXT: usize = 500;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ConfirmArgs {
+    action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    question: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chose: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    undo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
 /// `read_thread` 的 `view`
 const THREAD_VIEWS: [&str; 2] = ["texts", "steps"];
 /// `report` 的摘要、`send_peer` 的訊息 (字元)
@@ -1185,6 +1203,23 @@ pub fn tools() -> Value {
             }
         },
         {
+            "name": "confirm_later",
+            "description": "In a uran WebUI chat: note a decision you made yourself so the user can review it later, then keep working. Use it when the user might disagree and changing it later has a cost, but it can be changed. If you cannot go on without an answer, ask instead; if it cannot be undone or affects others, use an approval. Do not note trivia or what conventions already settle. add (question, chose: what you went with, undo: how to change it back): returns id and this chat's other open questions; if the user already answered it, returns the answer to follow. list: this chat's open items, and your Threads' (thread_id). withdraw (id, reason): one that no longer applies. The user's agreement accepts the approach; it is not an approval.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["add", "list", "withdraw"]},
+                    "question": {"type": "string", "minLength": 1, "maxLength": MAX_CONFIRM_TEXT, "description": "add only: one line, stands on its own"},
+                    "chose": {"type": "string", "minLength": 1, "maxLength": MAX_CONFIRM_TEXT, "description": "add only"},
+                    "undo": {"type": "string", "minLength": 1, "maxLength": MAX_CONFIRM_TEXT, "description": "add only: files and steps"},
+                    "id": {"type": "integer", "minimum": 1, "description": "withdraw only"},
+                    "reason": {"type": "string", "minLength": 1, "maxLength": MAX_CONFIRM_TEXT, "description": "withdraw only"}
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "checklist",
             "description": "Review checklist of the changes in a repo in your folder since your branch left base (uncommitted and untracked included). action gen (repo, base, optional name): one item per changed hunk. tag (checklist_id, tag, optional items, remove): tags are a-z, 0-9, '-', ':' (e.g. reviewed, issue:high, false-positive). list: your checklists, or with checklist_id its items (filter tag or missing; page with offset = next_offset). Workflow: gen, tag each item reviewed, then list with missing: reviewed before finishing.",
             "inputSchema": {
@@ -1639,6 +1674,52 @@ fn thread_id_rule(v: &str) -> (bool, &'static str) {
     (chat_id_ok(v), "thread_id must be a lowercase UUID")
 }
 
+/// 每個動作只收自己的欄位：`need` 必填、`may` 可省略
+fn fields_ok(name: &str, action: &str, given: &[(&str, bool)], need: &[&str], may: &[&str]) -> Result<(), String> {
+    for (field, is) in given {
+        if *is && !need.contains(field) && !may.contains(field) {
+            return Err(format!("invalid arguments for {name}: {action} does not take {field}"));
+        }
+        if !is && need.contains(field) {
+            return Err(format!("invalid arguments for {name}: {action} needs {field}"));
+        }
+    }
+    Ok(())
+}
+
+/// `confirm_later` 的參數
+fn confirm_ok(a: &ConfirmArgs) -> Result<(), String> {
+    let name = "confirm_later";
+    let texts = [
+        ("question", &a.question),
+        ("chose", &a.chose),
+        ("undo", &a.undo),
+        ("reason", &a.reason),
+    ];
+    let mut given: Vec<(&str, bool)> = texts.iter().map(|(f, t)| (*f, t.is_some())).collect();
+    given.push(("id", a.id.is_some()));
+    let need: &[&str] = match a.action.as_str() {
+        "add" => &["question", "chose", "undo"],
+        "list" => &[],
+        "withdraw" => &["id", "reason"],
+        _ => return rules(name, &[(false, "action must be one of add, list, withdraw")]),
+    };
+    fields_ok(name, &a.action, &given, need, &[])?;
+    for (field, t) in texts {
+        let ok = t
+            .as_ref()
+            .is_none_or(|t| !t.trim().is_empty() && t.chars().count() <= MAX_CONFIRM_TEXT);
+        rules(
+            name,
+            &[(
+                ok,
+                format!("{field} must be 1 to {MAX_CONFIRM_TEXT} characters and not blank"),
+            )],
+        )?;
+    }
+    rules(name, &[(a.id.is_none_or(|i| i > 0), "id must be a positive integer")])
+}
+
 /// `schedule` 的參數：每個動作只收自己的欄位 (cron 的內容由 core 檢查)
 fn schedule_ok(a: &ScheduleArgs) -> Result<(), String> {
     let name = "schedule";
@@ -1657,17 +1738,7 @@ fn schedule_ok(a: &ScheduleArgs) -> Result<(), String> {
         "cancel" => (&["id"], &[]),
         _ => return rules(name, &[(false, "action must be one of wake, recurring, list, cancel")]),
     };
-    for (field, is) in given {
-        if is && !need.contains(&field) && !may.contains(&field) {
-            return Err(format!(
-                "invalid arguments for {name}: {} does not take {field}",
-                a.action
-            ));
-        }
-        if !is && need.contains(&field) {
-            return Err(format!("invalid arguments for {name}: {} needs {field}", a.action));
-        }
-    }
+    fields_ok(name, &a.action, &given, need, may)?;
     let text = a.text.as_deref().unwrap_or("x");
     let title = a.title.as_deref().unwrap_or("x");
     rules(
@@ -2069,6 +2140,11 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
             let a: ScheduleArgs = serde_json::from_value(args).map_err(bad)?;
             schedule_ok(&a)?;
             Ok(("schedule", json!(a), None))
+        }
+        "confirm_later" => {
+            let a: ConfirmArgs = serde_json::from_value(args).map_err(bad)?;
+            confirm_ok(&a)?;
+            Ok(("confirm_later", json!(a), None))
         }
         "checklist_gen" => {
             let a: ChecklistGenArgs = serde_json::from_value(args).map_err(bad)?;
@@ -3060,6 +3136,7 @@ mod tests {
                 "report",
                 "set_title",
                 "schedule",
+                "confirm_later",
                 "checklist",
                 "request_related_mrs",
                 "list_agents",
@@ -3467,6 +3544,21 @@ mod tests {
             json!({"action": "cancel", "id": 3}),
         ] {
             assert_eq!(v("schedule", a.clone()).unwrap().1, a);
+        }
+        let long = "問".repeat(500);
+        for a in [
+            json!({"action": "add", "question": long, "chose": long, "undo": long}),
+            json!({"action": "list"}),
+            json!({"action": "withdraw", "id": 3, "reason": long}),
+        ] {
+            assert_eq!(v("confirm_later", a.clone()).unwrap().1, a);
+        }
+        let over = "問".repeat(501);
+        for a in [
+            json!({"action": "add", "question": over, "chose": "x", "undo": "x"}),
+            json!({"action": "withdraw", "id": 3, "reason": over}),
+        ] {
+            assert!(v("confirm_later", a).is_err());
         }
         assert!(
             v(
@@ -4152,6 +4244,16 @@ mod tests {
             r#"{"name":"schedule","arguments":{"action":"list","id":1}}"#,
             r#"{"name":"schedule","arguments":{"action":"cancel"}}"#,
             r#"{"name":"schedule","arguments":{"action":"cancel","id":0}}"#,
+            r#"{"name":"confirm_later","arguments":{}}"#,
+            r#"{"name":"confirm_later","arguments":{"action":"agree","id":1}}"#,
+            r#"{"name":"confirm_later","arguments":{"action":"Add","question":"x","chose":"x","undo":"x"}}"#,
+            r#"{"name":"confirm_later","arguments":{"action":"add","question":"x","chose":"x"}}"#,
+            r#"{"name":"confirm_later","arguments":{"action":"add","question":"x","chose":" ","undo":"x"}}"#,
+            r#"{"name":"confirm_later","arguments":{"action":"add","question":"x","chose":"x","undo":"x","id":1}}"#,
+            r#"{"name":"confirm_later","arguments":{"action":"add","question":"x","chose":"x","undo":"x","agent":"dev"}}"#,
+            r#"{"name":"confirm_later","arguments":{"action":"list","id":1}}"#,
+            r#"{"name":"confirm_later","arguments":{"action":"withdraw","id":1}}"#,
+            r#"{"name":"confirm_later","arguments":{"action":"withdraw","id":0,"reason":"x"}}"#,
             r#"{"name":"set_title","arguments":{}}"#,
             r#"{"name":"set_title","arguments":{"title":""}}"#,
             r#"{"name":"set_title","arguments":{"title":"   "}}"#,

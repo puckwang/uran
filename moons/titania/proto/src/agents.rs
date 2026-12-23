@@ -216,6 +216,10 @@ impl<'de, const MAX: u8> Deserialize<'de> for PendingLimit<MAX> {
 pub type PendingApprovals = PendingLimit<{ *PENDING_APPROVALS.end() }>;
 pub type PendingPerAction = PendingLimit<{ *PENDING_PER_ACTION.end() }>;
 
+fn yes() -> bool {
+    true
+}
+
 fn one() -> u8 {
     1
 }
@@ -822,6 +826,9 @@ pub struct AgentSave {
     /// 其中同一種操作的上限；省略為保留原值，`null` 為 [`DEFAULT_PENDING_PER_ACTION`]
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
     pub pending_per_action: Option<Option<PendingPerAction>>,
+    /// 可以記下待確認 (`docs/web/confirmations.md`)；省略為保留原值 (新建時為開)
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub confirm_later: Option<bool>,
 }
 
 /// `agents.file`：Agent 的 CLAUDE.md (`memory`，workspace 內) 或 Tool 權限 (`settings`)
@@ -1255,6 +1262,9 @@ pub struct AgentDetail {
     /// 其中同一種操作的上限；`None` 為 [`DEFAULT_PENDING_PER_ACTION`]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_per_action: Option<u8>,
+    /// 可以記下待確認
+    #[serde(default = "yes")]
+    pub confirm_later: bool,
     /// `/workspace/<name>/CLAUDE.md` (沒有時為空字串)
     pub memory: String,
     /// `~/.uran/agents/<name>/settings.json`
