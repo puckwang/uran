@@ -67,13 +67,14 @@ import {
   type Item,
   type PermitState,
 } from "../lib/chat";
-import { NEW, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
+import { chatDraft, markSending, NEW, NEW_AGENT, setChatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
+import { useVolatile } from "../lib/unsaved";
 import { formatMs, query, shortTime } from "../lib/format";
 import { chatLabel } from "../lib/labels";
 import { Markdown } from "../lib/markdown";
 import { mentionsOf, NO_MENTIONS, type Mentions } from "../lib/mentions";
 import { wakesOf } from "../lib/schedules";
-import { APPROVAL_QUERY, go, href, SIDE_APPROVALS } from "../lib/router";
+import { APPROVAL_QUERY, go, href, parseRoute, SIDE_APPROVALS } from "../lib/router";
 import { Approvals } from "./Approvals";
 import { actionIcon, actionLabel, chatApprovals, paneApprovals } from "../lib/approvals";
 import { approvalLine } from "../lib/approvalText";
@@ -513,15 +514,36 @@ function AgentModeMarks({ agent }: { agent: string }) {
 }
 
 /** 新對話：選 Agent、輸入第一句，送出後開始並開啟那段對話 */
-function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
+function NewChatPane({ want: asked, entry }: { want: string | null; entry: string }) {
+  // 以目前的網址為準：改選時只改網址 (pick)，重新登入後掛載時 `asked` 還是改選前的
+  const [want] = useState(() => {
+    const now = parseRoute(window.location.hash);
+    return now.page === "newChat" ? now.agent : asked;
+  });
   const list = useAgentList();
   const loaded = list.names;
   const names = loaded ?? [];
-  const [picked, setPicked] = useState<string | null>(want);
-  // 指定的 Agent 不存在時不改選別的 (避免把第一句送給另一個 Agent)
-  const agent = picked !== null ? (names.includes(picked) ? picked : "") : (names[0] ?? "");
-  const missing = loaded !== null && picked !== null && !names.includes(picked);
   const [text, setText] = useChatDraft(NEW);
+  const [kept] = useChatDraft(NEW_AGENT);
+  const [chosen, setChosen] = useState<string | null>(want ?? (text !== "" && kept !== "" ? kept : null));
+  // 指定的 Agent 不存在時不改選別的 (避免把第一句送給另一個 Agent)
+  const agent = chosen !== null ? (names.includes(chosen) ? chosen : "") : (names[0] ?? "");
+  const missing = loaded !== null && chosen !== null && !names.includes(chosen);
+  // 帶著先前的草稿改由網址指定 Agent：記下來，之後不會回到先前的 Agent
+  useEffect(() => {
+    if (want !== null && chatDraft(NEW) !== "") setChatDraft(NEW_AGENT, want);
+  }, [want]);
+  /** 第一句與要給的 Agent 一起記：換頁、重新載入後不會送給另一個 Agent */
+  const write = (t: string, to = agent) => {
+    setText(t);
+    setChatDraft(NEW_AGENT, t === "" ? "" : to);
+  };
+  const pick = (to: string) => {
+    write(text, to);
+    setChosen(to);
+    // 只改網址，不換頁：重新載入後還是同一個 Agent
+    window.history.replaceState(window.history.state, "", href({ page: "newChat", agent: to }));
+  };
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const mounted = useMounted();
@@ -531,14 +553,16 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
     setErr(local);
     if (local || busy) return;
     setBusy(true);
+    const sent = [markSending(NEW), markSending(NEW_AGENT)];
     try {
       const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, text: first } });
-      setText("");
+      write("");
       openStarted(r.id, mounted());
     } catch (x) {
       if (mounted()) setErr(errText(x));
       else announce({ error: errText(x) });
     } finally {
+      for (const done of sent) done();
       // 成功也還原：馬上再開「新增對話」時這個元件可能沒有卸載
       setBusy(false);
     }
@@ -556,7 +580,7 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
             <span className="skel skel-line" aria-hidden="true" />
           ) : missing ? (
             <BadText>
-              <Txt value={`找不到 Agent ${picked}`} />
+              <Txt value={`找不到 Agent ${chosen}`} />
             </BadText>
           ) : agent === "" ? (
             <>
@@ -575,7 +599,7 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
         </div>
         <Composer
           value={text}
-          onChange={setText}
+          onChange={(t) => write(t)}
           onSubmit={() => void submit()}
           label="第一句"
           placeholder="輸入要做的事"
@@ -586,7 +610,7 @@ function NewChatPane({ want, entry }: { want: string | null; entry: string }) {
           tools={
             <>
               {names.length > 0 && (
-                <Select name="agent" label="Agent" className="cmp-agent" value={agent} options={[...(agent === "" ? [{ value: "", label: "選擇 Agent" }] : []), ...names.map((n) => ({ value: n, label: n }))]} onChange={(v) => v !== "" && setPicked(v)} />
+                <Select name="agent" label="Agent" className="cmp-agent" value={agent} options={[...(agent === "" ? [{ value: "", label: "選擇 Agent" }] : []), ...names.map((n) => ({ value: n, label: n }))]} onChange={(v) => v !== "" && !busy && pick(v)} />
               )}
               <AgentModeMarks agent={agent} />
               <ModelTag agent={agent} />
@@ -1223,6 +1247,8 @@ function QuestionCard({ questions, active, busy, onAnswer }: { questions: Questi
   const single = questions.length === 1 && !questions[0]!.multiSelect;
   const final = questions.map((q, i) => withOther(picks[i]!, q.multiSelect, others[i]!));
   const text = answerText(questions, final);
+  // 選到一半的回答不留草稿：重新載入前先問
+  useVolatile(active && !busy && (picks.some((p) => p.length > 0) || others.some((o) => o !== null && o !== "")));
   const pick = (qi: number, label: string, on: boolean) => {
     const q = questions[qi]!;
     const next = picks.map((p, i) => (i !== qi ? p : q.multiSelect ? (on ? [...p, label] : p.filter((x) => x !== label)) : [label]));

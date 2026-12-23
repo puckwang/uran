@@ -78,6 +78,33 @@ export function useUnsaved(count: number): void {
   useEffect(() => setUnsaved(Symbol(), count), [count]);
 }
 
+/** 已確認要重新載入：下一次 beforeunload 不再問 (登記的項數不動，之後照常提醒) */
+let reloading = false;
+export function allowReload(): void {
+  reloading = true;
+}
+export function takeReload(): boolean {
+  const r = reloading;
+  reloading = false;
+  return r;
+}
+
+/** 只有重新載入才會失去的內容 (換頁不問)：元件登記的數量 */
+const volatile = new Set<symbol>();
+export const volatileCount = (): number => volatile.size;
+
+/** `on`：這個元件有重新載入就會失去的內容，換頁時不詢問 (例如選到一半的回答) */
+export function useVolatile(on: boolean): void {
+  useEffect(() => {
+    if (!on) return;
+    const key = Symbol();
+    volatile.add(key);
+    return () => {
+      volatile.delete(key);
+    };
+  }, [on]);
+}
+
 /** 登記有內容的秘密類欄位；`clear` 清掉 state (受控的輸入框跟著清空)。回傳取消登記 */
 export function setSecret(key: symbol, clear: () => void): () => void {
   secrets.set(key, clear);

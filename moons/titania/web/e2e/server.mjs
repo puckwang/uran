@@ -273,6 +273,8 @@ function initialSchedules() {
 }
 
 const state = {
+  /** 前端的 build id (`/__e2e/build` 換掉，模擬更新 uran) */
+  build: "0123456789abcdef",
   schedules: initialSchedules(),
   /** /api/schedules/save、act 收到的 body */
   scheduleCalls: [],
@@ -697,7 +699,7 @@ function overview() {
 
 function send(res, status, body, extra = {}) {
   const data = body === undefined ? "" : JSON.stringify(body);
-  res.writeHead(status, { ...securityHeaders(randomBytes(16).toString("base64")), "Content-Type": "application/json", ...extra });
+  res.writeHead(status, { ...securityHeaders(randomBytes(16).toString("base64")), "X-Uran-Build": state.build, "Content-Type": "application/json", ...extra });
   res.end(data);
 }
 
@@ -749,7 +751,7 @@ const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex")
 
 async function serveIndex(res) {
   const nonce = randomBytes(16).toString("base64");
-  let html = await readFile(join(DIST, "index.html"), "utf8");
+  let html = (await readFile(join(DIST, "index.html"), "utf8")).replace("__URAN_BUILD__", state.build);
   const sri = async (path) => {
     const buf = await readFile(join(DIST, normalize(path)));
     return `sha384-${createHash("sha384").update(buf).digest("base64")}`;
@@ -2158,7 +2160,12 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { id: c.view.id });
     }
     // 測試用：白名單、學習模式與 auto 回到初始值 (會改變它們的測試結束後呼叫)
+    if (url.pathname === "/__e2e/build") {
+      state.build = url.searchParams.get("id") ?? "0123456789abcdef";
+      return send(res, 200, {});
+    }
     if (url.pathname === "/__e2e/reset") {
+      state.build = "0123456789abcdef";
       state.drafts = initialDrafts();
       state.schedules = initialSchedules();
       state.scheduleCalls = [];
