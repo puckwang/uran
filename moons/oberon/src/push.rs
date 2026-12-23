@@ -26,7 +26,8 @@ use crate::checkout::{Env, scoped_project};
 use crate::config::Init;
 use crate::dirfd::Dir;
 use crate::git::{self, Revs};
-use crate::gitlab::GitLab;
+use crate::github_ci;
+use crate::host::{Access, Ci, RepoHost};
 use crate::valid_agent;
 
 pub const MAX_COMMITS: u64 = 50;
@@ -86,6 +87,8 @@ pub struct Request<'a> {
     /// 推到別人的分支 (別人開的 MR 的來源分支、或不是 uran 建立的既有分支；使用者已核准或設定為允許；
     /// 仍須 fast-forward)
     pub allow_foreign: bool,
+    /// 推到公開的 repo (使用者已核准或設定為允許；只有 GitHub 會要求)
+    pub allow_public: bool,
     /// uran 建立的分支最後一次由 uran 推上的 commit (core 的紀錄)：GitLab 上的分支現在就是這個 commit 時，
     /// 不在分支前綴內也算 bot 的分支 (之後有人推過、或刪掉後別人建立同名分支，都算別人的)
     pub own_head: Option<&'a str>,
@@ -816,7 +819,12 @@ pub fn foreign_branch(
 /// 分支的開啟中 MR 有不是 bot 開的：回傳 (MR iid, 作者)。來源分支明確在別的專案 (fork) 的略過：
 /// 那是另一個 repo 的同名分支，和這個專案的分支無關 (既有分支是誰的仍由 [`foreign_branch`] 判斷)；
 /// 判斷不出來源專案時拒絕
-fn foreign_mr(cfg: &Init, mrs: &[crate::gitlab::MrRef], project: u64) -> Result<Option<(u64, String)>, String> {
+fn foreign_mr(
+    host: &str,
+    cfg: &Init,
+    mrs: &[crate::gitlab::MrRef],
+    project: u64,
+) -> Result<Option<(u64, String)>, String> {
     let mut found = None;
     for mr in mrs {
         if mr.author.username.eq_ignore_ascii_case(&cfg.bot_username) || mr.from_elsewhere(project) {
@@ -824,11 +832,11 @@ fn foreign_mr(cfg: &Init, mrs: &[crate::gitlab::MrRef], project: u64) -> Result<
         }
         if mr.source_project_id != project {
             return Err(format!(
-                "GitLab does not say which project MR !{} comes from (its fork may be deleted); refusing to push to a branch of the same name",
+                "{host} does not say which project MR !{} comes from (its fork may be deleted); refusing to push to a branch of the same name",
                 mr.iid
             ));
         }
-        if !crate::config::valid_username(&mr.author.username) {
+        if !crate::config::valid_login(&mr.author.username) {
             return Err(format!("MR !{} has an invalid author", mr.iid));
         }
         found.get_or_insert((mr.iid, mr.author.username.clone()));
@@ -836,17 +844,22 @@ fn foreign_mr(cfg: &Init, mrs: &[crate::gitlab::MrRef], project: u64) -> Result<
     Ok(found)
 }
 
-pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> Result<Value, String> {
+pub async fn run<H: RepoHost>(gl: &H, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> Result<Value, String> {
     let (git, root, stage, mirrors) = (env.git, env.root, env.stage, env.mirrors.root());
     let project = scoped_project(gl, cfg, req.project).await?;
     let default = git::default_branch(project.default_branch.as_deref())?.to_string();
     // 預設分支一律不推；新分支與 bot 的分支直接推；別人的分支 (別人開的 MR 的來源分支、不是 uran 建立的既有分支)
     // 要核准或依 `gitlab.push_foreign` (core 決定 allow_foreign)；只限同一個專案的分支 (不推 fork)
     branch_allowed(req.branch, &default)?;
-    let other_mr = foreign_mr(cfg, &gl.open_mrs_from(req.project, req.branch).await?, req.project)?;
+    let other_mr = foreign_mr(
+        H::NAME,
+        cfg,
+        &gl.open_mrs_from(req.project, req.branch).await?,
+        req.project,
+    )?;
     // 已存在且受保護的分支一律不推 (bot 有 Maintainer 權限時 GitLab 可能放行，包含 force push)；
     // 新分支符合受保護的 pattern 時由 GitLab 依權限判斷
-    let state = gl.branch_state_opt(req.project, req.branch).await?;
+    let state = gl.branch_state(req.project, req.branch).await?;
     if state.as_ref().is_some_and(|(_, protected)| *protected) {
         return Err(format!("branch {} is protected", req.branch));
     }
@@ -858,7 +871,7 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         other_mr.is_some(),
     );
     // 空專案 (預設分支還不存在)：第一次 push 的分支會成為預設分支，需要使用者核准
-    let empty = gl.branch_head_opt(req.project, &default).await?.is_none();
+    let empty = gl.branch_tip(req.project, &default).await?.is_none();
     let src = agent_repo(root, mirrors, req.project, req.agent, req.repo)?;
     let ci_config = config_path(project.ci_config_path.as_deref());
     let existing = state.map(|(sha, _)| sha);
@@ -871,7 +884,7 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| format!("stage: {e}"))?;
     let res = async {
-        let header = git::auth_header(gl.token());
+        let header = gl.git_header(req.project, Access::Fetch).await?;
         git.init(&work).await?;
         borrow_mirror(&work, env.mirrors, req.project)?;
         let mut refs = Vec::new();
@@ -906,7 +919,7 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         // 每次 push 都要核准時也一樣：沒有東西要推，不需核准
         if existing.as_deref() == Some(head.as_str()) {
             if foreign && !req.allow_foreign {
-                return Err("nothing to push: the branch on GitLab is already at this commit".into());
+                return Err(format!("nothing to push: the branch on {} is already at this commit", H::NAME));
             }
             sync_after_push(env, &project.http_url_to_repo, &header, req, &head).await;
             return Ok(json!({"branch": req.branch, "head": head, "commits": 0, "new_branch": false,
@@ -932,7 +945,8 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
                     && expect != old
                 {
                     return Err(format!(
-                        "the branch on GitLab changed after approval (now {old}); push again to request a new approval"
+                        "the branch on {} changed after approval (now {old}); push again to request a new approval",
+                        H::NAME
                     ));
                 }
                 forced = Some(old);
@@ -965,19 +979,34 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
             Plan::all(git.rev_list(&work, &range, MAX_APPROVED_COMMITS).await?)
         };
         check_lfs(git, &work, base, &plan).await?;
-        // 根 CI 設定 (新舊兩個版本)：引用的檔案、是否有 include
-        let root_ci = ci_config.clone().unwrap_or_else(|| ".gitlab-ci.yml".into());
-        let mut rules = CiRules {
-            config_path: ci_config.clone(),
-            ..Default::default()
+        let revs = || [head.as_str(), base].into_iter().chain(ci.merge_base.as_deref());
+        let (ci_files, ci_primary) = match H::CI {
+            Ci::GitLab => {
+                // 根 CI 設定 (新舊兩個版本)：引用的檔案、是否有 include
+                let root_ci = ci_config.clone().unwrap_or_else(|| ".gitlab-ci.yml".into());
+                let mut rules = CiRules {
+                    config_path: ci_config.clone(),
+                    ..Default::default()
+                };
+                for rev in revs() {
+                    let text = git.show(&work, &format!("{rev}:{root_ci}")).await.unwrap_or_default();
+                    rules.has_include |= text.contains("include");
+                    rules.local_includes.extend(local_includes(&text));
+                }
+                let files = touches_ci(&ci.files, &rules);
+                let primary = primary_ci(&files, &root_ci, &rules);
+                (files, primary)
+            }
+            Ci::GitHub => {
+                let mut refs = github_ci::Refs::default();
+                for rev in revs().filter(|r| *r != EMPTY_TREE) {
+                    refs.merge(github_ci::refs(git, &work, rev).await?);
+                }
+                let files = github_ci::touches(&ci.files, &refs);
+                let primary = github_ci::primary(&files);
+                (files, primary)
+            }
         };
-        for rev in [head.as_str(), base].into_iter().chain(ci.merge_base.as_deref()) {
-            let text = git.show(&work, &format!("{rev}:{root_ci}")).await.unwrap_or_default();
-            rules.has_include |= text.contains("include");
-            rules.local_includes.extend(local_includes(&text));
-        }
-        let ci_files = touches_ci(&ci.files, &rules);
-        let ci_primary = primary_ci(&ci_files, &root_ci, &rules);
         // 最終的差異，加上逐 commit 的差異、物件 (header 與訊息) 與新增的路徑：中間 commit 加入又刪除的秘密也會留在推上去的歷史
         // 逐批讀取掃描 (不整段放進記憶體)：大的 push 核准後也掃得完；單行或總量超過上限時拒絕 (無法掃完的不 push)
         // 每段都掃 (合計最多 MAX_HITS 處)：agent 一次看到所有要改的位置
@@ -1085,6 +1114,9 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         if ask_secrets {
             reasons.push("secret");
         }
+        if project.public && !req.allow_public {
+            reasons.push("public");
+        }
         if req.confirm {
             reasons.push("ask");
         }
@@ -1110,11 +1142,18 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
             }
             return Ok(out);
         }
-        // force：只覆蓋剛才 fetch 到的那個 commit (--force-with-lease；期間有人 push 時 GitLab 拒絕)
+        // 檢查都通過後才換取能寫入的憑證 (GitHub)
+        let access = if H::CI == Ci::GitHub && ci_files.iter().any(|f| github_ci::is_workflow(f)) {
+            Access::PushWorkflows
+        } else {
+            Access::Push
+        };
+        let write = gl.git_header(req.project, access).await?;
+        // force：只覆蓋剛才 fetch 到的那個 commit (--force-with-lease；期間有人 push 時遠端拒絕)
         git.push(
             &work,
             &project.http_url_to_repo,
-            &header,
+            &write,
             &format!("{head}:refs/heads/{}", req.branch),
             forced.as_deref(),
         )
@@ -1697,23 +1736,32 @@ mod tests {
             target_branch: String::new(),
             web_url: String::new(),
         };
-        assert_eq!(foreign_mr(&cfg, &[], 7).unwrap(), None);
-        assert_eq!(foreign_mr(&cfg, &[mr(1, &bot, 7)], 7).unwrap(), None);
-        assert_eq!(foreign_mr(&cfg, &[mr(1, &bot.to_uppercase(), 7)], 7).unwrap(), None);
+        assert_eq!(foreign_mr("GitLab", &cfg, &[], 7).unwrap(), None);
+        assert_eq!(foreign_mr("GitLab", &cfg, &[mr(1, &bot, 7)], 7).unwrap(), None);
         assert_eq!(
-            foreign_mr(&cfg, &[mr(1, &bot, 7), mr(3, "alice", 7)], 7).unwrap(),
+            foreign_mr("GitLab", &cfg, &[mr(1, &bot.to_uppercase(), 7)], 7).unwrap(),
+            None
+        );
+        assert_eq!(
+            foreign_mr("GitLab", &cfg, &[mr(1, &bot, 7), mr(3, "alice", 7)], 7).unwrap(),
             Some((3, "alice".to_string()))
         );
         // fork (來源專案不同，或 GitLab 沒給)：同名分支在別的 repo
         // fork 的同名分支與這個專案的分支無關，也不能蓋住同專案的 MR (不論順序)
-        assert_eq!(foreign_mr(&cfg, &[mr(3, "alice", 9)], 7).unwrap(), None);
+        assert_eq!(foreign_mr("GitLab", &cfg, &[mr(3, "alice", 9)], 7).unwrap(), None);
         let own = Some((4, "bob".to_string()));
-        assert_eq!(foreign_mr(&cfg, &[mr(3, "alice", 9), mr(4, "bob", 7)], 7).unwrap(), own);
-        assert_eq!(foreign_mr(&cfg, &[mr(4, "bob", 7), mr(3, "alice", 9)], 7).unwrap(), own);
+        assert_eq!(
+            foreign_mr("GitLab", &cfg, &[mr(3, "alice", 9), mr(4, "bob", 7)], 7).unwrap(),
+            own
+        );
+        assert_eq!(
+            foreign_mr("GitLab", &cfg, &[mr(4, "bob", 7), mr(3, "alice", 9)], 7).unwrap(),
+            own
+        );
         // 判斷不出來源專案：拒絕，也不因其他 fork 的 MR 而放行
-        assert!(foreign_mr(&cfg, &[mr(3, "alice", 0)], 7).is_err());
-        assert!(foreign_mr(&cfg, &[mr(5, "alice", 9), mr(3, "alice", 0)], 7).is_err());
-        assert!(foreign_mr(&cfg, &[mr(3, "al\u{202e}ice", 7)], 7).is_err());
+        assert!(foreign_mr("GitLab", &cfg, &[mr(3, "alice", 0)], 7).is_err());
+        assert!(foreign_mr("GitLab", &cfg, &[mr(5, "alice", 9), mr(3, "alice", 0)], 7).is_err());
+        assert!(foreign_mr("GitLab", &cfg, &[mr(3, "al\u{202e}ice", 7)], 7).is_err());
     }
 
     #[test]
@@ -2422,6 +2470,7 @@ mod tests {
             allow_force: false,
             expect_replaces: None,
             allow_foreign: false,
+            allow_public: false,
             own_head: None,
             confirm: false,
             notify_shapes: false,
