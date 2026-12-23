@@ -234,14 +234,14 @@ export function StepHistory({ run, node, busy, act }: { run: FlowRunDetail; node
   );
 }
 
-function Decide({ hint, busy, onDecide }: { hint: string; busy: boolean; onDecide: (yes: boolean, note: string) => void }) {
+export function Decide({ hint, busy, onDecide, rows = 3 }: { rows?: number; hint: string; busy: boolean; onDecide: (yes: boolean, note: string) => void }) {
   const [note, setNote] = useState("");
   const error = checkBody(note, MAX_DO, true);
   return (
     <div className="fl-decide">
       {hint !== "" && <Txt className="fl-text" value={hint} />}
       <Field label="說明" help="可以不填。會交給下一步的 Agent。" error={error}>
-        <textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} />
+        <textarea rows={rows} value={note} onChange={(e) => setNote(e.target.value)} />
       </Field>
       <span className="fl-row">
         <Btn primary paused={busy} disabled={error !== null} onClick={() => onDecide(true, note.normalize("NFC"))}>

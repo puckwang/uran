@@ -200,6 +200,16 @@
     "summary": "CONFIGURED SECRET: 5 place(s) match a secret set in uran: \"src/a b.rs\":12 (final changes), \"x\\\"; y\":3 in commit 0123456789ab, message or author in commit 0123456789ab, (a path that contains a secret) in merge commit ba9876543210, … and 1 more; push fix (0123456789abcdef0123456789abcdef01234567) to group/app: 3 commits"
   },
   {
+    "action": "flow",
+    "agent": "main",
+    "summary": "main asks to start the flow \"標準開發\" (3 steps by planner, dev, reviewer); reason: 改動跨三個檔案\n登入逾時改成 30 分鐘"
+  },
+  {
+    "action": "flow",
+    "agent": "main",
+    "summary": "main asks to start the flow \"a \\\"b\\\" (1 steps by x); reason: y\" (30 steps by dev); reason: x; reason: y\nfirst\n\nmain asks to start the flow \"c\" (1 steps by d); reason: e\nlast"
+  },
+  {
     "action": "related mrs",
     "agent": "main",
     "summary": "take over 1 related MR for task 12 (group/app!42): group/lib!1 \"相關 \\\"0\\\"; reason: 假的\"; reason: 同一個功能"

@@ -28,6 +28,7 @@ export function approvalRisk(action: string, summary = ""): RiskInfo {
   if (a.includes("approve") || a.includes("merge")) return info("high", "Bot 的 approve 也算數，會影響 MR 能不能合併。");
   if (a.includes("forward")) return info("high", "這個 port 會一直開著，直到你在環境頁移除。");
   if (a === "setting") return /; (?:LOOSENS|WARNING): /.test(summary) ? info("high", "會放寬 uran 的限制，或影響 uran 運作。") : info("medium", "會改變 uran 的設定。");
+  if (a === "flow") return info("medium", "會同時用到好幾個 Agent，用量比一段對話多。");
   if (a === "package") return info("medium", "套件會在 Agent 的環境裡執行程式碼。沒看過的套件，先查來源再核准。");
   if (a === "component") return info("medium", "會從官方 image 下載並安裝。");
   if (a === "related mrs") return info("medium", "Agent 除了原本的任務，還會接手這些 MR。");
@@ -61,6 +62,7 @@ const ACTIONS: Record<string, { label: string; icon: IconName; hint?: string }> 
   component: { label: "環境元件申請", icon: "box", hint: "在背景安裝，不用重建 image。" },
   forward: { label: "轉送申請", icon: "link" },
   setting: { label: "設定變更", icon: "edit", hint: "核准後由 uran 寫入設定。" },
+  flow: { label: "執行流程", icon: "flow", hint: "核准後開始，進度會顯示在提出的那段對話。" },
   "auto untrusted": { label: "不受信任的任務交給 Auto", icon: "bot" },
   "continue agent chain": { label: "繼續任務鏈", icon: "branch", hint: "Bot 的留言又觸發 bot，層數超過上限，所以先問你。" },
   comment: { label: "GitLab 留言", icon: "chat" },
