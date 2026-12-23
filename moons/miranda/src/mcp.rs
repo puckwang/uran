@@ -774,8 +774,10 @@ pub const COORDINATE_TOOLS: [&str; 6] = [
 /// Thread 互傳訊息的 tool：只列給可以互傳的 Thread ([`tools_for`])
 pub const PEER_TOOLS: [&str; 3] = ["list_peers", "send_peer", "read_peers"];
 
-/// `tools/list` 向 core 問 Agent 的工作模式的等待上限 (問不到時不列指揮的 tool)
+/// `tools/list` 向 core 問 Agent 的工作模式的等待上限
 const MODES_TIMEOUT: Duration = Duration::from_secs(5);
+/// `tools/list` 時 core 沒連線：等它連上的上限 (加上 [`MODES_TIMEOUT`] 仍短於 Claude Code 連線 MCP 的 30 秒)
+const MODES_RECONNECT: Duration = Duration::from_secs(15);
 
 /// 這個 session 的 tool 清單：`coordinate`、`peers` 為否時拿掉 [`COORDINATE_TOOLS`]、[`PEER_TOOLS`]
 pub fn tools_for(coordinate: bool, peers: bool) -> Value {
@@ -790,19 +792,26 @@ pub fn tools_for(coordinate: bool, peers: bool) -> Value {
     all
 }
 
-/// core 的 `agent_modes`：(Agent 開了 `coordinate` 模式, 這段 Thread 可以互傳訊息)。core 沒連線、逾時、拒絕或
-/// 回覆格式不對時為否 (fail closed)
+/// core 的 `agent_modes`：(Agent 開了 `coordinate` 模式, 這段 Thread 可以互傳訊息)。core 拒絕或回覆格式不對時為否。
+/// core 暫時沒連線或逾時：用這個 session 上次的結果，沒有時都列。claude 一個 session 只讀一次清單，漏列時整段都不能用；
+/// 清單只是顯示，能不能用由 core 在每次呼叫時檢查
 async fn modes(agent: &str, session: &str, relay: &Relay) -> (bool, bool) {
+    relay.ready(MODES_RECONNECT).await;
     match relay
         .call_from("agent_modes", agent, session, json!({}), MODES_TIMEOUT, None)
         .await
     {
-        Ok(v) => (
-            v.get("modes")
-                .and_then(Value::as_array)
-                .is_some_and(|m| m.iter().any(|x| x.as_str() == Some("coordinate"))),
-            v.get("peers") == Some(&Value::Bool(true)),
-        ),
+        Ok(v) => {
+            let now = (
+                v.get("modes")
+                    .and_then(Value::as_array)
+                    .is_some_and(|m| m.iter().any(|x| x.as_str() == Some("coordinate"))),
+                v.get("peers") == Some(&Value::Bool(true)),
+            );
+            relay.remember_modes(agent, session, now);
+            now
+        }
+        Err(e) if crate::relay::link_error(&e) => relay.known_modes(agent, session).unwrap_or((true, true)),
         Err(_) => (false, false),
     }
 }
@@ -2447,7 +2456,7 @@ pub async fn handle(
         "tools/call" => {
             let params = match recall(req.params, agent, session, relay, source).await {
                 Ok(p) => p,
-                Err(e) => return Some(error(id, INVALID_PARAMS, &e)),
+                Err(e) => return Some(error(id, INVALID_PARAMS, &crate::relay::explain(e))),
             };
             let (op, args, timeout) = match validate_call(params) {
                 Ok(x) => x,
@@ -2461,7 +2470,10 @@ pub async fn handle(
                     .await
                     .map(status_view)
             } else {
-                let first = relay.call_from(op, agent, session, args.clone(), timeout, source).await;
+                let read_only = READ_OPS.contains(&op);
+                let first = relay
+                    .call_ready(op, agent, session, args.clone(), timeout, source, read_only)
+                    .await;
                 match first {
                     Ok(v) if pending_id(&v).is_some() => {
                         after_approval(
@@ -2483,7 +2495,7 @@ pub async fn handle(
             };
             let (text, is_error) = match reply {
                 Ok(result) => (result.to_string(), false),
-                Err(e) => (e, true),
+                Err(e) => (crate::relay::explain(e), true),
             };
             Some(ok(
                 id,
@@ -2518,13 +2530,14 @@ async fn recall(
         return Ok(Some(p));
     };
     let v = relay
-        .call_from(
+        .call_ready(
             "approval_args",
             agent,
             session,
             json!({"approval_id": ap, "op": name}),
             relay.timeout(),
             source,
+            true,
         )
         .await?;
     let Some(Value::Object(mut args)) = v.get("args").cloned() else {
@@ -2548,6 +2561,26 @@ const RETRY_OPS: [&str; 12] = [
     "mr_update",
     "create_mr",
     "resolve_thread",
+];
+/// 只查詢、不改變狀態的 op：處理中斷線時可以再送一次 (`read_peers` 會標成已讀、`read_mr` 可能建立核准，不在內)
+const READ_OPS: [&str; 17] = [
+    "list_tasks",
+    "list_agents",
+    "list_threads",
+    "read_thread",
+    "list_peers",
+    "read_threads",
+    "read_reports",
+    "mr_versions",
+    "read_issue",
+    "search_code",
+    "list_projects",
+    "list_mrs",
+    "list_issues",
+    "list_branches",
+    "list_pipelines",
+    "checklist_list",
+    "approval_status",
 ];
 /// 等核准時查詢的間隔與上限
 #[cfg(not(test))]
@@ -2764,14 +2797,22 @@ async fn permission(
     }
     let started = tokio::time::Instant::now();
     let request_id = match relay
-        .call_from("permit_ask", agent, session, json!(args), relay.timeout(), source)
+        .call_ready(
+            "permit_ask",
+            agent,
+            session,
+            json!(args),
+            relay.timeout(),
+            source,
+            false,
+        )
         .await
     {
         Ok(v) => match v.get("request_id").and_then(Value::as_str) {
             Some(id) if id.len() <= 64 => id.to_string(),
             _ => return deny("invalid reply from uran core"),
         },
-        Err(e) => return deny(&e),
+        Err(e) => return deny(&crate::relay::explain(e)),
     };
     let mut answered = started;
     while started.elapsed() < PERMIT_WAIT {
@@ -3057,6 +3098,15 @@ mod tests {
                 "usage_report",
                 "tune_self",
                 "draft_issue",
+                "spawn_thread",
+                "message_thread",
+                "read_thread",
+                "list_threads",
+                "close_thread",
+                "approve_request",
+                "list_peers",
+                "send_peer",
+                "read_peers",
                 "report",
                 "set_title",
                 "schedule",
@@ -3156,6 +3206,32 @@ mod tests {
                 lead.len(),
                 "{agent}"
             );
+        }
+    }
+
+    /// tools/list 時 core 沒連線：沿用同一個 Agent、同一個 session 上次的結果；沒問過的都列 (呼叫時由 core 檢查)
+    #[tokio::test]
+    async fn the_tool_list_survives_a_core_restart() {
+        let relay = Relay::new(Duration::from_secs(2));
+        let link = fake_core(&relay, |req| {
+            let modes = if req["agent"] == "lead" {
+                json!(["coordinate"])
+            } else {
+                json!([])
+            };
+            Some(json!({"id": req["id"], "ok": true, "result": {"modes": modes, "peers": false}}).to_string())
+        })
+        .await;
+        assert_eq!(modes("lead", "s", &relay).await, (true, false));
+        assert_eq!(modes("queue", "s", &relay).await, (false, false));
+        link.abort();
+        while relay.connected().await {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(modes("lead", "s", &relay).await, (true, false));
+        assert_eq!(modes("queue", "s", &relay).await, (false, false), "still not listed");
+        for (agent, session) in [("Queue", "s"), ("queue", "other"), ("new", "")] {
+            assert_eq!(modes(agent, session, &relay).await, (true, true), "{agent} {session}");
         }
     }
 
@@ -4228,7 +4304,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r["result"]["isError"], true);
-        assert_eq!(r["result"]["content"][0]["text"], "uran core is not connected");
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("uran core is not connected: "), "{text}");
+        assert!(text.contains("Nothing was sent"), "{text}");
     }
 
     // ------------------------------------------------ 等核准
@@ -4505,13 +4583,16 @@ mod tests {
 
     // ------------------------------------------------ permission_prompt
 
-    async fn fake_core(relay: &std::sync::Arc<Relay>, answer: fn(Value) -> Option<String>) {
+    async fn fake_core(
+        relay: &std::sync::Arc<Relay>,
+        answer: fn(Value) -> Option<String>,
+    ) -> tokio::task::JoinHandle<()> {
         use tokio::io::AsyncWriteExt;
         let (ours, theirs) = tokio::io::duplex(1 << 20);
         let (r, w) = tokio::io::split(theirs);
         let relay2 = relay.clone();
         tokio::spawn(async move { relay2.attach(r, w).await });
-        tokio::spawn(async move {
+        let core = tokio::spawn(async move {
             let (cr, mut cw) = tokio::io::split(ours);
             let mut cr = tokio::io::BufReader::new(cr);
             while let Ok(Some(line)) = crate::relay::read_line(&mut cr, 1 << 20).await {
@@ -4524,7 +4605,7 @@ mod tests {
         });
         for _ in 0..100 {
             if relay.connected().await {
-                return;
+                return core;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

@@ -8,11 +8,13 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 |---|---|
 | `initialize` | protocol 版本 `2025-06-18`、`2025-03-26`、`2024-11-05` |
 | `ping` | — |
-| `tools/list` | 下表的 43 個 tool 與 `permission_prompt`；指揮用的 6 個 (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，Thread 互傳訊息的 3 個 (`list_peers`、`send_peer`、`read_peers`) 只在它回報 `peers` 為 `true` 時列出；core 沒連線、5 秒內沒回覆、拒絕或格式不對時不列 |
+| `tools/list` | 下表的 43 個 tool 與 `permission_prompt`；指揮用的 6 個 (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，Thread 互傳訊息的 3 個 (`list_peers`、`send_peer`、`read_peers`) 只在它回報 `peers` 為 `true` 時列出；core 拒絕或格式不對時不列；core 沒連線 (先等最多 15 秒) 或 5 秒內沒回覆時，沿用這個 session 上次的清單，沒有時全部列出 (能不能用由 core 在每次呼叫時檢查) |
 | `tools/call` | 見下表 |
 | 沒有 `id` 的 notification | 回 202，不處理 |
 
 「等 core」：等待 core 回覆的上限，空白為 15 秒。
+
+core 沒連線 (daemon 重啟、更新) 時，`tools/call` 先等它重新連上，最多 45 秒，再送出；等不到時回覆原因，並說明沒有送出。請求送出後才斷線時，只查詢的 op (`list_*`、`read_issue`、`search_code` 等，見 `READ_OPS`) 再送一次；其他的不重送，回覆說明可能已經執行、先確認狀態。`/hook` 與 `/quota` 不等，立即回 503。
 
 合併的 tool：miranda 取出選擇參數，以下表的 op 交給 core (core 的權限、核准、稽核與 hook 之外的紀錄都用 op)。op 的名稱不是 tool，直接呼叫時拒絕；選擇參數必須是表中的字串，其餘參數依該 op 檢查。
 
