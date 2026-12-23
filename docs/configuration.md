@@ -394,7 +394,7 @@ flowchart LR
 
 ## 權限模式
 
-`[permissions]`：要核准的動作與 managed-settings 的規則，各自設定怎麼處理。原則是以通知取代禁用。以 `uran permission` 修改 ([CLI](cli/policy.md#uran-permission))。
+`[permissions]`：要核准的動作與 managed-settings 的規則，各自設定怎麼處理。原則是以通知取代禁用。以 `uran permission` ([CLI](cli/policy.md#uran-permission)) 或 WebUI 的「設定 → 內建規則」逐條修改。
 
 | 模式 | 行為 |
 |---|---|
@@ -414,10 +414,14 @@ flowchart LR
 
 | 分類 | 例子 | 預設 |
 |---|---|---|
-| 高風險：讀秘密、改 credential、registry 或 remote、外送、繞過規則比對 | `Read(~/.netrc)`、`Bash(npm * --registry*)`、`Bash(curl*-d *)`、`Bash(git config *)`、`Bash(ssh *)`、`WebSearch` | `deny` |
+| 高風險：讀秘密、改 credential、registry 或 remote、連到遠端或發佈、繞過規則比對 | `Read(~/.netrc)`、`Bash(npm * --registry*)`、`Bash(git config *)`、`Bash(ssh *)`、`WebSearch` | `deny` |
 | 高風險：在主機上會執行的 workspace 檔案 (你執行 git、開 VS Code、進入資料夾、用 Claude Code 時) | `.git/hooks`、`.vscode`、`.envrc`、`.husky`、`.pre-commit-config.yaml`、`.mcp.json` | `deny` |
 | 編輯 workspace 的 `CLAUDE.md`、`.claude/` | `Edit(//workspace/**/CLAUDE.md)` | `ask` |
 | 臨時換套件來源 (`permissions.package_source`)：不經過 uran 的套件代理 | `Bash(npx --registry*)`、`Bash(npm *--userconfig*)`、`Bash(*UV_EXTRA_INDEX_URL*)`、`Bash(dotnet restore*--configfile*)` | `ask` |
+| 由 stdin 執行 shell | `Bash(sh)`、`Bash(bash)`、`Bash(zsh)`、`Bash(sh -s*)`、`Bash(bash -s*)` | `ask` |
+| 由 stdin 執行程式 | `Bash(python -)`、`Bash(python3 -)`、`Bash(node -)` | `notify` |
+| 以 curl、wget 上傳 | `Bash(curl*-d *)`、`Bash(curl*--upload-file*)`、`Bash(wget*--post-*)` | `notify` |
+| 以完整路徑執行 | `Bash(/usr/*)`、`Bash(/bin/*)`、`Bash(/sbin/*)`、`Bash(/opt/*)` | `silent` |
 | 讓之後的指令代表別的 (`permissions.redefine`) | `Bash(alias *=*)`、`Bash(hash -p *)`、`Bash(git -c include*.path=*)` | `notify` |
 | 背景執行 | `Bash(uran-bg start*)` | `notify` |
 | 其他內嵌在 deny 的 | `Bash(tmux kill-*)`、`Bash(uran-connect *)`、`Edit(//workspace/**/.gitlab-ci.yml)`、`Edit(~/.claude/CLAUDE.md)` | `notify` |
@@ -425,7 +429,9 @@ flowchart LR
 
 - 有 SSH 金鑰 (`[ssh]`) 時，`Bash(ssh *)`、`Bash(*/bin/ssh *)` 的預設改為 `notify`
 - 放寬 (`deny` < `ask` < `notify` < `silent`) 需 `--yes`；不認得的值視為內嵌的位置 (動作為 `ask`)
-- **通知**：hook 回報的 Bash 指令與檔案路徑 (前 256 字元) 比對到 `notify` 的規則時通知，通知存遮蔽秘密後的前 300 字元 (hook 可被 agent 偽造，只用於通知)；`permissions.redefine` 的規則在執行前就通知，指令失敗也算
+- **通知**：符合 `notify` 規則時通知，存遮蔽秘密後的前 300 字元 (hook 可被 agent 偽造，只用於通知)
+    - Bash 指令在執行前由 hook 拆開後比對 (heredoc、`cd x && …`、包裝指令內的也算)，指令失敗也通知；被拒絕的不通知
+    - 檔案路徑 (前 256 字元) 在執行後比對
 - `agents.<名稱>.approves` 多了可代核准的名稱、[`conduct`](#agents名稱) 放寬也是放寬
 - **暫時允許**：WebUI 對話中編輯 `CLAUDE.md`、`.claude/` 的詢問可選「允許 1 小時」、「這段對話都允許」、「永久允許」
     - 1 小時與這段對話記在 core daemon 的記憶體，daemon 重啟後失效

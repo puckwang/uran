@@ -203,11 +203,12 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 不帶 `id` 時用自己 claim 中同一個專案的任務，沒有時建立 repo 任務 (結果回傳 id)
     - 容器內的 `git push` 經 `git-remote-uran` 轉成這個 tool，規則相同
     - 新分支與 uran 建立的分支直接推；別人建立的既有分支依 `gitlab.push_foreign` (預設核准，只限 fast-forward)；預設分支一律拒絕
-    - 含秘密或 key 形狀的內容拒絕
+    - 含 key 形狀的內容拒絕；含已設定的秘密時依 [`gitlab.push_secrets`](gitlab/configuration.md)，預設等使用者核准
         - 錯誤列出每處的位置 (最終差異或 commit、檔案:行，commit 訊息與作者，或分支名稱) 與類別 (已設定的秘密或 key 形狀，如 `glpat-`)，最多 20 處；在 merge commit 時提示改用 rebase
         - [`gitlab.push_merge_own_only`](gitlab/configuration.md) 的專案不掃 merge 進來、已在 GitLab 上的內容
         - 不說是哪一個秘密；管理者在 WebUI 通知與稽核 (`push_secret`) 看得到名稱
-        - [`gitlab.push_key_shapes`](gitlab/configuration.md) 為 `notify` 時，只有 key 形狀照常推送：結果的 `key_shapes` 列出位置，WebUI 通知與稽核 (`push_key_shape`)；已設定的秘密照樣拒絕
+        - [`gitlab.push_key_shapes`](gitlab/configuration.md) 為 `notify` 時，只有 key 形狀照常推送：結果的 `key_shapes` 列出位置，WebUI 通知與稽核 (`push_key_shape`)
+        - 等核准或照常推送時，結果的 `secret_places` 列出含已設定秘密的位置，同樣不說是哪一個
     - 核准後的絕對上限：5000 個 commit、500 MB
     - 遠端分支已是同一個 commit 時不推送，回報 `up_to_date`
     - 任何一個 commit 把 Git LFS 管理的檔案 (`.gitattributes` 的 `filter=lfs`) 改成不是 LFS pointer 的內容時拒絕 (之後改回 pointer 也一樣)：uran 不上傳 LFS 物件
@@ -215,6 +216,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 權限：`push`
     - 核准：改到 CI 設定，`push_ci` 為允許時免；比對的基準依 [`gitlab.push_ci_merge_base`](gitlab/configuration.md)，摘要會寫出
         - 有掃不到秘密的 commit (宣告 UTF-8 以外的 `encoding`，或 header 讀不懂)：每次，`auto` 也要，主對話不能代核准；核准綁定 commit 與這份清單。改寫成 UTF-8 就不需要
+        - 含已設定的秘密 (`gitlab.push_secrets = "ask"`)：每次，`auto` 也要，主對話不能代核准；核准綁定 commit 與列出的位置
         - 空專案的第一次 push，`auto` 也要
         - 超過 50 個 commit 或 50 MB
         - force push，依 `gitlab.force_push`

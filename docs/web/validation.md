@@ -91,6 +91,8 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 - **套件的移除**：1 到 500 個不重複的套件，名稱規則同加入
 - **draft note 的送出**：`draft_ids`：清單上看過的 id，1 到 20 個 (清單的顯示上限)，各為 ID，不可重複
     - oberon 重新列出這個 MR 的 draft，有一個不在就整批拒絕；只逐則送出這些 id
+- **權限規則**：1 到 400 個不重複的名稱，各 1 到 128 個可見 ASCII 字元與空白；`mode` 必填 (可為 `null`)
+    - 名稱要是內建的規則或動作；force push、丟棄變更的規則不接受，動作不能 `deny`
 - **私有 registry**：生態系：`npm`、`nuget`
     - 名稱、網址、`auth`、`allow_http`、`public_redirect` (`deny`、`next`) 的規則同 [`uran package upstream add`](../cli/policy.md#私有套件-registry)
     - 憑證：1 到 4095 個可見 ASCII 字元，`basic` 可含一個 `:`
