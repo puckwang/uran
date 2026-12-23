@@ -33,6 +33,7 @@ pub const DOCS: &[(&str, &str)] = docs![
     "tasks.md",
     "web/README.md",
     "web/chats.md",
+    "web/flows.md",
     "web/gitlab.md",
     "web/modes.md",
     "web/schedules.md",
