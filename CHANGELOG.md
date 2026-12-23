@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-24
+
 ### 升級注意
 - **放寬**：下列內建規則的預設變寬，自己以 `uran permission` 設過的不變。要維持原本的行為，在「設定 → 內建規則」改回「拒絕」
     - 以 curl、wget 上傳：拒絕 → 執行並通知 (去處仍由 egress 白名單限制)
@@ -15,9 +17,7 @@
     - 以完整路徑執行 `/usr/`、`/bin/`、`/sbin/`、`/opt/` 下的指令：拒絕 → 執行，不通知 (去掉路徑後仍照其他規則比對)
 - **放寬**：push 含已設定的秘密由一律擋下改為等你核准。要維持擋下，設 `gitlab.push_secrets = "block"`
 - **放寬**：處理不受信任 MR、Issue 的 Thread，`report` 現在會交給主對話，標明是資料、不是指示。文字、步驟與代核准照舊排除
-- agent 容器多了唯讀掛載 `/handoff`，升級後第一次使用時會重建；`tasks.db` 有遷移，自動套用
-- 升級後第一次 `uran start` 會重建 agent 容器
-- 升級後第一次 `uran start` 會重建 agent image 與容器
+- 升級後第一次 `uran start` 會重建 agent image 與容器 (多了唯讀掛載 `/handoff`)；`tasks.db` 有遷移，自動套用
 - Agent 內建的 Node.js 由 22 換成 26 (目前的 LTS)：沒有指定版本的專案會改用 26，不再內建 `corepack`。要維持 22 時執行 `uran env components <環境> add node@22 --yes`
 - **放寬**：配額用完而中斷的 headless 回合，預設在重置後由 core 自動續跑 (`agents.<名稱>.quota_resume = "auto"`)。要維持原本只顯示錯誤，設為 `notify` 或 `off`
 
@@ -73,7 +73,6 @@
 - core daemon 暫時沒連線時，`spawn_thread` 等 tool 不再從清單消失
 
 ### Changed
-- 升級後第一次 `uran start` 會重建 agent image (Claude Code 移到最後的步驟)
 - 內建給 Agent 的規則加上 Python 的執行方式：用檔案、`-c` 或 `-m`，不用每次都會通知你的 `python3 -`
 - 對話與 Thread 不再因紀錄大小中斷：紀錄滿 16 MiB 時自動換新的檔案，同一段對話一直接著用；先前達到上限的對話升級後也能接著用。每段保留最近約 256 MiB，更舊的紀錄刪除，畫面開頭會說明
 - 對話的圖片滿 64 MiB 後不再停止保存：保留最近約 32 到 64 MiB，更早的顯示「圖片已清除」
@@ -91,6 +90,7 @@
 - WebUI 設定頁儲存要重啟的設定後，只以上方的「套用並重啟」橫幅提示一次，不再另外列一行
 
 ### Security
+- 在 WebUI 對話或 Thread 中以 `claim_task` 接手不受信任的任務後，那段對話與它開的 Thread 一律視為不受信任：主對話不能代它核准，它也不能指揮 Thread、互傳訊息、設定排程、交接檔案或提出設定變更
 - `read_mr`、`mr_versions` 的 diff、`search_code`、`read_reports` 的憑證改為 `[redacted: 類別]`，並以 `redacted` 列出檔案:行與類別，agent 仍能指出哪裡有金鑰；主機稽核也記下位置。涵蓋 token、私鑰、JWT、網址與連線字串中的密碼、名稱像密碼的欄位；屬於輔助措施，見 `docs/security.md`
 
 ## [0.6.1] - 2026-12-23
