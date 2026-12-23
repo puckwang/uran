@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- 直接在 GitLab 上送出或刪除 bot 的 draft note 後，WebUI 的待處理不再一直顯示「MR 上有 N 則 bot 的 draft note 待送出」：每 2 分鐘與 GitLab 對齊，不必打開任務面板
+
 ## [0.6.1] - 2026-12-23
 
 ### 升級注意
