@@ -439,6 +439,25 @@ async fn index_has_a_fresh_nonce_sri_and_all_headers() {
     let n2 = nonce_of(r2.header("content-security-policy").unwrap());
     assert_ne!(n2, nonce);
     assert!(r2.body.contains(&format!("nonce=\"{n2}\"")));
+    // 頁面與每個回應 (含 401、404、靜態檔) 帶相同的 build id；請求自己帶的不影響
+    let build = r.header("x-uran-build").unwrap().to_string();
+    assert!(build.len() == 16 && build.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    assert!(
+        r.body
+            .contains(&format!(r#"<meta name="uran-build" content="{build}" />"#))
+    );
+    nav.push("X-Uran-Build: 0000000000000000".into());
+    for (path, status) in [
+        ("/api/session", 401),
+        ("/assets/missing.js", 404),
+        ("/assets/index-test.js", 200),
+    ] {
+        let r = send(h.addr, "GET", path, &nav, "").await;
+        assert_eq!(r.status, status, "{path}");
+        let sent: Vec<_> = r.headers.iter().filter(|(k, _)| k == "x-uran-build").collect();
+        assert_eq!(sent.len(), 1, "{path}");
+        assert_eq!(sent[0].1, build, "{path}");
+    }
 }
 
 #[tokio::test]
@@ -1360,8 +1379,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 124 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 124, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 127 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 127, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -2127,7 +2146,8 @@ fn admin_answer() -> Answer {
             "environments.list" => json!([{"name": "default", "domains_mode": "inherit", "domains": [],
                 "packages_mode": "inherit", "npm": [], "nuget": [], "pypi": [], "package_requests": "approve",
                 "lifecycle": "idle", "idle_minutes": 30, "memory": "", "effective_domains": 2, "effective_packages": 0,
-                "agents": ["reviewer"], "forwards": [5173], "ssh": [], "settings": "{}", "claude_edit": {"phase": "review",
+                "agents": ["reviewer"], "forwards": [5173], "ssh": [{"name": "prod", "destinations": ["deploy@prod.example.com:22"],
+                "fingerprint": null, "authorized_key": null}], "settings": "{}", "claude_edit": {"phase": "review",
                 "minutes": 30, "until_ms": null, "proposal": {"settings": "{}", "memory": "", "lost": [], "risky": []}},
                 "container": "running"}]),
             "mirrors.list" => json!([{"project_id": 7, "project": "g/p", "bytes": 10, "fetched_ms": 1, "repos": 1}]),
@@ -4175,7 +4195,7 @@ async fn chats_are_strict() {
         r#"{"agent":"main","title":"daily","text":"hi","cron":"0 9 * * *","same_chat":false,"catch_up":true}"#;
     let h = start_with(Arc::new(|req: &Value| {
         let view = json!({"id": ID, "agent": "main", "environment": "default", "origin": "web", "state": "idle",
-            "task_id": null, "title": "t", "turn": 1, "created_ms": 1, "updated_ms": 2, "permit": null});
+            "task_id": null, "title": "t", "turn": 1, "created_ms": 1, "updated_ms": 2, "permits": []});
         let r = match req["op"].as_str()? {
             "chats.list" if req["args"]["all"] == true => json!([view]),
             "chats.list" => json!({"chats": [view], "truncated": true}),
@@ -4211,17 +4231,25 @@ async fn chats_are_strict() {
     let r = send(
         h.addr,
         "GET",
-        &format!("/api/chats/events?id={ID}&after=0"),
+        &format!("/api/chats/events?id={ID}&after=0&before="),
         &l.get(),
         "",
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.json()["events"][0]["text"], "hi");
+    assert_eq!(h.core.last()["args"], json!({"id": ID, "after": 0}));
+    let path = format!("/api/chats/events?id={ID}&after=0&before=9007199254740991");
+    let r = send(h.addr, "GET", &path, &l.get(), "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        h.core.last()["args"],
+        json!({"id": ID, "after": 0, "before": 9007199254740991u64})
+    );
     let r = send(
         h.addr,
         "GET",
-        &format!("/api/chats/events?id={ID}&after=9"),
+        &format!("/api/chats/events?id={ID}&after=9&before="),
         &l.get(),
         "",
     )
@@ -4263,13 +4291,18 @@ async fn chats_are_strict() {
         "/api/chats".to_string(),
         "/api/chats?status=closed".into(),
         "/api/chats?status=all&status=open".into(),
-        format!("/api/chats/events?id={upper}&after=0"),
-        format!("/api/chats/events?id={{{ID}}}&after=0"),
-        format!("/api/chats/events?id={ID}&after=-1"),
-        format!("/api/chats/events?id={ID}&after=00"),
-        format!("/api/chats/events?id={ID}&after=9007199254740992"),
+        format!("/api/chats/events?id={upper}&after=0&before="),
+        format!("/api/chats/events?id={{{ID}}}&after=0&before="),
+        format!("/api/chats/events?id={ID}&after=-1&before="),
+        format!("/api/chats/events?id={ID}&after=00&before="),
+        format!("/api/chats/events?id={ID}&after=9007199254740992&before="),
         format!("/api/chats/events?id={ID}"),
-        format!("/api/chats/events?id={ID}&after=0&x=1"),
+        format!("/api/chats/events?id={ID}&after=0"),
+        format!("/api/chats/events?id={ID}&after=&before=1"),
+        format!("/api/chats/events?id={ID}&after=0&before=&x=1"),
+        format!("/api/chats/events?id={ID}&after=0&before=0"),
+        format!("/api/chats/events?id={ID}&after=0&before=-1"),
+        format!("/api/chats/events?id={ID}&after=0&before=9007199254740992"),
         "/api/chats/threads".to_string(),
         format!("/api/chats/threads?id={upper}"),
         format!("/api/chats/threads?id=..%2F{ID}"),
@@ -4469,6 +4502,84 @@ async fn chats_are_strict() {
         assert_eq!(r.status, 200, "{path}: {}", r.body);
         assert_eq!(h.core.last()["op"], op);
     }
+}
+
+/// SSH 登入：body 的繞過案例不到 core；回應以固定結構轉送 (core 多給的欄位，例如私鑰，502)
+#[tokio::test]
+async fn ssh_logins_are_strict() {
+    const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILZ4FXtKVw/c4NjSRemdcUTpaIT+xe0ITOYSmHpG9lg5";
+    let extra = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let e = extra.clone();
+    let h = start_with(Arc::new(move |req: &Value| {
+        let mut key = json!({"name": "prod", "destinations": ["deploy@prod.example.com:22"],
+            "fingerprint": "SHA256:x", "authorized_key": "restrict,pty ssh-ed25519 AAAA uran-prod"});
+        if e.load(std::sync::atomic::Ordering::SeqCst) {
+            key["private_key"] = json!("private-key-material");
+        }
+        let r = match req["op"].as_str()? {
+            "ssh.scan" => json!({"host_key": KEY, "fingerprint": "SHA256:x", "gitlab": false}),
+            "ssh.add" => json!({"key": key, "start": true}),
+            "ssh.remove" => json!({}),
+            _ => return default_answer()(req),
+        };
+        reply_ok(req, r)
+    }))
+    .await;
+    let l = login(h.addr).await;
+    let add = |k: &str, v: Value| {
+        let mut a = json!({"name": "prod", "environment": "default", "user": "deploy",
+            "host": "prod.example.com:22", "host_key": KEY});
+        a[k] = v;
+        a.to_string()
+    };
+    let n = h.core.ops().len();
+    let (scan, added, remove) = (
+        "/api/environments/ssh/scan",
+        "/api/environments/ssh/add",
+        "/api/environments/ssh/remove",
+    );
+    for (path, body) in [
+        (scan, r#"{"host":"127.0.0.1:22"}"#.to_string()),
+        (scan, r#"{"host":"localhost:22"}"#.into()),
+        (scan, r#"{"host":"169.254.169.254:80"}"#.into()),
+        (scan, r#"{"host":"10.231.0.10:22"}"#.into()),
+        (scan, r#"{"host":"Prod.example.com:22"}"#.into()),
+        (scan, r#"{"host":"prod.example.com"}"#.into()),
+        (scan, r#"{"host":"-oProxyCommand=x:22"}"#.into()),
+        (scan, r#"{"host":"a.example:22","host":"b.example:22"}"#.into()),
+        (scan, r#"{"host":["a.example:22"]}"#.into()),
+        (added, add("name", json!("../github"))),
+        (added, add("environment", json!("Default"))),
+        (added, add("user", json!("*"))),
+        (added, add("user", json!("a,b"))),
+        (added, add("host", json!("*.example.com:22"))),
+        (added, add("host_key", json!(format!("{KEY}\n* {KEY}")))),
+        (added, add("host_key", json!(format!("@cert-authority {KEY}")))),
+        (added, add("private_key", json!("x"))),
+        (remove, r#"{"name":"../github"}"#.into()),
+        (remove, r#"{"name":"prod","force":true}"#.into()),
+        (remove, "{}".into()),
+    ] {
+        let r = send(h.addr, "POST", path, &l.post(), &body).await;
+        assert_eq!(r.status, 400, "{path} {body}: {}", r.body);
+    }
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+    let r = send(h.addr, "POST", scan, &l.post(), r#"{"host":"prod.example.com:22"}"#).await;
+    assert_eq!(
+        (r.status, r.json()["host_key"].as_str()),
+        (200, Some(KEY)),
+        "{}",
+        r.body
+    );
+    let r = send(h.addr, "POST", added, &l.post(), &add("name", json!("prod"))).await;
+    assert_eq!((r.status, r.json()["start"].as_bool()), (200, Some(true)), "{}", r.body);
+    let r = send(h.addr, "POST", remove, &l.post(), r#"{"name":"prod"}"#).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(h.core.last()["op"], "ssh.remove");
+    extra.store(true, std::sync::atomic::Ordering::SeqCst);
+    let r = send(h.addr, "POST", added, &l.post(), &add("name", json!("prod"))).await;
+    assert_eq!(r.status, 502, "{}", r.body);
+    assert!(!r.body.contains("private-key-material"));
 }
 
 /// 私有 registry、repo 登記的刪除、設定遷移：body 的繞過案例 (大小寫、路徑穿越、未知欄位、重複的 key、型別混淆、

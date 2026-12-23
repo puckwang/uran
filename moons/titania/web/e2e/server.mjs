@@ -272,7 +272,11 @@ function initialSchedules() {
 }
 
 const state = {
+  /** 前端的 build id (`/__e2e/build` 換掉，模擬更新 uran) */
+  build: "0123456789abcdef",
   schedules: initialSchedules(),
+  /** SSH 登入的 key (environment 是它的環境) */
+  ssh: [],
   /** /api/schedules/save、act 收到的 body */
   scheduleCalls: [],
   /** 已刪除的 mirror (專案 id) */
@@ -696,7 +700,7 @@ function overview() {
 
 function send(res, status, body, extra = {}) {
   const data = body === undefined ? "" : JSON.stringify(body);
-  res.writeHead(status, { ...securityHeaders(randomBytes(16).toString("base64")), "Content-Type": "application/json", ...extra });
+  res.writeHead(status, { ...securityHeaders(randomBytes(16).toString("base64")), "X-Uran-Build": state.build, "Content-Type": "application/json", ...extra });
   res.end(data);
 }
 
@@ -748,7 +752,7 @@ const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex")
 
 async function serveIndex(res) {
   const nonce = randomBytes(16).toString("base64");
-  let html = await readFile(join(DIST, "index.html"), "utf8");
+  let html = (await readFile(join(DIST, "index.html"), "utf8")).replace("__URAN_BUILD__", state.build);
   const sri = async (path) => {
     const buf = await readFile(join(DIST, normalize(path)));
     return `sha384-${createHash("sha384").update(buf).digest("base64")}`;
@@ -834,7 +838,16 @@ function chatPush(c, events) {
 function chatEnd(c, text, error = false) {
   chatPush(c, [{ kind: "turn_end", text, ...(error ? { error: true } : {}), duration_ms: 1234 }]);
   c.view.state = error ? "failed" : "idle";
-  c.view.permit = null;
+  c.view.permits = [];
+}
+
+/** 權限詢問：每個指令一個 (同時等待)；queued 是同一批之後、Agent 還沒問到的 (只列出，沒有事件) */
+function chatAsk(c, commands, queued = []) {
+  const permit = (command, more = {}) => ({ request_id: randomUUID(), tool: "Bash", input: JSON.stringify({ command }, null, 2), truncated: false, sha256: "a".repeat(64), expires_ms: Date.now() + 10 * 60_000, ...more });
+  const asked = commands.map((x) => permit(x));
+  chatPush(c, asked.map((x) => ({ kind: "permit", tool: x.tool, input: x.input, request_id: x.request_id })));
+  c.view.state = "waiting";
+  c.view.permits = [...asked, ...queued.map((x) => permit(x, { queued: true }))];
 }
 
 /** 一個回合：第一回合跑到權限詢問 (npm test)；之後的回合直接回覆 */
@@ -850,9 +863,13 @@ function chatTurn(c, text) {
       const multi = text.includes("複選");
       const questions = [{ question: "要用哪種格式？", header: "格式", options: [{ label: "CSV", description: "Excel 可直接開" }, { label: "JSON" }], multiSelect: false }];
       if (multi) questions.push({ question: "要哪些欄位？", header: "欄位", options: [{ label: "日期" }, { label: "金額" }, { label: "備註" }], multiSelect: true });
+      // 「分開」：每題各呼叫一次
+      const calls = text.includes("分開") ? questions.map((q) => [q]) : [questions];
       chatPush(c, [
-        { kind: "tool_use", tool: "AskUserQuestion", input: JSON.stringify({ questions }, null, 2) },
-        { kind: "tool_result", text: "The question and its options are now shown to the user in the WebUI.", error: true },
+        ...calls.flatMap((qs) => [
+          { kind: "tool_use", tool: "AskUserQuestion", input: JSON.stringify({ questions: qs }, null, 2) },
+          { kind: "tool_result", text: "The question and its options are now shown to the user in the WebUI.", error: true },
+        ]),
         { kind: "text", text: "請在上面選一個。" },
       ]);
       chatEnd(c, "請在上面選一個。");
@@ -868,9 +885,12 @@ function chatTurn(c, text) {
     // 長的權限詢問 (輸入超過 30 行)
     if (text === "長輸出") {
       const command = Array.from({ length: 60 }, (_, i) => `echo ${i}`).join("\n");
-      chatPush(c, [{ kind: "permit", tool: "Bash", input: JSON.stringify({ command }) }]);
-      c.view.state = "waiting";
-      c.view.permit = { request_id: randomUUID(), tool: "Bash", input: JSON.stringify({ command }), truncated: false, sha256: "a".repeat(64), expires_ms: Date.now() + 10 * 60_000 };
+      chatAsk(c, [command]);
+      return;
+    }
+    // 平行的詢問：兩個同時等待，一個還沒輪到
+    if (text === "平行詢問") {
+      chatAsk(c, ["npm run lint", "npm run typecheck"], ["npm run build"]);
       return;
     }
     if (turn === 1) {
@@ -878,10 +898,8 @@ function chatTurn(c, text) {
         { kind: "text", text: "先看報表頁的結構，再加上**匯出**。" },
         { kind: "tool_use", tool: "Read", input: JSON.stringify({ file_path: "src/pages/Report.tsx" }, null, 2) },
         { kind: "tool_result", text: "export function Report() {\n\treturn null;\n}" },
-        { kind: "permit", tool: "Bash", input: JSON.stringify({ command: "npm test -- csv" }, null, 2) },
       ]);
-      c.view.state = "waiting";
-      c.view.permit = { request_id: randomUUID(), tool: "Bash", input: JSON.stringify({ command: "npm test -- csv" }, null, 2), truncated: false, sha256: "a".repeat(64), expires_ms: Date.now() + 10 * 60_000 };
+      chatAsk(c, ["npm test -- csv"]);
     } else {
       chatPush(c, [{ kind: "text", text: `已處理：${text}` }]);
       chatEnd(c, `已處理：${text}`);
@@ -921,7 +939,7 @@ function seedCoordinator() {
   let n = 0;
   const id = () => `00000000-0000-4000-8000-${String(++n).padStart(12, "0")}`;
   const chat = (agent, title, st, ago, extra = {}) => ({
-    view: { id: id(), agent, environment: agent === "reviewer" ? "web" : "default", origin: "web", state: st, task_id: null, title, turn: 1, created_ms: now - 120 * min, updated_ms: now - ago * min, permit: null, parent: null, report: null, ...extra },
+    view: { id: id(), agent, environment: agent === "reviewer" ? "web" : "default", origin: "web", state: st, task_id: null, title, turn: 1, created_ms: now - 120 * min, updated_ms: now - ago * min, permits: [], parent: null, report: null, ...extra },
     events: [],
   });
   const ev = (c, list) => {
@@ -955,13 +973,13 @@ function seedCoordinator() {
     { kind: "turn_end", turn: 4, text: "目前進度已整理", duration_ms: 4_000 },
   ]);
   const p = main.view.id;
-  const t1 = chat("main", "在報表頁加上匯出 CSV", "waiting", 2, { parent: p, turn: 1, permit: { request_id: randomUUID(), tool: "Bash", input: JSON.stringify({ command: "npm test -- csv" }, null, 2), truncated: false, sha256: "a".repeat(64), expires_ms: now + 8 * min } });
+  const t1 = chat("main", "在報表頁加上匯出 CSV", "waiting", 2, { parent: p, turn: 1, permits: [{ request_id: randomUUID(), tool: "Bash", input: JSON.stringify({ command: "npm test -- csv" }, null, 2), truncated: false, sha256: "a".repeat(64), expires_ms: now + 8 * min }] });
   ev(t1, [
     { kind: "user", from: "main", text: "在報表頁加上匯出 CSV，檔名含日期，補測試" },
     { kind: "text", text: "先看報表頁的結構，再加上**匯出**。" },
     { kind: "tool_use", tool: "Edit", input: JSON.stringify({ file_path: "src/pages/Report.tsx" }, null, 2) },
     { kind: "tool_result", text: "ok" },
-    { kind: "permit", tool: "Bash", input: JSON.stringify({ command: "npm test -- csv" }, null, 2) },
+    { kind: "permit", tool: "Bash", input: JSON.stringify({ command: "npm test -- csv" }, null, 2), request_id: t1.view.permits[0].request_id },
   ]);
   const t2 = chat("auto-1", "修登入 30 分鐘就逾時", "running", 0, { parent: p, turn: 2, report: { status: "note", summary: "找到原因：session TTL 用了分鐘當秒", ts_ms: now - 20 * min }, plan: { done: 2, total: 4, current: "修正並補測試 <img src=x onerror=alert(1)>", steps: [{ text: "重現逾時", status: "completed" }, { text: "找出 TTL 的單位錯誤", status: "completed" }, { text: "修正並補測試 <img src=x onerror=alert(1)>", status: "in_progress" }, { text: "開 MR", status: "pending" }] } });
   ev(t2, [{ kind: "user", from: "main", text: "修登入 30 分鐘就逾時的 bug，應為 8 小時" }, { kind: "text", text: "TTL 單位寫錯，已修正。" }, { kind: "turn_end", text: "failed: timeout", error: true, duration_ms: 900_000 }, { kind: "user", turn: 2, from: "main", text: "只跑 npm test -- auth，失敗就回報錯誤訊息" }, { kind: "tool_use", turn: 2, tool: "Bash", input: JSON.stringify({ command: "npm test -- auth" }, null, 2) }]);
@@ -1001,6 +1019,12 @@ async function chatsApi(path, method, url, req, res) {
     const c = chatOf(url.searchParams.get("id"));
     if (!c) return send(res, 409, { error: "no such chat" });
     const after = Number(url.searchParams.get("after"));
+    const before = url.searchParams.get("before");
+    if (before === null) return send(res, 400, { error: "missing parameter", field: "query" });
+    if (before !== "") {
+      const older = c.events.filter((e) => e.seq > after && e.seq < Number(before));
+      return send(res, 200, { chat: c.view, events: older.slice(-(c.page ?? 200)), more: older.length > (c.page ?? 200) });
+    }
     const rest = c.events.filter((e) => e.seq > after);
     return send(res, 200, { chat: c.view, events: rest.slice(0, 200), more: rest.length > 200 });
   }
@@ -1047,7 +1071,7 @@ async function chatsApi(path, method, url, req, res) {
       title = t.title;
     }
     const id = randomUUID();
-    const c = { view: { id, agent: b.agent, environment: agent.environment, origin: "web", state: "running", task_id: b.task_id ?? null, title, turn: 0, created_ms: Date.now(), updated_ms: Date.now(), permit: null }, events: [] };
+    const c = { view: { id, agent: b.agent, environment: agent.environment, origin: "web", state: "running", task_id: b.task_id ?? null, title, turn: 0, created_ms: Date.now(), updated_ms: Date.now(), permits: [] }, events: [] };
     state.chats.push(c);
     chatTurn(c, typeof b.text === "string" ? b.text : `任務 #${b.task_id}`);
     return send(res, 200, { id });
@@ -1066,10 +1090,10 @@ async function chatsApi(path, method, url, req, res) {
   }
   if (path === "/api/chats/stop") {
     if (c.view.state !== "running" && c.view.state !== "waiting") return send(res, 409, { error: "the chat has no running turn" });
-    if (c.view.permit) chatPush(c, [{ kind: "permit", tool: c.view.permit.tool, allow: false }]);
+    chatPush(c, c.view.permits.filter((p) => !p.queued).map((p) => ({ kind: "permit", tool: p.tool, allow: false, request_id: p.request_id })));
     // core 記的停止沒有時間；停止前排入的訊息清除
     chatPush(c, [{ kind: "turn_end", text: "stopped by the user" }]);
-    Object.assign(c.view, { state: "idle", permit: null, queued: [] });
+    Object.assign(c.view, { state: "idle", permits: [], queued: [] });
     return send(res, 200, {});
   }
   if (path === "/api/chats/close") {
@@ -1088,11 +1112,15 @@ async function chatsApi(path, method, url, req, res) {
     return send(res, 200, {});
   }
   if (path === "/api/chats/permit") {
-    if (!c.view.permit || c.view.permit.request_id !== b.request_id) return send(res, 409, { error: "no such permission prompt" });
-    const tool = c.view.permit.tool;
-    c.view.permit = null;
+    const p = c.view.permits.find((x) => x.request_id === b.request_id);
+    if (!p) return send(res, 409, { error: "no such permission prompt" });
+    const tool = p.tool;
+    c.view.permits = c.view.permits.filter((x) => x !== p);
+    // 先回答的 (還沒輪到)：詢問與回答一起記
+    if (p.queued) chatPush(c, [{ kind: "permit", tool, input: p.input, request_id: p.request_id }]);
+    chatPush(c, [{ kind: "permit", tool, allow: b.allow === true, request_id: p.request_id }]);
+    if (c.view.permits.length > 0) return send(res, 200, {});
     c.view.state = "running";
-    chatPush(c, [{ kind: "permit", tool, allow: b.allow === true }]);
     setTimeout(() => {
       if (b.allow === true) {
         chatPush(c, [
@@ -1330,7 +1358,7 @@ async function handleApi(req, res, url) {
     const name = url.searchParams.get("name") ?? "";
     const a = state.agents[name];
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
-    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], effort: a.effort ?? null, icon: a.icon ?? null, parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, ...(a.notify == null ? {} : { notify: a.notify }), disabled_tools: a.disabled_tools ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], handoff_to: a.handoff_to ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], effort: a.effort ?? null, icon: a.icon ?? null, parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, ...(a.notify == null ? {} : { notify: a.notify }), disabled_tools: a.disabled_tools ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
   }
   if (path === "/api/agents/save" && method === "POST") {
     const b = await readBody(req);
@@ -1346,7 +1374,7 @@ async function handleApi(req, res, url) {
     b.read_gate ??= null;
     b.disabled_tools ??= [];
     // 工作模式的欄位 (modes、thread_depth、approves、effort) 可省略：省略時維持原值
-    const OPTIONAL = ["approves", "conduct", "effort", "modes", "notify", "pending_approvals", "pending_per_action", "thread_depth"];
+    const OPTIONAL = ["approves", "conduct", "effort", "handoff_to", "modes", "notify", "pending_approvals", "pending_per_action", "thread_depth"];
     const keys = Object.keys(b).filter((k) => !OPTIONAL.includes(k)).sort().join(",");
     if (keys !== "compact,compact_tokens,context_1m,coordinates,disabled_tools,environment,icon,model,name,parallel,permission_mode,read_gate,subagent_model") return send(res, 400, { error: "invalid arguments" });
     if (b.modes !== undefined && !(Array.isArray(b.modes) && new Set(b.modes).size === b.modes.length && b.modes.every((m) => m === "coordinate" || m === "tasks"))) return send(res, 400, { error: "invalid value", field: "modes" });
@@ -1435,7 +1463,7 @@ async function handleApi(req, res, url) {
       state.environments.map((e) => ({
         ...e,
         effective_domains: (e.domains_mode === "ignore" ? 0 : state.network.length) + (e.domains_mode === "inherit" ? 0 : e.domains.length),
-        ssh: [],
+        ssh: state.ssh.filter((k) => k.environment === e.name).map(({ environment: _, ...k }) => k),
         effective_packages: (e.packages_mode === "ignore" ? 0 : state.packages.length) + (e.packages_mode === "inherit" ? 0 : e.npm.length + e.nuget.length + e.pypi.length),
         agents: Object.entries(state.agents)
           .filter(([, a]) => a.environment === e.name)
@@ -1514,6 +1542,27 @@ async function handleApi(req, res, url) {
     const waiting = state.outdated.filter((o) => o.sessions > 0).map((o) => o.environment);
     state.outdated = state.outdated.filter((o) => o.sessions > 0);
     return send(res, 200, { applied, waiting });
+  }
+  if (path === "/api/environments/ssh/scan" && method === "POST") {
+    const b = await readBody(req);
+    if (Object.keys(b).join() !== "host" || !/^[a-z0-9.-]+:[1-9][0-9]*$/.test(b.host)) return send(res, 400, { error: "invalid value", field: "host" });
+    if (b.host.startsWith("down.")) return send(res, 409, { error: "no SSH host key from this host; check the host and port, or use `uran ssh add`" });
+    return send(res, 200, { host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILZ4FXtKVw/c4NjSRemdcUTpaIT+xe0ITOYSmHpG9lg5", fingerprint: "SHA256:q7Yw0m3R2vN8xKcT5bLhZ1dPfUeJ9sGaXoVi4tMn6Ek", gitlab: b.host.startsWith("gitlab.") });
+  }
+  if (path === "/api/environments/ssh/add" && method === "POST") {
+    const b = await readBody(req);
+    if (Object.keys(b).sort().join() !== "environment,host,host_key,name,user") return send(res, 400, { error: "unknown field" });
+    if (state.ssh.some((k) => k.name === b.name)) return send(res, 409, { error: `${b.name} already exists; remove it first or choose another name` });
+    const start = !state.ssh.some((k) => k.environment === b.environment); // 簽章容器沒在執行
+    const key = { name: b.name, destinations: [`${b.user}@${b.host}`], fingerprint: "SHA256:AMdYok+HjPxf5b29H1WXX0If4lgFDe8WkY1HD6M4sbk", authorized_key: `restrict,pty ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH3pzfECIx2KiY95x5+gLBkwCvwG8c/8ppMOdQQ6SSnk uran-${b.name}` };
+    state.ssh.push({ environment: b.environment, ...key });
+    return send(res, 200, { key, start });
+  }
+  if (path === "/api/environments/ssh/remove" && method === "POST") {
+    const b = await readBody(req);
+    if (!state.ssh.some((k) => k.name === b.name)) return send(res, 409, { error: `no SSH key ${b.name}` });
+    state.ssh = state.ssh.filter((k) => k.name !== b.name);
+    return send(res, 200, {});
   }
   if (path === "/api/environments/rename" && method === "POST") {
     const b = await readBody(req);
@@ -2162,9 +2211,15 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { id: c.view.id });
     }
     // 測試用：白名單、學習模式與 auto 回到初始值 (會改變它們的測試結束後呼叫)
+    if (url.pathname === "/__e2e/build") {
+      state.build = url.searchParams.get("id") ?? "0123456789abcdef";
+      return send(res, 200, {});
+    }
     if (url.pathname === "/__e2e/reset") {
+      state.build = "0123456789abcdef";
       state.drafts = initialDrafts();
       state.schedules = initialSchedules();
+      state.ssh = [];
       state.scheduleCalls = [];
       state.publishedDrafts = [];
       state.failDraft = false;
@@ -2205,26 +2260,33 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/__e2e/streams") return send(res, 200, { open: state.openStreams, count: state.streams.length, last: state.streams.at(-1) ?? [] });
     // 一段閒置的對話與 n 段已封存的
     if (url.pathname === "/__e2e/archived") {
-      const view = (i, st) => ({ id: `10000000-0000-4000-8000-${String(i).padStart(12, "0")}`, agent: "main", environment: "default", origin: "web", state: st, task_id: null, title: `${st === "closed" ? "舊對話" : "對話"} ${i}`, turn: 1, created_ms: Date.now(), updated_ms: Date.now() - i * 1000, permit: null, parent: null, threads: 0 });
+      const view = (i, st) => ({ id: `10000000-0000-4000-8000-${String(i).padStart(12, "0")}`, agent: "main", environment: "default", origin: "web", state: st, task_id: null, title: `${st === "closed" ? "舊對話" : "對話"} ${i}`, turn: 1, created_ms: Date.now(), updated_ms: Date.now() - i * 1000, permits: [], parent: null, threads: 0 });
       state.chats = Array.from({ length: Number(url.searchParams.get("n")) + 1 }, (_, i) => ({ view: view(i, i === 0 ? "idle" : "closed"), events: [] }));
       return send(res, 200, {});
     }
     // 一段 n 筆事件的長對話 (?n=)；?push= 再加幾則回覆
     if (url.pathname === "/__e2e/long") {
       const n = Number(url.searchParams.get("n"));
+      // ?tools=1：最後一則以外都是 tool 呼叫
+      // ?also=1：留著原本的，另加一段 (切換對話用)
+      const also = url.searchParams.get("also") === "1";
       if (n > 0) {
-        const view = { id: "20000000-0000-4000-8000-000000000001", agent: "main", environment: "default", origin: "web", state: "running", task_id: null, title: "長對話", turn: 1, created_ms: Date.now(), updated_ms: Date.now(), permit: null, parent: null, threads: 0 };
-        state.chats = [{ view, events: [] }];
-        chatPush(state.chats[0], Array.from({ length: n }, (_, i) => ({ kind: "text", text: `第 ${i + 1} 則：**重點**與 \`code\`\n\n- 項目一\n- 項目二 https://example.com/${i + 1}` })));
+        const view = { id: also ? "20000000-0000-4000-8000-000000000011" : "20000000-0000-4000-8000-000000000001", agent: "main", environment: "default", origin: "web", state: "running", task_id: null, title: "長對話", turn: 1, created_ms: Date.now(), updated_ms: Date.now(), permits: [], parent: null, threads: 0 };
+        // ?page=：往前讀的一頁只有幾筆 (tool 輸出多時)
+        const size = Number(url.searchParams.get("page")) || undefined;
+        state.chats = [{ view, events: [], page: size }, ...(also ? state.chats : [])];
+        chatPush(state.chats[0], Array.from({ length: n }, (_, i) => url.searchParams.get("tools") && i < n - 1 ? { kind: "tool_use", tool: "Bash", input: `{"command":"echo ${i + 1}"}`, tool_use_id: `t${i + 1}` } : ({ kind: "text", text: `第 ${i + 1} 則：**重點**與 \`code\`\n\n- 項目一\n- 項目二 https://example.com/${i + 1}` })));
       }
       const more = Number(url.searchParams.get("push"));
       const c = state.chats[0];
+      // ?drop=：最舊的幾筆已刪除
+      c.events.splice(0, Number(url.searchParams.get("drop")));
       if (more > 0) chatPush(c, Array.from({ length: more }, (_, i) => ({ kind: "text", text: `新的 ${c.events.length + i + 1}` })));
       return send(res, 200, { id: c.view.id });
     }
     // 測試用：tool 結果帶圖片 (一張可顯示、一張已清除、一張太大) 的對話
     if (url.pathname === "/__e2e/images") {
-      const view = { id: "20000000-0000-4000-8000-000000000002", agent: "main", environment: "default", origin: "web", state: "idle", task_id: null, title: "截圖", turn: 1, created_ms: Date.now(), updated_ms: Date.now(), permit: null, parent: null, threads: 0 };
+      const view = { id: "20000000-0000-4000-8000-000000000002", agent: "main", environment: "default", origin: "web", state: "idle", task_id: null, title: "截圖", turn: 1, created_ms: Date.now(), updated_ms: Date.now(), permits: [], parent: null, threads: 0 };
       state.chats = [{ view, events: [] }];
       const shot = { mime: "image/png", width: SHOT_SIZE[0], height: SHOT_SIZE[1], bytes: SHOT.length, offset: 0, sha256: "0".repeat(64) };
       const none = { mime: "", width: 0, height: 0, bytes: 0, offset: 0, sha256: "" };
@@ -2240,7 +2302,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/__e2e/coordinator") {
       state.chats = seedCoordinator();
       // 可延長的權限詢問 (編輯 CLAUDE.md、.claude/)
-      if (url.searchParams.get("grantable")) for (const c of state.chats) if (c.view.permit) c.view.permit.grantable = "Edit(//workspace/**/CLAUDE.md)";
+      if (url.searchParams.get("grantable")) for (const c of state.chats) for (const p of c.view.permits) p.grantable = "Edit(//workspace/**/CLAUDE.md)";
       // ?mention=1：你與 Agent 的文字提到 Thread (標題、id)，以及不該換的
       if (url.searchParams.get("mention") === "1") {
         const c = state.chats[0];
@@ -2338,7 +2400,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/__e2e/nested") {
       const [, t1, , t3] = state.chats;
       const id = "00000000-0000-4000-8000-000000000090";
-      state.chats.push({ view: { ...t3.view, id, title: "查 limit 的用法", agent: "auto-1", state: "waiting", parent: t3.view.id, threads: 0, report: null, task_id: 51, permit: { ...t1.view.permit, request_id: randomUUID() } }, events: [] });
+      state.chats.push({ view: { ...t3.view, id, title: "查 limit 的用法", agent: "auto-1", state: "waiting", parent: t3.view.id, threads: 0, report: null, task_id: 51, permits: [{ ...t1.view.permits[0], request_id: randomUUID() }] }, events: [] });
       t3.view.threads = 1;
       chatPush(t3, [{ kind: "notice", turn: 2, text: `thread:${id}:waiting\nthread:${id}:approval` }, { kind: "text", turn: 2, text: "等它查完再補留言。" }]);
       t1.view.task_id = 50;

@@ -29,6 +29,8 @@ export interface AgentForm extends Conduct {
   effort: string;
   /** 關掉的內建 tool */
   disabled_tools: string;
+  /** 可以把檔案交給的 Agent：`*` 為全部，空字串為不行 */
+  handoff_to: string;
   coordinate: boolean;
   tasks: boolean;
   /** 可指揮的 Agent：`*` 為全部，空字串為不行 */
@@ -69,6 +71,7 @@ export function agentForm(d: AgentDetail): AgentForm {
     notify: d.notify === false ? "false" : "",
     effort: str(d.effort),
     disabled_tools: joinList(d.disabled_tools ?? []),
+    handoff_to: joinList(d.handoff_to ?? []),
     ...modesForm(modeState(d)),
   };
 }
@@ -83,9 +86,17 @@ export function pendingLoosening(before: AgentForm, after: AgentForm): string[] 
   return keys.filter((k) => of(after, k) > of(before, k)).map((k) => `${agentFieldLabel(k)} ${of(before, k)} → ${of(after, k)} 筆`);
 }
 
+/** 多了可以交接檔案的對象 (放寬，存檔前確認) */
+export function handoffLoosening(before: AgentForm, after: AgentForm): string[] {
+  if (before.handoff_to === ALL_AGENTS) return [];
+  if (after.handoff_to === ALL_AGENTS) return ["全部 Agent"];
+  const had = splitNames(before.handoff_to);
+  return splitNames(after.handoff_to).filter((n) => !had.includes(n));
+}
+
 const num = (v: string) => (v === "" ? null : Number(v));
 
-/** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、conduct、effort、等待中的核准上限改過才送 (舊版 core 不認得) */
+/** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、conduct、effort、交接的對象、等待中的核准上限改過才送 (舊版 core 不認得) */
 export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unknown> {
   const off = splitNames(f.disabled_tools);
   return {
@@ -101,6 +112,7 @@ export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unkn
     read_gate: num(f.read_gate),
     disabled_tools: BUILTIN_TOOLS.filter((t) => off.includes(t)),
     ...modeFields(modeState(fresh), formModes(f)),
+    ...(f.handoff_to === joinList(fresh.handoff_to ?? []) ? {} : { handoff_to: splitNames(f.handoff_to) }),
     ...(f.effort === str(fresh.effort) ? {} : { effort: f.effort || null }),
     ...(f.pending_approvals === str(fresh.pending_approvals) ? {} : { pending_approvals: num(f.pending_approvals) }),
     ...(f.pending_per_action === str(fresh.pending_per_action) ? {} : { pending_per_action: num(f.pending_per_action) }),
@@ -129,6 +141,7 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   notify: "瀏覽器通知",
   effort: "Effort",
   disabled_tools: "關掉的內建 tool",
+  handoff_to: "可以交接檔案給",
   coordinate: "指揮",
   tasks: "任務佇列",
   coordinates: "可指揮的 Agent",
@@ -151,7 +164,7 @@ export const agentFieldLabel = (k: keyof AgentForm): string => FIELD_LABEL[k];
 export function agentFieldText(k: keyof AgentForm, f: AgentForm): string {
   const v = f[k];
   if (typeof v === "boolean") return v ? "開" : "關";
-  if (k === "coordinates") return v === ALL_AGENTS ? "全部" : v === "" ? "不行" : splitNames(String(v)).join("、");
+  if (k === "coordinates" || k === "handoff_to") return v === ALL_AGENTS ? "全部" : v === "" ? "不行" : splitNames(String(v)).join("、");
   if (k === "approves") return v === "" ? "沒有" : splitNames(String(v)).map(approveLabel).join("、");
   if (k === "approve_model") return APPROVE_MODEL_LABEL[String(v)] ?? String(v);
   if (k === "approve_delay") return `${v} 秒`;

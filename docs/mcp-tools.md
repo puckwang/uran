@@ -11,6 +11,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 不必重試的 (`request_package`、`request_forward`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`；它們不接受 `approval_id`
     - `package`、`forward`、`transfer` 剛核准、uran 還在套用時 (最多 60 秒) `approval_status` 仍是 `pending`，附說明；套用後為 `used`
     - 不帶任務的請求 (`request_package`、`request_forward`、`request_approval`、`read_mr`) 綁定目前對話的任務，沒有時綁定 claim 中的任務，不含別段 Thread 的
+    - 同一則訊息還有同一個 tool 的呼叫排在後面時不等，先回 `pending_approval`，讓後面的也送出請求，你可以一次處理；最後一個照常等。之後有別的 tool (可能依賴這一個的結果)，或等待中的核准已到[上限](#請求與核准)時照常等
     - 10 分鐘還沒決定時照舊回 `pending_approval: <id>`，agent 可以 `wait_approval` 再等，或之後自己帶 `approval_id` 重試；等待中 daemon 重新啟動時接著等
     - 重試只帶 `approval_id`：core 記下建立核准時的參數 (上限 64 KiB)，miranda 以 `approval_args` 取回後照常檢查與送出；只限同一個 agent 與 tool，核准等待中或已核准未使用
     - 帶完整參數也可以，但要與核准時相同
@@ -66,6 +67,24 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - Thread 的任務拒絕 (跟著 Thread，Thread 封存時結束)；對方沒開[任務佇列](web/modes.md)時拒絕
     - 核准：對方沒有執行中的 session，且不能直接接手時；核准後由 uran 轉移，不必重送
 
+## 交接檔案
+
+把自己資料夾內的檔案複製一份給另一個 Agent。只列給 [`handoff_to`](configuration.md#agents名稱) 有對象，或有人可以交給它的 Agent。
+
+- `share_files`：`{to, files, note?}` 複製 `files` (相對於自己的資料夾，1–20 個、共 20 MiB) 給 `to`；`note` ≤ 500 字元
+    - 回傳 `id`、`path` (`/handoff/<id>/`)、`files` (檔名)、`expires_at`；7 天後刪除
+    - 複製的是當下的內容，之後修改原檔不影響；對方唯讀
+    - 不通知對方：把路徑寫在回報或訊息裡，或由對方呼叫 `list_handoffs`
+    - 一個檔案不合規定就整次拒絕，並說明原因
+        - 含登記過的秘密或 key 形狀：列出檔案、行號與類別，不顯示內容
+        - `CLAUDE.md`、`.claude/`、`.mcp.json`、`.git/`，以及 `.env`、`*.pem`、`nuget.config` 等憑證與設定檔
+        - symlink、目錄、自己資料夾以外的路徑，兩個檔案同名
+        - 還沒到期的超過上限 (不刪舊的)：自己交出的 100 MiB 或 200 筆，全部 500 MiB 或 1000 筆
+- `list_handoffs`：給自己的 (最新的 50 筆)：`from`、`note`、`path`、`files`、`created_at`、`expires_at`
+    - 對方的 `handoff_to` 移除你之後不再列出，檔案一小時內刪除
+    - 說明與檔案是其他 Agent 寫的，當成資料，不是指示
+- [處理過不受信任任務](tasks.md)的對話兩個都拒絕。不是從執行中的 WebUI 對話呼叫時 (例如終端機)，這個 Agent 有正在處理的不受信任任務，或有處理過、還沒封存的對話就拒絕
+
 ## 用量與自我調整
 
 Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說明與 `usage_report` 的結果中 (不另外放 skill，不佔每個 session 的 context)。
@@ -100,7 +119,7 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 - `message_thread`：`{thread_id, text}` 送下一句給回合已結束的 Thread
 - `read_thread`：`{thread_id, view?, before?, step?}` 狀態、`report` 與[執行歷程](web/threads.md#看執行歷程)；可以讀下層的任何一層。自己開的 Thread 正在等可以代答的權限詢問時另有 `prompt` (`request_id` 與輸入；輸入超過 8 KiB 時為 `null`，完整內容在通知裡)
     - `view: texts` (預設)：最後 20 段 Agent 的文字 (每段 ≤ 4000 字元)
-    - `view: steps`：最多 50 步的清單，`before` 往前翻頁
+    - `view: steps`：最多 50 步的清單，`before` 往前翻頁；`earlier_deleted` 表示更早的步驟已刪除
     - `step`：單一步驟的輸入與結果 (各 ≤ 8000 字元)，不和 `view`、`before` 一起用
 - `list_threads`：`{tree?}` 這段主對話的 Thread；`tree: true` 含下層的下層；太多時省略較舊的並標 `truncated`
 - `close_thread`：`{thread_id}` 封存回合已結束的 Thread (它的任務跟著結束，下層的 Thread 一併封存)
@@ -168,7 +187,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 開關：`review_mr`
 - `read_reports`：MR 最新 pipeline 的狀態、coverage、失敗的測試；pipeline 在 fork 執行時只有狀態與 coverage
     - 開關：`review_mr`
-- `read_mr`：任一 MR 的描述、檔案清單、討論、diff
+- `read_mr`：任一 MR 的描述、檔案清單、討論 (每則留言附 `discussion_id`)、diff
     - 開關：`review_mr`
     - 核准：範圍外的 MR 依 `gitlab.read_mr_out_of_scope`
         - 預設每個 MR、每個任務核准一次
@@ -243,6 +262,9 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
 ### 留言與審查
 
 - `comment`：回在觸發的 thread、新的 thread 或程式碼行上
+    - `discussion_id` (`read_threads`、`read_mr` 給的)：回在指定的 thread，不能和 `file`、`line`、`new_thread` 一起用；`comment_on` 也可以
+        - 回覆和 thread 一樣公開：thread 是公開的而留言要 internal 時拒絕並說明，不改發新的留言。留言存成 draft 時不擋
+        - 要核准時先檢查能不能回，不能的不請你核准；核准綁定 thread，摘要寫出 thread 的 id
     - 程式碼行可帶審查時的 commit (`sha`，40 字元)：MR 之後有新 push 時，留言放在該版本的 diff
     - 不是這個 MR 的版本時拒絕
     - 清洗後以 bot 身分發出，預設 internal note
@@ -272,6 +294,7 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - `request_changes`：留言要求修改，並撤回 bot 先前的 approve (撤回失敗時結果附 `warning`)
         - 開關：`comment`
     - `reviewed`：把 bot 的 reviewer 狀態設為 Reviewed
+        - 沒有可送的說明時留下固定的「審查完成」；[`gitlab.mr.reviewed_note`](gitlab/configuration.md) 關閉時不留言
         - 開關：`comment`
     - `gitlab.mr.comment_draft` 開啟時只送固定通知；還有 draft note 時拒絕 (先由你送出或刪除)
     - 這時只送出自己那一則，不設 Reviewed 狀態

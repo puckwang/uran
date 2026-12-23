@@ -18,7 +18,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | GitLab | `#/gitlab[?kind=&state=&project=&q=&item=]` | 讀寫 MR、Issue 與留言，指派給 Agent，見 [GitLab 頁](gitlab.md) |
 | 核准 | `#/approvals[?status=&kind=&agent=&q=]` | 處理 agent 的核准請求 |
 | 環境 | `#/environments` | 環境清單、listen 的 port、轉送 (設定 → 管理環境) |
-| 環境頁 | `#/environments/<名稱>` | 一個環境的網域、套件、容器、Claude 設定 |
+| 環境頁 | `#/environments/<名稱>` | 一個環境的網域、套件、容器、SSH 登入、Claude 設定 |
 | | `#/environments/_new` | 新增環境 |
 | 稽核紀錄 | `#/audit/<分頁>[?q=<關鍵字>]` | 主機稽核、Prospero 紀錄、log |
 | 設定 | `#/settings/<分頁>` | 設定鍵、權限、白名單、Secret、Claude 設定、維護 |
@@ -133,6 +133,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
   - Permission mode：沿用 settings.json、`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`，見 [`permission_mode`](../configuration.md#agents名稱)。改成較寬鬆的 mode 時稽核記 `loosening`。選 `plan` 時以 `!` 提示任務做不完 (只能提出計畫)。
 - Context：自動壓縮 (開啟、關閉，見 `compact`)、壓縮的 context 容量 (預設 400k、100k–500k、1M)、1M context、大檔分段讀 (預設、關閉、10k–100k bytes)，見 [`agents.<名稱>`](../configuration.md#agents名稱)。
 - Tool：勾選要從這個 Agent 拿掉的 Claude Code 內建 tool，見 [`disabled_tools`](../configuration.md#agents名稱)。重新打開時稽核記 `loosening`。
+    - 交接檔案：可以把檔案交給誰 (不行、勾選的、全部，最多 16 個)，見 [`handoff_to`](../configuration.md#agents名稱)。多了對象時先確認，稽核記 `loosening`；只在改過時送出
 - 模式、執行、Context、Tool 共用一個「儲存 Agent 設定」。
 - 編輯 `/workspace/<agent>/CLAUDE.md` 與 Tool 權限 `settings.json`。儲存時帶開頁時內容的 SHA-256；之後檔案被改過 (例如 Agent 自己修改) 就拒絕，不蓋掉別人的修改。
 - 打開頁面不啟動 Environment 的容器：容器沒在執行或被誘餌鎖住時，`CLAUDE.md` 顯示原因並停用編輯，開始 session 後重新整理才看得到內容；編輯到一半時停止的，草稿留著，照常可以儲存；其他設定照常顯示。
@@ -158,8 +159,8 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
     - Agent 以頭像 (名稱的第一個字或設定的圖示，顏色由名稱決定) 與名稱區分。
     - 輸入框：Enter 送出，Shift+Enter 換行，輸入法組字中的 Enter 不送出。回合進行中仍可輸入，送出的排入 (最多 5 則)，顯示在輸入框上方，可逐則取消；回合結束後合併送出。還沒送出的文字換頁後仍在 (新對話的第一句也是)，只留在記憶體，登出或重新整理時清除。
     - 已封存的對話沒有輸入框，原位置為「取消封存」。
-    - 權限詢問顯示在對話內，按「允許」或「拒絕」，並顯示剩餘時間。
-    - 鍵盤焦點：送出後離開輸入框，失敗時回到輸入框；回答權限詢問後在那張卡片；開啟右分割時在 Thread 的標題，關閉後回到原來的卡片。
+    - 權限詢問列在對話最後，按「允許」或「拒絕」，並顯示剩餘時間；兩個以上時可以「全部允許」，見[一次回答多個](chats.md#一次回答多個)。回答後回到對話中原本的位置。
+    - 鍵盤焦點：送出後離開輸入框，失敗時回到輸入框；回答權限詢問後在那張卡片 (已移到對話中)；開啟右分割時在 Thread 的標題，關閉後回到原來的卡片。
     - 捲動：在底部時跟著最新內容；往上看時不捲，右下角顯示「回到最新」，有新內容時為「有新內容」，有權限詢問時為「等你回答」。往上看時新內容不移走正在看的。送出訊息後回到最新；展開內容時停在原處。
     - 訊息清單為 `role="log"`，螢幕閱讀器讀出新加入的內容 (載入與「顯示較早的」不讀)。
 - **主對話與 Thread**：主對話中開出的 Thread 為卡片 (頭像、標題、「任務 #N · Agent · model · effort」、狀態、計畫的勾選清單；執行中的預設展開，其他收起只顯示「n/m」)。主對話右側為 Thread 面板 (預設收起，有等你處理的 Thread 時自動打開；卡片只顯示進行中的那一項與「還有 n 項 · 展開」)；點 Thread 時以左右分割在右側開啟 (`?side=`)，中間的分隔線可拖曳或以方向鍵調整寬度 (320–960 px，存在這個瀏覽器；主對話至少留 480 px，不夠寬時各一半)，「⋯ → 開成整頁」切換成整頁。Thread 的頁面左上角有「< 主對話」。見 [Thread](threads.md#對話頁)。
@@ -259,6 +260,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
     - 內容超過 8 行，卡片上收合了一部分的
     - 由看板或總覽核准的 (摘要只有一行)；沒有內容的高風險操作改用下一項的確認，它列出全部欄位
 - 其他高風險的核准先確認，取消時不送出。
+- 「核准這 N 筆」：這一頁有兩筆以上不必個別確認的待核准時顯示，在對話框列出每一筆的編號、類型與摘要後才送出；逐筆核准，各寫一筆稽核，失敗的列出原因。不含高風險、回覆、要看全文的，以及主對話正在代核准的。
 - 處理一筆後清單往上移，500 ms 內按鈕停用，避免連按時核准到下一筆；鍵盤焦點移到下一筆的標題 (沒有時為上一筆)。總覽的待核准卡片也一樣。
 - 關鍵字 `#<編號>` 只找那一筆。
 - 處理後的訊息寫編號、動作、Agent，例如 `已核准 #12 推送 (main)`，附「在稽核查看」(任務事件的 `approval_approved <id>`、`approval_denied <id>`)。
@@ -299,12 +301,18 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 ### Environment 頁
 
-- 頂端的區段導覽：網域、套件、容器、Claude 設定 (新增時沒有)。
+- 頂端的區段導覽：網域、套件、容器、SSH 登入、Claude 設定 (新增時沒有)。
 - 設定：網域、套件、清單外的套件請求、容器的生命週期與閒置分鐘數。名稱只在新增時設定，不能與既有的同名。有未儲存的變更時，儲存列固定在底部。不含 CLAUDE.md，它在 Claude 設定區段另外儲存。
 - 新增含子網域或 `*` 的項目，或由「只用自己的」改成也用全域白名單時，儲存前先確認。
 - 繼承全域時清單停用，不檢查，不合格的清單不送出。生命週期為「一直執行」時閒置分鐘數停用、不檢查。
 - 改名：規則同 [`uran env rename`](../cli/agents.md#uran-env)。`default` 不能改名，暫時轉送與對話跟著改名。
 - 刪除：輸入 Environment 名稱確認，永久與暫時轉送、`~/.uran/environments/<名稱>/` 一併移除。規則同 [`uran env remove`](../cli/agents.md#uran-env)：`default`、有 Agent 使用、被誘餌鎖住的不能刪除。
+- SSH 登入：建立後才有，加入與移除立即生效，不必按「儲存環境設定」。表格列出名稱、能登入的主機、公鑰指紋，可看公鑰、移除。
+  - 加入主機分三步：填帳號、主機、port、名稱；核對 uran 抓到的主機指紋；把顯示的公鑰加到主機的 `authorized_keys`。第二步按「指紋相同，加入」才產生 key，之前取消不留下任何東西。
+  - 主機是設定的 GitLab 時，第二步提醒 push 不經過秘密掃描與核准。
+  - 所有 Environment 都還沒有 key 時，第二步說明 [`ssh` 指令的預設](../cli/ssh.md#行為)對所有 Environment 改為 `notify`。
+  - 簽章容器沒有在執行時 (例如第一把 key)，第三步提醒先在終端機執行 `uran start`。
+  - 移除前確認；所有 Agent 的網路會中斷幾秒，主機 `authorized_keys` 的那一行要自己刪除。
 - Claude 設定：建立後才有。編輯 Environment 層的 `CLAUDE.md`、`settings.json`，高風險欄位要確認。
 - [讓 Agent 修改](components.md#共用元件)期間停用 Claude 設定的編輯。結束後在環境清單標示「Claude 設定待檢視」。
 

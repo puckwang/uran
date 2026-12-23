@@ -106,6 +106,8 @@ mod m2026122210;
 mod m2026122211;
 #[path = "2026122301_notice_chat.rs"]
 mod m2026122301;
+#[path = "2026122330_handoffs.rs"]
+mod m2026122330;
 
 pub struct Migration {
     pub id: i64,
@@ -160,6 +162,7 @@ pub const ALL: &[Migration] = &[
     m2026122205::MIGRATION,
     m2026122210::MIGRATION,
     m2026122211::MIGRATION,
+    m2026122330::MIGRATION,
     m2026122301::MIGRATION,
 ];
 

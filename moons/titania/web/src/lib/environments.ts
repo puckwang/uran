@@ -18,6 +18,9 @@ function addedGlobal(before: EnvLists, after: EnvLists): string[] {
   return [added("domains") ? "全域的網域白名單" : "", added("npm") ? "全域的套件白名單" : ""].filter(Boolean);
 }
 
+/** 能登入的 `帳號@主機:port` (多把 key 可以有同一個目的地) */
+export const sshLogins = (e: Pick<EnvironmentView, "ssh">): string[] => [...new Set(e.ssh.flatMap((k) => k.destinations))];
+
 /** 儲存環境前要確認的放寬 (同全域白名單與 CLI 的 `--yes`)：改成也用全域白名單、新增含子網域或 `*` 的項目 */
 export function wideAdditions(before: EnvLists, after: EnvLists): string[] {
   const wide = (k: (typeof KINDS)[number], x: string) => (k === "domains" ? x.startsWith(".") || splitPort(x).port !== null : x.includes("*"));
@@ -39,7 +42,7 @@ export function moveWidens(from: (EnvLists & Pick<EnvironmentView, "ssh">) | und
       const more = own(to, k).filter((x) => !own(from, k).includes(x));
       return more.length === 0 ? [] : [`${LABEL[k]} ${more.slice(0, MAX_LISTED).join("、")}${more.length > MAX_LISTED ? ` 等 ${more.length} 個` : ""}`];
     }),
-    ...to.ssh.filter((x) => !from.ssh.includes(x)).map((x) => `SSH 登入 ${x}`),
+    ...sshLogins(to).filter((x) => !sshLogins(from).includes(x)).map((x) => `SSH 登入 ${x}`),
   ];
 }
 

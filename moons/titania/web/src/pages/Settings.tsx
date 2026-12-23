@@ -26,7 +26,7 @@ import { buildChanges, changedRows, checkSecret, configClash, draftOf, draftText
 import { rebase, type ServerDraft } from "../lib/serverDraft";
 import { useTick } from "../lib/stamp";
 import { useTight } from "../lib/viewport";
-import { useSecret, useUnsavedDraft } from "../lib/unsaved";
+import { useSecret, useUnsavedDraft, useVolatile } from "../lib/unsaved";
 import { useAction, useApi } from "../lib/useApi";
 import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
 import { QueueAgents, WorkModes } from "./WorkModes";
@@ -135,6 +135,7 @@ function Network() {
   const action = useAction();
   const [adding, setAdding] = useState(false);
   const [domain, setDomain] = useState("");
+  useVolatile(domain !== "");
   const [sub, setSub] = useState(false);
   const [errors, setErrors] = useState<Errors>({});
   /** 確認中的暫停 (只有會切斷連線的) */
@@ -315,6 +316,7 @@ function Packages() {
   const [adding, setAdding] = useState(false);
   const [eco, setEco] = useState<Ecosystem>("npm");
   const [name, setName] = useState("");
+  useVolatile(name !== "");
   const [errors, setErrors] = useState<Errors>({});
 
   const close = () => {
@@ -710,6 +712,7 @@ function LearnReview({ review, busy, onApply, onDiscard, onCancel }: { review: L
   const [eco, setEco] = useState<LearnEco>("all");
   const [q, setQ] = useState("");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  useVolatile(selected.size > 0);
   const visible = useMemo(() => filterCandidates(list, { eco, q }), [list, eco, q]);
   const head = headerState(visible, selected);
   const picked = pickedPackages(list, selected);
@@ -1162,6 +1165,7 @@ function DbForward({ enabled }: { enabled: boolean }) {
   const fwd = useApi<ForwardView[]>("/api/forwards", POLL);
   const act = useAction();
   const [port, setPort] = useState(String(DB_FORWARD_PORT));
+  useVolatile(port !== String(DB_FORWARD_PORT));
   const [portErr, setPortErr] = useState<string | null>(null);
   const [ask, setAsk] = useState<"temporary" | "permanent" | "stop" | null>(null);
   /** 按下的那顆 (只有它轉圈)：永久轉送或停止某個 port */

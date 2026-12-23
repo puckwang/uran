@@ -36,11 +36,15 @@ pub fn run(ctx: &mut Context, cmd: SshCmd) -> Result<()> {
     match cmd {
         SshCmd::List => {
             for (name, k) in &ctx.cfg.ssh {
-                let state = match secrets::get(&ctx.home, &secret(name))? {
-                    Some(line) => ssh::fingerprint(&line)?,
-                    None => "no key".into(),
+                let (state, public) = match secrets::get(&ctx.home, &secret(name))? {
+                    Some(line) => (ssh::fingerprint(&line)?, ssh::authorized_key(name, &line)?),
+                    None => ("no key".into(), String::new()),
                 };
-                println!("{name}\t{}\t{}\t{state}", k.environment, k.destinations.join(" "));
+                println!(
+                    "{name}\t{}\t{}\t{state}\t{public}",
+                    k.environment,
+                    k.destinations.join(" ")
+                );
             }
             Ok(())
         }
@@ -93,8 +97,7 @@ pub fn run(ctx: &mut Context, cmd: SshCmd) -> Result<()> {
                  its authorized_keys with `{}`",
                 ssh::AUTHORIZED_KEYS_HINT
             );
-            let gitlab = crate::config::gitlab_host(&ctx.cfg.gitlab.url).map(|h| h.split(':').next().unwrap_or(h));
-            if gitlab.is_some_and(|g| dests.iter().any(|d| d.host == g)) {
+            if dests.iter().any(|d| is_gitlab(&ctx.cfg, &d.host)) {
                 println!("warning: this is your GitLab host: pushes over SSH skip uran's secret scan and approvals");
             }
             if !yes {
@@ -121,7 +124,7 @@ pub fn run(ctx: &mut Context, cmd: SshCmd) -> Result<()> {
             )?;
             if first {
                 println!("run `uran start` to add the SSH client and the signing container");
-            } else if let Err(e) = load(ctx, &env).and_then(|()| super::services::signer_changed(ctx, &env, &before)) {
+            } else if let Err(e) = added(ctx, &env, &before) {
                 eprintln!("[uran] {}; the core daemon tries again within 30 s", e.0);
             }
             Ok(())
@@ -150,16 +153,7 @@ pub fn run(ctx: &mut Context, cmd: SshCmd) -> Result<()> {
                 Service::Egress,
                 json!({"key": format!("ssh.{name}"), "op": "remove", "environment": k.environment}),
             )?;
-            // 剩下的 key；沒有時不留簽章容器
-            let rest = if ssh::enabled(&ctx.cfg, &k.environment) {
-                load(ctx, &k.environment).and_then(|()| match &revoked {
-                    Ok(()) => super::services::signer_changed(ctx, &k.environment, &before),
-                    Err(_) => Ok(()),
-                })
-            } else {
-                remove_unused(ctx)
-            };
-            if let Err(e) = revoked.and(rest) {
+            if let Err(e) = removed(ctx, &k.environment, &before, revoked) {
                 eprintln!(
                     "[uran] {}; the key may stay usable until the core daemon removes it (within 30 s, while uran runs)",
                     e.0
@@ -168,6 +162,30 @@ pub fn run(ctx: &mut Context, cmd: SshCmd) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// 設定的 GitLab 主機：以 SSH push 不經 uran 的秘密掃描與核准
+pub fn is_gitlab(cfg: &crate::config::Config, host: &str) -> bool {
+    crate::config::gitlab_host(&cfg.gitlab.url).is_some_and(|h| h.split(':').next() == Some(host))
+}
+
+/// 存檔後把新的 key 載入已在執行的簽章容器。`before`：變更前的 [`stamp`]
+pub fn added(ctx: &Context, env: &str, before: &str) -> Result<()> {
+    load(ctx, env)?;
+    super::services::signer_changed(ctx, env, before)
+}
+
+/// 存檔後載入剩下的 key；沒有時不留簽章容器。`revoked`：[`revoke`] 的結果
+pub fn removed(ctx: &Context, env: &str, before: &str, revoked: Result<()>) -> Result<()> {
+    let rest = if ssh::enabled(&ctx.cfg, env) {
+        load(ctx, env).and_then(|()| match &revoked {
+            Ok(()) => super::services::signer_changed(ctx, env, before),
+            Err(_) => Ok(()),
+        })
+    } else {
+        remove_unused(ctx)
+    };
+    revoked.and(rest)
 }
 
 /// 寫入私鑰，再存含它的設定。設定沒有存成功時 (`ctx.cfg` 不變) 不留下私鑰；存檔後才失敗的由 `uran ssh remove` 移除
@@ -190,7 +208,8 @@ pub fn secret(name: &str) -> String {
     format!("{}{name}", ssh::SECRET_PREFIX)
 }
 
-fn running(ctx: &Context, env: &str) -> Result<bool> {
+/// 簽章容器在執行中：沒有時 key 要等 `uran start` 才能使用
+pub fn running(ctx: &Context, env: &str) -> Result<bool> {
     let out = process::output_within(
         ctx.engine()?.cli().args([
             "ps",
@@ -206,7 +225,7 @@ fn running(ctx: &Context, env: &str) -> Result<bool> {
 }
 
 /// 清空簽章容器的記憶體 (沒有引擎或沒在執行時不動作)：重啟，不用 `ssh-add -D` (agent 可以先鎖住 ssh-agent 讓它失敗)
-fn revoke(ctx: &Context, env: &str) -> Result<()> {
+pub fn revoke(ctx: &Context, env: &str) -> Result<()> {
     if ctx.engine().is_err() || !running(ctx, env)? {
         return Ok(());
     }

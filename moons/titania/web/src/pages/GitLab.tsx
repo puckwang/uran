@@ -88,7 +88,8 @@ import { useServerDraft } from "../lib/serverDraft";
 import { useAction, useApi, useBusy, useReloadOn, type ApiState } from "../lib/useApi";
 import { accPage, accRows, useDebounced, type PageAcc } from "../lib/paging";
 import { createdLink, createdText, MrDialog, type MrDraft } from "./Tasks";
-import { chatDraft, setChatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
+import { useVolatile } from "../lib/unsaved";
+import { chatDraft, INTERNAL, markSending, setChatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { gitlabView, lastAssigned } from "../lib/prefs";
 import { checkGitlabTitle, checkNoteBody, checkTaskBody, nfc } from "../lib/validate";
 import { AgentAvatar } from "../components/AgentAvatar";
@@ -327,6 +328,7 @@ export function GitLab({ query }: { query: GitLabQuery }) {
   const select = (r: ItemRef | null) => set({ item: r, tab: undefined });
   // 批次分派的選取 (換頁保留；分派後清空)
   const [picked, setPicked] = useState<ReadonlyMap<string, GitLabRow>>(new Map());
+  useVolatile(picked.size > 0);
   const [dispatching, setDispatching] = useState(false);
   const toggle = (r: GitLabRow, on: boolean) =>
     setPicked((m) => {
@@ -1272,7 +1274,7 @@ function Composer({ draft, onSend, busy, locked, reply = false }: { draft: strin
   const [text, onText] = useChatDraft(draft);
   const [error, setError] = useState<string | null>(null);
   // 「internal note」與文字一起保留：換項目再回來、送出失敗還原時不會變成公開留言
-  const flag = `${draft} internal`;
+  const flag = `${draft}${INTERNAL}`;
   const [mark, setMark] = useChatDraft(flag);
   const internal = mark !== "";
   const setInternal = (v: boolean) => setMark(v ? "1" : "");
@@ -1286,6 +1288,8 @@ function Composer({ draft, onSend, busy, locked, reply = false }: { draft: strin
     if (bad) return;
     // 先清空，等待期間可以接著打；失敗時還原 (同對話的輸入框)
     const restore = takeChatDraft(draft);
+    // 重新載入時不留下已送出的那則的勾選 (會套到下一則)
+    const done = markSending(flag);
     setPreview(false);
     const sent = await onSend(body, internal);
     if (!sent) restore();
@@ -1293,6 +1297,8 @@ function Composer({ draft, onSend, busy, locked, reply = false }: { draft: strin
     const rest = chatDraft(draft) !== "";
     if (sent && !rest) setChatDraft(flag, "");
     if (!sent && internal && rest) setChatDraft(flag, "1");
+    // 最後才取消標記：重新載入中斷的送出，上面勾回來的不算使用者新勾的
+    done();
   };
   return (
     <form className="gl-compose" onSubmit={(e) => void submit(e)} noValidate>

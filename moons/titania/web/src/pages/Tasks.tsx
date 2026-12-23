@@ -7,7 +7,7 @@ import { useAgentModes } from "../lib/useAgentModes";
 import { HandoffDialog, NoQueueAgent, StartTaskDialog } from "../components/ChatDialogs";
 import { queueNames } from "../lib/modes";
 import { canReopen, chatOfTask } from "../lib/chat";
-import { useChatDraft } from "../lib/chatDrafts";
+import { markSending, useChatDraft } from "../lib/chatDrafts";
 import { useDirtyClose } from "../components/DirtyClose";
 import { DraftNotes } from "../components/DraftNotes";
 import { Select } from "../components/Select";
@@ -343,7 +343,8 @@ function TransferBox({ task, agents, onDone }: { task: TaskView; agents: string[
 /** agent 的提問 (`ask_human`)：回答後任務重新排隊給提問的 agent */
 function AnswerBox({ question, onDone }: { question: QuestionView; onDone: (msg: string) => void }) {
   // 換任務、換頁再回來還在
-  const [text, setText] = useChatDraft(`answer ${question.id}`);
+  const draft = `answer ${question.id}`;
+  const [text, setText] = useChatDraft(draft);
   const [error, setError] = useState<string | null>(null);
   const act = useAction();
   const submit = async (e: FormEvent) => {
@@ -352,7 +353,10 @@ function AnswerBox({ question, onDone }: { question: QuestionView; onDone: (msg:
     const local = checkAnswer(answer);
     setError(local);
     if (local) return;
-    if (await act.run(() => api("/api/tasks/answer", { method: "POST", body: { question_id: question.id, text: answer } }))) {
+    const sent = markSending(draft);
+    const ok = await act.run(() => api("/api/tasks/answer", { method: "POST", body: { question_id: question.id, text: answer } }));
+    sent();
+    if (ok) {
       setText("");
       onDone(`已回答提問 #${question.id}，任務重新排隊給 ${clean(question.agent)}`);
     }
