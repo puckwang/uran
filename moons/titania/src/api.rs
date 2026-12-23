@@ -41,6 +41,7 @@ use uran_web_proto::agents as ag;
 use uran_web_proto::chats;
 use uran_web_proto::gitlab as gl;
 use uran_web_proto::gitlab_view as gv;
+use uran_web_proto::ssh;
 
 use crate::checks;
 use crate::control::{CallError, Config, Core};
@@ -1097,6 +1098,21 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 Err(e) => core_error(e),
             }
         }
+        Route::SshScan => {
+            let args: ssh::SshScan = try_parse!(structure(body));
+            match core.call::<ssh::SshScanned>(user, Op::SshScan(args)).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::SshAdd => {
+            let args: ssh::SshAdd = try_parse!(structure(body));
+            match core.call::<ssh::SshAdded>(user, Op::SshAdd(args)).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::SshRemove => write_op!(Op::SshRemove(try_parse!(structure(body)))),
         Route::EnvClaudeSave => {
             let args: ag::EnvClaudeSet = try_parse!(structure(body));
             match core.call::<ag::ClaudeSaved>(user, Op::EnvClaudeSet(args)).await {

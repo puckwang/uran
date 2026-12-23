@@ -284,6 +284,13 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(\S+) is required by Claude Code and cannot be (removed|paused)$/, (m) => `${m[1]} 是 Claude Code 必要的網域，不能${m[2] === "removed" ? "移除" : "暫停"}`],
   [/^(\S+) is already paused$/, (m) => `${m[1]} 已經是暫停`],
   [/^(\S+) is not paused$/, (m) => `${m[1]} 沒有暫停`],
+  // SSH 登入 (web_ssh.rs)
+  [/^no SSH host key from this host; check the host and port, or use `uran ssh add`$/, () => "抓不到這台主機的 SSH 指紋：確認主機與 port，或在終端機用 uran ssh add"],
+  [/^ssh-keyscan is not installed on this computer; use `uran ssh add`$/, () => "這台電腦沒有 ssh-keyscan：在終端機用 uran ssh add"],
+  [/^(\S+) already exists; remove it first or choose another name$/, (m) => `已有 ${m[1]}：換一個名稱，或先移除它`],
+  [/^no SSH key (\S+)$/, (m) => `${m[1]} 已經移除`],
+  [/^removed, but the private key file is still there; run `uran ssh remove (\S+)`$/, (m) => `已移除，但私鑰的檔案刪不掉：在終端機執行 uran ssh remove ${m[1]}`],
+  [/^removed, but the key may stay usable for up to 30 seconds$/, () => "已移除，但這把 key 最多 30 秒內可能還能使用"],
   [/^already exists$/, () => "已存在"],
   [/^must not be blank$/, () => "不可空白"],
   [/^too long$/, () => "太長"],

@@ -114,7 +114,7 @@ fn parse_host_port(host: &str, port: &str) -> Result<String, &'static str> {
 
 /// 寫明 port 也不允許的 IPv4：本機、link-local (含雲端 metadata)、multicast 以上、uran 的 agents 網段。
 /// egress 對解析結果另有同樣的檢查 (`core/src/assets.rs` 的 `BLOCKED_DESTINATIONS`)
-fn forbidden_ip(ip: std::net::Ipv4Addr) -> bool {
+pub fn forbidden_ip(ip: std::net::Ipv4Addr) -> bool {
     let o = ip.octets();
     o[0] == 0
         || ip.is_loopback()

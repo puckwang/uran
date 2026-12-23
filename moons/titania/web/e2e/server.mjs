@@ -275,6 +275,8 @@ const state = {
   /** 前端的 build id (`/__e2e/build` 換掉，模擬更新 uran) */
   build: "0123456789abcdef",
   schedules: initialSchedules(),
+  /** SSH 登入的 key (environment 是它的環境) */
+  ssh: [],
   /** /api/schedules/save、act 收到的 body */
   scheduleCalls: [],
   /** 已刪除的 mirror (專案 id) */
@@ -1460,7 +1462,7 @@ async function handleApi(req, res, url) {
       state.environments.map((e) => ({
         ...e,
         effective_domains: (e.domains_mode === "ignore" ? 0 : state.network.length) + (e.domains_mode === "inherit" ? 0 : e.domains.length),
-        ssh: [],
+        ssh: state.ssh.filter((k) => k.environment === e.name).map(({ environment: _, ...k }) => k),
         effective_packages: (e.packages_mode === "ignore" ? 0 : state.packages.length) + (e.packages_mode === "inherit" ? 0 : e.npm.length + e.nuget.length + e.pypi.length),
         agents: Object.entries(state.agents)
           .filter(([, a]) => a.environment === e.name)
@@ -1539,6 +1541,27 @@ async function handleApi(req, res, url) {
     const waiting = state.outdated.filter((o) => o.sessions > 0).map((o) => o.environment);
     state.outdated = state.outdated.filter((o) => o.sessions > 0);
     return send(res, 200, { applied, waiting });
+  }
+  if (path === "/api/environments/ssh/scan" && method === "POST") {
+    const b = await readBody(req);
+    if (Object.keys(b).join() !== "host" || !/^[a-z0-9.-]+:[1-9][0-9]*$/.test(b.host)) return send(res, 400, { error: "invalid value", field: "host" });
+    if (b.host.startsWith("down.")) return send(res, 409, { error: "no SSH host key from this host; check the host and port, or use `uran ssh add`" });
+    return send(res, 200, { host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILZ4FXtKVw/c4NjSRemdcUTpaIT+xe0ITOYSmHpG9lg5", fingerprint: "SHA256:q7Yw0m3R2vN8xKcT5bLhZ1dPfUeJ9sGaXoVi4tMn6Ek", gitlab: b.host.startsWith("gitlab.") });
+  }
+  if (path === "/api/environments/ssh/add" && method === "POST") {
+    const b = await readBody(req);
+    if (Object.keys(b).sort().join() !== "environment,host,host_key,name,user") return send(res, 400, { error: "unknown field" });
+    if (state.ssh.some((k) => k.name === b.name)) return send(res, 409, { error: `${b.name} already exists; remove it first or choose another name` });
+    const start = !state.ssh.some((k) => k.environment === b.environment); // 簽章容器沒在執行
+    const key = { name: b.name, destinations: [`${b.user}@${b.host}`], fingerprint: "SHA256:AMdYok+HjPxf5b29H1WXX0If4lgFDe8WkY1HD6M4sbk", authorized_key: `restrict,pty ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH3pzfECIx2KiY95x5+gLBkwCvwG8c/8ppMOdQQ6SSnk uran-${b.name}` };
+    state.ssh.push({ environment: b.environment, ...key });
+    return send(res, 200, { key, start });
+  }
+  if (path === "/api/environments/ssh/remove" && method === "POST") {
+    const b = await readBody(req);
+    if (!state.ssh.some((k) => k.name === b.name)) return send(res, 409, { error: `no SSH key ${b.name}` });
+    state.ssh = state.ssh.filter((k) => k.name !== b.name);
+    return send(res, 200, {});
   }
   if (path === "/api/environments/rename" && method === "POST") {
     const b = await readBody(req);
@@ -2191,6 +2214,7 @@ const server = createServer(async (req, res) => {
       state.build = "0123456789abcdef";
       state.drafts = initialDrafts();
       state.schedules = initialSchedules();
+      state.ssh = [];
       state.scheduleCalls = [];
       state.publishedDrafts = [];
       state.failDraft = false;

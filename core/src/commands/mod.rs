@@ -49,6 +49,7 @@ mod web_claude;
 mod web_dashboard;
 mod web_gitlab;
 mod web_review;
+mod web_ssh;
 mod web_upkeep;
 mod web_usage;
 

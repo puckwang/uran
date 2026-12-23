@@ -1357,8 +1357,8 @@ pub struct EnvironmentView {
     pub agents: Vec<String>,
     /// 永久轉送的 port
     pub forwards: Vec<u16>,
-    /// SSH 金鑰能登入的 `帳號@主機:port` (`uran ssh`，只能在 CLI 變更)
-    pub ssh: Vec<String>,
+    /// SSH 金鑰 (以 `ssh.add`、`ssh.remove` 或 `uran ssh` 變更)
+    pub ssh: Vec<crate::ssh::SshKeyView>,
     /// Environment 的 settings.json (與全域合併後成為容器內的 `~/.claude/settings.json`)
     pub settings: String,
     /// 「讓 Agent 修改 Claude 設定」：`pending_on`、`on`、`pending_off`、`review`；沒有時為 null
