@@ -80,6 +80,9 @@ pub enum Route {
     EnvClaudeEdit,
     EnvClaudeEditStop,
     EnvClaudeReview,
+    EnvComponentsSave,
+    EnvComponentVersions,
+    EnvComponentsCheck,
     SystemApply,
     SystemRestart,
     SystemRestartStatus,
@@ -200,7 +203,9 @@ impl Route {
             | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsPermit | UpstreamsAdd
             | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete
             | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan
-            | SshAdd | SshRemove | SystemRestart => Method::POST,
+            | SshAdd | SshRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck => {
+                Method::POST
+            }
             _ => Method::GET,
         }
     }
@@ -256,6 +261,8 @@ impl Route {
                     | ClaudeUpdate
                     | MarketBrowse
                     | SshScan
+                    | EnvComponentVersions
+                    | EnvComponentsCheck
                     | ConfigCheck
             )
     }
@@ -346,7 +353,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 112] = [
+pub const FIXED: [(&str, Route); 115] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -401,6 +408,9 @@ pub const FIXED: [(&str, Route); 112] = [
     ("/api/environments/claude/edit", Route::EnvClaudeEdit),
     ("/api/environments/claude/edit/stop", Route::EnvClaudeEditStop),
     ("/api/environments/claude/review", Route::EnvClaudeReview),
+    ("/api/environments/components/save", Route::EnvComponentsSave),
+    ("/api/environments/components/versions", Route::EnvComponentVersions),
+    ("/api/environments/components/check", Route::EnvComponentsCheck),
     ("/api/system/apply", Route::SystemApply),
     ("/api/system/restart", Route::SystemRestart),
     ("/api/system/restart/status", Route::SystemRestartStatus),
@@ -699,6 +709,8 @@ mod tests {
             Route::ClaudeAdd,
             Route::ClaudeUpdate,
             Route::MarketBrowse,
+            Route::EnvComponentVersions,
+            Route::EnvComponentsCheck,
             Route::Agents,
             Route::Claude,
         ] {

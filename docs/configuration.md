@@ -95,6 +95,7 @@
 | 網域白名單：預設只有 `api.anthropic.com`、`platform.claude.com` | egress |
 | GitLab 白名單：由 `gitlab.url` 產生 | egress-oberon |
 | GitHub 白名單：固定只有 `github.com` | egress-github |
+| 官方 image 的 registry 與 Rust 元件的白名單：固定 | egress-components |
 | 套件白名單、私有 registry 的憑證與 CA | 只有 portia，唯讀 |
 | managed 設定、規則、hook、Portia 的 CA 公開憑證 | agent，唯讀 |
 | workspace 根目錄的 `CLAUDE.md`、`CLAUDE.local.md`、`.claude` | agent，以唯讀空檔佔住 |
@@ -106,6 +107,7 @@
 |---|---|
 | `uran_db-data` | db |
 | `uran_portia-audit` | portia、audit-report (唯讀) |
+| `uran_env-components`：[環境元件](architecture.md#環境元件) | env-store、agent 的 `/opt/env` (唯讀) |
 | `uran_audit-egress` | audit、audit-report (唯讀) |
 | `uran_audit-claude` | telemetry、audit-report (唯讀) |
 
@@ -365,6 +367,10 @@ flowchart LR
     - `approve`：建立核准 `package`，核准後加入白名單
     - `inherit` 的 Environment 加到全域，其他加到自己的清單
     - `deny`：拒絕
+- `components` (預設 `[]`)：[環境元件](architecture.md#環境元件)，例如 `["node@26", "node@24", "rust@1.100"]`，最多 12 個
+    - 種類為 `node`、`python`、`rust`、`dotnet`，版本為一到三段數字；同種的第一個是預設版本
+    - 以 `uran env components` 或 WebUI 修改：安裝成功才寫入設定，不要手動改
+    - agent 以 `request_component` 申請時依 `package_requests`：`approve` 建立核准 `component`，核准後安裝並加入
 - `lifecycle` (預設 `idle`)：`idle`：沒有 session、轉送 (永久或 WebUI 的暫時轉送) 超過 `idle_minutes` 時停止容器，下次使用時再啟動
     - `always`：`uran start` 一併啟動，不停止
 - `idle_minutes` (預設 `30`)：5..=1440
@@ -417,7 +423,7 @@ flowchart LR
 | `notify` | 直接執行，WebUI 核准頁顯示通知 |
 | `silent` | 直接執行，只留稽核 |
 
-- `permissions.<動作>` (預設 `ask`)：`package`、`forward`、`transfer`、`schedule`
+- `permissions.<動作>` (預設 `ask`)：`package`、`component`、`forward`、`transfer`、`schedule`
     - `schedule`：Agent 建立[定期排程](web/schedules.md#狀態)。`ask` 時等你啟用，`notify`、`silent` 時立即生效；不經核准頁
     - 其他的 `notify`、`silent`：請求立即核准 (核准者 `auto`) 並套用，失敗時每 30 秒重試
 - `permissions.redefine` (預設 `notify`)、`permissions.package_source` (預設 `ask`)：一次設定下表同一分類的所有 `Bash(...)` 規則，以 `uran config set` 或 WebUI 的「設定 → 權限」修改

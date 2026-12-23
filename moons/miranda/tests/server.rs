@@ -311,6 +311,11 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
             json!({"key": "gitlab.groups", "value": null, "reason": "x"}),
         ),
         (
+            "request_component",
+            r#"{"component":"node","version":"26","reason":"tests"}"#,
+            json!({"component": "node", "version": "26", "reason": "tests"}),
+        ),
+        (
             "request_related_mrs",
             r#"{"id":3,"mrs":[{"project":"g/q","iid":4}],"reason":"same feature"}"#,
             json!({"id": 3, "mrs": [{"project": "g/q", "iid": 4}], "reason": "same feature"}),

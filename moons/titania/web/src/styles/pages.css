@@ -2006,6 +2006,64 @@
   gap: 0 12px;
 }
 
+/* 環境 → 環境元件 */
+.et-kind {
+  margin: 0 0 12px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.et-kind legend {
+  padding: 0 0 4px;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.et-opts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.et-opt,
+.et-opt label,
+.et-other,
+.et-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.et .et-opt input,
+.et .et-check input {
+  flex: none;
+  width: auto;
+}
+
+.et .et-other input {
+  width: 96px;
+  padding: 5px 8px;
+  border: 1px solid var(--input-line);
+  border-radius: 4px;
+  background: var(--input);
+}
+
+.et-other input:hover {
+  border-color: var(--input-hover);
+}
+
+.et-other .btn {
+  white-space: nowrap;
+}
+
+.et-check {
+  display: flex;
+  align-items: flex-start;
+  margin: 0 0 8px;
+}
+
 /* 設定 → Claude */
 .cl-body {
   padding: 12px 16px;

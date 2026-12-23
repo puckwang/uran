@@ -8,7 +8,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 |---|---|
 | `initialize` | protocol 版本 `2025-06-18`、`2025-03-26`、`2024-11-05` |
 | `ping` | — |
-| `tools/list` | 下表的 48 個 tool 與 `permission_prompt`；指揮用的 6 個 (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，Thread 互傳訊息的 3 個 (`list_peers`、`send_peer`、`read_peers`) 只在它回報 `peers` 為 `true` 時列出，交接檔案的 2 個 (`share_files`、`list_handoffs`) 只在它回報 `handoff` 為 `true` 時列出，`notify_user` 只在它回報 `notify` 為 `true` 時列出；core 拒絕或格式不對時不列；core 沒連線 (先等最多 15 秒) 或 5 秒內沒回覆時，沿用這個 session 上次的清單，沒有時全部列出 (能不能用由 core 在每次呼叫時檢查) |
+| `tools/list` | 下表的 49 個 tool 與 `permission_prompt`；指揮用的 6 個 (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，Thread 互傳訊息的 3 個 (`list_peers`、`send_peer`、`read_peers`) 只在它回報 `peers` 為 `true` 時列出，交接檔案的 2 個 (`share_files`、`list_handoffs`) 只在它回報 `handoff` 為 `true` 時列出，`notify_user` 只在它回報 `notify` 為 `true` 時列出；core 拒絕或格式不對時不列；core 沒連線 (先等最多 15 秒) 或 5 秒內沒回覆時，沿用這個 session 上次的清單，沒有時全部列出 (能不能用由 core 在每次呼叫時檢查) |
 | `tools/call` | 見下表 |
 | 沒有 `id` 的 notification | 回 202，不處理 |
 
@@ -174,6 +174,9 @@ core 沒連線 (daemon 重啟、更新) 時，`tools/call` 先等它重新連上
 | | `task_id`：選用 | 等待中的 `ask` 超過 3 個、任務不是自己 claim 中的時為錯誤 | |
 | `request_package` | `ecosystem`：`npm`、`nuget`、`pypi` | `status: allowed`：已在白名單 | |
 | | `name`：1..=214 bytes | 或 `pending_approval` | |
+| | `reason`：1..=1000 字元 | Environment 關閉申請時為錯誤 | |
+| `request_component` | `component`：`node`、`python`、`rust`、`dotnet` | `status: installed`：這個 Environment 已有 | |
+| | `version`：一到三段數字，以 `.` 分隔 | 或 `pending_approval` | |
 | | `reason`：1..=1000 字元 | Environment 關閉申請時為錯誤 | |
 | `approval_status` | `approval_id` | `status`：`pending`、`approved`、`denied`、`expired`、`used`；核准後 uran 還在套用時為 `pending` 並附 `note` | |
 | `wait_approval` | `approval_id` | 同 `approval_status`，`pending` 時等到有結果，最多 600 秒 | 最多 10 分鐘 |

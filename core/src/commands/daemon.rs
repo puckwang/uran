@@ -137,6 +137,14 @@ struct PackageArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ComponentArgs {
+    component: String,
+    version: String,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ForwardArgs {
     port: u16,
     reason: String,
@@ -3721,6 +3729,9 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             Ok(json!({"args": saved}))
         }
         "request_package" => request_package(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?),
+        "request_component" => {
+            request_component(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?)
+        }
         "request_forward" => request_forward(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?),
         "request_approval" => request_ask(store, env, agent, &req.session, args(req.args)?),
         "propose_reply" => propose_reply(store, env, agent, args(req.args)?),
@@ -3760,9 +3771,10 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
 /// 免得它馬上重裝套件而失敗。超過 [`APPLY_GRACE_MS`] 還沒套用時回報實際的 approved
 fn applying(store: &Store, ap: &crate::tasks::Approval) -> Result<bool> {
     Ok(super::envs::reapplicable(ap)
-        && store
+        // 元件要下載幾分鐘：裝好 (`used`) 或失敗 (`denied`) 之前都算等待中
+        && (ap.action == COMPONENT_ACTION || store
             .approval_decided_ms(ap.id)?
-            .is_some_and(|ms| crate::time::now_ms().saturating_sub(ms) < APPLY_GRACE_MS))
+            .is_some_and(|ms| crate::time::now_ms().saturating_sub(ms) < APPLY_GRACE_MS)))
 }
 
 /// 核准後等套用的上限 (包含重建 portia)
@@ -3801,6 +3813,8 @@ pub const CLAIM_ACTION: &str = "claim";
 pub const TRANSFER_ACTION: &str = "transfer";
 pub const READ_MR_ACTION: &str = "read mr";
 pub const PACKAGE_ACTION: &str = "package";
+/// `request_component` 的核准 (detail：`<Environment> <種類>@<版本>`)
+pub const COMPONENT_ACTION: &str = "component";
 /// `request_forward` 的核准 (detail：`<Environment> <port>`)
 pub const FORWARD_ACTION: &str = "forward";
 /// `propose_setting` 的核准 (detail：JSON，見 [`super::uran_skill`])；一律由使用者決定
@@ -4145,6 +4159,11 @@ fn propose_reply(store: &Store, env: &Env, agent: &str, a: ProposeReplyArgs) -> 
 static REPLY_WAKE: Wake = Wake::new();
 /// 喚醒套用核准的 thread ([`super::envs::retry_approvals`]；自動核准後立即套用)
 static APPLY_WAKE: Wake = Wake::new();
+
+/// 立即套用已核准的 (不等下一輪)
+pub fn wake_approvals() {
+    APPLY_WAKE.wake();
+}
 
 pub fn wake_replies() {
     REPLY_WAKE.wake();
@@ -4647,6 +4666,51 @@ fn request_package(
         "asked the user to approve (uran approval approve {ap}); once approved, the package is allowed: install it again"
     );
     auto_decide(store, env, ap, PACKAGE_ACTION, agent, &summary, message)
+}
+
+/// `request_component`：環境元件 (Node.js、Python、Rust、.NET 的版本)。與套件相同，由 Environment 的 `package_requests`
+/// 決定能不能申請；核准後由 [`super::env_components`] 在背景安裝。已有的直接回覆
+fn request_component(
+    store: &Store,
+    env: &Env,
+    agent: &str,
+    session: &str,
+    source: Option<&str>,
+    a: ComponentArgs,
+) -> Result<Value> {
+    let component = uran_web_proto::Component::new(&a.component, &a.version)
+        .map_err(|why| Error::new(format!("invalid component: {why}")))?
+        .to_string();
+    let reason = crate::tasks::clean_line(&a.reason, MAX_REASON, "reason")?;
+    let cfg = env.config();
+    let env_name = env.request_environment(&cfg, agent, source)?;
+    let environment = crate::agents::environment(&cfg.environments, &env_name)
+        .cloned()
+        .unwrap_or_default();
+    if environment.components.contains(&component) {
+        return Ok(json!({"status": "installed", "message": "already in this environment: run it again"}));
+    }
+    if environment.package_requests != "approve" {
+        return Err(Error::new(format!(
+            "package and component requests are turned off for the {env_name} environment; ask the user"
+        )));
+    }
+    if environment.components.len() >= uran_web_proto::MAX_COMPONENTS {
+        return Err(Error::new(format!(
+            "the {env_name} environment already has {} components; ask the user to remove one",
+            uran_web_proto::MAX_COMPONENTS
+        )));
+    }
+    let task = session_task(store, agent, session)?.unwrap_or(0);
+    let hash =
+        payload_hash(&json!({"op": "request_component", "agent": agent, "env": env_name, "component": component}));
+    let summary = approval_text::component(agent, &component, &env_name, &reason);
+    let detail = format!("{env_name} {component}");
+    let ap = env.request_approval(store, task, agent, COMPONENT_ACTION, &hash, &summary, &detail)?;
+    let message = format!(
+        "asked the user to approve (uran approval approve {ap}); once approved, uran installs it within minutes and this session can use it"
+    );
+    auto_decide(store, env, ap, COMPONENT_ACTION, agent, &summary, message)
 }
 
 /// `list_agents`：Agent (名稱、Environment) 與執行中的 Session (id、類型、任務)。對話的 session 不給 id：
@@ -12796,6 +12860,100 @@ mod tests {
         let r = call("o", "left-pad");
         assert_eq!(r["ok"], false, "{r}");
         assert!(r["error"].as_str().unwrap().contains("turned off"), "{r}");
+    }
+
+    /// request_component：已有的直接回覆，其他建立核准 (同一個版本只有一筆)；關閉時、超過上限、格式變形時拒絕
+    #[test]
+    fn component_requests_need_approval_and_a_plain_version() {
+        let (_t, s) = store();
+        let mut cfg = crate::config::Config::default();
+        cfg.agents.insert("a".into(), agent_cfg());
+        for (agent, deny, components) in [
+            ("w", false, vec!["node@26".to_string()]),
+            ("o", true, vec!["node@26".to_string()]),
+            (
+                "f",
+                false,
+                (0..uran_web_proto::MAX_COMPONENTS)
+                    .map(|i| format!("node@{i}"))
+                    .collect(),
+            ),
+        ] {
+            let mut c = agent_cfg();
+            c.environment = format!("env-{agent}");
+            cfg.agents.insert(agent.into(), c);
+            cfg.environments.insert(
+                format!("env-{agent}"),
+                crate::agents::EnvironmentConfig {
+                    package_requests: if deny { "deny" } else { "approve" }.into(),
+                    components,
+                    slot: cfg.environments.len() as u32 + 1,
+                    ..Default::default()
+                },
+            );
+        }
+        let env = Env {
+            cfg_override: Some(Arc::new(cfg)),
+            ..Default::default()
+        };
+        let call = |agent: &str, component: &str, version: &str| -> Value {
+            let line = json!({"id": 1, "op": "request_component", "agent": agent,
+                "args": {"component": component, "version": version, "reason": "needed\u{1b}[2J"}})
+            .to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let clean = |agent: &str, component: &str, version: &str| -> Value {
+            let line = json!({"id": 1, "op": "request_component", "agent": agent,
+                "args": {"component": component, "version": version, "reason": "needed"}})
+            .to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        assert_eq!(clean("w", "node", "26")["result"]["status"], "installed");
+        assert_eq!(clean("o", "node", "26")["result"]["status"], "installed");
+        let r = clean("w", "node", "24");
+        let id = r["result"]["pending_approval"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{r}"));
+        assert_eq!(clean("w", "node", "24")["result"]["pending_approval"], id);
+        let ap = s.approval(id).unwrap().unwrap();
+        assert_eq!(
+            (ap.action.as_str(), ap.detail.as_str()),
+            (COMPONENT_ACTION, "env-w node@24")
+        );
+        // 別的 Environment 是另一個核准
+        assert_ne!(clean("a", "node", "24")["result"]["pending_approval"], id);
+        for (agent, why) in [("o", "turned off"), ("f", "already has 12 components")] {
+            let r = clean(agent, "node", "24");
+            assert!(r["error"].as_str().is_some_and(|e| e.contains(why)), "{r}");
+        }
+        // 繞過：大小寫、別的 repository、tag、digest、路徑、選項與空白都不是版本
+        for (component, version) in [
+            ("Node", "24"),
+            ("NODE", "24"),
+            ("evil/node", "24"),
+            ("docker.io/library/node", "24"),
+            ("go", "1.25"),
+            ("", "24"),
+            ("node", ""),
+            ("node", "latest"),
+            ("node", "24-alpine"),
+            ("node", "24@sha256:00"),
+            ("node", "24/../evil"),
+            ("node", "%324"),
+            ("node", "024"),
+            ("node", "24 "),
+            ("node", "24\n"),
+            ("node", "--privileged"),
+            ("node", "\u{ff12}4"),
+        ] {
+            assert_eq!(clean("w", component, version)["ok"], false, "{component:?} {version:?}");
+        }
+        let r = call("w", "node", "22");
+        let ap = r["result"]["pending_approval"].as_i64();
+        assert!(
+            ap.is_none_or(|i| !s.approval(i).unwrap().unwrap().summary.contains('\u{1b}')),
+            "{r}"
+        );
     }
 
     /// Agent 移到別的 Environment 後，舊容器裡仍在執行的 session：套件、轉送、checklist 以送出請求的容器

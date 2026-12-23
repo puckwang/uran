@@ -134,6 +134,7 @@ flowchart LR
 | egress | [`moons/ariel`](../moons/ariel) | 網域白名單 (Squid)，access log 送稽核 |
 | `uran-ssh-<Environment>` | agent image 的 `ssh-agent` | 持有 SSH 私鑰，只替指定的帳號與主機簽章，見 [`uran ssh`](cli/ssh.md#運作) |
 | | | 只有設定了 SSH 金鑰的 Environment 才有 |
+| env-store、env-tags | agent image 的 `/opt/uran/env` | 一次性容器：寫入[環境元件](#環境元件)、查詢官方 image 的版本 |
 | portia | [`moons/portia`](../moons/portia) | npm、NuGet、PyPI 套件白名單與稽核 |
 | telemetry、audit、audit-report | [`moons/prospero`](../moons/prospero) | 稽核接收、保存 90 天、報表 |
 
@@ -255,6 +256,49 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - 縮短要加 `--yes`
     - Portia 不做冷卻期：agent 執行期安裝的套件只受名稱白名單限制
 
+### 環境元件
+
+每個 Environment 可以選 Node.js、Python、Rust、.NET SDK 的版本 (可多個)。檔案取自各語言的官方 container image，不重建 agent image，執行中的 session 立即可用。
+
+```mermaid
+flowchart LR
+  subgraph HOST["主機"]
+    CORE["uran"]
+    ENG["容器引擎"]
+  end
+  OFF["官方 image<br/>node、python、rust、dotnet/sdk"]
+  ST["env-store<br/>一次性、無網路"]
+  VOL[("env-components volume")]
+  AG["agent 容器"]
+
+  CORE --> ENG
+  ENG -- "1. pull，解析 digest" --> OFF
+  ENG -- "2. 不啟動，只取出檔案" --> ST
+  ST -- "3. 寫入" --> VOL
+  VOL -. "4. /opt/env 唯讀" .-> AG
+```
+
+- **來源**：`docker.io/library/node`、`python`、`rust` 的 `bookworm-slim` 版，與 `mcr.microsoft.com/dotnet/sdk`
+    - pull 後只用解析到的 digest；digest、完整版本與時間記在 `state/env-components.toml` 與主機稽核 `env_component_install`
+    - image 建立未滿 3 天時拒絕，`--allow-recent` 或 WebUI 勾選後放行
+    - 只有更新時才換成新的 digest，uran 不自動更新
+    - pull 前主機沒有的 image，用完即移除
+- **Rust**：官方 image 沒有 clippy、rustfmt，所以在它的容器內執行 `rustup component add` 補裝
+    - 這是唯一會執行官方 image 內程式的步驟：非 root、沒有掛載與 capability，只經 `egress-components` 連 `static.rust-lang.org`
+- **共用**：相同的 `<種類>@<版本>` 只存一份，更新時所有使用它的 Environment 一起變
+    - 沒有 Environment 使用的版本，在沒有 session 與程式使用時清除
+    - volume 被刪除時，下次建立 agent 容器會警告，以 `uran env components <名稱> update --yes` 重新安裝
+- **選用版本**：`/opt/env/e/<slot>/bin` 在 PATH 中排在 uran 的指令與 agent 自己安裝的之後、image 內建的之前
+    - 從目前目錄往上找 `.nvmrc`、`.node-version`、`.python-version`、`rust-toolchain.toml`、`rust-toolchain`，選清單中符合的版本 (`26` 符合 `26.3.0`)
+    - 版本檔只接受數字與 `.`；其他寫法 (`lts/*`、`stable`) 視為沒有指定，用清單中同種的第一個
+    - .NET 的各版本合併在同一個目錄，由 `dotnet` 依 `global.json` 選，沒有時用最新的
+    - 名稱帶版本的指令 (`python3.13`) 用那個版本；cargo 呼叫的 rustc 與它同版本
+    - 清單中沒有、但 image 內建的符合時 (Node.js、Python)，用內建的
+    - 都沒有時，指令以 127 結束，並提示用 [`request_component`](mcp-tools.md) 申請
+- **限制**
+    - Python 更新後，用舊版本建立的 venv 可能要重建；`tkinter` 不能用
+    - Portia 不支援 Cargo：下載 crate 要另外開放 `index.crates.io`、`static.crates.io`
+
 ## Task List
 
 任務、核准、用量回報、稽核的 hook、大檔 Read 的關卡、誘餌檔、訂閱配額、Repo 的狀態的設計見 [tasks.md](tasks.md)。WebUI 的[用量分析](web/screens.md#用量分析)由 core 讀 agent 的 transcript (只取 metadata，見 [security.md](security.md))。
@@ -353,11 +397,11 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
         - 固定 IP 以外從 `10.231.0.128/25` 動態分配
     - 對外：無，internal
 - `outbound`
-    - 成員：egress、portia、egress-oberon、egress-github
+    - 成員：egress、portia、egress-oberon、egress-github、egress-components
     - 對外：有
         - portia 另連到使用者以 `uran package upstream add` 設定的私有 registry，可在區域網路
 - `audit`
-    - 成員：egress、egress-oberon、egress-github、audit
+    - 成員：egress、egress-oberon、egress-github、egress-components、audit
     - 對外：無，internal
 - `oberon-net`
     - 成員：oberon、egress-oberon
@@ -365,8 +409,11 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
 - `github-net`
     - 成員：oberon-github、egress-github，只在 `uran claude add github:…` 時
     - 對外：無，internal
+- `components-net`
+    - 成員：env-tags (查版本)、env-rust (補裝 Rust 元件)、egress-components，都是一次性的
+    - 對外：無，internal；egress-components 的白名單固定為 `registry-1.docker.io`、`auth.docker.io`、`mcr.microsoft.com`、`static.rust-lang.org`
 - **無：`network_mode: none`**
-    - 成員：titania、`uran-ssh-<Environment>`
+    - 成員：titania、`uran-ssh-<Environment>`、env-store
     - 對外：無
         - 瀏覽器的連線由 core 經 `exec` 轉送
 

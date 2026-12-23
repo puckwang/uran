@@ -155,6 +155,11 @@
     "summary": "main asks to allow the domain docs.example.com in the GLOBAL list (every environment that inherits it, web included); LOOSENS: agents there can send data to it; reason: 查文件"
   },
   {
+    "action": "component",
+    "agent": "main",
+    "summary": "main asks to install node@26 from the official image in the web environment (every agent there can use it); reason: 專案需要 Node 26"
+  },
+  {
     "action": "ask",
     "agent": "main",
     "summary": "main asks: 要刪掉舊的 API 嗎？\n1. 刪掉\n2. 保留"

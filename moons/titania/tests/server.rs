@@ -1379,8 +1379,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 129 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 129, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 132 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 132, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -2149,7 +2149,10 @@ fn admin_answer() -> Answer {
                 "agents": ["reviewer"], "forwards": [5173], "ssh": [{"name": "prod", "destinations": ["deploy@prod.example.com:22"],
                 "fingerprint": null, "authorized_key": null}], "settings": "{}", "claude_edit": {"phase": "review",
                 "minutes": 30, "until_ms": null, "proposal": {"settings": "{}", "memory": "", "lost": [], "risky": []}},
-                "container": "running"}]),
+                "container": "running", "components": [{"component": "node@26", "version": "26.3.0", "digest": null, "installed_ms": 1}],
+                "components_job": null, "crates_io": false}]),
+            "environments.component_versions" => json!({"items": ["26.3.0", "26"]}),
+            "environments.components_check" => json!({"items": ["node@26"]}),
             "mirrors.list" => json!([{"project_id": 7, "project": "g/p", "bytes": 10, "fetched_ms": 1, "repos": 1}]),
             "claude.get" => json!({"memory": "# m", "settings": "{}"}),
             "claude.set" => json!({"saved": false, "needs_confirm": ["settings.json: hooks"]}),
@@ -2786,6 +2789,30 @@ async fn auto_and_learn_writes_are_strict() {
             "/api/environments/claude/save",
             r#"{"name":"web","file":"statusline","text":"echo"}"#,
         ),
+        // 環境元件：清單過長、未知欄位、型別混淆、不認得的種類
+        (
+            "/api/environments/components/save",
+            r#"{"name":"web","from":[],"components":["1","2","3","4","5","6","7","8","9","10","11","12","13"]}"#,
+        ),
+        (
+            "/api/environments/components/save",
+            r#"{"name":"web","from":[],"components":["node@26"],"image":"evil/node"}"#,
+        ),
+        (
+            "/api/environments/components/save",
+            r#"{"name":"web","components":["node@26"]}"#,
+        ),
+        (
+            "/api/environments/components/save",
+            r#"{"name":"web","from":[],"components":["node@26\u202e"]}"#,
+        ),
+        (
+            "/api/environments/components/save",
+            r#"{"name":"../web","from":[],"components":[]}"#,
+        ),
+        ("/api/environments/components/versions", r#"{"kind":"ruby"}"#),
+        ("/api/environments/components/versions", r#"{"kind":"Node"}"#),
+        ("/api/environments/components/check", r#"{"name":"web","kind":"node"}"#),
         // 加入 skill、plugin：本機路徑、其他協定、穿越、大小寫、重複的 key、未知欄位、型別混淆
         ("/api/settings/claude/add", r#"{"source":"/etc/passwd"}"#),
         ("/api/settings/claude/add", r#"{"source":"file:///etc/passwd"}"#),

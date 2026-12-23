@@ -30,11 +30,14 @@
 | `POST /api/agents/delete` | 刪除 Agent：`{name}` |
 | | 有 session、持有或被指定任務時拒絕 |
 | `POST /api/agents/rename` | Agent 改名：`{name, to}`，條件同 `uran agent --rename` |
-| `GET /api/environments` | Environment，含 `settings`、`claude_edit`、`ssh` (每把 key 的名稱、目的地、公鑰；私鑰讀不到時 `fingerprint`、`authorized_key` 為 `null`) |
+| `GET /api/environments` | Environment，含 `settings`、`claude_edit`、`ssh` (每把 key 的名稱、目的地、公鑰；私鑰讀不到時 `fingerprint`、`authorized_key` 為 `null`)、`components`、`components_job` |
 | `POST /api/environments/save`、`/api/environments/delete` | 儲存、刪除 |
 | | 儲存時 `memory` (Environment 的 CLAUDE.md) 可省略，省略時不變 |
 | | 新增時帶 `create: true`：同名的已存在時回錯誤 `name: already exists`，什麼都不改；省略或 `false` 時覆寫 |
 | `POST /api/environments/rename` | Environment 改名：`{name, to}`，條件同 `uran env rename`，暫時轉送與[對話](chats.md)跟著改 |
+| `POST /api/environments/components/save` | 變更[環境元件](validation.md)，在背景安裝；進行中與失敗的原因在 `GET /api/environments` 的 `components_job` |
+| `POST /api/environments/components/versions` | 官方 image 有的版本：`{kind}`，由新到舊，core 快取 1 小時 |
+| `POST /api/environments/components/check` | 有更新的元件：`{name}` |
 | `POST /api/environments/claude/save` | Environment 的 CLAUDE.md、settings.json |
 | `POST /api/environments/claude/edit` | 讓 Agent 修改：`{name, minutes}`，放寬 |
 | `POST /api/environments/claude/edit/stop` | 結束 |

@@ -19,9 +19,9 @@ use crate::admin::{
     WebSuppressed, WebView,
 };
 use crate::agents::{
-    AgentFile, AgentSave, ByName, ClaudeAdd, ClaudeAddConfirm, ClaudeRemove, ClaudeSet, DbForwardStart, EnvClaudeEdit,
-    EnvClaudeReview, EnvClaudeSet, EnvironmentSave, ForwardStart, ForwardStop, MarketAdd, MarketName, Rename,
-    TaskAnswer, TaskDispatch, TaskMr, TaskTransfer,
+    AgentFile, AgentSave, ByName, ClaudeAdd, ClaudeAddConfirm, ClaudeRemove, ClaudeSet, ComponentVersions,
+    DbForwardStart, EnvClaudeEdit, EnvClaudeReview, EnvClaudeSet, EnvComponentsSet, EnvironmentSave, ForwardStart,
+    ForwardStop, MarketAdd, MarketName, Rename, TaskAnswer, TaskDispatch, TaskMr, TaskTransfer,
 };
 use crate::chats::{ChatById, ChatDiff, ChatEvents, ChatImageRead, ChatPermit, ChatRename, ChatSend, ChatStart};
 use crate::domain::Ecosystem;
@@ -437,6 +437,9 @@ pub enum Op {
     EnvClaudeEdit(EnvClaudeEdit),
     EnvClaudeEditStop(ByName),
     EnvClaudeReview(EnvClaudeReview),
+    EnvComponentsSet(EnvComponentsSet),
+    EnvComponentVersions(ComponentVersions),
+    EnvComponentsCheck(ByName),
     SystemApply(Empty),
     /// 重啟 core daemon 來套用設定，或取消等待中的重啟
     SystemRestart(RestartAct),
@@ -607,6 +610,9 @@ impl Op {
             Op::EnvClaudeEdit(_) => "environments.claude_edit",
             Op::EnvClaudeEditStop(_) => "environments.claude_edit_stop",
             Op::EnvClaudeReview(_) => "environments.claude_review",
+            Op::EnvComponentsSet(_) => "environments.components_set",
+            Op::EnvComponentVersions(_) => "environments.component_versions",
+            Op::EnvComponentsCheck(_) => "environments.components_check",
             Op::SystemApply(_) => "system.apply",
             Op::SystemRestart(_) => "system.restart",
             Op::SystemRestartStatus(_) => "system.restart_status",
@@ -716,6 +722,7 @@ impl Op {
                 | Op::EnvClaudeEdit(_)
                 | Op::EnvClaudeEditStop(_)
                 | Op::EnvClaudeReview(_)
+                | Op::EnvComponentsSet(_)
                 | Op::SystemApply(_)
                 | Op::SystemRestart(_)
                 | Op::ForwardStart(_)
@@ -775,6 +782,8 @@ impl Op {
                 | Op::LearnReview(_)
                 | Op::MarketBrowse(_)
                 | Op::SshScan(_)
+                | Op::EnvComponentVersions(_)
+                | Op::EnvComponentsCheck(_)
                 | Op::TasksDrafts(_)
                 | Op::ChatsDiff(_)
                 | Op::GitLabList(_)
@@ -851,6 +860,9 @@ impl Op {
             Op::EnvClaudeEdit(a) => serde_json::to_value(a),
             Op::EnvClaudeEditStop(a) => serde_json::to_value(a),
             Op::EnvClaudeReview(a) => serde_json::to_value(a),
+            Op::EnvComponentsSet(a) => serde_json::to_value(a),
+            Op::EnvComponentVersions(a) => serde_json::to_value(a),
+            Op::EnvComponentsCheck(a) => serde_json::to_value(a),
             Op::SystemApply(a) => serde_json::to_value(a),
             Op::SystemRestart(a) => serde_json::to_value(a),
             Op::ForwardStart(a) => serde_json::to_value(a),
@@ -1035,6 +1047,9 @@ impl Request {
             "environments.claude_edit" => Op::EnvClaudeEdit(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_edit_stop" => Op::EnvClaudeEditStop(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_review" => Op::EnvClaudeReview(args(raw.args).map_err(|e| (Some(id), e))?),
+            "environments.components_set" => Op::EnvComponentsSet(args(raw.args).map_err(|e| (Some(id), e))?),
+            "environments.component_versions" => Op::EnvComponentVersions(args(raw.args).map_err(|e| (Some(id), e))?),
+            "environments.components_check" => Op::EnvComponentsCheck(args(raw.args).map_err(|e| (Some(id), e))?),
             "system.apply" => Op::SystemApply(args(raw.args).map_err(|e| (Some(id), e))?),
             "system.restart" => Op::SystemRestart(args(raw.args).map_err(|e| (Some(id), e))?),
             "system.restart_status" => Op::SystemRestartStatus(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1492,6 +1507,9 @@ mod tests {
             r#"{"id":25,"op":"environments.claude_edit","actor":"uran","args":{"name":"web","minutes":30}}"#,
             r#"{"id":26,"op":"environments.claude_edit_stop","actor":"uran","args":{"name":"web"}}"#,
             r#"{"id":27,"op":"environments.claude_review","actor":"uran","args":{"name":"web","apply":true}}"#,
+            r#"{"id":28,"op":"environments.components_set","actor":"uran","args":{"name":"web","from":[],"components":["node@26"],"update":false,"crates_io":false,"allow_recent":false}}"#,
+            r#"{"id":28,"op":"environments.component_versions","actor":"uran","args":{"kind":"node"}}"#,
+            r#"{"id":28,"op":"environments.components_check","actor":"uran","args":{"name":"web"}}"#,
             r#"{"id":28,"op":"system.apply","actor":"uran","args":{}}"#,
             r#"{"id":28,"op":"system.restart","actor":"uran","args":{"action":"wait"}}"#,
             r#"{"id":28,"op":"system.restart_status","actor":"uran","args":{}}"#,

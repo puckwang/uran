@@ -66,6 +66,7 @@ const TOOL: Record<string, string> = {
   request_approval: "請求同意",
   approval_status: "查核准結果",
   request_package: "申請套件",
+  request_component: "申請環境元件",
   request_forward: "申請轉送",
   propose_setting: "提出設定變更",
   uran_info: "查 uran 的狀態",
@@ -266,6 +267,11 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(?:host )?ports below 1024 cannot be (?:forwarded to the host|used; give a host_port of 1024 or above)$/, () => "主機的 port 要 1024 以上"],
   [/^too many requests(?:; try again in a minute)?$/, () => "請求太頻繁，請稍後再試"],
   [/^too many pending changes \(at most ([0-9]+)\); confirm or cancel some first$/, (m) => `待確認的變更太多 (最多 ${m[1]} 個)，請先確認或取消`],
+  [/^another installation is running for this environment; wait for it to finish$/, () => "這個環境正在安裝，等完成後再試"],
+  [/^the components of this environment changed; reload and try again$/, () => "清單已在別處改變，重新整理後再試"],
+  [/^(\S+): the official image was built ([0-9]+) day\(s\) ago; uran waits ([0-9]+) days .*$/, (m) => `${m[1]} 的官方 image 在 ${m[2]} 天前建立，未滿 ${m[3]} 天：過幾天再試，或勾選放行`],
+  [/^(\S+): cannot pull .*$/, (m) => `${m[1]} 拉取失敗：沒有這個版本，或連不上 registry`],
+  [/^cannot read the versions from the registry$/, () => "讀不到版本清單：確認能連上 registry，或直接輸入版本"],
   [/^too many (?:items|packages|forwards|agents)$/, () => "數量超過上限"],
   // titania 的固定訊息 (moons/titania/src/api.rs)；連線中斷與逾時時操作可能已經送到 core
   // 送到 GitLab 的文字 (web_review.rs 的 check_keys)

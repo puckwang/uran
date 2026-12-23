@@ -106,6 +106,10 @@ function initialEnvironments() {
     memory: "",
     settings: "{}\n",
     claude_edit: null,
+    components: [],
+    components_job: null,
+    crates_io: false,
+    ssh: [],
     container: "running",
     forwards: [],
     ...extra,
@@ -222,7 +226,7 @@ const initialDrafts = () => [
 function initialPermissions() {
   const row = (name, kind, mode, def = mode) => ({ name, kind, mode, default: def });
   return [
-    ...["package", "forward", "transfer", "schedule"].map((n) => row(n, "action", "ask")),
+    ...["package", "component", "forward", "transfer", "schedule"].map((n) => row(n, "action", "ask")),
     row("Read(~/.netrc)", "high", "deny"),
     row("Bash(git config *)", "high", "deny"),
     row("Bash(git remote *)", "high", "deny"),
@@ -1489,7 +1493,7 @@ async function handleApi(req, res, url) {
     if (b.create && prev) return send(res, 409, { error: "name: already exists" });
     const memory = b.memory ?? prev?.memory ?? "";
     if ("forwards" in b) return send(res, 400, { error: "unknown field forwards" });
-    const next = { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, settings: prev?.settings ?? "{}\n", claude_edit: prev?.claude_edit ?? null, container: prev?.container ?? "stopped", forwards: prev?.forwards ?? [] };
+    const next = { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, settings: prev?.settings ?? "{}\n", claude_edit: prev?.claude_edit ?? null, container: prev?.container ?? "stopped", forwards: prev?.forwards ?? [], components: prev?.components ?? [], components_job: prev?.components_job ?? null, crates_io: prev?.crates_io ?? false, ssh: prev?.ssh ?? [] };
     if (prev) Object.assign(prev, next);
     else state.environments.push(next);
     return send(res, 200, {});
@@ -1508,6 +1512,31 @@ async function handleApi(req, res, url) {
     }
     e[b.file] = b.text;
     return send(res, 200, { saved: true, needs_confirm: [] });
+  }
+  if (path === "/api/environments/components/versions" && method === "POST") {
+    const b = await readBody(req);
+    const all = { node: ["26.3.0", "26", "25.9.0", "25", "24", "23", "22"], python: ["3.14.2", "3.14", "3.13"], rust: ["1.100.1", "1.100", "1.99"], dotnet: ["10.0.405", "10.0", "9.0", "8.0"] };
+    if (!(b.kind in all)) return send(res, 400, { error: "invalid value", field: "kind" });
+    return send(res, 200, { items: all[b.kind] });
+  }
+  if (path === "/api/environments/components/check" && method === "POST") {
+    const b = await readBody(req);
+    const e = state.environments.find((x) => x.name === b.name);
+    return send(res, 200, { items: e.components.slice(0, 1).map((t) => t.component) });
+  }
+  if (path === "/api/environments/components/save" && method === "POST") {
+    const b = await readBody(req);
+    const e = state.environments.find((x) => x.name === b.name);
+    if (JSON.stringify(b.from) !== JSON.stringify(e.components.map((t) => t.component))) return send(res, 409, { error: "the components of this environment changed; reload and try again" });
+    // 99：安裝失敗的例子
+    if (b.components.includes("node@99")) e.components_job = { components: b.components, error: "node@99: cannot pull docker.io/library/node:99-bookworm-slim (no such version, or the registry cannot be reached): failed" };
+    else {
+      e.components = b.components.map((component) => ({ component, version: `${component.split("@")[1]}.0`, digest: `sha256:${"a".repeat(64)}`, installed_ms: Date.now() }));
+      e.components_job = null;
+      e.crates_io = e.crates_io || b.crates_io;
+    }
+    state.componentsSaved = b;
+    return send(res, 200, {});
   }
   if (path === "/api/environments/claude/edit" && method === "POST") {
     const b = await readBody(req);

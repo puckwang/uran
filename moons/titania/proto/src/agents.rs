@@ -1104,6 +1104,40 @@ pub struct EnvClaudeReview {
     pub apply: bool,
 }
 
+/// `environments.components_set`：環境元件改成 `components` (在背景安裝；進度在 [`EnvironmentView::components_job`])
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EnvComponentsSet {
+    pub name: Name,
+    /// 畫面載入時的清單：與目前的不同時拒絕 (不蓋掉 Agent 申請或其他分頁剛加入的)
+    pub from: Words<{ crate::MAX_COMPONENTS }, 32>,
+    /// 新的清單 (`<種類>@<版本>`；同一種的第一個是預設版本)
+    pub components: Words<{ crate::MAX_COMPONENTS }, 32>,
+    /// 已安裝的也更新到官方 image 目前的內容
+    #[serde(default)]
+    pub update: bool,
+    /// 開放 crates.io 的網域
+    #[serde(default)]
+    pub crates_io: bool,
+    /// 放行建立未滿 3 天的 image
+    #[serde(default)]
+    pub allow_recent: bool,
+}
+
+/// `environments.component_versions`：官方 image 有的版本
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentVersions {
+    pub kind: crate::ComponentKind,
+}
+
+/// `environments.component_versions` 的結果 (新到舊)；`environments.components_check` 的結果 (有更新的元件)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentList {
+    pub items: Vec<String>,
+}
+
 /// `forward.start`：轉送 Environment 容器內的 port 到主機 127.0.0.1 (分鐘數有上限)
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -1371,6 +1405,31 @@ pub struct EnvironmentView {
     pub claude_edit: Option<ClaudeEditView>,
     /// 容器的狀態：`running`、`stopped`、`unknown`
     pub container: String,
+    /// 環境元件 (依設定的順序)
+    pub components: Vec<ComponentView>,
+    /// 進行中或失敗的安裝；沒有時為 null
+    pub components_job: Option<ComponentsJobView>,
+    /// 已可連 crates.io 的網域
+    pub crates_io: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentView {
+    /// `<種類>@<版本>`
+    pub component: String,
+    /// 完整的版本與 image 的 digest；還沒安裝時為 null
+    pub version: Option<String>,
+    pub digest: Option<String>,
+    pub installed_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentsJobView {
+    pub components: Vec<String>,
+    /// 失敗的原因；進行中為 null
+    pub error: Option<String>,
 }
 
 /// `auto.status` 的一個 Agent (有執行中的任務回合的)

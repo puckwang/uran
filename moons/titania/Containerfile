@@ -3,7 +3,7 @@
 # 2. build：靜態編譯 (musl)，與 miranda 相同的 build image
 # 3. scratch：只有 /titania 與 /web；非 root
 # base image 一律以 digest 鎖定；更新時同步更新 digest
-FROM docker.io/library/node:24-alpine@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS web
+FROM docker.io/library/node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS web
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --ignore-scripts
