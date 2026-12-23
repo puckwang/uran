@@ -35,24 +35,18 @@ export function Dot({ tone, children }: { tone: Tone; children?: ReactNode }) {
   return <span className={`st st-${tone}`}>{children}</span>;
 }
 
-export function PageTitle({ icon, title }: { icon: IconName; title: string }) {
+export function PageTitle({ title }: { title: string }) {
   return (
     <div className="title">
-      <span className="title-ic">
-        <Icon name={icon} />
-      </span>
       <h1>{title}</h1>
     </div>
   );
 }
 
 /** 詳細頁的標題：上一層的連結 › 名稱 (瀏覽器的上一頁也可以回去)；`more` 為更多層 (依序接在 parent 後) */
-export function DetailTitle({ icon, parent, parentHref, more = [], title }: { icon: IconName; parent: string; parentHref: string; more?: readonly { label: string; href: string }[]; title: ReactNode }) {
+export function DetailTitle({ parent, parentHref, more = [], title }: { parent: string; parentHref: string; more?: readonly { label: string; href: string }[]; title: ReactNode }) {
   return (
     <div className="title">
-      <span className="title-ic">
-        <Icon name={icon} />
-      </span>
       <nav className="crumb" aria-label="位置">
         {[{ label: parent, href: parentHref }, ...more].map((c) => (
           <span key={c.href} className="crumb-i">
@@ -501,19 +495,7 @@ export function StatusBar({ label, className, children, actions, error }: { labe
 
 
 /** CLAUDE.md、settings.json：原地更新，新的 session 立即生效 (不必重建容器)；接在檔案說明 icon 的文字後面 */
-export const LIVE_HELP = "儲存後新的 session 立即生效 (執行中的 session 下次啟動時套用)，不必重建容器。";
-
-/** 需要重啟 (WebUI 的「套用並重啟」或 uran start) 才生效 (image 重建、core daemon 重啟等)；partly：收緊的已立即生效 (gitlab.*) */
-export function StartHint({ items, partly }: { items: readonly string[]; partly?: boolean }) {
-  return (
-    <p className="hint warn" role="note">
-      <Icon name="alert" size={14} />
-      <span>
-        {partly && "收緊的變更立即生效；其他"}需要重啟才會生效 (「套用並重啟」，或在終端機執行 <code>uran start</code>){items.length > 0 ? `：${items.join("、")}` : ""}。
-      </span>
-    </p>
-  );
-}
+export const LIVE_HELP = "新的 session 立即生效；執行中的下次啟動時套用。";
 
 /** 一列事實：[標籤, 內容] */
 export type Fact = readonly [string, ReactNode];
@@ -671,10 +653,11 @@ export function MinutesDialog({
 }
 
 /** 沒有分頁的表格底部：總筆數 (與 Pager 的位置、樣式相同) */
-export function GridCount({ n, label = "筆" }: { n: number; label?: string }) {
+export function GridCount({ n, label = "筆", selected = 0 }: { n: number; label?: string; selected?: number }) {
   return (
     <div className="foot">
       <span className="foot-sp" />
+      {selected > 0 && <span className="foot-sel">已選 {selected} 筆</span>}
       <span className="foot-range">
         共 {n} {label}
       </span>
@@ -685,14 +668,14 @@ export function GridCount({ n, label = "筆" }: { n: number; label?: string }) {
 /**
  * 底部固定列。左側：每頁筆數、目前範圍與總筆數 (`1 - 50 / 73`)、已選筆數；右側：上一頁、頁碼 (最多 7 個位置)、下一頁。
  * 每頁筆數是所有清單共用的偏好 (usePageSize)；換筆數時各清單自行回到第 1 頁。
+ * 只有一頁時沒有換頁鈕；總筆數不到最小的每頁筆數時，也不用選每頁筆數。
  */
-export function Pager({ page, pages, total, onPage, selected = 0, hideSingle = false }: { page: number; pages: number; total: number; onPage: (p: number) => void; selected?: number; hideSingle?: boolean }) {
+export function Pager({ page, pages, total, onPage, selected = 0 }: { page: number; pages: number; total: number; onPage: (p: number) => void; selected?: number }) {
   const [size, setSize] = usePageSize();
-  // 卡片清單：筆數不到最小的每頁筆數時只顯示總數 (沒有可換的頁，也不用換每頁筆數)
-  if (hideSingle && pages <= 1 && total <= PAGE_SIZES[0]) return <GridCount n={total} />;
+  if (pages <= 1 && total <= PAGE_SIZES[0]) return <GridCount n={total} selected={selected} />;
   return (
     <div className="foot">
-      <PageNav page={page} pages={pages} onPage={onPage} />
+      {pages > 1 && <PageNav page={page} pages={pages} onPage={onPage} />}
       <span className="foot-sp" />
       {selected > 0 && <span className="foot-sel">已選 {selected} 筆</span>}
       <span className="foot-range">{rangeText(page, size, total)}</span>
@@ -1040,12 +1023,14 @@ export function Field({ label, error, children, help, htmlFor }: { label: string
 /**
  * 下拉的欄位：外框不用 <label> (點選項時 label 會把點擊轉給下拉按鈕，又把它打開)；名稱由 Select 的 label 提供
  */
-export function SelectField<V extends string | number>({ label, name, value, options, onChange, disabled, error }: { label: string; name?: string; value: V; options: readonly { value: V; label: string }[]; onChange: (v: V) => void; disabled?: boolean; error?: string | null }) {
+export function SelectField<V extends string | number>({ label, name, value, options, onChange, disabled, error, help }: { label: string; help?: string; name?: string; value: V; options: readonly { value: V; label: string }[]; onChange: (v: V) => void; disabled?: boolean; error?: string | null }) {
+  const helpId = useId();
   return (
     <div className="field">
       <div className="field-c">
-        <span className="field-l" aria-hidden="true">
-          {label}
+        <span className="field-l">
+          <span aria-hidden="true">{label}</span>
+          {help && <InfoTip id={helpId} text={help} label={`${label}的說明`} />}
         </span>
         <Select name={name} label={label} value={value} options={options} onChange={onChange} disabled={disabled} />
       </div>

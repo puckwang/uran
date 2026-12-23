@@ -123,9 +123,9 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 ### Agent 頁
 
 - 左側選單切換區塊 (網址帶 `?section=`，只認一個參數與下列的區塊，其他回到總覽；沒帶時為模式)：模式 (`modes`)、執行 (`run`)、Context (`context`)、Tool (`tools`)、Tool 權限 (`permissions`)、CLAUDE.md (`claude`)、用量 (`usage`)、對話 (`chats`)、Repository (`repos`)、程序 (`procs`，有用量資料時才出現；沒有時回到模式)。窄螢幕為頂部的下拉。
-- 模式：三張卡片 (垂直排列)，各有開關、一句說明與「出現在」哪裡。
-    - 對話：固定開，不能關；未封存的對話數。出現在新增對話、全部對話、左側的對話清單。
-    - 指揮：Thread 的 Agent 為自己 (一律可以) 與其他 Agent (不行、勾選的、全部，勾選的以 chip 勾選；不能勾自己)；最多幾層 (1、2、3)；代你核准 ([`approves`](../configuration.md#agents名稱)，以 chip 分組逐項勾選，每組可全選；顯示 core 回傳的實際清單)；代核准的條件、Thread 數量、Thread 互傳訊息 ([`conduct`](../configuration.md#agents名稱))。數字超出範圍時還原並說明，按儲存時不送出並移到那個欄位；「同時進行」超過「整棵樹」時不能儲存；整棵樹超過 8 時提醒記憶體。出現在對話頁右側的 Thread 面板，見 [Thread](threads.md#誰能指揮)。
+- 模式：三張卡片 (垂直排列)，各有開關，說明在標題旁的 ⓘ。
+    - 對話：固定開，不能關；未封存的對話數。
+    - 指揮：Thread 的 Agent 為自己 (一律可以) 與其他 Agent (不行、勾選的、全部，勾選的以 chip 勾選；不能勾自己)；最多幾層 (1、2、3)；代你核准 ([`approves`](../configuration.md#agents名稱)，以 chip 分組逐項勾選，每組可全選；顯示 core 回傳的實際清單)；代核准的條件、Thread 數量、Thread 互傳訊息 ([`conduct`](../configuration.md#agents名稱))。數字超出範圍時還原並說明，按儲存時不送出並移到那個欄位；「同時進行」超過「整棵樹」時不能儲存；整棵樹超過 8 時提醒記憶體。見 [Thread](threads.md#誰能指揮)。
     - 任務佇列：同時執行的任務 (1–8，見 [`parallel`](../configuration.md#agents名稱))；接未指派的任務依「設定 → 任務佇列」的接手權限。開著才輪詢 GitLab To-Do，自動建立任務，等你開始或由 Agent 接手。
     - 放寬 (開指揮、開任務佇列、多了可指揮的 Agent 或改成全部、加深層數、多了代你核准的請求、`conduct` 放寬；層數與範圍只在指揮開著時算) 儲存前先確認「放寬工作模式」，列出每一項與高風險的後果；代核准改成立即生效時再確認一次。稽核記 `loosening`；收窄不必確認。
     - `modes`、`thread_depth`、`approves`、`conduct`、`effort`、`pending_approvals`、`pending_per_action`、`notify`、`quota_resume` 只在改過時送出，省略時 core 保留原值 (其他欄位每次都送)。core 沒有回傳 `modes` 時，`coordinates` 有值視為開著指揮、任務佇列關著。
@@ -144,7 +144,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 新對話：開一段[對話](#對話)。
 - 這個 Agent 未封存的對話。
 - 負責的 Repository：它以 `checkout`、`clone`、`link_repo` 登記的 repo (push 只能推這些)。刪除登記先確認，不刪檔案。
-- 改名：規則同 [`uran agent --rename`](../cli/agents.md#uran-agent)。有未儲存的修改時，對話框說明改名會捨棄它們 (環境相同)。
+- 改名：規則同 [`uran agent --rename`](../cli/agents.md#uran-agent)，哪些跟著改、什麼時候不能改在「新名稱」的 ⓘ。有未儲存的修改時，對話框說明改名會捨棄它們 (環境相同)。
 - 刪除：輸入 Agent 名稱確認後，刪除設定與 Tool 權限，保留 workspace 與其中的 `CLAUDE.md`。
 
 ### 對話
@@ -364,17 +364,17 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 從使用者選單進入。所有區塊都以左側選單切換 (沒有頁內的分頁或區段導覽)：一般、工作模式 (`modes`)、任務佇列 (`queue`)、Agent、GitLab (子項目：MR、Issue (`gitlab-mr`)；Push 與留言 (`gitlab-push`))、權限 (子項目：內建規則 (`rules`))、資料庫、WebUI、網路白名單、套件白名單、私有 registry、管理 Agent、管理環境 (各自的頁面，進去後左側選單仍在)、Secret、Claude、維護、版本。
 
-- 工作模式：對話、指揮、任務佇列三張說明卡，與 Agent × 模式的表 (對話一律勾選；指揮 (其他 Agent／層數)；任務佇列 (同時執行))。每列連到該 Agent 頁的模式 (`?section=modes`)。表上的勾選直接儲存那個 Agent (其他欄位維持原值)；開啟指揮或任務佇列時先確認「放寬工作模式」，稽核記 `loosening`。層數、其他 Agent、同時執行數在 Agent 頁修改。讀不到的 Agent 顯示「—」與「重試」，不影響其他列。
+- 工作模式：Agent × 模式的表，三種模式的說明在標題的 ⓘ (對話一律勾選；指揮 (其他 Agent／層數)；任務佇列 (同時執行))。每列連到該 Agent 頁的模式 (`?section=modes`)。表上的勾選直接儲存那個 Agent (其他欄位維持原值)；開啟指揮或任務佇列時先確認「放寬工作模式」，稽核記 `loosening`。層數、其他 Agent、同時執行數在 Agent 頁修改。讀不到的 Agent 顯示「—」與「重試」，不影響其他列。
 - 任務佇列：頂部列出開著任務佇列的 Agent (連到 Agent 頁)；沒有 Agent 開著時寫明不輪詢 GitLab To-Do (GitLab tool 照常可用)。下方為「從 GitLab 建任務」的設定 (鍵名同 `gitlab.*`，只是換位置)：MR 審查、Issue 處理的開關、觸發種類與觸發 label；可觸發的人 (`gitlab.trigger_users`，MR、Issue 各自的)；不受信任的建立者；輪詢間隔；接手未指派的任務 (`gitlab.perm.claim`)。
 - GitLab：連線、範圍與信任的使用者；MR、Issue 子項目為變更檔案上限、相關 MR 上限、留言先存 draft 與各自信任的使用者；Push 與留言子項目為分支前綴、force push 的分支、留言可見度、前後綴、狀態 label。
 
 - 一般：另有「這個瀏覽器」的核准通知、[Agent 通知](components.md)與「通知顯示內容」(預設顯示)，存在這個瀏覽器，不寫進設定。
 
-- 每個設定鍵旁的 ⓘ 說明做什麼、預設、副作用。
+- 每個設定鍵旁的 ⓘ：第一行寫做什麼與預設，之後才是例外與副作用。會降低防護的值，直接寫出後果 (存檔時不另外確認)；「要重啟」由橫幅說明。
 - 唯讀的鍵以純文字顯示。待確認的鍵旁顯示「待確認：<提議的值>」(恢復預設時為「恢復預設」)、ⓘ (在終端機執行 `uran confirm` 才套用) 與「取消」；輸入框仍是目前的值，見[設定](README.md#設定)。取消只重讀設定，其他未儲存的修改留著。
-- 要重啟才生效的鍵，儲存後提示，包括所有 `gitlab.*` 與 Secret；`gitlab.*` 另寫明[收緊的立即生效](../gitlab/configuration.md)。
+- 要重啟才生效的鍵 (包括所有 `gitlab.*` 與 Secret)，儲存後的通知說明，並立即顯示下述的重啟橫幅；`gitlab.*` 的通知另寫明[收緊的立即生效](../gitlab/configuration.md)。
 - 儲存前先重讀設定：同一個設定在編輯期間已在別處 (CLI、其他分頁) 改成其他值時，列出兩邊的值再確認。
-- 儲存列顯示「N 項變更」或「沒有變更」。有未儲存的變更時，換分頁或離開設定先確認 (見[版面](#版面))。
+- 儲存列在有變更時顯示「N 項變更」。有未儲存的變更時，換分頁或離開設定先確認 (見[版面](#版面))。
 - 邊輸入邊檢查：記憶體 (數字加 k、m、g，至少 512m)、CPU (大於 0、最多 1024)、名稱、JSON (錯誤時標行號)。輸入框有長度上限。
 - 觸發者 (任務佇列) 與信任的使用者 (GitLab) 分開設定，ⓘ 說明差別：觸發者可觸發任務、@bot 的留言是指示；信任的使用者只讓內容可信、只當參考。
 - 任務佇列的三個觸發者下方顯示[條款提示](components.md#顯示與操作)；條款提示與待處理的「前往設定」連到任務佇列。GitLab 的三個項目與任務佇列儲存前先以 `config.check` 檢查，會停止處理 GitLab 任務時先確認「停止處理 GitLab 任務」(列出名單與條款連結)。只是警告，不擋儲存。
@@ -397,7 +397,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 權限：每個 GitLab 操作一列 (接手未指派的任務在任務佇列)，選允許、詢問、拒絕，見 [GitLab 設定](../gitlab/configuration.md)；「Bash 指令」有兩列規則的[權限模式](../configuration.md#權限模式) (定義 alias 等、臨時換套件來源)，逐條設成不同時顯示「各規則不同」。放寬時確認，稽核記 `loosening`。
 - 內建規則：要核准的動作與每條內建規則的模式，可依關鍵字、分類、模式 (含「改過的」) 篩選；逐條改、勾選後整批改、恢復預設。放寬先確認，列出變化與風險，收緊直接存。動作立即生效，規則在重建 agent 容器後生效。
 - 維護：每個 mirror 的專案、大小、最後 fetch 時間、使用的 repo 數。沒有 repo 使用的可刪除 (先確認)，登記已移除但資料夾還在的 repo 也算使用；10 分鐘內 fetch 過的不能刪。大小一次最多走訪 200,000 個項目、2 秒，超過時是下限；最後 fetch 時間沒變時沿用 10 分鐘內算過的值。
-- 版本：唯讀，uran 與 agent 容器內的 Claude Code、Playwright、Chromium。Playwright、Chromium 安裝超過 `agent.image_max_age_days` 天時標「建議重建」，旁邊是重建指令 `uran start --rebuild` 與複製鈕。Claude Code 或 uran 有新版時標「新版 x.y.z」：Claude Code 旁是「更新」(確認後在背景更新，進行中顯示「更新中」，失敗時顯示原因)，uran 旁是更新指令與複製鈕；image 已更新、容器還沒換上時說明 session 結束後換上。最下方是最後一次檢查新版的時間。
+- 版本：uran 與 agent 容器內的 Claude Code、Playwright、Chromium。Playwright、Chromium 安裝超過 `agent.image_max_age_days` 天時標「建議重建」，旁邊是重建指令 `uran start --rebuild` 與複製鈕。Claude Code 或 uran 有新版時標「新版 x.y.z」：Claude Code 旁是「更新」(確認後在背景更新，進行中顯示「更新中」，失敗時顯示原因)，uran 旁是更新指令與複製鈕；image 已更新、容器還沒換上時說明 session 結束後換上。最下方的「上次檢查新版」是最後一次檢查的時間。
 
 Claude 分頁：使用者層級 `CLAUDE.md`、`settings.json`、status line 腳本的預覽與編輯，以及 Skill、Rule、Plugin 與 Marketplace。下次 `uran start` 生效。
 

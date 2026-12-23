@@ -13,6 +13,14 @@ import { formatBytes } from "../lib/usage";
 import { useBusy } from "../lib/useApi";
 import { Btn, Dialog, Field, InlineError, RiskNote, SelectField, Txt } from "./ui";
 
+/** 「來源」可以填什麼 */
+const SOURCE_HELP = [
+  "GitHub 公開 repo，或 GitLab 範圍內專案的網址。可以是一個 Skill，也可以是放了多個 Skill 的資料夾。",
+  "簡寫：github:<owner>/<repo>:<分支>[/<路徑>]，或用 @<commit SHA> 代替分支；GitLab 開頭用 gitlab:。",
+  "已登錄的 marketplace：<plugin>@<marketplace>。",
+  "分支與 tag 會固定成當時的 commit，要換新版時按「更新」。加入後，下次 uran start 生效。",
+].join("\n");
+
 export function ClaudeAddDialog({
   open,
   update = null,
@@ -129,8 +137,9 @@ export function ClaudeAddDialog({
       ) : !preview ? (
         <form onSubmit={(e) => void fetchPreview(e)} noValidate>
           <div className="dialog-b">
-            <Field label="來源" error={errors.source}>
+            <Field label="來源" error={errors.source} help={update ? undefined : SOURCE_HELP} htmlFor="cl-add-source">
               <input
+                id="cl-add-source"
                 name="source"
                 className="mono"
                 value={source}
@@ -145,28 +154,23 @@ export function ClaudeAddDialog({
             {!update && (
               <>
                 <SelectField label="種類" name="kind" value={kind} options={KIND_OPTIONS} onChange={setKind} />
-                <Field label="名稱 (選填，預設為路徑的最後一段)" error={errors.name}>
-                  <input name="name" className="mono" value={name} onChange={(e) => setName(e.target.value)} spellCheck={false} autoCapitalize="none" />
+                <Field label="名稱 (選填)" error={errors.name}>
+                  <input name="name" className="mono" value={name} placeholder="路徑的最後一段" onChange={(e) => setName(e.target.value)} spellCheck={false} autoCapitalize="none" />
                 </Field>
               </>
             )}
-            <RiskNote
-              tone="plain"
-              headline={update ? "把來源的 commit SHA 換成新的，取得並列出內容，確認後才取代。" : "先取得並列出內容，確認後才加入。"}
-              facts={update ? [
-                ["項目", <Txt key="i" className="mono" value={update.item} />],
-                ["commit", "完整的 40 字元 SHA (分支與 tag 會移動)"],
-                ["生效", "下次 uran start (沒有 session 時重建 agent)"],
-              ] : [
-                ["網址", "GitHub (只連公開 repo) 或 GitLab 範圍內專案的 repo、tree、blob 網址"],
-                ["資料夾", "一個 Skill，或放了多個 Skill 的資料夾 (一次全部加入)"],
-                ["簡寫", "github:<owner>/<repo>:<分支>[/<路徑>]、@<commit SHA>；gitlab: 相同"],
-                ["Marketplace", "<plugin>@<已登錄的 marketplace>"],
-                ["commit", "分支與 tag 先解析成 commit SHA，預覽確認的就是它；「更新」再重新解析"],
-                ["生效", "下次 uran start (沒有 session 時重建 agent)"],
-              ]}
-              notes={update ? ["名稱與種類沿用原本的：換了路徑也是取代這個項目。"] : undefined}
-            />
+            {update && (
+              <RiskNote
+                tone="plain"
+                headline="換成新的 commit。先列出內容，確認後才取代。"
+                facts={[
+                  ["項目", <Txt key="i" className="mono" value={update.item} />],
+                  ["commit", "完整的 40 字元 SHA (分支與 tag 會移動)"],
+                  ["生效", "下次 uran start (沒有 session 時重建 agent)"],
+                ]}
+                notes={["名稱與種類沿用原本的：換了路徑也是取代這個項目。"]}
+              />
+            )}
             <InlineError error={errors.form ?? null} />
           </div>
           <div className="dialog-f">

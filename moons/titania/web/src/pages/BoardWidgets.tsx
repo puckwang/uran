@@ -68,7 +68,7 @@ function TicketState({ t }: { t: Ticket }) {
   if (t.stuck) {
     return (
       <CardState tone="bad" label="卡住">
-        <Tip tone="bad" text="任務 claim 中，但這個 Agent 沒有執行中的 session (程序可能已結束)。取消或在任務面板重新排入" />
+        <Tip tone="bad" text="任務在這個 Agent 手上，但它沒有執行中的 session，程序可能已結束。取消，或在任務面板重新排入" />
       </CardState>
     );
   }

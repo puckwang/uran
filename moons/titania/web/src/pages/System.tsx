@@ -171,7 +171,7 @@ export function System() {
   return (
     <div className={log ? "has-blade wide" : "no-blade"}>
       <div className="page">
-        <PageTitle icon="server" title="系統" />
+        <PageTitle title="系統" />
         <CmdBar>
           <Cmd icon="refresh" label="重新整理" busy={refreshing} onClick={reload} />
         </CmdBar>

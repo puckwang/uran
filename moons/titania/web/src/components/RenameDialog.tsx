@@ -6,9 +6,9 @@ import { checkName, liveName, NAME_MAX, NAME_RULE } from "../lib/fields";
 import { errorText } from "../lib/coreText";
 import { useLeaving } from "../lib/unsaved";
 import { useBusy, useLeft } from "../lib/useApi";
-import { Btn, Dialog, Field, InlineError, MessageBar, RiskNote, type Fact } from "./ui";
+import { Btn, Dialog, Field, InlineError, MessageBar } from "./ui";
 
-export function RenameDialog({ open, kind, name, path, facts, onClose, onRenamed }: { open: boolean; kind: string; name: string; path: "/api/agents/rename" | "/api/environments/rename"; facts: readonly Fact[]; onClose: () => void; onRenamed: (to: string) => void }) {
+export function RenameDialog({ open, kind, name, path, facts, onClose, onRenamed }: { open: boolean; kind: string; name: string; path: "/api/agents/rename" | "/api/environments/rename"; facts: readonly (readonly [string, string])[]; onClose: () => void; onRenamed: (to: string) => void }) {
   const [to, setTo] = useState("");
   const [errors, setErrors] = useState<{ to?: string | null; form?: string | null }>({});
   const { busy, run } = useBusy();
@@ -48,10 +48,9 @@ export function RenameDialog({ open, kind, name, path, facts, onClose, onRenamed
       <Dialog open={open} title={`${kind} ${name} 改名`} onClose={close}>
         <form onSubmit={(e) => void submit(e)} noValidate>
           <div className="dialog-b">
-            <Field label="新名稱" error={errors.to ?? liveName(to)} help={NAME_RULE} htmlFor="rename-to">
+            <Field label="新名稱" error={errors.to ?? liveName(to)} help={[`${NAME_RULE}。`, ...facts.map(([k, v]) => `${k}：${v}。`)].join("\n")} htmlFor="rename-to">
               <input id="rename-to" name="to" className="mono" value={to} maxLength={NAME_MAX} onChange={(e) => setTo(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
             </Field>
-            <RiskNote tone="plain" headline={`閒置時才能改名；改名後 ${kind} 的資料跟著搬移。`} facts={facts} />
             {count > 0 && <InlineError error={`這一頁有 ${count} 項未儲存的變更，改名後會捨棄。要保留時先取消並儲存。`} />}
             <InlineError error={errors.form ?? null} />
           </div>

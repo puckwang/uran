@@ -63,15 +63,16 @@ test("沒有要套用的設定時不顯示；有回合時可等待、取消、�
   await expect(bar).toContainText("上次重啟失敗：uran start 執行失敗", { timeout: 15_000 });
 });
 
-test("重啟完成後，設定頁不再提示需要重啟", async ({ page, request }) => {
+test("儲存要重啟的設定立即顯示橫幅，重啟完成後消失", async ({ page, request }) => {
   await login(page);
   await page.goto("/#/settings/webui");
   await page.getByLabel("閒置登出 (分鐘)").fill("60");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
-  const hint = page.getByRole("note").filter({ hasText: "需要重啟才會生效" });
-  await expect(hint).toBeVisible();
+  const hint = page.getByRole("region", { name: "套用並重啟" });
+  // 不必等下一次輪詢
+  await expect(hint).toContainText("有設定要重啟才會生效", { timeout: 2_000 });
   await set(request, { needed: true, phase: "running" });
-  await expect(page.getByRole("region", { name: "套用並重啟" })).toContainText("重啟中", { timeout: 15_000 });
+  await expect(hint).toContainText("重啟中", { timeout: 15_000 });
   await set(request, { needed: false, phase: "idle", last: { at_ms: Date.now(), auto: true, error: null } });
   await expect(hint).toHaveCount(0, { timeout: 15_000 });
 });

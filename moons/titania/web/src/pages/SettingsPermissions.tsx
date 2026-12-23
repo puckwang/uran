@@ -12,7 +12,7 @@ import { useAction, useApi } from "../lib/useApi";
 import { useSelection } from "../lib/useSelection";
 
 const HELP =
-  "uran 內建的權限規則與要核准的動作，共用於所有 Agent。拒絕：不執行；詢問：每次問你；執行並通知；執行，不通知。動作立即生效，規則在重建 agent 容器後生效 (系統 → 套用)。Force push 與丟棄變更的規則不在這裡：前者在「權限」，後者在「Agent」。";
+  "所有 Agent 共用。「要核准的動作」立即生效，其他在重建 agent 容器後生效。\nForce push 在「權限」；丟棄變更在「Agent」。";
 
 const STATES: { value: StateFilter; label: string }[] = [
   { value: "all", label: "全部" },

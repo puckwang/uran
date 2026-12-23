@@ -23,15 +23,15 @@ export function restartBar(v: RestartView | null, now: number = Date.now()): Res
 /** 確認對話框列出的影響 */
 export function restartEffects(v: RestartView): string[] {
   return [
-    v.turns > 0 ? `有 ${v.turns} 個回合在執行 (對話、Thread、任務)。立即重啟會中斷它們與正在送出的 GitLab 更新，回合標為失敗，不會自動重跑` : "目前沒有執行中的回合",
+    v.turns > 0 ? `有 ${v.turns} 個回合在執行。立即重啟會中斷它們與正在送出的 GitLab 更新，不會自動重跑` : "目前沒有執行中的回合",
     v.web
-      ? "WebUI 的開關、網址、帳號或密碼有變更：這個頁面不會自動恢復，重啟後以新的設定重新登入"
+      ? "WebUI 的開關、網址、帳號或密碼有變更：這個頁面不會自動恢復，要以新的設定重新登入"
       : v.services
         ? "WebUI 要重新登入"
         : "WebUI 會短暫斷線，之後自動恢復",
     ...(v.services ? ["這次會重建所有服務：開著的 session 暫時不能連外"] : []),
-    "暫時的轉送、主對話排定的代核准、詢問時選的暫時允許會取消；開著的 uran agent session 不會中斷",
-    "設定影響環境容器時會重建容器，uran-bg 在其中執行的程式會停止 (有 session 的等結束後)",
+    "會取消：暫時的轉送、主對話排定的代核准、詢問時選的暫時允許",
+    "設定影響環境容器時會重建容器，以 uran-bg 啟動的程式會停止；有 session 的等結束後才重建",
   ];
 }
 

@@ -43,12 +43,14 @@ test("等待中的核准上限：提高要先確認 (取消不送出)，降低�
     await form.getByRole("combobox", { name: label, exact: true }).click();
     await page.getByRole("option", { name: option, exact: true }).click();
   };
+  // 開關有看得到的名稱
+  await expect(form.getByText("記下待確認", { exact: true })).toBeVisible();
   const save = form.getByRole("button", { name: "儲存 Agent 設定" });
   await pick("等待核准上限", "50 筆");
   await save.click();
   const ask = page.getByRole("dialog", { name: "提高等待中的核准上限" });
   await expect(ask).toContainText("等待核准上限 20 → 50 筆");
-  await expect(ask).toContainText("記為放寬");
+  await expect(ask).toContainText("這個 Agent 可以同時送出更多請求");
   await ask.getByRole("button", { name: "取消" }).click();
   expect(sent).toHaveLength(0);
   await save.click();

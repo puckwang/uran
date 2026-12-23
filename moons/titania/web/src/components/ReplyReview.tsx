@@ -9,7 +9,7 @@ import { useDirtyClose } from "./DirtyClose";
 import { Btn, Dialog, FormSkeleton, InfoTip, InlineError, Txt } from "./ui";
 
 const HELP =
-  "核准後，bot 會把內容回在原本的討論串。\n發出前會檢查秘密、清掉不安全的語法，再加上你設定的前後綴。\n開了 gitlab.mr.comment_draft 也會直接發出，不會存成 draft。\n預覽不顯示圖片與 HTML，只有 https 的連結能點。";
+  "核准後，bot 會把內容回在原本的討論串。\n發出前會檢查秘密、清掉不安全的語法，再加上你設定的前後綴。\n直接發出，不會存成 draft。預覽不顯示圖片與 HTML。";
 
 /** 回覆的目標 (`group/project!3`、`group/project#4`) */
 export const replyTarget = (r: ReplyView) => `${r.project}${r.kind === "mr" ? "!" : "#"}${r.iid}`;

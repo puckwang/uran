@@ -644,7 +644,9 @@ test("長標題以省略號截斷；任務面板的副標題一行；GitLab 分�
   expect(await page.locator("td.tk-title .lnk").first().evaluate((e) => getComputedStyle(e).display)).toBe("inline-block");
   await page.goto("/#/gitlab");
   const main = (await page.locator("#main").boundingBox())!;
-  expect((await page.locator(".gl-pager .btn").first().boundingBox())!.x - main.x).toBeGreaterThanOrEqual(12);
+  // 只有一頁：沒有換頁鈕
+  await expect(page.locator(".gl-pager .btn")).toHaveCount(0);
+  expect((await page.locator(".gl-pager > *").first().boundingBox())!.x - main.x).toBeGreaterThanOrEqual(12);
 });
 
 test("桌面開啟任務面板：流程改三欄以下，內容不被切掉；來源與事件為中文", async ({ page }) => {

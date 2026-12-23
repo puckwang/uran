@@ -24,7 +24,7 @@ const value = (v: string) => (v.trim() === "" ? "(空白)" : v);
 export function ClashConfirm({ rows, onCancel, onConfirm }: { rows: readonly Clash[]; onCancel: () => void; onConfirm: () => void }) {
   return (
     <Confirm
-      message={rows.length > 0 ? "這些欄位在你編輯時已在別處改過，儲存會蓋掉那邊的修改。" : null}
+      message={rows.length > 0 ? "你編輯時，這些欄位已在別處改過。儲存會蓋掉那邊的修改。" : null}
       title="蓋掉別處的修改"
       confirmLabel="蓋掉並儲存"
       danger

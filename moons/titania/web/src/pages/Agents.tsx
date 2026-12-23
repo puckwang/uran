@@ -4,7 +4,7 @@ import { AgentRepos } from "./AgentRepos";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { AGENT_ICONS } from "../lib/agentColor";
 import { formatUsd } from "../lib/board";
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
 import { type AgentDetail, type Conduct, type AgentFileSaved, type ChatList, type AgentFileKind, type AgentUsage, type AgentView, type AutoStatusView, type HookUsage, type EnvironmentView, type SystemView, type UsageView } from "../api/types";
 import { BarCell, UsagePie } from "../components/Charts";
@@ -14,7 +14,6 @@ import { RenameDialog } from "../components/RenameDialog";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { SettingsSide } from "./Settings";
 import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dialog, Dot, Field, InfoTip, InlineError, MessageBar, SelectField, SubNav, Switch, Tip, Txt, When } from "../components/ui";
-import { Icon, type IconName } from "../components/Icon";
 import { IntField } from "../components/IntField";
 import { Select } from "../components/Select";
 import { errorText } from "../lib/coreText";
@@ -33,7 +32,7 @@ import { nfc } from "../lib/validate";
 import { moveWidens } from "../lib/environments";
 import { clean } from "../lib/text";
 import { COORDINATE_HELP, coordinateOptions, MAX_COORDINATES } from "../lib/coordinate";
-import { ALL_AGENTS, APPROVABLE, APPROVE_GROUPS, APPROVE_MODEL_LABEL, approveRisks, CONDUCT_RANGE, conductError, depthHint, EFFORTS, instantApproval, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_LABEL, modeState, toggleGroup, TREE_MEMORY_HINT, type CoordScope, type ModeState } from "../lib/modes";
+import { ALL_AGENTS, APPROVABLE, APPROVE_GROUPS, APPROVE_MODEL_LABEL, approveRisks, CONDUCT_RANGE, conductError, depthHint, EFFORTS, instantApproval, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_HELP, MODE_LABEL, modeState, toggleGroup, TREE_MEMORY_HINT, type CoordScope, type ModeState } from "../lib/modes";
 import { isCustomModel, MODEL_CUSTOM, modelOptions, parseModel, PERMISSION_MODE_HELP, PERMISSION_MODE_OPTIONS, toggle, usedModels } from "../lib/agentModel";
 
 const CHIP: Record<string, string> = { run: "chip run", warn: "chip warn", ok: "chip ok" };
@@ -192,21 +191,18 @@ function ModeRow({ label, children }: { label: ReactNode; children: ReactNode })
   );
 }
 
-/** 一張模式卡片：標題、開關、一句說明、設定列、出現在哪裡 */
-function ModeCard({ icon, title, on, onToggle, fixed, desc, where, children }: { icon: IconName; title: string; on: boolean; onToggle?: (v: boolean) => void; fixed?: boolean; desc: string; where: string; children?: ReactNode }) {
+/** 一張模式卡片：標題 (說明在 ⓘ)、開關、設定列 */
+function ModeCard({ title, on, onToggle, fixed, help, children }: { title: string; on: boolean; onToggle?: (v: boolean) => void; fixed?: boolean; help: string; children?: ReactNode }) {
+  const helpId = useId();
   return (
     <section className={on ? "mode-card on" : "mode-card"} aria-label={title}>
       <header className="mode-h">
-        <span className="mode-ic">
-          <Icon name={icon} />
-        </span>
         <h3>{title}</h3>
+        <InfoTip id={helpId} text={help} label={`${title}的說明`} />
         <span className="sp" />
         <Switch label={title} checked={on} disabled={fixed} onChange={(v) => onToggle?.(v)} />
       </header>
-      <p className="mode-d">{desc}</p>
       {children && <div className={on ? "mode-rows" : "mode-rows off"}>{children}</div>}
-      <p className="mode-where">{where}</p>
     </section>
   );
 }
@@ -224,10 +220,10 @@ function ModeCards({ name, modes, onChange, agents, chats, errors }: { name: str
   const all = [...options, ...modes.picked.filter((n) => !options.includes(n))];
   return (
     <div className="mode-cards">
-      <ModeCard icon="chat" title={MODE_LABEL.chat} on fixed desc="在 WebUI 直接對這個 Agent 下指令。每個 Agent 都有，不能關。" where="出現在：新增對話、全部對話、左側的對話清單">
+      <ModeCard title={MODE_LABEL.chat} on fixed help={MODE_HELP.chat}>
         <ModeRow label="未封存的對話">{chats === null ? "—" : `${chats} 段`}</ModeRow>
       </ModeCard>
-      <ModeCard icon="org" title={MODE_LABEL.coordinate} on={modes.coordinate} onToggle={(v) => set({ coordinate: v })} desc="它的對話可以把工作拆成 Thread，Thread 結束時自動叫醒它看結果。" where="出現在：對話頁右側的 Thread 面板">
+      <ModeCard title={MODE_LABEL.coordinate} on={modes.coordinate} onToggle={(v) => set({ coordinate: v })} help={`${MODE_HELP.coordinate}\n${COORDINATE_HELP}`}>
         <ModeRow label="Thread 的 Agent">
           自己 <span className="dim">(一律可以)</span>
         </ModeRow>
@@ -324,18 +320,18 @@ function ModeCards({ name, modes, onChange, agents, chats, errors }: { name: str
           <Switch label="Thread 互傳訊息" checked={modes.conduct.peers} disabled={!modes.coordinate} onChange={(v) => conduct({ peers: v })} />
         </ModeRow>
       </ModeCard>
-      <ModeCard icon="list" title={MODE_LABEL.tasks} on={modes.tasks} onToggle={(v) => set({ tasks: v })} desc="自動接單：GitLab 上 @bot、label、指定 reviewer 時自動建立任務，等你開始或由 Agent 接手；沒開也能被主對話派任務。" where="出現在：任務頁；開著才會輪詢 GitLab To-Do">
+      <ModeCard title={MODE_LABEL.tasks} on={modes.tasks} onToggle={(v) => set({ tasks: v })} help={MODE_HELP.tasks}>
         <ModeRow
           label={
             <>
-              同時執行 <InfoTip id="ag-par-help" text="同一時間最多幾個任務回合 (開始任務、GitLab 批次分派)。超過的會排隊，前面的結束後依序開始；互動的對話不算" label="同時執行的任務的說明" />
+              同時執行 <InfoTip id="ag-par-help" text="同時最多跑幾個任務，超過的排隊。對話不算。" label="同時執行的任務的說明" />
             </>
           }
         >
           <Select name="parallel" label="同時執行的任務" value={String(modes.parallel)} options={PARALLEL_OPTIONS} onChange={(v) => set({ parallel: Number(v) })} disabled={!modes.tasks} />
         </ModeRow>
         <ModeRow label="接未指派的">
-          <a href={href({ page: "settings", section: "queue" })}>依「設定 → 任務佇列」的接手權限</a>
+          <a href={href({ page: "settings", section: "queue" })}>設定 → 任務佇列</a>
         </ModeRow>
       </ModeCard>
     </div>
@@ -358,11 +354,13 @@ function GroupCheck({ label, on, of, disabled, onChange }: { label: string; on: 
   );
 }
 
-const APPROVES_HELP = "主對話可以代你決定 Thread 的哪些請求，沒勾的由你決定。一個 push 有好幾個原因時，每個原因都要勾。內容被截斷或遮蔽、Thread 處理過不受信任的任務時一律由你決定。權限詢問每次只允許那一次；Bash 也能改到 Claude 設定。預設不含 Force push、套件、改 Claude 設定。Thread 常停下來問時，把「每小時喚醒」調高，主對話才來得及代答。";
-const CONDITION_HELP = "生效前你可以在核准頁取消；0 秒立即生效，不能取消。「Thread 也能代核准」：中間層的 Thread 可以決定它自己開的 Thread，範圍取每一層都有勾的，條件取最嚴的。以最上層主對話的 Agent 的設定為準。";
-const LIMITS_HELP = "未封存、同時進行、每小時喚醒：每段對話各自計算；整棵樹：主對話之下所有層合計。以最上層主對話的 Agent 的設定為準。調低不影響進行中的 Thread，只擋新的。";
-const HANDOFF_HELP = "這個 Agent 可以把自己資料夾內的檔案複製給勾選的 Agent，對方唯讀，7 天後刪除，每次不再問你。含秘密或 Claude 設定的檔案不能交接，處理過不受信任任務的對話也不能。檔案內容可能帶提示注入，只勾需要的對象。下一個 session 生效。";
-const PEERS_HELP = "同一棵樹的 Thread 可以直接傳訊息給彼此，不必經過主對話；閒置的會被叫醒。訊息會出現在收到的 Thread 的對話中。處理過不受信任任務的 Thread 不能傳也不能收。";
+const APPROVES_HELP = "勾選的請求由主對話代你決定，沒勾的由你決定。\n一個 push 有好幾個原因時，每個都要勾。內容不完整，或 Thread 處理過不受信任的任務時，一律由你決定。\n權限詢問每次只允許那一次；勾 Bash 也能改到 Claude 設定。\nThread 常停下來問時，把「每小時喚醒」調高。";
+const CONDITION_HELP = "生效前，你可以在核准頁取消；0 秒為立即生效，不能取消。\nThread 也能代核准：Thread 可以決定它自己開的 Thread，範圍與條件取每一層最嚴的。\n以最上層主對話的 Agent 的設定為準。";
+const LIMITS_HELP = "整棵樹：主對話之下所有層合計。其他三項每段對話各自計算。\n調低只擋新的 Thread，不影響進行中的。以最上層主對話的 Agent 的設定為準。";
+const HANDOFF_HELP = "這個 Agent 可以把自己資料夾的檔案複製給勾選的 Agent，不再問你。對方只能讀，7 天後刪除。\n檔案可能夾帶誘導 Agent 的文字，只勾需要的對象。\n含秘密或 Claude 設定的檔案不能交接；處理過不受信任任務的對話也不能。下一個 session 生效。";
+const PEERS_HELP = "同一段主對話下的 Thread 可以直接傳訊息，閒置的會被叫醒。\n處理過不受信任任務的 Thread 不能傳也不能收。";
+
+const CONFIRM_LATER_HELP = "Agent 遇到之後改得回來的決定，先做並記一筆，你再到頂列的「待確認」回答。";
 
 /** Agent 的設定：模式、執行、Context、Tool 四個區塊共用一張表單，由底部的「儲存 Agent 設定」送出 (換區塊不會丟掉修改)。
  * 開指揮、開任務佇列、擴大指揮範圍等放寬先確認 */
@@ -467,7 +465,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
     <form ref={form} className="ag-form" aria-label="Agent 設定" onSubmit={(e) => void save(e)} noValidate>
       <section id="ag-sec-modes" tabIndex={-1} className="ag-sec" aria-label="模式" hidden={show("modes")}>
         <h2 className="ag-h">
-          模式 <InfoTip id="ag-co-help" text={COORDINATE_HELP} label="模式的說明" />
+          模式
         </h2>
         <ModeCards name={detail.name} modes={modes} onChange={setModes} agents={agents} chats={chats} errors={errors} />
       </section>
@@ -491,39 +489,17 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
               <input name="model" className="mono" value={model} placeholder="claude-opus-5-5" onChange={(e) => set("model")(e.target.value.trim())} spellCheck={false} autoCapitalize="none" />
             </Field>
           )}
-          <div className="ag-mode">
-            <SelectField name="permission_mode" label="Permission mode" value={mode} options={PERMISSION_MODE_OPTIONS} onChange={set("permission_mode")} />
-            <InfoTip id="ag-mode-help" text={PERMISSION_MODE_HELP} label="Permission mode 的說明" />
-            {mode === "plan" && <Tip text="plan 只能提出計畫、不能改檔：開始任務前請改成其他模式" />}
-          </div>
-          <div className="ag-mode">
-            <SelectField name="effort" label="Effort" value={effort} options={withCurrent(EFFORT_OPTIONS, effort)} onChange={set("effort")} />
-            <InfoTip id="ag-effort-help" text="模型思考的程度 (Claude Code 的 CLAUDE_CODE_EFFORT_LEVEL)。越高越仔細，也越耗用量；可用的值依 Claude Code 的版本。主對話開 Thread 時可以另外指定" label="Effort 的說明" />
-          </div>
-          <div className="ag-mode">
-            <SelectField name="subagent_model" label="Subagent 模型" value={subagentModel} options={withCurrent([{ value: "", label: "預設" }, ...SUBAGENT_MODELS.map((m) => ({ value: m, label: m }))], subagentModel)} onChange={set("subagent_model")} />
-            <InfoTip id="ag-sub-help" text="Agent 自己開的 subagent (Task/Agent tool) 用的模型 (Claude Code 的 CLAUDE_CODE_SUBAGENT_MODEL)。分析專案、讀大量程式的 subagent 用 sonnet 或 haiku 可省大半用量" label="Subagent 模型的說明" />
-          </div>
-          <div className="ag-mode">
-            <SelectField name="pending_approvals" label={agentFieldLabel("pending_approvals")} value={f.pending_approvals} options={withCurrent(PENDING_APPROVALS_OPTIONS, f.pending_approvals)} onChange={set("pending_approvals")} />
-            <InfoTip id="ag-pend-help" text="這個 Agent 同時最多幾筆請求等你核准 (所有對話與 Thread 合計)。到上限時新的請求被拒絕，等你決定或過期後才能再送。同時開很多 Thread 時可以調高；調高算放寬。Agent 不能自己改" label="等待核准上限的說明" />
-          </div>
-          <div className="ag-mode">
-            <SelectField name="pending_per_action" label={agentFieldLabel("pending_per_action")} value={f.pending_per_action} options={withCurrent(PENDING_PER_ACTION_OPTIONS, f.pending_per_action)} onChange={set("pending_per_action")} />
-            <InfoTip id="ag-pact-help" text="上面的總數中，同一種操作 (留言、回覆、提問、每種 GitLab 操作) 最多幾筆。push、接任務與套件等只算總數。調高算放寬" label="同一種操作上限的說明" />
-          </div>
-          <div className="ag-mode">
-            <SelectField name="notify" label={agentFieldLabel("notify")} value={f.notify} options={NOTIFY_OPTIONS} onChange={set("notify")} />
-            <InfoTip id="ag-notify-help" text="Agent 可以用 notify_user 發瀏覽器通知 (每小時最多 10 則)。要在「設定 → 一般」開啟 Agent 通知才會跳出來；沒開時只列在鈴鐺與核准頁" label="瀏覽器通知的說明" />
-          </div>
-          <div className="ag-mode">
+          <SelectField name="permission_mode" label="Permission mode" value={mode} options={PERMISSION_MODE_OPTIONS} onChange={set("permission_mode")} help={PERMISSION_MODE_HELP} />
+          {mode === "plan" && <Tip text="plan 只能提出計畫，不能改檔。開始任務前請改成其他模式" />}
+          <SelectField name="effort" label="Effort" value={effort} options={withCurrent(EFFORT_OPTIONS, effort)} onChange={set("effort")} help="越高想得越仔細，也越耗用量。主對話開 Thread 時可以另外指定。" />
+          <SelectField name="subagent_model" label="Subagent 模型" value={subagentModel} options={withCurrent([{ value: "", label: "預設" }, ...SUBAGENT_MODELS.map((m) => ({ value: m, label: m }))], subagentModel)} onChange={set("subagent_model")} help="Agent 開的 subagent 用的模型。讀大量程式時，用 sonnet 或 haiku 可省大半用量。" />
+          <SelectField name="pending_approvals" label={agentFieldLabel("pending_approvals")} value={f.pending_approvals} options={withCurrent(PENDING_APPROVALS_OPTIONS, f.pending_approvals)} onChange={set("pending_approvals")} help="這個 Agent 的所有對話與 Thread 合計，最多幾筆等你核准。到上限時，新的請求會被拒絕。" />
+          <SelectField name="pending_per_action" label={agentFieldLabel("pending_per_action")} value={f.pending_per_action} options={withCurrent(PENDING_PER_ACTION_OPTIONS, f.pending_per_action)} onChange={set("pending_per_action")} help={"同一種操作最多幾筆等你核准，例如留言、回覆、提問。\npush、接任務與套件只算在「等待核准上限」。"} />
+          <SelectField name="notify" label={agentFieldLabel("notify")} value={f.notify} options={NOTIFY_OPTIONS} onChange={set("notify")} help={"Agent 每小時最多發 10 則。\n要在「設定 → 一般」開啟 Agent 通知才會跳出來；沒開時只列在鈴鐺與核准頁。"} />
+          <Field label={agentFieldLabel("confirm_later")} help={CONFIRM_LATER_HELP} htmlFor="ag-confirm-later">
             <Switch label={agentFieldLabel("confirm_later")} checked={f.confirm_later} onChange={set("confirm_later")} />
-            <InfoTip id="ag-cf-help" text="Agent 先做、之後改得回來的決定，記成一筆待確認後繼續工作，你之後在頂列的「待確認」逐筆回答。關閉時 Agent 沒有這個 tool" label="記下待確認的說明" />
-          </div>
-          <div className="ag-mode">
-            <SelectField name="quota_resume" label={agentFieldLabel("quota_resume")} value={f.quota_resume} options={withCurrent(Object.entries(QUOTA_RESUME_LABEL).map(([value, label]) => ({ value, label })), f.quota_resume)} onChange={set("quota_resume")} />
-            <InfoTip id="ag-quota-help" text="WebUI 對話、Thread 與任務的回合因訂閱配額用完而中斷時：在重置後 1 分鐘以同一個 session 續跑 (同一段對話最多 3 次)，或只在對話中通知。Agent 也可以在快用完時自己預約。互動 session 不受影響。Agent 不能自己改" label="配額用完後的說明" />
-          </div>
+          </Field>
+          <SelectField name="quota_resume" label={agentFieldLabel("quota_resume")} value={f.quota_resume} options={withCurrent(Object.entries(QUOTA_RESUME_LABEL).map(([value, label]) => ({ value, label })), f.quota_resume)} onChange={set("quota_resume")} help={"訂閱配額用完而中斷時，在重置後 1 分鐘接著做，同一段對話最多 3 次；或只在對話中通知。\nAgent 也可以在快用完時自己預約。在終端機開的 session 不受影響。"} />
         </div>
         <h3 className="ag-h3">頭像</h3>
         <IconPicker name={detail.name} value={icon} onChange={set("icon")} />
@@ -531,22 +507,10 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
       <section id="ag-sec-context" tabIndex={-1} className="dsec" aria-label="Context" hidden={show("context")}>
         <h2 className="ag-h">Context</h2>
         <div className="ag-nums3">
-          <div className="ag-mode">
-            <SelectField name="compact" label="自動壓縮" value={compact} options={COMPACT_OPTIONS} onChange={set("compact")} />
-            <InfoTip id="ag-compact-help" text="context 接近容量時自動壓縮對話。關閉時只能手動 /compact，context 會一直長大" label="自動壓縮的說明" />
-          </div>
-          <div className="ag-mode">
-            <SelectField name="compact_tokens" label="壓縮的 context 容量" value={compactTokens} options={withCurrent(COMPACT_TOKENS_OPTIONS, compactTokens)} onChange={set("compact_tokens")} />
-            <InfoTip id="ag-ctok-help" text="context 接近這個 token 數就壓縮 (Claude Code 的 CLAUDE_CODE_AUTO_COMPACT_WINDOW)。預設 400k 同 Claude Code 對 1M 模型調的值；context 越大，每一輪重讀的 cache 越多。關閉 1M context 時最多 200k" label="壓縮的 context 容量的說明" />
-          </div>
-          <div className="ag-mode">
-            <SelectField name="context_1m" label="1M context" value={context1m} options={withCurrent(CONTEXT_1M_OPTIONS, context1m)} onChange={set("context_1m")} />
-            <InfoTip id="ag-1m-help" text="關閉時模型的 context 為 200k (Claude Code 的 CLAUDE_CODE_DISABLE_1M_CONTEXT)" label="1M context 的說明" />
-          </div>
-          <div className="ag-mode">
-            <SelectField name="read_gate" label="大檔分段讀" value={readGate} options={withCurrent(READ_GATE_OPTIONS, readGate)} onChange={set("read_gate")} />
-            <InfoTip id="ag-rg-help" text="Read 不帶 limit 讀超過這個大小的檔案時擋下，請 Agent 先 grep 再以 offset/limit 讀需要的部分 (帶 limit 仍可讀整份)。整份讀大檔會塞滿 context，之後每一輪都要重讀" label="大檔分段讀的說明" />
-          </div>
+          <SelectField name="compact" label="自動壓縮" value={compact} options={COMPACT_OPTIONS} onChange={set("compact")} help="context 快滿時，自動壓縮對話。關閉時只能手動 /compact。" />
+          <SelectField name="compact_tokens" label="壓縮的 context 容量" value={compactTokens} options={withCurrent(COMPACT_TOKENS_OPTIONS, compactTokens)} onChange={set("compact_tokens")} help={"到這個 token 數就壓縮，預設 400k。設得越大，每一輪重讀的越多，用量越高。\n關閉 1M context 時最多 200k。"} />
+          <SelectField name="context_1m" label="1M context" value={context1m} options={withCurrent(CONTEXT_1M_OPTIONS, context1m)} onChange={set("context_1m")} help="關閉時，context 最多 200k。" />
+          <SelectField name="read_gate" label="大檔分段讀" value={readGate} options={withCurrent(READ_GATE_OPTIONS, readGate)} onChange={set("read_gate")} help={"Agent 要整份讀超過這個大小的檔案時擋下，請它先搜尋，再讀需要的部分。\n整份讀會塞滿 context，之後每一輪都要重讀。指定行數時仍可讀整份。"} />
         </div>
       </section>
       <section id="ag-sec-tools" tabIndex={-1} className="dsec" aria-label="Tool" hidden={show("tools")}>
@@ -600,7 +564,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
           ...(ask && ask.handoff.length > 0 ? [["交接檔案", "對方可能讀到帶提示注入的內容；對方的環境白名單較寬時，資料可能從那邊送出"] as const] : []),
           ...(ask ? ask.risks : []),
           ...(ask && ask.quota ? [["影響", "配額重置後，uran 會自己替這個 Agent 開回合，接著做被中斷的工作"] as const] : []),
-          ...(ask && ask.loosen.length > 0 ? LOOSEN_FACTS : [["稽核", "記為放寬 (loosening)"] as const]),
+          ...(ask && ask.loosen.length > 0 ? LOOSEN_FACTS : []),
         ]}
         title={!ask || ask.loosen.length > 0 ? "放寬工作模式" : ask.wider.length > 0 ? "換到較寬的環境" : ask.pending.length > 0 ? "提高等待中的核准上限" : ask.handoff.length > 0 ? "允許交接檔案" : "配額重置後自動續跑"}
         confirmLabel="儲存"
@@ -638,8 +602,8 @@ const loosens = (x: { loosen: string[]; wider: string[]; pending: string[]; hand
 const EFFORT_OPTIONS = [{ value: "", label: "預設 (Claude Code)" }, ...EFFORTS.map((e) => ({ value: e, label: e }))];
 
 const FILE_TEXT: Record<AgentFileKind, { title: string; note: string; button: string }> = {
-  memory: { title: "CLAUDE.md", note: "Agent 的 workspace 內的 CLAUDE.md；Agent 自己也可能修改這個檔案。", button: "儲存 CLAUDE.md" },
-  settings: { title: "Tool 權限", note: "settings.json：只接受 permissions 的 allow、ask、deny。任務回合 (headless) 執行時「ask」改為在對話中詢問你。", button: "儲存 Tool 權限" },
+  memory: { title: "CLAUDE.md", note: "在這個 Agent 的 workspace 內，Agent 自己也可能修改。", button: "儲存 CLAUDE.md" },
+  settings: { title: "Tool 權限", note: "只接受 permissions 的 allow、ask、deny。\n任務執行時，ask 會在對話中詢問你。", button: "儲存 Tool 權限" },
 };
 
 /** core 沒有讀入 CLAUDE.md 時回傳的說明 (core 的 `MEMORY_NOT_LOADED`；以它開頭的內容不能存檔) → 原因；是檔案內容時為 null */
@@ -693,7 +657,7 @@ function AgentFile({ name, file, text, base, loaded, loadedAt, onSaved }: { name
         <FileEditor kind={editorKind(file)} name={file} label={t.title} rows={file === "memory" ? 12 : 8} value={missing === null ? draft : ""} onChange={setDraft} disabled={missing !== null} />
         {missing !== null && (
           <span className="field-e" role="status">
-            沒有讀入 CLAUDE.md：{missing} <InfoTip id="ag-file-missing" text="打開頁面不會啟動環境的容器。這個 Agent 開始 session 後按「重新整理」，就能看到與編輯內容。" label="沒有讀入的說明" />
+            沒有讀入 CLAUDE.md：{missing} <InfoTip id="ag-file-missing" text="這個 Agent 開始 session 後，按「重新整理」就能編輯。" label="沒有讀入的說明" />
           </span>
         )}
         {err && (
@@ -765,7 +729,7 @@ function HookUsageSection({ usage }: { usage: HookUsage }) {
       </h2>
       {usage.hook_warning && (
         <p className="ag-warn" role="alert">
-          近 24 小時的任務執行沒有任何用量回報：hook 可能沒有作用 (例如組織設定停用了 hook)。
+          近 24 小時的任務沒有回報用量：hook 可能被公司的設定停用。
         </p>
       )}
       {empty && !usage.hook_warning && <div className="empty">沒有回報</div>}
@@ -884,7 +848,7 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
     });
   return (
     <div className="page">
-      <DetailTitle icon="bot" parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "Agent", href: href({ page: "agents" }) }]} title={<Txt value={name} />} />
+      <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "Agent", href: href({ page: "agents" }) }]} title={<Txt value={name} />} />
       <CmdBar>
         <Cmd icon="chat" label="新對話" onClick={() => go({ page: "newChat", agent: name })} disabled={!view?.configured} />
         <Cmd icon="edit" label="改名" onClick={() => setRenaming(true)} disabled={!d || act.busy} />
@@ -1034,7 +998,7 @@ const AGENT_RENAME_FACTS = [
 ] as const;
 
 /** 新增時的預設值 (說明 icon) */
-const NEW_AGENT_HELP = "預設模型、沿用 settings.json 的 permission mode；建立後在 Agent 的頁面修改。";
+const NEW_AGENT_HELP = "模型與權限先用預設值，建立後在 Agent 頁修改。";
 /** 新增 Agent：名稱、環境。其他設定在 Agent 頁 */
 function NewAgentDialog({ open, envs, agents, onClose, onCreated }: { open: boolean; envs: EnvironmentView[]; agents: readonly AgentView[]; onClose: () => void; /** closed：送出中已關閉對話框 (不換頁) */ onCreated: (name: string, closed: boolean) => void }) {
   const [name, setName] = useState("");
@@ -1160,7 +1124,7 @@ export function Agents() {
                     {!a.configured && (
                       <p className="ag-removed">
                         <span className="dim">已從設定移除</span>
-                        <Tip tone="info" text="結束它的 session，並在任務面板「釋放任務」後就不再列出" />
+                        <Tip tone="info" text="結束它的 session，並在任務面板按「釋放任務」後，就不再列出" />
                       </p>
                     )}
                     <div className="ag-usage">
@@ -1187,7 +1151,7 @@ export function Agents() {
   return (
     <div className="no-blade">
       <div className="page">
-        <DetailTitle icon="bot" parent="設定" parentHref={href({ page: "settings", section: "general" })} title="Agent" />
+        <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} title="Agent" />
         <SettingsSide current="agents">
         <CmdBar>
           <Cmd icon="add" label="新增 Agent" onClick={() => setAdding(true)} />
@@ -1212,7 +1176,7 @@ export function Agents() {
               <details className="ag-removed-sec">
                 <summary>
                   已移除 (有殘留的 session 或任務) {removed.length}
-                  <Tip tone="info" text="結束它的 session，並在任務面板「釋放任務」後就不再列出" />
+                  <Tip tone="info" text="結束它的 session，並在任務面板按「釋放任務」後，就不再列出" />
                 </summary>
                 <div className="cards">{removed.map(card)}</div>
               </details>

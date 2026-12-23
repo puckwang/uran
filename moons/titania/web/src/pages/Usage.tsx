@@ -313,11 +313,11 @@ export function Usage() {
   };
   return (
     <div className="page">
-      <PageTitle icon="chart" title="用量分析" />
+      <PageTitle title="用量分析" />
       <CmdBar>
         <Cmd icon="refresh" label="重新整理" onClick={reload} busy={refreshing} />
         <Cmd icon="download" label="匯出 JSON" onClick={exportJson} disabled={!data} />
-        <InfoTip id="us-help" text="token 由 hook 回報、金額由 token × 公開單價估計 (cache write 依 5 分鐘與 1 小時 TTL 計價)；agent 可以偽造，只供分析。匯出只含 metadata；有篩選時不含 tool (無法依 session 分)" label="用量分析的說明" />
+        <InfoTip id="us-help" text={"token 由 Agent 回報，可能不準；金額依公開單價估計。\n匯出不含對話內容；有篩選時不含 tool。"} label="用量分析的說明" />
       </CmdBar>
       <Filters active={activeCount([[range, "5h"], [agent, ""], [model, ""], [q.trim(), ""]])}>
         <Seg label="期間" value={range} options={RANGES} onChange={setRange} />

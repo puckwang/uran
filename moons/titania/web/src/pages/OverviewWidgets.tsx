@@ -373,7 +373,7 @@ export function SystemBody({ s }: { s: Shared }) {
             {/* 說明在文字前：右對齊的欄名與下方的數字對齊 */}
             <th className="num">
               <span className="th-tip">
-                <Tip tone="info" text="Agent 為其程序的 VmSwap 合計；容器本身 = 容器 − 各 Agent" />
+                <Tip tone="info" text="「容器本身」是容器的用量扣掉各 Agent" />
                 Swap
               </span>
             </th>
@@ -475,7 +475,7 @@ export function SystemBody({ s }: { s: Shared }) {
               <span className="ov-tg" aria-hidden="true" />
               <i className="sq k-sys" aria-hidden="true" />
               系統{" "}
-              <Tip tone="info" text="容器引擎的 VM (或主機) 上 uran 容器以外的用量" />
+              <Tip tone="info" text="uran 容器以外的用量" />
             </td>
             <td className="num">{sysCpu === null ? "—" : pct(sysCpu)}</td>
             <td className="num">{sysRam === null ? "—" : formatBytes(sysRam)}</td>
@@ -795,7 +795,7 @@ export function SecurityBody({ s, full }: { s: Shared; full: boolean }) {
                     {e.action === "stop_failed" && (
                       <>
                         {" "}
-                        <Tip tone="bad" text="誘餌被碰到，但停止容器失敗：請到系統頁確認並手動停止" />
+                        <Tip tone="bad" text="有程式碰了誘餌檔，但容器停不下來：到系統頁手動停止" />
                       </>
                     )}
                   </td>

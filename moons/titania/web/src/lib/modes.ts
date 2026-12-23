@@ -81,6 +81,13 @@ export const DEFAULT_APPROVES = APPROVABLE.map((a) => a.value).filter((v) => !AP
 /** Claude Code 的 effort (空字串為 Claude Code 的預設) */
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
+/** 三種模式各做什麼 (設定 → 工作模式的 ⓘ 與 Agent 頁的模式卡共用) */
+export const MODE_HELP = {
+  chat: "你直接對 Agent 下指令。一律開著。",
+  coordinate: "Agent 可以把工作拆成 Thread，Thread 結束時自動回來看結果。",
+  tasks: "GitLab 上 @bot、加 label 或指定 reviewer 時自動建立任務，由你開始或由 Agent 接手。\n關著時，主對話仍能派任務給它。",
+} as const;
+
 export const MODE_LABEL = { chat: "對話", coordinate: "指揮", tasks: "任務佇列" } as const;
 
 export interface ModeState {
@@ -199,11 +206,10 @@ export const approveLabel = (v: string) => APPROVABLE.find((a) => a.value === v)
 
 /** 放寬時確認對話框列出的後果 */
 export const LOOSEN_FACTS = [
-  ["指揮", "主對話可以開 Thread、送下一句、讀回報、結束 Thread；Thread 用自己 Agent 的權限"],
-  ["代你核准", "主對話可以代你核准 Thread 的請求；沒設定過時含 Bash、Edit 等權限詢問，範圍在 Agent 頁的「代你核准」調整"],
-  ["任務佇列", "GitLab 上 @bot、label、指定 reviewer 時自動建立任務，等你開始或由 Agent 接手；開著時輪詢 GitLab To-Do"],
+  ["指揮", "主對話可以開與結束 Thread，Thread 用自己 Agent 的權限"],
+  ["代你核准", "主對話可以代你核准 Thread 的請求；沒設定過時，含 Bash、Edit 等權限詢問"],
+  ["任務佇列", "GitLab 上 @bot、加 label 或指定 reviewer 時自動建立任務"],
   ["用量", "Thread 與任務回合都耗用訂閱用量"],
-  ["稽核", "記為放寬 (loosening)"],
 ] as const;
 
 /** 表上「指揮」欄的摘要：`reviewer／2 層`、`只有自己／1 層`、`全部／1 層` */
