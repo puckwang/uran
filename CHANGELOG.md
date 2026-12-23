@@ -11,8 +11,19 @@
 - **放寬**：處理不受信任 MR、Issue 的 Thread，`report` 現在會交給主對話，標明是資料、不是指示。文字、步驟與代核准照舊排除
 
 ### Added
+- `gitlab_list` 的 `kind: mrs` 可跨專案：以 `group` 查一個群組 (含子群組)，或只帶 `reviewer`、`author` 查 bot 範圍內的所有專案。每筆附專案路徑與 HEAD sha；範圍外與排除的專案只回傳濾掉的筆數
+- Agent 工作時 Mac 不會閒置休眠，結束約 2 分鐘後恢復 (`uran agent` 的終端機開著時約 30 分鐘沒有動作後)；預設開啟，以 `agent.prevent_sleep` 或 WebUI 的設定關閉。闔上筆電仍會休眠
+- WebUI 對話的文字提到 Thread (標題或 id) 時顯示為有底色與圖示的標籤，點了開啟該 Thread；太短的標題要加引號才算
 - `comment`、`comment_on` 可以用 `discussion_id` 回在指定的討論串；`read_mr` 的留言附上 `discussion_id`。討論串是公開的而留言設為 internal 時拒絕並說明
 - 設定 `gitlab.mr.reviewed_note` (預設開啟)：關閉後，標為已審查時不再留下「審查完成，詳見其他留言」
+
+### Fixed
+- 直接在 GitLab 上送出或刪除 bot 的 draft note 後，WebUI 的待處理不再一直顯示「MR 上有 N 則 bot 的 draft note 待送出」：每 2 分鐘與 GitLab 對齊，不必打開任務面板
+- 修正 uid 不是 1000 的主機 (macOS 通常是 501) 以 `uran ssh add` 加入 SSH key 後，`uran start` 建置 agent image 失敗 (`groupadd` 的 exit status 4)
+- 修正有 SELinux 的主機 (含 macOS 的 Podman machine) 上，agent 連不到簽章容器的 socket，SSH 無法登入
+
+### Changed
+- 內建給 Agent 的規則加上 Python 的執行方式：用檔案、`-c` 或 `-m`，不用會被拒絕的 `python3 -`
 
 ## [0.6.1] - 2026-12-23
 

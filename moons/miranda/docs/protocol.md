@@ -142,6 +142,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `list_mrs`、`list_issues` | `project`：id 或 `group/project`，1..=255 | 同上；`list_issues` 不含機密 Issue | 670 秒 |
 | | `state`、`author`、`reviewer` (只限 MR)、`assignee` (只限 Issue)：選用，1..=255 | 需要對應的 `allow.review_mr` 或 `allow.process_issue` | |
 | | `labels`：選用，1..=10 個；`search`、`page` 同上 | | |
+| | `group` (只限 MR)：選用，1..=255，不可與 `project` 同時使用；`list_mrs` 的 `project` 可省略，但 `project`、`group`、`reviewer`、`author` 至少一個 | 跨專案時每筆另有 `path`、`sha`，並有 `filtered_out`、`truncated` | |
 | `list_branches` | `project`；`search`、`page` 同上 | 同上；每筆含 `protected` (讀不到時視為 `true`) | 670 秒 |
 | `list_pipelines` | `project`；`ref`、`status`：選用，1..=255；`page` 同上 | 同上 | 670 秒 |
 | `comment_on` | `project`：id 或 `group/project`；`kind`：`mr`、`issue`；`iid` | 對範圍內任一 MR、Issue 留言 (不需 claim)，清洗同 `comment` | 130 秒 |

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// 一筆用量：`redefine` (Bash 的 PreToolUse：定義 alias、hash 表或 git include，只用於通知)、`tool` (PostToolUse)、`tool_failure` (PostToolUseFailure)、`turn` (Stop、SubagentStop 時從
-/// transcript 加總的 token)。agent 可以偽造 (同一個容器)，只用於統計，不作為任何決定的依據
+/// transcript 加總的 token)。agent 可以偽造 (同一個容器)，只用於統計與工作中不休眠的判斷，不作為權限或安全決定的依據
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HookEvent {

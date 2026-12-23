@@ -144,6 +144,7 @@
     - 任務取消、失敗或被新的 commit 取代時 draft 保留，不自動刪除
     - 清單標示不是本任務建立的 draft (別的任務、已結束、來源不明)，可以只送出本任務的；全部送出前列出這些 draft
     - 還沒送出的 draft 列在 WebUI 的待處理 (鈴鐺)，連到最早那則所屬的任務
+    - 直接在 GitLab 上送出或刪除的，daemon 每 2 分鐘對齊一次後不再列出；讀不到那個 MR 時 (例如已移出範圍) 維持原樣
     - 來源依任務事件 `comment (draft N)`、`review request_changes (draft N)` 判斷；`comment_on` 建立的與這個版本之前的為來源不明
     - draft note 沒有 internal：送出後是一般留言，看得到 MR 的人都看得到
     - `reviewed` 只送固定通知；還有 draft note 時拒絕，先送出或刪除

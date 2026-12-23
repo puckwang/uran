@@ -126,6 +126,7 @@ const CONFIG_DEFAULTS = {
   "agent.telemetry": false,
   "agent.lsp": [],
   "agent.git_discard": "ask",
+  "agent.prevent_sleep": true,
   "gitlab.enabled": true,
   "gitlab.url": "https://gitlab.example.com",
   "gitlab.trigger_users": ["alice", "bob"],
@@ -2202,6 +2203,14 @@ const server = createServer(async (req, res) => {
       state.chats = seedCoordinator();
       // 可延長的權限詢問 (編輯 CLAUDE.md、.claude/)
       if (url.searchParams.get("grantable")) for (const c of state.chats) if (c.view.permit) c.view.permit.grantable = "Edit(//workspace/**/CLAUDE.md)";
+      // ?mention=1：你與 Agent 的文字提到 Thread (標題、id)，以及不該換的
+      if (url.searchParams.get("mention") === "1") {
+        const c = state.chats[0];
+        const add = (e) => c.events.push({ seq: c.events.length + 1, ts_ms: c.view.updated_ms, turn: 5, ...e });
+        add({ kind: "user", text: "修登入 30 分鐘就逾時 現在到哪了？" });
+        add({ kind: "text", text: "進度如下：\n\n- **在報表頁加上匯出 CSV**：等你允許跑測試\n- 修登入 30 分鐘就逾時：重試中，登入流程其他部分不受影響\n- `00000000-0000-4000-8000-000000000004`：待審查，審的是 [MR !42](https://gitlab.example.com/team/web/-/merge_requests/42)\n\n指令：`uran chat 00000000-0000-4000-8000-000000000004`" });
+        add({ kind: "turn_end", text: "ok", duration_ms: 1000 });
+      }
       return send(res, 200, { main: state.chats[0].view.id });
     }
     // 測試用：收到的私有 registry 新增、repo 刪除、遷移套用

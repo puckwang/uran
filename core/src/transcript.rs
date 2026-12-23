@@ -2,7 +2,7 @@
 //! 只取 metadata (時間、token、model、tool 名稱與結果的字元數、壓縮點、subagent)，不留內容。
 //!
 //! 檔案在 agent 可寫的目錄，內容與結構都不可信：每一層都不跟隨 symlink、限制檔案與行的大小、名稱照規則檢查；
-//! 結果只供分析，不作為任何決定的依據 (`docs/security.md`)。
+//! 結果只供分析，不作為權限或安全決定的依據 (`docs/security.md`)；[`written_within`] 只用來判斷要不要阻止休眠。
 
 use crate::error::{Error, Result};
 use crate::home;
@@ -10,6 +10,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// 一個檔案最多讀多少 bytes (超過的部分不讀，`truncated`)
 pub const MAX_FILE: u64 = 256 * 1024 * 1024;
@@ -107,6 +108,36 @@ pub fn find_session(state: &Path, session: &str) -> Result<Option<PathBuf>> {
         }
     }
     Ok(None)
+}
+
+/// Agent `agent` 在 `/workspace/<agent>` 的 session 紀錄，最近 `window` 內有寫入；`skip` 的 session id 不看。
+/// Claude Code 在收到 prompt、開始 tool 時就寫入，不必等 tool 結束。只看修改時間，不讀內容、不跟隨 symlink；
+/// 未來的時間 (agent 可以設定) 不算
+pub fn written_within(state: &Path, agent: &str, window: Duration, skip: impl Fn(&str) -> bool) -> bool {
+    let projects = state.join("projects");
+    // Claude Code 以工作目錄命名專案的目錄，英數以外的字元換成 `-`。只比對完全相同的：
+    // `dev` 底下的目錄與 Agent `dev-2` 分不出來
+    let dir = projects.join(format!("-workspace-{agent}"));
+    if !(real_dir(state) && real_dir(&projects) && real_dir(&dir)) {
+        return false;
+    }
+    let now = SystemTime::now();
+    let recent = |p: &Path| {
+        std::fs::symlink_metadata(p)
+            .ok()
+            .filter(|m| m.file_type().is_file())
+            .and_then(|m| m.modified().ok())
+            .is_some_and(|t| match now.duration_since(t) {
+                Ok(age) => age < window,
+                Err(ahead) => ahead.duration() < Duration::from_secs(60),
+            })
+    };
+    let entries = std::fs::read_dir(&dir).into_iter().flatten().flatten().take(10_000);
+    entries.map(|f| f.path()).any(|p| {
+        p.extension().is_some_and(|x| x == "jsonl")
+            && recent(&p)
+            && !p.file_stem().and_then(|s| s.to_str()).is_some_and(&skip)
+    })
 }
 
 /// 讀一個 session 的紀錄，連同 `<session>/subagents/*.jsonl`；全部合計最多 [`MAX_SESSION_BYTES`]
@@ -414,6 +445,49 @@ not json
         ] {
             assert!(!valid_session_id(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn recent_writes_are_found_per_agent() {
+        let d = tempfile::tempdir().unwrap();
+        let state = d.path().join("claude");
+        let write = |dir: &str, age: i64| {
+            let p = state.join("projects").join(dir);
+            std::fs::create_dir_all(&p).unwrap();
+            let f = std::fs::File::create(p.join("s.jsonl")).unwrap();
+            let now = SystemTime::now();
+            let secs = Duration::from_secs(age.unsigned_abs());
+            f.set_modified(if age < 0 { now + secs } else { now - secs }).unwrap();
+        };
+        let window = Duration::from_secs(1800);
+        let hit = |agent: &str| written_within(&state, agent, window, |id| id == "chat");
+        assert!(!hit("dev"), "no records yet");
+        write("-workspace-dev", 1700);
+        assert!(hit("dev"));
+        assert!(!hit("de") && !hit("main"), "other agents");
+        write("-workspace-dev", 1900);
+        assert!(!hit("dev"), "too old");
+        write("-workspace-dev", -3600);
+        assert!(!hit("dev"), "a time in the future does not count");
+        write("-workspace-dev-2", 10);
+        assert!(!hit("dev") && hit("dev-2"), "an agent whose name starts the same");
+        std::fs::copy(
+            state.join("projects/-workspace-dev-2/s.jsonl"),
+            state.join("projects/-workspace-dev/chat.jsonl"),
+        )
+        .unwrap();
+        assert!(!hit("dev"), "skipped session");
+        // symlink 不算
+        write("elsewhere", 10);
+        std::os::unix::fs::symlink(state.join("projects/elsewhere"), state.join("projects/-workspace-main")).unwrap();
+        assert!(!hit("main"));
+        std::fs::create_dir(state.join("projects/-workspace-lead")).unwrap();
+        std::os::unix::fs::symlink(
+            state.join("projects/elsewhere/s.jsonl"),
+            state.join("projects/-workspace-lead/s.jsonl"),
+        )
+        .unwrap();
+        assert!(!hit("lead"));
     }
 
     #[cfg(unix)]
