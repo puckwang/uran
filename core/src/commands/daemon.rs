@@ -575,14 +575,21 @@ impl Env {
             .unwrap_or_default()
     }
 
+    /// 目前的設定；檔案讀不到時為錯誤 (`refused`：因此不能做的事)，用在預設值比使用者的設定寬的地方
+    fn config_or(&self, refused: &str) -> Result<crate::config::Config> {
+        match (&self.cfg_override, &self.home) {
+            (None, Some(h)) => crate::config::Config::load_readonly(h).map_err(|_| {
+                Error::new(format!(
+                    "settings.toml cannot be read, so {refused}; ask the user to fix it"
+                ))
+            }),
+            _ => Ok(self.config()),
+        }
+    }
+
     /// 這個 agent 等待中的核准上限 (全部, 同一種操作)：每次重讀設定；設定讀不到時不接受新的請求 (fail closed)
     fn pending_limits(&self, agent: &str) -> Result<(i64, i64)> {
-        let cfg = match (&self.cfg_override, &self.home) {
-            (None, Some(h)) => crate::config::Config::load_readonly(h).map_err(|_| {
-                Error::new("settings.toml cannot be read, so no new approval can be requested; ask the user to fix it")
-            })?,
-            _ => self.config(),
-        };
+        let cfg = self.config_or("no new approval can be requested")?;
         let (all, per_action) = cfg.agents.get(agent).cloned().unwrap_or_default().pending_limits();
         Ok((all.into(), per_action.into()))
     }
@@ -3339,6 +3346,19 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             };
             super::schedules::tool(store, home, &env.config(), &from, req.args)
         }
+        // Agent 發的通知 (commands/notify.rs)
+        "notify_user" => {
+            let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+            let from = super::threads::Origin {
+                agent,
+                session: &req.session,
+                source: req.source.as_deref(),
+            };
+            let cfg = env.config_or("notifications cannot be sent")?;
+            // 移到別的 Environment 後，舊容器裡還在執行的 session 仍可以發
+            let environment = env.request_environment(&cfg, agent, req.source.as_deref());
+            super::notify::notify_user(store, home, &cfg, &from, environment, req.args)
+        }
         // 用量回顧與自我調整 (commands/self_tune.rs)
         "usage_report" => super::self_tune::usage_report(
             store,
@@ -3445,7 +3465,11 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             // 這個 session 是可以互傳訊息的 Thread：miranda 才列 list_peers 等 tool
             let peers = super::threads::has_peers(store, &cfg, agent, &req.session);
             let handoff = super::handoff::available(&cfg, agent);
-            Ok(json!({"modes": modes, "peers": peers, "handoff": handoff}))
+            // 設定讀不到時不知道有沒有關掉，沒登記的 Agent 不能發：不列
+            let notify = env
+                .config_or("")
+                .is_ok_and(|c| c.agents.get(agent).is_some_and(crate::agents::AgentEntry::notifies));
+            Ok(json!({"modes": modes, "peers": peers, "handoff": handoff, "notify": notify}))
         }
         "list_agents" => {
             let _: NoArgs = args(req.args)?;
@@ -11812,6 +11836,14 @@ mod tests {
         let r = tune("dev", Some(&ip), "compact_tokens", json!(150_000));
         assert_eq!(r["result"]["unchanged"], true, "{r}");
         assert_eq!(s.self_tunes_since("dev", 0).unwrap(), 1);
+        // 只有改成的那次通知，不含 Agent 寫的原因
+        let n = s.notices(10).unwrap();
+        assert_eq!(n.len(), 1);
+        assert_eq!(
+            (n[0].kind.as_str(), n[0].agent.as_str()),
+            (crate::tasks::TUNED_NOTICE, "dev")
+        );
+        assert_eq!(n[0].text, "dev changed its own compact_tokens: null → 150000");
         // 每 24 小時 10 次 (第一次已算)
         for n in 0..9 {
             assert!(
@@ -12082,6 +12114,13 @@ mod tests {
         let (_t, s) = store();
         let mut cfg = crate::config::Config::default();
         cfg.agents.insert(
+            "quiet".into(),
+            crate::agents::AgentEntry {
+                notify: Some(false),
+                ..Default::default()
+            },
+        );
+        cfg.agents.insert(
             "lead".into(),
             crate::agents::AgentEntry {
                 modes: vec!["coordinate".into(), "tasks".into()],
@@ -12103,6 +12142,9 @@ mod tests {
         );
         assert_eq!(call("chatty", json!({}))["result"]["modes"], json!([]));
         assert_eq!(call("ghost", json!({}))["result"]["modes"], json!([]));
+        // 關掉瀏覽器通知的 Agent：miranda 不列 notify_user
+        assert_eq!(call("lead", json!({}))["result"]["notify"], true);
+        assert_eq!(call("quiet", json!({}))["result"]["notify"], false);
         assert_eq!(call("lead", json!({"agent": "x"}))["ok"], false);
         assert_eq!(call("Lead", json!({}))["ok"], false, "invalid agent name");
     }
@@ -12162,6 +12204,48 @@ mod tests {
         }
         env.secrets_error = Some(SECRETS_UNREADABLE.into());
         assert_eq!(call(&env, "share_files", "a", Some(&home_ip), files)["ok"], false);
+    }
+
+    /// settings.toml 讀不到時不知道有沒有關掉通知：不列也不發
+    #[test]
+    fn notifications_are_refused_when_the_settings_cannot_be_read() {
+        let (t, s) = store();
+        let home = crate::home::Home::open_at(&t.path().join("u")).unwrap();
+        let mut cfg = crate::config::Config::default();
+        cfg.agents.insert("dev".into(), agent_cfg());
+        cfg.save(&home).unwrap();
+        let ip = crate::agents::ip_of(&cfg.environments, crate::agents::DEFAULT_ENV).unwrap();
+        let env = Env {
+            home: Some(home.clone()),
+            ..Default::default()
+        };
+        let call = |op: &str, args: Value| -> Value {
+            let line =
+                json!({"id": 1, "op": op, "agent": "dev", "session": "", "source": ip, "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        assert_eq!(call("agent_modes", json!({}))["result"]["notify"], true);
+        assert_eq!(call("notify_user", json!({"message": "x"}))["ok"], true);
+        // 移到別的 Environment：開始時的容器還有 session 才可以發
+        let mut moved = cfg.clone();
+        moved.environments.insert(
+            "web".into(),
+            crate::agents::EnvironmentConfig {
+                slot: 1,
+                ..Default::default()
+            },
+        );
+        moved.agents.get_mut("dev").unwrap().environment = "web".into();
+        moved.save(&home).unwrap();
+        let r = call("notify_user", json!({"message": "x"}));
+        assert!(r["error"].as_str().unwrap().contains("but dev runs in web"), "{r}");
+        std::fs::write(home.path("settings.toml"), "agents = [").unwrap();
+        assert_eq!(call("agent_modes", json!({}))["result"]["notify"], false);
+        let r = call("notify_user", json!({"message": "x"}));
+        assert!(
+            r["error"].as_str().unwrap().contains("settings.toml cannot be read"),
+            "{r}"
+        );
     }
 
     /// oberon 的輪詢：有 Agent 開了任務佇列才輪詢；設定讀不到 (壞掉、權限) 時不輪詢；init 帶這個值
@@ -12518,7 +12602,7 @@ mod tests {
     /// (session 的 Environment) 計算；沒有 session 的 Environment、其他 agent 的名稱、IP 的變形都拒絕
     #[test]
     fn moved_agents_keep_their_running_sessions_environment() {
-        let (_t, s) = store();
+        let (t, s) = store();
         let mut cfg = crate::config::Config::default();
         let mut main = agent_cfg();
         main.environment = "web".into();
@@ -12545,6 +12629,7 @@ mod tests {
             task: None,
         };
         let env = Env {
+            home: Some(crate::home::Home::open_at(&t.path().join("u")).unwrap()),
             cfg_override: Some(Arc::new(cfg)),
             sessions_override: Some(vec![session]),
             exec: Some(Arc::new(move |c: &str, _argv: &[String]| {
@@ -12580,6 +12665,20 @@ mod tests {
             "default 5173"
         );
         assert_eq!(from(old, "main", "checklist_gen", diff.clone())["ok"], true);
+        // 瀏覽器通知：開始時與設定的 Environment 都可以，其他的不行
+        let note = json!({"message": "x"});
+        assert_eq!(from(old, "main", "notify_user", note.clone())["ok"], true);
+        assert_eq!(
+            from(Some("10.231.0.11"), "main", "notify_user", note.clone())["ok"],
+            true
+        );
+        for source in [Some("10.231.0.12"), Some("10.231.0.010"), None] {
+            assert_eq!(
+                from(source, "main", "notify_user", note.clone())["ok"],
+                false,
+                "{source:?}"
+            );
+        }
         // 新的 Environment (web)：設定的 Environment
         let new = Some("10.231.0.11");
         let r = from(

@@ -124,6 +124,9 @@ describe("core 的代碼與訊息 → 中文", () => {
     const flat = (s: string) => s.replace(/\\\n\s+/g, "");
     for (const s of ['"{who} approved {label}: "', '" — {when}"', '"runs in {secs} s unless you cancel"', '"runs in {secs} s unless you deny it in that thread"', '"takes effect now"', '"approval {id} ({})"', '"the permission prompt for {} of thread \\"{}\\""', '"{} denied {}"', '"{label} was not approved automatically and waits for your decision"', '"the permission prompt for {}"']) expect(threadsRs, s).toContain(s);
     expect(noticeText("lead approved approval 5 (package): npm x 1.0.0\nnew — runs in 30 s unless you cancel")).toBe("主對話 lead 核准 #5 (套件申請)：npm x 1.0.0\nnew");
+    expect(noticeText("the Claude settings of environment web are ready for review", "claude_review")).toBe("環境 web 的 Claude 設定改好了，等你檢視");
+    expect(noticeText('dev changed its own model: null → "opus"', "tuned")).toBe("Agent dev 改了自己的模型：預設 → opus");
+    expect(noticeText("dev changed its own parallel: 1 → 3", "tuned")).toBe("Agent dev 改了自己的並行數：1 → 3");
     expect(noticeText("lead approved approval 5 (package): npm x — takes effect now")).toBe("主對話 lead 核准 #5 (套件申請)：npm x");
     expect(noticeText('lead approved the permission prompt for Bash of thread "Fix": {"command": "ls"} — runs in 45 s unless you deny it in that thread')).toBe('主對話 lead 允許 Thread「Fix」執行 Bash：{"command": "ls"} (45 秒後生效，可在 Thread 拒絕)');
     // 太長而切掉結尾的 (舊資料)

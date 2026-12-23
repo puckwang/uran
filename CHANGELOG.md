@@ -31,6 +31,9 @@
 - Agent 之間交接檔案 (預設關)：在 Agent 頁的 Tool 區塊勾選可以交給誰之後，Agent 可用 `share_files` 把自己資料夾內的檔案複製給對方，對方以 `list_handoffs` 查看並從唯讀的 `/handoff` 讀取，7 天後刪除。含秘密、Claude 設定或憑證的檔案整次拒絕並說明位置；處理過不受信任任務的對話不能交接
 - WebUI 的環境頁可以設定 SSH 登入：填主機、核對指紋、把顯示的公鑰加到主機，不用自己執行 `ssh-keygen`、`ssh-keyscan`。私鑰由 uran 產生，不經過瀏覽器。能登入 WebUI 的人因此可以放行 SSH 主機；抓指紋時 uran 會從你的電腦連到你填的主機
 - `uran ssh list` 多一欄：要加進主機 `authorized_keys` 的公鑰
+- Agent 可以用 `notify_user` 發瀏覽器通知：你要求時、長工作做完或卡住時跳出，點了開啟那段對話。在「設定 → 一般」開啟「Agent 通知」後生效 (預設關)，可改成不顯示內容；頁面關閉或登出後收不到，改列在鈴鐺。每個 Agent 每小時最多 10 則，可在 Agent 頁關閉
+- 開著瀏覽器通知的分頁在背景登入到期時，發最後一則「已登出，重新登入前收不到通知」
+- Agent 改完設定時通知你：「讓 Agent 修改」結束、等你檢視時，以及 Agent 以 `tune_self` 改了自己的設定時，列在鈴鐺，開著「核准通知」時另由瀏覽器通知
 
 ### Fixed
 - 直接在 GitLab 上送出或刪除 bot 的 draft note 後，WebUI 的待處理不再一直顯示「MR 上有 N 則 bot 的 draft note 待送出」：每 2 分鐘與 GitLab 對齊，不必打開任務面板

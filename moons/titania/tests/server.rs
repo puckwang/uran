@@ -2951,14 +2951,14 @@ async fn auto_and_learn_writes_are_strict() {
         ),
         (
             "/api/agents/save",
-            r#"{"name":"rev","environment":"web","model":null,"permission_mode":null,"coordinates":["*"],"modes":["coordinate","tasks"],"thread_depth":2,"effort":"max","pending_approvals":50,"pending_per_action":null,"icon":"rocket","parallel":3,"compact":0,"compact_tokens":150000,"context_1m":false,"subagent_model":"sonnet","read_gate":0}"#,
+            r#"{"name":"rev","environment":"web","model":null,"permission_mode":null,"coordinates":["*"],"modes":["coordinate","tasks"],"thread_depth":2,"effort":"max","pending_approvals":50,"pending_per_action":null,"notify":false,"icon":"rocket","parallel":3,"compact":0,"compact_tokens":150000,"context_1m":false,"subagent_model":"sonnet","read_gate":0}"#,
             "agents.save",
             json!({"name": "rev", "environment": "web",
                    "model": null, "permission_mode": null, "coordinates": ["*"],
                    "icon": "rocket", "parallel": 3, "compact": 0, "compact_tokens": 150000, "context_1m": false,
                    "subagent_model": "sonnet", "read_gate": 0, "disabled_tools": [],
                    "modes": ["coordinate", "tasks"], "thread_depth": 2, "effort": "max",
-                   "pending_approvals": 50, "pending_per_action": null}),
+                   "pending_approvals": 50, "pending_per_action": null, "notify": false}),
         ),
         (
             "/api/agents/file",

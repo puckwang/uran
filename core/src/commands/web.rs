@@ -1162,6 +1162,9 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 approval_id: n.approval_id.map(|x| x as u64),
                 approval_status: n.approval_status.clone(),
                 due_ms: n.due_ms,
+                chat: n.chat.clone(),
+                chat_title: n.chat_title.as_deref().map(|t| mask.field(t)),
+                untrusted: n.untrusted,
             })))
         }
         Op::ApprovalsDecide(a) => {

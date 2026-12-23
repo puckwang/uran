@@ -98,6 +98,11 @@ export interface NoticeView {
   approval_status?: string;
   /** 主對話的核准生效的時間 (epoch ms)；不會自動生效時為 null。舊資料沒有這個欄位 */
   due_ms?: number | null;
+  /** Agent 以 `notify_user` 發的 (`kind` 為 `agent`)：所屬的對話 (終端機的 session 沒有) 與標題 */
+  chat?: string;
+  chat_title?: string;
+  /** 發的時候處理過不受信任的內容 */
+  untrusted?: boolean;
 }
 
 /**
@@ -540,6 +545,8 @@ export interface AgentDetail {
   /** 等待中的核准上限；沒有時為預設 (全部 20、同一種操作 3) */
   pending_approvals?: number | null;
   pending_per_action?: number | null;
+  /** false 不能發瀏覽器通知 (`notify_user`) */
+  notify?: boolean | null;
   /** `/workspace/<name>/CLAUDE.md` (沒有時為空字串) */
   memory: string;
   /** Tool 權限 (settings.json) */

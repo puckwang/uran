@@ -115,7 +115,7 @@ uran start
 
 ### 即時更新
 
-會自動更新的畫面資料由 titania 以 SSE 推送，分頁不輪詢 (隱藏分頁的核准通知除外)。同一份資料所有連線共用一次抓取。事件格式見 [titania 協定](../../moons/titania/docs/protocol.md)。
+會自動更新的畫面資料由 titania 以 SSE 推送，分頁不輪詢 (隱藏分頁的瀏覽器通知除外)。同一份資料所有連線共用一次抓取。事件格式見 [titania 協定](../../moons/titania/docs/protocol.md)。
 
 ```
 分頁 A (leader) ──POST /api/stream {A、B、C 的 topic 聯集}──► titania：每個 topic 每 3 或 10 秒取一次，內容改變才推送
@@ -132,7 +132,8 @@ uran start
     - leader 關閉時鎖釋放，下一個分頁接手並立即重新連線
     - 瀏覽器沒有 Web Locks 或 BroadcastChannel 時，每個分頁自己連線
     - 隱藏的分頁不訂閱，回到前景時重新加入；leader 隱藏時仍替其他分頁連線
-    - 例外：開啟核准通知 (設定 → 一般) 時，隱藏的分頁每 60 秒以 `GET /api/overview` (帶 `X-Uran-Poll: 1`，不延長閒置時間) 讀待核准數，更新分頁標題，增加時發通知
+    - 例外：開啟核准通知 (設定 → 一般) 時，隱藏的分頁每 60 秒以 `GET /api/overview` (帶 `X-Uran-Poll: 1`，不延長閒置時間) 讀待核准數，更新分頁標題，增加時發通知；開啟核准通知或 Agent 通知時同樣每 60 秒讀 `GET /api/notices`
+    - 登入到期後收不到通知：隱藏的分頁發最後一則「已登出，重新登入前收不到通知」
     - 連不上 (網路錯誤或 5xx) 時頂端顯示斷線與重試的秒數
     - 瀏覽器 15 秒不讀取時結束
 - **第一次載入、重新整理按鈕**：用一般的 `GET`，算使用者操作

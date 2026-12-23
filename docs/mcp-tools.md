@@ -97,6 +97,7 @@ Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說�
     - 只有低風險的欄位；權限、網路、秘密、Environment、指揮關係不能調
     - 請求要來自自己的 Environment；每 24 小時 10 次，值沒有改變時不算也不寫稽核
     - 寫稽核 (`settings_changed`，`via: mcp`)；Agent 在回覆中告訴使用者改了什麼
+    - 列在鈴鐺與核准頁的「通知」(寫前後值)，開啟「核准通知」時另發[瀏覽器通知](web/components.md#顯示與操作) (只寫哪個設定)
 - `draft_issue`：問題出在 uran 時，起草 uran 的 GitHub Issue
     - 只回預填的 `github.com` 網址，由使用者檢查後送出；uran 不連 GitHub
     - 含秘密、主機路徑或 GitLab 主機名稱時拒絕
@@ -135,6 +136,12 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - `send_peer`：`{thread_id, text}`，`text` ≤ 4000 字元
     - `read_peers`：回合中讀取還沒送達的訊息；一次最多 64 KiB，還有時 `more` 為 `true`
 - 主對話只能操作自己開的 Thread (`read_thread` 可以讀更下層的)；Thread 在[層數](web/threads.md#層數)未到上限時可以再開 Thread
+- `notify_user`：`{message}` 在你的瀏覽器跳出通知，點了開啟那段對話 (1–200 字元、一行；終端機的 session 也能用，點了到核准頁)
+    - 你要在[設定 → 一般](web/screens.md#設定)開啟「Agent 通知」，uran 的頁面開著且沒有登出才會跳出；其他時候列在鈴鐺與核准頁的「通知」
+    - tool 說明要 Agent 只在你要求、長工作做完或卡住時用，並在回覆中也寫一次；回傳的 `notified` 只代表 uran 記下了
+    - 每個 Agent 每小時 10 則，所有 Agent 合計 30 則，超過時拒絕並說明原因
+    - 稽核記 `notify`：Agent、對話、是否不受信任、內容的 SHA-256，寫不進去時不發
+    - 開關：[`agents.<名稱>.notify`](configuration.md#agents名稱)，關閉時 core 拒絕，`tools/list` 也不列
 - `set_title`：`{title}` 命名目前的 WebUI 對話 (1–60 字元、一行；主對話與 Thread 都能用)；你改過名後不覆蓋，回 `applied: false`
     - 新對話的提示要 Agent 命名一次，見[對話的標題](web/chats.md#標題)
 

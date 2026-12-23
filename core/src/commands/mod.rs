@@ -31,6 +31,7 @@ mod handoff;
 mod keep_awake;
 mod learn;
 mod monitor;
+mod notify;
 pub mod oberon;
 mod policy;
 pub(crate) mod schedules;

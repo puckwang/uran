@@ -24,6 +24,8 @@ export interface AgentForm extends Conduct {
   /** 等待中的核准上限 (全部、同一種操作) */
   pending_approvals: string;
   pending_per_action: string;
+  /** "false" 不能發瀏覽器通知 */
+  notify: string;
   effort: string;
   /** 關掉的內建 tool */
   disabled_tools: string;
@@ -66,6 +68,7 @@ export function agentForm(d: AgentDetail): AgentForm {
     read_gate: str(d.read_gate),
     pending_approvals: str(d.pending_approvals),
     pending_per_action: str(d.pending_per_action),
+    notify: d.notify === false ? "false" : "",
     effort: str(d.effort),
     disabled_tools: joinList(d.disabled_tools ?? []),
     handoff_to: joinList(d.handoff_to ?? []),
@@ -113,6 +116,7 @@ export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unkn
     ...(f.effort === str(fresh.effort) ? {} : { effort: f.effort || null }),
     ...(f.pending_approvals === str(fresh.pending_approvals) ? {} : { pending_approvals: num(f.pending_approvals) }),
     ...(f.pending_per_action === str(fresh.pending_per_action) ? {} : { pending_per_action: num(f.pending_per_action) }),
+    ...(f.notify === agentForm(fresh).notify ? {} : { notify: f.notify === "false" ? false : null }),
   };
 }
 
@@ -134,6 +138,7 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   read_gate: "大檔分段讀",
   pending_approvals: "等待核准上限",
   pending_per_action: "同一種操作上限",
+  notify: "瀏覽器通知",
   effort: "Effort",
   disabled_tools: "關掉的內建 tool",
   handoff_to: "可以交接檔案給",
@@ -165,6 +170,6 @@ export function agentFieldText(k: keyof AgentForm, f: AgentForm): string {
   if (k === "approve_delay") return `${v} 秒`;
   if (k === "disabled_tools") return v === "" ? "沒有" : splitNames(String(v)).join("、");
   if (k === "compact") return v === "0" ? "關閉" : v === "" ? "開啟" : String(v);
-  if (k === "context_1m" && v === "false") return "關閉";
+  if ((k === "context_1m" || k === "notify") && v === "false") return "關閉";
   return v === "" ? "預設" : String(v);
 }

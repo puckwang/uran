@@ -201,6 +201,12 @@ struct TitleArgs {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct NotifyArgs {
+    message: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct ReportArgs {
     status: String,
     summary: String,
@@ -824,6 +830,11 @@ const MAX_HANDOFF_FILES: usize = 20;
 const MAX_HANDOFF_PATH: usize = 1024;
 const MAX_HANDOFF_NOTE: usize = 500;
 
+/// 發瀏覽器通知的 tool：使用者關掉 (`agents.<名稱>.notify = false`) 時不列
+pub const NOTIFY_TOOL: &str = "notify_user";
+/// `notify_user` 的內容上限 (字元，同 core)
+const MAX_NOTIFY: usize = 200;
+
 /// `tools/list` 向 core 問 Agent 的工作模式的等待上限 (問不到時不列指揮的 tool)
 const MODES_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -836,6 +847,8 @@ pub struct Shown {
     pub peers: bool,
     /// [`HANDOFF_TOOLS`]
     pub handoff: bool,
+    /// [`NOTIFY_TOOL`]
+    pub notify: bool,
 }
 
 /// 這個 session 的 tool 清單：拿掉 `shown` 為否的
@@ -847,13 +860,14 @@ pub fn tools_for(shown: Shown) -> Value {
                 (shown.coordinate || !COORDINATE_TOOLS.contains(&n))
                     && (shown.peers || !PEER_TOOLS.contains(&n))
                     && (shown.handoff || !HANDOFF_TOOLS.contains(&n))
+                    && (shown.notify || n != NOTIFY_TOOL)
             })
         });
     }
     all
 }
 
-/// core 的 `agent_modes`：Agent 開了 `coordinate` 模式、這段 Thread 可以互傳訊息、可以交接檔案。core 沒連線、逾時、
+/// core 的 `agent_modes`：Agent 開了 `coordinate` 模式、這段 Thread 可以互傳訊息、可以交接檔案、可以發通知。core 沒連線、逾時、
 /// 拒絕或回覆格式不對時為否 (fail closed)
 async fn modes(agent: &str, session: &str, relay: &Relay) -> Shown {
     let Ok(v) = relay
@@ -870,6 +884,7 @@ async fn modes(agent: &str, session: &str, relay: &Relay) -> Shown {
             .is_some_and(|m| m.iter().any(|x| x.as_str() == Some("coordinate"))),
         peers: on("peers"),
         handoff: on("handoff"),
+        notify: on("notify"),
     }
 }
 
@@ -1249,6 +1264,18 @@ pub fn tools() -> Value {
                     "title": {"type": "string", "minLength": 1, "maxLength": MAX_THREAD_TITLE}
                 },
                 "required": ["title"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "notify_user",
+            "description": "Pop up a browser notification on the user's computer that opens this chat. Use it when the user asked to be told, when long work is finished, or when you are blocked and need the user. Not for progress, and not when the user is already waiting for this reply. message: one line saying what happened and what the user should do. The user may not see it (uran page closed or signed out), so also write it in your reply. At most 10 per hour.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "message": {"type": "string", "minLength": 1, "maxLength": MAX_NOTIFY}
+                },
+                "required": ["message"],
                 "additionalProperties": false
             }
         },
@@ -1711,6 +1738,12 @@ fn max_rule<'a>(field: &str, v: impl Into<Option<&'a str>>, max: usize) -> (bool
     (ok, format!("{field} must be at most {max} bytes"))
 }
 
+/// 控制、bidi、零寬字元 (一行的欄位不接受；core 另外遮蔽秘密並清洗)
+fn unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
 /// 見 [`text_ok`]
 fn text_rule<'a>(field: &str, v: impl Into<Option<&'a str>>, max: usize) -> (bool, String) {
     let ok = v.into().is_none_or(|v| text_ok(v, max));
@@ -2165,11 +2198,6 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
         "set_title" => {
             let a: TitleArgs = serde_json::from_value(args).map_err(bad)?;
             let t = a.title.trim();
-            // 一行、沒有控制、bidi、零寬字元 (core 另外遮蔽秘密並清洗)
-            let unsafe_char = |c: char| {
-                c.is_control()
-                    || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
-            };
             rules(
                 name,
                 &[
@@ -2184,6 +2212,20 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
                 ],
             )?;
             Ok(("set_title", json!(a), None))
+        }
+        "notify_user" => {
+            let a: NotifyArgs = serde_json::from_value(args).map_err(bad)?;
+            rules(
+                name,
+                &[
+                    text_rule("message", a.message.as_str(), MAX_NOTIFY),
+                    (
+                        !a.message.chars().any(unsafe_char),
+                        "message must be one line without control or invisible characters".to_string(),
+                    ),
+                ],
+            )?;
+            Ok(("notify_user", json!(a), None))
         }
         "schedule" => {
             let a: ScheduleArgs = serde_json::from_value(args).map_err(bad)?;
@@ -3257,9 +3299,9 @@ mod tests {
             }
             assert_eq!(req["args"], json!({}));
             let result = match req["agent"].as_str()? {
-                "lead" => json!({"modes": ["coordinate", "tasks"], "peers": true, "handoff": true}),
-                "queue" => json!({"modes": ["tasks"], "peers": "true", "handoff": "true"}),
-                "thread" => json!({"modes": [], "peers": true}),
+                "lead" => json!({"modes": ["coordinate", "tasks"], "peers": true, "handoff": true, "notify": true}),
+                "queue" => json!({"modes": ["tasks"], "peers": "true", "handoff": "true", "notify": "true"}),
+                "thread" => json!({"modes": [], "peers": true, "notify": true}),
                 "upper" => json!({"modes": ["Coordinate"]}),
                 "spaced" => json!({"modes": ["coordinate "]}),
                 "flat" => json!({"modes": "coordinate"}),
@@ -3309,8 +3351,9 @@ mod tests {
             for t in ["list_tasks", "claim_task", "report", "set_title", "list_agents"] {
                 assert!(got.iter().any(|n| n == t), "{agent}: {t}");
             }
+            assert!(!got.iter().any(|n| n == NOTIFY_TOOL), "{agent}");
             assert_eq!(
-                got.len() + COORDINATE_TOOLS.len() + PEER_TOOLS.len() + HANDOFF_TOOLS.len(),
+                got.len() + COORDINATE_TOOLS.len() + PEER_TOOLS.len() + HANDOFF_TOOLS.len() + 1,
                 lead.len(),
                 "{agent}"
             );
@@ -3401,6 +3444,11 @@ mod tests {
             ("mr_update", json!({"id": 1, "add_reviewers": ["@alice"]}), "without @"),
             ("mr_update", json!({"id": 1}), "1 to 10 users"),
             ("set_title", json!({"title": "a\nb"}), "one line"),
+            (
+                "notify_user",
+                json!({"message": s(201)}),
+                "message must be 1 to 200 characters",
+            ),
             (
                 "comment",
                 json!({"id": 1, "body": "x", "discussion_id": "../8"}),
@@ -4364,6 +4412,14 @@ mod tests {
             r#"{"name":"schedule","arguments":{"action":"list","id":1}}"#,
             r#"{"name":"schedule","arguments":{"action":"cancel"}}"#,
             r#"{"name":"schedule","arguments":{"action":"cancel","id":0}}"#,
+            r#"{"name":"notify_user","arguments":{}}"#,
+            r#"{"name":"notify_user","arguments":{"message":""}}"#,
+            r#"{"name":"notify_user","arguments":{"message":"  "}}"#,
+            r#"{"name":"notify_user","arguments":{"message":1}}"#,
+            r#"{"name":"notify_user","arguments":{"message":"a\nb"}}"#,
+            r#"{"name":"notify_user","arguments":{"message":"a\u202eb"}}"#,
+            r#"{"name":"notify_user","arguments":{"message":"x","url":"https://evil.example"}}"#,
+            r#"{"name":"notify_user","arguments":{"message":"x","agent":"other"}}"#,
             r#"{"name":"set_title","arguments":{}}"#,
             r#"{"name":"set_title","arguments":{"title":""}}"#,
             r#"{"name":"set_title","arguments":{"title":"   "}}"#,

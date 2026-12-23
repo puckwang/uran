@@ -79,6 +79,7 @@
 | `POST /api/settings/config/check` | 儲存前檢查：這些變更是否使 GitLab 任務停止處理 (不寫入) |
 | `GET /api/notices` | 給管理者的通知 (例如 push 被秘密掃描擋下)，新的在前 |
 | | 主對話的核准帶 `due_ms`：生效的時間 (epoch ms)，不會自動生效時為 `null` |
+| | Agent 發的 (`kind` 為 `agent`) 帶 `chat`、`chat_title` (終端機的 session 沒有) 與 `untrusted` (處理過不受信任的內容) |
 | `GET /api/terms` | 條款風險：驗證方式、可觸發的人數與名單、警告 |
 | `GET`、`POST /api/settings/secrets` | Secret：是否已設定與更新時間、寫入 |
 | `GET /api/settings/version` | 版本 |

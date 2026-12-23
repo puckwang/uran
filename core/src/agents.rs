@@ -290,6 +290,9 @@ pub struct AgentEntry {
     /// 其中同一種操作的上限 ([`PENDING_PER_ACTION`])；省略時為 [`uran_web_proto::agents::DEFAULT_PENDING_PER_ACTION`]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_per_action: Option<u8>,
+    /// `false` 時不能以 `notify_user` 發瀏覽器通知 (tool 也不列)；省略為可以
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notify: Option<bool>,
 }
 
 /// 等待中的核准上限的範圍
@@ -396,6 +399,11 @@ impl AgentEntry {
         !names_all(&self.handoff_to) && next.handoff_to.iter().any(|n| !self.handoff_to.contains(n))
     }
 
+    /// 可以發瀏覽器通知 (`notify_user`)
+    pub fn notifies(&self) -> bool {
+        self.notify != Some(false)
+    }
+
     /// 等待中的核准上限 (全部, 同一種操作)
     pub fn pending_limits(&self) -> (u8, u8) {
         use uran_web_proto::agents::{DEFAULT_PENDING_APPROVALS, DEFAULT_PENDING_PER_ACTION};
@@ -453,6 +461,7 @@ impl Default for AgentEntry {
             read_gate: None,
             pending_approvals: None,
             pending_per_action: None,
+            notify: None,
         }
     }
 }
