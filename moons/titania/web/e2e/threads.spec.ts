@@ -81,6 +81,22 @@ test("開過 Thread 的 Thread：有自己的 Thread 面板，喚醒通知顯示
   await done();
 });
 
+test("文字中提到的 Thread 顯示為標籤，點了在右分割開啟；指令的一部分照原文", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const done = await guard(page);
+  await page.request.get("/__e2e/coordinator?mention=1");
+  await login(page);
+  await page.goto(`/#/chats/${LEAD}`);
+  await expect(page.locator(".ch-bubble .ch-mention").last()).toHaveText("修登入 30 分鐘就逾時");
+  const reply = page.locator(".ch-text").last();
+  await expect(reply.locator(".ch-mention")).toHaveText(["在報表頁加上匯出 CSV", "修登入 30 分鐘就逾時", "審 MR !42，重點看權限檢查"]);
+  await expect(reply.locator("code")).toHaveText("uran chat 00000000-0000-4000-8000-000000000004");
+  await reply.locator(".ch-mention").nth(2).click();
+  await expect(page).toHaveURL(new RegExp(`#/chats/${LEAD}\\?side=00000000-0000-4000-8000-000000000004$`));
+  await expect(page.locator("#ch-side h2")).toContainText("審 MR !42");
+  await done();
+});
+
 test("並排的主對話與 Thread 是同一個 Agent：待核准各顯示各的，不重複", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const { same } = await nested(page);
