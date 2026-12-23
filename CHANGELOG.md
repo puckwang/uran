@@ -58,6 +58,7 @@
 - `uran agent <名稱> --remote`：啟動 Claude Code 的 Remote Control server，用手機的 Claude app 對 Agent 開 session，並套用 Agent 的 Tool 權限、plugin 與模型。對話會存在 Anthropic 的伺服器
 
 ### Fixed
+- WebUI 在 macOS 以觸控板點兩下 (或兩指縮放) 放大網頁時，版面不再變矮、跑版
 - 永久轉送已滿時，核准 `request_forward` 不再變成「已拒絕」：Agent 申請時就被告知並列出佔用的 port；核准時才滿的維持待核准，停止一個後再核准
 - 直接在 GitLab 上送出或刪除 bot 的 draft note 後，WebUI 的待處理不再一直顯示「MR 上有 N 則 bot 的 draft note 待送出」：每 2 分鐘與 GitLab 對齊，不必打開任務面板
 - 模式為「執行並通知」的 Bash 規則，指令寫在 heredoc、`cd x && …` 之後或包裝指令內時沒有通知；改為執行前拆開比對，指令失敗也通知
