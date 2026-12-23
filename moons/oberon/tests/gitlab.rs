@@ -834,14 +834,16 @@ async fn comments_reply_in_the_thread_without_widening_visibility() {
         .and(path("/api/v4/projects/7/merge_requests/3/discussions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
             {"id": "aaa111", "notes": [n(5, true)]},
-            {"id": "bbb222", "notes": [n(6, false), n(7, true)]}
+            {"id": "bbb222", "notes": [n(6, false), n(7, true)]},
+            {"id": "ddd444", "notes": [{"id": 8, "body": "added 1 commit", "author": {"id": 10, "username": "alice"},
+                "created_at": "2026-11-02T00:00:00Z", "system": true}]}
         ])))
         .mount(&s)
         .await;
     Mock::given(method("POST"))
         .and(path("/api/v4/projects/7/merge_requests/3/discussions/aaa111/notes"))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 50})))
-        .expect(1)
+        .expect(2)
         .mount(&s)
         .await;
     Mock::given(method("POST"))
@@ -872,7 +874,9 @@ async fn comments_reply_in_the_thread_without_widening_visibility() {
         for (k, v) in extra.as_object().unwrap() {
             args[k] = v.clone();
         }
-        json!({"id": id, "op": "comment", "args": args}).to_string()
+        // `op`：測試 comment_check
+        let op = args.as_object_mut().unwrap().remove("op").unwrap_or(json!("comment"));
+        json!({"id": id, "op": op, "args": args}).to_string()
     };
     // internal 的 thread：回覆在 thread
     let v = call(&mut cw, &mut cr, &comment(2, json!({"reply_to": 5}))).await;
@@ -888,9 +892,125 @@ async fn comments_reply_in_the_thread_without_widening_visibility() {
             "cannot be combined",
         ),
         (6, json!({"reply_to": "5"}), "invalid arguments"),
+        // 指定的 thread：公開的拒絕 (不改發新的留言)、只有系統留言或不存在的找不到
+        (7, json!({"discussion": "bbb222"}), "nothing was posted"),
+        (
+            8,
+            json!({"discussion": "bbb222", "op": "comment_check"}),
+            "nothing was posted",
+        ),
+        (9, json!({"discussion": "ccc333"}), "was not found"),
+        (10, json!({"discussion": "ddd444"}), "was not found"),
+        (11, json!({"discussion": "../aaa111"}), "invalid discussion id"),
+        (12, json!({"discussion": "aaa111", "reply_to": 5}), "cannot be combined"),
     ] {
         let v = call(&mut cw, &mut cr, &comment(id, bad)).await;
         assert!(v["error"].as_str().unwrap().contains(why), "{v}");
+    }
+    // check 只檢查，不送出 (aaa111 的 POST 只有兩次：reply_to 與下面這則)
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &comment(13, json!({"discussion": "aaa111", "op": "comment_check"})),
+    )
+    .await;
+    assert_eq!(v["result"], json!({"checked": true}), "{v}");
+    let v = call(&mut cw, &mut cr, &comment(14, json!({"discussion": "AAA111"}))).await;
+    assert_eq!(v["result"]["note_id"], 50, "{v}");
+}
+
+/// 留言設為公開時可以回在公開的 thread；觸發的留言在 internal 的 thread、或 core 要求 internal 時仍拒絕
+#[tokio::test]
+async fn named_threads_never_publish_internal_context() {
+    let s = server().await;
+    let project = json!({"id": 7, "http_url_to_repo": format!("{}/g/p.git", s.uri()), "default_branch": "main",
+        "path_with_namespace": "g/p"});
+    let n = |id: u64, internal: bool| {
+        json!({"id": id, "body": "hi", "author": {"id": 10, "username": "alice"},
+            "created_at": "2026-11-02T00:00:00Z", "system": false, "internal": internal})
+    };
+    let base = "/api/v4/projects/7/merge_requests/3/discussions";
+    let list = json!([{"id": "aaa111", "notes": [n(5, true)]}, {"id": "bbb222", "notes": [n(6, false)]}]);
+    let ok = |v: Value| ResponseTemplate::new(200).set_body_json(v);
+    mount(&s, "GET", "/api/v4/projects/7", ok(project)).await;
+    mount(&s, "GET", base, ok(list)).await;
+    Mock::given(method("POST"))
+        .and(path(format!("{base}/bbb222/notes")))
+        .and(body_json(json!({"body": "x"})))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 51})))
+        .expect(2)
+        .mount(&s)
+        .await;
+    let mut c = cfg(&s.uri());
+    c.internal_notes = false;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (mut cw, mut cr) = connect(&link, &s, c).await;
+    for (id, extra, ok) in [
+        (2, json!({}), true),
+        (3, json!({"context_note": 6}), true),
+        (4, json!({"context_note": 5}), false),
+        (5, json!({"context_note": 99}), false),
+        (6, json!({"internal": true}), false),
+    ] {
+        let mut args = json!({"kind": "mr", "project_id": 7, "iid": 3, "body": "x", "discussion": "bbb222"});
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let line = json!({"id": id, "op": "comment", "args": args}).to_string();
+        let v = call(&mut cw, &mut cr, &line).await;
+        assert_eq!(v["ok"], ok, "{extra}: {v}");
+    }
+}
+
+/// reviewed 沒有 body：不建立 draft，清掉殘留的之後只以 bulk_publish 設定狀態；不能和 keep_drafts 一起用
+#[tokio::test]
+async fn reviewed_without_a_body_only_sets_the_state() {
+    let s = server().await;
+    let project = json!({"id": 7, "http_url_to_repo": format!("{}/g/p.git", s.uri()), "default_branch": "main",
+        "path_with_namespace": "g/p"});
+    let base = "/api/v4/projects/7/merge_requests/3/draft_notes";
+    let ok = |v: Value| ResponseTemplate::new(200).set_body_json(v);
+    mount(&s, "GET", "/api/v4/projects/7", ok(project)).await;
+    mount(&s, "GET", base, ok(json!([{"id": 70, "note": "old"}]))).await;
+    for (m, p, times) in [
+        ("DELETE", format!("{base}/70"), 4),
+        ("POST", base.to_string(), 0),
+        ("POST", format!("{base}/bulk_publish"), 4),
+    ] {
+        Mock::given(method(m))
+            .and(path(p))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(times)
+            .mount(&s)
+            .await;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (mut cw, mut cr) = connect(&link, &s, cfg(&s.uri())).await;
+    let keep = r#"{"id":2,"op":"review","args":{"project_id":7,"iid":3,"action":"reviewed","keep_drafts":true}}"#;
+    let v = call(&mut cw, &mut cr, keep).await;
+    assert!(v["error"].as_str().unwrap().contains("cannot keep drafts"), "{v}");
+    // 讀回 reviewer 狀態：確認是 reviewed 才不附警告 (狀態沒變、bot 不是 reviewer、讀不到都附)
+    let state = |user: &str, state: &str| json!([{"user": {"id": 99, "username": user}, "state": state}]);
+    for (reply, confirmed) in [
+        (ok(state("Uran-Bot", "reviewed")), true),
+        (ok(state("uran-bot", "unreviewed")), false),
+        (ok(state("alice", "reviewed")), false),
+        (ResponseTemplate::new(403), false),
+    ] {
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/7/merge_requests/3/reviewers"))
+            .respond_with(reply)
+            .up_to_n_times(1)
+            .mount(&s)
+            .await;
+        let line = r#"{"id":3,"op":"review","args":{"project_id":7,"iid":3,"action":"reviewed"}}"#;
+        let v = call(&mut cw, &mut cr, line).await;
+        assert_eq!(
+            (&v["ok"], &v["result"]["action"]),
+            (&json!(true), &json!("reviewed")),
+            "{v}"
+        );
+        assert_eq!(v["result"].get("warning").is_none(), confirmed, "{v}");
     }
 }
 
@@ -5179,6 +5299,8 @@ async fn up_to_date_branches_need_no_approval() {
             own_head: None,
             confirm,
             notify_shapes: false,
+            secrets: oberon::push::OnSecret::Block,
+            allow_secrets: None,
             allow_unscannable: None,
             ci_merge_base: false,
             merge_own_only: false,
@@ -5255,6 +5377,8 @@ async fn pushes_reuse_the_mirror_without_skipping_checks() {
             own_head: None,
             confirm: true,
             notify_shapes: false,
+            secrets: oberon::push::OnSecret::Block,
+            allow_secrets: None,
             allow_unscannable: None,
             ci_merge_base: false,
             merge_own_only: false,
@@ -5334,6 +5458,8 @@ async fn secrets_from_a_merged_branch_are_refused_and_marked() {
         own_head: None,
         confirm: false,
         notify_shapes: false,
+        secrets: oberon::push::OnSecret::Block,
+        allow_secrets: None,
         allow_unscannable: None,
         ci_merge_base: false,
         merge_own_only: false,
@@ -5393,6 +5519,8 @@ async fn secrets_outside_the_diff_are_refused() {
             own_head: None,
             confirm: true,
             notify_shapes: true,
+            secrets: oberon::push::OnSecret::Block,
+            allow_secrets: None,
             allow_unscannable: None,
             ci_merge_base: false,
             merge_own_only: false,
@@ -5458,6 +5586,128 @@ async fn secrets_outside_the_diff_are_refused() {
             _ => assert_eq!(out.unwrap()["reasons"], json!(["ask"])),
         }
     }
+}
+
+/// `gitlab.push_secrets`：ask 時不推、給出命中與識別，核准同一份清單才推；清單不同 (多了秘密)、設定改回 block、
+/// 分支名稱含秘密、另有 key 形狀時，拿著核准也推不上去；notify 時照推
+#[cfg(unix)]
+#[tokio::test]
+async fn configured_secrets_are_pushed_only_with_an_approval_of_the_same_places() {
+    use oberon::push::{OnSecret, SecretDigest, rolling};
+    use sha2::{Digest, Sha256};
+    let s = MockServer::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    std::fs::create_dir_all(&up).unwrap();
+    sh(&up, &["init", "-q", "-b", "main"]);
+    commit_files(&up, &["README.md"], "init");
+    serve_upstream(&s, &up, &tmp.path().join("bare.git"), vec![]).await;
+    mount(&s, "GET", "/api/v4/projects/7/merge_requests", ok(json!([]))).await;
+    let d = Delivery::new(tmp.path());
+    let repo = d.ws.join("main/a");
+    sh(
+        tmp.path(),
+        &["clone", "-q", up.to_str().unwrap(), repo.to_str().unwrap()],
+    );
+    let digest = |v: &str| SecretDigest {
+        len: v.len(),
+        rk: rolling(v.as_bytes()),
+        sha256: Sha256::digest(v.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    };
+    let (weak, other) = ("localhost-db", "another-word");
+    let gl = GitLab::new_insecure_for_tests(&s.uri(), TOKEN).unwrap();
+    let c = cfg(&s.uri());
+    let push = async |branch: &str, digests: &[SecretDigest], secrets: OnSecret, allow: Option<&str>| {
+        let req = oberon::push::Request {
+            agent: "main",
+            project: 7,
+            repo: "a",
+            branch,
+            digests,
+            allow_ci: false,
+            allow_large: false,
+            expect_head: None,
+            allow_force: false,
+            expect_replaces: None,
+            allow_foreign: false,
+            own_head: None,
+            confirm: false,
+            notify_shapes: false,
+            secrets,
+            allow_secrets: allow,
+            allow_unscannable: None,
+            ci_merge_base: false,
+            merge_own_only: false,
+        };
+        oberon::push::run(&gl, &c, &d.env(), &req).await
+    };
+    let one = [digest(weak)];
+    let two = [digest(weak), digest(other)];
+    let write = |branch: &str, text: &str| {
+        sh(&repo, &["checkout", "-q", "-B", branch, "origin/main"]);
+        std::fs::write(repo.join("c.txt"), text).unwrap();
+        sh(&repo, &["add", "c.txt"]);
+        sh(&repo, &["commit", "-q", "-m", "work"]);
+    };
+    write("uran/a", &format!("host={weak} {other}\n"));
+    // block (core 沒有給時的預設)：擋下，沒有識別，帶核准也沒用
+    for allow in [None, Some("x")] {
+        let out = push("uran/a", &one, OnSecret::Block, allow).await.unwrap();
+        assert!(out["secret_id"].is_null() && out["secret_hits"].is_array(), "{out}");
+    }
+    let out = push("uran/a", &one, OnSecret::Ask, None).await.unwrap();
+    assert_eq!(
+        (&out["reasons"], &out["secret_count"]),
+        (&json!(["secret"]), &json!(2)),
+        "{out}"
+    );
+    assert_eq!(
+        out["secret_hits"][0],
+        json!({"section": "diff", "file": "c.txt", "line": 1, "kind": "secret", "digest": 0})
+    );
+    let id = out["secret_id"].as_str().unwrap().to_string();
+    // 核准後又設定了一個秘密，也在這次的內容裡：要重新核准；設定改回 block：擋下
+    let out = push("uran/a", &two, OnSecret::Ask, Some(&id)).await.unwrap();
+    assert_eq!(out["reasons"], json!(["secret"]), "{out}");
+    assert_ne!(out["secret_id"], json!(id));
+    assert!(push("uran/a", &one, OnSecret::Block, Some(&id)).await.unwrap()["secret_id"].is_null());
+    // 同一份清單：通過檢查，開始推 (假的 GitLab 不收 push；推送後的結果由 core 的協定測試確認)
+    let pushing = |r: Result<serde_json::Value, String>| {
+        let e = r.expect_err("the mock server takes no push");
+        assert!(e.contains("git push failed"), "{e}");
+    };
+    pushing(push("uran/a", &one, OnSecret::Ask, Some(&id)).await);
+    // 另有 key 形狀：擋下 (秘密也列出)，不給識別
+    write("uran/b", &format!("host={weak} t=glpat-{}\n", "a".repeat(20)));
+    for mode in [OnSecret::Ask, OnSecret::Notify] {
+        let out = push("uran/b", &one, mode, None).await.unwrap();
+        assert_eq!(out["reasons"], json!(["secret"]), "{out}");
+        assert!(out["secret_id"].is_null(), "{out}");
+        let kinds: Vec<_> = out["secret_hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| &h["kind"])
+            .collect();
+        assert!(
+            kinds.contains(&&json!("glpat-")) && kinds.contains(&&json!("secret")),
+            "{out}"
+        );
+    }
+    // 分支名稱：改名即可，一律擋下
+    let named = format!("uran/{weak}");
+    write(&named, "ok\n");
+    for mode in [OnSecret::Ask, OnSecret::Notify] {
+        let out = push(&named, &one, mode, None).await.unwrap();
+        assert!(out["secret_id"].is_null(), "{out}");
+        assert_eq!(out["secret_hits"][0]["section"], "branch");
+    }
+    // notify：照推
+    write("uran/c", &format!("host={weak} {other}\n"));
+    pushing(push("uran/c", &two, OnSecret::Notify, None).await);
 }
 
 /// core 之前就有的任務 (oberon 重建後重送的) 不佔每小時的額度；新的照算
@@ -5611,6 +5861,8 @@ async fn fork_mrs_do_not_block_branches_of_the_same_name() {
                 own_head: None,
                 confirm: false,
                 notify_shapes: false,
+                secrets: oberon::push::OnSecret::Block,
+                allow_secrets: None,
                 allow_unscannable: None,
                 ci_merge_base: false,
                 merge_own_only: false,
@@ -5900,6 +6152,8 @@ impl Lab {
             own_head: None,
             confirm: true,
             notify_shapes: false,
+            secrets: oberon::push::OnSecret::Block,
+            allow_secrets: None,
             allow_unscannable: r.unscannable,
             ci_merge_base: r.ci,
             merge_own_only: r.merge,

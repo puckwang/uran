@@ -145,6 +145,7 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
     - 隔開的方式：只有登入 WebUI 的使用者能回答，只對那一次呼叫生效；受信任的任務回合也在 WebUI 詢問，10 分鐘沒回答視為拒絕；不受信任的任務不詢問，一律拒絕
         - `deny` 規則不經過詢問；逾時、停止、daemon 重啟都視為拒絕
         - 詢問只接受來自對話所屬 Environment 的固定 IP 與主機紀錄中的 session
+        - [先允許](web/chats.md#一次回答多個)還沒問到的呼叫：只能允許 (不一定會問到，先拒絕不保證有效)；綁定呼叫的 id 與完整輸入的 hash，輪到時不同就重新詢問，只用一次；主對話不能先允許
 - **對話紀錄**
     - 內側：Agent 的輸出、tool 的輸入與結果
     - 外側：瀏覽器
@@ -229,6 +230,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 任何 agent 看得到、改得到其他 agent 的資料夾，各自擁有只是約定
     - 也能在別人的資料夾寫入 `CLAUDE.md`，那是那個 agent 的記憶，之後的 session 都會讀到
     - 共用 db 時可互讀
+- **agent 可讓 Mac 不休眠**：回合執行中一律不休眠，agent 可以拖到時限 (`web.chat_minutes`，WebUI 的回合含等待最多兩倍) 或以喚醒接續；`uran agent` 的終端機開著時，agent 更新 session 紀錄的時間或送出 hook 回報就算有動作
+    - 只影響耗電；停止回合、關閉終端機約 2 分鐘後恢復，關閉 `agent.prevent_sleep` 則 10 秒內恢復
 - **Environment 只隔開網路與套件**：所有 Environment 的容器在同一個 `agents` 網路
     - 白名單較窄的 agent 可以連到別的 Environment 的容器，經對方的白名單送出
     - 例如請那邊的 session 開一個轉送的程式
@@ -242,6 +245,9 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - `forward` 設為 notify 時，port 在你看到通知前就轉送到主機的 127.0.0.1
     - 允許編輯 `CLAUDE.md`、`.claude/` 後，寫入的指示會留給之後的 session，push 後也會給 GitLab 上的同事
     - `.claude/settings.json` 的 hooks 在你於主機上對該 repo 執行 Claude Code 時會在主機執行
+- **對話紀錄可被大量輸出擠掉**：每段對話只留最近約 256 MiB，被注入的 agent 可用大量輸出讓較早的步驟從對話中消失
+    - 所有對話合計超過 2 GiB 時由紀錄最多的對話刪起；同時灌滿 8 段以上時，也會少掉其他長對話較早的紀錄
+    - 畫面開頭會說明更早的內容已刪除；tool 呼叫另記在稽核 (保存 90 天)，但它也有總量上限，同樣可能被大量事件擠掉 (見 [prospero 的限制](../moons/prospero/docs/architecture.md))
 - **主對話代核准**：主對話是 LLM，Thread 寫的請求內容 (例如留言) 可能帶提示注入，騙它核准
     - 可以代核准的種類由 `approves` 決定，預設除了 force push、套件、改 Claude 設定以外都開，含 Bash、Edit 等權限詢問，以及推別人的分支、任意留言、以 bot 回覆、MR 的 approve。要逐筆自己看的項目，在 Agent 頁取消勾選
     - `push` 核准後 CI 在 GitLab runner 執行 (可用 CI 變數)，不想交給主對話就從 `approves` 移除 `push`
@@ -259,6 +265,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 預設只有最上層的主對話能代核准；`approve_nested` 開啟時中間層的範圍取整條上層的交集、條件取最嚴的，不會比上層大
     - Opus 以 claude 的 init 回報判斷；同一個容器內的程式無法改 core 讀到的 init，但能偽造 hook
 - **「不受信任」只看任務**：Thread 處理過不受信任的任務時，代核准、執行歷程與互傳訊息都排除它
+    - 它的 `report` (≤ 4000 字元) 仍交給主對話，標明是資料、每一行標 `> `：可能帶提示注入，影響主對話之後的動作。主對話不因此標為不受信任
     - 讀過惡意網頁、repo 內容或範圍外 MR 的 Thread 不會因此標為不受信任，它的請求、步驟與訊息仍可能帶提示注入
 - **Thread 的執行歷程**：主對話可以讀下層 Thread 每一步的輸入與結果，跨 Environment 也可以
     - 只遮蔽登記過的秘密；沒登記的秘密會隨結果進到主對話
@@ -306,10 +313,10 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - agent 讓 watcher 的事件延後或遺失時不保證偵測得到，例如塞滿 inotify 佇列
 - **配額可偽造**：同用量：statusLine 與回合輸出的 `rate_limit_event` 都由 agent 容器產生；用於顯示與[配額用完後續跑](tasks.md#配額用完後續跑)的時間，不作為核准或權限的依據
     - 偽造的 `rejected` 最多讓 core 晚一點再開一個 Agent 本來就能繼續的回合：只對 core 開的回合生效 (要 claude 自己以錯誤結束)，重置時間限制在 6 小時 (5 小時區間) 或 8 天內，同一段對話最多 3 次，續跑的訊息固定；tool 結果中的文字不算 (只看 stream-json 頂層的事件)
-    - 每個 Agent 只用自己名下回報的配額 (別的帳號的不混用)；回報要來自那個 Agent 的 Environment、名稱要在設定中。agent 名稱同樣可偽造，同一個 Environment 的 agent 仍能寫別人名下的紀錄，最多影響續跑的時間
+    - 每個 Agent 只用自己名下、headless 回合回報的配額 (別的帳號的不混用；互動 session 的 statusLine 只用於顯示)；回報要來自那個 Agent 的 Environment、名稱要在設定中。agent 名稱同樣可偽造，同一個 Environment 的 agent 仍能寫別人名下的紀錄，最多影響續跑的時間
     - `resume_after_reset` 要請求來自那個回合的 Environment、該區間用到 80% 以上 (同樣可偽造)、每段對話一次，WebUI 顯示並可取消；交接遮蔽秘密、限 500 字元，是 agent 寫的不可信文字
     - 續跑前重查 Agent、設定、對話與任務；等待期間不開其他回合 (使用者的下一句排入)
-- **用量可偽造**：hook 的回報由 agent 容器送出，可偽造、灌資料或不送，只用於統計
+- **用量可偽造**：hook 的回報由 agent 容器送出，可偽造、灌資料或不送，只用於統計，以及判斷終端機是否在工作 (不休眠，只影響耗電)
     - 同一個 transcript 的回報以鎖序列化，正常情況下每段 token 只送一次
     - 灌資料的上限是每個 agent 每分鐘 600 筆
     - WebUI 在任務回合執行超過 2 分鐘卻沒有任何回報時警示
@@ -356,11 +363,15 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **容器內的 `git push`**：`git-remote-uran` 把 push 轉成 MCP 的 `push`，agent 不持有 token
     - 規則與 `push` 相同 (分支、秘密、CI、大小)，只接受登記的 repo 與 `uran://` 的 remote
     - remote helper 由 agent 容器執行，可被 agent 改寫或繞過；檢查都在 core 與 oberon，繞過只會失去 push 的能力
-- **push 的秘密掃描可當成猜測的工具**：擋下時 agent 看得到哪幾行含已設定的秘密 (不說是哪一個)
+- **push 的秘密掃描可當成猜測的工具**：擋下或等核准時 agent 看得到哪幾行含已設定的秘密 (不說是哪一個)
     - agent 可在一次 push 放很多候選值，從命中的行得知弱密碼 (只回是或否時也能以多次 push 二分)
-    - 每次擋下都有 WebUI 通知與稽核 (`push_secret`，含秘密的名稱)；秘密用長的隨機值
+    - 每次都有 WebUI 通知與稽核 (`push_secret`，含秘密的名稱)；秘密用長的隨機值
 - **背景程式 (`uran-bg`)**：agent 啟動的程式在回合結束後繼續執行，直到 `uran-bg stop` 或容器重啟
     - 經 Bash 執行，不由 core 代為執行；`--` 之後的指令由 Bash 規則的解析 hook 拆開比對同一份規則 (Claude Code 自己的字串比對看不到)，`uran-bg start` 另列一條規則：預設執行並通知，可在「設定 → 權限」改成詢問或拒絕
+- **以 curl、wget 上傳預設執行並通知**：被注入的 agent 可以把資料送到白名單內的網域，你事後才從通知得知
+    - 去處仍由 egress 白名單限制；要事前擋下，在「設定 → 內建規則」把「上傳」改成詢問或拒絕
+- **由 stdin 執行的內容看不到**：`python3 -`、`node -` 預設執行並通知，`sh`、`bash -s` 預設詢問；從檔案或 pipe 讀入的內容不受 Bash 規則檢查 (heredoc 的 shell 內容會拆開比對)
+    - 同樣的程式寫成檔案再執行本來就不受這些規則限制，實際的界線是容器、egress 與唯讀掛載
 - **Bash 規則的指令解析**：Claude Code 以字串比對 `Bash(...)` 規則，managed 的 PreToolUse hook (`hooks/bash-rules.py`) 另把指令拆開再比對同一份 deny、ask 規則
     - 依 bash 的語法拆開 `;`、`&&`、`|`、換行、`$(...)`、反引號、`<(...)`，去掉引號、路徑與包裝指令 (`sh -c`、`env`、`timeout`、`xargs`、`eval`、`script`、`taskset`、`uran-bg start`、`find` 的每個 `-exec` 等)；子指令前的全域選項 (`git -C`、`npm --silent`、`cargo +stable` 等) 去掉後再比對一次；`git push`、`reset`、`clean` 的選項換成固定寫法 (合併的短選項、縮寫、順序) 再比對一次；npm 子指令的縮寫與別名 (`publis`、`add-user`、`set`) 還原後再比對一次
     - `curl -sd`、`--upload-f`、`pip install -iURL` 等合併、縮寫的選項，與 `git remote -v add`、`npm config -g set` 等第二層子指令前的選項也換成規則的寫法；`git -c` 改變 push 的目標或內容 (`remote.*.push`、`mirror`、`pushurl`、`url.*.insteadOf` 等) 時換成 `git push` 參數的寫法 (`insteadOf` 後的 `submodule foreach` 內完整看得懂、只有 `git fetch` 這類不會 push 的指令時不算；看不懂、內外層有會執行其他程式的選項，或指令中另有 `PATH=` 等變數設定、`export`、`sudo` 時拒絕)；`python -m pip`、`python -m twine`、`uv run`、`uvx`、`corepack`、`yarn npm` 視為它們執行的指令
@@ -408,9 +419,12 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 分散到多行、其他編碼的秘密可繞過
     - 大的 push 核准後一次最多可推 5000 個 commit，影響變大
 - **留言清洗可放寬** (`gitlab.comment_filters`)：關閉 `embeds` 後被注入的 agent 可用外部圖片網址夾帶資料，`mentions = any` 可 `@all`；quick action 與秘密比對不能關
-    - `gitlab.push_key_shapes = notify` 時 key 形狀只通知 (照常推送，通知與稽核)：推上去的若是真的憑證 (uran 沒有設定的)，已到 GitLab，要撤銷；已設定的秘密一律擋下，不能關
+    - `gitlab.push_key_shapes = notify` 時 key 形狀只通知 (照常推送，通知與稽核)：推上去的若是真的憑證 (uran 沒有設定的)，已到 GitLab，要撤銷
+    - 已設定的秘密預設要你核准才推 (`gitlab.push_secrets = ask`)，只放行核准頁列出的位置：核准錯了，真的秘密就在 GitLab 上，要更換
+        - agent 不能自己放行，主對話也不能代核准；`notify` 時不再詢問，事後才在通知與稽核看到
+        - 分支名稱含秘密、掃描不完整、命中太多處時不能核准，一律擋下
 - **掃不到的 commit 核准後可推**：宣告 UTF-8 以外的 `encoding` 或 header 讀不懂的 commit 不能確定掃得完整，每次都由使用者核准 (`auto` 與主對話都不能代替)
-    - 核准綁定 commit 與掃不到的清單；仍掃原始 bytes，找得到已設定的秘密或 key 形狀時照樣擋下
+    - 核准綁定 commit 與掃不到的清單；仍掃原始 bytes，找得到 key 形狀時照樣擋下，已設定的秘密依 `gitlab.push_secrets`
 - **merge 進來的內容可不掃** (`gitlab.push_merge_own_only`)：只略過從 GitLab 的分支走得到的 commit 與 merge commit 中和某個 parent 相同的內容
     - 那些內容已在 GitLab 上；其中的秘密不再回報
 - **push 與任務脫鉤**：agent 可經任何自己 claim 的 GitLab 任務，push 到自己登記的任何 repo 的專案
@@ -426,6 +440,9 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **範圍外的 MR**：`read_mr` 核准後，agent 讀得到範圍外、bot 看得到的 MR 內容
     - 同一個任務內可重複讀
     - 內容不可信
+- **跨專案 MR 清單的筆數**：`gitlab_list` 沒有 `project` 時，`filtered_out` 讓 agent 知道有幾筆範圍外或被排除、bot 看得到的 MR 符合條件
+    - 不含專案名稱與標題；帶 `search`、`labels` 時不回傳筆數，避免試出內容與 label
+    - 滿 50 筆才有的 `next_page` 仍會反映濾掉前的筆數
 - **範圍以 oberon 回報的路徑為準**：core 沒有 GitLab token，群組範圍依 oberon 回報的專案路徑判斷
     - oberon 被攻破時可以偽造
 - **oberon 可寫 workspace 與 mirror**：交付 repo 需要寫入權
@@ -453,7 +470,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 不分 agent：兩個 agent 在同一處送出完全相同的內容時，後者拿到前者的結果
     - 結果不明 (逾時、GitLab 可能已套用) 的不再送出，要看 GitLab 確認
 - **reviewed 的 reviewer 狀態**：`gitlab.mr.comment_draft` 關閉時以 `bulk_publish` 送出審查並設定 Reviewed 狀態，需要 GitLab 支援
-    - 不支援的版本只會發出留言
+    - 不支援的版本只會發出留言；`gitlab.mr.reviewed_note` 關閉時什麼都不會出現，uran 讀回 reviewer 狀態，確認不了時在結果附警告
     - 送出前清除 bot 在該 MR 的殘留 draft
     - bot 與使用者是同一個帳號時，使用者在該 MR 未送出的 draft 也會被刪除，清除後到送出之間新增的會一起送出
     - `comment_draft` 開啟時只以單則 publish 送出自己建立的那一則，不設 Reviewed 狀態；agent 並行建立的 draft 留給你

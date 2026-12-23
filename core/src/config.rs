@@ -123,6 +123,8 @@ pub struct AgentConfig {
     pub decoys: bool,
     /// 誘餌的位置 ([`DECOY_LOCATIONS`] 的子集合)。讀取時不檢查；不合法時用全部 (偵測多放，fail closed)
     pub decoy_locations: Vec<String>,
+    /// Agent 工作時阻止 macOS 閒置休眠 (`commands/keep_awake.rs`)；其他系統沒有作用
+    pub prevent_sleep: bool,
 }
 
 /// `agent.audit_source` 的值 (第一個為預設)
@@ -150,6 +152,7 @@ impl Default for AgentConfig {
             audit_source: AUDIT_SOURCES[0].into(),
             decoys: true,
             decoy_locations: DECOY_LOCATIONS.iter().map(|s| s.to_string()).collect(),
+            prevent_sleep: true,
         }
     }
 }
@@ -427,8 +430,11 @@ pub struct GitlabConfig {
     /// 代 agent 發出的留言的清洗規則 (關閉是放寬)；quick action 與秘密一律處理
     pub comment_filters: CommentFiltersConfig,
     /// push 的秘密掃描找到 key 形狀 (`glpat-`、`PRIVATE KEY` 等)：`block` (預設，擋下) 或 `notify` (照常 push，
-    /// 通知管理者並寫稽核)。已設定的秘密一律擋下，不受這個設定影響
+    /// 通知管理者並寫稽核)。已設定的秘密由 `push_secrets` 決定
     pub push_key_shapes: String,
+    /// push 的內容含 uran 已設定的秘密：`block` (擋下)、`ask` (預設；不推，你看過位置後可以核准這一次)、
+    /// `notify` (照常 push，通知管理者並寫稽核)
+    pub push_secrets: String,
     /// push 是否改到 CI 以 merge base 比對的專案 (id、`group/project`，或 `*` 全部)：只看 agent 自己的修改。
     /// 其他專案與預設分支最新的 commit 比對
     pub push_ci_merge_base: Vec<ProjectRef>,
@@ -591,6 +597,8 @@ pub struct MrConfig {
     /// agent 對 MR 的留言 (`comment`、`comment_on`、`review` 的 `request_changes`) 改為 bot 的 draft note
     /// (未發佈，使用者在 WebUI 送出或刪除)
     pub comment_draft: bool,
+    /// `review` 的 `reviewed` 沒有可送的說明時，留下固定的「審查完成」；關閉時只設定 reviewer 狀態
+    pub reviewed_note: bool,
 }
 
 /// MR 的 To-Do 觸發：`reviewer` (指定 bot 為 reviewer)、`mention` (@bot)
@@ -627,6 +635,7 @@ impl Default for MrConfig {
             trusted_users: None,
             triggers: strings(&MR_TRIGGERS),
             comment_draft: false,
+            reviewed_note: true,
         }
     }
 }
@@ -794,6 +803,7 @@ impl Default for GitlabConfig {
             comment_any: "ask".into(),
             push_foreign: "ask".into(),
             push_key_shapes: "block".into(),
+            push_secrets: "ask".into(),
             push_ci_merge_base: Vec::new(),
             push_merge_own_only: Vec::new(),
             comment_filters: CommentFiltersConfig::default(),
@@ -1138,6 +1148,8 @@ impl GitlabConfig {
         g.mr.large_mr = stricter_of(&self.mr.large_mr, &now.mr.large_mr, &["skip", "ask", "review"]);
         g.mr.max_changed_files = self.mr.max_changed_files.min(now.mr.max_changed_files);
         g.mr.comment_draft = self.mr.comment_draft || now.mr.comment_draft;
+        // 不涉及權限：存檔後立即生效
+        g.mr.reviewed_note = now.mr.reviewed_note;
         g.repo_claude.keep = both(&self.repo_claude.keep, &now.repo_claude.keep, same);
         g.comment_visibility = stricter_of(
             &self.comment_visibility,
@@ -1150,6 +1162,7 @@ impl GitlabConfig {
         }
         g.push_foreign = stricter_of(&self.push_foreign, &now.push_foreign, &["deny", "ask", "allow"]);
         g.push_key_shapes = stricter_of(&self.push_key_shapes, &now.push_key_shapes, &["block", "notify"]);
+        g.push_secrets = stricter_of(&self.push_secrets, &now.push_secrets, &["block", "ask", "notify"]);
         g.push_ci_merge_base = both_lists(&self.push_ci_merge_base, &now.push_ci_merge_base);
         g.push_merge_own_only = both_lists(&self.push_merge_own_only, &now.push_merge_own_only);
         let (a, b) = (&self.comment_filters, &now.comment_filters);
@@ -1372,6 +1385,9 @@ impl GitlabConfig {
         }
         if !matches!(self.push_key_shapes.as_str(), "block" | "notify") {
             return bad("push_key_shapes must be block or notify");
+        }
+        if !matches!(self.push_secrets.as_str(), "block" | "ask" | "notify") {
+            return bad("push_secrets must be block, ask or notify");
         }
         if !matches!(self.read_mr_out_of_scope.as_str(), "ask" | "deny") {
             return bad("read_mr_out_of_scope must be ask or deny");

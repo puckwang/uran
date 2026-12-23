@@ -262,13 +262,12 @@ fn last_chat(store: &Store, s: &Schedule) -> Option<Chat> {
     s.last_chat.as_deref().and_then(|c| store.chat(c).ok().flatten())
 }
 
-/// 接續上一次的對話：還開著、回合已結束、沒有滿、沒有處理過不受信任的任務、Agent 與 Environment 都沒變
+/// 接續上一次的對話：還開著、回合已結束、沒有處理過不受信任的任務、Agent 與 Environment 都沒變
 fn reusable(cfg: &Config, store: &Store, s: &Schedule, c: &Chat) -> bool {
     s.same_chat
         && c.state.resting()
         && c.agent == s.agent
         && cfg.agents.get(&c.agent).is_some_and(|a| a.environment == c.environment)
-        && (c.bytes.max(0) as u64) < chats::MAX_CHAT_BYTES
         && !web_chats::continues_untrusted(store, c).unwrap_or(true)
 }
 
@@ -1032,9 +1031,9 @@ mod tests {
         assert_eq!(st.chats(true, 10).unwrap().len(), 1);
     }
 
-    /// 對話滿了：喚醒不會再開始，放棄並通知，不一直等
+    /// 紀錄很大的對話：喚醒照樣開始
     #[test]
-    fn wakes_of_a_full_chat_are_dropped() {
+    fn wakes_of_a_long_chat_still_start() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         TEST_READY.set(true);
         let f = fake(OK);
@@ -1042,20 +1041,10 @@ mod tests {
         let c = new_chat(&f);
         let st = open(&f);
         st.wake_set(&c.id, "main", "x", 0, 9).unwrap();
-        st.wake_set(&c.id, "main", "later", time::now_ms() + 600_000, 9)
-            .unwrap();
         st.chat_appended(&c.id, 1, chats::MAX_CHAT_BYTES as i64).unwrap();
         threads::tick(&f.ctx);
+        assert_eq!(settle(&f, &c.id).turn, 1);
         assert!(st.wakes_set(&c.id).unwrap().is_empty());
-        assert_eq!(st.chat(&c.id).unwrap().unwrap().turn, 0);
-        assert_eq!(
-            st.notices(10)
-                .unwrap()
-                .iter()
-                .filter(|n| n.text.contains("size limit"))
-                .count(),
-            2
-        );
     }
 
     struct Turn {

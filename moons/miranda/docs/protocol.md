@@ -48,6 +48,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `comment` | `id` | GitLab 任務：清洗後以 bot 身分發出 | 130 秒 |
 | | `body`：1..=64 KiB，不可只有空白 | 回傳 `note_id` | |
 | | `new_thread`：選用 | | |
+| | `discussion_id`：選用，1..=64 個 hex，回在這個 thread | 不可與 `new_thread`、`file`、`line` 同時 | |
 | | `file`、`line`、`side`：選用，行內留言 | | |
 | | `side`：`new`、`old` | | |
 | | `sha`：選用，40 位小寫 hex，審查時的 MR head，只限行內留言 | MR 之後有新 push 時，行內留言放在該版本的 diff | |
@@ -142,11 +143,13 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `list_mrs`、`list_issues` | `project`：id 或 `group/project`，1..=255 | 同上；`list_issues` 不含機密 Issue | 670 秒 |
 | | `state`、`author`、`reviewer` (只限 MR)、`assignee` (只限 Issue)：選用，1..=255 | 需要對應的 `allow.review_mr` 或 `allow.process_issue` | |
 | | `labels`：選用，1..=10 個；`search`、`page` 同上 | | |
+| | `group` (只限 MR)：選用，1..=255，不可與 `project` 同時使用；`list_mrs` 的 `project` 可省略，但 `project`、`group`、`reviewer`、`author` 至少一個 | 跨專案時每筆另有 `path`、`sha`，並有 `filtered_out`、`truncated` | |
 | `list_branches` | `project`；`search`、`page` 同上 | 同上；每筆含 `protected` (讀不到時視為 `true`) | 670 秒 |
 | `list_pipelines` | `project`；`ref`、`status`：選用，1..=255；`page` 同上 | 同上 | 670 秒 |
 | `comment_on` | `project`：id 或 `group/project`；`kind`：`mr`、`issue`；`iid` | 對範圍內任一 MR、Issue 留言 (不需 claim)，清洗同 `comment` | 130 秒 |
 | | `body`：1..=64 KiB | `gitlab.comment_any`：`deny` 時為錯誤、`ask` 時回傳 `pending_approval` (使用者核准前看得到整則)、`allow` 直接發出 | |
-| | `approval_id`：選用 | 核准綁定 agent、專案、iid 與清洗後的內容 | |
+| | `discussion_id`：選用，同 `comment` | | |
+| | `approval_id`：選用 | 核准綁定 agent、專案、iid、位置或 thread 與清洗後的內容 | |
 | `ask_human` | `id`：自己 claim 中的任務 | `{question_id, task, status: waiting_for_answer}`：任務回到佇列並暫停 | |
 | | `question`：1..=4000 字元 | 使用者回答後重新排隊給同一個 agent，`claim_task` 的 `questions` 帶回答 | |
 | `request_human_takeover` | `id`：自己 claim 中的任務 | 任務標為 `failed`，結果為 `needs a human: <reason>`| |
@@ -185,6 +188,8 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 
 ## 等核准
 
+miranda 查詢時把 claude 附在 `_meta` 的 `claudecode/toolUseId` 以 `tool_use_id` 一併送給 core (1–200 個英數字、`_`、`-`；格式不同時不送)，core 依它判斷是否回 `more`。agent 呼叫的 `approval_status`、`wait_approval` 不接受這個欄位。
+
 core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `approval_status` 查一次，最多 600 秒。一次 tool 呼叫的總時間 (第一次呼叫、等待、重試) 不超過 1290 秒 (Claude Code 的 `MCP_TOOL_TIMEOUT` 1300 秒減 10 秒)：等待只到剩下的時間。
 
 | 結果 | 回給 agent |
@@ -193,6 +198,7 @@ core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `app
 | `approved`，上限放不進剩下的時間 (`push`、`clone`、`request_related_mrs` 一律如此) | `{"approval_id", "approval_status": "approved", "note"}`：提示只帶 `approval_id` 再呼叫一次 |
 | `approved`、`used`，其他 tool | `{"approval_id", "approval_status"}` |
 | `denied`、`expired` | `isError: true`，訊息含核准編號與狀態 |
+| `pending` 且 core 附 `more: true` (同一則訊息還有同一個 tool 的呼叫排在後面) | 不等，回傳 `pending_approval` 與提示：後面的呼叫都送出後再 `wait_approval` |
 | 600 秒 (或剩下的時間) 仍是 `pending` | 照舊回傳 `pending_approval`，另附提示：可以 `wait_approval` |
 | core 斷線、沒有回覆 | 時間內繼續查，恢復後照上面處理；一直沒有恢復時回傳 `pending_approval`，另附提示：可以 `wait_approval` |
 | agent 斷線 | 停止等待，不重試 |
@@ -208,13 +214,14 @@ core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `app
 
 | 欄位 | 規則 |
 |---|---|
-| `kind` | `tool`：PostToolUse；`tool_failure`：PostToolUseFailure；`redefine`：Bash 執行前，定義 alias、`hash -p`、`git -c include.path`，只用於通知、不算用量，要有 `target` |
+| `kind` | `tool`：PostToolUse；`tool_failure`：PostToolUseFailure；`redefine`：Bash 執行前，定義 alias、`hash -p`、`git -c include.path`，只用於通知、不算用量，要有 `target`；`notify`：Bash 執行前，指令拆開後符合權限模式 notify 的規則，同上，另要有 `rule` |
 | | 都要有 `tool`、不可有 `model` |
 | | `turn`：Stop、SubagentStop，不可有 `tool`、`skill` |
 | `tool`、`skill`、`model` | 選用，1..=128 個 `[A-Za-z0-9_.:@/-]` |
 | `input_tokens`、`output_tokens`、`cache_read_tokens`、`cache_creation_tokens`、`cache_creation_1h_tokens` | 選用，0..=10^9 的整數；`cache_creation_1h_tokens` (1 小時 TTL 的 cache write) 不可大於 `cache_creation_tokens` |
 | `claude_session` | 選用，Claude Code 的 session id (hook 輸入的 `session_id`)：8..=64 個小寫 hex 與 `-` |
-| `target` | 選用，只限 `tool` 與 `redefine`：Bash 的指令 (`redefine` 為換成規則寫法的那個定義) 或檔案路徑，1..=1024 位元組、不含控制字元 (hook 送前 256 字元，控制字元換成空白)；core 比對[權限模式](../../../docs/configuration.md#權限模式) notify 的規則，符合時通知存遮蔽秘密後的前 300 字元，其他不儲存 |
+| `target` | 選用，只限 `tool`、`redefine` 與 `notify`：Bash 的指令 (`redefine` 為換成規則寫法的那個定義，`notify` 為拆開後的那個指令) 或檔案路徑，1..=1024 位元組、不含控制字元 (hook 送前 256 字元，控制字元換成空白)；core 比對[權限模式](../../../docs/configuration.md#權限模式) notify 的規則 (`tool` 的 Bash 不比對，由 `notify` 回報)，符合時通知存遮蔽秘密後的前 300 字元，其他不儲存 |
+| `rule` | 只限 `notify`，必填：比對到的規則，1..=128 位元組、不含控制字元；core 只認內嵌且目前模式為 notify 的規則 |
 | 其他欄位、重複的 key、型別不符 | 400 |
 
 | 結果 | 回應 |
@@ -246,7 +253,7 @@ core → miranda  {"id":1,"ok":true,"result":{…}}
 
 `tools/list` 對 core 是 op `agent_modes` (args 為 `{}`，不帶 `source`)，回 `{"modes": [...], "peers": bool}`：`X-Uran-Agent` 那個 Agent 的工作模式 (設定外的名稱為空)，與這個 session 是不是可以互傳訊息的 Thread。不是 tool，agent 直接呼叫時拒絕。
 
-`permission_prompt` 對 core 是兩個 op：先 `permit_ask` (args 為 tool 的參數)，回 `{"request_id": …}`；之後每秒 `permit_poll` (args 為 `{"request_id": …}`)，回 `{"pending": true}` 或答案。core 只對執行中的 WebUI 對話回合 (`session`)、來自它的 Environment 的 IP (`source`) 建立詢問，一段對話一次一個；10 分鐘沒有回答時答案為 deny。miranda 只轉送 `behavior` 與 `updatedInput` (allow 時必須是 object) 或 `message`。
+`permission_prompt` 對 core 是兩個 op：先 `permit_ask` (args 為 tool 的參數)，回 `{"request_id": …}`；之後每秒 `permit_poll` (args 為 `{"request_id": …}`)，回 `{"pending": true}` 或答案。core 只對執行中的 WebUI 對話回合 (`session`)、來自它的 Environment 的 IP (`source`) 建立詢問，一段對話同時最多 16 個；args 的 `tool_use_id` 與輸入和使用者先允許的呼叫相同時，直接允許；10 分鐘沒有回答時答案為 deny。miranda 只轉送 `behavior` 與 `updatedInput` (allow 時必須是 object) 或 `message`。
 
 `session` 是 `X-Uran-Session` 的值。`source` 是 MCP 連線的來源 IP (由連線取得，header 與參數都不能指定)，只有 tool 呼叫帶；core 以它確認 `checklist_gen`、`permit_ask`、`tune_self` 來自 agent 所屬 Environment 的容器 (固定 IP)，不符或沒有時拒絕。`POST /hook` 以 op `hook_event` 轉送，args 是上表的欄位；`POST /hook/quota` 以 op `quota_report` 轉送，args 是上表的欄位。
 

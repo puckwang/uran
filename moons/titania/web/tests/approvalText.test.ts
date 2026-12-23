@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fixtures from "./fixtures/approvals.json?raw";
-import { approvalLine, approveStep, needsReading, parseApproval, shortenedNote } from "../src/lib/approvalText";
+import { approvalLine, approveStep, batchable, needsReading, parseApproval, shortenedNote } from "../src/lib/approvalText";
 
 /** core 產生的樣本 (core/src/approval_text.rs 的測試比對同一份檔案) */
 const rows = JSON.parse(fixtures) as { action: string; agent: string; summary: string }[];
@@ -42,6 +42,12 @@ describe("核准摘要 → 欄位", () => {
     expect(p.body!.text).toBe("真的留言\n\t縮排");
   });
 
+  it("回在指定的討論：列出 thread 的 id，內容裡的同樣文字不算", () => {
+    const p = parseApproval({ action: "gitlab comment", agent: "main", summary: "main wants to comment on group/app!42 in thread 6a9c1750b37d: 已修正 in thread ab: 看這裡" })!;
+    expect(p.fields).toEqual([{ label: "回覆討論", value: "6a9c1750b37d", code: true }]);
+    expect(p.body).toEqual({ label: "留言", text: "已修正 in thread ab: 看這裡" })!;
+  });
+
   it("摘要沒有列出全部，或內容在卡片上收合時要先看全文", () => {
     const a = (body: string, partial?: boolean) => ({ action: "comment", agent: "main", summary: `main wants to comment on g/p!3: ${body}`, partial });
     expect(needsReading(a("LGTM"))).toBe(false);
@@ -76,6 +82,15 @@ describe("核准摘要 → 欄位", () => {
     expect(approveStep(a("main proposes a reply on g/p!3", "reply"), true)).toBe("reply");
   });
 
+  it("batchable：一次核准不含要看全文、回覆、高風險與主對話正在代核准的", () => {
+    const COMMENT = "main wants to comment on g/p!3: LGTM";
+    const a = (id: number, action: string, summary: string, more = {}) => ({ id, action, agent: "main", summary, ...more });
+    const ok = a(1, "comment", COMMENT);
+    const rows = [ok, a(2, "comment", COMMENT, { partial: true }), a(3, "reply", COMMENT), a(4, "push ci", "SOMETHING NEW: x"), a(5, "comment", COMMENT)];
+    for (const r of rows.slice(1, 4)) expect(approveStep(r, false)).not.toBe("send");
+    expect(batchable(rows, new Map([[5, 0]]))).toEqual([ok]);
+  });
+
   it("開 MR：標題、分支、描述；描述沒有全部顯示時警告", () => {
     expect(parseApproval(find("## 原因"))).toEqual({
       lead: "在 group/app 開 MR",
@@ -106,6 +121,12 @@ describe("核准摘要 → 欄位", () => {
       "Force push：覆寫 0123456789ab，它之後的 commit 會遺失",
       "3 個 commit 掃不到秘密：0123456789ab (不是 UTF-8)、ba9876543210 (header 讀不懂)、還有 1 個",
     ]);
+    expect(parseApproval(find("CONFIGURED SECRET"))!.warnings).toEqual([
+      '含 uran 設定的秘密 5 處，核准後會推到 GitLab；確認是誤判再核准："src/a b.rs":12 (最後的內容)、"x\\"; y":3 (commit 0123456789ab)、commit 訊息或作者 (commit 0123456789ab)、(路徑含秘密，不顯示) (merge commit ba9876543210)、還有 1 處',
+    ]);
+    // 檔名裡假的分隔文字留在引號內，不會少列一處
+    const fake = parseApproval({ ...find("CONFIGURED SECRET"), summary: find("CONFIGURED SECRET").summary.replace("src/a b.rs", "a (final changes), message or author; push x") })!;
+    expect(fake.warnings[0]).toContain('"a (final changes), message or author; push x":12 (最後的內容)、');
     expect(ci.fields.slice(4).flatMap((f) => f.value.split("\n"))).toEqual([".gitlab-ci.yml", ".gitlab/build.yml", "other.gitlab-ci.yml"]);
     const cut = parseApproval(find("changes 33 CI files"))!;
     const listed = cut.fields.slice(3).flatMap((f) => f.value.split("\n")).length;

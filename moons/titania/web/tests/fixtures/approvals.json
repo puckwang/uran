@@ -35,6 +35,11 @@
     "summary": "main wants to comment on group/app!42 at \"src/a.rs:1: ok\":12: 真的留言\n\t縮排"
   },
   {
+    "action": "gitlab comment",
+    "agent": "main",
+    "summary": "main wants to comment on group/app!42 in thread 6a9c1750b37d: 已修正 in thread ab: 看這裡"
+  },
+  {
     "action": "comment",
     "agent": "main",
     "summary": "main wants to comment on group/sub/app#7: 已修正"
@@ -153,6 +158,11 @@
     "action": "push ci",
     "agent": "main",
     "summary": "FORCE PUSH: replaces 0123456789abcdef0123456789abcdef01234567 (commits after it on the branch are lost); NOT FULLY SCANNED: the text of 3 commit(s) cannot be checked for secrets: 0123456789ab (not UTF-8), ba9876543210 (unreadable header), … and 1 more; push fix (0123456789abcdef0123456789abcdef01234567) to group/app: 3 commits"
+  },
+  {
+    "action": "push ci",
+    "agent": "main",
+    "summary": "CONFIGURED SECRET: 5 place(s) match a secret set in uran: \"src/a b.rs\":12 (final changes), \"x\\\"; y\":3 in commit 0123456789ab, message or author in commit 0123456789ab, (a path that contains a secret) in merge commit ba9876543210, … and 1 more; push fix (0123456789abcdef0123456789abcdef01234567) to group/app: 3 commits"
   },
   {
     "action": "related mrs",

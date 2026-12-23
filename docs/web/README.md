@@ -91,7 +91,7 @@ uran start
 | | 輸入中的 Secret、私有 registry 憑證立即從頁面與記憶體清掉，重新登入的畫面會說明 |
 | | 同一個帳號登入後接著編輯，焦點回到原本的欄位；換帳號時清除。留言與對話的草稿相同 |
 | | 一個分頁登入後，其他停在登入畫面的分頁一起恢復 (先確認是同一個帳號) |
-| | 不延長 session，草稿不寫入瀏覽器的儲存空間 |
+| | 不延長 session，草稿不寫入瀏覽器的儲存空間 (按[重新載入](#前端是舊版時)時暫存除外) |
 | | 以 wall clock 計時，主機睡眠的時間也算 |
 | | 時鐘倒退到登入或最後操作之前時失效 |
 | 背景請求 | 帶 `X-Uran-Poll: 1`，不算操作 |
@@ -101,6 +101,17 @@ uran start
 | | 清除同一個瀏覽器所有分頁的草稿 (以 BroadcastChannel 通知，不含資料) |
 | titania 重啟、帳號或密碼雜湊改變 | 所有 session 失效 |
 | session 超過 32 個 | 最舊的失效，記 `web_logout`、`reason: evicted` |
+
+### 前端是舊版時
+
+更新 uran 後，還開著的分頁與安裝成 app 的視窗 (PWA) 仍是舊的前端。頁面與每個回應都帶 build id，兩者不同時，頁首與登入畫面顯示「uran 已更新，這個頁面是舊版」與「重新載入」。
+
+- **build id**：`index.html` 與所有前端檔案的 SHA-256 前 16 個 hex。前端沒有改變的更新不提示。
+- **不自動重新載入**：按下才載入，不打斷輸入。按下後先確認 uran 有回應 (最多等 10 秒)，沒有回應時留在原頁並說明。
+- **草稿**：留言、對話與任務回答的草稿保留，新對話連同選的 Agent。離開頁面時暫存在這個分頁的 `sessionStorage`，新的頁面一載入就讀回並刪除；以別的帳號登入時清除。確認有回應之後才停止而載入失敗時，暫存留到這個分頁下次載入或關閉，在別的分頁登出不會清除。
+- **其他未儲存的修改**：不保留 (含選到一半的回答、學習模式與 GitLab 清單的勾選、設定頁填到一半的欄位、開著的對話框、正在送出的內容)，先確認才重新載入。Secret 與憑證不暫存。
+- 寫入還沒收到結果，或草稿放不進 `sessionStorage` 時，也先確認才重新載入。
+- **多個分頁**：一個分頁發現後，同一個瀏覽器的其他分頁一起提示。
 
 ### 即時更新
 
@@ -207,6 +218,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | `Referrer-Policy` | `no-referrer` |
 | `Permissions-Policy` | 除 `clipboard-write=(self)` 外全部關閉 |
 | `Cache-Control` | `no-store` |
+| `X-Uran-Build` | 前端內容的識別，16 個小寫 hex，見[前端是舊版時](#前端是舊版時) |
 | `X-DNS-Prefetch-Control` | `off` |
 | `Server`、`Strict-Transport-Security` | 不送 |
 
@@ -224,7 +236,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 
 | 級別 | 鍵 | 儲存時 |
 |---|---|---|
-| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations` | 直接寫入，放寬的也不另外確認 |
+| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations`、`agent.prevent_sleep` | 直接寫入，放寬的也不另外確認 |
 | | `gitlab.*`，`gitlab.url` 除外 | |
 | | `db.enabled`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.chat_images`、`web.self_wakes`、`permissions.redefine`、`permissions.package_source` | |
 | 待確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](../cli/README.md#uran-confirm) 才套用；`config.get` 回傳提議的值 (遮蔽秘密) |
@@ -303,6 +315,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 查看範圍內的 MR、Issue、我的 GitLab、追蹤 | `gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list` |
 | 以 bot 身分更新 MR、Issue 與留言，含 approve 與 merge | `gitlab.update` |
 | 追蹤、記下已開啟 | `gitlab.watch`、`gitlab.seen` |
+| 查看、修改內建規則與動作的權限模式 | `permissions.list`、`permissions.set` |
 | 查看、新增、移除私有套件 registry，調整順序與轉向公有 registry 時的處理 | `upstreams.list`、`upstreams.add`、`upstreams.remove`、`upstreams.order`、`upstreams.redirect` |
 | 刪除 agent 登記的 repo | `repos.remove` |
 | 查看、套用等待確認的設定遷移 | `migrations.list`、`migrations.apply` |

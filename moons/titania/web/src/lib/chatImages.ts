@@ -15,6 +15,7 @@ const SKIPPED: Record<string, string> = {
   size: "圖片超過 4 MiB",
   pixels: "圖片的寬高太大",
   count: "這次的圖片超過 20 張",
+  // 0.6.1 以前的紀錄
   full: "這段對話的圖片已達 64 MiB",
   error: "圖片存檔失敗",
 };

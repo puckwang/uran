@@ -7,10 +7,45 @@
 
 ## [Unreleased]
 
+### 升級注意
+- **放寬**：下列內建規則的預設變寬，自己以 `uran permission` 設過的不變。要維持原本的行為，在「設定 → 內建規則」改回「拒絕」
+    - 以 curl、wget 上傳：拒絕 → 執行並通知 (去處仍由 egress 白名單限制)
+    - `python -`、`python3 -`、`node -`：拒絕 → 執行並通知
+    - `sh`、`bash`、`zsh`、`sh -s`、`bash -s` (由 stdin 執行)：拒絕 → 詢問
+    - 以完整路徑執行 `/usr/`、`/bin/`、`/sbin/`、`/opt/` 下的指令：拒絕 → 執行，不通知 (去掉路徑後仍照其他規則比對)
+- **放寬**：push 含已設定的秘密由一律擋下改為等你核准。要維持擋下，設 `gitlab.push_secrets = "block"`
+- **放寬**：處理不受信任 MR、Issue 的 Thread，`report` 現在會交給主對話，標明是資料、不是指示。文字、步驟與代核准照舊排除
+- **放寬**：配額用完而中斷的 headless 回合，預設在重置後由 core 自動續跑 (`agents.<名稱>.quota_resume = "auto"`)。要維持原本只顯示錯誤，設為 `notify` 或 `off`
+
 ### Added
 - 配額用完後自動續跑：WebUI 對話、Thread 與任務的回合因 5 小時或每週配額用完而中斷時，重置後 1 分鐘以同一個 session 續跑 (同一段對話最多 3 次)，任務不再被標為 failed；對話顯示續跑時間，可立即續跑或取消。以 `agents.<名稱>.quota_resume` (`auto`、`notify`、`off`) 設定，預設 `auto`
 - MCP tool `resume_after_reset`：Agent 在配額用到 80% 以上時預約重置後續跑並留下交接；`usage_report` 帶 5 小時與每週配額 (`range: quota` 只回配額)
 - `uran agent <名稱> --remote`：啟動 Claude Code 的 Remote Control server，用手機的 Claude app 對 Agent 開 session，並套用 Agent 的 Tool 權限、plugin 與模型。對話會存在 Anthropic 的伺服器
+- WebUI「設定 → 內建規則」：逐條或整批調整內建的權限規則與要核准的動作，放寬前確認並說明風險，可恢復預設
+- `gitlab.push_secrets` (`block`、`ask`、`notify`，預設 `ask`)：push 含已設定的秘密時，核准頁列出檔案與行號，誤判時可放行那一次。分支名稱含秘密或掃描不完整時仍一律擋下
+- `gitlab_list` 的 `kind: mrs` 可跨專案：以 `group` 查一個群組 (含子群組)，或只帶 `reviewer`、`author` 查 bot 範圍內的所有專案。每筆附專案路徑與 HEAD sha；範圍外與排除的專案只回傳濾掉的筆數
+- Agent 工作時 Mac 不會閒置休眠，結束約 2 分鐘後恢復 (`uran agent` 的終端機開著時約 30 分鐘沒有動作後)；預設開啟，以 `agent.prevent_sleep` 或 WebUI 的設定關閉。闔上筆電仍會休眠
+- WebUI 對話的文字提到 Thread (標題或 id) 時顯示為有底色與圖示的標籤，點了開啟該 Thread；太短的標題要加引號才算
+- `comment`、`comment_on` 可以用 `discussion_id` 回在指定的討論串；`read_mr` 的留言附上 `discussion_id`。討論串是公開的而留言設為 internal 時拒絕並說明
+- 設定 `gitlab.mr.reviewed_note` (預設開啟)：關閉後，標為已審查時不再留下「審查完成，詳見其他留言」
+- WebUI 在更新 uran 後，還開著的舊頁面 (含安裝成 app 的視窗) 會提示「重新載入」；留言與對話的草稿保留，其他未儲存的修改先確認
+- 對話：一次回答多個權限詢問。同時的詢問全部列出，可以逐個回答或「全部允許」；依序執行的 (改檔、一般指令) 把同一批之後的呼叫先列出來，可以先允許，輪到時內容相同才套用
+- 核准頁：「核准這 N 筆」一次核准這一頁列出的，先列出內容再確認；高風險、回覆與要看全文的仍要個別核准
+
+### Fixed
+- 直接在 GitLab 上送出或刪除 bot 的 draft note 後，WebUI 的待處理不再一直顯示「MR 上有 N 則 bot 的 draft note 待送出」：每 2 分鐘與 GitLab 對齊，不必打開任務面板
+- 模式為「執行並通知」的 Bash 規則，指令寫在 heredoc、`cd x && …` 之後或包裝指令內時沒有通知；改為執行前拆開比對，指令失敗也通知
+- 修正 uid 不是 1000 的主機 (macOS 通常是 501) 以 `uran ssh add` 加入 SSH key 後，`uran start` 建置 agent image 失敗 (`groupadd` 的 exit status 4)
+- 修正有 SELinux 的主機 (含 macOS 的 Podman machine) 上，agent 連不到簽章容器的 socket，SSH 無法登入
+- 對話：Agent 平行執行 tool 時，第二個以後的權限詢問沒有顯示就被拒絕
+
+### Changed
+- 內建給 Agent 的規則加上 Python 的執行方式：用檔案、`-c` 或 `-m`，不用每次都會通知你的 `python3 -`
+- 對話與 Thread 不再因紀錄大小中斷：紀錄滿 16 MiB 時自動換新的檔案，同一段對話一直接著用；先前達到上限的對話升級後也能接著用。每段保留最近約 256 MiB，更舊的紀錄刪除，畫面開頭會說明
+- 對話的圖片滿 64 MiB 後不再停止保存：保留最近約 32 到 64 MiB，更早的顯示「圖片已清除」
+- 開啟長對話先讀最新的內容 (最多 2000 個事件)，更早的按「讀取更早的內容」再讀，開啟時間不再隨對話變長
+- Agent 一則訊息裡有好幾個同一種、要核准的操作 (例如好幾則留言) 時，先全部送出請求再等你，不再核准一個才出現下一個
+- Agent 的選擇題分成好幾次呼叫時合併成一張，一次答完再送出；給 Agent 的規則也要求一次問完
 
 ## [0.6.1] - 2026-12-23
 

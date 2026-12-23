@@ -439,6 +439,25 @@ async fn index_has_a_fresh_nonce_sri_and_all_headers() {
     let n2 = nonce_of(r2.header("content-security-policy").unwrap());
     assert_ne!(n2, nonce);
     assert!(r2.body.contains(&format!("nonce=\"{n2}\"")));
+    // 頁面與每個回應 (含 401、404、靜態檔) 帶相同的 build id；請求自己帶的不影響
+    let build = r.header("x-uran-build").unwrap().to_string();
+    assert!(build.len() == 16 && build.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    assert!(
+        r.body
+            .contains(&format!(r#"<meta name="uran-build" content="{build}" />"#))
+    );
+    nav.push("X-Uran-Build: 0000000000000000".into());
+    for (path, status) in [
+        ("/api/session", 401),
+        ("/assets/missing.js", 404),
+        ("/assets/index-test.js", 200),
+    ] {
+        let r = send(h.addr, "GET", path, &nav, "").await;
+        assert_eq!(r.status, status, "{path}");
+        let sent: Vec<_> = r.headers.iter().filter(|(k, _)| k == "x-uran-build").collect();
+        assert_eq!(sent.len(), 1, "{path}");
+        assert_eq!(sent[0].1, build, "{path}");
+    }
 }
 
 #[tokio::test]
@@ -1360,8 +1379,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 124 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 124, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 126 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 126, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -4175,7 +4194,7 @@ async fn chats_are_strict() {
         r#"{"agent":"main","title":"daily","text":"hi","cron":"0 9 * * *","same_chat":false,"catch_up":true}"#;
     let h = start_with(Arc::new(|req: &Value| {
         let view = json!({"id": ID, "agent": "main", "environment": "default", "origin": "web", "state": "idle",
-            "task_id": null, "title": "t", "turn": 1, "created_ms": 1, "updated_ms": 2, "permit": null});
+            "task_id": null, "title": "t", "turn": 1, "created_ms": 1, "updated_ms": 2, "permits": []});
         let r = match req["op"].as_str()? {
             "chats.list" if req["args"]["all"] == true => json!([view]),
             "chats.list" => json!({"chats": [view], "truncated": true}),
@@ -4211,17 +4230,25 @@ async fn chats_are_strict() {
     let r = send(
         h.addr,
         "GET",
-        &format!("/api/chats/events?id={ID}&after=0"),
+        &format!("/api/chats/events?id={ID}&after=0&before="),
         &l.get(),
         "",
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.json()["events"][0]["text"], "hi");
+    assert_eq!(h.core.last()["args"], json!({"id": ID, "after": 0}));
+    let path = format!("/api/chats/events?id={ID}&after=0&before=9007199254740991");
+    let r = send(h.addr, "GET", &path, &l.get(), "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        h.core.last()["args"],
+        json!({"id": ID, "after": 0, "before": 9007199254740991u64})
+    );
     let r = send(
         h.addr,
         "GET",
-        &format!("/api/chats/events?id={ID}&after=9"),
+        &format!("/api/chats/events?id={ID}&after=9&before="),
         &l.get(),
         "",
     )
@@ -4263,13 +4290,18 @@ async fn chats_are_strict() {
         "/api/chats".to_string(),
         "/api/chats?status=closed".into(),
         "/api/chats?status=all&status=open".into(),
-        format!("/api/chats/events?id={upper}&after=0"),
-        format!("/api/chats/events?id={{{ID}}}&after=0"),
-        format!("/api/chats/events?id={ID}&after=-1"),
-        format!("/api/chats/events?id={ID}&after=00"),
-        format!("/api/chats/events?id={ID}&after=9007199254740992"),
+        format!("/api/chats/events?id={upper}&after=0&before="),
+        format!("/api/chats/events?id={{{ID}}}&after=0&before="),
+        format!("/api/chats/events?id={ID}&after=-1&before="),
+        format!("/api/chats/events?id={ID}&after=00&before="),
+        format!("/api/chats/events?id={ID}&after=9007199254740992&before="),
         format!("/api/chats/events?id={ID}"),
-        format!("/api/chats/events?id={ID}&after=0&x=1"),
+        format!("/api/chats/events?id={ID}&after=0"),
+        format!("/api/chats/events?id={ID}&after=&before=1"),
+        format!("/api/chats/events?id={ID}&after=0&before=&x=1"),
+        format!("/api/chats/events?id={ID}&after=0&before=0"),
+        format!("/api/chats/events?id={ID}&after=0&before=-1"),
+        format!("/api/chats/events?id={ID}&after=0&before=9007199254740992"),
         "/api/chats/threads".to_string(),
         format!("/api/chats/threads?id={upper}"),
         format!("/api/chats/threads?id=..%2F{ID}"),
@@ -4695,6 +4727,56 @@ async fn settings_upkeep_is_strict() {
         assert!(!r.body.contains(CRED));
         assert_eq!(h.core.last()["op"], op);
     }
+}
+
+/// 權限規則：沒有登入、跨站、未知欄位、重複、控制字元、不認得的模式、漏填模式都不到 core；清單以固定結構轉送
+#[tokio::test]
+async fn permission_rules_are_strict() {
+    let h = start_with(Arc::new(move |req: &Value| match req["op"].as_str()? {
+        "permissions.list" => reply_ok(
+            req,
+            json!([{"name": "Bash(sh)", "kind": "shell", "mode": "ask", "default": "ask"}]),
+        ),
+        "permissions.set" => reply_ok(req, json!({})),
+        _ => default_answer()(req),
+    }))
+    .await;
+    const PATH: &str = "/api/settings/permissions";
+    let good = r#"{"names":["Bash(sh)","package"],"mode":"notify"}"#;
+    let l = login(h.addr).await;
+    let r = send(h.addr, "GET", PATH, &l.get(), "").await;
+    assert_eq!((r.status, &r.json()[0]["kind"]), (200, &json!("shell")), "{}", r.body);
+    let n = h.core.ops().len();
+    for method in ["GET", "POST"] {
+        let r = send(
+            h.addr,
+            method,
+            PATH,
+            &write_headers(),
+            if method == "GET" { "" } else { good },
+        )
+        .await;
+        assert!(matches!(r.status, 401 | 403), "{method}: {}", r.status);
+    }
+    // 只有讀取用的 header (沒有 Origin)：不能寫
+    let r = send(h.addr, "POST", PATH, &l.get(), good).await;
+    assert!(r.status >= 400, "{}", r.status);
+    for bad in [
+        r#"{"names":["Bash(sh)"]}"#,
+        r#"{"names":[],"mode":"ask"}"#,
+        r#"{"names":["a","a"],"mode":"ask"}"#,
+        r#"{"names":["a\u0000"],"mode":"ask"}"#,
+        r#"{"names":["a"],"mode":"allow"}"#,
+        r#"{"names":["a"],"mode":"ask","mode":"silent"}"#,
+        r#"{"names":["a"],"mode":"ask","loosening":false}"#,
+    ] {
+        let r = send(h.addr, "POST", PATH, &l.post(), bad).await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+    }
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+    let r = send(h.addr, "POST", PATH, &l.post(), good).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(h.core.last()["op"], "permissions.set");
 }
 
 /// GitLab 頁：選填的查詢參數空著時不送、不合格的在 titania 拒絕 (不送到 core)；更新的 body 以 proto 嚴格解析

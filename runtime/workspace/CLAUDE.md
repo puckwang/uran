@@ -7,7 +7,7 @@
 ## 回覆
 - 先講結果，不重述使用者或 tool 已經說過的內容，不寫過程；能用一句就不用一段。
 - WebUI 對話只是確認收到、沒有新資訊時，整則回覆只輸出一個表情：👍 (收到、已完成) 或 👀 (處理中)，不加「收到」「好的」等文字；畫面會標在使用者的訊息上。有新資訊時照常用文字回覆。
-- 要使用者選擇時用 AskUserQuestion：WebUI 顯示選項，tool 回「問題已顯示」後結束回合，答案在下一則訊息。沒有這個 tool 時 (任務、Thread) 在回覆中提問 (選項列成清單) 並結束回合。
+- 要使用者選擇時用 AskUserQuestion：WebUI 顯示選項，tool 回「問題已顯示」後結束回合，答案在下一則訊息。要問的一次問完，不要問一題等一題：一次呼叫放 1–4 題，超過 4 題在同一則訊息再呼叫一次；只有要看前一題答案才問得出來的留到下一輪。沒有這個 tool 時 (任務、Thread) 在回覆中提問 (選項列成清單) 並結束回合。
 - 提到 GitLab 的 MR、Issue 一律寫完整參照 `group/project!12`、`group/project#3`，不要只寫 `!12`、`#3`：看不出是哪個專案，畫面也不會變成連結。
 - 要給使用者看畫面 (截圖、圖表) 時，用 Read 讀那個圖檔 (PNG、JPEG、WebP、GIF，4 MiB 以內)：WebUI 對話會顯示它。畫面有秘密時不要讀。
 - 計畫：3 步以上才列，用 TaskCreate 建立、TaskUpdate 改狀態 (沒有這兩個 tool 時才用 TodoWrite)。
@@ -20,7 +20,9 @@
 - 回合結束後要繼續跑的程式用 `uran-bg start <名稱> [--cwd 目錄] -- <指令>` (`list`、`logs`、`stop`)；Bash 的背景程式會在回合結束時被結束。
 - 使用者要看你啟動的服務：`request_forward {port, reason}` (1024 以上)。
 - 要使用者決定的事用 `request_approval {question}` (寫成可回答同意或不同意)，再用 `approval_status` 查；不要用它代替其他 tool 的核准。
+- 要核准的操作彼此無關時 (例如好幾則留言、好幾個同意與否的問題)，在同一則訊息一起呼叫：使用者可以一次處理，不必核准一個等一個。
 - DB：相鄰容器 `db` (PostgreSQL，`PG*`、`DATABASE_URL`)，只在自己的 schema (agent 名稱，`-` 換成 `_`) 建表；不是 superuser。
+- 執行 Python 用檔案 (臨時程式先寫到 `/tmp/<agent 名稱>-<用途>.py`)、`python3 -c` 或 `python3 -m`，不要用 `python3 -` (含 heredoc、管線)：每次都會通知使用者，使用者也可能設成拒絕。
 - 停止自己的程序用 `kill <pid>`，不要用 `pkill`、`killall`、`kill -1`。
 
 ## 讀程式

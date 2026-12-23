@@ -6,7 +6,7 @@
 
 | 變更 | 生效 |
 |---|---|
-| 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除觸發者、信任的使用者、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`read_mr_out_of_scope`、`large_mr`、`push_foreign`、`push_key_shapes`、`comment_filters` 變嚴；移除 `push_ci_merge_base`、`push_merge_own_only` 的專案；`max_changed_files` 變小；開啟 `mr.comment_draft`；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push) 都依新的設定檢查，不再符合的任務留在佇列 |
+| 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除觸發者、信任的使用者、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`read_mr_out_of_scope`、`large_mr`、`push_foreign`、`push_key_shapes`、`push_secrets`、`comment_filters` 變嚴；移除 `push_ci_merge_base`、`push_merge_own_only` 的專案；`max_changed_files` 變小；開啟 `mr.comment_draft`；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push) 都依新的設定檢查，不再符合的任務留在佇列 |
 | 改變 `url` | 立即停止處理 GitLab，下次 `uran start` 以新的值啟動 |
 | 放寬與其他欄位 (含 `repo_claude.keep` 移除項目) | 下次 `uran start` 生效 |
 | 設定讀不到 | 停止處理 GitLab |
@@ -132,6 +132,11 @@
     - 提高需 `--yes`
     - WebUI 直接改，稽核記 `loosening: true`
     - 每次請求仍需核准
+- `gitlab.mr.reviewed_note` (預設 `true`)：`review` 的 `reviewed` 沒有可送的說明時，留下固定的「審查完成，詳見其他留言」
+    - `false`：只設定 bot 的 reviewer 狀態，不留言；有說明且可以公開時照送
+    - 只設定狀態後讀回確認；bot 不是 reviewer 或 GitLab 不支援時，結果附警告
+    - `comment_draft` 也開啟時，`reviewed` 什麼都不做，結果附說明
+    - 存檔後立即生效，不需 `--yes`
 - `gitlab.mr.comment_draft` (預設 `false`)：agent 在 MR 上的 `comment`、`comment_on`、`review` 的 `request_changes` 存成 bot 的 draft note，不直接發出
     - 前後綴與清洗照常；Issue 不受影響
     - 你在 WebUI 的任務面板檢視 (純文字)、全部送出或逐則刪除，都先確認、寫主機稽核
@@ -139,6 +144,7 @@
     - 任務取消、失敗或被新的 commit 取代時 draft 保留，不自動刪除
     - 清單標示不是本任務建立的 draft (別的任務、已結束、來源不明)，可以只送出本任務的；全部送出前列出這些 draft
     - 還沒送出的 draft 列在 WebUI 的待處理 (鈴鐺)，連到最早那則所屬的任務
+    - 直接在 GitLab 上送出或刪除的，daemon 每 2 分鐘對齊一次後不再列出；讀不到那個 MR 時 (例如已移出範圍) 維持原樣
     - 來源依任務事件 `comment (draft N)`、`review request_changes (draft N)` 判斷；`comment_on` 建立的與這個版本之前的為來源不明
     - draft note 沒有 internal：送出後是一般留言，看得到 MR 的人都看得到
     - `reviewed` 只送固定通知；還有 draft note 時拒絕，先送出或刪除
@@ -177,9 +183,16 @@
 - `gitlab.push_key_shapes` (預設 `block`)：push 的內容有 key 形狀 (`glpat-`、`PRIVATE KEY` 等) 時
     - `block`：擋下，錯誤列出位置
     - `notify`：照常推送；WebUI 核准頁的通知、稽核 (`push_key_shape`) 與總覽的安全事件列出位置，agent 的結果也列出
-    - 已設定的秘密 (`uran secret`) 一律擋下，不受這個設定影響
+    - 已設定的秘密 (`uran secret`) 依 `gitlab.push_secrets`，不受這個設定影響
     - 只管 push：agent 的留言、MR 的標題與描述有 key 形狀時一律拒絕；你在 WebUI 寫的[確認後可送](../web/gitlab.md#內容像金鑰)
     - 改為 `notify` 是放寬，需 `--yes`
+- `gitlab.push_secrets` (預設 `ask`)：push 的內容和已設定的秘密相同時。短的或常見的秘密可能誤判
+    - `ask`：先不推，核准頁列出檔案與行號；核准後只放行這次列出的位置，內容再變就重新核准。`gitlab.approval.push = "auto"` 也要，主對話不能代核准
+    - `block`：擋下，錯誤列出位置
+    - `notify`：照常推送；WebUI 核准頁的通知、稽核 (`push_secret_allowed`) 列出位置，agent 的結果也列出
+    - 一律擋下：分支名稱含秘密、內容掃描不完整、命中 10,000 處以上，以及 `push_key_shapes = "block"` 時另有 key 形狀
+    - 只管 push：留言、MR 的標題與描述含已設定的秘密時一律拒絕
+    - 往 `notify` 改是放寬，需 `--yes`
 - `gitlab.push_ci_merge_base` (預設 空)：判斷 push 是否改到 CI 時以 merge base 比對的專案
     - 專案為路徑 (不分大小寫) 或 id，`*` 為全部，最多 100；不含群組
     - 不在清單的專案：新分支與 force push 和預設分支最新的 commit 比對，既有分支和 GitLab 上的它自己比對。預設分支上別人之後改了 CI 時也要核准

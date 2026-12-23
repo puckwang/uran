@@ -91,7 +91,7 @@ export interface NoticeView {
   id: number;
   created: string;
   agent: string;
-  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_pushed" | "key_shape" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "wake" | string;
+  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_allowed" | "secret_pushed" | "key_shape" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "wake" | string;
   text: string;
   approval_id?: number;
   /** 相關核准的狀態 (主對話的核准在 `pending` 時可取消) */
@@ -551,7 +551,7 @@ export interface AgentDetail {
   usage: HookUsage;
 }
 
-/** hook 回報的用量 (agent 可以偽造，只用於統計) */
+/** hook 回報的用量 (agent 可以偽造，只用於統計與工作中不休眠的判斷) */
 export interface HookUsage {
   tools: { name: string; count: number; failures: number }[];
   skills: { name: string; count: number }[];
@@ -1191,6 +1191,8 @@ export interface PermitView {
   expires_ms: number;
   /** 可以暫時或永久允許的規則 (編輯 `CLAUDE.md`、`.claude/`) */
   grantable?: string;
+  /** 同一批之後的呼叫，Agent 還沒問到，可以先允許；還沒開始計時 */
+  queued?: boolean;
 }
 
 /** 允許並延長：1 小時、這段對話、永久 (改為通知) */
@@ -1212,7 +1214,8 @@ export interface ChatView {
   created_ms: number;
   updated_ms: number;
   /** 等待回答的權限詢問 (`waiting` 時) */
-  permit: PermitView | null;
+  /** 還沒回答的權限詢問 (可以同時好幾個，`queued` 的在後)；清單為空，只在事件頁帶上 */
+  permits: PermitView[];
   /** Thread 所屬的主對話；主對話與一般對話為 null */
   parent?: string | null;
   /** Thread 最後一次 `report` */
@@ -1293,6 +1296,8 @@ export interface ChatEvent {
   input?: string;
   /** tool 呼叫的 id：結果依它接到呼叫 (之前記錄的事件沒有) */
   tool_use_id?: string;
+  /** `permit`：詢問的 id，回答依它接到詢問 (之前記錄的事件沒有) */
+  request_id?: string;
   /** tool 的結果是錯誤、回合失敗、權限詢問被拒絕 */
   error?: boolean;
   allow?: boolean | null;
@@ -1383,6 +1388,20 @@ export interface ScheduleView {
   /** 上一次的對話；這一次開始不了時為 null */
   last_chat: string | null;
   last_chat_state: string | null;
+}
+
+/** 內建規則與動作的模式，由嚴到寬 */
+export const PERMISSION_MODES = ["deny", "ask", "notify", "silent"] as const;
+export type PermissionMode = (typeof PERMISSION_MODES)[number];
+
+/** GET /api/settings/permissions：一條內建規則或一個要核准的動作 */
+export interface PermissionView {
+  /** 規則 (`Bash(git config *)`) 或動作 (`package`) */
+  name: string;
+  /** 分類：`action`，或規則的風險分類 */
+  kind: string;
+  mode: PermissionMode;
+  default: PermissionMode;
 }
 
 export type UpstreamAuth = "none" | "basic" | "bearer" | "apikey";
