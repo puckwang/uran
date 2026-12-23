@@ -170,6 +170,11 @@ fn fail(store: &Store, id: i64, at: At, why: &str) {
     }
 }
 
+/// 處理過不受信任的任務：對話本身的，與在步驟中以 `claim_task` 接手的 (含不知道在哪裡接手的)
+fn tainted(store: &Store, c: &Chat) -> Result<bool> {
+    Ok(store.chat_tainted(&c.id)? || store.has_unplaced_untrusted(&c.agent)?)
+}
+
 /// 回合的結論：None 為還在進行；`Err` 為失敗的原因
 fn verdict(store: &Store, chat: &str) -> Result<Option<std::result::Result<(), String>>> {
     let failed = |why: &str| Ok(Some(Err(why.to_string())));
@@ -180,7 +185,7 @@ fn verdict(store: &Store, chat: &str) -> Result<Option<std::result::Result<(), S
         return Ok(None);
     }
     // 外部人寫的內容不能藉結果進入其他 Agent
-    if web_chats::continues_untrusted(store, &c)? {
+    if tainted(store, &c)? {
         return failed("it handled an untrusted task, so its result is not used");
     }
     match c.state {
@@ -260,7 +265,7 @@ fn usable(cfg: &Config, store: &Store, agent: &str, c: &Chat) -> bool {
     c.state.resting()
         && c.agent == agent
         && cfg.agents.get(agent).is_some_and(|a| a.environment == c.environment)
-        && !web_chats::continues_untrusted(store, c).unwrap_or(true)
+        && !tainted(store, c).unwrap_or(true)
 }
 
 /// 開始一個回合；`Err` 為開始前就失敗的原因
@@ -533,7 +538,7 @@ pub(super) fn tool(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: V
     let id = store
         .flow_of_chat(&c.id)?
         .ok_or_else(|| Error::new("flow_result only works in a step of a flow"))?;
-    if web_chats::continues_untrusted(store, &c)? {
+    if tainted(store, &c)? {
         return Err(Error::new(
             "this chat handled an untrusted task, so its result is not used",
         ));
@@ -776,11 +781,13 @@ pub(super) fn act(ctx: &Context, mask: &Masker, actor: &Username, a: &FlowAct) -
                "loosening": !matches!(a.act, FlowDo::Stop {})}),
     )?;
     let chats = update(&st, id, |r| apply(r, &a.act)).map_err(|e| mask.field(&e.0))?;
-    for c in chats {
+    for c in &chats {
+        chat::stop(c, Some(STOPPED));
+    }
+    for c in &chats {
         // 等配額、等核准的對話沒有回合可停：之後也不能自己接續
-        st.quota_wait_remove(&c).map_err(internal)?;
-        st.chat_clear_session(&c).map_err(internal)?;
-        chat::stop(&c, Some(STOPPED));
+        st.quota_wait_remove(c).map_err(internal)?;
+        st.chat_clear_session(c).map_err(internal)?;
     }
     Ok(json!({}))
 }
@@ -1018,6 +1025,44 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let r = state(&f, id);
         assert_eq!(r.status(), Status::Failed);
         assert!(r.steps[0].seats[0].error.as_deref().unwrap().contains("untrusted"));
+    }
+
+    /// 在步驟中接手不受信任的任務：交之前與交之後接手都不採用，也不再接續那段對話
+    #[test]
+    fn a_step_that_claims_an_untrusted_task_gives_no_result() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        for (first, placed) in [(true, true), (false, true), (false, false)] {
+            let f = fake(WAIT);
+            let id = start_run(&f, flow());
+            let chat = next_chat(&f, id);
+            let session = session_of(&chat);
+            let st = open(&f);
+            if first {
+                give(&f, &session, json!({"text": "x"})).unwrap();
+            }
+            let task = st.add_for("outside", "", "test", Some("main")).unwrap();
+            rusqlite::Connection::open(f.ctx.home.root.join(crate::tasks::FILE))
+                .unwrap()
+                .execute("UPDATE tasks SET untrusted = 1 WHERE id = ?1", [task])
+                .unwrap();
+            if placed {
+                st.claim_in(task, "main", None, &session, Some(&chat)).unwrap();
+            } else {
+                st.claim(task, "main").unwrap();
+            }
+            let e = give(&f, &session, json!({"text": "y"})).unwrap_err();
+            assert!(e.0.contains("untrusted"), "{}", e.0);
+            end(&f, &chat);
+            threads::tick(&f.ctx);
+            let r = state(&f, id);
+            if first {
+                assert_eq!(r.status(), Status::Failed);
+                assert!(r.steps[0].seats[0].error.as_deref().unwrap().contains("untrusted"));
+            }
+            assert_eq!(r.steps.len(), 1, "the next step did not start");
+            let c = st.chat(&chat).unwrap().unwrap();
+            assert!(!usable(&f.cfg, &st, "main", &c));
+        }
     }
 
     /// 沒交結果提醒一次；使用者停止對話算失敗；停止流程會停掉回合，繼續後從頭再做；重啟自動重做一次
