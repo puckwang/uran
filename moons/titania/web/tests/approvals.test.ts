@@ -40,9 +40,9 @@ describe("核准的動作名稱", () => {
     for (const a of ["push", "Push CI", " approve", "approve ", "改 CI 的 push", "", "toString", "__proto__", "constructor", "hasOwnProperty"]) expect(actionLabel(a), a).toBe(a);
   });
 
-  it("較長的說明只有 push ci 與 ask", () => {
-    expect(actionHint("push ci")).toBe("改 CI、首次推送、大量變更、force push、別人的 MR、掃不到秘密的 commit、含已設定的秘密");
-    expect(actionHint("ask")).toBe("核准＝同意，拒絕＝不同意");
+  it("較長的說明：不認得的動作沒有", () => {
+    expect(actionHint("push ci")).toMatch(/^這些情況會先問你：改到 CI、第一次推送/);
+    expect(actionHint("ask")).toBe("核准代表同意，拒絕代表不同意。");
     expect(actionHint("Ask")).toBeUndefined();
     expect(actionHint("approve")).toBeUndefined();
     expect(actionHint("toString")).toBeUndefined();

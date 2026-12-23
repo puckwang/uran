@@ -145,7 +145,7 @@ test("核准：agent 以 request_forward 要求的永久轉送為高風險", asy
   const card = page.locator("article.ap-card").filter({ has: page.getByRole("heading", { name: "轉送申請", exact: true }) });
   await expect(card).toHaveClass(/ap-high/);
   await expect(card.locator(".ap-risk")).toHaveText("高風險");
-  await expect(card.locator(".ap-meta")).toContainText("永久轉送，不受白名單限制");
+  await expect(card.getByRole("button", { name: "說明" })).toHaveAttribute("data-tip", /這個 port 會一直開著/);
   await done();
 });
 
@@ -732,4 +732,31 @@ test("Claude 檔案的整頁編輯：ⓘ 在編輯欄的標籤旁；Agent 的 To
   await expect(legend).toHaveClass("sr-only");
   await expect(page.getByRole("heading", { name: /^關掉的內建 tool/ })).toBeVisible();
   await page.screenshot({ path: "test-results/agent-tools.png" });
+});
+
+test("核准：在對話的右分割依清單的寬度排，標題與內容用整個寬度，按鈕在下方", async ({ page }) => {
+  const done = await guard(page);
+  const at = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const summary = `push uran/fix-login (${sha}) to group/app: 3 commits, changes 1 CI file; CI config: ".gitlab-ci.yml"`;
+  await page.route(/\/api\/approvals(\?|$)/, (r) => r.fulfill({ json: [{ id: 90, action: "push ci", agent: "main", task_id: 0, summary, status: "pending", created: at(-1), expires: at(1430) }] }));
+  await page.route("**/api/stream", (r) => r.fulfill({ contentType: "text/event-stream", body: "" }));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await login(page);
+  const card = page.locator("article.ap-card");
+  const layout = () =>
+    card.evaluate((el) => {
+      const box = (q: string) => el.querySelector(q)!.getBoundingClientRect();
+      return { below: box(".ap-f").top >= box(".ap-c").bottom, width: box(".ap-c").width / el.clientWidth };
+    });
+  await page.goto("/#/approvals");
+  await expect(card).toBeVisible();
+  expect((await layout()).below).toBe(false);
+  await page.request.get("/__e2e/coordinator");
+  await page.goto("/#/chats/00000000-0000-4000-8000-000000000001?side=approvals");
+  await expect(card).toBeVisible();
+  const side = await layout();
+  expect(side.below).toBe(true);
+  expect(side.width).toBeGreaterThan(0.85);
+  await done();
 });

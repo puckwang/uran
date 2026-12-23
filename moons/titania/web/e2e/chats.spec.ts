@@ -616,7 +616,7 @@ test("核准頁：一次核准這一頁的，高風險的不包含；取消不�
   page.on("request", (r) => {
     if (r.method() === "POST" && r.url().includes("/api/approvals/")) sent.push(new URL(r.url()).pathname);
   });
-  await expect(page.getByText("高風險、回覆與要看全文的仍要個別核准")).toBeVisible();
+  await expect(page.locator(".ap-batch").getByRole("button", { name: "說明" })).toHaveAttribute("data-tip", /^不含高風險、回覆、要先看全文的/);
   await page.getByRole("button", { name: /^核准這 \d+ 筆…$/ }).click();
   const box = page.getByRole("dialog", { name: "一次核准多筆" });
   await expect(box).toContainText("#102");
