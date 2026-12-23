@@ -133,6 +133,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
   - Permission mode：沿用 settings.json、`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`，見 [`permission_mode`](../configuration.md#agents名稱)。改成較寬鬆的 mode 時稽核記 `loosening`。選 `plan` 時以 `!` 提示任務做不完 (只能提出計畫)。
 - Context：自動壓縮 (開啟、關閉，見 `compact`)、壓縮的 context 容量 (預設 400k、100k–500k、1M)、1M context、大檔分段讀 (預設、關閉、10k–100k bytes)，見 [`agents.<名稱>`](../configuration.md#agents名稱)。
 - Tool：勾選要從這個 Agent 拿掉的 Claude Code 內建 tool，見 [`disabled_tools`](../configuration.md#agents名稱)。重新打開時稽核記 `loosening`。
+    - 交接檔案：可以把檔案交給誰 (不行、勾選的、全部，最多 16 個)，見 [`handoff_to`](../configuration.md#agents名稱)。多了對象時先確認，稽核記 `loosening`；只在改過時送出
 - 模式、執行、Context、Tool 共用一個「儲存 Agent 設定」。
 - 編輯 `/workspace/<agent>/CLAUDE.md` 與 Tool 權限 `settings.json`。儲存時帶開頁時內容的 SHA-256；之後檔案被改過 (例如 Agent 自己修改) 就拒絕，不蓋掉別人的修改。
 - 打開頁面不啟動 Environment 的容器：容器沒在執行或被誘餌鎖住時，`CLAUDE.md` 顯示原因並停用編輯，開始 session 後重新整理才看得到內容；編輯到一半時停止的，草稿留著，照常可以儲存；其他設定照常顯示。

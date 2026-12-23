@@ -967,6 +967,31 @@ fn agent_mounts_are_read_only_except_workspace_and_home() {
     // oberon 的 mirror：唯讀、與 oberon 相同的路徑 (alternates 兩邊都有效)，只此一筆
     let mirrors: Vec<&&str> = mounts.iter().filter(|m| m.contains("URAN_MIRRORS")).collect();
     assert_eq!(mirrors, [&"${URAN_MIRRORS:-/nonexistent}:/mirrors:ro"]);
+    // 交接的檔案：agent 唯讀，只此一筆，其他服務都沒有
+    let handoff: Vec<&&str> = mounts
+        .iter()
+        .filter(|m| m.contains("andoff") || m.contains("HANDOFF"))
+        .collect();
+    assert_eq!(handoff, [&"${URAN_HANDOFF:-/nonexistent}:/handoff:ro"]);
+    for (name, block) in &svc {
+        if name != "agent" {
+            assert!(!block.iter().any(|l| l.contains("URAN_HANDOFF")), "{name}");
+        }
+    }
+    // workspace 禁讀的憑證檔在 /handoff 一樣禁讀
+    let settings: serde_json::Value = serde_json::from_str(&read("config/managed-settings.json")).unwrap();
+    let deny: Vec<&str> = settings["permissions"]["deny"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r.as_str())
+        .collect();
+    let under: Vec<&&str> = deny.iter().filter(|r| r.starts_with("Read(//workspace/")).collect();
+    assert!(!under.is_empty());
+    for r in under {
+        let twin = r.replace("//workspace/", "//handoff/");
+        assert!(deny.contains(&twin.as_str()), "{twin}");
+    }
 }
 
 /// 編輯容器 (`uran agent --edit-claude`)：與 agent 相同的隔離；可寫的只有 staging 複本、空的 workspace、

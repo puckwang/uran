@@ -589,7 +589,7 @@ impl<'de> Deserialize<'de> for Coordinates {
             Ok(Self(v))
         } else {
             Err(serde::de::Error::custom(
-                "coordinates must be [\"*\"] or at most 16 agent names, each once",
+                "must be [\"*\"] or at most 16 agent names, each once",
             ))
         }
     }
@@ -777,6 +777,9 @@ pub struct AgentSave {
     pub permission_mode: Option<PermissionMode>,
     /// 開了 `coordinate` 時可指揮的其他 Agent：空為只有自己，`["*"]` 為全部 (`docs/web/threads.md`)
     pub coordinates: Coordinates,
+    /// 可以把檔案交給哪些 Agent；省略為保留原值 (新建時為不能交接)，`["*"]` 為全部
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub handoff_to: Option<Coordinates>,
     /// 工作模式 ([`MODES`])；省略為保留原值 (新建時為只有對話)
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub modes: Option<Modes>,
@@ -1210,6 +1213,9 @@ pub struct AgentDetail {
     pub permission_mode: Option<String>,
     /// 開了 `coordinate` 時可指揮的其他 Agent：空為只有自己，`["*"]` 為全部
     pub coordinates: Vec<String>,
+    /// 可以把檔案交給哪些 Agent：空為不能交接，`["*"]` 為全部
+    #[serde(default)]
+    pub handoff_to: Vec<String>,
     /// 工作模式 ([`MODES`])；空為只有對話
     #[serde(default)]
     pub modes: Vec<String>,

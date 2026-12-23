@@ -1039,8 +1039,10 @@ fn finish_loop(ctx: &Context) -> ! {
     loop {
         tick(ctx);
         if pruned.is_none_or(|t| t.elapsed() >= PRUNE_EVERY) {
-            if let Err(e) = prune(&ctx.home) {
-                dlog!("chat: {}", sanitize::terminal_safe(&e.0));
+            for (what, r) in [("chat", prune(&ctx.home)), ("handoff", prune_handoffs(&ctx.home))] {
+                if let Err(e) = r {
+                    dlog!("{what}: {}", sanitize::terminal_safe(&e.0));
+                }
             }
             pruned = Some(Instant::now());
         }
@@ -1076,10 +1078,16 @@ fn prune(home: &Home) -> Result<()> {
     let store = Store::open(home)?;
     prune_chats(home, &store, chats::MAX_TOTAL_BYTES)?;
     prune_orphans(home, &store, std::time::SystemTime::now())?;
-    match chat_images::path(home, "0")?.parent() {
-        Some(dir) => chat_images::prune(dir, chat_images::MAX_TOTAL),
-        None => Ok(()),
+    if let Some(dir) = chat_images::path(home, "0")?.parent() {
+        chat_images::prune(dir, chat_images::MAX_TOTAL)?;
     }
+    Ok(())
+}
+
+/// 到期的交接檔案；與對話的清理分開，那邊失敗時照樣刪除。設定讀不到時只刪到期的
+fn prune_handoffs(home: &Home) -> Result<()> {
+    let cfg = Config::load_readonly(home).unwrap_or_default();
+    super::handoff::prune(home, &Store::open(home)?, &cfg, time::now_ms())
 }
 
 /// 先刪過期的對話，仍超過 `max` 才刪換下來的檔案，再超過才整段刪除
@@ -5637,6 +5645,43 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         assert_eq!(s.approval(ap).unwrap().unwrap().status, "pending");
         assert!(decide(&f, "dev", &mids, ap, true).is_err());
         end_all(&f, &[&sub, &mid, &main.id]);
+    }
+
+    /// 交接檔案看這段對話有沒有處理過不受信任的任務，不看 Agent 目前的任務
+    #[test]
+    fn a_chat_that_handled_an_untrusted_task_cannot_hand_over_files() {
+        use crate::commands::handoff;
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = coordinator_fake();
+        f.cfg.agents.get_mut("main").unwrap().handoff_to = vec!["dev".into()];
+        let s = Store::open(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "go").unwrap();
+        let ms = session_of(&main.id);
+        let exec = |_: &str, _: &[String]| Some(b"hi".to_vec());
+        let share = |session: &str| {
+            let from = handoff::From {
+                agent: "main",
+                session,
+                container: "uran-agent",
+            };
+            let args = json!({"to": "dev", "files": ["x.md"]});
+            handoff::share(&s, &f.ctx.home, &|| f.cfg.clone(), &from, &exec, &[], args)
+        };
+        share(&ms).unwrap();
+        handoff::list(&s, &f.cfg, "main", &ms).unwrap();
+        s.chat_set_task(&main.id, 999_999).unwrap();
+        assert!(share(&ms).unwrap_err().0.contains("untrusted"));
+        // 不帶、亂填 session 不能繞過；封存之後才可以
+        for other in ["", "nope"] {
+            assert!(share(other).unwrap_err().0.contains("untrusted"), "{other:?}");
+        }
+        let err = handoff::list(&s, &f.cfg, "main", &ms).unwrap_err().0;
+        assert!(err.contains("untrusted"), "{err}");
+        end_all(&f, &[&main.id]);
+        assert!(share("").is_err(), "the turn ended, the chat is still open");
+        s.chat_transition(&main.id, Transition::Close).unwrap();
+        share("").unwrap();
     }
 
     /// Thread 互傳訊息：預設關、只在同一棵樹、只有 Thread；訊息標明是資料，正文不能偽造通知的格式；

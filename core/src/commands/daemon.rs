@@ -1482,6 +1482,24 @@ const CHECKLIST_OUTPUT: usize = 32 * 1024 * 1024;
 /// `checklist_tag` 一次最多指定幾項
 const CHECKLIST_TAG_ITEMS: usize = 500;
 
+/// 送出請求的 agent 容器：來源要是這個 agent 的 Environment (設定的或執行中 session 的) 的固定 IP
+fn calling_container(
+    env: &Env,
+    cfg: &crate::config::Config,
+    agent: &str,
+    source: Option<&str>,
+    what: &str,
+) -> Result<String> {
+    let environment = env.request_environment(cfg, agent, source)?;
+    let want = crate::agents::ip_of(&cfg.environments, &environment);
+    if want.is_none() || source != want.as_deref() {
+        return Err(Error::new(format!(
+            "{what} must be called from {agent}'s environment ({environment})"
+        )));
+    }
+    Ok(crate::agents::container(&environment))
+}
+
 /// 在 agent 所屬 Environment 的容器內 (以 agent 的身分) 執行 `git diff -U0 <base>`，一個 hunk 一項。
 /// 不在主機上對 agent 可寫的 repo 執行 git：repo 的設定 (例如 clean filter，git diff 比對工作目錄時會執行) 只能影響
 /// agent 容器。agent 名稱沒有認證 (docs/security.md 的已知風險)，所以請求必須來自這個 Environment 的容器
@@ -1495,28 +1513,13 @@ fn checklist_gen(store: &Store, env: &Env, agent: &str, source: Option<&str>, a:
         ));
     }
     let cfg = env.config();
-    let configured = cfg
-        .agents
-        .get(agent)
-        .map_or(crate::agents::DEFAULT_ENV, |x| x.environment.as_str());
-    // 在送出請求的容器內執行 git diff：來源要是這個 agent 的 Environment (設定的或執行中 session 的) 的固定 IP
-    let environment = env.request_environment(&cfg, agent, source)?;
-    let want = crate::agents::ip_of(&cfg.environments, &environment);
-    if want.is_none() || source != want.as_deref() {
-        return Err(Error::new(format!(
-            "checklist action gen must be called from {agent}'s environment ({configured})"
-        )));
-    }
-    let environment = environment.as_str();
+    // 在送出請求的容器內執行 git diff
+    let container = calling_container(env, &cfg, agent, source, "checklist action gen")?;
     let exec = env
         .exec
         .as_ref()
         .ok_or_else(|| Error::new("container engine is not available"))?;
-    let out = exec(
-        &crate::agents::container(environment),
-        &checklists::git_args(agent, &rel, &a.base),
-    )
-    .ok_or_else(|| {
+    let out = exec(&container, &checklists::git_args(agent, &rel, &a.base)).ok_or_else(|| {
         Error::new(format!(
             "git diff {} failed in {rel} (is it a git repo? does the base exist?)",
             a.base
@@ -3304,6 +3307,28 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             };
             super::threads::op(store, home, &env.config(), &from, req.op.as_str(), req.args)
         }
+        // 交接檔案 (docs/mcp-tools.md「交接檔案」)
+        "share_files" => {
+            let cfg = env.config();
+            let container = calling_container(env, &cfg, agent, req.source.as_deref(), "share_files")?;
+            let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+            let exec = env
+                .exec
+                .as_ref()
+                .ok_or_else(|| Error::new("container engine is not available"))?;
+            let from = super::handoff::From {
+                agent,
+                session: &req.session,
+                container: &container,
+            };
+            super::handoff::share(store, home, &|| env.config(), &from, &**exec, env.secrets()?, req.args)
+        }
+        "list_handoffs" => {
+            let _: NoArgs = args(req.args)?;
+            let cfg = env.config();
+            calling_container(env, &cfg, agent, req.source.as_deref(), "list_handoffs")?;
+            super::handoff::list(store, &cfg, agent, &req.session)
+        }
         // 排程 (docs/web/schedules.md)：只有 WebUI 對話的回合可以用
         "schedule" => {
             let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
@@ -3419,7 +3444,8 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let modes = cfg.agents.get(agent).map(|a| a.modes.clone()).unwrap_or_default();
             // 這個 session 是可以互傳訊息的 Thread：miranda 才列 list_peers 等 tool
             let peers = super::threads::has_peers(store, &cfg, agent, &req.session);
-            Ok(json!({"modes": modes, "peers": peers}))
+            let handoff = super::handoff::available(&cfg, agent);
+            Ok(json!({"modes": modes, "peers": peers, "handoff": handoff}))
         }
         "list_agents" => {
             let _: NoArgs = args(req.args)?;
@@ -6033,6 +6059,8 @@ fn slow_request(line: &[u8]) -> Option<(bool, String)> {
             | "comment_on"
             // 在 agent 容器內執行 git diff (最多 CHECKLIST_TIMEOUT)
             | "checklist_gen"
+            // 在 agent 容器內讀取要交接的檔案
+            | "share_files"
             // 可能在容器內確認載入了 API key (Env::key_ok)
             | "claim_task"
             | "transfer_task"
@@ -12077,6 +12105,63 @@ mod tests {
         assert_eq!(call("ghost", json!({}))["result"]["modes"], json!([]));
         assert_eq!(call("lead", json!({"agent": "x"}))["ok"], false);
         assert_eq!(call("Lead", json!({}))["ok"], false, "invalid agent name");
+    }
+
+    /// 交接檔案：請求要來自這個 Agent 的 Environment (偽造名稱、沒有來源都拒絕)，秘密讀不到時拒絕；
+    /// 列不列 tool 依 `agent_modes` 的 `handoff`
+    #[test]
+    fn handoffs_need_the_agents_own_environment() {
+        let (t, s) = store();
+        let mut cfg = crate::config::Config::default();
+        cfg.environments.insert("web".into(), Default::default());
+        for (n, e) in [("a", "default"), ("b", "web"), ("c", "default")] {
+            let mut x = agent_cfg();
+            x.environment = e.into();
+            cfg.agents.insert(n.into(), x);
+        }
+        cfg.agents.get_mut("a").unwrap().handoff_to = vec!["b".into()];
+        cfg.environments.get_mut("web").unwrap().slot = 1;
+        let ip = |e: &str| crate::agents::ip_of(&cfg.environments, e).unwrap();
+        let (home_ip, web_ip) = (ip("default"), ip("web"));
+        assert_ne!(home_ip, web_ip);
+        let mut env = Env {
+            home: Some(crate::home::Home::open_at(&t.path().join("uran")).unwrap()),
+            cfg_override: Some(Arc::new(cfg)),
+            sessions_override: Some(Vec::new()),
+            exec: Some(Arc::new(|c: &str, _: &[String]| {
+                assert_eq!(c, "uran-agent");
+                Some(b"hi".to_vec())
+            })),
+            ..Default::default()
+        };
+        let call = |env: &Env, op: &str, agent: &str, source: Option<&str>, args: Value| -> Value {
+            let mut v = json!({"id": 1, "op": op, "agent": agent, "args": args});
+            if let Some(ip) = source {
+                v["source"] = json!(ip);
+            }
+            serde_json::from_str(&handle_line(&s, env, v.to_string().as_bytes()).unwrap()).unwrap()
+        };
+        let files = json!({"to": "b", "files": ["x.md"]});
+        for source in [None, Some(web_ip.as_str()), Some("10.231.0.99")] {
+            let r = call(&env, "share_files", "a", source, files.clone());
+            assert_eq!(r["ok"], false, "{source:?}");
+        }
+        assert_eq!(
+            call(&env, "share_files", "a", Some(&home_ip), files.clone())["ok"],
+            true
+        );
+        assert_eq!(call(&env, "list_handoffs", "b", Some(&home_ip), json!({}))["ok"], false);
+        let r = call(&env, "list_handoffs", "b", Some(&web_ip), json!({}));
+        assert_eq!(r["result"]["handoffs"][0]["from"], "a", "{r}");
+        for (n, shown) in [("a", true), ("b", true), ("c", false), ("ghost", false)] {
+            assert_eq!(
+                call(&env, "agent_modes", n, None, json!({}))["result"]["handoff"],
+                shown,
+                "{n}"
+            );
+        }
+        env.secrets_error = Some(SECRETS_UNREADABLE.into());
+        assert_eq!(call(&env, "share_files", "a", Some(&home_ip), files)["ok"], false);
     }
 
     /// oberon 的輪詢：有 Agent 開了任務佇列才輪詢；設定讀不到 (壞掉、權限) 時不輪詢；init 帶這個值

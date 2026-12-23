@@ -9,7 +9,7 @@ import { eachInOrder } from "../src/lib/batch";
 import { amendDraft, batchError, checkAnswer, checkIid, checkProject, inScope, mrRequest } from "../src/pages/Tasks";
 import { needsHuman } from "../src/lib/taskList";
 import { buildEnvironment } from "../src/pages/Environments";
-import { agentBody, agentForm, joinList, mergeAgent, modesForm, pendingLoosening, type AgentForm } from "../src/lib/agentForm";
+import { agentBody, agentForm, joinList, mergeAgent, modesForm, handoffLoosening, pendingLoosening, type AgentForm } from "../src/lib/agentForm";
 import { parsePermissionMode } from "../src/lib/agentModel";
 import { modeState } from "../src/lib/modes";
 import type { AgentDetail } from "../src/api/types";
@@ -140,7 +140,7 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     coordinates: ["x", "y"],
   } as unknown as AgentDetail;
   const modes = modeState(detail);
-  const same = { environment: "web", model: "opus", permission_mode: "plan", modes: { ...modes, picked: ["y", "x"] }, icon: "", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", pending_approvals: "", pending_per_action: "", effort: "", disabled_tools: [] as string[] };
+  const same = { environment: "web", model: "opus", permission_mode: "plan", modes: { ...modes, picked: ["y", "x"] }, icon: "", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", pending_approvals: "", pending_per_action: "", effort: "", handoff_to: "", disabled_tools: [] as string[] };
   /** 表單的值 (同 Agent 頁的欄位) 與伺服器的不同 */
   const agentDirty = (d: AgentDetail, { modes, disabled_tools, ...x }: typeof same) => {
     const form: AgentForm = { ...x, model: x.model.trim(), permission_mode: parsePermissionMode(x.permission_mode) ?? "", disabled_tools: joinList(disabled_tools), ...modesForm(modes) };
@@ -172,6 +172,20 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     expect(up({ pending_per_action: "1" }, {})).toEqual(["同一種操作上限 1 → 3 筆"]);
     expect(up({ pending_approvals: "50" }, {})).toEqual([]);
     expect(up({}, { pending_approvals: "20", pending_per_action: "1" })).toEqual([]);
+  });
+  it("交接檔案：改過才送；多了對象 (含改成全部) 才算放寬", () => {
+    const set = { ...detail, handoff_to: ["b", "a"] };
+    const base = agentForm(set);
+    expect(base.handoff_to).toBe("a,b");
+    expect("handoff_to" in agentBody(set, base)).toBe(false);
+    expect("handoff_to" in agentBody(detail, agentForm(detail)), "舊版 core 不認得").toBe(false);
+    expect(agentBody(set, { ...base, handoff_to: "" })).toMatchObject({ handoff_to: [] });
+    expect(agentBody(set, { ...base, handoff_to: "*" })).toMatchObject({ handoff_to: ["*"] });
+    const more = (from: string, to: string) => handoffLoosening({ ...base, handoff_to: from }, { ...base, handoff_to: to });
+    expect(more("a", "a,b")).toEqual(["b"]);
+    expect(more("a,b", "a")).toEqual([]);
+    expect(more("a", "*")).toEqual(["全部 Agent"]);
+    expect(more("*", "a")).toEqual([]);
   });
   it("Agent 設定：與伺服器的值相同時沒有修改", () => {
     expect(agentDirty(detail, same)).toBe(false);

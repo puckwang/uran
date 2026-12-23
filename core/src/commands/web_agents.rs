@@ -168,6 +168,7 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         model: a.model.as_deref().map(|m| mask.field(m)),
         permission_mode: a.permission_mode.clone(),
         coordinates: a.coordinates.iter().map(|n| mask.field(n)).collect(),
+        handoff_to: a.handoff_to.iter().map(|n| mask.field(n)).collect(),
         modes: a.modes.clone(),
         thread_depth: a.thread_depth,
         effort: a.effort.clone(),
@@ -265,6 +266,9 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         .unwrap_or_default();
     if let Some(entry) = cfg.agents.get_mut(&name) {
         entry.coordinates = a.coordinates.items().to_vec();
+        if let Some(h) = &a.handoff_to {
+            entry.handoff_to = h.items().to_vec();
+        }
         // 省略的工作模式、層數、effort 保留原值 (WebUI 只在改過時送)
         if let Some(m) = &a.modes {
             entry.modes = m.items().to_vec();
@@ -302,6 +306,7 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
     let loosening = loosening
         || modes_before.modes_loosen(&cfg.agents[&name])
         || modes_before.pending_loosens(&cfg.agents[&name])
+        || modes_before.handoff_loosens(&cfg.agents[&name])
         || crate::permits::listed_approves(&cfg.agents[&name])
             .iter()
             .any(|n| !approves_before.contains(n))
