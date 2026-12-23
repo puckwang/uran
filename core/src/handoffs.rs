@@ -124,6 +124,9 @@ impl Store {
         {
             return Ok(true);
         }
+        if self.open_chat_took_untrusted(agent)? {
+            return Ok(true);
+        }
         self.conn
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM chats c LEFT JOIN tasks t ON t.id = c.task_id

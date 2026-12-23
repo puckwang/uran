@@ -93,9 +93,10 @@ pub(super) fn directed(store: &Store, cfg: &Config, from: &Origin) -> Result<Vec
         .collect()
 }
 
-/// 曾經處理過不受信任的任務 (任務找不到時視為不受信任)
+/// 這段對話或它上面的主對話處理過不受信任的任務，含在對話中自己接手的 (找不到時視為不受信任)。
+/// 回合要不要開權限詢問另看 [`super::web_chats::continues_untrusted`]
 fn untrusted(store: &Store, c: &Chat) -> Result<bool> {
-    super::web_chats::continues_untrusted(store, c)
+    store.chat_tainted(&c.id)
 }
 
 /// 主對話：Agent 開了指揮 (`modes` 含 `coordinate`)、WebUI 開始、不受信任時拒絕。Thread 也可以當主對話，
@@ -2104,7 +2105,7 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn, read
     // 續跑的固定訊息 (含 Agent 的交接) 在 Thread 中顯示為通知
     let notice = super::threads::join_notices(lead.as_ref().map(|(l, _)| l.clone()), peers.notice());
     let task = t.task_id.and_then(|id| store.get(id).ok().flatten());
-    let ready = ready(ctx, cfg, &t).and_then(|()| untrusted(store, &t).map_err(|e| e.0));
+    let ready = ready(ctx, cfg, &t).and_then(|()| super::web_chats::continues_untrusted(store, &t).map_err(|e| e.0));
     // 容器暫時不能用：排入的留著，之後再試
     let queued = || store.thread_queue().map_or(true, |q| q.iter().any(|q| q.id == j.id));
     if queued() && ready.as_ref().is_err_and(|e| hold::keep(store, &t.id, &t.agent, e)) {
@@ -2380,7 +2381,9 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn(&str) -> bo
         // 其他 Thread 累積的訊息一併附上
         let peers = Peers::pending(store, cfg, &c, MAX_PROMPT.saturating_sub(prompt.len()));
         let notice = join_notices(shown, peers.notice());
-        let Ok(untrusted) = untrusted(store, &c) else { continue };
+        let Ok(untrusted) = super::web_chats::continues_untrusted(store, &c) else {
+            continue;
+        };
         if crate::audit::Audit::open_host(&ctx.home.root)
             .and_then(|a| {
                 a.try_record(

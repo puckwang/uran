@@ -52,10 +52,21 @@ jobs:
           if tagged="$(gh api "repos/$GH_REPO/git/ref/tags/v$VERSION" --jq .object.sha 2>/dev/null)"; then
             test "$tagged" = "$SHA" || { echo "tag v$VERSION already exists at $tagged" >&2; exit 1; }
           fi
-          # release notes 取 CHANGELOG.md 中這個版本的段落；沒有或是空的就不發佈
+          # CHANGELOG.md 要有這個版本的段落；沒有或是空的就不發佈
           mkdir -p notes
-          awk -v h="## [$VERSION] - " 'index($0, h) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md > notes/notes.md
-          grep -q '^- ' notes/notes.md || { echo "CHANGELOG.md has no entries for $VERSION" >&2; exit 1; }
+          awk -v h="## [$VERSION] - " 'index($0, h) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md > notes/section.md
+          grep -q '^- ' notes/section.md || { echo "CHANGELOG.md has no entries for $VERSION" >&2; exit 1; }
+          # release notes 不列功能：只放這個版本的「升級注意」(沒有就省略) 與指向該 tag 的 CHANGELOG 段落
+          # 到下一個 ### 標題為止；程式碼區塊內的 # 不算標題。標題寫法不同而抽不到時失敗
+          awk '/^ *(```|~~~)/ { fence = !fence } !fence && /^### / { on = ($0 == "### 升級注意") } on' notes/section.md > notes/notes.md
+          if grep -Eq '^#+ *升級注意' notes/section.md && ! grep -q '^- ' notes/notes.md; then
+            echo "CHANGELOG.md: the heading must be exactly '### 升級注意' and have entries" >&2; exit 1
+          fi
+          date="$(awk -v h="## [$VERSION] - " 'index($0, h) == 1 { print substr($0, length(h) + 1); exit }' CHANGELOG.md)"
+          printf '%s\n' "$date" | grep -Eqx '[0-9]{4}-[0-9]{2}-[0-9]{2}' || { echo "CHANGELOG.md heading for $VERSION needs a date (got '$date')" >&2; exit 1; }
+          anchor="$(printf '%s' "$VERSION" | tr -d .)---$date"
+          printf '\n這一版的完整變更見 [CHANGELOG](https://github.com/%s/blob/v%s/CHANGELOG.md#%s)。\n' "$GH_REPO" "$VERSION" "$anchor" >> notes/notes.md
+          rm notes/section.md
           # 裸的 @名稱 會 mention 該帳號並列進 Release 的 Contributors：必須放在反引號 (行內程式碼或程式碼區塊) 內
           perl -ne 'BEGIN { $h = "## [$ENV{VERSION}] - " }
             if (index($_, $h) == 0) { $on = 1; next }
