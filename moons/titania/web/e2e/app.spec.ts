@@ -1423,15 +1423,15 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   expect(await trusted.evaluate((e) => e.tagName)).toBe("TEXTAREA");
   await trusted.fill("alice bob carol");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
-  // 儲存成功：GitLab 的設定由 core daemon 啟動時讀入，提示 uran start (收緊的立即生效)
-  await expect(page.getByRole("status")).toHaveText("已儲存；收緊的立即生效，其他在終端機執行 uran start 後生效");
-  await expect(page.getByRole("note")).toHaveText("收緊的變更立即生效；其他需要在終端機執行 uran start 才會生效：GitLab 觸發者。");
+  // 儲存成功：GitLab 的設定由 core daemon 啟動時讀入，提示重啟 (收緊的立即生效)
+  await expect(page.getByRole("status")).toHaveText("已儲存；收緊的立即生效，其他重啟後生效");
+  await expect(page.getByRole("note")).toHaveText("收緊的變更立即生效；其他需要重啟才會生效 (「套用並重啟」，或在終端機執行 uran start)：GitLab 觸發者。");
   await expect(trusted).toHaveValue("alice\nbob\ncarol");
-  // 鈴鐺的待處理也列出 (core 比對執行中的 daemon 讀入的設定)；沒有按鈕 (要在終端機執行)
+  // 鈴鐺的待處理也列出 (core 比對執行中的 daemon 讀入的設定)；「套用」到系統頁
   await page.getByRole("banner").getByRole("button", { name: /^待處理/ }).click();
-  const startRow = page.getByRole("region", { name: "待處理" }).locator("li", { hasText: "設定已變更：需要在終端機執行 uran start 才會生效" });
+  const startRow = page.getByRole("region", { name: "待處理" }).locator("li", { hasText: "設定已變更：重啟後才會生效" });
   await expect(startRow).toBeVisible();
-  await expect(startRow.locator("a.apb")).toHaveCount(0);
+  await expect(startRow.getByRole("link", { name: "套用" })).toHaveAttribute("href", "#/system");
   await page.keyboard.press("Escape");
 
   // WebUI：存取設定唯讀，登入的時間可改；密碼只顯示時間
@@ -1445,9 +1445,9 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   await expect(idle).toHaveValue("30");
   await idle.fill("60");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
-  // 重啟 core daemon 才生效：提示在終端機執行 uran start
-  await expect(page.getByRole("status")).toHaveText("已儲存；需要在終端機執行 uran start 才會生效");
-  await expect(page.getByRole("note")).toHaveText("需要在終端機執行 uran start 才會生效：閒置登出 (分鐘)。");
+  // 重啟 core daemon 才生效：提示重啟
+  await expect(page.getByRole("status")).toHaveText("已儲存；重啟後才會生效");
+  await expect(page.getByRole("note")).toHaveText("需要重啟才會生效 (「套用並重啟」，或在終端機執行 uran start)：閒置登出 (分鐘)。");
   await expect(idle).toHaveValue("60");
   await expectClean(page, w);
 });
@@ -1615,8 +1615,8 @@ test("Secret：只寫、不回填、不顯示輸入的值；只有 4 個名稱",
   await expect(page.locator(".frow", { has: gh }).locator(".sec-at")).toHaveText(/^設定於 \d{4}-\d{2}-\d{2}建立 token$/);
   await expect(save).toBeDisabled();
   // agent 容器與 core daemon 在 uran start 後才拿到新值：提示並列出名稱
-  await expect(page.getByRole("status")).toHaveText("已儲存；需要在終端機執行 uran start 才會生效");
-  await expect(page.getByRole("note")).toHaveText("需要在終端機執行 uran start 才會生效：claude-oauth-token、github。");
+  await expect(page.getByRole("status")).toHaveText("已儲存；重啟後才會生效");
+  await expect(page.getByRole("note")).toHaveText("需要重啟才會生效 (「套用並重啟」，或在終端機執行 uran start)：claude-oauth-token、github。");
   expect(await page.content()).not.toContain(secret);
   expect(await (await page.request.get("/__e2e/secret-writes")).json()).toEqual(expect.arrayContaining(["github", "claude-oauth-token"]));
   // 任何 API 回應都不含值

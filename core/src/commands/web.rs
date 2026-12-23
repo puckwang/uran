@@ -1127,15 +1127,18 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::GitLabMine(a) => super::web_gitlab::mine(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a),
         Op::GitLabWatchList(_) => super::web_gitlab::watch_list(ctx, &store()?, mask, actor),
         Op::GitLabUpdate(a) => {
+            let _held = super::restart::hold().ok_or(super::restart::RESTARTING)?;
             super::web_gitlab::update(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a)
         }
         Op::GitLabWatch(a) => super::web_gitlab::watch(ctx, &*super::web_gitlab::link(ctx)?, &store()?, mask, actor, a),
         Op::GitLabSeen(a) => super::web_gitlab::seen(&store()?, actor, a),
         Op::TasksDrafts(a) => super::web_review::drafts(&store()?, &*super::web_review::link()?, mask, a.id),
         Op::TasksDraftPublish(a) => {
+            let _held = super::restart::hold().ok_or(super::restart::RESTARTING)?;
             super::web_review::draft_publish(ctx, &store()?, &*super::web_review::link()?, mask, actor, a)
         }
         Op::TasksDraftDelete(a) => {
+            let _held = super::restart::hold().ok_or(super::restart::RESTARTING)?;
             super::web_review::draft_delete(ctx, &store()?, &*super::web_review::link()?, mask, actor, a)
         }
         Op::ApprovalsReply(a) => super::web_review::reply_view(&store()?, mask, a.id),
@@ -1365,17 +1368,31 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::MirrorsList(_) => super::web_agents::mirrors_list(ctx, &store()?, mask),
         Op::ClaudeGet(_) => super::web_agents::claude_get(ctx, mask),
         Op::ClaudeSet(a) => super::web_agents::claude_set(ctx, mask, actor, a),
-        Op::ClaudeAdd(a) => super::web_claude::claude_add(ctx, mask, actor, a),
+        Op::ClaudeAdd(a) => {
+            let _held = super::restart::hold().ok_or(super::restart::RESTARTING)?;
+            super::web_claude::claude_add(ctx, mask, actor, a)
+        }
         Op::ClaudeAddConfirm(a) => super::web_claude::claude_add_confirm(ctx, actor, a),
         Op::ClaudeRemove(a) => super::web_claude::claude_remove(ctx, actor, a),
-        Op::ClaudeUpdate(a) => super::web_claude::claude_update(ctx, mask, actor, a),
-        Op::MarketAdd(a) => super::web_claude::market_add(ctx, actor, a),
+        Op::ClaudeUpdate(a) => {
+            let _held = super::restart::hold().ok_or(super::restart::RESTARTING)?;
+            super::web_claude::claude_update(ctx, mask, actor, a)
+        }
+        Op::MarketAdd(a) => {
+            let _held = super::restart::hold().ok_or(super::restart::RESTARTING)?;
+            super::web_claude::market_add(ctx, actor, a)
+        }
         Op::MarketRemove(a) => super::web_claude::market_remove(ctx, actor, a),
-        Op::MarketBrowse(a) => super::web_claude::market_browse(ctx, mask, actor, a),
+        Op::MarketBrowse(a) => {
+            let _held = super::restart::hold().ok_or(super::restart::RESTARTING)?;
+            super::web_claude::market_browse(ctx, mask, actor, a)
+        }
         Op::EnvClaudeSet(a) => super::web_agents::env_claude_set(ctx, mask, actor, a),
         Op::EnvClaudeEdit(a) => super::web_agents::env_claude_edit(ctx, actor, a),
         Op::EnvClaudeEditStop(a) => super::web_agents::env_claude_edit_stop(ctx, actor, a.name.as_str()),
         Op::EnvClaudeReview(a) => super::web_agents::env_claude_review(ctx, actor, a),
+        Op::SystemRestart(a) => super::restart::act(ctx, actor, a),
+        Op::SystemRestartStatus(_) => super::restart::status(ctx, mask),
         Op::SystemApply(_) => super::web_agents::system_apply(ctx, actor),
         Op::ForwardList(_) => super::web_agents::forward_list(ctx),
         Op::ForwardPorts(_) => super::web_agents::forward_ports(ctx),

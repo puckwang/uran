@@ -12,7 +12,7 @@ use uran_web_proto::chats::{
 use super::chat::{self, Spec};
 use super::daemon::ASK_ACTION;
 use super::web::{LIST_BYTES, Masker, OpResult, audit_first, fit, fresh, id_i64, internal, load_cfg, to_value};
-use super::{Context, agent, chat_images, services, task_run};
+use super::{Context, agent, chat_images, restart, services, task_run};
 
 use crate::config::Config;
 use crate::tasks::chats::{self as store_chats, Chat, State};
@@ -179,6 +179,7 @@ pub fn approvals_prompt(decided: &[(i64, String, String)]) -> String {
 /// 送出成功後才記下已接續；送不出去時在對話寫一則失敗的結果並記下 (不重試，使用者可自己送出下一句)。
 /// 由 chat 的收尾 thread 另開 thread 呼叫 (可能要啟動容器)，同時只有一個
 pub(super) fn continue_after_approvals(ctx: &Context) {
+    let Some(_pass) = restart::enter() else { return };
     let Ok(s) = Store::open(&ctx.home) else { return };
     let Ok(chats) = s.chats_after_turn() else { return };
     for (c, session, notified) in chats {
@@ -206,6 +207,31 @@ pub(super) fn continue_after_approvals(ctx: &Context) {
         }
         if let Err(e) = s.chat_notified(&c.id, last) {
             dlog!("chat {}: {}", c.id, crate::sanitize::terminal_safe(&e.0));
+        }
+    }
+}
+
+/// 重啟前：回合中已收到的同意只記在 daemon 的記憶體，記進資料庫，重啟後不會再接續一次。
+/// 含執行中的回合 (立即重啟會中斷它們)
+pub(super) fn record_seen_answers(ctx: &Context) {
+    let Ok(s) = Store::open(&ctx.home) else { return };
+    for (c, session, notified) in s.chats_with_session().unwrap_or_default() {
+        let Ok(mut list) = s.approvals_of_session(&c.agent, &session) else {
+            continue;
+        };
+        let seen = |id| super::daemon::answer_was_seen(&session, id);
+        let Some(last) = list
+            .iter()
+            .filter(|a| a.0 > notified && a.1 == ASK_ACTION && a.2 == "approved" && seen(a.0))
+            .map(|a| a.0)
+            .max()
+        else {
+            continue;
+        };
+        // 它之前還有別的要等或要接續：照原本的接續 (不略過那些)
+        list.retain(|a| a.0 <= last);
+        if !list.iter().any(|a| a.2 == "pending") && to_continue(list, notified, c.updated_ms, seen).is_empty() {
+            let _ = s.chat_notified(&c.id, last);
         }
     }
 }
@@ -277,6 +303,7 @@ pub(super) fn threads(ctx: &Context, a: &ChatById) -> OpResult {
 }
 
 pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStart) -> OpResult {
+    let _pass = restart::enter().ok_or(restart::BLOCKED)?;
     let cfg = load_cfg(ctx)?;
     let name = a.agent.as_str();
     match (&a.text, a.task_id) {
@@ -570,6 +597,8 @@ fn dispatch_tick_with(
     retry: &mut DispatchRetry,
     ready: &dyn Fn(&Config, &Task, &str) -> Result<(), String>,
 ) {
+    // 等待重啟：留在佇列，由重啟後的 daemon 開始
+    let Some(_pass) = restart::enter() else { return };
     let Ok(queue) = s.dispatch_list() else { return };
     retry.retain(|id, _| queue.iter().any(|q| q.0 == *id));
     if queue.is_empty() {
@@ -729,6 +758,7 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
     if !c.state.resting() {
         return Err(format!("chat {} is {}", c.id, c.state.as_str()));
     }
+    let _pass = restart::enter().ok_or(restart::BLOCKED)?;
     let untrusted = prepare_send(ctx, &cfg, &s, &c)?;
     audit_first(
         ctx,
@@ -1405,6 +1435,25 @@ mod tests {
         // 使用者停止：不再列為可接續
         s.chat_clear_session(&id).unwrap();
         assert!(s.chats_after_turn().unwrap().is_empty());
+    }
+
+    /// 回合中已收到的同意記進資料庫：daemon 重啟 (記憶體清空) 後不會多接續一個回合
+    #[test]
+    fn answers_seen_in_the_turn_survive_a_restart() {
+        let (_t, c) = ctx();
+        // 立即重啟時回合還在執行
+        let id = chat_in(&c, "running");
+        let s = Store::open(&c.home).unwrap();
+        s.chat_set_session(&id, "5b1c2c71d04be58e").unwrap();
+        let ap = s.request_approval(0, "main", ASK_ACTION, "h", "q", "d").unwrap();
+        s.approval_set_session(ap, "main", "5b1c2c71d04be58e").unwrap();
+        s.decide(ap, true).unwrap();
+        super::super::daemon::answer_seen("5b1c2c71d04be58e", ap);
+        record_seen_answers(&c);
+        let (_, session, notified) = s.chats_with_session().unwrap().remove(0);
+        assert_eq!(notified, ap);
+        let list = s.approvals_of_session("main", &session).unwrap();
+        assert!(to_continue(list, notified, 0, |_| false).is_empty(), "after a restart");
     }
 
     /// diff 太大時只留放得進一行回覆的前面幾行 (以 JSON 跳脫後的大小計算)

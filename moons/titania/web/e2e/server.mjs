@@ -115,6 +115,7 @@ function initialEnvironments() {
 
 const CONFIG_DEFAULTS = {
   engine: "auto",
+  auto_restart: false,
   workspace: "/home/uran/uran-workspace",
   "agent.memory": "8g",
   "agent.cpus": "4",
@@ -259,6 +260,8 @@ const state = {
   started: [],
   // GitLab 設定或秘密改了、daemon 還沒重啟 (`uran start`)
   startNeeded: false,
+  /** 重啟：階段、執行中的回合數、會不會重建所有服務、上次的結果、收到的動作 */
+  restart: { phase: "idle", turns: 0, services: false, web: false, last: null, acts: [] },
   /** 條款風險：測試打開時才依設定計算 (預設 none，不影響其他測試)；missing 為沒有 API key 的容器 */
   terms: { live: false, missing: [] },
   /** 誘餌檔被碰到而鎖住的 Environment */
@@ -1483,6 +1486,20 @@ async function handleApi(req, res, url) {
     e.claude_edit = null;
     return send(res, 200, {});
   }
+  if (path === "/api/system/restart/status") {
+    const { acts: _, ...r } = state.restart;
+    return send(res, 200, { needed: state.startNeeded, ...r });
+  }
+  if (path === "/api/system/restart" && method === "POST") {
+    const b = await readBody(req);
+    if (Object.keys(b).length !== 1 || !["wait", "now", "cancel"].includes(b.action)) return send(res, 400, { error: "invalid value" });
+    const r = state.restart;
+    r.acts.push(b.action);
+    if (b.action === "cancel") r.phase = "idle";
+    else if (b.action === "wait" && r.turns > 0) r.phase = "waiting";
+    else r.phase = "running";
+    return send(res, 200, {});
+  }
   if (path === "/api/system/apply" && method === "POST") {
     const b = await readBody(req);
     if (Object.keys(b).length > 0) return send(res, 400, { error: "unknown field" });
@@ -2110,6 +2127,13 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/healthz") return send(res, 200, {});
     // 測試用：查看收到的 CSP 回報
     if (url.pathname === "/__e2e/csp-reports") return send(res, 200, state.cspReports);
+    // 測試用：重啟的狀態 (JSON 併入，needed 為有設定待套用)；回傳收到的動作
+    if (url.pathname === "/__e2e/restart") {
+      const { needed, ...r } = JSON.parse(url.searchParams.get("set") ?? "{}");
+      if (needed !== undefined) state.startNeeded = needed;
+      Object.assign(state.restart, r);
+      return send(res, 200, state.restart);
+    }
     // 測試用：收到的 Secret 寫入 (只有名稱)
     if (url.pathname === "/__e2e/secret-writes") return send(res, 200, state.secretWrites);
     // 測試用：排程頁收到的 body；替第一段閒置的對話加兩個稍後喚醒與一個喚醒開始的回合
@@ -2145,6 +2169,7 @@ const server = createServer(async (req, res) => {
       state.chats = [];
       state.notices = [];
       state.startNeeded = false;
+      state.restart = { phase: "idle", turns: 0, services: false, web: false, last: null, acts: [] };
       state.terms = { live: false, missing: [] };
       state.upstreams = initialUpstreams();
       state.repos = initialRepos();

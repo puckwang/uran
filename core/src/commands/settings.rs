@@ -177,6 +177,7 @@ fn read_typed_line(input: impl std::io::BufRead) -> std::io::Result<Vec<u8>> {
 /// 可設定的鍵；網路、套件、db、秘密各有自己的指令。
 const KEYS: &[&str] = &[
     "engine",
+    "auto_restart",
     "workspace",
     "agent.memory",
     "agent.cpus",
@@ -281,6 +282,8 @@ pub enum Level {
 /// WebUI 的級別表：[`KEYS`] 與 `db.enabled` 的每一個鍵都在這裡 (測試確認)。
 const LEVELS: &[(&str, Level)] = &[
     ("engine", Level::Direct),
+    // 開啟是放寬 (之後的放寬不必再手動重啟就生效)
+    ("auto_restart", Level::Direct),
     ("workspace", Level::Confirm),
     ("agent.memory", Level::Direct),
     ("agent.cpus", Level::Direct),
@@ -438,7 +441,13 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
         || (key.starts_with("gitlab.comment_filters.") && field != "mentions")
         || matches!(
             field,
-            "enabled" | "allow_untrusted_creators" | "telemetry" | "state_labels" | "decoys" | "comment_draft"
+            "enabled"
+                | "allow_untrusted_creators"
+                | "telemetry"
+                | "state_labels"
+                | "decoys"
+                | "comment_draft"
+                | "auto_restart"
         );
     Ok(match field {
         _ if boolean => match raw {
@@ -642,6 +651,11 @@ fn web_session_longer(old: &Config, new: &Config) -> bool {
         || new.web.self_wakes > old.web.self_wakes
 }
 
+/// 自動重啟開啟：之後放寬的設定不必有人重啟就生效
+fn auto_restart_enabled(old: &Config, new: &Config) -> bool {
+    new.auto_restart && !old.auto_restart
+}
+
 /// Claude Code 的使用統計開啟 (使用資料送到 Anthropic)。
 fn telemetry_enabled(old: &Config, new: &Config) -> bool {
     new.agent.telemetry && !old.agent.telemetry
@@ -656,6 +670,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || lsp_runs_repo_code_added(old, new)
         || npm_cooldown_shortened(old, new)
         || telemetry_enabled(old, new)
+        || auto_restart_enabled(old, new)
         || audit_from_hook(old, new)
         || decoys_reduced(old, new)
         || environments_widened(old, new)
@@ -717,6 +732,8 @@ fn loosening_what(old: &Config, new: &Config) -> &'static str {
         "opens the WebUI (an admin page for this system) on localhost"
     } else if telemetry_enabled(old, new) {
         "sends Claude Code usage data to Anthropic"
+    } else if auto_restart_enabled(old, new) {
+        "applies later settings, including looser ones, without anyone running `uran start`"
     } else if decoys_reduced(old, new) {
         "removes decoy files, so an agent that searches for credentials is less likely to be noticed"
     } else if audit_from_hook(old, new) {
@@ -980,6 +997,7 @@ fn set_effect(key: &str) -> &'static str {
             "saved; the core daemon applies it within 20 s (or when `uran start` starts it)"
         }
         "agent.telemetry" => "saved; applies to the next session",
+        "auto_restart" => "saved; the core daemon checks it every 10 s",
         "agent.image_max_age_days" => "saved; applies to the next check",
         "web.chat_minutes" | "web.chat_images" => "saved; applies to the next turn",
         k if k.starts_with("permissions.") => {
@@ -996,6 +1014,11 @@ fn set_effect(key: &str) -> &'static str {
 
 /// 確認、存檔、稽核。workspace 改變時：有 session 時拒絕 (容器仍掛著舊的位置)、新位置先完整檢查、
 /// 停止 core daemon (下次啟動讀入新位置)，舊位置的資料不搬移。
+/// 以存檔的設定重寫 `build/`
+pub(super) fn write_build(home: &crate::home::Home, cfg: &Config) -> Result<()> {
+    crate::assets::write_build_dir(&home.build_dir(), cfg, super::learn::portia_until(home))
+}
+
 pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, mut fields: serde_json::Value) -> Result<()> {
     // 等待確認的遷移：這次讀到的是 fail closed 的設定，存檔會蓋掉原本的設定
     if let Some(p) = &ctx.cfg.pending_migration {
@@ -1031,6 +1054,10 @@ pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, mut fie
     new.save(&ctx.home)?;
     ctx.cfg = new;
     audit(ctx, fields);
+    // daemon 依 `build/` 判斷重啟會重建什麼 (同 WebUI 的儲存)；寫不出來時由下次的指令再寫
+    if let Err(e) = write_build(&ctx.home, &ctx.cfg) {
+        eprintln!("[uran] warning: {e}");
+    }
     warn_would_block(&before, &after);
     println!("{}", set_effect(key));
     if moved {

@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### Added
+- WebUI 的系統頁與設定頁可以「套用並重啟」，改設定後不必再到終端機執行 `uran start`：預設等執行中的回合結束，也可立即重啟或取消。**放寬**：存檔的放寬設定 (例如 `gitlab.*`) 按下後就生效；`workspace`、`gitlab.url` 仍要 `uran confirm`
+- `auto_restart` (預設關閉，開啟要 `--yes`)：改設定 2 分鐘後，沒有執行中的回合與 session 時自動重啟；會重建 image、服務或環境容器的變更不自動進行
+
 ## [0.6.1] - 2026-12-23
 
 ### 升級注意

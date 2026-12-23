@@ -77,6 +77,8 @@ pub enum Route {
     EnvClaudeEditStop,
     EnvClaudeReview,
     SystemApply,
+    SystemRestart,
+    SystemRestartStatus,
     Forwards,
     ForwardPorts,
     ForwardStart,
@@ -187,11 +189,11 @@ impl Route {
             | AgentDelete | EnvironmentRename | AgentRename | TaskMr | TaskDispatch | TaskTransfer | TaskAnswer
             | ClaudeSave | ClaudeAdd | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove
             | MarketBrowse | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply
-            | ForwardStart | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck
-            | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend
-            | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsPermit | UpstreamsAdd
-            | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | ReposRemove | MirrorsDelete | MigrationsApply
-            | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct => Method::POST,
+            | SystemRestart | ForwardStart | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply
+            | DecoyAck | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart
+            | ChatsSend | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsPermit
+            | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | ReposRemove | MirrorsDelete
+            | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct => Method::POST,
             _ => Method::GET,
         }
     }
@@ -260,6 +262,7 @@ impl Route {
                 | Agents
                 | AgentsUsage
                 | System
+                | SystemRestartStatus
                 | Auto
                 | Environments
                 | Forwards
@@ -335,7 +338,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 106] = [
+pub const FIXED: [(&str, Route); 108] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -388,6 +391,8 @@ pub const FIXED: [(&str, Route); 106] = [
     ("/api/environments/claude/edit/stop", Route::EnvClaudeEditStop),
     ("/api/environments/claude/review", Route::EnvClaudeReview),
     ("/api/system/apply", Route::SystemApply),
+    ("/api/system/restart", Route::SystemRestart),
+    ("/api/system/restart/status", Route::SystemRestartStatus),
     ("/api/forwards", Route::Forwards),
     ("/api/forwards/ports", Route::ForwardPorts),
     ("/api/forwards/start", Route::ForwardStart),

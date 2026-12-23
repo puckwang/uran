@@ -167,10 +167,12 @@ impl Store {
     }
 
     /// 使用者修改：內容由使用者確認過，之後算使用者建立的
+    // 時間改了：等著補上的執行 (`commands::schedules::hold_due`) 不再執行
     pub fn schedule_update(&self, id: i64, r: &Recurring, next_wall: i64) -> Result<bool> {
         Ok(self.schedules_exec(
             "UPDATE schedules SET agent = ?2, title = ?3, text = ?4, cron = ?5, next_wall = ?6, same_chat = ?7,
-                 catch_up = ?8, by_agent = 0, fails = 0 WHERE id = ?1 AND kind = 'recurring'",
+                 catch_up = ?8, by_agent = 0, fails = 0,
+                 run_now = CASE WHEN run_now = 2 AND cron IS NOT ?5 THEN 0 ELSE run_now END WHERE id = ?1 AND kind = 'recurring'",
             params![
                 id,
                 r.agent,
@@ -198,6 +200,14 @@ impl Store {
         Ok(self.schedules_exec(
             "UPDATE schedules SET state = 'paused', run_now = 0, note = ?2 WHERE id = ?1 AND kind = 'recurring' AND state = 'active'",
             params![id, why],
+        )? > 0)
+    }
+
+    /// 到時間但正在等待重啟：重啟後執行。和你按的立即執行 (1) 分開記為 2：改了時間就不補上
+    pub fn schedule_hold(&self, id: i64) -> Result<bool> {
+        Ok(self.schedules_exec(
+            "UPDATE schedules SET run_now = 2 WHERE id = ?1 AND kind = 'recurring' AND state = 'active' AND run_now = 0",
+            &[&id],
         )? > 0)
     }
 
@@ -259,7 +269,7 @@ impl Store {
     pub fn schedule_claim(&self, s: &Schedule, next_wall: Option<i64>) -> Result<bool> {
         Ok(self.schedules_exec(
             "UPDATE schedules SET next_wall = ?2, run_now = 0
-             WHERE id = ?1 AND next_wall IS ?3 AND run_now = ?4 AND state = ?5",
+             WHERE id = ?1 AND next_wall IS ?3 AND (run_now != 0) = ?4 AND state = ?5",
             params![s.id, next_wall, s.next_wall, s.run_now, s.state],
         )? > 0)
     }

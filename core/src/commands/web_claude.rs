@@ -36,6 +36,15 @@ struct Pending {
 
 static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
 
+/// 有看過、還沒確認或過期的預覽 (只在記憶體，重啟就消失)
+pub(super) fn previewing() -> bool {
+    PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|x| x.at.elapsed() < PENDING_TTL)
+}
+
 fn safe(e: crate::error::Error) -> String {
     crate::sanitize::terminal_safe(&e.0)
 }

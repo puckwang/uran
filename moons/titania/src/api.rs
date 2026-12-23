@@ -960,6 +960,10 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             write_op!(Op::ConfigCancel(ConfigCancel { key }))
         }
         Route::System => view!(SystemView, Op::SystemStats(Empty {})),
+        Route::SystemRestart => write_op!(Op::SystemRestart(try_parse!(structure(body)))),
+        Route::SystemRestartStatus => {
+            view!(uran_web_proto::admin::RestartView, Op::SystemRestartStatus(Empty {}))
+        }
         Route::AgentsUsage => view!(UsageView, Op::AgentsUsage(Empty {})),
         Route::TaskEvents(id) => view!(TaskDetail, Op::TasksDetail(ById { id })),
         Route::TaskDrafts(id) => view!(DraftList, Op::TasksDrafts(ById { id })),

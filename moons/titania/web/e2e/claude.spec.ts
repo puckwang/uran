@@ -336,7 +336,7 @@ test("設定：需要 uran start 的鍵存檔後提示在終端機執行；Envir
   await page.goto("/#/settings/agent");
   await page.getByLabel("記憶體").fill("12g");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
-  await expect(page.getByRole("note")).toHaveText("需要在終端機執行 uran start 才會生效：記憶體。");
+  await expect(page.getByRole("note")).toHaveText("需要重啟才會生效 (「套用並重啟」，或在終端機執行 uran start)：記憶體。");
   // 不需要重啟的鍵：存檔後不提示 (git 作者名稱會重建容器，需要 uran start)
   await page.getByLabel("Image 過舊提醒 (天)").fill("14");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();

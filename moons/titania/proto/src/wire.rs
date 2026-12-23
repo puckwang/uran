@@ -15,8 +15,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
 use crate::admin::{
-    DashboardArgs, Days, HostQuery, LearnApply, LearnStart, LogQuery, RecordQuery, SessionLogout, WebSuppressed,
-    WebView,
+    DashboardArgs, Days, HostQuery, LearnApply, LearnStart, LogQuery, RecordQuery, RestartAct, SessionLogout,
+    WebSuppressed, WebView,
 };
 use crate::agents::{
     AgentFile, AgentSave, ByName, ClaudeAdd, ClaudeAddConfirm, ClaudeRemove, ClaudeSet, DbForwardStart, EnvClaudeEdit,
@@ -434,6 +434,9 @@ pub enum Op {
     EnvClaudeEditStop(ByName),
     EnvClaudeReview(EnvClaudeReview),
     SystemApply(Empty),
+    /// 重啟 core daemon 來套用設定，或取消等待中的重啟
+    SystemRestart(RestartAct),
+    SystemRestartStatus(Empty),
     /// 轉送 Environment 容器內的 port 到主機 (放寬)
     ForwardList(Empty),
     ForwardPorts(Empty),
@@ -596,6 +599,8 @@ impl Op {
             Op::EnvClaudeEditStop(_) => "environments.claude_edit_stop",
             Op::EnvClaudeReview(_) => "environments.claude_review",
             Op::SystemApply(_) => "system.apply",
+            Op::SystemRestart(_) => "system.restart",
+            Op::SystemRestartStatus(_) => "system.restart_status",
             Op::ForwardList(_) => "forward.list",
             Op::ForwardPorts(_) => "forward.ports",
             Op::ForwardStart(_) => "forward.start",
@@ -701,6 +706,7 @@ impl Op {
                 | Op::EnvClaudeEditStop(_)
                 | Op::EnvClaudeReview(_)
                 | Op::SystemApply(_)
+                | Op::SystemRestart(_)
                 | Op::ForwardStart(_)
                 | Op::ForwardDb(_)
                 | Op::ForwardStop(_)
@@ -780,6 +786,7 @@ impl Op {
             | Op::Version(a)
             | Op::ConfigGet(a)
             | Op::SystemStats(a)
+            | Op::SystemRestartStatus(a)
             | Op::AgentsUsage(a)
             | Op::AutoStatus(a)
             | Op::EnvironmentsList(a)
@@ -826,6 +833,7 @@ impl Op {
             Op::EnvClaudeEditStop(a) => serde_json::to_value(a),
             Op::EnvClaudeReview(a) => serde_json::to_value(a),
             Op::SystemApply(a) => serde_json::to_value(a),
+            Op::SystemRestart(a) => serde_json::to_value(a),
             Op::ForwardStart(a) => serde_json::to_value(a),
             Op::ForwardDb(a) => serde_json::to_value(a),
             Op::ForwardStop(a) => serde_json::to_value(a),
@@ -1005,6 +1013,8 @@ impl Request {
             "environments.claude_edit_stop" => Op::EnvClaudeEditStop(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_review" => Op::EnvClaudeReview(args(raw.args).map_err(|e| (Some(id), e))?),
             "system.apply" => Op::SystemApply(args(raw.args).map_err(|e| (Some(id), e))?),
+            "system.restart" => Op::SystemRestart(args(raw.args).map_err(|e| (Some(id), e))?),
+            "system.restart_status" => Op::SystemRestartStatus(args(raw.args).map_err(|e| (Some(id), e))?),
             "forward.list" => Op::ForwardList(args(raw.args).map_err(|e| (Some(id), e))?),
             "forward.ports" => Op::ForwardPorts(args(raw.args).map_err(|e| (Some(id), e))?),
             "forward.start" => Op::ForwardStart(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1450,6 +1460,8 @@ mod tests {
             r#"{"id":26,"op":"environments.claude_edit_stop","actor":"uran","args":{"name":"web"}}"#,
             r#"{"id":27,"op":"environments.claude_review","actor":"uran","args":{"name":"web","apply":true}}"#,
             r#"{"id":28,"op":"system.apply","actor":"uran","args":{}}"#,
+            r#"{"id":28,"op":"system.restart","actor":"uran","args":{"action":"wait"}}"#,
+            r#"{"id":28,"op":"system.restart_status","actor":"uran","args":{}}"#,
             r#"{"id":24,"op":"tasks.transfer","actor":"uran","args":{"id":3,"to":"main"}}"#,
             r#"{"id":24,"op":"tasks.answer","actor":"uran","args":{"question_id":3,"text":"use postgres"}}"#,
             r#"{"id":25,"op":"mirrors.list","actor":"uran","args":{}}"#,
