@@ -2936,6 +2936,7 @@ mod tests {
 
     #[test]
     fn approvals_can_be_decided_once_and_only_while_pending() {
+        let _one = super::super::web_agents::one_forward_test();
         let (_t, c) = ctx();
         let s = Store::open(&c.home).unwrap();
         let task = s.add("t", "", "user").unwrap();
@@ -2972,6 +2973,7 @@ mod tests {
     /// 繞過：拒絕、帶編輯內容、已套用的、不是直接套用的動作 (push) 都不接受
     #[test]
     fn approved_but_unapplied_approvals_can_be_retried() {
+        let _one = super::super::web_agents::one_forward_test();
         let (_t, c) = ctx();
         let mut cfg = Config::load(&c.home).unwrap();
         cfg.agents.insert(

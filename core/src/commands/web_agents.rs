@@ -1694,6 +1694,13 @@ fn permanent_inner(env: Option<&str>, host: u16) -> u16 {
     if env.is_some() { host } else { DB_PORT }
 }
 
+/// 轉送的清單是整個程序共用的：對齊會停止其他測試的 Environment 的轉送，用到清單的測試依序執行
+#[cfg(test)]
+pub(super) fn one_forward_test() -> std::sync::MutexGuard<'static, ()> {
+    static TESTS: Mutex<()> = Mutex::new(());
+    TESTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// 永久轉送最近一次開始不了的原因：(Environment；`None` 為 db, 主機 port) → 原因
 static FORWARD_ERRORS: Mutex<std::collections::BTreeMap<(Option<String>, u16), String>> =
     Mutex::new(std::collections::BTreeMap::new());
@@ -2360,6 +2367,7 @@ mod tests {
     /// forward.stop 從設定移除；停用 db 後對齊時不會再開始
     #[test]
     fn db_forward_needs_the_database_and_is_one_permanent_port() {
+        let _one = one_forward_test();
         let tmp = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
         let mut cfg = Config::with_workspace(Some("/w"));
@@ -2447,6 +2455,7 @@ mod tests {
     /// 改名後的新連線 exec 進新名稱的容器；別的 Environment、db 不變；已停止的沒有指令
     #[test]
     fn renamed_forwards_reach_the_new_container() {
+        let _one = one_forward_test();
         let (a, b) = (fwd("zzold", false, 31890, 3000), fwd("zzother", false, 31891, 3000));
         let (sa, sb) = (a.stop.clone(), b.stop.clone());
         forwards().extend([a, b]);
@@ -2497,6 +2506,7 @@ mod tests {
     /// 永久轉送列為等待中 (`active: false`)，不藏起來；對齊時也不把它當成已在轉送
     #[test]
     fn permanent_forwards_wait_when_another_environment_holds_the_port() {
+        let _one = one_forward_test();
         assert!(serves(false, "a", 31999, Some("a"), 31999));
         for (db, env, port, want, p) in [
             (false, "a", 31999, Some("b"), 31999),
@@ -2631,6 +2641,7 @@ mod tests {
     /// 暫時轉送的主機 port 低於 1024 時拒絕 (proto 已擋，core 再確認)
     #[test]
     fn environment_forwards_are_bound_to_their_environment() {
+        let _one = one_forward_test();
         let tmp = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
         let mut cfg = Config::with_workspace(Some("/w"));
