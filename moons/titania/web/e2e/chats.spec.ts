@@ -543,9 +543,10 @@ test("平行的權限詢問：一起列出、逐個回答、先回答還沒輪�
   await expect(cards).toHaveCount(3);
   await expect(cards.locator(".ch-permit-sec pre")).toHaveText(["npm run lint", "npm run typecheck", "npm run build"]);
   // 還沒輪到的：標明可以先回答，沒有倒數
-  await expect(cards.nth(2)).toContainText("接著要執行 Bash，可以先回答");
+  await expect(cards.nth(2)).toContainText("接著要執行 Bash，可以先允許");
+  await expect(cards.nth(2).getByRole("button", { name: "拒絕" })).toHaveCount(0);
   await expect(cards.locator(".ch-left")).toHaveCount(2);
-  await expect(group.locator(".ch-permits-a")).toContainText("3 個等你回答 · 1 個還沒輪到，可以先回答");
+  await expect(group.locator(".ch-permits-a")).toContainText("3 個等你回答 · 1 個還沒輪到，可以先允許");
   // 拒絕第二個：移回對話中並取得焦點，其他的仍在等
   await cards.nth(1).getByRole("button", { name: "拒絕" }).click();
   await expect(cards).toHaveCount(2);
@@ -562,6 +563,25 @@ test("平行的權限詢問：一起列出、逐個回答、先回答還沒輪�
   await expect(main.getByRole("region", { name: "權限詢問：已允許" })).toHaveCount(2);
   expect(sent.map((x) => (JSON.parse(x) as { allow: boolean }).allow)).toEqual([true, true]);
   await expect(main.locator(".ch-text").last()).toHaveText("測試通過。");
+  await done();
+});
+
+test("平行的權限詢問：連按兩下「允許」不會允許移上來的下一個", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/chats/new");
+  await page.getByRole("textbox", { name: "第一句" }).fill("平行詢問");
+  await page.getByRole("textbox", { name: "第一句" }).press("Enter");
+  const cards = page.getByRole("group", { name: "等你回答的權限詢問" }).locator(".ch-permit.ask");
+  await expect(cards).toHaveCount(3);
+  await cards.first().getByRole("button", { name: "允許" }).click();
+  // 移上來的那一刻 (逐個畫面檢查) 按鈕是停用的，之後才能按
+  const paused = await page.waitForFunction(() => {
+    const c = document.querySelectorAll(".ch-permits .ch-permit.ask");
+    return c.length === 2 ? { off: c[0]!.querySelector<HTMLButtonElement>(".ch-permit-a button")?.disabled } : null;
+  });
+  expect(await paused.jsonValue()).toEqual({ off: true });
+  await expect(cards.first().getByRole("button", { name: "允許" })).toBeEnabled();
   await done();
 });
 

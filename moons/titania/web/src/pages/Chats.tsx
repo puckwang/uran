@@ -81,6 +81,7 @@ import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
 import { nfc } from "../lib/validate";
 import { TICK_MS, useTick } from "../lib/stamp";
+import { useRowGuard } from "../lib/useRowGuard";
 import { useSeen } from "../lib/unread";
 import { modeTags } from "../lib/modes";
 import { useAgentModes } from "../lib/useAgentModes";
@@ -1460,7 +1461,7 @@ const GRANTS: { value: PermitGrant; label: string }[] = [
 /** 詢問的說明：可延長時列出各選項的範圍 */
 export const permitHelp = (grantable: boolean, queued = false) =>
   queued
-    ? "Agent 還在執行前一個，還沒問到這個。先回答後，輪到時內容完全相同才套用；不同就重新詢問。不回答也可以，輪到時再問你。"
+    ? "Agent 還在執行前一個，還沒問到這個。先允許後，輪到時內容完全相同才套用；不同就重新詢問。要拒絕時等輪到再回答 (不想讓它執行就停止回合)。"
     : grantable
     ? "允許、拒絕：只對這一次呼叫。允許 1 小時：這個 Agent 的所有對話。這段對話都允許：最多 24 小時。永久允許：所有 Agent，之後改為通知。10 分鐘沒有回答視為拒絕。"
     : "只對這一次呼叫生效；要一律允許時修改 Agent 的 Tool 權限。10 分鐘沒有回答視為拒絕。";
@@ -1470,8 +1471,11 @@ const GRANT_DONE: Record<PermitGrant, string> = { hour: "已允許 1 小時", ch
 let answeredHere: string | null = null;
 
 /** 還沒回答的權限詢問，集中在對話最後；兩個以上時可以全部允許 */
-function PermitGroup({ permits, busy, onPermit, onPermitAll }: { permits: PermitView[]; busy: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onPermitAll: (requestIds: string[]) => void }) {
+function PermitGroup({ permits, busy: acting, onPermit, onPermitAll }: { permits: PermitView[]; busy: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onPermitAll: (requestIds: string[]) => void }) {
   const [all, setAll] = useState(false);
+  // 回答後下一個移到同一個位置：按鈕暫停一下，連按兩下不會允許還沒看過的
+  const { paused } = useRowGuard(permits.map((p) => p.request_id));
+  const busy = acting || paused;
   const ids = allowable(permits).map((p) => p.request_id);
   const early = permits.filter((p) => p.queued).length;
   const cut = permits.length - ids.length;
@@ -1494,7 +1498,7 @@ function PermitGroup({ permits, busy, onPermit, onPermitAll }: { permits: Permit
           <span>
             <strong>{permits.length} 個等你回答</strong>
             <span className="dim">
-              {early > 0 && ` · ${early} 個還沒輪到，可以先回答`}
+              {early > 0 && ` · ${early} 個還沒輪到，可以先允許`}
               {cut > 0 && ` · ${cut} 個內容太長沒有完整顯示，要個別回答`}
             </span>
           </span>
@@ -1502,7 +1506,7 @@ function PermitGroup({ permits, busy, onPermit, onPermitAll }: { permits: Permit
           {ids.length > 1 && (
             <Btn
               primary
-              busy={busy && all}
+              busy={acting && all}
               disabled={busy}
               onClick={() => {
                 setAll(true);
@@ -1552,7 +1556,7 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
       <div className="ch-permit-h">
         {it.auto === undefined ? (
           <span>
-            {permit?.queued ? "接著要執行" : "要執行"} <strong>{permit ? clean(permit.tool) : it.tool}</strong>{permit?.queued ? "，可以先回答" : " 嗎？"}
+            {permit?.queued ? "接著要執行" : "要執行"} <strong>{permit ? clean(permit.tool) : it.tool}</strong>{permit?.queued ? "，可以先允許" : " 嗎？"}
           </span>
         ) : (
           <span>
@@ -1595,9 +1599,11 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
       )}
       {st === "ask" && permit ? (
         <div className="ch-permit-a">
-          <Btn busy={busy && answer === "deny"} disabled={busy} onClick={() => answerWith(false)}>
-            拒絕
-          </Btn>
+          {!permit.queued && (
+            <Btn busy={busy && answer === "deny"} disabled={busy} onClick={() => answerWith(false)}>
+              拒絕
+            </Btn>
+          )}
           <Btn primary busy={busy && answer === "allow"} disabled={busy} onClick={() => answerWith(true)}>
             允許
           </Btn>

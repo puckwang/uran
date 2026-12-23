@@ -1131,7 +1131,9 @@ pub fn on_waiting(store: &Store, cfg: &Config, c: &Chat, tool: &str, rid: &str) 
                 dlog!("thread {}: {}", c.id, crate::sanitize::terminal_safe(&e.0));
             }
         }
-        None => on_state(store, c, Some(tool)),
+        // 平行的詢問只通知一次
+        None if chat::tell_parent(&c.id) => on_state(store, c, Some(tool)),
+        None => {}
     }
 }
 

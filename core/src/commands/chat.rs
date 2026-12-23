@@ -43,7 +43,7 @@ pub const PERMIT_MS: i64 = 10 * 60_000;
 /// 逾時的權限詢問給 agent 與對話紀錄的說明
 const PERMIT_EXPIRED: &str = "no answer in 10 minutes";
 /// 每個回合最多留幾個還沒取走的回答 (回合或 tool 被中斷時 miranda 不會再來取；超過時丟掉最舊的)
-const MAX_ANSWERED: usize = 16;
+const MAX_ANSWERED: usize = 4 * MAX_ASKS;
 /// `timeout` 在回合時間之外多給的秒數 (daemon 不在時，容器內的回合也會停止)
 const GRACE_SECS: u64 = 30;
 /// `web` 回合的牆上時間最多是時限的幾倍 (等待權限詢問最多不計入 `倍數 - 1` 個時限，見 [`Clock`])
@@ -215,6 +215,10 @@ struct Live {
     asks_open: Vec<Ask>,
     /// 還沒有結果的 tool 呼叫，依輸出的順序
     calls: Vec<Call>,
+    /// 已經問過、還沒有結果的 tool 呼叫的 id：不再先列出 (回答後正在執行)
+    asked: Vec<String>,
+    /// 這段等待期間已通知上一層在等使用者 ([`tell_parent`])
+    told_parent: bool,
 }
 
 impl Live {
@@ -245,10 +249,10 @@ struct Clock {
     paused: Duration,
     /// 權限詢問開始等待的時間 (尚未回答)
     waiting: Option<Instant>,
-    /// 等核准：(核准 id, 開始的時間)；miranda 最多等 [`APPROVAL_WAIT`]，超過的部分計入
+    /// 等核准：(核准 id, 開始的時間)；miranda 每個最多等 [`APPROVAL_WAIT`]，超過的部分計入
     approval: Option<(i64, Instant)>,
-    /// 已處理過的核准 id (同一個核准只扣一次)
-    approval_seen: i64,
+    /// 已處理過、還在等待中的核准 id (同一個核准只扣一次)
+    approval_seen: BTreeSet<i64>,
 }
 
 impl Clock {
@@ -265,7 +269,7 @@ impl Clock {
             paused: Duration::ZERO,
             waiting: None,
             approval: None,
-            approval_seen: 0,
+            approval_seen: BTreeSet::new(),
         }
     }
 
@@ -294,17 +298,19 @@ impl Clock {
         self.waiting = None;
     }
 
-    /// 回合的 session 等待中的核准 (最新的 id；沒有為 None)：開始等的不計入，最多 [`APPROVAL_WAIT`]
-    fn approval_pending(&mut self, pending: Option<i64>) {
-        match (self.approval, pending) {
-            (None, Some(id)) if id > self.approval_seen => self.approval = Some((id, Instant::now())),
-            (Some((id, t)), p) if p != Some(id) => {
-                self.paused = (self.paused + t.elapsed().min(APPROVAL_WAIT)).min(self.pause_cap);
-                self.approval_seen = id;
-                self.approval = None;
-                self.approval_pending(p);
-            }
-            _ => {}
+    /// 回合的 session 等待中的核准 (可以同時有好幾個，決定的先後不拘)：一次算一個，每個最多不計入 [`APPROVAL_WAIT`]；
+    /// 決定了或等滿了就換下一個還沒算過的
+    fn approval_pending(&mut self, pending: &BTreeSet<i64>) {
+        if let Some((id, t)) = self.approval
+            && (!pending.contains(&id) || t.elapsed() >= APPROVAL_WAIT)
+        {
+            self.paused = (self.paused + t.elapsed().min(APPROVAL_WAIT)).min(self.pause_cap);
+            self.approval_seen.insert(id);
+            self.approval = None;
+        }
+        if self.approval.is_none() {
+            let next = pending.iter().find(|id| !self.approval_seen.contains(id));
+            self.approval = next.map(|id| (*id, Instant::now()));
         }
     }
 
@@ -828,6 +834,8 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>) -> Result<()
         pkilled: false,
         asks_open: Vec::new(),
         calls: Vec::new(),
+        asked: Vec::new(),
+        told_parent: false,
     });
     Ok(())
 }
@@ -1133,7 +1141,7 @@ fn tick(ctx: &Context) {
         .filter(|l| l.clock.pause_cap > Duration::ZERO)
         .map(|l| (l.agent.clone(), l.session.clone()))
         .collect();
-    let pending: BTreeMap<String, Option<i64>> = if watched.is_empty() {
+    let pending: BTreeMap<String, BTreeSet<i64>> = if watched.is_empty() {
         BTreeMap::new()
     } else {
         Store::open(&ctx.home)
@@ -1142,8 +1150,8 @@ fn tick(ctx: &Context) {
                     .into_iter()
                     .filter_map(|(agent, session)| {
                         let list = s.approvals_of_session(&agent, &session).ok()?;
-                        let id = list.iter().filter(|a| a.2 == "pending").map(|a| a.0).max();
-                        Some((session, id))
+                        let ids = list.iter().filter(|a| a.2 == "pending").map(|a| a.0).collect();
+                        Some((session, ids))
                     })
                     .collect()
             })
@@ -1154,7 +1162,7 @@ fn tick(ctx: &Context) {
         let mut keep = Vec::new();
         for mut l in std::mem::take(&mut rt.live) {
             if let Some(p) = pending.get(&l.session) {
-                l.clock.approval_pending(*p);
+                l.clock.approval_pending(p);
             }
             let mut late = false;
             for ask in l.asks_open.iter_mut().filter(|a| a.waiting() && now >= a.expires_ms) {
@@ -1436,7 +1444,11 @@ pub fn bind_hash(chat: &str, turn: i64, tool: &str, input: &Value) -> String {
 fn sync_waiting(store: &Store, chat: &str) -> Result<Option<Chat>> {
     static ORDER: Mutex<()> = Mutex::new(());
     let _one = ORDER.lock().unwrap_or_else(|e| e.into_inner());
-    let waiting = rt().live.iter().any(|l| l.chat == chat && l.waiting());
+    let waiting = rt().live.iter_mut().filter(|l| l.chat == chat).any(|l| {
+        let w = l.waiting();
+        l.told_parent &= w;
+        w
+    });
     let state = store.chat(chat)?.map(|c| c.state);
     match (waiting, state) {
         (true, Some(chats::State::Waiting)) => store.chat(chat),
@@ -1444,6 +1456,13 @@ fn sync_waiting(store: &Store, chat: &str) -> Result<Option<Chat>> {
         (false, Some(chats::State::Waiting)) => store.chat_transition(chat, Transition::Answered).map(Some),
         (false, _) => Ok(None),
     }
+}
+
+/// 要通知上一層「在等使用者」時：這段等待期間的第一次才為 true (平行的詢問不重複通知)
+pub fn tell_parent(chat: &str) -> bool {
+    let mut rt = rt();
+    let told = rt.live.iter_mut().find(|l| l.chat == chat).map(|l| &mut l.told_parent);
+    told.is_none_or(|t| !std::mem::replace(t, true))
 }
 
 /// 一次 tool 呼叫的詢問 (還沒有回答)
@@ -1513,6 +1532,7 @@ fn note_calls(chat: &str, turn: i64, line: &str) {
         });
     }
     l.calls.retain(|c| !ended.contains(&c.id));
+    l.asked.retain(|id| !ended.contains(id));
     l.asks_open
         .retain(|a| !a.queued || a.tool_use_id.as_ref().is_none_or(|id| !ended.contains(id)));
     queue_calls(l);
@@ -1532,11 +1552,11 @@ fn queue_calls(l: &mut Live) {
         };
         let (parent, class) = (&l.calls[at].parent, crate::permits::prompt_class(&a.tool, &a.input));
         for c in &l.calls[at + 1..] {
-            let known = l
-                .asks_open
-                .iter()
-                .chain(&add)
-                .any(|x| x.tool_use_id.as_deref() == Some(c.id.as_str()));
+            let known = l.asked.contains(&c.id)
+                || l.asks_open
+                    .iter()
+                    .chain(&add)
+                    .any(|x| x.tool_use_id.as_deref() == Some(c.id.as_str()));
             if !known
                 && c.parent == *parent
                 && c.tool == a.tool
@@ -1606,6 +1626,12 @@ pub fn permit_ask(
         }
         l.trim_answered();
         let id = tool_use_id.map(str::to_string);
+        if let Some(id) = &id {
+            if l.asked.len() >= MAX_CALLS {
+                l.asked.remove(0);
+            }
+            l.asked.push(id.clone());
+        }
         // 選擇題：不等使用者，直接拒絕 (WebUI 由 tool 呼叫的紀錄顯示選項)；不改對話狀態、不發權限詢問的事件
         if tool == ASK_USER_QUESTION {
             let request_id = new_uuid()?;
@@ -1806,6 +1832,10 @@ fn answer(
         // 先列出的還沒開始計時
         if a.answer.is_some() || (!a.queued && time::now_ms() >= a.expires_ms) {
             return Err("the permission prompt was already answered or expired".into());
+        }
+        // 先列出的不一定會問到 (規則允許時直接執行)，拒絕不保證有效：輪到時才能拒絕
+        if a.queued && !allow {
+            return Err("Claude has not asked about this call yet, so it can only be allowed in advance".into());
         }
         a.answer = Some(allow);
         if by.is_some() && !allow {
@@ -2776,32 +2806,46 @@ exit 1"#,
         // 跑了 305 分鐘，正在等核准 #7 已 8 分鐘 → 計入 297
         let mut c = Clock::new(300, true);
         c.started = ago(305 * 60);
-        c.approval_pending(Some(7));
+        let ids = |x: &[i64]| x.iter().copied().collect::<BTreeSet<i64>>();
+        c.approval_pending(&ids(&[7]));
         c.approval = Some((7, ago(8 * 60)));
         assert!(near(c.used(), 297), "{:?}", c.used());
         // 等了 25 分鐘：只扣 10 分鐘 → 計入 295
         c.approval = Some((7, ago(25 * 60)));
         assert!(near(c.used(), 295), "{:?}", c.used());
         // 決定了 (沒有等待中的)：扣的 10 分鐘留下
-        c.approval_pending(None);
+        c.approval_pending(&ids(&[]));
         assert!(c.approval.is_none() && near(c.paused, 10));
         // 同一個核准又出現 (例如讀到舊的狀態)：不再扣
-        c.approval_pending(Some(7));
+        c.approval_pending(&ids(&[7]));
         assert!(c.approval.is_none());
         // 下一個核准 #8：換成新的等待
-        c.approval_pending(Some(8));
+        c.approval_pending(&ids(&[8]));
         assert_eq!(c.approval.map(|a| a.0), Some(8));
         c.approval = Some((8, ago(3 * 60)));
-        c.approval_pending(Some(9));
+        c.approval_pending(&ids(&[9]));
         assert_eq!(c.approval.map(|a| a.0), Some(9));
         assert!(near(c.paused, 13));
+        // 同時有好幾個：先決定較新的，等較早的仍不計入；等滿 10 分鐘的不再擋著其他的
+        let mut c = Clock::new(300, true);
+        c.approval_pending(&ids(&[1, 2, 3]));
+        c.approval_pending(&ids(&[1, 2]));
+        assert_eq!(c.approval.map(|a| a.0), Some(1));
+        c.approval = Some((1, ago(4 * 60)));
+        c.approval_pending(&ids(&[2]));
+        assert!(c.approval.map(|a| a.0) == Some(2) && near(c.paused, 4));
+        c.approval = Some((2, ago(25 * 60)));
+        c.approval_pending(&ids(&[2, 4]));
+        assert!(c.approval.map(|a| a.0) == Some(4) && near(c.paused, 14));
+        c.approval_pending(&ids(&[2]));
+        assert!(c.approval.is_none() && near(c.paused, 14));
         // Auto：不扣
         let mut c = Clock::new(15, false);
         c.started = ago(16 * 60);
-        c.approval_pending(Some(1));
+        c.approval_pending(&ids(&[1]));
         c.approval = Some((1, ago(5 * 60)));
         assert!(c.over());
-        c.approval_pending(None);
+        c.approval_pending(&ids(&[]));
         assert_eq!(c.paused, Duration::ZERO);
     }
 
@@ -3305,7 +3349,11 @@ exit 1"#,
         let state = s.chat(&c.id).unwrap().unwrap().state;
         assert_eq!(state, State::Waiting, "the first is still open");
         for cmd in ["five", "six", "seven"] {
-            answer(&queued(cmd), cmd != "seven").unwrap();
+            // 還沒問到的不能先拒絕 (不一定會問到，拒絕不保證有效)，拒絕失敗後仍可以允許
+            assert!(answer(&queued(cmd), false).is_err());
+            if cmd != "seven" {
+                answer(&queued(cmd), true).unwrap();
+            }
         }
         answer(&first, true).unwrap();
         assert_eq!(poll(&first)["behavior"], "allow");
@@ -3328,8 +3376,13 @@ exit 1"#,
         ] {
             assert_eq!(poll(&ask(id, tool, input)), json!({"pending": true}), "{id:?} {tool}");
         }
-        // 先拒絕的也套用
-        assert_eq!(poll(&ask(Some("t7"), "Bash", bash("seven")))["behavior"], "deny");
+        // 沒有先回答的照常詢問；回答後正在執行的，不因為其他詢問還在等而再列出
+        let seven = ask(Some("t7"), "Bash", bash("seven"));
+        assert_eq!(poll(&seven), json!({"pending": true}));
+        answer(&seven, true).unwrap();
+        assert_eq!(poll(&seven)["behavior"], "allow");
+        note_calls(&c.id, 1, &called(Some("sub"), &[("s2", "Read", json!({}))]));
+        assert!(pending_permits() > 0 && views().iter().all(|p| !p.queued && !p.input.contains("seven")));
         stop(&c.id, None);
         settle(&f, &c.id);
         // 先回答的在對話中有詢問與回答
@@ -3370,6 +3423,12 @@ exit 1"#,
         let last = v.last().unwrap();
         assert!(last.truncated && last.input.len() <= PERMIT_BRIEF && last.sha256.len() == 64);
         assert!(serde_json::to_string(&v).unwrap().len() < 128 * 1024);
+        // 上一層：平行的詢問只通知一次，全部回答後又有新的詢問才再通知
+        assert!(!tell_parent(&c.id), "told when the first prompt was asked");
+        for p in views() {
+            permit_answer(&f.ctx.home, &c.id, &p.request_id, true).unwrap();
+        }
+        assert!(tell_parent(&c.id));
         stop(&c.id, None);
         settle(&f, &c.id);
     }
