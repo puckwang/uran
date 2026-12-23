@@ -807,6 +807,12 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         })
         || connector_loosened(&old.gitlab, &new.gitlab)
         || connector_loosened(&old.github.view(), &new.github.view())
+        || github_pat_returned(old, new)
+}
+
+/// 關閉 GitHub connector：有 `github` 秘密時，agent 又拿得到這個 PAT
+fn github_pat_returned(old: &Config, new: &Config) -> bool {
+    old.github.enabled && !new.github.enabled
 }
 
 /// connector (`[gitlab]`、`[github]`) 的放寬
@@ -876,6 +882,8 @@ pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
         "makes the bot's comments visible to everyone who can see the merge request or issue (not only project members)"
     } else if new.gitlab != old.gitlab {
         "widens what the GitLab connector may read or post"
+    } else if github_pat_returned(old, new) {
+        "gives the stored `github` token (if any) back to the agents, whose pushes with it are not scanned or approved"
     } else if new.github.public_repos == "allow" && old.github.public_repos != "allow" {
         "lets agents push and open pull requests in public GitHub repositories without asking (everyone can see them at once)"
     } else if new.github != old.github {
@@ -2151,7 +2159,6 @@ mod tests {
             ("github.public_repos", "ask"),
             ("github.allow.create_pr", "false"),
             ("github.approval.create_pr", "ask"),
-            ("github.enabled", "false"),
         ] {
             let new = apply_set(&on, k, Some(v)).unwrap();
             assert!(!loosening(&on, &new), "{k}={v}");
@@ -2159,6 +2166,9 @@ mod tests {
                 assert!(loosening(&new, &on), "{k}: undoing it");
             }
         }
+        // 關閉後 agent 又拿得到 PAT
+        let off = apply_set(&on, "github.enabled", Some("false")).unwrap();
+        assert!(loosening(&on, &off) && loosening_what(&on, &off).contains("`github` token"));
         for (k, v) in [
             ("github.app_id", "-1"),
             ("github.app_id", "x"),

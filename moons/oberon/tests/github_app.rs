@@ -352,6 +352,22 @@ async fn ci_changes_need_approval_and_a_wider_token() {
         .await
         .unwrap();
 
+    // workflow 把 repo 放到子目錄、大小寫不同：一樣要核准
+    for used in ["./src/tools/act", "./Tools/Act"] {
+        let bare = w.tmp.path().join("state/repos/acme/app.git");
+        let other = w.tmp.path().join("other");
+        let _ = std::fs::remove_dir_all(&other);
+        sh(w.tmp.path(), &["clone", "-q", bare.to_str().unwrap(), "other"]);
+        let yaml = format!("jobs:\n  a:\n    steps:\n      - uses: {used}\n");
+        let base = commit(&other, &[(".github/workflows/ci.yml", &yaml)], "wf");
+        sh(&other, &["push", "-q", "origin", "main"]);
+        sh(&repo, &["fetch", "-q", other.to_str().unwrap(), "main"]);
+        sh(&repo, &["checkout", "-q", "-B", "uran/sub", &base]);
+        commit(&repo, &[("tools/act/run.sh", used)], "act");
+        let out = w.push(PRIVATE, "acme/app", "uran/sub", json!({})).await.unwrap();
+        assert_eq!(out["ci_files"], json!(["tools/act/run.sh"]), "{used}: {out}");
+    }
+
     sh(&repo, &["checkout", "-q", "-b", "uran/wf", "origin/main"]);
     // 同一次把 action 的引用拿掉並修改它：以新舊兩個版本判斷
     commit(

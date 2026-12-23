@@ -76,6 +76,13 @@ pub fn local_uses(yaml: &str) -> Refs {
     out
 }
 
+/// `uses: ./<used>` 是否指到 repo 的目錄 `dir`。不分大小寫 (Windows、macOS 的 runner)；`used` 可以多一段前綴
+/// (`actions/checkout` 以 `path` 放在子目錄)
+fn points_to(used: &str, dir: &str) -> bool {
+    let (used, dir) = (used.to_ascii_lowercase(), dir.to_ascii_lowercase());
+    used == dir || !dir.is_empty() && used.strip_suffix(&dir).is_some_and(|r| r.ends_with('/'))
+}
+
 /// `rev` 的 workflow 與它們引用的本機 action (含 action 再引用的)
 pub async fn refs(git: &Git, dir: &Path, rev: &str) -> Result<Refs, String> {
     let paths = git.paths(dir, rev, MAX_PATHS).await?;
@@ -96,16 +103,18 @@ pub async fn refs(git: &Git, dir: &Path, rev: &str) -> Result<Refs, String> {
             continue;
         };
         let found = local_uses(&text);
-        for d in found.dirs.difference(&out.dirs) {
-            let inside = |p: &&String| {
-                action_file(p)
-                    && match p.rsplit_once('/') {
-                        Some((parent, _)) => parent == d,
-                        None => d.is_empty(),
-                    }
-            };
-            queue.extend(paths.iter().filter(inside).filter(|p| seen.insert(p)));
+        let new: Vec<&String> = found.dirs.difference(&out.dirs).collect();
+        let mut dirs = BTreeSet::new();
+        for p in paths.iter().filter(|p| action_file(p)) {
+            let dir = p.rsplit_once('/').map_or("", |(d, _)| d);
+            if new.iter().any(|d| points_to(d, dir)) {
+                dirs.insert(dir.to_string());
+                if seen.insert(p) {
+                    queue.push(p);
+                }
+            }
         }
+        out.dirs.extend(dirs);
         out.merge(found);
     }
     // 看不出引用了哪些：repo 裡的 action 都當作有引用
@@ -126,9 +135,7 @@ pub fn touches(files: &[String], refs: &Refs) -> Vec<String> {
                 || lower_starts(f, ACTIONS)
                 || action_file(f) && (refs.incomplete || refs.dirs.contains(""))
                 || refs.dirs.iter().any(|d| {
-                    !d.is_empty()
-                        && f.strip_prefix(d.as_str())
-                            .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+                    !d.is_empty() && lower_starts(f, d) && matches!(f.as_bytes().get(d.len()), None | Some(b'/'))
                 })
         })
         .cloned()
@@ -183,6 +190,21 @@ mod tests {
     }
 
     #[test]
+    fn actions_are_found_through_a_checkout_folder() {
+        for (used, dir, yes) in [
+            ("tools/act", "tools/act", true),
+            ("Tools/ACT", "tools/act", true),
+            ("src/tools/act", "tools/act", true),
+            ("xtools/act", "tools/act", false),
+            ("tools", "tools/act", false),
+            ("src", "", false),
+            ("", "", true),
+        ] {
+            assert_eq!(points_to(used, dir), yes, "{used} {dir}");
+        }
+    }
+
+    #[test]
     fn ci_files_include_workflows_and_referenced_actions() {
         let mut r = local_uses("uses: ./tools/act\n");
         let files = v(&[
@@ -206,6 +228,8 @@ mod tests {
                 "tools/act"
             ])
         );
+        // 大小寫不同的同一個目錄 (Windows、macOS 的 runner)
+        assert_eq!(touches(&v(&["Tools/Act/x", "tools/actx/y"]), &r), v(&["Tools/Act/x"]));
         r.incomplete = true;
         assert!(touches(&files, &r).contains(&"other/action.yml".to_string()));
         assert_eq!(
