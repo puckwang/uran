@@ -148,20 +148,20 @@ test("設定的層級：每個編輯 CLAUDE.md、settings.json 的地方都有 (
     await expect(g.locator("ol")).toHaveCount(0);
   };
   await page.goto("/#/settings/claude/memory");
-  await check("CLAUDE.md 設定的層級", "設定的層級 · 第 2 層 (共 5 層)：全域", "~/.uran/claude/CLAUDE.md", 5);
+  await check("CLAUDE.md 設定的層級", "第 2 層 (共 5 層)：全域", "~/.uran/claude/CLAUDE.md", 5);
   const g = page.getByRole("group", { name: "CLAUDE.md 設定的層級" });
   await g.getByRole("button", { name: "層級說明" }).click();
   await expect(g).toContainText("CLAUDE.md (全部載入，後面的補充前面的)");
   await expect(g.locator("ol > li .layers-name")).toHaveText(["Managed", "全域", "環境", "Agent", "repo 內的"]);
   await page.goto("/#/settings/claude/settings");
-  await check("settings.json 設定的層級", "設定的層級 · 第 3 層 (共 3 層)：全域 + 環境合併 · 全域的部分", "環境覆蓋全域", 3);
+  await check("settings.json 設定的層級", "第 3 層 (共 3 層)：全域 + 環境合併 · 全域的部分", "環境覆蓋全域", 3);
   await page.goto("/#/environments/web");
-  await check("CLAUDE.md 設定的層級", "設定的層級 · 第 3 層 (共 5 層)：環境", "~/.uran/environments/web/CLAUDE.md = 容器內 ~/.claude/CLAUDE.md", 5);
-  await check("settings.json 設定的層級", "設定的層級 · 第 3 層 (共 3 層)：全域 + 環境合併 · 環境的部分", "permissions 清單合併", 3);
+  await check("CLAUDE.md 設定的層級", "第 3 層 (共 5 層)：環境", "~/.uran/environments/web/CLAUDE.md = 容器內 ~/.claude/CLAUDE.md", 5);
+  await check("settings.json 設定的層級", "第 3 層 (共 3 層)：全域 + 環境合併 · 環境的部分", "permissions 清單合併", 3);
   await page.goto("/#/agents/main?section=claude");
-  await check("CLAUDE.md 設定的層級", "設定的層級 · 第 4 層 (共 5 層)：Agent", "/workspace/main/CLAUDE.md", 5);
+  await check("CLAUDE.md 設定的層級", "第 4 層 (共 5 層)：Agent", "/workspace/main/CLAUDE.md", 5);
   await page.goto("/#/agents/main?section=permissions");
-  await check("settings.json 設定的層級", "設定的層級 · 第 2 層 (共 3 層)：Agent 的 Tool 權限", "--settings，只有 permissions", 3);
+  await check("settings.json 設定的層級", "第 2 層 (共 3 層)：Agent 的 Tool 權限", "--settings，只有 permissions", 3);
   const s = page.getByRole("group", { name: "settings.json 設定的層級" });
   await s.getByRole("button", { name: "層級說明" }).click();
   await expect(s).toContainText("值：上面的優先；權限：任何一層 deny > ask > allow");
@@ -206,7 +206,7 @@ test("Environment 的 Claude 設定：CLAUDE.md、settings.json 各自儲存 (�
   const sec = page.getByRole("region", { name: "Claude 設定" });
   await expect(sec.getByRole("status", { name: "讓 Agent 修改" })).toContainText("關閉");
   // 說明放在 ⓘ：每個檔案的標題旁
-  await expect(sec.locator(".set-info-tip").first()).toContainText("新的 session 立即生效");
+  await expect(sec.getByRole("button", { name: "CLAUDE.md 的說明" })).toHaveAttribute("data-tip", /新的 session/);
   // 表單改到一半，另外儲存 CLAUDE.md：表單的修改保留
   const form = page.getByRole("form", { name: "環境設定" });
   await form.getByRole("textbox", { name: "網域", exact: true }).fill("a.example.com");
@@ -248,7 +248,8 @@ test("讓 Agent 修改：放寬的確認 (警示與事實)、等待開始可取�
   await page.goto("/#/environments/web");
   const sec = page.getByRole("region", { name: "Claude 設定" });
   const st = sec.getByRole("status", { name: "讓 Agent 修改" });
-  await st.getByRole("button", { name: "讓 Agent 修改" }).click();
+  await expect(st.getByRole("button", { name: "讓 Agent 修改的說明" })).toHaveAttribute("data-tip", /結束後由你看過差異/);
+  await st.getByRole("button", { name: "開始" }).click();
   const dlg = page.getByRole("dialog", { name: "讓 Agent 修改 web 的 Claude 設定" });
   await expect(dlg.locator(".lz-warn")).toHaveText("期間內 web 的 agent 可以修改 ~/.claude/CLAUDE.md 與 settings.json。");
   await expect(dlg.locator(".risk-facts dt")).toHaveText(["生效時機", "期間", "結束後", "可能的影響"]);
@@ -267,7 +268,7 @@ test("讓 Agent 修改：放寬的確認 (警示與事實)、等待開始可取�
   // 期間不能編輯
   await expect(sec.getByRole("textbox", { name: "環境的 CLAUDE.md" })).toBeDisabled();
   await expect(sec.getByRole("textbox", { name: "環境的 settings.json" })).toBeDisabled();
-  await expect(sec).toContainText("Agent 修改期間無法在這裡編輯");
+  await expect(sec).toContainText("結束並檢視後才能編輯");
   // 還沒開始：結束 = 取消
   await st.getByRole("button", { name: "結束" }).click();
   await expect(st).toContainText("關閉");
@@ -280,7 +281,7 @@ test("讓 Agent 修改：放寬的確認 (警示與事實)、等待開始可取�
   await st.getByRole("button", { name: "結束" }).click();
   expect((await stop).postDataJSON()).toEqual({ name: "web" });
   await expect(st).toContainText("等待 session 結束後收回");
-  await expect(st.getByRole("button")).toHaveCount(0);
+  await expect(st.locator("button:not(.set-info-btn)")).toHaveCount(0);
   await done();
 });
 
@@ -302,7 +303,7 @@ test("檢視 Agent 的修改：前後並排的差異、高風險的欄位標示�
   await expect(m.locator(".ec-after .add")).toHaveText(["", "- 用 pnpm 而不是 npm"]);
   await expect(review.locator(".ec-lost li")).toHaveText(["~/.claude/agents/helper.md (只接受 CLAUDE.md 與 settings.json)", "<img src=x onerror=alert(1)>�"]);
   await expect(sec.getByRole("textbox", { name: "環境的 CLAUDE.md" })).toBeDisabled();
-  await expect(sec).toContainText("檢視 Agent 的修改 (套用或捨棄) 後才能編輯");
+  await expect(sec).toContainText("先套用或捨棄 Agent 的修改，才能編輯");
   await expect(review.getByRole("button", { name: "套用" })).toHaveClass(/\bok\b/);
   // 套用：高風險要確認，取消不送出
   await review.getByRole("button", { name: "套用" }).click();
@@ -330,13 +331,13 @@ test("檢視 Agent 的修改：前後並排的差異、高風險的欄位標示�
   await done();
 });
 
-test("設定：需要 uran start 的鍵存檔後提示在終端機執行；Environment 的編輯頁提示到系統套用", async ({ page }) => {
+test("設定：要重啟的鍵存檔後顯示橫幅，其他鍵不提示；Environment 的編輯頁不提示", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   await page.goto("/#/settings/agent");
   await page.getByLabel("記憶體").fill("12g");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
-  await expect(page.getByRole("note")).toHaveText("需要重啟才會生效 (「套用並重啟」，或在終端機執行 uran start)：記憶體。");
+  await expect(page.getByRole("region", { name: "套用並重啟" })).toContainText("有設定要重啟才會生效");
   // 不需要重啟的鍵：存檔後不提示 (git 作者名稱會重建容器，需要 uran start)
   await page.getByLabel("Image 過舊提醒 (天)").fill("14");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();

@@ -41,7 +41,7 @@ export const PERMISSION_MODE_OPTIONS = [
 ] as const;
 
 export const PERMISSION_MODE_HELP =
-  "session 與任務回合的 permissions.defaultMode，下一個 session 生效。任務回合要詢問的操作在對話中詢問你，不受信任的任務一律拒絕；plan 時只能提出計畫、不能改檔。bypassPermissions 一律禁用。";
+  "Agent 做事前要不要先問你，下一個 session 生效。\n任務要問你的操作會在對話中詢問；不受信任的任務一律拒絕。\nplan 只能提出計畫，不能改檔。bypassPermissions 不能用。";
 
 /** 選單的值 → API 的值 (空字串為 null) */
 export function parsePermissionMode(s: string): string | null {

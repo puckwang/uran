@@ -40,7 +40,7 @@ test("加入 SSH 主機、看公鑰、移除", async ({ page }) => {
   await login(page);
   await page.goto("/#/environments/default");
   const sec = page.getByRole("region", { name: "SSH 登入" });
-  await expect(sec).toContainText("還不能用 SSH 登入任何主機");
+  await expect(sec).toContainText("沒有主機");
   await sec.getByRole("button", { name: "加入主機" }).click();
   const dlg = page.getByRole("dialog", { name: "加入 SSH 主機" });
   await expect(dlg.getByLabel("登入帳號")).toBeFocused();
@@ -101,6 +101,6 @@ test("加入 SSH 主機、看公鑰、移除", async ({ page }) => {
   const ask = page.getByRole("dialog", { name: "移除 SSH 登入" });
   await expect(ask).toContainText("authorized_keys");
   await ask.getByRole("button", { name: "移除" }).click();
-  await expect(sec).toContainText("還不能用 SSH 登入任何主機");
+  await expect(sec).toContainText("沒有主機");
   await done();
 });

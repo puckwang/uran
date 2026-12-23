@@ -18,9 +18,9 @@ import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 
 const HELP = {
-  time: "主機的當地時間。主機睡眠或 uran 沒有執行時不會跑，之後依「錯過時補跑一次」處理。",
-  cron: "分 時 日 月 星期，用空白分開。例：*/30 9-18 * * 1-5 為平日 9 到 18 點每 30 分鐘。星期 0 與 7 都是星期日；日與星期都有限制時，符合一個就執行。",
-  text: "每次執行時送給 Agent 的內容。Agent 看不到之前的對話 (除非接續同一段)，要寫完整。最多 8 KiB。",
+  time: "主機的當地時間。主機睡眠或 uran 沒執行時不會跑。",
+  cron: "分 時 日 月 星期，用空白分開。星期 0 與 7 都是星期日。\n例：*/30 9-18 * * 1-5 為平日 9 到 18 點每 30 分鐘。\n日與星期都有限制時，符合一個就執行。",
+  text: "每次執行時送給 Agent。開新對話時，它看不到之前的內容，要寫完整。最多 8 KiB。",
 };
 
 type Editing = { id: number | null; from: ScheduleForm };
@@ -39,9 +39,6 @@ export function Schedules() {
   return (
     <div className="page">
       <div className="title">
-        <span className="title-ic">
-          <Icon name="clock" />
-        </span>
         <h1>排程</h1>
         <span className="sp" />
         <Btn primary onClick={() => setEdit({ id: null, from: EMPTY_SCHEDULE })}>

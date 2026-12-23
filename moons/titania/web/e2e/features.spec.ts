@@ -869,15 +869,15 @@ test("Claude 設定：Skill 與 Plugin 從 GitHub 或 GitLab 新增 (先預覽�
 
   // 前端先檢查格式 (分支名稱、本機路徑)
   await card.getByRole("button", { name: "新增" }).click();
-  await dialog.getByLabel("來源").fill("github:o/r@main/skills/x");
+  await dialog.getByLabel("來源", { exact: true }).fill("github:o/r@main/skills/x");
   await dialog.getByRole("button", { name: "取得並預覽" }).click();
   await expect(dialog).toContainText("@ 後要是完整的 40 字元小寫 SHA；分支或 tag 請用 :<分支>");
-  await dialog.getByLabel("來源").fill("~/skills/x");
+  await dialog.getByLabel("來源", { exact: true }).fill("~/skills/x");
   await dialog.getByRole("button", { name: "取得並預覽" }).click();
   await expect(dialog).toContainText("來源要是 https:// 網址、github:、gitlab: 或 <plugin>@<marketplace>");
 
   // GitLab 的 skill：預覽 → 加入
-  await dialog.getByLabel("來源").fill(`gitlab:g/p@${sha}/skills/review`);
+  await dialog.getByLabel("來源", { exact: true }).fill(`gitlab:g/p@${sha}/skills/review`);
   await dialog.getByRole("button", { name: "取得並預覽" }).click();
   await expect(dialog.getByLabel("檔案")).toContainText("skills/review/SKILL.md");
   await dialog.getByRole("button", { name: "加入", exact: true }).click();
@@ -887,7 +887,7 @@ test("Claude 設定：Skill 與 Plugin 從 GitHub 或 GitLab 新增 (先預覽�
 
   // 放了多個 Skill 的資料夾：一次全部加入；有二進位檔時要輸入來源的 repo
   await card.getByRole("button", { name: "新增" }).click();
-  await dialog.getByLabel("來源").fill("github:acme/kit:main/skills");
+  await dialog.getByLabel("來源", { exact: true }).fill("github:acme/kit:main/skills");
   await dialog.getByRole("button", { name: "取得並預覽" }).click();
   await expect(dialog).toContainText("有 1 個二進位檔，uran 無法顯示內容");
   await expect(dialog).toContainText("新增 2 個");
@@ -906,7 +906,7 @@ test("Claude 設定：Skill 與 Plugin 從 GitHub 或 GitLab 新增 (先預覽�
 
   // 帶 hook 的 plugin：輸入來源的 repo 才能加入 (yes、大小寫不同都不行)
   await card.getByRole("button", { name: "新增" }).click();
-  await dialog.getByLabel("來源").fill(`github:acme/kit@${sha}/plugins/hooked`);
+  await dialog.getByLabel("來源", { exact: true }).fill(`github:acme/kit@${sha}/plugins/hooked`);
   await dialog.getByRole("button", { name: "取得並預覽" }).click();
   await expect(dialog).toContainText("會在每個 agent 容器內執行程式");
   await expect(dialog).toContainText("plugin 的 hook (hooks/hooks.json)");
@@ -926,7 +926,7 @@ test("Claude 設定：Skill 與 Plugin 從 GitHub 或 GitLab 新增 (先預覽�
 
   // 伺服器的錯誤顯示在對話框內
   await card.getByRole("button", { name: "新增" }).click();
-  await dialog.getByLabel("來源").fill(`gitlab:g/p@${sha}/skills/not-found`);
+  await dialog.getByLabel("來源", { exact: true }).fill(`gitlab:g/p@${sha}/skills/not-found`);
   await dialog.getByRole("button", { name: "取得並預覽" }).click();
   await expect(dialog).toContainText("no files at this path and commit");
   await dialog.getByRole("button", { name: "取消" }).click();
@@ -958,7 +958,7 @@ test("Claude 設定：以固定 commit 加入的項目顯示來源，可「換 c
 
   await card.getByRole("button", { name: "換 commit：plugins/review-kit" }).click();
   const dialog = page.getByRole("dialog", { name: "換 commit：plugins/review-kit" });
-  const input = dialog.getByLabel("來源");
+  const input = dialog.getByLabel("來源", { exact: true });
   await expect(input).toHaveValue(source);
   // 開啟時選取 SHA：直接貼上就換掉
   await expect(input).toBeFocused();
@@ -982,7 +982,7 @@ test("Claude 設定：以固定 commit 加入的項目顯示來源，可「換 c
   await card.getByRole("button", { name: "換 commit：plugins/review-kit" }).click();
   await dialog.getByRole("button", { name: "取消" }).click();
   await card.getByRole("button", { name: "新增" }).click();
-  await expect(page.getByRole("dialog", { name: "新增 Skill、Rule 或 Plugin" }).getByLabel("來源")).toHaveValue("");
+  await expect(page.getByRole("dialog", { name: "新增 Skill、Rule 或 Plugin" }).getByLabel("來源", { exact: true })).toHaveValue("");
   await done();
 });
 
@@ -998,7 +998,7 @@ test("Claude 設定：貼網址或分支 (預覽顯示解析出的 commit)、可
 
   // 網址：預覽顯示固定到的 commit；清單顯示追蹤的分支
   await card.getByRole("button", { name: "新增" }).click();
-  await dialog.getByLabel("來源").fill("https://github.com/acme/kit/tree/main/skills/lint");
+  await dialog.getByLabel("來源", { exact: true }).fill("https://github.com/acme/kit/tree/main/skills/lint");
   await dialog.getByRole("button", { name: "取得並預覽" }).click();
   await expect(dialog).toContainText(`github:acme/kit@${e40}/skills/lint`);
   await dialog.getByRole("button", { name: "加入", exact: true }).click();
@@ -1240,8 +1240,8 @@ test("任務頁：說明與流程列、類型、來源、對話欄；Thread 的�
   // 說明收在 ⓘ (不另佔一列)；自動接單是流程的第一格，連到設定
   await expect(ov.locator(".callout, .msgbar")).toHaveCount(0);
   await ov.getByRole("button", { name: "任務的說明" }).focus();
-  await expect(page.locator(".tip-layer")).toContainText("每個任務是一件交給 Agent 的工作 (MR、Issue 或自訂)");
-  await expect(page.locator(".tip-layer")).toContainText("你在對話中 clone、push 的 repo 不列在這裡");
+  await expect(page.locator(".tip-layer")).toContainText("各由一段對話執行");
+  await expect(page.locator(".tip-layer")).toContainText("clone、push 的 repo 不算任務");
   const flow = ov.getByRole("list", { name: "流程" }).locator("> li");
   await expect(flow).toHaveCount(6);
   await expect(flow.nth(0)).toContainText("自動接單");

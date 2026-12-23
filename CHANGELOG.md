@@ -87,6 +87,8 @@
 - 每個 Environment 的永久轉送上限由 8 個調高為 16 個。超過 8 個後不能降回舊版 (舊版讀不了設定)
 - Agent 內建的 Node.js 由 22 升級為 26 (目前的 LTS)
 - agent image 內建 `gcc`、`libc6-dev`、`libatomic1`
+- WebUI 各頁精簡：說明段落收進欄位或標題旁的 ⓘ 並改寫，先寫做什麼與預設；拿掉頁面標題的圖示、只有一頁時的換頁鈕、「沒有變更」。工作模式的三張說明卡與 Agent 頁模式卡的說明也改成 ⓘ
+- WebUI 設定頁儲存要重啟的設定後，只以上方的「套用並重啟」橫幅提示一次，不再另外列一行
 
 ### Security
 - `read_mr`、`mr_versions` 的 diff、`search_code`、`read_reports` 的憑證改為 `[redacted: 類別]`，並以 `redacted` 列出檔案:行與類別，agent 仍能指出哪裡有金鑰；主機稽核也記下位置。涵蓋 token、私鑰、JWT、網址與連線字串中的密碼、名稱像密碼的欄位；屬於輔助措施，見 `docs/security.md`

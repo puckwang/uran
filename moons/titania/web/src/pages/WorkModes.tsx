@@ -5,10 +5,10 @@ import { useState } from "react";
 import { api } from "../api/client";
 import type { AgentDetail } from "../api/types";
 import { AgentAvatar } from "../components/AgentAvatar";
-import { Icon, type IconName } from "../components/Icon";
+import { Icon } from "../components/Icon";
 import { useOverview } from "../components/OverviewContext";
 import { Btn, Confirm, InfoTip, LoadFailed, MessageBar, Tip, Txt } from "../components/ui";
-import { baseBody, coordinateSummary, loosening, LOOSEN_FACTS, MODE_LABEL, modeFields, modeState, type ModeState } from "../lib/modes";
+import { baseBody, coordinateSummary, loosening, LOOSEN_FACTS, MODE_HELP, MODE_LABEL, modeFields, modeState, type ModeState } from "../lib/modes";
 import { errorText } from "../lib/coreText";
 import { query } from "../lib/format";
 import { href } from "../lib/router";
@@ -16,12 +16,8 @@ import { clean } from "../lib/text";
 import { useAction } from "../lib/useApi";
 import { useAgentModes } from "../lib/useAgentModes";
 
-/** 三種模式的說明卡 */
-const MODE_CARDS: readonly { icon: IconName; title: string; text: string }[] = [
-  { icon: "chat", title: MODE_LABEL.chat, text: "你直接對 Agent 下指令，看輸出、回答權限詢問。每個 Agent 都開著。" },
-  { icon: "org", title: MODE_LABEL.coordinate, text: "主對話把工作拆成 Thread (自己或其他 Agent)，Thread 結束時叫醒主對話。" },
-  { icon: "list", title: MODE_LABEL.tasks, text: "GitLab 觸發 (@bot、label、指定 reviewer) 的任務排隊，由開著的 Agent 接手執行。" },
-];
+/** 三種模式的說明收在標題的一個 ⓘ：窄螢幕表格改為卡片時沒有欄名 */
+const MODES_HELP = `${MODE_LABEL.chat}：${MODE_HELP.chat}\n${MODE_LABEL.coordinate}：${MODE_HELP.coordinate}\n${MODE_LABEL.tasks}：${MODE_HELP.tasks}\n勾選後直接儲存，其他設定在 Agent 頁的「模式」。`;
 
 /** 一個 Agent 改一個模式後的存檔 body 與放寬的項目 */
 export function toggleMode(d: AgentDetail, mode: "coordinate" | "tasks", on: boolean): { body: Record<string, unknown>; loosen: string[] } {
@@ -71,22 +67,9 @@ export function WorkModes() {
   return (
     <div className="form wm">
       <MessageBar error={act.error ?? error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
-      <div className="wm-cards">
-        {MODE_CARDS.map((c) => (
-          <section key={c.title} className="mode-card" aria-label={c.title}>
-            <header className="mode-h">
-              <span className="mode-ic">
-                <Icon name={c.icon} />
-              </span>
-              <h3>{c.title}</h3>
-            </header>
-            <p className="mode-d">{c.text}</p>
-          </section>
-        ))}
-      </div>
       <section className="fcard" aria-label="Agent 的工作模式">
         <h3>
-          Agent 的工作模式 <InfoTip id="wm-help" text="對話一律開著。勾選後直接儲存；開啟指揮、任務佇列或放寬範圍時先確認，稽核記為放寬 (loosening)。層數、其他 Agent、同時執行數在 Agent 頁的「模式」修改。" label="工作模式的說明" />
+          Agent 的工作模式 <InfoTip id="wm-help" text={MODES_HELP} label="工作模式的說明" />
         </h3>
         <div className="tablewrap">
           <table className="grid wm-table t-cards">
@@ -94,8 +77,8 @@ export function WorkModes() {
               <tr>
                 <th>Agent</th>
                 <th>{MODE_LABEL.chat}</th>
-                <th>{MODE_LABEL.coordinate} (其他 Agent／層數)</th>
-                <th>{MODE_LABEL.tasks} (同時執行)</th>
+                <th>{MODE_LABEL.coordinate}</th>
+                <th>{MODE_LABEL.tasks}</th>
                 <th className="wm-link-h">
                   <span className="sr-only">Agent 頁</span>
                 </th>
@@ -153,7 +136,7 @@ export function WorkModes() {
                       {d && s ? (
                         <label className="wm-cell">
                           <input type="checkbox" checked={s.tasks} aria-disabled={act.busy || undefined} aria-label={`${a.name} 的任務佇列`} onChange={(e) => change(d, "tasks", e.target.checked)} />
-                          {s.tasks && <span>{s.parallel}</span>}
+                          {s.tasks && <span>同時 {s.parallel} 個</span>}
                         </label>
                       ) : (
                         unknown
@@ -195,7 +178,8 @@ export function QueueAgents() {
   return (
     <section className="fcard wm-queue" aria-label="開著任務佇列的 Agent">
       <h3>
-        開著任務佇列的 Agent <InfoTip id="wm-queue-help" text="這一頁只影響「從 GitLab 建任務」與「誰能接任務」；連線、範圍、push、留言在「設定 → GitLab」。Agent 的開關在「設定 → 工作模式」或 Agent 頁的「模式」。" label="任務佇列的說明" />
+        開著任務佇列的 Agent <InfoTip id="wm-queue-help" text="有 Agent 開著時，uran 才會查 GitLab To-Do。在「工作模式」開關。
+連線、範圍、push 與留言在「設定 → GitLab」。" label="任務佇列的說明" />
       </h3>
       <div className="wm-queue-b">
         {error && !ready && <LoadFailed error={error} onRetry={reload} />}
@@ -208,7 +192,7 @@ export function QueueAgents() {
           </>
         )}
         {!ready && !error && <span className="skel skel-line" aria-hidden="true" />}
-        {ready && on.length === 0 && failed.size === 0 && <span className="dim">沒有 Agent 開著任務佇列：不輪詢 GitLab To-Do (GitLab tool 照常可用)</span>}
+        {ready && on.length === 0 && failed.size === 0 && <span className="dim">沒有 Agent，不會查 GitLab To-Do</span>}
         {ready &&
           on.map((a) => (
             <a key={a.name} className="mode-chip on" href={href({ page: "agent", name: a.name, section: "modes" })}>
@@ -216,7 +200,6 @@ export function QueueAgents() {
               <Txt value={a.name} />
             </a>
           ))}
-        {ready && on.length > 0 && <span className="dim">開著時輪詢 GitLab To-Do</span>}
         <span className="sp" />
         <a href={href({ page: "settings", section: "modes" })}>
           工作模式 <Icon name="next" size={12} />

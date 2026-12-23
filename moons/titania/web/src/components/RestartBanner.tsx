@@ -9,23 +9,24 @@ import { Icon } from "./Icon";
 import { POLL } from "./OverviewContext";
 import { Btn, Dialog, MessageBar, Spinner } from "./ui";
 
-/** 設定要重啟才生效時的橫幅：套用並重啟、等待中的取消、進行中與失敗的原因 (系統頁、設定頁) */
-export function RestartBanner({ onDone }: { onDone?: () => void }) {
+/** 設定要重啟才生效時的橫幅：套用並重啟、等待中的取消、進行中與失敗的原因 (系統頁、設定頁)；`saves` 改變時立即重讀 (儲存了設定) */
+export function RestartBanner({ saves = 0 }: { saves?: number }) {
   const { data, reload } = useApi<RestartView>("/api/system/restart/status", POLL);
   const act = useAction();
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (saves > 0) reload();
+  }, [saves, reload]);
   const before = useRef<RestartView | null>(null);
   const { setNotice } = act;
   useEffect(() => {
     if (!data) return;
     if (restarted(before.current, data)) {
       setNotice("已重啟。設定已生效；開著 session 的環境在 session 結束後套用");
-      onDone?.();
     }
     // 重啟開始或已不需要：不再問
     if (data.phase === "running" || !data.needed) setOpen(false);
     before.current = data;
-    // onDone 每次 render 都是新的：只在狀態改變時檢查
   }, [data, setNotice]);
   const send = async (action: "wait" | "now" | "cancel") => {
     setOpen(false);

@@ -33,4 +33,4 @@ export const BUILTIN_TOOLS: readonly string[] = [
 ];
 
 export const DISABLED_TOOLS_HELP =
-  "勾選的內建 tool 從這個 Agent 的 context 拿掉 (session 與任務回合都套用，下一個 session 或回合生效)，可省下 tool 清單的 token。只能關，不能打開 uran 已禁止的 tool。";
+  "勾選的 tool，這個 Agent 不能用，也省下說明的 token。下一個 session 或回合生效。\nuran 已禁止的 tool 不能在這裡打開。";

@@ -158,8 +158,8 @@ test("設定：資料庫未啟用時轉送區停用 (! 說明)；白名單輸入
   await expect(fwd).toHaveAttribute("aria-disabled", "true");
   await expect(fwd.getByRole("button", { name: "暫時轉送" })).toBeDisabled();
   await expect(fwd.getByRole("button", { name: "永久轉送" })).toBeDisabled();
-  await expect(fwd.getByRole("img", { name: /資料庫未啟用/ })).toBeVisible();
-  await expect(fwd).not.toContainText("資料庫未啟用");
+  await expect(fwd.getByRole("img", { name: /先啟用資料庫/ })).toBeVisible();
+  await expect(fwd).not.toContainText("先啟用資料庫");
 
   await page.goto("/#/settings/network");
   await page.getByRole("button", { name: "新增" }).click();

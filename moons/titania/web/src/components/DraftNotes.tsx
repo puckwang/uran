@@ -9,7 +9,7 @@ import { useAction, useApi } from "../lib/useApi";
 import { Btn, Confirm, InfoTip, InlineError, MessageBar, Tip, Txt } from "./ui";
 
 const HELP =
-  "gitlab.mr.comment_draft 開啟時，Agent 在 MR 上的留言先存成 bot 的 draft note (GitLab 上只有 bot 看得到)。送出後才公開；只送出這裡列出的，之後才新增的不會一起送出。任務取消、失敗或被新的 commit 取代時 draft 會保留：標示「其他任務」「已結束」「來源不明」的可能是過時的審查意見，可以只送出本任務的或逐則刪除。";
+  "Agent 在 MR 的留言先存成 draft，GitLab 上只有 bot 看得到，送出後才公開。\n只送出這裡列出的，之後新增的不會一起送。\n標示「其他任務」「已結束」「來源不明」的，可能是過時的審查意見。";
 
 /** 送出：`all` 為清單上的全部 (含過時的可能)，否則只有本任務的 */
 type Pending = { kind: "publish"; ids: number[]; stale: DraftView[]; all: boolean } | { kind: "delete"; d: DraftView };

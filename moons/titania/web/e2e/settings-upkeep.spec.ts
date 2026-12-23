@@ -165,7 +165,7 @@ test("私有 registry：轉向公有時查下一個，預設關閉、開啟前�
   // 公有 registry 沒有這個選項
   await expect(rows.nth(1).getByRole("checkbox")).toHaveCount(0);
   await page.getByRole("button", { name: "選項的說明" }).focus();
-  await expect(page.locator(".tip-layer")).toContainText("dependency confusion");
+  await expect(page.locator(".tip-layer")).toContainText("同名套件");
 
   await box.click();
   const ask = page.getByRole("dialog", { name: "轉向公有 registry 時查下一個" });
@@ -204,7 +204,7 @@ test("Agent 頁的負責的 Repository：只列這個 Agent 的、有說明，�
   await page.goto("/#/agents/reviewer?section=repos");
   const sec = page.getByRole("region", { name: "負責的 Repository" });
   await sec.getByRole("button", { name: "負責的 Repository 的說明" }).focus();
-  await expect(page.locator(".tip-layer")).toContainText("push 只能推這些 repo");
+  await expect(page.locator(".tip-layer")).toContainText("只能 push 這裡列出的 repo");
   const rows = sec.locator("table.grid tbody tr");
   await expect(rows).toHaveCount(1);
   await expect(rows.nth(0)).not.toContainText("gitlab/group/app/1/repo");
