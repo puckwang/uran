@@ -329,6 +329,7 @@ describe("稽核的 GitLab 操作", () => {
     expect(g.get("iid")).toBe("3");
     expect(g.get("kind")).toBe("issue");
     expect(["detail", "reason", "task_id"].some((k) => g.has(k))).toBe(false);
+    expect(gitlabFields("op=read_mr redacted=src/a.rs:3 (glpat-); b.rs:1 (JWT) result=ok").get("redacted")).toBe("src/a.rs:3 (glpat-); b.rs:1 (JWT)");
     expect(gitlabFields("").size).toBe(0);
     expect(gitlabEventText("gitlab_api")).toBe("GitLab API");
     expect(gitlabEventText("x\u202e")).toBe("x�");

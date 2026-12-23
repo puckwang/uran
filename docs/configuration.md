@@ -520,10 +520,11 @@ WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#
 <!-- -->
 
 - `gitlab`：agent 的每個 GitLab tool 呼叫一筆
-    - `agent`、`op`、`task_id`、`project`、`iid`、`detail`、`session`、`result`、`reason`
+    - `agent`、`op`、`task_id`、`project`、`iid`、`detail`、`session`、`redacted`、`result`、`reason`
     - `detail`：`review` 的 `action`、`push` 的分支或 `resolve_thread` 的 `discussion_id`
     - `result`：`ok`、`pending`、`error`，`pending` 是建立了核准
     - `reason`：錯誤原因，主機路徑換成通用訊息
+    - `redacted`：結果中遮蔽了憑證時的位置與類別，最多 20 處，不含憑證本身
     - 不含留言與描述的內容
 - `gitlab_api`：oberon 的每個 GitLab API 呼叫：`at`、`method`、`path`、`status`、`ms`
     - `path` 不含 query，連線失敗時 `status` 為 0

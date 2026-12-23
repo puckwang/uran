@@ -1876,7 +1876,13 @@ mod tests {
             .split("\n}\n")
             .next()
             .unwrap();
-        let table = body.split("const SHAPES").nth(1).unwrap().split("];").next().unwrap();
+        let table = src
+            .split("const KEY_SHAPES")
+            .nth(1)
+            .unwrap()
+            .split("];")
+            .next()
+            .unwrap();
         let theirs: Vec<(String, usize)> = table
             .lines()
             .filter_map(|l| {

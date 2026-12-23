@@ -23,6 +23,10 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 權限為「詢問」的 GitLab 操作 ([三態權限](gitlab/configuration.md)) 也一樣：`clone`、`comment`、`create_mr`、`issue_update`、`mr_update`、`resolve_thread`、`review` 可帶 `approval_id`
 - **身分**：agent 名稱沒有認證，只防誤操作，見[已知風險](security.md#已知風險)
 - **不可信**：讀 GitLab 的結果都標示為不可信
+- **遮蔽憑證**：`read_mr`、`mr_versions` 的 diff、`search_code`、`read_reports` 中的憑證換成 `[redacted: 類別]`
+    - `redacted` 列出位置 (`檔案:行`、`job <名稱> log:<行>` 等) 與類別，最多 50 處；`redacted_count` 為總數。不含憑證本身
+    - 同一份位置寫入[主機稽核](configuration.md#稽核)
+    - 涵蓋的種類與限制見[已知風險](security.md#已知風險)
 - **結果格式**：給 Claude Code 的結果是精簡文字，不是 JSON：去掉空值 (沒有 pipeline、清單沒有項目時為 `none`)，物件一行一個 `key: value` (依 key 排序，巢狀為 `a.b`)，同樣欄位的清單為表頭一行 (`id|status|…`) 加一筆一行 (`|`、`\` 跳脫)；remote helper 與測試以 header `X-Uran-Format: json` 取得 JSON。permission prompt 一律是 JSON
 - **精簡**：留言與描述去掉 HTML 標籤、HTML 註解、Markdown 圖片與多餘空行 (code block 內不動)，再計入大小；`CONTEXT.md`、`DISCUSSION.md` 的留言也一樣
 - **分頁**：大的結果一頁約 24 KiB
@@ -185,7 +189,11 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 開關：同上
 - `mr_versions`：MR 的版本、兩次 push 之間的差異；GitLab 比對逾時時 `truncated` 為 `true` 並附 `note`
     - 開關：`review_mr`
-- `read_reports`：MR 最新 pipeline 的狀態、coverage、失敗的測試；pipeline 在 fork 執行時只有狀態與 coverage
+- `read_reports`：MR 最新 pipeline 的狀態、coverage、CI 設定錯誤 (`yaml_errors`)、失敗的 job、失敗的測試
+    - `failed_jobs`：id、名稱、stage、原因，最多 20 個；前 3 個 (不含允許失敗的) 附最後 40 行 log
+    - `job`：選用，只讀這個失敗的 job 最後 300 行 log (約 20 KiB)
+    - log 去掉終端機控制碼與 Runner 的時間戳記；bot 讀不到 log 時寫在 `jobs_note`，其他照常回傳
+    - 不含 child pipeline 的 job；pipeline 在 fork 執行時只有狀態、coverage 與 `yaml_errors`
     - 開關：`review_mr`
 - `read_mr`：任一 MR 的描述、檔案清單、討論 (每則留言附 `discussion_id`)、diff
     - 開關：`review_mr`
