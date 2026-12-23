@@ -106,6 +106,12 @@ describe("核准摘要 → 欄位", () => {
       "Force push：覆寫 0123456789ab，它之後的 commit 會遺失",
       "3 個 commit 掃不到秘密：0123456789ab (不是 UTF-8)、ba9876543210 (header 讀不懂)、還有 1 個",
     ]);
+    expect(parseApproval(find("CONFIGURED SECRET"))!.warnings).toEqual([
+      '含 uran 設定的秘密 5 處，核准後會推到 GitLab；確認是誤判再核准："src/a b.rs":12 (最後的內容)、"x\\"; y":3 (commit 0123456789ab)、commit 訊息或作者 (commit 0123456789ab)、(路徑含秘密，不顯示) (merge commit ba9876543210)、還有 1 處',
+    ]);
+    // 檔名裡假的分隔文字留在引號內，不會少列一處
+    const fake = parseApproval({ ...find("CONFIGURED SECRET"), summary: find("CONFIGURED SECRET").summary.replace("src/a b.rs", "a (final changes), message or author; push x") })!;
+    expect(fake.warnings[0]).toContain('"a (final changes), message or author; push x":12 (最後的內容)、');
     expect(ci.fields.slice(4).flatMap((f) => f.value.split("\n"))).toEqual([".gitlab-ci.yml", ".gitlab/build.yml", "other.gitlab-ci.yml"]);
     const cut = parseApproval(find("changes 33 CI files"))!;
     const listed = cut.fields.slice(3).flatMap((f) => f.value.split("\n")).length;

@@ -344,6 +344,8 @@ struct GitlabListArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     page: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     search: Option<String>,
@@ -371,8 +373,23 @@ impl GitlabListArgs {
         rules(
             op,
             &[
-                ((op == "list_projects") == self.project.is_none(), "project is required"),
+                (
+                    self.project.is_some() || matches!(op, "list_projects" | "list_mrs"),
+                    "project is required",
+                ),
+                (
+                    op != "list_mrs"
+                        || [&self.project, &self.group, &self.reviewer, &self.author]
+                            .iter()
+                            .any(|v| v.is_some()),
+                    "at least one of project, group, reviewer, author is required",
+                ),
+                (
+                    self.project.is_none() || self.group.is_none(),
+                    "give project or group, not both",
+                ),
                 (short(&self.project), "project must be 1 to 255 bytes"),
+                (short(&self.group), "group must be 1 to 255 bytes"),
                 (self.page.is_none_or(|p| (1..=50).contains(&p)), "page must be 1 to 50"),
                 (
                     self.search.as_ref().is_none_or(search_ok),
@@ -1357,12 +1374,13 @@ pub fn tools() -> Value {
         },
         {
             "name": "gitlab_list",
-            "description": "List GitLab items in the bot's scope, 50 per page (page; next_page in the result). kind: projects (filter search); mrs, issues (project; filters state, labels, author, reviewer (mrs), assignee (issues), search); branches (project; search); pipelines (project; ref, status). Filters of another kind are refused. Untrusted data.",
+            "description": "List GitLab items in the bot's scope, 50 per page (page; next_page in the result). kind: projects (filter search); mrs, issues (project; filters state, labels, author, reviewer (mrs), assignee (issues), search); branches (project; search); pipelines (project; ref, status). For mrs, project may be replaced by group (with its subgroups), or left out when reviewer or author is given (all projects in scope): items then also have path and sha (HEAD), newest first; filtered_out = how many on this page were outside the scope (null with search or labels). Filters of another kind are refused. Untrusted data.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "kind": {"type": "string", "enum": ["projects", "mrs", "issues", "branches", "pipelines"]},
-                    "project": {"type": "string", "minLength": 1, "maxLength": 255, "description": "required except for projects"},
+                    "project": {"type": "string", "minLength": 1, "maxLength": 255, "description": "required except for projects, and mrs with group, reviewer or author"},
+                    "group": {"type": "string", "minLength": 1, "maxLength": 255, "description": "mrs only: group path, not with project"},
                     "state": {"type": "string", "enum": ["opened", "closed", "merged", "all"], "description": "mrs, issues (merged: mrs only)"},
                     "labels": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 255}, "minItems": 1, "maxItems": 10, "description": "mrs, issues"},
                     "author": {"type": "string", "minLength": 1, "maxLength": 255, "description": "mrs, issues"},
@@ -1584,7 +1602,9 @@ fn expand(name: &str, args: Value) -> Result<(String, Value), String> {
 fn list_fields(op: &str) -> &'static [&'static str] {
     match op {
         "list_projects" => &["search", "page"],
-        "list_mrs" => &["project", "state", "labels", "author", "reviewer", "search", "page"],
+        "list_mrs" => &[
+            "project", "group", "state", "labels", "author", "reviewer", "search", "page",
+        ],
         "list_issues" => &["project", "state", "labels", "author", "assignee", "search", "page"],
         "list_branches" => &["project", "search", "page"],
         _ => &["project", "ref", "status", "page"],
@@ -3006,6 +3026,9 @@ mod tests {
             ("pipelines", "search", json!("x")),
             ("pipelines", "author", json!("bob")),
             ("mrs", "per_page", json!(100)),
+            ("mrs", "group", json!("g")),
+            ("issues", "group", json!("g")),
+            ("branches", "group", json!("g")),
         ] {
             let mut a = json!({"kind": kind, field: value});
             if kind != "projects" && field != "project" {
@@ -3019,6 +3042,9 @@ mod tests {
                 "mrs",
                 json!({"project": "7", "state": "merged", "reviewer": "bob", "labels": ["x"]}),
             ),
+            ("mrs", json!({"reviewer": "bob", "state": "opened"})),
+            ("mrs", json!({"author": "bob", "page": 2})),
+            ("mrs", json!({"group": "g/sub", "search": "x"})),
             ("issues", json!({"project": "7", "assignee": "bob", "author": "a"})),
             ("branches", json!({"project": "7", "search": "x"})),
             ("pipelines", json!({"project": "7", "ref": "main", "status": "failed"})),
@@ -3436,7 +3462,17 @@ mod tests {
             (
                 "gitlab_list",
                 json!({"kind": "mrs"}),
-                "gitlab_list kind mrs: project is required",
+                "gitlab_list kind mrs: at least one of project, group, reviewer, author is required",
+            ),
+            (
+                "gitlab_list",
+                json!({"kind": "mrs", "project": "g/p", "group": "g"}),
+                "gitlab_list kind mrs: give project or group, not both",
+            ),
+            (
+                "gitlab_list",
+                json!({"kind": "issues", "author": "bob"}),
+                "gitlab_list kind issues: project is required",
             ),
             (
                 "gitlab_list",
@@ -4043,6 +4079,9 @@ mod tests {
             ("list_projects", json!({"project": "g/p"})),
             ("list_mrs", json!({})),
             ("list_mrs", json!({"project": ""})),
+            ("list_mrs", json!({"group": ""})),
+            ("list_mrs", json!({"group": ["g"]})),
+            ("list_mrs", json!({"state": "opened", "search": "x", "labels": ["bug"]})),
             ("list_mrs", json!({"project": "g/p", "page": 0})),
             ("list_mrs", json!({"project": "g/p", "page": 51})),
             ("list_mrs", json!({"project": "g/p", "per_page": 100})),

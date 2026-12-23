@@ -573,6 +573,9 @@ fn render_signer(env: &str, label: &str) -> String {
     )
 }
 
+/// 模式為 `notify` 的 Bash 規則 (JSON 陣列)：與 `bash-rules.py` 同一個唯讀掛載的目錄
+pub const NOTIFY_RULES: &str = "config/hooks/notify-rules.json";
+
 /// 「讓 Agent 修改 Claude 設定」生效中的 Environment 用的 managed-settings：拿掉禁止編輯 `~/.claude/CLAUDE.md` 的規則
 /// (settings.json 平常是唯讀掛載，沒有對應的規則)
 pub const MANAGED_SETTINGS_CLAUDE_EDIT: &str = "config/managed-settings.claude-edit.json";
@@ -835,6 +838,15 @@ pub fn write_build_dir(build: &Path, cfg: &Config, learn_until: Option<u64>) -> 
         build,
         MANAGED_SETTINGS_CLAUDE_EDIT,
         render_managed_settings_claude_edit(cfg)?.as_bytes(),
+        false,
+    )?;
+    // 與 managed-settings 一起寫：改規則的模式後兩份一致
+    write_file(
+        build,
+        NOTIFY_RULES,
+        serde_json::json!(crate::permits::notify_bash_rules(cfg)?)
+            .to_string()
+            .as_bytes(),
         false,
     )?;
     write_claude_layers(build, cfg)?;
@@ -2062,13 +2074,7 @@ mod tests {
         };
         let mut cfg = Config::default();
         let (deny, ask) = (list(&cfg, "deny"), list(&cfg, "ask"));
-        for high in [
-            "Bash(curl*-d *)",
-            "Bash(git config *)",
-            "Read(~/.claude/.credentials.json)",
-            "Bash(sh)",
-            "WebSearch",
-        ] {
+        for high in ["Bash(git config *)", "Read(~/.claude/.credentials.json)", "WebSearch"] {
             assert!(deny.iter().any(|d| d == high), "{high}");
         }
         for gone in [
@@ -2076,12 +2082,18 @@ mod tests {
             "Edit(//workspace/**/.gitlab-ci.yml)",
             "Bash(uran-bg start*)",
             "Edit(~/.claude/CLAUDE.md)",
+            "Bash(curl*-d *)",
+            "Bash(python3 -)",
+            "Bash(/usr/*)",
         ] {
             assert!(!deny.iter().chain(&ask).any(|d| d == gone), "{gone}");
         }
         assert!(ask.iter().any(|a| a == "Edit(//workspace/**/CLAUDE.md)"));
         assert!(ask.iter().any(|a| a == "Bash(claude mcp *)"));
-        cfg.permissions.rules.insert("Bash(curl*-d *)".into(), "notify".into());
+        assert!(ask.iter().any(|a| a == "Bash(sh)"));
+        cfg.permissions
+            .rules
+            .insert("Bash(git config *)".into(), "notify".into());
         cfg.permissions.rules.insert("Bash(tmux kill-*)".into(), "ask".into());
         cfg.permissions
             .rules
@@ -2091,12 +2103,36 @@ mod tests {
             !deny
                 .iter()
                 .chain(&ask)
-                .any(|d| d == "Bash(curl*-d *)" || d == "Edit(//workspace/**/CLAUDE.md)")
+                .any(|d| d == "Bash(git config *)" || d == "Edit(//workspace/**/CLAUDE.md)")
         );
         assert!(ask.iter().any(|a| a == "Bash(tmux kill-*)"));
         cfg.permissions
             .rules
             .insert("Bash(tmux kill-*)".into(), "Silent".into());
         assert!(list(&cfg, "deny").iter().any(|a| a == "Bash(tmux kill-*)"));
+        // 給 hook 的通知規則：每條 notify 的 Bash 規則都不在 deny、ask，deny、ask、silent 與其他 tool 的不列
+        let dir = tempfile::tempdir().unwrap();
+        write_build_dir(dir.path(), &cfg, None).unwrap();
+        let notify: Vec<String> =
+            serde_json::from_slice(&std::fs::read(dir.path().join(NOTIFY_RULES)).unwrap()).unwrap();
+        let (deny, ask) = (list(&cfg, "deny"), list(&cfg, "ask"));
+        assert!(notify.iter().all(|r| !deny.contains(r) && !ask.contains(r)));
+        for r in [
+            "Bash(git config *)",
+            "Bash(python3 -)",
+            "Bash(curl*-d *)",
+            "Bash(uran-bg start*)",
+        ] {
+            assert!(notify.iter().any(|n| n == r), "{r}");
+        }
+        for r in [
+            "Bash(sh)",
+            "Bash(/usr/*)",
+            "Bash(tmux kill-*)",
+            "Edit(~/.claude/CLAUDE.md)",
+            "Bash(alias *=*)",
+        ] {
+            assert!(!notify.iter().any(|n| n == r), "{r}");
+        }
     }
 }

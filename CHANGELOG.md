@@ -7,16 +7,26 @@
 
 ## [Unreleased]
 
+### 升級注意
+- **放寬**：下列內建規則的預設變寬，自己以 `uran permission` 設過的不變。要維持原本的行為，在「設定 → 內建規則」改回「拒絕」
+    - 以 curl、wget 上傳：拒絕 → 執行並通知 (去處仍由 egress 白名單限制)
+    - `python -`、`python3 -`、`node -`：拒絕 → 執行並通知
+    - `sh`、`bash`、`zsh`、`sh -s`、`bash -s` (由 stdin 執行)：拒絕 → 詢問
+    - 以完整路徑執行 `/usr/`、`/bin/`、`/sbin/`、`/opt/` 下的指令：拒絕 → 執行，不通知 (去掉路徑後仍照其他規則比對)
+- **放寬**：push 含已設定的秘密由一律擋下改為等你核准。要維持擋下，設 `gitlab.push_secrets = "block"`
+
 ### Added
+- WebUI「設定 → 內建規則」：逐條或整批調整內建的權限規則與要核准的動作，放寬前確認並說明風險，可恢復預設
+- `gitlab.push_secrets` (`block`、`ask`、`notify`，預設 `ask`)：push 含已設定的秘密時，核准頁列出檔案與行號，誤判時可放行那一次。分支名稱含秘密或掃描不完整時仍一律擋下
+- `gitlab_list` 的 `kind: mrs` 可跨專案：以 `group` 查一個群組 (含子群組)，或只帶 `reviewer`、`author` 查 bot 範圍內的所有專案。每筆附專案路徑與 HEAD sha；範圍外與排除的專案只回傳濾掉的筆數
+- Agent 工作時 Mac 不會閒置休眠，結束約 2 分鐘後恢復 (`uran agent` 的終端機開著時約 30 分鐘沒有動作後)；預設開啟，以 `agent.prevent_sleep` 或 WebUI 的設定關閉。闔上筆電仍會休眠
+- WebUI 對話的文字提到 Thread (標題或 id) 時顯示為有底色與圖示的標籤，點了開啟該 Thread；太短的標題要加引號才算
 - 設定 `web.background_minutes` (預設 10 分鐘，0 為不停止)：回合已回答完、但背景指令一直沒結束而卡在進行中時，閒置超過時間就停止這些指令、正常結束回合，並在對話與鈴鐺列出停了什麼。以 `uran-bg` 啟動的程式不受影響
 - pip 顯示 `No matching distribution found` 而其實是被套件白名單拒絕時，agent 會收到拒絕的原因與申請方式
 
-### Changed
-- Environment 的容器要等 session 結束才能重建，或暫時起不來時，送出的訊息、Thread、喚醒與排程不再失敗或丟棄：留著並通知一次，可以用時自動開始
-- `uran start` 只重建設定改變的服務。只換了 uran 的版本而仍有回合執行中時，服務沿用舊版，回合結束後再執行 `uran start` 才換，不中斷執行中 agent 的連線
-- 內建給 Agent 的規則加上 Python 的執行方式：用檔案、`-c` 或 `-m`，不用會被拒絕的 `python3 -`
-
 ### Fixed
+- 直接在 GitLab 上送出或刪除 bot 的 draft note 後，WebUI 的待處理不再一直顯示「MR 上有 N 則 bot 的 draft note 待送出」：每 2 分鐘與 GitLab 對齊，不必打開任務面板
+- 模式為「執行並通知」的 Bash 規則，指令寫在 heredoc、`cd x && …` 之後或包裝指令內時沒有通知；改為執行前拆開比對，指令失敗也通知
 - 修正 uid 不是 1000 的主機 (macOS 通常是 501) 以 `uran ssh add` 加入 SSH key 後，`uran start` 建置 agent image 失敗 (`groupadd` 的 exit status 4)
 - 修正有 SELinux 的主機 (含 macOS 的 Podman machine) 上，agent 連不到簽章容器的 socket，SSH 無法登入
 - agent 容器的設定檢查偶爾因主機忙碌而失敗時，不再當成設定不符而移除容器、中斷任務或拒絕開始：先再檢查幾次，仍不符才重建
@@ -26,6 +36,11 @@
 - core daemon 重啟時，agent 的 MCP 呼叫先等它恢復 (最多 45 秒) 再送出；仍連不上或中途斷線時說明原因與接下來怎麼做
 - 對話、Thread 又有步驟進度：Claude Code 2.1.233 起對新的模型預設不提供 `TaskCreate`、`TaskUpdate`，uran 改為打開。不要時在 Agent 的 `disabled_tools` 關掉
 - core daemon 暫時沒連線時，`spawn_thread` 等 tool 不再從清單消失
+
+### Changed
+- 內建給 Agent 的規則加上 Python 的執行方式：用檔案、`-c` 或 `-m`，不用每次都會通知你的 `python3 -`
+- Environment 的容器要等 session 結束才能重建，或暫時起不來時，送出的訊息、Thread、喚醒與排程不再失敗或丟棄：留著並通知一次，可以用時自動開始
+- `uran start` 只重建設定改變的服務。只換了 uran 的版本而仍有回合執行中時，服務沿用舊版，回合結束後再執行 `uran start` 才換，不中斷執行中 agent 的連線
 
 ## [0.6.1] - 2026-12-23
 

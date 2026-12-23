@@ -229,6 +229,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 任何 agent 看得到、改得到其他 agent 的資料夾，各自擁有只是約定
     - 也能在別人的資料夾寫入 `CLAUDE.md`，那是那個 agent 的記憶，之後的 session 都會讀到
     - 共用 db 時可互讀
+- **agent 可讓 Mac 不休眠**：回合執行中一律不休眠，agent 可以拖到時限 (`web.chat_minutes`，WebUI 的回合含等待最多兩倍) 或以喚醒接續；`uran agent` 的終端機開著時，agent 更新 session 紀錄的時間或送出 hook 回報就算有動作
+    - 只影響耗電；停止回合、關閉終端機約 2 分鐘後恢復，關閉 `agent.prevent_sleep` 則 10 秒內恢復
 - **Environment 只隔開網路與套件**：所有 Environment 的容器在同一個 `agents` 網路
     - 白名單較窄的 agent 可以連到別的 Environment 的容器，經對方的白名單送出
     - 例如請那邊的 session 開一個轉送的程式
@@ -298,7 +300,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 只偵測碰到誘餌的行為，例如搜尋整個檔案系統的秘密，不是存取控制
     - agent 讓 watcher 的事件延後或遺失時不保證偵測得到，例如塞滿 inotify 佇列
 - **配額可偽造**：同用量：statusLine 與回合輸出的 `rate_limit_event` 都由 agent 容器產生；只用於顯示
-- **用量可偽造**：hook 的回報由 agent 容器送出，可偽造、灌資料或不送，只用於統計
+- **用量可偽造**：hook 的回報由 agent 容器送出，可偽造、灌資料或不送，只用於統計，以及判斷終端機是否在工作 (不休眠，只影響耗電)
     - 同一個 transcript 的回報以鎖序列化，正常情況下每段 token 只送一次
     - 灌資料的上限是每個 agent 每分鐘 600 筆
     - WebUI 在任務回合執行超過 2 分鐘卻沒有任何回報時警示
@@ -345,11 +347,15 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **容器內的 `git push`**：`git-remote-uran` 把 push 轉成 MCP 的 `push`，agent 不持有 token
     - 規則與 `push` 相同 (分支、秘密、CI、大小)，只接受登記的 repo 與 `uran://` 的 remote
     - remote helper 由 agent 容器執行，可被 agent 改寫或繞過；檢查都在 core 與 oberon，繞過只會失去 push 的能力
-- **push 的秘密掃描可當成猜測的工具**：擋下時 agent 看得到哪幾行含已設定的秘密 (不說是哪一個)
+- **push 的秘密掃描可當成猜測的工具**：擋下或等核准時 agent 看得到哪幾行含已設定的秘密 (不說是哪一個)
     - agent 可在一次 push 放很多候選值，從命中的行得知弱密碼 (只回是或否時也能以多次 push 二分)
-    - 每次擋下都有 WebUI 通知與稽核 (`push_secret`，含秘密的名稱)；秘密用長的隨機值
+    - 每次都有 WebUI 通知與稽核 (`push_secret`，含秘密的名稱)；秘密用長的隨機值
 - **背景程式 (`uran-bg`)**：agent 啟動的程式在回合結束後繼續執行，直到 `uran-bg stop` 或容器重啟
     - 經 Bash 執行，不由 core 代為執行；`--` 之後的指令由 Bash 規則的解析 hook 拆開比對同一份規則 (Claude Code 自己的字串比對看不到)，`uran-bg start` 另列一條規則：預設執行並通知，可在「設定 → 權限」改成詢問或拒絕
+- **以 curl、wget 上傳預設執行並通知**：被注入的 agent 可以把資料送到白名單內的網域，你事後才從通知得知
+    - 去處仍由 egress 白名單限制；要事前擋下，在「設定 → 內建規則」把「上傳」改成詢問或拒絕
+- **由 stdin 執行的內容看不到**：`python3 -`、`node -` 預設執行並通知，`sh`、`bash -s` 預設詢問；從檔案或 pipe 讀入的內容不受 Bash 規則檢查 (heredoc 的 shell 內容會拆開比對)
+    - 同樣的程式寫成檔案再執行本來就不受這些規則限制，實際的界線是容器、egress 與唯讀掛載
 - **pip 裝不到套件的說明**：managed 的 PostToolUse、PostToolUseFailure hook (`hooks/package-denied.py`) 從 Bash 的輸出取出 pip 找不到的套件名稱，向 Portia 查 pip 剛問過的同一個索引，把拒絕的原因與 `request_package` 的用法附給 agent
     - 不改變指令與白名單。名稱要符合固定格式才查，Portia 的原因也只接受固定格式的代碼；不經 proxy、不跟隨 redirect，一次最多 3 個
 - **Bash 規則的指令解析**：Claude Code 以字串比對 `Bash(...)` 規則，managed 的 PreToolUse hook (`hooks/bash-rules.py`) 另把指令拆開再比對同一份 deny、ask 規則
@@ -399,9 +405,12 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 分散到多行、其他編碼的秘密可繞過
     - 大的 push 核准後一次最多可推 5000 個 commit，影響變大
 - **留言清洗可放寬** (`gitlab.comment_filters`)：關閉 `embeds` 後被注入的 agent 可用外部圖片網址夾帶資料，`mentions = any` 可 `@all`；quick action 與秘密比對不能關
-    - `gitlab.push_key_shapes = notify` 時 key 形狀只通知 (照常推送，通知與稽核)：推上去的若是真的憑證 (uran 沒有設定的)，已到 GitLab，要撤銷；已設定的秘密一律擋下，不能關
+    - `gitlab.push_key_shapes = notify` 時 key 形狀只通知 (照常推送，通知與稽核)：推上去的若是真的憑證 (uran 沒有設定的)，已到 GitLab，要撤銷
+    - 已設定的秘密預設要你核准才推 (`gitlab.push_secrets = ask`)，只放行核准頁列出的位置：核准錯了，真的秘密就在 GitLab 上，要更換
+        - agent 不能自己放行，主對話也不能代核准；`notify` 時不再詢問，事後才在通知與稽核看到
+        - 分支名稱含秘密、掃描不完整、命中太多處時不能核准，一律擋下
 - **掃不到的 commit 核准後可推**：宣告 UTF-8 以外的 `encoding` 或 header 讀不懂的 commit 不能確定掃得完整，每次都由使用者核准 (`auto` 與主對話都不能代替)
-    - 核准綁定 commit 與掃不到的清單；仍掃原始 bytes，找得到已設定的秘密或 key 形狀時照樣擋下
+    - 核准綁定 commit 與掃不到的清單；仍掃原始 bytes，找得到 key 形狀時照樣擋下，已設定的秘密依 `gitlab.push_secrets`
 - **merge 進來的內容可不掃** (`gitlab.push_merge_own_only`)：只略過從 GitLab 的分支走得到的 commit 與 merge commit 中和某個 parent 相同的內容
     - 那些內容已在 GitLab 上；其中的秘密不再回報
 - **push 與任務脫鉤**：agent 可經任何自己 claim 的 GitLab 任務，push 到自己登記的任何 repo 的專案
@@ -417,6 +426,9 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **範圍外的 MR**：`read_mr` 核准後，agent 讀得到範圍外、bot 看得到的 MR 內容
     - 同一個任務內可重複讀
     - 內容不可信
+- **跨專案 MR 清單的筆數**：`gitlab_list` 沒有 `project` 時，`filtered_out` 讓 agent 知道有幾筆範圍外或被排除、bot 看得到的 MR 符合條件
+    - 不含專案名稱與標題；帶 `search`、`labels` 時不回傳筆數，避免試出內容與 label
+    - 滿 50 筆才有的 `next_page` 仍會反映濾掉前的筆數
 - **範圍以 oberon 回報的路徑為準**：core 沒有 GitLab token，群組範圍依 oberon 回報的專案路徑判斷
     - oberon 被攻破時可以偽造
 - **oberon 可寫 workspace 與 mirror**：交付 repo 需要寫入權

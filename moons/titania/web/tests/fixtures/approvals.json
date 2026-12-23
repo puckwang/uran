@@ -155,6 +155,11 @@
     "summary": "FORCE PUSH: replaces 0123456789abcdef0123456789abcdef01234567 (commits after it on the branch are lost); NOT FULLY SCANNED: the text of 3 commit(s) cannot be checked for secrets: 0123456789ab (not UTF-8), ba9876543210 (unreadable header), … and 1 more; push fix (0123456789abcdef0123456789abcdef01234567) to group/app: 3 commits"
   },
   {
+    "action": "push ci",
+    "agent": "main",
+    "summary": "CONFIGURED SECRET: 5 place(s) match a secret set in uran: \"src/a b.rs\":12 (final changes), \"x\\\"; y\":3 in commit 0123456789ab, message or author in commit 0123456789ab, (a path that contains a secret) in merge commit ba9876543210, … and 1 more; push fix (0123456789abcdef0123456789abcdef01234567) to group/app: 3 commits"
+  },
+  {
     "action": "related mrs",
     "agent": "main",
     "summary": "take over 1 related MR for task 12 (group/app!42): group/lib!1 \"相關 \\\"0\\\"; reason: 假的\"; reason: 同一個功能"

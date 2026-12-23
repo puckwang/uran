@@ -28,6 +28,7 @@ mod forward;
 mod github;
 mod gitlab_src;
 mod hold;
+mod keep_awake;
 mod learn;
 mod monitor;
 pub mod oberon;
