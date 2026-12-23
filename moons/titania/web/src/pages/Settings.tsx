@@ -16,7 +16,7 @@ import { formatMs, formatTime, query } from "../lib/format";
 import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_APPLY_MAX, LEARN_ECO_OPTIONS, learnKey, learnNotice, overApplyLimit, pickedPackages, toggleVisible, type LearnEco } from "../lib/learn";
 import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
-import { disableNotify, enableNotify, useNotifyPref, type NotifyResult } from "../lib/notify";
+import { disableNotify, enableNotify, useNotifyPref, useNotifyText, type NotifyKind, type NotifyResult } from "../lib/notify";
 import { formatDuration, secondsLeft } from "../lib/usage";
 import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwards";
 import { matchText, useFilteredPage } from "../lib/paging";
@@ -426,22 +426,36 @@ const NOTIFY_ERROR: Record<Exclude<NotifyResult, "on">, string> = {
 
 /** 待核准的瀏覽器通知 (存在這個瀏覽器，不寫進 uran 設定)；瀏覽器不支援時不顯示 */
 function BrowserNotify() {
-  const [pref] = useNotifyPref();
-  // 瀏覽器封鎖了這個網站的通知，或你沒有允許：開不起來時說明怎麼辦
-  const [result, setResult] = useState<NotifyResult>("on");
+  const [agent] = useNotifyPref("agent");
+  const [text, setText] = useNotifyText();
   if (typeof Notification === "undefined") return null;
-  const on = pref === "on" && Notification.permission === "granted";
-  const change = async (v: boolean) => {
-    if (!v) disableNotify();
-    setResult(v ? await enableNotify() : "on");
-  };
   return (
     <section className="fcard" aria-label="這個瀏覽器">
       <h3>這個瀏覽器</h3>
-      <FormRow label="核准通知" labelId="set-notify" help="有新的待核准時由瀏覽器通知；只對這個瀏覽器生效。" error={on || result === "on" ? null : NOTIFY_ERROR[result]}>
-        <Switch checked={on} label="核准通知" onChange={(v) => void change(v)} />
-      </FormRow>
+      <NotifySwitch kind="approvals" label="核准通知" help="有新的待核准時由瀏覽器通知；只對這個瀏覽器生效。" />
+      <NotifySwitch kind="agent" label="Agent 通知" help="Agent 做完長工作、卡住或你要求時，由瀏覽器通知，點了開啟那段對話。這個網頁要開著 (在背景也可以) 且沒有登出；只對這個瀏覽器生效。" />
+      {agent === "on" && Notification.permission === "granted" && (
+        <FormRow label="通知顯示內容" labelId="set-notify-text" help="顯示對話標題與 Agent 寫的文字；鎖定畫面或分享螢幕時別人看得到。關閉時只寫哪個 Agent。處理過不受信任內容的對話一律不顯示。">
+          <Switch checked={text === "on"} label="通知顯示內容" onChange={(v) => setText(v ? "on" : "off")} />
+        </FormRow>
+      )}
     </section>
+  );
+}
+
+function NotifySwitch({ kind, label, help }: { kind: NotifyKind; label: string; help: string }) {
+  const [pref] = useNotifyPref(kind);
+  // 瀏覽器封鎖了這個網站的通知，或你沒有允許：開不起來時說明怎麼辦
+  const [result, setResult] = useState<NotifyResult>("on");
+  const on = pref === "on" && Notification.permission === "granted";
+  const change = async (v: boolean) => {
+    if (!v) disableNotify(kind);
+    setResult(v ? await enableNotify(kind) : "on");
+  };
+  return (
+    <FormRow label={label} labelId={`set-notify-${kind}`} help={help} error={on || result === "on" ? null : NOTIFY_ERROR[result]}>
+      <Switch checked={on} label={label} onChange={(v) => void change(v)} />
+    </FormRow>
   );
 }
 

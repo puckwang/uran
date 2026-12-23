@@ -247,6 +247,13 @@ fn miranda_lists_coordinate_tools_by_mode() {
         },
     );
     cfg.agents.insert("dev".into(), Default::default());
+    cfg.agents.insert(
+        "quiet".into(),
+        uran::agents::AgentEntry {
+            notify: Some(false),
+            ..Default::default()
+        },
+    );
     let env = Env {
         cfg_override: Some(std::sync::Arc::new(cfg)),
         ..Default::default()
@@ -274,6 +281,15 @@ fn miranda_lists_coordinate_tools_by_mode() {
             "{agent}"
         );
     }
+    // 關掉瀏覽器通知的 Agent 不列 notify_user，直接呼叫也拒絕；開著的從 Environment 以外呼叫也拒絕
+    assert!(lead.iter().any(|n| n == "notify_user"));
+    assert!(!names(&mut m, "quiet").iter().any(|n| n == "notify_user"));
+    for agent in ["quiet", "dev"] {
+        assert!(
+            m.mcp.tool(agent, "notify_user", json!({"message": "x"})).is_err(),
+            "{agent}"
+        );
+    }
     // 不列的 tool 直接呼叫：core 也拒絕 (不在 WebUI 對話的回合、沒開指揮)
     assert!(
         m.mcp
@@ -290,12 +306,22 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         return;
     };
     let (tmp, home) = new_home();
+    let mut cfg = uran::config::Config::default();
+    cfg.agents.insert("main".into(), Default::default());
     let h = Home::open_at(&home).unwrap();
     let store = Store::open(&h).unwrap();
     let id = store.add("Fix the parser", "steps", "user").unwrap();
     // 指定給 main 的任務可直接 claim (未指定且不符 Auto 規則的要核准)
     store.assign(id, Some("main"), "user").unwrap();
-    let mut m = start_miranda(&bin, tmp.path(), &home, Env::default());
+    let mut m = start_miranda(
+        &bin,
+        tmp.path(),
+        &home,
+        Env {
+            cfg_override: Some(std::sync::Arc::new(cfg)),
+            ..Default::default()
+        },
+    );
 
     // MCP 握手與 tool 清單
     let init = m.mcp.rpc(
@@ -332,6 +358,7 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         "request_package",
         "report",
         "set_title",
+        "notify_user",
         "schedule",
     ] {
         assert!(names.contains(&want), "{names:?}");

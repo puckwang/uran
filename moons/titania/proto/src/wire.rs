@@ -1214,7 +1214,7 @@ pub struct NoticeView {
     pub id: u64,
     pub created: String,
     pub agent: String,
-    /// `action`、`rule`、`parent`、`grant`
+    /// `action`、`rule`、`parent`、`grant`、`agent` (Agent 以 `notify_user` 發的) 等
     pub kind: String,
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1225,6 +1225,14 @@ pub struct NoticeView {
     /// 主對話的核准生效的時間 (epoch ms)；不會自動生效的通知為 `null`
     #[serde(default)]
     pub due_ms: Option<i64>,
+    /// Agent 發的通知所屬的對話 (終端機的 session 沒有) 與標題
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_title: Option<String>,
+    /// 發的時候處理過不受信任的內容：瀏覽器通知不顯示內容
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

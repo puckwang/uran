@@ -126,6 +126,11 @@ const CONTEXT_1M_OPTIONS = [
 const pendingOptions = (def: number, values: readonly number[]) => [{ value: "", label: `預設 (${def} 筆)` }, ...values.map((n) => ({ value: String(n), label: `${n} 筆` }))];
 const PENDING_APPROVALS_OPTIONS = pendingOptions(PENDING_DEFAULTS.pending_approvals, [5, 10, 30, 50, 100]);
 const PENDING_PER_ACTION_OPTIONS = pendingOptions(PENDING_DEFAULTS.pending_per_action, [1, 5, 10, 20]);
+/** 能不能以 notify_user 發瀏覽器通知：空字串為預設 (可以) */
+const NOTIFY_OPTIONS = [
+  { value: "", label: "預設 (可以)" },
+  { value: "false", label: "關閉" },
+];
 const READ_GATE_OPTIONS = [
   { value: "", label: "預設 (40k)" },
   { value: "0", label: "關閉" },
@@ -494,6 +499,10 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
           <div className="ag-mode">
             <SelectField name="pending_per_action" label={agentFieldLabel("pending_per_action")} value={f.pending_per_action} options={withCurrent(PENDING_PER_ACTION_OPTIONS, f.pending_per_action)} onChange={set("pending_per_action")} />
             <InfoTip id="ag-pact-help" text="上面的總數中，同一種操作 (留言、回覆、提問、每種 GitLab 操作) 最多幾筆。push、接任務與套件等只算總數。調高算放寬" label="同一種操作上限的說明" />
+          </div>
+          <div className="ag-mode">
+            <SelectField name="notify" label={agentFieldLabel("notify")} value={f.notify} options={NOTIFY_OPTIONS} onChange={set("notify")} />
+            <InfoTip id="ag-notify-help" text="Agent 可以用 notify_user 發瀏覽器通知 (每小時最多 10 則)。要在「設定 → 一般」開啟 Agent 通知才會跳出來；沒開時只列在鈴鐺與核准頁" label="瀏覽器通知的說明" />
           </div>
         </div>
         <h3 className="ag-h3">頭像</h3>

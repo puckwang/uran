@@ -297,6 +297,13 @@ pub(super) fn pending(ctx: &Context) -> OpResult {
     if let Some((n, at)) = notices {
         push("notices", n, Some(at));
     }
+    // Agent 以 notify_user 發的通知：頁面沒開著時沒跳出來的，在這裡看得到
+    let agents = Store::open(&ctx.home)
+        .and_then(|s| s.notices_unread(&[crate::tasks::AGENT_NOTICE], now - NOTICE_ALERT_MS))
+        .map_err(internal)?;
+    if let Some((n, at)) = agents {
+        push("agent_notices", n, Some(at));
+    }
     // agent 的提問 (`ask_human`)：問題沒有期限，任務保留到有人回答
     let questions = Store::open(&ctx.home)
         .and_then(|s| s.open_questions())

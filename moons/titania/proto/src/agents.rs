@@ -822,6 +822,9 @@ pub struct AgentSave {
     /// 其中同一種操作的上限；省略為保留原值，`null` 為 [`DEFAULT_PENDING_PER_ACTION`]
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
     pub pending_per_action: Option<Option<PendingPerAction>>,
+    /// `false` 不能發瀏覽器通知 (`notify_user`)；省略為保留原值，`null` 為可以
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+    pub notify: Option<Option<bool>>,
 }
 
 /// `agents.file`：Agent 的 CLAUDE.md (`memory`，workspace 內) 或 Tool 權限 (`settings`)
@@ -1255,6 +1258,9 @@ pub struct AgentDetail {
     /// 其中同一種操作的上限；`None` 為 [`DEFAULT_PENDING_PER_ACTION`]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_per_action: Option<u8>,
+    /// `Some(false)` 不能發瀏覽器通知；`None` 為可以
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<bool>,
     /// `/workspace/<name>/CLAUDE.md` (沒有時為空字串)
     pub memory: String,
     /// `~/.uran/agents/<name>/settings.json`
@@ -2153,6 +2159,14 @@ mod tests {
                 "\"coordinates\":[\"c\"]",
                 "\"coordinates\":[\"c\"],\"modes\":[],\"thread_depth\":1,\"effort\":null",
             ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"notify\":false",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"notify\":null",
+            ),
         ] {
             assert!(de::<AgentSave>(&good).is_ok(), "{good}");
         }
@@ -2444,6 +2458,11 @@ mod tests {
                 "\"coordinates\":[\"c\"],\"context_1m\":\"false\"",
             ),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"context_1m\":0"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"notify\":0"),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"notify\":\"false\"",
+            ),
             ok.replace(
                 "\"coordinates\":[\"c\"]",
                 "\"coordinates\":[\"c\"],\"subagent_model\":\"--help\"",

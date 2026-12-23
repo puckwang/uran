@@ -65,6 +65,7 @@ const PENDING: Record<string, (n: number, task: number | null) => { text: string
   // 全部對話把等你回答的排在最前 (core 只回報數量，不知道是哪一段)
   chat_permit: (n) => ({ text: `${n} 個權限詢問等待回答`, label: "回答", to: "#/chats" }),
   notices: (n) => ({ text: `${n} 則通知要注意 (push 含秘密、批次分派暫停等)`, label: "查看", to: "#/approvals" }),
+  agent_notices: (n) => ({ text: `${n} 則 Agent 的通知`, label: "查看", to: "#/approvals" }),
   // 連到最早的提問所屬的任務 (面板可回答)；沒有任務 id 時到任務清單
   questions: (n, task) => ({ text: `Agent 有 ${n} 個提問等待回答`, label: "回答", to: task !== null ? `#/tasks?id=${task}` : "#/tasks" }),
   // bot 在 MR 上的 draft note 等待送出 (任務取消或失敗也保留)：連到最早的 draft 所屬的任務 (面板可檢視、送出或刪除)
@@ -73,6 +74,8 @@ const PENDING: Record<string, (n: number, task: number | null) => { text: string
 
 /** 要注意的通知 (秘密已推送、批次分派暫停等)：core 列最近 24 小時的；看過核准頁的通知後略過 (lib 的 alertKey) */
 const NOTICES = "notices";
+/** Agent 以 `notify_user` 發的通知：同上 */
+const AGENT_NOTICES = "agent_notices";
 
 const DECOY_TO = "#/audit/host?q=decoy";
 
@@ -153,7 +156,7 @@ export function allAlerts(s: AlertSource, now: number = Date.now()): Alert[] {
 export function alertKey(p: PendingItem): string {
   if (p.kind === "image_stale") return p.kind;
   // 舊的通知逐則過期 (數量變少) 不算新的一項
-  if (p.kind === NOTICES) return `${p.kind}:${p.at_ms ?? ""}`;
+  if (p.kind === NOTICES || p.kind === AGENT_NOTICES) return `${p.kind}:${p.at_ms ?? ""}`;
   const id = [p.task_id, p.at_ms].filter((v) => v !== undefined && v !== null).join(":");
   return id === "" ? `${p.kind}:${p.count}` : `${p.kind}:${p.count}:${id}`;
 }
@@ -208,11 +211,19 @@ export function setDismissed(d: Dismissed, key: string, at: number | null): Dism
   return at === null ? rest : { ...rest, [key]: at };
 }
 
-/** 通知清單已經顯示到最新的一則：待處理的通知項目不再列 */
-export function noticesShown(pending: readonly PendingItem[] | null, notices: readonly { created: string }[] | null): string | null {
-  const p = pending?.find((x) => x.kind === NOTICES);
-  const at = p?.at_ms;
-  return p && at && notices?.some((n) => Date.parse(n.created) >= at) ? alertKey(p) : null;
+/** 列入「要注意的通知」的種類 (與 core 的 `ALERT_NOTICES` 相同) */
+const ALERT_KINDS: ReadonlySet<string> = new Set(["secret", "secret_pushed", "key_shape", "dispatch", "dispatch_dropped", "schedule", "wake"]);
+
+/**
+ * 這一種還沒讀的通知 (最近的 `count` 則) 都看過了：待處理的項目不再列。`notices` 新的在前；
+ * `seen`：顯示出來或已關閉的，收合的不算
+ */
+export function noticesShown<T extends { created: string; kind: string }>(pending: readonly PendingItem[] | null, notices: readonly T[] | null, seen: (n: T) => boolean, kind: "notices" | "agent_notices" = NOTICES): string | null {
+  const p = pending?.find((x) => x.kind === kind);
+  if (!p?.at_ms || !notices) return null;
+  const unread = notices.filter((n) => (kind === NOTICES ? ALERT_KINDS.has(n.kind) : n.kind === "agent")).slice(0, p.count);
+  // 編號與時間的順序可能不同 (幾乎同時寫入)：比最晚的時間
+  return Math.max(...unread.map((n) => Date.parse(n.created))) === p.at_ms && unread.every(seen) ? alertKey(p) : null;
 }
 
 export function useDismissed(): [Dismissed, (d: Dismissed) => void] {

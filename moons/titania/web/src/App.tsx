@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { clearSignedOutNote, notifySignedOut } from "./lib/notify";
 import { loadSession, logout, setUnauthorizedHandler } from "./api/client";
 import { onOtherAuth, tellAuth } from "./lib/authChannel";
 import { clearChatDrafts } from "./lib/chatDrafts";
@@ -109,12 +110,14 @@ export function App() {
     setAuth({ state: "in", user });
     resumeStream();
     signedBackIn();
+    clearSignedOutNote();
   }, []);
 
   useEffect(() => {
     // session 到期：秘密類的輸入立即清掉，只留草稿；有未儲存的修改時頁面也留著，但不顯示
     setUnauthorizedHandler(() => {
       clearChatCache();
+      if (now.current === "in") notifySignedOut();
       if (now.current === "in") focused.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const dropped = dropSecrets();
       const keep = unsavedCount() > 0;

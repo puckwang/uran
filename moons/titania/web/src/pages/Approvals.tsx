@@ -11,7 +11,7 @@ import { Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Filters, LoadBar
 import { actionHint, actionIcon, actionLabel, approvalRisk, approvalTask, groupByTask, noticeStale, parentDueMs, RISK_TEXT } from "../lib/approvals";
 import { approvalLine, approveStep, needsReading } from "../lib/approvalText";
 import { isDismissed, noticesShown, setDismissed, useDismissed } from "../lib/alerts";
-import { closedNotices, closeNotices, openNotices } from "../lib/notices";
+import { addSeen, closedNotices, closeNotices, hasNotice, openNotices, seenNotices, usePageVisible } from "../lib/notices";
 import { noticeText } from "../lib/coreText";
 import { APPROVAL_QUERY, href, type ApprovalQuery } from "../lib/router";
 import { APPROVAL_WARN_S, secondsUntil } from "../lib/board";
@@ -247,27 +247,39 @@ const NOTICE_KIND: Record<string, string> = {
   schedule: "排程",
   wake: "喚醒",
   secret_pushed: "秘密已推送 (要換掉)",
+  agent: "Agent 通知",
 };
-/** 顯示的通知數 */
+/** 收合時顯示的通知數：Agent 發的另計，不會把警告擠到「全部」裡 */
 const NOTICES_SHOWN = 8;
+const AGENT_NOTICES_SHOWN = 3;
 
 /** 最近的通知：權限模式 notify 的動作與規則、主對話代核准 (等待期間可取消)、暫時允許 */
 function Notices({ data, scheduled, action, onChange }: { data: NoticeView[] | null; scheduled: ReadonlyMap<number, number>; action: ReturnType<typeof useAction>; onChange: () => void }) {
   // 看過了：待處理 (鈴鐺) 的通知項目不再列
   const pending = useApi<PendingItem[]>("/api/pending", { ...POLL, keep: true }).data;
   const [dismissed, saveDismissed] = useDismissed();
-  const shownKey = noticesShown(pending, data);
-  useEffect(() => {
-    if (shownKey !== null && !isDismissed(dismissed, shownKey)) saveDismissed(setDismissed(dismissed, shownKey, Date.now()));
-  }, [shownKey]);
   const [all, setAll] = useState(false);
   const now = useTick(5_000);
   const [closed, setClosed] = closedNotices.use();
   // 還能取消的主對話核准不能關 (倒數結束前要看得到)
   const canClose = (n: NoticeView) => !(n.approval_id !== undefined && scheduled.has(n.approval_id));
   const list = openNotices(data ?? [], closed, canClose);
+  const top = new Set([...list.filter((n) => n.kind !== "agent").slice(0, NOTICES_SHOWN), ...list.filter((n) => n.kind === "agent").slice(0, AGENT_NOTICES_SHOWN)]);
+  const rows = all ? list : list.filter((n) => top.has(n));
+  // 顯示過的記下來：收合的與分頁在背景時的還沒看到，不算
+  const visible = usePageVisible();
+  const [seenRaw, setSeen] = seenNotices.use();
+  const seenNow = data && visible ? addSeen(seenRaw, [...rows, ...data.filter((n) => !list.includes(n))]) : seenRaw;
+  useEffect(() => {
+    if (seenNow !== seenRaw) setSeen(seenNow);
+  }, [seenNow, seenRaw]);
+  const seen = hasNotice(seenNow);
+  const shownKeys = [noticesShown(pending, data, seen), noticesShown(pending, data, seen, "agent_notices")].filter((k) => k !== null).join("\n");
+  useEffect(() => {
+    const fresh = shownKeys.split("\n").filter((k) => k !== "" && !isDismissed(dismissed, k));
+    if (fresh.length > 0) saveDismissed(fresh.reduce((d, k) => setDismissed(d, k, Date.now()), dismissed));
+  }, [shownKeys]);
   if (!data || list.length === 0) return null;
-  const rows = all ? list : list.slice(0, NOTICES_SHOWN);
   const close = (rows: readonly NoticeView[]) => setClosed(closeNotices(closed, data, rows));
   const closable = list.filter(canClose);
   const cancel = (id: number) =>
@@ -287,8 +299,10 @@ function Notices({ data, scheduled, action, onChange }: { data: NoticeView[] | n
       {rows.map((n) => (
         <article key={n.id} className="ap-line">
           <span className="tag">{NOTICE_KIND[n.kind] ?? n.kind}</span>
-          <span className="ap-line-a">{clean(noticeText(n.text, n.kind))}</span>
+          <span className="ap-line-a">{clean(n.kind === "agent" ? `${n.agent}：${n.text}` : noticeText(n.text, n.kind))}</span>
+          {n.untrusted && <span className="tag warn">不受信任</span>}
           <span className="sp" />
+          {n.kind === "agent" && n.chat && <a href={href({ page: "chats", id: n.chat })}>開啟對話</a>}
           {!(n.approval_id !== undefined && scheduled.has(n.approval_id)) && noticeStale(n, now) && <span className="dim">沒有自動核准，請自行決定</span>}
           {n.kind === "parent" && n.approval_id !== undefined && scheduled.has(n.approval_id) && (
             <>
@@ -306,7 +320,7 @@ function Notices({ data, scheduled, action, onChange }: { data: NoticeView[] | n
           )}
         </article>
       ))}
-      {list.length > NOTICES_SHOWN && (
+      {list.length > top.size && (
         <button type="button" className="linkbtn" onClick={() => setAll((v) => !v)}>
           {all ? "收合" : `全部 ${list.length} 則`}
         </button>

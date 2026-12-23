@@ -289,6 +289,7 @@ flowchart LR
 - `pending_per_action` (省略為 `3`)：其中同一種操作 (留言、回覆、提問、每種 GitLab 操作；push、接任務與套件等只算總數) 的上限，1..=20
     - 兩者都立即生效；調高是放寬：CLI 需 `--yes`，WebUI 先確認，稽核記 `loosening`
     - Agent 不能自己改 (`tune_self` 不接受)；`settings.toml` 讀不到時拒絕新的請求
+- `notify` (省略為 `true`)：`false` 時這個 Agent 不能以 [`notify_user`](mcp-tools.md#thread) 發瀏覽器通知，tool 也不列出；`settings.toml` 讀不到時一律不能發。重新允許時稽核記 `loosening`
 - `compact` (省略為開啟)：只能設 `0`，關閉自動壓縮 (`DISABLE_AUTO_COMPACT`，仍可手動 `/compact`)
 - `compact_tokens` (省略為 `400000`)：context 接近這個 token 數時自動壓縮 (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`)，`100000..=1000000`
     - 自動壓縮開啟時一律帶這個值；`compact = 0` 時不帶

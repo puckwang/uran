@@ -1311,3 +1311,152 @@ test("核准：內容分成說明、警告、欄位與 Agent 寫的內容，可�
   await notices.getByRole("button", { name: "全部清除" }).click();
   await expect(notices).toHaveCount(0);
 });
+
+/** 以假的 `Notification` 記下發出的通知 (`window.__made`)，權限已允許 */
+async function fakeNotifications(page: Page) {
+  await page.addInitScript(() => {
+    const made: unknown[] = [];
+    class N {
+      static permission = "granted";
+      static requestPermission = async () => "granted";
+      onclick: (() => void) | null = null;
+      constructor(public title: string, public o: { body: string; tag: string }) {
+        made.push(this);
+      }
+      closed = false;
+      close() {
+        this.closed = true;
+      }
+    }
+    Object.assign(window, { __made: made });
+    Object.defineProperty(window, "Notification", { value: N });
+  });
+}
+
+test("Agent 通知：開啟後新的才發，點了開啟對話；可以不顯示內容；不受信任的不顯示；登出時說一聲", async ({ page, request }) => {
+  await fakeNotifications(page);
+  await page.clock.install();
+  type Made = { title: string; o: { body: string }; onclick: () => void };
+  const made = () => page.evaluate(() => (window as unknown as { __made: Made[] }).__made.map((n) => [n.title, n.o.body]));
+  const add = (q: Record<string, string>) => request.get(`/__e2e/notices?${new URLSearchParams({ kind: "agent", ...q })}`);
+  await login(page);
+  await add({ text: "開啟前的" });
+  await page.goto("/#/settings/general");
+  const card = page.getByRole("region", { name: "這個瀏覽器" });
+  await expect(card.getByRole("switch", { name: "通知顯示內容" })).toHaveCount(0);
+  const first = page.waitForResponse((r) => r.url().endsWith("/api/notices"));
+  await card.getByRole("switch", { name: "Agent 通知" }).click();
+  await first;
+  await expect(card.getByRole("switch", { name: "Agent 通知" })).toBeChecked();
+  await expect(card.getByRole("switch", { name: "核准通知" })).not.toBeChecked();
+  await expect.poll(made).toEqual([["uran", "已開啟 Agent 通知"]]);
+
+  const chat = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  await add({ text: "測試全過", chat });
+  await expect.poll(made, { timeout: 15_000 }).toEqual([["uran", "已開啟 Agent 通知"], ["Agent main · 修登入", "測試全過"]]);
+  await add({ text: "點這個連結", chat, untrusted: "1" });
+  await expect.poll(async () => (await made())[2], { timeout: 15_000 }).toEqual(["Agent main", "有一則通知，到 uran 看內容"]);
+  await card.getByRole("switch", { name: "通知顯示內容" }).click();
+  await add({ text: "私人內容", chat });
+  await expect.poll(async () => (await made())[3], { timeout: 15_000 }).toEqual(["Agent main", "有一則通知，到 uran 看內容"]);
+
+  await page.goto("/#/approvals");
+  const row = page.getByRole("region", { name: "通知" }).getByRole("article").filter({ hasText: "點這個連結" });
+  await expect(row).toContainText("Agent 通知");
+  await expect(row).toContainText("不受信任");
+  await expect(row.getByRole("link", { name: "開啟對話" })).toHaveAttribute("href", `#/chats/${chat}`);
+  await page.evaluate(() => (window as unknown as { __made: Made[] }).__made[1]!.onclick());
+  await expect(page).toHaveURL(new RegExp(`#/chats/${chat}$`));
+
+  // 正在看那段對話：不發，只列在清單
+  const before = (await made()).length;
+  await add({ text: "看得到的", chat });
+  await page.waitForTimeout(6_000);
+  expect((await made()).length).toBe(before);
+
+  // 別的分頁關掉後，這個分頁不再發
+  await page.goto("/#/tasks");
+  const other = await page.context().newPage();
+  await other.goto("/");
+  await other.evaluate(() => localStorage.setItem("uran.notify.agent", "off"));
+  await add({ text: "已關閉", chat });
+  await page.waitForTimeout(6_000);
+  expect((await made()).length).toBe(before);
+  await other.evaluate(() => localStorage.setItem("uran.notify.agent", "on"));
+  await other.close();
+
+  // 登入到期：隱藏的分頁發最後一則
+  await page.route("**/api/**", (r) => r.fulfill({ status: 401, json: { error: "login required" } }));
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.clock.runFor(61_000);
+  await expect.poll(async () => (await made()).at(-1)).toEqual(["uran", "已登出，重新登入前收不到通知"]);
+  // 重新登入：收掉，不然下次到期只會無聲取代
+  const closed = () => page.evaluate(() => (window as unknown as { __made: { closed: boolean }[] }).__made.at(-1)!.closed);
+  expect(await closed()).toBe(false);
+  await page.unroute("**/api/**");
+  await page.getByLabel("帳號").fill("uran");
+  await page.getByLabel("密碼").fill("correct horse battery");
+  await page.getByRole("button", { name: "登入" }).click();
+  await expect.poll(closed).toBe(true);
+});
+
+test("Agent 通知：收合的不算看過，看過的收合後仍算；頁面留著重新登入時，期間的不補發", async ({ page, request }) => {
+  await fakeNotifications(page);
+  const count = () => page.evaluate(() => (window as unknown as { __made: unknown[] }).__made.length);
+  const add = (text: string) => request.get(`/__e2e/notices?kind=agent&text=${text}`);
+  await login(page);
+  for (const t of ["n1", "n2", "n3", "n4"]) await add(t);
+  await page.goto("/#/approvals");
+  const list = page.getByRole("region", { name: "通知" });
+  // 看過而收起的鈴鐺項目 (以最新一則的時間區分)
+  const cleared = () => page.evaluate(() => new Set(JSON.stringify({ ...localStorage }).match(/agent_notices:\d+/g) ?? []).size);
+  await expect(list.getByRole("article").filter({ hasText: "n4" })).toBeVisible();
+  await expect(list.getByRole("article").filter({ hasText: "n1" })).toHaveCount(0);
+  await page.waitForTimeout(4_000);
+  expect(await cleared()).toBe(0);
+  await list.getByRole("button", { name: /^全部 \d+ 則$/ }).click();
+  await expect.poll(cleared, { timeout: 10_000 }).toBe(1);
+  await list.getByRole("button", { name: "收合" }).click();
+  await add("n5");
+  await expect(list.getByRole("article").filter({ hasText: "n5" })).toBeVisible({ timeout: 10_000 });
+  await expect.poll(cleared, { timeout: 10_000 }).toBe(2);
+
+  // 分頁在背景時收到的：回到前景才算看過
+  const show = (value: string) =>
+    page.evaluate((v) => {
+      Object.defineProperty(document, "visibilityState", { value: v, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, value);
+  await add("n6");
+  await page.evaluate(() => Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true }));
+  await expect(list.getByRole("article").filter({ hasText: "n6" })).toBeVisible({ timeout: 10_000 });
+  await page.waitForTimeout(4_000);
+  expect(await cleared()).toBe(2);
+  await show("visible");
+  await expect.poll(cleared, { timeout: 10_000 }).toBe(3);
+
+  // 有未儲存的修改時到期：頁面留著
+  await page.evaluate(() => localStorage.setItem("uran.notify.agent", "on"));
+  const first = page.waitForResponse((r) => r.url().endsWith("/api/notices"));
+  await page.reload();
+  await first;
+  await page.goto("/#/environments/web");
+  await page.getByRole("textbox", { name: "環境的 CLAUDE.md" }).fill("# 草稿");
+  await page.request.get(`/__e2e/advance?ms=${31 * 60_000}`);
+  await page.getByRole("button", { name: "儲存 CLAUDE.md" }).click({ timeout: 2_000 }).catch(() => undefined);
+  await expect(page.getByRole("dialog", { name: "重新登入" })).toBeVisible();
+  const before = await count();
+  await add("登出期間一");
+  await add("登出期間二");
+  await page.getByLabel("帳號").fill("uran");
+  await page.getByLabel("密碼").fill("correct horse battery");
+  await page.getByRole("button", { name: "登入" }).click();
+  await expect(page.getByRole("dialog", { name: "重新登入" })).toHaveCount(0);
+  await page.waitForTimeout(5_000);
+  expect(await count()).toBe(before);
+  await add("之後的");
+  await expect.poll(count, { timeout: 15_000 }).toBe(before + 1);
+});

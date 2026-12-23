@@ -29,6 +29,7 @@ mod github;
 mod gitlab_src;
 mod learn;
 mod monitor;
+mod notify;
 pub mod oberon;
 mod policy;
 pub(crate) mod schedules;
