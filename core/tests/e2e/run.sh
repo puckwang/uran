@@ -53,8 +53,8 @@ dump() {
 cleanup() {
     "$UR" down >/dev/null 2>&1 || true
     "$ENGINE" rm -f "$FAKE" >/dev/null 2>&1 || true
-    # 加了測試 CA 的 oberon image 不可留下：刪除後，下次一般的 uran start 會重新建置
-    "$ENGINE" rmi -f localhost/uran-oberon:latest uran-e2e-fake-gitlab >/dev/null 2>&1 || true
+    # 加了測試 CA 的 oberon、縮短等待的 miranda image 不可留下：刪除後，下次一般的 uran start 會重新建置
+    "$ENGINE" rmi -f localhost/uran-oberon:latest localhost/uran-miranda:latest uran-e2e-fake-gitlab >/dev/null 2>&1 || true
     rm -rf "$WORK"   # 含測試 CA 的私鑰
 }
 trap 'status=$?; if [ $status -ne 0 ] || [ $failures -ne 0 ]; then dump; fi; cleanup' EXIT
@@ -130,6 +130,8 @@ rm -f "$WORK/certs/ca-key.pem" "$WORK/certs/server.csr" "$WORK/certs/server.ext"
 cp "$WORK/certs/ca.pem" "$WORK/oberon-ca/ca.pem"
 # 只在 CI：oberon image 信任測試 CA (正式 image 不變)；重新啟動系統讓 oberon 以這個 image 建立
 "$ENGINE" build -q -t localhost/uran-oberon:latest -f "$ROOT/core/tests/e2e/oberon-ca/Containerfile" "$WORK/oberon-ca"
+# 只在 CI：miranda 等核准的時間縮成 0 (正式 image 不變)，同一次重新啟動套用
+"$ENGINE" build -q -t localhost/uran-miranda:latest -f "$ROOT/core/tests/e2e/miranda-wait/Containerfile" "$ROOT/core/tests/e2e/miranda-wait"
 "$UR" down
 "$UR" start
 "$ENGINE" build -q -t uran-e2e-fake-gitlab -f "$ROOT/core/tests/e2e/fake-gitlab/Containerfile" "$ROOT"
