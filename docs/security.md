@@ -259,6 +259,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 預設只有最上層的主對話能代核准；`approve_nested` 開啟時中間層的範圍取整條上層的交集、條件取最嚴的，不會比上層大
     - Opus 以 claude 的 init 回報判斷；同一個容器內的程式無法改 core 讀到的 init，但能偽造 hook
 - **「不受信任」只看任務**：Thread 處理過不受信任的任務時，代核准、執行歷程與互傳訊息都排除它
+    - 它的 `report` (≤ 4000 字元) 仍交給主對話，標明是資料、每一行標 `> `：可能帶提示注入，影響主對話之後的動作。主對話不因此標為不受信任
     - 讀過惡意網頁、repo 內容或範圍外 MR 的 Thread 不會因此標為不受信任，它的請求、步驟與訊息仍可能帶提示注入
 - **Thread 的執行歷程**：主對話可以讀下層 Thread 每一步的輸入與結果，跨 Environment 也可以
     - 只遮蔽登記過的秘密；沒登記的秘密會隨結果進到主對話
@@ -442,7 +443,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 不分 agent：兩個 agent 在同一處送出完全相同的內容時，後者拿到前者的結果
     - 結果不明 (逾時、GitLab 可能已套用) 的不再送出，要看 GitLab 確認
 - **reviewed 的 reviewer 狀態**：`gitlab.mr.comment_draft` 關閉時以 `bulk_publish` 送出審查並設定 Reviewed 狀態，需要 GitLab 支援
-    - 不支援的版本只會發出留言
+    - 不支援的版本只會發出留言；`gitlab.mr.reviewed_note` 關閉時什麼都不會出現，uran 讀回 reviewer 狀態，確認不了時在結果附警告
     - 送出前清除 bot 在該 MR 的殘留 draft
     - bot 與使用者是同一個帳號時，使用者在該 MR 未送出的 draft 也會被刪除，清除後到送出之間新增的會一起送出
     - `comment_draft` 開啟時只以單則 publish 送出自己建立的那一則，不設 Reviewed 狀態；agent 並行建立的 draft 留給你

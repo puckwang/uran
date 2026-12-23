@@ -42,6 +42,12 @@ describe("核准摘要 → 欄位", () => {
     expect(p.body!.text).toBe("真的留言\n\t縮排");
   });
 
+  it("回在指定的討論：列出 thread 的 id，內容裡的同樣文字不算", () => {
+    const p = parseApproval({ action: "gitlab comment", agent: "main", summary: "main wants to comment on group/app!42 in thread 6a9c1750b37d: 已修正 in thread ab: 看這裡" })!;
+    expect(p.fields).toEqual([{ label: "回覆討論", value: "6a9c1750b37d", code: true }]);
+    expect(p.body).toEqual({ label: "留言", text: "已修正 in thread ab: 看這裡" })!;
+  });
+
   it("摘要沒有列出全部，或內容在卡片上收合時要先看全文", () => {
     const a = (body: string, partial?: boolean) => ({ action: "comment", agent: "main", summary: `main wants to comment on g/p!3: ${body}`, partial });
     expect(needsReading(a("LGTM"))).toBe(false);

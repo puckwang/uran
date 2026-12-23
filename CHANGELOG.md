@@ -7,6 +7,13 @@
 
 ## [Unreleased]
 
+### 升級注意
+- **放寬**：處理不受信任 MR、Issue 的 Thread，`report` 現在會交給主對話，標明是資料、不是指示。文字、步驟與代核准照舊排除
+
+### Added
+- `comment`、`comment_on` 可以用 `discussion_id` 回在指定的討論串；`read_mr` 的留言附上 `discussion_id`。討論串是公開的而留言設為 internal 時拒絕並說明
+- 設定 `gitlab.mr.reviewed_note` (預設開啟)：關閉後，標為已審查時不再留下「審查完成，詳見其他留言」
+
 ## [0.6.1] - 2026-12-23
 
 ### 升級注意

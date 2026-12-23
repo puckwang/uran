@@ -362,11 +362,12 @@ fn mr_file_list(files: &[crate::gitlab::FileDiff], offset: usize, budget: usize)
 
 /// `read_mr` 的留言：從第 `offset` 則起加到 [`READ_MR_PAGE`] 為止 (至少一則)，每則 [`READ_MR_NOTE`] 位元組。
 /// 回傳 (留言, 是否有內容被截斷, 下一頁的 offset)
-fn mr_notes_page(notes: &[crate::gitlab::Note], offset: usize) -> (Vec<Value>, bool, Option<usize>) {
-    page_of(notes, offset, READ_MR_PAGE, |i, n| {
+fn mr_notes_page(notes: &[(Option<String>, crate::gitlab::Note)], offset: usize) -> (Vec<Value>, bool, Option<usize>) {
+    page_of(notes, offset, READ_MR_PAGE, |i, (thread, n)| {
         let (body, cut) = clean_text(&n.body, READ_MR_NOTE);
         let v = json!({
             "index": i,
+            "discussion_id": thread,
             "author": clean(&n.author.username, 255, true),
             "created_at": clean(&n.created_at, 40, true),
             "file": n.position.as_ref().and_then(|p| p.new_path.as_deref().or(p.old_path.as_deref())).map(|f| clean(f, 1024, true)),
@@ -541,6 +542,9 @@ struct CommentArgs {
     /// 回覆在這則留言所在的 thread
     #[serde(default)]
     reply_to: Option<u64>,
+    /// 回覆在 agent 指定的 thread (discussion id)。會公開而設定為 internal 時拒絕，不改發新的留言
+    #[serde(default)]
+    discussion: Option<String>,
     /// 觸發任務的留言：新的 thread (或行上留言) 時，它所在的 thread 是 internal 就一律 internal
     #[serde(default)]
     context_note: Option<u64>,
@@ -728,9 +732,10 @@ const MAX_DRAFT_TEXT: usize = 10_000;
 const NOT_INITIALIZED: &str = "not initialized";
 
 /// 寫入 GitLab 的 op：其中所有 API 呼叫共用一個總期限 [`crate::gitlab::SEND_BUDGET`] (core 以 `COMMENT_TIMEOUT` 等待，較長)
-const SHARED_DEADLINE_OPS: [&str; 10] = [
+const SHARED_DEADLINE_OPS: [&str; 11] = [
     "web_update",
     "comment",
+    "comment_check",
     "review",
     "resolve_thread",
     "drafts",
@@ -968,6 +973,31 @@ async fn post(
             r.gl.post_note(kind, project, iid, body, internal).await
         }
     }
+}
+
+/// agent 指定的 thread：要在這個 MR、Issue 中，且有人寫的留言 (不只系統留言)。GitLab 的回覆沿用 thread 的可見度：
+/// thread 是公開的而這則留言要 internal (設定，或觸發的留言在 internal 的 thread) 時拒絕。
+/// draft 由使用者送出，本來就會公開，不在這裡擋
+async fn named_thread(r: &Ready, kind: Kind, a: &CommentArgs, id: &str) -> Result<String, String> {
+    if !crate::gitlab::valid_discussion_id(id) {
+        return Err("invalid discussion id".into());
+    }
+    let d =
+        r.gl.find_discussion(kind, a.project_id, a.iid, |d| {
+            d.id.eq_ignore_ascii_case(id) && d.notes.iter().any(|n| !n.system)
+        })
+        .await?
+        .ok_or_else(|| format!("thread {id} was not found"))?;
+    let public = d.notes.first().is_none_or(|n| !n.is_internal());
+    if !a.draft && public && new_note_internal(r, kind, a.project_id, a.iid, a.visibility()).await {
+        return Err(
+            "the thread is public but this comment must be internal (gitlab.comment_visibility, or the task was \
+             triggered in an internal thread), and a reply is as visible as its thread: nothing was posted. Comment \
+             without discussion_id for a separate internal note, or tell the user"
+                .into(),
+        );
+    }
+    Ok(d.id)
 }
 
 /// 重送的判斷範圍：最新的留言是 bot 在這段時間內發出的同樣內容
@@ -1463,8 +1493,11 @@ impl Link {
                         let notes: Vec<_> = d
                             .items
                             .into_iter()
-                            .flat_map(|d| d.notes)
-                            .filter(|n| !n.system)
+                            .flat_map(|d| {
+                                let id = crate::gitlab::valid_discussion_id(&d.id).then_some(d.id);
+                                d.notes.into_iter().map(move |n| (id.clone(), n))
+                            })
+                            .filter(|(_, n)| !n.system)
                             .collect();
                         let (page, cut, more) = mr_notes_page(&notes, a.offset);
                         out["total"] = json!(notes.len());
@@ -1915,7 +1948,8 @@ impl Link {
                     "truncated": truncated,
                 }))
             }
-            "comment" => {
+            // `comment_check` 同樣的參數與檢查，不寫入 (core 請求核准之前)。另一個 op：core 對 `comment` 有重送保護
+            "comment" | "comment_check" => {
                 let a: CommentArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
                 if a.internal == Some(false) {
                     return Err("internal can only be true (it only makes a note internal)".into());
@@ -1931,12 +1965,23 @@ impl Link {
                 if a.position.is_some() && a.reply_to.is_some() {
                     return Err("position and reply_to cannot be combined".into());
                 }
+                let thread = match &a.discussion {
+                    Some(_) if a.position.is_some() || a.reply_to.is_some() => {
+                        return Err("discussion cannot be combined with position or reply_to".into());
+                    }
+                    Some(id) => Some(named_thread(&r, kind, &a, id).await?),
+                    None => None,
+                };
+                if req.op == "comment_check" {
+                    return Ok(json!({"checked": true}));
+                }
                 if a.draft {
                     // gitlab.mr.comment_draft：bot 的 draft note (使用者在 WebUI 送出或刪除)
                     if kind != Kind::Mr {
                         return Err("draft notes are only for merge requests".into());
                     }
                     let discussion = match a.reply_to {
+                        None if thread.is_some() => thread,
                         Some(note) => Some(
                             checkout::discussion_of(&r.gl, kind, a.project_id, a.iid, note)
                                 .await?
@@ -1957,6 +2002,10 @@ impl Link {
                     return Ok(json!({"draft_id": id, "draft": true}));
                 }
                 let vis = a.visibility();
+                if let Some(d) = thread {
+                    let id = r.gl.reply_note(kind, a.project_id, a.iid, &d, &a.body).await?;
+                    return Ok(json!({"note_id": id}));
+                }
                 let id = match a.position {
                     None => post(&r, kind, a.project_id, a.iid, &a.body, a.reply_to, vis).await?,
                     Some(p) => {
@@ -1988,8 +2037,13 @@ impl Link {
                         if a.iid == 0 || a.expect_sha.is_some() {
                             return Err("invalid arguments".into());
                         }
-                        let body = a.body.as_deref().ok_or("reviewed needs a body")?;
-                        check_comment(body)?;
+                        // 沒有 body (`gitlab.mr.reviewed_note` 關閉)：不留言，只以 bulk_publish 設定狀態
+                        if a.body.is_none() && a.keep_drafts {
+                            return Err("reviewed without a body cannot keep drafts".into());
+                        }
+                        if let Some(body) = a.body.as_deref() {
+                            check_comment(body)?;
+                        }
                         checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
                         let mr = r.gl.merge_request(a.project_id, a.iid).await?;
                         let leftover = r.gl.draft_notes(a.project_id, a.iid).await?;
@@ -2004,6 +2058,19 @@ impl Link {
                                 .await
                                 .map_err(|e| format!("removing a leftover draft note failed: {e}"))?;
                         }
+                        let done = json!({"action": a.action, "sha": mr.sha.filter(|s| git::valid_sha(s))});
+                        let Some(body) = a.body.as_deref() else {
+                            r.gl.bulk_publish(a.project_id, a.iid).await?;
+                            // 沒有留言可看：確認狀態真的改了 (bot 不是 reviewer，或 GitLab 不支援時會被忽略)
+                            let state = r.gl.reviewer_state(a.project_id, a.iid, &r.cfg.bot_username).await;
+                            let mut done = done;
+                            if !matches!(&state, Ok(Some(s)) if s == "reviewed") {
+                                done["warning"] = json!(
+                                    "nothing was posted (gitlab.mr.reviewed_note is off) and the bot's reviewer state could not be confirmed as reviewed: it may not be a reviewer of this merge request, or this GitLab version ignores the request. Tell the user"
+                                );
+                            }
+                            return Ok(done);
+                        };
                         // 只建立了 draft (還沒公開)：不標示可能已處理，可以重試
                         let draft = r.gl.draft_note(a.project_id, a.iid, body).await.map_err(|e| {
                             format!(
@@ -2041,7 +2108,7 @@ impl Link {
                                 }
                             }
                         }
-                        return Ok(json!({"action": a.action, "sha": mr.sha.filter(|s| git::valid_sha(s))}));
+                        return Ok(done);
                     }
                     _ => return Err("action must be approve, unapprove or reviewed".into()),
                 };
@@ -2603,13 +2670,14 @@ mod tests {
     fn read_mr_pages_count_whole_entries() {
         let page = |v: &[Value]| Value::Array(v.to_vec()).to_string().len();
         // 空白內容、作者與檔案路徑很長的留言
-        let notes: Vec<crate::gitlab::Note> = (0..2000)
+        let notes: Vec<(Option<String>, crate::gitlab::Note)> = (0..2000)
             .map(|i| {
-                serde_json::from_value(json!({
+                let note = serde_json::from_value(json!({
                     "id": i, "body": "", "author": {"id": 1, "username": "u".repeat(255)}, "created_at": "2026-12-08T00:00:00Z",
                     "position": {"new_path": format!("{}/{i}", "d".repeat(1000))}
                 }))
-                .unwrap()
+                .unwrap();
+                (Some("a".repeat(40)), note)
             })
             .collect();
         let (out, _, next) = mr_notes_page(&notes, 0);

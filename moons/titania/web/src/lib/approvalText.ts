@@ -69,10 +69,13 @@ const BY_AGENT: readonly Rule[] = [
         { label: "放到", value: rel!, code: true },
       ],
     })),
-  rule(`wants to comment on ${REF}(?: at (${QUOTED}|[^\\s":]+):([0-9]+)( \\(old\\))?)?${PART}: (.*)`, (ref, file, line, old, part, total, t) =>
+  rule(`wants to comment on ${REF}(?: at (${QUOTED}|[^\\s":]+):([0-9]+)( \\(old\\))?)?(?: in thread ([0-9a-f]+))?${PART}: (.*)`, (ref, file, line, old, thread, part, total, t) =>
     text(`在 ${ref} 留言`, {
       warnings: partial("留言", part, total),
-      fields: file === undefined ? [] : [{ label: "程式碼行", value: `${unquote(file)}:${line}${old ? " (修改前)" : ""}`, code: true }],
+      fields: [
+        ...(file === undefined ? [] : [{ label: "程式碼行", value: `${unquote(file)}:${line}${old ? " (修改前)" : ""}`, code: true }]),
+        ...(thread === undefined ? [] : [{ label: "回覆討論", value: thread, code: true }]),
+      ],
       body: body("留言", t!),
     })),
   rule(`wants to request changes on ${REF}${PART}: (.*)`, (ref, part, total, t) => text(`要求修改 ${ref}`, { warnings: partial("留言", part, total), body: body("留言", t!) })),

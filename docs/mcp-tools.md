@@ -161,7 +161,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 開關：`review_mr`
 - `read_reports`：MR 最新 pipeline 的狀態、coverage、失敗的測試；pipeline 在 fork 執行時只有狀態與 coverage
     - 開關：`review_mr`
-- `read_mr`：任一 MR 的描述、檔案清單、討論、diff
+- `read_mr`：任一 MR 的描述、檔案清單、討論 (每則留言附 `discussion_id`)、diff
     - 開關：`review_mr`
     - 核准：範圍外的 MR 依 `gitlab.read_mr_out_of_scope`
         - 預設每個 MR、每個任務核准一次
@@ -228,6 +228,9 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
 ### 留言與審查
 
 - `comment`：回在觸發的 thread、新的 thread 或程式碼行上
+    - `discussion_id` (`read_threads`、`read_mr` 給的)：回在指定的 thread，不能和 `file`、`line`、`new_thread` 一起用；`comment_on` 也可以
+        - 回覆和 thread 一樣公開：thread 是公開的而留言要 internal 時拒絕並說明，不改發新的留言。留言存成 draft 時不擋
+        - 要核准時先檢查能不能回，不能的不請你核准；核准綁定 thread，摘要寫出 thread 的 id
     - 程式碼行可帶審查時的 commit (`sha`，40 字元)：MR 之後有新 push 時，留言放在該版本的 diff
     - 不是這個 MR 的版本時拒絕
     - 清洗後以 bot 身分發出，預設 internal note
@@ -257,6 +260,7 @@ CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitla
     - `request_changes`：留言要求修改，並撤回 bot 先前的 approve (撤回失敗時結果附 `warning`)
         - 開關：`comment`
     - `reviewed`：把 bot 的 reviewer 狀態設為 Reviewed
+        - 沒有可送的說明時留下固定的「審查完成」；[`gitlab.mr.reviewed_note`](gitlab/configuration.md) 關閉時不留言
         - 開關：`comment`
     - `gitlab.mr.comment_draft` 開啟時只送固定通知；還有 draft note 時拒絕 (先由你送出或刪除)
     - 這時只送出自己那一則，不設 Reviewed 狀態

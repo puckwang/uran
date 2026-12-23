@@ -127,7 +127,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - 每次回傳約 24 KiB (位元組)；後面還有時 `next` 為下一次呼叫的參數 (`project`、`iid`、`section`、`offset`，`diff` 另有 `line`、`path`)，否則 `null`
         - `overview`：`discussion_notes` (非系統留言數)、`file_count`、`files_offset`、`files` (`old_path`、`new_path`、`new_file`、`deleted_file`、`renamed_file`、`incomplete`、`added`、`removed`、`lines`)
         - `overview` 且 `offset` 為 0：另有 `state`、`author`、`title`、`description` (≤ 12 KiB)、`source_branch`、`target_branch`、`web_url`
-        - `discussions`：`total` 與非系統留言的 `index`、`author`、`created_at`、`file`、`body` (≤ 8 KiB)；至少一則
+        - `discussions`：`total` 與非系統留言的 `index`、`discussion_id`、`author`、`created_at`、`file`、`body` (≤ 8 KiB)；至少一則
         - `diff`：`file_count` 與 `diffs`，每筆為檔案欄位加上 `lines` (總行數)、`from_line`、`to_line`、`diff` (這一頁的行)；至少一行
         - `diff` 每個檔案 ≤ 4 MiB、每行 ≤ 2 KiB
         - `truncated`：內容因上限截斷，或 GitLab 標記 `too_large`、`collapsed` (`incomplete`)，或討論、檔案達 500 筆；分頁不算
@@ -202,6 +202,9 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - `sha` 選用 (40 位小寫 hex)：審查時的 MR head。與目前的 head 不同時，以 `/versions` 找出該版本，用它的 base、start、head 與 diff 定位；不是這個 MR 的版本時拒絕
     - `reply_to`：選用，回在這則留言的 thread
         - 不可與 `position` 同時
+    - `discussion`：選用，回在這個 thread (hex id，不分大小寫)；不可與 `position`、`reply_to` 同時
+        - 不在這個 MR、Issue，或只有系統留言時為錯誤
+        - thread 是公開的而留言要 internal (設定、`internal`，或 `context_note` 的 thread) 時拒絕，不改發新的留言；`draft` 不擋
     - `context_note`：選用，觸發任務的留言
     - `internal`：選用，只接受 `true`：一律 internal (core 在啟動後存檔改回 `comment_visibility = internal` 時帶)
     - `draft`：選用，`true` 時建立 bot 的 draft note (`POST …/draft_notes`)，不發出 (`gitlab.mr.comment_draft`)
@@ -209,13 +212,15 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - draft note 沒有 internal，使用者送出後是公開留言
     - `result`：`note_id`；`draft` 時為 `draft_id`、`draft: true`
         - 新的 thread 或行上留言時，`context_note` 所在的 thread 是 internal 或查不到，一律 internal
+- `comment_check`：參數與檢查同 `comment`，不寫入；`result` 為 `checked: true` (core 請求核准之前，不經過 core 的重送保護)
 - `review` (`project_id`、`iid`、`action`)
     - `action: approve`、`unapprove`：需 `allow.approve`
         - core 已取得使用者核准，或設定為自動核准
         - `expect_sha`：approve 必填，核准時的 MR HEAD，不同就拒絕
         - 不可帶 `body`
     - `action: reviewed`：需 `allow.comment`
-        - `body` 必填，core 已清洗，≤ 512 KiB
+        - `body`：core 已清洗，≤ 512 KiB。省略時 (`gitlab.mr.reviewed_note` 關閉) 不建立 draft，清除殘留後只 `bulk_publish`；不可和 `keep_drafts` 同時
+            - 之後 `GET …/reviewers`：bot 的狀態不是 `reviewed` 或讀不到時，`result` 附 `warning`
         - 不可帶 `expect_sha`
         - 先 `GET …/draft_notes` 列出 bot 在這個 MR 殘留的 draft
         - 逐一 `DELETE …/draft_notes/:draft_note_id`，刪除失敗就中止

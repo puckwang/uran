@@ -303,6 +303,11 @@ mod tests {
                 "main",
                 comment("main", mr, " at \"src/a.rs:1: ok\":12", "真的留言\n\t縮排"),
             ),
+            (
+                "gitlab comment",
+                "main",
+                comment("main", mr, " in thread 6a9c1750b37d", "已修正 in thread ab: 看這裡"),
+            ),
             ("comment", "main", comment("main", issue, "", "已修正")),
             ("comment", "main", comment("main", issue, "", &"長".repeat(3000))),
             (

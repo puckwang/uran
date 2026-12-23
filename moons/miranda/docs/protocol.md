@@ -48,6 +48,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `comment` | `id` | GitLab 任務：清洗後以 bot 身分發出 | 130 秒 |
 | | `body`：1..=64 KiB，不可只有空白 | 回傳 `note_id` | |
 | | `new_thread`：選用 | | |
+| | `discussion_id`：選用，1..=64 個 hex，回在這個 thread | 不可與 `new_thread`、`file`、`line` 同時 | |
 | | `file`、`line`、`side`：選用，行內留言 | | |
 | | `side`：`new`、`old` | | |
 | | `sha`：選用，40 位小寫 hex，審查時的 MR head，只限行內留言 | MR 之後有新 push 時，行內留言放在該版本的 diff | |
@@ -145,7 +146,8 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 | `list_pipelines` | `project`；`ref`、`status`：選用，1..=255；`page` 同上 | 同上 | 670 秒 |
 | `comment_on` | `project`：id 或 `group/project`；`kind`：`mr`、`issue`；`iid` | 對範圍內任一 MR、Issue 留言 (不需 claim)，清洗同 `comment` | 130 秒 |
 | | `body`：1..=64 KiB | `gitlab.comment_any`：`deny` 時為錯誤、`ask` 時回傳 `pending_approval` (使用者核准前看得到整則)、`allow` 直接發出 | |
-| | `approval_id`：選用 | 核准綁定 agent、專案、iid 與清洗後的內容 | |
+| | `discussion_id`：選用，同 `comment` | | |
+| | `approval_id`：選用 | 核准綁定 agent、專案、iid、位置或 thread 與清洗後的內容 | |
 | `ask_human` | `id`：自己 claim 中的任務 | `{question_id, task, status: waiting_for_answer}`：任務回到佇列並暫停 | |
 | | `question`：1..=4000 字元 | 使用者回答後重新排隊給同一個 agent，`claim_task` 的 `questions` 帶回答 | |
 | `request_human_takeover` | `id`：自己 claim 中的任務 | 任務標為 `failed`，結果為 `needs a human: <reason>`| |

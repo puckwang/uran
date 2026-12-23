@@ -132,6 +132,11 @@
     - 提高需 `--yes`
     - WebUI 直接改，稽核記 `loosening: true`
     - 每次請求仍需核准
+- `gitlab.mr.reviewed_note` (預設 `true`)：`review` 的 `reviewed` 沒有可送的說明時，留下固定的「審查完成，詳見其他留言」
+    - `false`：只設定 bot 的 reviewer 狀態，不留言；有說明且可以公開時照送
+    - 只設定狀態後讀回確認；bot 不是 reviewer 或 GitLab 不支援時，結果附警告
+    - `comment_draft` 也開啟時，`reviewed` 什麼都不做，結果附說明
+    - 存檔後立即生效，不需 `--yes`
 - `gitlab.mr.comment_draft` (預設 `false`)：agent 在 MR 上的 `comment`、`comment_on`、`review` 的 `request_changes` 存成 bot 的 draft note，不直接發出
     - 前後綴與清洗照常；Issue 不受影響
     - 你在 WebUI 的任務面板檢視 (純文字)、全部送出或逐則刪除，都先確認、寫主機稽核
