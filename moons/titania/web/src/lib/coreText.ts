@@ -224,7 +224,6 @@ const NOTE: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^its agent was deleted$/, () => "Agent 已刪除：換一個 Agent 再啟用"],
   [/^its cron expression is not valid$/, () => "cron 不正確：修改後再啟用"],
   [/^all its merge requests are merged or closed$/, () => "盯的 MR 都合併或關閉了"],
-  [/^its chat has reached its size limit$/, () => "對話已達大小上限"],
   [/^reached web\.watch_wakes_per_day; the changes are sent when the limit allows$/, () => "已達每日喚醒上限，有空位時一起送出"],
 ];
 

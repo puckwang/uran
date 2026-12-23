@@ -511,12 +511,14 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .ok_or_else(|| Error::new(format!("{key} must be a number of days (0 disables)")))?
                 .into(),
         ),
-        "idle_minutes" | "max_hours" | "chat_minutes" | "background_minutes" | "self_wakes" | "watch_wakes_per_day" => toml::Value::Integer(
-            Some(raw)
-                .filter(|r| !r.is_empty() && r.len() <= 4 && r.bytes().all(|b| b.is_ascii_digit()))
-                .and_then(|r| r.parse::<i64>().ok())
-                .ok_or_else(|| Error::new(format!("{key} must be a number")))?,
-        ),
+        "idle_minutes" | "max_hours" | "chat_minutes" | "background_minutes" | "self_wakes" | "watch_wakes_per_day" => {
+            toml::Value::Integer(
+                Some(raw)
+                    .filter(|r| !r.is_empty() && r.len() <= 4 && r.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|r| r.parse::<i64>().ok())
+                    .ok_or_else(|| Error::new(format!("{key} must be a number")))?,
+            )
+        }
         "max_related" => toml::Value::Integer(
             raw.parse::<u32>()
                 .map_err(|_| Error::new("gitlab.mr.max_related must be a number of merge requests"))?
