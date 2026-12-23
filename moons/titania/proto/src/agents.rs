@@ -216,6 +216,10 @@ impl<'de, const MAX: u8> Deserialize<'de> for PendingLimit<MAX> {
 pub type PendingApprovals = PendingLimit<{ *PENDING_APPROVALS.end() }>;
 pub type PendingPerAction = PendingLimit<{ *PENDING_PER_ACTION.end() }>;
 
+fn yes() -> bool {
+    true
+}
+
 fn one() -> u8 {
     1
 }
@@ -589,7 +593,7 @@ impl<'de> Deserialize<'de> for Coordinates {
             Ok(Self(v))
         } else {
             Err(serde::de::Error::custom(
-                "coordinates must be [\"*\"] or at most 16 agent names, each once",
+                "must be [\"*\"] or at most 16 agent names, each once",
             ))
         }
     }
@@ -777,6 +781,9 @@ pub struct AgentSave {
     pub permission_mode: Option<PermissionMode>,
     /// 開了 `coordinate` 時可指揮的其他 Agent：空為只有自己，`["*"]` 為全部 (`docs/web/threads.md`)
     pub coordinates: Coordinates,
+    /// 可以把檔案交給哪些 Agent；省略為保留原值 (新建時為不能交接)，`["*"]` 為全部
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub handoff_to: Option<Coordinates>,
     /// 工作模式 ([`MODES`])；省略為保留原值 (新建時為只有對話)
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub modes: Option<Modes>,
@@ -822,6 +829,12 @@ pub struct AgentSave {
     /// 其中同一種操作的上限；省略為保留原值，`null` 為 [`DEFAULT_PENDING_PER_ACTION`]
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
     pub pending_per_action: Option<Option<PendingPerAction>>,
+    /// `false` 不能發瀏覽器通知 (`notify_user`)；省略為保留原值，`null` 為可以
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+    pub notify: Option<Option<bool>>,
+    /// 可以記下待確認 (`docs/web/confirmations.md`)；省略為保留原值 (新建時為開)
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub confirm_later: Option<bool>,
 }
 
 /// `agents.file`：Agent 的 CLAUDE.md (`memory`，workspace 內) 或 Tool 權限 (`settings`)
@@ -1098,6 +1111,40 @@ pub struct EnvClaudeReview {
     pub apply: bool,
 }
 
+/// `environments.components_set`：環境元件改成 `components` (在背景安裝；進度在 [`EnvironmentView::components_job`])
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EnvComponentsSet {
+    pub name: Name,
+    /// 畫面載入時的清單：與目前的不同時拒絕 (不蓋掉 Agent 申請或其他分頁剛加入的)
+    pub from: Words<{ crate::MAX_COMPONENTS }, 32>,
+    /// 新的清單 (`<種類>@<版本>`；同一種的第一個是預設版本)
+    pub components: Words<{ crate::MAX_COMPONENTS }, 32>,
+    /// 已安裝的也更新到官方 image 目前的內容
+    #[serde(default)]
+    pub update: bool,
+    /// 開放 crates.io 的網域
+    #[serde(default)]
+    pub crates_io: bool,
+    /// 放行建立未滿 3 天的 image
+    #[serde(default)]
+    pub allow_recent: bool,
+}
+
+/// `environments.component_versions`：官方 image 有的版本
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentVersions {
+    pub kind: crate::ComponentKind,
+}
+
+/// `environments.component_versions` 的結果 (新到舊)；`environments.components_check` 的結果 (有更新的元件)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentList {
+    pub items: Vec<String>,
+}
+
 /// `forward.start`：轉送 Environment 容器內的 port 到主機 127.0.0.1 (分鐘數有上限)
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -1210,6 +1257,9 @@ pub struct AgentDetail {
     pub permission_mode: Option<String>,
     /// 開了 `coordinate` 時可指揮的其他 Agent：空為只有自己，`["*"]` 為全部
     pub coordinates: Vec<String>,
+    /// 可以把檔案交給哪些 Agent：空為不能交接，`["*"]` 為全部
+    #[serde(default)]
+    pub handoff_to: Vec<String>,
     /// 工作模式 ([`MODES`])；空為只有對話
     #[serde(default)]
     pub modes: Vec<String>,
@@ -1255,6 +1305,12 @@ pub struct AgentDetail {
     /// 其中同一種操作的上限；`None` 為 [`DEFAULT_PENDING_PER_ACTION`]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_per_action: Option<u8>,
+    /// `Some(false)` 不能發瀏覽器通知；`None` 為可以
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<bool>,
+    /// 可以記下待確認
+    #[serde(default = "yes")]
+    pub confirm_later: bool,
     /// `/workspace/<name>/CLAUDE.md` (沒有時為空字串)
     pub memory: String,
     /// `~/.uran/agents/<name>/settings.json`
@@ -1351,14 +1407,39 @@ pub struct EnvironmentView {
     pub agents: Vec<String>,
     /// 永久轉送的 port
     pub forwards: Vec<u16>,
-    /// SSH 金鑰能登入的 `帳號@主機:port` (`uran ssh`，只能在 CLI 變更)
-    pub ssh: Vec<String>,
+    /// SSH 金鑰 (以 `ssh.add`、`ssh.remove` 或 `uran ssh` 變更)
+    pub ssh: Vec<crate::ssh::SshKeyView>,
     /// Environment 的 settings.json (與全域合併後成為容器內的 `~/.claude/settings.json`)
     pub settings: String,
     /// 「讓 Agent 修改 Claude 設定」：`pending_on`、`on`、`pending_off`、`review`；沒有時為 null
     pub claude_edit: Option<ClaudeEditView>,
     /// 容器的狀態：`running`、`stopped`、`unknown`
     pub container: String,
+    /// 環境元件 (依設定的順序)
+    pub components: Vec<ComponentView>,
+    /// 進行中或失敗的安裝；沒有時為 null
+    pub components_job: Option<ComponentsJobView>,
+    /// 已可連 crates.io 的網域
+    pub crates_io: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentView {
+    /// `<種類>@<版本>`
+    pub component: String,
+    /// 完整的版本與 image 的 digest；還沒安裝時為 null
+    pub version: Option<String>,
+    pub digest: Option<String>,
+    pub installed_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentsJobView {
+    pub components: Vec<String>,
+    /// 失敗的原因；進行中為 null
+    pub error: Option<String>,
 }
 
 /// `auto.status` 的一個 Agent (有執行中的任務回合的)
@@ -2153,6 +2234,14 @@ mod tests {
                 "\"coordinates\":[\"c\"]",
                 "\"coordinates\":[\"c\"],\"modes\":[],\"thread_depth\":1,\"effort\":null",
             ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"notify\":false",
+            ),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"notify\":null",
+            ),
         ] {
             assert!(de::<AgentSave>(&good).is_ok(), "{good}");
         }
@@ -2444,6 +2533,11 @@ mod tests {
                 "\"coordinates\":[\"c\"],\"context_1m\":\"false\"",
             ),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"context_1m\":0"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"notify\":0"),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"notify\":\"false\"",
+            ),
             ok.replace(
                 "\"coordinates\":[\"c\"]",
                 "\"coordinates\":[\"c\"],\"subagent_model\":\"--help\"",

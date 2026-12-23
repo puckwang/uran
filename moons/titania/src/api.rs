@@ -41,6 +41,7 @@ use uran_web_proto::agents as ag;
 use uran_web_proto::chats;
 use uran_web_proto::gitlab as gl;
 use uran_web_proto::gitlab_view as gv;
+use uran_web_proto::ssh;
 
 use crate::checks;
 use crate::control::{CallError, Config, Core};
@@ -968,6 +969,10 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             write_op!(Op::ConfigCancel(ConfigCancel { key }))
         }
         Route::System => view!(SystemView, Op::SystemStats(Empty {})),
+        Route::SystemRestart => write_op!(Op::SystemRestart(try_parse!(structure(body)))),
+        Route::SystemRestartStatus => {
+            view!(uran_web_proto::admin::RestartView, Op::SystemRestartStatus(Empty {}))
+        }
         Route::AgentsUsage => view!(UsageView, Op::AgentsUsage(Empty {})),
         Route::TaskEvents(id) => view!(TaskDetail, Op::TasksDetail(ById { id })),
         Route::TaskDrafts(id) => view!(DraftList, Op::TasksDrafts(ById { id })),
@@ -1097,6 +1102,21 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 Err(e) => core_error(e),
             }
         }
+        Route::SshScan => {
+            let args: ssh::SshScan = try_parse!(structure(body));
+            match core.call::<ssh::SshScanned>(user, Op::SshScan(args)).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::SshAdd => {
+            let args: ssh::SshAdd = try_parse!(structure(body));
+            match core.call::<ssh::SshAdded>(user, Op::SshAdd(args)).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::SshRemove => write_op!(Op::SshRemove(try_parse!(structure(body)))),
         Route::EnvClaudeSave => {
             let args: ag::EnvClaudeSet = try_parse!(structure(body));
             match core.call::<ag::ClaudeSaved>(user, Op::EnvClaudeSet(args)).await {
@@ -1107,6 +1127,24 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::EnvClaudeEdit => write_op!(Op::EnvClaudeEdit(try_parse!(structure(body)))),
         Route::EnvClaudeEditStop => write_op!(Op::EnvClaudeEditStop(try_parse!(structure(body)))),
         Route::EnvClaudeReview => write_op!(Op::EnvClaudeReview(try_parse!(structure(body)))),
+        Route::EnvComponentsSave => write_op!(Op::EnvComponentsSet(try_parse!(structure(body)))),
+        Route::EnvComponentVersions => {
+            let args: ag::ComponentVersions = try_parse!(structure(body));
+            match core
+                .call::<ag::ComponentList>(user, Op::EnvComponentVersions(args))
+                .await
+            {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::EnvComponentsCheck => {
+            let args: ag::ByName = try_parse!(structure(body));
+            match core.call::<ag::ComponentList>(user, Op::EnvComponentsCheck(args)).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
         Route::SystemApply => {
             let args: Empty = try_parse!(structure(body));
             match core
@@ -1170,7 +1208,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             view!(chats::ChatList, Op::ChatsList(ListArgs { all }))
         }
         Route::ChatsEvents => {
-            let args: chats::ChatEvents = try_parse!(query_args(
+            let args: chats::ChatEvents = try_parse!(optional_args(
                 json!({"id": "00000000-0000-4000-8000-000000000000", "after": 0}),
                 // `0` 是合法的起點 (decimal 不收前導 0)
                 &[
@@ -1182,7 +1220,8 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                         } else {
                             num(q, "after")
                         }
-                    )
+                    ),
+                    ("before", num(q, "before")),
                 ]
             ));
             view!(chats::ChatEventsPage, Op::ChatsEvents(args))
@@ -1319,6 +1358,22 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::Schedules => list!(uran_web_proto::schedules::ScheduleView, Op::SchedulesList(Empty {})),
         Route::SchedulesSave => write_op!(Op::SchedulesSave(try_parse!(structure(body)))),
         Route::SchedulesAct => write_op!(Op::SchedulesAct(try_parse!(structure(body)))),
+        Route::Confirmations => list!(
+            uran_web_proto::confirmations::ConfirmationView,
+            Op::ConfirmationsList(Empty {})
+        ),
+        Route::ConfirmationsAct => write_op!(Op::ConfirmationsAct(try_parse!(structure(body)))),
+        Route::ConfirmationsChange => {
+            let op = Op::ConfirmationsChange(try_parse!(structure(body)));
+            let r = core
+                .call::<uran_web_proto::confirmations::ConfirmChanged>(user, op)
+                .await;
+            app.invalidate_overview();
+            match r {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
         Route::Upstreams => list!(UpstreamView, Op::UpstreamsList(Empty {})),
         // 憑證只在這個請求的記憶體中：不記錄、不回傳 (錯誤訊息也不含值)
         Route::UpstreamsAdd => write_op!(Op::UpstreamsAdd(try_parse!(structure(body)))),

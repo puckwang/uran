@@ -15,7 +15,7 @@ import {
   SIDE_WIDTH,
   parseSideWidth,
   stepSideWidth,
-  activeAsk,
+  allowable,
   canClose,
   canSend,
   canStop,
@@ -25,12 +25,14 @@ import {
   countdown,
   groupEvents,
   mergeEvents,
+  keepNewest, missesAfter, rowKeys, type ItemRow, prependEvents,
   REBASE,
   streamBase,
   textLength,
   visibleFrom,
   WINDOW,
   permitState,
+  splitPermits,
   permitSections,
   preview,
   reactionOf,
@@ -55,7 +57,7 @@ const chat = (extra: Partial<ChatView> = {}): ChatView => ({
   turn: 1,
   created_ms: 0,
   updated_ms: 0,
-  permit: null,
+  permits: [],
   ...extra,
 });
 const ch = (n: number) => String.fromCodePoint(n);
@@ -283,14 +285,35 @@ describe("權限詢問", () => {
     expect(permitState(late, false, 0, null)).toBe("expired");
   });
 
-  it("可以回答的只有 waiting 對話最後一個還沒回答的詢問", () => {
-    const items = groupEvents([ask, ev(2, "permit", { allow: false }), ev(3, "permit", { tool: "Edit", allow: null })]);
-    expect(activeAsk(items, chat({ state: "waiting", permit }))).toBe(3);
-    expect(activeAsk(items, chat({ state: "running", permit: null }))).toBeNull();
-    expect(activeAsk(items, chat({ state: "waiting", permit: null }))).toBeNull();
-    expect(activeAsk(items, null)).toBeNull();
-    // 回合結束後的舊詢問不能回答
-    expect(activeAsk(groupEvents([ask, ev(2, "turn_end", { text: "" })]), chat({ state: "waiting", permit }))).toBeNull();
+  it("平行的詢問：回答依 request_id 接到各自的詢問，先後不同也不錯接；之前記錄的事件照舊接到最後一個", () => {
+    const asked = (seq: number, rid: string) => ev(seq, "permit", { tool: "Bash", input: rid, allow: null, request_id: rid });
+    const items = groupEvents([asked(1, "a"), asked(2, "b"), asked(3, "c"), ev(4, "permit", { allow: true, request_id: "a" }), ev(5, "permit", { allow: false, request_id: "c" })]);
+    expect(items.map((x) => x.kind === "permit" && [x.rid, x.allow])).toEqual([["a", true], ["b", null], ["c", false]]);
+    // id 不同的回答不接到別的詢問 (單獨顯示)
+    expect(groupEvents([asked(1, "a"), ev(2, "permit", { allow: true, request_id: "x" })]).map((x) => x.kind === "permit" && x.allow)).toEqual([null, true]);
+  });
+
+  it("splitPermits：還沒回答的集中到最後，其他項目的順序不變；回合結束後不再是等待中", () => {
+    const items = groupEvents([ev(1, "permit", { tool: "Bash", allow: null, request_id: "a" }), ev(2, "text", { text: "hi" }), ev(3, "permit", { tool: "Bash", allow: null, request_id: "b" }), ev(4, "permit", { allow: true, request_id: "b" })]);
+    const a = { ...permit, request_id: "a" };
+    const queued = { ...permit, request_id: "q", queued: true };
+    for (const state of ["waiting", "running"]) {
+      const r = splitPermits(items, chat({ state, permits: [a, queued] }));
+      expect(r.items.map((x) => x.seq)).toEqual([2, 3]);
+      expect(r.permits).toEqual([a, queued]);
+    }
+    expect(splitPermits(items, chat({ state: "idle", permits: [a] }))).toEqual({ items, permits: [] });
+    expect(splitPermits(items, null)).toEqual({ items, permits: [] });
+  });
+
+  it("allowable：「全部允許」不含內容沒有完整顯示的", () => {
+    expect(allowable([permit, { ...permit, request_id: "cut", truncated: true }]).map((p) => p.request_id)).toEqual([permit.request_id]);
+    // 收合了一部分：第 31 行以後、4000 字以後要按「顯示全部」才看得到
+    const bash = (command: string) => ({ ...permit, tool: "Bash", input: JSON.stringify({ command }) });
+    const lines = (n: number) => Array.from({ length: n }, (_, i) => `echo ${i}`).join("\n");
+    expect(allowable([bash(lines(30))])).toHaveLength(1);
+    expect(allowable([bash(`${lines(30)}\nrm -rf /`), bash(`echo ${"x".repeat(4000)}; rm -rf /`)])).toEqual([]);
+    expect(allowable([{ ...permit, tool: "mcp__x__y", input: JSON.stringify({ a: lines(3), b: "x".repeat(5000) }) }])).toEqual([]);
   });
 
   it("剩餘時間 m:ss (無條件進位到秒；到期為 0:00)", () => {
@@ -520,26 +543,37 @@ describe("權限詢問依 tool 分段", () => {
   });
 });
 
+describe("prependEvents", () => {
+  it("只加入比目前第一筆舊的，依 seq 排序，重複的不重複", () => {
+    const e = (seq: number) => ev(seq, "text", { text: String(seq) });
+    const seqs = (have: number[], older: number[]) => prependEvents(have.map(e), older.map(e)).map((x) => x.seq);
+    expect(seqs([5, 6], [3, 4])).toEqual([3, 4, 5, 6]);
+    expect(seqs([5, 6], [4, 3, 4, 5, 9])).toEqual([3, 4, 5, 6]);
+    expect(seqs([], [1, 2])).toEqual([1, 2]);
+    expect(seqs([1], [])).toEqual([1]);
+  });
+});
+
 describe("ChatCache", () => {
   it("最近開過的對話：LRU、事件太多的不留、清除", () => {
     const c = new ChatCache<string, number>(2, 3);
-    c.put("a", { chat: "A", events: [1] });
-    c.put("b", { chat: "B", events: [1, 2] });
+    c.put("a", { chat: "A", events: [1], older: false });
+    c.put("b", { chat: "B", events: [1, 2], older: false });
     expect(c.get("a")?.chat).toBe("A"); // a 變成最近用的
-    c.put("c", { chat: "C", events: [] });
+    c.put("c", { chat: "C", events: [], older: false });
     expect([c.get("a")?.chat, c.get("b"), c.get("c")?.chat]).toEqual(["A", undefined, "C"]);
     // 更新既有的不增加數量；超過事件上限時移除舊的那份 (再開時從頭讀)
-    c.put("a", { chat: "A2", events: [1, 2, 3] });
+    c.put("a", { chat: "A2", events: [1, 2, 3], older: false });
     expect([c.size, c.get("a")?.chat]).toEqual([2, "A2"]);
-    c.put("a", { chat: "A3", events: [1, 2, 3, 4] });
+    c.put("a", { chat: "A3", events: [1, 2, 3, 4], older: false });
     expect([c.size, c.get("a")]).toEqual([1, undefined]);
     c.clear();
     expect(c.size).toBe(0);
     // 文字太長的也不留
     const big = new ChatCache<string, ChatEvent>(2, 100, (events) => textLength(events) <= 10);
-    big.put("a", { chat: "A", events: [ev(1, "text", { text: "12345" }), ev(2, "tool_use", { input: "12345" })] });
+    big.put("a", { chat: "A", events: [ev(1, "text", { text: "12345" }), ev(2, "tool_use", { input: "12345" })], older: false });
     expect(big.get("a")?.chat).toBe("A");
-    big.put("a", { chat: "A", events: [ev(1, "text", { text: "12345" }), ev(2, "tool_use", { input: "123456" })] });
+    big.put("a", { chat: "A", events: [ev(1, "text", { text: "12345" }), ev(2, "tool_use", { input: "123456" })], older: false });
     expect(big.get("a")).toBeUndefined();
   });
 });
@@ -581,4 +615,45 @@ describe("停止與封存的後果", () => {
     expect(archiveTaskFacts(c({ task_id: 3, parent: "p", state: "failed" }))).toEqual([["任務", "#3 還沒結束時一併標為失敗"]]);
     for (const x of [null, c({ task_id: 3 }), c({ parent: "p" })]) expect(archiveTaskFacts(x)).toEqual([]);
   });
+});
+
+it("missesAfter：接著的、重複的、空的都不算少；跳過的才算", () => {
+  const at = (...seqs: number[]) => seqs.map((seq) => ({ seq }));
+  expect(missesAfter([], 5)).toBe(false);
+  expect(missesAfter(at(6, 7), 5)).toBe(false);
+  expect(missesAfter(at(3, 4), 5)).toBe(false);
+  expect(missesAfter(at(7), 5)).toBe(true);
+  expect(missesAfter(at(1), 0)).toBe(false);
+  expect(missesAfter(at(2), 0)).toBe(true);
+});
+
+it("keepNewest：超過時留最新的一半，至少一筆；沒超過時不變", () => {
+  const list = (n: number, chars: number) => Array.from({ length: n }, (_, i) => ({ seq: i + 1, ts_ms: 0, turn: 1, kind: "text", text: "x".repeat(chars) }) as ChatEvent);
+  const seqs = (e: ChatEvent[]) => [e[0]!.seq, e[e.length - 1]!.seq];
+  const ten = list(10, 10);
+  expect(keepNewest(ten, 10, 100)).toBe(ten);
+  // 筆數：10 的一半
+  expect(seqs(keepNewest(list(11, 1), 10, 1000))).toEqual([7, 11]);
+  // 文字：100 的一半是 50，每筆 10
+  expect(seqs(keepNewest(list(11, 10), 100, 100))).toEqual([7, 11]);
+  // 一筆就超過
+  expect(seqs(keepNewest(list(3, 500), 100, 100))).toEqual([3, 3]);
+  expect(keepNewest([], 10, 100)).toEqual([]);
+});
+
+it("rowKeys：往前併進折疊列、往後加長時 key 不變；分開或重複時各列不同", () => {
+  const it2 = (seq: number, kind = "tool") => ({ seq, kind }) as unknown as Item;
+  const fold = (...seqs: number[]): ItemRow => ({ kind: "fold", items: seqs.map((n) => it2(n)), index: 0 });
+  const one = (seq: number, kind = "text"): ItemRow => ({ kind: "item", item: it2(seq, kind), index: 0 });
+  const a = rowKeys([fold(5, 6), one(7), one(7, "images")], new Map());
+  expect(a.keys).toEqual(["5", "7", "i7"]);
+  // 較舊的 3、4 併進最上面的折疊列，前面再多一列
+  const b = rowKeys([one(2), fold(3, 4, 5, 6), one(7), one(7, "images"), one(8)], a.known);
+  expect(b.keys).toEqual(["2", "5", "7", "i7", "8"]);
+  // 之後再往前，仍沿用
+  expect(rowKeys([fold(1, 3, 4, 5, 6)], b.known).keys).toEqual(["5"]);
+  // 折疊列分開：先出現的沿用，其他用自己的，不重複
+  const c = rowKeys([one(3), one(4), one(5), one(6)], b.known).keys;
+  expect(new Set(c).size).toBe(4);
+  expect(c[0]).toBe("5");
 });

@@ -5,7 +5,7 @@
 use super::Migration;
 
 pub const MIGRATION: Migration = Migration {
-    id: 2026122301,
+    id: 2026122333,
     name: "watches",
     sql: "
     CREATE TABLE schedules_new (

@@ -369,8 +369,8 @@ pub fn request(ctx: &Context, spec: &str) -> Result<Fetched> {
             break serde_json::from_str::<Value>(&text)
                 .map_err(|_| Error::new("invalid result from the core daemon"))?;
         }
-        // 依序處理：daemon 正在處理別的請求時繼續等
-        if busy(&ctx.home.path(BUSY)) {
+        // 依序處理：daemon 正在處理別的請求或正在重啟時繼續等
+        if busy(&ctx.home.path(BUSY)) || super::restart::in_progress(&ctx.home) {
             idle = Instant::now();
         }
         if req.exists() && idle.elapsed() > PICKUP {
@@ -438,6 +438,8 @@ pub fn serve_queue(home: &Home, gitlab: &GitlabConfig, link: &Oberon) {
         return;
     };
     let entries: Vec<_> = entries.flatten().collect();
+    // 重啟等取得完成；重啟已開始時留著請求，由新的 daemon 處理
+    let Some(_held) = super::restart::hold() else { return };
     // 有請求時才持有鎖：等待中的 CLI 依它知道 daemon 在忙 (拿不到鎖時照常處理)
     let _busy = entries
         .iter()

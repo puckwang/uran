@@ -49,6 +49,9 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
         - Agent、文字、cron 或到期時間、狀態、上一次的結果與對話、連續失敗次數
     - 規則：定期排程的下一次以主機當地時間 (分鐘) 儲存，算出再下一次並寫入後才開始執行，中途當機不會重複執行
         - 喚醒開始後刪除；對話封存或刪除時一併刪除
+- `confirmations`
+    - 內容：[待確認](web/confirmations.md)：問題、先採用的作法、怎麼改回來、狀態、你要改成的內容、對話、次數
+    - 規則：未回答與之後再說的，對話刪除後仍保留；已處理的 90 天後刪除
 - `task_dispatch`
     - 內容：[批次分派](#批次分派)等待開始的任務 (任務、Agent、分派的使用者)
     - 規則：同一個任務只排一次；開始或放棄後刪除
@@ -177,7 +180,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
 - **daemon**：`uran start` 在背景啟動，`uran stop`、`uran down` 停止
     - log 在 `state/daemon.log`，見 [cli/README.md](cli/README.md#uran-logs)
     - 每分鐘停止閒置的 Environment 容器
-    - GitLab 設定、秘密、workspace 位置、WebUI 設定、agent 容器的 compose 變數 (`agent.memory`、`cpus`、`git_user_*`、`apt_packages`、`lsp`、`npm_min_age_days`)、`db.enabled`、`engine`、uran binary 改變時，`uran start`、`uran agent` 重啟 daemon
+    - GitLab 設定、秘密、workspace 位置、WebUI 設定、agent 容器的 compose 變數 (`agent.memory`、`cpus`、`git_user_*`、`apt_packages`、`lsp`、`npm_min_age_days`)、`db.enabled`、`engine`、uran binary 改變時，`uran start`、`uran agent` 重啟 daemon；也可從 WebUI [套用並重啟](web/README.md#重啟)，或設定自動重啟
     - 重啟前，存檔的 GitLab 收緊已立即生效，見 [GitLab 設定](gitlab/configuration.md)
     - 全域鎖 `state/uran.lock` 與 `state/daemon.pid` 是檔案鎖：持有的程序結束 (含當機、重開機) 時自動釋放
     - session 紀錄 `state/sessions/<pid>`：pid 存在且在紀錄寫入前就已啟動才算執行中 (殘留紀錄的 pid 被重用時不算)

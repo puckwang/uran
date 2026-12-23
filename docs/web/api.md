@@ -21,8 +21,8 @@
 | | 沒有鎖時拒絕 |
 | `GET /api/agents` | Agent：狀態，與[工作模式](modes.md)的 `modes`、`coordinates`、`thread_depth`、`effort` (設定外的名稱為空、`1`、`null`) |
 | | 工作模式總覽 (Agent × 模式) 與「有沒有 Agent 開任務佇列」(`configured` 且 `modes` 含 `tasks`) 都由這份清單算 |
-| `GET /api/agents/detail?name=` | Agent 的設定 (含 `modes`、`coordinates`、`thread_depth`、`effort`、`approves`、`conduct`；`approves`、`conduct` 沒設時為預設)、用量 |
-| `POST /api/agents/save` | 儲存設定：Environment、模型、permission mode、工作模式 (`modes`)、可指揮的其他 Agent (`coordinates`)、Thread 層數 (`thread_depth`)、`effort`、代你核准的請求 (`approves`)、指揮的細項 (`conduct`)、頭像的圖示 (`icon`)、同時執行的任務 (`parallel`)、`compact`、`compact_tokens`、`context_1m`、`subagent_model`、`read_gate`、等待中的核准上限 (`pending_approvals`、`pending_per_action`；省略時保留原值，`null` 為預設，調高時稽核記 `loosening`) |
+| `GET /api/agents/detail?name=` | Agent 的設定 (含 `modes`、`coordinates`、`thread_depth`、`effort`、`approves`、`conduct`、`handoff_to`；`approves`、`conduct` 沒設時為預設)、用量 |
+| `POST /api/agents/save` | 儲存設定：Environment、模型、permission mode、工作模式 (`modes`)、可指揮的其他 Agent (`coordinates`)、可以交接檔案的 Agent (`handoff_to`，規則同 `coordinates`，省略時保留原值)、Thread 層數 (`thread_depth`)、`effort`、代你核准的請求 (`approves`)、指揮的細項 (`conduct`)、頭像的圖示 (`icon`)、同時執行的任務 (`parallel`)、`compact`、`compact_tokens`、`context_1m`、`subagent_model`、`read_gate`、等待中的核准上限 (`pending_approvals`、`pending_per_action`；省略時保留原值，`null` 為預設，調高時稽核記 `loosening`) |
 | | `modes`：`coordinate`、`tasks` (對話不列)；`coordinates`：Agent 名稱 (不含自己) 或 `["*"]`；`thread_depth`：1..=3；`effort`：`low`、`medium`、`high`、`xhigh`、`max`；`approves`：[可代核准的名稱](../configuration.md#agents名稱)，位元組完全相等、不重複，空為關閉；`conduct`：[9 個欄位](../configuration.md#agents名稱)的物件，省略的欄位為預設，不認得的欄位、超出範圍、`max_active` 大於 `max_tree` 時拒絕 |
 | | `modes`、`thread_depth`、`effort`、`approves`、`conduct` 省略時保留原值 (新建時為空、`1`、預設、預設、預設；`modes`、`thread_depth`、`approves`、`conduct` 不接受 `null`，`effort` 的 `null` 為預設)；`icon`、`parallel` 省略時為無、`1`；其餘省略或 `null` 為預設，範圍見 [`agents.<名稱>`](../configuration.md#agents名稱) |
 | | 開模式、多了可指揮的 Agent (含改成 `*`)、層數變大、多了代你核准的請求、`conduct` 放寬為放寬 (稽核記 `loosening`) |
@@ -30,18 +30,28 @@
 | `POST /api/agents/delete` | 刪除 Agent：`{name}` |
 | | 有 session、持有或被指定任務時拒絕 |
 | `POST /api/agents/rename` | Agent 改名：`{name, to}`，條件同 `uran agent --rename` |
-| `GET /api/environments` | Environment，含 `settings`、`claude_edit` |
+| `GET /api/environments` | Environment，含 `settings`、`claude_edit`、`ssh` (每把 key 的名稱、目的地、公鑰；私鑰讀不到時 `fingerprint`、`authorized_key` 為 `null`)、`components`、`components_job` |
 | `POST /api/environments/save`、`/api/environments/delete` | 儲存、刪除 |
 | | 儲存時 `memory` (Environment 的 CLAUDE.md) 可省略，省略時不變 |
 | | 新增時帶 `create: true`：同名的已存在時回錯誤 `name: already exists`，什麼都不改；省略或 `false` 時覆寫 |
 | `POST /api/environments/rename` | Environment 改名：`{name, to}`，條件同 `uran env rename`，暫時轉送與[對話](chats.md)跟著改 |
+| `POST /api/environments/components/save` | 變更[環境元件](validation.md)，在背景安裝；進行中與失敗的原因在 `GET /api/environments` 的 `components_job` |
+| `POST /api/environments/components/versions` | 官方 image 有的版本：`{kind}`，由新到舊，core 快取 1 小時 |
+| `POST /api/environments/components/check` | 有更新的元件：`{name}` |
 | `POST /api/environments/claude/save` | Environment 的 CLAUDE.md、settings.json |
 | `POST /api/environments/claude/edit` | 讓 Agent 修改：`{name, minutes}`，放寬 |
 | `POST /api/environments/claude/edit/stop` | 結束 |
 | `POST /api/environments/claude/review` | 檢視後套用或捨棄：`{name, apply}` |
+| `POST /api/environments/ssh/scan` | 抓取 SSH 主機的指紋：`{host}`，回 `{host_key, fingerprint, gitlab}`；`gitlab` 為設定的 GitLab 主機 |
+| `POST /api/environments/ssh/add` | 產生 key 並加入：`{name, environment, user, host, host_key}`，`host_key` 是核對過的那一把，放寬 |
+| | 回 `{key: {name, destinations, fingerprint, authorized_key}, start}`；`start` 為 `true` 時簽章容器沒有在執行 (例如 Environment 的第一把 key)，要執行 `uran start` |
+| `POST /api/environments/ssh/remove` | 移除：`{name}`，先收回 key 再切斷連線 |
 | `POST /api/system/apply` | 重建設定已變更的 Environment 容器，即 `GET /api/system` 的 `outdated` |
 | | 有 session 的等結束後由 daemon 重建，失敗時每 30 秒重試 |
 | | 回 `{applied, waiting, failed}`；一個重建失敗時繼續其他的，`failed` 為 `{environment, reason}` |
+| `GET /api/system/restart/status` | [重啟](README.md#重啟)的狀態：`{needed, phase, turns, services, web, last}` |
+| | `phase` 為 `idle`、`waiting`、`running`；`turns` 為執行中的回合數；`services` 為會重建所有服務；`web` 為 WebUI 的開關、網址、帳號或密碼有變更，要重新登入；`last` 為 `{at_ms, auto, error}` 或 `null` |
+| `POST /api/system/restart` | 套用設定並重啟：`{action}`，`wait` (等回合結束)、`now` (立即)、`cancel` (取消等待) |
 | `GET /api/tasks?status=open\|all&q=` | 任務：最新的 200 筆，新的在前；`q` 篩選標題 (必填，可為空) |
 | | [Thread 的任務](threads.md#任務) 另帶 `chat_id` (執行的 Thread)、`chat_title` (開它的對話的標題，已遮蔽)、`parent` (父任務)；`source` 為 `thread` (自訂) 或 `mr`、`issue` |
 | | `queued` 的任務另帶 `assignee` (指定的 Agent，只有它能開始)；保留中的帶 `waiting`：`checking` (向 GitLab 確認項目)、`answer` (等你回答)、`approval` (等核准) |
@@ -75,6 +85,7 @@
 | `POST /api/settings/config/check` | 儲存前檢查：這些變更是否使 GitLab 任務停止處理 (不寫入) |
 | `GET /api/notices` | 給管理者的通知 (例如 push 被秘密掃描擋下)，新的在前 |
 | | 主對話的核准帶 `due_ms`：生效的時間 (epoch ms)，不會自動生效時為 `null` |
+| | Agent 發的 (`kind` 為 `agent`) 帶 `chat`、`chat_title` (終端機的 session 沒有) 與 `untrusted` (處理過不受信任的內容) |
 | `GET /api/terms` | 條款風險：驗證方式、可觸發的人數與名單、警告 |
 | `GET`、`POST /api/settings/secrets` | Secret：是否已設定與更新時間、寫入 |
 | `GET /api/settings/version` | 版本 |
@@ -85,6 +96,7 @@
 | `GET /api/tasks/{id}/events` | 任務本身、事件、來源類型，與 MR／Issue、專案的 GitLab 連結 |
 | `/api/chats…` | 對話，見[對話的 API](chats.md#前端-api) |
 | `/api/schedules…` | 排程，見[排程的 API](schedules.md#前端-api) |
+| `/api/confirmations…` | 待確認，見[待確認的 API](confirmations.md#前端-api) |
 | `/api/gitlab/…` | GitLab 頁與總覽的 GitLab widget，見 [GitLab 頁的 API](gitlab.md#前端-api) |
 | `GET`、`POST /api/settings/upstreams` | 私有 registry：清單、新增 `{ecosystem, name, url, auth, credential?, ca?, allow_http?, public_redirect?}` |
 | `POST /api/settings/upstreams/remove`、`…/order` | 移除 `{ecosystem, name}`、順序 `{ecosystem, names}` |
@@ -199,14 +211,20 @@
     - 事件存檔前遮蔽秘密、清除控制字元、截斷
     - `chats.diff` 的 repo 要在這個 Agent 登記的清單內，位元組完全相等
     - `chats.threads` 只回這段對話的 Thread
-- **權限詢問：`chats.permit`**：`request_id` 要是這段對話等待中的那一個，輸入的 SHA-256 相符
+- **權限詢問：`chats.permit`**：`request_id` 要是這段對話還沒回答的詢問 (含先列出的)，輸入的 SHA-256 相符
     - 詢問只接受來自對話所屬 Environment 固定 IP、session id 是主機紀錄中執行中的回合
 - **排程：`schedules.*`**：規則見[排程](schedules.md#前端-api)；core 重新檢查 Agent 存在、cron 算得出下一次
     - 回傳的名稱與內容遮蔽秘密；修改時只能改定期排程，不能改喚醒
 - **內建規則：`permissions.*`**：規則同 `uran permission`；整批一起存，有一個不合格就全部不改
+- **待確認：`confirmations.*`**：規則見[待確認](confirmations.md#前端-api)；狀態、對話、能不能送回與不受信任都由 core 重新判斷，不採用 titania 的說法
 - **私有 registry：`upstreams.*`**：規則與套用同 `uran package upstream`，憑證存成秘密後不回傳
 - **設定遷移：`migrations.apply`**：只套用名稱相符、等待確認的遷移，內容由 core 產生
 - **轉送：`forward.*`**：daemon 在 `127.0.0.1:<port>` 監聽
+- **SSH 登入：`ssh.*`**：規則同 [`uran ssh`](../cli/ssh.md)
+    - `ssh.scan`：主機以 `ssh-keyscan` 連線，每次最多 15 秒；名稱只解析一次，解析到的位址有一個是 loopback、metadata 或 uran 網段就不連線
+    - 連不上、解析不到、位址不允許都回同一句錯誤
+    - `ssh.add`：私鑰由 core 產生，任何回覆都不含私鑰；同名的已存在時拒絕，不覆寫
+    - 固定的 host key 就是 `host_key`，不會再抓一次
     - 每條連線以 `exec` 接到 Environment 容器內的 `port`，同 `uran forward`
     - 同時 64 條
     - 暫時的轉送最長 480 分鐘，同時 8 個
@@ -228,6 +246,7 @@
 | 讀取 | 1200 | |
 | 啟動容器或讀 GitLab 的讀取：`audit.summary`、`audit.records`、`learn.review`、`claude.market_browse`、`tasks.drafts`、`chats.diff` | 30 | |
 | 寫入 | 60 | |
+| 抓取 SSH 主機的指紋：`ssh.scan` | 10 | |
 | Secret 寫入，含私有 registry 的新增 | 5 | |
 | 開始對話、送出下一句 | 20 | |
 | GitLab 頁的讀取：`gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list` | 120 | |

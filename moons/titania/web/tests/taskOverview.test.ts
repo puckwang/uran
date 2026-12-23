@@ -3,7 +3,7 @@ import type { ChatView, TaskView } from "../src/api/types";
 import { eventText, isInternalEvent, isRepoTask, sourceCounts, sourceGroup, sourceLabel, taskChat, taskKind, threadOrder, waitingText } from "../src/lib/taskList";
 
 const task = (id: number, patch: Partial<TaskView> = {}): TaskView => ({ id, title: `t${id}`, body: "", status: "queued", source: "user", agent: null, untrusted: false, created: "2026-12-21T10:00:00Z", updated: "2026-12-21T10:00:00Z", ...patch });
-const chat = (id: string, patch: Partial<ChatView> = {}): ChatView => ({ id, agent: "main", environment: "default", origin: "web", state: "idle", task_id: null, title: `c-${id}`, turn: 1, created_ms: 0, updated_ms: 0, permit: null, ...patch });
+const chat = (id: string, patch: Partial<ChatView> = {}): ChatView => ({ id, agent: "main", environment: "default", origin: "web", state: "idle", task_id: null, title: `c-${id}`, turn: 1, created_ms: 0, updated_ms: 0, permits: [], ...patch });
 
 describe("任務頁：repo 任務不列", () => {
   it("clone、push 自動建的 repo 任務 (source 為 repo) 篩掉；其他來源保留 (大小寫不同不算)", () => {
@@ -98,6 +98,7 @@ it("任務事件：GitLab 狀態通知、Review、draft、分派", () => {
   expect(eventText("drafts published 1 of 3 (stopped: x)")).toBe("送出 draft 1 of 3 (stopped: x)");
   expect(eventText("dispatch: waiting: oberon is not connected")).toBe("分派等待中: oberon is not connected");
   expect(isInternalEvent("branch_head uran/x abc")).toBe(true);
+  expect(isInternalEvent("mr 7!5 from chat 0f8fad5b-d9cb-469f-a165-70867728950e")).toBe(true);
   expect(isInternalEvent("push uran/x")).toBe(false);
 });
 

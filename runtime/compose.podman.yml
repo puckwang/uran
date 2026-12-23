@@ -13,3 +13,7 @@ services:
   agent-edit:
     userns_mode: "keep-id:uid=1000,gid=1000"
     user: "1000:1000"
+  # 與 agent 相同的 uid 對應：volume 的擁有者才一致
+  env-store:
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    user: "0:0"

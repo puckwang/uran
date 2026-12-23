@@ -177,6 +177,7 @@ fn read_typed_line(input: impl std::io::BufRead) -> std::io::Result<Vec<u8>> {
 /// 可設定的鍵；網路、套件、db、秘密各有自己的指令。
 const KEYS: &[&str] = &[
     "engine",
+    "auto_restart",
     "workspace",
     "agent.memory",
     "agent.cpus",
@@ -264,6 +265,7 @@ const KEYS: &[&str] = &[
     "web.idle_minutes",
     "web.max_hours",
     "web.chat_minutes",
+    "web.background_minutes",
     "permissions.redefine",
     "permissions.package_source",
     "web.self_wakes",
@@ -285,6 +287,8 @@ pub enum Level {
 /// WebUI 的級別表：[`KEYS`] 與 `db.enabled` 的每一個鍵都在這裡 (測試確認)。
 const LEVELS: &[(&str, Level)] = &[
     ("engine", Level::Direct),
+    // 開啟是放寬 (之後的放寬不必再手動重啟就生效)
+    ("auto_restart", Level::Direct),
     ("workspace", Level::Confirm),
     ("agent.memory", Level::Direct),
     ("agent.cpus", Level::Direct),
@@ -385,6 +389,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("web.max_hours", Level::Direct),
     // 對話每個回合的時限 (延長是放寬，稽核記 loosening)
     ("web.chat_minutes", Level::Direct),
+    ("web.background_minutes", Level::Direct),
     // 一次設定一組規則 (crate::permits::GROUPS)；放寬時稽核記 loosening
     ("permissions.redefine", Level::Direct),
     ("permissions.package_source", Level::Direct),
@@ -393,6 +398,11 @@ const LEVELS: &[(&str, Level)] = &[
     ("web.watch_wakes_per_day", Level::Direct),
     ("web.chat_images", Level::Direct),
 ];
+
+/// 級別表的所有鍵
+pub fn keys() -> impl Iterator<Item = &'static str> {
+    LEVELS.iter().map(|(k, _)| *k)
+}
 
 /// 鍵的級別 (位元組完全相等)；表外為 `None`
 pub fn level(key: &str) -> Option<Level> {
@@ -454,6 +464,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "comment_draft"
                 | "reviewed_note"
                 | "prevent_sleep"
+                | "auto_restart"
         );
     Ok(match field {
         _ if boolean => match raw {
@@ -500,11 +511,11 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .ok_or_else(|| Error::new(format!("{key} must be a number of days (0 disables)")))?
                 .into(),
         ),
-        "idle_minutes" | "max_hours" | "chat_minutes" | "self_wakes" | "watch_wakes_per_day" => toml::Value::Integer(
+        "idle_minutes" | "max_hours" | "chat_minutes" | "background_minutes" | "self_wakes" | "watch_wakes_per_day" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| !r.is_empty() && r.len() <= 4 && r.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|r| r.parse::<i64>().ok())
-                .ok_or_else(|| Error::new(format!("{key} must be a positive number")))?,
+                .ok_or_else(|| Error::new(format!("{key} must be a number")))?,
         ),
         "max_related" => toml::Value::Integer(
             raw.parse::<u32>()
@@ -669,6 +680,11 @@ fn web_session_longer(old: &Config, new: &Config) -> bool {
         || new.web.watch_wakes_per_day > old.web.watch_wakes_per_day
 }
 
+/// 自動重啟開啟：之後放寬的設定不必有人重啟就生效
+fn auto_restart_enabled(old: &Config, new: &Config) -> bool {
+    new.auto_restart && !old.auto_restart
+}
+
 /// Claude Code 的使用統計開啟 (使用資料送到 Anthropic)。
 fn telemetry_enabled(old: &Config, new: &Config) -> bool {
     new.agent.telemetry && !old.agent.telemetry
@@ -683,6 +699,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || lsp_runs_repo_code_added(old, new)
         || npm_cooldown_shortened(old, new)
         || telemetry_enabled(old, new)
+        || auto_restart_enabled(old, new)
         || audit_from_hook(old, new)
         || decoys_reduced(old, new)
         || environments_widened(old, new)
@@ -731,7 +748,7 @@ fn audit_from_hook(old: &Config, new: &Config) -> bool {
 }
 
 /// [`loosening`] 的說明 (接在設定鍵之後)
-fn loosening_what(old: &Config, new: &Config) -> &'static str {
+pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
     if workspace_moved(old, new) {
         "moves the directory the agent can write"
     } else if apt_packages_added(old, new) {
@@ -744,6 +761,8 @@ fn loosening_what(old: &Config, new: &Config) -> &'static str {
         "opens the WebUI (an admin page for this system) on localhost"
     } else if telemetry_enabled(old, new) {
         "sends Claude Code usage data to Anthropic"
+    } else if auto_restart_enabled(old, new) {
+        "applies later settings, including looser ones, without anyone running `uran start`"
     } else if decoys_reduced(old, new) {
         "removes decoy files, so an agent that searches for credentials is less likely to be noticed"
     } else if audit_from_hook(old, new) {
@@ -1001,15 +1020,16 @@ fn edit_claude(ctx: &Context, target: EditTarget) -> Result<()> {
 }
 
 /// `uran config set|unset` 存檔後的說明：何時生效 (docs/configuration.md、docs/gitlab/configuration.md)
-fn set_effect(key: &str) -> &'static str {
+pub(super) fn set_effect(key: &str) -> &'static str {
     match key {
         "agent.decoys" | "agent.decoy_locations" => {
             "saved; the core daemon applies it within 20 s (or when `uran start` starts it)"
         }
         "agent.prevent_sleep" => "saved; the core daemon applies it within 10 s (macOS only)",
         "agent.telemetry" => "saved; applies to the next session",
+        "auto_restart" => "saved; the core daemon checks it every 10 s",
         "agent.image_max_age_days" => "saved; applies to the next check",
-        "web.chat_minutes" | "web.chat_images" => "saved; applies to the next turn",
+        "web.chat_minutes" | "web.background_minutes" | "web.chat_images" => "saved; applies to the next turn",
         k if k.starts_with("permissions.") => {
             "saved; applies when the agent container is recreated (the next `uran start` with no session open)"
         }
@@ -1025,6 +1045,11 @@ fn set_effect(key: &str) -> &'static str {
 
 /// 確認、存檔、稽核。workspace 改變時：有 session 時拒絕 (容器仍掛著舊的位置)、新位置先完整檢查、
 /// 停止 core daemon (下次啟動讀入新位置)，舊位置的資料不搬移。
+/// 以存檔的設定重寫 `build/`
+pub(super) fn write_build(home: &crate::home::Home, cfg: &Config) -> Result<()> {
+    crate::assets::write_build_dir(&home.build_dir(), cfg, super::learn::portia_until(home))
+}
+
 pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, mut fields: serde_json::Value) -> Result<()> {
     // 等待確認的遷移：這次讀到的是 fail closed 的設定，存檔會蓋掉原本的設定
     if let Some(p) = &ctx.cfg.pending_migration {
@@ -1060,6 +1085,10 @@ pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, mut fie
     new.save(&ctx.home)?;
     ctx.cfg = new;
     audit(ctx, fields);
+    // daemon 依 `build/` 判斷重啟會重建什麼 (同 WebUI 的儲存)；寫不出來時由下次的指令再寫
+    if let Err(e) = write_build(&ctx.home, &ctx.cfg) {
+        eprintln!("[uran] warning: {e}");
+    }
     warn_would_block(&before, &after);
     println!("{}", set_effect(key));
     if moved {

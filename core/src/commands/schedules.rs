@@ -14,7 +14,7 @@ use super::chat::{self, Spec};
 use super::threads::{self, Origin};
 use super::watches;
 use super::web::{Masker, OpResult, audit_first, fit, id_i64, internal, load_cfg, to_value};
-use super::{Context, agent, web_chats};
+use super::{Context, agent, hold, web_chats};
 use crate::cli::ScheduleCmd;
 use crate::config::Config;
 use crate::error::{Error, Result};
@@ -178,11 +178,41 @@ impl Drop for Slot {
     }
 }
 
+/// 到時間的排程晚了幾分鐘 (daemon 看過的以第一次看到時計)；還沒到時間時為 `None`
+fn lateness(s: &Schedule, wall: Option<i64>) -> Option<i64> {
+    let (at, now) = (s.next_wall?, wall?);
+    (s.active() && at <= now).then(|| {
+        seen()
+            .get(&s.id)
+            .filter(|e| e.next_wall == s.next_wall)
+            .map_or(now - at, |e| e.late)
+    })
+}
+
+/// 等待重啟：到時間的定期排程標為要執行，重啟後補上 (不因為等太久算成錯過)
+pub(super) fn hold_due(ctx: &Context, env: &str) {
+    let (Ok(store), Ok(cfg)) = (Store::open(&ctx.home), Config::load_readonly(&ctx.home)) else {
+        return;
+    };
+    let wall = wall_now();
+    for s in store.schedules_due(wall).unwrap_or_default() {
+        // 已經錯過的 (例如睡眠期間到時間) 照常記為錯過，不補上
+        let missed = !s.catch_up && lateness(&s, wall).is_some_and(|late| late > LATE);
+        if !s.run_now && !missed && cfg.agents.get(&s.agent).is_some_and(|a| a.environment == env) {
+            let _ = store.schedule_hold_restart(s.id);
+        }
+    }
+}
+
 /// 執行一個 Environment 到時間的定期排程
 pub(super) fn run_due(ctx: &Context, cfg: &Config, store: &Store, env: &str) {
     let wall = wall_now();
     for s in store.schedules_due(wall).unwrap_or_default() {
         if cfg.agents.get(&s.agent).is_none_or(|a| a.environment != env) {
+            continue;
+        }
+        // 等容器可以用；使用者剛按「立即執行」(WebUI 或 CLI) 的不等
+        if hold::waiting(&hold_key(&s)) && (s.held || !s.run_now) {
             continue;
         }
         // 名額滿了：留在表裡，下一秒再看
@@ -192,15 +222,7 @@ pub(super) fn run_due(ctx: &Context, cfg: &Config, store: &Store, env: &str) {
 }
 
 fn run(ctx: &Context, cfg: &Config, store: &Store, s: &Schedule, wall: Option<i64>) {
-    let due = match (s.next_wall, wall) {
-        (Some(at), Some(now)) if s.active() && at <= now => Some(
-            seen()
-                .get(&s.id)
-                .filter(|e| e.next_wall == s.next_wall)
-                .map_or(now - at, |e| e.late),
-        ),
-        _ => None,
-    };
+    let due = lateness(s, wall);
     let next = match (due, wall) {
         (Some(_), Some(now)) => match s.cron.as_deref().map(Cron::parse) {
             Some(Ok(c)) => c.next(now),
@@ -245,22 +267,40 @@ fn run(ctx: &Context, cfg: &Config, store: &Store, s: &Schedule, wall: Option<i6
         );
         return;
     }
-    if let Err(why) = start(ctx, cfg, store, s) {
+    let started = start(ctx, cfg, store, s);
+    // 容器暫時不能用：這一次留著，之後再試 (下一次的時間已經往後推，不影響)；期間暫停、刪除了就不再執行。
+    // 暫停中的排程被要求立即執行時不留：沒有地方能取消，直接回報失敗
+    if s.active()
+        && started
+            .as_ref()
+            .is_err_and(|why| hold::keep(store, &hold_key(s), &s.agent, why))
+    {
+        if !store.schedule_hold(s).unwrap_or(false) {
+            hold::done(&hold_key(s));
+        }
+        return;
+    }
+    hold::done(&hold_key(s));
+    if let Err(why) = started {
         failed(store, s, &crate::sanitize::terminal_safe(&why));
     }
+}
+
+/// 編號可能重複使用，加上建立的時間
+fn hold_key(s: &Schedule) -> String {
+    format!("schedule:{}:{}", s.id, s.created_ms)
 }
 
 fn last_chat(store: &Store, s: &Schedule) -> Option<Chat> {
     s.last_chat.as_deref().and_then(|c| store.chat(c).ok().flatten())
 }
 
-/// 接續上一次的對話：還開著、回合已結束、沒有滿、沒有處理過不受信任的任務、Agent 與 Environment 都沒變
+/// 接續上一次的對話：還開著、回合已結束、沒有處理過不受信任的任務、Agent 與 Environment 都沒變
 fn reusable(cfg: &Config, store: &Store, s: &Schedule, c: &Chat) -> bool {
     s.same_chat
         && c.state.resting()
         && c.agent == s.agent
         && cfg.agents.get(&c.agent).is_some_and(|a| a.environment == c.environment)
-        && (c.bytes.max(0) as u64) < chats::MAX_CHAT_BYTES
         && !web_chats::continues_untrusted(store, c).unwrap_or(true)
 }
 
@@ -865,7 +905,7 @@ pub fn cli(ctx: &Context, cmd: ScheduleCmd) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::super::chat::tests::{Fake, OK, SERIAL, events, fake, new_chat, session_of, settle, turn};
-    use super::super::services::TEST_READY;
+    use super::super::services::{TEST_FAIL, TEST_READY};
     use super::*;
     use crate::tasks::chats::State;
 
@@ -940,6 +980,7 @@ mod tests {
         settle(&f, &second);
         // 開始不了：畫面不連到更早那次的對話，下一次仍接續它
         TEST_READY.set(false);
+        TEST_FAIL.set(Some("locked"));
         act_on(&f, id, "run").unwrap();
         threads::tick(&f.ctx);
         let v = list(&f.ctx, &Masker::new(&[])).unwrap();
@@ -989,6 +1030,35 @@ mod tests {
         let s = st.schedule(id).unwrap().unwrap();
         assert_eq!(s.last_result.as_deref(), Some("missed"));
         assert!(s.next_wall.unwrap() > now);
+        // 等待重啟時到時間：不開始，標為要執行 (重啟後補上，不算錯過)
+        let held = |at: i64| {
+            st.schedule_update(id, &r, at).unwrap();
+            super::super::restart::wait_for_test(true);
+            threads::tick(&f.ctx);
+            super::super::restart::wait_for_test(false);
+            let s = st.schedule(id).unwrap().unwrap();
+            assert_eq!(s.next_wall, Some(at));
+            s.run_now
+        };
+        assert!(!held(now - LATE - 30), "already missed (the host was asleep)");
+        assert!(held(now - 2));
+        // 等待期間只改標題或內容 (同樣的時間)：仍補上；改了時間：不補上，照新的時間
+        st.schedule_update(id, &r, now + 600).unwrap();
+        assert!(st.schedule(id).unwrap().unwrap().run_now);
+        let other = Cron::parse("0 0 * * *").unwrap();
+        st.schedule_update(id, &Recurring { cron: &other, ..r }, now + 600)
+            .unwrap();
+        assert!(!st.schedule(id).unwrap().unwrap().run_now);
+        // 你按的立即執行不受影響
+        assert!(st.schedule_run_now(id).unwrap());
+        st.schedule_update(id, &r, now + 1200).unwrap();
+        assert!(st.schedule_run_now(id).unwrap() && !st.schedule_hold_restart(id).unwrap());
+        st.schedule_update(id, &r, now - LATE - 3).unwrap();
+        assert!(st.schedule(id).unwrap().unwrap().run_now);
+        threads::tick(&f.ctx);
+        let s = st.schedule(id).unwrap().unwrap();
+        assert_ne!(s.last_result.as_deref(), Some("missed"));
+        assert!(!s.run_now && s.next_wall.unwrap() > now, "only once");
         // 第一次看到時準時、之後等空位而晚了：不算錯過
         let late = now - LATE - 7;
         st.schedule_update(id, &r, late).unwrap();
@@ -1025,6 +1095,7 @@ mod tests {
         let f = fake(OK);
         let id = add(&f);
         TEST_READY.set(false);
+        TEST_FAIL.set(Some("locked"));
         for n in 1..=3 {
             act_on(&f, id, "run").unwrap();
             threads::tick(&f.ctx);
@@ -1062,6 +1133,57 @@ mod tests {
         assert!(act_on(&f, id, "resume").unwrap_err().contains("does not exist"));
     }
 
+    /// 容器暫時不能用：這一次留著、不算失敗，通知一次；可以用時執行，下一次的時間不變
+    #[test]
+    fn runs_wait_for_the_container() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake(OK);
+        let id = add(&f);
+        let st = open(&f);
+        let next = st.schedule(id).unwrap().unwrap().next_wall;
+        TEST_FAIL.set(Some("the environment is waiting to be rebuilt: x"));
+        act_on(&f, id, "run").unwrap();
+        for _ in 0..3 {
+            threads::tick(&f.ctx);
+            let s = st.schedule(id).unwrap().unwrap();
+            assert_eq!((s.run_now, s.fails, s.last_result), (true, 0, None));
+        }
+        assert_eq!(
+            st.notices(10)
+                .unwrap()
+                .iter()
+                .filter(|n| n.kind == hold::NOTICE)
+                .count(),
+            1
+        );
+        // 還沒到再試的時間；使用者按「立即執行」就不等
+        TEST_READY.set(true);
+        threads::tick(&f.ctx);
+        assert!(st.chats(true, 10).unwrap().is_empty());
+        let s = run_once(&f, id);
+        assert_eq!((s.last_result.as_deref(), s.next_wall), (Some("started"), next));
+        settle(&f, &s.last_chat.unwrap());
+        // 等待中暫停：不再執行
+        TEST_READY.set(false);
+        act_on(&f, id, "run").unwrap();
+        threads::tick(&f.ctx);
+        assert!(st.schedule(id).unwrap().unwrap().held);
+        act_on(&f, id, "pause").unwrap();
+        assert!(!st.schedule(id).unwrap().unwrap().run_now);
+        // 等容器啟動的期間暫停：不會又被留下來執行
+        let paused = st.schedule(id).unwrap().unwrap();
+        let active = Schedule {
+            state: "active".into(),
+            ..paused
+        };
+        assert!(!st.schedule_hold(&active).unwrap());
+        // 暫停中的排程立即執行：不留，直接回報失敗 (沒有地方能取消)
+        act_on(&f, id, "run").unwrap();
+        threads::tick(&f.ctx);
+        let s = st.schedule(id).unwrap().unwrap();
+        assert_eq!((s.run_now, s.last_shown().0), (false, Some("failed")));
+    }
+
     /// 等容器啟動的期間刪除、暫停、換了 Agent：不執行也不算失敗；改了內容用新的
     #[test]
     fn changes_while_the_container_starts_are_honored() {
@@ -1093,9 +1215,9 @@ mod tests {
         assert_eq!(st.chats(true, 10).unwrap().len(), 1);
     }
 
-    /// 對話滿了：喚醒不會再開始，放棄並通知，不一直等
+    /// 紀錄很大的對話：喚醒照樣開始
     #[test]
-    fn wakes_of_a_full_chat_are_dropped() {
+    fn wakes_of_a_long_chat_still_start() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         TEST_READY.set(true);
         let f = fake(OK);
@@ -1103,20 +1225,10 @@ mod tests {
         let c = new_chat(&f);
         let st = open(&f);
         st.wake_set(&c.id, "main", "x", 0, 9).unwrap();
-        st.wake_set(&c.id, "main", "later", time::now_ms() + 600_000, 9)
-            .unwrap();
         st.chat_appended(&c.id, 1, chats::MAX_CHAT_BYTES as i64).unwrap();
         threads::tick(&f.ctx);
+        assert_eq!(settle(&f, &c.id).turn, 1);
         assert!(st.wakes_set(&c.id).unwrap().is_empty());
-        assert_eq!(st.chat(&c.id).unwrap().unwrap().turn, 0);
-        assert_eq!(
-            st.notices(10)
-                .unwrap()
-                .iter()
-                .filter(|n| n.text.contains("size limit"))
-                .count(),
-            2
-        );
     }
 
     struct Turn {

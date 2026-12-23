@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::Config;
 use crate::error::{Error, Result};
+use uran_web_proto::ssh::HOST_KEY_KINDS;
 
 /// 秘密的名稱：`ssh-<名稱>`，值是 OpenSSH 私鑰的 base64 內容 (一行)
 pub const SECRET_PREFIX: &str = "ssh-";
@@ -40,29 +41,9 @@ pub struct Destination {
 impl Destination {
     /// `帳號@主機[:port]` (port 省略時為 22)。主機的規則同白名單的 `host:port`
     pub fn parse(s: &str) -> Result<Destination> {
-        let bad = |why: &str| Error::new(format!("invalid destination {s:?}: {why}"));
-        let (user, host) = s.trim().split_once('@').ok_or_else(|| bad("use user@host[:port]"))?;
-        // `ssh-add -h` 把帳號當成 pattern 比對：不收 `*`、`?`、`,`、`!`
-        let user_ok = (1..=32).contains(&user.len())
-            && !user.starts_with('-')
-            && user.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-        if !user_ok {
-            return Err(bad("the user may use letters, digits, '.', '_' and '-'"));
-        }
-        let entry = if host.contains(':') {
-            host.to_string()
-        } else {
-            format!("{host}:22")
-        };
-        let (entry, _) = uran_web_proto::parse_domain(&entry).map_err(bad)?;
-        match uran_web_proto::split_port(&entry) {
-            (host, Some(port)) => Ok(Destination {
-                user: user.to_string(),
-                host: host.to_string(),
-                port,
-            }),
-            _ => Err(bad("use user@host[:port]")),
-        }
+        let (user, host, port) = uran_web_proto::ssh::parse_destination(s)
+            .map_err(|why| Error::new(format!("invalid destination {s:?}: {why}")))?;
+        Ok(Destination { user, host, port })
     }
 
     pub fn entry(&self) -> String {
@@ -101,10 +82,8 @@ pub fn container(env: &str) -> String {
 }
 
 fn valid_host_key(kind: &str, blob: &str) -> bool {
-    matches!(
-        kind,
-        "ssh-ed25519" | "ssh-rsa" | "ecdsa-sha2-nistp256" | "ecdsa-sha2-nistp384" | "ecdsa-sha2-nistp521"
-    ) && (16..=2048).contains(&blob.len())
+    HOST_KEY_KINDS.contains(&kind)
+        && (16..=2048).contains(&blob.len())
         && decode64(blob)
             .is_some_and(|b| b.starts_with(&(kind.len() as u32).to_be_bytes()) && b[4..].starts_with(kind.as_bytes()))
 }
@@ -174,6 +153,23 @@ pub fn grants(cfg: &Config, env: &str) -> Vec<String> {
         .collect()
 }
 
+/// 這個 Environment 的 key，給 WebUI (不含私鑰)
+pub fn views(cfg: &Config, home: &crate::home::Home, env: &str) -> Vec<uran_web_proto::ssh::SshKeyView> {
+    keys_of(cfg, env).map(|(name, k)| view(home, name, k)).collect()
+}
+
+pub fn view(home: &crate::home::Home, name: &str, k: &Key) -> uran_web_proto::ssh::SshKeyView {
+    let line = crate::secrets::get(home, &format!("{SECRET_PREFIX}{name}"))
+        .ok()
+        .flatten();
+    uran_web_proto::ssh::SshKeyView {
+        name: name.into(),
+        destinations: k.destinations.clone(),
+        fingerprint: line.as_deref().and_then(|l| fingerprint(l).ok()),
+        authorized_key: line.as_deref().and_then(|l| authorized_key(name, l).ok()),
+    }
+}
+
 /// 能登入的 `帳號@主機:port`
 pub fn logins(cfg: &Config, env: &str) -> Vec<String> {
     keys_of(cfg, env)
@@ -238,6 +234,53 @@ pub fn host_keys(known_hosts: &str, dests: &[Destination]) -> Result<Vec<String>
     Ok(out)
 }
 
+/// `類型 base64` 的 host key → fingerprint (與 `ssh-keygen -lf` 相同)
+pub fn host_key_fingerprint(key: &str) -> Result<String> {
+    key.split_once(' ')
+        .filter(|(kind, blob)| valid_host_key(kind, blob))
+        .and_then(|(_, blob)| decode64(blob))
+        .map(|b| sha256_fingerprint(&b))
+        .ok_or_else(|| Error::new("invalid host key"))
+}
+
+/// `ssh-keyscan` 的輸出 → 一個 host key (`類型 base64`)：ed25519 優先。主機一欄不看，因為只掃一個位址
+pub fn scanned_host_key(output: &str) -> Option<String> {
+    let keys: Vec<(&str, &str)> = output
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut f = l.split_whitespace().skip(1);
+            Some((f.next()?, f.next()?))
+        })
+        .filter(|(kind, blob)| valid_host_key(kind, blob))
+        .collect();
+    HOST_KEY_KINDS
+        .iter()
+        .find_map(|want| keys.iter().find(|(kind, _)| kind == want))
+        .map(|(kind, blob)| format!("{kind} {blob}"))
+}
+
+/// 由主機連線的位址：任何一個解析結果是本機、link-local (含 metadata)、multicast 或 uran 的網段就拒絕
+/// (同 egress 的 `BLOCKED_DESTINATIONS`)
+pub fn scan_address(addrs: &[std::net::IpAddr]) -> Option<std::net::IpAddr> {
+    use std::net::IpAddr;
+    let blocked = |ip: &IpAddr| match ip {
+        IpAddr::V4(v4) => uran_web_proto::domain::forbidden_ip(*v4),
+        IpAddr::V6(v6) => {
+            v6.to_ipv4().is_some_and(uran_web_proto::domain::forbidden_ip)
+                || v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_unicast_link_local()
+                || v6.is_multicast()
+                || *v6 == std::net::Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)
+        }
+    };
+    if addrs.iter().any(blocked) {
+        return None;
+    }
+    addrs.iter().find(|a| a.is_ipv4()).or(addrs.first()).copied()
+}
+
 fn decode64(s: &str) -> Option<Vec<u8>> {
     let body = s.trim_end_matches('=');
     if s.len() - body.len() > 2 || !s.len().is_multiple_of(4) {
@@ -282,8 +325,8 @@ pub fn parse_private_key(text: &str) -> Result<String> {
     Ok(line)
 }
 
-/// 秘密的值 → 公鑰的 fingerprint (`SHA256:…`，與 `ssh-add -l` 相同)。有密語或格式不對時失敗
-pub fn fingerprint(line: &str) -> Result<String> {
+/// 秘密的值 → 公鑰。有密語或格式不對時失敗
+fn public_blob(line: &str) -> Result<Vec<u8>> {
     let bad = || Error::new("not an OpenSSH private key");
     let data = decode64(line).ok_or_else(bad)?;
     let mut rest = data.strip_prefix(b"openssh-key-v1\0").ok_or_else(bad)?;
@@ -306,8 +349,76 @@ pub fn fingerprint(line: &str) -> Result<String> {
     let (len, tail) = rest.split_at_checked(4).ok_or_else(bad)?;
     let len = u32::from_be_bytes(len.try_into().map_err(|_| bad())?) as usize;
     let public = tail.get(..len).ok_or_else(bad)?;
-    let hash = crate::sanitize::base64(&Sha256::digest(public));
-    Ok(format!("SHA256:{}", hash.trim_end_matches('=')))
+    Ok(public.to_vec())
+}
+
+fn sha256_fingerprint(blob: &[u8]) -> String {
+    let hash = crate::sanitize::base64(&Sha256::digest(blob));
+    format!("SHA256:{}", hash.trim_end_matches('='))
+}
+
+/// 秘密的值 → 公鑰的 fingerprint (`SHA256:…`，與 `ssh-add -l` 相同)。有密語或格式不對時失敗
+pub fn fingerprint(line: &str) -> Result<String> {
+    Ok(sha256_fingerprint(&public_blob(line)?))
+}
+
+/// 秘密的值 → 要加進主機 `authorized_keys` 的一行
+pub fn authorized_key(name: &str, line: &str) -> Result<String> {
+    let blob = public_blob(line)?;
+    let kind = blob
+        .split_at_checked(4)
+        .and_then(|(len, rest)| rest.get(..u32::from_be_bytes(len.try_into().ok()?) as usize))
+        .and_then(|k| std::str::from_utf8(k).ok())
+        .filter(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_graphic()))
+        .ok_or_else(|| Error::new("not an OpenSSH private key"))?;
+    let blob = crate::sanitize::base64(&blob);
+    Ok(format!("{AUTHORIZED_KEYS_HINT} {kind} {blob} uran-{name}"))
+}
+
+/// 產生一把 ed25519 key，回傳秘密的值 (同 [`parse_private_key`])
+pub fn generate(name: &str) -> Result<String> {
+    let bad = |_| Error::new("cannot generate an SSH key");
+    let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).map_err(bad)?;
+    let public: [u8; 32] = rcgen::PublicKeyData::der_bytes(&pair)
+        .try_into()
+        .map_err(|_| Error::new("cannot generate an SSH key"))?;
+    // PKCS#8 (RFC 8410)：版本與演算法之後是 OCTET STRING { OCTET STRING { 32 bytes } }
+    const HEAD: &[u8] = &[0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20];
+    let der = pair.serialize_der();
+    let seed = der
+        .windows(HEAD.len())
+        .position(|w| w == HEAD)
+        .and_then(|i| der.get(i + HEAD.len()..i + HEAD.len() + 32))
+        .ok_or_else(|| Error::new("cannot generate an SSH key"))?;
+    Ok(encode_ed25519(seed, &public, &format!("uran-{name}")))
+}
+
+/// `openssh-key-v1` 格式 (OpenSSH 的 PROTOCOL.key)，沒有密語
+fn encode_ed25519(seed: &[u8], public: &[u8; 32], comment: &str) -> String {
+    fn field(out: &mut Vec<u8>, b: &[u8]) {
+        out.extend((b.len() as u32).to_be_bytes());
+        out.extend(b);
+    }
+    let mut blob = Vec::new();
+    field(&mut blob, b"ssh-ed25519");
+    field(&mut blob, public);
+    // 兩個相同的 checkint：只用來確認解密正確，沒有密語時任何值都可以
+    let check = &Sha256::digest(public)[..4];
+    let mut private = [check, check].concat();
+    field(&mut private, b"ssh-ed25519");
+    field(&mut private, public);
+    field(&mut private, &[seed, public].concat());
+    field(&mut private, comment.as_bytes());
+    let pad = private.len().next_multiple_of(8) - private.len();
+    private.extend((1..=pad as u8).collect::<Vec<_>>());
+    let mut out = b"openssh-key-v1\0".to_vec();
+    field(&mut out, b"none");
+    field(&mut out, b"none");
+    field(&mut out, b"");
+    out.extend(1u32.to_be_bytes());
+    field(&mut out, &blob);
+    field(&mut out, &private);
+    crate::sanitize::base64(&out)
 }
 
 /// 秘密的值 → 交給 `ssh-add -` 的私鑰檔
@@ -479,5 +590,97 @@ pub mod tests {
             assert!(check(&bad).is_err());
             assert!(grants(&bad, "default").is_empty() && !enabled(&bad, "default"));
         }
+    }
+
+    /// 固定的 seed 與公鑰 (RFC 8032 的第一組測試向量)；整個檔案另以 `ssh-keygen -y`、`-lf` 核對
+    #[test]
+    fn generated_keys_are_openssh_files() {
+        let hex = |h: &str| -> Vec<u8> {
+            (0..h.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+                .collect()
+        };
+        let seed = hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+        let public: [u8; 32] = hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+            .try_into()
+            .unwrap();
+        let line = encode_ed25519(&seed, &public, "uran-prod");
+        assert_eq!(parse_private_key(&private_key_file(&line)).unwrap(), line);
+        assert_eq!(
+            fingerprint(&line).unwrap(),
+            "SHA256:bbXpuKG6zhzdmnxq256TlqzFBzRl2f6OOg722cYNbU8"
+        );
+        assert_eq!(
+            authorized_key("prod", &line).unwrap(),
+            "restrict,pty ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINdamAGCsQq31Uv+08lkBzoO4XLz2qYjJa8CGmj3B1Ea uran-prod"
+        );
+        // 每次不同；私鑰不在公開的那一行
+        let (a, b) = (generate("prod").unwrap(), generate("prod").unwrap());
+        assert_ne!(fingerprint(&a).unwrap(), fingerprint(&b).unwrap());
+        assert_eq!(parse_private_key(&private_key_file(&a)).unwrap(), a);
+        assert!(authorized_key("prod", &line[..40]).is_err());
+    }
+
+    #[test]
+    fn one_scanned_host_key_is_used() {
+        let ecdsa = format!(
+            "ecdsa-sha2-nistp256 {}",
+            crate::sanitize::base64(&[&19u32.to_be_bytes()[..], b"ecdsa-sha2-nistp256", &[7; 72]].concat())
+        );
+        let out = format!("# 10.0.0.5:22 SSH-2.0-x\n10.0.0.5 {ecdsa}\n[10.0.0.5]:2222 {HOST}\n");
+        assert_eq!(scanned_host_key(&out).as_deref(), Some(HOST));
+        assert_eq!(
+            scanned_host_key(&format!("10.0.0.5 {ecdsa}\n")).as_deref(),
+            Some(ecdsa.as_str())
+        );
+        for bad in [
+            "",
+            "# x\n",
+            "10.0.0.5 ssh-dss AAAAAAAAAAAAAAAAAAAA\n",
+            "10.0.0.5 ssh-ed25519 AAAA\n",
+            "x",
+        ] {
+            assert_eq!(scanned_host_key(bad), None, "{bad:?}");
+        }
+        // 類型與內容不符
+        let blob = HOST.split(' ').nth(1).unwrap();
+        assert_eq!(scanned_host_key(&format!("h ssh-rsa {blob}\n")), None);
+        assert!(host_key_fingerprint(&format!("ssh-rsa {blob}")).is_err());
+        assert!(host_key_fingerprint(blob).is_err());
+        assert_eq!(
+            host_key_fingerprint(HOST).unwrap(),
+            "SHA256:HsI0mlRqlsB+iPsdWSNmL07xcyTb/MGjX4ZFxfj5vKE"
+        );
+    }
+
+    #[test]
+    fn scans_never_reach_this_computer_or_metadata() {
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        for bad in [
+            "127.0.0.1",
+            "127.8.8.8",
+            "0.0.0.0",
+            "169.254.169.254",
+            "100.100.100.200",
+            "224.0.0.1",
+            "255.255.255.255",
+            "10.231.0.10",
+            "::",
+            "::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "::127.0.0.1",
+            "fe80::1",
+            "ff02::1",
+            "fd00:ec2::254",
+        ] {
+            assert_eq!(scan_address(&[ip(bad)]), None, "{bad}");
+            // 混在正常的位址中也拒絕
+            assert_eq!(scan_address(&[ip("192.0.2.1"), ip(bad)]), None, "{bad}");
+        }
+        assert_eq!(scan_address(&[]), None);
+        assert_eq!(scan_address(&[ip("2001:db8::1"), ip("10.0.0.5")]), Some(ip("10.0.0.5")));
+        assert_eq!(scan_address(&[ip("2001:db8::1")]), Some(ip("2001:db8::1")));
     }
 }

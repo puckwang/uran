@@ -219,7 +219,12 @@ impl Core {
         // 白名單的變更要重建 egress 或 Portia (數秒到數十秒)：寫入類等待較久，避免已套用卻回 504、重試又得到「已存在」
         let fetch = matches!(
             op,
-            Op::ClaudeAdd(_) | Op::ClaudeUpdate(_) | Op::MarketAdd(_) | Op::MarketBrowse(_)
+            Op::ClaudeAdd(_)
+                | Op::ClaudeUpdate(_)
+                | Op::MarketAdd(_)
+                | Op::MarketBrowse(_)
+                | Op::EnvComponentVersions(_)
+                | Op::EnvComponentsCheck(_)
         );
         let slow = fetch || op.slow();
         let writes = op.writes();
