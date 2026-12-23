@@ -350,6 +350,10 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 每次擋下都有 WebUI 通知與稽核 (`push_secret`，含秘密的名稱)；秘密用長的隨機值
 - **背景程式 (`uran-bg`)**：agent 啟動的程式在回合結束後繼續執行，直到 `uran-bg stop` 或容器重啟
     - 經 Bash 執行，不由 core 代為執行；`--` 之後的指令由 Bash 規則的解析 hook 拆開比對同一份規則 (Claude Code 自己的字串比對看不到)，`uran-bg start` 另列一條規則：預設執行並通知，可在「設定 → 權限」改成詢問或拒絕
+- **以 curl、wget 上傳預設執行並通知**：被注入的 agent 可以把資料送到白名單內的網域，你事後才從通知得知
+    - 去處仍由 egress 白名單限制；要事前擋下，在「設定 → 內建規則」把「上傳」改成詢問或拒絕
+- **由 stdin 執行的內容看不到**：`python3 -`、`node -` 預設執行並通知，`sh`、`bash -s` 預設詢問；從檔案或 pipe 讀入的內容不受 Bash 規則檢查 (heredoc 的 shell 內容會拆開比對)
+    - 同樣的程式寫成檔案再執行本來就不受這些規則限制，實際的界線是容器、egress 與唯讀掛載
 - **Bash 規則的指令解析**：Claude Code 以字串比對 `Bash(...)` 規則，managed 的 PreToolUse hook (`hooks/bash-rules.py`) 另把指令拆開再比對同一份 deny、ask 規則
     - 依 bash 的語法拆開 `;`、`&&`、`|`、換行、`$(...)`、反引號、`<(...)`，去掉引號、路徑與包裝指令 (`sh -c`、`env`、`timeout`、`xargs`、`eval`、`script`、`taskset`、`uran-bg start`、`find` 的每個 `-exec` 等)；子指令前的全域選項 (`git -C`、`npm --silent`、`cargo +stable` 等) 去掉後再比對一次；`git push`、`reset`、`clean` 的選項換成固定寫法 (合併的短選項、縮寫、順序) 再比對一次；npm 子指令的縮寫與別名 (`publis`、`add-user`、`set`) 還原後再比對一次
     - `curl -sd`、`--upload-f`、`pip install -iURL` 等合併、縮寫的選項，與 `git remote -v add`、`npm config -g set` 等第二層子指令前的選項也換成規則的寫法；`git -c` 改變 push 的目標或內容 (`remote.*.push`、`mirror`、`pushurl`、`url.*.insteadOf` 等) 時換成 `git push` 參數的寫法 (`insteadOf` 後的 `submodule foreach` 內完整看得懂、只有 `git fetch` 這類不會 push 的指令時不算；看不懂、內外層有會執行其他程式的選項，或指令中另有 `PATH=` 等變數設定、`export`、`sudo` 時拒絕)；`python -m pip`、`python -m twine`、`uv run`、`uvx`、`corepack`、`yarn npm` 視為它們執行的指令

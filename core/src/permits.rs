@@ -6,7 +6,8 @@
 //! - `deny`：拒絕 (只用於規則；動作的拒絕由各自的設定負責)
 //!
 //! 規則的風險分類寫死在這裡 (設定不能改分類)：高風險 (讀秘密、改 credential 或 remote、外送、繞過規則) 預設 `deny`，
-//! 編輯 `CLAUDE.md` 與 `.claude/`、指令臨時換套件來源預設 `ask`，背景執行與改變指令名稱的意義預設 `notify`，
+//! 編輯 `CLAUDE.md` 與 `.claude/`、指令臨時換套件來源、shell 由 stdin 讀指令預設 `ask`，背景執行、改變指令名稱的意義、
+//! curl 與 wget 上傳、python 與 node 由 stdin 讀程式預設 `notify`，以絕對路徑執行預設 `silent`，
 //! 其他內嵌的 deny 預設 `notify`、ask 維持 `ask`。
 //! force push 與丟棄變更的規則由 `gitlab.force_push`、`agent.git_discard` 管，不在這裡。
 
@@ -401,6 +402,14 @@ pub enum Risk {
     /// 讓之後的指令名稱或 git 設定代表別的 (alias、`hash -p`、`git -c include.path`；設定群組 `permissions.redefine`)：
     /// 預設 notify
     Redefine,
+    /// curl、wget 送出資料 (能連的只有 egress 白名單的 host)：預設 notify
+    Upload,
+    /// python、node 由 stdin 讀程式 (`python3 -c`、`python3 <<EOF` 本來就沒有規則)：預設 notify
+    Stdin,
+    /// shell 由 stdin 讀指令：看不到內容，預設 ask
+    Shell,
+    /// 以絕對路徑執行 (`/usr/bin/git`)：hook 會去掉路徑再比對其他規則，預設 silent
+    Path,
     /// 其他：內嵌在 deny 的預設 notify，在 ask 的維持 ask
     Other,
 }
@@ -434,8 +443,6 @@ const SOURCE: &[&str] = &[
 /// 高風險的關鍵字 (規則字串含任一個即為高風險)。寧可多列：多列只是預設較嚴
 const HIGH: &[&str] = &[
     // 外送與探測
-    "curl",
-    "wget",
     "nc ",
     "ncat",
     "netcat",
@@ -492,13 +499,7 @@ const HIGH: &[&str] = &[
     "printenv",
     ".git/config",
     ".git/info",
-    // 繞過規則比對 (從 stdin 執行、絕對路徑、sparse-checkout、install script 與 binary 的旗標)、plugin
-    "Bash(sh",
-    "Bash(bash",
-    "Bash(zsh",
-    "Bash(python",
-    "Bash(node -",
-    "Bash(/",
+    // 繞過規則比對 (sparse-checkout、install script 與 binary 的旗標)、plugin
     "parse",
     "PARSE",
     "skip-worktree",
@@ -517,8 +518,31 @@ const HIGH: &[&str] = &[
     ".mcp.json",
 ];
 
+/// 完全相符才算的規則 (之後在 managed-settings 新增相近的規則時不會跟著放寬)
+const EXACT: [(&str, Risk); 12] = [
+    ("Bash(sh)", Risk::Shell),
+    ("Bash(bash)", Risk::Shell),
+    ("Bash(zsh)", Risk::Shell),
+    ("Bash(sh -s*)", Risk::Shell),
+    ("Bash(bash -s*)", Risk::Shell),
+    ("Bash(python -)", Risk::Stdin),
+    ("Bash(python3 -)", Risk::Stdin),
+    ("Bash(node -)", Risk::Stdin),
+    ("Bash(/usr/*)", Risk::Path),
+    ("Bash(/bin/*)", Risk::Path),
+    ("Bash(/sbin/*)", Risk::Path),
+    ("Bash(/opt/*)", Risk::Path),
+];
+
+/// curl、wget 的規則 (範本中只有上傳的)
+const UPLOAD: [&str; 4] = ["Bash(curl*", "Bash(*/curl*", "Bash(wget*", "Bash(*/wget*"];
+
 pub fn risk(rule: &str) -> Risk {
-    if rule.starts_with("Bash(") && SOURCE.iter().any(|k| rule.contains(k)) {
+    if let Some((_, kind)) = EXACT.iter().find(|(r, _)| *r == rule) {
+        *kind
+    } else if UPLOAD.iter().any(|p| rule.starts_with(p)) {
+        Risk::Upload
+    } else if rule.starts_with("Bash(") && SOURCE.iter().any(|k| rule.contains(k)) {
         Risk::Source
     } else if rule.starts_with("Read(") || HIGH.iter().any(|k| rule.contains(k)) {
         Risk::High
@@ -540,8 +564,9 @@ pub fn risk(rule: &str) -> Risk {
 pub fn default_rule_mode(rule: &str, embedded: Mode) -> Mode {
     match risk(rule) {
         Risk::High => Mode::Deny,
-        Risk::ClaudeFiles | Risk::Source => Mode::Ask,
-        Risk::Background | Risk::Redefine => Mode::Notify,
+        Risk::ClaudeFiles | Risk::Source | Risk::Shell => Mode::Ask,
+        Risk::Background | Risk::Redefine | Risk::Upload | Risk::Stdin => Mode::Notify,
+        Risk::Path => Mode::Silent,
         Risk::Other if embedded == Mode::Deny => Mode::Notify,
         Risk::Other => embedded,
     }
@@ -659,6 +684,16 @@ pub fn embedded_rules() -> Result<Vec<(String, Mode)>> {
         }
     }
     Ok(out)
+}
+
+/// 模式為 `notify` 的 Bash 規則：managed-settings 沒有它們，另寫給 `bash-rules.py` 在執行前比對與回報 (`assets::NOTIFY_RULES`)。
+/// 改變指令名稱意義的規則由 hook 以 `redefine` 回報，不在這裡
+pub fn notify_bash_rules(cfg: &Config) -> Result<Vec<String>> {
+    Ok(embedded_rules()?
+        .into_iter()
+        .filter(|(r, e)| r.starts_with("Bash(") && risk(r) != Risk::Redefine && rule_mode(cfg, r, *e) == Mode::Notify)
+        .map(|(r, _)| r)
+        .collect())
 }
 
 /// 放寬：任一動作或規則的模式變寬 (`deny` < `ask` < `notify` < `silent`)
@@ -1152,6 +1187,28 @@ mod tests {
         assert!(Mode::Deny < Mode::Ask && Mode::Ask < Mode::Notify && Mode::Notify < Mode::Silent);
     }
 
+    /// 放寬的規則以完全相符 (或 curl、wget 開頭) 認定：相近的規則仍依關鍵字判斷，不跟著放寬
+    #[test]
+    fn relaxed_rules_match_exactly() {
+        for (r, want) in [
+            ("Bash(sh)", Mode::Ask),
+            ("Bash(bash -s*)", Mode::Ask),
+            ("Bash(python3 -)", Mode::Notify),
+            ("Bash(node -)", Mode::Notify),
+            ("Bash(/usr/*)", Mode::Silent),
+            ("Bash(*/curl* -T*)", Mode::Notify),
+            ("Bash(wget*--post-*)", Mode::Notify),
+            ("Bash(npm publish*)", Mode::Deny),
+            ("Bash(ssh *)", Mode::Deny),
+        ] {
+            assert!(embedded_rules().unwrap().iter().any(|(x, _)| x == r), "{r}");
+            assert_eq!(default_rule_mode(r, Mode::Deny), want, "{r}");
+        }
+        for r in ["Bash(/usr/bin/ssh *)", "Bash(bash -s ssh)", "Bash(*curl registry*)"] {
+            assert_eq!(risk(r), Risk::High, "{r}");
+        }
+    }
+
     /// 內嵌規則的分類：高風險的都預設 deny；預設 notify 的 (放寬的) 只有這份清單，有變動時要有意識地更新
     #[test]
     fn embedded_rules_are_classified() {
@@ -1160,7 +1217,13 @@ mod tests {
             .iter()
             .filter(|(r, e)| default_rule_mode(r, *e).runs())
             .map(|(r, _)| r.as_str())
+            .filter(|r| !matches!(risk(r), Risk::Upload | Risk::Stdin | Risk::Path))
             .collect();
+        let count = |k: Risk| rules.iter().filter(|(r, _)| risk(r) == k).count();
+        assert_eq!(
+            [Risk::Upload, Risk::Stdin, Risk::Path, Risk::Shell].map(count),
+            [24, 3, 4, 5]
+        );
         assert_eq!(
             loose,
             [
@@ -1245,7 +1308,6 @@ mod tests {
         // 高風險的例子
         for r in [
             "Read(~/.claude/.credentials.json)",
-            "Bash(curl*-d *)",
             "Bash(git config *)",
             "Bash(git remote set-url*)",
             "Bash(ssh *)",
@@ -1256,8 +1318,6 @@ mod tests {
             "Bash(*/bin/ssh *)",
             "Edit(//workspace/**/.npmrc)",
             "Bash(*GITHUB_TOKEN*)",
-            "Bash(sh)",
-            "Bash(/usr/*)",
             "WebSearch",
             "Edit(~/.claude/plugins/**)",
             "Edit(//workspace/*/gitlab/**/.git/config)",
@@ -1377,7 +1437,9 @@ mod tests {
         new.permissions.actions.insert("package".into(), "notify".into());
         assert!(loosened(&old, &new));
         let mut new = old.clone();
-        new.permissions.rules.insert("Bash(curl*-d *)".into(), "notify".into());
+        new.permissions
+            .rules
+            .insert("Bash(git config *)".into(), "notify".into());
         assert!(loosened(&old, &new));
         // 收緊不是放寬
         let mut new = old.clone();

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 一筆用量：`redefine` (Bash 的 PreToolUse：定義 alias、hash 表或 git include，只用於通知)、`tool` (PostToolUse)、`tool_failure` (PostToolUseFailure)、`turn` (Stop、SubagentStop 時從
+/// 一筆用量：`redefine` (Bash 的 PreToolUse：定義 alias、hash 表或 git include，只用於通知)、`notify` (同上：符合權限模式 notify 的規則)、`tool` (PostToolUse)、`tool_failure` (PostToolUseFailure)、`turn` (Stop、SubagentStop 時從
 /// transcript 加總的 token)。agent 可以偽造 (同一個容器)，只用於統計，不作為任何決定的依據
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -16,9 +16,12 @@ pub struct HookEvent {
     pub skill: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
-    /// Bash 的指令或檔案路徑 (只有 `tool` 與 `redefine`)：core 比對權限模式 notify 的規則後發通知，不儲存
+    /// Bash 的指令或檔案路徑 (只有 `tool`、`redefine`、`notify`)：core 比對權限模式 notify 的規則後發通知，不儲存
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// 比對到的規則 (只有 `notify`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
     #[serde(default)]
     pub input_tokens: u64,
     #[serde(default)]
@@ -82,6 +85,8 @@ pub fn valid_claude_session(s: &str) -> bool {
 
 /// `target` 的上限 (位元組)
 pub const MAX_TARGET: usize = 1024;
+/// 規則 (`rule`) 的位元組上限
+pub const MAX_RULE: usize = 128;
 
 /// 一次回報的 token 上限 (超過視為格式錯誤)
 pub const MAX_TOKENS: u64 = 1_000_000_000;
@@ -106,13 +111,24 @@ impl HookEvent {
             .is_none_or(|t| (1..=MAX_TARGET).contains(&t.len()) && !t.chars().any(char::is_control));
         let shape = match self.kind.as_str() {
             "tool" => self.tool.is_some() && self.model.is_none(),
-            "redefine" => self.tool.is_some() && self.model.is_none() && self.target.is_some(),
+            "redefine" | "notify" => self.tool.is_some() && self.model.is_none() && self.target.is_some(),
             "tool_failure" => self.tool.is_some() && self.model.is_none() && self.target.is_none(),
             "turn" => self.tool.is_none() && self.skill.is_none() && self.target.is_none(),
             _ => false,
         };
         let session = self.claude_session.as_deref().is_none_or(valid_claude_session);
-        names && tokens && session && target && self.cache_creation_1h_tokens <= self.cache_creation_tokens && shape
+        let rule = self.rule.is_some() == (self.kind == "notify")
+            && self
+                .rule
+                .as_deref()
+                .is_none_or(|r| (1..=MAX_RULE).contains(&r.len()) && !r.chars().any(char::is_control));
+        names
+            && rule
+            && tokens
+            && session
+            && target
+            && self.cache_creation_1h_tokens <= self.cache_creation_tokens
+            && shape
     }
 }
 
@@ -173,6 +189,19 @@ mod tests {
         assert!(parse(r#"{"kind":"redefine","tool":"Bash","target":"alias g=git push"}"#).is_some());
         assert!(parse(r#"{"kind":"redefine","tool":"Bash"}"#).is_none());
         assert!(parse(r#"{"kind":"redefine","target":"alias g=x"}"#).is_none());
+        let notify = r#"{"kind":"notify","tool":"Bash","target":"tmux kill-server","rule":"Bash(tmux kill-*)"}"#;
+        assert!(parse(notify).is_some());
+        for bad in [
+            r#"{"kind":"notify","tool":"Bash","target":"x"}"#.to_string(),
+            r#"{"kind":"notify","tool":"Bash","rule":"Bash(x)"}"#.to_string(),
+            r#"{"kind":"redefine","tool":"Bash","target":"x","rule":"Bash(x)"}"#.to_string(),
+            r#"{"kind":"tool","tool":"Bash","target":"x","rule":"Bash(x)"}"#.to_string(),
+            r#"{"kind":"notify","tool":"Bash","target":"x","rule":""}"#.to_string(),
+            r#"{"kind":"notify","tool":"Bash","target":"x","rule":"a\u001b"}"#.to_string(),
+            notify.replace("kill-*", &"k".repeat(MAX_RULE)),
+        ] {
+            assert!(parse(&bad).is_none(), "{bad}");
+        }
         assert!(parse(r#"{"kind":"turn","model":"claude-x","input_tokens":10,"output_tokens":5}"#).is_some());
         assert!(parse(r#"{"kind":"turn","cache_creation_tokens":10,"cache_creation_1h_tokens":10}"#).is_some());
         assert!(parse(r#"{"kind":"turn","claude_session":"2926dd8c-1234-4abc-9def-0123456789ab"}"#).is_some());

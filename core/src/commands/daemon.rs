@@ -2032,22 +2032,20 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             } else {
                 return Err(Error::new("invalid session"));
             };
-            // 改變指令名稱的意義：Bash 執行前就回報，不算用量
-            if ev.kind == "redefine" {
+            // Bash 執行前的回報 (改變指令名稱的意義、符合「通知」的規則)：不算用量
+            if matches!(ev.kind.as_str(), "redefine" | "notify") {
                 ev.check()?;
-                let recent = store.notices_since(agent, "rule", crate::time::now_ms() - 60_000)?;
-                let kept = recent < MAX_REDEFINES_PER_MINUTE;
-                if let (true, Some(tool), Some(target)) = (kept, &ev.tool, &ev.target) {
-                    rule_notices(store, env, agent, tool, target, true)?;
+                let since = crate::time::now_ms() - 60_000;
+                let recent = store.notices_starting(agent, "rule", &notice_prefix(agent, &ev.kind), since)?;
+                let kept = recent < MAX_RULE_NOTICES_PER_MINUTE;
+                if kept {
+                    rule_notices(store, env, agent, &ev)?;
                 }
                 return Ok(json!({"recorded": kept}));
             }
             let kept = store.usage_add(agent, session, &ev)?;
-            if kept
-                && ev.kind == "tool"
-                && let (Some(tool), Some(target)) = (&ev.tool, &ev.target)
-            {
-                rule_notices(store, env, agent, tool, target, false)?;
+            if kept && ev.kind == "tool" {
+                rule_notices(store, env, agent, &ev)?;
             }
             Ok(json!({"recorded": kept}))
         }
@@ -3744,29 +3742,45 @@ fn read_mr(store: &Store, env: &Env, agent: &str, session: &str, a: ReadMrArgs) 
     Ok(untrusted("merge_request", out))
 }
 
-/// 每個 agent 每分鐘最多通知幾次「改變指令名稱的意義」(超過時不再加，舊的通知不會全被擠掉)
-const MAX_REDEFINES_PER_MINUTE: i64 = 100;
+/// 每個 agent 每分鐘最多幾則 Bash 執行前回報的通知，`redefine` 與 `notify` 分開算 (超過時不再加，舊的通知不會全被擠掉)
+const MAX_RULE_NOTICES_PER_MINUTE: i64 = 100;
+
+/// 規則通知的開頭，依回報的種類。執行前回報的可能沒有執行 (你在權限詢問選了拒絕)
+fn notice_prefix(agent: &str, kind: &str) -> String {
+    let verb = match kind {
+        "redefine" => "redefines a command:",
+        "notify" => "runs",
+        _ => "ran",
+    };
+    format!("{agent} {verb} ")
+}
 
 /// `request_forward`：請使用者核准把這個 agent 的 Environment 容器內的 port 永久轉送到主機的 `127.0.0.1:<port>`
 /// (核准後寫進 Environment 的 `forwards`，由 [`super::envs::after_approval`] 套用)。已轉送的直接回覆
 /// 權限模式 notify 的規則 (managed-settings 已移除，直接執行)：hook 回報的 tool 使用比對到時發 WebUI 通知。
-/// hook 可以偽造，只用於通知；每次回報最多一則。改變指令名稱意義的規則 (`permissions.redefine`) 由 PreToolUse 的
-/// `redefine` 回報 (`before`；hook 已換成規則的寫法)，指令失敗也通知；其他規則由執行後的回報比對
-fn rule_notices(store: &Store, env: &Env, agent: &str, tool: &str, target: &str, before: bool) -> Result<()> {
+/// hook 可以偽造，只用於通知；每次回報最多一則。Bash 由 PreToolUse 的 hook 在執行前回報 (指令失敗也通知)：
+/// `redefine` 是改變指令名稱意義的 (`permissions.redefine`；已換成規則的寫法)，`notify` 另帶它拆開指令後比對到的規則。
+/// 其他 tool 由執行後的回報 (`tool`) 比對，Bash 不再比對
+fn rule_notices(store: &Store, env: &Env, agent: &str, ev: &crate::tasks::UsageEvent) -> Result<()> {
+    use crate::permits::{Mode, Risk, matches, risk, rule_mode};
+    let (Some(tool), Some(target)) = (ev.tool.as_deref(), ev.target.as_deref()) else {
+        return Ok(());
+    };
     let cfg = env.config();
     for (rule, embedded) in crate::permits::embedded_rules()? {
-        if (crate::permits::risk(&rule) == crate::permits::Risk::Redefine) == before
-            && crate::permits::rule_mode(&cfg, &rule, embedded) == crate::permits::Mode::Notify
-            && crate::permits::matches(&rule, tool, target)
-        {
+        let redefines = risk(&rule) == Risk::Redefine;
+        let hit = match ev.kind.as_str() {
+            "redefine" => redefines && matches(&rule, tool, target),
+            "notify" => !redefines && rule.starts_with("Bash(") && ev.rule.as_deref() == Some(rule.as_str()),
+            _ => tool != "Bash" && matches(&rule, tool, target),
+        };
+        if hit && rule_mode(&cfg, &rule, embedded) == Mode::Notify {
             // 遮蔽已知的秘密後只留前 300 字元
             let shown: String = super::chat::mask().field(target).chars().take(300).collect();
-            // 執行前回報的可能沒有執行 (你在權限詢問選了拒絕)
-            let verb = if before { "redefines a command:" } else { "ran" };
             store.notice_add(
                 agent,
                 "rule",
-                &format!("{agent} {verb} {tool} {shown} (rule {rule})"),
+                &format!("{}{tool} {shown} (rule {rule})", notice_prefix(agent, &ev.kind)),
                 None,
             )?;
             break;
@@ -6917,16 +6931,37 @@ mod tests {
     #[test]
     fn notify_rules_raise_notices_from_hook_reports() {
         let (_t, s) = store();
-        let hook = |tool: &str, target: &str| {
+        let send = |args: Value| {
             reply(
                 &s,
-                &json!({"id": 1, "op": "hook_event", "agent": "main", "args": {"kind": "tool", "tool": tool, "target": target}})
-                    .to_string(),
+                &json!({"id": 1, "op": "hook_event", "agent": "main", "args": args}).to_string(),
             )
         };
-        assert_eq!(hook("Bash", "tmux kill-server")["ok"], true);
-        assert_eq!(hook("Bash", "uran-bg start npm run dev")["ok"], true);
+        let hook = |tool: &str, target: &str| send(json!({"kind": "tool", "tool": tool, "target": target}));
+        let bash =
+            |rule: &str, target: &str| send(json!({"kind": "notify", "tool": "Bash", "target": target, "rule": rule}));
+        assert_eq!(
+            bash("Bash(tmux kill-*)", "tmux kill-server")["result"]["recorded"],
+            true
+        );
+        assert_eq!(bash("Bash(uran-bg start*)", "uran-bg start npm run dev")["ok"], true);
         assert_eq!(s.notices(10).unwrap().len(), 2);
+        // 執行後的回報不重複通知；偽造的規則 (不存在、deny、ask、由 redefine 回報的、不是 Bash 的) 不發
+        hook("Bash", "tmux kill-server");
+        for rule in [
+            "Bash(rm *)",
+            "Bash(git config *)",
+            "Bash(sh)",
+            "Bash(alias *=*)",
+            "Edit(~/.claude/CLAUDE.md)",
+            "Bash(/usr/*)",
+        ] {
+            assert_eq!(bash(rule, "x")["ok"], true, "{rule}");
+        }
+        assert_eq!(
+            send(json!({"kind": "notify", "tool": "Bash", "target": "x"}))["ok"],
+            false
+        );
         // 高風險 (deny)、ask 的、不相符的：不發
         hook("Bash", "git config user.name x");
         hook("Edit", "/workspace/p/CLAUDE.md");
@@ -6978,7 +7013,14 @@ mod tests {
             send(&env, "redefine", "alias g=git push");
             assert_eq!(s.notices(10).unwrap().len(), 3, "{mode}");
         }
-        for _ in 3..MAX_REDEFINES_PER_MINUTE {
+        // 其他規則的通知另外計算，不會擠掉這裡的
+        for _ in 0..MAX_RULE_NOTICES_PER_MINUTE {
+            let line = json!({"id": 1, "op": "hook_event", "agent": "main", "args": {"kind": "notify", "tool": "Bash",
+                "target": "tmux kill-server", "rule": "Bash(tmux kill-*)"}});
+            let r: Value = serde_json::from_str(&handle_line(&s, &env, line.to_string().as_bytes()).unwrap()).unwrap();
+            assert_eq!(r["result"]["recorded"], true);
+        }
+        for _ in 3..MAX_RULE_NOTICES_PER_MINUTE {
             assert_eq!(send(&env, "redefine", "alias a=b")["result"]["recorded"], true);
         }
         assert_eq!(send(&env, "redefine", "alias a=b")["result"]["recorded"], false);

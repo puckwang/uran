@@ -156,7 +156,7 @@ package	ask	default ask
 forward	notify	default ask
 …
 Bash(tmux kill-*)	notify	default notify
-Bash(curl*-d *)	deny	default deny	high risk
+Bash(git config *)	deny	default deny	high risk
 ```
 
 - `list`：動作與規則目前的模式、預設，高風險的規則標 `high risk`
@@ -165,5 +165,6 @@ Bash(curl*-d *)	deny	default deny	high risk
     - 放寬要 `--yes`
 - 整組規則以 `uran config set permissions.redefine|permissions.package_source <模式>` 一次設定，`list` 在每條規則後標出所屬的鍵 ([分類](../configuration.md#權限模式))
 - `unset <名稱>`：回到預設；預設比目前寬時要 `--yes`
+- WebUI 的「設定 → 內建規則」可做同樣的修改
 - **生效**：動作立即生效；規則重寫 managed-settings，agent 下次啟動時生效
 - **稽核**：寫入主機稽核 (`settings_changed`，`key` 為 `permissions`)
