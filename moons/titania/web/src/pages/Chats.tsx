@@ -35,6 +35,7 @@ import {
   stoppedItem,
   canClose,
   canReopen,
+  notedConfirmation,
   spawnedThread,
   askQuestions,
   answerText,
@@ -69,6 +70,7 @@ import {
   type Item,
   type PermitState,
 } from "../lib/chat";
+import { closeConfirmations, openConfirmations, useConfirmPanel } from "../lib/confirmations";
 import { chatDraft, markSending, NEW, NEW_AGENT, setChatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { useVolatile } from "../lib/unsaved";
 import { formatMs, query, shortTime } from "../lib/format";
@@ -92,7 +94,7 @@ import { useAgentModes } from "../lib/useAgentModes";
 import { useAction, useApi } from "../lib/useApi";
 import { useChatEvents } from "../lib/useChat";
 import { formatDuration } from "../lib/usage";
-import { useNarrow, useTight } from "../lib/viewport";
+import { isNarrow, useNarrow, useTight } from "../lib/viewport";
 
 
 const WIDTH_LABEL: Record<ChatWidth, string> = { narrow: "窄", normal: "標準", wide: "寬", full: "全寬" };
@@ -328,12 +330,12 @@ function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => s
   return (
     <div className="ch-notice">
       {lines.map((l, i) => {
-        if (l.kind === "schedule" || l.kind === "wake") {
+        if (l.kind === "schedule" || l.kind === "wake" || l.kind === "watch") {
           return (
             <p key={i} className="ch-timed">
               <Icon name={l.kind === "schedule" ? "clock" : "bell"} size={14} />
               <span>
-                {l.kind === "schedule" ? "排程" : "Agent 設定的喚醒"}：<Txt value={l.title} />
+                {l.kind === "schedule" ? "排程" : l.kind === "watch" ? "盯的 MR 有變動" : "Agent 設定的喚醒"}：<Txt value={l.title} />
               </span>
             </p>
           );
@@ -397,11 +399,23 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
   const narrow = useNarrow() || tight;
   const [width] = chatSideWidth.use();
   useLayoutEffect(() => setRootVar("--ch-side-w", width), [width]);
+  // 待確認的側欄與右分割一次只開一個：後開的為準
+  const confirming = useConfirmPanel().open;
+  const shown = useRef({ side: null as string | null, confirming: false });
+  useEffect(() => {
+    const was = shown.current;
+    shown.current = { side, confirming };
+    if (!confirming || side === null || (was.side === side && was.confirming)) return;
+    if (was.side !== side) closeConfirmations();
+    else go({ page: "chats", id }, true);
+  }, [side, confirming, id]);
   // 窄螢幕不分割：Thread 以整頁開啟
   useEffect(() => {
-    if (narrow && side !== null) go(side === SIDE_APPROVALS ? { page: "approvals", filter: APPROVAL_QUERY } : { page: "chats", id: side }, true);
-  }, [narrow, side]);
-  const boardShown = !narrow && boardMain === id && side === null && boardVisible(boardPref, threads);
+    // 待確認的側欄剛關閉時，`tight` 還是側欄佔著寬度時量的：以現在的寬度為準
+    if (narrow && !isNarrow() && (wrap.current?.clientWidth ?? 0) >= SPLIT_MIN) return;
+    if (narrow && !confirming && side !== null) go(side === SIDE_APPROVALS ? { page: "approvals", filter: APPROVAL_QUERY } : { page: "chats", id: side }, true);
+  }, [narrow, side, confirming]);
+  const boardShown = !narrow && !confirming && boardMain === id && side === null && boardVisible(boardPref, threads);
   const split = !narrow && (side !== null || boardShown);
   // 右分割開關時，按下的連結跟著面板消失：開啟時焦點移到右分割的標題，關閉時回到對應的 Thread 卡片 (同 Blade)
   const lastSide = useRef(side);
@@ -442,7 +456,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
                 </a>
               ) : null
             }
-            tail={boardMain === id && !boardShown && side === null && !narrow ? <ThreadBoardToggle threads={threads} onShow={() => setBoardPref("shown")} /> : null}
+            tail={boardMain === id && !boardShown && side === null && !narrow ? <ThreadBoardToggle threads={threads} onShow={() => (closeConfirmations(), setBoardPref("shown"))} /> : null}
           />
           {split && <SideSplitter />}
           {split && side === SIDE_APPROVALS && (
@@ -1484,9 +1498,10 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
       // key：題數變了 (載入更早的內容) 就重新開始，選擇不會對到別題
       if (questions !== null) return <QuestionCard key={(merged ?? questions).length} questions={merged ?? questions} active={answerable && onAnswer !== undefined} busy={busy} onAnswer={(t) => onAnswer?.(t)} />;
       const spawned = spawnedThread(it);
+      const noted = notedConfirmation(it);
       return (
         <>
-        {!(chipOnly && spawned) && (
+        {!(chipOnly && (spawned || noted)) && (
         <details className="ch-tool">
           <summary>
             <Icon name="next" size={12} />
@@ -1500,6 +1515,14 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
         </details>
         )}
         {spawned && <SpawnedThread id={spawned.id} agent={spawned.agent} link={sideOf ? sideOf(spawned.id) : href({ page: "chats", id: spawned.id })} />}
+        {noted && (
+          <button type="button" className="cf-noted" onClick={() => openConfirmations(noted.id)}>
+            <Icon name="diamond" size={12} />
+            <span>
+              {noted.answered ? "沿用你回答過的" : "記下待確認"}：{noted.question}
+            </span>
+          </button>
+        )}
         </>
       );
     }

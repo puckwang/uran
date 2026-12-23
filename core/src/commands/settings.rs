@@ -270,6 +270,7 @@ const KEYS: &[&str] = &[
     "permissions.redefine",
     "permissions.package_source",
     "web.self_wakes",
+    "web.watch_wakes_per_day",
     "web.chat_images",
 ];
 
@@ -397,8 +398,14 @@ const LEVELS: &[(&str, Level)] = &[
     ("permissions.package_source", Level::Direct),
     // Agent 連續自己喚醒的次數 (提高是放寬，稽核記 loosening)
     ("web.self_wakes", Level::Direct),
+    ("web.watch_wakes_per_day", Level::Direct),
     ("web.chat_images", Level::Direct),
 ];
+
+/// 級別表的所有鍵
+pub fn keys() -> impl Iterator<Item = &'static str> {
+    LEVELS.iter().map(|(k, _)| *k)
+}
 
 /// 鍵的級別 (位元組完全相等)；表外為 `None`
 pub fn level(key: &str) -> Option<Level> {
@@ -508,12 +515,14 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .ok_or_else(|| Error::new(format!("{key} must be a number of days (0 disables)")))?
                 .into(),
         ),
-        "idle_minutes" | "max_hours" | "chat_minutes" | "background_minutes" | "self_wakes" => toml::Value::Integer(
-            Some(raw)
-                .filter(|r| !r.is_empty() && r.len() <= 4 && r.bytes().all(|b| b.is_ascii_digit()))
-                .and_then(|r| r.parse::<i64>().ok())
-                .ok_or_else(|| Error::new(format!("{key} must be a number")))?,
-        ),
+        "idle_minutes" | "max_hours" | "chat_minutes" | "background_minutes" | "self_wakes" | "watch_wakes_per_day" => {
+            toml::Value::Integer(
+                Some(raw)
+                    .filter(|r| !r.is_empty() && r.len() <= 4 && r.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|r| r.parse::<i64>().ok())
+                    .ok_or_else(|| Error::new(format!("{key} must be a number")))?,
+            )
+        }
         "max_related" => toml::Value::Integer(
             raw.parse::<u32>()
                 .map_err(|_| Error::new("gitlab.mr.max_related must be a number of merge requests"))?
@@ -674,6 +683,7 @@ fn web_session_longer(old: &Config, new: &Config) -> bool {
         || new.web.max_hours > old.web.max_hours
         || new.web.chat_minutes > old.web.chat_minutes
         || new.web.self_wakes > old.web.self_wakes
+        || new.web.watch_wakes_per_day > old.web.watch_wakes_per_day
 }
 
 /// 自動重啟開啟：之後放寬的設定不必有人重啟就生效
@@ -744,7 +754,7 @@ fn audit_from_hook(old: &Config, new: &Config) -> bool {
 }
 
 /// [`loosening`] 的說明 (接在設定鍵之後)
-fn loosening_what(old: &Config, new: &Config) -> &'static str {
+pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
     if workspace_moved(old, new) {
         "moves the directory the agent can write"
     } else if apt_packages_added(old, new) {
@@ -1016,7 +1026,7 @@ fn edit_claude(ctx: &Context, target: EditTarget) -> Result<()> {
 }
 
 /// `uran config set|unset` 存檔後的說明：何時生效 (docs/configuration.md、docs/gitlab/configuration.md)
-fn set_effect(key: &str) -> &'static str {
+pub(super) fn set_effect(key: &str) -> &'static str {
     match key {
         "agent.decoys" | "agent.decoy_locations" => {
             "saved; the core daemon applies it within 20 s (or when `uran start` starts it)"
@@ -1030,6 +1040,7 @@ fn set_effect(key: &str) -> &'static str {
             "saved; applies when the agent container is recreated (the next `uran start` with no session open)"
         }
         "web.self_wakes" => "saved; applies the next time an agent sets a wake",
+        "web.watch_wakes_per_day" => "saved; applies to the next change of a watched merge request",
         k if k.starts_with("gitlab.") => {
             "saved; a stricter value applies now, any other change on the next `uran start`"
         }
@@ -1333,6 +1344,7 @@ mod tests {
             ("web.max_hours", "24", "2", "72"),
             ("web.chat_minutes", "600", "60", "1440"),
             ("web.self_wakes", "50", "5", "1000"),
+            ("web.watch_wakes_per_day", "50", "5", "1000"),
         ] {
             let n = apply_web(&cfg, key, Some(longer)).unwrap();
             assert!(loosening(&cfg, &n), "{key} longer");

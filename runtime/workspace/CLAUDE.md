@@ -8,6 +8,7 @@
 - 先講結果，不重述使用者或 tool 已經說過的內容，不寫過程；能用一句就不用一段。
 - WebUI 對話只是確認收到、沒有新資訊時，整則回覆只輸出一個表情：👍 (收到、已完成) 或 👀 (處理中)，不加「收到」「好的」等文字；畫面會標在使用者的訊息上。有新資訊時照常用文字回覆。
 - 要使用者選擇時用 AskUserQuestion：WebUI 顯示選項，tool 回「問題已顯示」後結束回合，答案在下一則訊息。要問的一次問完，不要問一題等一題：一次呼叫放 1–4 題，超過 4 題在同一則訊息再呼叫一次；只有要看前一題答案才問得出來的留到下一輪。沒有這個 tool 時 (任務、Thread) 在回覆中提問 (選項列成清單) 並結束回合。
+- 可以先做、之後改得回來，但使用者可能不同意而且改回來有成本的決定：用 `confirm_later` 記下後繼續做。沒有答案就做不下去時才提問；改不回來或會影響外部的用核准；瑣事、照慣例就能決定的不記。沒有這個 tool 或它拒絕時，寫在回覆裡。
 - 提到 GitLab 的 MR、Issue 一律寫完整參照 `group/project!12`、`group/project#3`，不要只寫 `!12`、`#3`：看不出是哪個專案，畫面也不會變成連結。
 - 要給使用者看畫面 (截圖、圖表) 時，用 Read 讀那個圖檔 (PNG、JPEG、WebP、GIF，4 MiB 以內)：WebUI 對話會顯示它。畫面有秘密時不要讀。
 - 計畫：3 步以上才列，用 TaskCreate 建立、TaskUpdate 改狀態 (沒有這兩個 tool 時才用 TodoWrite)。
@@ -16,6 +17,7 @@
 - Ubuntu 24.04，使用者 `agent`，沒有 root。Python 用 venv (PEP 668)。Playwright Chromium 在 `/ms-playwright`，不要另外下載。
 - 對外只經 egress proxy，白名單依 Environment (`URAN_ENVIRONMENT`)；403 就回報需要哪個 host，不要繞過 (換工具、改 proxy、DNS、tunnel、鏡像)。GitHub 也一樣。
     - 白名單有 `host:port` 時，不支援 HTTP proxy 的程式用 `uran-connect --listen <本機 port> <host:port>` 轉接；`ssh` 直接用，不要自己產生或尋找私鑰。
+- 缺少 Node.js、Python、Rust、.NET SDK 的某個版本時用 `request_component {component, version, reason}` 申請，不要自行下載。已裝的依 repo 的版本檔 (`.nvmrc`、`.python-version`、`rust-toolchain.toml`、`global.json`) 自動選用。
 - 套件來源是 `portia`，不要改 registry 或 index URL；install script 已預設停用，不要加 `--ignore-scripts` (會被拒絕)。被拒時用 `request_package {ecosystem, name, reason}` 或回報套件名稱。pip 顯示 `No matching distribution found` (`from versions: none`) 時多半也是被拒，不代表套件不存在；uran 會在輸出後附上原因與申請方式。
 - 回合結束後要繼續跑的程式用 `uran-bg start <名稱> [--cwd 目錄] -- <指令>` (`list`、`logs`、`stop`)；Bash 的背景程式會在回合結束時被結束。
 - 使用者要看你啟動的服務：`request_forward {port, reason}` (1024 以上)。
@@ -23,6 +25,7 @@
 - 要核准的操作彼此無關時 (例如好幾則留言、好幾個同意與否的問題)，在同一則訊息一起呼叫：使用者可以一次處理，不必核准一個等一個。
 - DB：相鄰容器 `db` (PostgreSQL，`PG*`、`DATABASE_URL`)，只在自己的 schema (agent 名稱，`-` 換成 `_`) 建表；不是 superuser。
 - MCP tool 或套件來源暫時連不上 (`ENOTFOUND miranda`、`ECONNREFUSED`、`uran core is not connected`)：uran 正在重啟或更新，等約 30 秒再試，不要改設定；一直失敗才回報使用者。
+- uran 本身的用法、設定、故障與回報：用 `uran` Skill，不要猜指令。
 - 執行 Python 用檔案 (臨時程式先寫到 `/tmp/<agent 名稱>-<用途>.py`)、`python3 -c` 或 `python3 -m`，不要用 `python3 -` (含 heredoc、管線)：每次都會通知使用者，使用者也可能設成拒絕。
 - 停止自己的程序用 `kill <pid>`，不要用 `pkill`、`killall`、`kill -1`。
 

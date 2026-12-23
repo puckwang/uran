@@ -671,6 +671,7 @@ pub fn turn_args(
     lsp: &[&str],
     plugins: &[String],
     model: Option<&str>,
+    confirm_later: bool,
 ) -> Vec<OsString> {
     let task = chat.task_id.map(|t| format!(" task {t}")).unwrap_or_default();
     let mut args: Vec<String> = vec![
@@ -701,6 +702,10 @@ pub fn turn_args(
     let mut off = CRON_TOOLS.to_vec();
     if !asks || chat.parent.is_some() {
         off.push(ASK_USER_QUESTION);
+    }
+    // agents.<名稱>.confirm_later 關閉：tool 不列出，不佔 context
+    if !confirm_later {
+        off.push(super::confirmations::TOOL);
     }
     args.extend(["--disallowedTools".into(), off.join(",")]);
     // claude 的 session 還沒建立 (之前的回合在 claude 輸出前就失敗) 時建立，之後接續
@@ -749,7 +754,13 @@ pub fn begin(ctx: &Context, cfg: &Config, spec: Spec<'_>) -> Result<()> {
             ..cleaned_event("user", t)
         });
     }
-    let started = push(&ctx.home, &chat.id, chat.turn, first).and_then(|()| spawn(ctx, cfg, &chat, &spec));
+    // 使用者上次之後同意的待確認：不另外喚醒，附在這個回合
+    let (told, agreed) = super::confirmations::agreed(&store, &chat.id);
+    // 先記：回合失敗時 (可能很快) 才會退回
+    if let Err(e) = store.confirm_told(&told) {
+        dlog!("chat {}: {}", chat.id, crate::sanitize::terminal_safe(&e.0));
+    }
+    let started = push(&ctx.home, &chat.id, chat.turn, first).and_then(|()| spawn(ctx, cfg, &chat, &spec, &agreed));
     match started {
         Ok(()) => Ok(()),
         Err(e) => {
@@ -778,7 +789,8 @@ fn asks_permits(web: bool, untrusted: bool) -> bool {
     web && !untrusted
 }
 
-fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>) -> Result<()> {
+/// `tail`：接在提示後面的文字
+fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) -> Result<()> {
     let a = cfg
         .agents
         .get(&chat.agent)
@@ -801,11 +813,12 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>) -> Result<()
         &session,
         minutes,
         asks,
-        &spec.prompt,
+        &format!("{}{tail}", spec.prompt),
         &cfg.agent.lsp_languages(!spec.untrusted),
         &plugins,
         // Thread 指定的 model 優先 (每個回合都沿用)
         chat.turn_model.as_deref().or(a.model.as_deref()),
+        a.confirm_later,
     );
     let mut cmd = command(ctx, cfg, chat, &session, &args)?;
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -1545,7 +1558,7 @@ fn finish(ctx: &Context, mut l: Live) {
             for m in store.inbox(&l.chat)?.iter().filter(|m| m.created_ms <= stopped_ms) {
                 store.inbox_remove(&l.chat, m.id)?;
             }
-            Ok(())
+            store.confirm_stopped(&l.chat, l.turn, stopped_ms)
         });
         if let Err(e) = cleared {
             dlog!("chat {}: {}", l.chat, sanitize::terminal_safe(&e.0));
@@ -2402,6 +2415,7 @@ pub(in crate::commands) mod tests {
             &[],
             &[],
             None,
+            true,
         ));
         // web：時限 300 分鐘，等待最多再不計入 300 分鐘 → 2 × 18000 + 30 秒
         assert_eq!(&first[..5], ["/usr/bin/timeout", "-k", "30s", "36030s", "claude"]);
@@ -2437,6 +2451,7 @@ pub(in crate::commands) mod tests {
             &[],
             &[],
             Some("opus"),
+            true,
         ));
         // 非 web (Auto)：15 × 60 + 30 秒
         assert_eq!(&later[..5], ["/usr/bin/timeout", "-k", "30s", "930s", "claude"]);
@@ -2467,6 +2482,7 @@ pub(in crate::commands) mod tests {
             &[],
             &[],
             None,
+            true,
         ));
         assert!(retry.iter().any(|a| a == "--session-id") && !retry.iter().any(|a| a == "--resume"));
         // Thread：WebUI 可回答也關掉選擇題 (主對話只讀得到回覆的文字)
@@ -2482,6 +2498,7 @@ pub(in crate::commands) mod tests {
             &[],
             &[],
             None,
+            true,
         ));
         assert!(thread.windows(2).any(|w| w
             == [
@@ -3427,6 +3444,7 @@ exit 1"#,
             &[],
             &[],
             None,
+            true,
         ));
         let turn = args.join(" ");
         let claude = args[args.iter().position(|a| a == "claude").unwrap()..].join(" ");
@@ -5322,7 +5340,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             from: None,
             notice: None,
         };
-        spawn(&f.ctx, &f.cfg, &c, &spec).unwrap();
+        spawn(&f.ctx, &f.cfg, &c, &spec, "").unwrap();
         settle(&f, &c.id);
         assert_eq!(
             take_outcome(&c.id, c.turn).unwrap().stopped.as_deref(),

@@ -1,13 +1,14 @@
 # 排程
 
-讓 Agent 在之後的時間工作。有兩種，都由 core daemon 執行：
+讓 Agent 在之後的時間工作。有三種，都由 core daemon 執行：
 
-| | 定期排程 | 稍後喚醒 |
-|---|---|---|
-| 用途 | 每天、每週要做的事 | 對話或 Thread 等 pipeline、部署、回覆 |
-| 誰建立 | 你 (WebUI、CLI)，或 Agent 提出、你啟用 | Agent 在回合中以 MCP tool 設定 |
-| 到時間 | 開一段新對話 (可改為接續上一段) | 在原本的對話開一個喚醒回合 |
-| 次數 | 依 cron 重複 | 一次 |
+| | 定期排程 | 稍後喚醒 | 盯 MR |
+|---|---|---|---|
+| 用途 | 每天、每週要做的事 | 對話或 Thread 等 pipeline、部署、回覆 | 主對話等 MR 有變動 |
+| 誰建立 | 你 (WebUI、CLI)，或 Agent 提出、你啟用 | Agent 在回合中以 MCP tool 設定 | 主對話提出、你啟用 |
+| 何時開始 | cron 的時間 | 幾分鐘後 | 指派審查、新的 commit、新的留言 |
+| 在哪裡 | 開一段新對話 (可改為接續上一段) | 在原本的對話開一個喚醒回合 | 同左 |
+| 次數 | 依 cron 重複 | 一次 | 每次有變動，直到取消 |
 
 範例：你在「排程」頁新增「晨間 MR 檢查」，平日 09:00 交給 `reviewer`。`reviewer` 看到 `team/app!42` 的 pipeline 還在跑，設定 10 分鐘後喚醒，回合就結束；10 分鐘後同一段對話自動繼續。
 
@@ -84,12 +85,38 @@ daemon 看到時已晚了超過 10 分鐘 (主機睡眠、daemon 沒有執行) �
 - 停止回合不會取消喚醒；封存或刪除對話會
 - WebUI 對話關閉 Claude Code 內建的 `CronCreate`、`CronDelete`、`CronList`、`ScheduleWakeup`：回合結束後程序就不在，約了也不會觸發。`uran agent` 的終端機 session 不受影響
 
+## 盯 MR
+
+範例：主對話設定 `schedule(watch, reviewer: "alice", 「每個 MR 開一段 Thread 審查」)`，你在「排程」頁啟用。之後有人把 MR 指派給 alice 審查，這段對話幾分鐘內自動開始；沒有變動時不耗用配額。
+
+- **對象**：等某個人審查的所有開啟中 MR，或指定的 1 到 20 個 MR；都在 [`gitlab` 的範圍](../gitlab/configuration.md)內，需要 `gitlab.allow.review_mr`
+- **怎麼查**：daemon 每 2 分鐘經 oberon 向 GitLab 查一次，不經過模型
+- **算變動的**
+
+| 變動 | 不算的 |
+|---|---|
+| 新指派給那個人審查 (只限以人為對象) | 啟用當下已經指派的 |
+| HEAD 換成新的 commit | uran 經 `push` 推的 |
+| 新的留言，任何人都算 | bot 帳號寫的、系統留言 |
+
+- **第一次**：啟用後先記下現況，之後才比較；暫停期間的變動不補
+- **喚醒**：在這段對話開一個回合，附上 Agent 設定時寫的內容，以及變動的 MR 編號、種類與 commit。沒有標題與留言的內容，由 Agent 自己讀
+    - 與稍後喚醒、Thread 的通知合併成一個回合；還沒送達的變動合併，不會漏
+    - 回合進行中、還有核准等你決定時先等著
+- **次數**：每段對話 24 小時內最多 [`web.watch_wakes_per_day`](../configuration.md#web) 次 (預設 40)，另計入每小時 12 個喚醒回合的上限。到達時變動留著，有空位時一起送，排程頁顯示原因
+- **誰能設定**：只有主對話；Thread、任務回合與處理過不受信任任務的對話不能
+- **狀態**：同定期排程的[狀態](#狀態)，依 `permissions.schedule`
+    - 自動暫停並通知你：指定的 MR 全部合併或關閉、對話已達 64 MiB、Agent 被刪除
+    - 封存或刪除對話時一併刪除；啟用中時，對話不因 30 天沒有活動而自動封存
+- 查詢失敗時跳過這一次，下次再比；離開清單又回來的，連續兩次沒出現才算重新指派
+
 ## 介面
 
 ### 排程頁
 
 `#/schedules`，左側導覽「排程」。
 
+- 盯 MR 也列在這裡：對象、所在的對話、狀態；可啟用、暫停、刪除，不能修改與立即執行
 - 清單：名稱、Agent、時間、狀態、下一次、上一次 (結果連到那次的對話，沒有執行或失敗時附原因；沒有開始的不連結)；等你啟用的在最前面
 - 操作：啟用、暫停、立即執行、刪除 (先確認)；點名稱修改
 - 新增與修改：名稱、Agent、頻率 (每小時、每天、週一到週五、每週、自訂 cron)、內容、開新對話或接續、錯過時補跑
@@ -97,15 +124,15 @@ daemon 看到時已晚了超過 10 分鐘 (主機睡眠、daemon 沒有執行) �
 ### 對話頁
 
 - 等待中的喚醒列在輸入框上方：時間與標題，可立即喚醒、取消
-- 由排程或喚醒開始的回合，以一行系統通知標示
+- 由排程、喚醒或 MR 變動開始的回合，以一行系統通知標示
 
 ### 前端 API
 
 | Method 與路徑 | 用途 |
 |---|---|
-| `GET /api/schedules` | 所有定期排程與等待中的喚醒；可以訂閱 |
+| `GET /api/schedules` | 所有定期排程、等待中的喚醒與盯 MR (`on` 為對象，例：`reviewer alice`，其他種類為 `null`)；可以訂閱 |
 | `POST /api/schedules/save` | 新增或修改 (帶 `id`)：`{id?, agent, title, text, cron, same_chat, catch_up}` |
-| `POST /api/schedules/act` | `{id, action}`；`action` 為 `pause`、`resume`、`run`、`remove`；喚醒只能 `run`、`remove` |
+| `POST /api/schedules/act` | `{id, action}`；`action` 為 `pause`、`resume`、`run`、`remove`；喚醒只能 `run`、`remove`；盯 MR 不能 `run` |
 
 | 欄位 | 規則 |
 |---|---|
@@ -132,10 +159,11 @@ op：`schedules.list`、`schedules.save`、`schedules.act`。
 | `add`、`edit` | Agent、cron、內容的 SHA-256 與 bytes，不記內容；`loosening: true` |
 | `pause`、`resume`、`run`、`remove` | 排程的 id、Agent、對話；`resume`、`run` 記 `loosening: true` |
 | `wake` | Agent 設定喚醒：對話、分鐘數、內容的 SHA-256 |
+| `watch` | Agent 設定盯 MR：對象、狀態、內容的 SHA-256 與 bytes |
 | `run`，`via: daemon` | 到時間開始的回合：排程、Agent、對話、是否 Agent 寫的；`loosening: true` |
 | `archive`，`via: daemon` | 自動封存較舊的對話 |
 
-喚醒回合開始時記 `chat`，`action: wake`，`self` 為其中 Agent 自己設的數量，`peers` 為附上的其他 Thread 的訊息數。
+喚醒回合開始時記 `chat`，`action: wake`，`self` 為其中 Agent 自己設的數量，`watches` 為有變動的盯 MR 數量，`peers` 為附上的其他 Thread 的訊息數。
 
 ## 上限
 
@@ -146,14 +174,20 @@ op：`schedules.list`、`schedules.save`、`schedules.act`。
 | 同時執行的定期排程 | 4 個 | 等空位 |
 | 等待中的喚醒 | 每段對話 5 個 | 拒絕 |
 | 喚醒次數 | `web.self_wakes` | 拒絕，Agent 改為向你說明進度 |
+| 盯 MR | 每段對話 5 個，全部 30 個 | 拒絕 |
+| 盯 MR 的喚醒 | 每段對話 24 小時內 `web.watch_wakes_per_day` 次 | 留著，有空位時合併送出 |
+| 等某個人審查的 MR | 最新的 200 個 | 更舊的不比較 |
 
 ## 限制
 
 - 配額用滿時，那一次會失敗；不會在重置後補跑
+- 盯 MR 只比較留言的總數：兩次查詢之間有人刪除留言、又有人新增時，可能少算或漏掉
+- 盯 MR 在別人剛推或剛留言後最多約 2 分鐘才發現；一次增加超過 100 則留言時只計最新的 100 則
+- bot 使用你自己的 GitLab 帳號時，你的留言也視為 bot 寫的，不會喚醒
 - 不受信任的對話不能設定喚醒或排程；`uran agent` 的 session 與任務回合也不能使用 `schedule`
 - 其他見[已知風險](../security.md#已知風險)
 
 ## 實作位置
 
-- `core/src/schedules.rs` (資料與規則)、`core/src/commands/schedules.rs` (執行、tool、WebUI、CLI)、`core/src/commands/threads.rs` (喚醒)
+- `core/src/schedules.rs` (資料與規則)、`core/src/commands/schedules.rs` (執行、tool、WebUI、CLI)、`core/src/commands/threads.rs` (喚醒)、`core/src/commands/watches.rs` (盯 MR 的查詢與比較)
 - `moons/titania/proto/src/schedules.rs`：cron 與欄位的規則，core 與 titania 共用

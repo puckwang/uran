@@ -147,7 +147,14 @@ export const lastChat = (s: ScheduleView): string | null => (s.last_result === "
 /** 等你啟用的在前，其他依下一次的時間 (沒有的在後) */
 export function sortSchedules(list: readonly ScheduleView[]): ScheduleView[] {
   const rank = (s: ScheduleView) => (s.state === "proposed" ? -1 : (s.next_ms ?? Number.MAX_SAFE_INTEGER));
-  return list.filter((s) => s.kind === "recurring").sort((a, b) => rank(a) - rank(b) || a.id - b.id);
+  return list.filter((s) => s.kind !== "wake").sort((a, b) => rank(a) - rank(b) || a.id - b.id);
+}
+
+/** 盯 MR 的對象；其他種類為 null */
+export function watchText(s: ScheduleView): string | null {
+  if (s.kind !== "watch") return null;
+  const on = clean(s.on ?? "");
+  return on.startsWith("reviewer ") ? `等 ${on.slice(9)} 審查的 MR 有變動時` : `${on} 有變動時`;
 }
 
 /** 對話等待中的稍後喚醒 (先到期的在前) */

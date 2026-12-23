@@ -27,7 +27,9 @@ export function approvalRisk(action: string, summary = ""): RiskInfo {
   if (a === "push ci" || (a.includes("ci") && a.includes("push"))) return info("high", "會觸發 CI");
   if (a.includes("approve") || a.includes("merge")) return info("high", "核准或合併 MR");
   if (a.includes("forward")) return info("high", "永久轉送，不受白名單限制");
+  if (a === "setting") return /; (?:LOOSENS|WARNING): /.test(summary) ? info("high", "放寬 uran 的限制，或影響 uran 運作") : info("medium", "改變 uran 的設定");
   if (a === "package") return info("medium", "供應鏈風險");
+  if (a === "component") return info("medium", "從官方 image 安裝");
   if (a === "related mrs") return info("medium", "讀取其他相關 MR");
   if (a === "read mr") return info("medium", "範圍外的 MR");
   if (a === "claim") return info("medium", "接手未指派的任務");
@@ -56,7 +58,9 @@ const ACTIONS: Record<string, { label: string; icon: IconName; hint?: string }> 
   "read mr": { label: "讀取範圍外的 MR", icon: "mr" },
   "review large MR": { label: "審查大 MR", icon: "mr", hint: "檔案很多，確認後才審查" },
   package: { label: "套件申請", icon: "box" },
+  component: { label: "環境元件申請", icon: "box", hint: "Node.js、Python、Rust、.NET 的版本" },
   forward: { label: "轉送申請", icon: "link" },
+  setting: { label: "設定變更", icon: "edit", hint: "核准後由 uran 寫入設定" },
   "auto untrusted": { label: "不受信任的任務交給 Auto", icon: "bot" },
   "continue agent chain": { label: "繼續任務鏈", icon: "branch", hint: "bot 觸發的任務鏈超過 3 層" },
   comment: { label: "GitLab 留言", icon: "chat" },

@@ -439,6 +439,8 @@ fn claude(ctx: &mut Context, from_web: bool) -> Result<()> {
         return Ok(());
     }
     services::update_claude(ctx, &latest)?;
+    // 新的 image 第一次啟動比較慢：先讀好它的內容，版本頁才不會逾時而看不出已裝好
+    installed(ctx);
     if !from_web {
         services::start_quiet(ctx)?;
     }

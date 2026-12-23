@@ -30,7 +30,7 @@ fn scope() -> Value {
 
 fn mr(pid: u64, project: &str, iid: u64) -> Value {
     json!({"iid": iid, "project_id": pid, "title": format!("title of {project}"), "state": "opened", "draft": true,
-           "sha": HEAD, "author": {"username": "alice"}, "reviewers": [{"username": "bob"}],
+           "sha": HEAD, "user_notes_count": 4, "author": {"username": "alice"}, "reviewers": [{"username": "bob"}],
            "source_branch": "fix", "target_branch": "main", "updated_at": "2026-12-01T00:00:00Z",
            "references": {"full": format!("{project}!{iid}")}})
 }
@@ -100,6 +100,7 @@ async fn reviewer_lists_every_project_in_scope() {
         ("author", json!("alice")),
         ("target_branch", json!("main")),
         ("sha", json!(HEAD)),
+        ("user_notes_count", json!(4)),
         ("updated_at", json!("2026-12-01T00:00:00Z")),
         ("draft", json!(true)),
     ] {

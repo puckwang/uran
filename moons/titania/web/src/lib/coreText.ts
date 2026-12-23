@@ -14,6 +14,7 @@ const HOST_EVENT: Record<string, string> = {
   decoy: "誘餌檔",
   chat: "對話",
   notify: "Agent 發的通知",
+  confirmation: "待確認",
   claude_marketplace_remove: "移除 Marketplace",
   claude_gitlab_fetch: "從 GitLab 取得 Claude 設定",
   claude_github_fetch: "從 GitHub 取得 Claude 設定",
@@ -66,7 +67,10 @@ const TOOL: Record<string, string> = {
   request_approval: "請求同意",
   approval_status: "查核准結果",
   request_package: "申請套件",
+  request_component: "申請環境元件",
   request_forward: "申請轉送",
+  propose_setting: "提出設定變更",
+  uran_info: "查 uran 的狀態",
   wait_approval: "等待核准",
   fetch_repo: "更新 repo 的 mirror",
   draft_issue: "擬 Issue 草稿",
@@ -85,6 +89,7 @@ const TOOL: Record<string, string> = {
   set_title: "改標題",
   notify_user: "發通知",
   schedule: "排程",
+  confirm_later: "記下待確認",
   tune_self: "調整自己的設定",
   usage_report: "用量報告",
   permission_prompt: "權限詢問",
@@ -143,6 +148,7 @@ export function resultText(result: string): string {
 const SCHEDULE_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^schedule [0-9]+ "(.*)" was paused: (.+)$/s, (m) => `排程「${m[1]}」已暫停：${scheduleNote(m[2]!)}`],
   [/^schedule [0-9]+ "(.*)" was paused after ([0-9]+) failures in a row: (.+)$/s, (m) => `排程「${m[1]}」連續失敗 ${m[2]} 次，已暫停：${scheduleNote(m[3]!)}`],
+  [new RegExp(`^${AGENT} (proposed|added) watch [0-9]+: (.+)$`, "s"), (m) => `${m[1]} ${m[2] === "added" ? "開始盯 MR" : "想盯 MR"} (${m[3]})${m[2] === "added" ? "" : "：到「排程」頁啟用"}`],
   [new RegExp(`^${AGENT} (proposed|added) schedule [0-9]+ "(.*)" \\((.+)\\)$`, "s"), (m) => `${m[1]} ${m[2] === "added" ? "新增了排程" : "想新增排程"}「${m[3]}」(${m[4]})${m[2] === "added" ? "" : "：到「排程」頁啟用"}`],
 ];
 const WAKE_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
@@ -217,6 +223,8 @@ const NOTE: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^its agent does not exist$/, () => "Agent 不存在：換一個 Agent 再啟用"],
   [/^its agent was deleted$/, () => "Agent 已刪除：換一個 Agent 再啟用"],
   [/^its cron expression is not valid$/, () => "cron 不正確：修改後再啟用"],
+  [/^all its merge requests are merged or closed$/, () => "盯的 MR 都合併或關閉了"],
+  [/^reached web\.watch_wakes_per_day; the changes are sent when the limit allows$/, () => "已達每日喚醒上限，有空位時一起送出"],
 ];
 
 /** 排程上一次沒有執行或失敗的原因 → 中文；不認得的照原文 */
@@ -240,6 +248,8 @@ export function openTaskOf(message: string): number | null {
   const id = /\btask ([1-9][0-9]{0,15}) is already open for (?:this|the same) /.exec(message)?.[1];
   return id === undefined ? null : Number(id);
 }
+
+const CONFIRM_STATE: Record<string, string> = { open: "未回答", sending: "送出中", later: "之後再說", agreed: "已同意", changed: "已改", withdrawn: "已撤回" };
 
 const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [
@@ -271,6 +281,11 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(?:host )?ports below 1024 cannot be (?:forwarded to the host|used; give a host_port of 1024 or above)$/, () => "主機的 port 要 1024 以上"],
   [/^too many requests(?:; try again in a minute)?$/, () => "請求太頻繁，請稍後再試"],
   [/^too many pending changes \(at most ([0-9]+)\); confirm or cancel some first$/, (m) => `待確認的變更太多 (最多 ${m[1]} 個)，請先確認或取消`],
+  [/^another installation is running for this environment; wait for it to finish$/, () => "這個環境正在安裝，等完成後再試"],
+  [/^the components of this environment changed; reload and try again$/, () => "清單已在別處改變，重新整理後再試"],
+  [/^(\S+): the official image was built ([0-9]+) day\(s\) ago; uran waits ([0-9]+) days .*$/, (m) => `${m[1]} 的官方 image 在 ${m[2]} 天前建立，未滿 ${m[3]} 天：過幾天再試，或勾選放行`],
+  [/^(\S+): cannot pull .*$/, (m) => `${m[1]} 拉取失敗：沒有這個版本，或連不上 registry`],
+  [/^cannot read the versions from the registry$/, () => "讀不到版本清單：確認能連上 registry，或直接輸入版本"],
   [/^too many (?:items|packages|forwards|agents)$/, () => "數量超過上限"],
   // titania 的固定訊息 (moons/titania/src/api.rs)；連線中斷與逾時時操作可能已經送到 core
   // 送到 GitLab 的文字 (web_review.rs 的 check_keys)
@@ -311,12 +326,28 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^the permission prompt was already answered or expired$/, () => "這個權限詢問已回答過或已過期"],
   [/^the message has already been sent or canceled$/, () => "這則訊息已送出或已取消"],
   [/^the core daemon is busy; try again$/, () => "core daemon 忙碌中，請再試一次"],
+  // 待確認 (confirmations.rs)
+  [/^confirmation ([0-9]+) does not exist$/, (m) => `待確認 #${m[1]} 已不存在：重新整理`],
+  [/^confirmation ([0-9]+) is (open|sending|later|agreed|changed|withdrawn)$/, (m) => `待確認 #${m[1]} 剛才已變成「${CONFIRM_STATE[m[2]!]}」，沒有套用`],
+  [/^confirmation ([0-9]+) changed meanwhile; try again$/, (m) => `待確認 #${m[1]} 剛才有變動，請再試一次`],
+  [/^the original chat can still take the change; send it there \(without an agent\)$/, () => "原對話又可以送了，請直接送出"],
+  [/^the chat is archived or its task has ended; confirm that both may be reopened$/, () => "這段對話剛才被封存，或任務已結束：再按一次送出，確認重新開啟"],
+  [/^the original chat cannot take the change; choose an agent for a new chat$/, () => "原對話不能再送：再按一次送出，選 Agent 開新對話"],
+  [/^the original chat cannot take the change, and an untrusted item cannot move to a new chat$/, () => "原對話不能再送，不受信任的也不能帶進新對話"],
+  [/^the chat was (archived|deleted|stopped) before this was sent$/, (m) => `送出前對話已${m[1] === "archived" ? "封存" : m[1] === "deleted" ? "刪除" : "由你停止"}`],
+  [/^you stopped the turn that carried this; the agent may not have applied it$/, () => "你停止了帶著這個修改的回合，Agent 可能還沒做"],
+  [/^the core daemon restarted before this was sent$/, () => "送出前 core daemon 重新啟動"],
+  [/^the turn that carried this failed; the agent may not have applied it$/, () => "帶著這個修改的回合失敗，Agent 可能還沒做"],
+  [/^the previous answer of confirmation ([0-9]+) has a uran secret, shown as \[secret\]; replace that mark and send it again$/, (m) => `待確認 #${m[1]} 上次寫的內容含 uran 的秘密，顯示為 [secret]：換掉這個記號再送`],
+  [/^you answered the same question in another item$/, () => "你在另一筆回答過相同的問題，Agent 照那個答案做"],
+  [/^the approach changed; see the other item for this question$/, () => "Agent 換了作法，看同一個問題的另一筆"],
   // 排程 (schedules.rs、proto 的 schedules.rs)
   [/^must be 5 fields: minute hour day month weekday \(.*\)$/, () => "格式或範圍不對：分 0–59、時 0–23、日 1–31、月 1–12、星期 0–7"],
   [/^(?:schedule [0-9]+: )?(?:cron )?never matches a date$/, () => "這個 cron 永遠不會執行 (例如 2 月 30 日)"],
   [/^the host time zone cannot be read \(date \+%z\), so schedules cannot be timed$/, () => "讀不到主機的時區，無法排程"],
   [/^there are already ([0-9]+) schedules; remove some first$/, (m) => `排程已達上限 (${m[1]} 個)：先刪除一些`],
   [/^schedule ([0-9]+) does not exist$/, () => "排程已不存在 (可能已執行或刪除)：重新整理"],
+  [/^schedule [0-9]+: a watch only starts when a merge request changes$/, () => "盯 MR 只在 MR 有變動時開始"],
   [/^schedule [0-9]+: enable it first$/, () => "先啟用再執行"],
   [/^schedule [0-9]+: it is (not|already) active$/, (m) => (m[1] === "not" ? "已經是暫停" : "已經是啟用中")],
   [/^schedule [0-9]+: its chat waits for an approval; the wake starts after it is decided$/, () => "這段對話還在等核准：決定後才會喚醒"],

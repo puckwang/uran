@@ -51,7 +51,11 @@ pub const ASSETS: &[Asset] = &[
     asset!("agent/sinks/rules/csharp.yml"),
     asset!("agent/sinks/rules/rust.yml"),
     asset!("agent/sinks/uran-sinks", exec),
+    asset!("agent/env/shim", exec),
+    asset!("agent/env/env-store.sh", exec),
+    asset!("agent/env/env-tags.sh", exec),
     asset!("config/allowlist-github.txt"),
+    asset!("config/allowlist-components.txt"),
     asset!("config/hooks/report"),
     asset!("config/hooks/decoy-watch.py"),
     asset!("config/hooks/bash-rules.py"),
@@ -64,6 +68,12 @@ pub const ASSETS: &[Asset] = &[
     asset!("config/managed-mcp.json"),
     asset!("config/managed-settings.json"),
     asset!("db/init/10-agent.sh", exec),
+    asset!("skills/uran/SKILL.md"),
+    asset!("skills/uran/references/settings.md"),
+    asset!("skills/uran/references/guide.md"),
+    asset!("skills/uran/references/troubleshoot.md"),
+    asset!("skills/uran/references/report.md"),
+    asset!("skills/uran/references/improve.md"),
     asset!("workspace/CLAUDE.md"),
 ];
 
@@ -137,7 +147,7 @@ pub const AUDIT_HOOK: &str = "sh /opt/uran/hooks/audit";
 /// 大檔 Read 的關卡 (`runtime/config/hooks/read-gate`；PreToolUse、matcher `Read`，只會拒絕)
 pub const READ_GATE_HOOK: &str = "sh /opt/uran/hooks/read-gate";
 /// Bash 規則的指令解析 (`runtime/config/hooks/bash-rules.py`)：拆開包裝指令後再比對 deny、ask 規則，只回 deny 或 ask
-pub const BASH_RULES_HOOK: &str = "python3 -I /opt/uran/hooks/bash-rules.py";
+pub const BASH_RULES_HOOK: &str = "/usr/bin/python3 -I /opt/uran/hooks/bash-rules.py";
 const AUDIT_HOOK_EVENTS: [(&str, Option<&str>); 7] = [
     ("PreToolUse", Some("*")),
     ("PostToolUse", Some("*")),
@@ -449,6 +459,15 @@ fn write_egress_env_dir(build: &Path, cfg: &Config) -> Result<()> {
     Ok(())
 }
 
+/// agent 容器的 PATH：image 的 PATH (`runtime/agent/Containerfile`)，加上這個 Environment 的環境元件。
+/// 元件排在 uran 的指令與 agent 自己安裝的之後、系統的之前；沒有元件時目錄不存在
+pub fn agent_path(slot: u32) -> String {
+    format!(
+        "/opt/uran/bin:/home/agent/.npm-global/bin:/home/agent/.local/bin:/opt/env/e/{slot}/bin:\
+         /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    )
+}
+
 /// Environment 的 agent 容器 (`default` 以外)：`compose.environments.yml`，每個 Environment 一個以 `extends` 沿用
 /// `agent` 的服務，換掉容器名稱、固定 IP 與 Environment 的 CLAUDE.md。一律寫出 (沒有其他 Environment 時沒有服務)
 pub const COMPOSE_ENVIRONMENTS: &str = "compose.environments.yml";
@@ -531,7 +550,9 @@ pub fn render_compose_environments_with(
             any = true;
             out.push_str(&format!(
                 "  {svc}:\n    extends: {{ file: compose.yml, service: agent }}\n    container_name: {container}\n    \
-                 networks:\n      agents:\n        ipv4_address: {ip}\n{depends}    volumes:\n{volumes}",
+                 networks:\n      agents:\n        ipv4_address: {ip}\n    environment:\n      PATH: {path}\n{depends}    \
+                 volumes:\n{volumes}",
+                path = agent_path(crate::agents::environment(&cfg.environments, name).map_or(0, |e| e.slot)),
                 svc = crate::agents::service(name),
                 container = crate::agents::container(name),
                 ip = crate::agents::ip_of(&cfg.environments, name).unwrap_or_default(),
@@ -800,6 +821,21 @@ pub fn all_assets_hash() -> String {
         h.update(data);
         h.update([0]);
     }
+    h.update(skill_hash());
+    hex(&h.finalize())
+}
+
+/// 內建 `uran` Skill 的內容 (含附上的文件) 的 hash
+pub fn skill_hash() -> String {
+    let mut h = Sha256::new();
+    let own = ASSETS.iter().filter(|(p, _, _)| p.starts_with(crate::skill::DIR));
+    let own = own.map(|(p, data, _)| (p.to_string(), data.to_vec()));
+    for (path, data) in own.chain(crate::skill::docs().map(|(p, t)| (p, t.into_bytes()))) {
+        h.update(path.as_bytes());
+        h.update([0]);
+        h.update(data);
+        h.update([0]);
+    }
     hex(&h.finalize())
 }
 
@@ -821,7 +857,21 @@ pub fn write_build_dir(build: &Path, cfg: &Config, learn_until: Option<u64>) -> 
     for (rel, data, exec) in SATELLITE_FILES {
         write_file(build, rel, data, *exec)?;
     }
-    remove_stray(build, Path::new(SATELLITE_DIR))?;
+    remove_stray(build, Path::new(SATELLITE_DIR), &|p| {
+        SATELLITE_FILES.iter().any(|(r, _, _)| Path::new(r) == p)
+    })?;
+    // 內建的 uran Skill：整個目錄掛給 agent，不可留下清單以外的檔案
+    let docs: Vec<(String, String)> = crate::skill::docs().collect();
+    for (rel, text) in &docs {
+        write_file(build, rel, text.as_bytes(), false)?;
+    }
+    remove_stray(build, Path::new(crate::skill::DIR), &|p| {
+        let mut own = ASSETS
+            .iter()
+            .map(|(r, _, _)| *r)
+            .chain(docs.iter().map(|(r, _)| r.as_str()));
+        own.any(|r| Path::new(r) == p)
+    })?;
     // 不再使用的目錄 (舊的衛星位置)：不可留下可被建置的過期原始碼
     // 舊版的使用者層級 Claude 設定 (現在在 `~/.uran/claude/`)
     for old in [
@@ -885,8 +935,8 @@ pub fn write_build_dir(build: &Path, cfg: &Config, learn_until: Option<u64>) -> 
     Ok(())
 }
 
-/// 移除 `build/rel` 底下不屬於 [`SATELLITE_FILES`] 的檔案與 symlink (不跟隨 symlink)。
-fn remove_stray(build: &Path, rel: &Path) -> Result<()> {
+/// 移除 `build/rel` 底下不屬於 uran (`own`：相對於 `build/` 的路徑) 的檔案與 symlink (不跟隨 symlink)。
+fn remove_stray(build: &Path, rel: &Path, own: &dyn Fn(&Path) -> bool) -> Result<()> {
     let dir = build.join(rel);
     for entry in std::fs::read_dir(&dir).map_err(|e| Error::io(dir.display(), e))? {
         let entry = entry.map_err(|e| Error::io(dir.display(), e))?;
@@ -894,8 +944,8 @@ fn remove_stray(build: &Path, rel: &Path) -> Result<()> {
         let path = build.join(&rel);
         let ty = entry.file_type().map_err(|e| Error::io(path.display(), e))?;
         if ty.is_dir() {
-            remove_stray(build, &rel)?;
-        } else if !SATELLITE_FILES.iter().any(|(r, _, _)| Path::new(r) == rel) {
+            remove_stray(build, &rel, own)?;
+        } else if !own(&rel) {
             std::fs::remove_file(&path).map_err(|e| Error::io(path.display(), e))?;
         }
     }
@@ -1101,7 +1151,7 @@ mod tests {
                 }
             }
         }
-        for d in ["agent", "config", "db"] {
+        for d in ["agent", "config", "db", "skills"] {
             walk(root, &root.join(d), &mut want);
         }
         want.retain(|p| p != OLD_ALLOWLIST && p != PORTIA && p != ALLOWLIST_OBERON);
@@ -1782,6 +1832,55 @@ mod tests {
             std::fs::read(build.join("moons/portia/src/main.rs")).unwrap(),
             b"tampered"
         );
+    }
+
+    /// 內建的 uran Skill：目錄內只有內嵌的檔案與附上的文件；多出的檔案、symlink 會移除 (不碰連結目標)，改過的會蓋回，
+    /// 上層被換成 symlink 時拒絕寫入
+    #[test]
+    fn the_uran_skill_directory_holds_only_embedded_files() {
+        fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let e = e.unwrap();
+                match e.file_type().unwrap().is_dir() {
+                    true => walk(root, &e.path(), out),
+                    false => out.push(e.path().strip_prefix(root).unwrap().to_str().unwrap().to_string()),
+                }
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let build = &tmp.path().join("build");
+        std::fs::create_dir(build).unwrap();
+        let cfg = Config::default();
+        write_build_dir(build, &cfg, None).unwrap();
+        let mut want: Vec<String> = ASSETS
+            .iter()
+            .filter(|(p, _, _)| p.starts_with("skills/uran/"))
+            .map(|(p, _, _)| p.to_string())
+            .chain(crate::skill::docs().map(|(p, _)| p))
+            .collect();
+        want.sort();
+        assert_eq!(want.len(), 6 + crate::skill::DOCS.len());
+        let skill = build.join(crate::skill::DIR);
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("keep"), "keep").unwrap();
+        std::fs::write(skill.join("evil.md"), "x").unwrap();
+        std::fs::write(skill.join("docs/security.md"), "x").unwrap();
+        std::fs::write(skill.join("SKILL.md"), "tampered").unwrap();
+        std::os::unix::fs::symlink(&outside, skill.join("docs/link")).unwrap();
+        let before = skill_hash();
+        write_build_dir(build, &cfg, None).unwrap();
+        let mut have = Vec::new();
+        walk(build, &skill, &mut have);
+        have.sort();
+        assert_eq!(have, want);
+        assert_eq!(std::fs::read(outside.join("keep")).unwrap(), b"keep");
+        assert_ne!(std::fs::read(skill.join("SKILL.md")).unwrap(), b"tampered");
+        assert_eq!(skill_hash(), before);
+        std::fs::remove_dir_all(skill.join("references")).unwrap();
+        std::os::unix::fs::symlink(&outside, skill.join("references")).unwrap();
+        assert!(write_build_dir(build, &cfg, None).is_err());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
     }
 
     #[test]

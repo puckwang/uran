@@ -257,6 +257,79 @@ services:
     volumes:
       - ./config/allowlist-github.txt:/etc/squid/allowlist.txt:ro
 
+  # 環境元件 (`uran env components`；docs/architecture.md「環境元件」)：以下四個都是一次性，用完即移除。
+  # env-store：把官方 image 取出的檔案寫進 env-components volume (唯一可寫的掛載)。沒有網路、沒有 capability，
+  # 只執行 uran 的腳本；以容器內的 root 執行，檔案的擁有者不是 agent
+  env-store:
+    <<: *hardened
+    profiles: [components]
+    restart: "no"
+    image: localhost/uran-agent:latest
+    pull_policy: never
+    network_mode: none
+    user: "0:0"
+    read_only: true
+    pids_limit: 128
+    mem_limit: 1g
+    entrypoint: ["/opt/uran/env/env-store"]
+    command: ["help"]                  # 正式的參數由 uran 在 compose run 時指定
+    volumes:
+      - env-components:/opt/env
+
+  # env-tags：查詢官方 image 的版本與 digest；沒有掛載，對外只經 egress-components
+  env-tags:
+    <<: *hardened
+    profiles: [components]
+    restart: "no"
+    image: localhost/uran-agent:latest
+    pull_policy: never
+    networks: [components-net]              # internal：只有 egress-components 在上面
+    user: "1000:1000"
+    read_only: true
+    pids_limit: 128
+    mem_limit: 512m
+    depends_on:
+      egress-components:
+        condition: service_started
+    environment: &components-proxy
+      HOME: /tmp
+      HTTPS_PROXY: http://egress-components:3128
+      https_proxy: http://egress-components:3128
+    entrypoint: ["/opt/uran/env/env-tags"]
+    command: ["help"]
+
+  # env-rust：官方的 rust image (uran 以 digest 指定)，只執行 `rustup component add` 補裝 clippy、rustfmt，
+  # uran 再從停止的容器取出檔案。沒有掛載，對外只經 egress-components
+  env-rust:
+    <<: *hardened
+    profiles: [components]
+    restart: "no"
+    image: ${URAN_ENV_RUST_IMAGE:-localhost/uran-none}
+    pull_policy: never
+    networks: [components-net]
+    user: "1000:1000"                  # 官方 image 的 /usr/local/rustup 任何使用者可寫
+    pids_limit: 256
+    mem_limit: 2g
+    depends_on:
+      egress-components:
+        condition: service_started
+    environment: *components-proxy
+    command: ["true"]
+
+  # 上面兩個專用的 egress (Ariel)：白名單固定 (Docker Hub、mcr.microsoft.com 的 registry API 與 static.rust-lang.org)
+  egress-components:
+    <<: *hardened
+    profiles: [components]
+    image: localhost/uran-ariel:latest
+    networks: [outbound, audit, components-net]
+    depends_on:
+      audit:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - ./config/allowlist-components.txt:/etc/squid/allowlist.txt:ro
+
   # PostgreSQL (選用，uran db enable)：只在 internal network，不 publish；agent 只拿到一般 role
   # agent 不可是 superuser (否則可用 COPY ... PROGRAM 執行指令)；密碼由 uran 自動產生
   db:
@@ -335,6 +408,9 @@ services:
       miranda:
         condition: service_healthy
     environment: &agent-env           # agent-edit 共用 (YAML anchor)
+      # image 的 PATH 加上這個 Environment 的元件 (/opt/env/e/<slot>/bin，其他 Environment 在 compose.environments.yml)。
+      # 編輯容器沒有掛載 /opt/env，用 image 內的版本
+      PATH: /opt/uran/bin:/home/agent/.npm-global/bin:/home/agent/.local/bin:/opt/env/e/0/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       # Docker 以主機的 uid 執行 (image 沒有這個使用者，HOME 會變成 /)：明確指定為掛載的 agent home
       HOME: /home/agent
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
@@ -410,6 +486,7 @@ services:
       - ./config/managed-mcp.json:/etc/claude-code/managed-mcp.json:ro
       - ./config/tls/ca:/etc/uran/ca:ro                                 # Portia 的 CA (只有公開憑證)
       - ./workspace/CLAUDE.md:/etc/claude-code/CLAUDE.md:ro             # 共用規則 (managed memory)，agent 不能改
+      - ./skills/uran:/etc/claude-code/.claude/skills/uran:ro           # 內建的 uran Skill (managed，含同版本的使用文件)
       # /workspace 是所有 agent 共同的上層目錄：Claude Code 會載入上層的 CLAUDE.md，以唯讀的空檔佔住，
       # 避免一個 agent 寫入後影響所有 session (主機端的掛載點由 uran 預先建立)
       - ./config/empty.md:/workspace/CLAUDE.md:ro
@@ -418,6 +495,8 @@ services:
       - ./config/hooks:/opt/uran/hooks:ro
       # Agent 的 Tool 權限 (~/.uran/agents/<名稱>/settings.json，session 以 --settings 帶入)：主機管理、唯讀
       - ${URAN_AGENTS_DIR:-/nonexistent}:/etc/uran/agents:ro
+      # 環境元件 (`uran env components`)：只有 env-store 寫入，agent 唯讀；安裝、更新時不必重建容器
+      - env-components:/opt/env:ro
 
   # 編輯容器 (`uran agent --edit-claude`)：修改使用者層級的 Claude 設定，用完即移除 (`edit` profile，平常不啟動)。
   # 與 agent 相同的 image、網路、身分與限制；差別只有：~/.claude 底下的使用者設定改掛 staging 複本 (可寫，
@@ -484,9 +563,13 @@ networks:
   # oberon-github 與它的 egress；agent、oberon 不在此網路
   github-net:
     internal: true
+  # env-tags、env-rust 與它們的 egress；agent 不在此網路
+  components-net:
+    internal: true
 
 volumes:
   portia-audit:
   db-data:
   audit-egress:
   audit-claude:
+  env-components:                           # 環境元件：env-store 寫入，agent 唯讀

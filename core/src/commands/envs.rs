@@ -15,6 +15,10 @@ use crate::sanitize::terminal_safe;
 use crate::tasks::Store;
 
 pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
+    // 安裝要幾分鐘：自己的鎖，只在存檔時取得全域鎖
+    if let EnvCmd::Components { name, cmd } = cmd {
+        return super::env_components::cli(ctx, &name, cmd);
+    }
     // 變更：取得全域鎖並重讀 settings.toml (不覆蓋 WebUI 或其他指令同時的變更)
     let _lock = match cmd {
         EnvCmd::List => None,
@@ -104,6 +108,8 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
             println!("{}", set_effect(&key, &value, daemon));
             Ok(())
         }
+        // 在上面處理 (不持有全域鎖)
+        EnvCmd::Components { .. } => Ok(()),
         EnvCmd::Claude { name, cmd } => claude_cmd(ctx, &name, cmd),
         EnvCmd::Assign { agent, env, yes } => {
             let agent = super::agent::parse_name(&agent)?.to_string();
@@ -171,7 +177,7 @@ fn list(ctx: &Context) {
             .collect();
         let pk = |eco| crate::assets::environment_packages(&ctx.cfg, &env, eco).len();
         println!(
-            "{name}: domains {} ({}), packages {} (npm {}, nuget {}, pypi {}), requests {}, {}{}; agents: {}",
+            "{name}: domains {} ({}), packages {} (npm {}, nuget {}, pypi {}), requests {}, {}{}{}; agents: {}",
             env.domains_mode.name(),
             crate::assets::environment_domains(&ctx.cfg, &env).len(),
             env.packages_mode.name(),
@@ -184,6 +190,11 @@ fn list(ctx: &Context) {
                 format!(" after {} min", env.idle_minutes)
             } else {
                 String::new()
+            },
+            if env.components.is_empty() {
+                String::new()
+            } else {
+                format!("; components: {}", env.components.join(", "))
             },
             if members.is_empty() {
                 "-".to_string()
@@ -253,7 +264,7 @@ pub fn check_rename_names(cfg: &Config, old: &str, new: &str) -> Result<()> {
 
 /// 改名與刪除共同的前提 (不改變任何東西、不碰容器)：
 /// - 沒有被誘餌鎖住 (改名或刪除會略過「確認並寫稽核」才解鎖的流程：先 `uran decoy ack`)；鎖檔讀不到時拒絕
-/// - 沒有它的 package 與轉送待核准 (detail：`<Environment> …`；核准後會作用在舊名稱或之後同名的另一個 Environment)
+/// - 沒有它的 package、轉送與加網域待核准 (核准後會作用在舊名稱或之後同名的另一個 Environment)
 /// - Agent 沒有在修改它的 Claude 設定 (含檢視中的提案)
 /// - 沒有 session
 pub fn check_environment_changeable(ctx: &Context, store: &Store, env: &str) -> Result<()> {
@@ -271,10 +282,11 @@ pub fn check_environment_changeable(ctx: &Context, store: &Store, env: &str) -> 
     }
     let prefix = format!("{env} ");
     if let Some(a) = store.approvals(false)?.iter().find(|a| {
-        matches!(
+        (matches!(
             a.action.as_str(),
-            super::daemon::PACKAGE_ACTION | super::daemon::FORWARD_ACTION
-        ) && a.detail.starts_with(&prefix)
+            super::daemon::PACKAGE_ACTION | super::daemon::FORWARD_ACTION | super::daemon::COMPONENT_ACTION
+        ) && a.detail.starts_with(&prefix))
+            || super::uran_skill::environment_of(a).as_deref() == Some(env)
     }) {
         return Err(Error::new(format!(
             "{env} has pending {} request {}; decide it first (uran approval approve {} or uran approval deny {})",
@@ -786,8 +798,10 @@ pub fn apply(ctx: &Context) -> Result<()> {
 /// 核准後由 uran 直接套用的操作 (其他核准由 agent 重試時使用)
 pub const APPLIED_ACTIONS: &[&str] = &[
     super::daemon::PACKAGE_ACTION,
+    super::daemon::COMPONENT_ACTION,
     super::daemon::FORWARD_ACTION,
     super::daemon::TRANSFER_ACTION,
+    super::daemon::SETTING_ACTION,
 ];
 
 /// 已核准、還沒套用 (套用失敗) 的核准：可以再套用一次
@@ -795,7 +809,8 @@ pub fn reapplicable(ap: &crate::tasks::Approval) -> bool {
     ap.status == "approved" && APPLIED_ACTIONS.contains(&ap.action.as_str())
 }
 
-/// 核准後的設定變更 (核准本身已寫入)：`package` 加入白名單、`forward` 加入轉送、`transfer` 轉移任務。
+/// 核准後的設定變更 (核准本身已寫入)：`package` 加入白名單、`forward` 加入轉送、`transfer` 轉移任務、
+/// `setting` 改設定或加網域 ([`super::uran_skill::apply`])。
 /// 其他核准由 agent 重試時使用。
 ///
 /// | 失敗 | 結果 |
@@ -809,7 +824,6 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
     if ap.status != "approved" {
         return Ok(None);
     }
-    let still_approved = || -> Result<bool> { Ok(store.approval(id)?.is_some_and(|a| a.status == "approved")) };
     match ap.action.as_str() {
         super::daemon::PACKAGE_ACTION => {
             // `<Environment> <ecosystem> <套件> <global|own>`；升級前建立的沒有最後一項
@@ -830,7 +844,7 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
                 "another uran is starting services",
                 30,
             )?;
-            if !still_approved()? {
+            if !still_approved(store, id)? {
                 return Ok(None);
             }
             let mut cfg = Config::load(&ctx.home)?;
@@ -872,6 +886,16 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
             }
             Ok(Some(msg))
         }
+        super::daemon::COMPONENT_ACTION => {
+            // 安裝要幾分鐘：由 daemon 在背景進行 ([`retry_approvals`])，這裡只檢查內容
+            let Some((env, component)) = component_detail(&ap) else {
+                return refuse_approved(store, &ap, "invalid component approval");
+            };
+            super::daemon::wake_approvals();
+            Ok(Some(format!(
+                "uran installs {component} in {env} in the background (starts within 30 s while uran runs)"
+            )))
+        }
         super::daemon::FORWARD_ACTION => {
             let (Some(env), Some(port)) = ap
                 .detail
@@ -886,7 +910,7 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
                 "another uran is starting services",
                 30,
             )?;
-            if !still_approved()? {
+            if !still_approved(store, id)? {
                 return Ok(None);
             }
             let mut cfg = Config::load(&ctx.home)?;
@@ -935,12 +959,67 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
                 terminal_safe(&ap.detail)
             )))
         }
+        super::daemon::SETTING_ACTION => super::uran_skill::apply(ctx, store, &ap),
         _ => Ok(None),
     }
 }
 
+/// 核准仍是 approved (鎖內重查：同時套用時只有一個生效)
+pub(super) fn still_approved(store: &Store, id: i64) -> Result<bool> {
+    Ok(store.approval(id)?.is_some_and(|a| a.status == "approved"))
+}
+
+/// `request_component` 的核准內容：Environment 與元件
+fn component_detail(ap: &crate::tasks::Approval) -> Option<(String, String)> {
+    let (env, component) = ap.detail.split_once(' ')?;
+    let component = uran_web_proto::Component::parse(component).ok()?;
+    agents::valid_name(env).then(|| (env.to_string(), component.to_string()))
+}
+
+/// 已核准的 `request_component`：在背景安裝 (這個 Environment 已有進行中的時，下一輪再開始)。
+/// 裝不了時改為 denied 並記下原因，agent 可重新申請；暫時的失敗保持 approved
+fn install_approved(ctx: &Context, store: &Store, ap: &crate::tasks::Approval) {
+    let Some((env, component)) = component_detail(ap) else {
+        let _ = refuse_approved(store, ap, "invalid component approval");
+        return;
+    };
+    let (ap, target, new) = (ap.clone(), env.clone(), vec![component.clone()]);
+    super::env_components::spawn(ctx, &env, vec![component], move |ctx| {
+        let store = Store::open(&ctx.home)?;
+        // 排隊期間可能已被處理
+        if store.approval(ap.id)?.is_none_or(|a| a.status != "approved") {
+            return Ok(());
+        }
+        let done = super::env_components::set_components(
+            ctx,
+            &target,
+            |now| Ok(super::env_components::added(now, &new, false)),
+            Default::default(),
+            json!({"approval": ap.id, "via": "daemon"}),
+            // 存檔前取用：等待安裝時過期或已處理的不套用
+            || store.take_approval(ap.id),
+        );
+        if let Err(e) = done {
+            let saved = Config::load_readonly(&ctx.home).is_ok_and(|c| {
+                agents::environment(&c.environments, &target)
+                    .is_some_and(|x| new.iter().all(|t| x.components.contains(t)))
+            });
+            if store.approval(ap.id)?.is_some_and(|a| a.status == "approved") {
+                // 暫時的失敗 (另一個 uran 正在啟動服務等)：保持 approved，下一輪再試
+                if !e.retry {
+                    let _ = refuse_approved(&store, &ap, &e.why.0);
+                }
+            } else if !saved {
+                store.refuse_taken(ap.id)?;
+            }
+            return Err(e.why);
+        }
+        Ok(())
+    });
+}
+
 /// 已核准但不能套用：改為 denied、記 `approval_failed` (不再重試)，回傳錯誤
-fn refuse_approved(store: &Store, ap: &crate::tasks::Approval, why: &str) -> Result<Option<String>> {
+pub(super) fn refuse_approved(store: &Store, ap: &crate::tasks::Approval, why: &str) -> Result<Option<String>> {
     if store.take_approval(ap.id)? {
         let _ = store.event(ap.task_id, "uran", &format!("approval_failed {}: {why}", ap.id));
         store.refuse_taken(ap.id)?;
@@ -970,7 +1049,7 @@ pub fn apply_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
     })
 }
 
-/// daemon 每 30 秒：已核准、套用失敗 (保持 approved) 的套件、轉送、轉移再套用一次
+/// daemon 每 30 秒：已核准、套用失敗 (保持 approved) 的 ([`APPLIED_ACTIONS`]) 再套用一次
 pub fn retry_approvals(ctx: &Context) {
     // 有 Environment 被誘餌檔鎖住 (或讀不到) 時不自動套用：可能已被入侵，等使用者處理 (fail closed)
     if !super::decoy::locks(&ctx.home).is_ok_and(|l| l.is_empty()) {
@@ -979,6 +1058,10 @@ pub fn retry_approvals(ctx: &Context) {
     let Ok(store) = Store::open(&ctx.home) else { return };
     for action in APPLIED_ACTIONS {
         for ap in store.approved(action).unwrap_or_default() {
+            if ap.action == super::daemon::COMPONENT_ACTION {
+                install_approved(ctx, &store, &ap);
+                continue;
+            }
             match after_approval(ctx, &store, ap.id) {
                 Ok(Some(done)) => dlog!("approval {} applied on retry: {done}", ap.id),
                 Ok(None) => {}
@@ -989,7 +1072,7 @@ pub fn retry_approvals(ctx: &Context) {
 }
 
 /// 變更前的稽核 (`settings_changed`)：寫不進去就拒絕
-fn audit_required(ctx: &Context, fields: serde_json::Value) -> Result<()> {
+pub(super) fn audit_required(ctx: &Context, fields: serde_json::Value) -> Result<()> {
     crate::audit::Audit::open_host(&ctx.home.root)
         .and_then(|a| a.try_record("settings_changed", fields))
         .map_err(|_| Error::new("the audit log cannot be written, so the change was refused"))
@@ -998,9 +1081,16 @@ fn audit_required(ctx: &Context, fields: serde_json::Value) -> Result<()> {
 /// 全域的套件白名單 ([`package_list`])
 pub const GLOBAL_LIST: &str = "global";
 
+/// Environment 自己的白名單
+pub const OWN_LIST: &str = "own";
+
 /// 套件核准加進哪一份白名單：繼承全域的 Environment 為 [`GLOBAL_LIST`]，其他為自己的
 pub fn package_list(mode: Inherit) -> &'static str {
-    if mode == Inherit::Inherit { GLOBAL_LIST } else { "own" }
+    if mode == Inherit::Inherit {
+        GLOBAL_LIST
+    } else {
+        OWN_LIST
+    }
 }
 
 /// 套件加入 Environment 的白名單 (繼承全域的 Environment 加到全域清單)
@@ -1147,6 +1237,58 @@ mod tests {
         let store = Store::open(&home).unwrap();
         let ctx = Context::for_test(home, cfg);
         (tmp, ctx, store)
+    }
+
+    /// 核准的元件在背景安裝：核准本身不改設定；Environment 已刪除時改為 denied，
+    /// 暫時不能安裝 (這裡沒有容器引擎) 時保持 approved；內容變形的核准直接拒絕
+    #[test]
+    fn approved_components_that_cannot_be_installed_are_denied() {
+        use super::super::daemon::COMPONENT_ACTION;
+        let (_t, ctx, store) = env_ctx();
+        ctx.cfg.save(&ctx.home).unwrap();
+        let before = Config::load(&ctx.home).unwrap();
+        let approve = |detail: &str| {
+            let id = store
+                .request_approval(0, "a", COMPONENT_ACTION, detail, "s", detail)
+                .unwrap();
+            store.decide(id, true).unwrap();
+            id
+        };
+        for bad in [
+            "web",
+            "web node",
+            "web node@latest",
+            "web evil/node@26",
+            "web node@26 python@3.14",
+            "../web node@26",
+            "",
+        ] {
+            let id = approve(bad);
+            let e = apply_approval(&ctx, &store, id).unwrap_err().0;
+            assert!(e.contains("now denied"), "{bad}: {e}");
+            assert_eq!(store.approval(id).unwrap().unwrap().status, "denied");
+        }
+        // 兩個不同的 Environment，互不等待
+        for detail in ["web node@26", "gone node@26"] {
+            let id = approve(detail);
+            assert!(
+                apply_approval(&ctx, &store, id)
+                    .unwrap()
+                    .is_some_and(|m| m.contains("in the background"))
+            );
+            assert_eq!(store.approval(id).unwrap().unwrap().status, "approved");
+            install_approved(&ctx, &store, &store.approval(id).unwrap().unwrap());
+            let env = detail.split(' ').next().unwrap();
+            let start = std::time::Instant::now();
+            while super::super::env_components::job(env).is_none_or(|j| j.error.is_none()) {
+                assert!(start.elapsed().as_secs() < 30, "{detail}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            // 服務沒在執行是暫時的：保持 approved，之後再試
+            let want = if env == "web" { "approved" } else { "denied" };
+            assert_eq!(store.approval(id).unwrap().unwrap().status, want, "{detail}");
+        }
+        assert_eq!(Config::load(&ctx.home).unwrap(), before);
     }
 
     /// 核准後套用失敗 (#72)：暫時的失敗保持 approved，之後重試 (daemon 或再核准) 可以套用；

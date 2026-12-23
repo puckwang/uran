@@ -21,8 +21,10 @@ mod claude_edit;
 mod claude_market;
 mod claude_url;
 mod confirm;
+mod confirmations;
 pub mod daemon;
-mod decoy;
+pub(crate) mod decoy;
+pub mod env_components;
 pub mod envs;
 mod forward;
 mod github;
@@ -45,6 +47,8 @@ mod task;
 pub mod task_run;
 mod threads;
 mod update;
+mod uran_skill;
+mod watches;
 pub mod web;
 mod web_admin;
 mod web_agents;
@@ -77,6 +81,8 @@ pub const GITLAB_PROFILE: &str = "gitlab";
 pub const EDIT_PROFILE: &str = "edit";
 /// oberon-github 與 egress-github (一次性；`uran claude add github:…`)
 pub const GITHUB_PROFILE: &str = "github";
+/// 環境元件的一次性容器 (env-store、env-tags、env-rust) 與 egress-components (`uran env components`)
+pub const COMPONENTS_PROFILE: &str = "components";
 /// WebUI (titania)：web.enabled 時
 pub const WEB_PROFILE: &str = "web";
 
@@ -222,6 +228,8 @@ pub fn compose_all_of(engine: &Engine) -> std::process::Command {
         WEB_PROFILE,
         "--profile",
         GITHUB_PROFILE,
+        "--profile",
+        COMPONENTS_PROFILE,
     ]);
     cmd
 }
@@ -270,6 +278,8 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
         ),
         // oberon-github 的輸出目錄：`uran claude add github:…` 執行時才指定 (平常不掛載任何東西)
         ("URAN_GITHUB_OUT", "/nonexistent".to_string()),
+        // 環境元件的 Rust：安裝時才指定官方 image 的 digest
+        ("URAN_ENV_RUST_IMAGE", "localhost/uran-none".to_string()),
         ("URAN_UID", uid.to_string()),
         ("URAN_GID", gid.to_string()),
         // 有 SSH 金鑰時 agent image 才裝 openssh-client；ssh 要求執行的 uid 在 /etc/passwd
@@ -505,6 +515,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Env { cmd } => envs::run(&mut ctx, cmd),
         Command::Chat { cmd } => chat::cli(&ctx, cmd),
         Command::Schedule { cmd } => schedules::cli(&ctx, cmd),
+        Command::Confirmations { cmd } => confirmations::cli(&ctx, cmd),
         Command::Repo { cmd } => task::repo(&ctx, cmd),
         Command::Daemon => daemon::run(&ctx),
         Command::Audit { args } => return audit::run(&ctx, &args),

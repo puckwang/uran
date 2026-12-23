@@ -59,6 +59,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 - **分鐘數，整數**：學習模式：1 到 60
     - 讓 Agent 修改：1 到 480
 - **排程**：名稱同任務標題；內容 1 到 8 KiB；cron 為 5 欄，見[排程](schedules.md#時間)
+- **待確認**：見[待確認的 API](confirmations.md#前端-api)；送出的文字 1 到 2000 bytes，id 不重複
 - **Agent、Environment 名稱**：`[a-z][a-z0-9-]{0,31}`
     - Environment 不可為 `edit`
 - **改名**：`{name, to}`，兩者都是上面的名稱規則
@@ -76,6 +77,9 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
     - `package_requests`：`approve`、`deny`
     - `lifecycle`：`idle`、`always`
     - `idle_minutes`：5 到 1440
+- **環境元件**：`{name, from, components, update, crates_io, allow_recent}`
+    - `from`、`components`：0 到 12 項，每項 `<種類>@<版本>`，不重複；種類為 `node`、`python`、`rust`、`dotnet`，版本為一到三段、每段最多 5 位、開頭不補 0 的數字
+    - core 再檢查 `from` 與目前的清單相同、`crates_io` 只在有 `rust` 時可用
 - **Agent、Environment 的 CLAUDE.md 與 Tool 權限**：0 到 64 KiB
     - 可換行與 tab，無其他看不見的字元
     - Tool 權限另依 [Agent 的 Tool 權限](../claude-settings.md) 檢查

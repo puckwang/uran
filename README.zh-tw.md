@@ -53,6 +53,7 @@ uran web open                            # https://uran.localhost:1781
 | Claude 設定的層級 | [Claude 設定](docs/claude-settings.md) |
 | 網頁管理介面 | [WebUI](docs/web/README.md)、[資料驗證](docs/web/validation.md)、[共用元件](docs/web/components.md)、[GitLab 頁](docs/web/gitlab.md) |
 | 讓 agent 定期或稍後工作 | [排程](docs/web/schedules.md) |
+| 追認 agent 先做的決定 | [待確認](docs/web/confirmations.md) |
 | 讓 agent 處理 GitLab 的 MR 與 Issue | [GitLab](docs/gitlab/README.md)、[建立 bot token](docs/gitlab/README.md#建立-bot-token) |
 | agent 經 MCP 能做什麼、哪些要你核准 | [MCP tool](docs/mcp-tools.md) |
 | agent 的 LSP 與敏感呼叫清單 | [程式分析工具](docs/code-analysis.md) |

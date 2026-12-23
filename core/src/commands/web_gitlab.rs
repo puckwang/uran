@@ -290,7 +290,7 @@ pub(super) fn list(
     }))
 }
 
-/// `gitlab.item`：`uran` 分頁由 core (這個項目的任務與等待中的核准)，其餘經 oberon
+/// `gitlab.item`：`uran` 分頁由 core (這個項目的任務、等待中的核准與開它或接手的對話)，其餘經 oberon
 pub(super) fn item(ctx: &Context, link: &Oberon, store: &Store, mask: &Masker, a: &GitLabItem) -> OpResult {
     let cfg = &saved_scope(ctx);
     let it = item_of(a.kind, a.project.get(), a.iid.get());
@@ -308,7 +308,13 @@ pub(super) fn item(ctx: &Context, link: &Oberon, store: &Store, mask: &Masker, a
         let tasks = store.item_tasks(&it).map_err(internal)?;
         let ids: Vec<i64> = tasks.iter().map(|t| t.id).collect();
         let approvals = store.pending_approvals_of(&ids).map_err(internal)?;
+        let chats = if it.kind == "mr" {
+            store.mr_chats(&it, &ids).map_err(internal)?
+        } else {
+            Vec::new()
+        };
         return Ok(json!({
+            "chats": chats,
             "tasks": tasks.iter().map(|t| task_view(t, None, mask)).collect::<Vec<_>>(),
             "approvals": approvals.iter().map(|a| approval_view(a, mask)).collect::<Vec<_>>(),
         }));

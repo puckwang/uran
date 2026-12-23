@@ -27,6 +27,7 @@ export const kindLabel = (kind: string): string => kindOf(kind).label;
 /** 動作的說明；規則以原文顯示 */
 const ACTION_LABEL: Record<string, string> = {
   package: "允許新套件",
+  component: "安裝環境元件",
   forward: "轉送 port 到主機",
   transfer: "把任務交給其他 Agent",
   schedule: "建立定期排程",

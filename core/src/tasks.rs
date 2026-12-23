@@ -42,6 +42,8 @@ use crate::time;
 pub mod chats;
 #[path = "checklists.rs"]
 pub mod checklists;
+#[path = "confirmations.rs"]
+pub mod confirmations;
 #[path = "dashboard.rs"]
 pub mod dashboard;
 #[path = "gitlab_watch.rs"]
@@ -238,6 +240,8 @@ pub struct Approval {
     pub reasons: Option<String>,
     /// 摘要沒有列出要送出的全文 (以 [`Store::approval_body`] 看)
     pub partial: bool,
+    /// 請求它的 WebUI 對話 (`uran agent` 的 session 沒有)
+    pub chat: Option<String>,
 }
 
 /// WebUI 的通知 ([`Store::notice_add`])
@@ -1021,6 +1025,23 @@ impl Store {
         }))
     }
 
+    /// 這個 session 或對話是否接手過不受信任的任務 (含已結束、已轉給別人的)
+    pub fn session_claimed_untrusted(&self, session: &str, chat: Option<&str>) -> Result<bool> {
+        let by_chat = chat.map(|c| format!("{CLAIMED_IN_CHAT}{c}"));
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM events e JOIN tasks t ON t.id = e.task_id
+                 WHERE e.actor = 'uran' AND e.event IN (?1, ?2, ?3) AND t.untrusted != 0)",
+                params![
+                    format!("{CLAIMED_IN_SESSION}{session}"),
+                    format!("{CLAIMED_IN_RUN}{session}"),
+                    by_chat
+                ],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))
+    }
+
     fn claim_row(&self, id: i64, agent: &str) -> Result<()> {
         let n = self
             .conn
@@ -1561,6 +1582,8 @@ impl Store {
             exec("UPDATE schedules SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE handoffs SET from_agent = ?2 WHERE from_agent = ?1")?;
             exec("UPDATE handoffs SET to_agent = ?2 WHERE to_agent = ?1")?;
+            exec("UPDATE confirmations SET agent = ?2 WHERE agent = ?1")?;
+            exec("UPDATE confirmations SET origin = ?2 WHERE origin = ?1")?;
             let ids: Vec<i64> = {
                 let mut q = self
                     .conn
@@ -2107,11 +2130,19 @@ impl Store {
     }
 
     /// 以 `BEGIN IMMEDIATE` 執行 (先取得寫入鎖：計數與寫入之間不會被其他連線插入)。
-    fn immediate<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub(crate) fn immediate<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        // 已在 transaction 內：併入外層，`f` 失敗時外層也要回傳錯誤 (整個一起取消)
+        if !self.conn.is_autocommit() {
+            return f();
+        }
         self.conn.execute_batch("BEGIN IMMEDIATE;").map_err(|e| self.db(e))?;
         match f() {
             Ok(v) => {
-                self.conn.execute_batch("COMMIT;").map_err(|e| self.db(e))?;
+                if let Err(e) = self.conn.execute_batch("COMMIT;") {
+                    // 沒取消的話，之後的寫入會併進這個沒完成的 transaction
+                    let _ = self.conn.execute_batch("ROLLBACK;");
+                    return Err(self.db(e));
+                }
                 Ok(v)
             }
             Err(e) => {
@@ -2339,7 +2370,7 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT id, task_id, agent, action, summary, detail, status, created_ms, expires_ms, decided_by, reasons, \
-                 body != '' AND substr(summary, -length(body)) != body FROM approvals {filter} ORDER BY id"
+                 body != '' AND substr(summary, -length(body)) != body, chat FROM approvals {filter} ORDER BY id"
             ))
             .map_err(|e| self.db(e))?;
         let rows = stmt
@@ -2357,6 +2388,7 @@ impl Store {
                     decided_by: r.get(9)?,
                     reasons: r.get(10)?,
                     partial: r.get(11)?,
+                    chat: r.get(12)?,
                 })
             })
             .map_err(|e| self.db(e))?;
@@ -2372,11 +2404,14 @@ impl Store {
         }
     }
 
-    /// 記下請求這個核准的 session (miranda 的 `X-Uran-Session`)：記最後一次提出的 (相同請求沿用同一個核准)，只限同一個 agent
+    /// 記下請求這個核准的 session (miranda 的 `X-Uran-Session`)：記最後一次提出的 (相同請求沿用同一個核准)，只限同一個 agent。
+    /// 終端機再次提出時保留原本的對話：核准卡仍列出它的待確認
     pub fn approval_set_session(&self, id: i64, agent: &str, session: &str) -> Result<()> {
         self.conn
             .execute(
-                "UPDATE approvals SET session = ?3 WHERE id = ?1 AND agent = ?2",
+                "UPDATE approvals SET session = ?3,
+                     chat = COALESCE((SELECT id FROM chats WHERE last_session = ?3 AND ?3 != '' AND agent = ?2), chat)
+                 WHERE id = ?1 AND agent = ?2",
                 params![id, agent, session],
             )
             .map_err(|e| self.db(e))?;
@@ -4717,7 +4752,8 @@ mod tests {
     #[test]
     fn ending_a_task_revokes_the_approvals_that_need_it() {
         use crate::commands::daemon::{
-            ASK_ACTION, FORWARD_ACTION, PACKAGE_ACTION, READ_MR_ACTION, RELATED_ACTION, REPLY_ACTION, TRANSFER_ACTION,
+            ASK_ACTION, FORWARD_ACTION, PACKAGE_ACTION, READ_MR_ACTION, RELATED_ACTION, REPLY_ACTION, SETTING_ACTION,
+            TRANSFER_ACTION,
         };
         let (_t, s) = store();
         for end in [Status::Done, Status::Failed] {
@@ -4732,7 +4768,7 @@ mod tests {
                 TRANSFER_ACTION,
             ]
             .map(|a| ask(id, a));
-            let kept = [REPLY_ACTION, PACKAGE_ACTION, FORWARD_ACTION, ASK_ACTION].map(|a| ask(id, a));
+            let kept = [REPLY_ACTION, PACKAGE_ACTION, FORWARD_ACTION, SETTING_ACTION, ASK_ACTION].map(|a| ask(id, a));
             let others = [ask(other, "gitlab comment"), ask(0, "gitlab clone")];
             s.decide(gone[1], true).unwrap();
             // 不是持有的 agent：什麼都不改

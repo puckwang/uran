@@ -72,19 +72,38 @@ WebUI 的[對話](../web/chats.md)。開始、送出與回答權限詢問只在 
 
 ## `uran schedule`
 
-[排程](../web/schedules.md)：定期排程與對話中等待的喚醒。不需要 core daemon 執行，但到時間要有 daemon 才會開始。
+[排程](../web/schedules.md)：定期排程、對話中等待的喚醒與盯的 MR。不需要 core daemon 執行，但到時間要有 daemon 才會開始。
 
 ```console
 $ uran schedule add reviewer "晨間 MR 檢查" "0 9 * * 1-5" "看有沒有新的 MR 要審，寫成三行摘要"
 added schedule 3; next: 2026-12-23 09:00
 ```
 
-- `list`：id、種類、狀態、Agent、cron、下一次、上一次的結果、名稱；有原因時列在下一行
+- `list`：id、種類、狀態、Agent、cron、下一次、上一次的結果、名稱；盯 MR 的對象與原因列在下一行
 - `add <agent> <名稱> <cron> <內容>`：規則同[前端 API](../web/schedules.md#前端-api)；新增後立即啟用
     - `--same-chat`：接續上一次的對話
     - `--no-catch-up`：錯過時不補跑
-- `pause`、`resume`、`run`、`remove <id>`：暫停、啟用、立即執行、刪除；喚醒只能 `run`、`remove`
+- `pause`、`resume`、`run`、`remove <id>`：暫停、啟用、立即執行、刪除；喚醒只能 `run`、`remove`，盯 MR 不能 `run`
     - 修改在 WebUI
+
+## `uran confirmations`
+
+Agent 先做、等你追認的[待確認](../web/confirmations.md)。與 `uran confirm` (套用 WebUI 提出的設定) 無關。
+
+```console
+$ uran confirmations list
+#31 [open] 閒置多久要重新登入？ (main, 12-22 19:40)
+    chose:  30 分鐘，和舊系統相同
+    undo:   改 auth/session.ts 與 2 個測試
+    chat:   0f8fad5b-d9cb-469f-a165-70867728950e 修登入逾時
+```
+
+- `list`：未回答、之後再說、送出中的；`--all` 含已處理的
+- `agree <id>…`、`later <id>…`：同意、之後再說；有一筆不能做就整批拒絕
+- `change <id> <內容>`：改成別的作法，由 core daemon 送回原對話並開始新回合
+    - `--reopen`：對話已封存或 Thread 的任務已取消時，同意取消封存並重新開啟任務
+    - `--agent <名稱>`：對話已刪除或不能取消封存時，帶進這個 Agent 的新對話
+- 取消送出、移回、找回在 WebUI
 
 ## agent 之間的協作
 
@@ -92,7 +111,7 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
 
 ## 核准
 
-`uran approval` 核准 agent 的高風險操作。核准 `package`、`transfer`、`forward` 時直接套用，其他由 agent 帶 `approval_id` 重試時使用。
+`uran approval` 核准 agent 的高風險操作。核准 `package`、`component`、`transfer`、`forward`、`setting` 時直接套用，其他由 agent 帶 `approval_id` 重試時使用。
 
 | 動作 | 來源 |
 |---|---|
@@ -106,7 +125,9 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
 | `transfer` | `transfer_task`：對方沒有執行中的 session 且不能直接接手 |
 | `read mr` | `read_mr`：範圍外的 MR |
 | `package` | `request_package` |
+| `component` | `request_component`：由 core daemon 在背景安裝，失敗時改為 `denied` |
 | `forward` | `request_forward` |
+| `setting` | `propose_setting`：改一項設定，或在 Environment 允許一個網域；一律由你決定 |
 | `ask` | `request_approval`：核准只代表同意，不執行任何操作 |
 | `comment` | `comment_on`，`gitlab.comment_any = ask` 時 |
 | | 綁定 agent、專案、iid 與清洗後的內容 |
@@ -128,8 +149,8 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
     - `ask` 例外：只供 `approval_status` 查詢，核准後不過期
     - `auto untrusted` 例外：核准後不過期 (排隊等並行名額時不必再核准)；任務內容或 MR 的 HEAD 改變時要重新核准
     - 相關 MR 的核准在每個 MR 都成功後才用掉
-- **直接套用**：`package`、`forward`、`transfer` 核准後由 uran 套用
+- **直接套用**：`package`、`forward`、`transfer`、`setting` 核准後由 uran 套用
     - 暫時失敗 (等鎖逾時、讀不到設定、稽核或存檔失敗) 時保持核准：daemon 每 30 秒重試 (有 Environment 被誘餌檔鎖住時不重試)，或再 `approve` 一次
-    - 不能套用 (Environment 已刪除、任務已不是 agent 的) 時改為拒絕，任務事件記 `approval_failed`
+    - 不能套用 (Environment 已刪除、任務已不是 agent 的、設定在等待期間改過) 時改為拒絕，任務事件記 `approval_failed`
 - `list`：附到期時間
     - CI push 的摘要先列 CI 設定本身

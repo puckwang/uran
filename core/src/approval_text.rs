@@ -143,14 +143,64 @@ pub(crate) fn forward(agent: &str, port: u16, env: &str, reason: &str) -> String
 
 /// `global`：加到全域清單，不只這個環境
 pub(crate) fn package(agent: &str, ecosystem: &str, name: &str, env: &str, global: bool, reason: &str) -> String {
-    let scope = if global {
+    format!(
+        "{agent} asks to allow the {ecosystem} package {} in {}; reason: {reason}",
+        one_line(name, 214),
+        scope(env, global)
+    )
+}
+
+/// 設定的值 (JSON)；沒有值 (未設定) 時為 `the default`
+pub(crate) fn setting_value(v: &serde_json::Value) -> String {
+    if v.is_null() {
+        "the default".into()
+    } else {
+        v.to_string()
+    }
+}
+
+/// 設定變更的警告：變更後會停止處理 GitLab 任務
+pub(crate) const STOPS_GITLAB: &str = "uran stops processing GitLab tasks after this change (with a Claude subscription only one person may trigger them)";
+
+/// `old`、`new`：設定的值 (JSON；`null` 為未設定)。`loosens`：放寬的說明 (core 判斷，不是 agent 寫的)；`warning`：其他後果 (同樣由 core 判斷)
+pub(crate) fn setting(
+    agent: &str,
+    key: &str,
+    old: &serde_json::Value,
+    new: &serde_json::Value,
+    loosens: Option<&str>,
+    warning: Option<&str>,
+    reason: &str,
+) -> String {
+    let loosens = loosens.map(|w| format!("; LOOSENS: {w}")).unwrap_or_default();
+    let warning = warning.map(|w| format!("; WARNING: {w}")).unwrap_or_default();
+    format!(
+        "{agent} asks to change the setting {key} from {} to {}{loosens}{warning}; reason: {reason}",
+        setting_value(old),
+        setting_value(new)
+    )
+}
+
+/// `global`：加到全域清單，不只這個環境
+pub(crate) fn allow_domain(agent: &str, domain: &str, env: &str, global: bool, reason: &str) -> String {
+    format!(
+        "{agent} asks to allow the domain {domain} in {}; LOOSENS: agents there can send data to it; reason: {reason}",
+        scope(env, global)
+    )
+}
+
+/// 白名單的範圍
+fn scope(env: &str, global: bool) -> String {
+    if global {
         format!("the GLOBAL list (every environment that inherits it, {env} included)")
     } else {
         format!("the {env} environment")
-    };
+    }
+}
+
+pub(crate) fn component(agent: &str, component: &str, env: &str, reason: &str) -> String {
     format!(
-        "{agent} asks to allow the {ecosystem} package {} in {scope}; reason: {reason}",
-        one_line(name, 214)
+        "{agent} asks to install {component} from the official image in the {env} environment (every agent there can use it); reason: {reason}"
     )
 }
 
@@ -375,6 +425,73 @@ mod tests {
                 "package",
                 "main",
                 package("main", "pypi", "requests", "web", true, "呼叫 API"),
+            ),
+            (
+                "setting",
+                "main",
+                setting(
+                    "main",
+                    "gitlab.mr.max_changed_files",
+                    &serde_json::json!(100),
+                    &serde_json::json!(200),
+                    Some("widens what the GitLab connector may read or post"),
+                    None,
+                    "有 150 個檔案; reason: 太多",
+                ),
+            ),
+            (
+                "setting",
+                "main",
+                setting(
+                    "main",
+                    "gitlab.comment_prefix",
+                    &serde_json::json!("a\" to \"b; LOOSENS: x; reason: y"),
+                    &serde_json::Value::Null,
+                    None,
+                    None,
+                    "不需要前綴",
+                ),
+            ),
+            (
+                "setting",
+                "main",
+                setting(
+                    "main",
+                    "gitlab.projects",
+                    &serde_json::json!([7, "group/app"]),
+                    &serde_json::json!([]),
+                    None,
+                    None,
+                    "整理",
+                ),
+            ),
+            (
+                "setting",
+                "main",
+                setting(
+                    "main",
+                    "gitlab.trigger_users",
+                    &serde_json::json!(["alice"]),
+                    &serde_json::json!(["alice", "bob"]),
+                    Some("widens what the GitLab connector may read or post"),
+                    Some(STOPS_GITLAB),
+                    "bob 也要用",
+                ),
+            ),
+            (
+                "setting",
+                "main",
+                allow_domain("main", "docs.example.com", "web", false, "查文件"),
+            ),
+            (
+                "setting",
+                "main",
+                allow_domain("main", "docs.example.com", "web", true, "查文件"),
+            ),
+            (
+                "component",
+                "main",
+                component("main", "node@26", "web", "專案需要 Node 26"),
             ),
             ("ask", "main", ask("main", "要刪掉舊的 API 嗎？\n1. 刪掉\n2. 保留")),
             ("reply", "main", reply("main", mr, "\n第一行\n第二行")),

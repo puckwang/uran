@@ -16,6 +16,9 @@
 - **放寬**：push 含已設定的秘密由一律擋下改為等你核准。要維持擋下，設 `gitlab.push_secrets = "block"`
 - **放寬**：處理不受信任 MR、Issue 的 Thread，`report` 現在會交給主對話，標明是資料、不是指示。文字、步驟與代核准照舊排除
 - agent 容器多了唯讀掛載 `/handoff`，升級後第一次使用時會重建；`tasks.db` 有遷移，自動套用
+- 升級後第一次 `uran start` 會重建 agent 容器
+- 升級後第一次 `uran start` 會重建 agent image 與容器
+- Agent 內建的 Node.js 由 22 換成 26 (目前的 LTS)：沒有指定版本的專案會改用 26，不再內建 `corepack`。要維持 22 時執行 `uran env components <環境> add node@22 --yes`
 
 ### Added
 - WebUI「設定 → 內建規則」：逐條或整批調整內建的權限規則與要核准的動作，放寬前確認並說明風險，可恢復預設
@@ -25,6 +28,8 @@
 - WebUI 對話的文字提到 Thread (標題或 id) 時顯示為有底色與圖示的標籤，點了開啟該 Thread；太短的標題要加引號才算
 - `comment`、`comment_on` 可以用 `discussion_id` 回在指定的討論串；`read_mr` 的留言附上 `discussion_id`。討論串是公開的而留言設為 internal 時拒絕並說明
 - 設定 `gitlab.mr.reviewed_note` (預設開啟)：關閉後，標為已審查時不再留下「審查完成，詳見其他留言」
+- 主對話可以盯 MR：以 `schedule` 的 `watch` 指定審查者或 MR，有新的審查指派、commit 或留言時自動喚醒這段對話，沒有變動時不耗用配額。預設等你在「排程」頁啟用
+    - 設定 `web.watch_wakes_per_day` (預設 40)：每段對話 24 小時內最多因此喚醒幾次
 - WebUI 在更新 uran 後，還開著的舊頁面 (含安裝成 app 的視窗) 會提示「重新載入」；留言與對話的草稿保留，其他未儲存的修改先確認
 - 對話：一次回答多個權限詢問。同時的詢問全部列出，可以逐個回答或「全部允許」；依序執行的 (改檔、一般指令) 把同一批之後的呼叫先列出來，可以先允許，輪到時內容相同才套用
 - 核准頁：「核准這 N 筆」一次核准這一頁列出的，先列出內容再確認；高風險、回覆與要看全文的仍要個別核准
@@ -41,6 +46,12 @@
 - `auto_restart` (預設關閉，開啟要 `--yes`)：改設定 2 分鐘後，沒有執行中的回合與 session 時自動重啟；會重建 image、服務或環境容器的變更不自動進行
 - `uran update claude` 與 WebUI 版本頁的「更新」：只更新 agent image 內的 Claude Code，不用整個重建；開著的 session 不中斷，結束後換上
 - 每天檢查 Claude Code 與 uran 的新版，在鈴鐺、版本頁、`uran start`、`uran agent` 通知，不自動更新；`uran update` 立即查詢。主機因此每天連一次 `github.com`，`uran config set updates.check false` 關閉
+- 內建 `uran` Skill：Agent 可以回答 uran 的用法、協助調整設定、排除故障、起草回報與降低用量；附同版本的使用文件，agent 改不了
+- MCP tool `uran_info`：Agent 查自己 Environment 的白名單、服務狀態與已改過的設定
+- MCP tool `propose_setting`：Agent 提出一項設定變更或允許一個網域，你核准後由 uran 寫入。監督 Agent 的設定、權限、秘密與其他 Agent 不能提出；主對話不能代核准
+- 每個環境可以選環境元件：Node.js、Python、Rust、.NET SDK 的版本，可複選多個版本。檔案取自官方 container image 並固定 digest，不必重建 image，執行中的 session 直接可用；依 repo 的 `.nvmrc`、`.python-version`、`rust-toolchain.toml`、`global.json` 選用版本。在 WebUI 的環境頁或以 `uran env components` 設定
+- Agent 可以用 `request_component` 申請環境元件，核准後自動安裝
+- 待確認 (`docs/web/confirmations.md`)：Agent 可以 MCP tool `confirm_later` 把先做了、之後改得回來的決定記下來，不停下來等你；你在 WebUI 頂列「待確認」的側欄或 `uran confirmations` 逐筆同意、改成別的作法、之後再說。push、開 MR 的核准與 GitLab 的 merge 會列出還沒回答的 (只提醒，不擋)。每個 Agent 可用 `agents.<名稱>.confirm_later = false` 關閉
 
 ### Fixed
 - 直接在 GitLab 上送出或刪除 bot 的 draft note 後，WebUI 的待處理不再一直顯示「MR 上有 N 則 bot 的 draft note 待送出」：每 2 分鐘與 GitLab 對齊，不必打開任務面板
@@ -66,6 +77,9 @@
 - Agent 的選擇題分成好幾次呼叫時合併成一張，一次答完再送出；給 Agent 的規則也要求一次問完
 - Environment 的容器要等 session 結束才能重建，或暫時起不來時，送出的訊息、Thread、喚醒與排程不再失敗或丟棄：留著並通知一次，可以用時自動開始
 - `uran start` 只重建設定改變的服務。只換了 uran 的版本而仍有回合執行中時，服務沿用舊版，回合結束後再執行 `uran start` 才換，不中斷執行中 agent 的連線
+- `draft_issue` 另外擋下設定中的 GitLab 專案與群組、私有 registry、白名單網域、Agent 與 Environment 名稱，並說明擋到哪一個
+- Agent 內建的 Node.js 由 22 升級為 26 (目前的 LTS)
+- agent image 內建 `gcc`、`libc6-dev`、`libatomic1`
 
 ### Security
 - `read_mr`、`mr_versions` 的 diff、`search_code`、`read_reports` 的憑證改為 `[redacted: 類別]`，並以 `redacted` 列出檔案:行與類別，agent 仍能指出哪裡有金鑰；主機稽核也記下位置。涵蓋 token、私鑰、JWT、網址與連線字串中的密碼、名稱像密碼的欄位；屬於輔助措施，見 `docs/security.md`

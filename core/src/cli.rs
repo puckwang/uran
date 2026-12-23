@@ -130,6 +130,11 @@ pub enum Command {
         #[command(subcommand)]
         cmd: ScheduleCmd,
     },
+    /// 待確認：agent 先做的決定，列出、同意、改成別的作法
+    Confirmations {
+        #[command(subcommand)]
+        cmd: ConfirmCmd,
+    },
     /// agent 登記的 repo (push 的依據)：列出與刪除登記
     Repo {
         #[command(subcommand)]
@@ -346,6 +351,37 @@ pub enum ScheduleCmd {
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum ConfirmCmd {
+    /// 列出還沒回答的
+    List {
+        /// 含最近處理過的
+        #[arg(long)]
+        all: bool,
+    },
+    /// 同意先採用的作法 (不是核准)
+    Agree {
+        #[arg(required = true)]
+        ids: Vec<i64>,
+    },
+    /// 改成別的作法：daemon 送進原對話的下一個回合 (例：uran confirmations change 31 "60 分鐘，管理者維持 30")
+    Change {
+        id: i64,
+        text: String,
+        /// 對話已封存或任務已取消時，取消封存並重新開啟任務
+        #[arg(long)]
+        reopen: bool,
+        /// 不能送回原對話時，帶進這個 agent 的新對話
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// 之後再說 (不計入筆數，仍可回答)
+    Later {
+        #[arg(required = true)]
+        ids: Vec<i64>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
 pub enum DecoyCmd {
     /// 列出被鎖住的 Environment (時間、誘餌檔、事件)
     List,
@@ -391,10 +427,54 @@ pub enum EnvCmd {
         #[command(subcommand)]
         cmd: EnvClaudeCmd,
     },
+    /// 環境元件 (Node.js、Python、Rust、.NET 的版本)：從官方 image 取出，不必重建 agent image 或中斷 session
+    Components {
+        name: String,
+        #[command(subcommand)]
+        cmd: EnvComponentsCmd,
+    },
     /// 把 Agent 移到 Environment (下一個 session 生效)；新的 Environment 能連到更多網域或套件時需 --yes
     Assign {
         agent: String,
         env: String,
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum EnvComponentsCmd {
+    /// 列出元件與實際的版本 (--check 查詢有沒有更新)
+    List {
+        #[arg(long)]
+        check: bool,
+    },
+    /// 加入 node、python、rust、dotnet 的版本 (例如 node@26 dotnet@10.0)；同一種的第一個是預設版本
+    Add {
+        #[arg(required = true)]
+        components: Vec<String>,
+        /// 排到最前面 (成為預設版本)
+        #[arg(long)]
+        first: bool,
+        /// 加入 rust 時一併允許連線 index.crates.io、static.crates.io (Portia 不支援 Cargo)
+        #[arg(long)]
+        crates_io: bool,
+        /// 放行建立未滿 3 天的官方 image
+        #[arg(long)]
+        allow_recent: bool,
+        /// 確認安裝
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 移除
+    Remove {
+        #[arg(required = true)]
+        components: Vec<String>,
+    },
+    /// 更新到官方 image 目前的內容 (也重新安裝遺失的)
+    Update {
+        #[arg(long)]
+        allow_recent: bool,
         #[arg(long)]
         yes: bool,
     },
@@ -878,6 +958,43 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Command, clap::Error> {
         Cli::try_parse_from(std::iter::once("uran").chain(args.iter().copied())).map(|c| c.command)
+    }
+
+    #[test]
+    fn env_components_commands() {
+        assert_eq!(
+            parse(&[
+                "env",
+                "components",
+                "web",
+                "add",
+                "node@26",
+                "rust@1.100",
+                "--crates-io",
+                "--yes"
+            ])
+            .unwrap(),
+            Command::Env {
+                cmd: EnvCmd::Components {
+                    name: "web".into(),
+                    cmd: EnvComponentsCmd::Add {
+                        components: vec!["node@26".into(), "rust@1.100".into()],
+                        first: false,
+                        crates_io: true,
+                        allow_recent: false,
+                        yes: true
+                    }
+                }
+            }
+        );
+        for bad in [
+            &["env", "components", "web"][..],
+            &["env", "components", "web", "add"],
+            &["env", "components", "web", "remove"],
+            &["env", "components", "web", "update", "node@26"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
