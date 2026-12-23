@@ -198,7 +198,7 @@ pub(super) fn hold_due(ctx: &Context, env: &str) {
         // 已經錯過的 (例如睡眠期間到時間) 照常記為錯過，不補上
         let missed = !s.catch_up && lateness(&s, wall).is_some_and(|late| late > LATE);
         if !s.run_now && !missed && cfg.agents.get(&s.agent).is_some_and(|a| a.environment == env) {
-            let _ = store.schedule_hold(s.id);
+            let _ = store.schedule_hold_restart(s.id);
         }
     }
 }
@@ -982,7 +982,7 @@ mod tests {
         // 你按的立即執行不受影響
         assert!(st.schedule_run_now(id).unwrap());
         st.schedule_update(id, &r, now + 1200).unwrap();
-        assert!(st.schedule_run_now(id).unwrap() && !st.schedule_hold(id).unwrap());
+        assert!(st.schedule_run_now(id).unwrap() && !st.schedule_hold_restart(id).unwrap());
         st.schedule_update(id, &r, now - LATE - 3).unwrap();
         assert!(st.schedule(id).unwrap().unwrap().run_now);
         threads::tick(&f.ctx);

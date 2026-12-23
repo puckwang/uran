@@ -47,7 +47,7 @@ pub struct Schedule {
     pub same_chat: bool,
     pub catch_up: bool,
     pub run_now: bool,
-    /// `run_now` 是等容器而留著的 ([`Store::schedule_hold`])，不是使用者剛要求的
+    /// `run_now` 是等容器或等重啟而留著的 ([`Store::schedule_hold`]、[`Store::schedule_hold_restart`])，不是使用者剛要求的
     pub held: bool,
     pub by_agent: bool,
     pub created_ms: i64,
@@ -86,7 +86,7 @@ pub struct Recurring<'a> {
     pub catch_up: bool,
 }
 
-/// `run_now` 的值：等容器而留著 (使用者要求的為 1)
+/// `run_now` 的值：等容器或等重啟而留著 (使用者要求的為 1)
 const HELD: i64 = 2;
 
 const COLS: &str = "id, kind, agent, chat, title, text, cron, next_wall, due_ms, state, same_chat, catch_up, run_now, \
@@ -209,11 +209,11 @@ impl Store {
         )? > 0)
     }
 
-    /// 到時間但正在等待重啟：重啟後執行。和你按的立即執行 (1) 分開記為 2：改了時間就不補上
-    pub fn schedule_hold(&self, id: i64) -> Result<bool> {
+    /// 到時間但正在等待重啟：重啟後執行。和你按的立即執行 (1) 分開記為 [`HELD`]：改了時間就不補上
+    pub fn schedule_hold_restart(&self, id: i64) -> Result<bool> {
         Ok(self.schedules_exec(
-            "UPDATE schedules SET run_now = 2 WHERE id = ?1 AND kind = 'recurring' AND state = 'active' AND run_now = 0",
-            &[&id],
+            "UPDATE schedules SET run_now = ?2 WHERE id = ?1 AND kind = 'recurring' AND state = 'active' AND run_now = 0",
+            params![id, HELD],
         )? > 0)
     }
 
