@@ -219,7 +219,8 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
         - 宣告 UTF-8 以外的 `encoding`，或有讀不懂的 header 的 commit 不能確定掃得完整：沒有命中時回報 `needs_approval` 的 `unscannable`
     - 新增的路徑 (含空檔、空目錄) 與 GitLab 上還沒有的分支名稱不可含已設定的秘密；不看 key 形狀 (以 `-` 連接的長檔名會誤擋)，既有目錄的名稱不算
     - 中間 commit 加入又刪除的秘密也擋下 (會留在推上去的歷史)；`link_repo` 或空專案的第一次 push 掃描整段歷史
-    - 擋下時回報每處的位置、類別與是否為 merge commit (合計最多 20 處，不含內容)，core 據此告訴 agent 與管理者
+    - `secrets` 為 `ask`、`notify` 時，已設定的秘密不直接擋下：整個掃完後回報所有命中的識別與位置，等核准或照常推送；分支名稱、掃描不完整、命中 10,000 處以上仍擋下
+    - 擋下或等核准時回報每處的位置、類別與是否為 merge commit (合計最多 20 處，不含內容)，core 據此告訴 agent 與管理者
     - 以串流逐批掃描 (不整份載入記憶體)：單行超過 64 MiB 或合計超過 4 GiB 時拒絕
     - 推上去的每個 commit 中 Git LFS 管理的變更檔案 (`git check-attr --source=<該 commit> filter` 為 `lfs`，含子目錄的 `.gitattributes` 與巨集) 必須是 LFS pointer (spec v1，≤ 1024 bytes) 或空檔，否則拒絕：oberon 不上傳 LFS 物件 (中間 commit 放進原始內容也會留在歷史)；用到 LFS 的 commit 變更的路徑不是 UTF-8 時拒絕
     - 刪除的檔案不檢查；超過 2000 個時拒絕

@@ -32,6 +32,7 @@ const ROUTES = [
   "#/settings/gitlab-mr",
   "#/settings/gitlab-push",
   "#/settings/permissions",
+  "#/settings/rules",
   "#/settings/db",
   "#/settings/webui",
   "#/settings/network",
@@ -1341,7 +1342,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   // 預設為一般
   await expect(page).toHaveURL(/#\/settings\/general$/);
   const sub = page.getByRole("navigation", { name: "設定" });
-  await expect(sub.getByRole("link")).toHaveText(["一般", "工作模式", "任務佇列", "Agent", "GitLab", "MR、Issue", "Push 與留言", "權限", "資料庫", "WebUI", "網路白名單", "套件白名單", "私有 registry", "管理 Agent", "管理環境", "Secret", "Claude", "維護", "版本"]);
+  await expect(sub.getByRole("link")).toHaveText(["一般", "工作模式", "任務佇列", "Agent", "GitLab", "MR、Issue", "Push 與留言", "權限", "內建規則", "資料庫", "WebUI", "網路白名單", "套件白名單", "私有 registry", "管理 Agent", "管理環境", "Secret", "Claude", "維護", "版本"]);
   await expect(sub.getByRole("link", { name: "一般" })).toHaveAttribute("aria-current", "page");
   // 不提 CLI 指令、設定鍵與級別
   await expect(page.locator("main")).not.toContainText("uran ");

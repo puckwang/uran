@@ -513,9 +513,13 @@ async fn dispatch(app: &Arc<App>, req: Request<Body>, nonce: &str) -> Response<B
     if parts.method != route.method() {
         let mut res = error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
         let allow = match base {
-            Route::Tasks | Route::Network | Route::Packages | Route::Config | Route::Secrets | Route::Upstreams => {
-                "GET, POST"
-            }
+            Route::Tasks
+            | Route::Network
+            | Route::Packages
+            | Route::Config
+            | Route::Secrets
+            | Route::Upstreams
+            | Route::Permissions => "GET, POST",
             r if r.method() == Method::POST => "POST",
             _ => "GET",
         };
@@ -1321,6 +1325,11 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::UpstreamsRemove => write_op!(Op::UpstreamsRemove(try_parse!(structure(body)))),
         Route::UpstreamsOrder => write_op!(Op::UpstreamsOrder(try_parse!(structure(body)))),
         Route::UpstreamsRedirect => write_op!(Op::UpstreamsRedirect(try_parse!(structure(body)))),
+        Route::Permissions => list!(
+            uran_web_proto::permissions::PermissionView,
+            Op::PermissionsList(Empty {})
+        ),
+        Route::PermissionsSet => write_op!(Op::PermissionsSet(try_parse!(structure(body)))),
         Route::ReposRemove => write_op!(Op::ReposRemove(try_parse!(structure(body)))),
         Route::MirrorsDelete => write_op!(Op::MirrorsDelete(try_parse!(structure(body)))),
         Route::Migrations => list!(MigrationView, Op::MigrationsList(Empty {})),

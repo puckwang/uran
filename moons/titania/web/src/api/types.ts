@@ -91,7 +91,7 @@ export interface NoticeView {
   id: number;
   created: string;
   agent: string;
-  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_pushed" | "key_shape" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "wake" | string;
+  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_allowed" | "secret_pushed" | "key_shape" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "wake" | string;
   text: string;
   approval_id?: number;
   /** 相關核准的狀態 (主對話的核准在 `pending` 時可取消) */
@@ -566,7 +566,7 @@ export interface AgentDetail {
   usage: HookUsage;
 }
 
-/** hook 回報的用量 (agent 可以偽造，只用於統計) */
+/** hook 回報的用量 (agent 可以偽造，只用於統計與工作中不休眠的判斷) */
 export interface HookUsage {
   tools: { name: string; count: number; failures: number }[];
   skills: { name: string; count: number }[];
@@ -1382,6 +1382,20 @@ export interface ScheduleView {
   /** 上一次的對話；這一次開始不了時為 null */
   last_chat: string | null;
   last_chat_state: string | null;
+}
+
+/** 內建規則與動作的模式，由嚴到寬 */
+export const PERMISSION_MODES = ["deny", "ask", "notify", "silent"] as const;
+export type PermissionMode = (typeof PERMISSION_MODES)[number];
+
+/** GET /api/settings/permissions：一條內建規則或一個要核准的動作 */
+export interface PermissionView {
+  /** 規則 (`Bash(git config *)`) 或動作 (`package`) */
+  name: string;
+  /** 分類：`action`，或規則的風險分類 */
+  kind: string;
+  mode: PermissionMode;
+  default: PermissionMode;
 }
 
 export type UpstreamAuth = "none" | "basic" | "bearer" | "apikey";

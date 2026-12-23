@@ -125,6 +125,8 @@ pub enum Route {
     UpstreamsOrder,
     /// redirect 到公有 registry 時的處理
     UpstreamsRedirect,
+    Permissions,
+    PermissionsSet,
     /// 刪除 Agent 登記的 repo
     ReposRemove,
     MirrorsDelete,
@@ -189,11 +191,12 @@ impl Route {
             | AgentDelete | EnvironmentRename | AgentRename | TaskMr | TaskDispatch | TaskTransfer | TaskAnswer
             | ClaudeSave | ClaudeAdd | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove
             | MarketBrowse | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply
-            | SystemRestart | ForwardStart | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply
-            | DecoyAck | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart
-            | ChatsSend | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsPermit
-            | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | ReposRemove | MirrorsDelete
-            | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct => Method::POST,
+            | ForwardStart | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck
+            | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend
+            | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsPermit | UpstreamsAdd
+            | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete
+            | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct
+            | SystemRestart => Method::POST,
             _ => Method::GET,
         }
     }
@@ -211,7 +214,7 @@ impl Route {
             Route::SecretsSet => SECRET_BODY,
             Route::ConfigSave | Route::ConfigCheck => CONFIG_BODY,
             // 批次移除套件：同學習模式的勾選，最多 500 筆
-            Route::LearnApply | Route::PackagesRemove => LEARN_BODY,
+            Route::LearnApply | Route::PackagesRemove | Route::PermissionsSet => LEARN_BODY,
             Route::AgentFile | Route::TaskMr | Route::TaskAnswer => DOCUMENT_BODY,
             // 批次分派：50 項 (專案最長 255) 與 16 KiB 的內文
             Route::TaskDispatch => DISPATCH_BODY,
@@ -338,7 +341,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 108] = [
+pub const FIXED: [(&str, Route); 109] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -436,6 +439,7 @@ pub const FIXED: [(&str, Route); 108] = [
     ("/api/settings/upstreams/remove", Route::UpstreamsRemove),
     ("/api/settings/upstreams/order", Route::UpstreamsOrder),
     ("/api/settings/upstreams/redirect", Route::UpstreamsRedirect),
+    ("/api/settings/permissions", Route::Permissions),
     ("/api/repos/remove", Route::ReposRemove),
     ("/api/mirrors/delete", Route::MirrorsDelete),
     ("/api/settings/migrations", Route::Migrations),
@@ -497,7 +501,7 @@ pub fn route(path: &str) -> Option<Route> {
     }
 }
 
-/// 同一路徑的 GET 與 POST (`/api/tasks`、`/api/settings/network`、`/api/settings/packages`、`/api/settings/config`、`/api/settings/secrets`、`/api/settings/upstreams`)
+/// 同一路徑的 GET 與 POST (`/api/tasks`、`/api/settings/network`、`/api/settings/packages`、`/api/settings/config`、`/api/settings/secrets`、`/api/settings/upstreams`、`/api/settings/permissions`)
 pub fn for_method(route: Route, method: &Method) -> Route {
     match (route, *method == Method::POST) {
         (Route::Tasks, true) => Route::AddTask,
@@ -506,6 +510,7 @@ pub fn for_method(route: Route, method: &Method) -> Route {
         (Route::Config, true) => Route::ConfigSave,
         (Route::Secrets, true) => Route::SecretsSet,
         (Route::Upstreams, true) => Route::UpstreamsAdd,
+        (Route::Permissions, true) => Route::PermissionsSet,
         (Route::GitLabWatchList, true) => Route::GitLabWatch,
         (r, _) => r,
     }

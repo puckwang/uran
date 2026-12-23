@@ -352,6 +352,31 @@ fn api(st: &mut State, req: &Req) -> Resp {
             .find(|x| Some(&x["project"]) == num(pid).map(Value::from).as_ref() && x["user"] == num(uid).unwrap_or(0))
             .map(|x| json_resp(200, json!({"access_level": x["access_level"], "state": "active"})))
             .unwrap_or_else(not_found),
+        // 跨專案的 MR：全域或群組 (含子群組)，依 `reviewer`、`author` 篩選
+        ("GET", ["merge_requests"]) | ("GET", ["groups", _, "merge_requests"]) => {
+            let group = (s[0] == "groups").then(|| format!("{}/", s[1]));
+            let (reviewer, author) = (req.query("reviewer_username"), req.query("author_username"));
+            let items = st
+                .list("mrs")
+                .into_iter()
+                .filter(|x| reviewer.as_ref().is_none_or(|u| x["reviewer"] == u.as_str()))
+                .filter(|x| author.as_ref().is_none_or(|u| x["author"] == u.as_str()))
+                .filter_map(|x| {
+                    let (pid, iid) = (x["project"].as_u64()?, x["iid"].as_u64()?);
+                    let path = st.project(pid)?["path"].as_str()?.to_string();
+                    if group.as_ref().is_some_and(|g| !path.starts_with(g.as_str())) {
+                        return None;
+                    }
+                    let mut m = st
+                        .mr(pid, iid)
+                        .unwrap_or_else(|| json!({"iid": iid, "title": x["title"]}));
+                    m["project_id"] = json!(pid);
+                    m["references"] = json!({"full": format!("{path}!{iid}")});
+                    Some(m)
+                })
+                .collect();
+            page(req, items)
+        }
         ("GET", ["projects", pid, "merge_requests"]) => {
             let pid = num(pid).unwrap_or(0);
             let src = req.query("source_branch").unwrap_or_default();
