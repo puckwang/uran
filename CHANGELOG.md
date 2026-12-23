@@ -17,6 +17,11 @@
 
 ### Changed
 - `draft_issue` 另外擋下設定中的 GitLab 專案與群組、私有 registry、白名單網域、Agent 與 Environment 名稱，並說明擋到哪一個
+- 內建給 Agent 的規則加上 Python 的執行方式：用檔案、`-c` 或 `-m`，不用會被拒絕的 `python3 -`
+
+### Fixed
+- 修正 uid 不是 1000 的主機 (macOS 通常是 501) 以 `uran ssh add` 加入 SSH key 後，`uran start` 建置 agent image 失敗 (`groupadd` 的 exit status 4)
+- 修正有 SELinux 的主機 (含 macOS 的 Podman machine) 上，agent 連不到簽章容器的 socket，SSH 無法登入
 
 ## [0.6.1] - 2026-12-23
 

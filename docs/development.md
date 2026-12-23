@@ -68,7 +68,7 @@ B 層以 `uran start` 啟動所有容器，假 GitLab 以 TLS 放在 outbound �
 - `/mirrors` 與使用者層級的 Claude 設定唯讀，mirror 的 config 不含 token，`~/.claude` 搬不走。
 - 主機上修改設定後，`uran start` 重建容器並套用；掛載點被換成 symlink 時換回。
 
-A 層的 oberon 以 feature `insecure-test-transport` 編譯，見 [oberon 開發](../moons/oberon/docs/development.md#跨程序與端到端測試)。B 層維持 https，只在 CI 把 `core/tests/e2e/oberon-ca/` 的測試 CA 加進 oberon image。
+A 層的 oberon 以 feature `insecure-test-transport` 編譯，見 [oberon 開發](../moons/oberon/docs/development.md#跨程序與端到端測試)。B 層維持 https，只在 CI 把 `core/tests/e2e/oberon-ca/` 的測試 CA 加進 oberon image，並以 `core/tests/e2e/miranda-wait/` 讓 miranda 等核准的時間為 0 (同 A 層，否則核准步驟要等滿 10 分鐘)。
 
 本機執行 A 層。沒有設定環境變數時 `cargo test` 略過 A 層並印出原因；CI 設定 `URAN_REQUIRE_PROTOCOL_TESTS=1`，缺少 binary 時失敗。
 
