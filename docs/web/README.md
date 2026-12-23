@@ -224,7 +224,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 
 | 級別 | 鍵 | 儲存時 |
 |---|---|---|
-| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations` | 直接寫入，放寬的也不另外確認 |
+| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations`、`agent.prevent_sleep` | 直接寫入，放寬的也不另外確認 |
 | | `gitlab.*`，`gitlab.url` 除外 | |
 | | `db.enabled`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.chat_images`、`web.self_wakes`、`permissions.redefine`、`permissions.package_source` | |
 | 待確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](../cli/README.md#uran-confirm) 才套用；`config.get` 回傳提議的值 (遮蔽秘密) |
@@ -305,6 +305,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 查看範圍內的 MR、Issue、我的 GitLab、追蹤 | `gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list` |
 | 以 bot 身分更新 MR、Issue 與留言，含 approve 與 merge | `gitlab.update` |
 | 追蹤、記下已開啟 | `gitlab.watch`、`gitlab.seen` |
+| 查看、修改內建規則與動作的權限模式 | `permissions.list`、`permissions.set` |
 | 查看、新增、移除私有套件 registry，調整順序與轉向公有 registry 時的處理 | `upstreams.list`、`upstreams.add`、`upstreams.remove`、`upstreams.order`、`upstreams.redirect` |
 | 刪除 agent 登記的 repo | `repos.remove` |
 | 查看、套用等待確認的設定遷移 | `migrations.list`、`migrations.apply` |

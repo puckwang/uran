@@ -4532,6 +4532,28 @@ a.ov-plain:hover {
   line-height: 22px;
   overflow-wrap: anywhere;
 }
+/* 文字中提到的 Thread：和一般連結 (只有顏色) 區分；標題長時跟著文字換行 */
+.ch-mention {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--pri-bg);
+  color: var(--pri);
+  font-weight: 500;
+  text-decoration: none;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.ch-mention:hover {
+  text-decoration: underline;
+}
+.ch-mention .icon {
+  margin-right: 3px;
+  vertical-align: -1px;
+}
+/* 你的訊息底色就是 --pri-bg */
+.ch-bubble .ch-mention {
+  background: var(--surface);
+}
 /* Agent 的選擇題 (AskUserQuestion) */
 .ch-question {
   display: grid;
@@ -6630,6 +6652,17 @@ button.co-tc-n:hover {
 .ch-permit-raw {
   margin-top: 6px;
   font-size: 12px;
+}
+
+/* 內建規則 */
+.perm-mode .sel {
+  width: 152px;
+}
+
+@container tw (max-width: 560px) {
+  .perm-mode .sel {
+    width: 136px;
+  }
 }
 
 /* 網路白名單的狀態欄：狀態文字與暫停／恢復按鈕 */

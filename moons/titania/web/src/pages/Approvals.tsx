@@ -250,6 +250,7 @@ const NOTICE_KIND: Record<string, string> = {
   dispatch_dropped: "批次分派未開始",
   schedule: "排程",
   wake: "喚醒",
+  secret_allowed: "Push 含已設定的秘密",
   secret_pushed: "秘密已推送 (要換掉)",
 };
 /** 顯示的通知數 */

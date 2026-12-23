@@ -1276,7 +1276,7 @@ pub struct AgentDetail {
     pub usage: UsageView,
 }
 
-/// hook 回報的用量 (agent 可以偽造，只用於統計)
+/// hook 回報的用量 (agent 可以偽造，只用於統計與工作中不休眠的判斷)
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct UsageView {
