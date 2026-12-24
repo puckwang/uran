@@ -26,9 +26,11 @@
 - 對話的「立即送出」(⌘Enter、Ctrl+Enter，或排入那一列的按鈕)：中斷 Agent 目前的動作，立刻處理你的訊息
 - 對話輸入 `/` 時列出 Agent 可用的 Skill 與指令，選了就執行；另有 `/compact`
 - `uran start` 建置 image 前先比對這台電腦與容器引擎的時鐘，相差超過 5 分鐘時說明原因與修法；建置失敗時再顯示一次。Mac 休眠後 Podman machine 的時鐘可能變慢，apt 會因此出現 `Release file … is not valid yet`
+- 對話的「⋯ → 瀏覽器畫面」：即時看 Agent 用 Playwright 操作的頁面，預設在對話右邊，可換到上方；開著多個分頁時可以選要看哪一個。只能看，打開時才傳。也可以跟 Agent 說「給我看畫面」，由它打開 (`show_browser`)
 
 ### Changed
 - 回合進行中送出的訊息，Agent 做完目前這一步就收到，不必等回合結束；主對話給 Thread、Thread 的通知與 Thread 互傳的也一樣
+- WebUI 分割的區塊都能拖曳調整大小：新增左側導覽、待確認、流程右側的面板；大小會記住，雙擊分隔線回到預設
 - 改設定後只重啟必要的部分：多數設定 (`gitlab.*`、`github.*`、Secret 的值、登入時限、agent 容器的資源與套件、資料庫) 由執行中的 core daemon 直接換上，不中斷對話、Thread 與任務。connector 的開關與網址、WebUI 的開關與網址、`workspace`、`engine` 與換版仍要重啟；WebUI 分成「套用」與「套用並重啟」
 - 開關資料庫、GitLab 或 GitHub connector 時，不再重建其他服務：agent 的對外連線不中斷，WebUI 不登出
 - WebUI 舊畫面的提示改為「這是舊版畫面，請重新整理」並更明顯；一直開著、停在登入畫面的視窗也會提示，不必先操作

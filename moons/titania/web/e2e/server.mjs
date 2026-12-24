@@ -975,6 +975,8 @@ function chatTurn(c, text) {
   }, 300);
 }
 
+/** 瀏覽器畫面的一張 (32×20 的 JPEG) */
+const FRAME = "/9j/4AAQSkZJRgABAQAAAQABAAD/4gHYSUNDX1BST0ZJTEUAAQEAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADb/2wBDAFA3PEY8MlBGQUZaVVBfeMiCeG5uePWvuZHI////////////////////////////////////////////////////2wBDAVVaWnhpeOuCguv/////////////////////////////////////////////////////////////////////////wAARCAAUACADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAT/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/ALQAAAAAAAf/2Q==";
 /** 測試用的圖片：320×180 的漸層 PNG */
 const SHOT_SIZE = [320, 180];
 const SHOT = (() => {
@@ -1133,6 +1135,18 @@ async function chatsApi(path, method, url, req, res) {
   if (path === "/api/chats/upload-part" && method === "GET") {
     const u = state.uploads.get(url.searchParams.get("id"));
     return send(res, 200, u ? { mime: u.mime, data: u.data.toString("base64"), parts: 1 } : { mime: "", data: "", parts: 0 });
+  }
+  if (path === "/api/chats/browser" && method === "GET") {
+    if (!chatOf(url.searchParams.get("id"))) return send(res, 409, { error: "no such chat" });
+    const fresh = url.searchParams.get("after") !== "5";
+    const [A, B] = ["A".repeat(32), "B".repeat(32)];
+    const tab = url.searchParams.get("tab");
+    if (tab) state.browserTab = tab === "latest" ? null : tab;
+    const tabs = [
+      { id: A, url: "http://localhost:3000/orders?token=x", title: "訂單" },
+      { id: B, url: "http://localhost:3000/cart", title: "購物車" },
+    ];
+    return send(res, 200, { seq: 5, open: true, tabs, shown: state.browserTab ?? A, picked: !!state.browserTab, width: 32, height: 20, data: fresh ? FRAME : null });
   }
   if (path === "/api/chats/diff" && method === "GET") {
     const c = chatOf(url.searchParams.get("id"));
@@ -2529,6 +2543,7 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/__e2e/reset") {
       state.build = "0123456789abcdef";
+      state.browserTab = null;
       state.drafts = initialDrafts();
       state.schedules = initialSchedules();
       state.flows = initialFlows();
@@ -2603,6 +2618,14 @@ const server = createServer(async (req, res) => {
       c.events.splice(0, Number(url.searchParams.get("drop")));
       if (more > 0) chatPush(c, Array.from({ length: more }, (_, i) => ({ kind: "text", text: `新的 ${c.events.length + i + 1}` })));
       return send(res, 200, { id: c.view.id });
+    }
+    // 測試用：Agent 在第一段對話呼叫 show_browser
+    if (url.pathname === "/__e2e/show-browser") {
+      chatPush(state.chats[0], [
+        { kind: "tool_use", tool: "mcp__uran__show_browser", input: "{}", tool_use_id: "b1" },
+        { kind: "tool_result", text: '{"shown":true}', tool_use_id: "b1" },
+      ]);
+      return send(res, 200, {});
     }
     // 測試用：tool 結果帶圖片 (一張可顯示、一張已清除、一張太大) 的對話
     if (url.pathname === "/__e2e/images") {

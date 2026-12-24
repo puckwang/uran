@@ -36,6 +36,8 @@ pub const ASSETS: &[Asset] = &[
     asset!("agent/git-credential-env.sh", exec),
     asset!("agent/git-remote-uran.sh", exec),
     asset!("agent/uran-bg.sh", exec),
+    asset!("agent/chromium-view.sh", exec),
+    asset!("agent/browser-view.cjs"),
     asset!("agent/uran-map.sh", exec),
     asset!("agent/uran-connect.py", exec),
     asset!("agent/ssh_config"),

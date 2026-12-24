@@ -403,6 +403,50 @@ pub struct ChatImageRead {
     pub part: u64,
 }
 
+/// `chats.browser`：這段對話的 Agent 正在用的瀏覽器畫面。`after` 為手上畫面的 `seq` (沒有時為 1)
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserRead {
+    pub id: ChatId,
+    pub after: Id,
+    /// 換分頁：只在選的那一次帶
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<TabPick>,
+}
+
+/// 要看的分頁：`latest` (最後開的)，或分頁的 id (Chromium 的 target id：32 個大寫 hex)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct TabPick(String);
+
+impl TabPick {
+    pub fn parse(s: &str) -> Result<Self, Invalid> {
+        if s == "latest" || is_tab_id(s) {
+            Ok(Self(s.to_string()))
+        } else {
+            Err(Invalid {
+                field: "tab",
+                reason: "must be latest or a tab id",
+            })
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for TabPick {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        TabPick::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
+/// 分頁的 id：32 個大寫 hex
+pub fn is_tab_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
+}
+
 /// 圖片的編號與段數：0..=99
 fn small<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
     let v = u64::deserialize(d)?;
@@ -661,6 +705,34 @@ pub struct ImagePart {
     pub parts: u32,
 }
 
+/// 瀏覽器的一個分頁
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserTab {
+    pub id: String,
+    pub url: String,
+    pub title: String,
+}
+
+/// `chats.browser` 的結果。`data` 只在有比 `after` 新的畫面時才有
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserView {
+    pub seq: u64,
+    /// 有開著的瀏覽器
+    pub open: bool,
+    /// 開著的分頁，新的在前 (最多 20 個)；網址不含參數
+    pub tabs: Vec<BrowserTab>,
+    /// 畫面是哪一個分頁
+    pub shown: String,
+    /// 使用者選了這個分頁；否則是最後開的
+    pub picked: bool,
+    pub width: u32,
+    pub height: u32,
+    /// JPEG 的標準 base64
+    pub data: Option<String>,
+}
+
 /// `chats.events` 的結果
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -751,6 +823,27 @@ mod tests {
         let start = |s: String| serde_json::from_str::<ChatStart>(&s).is_ok();
         assert!(start(format!(r#"{{"agent":"main","files":["{ID}"]}}"#)));
         assert!(!start(format!(r#"{{"agent":"main","task_id":3,"files":["{ID}"]}}"#)));
+    }
+
+    #[test]
+    fn tab_is_latest_or_a_target_id() {
+        let id = "8D6F0A3C5E7B9124D0C1E2F3A4B5C6D7";
+        for ok in ["latest", id] {
+            assert_eq!(TabPick::parse(ok).unwrap().as_str(), ok);
+        }
+        for bad in [
+            "",
+            "Latest",
+            "latest\n",
+            &id.to_lowercase(),
+            &id[1..],
+            &format!("{id}0"),
+            &format!("{}\n", &id[1..]),
+            "８D6F0A3C5E7B9124D0C1E2F3A4B5C6",
+            "../../../../../../../../etc/passw",
+        ] {
+            assert!(TabPick::parse(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

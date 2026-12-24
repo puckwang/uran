@@ -734,8 +734,10 @@ export function chatOfTask(chats: readonly ChatView[], taskId: number): ChatView
 
 // ---------------------------------------------------------------- 右分割的寬度
 
-/** 對話頁右分割 (Thread) 的寬度 (px)：拖拉與鍵盤調整的範圍、預設值、鍵盤一步 */
-export const SIDE_WIDTH = { min: 320, max: 960, initial: 480, step: 16 } as const;
+/** 對話頁右分割 (Thread、核准) 的寬度 */
+export const SIDE_WIDTH = { min: 320, max: 960, initial: 480 } as const;
+/** 瀏覽器畫面在右邊時：頁面的字要看得清楚，預設比 Thread 寬 */
+export const BROWSER_WIDTH = { ...SIDE_WIDTH, initial: 640 } as const;
 /** 分割時主對話至少留的寬度 (同 .ch-wrap.split 的 CSS) */
 const MAIN_MIN = 480;
 
@@ -743,34 +745,6 @@ const MAIN_MIN = 480;
 export function sideRoom(total: number): number {
   if (!Number.isFinite(total) || total <= 0) return SIDE_WIDTH.max;
   return Math.min(SIDE_WIDTH.max, Math.floor(Math.max(total / 2, total - MAIN_MIN)));
-}
-
-/** 限制在範圍內並取整數；不是有限數字時用預設值 */
-export function clampSideWidth(n: number): number {
-  if (!Number.isFinite(n)) return SIDE_WIDTH.initial;
-  return Math.min(SIDE_WIDTH.max, Math.max(SIDE_WIDTH.min, Math.round(n)));
-}
-
-/** localStorage 的值：只認十進位整數，其餘用預設值 */
-export function parseSideWidth(raw: string | null): number {
-  if (raw === null || !/^[0-9]{1,4}$/.test(raw)) return SIDE_WIDTH.initial;
-  return clampSideWidth(Number(raw));
-}
-
-/** 分隔線的鍵盤操作：←→ 一步、Home 最窄、End 最寬；其他鍵回 null */
-export function stepSideWidth(width: number, key: string): number | null {
-  switch (key) {
-    case "ArrowLeft":
-      return clampSideWidth(width - SIDE_WIDTH.step);
-    case "ArrowRight":
-      return clampSideWidth(width + SIDE_WIDTH.step);
-    case "Home":
-      return SIDE_WIDTH.min;
-    case "End":
-      return SIDE_WIDTH.max;
-    default:
-      return null;
-  }
 }
 
 /** 清單的一組：對話與縮排收在它底下的 Thread (依清單原本的順序) */

@@ -252,6 +252,26 @@ Agent 以 Read 或 MCP tool 讀到的圖片 (例如 Playwright 的截圖) 隨 to
 | 每段對話約 64 MiB | 圖片檔滿 32 MiB 時換新的，只留上一個；更早的圖片顯示「圖片已清除」，文字保留 |
 | 合計 1 GiB | 每小時檢查，由最久沒有新圖片的對話開始清除，顯示「圖片已清除」；文字保留 |
 
+### 瀏覽器畫面
+
+「⋯ → 瀏覽器畫面」顯示這段對話的 Agent 正在用的 Chromium。只能看，不能操作。預設不開；你要求看畫面時，Agent 也能以 [`show_browser`](../mcp-tools.md#thread) 打開，你關閉後同一次呼叫不會再打開。關閉、換到別的對話或分頁在背景時就停止讀取。
+
+- 位置：預設在對話右邊，網址左邊的按鈕可換到對話上方，選擇存在這個瀏覽器。右邊的寬度與上方的高度都能[拖曳調整](components.md#共用元件)，與 Thread 的寬度分開記。
+    - 右邊開著 Thread、核准或待確認時，畫面移到上方，關閉後回到右邊。這時按「移到對話右邊」會關閉它們。
+    - 畫面在右邊時不顯示 Thread 面板；按標題列的「Thread」打開面板，畫面移到上方。
+    - 窄螢幕與右分割的 Thread 固定在上方。
+- 以 Playwright 啟動、使用 image 內 Chromium 的都看得到：腳本、`playwright test`、Python、Playwright MCP，不必改專案。自己下載的瀏覽器、Firefox、WebKit 看不到。
+- 預設顯示最後開的分頁。開著兩個以上時可以選要看哪一個，選了就停在那一頁，直到它關閉或你選「最新」。最多列 20 個。同一段對話開在兩個視窗時，選的分頁相同。瀏覽器關閉後留著最後一張，下一個開了就接著顯示。
+- 只看這個回合 (或最近一個回合) 開的瀏覽器，不含同一個 Environment 的其他對話。
+- 網址的參數由 core 去掉，不送到瀏覽器。畫面不存檔，也不寫進對話；畫面裡的秘密不遮蔽。
+
+```text
+WebUI ──GET /api/chats/browser──▶ core ──exec -i──▶ browser-view.cjs ──DevTools (容器內 127.0.0.1)──▶ Chromium
+        每 150 ms 問一次最新的一張        10 秒沒有人看就結束
+```
+
+image 內的 Chromium 由 `chromium-view.sh` 啟動，多開一個只聽容器內 `127.0.0.1`、隨機 port 的 DevTools 連線 (只在由 Playwright 啟動時；「轉送」的 port 清單不列)，見[已知風險](../security.md#已知風險)。同時最多看 4 段對話。
+
 ### 標題
 
 - 新對話的標題先用第一句 (最多 200 字元)。
@@ -302,6 +322,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `POST /api/chats/permit` | 回答權限詢問：`{id, request_id, allow, grant?}`；`grant` 為 `hour` (1 小時)、`chat` (這段對話)、`always` (改為通知，放寬)，只限可以暫時或永久允許的詢問 |
 | `GET /api/chats/diff?id=&repo=` | Agent 登記的 repo 相對 `HEAD` 的 diff (core 在容器內以 agent 身分執行 `git diff`，關閉 fsmonitor、hooks、external diff、textconv，不讀全域的 gitattributes；輸出 2 MiB、15 秒；遮蔽秘密)；回覆只放得下約 768 KiB，超過時留下前面完整的行並標 `truncated`。對話頁目前不顯示 |
 | `GET /api/chats/image?id=&seq=&n=&part=` | 事件 `seq` 的第 `n` 張圖片的第 `part` 段 (都從 0；一段 512 KiB)：`{mime, data, parts}`；已清除時 `parts` 為 0 |
+| `GET /api/chats/browser?id=&after=&tab=` | 瀏覽器最新的畫面：`{seq, open, tabs: [{id, url, title}], shown, picked, width, height, data}`；`after` 是手上畫面的 `seq` (沒有時為 1)，沒有新的時 `data` 為 `null`。`tab` 平常為空，換分頁時帶一次：分頁的 `id` 或 `latest`。網址不含參數。只收寬高 4096 以內的 JPEG |
 | `GET /api/chats/threads?id=` | 主對話的 Thread，見 [Thread](threads.md#前端-api) |
 
 `/api/chats`、`/api/chats/events` 可以訂閱。
@@ -321,7 +342,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 
 ### op
 
-`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.send_now`、`chats.commands`、`chats.upload`、`chats.upload_read`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.permit`、`chats.diff`、`chats.image`、`chats.threads`。`chats.start`、`chats.send` 屬於放寬的操作。
+`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.send_now`、`chats.commands`、`chats.upload`、`chats.upload_read`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.permit`、`chats.diff`、`chats.image`、`chats.browser`、`chats.threads`。`chats.start`、`chats.send` 屬於放寬的操作。
 
 ### CLI
 
@@ -337,6 +358,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `chat`，`action: stop`、`close`、`reopen` | 對話 id |
 | `chat`，`action: rename` | 對話 id、標題的 SHA-256 |
 | `chat`，`action: title`，`via: agent` | Agent 以 `set_title` 命名：對話 id、標題的 SHA-256 |
+| `chat`，`action: browser`，`via: agent` | Agent 以 `show_browser` 打開瀏覽器畫面：對話 id |
 | `chat`，`action: permit` | 對話 id、`request_id`、tool 名稱、`allow`、`input_sha256` (完整輸入的 SHA-256，畫面顯示的同一個值)、`bind_sha256` (綁定 hash)；Agent 還沒問到就先允許的另記 `early: true` |
 | `chat`，`action: permit_expired` | 逾時視為拒絕的詢問：對話 id、tool 名稱、`input_sha256` |
 

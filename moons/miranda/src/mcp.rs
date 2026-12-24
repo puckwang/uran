@@ -1416,6 +1416,11 @@ pub fn tools() -> Value {
             }
         },
         {
+            "name": "show_browser",
+            "description": "In a uran WebUI chat: open the live view of the browser you drive with Playwright (scripts, playwright test, Python, Playwright MCP) next to the conversation. Only when the user asks to see the browser. Call it once, before you start the browser: it stays open and shows each browser you start in this chat until the user closes it. View only. It does not start a browser. Only the image's own Chromium can be shown.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
             "name": "notify_user",
             "description": "Pop up a browser notification on the user's computer that opens this chat. Use it when the user asked to be told, when long work is finished, or when you are blocked and need the user. Not for progress, and not when the user is already waiting for this reply. message: one line saying what happened and what the user should do. The user may not see it (uran page closed or signed out), so also write it in your reply. At most 10 per hour.",
             "inputSchema": {
@@ -2549,6 +2554,10 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
                 ],
             )?;
             Ok(("set_title", json!(a), None))
+        }
+        "show_browser" => {
+            let a: NoArgs = serde_json::from_value(args).map_err(bad)?;
+            Ok(("show_browser", json!(a), None))
         }
         "notify_user" => {
             let a: NotifyArgs = serde_json::from_value(args).map_err(bad)?;
@@ -3707,6 +3716,7 @@ mod tests {
                 "list_handoffs",
                 "report",
                 "set_title",
+                "show_browser",
                 "notify_user",
                 "flow_result",
                 "start_flow",
@@ -5041,6 +5051,8 @@ mod tests {
             r#"{"name":"confirm_later","arguments":{"action":"list","id":1}}"#,
             r#"{"name":"confirm_later","arguments":{"action":"withdraw","id":1}}"#,
             r#"{"name":"confirm_later","arguments":{"action":"withdraw","id":0,"reason":"x"}}"#,
+            r#"{"name":"show_browser","arguments":{"chat":"0f8fad5b-d9cb-469f-a165-70867728950e"}}"#,
+            r#"{"name":"show_browser","arguments":{"url":"https://evil.example"}}"#,
             r#"{"name":"set_title","arguments":{}}"#,
             r#"{"name":"set_title","arguments":{"title":""}}"#,
             r#"{"name":"set_title","arguments":{"title":"   "}}"#,

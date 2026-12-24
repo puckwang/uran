@@ -3711,8 +3711,8 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 thread_target(env, t)
             })
         }
-        "message_thread" | "read_thread" | "list_threads" | "close_thread" | "report" | "set_title" | "list_peers"
-        | "send_peer" | "read_peers" => {
+        "message_thread" | "read_thread" | "list_threads" | "close_thread" | "report" | "set_title"
+        | "show_browser" | "list_peers" | "send_peer" | "read_peers" => {
             let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
             let from = super::threads::Origin {
                 agent,

@@ -13,6 +13,7 @@ macro_rules! dlog {
 
 mod agent;
 mod audit;
+mod browser_view;
 mod build;
 mod chat;
 mod chat_images;
