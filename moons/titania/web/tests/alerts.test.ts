@@ -33,7 +33,7 @@ describe("待處理 (鈴鐺)", () => {
 
   it("需要 uran start：沒有按鈕 (要在終端機執行)", () => {
     const [a] = allAlerts(base({ pending: [{ kind: "start_needed", count: 1 }] }), now);
-    expect(a).toMatchObject({ key: "start_needed:1", tone: "warn", text: "設定已變更：重啟後才會生效", go: { label: "套用", to: "#/system" } });
+    expect(a).toMatchObject({ key: "start_needed:1", tone: "warn", text: "有設定還沒套用", go: { label: "套用", to: "#/system" } });
     expect(pendingText({ kind: "start_needed", count: 1 }).to).toBe("#/system");
   });
 

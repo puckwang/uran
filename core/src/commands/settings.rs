@@ -1151,6 +1151,7 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         k if k.starts_with("gitlab.") || k.starts_with("github.") => {
             "saved; a stricter value applies now, any other change on the next `uran start`"
         }
+        "web.idle_minutes" | "web.max_hours" => "saved; applies on the next `uran start` (without a restart)",
         k if k.starts_with("web.") => "saved; applies on the next `uran start` (existing WebUI sessions end then)",
         _ => "saved; applies on the next `uran start` (the agent is recreated when no session is open)",
     }

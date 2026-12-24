@@ -578,10 +578,24 @@ pub struct Env {
     pub gitlab_cache: SettingsCache,
     /// [`Env::github`] 的快取
     pub github_cache: SettingsCache,
+    /// 套用中的設定與秘密 ([`Env::replace`])：有值時取代上面的 `gitlab`、`github` 與 `secrets`
+    pub replaced: std::sync::RwLock<Option<Arc<Replaced>>>,
     /// 在 Environment 的 agent 容器內執行程式 (容器名稱、argv) 並取得 stdout；失敗或逾時為 `None`
     pub exec: Option<Arc<ContainerExec>>,
     /// 執行中的 compose 服務 (`uran_info`)；查不到時為 `None`
     pub services: Option<Arc<RunningServices>>,
+}
+
+/// 套用中的設定與秘密 (daemon 啟動時的，或 [`super::reload`] 換上的)
+#[derive(Clone, Default)]
+pub struct Replaced {
+    pub gitlab: GitlabConfig,
+    pub github: crate::github::GithubConfig,
+    pub token: Option<String>,
+    /// 新的在前，換掉的舊值仍在後面：還沒撤銷的舊憑證也不能出現在留言與 push
+    pub secrets: Vec<String>,
+    pub secret_names: Vec<String>,
+    pub secrets_error: Option<String>,
 }
 
 pub type ContainerExec = dyn Fn(&str, &[String]) -> Option<Vec<u8>> + Send + Sync;
@@ -706,15 +720,72 @@ impl Env {
         }
     }
 
-    /// 處理請求用的 GitLab 設定：啟動時的 `gitlab` 與目前存檔的設定中較嚴格的一方 ([`GitlabConfig::stricter`])。
-    /// 收緊存檔後立即生效，放寬要重啟 daemon。設定讀不到時不處理 GitLab (fail closed)。
+    /// 套用中的設定與秘密 (啟動時的，或執行中換上的)
+    fn applied(&self) -> Arc<Replaced> {
+        if let Some(r) = &*self.replaced.read().unwrap_or_else(|e| e.into_inner()) {
+            return r.clone();
+        }
+        Arc::new(Replaced {
+            gitlab: self.gitlab.clone(),
+            github: self.github.clone(),
+            token: None,
+            secrets: self.secrets.clone(),
+            secret_names: self.secret_names.clone(),
+            secrets_error: self.secrets_error.clone(),
+        })
+    }
+
+    /// 連線到 oberon 用的 bot token
+    pub(super) fn token(&self) -> Option<String> {
+        self.applied().token.clone()
+    }
+
+    /// 換上之前先把新的秘密加進比對清單 (`uran agent` 建立的容器可能已經拿到)；設定照舊
+    pub(super) fn learn(&self, found: &[(String, String)], unreadable: Option<&String>) {
+        let mut new = (*self.applied()).clone();
+        for (name, s) in found {
+            if !new.secrets.contains(s) {
+                new.secrets.push(s.clone());
+                new.secret_names.push(name.clone());
+            }
+        }
+        new.secrets_error = new.secrets_error.or_else(|| unreadable.cloned());
+        *self.replaced.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(new));
+    }
+
+    /// 換上新的設定與秘密，之後的請求 (含執行中的回合) 都用它；原本的秘密仍列在比對清單的後面
+    pub(super) fn replace(&self, mut new: Replaced) {
+        let old = self.applied();
+        for (name, s) in old.secret_names.iter().zip(&old.secrets) {
+            if !new.secrets.contains(s) {
+                new.secrets.push(s.clone());
+                new.secret_names.push(name.clone());
+            }
+        }
+        *self.replaced.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(new));
+        // 快取以設定檔的修改時間判斷，看不出換過
+        for c in [&self.gitlab_cache, &self.github_cache] {
+            *c.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    /// 處理請求用的 GitLab 設定：套用中的 `gitlab` 與目前存檔的設定中較嚴格的一方 ([`GitlabConfig::stricter`])。
+    /// 收緊存檔後立即生效，放寬要等套用 ([`super::reload`]) 或重啟 daemon。設定讀不到時不處理 GitLab (fail closed)。
     pub(super) fn gitlab(&self) -> Arc<GitlabConfig> {
-        self.cached(&self.gitlab_cache, || self.gitlab.clone(), |h| self.gitlab.current(h))
+        self.cached(
+            &self.gitlab_cache,
+            || self.applied().gitlab.clone(),
+            |h| self.applied().gitlab.current(h),
+        )
     }
 
     /// 同 [`Env::gitlab`]：GitHub 的 (`[github]` 轉成同一種設定，[`crate::github::GithubConfig::view`])
     pub(super) fn github(&self) -> Arc<GitlabConfig> {
-        self.cached(&self.github_cache, || self.github.view(), |h| self.github.current(h))
+        self.cached(
+            &self.github_cache,
+            || self.applied().github.view(),
+            |h| self.applied().github.current(h),
+        )
     }
 
     /// 這個專案所屬的設定
@@ -863,10 +934,11 @@ impl Env {
     }
 
     /// 留言與 push 用的秘密清單；有秘密讀不到時拒絕。
-    pub(super) fn secrets(&self) -> Result<&[String]> {
-        match &self.secrets_error {
+    pub(super) fn secrets(&self) -> Result<Vec<String>> {
+        let a = self.applied();
+        match &a.secrets_error {
             Some(e) => Err(Error::new(e.clone())),
-            None => Ok(&self.secrets),
+            None => Ok(a.secrets.clone()),
         }
     }
 
@@ -2184,17 +2256,17 @@ fn clean_known(env: &Env, policy: &Policy, text: &str) -> Result<String> {
         return Err(Error::new(format!("text must be 1..={} bytes", sanitize::MAX_BYTES)));
     }
     // 含已知秘密的整則拒絕 (不嘗試遮蔽)
-    if sanitize::has_secret(text, env.secrets()?) {
+    if sanitize::has_secret(text, &env.secrets()?) {
         return Err(Error::new(SECRET_REFUSAL));
     }
     check_sanitized_len(sanitize::sanitize_comment(text, policy))
 }
 
-/// agent 的文字的清洗規則。可以 @ 的人：這個任務類型的觸發者與信任的使用者 (啟動時的設定)；
+/// agent 的文字的清洗規則。可以 @ 的人：這個任務類型的觸發者與信任的使用者 (套用中的設定)；
 /// 可關閉的規則依目前的設定 (`gitlab.comment_filters`)
 fn agent_policy(env: &Env, kind: &str) -> Policy {
     Policy {
-        mentions: Policy::for_gitlab(&env.gitlab, kind).mentions,
+        mentions: Policy::for_gitlab(&env.applied().gitlab, kind).mentions,
         ..Policy::for_gitlab(&env.gitlab(), kind)
     }
 }
@@ -3177,7 +3249,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             // seen：核准時看到的清單 (oberon 的識別)
             let call = |approved: bool, expect: Option<(&str, Option<&str>)>, foreign: bool, seen: Seen| {
                 let mut v = json!({"agent": agent,
-                    "repo": repo, "branch": a.branch, "secret_digests": secret_digests(secrets),
+                    "repo": repo, "branch": a.branch, "secret_digests": secret_digests(&secrets),
                     "allow_ci": approved, "allow_large": approved,
                     "allow_force": (approved && expect.is_some_and(|(_, r)| r.is_some())) || force_allowed,
                     "allow_foreign": (approved && foreign) || foreign_policy == "allow",
@@ -3523,7 +3595,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 return Err(Error::new("invalid target_branch"));
             }
             // 秘密以原文比對 (清洗會換掉字元)
-            if sanitize::leaks_secret(&a.title, env.secrets()?) {
+            if sanitize::leaks_secret(&a.title, &env.secrets()?) {
                 return Err(Error::new("invalid title"));
             }
             let policy = if github {
@@ -3663,7 +3735,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 session: &req.session,
                 container: &container,
             };
-            super::handoff::share(store, home, &|| env.config(), &from, &**exec, env.secrets()?, req.args)
+            super::handoff::share(store, home, &|| env.config(), &from, &**exec, &env.secrets()?, req.args)
         }
         "list_handoffs" => {
             let _: NoArgs = args(req.args)?;
@@ -3761,7 +3833,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
         "draft_issue" => {
             // 設定讀不到時不知道要擋哪些名稱：拒絕
             let cfg = env.strict_config()?;
-            super::self_tune::draft_issue(&cfg, env.secrets()?, &env.host_paths, args(req.args)?)
+            super::self_tune::draft_issue(&cfg, &env.secrets()?, &env.host_paths, args(req.args)?)
         }
         // 內建 uran Skill 用的 tool (commands/uran_skill.rs)
         "uran_info" => {
@@ -4573,7 +4645,8 @@ impl Wake {
 /// 的改為 denied，不再重試 (不會重複貼出)；只有確定沒送到 oberon (未連線) 時放回，下一輪重試 (過期後停止)
 pub fn send_replies(store: &Store, env: &Env, link: &Oberon) {
     // 等待重啟時不開始送出 (保持 approved，重啟後送)；送出期間重啟等它完成
-    let Some(_pass) = super::restart::enter() else {
+    // 換設定也等它：否則連線在送出途中被關掉，結果不明
+    let (Some(_pass), Some(_held)) = (super::restart::enter(), super::restart::hold()) else {
         return;
     };
     record_posted(store, link);
@@ -4921,10 +4994,10 @@ fn as_draft(env: &Env, kind: &str, call: &mut Value) -> bool {
     draft
 }
 
-/// oberon 以啟動時的 `comment_visibility` 決定留言的可見度：啟動後存檔改回 `internal` 時，每則留言帶 `internal`
+/// oberon 以連線時的 `comment_visibility` 決定留言的可見度：之後存檔改回 `internal` 時，每則留言帶 `internal`
 /// (收緊立即生效)
 fn force_internal(env: &Env, call: &mut Value) {
-    if env.gitlab.comment_visibility == "public" && env.gitlab().comment_visibility != "public" {
+    if env.applied().gitlab.comment_visibility == "public" && env.gitlab().comment_visibility != "public" {
         call["internal"] = json!(true);
     }
 }
@@ -6123,7 +6196,7 @@ fn hidden_path(env: &Env, f: &str) -> Result<Option<&'static str>> {
     let secrets = env.secrets()?;
     let probe = format!("/{}", unquote_git_path(f));
     Ok(
-        if sanitize::leaks_secret(f, secrets) || sanitize::leaks_secret(&probe, secrets) {
+        if sanitize::leaks_secret(f, &secrets) || sanitize::leaks_secret(&probe, &secrets) {
             Some("(a path that contains a secret)")
         } else if env
             .host_paths
@@ -6192,8 +6265,7 @@ fn describe_hits(env: &Env, hits: &[Value], quote: bool) -> Result<Vec<(String, 
                 let i = usize::try_from(i / 3).ok()?;
                 secrets.iter().enumerate().filter(|(_, s)| s.len() >= 8).nth(i)
             })
-            .and_then(|(i, _)| env.secret_names.get(i))
-            .cloned();
+            .and_then(|(i, _)| env.applied().secret_names.get(i).cloned());
         out.push((at, kind, name));
     }
     Ok(out)
@@ -6213,7 +6285,7 @@ fn report_hits(
 ) -> Result<Vec<String>> {
     let described = describe_hits(env, hits, false)?;
     // 分支名稱含秘密時不寫進通知與稽核
-    let branch = if sanitize::leaks_secret(branch, env.secrets()?) {
+    let branch = if sanitize::leaks_secret(branch, &env.secrets()?) {
         "(a branch name that contains a secret)"
     } else {
         branch
@@ -6828,10 +6900,13 @@ pub fn oberon_init(gitlab: &GitlabConfig, token: &str, poll: bool) -> Value {
     v
 }
 
-fn oberon_session(ctx: &Context, link: &Oberon, token: &str) -> Result<()> {
+fn oberon_session(ctx: &Context, env: &Env, link: &Oberon) -> Result<()> {
     let store = Store::open(&ctx.home)?;
+    link.reconnect.begin();
+    let now = env.applied();
     let child = spawn_control(ctx, oberon::CONTAINER, "/oberon")?;
-    oberon_channel(child, link, &store, &ctx.cfg.gitlab, token, poll_wanted(&ctx.home))
+    let token = now.token.as_deref().unwrap_or_default();
+    oberon_channel(child, link, &store, &now.gitlab, token, poll_wanted(&ctx.home))
 }
 
 /// GitHub connector 啟用且 App 私鑰已設定時的連線：每個請求以私鑰當場簽一個 JWT (私鑰不離開主機的 daemon)
@@ -6850,10 +6925,12 @@ fn github_link(ctx: &Context) -> Result<Option<Arc<Oberon>>> {
     Ok(Some(Arc::new(link)))
 }
 
-fn github_session(ctx: &Context, link: &Oberon) -> Result<()> {
+fn github_session(ctx: &Context, env: &Env, link: &Oberon) -> Result<()> {
     let store = Store::open(&ctx.home)?;
+    link.reconnect.begin();
+    let now = env.applied();
     let child = spawn_control(ctx, oberon::GITHUB_CONTAINER, "/oberon")?;
-    github_channel(child, link, &store, &ctx.cfg.github, None)
+    github_channel(child, link, &store, &now.github, None)
 }
 
 /// 一條 oberon-github 控制通道 (同 [`oberon_channel`])：`init` 不含私鑰，只有 JWT、範圍與權限。
@@ -6932,7 +7009,13 @@ fn run_channel(
         let _ = child.wait();
         return Err(Error::new("oberon control: no stdio"));
     };
-    let res = init.and_then(|init| link.serve(store, cfg, init, stdout, Box::new(stdin)));
+    let res = if link.reconnect.attach(child.id()) {
+        init.and_then(|init| link.serve(store, cfg, init, stdout, Box::new(stdin)))
+    } else {
+        // 開始連線之後設定換過：不以舊的設定連線
+        Ok(())
+    };
+    link.reconnect.detach();
     let _ = child.kill();
     let _ = child.wait();
     res
@@ -7026,7 +7109,10 @@ fn named_secrets(home: &crate::home::Home, cfg: &crate::config::Config) -> Named
 }
 
 /// daemon 的秘密清單：讀不到的秘密 (含路徑的細節) 寫進 daemon.log，給 agent 的只有 [`SECRETS_UNREADABLE`]。
-fn daemon_secrets(home: &crate::home::Home, cfg: &crate::config::Config) -> (Vec<(String, String)>, Option<String>) {
+pub(super) fn daemon_secrets(
+    home: &crate::home::Home,
+    cfg: &crate::config::Config,
+) -> (Vec<(String, String)>, Option<String>) {
     let (found, unreadable) = named_secrets(home, cfg);
     for (name, e) in &unreadable {
         // web-password 只能以 `uran web passwd` 設定 (`uran secret set` 拒絕)
@@ -7081,6 +7167,7 @@ pub fn run(ctx: &Context) -> Result<()> {
     let github = github_link(ctx)?;
     // 上一次 daemon 的輪詢狀態不沿用
     let _ = std::fs::remove_file(ctx.path(oberon::POLL_FILE));
+    super::reload::forget(&ctx.home);
     let (named, secrets_error) = daemon_secrets(&ctx.home, &ctx.cfg);
     let (secret_names, secrets) = named.into_iter().unzip();
     let env = Env {
@@ -7098,6 +7185,7 @@ pub fn run(ctx: &Context) -> Result<()> {
         terms_override: None,
         gitlab_cache: Default::default(),
         github_cache: Default::default(),
+        replaced: Default::default(),
         exec: ctx.engine().ok().cloned().map(|e| {
             Arc::new(move |container: &str, argv: &[String]| {
                 let mut cmd = e.cli();
@@ -7112,6 +7200,10 @@ pub fn run(ctx: &Context) -> Result<()> {
             .cloned()
             .map(|e| Arc::new(move || super::services::running_in(&e).ok()) as Arc<RunningServices>),
     };
+    env.replace(Replaced {
+        token,
+        ..(*env.applied()).clone()
+    });
     // 上一個 daemon 留下的對話回合與 Auto 的執行：在任何 thread (WebUI、Auto) 開始新的回合之前處理，
     // 不會停到這個 daemon 剛開始的回合
     if let Err(e) = super::chat::recover(ctx) {
@@ -7121,6 +7213,8 @@ pub fn run(ctx: &Context) -> Result<()> {
         dlog!("auto: {}", sanitize::terminal_safe(&e.0));
     }
     let env_ref = &env;
+    let mask = super::web::Masker::new(&env.secrets);
+    let mask = &mask;
     std::thread::scope(|scope| {
         // 誘餌檔：執行中的 agent 容器內建立並監看
         scope.spawn(move || super::decoy::watch_loop(ctx));
@@ -7161,6 +7255,8 @@ pub fn run(ctx: &Context) -> Result<()> {
         scope.spawn(move || super::update::watch(ctx));
         // 從 WebUI 重啟、自動重啟
         scope.spawn(move || super::restart::serve(ctx));
+        // 不重啟就換上新的設定 (`uran start` 的請求)
+        scope.spawn(move || super::reload::serve(ctx, env_ref, mask));
         // 簽章容器的 SSH 金鑰：啟動時與每 30 秒補上 (容器重啟後記憶體是空的)
         scope.spawn(move || {
             let mut last = super::ssh::Reconciled::default();
@@ -7183,8 +7279,8 @@ pub fn run(ctx: &Context) -> Result<()> {
                 APPLY_WAKE.wait(Duration::from_secs(30));
             }
         });
-        if let (Some(link), Some(token)) = (&link, &token) {
-            scope.spawn(move || reconnect_forever("oberon", || oberon_session(ctx, link, token)));
+        if let Some(link) = &link {
+            scope.spawn(move || reconnect_forever("oberon", || oberon_session(ctx, env_ref, link)));
             // To-Do 與觸發 label 的輪詢：有 Agent 開了任務佇列才進行 (設定改變後最晚 POLL_SYNC 生效)
             scope.spawn(move || {
                 let mut sent = None;
@@ -7286,7 +7382,7 @@ pub fn run(ctx: &Context) -> Result<()> {
         }
         if let Some(github) = &github {
             oberon::set_github(github.clone());
-            scope.spawn(move || reconnect_forever("oberon-github", || github_session(ctx, github)));
+            scope.spawn(move || reconnect_forever("oberon-github", || github_session(ctx, env_ref, github)));
         } else if ctx.cfg.github.enabled {
             dlog!("github is enabled but github-app-key is not set (uran secret set github-app-key < key.pem)");
         }
@@ -7326,7 +7422,7 @@ pub fn run(ctx: &Context) -> Result<()> {
         // Thread：開始排入的回合、送達主對話的通知 (開始回合可能等容器啟動，不和收尾共用 thread)
         scope.spawn(move || super::threads::serve(ctx));
         // WebUI：設定不完整時記錄原因後結束 (不監聽)
-        scope.spawn(move || super::web::serve_daemon(ctx, &env.secrets));
+        scope.spawn(move || super::web::serve_daemon(ctx, mask));
         reconnect_forever("miranda", || session(ctx, &store, env))
     })
 }
@@ -7579,6 +7675,7 @@ pub fn ensure_running(ctx: &Context) -> Result<()> {
     cmd.arg("daemon")
         .env_remove(super::restart::RESULT_ENV)
         .env_remove(super::restart::AFTER_ENV)
+        .env_remove(super::reload::ONLY_ENV)
         .env_remove(super::update::RESULT_ENV)
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|e| Error::io(log_path.display(), e))?)
@@ -7615,6 +7712,8 @@ pub struct Stamp {
     pub binary: String,
     /// [`config_stamp`]
     pub config: String,
+    /// [`cold_stamp_of`]：相同時，其他設定的改變不必重啟；舊版 daemon 沒有記錄時為 `None` (一律重啟)
+    pub cold: Option<String>,
     /// 啟動服務的容器引擎 ([`super::ENGINE_FILE`])；沒有紀錄時為 `None`
     pub engine: Option<String>,
 }
@@ -7624,17 +7723,19 @@ impl Stamp {
         Ok(Self {
             binary: binary_id().to_string(),
             config: config_stamp(ctx)?,
+            cold: Some(cold_stamp_of(&ctx.home, &ctx.applied())?),
             engine: super::last_engine(&ctx.home).map(|k| k.program().to_string()),
         })
     }
 
     pub fn render(&self) -> String {
-        let engine = self.engine.as_ref().map(|e| format!("engine {e}\n"));
+        let line = |name: &str, v: &Option<String>| v.as_ref().map(|v| format!("{name} {v}\n")).unwrap_or_default();
         format!(
-            "binary {}\nconfig {}\n{}",
+            "binary {}\nconfig {}\n{}{}",
             self.binary,
             self.config,
-            engine.unwrap_or_default()
+            line("cold", &self.cold),
+            line("engine", &self.engine)
         )
     }
 
@@ -7643,13 +7744,17 @@ impl Stamp {
         let mut lines = text.lines();
         let binary = lines.next()?.strip_prefix("binary ")?;
         let config = lines.next()?.strip_prefix("config ")?;
-        let engine = match lines.next() {
-            Some(l) => Some(l.strip_prefix("engine ")?.to_string()),
-            None => None,
+        let mut lines = lines.peekable();
+        let mut optional = |prefix: &str| {
+            let v = lines.peek()?.strip_prefix(prefix)?.to_string();
+            lines.next();
+            Some(v)
         };
+        let (cold, engine) = (optional("cold "), optional("engine "));
         lines.next().is_none().then(|| Self {
             binary: binary.to_string(),
             config: config.to_string(),
+            cold,
             engine,
         })
     }
@@ -7669,6 +7774,17 @@ impl Stamp {
             (true, false) => Some("settings, secrets or the workspace changed"),
             (false, false) => Some("the uran binary and settings changed"),
         }
+    }
+
+    /// 只有不必重啟的設定改變：執行中的 daemon (`recorded`) 可以直接換上
+    pub fn reloads(&self, recorded: &str) -> bool {
+        Self::parse(recorded).is_some_and(|old| {
+            old.binary == self.binary
+                && !self.engine_changed(&old)
+                && old.config != self.config
+                && old.cold.is_some()
+                && old.cold == self.cold
+        })
     }
 
     /// daemon 啟動時的引擎與現在的不同 (舊版 daemon 沒有記錄時不判斷)
@@ -7719,11 +7835,70 @@ pub fn stamped_ms(home: &crate::home::Home) -> Option<i64> {
 /// daemon 讀入的設定 (GitLab 與 WebUI 設定、已設定的秘密、workspace 的位置、agent 容器的 compose 變數、
 /// `db.enabled`、`engine`) 的 hash
 pub fn config_stamp(ctx: &Context) -> Result<String> {
-    config_stamp_of(&ctx.home, &ctx.cfg)
+    config_stamp_of(&ctx.home, &ctx.applied())
+}
+
+/// 要重啟 daemon 才能換的設定的 hash：[`config_stamp_of`] 去掉執行中可以換的 ([`super::reload`])。
+/// 新增的設定預設算在這裡 (多重啟一次，而不是沒有生效)，除非 daemon 只從 [`Env::applied`] 或 [`Context::applied`] 讀它
+pub fn cold_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) -> Result<String> {
+    use crate::config::{AgentConfig, WebConfig};
+    let mut c = cfg.clone();
+    // connector 的其他設定由 Env 換上，重新連線時送給 oberon；開關、網址與 App 決定要不要建立連線
+    c.gitlab = GitlabConfig {
+        enabled: cfg.gitlab.enabled,
+        url: cfg.gitlab.url.clone(),
+        ..Default::default()
+    };
+    c.github = crate::github::GithubConfig {
+        enabled: cfg.github.enabled,
+        app_id: cfg.github.app_id,
+        ..Default::default()
+    };
+    // 重新連線時送給 titania
+    let web = WebConfig::default();
+    (c.web.idle_minutes, c.web.max_hours) = (web.idle_minutes, web.max_hours);
+    // agent 容器的 compose 變數
+    let agent = AgentConfig::default();
+    c.agent.memory = agent.memory;
+    c.agent.cpus = agent.cpus;
+    c.agent.git_user_name = agent.git_user_name;
+    c.agent.git_user_email = agent.git_user_email;
+    c.agent.apt_packages = agent.apt_packages;
+    c.agent.lsp = agent.lsp;
+    c.agent.npm_min_age_days = agent.npm_min_age_days;
+    c.db.enabled = false;
+    let mut buf = stamped_settings(&c)?;
+    // 這兩個秘密的有無決定要不要建立連線；值可以執行中換
+    for name in ["gitlab-bot-token", super::web::PASSWORD_SECRET] {
+        buf.push(u8::from(secrets::is_set(home, name)?));
+    }
+    // 簽章的 closure 持有私鑰
+    match secrets::get(home, crate::github::KEY_SECRET) {
+        Ok(Some(k)) => buf.extend_from_slice(crate::assets::sha256_hex(k.as_bytes()).as_bytes()),
+        Ok(None) => buf.push(0),
+        Err(_) => buf.push(1),
+    }
+    Ok(crate::assets::sha256_hex(&buf))
 }
 
 /// [`config_stamp`] (指定的設定；WebUI 以重讀的設定比對執行中的 daemon)
 pub fn config_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) -> Result<String> {
+    let mut buf = stamped_settings(cfg)?;
+    let (found, unreadable) = known_secrets(home, cfg);
+    for s in found {
+        buf.push(0);
+        buf.extend_from_slice(crate::assets::sha256_hex(s.as_bytes()).as_bytes());
+    }
+    // 讀不到的秘密也算進去：修好權限後 daemon 會重新讀取
+    for (name, _) in unreadable {
+        buf.push(1);
+        buf.extend_from_slice(name.as_bytes());
+    }
+    Ok(crate::assets::sha256_hex(&buf))
+}
+
+/// [`config_stamp_of`] 中秘密以外的部分
+fn stamped_settings(cfg: &crate::config::Config) -> Result<Vec<u8>> {
     let mut buf = toml::to_string(&cfg.gitlab)
         .map_err(|e| Error::new(e.to_string()))?
         .into_bytes();
@@ -7758,17 +7933,7 @@ pub fn config_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) ->
     buf.push(u8::from(cfg.db.enabled));
     // daemon 啟動時偵測一次容器引擎：改了要重啟，否則繼續操作舊的
     buf.extend_from_slice(format!("engine={:?}", cfg.engine).as_bytes());
-    let (found, unreadable) = known_secrets(home, cfg);
-    for s in found {
-        buf.push(0);
-        buf.extend_from_slice(crate::assets::sha256_hex(s.as_bytes()).as_bytes());
-    }
-    // 讀不到的秘密也算進去：修好權限後 daemon 會重新啟動並重新讀取
-    for (name, _) in unreadable {
-        buf.push(1);
-        buf.extend_from_slice(name.as_bytes());
-    }
-    Ok(crate::assets::sha256_hex(&buf))
+    Ok(buf)
 }
 
 /// 執行中的 daemon 讀入的設定 (stamp 檔) 與 `cfg` 不同：需要 `uran start` 才會生效。
@@ -7778,15 +7943,31 @@ pub fn start_needed(home: &crate::home::Home, cfg: &crate::config::Config) -> bo
     Stamp::parse(&recorded).is_some_and(|old| config_stamp_of(home, cfg).map_or(true, |now| now != old.config))
 }
 
+/// `cfg` 不必重啟就能換上 (設定有改變而且只改了可以換的；見 [`Stamp::reloads`])
+pub fn reloads(home: &crate::home::Home, cfg: &crate::config::Config) -> bool {
+    let recorded = std::fs::read_to_string(home.path(STAMP_FILE)).unwrap_or_default();
+    Stamp::parse(&recorded).and_then(|s| s.cold).is_some_and(|cold| {
+        start_needed(home, cfg) && cold_stamp_of(home, cfg).is_ok_and(|now| now == cold) && !binary_replaced()
+    })
+}
+
+/// 執行中的 daemon 會直接換上 `ctx` 的設定，不重啟 (`uran start`、`uran agent`)
+pub fn will_reload(ctx: &Context) -> bool {
+    running(ctx).ok().flatten().is_some()
+        && Stamp::current(ctx)
+            .is_ok_and(|now| now.reloads(&std::fs::read_to_string(ctx.path(STAMP_FILE)).unwrap_or_default()))
+}
+
 /// 執行中的 daemon 要重啟才會用到現在的 binary、設定或引擎時的原因 (`uran status`)；算不出來時為 `None`
 pub fn outdated(ctx: &Context) -> Option<&'static str> {
     let recorded = std::fs::read_to_string(ctx.path(STAMP_FILE)).ok()?;
     Stamp::current(ctx).ok()?.restart_reason(&recorded)
 }
 
-/// 執行中的 daemon 用的設定與現在不同 (或不明) 時停止它，由呼叫端重新啟動。
-/// 只換了 binary 而仍有回合在執行時延後 (daemon 仍是舊版)，回傳 `true`
-pub fn restart_if_changed(ctx: &Context) -> Result<bool> {
+/// 執行中的 daemon 用的設定與現在不同 (或不明) 時停止它，由呼叫端重新啟動；只改了不必重啟的設定時請它換上。
+/// 只換了 binary 而仍有回合在執行時延後 (daemon 仍是舊版)，回傳 `true`。
+/// `opening`：`uran agent` 開始 session 之前，GitLab 還在寫入時不等，設定留著待套用
+pub fn restart_if_changed(ctx: &Context, opening: bool) -> Result<bool> {
     if running(ctx).ok().flatten().is_none() {
         return Ok(false);
     }
@@ -7795,6 +7976,19 @@ pub fn restart_if_changed(ctx: &Context) -> Result<bool> {
     let Some(reason) = current.restart_reason(&recorded) else {
         return Ok(false);
     };
+    if current.reloads(&recorded) {
+        match super::reload::request(ctx, &current.config, opening) {
+            Err(e) if opening && super::reload::busy(&e.0) => {
+                eprintln!("[uran] warning: {e}; run `uran start` later to apply the settings");
+            }
+            r => {
+                r?;
+                eprintln!("[uran] applied the new settings without restarting the core daemon");
+            }
+        }
+        return Ok(false);
+    }
+    super::reload::refuse_restart()?;
     let turns = super::agent::live_turns(&ctx.path(crate::home::STATE));
     if defer_restart(&current, &recorded, turns) {
         eprintln!(
@@ -12130,6 +12324,12 @@ mod tests {
         let d: ReplyDetail = serde_json::from_str(&s.approval(ap).unwrap().unwrap().detail).unwrap();
         assert_eq!(d.sha256, crate::assets::sha256_hex(b"**Thanks**\n/close"));
         s.decide(ap, true).unwrap();
+        // 正在換設定 (連線會重新建立)：不開始送，之後再送
+        let quiet = super::super::restart::quiesce(Duration::ZERO, Duration::ZERO);
+        send_replies(&s, &env, &link);
+        assert!(calls.lock().unwrap().is_empty());
+        assert_eq!(s.approval(ap).unwrap().unwrap().status, "approved");
+        drop(quiet);
         send_replies(&s, &env, &link);
         let (op, args) = calls.lock().unwrap().pop().unwrap();
         assert_eq!(op, "comment");
@@ -17574,6 +17774,7 @@ mod tests {
         let stamp = |binary: &str, config: &str| Stamp {
             binary: binary.into(),
             config: config.into(),
+            cold: None,
             engine: None,
         };
         let now = stamp("b1", "c1");
@@ -17610,6 +17811,7 @@ mod tests {
         let stamp = |binary: &str, engine: Option<&str>| Stamp {
             binary: binary.into(),
             config: "c".into(),
+            cold: None,
             engine: engine.map(String::from),
         };
         let now = stamp("b", Some("podman"));
@@ -17631,17 +17833,20 @@ mod tests {
         let cur = Stamp {
             binary: "new".into(),
             config: "c".into(),
+            cold: None,
             engine: None,
         };
         let same_cfg = Stamp {
             binary: "old".into(),
             config: "c".into(),
+            cold: None,
             engine: None,
         }
         .render();
         let other_cfg = Stamp {
             binary: "old".into(),
             config: "d".into(),
+            cold: None,
             engine: None,
         }
         .render();
@@ -17667,6 +17872,103 @@ mod tests {
         let s = Stamp::current(&ctx).unwrap();
         assert_eq!(s.binary, binary_id());
         assert_eq!(s.restart_reason(&Stamp::current(&ctx).unwrap().render()), None);
+    }
+
+    /// 哪些設定可以不重啟就換上：列出的以外都要重啟；舊版 daemon 的 stamp、換了 binary 或引擎時也要
+    #[test]
+    fn only_listed_settings_are_applied_without_a_restart() {
+        use crate::config::Config;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = Config::with_workspace(Some("/w"));
+        cfg.github.enabled = true;
+        let ctx = super::super::Context::for_test(home, cfg.clone());
+        std::fs::create_dir_all(ctx.path("state")).unwrap();
+        let now = Stamp::current(&ctx).unwrap();
+        crate::home::write_atomic(&ctx.path(STAMP_FILE), now.render().as_bytes()).unwrap();
+        assert!(!reloads(&ctx.home, &cfg), "nothing changed");
+        type Change = fn(&mut Config);
+        let hot: [(&str, Change); 14] = [
+            ("comment_suffix", |c| c.gitlab.comment_suffix = "x".into()),
+            ("comment_visibility", |c| c.gitlab.comment_visibility = "public".into()),
+            ("github", |c| c.github.repos.push("o/r".into())),
+            ("web.idle_minutes", |c| c.web.idle_minutes += 1),
+            ("web.max_hours", |c| c.web.max_hours += 1),
+            ("agent.memory", |c| c.agent.memory = "3g".into()),
+            ("agent.cpus", |c| c.agent.cpus = "3".into()),
+            ("agent.git_user_name", |c| c.agent.git_user_name = "n".into()),
+            ("agent.git_user_email", |c| c.agent.git_user_email = "e@x".into()),
+            ("agent.npm_min_age_days", |c| c.agent.npm_min_age_days += 1),
+            ("agent.apt_packages", |c| c.agent.apt_packages.push("jq".into())),
+            ("agent.lsp", |c| c.agent.lsp.push("csharp".into())),
+            ("db", |c| c.db.enabled = !c.db.enabled),
+            ("both", |c| {
+                c.gitlab.comment_suffix = "x".into();
+                c.db.enabled = !c.db.enabled;
+            }),
+        ];
+        let cold: [(&str, Change); 10] = [
+            ("gitlab.enabled", |c| c.gitlab.enabled = !c.gitlab.enabled),
+            ("gitlab.url", |c| c.gitlab.url = "https://g.example".into()),
+            ("github.enabled", |c| c.github.enabled = !c.github.enabled),
+            ("github.app_id", |c| c.github.app_id += 1),
+            ("web.enabled", |c| c.web.enabled = !c.web.enabled),
+            ("web.port", |c| c.web.port += 1),
+            ("web.user", |c| c.web.user = "other".into()),
+            ("workspace", |c| c.workspace = Some("/other".into())),
+            ("engine", |c| c.engine = crate::config::EnginePref::Podman),
+            ("hot and cold", |c| {
+                c.gitlab.comment_suffix = "x".into();
+                c.web.port += 1;
+            }),
+        ];
+        let changed = |f: Change| {
+            let mut c = cfg.clone();
+            f(&mut c);
+            c
+        };
+        for (what, f) in hot {
+            assert!(reloads(&ctx.home, &changed(f)), "{what}");
+        }
+        for (what, f) in cold {
+            let c = changed(f);
+            assert!(start_needed(&ctx.home, &c), "{what}");
+            assert!(!reloads(&ctx.home, &c), "{what}");
+        }
+        // 秘密：值可以換，token 與密碼的有無、GitHub 的私鑰要重啟
+        let try_secret = |name: &str, value: &str| {
+            crate::secrets::set(&ctx.home, name, value).unwrap();
+            reloads(&ctx.home, &cfg)
+        };
+        assert!(try_secret("github", "ghp_0123456789abcdef"));
+        assert!(!try_secret("gitlab-bot-token", "glpat-0123456789abcdef"));
+        let ctx = super::super::Context::with(ctx.home.clone(), cfg.clone());
+        crate::home::write_atomic(&ctx.path(STAMP_FILE), Stamp::current(&ctx).unwrap().render().as_bytes()).unwrap();
+        crate::secrets::set(&ctx.home, "gitlab-bot-token", "glpat-fedcba9876543210").unwrap();
+        assert!(reloads(&ctx.home, &cfg), "a new value");
+
+        let base = Stamp {
+            binary: "b".into(),
+            config: "new".into(),
+            cold: Some("k".into()),
+            engine: Some("docker".into()),
+        };
+        let from = |f: fn(&mut Stamp)| {
+            let mut old = Stamp {
+                config: "old".into(),
+                ..base.clone()
+            };
+            f(&mut old);
+            assert_eq!(Stamp::parse(&old.render()), Some(old.clone()));
+            base.reloads(&old.render())
+        };
+        assert!(from(|_| {}));
+        assert!(!from(|s| s.config = "new".into()));
+        assert!(!from(|s| s.cold = None), "an older daemon cannot reload");
+        assert!(!from(|s| s.cold = Some("x".into())));
+        assert!(!from(|s| s.binary = "a".into()));
+        assert!(!from(|s| s.engine = Some("podman".into())));
+        assert!(!base.reloads("") && !base.reloads("binary b\nconfig old\ncold k\ncold k\n"));
     }
 
     /// 執行中的 daemon 的 stamp 與重讀的設定不同時需要 `uran start`；stamp 讀不到、格式不同時不判斷

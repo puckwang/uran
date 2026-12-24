@@ -268,17 +268,17 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
     (m) => `Environment 的容器要重建，正等執行中的 session 結束${m[1] ? `。原因：${m[1]}` : ""}`,
   ],
   [/^the environment is not ready: (.+)$/s, (m) => `Environment 的容器起不來：${m[1]}`],
-  // 重啟 (restart.rs)
+  // 套用設定與重啟 (restart.rs)
   [/^uran is about to restart to apply settings, so no new turn can start; .*$/, () => "正在等待重啟來套用設定，不能開始新的回合：重啟後再試，或在系統頁取消重啟"],
   [/^uran is restarting to apply settings; try again in a minute$/, () => "正在重啟來套用設定，請稍後再試"],
-  [/^no settings are waiting for a restart$/, () => "沒有設定要重啟才生效 (可能已經套用)"],
+  [/^no settings are waiting for a restart$/, () => "沒有待套用的設定 (可能已經套用)"],
   [/^a restart is already running$/, () => "重啟已在進行中"],
   [/^the restart has already started and cannot be canceled$/, () => "重啟已開始，不能取消"],
   // 更新 Claude Code (update.rs)
   [/^Claude Code is already being updated$/, () => "已經在更新 Claude Code"],
   [/^a restart is waiting or running; update Claude Code after it$/, () => "正在等待或進行重啟，重啟後再更新"],
   [/^uran was updated; run `uran start` in a terminal first$/, () => "uran 已換成新版，先在終端機執行 uran start"],
-  [/^the settings need a full image rebuild; run `uran start` first$/, () => "有設定要重建整個 image 才生效，先在系統頁「套用並重啟」，或在終端機執行 uran start"],
+  [/^the settings need a full image rebuild; run `uran start` first$/, () => "有設定要重建整個 image 才生效，先在系統頁按「套用」，或在終端機執行 uran start"],
   [/^no restart is waiting$/, () => "沒有等待中的重啟 (可能已完成或取消)"],
   [/^`uran start` failed \(.*\); see the daemon log$/, () => "uran start 執行失敗"],
   [/^the uran executable was moved or removed; run `uran start` in a terminal$/, () => "uran 的執行檔已移走或刪除，請在終端機執行 uran start"],

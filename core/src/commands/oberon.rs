@@ -119,6 +119,7 @@ pub struct Oberon {
     posted: Mutex<Vec<(i64, i64)>>,
     /// GitHub connector (oberon-github) 的連線：每個請求帶剛簽的 JWT。`None` 為 GitLab
     signer: Option<Signer>,
+    pub(super) reconnect: super::reload::Reconnect,
 }
 
 /// 寫入 GitLab 的 op：同樣的請求 (op 與送給 oberon 的參數都相同) 在 [`REPLAY_TTL`] 內不再送一次。

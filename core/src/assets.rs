@@ -974,7 +974,7 @@ fn stamp_line(rel: &Path) -> Option<&'static str> {
     } else if under(&[PORTIA, REGISTRY_DIR, crate::tls::BUILD_DIR]) {
         Some("portia")
     } else if under(&[ALLOWLIST_OBERON]) {
-        Some("base")
+        Some("oberon")
     } else {
         None
     }
@@ -1098,13 +1098,13 @@ mod tests {
         let stamp = t.path().join(SERVICES_STAMP);
         std::fs::create_dir_all(stamp.parent().unwrap()).unwrap();
         std::fs::create_dir_all(&build).unwrap();
-        let old = "base a\negress b\nportia c\n";
+        let old = "base a\noberon o\negress b\nportia c\n";
         let voided = |rel: &str, change: &dyn Fn()| {
             std::fs::write(&stamp, old).unwrap();
             change();
             let now = std::fs::read_to_string(&stamp).unwrap();
             let lines: Vec<&str> = now.lines().filter_map(|l| l.strip_suffix(" pending")).collect();
-            assert_eq!(now.lines().count(), 3, "{rel}: {now}");
+            assert_eq!(now.lines().count(), 4, "{rel}: {now}");
             lines.join(",")
         };
         for (rel, line) in [
@@ -1116,7 +1116,7 @@ mod tests {
             (ALLOWLIST, "egress"),
             ("config/egress/web.txt", "egress"),
             ("config/access.conf", "egress"),
-            ("config/allowlist-oberon.txt", "base"),
+            ("config/allowlist-oberon.txt", "oberon"),
             ("config/managed-settings.json", ""),
             ("config/portia.toml.bak", ""),
         ] {

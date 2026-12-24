@@ -137,7 +137,7 @@ fn cached_state(it: &Item) -> Option<Value> {
 
 /// 啟動時與目前存檔的設定中較嚴格的一方 (同 daemon 處理 agent 的請求)：排除專案、縮小範圍、停用立即生效
 fn saved_scope(ctx: &Context) -> GitLabConfig {
-    ctx.cfg.gitlab.current(&ctx.home)
+    ctx.applied().gitlab.current(&ctx.home)
 }
 
 /// GitLab 啟用且 oberon 已連線
@@ -494,8 +494,9 @@ fn clean_body(ctx: &Context, kind: &str, body: &str, allow_empty: bool) -> std::
     }
     // 清洗規則：啟動時與目前存檔的設定中較嚴格的一方 (同 daemon；收緊立即生效)。讀不到時不送出 (fail closed)
     let saved = crate::config::Config::load(&ctx.home).map_err(|_| "cannot read settings.toml".to_string())?;
-    let mut policy = Policy::for_gitlab(&ctx.cfg.gitlab, kind);
-    policy.off = Policy::for_gitlab(&ctx.cfg.gitlab.stricter(&saved.gitlab), kind).off;
+    let applied = ctx.applied();
+    let mut policy = Policy::for_gitlab(&applied.gitlab, kind);
+    policy.off = Policy::for_gitlab(&applied.gitlab.stricter(&saved.gitlab), kind).off;
     let out = sanitize::sanitize_user(body, &policy);
     if !allow_empty && out.trim().is_empty() {
         return Err("the text is empty after cleaning".into());

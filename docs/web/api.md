@@ -49,9 +49,9 @@
 | `POST /api/system/apply` | 重建設定已變更的 Environment 容器，即 `GET /api/system` 的 `outdated` |
 | | 有 session 的等結束後由 daemon 重建，失敗時每 30 秒重試 |
 | | 回 `{applied, waiting, failed}`；一個重建失敗時繼續其他的，`failed` 為 `{environment, reason}` |
-| `GET /api/system/restart/status` | [重啟](README.md#重啟)的狀態：`{needed, phase, turns, services, web, last}` |
-| | `phase` 為 `idle`、`waiting`、`running`；`turns` 為執行中的回合數；`services` 為會重建所有服務；`web` 為 WebUI 的開關、網址、帳號或密碼有變更，要重新登入；`last` 為 `{at_ms, auto, error}` 或 `null` |
-| `POST /api/system/restart` | 套用設定並重啟：`{action}`，`wait` (等回合結束)、`now` (立即)、`cancel` (取消等待) |
+| `GET /api/system/restart/status` | [套用設定](README.md#套用設定)的狀態：`{needed, restart, phase, turns, services, web, last}` |
+| | `needed` 為有設定還沒套用；`restart` 為要重啟 daemon 才能套用；`phase` 為 `idle`、`waiting`、`running`；`turns` 為執行中的回合數；`services` 為會重建共用的服務 (對外連線中斷)；`web` 為 WebUI 的開關、網址、帳號或密碼有變更，要重新登入；`last` 為 `{at_ms, auto, error}` 或 `null` |
+| `POST /api/system/restart` | 套用設定：`{action}`，`wait` (等回合結束)、`now` (立即)、`cancel` (取消等待)；不必重啟的，`wait` 也立即開始 |
 | `POST /api/system/update-claude` | [更新 Claude Code](README.md#更新-claude-code)：`{}`，開始後就回應，進度見 `GET /api/settings/version` |
 | `GET /api/tasks?status=open\|all&q=` | 任務：最新的 200 筆，新的在前；`q` 篩選標題 (必填，可為空) |
 | | [Thread 的任務](threads.md#任務) 另帶 `chat_id` (執行的 Thread)、`chat_title` (開它的對話的標題，已遮蔽)、`parent` (父任務)；`source` 為 `thread` (自訂) 或 `mr`、`issue` |

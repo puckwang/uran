@@ -492,7 +492,7 @@ pub fn info(store: &Store, env: &Env, agent: &str, session: &str, source: Option
         out["note"] =
             json!("this session handled an untrusted task: settings are not listed and propose_setting is refused");
     } else {
-        out["settings"] = changed_settings(&cfg, env.secrets()?);
+        out["settings"] = changed_settings(&cfg, &env.secrets()?);
         out["note"] = json!(
             "settings lists only the settings you may propose that differ from the default (defaults are in the uran skill's docs). restart_needed: the user must run `uran start` to apply saved settings."
         );

@@ -97,8 +97,8 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
     {
-      title: "重啟",
-      rows: [{ key: "auto_restart", label: "改設定後自動重啟", kind: BOOL }],
+      title: "套用設定",
+      rows: [{ key: "auto_restart", label: "改設定後自動套用", kind: BOOL }],
     },
   ],
   agent: [
@@ -359,7 +359,7 @@ export const FORMS: Record<FormSection, Group[]> = {
 /** 每個設定的說明 (第一行寫做什麼與預設，之後才是例外與副作用；依 docs/configuration.md)。所有表單的鍵都要有 */
 export const HELP: Record<string, string> = {
   engine: "auto：自動偵測 Podman 或 Docker。",
-  auto_restart: "設定要重啟才生效時自動重啟，之後放寬的設定也會跟著生效。預設關閉。\n最後一次修改 2 分鐘後，沒有回合、session、暫時的轉送與排定的代核准時才重啟。\n要重建 image、服務或環境容器的設定 (例如記憶體、Secret、資料庫) 仍要自己按「套用並重啟」。",
+  auto_restart: "最後一次修改 2 分鐘後自動套用，之後放寬的設定也會跟著生效。預設關閉。\n不必重啟的設定，執行中的回合也立刻改用。要重啟的，等沒有回合、session、暫時的轉送與排定的代核准時才套用。\n要重建 image、服務或環境容器的設定 (例如記憶體、Secret、資料庫) 仍要自己按「套用」。",
   workspace: "Agent 的工作區，填主機上的絕對路徑；在容器內是 /workspace。\n儲存後要在終端機確認。舊資料不會搬過去。",
   "agent.memory": "agent 容器最多用多少記憶體，至少 512m；單位 k、m、g。預設 8g。",
   "agent.cpus": "agent 容器最多用幾個 CPU。預設 4；超過主機可用的數量時自動調降。",
@@ -468,7 +468,7 @@ export const HELP: Record<string, string> = {
 };
 
 /**
- * 儲存後要在終端機執行 `uran start` 才生效的鍵 (重建 agent image、以新的資源限制或位置重建容器、重啟 core daemon)；
+ * 儲存後要按「套用」(或執行 `uran start`) 才生效的鍵 (重建 agent image 或容器、core daemon 換上設定或重啟)；
  * 依 HELP 的說明。其他鍵 (例如環境的 Claude 設定) 由系統頁的「套用」重建環境容器
  */
 export const START_KEYS: ReadonlySet<string> = new Set([
@@ -486,7 +486,7 @@ export const START_KEYS: ReadonlySet<string> = new Set([
   "web.max_hours",
 ]);
 
-/** 需要 uran start 的鍵：[`START_KEYS`] 與所有 `gitlab.*`、`github.*` (core daemon 與 oberon 啟動時讀入，uran start 時依設定的 hash 重啟) */
+/** 需要 uran start 的鍵：[`START_KEYS`] 與所有 `gitlab.*`、`github.*` (core daemon 與 oberon 在套用時換上) */
 export function needsStart(key: string): boolean {
   return START_KEYS.has(key) || key.startsWith("gitlab.") || key.startsWith("github.");
 }

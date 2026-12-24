@@ -262,9 +262,9 @@ test("設定遷移：在待處理 (鈴鐺) 顯示名稱 (不能略過)，套用�
 
   await row.getByRole("button", { name: "套用" }).click();
   await dialog.getByRole("button", { name: "套用" }).click();
-  await expect(page.locator("#toasts")).toContainText("已套用；重啟後才會生效");
+  await expect(page.locator("#toasts")).toContainText("已寫入設定；套用後才會生效");
   await expect(row).toHaveCount(0);
-  await expect(panel).toContainText("重啟後才會生效");
+  await expect(panel).toContainText("有設定還沒套用");
   expect(((await (await request.get("/__e2e/upkeep")).json()) as Upkeep).applied).toEqual(["2026120101_gitlab_scope"]);
   await settle(page);
   await done();
