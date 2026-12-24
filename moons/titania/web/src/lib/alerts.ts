@@ -55,6 +55,7 @@ const PENDING: Record<string, (n: number, task: number | null) => { text: string
   image_stale: (n) => ({ text: `Playwright、Chromium 已安裝 ${n} 天`, label: "查看", to: "#/settings/version" }),
   claude_code_update: () => ({ text: "Claude Code 有新版本", label: "查看", to: "#/settings/version" }),
   uran_update: () => ({ text: "uran 有新版本", label: "查看", to: "#/settings/version" }),
+  uran_restart: () => ({ text: "uran 已更新：重啟後才會換成新版", label: "套用", to: "#/system" }),
   network_disallowed: (n) => ({ text: `網路白名單有 ${n} 個現在不允許的網域`, label: "查看", to: "#/settings/network" }),
   migration: () => ({ text: "設定遷移等你套用", label: null, to: "#/settings/general" }),
   start_needed: () => ({ text: "有設定還沒套用", label: "套用", to: "#/system" }),

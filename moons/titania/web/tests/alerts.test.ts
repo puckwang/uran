@@ -35,6 +35,7 @@ describe("待處理 (鈴鐺)", () => {
     const [a] = allAlerts(base({ pending: [{ kind: "start_needed", count: 1 }] }), now);
     expect(a).toMatchObject({ key: "start_needed:1", tone: "warn", text: "有設定還沒套用", go: { label: "套用", to: "#/system" } });
     expect(pendingText({ kind: "start_needed", count: 1 }).to).toBe("#/system");
+    expect(pendingText({ kind: "uran_restart", count: 1 })).toEqual({ text: "uran 已更新：重啟後才會換成新版", to: "#/system" });
   });
 
   it("agent 的提問：連到最早的提問所屬的任務；沒有或不合法的任務 id 時到任務清單", () => {

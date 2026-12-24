@@ -1628,7 +1628,7 @@ async function handleApi(req, res, url) {
   }
   if (path === "/api/system/restart/status") {
     const { acts: _, ...r } = state.restart;
-    return send(res, 200, { needed: state.startNeeded, ...r });
+    return send(res, 200, { needed: state.startNeeded, updated: false, ...r });
   }
   if (path === "/api/system/restart" && method === "POST") {
     const b = await readBody(req);

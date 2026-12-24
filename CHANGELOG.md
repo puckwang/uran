@@ -15,6 +15,7 @@
 
 ### Added
 - GitHub connector：agent 以 `github:<owner>/<repo>` clone、push、開 PR，由 uran 以你的 GitHub App 執行，agent 拿不到 token。分支規則、秘密掃描與 CI 的核准同 GitLab；公開的 repo 預設每次 push、開 PR 都要核准 (`github.public_repos`)。設定見 [docs/github](docs/github/README.md)
+- uran 已換成新版而執行中的還是舊版時 (例如有回合執行中就執行了 `uran start`)，WebUI 的鈴鐺、系統頁與設定頁會說明，可以直接「套用並重啟」，不必再到終端機執行 `uran start`
 - WebUI「流程」頁：在畫布上自訂 Agent 的工作流程，由 uran 依序執行
     - 可以接續、退回重做、讓幾個 Agent 投票、分頭進行，或停下來等你確認；附 4 種範本
     - 執行時看每一步的狀態與結果，可以停止、繼續、跳到別的步驟，或只改這一次的流程
@@ -26,6 +27,7 @@
 ### Changed
 - 改設定後只重啟必要的部分：多數設定 (`gitlab.*`、`github.*`、Secret 的值、登入時限、agent 容器的資源與套件、資料庫) 由執行中的 core daemon 直接換上，不中斷對話、Thread 與任務。connector 的開關與網址、WebUI 的開關與網址、`workspace`、`engine` 與換版仍要重啟；WebUI 分成「套用」與「套用並重啟」
 - 開關資料庫、GitLab 或 GitHub connector 時，不再重建其他服務：agent 的對外連線不中斷，WebUI 不登出
+- WebUI 舊畫面的提示改為「這是舊版畫面，請重新整理」並更明顯；一直開著、停在登入畫面的視窗也會提示，不必先操作
 - WebUI 設定：選到會降低防護的值時，欄位下方直接顯示後果，改回來就消失
 - WebUI 的 Agent 頁：「關掉的內建 tool」改成「可用的內建 tool」，勾選代表可以用；設定檔仍存 `disabled_tools`
 - WebUI 的核准與拒絕按鈕在總覽、看全文與回覆的對話框也用中性色，高風險的核准為紅框，與核准頁相同

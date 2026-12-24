@@ -354,9 +354,19 @@ fn store(home: &Home, r: &Record) -> Result<()> {
     home::write_atomic(&home.path(RESULT_FILE), &text)
 }
 
+/// 這個程序是 daemon 啟動的 `uran start` (見 [`RESULT_ENV`])
+pub fn launched() -> bool {
+    std::env::var_os(RESULT_ENV).is_some()
+}
+
+/// 使用者從 WebUI 選擇了重啟 (不是只換設定)：執行中的回合已等完，或同意中斷
+pub fn chosen() -> bool {
+    launched() && std::env::var_os(reload::ONLY_ENV).is_none()
+}
+
 /// 由 daemon 啟動的 `uran start` (見 [`RESULT_ENV`]) 開始時記下自己的 pid：新的 daemon 據此知道它還沒結束
 pub fn begin(home: &Home) {
-    if std::env::var_os(RESULT_ENV).is_none() {
+    if !launched() {
         return;
     }
     if let Some(mut r) = load(home).filter(|r| r.state == Outcome::Running) {
@@ -368,7 +378,7 @@ pub fn begin(home: &Home) {
 
 /// `uran start` 結束時 (只有 daemon 啟動的，見 [`RESULT_ENV`])：記下結果，給新的或沒被換掉的 daemon 顯示
 pub fn finish(home: &Home, result: &Result<()>) {
-    if std::env::var_os(RESULT_ENV).is_some() {
+    if launched() {
         settle(home, result.as_ref().err().map(|e| e.0.as_str()));
     }
 }
@@ -560,7 +570,7 @@ fn drop_unneeded(home: &Home) {
     let Ok(cfg) = Config::load_readonly(home) else {
         return;
     };
-    if !daemon::start_needed(home, &cfg) {
+    if !daemon::restart_needed(home, &cfg) {
         if gate().cancel().is_ok() {
             dlog!("restart: no longer needed (the settings were changed back)");
         }
@@ -732,13 +742,14 @@ pub fn in_progress(home: &Home) -> bool {
 /// `system.restart_status`
 pub fn status(ctx: &Context, mask: &Masker) -> OpResult {
     let plan = gate().plan();
-    // 設定檔改壞時仍要看得到等待中的重啟，才能取消
+    let updated = daemon::binary_replaced();
+    // 設定檔改壞時仍要看得到等待中的重啟，才能取消；新版可能已遷移設定，舊的 daemon 讀不了，仍要能換版
     let cfg = match load_cfg(ctx) {
         Ok(c) => Some(c),
-        Err(_) if plan.is_some() => None,
+        Err(_) if plan.is_some() || updated => None,
         Err(e) => return Err(e),
     };
-    let needed = cfg.as_ref().is_none_or(|c| daemon::start_needed(&ctx.home, c));
+    let needed = updated || cfg.as_ref().is_none_or(|c| daemon::start_needed(&ctx.home, c));
     let rec = load(&ctx.home);
     // 新的 daemon 已啟動，`uran start` 還在收尾
     let running = plan.is_some_and(|p| p.running) || rec.as_ref().is_some_and(running);
@@ -765,12 +776,13 @@ pub fn status(ctx: &Context, mask: &Masker) -> OpResult {
     let reload = needed && cfg.as_ref().is_some_and(|c| daemon::reloads(&ctx.home, c));
     to_value(RestartView {
         needed,
+        updated,
         // 進行中的以按下時的為準：`uran start` 換完設定之後就不再是待套用
         restart: plan.map_or(needed && !reload, |p| !p.reload),
         phase,
         turns: turns(&ctx.home) as u32,
         // 執行檔換過：新版的 image 與服務都可能不同
-        services: needed && (daemon::binary_replaced() || cfg.as_ref().is_none_or(|c| rebuilds_services(ctx, c))),
+        services: needed && (updated || cfg.as_ref().is_none_or(|c| rebuilds_services(ctx, c))),
         web: needed && cfg.is_some_and(|c| moves_web(ctx, &c)),
         last,
     })
@@ -813,18 +825,23 @@ pub fn act(ctx: &Context, actor: &Username, a: &RestartAct) -> OpResult {
         .map_err(internal)?;
         return Ok(json!({}));
     }
-    let cfg = load_cfg(ctx)?;
-    if cfg.pending_migration.is_some() {
+    let cfg = match load_cfg(ctx) {
+        Ok(c) => Some(c),
+        // 新版已遷移設定，這個 daemon 讀不了：由新版的 `uran start` 檢查設定
+        Err(_) if daemon::binary_replaced() => None,
+        Err(e) => return Err(e),
+    };
+    if cfg.as_ref().is_some_and(|c| c.pending_migration.is_some()) {
         return Err("settings.toml needs a confirmed migration first; run `uran config migrate --yes`".into());
     }
-    if gate().plan().is_none() && !daemon::start_needed(&ctx.home, &cfg) {
+    if gate().plan().is_none() && cfg.as_ref().is_some_and(|c| !daemon::restart_needed(&ctx.home, c)) {
         return Err("no settings are waiting for a restart".into());
     }
     if gate().plan().is_some_and(|p| p.running) {
         return Err("a restart is already running".into());
     }
     let now = a.action == RestartDo::Now;
-    let reload = daemon::reloads(&ctx.home, &cfg);
+    let reload = cfg.is_some_and(|c| daemon::reloads(&ctx.home, &c));
     let mode = match (reload, now) {
         (true, _) => "reload",
         (_, true) => "now",
@@ -1004,6 +1021,55 @@ mod tests {
         drop(pass);
         assert!(g.take_idle(|| false).unwrap().auto);
         assert!(g.enter().is_none());
+    }
+
+    /// uran 換了新版而 daemon 還是舊的：設定沒變也列出、可以重啟，等待時不因此取消；不自動重啟
+    #[test]
+    fn a_replaced_binary_can_be_applied() {
+        let auto = Config {
+            auto_restart: true,
+            ..Config::default()
+        };
+        let (_t, c) = setup(auto.clone(), &auto);
+        let v = view(&c);
+        assert_eq!((&v["needed"], &v["updated"]), (&json!(false), &json!(false)));
+        let kinds = || -> Vec<String> {
+            let v = super::super::web_admin::pending(&c).unwrap();
+            let kind = |p: &Value| p["kind"].as_str().unwrap().to_string();
+            v.as_array().unwrap().iter().map(kind).collect()
+        };
+        assert!(!kinds().contains(&"uran_restart".to_string()));
+
+        daemon::REPLACED_FOR_TEST.set(true);
+        let v = view(&c);
+        assert_eq!(
+            (&v["needed"], &v["updated"], &v["restart"], &v["services"]),
+            (&json!(true), &json!(true), &json!(true), &json!(true))
+        );
+        assert!(kinds().contains(&"uran_restart".to_string()));
+        assert_eq!(wanted(&c), None, "never automatic");
+        let r = call(&c, "system.restart", r#"{"action":"wait"}"#);
+        assert_eq!(r["result"], json!({}), "{r}");
+        drop_unneeded(&c.home);
+        assert!(gate().plan().is_some());
+        // 設定也改了：只列一項
+        changed().save(&c.home).unwrap();
+        assert!(!kinds().contains(&"start_needed".to_string()));
+        gate().open();
+
+        // 新版已遷移 settings.toml，舊的 daemon 讀不了：仍列出、可以重啟；沒有換版時照舊回錯誤
+        std::fs::write(c.path("settings.toml"), "config_version = 999999999999\n").unwrap();
+        assert!(Config::load_readonly(&c.home).is_err());
+        let v = view(&c);
+        assert_eq!((&v["needed"], &v["restart"]), (&json!(true), &json!(true)));
+        assert_eq!(kinds(), ["uran_restart"]);
+        let r = call(&c, "system.restart", r#"{"action":"now"}"#);
+        assert_eq!(r["result"], json!({}), "{r}");
+        gate().open();
+        daemon::REPLACED_FOR_TEST.set(false);
+        assert!(call(&c, "system.restart_status", "{}")["error"].is_string());
+        assert!(call(&c, "system.restart", r#"{"action":"now"}"#)["error"].is_string());
+        assert_eq!(gate().plan(), None);
     }
 
     /// 不必重啟的設定：不論選哪個動作都直接換上，不擋回合與 GitLab 的寫入；按下後才改成要重啟的，仍要重新決定

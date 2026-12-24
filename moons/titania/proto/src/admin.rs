@@ -571,8 +571,11 @@ pub struct RestartLast {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RestartView {
-    /// 有設定還沒套用
+    /// 有設定或新版的 uran 還沒套用
     pub needed: bool,
+    /// uran 已換成新版，執行中的還是舊版 (舊版 core 沒有)
+    #[serde(default)]
+    pub updated: bool,
     /// 要重啟 core daemon 才能套用 (中斷執行中的回合)；`false` 為直接換上
     pub restart: bool,
     pub phase: RestartPhase,
@@ -677,7 +680,7 @@ pub struct TermsView {
     pub message: Option<String>,
 }
 
-/// 待處理項目 (頂列的鈴鐺) (`pending.list`；`kind`：`image_stale`、`claude_code_update`、`uran_update` (有新版)、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review`、`start_needed`、`web_cert_expiring` (自備憑證剩下的天數)、`web_cert_expired`、`decoy` (鎖住的 Environment 數)、`questions` (agent 等待回答的提問數)、`drafts` (MR 上等待送出的 bot draft note 數))
+/// 待處理項目 (頂列的鈴鐺) (`pending.list`；`kind`：`image_stale`、`claude_code_update`、`uran_update` (有新版)、`uran_restart` (已換成新版，還沒重啟)、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review`、`start_needed`、`web_cert_expiring` (自備憑證剩下的天數)、`web_cert_expired`、`decoy` (鎖住的 Environment 數)、`questions` (agent 等待回答的提問數)、`drafts` (MR 上等待送出的 bot draft note 數))
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PendingItem {

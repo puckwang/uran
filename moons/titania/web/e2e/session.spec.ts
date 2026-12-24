@@ -156,7 +156,7 @@ test("render 例外：只有內容區顯示錯誤，換頁後恢復", async ({ p
   await page.route("**/api/usage?*", (r) => r.fulfill({ json: { sessions: [{}] } }));
   await page.goto("/#/usage");
   await expect(page.getByText("畫面發生錯誤")).toBeVisible();
-  await expect(page.getByRole("button", { name: "重新載入" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "重新整理" })).toBeVisible();
   await expect(page.getByRole("button", { name: "使用者選單" })).toBeVisible();
   await page.goto("/#/tasks");
   await expect(page.getByRole("heading", { name: "任務", exact: true })).toBeVisible();
