@@ -3,8 +3,8 @@
 # 只解析原始碼 (ast-grep 與 uran 內建的規則)，不執行 repo 的程式。規格見 docs/code-analysis.md。
 set -euo pipefail
 
-CATEGORIES=(eval process http net file deserialize sql xss redirect xml ldap regex proto crypto config memory)
-# 沒有規則的程式語言與樣板的副檔名 (規則在 rules/)
+CATEGORIES=(eval process http net file deserialize sql xss redirect xml ldap regex proto crypto config memory supply secret hidden)
+# 沒有專屬規則的程式語言與樣板的副檔名 (規則在 rules/；shell 只有 eval 與下載後執行)
 NO_RULES="c cc cpp cxx h hh hpp hxx m mm go java kt kts scala groovy clj php phtml rb erb swift dart ex exs erl hs lua pl pm r jl zig nim fs vb cshtml razor vue svelte astro sh bash zsh ps1 psm1"
 MAX_HITS=500
 MAX_SNIPPET=120
@@ -53,12 +53,14 @@ path=${path:-.}
 # 以 - 開頭的值會被 git、ast-grep 當成選項
 [[ $path != -* ]] || die "path must not start with -"
 [[ -e $path ]] || die "no such file or directory: $path"
-# --diff 的檔名是相對於目前目錄：絕對路徑與目錄以外的會對不上，`sub/../x`、`a//b` 先正規化
-if ((diff)); then
-	[[ $path != /* ]] || die "--diff needs a relative path"
+# 正規化 (`sub/../x`、`a//b`、`./.`)：ast-grep、git 與文字比對的檔名要一致，--diff 與遮蔽才對得上
+if [[ $path == /* ]]; then
+	((diff == 0)) || die "--diff needs a relative path"
+	path=$(realpath -s -- "$path")
+else
 	path=$(realpath -s --relative-to=. -- "$path")
-	[[ $path != .. && $path != ../* ]] || die "--diff needs a path inside the current directory"
-	[[ $path == . ]] || path=./$path
+	((diff == 0)) || [[ $path != .. && $path != ../* ]] || die "--diff needs a path inside the current directory"
+	[[ $path == . || $path == .. || $path == ../* ]] || path=./$path
 fi
 # 類別一律依固定順序，重複的只留一個
 cats=()
@@ -117,14 +119,14 @@ scan --inspect entity "$path" >"$tmp/hits" 2>"$tmp/log" || {
 	cat "$tmp/log" >&2
 	die "ast-grep failed"
 }
+sed -n 's/^sg: entity|file|\(.*\): language=.*/\1/p' "$tmp/log" | tr '\n' '\0' >"$tmp/scanned"
 
 # repo 的內容可以讓 ast-grep 漏掉檔案或結果；這些檔案改以複本再掃一次：
 # - `ast-grep-ignore` 註解會隱藏結果：換成等長的文字
 # - 不是 UTF-8 的檔案整個略過：UTF-16 轉碼，其他把非 ASCII 的位元組換成 `?` (行號不變)
 # - 已追蹤卻列在 .gitignore 的檔案
 {
-	sed -n 's/^sg: entity|file|\(.*\): language=.*/\1/p' "$tmp/log" | tr '\n' '\0' |
-		{ xargs -0r grep -lZFs -e ast-grep-ignore -- || true; }
+	xargs -0r grep -lZFs -e ast-grep-ignore -- <"$tmp/scanned" || true
 	sed -n 's/^sg: entity|file|\(.*\): skipped=.*/\1/p' "$tmp/log" | tr '\n' '\0'
 	if [[ -d $path ]]; then
 		{ git -C "$path" ls-files -ciz --exclude-standard 2>/dev/null || true; } |
@@ -155,18 +157,120 @@ if ((n)); then
 fi
 touch "$tmp/names"
 
-# 沒有規則的程式語言：以副檔名計數，不讓全部是 0 看起來像掃描過 (--diff 時只算有變更的檔案)。
-# 依 .gitignore 略過未追蹤的檔案；不在 git repo 時算全部 (node_modules 除外)
-files() {
+# 指定的目錄本身是否被 .gitignore 排除 (check-ignore 不支援 --literal-pathspecs)
+ignored() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$path" check-ignore -q . 2>/dev/null; }
+
+# 掃描範圍內的檔案，以 NUL 分隔 (--diff 時只有變更的檔案)。依 .gitignore 略過未追蹤的檔案，但不漏掉 ast-grep 掃過的
+# (例如巢狀的 repo)；指定的目錄本身被 ignore 或不在 git repo 時算全部 (node_modules 除外)
+{
 	if ((diff)); then
 		jq -j 'keys[] | . + "\u0000"' "$changed"
 	elif [[ ! -d $path ]]; then
 		printf '%s\0' "$path"
-	elif ! git -C "$path" ls-files -coz --exclude-standard 2>/dev/null; then
+	elif git -C "$path" rev-parse --is-inside-work-tree >/dev/null 2>&1 && ! ignored; then
+		git -C "$path" ls-files -coz --exclude-standard |
+			while IFS= read -r -d '' f; do printf '%s\0' "${path%/}/$f"; done
+		cat "$tmp/scanned"
+	else
 		find "$path" \( -name .git -o -name node_modules \) -prune -o -type f -print0
 	fi
+} | LC_ALL=C sed -z 's/^\(\.\/\)*//; s/^[^/]/.\/&/' | LC_ALL=C sort -zu >"$tmp/files"
+
+# 文字比對 (不分語言)：看不見的字元、寫死的秘密、下載後直接執行。以位元組比對，不跟隨 symlink；UTF-16 改以轉碼的複本比對。
+# binary 以副檔名略過 (不看內容：程式碼中放一個 NUL 不能讓整個檔案不檢查)
+declare -A utf16=()
+while IFS= read -r -d '' f; do
+	case $(head -c 2 -- "$f" | od -An -tx1 | tr -d ' ') in
+	fffe | feff) utf16[$f]=1 ;;
+	esac
+done < <(LC_ALL=C xargs -0r grep -laZsP -d skip -e '^(\xFF\xFE|\xFE\xFF)' -- <"$tmp/files" || true)
+mkdir "$tmp/utf16"
+: >"$tmp/utf16-names"
+for l in all scripts docker plain code; do : >"$tmp/$l"; done
+n=0
+while IFS= read -r -d '' f; do
+	[[ -f $f && ! -L $f ]] || continue
+	name=${f##*/}
+	name=${name,,}
+	case $name in
+	*.png | *.jpg | *.jpeg | *.gif | *.webp | *.avif | *.ico | *.bmp | *.icns | *.woff | *.woff2 | *.ttf | *.otf | *.eot | *.pdf | \
+		*.zip | *.gz | *.tgz | *.bz2 | *.xz | *.zst | *.7z | *.jar | *.nupkg | *.dll | *.exe | *.so | *.dylib | *.a | *.o | *.wasm | \
+		*.bin | *.db | *.sqlite | *.pyc | *.class | *.mp3 | *.mp4 | *.mov | *.wav | *.pfx | *.p12 | *.der) continue ;;
+	esac
+	if [[ -n ${utf16[$f]:-} ]]; then
+		printf '%s\0' "$f" >>"$tmp/utf16-names"
+		iconv -c -f UTF-16 -t UTF-8 -- "$f" >"$tmp/utf16/$n" || true
+		f=$tmp/utf16/$n n=$((n + 1))
+	fi
+	printf '%s\0' "$f" >&3
+	case $name in
+	*.md | *.lock | *-lock.json | *-lock.yaml | *.min.js | *.min.css | *.map | *.svg) continue ;;
+	dockerfile* | containerfile* | *.dockerfile) printf '%s\0' "$f" | tee -a "$tmp/docker" "$tmp/plain" >&4 ;;
+	*.sh | *.bash | *.zsh | *.yml | *.yaml | makefile | *.mk) printf '%s\0' "$f" | tee -a "$tmp/plain" >&4 ;;
+	package.json) printf '%s\0' "$f" >&4 ;;
+	.env* | *.env | *.ini | *.cfg | *.conf | *.properties | .npmrc | .pypirc) printf '%s\0' "$f" >>"$tmp/plain" ;;
+	*)
+		# 沒有副檔名的 script (例如 git hook) 以第一行判斷
+		first=
+		IFS= read -r -n 200 first <"$f" 2>/dev/null || true
+		[[ $first != '#!'*sh* ]] || printf '%s\0' "$f" | tee -a "$tmp/plain" >&4
+		;;
+	esac
+	printf '%s\0' "$f" >&5
+done <"$tmp/files" 3>"$tmp/all" 4>"$tmp/scripts" 5>"$tmp/code"
+# find_lines <檔案清單> <PCRE>：`檔名\0行號:內容`。有錯誤訊息時失敗 (fail closed)
+find_lines() {
+	{ LC_ALL=C xargs -0r grep -HnaZP -e "$2" -- <"$tmp/$1" || true; } 2>"$tmp/log"
+	if [[ -s $tmp/log ]]; then
+		head -n 5 "$tmp/log" >&2
+		die "grep failed"
+	fi
 }
-norules=$(files | tr '\0' '\n' | awk -v exts="$NO_RULES" '
+# add <類別> <jq 程式>：把 find_lines 的結果 (每筆 {f, n, t}) 轉成和 ast-grep 相同的欄位
+add() {
+	jq -nRc --arg id "$1-text" --arg dir "$tmp/utf16/" --rawfile names "$tmp/utf16-names" "
+		def hits: inputs | split(\"\u0000\") | select(length > 1) | .[0] as \$f | (.[1:] | join(\"\u0000\"))
+			| (index(\":\")) as \$i | {f: \$f, n: (.[:\$i] | tonumber), t: (.[\$i + 1:] | rtrimstr(\"\r\"))};
+		(\$names | split(\"\u0000\")) as \$names | $2
+		| {ruleId: \$id, file: (.f | if startswith(\$dir) then \$names[ltrimstr(\$dir) | tonumber] else . end),
+			range: {start: {line: (.n - 1)}, end: {line: ((.e // .n) - 1)}}, lines: .t[:2000]}" >>"$tmp/hits"
+}
+text() { find_lines "$2" "$3" >"$tmp/lines" && add "$1" hits <"$tmp/lines"; }
+# bidi 控制、零寬空白、tag 字元、variation selector (連續多個，或 emoji 不用的)、行中的 BOM 等 (emoji 用的 U+200C、U+200D 不列)
+text hidden all '\xE2\x80[\x8B\x8E\x8F\xAA-\xAE]|\xE2\x81[\xA0-\xA4\xA6-\xAF]|\xF3\xA0[\x80\x81\x84-\x87][\x80-\xBF]|(\xEF\xB8[\x80-\x8F]){2}|\xC2\xAD|\xD8\x9C|\xE1\x85[\x9F\xA0]|\xE1\xA0\x8E|\xE3\x85\xA4|\xEF\xBE\xA0|.\xEF\xBB\xBF'
+# 下載後直接執行、沒有 checksum 的 ADD。先接回分成幾行的指令 (`\` 或 `|` 結尾、`|` 開頭；YAML 的 `run: |` 不是)，不列 # 開頭的註解
+LC_ALL=C xargs -0r grep -lZaisE -e 'curl|wget' -- <"$tmp/scripts" >"$tmp/downloads" || true
+find_lines downloads '^' >"$tmp/lines"
+find_lines docker '^' >>"$tmp/lines"
+add supply '
+	"(sudo\\s+(-\\S+\\s+)*)?(/?\\S{0,80}/)?(env\\s+(-\\S+\\s+)*)?(\\w+=\\S*\\s+)*(/\\S{1,80}/)?((ba|z|da|k)?sh\\b|(python[\\d.]*|node|perl|ruby|php)\\b(?!\\s+-\\w*[cemnpr]))" as $sh
+	| ("\\b(curl|wget)\\b[^;]{0,1000}?(?<!\\|)\\|&?\\s*" + $sh
+		+ "|\\b((ba|z|da|k)?sh|source|\\.)\\s+(-\\w+\\s+)*<\\(\\s*(curl|wget)\\b|^\\s*\\.\\s+<\\(\\s*(curl|wget)\\b"
+		+ "|\\b((ba|z|da|k)?sh\\s+(-\\w+\\s+)+|eval\\s+)[\"\u0027]?(\\$\\(|`)\\s*(curl|wget)\\b"
+		+ "|^\\s*(?i:(onbuild\\s+)?add)\\s+(?!.*--checksum=).*https?://") as $re
+	| foreach (hits, null) as $l ({};
+		if $l == null then .out = .cur | .cur = null
+		elif .cur == null or .cur.f != $l.f then .out = .cur | .cur = $l
+		elif (.cur.t | length) < 10000 and (.cur.t | test("^\\s*#") | not)
+			and ((.cur.t | test("\\\\\\s*$|\\|\\s*$") and (test("(:|^\\s*-)\\s*\\|\\s*$") | not)) or ($l.t | test("^\\s*\\|(?!\\|)")))
+		then .out = null | .cur.e = $l.n
+			| if $l.t | test("^\\s*#") then . else .cur.t = (.cur.t | sub("\\\\\\s*$"; " ")) + ($l.t | sub("^\\s+"; "")) end
+		else .out = .cur | .cur = $l end;
+		.out | values)
+	| select(.t | test("^\\s*#") | not) | select(.t | test($re))' <"$tmp/lines"
+# shell 的 eval (不用 ast-grep 解析 shell：刻意寫的長 pipeline 會讓它用完記憶體)
+text eval plain '^(?!\s*#)(.{0,2000}[;&|({`]|\s*(-\s+)?(run:\s+)?)\s*((then|do|else|if|while|!)\s+)*(builtin\s+|command\s+)?eval\s'
+# 名稱像密碼的欄位等於含字母與數字的字串常值 (佔位文字不列)，以及 token、私鑰的形狀
+# 接在後面的字表示它不是值的欄位 (tokenUrl、secretName) 時不列
+NAME='(?i:passw(or)?d|passphrase|secret|token|(api|access|private|secret|signing|encryption)[_-]?key|credentials?)(?!\w{0,40}?(?i:ur[li]|path|file|names?|type|ids?|field|header|prefix|length|label|class|count|limit|env|ref)\b)[\w.-]{0,40}'
+VALUE='(?![^"'\''`\s]{0,200}(?i:example|changeme|your[_-]|xxxx|placeholder))(?![^"'\''`\s]{0,200}(\$[{(]|\{\{|\{\w*\}))(?!\$[A-Za-z_]|<[^>]*>)(?=[^"'\''`\s]{0,200}[0-9])(?=[^"'\''`\s]{0,200}[A-Za-z])'
+text secret code "$NAME[\"'\`]?\]?\s*(:[^=;\"'\`]{1,60}=|:?=|=>|:)\s*([a-z]{1,2})?[\"'\`]$VALUE[^\"'\`\s\\\\]{8,}[\"'\`]"
+# 沒有引號的值：.env、YAML、shell、Dockerfile 等
+text secret plain "(^|[\s;&,{])[\w.-]{0,60}$NAME(\s*:\s+|\s*=\s*)$VALUE[^\"'\`\s\\\\\$*&|>{\[(!%<#][^\"'\`\s\\\\,()]{7,}|^\s*(?i:env|arg)\s+\w{0,60}$NAME\s+[\"']?$VALUE[^\"'\`\s\\\\]{8,}"
+text secret all '-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----([^"'\''`]|$)|\b(glpat-|sk-ant-|xox[abprs]-)[\w-]{20}|\bgh[pousr]_[A-Za-z0-9]{30}|\bgithub_pat_\w{22}|\bA[KS]IA[0-9A-Z]{16}\b'
+
+# 沒有規則的程式語言：以副檔名計數，不讓全部是 0 看起來像掃描過
+norules=$(tr '\0' '\n' <"$tmp/files" | awk -v exts="$NO_RULES" '
 	BEGIN { n = split(exts, e, " "); for (i = 1; i <= n; i++) known[e[i]] = 1 }
 	{ sub(/.*\//, ""); if (sub(/.*\./, "")) { x = tolower($0); if (x in known) count[x]++ } }
 	END { for (i = 1; i <= n; i++) if (e[i] in count) { printf "%s%s %d", sep, e[i], count[e[i]]; sep = ", " } }')
@@ -180,25 +284,41 @@ jq -rn \
 		--argjson max "$MAX_HITS" \
 		--argjson snip "$MAX_SNIPPET" \
 		--args '
-		# 控制字元換成 U+FFFD (檔名與程式碼都可能含有)
-		def clean: gsub("[\u0000-\u001f\u007f-\u009f]"; "�");
-		($ARGS.positional) as $cats
-		| ($names | split("\u0000")) as $names
+		# 控制字元換成 U+FFFD，看不見的字元寫成 <U+202E> (檔名與程式碼都可能含有)
+		def hex: if . > 15 then (. / 16 | floor | hex) + (. % 16 | hex) else "0123456789ABCDEF"[.:. + 1] end;
+		def clean: gsub("[\u0000-\u001f\u007f-\u009f]"; "�")
+			| gsub("(?<c>[\u200b\u200e\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\u00ad\u061c\u115f\u1160\u180e\u3164\ufe00-\ufe0f\ufeff\uffa0\udb40\udc00-\udb40\udc7f\udb40\udd00-\udb40\uddef])"; "<U+\(.c | explode[0] | hex)>");
+		# 寫死的秘密只顯示欄位名稱，不顯示值
+		def mask: sub("^(?<k>\\s*(env|arg)\\s+\\S+\\s).*$"; "\(.k)…"; "i") | sub("(?<k>[=:>(]\\s*[\"\u0027`]?)\\S.*$"; "\(.k)…") | gsub("[A-Za-z0-9_+/-]{20,}"; "…");
+		def counts($hits): [$ARGS.positional[] as $c | "\($c) \([$hits[] | select(.cat == $c)] | length)"] | join(", ");
+		($names | split("\u0000")) as $names
+		| $ARGS.positional as $cats
 		| [(inputs, ($more[] | .file |= $names[(ltrimstr("./") | split(".")[0] | tonumber) - 1]
 				| .lines |= gsub("ast_grep-ignore"; "ast-grep-ignore")))
+			| (if .ruleId == "testcode-rust" then .lines = "-" else . end)
 			| {cat: (.ruleId | split("-")[0]), file: (.file | ltrimstr("./")),
 			   start: (.range.start.line + 1), end: (.range.end.line + 1),
-			   code: (.lines | split("\n")[0] | sub("^\\s+"; ""))}
-			| select(.cat as $c | $cats | index($c))
+			   joined: (.ruleId == "supply-text"), # 片段含接回的每一行
+			   code: (.lines | split("\n")[0] | sub("^\\s+"; ""))}] as $all
+		# 測試程式：路徑或檔名，或 Rust 的 #[cfg(test)] module
+		| (reduce ($all[] | select(.cat == "testcode")) as $r ({}; .[$r.file] += [[$r.start, $r.end]])) as $ranges
+		| (reduce ($all[] | select(.cat == "secret")) as $r ({}; .["\($r.file)\u0000\($r.start)"] = true)) as $masked
+		| [$all[] | select(.cat as $c | $cats | index($c))
 			| select($diff == 0 or (.file as $f | .start as $s | .end as $e
 				| any(($changed[0][$f] // [])[]; .[0] <= $e and .[1] >= $s)))]
 		| unique_by([.file, .start, .cat])
 		| sort_by([.file, .start, (.cat as $c | $cats | index($c))])
-		| . as $hits
-		| "uran-sinks: " + ([$cats[] as $c | "\($c) \([$hits[] | select(.cat == $c)] | length)"] | join(", ")),
-		  ($hits[:$max][] | "[\(.cat)] \(.file | clean):\(.start)  \(.code | clean | .[:$snip])"),
+		| map(.code |= .[:2000] | if .file as $f | any(range(.start; if .joined then .end + 1 else .start + 1 end); $masked["\($f)\u0000\(.)"]) then .code |= mask else . end
+			| .test = ((.file | test("(^|/)(tests?|__tests__|specs?|e2e|testdata|fixtures)/|(^|/)(test_[^/]*|conftest)\\.py$|[._](test|spec)\\.[^./]+$|[a-z0-9]Tests?\\.cs$"))
+				or (.start as $s | any(($ranges[.file] // [])[]; .[0] <= $s and $s <= .[1]))))
+		| sort_by(.test) as $hits
+		| def line: "[\(.cat)] \(.file | clean):\(.start)  \(.code | clean | .[:$snip])";
+		  "uran-sinks: " + counts([$hits[] | select(.test | not)]),
+		  ($hits[:$max][] | select(.test | not) | line),
+		  (if any($hits[]; .test) then "uran-sinks: in test code: " + counts([$hits[] | select(.test)]) else empty end),
+		  ($hits[:$max][] | select(.test) | line),
 		  (if ($hits | length) > $max then "uran-sinks: \(($hits | length) - $max) more not shown" else empty end),
 		  ([$skipped[] | $names[. - 1] | ltrimstr("./") | select($diff == 0 or $changed[0][.])] | unique
 			| .[:$max][] | "uran-sinks: not scanned (skipped by ast-grep, e.g. too large): \(. | clean)")
 		' "${cats[@]}" <"$tmp/hits"
-[[ -z $norules ]] || echo "uran-sinks: no rules for these files (not scanned; review them yourself): $norules"
+[[ -z $norules ]] || echo "uran-sinks: no language rules for these files (review them yourself): $norules"

@@ -228,3 +228,121 @@ rule:
       all:
         - has: { field: left, regex: '(^|\.)(verify|verify_ssl|check_hostname)$' }
         - has: { field: right, kind: 'false' }
+---
+# 樣板字串當程式執行 (SSTI)
+id: eval-python-template
+language: Python
+rule:
+  kind: call
+  has: { field: function, regex: '(^|\.)(render_template_string|from_string)$|^(jinja2\.)?Template$' }
+---
+id: process-python-more
+language: Python
+rule:
+  any:
+    - kind: call
+      has: { field: function, regex: '(^|\.)create_subprocess_(shell|exec)$|^pty\.spawn$' }
+    - kind: import_from_statement
+      all:
+        - has: { field: module_name, regex: '^(asyncio|pty)$' }
+        - has: { regex: '^(create_subprocess_shell|create_subprocess_exec|spawn)(\s+as\s+\w+)?$' }
+---
+# 刪除、搬移、改權限、寫入、解壓縮 (tar slip)、可預測的暫存檔，以及把檔案送給 client
+id: file-python-more
+language: Python
+rule:
+  any:
+    - kind: call
+      has: { field: function, regex: '^os\.(remove|unlink|rename|replace|rmdir|removedirs|mkdir|makedirs|chmod|chown|symlink|link)$|^shutil\.(rmtree|copy|copy2|copyfile|copytree|move|unpack_archive)$|\.(write_text|write_bytes|extractall)$|(^|\.)(mktemp|send_file|FileResponse)$' }
+    - kind: import_from_statement
+      all:
+        - has: { field: module_name, regex: '^(os|shutil|tempfile)$' }
+        - has: { regex: '^(remove|unlink|rename|replace|removedirs|chmod|chown|symlink|rmtree|copyfile|copytree|move|unpack_archive|mktemp)(\s+as\s+\w+)?$' }
+---
+# 載入檔案時會執行其中的程式
+id: deserialize-python-model
+language: Python
+rule:
+  any:
+    - kind: call
+      all:
+        - has: { field: function, regex: '^torch\.load$' }
+        - not: { has: { field: arguments, has: { kind: keyword_argument, regex: '^weights_only\s*=\s*True$' } } }
+    - kind: call
+      has: { field: function, regex: '^joblib\.load$|(^|\.)read_pickle$|^jsonpickle\.decode$' }
+    - kind: keyword_argument
+      regex: '^allow_pickle\s*=\s*True$'
+---
+# 查詢文字先組進變數；只填入全大寫的常數不列
+id: sql-python-text
+language: Python
+rule:
+  any:
+    - { kind: string, has: { kind: interpolation, not: { regex: '^\{[A-Z][A-Z0-9_]*\}$' } }, regex: &sql '(?is)^\(?\s*\w{0,2}["'']+\s*(select\s.+\bfrom\s|insert\s+into\s|update\s.+\bset\s|delete\s+from\s)' }
+    # 相鄰的字串：關鍵字與變數可以在不同段
+    - { kind: concatenated_string, regex: *sql, has: { kind: string, has: { kind: interpolation, not: { regex: '^\{[A-Z][A-Z0-9_]*\}$' } } } }
+    - { kind: binary_operator, regex: *sql, has: { field: operator, regex: '^[+%]$' }, not: { inside: { kind: binary_operator } } }
+    - { kind: call, regex: *sql, has: { field: function, kind: attribute, regex: '\.format$' } }
+---
+# open redirect：目的地是常值或 url_for(...) 的不列
+id: redirect-python
+language: Python
+rule:
+  kind: call
+  all:
+    - has: { field: function, regex: '(^|\.)(redirect|HttpResponseRedirect|HttpResponsePermanentRedirect|RedirectResponse)$' }
+    - has:
+        field: arguments
+        has:
+          nthChild: 1
+          not: { any: [{ kind: string, not: { has: { kind: interpolation } } }, { kind: call, has: { field: function, regex: '(^|\.)(url_for|reverse)$' } }] }
+---
+# 標準函式庫與 lxml 解析 XML (XXE、entity 膨脹)，XPath 以組出來的字串查詢；defusedxml 不列
+id: xml-python
+language: Python
+rule:
+  any:
+    - kind: call
+      has: { field: function, regex: '^(ET|ElementTree|etree|xml\.etree\.(c)?ElementTree|lxml\.etree)\.(parse|fromstring|iterparse|XML|XMLParser)$|(^|\.)(minidom|pulldom|sax)\.(parse|parseString|make_parser)$' }
+    - kind: call
+      all:
+        - has: { field: function, regex: '\.xpath$' }
+        - has: { field: arguments, has: { nthChild: 1, any: [{ kind: string, has: { kind: interpolation } }, { kind: binary_operator }] } }
+---
+# 以變數或組出來的字串建立 regex；全大寫的常數不算
+id: regex-python
+language: Python
+rule:
+  kind: call
+  all:
+    - has: { field: function, regex: '^re\.(compile|match|fullmatch|search|sub|subn|split|findall|finditer)$' }
+    - has:
+        field: arguments
+        has:
+          nthChild: 1
+          not: { any: [{ kind: string, not: { has: { kind: interpolation } } }, { kind: concatenated_string, not: { has: { stopBy: end, kind: interpolation } } }, { kind: identifier, regex: '^_?[A-Z][A-Z0-9_]*$' }] }
+---
+# 可預測的亂數
+id: crypto-python-random
+language: Python
+rule:
+  kind: call
+  has: { field: function, regex: '^random\.(random|randint|randrange|choice|choices|getrandbits)$' }
+---
+# 關掉的安全檢查：JWT 簽章、SSH host key、debug 模式、樣板跳脫、CORS、CSRF
+id: config-python-more
+language: Python
+rule:
+  any:
+    - kind: pair
+      regex: '^["'']verify_(signature|exp|aud|iss)["'']\s*:\s*False$'
+    - kind: call
+      has: { field: function, regex: '(^|\.)(AutoAddPolicy|WarningPolicy)$' }
+    - kind: keyword_argument
+      regex: '^(debug\s*=\s*True|autoescape\s*=\s*False|(allow_)?origins\s*=\s*(\[\s*)?["'']\*["''](\s*\])?)$'
+    - kind: assignment
+      regex: '^(DEBUG\s*=\s*True|CORS_(ALLOW_ALL_ORIGINS|ORIGIN_ALLOW_ALL)\s*=\s*True)$'
+    - kind: decorator
+      regex: '\bcsrf_exempt\b'
+    - kind: call
+      has: { field: function, regex: '(^|\.)csrf_exempt$' }

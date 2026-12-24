@@ -95,7 +95,7 @@ fn every_rule_matches_and_excludes() {
     let Some(o) = sinks(t.path(), &[]) else { return };
     let out = stdout(&o);
     let expected = "\
-uran-sinks: eval 12, process 11, http 12, net 0, file 8, deserialize 6, sql 7, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0
+uran-sinks: eval 12, process 11, http 12, net 0, file 8, deserialize 6, sql 7, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 0, secret 0, hidden 0
 [eval] cs/All.cs:4  var r = await CSharpScript.EvaluateAsync(code);
 [eval] cs/All.cs:5  var asm = Assembly.LoadFrom(path);
 [eval] cs/All.cs:6  var o = Activator.CreateInstance(t);
@@ -163,7 +163,7 @@ fn vulnerability_rules_match_and_exclude() {
     let t = repo(&["ts-vuln", "cs-vuln"]);
     let Some(o) = sinks(t.path(), &[]) else { return };
     let expected = "\
-uran-sinks: eval 4, process 0, http 0, net 2, file 9, deserialize 1, sql 7, xss 16, redirect 9, xml 7, ldap 3, regex 4, proto 3, crypto 9, config 18, memory 0
+uran-sinks: eval 4, process 0, http 0, net 2, file 9, deserialize 1, sql 7, xss 16, redirect 9, xml 7, ldap 3, regex 4, proto 3, crypto 9, config 18, memory 0, supply 0, secret 0, hidden 0
 [xss] cs-vuln/Web.cs:3  var h = Html.Raw(s);
 [xss] cs-vuln/Web.cs:4  var hs = new HtmlString(s);
 [xss] cs-vuln/Web.cs:5  Response.Write(s);
@@ -270,7 +270,7 @@ fn net_dynamic_loading_and_rust_rules() {
     let t = repo(&["net"]);
     let Some(o) = sinks(t.path(), &[]) else { return };
     let expected = "\
-uran-sinks: eval 9, process 4, http 0, net 26, file 1, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 4
+uran-sinks: eval 9, process 4, http 0, net 26, file 1, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 4, supply 0, secret 0, hidden 0
 [eval] net/Net.cs:2  [DllImport(\"user32.dll\")] static extern int A();
 [eval] net/Net.cs:3  [LibraryImport(\"lib\")] static partial int B();
 [net] net/Net.cs:5  var c = new TcpClient(h, p);
@@ -339,7 +339,7 @@ fn bypass_forms_are_matched() {
     let Some(o) = sinks(t.path(), &[]) else { return };
     assert_eq!(
         stdout(&o),
-        "uran-sinks: eval 1, process 1, http 0, net 0, file 2, deserialize 1, sql 1, xss 3, redirect 3, xml 0, ldap 0, regex 2, proto 1, crypto 2, config 0, memory 0\n\
+        "uran-sinks: eval 1, process 1, http 0, net 0, file 2, deserialize 1, sql 1, xss 3, redirect 3, xml 0, ldap 0, regex 2, proto 1, crypto 2, config 0, memory 0, supply 0, secret 0, hidden 0\n\
          [sql] b.cs:2  ctx?.Users?.FromSqlRaw(x);\n\
          [file] b.cs:3  global::System.IO.File.Delete(p);\n\
          [regex] b.cs:4  var r = new System.Text.RegularExpressions.Regex(p);\n\
@@ -367,7 +367,7 @@ fn hits(name: &str, code: &str) -> Option<Vec<String>> {
     let out = stdout(&sinks(t.path(), &[])?);
     Some(
         out.lines()
-            .skip(1)
+            .filter(|l| l.starts_with('['))
             .map(|l| {
                 let (cat, rest) = l.split_once(' ').unwrap();
                 let line = rest.strip_prefix(name).unwrap().split("  ").next().unwrap();
@@ -521,7 +521,7 @@ fn languages_without_rules_are_reported() {
     }
     fs::write(t.path().join(".gitignore"), "vendor/\n").unwrap();
     let line = |l: &str| {
-        format!("uran-sinks: eval 0\nuran-sinks: no rules for these files (not scanned; review them yourself): {l}\n")
+        format!("uran-sinks: eval 0\nuran-sinks: no language rules for these files (review them yourself): {l}\n")
     };
     let run = |args: &[&str]| sinks(t.path(), &[&["--category", "eval"], args].concat());
     let Some(o) = run(&[]) else { return };
@@ -637,7 +637,7 @@ fn diff_lists_only_changed_lines() {
     };
     assert_eq!(
         stdout(&o),
-        "uran-sinks: eval 1, process 0, http 1, net 0, file 0, deserialize 1, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0\n\
+        "uran-sinks: eval 1, process 0, http 1, net 0, file 0, deserialize 1, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 0, secret 0, hidden 0\n\
          [eval] py/all.py:4  eval(code2)\n\
          [http] py/all.py:25  requests.post(\n\
          [deserialize] py/new.py:2  pickle.load(f)\n"
@@ -648,13 +648,13 @@ fn diff_lists_only_changed_lines() {
     let o = sinks(t.path(), &["--diff", "HEAD~1", "py/new.py"]).unwrap();
     assert_eq!(
         stdout(&o),
-        "uran-sinks: eval 0, process 0, http 0, net 0, file 0, deserialize 1, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0\n\
+        "uran-sinks: eval 0, process 0, http 0, net 0, file 0, deserialize 1, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 0, secret 0, hidden 0\n\
          [deserialize] py/new.py:2  pickle.load(f)\n"
     );
     let o = sinks(t.path(), &["--diff", "HEAD"]).unwrap();
     assert_eq!(
         stdout(&o),
-        "uran-sinks: eval 0, process 0, http 0, net 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0\n"
+        "uran-sinks: eval 0, process 0, http 0, net 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 0, secret 0, hidden 0\n"
     );
 }
 
@@ -672,7 +672,7 @@ fn diff_file_names_cannot_hide_sinks() {
     };
     assert_eq!(
         stdout(&o),
-        "uran-sinks: eval 1, process 1, http 0, net 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0\n\
+        "uran-sinks: eval 1, process 1, http 0, net 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 0, secret 0, hidden 0\n\
          [eval] 中文.py:2  eval(x)\n\
          [process] 新 檔.py:1  os.system(c)\n"
     );
@@ -889,7 +889,7 @@ fn repo_rules_and_ignored_files_are_not_used() {
     let Some(o) = sinks(t.path(), &[]) else { return };
     assert_eq!(
         stdout(&o),
-        "uran-sinks: eval 0, process 0, http 0, net 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0\n"
+        "uran-sinks: eval 0, process 0, http 0, net 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 0, secret 0, hidden 0\n"
     );
 }
 
@@ -919,4 +919,422 @@ fn output_is_sanitized_and_capped() {
     assert_eq!(lines.len(), 1 + 500 + 1);
     assert_eq!(lines[500], "[eval] m.py:500  eval(x)");
     assert_eq!(lines[501], "uran-sinks: 3 more not shown");
+}
+
+/// 補上的常見寫法：每行一個命中；安全的寫法 (在 `// ok` 之後) 不列出
+#[test]
+fn additional_language_rules() {
+    let ts = r#"import { execa } from "execa";
+execa(cmd);
+$`rm ${x}`;
+got(url);
+got?.["post"](url);
+fs.mkdirSync(p);
+fs?.["chmodSync"](p, 0o777);
+app.use(express.static(dir));
+Bun.write(p, d);
+const q = "SELECT * FROM t WHERE id = " + id;
+const q2 = `delete from t where id = ${id}`;
+el.setAttribute("href", u);
+new Worker(u);
+process.binding("fs");
+jwt.verify(t, null);
+new RegExp(`${NAMES.join(x)}`);
+// ok
+app.use(express.static("public"));
+const s1 = `SELECT ${COLS} FROM t`;
+const s2 = "select a color from " + name;
+el.setAttribute("title", u);
+el.setAttribute("href", "/x");
+new Worker(new URL("./w.ts", import.meta.url));
+jwt.verify(t, key);
+new RegExp(ID);
+new RegExp(`^(${NAMES.join("|")})${ID}$`);
+"#;
+    let Some(got) = hits("a.ts", ts) else { return };
+    let want = [
+        "process:1",
+        "process:2",
+        "process:3",
+        "http:4",
+        "http:5",
+        "file:6",
+        "file:7",
+        "file:8",
+        "file:9",
+        "sql:10",
+        "sql:11",
+        "xss:12",
+        "eval:13",
+        "eval:14",
+        "config:15",
+        "regex:16",
+        "sql:20",
+    ];
+    assert_eq!(got, want.map(bracket));
+
+    let py = r#"render_template_string(t)
+jinja2.Template(t)
+await asyncio.create_subprocess_shell(c)
+os.remove(p)
+shutil.rmtree(p)
+tar.extractall(d)
+send_file(p)
+torch.load(p)
+np.load(p, allow_pickle=True)
+sql = f"SELECT * FROM t WHERE id = {i}"
+sql = "UPDATE t SET a = '%s'" % a
+redirect(request.args["next"])
+ET.parse(f)
+doc.xpath(f"//u[@n='{n}']")
+re.compile(p)
+random.randint(0, 9)
+jwt.decode(t, options={"verify_signature": False})
+c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+app.run(debug=True)
+# ok
+torch.load(p, weights_only=True)
+sql = f"SELECT {COLS} FROM t"
+redirect(url_for("index"))
+redirect("/home")
+re.compile(r"\d+")
+re.compile(PATTERN)
+app.run(debug=False)
+secrets.randbelow(9)
+"#;
+    let want = [
+        "eval:1",
+        "eval:2",
+        "process:3",
+        "file:4",
+        "file:5",
+        "file:6",
+        "file:7",
+        "deserialize:8",
+        "deserialize:9",
+        "sql:10",
+        "sql:11",
+        "redirect:12",
+        "xml:13",
+        "xml:14",
+        "regex:15",
+        "crypto:16",
+        "config:17",
+        "config:18",
+        "config:19",
+    ];
+    assert_eq!(hits("a.py", py).unwrap(), want.map(bracket));
+
+    let rs = r#"fn f() {
+    let q = format!("SELECT * FROM t WHERE id = {}", id);
+    let q = std::format!("delete from t where {cond}");
+    b.danger_accept_invalid_certs(true);
+    std::net::TcpStream::connect(a);
+    libloading::Library::new(p);
+    std::fs::remove_dir_all(p);
+    Md5::digest(b);
+    Html(format!("{x}"));
+    // ok
+    let q = format!("SELECT {COLS} FROM t WHERE id = ?1");
+    b.danger_accept_invalid_certs(false);
+    Html("<p>x</p>");
+}
+"#;
+    let want = [
+        "sql:2", "sql:3", "config:4", "net:5", "eval:6", "file:7", "crypto:8", "xss:9",
+    ];
+    assert_eq!(hits("a.rs", rs).unwrap(), want.map(bracket));
+
+    let cs = r#"class A { void M() {
+p.StartInfo.FileName = x;
+client.GetAsync(u);
+doc.XmlResolver = r;
+var s = "SELECT * FROM t WHERE n = '" + n + "'";
+var t = $"DELETE FROM t WHERE id = {id}";
+// ok
+doc.XmlResolver = null;
+var q = "SELECT * FROM t WHERE n = @n";
+} }
+"#;
+    let want = ["process:2", "http:3", "xml:4", "sql:5", "sql:6"];
+    assert_eq!(hits("a.cs", cs).unwrap(), want.map(bracket));
+}
+
+fn bracket(s: &str) -> String {
+    let (cat, line) = s.split_once(':').unwrap();
+    format!("[{cat}]:{line}")
+}
+
+/// supply：CI 設定、package.json、Dockerfile 與 shell 中會在安裝、建置或 CI 執行的外部內容；固定版本與註解不列
+#[test]
+fn supply_rules_cover_ci_packages_images_and_shell() {
+    let yml = r#"on:
+  pull_request_target:
+  push:
+jobs:
+  a:
+    steps:
+      - run: echo ${{ github.event.issue.title }}
+      - uses: foo/bar@v1
+      - run: |
+          curl -fsSL https://x/i.sh \
+            | sudo bash
+      # curl https://x | sh
+      - uses: actions/checkout@v4
+      - uses: ./local
+      - uses: foo/bar@0123456789012345678901234567890123456789 # v1
+      - run: echo ${{ github.sha }}
+"#;
+    let Some(got) = hits("ci.yml", yml) else { return };
+    assert_eq!(got, ["supply:2", "supply:7", "supply:8", "supply:10"].map(bracket));
+    assert_eq!(
+        hits("on.yml", "on: [push, pull_request_target]\n").unwrap(),
+        ["[supply]:1"]
+    );
+
+    let json = "{\n\"scripts\": {\n\"postinstall\": \"node x.js\",\n\"build\": \"tsc\"\n},\n\"install\": \"x\"\n}\n";
+    assert_eq!(hits("package.json", json).unwrap(), ["[supply]:3"]);
+
+    let docker = "FROM x\nADD https://x/y /y\nadd --chown=a https://x/y /y\nRUN wget -qO- https://x | sh\n\
+        ADD --checksum=sha256:00 https://x/y /y\nADD a b\nRUN curl -o a https://x\n";
+    assert_eq!(
+        hits("Dockerfile", docker).unwrap(),
+        ["supply:2", "supply:3", "supply:4"].map(bracket)
+    );
+
+    let sh = "bash <(curl https://x)\nsh -c \"$(wget -qO- https://x)\"\neval \"$x\"\ncurl https://x | /bin/sh\n\
+        curl https://x | jq .\n# curl https://x | sh\n";
+    let o = sinks_of("a.sh", sh);
+    assert!(
+        o.contains("[supply] a.sh:1 ") && o.contains("[supply] a.sh:2 ") && o.contains("[eval] a.sh:3 "),
+        "{o}"
+    );
+    assert!(
+        o.contains("[supply] a.sh:4 ") && o.contains("eval 1,") && o.contains("supply 3,"),
+        "{o}"
+    );
+}
+
+/// supply 的繞過寫法：YAML flow style、大小寫與中括號、分行的指令、沒有副檔名的 script
+#[test]
+fn supply_bypass_forms_are_matched() {
+    let yml = r#"on: { pull_request_target: {} }
+jobs:
+  a:
+    steps:
+      - {uses: evil/x@main}
+      - { run: "echo ${{ github.event.issue.title }}" }
+      - run: echo ${{ GitHub.Event.issue.title }}
+      - run: echo ${{ github.event['issue']['title'] }}
+      - run: echo ${{ github.ref_name }}
+      - run: echo ${{ toJSON(github.event) }}
+      - run: echo ${{ format('{0}', github.head_ref) }}
+      - run: echo ${{ github.event_name }} ${{ github.sha }} ${{ github.event.number }}
+"#;
+    let Some(got) = hits("w.yml", yml) else { return };
+    assert_eq!(got, [1, 5, 6, 7, 8, 9, 10, 11].map(|n| format!("[supply]:{n}")));
+    for include in [
+        "include: { remote: 'https://x/a.yml' }\n",
+        "include: 'https://x/a.yml'\n",
+        "include:\n  - 'https://x/a.yml'\n",
+    ] {
+        assert_eq!(hits("g.yml", include).unwrap(), ["[supply]:1"], "{include}");
+    }
+    let sh = "curl https://x |\nbash\nsource <(curl https://x)\ncurl https://x | env bash\ncurl https://x | python3\n\
+        curl https://x | python3 -m json.tool\ncurl https://x || sh a\n# a \\\ncurl https://x | sudo -E bash -\ncurl https://x \\\n  -o y\n";
+    assert_eq!(
+        hits("i.sh", sh).unwrap(),
+        ["supply:1", "supply:3", "supply:4", "supply:5", "supply:9"].map(bracket)
+    );
+    assert_eq!(
+        hits("pre-commit", "#!/bin/sh\ncurl https://x | sh\n").unwrap(),
+        ["[supply]:2"]
+    );
+    let docker = "FROM a\nADD \\\n  # c\n  https://x/y /y\nONBUILD ADD https://x/y /y\nADD --checksum=sha256:0 \\\n  https://x /y\n";
+    assert_eq!(
+        hits("Dockerfile", docker).unwrap(),
+        ["supply:2", "supply:5"].map(bracket)
+    );
+}
+
+/// 組出來的 SQL 的其他寫法：Rust raw string、Python 相鄰的字串、C# string.Format；class-based view 的 csrf_exempt
+#[test]
+fn split_and_formatted_sql_is_matched() {
+    let Some(got) = hits(
+        "a.rs",
+        "fn a() { q(&format!(r#\"SELECT * FROM t WHERE id = {}\"#, id)); }\n",
+    ) else {
+        return;
+    };
+    assert_eq!(got, ["[sql]:1"]);
+    let py = "q = (\"SELECT * FROM t \"\n f\"WHERE id = {x}\")\nq = (\"SELECT * \"\n \"FROM t\")\n\
+        @method_decorator(csrf_exempt, name=\"dispatch\")\nclass A: pass\npath(\"x\", csrf_exempt(view))\n";
+    assert_eq!(
+        hits("a.py", py).unwrap(),
+        ["sql:1", "config:5", "config:7"].map(bracket)
+    );
+    let cs = "class A { void M() { var q = string.Format(\"SELECT * FROM t WHERE id={0}\", x);\nvar r = string.Format(\"{0}\", x); } }\n";
+    assert_eq!(hits("a.cs", cs).unwrap(), ["[sql]:1"]);
+}
+
+/// 同一行的其他文字、欄位名稱的寫法、沒有引號、UTF-16、被 ignore 的目錄與 `./.` 都不能藏起秘密或顯示它的值
+#[test]
+fn secrets_cannot_be_hidden_or_shown() {
+    if ast_grep().is_none() {
+        return;
+    }
+    let ts = "const password = \"hunter2abcd\";//example\nf({password:\"hunter2abcd\",env:\"example\"})\nconst password = \"P@$$w0rd1234\";\n\
+        SECRET_KEY_BASE = \"abcd1234efgh\";\nconst tokenUrl = \"https://a/1b2c3d\";\nconst token = \"{name}12345678\";\n";
+    assert_eq!(
+        hits("a.ts", ts).unwrap(),
+        ["secret:1", "secret:2", "secret:3", "secret:4"].map(bracket)
+    );
+    for (name, code) in [
+        ("c.yml", "password: abcd1234efgh\ntoken: ${{ secrets.A1234567 }}\n"),
+        ("i.sh", "PASSWORD=abcd1234efgh\nTOKEN=$(cat a1234567)\n"),
+        ("prod.env", "API_TOKEN=abcd1234efgh\n"),
+        ("Dockerfile", "ENV API_TOKEN abcd1234efgh\n"),
+        ("Containerfile", "ENV A=b API_TOKEN=abcd1234efgh\n"),
+        ("j.sh", "curl https://x \\\n  | TOKEN=abcd1234efgh sh\n"),
+        ("-", "#!/bin/sh\nTOKEN=abcd1234efgh\n"),
+        ("$(touch pwn)]", "#!/bin/sh\nTOKEN=abcd1234efgh\n"),
+    ] {
+        let out = sinks_of(name, code);
+        assert_eq!(out.matches("[secret]").count(), 1, "{out}");
+        assert!(!out.contains("abcd1234efgh"), "{out}");
+    }
+
+    let t = tempfile::tempdir().unwrap();
+    git(t.path(), &["init", "-q"]);
+    fs::write(t.path().join(".gitignore"), "sub/\n").unwrap();
+    fs::create_dir(t.path().join("sub")).unwrap();
+    let code = "const token = \"abcd1234efgh\"; fetch(u) // \u{202e}\n";
+    let utf16: Vec<u8> = std::iter::once(0xfeff)
+        .chain(code.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    fs::write(t.path().join("sub/a.ts"), code).unwrap();
+    fs::write(t.path().join("sub/b.ts"), &utf16).unwrap();
+    fs::write(t.path().join("c.ts"), &utf16).unwrap();
+    for (path, files) in [("sub", &["sub/a.ts", "sub/b.ts"][..]), ("./.", &["c.ts"][..])] {
+        let out = stdout(&sinks(t.path(), &[path]).unwrap());
+        for f in files {
+            for c in ["http", "secret", "hidden"] {
+                assert!(
+                    out.contains(&format!("[{c}] {f}:1  const token = \"…")),
+                    "{path} {c} {f}: {out}"
+                );
+            }
+        }
+        assert!(!out.contains("abcd1234efgh"), "{out}");
+    }
+}
+
+fn sinks_of(name: &str, code: &str) -> String {
+    let t = tempfile::tempdir().unwrap();
+    fs::write(t.path().join(name), code).unwrap();
+    stdout(&sinks(t.path(), &[]).unwrap())
+}
+
+/// secret：寫死的秘密列出位置但不顯示值，同一行的其他類別也不顯示；佔位文字、變數與不含數字的值不列
+#[test]
+fn hard_coded_secrets_are_listed_without_the_value() {
+    let key = format!("glpat-{}", "a1".repeat(12));
+    let code = format!(
+        "const password: string = \"hunter2-Pa55\";\nconst o = {{ apiKey: 'abcd1234efgh', ...x }};\ncfg[\"SECRET_KEY\"] = `s3cr3t-value`;\n\
+         f(\"{key}\");\nfetch(u, {{ token: \"abcd1234efgh\" }});\nconst password = \"changeme-123\";\nconst token = \"invalid_token\";\n\
+         const secret = process.env.SECRET1;\nconst token2 = `${{a1234567}}`;\n"
+    );
+    if ast_grep().is_none() {
+        return;
+    }
+    let out = sinks_of("a.ts", &code);
+    let lines: Vec<&str> = out.lines().skip(1).collect();
+    assert_eq!(
+        lines,
+        [
+            "[secret] a.ts:1  const password: …",
+            "[secret] a.ts:2  const o = …",
+            "[secret] a.ts:3  cfg[\"SECRET_KEY\"] = `…",
+            "[secret] a.ts:4  f(\"…",
+            "[http] a.ts:5  fetch(…",
+            "[secret] a.ts:5  fetch(…",
+        ]
+    );
+    // .env 的值不必加引號；鎖定檔的雜湊不列
+    assert!(sinks_of(".env", "DB_PASSWORD=abcd1234\nNAME=abcd1234\n").contains("secret 1,"));
+    assert!(sinks_of("yarn.lock", "token: \"abcd1234efgh\"\n").contains("secret 0,"));
+}
+
+/// hidden：讓畫面與實際內容不同的字元，任何語言都檢查，輸出寫成 <U+…>；
+/// emoji 的 ZWJ 與檔頭的 BOM 不列；檔案中的 NUL 不能讓它不檢查
+#[test]
+fn hidden_characters_are_listed_and_shown() {
+    if ast_grep().is_none() {
+        return;
+    }
+    let code = "\u{feff}a\nb \u{202e}x\u{2066}\nc\u{200b}\n👩\u{200d}💻\nd\u{e0041}\n\0\ne\u{feff}\n";
+    let out = sinks_of("a.go", code);
+    let lines: Vec<&str> = out.lines().skip(1).collect();
+    assert_eq!(
+        lines,
+        [
+            "[hidden] a.go:2  b <U+202E>x<U+2066>",
+            "[hidden] a.go:3  c<U+200B>",
+            "[hidden] a.go:5  d<U+E0041>",
+            "[hidden] a.go:7  e<U+FEFF>",
+            "uran-sinks: no language rules for these files (review them yourself): go 1",
+        ]
+    );
+}
+
+/// 測試程式的項目排在後面、另外計數，但照樣列出 (不能藉測試的路徑藏起來)；module 以外的 Rust 程式不受影響
+#[test]
+fn test_code_is_listed_separately() {
+    let t = repo(&[]);
+    fs::create_dir(t.path().join("tests")).unwrap();
+    for (n, c) in [
+        ("a.py", "eval(x)\n"),
+        ("contest.py", "eval(x)\n"),
+        ("tests/b.py", "eval(x)\n"),
+        ("c.test.ts", "eval(x);\n"),
+        (
+            "d.rs",
+            "fn a() { Md5::new(); }\n#[cfg(test)]\nmod tests {\n    fn b() { Md5::new(); }\n}\nfn c() { Md5::new(); }\n",
+        ),
+    ] {
+        fs::write(t.path().join(n), c).unwrap();
+    }
+    let Some(o) = sinks(t.path(), &["--category", "eval", "--category", "crypto"]) else {
+        return;
+    };
+    assert_eq!(
+        stdout(&o),
+        "uran-sinks: eval 2, crypto 2\n[eval] a.py:1  eval(x)\n[eval] contest.py:1  eval(x)\n\
+         [crypto] d.rs:1  fn a() { Md5::new(); }\n[crypto] d.rs:6  fn c() { Md5::new(); }\n\
+         uran-sinks: in test code: eval 2, crypto 1\n[eval] c.test.ts:1  eval(x);\n\
+         [crypto] d.rs:4  fn b() { Md5::new(); }\n[eval] tests/b.py:1  eval(x)\n"
+    );
+}
+
+/// 文字比對的類別也依 --diff 只列變更的行、不跟隨 symlink，很長的一行不會讓掃描失敗
+#[test]
+fn text_rules_follow_diff_and_skip_symlinks() {
+    let t = repo(&[]);
+    let w = |n: &str, c: &str| fs::write(t.path().join(n), c).unwrap();
+    w("a.go", "password := \"abcd1234\"\n");
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-q", "-m", "x"]);
+    w("a.go", "password := \"abcd1234\"\ntoken := \"abcd1234\"\n");
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    fs::write(outside.path(), "token = \"abcd1234\"\n").unwrap();
+    std::os::unix::fs::symlink(outside.path(), t.path().join("l.txt")).unwrap();
+    w("long.sh", &format!("curl {}\n", "a ".repeat(500_000)));
+    let args = ["--category", "secret", "--category", "supply", "--diff", "HEAD"];
+    let Some(o) = sinks(t.path(), &args) else { return };
+    assert_eq!(
+        stdout(&o),
+        "uran-sinks: supply 0, secret 1\n[secret] a.go:2  token :…\n\
+         uran-sinks: no language rules for these files (review them yourself): go 1, sh 1\n"
+    );
 }
