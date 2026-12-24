@@ -394,6 +394,7 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, row: &RunRow, at: At) -> st
             user_text: first.then_some(said.as_str()),
             from: None,
             notice: Some(&shown("flow", &name)),
+            command: false,
             prompt: prompt(row, &run, at, todo),
             task: None,
             untrusted: false,

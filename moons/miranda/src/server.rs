@@ -1,4 +1,4 @@
-//! HTTP：`POST /mcp` (agent)、`POST /hook` (Claude Code 的 hook)、`POST /hook/quota` (statusLine) 與 `GET /healthz` (compose healthcheck)。
+//! HTTP：`POST /mcp` (agent)、`POST /hook` (Claude Code 的 hook)、`POST /hook/quota` (statusLine)、`POST /hook/inbox` (等著的訊息) 與 `GET /healthz` (compose healthcheck)。
 
 use std::sync::Arc;
 
@@ -25,6 +25,7 @@ pub fn router(relay: Arc<Relay>) -> Router {
         .route("/mcp", post(mcp_post).get(not_allowed).delete(not_allowed))
         .route("/hook", post(hook_post))
         .route("/hook/quota", post(quota_post))
+        .route("/hook/inbox", post(inbox_post))
         .route("/healthz", get(|| async { "ok" }))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(relay)
@@ -132,6 +133,33 @@ async fn quota_post(
     let args = serde_json::to_value(&q).unwrap_or_default();
     match relay.call("quota_report", agent, session, args).await {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => plain(StatusCode::SERVICE_UNAVAILABLE, "uran core is not reachable"),
+    }
+}
+
+/// tool 做完時的 hook (`/opt/uran/hooks/inbox`)：這段對話等著的訊息 `{"text": …}`，沒有時為 null。body 固定為 `{}`；
+/// 帶上來源 IP，core 只回給那個回合所在的容器。core 斷線或拒絕時 503 (訊息留著)
+async fn inbox_post(
+    State(relay): State<Arc<Relay>>,
+    peer: Option<Extension<ConnectInfo<Peer>>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let _busy = begin(peer.as_ref());
+    let (agent, session) = match identity(&headers) {
+        Ok(id) => id,
+        Err((status, msg)) => return plain(status, msg),
+    };
+    if &body[..] != b"{}" || session.is_empty() {
+        return plain(StatusCode::BAD_REQUEST, "invalid inbox request");
+    }
+    let source = peer.map(|Extension(ConnectInfo(p))| p.addr.ip());
+    let wait = std::time::Duration::from_secs(2);
+    let args = serde_json::json!({});
+    match relay.call_from("chat_inbox", agent, session, args, wait, source).await {
+        Ok(v) => {
+            axum::Json(serde_json::json!({"text": v.get("text").and_then(serde_json::Value::as_str)})).into_response()
+        }
         Err(_) => plain(StatusCode::SERVICE_UNAVAILABLE, "uran core is not reachable"),
     }
 }

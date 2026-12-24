@@ -103,6 +103,7 @@ flowchart LR
     MRR[("~/.uran/mirrors<br/>GitLab 的 bare mirror")]
     MRG[("~/.uran/mirrors-github<br/>GitHub 的 bare mirror")]
     HO[("~/.uran/handoff<br/>Agent 之間交接的檔案")]
+    UP[("~/.uran/uploads<br/>使用者附加的檔案")]
   end
   AG["agent 容器"]
   OB["oberon"]
@@ -117,6 +118,7 @@ flowchart LR
   MRR -. "/mirrors 唯讀" .-> AG
   MRG -. "/mirrors-github 唯讀" .-> AG
   HO -. "/handoff 唯讀" .-> AG
+  UP -. "/uploads 唯讀" .-> AG
   OB -. "寫入 repo" .-> WS
   OB -. "fetch" .-> MRR
   OBG -. "寫入 repo" .-> WS
@@ -136,7 +138,7 @@ flowchart LR
 | | | 執行對話與任務回合的 headless agent，停止閒置的 Environment 容器 |
 | | | Agent 工作時阻止 macOS 閒置休眠，見[工作中不休眠](configuration.md#工作中不休眠) |
 | miranda | [`moons/miranda`](../moons/miranda) | 以 MCP over HTTP 提供 Task List 給 agent |
-| | | 接收 hook 的用量回報，轉給 core |
+| | | 接收 hook 的用量回報，轉給 core；回合進行中等著的訊息由 hook 來拿 |
 | titania | [`moons/titania`](../moons/titania) | 選用的 WebUI，資料與操作都經 core，見 [WebUI](web/README.md) |
 | oberon | [`moons/oberon`](../moons/oberon) | 選用的 GitLab connector，唯一持有 bot token 的元件 |
 | | | 有 Agent 開了任務佇列時輪詢 bot 的 To-Do 寫入 Task List (core 以 `init` 的 `poll`、`set_poll` 開關)，clone MR／Issue 並發留言 |
@@ -181,6 +183,9 @@ flowchart LR
 - `handoff/`：權限 0700，不可是 symlink
     - 只有 core daemon 寫入：[`share_files`](mcp-tools.md#交接檔案) 在來源 Agent 的容器內以 agent 的身分讀檔，檢查後寫成 `<id>/<檔名>`
     - 不在主機上讀 workspace：agent 可以在檢查後把目錄換成 symlink，讓主機讀到 workspace 以外的檔案
+- `uploads/`：權限 0700，不可是 symlink
+    - 只有 core daemon 寫入：使用者在 WebUI [附加的檔案](web/chats.md#附加檔案)，每個 Environment 一個目錄，只掛給它的 agent 容器
+    - 目錄以 Environment 的編號命名；編號分給新的 Environment 之前先清空
 - **`agent/home` 內建目錄**：每一層都不可是 symlink，實際位置要在 `agent/home` 內
     - 遇到競態時拒絕
 - **workspace 檢查**：設定時與每次 `uran start`、`uran agent` 前都檢查，設定方式見 [configuration.md](configuration.md#workspace)

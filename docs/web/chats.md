@@ -81,10 +81,10 @@ titania 只轉送請求與顯示結果，不啟動程序，也不保存對話。
 - **長度**：對話的紀錄再大也能一直接著說；每段保留最近約 256 MiB 的紀錄，見[設定與資料](#設定與資料)
     - 只影響畫面上看得到的紀錄；Agent 記得的內容由 claude 自己的對話歷史決定
 - **下一句**：`idle`、`review`、`failed` 的對話直接開始下一個回合
-    - 回合進行中 (`running`、`waiting`) 送出時排入，最多 5 則；回合結束後合併成一句 (以空行分隔) 自動開始下一個回合
+    - 回合進行中 (`running`、`waiting`) 送出時排入，最多 5 則，Agent [做完目前這一步就收到](#回合進行中的訊息)；回合結束前沒收到的合併成一句 (以空行分隔)，自動開始下一個回合
     - Agent 可約好[稍後喚醒](schedules.md#稍後喚醒)這段對話，等待中的也列在輸入框上方
-    - Agent 可把先做的決定記成[待確認](confirmations.md)；你的「改成…」同樣是下一句，回合進行中就等它結束
-    - 排入的訊息顯示在輸入框上方，可逐則取消；停止回合 (停止前排入的)、封存時一併清除
+    - Agent 可把先做的決定記成[待確認](confirmations.md)；你的「改成…」是下一個回合，回合進行中就等它結束
+    - 排入的訊息顯示在輸入框上方，可逐則「立即送出」或取消；停止回合 (停止前排入的)、封存時一併清除
     - 排入的訊息存在 `tasks.db`，daemon 重啟後仍在
     - 回合結束後開始不了 (例如容器啟動失敗) 時不重試，對話中記下原因與沒送出的原文 (可以複製，超過長度時標示已截斷)
 - **模型**：輸入框下方顯示最近一個回合實際使用的模型 (claude 回報，記在 `chats.model`)；還沒有回合時為 Agent 設定的模型
@@ -113,6 +113,44 @@ titania 只轉送請求與顯示結果，不啟動程序，也不保存對話。
     - 送不出去時 (Agent 已刪除、Environment 無法啟動等) 對話顯示一則失敗的結果，不再重試，要你自己送出下一句
     - 同一個請求在之後的回合再提出時沿用同一個核准，接續的是最後提出的那個回合
     - 在終端機以 `uran agent` 開的 session 不會自動接續，要你告訴 Agent
+
+### 回合進行中的訊息
+
+範例：Agent 正在跑測試，你送出「先不要改 API」。測試跑完它就讀到，不必等整個回合結束。按「立即送出」則連測試也中斷。
+
+| 做法 | Agent 何時收到 | 進行中的 tool |
+|---|---|---|
+| 送出 (Enter) | 目前的 tool 做完時 | 照常做完 |
+| 立即送出 (⌘Enter、Ctrl+Enter，或排入那一列的「立即送出」) | 立刻 | 中斷，Agent 接著處理你的訊息 |
+
+- **適用的訊息**：你送出的下一句、主對話以 `message_thread` 給 Thread 的、Thread 的[通知](threads.md#喚醒)、Thread [互傳](threads.md#互傳訊息)的。立即送出只能用在你自己的訊息
+- **送出**：tool 做完時，managed 的 PostToolUse、PostToolUseFailure hook 向 core 拿等著的訊息，以 `additionalContext` 附在 tool 結果後面，請 Agent 先停下來讀
+    - claude 的輸出出現這次 hook 的結果才算收到，之前仍在排入中；10 秒內沒有出現就在下一個 tool 做完時再交
+    - Agent 沒有再用 tool 時，由下一個回合送出
+    - 一次最多約 9000 bytes。放不下的訊息不截斷：請 Agent 做完這一步就結束回合，再由下一個回合送出
+    - subagent 的 tool 不觸發：訊息交給主要的 Agent
+- **立即送出**：同一個 claude 程序中斷目前的動作後接著處理，回合不結束，做到一半的 tool 結果可能不完整
+    - 正在等你回答的權限詢問與選擇題作廢
+    - 回合剛好結束時留在排入中，由下一個回合送出
+
+### `/` 指令
+
+輸入 `/` 時列出[流程](flows.md#在對話中)與這個 Agent 可用的 Skill、指令，以 ↑↓、Enter 或 Tab 選。例如 `/code-review src/`。
+
+- **清單**：使用者層級與 plugin 的 Skill、指令 (`~/.uran/claude/`)，Agent 上一個回合回報的 Skill (含 repo 與 Claude Code 內建的)，以及 `/compact`
+    - 不列 `user-invocable: false` 的，以及改設定、只適用終端機或自己排程的內建 Skill
+- **展開**：第一個字是清單上的 `/名稱` 時由 claude 展開。這一句自己成為一個回合，不與其他排入的訊息合併，也不在回合進行中交給 Agent
+- **不在清單上的** (例如 `/clear`)：當成一般文字送出，不執行
+
+### 附加檔案
+
+以輸入框的「+」、貼上或拖曳附加檔案與圖片，Agent 在唯讀的 `/uploads` 以 Read 開啟。只附檔案、不寫文字也可以送出。
+
+- 訊息後面附上檔案的路徑、類型與大小；送出後對話中顯示檔名，圖片顯示縮圖，點了放大
+- 每個檔案最大 20 MiB，一則最多 10 個。類型不限；圖片只認 PNG、JPEG、WebP、GIF 的檔頭，不看檔名
+- 檔名是憑證檔 (例如 `.env`、`id_rsa`) 時拒絕，規則同[交接檔案](../mcp-tools.md#交接檔案)，另含沒有副檔名的 SSH 私鑰。**內容不掃描秘密**
+- 檔案屬於對話所在的 Environment：同一個 Environment 的 Agent 都讀得到，其他的讀不到
+- 沒送出的檔案一天後刪除；換頁時離開的輸入框不保留附件
 
 ### 狀態
 
@@ -248,11 +286,15 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `GET /api/chats?status=open\|all` | 對話清單：id、Agent、任務、來源、狀態、最後活動；最近有活動的 200 段，還有更舊的時 `truncated` (以 `!` 標示，較舊的以網址開啟)；`runs` 為還沒結束的[流程](flows.md#對話清單) |
 | `GET /api/chats/events?id=&after=&before=` | `before` 空白：`after` 之後的事件，一次最多 200 筆、合計約 768 KiB (至少一筆)；還有更多時 `more`，以最後一筆的 `seq` 接著讀 |
 | | 有 `before`：`after` 之後、`before` 之前最新的事件，上限相同；前面還有時 `more`，以第一筆的 `seq` 當 `before` 往前讀 |
-| `POST /api/chats/start` | 開始：`{agent, text}`，或 `{agent, task_id, chat_id?}`；回 `{id}` |
-| `POST /api/chats/send` | 下一句：`{id, text}`；回合進行中或等配額重置時排入 (最多 5 則)，回合結束後合併成下一個回合 (等配額時接在續跑的固定訊息後面) |
+| `POST /api/chats/start` | 開始：`{agent, text, files?}`，或 `{agent, task_id, chat_id?}`；回 `{id}` |
+| `POST /api/chats/send` | 下一句：`{id, text, files?}`，`text` 與 `files` 至少一個；回合進行中或等配額重置時排入 (最多 5 則)，見[回合進行中的訊息](#回合進行中的訊息) (等配額時接在續跑的固定訊息後面) |
 | `POST /api/chats/resume_now` | 等配額重置的對話立即續跑：`{id}` (見[配額用完後續跑](../tasks.md#配額用完後續跑)) |
 | `POST /api/chats/resume_cancel` | 取消配額重置後的續跑：`{id}` |
 | `POST /api/chats/unqueue` | 取消排入：`{id, queue_id}` |
+| `POST /api/chats/send-now` | 立即送出排入的一則：`{id, queue_id}`；沒有進行中的回合、訊息已送出或不是你的時 409 |
+| `GET /api/chats/commands?agent=` | 可用的 [`/名稱`](#-指令)：`{commands: [{name, description?, hint?}]}` |
+| `POST /api/chats/upload` | 附加檔案，一段最多 512 KiB (base64)：第一段 `{agent, name, bytes, offset: 0, data}`，之後 `{id, offset, data}`，`offset` 要等於已收到的長度；回 `{id, …}` |
+| `GET /api/chats/upload-part?id=&part=` | 附加的圖片的第 `part` 段，格式同下面的 `image`；不是圖片時拒絕 |
 | `POST /api/chats/stop` | 停止回合：`{id}` |
 | `POST /api/chats/close` | 封存：`{id}` |
 | `POST /api/chats/rename` | 改標題：`{id, title}`；`title` 同任務標題 (1–200 字元、一行、沒有控制與 bidi 字元、NFC)；對話不存在時 409 |
@@ -268,6 +310,8 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 |---|---|
 | `text` | 1 到 64 KiB，不全是空白，NFC |
 | | 可換行與 tab，無其他看不見的字元 |
+| `files` | 上傳完成的 id，最多 10 個，不重複 |
+| `name` (上傳) | 1 到 200 bytes 的檔名，無路徑，規則見[資料驗證](validation.md) |
 | `id`、`chat_id`、`request_id` | 小寫的 UUID |
 | `after` | 0 到 2^53−1 |
 | `before` | 空白，或 1 到 2^53−1；2^53−1 表示從最新的開始 |
@@ -277,7 +321,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 
 ### op
 
-`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.permit`、`chats.diff`、`chats.image`、`chats.threads`。`chats.start`、`chats.send` 屬於放寬的操作。
+`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.send_now`、`chats.commands`、`chats.upload`、`chats.upload_read`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.permit`、`chats.diff`、`chats.image`、`chats.threads`。`chats.start`、`chats.send` 屬於放寬的操作。
 
 ### CLI
 
@@ -287,7 +331,9 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 
 | 事件 | 內容 |
 |---|---|
-| `chat`，`action: start`、`send` | Agent、對話 id、任務、文字的 SHA-256，不記文字 |
+| `chat`，`action: start`、`send` | Agent、對話 id、任務、文字的 SHA-256、附加檔案的 id，不記文字 |
+| `chat`，`action: send_now` | 立即送出：Agent、對話 id、`queue_id`、文字的 SHA-256 |
+| `chat`，`action: upload` | 附加檔案：id、Agent、檔名、大小、SHA-256，寫不進去就不收 |
 | `chat`，`action: stop`、`close`、`reopen` | 對話 id |
 | `chat`，`action: rename` | 對話 id、標題的 SHA-256 |
 | `chat`，`action: title`，`via: agent` | Agent 以 `set_title` 命名：對話 id、標題的 SHA-256 |
@@ -304,6 +350,8 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | | | 存入前遮蔽秘密 |
 | 圖片 | `~/.uran/state/chats/` | 目前的 `<id>.images`，與換下來的 `<id>.old.images`，權限 0600；隨對話刪除 |
 | | | 不能遮蔽秘密 |
+| 附加的檔案 | `~/.uran/uploads/<Environment 的編號>/<id>/` | 權限 0700、0600；隨對話刪除；合計 1 GiB，滿了先刪 10 分鐘以上沒送出的與已封存對話的，再滿就拒絕上傳 |
+| | | 不能遮蔽秘密 |
 | claude 的對話歷史 | agent home | agent 可寫，接續時由 claude 讀取 |
 | 計畫 | `state/tasks.db` 的 `chats.plan` | JSON，最多 50 項 |
 
@@ -318,7 +366,8 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 
 ## 限制
 
-- 回合進行中不能插話，只能停止後再送出。
+- Agent 正在產生文字、之後不再用 tool 時，一般送出的訊息要等回合結束；要它立刻看到請用「立即送出」。
+- 附加的檔案與讀圖同樣計入 Agent 的用量。
 - 在終端機以 `uran agent` 開的 session 不是對話，不出現在對話頁。
 - 只有編輯 `CLAUDE.md`、`.claude/` 的詢問可以持續允許 (見[權限詢問](#權限詢問))，其他的只對這一次生效。
 - 遮蔽只認得 uran 保存的秘密。Agent 印出的其他秘密，例如 repo 內的 `.env`，會原樣存檔與顯示。圖片裡的秘密一律不遮蔽。

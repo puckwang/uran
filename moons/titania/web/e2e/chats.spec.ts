@@ -116,7 +116,7 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await read.locator("summary").click();
   await expect(read.locator("pre").last()).toContainText("return null;");
 
-  // 權限詢問：tool、輸入、剩餘時間；回合進行中仍可輸入 (回合結束後送出)
+  // 權限詢問：tool、輸入、剩餘時間；回合進行中仍可輸入 (Agent 做完這一步就收到)
   const card = main.getByRole("region", { name: "權限詢問" });
   await expect(card).toContainText("Bash");
   // Bash 分段顯示指令；完整輸入收在 details 內
@@ -127,7 +127,7 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await expect(card.locator(".ch-permit-raw pre")).toContainText('"command": "npm test -- csv"');
   await expect(card.locator(".ch-left")).toHaveText(/^剩 (10:00|9:\d\d)$/);
   await expect(page.getByRole("textbox", { name: "下一句" })).toBeEnabled();
-  await expect(page.getByRole("textbox", { name: "下一句" })).toHaveAttribute("placeholder", "回合進行中：送出的訊息會在回合結束後送出");
+  await expect(page.getByRole("textbox", { name: "下一句" })).toHaveAttribute("placeholder", /做完這一步就會收到/);
   await expect(main.getByRole("button", { name: "停止" })).toBeVisible();
   // 導覽：等你回答的數字與清單上的點
   // 左側不顯示「N 個詢問等你回答」，只在對話列以「等你」標籤標示；頭像外框為等你 (琥珀)

@@ -1293,7 +1293,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "message_thread",
-            "description": "For a coordinator chat: send the next message to one of your threads whose turn has ended (idle, review or failed).",
+            "description": "For a coordinator chat: send a message to one of your threads. If its turn has ended (idle, review or failed), this starts the next one. If it is working, it reads the message as soon as its current step is done; you do not need to wait for its turn to end.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1355,7 +1355,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "send_peer",
-            "description": "For a thread: send a message to another thread of the same tree (list_peers), e.g. an interface you agreed on or a result it waits for. It reads it when its turn ends or it calls read_peers; an idle thread is woken. Use it for facts the other thread needs; decisions and progress go to the coordinator with report. text: at most 4000 characters.",
+            "description": "For a thread: send a message to another thread of the same tree (list_peers), e.g. an interface you agreed on or a result it waits for. A working thread reads it as soon as its current step is done; an idle thread is woken. Use it for facts the other thread needs; decisions and progress go to the coordinator with report. text: at most 4000 characters.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

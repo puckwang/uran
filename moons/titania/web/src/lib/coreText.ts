@@ -347,6 +347,16 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^this chat has reached its size limit; start a new chat$/, () => "這段對話已達大小上限：請開一段新對話"],
   [/^the permission prompt was already answered or expired$/, () => "這個權限詢問已回答過或已過期"],
   [/^the message has already been sent or canceled$/, () => "這則訊息已送出或已取消"],
+  [/^the agent is already receiving the message$/, () => "Agent 正在收這則訊息，不能取消"],
+  [/^no turn is running to interrupt; the message is sent as soon as the agent can start$/, () => "沒有進行中的回合：可以開始時就會送出"],
+  [/^only your own messages can be sent now$/, () => "只能立即送出你自己的訊息"],
+  // 附加的檔案 (uploads.rs)
+  [/^an attached file is no longer there or belongs to another chat; attach it again$/, () => "附加的檔案已過期：再送一次會重新上傳"],
+  [/^the upload is no longer there; attach the file again$|^the upload was interrupted; attach the file again$/, () => "上傳中斷了：請再送一次"],
+  [/^the file is empty$/, () => "這是空的檔案"],
+  [/^the file is larger than ([0-9]+) MiB$/, (m) => `檔案超過 ${m[1]} MB`],
+  [/^(.+) is not accepted: agents may not read files with this name \(credentials or environment\)$/, (m) => `不收 ${m[1]}：Agent 不能讀這種檔名 (憑證或環境變數)`],
+  [/^the upload area is full \(([0-9]+) of ([0-9]+) MiB, ([0-9]+) files\); .*$/, (m) => `上傳的檔案已滿 (${m[1]} / ${m[2]} MB，${m[3]} 個)：封存不需要的對話後再試`],
   [/^the core daemon is busy; try again$/, () => "core daemon 忙碌中，請再試一次"],
   // 待確認 (confirmations.rs)
   [/^confirmation ([0-9]+) does not exist$/, (m) => `待確認 #${m[1]} 已不存在：重新整理`],

@@ -1,7 +1,7 @@
 // 對話頁的顯示邏輯 (docs/web/chats.md)：事件合併、分組 (tool 呼叫與結果、權限詢問與回答)、長內容收合、
 // 截斷標示、看不見的字元換成 �、權限詢問的狀態與剩餘時間、送出的文字檢查。全部是純函式。
 
-import type { ChatEvent, ChatImage, ChatView, PermitView } from "../api/types";
+import type { ChatEvent, ChatImage, ChatView, PermitView, SlashCommand } from "../api/types";
 import { visibleImages } from "./chatImages";
 import { noticeText } from "./coreText";
 import { clean } from "./text";
@@ -396,6 +396,8 @@ export type PermitState = "ask" | "allowed" | "denied" | "expired" | "void";
  */
 export function permitState(item: Extract<Item, { kind: "permit" }>, active: boolean, now: number, expiresMs: number | null): PermitState {
   if (item.allow === true) return "allowed";
+  // 你立即送出訊息而中斷了回合 (core/src/commands/chat.rs)
+  if (item.allow === false && item.reason === "interrupted by a message sent now") return "void";
   if (item.allow === false) return item.reason !== "" ? "expired" : "denied";
   if (!active) return "void";
   return expiresMs !== null && now >= expiresMs ? "expired" : "ask";
@@ -433,7 +435,7 @@ export function permitInput(p: PermitView): string {
 
 /** 可以送出下一句 */
 export const canSend = (state: string) => state === "idle" || state === "review" || state === "failed";
-/** 可以輸入 (回合進行中送出的排入，回合結束後自動送出) */
+/** 可以輸入 (回合進行中送出的排入，Agent 做完這一步就收到) */
 export const canType = (state: string) => canSend(state) || state === "running" || state === "waiting";
 /** 可以停止這個回合 */
 export const canStop = (state: string) => state === "running" || state === "waiting";
@@ -682,6 +684,39 @@ export function checkChatText(s: string): Check {
   if (RUST_BLANK.test(s)) return "請輸入內容";
   if (new TextEncoder().encode(s).length > CHAT_TEXT_MAX) return "不可超過 64 KiB";
   return checkText(s.replace(/\t/g, " "), true);
+}
+
+/** 訊息後面附上的檔案 (core 的 `commands/uploads.rs` 要一致) */
+export interface SentFile {
+  id: string;
+  name: string;
+  /** 圖片的類型；其他檔案為 `file` */
+  mime: string;
+  bytes: number;
+}
+const FILE_LINE = "- /uploads/[0-9a-f-]{36}/[^\\n/]+ \\([a-z/]+, [0-9]+ bytes\\)";
+const FILES = new RegExp(`(?:^|\\n\\n)Attached files \\(from the user, read-only\\):((?:\\n${FILE_LINE})+)(?=\\n\\n|$)`, "g");
+
+/** 你的訊息 → 你打的文字與附加的檔案 (排入的幾則會合併，檔案可能在中間) */
+export function splitFiles(text: string): { text: string; files: SentFile[] } {
+  const files: SentFile[] = [];
+  const rest = text.replace(FILES, (_, list: string) => {
+    for (const line of list.split("\n").slice(1)) {
+      const m = /^- \/uploads\/([0-9a-f-]{36})\/(.+) \(([a-z/]+), ([0-9]+) bytes\)$/.exec(line);
+      if (m) files.push({ id: m[1]!, name: m[2]!, mime: m[3]!, bytes: Number(m[4]) });
+    }
+    return "";
+  });
+  return { text: rest.replace(/^\n+/, ""), files };
+}
+
+/** 打 `/` 時列出的 Skill 與指令：名稱開頭相同的在前；已經開始打參數就不列 */
+export function commandChoices(input: string, commands: readonly SlashCommand[]): SlashCommand[] {
+  const m = /^\/(\S*)$/.exec(input);
+  if (!m) return [];
+  const word = m[1]!.toLowerCase();
+  const at = (c: SlashCommand) => c.name.toLowerCase().indexOf(word);
+  return commands.filter((c) => at(c) >= 0).sort((a, b) => Number(at(a) > 0) - Number(at(b) > 0));
 }
 
 /** 對話 id：小寫的 UUID (同 proto 的 ChatId；大寫、大括號、URN 都不認) */

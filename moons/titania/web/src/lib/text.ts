@@ -15,6 +15,9 @@ const INVISIBLE = "\\u00AD\\u034F\\u115F\\u1160\\u180E\\u2028\\u2029\\u2061-\\u2
 
 const UNSAFE = new RegExp(`[${CONTROL}${BIDI}${ZERO_WIDTH}${INVISIBLE}]`, "gu");
 
+/** 控制、bidi、零寬與其他看不見的字元換成 `_` (檔名用) */
+export const unsafeToUnderscore = (s: string): string => s.replace(/[\n\t]/g, "_").replace(UNSAFE, "_");
+
 export function isControl(c: string): boolean {
   return new RegExp(`^[${CONTROL}]$`).test(c);
 }

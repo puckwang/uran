@@ -3866,6 +3866,11 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             crate::quota::record_display(home, agent, r, (crate::time::now_ms() / 1000) as u64)?;
             Ok(json!({"recorded": true}))
         }
+        // tool 做完時的 hook (`/opt/uran/hooks/inbox`)：這個回合等著的訊息。只給執行中的回合，請求要來自它的 Environment
+        "chat_inbox" => {
+            let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+            super::interject::op(store, home, &env.config(), agent, &req.session, req.source.as_deref())
+        }
         "checklist_tag" => {
             let a: ChecklistTagArgs = args(req.args)?;
             let id = positive(a.checklist_id)?;

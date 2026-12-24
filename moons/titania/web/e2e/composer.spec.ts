@@ -1,0 +1,135 @@
+// 對話輸入框 (docs/web/chats.md)：立即送出、附加檔案、`/` 選單
+
+import { expect, test, type Page } from "@playwright/test";
+import { track } from "./settle";
+
+// 沒有 @types/node
+declare const Buffer: { from(s: string, encoding?: string): never; alloc(size: number, fill?: number): never };
+
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+
+async function login(page: Page) {
+  track(page);
+  await page.goto("/");
+  await page.getByLabel("帳號").fill("uran");
+  await page.getByLabel("密碼").fill("correct horse battery");
+  await page.getByRole("button", { name: "登入" }).click();
+  await expect(page.locator("#main")).toBeVisible();
+}
+
+/** 開始一段對話，停在權限詢問 (回合進行中) */
+async function waiting(page: Page) {
+  await login(page);
+  await page.goto("/#/chats/new");
+  await page.getByRole("textbox", { name: "第一句" }).fill("加上匯出");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("region", { name: "權限詢問" })).toBeVisible();
+  return page.getByRole("textbox", { name: "下一句" });
+}
+
+test.afterEach(async ({ request }) => {
+  await request.get("/__e2e/reset");
+});
+
+test("Enter 排入、可以改成立即送出；Ctrl+Enter 直接中斷", async ({ page }) => {
+  const box = await waiting(page);
+  const bodies: unknown[] = [];
+  page.on("request", (r) => r.method() === "POST" && r.url().includes("/api/chats/send") && bodies.push(r.postDataJSON()));
+  await box.fill("先不要改測試");
+  await box.press("Enter");
+  const queue = page.getByRole("list", { name: "排入的訊息" });
+  await expect(queue.getByRole("listitem")).toContainText("先不要改測試");
+  await queue.getByRole("button", { name: "立即送出" }).click();
+  await expect(queue).toHaveCount(0);
+  await expect(page.locator(".ch-bubble").last()).toContainText("先不要改測試");
+  await expect(page.getByText("收到，改做這個。")).toBeVisible();
+  // 中斷的詢問不能再回答，也不說是你拒絕的
+  await expect(page.getByRole("button", { name: "允許", exact: true })).toHaveCount(0);
+  await expect(page.locator(".ch-permit-r")).not.toContainText("已拒絕");
+  await box.fill("再改");
+  await box.press("Control+Enter");
+  await expect(box).toHaveValue("");
+  expect(bodies[0]).not.toHaveProperty("now");
+  expect(bodies[2]).toMatchObject({ text: "再改", now: true });
+});
+
+test("附加檔案：選擇、貼上、拖放、移除；送出後看得到，圖片可以打開", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/chats/new");
+  const form = page.locator("form.cmp");
+  const box = page.getByRole("textbox", { name: "第一句" });
+  await form.locator("input[type=file]").setInputFiles([
+    { name: "畫面.png", mimeType: "image/png", buffer: PNG },
+    { name: "log.txt", mimeType: "text/plain", buffer: Buffer.alloc(1_300_000, 97) },
+  ]);
+  const list = page.getByRole("list", { name: "要附加的檔案" });
+  await expect(list.getByRole("listitem")).toHaveCount(2);
+  await expect(list.locator("img")).toHaveCount(1);
+  for (const [type, on] of [["drop", "form.cmp"], ["paste", "form.cmp textarea"]] as const) {
+    await page.evaluate(
+      ([t, sel]) => {
+        const d = new DataTransfer();
+        d.items.add(new File(["x"], `${t}.txt`, { type: "text/plain" }));
+        const init = { bubbles: true, cancelable: true };
+        document.querySelector(sel!)!.dispatchEvent(t === "drop" ? new DragEvent("drop", { ...init, dataTransfer: d }) : new ClipboardEvent("paste", { ...init, clipboardData: d }));
+      },
+      [type, on],
+    );
+    await expect(list).toContainText(`${type}.txt`);
+    await list.getByRole("button", { name: `移除 ${type}.txt` }).click();
+  }
+  await expect(list.getByRole("listitem")).toHaveCount(2);
+  // 換頁再回來還在；沒有文字也可以送
+  await page.goto("/#/chats");
+  await page.goto("/#/chats/new");
+  await expect(list.getByRole("listitem")).toHaveCount(2);
+  await page.getByRole("button", { name: "送出" }).click();
+  await expect(box).toHaveCount(0);
+  const sent = page.locator(".ch-bubble").first();
+  await expect(sent.getByRole("list", { name: "附加的檔案" }).getByRole("listitem")).toHaveCount(2);
+  await expect(sent).toContainText("log.txt");
+  await expect(sent).not.toContainText("/uploads/");
+  await sent.getByRole("button", { name: "放大畫面.png" }).click();
+  await expect(page.getByRole("dialog").locator("img")).toBeVisible();
+  await page.keyboard.press("Escape");
+  // 重新載入後從 uran 讀回
+  await page.reload();
+  await sent.getByRole("button", { name: "顯示畫面.png" }).click();
+  await expect(sent.locator("img")).toBeVisible();
+});
+
+test("不收的檔案說明原因，訊息與檔案留著", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/chats/new");
+  const box = page.getByRole("textbox", { name: "第一句" });
+  const input = page.locator("form.cmp input[type=file]");
+  await input.setInputFiles([{ name: "空.txt", mimeType: "text/plain", buffer: Buffer.alloc(0) }]);
+  await expect(page.getByRole("alert")).toContainText("空.txt 是空的");
+  await input.setInputFiles([{ name: "id.pem", mimeType: "text/plain", buffer: Buffer.from("x") }]);
+  await box.fill("看這個");
+  await box.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("不收 id.pem");
+  await expect(box).toHaveValue("看這個");
+  await page.getByRole("button", { name: "移除 id.pem" }).click();
+  await expect(page.getByRole("list", { name: "要附加的檔案" })).toHaveCount(0);
+});
+
+test("/ 選單：列出 Skill，鍵盤選取，打完名稱按 Enter 直接送出", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/chats/new");
+  const box = page.getByRole("textbox", { name: "第一句" });
+  const menu = page.getByRole("listbox", { name: "流程與 Skill" });
+  await box.fill("/");
+  await expect(menu.getByRole("option")).toHaveCount(3);
+  await expect(menu).toContainText("檢查目前的變更有沒有錯");
+  await box.press("ArrowDown");
+  await box.press("Enter");
+  await expect(box).toHaveValue("/concise:concise ");
+  await expect(menu).toHaveCount(0);
+  await box.fill("/review");
+  await expect(menu.getByRole("option")).toHaveText([/code-review/]);
+  await box.fill("/simplify");
+  await expect(menu).toBeVisible();
+  await box.press("Enter");
+  await expect(page.locator(".ch-bubble").first()).toContainText("/simplify");
+});

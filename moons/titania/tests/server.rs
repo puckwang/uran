@@ -1385,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 145 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 145, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 149 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 149, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -4391,6 +4391,32 @@ async fn chats_are_strict() {
         ("/api/chats/reopen", format!(r#"{{"id":"{ID}","id":"{ID}"}}"#)),
         ("/api/chats/reopen", r#"{}"#.into()),
         // 改名：標題同任務標題 (1-200 字元、一行、沒有控制與 bidi 字元、NFC)
+        ("/api/chats/send", format!(r#"{{"id":"{ID}","text":"a","now":1}}"#)),
+        ("/api/chats/send-now", format!(r#"{{"id":"{ID}"}}"#)),
+        (
+            "/api/chats/upload",
+            r#"{"agent":"main","name":"../../x","bytes":1,"offset":0,"data":""}"#.into(),
+        ),
+        (
+            "/api/chats/upload",
+            r#"{"agent":"main","name":"a\\b","bytes":1,"offset":0,"data":""}"#.into(),
+        ),
+        (
+            "/api/chats/upload",
+            format!(r#"{{"id":"{upper}","offset":0,"data":""}}"#),
+        ),
+        (
+            "/api/chats/upload",
+            format!(r#"{{"id":"{ID}","offset":0,"data":"","path":"/etc/x"}}"#),
+        ),
+        ("/api/chats/send", format!(r#"{{"id":"{ID}","files":["../x"]}}"#)),
+        ("/api/chats/send", format!(r#"{{"id":"{ID}","files":["{ID}","{ID}"]}}"#)),
+        ("/api/chats/send-now", format!(r#"{{"id":"{ID}","queue_id":0}}"#)),
+        (
+            "/api/chats/send-now",
+            format!(r#"{{"id":"{ID}","queue_id":1,"text":"x"}}"#),
+        ),
+        ("/api/chats/send-now", format!(r#"{{"id":"{upper}","queue_id":1}}"#)),
         ("/api/chats/rename", format!(r#"{{"id":"{ID}"}}"#)),
         ("/api/chats/rename", format!(r#"{{"id":"{ID}","title":""}}"#)),
         ("/api/chats/rename", format!(r#"{{"id":"{ID}","title":"   "}}"#)),

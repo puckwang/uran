@@ -517,6 +517,10 @@ pub enum Op {
     /// 回答 Agent 的權限詢問 (允許是放寬)
     ChatsPermit(ChatPermit),
     ChatsUnqueue(crate::chats::ChatUnqueue),
+    ChatsSendNow(crate::chats::ChatUnqueue),
+    ChatsCommands(crate::chats::ChatCommands),
+    ChatsUpload(crate::chats::ChatUpload),
+    ChatsUploadRead(crate::chats::ChatUploadRead),
     /// 排程 (`docs/web/schedules.md`)
     SchedulesList(Empty),
     SchedulesSave(crate::schedules::ScheduleSave),
@@ -677,6 +681,10 @@ impl Op {
             Op::ChatsRename(_) => "chats.rename",
             Op::ChatsPermit(_) => "chats.permit",
             Op::ChatsUnqueue(_) => "chats.unqueue",
+            Op::ChatsSendNow(_) => "chats.send_now",
+            Op::ChatsCommands(_) => "chats.commands",
+            Op::ChatsUpload(_) => "chats.upload",
+            Op::ChatsUploadRead(_) => "chats.upload_read",
             Op::SchedulesList(_) => "schedules.list",
             Op::SchedulesSave(_) => "schedules.save",
             Op::SchedulesAct(_) => "schedules.act",
@@ -774,6 +782,8 @@ impl Op {
                 | Op::ChatsRename(_)
                 | Op::ChatsPermit(_)
                 | Op::ChatsUnqueue(_)
+                | Op::ChatsSendNow(_)
+                | Op::ChatsUpload(_)
                 | Op::SchedulesSave(_)
                 | Op::SchedulesAct(_)
                 | Op::FlowsSave(_)
@@ -948,7 +958,10 @@ impl Op {
             | Op::ChatsThreads(a) => serde_json::to_value(a),
             Op::ChatsRename(a) => serde_json::to_value(a),
             Op::ChatsPermit(a) => serde_json::to_value(a),
-            Op::ChatsUnqueue(a) => serde_json::to_value(a),
+            Op::ChatsUnqueue(a) | Op::ChatsSendNow(a) => serde_json::to_value(a),
+            Op::ChatsCommands(a) => serde_json::to_value(a),
+            Op::ChatsUpload(a) => serde_json::to_value(a),
+            Op::ChatsUploadRead(a) => serde_json::to_value(a),
             Op::SchedulesSave(a) => serde_json::to_value(a),
             Op::SchedulesAct(a) => serde_json::to_value(a),
             Op::FlowsGet(a) => serde_json::to_value(a),
@@ -1152,6 +1165,10 @@ impl Request {
             "chats.rename" => Op::ChatsRename(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.permit" => Op::ChatsPermit(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.unqueue" => Op::ChatsUnqueue(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.send_now" => Op::ChatsSendNow(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.commands" => Op::ChatsCommands(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.upload" => Op::ChatsUpload(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.upload_read" => Op::ChatsUploadRead(args(raw.args).map_err(|e| (Some(id), e))?),
             "schedules.list" => Op::SchedulesList(args(raw.args).map_err(|e| (Some(id), e))?),
             "schedules.save" => Op::SchedulesSave(args(raw.args).map_err(|e| (Some(id), e))?),
             "schedules.act" => Op::SchedulesAct(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1614,6 +1631,13 @@ mod tests {
             r#"{"id":27,"op":"forward.stop","actor":"uran","args":{"port":3000}}"#,
             r#"{"id":27,"op":"mirrors.delete","actor":"uran","args":{"project_id":7}}"#,
             r#"{"id":28,"op":"chats.unqueue","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","queue_id":3}}"#,
+            r#"{"id":281,"op":"chats.send_now","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","queue_id":3}}"#,
+            r#"{"id":282,"op":"chats.commands","actor":"uran","args":{"agent":"main"}}"#,
+            r#"{"id":284,"op":"chats.upload","actor":"uran","args":{"agent":"main","name":"a.png","bytes":3,"offset":0,"data":"QUJD"}}"#,
+            r#"{"id":285,"op":"chats.upload","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","offset":3,"data":"QUJD"}}"#,
+            r#"{"id":286,"op":"chats.upload_read","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","part":0}}"#,
+            r#"{"id":287,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","files":["01234567-89ab-cdef-0123-456789abcdef"]}}"#,
+            r#"{"id":283,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","text":"hi","now":true}}"#,
             r#"{"id":20,"op":"audit.summary","actor":"uran","args":{"days":7}}"#,
             r#"{"id":21,"op":"audit.records","actor":"uran","args":{"kind":"hosts","days":7,"q":"","agent":"","page":1,"size":20}}"#,
             r#"{"id":22,"op":"audit.host","actor":"uran","args":{"days":7,"q":"","category":"main","origin":"all","event":"","page":1,"size":20}}"#,
@@ -1727,6 +1751,13 @@ mod tests {
             r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":0}}"#,
             r#"{"id":1,"op":"chats.unqueue","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","queue_id":0}}"#,
             r#"{"id":1,"op":"chats.unqueue","actor":"uran","args":{"id":"../x","queue_id":1}}"#,
+            r#"{"id":1,"op":"chats.send_now","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","queue_id":"1"}}"#,
+            r#"{"id":1,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","text":"hi","now":"true"}}"#,
+            r#"{"id":1,"op":"chats.commands","actor":"uran","args":{"agent":"../main"}}"#,
+            r#"{"id":1,"op":"chats.upload","actor":"uran","args":{"agent":"main","name":"../a","bytes":3,"offset":0,"data":""}}"#,
+            r#"{"id":1,"op":"chats.upload","actor":"uran","args":{"id":"../../x","offset":0,"data":""}}"#,
+            r#"{"id":1,"op":"chats.upload","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","offset":-1,"data":""}}"#,
+            r#"{"id":1,"op":"chats.upload_read","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","part":100}}"#,
             r#"{"id":1,"op":"chats.unqueue","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
             r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":-1}}"#,
             r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":"7"}}"#,
