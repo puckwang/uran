@@ -9,6 +9,7 @@ import { setRootVar } from "../lib/rootVars";
 import { api } from "../api/client";
 import type { AgentView, ApprovalView, AutoStatusView, RunUsage, TaskOrigin } from "../api/types";
 import { POLL, useOverview } from "../components/OverviewContext";
+import { ApprovalLine } from "../components/ApprovalSummary";
 import { ConfirmReminder } from "../components/ConfirmPanel";
 import { unansweredFor, useConfirmations } from "../lib/confirmations";
 import { DecideButtons } from "../components/DecideButtons";
@@ -232,7 +233,6 @@ function TicketCard({ t, act, now, known, onAgent }: { t: Ticket; act: TicketAct
   // 一張卡片只處理最先到期的一筆待核准，其他的到核准頁 (卡片不因多筆而變高)
   const a = earliest(t.approvals);
   const more = t.approvals.length - 1;
-  const summary = a ? clean(approvalLine(a)) : "";
   const name = t.agent === null ? "未分派" : workerName(t.agent, t.slot);
   return (
     <article className={cls} aria-label={`${name}${t.taskId !== null ? ` 任務 #${t.taskId}` : ""}`} data-row={t.key}>
@@ -251,7 +251,7 @@ function TicketCard({ t, act, now, known, onAgent }: { t: Ticket; act: TicketAct
         <span className="bd-tk-bar" aria-hidden="true" />
       )}
       {/* 第一行固定為任務 (沒有標題時只有編號)；核准的摘要在下方的核准區 */}
-      <h3 className="bd-tk-b" tabIndex={-1} data-row-focus="">{t.taskId !== null ? <TaskRef id={t.taskId} title={t.title ?? null} /> : <Txt value={summary} />}</h3>
+      <h3 className="bd-tk-b" tabIndex={-1} data-row-focus="">{t.taskId !== null ? <TaskRef id={t.taskId} title={t.title ?? null} /> : a && <ApprovalLine a={a} />}</h3>
       {(t.origin || t.active?.chatId || (t.timer && t.startedMs !== null)) && (
         <div className="bd-meta dim">
           <Origin o={t.origin} />
@@ -308,7 +308,7 @@ function ApprovalFooter({ a, more, showSummary, act, now }: { a: ApprovalView; m
         </span>
       </div>
       {/* 高風險時摘要已在 ! 的 tooltip */}
-      {showSummary && !high && <Txt className="bd-tk-sum" value={clean(approvalLine(a))} />}
+      {showSummary && !high && <span className="bd-tk-sum"><ApprovalLine a={a} /></span>}
       <ConfirmReminder items={waiting} />
       <div className="bd-tk-btns">
         {more > 0 && (

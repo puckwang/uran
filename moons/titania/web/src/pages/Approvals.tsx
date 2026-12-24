@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { ApprovalView, NoticeView, PendingItem } from "../api/types";
-import { ApprovalSummary, approvalWarnings, Warnings } from "../components/ApprovalSummary";
+import { ApprovalLead, ApprovalLine, ApprovalSummary, approvalWarnings, Warnings } from "../components/ApprovalSummary";
 import { ConfirmReminder } from "../components/ConfirmPanel";
 import { unansweredFor, useConfirmations } from "../lib/confirmations";
 import { DecideButtons } from "../components/DecideButtons";
@@ -175,7 +175,7 @@ function PendingCard({ a, now, scheduled, busy, paused, deciding, onDecide }: { 
         <span className={`ap-risk ap-risk-${r.risk}`}>{RISK_TEXT[r.risk]}</span>
         <div className="ap-t">
           <h2 tabIndex={-1} data-row-focus="">
-            {clean(p?.lead ?? actionLabel(a.action))}
+            {p === null ? clean(actionLabel(a.action)) : <ApprovalLead p={p} />}
           </h2>
           <InfoTip id={`ap-help-${a.id}`} text={help} />
         </div>
@@ -524,7 +524,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
         message={approving ? `要核准下面 ${approving.length} 筆嗎？` : null}
         title="一次核准多筆"
         confirmLabel={`核准 ${approving?.length ?? 0} 筆`}
-        facts={approving?.map((a): Fact => [`#${a.id} ${clean(actionLabel(a.action))}`, <Txt value={approvalLine(a)} />])}
+        facts={approving?.map((a): Fact => [`#${a.id} ${clean(actionLabel(a.action))}`, <ApprovalLine a={a} />])}
         onCancel={() => setApproving(null)}
         onConfirm={() => {
           const list = approving;
