@@ -912,8 +912,9 @@ body:has(.app-held) #toasts {
   align-items: center;
   justify-content: center;
   gap: 6px 8px;
-  padding: 4px 12px;
-  font-size: 13px;
+  padding: 8px 12px;
+  font-size: 14px;
+  font-weight: 600;
   background: var(--warn-bg);
   color: var(--warn);
   border-bottom: 1px solid var(--line);

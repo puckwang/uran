@@ -115,7 +115,7 @@ uran status
 
 - **image**：內嵌內容有變的 image 自動重建
 - **core daemon**：自動重啟
-    - 任務、對話或 Thread 的回合仍在執行時不重啟，只警告：回合結束後要再執行一次 `uran start`，否則 daemon 一直是舊版 (`uran status` 會標示)
+    - 任務、對話或 Thread 的回合仍在執行時不重啟，只警告：回合結束後要再執行一次 `uran start`，或在 WebUI 按[套用並重啟](web/README.md#重啟)，否則 daemon 與 WebUI 一直是舊版 (`uran status` 與 WebUI 的鈴鐺會標示)
     - 設定或秘密也改變時照常重啟，並列出被中斷的回合數
 - **設定**：`settings.toml` 自動遷移，原檔先備份
     - 會放寬權限的遷移要 `uran config migrate --yes` 才套用，見 [configuration.md](configuration.md#設定遷移)

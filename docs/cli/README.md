@@ -113,7 +113,7 @@
     - 有設定時：`agent.apt_packages`、`agent.lsp`
     - npm 冷卻期
     - 使用者層級 Claude 設定的位置與掛載檢查：`mounted read-only` 或 `WARNING: …`
-    - core daemon 是否執行；binary、設定或容器引擎在它啟動後改變時標示要再執行 `uran start` (設定的改變也可在 WebUI [套用](../web/README.md#套用設定))
+    - core daemon 是否執行；binary、設定或容器引擎在它啟動後改變時標示要再執行 `uran start` (binary 與設定的改變也可在 WebUI [套用](../web/README.md#套用設定))
     - 啟用時：WebUI 的網址，或沒有啟動的原因 (`uran start` 也會警告)
     - 等你回答的提問、待核准的數量 (不論 GitLab 是否啟用)
     - 啟用時：GitLab 輪詢狀態

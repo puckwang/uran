@@ -5,7 +5,7 @@ import { errorText } from "../src/lib/coreText";
 import { asksFirst, restartBar, restarted, restartEffects } from "../src/lib/restart";
 import { withoutTests } from "./rust";
 
-const view = (v: Partial<RestartView> = {}): RestartView => ({ needed: false, restart: true, phase: "idle", turns: 0, services: false, web: false, last: null, ...v });
+const view = (v: Partial<RestartView> = {}): RestartView => ({ needed: false, updated: false, restart: true, phase: "idle", turns: 0, services: false, web: false, last: null, ...v });
 const now = 10_000_000_000;
 
 describe("重啟的橫幅", () => {
@@ -16,6 +16,8 @@ describe("重啟的橫幅", () => {
   });
   it("依狀態", () => {
     expect(restartBar(view({ needed: true }))).toMatchObject({ kind: "needed", error: null });
+    expect(restartBar(view({ needed: true, updated: true }))).toMatchObject({ kind: "needed", text: "uran 已更新，重啟後才會換成新版" });
+    expect(restartEffects(view({ updated: true, turns: 1 }))[0]).toContain("新版的 uran");
     expect(restartBar(view({ needed: true, phase: "waiting", turns: 2 }))).toMatchObject({ kind: "waiting", text: expect.stringContaining("等 2 個") });
     expect(restartBar(view({ needed: true, phase: "running", turns: 2 }))).toMatchObject({ kind: "running" });
   });

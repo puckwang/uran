@@ -479,8 +479,10 @@ export interface SystemApplied {
 
 /** GET /api/system/restart/status：套用設定，必要時重啟 core daemon */
 export interface RestartView {
-  /** 有設定還沒套用 */
+  /** 有設定或新版的 uran 還沒套用 */
   needed: boolean;
+  /** uran 已換成新版，執行中的還是舊版 */
+  updated: boolean;
   /** 要重啟 core daemon 才能套用 (中斷執行中的回合)；false 為直接換上 */
   restart: boolean;
   phase: "idle" | "waiting" | "running";
