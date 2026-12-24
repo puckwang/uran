@@ -792,6 +792,17 @@ body:has(.app-held) #toasts {
   padding: 8px 12px 10px;
 }
 
+/* 手機：鈴鐺右邊還有使用者選單，靠鈴鐺對齊會超出左邊；改為對齊視窗 */
+@media (max-width: 720px) {
+  .menu.bell-panel {
+    position: fixed;
+    top: 58px;
+    right: 12px;
+    left: 12px;
+    width: auto;
+  }
+}
+
 .bell-panel:focus {
   outline: none;
 }

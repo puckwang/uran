@@ -26,8 +26,14 @@
 ### Changed
 - 改設定後只重啟必要的部分：多數設定 (`gitlab.*`、`github.*`、Secret 的值、登入時限、agent 容器的資源與套件、資料庫) 由執行中的 core daemon 直接換上，不中斷對話、Thread 與任務。connector 的開關與網址、WebUI 的開關與網址、`workspace`、`engine` 與換版仍要重啟；WebUI 分成「套用」與「套用並重啟」
 - 開關資料庫、GitLab 或 GitHub connector 時，不再重建其他服務：agent 的對外連線不中斷，WebUI 不登出
+- WebUI 設定：選到會降低防護的值時，欄位下方直接顯示後果，改回來就消失
+- WebUI 的 Agent 頁：「關掉的內建 tool」改成「可用的內建 tool」，勾選代表可以用；設定檔仍存 `disabled_tools`
+- WebUI 的核准與拒絕按鈕在總覽、看全文與回覆的對話框也用中性色，高風險的核准為紅框，與核准頁相同
+- WebUI 設定選單的「Agent」改名「Agent 共用設定」；「管理 Agent」「管理環境」的頁名與選單相同
+- WebUI 的「待確認」只指 Agent 先做的決定；設定變更改寫「要在終端機確認」，設定遷移改寫「等你套用」
 
 ### Fixed
+- WebUI 在手機上，待處理 (鈴鐺) 的面板左邊超出畫面
 - GitLab MR 的 Pipelines 分頁：讀不到 job 時照樣列出 pipeline，並說明原因；之前整個分頁只剩錯誤
 - `read_reports` 讀不到測試報告時，照樣回傳 pipeline 與失敗的 job
 - 建立 GitLab bot token 的說明補上 Fine-grained token 缺漏的權限 (Pipeline、Job 等)。已建立的 token 看不到 job 時，要補上 Pipeline 讀取權限

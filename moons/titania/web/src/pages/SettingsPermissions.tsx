@@ -12,7 +12,7 @@ import { useAction, useApi } from "../lib/useApi";
 import { useSelection } from "../lib/useSelection";
 
 const HELP =
-  "所有 Agent 共用。「要核准的動作」立即生效，其他在重建 agent 容器後生效。\nForce push 在「權限」；丟棄變更在「Agent」。";
+  "所有 Agent 共用。「要核准的動作」立即生效，其他在重建 agent 容器後生效。\nForce push 在「權限」；丟棄變更在「Agent 共用設定」。";
 
 const STATES: { value: StateFilter; label: string }[] = [
   { value: "all", label: "全部" },

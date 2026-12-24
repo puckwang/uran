@@ -384,6 +384,14 @@
   line-height: 20px;
 }
 
+/* 選到會降低防護的值：一行後果，換到控制項下方 */
+.frow-w {
+  flex-basis: 100%;
+  color: var(--warn);
+  font-size: 12px;
+  line-height: 20px;
+}
+
 .frow-c .inp,
 .frow-c .sel {
   width: 320px;
@@ -1835,24 +1843,6 @@
   background: color-mix(in srgb, var(--hover) 70%, var(--surface));
 }
 
-.ap-card .ap-f .btn.danger {
-  border-color: var(--input-line);
-  background: none;
-  color: var(--fg);
-}
-
-.ap-card .ap-f .btn.ok {
-  border-color: var(--fg);
-  background: var(--fg);
-  color: var(--surface);
-}
-
-.ap-card.ap-high .ap-f .btn.ok {
-  border-color: var(--bad);
-  background: none;
-  color: var(--bad);
-}
-
 /* 依清單的寬度排 (對話頁的右分割也用)。放得下：按鈕在內容右側、貼齊底部，不另占一列 */
 @container aplist (min-width: 621px) {
   .ap-card {
@@ -2906,17 +2896,6 @@ a.bd-tk-n {
   text-decoration: underline;
 }
 
-/* 看板的拒絕：紅框紅字，不用紅色底 (核准是唯一的實心按鈕) */
-.bd-tk .btn.danger {
-  background: transparent;
-  color: var(--bad);
-}
-
-.bd-tk .btn.danger:hover:not(:is(:disabled, [aria-disabled="true"])) {
-  filter: none;
-  box-shadow: inset 0 0 0 1px var(--bad);
-}
-
 .bd-tk-sum {
   overflow: hidden;
   color: var(--dim);
@@ -3835,17 +3814,12 @@ button.bd-tk-a {
   text-decoration: none;
 }
 
-.apb.ok {
-  border-color: var(--ok);
-  color: var(--ok);
+/* 核准：中性色，高風險為紅框 (同 .btn.allow) */
+.apb.allow {
+  border-color: var(--fg);
 }
 
-.apb.ok:hover:not(:is(:disabled, [aria-disabled="true"])) {
-  background: var(--ok);
-  color: var(--ok-fg);
-}
-
-.apb.no:hover:not(:is(:disabled, [aria-disabled="true"])) {
+.apb.allow.high {
   border-color: var(--bad);
   color: var(--bad);
 }

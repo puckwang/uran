@@ -279,7 +279,8 @@ test("Agent 設定：別處改了其他欄位時草稿留著，儲存不蓋掉�
   await page.goto("/#/agents/main?section=tools");
   const form = page.getByRole("form", { name: "Agent 設定" });
   const tool = form.getByRole("checkbox", { name: "WebFetch" });
-  await tool.check();
+  await expect(tool).toBeChecked();
+  await tool.uncheck();
   await saveElsewhere(page, { model: "haiku" });
   await page.getByRole("button", { name: "重新整理" }).click();
   await page.getByRole("navigation", { name: "Agent 的區塊" }).getByRole("link", { name: "執行" }).click();
