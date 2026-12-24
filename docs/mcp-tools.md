@@ -224,7 +224,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
 - `read_reports`：MR 最新 pipeline 的狀態、coverage、CI 設定錯誤 (`yaml_errors`)、失敗的 job、失敗的測試
     - `failed_jobs`：id、名稱、stage、原因，最多 20 個；前 3 個 (不含允許失敗的) 附最後 40 行 log
     - `job`：選用，只讀這個失敗的 job 最後 300 行 log (約 20 KiB)
-    - log 去掉終端機控制碼與 Runner 的時間戳記；bot 讀不到 log 時寫在 `jobs_note`，其他照常回傳
+    - log 去掉終端機控制碼與 Runner 的時間戳記；bot 讀不到 job 或 log 時寫在 `jobs_note`，讀不到測試報告時寫在 `tests_note`，其他照常回傳
     - 不含 child pipeline 的 job；pipeline 在 fork 執行時只有狀態、coverage 與 `yaml_errors`
     - 開關：`review_mr`
 - `read_mr`：任一 MR 的描述、檔案清單、討論 (每則留言附 `discussion_id`)、diff

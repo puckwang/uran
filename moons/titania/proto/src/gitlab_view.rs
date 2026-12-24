@@ -244,6 +244,9 @@ pub struct PipelinesView {
     /// job 可能還有更多 (只取前 100 個)
     #[serde(default)]
     pub jobs_more: bool,
+    /// 讀不到 job 的原因 (pipeline 照列)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jobs_error: Option<String>,
     pub path: String,
 }
 

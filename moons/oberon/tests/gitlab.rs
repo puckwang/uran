@@ -6037,6 +6037,66 @@ async fn fork_mrs_do_not_block_branches_of_the_same_name() {
     }
 }
 
+/// 讀不到 test report (token 沒有 Pipeline 權限)：第一頁照樣回傳 pipeline 與 job，不寫成 0 個失敗；之後的頁為錯誤
+#[tokio::test]
+async fn reports_without_the_test_report_keep_the_pipeline() {
+    for jobs_ok in [true, false] {
+        let s = MockServer::start().await;
+        project7(&s).await;
+        mount(
+            &s,
+            "GET",
+            "/api/v4/projects/7/merge_requests/3",
+            ok(json!({"iid": 3, "title": "t", "state": "opened",
+                "author": {"id": 1, "username": "alice"}, "sha": null, "source_branch": "f", "target_branch": "main",
+                "head_pipeline": {"id": 50, "project_id": 7, "status": "failed", "sha": "e".repeat(40),
+                    "yaml_errors": "token: glpat-abcdefghijklmnopqrst"}})),
+        )
+        .await;
+        let forbidden = || ResponseTemplate::new(403);
+        mount(&s, "GET", "/api/v4/projects/7/pipelines/50/test_report", forbidden()).await;
+        let jobs = if jobs_ok {
+            ok(json!([{"id": 61, "name": "lint", "stage": "test", "status": "failed", "allow_failure": true}]))
+        } else {
+            forbidden()
+        };
+        mount(&s, "GET", "/api/v4/projects/7/pipelines/50/jobs", jobs).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let link = link(tmp.path());
+        let (mut w, mut r) = connect(&link, &s, cfg(&s.uri())).await;
+        let req = |offset: u64| {
+            json!({"id": 2, "op": "read_reports",
+                "args": {"kind": "mr", "project_id": 7, "iid": 3, "offset": offset}})
+            .to_string()
+        };
+        let v = call(&mut w, &mut r, &req(0)).await;
+        let out = &v["result"];
+        assert_eq!(out["pipeline"]["status"], "failed", "{v}");
+        assert!(
+            out["tests_note"].as_str().unwrap().contains("test_report: HTTP 403"),
+            "{v}"
+        );
+        for k in ["failure_count", "failures", "tests", "suites"] {
+            assert_eq!(out.get(k), None, "no made-up zero: {v}");
+        }
+        assert_eq!(out["redacted"], json!([{"at": "yaml_errors:1", "kind": "glpat-"}]));
+        assert!(!v.to_string().contains("abcdefghij"), "{v}");
+        if jobs_ok {
+            assert_eq!(out["failed_jobs"][0]["id"], 61, "{v}");
+        } else {
+            assert!(out["jobs_note"].as_str().unwrap().contains("HTTP 403"), "{v}");
+        }
+        let v = call(&mut w, &mut r, &req(1)).await;
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("test_report: HTTP 403"),
+            "{v}"
+        );
+    }
+}
+
 /// 在 fork 執行的 pipeline：回報狀態並說明，不讀 test report (不以目標專案查，也不查來源專案)
 #[tokio::test]
 async fn reports_of_fork_pipelines_are_not_read() {

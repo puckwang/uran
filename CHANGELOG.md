@@ -20,6 +20,11 @@
     - 在對話輸入 `/流程 <名稱> <任務>` 開始，進度與要你確認的步驟顯示在對話中的卡片
     - Agent 可以用 `start_flow` 提出執行流程，你核准後才開始；完成時結果送回那段對話
 
+### Fixed
+- GitLab MR 的 Pipelines 分頁：讀不到 job 時照樣列出 pipeline，並說明原因；之前整個分頁只剩錯誤
+- `read_reports` 讀不到測試報告時，照樣回傳 pipeline 與失敗的 job
+- 建立 GitLab bot token 的說明補上 Fine-grained token 缺漏的權限 (Pipeline、Job 等)。已建立的 token 看不到 job 時，要補上 Pipeline 讀取權限
+
 ## [0.7.0] - 2026-12-24
 
 ### 升級注意

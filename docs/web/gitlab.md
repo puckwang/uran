@@ -71,7 +71,7 @@ sequenceDiagram
 |---|---|---|
 | 概要 | 描述、merge 區塊、活動 (留言與討論串) | 描述、活動 |
 | Commits | commit 清單：sha、標題、作者、時間 | — |
-| Pipelines | 最近的 pipeline 與每個 job 的狀態；在 fork 執行的標示「在 fork 執行」，不列 job | — |
+| Pipelines | 最近的 pipeline 與每個 job 的狀態；讀不到 job 時照列 pipeline 並顯示原因；在 fork 執行的標示「在 fork 執行」，不列 job | — |
 | 變更 | 每個檔案的 diff，大檔案收合；收起屬性欄 | — |
 | uran | 相關的任務、待核准 | 相關的任務、待核准 |
 
