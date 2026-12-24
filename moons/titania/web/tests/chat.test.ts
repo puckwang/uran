@@ -9,12 +9,8 @@ import {
   confirmStop,
   stopFacts,
   ChatCache,
-  clampSideWidth,
   sideRoom,
   nestThreads,
-  SIDE_WIDTH,
-  parseSideWidth,
-  stepSideWidth,
   allowable,
   canClose,
   canSend,
@@ -367,37 +363,6 @@ describe("右分割的寬度", () => {
     expect(sideRoom(960)).toBe(480);
     expect(sideRoom(801)).toBe(400);
     for (const bad of [0, -1, Number.NaN]) expect(sideRoom(bad)).toBe(960);
-  });
-  it("限制在 320–960 並取整數", () => {
-    expect(clampSideWidth(100)).toBe(320);
-    expect(clampSideWidth(320)).toBe(320);
-    expect(clampSideWidth(480.4)).toBe(480);
-    expect(clampSideWidth(480.5)).toBe(481);
-    expect(clampSideWidth(960)).toBe(960);
-    expect(clampSideWidth(961)).toBe(960);
-    expect(clampSideWidth(Number.NaN)).toBe(480);
-    expect(clampSideWidth(Number.POSITIVE_INFINITY)).toBe(480);
-  });
-  it("存的值只認十進位整數", () => {
-    expect(parseSideWidth(null)).toBe(SIDE_WIDTH.initial);
-    expect(parseSideWidth("600")).toBe(600);
-    // 瀏覽器畫面另有預設寬度
-    expect(parseSideWidth(null, 640)).toBe(640);
-    expect(parseSideWidth("600", 640)).toBe(600);
-    expect(parseSideWidth("x", 640)).toBe(640);
-    expect(parseSideWidth("9999")).toBe(960);
-    expect(parseSideWidth("12")).toBe(320);
-    for (const bad of ["", "-1", "1e3", "0x200", " 300", "300px", "300.5", "12345", "３００"]) expect(parseSideWidth(bad)).toBe(480);
-  });
-  it("鍵盤：←→ 16px、Home、End，其他鍵不處理", () => {
-    expect(stepSideWidth(480, "ArrowLeft")).toBe(464);
-    expect(stepSideWidth(480, "ArrowRight")).toBe(496);
-    expect(stepSideWidth(330, "ArrowLeft")).toBe(320);
-    expect(stepSideWidth(950, "ArrowRight")).toBe(960);
-    expect(stepSideWidth(480, "Home")).toBe(320);
-    expect(stepSideWidth(480, "End")).toBe(960);
-    expect(stepSideWidth(480, "ArrowUp")).toBeNull();
-    expect(stepSideWidth(480, "Enter")).toBeNull();
   });
 });
 

@@ -1,7 +1,7 @@
 // 對話頁 (#/chats[/<id>|/new]，docs/web/chats.md)：全部對話 (未封存、已封存兩群) 與單一對話：對話 (即時更新、權限詢問、下一句)；
 // 新對話與 Claude 網頁版相同：在右側直接輸入第一句 (選 Agent)，送出後開始。Agent 以頭像的顏色與名稱區分
 
-import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { FlowBrief, FlowList, AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, QuotaWaitView, ScheduleView, SlashCommand, SlashCommands, TaskDetail, ThreadList } from "../api/types";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
@@ -21,13 +21,14 @@ import { announce } from "../lib/announce";
 import { addAttachments, attachments, beginSend, clearAttachments, removeAttachment, sendFailed, uploadAll, useAttachments, useSending } from "../lib/attachments";
 import { cacheImage, uploadedImage } from "../lib/chatImages";
 import { planFraction, planText } from "../lib/plan";
+import { Splitter } from "../components/Splitter";
 import { boardVisible, ChatAvatar, ThreadBoard, ThreadBoardToggle, ThreadPlanCard } from "../components/ThreadBoard";
 import { MentionText } from "../components/ThreadMention";
 import { POLL } from "../components/OverviewContext";
 import { Select } from "../components/Select";
 import { BadText, Btn, Confirm, CopyButton, Dot, Dropdown, InfoTip, InlineError, MessageBar, SearchBox, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
 import { compactCount } from "../lib/board";
-import { archivedOpen, CHAT_WIDTHS, chatBrowserAt, chatBrowserWidth, chatImagesAuto, chatSideWidth, chatToolsShown, chatWidth, threadBoardShown, type ChatWidth, type SideWidth } from "../lib/prefs";
+import { archivedOpen, CHAT_WIDTHS, chatBrowserAt, chatBrowserWidth, chatImagesAuto, chatSideWidth, chatToolsShown, chatWidth, threadBoardShown, type ChatWidth } from "../lib/prefs";
 import {
   noticeLines,
   WAKE_TEXT,
@@ -54,7 +55,6 @@ import {
   canSend,
   canType,
   canStop,
-  clampSideWidth,
   sideRoom,
   checkChatText,
   countdown,
@@ -67,7 +67,6 @@ import {
   splitPermits,
   preview,
   shown,
-  stepSideWidth,
   TRUNCATED_MARK,
   visibleFrom,
   WINDOW,
@@ -90,7 +89,6 @@ import { APPROVAL_QUERY, go, href, parseRoute, SIDE_APPROVALS } from "../lib/rou
 import { Approvals } from "./Approvals";
 import { actionIcon, actionLabel, chatApprovals, paneApprovals } from "../lib/approvals";
 import { approvalLine } from "../lib/approvalText";
-import { setRootVar } from "../lib/rootVars";
 import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
 import { nfc } from "../lib/validate";
@@ -157,71 +155,7 @@ function ChatGroupRows({ group, id, now, threads }: { group: ChatGroup<ChatView>
   );
 }
 
-/** 右分割與主對話之間的分隔線：拖拉或 ←→、Home、End 調整右分割的寬度，連點兩下回到預設 */
-function SideSplitter({ store }: { store: SideWidth }) {
-  const [width, setWidth] = store.use();
-  const ref = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ x: number; w: number; now: number } | null>(null);
-  // 視窗放不下存下來的寬度時以放得下的為準 (偏好不改，視窗變寬後恢復)
-  const [room, setRoom] = useState<number>(SIDE_WIDTH.max);
-  useLayoutEffect(() => {
-    const wrap = ref.current?.parentElement;
-    if (!wrap) return;
-    const measure = () => setRoom(sideRoom(wrap.clientWidth));
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(wrap);
-    return () => ro.disconnect();
-  }, []);
-  const shown = Math.min(width, room);
-  const show = (w: number) => setRootVar("--ch-side-w", w);
-  const down = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { x: e.clientX, w: shown, now: shown };
-  };
-  const move = (e: PointerEvent<HTMLDivElement>) => {
-    const d = drag.current;
-    if (!d) return;
-    // 分隔線在右分割的左邊：往左拖變寬
-    d.now = Math.min(room, clampSideWidth(d.w - (e.clientX - d.x)));
-    show(d.now);
-  };
-  const up = () => {
-    const d = drag.current;
-    drag.current = null;
-    if (d && d.now !== d.w) setWidth(d.now);
-  };
-  const key = (e: KeyboardEvent<HTMLDivElement>) => {
-    // ← 讓右分割變寬
-    const k = e.key === "ArrowLeft" ? "ArrowRight" : e.key === "ArrowRight" ? "ArrowLeft" : e.key;
-    const next = stepSideWidth(shown, k);
-    if (next === null) return;
-    e.preventDefault();
-    setWidth(Math.min(room, next));
-  };
-  return (
-    <div
-      ref={ref}
-      className="ch-sep"
-      role="separator"
-      aria-orientation="vertical"
-      aria-label="右分割的寬度"
-      aria-controls="ch-side"
-      aria-valuemin={Math.min(SIDE_WIDTH.min, room)}
-      aria-valuemax={room}
-      aria-valuenow={shown}
-      tabIndex={0}
-      onPointerDown={down}
-      onPointerMove={move}
-      onPointerUp={up}
-      onPointerCancel={up}
-      onDoubleClick={() => setWidth(store.initial)}
-      onKeyDown={key}
-    />
-  );
-}
+const chatRoom = (wrap: HTMLElement) => sideRoom(wrap.clientWidth);
 
 export function Chats({ id, side = null, compose }: { id: string | null; side?: string | null; compose?: { agent: string | null } }) {
   if (compose) return <NewChatPage agent={compose.agent} />;
@@ -445,9 +379,6 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
   const browserRight = browser && browserAt === "right" && !narrow && !confirming && side === null;
   const boardShown = !narrow && !confirming && boardMain === id && side === null && !browserRight && boardVisible(boardPref, threads);
   const split = !narrow && (side !== null || boardShown || browserRight);
-  const sideWidth = browserRight ? chatBrowserWidth : chatSideWidth;
-  const [width] = sideWidth.use();
-  useLayoutEffect(() => setRootVar("--ch-side-w", width), [width]);
   const moveBrowser = () => {
     if (browserRight) return setBrowserAt("top");
     setBrowserAt("right");
@@ -513,7 +444,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
             }
             tail={boardMain === id && !boardShown && side === null && !narrow ? <ThreadBoardToggle threads={threads} onShow={() => (closeConfirmations(), browserRight && setBrowserAt("top"), setBoardPref("shown"))} /> : null}
           />
-          {split && <SideSplitter store={sideWidth} />}
+          {split && <Splitter key={browserRight ? "browser" : "side"} store={browserRight ? chatBrowserWidth : chatSideWidth} name="--ch-side-w" grow={-1} room={chatRoom} label="右分割的寬度" controls="ch-side" />}
           {browserRight && browserPane}
           {split && side === SIDE_APPROVALS && (
             <section id="ch-side" className="ch-main ch-side" aria-label="核准">

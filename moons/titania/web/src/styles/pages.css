@@ -4347,21 +4347,6 @@ a.ov-plain:hover {
 .ch-wrap.split > .co-board {
   border-left: 1px solid var(--line);
 }
-/* 分隔線：寬 0 的欄，本體跨在右分割的左框上 */
-.ch-sep {
-  position: relative;
-  z-index: 2;
-  width: 8px;
-  margin-left: -4px;
-  cursor: col-resize;
-  touch-action: none;
-}
-.ch-sep:hover,
-.ch-sep:focus-visible {
-  background: var(--pri);
-  opacity: 0.5;
-  outline: none;
-}
 /* 對話內容的寬度 (⋯ → 內容寬度) */
 .ch-main {
   --ch-content-w: 820px;
@@ -4788,11 +4773,19 @@ a.ov-plain:hover {
 }
 /* 瀏覽器畫面：在對話上方 */
 .ch-browser {
+  position: relative;
   flex: none;
   display: grid;
   gap: 6px;
   padding: 8px 16px;
   border-bottom: 1px solid var(--line);
+}
+
+.ch-browser > .sep {
+  position: absolute;
+  right: 0;
+  bottom: -4px;
+  left: 0;
 }
 
 /* 在對話右邊：標題列與對話的對齊，畫面用剩下的高度 */
@@ -4855,7 +4848,13 @@ a.ov-plain:hover {
 .ch-browser-v img {
   display: block;
   max-width: 100%;
-  max-height: 40vh;
+  max-height: min(var(--ch-browser-h, 360px), 70vh);
+}
+
+@media (max-width: 720px) {
+  .ch-browser-v img {
+    max-height: 40vh;
+  }
 }
 
 .ch-imgs {
@@ -7574,12 +7573,15 @@ a.mode-chip:hover {
   position: relative;
 }
 
+/* 同 Shell 的 confirmRoom */
 .wrap.cf-on {
-  grid-template-columns: 248px minmax(0, 1fr) clamp(320px, 30vw, 420px);
+  --cf-now: max(320px, min(var(--cf-w, 400px), 34vw));
+  --nav-now: min(var(--nav-w, 248px), max(200px, 100vw - var(--cf-now) - 400px));
+  grid-template-columns: var(--nav-now) minmax(0, 1fr) var(--cf-now);
 }
 
 .wrap.col.cf-on {
-  grid-template-columns: 52px minmax(0, 1fr) clamp(320px, 30vw, 420px);
+  grid-template-columns: 52px minmax(0, 1fr) var(--cf-now);
 }
 
 /* 總覽浮著的側邊欄 (fixed) 讓開，不蓋住待確認 */
@@ -7589,8 +7591,15 @@ a.mode-chip:hover {
 }
 
 .wrap.cf-on .ov-split > .blade {
-  right: clamp(320px, 30vw, 420px);
-  max-width: calc(100vw - 52px - clamp(320px, 30vw, 420px));
+  right: var(--cf-now);
+  max-width: calc(100vw - 52px - var(--cf-now));
+}
+
+.cf-sep {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: calc(var(--cf-now) - 4px);
 }
 
 .cf {
@@ -7972,7 +7981,7 @@ a.mode-chip:hover {
   gap: 4px;
 }
 .fl-panel {
-  flex: 0 0 300px;
+  flex: 0 0 min(var(--fl-panel-w, 300px), 50%);
   min-width: 0;
   padding: 12px 16px;
   overflow: auto;
@@ -8224,6 +8233,9 @@ a.mode-chip:hover {
   }
   .fl-canvas {
     flex: 0 0 340px;
+  }
+  .fl-work > .sep {
+    display: none;
   }
   .fl-panel {
     flex: 1 1 auto;

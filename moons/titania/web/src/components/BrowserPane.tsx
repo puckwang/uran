@@ -6,15 +6,27 @@ import { api, ApiError } from "../api/client";
 import type { BrowserView } from "../api/types";
 import { frameUrl, LATEST, pageLabel, POLL_IDLE_MS, POLL_MS, tabOptions } from "../lib/browserView";
 import { query } from "../lib/format";
+import { chatBrowserHeight } from "../lib/prefs";
 import { clean } from "../lib/text";
+import { useNarrow } from "../lib/viewport";
 import { Icon } from "./Icon";
 import { Select } from "./Select";
+import { Splitter } from "./Splitter";
 import { Dialog, InlineError } from "./ui";
 
 /** 剛按了換位置 */
 let moved = false;
 /** 最後一張畫面：換位置會重新掛載，瀏覽器已關閉時 core 不會再送 */
 let last: { chat: string; image: string } | null = null;
+
+/** 在上方時最高到哪：視窗的 70% (同 CSS)，也不超過圖片以這個寬度顯示的高度 (再高也不會變大) */
+const topRoom = (pane: HTMLElement) => {
+  const img = pane.querySelector<HTMLImageElement>(".ch-browser-v img");
+  const limit = Math.floor(window.innerHeight * 0.7);
+  if (!img?.naturalWidth) return limit;
+  const wide = Math.min(img.naturalWidth, pane.clientWidth - 34);
+  return Math.min(limit, Math.floor((wide * img.naturalHeight) / img.naturalWidth));
+};
 
 /** side：在對話的右邊 (否則在上方)；onMove：換到另一邊，沒有時不能換 (窄螢幕、右分割的 Thread) */
 export function BrowserPane({ chat, side = false, onMove, onClose }: { chat: string; side?: boolean; onMove?: () => void; onClose: () => void }) {
@@ -74,6 +86,7 @@ export function BrowserPane({ chat, side = false, onMove, onClose }: { chat: str
 
   // 換位置時整塊重新掛載：焦點留在換位置的按鈕
   const box = useRef<HTMLElement>(null);
+  const narrow = useNarrow();
   useEffect(() => {
     if (moved) box.current?.querySelector<HTMLElement>(".ch-browser-mv")?.focus();
     moved = false;
@@ -121,6 +134,7 @@ export function BrowserPane({ chat, side = false, onMove, onClose }: { chat: str
           <img src={image} alt="" />
         </button>
       )}
+      {!side && !narrow && image !== null && <Splitter store={chatBrowserHeight} name="--ch-browser-h" axis="y" grow={1} room={topRoom} label="瀏覽器畫面的高度" />}
       <Dialog open={zoom && image !== null} title={label ?? "瀏覽器畫面"} full onClose={() => setZoom(false)}>
         <div className="ch-img-full">{image !== null && zoom && <img src={image} alt="Agent 正在操作的頁面" />}</div>
       </Dialog>

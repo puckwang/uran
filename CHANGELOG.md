@@ -30,6 +30,7 @@
 
 ### Changed
 - 回合進行中送出的訊息，Agent 做完目前這一步就收到，不必等回合結束；主對話給 Thread、Thread 的通知與 Thread 互傳的也一樣
+- WebUI 分割的區塊都能拖曳調整大小：新增左側導覽、待確認、流程右側的面板；大小會記住，雙擊分隔線回到預設
 - 改設定後只重啟必要的部分：多數設定 (`gitlab.*`、`github.*`、Secret 的值、登入時限、agent 容器的資源與套件、資料庫) 由執行中的 core daemon 直接換上，不中斷對話、Thread 與任務。connector 的開關與網址、WebUI 的開關與網址、`workspace`、`engine` 與換版仍要重啟；WebUI 分成「套用」與「套用並重啟」
 - 開關資料庫、GitLab 或 GitHub connector 時，不再重建其他服務：agent 的對外連線不中斷，WebUI 不登出
 - WebUI 舊畫面的提示改為「這是舊版畫面，請重新整理」並更明顯；一直開著、停在登入畫面的視窗也會提示，不必先操作

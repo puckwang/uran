@@ -2,7 +2,8 @@
 // 偏好以小型 store 保存：同一分頁內的元件 (例如所有清單的每頁筆數) 一起更新。
 
 import { useSyncExternalStore } from "react";
-import { BROWSER_WIDTH, parseSideWidth, SIDE_WIDTH } from "./chat";
+import { BROWSER_WIDTH, SIDE_WIDTH } from "./chat";
+import { parseSize, type SplitRange } from "./split";
 
 /** localStorage 讀取；例外時回 null */
 export function loadPref(key: string): string | null {
@@ -66,13 +67,18 @@ export function saveNavCollapsed(collapsed: boolean): void {
   savePref(NAV_KEY, collapsed ? "collapsed" : "open");
 }
 
-/** 對話頁右分割的寬度；`initial` 是連點分隔線兩下時回到的寬度 */
-const sideWidth = (key: string, initial: number) => ({ ...prefStore<number>(key, (raw) => parseSideWidth(raw, initial)), initial });
-export type SideWidth = ReturnType<typeof sideWidth>;
-/** Thread 與核准 */
-export const chatSideWidth = sideWidth("uran.chats.side", SIDE_WIDTH.initial);
-/** 瀏覽器畫面 */
-export const chatBrowserWidth = sideWidth("uran.chats.browser-side", BROWSER_WIDTH);
+/** 可拖曳的分割的大小 (components/Splitter) */
+const sizePref = (key: string, range: SplitRange) => ({ ...prefStore<number>(key, (raw) => parseSize(raw, range)), range });
+export type SizePref = ReturnType<typeof sizePref>;
+/** 對話頁右分割：Thread 與核准、瀏覽器畫面分開記 */
+export const chatSideWidth = sizePref("uran.chats.side", SIDE_WIDTH);
+export const chatBrowserWidth = sizePref("uran.chats.browser-side", BROWSER_WIDTH);
+/** 瀏覽器畫面在對話上方時的高度 */
+export const chatBrowserHeight = sizePref("uran.chats.browser-top", { min: 120, max: 1200, initial: 360 });
+/** 左側導覽、待確認的側欄、流程右側的面板 */
+export const navWidth = sizePref("uran.nav.width", { min: 200, max: 480, initial: 248 });
+export const confirmWidth = sizePref("uran.confirm.width", { min: 320, max: 640, initial: 400 });
+export const flowPanelWidth = sizePref("uran.flows.panel", { min: 240, max: 640, initial: 300 });
 /** 瀏覽器畫面放在對話的右邊或上方 (docs/web/chats.md#瀏覽器畫面) */
 export const chatBrowserAt = prefStore<string>("uran.chats.browser", (raw) => (raw === "top" ? "top" : "right"));
 /** 對話頁右側的 Thread 面板：你收起 (`hidden`)、打開 (`shown`)；沒選過為 `auto` (有 Thread 等你處理時才打開) (docs/web/threads.md#對話頁) */
