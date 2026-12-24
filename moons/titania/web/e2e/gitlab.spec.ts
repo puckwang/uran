@@ -182,6 +182,16 @@ test("詳細：在 fork 執行的 pipeline 標示出來，不能重新執行", a
   await expect(d.getByRole("button", { name: "重新執行" })).toHaveCount(0);
 });
 
+test("詳細：讀不到 job 時照列 pipeline，說明缺的權限", async ({ page }) => {
+  await login(page);
+  const s = await item(page);
+  s.sections.pipelines = () => ({ items: [{ id: 5, status: "success", sha: "b".repeat(40), created_at: AT }], jobs: [], jobs_more: false, jobs_error: "GET /projects/1/pipelines/5/jobs?per_page=100: HTTP 403" });
+  const d = await open(page);
+  await d.getByRole("tab", { name: "Pipelines" }).click();
+  await expect(d.locator(".gl-pl")).toHaveClass(/gl-pl-success/);
+  await expect(d.getByText("確認 bot token 有 Pipeline 讀取權限")).toBeVisible();
+});
+
 test("詳細：pipeline 重新執行後重讀，可手動重新整理；沒有資料與讀取失敗分開顯示", async ({ page }) => {
   await login(page);
   const s = await item(page);

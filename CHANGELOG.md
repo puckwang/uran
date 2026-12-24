@@ -26,6 +26,11 @@
 - 改設定後只重啟必要的部分：多數設定 (`gitlab.*`、`github.*`、Secret 的值、登入時限、agent 容器的資源與套件、資料庫) 由執行中的 core daemon 直接換上，不中斷對話、Thread 與任務。connector 的開關與網址、WebUI 的開關與網址、`workspace`、`engine` 與換版仍要重啟；WebUI 分成「套用」與「套用並重啟」
 - 開關資料庫、GitLab 或 GitHub connector 時，不再重建其他服務：agent 的對外連線不中斷，WebUI 不登出
 
+### Fixed
+- GitLab MR 的 Pipelines 分頁：讀不到 job 時照樣列出 pipeline，並說明原因；之前整個分頁只剩錯誤
+- `read_reports` 讀不到測試報告時，照樣回傳 pipeline 與失敗的 job
+- 建立 GitLab bot token 的說明補上 Fine-grained token 缺漏的權限 (Pipeline、Job 等)。已建立的 token 看不到 job 時，要補上 Pipeline 讀取權限
+
 ## [0.7.0] - 2026-12-24
 
 ### 升級注意

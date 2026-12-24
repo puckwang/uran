@@ -186,7 +186,7 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
         - `failed_job_count`、`failed_jobs` (`id`、`name`、`stage`、`reason`、`allow_failure`，最多 20 個)、`job_logs` (以 job id 為鍵；前 3 個不允許失敗的，最後 40 行、約 4 KiB、每行 ≤ 512 位元組)、`jobs_note` (讀不到的原因) 只在 `offset` 為 0 時
         - `pipeline`、`tests` (`total`、`success`、`failed`、`skipped`、`error`)、`suites` (最多 100 個、合計約 8 KiB) 只在 `offset` 為 0 時
         - `failure_count`、`failures`：`failed` 或 `error` 的測試，`output` ≤ 2 KiB；`next_offset`
-        - 來源為 pipeline 的 `test_report`
+        - 來源為 pipeline 的 `test_report`；讀不到時 (`offset` 為 0) 原因在 `tests_note`，沒有 `tests`、`suites`、`failure_count`、`failures`
         - pipeline 在 fork 執行 (`project_id` 不同) 時不讀 report 與 job：只有 `pipeline` 與說明的 `note`
         - 需要 `allow.review_mr`
 - `search_code` (`project`、`query`)：`query` 2..=200 字元，不可有控制字元
@@ -364,7 +364,7 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
     - `labels`：專案可用的 label (含上層群組的) 的名稱、顏色、說明，最多 200 個；`search` (1..=100 字元) 只取符合的，`more` 表示可能還有更多
     - `overview`：描述、屬性 (assignee、reviewer、label、milestone、到期日)、討論串 (`discussion_id`、`resolvable`、`resolved`、留言的 `note_id`、`author`、`created_at`、`body`、`internal`、`file`、`line`)；MR 另有 `source_branch`、`target_branch`、`sha`、`detailed_merge_status`、`head_pipeline`、核准數與核准者、`force_remove_source_branch`
         - `description_stripped`：描述有不可見的字元被移除 (例如組合 emoji 的 ZWJ)；以這份描述 `edit` 會從 GitLab 移除它們
-    - `pipelines`：`jobs` 最多 100 個，`jobs_more` 表示可能還有更多；在 fork 執行的 pipeline 標 `fork`，不讀它的 job，`retry_pipeline` 也拒絕
+    - `pipelines`：`jobs` 最多 100 個，`jobs_more` 表示可能還有更多；讀不到 job 時原因在 `jobs_error`，`items` 照列；在 fork 執行的 pipeline 標 `fork`，不讀它的 job，`retry_pipeline` 也拒絕
 - `web_milestones` (`project_id`、`search`)：專案可用的 milestone (含上層群組的)，只列進行中的，最多 100 個；`search` (1..=100 字元) 只取符合的
     - `result`：`items` (`id`、`title`、`group`：是群組的)、`more` (可能還有更多)、`project_id`、`path` (core 再確認範圍)
 - `web_mine` (`tab`)：`review`、`mine`、`assigned`、`mention`，每個最多 50 筆，欄位同 `web_list`

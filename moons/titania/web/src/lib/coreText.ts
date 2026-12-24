@@ -322,6 +322,9 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   // oberon 的固定訊息：GitLab 上的內容在讀取之後改過
   [/^changed on GitLab since it was opened; reload$/, () => "GitLab 上已有更新 (例如新的留言)，沒有儲存；已重新讀取，確認後再儲存"],
   [/^new commits were pushed; reload(?: \(.*\))?$/, () => "已有新的 commit，沒有送出；已重新讀取，確認後再操作"],
+  // GitLab 的 job 清單與重新執行要 Pipeline 權限 (docs/gitlab/README.md)
+  [/^GET \/projects\/[0-9]+\/pipelines\/[0-9]+\/jobs(?:\?\S*)?: HTTP 403$/, () => "讀不到 job (HTTP 403)：確認 bot token 有 Pipeline 讀取權限，且 bot 在這個專案看得到 CI"],
+  [/^POST \/projects\/[0-9]+\/pipelines\/[0-9]+\/retry: HTTP 403$/, () => "不能重新執行 (HTTP 403)：確認 bot token 有 Pipeline 更新權限，且 bot 在這個專案能執行 CI"],
   [/^(?:POST|PUT|DELETE) \S+: (?:.*\b)?HTTP ([0-9]{3}) \((?:.*, not retried: |after a retry: )?may have been applied\)$/, (m) => `GitLab 回應 HTTP ${m[1]}，但操作可能已生效：${CHECK_FIRST}`],
   [/^(?:POST|PUT|DELETE) .*\(may have been applied\)$/, () => `GitLab 的回應中斷，但操作可能已生效：${CHECK_FIRST}`],
   [/^oberon (?:did not answer in time|disconnected)$/, () => `GitLab connector 沒有及時回應；剛才若是送出操作，可能已生效：${CHECK_FIRST}`],

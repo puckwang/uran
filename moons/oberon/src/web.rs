@@ -566,6 +566,7 @@ fn elsewhere(p: &Value, project: u64) -> bool {
         .is_some_and(|id| id != project)
 }
 
+/// MR 的 pipeline 與最近一個的 job。讀不到 job 時 (GitLab 的 job 清單另需 Pipeline 權限) 原因寫在 `jobs_error`，pipeline 照列
 async fn pipelines(gl: &GitLab, cfg: &Init, project: u64, iid: u64) -> Result<Value, String> {
     let raw = gl
         .web_get(&format!(
@@ -589,12 +590,17 @@ async fn pipelines(gl: &GitLab, cfg: &Init, project: u64, iid: u64) -> Result<Va
         .collect();
     // 最近一個 pipeline 的 job，最多 JOBS_PAGE 個；在 fork 執行的屬於來源專案 (不在範圍內)，不讀
     let mut jobs_more = false;
+    let mut jobs_error = None;
     let latest = items.first().filter(|p| p["fork"] == false);
     let jobs = match latest.and_then(|p| p["id"].as_u64()) {
         Some(id) => {
             let raw = gl
                 .web_get(&format!("/projects/{project}/pipelines/{id}/jobs?per_page={JOBS_PAGE}"))
-                .await?;
+                .await
+                .unwrap_or_else(|e| {
+                    jobs_error = Some(clean(&e, MAX_ERROR, true));
+                    Value::Null
+                });
             jobs_more = raw.as_array().is_some_and(|a| a.len() >= JOBS_PAGE);
             raw.as_array()
                 .map(|a| {
@@ -615,7 +621,11 @@ async fn pipelines(gl: &GitLab, cfg: &Init, project: u64, iid: u64) -> Result<Va
         }
         None => Vec::new(),
     };
-    Ok(json!({"items": items, "jobs": jobs, "jobs_more": jobs_more}))
+    let mut out = json!({"items": items, "jobs": jobs, "jobs_more": jobs_more});
+    if let Some(e) = jobs_error {
+        out["jobs_error"] = json!(e);
+    }
+    Ok(out)
 }
 
 async fn changes(gl: &GitLab, project: u64, iid: u64, page: u32) -> Result<Value, String> {
