@@ -1,7 +1,9 @@
 // 對話中的流程進度卡 (docs/web/flows.md)：每一步一行，點了看那一步的對話；等你確認、失敗時直接在卡上處理。
 
+import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { FlowNode, FlowRunDetail, FlowStep } from "../api/types";
+import { errorText } from "../lib/coreText";
 import { cardNodes, human, lastResult, lastStep, outcomeText, runState, stepState, summary, waiting } from "../lib/flows";
 import { href } from "../lib/router";
 import { clean } from "../lib/text";
@@ -9,14 +11,19 @@ import { useAction, useApi } from "../lib/useApi";
 import { AgentAvatar } from "./AgentAvatar";
 import { Decide, Jump, type RunAct } from "./FlowPanel";
 import { Icon } from "./Icon";
-import { POLL } from "./OverviewContext";
 import { BadText, Btn, Dot, Txt } from "./ui";
+
+const OVER = ["done", "stopped"];
 
 const ICON: Record<string, string> = { done: "completed", run: "in_progress", wait: "need", limit: "need", failed: "bad" };
 
 /** `open`：步驟的對話開在哪裡 (右分割，或整頁) */
 export function FlowCard({ id, name, open }: { id: number; name: string; open: (chat: string) => string }) {
-  const { data, error, reload } = useApi<FlowRunDetail>(`/api/flows/run?id=${id}`, POLL);
+  // 結束的不訂閱：一段對話可以有很多張卡，伺服器能同時訂閱的數量有限
+  const [going, setGoing] = useState(false);
+  const { data, error, reload } = useApi<FlowRunDetail>(`/api/flows/run?id=${id}`, { poll: going });
+  const status = data?.run.status;
+  useEffect(() => setGoing(status !== undefined && !OVER.includes(status)), [status]);
   const act = useAction();
   if (data === null) {
     return (
@@ -25,7 +32,11 @@ export function FlowCard({ id, name, open }: { id: number; name: string; open: (
           <Icon name="flow" size={16} />
           <strong>{clean(name)}</strong>
           <span className="sp" />
-          {error !== null && <span className="dim">紀錄已刪除</span>}
+          {error !== null && (
+            <span className="dim">
+              <Txt value={errorText(error) ?? error} />
+            </span>
+          )}
         </div>
       </section>
     );
@@ -48,7 +59,7 @@ export function FlowCard({ id, name, open }: { id: number; name: string; open: (
             繼續
           </Btn>
         )}
-        {!["done", "stopped"].includes(data.run.status) && (
+        {!OVER.includes(data.run.status) && (
           <Btn className="sm" paused={act.busy} onClick={() => send({ action: "stop" })}>
             停止
           </Btn>
@@ -63,7 +74,7 @@ export function FlowCard({ id, name, open }: { id: number; name: string; open: (
       {act.error && (
         <p className="fc-do">
           <BadText>
-            <Txt value={act.error} />
+            <Txt value={errorText(act.error) ?? act.error} />
           </BadText>
         </p>
       )}

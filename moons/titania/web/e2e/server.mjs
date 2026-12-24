@@ -2579,6 +2579,10 @@ const server = createServer(async (req, res) => {
       }
       return send(res, 200, { main: state.chats[0].view.id });
     }
+    if (url.pathname === "/__e2e/flow-gone") {
+      state.flowRuns = [];
+      return send(res, 200, {});
+    }
     // 流程的步驟等你回答權限詢問
     if (url.pathname === "/__e2e/flow-asks") {
       for (const c of state.chats) if (c.view.origin === "flow") c.view.state = "waiting";

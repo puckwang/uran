@@ -686,7 +686,7 @@ pub(super) fn propose(store: &Store, env: &Env, from: &Origin, a: Value) -> Resu
         .ok_or_else(|| Error::new(format!("flow {id} does not exist; use action list")))?;
     f.def.check().map_err(Error::new)?;
     check_agents(&cfg, &f.def).map_err(Error::new)?;
-    let reason = crate::tasks::clean_line(&reason, MAX_ASK_REASON, "reason")?;
+    let reason = crate::tasks::clean_line(&chat::mask().editable(&reason), MAX_ASK_REASON, "reason")?;
     let text = crate::tasks::clean_text(&chat::mask().editable(&text), MAX_ASK_TEXT, "text")?;
     let agents = agents_of(&f.def);
     let summary = crate::approval_text::start_flow(from.agent, &f.name, f.def.nodes.len(), &agents, &reason, &text);

@@ -222,6 +222,10 @@ test("在對話中以 /流程 開始：進度卡、右分割看步驟、在卡�
   await expect(card(page)).toContainText("完成");
   await expect(card(page).getByRole("button")).toHaveCount(0);
   await expect(nav.getByRole("link", { name: /流程等你/ })).toHaveCount(0);
+  // 紀錄已刪除的只留名稱
+  await request.get("/__e2e/flow-gone");
+  await page.reload();
+  await expect(card(page)).toContainText("紀錄已不存在");
   const calls = (await (await request.get("/__e2e/flow-calls")).json()) as Call[];
   expect(calls).toEqual([
     { op: "start", id: 1, text: "登入逾時改成 30 分鐘 <img>", chat: MAIN },
