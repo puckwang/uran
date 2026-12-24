@@ -347,7 +347,7 @@ const state = {
   // GitLab 設定或秘密改了、daemon 還沒重啟 (`uran start`)
   startNeeded: false,
   /** 重啟：階段、執行中的回合數、會不會重建所有服務、上次的結果、收到的動作 */
-  restart: { phase: "idle", turns: 0, services: false, web: false, last: null, acts: [] },
+  restart: { restart: false, phase: "idle", turns: 0, services: false, web: false, last: null, acts: [] },
   claudeUpdate: { running: false, error: null, done: false },
   /** 條款風險：測試打開時才依設定計算 (預設 none，不影響其他測試)；missing 為沒有 API key 的容器 */
   terms: { live: false, missing: [] },
@@ -2502,7 +2502,7 @@ const server = createServer(async (req, res) => {
       state.chats = [];
       state.notices = [];
       state.startNeeded = false;
-      state.restart = { phase: "idle", turns: 0, services: false, web: false, last: null, acts: [] };
+      state.restart = { restart: false, phase: "idle", turns: 0, services: false, web: false, last: null, acts: [] };
       state.claudeUpdate = { running: false, error: null, done: false };
       state.terms = { live: false, missing: [] };
       state.upstreams = initialUpstreams();

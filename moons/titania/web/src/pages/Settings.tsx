@@ -1006,7 +1006,7 @@ function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: R
   const write = async (changes: ConfigChange[]) => {
     const need = startNeeded(changed);
     const commit = async () => {
-      const ok = await save.run(() => api<ConfigSaved>("/api/settings/config", { method: "POST", body: { changes } }), need.length === 0 ? "已儲存" : need.some(gitlabKey) ? "已儲存；收緊的立即生效，其他重啟後生效" : "已儲存；重啟後才會生效");
+      const ok = await save.run(() => api<ConfigSaved>("/api/settings/config", { method: "POST", body: { changes } }), need.length === 0 ? "已儲存" : need.some(gitlabKey) ? "已儲存；收緊的立即生效，其他套用後生效" : "已儲存；套用後才會生效");
       if (ok) {
         stored();
         setForm((f) => ({ ...f, base: draft }));
@@ -1164,7 +1164,7 @@ const DB_FORWARD_HELP =
   "把內建的 PostgreSQL 轉到主機的 127.0.0.1，用 TablePlus、DBeaver 或 psql 開啟。\n帳號 agent_db_user，資料庫 agent_db；密碼用終端機的 uran db url 取得。\n暫時轉送到期後停止；永久轉送在重啟後仍會轉送。停用資料庫時一併移除。";
 
 /** 資料庫未啟用時轉送區停用 (標題旁的 `!`) */
-export const DB_OFF_HELP = "先啟用資料庫並重啟，才能轉送。";
+export const DB_OFF_HELP = "先啟用資料庫並套用，才能轉送。";
 
 /** 資料庫分頁：轉送到主機 (暫時或永久；預設關閉) */
 function DbForward({ enabled }: { enabled: boolean }) {
@@ -1342,7 +1342,7 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
         reload();
         onSaved();
       }
-    }, "已儲存；重啟後才會生效");
+    }, "已儲存；套用後才會生效");
   };
 
   return (

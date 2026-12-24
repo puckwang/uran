@@ -239,7 +239,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - 仍有該 Environment 的 session 時只警告
     - 但掛載配置或 managed 設定不符 (隔 1、2、4 秒再檢查都不符，排除主機忙碌等暫時的失敗) 時，拒絕開新 session，並寫主機稽核 `agent_container_mismatch`。排入的回合留著，session 結束後重建並[自動開始](web/chats.md#回合)
     - 依賴的服務都在執行時，只建立這個 Environment 的容器，不重建其他服務
-- **其他服務的重建** (`uran start`、`uran agent`)：只重建設定改變的服務；miranda 只在 uran 的版本改變時重建
+- **其他服務的重建** (`uran start`、`uran agent`)：只重建設定改變的服務，開關 db 或 connector 時不動其他的；miranda 只在 uran 的版本改變時重建
     - 只換了版本而仍有回合執行中時，服務與 core daemon 都沿用舊版，回合結束後再執行 `uran start` 才換
 - **Claude Code、Playwright 版本**：不鎖定，建置時經 npm registry 安裝 `latest`，見 [CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本)
     - 版本字串只接受完整的 `latest` 或 x.y.z

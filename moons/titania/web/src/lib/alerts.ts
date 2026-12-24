@@ -57,7 +57,7 @@ const PENDING: Record<string, (n: number, task: number | null) => { text: string
   uran_update: () => ({ text: "uran 有新版本", label: "查看", to: "#/settings/version" }),
   network_disallowed: (n) => ({ text: `網路白名單有 ${n} 個現在不允許的網域`, label: "查看", to: "#/settings/network" }),
   migration: () => ({ text: "設定遷移待確認", label: null, to: "#/settings/general" }),
-  start_needed: () => ({ text: "設定已變更：重啟後才會生效", label: "套用", to: "#/system" }),
+  start_needed: () => ({ text: "有設定還沒套用", label: "套用", to: "#/system" }),
   secret_missing: () => ({ text: "GitLab 或 GitHub 的憑證未設定", label: "設定", to: "#/settings/secrets" }),
   // 自備憑證只能在終端機以 uran web cert 更換
   web_cert_expiring: (n) => ({ text: `WebUI 的自備憑證 ${n} 天內到期：在終端機以 uran web cert 更換`, label: null, to: "#/settings/general" }),

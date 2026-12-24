@@ -114,7 +114,7 @@ fn before(now: i64, days: u32) -> String {
 
 /// portia 容器查 npm registry (主機不直接連線)
 fn claude_latest(ctx: &Context, now: i64) -> Result<String> {
-    let at = before(now, ctx.cfg.agent.npm_min_age_days);
+    let at = before(now, ctx.applied().agent.npm_min_age_days);
     let mut cmd = ctx.compose_all()?;
     cmd.args(["exec", "-T", "portia", "/portia", "latest", &at]);
     let out = process::output_timeout(&mut cmd, Duration::from_secs(60)).map_err(|_| {
@@ -174,7 +174,7 @@ fn check(ctx: &Context) -> Result<(State, Vec<String>)> {
             u.join().unwrap_or_else(|_| Err(Error::new("the uran check failed"))),
         )
     });
-    let days = ctx.cfg.agent.npm_min_age_days;
+    let days = ctx.applied().agent.npm_min_age_days;
     let (state, errors) = merge(load(&ctx.home), claude, uran, now, days);
     home::write_state(&ctx.home, STATE_FILE, &state)?;
     Ok((state, errors))

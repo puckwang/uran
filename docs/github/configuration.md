@@ -2,7 +2,7 @@
 
 `settings.toml` 中 `github.*` 的設定鍵。建立 App 與使用方式見 [README.md](README.md)，其他設定見 [configuration.md](../configuration.md)。
 
-執行中的 core daemon 以「啟動時的設定」與「目前存檔的設定」中較嚴格的一方處理請求：收緊立即生效，放寬在下次 `uran start` 生效。設定讀不到或 `app_id` 改變時停止處理 GitHub。
+執行中的 core daemon 以「套用中的設定」與「目前存檔的設定」中較嚴格的一方處理請求：收緊立即生效，放寬在下次 `uran start` 生效，執行中的回合之後的操作也依新的設定。設定讀不到或 `app_id` 改變時停止處理 GitHub。
 
 - `github.enabled` (預設 `false`)：為 `true`、有 `app_id` 且已設定 `github-app-key` 時，`uran start` 才啟動 oberon-github 與 egress-github
     - 啟用後 agent 不再拿到 `github` 這個 PAT，缺少私鑰時也一樣

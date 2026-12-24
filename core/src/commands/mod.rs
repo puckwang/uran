@@ -39,6 +39,7 @@ mod notify;
 pub mod oberon;
 mod policy;
 mod quota_resume;
+mod reload;
 mod restart;
 pub(crate) mod schedules;
 mod self_tune;
@@ -68,7 +69,7 @@ pub use gitlab_src::serve_queue as serve_gitlab_adds;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::cli::{Command, Service};
 use crate::config::Config;
@@ -92,8 +93,16 @@ pub const WEB_PROFILE: &str = "web";
 
 pub struct Context {
     pub home: Home,
+    /// 讀入時的設定。daemon 執行中換過設定時 ([`reload`])，目前套用的在 [`Context::applied`]
     pub cfg: Config,
     engine: OnceLock<Engine>,
+    applied: RwLock<Option<Applied>>,
+}
+
+/// daemon 執行中換上的設定 ([`Context::apply`])
+struct Applied {
+    cfg: Arc<Config>,
+    engine: Engine,
 }
 
 impl Context {
@@ -104,11 +113,7 @@ impl Context {
         assets::write_build_dir(&home.build_dir(), &cfg, learn::portia_until(&home))?;
         // 私有 registry 的憑證 (只給 portia)；缺少的在啟動服務時報錯 (`agent::prepare`)
         assets::write_registry_credentials(&home, &cfg)?;
-        Ok(Self {
-            home,
-            cfg,
-            engine: OnceLock::new(),
-        })
+        Ok(Self::with(home, cfg))
     }
 
     /// 取得全域鎖之後重讀設定 (等鎖期間其他指令或 WebUI 可能改過)；改變時重寫 `build/`，容器引擎的變數也重新產生。
@@ -135,6 +140,7 @@ impl Context {
             home,
             cfg,
             engine: OnceLock::new(),
+            applied: RwLock::new(None),
         }
     }
 
@@ -142,11 +148,7 @@ impl Context {
     #[cfg(test)]
     pub fn for_test(home: Home, cfg: Config) -> Self {
         assets::write_build_dir(&home.build_dir(), &cfg, None).unwrap();
-        Self {
-            home,
-            cfg,
-            engine: OnceLock::new(),
-        }
+        Self::with(home, cfg)
     }
 
     /// 容器引擎；compose 的所有變數在這裡一次設定。
@@ -159,7 +161,13 @@ impl Context {
             return Err(crate::error::Error::new("no container engine in unit tests"));
         }
         let kind = detect_engine(&self.home, self.cfg.engine, probe_engine)?;
-        let mut env = compose_env(&self.home, &self.cfg)?;
+        let engine = self.engine_with(kind, &self.cfg)?;
+        Ok(self.engine.get_or_init(|| engine))
+    }
+
+    /// 以 `cfg` 的 compose 變數建立 `kind` 引擎
+    fn engine_with(&self, kind: engine::Kind, cfg: &Config) -> Result<Engine> {
+        let mut env = compose_env(&self.home, cfg)?;
         // agent.cpus 超過引擎 (Podman machine、Docker Desktop VM) 的 CPU 數時，容器會建立失敗：調降並警告
         if let Some((_, v)) = env.iter_mut().find(|(k, _)| k == "URAN_AGENT_CPUS") {
             let (cpus, warning) = clamp_cpus(v, engine_cpus(kind));
@@ -168,9 +176,31 @@ impl Context {
             }
             *v = cpus;
         }
-        Ok(self
-            .engine
-            .get_or_init(|| Engine::new(kind, &self.home.build_dir()).with_env(env)))
+        Ok(Engine::new(kind, &self.home.build_dir()).with_env(env))
+    }
+
+    /// 目前套用的設定：daemon 執行中換過 ([`Context::apply`]) 時是新的，否則是 `cfg`
+    pub fn applied(&self) -> Arc<Config> {
+        match &*self.applied.read().unwrap_or_else(|e| e.into_inner()) {
+            Some(a) => a.cfg.clone(),
+            None => Arc::new(self.cfg.clone()),
+        }
+    }
+
+    /// 換上新的設定。`engine` 帶新的 compose 變數，種類不變 (換引擎要重啟 daemon)
+    fn apply(&self, cfg: Config, engine: Engine) {
+        *self.applied.write().unwrap_or_else(|e| e.into_inner()) = Some(Applied {
+            cfg: Arc::new(cfg),
+            engine,
+        });
+    }
+
+    /// 已偵測的引擎，帶目前套用的 compose 變數；還沒偵測時為 `None`
+    fn applied_engine(&self) -> Option<Engine> {
+        match &*self.applied.read().unwrap_or_else(|e| e.into_inner()) {
+            Some(a) => Some(a.engine.clone()),
+            None => self.engine.get().cloned(),
+        }
     }
 
     /// 含選用 profile (`db`、`gitlab`、`edit`) 的 compose 指令 (status、down、logs 需涵蓋它們)。

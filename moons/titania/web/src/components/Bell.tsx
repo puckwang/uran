@@ -200,7 +200,7 @@ export function Bell() {
         onConfirm={() => {
           const target = applying!;
           setApplying(null);
-          void action.run(() => api("/api/settings/migrations/apply", { method: "POST", body: { name: target.name } }), "已套用；重啟後才會生效").then(() => {
+          void action.run(() => api("/api/settings/migrations/apply", { method: "POST", body: { name: target.name } }), "已寫入設定；套用後才會生效").then(() => {
             migrations.reload();
             pending.reload();
           });
