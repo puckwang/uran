@@ -254,7 +254,8 @@
 | 寫入 | 60 | |
 | 抓取 SSH 主機的指紋：`ssh.scan` | 10 | |
 | Secret 寫入，含私有 registry 的新增 | 5 | |
-| 開始對話、送出下一句 | 20 | |
+| 開始對話、送出下一句、立即送出 | 20 | |
+| 附加檔案 (`chats.upload`，每段一次) | 900 | |
 | GitLab 頁的讀取：`gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list` | 120 | |
 | GitLab 頁的寫入：`gitlab.update`、`gitlab.watch` | 30 | |
 | 其他帳號登入失敗 | 30 | |

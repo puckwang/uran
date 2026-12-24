@@ -4983,7 +4983,7 @@ a.ov-plain:hover {
   margin: 0 auto;
   color: var(--dim);
 }
-/* 回合進行中排入的訊息 (回合結束後送出) */
+/* 回合進行中排入的訊息 (Agent 做完這一步就收到) */
 .ch-quota {
   display: flex;
   align-items: center;
@@ -5010,7 +5010,8 @@ a.ov-plain:hover {
 }
 .ch-queue {
   list-style: none;
-  margin: 0 0 6px;
+  max-width: var(--ch-content-w, 820px);
+  margin: 0 auto 6px;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -5233,6 +5234,81 @@ a.ov-plain:hover {
 }
 .cmp textarea:disabled {
   cursor: not-allowed;
+}
+.cmp.over {
+  border-color: var(--pri);
+  border-style: dashed;
+}
+/* 要附加的檔案 */
+.cmp-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cmp-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 240px;
+  padding: 5px 4px 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 12px;
+}
+.cmp-file > img {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+.cmp-file-t {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.35;
+}
+.cmp-file-n {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 送出的檔案 */
+.ch-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ch-files > li {
+  max-width: 100%;
+}
+.ch-files .ch-img.on img {
+  max-width: 100%;
+  max-height: 220px;
+}
+.ch-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12px;
+}
+.ch-file-n {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .cmp-bar {
   display: flex;
@@ -8275,6 +8351,19 @@ a.fc-s:hover {
 }
 .fm > li > .dim {
   flex: none;
+}
+.fm > li > .fm-hint {
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fm > li > .fm-about {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .fm > li:hover,
 .fm > li[aria-selected="true"] {

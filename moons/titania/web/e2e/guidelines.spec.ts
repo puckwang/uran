@@ -11,6 +11,11 @@ async function login(page: Page) {
   await expect(page.locator("#main")).toBeVisible();
 }
 
+// 假資料回到初始值：前面的 spec 留下的核准會改變第一張卡片
+test.beforeEach(async ({ request }) => {
+  await request.get("/__e2e/reset");
+});
+
 const background = (l: Locator) => l.evaluate((e) => getComputedStyle(e).backgroundColor);
 
 test("鈴鐺的面板在手機寬度不超出畫面，在頂列下方", async ({ page }) => {
@@ -52,7 +57,9 @@ test("核准與拒絕：核准頁與看全文的顏色相同，都不是紅綠�
   const card = page.locator(".ap-card").filter({ has: page.getByRole("button", { name: "看全文後核准" }) }).first();
   const allow = await background(card.locator(".btn.allow"));
   const deny = await background(card.getByRole("button", { name: "拒絕" }));
-  const high = await card.locator(".btn.allow.high").count();
+  // 假資料的這一筆是高風險：紅框的數量固定，後面的檢查才會等到畫面讀完
+  const high = 1;
+  await expect(card.locator(".btn.allow.high")).toHaveCount(high);
   await card.getByRole("button", { name: "看全文後核准" }).click();
   const dlg = page.getByRole("dialog", { name: "看全文後核准" });
   await expect(dlg.getByRole("button", { name: "核准", exact: true })).toBeEnabled();

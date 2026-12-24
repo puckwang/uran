@@ -132,7 +132,7 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
         - 省略 `target`：自訂任務，標題是 Thread 的標題
     - `model`：規則同 Agent 的 [`model`](configuration.md#agents名稱)；`effort`：`low`、`medium`、`high`、`xhigh`、`max`。省略時用 Thread Agent 的設定；存在 Thread 上，之後的每個回合都沿用
     - 說明要主對話盡量把彼此獨立的工作交給 Thread，自己只做小的步驟；Thread 的提示寫明它的任務編號，要它動手前以 TaskCreate 列 3–8 項、做完一項就 TaskUpdate (WebUI 顯示[計畫](web/chats.md#計畫))
-- `message_thread`：`{thread_id, text}` 送下一句給回合已結束的 Thread
+- `message_thread`：`{thread_id, text}` 送一句給 Thread：回合已結束時開始下一個回合，進行中時它[做完目前這一步就收到](web/chats.md#回合進行中的訊息)
 - `read_thread`：`{thread_id, view?, before?, step?}` 狀態、`report` 與[執行歷程](web/threads.md#看執行歷程)；可以讀下層的任何一層。自己開的 Thread 正在等可以代答的權限詢問時另有 `prompt` (`request_id` 與輸入；輸入超過 8 KiB 時為 `null`，完整內容在通知裡)
     - `view: texts` (預設)：最後 20 段 Agent 的文字 (每段 ≤ 4000 字元)
     - `view: steps`：最多 50 步的清單，`before` 往前翻頁；`earlier_deleted` 表示更早的步驟已刪除
@@ -149,7 +149,7 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - 核准者記為 `agent:<名稱>`
 - `list_peers`、`send_peer`、`read_peers`：Thread [互傳訊息](web/threads.md#互傳訊息)，只列給開了 `peers` 的樹裡的 Thread
     - `list_peers`：可以傳的 Thread
-    - `send_peer`：`{thread_id, text}`，`text` ≤ 4000 字元
+    - `send_peer`：`{thread_id, text}`，`text` ≤ 4000 字元；對方回合進行中時做完目前這一步就收到
     - `read_peers`：回合中讀取還沒送達的訊息；一次最多 64 KiB，還有時 `more` 為 `true`
 - 主對話只能操作自己開的 Thread (`read_thread` 可以讀更下層的)；Thread 在[層數](web/threads.md#層數)未到上限時可以再開 Thread
 - `notify_user`：`{message}` 在你的瀏覽器跳出通知，點了開啟那段對話 (1–200 字元、一行；終端機的 session 也能用，點了到核准頁)

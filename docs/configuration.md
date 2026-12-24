@@ -16,6 +16,7 @@
 ├── environments/<名稱>/     Environment 的 CLAUDE.md 與 settings.json
 ├── claude/                  全域的 Claude 設定 (agent 唯讀)
 ├── handoff/                 Agent 之間交接的檔案 (`<id>/`，只有 core 寫入，agent 唯讀，7 天後刪除)
+├── uploads/                 使用者在對話附加的檔案 (`<Environment 的編號>/<id>/`，只有 core 寫入，那個 Environment 的 agent 唯讀)
 ├── mirrors/                 GitLab 專案的 bare mirror (oberon 可寫、agent 唯讀)
 ├── mirrors-github/          GitHub repo 的 bare mirror (oberon-github 可寫、agent 唯讀)
 └── build/                   由 binary 寫出的 compose、設定與衛星原始碼
@@ -90,6 +91,7 @@
 | `mirrors/` → `/mirrors` | 唯讀 | — | 可寫 | — | — |
 | `mirrors-github/` → `/mirrors-github` | 唯讀 | — | — | 可寫 | — |
 | `handoff/` → `/handoff` | 唯讀 | — | — | — | — |
+| 自己 Environment 的 `uploads/<編號>/` → `/uploads` | 唯讀 | — | — | — | — |
 | `github/` 的暫存目錄 → `/out` | — | — | — | — | 可寫，只在執行的那一次 |
 
 | `build/` 產生的設定 | 掛給 |
@@ -104,7 +106,7 @@
 | workspace 根目錄的 `CLAUDE.md`、`CLAUDE.local.md`、`.claude` | agent，以唯讀空檔佔住 |
 
 - 「讓 Agent 修改」生效中的掛載見[Claude 設定的層級](claude-settings.md#讓-agent-修改-environment-的-claude-設定)。
-- agent 與編輯容器的掛載建立後以 mountinfo 驗證。`/mirrors`、`/mirrors-github`、`/handoff` 要恰好各一筆且唯讀，編輯容器不可有這三個。
+- agent 與編輯容器的掛載建立後以 mountinfo 驗證。`/mirrors`、`/mirrors-github`、`/handoff`、`/uploads` 要恰好各一筆且唯讀，編輯容器不可有這四個。
 
 | volume | 掛給 |
 |---|---|

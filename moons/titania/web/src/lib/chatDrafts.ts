@@ -2,6 +2,7 @@
 // 不寫入瀏覽器；唯一的例外是「重新載入」(components/StaleBar)：stashDrafts 暫存到這個分頁的 sessionStorage，新的頁面一載入就讀回並刪除。
 
 import { useSyncExternalStore } from "react";
+import { clearAttachments, hasAttachments } from "./attachments";
 
 /** 新對話的第一句 */
 export const NEW = "new";
@@ -67,10 +68,11 @@ export function stashDrafts(): boolean {
   // 先刪掉上一次的 (那次重新載入沒有完成)：不把已送出或清掉的讀回來
   dropStash();
   const list = keptDrafts();
-  if (list.length === 0) return true;
+  // 附加的檔案放不進 sessionStorage，重新載入後要再選一次
+  if (list.length === 0) return !hasAttachments();
   try {
     globalThis.sessionStorage.setItem(STASH_KEY, JSON.stringify({ owner, drafts: list }));
-    return true;
+    return !hasAttachments();
   } catch {
     return false;
   }
@@ -144,6 +146,7 @@ export function takeChatDraft(key: string): () => void {
 export function clearChatDrafts(): void {
   drafts.clear();
   aborted.clear();
+  clearAttachments();
   cleared += 1;
   notify();
 }

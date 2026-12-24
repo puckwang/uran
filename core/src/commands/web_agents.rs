@@ -1009,6 +1009,9 @@ pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a
         envs::check_no_stale_lock(&ctx.home, &name).map_err(safe)?;
     }
     new.check(&name).map_err(safe)?;
+    if old.is_none() {
+        super::uploads::clear(&ctx.home, new.slot).map_err(safe)?;
+    }
     let loosening = old.as_ref().is_none_or(|o| envs::loosened(&cfg, o, &new));
     audit_first(
         ctx,

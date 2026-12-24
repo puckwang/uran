@@ -67,7 +67,7 @@ function UntrustedCheck({ task, checked, onChange }: { task: TaskView; checked: 
   );
 }
 
-export const errText = (e: unknown) => (e instanceof ApiError ? e.message : "請求失敗");
+export const errText = (e: unknown) => (e instanceof ApiError ? (errorText(e.message) ?? e.message) : "請求失敗");
 
 /** 元件是否還在畫面上 (請求完成時判斷使用者是否已離開) */
 export function useMounted(): () => boolean {
@@ -147,7 +147,7 @@ function StartTaskForm({ task, onClose, exclude = null, requeueId = null, onRequ
       if (here) onClose();
       openStarted(r.id, here);
     } catch (x) {
-      const why = errorText(errText(x)) ?? errText(x);
+      const why = errText(x);
       const msg = requeued ? `已重新排入，但無法開始：${why}` : why;
       if (mounted()) setErr(msg);
       else announce({ error: msg });

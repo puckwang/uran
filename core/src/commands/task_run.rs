@@ -372,6 +372,7 @@ pub(super) fn start_turn_with(
             untrusted: task.untrusted || chat.untrusted,
             from: None,
             notice: lead,
+            command: false,
         },
     )?;
     Ok(Run {
@@ -544,20 +545,10 @@ mod tests {
         let mut cfg = Config::default();
         cfg.agent.lsp = vec!["csharp".into(), "python".into()];
         let args = |lsp: &[&str], plugins: &[String], model: Option<&str>| -> Vec<String> {
-            super::super::chat::turn_args(
-                &chat_for(1),
-                "0123456789abcdef",
-                1,
-                false,
-                "p",
-                lsp,
-                plugins,
-                model,
-                true,
-            )
-            .iter()
-            .map(|a| a.to_str().unwrap().to_string())
-            .collect()
+            super::super::chat::turn_args(&chat_for(1), "0123456789abcdef", 1, false, lsp, plugins, model, true)
+                .iter()
+                .map(|a| a.to_str().unwrap().to_string())
+                .collect()
         };
         let run = |untrusted: bool, cfg: &Config| args(&cfg.agent.lsp_languages(!untrusted), &[], None);
         let trusted = run(false, &cfg);
@@ -585,7 +576,7 @@ mod tests {
         assert!(i < m.iter().position(|a| a == "-p").unwrap());
         // 關閉待確認：不列出這個 tool
         let off = |on: bool| {
-            let a = super::super::chat::turn_args(&chat_for(1), "0123456789abcdef", 1, true, "p", &[], &[], None, on);
+            let a = super::super::chat::turn_args(&chat_for(1), "0123456789abcdef", 1, true, &[], &[], None, on);
             let i = a.iter().position(|a| a == "--disallowedTools").unwrap();
             a[i + 1]
                 .to_str()

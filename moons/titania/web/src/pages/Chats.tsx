@@ -3,20 +3,22 @@
 
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { FlowList, AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, QuotaWaitView, ScheduleView, TaskDetail, ThreadList } from "../api/types";
+import type { FlowBrief, FlowList, AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, QuotaWaitView, ScheduleView, SlashCommand, SlashCommands, TaskDetail, ThreadList } from "../api/types";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, openStarted, useAgentList, useMounted } from "../components/ChatDialogs";
-import { ChatImages } from "../components/ChatImages";
+import { ChatImages, SentFiles } from "../components/ChatImages";
 import { RenameChatDialog } from "../components/ChatMenu";
-import { Composer, sendsOnEnter } from "../components/Composer";
+import { Composer, isTouch, NOW_KEY, sendsOnEnter, type ComposerFiles } from "../components/Composer";
 import { FlowCard } from "../components/FlowCard";
-import { useFlowMenu } from "../components/FlowMenu";
+import { useSlashMenu } from "../components/SlashMenu";
 import { chatRing, threadsWaiting, waitingFirst } from "../components/NavChats";
 import { Icon, type IconName } from "../components/Icon";
 import { NewWindowItem } from "../components/NewWindowItem";
 import { Menu } from "../components/Menu";
 import { PlanBar } from "../components/PlanBar";
 import { announce } from "../lib/announce";
+import { addAttachments, attachments, beginSend, clearAttachments, removeAttachment, sendFailed, uploadAll, useAttachments, useSending } from "../lib/attachments";
+import { cacheImage, uploadedImage } from "../lib/chatImages";
 import { planFraction, planText } from "../lib/plan";
 import { boardVisible, ChatAvatar, ThreadBoard, ThreadBoardToggle, ThreadPlanCard } from "../components/ThreadBoard";
 import { MentionText } from "../components/ThreadMention";
@@ -60,6 +62,7 @@ import {
   permitInput,
   permitSections,
   permitState,
+  splitFiles,
   splitPermits,
   preview,
   shown,
@@ -588,26 +591,31 @@ function NewChatPane({ want: asked, entry }: { want: string | null; entry: strin
     window.history.replaceState(window.history.state, "", href({ page: "newChat", agent: to }));
   };
   const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const busy = useSending(NEW);
   const mounted = useMounted();
+  const attach = useComposerFiles(NEW, setErr);
+  const commands = useCommands(agent, text);
+  const menu = useSlashMenu(text, NO_FLOWS, commands, (t) => write(t));
   const submit = async () => {
     const first = nfc(text);
-    const local = agent === "" ? "請選擇 Agent" : checkChatText(first);
+    const local = agent === "" ? "請選擇 Agent" : checkMessage(first, attach.files.list.length);
     setErr(local);
-    if (local || busy) return;
-    setBusy(true);
+    const run = local ? null : beginSend(NEW);
+    if (!run) return;
     const sent = [markSending(NEW), markSending(NEW_AGENT)];
     try {
-      const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, text: first } });
+      const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, ...(await attach.message(first, agent, run.signal)) } });
       write("");
+      attach.done();
       openStarted(r.id, mounted());
     } catch (x) {
+      if (isAbort(x)) return;
+      sendFailed(NEW, x);
       if (mounted()) setErr(errText(x));
       else announce({ error: errText(x) });
     } finally {
       for (const done of sent) done();
-      // 成功也還原：馬上再開「新增對話」時這個元件可能沒有卸載
-      setBusy(false);
+      run.end();
     }
   };
   return (
@@ -650,6 +658,8 @@ function NewChatPane({ want: asked, entry }: { want: string | null; entry: strin
           busy={busy}
           error={err}
           autoFocus={entry}
+          menu={menu}
+          files={attach.files}
           tools={
             <>
               {names.length > 0 && (
@@ -663,6 +673,41 @@ function NewChatPane({ want: asked, entry }: { want: string | null; entry: strin
       </div>
     </section>
   );
+}
+
+const NO_FLOWS: FlowBrief[] = [];
+const isAbort = (x: unknown): boolean => x instanceof DOMException && x.name === "AbortError";
+
+/** 送出前的檢查：有附檔案時可以沒有文字 */
+const checkMessage = (text: string, files: number) => (files > 0 && text.trim() === "" ? null : checkChatText(text));
+
+/** `/` 選單的 Skill 與指令：開始打 `/` 才讀 */
+function useCommands(agent: string, text: string): SlashCommand[] {
+  const typing = agent !== "" && /^\/\S*$/.test(text);
+  return useApi<SlashCommands>(typing ? `/api/chats/commands${query({ agent })}` : null).data?.commands ?? [];
+}
+
+/** 輸入框附加的檔案。`key`：對話 id (新對話為 NEW)；`message`：上傳後回傳要送出的內容，移除上傳中的檔案時中止 (AbortError) */
+function useComposerFiles(key: string, onError: (e: string | null) => void) {
+  const list = useAttachments(key);
+  const files: ComposerFiles = {
+    list,
+    onAdd: (f) => onError(addAttachments(key, f)),
+    onRemove: (a) => removeAttachment(key, a.key),
+  };
+  return {
+    files,
+    message: async (text: string, agent: string, signal: AbortSignal): Promise<{ text?: string; files?: string[] }> => {
+      if (list.length === 0) return { text };
+      const ids = await uploadAll(key, agent, signal);
+      return text.trim() === "" ? { files: ids } : { text, files: ids };
+    },
+    /** 送出了：對話中直接顯示，不必再讀回來 */
+    done: () => {
+      for (const a of attachments(key)) if (a.sent && a.preview) cacheImage(uploadedImage(a.sent.id), a.preview);
+      clearAttachments(key);
+    },
+  };
 }
 
 // ---------------------------------------------------------------- 一段對話
@@ -683,7 +728,17 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
   const [sent, setSent] = useState(0);
   /** 送出中的是停止或結束 (只在按下的那顆轉圈) */
   const [doing, setDoing] = useState<"stop" | "close" | "reopen" | null>(null);
-  const post = (path: string, body: unknown, done?: string) => act.run(() => api(path, { method: "POST", body }), done).then((ok) => (ev.refresh(), ok));
+  const post = (path: string, body: unknown, done?: string) =>
+    act
+      .run(
+        () =>
+          api(path, { method: "POST", body }).catch((x: unknown) => {
+            sendFailed(id, x);
+            throw x;
+          }),
+        done,
+      )
+      .then((ok) => (ev.refresh(), ok));
   const stop = () => {
     setDoing("stop");
     void post("/api/chats/stop", { id }, "已停止這個回合");
@@ -884,12 +939,13 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
           busy={act.busy}
           reopening={doing === "reopen"}
           onReopen={reopen}
-          onSend={(text) => {
+          onSend={(message, now) => {
             setDoing(null);
             setSent((n) => n + 1);
             // 送出的 (或排入的) 訊息直接出現在對話裡，不另外跳訊息
-            return post("/api/chats/send", { id, text });
+            return post("/api/chats/send", { id, ...message, ...(now ? { now } : {}) });
           }}
+          onSendNow={(queue_id) => void post("/api/chats/send-now", { id, queue_id })}
           onFlow={(flow, text) => {
             setDoing(null);
             setSent((n) => n + 1);
@@ -977,7 +1033,7 @@ function ChatApprovalBar({ chat, side, beside }: { chat: ChatView; side: boolean
   );
 }
 
-/** 下一句：回合結束時送出；回合進行中送出的排入 (回合結束後合併成下一個回合自動送出，送出前可取消)。
+/** 下一句：回合結束時送出；回合進行中送出的排入 (Agent 做完這一步就收到，收到前可取消或立即送出)。
  *  Enter 送出、Shift+Enter 換行 */
 /** 這段對話等待中的稍後喚醒 (Agent 設的)：立即喚醒、取消 */
 function Wakes({ chat }: { chat: string }) {
@@ -1034,33 +1090,44 @@ function QuotaWaitBar({ wait, busy, onNow, onCancel }: { wait: QuotaWaitView; bu
   );
 }
 
-function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onFlow, onUnqueue, onReopen, onResumeNow, onResumeCancel }: { chat: ChatView; side: boolean; beside?: ChatView; busy: boolean; reopening: boolean; onSend: (text: string) => Promise<boolean>; onFlow: (flow: number, text: string) => Promise<boolean>; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void }) {
+function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onSendNow, onFlow, onUnqueue, onReopen, onResumeNow, onResumeCancel }: { chat: ChatView; side: boolean; beside?: ChatView; busy: boolean; reopening: boolean; onSend: (message: { text?: string; files?: string[] }, now: boolean) => Promise<boolean>; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void }) {
   const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
   const [failed, setFailed] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const busy = useSending(chat.id);
   const ok = canType(chat.state);
   const queued = chat.queued ?? [];
   // `/流程`：Thread 與流程的步驟不能開始流程，照一般訊息送出
   const canFlow = (chat.parent ?? null) === null && chat.origin !== "flow";
   const typing = canFlow && text.trimStart().startsWith("/");
   const flows = useApi<FlowList>(typing ? "/api/flows" : null);
-  const menu = useFlowMenu(typing ? text.trimStart() : "", flows.data?.flows ?? [], setText);
-  const submit = async () => {
+  const attach = useComposerFiles(chat.id, setErr);
+  const commands = useCommands(chat.agent, text);
+  const menu = useSlashMenu(text.trimStart(), typing ? (flows.data?.flows ?? NO_FLOWS) : NO_FLOWS, commands, setText);
+  const submit = async (now = false) => {
     if (!ok || busy) return;
     const say = nfc(text);
     const cmd = canFlow ? flowCommand(say, flows.data?.flows ?? []) : null;
-    const local = cmd === null ? checkChatText(say) : flows.data === null ? (flows.error ?? "還在讀取流程，請再送一次") : "error" in cmd ? cmd.error : null;
+    const local = cmd === null ? checkMessage(say, attach.files.list.length) : attach.files.list.length > 0 ? "流程不能附檔案，請先移除" : flows.data === null ? (flows.error ?? "還在讀取流程，請再送一次") : "error" in cmd ? cmd.error : null;
     setErr(local);
-    if (local) return;
-    setBusy(true);
+    const run = local ? null : beginSend(chat.id);
+    if (!run) return;
+    let message: { text?: string; files?: string[] };
+    try {
+      message = await attach.message(say, chat.agent, run.signal);
+    } catch (x) {
+      if (!isAbort(x)) setErr(errText(x));
+      return run.end();
+    }
     // 先清空，等待期間可以接著打下一句；失敗時還原 (換到別的對話後才失敗也還原)
     const restore = takeChatDraft(chat.id);
-    if (!(await (cmd !== null && "flow" in cmd ? onFlow(cmd.flow.id, cmd.text) : onSend(say)))) {
+    if (!(await (cmd !== null && "flow" in cmd ? onFlow(cmd.flow.id, cmd.text) : onSend(message, now && canStop(chat.state))))) {
       restore();
       setFailed((n) => n + 1);
+    } else {
+      attach.done();
     }
-    setBusy(false);
+    run.end();
   };
   // 剛取消封存：按鈕換成輸入框，焦點跟著移過去
   const [reopened, setReopened] = useState(false);
@@ -1090,7 +1157,9 @@ function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onFlow, 
     : canSend(chat.state)
       ? `回覆 ${clean(chat.agent)}`
       : ok
-        ? "回合進行中：送出的訊息會在回合結束後送出"
+        ? isTouch()
+          ? "Agent 做完這一步就會收到"
+          : `Enter 送出，Agent 做完這一步就會收到；${NOW_KEY} 立即中斷`
         : "這個狀態不能送出";
   return (
     <div className="ch-send">
@@ -1099,23 +1168,33 @@ function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onFlow, 
       {wait && <QuotaWaitBar wait={wait} busy={acting} onNow={onResumeNow} onCancel={onResumeCancel} />}
       {queued.length > 0 && (
         <ul className="ch-queue" aria-label="排入的訊息">
-          {queued.map((q) => (
-            <li key={q.id} className="ch-queued">
-              <span className="ch-queued-tag">排入</span>
-              <span className="ch-queued-text" title={clean(q.text)}>
-                <Txt value={q.text} />
-              </span>
-              <button type="button" className="icon-btn sm" aria-label={`取消排入的訊息 ${q.id}`} title="取消" onClick={() => onUnqueue(q.id)}>
-                <Icon name="x" size={14} />
-              </button>
-            </li>
-          ))}
+          {queued.map((q) => {
+            const said = q.from ? { text: q.text, files: [] } : splitFiles(q.text);
+            return (
+              <li key={q.id} className="ch-queued">
+                <span className="ch-queued-tag">{q.from ? "主對話" : "還沒收到"}</span>
+                <span className="ch-queued-text" title={clean(said.text)}>
+                  <Txt value={said.text} />
+                  {said.files.length > 0 && <span className="dim">{` ${said.files.length} 個檔案`}</span>}
+                </span>
+                {!q.from && canStop(chat.state) && (
+                  <Btn className="sm" disabled={acting} title="中斷目前的回合，立即送出" onClick={() => onSendNow(q.id)}>
+                    立即送出
+                  </Btn>
+                )}
+                <button type="button" className="icon-btn sm" aria-label={`取消排入的訊息 ${q.id}`} title="取消" onClick={() => onUnqueue(q.id)}>
+                  <Icon name="x" size={14} />
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
       <Composer
         value={text}
         onChange={setText}
-        onSubmit={() => void submit()}
+        onSubmit={(now) => void submit(now)}
+        files={attach.files}
         label="下一句"
         placeholder={placeholder}
         disabled={!ok}
@@ -1518,6 +1597,19 @@ function SaidText({ text }: { text: string }) {
   return <MentionText text={text} mentions={useContext(MentionsOf)} />;
 }
 
+/** 你送出的訊息：附加的檔案另外列出 */
+function UserBubble({ text, reaction }: { text: string; reaction?: string }) {
+  const said = useMemo(() => splitFiles(text), [text]);
+  return (
+    <div className="ch-bubble">
+      {said.files.length > 0 && <SentFiles files={said.files} />}
+      {said.text !== "" && <SaidText text={said.text} />}
+      {reaction !== undefined && <Reacted r={reaction} />}
+      {said.text !== "" && <MsgCopy text={said.text} />}
+    </div>
+  );
+}
+
 /** 複製訊息 (原文；滑過或聚焦訊息時出現) */
 function MsgCopy({ text }: { text: string }) {
   return (
@@ -1541,11 +1633,7 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
   switch (it.kind) {
     case "user":
       return it.from === null ? (
-        <div className="ch-bubble">
-          <SaidText text={it.text} />
-          {it.reaction !== undefined && <Reacted r={it.reaction} />}
-          <MsgCopy text={it.text} />
-        </div>
+        <UserBubble text={it.text} reaction={it.reaction} />
       ) : (
         <div className="ch-bubble from-main">
           <span className="ch-from">

@@ -123,6 +123,10 @@ pub enum Route {
     ChatsReopen,
     ChatsRename,
     ChatsUnqueue,
+    ChatsSendNow,
+    ChatsCommands,
+    ChatsUpload,
+    ChatsUploadRead,
     ChatsPermit,
     /// 流程 (`docs/web/flows.md`)：清單、一個流程、一次執行、儲存、刪除、開始、執行的動作
     Flows,
@@ -200,6 +204,8 @@ pub const DISPATCH_BODY: usize = 64 * 1024;
 pub const FLOW_BODY: usize = 320 * 1024;
 /// Environment：4 個清單各最多 500 項 (每項 ≤ 254 bytes) 與 CLAUDE.md
 pub const ENVIRONMENT_BODY: usize = 1024 * 1024;
+/// 上傳檔案的一段
+pub const UPLOAD_BODY: usize = 704 * 1024;
 /// 使用者層級的 CLAUDE.md、settings.json (256 KB)
 pub const CLAUDE_BODY: usize = 640 * 1024;
 /// Agent 的設定：最多 20 條規則 (每條 200 個專案或群組)
@@ -217,12 +223,14 @@ impl Route {
             | MarketBrowse | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply
             | ForwardStart | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck
             | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend
-            | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsPermit | UpstreamsAdd
-            | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete
-            | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan
-            | FlowsSave | FlowsRemove | FlowsStart | FlowsAct | SshAdd | SshRemove | SystemRestart
-            | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck | ConfirmationsAct
-            | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude => Method::POST,
+            | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsSendNow | ChatsUpload
+            | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet
+            | ReposRemove | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen
+            | SchedulesSave | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsStart | FlowsAct | SshAdd
+            | SshRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck
+            | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude => {
+                Method::POST
+            }
             _ => Method::GET,
         }
     }
@@ -259,6 +267,8 @@ impl Route {
             // GitLab 的留言與描述 64 KiB (跳脫後最多約兩倍)
             Route::GitLabUpdate => DOCUMENT_BODY,
             Route::EnvironmentSave => ENVIRONMENT_BODY,
+            // 一段 512 KiB，base64 後約 683 KiB
+            Route::ChatsUpload => UPLOAD_BODY,
             Route::ClaudeSave | Route::EnvClaudeSave => CLAUDE_BODY,
             Route::AgentSave => AGENT_BODY,
             r if r.method() == Method::POST => SMALL_BODY,
@@ -348,6 +358,8 @@ impl Route {
             Route::ChatsEvents => Some(&["id", "after", "before"]),
             Route::ChatsDiff => Some(&["id", "repo"]),
             Route::ChatsImage => Some(&["id", "seq", "n", "part"]),
+            Route::ChatsCommands => Some(&["agent"]),
+            Route::ChatsUploadRead => Some(&["id", "part"]),
             Route::GitLabList => Some(&[
                 "kind",
                 "state",
@@ -379,7 +391,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 128] = [
+pub const FIXED: [(&str, Route); 132] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -478,6 +490,10 @@ pub const FIXED: [(&str, Route); 128] = [
     ("/api/chats/reopen", Route::ChatsReopen),
     ("/api/chats/rename", Route::ChatsRename),
     ("/api/chats/unqueue", Route::ChatsUnqueue),
+    ("/api/chats/send-now", Route::ChatsSendNow),
+    ("/api/chats/commands", Route::ChatsCommands),
+    ("/api/chats/upload", Route::ChatsUpload),
+    ("/api/chats/upload-part", Route::ChatsUploadRead),
     ("/api/chats/permit", Route::ChatsPermit),
     ("/api/flows", Route::Flows),
     ("/api/flows/flow", Route::FlowsGet),

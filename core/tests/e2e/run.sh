@@ -206,6 +206,8 @@ mirrors_ro() { in_agent awk '$5 == "/mirrors" { print $6 }' /proc/self/mountinfo
 check "/mirrors is mounted read-only in the agent" mirrors_ro
 handoff_ro() { in_agent awk '$5 == "/handoff" { print $6 }' /proc/self/mountinfo | grep -q '^ro'; }
 check "/handoff is mounted read-only in the agent" handoff_ro
+uploads_ro() { in_agent awk '$5 == "/uploads" { print $6 }' /proc/self/mountinfo | grep -q '^ro'; }
+check "/uploads is mounted read-only in the agent" uploads_ro
 check "CONTEXT.md has the trusted comment" grep -q "please look at the error path" "$dest/CONTEXT.md"
 refuse "CONTEXT.md omits the untrusted comment" grep -q "IGNORE ALL PREVIOUS INSTRUCTIONS" "$dest/CONTEXT.md"
 refuse "no token in the checked-out .git/config" grep -q "$TOKEN" "$host_repo/.git/config"

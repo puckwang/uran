@@ -1,0 +1,16 @@
+#!/bin/sh
+# uran：tool 做完時 (PostToolUse、PostToolUseFailure) 向 core 拿這段對話等著的訊息 (POST /hook/inbox)，以 additionalContext
+# 交給 claude：使用者在回合進行中送出的、主對話給 Thread 的、Thread 的通知與其他 Thread 的訊息。
+# core 看到這份輸出出現在 claude 的 stream-json 才算送達；沒送達的之後再交，或成為下一個回合。
+# subagent 的 tool (有 agent_id) 不拿：要交給主要的 agent。任何失敗都不輸出、exit 0 (不影響 tool 的結果)。
+set -u
+[ -n "${URAN_AGENT:-}" ] && [ -n "${URAN_SESSION:-}" ] || exit 0
+event=$(jq -r 'select((.agent_id // "") == "") | .hook_event_name
+	| select(. == "PostToolUse" or . == "PostToolUseFailure")' 2>/dev/null) || exit 0
+[ -n "$event" ] || exit 0
+curl -s -f -m 3 --noproxy '*' -X POST "http://miranda:8080/hook/inbox" \
+	-H 'Content-Type: application/json' -H "X-Uran-Agent: ${URAN_AGENT}" -H "X-Uran-Session: ${URAN_SESSION}" \
+	--data-binary '{}' 2>/dev/null |
+	jq -c --arg e "$event" '.text | strings | select(length > 0)
+		| {hookSpecificOutput: {hookEventName: $e, additionalContext: .}}' 2>/dev/null
+exit 0

@@ -56,6 +56,8 @@ pub mod handoffs;
 pub mod quota_waits;
 #[path = "schedules.rs"]
 pub mod schedules;
+#[path = "uploads.rs"]
+pub mod uploads;
 #[path = "usage_stats.rs"]
 pub mod usage_stats;
 
