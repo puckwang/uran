@@ -1331,12 +1331,13 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let chat = next_chat(&f, id);
         end(&f, &chat);
         assert_eq!(next_chat(&f, id), chat, "a reminder in the same chat");
+        // 回合結束後才讀：剛開始時程序可能還沒寫入參數
+        end(&f, &chat);
         assert!(
             std::fs::read_to_string(&f.args)
                 .unwrap()
                 .contains("ended without a result")
         );
-        end(&f, &chat);
         threads::tick(&f.ctx);
         assert_eq!(state(&f, id).status(), Status::Failed);
         assert!(notices(&f).iter().any(|n| n.contains("failed at step")));
