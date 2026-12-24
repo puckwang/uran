@@ -37,6 +37,15 @@
 
 **Podman machine**：執行中刪除再重建 `~/.uran` 或 workspace 時，會出現 `making volume mountpoint … no such file or directory`。要 `podman machine stop` 再 `start`。
 
+### 容器引擎的時鐘
+
+建置 image 前 (`uran start`、`uran start --rebuild`、`uran update claude`，與自動啟動時的建置) 比對這台電腦與容器引擎的時間：Podman 看使用中的 machine，Docker 看 daemon。
+
+- 相差超過 5 分鐘時警告並說明修法，仍繼續建置；建置失敗時在錯誤後再說明一次
+    - 原因通常是電腦休眠後虛擬機沒有重新校時：apt 出現 `Release file … is not valid yet`，或 TLS 憑證被當成無效
+- uran 不會自己重新啟動虛擬機，因為會停掉裡面所有容器；Podman 執行 `podman machine stop` 再 `start`，Docker 重新啟動 Docker Desktop
+- 查不到時間時略過，不影響建置；Podman 不是連到 machine 時 (例如 Linux 上直接執行、設了 `CONTAINER_HOST`) 也不檢查
+
 ## 命令一覽
 
 - `uran start [--rebuild]`：啟動 egress、portia、稽核、miranda、agent 容器與背景的 core daemon
