@@ -411,7 +411,7 @@ impl Store {
     }
 
     /// 回合失敗 (額度用完、逾時、daemon 重啟) (在轉移的 transaction 內)
-    pub(super) fn confirm_turn_failed(&self, chat: &str, turn: i64) -> Result<()> {
+    pub(crate) fn confirm_turn_failed(&self, chat: &str, turn: i64) -> Result<()> {
         self.confirm_give_back(
             chat,
             turn,

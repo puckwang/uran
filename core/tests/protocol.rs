@@ -377,6 +377,7 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         "flow_result",
         "spawn_thread",
         "message_thread",
+        "stop_thread",
         "read_thread",
         "list_threads",
         "close_thread",

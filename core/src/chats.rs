@@ -476,6 +476,10 @@ impl Store {
                     "a message from the coordinator chat is starting; try again after that turn",
                 ));
             }
+            // 開始前被取消 (停止、封存)：同一個 transaction 檢查，取消後不會再開始
+            if queued && !self.thread_is_queued(id)? {
+                return Err(Error::new("the queued message was cancelled"));
+            }
             self.transition_row(id, Transition::StartTurn)
         })?;
         self.chat(id)?.ok_or_else(|| Error::new("no such chat"))
@@ -1344,6 +1348,43 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(|e| self.db(e))
+    }
+
+    /// 主對話在回合進行中送的、沒趕上的訊息 (`late`) 改排成下一個回合。同一個 transaction：
+    /// 已被取消的 ([`Store::thread_cancel_queued`]) 不會再排入，失敗時全部留著
+    pub fn thread_enqueue_late(&self, agents: &Agents, thread: &str, late: &[&Queued], from: &str) -> Result<()> {
+        self.immediate(|| {
+            for m in late {
+                if !self.inbox_remove(thread, m.id)? {
+                    return Err(Error::new("the message was already sent or cancelled"));
+                }
+            }
+            let text = late.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n");
+            self.thread_enqueue(agents, thread, &text, from)
+        })
+    }
+
+    /// 取消主對話排入的回合與還沒送達的訊息 (`stop_thread`)；你排入的留著。回傳有沒有取消到還沒開始的回合、
+    /// 有沒有取消到訊息，與當時的對話：已經開始的回合 (開始後才刪除) 不算
+    pub fn thread_cancel_queued(&self, thread: &str) -> Result<(bool, bool, Chat)> {
+        self.immediate(|| {
+            let c = self.chat(thread)?.ok_or_else(|| Error::new("no such thread"))?;
+            let n = self
+                .conn
+                .execute(
+                    "DELETE FROM chat_queue WHERE thread = ?1 AND turn = ?2",
+                    params![thread, c.turn],
+                )
+                .map_err(|e| self.db(e))?;
+            let told = self
+                .conn
+                .execute(
+                    "DELETE FROM chat_inbox WHERE chat = ?1 AND sender IS NOT NULL",
+                    [thread],
+                )
+                .map_err(|e| self.db(e))?;
+            Ok((n > 0, told > 0, c))
+        })
     }
 
     /// 排入的回合 (先到的在前)
