@@ -2,7 +2,7 @@
 
 core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/tmp/oberon/control.sock`，0600。
 
-oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命令列引數，結果是 stdout 的一行 JSON 與 exit code，見 [github-fetch](architecture.md#github-fetch)。
+`github-fetch` 不使用控制通道：參數是唯一的命令列引數，結果是 stdout 的一行 JSON 與 exit code，見 [github-fetch](architecture.md#github-fetch)。
 
 - **連線**：一次只有一條
     - 已有連線時，新的連線直接關閉
@@ -380,6 +380,26 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `labels` 的 `add` 先確認專案有這個 label，不存在時拒絕 (GitLab 會自動建立)
     - `edit` 帶 `updated_at`，GitLab 上較新時回 `conflict`
     - `result`：`ok`，或 GitLab 的錯誤 (狀態碼與訊息，≤ 500 字元)
+
+### GitHub 的請求
+
+`oberon serve-github` 使用同樣的連線、格式與回覆，沒有事件中的 `new_task`、`poll`。只有下列 op。
+
+除了 `mirror_remove`，每個請求都帶 `jwt` (core 剛簽的 JWT)。以 `project_id` 操作的另帶 `path` (`owner/repo`)。`project_id` 是 GitHub 的 repo id 加 2^52。
+
+- `init` (`jwt`、`app_id`、`scope`、`allow`、`branch_prefix`、`extra_branch_prefixes`、`force_push_branches`、`keep_repo_claude`)
+    - `scope`：`groups` 為擁有者，`project_paths` 為 `owner/repo`；不接受 `project_ids`
+    - `allow`：`clone`、`push`、`create_mr`，缺一就拒絕
+    - 先以 `GET /app` 確認 JWT 屬於 `app_id`
+    - `result`：`{"app": "<App 名稱>"}`
+- `resolve_project` (`project`、選用 `purpose`：`link`、`create_mr`)
+    - `result`：`{"project_id", "path": "github:<owner>/<repo>", "public"}`
+- `clone`、`push`：參數與結果同上面的同名 op
+    - `push` 另有選用的 `allow_public` (預設 `false`)：repo 是公開的而沒有它時，不推送，回報需要核准
+- `create_mr` (`project_id`、`branch`、`title`、`description`、選用 `target_branch`、`allow_public`)
+    - 公開的 repo 沒有 `allow_public` 時拒絕
+    - `result`：`{"iid", "web_url"}`；已有相同的 PR 時加上 `"existing": true`
+- `mirror_remove` (`project_id`)：同上
 
 ## 事件
 

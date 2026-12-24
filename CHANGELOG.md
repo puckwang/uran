@@ -7,6 +7,13 @@
 
 ## [Unreleased]
 
+### 升級注意
+- 升級後第一次 `uran start` 會重建 agent image 與容器
+- 啟用新的 GitHub connector (`github.enabled`，預設關閉) 後，agent 不再拿到 `github` 這個 PAT：之前自己 clone 的私有 repo 要重新 `clone`，或以 `link_repo` 登記
+
+### Added
+- GitHub connector：agent 以 `github:<owner>/<repo>` clone、push、開 PR，由 uran 以你的 GitHub App 執行，agent 拿不到 token。分支規則、秘密掃描與 CI 的核准同 GitLab；公開的 repo 預設每次 push、開 PR 都要核准 (`github.public_repos`)。設定見 [docs/github](docs/github/README.md)
+
 ## [0.7.0] - 2026-12-24
 
 ### 升級注意

@@ -19,7 +19,7 @@
 | 連外 | 經 egress，只放行網域白名單 |
 | 安裝套件 | 經 Portia，只放行套件白名單 |
 | 改規則與設定 | managed 設定唯讀掛載 |
-| 拿 GitLab token、私有 registry 憑證 | 不進 agent 容器 |
+| 拿 GitLab token、GitHub App 私鑰、私有 registry 憑證 | 不進 agent 容器 |
 | 改 CI、force push、接手別人的任務 | 停下等使用者核准 |
 | 連線、下載套件、呼叫 tool | 留下稽核 |
 
@@ -54,6 +54,7 @@ uran web open                            # https://uran.localhost:1781
 | 網頁管理介面 | [WebUI](docs/web/README.md)、[資料驗證](docs/web/validation.md)、[共用元件](docs/web/components.md)、[GitLab 頁](docs/web/gitlab.md) |
 | 讓 agent 定期或稍後工作 | [排程](docs/web/schedules.md) |
 | 追認 agent 先做的決定 | [待確認](docs/web/confirmations.md) |
+| 讓 agent 在 GitHub clone、push、開 PR，不給 token | [GitHub](docs/github/README.md)、[建立 GitHub App](docs/github/README.md#建立-github-app) |
 | 讓 agent 處理 GitLab 的 MR 與 Issue | [GitLab](docs/gitlab/README.md)、[建立 bot token](docs/gitlab/README.md#建立-bot-token) |
 | agent 經 MCP 能做什麼、哪些要你核准 | [MCP tool](docs/mcp-tools.md) |
 | agent 的 LSP 與敏感呼叫清單 | [程式分析工具](docs/code-analysis.md) |
@@ -68,7 +69,7 @@ uran web open                            # https://uran.localhost:1781
 | [Portia](moons/portia) | 套件 | [架構](moons/portia/docs/architecture.md)、[設定](moons/portia/docs/configuration.md)、[稽核紀錄](moons/portia/docs/audit-log.md)、[部署](moons/portia/docs/deployment.md)、[開發](moons/portia/docs/development.md) |
 | [Prospero](moons/prospero) | 稽核 | [架構](moons/prospero/docs/architecture.md)、[設定](moons/prospero/docs/configuration.md)、[稽核紀錄](moons/prospero/docs/audit-log.md)、[開發](moons/prospero/docs/development.md) |
 | [Miranda](moons/miranda) | agent 與 core 之間的訊息轉送 | [架構](moons/miranda/docs/architecture.md)、[協定](moons/miranda/docs/protocol.md)、[開發](moons/miranda/docs/development.md) |
-| [Oberon](moons/oberon) | 選用的 GitLab connector | [架構](moons/oberon/docs/architecture.md)、[協定](moons/oberon/docs/protocol.md)、[開發](moons/oberon/docs/development.md) |
+| [Oberon](moons/oberon) | 選用的 GitLab 與 GitHub connector | [架構](moons/oberon/docs/architecture.md)、[協定](moons/oberon/docs/protocol.md)、[開發](moons/oberon/docs/development.md) |
 | [Titania](moons/titania) | 選用的 WebUI | [架構](moons/titania/docs/architecture.md)、[協定](moons/titania/docs/protocol.md)、[開發](moons/titania/docs/development.md) |
 
 ## 回報問題

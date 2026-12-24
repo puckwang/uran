@@ -366,7 +366,9 @@ describe("稽核的 GitLab 操作", () => {
     expect(isBadStatus("abc")).toBe(true);
     expect(isBadStatus(undefined)).toBe(false);
     expect(isGitlabEvent("gitlab_api_dropped")).toBe(true);
-    expect(isGitlabEvent("task")).toBe(false);
+    expect(isGitlabEvent("github_api")).toBe(true);
+    expect(gitlabEventText("github_api")).toBe("GitHub API");
+    for (const e of ["task", "toString", "Github_api"]) expect(isGitlabEvent(e)).toBe(false);
   });
 });
 

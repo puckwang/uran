@@ -99,7 +99,7 @@ workspace 內的檔案由 agent 寫入，包括 `.git/config` 與 hooks。在主
 
 | 想做 | WebUI | 文件 |
 |---|---|---|
-| 讓 agent 用 GitHub | 「設定 → 網路白名單」加入 `github.com`，「設定 → Secret」填入 `github` | [CLI](cli/README.md#uran-secret) |
+| 讓 agent 用 GitHub | 「設定 → GitHub」建立 App 並填入範圍，「設定 → Secret」填入 `github-app-key` | [GitHub](github/README.md) |
 | 多個 agent 各自分工 | 「設定 → 管理 Agent」新增，任務指定給它 | [CLI](cli/agents.md#uran-agent) |
 | 不同 agent 用不同白名單 | 「設定 → 管理 Environment」新增，在 Agent 頁選用 | [Environment](cli/agents.md#uran-env) |
 | 調整 agent 的 GitLab 權限 | 「設定 → 權限」 (允許、詢問、拒絕) | [GitLab 設定](gitlab/configuration.md) |

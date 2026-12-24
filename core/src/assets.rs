@@ -55,6 +55,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("agent/env/env-store.sh", exec),
     asset!("agent/env/env-tags.sh", exec),
     asset!("config/allowlist-github.txt"),
+    asset!("config/allowlist-github-fetch.txt"),
     asset!("config/allowlist-components.txt"),
     asset!("config/hooks/report"),
     asset!("config/hooks/decoy-watch.py"),

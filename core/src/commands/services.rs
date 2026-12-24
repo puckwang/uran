@@ -763,6 +763,8 @@ const CLAUDE_HOME: &str = "/home/agent/.claude";
 const MANAGED_DIR: &str = "/etc/claude-code";
 /// oberon 的 mirror (`~/.uran/mirrors`)：agent 唯讀，編輯容器不掛載
 const MIRRORS: &str = "/mirrors";
+/// oberon-github 的 mirror (`~/.uran/mirrors-github`)：同上
+const MIRRORS_GITHUB: &str = "/mirrors-github";
 /// 交接的檔案 (`~/.uran/handoff`)：agent 唯讀，編輯容器不掛載
 const HANDOFF: &str = super::handoff::MOUNT;
 const ENV_COMPONENTS: &str = "/opt/env";
@@ -797,6 +799,7 @@ fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
     }
     if layout != Layout::Edit {
         out.push((MIRRORS.to_string(), Want::Ro));
+        out.push((MIRRORS_GITHUB.to_string(), Want::Ro));
         out.push((HANDOFF.to_string(), Want::Ro));
         // 環境元件：只有 env-store 寫入
         out.push((ENV_COMPONENTS.to_string(), Want::Ro));
@@ -813,7 +816,7 @@ fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
 
 /// mountinfo (`ID 上層 主:次 root 掛載點 選項 …`) 是否符合預期的掛載配置：
 /// - 每個預期的掛載點恰好一筆、讀寫方式正確，來源檔案沒有被刪除 (`//deleted`)
-/// - `~/.claude` 底下、`/etc/claude-code`、`/mirrors`、`/handoff` 與 `/opt/env` (含本身) 沒有其他掛載點 (編輯容器沒有後三個)
+/// - `~/.claude` 底下、`/etc/claude-code`、`/mirrors`、`/mirrors-github`、`/handoff` 與 `/opt/env` (含本身) 沒有其他掛載點 (編輯容器沒有後四個)
 /// - 預期掛載點的上層 (`/`、預期的掛載點本身以外) 不是掛載點
 ///
 /// 主機上的掛載點被換成 symlink 時，掛載會落在 symlink 指向的位置 (例如蓋住 managed-settings)：
@@ -856,9 +859,16 @@ pub fn check_mounts(mountinfo: &str, layout: Layout) -> std::result::Result<(), 
                 .strip_prefix(base)
                 .is_some_and(|r| r.is_empty() || r.starts_with('/'))
         };
-        if [CLAUDE_HOME, MANAGED_DIR, MIRRORS, HANDOFF, ENV_COMPONENTS]
-            .iter()
-            .any(|b| under(b))
+        if [
+            CLAUDE_HOME,
+            MANAGED_DIR,
+            MIRRORS,
+            MIRRORS_GITHUB,
+            HANDOFF,
+            ENV_COMPONENTS,
+        ]
+        .iter()
+        .any(|b| under(b))
             && !is_expected(point)
         {
             return Err(format!("{point}: unexpected mount"));
@@ -1924,6 +1934,16 @@ fn up(ctx: &Context, services: &[Service], recreate: bool) -> Result<()> {
                 Service::EgressOberon.name(),
             ]))?;
         }
+        // 停用的 GitHub (或移除了私鑰)：同上
+        if !ctx.services().contains(&Service::OberonGithub) {
+            process::run(ctx.compose_all()?.args([
+                "rm",
+                "-s",
+                "-f",
+                Service::OberonGithub.name(),
+                Service::EgressGithub.name(),
+            ]))?;
+        }
         verify_egress(ctx)?;
     }
     Ok(())
@@ -2379,7 +2399,38 @@ pub fn status(ctx: &Context) -> Result<()> {
     } else {
         println!("gitlab: disabled");
     }
+    println!("{}", github_status(&ctx.home, &ctx.cfg));
     Ok(())
+}
+
+/// `uran status` 的 GitHub connector
+fn github_status(home: &crate::home::Home, cfg: &crate::config::Config) -> String {
+    let g = &cfg.github;
+    if !g.enabled {
+        return "github: disabled".into();
+    }
+    let off: Vec<&str> = [
+        ("clone", g.allow.clone),
+        ("push", g.allow.push),
+        ("create_pr", g.allow.create_pr),
+    ]
+    .into_iter()
+    .filter(|(_, on)| !on)
+    .map(|(k, _)| k)
+    .collect();
+    format!(
+        "github: enabled (App {}; {} repos, {} owners; public repositories: {}; off: {}){}",
+        g.app_id,
+        g.repos.len(),
+        g.owners.len(),
+        g.public_repos,
+        if off.is_empty() { "none".into() } else { off.join(", ") },
+        if crate::github::ready(home, cfg) {
+            ""
+        } else {
+            "; github-app-key is not set, oberon-github does not start"
+        }
+    )
 }
 
 /// `uran status` 等使用者處理的項目 (不論 GitLab 是否啟用)：agent 的提問、待核准 (含保留中的大 MR)

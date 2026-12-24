@@ -25,6 +25,14 @@ export function gitlabTokenUrl(base: string | null | undefined): string | null {
 }
 
 /**
+ * 建立 GitHub App 的網址，帶入名稱、不用 webhook、不公開，與 connector 需要的 repository 權限
+ * (Contents、Pull requests、Workflows 讀寫)。App 名稱在 GitHub 不能重複，由使用者在頁面上改。
+ */
+export const GITHUB_APP_URL =
+  "https://github.com/settings/apps/new?" +
+  new URLSearchParams({ name: "uran", url: "https://github.com", public: "false", webhook_active: "false", metadata: "read", contents: "write", pull_requests: "write", workflows: "write" }).toString();
+
+/**
  * GitHub fine-grained PAT 的範本網址：agent 只在 https://github.com 以 git over HTTPS clone、push (沒有 gh、api.github.com 不在白名單)，
  * 所以只要 Contents 讀寫；repository 由使用者在頁面上選。
  */

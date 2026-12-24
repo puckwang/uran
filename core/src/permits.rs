@@ -147,7 +147,9 @@ pub fn parent_may_approve(names: &[String], a: &crate::tasks::Approval) -> bool 
         "gitlab create_mr" => has("create_mr"),
         "gitlab issue_update" => has("issue_update"),
         "gitlab mr_update" => has("mr_update"),
-        "gitlab clone" => has("clone"),
+        "gitlab clone" | "github clone" => has("clone"),
+        // 公開的 repo 送出後所有人都看得到：留給你
+        "github create_mr" => a.detail != crate::commands::daemon::PUBLIC_DETAIL && has("create_mr"),
         "review approve" | "review unapprove" => has("mr_approve"),
         CLAIM_ACTION => has("claim"),
         TRANSFER_ACTION => has("transfer"),
@@ -173,14 +175,16 @@ fn push_covered(has: &dyn Fn(&str) -> bool, a: &crate::tasks::Approval) -> bool 
         "large" => has("push_large"),
         "foreign" => has("push_foreign"),
         "force" => has("push_force"),
-        // `unscannable` (掃不到秘密的 commit) 與不認得的：留給你
+        // `unscannable` (掃不到秘密的 commit)、`public` (公開的 repo) 與不認得的：留給你
         _ => false,
     });
     // detail：`<head> [<被覆蓋的 commit>] [foreign]`
     let mut rest = a.detail.split(' ').skip(1);
     known
         && rest.all(|x| {
-            if x == "foreign" {
+            if x == crate::commands::daemon::PUBLIC_DETAIL {
+                false
+            } else if x == "foreign" {
                 has("push_foreign")
             } else {
                 has("push_force")
@@ -859,6 +863,11 @@ mod tests {
         ] {
             assert!(!ok(&APPROVABLE, "abc", odd), "{odd:?}");
         }
+        // 公開的 GitHub repo：全部勾選也留給你 (原因或 detail 任一個有標示就算)
+        assert!(!ok(&APPROVABLE, "abc public", Some("public")));
+        assert!(!ok(&APPROVABLE, "abc public", Some("ci public")));
+        assert!(!ok(&APPROVABLE, "abc public", Some("ci")));
+        assert!(!ok(&APPROVABLE, "abc", Some("public")));
         // detail 與原因不一致：以較嚴的為準
         assert!(!ok(&["push"], "abc def", Some("ci")));
         assert!(!ok(&["push"], "abc foreign", Some("ci")));
@@ -885,6 +894,20 @@ mod tests {
             assert!(parent_may_approve(&names(&[name]), &a), "{action}");
             assert!(!parent_may_approve(&names(&["clone"]), &a), "{action}");
         }
+        for (action, name) in [("github clone", "clone"), ("github create_mr", "create_mr")] {
+            assert!(
+                parent_may_approve(&names(&[name]), &asked(action, "x", "", None)),
+                "{action}"
+            );
+            assert!(
+                !parent_may_approve(&names(&["push"]), &asked(action, "x", "", None)),
+                "{action}"
+            );
+        }
+        assert!(!parent_may_approve(
+            &all,
+            &asked("github create_mr", "x", "public", None)
+        ));
         for action in [
             "Gitlab comment",
             "gitlab comment ",
@@ -1376,6 +1399,7 @@ mod tests {
             "WebSearch",
             "Edit(~/.claude/plugins/**)",
             "Edit(//workspace/*/gitlab/**/.git/config)",
+            "Edit(//workspace/*/github/**/.git/config)",
             "Edit(//workspace/**/.git/hooks/**)",
             "Edit(//workspace/**/.vscode/**)",
             "Edit(//workspace/**/.envrc)",

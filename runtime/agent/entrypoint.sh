@@ -85,11 +85,12 @@ key="url.https://github.com/.insteadOf"
 ggit --unset-all "$key" 2>/dev/null || true
 gconf --add "$key" "git@github.com:"
 gconf --add "$key" "ssh://git@github.com/"
-# GitLab 的 repo：origin 是唯讀的 mirror (/mirrors/)，`git push`、`git fetch`、`git pull` 經 git-remote-uran 轉給 uran
+# GitLab、GitHub 的 repo：origin 是唯讀的 mirror (/mirrors/、/mirrors-github/)，`git push`、`git fetch`、`git pull` 經 git-remote-uran 轉給 uran
 ggit --unset-all url.uran::.pushInsteadOf 2>/dev/null || true
 key="url.uran::.insteadOf"
 ggit --unset-all "$key" 2>/dev/null || true
 gconf --add "$key" "/mirrors/"
+gset url.uran::github/.insteadOf "/mirrors-github/"
 
 # git 的輸出預設精簡 (省 agent 的用量)：log 一行一個 commit、status 短格式、fetch 精簡、不印提示；
 # alias：lg (最近 20 個 commit)、ds (diff 只列檔案與行數)、ss (show 只列檔案與行數)、bl (blame 不列作者與時間)

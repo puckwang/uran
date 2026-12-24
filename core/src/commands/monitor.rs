@@ -860,6 +860,8 @@ pub fn logs(ctx: &Context, mask: &Masker, source: LogSource, lines: u16) -> std:
                 "--profile",
                 super::GITLAB_PROFILE,
                 "--profile",
+                super::GITHUB_PROFILE,
+                "--profile",
                 super::WEB_PROFILE,
             ]);
             cmd.args([

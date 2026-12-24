@@ -75,11 +75,12 @@ A 層的 oberon 以 feature `insecure-test-transport` 編譯，見 [oberon 開�
 ```sh
 (cd moons/miranda && cargo build --locked) && (cd moons/titania && cargo build --locked)
 (cd moons/oberon && cargo clippy --locked --all-targets --features insecure-test-transport -- -D warnings \
-  && cargo build --locked --features insecure-test-transport --bin oberon --example fake_gitlab)
+  && cargo build --locked --features insecure-test-transport --bin oberon --example fake_gitlab --example fake_github)
 cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
   URAN_TEST_MIRANDA_BIN=$PWD/../moons/miranda/target/debug/miranda \
   URAN_TEST_OBERON_BIN=$PWD/../moons/oberon/target/debug/oberon \
   URAN_TEST_FAKE_GITLAB_BIN=$PWD/../moons/oberon/target/debug/examples/fake_gitlab \
+  URAN_TEST_FAKE_GITHUB_BIN=$PWD/../moons/oberon/target/debug/examples/fake_github \
   URAN_TEST_TITANIA_BIN=$PWD/../moons/titania/target/debug/titania \
   cargo test --locked --test protocol
 ```

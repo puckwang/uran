@@ -10,7 +10,8 @@
     - 限制：共用容器與 UID 的 session 可從 `/proc` 讀到彼此的 token
     - 要防惡意程式需搭配「Environment 的檔案與網路隔離」
     - 等到需要角色與 ACL、核准綁定 agent 身分，或稽核歸屬要當證據時再做
-- **GitHub connector**：由 connector 代為 clone、push、開 PR，agent 不再持有 GitHub PAT
+- **GitHub connector 的 PR 與 Issue**：讀 PR、Issue 與 CI 狀態，留言、審查、回覆討論串、更新 Issue
+    - WebUI 的 GitHub 頁，與由 PR、Issue 自動建立任務
 - **daemon 監督**：core daemon 交給 launchd 或 systemd user service，開機啟動、當掉重啟
 - **更多 GitLab 範圍**：commit message 以 commit 與使用者的關聯判斷信任
     - 大 MR 另以變更行數判斷
