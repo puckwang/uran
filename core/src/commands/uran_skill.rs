@@ -99,10 +99,7 @@ fn caller(store: &Store, env: &Env, cfg: &Config, agent: &str, session: &str, so
     }
     // 對話：曾經處理過就算 (上下文仍有外部人寫的內容)
     let chat = match &turn {
-        Some((id, _)) => match store.chat(id)? {
-            Some(c) => super::web_chats::continues_untrusted(store, &c)?,
-            None => true,
-        },
+        Some((id, _)) => store.chat_tainted(id)?,
         None => false,
     };
     // 這段對話或 session 自己接手過的 (含已結束的)

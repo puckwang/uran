@@ -3821,9 +3821,11 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
         }
         "request_related_mrs" => {
             let out = related_mrs(store, env, agent, &req.session, args(req.args)?)?;
-            // 接手的相關 MR 同 claim_task 記下由誰處理 (只供顯示：寫不進去不影響結果)。
+            // 接手的相關 MR 同 claim_task 記下由誰處理：對話是否處理過不受信任的任務依它判斷 ([`Store::chat_tainted`])，
+            // 寫不進去時回錯誤，不交出任務；重試時已接手的會再記一次。
             // 重試時沿用之前的結果，任務可能已轉移：只記仍由這個 agent claim 中的
             let chat = super::chat::live_turn(agent, &req.session).map(|(chat, _)| chat);
+            let mut lost = Vec::new();
             for m in out
                 .as_array()
                 .into_iter()
@@ -3839,7 +3841,14 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 });
                 if let Err(e) = noted {
                     dlog!("task {id}: claimant not recorded: {}", sanitize::terminal_safe(&e.0));
+                    lost.push(id.to_string());
                 }
+            }
+            if !lost.is_empty() {
+                return Err(Error::new(format!(
+                    "could not record who took over task {}; call request_related_mrs again with the same arguments before working on it",
+                    lost.join(", ")
+                )));
             }
             Ok(out)
         }
@@ -10854,6 +10863,15 @@ mod tests {
         s.decide(ap, true).unwrap();
         // 核准後 41 被關閉：40 成功、41 失敗；核准仍是 approved
         states.lock().unwrap().insert((8, 41), json!({"state": "closed"}));
+        // 記不下由哪段對話接手時不能回報成功 (否則不受信任的任務不算在那段對話)；重試時補記
+        let sql = |q: &str| s.conn_for_tests().execute_batch(q).unwrap();
+        sql(
+            "CREATE TRIGGER no_note BEFORE INSERT ON events WHEN NEW.event LIKE 'claimed in %'
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        );
+        let r = call("main", with(own, &list, "same feature", ap));
+        assert!(err(&r).contains("could not record who took over"), "{r}");
+        sql("DROP TRIGGER no_note");
         let r = call("main", with(own, &list, "same feature", ap));
         assert_eq!(
             (r["result"][0]["status"].as_str(), r["result"][1]["status"].as_str()),

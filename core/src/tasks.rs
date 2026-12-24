@@ -2681,13 +2681,17 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(|e| self.db(e))?;
-        Ok(direct
-            || self.claimed_untrusted(
-                "SELECT ?2 || id FROM chats WHERE agent = ?3 AND state <> 'closed'
-                 UNION ALL SELECT ?1 || r.session FROM auto_runs r JOIN chats c ON c.id = r.chat_id
-                           WHERE c.agent = ?3 AND c.state <> 'closed'",
-                params![CLAIMED_IN_SESSION, CLAIMED_IN_CHAT, agent],
-            )?)
+        Ok(direct || self.open_chat_took_untrusted(agent)?)
+    }
+
+    /// `agent` 還沒封存的對話中，有自己接手過不受信任任務的
+    fn open_chat_took_untrusted(&self, agent: &str) -> Result<bool> {
+        self.claimed_untrusted(
+            "SELECT ?2 || id FROM chats WHERE agent = ?3 AND state <> 'closed'
+             UNION ALL SELECT ?1 || r.session FROM auto_runs r JOIN chats c ON c.id = r.chat_id
+                       WHERE c.agent = ?3 AND c.state <> 'closed'",
+            params![CLAIMED_IN_SESSION, CLAIMED_IN_CHAT, agent],
+        )
     }
 
     /// `agent` 手上有或 24 小時內做過、其中一次不知道在哪裡接手的不受信任任務 (紀錄寫不進去、沒帶 session，或改過名)。
