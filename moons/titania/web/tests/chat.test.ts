@@ -381,6 +381,10 @@ describe("右分割的寬度", () => {
   it("存的值只認十進位整數", () => {
     expect(parseSideWidth(null)).toBe(SIDE_WIDTH.initial);
     expect(parseSideWidth("600")).toBe(600);
+    // 瀏覽器畫面另有預設寬度
+    expect(parseSideWidth(null, 640)).toBe(640);
+    expect(parseSideWidth("600", 640)).toBe(600);
+    expect(parseSideWidth("x", 640)).toBe(640);
     expect(parseSideWidth("9999")).toBe(960);
     expect(parseSideWidth("12")).toBe(320);
     for (const bad of ["", "-1", "1e3", "0x200", " 300", "300px", "300.5", "12345", "３００"]) expect(parseSideWidth(bad)).toBe(480);

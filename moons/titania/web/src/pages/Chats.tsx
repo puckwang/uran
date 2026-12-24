@@ -7,6 +7,7 @@ import type { FlowBrief, FlowList, AgentDetail, ApprovalView, ChatList, ChatStar
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, openStarted, useAgentList, useMounted } from "../components/ChatDialogs";
 import { ChatImages, SentFiles } from "../components/ChatImages";
+import { BrowserPane } from "../components/BrowserPane";
 import { RenameChatDialog } from "../components/ChatMenu";
 import { Composer, isTouch, NOW_KEY, sendsOnEnter, type ComposerFiles } from "../components/Composer";
 import { FlowCard } from "../components/FlowCard";
@@ -26,7 +27,7 @@ import { POLL } from "../components/OverviewContext";
 import { Select } from "../components/Select";
 import { BadText, Btn, Confirm, CopyButton, Dot, Dropdown, InfoTip, InlineError, MessageBar, SearchBox, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
 import { compactCount } from "../lib/board";
-import { archivedOpen, CHAT_WIDTHS, chatImagesAuto, chatSideWidth, chatToolsShown, chatWidth, threadBoardShown, type ChatWidth } from "../lib/prefs";
+import { archivedOpen, CHAT_WIDTHS, chatBrowserAt, chatBrowserWidth, chatImagesAuto, chatSideWidth, chatToolsShown, chatWidth, threadBoardShown, type ChatWidth, type SideWidth } from "../lib/prefs";
 import {
   noticeLines,
   WAKE_TEXT,
@@ -76,6 +77,7 @@ import {
   type PermitState,
 } from "../lib/chat";
 import { flowCommand } from "../lib/flows";
+import { askedBrowser, takeAsked } from "../lib/browserView";
 import { closeConfirmations, openConfirmations, useConfirmPanel } from "../lib/confirmations";
 import { chatDraft, markSending, NEW, NEW_AGENT, setChatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { useVolatile } from "../lib/unsaved";
@@ -156,8 +158,8 @@ function ChatGroupRows({ group, id, now, threads }: { group: ChatGroup<ChatView>
 }
 
 /** 右分割與主對話之間的分隔線：拖拉或 ←→、Home、End 調整右分割的寬度，連點兩下回到預設 */
-function SideSplitter() {
-  const [width, setWidth] = chatSideWidth.use();
+function SideSplitter({ store }: { store: SideWidth }) {
+  const [width, setWidth] = store.use();
   const ref = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; w: number; now: number } | null>(null);
   // 視窗放不下存下來的寬度時以放得下的為準 (偏好不改，視窗變寬後恢復)
@@ -215,7 +217,7 @@ function SideSplitter() {
       onPointerMove={move}
       onPointerUp={up}
       onPointerCancel={up}
-      onDoubleClick={() => setWidth(SIDE_WIDTH.initial)}
+      onDoubleClick={() => setWidth(store.initial)}
       onKeyDown={key}
     />
   );
@@ -421,8 +423,6 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
   // 視窗或這一區放不下左右分割 (平板開著導覽)
   const tight = useTight(wrap, SPLIT_MIN);
   const narrow = useNarrow() || tight;
-  const [width] = chatSideWidth.use();
-  useLayoutEffect(() => setRootVar("--ch-side-w", width), [width]);
   // 待確認的側欄與右分割一次只開一個：後開的為準
   const confirming = useConfirmPanel().open;
   const shown = useRef({ side: null as string | null, confirming: false });
@@ -439,8 +439,33 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
     if (narrow && !isNarrow() && (wrap.current?.clientWidth ?? 0) >= SPLIT_MIN) return;
     if (narrow && !confirming && side !== null) go(side === SIDE_APPROVALS ? { page: "approvals", filter: APPROVAL_QUERY } : { page: "chats", id: side }, true);
   }, [narrow, side, confirming]);
-  const boardShown = !narrow && !confirming && boardMain === id && side === null && boardVisible(boardPref, threads);
-  const split = !narrow && (side !== null || boardShown);
+  // 瀏覽器畫面：預設在右邊。右邊開著 Thread、核准或待確認時移到上方，兩個都看得到；窄螢幕一律在上方
+  const [browser, setBrowser] = useState(false);
+  const [browserAt, setBrowserAt] = chatBrowserAt.use();
+  const browserRight = browser && browserAt === "right" && !narrow && !confirming && side === null;
+  const boardShown = !narrow && !confirming && boardMain === id && side === null && !browserRight && boardVisible(boardPref, threads);
+  const split = !narrow && (side !== null || boardShown || browserRight);
+  const sideWidth = browserRight ? chatBrowserWidth : chatSideWidth;
+  const [width] = sideWidth.use();
+  useLayoutEffect(() => setRootVar("--ch-side-w", width), [width]);
+  const moveBrowser = () => {
+    if (browserRight) return setBrowserAt("top");
+    setBrowserAt("right");
+    if (confirming) closeConfirmations();
+    if (side !== null) go({ page: "chats", id });
+  };
+  const browserPane = (
+    <BrowserPane
+      chat={id}
+      side={browserRight}
+      onMove={narrow ? undefined : moveBrowser}
+      onClose={() => {
+        setBrowser(false);
+        // 關閉鈕跟著消失：焦點回到打開它的選單
+        wrap.current?.querySelector<HTMLElement>(".ch-menu")?.focus();
+      }}
+    />
+  );
   // 右分割開關時，按下的連結跟著面板消失：開啟時焦點移到右分割的標題，關閉時回到對應的 Thread 卡片 (同 Blade)
   const lastSide = useRef(side);
   useEffect(() => {
@@ -470,6 +495,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
           <ChatPane
             id={id}
             onChat={setCurrent}
+            browser={{ on: browser, set: setBrowser, pane: browserRight ? null : browserPane }}
             beside={split && side !== null ? threads.find((t) => t.id === side) : undefined}
             sideOf={sideOf}
             lead={
@@ -485,9 +511,10 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
                 </a>
               ) : null
             }
-            tail={boardMain === id && !boardShown && side === null && !narrow ? <ThreadBoardToggle threads={threads} onShow={() => (closeConfirmations(), setBoardPref("shown"))} /> : null}
+            tail={boardMain === id && !boardShown && side === null && !narrow ? <ThreadBoardToggle threads={threads} onShow={() => (closeConfirmations(), browserRight && setBrowserAt("top"), setBoardPref("shown"))} /> : null}
           />
-          {split && <SideSplitter />}
+          {split && <SideSplitter store={sideWidth} />}
+          {browserRight && browserPane}
           {split && side === SIDE_APPROVALS && (
             <section id="ch-side" className="ch-main ch-side" aria-label="核准">
               <div className="ch-head">
@@ -514,7 +541,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
               }
             />
           )}
-          {split && side === null && <ThreadBoard threads={threads} open={null} main={id} onHide={() => setBoardPref("hidden")} onChanged={board.reload} />}
+          {boardShown && <ThreadBoard threads={threads} open={null} main={id} onHide={() => setBoardPref("hidden")} onChanged={board.reload} />}
         </div>
       </div>
     </ThreadsOf.Provider>
@@ -714,7 +741,15 @@ function useComposerFiles(key: string, onError: (e: string | null) => void) {
 
 /** 一段對話。lead：標題列最前面的按鈕；tail：標題列右側 (「⋯」之前) 的按鈕；sideOf：Thread 在右分割開啟的網址 (主對話才有)；side：在右分割 (沒有內容寬度) */
 /** beside：並排的另一段對話 */
-function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id: string; lead: ReactNode; tail?: ReactNode; onChat?: (c: ChatView | null) => void; sideOf?: (thread: string) => string; beside?: ChatView; side?: boolean }) {
+/** browser：瀏覽器畫面由 ChatPage 決定放哪裡；右分割的 Thread 沒有，自己放在上方 */
+interface BrowserSlot {
+  on: boolean;
+  set: (on: boolean) => void;
+  /** 放在對話上方的畫面；放在右邊時為 null */
+  pane: ReactNode;
+}
+
+function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = false }: { id: string; browser?: BrowserSlot; lead: ReactNode; tail?: ReactNode; onChat?: (c: ChatView | null) => void; sideOf?: (thread: string) => string; beside?: ChatView; side?: boolean }) {
   const ev = useChatEvents(id);
   const chat = ev.chat;
   useEffect(() => onChat?.(chat ?? null), [chat, onChat]);
@@ -725,6 +760,9 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
   const [closing, setClosing] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [ownBrowser, setOwnBrowser] = useState(false);
+  const view: BrowserSlot = browser ?? { on: ownBrowser, set: setOwnBrowser, pane: <BrowserPane chat={id} onClose={() => setOwnBrowser(false)} /> };
+  const openBrowser = useStable(() => view.set(true));
   const [sent, setSent] = useState(0);
   /** 送出中的是停止或結束 (只在按下的那顆轉圈) */
   const [doing, setDoing] = useState<"stop" | "close" | "reopen" | null>(null);
@@ -779,6 +817,11 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
     setSent((n) => n + 1);
     void post("/api/chats/send", { id, text: nfc(text) });
   });
+  // 你要求看畫面時 Agent 呼叫 show_browser：打開一次，關閉後同一次呼叫不再打開
+  const asked = askedBrowser(chat?.id === id ? chat : null, ev.events, Date.now());
+  useEffect(() => {
+    if (asked !== null && takeAsked(id, asked)) openBrowser();
+  }, [asked, id, openBrowser]);
   const state = chat?.state ?? "";
   // 讀不到這段對話 (不存在、已刪除)：在內容區說明
   const missing = chat === null && ev.error !== null;
@@ -825,6 +868,10 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
               <button type="button" role="menuitemcheckbox" aria-checked={tools === "shown"} className="menu-item" onClick={() => setTools(tools === "shown" ? "hidden" : "shown")}>
                 <Icon name={tools === "shown" ? "check" : "tool"} />
                 顯示所有 tool 呼叫
+              </button>
+              <button type="button" role="menuitemcheckbox" aria-checked={view.on} className="menu-item" onClick={() => (close(true), view.set(!view.on))}>
+                <Icon name={view.on ? "check" : "globe"} />
+                瀏覽器畫面
               </button>
               {!side && (
                 <>
@@ -911,6 +958,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
         </Menu>
       </div>
       {chat && <PlanBar plan={chat.plan} id={id} />}
+      {chat && view.on && view.pane}
       <MessageBar error={act.error ?? (missing ? null : ev.error)} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       {missing ? (
         <div className="ch-body">

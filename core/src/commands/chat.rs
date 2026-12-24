@@ -6156,6 +6156,38 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         assert_eq!(s.chat(&main.id).unwrap().unwrap().title, "我的");
     }
 
+    /// `show_browser`：只有執行中的 WebUI 對話回合可以打開自己這段對話的瀏覽器畫面，不能指定別的對話
+    #[test]
+    fn show_browser_only_works_in_the_running_chat() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = coordinator_fake();
+        let s = Store::open(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "show me the browser").unwrap();
+        let session = session_of(&main.id);
+        let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+        let op = |agent: &str, session: &str, source: Option<&str>, args: Value| {
+            let from = super::super::threads::Origin { agent, session, source };
+            super::super::threads::op(&s, &f.ctx.home, &f.cfg, &from, "show_browser", args)
+        };
+        assert_eq!(
+            op("main", &session, Some(&ip), json!({})).unwrap(),
+            json!({"shown": true})
+        );
+        for (agent, sess, src, args) in [
+            ("main", "ffffffffffffffff", Some(ip.as_str()), json!({})),
+            ("main", session.as_str(), Some("10.231.0.99"), json!({})),
+            ("main", session.as_str(), None, json!({})),
+            ("dev", session.as_str(), Some(ip.as_str()), json!({})),
+            ("main", session.as_str(), Some(ip.as_str()), json!({"chat": main.id})),
+        ] {
+            assert!(
+                op(agent, sess, src, args.clone()).is_err(),
+                "{agent} {sess} {src:?} {args}"
+            );
+        }
+    }
+
     /// 指揮的範圍：沒開 coordinate 時所有指揮的 tool 都拒絕 (含自己)；開了時自己一律可以、清單內的可以、
     /// `*` 為全部；清單外、不存在的 Agent、`*` 當名稱都拒絕
     #[test]

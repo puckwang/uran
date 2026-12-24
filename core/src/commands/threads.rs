@@ -393,7 +393,7 @@ pub struct Origin<'a> {
 }
 
 /// Thread 的 tool：`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`report`，
-/// 與 WebUI 對話共用的 `set_title`
+/// 與 WebUI 對話共用的 `set_title`、`show_browser`
 pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a: Value) -> Result<Value> {
     let c = caller(store, cfg, from.agent, from.session, from.source)?;
     match name {
@@ -607,6 +607,12 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
             let applied = store.chat_set_title(&c.chat.id, &title, chats::TitleBy::Agent)?;
             // 使用者改過名時不覆蓋：告訴 agent 不必再設
             Ok(json!({"title": title, "applied": applied}))
+        }
+        // 對話頁看到這個呼叫成功就打開瀏覽器畫面 (`docs/web/chats.md`)；這裡只確認是執行中的對話回合
+        "show_browser" => {
+            let _: NoArgs = args(a)?;
+            audit_first(home, &c.agent, json!({"action": "browser", "chat": c.chat.id}))?;
+            Ok(json!({"shown": true}))
         }
         _ => Err(Error::new(format!("unknown thread tool {name}"))),
     }

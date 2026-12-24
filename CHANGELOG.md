@@ -26,6 +26,7 @@
 - 對話的「立即送出」(⌘Enter、Ctrl+Enter，或排入那一列的按鈕)：中斷 Agent 目前的動作，立刻處理你的訊息
 - 對話輸入 `/` 時列出 Agent 可用的 Skill 與指令，選了就執行；另有 `/compact`
 - `uran start` 建置 image 前先比對這台電腦與容器引擎的時鐘，相差超過 5 分鐘時說明原因與修法；建置失敗時再顯示一次。Mac 休眠後 Podman machine 的時鐘可能變慢，apt 會因此出現 `Release file … is not valid yet`
+- 對話的「⋯ → 瀏覽器畫面」：即時看 Agent 用 Playwright 操作的頁面，預設在對話右邊，可換到上方；開著多個分頁時可以選要看哪一個。只能看，打開時才傳。也可以跟 Agent 說「給我看畫面」，由它打開 (`show_browser`)
 
 ### Changed
 - 回合進行中送出的訊息，Agent 做完目前這一步就收到，不必等回合結束；主對話給 Thread、Thread 的通知與 Thread 互傳的也一樣

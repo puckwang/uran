@@ -421,6 +421,7 @@ export interface Responses {
   "POST /api/chats/upload": ChatUploaded;
   "GET /api/chats/commands": SlashCommands;
   "POST /api/chats/send-now": Record<string, never>;
+  "GET /api/chats/browser": BrowserView;
   "POST /api/chats/start": ChatStarted;
   "POST /api/chats/send": Record<string, never>;
   "POST /api/chats/stop": Record<string, never>;
@@ -1455,6 +1456,27 @@ export interface ImagePart {
   mime: string;
   data: string;
   parts: number;
+}
+
+export interface BrowserTab {
+  id: string;
+  url: string;
+  title: string;
+}
+
+/** `GET /api/chats/browser`：Agent 正在用的瀏覽器最新的畫面；`data` (JPEG 的 base64) 只在有新的畫面時才有 */
+export interface BrowserView {
+  seq: number;
+  open: boolean;
+  /** 開著的分頁，新的在前 */
+  tabs: BrowserTab[];
+  /** 畫面是哪一個分頁 */
+  shown: string;
+  /** 你選了這個分頁；否則是最後開的 */
+  picked: boolean;
+  width: number;
+  height: number;
+  data: string | null;
 }
 
 export interface ChatEventsPage {

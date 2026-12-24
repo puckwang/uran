@@ -54,6 +54,8 @@ COPY --from=node /usr/local/ /usr/local/
 # 並記下 Chromium 的版本；`uran status` 顯示它們。Claude Code 在後面的步驟安裝。
 # --ignore-scripts：任何套件 (含相依) 的 lifecycle script 都不在建置時以 root 執行。Chromium 由 `playwright install` 從 Playwright 的 CDN 下載
 COPY --chmod=755 check-versions.sh /opt/uran/check-versions.sh
+# 瀏覽器畫面 (docs/web/chats.md)：Chromium 的執行檔換成 chromium-view.sh，多開只聽容器內 127.0.0.1 的 DevTools 連線
+COPY --chmod=755 chromium-view.sh /opt/uran/chromium-view.sh
 RUN /opt/uran/check-versions.sh latest "${URAN_PLAYWRIGHT_VERSION}" \
  && before="$(/opt/uran/check-versions.sh --before "${URAN_NPM_MIN_AGE_DAYS}")" \
  && npm install -g --ignore-scripts ${before:+"--before=$before"} \
@@ -62,6 +64,10 @@ RUN /opt/uran/check-versions.sh latest "${URAN_PLAYWRIGHT_VERSION}" \
  && /opt/uran/check-versions.sh --installed "$pw" \
  && printf '%s\n' "$pw" > /opt/uran/playwright-version \
  && playwright install --with-deps chromium \
+ && for b in ${PLAYWRIGHT_BROWSERS_PATH}/chromium-*/*/chrome ${PLAYWRIGHT_BROWSERS_PATH}/chromium_headless_shell-*/*/chrome-headless-shell; do \
+      [ -x "$b" ] || { echo "no browser at $b" >&2; exit 1; }; \
+      mv "$b" "$b.real" && ln -s /opt/uran/chromium-view.sh "$b" || exit 1; \
+    done \
  && chmod -R a+rX ${PLAYWRIGHT_BROWSERS_PATH} \
  && (ls -d ${PLAYWRIGHT_BROWSERS_PATH}/chromium-* | sed 's|.*/chromium-||' | head -n1) > /opt/uran/chromium-build \
  && chmod 644 /opt/uran/playwright-version /opt/uran/chromium-build \
@@ -140,6 +146,7 @@ COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY --chmod=755 git-credential-env.sh /usr/local/bin/git-credential-env
 COPY --chmod=755 git-remote-uran.sh /usr/local/bin/git-remote-uran
 COPY --chmod=755 uran-bg.sh /usr/local/bin/uran-bg
+COPY --chmod=644 browser-view.cjs /opt/uran/browser-view.cjs
 COPY --chmod=755 uran-map.sh /usr/local/bin/uran-map
 COPY --chmod=755 uran-connect.py /usr/local/bin/uran-connect
 COPY --chmod=755 bin/claude /opt/uran/bin/claude

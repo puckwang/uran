@@ -233,6 +233,11 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **`host:port` 看不到內容**：稽核只有目的地、時間與位元組數，連線結束才寫入
     - 放行資料庫、內部服務等於讓 agent 使用它們的全部功能，用權限最小的帳號
     - 名稱解析到區域網路的位址時照常放行；egress 每次連線各自解析，DNS 由他人控制的名稱可以改指向區域網路
+- **放寬：Chromium 的 DevTools 連線**：為了[瀏覽器畫面](web/chats.md#瀏覽器畫面)，Playwright 啟動的 Chromium 都多聽一個隨機 port，只在容器內的 `127.0.0.1`
+    - 同一個容器的程序可以操作它，也讀得到其中的 cookie。它們本來就是同一個使用者
+    - 網頁連不到：Chromium 拒絕帶 `Origin` 的 WebSocket 與不是 IP 或 localhost 的 Host
+    - 不要核准轉送這個 port：主機上的程式就能操作那個瀏覽器
+    - 畫面由容器提供，agent 可以偽造；core 只收寬高有上限的 JPEG，前端只放進 `<img>`
 - **SSH 主機可成為跳板**：主機允許轉發時，agent 可經它連到白名單以外的地方，且不在稽核內
     - 在 `authorized_keys` 加 `restrict,pty` 關閉；agent 在主機上能執行的程式仍可對外連線
     - agent 在那台主機上做的事不受 uran 限制，也沒有稽核

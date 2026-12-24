@@ -1988,7 +1988,14 @@ fn environment_ports(engine: &crate::engine::Engine, env: &str) -> Vec<Listening
                 .find_map(|(_, i)| owners.get(i).cloned())
                 .unwrap_or_default(),
         })
+        // Playwright 的 Chromium 為瀏覽器畫面開的 DevTools port (docs/web/chats.md)：不是服務，轉送出去等於交出瀏覽器
+        .filter(|p| !is_chromium(&p.process))
         .collect()
+}
+
+/// image 內 Chromium 的程序名稱 (Linux 只留前 15 bytes)
+fn is_chromium(process: &str) -> bool {
+    ["chrome", "chrome.real", "chrome-headless"].contains(&process)
 }
 
 /// 讀 LISTEN 的表 (固定的指令)：主機核心停用 IPv6 時沒有 `tcp6`，仍要讀得到 `tcp`

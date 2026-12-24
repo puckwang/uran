@@ -22,6 +22,8 @@ const PATHS = {
   copy: ["M5.5 5.5h8v8h-8z", "M10.5 5.5v-3h-8v8h3"],
   bell: ["M4 11V7a4 4 0 0 1 8 0v4l1.5 1.5h-11zM6.5 14h3"],
   menu: ["M2.5 4h11M2.5 8h11M2.5 12h11"],
+  splitRight: ["M2.5 3h11v10h-11z", "M9 3v10"],
+  splitTop: ["M2.5 3h11v10h-11z", "M2.5 7.5h11"],
   sidebar: ["M2.5 3h11v10h-11z", "M6.5 3v10"],
   more: ["M3.5 8h.01M8 8h.01M12.5 8h.01"],
   check: ["M3 8.5l3.2 3L13 4.5"],

@@ -2,7 +2,7 @@
 // 偏好以小型 store 保存：同一分頁內的元件 (例如所有清單的每頁筆數) 一起更新。
 
 import { useSyncExternalStore } from "react";
-import { parseSideWidth } from "./chat";
+import { BROWSER_WIDTH, parseSideWidth, SIDE_WIDTH } from "./chat";
 
 /** localStorage 讀取；例外時回 null */
 export function loadPref(key: string): string | null {
@@ -66,8 +66,15 @@ export function saveNavCollapsed(collapsed: boolean): void {
   savePref(NAV_KEY, collapsed ? "collapsed" : "open");
 }
 
-/** 對話頁右分割 (Thread) 的寬度 */
-export const chatSideWidth = prefStore<number>("uran.chats.side", (raw) => parseSideWidth(raw));
+/** 對話頁右分割的寬度；`initial` 是連點分隔線兩下時回到的寬度 */
+const sideWidth = (key: string, initial: number) => ({ ...prefStore<number>(key, (raw) => parseSideWidth(raw, initial)), initial });
+export type SideWidth = ReturnType<typeof sideWidth>;
+/** Thread 與核准 */
+export const chatSideWidth = sideWidth("uran.chats.side", SIDE_WIDTH.initial);
+/** 瀏覽器畫面 */
+export const chatBrowserWidth = sideWidth("uran.chats.browser-side", BROWSER_WIDTH);
+/** 瀏覽器畫面放在對話的右邊或上方 (docs/web/chats.md#瀏覽器畫面) */
+export const chatBrowserAt = prefStore<string>("uran.chats.browser", (raw) => (raw === "top" ? "top" : "right"));
 /** 對話頁右側的 Thread 面板：你收起 (`hidden`)、打開 (`shown`)；沒選過為 `auto` (有 Thread 等你處理時才打開) (docs/web/threads.md#對話頁) */
 export const threadBoardShown = prefStore<string>("uran.chats.threads", (raw) => (raw === "hidden" || raw === "shown" ? raw : "auto"));
 

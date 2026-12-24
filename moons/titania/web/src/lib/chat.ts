@@ -736,6 +736,8 @@ export function chatOfTask(chats: readonly ChatView[], taskId: number): ChatView
 
 /** 對話頁右分割 (Thread) 的寬度 (px)：拖拉與鍵盤調整的範圍、預設值、鍵盤一步 */
 export const SIDE_WIDTH = { min: 320, max: 960, initial: 480, step: 16 } as const;
+/** 瀏覽器畫面在右邊時的預設寬度：頁面的字要看得清楚，比 Thread 寬 */
+export const BROWSER_WIDTH = 640;
 /** 分割時主對話至少留的寬度 (同 .ch-wrap.split 的 CSS) */
 const MAIN_MIN = 480;
 
@@ -752,8 +754,8 @@ export function clampSideWidth(n: number): number {
 }
 
 /** localStorage 的值：只認十進位整數，其餘用預設值 */
-export function parseSideWidth(raw: string | null): number {
-  if (raw === null || !/^[0-9]{1,4}$/.test(raw)) return SIDE_WIDTH.initial;
+export function parseSideWidth(raw: string | null, initial: number = SIDE_WIDTH.initial): number {
+  if (raw === null || !/^[0-9]{1,4}$/.test(raw)) return initial;
   return clampSideWidth(Number(raw));
 }
 

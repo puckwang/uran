@@ -4786,6 +4786,78 @@ a.ov-plain:hover {
   margin: 0;
   font-size: 12px;
 }
+/* 瀏覽器畫面：在對話上方 */
+.ch-browser {
+  flex: none;
+  display: grid;
+  gap: 6px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+/* 在對話右邊：標題列與對話的對齊，畫面用剩下的高度 */
+.ch-browser.ch-side {
+  display: flex;
+  padding: 12px 16px;
+  gap: 12px;
+  border-bottom: 0;
+}
+
+.ch-browser.ch-side .ch-browser-h {
+  min-height: 32px;
+}
+
+.ch-browser.ch-side .ch-browser-v {
+  align-self: center;
+  min-height: 0;
+}
+
+.ch-browser.ch-side .ch-browser-v img {
+  max-height: calc(100vh - 160px);
+}
+
+.ch-browser-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.ch-browser-url {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ch-browser-tabs {
+  flex: 1;
+  min-width: 0;
+}
+
+.ch-browser-v {
+  justify-self: center;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: zoom-in;
+}
+
+.ch-browser-v.off {
+  opacity: 0.6;
+}
+
+.ch-browser-v img {
+  display: block;
+  max-width: 100%;
+  max-height: 40vh;
+}
+
 .ch-imgs {
   display: grid;
   gap: 6px;
