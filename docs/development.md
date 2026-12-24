@@ -163,7 +163,7 @@ CLI 在主機 (Apple Silicon) 上執行，不做跨平台編譯。下載、驗�
 - **3. 釋出**：Actions 的 Release 按 Run workflow，分支選 `master`，輸入 `x.y.z`
     - 建置與測試成功後，workflow 在該 commit 建立 tag `vx.y.z` 與 GitHub Release
 - **4. 確認**：Release 有 `uran-macos-arm64.tar.gz`、`.sha256`、`THIRD-PARTY-LICENSES` 與 release notes
-    - `master` 多一個更新 `Formula/uran.rb` 的 commit
+    - `puckwang/homebrew-tap` 多一個更新 `Formula/uran.rb` 的 commit
 
 release notes 不列功能 (太長)：只放該版本段落中的「升級注意」(沒有就省略)、指向該 tag 的 `CHANGELOG.md` 段落的連結，以及驗證 binary 的說明。
 
@@ -186,9 +186,10 @@ release notes 不列功能 (太長)：只放該版本段落中的「升級注意
 
 ### Homebrew formula
 
-`Formula/uran.rb` 放在本 repo，使用者以 `brew tap puckwang/uran https://github.com/puckwang/uran` 加入。
+formula 是 [puckwang/homebrew-tap](https://github.com/puckwang/homebrew-tap) 的 `Formula/uran.rb`，repo 名稱設在 `release.yml` 的 `HOMEBREW_TAP`。
 
-- release workflow 的 `homebrew` job 只改 formula 的 `url`、`version`、`sha256` 三行，以 Contents API 直接 commit 到 `master` (`GITHUB_TOKEN` 的 `contents: write`，只給這個 job)
-- job 不 checkout，不執行 repo 或相依套件的程式
-- 其他內容 (說明、相依、`test`) 直接在 PR 修改
-- `master` 加上要求 PR 的保護後，這個 commit 會被拒絕，要改成開 PR
+- release workflow 的 `homebrew` job 只改 formula 的 `url`、`version`、`sha256` 三行，直接推送到 tap repo 的預設分支。那個分支不能要求 PR，否則推送會被拒絕
+- 其他內容 (說明、相依、`test`) 在 tap repo 修改
+- job 不 checkout 本 repo，不執行 repo 或相依套件的程式，也沒有 `GITHUB_TOKEN` 的權限
+- 推送用 tap repo 的 deploy key (可寫入)，私鑰是本 repo `homebrew` environment 的 secret `HOMEBREW_TAP_DEPLOY_KEY`，environment 只允許 `master`
+- 根目錄的 `tap_migrations.json` 給以舊 tap (本 repo) 安裝的電腦：`brew update` 時 Homebrew 會列出換到新 tap 的指令

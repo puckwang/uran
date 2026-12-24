@@ -7,6 +7,15 @@
 
 ## [Unreleased]
 
+### 升級注意
+- 以 Homebrew 安裝的要換一次 tap，否則 `brew upgrade uran` 不會再有新版：依序執行 `brew update`、`brew tap puckwang/tap`、`brew trust puckwang/tap/uran`、`brew reinstall uran`、`brew untap puckwang/uran`，再執行 `uran start`
+
+### Changed
+- Homebrew 的 formula 移到 `puckwang/homebrew-tap`，安裝指令改為 `brew install puckwang/tap/uran`
+
+### Fixed
+- Homebrew 6.0 以上依安裝說明執行 `brew install uran` 時，因 tap 未受信任而拒絕安裝
+
 ## [0.7.0] - 2026-12-24
 
 ### 升級注意

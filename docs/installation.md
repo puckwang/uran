@@ -63,12 +63,11 @@ podman compose version   # 應顯示 Docker Compose version …
 ### Homebrew
 
 ```sh
-brew tap puckwang/uran https://github.com/puckwang/uran
-brew install uran
+brew install puckwang/tap/uran
 ```
 
-- formula 是本 repo 的 `Formula/uran.rb`，由 release workflow 在每次釋出後更新為該版 `uran-macos-arm64.tar.gz` 的網址與 SHA-256
-- tap 會 clone 整個 uran repo，`brew update` 時一併更新
+- 要寫完整名稱：Homebrew 6.0 起，第三方 tap 的 formula 要先信任才能安裝，完整名稱會只信任這一個 formula
+- formula 在 [puckwang/homebrew-tap](https://github.com/puckwang/homebrew-tap) 的 `Formula/uran.rb`，由 release workflow 在每次釋出後更新為該版 `uran-macos-arm64.tar.gz` 的網址與 SHA-256
 - brew 下載後比對 formula 的 SHA-256，不符就不安裝
 - formula 安裝的 binary 不會被加上下載標記，不需要 `xattr`
 - 要確認 provenance 時，到 Release 下載同一個 tarball 執行下方的 `gh attestation verify`
@@ -111,6 +110,8 @@ uran status
 
 ## 升級
 
+以舊的 tap `puckwang/uran` 安裝的，先[換到新的 tap](#從舊的-homebrew-tap-換過來)。
+
 換掉 binary (Homebrew 執行 `brew upgrade uran`)，再執行 `uran start`。
 
 - **image**：內嵌內容有變的 image 自動重建
@@ -127,11 +128,25 @@ Claude Code 與 Playwright 不跟著 binary 升級：
 
 uran 每天查一次新版並通知，`uran config set updates.check false` 關閉。
 
+### 從舊的 Homebrew tap 換過來
+
+`brew tap` 列出 `puckwang/uran` 時執行一次，否則 `brew upgrade uran` 不會再有新版：
+
+```sh
+brew update
+brew tap puckwang/tap
+brew trust puckwang/tap/uran
+brew reinstall uran
+brew untap puckwang/uran
+```
+
+再執行 `uran start`。`~/.uran` 與 workspace 不受影響。`brew trust` 需要 Homebrew 6.0 以上。
+
 ## 移除
 
 ```sh
 uran down                                   # 停止並移除容器與網路，有 session 時拒絕
-rm ~/.local/bin/uran                        # Homebrew 安裝的執行 brew uninstall uran && brew untap puckwang/uran
+rm ~/.local/bin/uran                        # Homebrew 安裝的執行 brew uninstall uran && brew untap puckwang/tap
 ```
 
 `uran down` 保留下列資料。要一併刪除時再手動移除：
