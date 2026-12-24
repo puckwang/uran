@@ -109,7 +109,7 @@ export function checkAnswer(raw: string): Check {
 // ---------------------------------------------------------------- 核准與 merge 的提醒
 
 /** 會把目前的作法送出去的操作：核准時列出還沒回答的 */
-const SHIPS: ReadonlySet<string> = new Set(["push ci", "gitlab create_mr"]);
+const SHIPS: ReadonlySet<string> = new Set(["push ci", "gitlab create_mr", "github create_mr"]);
 
 /** 送出中的也算：你要改的作法 Agent 還沒收到，現在送出去的仍是原本的作法 */
 const pending = (c: ConfirmationView) => c.state === "open" || c.state === "later" || c.state === "sending";

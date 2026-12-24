@@ -43,7 +43,7 @@ agent ──HTTPS_PROXY──▶ Ariel (Squid :3128)
 | proxy 被入侵後提權 | 以 `squid` 使用者執行、`cap_drop: ALL`、`no-new-privileges`、唯讀 root filesystem |
 | 被外部網段使用 | 只接受私有網段來源 |
 | 其他服務借用 proxy | Squid 監聽所有介面，接受所有私有網段 |
-| | 對外網路 `outbound` 上只有 egress、portia、egress-oberon 與一次性的 egress-github (`uran claude add github:` 時) |
+| | 對外網路 `outbound` 上只有 egress、portia、egress-oberon、egress-github (GitHub connector 啟用時) 與一次性的 egress-github-fetch (`uran claude add github:` 時) |
 | | agent 不在對外網路上，見[網路](../../../docs/architecture.md#網路) |
 
 ## 已知限制

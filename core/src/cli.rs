@@ -871,7 +871,7 @@ impl LogSource {
             }
             _ => Err(format!(
                 "unknown log source {s:?}: daemon, tasks, a service (egress, portia, audit, telemetry, miranda, oberon, \
-                 egress-oberon, titania, agent, db) or agent-env-<environment>"
+                 egress-oberon, oberon-github, egress-github, titania, agent, db) or agent-env-<environment>"
             )),
         }
     }
@@ -890,6 +890,8 @@ impl ValueEnum for LogSource {
             LogSource::Service(Service::Miranda),
             LogSource::Service(Service::Oberon),
             LogSource::Service(Service::EgressOberon),
+            LogSource::Service(Service::OberonGithub),
+            LogSource::Service(Service::EgressGithub),
             LogSource::Service(Service::Titania),
             LogSource::Service(Service::Agent),
         ]
@@ -923,6 +925,10 @@ pub enum Service {
     Oberon,
     /// oberon 專用的 egress (只放行 GitLab host)
     EgressOberon,
+    /// GitHub connector (github.enabled 時；與 oberon 同一個 image)
+    OberonGithub,
+    /// oberon-github 專用的 egress (只放行 github.com 與 api.github.com)
+    EgressGithub,
     /// agent 容器
     Agent,
     /// WebUI (web.enabled 時)
@@ -950,6 +956,8 @@ impl Service {
             Service::Miranda => "miranda",
             Service::Oberon => "oberon",
             Service::EgressOberon => "egress-oberon",
+            Service::OberonGithub => "oberon-github",
+            Service::EgressGithub => "egress-github",
             Service::Agent => "agent",
             Service::Titania => "titania",
         }

@@ -254,6 +254,8 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
 
 ### repo 與 push
 
+這幾個 tool 也用於 GitHub，專案寫成 `github:<owner>/<repo>`。設定鍵換成 `github.*`；公開 repo 的 `push`、`create_mr` 預設每次都要核准。差異見 [GitHub](github/README.md#能力與核准)。
+
 - `clone`：把範圍內專案的預設分支放到 agent 資料夾
     - 同一個專案已有 repo 時不重 clone，回傳既有的路徑 (`git fetch origin` 更新)
     - 不帶任務時建立 agent 持有的任務，只能 push、開 MR
@@ -288,7 +290,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
         - force push，依 `gitlab.force_push`
         - 別人的既有分支 (含別人開的 MR 的來源分支)：`gitlab.push_foreign = ask` 時每次
         - 核准綁定 commit，只推核准時的 commit
-- `create_mr`：從這個任務 push 過的分支開 MR
+- `create_mr`：從這個任務 push 過的分支開 MR (GitHub 為 PR)
     - 標題最多 255 個字元 (GitLab 的上限)，清洗後超過時拒絕
     - 標題中不允許的 mention、跨專案引用的符號與開頭的 `/指令` 換成全形，見 [`gitlab.comment_filters`](gitlab/configuration.md)
     - agent 不能 merge
@@ -297,7 +299,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 核准綁定專案：核准後把同名的分支推到別的專案時要重新核准
     - 權限：`create_mr`、`push`
 
-CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitlab/`、專案自訂的設定檔與被 `include` 的 YAML。
+GitLab 的 CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitlab/`、專案自訂的設定檔與被 `include` 的 YAML。
 
 ### 留言與審查
 

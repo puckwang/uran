@@ -54,7 +54,7 @@
 - `gitlab.since` (預設 第一次啟用時自動寫入)：例：`2026-11-27T00:00:00.000Z`
     - 之前建立的 To-Do、加上的 label 不處理
 - `gitlab.poll_interval` (預設 `60`)：輪詢間隔，60..3600 秒
-- `gitlab.mirror_retention_days` (預設 `30`)：沒有 repo 使用、超過這麼多天沒有 fetch 的 mirror，daemon 自動刪除，0..3650，`0` 為不自動刪除 ([mirror](#agent-的-repo))
+- `gitlab.mirror_retention_days` (預設 `30`)：沒有 repo 使用、超過這麼多天沒有 fetch 的 mirror，daemon 自動刪除，0..3650，`0` 為不自動刪除 ([mirror](#agent-的-repo))；也用於 GitHub 的 mirror
 - `gitlab.branch_prefix` (預設 `uran/`)：這個前綴或 `gitlab.extra_branch_prefixes` 開頭的既有分支視為 uran 的，可直接推
     - 小寫，以 `/` 或 `-` 結尾；改變需 `--yes`
     - 例外是別人開的 MR 的來源分支

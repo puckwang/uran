@@ -270,7 +270,7 @@ jobs:
         working-directory: moons/titania
       - run: cargo clippy --locked --all-targets --features insecure-test-transport -- -D warnings
         working-directory: moons/oberon
-      - run: cargo build --locked --features insecure-test-transport --bin oberon --example fake_gitlab
+      - run: cargo build --locked --features insecure-test-transport --bin oberon --example fake_gitlab --example fake_github
         working-directory: moons/oberon
       - run: cargo test --locked --test protocol
         working-directory: core
@@ -279,6 +279,7 @@ jobs:
           URAN_TEST_MIRANDA_BIN: ${{ github.workspace }}/moons/miranda/target/debug/miranda
           URAN_TEST_OBERON_BIN: ${{ github.workspace }}/moons/oberon/target/debug/oberon
           URAN_TEST_FAKE_GITLAB_BIN: ${{ github.workspace }}/moons/oberon/target/debug/examples/fake_gitlab
+          URAN_TEST_FAKE_GITHUB_BIN: ${{ github.workspace }}/moons/oberon/target/debug/examples/fake_github
           URAN_TEST_TITANIA_BIN: ${{ github.workspace }}/moons/titania/target/debug/titania
 
   # core 在 macOS arm64 (與 release.yml 的 build 相同的 runner) 的測試：檔案系統、BSD 工具等 macOS 專有的問題在合併前發現。

@@ -556,6 +556,9 @@ impl ReplyDetail {
 pub struct Env {
     pub gitlab: GitlabConfig,
     pub oberon: Option<Arc<Oberon>>,
+    /// GitHub connector 的設定與連線
+    pub github: crate::github::GithubConfig,
+    pub oberon_github: Option<Arc<Oberon>>,
     /// 留言中不可出現的秘密 (bot token、API key 等)
     pub secrets: Vec<String>,
     /// `secrets` 各項的名稱 (同順序；只給管理者看，不回給 agent)
@@ -572,7 +575,9 @@ pub struct Env {
     /// 測試用：取代 [`Env::terms`] 的結果
     pub terms_override: Option<crate::terms::Terms>,
     /// [`Env::gitlab`] 的快取：`settings.toml` 的 (修改時間, 大小, inode) 與結果
-    pub gitlab_cache: std::sync::Mutex<Option<(SettingsKey, Arc<GitlabConfig>)>>,
+    pub gitlab_cache: SettingsCache,
+    /// [`Env::github`] 的快取
+    pub github_cache: SettingsCache,
     /// 在 Environment 的 agent 容器內執行程式 (容器名稱、argv) 並取得 stdout；失敗或逾時為 `None`
     pub exec: Option<Arc<ContainerExec>>,
     /// 執行中的 compose 服務 (`uran_info`)；查不到時為 `None`
@@ -584,6 +589,7 @@ pub type ContainerExec = dyn Fn(&str, &[String]) -> Option<Vec<u8>> + Send + Syn
 pub type RunningServices = dyn Fn() -> Option<Vec<String>> + Send + Sync;
 
 pub type SettingsKey = Option<(Option<std::time::SystemTime>, u64, u64)>;
+pub type SettingsCache = std::sync::Mutex<Option<(SettingsKey, Arc<GitlabConfig>)>>;
 
 impl Env {
     /// 目前的設定 (Agent、Environment)：讀不到時為預設值 (沒有 Agent 的規則：接手一律要核准，fail closed)
@@ -703,8 +709,31 @@ impl Env {
     /// 處理請求用的 GitLab 設定：啟動時的 `gitlab` 與目前存檔的設定中較嚴格的一方 ([`GitlabConfig::stricter`])。
     /// 收緊存檔後立即生效，放寬要重啟 daemon。設定讀不到時不處理 GitLab (fail closed)。
     pub(super) fn gitlab(&self) -> Arc<GitlabConfig> {
+        self.cached(&self.gitlab_cache, || self.gitlab.clone(), |h| self.gitlab.current(h))
+    }
+
+    /// 同 [`Env::gitlab`]：GitHub 的 (`[github]` 轉成同一種設定，[`crate::github::GithubConfig::view`])
+    pub(super) fn github(&self) -> Arc<GitlabConfig> {
+        self.cached(&self.github_cache, || self.github.view(), |h| self.github.current(h))
+    }
+
+    /// 這個專案所屬的設定
+    pub(super) fn forge(&self, project_id: u64) -> Arc<GitlabConfig> {
+        if crate::github::is_id(project_id) {
+            self.github()
+        } else {
+            self.gitlab()
+        }
+    }
+
+    fn cached(
+        &self,
+        cache: &SettingsCache,
+        fixed: impl Fn() -> GitlabConfig,
+        current: impl Fn(&crate::home::Home) -> GitlabConfig,
+    ) -> Arc<GitlabConfig> {
         let Some(h) = self.home.as_ref().filter(|_| self.cfg_override.is_none()) else {
-            return Arc::new(self.gitlab.clone());
+            return Arc::new(fixed());
         };
         let key: SettingsKey = std::fs::metadata(h.path(crate::home::SETTINGS)).ok().map(|m| {
             #[cfg(unix)]
@@ -713,13 +742,13 @@ impl Env {
             let ino = 0;
             (m.modified().ok(), m.len(), ino)
         });
-        let mut cache = self.gitlab_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((k, g)) = cache.as_ref()
             && *k == key
         {
             return g.clone();
         }
-        let g = Arc::new(self.gitlab.current(h));
+        let g = Arc::new(current(h));
         *cache = Some((key, g.clone()));
         g
     }
@@ -1274,7 +1303,7 @@ fn own_external(store: &Store, env: &Env, id: i64, agent: &str) -> Result<crate:
     let ext = t
         .ext
         .ok_or_else(|| Error::new(format!("task {id} is not from GitLab")))?;
-    still_allowed(&env.gitlab(), &t.source, &ext)?;
+    still_allowed(&env.forge(ext.project_id), &t.source, &ext)?;
     Ok(ext)
 }
 
@@ -1285,7 +1314,7 @@ fn own_external(store: &Store, env: &Env, id: i64, agent: &str) -> Result<crate:
 /// 不檢查觸發者與建立者 (內容是否可信已在解析時標記 `untrusted`)。其他來源的觸發者為空時拒絕 (fail closed)。
 pub(super) fn still_allowed(g: &GitlabConfig, source: &str, ext: &crate::tasks::External) -> Result<()> {
     if !g.enabled {
-        return Err(Error::new("GitLab is not enabled"));
+        return Err(not_enabled(g));
     }
     require_scope(g, ext.project_id, &ext.path)?;
     if ext.kind == "repo" {
@@ -1324,8 +1353,19 @@ fn require_scope(g: &GitlabConfig, project_id: u64, path: &str) -> Result<()> {
         one_line(path, 255)
     };
     Err(Error::new(format!(
-        "{name} is no longer in the gitlab scope (or is excluded)"
+        "{name} is no longer in the {} scope (or is excluded)",
+        g.section()
     )))
+}
+
+fn not_enabled(g: &GitlabConfig) -> Error {
+    let (name, section) = match g.github {
+        Some(_) => ("GitHub", "github"),
+        None => ("GitLab", "gitlab"),
+    };
+    Error::new(format!(
+        "{name} is not enabled (uran config set {section}.enabled true --yes)"
+    ))
 }
 
 /// 任務操作的專案 (`create_mr`、`mr_update`：push 時的專案，不一定是任務的專案) 的路徑，仍在範圍內才回傳。
@@ -1339,9 +1379,14 @@ fn scoped_path(store: &Store, env: &Env, agent: &str, ext: &crate::tasks::Extern
         .into_iter()
         .find(|r| r.project_id == project_id && !r.project_path.is_empty());
     let Some(repo) = repo else {
+        if crate::github::is_id(project_id) {
+            return Err(Error::new(
+                "the GitHub repository is not registered to you any more; clone it again",
+            ));
+        }
         return resolve_scoped_project(env, &project_id.to_string(), None).map(|(_, path)| path);
     };
-    require_scope(&env.gitlab(), project_id, &repo.project_path)?;
+    require_scope(&env.forge(project_id), project_id, &repo.project_path)?;
     Ok(repo.project_path)
 }
 
@@ -1474,6 +1519,25 @@ pub(super) fn valid_project_ref(p: &str) -> bool {
         && p.split('/').all(|s| !s.is_empty() && s != "." && s != "..")
 }
 
+/// `clone`、`link_repo` 的專案參照：GitLab 的 ([`valid_project_ref`]) 或 `github:<owner>/<repo>`
+fn valid_repo_ref(p: &str) -> bool {
+    valid_project_ref(p) || crate::github::repo_of(p).is_some()
+}
+
+const REPO_REF: &str = "project must be a numeric id or group/project path (GitLab), or github:<owner>/<repo>";
+
+/// GitHub 的專案只能用在 [`crate::github::OPS`]；其他操作說明原因，不當成格式錯誤
+fn github_supported(op: &str, args: &Value) -> Result<()> {
+    let named = |v: &Value| v.as_str().is_some_and(|p| p.starts_with(crate::github::PREFIX));
+    let github = named(&args["project"]) || named(&args["target"]["project"]);
+    if github && !crate::github::OPS.contains(&op) {
+        return Err(Error::new(format!(
+            "{op} does not support GitHub repositories yet; for GitHub use clone, fetch_repo, link_repo, push and create_mr"
+        )));
+    }
+    Ok(())
+}
+
 /// agent 給的專案 (數字 id 或 `group/project`) 是排除的專案 (`gitlab.exclude`，路徑不分大小寫)
 fn excluded_ref(env: &Env, project: &str) -> bool {
     match project.parse::<u64>() {
@@ -1485,10 +1549,32 @@ fn excluded_ref(env: &Env, project: &str) -> bool {
 fn oberon_link(env: &Env) -> Result<&Oberon> {
     match &env.oberon {
         Some(o) if env.gitlab().enabled => Ok(o),
-        _ => Err(Error::new(
-            "GitLab is not enabled (uran config set gitlab.enabled true --yes)",
-        )),
+        _ => Err(not_enabled(&GitlabConfig::default())),
     }
+}
+
+/// 這個專案所屬的連線
+fn link_for(env: &Env, project_id: u64) -> Result<&Oberon> {
+    if !crate::github::is_id(project_id) {
+        return oberon_link(env);
+    }
+    let g = env.github();
+    match &env.oberon_github {
+        Some(o) if g.enabled => Ok(o),
+        None if g.enabled => Err(Error::new(
+            "GitHub is not connected: the user has to set github-app-key and run `uran start`",
+        )),
+        _ => Err(not_enabled(&g)),
+    }
+}
+
+/// 以專案 id 操作的 op 的參數：GitHub 的另帶 `owner/repo` (oberon-github 沒有 id 對路徑的紀錄，並以它確認 repo 沒有改名)
+fn project_args(project_id: u64, path: &str, mut v: Value) -> Value {
+    v["project_id"] = json!(project_id);
+    if let Some(repo) = crate::github::repo_of(path) {
+        v["path"] = json!(repo);
+    }
+    v
 }
 
 fn args<T: for<'de> Deserialize<'de>>(v: Value) -> Result<T> {
@@ -1579,9 +1665,13 @@ fn default_mr_repo(project_path: &str, iid: u64) -> String {
     )
 }
 
-/// `clone` 的預設 repo 路徑：`gitlab/<path>/-/repo` (`.` 開頭的區段見 [`crate::config::local_project_path`])。
+/// `clone` 的預設 repo 路徑：`gitlab/<path>/-/repo`、`github/<owner>/<repo>/-/repo` (`.` 開頭的區段見 [`crate::config::local_project_path`])。
 fn default_clone_repo(project_path: &str) -> String {
-    format!("gitlab/{}/-/repo", crate::config::local_project_path(project_path))
+    let (forge, path) = match crate::github::repo_of(project_path) {
+        Some(repo) => ("github", repo),
+        None => ("gitlab", project_path),
+    };
+    format!("{forge}/{}/-/repo", crate::config::local_project_path(path))
 }
 
 /// `checklist_gen` 的 git diff：等待與輸出上限
@@ -1662,16 +1752,44 @@ fn check_repo_free(store: &Store, agent: &str, rel: &str, project_id: u64) -> Re
 
 /// oberon 解析專案 (`purpose`：`None` 為 clone、`Some("link")` 為 link_repo) 後，core 再檢查一次範圍。
 fn resolve_scoped_project(env: &Env, project: &str, purpose: Option<&str>) -> Result<(u64, String)> {
-    let mut args = json!({"project": project});
+    resolve_project(env, project, purpose).map(|(id, path, _)| (id, path))
+}
+
+/// 同 [`resolve_scoped_project`]，另回傳是否為公開的 GitHub repo (沒有回報時當成公開)；GitLab 一律為 `false`
+fn resolve_project(env: &Env, project: &str, purpose: Option<&str>) -> Result<(u64, String, bool)> {
+    let repo = crate::github::repo_of(project);
+    let (link, g) = match repo {
+        Some(_) => (link_for(env, crate::github::ID_BASE)?, env.github()),
+        None => (oberon_link(env)?, env.gitlab()),
+    };
+    // 範圍外的 GitHub repo 不查詢 (錯誤訊息的差異會透露 App 看得到哪些 repo)
+    if repo.is_some() && !g.contains(crate::github::ID_BASE, project) {
+        return Err(Error::new(format!(
+            "{project} is not in the github scope (github.repos, github.owners)"
+        )));
+    }
+    let mut args = json!({"project": repo.unwrap_or(project)});
     if let Some(p) = purpose {
         args["purpose"] = json!(p);
     }
-    let p = oberon_link(env)?.call("resolve_project", args, oberon::COMMENT_TIMEOUT)?;
+    let p = link.call("resolve_project", args, oberon::COMMENT_TIMEOUT)?;
     let id = p.get("project_id").and_then(Value::as_u64).filter(|&i| i > 0);
     let path = p.get("path").and_then(Value::as_str).unwrap_or_default();
     match id {
-        Some(id) if env.gitlab().contains(id, path) => Ok((id, path.to_string())),
-        _ => Err(Error::new("project is not in the gitlab scope")),
+        Some(id) if g.contains(id, path) => {
+            let public = repo.is_some() && p.get("public").and_then(Value::as_bool) != Some(false);
+            Ok((id, path.to_string(), public))
+        }
+        _ => Err(Error::new(format!("project is not in the {} scope", g.section()))),
+    }
+}
+
+/// 已登記的專案的參照：GitLab 以 id (改名後仍找得到)，GitHub 以路徑
+fn registered_ref(project_id: u64, path: &str) -> String {
+    if crate::github::is_id(project_id) {
+        path.to_string()
+    } else {
+        project_id.to_string()
     }
 }
 
@@ -1704,7 +1822,11 @@ fn new_repo_task(store: &Store, agent: &str, project_id: u64, path: &str, title:
 fn clone_thread_task(store: &Store, env: &Env, agent: &str, session: &str, project_id: u64) -> Option<i64> {
     let t = thread_task(store, agent, session)?;
     match &t.ext {
-        Some(ext) if ext.project_id != project_id || still_allowed(&env.gitlab(), &t.source, ext).is_err() => None,
+        Some(ext)
+            if ext.project_id != project_id || still_allowed(&env.forge(ext.project_id), &t.source, ext).is_err() =>
+        {
+            None
+        }
         _ => Some(t.id),
     }
 }
@@ -1761,7 +1883,7 @@ fn spend(store: &Store, ap: i64, task: i64, agent: &str, action: &str, hash: &st
 
 fn already_used(ap: i64) -> Error {
     Error::new(format!(
-        "approval {ap} is not approved any more: it was already used and this request was sent. Its result is not known here; check GitLab, and request a new approval (call without approval_id) only if it was not applied"
+        "approval {ap} is not approved any more: it was already used and this request was sent. Its result is not known here; check GitLab or GitHub, and request a new approval (call without approval_id) only if it was not applied"
     ))
 }
 
@@ -1781,7 +1903,8 @@ fn send_spent_round(
     timeout: Duration,
     round: &str,
 ) -> Result<Value> {
-    let link = oberon_link(env);
+    let project_id = args.get("project_id").and_then(Value::as_u64).unwrap_or(0);
+    let link = link_for(env, project_id);
     if let Spent::Before(id) = spent {
         return Err(match link?.recorded(op, &args, round) {
             Some(Ok(v)) => Error::new(format!(
@@ -1832,6 +1955,24 @@ fn ask_gate(
     body: &str,
 ) -> Result<Gate> {
     let g = env.gitlab();
+    ask_gate_as(store, env, &g, op, task, agent, approval_id, raw, summary, detail, body)
+}
+
+/// 同 [`ask_gate`]，權限依 `g` (專案所屬的設定)
+#[allow(clippy::too_many_arguments)]
+fn ask_gate_as(
+    store: &Store,
+    env: &Env,
+    g: &GitlabConfig,
+    op: &str,
+    task: i64,
+    agent: &str,
+    approval_id: Option<i64>,
+    raw: &Value,
+    summary: &str,
+    detail: &str,
+    body: &str,
+) -> Result<Gate> {
     match g.permission(op) {
         Permission::Allow => Ok(Gate::Go(Spent::None)),
         Permission::Deny => g.require(false, op).map(|_| Gate::Go(Spent::None)),
@@ -1840,7 +1981,7 @@ fn ask_gate(
             if let Some(o) = args.as_object_mut() {
                 o.remove("approval_id");
             }
-            let action = format!("gitlab {op}");
+            let action = format!("{} {op}", g.section());
             let hash = payload_hash(&json!({"op": op, "task": task, "agent": agent, "args": args}));
             match approval_id {
                 Some(ap) => {
@@ -1886,7 +2027,7 @@ fn register_submodules(store: &Store, env: &Env, agent: &str, out: &Value) {
         };
         if let Ok(rel) = agent_repo_rel(agent, rel)
             && id > 0
-            && env.gitlab().contains(id, path)
+            && env.forge(id).contains(id, path)
         {
             let _ = store.register_repo(agent, &rel, id, path);
         }
@@ -1968,7 +2109,7 @@ pub(super) fn session_task(store: &Store, agent: &str, session: &str) -> Result<
 /// `push` 省略任務時：在 Thread 內且 Thread 的任務是同一個專案時用它；否則為這個 agent claim 中、同一個專案且仍符合設定的
 /// 任務 (最新的)；沒有時為 `None` (呼叫端建立 `repo` 任務)。
 fn push_task(store: &Store, env: &Env, agent: &str, session: &str, project_id: u64) -> Result<Option<i64>> {
-    let g = env.gitlab();
+    let g = env.forge(project_id);
     if let Some(t) = thread_task(store, agent, session)
         && let Some(ext) = &t.ext
         && ext.project_id == project_id
@@ -2021,15 +2162,24 @@ fn with_task(mut out: Value, task: i64) -> Value {
 
 /// 留言前的檢查與清洗 (秘密整則拒絕；之後清洗並確認長度)。
 fn clean_comment(env: &Env, kind: &str, text: &str) -> Result<String> {
+    clean_with(env, &agent_policy(env, kind), text)
+}
+
+/// 同 [`clean_comment`]，清洗規則為 `policy`
+fn clean_with(env: &Env, policy: &Policy, text: &str) -> Result<String> {
     // 含 key 形狀的整則拒絕 (不嘗試遮蔽)
     if !sanitize::key_spots(text).is_empty() {
         return Err(Error::new(SECRET_REFUSAL));
     }
-    clean_confirmed(env, kind, text)
+    clean_known(env, policy, text)
 }
 
 /// 同 [`clean_comment`]，但不擋 key 形狀：只用在使用者編輯過並確認的回覆
 fn clean_confirmed(env: &Env, kind: &str, text: &str) -> Result<String> {
+    clean_known(env, &agent_policy(env, kind), text)
+}
+
+fn clean_known(env: &Env, policy: &Policy, text: &str) -> Result<String> {
     if text.trim().is_empty() || text.len() > sanitize::MAX_BYTES {
         return Err(Error::new(format!("text must be 1..={} bytes", sanitize::MAX_BYTES)));
     }
@@ -2037,7 +2187,7 @@ fn clean_confirmed(env: &Env, kind: &str, text: &str) -> Result<String> {
     if sanitize::has_secret(text, env.secrets()?) {
         return Err(Error::new(SECRET_REFUSAL));
     }
-    check_sanitized_len(sanitize::sanitize_comment(text, &agent_policy(env, kind)))
+    check_sanitized_len(sanitize::sanitize_comment(text, policy))
 }
 
 /// agent 的文字的清洗規則。可以 @ 的人：這個任務類型的觸發者與信任的使用者 (啟動時的設定)；
@@ -2195,6 +2345,7 @@ fn own_thread_only(store: &Store, t: &Task, agent: &str, session: &str) -> Resul
 fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
     let agent = agent::parse_name(&req.agent)?;
     session_gate(store, env, &req, agent)?;
+    github_supported(&req.op, &req.args)?;
     match req.op.as_str() {
         // hook 回報的用量 (miranda 的 POST /hook)：用於統計與工作中不休眠的判斷，不作為權限或安全決定的依據；每分鐘的上限內記錄
         "hook_event" => {
@@ -2288,7 +2439,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 )));
             }
             if let Some(ext) = &t.ext {
-                still_allowed(&env.gitlab(), &t.source, ext)?;
+                still_allowed(&env.forge(ext.project_id), &t.source, ext)?;
             }
             // 條款風險：OAuth 多人時不 claim、觸發者已不在名單時不 claim；API key 多人時容器要載入 API key
             env.check_run(&t, agent, &req.session, key)?;
@@ -2409,10 +2560,14 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
         "clone" => {
             let raw = req.args.clone();
             let a: CloneArgs = args(req.args)?;
-            env.gitlab().require(env.gitlab().allow.clone, "clone")?;
-            if !valid_project_ref(&a.project) {
-                return Err(Error::new("project must be a numeric id or a group/project path"));
+            if !valid_repo_ref(&a.project) {
+                return Err(Error::new(REPO_REF));
             }
+            let g = match crate::github::repo_of(&a.project) {
+                Some(_) => env.github(),
+                None => env.gitlab(),
+            };
+            g.require(g.allow.clone, "clone")?;
             if let Some(p) = &a.path {
                 agent_repo_rel(agent, p)?;
             }
@@ -2429,9 +2584,10 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let rel = repo_path(agent, a.path.as_deref(), &default_clone_repo(&path))?;
             check_repo_free(store, agent, &rel, project_id)?;
             let summary = approval_text::clone_repo(agent, &path, &rel);
-            let spent = match ask_gate(
+            let spent = match ask_gate_as(
                 store,
                 env,
+                &g,
                 "clone",
                 bound.unwrap_or(0),
                 agent,
@@ -2466,7 +2622,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 env,
                 spent,
                 "clone",
-                json!({"agent": agent, "project_id": project_id, "repo": rel}),
+                project_args(project_id, &path, json!({"agent": agent, "repo": rel})),
                 oberon::CHECKOUT_TIMEOUT,
             )
             .map_err(fail)?;
@@ -2483,27 +2639,29 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             // 已登記的 repo 的 mirror 從 GitLab 更新 (不動工作目錄與分支)。只在 clone 為允許時：
             // link_repo 登記的路徑可能還沒有內容，oberon 會整個 clone 下來，詢問時不能略過使用者的核准
             let a: FetchRepoArgs = args(req.args)?;
-            match env.gitlab().permission("clone") {
+            let rel = agent_repo_rel(agent, &a.repo)?;
+            let reg = store
+                .repo(agent, &rel)?
+                .ok_or_else(|| Error::new("repo must be a repository registered to you (from checkout or clone)"))?;
+            let g = env.forge(reg.project_id);
+            match g.permission("clone") {
                 Permission::Allow => {}
-                Permission::Deny => env.gitlab().require(false, "clone")?,
+                Permission::Deny => g.require(false, "clone")?,
                 Permission::Ask => {
                     return Err(Error::new(
                         "clone is set to ask the user: fetch_repo is not available; call clone (with approval) to update",
                     ));
                 }
             }
-            let rel = agent_repo_rel(agent, &a.repo)?;
-            let reg = store
-                .repo(agent, &rel)?
-                .ok_or_else(|| Error::new("repo must be a repository registered to you (from checkout or clone)"))?;
             // 專案仍在範圍內 (排除或移出範圍的不更新)
-            let (project_id, _) = resolve_scoped_project(env, &reg.project_id.to_string(), None)?;
+            let (project_id, path) =
+                resolve_scoped_project(env, &registered_ref(reg.project_id, &reg.project_path), None)?;
             if project_id != reg.project_id {
                 return Err(Error::new("the registered project changed; clone again"));
             }
-            let out = oberon_link(env)?.call(
+            let out = link_for(env, project_id)?.call(
                 "clone",
-                json!({"agent": agent, "project_id": project_id, "repo": reg.path}),
+                project_args(project_id, &path, json!({"agent": agent, "repo": reg.path})),
                 oberon::CHECKOUT_TIMEOUT,
             )?;
             register_submodules(store, env, agent, &out);
@@ -2837,11 +2995,15 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
         }
         "link_repo" => {
             let a: LinkRepoArgs = args(req.args)?;
-            env.gitlab().require(env.gitlab().allow.push, "push")?;
             let rel = agent_repo_rel(agent, &a.path)?;
-            if !valid_project_ref(&a.project) {
-                return Err(Error::new("project must be a numeric id or a group/project path"));
+            if !valid_repo_ref(&a.project) {
+                return Err(Error::new(REPO_REF));
             }
+            let g = match crate::github::repo_of(&a.project) {
+                Some(_) => env.github(),
+                None => env.gitlab(),
+            };
+            g.require(g.allow.push, "push")?;
             let (project_id, path) = resolve_scoped_project(env, &a.project, Some("link"))?;
             // 已登記到別的專案 (例如 checkout、clone 建立的 repo) 時拒絕：push 一律推到登記的專案
             let reg = store.register_repo(agent, &rel, project_id, &path)?;
@@ -2927,16 +3089,18 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
         }
         "push" => {
             let a: PushArgs = args(req.args)?;
-            env.gitlab()
-                .require(env.gitlab().permission("push") != Permission::Deny, "push")?;
             let repo = agent_repo_rel(agent, &a.repo)?;
+            let reg = store.repo(agent, &repo)?;
+            // 沒有登記的依 GitLab 的開關 (id 0)
+            let g = env.forge(reg.as_ref().map_or(0, |r| r.project_id));
+            g.require(g.permission("push") != Permission::Deny, "push")?;
             // 分支：預設分支以外的合法分支 (oberon 判斷；別人的分支依 gitlab.push_foreign)
             if !valid_branch(&a.branch) {
                 return Err(Error::new("invalid branch name"));
             }
             let secrets = env.secrets()?;
             // 只能推這個 agent 登記的 repo；推到登記的專案 (不一定是任務的專案)。路徑以登記的為準
-            let reg = store.repo(agent, &repo)?.ok_or_else(|| {
+            let reg = reg.ok_or_else(|| {
                 Error::new("repo must be a repository registered to you (from checkout, clone or link_repo)")
             })?;
             let (repo, project_id) = (reg.path.clone(), reg.project_id);
@@ -2953,7 +3117,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 (None, None) => push_task(store, env, agent, &req.session, project_id)?,
             }
             .map_or(Ok(false), |id| related_key(store, env, id, agent, &req.session))?;
-            let g = env.gitlab();
+            let g = env.forge(project_id);
             let perm = g.permission("push");
             g.require(perm != Permission::Deny, "push")?;
             // 登記的專案要仍在範圍內 (不一定是任務的專案，任務的檢查不算；排除的也不建立任務)
@@ -2996,11 +3160,13 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             }
             let own_head = store.branch_head(project_id, &a.branch)?;
             let foreign_policy = g.push_foreign.clone();
-            let link = oberon_link(env)?;
+            let link = link_for(env, project_id)?;
             // force push：`gitlab.force_push = "allow"` 時不需核准 (分支仍限 force_push_branches，oberon 檢查)
-            let force_allowed = env.gitlab().force_push == "allow";
-            let shapes_notify = env.gitlab().push_key_shapes == "notify";
-            let on_secret = env.gitlab().push_secrets.clone();
+            let force_allowed = g.force_push == "allow";
+            let shapes_notify = g.push_key_shapes == "notify";
+            let on_secret = g.push_secrets.clone();
+            // 公開的 GitHub repo：核准時看過「公開」的提示才送出 (核准後才改成公開的拒絕)
+            let public_allowed = g.github.as_ref().is_some_and(|a| a.public_allow);
             // 這個專案放寬的檢查 (`gitlab.push_ci_merge_base`、`push_merge_own_only`)
             let relaxed =
                 |list: &[crate::config::ProjectRef]| crate::config::lists_project(list, project_id, &reg.project_path);
@@ -3010,12 +3176,16 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             // 每次 push 都要核准 (`gitlab.approval.push = "ask"`)：第一次呼叫帶 confirm，核准後的呼叫不帶
             // seen：核准時看到的清單 (oberon 的識別)
             let call = |approved: bool, expect: Option<(&str, Option<&str>)>, foreign: bool, seen: Seen| {
-                let mut v = json!({"agent": agent, "project_id": project_id,
+                let mut v = json!({"agent": agent,
                     "repo": repo, "branch": a.branch, "secret_digests": secret_digests(secrets),
                     "allow_ci": approved, "allow_large": approved,
                     "allow_force": (approved && expect.is_some_and(|(_, r)| r.is_some())) || force_allowed,
                     "allow_foreign": (approved && foreign) || foreign_policy == "allow",
                     "own_head": own_head, "confirm": !approved && perm == Permission::Ask});
+                v = project_args(project_id, &reg.project_path, v);
+                if public_allowed || (approved && seen.public) {
+                    v["allow_public"] = json!(true);
+                }
                 // key 形狀只通知
                 if shapes_notify {
                     v["notify_shapes"] = json!(true);
@@ -3068,18 +3238,23 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 if let Some(id) = seen.secrets {
                     v["secrets"] = json!(id);
                 }
+                if seen.public {
+                    v["public"] = json!(true);
+                }
                 payload_hash(&v)
             };
             // 已核准 (改到 CI 設定、force push 等)：只推核准時的 commit (force push 只覆蓋核准時的 commit)，一次呼叫
             if let Some(id) = a.approval_id {
-                // detail：`<head> [<replaces>] [foreign] [unscannable:<識別>] [secret:<識別>]`
+                // detail：`<head> [<replaces>] [foreign] [public] [unscannable:<識別>] [secret:<識別>]`
                 let detail = approved_detail(store, id, task, agent)?;
                 let mut parts = detail.split(' ');
                 let head = parts.next().unwrap_or_default().to_string();
-                let (mut replaces, mut foreign, mut scan, mut secrets) = (None, false, None, None);
+                let (mut replaces, mut foreign, mut public, mut scan, mut secrets) = (None, false, false, None, None);
                 for p in parts {
                     if p == "foreign" {
                         foreign = true;
+                    } else if p == PUBLIC_DETAIL {
+                        public = true;
                     } else if let Some(id) = p.strip_prefix(UNSCANNABLE_DETAIL) {
                         scan = Some(id.to_string());
                     } else if let Some(id) = p.strip_prefix(SECRET_DETAIL) {
@@ -3091,6 +3266,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 let seen = Seen {
                     scan: scan.as_deref(),
                     secrets: secrets.as_deref(),
+                    public,
                 };
                 let hash = push_hash(&head, replaces.as_deref(), foreign, seen);
                 let spent = match spend(store, id, task, agent, "push ci", &hash)? {
@@ -3132,7 +3308,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             if !reasons.iter().all(|r| {
                 matches!(
                     r.as_str(),
-                    "ci" | "initial" | "large" | "force" | "foreign" | "unscannable" | "secret" | "ask"
+                    "ci" | "initial" | "large" | "force" | "foreign" | "unscannable" | "secret" | "public" | "ask"
                 )
             }) {
                 return Err(Error::new("oberon: invalid push result"));
@@ -3140,20 +3316,24 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             // 別人的分支被設定禁止 (`gitlab.push_foreign = "deny"`)
             if reasons.iter().any(|r| r == "foreign") && foreign_policy != "ask" {
                 return Err(Error::new(format!(
-                    "branch {} belongs to someone else (gitlab.push_foreign): push to a new branch instead",
-                    a.branch
+                    "branch {} belongs to someone else ({}.push_foreign): push to a new branch instead",
+                    a.branch,
+                    g.section()
                 )));
             }
             // force push 被設定禁止 (oberon 只在 force_push_branches 內才回 force；deny 時清單為空)
-            if reasons.iter().any(|r| r == "force") && env.gitlab().force_push != "ask" {
-                return Err(Error::new("force push is not allowed (gitlab.force_push)"));
+            if reasons.iter().any(|r| r == "force") && env.forge(project_id).force_push != "ask" {
+                return Err(Error::new(format!(
+                    "force push is not allowed ({}.force_push)",
+                    g.section()
+                )));
             }
             let ci_files = strings("ci_files");
             if reasons.iter().any(|r| r == "ci") && ci_files.is_empty() {
                 return Err(Error::new("oberon: invalid push result"));
             }
             // gitlab.approval.push_ci = "auto"：只改到 CI 時不經核准 (空專案、超過上限仍要核准)，只推剛檢查過的 commit
-            if reasons == ["ci"] && env.gitlab().auto_approves("push_ci") {
+            if reasons == ["ci"] && env.forge(project_id).auto_approves("push_ci") {
                 let head = head.to_string();
                 let done =
                     call(true, Some((&head, None)), false, Seen::default()).map_err(oberon::CallError::into_error)?;
@@ -3164,6 +3344,10 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             }
             let commits = out.get("commits").and_then(Value::as_u64);
             let mut notes = Vec::new();
+            let public = reasons.iter().any(|r| r == "public");
+            if public {
+                notes.push(PushNote::Public);
+            }
             if reasons.iter().any(|r| r == "initial") {
                 notes.push(PushNote::Initial);
             }
@@ -3179,7 +3363,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                         let author = out
                             .get("foreign_author")
                             .and_then(Value::as_str)
-                            .filter(|u| crate::config::valid_gitlab_username(u))
+                            .filter(|u| crate::config::valid_gitlab_username(u.strip_suffix("[bot]").unwrap_or(u)))
                             .ok_or_else(|| Error::new("oberon: invalid push result"))?;
                         notes.push(PushNote::OthersMr {
                             path: &project_name,
@@ -3226,6 +3410,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let seen = Seen {
                 scan: scan.as_ref().map(|s| s.id.as_str()),
                 secrets: secrets.as_ref().map(|s| s.id.as_str()),
+                public,
             };
             let prefix = approval_text::push_notes(&notes);
             // CI 檔案清單的結尾 (… and N more) 一定放得下：扣掉前綴的長度
@@ -3249,7 +3434,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     commits,
                     &ci_files,
                     &shown(strings("ci_primary"))?,
-                    ci_base_text(&out)?.as_deref(),
+                    ci_base_text(&out, crate::github::is_id(project_id))?.as_deref(),
                 )
             };
             let summary = format!("{prefix}{summary}");
@@ -3260,6 +3445,10 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             };
             if foreign {
                 detail.push_str(" foreign");
+            }
+            if public {
+                detail.push(' ');
+                detail.push_str(PUBLIC_DETAIL);
             }
             if let Some(id) = seen.scan {
                 detail.push_str(&format!(" {UNSCANNABLE_DETAIL}{id}"));
@@ -3296,7 +3485,11 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let mut raw = req.args.clone();
             let a: CreateMrArgs = args(req.args)?;
             let ext = own_external(store, env, positive(a.id)?, agent)?;
-            env.gitlab().require(env.gitlab().allow.create_mr, "create_mr")?;
+            // 兩邊都不能開時先說明；其他依分支推到的專案判斷
+            let github = env.github();
+            if !(github.enabled && github.allow.create_mr) {
+                env.gitlab().require(env.gitlab().allow.create_mr, "create_mr")?;
+            }
             // 開在 push 時的專案 (舊版的紀錄沒有專案：任務的專案)
             let project_id = match valid_branch(&a.branch).then(|| store.pushed_project(a.id, &a.branch)) {
                 Some(Ok(Some(p))) => p.unwrap_or(ext.project_id),
@@ -3307,7 +3500,23 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     ));
                 }
             };
+            let mut g = (*env.forge(project_id)).clone();
+            g.require(g.allow.create_mr, "create_mr")?;
             let path = scoped_path(store, env, agent, &ext, project_id)?;
+            let github = crate::github::is_id(project_id);
+            // 公開的 GitHub repo：送出後所有人都看得到，除非設定允許，每次都請使用者核准
+            let public = github && {
+                let (id, _, public) = resolve_project(env, &path, Some("create_mr"))?;
+                if id != project_id {
+                    return Err(Error::new("the registered project changed; clone again"));
+                }
+                public
+            };
+            let ask_public = public && !g.github.as_ref().is_some_and(|a| a.public_allow);
+            if ask_public {
+                g.approval.create_mr = "ask".into();
+                raw["public"] = json!(true);
+            }
             // 核准綁定專案：等待期間把同名的分支推到別的專案時，不能沿用這個核准
             raw["project_id"] = json!(project_id);
             if a.target_branch.as_deref().is_some_and(|t| !valid_branch(t)) {
@@ -3317,51 +3526,65 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             if sanitize::leaks_secret(&a.title, env.secrets()?) {
                 return Err(Error::new("invalid title"));
             }
-            let title = sanitize::sanitize_title(&a.title, &agent_policy(env, &ext.kind));
+            let policy = if github {
+                Policy::for_github()
+            } else {
+                agent_policy(env, &ext.kind)
+            };
+            let title = sanitize::sanitize_title(&a.title, &policy);
             if title.trim().chars().count() > MAX_MR_TITLE {
                 return Err(Error::new(format!(
-                    "title is longer than {MAX_MR_TITLE} characters (the GitLab limit); shorten it"
+                    "title is longer than {MAX_MR_TITLE} characters; shorten it"
                 )));
             }
             if title.trim().is_empty() {
                 return Err(Error::new("invalid title"));
             }
             // 從 Issue 開的 MR：引用 Issue (不自動關閉)；路徑由 oberon 回報且已檢查格式
-            let related = if ext.kind == "issue" && crate::config::valid_gitlab_path(&ext.path, 2) {
+            let related = if !github && ext.kind == "issue" && crate::config::valid_gitlab_path(&ext.path, 2) {
                 format!("\n\nRelated to {}#{}", ext.path, ext.iid)
             } else {
                 String::new()
             };
-            let description = decorated(
-                env,
-                agent,
-                &format!("{}{related}", clean_comment(env, &ext.kind, &a.description)?),
-                "---\n由 uran agent 產生",
-            )?;
+            const FOOTER: &str = "---\n由 uran agent 產生";
+            let clean = clean_with(env, &policy, &a.description)?;
+            let description = if github {
+                check_sanitized_len(format!("{}\n\n{FOOTER}", clean.trim_end()))?
+            } else {
+                decorated(env, agent, &format!("{clean}{related}"), FOOTER)?
+            };
             raw["sent"] = json!({"title": title.trim(), "description": description});
             let summary = approval_text::create_mr(
                 agent,
+                ask_public,
                 &path,
                 &a.branch,
                 a.target_branch.as_deref(),
                 title.trim(),
                 &description,
             );
-            let mut call = json!({"project_id": project_id, "branch": a.branch,
-                "title": title.trim(), "description": description});
+            let mut call = project_args(
+                project_id,
+                &path,
+                json!({"branch": a.branch, "title": title.trim(), "description": description}),
+            );
+            if public {
+                call["allow_public"] = json!(true);
+            }
             if let Some(t) = &a.target_branch {
                 call["target_branch"] = json!(t);
             }
-            let spent = match ask_gate(
+            let spent = match ask_gate_as(
                 store,
                 env,
+                &g,
                 "create_mr",
                 a.id,
                 agent,
                 a.approval_id,
                 &raw,
                 &summary,
-                "",
+                if ask_public { PUBLIC_DETAIL } else { "" },
                 &description,
             )? {
                 Gate::Wait(p) => return Ok(p),
@@ -4396,7 +4619,7 @@ pub fn send_replies(store: &Store, env: &Env, link: &Oberon) {
                     .ext
                     .as_ref()
                     .ok_or_else(|| Error::new("the task is not from GitLab"))
-                    .and_then(|ext| still_allowed(&env.gitlab(), &t.source, ext));
+                    .and_then(|ext| still_allowed(&env.forge(ext.project_id), &t.source, ext));
                 if let Err(e) = allowed {
                     refuse(&e.0);
                     continue;
@@ -5468,7 +5691,7 @@ fn take_open(
                 // 是否需要 API key 與容器都和發起的任務相同，沿用 `key`
                 env.check_run(&t, agent, session, key)?;
                 if let Some(ext) = &t.ext {
-                    still_allowed(&env.gitlab(), &t.source, ext)?;
+                    still_allowed(&env.forge(ext.project_id), &t.source, ext)?;
                 }
                 if let Some(other) = t.assignee.as_deref().filter(|a| *a != agent) {
                     return Err(Error::new(format!(
@@ -5556,6 +5779,8 @@ struct Seen<'a> {
     scan: Option<&'a str>,
     /// 已設定秘密的命中
     secrets: Option<&'a str>,
+    /// 推到公開的 GitHub repo
+    public: bool,
 }
 
 /// oberon 的識別 (sha256)
@@ -5679,7 +5904,7 @@ impl Unscannable {
 }
 
 /// CI 檔比對的基準 (oberon 的 `ci_base`)；舊版 oberon 沒有這個欄位時為 `None`
-fn ci_base_text(out: &Value) -> Result<Option<String>> {
+fn ci_base_text(out: &Value, github: bool) -> Result<Option<String>> {
     let Some(v) = out.get("ci_base") else {
         return Ok(None);
     };
@@ -5687,9 +5912,11 @@ fn ci_base_text(out: &Value) -> Result<Option<String>> {
     let commit = v.get("commit").and_then(Value::as_str).filter(|s| valid_sha(s));
     let what = match v.get("kind").and_then(Value::as_str).ok_or_else(invalid)? {
         "empty" => return Ok(Some("compared with an empty project".into())),
+        "branch" if github => "the branch on GitHub",
         "branch" => "the branch on GitLab",
         "default" => "the latest default branch",
         "merge_base" => "the merge base with the default branch",
+        "branch_and_merge_base" if github => "both the branch on GitHub and the merge base with the default branch",
         "branch_and_merge_base" => "both the branch on GitLab and the merge base with the default branch",
         _ => return Err(invalid()),
     };
@@ -5833,6 +6060,8 @@ const SECRET_PUSHED: (Option<&str>, &str, &str) = (
     "push_secret_pushed",
     "pushed WITH A CONFIGURED SECRET (rotate it)",
 );
+/// 核准的 `detail` 中的標示：寫到公開的 GitHub repo (主對話不可代核准)
+pub(crate) const PUBLIC_DETAIL: &str = "public";
 /// 秘密掃描擋下時的錯誤 (總覽的安全事件依它辨認)
 pub(crate) const SECRET_REFUSAL: &str = "refused: it looks like it contains a secret";
 /// push 被 oberon 的秘密掃描擋下時錯誤的開頭 (之後是命中的位置；總覽的安全事件依它辨認)
@@ -6605,6 +6834,47 @@ fn oberon_session(ctx: &Context, link: &Oberon, token: &str) -> Result<()> {
     oberon_channel(child, link, &store, &ctx.cfg.gitlab, token, poll_wanted(&ctx.home))
 }
 
+/// GitHub connector 啟用且 App 私鑰已設定時的連線：每個請求以私鑰當場簽一個 JWT (私鑰不離開主機的 daemon)
+fn github_link(ctx: &Context) -> Result<Option<Arc<Oberon>>> {
+    if !ctx.cfg.github.enabled {
+        return Ok(None);
+    }
+    let Some(key) = secrets::get(&ctx.home, crate::github::KEY_SECRET)? else {
+        return Ok(None);
+    };
+    let app_id = ctx.cfg.github.app_id;
+    let link = Oberon::github(Box::new(move || {
+        crate::github::jwt(&key, app_id, crate::time::now_ms())
+    }));
+    link.audit_to(ctx.home.root.clone());
+    Ok(Some(Arc::new(link)))
+}
+
+fn github_session(ctx: &Context, link: &Oberon) -> Result<()> {
+    let store = Store::open(&ctx.home)?;
+    let child = spawn_control(ctx, oberon::GITHUB_CONTAINER, "/oberon")?;
+    github_channel(child, link, &store, &ctx.cfg.github, None)
+}
+
+/// 一條 oberon-github 控制通道 (同 [`oberon_channel`])：`init` 不含私鑰，只有 JWT、範圍與權限。
+/// `test_url`：跨程序測試的假 GitHub，正式的 oberon 一律拒絕
+pub fn github_channel(
+    child: std::process::Child,
+    link: &Oberon,
+    store: &Store,
+    cfg: &crate::github::GithubConfig,
+    test_url: Option<&str>,
+) -> Result<()> {
+    let init = link.sign().map(|jwt| {
+        let mut init = cfg.to_init(&jwt);
+        if let Some(url) = test_url {
+            init["test_url"] = json!(url);
+        }
+        init
+    });
+    run_channel(child, link, store, &cfg.view(), init)
+}
+
 /// oberon 要不要輪詢 To-Do 與觸發 label：有任何 Agent 開了任務佇列。每次重讀設定；讀不到時不輪詢 (fail closed)
 pub fn poll_wanted(home: &crate::home::Home) -> bool {
     crate::config::Config::load_readonly(home).is_ok_and(|c| crate::agents::any_tasks(&c.agents))
@@ -6640,19 +6910,29 @@ pub const POLL_SYNC: Duration = Duration::from_secs(10);
 /// 一條 oberon 控制通道：`child` 是已啟動的 `oberon control` (正式為 `exec -i uran-oberon`)。
 /// 先送 `init` (設定、token 與要不要輪詢)，之後處理請求的回覆與事件；結束時停止 `child`。
 pub fn oberon_channel(
-    mut child: std::process::Child,
+    child: std::process::Child,
     link: &Oberon,
     store: &Store,
     cfg: &GitlabConfig,
     token: &str,
     poll: bool,
 ) -> Result<()> {
+    run_channel(child, link, store, cfg, Ok(oberon_init(cfg, token, poll)))
+}
+
+fn run_channel(
+    mut child: std::process::Child,
+    link: &Oberon,
+    store: &Store,
+    cfg: &GitlabConfig,
+    init: Result<Value>,
+) -> Result<()> {
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         let _ = child.kill();
         let _ = child.wait();
         return Err(Error::new("oberon control: no stdio"));
     };
-    let res = link.serve(store, cfg, oberon_init(cfg, token, poll), stdout, Box::new(stdin));
+    let res = init.and_then(|init| link.serve(store, cfg, init, stdout, Box::new(stdin)));
     let _ = child.kill();
     let _ = child.wait();
     res
@@ -6732,6 +7012,10 @@ fn named_secrets(home: &crate::home::Home, cfg: &crate::config::Config) -> Named
                 {
                     found.push((format!("{name} (password)"), password.to_string()));
                 }
+                // 私鑰檔每 64 字元換行：整把以外，另比對中間的一行
+                if let Some(part) = crate::github::key_fragment(&v).filter(|_| name == crate::github::KEY_SECRET) {
+                    found.push((name.clone(), part.to_string()));
+                }
                 found.push((name, v));
             }
             Ok(None) => {}
@@ -6794,6 +7078,7 @@ pub fn run(ctx: &Context) -> Result<()> {
         link.terms_from(ctx.home.clone());
         link
     });
+    let github = github_link(ctx)?;
     // 上一次 daemon 的輪詢狀態不沿用
     let _ = std::fs::remove_file(ctx.path(oberon::POLL_FILE));
     let (named, secrets_error) = daemon_secrets(&ctx.home, &ctx.cfg);
@@ -6801,6 +7086,8 @@ pub fn run(ctx: &Context) -> Result<()> {
     let env = Env {
         gitlab: ctx.cfg.gitlab.clone(),
         oberon: link.clone(),
+        github: ctx.cfg.github.clone(),
+        oberon_github: github.clone(),
         secrets,
         secret_names,
         secrets_error,
@@ -6810,6 +7097,7 @@ pub fn run(ctx: &Context) -> Result<()> {
         sessions_override: None,
         terms_override: None,
         gitlab_cache: Default::default(),
+        github_cache: Default::default(),
         exec: ctx.engine().ok().cloned().map(|e| {
             Arc::new(move |container: &str, argv: &[String]| {
                 let mut cmd = e.cli();
@@ -6973,22 +7261,6 @@ pub fn run(ctx: &Context) -> Result<()> {
                     }
                 }
             });
-            // 沒有 repo 使用、閒置太久的 mirror (`gitlab.mirror_retention_days`)：啟動 10 分鐘後，之後每小時一次
-            scope.spawn(move || {
-                std::thread::sleep(Duration::from_secs(10 * 60));
-                loop {
-                    let cfg = crate::config::Config::load_readonly(&ctx.home).ok();
-                    let days = cfg.as_ref().map_or(0, |c| c.gitlab.mirror_retention_days);
-                    let ws = cfg.as_ref().and_then(|c| super::agent::workspace_path(c).ok());
-                    if let Some(ws) = ws.filter(|_| days > 0 && link.connected_now()) {
-                        let gone = super::web_upkeep::prune_mirrors(ctx, link, &ws, days, crate::time::now_ms());
-                        if !gone.is_empty() {
-                            dlog!("mirrors removed after {days} idle days: {gone:?}");
-                        }
-                    }
-                    std::thread::sleep(Duration::from_secs(60 * 60));
-                }
-            });
             // 大 MR 的確認結果、使用者取消的任務：每 30 秒處理一次
             scope.spawn(move || {
                 let mut retry = ItemRetry::new();
@@ -7011,6 +7283,38 @@ pub fn run(ctx: &Context) -> Result<()> {
             });
         } else if ctx.cfg.gitlab.enabled {
             dlog!("gitlab is enabled but gitlab-bot-token is not set (uran secret set gitlab-bot-token)");
+        }
+        if let Some(github) = &github {
+            oberon::set_github(github.clone());
+            scope.spawn(move || reconnect_forever("oberon-github", || github_session(ctx, github)));
+        } else if ctx.cfg.github.enabled {
+            dlog!("github is enabled but github-app-key is not set (uran secret set github-app-key < key.pem)");
+        }
+        // 沒有 repo 使用、閒置太久的 mirror (`gitlab.mirror_retention_days`，GitHub 的也依它)：啟動 10 分鐘後，之後每小時一次
+        if link.is_some() || github.is_some() {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_secs(10 * 60));
+                loop {
+                    let cfg = crate::config::Config::load_readonly(&ctx.home).ok();
+                    let days = cfg.as_ref().map_or(0, |c| c.gitlab.mirror_retention_days);
+                    let ws = cfg.as_ref().and_then(|c| super::agent::workspace_path(c).ok());
+                    if let Some(ws) = ws.filter(|_| days > 0) {
+                        let link_of = |id: u64| {
+                            let link = if crate::github::is_id(id) {
+                                &env_ref.oberon_github
+                            } else {
+                                &env_ref.oberon
+                            };
+                            link.as_deref().filter(|l| l.connected_now())
+                        };
+                        let gone = super::web_upkeep::prune_mirrors(ctx, &link_of, &ws, days, crate::time::now_ms());
+                        if !gone.is_empty() {
+                            dlog!("mirrors removed after {days} idle days: {gone:?}");
+                        }
+                    }
+                    std::thread::sleep(Duration::from_secs(60 * 60));
+                }
+            });
         }
         // 任務回合的收尾
         let env = &env;
@@ -7423,6 +7727,15 @@ pub fn config_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) ->
     let mut buf = toml::to_string(&cfg.gitlab)
         .map_err(|e| Error::new(e.to_string()))?
         .into_bytes();
+    // 沒有啟用時不算：升級或只改 [github] 的準備設定不必重啟
+    if cfg.github.enabled {
+        buf.push(0);
+        buf.extend_from_slice(
+            toml::to_string(&cfg.github)
+                .map_err(|e| Error::new(e.to_string()))?
+                .as_bytes(),
+        );
+    }
     buf.push(0);
     buf.extend_from_slice(super::agent::workspace_path(cfg)?.as_os_str().as_encoded_bytes());
     buf.push(0);
@@ -14972,7 +15285,7 @@ mod tests {
         let long = s.approvals(true).unwrap().remove(0);
         assert!(long.partial && !crate::permits::parent_may_approve(&all, &long));
         let may = |body: &str| {
-            let text = approval_text::create_mr("lead", "g/p", "feat", None, "Add x", body);
+            let text = approval_text::create_mr("lead", false, "g/p", "feat", None, "Add x", body);
             let hash = crate::assets::sha256_hex(body.as_bytes());
             let ap = s.request_approval_of(0, "lead", "gitlab create_mr", &hash, &text, "", body, 20);
             crate::permits::parent_may_approve(&all, &s.approval(ap.unwrap()).unwrap().unwrap())
@@ -15054,6 +15367,283 @@ mod tests {
     }
 
     /// create_mr 的核准綁定專案 (繞過)：核准後把同名的分支推到範圍內的另一個專案，帶同一個核准重試時拒絕、不送出；
+    const GH: u64 = crate::github::ID_BASE + 7;
+
+    /// GitHub 的 repo `o/r` 在範圍內；GitLab 也啟用 (叫 `o/r` 的專案不在範圍內)
+    fn github_env(oberon: Arc<Oberon>) -> Env {
+        Env {
+            github: crate::github::GithubConfig {
+                enabled: true,
+                app_id: 1,
+                repos: vec!["o/r".into()],
+                exclude: vec!["o/hidden".into()],
+                ..Default::default()
+            },
+            oberon_github: Some(oberon),
+            ..gitlab_env(Oberon::fake(|op, args| panic!("GitLab got {op}: {args}")))
+        }
+    }
+
+    /// 假的 oberon-github：`public` 為 repo 目前是否公開；push 到公開的 repo 沒有 `allow_public` 時要求核准
+    fn fake_github(public: Arc<Mutex<Value>>, calls: Arc<Mutex<Vec<(String, Value)>>>) -> Arc<Oberon> {
+        Oberon::fake(move |op, args| {
+            calls.lock().unwrap().push((op.to_string(), args.clone()));
+            let open = public.lock().unwrap().clone();
+            let head = "a".repeat(40);
+            Ok(match op {
+                "resolve_project" if args["project"] == "o/r" => {
+                    let mut v = json!({"project_id": GH, "path": "github:o/r"});
+                    if !open.is_null() {
+                        v["public"] = open;
+                    }
+                    v
+                }
+                "resolve_project" => return Err("the repository was not found".into()),
+                "clone" => json!({"repo": format!("/workspace/main/{}", args["repo"].as_str().unwrap()),
+                    "head": head, "created": true}),
+                "push" if open != false && args["allow_public"] != true => {
+                    json!({"needs_approval": true, "head": head, "reasons": ["public"], "commits": 1})
+                }
+                "push" => json!({"head": args["expect_head"].as_str().unwrap_or(&head), "branch": args["branch"]}),
+                "create_mr" => json!({"iid": 3, "web_url": "https://github.com/o/r/pull/3"}),
+                _ => return Err(format!("unexpected {op}")),
+            })
+        })
+    }
+
+    fn pending_of(r: &Value) -> i64 {
+        r["result"]["pending_approval"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{r}"))
+    }
+
+    /// GitHub 的 clone、fetch、push、開 PR 只送給 oberon-github (GitLab 的連線一收到就失敗)；帶 repo 的路徑。
+    /// 範圍外、排除、變形的參照在送出前拒絕；還不支援的操作說明原因
+    #[test]
+    fn github_repos_go_to_their_own_connector() {
+        let (_t, s) = store();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let mut env = github_env(fake_github(Arc::new(Mutex::new(json!(false))), calls.clone()));
+        for (project, why) in [
+            ("github:o/other", "not in the github scope"),
+            ("github:o/hidden", "not in the github scope"),
+            ("github:O/Hidden", "not in the github scope"),
+            ("github:o/r/../x", "project must be"),
+            ("github:o/r.git", "project must be"),
+            ("github:o%2Fr", "project must be"),
+            ("GitHub:o/r", "project must be"),
+            ("https://github.com/o/r", "project must be"),
+        ] {
+            for op in ["clone", "link_repo"] {
+                let r = call_op(&s, &env, op, json!({"project": project, "path": "x/repo"}));
+                assert!(
+                    r["error"].as_str().unwrap_or_default().contains(why),
+                    "{op} {project}: {r}"
+                );
+            }
+        }
+        for (op, args) in [
+            ("read_mr", json!({"project": "github:o/r", "iid": 1})),
+            ("gitlab_list", json!({"kind": "mrs", "project": "github:o/r"})),
+            ("read_issue", json!({"project": "github:o/r", "iid": 1})),
+        ] {
+            let r = call_op(&s, &env, op, args);
+            assert!(
+                r["error"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("does not support GitHub repositories yet"),
+                "{op}: {r}"
+            );
+        }
+        assert!(calls.lock().unwrap().is_empty(), "{:?}", calls.lock().unwrap());
+
+        let r = call_op(&s, &env, "clone", json!({"project": "github:o/r"}));
+        let id = r["result"]["id"].as_i64().unwrap_or_else(|| panic!("{r}"));
+        let rel = "github/o/r/-/repo";
+        assert_eq!(r["result"]["repo"], format!("/workspace/main/{rel}"));
+        assert_eq!(
+            sent_ops(&calls, "clone"),
+            [json!({"agent": "main", "project_id": GH, "path": "o/r", "repo": rel})]
+        );
+        let reg = s.repo("main", rel).unwrap().unwrap();
+        assert_eq!((reg.project_id, reg.project_path.as_str()), (GH, "github:o/r"));
+        // 更新以路徑查 repo (oberon-github 不接受 id)
+        let r = call_op(&s, &env, "fetch_repo", json!({"repo": rel}));
+        assert_eq!(r["result"]["fetched"], true, "{r}");
+        assert_eq!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(o, _)| o == "resolve_project")
+                .count(),
+            2
+        );
+        assert!(
+            sent_ops(&calls, "resolve_project")
+                .iter()
+                .all(|a| a["project"] == "o/r")
+        );
+
+        let r = call_op(&s, &env, "push", json!({"id": id, "repo": rel, "branch": "uran/x"}));
+        assert_eq!(r["ok"], true, "{r}");
+        let push = &sent_ops(&calls, "push")[0];
+        assert_eq!((&push["project_id"], &push["path"]), (&json!(GH), &json!("o/r")));
+        assert!(push.get("allow_public").is_none());
+        let pr = json!({"id": id, "branch": "uran/x", "title": "Fix o/r2#1", "description": "Fixes #12, ping @alice"});
+        let r = call_op(&s, &env, "create_mr", pr.clone());
+        assert_eq!(r["result"]["iid"], 3, "{r}");
+        let sent = &sent_ops(&calls, "create_mr")[0];
+        assert_eq!((&sent["project_id"], &sent["path"]), (&json!(GH), &json!("o/r")));
+        assert!(sent.get("allow_public").is_none());
+        assert_eq!(sent["title"], "Fix o/r2＃1");
+        let body = sent["description"].as_str().unwrap();
+        assert!(
+            body.contains("Fixes #12, ping ＠alice") && body.ends_with("由 uran agent 產生"),
+            "{body}"
+        );
+
+        // 開關、範圍、停用立即生效：帶登記的 repo 也不送出
+        let n = calls.lock().unwrap().len();
+        let push = json!({"id": id, "repo": rel, "branch": "uran/x"});
+        env.github.allow.push = false;
+        env.github.allow.create_pr = false;
+        let r = call_op(&s, &env, "push", push.clone());
+        assert!(r["error"].as_str().unwrap().contains("github.allow.push is off"), "{r}");
+        let r = call_op(&s, &env, "create_mr", pr);
+        assert!(
+            r["error"].as_str().unwrap().contains("github.allow.create_pr is off"),
+            "{r}"
+        );
+        env.github.allow = Default::default();
+        env.github.exclude.push("O/R".into());
+        let r = call_op(&s, &env, "push", push.clone());
+        assert!(r["error"].as_str().unwrap().contains("github scope"), "{r}");
+        env.github.exclude.clear();
+        env.github.enabled = false;
+        for (op, args) in [
+            ("push", push),
+            ("fetch_repo", json!({"repo": rel})),
+            ("clone", json!({"project": "github:o/r"})),
+        ] {
+            let r = call_op(&s, &env, op, args);
+            assert!(
+                r["error"].as_str().unwrap().contains("GitHub is not enabled"),
+                "{op}: {r}"
+            );
+        }
+        assert_eq!(calls.lock().unwrap().len(), n);
+    }
+
+    /// 公開的 repo：push 與開 PR 每次都要使用者核准 (主對話不可代核准)，沒有回報是否公開時當成公開；
+    /// 核准綁定當時的狀態；`public_repos = allow` 才不問
+    #[test]
+    fn public_github_repos_need_approval() {
+        let (_t, s) = store();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let public = Arc::new(Mutex::new(json!(true)));
+        let mut env = github_env(fake_github(public.clone(), calls.clone()));
+        // 其他都不問：只剩公開的核准
+        env.github.approval.push_ci = "auto".into();
+        let id = call_op(&s, &env, "clone", json!({"project": "github:o/r"}))["result"]["id"]
+            .as_i64()
+            .unwrap();
+        let rel = "github/o/r/-/repo";
+        let all: Vec<String> = crate::permits::APPROVABLE.iter().map(|n| n.to_string()).collect();
+        let mut push = json!({"id": id, "repo": rel, "branch": "uran/x"});
+        let ap = pending_of(&call_op(&s, &env, "push", push.clone()));
+        let a = s.approval(ap).unwrap().unwrap();
+        assert!(a.summary.starts_with("PUBLIC REPOSITORY: "), "{}", a.summary);
+        assert!(!crate::permits::parent_may_approve(&all, &a));
+        assert!(sent_ops(&calls, "push").iter().all(|p| p.get("allow_public").is_none()));
+        // 沒核准就帶編號：不送出
+        push["approval_id"] = json!(ap);
+        assert_eq!(call_op(&s, &env, "push", push.clone())["ok"], false);
+        s.decide(ap, true).unwrap();
+        // 別的分支不能用這個核准
+        let mut other = push.clone();
+        other["branch"] = json!("uran/y");
+        assert_eq!(call_op(&s, &env, "push", other)["ok"], false);
+        let r = call_op(&s, &env, "push", push);
+        assert_eq!(r["ok"], true, "{r}");
+        let last = sent_ops(&calls, "push").pop().unwrap();
+        assert_eq!(
+            (&last["allow_public"], &last["expect_head"]),
+            (&json!(true), &json!("a".repeat(40)))
+        );
+
+        // 開 PR：私有時不問；公開 (或沒有回報) 時要核准
+        let pr = |ap: Option<i64>| {
+            let mut v = json!({"id": id, "branch": "uran/x", "title": "t", "description": "d"});
+            if let Some(ap) = ap {
+                v["approval_id"] = json!(ap);
+            }
+            v
+        };
+        *public.lock().unwrap() = Value::Null;
+        let ap = pending_of(&call_op(&s, &env, "create_mr", pr(None)));
+        let a = s.approval(ap).unwrap().unwrap();
+        assert_eq!(a.action, "github create_mr");
+        assert!(
+            a.summary
+                .contains(" wants to open a PUBLIC merge request in github:o/r "),
+            "{}",
+            a.summary
+        );
+        assert!(!crate::permits::parent_may_approve(&all, &a));
+        assert!(sent_ops(&calls, "create_mr").is_empty());
+        s.decide(ap, true).unwrap();
+        let r = call_op(&s, &env, "create_mr", pr(Some(ap)));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(sent_ops(&calls, "create_mr")[0]["allow_public"], true);
+
+        // 在私有時得到的核准，改成公開後不能用
+        env.github.approval.create_pr = "ask".into();
+        *public.lock().unwrap() = json!(false);
+        let private = json!({"id": id, "branch": "uran/x", "title": "t2", "description": "d"});
+        let ap = pending_of(&call_op(&s, &env, "create_mr", private.clone()));
+        let a = s.approval(ap).unwrap().unwrap();
+        assert!(!a.summary.contains("PUBLIC") && crate::permits::parent_may_approve(&all, &a));
+        s.decide(ap, true).unwrap();
+        *public.lock().unwrap() = json!(true);
+        let mut used = private.clone();
+        used["approval_id"] = json!(ap);
+        assert_eq!(call_op(&s, &env, "create_mr", used)["ok"], false);
+        assert_eq!(sent_ops(&calls, "create_mr").len(), 1);
+
+        env.github.approval.create_pr = "auto".into();
+        env.github.public_repos = "allow".into();
+        assert_eq!(call_op(&s, &env, "create_mr", private)["ok"], true);
+        let r = call_op(&s, &env, "push", json!({"id": id, "repo": rel, "branch": "uran/z"}));
+        assert_eq!(r["ok"], true, "{r}");
+    }
+
+    /// 只啟用 GitHub：GitLab 的操作照樣拒絕；沒有私鑰 (沒有連線) 時說明怎麼做
+    #[test]
+    fn one_forge_does_not_enable_the_other() {
+        let (_t, s) = store();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let mut env = github_env(fake_github(Arc::new(Mutex::new(json!(false))), calls.clone()));
+        env.gitlab.enabled = false;
+        let r = call_op(&s, &env, "clone", json!({"project": "g/p"}));
+        assert!(r["error"].as_str().unwrap().contains("GitLab is not enabled"), "{r}");
+        // 以 GitHub 的 id 當成 GitLab 的專案
+        env.gitlab.enabled = true;
+        env.oberon = Some(Oberon::fake(|_, args| {
+            Ok(json!({"project_id": GH, "path": args["project"]}))
+        }));
+        env.gitlab.groups = vec!["o".into(), "g".into()];
+        for project in [GH.to_string(), "o/r".into()] {
+            let r = call_op(&s, &env, "clone", json!({"project": project}));
+            assert!(r["error"].as_str().unwrap().contains("not in the gitlab scope"), "{r}");
+        }
+        assert!(calls.lock().unwrap().is_empty());
+        env.oberon_github = None;
+        let r = call_op(&s, &env, "clone", json!({"project": "github:o/r"}));
+        assert!(r["error"].as_str().unwrap().contains("github-app-key"), "{r}");
+    }
+
     /// 推回核准的專案時仍可用
     #[test]
     fn create_mr_approvals_are_bound_to_the_project() {

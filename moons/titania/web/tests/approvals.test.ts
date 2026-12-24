@@ -22,6 +22,8 @@ describe("核准的動作名稱", () => {
   it("GitLab 操作 (core 的 `gitlab <op>`、`review <action>`)：中文名稱；對外寫入至少中風險", () => {
     const cases: [string, string, string][] = [
       ["gitlab create_mr", "開 MR", "medium"],
+      ["github create_mr", "開 PR", "medium"],
+      ["github clone", "Clone 專案", "low"],
       ["gitlab mr_update", "修改 MR", "medium"],
       ["gitlab issue_update", "修改 Issue", "medium"],
       ["gitlab comment", "GitLab 留言", "medium"],

@@ -1,4 +1,5 @@
 //! `oberon serve`：容器主程序 (控制通道的 unix socket、定期輪詢 GitLab)
+//! `oberon serve-github`：同上，但連 GitHub (不輪詢)
 //! `oberon control`：core 以 `exec -i` 執行，把 stdin/stdout 接到控制 socket
 //! `oberon health`：compose healthcheck (image 沒有 shell)
 
@@ -30,12 +31,13 @@ fn env(name: &str, default: &str) -> String {
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let res = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["serve"] | [] => serve().await,
+        ["serve"] | [] => serve(false).await,
+        ["serve-github"] => serve(true).await,
         ["control"] => control().await,
         ["health"] => health(),
         ["github-fetch", spec] => github_fetch(spec).await,
         _ => Err(
-            "usage: oberon serve | control | health | github-fetch <owner>/<repo>@<sha>[/<path>] | github-fetch <owner>/<repo>:<branch or tag>[/<path>]"
+            "usage: oberon serve | serve-github | control | health | github-fetch <owner>/<repo>@<sha>[/<path>] | github-fetch <owner>/<repo>:<branch or tag>[/<path>]"
                 .to_string(),
         ),
     };
@@ -48,7 +50,7 @@ async fn main() -> ExitCode {
     }
 }
 
-/// `oberon-github` 容器 (一次性)：依 commit SHA 取得 github.com 公開 repo 的子目錄，寫到 `OBERON_GITHUB_OUT`。
+/// `github-fetch` 容器 (一次性)：依 commit SHA 取得 github.com 公開 repo 的子目錄，寫到 `OBERON_GITHUB_OUT`。
 /// 分支或 tag 先以 `git ls-remote` 解析成 commit。成功時 stdout 印一行 JSON
 /// (`{"files":…,"bytes":…,"single_file":…,"sha":…,"path":…}`)。
 async fn github_fetch(spec: &str) -> Result<(), String> {
@@ -72,15 +74,16 @@ async fn github_fetch(spec: &str) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-async fn serve() -> Result<(), String> {
+async fn serve(github: bool) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let socket = PathBuf::from(env("OBERON_SOCKET", DEFAULT_SOCKET));
     // 正式 image 沒有 `insecure-test-transport` feature：一律 https
     let insecure = oberon::insecure_test_transport(std::env::var(oberon::INSECURE_TEST_TRANSPORT_ENV).ok().as_deref());
     if insecure {
-        eprintln!("oberon: INSECURE TEST TRANSPORT (http GitLab) — test builds only");
+        eprintln!("oberon: INSECURE TEST TRANSPORT (http) — test builds only");
     }
-    let link = Link::new(
+    let new = if github { Link::new_github } else { Link::new };
+    let link = new(
         PathBuf::from(env("OBERON_WORKSPACE", DEFAULT_WORKSPACE)),
         PathBuf::from(env("OBERON_STAGE", DEFAULT_STAGE)),
         PathBuf::from(env("OBERON_MIRRORS", DEFAULT_MIRRORS)),
@@ -124,14 +127,16 @@ async fn serve() -> Result<(), String> {
             }
         });
     }
-    tokio::spawn(poller(link));
+    if !github {
+        tokio::spawn(poller(link));
+    }
     eprintln!("oberon: waiting for uran core");
     shutdown().await;
     Ok(())
 }
 
 #[cfg(not(unix))]
-async fn serve() -> Result<(), String> {
+async fn serve(_github: bool) -> Result<(), String> {
     Err("serve requires unix sockets".into())
 }
 

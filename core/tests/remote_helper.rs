@@ -324,6 +324,45 @@ fn clone_of_a_mirror_borrows_its_objects() {
     assert_eq!(alt.trim(), mirror.join("objects").display().to_string());
 }
 
+/// GitHub 的 mirror 在另一個根目錄 (`/mirrors-github`)：insteadOf 換成 `github/<id>.git`；路徑只取最後的 `<id>.git`
+#[test]
+fn github_mirrors_are_read_from_their_own_folder() {
+    if !ready() {
+        return;
+    }
+    let r = repo(FETCHED);
+    let root = format!("{}-github", r.mirrors.display());
+    std::fs::create_dir(&root).unwrap();
+    std::fs::rename(r.mirrors.join("7.git"), format!("{root}/9.git")).unwrap();
+    let main = git(&r.root, &["rev-parse", "main"]);
+    let list = |url: &str| {
+        let out = Command::new("bash")
+            .args(["-c", &format!("echo list | bash {SCRIPT} origin \"$1\""), "sh", url])
+            .current_dir(&r.root)
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", r.bin.display()))
+            .env("URAN_AGENT", "main")
+            .env("URAN_MIRRORS_DIR", &r.mirrors)
+            .output()
+            .unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    for url in [
+        "uran::github/9.git",
+        "github/9.git",
+        &format!("{root}/9.git"),
+        "github/../../9.git",
+    ] {
+        let (ok, out) = list(url);
+        assert!(ok && out.contains(&format!("{main} refs/heads/main\n")), "{url}: {out}");
+    }
+    assert!(sent(&r).contains("fetch_repo"));
+    for url in ["9.git", "github/7.git", "github/9", "github/x.git", "github/"] {
+        let (ok, out) = list(url);
+        assert!(!ok || !out.contains(&main), "{url}: {out}");
+    }
+}
+
 /// uran 更新失敗 (拒絕、連不上) 時仍列出目前的 mirror；origin 不是 mirror 根目錄下的 `<id>.git` 時不執行
 #[test]
 fn fetch_falls_back_to_the_mirror_and_only_reads_mirrors() {

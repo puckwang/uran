@@ -1,7 +1,7 @@
 //! Plugin marketplace (Claude Code 的 `.claude-plugin/marketplace.json`)：登錄、瀏覽，以 `<plugin>@<marketplace>` 安裝。
 //!
 //! - 登錄的清單在 `state/claude-marketplaces.toml` (只有主機可寫)：名稱 → 來源 (GitHub、GitLab 的 repo，可為分支)
-//! - 瀏覽時重新取得 `marketplace.json` (GitHub 經 oberon-github、GitLab 經 oberon，與加入 skill 相同)，
+//! - 瀏覽時重新取得 `marketplace.json` (GitHub 經 github-fetch、GitLab 經 oberon，與加入 skill 相同)，
 //!   分支解析成當下的 commit；plugin 的來源也轉成固定 commit 或分支的來源，安裝時照一般流程預覽、確認
 //! - plugin 的來源只支援同一個 repo 的相對路徑、`github`、`url`／`git-subdir` (github.com 或設定的 GitLab)；
 //!   其他 (npm、pip、其他 git host) 列出但不能安裝

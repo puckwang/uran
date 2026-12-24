@@ -138,6 +138,9 @@ pub struct Init {
     /// 可以 force push 的分支 pattern (`*` 萬用字元)。別人開的 MR 的分支一律不可 force push。空清單：一律不可 force push
     #[serde(default)]
     pub force_push_branches: Vec<String>,
+    /// GitHub 的設定轉換來的 ([`crate::github_control`])
+    #[serde(skip)]
+    pub github: bool,
 }
 
 impl std::fmt::Debug for Init {
@@ -161,6 +164,11 @@ pub fn valid_username(s: &str) -> bool {
     (1..=255).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// GitHub 的帳號也可以是 App (`<名稱>[bot]`)；其他同 [`valid_username`]
+pub fn valid_login(s: &str) -> bool {
+    valid_username(s.strip_suffix("[bot]").unwrap_or(s))
 }
 
 /// 名單：最多 [`MAX_LIST`] 個 GitLab username (可以是空的)
@@ -370,7 +378,7 @@ impl Init {
         if !valid_names(&self.trusted_users) {
             return Err(format!("trusted_users must be at most {MAX_LIST} GitLab usernames"));
         }
-        if !valid_username(&self.bot_username) {
+        if !valid_login(&self.bot_username) {
             return Err("invalid bot_username".into());
         }
         if !valid_branch_prefix(&self.branch_prefix) {
@@ -458,7 +466,8 @@ impl Init {
         if on {
             Ok(())
         } else {
-            Err(format!("gitlab.allow.{name} is off"))
+            let section = if self.github { "github" } else { "gitlab" };
+            Err(format!("{section}.allow.{name} is off"))
         }
     }
 
@@ -513,6 +522,7 @@ pub(crate) mod tests {
             internal_notes: true,
             state_labels: false,
             force_push_branches: vec!["uran/*".into()],
+            github: false,
         }
     }
 

@@ -61,7 +61,7 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
     - 隔開的方式：秘密、設定、狀態不掛給 agent
         - 可寫掛給 agent 的只有 `agent/home`、`agent/claude`
         - 「讓 Agent 修改」生效中另加 `build/claude/<Environment>/edit/` 的複本
-        - 唯讀掛給 agent 的只有 `claude/`、`agents/`、`environments/<自己的 Environment>/CLAUDE.md`、`mirrors/`、`handoff/`
+        - 唯讀掛給 agent 的只有 `claude/`、`agents/`、`environments/<自己的 Environment>/CLAUDE.md`、`mirrors/`、`mirrors-github/`、`handoff/`
         - 以及 `build/` 內 uran 產生的設定
         - `agents/` 含所有 Agent 的 Tool 權限
         - 建立後以 mountinfo 驗證，見[掛載](configuration.md#掛載)
@@ -112,7 +112,16 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
         - 可寫的只有 workspace 與 `~/.uran/mirrors`
         - 被攻破時可用 bot token 讀寫 GitLab、寫入 workspace 與 mirror
         - 但碰不到主機、容器引擎與其他秘密
-- **oberon-github**
+- **oberon-github** (GitHub connector)
+    - 內側：GitHub 的內容、installation token
+    - 外側：agent、core
+    - 隔開的方式：同 oberon，但用自己的容器、網路、egress 與 `~/.uran/mirrors-github`
+        - App 的私鑰不進任何容器：core 每個請求簽一個最多 10 分鐘的 JWT
+        - installation token 只含一個 repo 與那次操作的權限，用完即丟棄
+        - 只連 `github.com`、`api.github.com`，不跟隨 redirect
+        - 被攻破時，可在收到請求後的 10 分鐘內以 JWT 讀寫 App 安裝到的所有 repo，也能寫入 workspace 與自己的 mirror
+        - 但拿不到私鑰與 GitLab 的 bot token
+- **github-fetch**
     - 內側：github.com 的公開內容
     - 外側：core、主機、agent
     - 隔開的方式：一次性容器，不持有 token，不掛 workspace、mirror
@@ -186,11 +195,14 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
 ## 憑證
 
 - **GitHub**：預設不在 egress 白名單
-    - 需要時由使用者 `uran network allow github.com` 並 `uran secret set github`
-    - 一把 fine-grained PAT，只提供給 `https://github.com`
-    - 預設分支以 GitHub ruleset 保護
+    - 建議用 [GitHub connector](github/README.md)：agent 拿不到 token，push 經過掃描與核准
+    - App 的私鑰 `github-app-key` 只由主機上的 core 讀取，用來簽 JWT
+    - 沒有啟用 connector 時，可由使用者 `uran network allow github.com` 並 `uran secret set github`
+        - 一把 fine-grained PAT，只提供給 `https://github.com`；agent 以它直接 push，不經掃描與核准
+        - 預設分支以 GitHub ruleset 保護
+    - 啟用 connector 後不再把 PAT 給 agent
 - **`gh` CLI**：不提供
-    - 白名單不含 `api.github.com`
+    - 預設白名單不含 `api.github.com`
 - **Claude**：API key 或 OAuth token 放進 agent 容器
     - 同 uid 的程序都看得到
 - **GitLab**：bot token `gitlab-bot-token` 只交給 oberon
@@ -202,7 +214,7 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
     - `uran web cert` 的自備憑證存在 `~/.uran/tls/web-custom.*`，私鑰 0600
     - 自備憑證在 `init` 交給 titania
     - titania 確認 SAN 涵蓋 `web.hostname`、私鑰與憑證配對
-- **oberon-github**：不持有 token，只取公開 repo
+- **github-fetch**：不持有 token，只取公開 repo
 - **SSH**：私鑰 `ssh-<名稱>` 只交給那個 Environment 的簽章容器，見 [`uran ssh`](cli/ssh.md#運作)
     - 經 `exec` 的 stdin 交付，不在環境變數、image、compose、log
     - 在 WebUI 加入時由 core 產生，不經過瀏覽器與 titania；沒有讀出或匯入私鑰的 op
@@ -243,7 +255,12 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **開放 crates.io 時不經 Portia**：沒有套件名稱白名單，`build.rs` 會在 agent 容器內執行；`static.crates.io` 也可用來帶出少量資料 (請求的路徑)
 - **Homebrew 安裝只比對 SHA-256**：`Formula/uran.rb` 由 release workflow commit 到 `master`，能寫入 `master` 的人就能換掉 brew 安裝的 binary
     - 要確認 provenance 時，對 Release 的 tarball 執行 `gh attestation verify`，見 [installation.md](installation.md#手動下載)
-- **Claude 認證、GitHub token 對 agent 可見**：可撤銷重發
+- **GitHub App 的 JWT 不限 repo**：GitHub 的 JWT 能替 App 安裝到的任何 repo 換 token，uran 的範圍檢查擋不住已被攻破的 oberon-github
+    - 把 App 只安裝到需要的 repo，不要選 All repositories
+- **公開 repo 的核准之後就是公開的**：push 後即使刪除分支，GitHub 上仍可能以 commit SHA 取得內容
+- **改到 CI 的判斷只看檔案**：workflow 執行的一般腳本不算改到 CI，push 後會在 GitHub Actions 執行
+    - 敏感的 secret 以 environment 限制可用的分支
+- **Claude 認證、GitHub token 對 agent 可見**：可撤銷重發；啟用 GitHub connector 後 agent 拿不到 GitHub token
     - 以 API key hash 稽核偵測冒用
 - **agent 共用 workspace、home 與 db**：同一個 Environment 的 agent 共用容器，看得到彼此的程序
     - 所有 Environment 的容器都掛同一個 workspace、agent home 與 `~/.claude`，`~/.claude` 含登入狀態

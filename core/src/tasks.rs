@@ -86,7 +86,8 @@ pub enum Claimant {
 
 /// agent 要持有任務才能用的核准 (`approvals` 表的條件)。其他的在任務結束後仍有效：回覆 (`reply`)、套件與轉送由 uran 執行，
 /// 提問 (`ask`) 只供查詢
-const NEEDS_CLAIM: &str = "(action LIKE 'gitlab %' OR action IN ('related mrs', 'read mr', 'transfer'))";
+const NEEDS_CLAIM: &str =
+    "(action LIKE 'gitlab %' OR action LIKE 'github %' OR action IN ('related mrs', 'read mr', 'transfer'))";
 pub const MAX_TITLE: usize = 200;
 /// 核准摘要的上限 (字元數)；超過的部分截掉，重要的內容要放在前面
 pub const MAX_SUMMARY: usize = 2000;
@@ -2063,7 +2064,17 @@ impl Store {
     /// 每個 agent 最多 [`MAX_REPOS`] 筆：超過時拒絕新的登記 (使用者以 `uran repo remove` 刪除不用的)。
     pub fn register_repo(&self, agent: &str, path: &str, project_id: u64, project_path: &str) -> Result<Repo> {
         let r = self.immediate(|| {
-            if let Some(r) = self.repo(agent, path)? {
+            if let Some(mut r) = self.repo(agent, path)? {
+                // 專案改名或搬移後重新登記：換成新的路徑
+                if r.project_id == project_id && r.project_path != project_path {
+                    self.conn
+                        .execute(
+                            "UPDATE repos SET project_path = ?3 WHERE agent = ?1 AND path = ?2",
+                            params![r.agent, r.path, project_path],
+                        )
+                        .map_err(|e| self.db(e))?;
+                    r.project_path = project_path.to_string();
+                }
                 return Ok(r);
             }
             let n: i64 = self
@@ -4692,7 +4703,12 @@ mod tests {
             let e = s.register_repo("main", p, 8, "g/q").unwrap_err().to_string();
             assert!(e.contains("another project"), "{e}");
         }
-        assert_eq!(s.repo("main", "Gitlab/G/p/REPO").unwrap().unwrap().project_id, 7);
+        // 專案改名後重新登記：換成新的路徑；被拒絕的不改，別的 agent 的不動
+        assert_eq!(s.repo("main", "gitlab/g/p/repo").unwrap().unwrap().project_path, "g/p");
+        let r = s.register_repo("main", "GitLab/g/p/repo", 7, "g/new").unwrap();
+        assert_eq!((r.path.as_str(), r.project_path.as_str()), ("gitlab/g/p/repo", "g/new"));
+        let r = s.repo("main", "Gitlab/G/p/REPO").unwrap().unwrap();
+        assert_eq!((r.project_id, r.project_path.as_str()), (7, "g/new"));
         assert!(s.repo("main", "gitlab/g/p").unwrap().is_none());
         assert!(s.repo("main", "gitlab/g/p/repo/").unwrap().is_none());
         assert!(s.repo("main", "gitlab/g/p/rep%").unwrap().is_none(), "no LIKE patterns");
@@ -4784,6 +4800,7 @@ mod tests {
             let gone = [
                 "gitlab comment",
                 "gitlab push",
+                "github push",
                 RELATED_ACTION,
                 READ_MR_ACTION,
                 TRANSFER_ACTION,
@@ -4885,7 +4902,11 @@ mod tests {
         let (id, other) = (s.add("t", "", "user").unwrap(), s.add("o", "", "user").unwrap());
         s.claim(id, "a").unwrap();
         let ask = |task: i64, action: &str| s.request_approval(task, "a", action, "h", "x", "").unwrap();
-        let gone = [ask(id, "gitlab comment"), ask(id, "gitlab push")];
+        let gone = [
+            ask(id, "gitlab comment"),
+            ask(id, "gitlab push"),
+            ask(id, "github push"),
+        ];
         let kept = [
             ask(id, PACKAGE_ACTION),
             ask(id, REPLY_ACTION),

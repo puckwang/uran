@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ConfigEntry } from "../src/api/types";
-import { buildChanges, changedRows, checkSecret, configClash, draftOf, draftText, FORMS, HELP, needsStart, pendingTip, permChanges, permState, rowKeys, rowsOf, splitList, toggleSubset, toValue, type Draft, type Group, type Kind } from "../src/lib/settings";
+import { secretValue, buildChanges, changedRows, checkSecret, configClash, draftOf, draftText, FORMS, HELP, needsStart, pendingTip, permChanges, permState, rowKeys, rowsOf, splitList, toggleSubset, toValue, type Draft, type Group, type Kind } from "../src/lib/settings";
 
 const entries: ConfigEntry[] = [
   { key: "engine", value: "auto", writable: true, pending: false },
@@ -15,10 +15,10 @@ const entries: ConfigEntry[] = [
 const writable = (k: string) => entries.find((e) => e.key === k)?.writable === true;
 
 describe("設定表單", () => {
-  it("每個分頁的鍵不重複，且與 proto 的 97 個鍵相同 (三態權限一列兩個鍵)", () => {
+  it("每個分頁的鍵不重複，且與 proto 的 118 個鍵相同 (三態權限一列兩個鍵)", () => {
     const keys = Object.values(FORMS).flatMap((g: Group[]) => rowsOf(g).flatMap(rowKeys));
     expect(new Set(keys).size).toBe(keys.length);
-    expect(keys.length).toBe(97);
+    expect(keys.length).toBe(118);
   });
 
   it("三態權限：兩個鍵 ↔ 允許、詢問、拒絕", () => {
@@ -179,6 +179,32 @@ describe("編輯期間在別處改過的設定", () => {
   });
   it("改成一樣的值 (清單的分隔方式不同也算) 不列", () => {
     expect(clash(base, { ...base, "gitlab.trigger_users": "x z", "gitlab.bot_username": "b" }, { ...base, "gitlab.trigger_users": "x\nz", "gitlab.bot_username": "b" })).toEqual([]);
+  });
+});
+
+describe("GitHub 的設定", () => {
+  it("每個鍵都有說明，三態權限用 github.* 的兩個鍵，改了要重啟", () => {
+    const rows = rowsOf([...FORMS.github, ...FORMS.permissions]).filter((r) => r.key.startsWith("github."));
+    expect(rows.flatMap(rowKeys).every((k) => k.startsWith("github."))).toBe(true);
+    for (const r of rows) {
+      expect(HELP[r.key], r.key).toBeTruthy();
+      expect(needsStart(r.key)).toBe(true);
+    }
+    const pr = rows.find((r) => r.key === "github.perm.create_pr")!;
+    expect(rowKeys(pr)).toEqual(["github.allow.create_pr", "github.approval.create_pr"]);
+  });
+
+  it("私鑰檔去掉頭尾兩行與換行；其他 Secret 與不成對的頭尾照原樣，仍會被擋下", () => {
+    const pem = (kind: string, end = kind) => `-----BEGIN ${kind}-----\nMIIE\r\nabc+/=\n-----END ${end}-----\n`;
+    for (const k of ["RSA PRIVATE KEY", "PRIVATE KEY"]) {
+      expect(secretValue("github-app-key", pem(k))).toBe("MIIEabc+/=");
+      // 單行輸入框貼上時瀏覽器會去掉換行
+      expect(secretValue("github-app-key", pem(k).replace(/[\r\n]/g, ""))).toBe("MIIEabc+/=");
+    }
+    expect(secretValue("github-app-key", " MIIE abc ")).toBe("MIIEabc");
+    expect(secretValue("github-app-key", pem("RSA PRIVATE KEY", "PRIVATE KEY"))).toContain("-----BEGIN");
+    expect(secretValue("github", "a b")).toBe("a b");
+    expect(checkSecret(secretValue("github", "a b"))).not.toBeNull();
   });
 });
 

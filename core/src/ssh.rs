@@ -281,7 +281,7 @@ pub fn scan_address(addrs: &[std::net::IpAddr]) -> Option<std::net::IpAddr> {
     addrs.iter().find(|a| a.is_ipv4()).or(addrs.first()).copied()
 }
 
-fn decode64(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode64(s: &str) -> Option<Vec<u8>> {
     let body = s.trim_end_matches('=');
     if s.len() - body.len() > 2 || !s.len().is_multiple_of(4) {
         return None;

@@ -17,6 +17,7 @@
 | 所有設定 | `docs/configuration.md` |
 | Agent 的 tool 與要核准的操作 | `docs/mcp-tools.md` |
 | GitLab | `docs/gitlab/README.md`、`docs/gitlab/configuration.md` |
+| GitHub | `docs/github/README.md`、`docs/github/configuration.md` |
 | WebUI 的登入與設定 | `docs/web/README.md` |
 | WebUI 各頁 | `docs/web/screens.md` (很長，先 Grep) |
 | 對話、Thread、流程、排程、工作模式、GitLab 頁 | `docs/web/` 的 `chats.md`、`threads.md`、`flows.md`、`schedules.md`、`modes.md`、`gitlab.md` |

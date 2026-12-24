@@ -13,6 +13,7 @@
 | Read 說檔案太大 | 大檔的關卡 | 先 Grep，再以 `offset`／`limit` 讀 |
 | tool 回 `pending_approval` | 等使用者決定 | 告訴使用者 `uran approval list`，或 WebUI |
 | GitLab 的 tool 失敗 | oberon 沒連上、範圍或權限 | `uran_info` 的 `services` 與 `gitlab`；再請使用者看 `uran status` |
+| GitHub 的 repo 無法 clone、fetch、push | connector 沒啟用、repo 不在範圍，或 App 沒安裝到那裡 | `uran_info` 的 `github`；規則見 `docs/github/README.md` |
 | 改了設定沒生效 | 還沒套用 | `restart_needed` 為 true 時請使用者執行 `uran start` |
 | `uran` 的 tool 全部失敗 | daemon 或 miranda 停止 | 請使用者執行 `uran status` 與 `uran logs daemon` |
 
