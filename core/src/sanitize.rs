@@ -27,6 +27,8 @@ pub struct Policy {
     pub gitlab_host: String,
     /// 關閉的規則 (`gitlab.comment_filters`；預設都不關)
     pub off: Relaxed,
+    /// GitHub：由顯示後的文字找引用，反斜線跳脫擋不住 (`owner/repo\#1` 仍會在那個 repo 留下紀錄)，符號一律換成全形
+    pub fullwidth_refs: bool,
 }
 
 /// 關閉的清洗規則 (`gitlab.comment_filters`)。quick action、秘密、看不見的字元與圍欄結構不受影響
@@ -62,6 +64,16 @@ impl Policy {
                 mention_any: f.mentions == "any",
                 embeds: !f.embeds,
             },
+            fullwidth_refs: false,
+        }
+    }
+
+    /// 送到 GitHub 的文字：不能 @ 任何人，其他規則全開
+    pub fn for_github() -> Self {
+        Self {
+            gitlab_host: "github.com".into(),
+            fullwidth_refs: true,
+            ..Self::default()
         }
     }
 }
@@ -545,14 +557,18 @@ pub fn sanitize_title(input: &str, policy: &Policy) -> String {
                 continue;
             }
             _ if !policy.off.refs && prev.is_some_and(is_path_char) && title_ref(&chars, i) => {
-                // `! # $ % & @ ~` 的全形
-                out.push(char::from_u32(c as u32 + 0xFEE0).unwrap_or('?'));
+                out.push(fullwidth(c));
             }
             _ => out.push(c),
         }
         i += 1;
     }
     out
+}
+
+/// ASCII 標點 (`! # $ % & @ ~` 等) 的全形
+fn fullwidth(c: char) -> char {
+    char::from_u32(c as u32 + 0xFEE0).unwrap_or('?')
 }
 
 /// `chars[i]` 起的引用 (前面緊鄰專案路徑時是跨專案引用)。標題換掉的字元看得見，所以只算 GitLab 認得的形狀：
@@ -624,6 +640,15 @@ fn sanitize_inline(text: &str, policy: &Policy, mentions: &mut usize) -> String 
                 i = end;
                 continue;
             }
+            // GitHub：`#12` 只在行首、空白與這幾個標點之後保留 (同一個 repo 的引用)，其他可能在顯示後接上前面的
+            // 路徑 (`owner/repo\#12`)
+            '#' if policy.fullwidth_refs
+                && !off.refs
+                && chars.get(i + 1).is_some_and(char::is_ascii_digit)
+                && !prev.is_none_or(|p| p.is_whitespace() || "([,:;、，：；（「".contains(p)) =>
+            {
+                out.push('＃');
+            }
             // 跨專案引用：前面緊鄰專案路徑字元的 `# ! & % ~ $ @` (`proj#1`、`group&4`、`proj@sha`、`proj~5` …)；
             // label 與 milestone 可用引號 (`proj~"a b"`、`proj%"v 1"`)
             '#' | '!' | '&' | '%' | '~' | '$' | '@'
@@ -631,7 +656,11 @@ fn sanitize_inline(text: &str, policy: &Policy, mentions: &mut usize) -> String 
                     && prev.is_some_and(is_path_char)
                     && chars.get(i + 1).is_some_and(|n| ref_name_start(c, *n)) =>
             {
-                push_escaped(&mut out, c);
+                if policy.fullwidth_refs {
+                    out.push(fullwidth(c));
+                } else {
+                    push_escaped(&mut out, c);
+                }
             }
             // HTML entity (`&#64;`、`&#x40;`、`&commat;`)：GitLab 先解碼再找 mention 與引用，一律跳脫 `&`
             // (引用、mention、去連結化都關閉時不必跳脫)
@@ -1212,6 +1241,7 @@ mod tests {
             mentions: vec!["alice".into(), "bob".into(), "carol".into(), "dave".into()],
             gitlab_host: "gitlab.example.com".into(),
             off: Relaxed::default(),
+            fullwidth_refs: false,
         }
     }
 
@@ -1266,6 +1296,71 @@ mod tests {
         assert_eq!(body("```plantuml\n@startuml\n```"), "```\n@startuml\n```\n");
         assert_eq!(body("~~~kroki-graphviz\ndigraph{}\n~~~"), "~~~\ndigraph{}\n~~~\n");
         assert_eq!(body("```\n@all <b>\n/merge\n```"), "```\n@all <b>\n /merge\n```\n");
+    }
+
+    /// GitHub：反斜線跳脫擋不住它找引用，符號換成全形；不能 @ 任何人；同一個 repo 的 `#12` 保留 (`Fixes #12` 要能關閉 Issue)
+    #[test]
+    fn github_references_use_fullwidth_symbols() {
+        let p = Policy::for_github();
+        let md = |s: &str| sanitize_user(s, &p).trim_end().to_string();
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        for (input, want) in [
+            ("Fixes #12", "Fixes #12".to_string()),
+            ("see other/repo#1", "see other/repo＃1".into()),
+            ("closes other/repo#1", "closes other/repo＃1".into()),
+            ("user#1", "user＃1".into()),
+            (&format!("o/r@{sha}"), format!("o/r＠{sha}")),
+            ("@alice @team/sub @alice\\-x", "＠alice ＠team/sub ＠alice\\-x".into()),
+            (
+                "https://github.com/o/r/issues/1",
+                "https://github[.]com/o/r/issues/1".into(),
+            ),
+            (
+                "HTTPS://GitHub.COM/o/r/pull/1",
+                "HTTPS://GitHub[.]COM/o/r/pull/1".into(),
+            ),
+            (
+                "https://www.github.com/o/r/pull/1",
+                "https://www.github[.]com/o/r/pull/1".into(),
+            ),
+            (
+                "https://github%2Ecom/o/r/pull/1",
+                "https://github[.]com/o/r/pull/1".into(),
+            ),
+            ("`o/r#1 @alice`", "`o/r#1 @alice`".into()),
+        ] {
+            assert_eq!(md(input), want, "{input}");
+        }
+        // 反斜線跳脫、entity、零寬字元、連結的目的地、HTML、圖片都不能留下引用或 mention
+        for input in [
+            "o/r\\#1",
+            "o/r\\\\\\#1",
+            "o\\/r\\#1",
+            "o/r*#1*",
+            "o/r&#35;1",
+            "o/r&num;1",
+            "o/r\u{200b}#1",
+            "[x](https://github.com/o/r/issues/1)",
+            "[x]: https://github.com/o/r/issues/1",
+            "<a href=\"https://github.com/o/r/issues/1\">x</a>",
+            "![x](https://github.com/o/r/issues/1)",
+            "&#64;alice",
+            "&commat;alice",
+            "\\@alice",
+        ] {
+            let out = md(input);
+            let shown = out.replace('\\', "");
+            assert!(
+                !shown.contains("o/r#1") && !shown.contains("github.com"),
+                "{input:?} -> {out:?}"
+            );
+            assert!(!out.contains("@alice") && !out.contains("<a"), "{input:?} -> {out:?}");
+            assert!(!out.contains("&#") || out.contains("\\&#"), "{input:?} -> {out:?}");
+        }
+        assert_eq!(
+            sanitize_title("Fix o/r#1 for @alice, closes #3", &p),
+            "Fix o/r＃1 for ＠alice, closes #3"
+        );
     }
 
     #[test]
@@ -1479,6 +1574,7 @@ mod tests {
             mentions: vec!["alice".into()],
             gitlab_host: "gitlab.example.com".into(),
             off: Relaxed::default(),
+            fullwidth_refs: false,
         };
         for (input, want) in [
             ("fix @all", "fix ＠all"),

@@ -23,6 +23,7 @@ use crate::config::Init;
 use crate::dirfd::Dir;
 use crate::git::{self, Git};
 use crate::gitlab::{Commit, Discussion, Discussions, GitLab, Kind, MergeRequest, Note, Project};
+use crate::host::{Access, RepoHost};
 use crate::mirror::{Mirrors, plain_dir};
 use crate::{clean, valid_agent};
 
@@ -855,13 +856,13 @@ pub struct Request<'a> {
 }
 
 /// 專案在範圍內且 repo 網址在設定的 GitLab 之下。
-pub async fn scoped_project(gl: &GitLab, cfg: &Init, id: u64) -> Result<Project, String> {
+pub async fn scoped_project<H: RepoHost>(gl: &H, cfg: &Init, id: u64) -> Result<Project, String> {
     let project = gl.project(id).await?;
     if project.id != id || !cfg.scope.contains(project.id, &project.path_with_namespace) {
-        return Err(format!("project {id} is not in the gitlab scope"));
+        return Err(format!("project {id} is not in the {} scope", H::NAME.to_lowercase()));
     }
     if !cfg.repo_url_allowed(&project.http_url_to_repo) {
-        return Err("repository URL is not under the configured GitLab".into());
+        return Err(format!("repository URL is not under the configured {}", H::NAME));
     }
     Ok(project)
 }
@@ -989,7 +990,7 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
                 // 讀不到或超過上限時不刪 (只是留著舊的 ref)
                 open_mrs: gl.open_mr_iids(project.id).await.ok().flatten(),
             };
-            Some(deliver(cfg, env, &project, req.agent, rel, &target).await?)
+            Some(deliver(gl, cfg, env, &project, req.agent, rel, &target).await?)
         }
         (None, None) => None,
         (Some(_), None) => return Err("a merge request checkout needs a repo path".into()),
@@ -1134,7 +1135,8 @@ fn origin_url(text: &str) -> Option<String> {
 /// 更新 mirror 並驗證 HEAD；路徑不存在時在私有暫存目錄建立 repo (alternates 指向 mirror、sparse-checkout 排除
 /// 不保留的 Claude 設定、checkout 目標 commit) 再複製過去。已存在的同一個專案的 repo 不改動工作目錄與 ref，
 /// 只更新 `.git/info/sparse-checkout` (新的 commit 可能有新的 Claude 設定路徑)。
-pub(crate) async fn deliver(
+pub(crate) async fn deliver<H: RepoHost>(
+    gl: &H,
     cfg: &Init,
     env: &Env<'_>,
     project: &Project,
@@ -1156,7 +1158,7 @@ pub(crate) async fn deliver(
     git.fetch_mirror(
         &mirror,
         &project.http_url_to_repo,
-        &git::auth_header(&cfg.token),
+        &gl.git_header(project.id, Access::Fetch).await?,
         &t.refspecs,
     )
     .await
@@ -1428,7 +1430,7 @@ pub fn update_sparse(
 }
 
 /// 專案 id 或路徑 → bot 看得到的專案 (不限範圍，`read_mr` 經使用者核准後用)：仍限設定的 GitLab、扣掉排除的專案與群組
-pub async fn visible_project(gl: &GitLab, cfg: &Init, reference: &str) -> Result<Project, String> {
+pub async fn visible_project<H: RepoHost>(gl: &H, cfg: &Init, reference: &str) -> Result<Project, String> {
     let p = if !reference.is_empty() && reference.len() <= 20 && reference.bytes().all(|b| b.is_ascii_digit()) {
         let id: u64 = reference.parse().map_err(|_| "invalid project")?;
         if id == 0 {
@@ -1452,13 +1454,13 @@ pub async fn visible_project(gl: &GitLab, cfg: &Init, reference: &str) -> Result
         return Err(format!("project {} is excluded", p.path_with_namespace));
     }
     if !cfg.repo_url_allowed(&p.http_url_to_repo) {
-        return Err("repository URL is not under the configured GitLab".into());
+        return Err(format!("repository URL is not under the configured {}", H::NAME));
     }
     Ok(p)
 }
 
 /// `clone` 的專案：數字 id 或 `group/project` 路徑；必須在範圍內。
-pub async fn resolve_project(gl: &GitLab, cfg: &Init, reference: &str) -> Result<Project, String> {
+pub async fn resolve_project<H: RepoHost>(gl: &H, cfg: &Init, reference: &str) -> Result<Project, String> {
     let id = if !reference.is_empty() && reference.len() <= 20 && reference.bytes().all(|b| b.is_ascii_digit()) {
         let id: u64 = reference.parse().map_err(|_| "invalid project")?;
         if id == 0 {
@@ -1501,13 +1503,21 @@ pub struct CloneRequest<'a> {
 }
 
 /// 把專案的預設分支交付到 `repo` (處理同 [`run`] 的 MR；沒有 `CONTEXT.md`)。
-pub async fn clone_project(gl: &GitLab, cfg: &Init, env: &Env<'_>, t: &CloneRequest<'_>) -> Result<Cloned, String> {
+pub async fn clone_project<H: RepoHost>(
+    gl: &H,
+    cfg: &Init,
+    env: &Env<'_>,
+    t: &CloneRequest<'_>,
+) -> Result<Cloned, String> {
     if !valid_agent(t.agent) || !crate::push::valid_rel(t.repo) {
         return Err("invalid clone target".into());
     }
     let project = scoped_project(gl, cfg, t.project).await?;
     let branch = git::default_branch(project.default_branch.as_deref())?.to_string();
-    let sha = gl.branch_head(project.id, &branch).await?;
+    let sha = gl
+        .branch_tip(project.id, &branch)
+        .await?
+        .ok_or_else(|| format!("default branch {branch} was not found (is the project empty?)"))?;
     if !git::valid_sha(&sha) {
         return Err("default branch has no valid sha".into());
     }
@@ -1522,12 +1532,12 @@ pub async fn clone_project(gl: &GitLab, cfg: &Init, env: &Env<'_>, t: &CloneRequ
         diff_stat: false,
         open_mrs: None,
     };
-    let d = deliver(cfg, env, &project, t.agent, t.repo, &target).await?;
+    let d = deliver(gl, cfg, env, &project, t.agent, t.repo, &target).await?;
     let mut subs = crate::submodule::Subs::default();
     crate::submodule::deliver_or_skip(gl, cfg, env, &project, t.agent, t.repo, &d, &mut subs).await;
     Ok(Cloned {
         project_id: t.project,
-        project: clean(&project.path_with_namespace, 255, true),
+        project: project.label(),
         branch,
         repo: d.repo,
         head: d.head,

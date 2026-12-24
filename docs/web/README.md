@@ -262,7 +262,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
     - 綁定提出時該鍵的有效值 (套用預設值後)，之後該鍵改變就作廢；其他設定的變更、預設值的寫出不影響
     - 套用或拒絕後刪除
     - 不含 Secret
-- **Secret**：只接受 `anthropic-api-key`、`claude-oauth-token`、`github`、`gitlab-bot-token`，`db-*`、`web-password` 拒絕
+- **Secret**：只接受 `anthropic-api-key`、`claude-oauth-token`、`github`、`gitlab-bot-token`、`github-app-key`，`db-*`、`web-password` 拒絕
     - 私有 registry 的憑證 `registry-<名稱>` 只在新增 registry 時寫入
     - 已設定的也直接覆蓋
     - 不能刪除、不能讀出

@@ -44,7 +44,7 @@ pub fn category_of(event: &str) -> Category {
         | "web_session_suppressed"
         | "web_events_suppressed" => Category::Logins,
         "web_view" | "web_view_suppressed" => Category::Views,
-        "gitlab" | "gitlab_api" | "gitlab_api_dropped" => Category::Gitlab,
+        "gitlab" | "gitlab_api" | "gitlab_api_dropped" | "github_api" | "github_api_dropped" => Category::Gitlab,
         _ => Category::Changes,
     }
 }
@@ -287,7 +287,12 @@ pub(super) fn pending(ctx: &Context) -> OpResult {
         }
     }
     let token = secrets::is_set(&ctx.home, "gitlab-bot-token").map_err(internal)?;
-    push("secret_missing", u64::from(cfg.gitlab.enabled && !token), None);
+    let github = cfg.github.enabled && !crate::github::ready(&ctx.home, &cfg);
+    push(
+        "secret_missing",
+        u64::from(cfg.gitlab.enabled && !token) + u64::from(github),
+        None,
+    );
     let proposed = proposals::valid(&ctx.home, now).map_err(internal)?;
     push(
         "proposals",

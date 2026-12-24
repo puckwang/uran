@@ -1,5 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { GITHUB_TOKEN_URL, gitlabTokenUrl } from "../src/lib/tokens";
+import { GITHUB_APP_URL, GITHUB_TOKEN_URL, gitlabTokenUrl } from "../src/lib/tokens";
+
+describe("GITHUB_APP_URL", () => {
+  it("只帶入 connector 需要的權限，不公開、不用 webhook", () => {
+    const u = new URL(GITHUB_APP_URL);
+    expect(u.origin + u.pathname).toBe("https://github.com/settings/apps/new");
+    expect(Object.fromEntries(u.searchParams)).toEqual({
+      name: "uran",
+      url: "https://github.com",
+      public: "false",
+      webhook_active: "false",
+      metadata: "read",
+      contents: "write",
+      pull_requests: "write",
+      workflows: "write",
+    });
+  });
+});
 
 describe("gitlabTokenUrl", () => {
   it("帶入名稱與說明 (fine-grained：不預選 legacy scope)", () => {

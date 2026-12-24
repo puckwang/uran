@@ -34,7 +34,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
     - 每項不含 `,` 與空白
     - `null`：恢復預設
     - core 再以 `uran config set` 的規則檢查範圍與格式
-- **Secret 名稱**：`anthropic-api-key`、`claude-oauth-token`、`github`、`gitlab-bot-token`
+- **Secret 名稱**：`anthropic-api-key`、`claude-oauth-token`、`github`、`gitlab-bot-token`、`github-app-key`
 - **Secret 值**：1 到 4095 個可見 ASCII 字元，不含空白
     - 錯誤訊息不含值
 - **稽核查詢**：`source`：`host`、`tasks`

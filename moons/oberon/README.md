@@ -1,6 +1,6 @@
 # Oberon
 
-Uran System 的 GitLab connector：唯一持有 GitLab bot token 的元件。
+Uran System 的 GitLab 與 GitHub connector。同一個 image 有三種執行方式：`serve` (GitLab，唯一持有 bot token 的元件)、`serve-github` (GitHub App)、`github-fetch` (一次性下載)。
 
 - **輪詢**：bot 的 To-Do，符合白名單的交給 core 寫入 Task List
     - MR：指定 reviewer、@bot
@@ -14,10 +14,11 @@ Uran System 的 GitLab connector：唯一持有 GitLab bot token 的元件。
     - `approve`、`unapprove`：核准 MR 或撤回
 - **push、create_mr**：推送 bot 的分支、開 MR，見 [push](docs/architecture.md#push)
 - **mr_info**：查詢 MR 的狀態、建立者與檔案數，供 core 檢查相關 MR
-- **github-fetch**：oberon-github 模式：`uran claude add github:…` 時依 commit SHA 取得 github.com 公開 repo 的子目錄，不持有 token，見 [github-fetch](docs/architecture.md#github-fetch)
+- **serve-github**：GitHub 的 clone、push、開 PR，見 [GitHub](docs/architecture.md#github)
+- **github-fetch**：`uran claude add github:…` 時依 commit SHA 取得 github.com 公開 repo 的子目錄，不持有 token，見 [github-fetch](docs/architecture.md#github-fetch)
 - **部署**：Alpine 加 git
     - 非 root、唯讀根檔案系統、`cap_drop: ALL`
-    - 不開 port，只經專用的 egress 連 GitLab
+    - 不開 port，只經各自專用的 egress 連 GitLab 或 GitHub
 
 <!-- -->
 

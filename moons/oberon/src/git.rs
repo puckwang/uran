@@ -1557,8 +1557,13 @@ fn parse_batch(mut out: &[u8], ids: &[String]) -> Option<Vec<Vec<u8>>> {
 
 /// `Authorization: Basic base64("oauth2:<token>")` (GitLab 的 git over HTTPS)。
 pub fn auth_header(token: &str) -> String {
+    basic_header("oauth2", token)
+}
+
+/// `Authorization: Basic` (`<user>:<token>`)
+pub fn basic_header(user: &str, token: &str) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let input = format!("oauth2:{token}");
+    let input = format!("{user}:{token}");
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {

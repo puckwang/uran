@@ -222,7 +222,7 @@ export function outcomeText(o: string): string {
 /** 失敗、封鎖、拒絕 */
 export const isBadOutcome = (o: string) => o === "failed" || o.startsWith("failed:") || o === "blocked" || o.startsWith("deny");
 
-// ---- 主機稽核的 GitLab 操作 (gitlab、gitlab_api、gitlab_api_dropped) ----
+// ---- 主機稽核的 GitLab 操作 (gitlab、gitlab_api、gitlab_api_dropped，與 GitHub 的 github_api、github_api_dropped) ----
 
 const GITLAB_KEYS = ["agent", "op", "task_id", "project", "iid", "kind", "detail", "session", "redacted", "result", "reason", "at", "method", "path", "status", "ms", "count", "source", "via", "actor"];
 
@@ -243,9 +243,9 @@ export function gitlabFields(summary: string): Map<string, string> {
   return out;
 }
 
-export const isGitlabEvent = (e: string) => e === "gitlab" || e === "gitlab_api" || e === "gitlab_api_dropped";
+export const isGitlabEvent = (e: string) => Object.hasOwn(GITLAB_EVENT, e);
 
-const GITLAB_EVENT: Record<string, string> = { gitlab: "GitLab 操作", gitlab_api: "GitLab API", gitlab_api_dropped: "GitLab API (略過)" };
+const GITLAB_EVENT: Record<string, string> = { gitlab: "GitLab 操作", gitlab_api: "GitLab API", gitlab_api_dropped: "GitLab API (略過)", github_api: "GitHub API", github_api_dropped: "GitHub API (略過)" };
 export const gitlabEventText = (e: string) => (Object.hasOwn(GITLAB_EVENT, e) ? GITLAB_EVENT[e]! : clean(e));
 
 const GITLAB_RESULT: Record<string, Label> = {

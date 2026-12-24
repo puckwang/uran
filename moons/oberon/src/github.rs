@@ -1,7 +1,7 @@
-//! GitHub connector (`oberon-github` 容器)：以 commit SHA 取得公開 repo 的一個子目錄，寫到輸出目錄。
+//! `github-fetch` (一次性容器)：以 commit SHA 取得公開 repo 的一個子目錄，寫到輸出目錄。
 //!
-//! - 不持有任何 token；只經 egress-github 連 `github.com` (Squid 白名單只有這個 host)
-//! - core 以 `compose run --rm oberon-github github-fetch <owner>/<repo>@<sha>[/<path>]` 執行，每次一個容器
+//! - 不持有任何 token；只經 egress-github-fetch 連 `github.com` (Squid 白名單只有這個 host)
+//! - core 以 `compose run --rm github-fetch <owner>/<repo>@<sha>[/<path>]` 執行，每次一個容器
 //! - 只寫出一般檔案 (保留可執行位元)：symlink、submodule、非 UTF-8 或不安全的路徑、大小寫衝突、超過上限一律整個拒絕
 //! - 內容不檢查 (skill、rule、plugin 由 core 列出並經使用者確認才寫入 Claude 設定)
 
