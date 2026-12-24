@@ -1558,21 +1558,27 @@ mod tests {
     /// 開始與送出每分鐘 20 次 (另一個類別，不影響其他寫入)
     #[test]
     fn turns_are_rate_limited_separately() {
-        let (_t, c) = ctx();
-        let limiter = Limiter::default();
-        for _ in 0..20 {
-            let v = call_with(&c, &limiter, "chats.start", json!({"agent": "ghost", "text": "x"}));
-            assert!(!err(&v).contains("too many"));
+        let minute = || crate::time::now_ms().div_euclid(60_000);
+        // 上限以整分鐘計：測試剛好跨過時重來
+        for _ in 0..3 {
+            let (_t, c) = ctx();
+            let limiter = Limiter::default();
+            let idle = chat_in(&c, "idle");
+            let start = minute();
+            for _ in 0..20 {
+                let v = call_with(&c, &limiter, "chats.start", json!({"agent": "ghost", "text": "x"}));
+                assert!(!err(&v).contains("too many"));
+            }
+            let v = call_with(&c, &limiter, "chats.send", json!({"id": idle, "text": "x"}));
+            if minute() != start {
+                continue;
+            }
+            assert!(err(&v).contains("too many requests"));
+            let v = call_with(&c, &limiter, "chats.close", json!({"id": chat_in(&c, "idle")}));
+            assert_eq!(v["ok"], true, "{v}");
+            return;
         }
-        let v = call_with(
-            &c,
-            &limiter,
-            "chats.send",
-            json!({"id": chat_in(&c, "idle"), "text": "x"}),
-        );
-        assert!(err(&v).contains("too many requests"));
-        let v = call_with(&c, &limiter, "chats.close", json!({"id": chat_in(&c, "idle")}));
-        assert_eq!(v["ok"], true, "{v}");
+        panic!("the minute changed during every attempt");
     }
 
     #[test]
