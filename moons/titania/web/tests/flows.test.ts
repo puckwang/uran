@@ -4,6 +4,7 @@ import flowsRs from "../../../../core/src/flows.rs?raw";
 import protoRs from "../../proto/src/flows.rs?raw";
 import type { ChatView, FlowDef, FlowRunDetail } from "../src/api/types";
 import { flowsWaiting, withRuns } from "../src/components/NavChats";
+import type { ChatGroup } from "../src/lib/chat";
 import { noticeLines } from "../src/lib/chat";
 import { addNode, bounds, cardNodes, checkBody, checkFlow, checkLabel, commandOf, connect, cut, defBody, END, endAt, flowChoices, flowCommand, hit, lastResult, lines, MAX_DO, MAX_EDGES, MAX_LABEL, MAX_NODES, MAX_OUTCOMES, MAX_POS, MAX_RUNS, MAX_SEATS, MAX_TEXT, needsYou, NODE_H, NODE_W, patchNode, removeNode, snap, summary, template, TEMPLATES, waiting, walked } from "../src/lib/flows";
 import { errorText, noticeText } from "../src/lib/coreText";
@@ -208,7 +209,13 @@ describe("在對話中", () => {
     const run = (id: number, status: string, chat: string | null, updated_ms: number, asks: string | null = null) => ({ id, flow: 1, name: "f", text: "t", status, created_ms: 1, updated_ms, chat, asks });
     const chat = (id: string, updated_ms: number) => ({ id, state: "idle", updated_ms }) as unknown as ChatView;
     const runs = [run(1, "running", "a", 9), run(2, "running", null, 5), run(3, "waiting", null, 1), run(4, "running", "gone", 0), run(5, "running", "b", 9, "s")];
-    expect(withRuns([chat("a", 8), chat("b", 3)], runs).map((x) => x.id)).toEqual([3, "a", 2, "b", 4]);
+    const list = (groups: ChatGroup<ChatView>[]) => withRuns(groups, runs).map((x) => ("threads" in x ? x.chat.id : x.id));
+    expect(list([{ chat: chat("a", 8), threads: [] }, { chat: chat("b", 3), threads: [] }])).toEqual([3, "a", 2, "b", 4]);
+    // 收在主對話底下的 Thread 也算列出；流程不插進一組的中間，也不排在等你的那組前面
+    expect(list([{ chat: chat("a", 2), threads: [{ chat: { ...chat("b", 1), state: "waiting" }, level: 1 }] }])).toEqual([3, "a", 2, 4]);
+    // 依整組最近的活動排
+    expect(list([{ chat: chat("a", 2), threads: [{ chat: chat("b", 8), level: 1 }] }])).toEqual([3, "a", 2, 4]);
+    expect(list([{ chat: chat("a", 2), threads: [{ chat: chat("b", 4), level: 1 }] }])).toEqual([3, 2, "a", 4]);
     expect([...flowsWaiting(runs)]).toEqual(["b"]);
   });
 

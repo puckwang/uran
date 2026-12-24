@@ -71,9 +71,6 @@ export const chatSideWidth = prefStore<number>("uran.chats.side", (raw) => parse
 /** 對話頁右側的 Thread 面板：你收起 (`hidden`)、打開 (`shown`)；沒選過為 `auto` (有 Thread 等你處理時才打開) (docs/web/threads.md#對話頁) */
 export const threadBoardShown = prefStore<string>("uran.chats.threads", (raw) => (raw === "hidden" || raw === "shown" ? raw : "auto"));
 
-/** 左側導覽的對話清單：是否列出 Thread (子 Session) */
-export const navThreadsShown = prefStore<string>("uran.nav.threads", (raw) => (raw === "shown" ? "shown" : "hidden"));
-
 /** 左側導覽的對話清單：只列這個 Agent 的 (空字串為全部) */
 export const navAgentFilter = prefStore<string>("uran.nav.agent", (raw) => (raw && /^[a-z][a-z0-9-]{0,31}$/.test(raw) ? raw : ""));
 

@@ -26,6 +26,8 @@
 ### Changed
 - 改設定後只重啟必要的部分：多數設定 (`gitlab.*`、`github.*`、Secret 的值、登入時限、agent 容器的資源與套件、資料庫) 由執行中的 core daemon 直接換上，不中斷對話、Thread 與任務。connector 的開關與網址、WebUI 的開關與網址、`workspace`、`engine` 與換版仍要重啟；WebUI 分成「套用」與「套用並重啟」
 - 開關資料庫、GitLab 或 GitHub connector 時，不再重建其他服務：agent 的對外連線不中斷，WebUI 不登出
+- WebUI 的對話清單依層級縮排 Thread，看得出誰開了誰
+- WebUI 左側清單的 Thread 收在主對話底下：滑鼠移到主對話的頭像時，頭像變成展開、收合的開關 (觸控直接點頭像)。篩選的「顯示 Thread」因此移除
 - WebUI 設定：選到會降低防護的值時，欄位下方直接顯示後果，改回來就消失
 - WebUI 的 Agent 頁：「關掉的內建 tool」改成「可用的內建 tool」，勾選代表可以用；設定檔仍存 `disabled_tools`
 - WebUI 的核准與拒絕按鈕在總覽、看全文與回覆的對話框也用中性色，高風險的核准為紅框，與核准頁相同

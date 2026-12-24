@@ -67,6 +67,8 @@ import {
   TRUNCATED_MARK,
   visibleFrom,
   WINDOW,
+  groupOpen,
+  levelClass,
   nestThreads,
   type ChatGroup,
   type Item,
@@ -103,11 +105,11 @@ import { isNarrow, useNarrow, useTight } from "../lib/viewport";
 const WIDTH_LABEL: Record<ChatWidth, string> = { narrow: "窄", normal: "標準", wide: "寬", full: "全寬" };
 const WIDTH_ICON: Record<ChatWidth, IconName> = { narrow: "shrink", normal: "doc", wide: "expand", full: "expand" };
 
-/** 清單的一列：標題、狀態 · Agent · 來源 · 最後活動 */
-function ChatRow({ c, on, now, threads, fold, nested = false }: { c: ChatView; on: boolean; now: number; threads: number; fold?: ReactNode; nested?: boolean }) {
+/** 清單的一列：標題、狀態 · Agent · 來源 · 最後活動。level：縮排在主對話底下的第幾層 Thread (0 為不縮排) */
+function ChatRow({ c, on, now, threads, fold, level = 0 }: { c: ChatView; on: boolean; now: number; threads: number; fold?: ReactNode; level?: number }) {
   const l = chatLabel(c.state);
   return (
-    <li className={nested ? "ch-nested" : undefined}>
+    <li className={level > 0 ? levelClass("ch-nested", level) : undefined}>
       {fold}
       <a href={href({ page: "chats", id: c.id })} className={on ? "ch-row on" : "ch-row"} aria-current={on ? "page" : undefined}>
         <ChatAvatar agent={c.agent} threads={threads} ring={chatRing(c.state)} progress={planFraction(c.plan)} />
@@ -122,7 +124,7 @@ function ChatRow({ c, on, now, threads, fold, nested = false }: { c: ChatView; o
           {c.origin === "auto" && <span>· Auto</span>}
           {c.origin === "flow" && <span>· 流程</span>}
           {threads > 0 && <span>· {threads} 段 Thread</span>}
-          {(c.parent ?? null) !== null && !nested && <span>· Thread</span>}
+          {(c.parent ?? null) !== null && (level > 0 ? <span className="sr-only">第 {level} 層 Thread</span> : <span>· Thread</span>)}
           {c.task_id !== null && <span>· #{c.task_id}</span>}
           <span>· <When ts={c.updated_ms} now={now} /></span>
         </span>
@@ -135,7 +137,7 @@ function ChatRow({ c, on, now, threads, fold, nested = false }: { c: ChatView; o
 /** 一組：對話與縮排在底下的 Thread。預設收合；開啟的是這組的對話，或有 Thread 等你回答時展開 */
 function ChatGroupRows({ group, id, now, threads }: { group: ChatGroup<ChatView>; id: string | null; now: number; threads: number }) {
   const { chat, threads: rows } = group;
-  const auto = chat.id === id || rows.some((t) => t.id === id || t.state === "waiting");
+  const auto = chat.id === id || rows.some((t) => t.chat.id === id || t.chat.state === "waiting");
   const [pref, setPref] = useState<boolean | null>(null);
   const open = pref ?? auto;
   const fold =
@@ -147,7 +149,7 @@ function ChatGroupRows({ group, id, now, threads }: { group: ChatGroup<ChatView>
   return (
     <>
       <ChatRow c={chat} on={chat.id === id} now={now} threads={threads} fold={fold} />
-      {open && rows.map((t) => <ChatRow key={t.id} c={t} on={t.id === id} now={now} threads={0} nested />)}
+      {open && rows.map((t) => <ChatRow key={t.chat.id} c={t.chat} on={t.chat.id === id} now={now} threads={0} level={t.level} />)}
     </>
   );
 }
@@ -235,7 +237,7 @@ function NewChatPage({ agent }: { agent: string | null }) {
   );
 }
 
-/** 全部對話 (#/chats)：放大顯示的對話清單。未封存與已封存 (預設收合) 兩群；依 Agent 篩選、搜尋標題；Thread 縮排在主對話底下 */
+/** 全部對話 (#/chats)：放大顯示的對話清單。未封存與已封存 (預設收合) 兩群；依 Agent 篩選、搜尋標題；Thread 依層級縮排在開它的對話底下 */
 function AllChats() {
   const list = useApi<ChatList>("/api/chats?status=all", { ...POLL, keep: true });
   const [agent, setAgent] = useState("");
@@ -250,8 +252,8 @@ function AllChats() {
   // 等你回答的 (含 Thread 在等的主對話) 排在最前：鈴鐺的「回答」連到這裡
   const waits = threadsWaiting(rows);
   const groups = waitingFirst(nestThreads(rows), (g) => g.chat.state === "waiting" || waits.has(g.chat.id));
-  const open = groups.filter((g) => g.chat.state !== "closed");
-  const archived = groups.filter((g) => g.chat.state === "closed");
+  const open = groups.filter(groupOpen);
+  const archived = groups.filter((g) => !groupOpen(g));
   // 相對時間每分鐘前進
   useTick(TICK_MS);
   const now = Date.now();

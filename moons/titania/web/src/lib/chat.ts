@@ -738,15 +738,15 @@ export function stepSideWidth(width: number, key: string): number | null {
   }
 }
 
-/** 清單的一組：對話與縮排收在它底下的 Thread (依清單原本的順序) */
+/** 清單的一組：對話與縮排收在它底下的 Thread，每段緊接在開它的那段之後；`level` 從 1 開始 (同一層依清單原本的順序) */
 export interface ChatGroup<T> {
   chat: T;
-  threads: T[];
+  threads: { chat: T; level: number }[];
 }
 
 /**
- * 把 Thread 收到主對話底下：主對話在清單上時，它的 Thread (含下層的) 移到最上層的主對話底下 (保留原本的相對順序)；
- * 主對話不在清單上 (已封存、被篩掉) 的 Thread 留在原位
+ * 把 Thread 收到開它的對話底下：上一層在清單上時移到它底下，下層的再往下一層；
+ * 上一層不在清單上 (已封存、被篩掉) 的 Thread 留在原位
  */
 export function nestThreads<T extends { id: string; parent?: string | null }>(rows: T[]): ChatGroup<T>[] {
   const by = new Map(rows.map((r) => [r.id, r]));
@@ -760,16 +760,21 @@ export function nestThreads<T extends { id: string; parent?: string | null }>(ro
     }
     return r;
   };
-  const groups = new Map<string, ChatGroup<T>>();
-  const under: [string, T][] = [];
+  const tops: T[] = [];
+  const under = new Map<string, T[]>();
   for (const r of rows) {
-    const top = topOf(r);
-    if (top === r) groups.set(r.id, { chat: r, threads: [] });
-    else under.push([top.id, r]);
+    if (topOf(r) === r) tops.push(r);
+    else under.set(r.parent!, [...(under.get(r.parent!) ?? []), r]);
   }
-  for (const [id, r] of under) groups.get(id)?.threads.push(r);
-  return [...groups.values()];
+  const below = (id: string, level: number): ChatGroup<T>["threads"] => (under.get(id) ?? []).flatMap((chat) => [{ chat, level }, ...below(chat.id, level + 1)]);
+  return tops.map((chat) => ({ chat, threads: below(chat.id, 1) }));
 }
+
+/** 一組放在未封存：對話本身或任何一段 Thread 還沒封存 (主對話封存時，回合中的 Thread 會留到結束，期間可能等你回答) */
+export const groupOpen = (g: ChatGroup<{ state: string }>): boolean => g.chat.state !== "closed" || g.threads.some((t) => t.chat.state !== "closed");
+
+/** 縮排的 class：第 1 層只有 `base`，更下層另加 `lv2`、`lv3` (層數最多 3) */
+export const levelClass = (base: string, level: number): string => (level < 2 ? base : `${base} lv${Math.min(level, 3)}`);
 
 /** Thread 通知的狀態：Thread 進入的狀態，或 `approval` (請求主對話代為核准) */
 export type WakeState = "waiting" | "review" | "idle" | "failed" | "approval";
