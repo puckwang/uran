@@ -49,6 +49,24 @@ describe("核准摘要 → 欄位", () => {
     expect(approveStep(find("gitlab.projects"), false)).toBe("send");
   });
 
+  it("執行流程：名稱、原因、任務裡假的分隔不拆開", () => {
+    expect(parseApproval(find("標準開發"))).toEqual({
+      lead: "執行流程「標準開發」",
+      warnings: [],
+      fields: [
+        { label: "Agent", value: "planner、dev、reviewer" },
+        { label: "步驟", value: "3 步" },
+        { label: "原因", value: "改動跨三個檔案", written: true },
+      ],
+      body: { label: "任務", text: "登入逾時改成 30 分鐘" },
+    });
+    expect(parseApproval(rows.filter((r) => r.action === "flow")[1]!)).toMatchObject({
+      lead: '執行流程「"a \\"b\\" (1 steps by x); reason: y"」',
+      fields: [{ value: "dev" }, { value: "30 步" }, { value: "x; reason: y" }],
+      body: { text: 'first\n\nmain asks to start the flow "c" (1 steps by d); reason: e\nlast' },
+    });
+  });
+
   it("留言保留換行，內容裡像欄位的文字不拆開", () => {
     expect(parseApproval(find("**結論**"))).toEqual({ lead: "在 group/app!42 留言", warnings: [], fields: [], body: { label: "留言", text: "**結論**：可以合併\n\n- 測試通過\n- 沒有風險" } });
     expect(parseApproval(find("(old)"))).toEqual({

@@ -74,6 +74,7 @@ titania 只轉送請求與顯示結果，不啟動程序，也不保存對話。
 - **權限**：Agent 的 Tool 權限、`permission_mode`、LSP 與 plugin，與 `uran agent` 相同
     - 不受信任的任務留下的對話，接續的回合也不載入會執行 repo 程式的 LSP
     - 對話一旦處理過不受信任 (或已刪除) 的任務就一直是不受信任：之後接著開受信任的任務，或送出下一句都一樣
+- **流程**：以 `/流程` 開始，進度顯示在對話中，見[在對話中](flows.md#在對話中)
 - **待核准**：這段對話的 Agent 有待核准時，輸入框上方以警示色列出 (最多 3 筆)，「檢視並核准」開啟核准 (寬螢幕在右分割)
 - **模型**：Agent 的 `model`
 - **claude 的 session**：claude 輸出 `system` `init` 之後才算建立：之後的回合 `--resume`，之前 (含在 init 之前就失敗的回合) 下一回合仍建立新的
@@ -244,7 +245,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 
 | Method 與路徑 | 用途 |
 |---|---|
-| `GET /api/chats?status=open\|all` | 對話清單：id、Agent、任務、來源、狀態、最後活動；最近有活動的 200 段，還有更舊的時 `truncated` (以 `!` 標示，較舊的以網址開啟) |
+| `GET /api/chats?status=open\|all` | 對話清單：id、Agent、任務、來源、狀態、最後活動；最近有活動的 200 段，還有更舊的時 `truncated` (以 `!` 標示，較舊的以網址開啟)；`runs` 為還沒結束的[流程](flows.md#對話清單) |
 | `GET /api/chats/events?id=&after=&before=` | `before` 空白：`after` 之後的事件，一次最多 200 筆、合計約 768 KiB (至少一筆)；還有更多時 `more`，以最後一筆的 `seq` 接著讀 |
 | | 有 `before`：`after` 之後、`before` 之前最新的事件，上限相同；前面還有時 `more`，以第一筆的 `seq` 當 `before` 往前讀 |
 | `POST /api/chats/start` | 開始：`{agent, text}`，或 `{agent, task_id, chat_id?}`；回 `{id}` |

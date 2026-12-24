@@ -2270,6 +2270,7 @@ pub fn view(c: &Chat) -> ChatView {
         model: c.model.clone().or_else(|| c.turn_model.clone()),
         effort: c.turn_effort.clone(),
         quota_wait: None,
+        flow: None,
         report: c.report.as_ref().map(|r| uran_web_proto::chats::ReportView {
             status: r.status.clone(),
             summary: mask().field(&r.summary),

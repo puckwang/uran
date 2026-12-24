@@ -3764,6 +3764,15 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             };
             super::flows::tool(store, home, &env.config(), &from, req.args)
         }
+        // 列出流程，或提出開始一個 (使用者核准後由 uran 開始)
+        "start_flow" => {
+            let from = super::threads::Origin {
+                agent,
+                session: &req.session,
+                source: req.source.as_deref(),
+            };
+            super::flows::propose(store, env, &from, req.args)
+        }
         // Agent 發的通知 (commands/notify.rs)
         "notify_user" => {
             let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
@@ -3947,7 +3956,10 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 .config_or("")
                 .is_ok_and(|c| c.agents.get(agent).is_some_and(crate::agents::AgentEntry::notifies));
             let flow = super::flows::available(store, agent, &req.session);
-            Ok(json!({"modes": modes, "peers": peers, "handoff": handoff, "notify": notify, "flow": flow}))
+            let flows = super::flows::startable(store, agent, &req.session);
+            Ok(
+                json!({"modes": modes, "peers": peers, "handoff": handoff, "notify": notify, "flow": flow, "flows": flows}),
+            )
         }
         "list_agents" => {
             let _: NoArgs = args(req.args)?;
@@ -4250,6 +4262,8 @@ pub const COMPONENT_ACTION: &str = "component";
 pub const FORWARD_ACTION: &str = "forward";
 /// `propose_setting` 的核准 (detail：JSON，見 [`super::uran_skill`])；一律由使用者決定
 pub const SETTING_ACTION: &str = "setting";
+/// `start_flow` 的核准 (detail：JSON，見 [`super::flows`])；一律由使用者決定
+pub const FLOW_ACTION: &str = "flow";
 /// `request_approval` 的核准：只代表使用者同意，不執行任何操作 (沒有任何 op 以它為憑據)
 pub const ASK_ACTION: &str = "ask";
 /// 相關 MR、套件請求的原因、提問的字元數上限

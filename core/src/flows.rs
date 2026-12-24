@@ -622,9 +622,13 @@ pub struct RunRow {
     pub status: String,
     pub created_ms: i64,
     pub updated_ms: i64,
+    /// 從哪段對話開始的
+    pub chat: Option<String>,
+    /// 由哪個 Agent 提出 (使用者核准後開始)；使用者自己開始的為 None
+    pub agent: Option<String>,
 }
 
-const RUN_COLS: &str = "id, flow, name, text, status, created_ms, updated_ms";
+const RUN_COLS: &str = "id, flow, name, text, status, created_ms, updated_ms, chat, agent";
 
 fn run_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RunRow> {
     Ok(RunRow {
@@ -635,6 +639,8 @@ fn run_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RunRow> {
         status: r.get(4)?,
         created_ms: r.get(5)?,
         updated_ms: r.get(6)?,
+        chat: r.get(7)?,
+        agent: r.get(8)?,
     })
 }
 
@@ -724,8 +730,8 @@ impl Store {
 
     // ------------------------------------------------------------ 執行
 
-    /// 開始一次執行，並刪除較舊的已結束執行
-    pub fn flow_run_add(&self, f: &Flow, text: &str) -> Result<i64> {
+    /// 開始一次執行，並刪除較舊的已結束執行。`chat`：從哪段對話開始；`agent`：由哪個 Agent 提出
+    pub fn flow_run_add(&self, f: &Flow, text: &str, chat: Option<&str>, agent: Option<&str>) -> Result<i64> {
         let now = time::now_ms();
         let run = Run::new(f.def.clone(), now);
         self.immediate(|| {
@@ -744,9 +750,9 @@ impl Store {
             }
             self.conn
                 .execute(
-                    "INSERT INTO flow_runs (flow, name, text, status, state, created_ms, updated_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-                    params![f.id, f.name, text, run.status().as_str(), json(&run)?, now],
+                    "INSERT INTO flow_runs (flow, name, text, status, state, created_ms, updated_ms, chat, agent)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8)",
+                    params![f.id, f.name, text, run.status().as_str(), json(&run)?, now, chat, agent],
                 )
                 .map_err(|e| self.db(e))?;
             let id = self.conn.last_insert_rowid();
@@ -780,7 +786,7 @@ impl Store {
             .query_row(
                 &format!("SELECT {RUN_COLS}, state FROM flow_runs WHERE id = ?1"),
                 [id],
-                |r| Ok((run_row(r)?, parse(&r.get::<_, String>(7)?)?)),
+                |r| Ok((run_row(r)?, parse(&r.get::<_, String>(9)?)?)),
             )
             .optional()
             .map_err(|e| self.db(e))

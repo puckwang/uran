@@ -1,7 +1,8 @@
 // 流程頁的資料 (docs/web/flows.md)：範本、檢查 (同 proto 的 flows.rs，以伺服器為準)、修改、畫布的位置與連線。
 
-import type { FlowDef, FlowEdge, FlowNode, FlowRunDetail, FlowStep } from "../api/types";
+import type { FlowBrief, FlowDef, FlowEdge, FlowNode, FlowRun, FlowRunDetail, FlowStep } from "../api/types";
 import type { Tone } from "../components/ui";
+import { errorText } from "./coreText";
 import { checkText, nfc, utf8Bytes, type Check } from "./validate";
 
 /** proto 的 flows.rs */
@@ -372,4 +373,77 @@ export function waiting(r: FlowRunDetail): string[] {
 /** 走過的連線 (`from>to`) */
 export function walked(r: FlowRunDetail): Set<string> {
   return new Set([...r.steps.flatMap((s) => s.from.map((f) => `${f}>${s.node}`)), ...r.ended.map((f) => `${f}>${END}`)]);
+}
+
+// ---------------------------------------------------------------- 對話
+
+/** 在等你：等你確認、到上限、失敗、停住，或步驟在等你回答權限詢問 */
+export const runNeedsYou = (r: FlowRun): boolean => ["waiting", "limit", "failed", "stuck"].includes(r.status) || (r.asks ?? null) !== null;
+
+/** 進度卡的步驟：走過的依第一次走到的順序，其餘照流程的順序 */
+export function cardNodes(r: FlowRunDetail): FlowNode[] {
+  const seen = [...new Set(r.steps.map((s) => s.node))];
+  const at = (n: FlowNode) => (seen.includes(n.id) ? seen.indexOf(n.id) : seen.length);
+  return [...r.def.nodes].sort((a, b) => at(a) - at(b));
+}
+
+/** 一行的摘要：失敗的原因，或結果的第一行 */
+export function summary(s: FlowStep): string {
+  const bad = s.seats.find((x) => x.error !== null)?.error;
+  if (s.state === "failed" && bad) return errorText(bad) ?? bad;
+  if (s.seats.length > 1) return "";
+  const text = s.seats.length === 0 ? s.note : s.seats[0]!.text;
+  return text.trim().split(/[\r\n]/, 1)[0]!;
+}
+
+/** 最後做完的 Agent 步驟的結果；只有一行的已經在步驟那行 */
+export function lastResult(r: FlowRunDetail): string | null {
+  const s = r.steps.filter((x) => x.state === "done" && x.seats.length > 0).at(-1);
+  if (!s) return null;
+  const text = s.seats.length === 1 ? s.seats[0]!.text.trim() : s.seats.map((x) => `${x.agent}：${x.text.trim()}`).join("\n\n");
+  return text.includes("\n") ? text : null;
+}
+
+const COMMAND = /^\/(?:流程|flow)(?:\s+|$)/;
+
+/** 選了流程後輸入框的內容，接著寫任務 */
+export const commandOf = (name: string): string => `/流程 ${name} `;
+
+const same = (s: string) => s.normalize("NFC");
+/** 指令指到的流程：名稱最長的一個，後面是空白或結尾 */
+function named(rest: string, flows: readonly FlowBrief[]): FlowBrief[] {
+  const hits = flows.filter((f) => rest === same(f.name) || (rest.startsWith(same(f.name)) && /^\s/.test(rest.slice(same(f.name).length))));
+  const max = Math.max(0, ...hits.map((f) => f.name.length));
+  return hits.filter((f) => f.name.length === max);
+}
+
+export type FlowCommand = { flow: FlowBrief; text: string } | { error: string };
+
+/** `/流程 <名稱> <任務>` (或 `/flow`)；不是這個指令時為 null，照一般訊息送出 */
+export function flowCommand(input: string, flows: readonly FlowBrief[]): FlowCommand | null {
+  const s = same(input).trim();
+  const m = COMMAND.exec(s);
+  if (!m) return null;
+  const rest = s.slice(m[0].length);
+  const hits = named(rest, flows);
+  if (hits.length > 1) return { error: "有同名的流程，請到流程頁執行" };
+  const flow = hits[0];
+  if (!flow) return { error: flows.length === 0 ? "還沒有流程，先到流程頁新增" : rest === "" ? "寫下流程的名稱與任務" : "找不到這個流程" };
+  const text = rest.slice(same(flow.name).length).trim();
+  if (text === "") return { error: "寫下任務" };
+  const bad = checkBody(text, MAX_TEXT);
+  return bad ? { error: bad } : { flow, text };
+}
+
+/** 輸入時列出的流程：打了 `/`、指令的開頭，或還沒寫完的名稱 */
+export function flowChoices(input: string, flows: readonly FlowBrief[]): FlowBrief[] {
+  const s = same(input);
+  if (!s.startsWith("/") || s.includes("\n")) return [];
+  const m = COMMAND.exec(s);
+  const word = m ? s.slice(m[0].length) : s.slice(1);
+  if (m && named(word, flows).length > 0 && word !== word.trimEnd()) return [];
+  if (!m && ["流程", "flow"].some((c) => c.startsWith(word))) return [...flows];
+  const w = word.trim().toLowerCase();
+  // 不是這個指令 (例：Claude 的 `/init`)：只列名稱以它開頭的，不搶走 Enter
+  return flows.filter((f) => (m ? same(f.name).toLowerCase().includes(w) : same(f.name).toLowerCase().startsWith(w)));
 }
