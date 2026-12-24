@@ -21,7 +21,7 @@ uran start
     - 核准頁標為高風險。主對話不能代核准
     - `github.public_repos = "allow"` 關閉這項核准，改照私有 repo 的規則
     - 每次寫入前重查 repo 是否公開；查不到時視為公開
-- **套用**：改 `github.*` 或私鑰後執行 `uran start`
+- **套用**：改 `github.*` 或私鑰後執行 `uran start`；只有 `github.enabled`、`github.app_id` 與私鑰會重啟 core daemon
 - `uran status` 的 `github:` 一行：App ID、範圍的數量、公開 repo 的規則與關閉的操作
 
 ## 建立 GitHub App

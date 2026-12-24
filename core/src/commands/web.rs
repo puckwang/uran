@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -447,8 +447,8 @@ pub fn status_line(ctx: &Context, daemon: Option<u32>) -> Option<String> {
     })
 }
 
-/// daemon 的 WebUI：轉送與控制通道 (不返回)。前置條件不符或 port 綁不到時記錄原因後返回。
-pub fn serve_daemon(ctx: &Context, secrets: &[String]) {
+/// daemon 的 WebUI：轉送與控制通道 (不返回)。`mask` 跨通道的重新連線共用：之後寫入的秘密一直遮蔽到 daemon 結束。前置條件不符或 port 綁不到時記錄原因後返回。
+pub fn serve_daemon(ctx: &Context, mask: &Masker) {
     let started = prepare(ctx).and_then(|web| {
         let Some(web) = web else { return Ok(None) };
         let listeners = listen(web.port).map_err(|e| {
@@ -503,14 +503,12 @@ pub fn serve_daemon(ctx: &Context, secrets: &[String]) {
         }
     };
     let active = Arc::new(AtomicUsize::new(0));
-    // 跨通道的重新連線共用：之後在網頁寫入的秘密一直遮蔽到 daemon 結束
-    let mask = Masker::new(secrets);
     std::thread::scope(|scope| {
         for l in listeners {
             let (active, make) = (&active, &make);
             scope.spawn(move || forward::serve_counted(l, forward::MAX_CONNECTIONS, active, make));
         }
-        let (web, mask) = (&web, &mask);
+        let web = &web;
         scope.spawn(move || daemon::reconnect_forever("titania", || session(ctx, web, mask)));
     });
 }
@@ -521,6 +519,9 @@ pub fn pipe_args() -> [&'static str; 5] {
 }
 
 fn session(ctx: &Context, web: &Web, mask: &Masker) -> Result<()> {
+    TITANIA.begin();
+    // 執行中可能換過密碼與登入的時限；帳號、port 與網域要重啟才會變
+    let web = &refreshed(ctx, web)?;
     check_label(ctx)?;
     // 自備憑證優先 (prepare 已確認不是 localhost、*.localhost 時一定有)；titania 再驗證 SAN 與私鑰配對
     let custom = tls::custom_web(&ctx.home)?;
@@ -539,7 +540,14 @@ fn session(ctx: &Context, web: &Web, mask: &Masker) -> Result<()> {
         tls::web_renew_at_ms(&ctx.home)
     };
     let init = init_line(web, cert_pem, key_pem);
-    let child = daemon::spawn_control(ctx, CONTAINER, PROGRAM)?;
+    let mut child = daemon::spawn_control(ctx, CONTAINER, PROGRAM)?;
+    if !TITANIA.attach(child.id()) {
+        // 開始連線之後設定換過：不以舊的設定連線
+        TITANIA.detach();
+        let _ = child.kill();
+        let _ = child.wait();
+        return Ok(());
+    }
     serve_control(ctx, mask, child, &init, renew_at)
 }
 
@@ -553,6 +561,24 @@ fn serve_control(
 ) -> Result<()> {
     let limiter = Limiter::default();
     channel_until(child, init, &|line| handle(ctx, mask, &limiter, line), until_ms)
+}
+
+/// 執行中換設定時結束與 titania 的連線，重新連線時送出新的 init
+pub(super) static TITANIA: super::reload::Reconnect = super::reload::Reconnect::new();
+
+/// 重新連線時的 `web`：密碼由檔案重讀，時限是目前套用的
+fn refreshed(ctx: &Context, web: &Web) -> Result<Web> {
+    let hash = secrets::get(&ctx.home, PASSWORD_SECRET)?.ok_or_else(|| Error::new("the WebUI password is not set"))?;
+    check_hash(&hash).map_err(|why| Error::new(format!("{PASSWORD_SECRET}: {why} (uran web passwd)")))?;
+    let now = ctx.applied();
+    Ok(Web {
+        user: web.user.clone(),
+        password_hash: hash,
+        port: web.port,
+        hostname: web.hostname.clone(),
+        idle_minutes: now.web.idle_minutes,
+        max_hours: now.web.max_hours,
+    })
 }
 
 pub fn init_line(web: &Web, cert_pem: String, key_pem: String) -> String {
@@ -630,6 +656,7 @@ fn channel_checked(
         drop(done);
         res
     });
+    TITANIA.detach();
     let _ = child.kill();
     let _ = child.wait();
     if renewed.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1536,14 +1563,10 @@ pub(super) fn write_lock(
 }
 
 /// daemon 的 ctx.cfg 是啟動時的設定：以新設定建立 (共用 daemon 已偵測的容器引擎)。
-/// 只沿用已偵測的引擎 (serve_daemon 啟動時偵測)；這裡不重新偵測 (測試不會碰到真實的引擎)
+/// 只沿用已偵測的引擎 (serve_daemon 啟動時偵測；compose 變數是目前套用的，見 [`Context::applied`])；這裡不重新偵測 (測試不會碰到真實的引擎)
 pub(super) fn fresh(ctx: &Context, cfg: Config) -> Context {
-    let fresh = Context {
-        home: ctx.home.clone(),
-        cfg,
-        engine: OnceLock::new(),
-    };
-    if let Some(e) = ctx.engine.get().cloned() {
+    let fresh = Context::with(ctx.home.clone(), cfg);
+    if let Some(e) = ctx.applied_engine() {
         let _ = fresh.engine.set(e);
     }
     fresh
@@ -5218,7 +5241,7 @@ mod tests {
         let (_t, mut c) = ctx();
         let pid = std::process::id();
         c.cfg.web.enabled = false;
-        serve_daemon(&c, &[]);
+        serve_daemon(&c, &Masker::new(&[]));
         assert_eq!((failure(&c, pid), status_line(&c, Some(pid))), (None, None), "disabled");
         c.cfg.web.enabled = true;
         assert!(status_line(&c, Some(pid)).unwrap().contains("no report"));
@@ -5229,7 +5252,7 @@ mod tests {
         assert!(line.contains("until the core daemon restarts"), "{line}");
         std::fs::remove_file(&stamp).unwrap();
         assert!(!crate::secrets::is_set(&c.home, PASSWORD_SECRET).unwrap());
-        serve_daemon(&c, &[]);
+        serve_daemon(&c, &Masker::new(&[]));
         let line = status_line(&c, Some(pid)).unwrap();
         assert!(line.starts_with("webui: NOT running: no password is set"), "{line}");
         assert_eq!(failure(&c, pid + 1), None, "written by another daemon");

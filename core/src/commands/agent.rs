@@ -504,7 +504,7 @@ pub fn run(ctx: &mut Context, name: Option<&str>, program: Program, args: &[OsSt
     let remote = program == Program::Remote;
     if remote {
         // 舊版的 daemon 不認得遠端 session (條款風險的檢查、停止留下的 server、閒置的判斷)
-        if daemon::restart_if_changed(ctx)? {
+        if daemon::restart_if_changed(ctx, true)? {
             return Err(Error::new(
                 "--remote needs the current core daemon; run it again when the running turns finish",
             ));

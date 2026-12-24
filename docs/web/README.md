@@ -233,7 +233,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 
 ### 設定
 
-每個鍵的級別由 core 的級別表決定，表外的鍵一律拒絕。用 `null` 恢復預設也走同一張表。要重啟才生效的設定，由[套用並重啟](#重啟)或下次 `uran start` 套用。
+每個鍵的級別由 core 的級別表決定，表外的鍵一律拒絕。用 `null` 恢復預設也走同一張表。其中不會立即生效的設定，由[套用](#套用設定)或下次 `uran start` 套用。
 
 | 級別 | 鍵 | 儲存時 |
 |---|---|---|
@@ -270,9 +270,27 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
     - 稽核只記名稱
     - titania 不記錄、不回傳值
 
-### 重啟
+### 套用設定
 
-執行中的 core daemon 讀入的設定與現在的不同時，系統頁與設定頁顯示「套用並重啟」。按下後 daemon 以獨立的程序執行 `uran start`，由它停止舊的 daemon、啟動新的。
+執行中的 core daemon 讀入的設定與現在的不同時，系統頁與設定頁顯示橫幅。按下後 daemon 以獨立的程序執行 `uran start`，只重啟有變更的部分：
+
+| 變更 | 套用時 | 執行中的回合 |
+|---|---|---|
+| `gitlab.*`、`github.*` (下一列的除外)、Secret 的值、`web.idle_minutes`、`web.max_hours` | daemon 直接換上，重新連線到 oberon 或 titania | 繼續，立刻用新設定 |
+| `agent.*` 的資源、git 作者、套件、LSP、`db.enabled` | 同上，另重建 image、db 或 agent 容器 | 繼續；容器等 session 結束後才重建 |
+| `gitlab.enabled`、`gitlab.url`、`github.enabled`、`github.app_id`、GitHub App 私鑰、設定或移除 `gitlab-bot-token` | 重啟 daemon，重建 connector | 等它結束，或中斷 |
+| `web.enabled`、`port`、`hostname`、`user`、設定或移除 WebUI 密碼、`workspace`、`engine`、uran 換版 | 重啟 daemon | 等它結束，或中斷 |
+
+- 不必重啟的按「套用」就開始；會登出 WebUI 或中斷對外連線時先確認。同時有要重啟的變更時，整批都以重啟套用
+- 換上設定前，先等進行中的 GitLab、GitHub 寫入送完；期間超過 1 分鐘時暫時不接新的，再過 1 分鐘仍沒送完就放棄，原本的設定照舊
+    - 自動套用的，10 分鐘後再試；`uran agent` 只等 5 秒，沒換上時照樣開始 session
+- 按下之後設定又改成要重啟的，這次就失敗並說明，不會中斷回合
+- 換掉的 Secret，舊值在 daemon 重啟前仍算秘密：留言與 push 含有它時照樣擋下
+- 在終端機執行 `uran start`、`uran agent` 也依同一張表
+
+#### 重啟
+
+要重啟的顯示「套用並重啟」，由 `uran start` 停止舊的 daemon、啟動新的。
 
 ```mermaid
 stateDiagram-v2
@@ -290,6 +308,7 @@ stateDiagram-v2
     - 排入的訊息、任務佇列、排程與喚醒留著，重啟後繼續；等待期間到時間的排程在重啟後執行一次，不算錯過 (原本就算[錯過](schedules.md#錯過)的除外)
     - 其他 uran 正在建置或啟動服務時，等它完成才開始
     - 等待期間把設定改回原樣，就不重啟並恢復
+    - 只把要重啟的設定改回時，其餘的立刻套用，不再等回合
     - 等待不落地：daemon 在等待時停止的話，等待就取消
 - **立即重啟**：中斷執行中的回合，標為失敗，不自動重跑；正在送出的 GitLab 留言與更新也會中斷，結果不明，先到 GitLab 確認
 - **GitLab 的寫入**：等待時先送完進行中的留言與更新 (取得 Skill 等的內容時也是)，包括 agent 以 MCP tool 做的；重啟開始後的請求回錯誤，稍後再試；已核准、還沒送的回覆在重啟後送出
@@ -297,22 +316,29 @@ stateDiagram-v2
 - **`uran-bg` 的程式**：要重建環境容器時會停止
 - **中斷的範圍**：WebUI 短暫斷線；暫時的轉送停止，主對話排定的代核准取消 (改由你決定)，詢問時選的暫時允許失效；`uran agent` 的 session 不中斷
     - WebUI 的開關、網址、帳號或密碼有變更時，頁面不會自動恢復，要以新的設定重新登入，確認對話框會寫明
-    - `db.enabled`、`gitlab.enabled` 等會重建所有服務的變更，另外登出 WebUI，session 的對外連線短暫中斷，確認對話框會寫明
+    - `workspace`、`engine` 與換版會重建所有服務，另外登出 WebUI，session 的對外連線短暫中斷，確認對話框會寫明
 - **拒絕**：沒有設定要套用、有等待確認的設定遷移、重啟已在進行中
 - **不略過確認**：`workspace`、`gitlab.url` 仍要先在終端機執行 `uran confirm`
 - **放寬立即生效**：存檔的放寬在按下後生效，不必再到終端機執行 `uran start`
 - **失敗**：橫幅顯示原因，最多 1 小時，之後重啟成功或設定改回原樣就不再顯示，詳細在 daemon log。舊的 daemon 已停止而新的沒有啟動時 WebUI 連不上，要在終端機執行 `uran start`
-- agent 沒有重啟的 MCP tool
+- agent 沒有套用或重啟的 MCP tool
 
-**自動重啟** ([`auto_restart`](../configuration.md#auto_restart)，預設關閉)：最後一次修改 2 分鐘後，沒有執行中的回合時重啟。不擋下新的回合來等待。下列情況不自動重啟，仍可自己按：
+#### 自動套用
 
-- 會重建 image、所有服務或執行中的 agent 容器的變更 (例如 `agent.lsp`、`db.enabled`、`agent.memory`)
+[`auto_restart`](../configuration.md#auto_restart) (預設關閉) 開啟時，最後一次修改 2 分鐘後自動套用。不必重啟的不等回合；要重啟的，沒有執行中的回合時才開始，也不擋下新的回合來等待。
+
+下列情況一律不自動套用，仍可自己按：
+
+- 會重建 image、服務或執行中的 agent 容器的變更 (例如 `agent.lsp`、`db.enabled`、`agent.memory`)
 - 改變 WebUI 的開關、網址、帳號或密碼
-- 有開著的 `uran agent` session
 - uran 的執行檔換過
-- 有暫時的轉送 (含 `uran forward`)、主對話排定的代核准、還沒到期的暫時允許，或還沒確認的 Skill 等的預覽
-- 同一份設定已自動重啟失敗，或你取消過
+- 同一份設定已自動套用失敗，或你取消過
 - 有等待確認的設定遷移
+
+要重啟的，下列情況也不自動進行：
+
+- 有開著的 `uran agent` session
+- 有暫時的轉送 (含 `uran forward`)、主對話排定的代核准、還沒到期的暫時允許，或還沒確認的 Skill 等的預覽
 
 ### 更新 Claude Code
 
@@ -388,7 +414,7 @@ stateDiagram-v2
 | 讓 Agent 修改、結束、檢視後套用或捨棄 | `environments.claude_edit`、`environments.claude_edit_stop`、`environments.claude_review` |
 | 重建設定已變更的 Environment 容器，即系統頁的「套用」 | `system.apply` |
 | 更新 Claude Code，即版本頁的「更新」 | `system.update_claude` |
-| 套用設定並重啟：等回合結束、立即、取消；查看重啟的狀態 | `system.restart`、`system.restart_status` |
+| 套用設定，必要時重啟：等回合結束、立即、取消；查看狀態 | `system.restart`、`system.restart_status` |
 | 開始暫時或永久的轉送、停止轉送 | `forward.start`、`forward.db`、`forward.stop` |
 | 學習模式的開始、結束、加入勾選的套件 | `learn.start`、`learn.stop`、`learn.apply` |
 | titania 自動送出：登入失敗、CSP 回報、登入、登出、查看、未送出的事件數 | `login.failed`、`csp.report`、`session.login`、`session.logout`、`web.view`、`web.suppressed` |
@@ -404,7 +430,8 @@ stateDiagram-v2
 
 - `settings_changed`：設定、白名單、Secret、Agent、Environment、Claude 設定、轉送、SSH 登入、學習模式的變更，以及系統的套用
     - 加入 SSH 登入記 `key: ssh.<名稱>`、`environment`、目的地與核對過的 `host_key` 指紋
-    - 重啟：`key: core`、`op: restart`、`mode` 為 `wait`、`now`、`cancel` (你按的) 與 `start`、`auto` (真正開始時由 daemon 記，`via: daemon`)，要套用的設定含放寬時 `loosening: true`。先寫入，寫不進去就不重啟
+    - 套用與重啟：`key: core`、`op: restart`、`mode` 為 `wait`、`now`、`reload` (不必重啟)、`cancel` (你按的) 與 `start`、`auto` (真正開始時由 daemon 記，`via: daemon`)，要套用的設定含放寬時 `loosening: true`。先寫入，寫不進去就不重啟
+    - 不重啟就換上設定：`key: core`、`op: reload`、`via: daemon`、`loosening`，含由終端機的 `uran start` 觸發的。先寫入，寫不進去就不換
     - 更新 Claude Code：`key: agent.image`、`op: update_claude`。先寫入，寫不進去就不更新
 - `web`：任務與核准，以及抓取 SSH 主機的指紋 (`op: ssh.scan`，連線前先寫，寫不進去就不連線)
     - 回覆的核准記 `reply`：`original_sha256`、`final_sha256`、`edited`，不記內容

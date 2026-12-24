@@ -571,8 +571,10 @@ pub struct RestartLast {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RestartView {
-    /// 有設定要重啟才生效
+    /// 有設定還沒套用
     pub needed: bool,
+    /// 要重啟 core daemon 才能套用 (中斷執行中的回合)；`false` 為直接換上
+    pub restart: bool,
     pub phase: RestartPhase,
     /// 執行中的回合數 (立即重啟會中斷)
     pub turns: u32,

@@ -1425,13 +1425,13 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   expect(await trusted.evaluate((e) => e.tagName)).toBe("TEXTAREA");
   await trusted.fill("alice bob carol");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
-  // 儲存成功：GitLab 的設定由 core daemon 啟動時讀入，提示重啟 (收緊的立即生效)
-  await expect(page.getByRole("status")).toHaveText("已儲存；收緊的立即生效，其他重啟後生效");
-  await expect(page.getByRole("region", { name: "套用並重啟" })).toContainText("有設定要重啟才會生效");
+  // 儲存成功：GitLab 的設定由 core daemon 啟動時讀入，提示套用 (收緊的立即生效)
+  await expect(page.getByRole("status")).toHaveText("已儲存；收緊的立即生效，其他套用後生效");
+  await expect(page.getByRole("region", { name: "套用設定" })).toContainText("有設定還沒套用");
   await expect(trusted).toHaveValue("alice\nbob\ncarol");
   // 鈴鐺的待處理也列出 (core 比對執行中的 daemon 讀入的設定)；「套用」到系統頁
   await page.getByRole("banner").getByRole("button", { name: /^待處理/ }).click();
-  const startRow = page.getByRole("region", { name: "待處理" }).locator("li", { hasText: "設定已變更：重啟後才會生效" });
+  const startRow = page.getByRole("region", { name: "待處理" }).locator("li", { hasText: "有設定還沒套用" });
   await expect(startRow).toBeVisible();
   await expect(startRow.getByRole("link", { name: "套用" })).toHaveAttribute("href", "#/system");
   await page.keyboard.press("Escape");
@@ -1447,9 +1447,9 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   await expect(idle).toHaveValue("30");
   await idle.fill("60");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
-  // 重啟 core daemon 才生效：提示重啟
-  await expect(page.getByRole("status")).toHaveText("已儲存；重啟後才會生效");
-  await expect(page.getByRole("region", { name: "套用並重啟" })).toContainText("有設定要重啟才會生效");
+  // 套用後才生效：橫幅提示
+  await expect(page.getByRole("status")).toHaveText("已儲存；套用後才會生效");
+  await expect(page.getByRole("region", { name: "套用設定" })).toContainText("有設定還沒套用");
   await expect(idle).toHaveValue("60");
   await expectClean(page, w);
 });
@@ -1616,9 +1616,9 @@ test("Secret：只寫、不回填、不顯示輸入的值；只有 5 個名稱",
   await expect(gh).toHaveAttribute("placeholder", "輸入新值以更換");
   await expect(page.locator(".frow", { has: gh }).locator(".sec-at")).toHaveText(/^設定於 \d{4}-\d{2}-\d{2}建立 token$/);
   await expect(save).toBeDisabled();
-  // agent 容器與 core daemon 在重啟後才拿到新值：橫幅提示
-  await expect(page.getByRole("status")).toHaveText("已儲存；重啟後才會生效");
-  await expect(page.getByRole("region", { name: "套用並重啟" })).toContainText("有設定要重啟才會生效");
+  // agent 容器與 core daemon 在套用後才拿到新值：橫幅提示
+  await expect(page.getByRole("status")).toHaveText("已儲存；套用後才會生效");
+  await expect(page.getByRole("region", { name: "套用設定" })).toContainText("有設定還沒套用");
   expect(await page.content()).not.toContain(secret);
   expect(await (await page.request.get("/__e2e/secret-writes")).json()).toEqual(expect.arrayContaining(["github", "claude-oauth-token"]));
   // 任何 API 回應都不含值

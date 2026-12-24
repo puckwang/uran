@@ -331,14 +331,14 @@ test("檢視 Agent 的修改：前後並排的差異、高風險的欄位標示�
   await done();
 });
 
-test("設定：要重啟的鍵存檔後顯示橫幅，其他鍵不提示；Environment 的編輯頁不提示", async ({ page }) => {
+test("設定：要套用的鍵存檔後顯示橫幅，其他鍵不提示；Environment 的編輯頁不提示", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   await page.goto("/#/settings/agent");
   await page.getByLabel("記憶體").fill("12g");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
-  await expect(page.getByRole("region", { name: "套用並重啟" })).toContainText("有設定要重啟才會生效");
-  // 不需要重啟的鍵：存檔後不提示 (git 作者名稱會重建容器，需要 uran start)
+  await expect(page.getByRole("region", { name: "套用設定" })).toContainText("有設定還沒套用");
+  // 不需要套用的鍵：存檔後不提示 (git 作者名稱會重建容器，需要 uran start)
   await page.getByLabel("Image 過舊提醒 (天)").fill("14");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
   await expect(page.locator("#toasts").getByRole("status")).toHaveText("已儲存");
