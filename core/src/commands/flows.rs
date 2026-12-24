@@ -752,7 +752,7 @@ pub(super) fn apply_approved(ctx: &Context, store: &Store, ap: &crate::tasks::Ap
     }
     match store.flow_run_add(&f, &ask.text, Some(&c.id), Some(&ap.agent)) {
         Ok(id) => {
-            show_run(ctx, &c, id, &f.name);
+            show_run(ctx, store, &c, id, &f.name);
             Ok(Some(format!("started the flow {:?} (run {id})", f.name)))
         }
         Err(e) => {
@@ -766,12 +766,9 @@ pub(super) fn apply_approved(ctx: &Context, store: &Store, ap: &crate::tasks::Ap
     }
 }
 
-/// 在對話中放一張進度卡 (WebUI 依執行的 id 讀目前的狀態)
-fn show_run(ctx: &Context, c: &Chat, id: i64, name: &str) {
-    let line = format!("flowrun:{id}:start:{name}");
-    if let Err(e) = chat::push(&ctx.home, &c.id, c.turn, vec![chat::cleaned_event("notice", &line)]) {
-        log(&e);
-    }
+/// 在對話中放一張進度卡 (WebUI 依執行的 id 讀目前的狀態)。不算對話的活動：同一回合其他核准的接續以回合結束的時間判斷
+fn show_run(ctx: &Context, st: &Store, c: &Chat, id: i64, name: &str) {
+    super::quota_resume::notice_quiet(ctx, st, &c.id, c.turn, &format!("flowrun:{id}:start:{name}"));
 }
 
 fn sha(text: &str) -> String {
@@ -1006,7 +1003,10 @@ pub(super) fn begin(ctx: &Context, actor: &Username, a: &FlowStart) -> OpResult 
     )?;
     let id = st.flow_run_add(&f, text, host, None).map_err(|e| e.0)?;
     if let Some(c) = &chat {
-        show_run(ctx, c, id, &f.name);
+        show_run(ctx, &st, c, id, &f.name);
+        if let Err(e) = st.user_spoke(&c.id) {
+            log(&e);
+        }
     }
     Ok(json!({"id": id}))
 }
@@ -1548,7 +1548,17 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             let a = json!({"id": flow, "text": "fix the login", "chat": chat});
             begin(&f.ctx, &actor(), &serde_json::from_value(a).unwrap())
         };
+        let updated = || open(&f).chat(&c.id).unwrap().unwrap().updated_ms;
+        let before = updated();
+        std::thread::sleep(std::time::Duration::from_millis(5));
         let id = from(&c.id).unwrap()["id"].as_i64().unwrap();
+        // 回合結束的時間不變 (同一回合其他核准的接續靠它判斷)；算你說過話
+        assert_eq!(updated(), before);
+        let spoke: i64 = open(&f)
+            .conn_for_tests()
+            .query_row("SELECT user_spoke FROM chats WHERE id = ?1", [&c.id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(spoke, 1);
         let shown = |line: &str| {
             events(&f, &c.id)
                 .iter()
@@ -1641,6 +1651,22 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         st.decide(ap, false).unwrap();
         assert!(super::super::envs::after_approval(&f.ctx, &st, ap).unwrap().is_none());
         assert_eq!(runs(&f).len(), 1);
+
+        // 核准了但還沒開始：不當成已經開始；之後開始不了，Agent 會知道
+        turn(&f, &c, "once more").unwrap();
+        let ap = propose_one(&f, &session_of(&c.id), flow);
+        end(&f, &c.id);
+        st.decide(ap, true).unwrap();
+        let before = turns();
+        web_chats::continue_after_approvals(&f.ctx);
+        assert_eq!(turns(), before);
+        st.conn_for_tests()
+            .execute("UPDATE flows SET rev = rev + 1", [])
+            .unwrap();
+        assert!(super::super::envs::after_approval(&f.ctx, &st, ap).is_err());
+        assert_eq!(st.approval(ap).unwrap().unwrap().status, "denied");
+        web_chats::continue_after_approvals(&f.ctx);
+        assert_eq!(turns(), before + 1);
     }
 
     /// 不能提出：別的 session 或來源、流程的步驟、Thread、處理過不受信任任務的對話；放不下、有看不見的字元、

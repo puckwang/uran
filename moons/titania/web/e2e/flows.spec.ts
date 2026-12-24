@@ -231,6 +231,22 @@ test("在對話中以 /流程 開始：進度卡、右分割看步驟、在卡�
   await done();
 });
 
+test("步驟等你回答時列在全部對話 (鈴鐺的「回答」連到這裡)", async ({ page, request }) => {
+  await request.get("/__e2e/coordinator");
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await login(page, `#/chats/${MAIN}`);
+  const box = page.getByRole("textbox", { name: "下一句" });
+  await box.fill("/流程 標準開發 修登入");
+  await box.press("Enter");
+  await expect(card(page)).toBeVisible();
+  await page.goto("/#/chats");
+  const step = page.getByRole("list", { name: "對話", exact: true }).getByRole("link", { name: /標準開發：實作/ });
+  await expect(page.getByRole("heading", { name: "全部對話" })).toBeVisible();
+  await expect(step).toHaveCount(0);
+  await request.get("/__e2e/flow-asks");
+  await expect(step).toBeVisible();
+});
+
 test("從流程頁開始的執行在清單上是一列，標題是任務", async ({ page }) => {
   const done = await guard(page);
   await page.setViewportSize({ width: 1400, height: 900 });
@@ -267,7 +283,7 @@ test.describe("手機", () => {
     await request.get("/__e2e/coordinator");
     await login(page, `#/chats/${MAIN}`);
     const box = page.getByRole("textbox", { name: "下一句" });
-    await box.fill("/flow 標準開發 修登入");
+    await box.fill(" /flow 標準開發 修登入");
     await page.getByRole("button", { name: "送出" }).tap();
     await expect(card(page).getByRole("button", { name: "同意" })).toBeVisible();
     const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

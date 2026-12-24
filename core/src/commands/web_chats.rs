@@ -218,10 +218,12 @@ pub(super) fn continue_after_approvals(ctx: &Context) {
             continue;
         };
         // 只有開始了的流程：Agent 現在沒有事可做，結束時會收到結果 (`flows::tell_chat`)，不另開回合
-        if decided
-            .iter()
-            .all(|(_, a, st)| a == super::daemon::FLOW_ACTION && st != "denied")
-        {
+        let flow = |a: &str| a == super::daemon::FLOW_ACTION;
+        // 核准了還沒開始 (`approved`)：等它開始，或改為 denied 再告訴 Agent
+        if decided.iter().any(|(_, a, st)| flow(a) && st == "approved") {
+            continue;
+        }
+        if decided.iter().all(|(_, a, st)| flow(a) && st == "used") {
             let _ = s.chat_notified(&c.id, last);
             continue;
         }

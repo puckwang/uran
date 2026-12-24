@@ -120,6 +120,7 @@ function ChatRow({ c, on, now, threads, fold, nested = false }: { c: ChatView; o
           {planText(c.plan) !== "" && <span className="sr-only">{planText(c.plan)}</span>}
           <span>· {clean(c.agent)}</span>
           {c.origin === "auto" && <span>· Auto</span>}
+          {c.origin === "flow" && <span>· 流程</span>}
           {threads > 0 && <span>· {threads} 段 Thread</span>}
           {(c.parent ?? null) !== null && !nested && <span>· Thread</span>}
           {c.task_id !== null && <span>· #{c.task_id}</span>}
@@ -240,8 +241,8 @@ function AllChats() {
   const [agent, setAgent] = useState("");
   const [q, setQ] = useState("");
   const [arch, setArch] = archivedOpen.use();
-  // 流程的步驟從進度卡或流程頁開啟
-  const all = (list.data?.chats ?? []).filter((c) => c.origin !== "flow");
+  // 流程的步驟從進度卡或流程頁開啟；等你回答的照樣列出 (鈴鐺的「回答」連到這裡)
+  const all = (list.data?.chats ?? []).filter((c) => c.origin !== "flow" || c.state === "waiting");
   const agents = [...new Set(all.map((c) => c.agent))].sort();
   const pick = agents.includes(agent) ? agent : "";
   const needle = q.trim().toLowerCase();
@@ -1042,9 +1043,9 @@ function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onFlow, 
   const queued = chat.queued ?? [];
   // `/流程`：Thread 與流程的步驟不能開始流程，照一般訊息送出
   const canFlow = (chat.parent ?? null) === null && chat.origin !== "flow";
-  const typing = canFlow && text.startsWith("/");
+  const typing = canFlow && text.trimStart().startsWith("/");
   const flows = useApi<FlowList>(typing ? "/api/flows" : null);
-  const menu = useFlowMenu(typing ? text : "", flows.data?.flows ?? [], setText);
+  const menu = useFlowMenu(typing ? text.trimStart() : "", flows.data?.flows ?? [], setText);
   const submit = async () => {
     if (!ok || busy) return;
     const say = nfc(text);
