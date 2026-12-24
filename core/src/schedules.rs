@@ -491,7 +491,7 @@ impl Store {
     }
 
     /// 這個排程開過、可以自動封存的對話：最新的 `keep` 段以外、回合已結束、使用者沒有接著說過話、
-    /// 沒有還在執行、排入或等你審查的 Thread、沒有等待中的喚醒、盯的 MR、通知、訊息與核准
+    /// 沒有還在執行、排入或等你審查的 Thread、沒有等待中的喚醒、盯的 MR、通知、訊息與核准，也沒有從它開始、還沒結束的流程
     pub fn schedule_old_chats(&self, schedule: i64, keep: usize) -> Result<Vec<String>> {
         let mut stmt = self
             .conn
@@ -509,6 +509,7 @@ impl Store {
                          OR EXISTS (SELECT 1 FROM chat_queue q WHERE q.thread = c.id)
                          OR EXISTS (SELECT 1 FROM chat_wakes w WHERE w.chat = c.id AND w.delivered_ms IS NULL)
                          OR EXISTS (SELECT 1 FROM chat_inbox i WHERE i.chat = c.id)
+                         OR EXISTS (SELECT 1 FROM flow_runs f WHERE f.chat = c.id AND f.status NOT IN ('done', 'stopped'))
                          OR EXISTS (SELECT 1 FROM schedules s WHERE s.kind IN ('wake', 'watch') AND s.chat = c.id)
                          OR EXISTS (SELECT 1 FROM approvals a WHERE a.session = c.last_session AND a.status = 'pending')))",
             )
@@ -956,6 +957,17 @@ mod tests {
         let t = uuid(100);
         s.thread_create(&t, "main", "default", &uuid(4), "t", 0).unwrap();
         s.chat_transition(&t, Transition::StartTurn).unwrap();
+        // 從對話開始的流程還沒結束：留著等結果
+        for status in ["running", "waiting", "limit", "failed", "stuck"] {
+            s.schedules_exec(
+                "INSERT INTO flow_runs (flow, name, text, status, state, created_ms, updated_ms, chat) VALUES (1, 'f', 't', ?1, '{}', 0, 0, ?2)",
+                &[&status, &uuid(5)],
+            )
+            .unwrap();
+            assert_eq!(s.schedule_old_chats(7, 3).unwrap(), [uuid(6)], "{status}");
+            s.schedules_exec("UPDATE flow_runs SET status = 'done' WHERE status = ?1", &[&status])
+                .unwrap();
+        }
         let mut old = s.schedule_old_chats(7, 3).unwrap();
         old.sort();
         assert_eq!(old, [uuid(5), uuid(6)]);

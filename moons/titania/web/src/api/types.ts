@@ -1320,6 +1320,8 @@ export interface ChatView {
   report?: ChatReport | null;
   /** 這段對話開過的 Thread 數 (含已封存的) */
   threads?: number;
+  /** 流程的步驟：哪次執行、從哪段對話開始 (只有事件頁帶上) */
+  flow?: { run: number; chat?: string | null } | null;
   /** 回合進行中排入的訊息 (回合結束後合併成下一個回合；只有事件頁帶上) */
   queued?: QueuedView[];
   /** agent 以 Task 工具列出的計畫 (文字是 agent 寫的，core 已遮蔽、截斷，只以純文字顯示) */
@@ -1450,6 +1452,8 @@ export interface ChatList {
   chats: ChatView[];
   /** 還有更舊的對話沒有列出 */
   truncated: boolean;
+  /** 還沒結束的流程 */
+  runs?: FlowRun[];
 }
 
 export interface ChatStarted {
@@ -1515,6 +1519,12 @@ export interface FlowRun {
   status: RunStatus | string;
   created_ms: number;
   updated_ms: number;
+  /** 從哪段對話開始的 */
+  chat?: string | null;
+  /** 由哪個 Agent 提出；你自己開始的沒有 */
+  agent?: string | null;
+  /** 在等你回答權限詢問的步驟對話 */
+  asks?: string | null;
 }
 /** GET /api/flows */
 export interface FlowList {

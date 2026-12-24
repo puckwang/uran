@@ -8117,3 +8117,211 @@ a.mode-chip:hover {
     flex: 1;
   }
 }
+
+/* 對話中的流程進度卡 (FlowCard.tsx) */
+.fc {
+  align-self: stretch;
+  max-width: 640px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface2, var(--bg));
+  font-size: 13px;
+}
+.fc-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 12px;
+}
+.fc-h > a {
+  overflow: hidden;
+  color: var(--fg);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fc-h > a:not(:hover) {
+  text-decoration: none;
+}
+.fc-h .sp {
+  flex: 1;
+}
+.fc-h .icon,
+.fc-h .st,
+.fc-h .btn {
+  flex: none;
+}
+.fc-task {
+  display: -webkit-box;
+  padding: 0 12px 10px;
+  overflow: hidden;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.fc-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.fc-steps > li {
+  border-top: 1px solid var(--line2);
+}
+.fc-s {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 4px 12px;
+  color: var(--fg);
+  text-decoration: none;
+}
+a.fc-s:hover {
+  text-decoration: none;
+  background: var(--hover);
+}
+.fc-s .plan-s {
+  flex: none;
+  padding: 0;
+}
+.fc-s .plan-i {
+  transform: none;
+}
+.fc-s > strong {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fc-s > strong.dim {
+  font-weight: 400;
+}
+.fc-s > .st {
+  flex: none;
+  white-space: nowrap;
+}
+.fc-sum {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.fc-sum > :last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fc-n {
+  flex: none;
+  color: var(--dim);
+  font-size: 12px;
+}
+.fc-seats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 0 12px 8px 34px;
+}
+.fc-seats > * {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.fc-do,
+.fc-last {
+  padding: 10px 12px;
+  border-top: 1px solid var(--line2);
+}
+.fc-do {
+  margin: 0;
+}
+.fc-do .fl-decide {
+  margin: 0;
+}
+.fc-do > .fl-row {
+  flex-wrap: wrap;
+}
+.fc-do > strong {
+  display: block;
+  margin-bottom: 8px;
+}
+.fc-last {
+  display: block;
+  max-height: 240px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.plan-s.need .plan-i {
+  border-color: var(--st-wait);
+  background: var(--st-wait);
+}
+.plan-s.bad .plan-i {
+  border-color: var(--bad);
+  background: var(--bad);
+}
+.navc-flow {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  width: 24px;
+  color: var(--dim);
+}
+/* 輸入框的流程選單：在輸入框裡、文字的上方 */
+.fm {
+  max-height: 220px;
+  margin: 0;
+  padding: 0 0 6px;
+  overflow: auto;
+  border-bottom: 1px solid var(--line2);
+  list-style: none;
+  font-size: 13px;
+}
+.fm > li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.fm > li > span:first-of-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fm > li > .dim {
+  flex: none;
+}
+.fm > li:hover,
+.fm > li[aria-selected="true"] {
+  background: var(--hover);
+}
+@media (max-width: 720px) {
+  .fc-s {
+    flex-wrap: wrap;
+    min-height: 44px;
+  }
+  .fc-s > .fc-sum:not(:empty) {
+    flex: 0 0 100%;
+    order: 9;
+    padding-left: 22px;
+  }
+  .fc-s > strong {
+    flex: 1;
+    max-width: none;
+  }
+  .fc-seats > a,
+  .fm > li {
+    min-height: 44px;
+  }
+}

@@ -1071,7 +1071,7 @@ async function chatsApi(path, method, url, req, res) {
   if (path === "/api/chats" && method === "GET") {
     const all = url.searchParams.get("status") === "all";
     const list = state.chats.map((c) => c.view).filter((v) => all || v.state !== "closed").sort((a, b) => b.updated_ms - a.updated_ms);
-    return send(res, 200, { chats: list.slice(0, 200), truncated: list.length > 200 });
+    return send(res, 200, { chats: list.slice(0, 200), truncated: list.length > 200, runs: state.flowRuns.map((r) => r.run).filter((r) => !["done", "stopped"].includes(r.status)) });
   }
   if (path === "/api/chats/threads" && method === "GET") {
     const c = chatOf(url.searchParams.get("id"));
@@ -2162,7 +2162,18 @@ async function handleApi(req, res, url) {
     }
     if (op === "remove") state.flows = state.flows.filter((f) => f.id !== b.id);
     if (op === "start") {
-      state.flowRuns.unshift(sampleRun(5, b.text));
+      const r = sampleRun(5, b.text);
+      state.flowRuns.unshift(r);
+      const c = b.chat && chatOf(b.chat);
+      if (c) {
+        r.run.chat = b.chat;
+        chatPush(c, [{ kind: "notice", text: `flowrun:5:start:${r.run.name}` }]);
+        const step = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        state.chats = state.chats.filter((x) => x.view.id !== step);
+        const s = { view: { ...c.view, id: step, agent: "reviewer", origin: "flow", state: "idle", title: "標準開發：實作", task_id: null, threads: 0, plan: null, permits: [], flow: { run: 5, chat: b.chat } }, events: [] };
+        state.chats.push(s);
+        chatPush(s, [{ kind: "notice", text: "flow:標準開發" }, { kind: "text", text: "補了 3 個測試" }, { kind: "turn_end", text: "ok", duration_ms: 1000 }]);
+      }
       return send(res, 200, { id: 5 });
     }
     if (op === "act") {
@@ -2567,6 +2578,15 @@ const server = createServer(async (req, res) => {
         add({ kind: "turn_end", text: "ok", duration_ms: 1000 });
       }
       return send(res, 200, { main: state.chats[0].view.id });
+    }
+    if (url.pathname === "/__e2e/flow-gone") {
+      state.flowRuns = [];
+      return send(res, 200, {});
+    }
+    // 流程的步驟等你回答權限詢問
+    if (url.pathname === "/__e2e/flow-asks") {
+      for (const c of state.chats) if (c.view.origin === "flow") c.view.state = "waiting";
+      return send(res, 200, {});
     }
     // 測試用：收到的私有 registry 新增、repo 刪除、遷移套用
     // Thread 的任務：封存的 Thread「調查 CI 變慢的原因」的任務 #40 (done)；Thread「審 MR !42」帶任務 #41、model、effort

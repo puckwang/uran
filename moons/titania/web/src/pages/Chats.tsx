@@ -3,12 +3,14 @@
 
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, QuotaWaitView, ScheduleView, TaskDetail, ThreadList } from "../api/types";
+import type { FlowList, AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, QuotaWaitView, ScheduleView, TaskDetail, ThreadList } from "../api/types";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, openStarted, useAgentList, useMounted } from "../components/ChatDialogs";
 import { ChatImages } from "../components/ChatImages";
 import { RenameChatDialog } from "../components/ChatMenu";
 import { Composer, sendsOnEnter } from "../components/Composer";
+import { FlowCard } from "../components/FlowCard";
+import { useFlowMenu } from "../components/FlowMenu";
 import { chatRing, threadsWaiting, waitingFirst } from "../components/NavChats";
 import { Icon, type IconName } from "../components/Icon";
 import { NewWindowItem } from "../components/NewWindowItem";
@@ -70,6 +72,7 @@ import {
   type Item,
   type PermitState,
 } from "../lib/chat";
+import { flowCommand } from "../lib/flows";
 import { closeConfirmations, openConfirmations, useConfirmPanel } from "../lib/confirmations";
 import { chatDraft, markSending, NEW, NEW_AGENT, setChatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { useVolatile } from "../lib/unsaved";
@@ -238,7 +241,8 @@ function AllChats() {
   const [agent, setAgent] = useState("");
   const [q, setQ] = useState("");
   const [arch, setArch] = archivedOpen.use();
-  const all = list.data?.chats ?? [];
+  // 流程的步驟從進度卡或流程頁開啟；等你回答的照樣列出 (鈴鐺的「回答」連到這裡)
+  const all = (list.data?.chats ?? []).filter((c) => c.origin !== "flow" || c.state === "waiting");
   const agents = [...new Set(all.map((c) => c.agent))].sort();
   const pick = agents.includes(agent) ? agent : "";
   const needle = q.trim().toLowerCase();
@@ -312,10 +316,18 @@ const MentionsOf = createContext<Mentions>(NO_MENTIONS);
 /** 設定的 gitlab.url (對話中的 GitLab 參照換成連結；未設定時為 null) */
 const GitlabUrl = createContext<string | null>(null);
 
+/** 進度卡的步驟在哪段對話的右分割開啟；右分割裡的對話為 null (開整頁) */
+const CardChat = createContext<string | null>(null);
+
 /** Thread 通知：頭像、Thread 標題與狀態 (點開在右分割)；其他通知照原文 */
 function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => string }) {
   const threads = useContext(ThreadsOf);
+  const main = useContext(CardChat);
+  const narrow = useContext(NoSplit);
   const lines = noticeLines(text);
+  if (lines[0]?.kind === "run" && lines[0].state === "start") {
+    return <FlowCard id={lines[0].id} name={lines[0].title} open={(c) => href(narrow || main === null ? { page: "chats", id: c } : { page: "chats", id: main, side: c })} />;
+  }
   if (lines[0]?.kind === "unsent") {
     return (
       <div className="ch-bubble">
@@ -328,6 +340,16 @@ function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => s
   return (
     <div className="ch-notice">
       {lines.map((l, i) => {
+        if (l.kind === "run") {
+          return (
+            <p key={i} className="ch-timed">
+              <Icon name="flow" size={14} />
+              <span>
+                {l.state === "done" ? "流程完成" : l.state === "stopped" ? "流程停止" : "流程開始"}：<Txt value={l.title} />
+              </span>
+            </p>
+          );
+        }
         if (l.kind === "schedule" || l.kind === "flow" || l.kind === "wake" || l.kind === "watch") {
           return (
             <p key={i} className="ch-timed">
@@ -388,6 +410,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
   // 開過 Thread 的對話 (含自己也開了 Thread 的 Thread) 才有面板；沒開過的只有回上一層的連結
   const boardMain = current && (current.threads ?? 0) > 0 ? current.id : null;
   const parent = current?.parent ?? null;
+  const flow = current?.flow ?? null;
   const [boardPref, setBoardPref] = threadBoardShown.use();
   const board = useApi<ThreadList>(boardMain === null ? null : `/api/chats/threads${query({ id: boardMain })}`, { ...POLL, keep: true, keepKey: boardMain ?? "" });
   const threads = board.data?.threads ?? [];
@@ -451,6 +474,11 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
                 <a className="btn sm co-back" href={href({ page: "chats", id: parent })} title="回到主對話">
                   <Icon name="prev" />
                   主對話
+                </a>
+              ) : flow !== null ? (
+                <a className="btn sm co-back" href={href((flow.chat ?? null) !== null ? { page: "chats", id: flow.chat! } : { page: "flows", open: { kind: "run", id: flow.run } })} title={(flow.chat ?? null) !== null ? "回到開始流程的對話" : "回到這次執行"}>
+                  <Icon name="prev" />
+                  {(flow.chat ?? null) !== null ? "對話" : "流程"}
                 </a>
               ) : null
             }
@@ -710,7 +738,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
   const knownKey = JSON.stringify(known.map((t) => [t.id, t.title]));
   const mentions = useMemo(() => mentionsOf(known, sideOf ? id : null, id), [knownKey, sideOf === undefined, id]);
   return (
-    <section id={side ? "ch-side" : undefined} className={side ? "ch-main ch-side" : `ch-main cw-${width}`} aria-label={side ? "Thread" : "對話"}>
+    <section id={side ? "ch-side" : undefined} className={side ? "ch-main ch-side" : `ch-main cw-${width}`} aria-label={side ? (chat?.origin === "flow" ? "步驟" : "Thread") : "對話"}>
       <div className="ch-head">
         {lead}
         {side ? <h2 className="ch-title" tabIndex={-1}>{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h2> : <h1 className="ch-title">{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h1>}
@@ -841,7 +869,9 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
       ) : (
       <ThreadsOf.Provider value={known}>
       <MentionsOf.Provider value={mentions}>
+      <CardChat.Provider value={side ? null : id}>
         <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onPermitAll={permitAll} onAnswer={answer} />
+      </CardChat.Provider>
       </MentionsOf.Provider>
       </ThreadsOf.Provider>
       )}
@@ -859,6 +889,11 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
             setSent((n) => n + 1);
             // 送出的 (或排入的) 訊息直接出現在對話裡，不另外跳訊息
             return post("/api/chats/send", { id, text });
+          }}
+          onFlow={(flow, text) => {
+            setDoing(null);
+            setSent((n) => n + 1);
+            return post("/api/flows/start", { id: flow, text, chat: id });
           }}
           onUnqueue={(queue_id) => void post("/api/chats/unqueue", { id, queue_id }, "已取消排入的訊息")}
           onResumeNow={() => void post("/api/chats/resume_now", { id }, "已排定現在續跑")}
@@ -999,23 +1034,29 @@ function QuotaWaitBar({ wait, busy, onNow, onCancel }: { wait: QuotaWaitView; bu
   );
 }
 
-function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onUnqueue, onReopen, onResumeNow, onResumeCancel }: { chat: ChatView; side: boolean; beside?: ChatView; busy: boolean; reopening: boolean; onSend: (text: string) => Promise<boolean>; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void }) {
+function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onFlow, onUnqueue, onReopen, onResumeNow, onResumeCancel }: { chat: ChatView; side: boolean; beside?: ChatView; busy: boolean; reopening: boolean; onSend: (text: string) => Promise<boolean>; onFlow: (flow: number, text: string) => Promise<boolean>; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void }) {
   const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
   const [failed, setFailed] = useState(0);
   const [busy, setBusy] = useState(false);
   const ok = canType(chat.state);
   const queued = chat.queued ?? [];
+  // `/流程`：Thread 與流程的步驟不能開始流程，照一般訊息送出
+  const canFlow = (chat.parent ?? null) === null && chat.origin !== "flow";
+  const typing = canFlow && text.trimStart().startsWith("/");
+  const flows = useApi<FlowList>(typing ? "/api/flows" : null);
+  const menu = useFlowMenu(typing ? text.trimStart() : "", flows.data?.flows ?? [], setText);
   const submit = async () => {
     if (!ok || busy) return;
     const say = nfc(text);
-    const local = checkChatText(say);
+    const cmd = canFlow ? flowCommand(say, flows.data?.flows ?? []) : null;
+    const local = cmd === null ? checkChatText(say) : flows.data === null ? (flows.error ?? "還在讀取流程，請再送一次") : "error" in cmd ? cmd.error : null;
     setErr(local);
     if (local) return;
     setBusy(true);
     // 先清空，等待期間可以接著打下一句；失敗時還原 (換到別的對話後才失敗也還原)
     const restore = takeChatDraft(chat.id);
-    if (!(await onSend(say))) {
+    if (!(await (cmd !== null && "flow" in cmd ? onFlow(cmd.flow.id, cmd.text) : onSend(say)))) {
       restore();
       setFailed((n) => n + 1);
     }
@@ -1081,6 +1122,7 @@ function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onUnqueu
         busy={busy}
         error={err}
         failed={failed}
+        menu={menu}
         autoFocus={reopened}
         tools={
           <>

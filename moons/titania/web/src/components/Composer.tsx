@@ -26,6 +26,7 @@ export function Composer({
   failed = 0,
   autoFocus,
   tools,
+  menu,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -41,6 +42,8 @@ export function Composer({
   autoFocus?: boolean | string;
   /** 下方左側 (Agent、permission mode 等) */
   tools?: ReactNode;
+  /** 輸入框上方的選單 (例：流程)；`onKey` 先處理按鍵，回傳是否已處理 */
+  menu?: { list: ReactNode; onKey: (e: KeyboardEvent) => boolean; aria: { "aria-controls"?: string; "aria-activedescendant"?: string } };
 }) {
   const area = useRef<HTMLTextAreaElement>(null);
   /** 按過幾次送出 (同樣的錯誤再出現時也移回輸入框) */
@@ -64,8 +67,10 @@ export function Composer({
   }, [failed]);
   return (
     <form className={disabled ? "cmp off" : "cmp"} onSubmit={(e: FormEvent) => (e.preventDefault(), submit())} noValidate onClick={(e) => e.target === e.currentTarget && area.current?.focus()}>
+      {menu?.list}
       <textarea
         ref={area}
+        {...menu?.aria}
         name="text"
         rows={composerRows(value)}
         aria-label={label}
@@ -75,7 +80,9 @@ export function Composer({
         aria-invalid={error ? true : undefined}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {
-          if (sendsOnEnter(e)) {
+          if (menu?.onKey(e)) {
+            e.preventDefault();
+          } else if (sendsOnEnter(e)) {
             e.preventDefault();
             submit();
           }

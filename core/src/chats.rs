@@ -1382,11 +1382,16 @@ impl Store {
 
     /// 同 [`Store::wake_add`]，另存給使用者看的形式 (`thread:<id>:<狀態>`)
     pub fn wake_add_shown(&self, chat: &str, text: &str, shown: Option<&str>) -> Result<()> {
+        self.note_add(chat, text, shown, false)
+    }
+
+    /// `quiet`：不為它喚醒對話，附在下一個回合
+    pub fn note_add(&self, chat: &str, text: &str, shown: Option<&str>, quiet: bool) -> Result<()> {
         self.immediate(|| {
             self.conn
                 .execute(
-                    "INSERT INTO chat_wakes (chat, text, created_ms, shown) VALUES (?1, ?2, ?3, ?4)",
-                    params![chat, text, time::now_ms(), shown],
+                    "INSERT INTO chat_wakes (chat, text, created_ms, shown, quiet) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![chat, text, time::now_ms(), shown, quiet],
                 )
                 .map_err(|e| self.db(e))?;
             self.conn
@@ -1424,11 +1429,11 @@ impl Store {
         rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
     }
 
-    /// 有通知還沒送達的對話
+    /// 有通知還沒送達、要喚醒的對話 (只有 `quiet` 的不算)
     pub fn wake_chats(&self) -> Result<Vec<String>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT DISTINCT chat FROM chat_wakes WHERE delivered_ms IS NULL ORDER BY chat")
+            .prepare("SELECT DISTINCT chat FROM chat_wakes WHERE delivered_ms IS NULL AND quiet = 0 ORDER BY chat")
             .map_err(|e| self.db(e))?;
         let rows = stmt.query_map([], |r| r.get(0)).map_err(|e| self.db(e))?;
         rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))

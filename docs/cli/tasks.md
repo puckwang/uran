@@ -128,6 +128,7 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
 | `component` | `request_component`：由 core daemon 在背景安裝，失敗時改為 `denied` |
 | `forward` | `request_forward` |
 | `setting` | `propose_setting`：改一項設定，或在 Environment 允許一個網域；一律由你決定 |
+| `flow` | `start_flow`：執行一個流程；一律由你決定，核准後由 uran 開始 |
 | `ask` | `request_approval`：核准只代表同意，不執行任何操作 |
 | `comment` | `comment_on`，`gitlab.comment_any = ask` 時 |
 | | 綁定 agent、專案、iid 與清洗後的內容 |

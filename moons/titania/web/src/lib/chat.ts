@@ -784,6 +784,7 @@ export type NoticeLine =
   | { kind: "wake"; title: string }
   | { kind: "watch"; title: string }
   | { kind: "flow"; title: string }
+  | { kind: "run"; id: number; state: "start" | "done" | "stopped"; title: string }
   | { kind: "text"; text: string };
 
 const WAKE_LINE = /^thread:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(waiting|review|idle|failed|approval)$/;
@@ -793,6 +794,9 @@ const PEER_LINE = /^peer:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 
 /** 排程與流程開始的回合、Agent 設的稍後喚醒到期、盯的 MR 有變動 (core/src/commands/schedules.rs 的 shown) */
 const TIMED_LINE = /^(schedule|wake|watch|flow):(.+)$/;
+
+/** 從這段對話開始的流程：開始 (進度卡)，與結束後交給 Agent 的結果 */
+const RUN_LINE = /^flowrun:([1-9][0-9]{0,14}):(start|done|stopped):(.+)$/;
 
 /** core 記下排入的訊息沒送出時的開頭 (`core/src/commands/web_chats.rs` 要一致)：原因、每則原文 */
 const QUEUE_NOT_SENT = "queued messages were not sent: ";
@@ -815,7 +819,9 @@ export function noticeLines(text: string): NoticeLine[] {
     }
     const m = WAKE_LINE.exec(line);
     const timed = TIMED_LINE.exec(line);
-    if (m) out.push({ kind: "thread", id: m[1]!, state: m[2] as WakeState });
+    const run = RUN_LINE.exec(line);
+    if (run) out.push({ kind: "run", id: Number(run[1]), state: run[2] as "start" | "done" | "stopped", title: run[3]! });
+    else if (m) out.push({ kind: "thread", id: m[1]!, state: m[2] as WakeState });
     else if (timed) out.push({ kind: timed[1] as "schedule" | "wake" | "watch", title: timed[2]! });
     else if (line.trim() !== "") {
       const last = out[out.length - 1];

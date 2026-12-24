@@ -4789,8 +4789,8 @@ mod tests {
     #[test]
     fn ending_a_task_revokes_the_approvals_that_need_it() {
         use crate::commands::daemon::{
-            ASK_ACTION, FORWARD_ACTION, PACKAGE_ACTION, READ_MR_ACTION, RELATED_ACTION, REPLY_ACTION, SETTING_ACTION,
-            TRANSFER_ACTION,
+            ASK_ACTION, FLOW_ACTION, FORWARD_ACTION, PACKAGE_ACTION, READ_MR_ACTION, RELATED_ACTION, REPLY_ACTION,
+            SETTING_ACTION, TRANSFER_ACTION,
         };
         let (_t, s) = store();
         for end in [Status::Done, Status::Failed] {
@@ -4806,7 +4806,15 @@ mod tests {
                 TRANSFER_ACTION,
             ]
             .map(|a| ask(id, a));
-            let kept = [REPLY_ACTION, PACKAGE_ACTION, FORWARD_ACTION, SETTING_ACTION, ASK_ACTION].map(|a| ask(id, a));
+            let kept = [
+                REPLY_ACTION,
+                PACKAGE_ACTION,
+                FORWARD_ACTION,
+                SETTING_ACTION,
+                FLOW_ACTION,
+                ASK_ACTION,
+            ]
+            .map(|a| ask(id, a));
             let others = [ask(other, "gitlab comment"), ask(0, "gitlab clone")];
             s.decide(gone[1], true).unwrap();
             // 不是持有的 agent：什麼都不改

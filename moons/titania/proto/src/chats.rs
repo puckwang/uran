@@ -320,6 +320,19 @@ pub struct ChatView {
     /// 等配額重置後續跑 (`docs/tasks.md`「配額用完後續跑」)；沒有等待時為 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_wait: Option<QuotaWaitView>,
+    /// 流程的步驟：哪次執行 (只有事件頁帶上)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<ChatFlow>,
+}
+
+/// 對話是哪次執行的步驟
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatFlow {
+    pub run: u64,
+    /// 從哪段對話開始的
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
 }
 
 /// 對話在等配額重置
@@ -404,6 +417,9 @@ pub struct ChatList {
     pub chats: Vec<ChatView>,
     /// 還有更舊的對話沒有列出 (超過清單的上限)
     pub truncated: bool,
+    /// 還沒結束的流程 (步驟的對話不在清單上逐一顯示)
+    #[serde(default)]
+    pub runs: Vec<crate::flows::RunView>,
 }
 
 /// 對話中的一個事件

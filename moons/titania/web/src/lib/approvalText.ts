@@ -176,6 +176,15 @@ const BY_AGENT: readonly Rule[] = [
       fields: [{ label: "環境", value: env! }],
       body: body("原因", why!),
     })),
+  rule(`asks to start the flow (${QUOTED}) \\(([0-9]+) steps by ([^)\\n]*)\\); reason: ([^\\n]*)\\n(.*)`, (name, steps, agents, why, task) =>
+    text(`執行流程「${unquote(name!)}」`, {
+      fields: [
+        { label: "Agent", value: agents!.split(", ").join("、") },
+        { label: "步驟", value: `${steps} 步` },
+        { label: "原因", value: why!, written: true },
+      ],
+      body: body("任務", task!),
+    })),
   rule("asks: (.*)", (q) => text("想確認一件事", { body: body("提問", q!) })),
   rule(`proposes a reply on ${REF} \\(([0-9]+) bytes; review and edit it in the WebUI\\): ([^\\n]*)`, (ref, bytes, first) =>
     text(`回覆 ${ref}`, { help: `回覆全文共 ${bytes} bytes。`, body: body("第一行", first!) })),

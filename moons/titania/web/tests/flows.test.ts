@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import flowsCmdRs from "../../../../core/src/commands/flows.rs?raw";
 import flowsRs from "../../../../core/src/flows.rs?raw";
 import protoRs from "../../proto/src/flows.rs?raw";
-import type { FlowDef, FlowRunDetail } from "../src/api/types";
-import { addNode, bounds, checkBody, checkFlow, checkLabel, connect, cut, defBody, END, endAt, hit, lines, MAX_DO, MAX_EDGES, MAX_LABEL, MAX_NODES, MAX_OUTCOMES, MAX_POS, MAX_RUNS, MAX_SEATS, MAX_TEXT, needsYou, NODE_H, NODE_W, patchNode, removeNode, snap, template, TEMPLATES, waiting, walked } from "../src/lib/flows";
+import type { ChatView, FlowDef, FlowRunDetail } from "../src/api/types";
+import { flowsWaiting, withRuns } from "../src/components/NavChats";
+import { noticeLines } from "../src/lib/chat";
+import { addNode, bounds, cardNodes, checkBody, checkFlow, checkLabel, commandOf, connect, cut, defBody, END, endAt, flowChoices, flowCommand, hit, lastResult, lines, MAX_DO, MAX_EDGES, MAX_LABEL, MAX_NODES, MAX_OUTCOMES, MAX_POS, MAX_RUNS, MAX_SEATS, MAX_TEXT, needsYou, NODE_H, NODE_W, patchNode, removeNode, snap, summary, template, TEMPLATES, waiting, walked } from "../src/lib/flows";
 import { errorText, noticeText } from "../src/lib/coreText";
 
 const AGENTS = ["main", "dev", "qa", "ops"];
@@ -155,11 +157,64 @@ describe("執行", () => {
       expect(core, src).toContain(src);
       expect(noticeText(sent, "flow")).toBe(text);
     }
-    for (const e of ["this flow was changed or removed in the meantime; reload it", "this step is not waiting for you", "this step did not fail or reach its limit", "the step to go to is still going", "this run is already over", "this run is stopped; resume it first", "this run is not stopped", "this run is not stuck", "it ended without a result", "its turn failed; open the chat to see why", "you stopped it", "its chat was archived", "its chat was deleted", "it handled an untrusted task, so its result is not used", "the core daemon restarted twice during this step"]) {
+    for (const e of ["this flow was changed or removed in the meantime; reload it", "this step is not waiting for you", "this step did not fail or reach its limit", "the step to go to is still going", "this run is already over", "this run is stopped; resume it first", "this run is not stopped", "this run is not stuck", "it ended without a result", "its turn failed; open the chat to see why", "you stopped it", "its chat was archived", "its chat was deleted", "it handled an untrusted task, so its result is not used", "the core daemon restarted twice during this step", "this chat is archived", "a flow cannot be started from a thread; start it from the main chat", "a step of a flow cannot start a flow", "the flow was changed or removed after the request; ask again", "the chat that asked no longer exists", "the chat that asked handled an untrusted task"]) {
       expect(core, e).toContain(e);
       expect(errorText(e), e).toMatch(/[一-龥]/);
     }
     expect(core).toContain("already has a result, so its outcomes cannot change until it is over");
     for (const e of ["there are already 100 flows; remove some first", "there are already 50 runs going; stop some first", "flow 3 does not exist", "run 3 does not exist", 'step "a": agent dev does not exist', 'step "a" is still going, so it cannot be removed or change hands between you and an agent', 'step "a" already has a result, so its outcomes cannot change until it is over']) expect(errorText(e), e).toMatch(/[一-龥]/);
+  });
+});
+
+describe("在對話中", () => {
+  const flow = (id: number, name: string) => ({ id, rev: 1, name, steps: 3, updated_ms: 1 });
+  const flows = [flow(1, "標準"), flow(2, "標準 開發"), flow(3, "Quick")];
+
+  it("指令：名稱最長的優先，名稱後面要有空白；不是指令的照一般訊息", () => {
+    expect(flowCommand("/流程 標準 開發 改登入\n第二行", flows)).toEqual({ flow: flows[1], text: "改登入\n第二行" });
+    expect(flowCommand("/流程 標準 改登入", flows)).toEqual({ flow: flows[0], text: "改登入" });
+    expect(flowCommand("/flow\nQuick\n改登入", flows)).toEqual({ flow: flows[2], text: "改登入" });
+    for (const s of ["/流程圖 怎麼畫", "/flows", "流程 標準 x", "/init", "請 /流程 標準 x"]) expect(flowCommand(s, flows), s).toBeNull();
+    for (const [s, error] of [["/流程", "寫下流程的名稱與任務"], ["/流程 標準化 x", "找不到這個流程"], ["/流程 標準", "寫下任務"]]) expect(flowCommand(s!, flows), s).toEqual({ error });
+    expect(flowCommand("/流程 a x", [])).toEqual({ error: "還沒有流程，先到流程頁新增" });
+    expect(flowCommand("/流程 a x", [flow(1, "a"), flow(2, "a")])).toEqual({ error: "有同名的流程，請到流程頁執行" });
+    expect(flowCommand(`/流程 標準 ${"a".repeat(8193)}`, flows)).toHaveProperty("error");
+  });
+
+  it("選單：選了之後收起來；其他的 / 指令不搶", () => {
+    const names = (s: string) => flowChoices(s, flows).map((f) => f.name);
+    expect(["/", "/流", "/flow", "/流程 "].map((s) => names(s).length)).toEqual([3, 3, 3, 3]);
+    expect([names("/流程 開發"), names("/q"), names("/init"), names("/u"), names(commandOf("Quick")), names("/流程 Quick x"), names("hi")]).toEqual([["標準 開發"], ["Quick"], [], [], [], [], []]);
+  });
+
+  it("進度卡：步驟的順序與摘要", () => {
+    const seat = (agent: string, text: string, error: string | null = null) => ({ agent, chat: null, chat_state: null, done: true, outcome: null, text, cut: false, error });
+    const step = (node: string, state: string, seats: ReturnType<typeof seat>[], note = "") => ({ node, name: node, nth: 1, state, outcome: null, note, from: [], seats, started_ms: 1, ended_ms: 1 });
+    const r: FlowRunDetail = {
+      run: { id: 1, flow: 1, name: "x", text: "t", status: "running", created_ms: 1, updated_ms: 1 },
+      def: std(),
+      steps: [step("review", "done", [seat("a", "一"), seat("b", "二")]), step("plan", "done", [seat("a", "第一行\n第二行")]), step("me", "done", [], "可以\n了")],
+      ended: [],
+    };
+    expect(cardNodes(r).map((n) => n.id)).toEqual(["review", "plan", "me", "dev"]);
+    expect(r.steps.map(summary)).toEqual(["", "第一行", "可以"]);
+    expect(summary(step("dev", "failed", [seat("a", "", "it ended without a result")]))).toBe("沒有交出結果就結束了");
+    expect(lastResult(r)).toBe("第一行\n第二行");
+    r.steps.push(step("dev", "done", [seat("a", "一行")]));
+    expect(lastResult(r)).toBeNull();
+  });
+
+  it("清單：從對話開始的收在那段對話，其他的一列一次；等你的排前面", () => {
+    const run = (id: number, status: string, chat: string | null, updated_ms: number, asks: string | null = null) => ({ id, flow: 1, name: "f", text: "t", status, created_ms: 1, updated_ms, chat, asks });
+    const chat = (id: string, updated_ms: number) => ({ id, state: "idle", updated_ms }) as unknown as ChatView;
+    const runs = [run(1, "running", "a", 9), run(2, "running", null, 5), run(3, "waiting", null, 1), run(4, "running", "gone", 0), run(5, "running", "b", 9, "s")];
+    expect(withRuns([chat("a", 8), chat("b", 3)], runs).map((x) => x.id)).toEqual([3, "a", 2, "b", 4]);
+    expect([...flowsWaiting(runs)]).toEqual(["b"]);
+  });
+
+  it("通知行；名稱裡的冒號不拆開，格式不對的照原文", () => {
+    expect(noticeLines("flowrun:12:start:a:b")).toEqual([{ kind: "run", id: 12, state: "start", title: "a:b" }]);
+    expect(noticeLines("flowrun:0:start:a")).toEqual([{ kind: "text", text: "flowrun:0:start:a" }]);
+    expect(noticeLines("flowrun:1:gone:a")[0]!.kind).toBe("text");
   });
 });
