@@ -762,3 +762,22 @@ test("核准：在對話的右分割依清單的寬度排，標題與內容用�
   expect(side.width).toBeGreaterThan(0.85);
   await done();
 });
+
+test("網頁放大 (觸控板點兩下、兩指縮放)：版面不變矮，縮回後相同", async ({ page }) => {
+  await login(page);
+  const app = () => page.evaluate(() => ({ scale: visualViewport!.scale, h: document.querySelector(".app")!.getBoundingClientRect().height, ch: document.documentElement.clientHeight }));
+  const cdp = await page.context().newCDPSession(page);
+  for (const r of ["#/", "#/chats"]) {
+    await page.goto(`/${r}`);
+    await expect(page.locator("main h1")).toHaveCount(1);
+    const before = await app();
+    expect(before.h, r).toBe(before.ch);
+    await cdp.send("Input.synthesizePinchGesture", { x: 500, y: 300, scaleFactor: 2, gestureSourceType: "mouse" });
+    await expect.poll(async () => (await app()).scale).toBeCloseTo(2, 2);
+    await settle(page);
+    expect((await app()).h, r).toBe(before.h);
+    await cdp.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1 });
+    await expect.poll(async () => (await app()).scale).toBe(1);
+    expect((await app()).h, r).toBe(before.h);
+  }
+});

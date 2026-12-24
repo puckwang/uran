@@ -53,12 +53,13 @@ export function useTight(ref: RefObject<HTMLElement | null>, min: number): boole
 
 /**
  * 版面高度跟著可見區域 (`--vvh`)：手機鍵盤彈出時 visualViewport 變矮，輸入框留在鍵盤上方。
+ * 網頁放大 (macOS 觸控板點兩下、兩指縮放) 也會讓 height 除以 scale，乘回來，版面才不跟著變矮。
  * 不支援 visualViewport 時由 CSS 的 100dvh 代替。回傳停止追蹤。
  */
 export function trackVisualViewport(): () => void {
   const vv = typeof window !== "undefined" ? window.visualViewport : undefined;
   if (!vv) return () => {};
-  const update = () => setRootVar("--vvh", vv.height);
+  const update = () => setRootVar("--vvh", vv.height * vv.scale);
   update();
   vv.addEventListener("resize", update);
   return () => {
