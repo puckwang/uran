@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::{Context, agent, build, daemon};
+use super::{Context, agent, build, clock, daemon};
 use crate::assets::{self, SERVICES_STAMP};
 use crate::cli::Service;
 use crate::config;
@@ -177,7 +177,7 @@ fn require_no_sessions(state: &Path, why: &str) -> Result<()> {
 /// 建置失敗時舊的 image 與容器不動。
 fn rebuild_agent(ctx: &Context) -> Result<()> {
     eprintln!("[uran] rebuilding the agent image without cache (latest Claude Code; this can take several minutes)");
-    build::rebuild_agent(ctx)?;
+    clock::checked(ctx, || build::rebuild_agent(ctx))?;
     super::update::unpin(&ctx.home)
 }
 
@@ -196,7 +196,7 @@ pub(super) fn update_claude(ctx: &mut Context, version: &str) -> Result<()> {
     eprintln!("[uran] updating the agent image to Claude Code {version}");
     // 先記下版本：建置完成後才被中斷時，之後的建置也不會退回舊的 latest (裝不了時改裝 latest)
     super::update::pin(ctx, version)?;
-    build::update_claude(ctx, version)
+    clock::checked(ctx, || build::update_claude(ctx, version))
 }
 
 /// `image inspect --format '{{json .Created}}'` 的輸出 → epoch 毫秒。Docker 與 Podman 都是帶引號的 RFC 3339；
@@ -596,14 +596,17 @@ fn ensure_images(ctx: &Context) -> Result<()> {
     eprintln!("[uran] building images (first run or after an update; this can take several minutes)");
     // 建置中斷時下次一定重建
     clear_stamp(ctx, BUILD_STAMP)?;
+    clock::checked(ctx, || build_images(ctx))?;
+    write_stamp(ctx, BUILD_STAMP, &want)
+}
+
+/// 建置所有 image：先用固定的 Claude Code 版本，裝不了才改裝 latest
+fn build_images(ctx: &Context) -> Result<()> {
     match super::update::pinned(ctx) {
         // 固定的版本可能已從 npm 撤下：改裝 latest，不讓 uran 起不來
-        Some(v) if build::run(ctx, Some(&v)).is_ok() => return write_stamp(ctx, BUILD_STAMP, &want),
+        Some(v) if build::run(ctx, Some(&v)).is_ok() => return Ok(()),
         // agent image 裝得了這個版本：失敗的是別的，不能因此換版本
-        Some(v) if build::update_claude(ctx, &v).is_ok() => {
-            build::run(ctx, Some(&v))?;
-            return write_stamp(ctx, BUILD_STAMP, &want);
-        }
+        Some(v) if build::update_claude(ctx, &v).is_ok() => return build::run(ctx, Some(&v)),
         Some(v) => {
             eprintln!("[uran] the build with Claude Code {v} failed; trying the latest version");
             build::run(ctx, None)?;
@@ -613,8 +616,7 @@ fn ensure_images(ctx: &Context) -> Result<()> {
         None => build::run(ctx, None)?,
     }
     // 裝了 latest：不合目前冷卻期的紀錄也刪掉，之後改回原本的冷卻期時不會退回舊版
-    super::update::unpin(&ctx.home)?;
-    write_stamp(ctx, BUILD_STAMP, &want)
+    super::update::unpin(&ctx.home)
 }
 
 fn hash_files(ctx: &Context, buf: &mut Vec<u8>, files: &[&str]) -> Result<()> {

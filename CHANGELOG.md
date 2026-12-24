@@ -21,6 +21,7 @@
     - 每一步有次數上限 (預設 3 次)，到了停下來問你
     - 在對話輸入 `/流程 <名稱> <任務>` 開始，進度與要你確認的步驟顯示在對話中的卡片
     - Agent 可以用 `start_flow` 提出執行流程，你核准後才開始；完成時結果送回那段對話
+- `uran start` 建置 image 前先比對這台電腦與容器引擎的時鐘，相差超過 5 分鐘時說明原因與修法；建置失敗時再顯示一次。Mac 休眠後 Podman machine 的時鐘可能變慢，apt 會因此出現 `Release file … is not valid yet`
 
 ### Changed
 - 改設定後只重啟必要的部分：多數設定 (`gitlab.*`、`github.*`、Secret 的值、登入時限、agent 容器的資源與套件、資料庫) 由執行中的 core daemon 直接換上，不中斷對話、Thread 與任務。connector 的開關與網址、WebUI 的開關與網址、`workspace`、`engine` 與換版仍要重啟；WebUI 分成「套用」與「套用並重啟」
