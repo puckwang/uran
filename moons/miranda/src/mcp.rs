@@ -1417,7 +1417,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "show_browser",
-            "description": "In a uran WebUI chat: open the live view of the browser you drive with Playwright (scripts, playwright test, Python, Playwright MCP) next to the conversation. Only when the user asks to see the browser. Call it once, before you start the browser: it stays open and shows each browser you start in this chat until the user closes it. View only. It does not start a browser. Only the image's own Chromium can be shown.",
+            "description": "In a uran WebUI chat: open the live view of the browser you drive with Playwright (scripts, playwright test, Python, Playwright MCP) next to the conversation. Only when the user asks to see the browser, or when a page needs the user (sign-in, CAPTCHA). Call it once, before you start the browser: it stays open and shows each browser you start in this chat until the user closes it. It does not start a browser. When a page needs the user: tell them in one line what to do and to press 接手 (take over) and then 交還 (hand back) in the view, and keep the browser open by waiting in the script for what comes next, without a time limit, e.g. page.waitForURL(url, {timeout: 0}), and without page.route (it stalls pages while the user operates); start that script with uran-bg so it outlives the turn. Your browser actions are paused while the user operates. Never ask for a password in the chat, and do not read, print or store what the user typed. Only the image's own Chromium can be shown.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
         },
         {

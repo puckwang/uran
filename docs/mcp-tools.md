@@ -160,7 +160,7 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - 開關：[`agents.<名稱>.notify`](configuration.md#agents名稱)，關閉時 core 拒絕，`tools/list` 也不列
 - `set_title`：`{title}` 命名目前的 WebUI 對話 (1–60 字元、一行；主對話與 Thread 都能用)；你改過名後不覆蓋，回 `applied: false`
     - 新對話的提示要 Agent 命名一次，見[對話的標題](web/chats.md#標題)
-- `show_browser`：無參數，在目前的 WebUI 對話打開[瀏覽器畫面](web/chats.md#瀏覽器畫面)。tool 說明要 Agent 只在你要求時用
+- `show_browser`：無參數，在目前的 WebUI 對話打開[瀏覽器畫面](web/chats.md#瀏覽器畫面)。tool 說明要 Agent 只在你要求，或頁面要你登入、過驗證碼 (請你[接手](web/chats.md#接手瀏覽器)) 時用
 
 ## 排程
 

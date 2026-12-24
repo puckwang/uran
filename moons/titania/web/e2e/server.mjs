@@ -1146,7 +1146,7 @@ async function chatsApi(path, method, url, req, res) {
       { id: A, url: "http://localhost:3000/orders?token=x", title: "訂單" },
       { id: B, url: "http://localhost:3000/cart", title: "購物車" },
     ];
-    return send(res, 200, { seq: 5, open: true, tabs, shown: state.browserTab ?? A, picked: !!state.browserTab, width: 32, height: 20, data: fresh ? FRAME : null });
+    return send(res, 200, { seq: 5, open: true, tabs, shown: state.browserTab ?? A, picked: !!state.browserTab, held: state.browserHeld, holdable: true, width: 32, height: 20, data: fresh ? FRAME : null });
   }
   if (path === "/api/chats/diff" && method === "GET") {
     const c = chatOf(url.searchParams.get("id"));
@@ -1210,6 +1210,14 @@ async function chatsApi(path, method, url, req, res) {
     }
     if (c.view.state !== "idle" && c.view.state !== "failed") return send(res, 409, { error: "the chat has a running turn; stop it first" });
     chatTurn(c, b.text);
+    return send(res, 200, {});
+  }
+  if (path === "/api/chats/browser/hold") {
+    state.browserHeld = b.hold;
+    return send(res, 200, {});
+  }
+  if (path === "/api/chats/browser/input") {
+    if (!state.browserHeld) return send(res, 409, { error: "take over the browser first" });
     return send(res, 200, {});
   }
   if (path === "/api/chats/send-now" || path === "/api/chats/unqueue") {
@@ -2544,6 +2552,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/__e2e/reset") {
       state.build = "0123456789abcdef";
       state.browserTab = null;
+      state.browserHeld = false;
       state.drafts = initialDrafts();
       state.schedules = initialSchedules();
       state.flows = initialFlows();

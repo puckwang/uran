@@ -787,6 +787,8 @@ pub enum OpClass {
     Read,
     /// 瀏覽器畫面：打開時每秒約 6 次，與其他讀取分開計數
     Browser,
+    /// 接手瀏覽器時的滑鼠與鍵盤
+    BrowserInput,
     /// 抓取 SSH host key：由主機連到使用者填的主機
     Scan,
     /// 要啟動報表容器或重建 Portia 的讀取 (`audit.records`、`audit.summary`、`learn.review`)
@@ -818,6 +820,7 @@ impl OpClass {
             Op::SshScan(_) => OpClass::Scan,
             Op::ChatsUpload(_) => OpClass::Upload,
             Op::ChatsBrowser(_) => OpClass::Browser,
+            Op::ChatsBrowserInput(_) => OpClass::BrowserInput,
             Op::WebView(_) => OpClass::View,
             Op::GitLabUpdate(_) | Op::GitLabWatch(_) => OpClass::GitLabWrite,
             Op::GitLabList(_)
@@ -850,6 +853,8 @@ impl OpClass {
             OpClass::Read => 1200,
             // 同時最多 4 段對話
             OpClass::Browser => 2400,
+            // 前端最快每 60 ms 一批
+            OpClass::BrowserInput => 1200,
             OpClass::HeavyRead => 30,
             // 登入有 titania 的退避；登出最多 session 上限的數量
             OpClass::Session => 120,
@@ -1479,6 +1484,8 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsUpload(a) => super::uploads::receive(ctx, actor, a),
         Op::ChatsUploadRead(a) => super::uploads::image(ctx, a),
         Op::ChatsBrowser(a) => super::browser_view::read(ctx, a),
+        Op::ChatsBrowserHold(a) => super::browser_view::hold(ctx, actor, a),
+        Op::ChatsBrowserInput(a) => super::browser_view::input(a),
         Op::ChatsThreads(a) => super::web_chats::threads(ctx, a),
         Op::ChatsStart(a) => super::web_chats::start(ctx, mask, actor, a),
         Op::ChatsSend(a) => super::web_chats::send(ctx, mask, actor, a),

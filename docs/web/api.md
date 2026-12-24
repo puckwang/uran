@@ -251,6 +251,7 @@
 |---|---|---|
 | 讀取 | 1200 | |
 | 瀏覽器畫面：`chats.browser` | 2400 | |
+| 接手瀏覽器的操作：`chats.browser_input` | 1200 | |
 | 啟動容器或讀 GitLab 的讀取：`audit.summary`、`audit.records`、`learn.review`、`claude.market_browse`、`tasks.drafts`、`chats.diff` | 30 | |
 | 寫入 | 60 | |
 | 抓取 SSH 主機的指紋：`ssh.scan` | 10 | |
