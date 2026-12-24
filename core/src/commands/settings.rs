@@ -63,6 +63,10 @@ pub fn secret(ctx: &Context, cmd: SecretCmd) -> Result<()> {
             if let Some(key) = secrets::ssh_key(&name) {
                 return Err(Error::new(format!("use `uran ssh remove {key}`")));
             }
+            // 只刪檔案的話，設定仍列出它，回合就開始不了
+            if let Some((env, secret)) = secrets::env_secret(&name) {
+                return Err(Error::new(format!("use `uran env secret unset {env} {secret}`")));
+            }
             let before = crate::terms::Terms::load(&ctx.home);
             let had = secrets::is_set(&ctx.home, &name)?;
             secrets::unset(&ctx.home, &name)?;

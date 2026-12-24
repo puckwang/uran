@@ -1141,6 +1141,8 @@ async fn named_thread(r: &Ready, kind: Kind, a: &CommentArgs, id: &str) -> Resul
     Ok(d.id)
 }
 
+/// push 要比對的秘密指紋：每個秘密 3 筆。32 個 Environment 各 32 個給 agent 的 secret，加上換掉的舊值，仍在一行以內
+const MAX_DIGESTS: usize = 6000;
 /// 重送的判斷範圍：最新的留言是 bot 在這段時間內發出的同樣內容
 pub const RESEND_WINDOW_MS: i64 = 10 * 60 * 1000;
 
@@ -1444,8 +1446,14 @@ impl Link {
 
     /// `push` (GitLab 與 GitHub 共用)
     pub(crate) async fn push_branch<H: RepoHost>(&self, gl: &H, cfg: &Init, a: PushArgs) -> Result<Value, String> {
-        if !valid_agent(&a.agent) || a.secret_digests.len() > 1000 {
+        if !valid_agent(&a.agent) {
             return Err("invalid arguments".into());
+        }
+        if a.secret_digests.len() > MAX_DIGESTS {
+            return Err(
+                "too many secrets to scan the push for; remove unused ones, then run `uran down` and `uran start`"
+                    .into(),
+            );
         }
         if a.expect_head.as_deref().is_some_and(|h| !git::valid_sha(h)) {
             return Err("invalid expect_head".into());

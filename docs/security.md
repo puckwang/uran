@@ -218,6 +218,13 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
 - **SSH**：私鑰 `ssh-<名稱>` 只交給那個 Environment 的簽章容器，見 [`uran ssh`](cli/ssh.md#運作)
     - 經 `exec` 的 stdin 交付，不在環境變數、image、compose、log
     - 在 WebUI 加入時由 core 產生，不經過瀏覽器與 titania；沒有讀出或匯入私鑰的 op
+- **給 agent 的 secret**：`uran env secret` 設定的值以環境變數交給那個 Environment 的 agent，agent 讀得到
+    - 每個 session 與任務回合以 `exec -e <名稱>` 帶入，值只在容器引擎 CLI 的環境，不在參數、image、compose、容器的設定
+    - 不受信任的任務也會拿到
+    - 名稱不收系統、uran、Claude Code、動態連結器或容器引擎 CLI 讀取的變數 (`PATH`、`LD_*`、`*_PROXY`、`DOCKER_*` 等)，不能用來蓋掉隔離的設定
+    - WebUI 只能寫入，沒有讀出值的 op
+    - 納入 uran 的秘密比對：對話、log 與 tool 紀錄存檔前遮蔽，push、留言依 [`gitlab.push_secrets`](gitlab/configuration.md) 等規則擋下或等你核准
+    - tool 結果中的值在交給模型前換成 `[secret:<名稱>]`，見[已知風險](#已知風險)的「給 agent 的 secret 可能外流」
 - **私有套件 registry**：憑證 `registry-<名稱>` 只交給 portia
     - core 寫到 `build/config/registry/`，唯讀掛進 portia 容器
     - 不在環境變數、`portia.toml`、image、稽核、log
@@ -250,6 +257,15 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - titania 被攻破時，可以在畫面上換掉公鑰，你貼到主機後攻擊者就能登入；也可以顯示假的主機指紋。貼上前以 `uran ssh list` 核對公鑰
     - 抓取主機指紋由主機直接連線，不經 egress，可用來探測區域網路有哪些 SSH 主機。解析到 loopback、metadata 或 uran 網段時不連線，失敗的原因不分辨，每分鐘最多 10 次，連線前先寫稽核
     - 移除只收回 uran 的 key，主機 `authorized_keys` 的那一行要自己刪除
+- **給 agent 的 secret 可能外流**：agent 拿得到真正的值，MR、Issue 或網頁中的指示可能騙它送出去；不受信任的任務也一樣
+    - 自動換掉值的防護 (`hooks/mask-secrets.py`、push 與留言的秘密掃描) 只防不小心：認得原文、JSON、URL、hex 與 base64 的寫法，擋不住拆開、反轉、壓縮或加密後的值
+    - 擋不住 agent 用 `curl` 等直接送到白名單內的網域
+    - 指令失敗時的輸出，Claude Code 不接受替換：值會進到模型的 context，只另外提醒 agent 不要引用。uran 的對話紀錄仍會遮蔽
+    - Claude Code 自己的 transcript (`~/.uran/agent/claude/`) 存的是替換前的結果
+    - 防護的 hook 出錯或超過 5 秒時，模型看到原來的結果
+    - 同一個 Environment 的 agent 都能使用；移除後，已啟動的程式仍保有值
+    - 用權限最小、可以撤銷的 token，懷疑外流時到發行的網站撤銷
+    - 給 GitLab、GitHub 的 token 時，agent 可以直接呼叫 API，不經 uran 的核准與秘密掃描；`uran env secret set` 與 WebUI 會警告
 - **移除網域不切斷既有連線**：egress 以重新載入套用白名單，移除前已建立的 CONNECT tunnel 到關閉前仍可使用
     - `host:port` 與 SSH 金鑰例外：移除、暫停時重建 egress，立即切斷
     - 新的連線立即依新白名單判斷；要立刻切斷時 `uran stop` 後 `uran start`
@@ -450,6 +466,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 同樣的程式寫成檔案再執行本來就不受這些規則限制，實際的界線是容器、egress 與唯讀掛載
 - **pip 裝不到套件的說明**：managed 的 PostToolUse、PostToolUseFailure hook (`hooks/package-denied.py`) 從 Bash 的輸出取出 pip 找不到的套件名稱，向 Portia 查 pip 剛問過的同一個索引，把拒絕的原因與 `request_package` 的用法附給 agent
     - 不改變指令與白名單。名稱要符合固定格式才查，Portia 的原因也只接受固定格式的代碼；不經 proxy、不跟隨 redirect，一次最多 3 個
+- **tool 結果中的 secret**：managed 的 PostToolUse hook (`hooks/mask-secrets.py`) 把[給 agent 的 secret](#憑證) 與容器內的登入 token 換成 `[secret:<名稱>]`，再交給模型
+    - 對所有 tool 生效，含 MCP 與太長而存成檔案的結果；擋不住的情況見「給 agent 的 secret 可能外流」
 - **Bash 規則的指令解析**：Claude Code 以字串比對 `Bash(...)` 規則，managed 的 PreToolUse hook (`hooks/bash-rules.py`) 另把指令拆開再比對同一份 deny、ask 規則
     - 依 bash 的語法拆開 `;`、`&&`、`|`、換行、`$(...)`、反引號、`<(...)`，去掉引號、路徑與包裝指令 (`sh -c`、`env`、`timeout`、`xargs`、`eval`、`script`、`taskset`、`uran-bg start`、`find` 的每個 `-exec` 等)；子指令前的全域選項 (`git -C`、`npm --silent`、`cargo +stable` 等) 去掉後再比對一次；`git push`、`reset`、`clean` 的選項換成固定寫法 (合併的短選項、縮寫、順序) 再比對一次；npm 子指令的縮寫與別名 (`publis`、`add-user`、`set`) 還原後再比對一次
     - `curl -sd`、`--upload-f`、`pip install -iURL` 等合併、縮寫的選項，與 `git remote -v add`、`npm config -g set` 等第二層子指令前的選項也換成規則的寫法；`git -c` 改變 push 的目標或內容 (`remote.*.push`、`mirror`、`pushurl`、`url.*.insteadOf` 等) 時換成 `git push` 參數的寫法 (`insteadOf` 後的 `submodule foreach` 內完整看得懂、只有 `git fetch` 這類不會 push 的指令時不算；看不懂、內外層有會執行其他程式的選項，或指令中另有 `PATH=` 等變數設定、`export`、`sudo` 時拒絕)；`python -m pip`、`python -m twine`、`uv run`、`uvx`、`corepack`、`yarn npm` 視為它們執行的指令

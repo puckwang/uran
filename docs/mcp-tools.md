@@ -376,7 +376,7 @@ GitLab 的 CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml
 - `uran_info`：唯讀的現況，Agent 用來回答 uran 的問題與排除故障
     - uran 版本、是否要再執行 `uran start`、各服務是否執行中
     - 自己的模型、permission mode 與工作模式
-    - 自己 Environment 的網域、套件白名單與轉送的 port
+    - 自己 Environment 的網域、套件白名單、轉送的 port，與 [secret](cli/agents.md#uran-env-secret) 的名稱與說明 (不含值)
     - 可以用 `propose_setting` 提出、且與預設值不同的設定；含秘密的值與監督 Agent 的設定不列
     - 處理過不受信任任務的 session：不列設定
 - `propose_setting`：`{key, value, reason}` 提出一項設定變更，你核准後由 uran 寫入

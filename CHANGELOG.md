@@ -27,6 +27,9 @@
 - 對話輸入 `/` 時列出 Agent 可用的 Skill 與指令，選了就執行；另有 `/compact`
 - `uran start` 建置 image 前先比對這台電腦與容器引擎的時鐘，相差超過 5 分鐘時說明原因與修法；建置失敗時再顯示一次。Mac 休眠後 Podman machine 的時鐘可能變慢，apt 會因此出現 `Release file … is not valid yet`
 - 對話的「⋯ → 瀏覽器畫面」：即時看 Agent 用 Playwright 操作的頁面，預設在對話右邊，可換到上方；開著多個分頁時可以選要看哪一個。只能看，打開時才傳。也可以跟 Agent 說「給我看畫面」，由它打開 (`show_browser`)
+- 給 Agent 的 secret：在環境頁的「Agent 的 Secret」或以 `uran env secret set` 設定，Agent 的指令用環境變數讀取 (例如 `$SENTRY_TOKEN`)，下一個回合生效，不重啟
+    - Agent 讀得到值，處理不受信任的 MR、Issue 時也一樣：請用權限最小、可以撤銷的 token
+    - tool 結果中的值自動換成 `[secret:<名稱>]` 再交給模型，對話與 log 遮蔽，push 與留言也會掃描。擋不住刻意編碼或直接送出，見[已知風險](docs/security.md#已知風險)
 
 ### Changed
 - 回合進行中送出的訊息，Agent 做完目前這一步就收到，不必等回合結束；主對話給 Thread、Thread 的通知與 Thread 互傳的也一樣

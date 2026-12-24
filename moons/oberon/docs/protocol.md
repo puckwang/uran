@@ -287,7 +287,7 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
         - 保留其他既有的 reviewer
 - `push` (`agent`、`project_id`、`branch`)
     - `repo`：agent 資料夾內的相對路徑，core 確認是這個 agent 登記的 repo
-    - `secret_digests`：`len`、`rk`、`sha256`，最多 1000 筆
+    - `secret_digests`：`len`、`rk`、`sha256`，最多 6000 筆
         - `rk` 為 mod 2^32、base 257 的 rolling hash
     - `allow_ci`：必填，改到 CI 已核准
     - `allow_large`：選用，使用者已核准空專案的第一次 push 或超過一般上限
