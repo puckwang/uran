@@ -65,7 +65,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
     - Environment 不可為 `edit`
 - **改名**：`{name, to}`，兩者都是上面的名稱規則
 - **Agent 的頭像圖示**：`null` 或 16 個圖示名稱之一 (見 [`icon`](../configuration.md#agents名稱))，位元組完全相等
-- **關掉的內建 tool**：省略或陣列，每個都是 [`disabled_tools`](../configuration.md#agents名稱) 清單內的名稱 (位元組完全相等)，不重複；`null` 拒絕
+- **關掉的內建 tool (`disabled_tools`)**：省略或陣列，每個都是 [`disabled_tools`](../configuration.md#agents名稱) 清單內的名稱 (位元組完全相等)，不重複；`null` 拒絕
 - **Agent 的同時執行數**：1 到 8 的整數
 - **批次分派**：`items` 1 到 50 個，同一個 `kind`、`project`、`iid` 不重複；`kind` 為 `mr`、`issue`，`project` 為專案 id 或路徑 (core 以[由既有的 MR 建立任務](api.md#前端-api)的規則檢查)，`iid` 同 ID；`body` 0 到 16 KiB，可換行與 tab，不含其他控制、bidi、零寬字元；`start` 為布林
 - **Environment**：`domains_mode`、`packages_mode`：`inherit`、`append`、`ignore`

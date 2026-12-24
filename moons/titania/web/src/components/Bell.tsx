@@ -90,7 +90,7 @@ export function Bell() {
   // 等待確認的設定遷移：有這一項且打開時才讀內容 (名稱與放寬的項目)
   const migrations = useApi<MigrationView[]>(open && all.some((a) => a.migrate) ? "/api/settings/migrations" : null, POLL);
   const migration = migrations.data?.[0] ?? null;
-  const shown = items.map((a) => (a.migrate && migration ? { ...a, text: `設定遷移待確認：${migration.name}` } : a));
+  const shown = items.map((a) => (a.migrate && migration ? { ...a, text: `設定遷移等你套用：${migration.name}` } : a));
   const skipped = all.filter(skippable);
   const bad = items.some((a) => a.tone === "bad");
   const errors = [pending.error && "待處理", sys.error && "系統", quota.error && "配額", terms.error && "條款風險"].filter(Boolean) as string[];

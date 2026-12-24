@@ -82,9 +82,9 @@
 - **待處理：`pending.list`**：agent image 過舊 (Playwright、Chromium 的安裝時間)
     - Claude Code (`claude_code_update`)、uran (`uran_update`) 有新版：「查看」開版本頁；略過後，更新的版本會再列出
     - 網路白名單有現在不允許的網域
-    - 設定遷移待確認：顯示名稱，「套用」開確認對話框 (列出放寬的項目)；不能略過
+    - 設定遷移等你套用：顯示名稱，「套用」開確認對話框 (列出放寬的項目)；不能略過
     - GitLab 啟用但 bot token 未設定
-    - 待確認的設定提案
+    - 要在終端機確認的設定變更 (`proposals`)，「查看」開設定頁
     - [讓 Agent 修改](../claude-settings.md#讓-agent-修改-environment-的-claude-設定)結束、等你檢視的 Environment 數 (`claude_review`)，「檢視」開環境清單 (等你檢視的有標示)；套用或捨棄後消失
     - 學習模式待勾選
     - 有設定還沒套用 (`start_needed`)：執行中的 core daemon 讀入的設定與現在的不同；「套用」開系統頁的[套用](README.md#套用設定)

@@ -863,7 +863,30 @@ div.empty {
   filter: brightness(0.92);
 }
 
-/* 核准、套用：綠色 */
+/* 核准 (DecideButtons)：中性色，顏色只表示風險 */
+.btn.allow {
+  background: var(--fg);
+  border-color: var(--fg);
+  color: var(--surface);
+}
+
+.btn.allow:is(:hover, :active):not(:is(:disabled, [aria-disabled="true"])) {
+  background: color-mix(in srgb, var(--fg) 85%, var(--surface));
+  border-color: var(--fg);
+}
+
+.btn.allow.high {
+  background: none;
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+.btn.allow.high:is(:hover, :active):not(:is(:disabled, [aria-disabled="true"])) {
+  background: color-mix(in srgb, var(--bad) 10%, var(--surface));
+  border-color: var(--bad);
+}
+
+/* 套用：綠色 */
 .btn.ok {
   background: var(--ok);
   border-color: var(--ok);

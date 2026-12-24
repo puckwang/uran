@@ -56,13 +56,13 @@ const PENDING: Record<string, (n: number, task: number | null) => { text: string
   claude_code_update: () => ({ text: "Claude Code 有新版本", label: "查看", to: "#/settings/version" }),
   uran_update: () => ({ text: "uran 有新版本", label: "查看", to: "#/settings/version" }),
   network_disallowed: (n) => ({ text: `網路白名單有 ${n} 個現在不允許的網域`, label: "查看", to: "#/settings/network" }),
-  migration: () => ({ text: "設定遷移待確認", label: null, to: "#/settings/general" }),
+  migration: () => ({ text: "設定遷移等你套用", label: null, to: "#/settings/general" }),
   start_needed: () => ({ text: "有設定還沒套用", label: "套用", to: "#/system" }),
   secret_missing: () => ({ text: "GitLab 或 GitHub 的憑證未設定", label: "設定", to: "#/settings/secrets" }),
   // 自備憑證只能在終端機以 uran web cert 更換
   web_cert_expiring: (n) => ({ text: `WebUI 的自備憑證 ${n} 天內到期：在終端機以 uran web cert 更換`, label: null, to: "#/settings/general" }),
   web_cert_expired: () => ({ text: "WebUI 的自備憑證已過期：在終端機以 uran web cert 更換", label: null, to: "#/settings/general" }),
-  proposals: (n) => ({ text: `${n} 個設定變更待確認`, label: "確認", to: "#/settings/general" }),
+  proposals: (n) => ({ text: `${n} 個設定變更要在終端機確認`, label: "查看", to: "#/settings/general" }),
   // core 只回報數量，不知道是哪一個 Environment：清單上會標出來
   claude_review: (n) => ({ text: `${n} 個環境的 Claude 設定改好了，等你檢視`, label: "檢視", to: "#/environments" }),
   learn_review: () => ({ text: "套件學習已結束，待勾選加入", label: "勾選", to: "#/settings/packages" }),

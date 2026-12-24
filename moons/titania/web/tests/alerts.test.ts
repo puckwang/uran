@@ -109,7 +109,7 @@ describe("條款風險 (鈴鐺)", () => {
 describe("設定遷移 (鈴鐺)", () => {
   it("在待處理直接套用 (沒有連結)，不能略過；其他提醒照常可略過", () => {
     const a = allAlerts({ pending: [{ kind: "migration", count: 1 }, { kind: "proposals", count: 1 }], outdated: 0, quota: null });
-    const m = a.find((x) => x.text === "設定遷移待確認")!;
+    const m = a.find((x) => x.text === "設定遷移等你套用")!;
     expect(m).toMatchObject({ tone: "warn", go: null, migrate: true, sticky: true });
     expect(canSkip(m)).toBe(false);
     expect(canSkip(a.find((x) => x.key.startsWith("proposals"))!)).toBe(true);

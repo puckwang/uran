@@ -299,7 +299,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^port ([0-9]+) is already forwarded$/, (m) => `主機的 port ${m[1]} 已在轉送`],
   [/^(?:host )?ports below 1024 cannot be (?:forwarded to the host|used; give a host_port of 1024 or above)$/, () => "主機的 port 要 1024 以上"],
   [/^too many requests(?:; try again in a minute)?$/, () => "請求太頻繁，請稍後再試"],
-  [/^too many pending changes \(at most ([0-9]+)\); confirm or cancel some first$/, (m) => `待確認的變更太多 (最多 ${m[1]} 個)，請先確認或取消`],
+  [/^too many pending changes \(at most ([0-9]+)\); confirm or cancel some first$/, (m) => `等你在終端機確認的設定變更太多 (最多 ${m[1]} 個)，請先確認或取消`],
   [/^another installation is running for this environment; wait for it to finish$/, () => "這個環境正在安裝，等完成後再試"],
   [/^the components of this environment changed; reload and try again$/, () => "清單已在別處改變，重新整理後再試"],
   [/^(\S+): the official image was built ([0-9]+) day\(s\) ago; uran waits ([0-9]+) days .*$/, (m) => `${m[1]} 的官方 image 在 ${m[2]} 天前建立，未滿 ${m[3]} 天：過幾天再試，或勾選放行`],

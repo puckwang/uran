@@ -78,7 +78,7 @@ describe("輸入檢查", () => {
   });
 
   it("待處理項目", () => {
-    expect(pendingText({ kind: "proposals", count: 2 })).toEqual({ text: "2 個設定變更待確認", to: "#/settings/general" });
+    expect(pendingText({ kind: "proposals", count: 2 })).toEqual({ text: "2 個設定變更要在終端機確認", to: "#/settings/general" });
     expect(pendingText({ kind: "network_disallowed", count: 1 }).to).toBe("#/settings/network");
   });
 
