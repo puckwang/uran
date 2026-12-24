@@ -94,10 +94,7 @@ fn senders<'a>(cfg: &'a Config, to: &str) -> Vec<&'a str> {
 /// 不知道是誰送的：這個 Agent 有正在處理的不受信任任務，或有處理過、還沒封存的對話，就拒絕
 fn trusted(store: &Store, agent: &str, session: &str) -> Result<()> {
     let untrusted = match super::chat::live_turn(agent, session) {
-        Some((id, _)) => match store.chat(&id)? {
-            Some(c) => super::web_chats::continues_untrusted(store, &c)?,
-            None => true,
-        },
+        Some((id, _)) => store.chat_tainted(&id)? || store.took_untrusted(session, Some(&id))?,
         None => store.agent_touched_untrusted(agent)?,
     };
     if untrusted {

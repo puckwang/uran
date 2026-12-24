@@ -316,7 +316,7 @@ fn reusable(cfg: &Config, store: &Store, s: &Schedule, c: &Chat) -> bool {
         && c.state.resting()
         && c.agent == s.agent
         && cfg.agents.get(&c.agent).is_some_and(|a| a.environment == c.environment)
-        && !web_chats::continues_untrusted(store, c).unwrap_or(true)
+        && !store.chat_tainted(&c.id).unwrap_or(true)
 }
 
 /// 開始這一次的回合：新對話，或接續上一次的
@@ -468,7 +468,7 @@ pub(super) fn tool(
     if c.origin != "web" {
         return Err(Error::new("schedule only works in a chat started in the WebUI"));
     }
-    if web_chats::continues_untrusted(store, &c)? {
+    if store.chat_tainted(&c.id)? {
         return Err(Error::new(
             "this chat handled an untrusted task, so it cannot schedule work",
         ));

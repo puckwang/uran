@@ -165,7 +165,7 @@ CLI 在主機 (Apple Silicon) 上執行，不做跨平台編譯。下載、驗�
 - **4. 確認**：Release 有 `uran-macos-arm64.tar.gz`、`.sha256`、`THIRD-PARTY-LICENSES` 與 release notes
     - `master` 多一個更新 `Formula/uran.rb` 的 commit
 
-release notes 取 `CHANGELOG.md` 中該版本的段落。
+release notes 不列功能 (太長)：只放該版本段落中的「升級注意」(沒有就省略)、指向該 tag 的 `CHANGELOG.md` 段落的連結，以及驗證 binary 的說明。
 
 | 情況 | 結果 |
 |---|---|
@@ -173,6 +173,7 @@ release notes 取 `CHANGELOG.md` 中該版本的段落。
 | 輸入的版本不是 `x.y.z`，或與 `core/Cargo.toml` 不同 | Release 失敗 |
 | tag `vx.y.z` 已存在且指向別的 commit | Release 失敗 |
 | `CHANGELOG.md` 沒有這個版本的條目 | Release 失敗 |
+| 這個版本的標題沒有日期 (`## [x.y.z] - yyyy-mm-dd`) | Release 失敗；連結的錨點要用日期 |
 | 這個版本的條目有裸的 `@名稱` (不在反引號內) | Release 失敗，列出 `CHANGELOG.md` 的行號；`@名稱` 會 mention 該帳號並列進 Release 的 Contributors |
 | 測試失敗 | Release 失敗，不建立 tag、不上傳任何檔案 |
 | 建立 tag 或 Release 時中途失敗 | 一週內在該次執行按 Re-run failed jobs |

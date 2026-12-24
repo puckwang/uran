@@ -6520,6 +6520,100 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         permit_ask(&f.ctx.home, &f.cfg, agent, session, Some(&ip), tool, input, None).unwrap()
     }
 
+    /// 在對話中以 `claim_task` 接手不受信任的任務，與對話本身的任務不受信任相同：Thread 接手後主對話不能代核准
+    /// (含已排定的)，主對話接手後不能指揮、排程、交接檔案；完成任務後仍算。接手受信任的不影響
+    #[test]
+    fn claiming_an_untrusted_task_in_a_chat_counts_as_untrusted() {
+        use crate::commands::{handoff, schedules};
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = coordinator_fake();
+        f.cfg.agents.get_mut("main").unwrap().handoff_to = vec!["dev".into()];
+        approves(&mut f, "main", &["bash"]);
+        let s = Store::open(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "go").unwrap();
+        let ms = session_of(&main.id);
+        set_turn_model_for_test(&ms, "claude-opus-5-5");
+        let (tid, ts) = thread_turn(&f, &s, "main", &ms, "dev");
+        let claim = |agent: &str, session: &str, chat: &str, untrusted: bool| {
+            let t = s.add("from outside", "b", "test").unwrap();
+            s.conn_for_tests()
+                .execute(
+                    "UPDATE tasks SET untrusted = ?2 WHERE id = ?1",
+                    rusqlite::params![t, untrusted],
+                )
+                .unwrap();
+            s.claim_in(t, agent, None, session, Some(chat)).unwrap();
+            s.complete(t, agent, crate::tasks::Status::Done, "ok").unwrap();
+        };
+        let call = |name: &str, args: Value| tool_as(&f, &s, "main", &ms, name, args);
+        let ask = || prompt(&f, "dev", &ts, "Bash", json!({"command": "make deploy"}));
+        let yes = |rid: &str| call("approve_request", json!({"request_id": rid, "approve": true}));
+        let share = |session: &str| {
+            let from = handoff::From {
+                agent: "main",
+                session,
+                container: "uran-agent",
+            };
+            let args = json!({"to": "dev", "files": ["x.md"]});
+            let exec = |_: &str, _: &[String]| Some(b"hi".to_vec());
+            handoff::share(&s, &f.ctx.home, &|| f.cfg.clone(), &from, &exec, &[], args)
+        };
+        let wake = || {
+            let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+            let from = threads::Origin {
+                agent: "main",
+                session: &ms,
+                source: Some(&ip),
+            };
+            schedules::tool(
+                &s,
+                &f.ctx.home,
+                &f.cfg,
+                &from,
+                &|_| unreachable!(),
+                json!({"action": "wake", "minutes": 5, "text": "x"}),
+            )
+        };
+        let late = || threads::approve_due(&s, &f.ctx.home, &f.cfg, time::now_ms() + 31_000);
+
+        // 受信任的任務不影響
+        claim("dev", &ts, &tid, false);
+        claim("main", &ms, &main.id, false);
+        let rid = ask();
+        yes(&rid).unwrap();
+        late();
+        assert_eq!(permit_poll("dev", &ts, &rid)["behavior"], "allow");
+        share(&ms).unwrap();
+        share("").unwrap();
+        wake().unwrap();
+
+        // Thread 接手：已排定的不生效，之後的也不能代答；主對話本身不受影響
+        let rid = ask();
+        yes(&rid).unwrap();
+        claim("dev", &ts, &tid, true);
+        late();
+        assert_ne!(permit_poll("dev", &ts, &rid)["behavior"], "allow");
+        assert!(yes(&rid).unwrap_err().0.contains("untrusted"));
+        share(&ms).unwrap();
+
+        // 主對話接手
+        claim("main", &ms, &main.id, true);
+        for r in [
+            call("spawn_thread", json!({"agent": "dev", "text": "y"})),
+            yes(&rid),
+            share(&ms),
+            share(""),
+            wake(),
+        ] {
+            let e = r.unwrap_err().0;
+            assert!(e.contains("untrusted"), "{e}");
+        }
+        permit_answer(&f.ctx.home, &tid, &rid, false).unwrap();
+        permit_poll("dev", &ts, &rid);
+        end_all(&f, &[&tid, &main.id]);
+    }
+
     /// 主對話代答 Thread 的權限詢問：預設關；只給那個詢問、只允許這一次。
     /// 繞過：沒勾選的種類、看不到完整輸入 (太長、有看不見的字元)、自己的詢問、已回答或換過的詢問、快到期、
     /// 兩個 id 都給、id 的大小寫
