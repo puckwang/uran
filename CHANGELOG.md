@@ -13,6 +13,10 @@
 
 ### Added
 - GitHub connector：agent 以 `github:<owner>/<repo>` clone、push、開 PR，由 uran 以你的 GitHub App 執行，agent 拿不到 token。分支規則、秘密掃描與 CI 的核准同 GitLab；公開的 repo 預設每次 push、開 PR 都要核准 (`github.public_repos`)。設定見 [docs/github](docs/github/README.md)
+- WebUI「流程」頁：在畫布上自訂 Agent 的工作流程，由 uran 依序執行
+    - 可以接續、退回重做、讓幾個 Agent 投票、分頭進行，或停下來等你確認；附 4 種範本
+    - 執行時看每一步的狀態與結果，可以停止、繼續、跳到別的步驟，或只改這一次的流程
+    - 每一步有次數上限 (預設 3 次)，到了停下來問你
 
 ## [0.7.0] - 2026-12-24
 

@@ -42,6 +42,8 @@ pub fn interval(route: Route) -> Duration {
         | Route::ChatsEvents
         | Route::ChatsThreads
         | Route::Schedules
+        | Route::Flows
+        | Route::FlowsRun
         | Route::SystemRestartStatus
         | Route::Confirmations => FAST_INTERVAL,
         Route::GitLabMine | Route::GitLabWatchList => GITLAB_INTERVAL,
@@ -486,6 +488,8 @@ mod tests {
             Route::ChatsEvents,
             Route::ChatsThreads,
             Route::Schedules,
+            Route::Flows,
+            Route::FlowsRun,
             Route::SystemRestartStatus,
             Route::Confirmations,
         ];

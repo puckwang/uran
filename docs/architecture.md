@@ -218,6 +218,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - WebUI [對話](web/chats.md)的每一回合也是一個 session，由 core daemon 啟動
     - 主對話開的 [Thread](web/threads.md) 也是對話，在 Thread Agent 的 Environment 執行；Agent 之間只經 core 交換文字
     - [排程](web/schedules.md)：core daemon 到時間開始新對話 (定期排程) 或在原本的對話開喚醒回合 (稍後喚醒、盯的 MR 有變動)；等待期間沒有程序在執行
+    - [流程](web/flows.md)：core daemon 依你畫的步驟與連線開始每一步的對話，收齊結果後選下一步；步驟之間沒有程序在執行
     - [待確認](web/confirmations.md)：回合中以 `confirm_later` 記到 `tasks.db`；你的「改成…」由 core daemon 送回原對話開新回合
     - 每段 Thread 都有一個任務 (MR、Issue 或自訂)：core 在開始 Thread 前建立 (MR、Issue 經 oberon 讀取並檢查範圍與信任)，由 Thread claim；Thread 封存時結束。Thread 在層數上限內可以再開 Thread
     - 每個 Agent 的[工作模式](web/modes.md) (對話、指揮、任務佇列) 決定它能不能開 Thread、從佇列接單；miranda 的 tool 清單向 core 問模式

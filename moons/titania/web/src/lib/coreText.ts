@@ -89,6 +89,7 @@ const TOOL: Record<string, string> = {
   set_title: "改標題",
   notify_user: "發通知",
   schedule: "排程",
+  flow_result: "交出步驟的結果",
   confirm_later: "記下待確認",
   tune_self: "調整自己的設定",
   resume_after_reset: "預約配額重置後續跑",
@@ -152,6 +153,13 @@ const SCHEDULE_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [new RegExp(`^${AGENT} (proposed|added) watch [0-9]+: (.+)$`, "s"), (m) => `${m[1]} ${m[2] === "added" ? "開始盯 MR" : "想盯 MR"} (${m[3]})${m[2] === "added" ? "" : "：到「排程」頁啟用"}`],
   [new RegExp(`^${AGENT} (proposed|added) schedule [0-9]+ "(.*)" \\((.+)\\)$`, "s"), (m) => `${m[1]} ${m[2] === "added" ? "新增了排程" : "想新增排程"}「${m[3]}」(${m[4]})${m[2] === "added" ? "" : "：到「排程」頁啟用"}`],
 ];
+const FLOW_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [/^flow run [0-9]+ "(.*)" waits for you at step "(.*)"$/s, (m) => `流程「${m[1]}」等你確認：${m[2]}`],
+  [/^flow run [0-9]+ "(.*)" stopped at step "(.*)": it reached its limit$/s, (m) => `流程「${m[1]}」停在「${m[2]}」：到次數上限`],
+  [/^flow run [0-9]+ "(.*)" failed at step "(.*)"$/s, (m) => `流程「${m[1]}」在「${m[2]}」失敗`],
+  [/^flow run [0-9]+ "(.*)" is stuck: no step can start$/s, (m) => `流程「${m[1]}」停住了：沒有步驟能開始`],
+  [/^flow run [0-9]+ "(.*)" finished$/s, (m) => `流程「${m[1]}」完成`],
+];
 const WAKE_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(?:(.+?): )?the wake "(.*)" could not start and was dropped: (.+)$/s, (m) => `${m[1] ? `${m[1]}：` : ""}喚醒「${m[2]}」無法開始，已取消：${errorText(m[3]!) ?? m[3]}`],
 ];
@@ -193,6 +201,7 @@ const TUNED_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
 /** 種類 (core 的 `notices.kind`) → 它的規則：通知含 Agent 寫的標題與內容，不可套用到別種的規則而看起來像另一件事 */
 const NOTICE = new Map([
   ["schedule", SCHEDULE_NOTICE],
+  ["flow", FLOW_NOTICE],
   ["wake", WAKE_NOTICE],
   ["held", HELD_NOTICE],
   ["background", BACKGROUND_NOTICE],
@@ -350,6 +359,24 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^the previous answer of confirmation ([0-9]+) has a uran secret, shown as \[secret\]; replace that mark and send it again$/, (m) => `待確認 #${m[1]} 上次寫的內容含 uran 的秘密，顯示為 [secret]：換掉這個記號再送`],
   [/^you answered the same question in another item$/, () => "你在另一筆回答過相同的問題，Agent 照那個答案做"],
   [/^the approach changed; see the other item for this question$/, () => "Agent 換了作法，看同一個問題的另一筆"],
+  // 流程 (commands/flows.rs、flows.rs)
+  [/^this flow was changed or removed in the meantime; reload it$/, () => "流程剛才被改過或刪除了：重新整理再改"],
+  [/^there are already ([0-9]+) flows; remove some first$/, (m) => `流程已達上限 (${m[1]} 個)：先刪除一些`],
+  [/^there are already ([0-9]+) runs going; stop some first$/, (m) => `進行中的執行已達上限 (${m[1]} 次)：先停止一些`],
+  [/^(flow|run) [0-9]+ does not exist$/, (m) => (m[1] === "flow" ? "流程已不存在" : "這次執行的紀錄已不存在")],
+  [new RegExp(`^step "(.*)": agent ${AGENT} does not exist$`, "s"), (m) => `步驟「${m[1]}」的 Agent ${m[2]} 不存在：換一個`],
+  [/^step "(.*)" is still going, so it cannot be removed or change hands between you and an agent$/s, (m) => `步驟「${m[1]}」還沒做完：不能刪除，也不能改由你或 Agent 來做`],
+  [/^step "(.*)" already has a result, so its outcomes cannot change until it is over$/s, (m) => `步驟「${m[1]}」已經交出結果：做完之後才能改它的結果選項`],
+  [/^this step is not waiting for you$/, () => "這一步已經不在等你確認"],
+  [/^this step did not fail or reach its limit$/, () => "這一步已經沒有失敗，也沒有到次數上限"],
+  [/^the step to go to is still going$/, () => "要跳到的步驟還在進行"],
+  [/^this run is (already over|stopped; resume it first|not stopped|not stuck)$/, () => "這次執行的狀態已經改變"],
+  [/^it ended without a result$/, () => "沒有交出結果就結束了"],
+  [/^its turn failed; open the chat to see why$/, () => "回合失敗：開啟對話看原因"],
+  [/^you stopped it$/, () => "你停止了它"],
+  [/^its chat was (archived|deleted)$/, (m) => `對話已${m[1] === "archived" ? "封存" : "刪除"}`],
+  [/^it handled an untrusted task, so its result is not used$/, () => "處理過不受信任的任務，結果不採用"],
+  [/^the core daemon restarted twice during this step$/, () => "進行中 uran 重啟了兩次"],
   // 排程 (schedules.rs、proto 的 schedules.rs)
   [/^must be 5 fields: minute hour day month weekday \(.*\)$/, () => "格式或範圍不對：分 0–59、時 0–23、日 1–31、月 1–12、星期 0–7"],
   [/^(?:schedule [0-9]+: )?(?:cron )?never matches a date$/, () => "這個 cron 永遠不會執行 (例如 2 月 30 日)"],

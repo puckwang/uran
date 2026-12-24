@@ -1385,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 138 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 138, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 145 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 145, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -5135,4 +5135,120 @@ async fn gitlab_routes_check_queries_and_bodies() {
         (r.status, h.core.last()["op"].as_str()),
         (200, Some("gitlab.watch_list"))
     );
+}
+
+/// 流程：壞的輸入 (多的欄位、型別混淆、保留字、隱藏字元、太長、重複的 key、GET 寫入、查詢參數變形) 不到 core；
+/// 正確的原樣送達
+#[tokio::test]
+async fn flows_are_strict() {
+    let node = json!({"id": "a", "name": "計畫", "agents": ["main"], "text": "plan", "outcomes": [], "need": null,
+        "all": false, "fresh": false, "x": 0, "y": 0});
+    let def =
+        json!({"start": "a", "max_runs": 3, "nodes": [node], "edges": [{"from": "a", "to": "end", "when": null}]});
+    let save = json!({"name": "標準", "def": def}).to_string();
+    let run =
+        json!({"id": 5, "flow": 1, "name": "標準", "text": "t", "status": "running", "created_ms": 1, "updated_ms": 1});
+    let (run2, def2) = (run.clone(), def.clone());
+    let h = start_with(Arc::new(move |req: &Value| {
+        let r = match req["op"].as_str()? {
+            "flows.list" => {
+                json!({"flows": [{"id": 1, "rev": 2, "name": "標準", "steps": 1, "updated_ms": 1}], "runs": [run2]})
+            }
+            "flows.get" => json!({"id": 1, "rev": 2, "name": "標準", "def": def2, "updated_ms": 1}),
+            "flows.run" => json!({"run": run2, "def": def2, "steps": [], "ended": []}),
+            "flows.save" => json!({"id": 1, "rev": 3}),
+            "flows.start" => json!({"id": 5}),
+            _ => json!({}),
+        };
+        Some(json!({"id": req["id"], "ok": true, "result": r}))
+    }))
+    .await;
+    let l = login(h.addr).await;
+    let n = h.core.ops().len();
+    let act = |a: Value| json!({"id": 5, "do": a}).to_string();
+    for (path, body) in [
+        ("save", save.replace("\"plan\"", "\"a\\u202eb\"")),
+        ("save", save.replace("\"plan\"", &format!("\"{}\"", "x".repeat(4097)))),
+        ("save", save.replace("[\"main\"]", "[\"../main\"]")),
+        ("save", save.replace("[\"main\"]", "\"main\"")),
+        ("save", save.replace("\"max_runs\":3", "\"max_runs\":\"3\"")),
+        ("save", save.replace("\"max_runs\":3", "\"max_runs\":3,\"max_runs\":9")),
+        (
+            "save",
+            save.replace("\"max_runs\":3", "\"max_runs\":3,\"approved\":true"),
+        ),
+        ("save", save.replace("\"id\":\"a\"", "\"id\":\"end\"")),
+        ("save", save.replace("\"標準\"", "\"a\\nb\"")),
+        ("save", save.replace("\"to\":\"end\"", "\"to\":\"End\"")),
+        ("start", r#"{"id":1,"text":"  "}"#.into()),
+        ("start", r#"{"id":"1","text":"x"}"#.into()),
+        ("start", r#"{"id":1,"text":"x","agent":"main"}"#.into()),
+        ("start", json!({"id": 1, "text": "x".repeat(8193)}).to_string()),
+        ("remove", r#"{"id":0}"#.into()),
+        ("act", act(json!({"action": "approve", "node": "a"}))),
+        (
+            "act",
+            act(json!({"action": "decide", "node": "a", "yes": 1, "note": ""})),
+        ),
+        ("act", act(json!({"action": "decide", "node": "a", "yes": true}))),
+        ("act", act(json!({"action": "stop", "node": "a"}))),
+        ("act", act(json!({"action": "Stop"}))),
+        ("act", r#"{"id":5,"action":"stop"}"#.into()),
+        ("act", r#"{"id":5,"do":{"action":"stop","action":"resume"}}"#.into()),
+    ] {
+        let r = send(h.addr, "POST", &format!("/api/flows/{path}"), &l.post(), &body).await;
+        assert!(
+            matches!(r.status, 400 | 413),
+            "{path} {}: {}",
+            &body[..body.len().min(200)],
+            r.body
+        );
+    }
+    for path in ["save", "remove", "start", "act"] {
+        let r = send(h.addr, "GET", &format!("/api/flows/{path}"), &l.get(), "").await;
+        assert_ne!(r.status, 200, "{path}");
+    }
+    for q in [
+        "",
+        "?id=",
+        "?id=0",
+        "?id=01",
+        "?id=-1",
+        "?id=1&id=2",
+        "?id=1&x=1",
+        "?id=1%20",
+        "?ID=1",
+    ] {
+        for path in ["flow", "run"] {
+            let r = send(h.addr, "GET", &format!("/api/flows/{path}{q}"), &l.get(), "").await;
+            assert_eq!(r.status, 400, "{path}{q}");
+        }
+    }
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+    for (path, op, body) in [
+        ("save", "flows.save", save.clone()),
+        ("start", "flows.start", r#"{"id":1,"text":"fix\nit"}"#.into()),
+        (
+            "act",
+            "flows.act",
+            act(json!({"action": "decide", "node": "a", "yes": false, "note": "no"})),
+        ),
+        (
+            "act",
+            "flows.act",
+            act(json!({"action": "jump", "node": null, "to": "a"})),
+        ),
+        ("remove", "flows.remove", r#"{"id":1}"#.into()),
+    ] {
+        let r = send(h.addr, "POST", &format!("/api/flows/{path}"), &l.post(), &body).await;
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+        let last = h.core.last();
+        assert_eq!(last["op"], op);
+        assert_eq!(last["args"], serde_json::from_str::<Value>(&body).unwrap());
+    }
+    for (path, field) in [("", "flows"), ("/flow?id=1", "def"), ("/run?id=5", "steps")] {
+        let r = send(h.addr, "GET", &format!("/api/flows{path}"), &l.get(), "").await;
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+        assert!(!r.json()[field].is_null(), "{path}");
+    }
 }

@@ -521,6 +521,14 @@ pub enum Op {
     SchedulesList(Empty),
     SchedulesSave(crate::schedules::ScheduleSave),
     SchedulesAct(crate::schedules::ScheduleAct),
+    /// 流程 (`docs/web/flows.md`)
+    FlowsList(Empty),
+    FlowsGet(crate::flows::FlowById),
+    FlowsRun(crate::flows::FlowById),
+    FlowsSave(crate::flows::FlowSave),
+    FlowsRemove(crate::flows::FlowById),
+    FlowsStart(crate::flows::FlowStart),
+    FlowsAct(crate::flows::FlowAct),
     /// 待確認 (`docs/web/confirmations.md`)
     ConfirmationsList(Empty),
     ConfirmationsAct(crate::confirmations::ConfirmAct),
@@ -672,6 +680,13 @@ impl Op {
             Op::SchedulesList(_) => "schedules.list",
             Op::SchedulesSave(_) => "schedules.save",
             Op::SchedulesAct(_) => "schedules.act",
+            Op::FlowsList(_) => "flows.list",
+            Op::FlowsGet(_) => "flows.get",
+            Op::FlowsRun(_) => "flows.run",
+            Op::FlowsSave(_) => "flows.save",
+            Op::FlowsRemove(_) => "flows.remove",
+            Op::FlowsStart(_) => "flows.start",
+            Op::FlowsAct(_) => "flows.act",
             Op::ConfirmationsList(_) => "confirmations.list",
             Op::ConfirmationsAct(_) => "confirmations.act",
             Op::ConfirmationsChange(_) => "confirmations.change",
@@ -761,6 +776,10 @@ impl Op {
                 | Op::ChatsUnqueue(_)
                 | Op::SchedulesSave(_)
                 | Op::SchedulesAct(_)
+                | Op::FlowsSave(_)
+                | Op::FlowsRemove(_)
+                | Op::FlowsStart(_)
+                | Op::FlowsAct(_)
                 | Op::SshAdd(_)
                 | Op::SshRemove(_)
                 | Op::ConfirmationsAct(_)
@@ -847,6 +866,7 @@ impl Op {
             | Op::UpstreamsList(a)
             | Op::PermissionsList(a)
             | Op::SchedulesList(a)
+            | Op::FlowsList(a)
             | Op::ConfirmationsList(a)
             | Op::MigrationsList(a) => serde_json::to_value(a),
             Op::DashboardGet(a) => serde_json::to_value(a),
@@ -931,6 +951,12 @@ impl Op {
             Op::ChatsUnqueue(a) => serde_json::to_value(a),
             Op::SchedulesSave(a) => serde_json::to_value(a),
             Op::SchedulesAct(a) => serde_json::to_value(a),
+            Op::FlowsGet(a) => serde_json::to_value(a),
+            Op::FlowsRun(a) => serde_json::to_value(a),
+            Op::FlowsSave(a) => serde_json::to_value(a),
+            Op::FlowsRemove(a) => serde_json::to_value(a),
+            Op::FlowsStart(a) => serde_json::to_value(a),
+            Op::FlowsAct(a) => serde_json::to_value(a),
             Op::ConfirmationsAct(a) => serde_json::to_value(a),
             Op::ConfirmationsChange(a) => serde_json::to_value(a),
             Op::UpstreamsAdd(a) => serde_json::to_value(a),
@@ -1129,6 +1155,13 @@ impl Request {
             "schedules.list" => Op::SchedulesList(args(raw.args).map_err(|e| (Some(id), e))?),
             "schedules.save" => Op::SchedulesSave(args(raw.args).map_err(|e| (Some(id), e))?),
             "schedules.act" => Op::SchedulesAct(args(raw.args).map_err(|e| (Some(id), e))?),
+            "flows.list" => Op::FlowsList(args(raw.args).map_err(|e| (Some(id), e))?),
+            "flows.get" => Op::FlowsGet(args(raw.args).map_err(|e| (Some(id), e))?),
+            "flows.run" => Op::FlowsRun(args(raw.args).map_err(|e| (Some(id), e))?),
+            "flows.save" => Op::FlowsSave(args(raw.args).map_err(|e| (Some(id), e))?),
+            "flows.remove" => Op::FlowsRemove(args(raw.args).map_err(|e| (Some(id), e))?),
+            "flows.start" => Op::FlowsStart(args(raw.args).map_err(|e| (Some(id), e))?),
+            "flows.act" => Op::FlowsAct(args(raw.args).map_err(|e| (Some(id), e))?),
             "confirmations.list" => Op::ConfirmationsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "confirmations.act" => Op::ConfirmationsAct(args(raw.args).map_err(|e| (Some(id), e))?),
             "confirmations.change" => Op::ConfirmationsChange(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1565,6 +1598,13 @@ mod tests {
             r#"{"id":28,"op":"system.update_claude","actor":"uran","args":{}}"#,
             r#"{"id":28,"op":"system.restart","actor":"uran","args":{"action":"wait"}}"#,
             r#"{"id":28,"op":"system.restart_status","actor":"uran","args":{}}"#,
+            r#"{"id":31,"op":"flows.list","actor":"uran","args":{}}"#,
+            r#"{"id":31,"op":"flows.get","actor":"uran","args":{"id":1}}"#,
+            r#"{"id":31,"op":"flows.run","actor":"uran","args":{"id":1}}"#,
+            r#"{"id":31,"op":"flows.save","actor":"uran","args":{"name":"x","def":{"start":"a","max_runs":3,"nodes":[{"id":"a","name":"x","agents":[],"text":"","outcomes":[],"need":null,"all":false,"fresh":false,"x":0,"y":0}],"edges":[{"from":"a","to":"end","when":"yes"}]}}}"#,
+            r#"{"id":31,"op":"flows.remove","actor":"uran","args":{"id":1}}"#,
+            r#"{"id":31,"op":"flows.start","actor":"uran","args":{"id":1,"text":"x"}}"#,
+            r#"{"id":31,"op":"flows.act","actor":"uran","args":{"id":1,"do":{"action":"edit","def":{"start":"a","max_runs":3,"nodes":[{"id":"a","name":"x","agents":[],"text":"","outcomes":[],"need":null,"all":false,"fresh":false,"x":0,"y":0}],"edges":[{"from":"a","to":"end","when":"yes"}]}}}}"#,
             r#"{"id":29,"op":"chats.resume_now","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
             r#"{"id":30,"op":"chats.resume_cancel","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
             r#"{"id":24,"op":"tasks.transfer","actor":"uran","args":{"id":3,"to":"main"}}"#,

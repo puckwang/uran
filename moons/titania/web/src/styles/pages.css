@@ -7732,3 +7732,388 @@ a.mode-chip:hover {
     align-items: center;
   }
 }
+
+/* 流程頁 (docs/web/flows.md)：清單、畫布、面板 */
+.fl-page {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+.fl-cols {
+  display: flex;
+  flex: 1;
+  gap: 16px;
+  min-height: 0;
+  padding: 8px 20px 20px;
+}
+.fl-list {
+  display: flex;
+  flex: 0 0 220px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.fl-list h2 {
+  margin: 16px 8px 4px;
+  font-size: 13px;
+  color: var(--dim);
+}
+.fl-list > a {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 7px 8px;
+  border-radius: var(--radius);
+  color: var(--fg);
+  text-decoration: none;
+}
+.fl-list > a > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fl-list > a:hover {
+  background: var(--hover);
+}
+.fl-list > a[aria-current] {
+  background: var(--sel);
+}
+.fl-list > p {
+  padding: 0 8px;
+}
+.fl-sub {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  font-size: 12px;
+}
+.fl-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.fl-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.fl-bar h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.fl-problem {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  color: var(--warn);
+}
+.fl-problem .ic {
+  margin-right: 6px;
+}
+.fl-work {
+  display: flex;
+  flex: 1;
+  min-height: 420px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.fl-canvas {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+.fl-scroll {
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--surface2);
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+.fl-scroll > svg {
+  display: block;
+  font-family: var(--font);
+}
+.fl-zoom {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  display: flex;
+  gap: 4px;
+}
+.fl-panel {
+  flex: 0 0 300px;
+  min-width: 0;
+  padding: 12px 16px;
+  overflow: auto;
+  border-left: 1px solid var(--line);
+}
+.fl-panel textarea,
+.fl-panel .field input {
+  width: 100%;
+}
+.fl-h {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+
+.fl-node {
+  cursor: pointer;
+  outline: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.fl-node.edit {
+  cursor: grab;
+}
+/* 觸控：選取的步驟才能拖，其他地方滑動時捲動畫布 */
+.fl-node.edit.on,
+.fl-port {
+  touch-action: none;
+}
+.fl-box {
+  fill: var(--surface);
+  stroke: var(--input-line);
+}
+.fl-node:hover .fl-box {
+  stroke: var(--dim);
+}
+.fl-node.on .fl-box,
+.fl-node:focus-visible .fl-box,
+.fl-node.drop .fl-box {
+  stroke: var(--pri);
+  stroke-width: 2;
+}
+.fl-node.later .fl-box {
+  stroke-dasharray: 4 3;
+}
+.fl-name {
+  fill: var(--fg);
+  font-size: 14px;
+  font-weight: 600;
+}
+.fl-who {
+  fill: var(--dim);
+  font-size: 12px;
+}
+.fl-start {
+  fill: var(--pri);
+}
+.fl-port {
+  fill: var(--surface);
+  stroke: var(--pri);
+  stroke-width: 2;
+  cursor: crosshair;
+}
+.fl-port:hover {
+  fill: var(--pri);
+}
+.fl-dot {
+  fill: var(--off);
+}
+.fl-node.ok .fl-dot {
+  fill: var(--ok);
+}
+.fl-node.bad .fl-dot {
+  fill: var(--bad);
+}
+.fl-node.warn .fl-dot {
+  fill: var(--warn-dot);
+}
+.fl-node.run .fl-dot {
+  fill: var(--run);
+}
+.fl-line {
+  fill: none;
+  stroke: var(--off);
+  stroke-width: 1.5;
+}
+.fl-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 16;
+}
+.fl-edge.done .fl-line {
+  stroke: var(--dim);
+  stroke-width: 3;
+}
+.fl-edge.on .fl-line {
+  stroke: var(--pri);
+  stroke-width: 2.5;
+}
+.fl-arrow {
+  fill: var(--dim);
+}
+.fl-edge rect {
+  fill: var(--surface2);
+}
+.fl-edge text {
+  fill: var(--fg);
+  font-size: 12px;
+}
+.fl-new {
+  fill: none;
+  stroke: var(--pri);
+  stroke-width: 2;
+  stroke-dasharray: 5 4;
+  pointer-events: none;
+}
+.fl-end rect {
+  fill: var(--pill);
+  stroke: var(--input-line);
+}
+.fl-end.drop rect {
+  stroke: var(--pri);
+  stroke-width: 2;
+}
+.fl-end.done rect {
+  stroke: var(--ok);
+  stroke-width: 2;
+}
+.fl-end text {
+  fill: var(--fg);
+  font-size: 13px;
+}
+
+.fl-who-f {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 0;
+  padding: 0;
+  border: 0;
+}
+.fl-who-f legend {
+  margin-bottom: 4px;
+  padding: 0;
+}
+.fl-who-f label,
+.fl-check,
+.fl-check label,
+.fl-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.fl-check {
+  margin: 8px 0;
+}
+.fl-outs {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.fl-outs > .fl-row {
+  width: 100%;
+}
+.fl-outs .sel,
+.fl-outs input {
+  flex: 1;
+  min-width: 0;
+}
+.fl-panel > .btn.danger {
+  margin-top: 12px;
+}
+.fl-path {
+  margin-top: 0;
+  font-weight: 600;
+}
+.fl-fix {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.fl-decide {
+  margin-bottom: 12px;
+}
+.fl-decide .fl-text {
+  margin-bottom: 12px;
+}
+.fl-text {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.fl-step {
+  padding: 10px 0;
+  border-top: 1px solid var(--line2);
+}
+.fl-step h3 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+.fl-step h3 .dim {
+  margin-left: auto;
+  font-weight: 400;
+}
+.fl-seat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.fl-seat a {
+  margin-left: auto;
+}
+.fl-bad {
+  color: var(--bad);
+}
+
+.fl-tpls {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+  align-content: start;
+}
+.fl-tpl {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.fl-tpl:hover:not(:disabled) {
+  border-color: var(--pri);
+}
+
+@media (max-width: 1100px) {
+  .fl-work {
+    flex-direction: column;
+  }
+  .fl-canvas {
+    flex: 0 0 340px;
+  }
+  .fl-panel {
+    flex: 1 1 auto;
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+}
+@media (max-width: 720px) {
+  .fl-cols {
+    padding: 8px 12px 12px;
+  }
+  .fl-list {
+    flex: 1;
+  }
+}

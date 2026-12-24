@@ -158,23 +158,27 @@ fn failed(store: &Store, s: &Schedule, why: &str) {
 /// 正在開始、還沒算進 `chats` 狀態的排程回合
 static STARTING: Mutex<usize> = Mutex::new(0);
 
-/// 佔住一個名額；滿了為 None
-struct Slot;
+/// 佔住一個名額 (`starting`：正在開始的數量)；滿了為 None
+pub(super) struct Slot(&'static Mutex<usize>);
 
 impl Slot {
-    fn take(store: &Store) -> Option<Slot> {
-        let mut n = STARTING.lock().unwrap_or_else(|e| e.into_inner());
-        let active = store.schedule_runs_active().ok()?;
-        (*n + active < MAX_RUNS).then(|| {
+    pub(super) fn take(
+        starting: &'static Mutex<usize>,
+        active: impl FnOnce() -> Result<usize>,
+        max: usize,
+    ) -> Option<Slot> {
+        let mut n = starting.lock().unwrap_or_else(|e| e.into_inner());
+        let active = active().ok()?;
+        (*n + active < max).then(|| {
             *n += 1;
-            Slot
+            Slot(starting)
         })
     }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        *STARTING.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
     }
 }
 
@@ -216,7 +220,9 @@ pub(super) fn run_due(ctx: &Context, cfg: &Config, store: &Store, env: &str) {
             continue;
         }
         // 名額滿了：留在表裡，下一秒再看
-        let Some(_slot) = Slot::take(store) else { return };
+        let Some(_slot) = Slot::take(&STARTING, || store.schedule_runs_active(), MAX_RUNS) else {
+            return;
+        };
         run(ctx, cfg, store, &s, wall);
     }
 }
@@ -407,7 +413,7 @@ fn run_prompt(s: &Schedule) -> String {
     )
 }
 
-/// 對話內顯示的通知：`schedule:<標題>`、`wake:<標題>`、`watch:<標題>` (WebUI 顯示為圖示與標題)
+/// 對話內顯示的通知：`schedule:<標題>`、`flow:<步驟>`、`wake:<標題>`、`watch:<標題>` (WebUI 顯示為圖示與標題)
 pub(super) fn shown(kind: &str, title: &str) -> String {
     format!("{kind}:{title}")
 }

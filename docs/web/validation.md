@@ -58,6 +58,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
     - `lines`：100、500、1000
 - **分鐘數，整數**：學習模式：1 到 60
     - 讓 Agent 修改：1 到 480
+- **流程**：步驟、連線與結果的數量、長度與連法，見[流程的內容](flows.md#流程的內容)與[限制](flows.md#限制)
 - **排程**：名稱同任務標題；內容 1 到 8 KiB；cron 為 5 欄，見[排程](schedules.md#時間)
 - **待確認**：見[待確認的 API](confirmations.md#前端-api)；送出的文字 1 到 2000 bytes，id 不重複
 - **Agent、Environment 名稱**：`[a-z][a-z0-9-]{0,31}`

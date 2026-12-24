@@ -39,6 +39,7 @@ use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username
 
 use uran_web_proto::agents as ag;
 use uran_web_proto::chats;
+use uran_web_proto::flows;
 use uran_web_proto::gitlab as gl;
 use uran_web_proto::gitlab_view as gv;
 use uran_web_proto::ssh;
@@ -1358,6 +1359,25 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::ChatsRename => write_op!(Op::ChatsRename(try_parse!(structure(body)))),
         Route::ChatsUnqueue => write_op!(Op::ChatsUnqueue(try_parse!(structure(body)))),
         Route::ChatsPermit => write_op!(Op::ChatsPermit(try_parse!(structure(body)))),
+        Route::Flows => view!(flows::FlowList, Op::FlowsList(Empty {})),
+        Route::FlowsGet => {
+            let args: flows::FlowById = try_parse!(query_args(json!({"id": 1}), &[("id", num(q, "id"))]));
+            view!(flows::FlowView, Op::FlowsGet(args))
+        }
+        Route::FlowsRun => {
+            let args: flows::FlowById = try_parse!(query_args(json!({"id": 1}), &[("id", num(q, "id"))]));
+            view!(flows::RunDetail, Op::FlowsRun(args))
+        }
+        Route::FlowsSave => {
+            let args: flows::FlowSave = try_parse!(structure(body));
+            view!(flows::FlowSaved, Op::FlowsSave(args))
+        }
+        Route::FlowsRemove => write_op!(Op::FlowsRemove(try_parse!(structure(body)))),
+        Route::FlowsStart => {
+            let args: flows::FlowStart = try_parse!(structure(body));
+            view!(Created, Op::FlowsStart(args))
+        }
+        Route::FlowsAct => write_op!(Op::FlowsAct(try_parse!(structure(body)))),
         Route::Schedules => list!(uran_web_proto::schedules::ScheduleView, Op::SchedulesList(Empty {})),
         Route::SchedulesSave => write_op!(Op::SchedulesSave(try_parse!(structure(body)))),
         Route::SchedulesAct => write_op!(Op::SchedulesAct(try_parse!(structure(body)))),
