@@ -172,6 +172,12 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - `{action: "list"}`：這段對話的喚醒與盯的 MR、自己的定期排程
     - `{action: "cancel", id}`：取消自己建立的；你建立的只能由你刪除
 
+## 流程
+
+- `flow_result`：`{text, outcome?}` 交出這一步的結果，設計見[流程](web/flows.md)。只在流程的步驟中列出與可用
+    - `text`：交給下一步的內容，1 byte 到 8 KiB；`outcome`：這一步設定的結果之一，沒有設定時不可帶
+    - 回合結束前可以重交，以最後一次為準；沒交就結束時算失敗。處理過不受信任任務的步驟拒絕
+
 ## 待確認
 
 - `confirm_later`：把先做了、之後改得回來的決定記給你追認，不停下來等；門檻與設計見[待確認](web/confirmations.md)。只在 WebUI 對話 (含 Thread) 的回合中可用；[`confirm_later = false`](configuration.md#agents名稱) 的 Agent 不列出

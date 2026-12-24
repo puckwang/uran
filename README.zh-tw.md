@@ -52,6 +52,7 @@ uran web open                            # https://uran.localhost:1781
 | 資料目錄、設定、秘密 | [設定](docs/configuration.md) |
 | Claude 設定的層級 | [Claude 設定](docs/claude-settings.md) |
 | 網頁管理介面 | [WebUI](docs/web/README.md)、[資料驗證](docs/web/validation.md)、[共用元件](docs/web/components.md)、[GitLab 頁](docs/web/gitlab.md) |
+| 自訂多個 agent 的工作流程 | [流程](docs/web/flows.md) |
 | 讓 agent 定期或稍後工作 | [排程](docs/web/schedules.md) |
 | 追認 agent 先做的決定 | [待確認](docs/web/confirmations.md) |
 | 讓 agent 在 GitHub clone、push、開 PR，不給 token | [GitHub](docs/github/README.md)、[建立 GitHub App](docs/github/README.md#建立-github-app) |

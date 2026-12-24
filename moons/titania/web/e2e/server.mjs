@@ -265,6 +265,52 @@ function initialPending() {
   return new Map([["workspace", "/Volumes/Data/uran-workspace"]]);
 }
 
+/** 流程 (docs/web/flows.md)：一個存好的流程；執行由 `/__e2e/flow-run` 加入 */
+function initialFlow() {
+  const node = (id, name, agents, x, y, more = {}) => ({ id, name, agents, text: `${name} <b>`, outcomes: [], need: null, all: false, fresh: false, x, y, ...more });
+  return {
+    start: "plan",
+    max_runs: 3,
+    nodes: [
+      node("plan", "計畫", ["main"], 0, 0),
+      node("dev", "實作", ["reviewer"], 210, 0),
+      node("review", "委員會", ["main", "reviewer"], 420, 0, { outcomes: ["通過", "退回"], need: 2, fresh: true }),
+      node("me", "你確認", [], 630, 0),
+    ],
+    edges: [
+      { from: "plan", to: "dev", when: null },
+      { from: "dev", to: "review", when: null },
+      { from: "review", to: "me", when: "通過" },
+      { from: "review", to: "dev", when: "退回" },
+      { from: "me", to: "end", when: "yes" },
+      { from: "me", to: "dev", when: "no" },
+    ],
+  };
+}
+
+const initialFlows = () => [{ id: 1, rev: 1, name: "標準開發", def: initialFlow(), updated_ms: Date.now() - 3_600_000 }];
+
+/** 走到人審的一次執行：審查退回過一次 */
+function sampleRun(id, text) {
+  const at = Date.now() - 600_000;
+  const chat = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const seat = (agent, t, outcome = null) => ({ agent, chat, chat_state: "idle", done: true, outcome, text: t, cut: false, error: null });
+  const step = (node, name, nth, seats, from, more = {}) => ({ node, name, nth, state: "done", outcome: null, note: "", from, seats, started_ms: at + nth * 60_000, ended_ms: at, ...more });
+  return {
+    run: { id, flow: 1, name: "標準開發", text, status: "waiting", created_ms: at, updated_ms: at },
+    def: initialFlow(),
+    steps: [
+      step("plan", "計畫", 1, [seat("main", "改 login.ts 的逾時")], []),
+      step("dev", "實作", 1, [seat("reviewer", "改好了")], ["plan"]),
+      step("review", "委員會", 1, [seat("main", "沒有測試 <script>", "退回"), seat("reviewer", "可以", "通過")], ["dev"], { outcome: "退回" }),
+      step("dev", "實作", 2, [seat("reviewer", "補了 3 個測試")], ["review"]),
+      step("review", "委員會", 2, [seat("main", "測試都過", "通過"), seat("reviewer", "可以", "通過")], ["dev"], { outcome: "通過" }),
+      step("me", "你確認", 1, [], ["review"], { state: "wait", ended_ms: null }),
+    ],
+    ended: [],
+  };
+}
+
 /** 排程 (docs/web/schedules.md)：啟用、暫停、等你啟用 (Agent 提出)；對話的稍後喚醒由 `/__e2e/wakes` 加入 */
 function initialSchedules() {
   const base = { kind: "recurring", on: null, chat: null, same_chat: false, catch_up: true, by_agent: false, created_ms: Date.now(), next_ms: null, last_ms: null, last_result: null, note: null, last_chat: null, last_chat_state: null };
@@ -283,6 +329,10 @@ const state = {
   /** 前端的 build id (`/__e2e/build` 換掉，模擬更新 uran) */
   build: "0123456789abcdef",
   schedules: initialSchedules(),
+  flows: initialFlows(),
+  flowRuns: [],
+  /** /api/flows/* 收到的 body */
+  flowCalls: [],
   /** SSH 登入的 key (environment 是它的環境) */
   ssh: [],
   /** /api/schedules/save、act 收到的 body */
@@ -2087,6 +2137,56 @@ async function handleApi(req, res, url) {
     for (const [c, text] of list) Object.assign(c, { state: "sending", answer: text, note: null, updated_ms: Date.now() });
     return send(res, 200, { chat: b.agent ? "00000000-0000-4000-8000-000000000001" : list[0][0].chat });
   }
+  if (path === "/api/flows" && method === "GET") {
+    const flows = state.flows.map((f) => ({ id: f.id, rev: f.rev, name: f.name, steps: f.def.nodes.length, updated_ms: f.updated_ms }));
+    return send(res, 200, { flows, runs: state.flowRuns.map((r) => r.run) });
+  }
+  if (path === "/api/flows/flow" && method === "GET") {
+    const f = state.flows.find((x) => x.id === Number(url.searchParams.get("id")));
+    return f ? send(res, 200, f) : send(res, 409, { error: "flow 9 does not exist" });
+  }
+  if (path === "/api/flows/run" && method === "GET") {
+    const r = state.flowRuns.find((x) => x.run.id === Number(url.searchParams.get("id")));
+    return r ? send(res, 200, r) : send(res, 409, { error: "run 9 does not exist" });
+  }
+  if (path.startsWith("/api/flows/") && method === "POST") {
+    const b = await readBody(req);
+    const op = path.slice("/api/flows/".length);
+    state.flowCalls.push({ op, ...b });
+    if (op === "save") {
+      const old = state.flows.find((f) => f.id === b.id);
+      if (old && old.rev !== b.rev) return send(res, 409, { error: "this flow was changed or removed in the meantime; reload it" });
+      const f = { id: old?.id ?? 10 + state.flows.length, rev: (old?.rev ?? 0) + 1, name: b.name, def: b.def, updated_ms: Date.now() };
+      state.flows = old ? state.flows.map((x) => (x === old ? f : x)) : [...state.flows, f];
+      return send(res, 200, { id: f.id, rev: f.rev });
+    }
+    if (op === "remove") state.flows = state.flows.filter((f) => f.id !== b.id);
+    if (op === "start") {
+      state.flowRuns.unshift(sampleRun(5, b.text));
+      return send(res, 200, { id: 5 });
+    }
+    if (op === "act") {
+      const r = state.flowRuns.find((x) => x.run.id === b.id);
+      const last = r.steps.at(-1);
+      const now = Date.now();
+      if (b.do.action === "decide") {
+        Object.assign(last, { state: "done", outcome: b.do.yes ? "yes" : "no", note: b.do.note, ended_ms: now });
+        if (b.do.yes) (r.run.status = "done"), r.ended.push("me");
+        else {
+          r.run.status = "limit";
+          r.steps.push({ ...last, node: "dev", name: "實作", nth: 4, state: "limit", outcome: null, note: "", from: ["me"], seats: [], ended_ms: null });
+        }
+      }
+      if (b.do.action === "retry") {
+        r.run.status = "running";
+        Object.assign(last, { state: "run", seats: [{ agent: "reviewer", chat: null, chat_state: null, done: false, outcome: null, text: "", cut: false, error: null }] });
+      }
+      if (b.do.action === "stop") r.run.status = "stopped";
+      if (b.do.action === "resume") r.run.status = "running";
+      if (b.do.action === "edit") r.def = b.do.def;
+    }
+    return send(res, 200, { ok: true });
+  }
   if (path === "/api/schedules" && method === "GET") return send(res, 200, state.schedules);
   if (path === "/api/schedules/save" && method === "POST") {
     const b = await readBody(req);
@@ -2347,6 +2447,7 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { main: main.view.id, thread: thread.view.id });
     }
     // 測試用：排程頁收到的 body；替第一段閒置的對話加兩個稍後喚醒與一個喚醒開始的回合
+    if (url.pathname === "/__e2e/flow-calls") return send(res, 200, state.flowCalls);
     if (url.pathname === "/__e2e/schedule-calls") return send(res, 200, state.scheduleCalls);
     if (url.pathname === "/__e2e/wakes") {
       const c = state.chats.find((x) => x.view.state === "idle" && !x.view.parent);
@@ -2366,6 +2467,9 @@ const server = createServer(async (req, res) => {
       state.build = "0123456789abcdef";
       state.drafts = initialDrafts();
       state.schedules = initialSchedules();
+      state.flows = initialFlows();
+      state.flowRuns = [];
+      state.flowCalls = [];
       state.ssh = [];
       state.scheduleCalls = [];
       state.confirmations = [];

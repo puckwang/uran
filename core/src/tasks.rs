@@ -46,6 +46,8 @@ pub mod checklists;
 pub mod confirmations;
 #[path = "dashboard.rs"]
 pub mod dashboard;
+#[path = "flows.rs"]
+pub mod flows;
 #[path = "gitlab_watch.rs"]
 pub mod gitlab_watch;
 #[path = "handoffs.rs"]
@@ -278,8 +280,8 @@ pub const REVIEW_NOTICE: &str = "claude_review";
 pub const TUNED_NOTICE: &str = "tuned";
 
 /// 要管理者注意、列入待處理 (鈴鐺) 的通知：push 的秘密與 key 形狀、批次分派暫停與放棄、
-/// 排程等你啟用與被暫停、開始不了的喚醒、Agent 改了自己的設定、等容器的回合、清理的背景工作
-pub const ALERT_NOTICES: [&str; 11] = [
+/// 排程等你啟用與被暫停、流程等你或停下來、開始不了的喚醒、Agent 改了自己的設定、等容器的回合、清理的背景工作
+pub const ALERT_NOTICES: [&str; 12] = [
     "secret",
     "secret_pushed",
     "secret_allowed",
@@ -287,6 +289,7 @@ pub const ALERT_NOTICES: [&str; 11] = [
     "dispatch",
     "dispatch_dropped",
     "schedule",
+    "flow",
     "wake",
     TUNED_NOTICE,
     "held",

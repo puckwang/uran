@@ -93,7 +93,7 @@ export interface NoticeView {
   id: number;
   created: string;
   agent: string;
-  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_allowed" | "secret_pushed" | "key_shape" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "wake" | "held" | "background" | string;
+  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_allowed" | "secret_pushed" | "key_shape" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "flow" | "wake" | "held" | "background" | string;
   text: string;
   approval_id?: number;
   /** 相關核准的狀態 (主對話的核准在 `pending` 時可取消) */
@@ -1463,6 +1463,97 @@ export type UpstreamEcosystem = "npm" | "nuget";
 export const UPSTREAM_ECOSYSTEMS: readonly UpstreamEcosystem[] = ["npm", "nuget"];
 /** 上游把套件 redirect 到公有 registry 時：拒絕，或視為沒有這個套件而改查下一個上游 */
 export type PublicRedirect = "deny" | "next";
+
+/** 流程的一個步驟 (proto 的 flows.rs)；agents 空的是使用者做 */
+export interface FlowNode {
+  id: string;
+  name: string;
+  agents: string[];
+  text: string;
+  outcomes: string[];
+  /** 多個 Agent：選第一個結果的人數達到這個數字時為第一個結果 */
+  need: number | null;
+  /** 等每個連進來的步驟都做完 */
+  all: boolean;
+  /** 再做一次時用新的對話 */
+  fresh: boolean;
+  x: number;
+  y: number;
+}
+export interface FlowEdge {
+  from: string;
+  /** 步驟的 id 或 `end` */
+  to: string;
+  /** 只在選了這個結果時走；null 為每次都走 */
+  when: string | null;
+}
+export interface FlowDef {
+  start: string;
+  max_runs: number;
+  nodes: FlowNode[];
+  edges: FlowEdge[];
+}
+export interface FlowBrief {
+  id: number;
+  rev: number;
+  name: string;
+  steps: number;
+  updated_ms: number;
+}
+/** GET /api/flows/flow */
+export interface FlowView {
+  id: number;
+  rev: number;
+  name: string;
+  def: FlowDef;
+  updated_ms: number;
+}
+export type RunStatus = "running" | "waiting" | "limit" | "failed" | "stuck" | "done" | "stopped";
+export interface FlowRun {
+  id: number;
+  flow: number;
+  name: string;
+  text: string;
+  status: RunStatus | string;
+  created_ms: number;
+  updated_ms: number;
+}
+/** GET /api/flows */
+export interface FlowList {
+  flows: FlowBrief[];
+  runs: FlowRun[];
+}
+export interface FlowSeat {
+  agent: string;
+  chat: string | null;
+  chat_state: string | null;
+  done: boolean;
+  outcome: string | null;
+  text: string;
+  /** 結果太多，較舊的不帶內容 */
+  cut: boolean;
+  error: string | null;
+}
+export interface FlowStep {
+  node: string;
+  name: string;
+  nth: number;
+  /** `run`、`wait` (等你)、`limit`、`failed`、`done`、`left` (跳過) */
+  state: string;
+  outcome: string | null;
+  note: string;
+  from: string[];
+  seats: FlowSeat[];
+  started_ms: number;
+  ended_ms: number | null;
+}
+/** GET /api/flows/run */
+export interface FlowRunDetail {
+  run: FlowRun;
+  def: FlowDef;
+  steps: FlowStep[];
+  ended: string[];
+}
 
 /** GET /api/schedules：一個定期排程 (`recurring`)、對話的稍後喚醒 (`wake`) 或盯的 MR (`watch`) */
 export interface ScheduleView {

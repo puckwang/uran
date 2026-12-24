@@ -372,6 +372,8 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
     }
     // main 沒開指揮 (設定裡沒有)：指揮的 tool 不列
     for hidden in [
+        // 只在流程的步驟列出
+        "flow_result",
         "spawn_thread",
         "message_thread",
         "read_thread",

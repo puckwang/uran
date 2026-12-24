@@ -114,6 +114,8 @@ mod m2026122332;
 mod m2026122333;
 #[path = "2026122334_quota_waits.rs"]
 mod m2026122334;
+#[path = "2026122401_flows.rs"]
+mod m2026122401;
 
 pub struct Migration {
     pub id: i64,
@@ -173,6 +175,7 @@ pub const ALL: &[Migration] = &[
     m2026122332::MIGRATION,
     m2026122333::MIGRATION,
     m2026122334::MIGRATION,
+    m2026122401::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。

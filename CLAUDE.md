@@ -19,13 +19,13 @@
 - `core/`：uran crate (CLI 與 core daemon，只在主機執行)
     - `src/`
         - `main.rs`：進入點；`lib.rs`：模組 (供整合測試呼叫)；`cli.rs`：clap 定義
-        - `commands/`：子指令 (`services` (start、down、status、logs，自動建置)、`agent` (agent 容器的 session、workspace、agent home 與掛載點)、`auto` (`uran auto`：daemon 自動啟動 headless agent)、`env_components` (`uran env components`：由官方 image 安裝環境元件)、`claude_edit` (編輯容器 `uran agent --edit-claude`)、`claude_cmd` (`uran claude add|list|remove`)、`github` (`uran claude add github:` 以 github-fetch 取得)、`policy` (network、package、package upstream)、`learn` (套件學習模式)、`settings` (secret、config、db)、`ssh` (`uran ssh`：SSH 金鑰與簽章容器)、`task` (Task List、approval)、`reload` (執行中的 daemon 不重啟就換上設定)、`restart` (從 WebUI 套用設定，必要時重啟、`auto_restart`)、`schedules` (排程的執行、MCP tool、WebUI 與 CLI)、`handoff` (Agent 之間交接檔案的檢查與複製)、`uran_skill` (`uran_info`、`propose_setting`)、`confirmations` (待確認的 MCP tool、送回對話、WebUI 與 CLI)、`daemon` (core daemon：與 miranda 的控制通道、GitLab tools、核准關卡)、`oberon` (與 oberon 的控制通道、GitLab 任務的驗證)、`keep_awake` (工作中阻止 macOS 休眠)、`build`、`update` (`uran update`；每天檢查 Claude Code 與 uran 的新版)、`audit`、`web` (`uran web`；daemon 的 WebUI 轉送、titania 控制通道與 op 分派))
+        - `commands/`：子指令 (`services` (start、down、status、logs，自動建置)、`agent` (agent 容器的 session、workspace、agent home 與掛載點)、`auto` (`uran auto`：daemon 自動啟動 headless agent)、`env_components` (`uran env components`：由官方 image 安裝環境元件)、`claude_edit` (編輯容器 `uran agent --edit-claude`)、`claude_cmd` (`uran claude add|list|remove`)、`github` (`uran claude add github:` 以 github-fetch 取得)、`policy` (network、package、package upstream)、`learn` (套件學習模式)、`settings` (secret、config、db)、`ssh` (`uran ssh`：SSH 金鑰與簽章容器)、`task` (Task List、approval)、`reload` (執行中的 daemon 不重啟就換上設定)、`restart` (從 WebUI 套用設定，必要時重啟、`auto_restart`)、`schedules` (排程的執行、MCP tool、WebUI 與 CLI)、`flows` (流程的執行、`flow_result`、WebUI)、`handoff` (Agent 之間交接檔案的檢查與複製)、`uran_skill` (`uran_info`、`propose_setting`)、`confirmations` (待確認的 MCP tool、送回對話、WebUI 與 CLI)、`daemon` (core daemon：與 miranda 的控制通道、GitLab tools、核准關卡)、`oberon` (與 oberon 的控制通道、GitLab 任務的驗證)、`keep_awake` (工作中阻止 macOS 休眠)、`build`、`update` (`uran update`；每天檢查 Claude Code 與 uran 的新版)、`audit`、`web` (`uran web`；daemon 的 WebUI 轉送、titania 控制通道與 op 分派))
         - `home.rs`：資料目錄 `~/.uran` 與安全寫入；`config.rs`：`settings.toml`；`secrets.rs`：秘密；`assets.rs`：內嵌資源；`registry.rs`：私有套件 registry (上游清單、網址與名稱的檢查)
         - `skill.rs`：內建 `uran` Skill 附上的文件 (`docs/` 的白名單；新增或改名使用文件時同步)
         - `claude.rs`：使用者層級的 Claude 設定 (`~/.uran/claude/`：檢查、取代、編輯容器的 managed 設定)
         - `github.rs`：GitHub connector 的設定、App 私鑰與 JWT
         - `ssh.rs`：SSH 金鑰的設定與檢查 (目的地、host key、私鑰格式)
-        - `tasks.rs`：Task List 與核准 (SQLite)；`schedules.rs`：排程的資料表與規則；`handoffs.rs`：交接檔案的資料表；`confirmations.rs`：待確認的資料表與規則；`engine.rs`：容器引擎偵測與 compose 指令；`lock.rs`：全域鎖；`audit.rs`：主機端稽核；`time.rs`
+        - `tasks.rs`：Task List 與核准 (SQLite)；`schedules.rs`：排程的資料表與規則；`flows.rs`：流程的規則與資料表；`handoffs.rs`：交接檔案的資料表；`confirmations.rs`：待確認的資料表與規則；`engine.rs`：容器引擎偵測與 compose 指令；`lock.rs`：全域鎖；`audit.rs`：主機端稽核；`time.rs`
         - `sanitize.rs`：代 agent 發出 GitLab 留言前的清洗 (秘密比對、quick actions、圖片與 HTML、mention 白名單)
         - `approval_text.rs`：核准摘要的格式 (WebUI 的 `lib/approvalText.ts` 依它拆欄位，樣本共用 `tests/fixtures/approvals.json`；改格式時兩邊一起改)
         - `notices.rs`：bot 在 GitLab 上的固定通知 (只含數字；之後要改語言只改這裡)
@@ -54,7 +54,7 @@
     - `configuration.md`、`development.md`
     - `claude-settings.md`：Claude 設定的層級
     - `mcp-tools.md`：agent 可用的 MCP tool 與要核准的操作 (tool 有變更時同步更新)
-    - `web/`：WebUI (`README.md` 行為與權限、`validation.md` 資料驗證、`screens.md` 畫面、`components.md` 共用元件與顯示、`api.md` 前端 API 與控制通道、`modes.md` 工作模式、`schedules.md` 排程、`confirmations.md` 待確認)
+    - `web/`：WebUI (`README.md` 行為與權限、`validation.md` 資料驗證、`screens.md` 畫面、`components.md` 共用元件與顯示、`api.md` 前端 API 與控制通道、`modes.md` 工作模式、`schedules.md` 排程、`flows.md` 流程、`confirmations.md` 待確認)
     - `gitlab/`：GitLab connector (`README.md` 使用、`architecture.md`、`configuration.md`)
     - `github/`：GitHub connector (`README.md` 使用、`configuration.md`)
 - `README.md` (英文)、`README.zh-tw.md`：介紹與文件地圖，內容需一致

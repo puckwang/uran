@@ -917,6 +917,13 @@ const MODES_TIMEOUT: Duration = Duration::from_secs(5);
 /// `tools/list` 時 core 沒連線：等它連上的上限 (加上 [`MODES_TIMEOUT`] 仍短於 Claude Code 連線 MCP 的 30 秒)
 const MODES_RECONNECT: Duration = Duration::from_secs(15);
 
+/// 交出流程步驟的結果：只在流程的步驟列出
+pub const FLOW_TOOL: &str = "flow_result";
+/// `flow_result` 的內容上限 (bytes，同 core)
+const MAX_FLOW_TEXT: usize = 8 * 1024;
+/// 結果名稱的上限 (字元，同 core)
+const MAX_FLOW_OUTCOME: usize = 40;
+
 /// 依 core 的回報才列的 tool
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Shown {
@@ -928,6 +935,8 @@ pub struct Shown {
     pub handoff: bool,
     /// [`NOTIFY_TOOL`]
     pub notify: bool,
+    /// [`FLOW_TOOL`]
+    pub flow: bool,
 }
 
 impl Shown {
@@ -936,6 +945,7 @@ impl Shown {
         peers: true,
         handoff: true,
         notify: true,
+        flow: true,
     };
 }
 
@@ -949,6 +959,7 @@ pub fn tools_for(shown: Shown) -> Value {
                     && (shown.peers || !PEER_TOOLS.contains(&n))
                     && (shown.handoff || !HANDOFF_TOOLS.contains(&n))
                     && (shown.notify || n != NOTIFY_TOOL)
+                    && (shown.flow || n != FLOW_TOOL)
             })
         });
     }
@@ -977,6 +988,7 @@ async fn modes(agent: &str, session: &str, relay: &Relay) -> Shown {
         peers: on("peers"),
         handoff: on("handoff"),
         notify: on("notify"),
+        flow: on("flow"),
     };
     relay.remember_modes(agent, session, now);
     now
@@ -1402,6 +1414,19 @@ pub fn tools() -> Value {
                     "message": {"type": "string", "minLength": 1, "maxLength": MAX_NOTIFY}
                 },
                 "required": ["message"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "flow_result",
+            "description": "In a step of a uran flow: hand in this step's result, then end your turn; uran starts the next step. text: what the next steps need to know (they see nothing else of your work): what you did or decided and where it is (branch, merge request, handoff). outcome: required when the step lists outcomes, and exactly one of them; leave it out otherwise. If you call it again in the same step, the last call counts.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "minLength": 1, "maxLength": MAX_FLOW_TEXT},
+                    "outcome": {"type": "string", "minLength": 1, "maxLength": MAX_FLOW_OUTCOME}
+                },
+                "required": ["text"],
                 "additionalProperties": false
             }
         },
@@ -1933,6 +1958,15 @@ fn fields_ok(name: &str, action: &str, given: &[(&str, bool)], need: &[&str], ma
         }
     }
     Ok(())
+}
+
+/// `flow_result` 的參數；`outcome` 是不是列出的由 core 檢查
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FlowResultArgs {
+    text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outcome: Option<String>,
 }
 
 /// `confirm_later` 的參數
@@ -2503,6 +2537,26 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
             // watch 逐一向 GitLab 確認指定的 MR
             let wait = (a.action == "watch").then_some(COMMENT_TIMEOUT);
             Ok(("schedule", json!(a), wait))
+        }
+        "flow_result" => {
+            let a: FlowResultArgs = serde_json::from_value(args).map_err(bad)?;
+            let outcome = a.outcome.as_deref();
+            rules(
+                name,
+                &[
+                    (
+                        !a.text.trim().is_empty() && a.text.len() <= MAX_FLOW_TEXT,
+                        format!("text must be 1 to {MAX_FLOW_TEXT} bytes"),
+                    ),
+                    (
+                        outcome.is_none_or(|o| {
+                            (1..=MAX_FLOW_OUTCOME).contains(&o.chars().count()) && !o.chars().any(unsafe_char)
+                        }),
+                        format!("outcome must be one line of 1 to {MAX_FLOW_OUTCOME} characters"),
+                    ),
+                ],
+            )?;
+            Ok(("flow_result", json!(a), None))
         }
         "confirm_later" => {
             let a: ConfirmArgs = serde_json::from_value(args).map_err(bad)?;
@@ -3607,6 +3661,7 @@ mod tests {
                 "report",
                 "set_title",
                 "notify_user",
+                "flow_result",
                 "schedule",
                 "confirm_later",
                 "checklist",
@@ -3650,8 +3705,8 @@ mod tests {
             }
             assert_eq!(req["args"], json!({}));
             let result = match req["agent"].as_str()? {
-                "lead" => json!({"modes": ["coordinate", "tasks"], "peers": true, "handoff": true, "notify": true}),
-                "queue" => json!({"modes": ["tasks"], "peers": "true", "handoff": "true", "notify": "true"}),
+                "lead" => json!({"modes": ["coordinate", "tasks"], "peers": true, "handoff": true, "notify": true, "flow": true}),
+                "queue" => json!({"modes": ["tasks"], "peers": "true", "handoff": "true", "notify": "true", "flow": "true"}),
                 "thread" => json!({"modes": [], "peers": true, "notify": true}),
                 "upper" => json!({"modes": ["Coordinate"]}),
                 "spaced" => json!({"modes": ["coordinate "]}),
@@ -3689,7 +3744,12 @@ mod tests {
         // 互傳訊息與指揮是分開的：只當 Thread 的 Agent 也列得到
         let thread = names("thread").await;
         assert!(PEER_TOOLS.iter().all(|t| thread.iter().any(|n| n == t)));
-        assert_eq!(thread.len() + COORDINATE_TOOLS.len() + HANDOFF_TOOLS.len(), lead.len());
+        // 流程的 tool 只在流程的步驟列出
+        assert!(lead.iter().any(|n| n == FLOW_TOOL) && !thread.iter().any(|n| n == FLOW_TOOL));
+        assert_eq!(
+            thread.len() + COORDINATE_TOOLS.len() + HANDOFF_TOOLS.len() + 1,
+            lead.len()
+        );
         for agent in ["queue", "upper", "spaced", "flat", "odd", "ghost"] {
             let got = names(agent).await;
             assert!(
@@ -3702,9 +3762,9 @@ mod tests {
             for t in ["list_tasks", "claim_task", "report", "set_title", "list_agents"] {
                 assert!(got.iter().any(|n| n == t), "{agent}: {t}");
             }
-            assert!(!got.iter().any(|n| n == NOTIFY_TOOL), "{agent}");
+            assert!(!got.iter().any(|n| n == NOTIFY_TOOL || n == FLOW_TOOL), "{agent}");
             assert_eq!(
-                got.len() + COORDINATE_TOOLS.len() + PEER_TOOLS.len() + HANDOFF_TOOLS.len() + 1,
+                got.len() + COORDINATE_TOOLS.len() + PEER_TOOLS.len() + HANDOFF_TOOLS.len() + 2,
                 lead.len(),
                 "{agent}"
             );
@@ -4101,6 +4161,13 @@ mod tests {
             let (_, args, wait) = v("schedule", a.clone()).unwrap();
             assert_eq!((args, wait.is_some()), (a.clone(), a["action"] == "watch"));
         }
+        for a in [
+            json!({"text": "x".repeat(MAX_FLOW_TEXT)}),
+            json!({"text": "a\nb", "outcome": "通過"}),
+        ] {
+            assert_eq!(v("flow_result", a.clone()).unwrap().1, a);
+        }
+        assert!(v("flow_result", json!({"text": "x".repeat(MAX_FLOW_TEXT + 1)})).is_err());
         let long = "問".repeat(500);
         for a in [
             json!({"action": "add", "question": long, "chose": long, "undo": long}),
@@ -4888,6 +4955,14 @@ mod tests {
             r#"{"name":"notify_user","arguments":{"message":"a\u202eb"}}"#,
             r#"{"name":"notify_user","arguments":{"message":"x","url":"https://evil.example"}}"#,
             r#"{"name":"notify_user","arguments":{"message":"x","agent":"other"}}"#,
+            r#"{"name":"flow_result","arguments":{}}"#,
+            r#"{"name":"flow_result","arguments":{"text":" "}}"#,
+            r#"{"name":"flow_result","arguments":{"text":["x"]}}"#,
+            r#"{"name":"flow_result","arguments":{"text":"x","outcome":""}}"#,
+            r#"{"name":"flow_result","arguments":{"text":"x","outcome":"a\nb"}}"#,
+            r#"{"name":"flow_result","arguments":{"text":"x","outcome":"a\u202eb"}}"#,
+            r#"{"name":"flow_result","arguments":{"text":"x","run":1}}"#,
+            r#"{"name":"flow_result","arguments":{"text":"x","chat":"y"}}"#,
             r#"{"name":"confirm_later","arguments":{}}"#,
             r#"{"name":"confirm_later","arguments":{"action":"agree","id":1}}"#,
             r#"{"name":"confirm_later","arguments":{"action":"Add","question":"x","chose":"x","undo":"x"}}"#,
