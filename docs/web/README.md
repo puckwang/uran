@@ -356,6 +356,7 @@ stateDiagram-v2
 |---|---|
 | 各頁的內容與操作 | [畫面](screens.md) |
 | 各頁共用的元件與顯示 | [共用元件](components.md) |
+| 設計規範與檢查流程 | [設計規範](design.md) |
 | 對話的行為、API、稽核與限制 | [對話](chats.md) |
 | GitLab 頁與總覽的 GitLab widget | [GitLab 頁](gitlab.md) |
 | 主對話指揮 Thread、喚醒與上限 | [Thread](threads.md) |

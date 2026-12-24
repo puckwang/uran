@@ -54,7 +54,7 @@
     - `configuration.md`、`development.md`
     - `claude-settings.md`：Claude 設定的層級
     - `mcp-tools.md`：agent 可用的 MCP tool 與要核准的操作 (tool 有變更時同步更新)
-    - `web/`：WebUI (`README.md` 行為與權限、`validation.md` 資料驗證、`screens.md` 畫面、`components.md` 共用元件與顯示、`api.md` 前端 API 與控制通道、`modes.md` 工作模式、`schedules.md` 排程、`flows.md` 流程、`confirmations.md` 待確認)
+    - `web/`：WebUI (`README.md` 行為與權限、`validation.md` 資料驗證、`screens.md` 畫面、`components.md` 共用元件與顯示、`design.md` 設計規範與檢查流程、`api.md` 前端 API 與控制通道、`modes.md` 工作模式、`schedules.md` 排程、`flows.md` 流程、`confirmations.md` 待確認)
     - `gitlab/`：GitLab connector (`README.md` 使用、`architecture.md`、`configuration.md`)
     - `github/`：GitHub connector (`README.md` 使用、`configuration.md`)
 - `README.md` (英文)、`README.zh-tw.md`：介紹與文件地圖，內容需一致
