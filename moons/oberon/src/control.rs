@@ -84,6 +84,9 @@ struct CheckoutArgs {
     /// fetch_discussion：另寫 `CONTEXT-untrusted.md`
     #[serde(default)]
     include_untrusted: bool,
+    /// MR 的 checkout：自動靜態掃描 (`gitlab.static_scan`)
+    #[serde(default)]
+    static_scan: bool,
 }
 
 #[derive(Deserialize)]
@@ -827,6 +830,9 @@ pub(crate) struct PushArgs {
     /// merge 進來、已在 GitLab 上的內容不掃 (`gitlab.push_merge_own_only`；沒有這個欄位時全部掃)
     #[serde(default)]
     merge_own_only: bool,
+    /// 自動靜態掃描 (`gitlab.static_scan`)
+    #[serde(default)]
+    static_scan: bool,
 }
 
 #[derive(Deserialize)]
@@ -1230,6 +1236,7 @@ pub struct Link {
     pub stage: PathBuf,
     /// 唯讀 mirror (`/mirrors`：oberon 可寫、agent 唯讀)
     pub mirrors: Mirrors,
+    tools: crate::sinks::Tools,
     pub git: Git,
     /// 進行中的 checkout、clone、push (同一目的地同時只有一個)
     inflight: Mutex<std::collections::HashSet<String>>,
@@ -1300,6 +1307,7 @@ impl Link {
             workspace,
             stage,
             mirrors: Mirrors::new(mirrors),
+            tools: Default::default(),
             git,
             inflight: Mutex::new(Default::default()),
             fetched: Mutex::new(Default::default()),
@@ -1319,6 +1327,7 @@ impl Link {
             root: &self.workspace,
             stage: &self.stage,
             mirrors: &self.mirrors,
+            tools: &self.tools,
         }
     }
 
@@ -1495,6 +1504,7 @@ impl Link {
                 allow_unscannable: a.allow_unscannable.as_deref(),
                 ci_merge_base: a.ci_merge_base,
                 merge_own_only: a.merge_own_only,
+                static_scan: a.static_scan,
             },
         )
         .await;
@@ -1577,6 +1587,7 @@ impl Link {
                     iid: a.iid,
                     repo: a.repo.as_deref(),
                     note: a.note_id,
+                    static_scan: a.static_scan,
                 };
                 let out = if req.op == "checkout" {
                     checkout::run(&r.gl, &r.cfg, &self.env(), &creq).await.map(|c| json!(c))

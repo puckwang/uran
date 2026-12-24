@@ -286,6 +286,48 @@ function ciBase(t: string): string | null {
   return what === undefined ? null : `${what} (${m![2]})`;
 }
 
+/** 自動靜態掃描的類別 (`uran-sinks`；core 的 static_scan.rs) */
+const SCAN_CATEGORIES: Record<string, string> = {
+  supply: "安裝或建置時執行的外部內容",
+  secret: "寫死的秘密",
+  hidden: "看不見的字元",
+  eval: "動態執行程式碼",
+  process: "執行外部程式",
+  http: "HTTP 請求",
+  net: "網路連線",
+  file: "讀寫檔案",
+  deserialize: "反序列化",
+  sql: "組合 SQL",
+  xss: "輸出 HTML",
+  redirect: "重新導向",
+  xml: "解析 XML",
+  ldap: "LDAP 查詢",
+  regex: "動態的 regex",
+  proto: "改寫物件屬性",
+  crypto: "較弱的加密或亂數",
+  config: "放寬安全設定",
+  memory: "unsafe 程式碼",
+};
+const CATEGORY = `(?:${Object.keys(SCAN_CATEGORIES).join("|")})`;
+const SCAN_COUNTS = `(nothing found|${CATEGORY} [0-9]+(?:, ${CATEGORY} [0-9]+)*)(?:, ([0-9]+) in tests)?(?:, ([0-9]+) file\\(s\\) not scanned)?`;
+/** 截短的路徑在引號外接 `...`：`…` 留給「沒列完要核准的內容」 */
+const SCAN_PATH = '"(?:[^"\\\\]|\\\\.)*"(?:\\.\\.\\.)?';
+const SCAN_PLACE = `(${SCAN_PATH}):([0-9]+) \\((${CATEGORY})\\)`;
+const SCAN = new RegExp(`^STATIC SCAN: (?:not scanned \\((${QUOTED})\\)|${SCAN_COUNTS}(?:: ((?:${SCAN_PATH}:[0-9]+ \\(${CATEGORY}\\)(?:, |(?=; )))+)(?:\\.\\.\\. and ([0-9]+) more)?)?); `);
+
+/** 自動靜態掃描的結果：只是提醒，不列為警告 */
+function scanFields(m: RegExpExecArray): ApprovalField[] {
+  const [, error, counts, tests, unscanned, places, more] = m;
+  const label = "自動掃描";
+  if (error !== undefined) return [{ label, value: `沒有掃描 (${unquote(error)})` }];
+  const found = counts === "nothing found" ? ["沒有要注意的地方"] : counts!.split(", ").map((c) => c.replace(/^([a-z]+) ([0-9]+)$/, (_, cat: string, n: string) => `${SCAN_CATEGORIES[cat]} ${n} 處`));
+  if (tests !== undefined) found.push(`測試程式 ${tests} 處`);
+  if (unscanned !== undefined) found.push(`${unscanned} 個檔案沒有掃描`);
+  const list = [...(places ?? "").matchAll(new RegExp(SCAN_PLACE, "g"))].map(([, path, line, cat]) => `${unquote(path!)}:${line} (${SCAN_CATEGORIES[cat!]})`);
+  if (more !== undefined) list.push(`還有 ${more} 處`);
+  return [{ label, value: found.join("、") }, ...(list.length > 0 ? [{ label: "掃描到的位置", value: list.join("\n"), code: true }] : [])];
+}
+
 function push(summary: string): ApprovalText | null {
   const warnings: string[] = [];
   let rest = summary;
@@ -297,6 +339,10 @@ function push(summary: string): ApprovalText | null {
     warnings.push(make(...(m.slice(1) as string[])));
     rest = rest.slice(m[0].length);
   }
+  const scan = SCAN.exec(rest);
+  if (scan) rest = rest.slice(scan[0].length);
+  const scanned = scan ? scanFields(scan) : [];
+  const help = scanned.length > 1 ? { help: "自動掃描只列出要多看一眼的地方，不一定有問題。" } : {};
   const m = new RegExp(`^push ${BRANCH} \\(${SHA}\\) to ((?:github:)?[^\\n:;]+): ([0-9]+|\\?) commits?(?:, changes ([0-9]+) CI files?(?: \\(compared with ([^()]+)\\))?)?`).exec(rest);
   if (!m) return null;
   const [all, branch, sha, project, commits, total, base] = m as unknown as [string, string, string, string, string, string | undefined, string | undefined];
@@ -305,7 +351,7 @@ function push(summary: string): ApprovalText | null {
     { label: "分支", value: branch, code: true, bare: true },
     { label: "Commit", value: `${commits === "?" ? "commit 數量不明" : `${commits} 個 commit`} (${short(sha)})`, bare: true },
   ];
-  if (total === undefined) return rest === "" ? text(`${verb}到 ${project}`, { warnings, fields }) : null;
+  if (total === undefined) return rest === "" ? text(`${verb}到 ${project}`, { warnings, ...help, fields: [...fields, ...scanned] }) : null;
   if (base !== undefined) {
     const value = ciBase(base);
     if (value === null) return null;
@@ -324,7 +370,7 @@ function push(summary: string): ApprovalText | null {
   const listed = files.reduce((n, f) => n + f.paths.length, 0);
   if (listed + Number(more?.[1] ?? 0) !== Number(total)) return null;
   if (more) warnings.push(`還有 ${more[1]} 個 CI 檔案沒列出來`);
-  return text(`${verb}到 ${project}，改到 ${total} 個 CI 檔案`, { warnings, fields: [...fields, ...files.map((f) => ({ label: f.label, value: f.paths.join("\n"), code: true, bare: f.paths.length === 1 }))] });
+  return text(`${verb}到 ${project}，改到 ${total} 個 CI 檔案`, { warnings, ...help, fields: [...fields, ...files.map((f) => ({ label: f.label, value: f.paths.join("\n"), code: true, bare: f.paths.length === 1 })), ...scanned] });
 }
 
 function related(summary: string): ApprovalText | null {

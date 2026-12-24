@@ -12,7 +12,7 @@ CONFIG=${URAN_SINKS_CONFIG:-/opt/uran/sinks/sgconfig.yml}
 AST_GREP=${URAN_SINKS_AST_GREP:-ast-grep}
 
 usage() {
-	echo "usage: uran-sinks [--diff <ref>] [--category <name>]... [path]"
+	echo "usage: uran-sinks [--diff <ref> | --lines <file>] [--json] [--category <name>]... [path]"
 	echo "categories: ${CATEGORIES[*]}"
 }
 die() {
@@ -20,7 +20,7 @@ die() {
 	exit 2
 }
 
-path= ref= diff=0
+path= ref= diff=0 lines= json=0
 selected=()
 while (($#)); do
 	case $1 in
@@ -28,6 +28,16 @@ while (($#)); do
 		(($# >= 2)) || { usage >&2; exit 2; }
 		ref=$2 diff=1
 		shift 2
+		;;
+	# oberon 用：掃描沒有 git 的目錄，行號範圍由檔案提供 ({"檔案": [[起, 迄], ...]})
+	--lines)
+		(($# >= 2)) || { usage >&2; exit 2; }
+		lines=$2 diff=1
+		shift 2
+		;;
+	--json)
+		json=1
+		shift
 		;;
 	--category)
 		(($# >= 2)) || { usage >&2; exit 2; }
@@ -71,9 +81,10 @@ done
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 # 不讓 repo 的設定在這裡執行程式：關掉 fsmonitor、hooks (diff 另關掉外部 diff 與 textconv)
+# safe.bareRepository=explicit：內容長得像 bare repo 的目錄 (HEAD、config、objects) 不當成 repo，它的 config 可以指定要執行的程式
 # core.quotePath=false：非 ASCII 的檔名不加引號；路徑一律照字面 (`:!x` 不是排除)
 git() {
-	command git --literal-pathspecs -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.quotePath=false \
+	command git --literal-pathspecs -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.quotePath=false \
 		-c core.attributesFile=/dev/null "$@"
 }
 
@@ -81,7 +92,10 @@ git() {
 # 寫到暫存檔再交給 jq：檔案很多時會超過單一參數的長度上限
 changed=$tmp/changed
 echo '{}' >"$changed"
-if ((diff)); then
+if [[ -n $lines ]]; then
+	[[ -z $ref ]] || die "--diff and --lines cannot be used together"
+	jq -ce 'if type == "object" then . else error end' -- "$lines" >"$changed" 2>/dev/null || die "--lines needs a JSON object"
+elif ((diff)); then
 	[[ $ref != -* && -n $ref ]] || die "ref must not be empty or start with -"
 	git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "--diff needs a git repository"
 	git rev-parse --verify --quiet --end-of-options "$ref^{commit}" >/dev/null || die "unknown ref: $ref"
@@ -114,8 +128,15 @@ fi
 
 # 掃描：先收完 ast-grep 的輸出再彙整，失敗時不印出全是 0 的數量 (fail closed)。
 # 不讀 repo 的 .ignore，也掃描 . 開頭的檔案；--inspect 列出掃描與略過的檔案
-scan() { "$AST_GREP" scan -c "$CONFIG" --json=stream --no-ignore dot --no-ignore hidden --globs '!**/.git' "$@"; }
-scan --inspect entity "$path" >"$tmp/hits" 2>"$tmp/log" || {
+# --lines：檔案由呼叫的程式準備，任何 ignore 檔都不看
+ignore=(--no-ignore dot --no-ignore hidden)
+[[ -z $lines ]] || ignore+=(--no-ignore vcs --no-ignore parent --no-ignore exclude --no-ignore global)
+scan() { "$AST_GREP" scan -c "$CONFIG" --json=stream "${ignore[@]}" --globs '!**/.git' "$@"; }
+# 經 cat 寫檔：磁碟滿時 cat 會失敗；ast-grep 寫不出紀錄時不回報錯誤
+logged() { { scan --inspect entity "$1" 2>&3 | cat >"$2"; } 3>&1 | cat >"$tmp/log"; }
+# xgrep <grep 的參數>：檔案清單由 stdin (NUL 分隔) 讀入。沒有符合的不算錯，其他錯誤 (讀不到、磁碟滿) 都失敗
+xgrep() { LC_ALL=C xargs -0r sh -c 'grep "$@" || [ $? -eq 1 ]' sh "$@"; }
+logged "$path" "$tmp/hits" || {
 	cat "$tmp/log" >&2
 	die "ast-grep failed"
 }
@@ -123,32 +144,46 @@ sed -n 's/^sg: entity|file|\(.*\): language=.*/\1/p' "$tmp/log" | tr '\n' '\0' >
 
 # repo 的內容可以讓 ast-grep 漏掉檔案或結果；這些檔案改以複本再掃一次：
 # - `ast-grep-ignore` 註解會隱藏結果：換成等長的文字
-# - 不是 UTF-8 的檔案整個略過：UTF-16 轉碼，其他把非 ASCII 的位元組換成 `?` (行號不變)
+# - 不是 UTF-8 的檔案整個略過：把非 ASCII 的位元組換成 `?` (行號不變)
+# - 有 UTF-16 BOM 的轉碼後再掃一次。原本的內容也掃：shell 等程式不理會 BOM，後面接 ASCII 照樣執行
+# - 註解中的 NUL 會讓後面的程式碼解析不到：換成空白
 # - 已追蹤卻列在 .gitignore 的檔案
 {
-	xargs -0r grep -lZFs -e ast-grep-ignore -- <"$tmp/scanned" || true
+	xgrep -lZaP -e 'ast-grep-ignore|\x00' -- <"$tmp/scanned"
 	sed -n 's/^sg: entity|file|\(.*\): skipped=.*/\1/p' "$tmp/log" | tr '\n' '\0'
-	if [[ -d $path ]]; then
+	# --lines：不是 git repo，任何 git 指令都不執行 (也沒有 ignore 檔要補)
+	if [[ -z $lines && -d $path ]]; then
 		{ git -C "$path" ls-files -ciz --exclude-standard 2>/dev/null || true; } |
 			while IFS= read -r -d '' f; do printf '%s\0' "${path%/}/$f"; done
 	fi
 } >"$tmp/again"
 mkdir "$tmp/copy"
 n=0
+# copy <檔案> <utf16 | bytes | text>
+copy() {
+	n=$((n + 1))
+	printf '%s\0' "$1" >>"$tmp/names" || return
+	case $2 in
+	utf16) iconv -c -f UTF-16 -t UTF-8 -- "$1" || true ;;
+	bytes) LC_ALL=C tr '\200-\377' '?' <"$1" ;;
+	text) cat -- "$1" ;;
+	esac | LC_ALL=C tr '\000' ' ' | LC_ALL=C sed 's/ast-grep-ignore/ast_grep-ignore/g' >"$tmp/copy/$n.${1##*.}"
+}
 while IFS= read -r -d '' f; do
 	name=${f##*/}
 	[[ -f $f && ! -L $f && $name == *.* ]] || continue
-	n=$((n + 1)) copy="$tmp/copy/$n.${name##*.}"
-	printf '%s\0' "$f" >>"$tmp/names"
 	case $(head -c 2 -- "$f" | od -An -tx1 | tr -d ' ') in
-	fffe | feff) iconv -c -f UTF-16 -t UTF-8 -- "$f" || true ;;
-	*) if iconv -f UTF-8 -t UTF-8 -- "$f" >/dev/null 2>&1; then cat -- "$f"; else LC_ALL=C tr '\200-\377' '?' <"$f"; fi ;;
-	esac | LC_ALL=C sed 's/ast-grep-ignore/ast_grep-ignore/g' >"$copy" || die "cannot read a file"
+	fffe | feff)
+		copy "$f" utf16 || die "cannot read a file"
+		copy "$f" bytes || die "cannot read a file"
+		;;
+	*) if iconv -f UTF-8 -t UTF-8 -- "$f" 2>/dev/null | cmp -s - "$f"; then copy "$f" text; else copy "$f" bytes; fi || die "cannot read a file" ;;
+	esac
 done <"$tmp/again"
 : >"$tmp/more"
 : >"$tmp/skipped"
 if ((n)); then
-	(cd "$tmp/copy" && scan --inspect entity .) >"$tmp/more" 2>"$tmp/log" || {
+	(cd "$tmp/copy" && logged . "$tmp/more") || {
 		cat "$tmp/log" >&2
 		die "ast-grep failed"
 	}
@@ -158,7 +193,7 @@ fi
 touch "$tmp/names"
 
 # 指定的目錄本身是否被 .gitignore 排除 (check-ignore 不支援 --literal-pathspecs)
-ignored() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$path" check-ignore -q . 2>/dev/null; }
+ignored() { command git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$path" check-ignore -q . 2>/dev/null; }
 
 # 掃描範圍內的檔案，以 NUL 分隔 (--diff 時只有變更的檔案)。依 .gitignore 略過未追蹤的檔案，但不漏掉 ast-grep 掃過的
 # (例如巢狀的 repo)；指定的目錄本身被 ignore 或不在 git repo 時算全部 (node_modules 除外)
@@ -176,20 +211,41 @@ ignored() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "
 	fi
 } | LC_ALL=C sed -z 's/^\(\.\/\)*//; s/^[^/]/.\/&/' | LC_ALL=C sort -zu >"$tmp/files"
 
-# 文字比對 (不分語言)：看不見的字元、寫死的秘密、下載後直接執行。以位元組比對，不跟隨 symlink；UTF-16 改以轉碼的複本比對。
+# 文字比對 (不分語言)：看不見的字元、寫死的秘密、下載後直接執行。以位元組比對，不跟隨 symlink；有 UTF-16 BOM 的另外比對轉碼的複本。
 # binary 以副檔名略過 (不看內容：程式碼中放一個 NUL 不能讓整個檔案不檢查)
+while IFS= read -r -d '' f; do
+	[[ ! -f $f || -L $f ]] || printf '%s\0' "$f"
+done <"$tmp/files" >"$tmp/present"
+xgrep -laZP -e '^(\xFF\xFE|\xFE\xFF)' -- <"$tmp/present" >"$tmp/bom"
 declare -A utf16=()
 while IFS= read -r -d '' f; do
 	case $(head -c 2 -- "$f" | od -An -tx1 | tr -d ' ') in
 	fffe | feff) utf16[$f]=1 ;;
 	esac
-done < <(LC_ALL=C xargs -0r grep -laZsP -d skip -e '^(\xFF\xFE|\xFE\xFF)' -- <"$tmp/files" || true)
+done <"$tmp/bom"
 mkdir "$tmp/utf16"
 : >"$tmp/utf16-names"
 for l in all scripts docker plain code; do : >"$tmp/$l"; done
+# sort_file <檔案> <小寫的檔名>：依檔名放進要比對的清單
+sort_file() {
+	local f=$1 first=
+	printf '%s\0' "$f" >&3
+	case $2 in
+	*.md | *.lock | *-lock.json | *-lock.yaml | *.min.js | *.min.css | *.map | *.svg) return ;;
+	dockerfile* | containerfile* | *.dockerfile) printf '%s\0' "$f" | tee -a "$tmp/docker" "$tmp/plain" >&4 ;;
+	*.sh | *.bash | *.zsh | *.yml | *.yaml | makefile | *.mk) printf '%s\0' "$f" | tee -a "$tmp/plain" >&4 ;;
+	package.json) printf '%s\0' "$f" >&4 ;;
+	.env* | *.env | *.ini | *.cfg | *.conf | *.properties | .npmrc | .pypirc) printf '%s\0' "$f" >>"$tmp/plain" ;;
+	*)
+		# 沒有副檔名的 script (例如 git hook) 以第一行判斷 (前面可能有 BOM)
+		IFS= read -r -n 200 first <"$f" 2>/dev/null || true
+		[[ $first != *'#!'*sh* ]] || printf '%s\0' "$f" | tee -a "$tmp/plain" >&4
+		;;
+	esac
+	printf '%s\0' "$f" >&5
+}
 n=0
 while IFS= read -r -d '' f; do
-	[[ -f $f && ! -L $f ]] || continue
 	name=${f##*/}
 	name=${name,,}
 	case $name in
@@ -197,35 +253,16 @@ while IFS= read -r -d '' f; do
 		*.zip | *.gz | *.tgz | *.bz2 | *.xz | *.zst | *.7z | *.jar | *.nupkg | *.dll | *.exe | *.so | *.dylib | *.a | *.o | *.wasm | \
 		*.bin | *.db | *.sqlite | *.pyc | *.class | *.mp3 | *.mp4 | *.mov | *.wav | *.pfx | *.p12 | *.der) continue ;;
 	esac
+	sort_file "$f" "$name"
 	if [[ -n ${utf16[$f]:-} ]]; then
 		printf '%s\0' "$f" >>"$tmp/utf16-names"
-		iconv -c -f UTF-16 -t UTF-8 -- "$f" >"$tmp/utf16/$n" || true
-		f=$tmp/utf16/$n n=$((n + 1))
+		{ iconv -c -f UTF-16 -t UTF-8 -- "$f" || true; } | cat >"$tmp/utf16/$n"
+		sort_file "$tmp/utf16/$n" "$name"
+		n=$((n + 1))
 	fi
-	printf '%s\0' "$f" >&3
-	case $name in
-	*.md | *.lock | *-lock.json | *-lock.yaml | *.min.js | *.min.css | *.map | *.svg) continue ;;
-	dockerfile* | containerfile* | *.dockerfile) printf '%s\0' "$f" | tee -a "$tmp/docker" "$tmp/plain" >&4 ;;
-	*.sh | *.bash | *.zsh | *.yml | *.yaml | makefile | *.mk) printf '%s\0' "$f" | tee -a "$tmp/plain" >&4 ;;
-	package.json) printf '%s\0' "$f" >&4 ;;
-	.env* | *.env | *.ini | *.cfg | *.conf | *.properties | .npmrc | .pypirc) printf '%s\0' "$f" >>"$tmp/plain" ;;
-	*)
-		# 沒有副檔名的 script (例如 git hook) 以第一行判斷
-		first=
-		IFS= read -r -n 200 first <"$f" 2>/dev/null || true
-		[[ $first != '#!'*sh* ]] || printf '%s\0' "$f" | tee -a "$tmp/plain" >&4
-		;;
-	esac
-	printf '%s\0' "$f" >&5
-done <"$tmp/files" 3>"$tmp/all" 4>"$tmp/scripts" 5>"$tmp/code"
-# find_lines <檔案清單> <PCRE>：`檔名\0行號:內容`。有錯誤訊息時失敗 (fail closed)
-find_lines() {
-	{ LC_ALL=C xargs -0r grep -HnaZP -e "$2" -- <"$tmp/$1" || true; } 2>"$tmp/log"
-	if [[ -s $tmp/log ]]; then
-		head -n 5 "$tmp/log" >&2
-		die "grep failed"
-	fi
-}
+done <"$tmp/present" 3>"$tmp/all" 4>"$tmp/scripts" 5>"$tmp/code"
+# find_lines <檔案清單> <PCRE>：`檔名\0行號:內容`。直接接 add，不寫暫存檔：每行都有檔名，行數多時會塞滿磁碟
+find_lines() { xgrep -HnaZP -e "$2" -- <"$tmp/$1" || die "grep failed"; }
 # add <類別> <jq 程式>：把 find_lines 的結果 (每筆 {f, n, t}) 轉成和 ast-grep 相同的欄位
 add() {
 	jq -nRc --arg id "$1-text" --arg dir "$tmp/utf16/" --rawfile names "$tmp/utf16-names" "
@@ -235,14 +272,15 @@ add() {
 		| {ruleId: \$id, file: (.f | if startswith(\$dir) then \$names[ltrimstr(\$dir) | tonumber] else . end),
 			range: {start: {line: (.n - 1)}, end: {line: ((.e // .n) - 1)}}, lines: .t[:2000]}" >>"$tmp/hits"
 }
-text() { find_lines "$2" "$3" >"$tmp/lines" && add "$1" hits <"$tmp/lines"; }
+text() { find_lines "$2" "$3" | add "$1" hits; }
 # bidi 控制、零寬空白、tag 字元、variation selector (連續多個，或 emoji 不用的)、行中的 BOM 等 (emoji 用的 U+200C、U+200D 不列)
 text hidden all '\xE2\x80[\x8B\x8E\x8F\xAA-\xAE]|\xE2\x81[\xA0-\xA4\xA6-\xAF]|\xF3\xA0[\x80\x81\x84-\x87][\x80-\xBF]|(\xEF\xB8[\x80-\x8F]){2}|\xC2\xAD|\xD8\x9C|\xE1\x85[\x9F\xA0]|\xE1\xA0\x8E|\xE3\x85\xA4|\xEF\xBE\xA0|.\xEF\xBB\xBF'
 # 下載後直接執行、沒有 checksum 的 ADD。先接回分成幾行的指令 (`\` 或 `|` 結尾、`|` 開頭；YAML 的 `run: |` 不是)，不列 # 開頭的註解
-LC_ALL=C xargs -0r grep -lZaisE -e 'curl|wget' -- <"$tmp/scripts" >"$tmp/downloads" || true
-find_lines downloads '^' >"$tmp/lines"
-find_lines docker '^' >>"$tmp/lines"
-add supply '
+xgrep -lZaiE -e 'curl|wget' -- <"$tmp/scripts" >"$tmp/downloads"
+{
+	find_lines downloads '^'
+	find_lines docker '^'
+} | add supply '
 	"(sudo\\s+(-\\S+\\s+)*)?(/?\\S{0,80}/)?(env\\s+(-\\S+\\s+)*)?(\\w+=\\S*\\s+)*(/\\S{1,80}/)?((ba|z|da|k)?sh\\b|(python[\\d.]*|node|perl|ruby|php)\\b(?!\\s+-\\w*[cemnpr]))" as $sh
 	| ("\\b(curl|wget)\\b[^;]{0,1000}?(?<!\\|)\\|&?\\s*" + $sh
 		+ "|\\b((ba|z|da|k)?sh|source|\\.)\\s+(-\\w+\\s+)*<\\(\\s*(curl|wget)\\b|^\\s*\\.\\s+<\\(\\s*(curl|wget)\\b"
@@ -257,7 +295,7 @@ add supply '
 			| if $l.t | test("^\\s*#") then . else .cur.t = (.cur.t | sub("\\\\\\s*$"; " ")) + ($l.t | sub("^\\s+"; "")) end
 		else .out = .cur | .cur = $l end;
 		.out | values)
-	| select(.t | test("^\\s*#") | not) | select(.t | test($re))' <"$tmp/lines"
+	| select(.t | test("^\\s*#") | not) | select(.t | test($re))'
 # shell 的 eval (不用 ast-grep 解析 shell：刻意寫的長 pipeline 會讓它用完記憶體)
 text eval plain '^(?!\s*#)(.{0,2000}[;&|({`]|\s*(-\s+)?(run:\s+)?)\s*((then|do|else|if|while|!)\s+)*(builtin\s+|command\s+)?eval\s'
 # 名稱像密碼的欄位等於含字母與數字的字串常值 (佔位文字不列)，以及 token、私鑰的形狀
@@ -281,6 +319,7 @@ jq -rn \
 		--slurpfile more "$tmp/more" \
 		--slurpfile skipped "$tmp/skipped" \
 		--argjson diff "$diff" \
+		--argjson json "$json" \
 		--argjson max "$MAX_HITS" \
 		--argjson snip "$MAX_SNIPPET" \
 		--args '
@@ -309,16 +348,23 @@ jq -rn \
 		| unique_by([.file, .start, .cat])
 		| sort_by([.file, .start, (.cat as $c | $cats | index($c))])
 		| map(.code |= .[:2000] | if .file as $f | any(range(.start; if .joined then .end + 1 else .start + 1 end); $masked["\($f)\u0000\(.)"]) then .code |= mask else . end
-			| .test = ((.file | test("(^|/)(tests?|__tests__|specs?|e2e|testdata|fixtures)/|(^|/)(test_[^/]*|conftest)\\.py$|[._](test|spec)\\.[^./]+$|[a-z0-9]Tests?\\.cs$"))
-				or (.start as $s | any(($ranges[.file] // [])[]; .[0] <= $s and $s <= .[1]))))
+			# supply、hidden 在測試的路徑也照列：安裝或建置時一樣會執行、看不見
+			| .test = ((.cat | IN("supply", "hidden") | not) and ((.file | test("(^|/)(tests?|__tests__|specs?|e2e|testdata|fixtures)/|(^|/)(test_[^/]*|conftest)\\.py$|[._](test|spec)\\.[^./]+$|[a-z0-9]Tests?\\.cs$"))
+				or (.start as $s | any(($ranges[.file] // [])[]; .[0] <= $s and $s <= .[1])))))
 		| sort_by(.test) as $hits
+		| ([$skipped[] | $names[. - 1] | ltrimstr("./") | select($diff == 0 or $changed[0][.])] | unique) as $unscanned
 		| def line: "[\(.cat)] \(.file | clean):\(.start)  \(.code | clean | .[:$snip])";
+		  def tally($hits): reduce $hits[] as $h ({}; .[$h.cat] += 1);
+		  if $json == 1 then {counts: tally([$hits[] | select(.test | not)]), tests: tally([$hits[] | select(.test)]),
+			# 太多時先留 supply、secret、hidden：會執行、外洩或被藏起來的
+			hits: [$hits | sort_by([.test, (.cat | IN("supply", "secret", "hidden") | not)])[:$max][] | {cat, file, line: .start, test}],
+			unscanned: $unscanned} else
 		  "uran-sinks: " + counts([$hits[] | select(.test | not)]),
 		  ($hits[:$max][] | select(.test | not) | line),
 		  (if any($hits[]; .test) then "uran-sinks: in test code: " + counts([$hits[] | select(.test)]) else empty end),
 		  ($hits[:$max][] | select(.test) | line),
 		  (if ($hits | length) > $max then "uran-sinks: \(($hits | length) - $max) more not shown" else empty end),
-		  ([$skipped[] | $names[. - 1] | ltrimstr("./") | select($diff == 0 or $changed[0][.])] | unique
-			| .[:$max][] | "uran-sinks: not scanned (skipped by ast-grep, e.g. too large): \(. | clean)")
+		  ($unscanned[:$max][] | "uran-sinks: not scanned (skipped by ast-grep, e.g. too large): \(. | clean)")
+		  end
 		' "${cats[@]}" <"$tmp/hits"
-[[ -z $norules ]] || echo "uran-sinks: no language rules for these files (review them yourself): $norules"
+((json)) || [[ -z $norules ]] || echo "uran-sinks: no language rules for these files (review them yourself): $norules"

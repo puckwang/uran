@@ -193,6 +193,9 @@
     - 一律擋下：分支名稱含秘密、內容掃描不完整、命中 10,000 處以上，以及 `push_key_shapes = "block"` 時另有 key 形狀
     - 只管 push：留言、MR 的標題與描述含已設定的秘密時一律拒絕
     - 往 `notify` 改是放寬，需 `--yes`
+- `gitlab.static_scan` (預設 `true`)：checkout MR 與 push 時[自動掃描](../code-analysis.md#自動掃描)新增與修改的行，列出要多看一眼的位置
+    - 只提醒，不擋下 checkout 與 push
+    - 關閉是放寬，需 `--yes`
 - `gitlab.push_ci_merge_base` (預設 空)：判斷 push 是否改到 CI 時以 merge base 比對的專案
     - 專案為路徑 (不分大小寫) 或 id，`*` 為全部，最多 100；不含群組
     - 不在清單的專案：新分支與 force push 和預設分支最新的 commit 比對，既有分支和 GitLab 上的它自己比對。預設分支上別人之後改了 CI 時也要核准

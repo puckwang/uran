@@ -3341,12 +3341,16 @@ async fn after_approval(
             if let Some(o) = again.as_object_mut() {
                 o.insert("approval_id".into(), json!(ap));
             }
-            relay.call_from(op, agent, session, again, timeout, source).await
+            let done = relay.call_from(op, agent, session, again, timeout, source).await;
+            done.map(|out| with_scan(out, &first))
         }
-        Some("approved") if RETRY_OPS.contains(&op) => Ok(json!({
-            "approval_id": ap, "approval_status": "approved",
-            "note": format!("approved: call {op} again with only approval_id {ap} to carry it out (not retried automatically: it could outlast the tool timeout)"),
-        })),
+        Some("approved") if RETRY_OPS.contains(&op) => Ok(with_scan(
+            json!({
+                "approval_id": ap, "approval_status": "approved",
+                "note": format!("approved: call {op} again with only approval_id {ap} to carry it out (not retried automatically: it could outlast the tool timeout)"),
+            }),
+            &first,
+        )),
         Some("approved" | "used") => Ok(json!({"approval_id": ap, "approval_status": status["status"]})),
         Some(s @ ("denied" | "expired")) => Err(format!("approval {ap} was {s}: the request was not carried out")),
         Some("pending") if more(&status) => Ok(still_pending(
@@ -3359,6 +3363,14 @@ async fn after_approval(
         )),
         _ => Err("invalid reply from uran core".into()),
     }
+}
+
+/// push 的靜態掃描只在等核准的回覆中 (核准後不重複掃描)：帶到最後的結果，agent 才看得到
+fn with_scan(mut out: Value, first: &Value) -> Value {
+    if let (Some(o), Some(scan)) = (out.as_object_mut(), first.get("static_scan")) {
+        o.entry("static_scan").or_insert_with(|| scan.clone());
+    }
+    out
 }
 
 fn is_permission_call(params: Option<&Value>) -> bool {
@@ -5167,7 +5179,9 @@ mod tests {
                     json!({"claimed": true})
                 }
                 // push 的上限 (1300 秒) 加上等待會超過 tool 的逾時：核准後不自動重試
-                "push" if req["args"].get("approval_id").is_none() => json!({"pending_approval": 7}),
+                "push" if req["args"].get("approval_id").is_none() => {
+                    json!({"pending_approval": 7, "static_scan": {"found": 1, "places": ["[supply] i.sh:3"]}})
+                }
                 "push" => panic!("push must not be retried automatically"),
                 "approval_status" if TRIES.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 => {
                     json!({"approval_id": 7, "status": "pending"})
@@ -5183,6 +5197,7 @@ mod tests {
         assert_eq!(tool_result(&out), (false, r#"{"claimed":true}"#.to_string()));
         let body = tool_body("push", json!({"id": 3, "branch": "uran/x", "repo": "r"}));
         let (err, text) = tool_result(&handle(body.as_bytes(), "main", "0123456789abcdef", &relay, None).await);
+        assert!(text.contains("[supply] i.sh:3"), "核准後仍看得到掃描結果: {text}");
         assert!(
             !err && text.contains("\"approval_status\":\"approved\"")
                 && text.contains("call push again with only approval_id 7"),

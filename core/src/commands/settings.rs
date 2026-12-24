@@ -268,6 +268,7 @@ const KEYS: &[&str] = &[
     "gitlab.push_foreign",
     "gitlab.push_key_shapes",
     "gitlab.push_secrets",
+    "gitlab.static_scan",
     "gitlab.push_ci_merge_base",
     "gitlab.push_merge_own_only",
     "gitlab.comment_filters.refs",
@@ -295,6 +296,7 @@ const KEYS: &[&str] = &[
     "github.push_foreign",
     "github.push_key_shapes",
     "github.push_secrets",
+    "github.static_scan",
     "github.allow.clone",
     "github.allow.push",
     "github.allow.create_pr",
@@ -410,6 +412,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.push_foreign", Level::Direct),
     ("gitlab.push_key_shapes", Level::Direct),
     ("gitlab.push_secrets", Level::Direct),
+    ("gitlab.static_scan", Level::Direct),
     // 增加專案是放寬 (--yes，WebUI 稽核記 loosening)
     ("gitlab.push_ci_merge_base", Level::Direct),
     ("gitlab.push_merge_own_only", Level::Direct),
@@ -438,6 +441,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("github.push_foreign", Level::Direct),
     ("github.push_key_shapes", Level::Direct),
     ("github.push_secrets", Level::Direct),
+    ("github.static_scan", Level::Direct),
     ("github.allow.clone", Level::Direct),
     ("github.allow.push", Level::Direct),
     ("github.allow.create_pr", Level::Direct),
@@ -529,6 +533,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "allow_untrusted_creators"
                 | "telemetry"
                 | "state_labels"
+                | "static_scan"
                 | "decoys"
                 | "comment_draft"
                 | "check"
@@ -666,6 +671,8 @@ fn gitlab_widened(o: &crate::config::GitlabConfig, n: &crate::config::GitlabConf
         || (n.push_key_shapes == "notify" && o.push_key_shapes != "notify")
         // push 含已設定的秘密：block → ask → notify
         || secret_rank(&n.push_secrets) > secret_rank(&o.push_secrets)
+        // 不再自動靜態掃描 (少了給你與 agent 的提示)
+        || (o.static_scan && !n.static_scan)
         // push 的 CI 比對、merge 掃描放寬的專案變多
         || crate::config::projects_added(&o.push_ci_merge_base, &n.push_ci_merge_base)
         || crate::config::projects_added(&o.push_merge_own_only, &n.push_merge_own_only)
@@ -1430,6 +1437,13 @@ mod tests {
         assert!(loosening(&cfg, &notify) && !loosening(&notify, &cfg));
         for bad in ["Notify", "off", "allow", "", " block"] {
             assert!(apply_set(&cfg, "gitlab.push_key_shapes", Some(bad)).is_err(), "{bad:?}");
+        }
+        // 自動靜態掃描：預設開，關閉是放寬
+        for key in ["gitlab.static_scan", "github.static_scan"] {
+            let off = apply_set(&cfg, key, Some("false")).unwrap();
+            assert!(loosening(&cfg, &off) && !loosening(&off, &cfg), "{key}");
+            assert_eq!(apply_set(&off, key, Some("true")).unwrap(), cfg, "{key}");
+            assert!(apply_set(&cfg, key, Some("off")).is_err(), "{key}");
         }
         // push 含已設定的秘密：block → ask (預設) → notify 越來越寬
         let set = |v: &str| apply_set(&cfg, "gitlab.push_secrets", Some(v)).unwrap();

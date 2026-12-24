@@ -2,6 +2,8 @@
 
 agent 容器內有兩種分析工具：LSP 讓 agent 查定義、引用與呼叫鏈，不必用 shell 搜尋；`uran-sinks` 列出程式中呼叫敏感 API 與不安全設定的位置，給 review 的 agent 逐筆審查。兩者都不連網。
 
+`uran-sinks` 另由 uran [自動執行](#自動掃描)：checkout MR 與 push 時掃描，結果給 agent 與核准的人看。
+
 ## LSP
 
 例：`uran config set agent.lsp "typescript python"` 後，下次 `uran start` 重建 agent image；之後開的 session 中，Claude Code 的 LSP tool 可以對 `.ts`、`.py` 檔查定義、找引用、看呼叫鏈。
@@ -55,7 +57,7 @@ uran-sinks: eval 0, process 1, http 1, net 0, file 1, deserialize 0, sql 0, xss 
 
 agent 對每一筆追查參數的來源，例如用 LSP 的呼叫鏈往上找。參數來自使用者輸入時，就是可能的漏洞。
 
-MR 的 `CONTEXT.md` 與 agent 的規則要求 review 前執行 `uran-sinks --diff origin/<目標分支>`，逐筆追查後，repo 旁的 `FINDINGS.md` 只寫真問題 (位置與原因)，誤報只寫類別與筆數 (逐筆寫判定最耗輸出 token)。由 agent 自己執行，uran 不檢查。
+MR 的 `CONTEXT.md` 與 agent 的規則要求 review 前執行 `uran-sinks --diff origin/<目標分支>`，逐筆追查後，repo 旁的 `FINDINGS.md` 只寫真問題 (位置與原因)，誤報只寫類別與筆數 (逐筆寫判定最耗輸出 token)。uran 不檢查 agent 有沒有逐筆追查。
 
 Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的 repo 使用：
 
@@ -70,6 +72,8 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | `[路徑]` | 掃描的檔案或資料夾，預設 `.` |
 | `--diff <ref>` | 只列和 `<ref>` 的分歧點 (`git merge-base`) 相比新增或修改的行，包括還沒 commit 的修改 |
 | `--category <類別>` | 只列這個類別，可以重複 |
+| `--lines <檔案>` | 只列指定的行。檔案是 JSON：`{"路徑": [[起, 迄], …]}`；不需要 git repo，不能和 `--diff` 並用 |
+| `--json` | 輸出 JSON：各類別的數量、位置與沒有掃描的檔案，不含程式碼 |
 | `--help` | 印出用法與類別，exit code 0 |
 
 ### 類別
@@ -131,7 +135,7 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | 情況 | 結果 |
 |---|---|
 | 有符合的呼叫 | 第一行是各類別的數量，之後一行一筆 |
-| 測試程式中符合的呼叫 | 排在最後，前面一行 `in test code` 寫出數量。依路徑 (`tests/`、`*.test.ts`、`test_*.py` 等) 與 Rust 的 `#[cfg(test)]` 判斷 |
+| 測試程式中符合的呼叫 | 排在最後，前面一行 `in test code` 寫出數量。依路徑 (`tests/`、`*.test.ts`、`test_*.py` 等) 與 Rust 的 `#[cfg(test)]` 判斷；`supply`、`hidden` 不分測試，一律照列 |
 | 超過 500 筆 | 只列前 500 筆，最後一行寫出省略的筆數 |
 | 程式碼片段 | 只取該行，最多 120 字元；控制字元換成 `�` |
 | ast-grep 略過的檔案 (例如超過 3 MB 且 20 萬行) | 最後逐一列出 `not scanned`，由 agent 自己讀；`--diff` 時只列有變更的 |
@@ -164,6 +168,30 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | 文字比對以副檔名略過 binary | 副檔名是 `.png` 的文字檔不檢查 `secret`、`hidden` |
 | 只有 TypeScript／JavaScript、Python、C#、Rust 有專屬規則 | `.go`、`.java`、`.php` 只檢查不分語言的類別，並列出檔案數 |
 | 不解析樣板檔 | `.cshtml` 的 `@Html.Raw`、`.vue` 的 `v-html` 不列出 |
+
+### 自動掃描
+
+uran 在下列時機以同一份規則掃描新增與修改的行。只提醒，不會擋下 checkout 或 push。
+
+| 時機 | 比對的基準 | 結果 |
+|---|---|---|
+| checkout GitLab 的 MR | 與目標分支的 merge base | `CONTEXT.md` 旁的 `SINKS.md` |
+| push 到既有的分支 | 遠端的分支 | 見下方 |
+| push 新分支、force push | 與預設分支的 merge base | 見下方 |
+
+push 的結果：
+
+- **需要核准時**：核准頁列出各類別的數量與最多 8 個位置
+- **不需要核准時**：記在任務；有 `supply`、`secret`、`hidden` 或沒有掃描時另外通知你
+- **agent**：兩種情況都收到最多 100 個位置
+
+其他規則：
+
+- **執行的位置**：oberon (GitHub 為 oberon-github) 的容器內，agent 不能更改規則或結果，見[已知風險](security.md#已知風險)
+- **上限**：一次掃一個；含等待 30 秒、3000 個檔案、合計 64 MB、1.5 GB 記憶體。超過或失敗時寫明「沒有掃描」與原因
+- **沒有顯示在結果中**：沒有專屬規則的語言與以副檔名略過的 binary，見上方的限制
+- **不掃描**：submodule 的內容 (計入沒有掃描的檔案)、因秘密或 key 形狀被擋下的 push、核准之後推送的同一個 commit
+- **關閉**：[`gitlab.static_scan`](gitlab/configuration.md)、[`github.static_scan`](github/configuration.md)
 
 ## 專案地圖骨架 `uran-map`
 

@@ -76,7 +76,9 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: core
+          workspaces: |
+            core
+            moons/oberon
       - run: |
           set -eu
           v=$(sed -n 's/^ *AST_GREP_VERSION: "\(.*\)"$/\1/p' ../runtime/compose.yml)
@@ -87,6 +89,9 @@ jobs:
           tar -xzf "$dir/sg.tgz" -C "$dir"
           echo "URAN_TEST_AST_GREP=$dir/package/ast-grep" >> "$GITHUB_ENV"
       - run: URAN_REQUIRE_SINKS_TESTS=1 cargo test --locked --test sinks
+      # oberon 的自動靜態掃描 (moons/oberon/src/sinks.rs) 以真的 uran-sinks 執行
+      - run: URAN_REQUIRE_SINKS_TESTS=1 cargo test --locked --lib the_real_scanner
+        working-directory: moons/oberon
 
   # 授權、來源與 RustSec advisory (根目錄的 deny.toml 套用到所有 crate)
   # cargo-deny 以 `cargo install --locked` 從 crates.io 取得 (依 index 的 checksum 與它自己的 Cargo.lock)，與本機指令相同；
@@ -193,10 +198,12 @@ jobs:
         with:
           persist-credentials: false
       - run: docker build -f Containerfile -t oberon:ci .
-      - run: docker run -d --name oberon --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true oberon:ci
+      - run: docker run -d --name oberon --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true -v "$GITHUB_WORKSPACE/runtime/agent/sinks:/opt/uran/sinks:ro" oberon:ci
       - run: for i in $(seq 1 20); do docker exec oberon /oberon health && exit 0; sleep 1; done; exit 1
       - run: printf '' | docker exec -i oberon /oberon control
       - run: docker exec oberon git --version
+      # 自動靜態掃描：同樣的限制 (記憶體、非 root) 下在 image 內執行；同 uid 的程序讀不到 oberon 的環境變數與記憶體
+      - run: sh tests/image-scan.sh oberon
       - if: always()
         run: docker logs oberon
 
