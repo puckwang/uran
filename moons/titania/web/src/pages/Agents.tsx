@@ -6,14 +6,14 @@ import { AGENT_ICONS } from "../lib/agentColor";
 import { formatUsd } from "../lib/board";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
-import { type AgentDetail, type Conduct, type AgentFileSaved, type ChatList, type AgentFileKind, type AgentUsage, type AgentView, type AutoStatusView, type HookUsage, type EnvironmentView, type SystemView, type UsageView } from "../api/types";
+import { type AgentDetail, type Conduct, type AgentFileSaved, type ChatList, type AgentFileKind, type AgentUsage, type AgentView, type AutoStatusView, type HookUsage, type EnvironmentView, type RemoteView, type SystemView, type UsageView } from "../api/types";
 import { BarCell, UsagePie } from "../components/Charts";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { ClashConfirm, StaleNote, type Clash } from "../components/Conflict";
 import { RenameDialog } from "../components/RenameDialog";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { SettingsSide } from "./Settings";
-import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dialog, Dot, Field, InfoTip, InlineError, MessageBar, SelectField, SubNav, Switch, Tip, Txt, When } from "../components/ui";
+import { Btn, Cmd, CmdBar, CmdSep, Confirm, CopyButton, DetailTitle, Dialog, Dot, Field, InfoTip, InlineError, MessageBar, SelectField, SubNav, Switch, Tip, Txt, When } from "../components/ui";
 import { IntField } from "../components/IntField";
 import { Select } from "../components/Select";
 import { errorText } from "../lib/coreText";
@@ -24,6 +24,7 @@ import { formatMs, formatNumber, query } from "../lib/format";
 import { agentLabel, chatLabel } from "../lib/labels";
 import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
 import { agentBody, agentFieldLabel, agentFieldText, agentForm, formModes, handoffLoosening, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, QUOTA_RESUME_LABEL, quotaResumeLoosens, splitNames, type AgentForm } from "../lib/agentForm";
+import { REMOTE_HELP, REMOTE_RISK, remoteHref, remoteStep } from "../lib/remote";
 import { useServerDraft } from "../lib/serverDraft";
 import { discardUnsaved, useUnsaved } from "../lib/unsaved";
 import { usePageDetail } from "../lib/pageTitle";
@@ -207,8 +208,62 @@ function ModeCard({ title, on, onToggle, fixed, help, children }: { title: strin
   );
 }
 
-/** 「模式」區塊：對話 (固定開)、指揮、任務佇列 */
-function ModeCards({ name, modes, onChange, agents, chats, errors }: { name: string; modes: ModeState; onChange: (m: ModeState) => void; agents: readonly AgentView[]; chats: number | null; errors: Record<string, string | null> }) {
+/** 「遠端控制」卡片：開著時才有設定列。saved 為已儲存開啟時的狀態 (core 回報) */
+function RemoteCard({ name, on, onToggle, saved }: { name: string; on: boolean; onToggle: (v: boolean) => void; saved: RemoteView | null }) {
+  const label = agentFieldLabel("remote");
+  const step = saved && remoteStep(name, saved.state);
+  return (
+    <ModeCard title={label} on={on} onToggle={onToggle} help={REMOTE_HELP}>
+      {on && (
+        <>
+          <p className="mode-risk">{REMOTE_RISK}</p>
+          {saved && step && (
+            <>
+              <ModeRow label="狀態">
+                <span role="status">
+                  <Dot tone={step.tone}>{step.text}</Dot>
+                </span>
+                {saved.state === "on" && (
+                  <a href={remoteHref(saved.url)} target="_blank" rel="noopener noreferrer">
+                    在 Claude 開啟
+                  </a>
+                )}
+                {step.command && (
+                  <span className="mode-do">
+                    在終端機執行 <code>{step.command}</code>
+                    <CopyButton text={step.command} label="指令" />，{step.then}
+                  </span>
+                )}
+                {saved.message && (
+                  <span className="mode-do dim">
+                    <Txt value={saved.message} />
+                  </span>
+                )}
+              </ModeRow>
+              {saved.chats.length > 0 && (
+                <ModeRow label="最近的對話">
+                  <ul className="mode-list">
+                    {saved.chats.map((c, i) => (
+                      <li key={i}>
+                        <span className="ellipsis" title={clean(c.title) || undefined}>
+                          {c.title ? <Txt value={c.title} /> : <span className="dim">(沒有標題)</span>}
+                        </span>
+                        <When ts={c.last_ms} className="dim" />
+                      </li>
+                    ))}
+                  </ul>
+                </ModeRow>
+              )}
+            </>
+          )}
+        </>
+      )}
+    </ModeCard>
+  );
+}
+
+/** 「模式」區塊：對話 (固定開)、指揮、任務佇列，最後是遠端控制 (children) */
+function ModeCards({ name, modes, onChange, agents, chats, errors, children }: { children: ReactNode; name: string; modes: ModeState; onChange: (m: ModeState) => void; agents: readonly AgentView[]; chats: number | null; errors: Record<string, string | null> }) {
   const set = (patch: Partial<ModeState>) => onChange({ ...modes, ...patch });
   const conduct = (patch: Partial<Conduct>) => set({ conduct: { ...modes.conduct, ...patch } });
   const int = (k: keyof typeof CONDUCT_RANGE, label: string) => (
@@ -334,6 +389,7 @@ function ModeCards({ name, modes, onChange, agents, chats, errors }: { name: str
           <a href={href({ page: "settings", section: "queue" })}>設定 → 任務佇列</a>
         </ModeRow>
       </ModeCard>
+      {children}
     </div>
   );
 }
@@ -467,7 +523,9 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
         <h2 className="ag-h">
           模式
         </h2>
-        <ModeCards name={detail.name} modes={modes} onChange={setModes} agents={agents} chats={chats} errors={errors} />
+        <ModeCards name={detail.name} modes={modes} onChange={setModes} agents={agents} chats={chats} errors={errors}>
+          <RemoteCard name={detail.name} on={f.remote} onToggle={set("remote")} saved={agents.find((a) => a.name === detail.name)?.remote ?? null} />
+        </ModeCards>
       </section>
       <section id="ag-sec-run" tabIndex={-1} className="dsec" aria-label="執行" hidden={show("run")}>
         <h2 className="ag-h">執行</h2>

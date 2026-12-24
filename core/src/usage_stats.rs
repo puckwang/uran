@@ -95,6 +95,34 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
+    /// 這個 Claude Code session 曾經以別的 uran session 回報過 (例如終端機的 `uran agent`)
+    pub fn usage_from_other(&self, agent: &str, claude_session: &str, session: &str) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM usage WHERE agent = ?1 AND claude_session = ?2 AND session <> ?3)",
+                params![agent, claude_session, session],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))
+    }
+
+    /// `agent` 的這些 uran session (Remote Control 的 server) 之下的 Claude Code session 與最後回報的時間，新的在前
+    pub fn claude_sessions_of(&self, agent: &str, sessions: &[String], limit: usize) -> Result<Vec<(String, i64)>> {
+        let ids = serde_json::to_string(sessions).unwrap_or_else(|_| "[]".into());
+        let mut q = self
+            .conn
+            .prepare(
+                "SELECT claude_session, MAX(ts_ms) AS last FROM usage
+                 WHERE agent = ?1 AND session IN (SELECT value FROM json_each(?2)) AND claude_session IS NOT NULL
+                 GROUP BY claude_session ORDER BY last DESC LIMIT ?3",
+            )
+            .map_err(|e| self.db(e))?;
+        let rows = q
+            .query_map(params![agent, ids, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| self.db(e))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
     /// `agent` 有這個 session (Claude Code 的 session id，沒有時為 uran 的) 的用量紀錄 (`usage.session` 只讀這些 session 的紀錄檔)
     pub fn usage_has_session(&self, agent: &str, session: &str) -> Result<bool> {
         self.conn

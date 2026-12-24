@@ -68,6 +68,30 @@ uran agent main --remote -- --capacity 8 --permission-mode plan
 - **版本**：Claude Code 要 2.1.321 以上，較舊時以 `uran start --rebuild` 更新
 - **容器**：執行期間容器不因閒置停止，`uran stop`、`uran down` 拒絕，與其他 session 相同
 
+#### 在 WebUI 開啟
+
+Agent 頁「模式」的「遠端控制」打開後，由 core daemon 執行 server，不必留著終端機。設定、Tool 權限與帳號的規則同 `--remote`，參數固定為預設 (4 個 session)。
+
+第一次要在終端機完成兩件事，畫面會顯示要執行的指令：
+
+1. `uran agent main`，輸入 `/login` 登入 claude.ai。
+2. `uran agent main --remote`，回答信任資料夾與啟用 Remote Control 的問題後按 Ctrl+C。
+
+| 情況 | 結果 |
+|---|---|
+| 還沒登入或還沒確認 | 每分鐘再試一次 |
+| 斷網、Mac 睡眠、server 結束 | 10 秒後再試，間隔加倍到 5 分鐘，一直試到連上或關閉 |
+| Agent 的設定或 Tool 權限改變 | 遠端的對話安靜 60 秒後 (最多等 10 分鐘) 重新啟動 server，之後的對話用新的設定 |
+| 關閉 | 約 5 秒內停止，進行中的遠端回合中斷 |
+| core daemon 重啟 | server 重新啟動，進行中的遠端回合中斷，再送一句就接著做 |
+| 開著時執行 `uran agent main --remote` | 拒絕；先在終端機開著的，等它結束後由 daemon 接手 |
+| `uran stop`、重建容器、自動重啟 | 最近 10 分鐘有遠端的對話時同其他 session (拒絕或等待)；閒置的 server 不擋，之後自動重新啟動 |
+| 改名、刪除 Agent | 先關閉遠端控制 |
+
+- 開著時容器不因閒置停止，Mac 不閒置休眠 ([工作中不休眠](../configuration.md#工作中不休眠)可關閉)
+- 「最近的對話」只列這次 daemon 啟動後的遠端對話，標題是第一則訊息
+- core daemon 要執行中 (`uran start`)
+
 ### 改名
 
 ```

@@ -205,3 +205,54 @@ test("Thread 的任務在總覽的處理序列與頂列的處理中 (沒有任�
   await expect(page.locator("#main")).toContainText("審 MR !42");
   await done();
 });
+
+test("Agent：遠端控制 (打開時直接顯示後果、儲存只送這個欄位的變更、狀態與要做的事、最近的對話)", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/agents/main?section=modes");
+  const card = page.getByRole("region", { name: "遠端控制" });
+  const toggle = card.getByRole("switch", { name: "遠端控制" });
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  // 關著時沒有設定列
+  await expect(card).not.toContainText("Anthropic");
+  await toggle.click();
+  await expect(card).toContainText("對話與 tool 結果會存到 Anthropic 的伺服器");
+  await expect(card).not.toContainText("狀態");
+  const save = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
+  await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
+  const body = (await save).postDataJSON();
+  expect(body).toMatchObject({ name: "main", remote: true });
+  for (const k of ["modes", "approves", "conduct"]) expect(body).not.toHaveProperty(k);
+  await expect(card.getByRole("status")).toHaveText("啟動中");
+
+  const show = async (state: string) => {
+    await page.request.get(`/__e2e/remote?state=${state}`);
+    await page.reload();
+  };
+  await show("login");
+  await expect(card).toContainText("要先登入 Claude");
+  await expect(card.locator("code")).toHaveText("uran agent main");
+  await expect(card.getByRole("button", { name: "複製指令" })).toBeVisible();
+  await expect(card.getByRole("link")).toHaveCount(0);
+  await show("retry");
+  await expect(card).toContainText("Error: could not reach claude.ai");
+  await show("on");
+  await expect(card.getByRole("status")).toHaveText("可以連線");
+  const open = card.getByRole("link", { name: "在 Claude 開啟" });
+  await expect(open).toHaveAttribute("href", "https://claude.ai/code?environment=env_e2e");
+  await expect(open).toHaveAttribute("rel", "noopener noreferrer");
+  await expect(card.getByRole("listitem")).toHaveCount(3);
+  await expect(card.locator("img")).toHaveCount(0);
+  // 窄螢幕：不超出畫面
+  await page.setViewportSize({ width: 390, height: 800 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+  // 關閉
+  await toggle.click();
+  await expect(card).not.toContainText("可以連線");
+  const off = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
+  await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
+  expect((await off).postDataJSON()).toMatchObject({ remote: false });
+  await page.request.get("/__e2e/reset");
+  await done();
+});

@@ -529,7 +529,12 @@ pub fn run(ctx: &mut Context, name: Option<&str>, program: Program, args: &[OsSt
         for w in sweep_remote_servers(ctx) {
             eprintln!("[uran] warning: {w}");
         }
-        server = Some(record_remote_server(&ctx.path(home::STATE), &sid, &env, &name)?);
+        let state = ctx.path(home::STATE);
+        server = Some(if ctx.cfg.agents.get(&name).is_some_and(|a| a.remote) {
+            record_only_server(&state, &sid, &env, &name, 60)?
+        } else {
+            record_remote_server(&state, &sid, &env, &name)?
+        });
         remote_notice(ctx);
     }
     // 使用者自己開的 session：設定的語言全部載入 (含會執行 repo 程式的 C#)
@@ -552,12 +557,10 @@ pub fn run(ctx: &mut Context, name: Option<&str>, program: Program, args: &[OsSt
         args,
     ));
     // 容器引擎的 client 先結束時，server 會留在容器內；停不了的留著紀錄，由 daemon 再試
-    if let Some(record) = server {
-        if stop_remote_server(ctx, &env, &sid) {
-            let _ = std::fs::remove_file(&record.path);
-        } else {
-            eprintln!("[uran] warning: {}", still_running(&name, &env));
-        }
+    if let Some(record) = server
+        && !record.stop(ctx, &env, &sid)
+    {
+        eprintln!("[uran] warning: {}", still_running(&name, &env));
     }
     session.finish();
     let status = status?;
@@ -565,6 +568,28 @@ pub fn run(ctx: &mut Context, name: Option<&str>, program: Program, args: &[OsSt
         Some(code) => ExitCode::from(code.clamp(0, 255) as u8),
         None => ExitCode::FAILURE,
     })
+}
+
+/// 記錄開了遠端控制的 Agent 的 server：同一個資料夾只能有一個。先寫自己的紀錄再看別人的，daemon 與終端機同時啟動時
+/// 至少一邊會看到對方。`tries` 是每 100 ms 看一次的次數：daemon 每分鐘會試一次還沒登入或還沒確認的，幾秒就結束，終端機等它一下
+pub(super) fn record_only_server(state: &Path, sid: &str, env: &str, name: &str, tries: u32) -> Result<ServerRecord> {
+    let record = record_remote_server(state, sid, env, name)?;
+    let taken = || remote_servers(state).map(|all| all.iter().any(|s| s.agent == name && s.id != sid && s.in_use()));
+    for i in 0..tries {
+        match taken() {
+            Ok(false) => return Ok(record),
+            Ok(true) if i + 1 < tries => std::thread::sleep(Duration::from_millis(100)),
+            Ok(true) => {}
+            Err(e) => {
+                let _ = std::fs::remove_file(&record.path);
+                return Err(e);
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&record.path);
+    Err(Error::new(format!(
+        "Remote Control of {name} is already on (turned on in the WebUI): connect from the Claude app, or turn it off on the agent page first"
+    )))
 }
 
 /// Agent 的 Environment；Agent 已不在設定中 (等鎖期間被刪除或改名) 時為錯誤
@@ -1187,7 +1212,7 @@ fn check_idle(home: &crate::home::Home, name: &str) -> Result<()> {
     }
     if remote_servers(&state)?.iter().any(|s| s.agent == name) {
         return Err(Error::new(format!(
-            "the Remote Control server of {name} is still stopping; try again in a minute (uran start if the core daemon is not running)"
+            "the Remote Control server of {name} is on or still stopping; turn off Remote Control on its agent page, then try again in a minute (uran start if the core daemon is not running)"
         )));
     }
     Ok(())
@@ -1206,6 +1231,17 @@ pub(super) fn record_remote_server(state: &Path, sid: &str, env: &str, agent: &s
 pub(super) struct ServerRecord {
     path: PathBuf,
     _lock: std::fs::File,
+}
+
+impl ServerRecord {
+    /// 停止 server 並刪除紀錄；停不了的留著紀錄，由 [`sweep_remote_servers`] 再試
+    pub(super) fn stop(self, ctx: &Context, env: &str, sid: &str) -> bool {
+        let stopped = stop_remote_server(ctx, env, sid);
+        if stopped {
+            let _ = std::fs::remove_file(&self.path);
+        }
+        stopped
+    }
 }
 
 /// `state/remote` 的一筆紀錄
@@ -1235,6 +1271,11 @@ impl RemoteServer {
     /// 剛寫入、可能還沒取得鎖 ([`record_remote_server`])：不當成沒有人用
     fn starting(&self) -> bool {
         self.age().is_some_and(|age| age < Duration::from_secs(5))
+    }
+
+    /// 使用中，或剛寫入
+    pub(super) fn in_use(&self) -> bool {
+        self.owned() || self.starting()
     }
 
     /// 紀錄已超過 [`REMOTE_GRACE`]；時間不明時為 `false`
@@ -1323,14 +1364,24 @@ pub(super) fn stop_daemon_until_start(ctx: &Context) -> Result<()> {
     Ok(())
 }
 
-fn still_running(agent: &str, env: &str) -> String {
+pub(super) fn still_running(agent: &str, env: &str) -> String {
     format!(
         "could not stop the Remote Control server of agent {agent} in environment {env}; it may still accept sessions from the Claude app (uran stop ends it)"
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 這個測試 thread 停止 server 的結果 (不呼叫容器引擎)
+    pub(super) static TEST_STOPPED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 /// 在容器內停止 `sid` 的 server；已停止 (含容器沒有在執行) 時為 `true`
 fn stop_remote_server(ctx: &Context, env: &str, sid: &str) -> bool {
+    #[cfg(test)]
+    if let Some(stopped) = TEST_STOPPED.get() {
+        return stopped;
+    }
     let Ok(engine) = ctx.engine() else { return false };
     let container = crate::agents::container(env);
     let mut stop = engine.cli();
@@ -2180,6 +2231,23 @@ mod tests {
             .path;
         assert!(check_idle(&home, "main").unwrap_err().0.contains("Remote Control"));
         assert!(check_idle(&home, "dev").is_ok());
+        let only = |sid: &str, agent: &str| record_only_server(&state, sid, "default", agent, 1);
+        let discard = |r: ServerRecord| std::fs::remove_file(&r.path).unwrap();
+        // 剛寫入、還沒取得鎖的也算有人用；沒有程序持有的舊紀錄 (等著清除) 不算
+        assert!(only("aaaaaaaaaaaaaaaa", "main").is_err());
+        let past = std::time::SystemTime::now() - Duration::from_secs(120);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        let held = only("aaaaaaaaaaaaaaaa", "main").unwrap();
+        // 第二個拒絕，而且不留下自己的紀錄
+        assert!(only("bbbbbbbbbbbbbbbb", "main").err().unwrap().0.contains("already on"));
+        assert!(!state.join(REMOTE_DIR).join("bbbbbbbbbbbbbbbb").exists());
+        discard(only("cccccccccccccccc", "dev").unwrap());
+        discard(held);
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir(&file).unwrap();
         assert!(check_idle(&home, "main").is_err());

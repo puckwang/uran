@@ -123,12 +123,21 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 ### Agent 頁
 
 - 左側選單切換區塊 (網址帶 `?section=`，只認一個參數與下列的區塊，其他回到總覽；沒帶時為模式)：模式 (`modes`)、執行 (`run`)、Context (`context`)、Tool (`tools`)、Tool 權限 (`permissions`)、CLAUDE.md (`claude`)、用量 (`usage`)、對話 (`chats`)、Repository (`repos`)、程序 (`procs`，有用量資料時才出現；沒有時回到模式)。窄螢幕為頂部的下拉。
-- 模式：三張卡片 (垂直排列)，各有開關，說明在標題旁的 ⓘ。
+- 模式：四張卡片 (垂直排列)，各有開關，說明在標題旁的 ⓘ。
     - 對話：固定開，不能關；未封存的對話數。
     - 指揮：Thread 的 Agent 為自己 (一律可以) 與其他 Agent (不行、勾選的、全部，勾選的以 chip 勾選；不能勾自己)；最多幾層 (1、2、3)；代你核准 ([`approves`](../configuration.md#agents名稱)，以 chip 分組逐項勾選，每組可全選；顯示 core 回傳的實際清單)；代核准的條件、Thread 數量、Thread 互傳訊息 ([`conduct`](../configuration.md#agents名稱))。數字超出範圍時還原並說明，按儲存時不送出並移到那個欄位；「同時進行」超過「整棵樹」時不能儲存；整棵樹超過 8 時提醒記憶體。見 [Thread](threads.md#誰能指揮)。
     - 任務佇列：同時執行的任務 (1–8，見 [`parallel`](../configuration.md#agents名稱))；接未指派的任務依「設定 → 任務佇列」的接手權限。開著才輪詢 GitLab To-Do，自動建立任務，等你開始或由 Agent 接手。
+    - 遠端控制：用 Claude app 或 claude.ai/code 對這個 Agent 開對話 ([`remote`](../configuration.md#agents名稱))。打開時直接顯示「對話與 tool 結果會存到 Anthropic 的伺服器」，不另外確認。儲存後顯示狀態與最近 10 段遠端對話 (唯讀)；可以連線時有「在 Claude 開啟」。
+
+        | 狀態 | 意思 |
+        |---|---|
+        | 啟動中 | 等 server 連上 |
+        | 可以連線 | 在 Claude app 選這台裝置 |
+        | 要先登入 Claude、要先確認一次 | 顯示要在終端機執行的指令，完成後 1 分鐘內自動開始 |
+        | 已在終端機開著 | `uran agent <名稱> --remote` 執行中，結束後由 daemon 接手 |
+        | 連不上，稍後自動重試 | 附原因 |
     - 放寬 (開指揮、開任務佇列、多了可指揮的 Agent 或改成全部、加深層數、多了代你核准的請求、`conduct` 放寬；層數與範圍只在指揮開著時算) 儲存前先確認「放寬工作模式」，列出每一項與高風險的後果；代核准改成立即生效時再確認一次。稽核記 `loosening`；收窄不必確認。
-    - `modes`、`thread_depth`、`approves`、`conduct`、`effort`、`pending_approvals`、`pending_per_action`、`notify`、`quota_resume` 只在改過時送出，省略時 core 保留原值 (其他欄位每次都送)。core 沒有回傳 `modes` 時，`coordinates` 有值視為開著指揮、任務佇列關著。
+    - `modes`、`thread_depth`、`approves`、`conduct`、`effort`、`pending_approvals`、`pending_per_action`、`notify`、`quota_resume`、`remote` 只在改過時送出，省略時 core 保留原值 (其他欄位每次都送)。core 沒有回傳 `modes` 時，`coordinates` 有值視為開著指揮、任務佇列關著。
 - 執行：Environment、模型、permission mode、Effort (預設與 `low`、`medium`、`high`、`xhigh`、`max`，見 `effort`)、Subagent 模型、等待核准上限與同一種操作上限 (見 [`pending_approvals`](../configuration.md#agents名稱)；調高先確認)、瀏覽器通知 (見 [`notify`](../configuration.md#agents名稱))、配額用完後 (見 [`quota_resume`](../configuration.md#agents名稱)；改成自動續跑先確認)、頭像。
   - 換到網域或套件較多的 Environment 時先確認，並列出多了什麼。前端不讀全域白名單，新 Environment 自己的項目已在全域時也會問。
   - 頭像：名稱的第一個字 (預設) 或 16 個圖示之一，見 [`icon`](../configuration.md#agents名稱)。導覽、對話、卡片的頭像都跟著換。

@@ -7047,6 +7047,40 @@ button.co-tc-n:hover {
   min-width: 120px;
 }
 
+.mode-risk {
+  margin: 0;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--warn);
+}
+
+/* 狀態之下的一行：要做的事、失敗的原因 */
+.mode-do {
+  flex: 1 1 100%;
+  line-height: 22px;
+  overflow-wrap: anywhere;
+}
+
+.mode-list {
+  flex: 1 1 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mode-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  line-height: 24px;
+}
+
+.mode-list .dim {
+  flex: none;
+}
+
 .mode-chips {
   flex: 1 1 100%;
   display: flex;

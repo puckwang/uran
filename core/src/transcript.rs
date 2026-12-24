@@ -1,8 +1,8 @@
 //! Claude Code 的 session 紀錄 (agent 的 `~/.claude/projects/<專案>/<session>.jsonl`) 的用量分析：
-//! 只取 metadata (時間、token、model、tool 名稱與結果的字元數、壓縮點、subagent)，不留內容。
+//! 只取 metadata (時間、token、model、tool 名稱與結果的字元數、壓縮點、subagent)，不留內容；例外是 [`first_prompt`]。
 //!
 //! 檔案在 agent 可寫的目錄，內容與結構都不可信：每一層都不跟隨 symlink、限制檔案與行的大小、名稱照規則檢查；
-//! 結果只供分析，不作為權限或安全決定的依據 (`docs/security.md`)；[`written_within`] 只用來判斷要不要阻止休眠。
+//! 結果只供分析，不作為權限或安全決定的依據 (`docs/security.md`)；[`written_within`] 只用來判斷有沒有人在用 (阻止休眠、停止前先問)。
 
 use crate::error::{Error, Result};
 use crate::home;
@@ -199,6 +199,29 @@ fn read_file_within(path: &Path, budget: &mut u64) -> Result<Trace> {
     let mut t = parse(BufReader::new(f.take(cap)));
     t.truncated |= len > cap;
     Ok(t)
+}
+
+/// [`first_prompt`] 只看開頭這麼多 bytes
+const PROMPT_HEAD: u64 = 256 * 1024;
+
+/// 這個 session 使用者的第一則訊息 (WebUI 當成遠端對話的標題；呼叫端遮蔽、截短)。略過 Claude Code 自己加的 (`isMeta`、
+/// `<` 開頭的標籤)；找不到為 `None`
+pub fn first_prompt(state: &Path, session: &str) -> Option<String> {
+    let path = find_session(state, session).ok()??;
+    let r = BufReader::new(home::open_nofollow(&path).ok()?.take(PROMPT_HEAD));
+    r.split(b'\n').map_while(|l| l.ok()).find_map(|l| {
+        let v: Value = serde_json::from_slice(&l).ok()?;
+        if v.get("type")?.as_str()? != "user" || v.get("isMeta").and_then(Value::as_bool) == Some(true) {
+            return None;
+        }
+        let text = match v.pointer("/message/content")? {
+            Value::String(s) => s.as_str(),
+            Value::Array(a) => a.iter().find_map(|b| b.get("text")?.as_str())?,
+            _ => return None,
+        };
+        let text = text.trim();
+        (!text.is_empty() && !text.starts_with('<')).then(|| text.to_string())
+    })
 }
 
 /// 解析 jsonl：assistant 的 usage (依 `message.id` 去重)、tool 呼叫與結果的字元數、壓縮點
