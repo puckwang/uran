@@ -331,7 +331,9 @@ flowchart LR
     | `peers` | 布林 | `false` | 同一棵樹的 Thread 可以[互傳訊息](web/threads.md#互傳訊息) |
 
 - `confirm_later` (省略為 `true`)：可以把先做的決定記成[待確認](web/confirmations.md)；`false` 時 tool 不列出，已記下的仍可處理。在 WebUI 的 Agent 頁改，下一個回合生效，兩個方向都不算放寬
-- `icon` (預設 無)：WebUI 頭像的圖示，`bot`、`term`、`branch`、`shield`、`doc`、`globe`、`wand`、`chart`、`server`、`key`、`star`、`bolt`、`bug`、`rocket`、`book`、`eye` 之一；無為名稱的第一個字
+- `icon` (預設 無)：WebUI 頭像的圖示，`bot`、`term`、`branch`、`shield`、`doc`、`globe`、`wand`、`chart`、`server`、`key`、`star`、`bolt`、`bug`、`rocket`、`book`、`eye`、`chat`、`home`、`box`、`sun`、`moon`、`tool`、`flow`、`diamond`、`heart`、`flame`、`leaf`、`tree`、`mountain`、`cloud`、`umbrella`、`planet`、`cat`、`paw`、`fish`、`feather`、`ghost`、`smile`、`crown`、`gift`、`cup`、`music`、`headphones`、`gamepad`、`puzzle`、`palette`、`camera`、`bulb`、`flask`、`target`、`compass`、`map`、`anchor`、`flag`、`mail`、`plane` 之一；無為名稱的第一個字
+- `color` (預設 無)：WebUI 頭像的顏色，`blue`、`violet`、`fuchsia`、`rose`、`orange`、`amber`、`green`、`teal`、`indigo`、`sky`、`cyan`、`lime`、`pink`、`red`、`brown`、`gray` 之一；無為由名稱決定
+- `icon_only` (預設 `false`)：WebUI 頭像只有圖示上色；`false` 為圓框底色加白色圖示
 - `parallel` (預設 `1`)：同時執行的任務回合上限，1..=8
     - 計入這個 Agent 所有還沒結束的任務回合 (WebUI 開始的、批次分派的)；互動的對話不算
     - 開始任務時已達上限則拒絕；[批次分派](tasks.md#批次分派)超過的排隊，前面的結束後依序開始

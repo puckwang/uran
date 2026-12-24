@@ -118,6 +118,8 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                 stuck_task: stuck,
                 configured: cfg.agents.contains_key(name),
                 icon: entry.and_then(|a| a.icon.clone()),
+                color: entry.and_then(|a| a.color.clone()),
+                icon_only: entry.is_some_and(|a| a.icon_only),
                 modes: entry.map(|a| a.modes.clone()).unwrap_or_default(),
                 coordinates: entry
                     .map(|a| a.coordinates.iter().map(|n| mask.field(n)).collect())
@@ -183,6 +185,8 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         approves: crate::permits::listed_approves(&a),
         conduct: a.conduct.clone(),
         icon: a.icon.clone(),
+        color: a.color.clone(),
+        icon_only: a.icon_only,
         parallel: a.parallel,
         compact: a.compact,
         disabled_tools: a.disabled_tools.clone(),
@@ -297,6 +301,12 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
             entry.conduct = c.clone();
         }
         entry.icon = a.icon.as_ref().map(|i| i.as_str().to_string());
+        if let Some(c) = &a.color {
+            entry.color = c.as_ref().map(|c| c.as_str().to_string());
+        }
+        if let Some(on) = a.icon_only {
+            entry.icon_only = on;
+        }
         entry.parallel = a.parallel.get();
         entry.compact = a.compact.map(|c| c.get());
         entry.disabled_tools = a.disabled_tools.clone().into_inner();

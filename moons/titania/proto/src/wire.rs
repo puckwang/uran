@@ -1400,6 +1400,12 @@ pub struct AgentView {
     /// 頭像的圖示 (`agents::AGENT_ICONS`)；`None` 為名稱的第一個字
     #[serde(default)]
     pub icon: Option<String>,
+    /// 頭像的顏色 (`agents::AGENT_COLORS`)；`None` 為由名稱決定
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// 頭像只有圖示、沒有底色
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub icon_only: bool,
     /// 工作模式 (`agents::MODES`)；空為只有對話 (`configured: false` 時一律空)。工作模式總覽與「有沒有 Agent 開任務佇列」都看這個
     #[serde(default)]
     pub modes: Vec<String>,

@@ -281,6 +281,12 @@ pub struct AgentEntry {
     /// WebUI 頭像的圖示 (`uran_web_proto::agents::AGENT_ICONS`)；省略時顯示名稱的第一個字
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// WebUI 頭像的顏色 (`uran_web_proto::agents::AGENT_COLORS`)；省略時由名稱決定
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// WebUI 頭像只有圖示、沒有底色；省略時為圓框
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub icon_only: bool,
     /// 同時執行的任務回合上限 (1 到 [`MAX_PARALLEL`]；批次分派超過的排隊，`docs/web/screens.md`「GitLab」)
     #[serde(skip_serializing_if = "is_one")]
     pub parallel: u8,
@@ -505,6 +511,8 @@ impl Default for AgentEntry {
             approves: None,
             conduct: Conduct::default(),
             icon: None,
+            color: None,
+            icon_only: false,
             parallel: 1,
             compact: None,
             disabled_tools: Vec::new(),
@@ -614,6 +622,14 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
             return Err(Error::new(format!(
                 "agents.{name}.icon must be one of {}",
                 uran_web_proto::agents::AGENT_ICONS.join(", ")
+            )));
+        }
+        if let Some(c) = &a.color
+            && !uran_web_proto::agents::AGENT_COLORS.contains(&c.as_str())
+        {
+            return Err(Error::new(format!(
+                "agents.{name}.color must be one of {}",
+                uran_web_proto::agents::AGENT_COLORS.join(", ")
             )));
         }
         if a.disabled_tools.len() > uran_web_proto::agents::BUILTIN_TOOLS.len()
@@ -998,6 +1014,24 @@ mod tests {
         for bad in ["Rocket", "rocket ", "../bot", "<svg>", "", "gear"] {
             assert!(with(Some(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    /// 頭像的顏色：只接受清單內的名稱；顏色與樣式沒設定時不寫進設定檔
+    #[test]
+    fn colors_are_checked() {
+        let envs = BTreeMap::new();
+        let with = |toml: &str| {
+            check(
+                &envs,
+                &BTreeMap::from([("main".to_string(), toml::from_str(toml).unwrap())]),
+            )
+        };
+        assert!(with("color = \"sky\"\nicon_only = true").is_ok());
+        for bad in ["Sky", "sky ", "", "#fff", "red;background:url(x)"] {
+            assert!(with(&format!("color = {bad:?}")).is_err(), "{bad:?}");
+        }
+        let text = toml::to_string(&AgentEntry::default()).unwrap();
+        assert!(!text.contains("color") && !text.contains("icon_only"), "{text}");
     }
 
     /// 自動壓縮：0 到 100；超過範圍拒絕；沒設定時不寫進設定檔

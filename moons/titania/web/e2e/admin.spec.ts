@@ -346,18 +346,18 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   const form = blade.getByRole("form", { name: "Agent 設定" });
   // 儲存按鈕在表單底部右側，名稱標明範圍；操作列只有整頁的動作
   const saveAgent = form.getByRole("button", { name: "儲存 Agent 設定" });
-  await expect(toolbar.getByRole("button")).toHaveText(["新對話", "改名", "刪除 Agent", "重新整理"]);
+  await expect(toolbar.getByRole("button")).toHaveText(["新對話", "刪除 Agent", "重新整理"]);
   await expect(form.getByRole("button").last()).toHaveText("儲存 Agent 設定");
   const formBox = (await form.boundingBox())!;
   const saveBox = (await saveAgent.boundingBox())!;
   expect(Math.abs(formBox.x + formBox.width - (saveBox.x + saveBox.width))).toBeLessThan(2);
   // 沒有修改時停用
   await expect(saveAgent).toBeDisabled();
-  // 左側選單：模式、執行、Context、Tool、Tool 權限、CLAUDE.md、用量、對話、Repository (沒有程序時不列)；預設為模式
+  // 左側選單：基本資料、模式、執行、Context、Tool、Tool 權限、CLAUDE.md、用量、對話、Repository (沒有程序時不列)；預設為基本資料
   const menu = page.getByRole("navigation", { name: "Agent 的區塊" });
-  await expect(menu.getByRole("link")).toHaveText(["模式", "執行", "Context", "Tool", "Tool 權限", "CLAUDE.md", "用量", "對話", "Repository"]);
-  await expect(menu.getByRole("link", { name: "模式" })).toHaveAttribute("aria-current", "page");
-  await expect(form.getByRole("region", { name: "模式" })).toBeVisible();
+  await expect(menu.getByRole("link")).toHaveText(["基本資料", "模式", "執行", "Context", "Tool", "Tool 權限", "CLAUDE.md", "用量", "對話", "Repository"]);
+  await expect(menu.getByRole("link", { name: "基本資料" })).toHaveAttribute("aria-current", "page");
+  await expect(form.getByRole("region", { name: "基本資料" })).toBeVisible();
   await expect(form.getByRole("region", { name: "執行" })).toBeHidden();
   await menu.getByRole("link", { name: "執行" }).click();
   await expect(page).toHaveURL(/#\/agents\/docs\?section=run$/);
@@ -746,8 +746,9 @@ test("Agent 與 Environment 改名、已移除的 Agent (不可進入)、轉送�
   // 改名：格式不對在前端擋下；伺服器拒絕 (有 session) 顯示在對話框
   await page.goto("/#/agents/main");
   await expect(page.locator("main h1")).toHaveText("main");
+  // Agent 的在「基本資料」，環境的在操作列
   const open = async () => {
-    await page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "改名" }).click();
+    await page.locator("main").getByRole("button", { name: "改名", exact: true }).click();
     return page.getByRole("dialog", { name: /改名$/ });
   };
   let dlg = await open();

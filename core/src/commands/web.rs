@@ -4987,6 +4987,56 @@ mod tests {
         assert_eq!(on(), true);
     }
 
+    /// 頭像的顏色與樣式：省略保留，null 回到由名稱決定；清單外的拒絕且設定不變；都不是放寬
+    #[test]
+    fn agents_save_sets_the_avatar() {
+        let (_t, c) = ctx();
+        let save = |extra: Value| {
+            let mut args = json!({"name": "lead", "environment": "default", "model": null, "permission_mode": null,
+                                  "coordinates": []});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            call(
+                &c,
+                &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": args}).to_string(),
+            )["ok"]
+                .clone()
+        };
+        let look = |v: &Value| (v["color"].clone(), v["icon_only"].clone());
+        let get = || {
+            let detail = call(
+                &c,
+                r#"{"id":2,"op":"agents.get","actor":"uran","args":{"name":"lead"}}"#,
+            );
+            let list = call(&c, r#"{"id":3,"op":"agents.list","actor":"uran","args":{}}"#);
+            let row = list["result"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["name"] == "lead")
+                .unwrap();
+            assert_eq!(look(&detail["result"]), look(row));
+            look(row)
+        };
+        for (args, want) in [
+            (json!({}), (Value::Null, Value::Null)),
+            (json!({"color": "sky", "icon_only": true}), (json!("sky"), json!(true))),
+            (json!({"model": "opus"}), (json!("sky"), json!(true))),
+            (json!({"icon_only": false}), (json!("sky"), Value::Null)),
+            (json!({"color": null}), (Value::Null, Value::Null)),
+        ] {
+            assert_eq!(save(args.clone()), true, "{args}");
+            assert_eq!(get(), want, "{args}");
+        }
+        assert!(!audit_lines(&c).contains(r#""loosening":true"#));
+        for bad in [json!("Sky"), json!("#fff"), json!("red;background:url(x)"), json!(1)] {
+            assert_eq!(save(json!({"color": bad})), false, "{bad}");
+        }
+        assert_eq!(save(json!({"icon_only": null})), false);
+        assert_eq!(get(), (Value::Null, Value::Null));
+    }
+
     /// 代你核准 (approves)：agents.get 回傳實際的清單 (沒設時為預設)；省略保留、有送才改；多了請求記 loosening，
     /// 收窄不記。繞過：大小寫、空白與隱藏字元、不可代核准的動作、重複、null、型別混淆都拒絕且設定不變
     #[test]

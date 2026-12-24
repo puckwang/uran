@@ -1,5 +1,6 @@
+import proto from "../../proto/src/agents.rs?raw";
 import { describe, expect, it } from "vitest";
-import { agentInitial, agentTone, AGENT_TONES } from "../src/lib/agentColor";
+import { AGENT_COLORS, AGENT_ICONS, agentInitial, agentTone, AGENT_TONES, lookTone } from "../src/lib/agentColor";
 import { composerRows, sendsOnEnter } from "../src/components/Composer";
 
 describe("Agent 的顏色", () => {
@@ -27,6 +28,22 @@ describe("Agent 的顏色", () => {
     expect(agentInitial("日誌")).toBe("日");
     expect(agentInitial("😀bot")).toBe("😀");
     expect(agentInitial("  ")).toBe("?");
+  });
+});
+
+describe("頭像的設定", () => {
+  it("圖示與顏色的名稱和 proto 相同 (順序也相同)", () => {
+    const list = (name: string) => [...new RegExp(`pub const ${name}: &\\[&str\\] = &\\[([^\\]]*)\\]`).exec(proto)![1]!.matchAll(/"([a-z]+)"/g)].map((m) => m[1]);
+    expect(AGENT_ICONS).toEqual(list("AGENT_ICONS"));
+    expect(AGENT_COLORS).toEqual(list("AGENT_COLORS"));
+    expect([AGENT_ICONS.length, AGENT_COLORS.length]).toEqual([56, 16]);
+  });
+
+  it("選的顏色優先；沒選或不認得時由名稱決定", () => {
+    expect(lookTone("main", "blue")).toBe(0);
+    expect(lookTone("main", "gray")).toBe(15);
+    expect(lookTone("reviewer", null)).toBe(2);
+    expect(lookTone("reviewer", "Blue")).toBe(2);
   });
 });
 

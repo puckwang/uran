@@ -1674,9 +1674,9 @@ test("Agent 頁：有程序的 agent 有資源，沒有程序的沒有；沒有�
   await expect(blade.getByRole("heading", { level: 1 })).toHaveText("reviewer");
   await expect(menu.getByRole("link", { name: "程序" })).toHaveCount(0);
   await expect(blade.locator("figure.ch-pie")).toHaveCount(0);
-  // 沒有程序時 ?section=procs 回到模式
+  // 沒有程序時 ?section=procs 回到基本資料
   await page.goto("/#/agents/reviewer?section=procs");
-  await expect(menu.getByRole("link", { name: "模式" })).toHaveAttribute("aria-current", "page");
+  await expect(menu.getByRole("link", { name: "基本資料" })).toHaveAttribute("aria-current", "page");
   await page.goto("/#/agents/auto-1?section=procs");
   await expect(blade.getByRole("heading", { level: 1 })).toHaveText("auto-1");
   await expect(blade.getByRole("region", { name: "程序" }).locator("table tbody tr")).toHaveCount(1);

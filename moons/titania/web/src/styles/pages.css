@@ -5122,8 +5122,9 @@ a.ov-plain:hover {
   font-size: 13px;
 }
 
-/* Agent 的頭像 (lib/agentColor：名稱固定對應一色；白字對比 ≥ 4.5) */
+/* Agent 的頭像 (lib/agentColor：選的顏色，沒選時名稱固定對應前 8 色之一；白字對比 ≥ 4.5) */
 .av {
+  background: var(--av);
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -5143,29 +5144,79 @@ a.ov-plain:hover {
   height: 20px;
   font-size: 11px;
 }
+.av-lg {
+  width: 48px;
+  height: 48px;
+  font-size: 22px;
+}
+/* 只有圖示：沒有底色，顏色在圖示上；深色主題用較亮的 --av-d */
+.av-plain {
+  background: none;
+  color: light-dark(var(--av), var(--av-d));
+}
 .av-0 {
-  background: #1d4ed8;
+  --av: #1d4ed8;
+  --av-d: #60a5fa;
 }
 .av-1 {
-  background: #6d28d9;
+  --av: #6d28d9;
+  --av-d: #a78bfa;
 }
 .av-2 {
-  background: #a21caf;
+  --av: #a21caf;
+  --av-d: #e879f9;
 }
 .av-3 {
-  background: #be123c;
+  --av: #be123c;
+  --av-d: #fb7185;
 }
 .av-4 {
-  background: #c2410c;
+  --av: #c2410c;
+  --av-d: #fb923c;
 }
 .av-5 {
-  background: #a16207;
+  --av: #a16207;
+  --av-d: #fbbf24;
 }
 .av-6 {
-  background: #15803d;
+  --av: #15803d;
+  --av-d: #4ade80;
 }
 .av-7 {
-  background: #0f766e;
+  --av: #0f766e;
+  --av-d: #2dd4bf;
+}
+.av-8 {
+  --av: #4338ca;
+  --av-d: #818cf8;
+}
+.av-9 {
+  --av: #0369a1;
+  --av-d: #38bdf8;
+}
+.av-10 {
+  --av: #0e7490;
+  --av-d: #22d3ee;
+}
+.av-11 {
+  --av: #4d7c0f;
+  --av-d: #a3e635;
+}
+.av-12 {
+  --av: #be185d;
+  --av-d: #f472b6;
+}
+.av-13 {
+  --av: #b91c1c;
+  --av-d: #f87171;
+}
+.av-14 {
+  --av: #78350f;
+  --av-d: #d6a77a;
+}
+.av-15 {
+  --av: #475569;
+  --av-d: #94a3b8;
 }
 /* 狀態外框 (對話清單、Thread)：顏色見 base.css 的 --st-*；執行中藍並轉圈、等你琥珀、完成綠、閒置黑 (深色主題為淺灰)、封存灰、失敗紅 */
 .av-ring {
@@ -6737,24 +6788,54 @@ button.co-tc-n:hover {
 }
 
 /* Agent 頭像的圖示選擇 */
-.ag-icons {
+.ag-name,
+.ag-look-v {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ag-picks {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
+  max-width: 760px;
 }
-.ag-icon {
+.ag-pick {
+  position: relative;
   display: inline-flex;
-  padding: 4px;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  height: 40px;
   border: 2px solid transparent;
-  border-radius: 50%;
-  background: none;
+  border-radius: var(--radius);
+}
+.ag-pick input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
   cursor: pointer;
 }
-.ag-icon:hover {
-  border-color: var(--line);
+.ag-pick:hover {
+  background: var(--hover);
 }
-.ag-icon.on {
+.ag-pick:has(:checked) {
   border-color: var(--pri);
+}
+.ag-pick:has(:focus-visible) {
+  outline: 2px solid var(--pri);
+  outline-offset: 2px;
+}
+/* 只有圖示時，色票與圖示同色 (深色主題較亮) */
+.ag-look.plain .ag-pick .av:empty {
+  background: light-dark(var(--av), var(--av-d));
+}
+.ag-auto {
+  padding: 0 6px;
+  font-size: 13px;
 }
 
 /* 全部對話的已封存群組 (預設收合) */
