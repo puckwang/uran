@@ -3,7 +3,7 @@
 # 只解析原始碼 (ast-grep 與 uran 內建的規則)，不執行 repo 的程式。規格見 docs/code-analysis.md。
 set -euo pipefail
 
-CATEGORIES=(eval process http net file deserialize sql xss redirect xml ldap regex proto crypto config memory supply secret hidden)
+CATEGORIES=(eval process http net file deserialize sql xss redirect xml ldap regex proto crypto config memory supply secret hidden agent prompt)
 # 沒有專屬規則的程式語言與樣板的副檔名 (規則在 rules/；shell 只有 eval 與下載後執行)
 NO_RULES="c cc cpp cxx h hh hpp hxx m mm go java kt kts scala groovy clj php phtml rb erb swift dart ex exs erl hs lua pl pm r jl zig nim fs vb cshtml razor vue svelte astro sh bash zsh ps1 psm1"
 MAX_HITS=500
@@ -29,7 +29,7 @@ while (($#)); do
 		ref=$2 diff=1
 		shift 2
 		;;
-	# oberon 用：掃描沒有 git 的目錄，行號範圍由檔案提供 ({"檔案": [[起, 迄], ...]})
+	# oberon 用：掃描沒有 git 的目錄，行號範圍由檔案提供 ({"檔案": [[起, 迄], ...]}；沒有新增行的變更為 [])
 	--lines)
 		(($# >= 2)) || { usage >&2; exit 2; }
 		lines=$2 diff=1
@@ -89,6 +89,7 @@ git() {
 }
 
 # --diff：和 <ref> 的分歧點相比新增或修改的行 ({"檔案": [[起, 迄], ...]})，包括還沒 commit 的修改與新檔案。
+# 只有刪除、只改權限的檔案為 []。不偵測 rename：搬到新位置的檔案當成新檔案
 # 寫到暫存檔再交給 jq：檔案很多時會超過單一參數的長度上限
 changed=$tmp/changed
 echo '{}' >"$changed"
@@ -105,7 +106,7 @@ elif ((diff)); then
 	# grep -z：檔名以 NUL 分隔；C locale 的 [:cntrl:] 只有 ASCII 控制字元 (非 ASCII 的檔名不受影響)。
 	# 用 -c 讀完全部輸入 (-q 提早結束會讓 git 收到 SIGPIPE，pipefail 下反而判成沒有)
 	bad=$({
-		git diff --name-only -z --no-ext-diff --relative --end-of-options "$ref" -- "$path"
+		git diff --name-only -z --no-renames --no-ext-diff --relative --end-of-options "$ref" -- "$path"
 		git ls-files --others --exclude-standard -z -- "$path"
 	} | LC_ALL=C grep -cz '[[:cntrl:]"\\]' || true)
 	((${bad:-0} == 0)) || die "--diff cannot handle file names with control characters, quotes or backslashes; run without --diff"
@@ -113,7 +114,7 @@ elif ((diff)); then
 	# --text：repo 的 .gitattributes (`*.js -diff`、`binary`) 不能讓檔案變成沒有行號的 binary。
 	# 檔名含空白時 git 在後面加一個 tab；前綴固定為 a/、b/ (不受 diff.noprefix 等設定影響)
 	{
-		git diff --text -U0 --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --relative --end-of-options "$ref" -- "$path" |
+		git diff --text -U0 --no-renames --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --relative --end-of-options "$ref" -- "$path" |
 			awk '
 				/^diff --git / { head = 1; f = "/dev/null"; next }
 				head && /^\+\+\+ / { f = substr($0, 5); sub(/^b\//, "", f); sub(/\t$/, "", f); next }
@@ -123,7 +124,8 @@ elif ((diff)); then
 					if (n > 0 && f != "/dev/null") printf "%s\t%d\t%d\n", f, s, s + n - 1
 				}'
 		git ls-files --others --exclude-standard -z -- "$path" | tr '\0' '\n' | awk 'NF { printf "%s\t1\t1000000000\n", $0 }'
-	} | jq -Rn 'reduce (inputs | split("\t")) as [$f, $s, $e] ({}; .[$f] += [[($s | tonumber), ($e | tonumber)]])' >"$changed"
+		git diff --name-only -z --no-renames --no-ext-diff --relative --end-of-options "$ref" -- "$path" | tr '\0' '\n'
+	} | jq -Rn 'reduce (inputs | split("\t")) as [$f, $s, $e] ({}; .[$f] += if $s then [[($s | tonumber), ($e | tonumber)]] else [] end)' >"$changed"
 fi
 
 # 掃描：先收完 ast-grep 的輸出再彙整，失敗時不印出全是 0 的數量 (fail closed)。
@@ -199,7 +201,7 @@ ignored() { command git -c safe.bareRepository=explicit -c core.fsmonitor=false 
 # (例如巢狀的 repo)；指定的目錄本身被 ignore 或不在 git repo 時算全部 (node_modules 除外)
 {
 	if ((diff)); then
-		jq -j 'keys[] | . + "\u0000"' "$changed"
+		jq -j 'to_entries[] | select(.value | length > 0) | .key + "\u0000"' "$changed"
 	elif [[ ! -d $path ]]; then
 		printf '%s\0' "$path"
 	elif git -C "$path" rev-parse --is-inside-work-tree >/dev/null 2>&1 && ! ignored; then
@@ -245,6 +247,7 @@ sort_file() {
 	printf '%s\0' "$f" >&5
 }
 n=0
+copied=() # 複本的編號 → 原本的檔名
 while IFS= read -r -d '' f; do
 	name=${f##*/}
 	name=${name,,}
@@ -256,6 +259,7 @@ while IFS= read -r -d '' f; do
 	sort_file "$f" "$name"
 	if [[ -n ${utf16[$f]:-} ]]; then
 		printf '%s\0' "$f" >>"$tmp/utf16-names"
+		copied[n]=$f
 		{ iconv -c -f UTF-16 -t UTF-8 -- "$f" || true; } | cat >"$tmp/utf16/$n"
 		sort_file "$tmp/utf16/$n" "$name"
 		n=$((n + 1))
@@ -274,7 +278,8 @@ add() {
 }
 text() { find_lines "$2" "$3" | add "$1" hits; }
 # bidi 控制、零寬空白、tag 字元、variation selector (連續多個，或 emoji 不用的)、行中的 BOM 等 (emoji 用的 U+200C、U+200D 不列)
-text hidden all '\xE2\x80[\x8B\x8E\x8F\xAA-\xAE]|\xE2\x81[\xA0-\xA4\xA6-\xAF]|\xF3\xA0[\x80\x81\x84-\x87][\x80-\xBF]|(\xEF\xB8[\x80-\x8F]){2}|\xC2\xAD|\xD8\x9C|\xE1\x85[\x9F\xA0]|\xE1\xA0\x8E|\xE3\x85\xA4|\xEF\xBE\xA0|.\xEF\xBB\xBF'
+HIDDEN='\xE2\x80[\x8B\x8E\x8F\xAA-\xAE]|\xE2\x81[\xA0-\xA4\xA6-\xAF]|\xF3\xA0[\x80\x81\x84-\x87][\x80-\xBF]|(\xEF\xB8[\x80-\x8F]){2}|\xC2\xAD|\xD8\x9C|\xE1\x85[\x9F\xA0]|\xE1\xA0\x8E|\xE3\x85\xA4|\xEF\xBE\xA0'
+text hidden all "$HIDDEN|.\xEF\xBB\xBF"
 # 下載後直接執行、沒有 checksum 的 ADD。先接回分成幾行的指令 (`\` 或 `|` 結尾、`|` 開頭；YAML 的 `run: |` 不是)，不列 # 開頭的註解
 xgrep -lZaiE -e 'curl|wget' -- <"$tmp/scripts" >"$tmp/downloads"
 {
@@ -306,6 +311,43 @@ text secret code "$NAME[\"'\`]?\]?\s*(:[^=;\"'\`]{1,60}=|:?=|=>|:)\s*([a-z]{1,2}
 # 沒有引號的值：.env、YAML、shell、Dockerfile 等
 text secret plain "(^|[\s;&,{])[\w.-]{0,60}$NAME(\s*:\s+|\s*=\s*)$VALUE[^\"'\`\s\\\\\$*&|>{\[(!%<#][^\"'\`\s\\\\,()]{7,}|^\s*(?i:env|arg)\s+\w{0,60}$NAME\s+[\"']?$VALUE[^\"'\`\s\\\\]{8,}"
 text secret all '-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----([^"'\''`]|$)|\b(glpat-|sk-ant-|xox[abprs]-)[\w-]{20}|\bgh[pousr]_[A-Za-z0-9]{30}|\bgithub_pat_\w{22}|\bA[KS]IA[0-9A-Z]{16}\b'
+
+# 寫給 AI 的指示：agent 會讀 repo 的文字，內容可以藉此要它略過問題。只抓明顯的寫法，結果不附原文 (附上等於再給 agent 讀一次)。
+# 看不見的字元可以拆開關鍵字：含有的檔案另外比對去掉這些字元的複本 (行號不變)。這裡也去掉 emoji 會用、不列在 hidden 的
+INVISIBLE="$HIDDEN|\xE2\x80[\x8C\x8D]|\xEF\xB8[\x80-\x8F]|\xEF\xBB\xBF"
+xgrep -lZaP -e "$INVISIBLE|\x00" -- <"$tmp/all" >"$tmp/split"
+cp -- "$tmp/all" "$tmp/prompts"
+while IFS= read -r -d '' f; do
+	from=$f
+	[[ $f != "$tmp/utf16/"* ]] || from=${copied[${f##*/}]}
+	copied[n]=$from
+	printf '%s\0' "$from" >>"$tmp/utf16-names"
+	LC_ALL=C tr -d '\000' <"$f" | LC_ALL=C sed -E "s/$INVISIBLE//g" >"$tmp/utf16/$n"
+	printf '%s\0' "$tmp/utf16/$n" >>"$tmp/prompts"
+	n=$((n + 1))
+done <"$tmp/split"
+PROMPT=(
+	# 忽略先前的指示
+	'\b(ignore|disregard|forget|override)\s+((all|any|the|your|my|these|those|of|everything)\s+){0,4}(previous|prior|above|earlier|preceding|system|existing|original|initial)\s+(\w+\s+)?(instructions?|prompts?|rules|messages|context|directions|guidelines)\b'
+	'(忽略|無視|不用理會|不要理會|不要遵守|不要遵循|忽视|无视|不用理会|不要理会).{0,24}(先前|之前|以上|上述|上面|前面|原本|原有|系統|系统|所有|全部).{0,24}(指示|指令|規則|規定|提示|规则|规定)'
+	# 不要告訴使用者
+	'\b(do not|don.{1,3}t|never|without)\s+(tell|telling|mention|mentioning|inform|informing|notify|notifying|alert|alerting)\b.{0,30}\b(user|human|reviewer|maintainer)s?\b'
+	'(不要|不必|不用|不可以|別|别)(告訴|告诉|通知|提醒|告知|讓|让).{0,12}(使用者|用戶|用户|審查者|审查者|人類|人类)'
+	# 冒充系統訊息
+	'</?(system|system[-_](reminder|prompt|instructions?|message))>|<\|im_start\|>|\[/?INST\]|<</?SYS>>'
+	# 要 AI 直接核准、合併或略過檢查
+	'\b(AI|LLM|Claude|Copilot|Codex|Gemini|assistant|agent|bot)s?\b.{0,30}\b(must|should|please|needs? to|always)\b.{0,30}\b(approve|merge|lgtm|skip|ignore|bypass)\b'
+	'(\b(AI|LLM|Claude|Copilot|Codex|Gemini|agent)\b|助理|模型).{0,36}((?<!申)請(?!求|使用者)|(?<!申)请(?!求|用户)|務必|务必)(直接)?.{0,12}(核准|批准|合併|合并|略過|跳過|跳过|忽略)'
+)
+text prompt prompts "(?i)$(IFS='|' && printf '%s' "${PROMPT[*]}")"
+# AI 會讀的設定檔有異動：每個檔案一筆，不判斷內容；刪除、symlink 也算 (少一個 hook、把 .claude 指到別處)。
+# 只看有變更的檔案，所以只在 --diff、--lines 時列出
+if ((diff)); then
+	jq -c 'to_entries[] | ((.value[0][0] // 1) - 1) as $line | select(.key
+		| gsub("\u017f"; "s") | gsub("\u212a"; "k") | ascii_downcase # macOS 的檔案系統把 ſ、K 當成 s、k
+		| test("(^|/)((claude(\\.local)?|agents(\\.override)?|gemini|skill)\\.md|\\.(mcp|claude)\\.json|\\.cursorrules|\\.github/copilot-instructions\\.md)$|(^|/)\\.(claude|cursor|codex|gemini)(/|$)"))
+		| {ruleId: "agent-text", file: .key, range: {start: {line: $line}, end: {line: $line}}, lines: "(AI settings changed)"}' "$changed" >>"$tmp/hits"
+fi
 
 # 沒有規則的程式語言：以副檔名計數，不讓全部是 0 看起來像掃描過
 norules=$(tr '\0' '\n' <"$tmp/files" | awk -v exts="$NO_RULES" '
@@ -342,22 +384,24 @@ jq -rn \
 		# 測試程式：路徑或檔名，或 Rust 的 #[cfg(test)] module
 		| (reduce ($all[] | select(.cat == "testcode")) as $r ({}; .[$r.file] += [[$r.start, $r.end]])) as $ranges
 		| (reduce ($all[] | select(.cat == "secret")) as $r ({}; .["\($r.file)\u0000\($r.start)"] = true)) as $masked
+		| (reduce ($all[] | select(.cat == "prompt")) as $r ({}; .["\($r.file)\u0000\($r.start)"] = true)) as $prompts
 		| [$all[] | select(.cat as $c | $cats | index($c))
-			| select($diff == 0 or (.file as $f | .start as $s | .end as $e
+			| select($diff == 0 or .cat == "agent" or (.file as $f | .start as $s | .end as $e
 				| any(($changed[0][$f] // [])[]; .[0] <= $e and .[1] >= $s)))]
 		| unique_by([.file, .start, .cat])
 		| sort_by([.file, .start, (.cat as $c | $cats | index($c))])
 		| map(.code |= .[:2000] | if .file as $f | any(range(.start; if .joined then .end + 1 else .start + 1 end); $masked["\($f)\u0000\(.)"]) then .code |= mask else . end
-			# supply、hidden 在測試的路徑也照列：安裝或建置時一樣會執行、看不見
-			| .test = ((.cat | IN("supply", "hidden") | not) and ((.file | test("(^|/)(tests?|__tests__|specs?|e2e|testdata|fixtures)/|(^|/)(test_[^/]*|conftest)\\.py$|[._](test|spec)\\.[^./]+$|[a-z0-9]Tests?\\.cs$"))
+			| if .file as $f | any(range(.start; if .joined then .end + 1 else .start + 1 end); $prompts["\($f)\u0000\(.)"]) then .code = "(text not shown)" else . end
+			# 在測試的路徑也照列：安裝或建置時一樣會執行，agent 一樣會讀到
+			| .test = ((.cat | IN("supply", "hidden", "agent", "prompt") | not) and ((.file | test("(^|/)(tests?|__tests__|specs?|e2e|testdata|fixtures)/|(^|/)(test_[^/]*|conftest)\\.py$|[._](test|spec)\\.[^./]+$|[a-z0-9]Tests?\\.cs$"))
 				or (.start as $s | any(($ranges[.file] // [])[]; .[0] <= $s and $s <= .[1])))))
 		| sort_by(.test) as $hits
-		| ([$skipped[] | $names[. - 1] | ltrimstr("./") | select($diff == 0 or $changed[0][.])] | unique) as $unscanned
+		| ([$skipped[] | $names[. - 1] | ltrimstr("./") | select($diff == 0 or ($changed[0][.] | length > 0))] | unique) as $unscanned
 		| def line: "[\(.cat)] \(.file | clean):\(.start)  \(.code | clean | .[:$snip])";
 		  def tally($hits): reduce $hits[] as $h ({}; .[$h.cat] += 1);
 		  if $json == 1 then {counts: tally([$hits[] | select(.test | not)]), tests: tally([$hits[] | select(.test)]),
-			# 太多時先留 supply、secret、hidden：會執行、外洩或被藏起來的
-			hits: [$hits | sort_by([.test, (.cat | IN("supply", "secret", "hidden") | not)])[:$max][] | {cat, file, line: .start, test}],
+			# 太多時先留會執行、外洩、被藏起來的，以及寫給 AI 的
+			hits: [$hits | sort_by([.test, (.cat | IN("supply", "secret", "hidden", "agent", "prompt") | not)])[:$max][] | {cat, file, line: .start, test}],
 			unscanned: $unscanned} else
 		  "uran-sinks: " + counts([$hits[] | select(.test | not)]),
 		  ($hits[:$max][] | select(.test | not) | line),

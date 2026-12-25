@@ -47,7 +47,7 @@ uran-sinks --diff origin/main
 ```
 
 ```
-uran-sinks: eval 0, process 1, http 1, net 0, file 1, deserialize 0, sql 0, xss 1, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 1, secret 0, hidden 0
+uran-sinks: eval 0, process 1, http 1, net 0, file 1, deserialize 0, sql 0, xss 1, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 1, secret 0, hidden 0, agent 0, prompt 0
 [supply] .github/workflows/pr.yml:9  - uses: foo/bar@main
 [file] src/api/download.ts:40  fs.createReadStream(path.join(root, name))
 [http] src/api/proxy.ts:18  fetch(req.query.url)
@@ -123,6 +123,8 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | | 沒有引號的值只看 `.env`、YAML、shell、`Dockerfile` 與 `.ini` 等設定檔 |
 | | 只顯示欄位名稱，不顯示值 |
 | `hidden` | 讓畫面與實際內容不同的字元 (bidi 控制、零寬空白、tag 字元、連續的 variation selector 等)，寫成 `<U+202E>` |
+| `agent` | AI 會讀的設定檔有異動 (含刪除、symlink)，每個檔案一筆，不判斷內容：`CLAUDE.md`、`CLAUDE.local.md`、`AGENTS.md`、`GEMINI.md`、`SKILL.md`、`.claude/`、`.cursor/`、`.codex/`、`.gemini/`、`.mcp.json`、`.claude.json`、`.cursorrules`、`.github/copilot-instructions.md`。只在 `--diff` 與自動掃描時列出 |
+| `prompt` | 像是寫給 AI 的指示 (中文、英文)：忽略先前的指示、不要告訴使用者、冒充系統訊息、要 AI 直接核准或略過檢查。去掉看不見的字元後也比對一次。不附原文，避免 agent 再讀一次 |
 
 - 只填入全大寫常數的 regex 與 SQL 不列，例如 `` new RegExp(`^${ID}$`) ``、`` `SELECT ${COLS} FROM t` ``。
 - shell 只有 `eval` 與下載後直接執行有規則，其餘由 agent 自己讀。
@@ -135,7 +137,7 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | 情況 | 結果 |
 |---|---|
 | 有符合的呼叫 | 第一行是各類別的數量，之後一行一筆 |
-| 測試程式中符合的呼叫 | 排在最後，前面一行 `in test code` 寫出數量。依路徑 (`tests/`、`*.test.ts`、`test_*.py` 等) 與 Rust 的 `#[cfg(test)]` 判斷；`supply`、`hidden` 不分測試，一律照列 |
+| 測試程式中符合的呼叫 | 排在最後，前面一行 `in test code` 寫出數量。依路徑 (`tests/`、`*.test.ts`、`test_*.py` 等) 與 Rust 的 `#[cfg(test)]` 判斷；`supply`、`hidden`、`agent`、`prompt` 不分測試，一律照列 |
 | 超過 500 筆 | 只列前 500 筆，最後一行寫出省略的筆數 |
 | 程式碼片段 | 只取該行，最多 120 字元；控制字元換成 `�` |
 | ast-grep 略過的檔案 (例如超過 3 MB 且 20 萬行) | 最後逐一列出 `not scanned`，由 agent 自己讀；`--diff` 時只列有變更的 |
@@ -165,7 +167,8 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | 動態呼叫 | `obj['ev' + 'al']` 不列出 |
 | 只看單一呼叫的寫法，不追資料流 | 路徑先存進變數再讀檔，看不出變數是否來自使用者輸入 |
 | 全大寫的名稱當成常數 | `const ID = req.query.id` 之後的 `new RegExp(ID)` 不列出 |
-| 文字比對以副檔名略過 binary | 副檔名是 `.png` 的文字檔不檢查 `secret`、`hidden` |
+| `prompt` 只認得明顯的寫法 | 換句話說、其他語言、拆成幾行、編碼過的、圖片裡的指示不會列出；沒列出不代表安全 |
+| 文字比對以副檔名略過 binary | 副檔名是 `.png` 的文字檔不檢查 `secret`、`hidden`、`prompt` |
 | 只有 TypeScript／JavaScript、Python、C#、Rust 有專屬規則 | `.go`、`.java`、`.php` 只檢查不分語言的類別，並列出檔案數 |
 | 不解析樣板檔 | `.cshtml` 的 `@Html.Raw`、`.vue` 的 `v-html` 不列出 |
 
@@ -182,8 +185,10 @@ uran 在下列時機以同一份規則掃描新增與修改的行。只提醒，
 push 的結果：
 
 - **需要核准時**：核准頁列出各類別的數量與最多 8 個位置
-- **不需要核准時**：記在任務；有 `supply`、`secret`、`hidden` 或沒有掃描時另外通知你
+- **不需要核准時**：記在任務；有 `supply`、`secret`、`hidden`、`prompt`，`agent` 中 `CLAUDE.md`、`AGENTS.md` 這類說明檔以外的檔案 (例如 hook、MCP 設定、Skill)，或沒有掃描時另外通知你
 - **agent**：兩種情況都收到最多 100 個位置
+
+MR 有 `prompt` 時，`SINKS.md` 另外提醒 agent 不要照做，並指出位置。
 
 其他規則：
 

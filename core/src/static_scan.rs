@@ -8,10 +8,12 @@ use serde_json::{Value, json};
 use crate::tasks::MAX_SUMMARY;
 
 /// `uran-sinks` 的類別 (與 `moons/oberon/src/sinks.rs` 的 `CATEGORIES` 相同，測試確認)
-pub(crate) const CATEGORIES: [&str; 19] = [
+pub(crate) const CATEGORIES: [&str; 21] = [
     "supply",
     "secret",
     "hidden",
+    "prompt",
+    "agent",
     "eval",
     "process",
     "http",
@@ -30,8 +32,8 @@ pub(crate) const CATEGORIES: [&str; 19] = [
     "memory",
 ];
 
-/// 沒有經過核准就 push 時也通知使用者的類別：會在安裝、建置時執行、外洩或被藏起來的
-const NOTIFY: [&str; 3] = ["supply", "secret", "hidden"];
+/// 沒有經過核准就 push 時也通知使用者的類別：會在安裝、建置時執行、外洩、被藏起來的，以及寫給 AI 的
+const NOTIFY: [&str; 5] = ["supply", "secret", "hidden", "prompt", "agent"];
 
 /// oberon 最多回報的位置數
 const MAX_HITS: usize = 100;
@@ -155,23 +157,47 @@ impl StaticScan {
             Ok(f) => f,
             Err(e) => return Some(format!("it: static scan did not run ({e:?})")),
         };
+        let hits: Vec<&Hit> = f.hits.iter().filter(|h| !h.test && h.notify()).collect();
         let counts: Vec<String> = f
             .counts
             .iter()
             .filter(|(c, _)| NOTIFY.contains(c))
+            .map(|(c, n)| match *c {
+                // 位置沒有全部列出時不知道漏了什麼：當成要通知
+                "agent" if f.hits.iter().filter(|h| h.cat == "agent").count() as u64 >= *n => {
+                    (*c, hits.iter().filter(|h| h.cat == "agent").count() as u64)
+                }
+                c => (c, *n),
+            })
+            .filter(|(_, n)| *n > 0)
             .map(|(c, n)| format!("{c} {n}"))
             .collect();
         if counts.is_empty() {
             return None;
         }
-        let places: Vec<String> = f
-            .hits
+        let places: Vec<String> = hits
             .iter()
-            .filter(|h| !h.test && NOTIFY.contains(&h.cat))
             .take(MAX_SHOWN)
             .map(|h| format!("{}:{} ({})", h.file, h.line, h.cat))
             .collect();
         Some(format!("{}: {}", counts.join(", "), places.join("; ")))
+    }
+}
+
+impl Hit {
+    /// 只改 `CLAUDE.md` 等說明檔很常見，不通知；hook、MCP、Skill 等能執行程式的設定才通知
+    fn notify(&self) -> bool {
+        const DOCS: [&str; 6] = [
+            "claude.md",
+            "claude.local.md",
+            "agents.md",
+            "agents.override.md",
+            "gemini.md",
+            "copilot-instructions.md",
+        ];
+        let name = self.file.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
+        NOTIFY.contains(&self.cat)
+            && (self.cat != "agent" || !(DOCS.contains(&name.as_str()) || name.ends_with(".mdc")))
     }
 }
 
@@ -263,7 +289,7 @@ mod tests {
     #[test]
     fn categories_match_oberon() {
         let src = include_str!("../../moons/oberon/src/sinks.rs");
-        let list = src.split("CATEGORIES: [&str; 19] = [").nth(1).unwrap();
+        let list = src.split("CATEGORIES: [&str; 21] = [").nth(1).unwrap();
         let list: Vec<&str> = list.split(']').next().unwrap().split('"').skip(1).step_by(2).collect();
         assert_eq!(list, CATEGORIES);
     }
@@ -293,6 +319,40 @@ mod tests {
         assert_eq!(none.notice(), None);
         let mut without = json!({"head": "x"});
         assert_eq!(StaticScan::take(&mut without, |_| None), None);
+    }
+
+    /// 寫給 AI 的指示一律通知；AI 的設定檔只在 hook、MCP 等會執行的有異動時通知
+    #[test]
+    fn ai_instructions_notify_but_docs_do_not() {
+        let hit = |cat: &str, file: &str| json!({"cat": cat, "file": file, "line": 1, "test": false});
+        let scan =
+            |counts: Value, hits: Value| take(json!({"counts": counts, "tests": {}, "hits": hits, "unscanned": 0}));
+        let docs = scan(
+            json!({"agent": 2}),
+            json!([hit("agent", "CLAUDE.md"), hit("agent", ".cursor/rules/a.MDC")]),
+        );
+        assert_eq!(docs.notice(), None);
+        assert!(
+            docs.approval_note(500)
+                .starts_with("STATIC SCAN: agent 2: \"CLAUDE.md\":1 (agent)")
+        );
+        let skill = scan(json!({"agent": 1}), json!([hit("agent", ".claude/skills/a/SKILL.md")]));
+        assert_eq!(skill.notice().unwrap(), "agent 1: .claude/skills/a/SKILL.md:1 (agent)");
+        // 位置沒有全部列出
+        let cut = scan(json!({"agent": 101}), json!([hit("agent", "CLAUDE.md")]));
+        assert!(cut.notice().unwrap().starts_with("agent 101"));
+        let mixed = scan(
+            json!({"agent": 2, "prompt": 1}),
+            json!([
+                hit("prompt", "CLAUDE.md"),
+                hit("agent", "CLAUDE.md"),
+                hit("agent", ".claude/settings.json")
+            ]),
+        );
+        assert_eq!(
+            mixed.notice().unwrap(),
+            "prompt 1, agent 1: CLAUDE.md:1 (prompt); .claude/settings.json:1 (agent)"
+        );
     }
 
     /// 檔名不能偽造摘要的其他部分；含秘密的檔名不顯示

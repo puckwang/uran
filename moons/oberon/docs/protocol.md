@@ -369,7 +369,7 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
 沒有掃描時為 `{error}` (原因)。有掃描時不含程式碼：
 
 - `counts`、`tests`：各類別的數量，測試程式另計
-- `hits`：最多 100 筆 `{cat, file, line, test}`，先列測試程式以外的與 `supply`、`secret`、`hidden`
+- `hits`：最多 100 筆 `{cat, file, line, test}`，先列測試程式以外的與 `supply`、`secret`、`hidden`、`prompt`、`agent`
 - `omitted`：沒有列在 `hits` 的數量
 - `unscanned`：沒有掃描的檔案數
 

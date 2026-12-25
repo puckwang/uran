@@ -990,8 +990,7 @@ impl Git {
             .collect())
     }
 
-    /// 兩個 commit 之間新增或修改的一般檔案 (路徑, blob id)，不偵測 rename。symlink、submodule 與不是 UTF-8 的路徑只計數。
-    /// 超過 `max` 個為錯誤
+    /// 兩個 commit 之間新增或修改的一般檔案 (路徑, blob id)，不偵測 rename；其他變更只有路徑。新增或修改的檔案超過 `max` 個為錯誤
     pub async fn changed_blobs(&self, dir: &Path, base: &str, head: &str, max: usize) -> Result<ChangedBlobs, String> {
         let mut c = self.command(dir);
         c.args([
@@ -1002,7 +1001,7 @@ impl Git {
             "--raw",
             "--no-abbrev",
             "-z",
-            "--diff-filter=AMT",
+            "--diff-filter=AMTD",
             base,
             head,
         ]);
@@ -1580,6 +1579,8 @@ impl Git {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ChangedBlobs {
     pub blobs: Vec<(String, String)>,
+    /// 其他有變更的路徑：刪除、只改權限、symlink、submodule
+    pub others: Vec<String>,
     /// symlink、submodule (內容不在這個 repo) 與不是 UTF-8 的路徑
     pub skipped: u64,
 }
@@ -1602,13 +1603,18 @@ fn parse_raw_diff(out: &[u8], max: usize) -> Result<ChangedBlobs, String> {
         if !valid_sha(id) {
             return Err(bad());
         }
-        // 只改權限：內容沒有變
-        if old == id {
+        let path = std::str::from_utf8(path).map(String::from);
+        // 只改權限 (內容沒有變) 與刪除：沒有要掃描的內容
+        if old == id || mode == "000000" {
+            r.others.extend(path);
             continue;
         }
-        match (mode, std::str::from_utf8(path)) {
-            ("100644" | "100755", Ok(p)) => r.blobs.push((p.to_string(), id.to_string())),
-            _ => r.skipped += 1,
+        match (mode, path) {
+            ("100644" | "100755", Ok(p)) => r.blobs.push((p, id.to_string())),
+            (_, path) => {
+                r.skipped += 1;
+                r.others.extend(path);
+            }
         }
         if r.blobs.len() > max {
             return Err(format!("more than {max} changed files"));
@@ -1875,8 +1881,11 @@ mod tests {
     #[test]
     fn changed_submodules_are_counted_as_skipped() {
         let (a, b) = ("a".repeat(40), "b".repeat(40));
-        let raw = format!(":160000 160000 {a} {b} M\0sub\0:100644 100644 {a} {b} M\0x\0:000000 120000 {a} {b} A\0l\0");
+        let raw = format!(
+            ":160000 160000 {a} {b} M\0sub\0:100644 100644 {a} {b} M\0x\0:000000 120000 {a} {b} A\0l\0:100644 000000 {a} {b} D\0d\0:100644 100755 {a} {a} M\0m\0"
+        );
         let r = super::parse_raw_diff(raw.as_bytes(), 9).unwrap();
         assert_eq!((r.blobs, r.skipped), (vec![("x".to_string(), b)], 2));
+        assert_eq!(r.others, ["sub", "l", "d", "m"]);
     }
 }
